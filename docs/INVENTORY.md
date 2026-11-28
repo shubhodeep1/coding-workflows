@@ -50,6 +50,7 @@ This file is the authoritative inventory for the Phase B drift-control surfaces.
 
 - `.github/workflows/audit_consumer_drift.yml` — GitHub Actions workflow: Audit Consumer Drift.
 - `.github/workflows/auto-release-stable.yml` — GitHub Actions workflow: Auto release stable.
+- `.github/workflows/rollback-stable.yml` — GitHub Actions workflow: Roll back stable (dispatch-only; moves the `stable` and major tags back to an earlier signed release, holds auto-release, notifies consumers; #9342).
 - `.github/workflows/cancel_on_pr_close.yml` — GitHub Actions workflow: AI Cancel Runs on PR Close.
 - `.github/workflows/check_failure_triage.yml` — GitHub Actions workflow: AI Check Failure Triage (Reusable).
 - `.github/workflows/ci.yml` — GitHub Actions workflow: CI.
@@ -131,6 +132,8 @@ This file is the authoritative inventory for the Phase B drift-control surfaces.
 - `scripts/audit_consumer_drift.py` — Audit consumer workflow-wrapper drift against checked-in templates.
 - `scripts/auto_decisions.py` — Parse RECOMMENDED clarify answers and keep the standalone auto-decisions (AD) comment and PR-body section (port P3).
 - `scripts/auto_release_stable.sh` — Dispatch the release gate when the stable branch is ahead of its tag.
+- `scripts/rollback_stable.sh` — Roll `@stable` back to an earlier signed release (rollback-stable.yml): validate the target, set the hold, cancel in-flight releases, move the tags, notify consumers (#9342).
+- `scripts/stable_hold.sh` — Read / set / clear the stable rollback hold (`stable-hold.json` on branch `ai/stable-hold`) that pauses auto-release and the promote cycle after a rollback (#9342).
 - `scripts/blocker_check.py` — Python helper for blocker check.
 - `scripts/build_semble_wrapper.sh` — build_semble_wrapper.sh — fail-soft Semble BM25 wrapper builder.
 - `scripts/build_state_snapshot.py` — Python helper for build state snapshot.
@@ -150,6 +153,7 @@ This file is the authoritative inventory for the Phase B drift-control surfaces.
 - `scripts/ci_docs_only_paths.sh` — The list of paths no test job or CI step reads; a PR whose changed files are all on it gets a final CI run with `docs_only=true` (static checks and lint only, test jobs skipped; #9566). `classify` decides whether a PR's changed files are all docs-only and `verify` re-checks that in `ci.yml`'s `lint` job (log prefix `CI_DOCS_ONLY_GATE`, Refs #9528).
 - `scripts/ci_final_merge_ref_fresh.sh` — Final-CI step after each `refs/pull/<n>/merge` checkout: pins the run's base (the base tip when the run was dispatched, the same in every job), refreshes a merge ref GitHub has not recomputed, else merges the PR head into the pinned base locally (`outcome=merged_locally`); fails the job only on a conflict or a merge it cannot build (final-CI self-heal).
 - `scripts/ci_final_status.sh` — Last step of `ci.yml`'s `lint` job: posts the `ci/final` commit status (`success` only when every CI job succeeded and, in a docs-only run, the docs-only verify step did too; `failure` otherwise; nothing when cancelled) on the tested head, because GitHub does not evaluate the dispatched final CI's check-runs for a PR. Always exits 0; a failed post leaves the PR blocked (log prefix `CI_FINAL_STATUS`, Refs #9939).
+- `scripts/ci_main_delta.sh` — Body of `ci.yml`'s `tests-main-delta` job on a push to `main`: `select` takes the head of the push or scheduled CI run on `main` that finished last as the base when it succeeded, and runs the full suite (`base_red`) while a red run has no green run started after it finished (a re-run, `run_attempt` > 1, counts from its creation; one runs read), selects the affected tests with `prepush_affected_tests.py select` and writes `full_required=true` whenever the selection cannot be trusted, so the full suite runs in the same run; `run-tests` runs the selection and the CI-structure tests (log prefix `CI_MAIN_DELTA`, issue #10156).
 - `scripts/ci_sync_quick.sh` — Sync-quick final CI for merge-base freshness updates: `classify` says whether every overlap path is a CI-wiring file, `full-ci-green` whether the approved head passed a full final CI run; ci.yml's `tests-sync-quick` re-checks both (#9642).
 - `scripts/clarify_base_image_preseed.sh` — Seed the clarify sandbox's Docker Official Image base from a mirror before the build (CLARIFY_BASE_IMAGE_PRESEED log prefix).
 - `scripts/clarify_blocked_verify.sh` — Decide whether a clarify `BLOCKED:` answer cites a tracked path and build the one retry prompt (CLARIFY_BLOCKED_VERIFY log prefix).
