@@ -3146,7 +3146,8 @@ jobs:
       #
       # Moved again from tests-hooks-and-orchestrator to this job in budget-watch
       # issue #9078, with "Implement post-Codex recovery unit tests"; see its
-      # comment (that step runs in orchestrate-poll group 0 since #10182).
+      # comment (that step ran in orchestrate-poll group 0 from #10182 and runs
+      # in group 4 since #10273).
       # Names and bodies unchanged.
       - name: Merge-base freshness gate (pr_checks_lib) tests
         run: |
@@ -4359,8 +4360,8 @@ jobs:
       # job checks out at depth 1), Node or prepared .claude/ live copies; the
       # shared pip install provides PyYAML. Since #10182 the two #8771 steps
       # share this job again, in different groups (this step in group 0,
-      # "Orchestrate lib unit tests" in group 3). Name and body unchanged;
-      # the step runs once per CI run.
+      # group 4 since #10273; "Orchestrate lib unit tests" in group 3). Name
+      # and body unchanged; the step runs once per CI run.
       #
       # Moved again from tests-promote-stall-and-review, which took 16m02s of
       # its 20 minutes on main (run 41704793081, budget-watch issue #8771). It

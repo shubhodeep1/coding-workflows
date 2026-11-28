@@ -5425,6 +5425,8 @@ class MovedRelease9450StepsContractTest(unittest.TestCase):
 			with self.subTest(step=name):
 				self.assertEqual([owner for owner, _step in self.owning_steps(name)], [job_id])
 
+	# The method name predates #10273 and is kept so test ids stay stable; it
+	# checks RELEASE_9450_TARGET_GROUP, which is group 4 since #10273.
 	def test_each_step_runs_once_in_group_zero(self) -> None:
 		self.assertLess(RELEASE_9450_TARGET_GROUP, poll_group_count())
 		for name in MOVED_RELEASE_9450_STEPS:
