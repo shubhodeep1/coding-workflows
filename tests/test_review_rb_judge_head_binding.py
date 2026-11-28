@@ -819,8 +819,10 @@ def test_retry_guard_deferral_is_mergeability_pending(path: str) -> None:
 	null_state = {"code": 0, "stdout": f"open\tfalse\tfalse\t{JUDGED}\tnone\t-\n"}
 	responses = _first_failure(path) + [null_state]
 	if path != "sync":
-		# The auto-mode retry re-tries --auto first; it keeps failing.
-		responses.append(_fail())
+		# The auto-mode retry re-tries --auto first; it keeps failing. Each
+		# later retry reads a readable state first (#10260: an unreadable
+		# read skips its attempt instead of sending --auto).
+		responses += [_fail(), null_state, _fail(), null_state, _fail()]
 	proc, output, calls, sleeps = _run_merge_site_scripted(path, responses)
 	assert proc.returncode == 0, proc.stderr
 	direct = [c for c in calls if c[:2] == ["pr", "merge"] and "--auto" not in c]
@@ -1019,8 +1021,10 @@ def test_moved_head_or_closed_pr_stops_the_retry(path: str, state: dict, outcome
 
 @pytest.mark.parametrize("path", MERGE_SITE_ORDER)
 def test_unreadable_pr_state_still_retries_head_bound_merge(path: str) -> None:
+	"""With the open-PR guard switched off (#10260), the old retry on an
+	unreadable state stays: --match-head-commit still binds the head."""
 	responses = _first_failure(path) + [{"code": 1, "stderr": "HTTP 500"}, _ok()]
-	proc, output, calls, _sleeps = _run_merge_site_scripted(path, responses)
+	proc, output, calls, _sleeps = _run_merge_site_scripted(path, responses, extra_env={"PR_MERGE_OPEN_GUARD_ENABLED": "false"})
 	assert proc.returncode == 0, proc.stderr
 	assert calls[-1] == _expected_calls(path)[0]
 	assert "--match-head-commit" in calls[-1] and JUDGED in calls[-1]
@@ -1028,10 +1032,43 @@ def test_unreadable_pr_state_still_retries_head_bound_merge(path: str) -> None:
 
 
 @pytest.mark.parametrize("path", MERGE_SITE_ORDER)
+def test_unreadable_pr_state_skips_the_attempt_then_reads_again(path: str) -> None:
+	"""#10260: no merge call on an unreadable state; the next read decides."""
+	responses = _first_failure(path) + [{"code": 1, "stderr": "HTTP 500"}, _pr_state(), _ok()]
+	proc, output, calls, sleeps = _run_merge_site_scripted(path, responses)
+	assert proc.returncode == 0, proc.stderr
+	assert sleeps == ["10", "20"]
+	assert [c[0] for c in calls[len(_expected_calls(path)):]] == ["api", "api", "pr"]
+	assert calls[-1] == _expected_calls(path)[0]
+	assert sum("note=pr_state_unavailable action=skip_attempt" in line for line in _retry_lines(proc.stdout)) == 1
+	assert "AUTOFIX_MERGE_SKIPPED" not in proc.stdout
+	_assert_merge_succeeded(path, output, proc.stdout)
+
+
+@pytest.mark.parametrize("path", MERGE_SITE_ORDER)
+def test_unreadable_pr_state_on_every_retry_never_merges(path: str) -> None:
+	"""#10260: rate-limited on every retry read: no merge call, one
+	pr_state_unavailable skip line, the site's failure branch runs."""
+	responses = _first_failure(path) + [{"code": 1, "stderr": "HTTP 403: API rate limit exceeded"}]
+	proc, output, calls, sleeps = _run_merge_site_scripted(path, responses)
+	assert proc.returncode == 0, proc.stderr
+	assert sleeps == ["10", "20", "40"]
+	assert calls[: len(_expected_calls(path))] == _expected_calls(path)
+	assert [c[0] for c in calls[len(_expected_calls(path)):]] == ["api"] * 3
+	assert [line for line in proc.stdout.splitlines() if line.startswith("AUTOFIX_MERGE_SKIPPED")] == [
+		f"AUTOFIX_MERGE_SKIPPED pr=42 head_sha={JUDGED} reason=pr_state_unavailable"]
+	if path == "sync":
+		assert "judge_skip_reason=sync_merge_failed" in output.splitlines()
+	else:
+		assert "RB_MERGE_STATUS=merge_failed" in proc.stdout.splitlines()
+
+
+@pytest.mark.parametrize("path", MERGE_SITE_ORDER)
 @pytest.mark.parametrize("body", ['{"message":"Server Error"}', "<html>502 Bad Gateway</html>", "garbage\tfalse\tfalse\t" + OTHER])
 def test_error_body_on_stdout_counts_as_unreadable_pr_state(path: str, body: str) -> None:
 	"""gh api prints an HTTP error's body to stdout; it must not read as not_open or head_moved."""
-	responses = _first_failure(path) + [{"code": 1, "stdout": body + "\n", "stderr": "gh: Server Error (HTTP 500)"}, _ok()]
+	# #10260: the unreadable read skips its attempt; the next read is open.
+	responses = _first_failure(path) + [{"code": 1, "stdout": body + "\n", "stderr": "gh: Server Error (HTTP 500)"}, _pr_state(), _ok()]
 	proc, output, calls, _sleeps = _run_merge_site_scripted(path, responses)
 	assert proc.returncode == 0, proc.stderr
 	assert not any("outcome=" in line for line in _retry_lines(proc.stdout))
@@ -1972,7 +2009,8 @@ def test_followup_guard_kill_switch_keeps_old_retry_on_unreadable_base(path: str
 		path,
 		["allow"],
 		_first_failure(path) + [FG_UNREADABLE_READS[0], _ok()],
-		extra_env={"SINGLE_PASS_FOLLOWUP_GUARD_SWITCH": "false"},
+		# #10260: the open-PR guard's own switch, off too, keeps the old retry.
+		extra_env={"SINGLE_PASS_FOLLOWUP_GUARD_SWITCH": "false", "PR_MERGE_OPEN_GUARD_ENABLED": "false"},
 	)
 	proc = run["proc"]
 	assert proc.returncode == 0, proc.stderr

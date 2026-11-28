@@ -3231,10 +3231,15 @@ rb_judge_merge_open_guard_status() {
 #   - returns 0 when the PR is merged, or (auto mode) auto-merge is enabled
 #     on the judged head: the failed call may have landed server-side;
 #   - returns 1 when the PR is closed or its head moved off the judged head;
-#   - otherwise repeats the same head-bound attempts (unreadable PR state
-#     also repeats them: --match-head-commit still binds the head). A site
-#     that ran the security follow-up guard (#9671) skips the attempt when
-#     the read gave no base ref: the base is not bound, so it reads again.
+#   - otherwise repeats the same head-bound attempts. A site that ran the
+#     security follow-up guard (#9671) skips the attempt when the read gave
+#     no base ref: the base is not bound, so it reads again.
+#   - #10260: an unreadable PR state skips the attempt too (no merge call on
+#     a state that cannot be read); the next attempt reads again. When the
+#     last read was unreadable it logs `AUTOFIX_MERGE_SKIPPED ...
+#     reason=pr_state_unavailable` before giving up (exhausted). Only
+#     PR_MERGE_OPEN_GUARD_ENABLED=false/0/no/off keeps the old retry on an
+#     unreadable state (--match-head-commit binds the head only).
 # At most 3 retries. Each prints one RB_JUDGE_MERGE_RETRY line. The retried
 # attempts overwrite the stderr files, so a final failure reports the last
 # error through rb_judge_merge_err_report as before.
@@ -3251,7 +3256,10 @@ rb_judge_merge_retry_transient() {
   local _rb_retry_attempt=0 _rb_retry_delay="" _rb_retry_pr=""
   local _rb_retry_state="" _rb_retry_merged="" _rb_retry_auto="" _rb_retry_head="" _rb_retry_base=""
   local _rb_retry_mergeable_state="" _rb_retry_base_ref="" _rb_retry_guard_json=""
-  local _rb_retry_auto_only="false"
+  local _rb_retry_auto_only="false" _rb_retry_unreadable="false" _rb_retry_open_guard="true"
+  case "$(printf '%s' "${PR_MERGE_OPEN_GUARD_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" in
+    false|0|no|off) _rb_retry_open_guard="false" ;;
+  esac
   RB_MERGE_RETRY_GIVEUP=""
   if [ "${RB_SYNC_MERGE_DEFERRED:-false}" = "true" ]; then
     RB_MERGE_RETRY_GIVEUP="deferred"
@@ -3285,6 +3293,8 @@ rb_judge_merge_retry_transient() {
       open|closed) ;;
       *) _rb_retry_state=""; _rb_retry_merged=""; _rb_retry_auto=""; _rb_retry_head=""; _rb_retry_mergeable_state=""; _rb_retry_base_ref=""; _rb_retry_base="" ;;
     esac
+    _rb_retry_unreadable="false"
+    [ -n "${_rb_retry_state}" ] || _rb_retry_unreadable="true"
     # Head first: a PR merged at a head other than the judged one is not the
     # judge's merge, so it stays a failure (head_moved).
     if [ -n "${_rb_retry_head}" ] && [ "${_rb_retry_head}" != "${RB_JUDGED_HEAD_SHA:-}" ]; then
@@ -3313,6 +3323,13 @@ rb_judge_merge_retry_transient() {
     if [ -n "${RB_JUDGE_FOLLOWUP_GUARD_RESULT:-}" ] && [ -z "${_rb_retry_base}" ] \
       && [ "${SINGLE_PASS_FOLLOWUP_GUARD_SWITCH-}" != "false" ]; then
       echo "RB_JUDGE_MERGE_RETRY pr=${PR_NUMBER} head=${RB_JUDGED_HEAD_SHA:-unknown} path=${_rb_retry_path} attempt=${_rb_retry_attempt}/3 note=base_unverified action=skip_attempt"
+      continue
+    fi
+    # Issue #10260: fail closed on an unreadable state (rate limit, 5xx): the
+    # PR may have been closed or made a draft during the delay, so no merge
+    # call goes out on this read. The next attempt reads again.
+    if [ "${_rb_retry_unreadable}" = "true" ] && [ "${_rb_retry_open_guard}" = "true" ]; then
+      echo "RB_JUDGE_MERGE_RETRY pr=${PR_NUMBER} head=${RB_JUDGED_HEAD_SHA:-unknown} path=${_rb_retry_path} attempt=${_rb_retry_attempt}/3 note=pr_state_unavailable action=skip_attempt"
       continue
     fi
     # A PR retargeted during the delay (#9671): the guard re-run evaluates the
@@ -3352,6 +3369,13 @@ rb_judge_merge_retry_transient() {
     fi
     gh pr merge "${PR_NUMBER}" --repo "${REPOSITORY}" "${RB_MERGE_METHOD_FLAG:---squash}" --match-head-commit "${RB_JUDGED_HEAD_SHA}" 2>"${RB_MERGE_ERR_DIRECT_FILE}" && return 0
   done
+  # Issue #10260: the last read was unreadable, so nothing was merged on it;
+  # the contractual skip line (once per job), then the site's failure branch.
+  if [ "${_rb_retry_unreadable}" = "true" ] && [ "${_rb_retry_open_guard}" = "true" ] \
+    && [ "${PR_MERGE_OPEN_GUARD_LOGGED:-}" != "true" ]; then
+    PR_MERGE_OPEN_GUARD_LOGGED="true"
+    echo "AUTOFIX_MERGE_SKIPPED pr=${PR_NUMBER} head_sha=${RB_JUDGED_HEAD_SHA:-unknown} reason=pr_state_unavailable"
+  fi
   # The last --auto attempt is never re-checked inside the loop: a
   # non-transient refusal there is non_transient, not exhausted (#9939).
   if [ "${_rb_retry_auto_only}" = "true" ] \
@@ -4239,6 +4263,11 @@ Leaving the PR's linked issues in ai:review-blocked. The workflow's review-block
             rb_judge_merge_open_guard start "${_pr_json:-}" || true
           else
             echo "AUTOFIX_MERGE_SKIPPED pr=${PR_NUMBER} head_sha=unknown reason=pr_closed closed_at=$(printf '%s' "${_pr_json:-}" | jq -r '.closed_at // "-"' 2>/dev/null | grep -xE '[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z' || echo -)"
+            # The lease release needs only the PR number and base ref (read
+            # from the same _pr_json above), not the head SHA.
+            if declare -F _pr_merge_open_guard_release_lease >/dev/null 2>&1; then
+              PR_CHECKS_REPOSITORY="${REPOSITORY}" _pr_merge_open_guard_release_lease "${PR_NUMBER}" "${PR_BASE_REF:-}" || true
+            fi
           fi
         fi
       elif [ "${PR_STATE}" = "open" ] && [ "${PR_MERGEABLE}" = "true" ]; then
