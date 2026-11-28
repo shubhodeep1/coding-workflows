@@ -1048,7 +1048,8 @@ def test_unreadable_pr_state_skips_the_attempt_then_reads_again(path: str) -> No
 @pytest.mark.parametrize("path", MERGE_SITE_ORDER)
 def test_unreadable_pr_state_on_every_retry_never_merges(path: str) -> None:
 	"""#10260: rate-limited on every retry read: no merge call, one
-	pr_state_unavailable skip line, the site's failure branch runs."""
+	pr_state_unavailable skip line, and a wait (mergeability_pending) rather
+	than a merge failure: no paging warning."""
 	responses = _first_failure(path) + [{"code": 1, "stderr": "HTTP 403: API rate limit exceeded"}]
 	proc, output, calls, sleeps = _run_merge_site_scripted(path, responses)
 	assert proc.returncode == 0, proc.stderr
@@ -1057,10 +1058,25 @@ def test_unreadable_pr_state_on_every_retry_never_merges(path: str) -> None:
 	assert [c[0] for c in calls[len(_expected_calls(path)):]] == ["api"] * 3
 	assert [line for line in proc.stdout.splitlines() if line.startswith("AUTOFIX_MERGE_SKIPPED")] == [
 		f"AUTOFIX_MERGE_SKIPPED pr=42 head_sha={JUDGED} reason=pr_state_unavailable"]
+	assert not any(line.startswith("::warning::") for line in proc.stdout.splitlines())
 	if path == "sync":
-		assert "judge_skip_reason=sync_merge_failed" in output.splitlines()
+		assert "judge_skip_reason=mergeability_pending" in output.splitlines()
+		assert "judge_skip_reason=sync_merge_failed" not in output.splitlines()
 	else:
-		assert "RB_MERGE_STATUS=merge_failed" in proc.stdout.splitlines()
+		assert "RB_MERGE_STATUS=mergeability_pending" in proc.stdout.splitlines()
+
+
+@pytest.mark.parametrize("path", MERGE_SITE_ORDER)
+def test_pr_closed_during_the_retry_delay_logs_the_skip_line(path: str) -> None:
+	"""#10260: closed during the retry delay: no merge call, the retry stops
+	(not_open) and the contractual pr_closed skip line is logged once."""
+	responses = _first_failure(path) + [_pr_state(state="closed")]
+	proc, _output, calls, _sleeps = _run_merge_site_scripted(path, responses)
+	assert proc.returncode == 0, proc.stderr
+	assert calls[len(_expected_calls(path)):] == [calls[-1]] and calls[-1][0] == "api"
+	assert _retry_lines(proc.stdout)[-1].endswith("outcome=not_open")
+	assert [line for line in proc.stdout.splitlines() if line.startswith("AUTOFIX_MERGE_SKIPPED")] == [
+		f"AUTOFIX_MERGE_SKIPPED pr=42 head_sha={JUDGED} reason=pr_closed closed_at=-"]
 
 
 @pytest.mark.parametrize("path", MERGE_SITE_ORDER)

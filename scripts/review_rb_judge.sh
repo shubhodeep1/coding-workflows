@@ -3249,8 +3249,9 @@ rb_judge_merge_open_guard_status() {
 # --auto is the only merge path left: auto mode then retries only --auto,
 # and only while the --auto stderr is transient; direct mode returns 1.
 # Sets RB_MERGE_RETRY_GIVEUP to why it returned 1: non_transient, head_moved,
-# not_open, deferred (direct mode only) or exhausted; read by
-# rb_judge_deferred_merge_pending.
+# not_open, deferred (direct mode only), state_unavailable (#10260: the last
+# attempt was skipped on an unreadable PR read; the sites map it to
+# mergeability_pending) or exhausted; read by rb_judge_deferred_merge_pending.
 rb_judge_merge_retry_transient() {
   local _rb_retry_mode="${1:-direct}" _rb_retry_path="${2:-unknown}"
   local _rb_retry_attempt=0 _rb_retry_delay="" _rb_retry_pr=""
@@ -3308,6 +3309,17 @@ rb_judge_merge_retry_transient() {
     fi
     if [ -n "${_rb_retry_state}" ] && [ "${_rb_retry_state}" != "open" ]; then
       echo "RB_JUDGE_MERGE_RETRY pr=${PR_NUMBER} head=${RB_JUDGED_HEAD_SHA:-unknown} path=${_rb_retry_path} attempt=${_rb_retry_attempt}/3 outcome=not_open"
+      # Issue #10260: closed during the retry delay. The contractual skip line
+      # (once per job; this read has no closed_at) and a held lease given back.
+      if [ "${_rb_retry_state}" = "closed" ] && [ "${_rb_retry_open_guard}" = "true" ]; then
+        if [ "${PR_MERGE_OPEN_GUARD_LOGGED:-}" != "true" ]; then
+          PR_MERGE_OPEN_GUARD_LOGGED="true"
+          echo "AUTOFIX_MERGE_SKIPPED pr=${PR_NUMBER} head_sha=${RB_JUDGED_HEAD_SHA:-unknown} reason=pr_closed closed_at=-"
+        fi
+        if declare -F _pr_merge_open_guard_release_lease >/dev/null 2>&1; then
+          PR_CHECKS_REPOSITORY="${REPOSITORY}" _pr_merge_open_guard_release_lease "${PR_NUMBER}" "${_rb_retry_base_ref:-${PR_BASE_REF:-}}" || true
+        fi
+      fi
       RB_MERGE_RETRY_GIVEUP="not_open"
       return 1
     fi
@@ -3330,6 +3342,8 @@ rb_judge_merge_retry_transient() {
     # call goes out on this read. The next attempt reads again.
     if [ "${_rb_retry_unreadable}" = "true" ] && [ "${_rb_retry_open_guard}" = "true" ]; then
       echo "RB_JUDGE_MERGE_RETRY pr=${PR_NUMBER} head=${RB_JUDGED_HEAD_SHA:-unknown} path=${_rb_retry_path} attempt=${_rb_retry_attempt}/3 note=pr_state_unavailable action=skip_attempt"
+      # Reset at the top of the next attempt; kept only when this was the last.
+      RB_MERGE_RETRY_GIVEUP="state_unavailable"
       continue
     fi
     # A PR retargeted during the delay (#9671): the guard re-run evaluates the
@@ -3375,6 +3389,12 @@ rb_judge_merge_retry_transient() {
     && [ "${PR_MERGE_OPEN_GUARD_LOGGED:-}" != "true" ]; then
     PR_MERGE_OPEN_GUARD_LOGGED="true"
     echo "AUTOFIX_MERGE_SKIPPED pr=${PR_NUMBER} head_sha=${RB_JUDGED_HEAD_SHA:-unknown} reason=pr_state_unavailable"
+  fi
+  # Issue #10260: the last attempt was skipped on an unreadable read; that is
+  # a wait for the next judge firing (mergeability_pending), not a failure.
+  # Its --auto stderr passed the transient check at that attempt's start.
+  if [ "${RB_MERGE_RETRY_GIVEUP:-}" = "state_unavailable" ]; then
+    return 1
   fi
   # The last --auto attempt is never re-checked inside the loop: a
   # non-transient refusal there is non_transient, not exhausted (#9939).
@@ -3619,6 +3639,12 @@ case "${RB_ACTION}" in
             rb_judge_merge_err_close
             RB_MERGE_READY_LABEL_ALLOWED="true"
             RB_MERGE_STATUS="merge_requested"
+          elif [ "${RB_MERGE_RETRY_GIVEUP:-}" = "state_unavailable" ]; then
+            # Issue #10260: the retry could not read the PR's state, so no
+            # merge request went out; the next judge firing retries.
+            rb_judge_merge_err_close
+            echo "Review-blocked judge: PR #${PR_NUMBER} state unreadable during the merge retry; nothing merged. Re-dispatched by stall recovery."
+            RB_MERGE_STATUS="mergeability_pending"
           elif [ "${RB_SYNC_MERGE_DEFERRED:-false}" = "true" ] && rb_judge_deferred_merge_pending; then
             # The --auto request failed too (#9939): it was the only merge
             # path left, so record why before the stderr files go away.
@@ -3766,6 +3792,12 @@ case "${RB_ACTION}" in
             rb_judge_merge_err_close
             RB_MERGE_READY_LABEL_ALLOWED="true"
             RB_MERGE_STATUS="merge_requested"
+          elif [ "${RB_MERGE_RETRY_GIVEUP:-}" = "state_unavailable" ]; then
+            # Issue #10260: the retry could not read the PR's state, so no
+            # merge request went out; the next judge firing retries.
+            rb_judge_merge_err_close
+            echo "Review-blocked judge: PR #${PR_NUMBER} state unreadable during the merge retry; nothing merged. Re-dispatched by stall recovery."
+            RB_MERGE_STATUS="mergeability_pending"
           elif [ "${RB_SYNC_MERGE_DEFERRED:-false}" = "true" ] && rb_judge_deferred_merge_pending; then
             # The --auto request failed too (#9939): it was the only merge
             # path left, so record why before the stderr files go away.
@@ -4430,6 +4462,12 @@ Leaving the PR's linked issues in ai:review-blocked. The workflow's review-block
               rb_judge_merge_err_close
               echo "PR #${PR_NUMBER} merged synchronously."
               MERGE_CONFIRMED="true"
+            elif [ "${RB_MERGE_RETRY_GIVEUP:-}" = "state_unavailable" ]; then
+              # Issue #10260: the retry could not read the PR's state, so no
+              # merge request went out; stall recovery re-fires the judge.
+              rb_judge_merge_err_close
+              echo "PR #${PR_NUMBER} state unreadable during the sync merge retry; nothing merged. Leaving linked issues in ai:review-blocked — stall recovery will re-fire the judge."
+              echo "judge_skip_reason=mergeability_pending" >> "$GITHUB_OUTPUT"
             elif [ "${RB_SYNC_MERGE_DEFERRED:-false}" = "true" ]; then
               # The guard inside the transient retry deferred (#9939).
               rb_judge_merge_err_close
