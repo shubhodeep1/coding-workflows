@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_ci_poll_test_sharding.py:5428-5430 | severity=low | confidence=3\n  flagged_by: [minimax_minimax-m3]\n  PROBLEM: The method name `test_each_step_runs_once_in_group_zero` still says \"group_zero\" although it checks `RELEASE_9450_TARGET_GROUP`, which this PR raises from 0 to 4.\n  WHY: The test passes because the assertion uses the variable. The name is kept for \u00a710 naming immutability, and a new comment documents it, so this is only a readability concern. The reviewer rated it NIT, which is mapped here to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- tests/test_ci_poll_test_sharding.py:5428-5430 | severity=NIT | confidence=3\n  PROBLEM: The method name `test_each_step_runs_once_in_group_zero` still says \"in_group_zero\" but it checks `RELEASE_9450_TARGET_GROUP`, which the same PR raises from 0 to 4. A new two-line comment documents the mismatch, and the runtime assertion compares against `RELEASE_9450_TARGET_GROUP`, so the test passes.\n  WHY: It does not fail at runtime, because the assertion uses the variable and not the literal 0. This is a readability and future-maintenance concern only. The name is kept for \u00a710 naming immutability and test-id stability.\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "b7ec88bbe7e8b5be60748f44fdedaf005f66eb8d8a4a9701798354848fdde86c",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10280,
+    "run_id": "46186829141",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46186829141",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261128205038_1eac2e3c34",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10280,
+    "run_id": "46186829141"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-11-28T20:50:38Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
