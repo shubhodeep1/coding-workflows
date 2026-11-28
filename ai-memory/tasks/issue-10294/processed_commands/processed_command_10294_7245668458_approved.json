@@ -5,13 +5,26 @@
   "entry_id": "processed_command_10294_7245668458_approved",
   "issue_number": 10294,
   "metadata": {
+    "branch": "ai/issue-10294",
+    "changed_files": [
+      "agents.d/10294-backfill-skip-failure.md",
+      "changelog.d/wfopt-2026-11-28-2-backfill-skip-failure.md",
+      "scripts/workflow_failure_heal.py",
+      "scripts/workflow_failure_heal_non_retryable_backfill.sh",
+      "tests/test_workflow_failure_heal_non_retryable_backfill.py"
+    ],
+    "issue_number": 10294,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/10294",
+    "pr_number": 10300,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/10300",
+    "run_attempt": "1",
+    "run_id": "46189074568",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/46189074568"
   },
   "run_attempt": 1,
   "run_id": "46189074568",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-11-28T21:02:36Z",
+  "status": "completed",
+  "timestamp": "2026-11-28T21:26:55Z",
   "workflow": "implement"
 }
