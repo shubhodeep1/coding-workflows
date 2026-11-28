@@ -697,5 +697,144 @@ def test_idempotent_marker_never_rides_on_creates() -> None:
 				offenders.append(f"{path.name}:{number}")
 	assert offenders == []
 
+
+# ---------------------------------------------------------------------------
+# cancel_on_pr_close.yml skips the PR-state GraphQL lookup when a batch has no
+# PR numbers (workflow-optimization-2026-11-28-2, finding R2; issue #10291).
+# ---------------------------------------------------------------------------
+
+CANCEL_PR_CLOSE_WORKFLOW = ".github/workflows/cancel_on_pr_close.yml"
+CANCEL_PR_CLOSE_STEP = "Cancel queued/in-progress runs for closed PR branch"
+CANCEL_PR_STATE_SKIP_LINE = "Scheduled close cleanup: no PR-linked active runs; skipping PR-state lookup."
+CANCEL_PR_STATE_EMPTY_SELECTION = "repository(owner:$owner,name:$name){}}"
+
+# Stub gh_retry: log each GraphQL query (one line per call) and answer with an
+# OPEN state for every pullRequest alias the query asks for.
+_CANCEL_PR_STATE_GH_RETRY_STUB = """gh_retry()
+{
+	local stub_arg stub_query=""
+	for stub_arg in "$@"; do
+		case "${stub_arg}" in
+			query=*) stub_query="${stub_arg#query=}" ;;
+		esac
+	done
+	printf '%s\\n' "${stub_query}" >> "${CANCEL_TEST_CALLS_LOG}"
+	local stub_numbers
+	stub_numbers="$(grep -o 'pullRequest(number:[0-9]*' <<< "${stub_query}" | sed 's/.*://' || true)"
+	jq -n --arg nums "${stub_numbers}" '{data: {repository: ([$nums | split("\\n")[] | select(length > 0) | {key: ("pr_" + .), value: {number: tonumber, state: "OPEN"}}] | from_entries)}}'
+}
+"""
+
+
+def _cancel_pr_state_batches_function() -> str:
+	block = _step_block(_workflow_text(CANCEL_PR_CLOSE_WORKFLOW), CANCEL_PR_CLOSE_STEP)
+	marker = "          _cpr_fetch_pr_state_batches()\n"
+	assert block.count(marker) == 1, "cancel_on_pr_close.yml must define _cpr_fetch_pr_state_batches exactly once"
+	start = block.index(marker)
+	end = block.index("\n          }\n", start)
+	return textwrap.dedent(block[start:end + len("\n          }\n")])
+
+
+def _run_cancel_pr_state_batches(numbers_content: str) -> tuple[subprocess.CompletedProcess[str], list[str], str]:
+	assert shutil.which("jq") is not None, "jq is required for the cancel PR-state batch behavioural test"
+	assert shutil.which("bash") is not None, "bash is required for the cancel PR-state batch behavioural test"
+	function_text = _cancel_pr_state_batches_function()
+	with tempfile.TemporaryDirectory() as tempdir_name:
+		tempdir = Path(tempdir_name)
+		numbers_file = tempdir / "pr-numbers.txt"
+		numbers_file.write_bytes(numbers_content.encode("utf-8"))
+		output_file = tempdir / "pr-states.json"
+		calls_log = tempdir / "calls.log"
+		calls_log.write_text("", encoding="utf-8")
+		cleanup_dir = tempdir / "cleanup"
+		cleanup_dir.mkdir()
+		script = "\n".join(
+			(
+				'REPOSITORY="o/r"',
+				'cleanup_tmp_dir="${CANCEL_TEST_CLEANUP_DIR}"',
+				_CANCEL_PR_STATE_GH_RETRY_STUB,
+				function_text,
+				'_cpr_fetch_pr_state_batches "${CANCEL_TEST_NUMBERS_FILE}" "${CANCEL_TEST_OUTPUT_FILE}"',
+			)
+		)
+		env = os.environ.copy()
+		env.update(
+			{
+				"CANCEL_TEST_CLEANUP_DIR": str(cleanup_dir),
+				"CANCEL_TEST_NUMBERS_FILE": str(numbers_file),
+				"CANCEL_TEST_OUTPUT_FILE": str(output_file),
+				"CANCEL_TEST_CALLS_LOG": str(calls_log),
+			}
+		)
+		result = subprocess.run(
+			["bash", "-euo", "pipefail", "-c", script],
+			capture_output=True,
+			check=False,
+			cwd=tempdir,
+			env=env,
+			text=True,
+		)
+		calls = [line for line in calls_log.read_text(encoding="utf-8").splitlines() if line]
+		output_text = output_file.read_text(encoding="utf-8") if output_file.exists() else ""
+		return result, calls, output_text
+
+
+def test_cancel_pr_state_batches_static_guards() -> None:
+	function_text = _cancel_pr_state_batches_function()
+	assert "if ! grep -Eq '^[0-9]+$' \"${numbers_file}\" 2>/dev/null; then" in function_text
+	assert CANCEL_PR_STATE_SKIP_LINE in function_text
+	assert '[ "${alias_count}" -gt 0 ] || continue' in function_text
+	assert 'while IFS= read -r pr_number || [ -n "${pr_number}" ]; do' in function_text
+	early_return_at = function_text.index("if ! grep -Eq")
+	assert function_text.index("printf '{}\\n' > \"${output_file}\"") < early_return_at < function_text.index("split -l 50")
+	assert function_text.index('[ "${alias_count}" -gt 0 ] || continue') < function_text.index("gh_retry gh api graphql")
+
+
+def test_cancel_pr_state_batches_empty_numbers_file_makes_no_call() -> None:
+	result, calls, output_text = _run_cancel_pr_state_batches("")
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert calls == []
+	assert json.loads(output_text) == {}
+	assert CANCEL_PR_STATE_SKIP_LINE in result.stdout
+	assert "::warning::" not in result.stdout
+
+
+def test_cancel_pr_state_batches_non_numeric_only_makes_no_call() -> None:
+	result, calls, output_text = _run_cancel_pr_state_batches("abc\n\n12x\n")
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert calls == []
+	assert json.loads(output_text) == {}
+	assert CANCEL_PR_STATE_SKIP_LINE in result.stdout
+	assert "::warning::" not in result.stdout
+
+
+def test_cancel_pr_state_batches_reads_final_line_without_newline() -> None:
+	result, calls, output_text = _run_cancel_pr_state_batches("7\n42")
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert len(calls) == 1, calls
+	assert "pr_7:pullRequest(number:7)" in calls[0]
+	assert "pr_42:pullRequest(number:42)" in calls[0]
+	assert json.loads(output_text) == {"7": {"state": "OPEN"}, "42": {"state": "OPEN"}}
+	assert CANCEL_PR_STATE_SKIP_LINE not in result.stdout
+	assert "::warning::" not in result.stdout
+	# Control: the old non-empty path still makes one call and parses its result.
+	control, control_calls, control_output = _run_cancel_pr_state_batches("5\n")
+	assert control.returncode == 0, control.stdout + control.stderr
+	assert len(control_calls) == 1, control_calls
+	assert "pr_5:pullRequest(number:5)" in control_calls[0]
+	assert json.loads(control_output) == {"5": {"state": "OPEN"}}
+
+
+def test_cancel_pr_state_batches_skips_alias_free_batch() -> None:
+	numbers_content = "".join(f"x{index}\n" for index in range(50)) + "9\n"
+	result, calls, output_text = _run_cancel_pr_state_batches(numbers_content)
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert len(calls) == 1, calls
+	assert "pr_9:pullRequest(number:9)" in calls[0]
+	assert all(CANCEL_PR_STATE_EMPTY_SELECTION not in call for call in calls)
+	assert json.loads(output_text) == {"9": {"state": "OPEN"}}
+	assert "::warning::" not in result.stdout
+
+
 if __name__ == "__main__":
 	raise SystemExit(main())
