@@ -436,6 +436,9 @@ _dispatch_integration_judge_now() {
 # paths, branches, URLs, model output and credentials never reach the line.
 # Exit sites set RESOLVER_TERMINAL_EXIT_CLASS right before their `exit`;
 # rc 0 always records `ok`.
+# fp_tier and integration_sync (appended for wfopt-2026-11-28-2) are enum
+# tokens read from in-process variables, using in-helper defaults (`strict`
+# and `false`).
 RESOLVER_TERMINAL_EXIT_CLASS="other"
 RESOLVER_TERMINAL_ATTEMPTS=0
 RESOLVER_TERMINAL_ATTEMPT_MS=()
@@ -500,7 +503,7 @@ _resolver_terminal_attempt_begin() {
 _resolver_terminal_emit_record() {
   trap - EXIT
   set +e +u
-  local _rt_rc="$1" _rt_run_id _rt_run_attempt _rt_pr _rt_attempts _rt_ms _rt_entry _rt_class _rt_fp _rt_markers
+  local _rt_rc="$1" _rt_run_id _rt_run_attempt _rt_pr _rt_attempts _rt_ms _rt_entry _rt_class _rt_fp _rt_markers _rt_fp_tier _rt_integration_sync
   [[ "${_rt_rc}" =~ ^[0-9]+$ ]] || _rt_rc=1
   _resolver_terminal_attempt_end || true
   _rt_run_id="${GITHUB_RUN_ID:-}"
@@ -529,8 +532,17 @@ _resolver_terminal_emit_record() {
   [[ "${_rt_fp}" =~ ^[0-9]+$ ]] || _rt_fp=0
   _rt_markers="${_marker_count:-}"
   [[ "${_rt_markers}" =~ ^[0-9]+$ ]] || _rt_markers="unknown"
-  printf 'RESOLVER_TERMINAL run_id=%s run_attempt=%s pr=%s attempts=%s attempt_ms=%s exit_class=%s rc=%s fp_violations=%s markers=%s\n' \
-    "${_rt_run_id}" "${_rt_run_attempt}" "${_rt_pr}" "${_rt_attempts}" "${_rt_ms}" "${_rt_class}" "${_rt_rc}" "${_rt_fp}" "${_rt_markers}"
+  # Unset/empty tier means no tier was selected yet (early exit): strict is
+  # the effective default. Values outside the selector's enum print unknown.
+  _rt_fp_tier="${RESOLVER_FP_VERIFICATION_TIER:-strict}"
+  case "${_rt_fp_tier}" in
+    strict|ratio|count_only|warn_only) ;;
+    *) _rt_fp_tier="unknown" ;;
+  esac
+  _rt_integration_sync="false"
+  [ "${IS_INTEGRATION_SYNC:-false}" = "true" ] && _rt_integration_sync="true"
+  printf 'RESOLVER_TERMINAL run_id=%s run_attempt=%s pr=%s attempts=%s attempt_ms=%s exit_class=%s rc=%s fp_violations=%s markers=%s fp_tier=%s integration_sync=%s\n' \
+    "${_rt_run_id}" "${_rt_run_attempt}" "${_rt_pr}" "${_rt_attempts}" "${_rt_ms}" "${_rt_class}" "${_rt_rc}" "${_rt_fp}" "${_rt_markers}" "${_rt_fp_tier}" "${_rt_integration_sync}"
 }
 
 # EXIT trap — fires the dispatch on any non-zero exit from this
