@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/promote_main_cycle.sh:812-815 | severity=high | confidence=5\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash, minimax_minimax-m3]\n  PROBLEM: Any occurrence of @promote-candidate in a wrapper (line 813 `grep -q '@promote-candidate'` early continue) accepts it without checking its other reusable-workflow calls, so a wrapper mixing @promote-candidate and @main passes the pre-flight.\n  WHY: Severity disagreement: openai_gpt-6-luna said MAJOR (mapped to high), while z-ai_glm-5_3-flash and minimax_minimax-m3 said NIT because the old `grep -L` check had the same behavior and the PR did not worsen it. The highest severity is used.\n- scripts/promote_main_cycle.sh:808-818 | severity=high | confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The local-caller exception counts text matching `uses:` lines without checking that they are YAML reusable-workflow keys.\n  WHY: A wrapper with no reusable call but a multiline run block containing `uses: ./.github/workflows/example.yml` has equal nonzero counts and passes the exception, so pinned mode is enabled for a wrapper that is not a local caller.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- scripts/promote_main_cycle.sh:813 | severity=low | confidence=3\n  PROBLEM: A wrapper that names `@promote-candidate` on at least one `uses:` line is accepted without checking its other reusable-workflow calls, so a mixed wrapper passes `pin_preflight`. Severity was given as NIT.\n  WHY: The same gap existed in the prior `grep -L` check and is outside the PR's explicit scope. It is a hardening opportunity for a follow-up.\n- (Dropped as a false positive: the consensus BLOCKER from openai_gpt-6-luna on the real-wrapper test. `cd \"${REPO_ROOT}\"` at scripts/promote_main_cycle.sh:246-248 makes the test read the real workflows.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/promote_main_cycle.sh:812-814 | severity=high | confidence=5\n  PROBLEM: Any occurrence of @promote-candidate in a wrapper skips the remaining checks, even if another reusable-workflow call uses a different ref. Severity was given as MAJOR.\n  WHY: A wrapper calling one workflow at @promote-candidate and another at @main passes the pre-flight, so the cycle runs pinned mode despite an unpinned call.\n- scripts/promote_main_cycle.sh:808-818 | severity=high | confidence=4\n  PROBLEM: The local-caller exception counts text matching `uses:` lines without checking that they are YAML reusable-workflow keys. Severity was given as MAJOR.\n  WHY: A run block containing a `uses: ./.github/workflows/example.yml` line gives equal nonzero counts and passes the exception.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/promote_main_cycle.sh:812-815 | severity=low | confidence=3\n  PROBLEM: A wrapper that mentions `@promote-candidate` anywhere, including a comment or one pinned `uses:` line beside a call pinned to another ref, is accepted immediately without checking its remaining calls. Severity was given as NIT.\n  WHY: A future mixed wrapper would pass the pre-flight and defeat the pin guarantee. The semantics are pre-existing, since the old `grep -L` check had the same behavior, and no such wrapper exists in the current checkout. The reviewer suggests requiring every `pin_uses_any_re` line to carry `@promote-candidate`.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "15ab48ea302adeb274502815de76f2442a39ef46f0c23cd583626b2ce1725bca",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10296,
+    "run_id": "46189989310",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46189989310",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261128220327_03b93a69d3",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10296,
+    "run_id": "46189989310"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-11-28T22:03:27Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
