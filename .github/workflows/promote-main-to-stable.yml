@@ -203,8 +203,9 @@ jobs:
         run: echo "PROMOTE_CYCLE_RETRY_MARKER run=${GITHUB_RUN_ID}"
 
       # Same contract for a smoke gate that cancelled itself for a long runner
-      # wait (issue #10266): the poller retries it within the hour, at most
-      # PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX times per main tip. A gate
+      # wait (issue #10266): the poller retries it within the hour until
+      # PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX [cycle-retry] runs were created in
+      # the last 24 hours on any main tip (runner_wait_long retries count). A gate
       # cancelled by a person or another run gets cause=other and no marker.
       - name: Record runner-wait gate cancel for the poller retry
         if: steps.cycle.outputs.outcome == 'skipped:smoke_gate_cancelled' && steps.cycle.outputs.gate_cancel_cause == 'runner_wait'
