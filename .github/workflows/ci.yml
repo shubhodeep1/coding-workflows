@@ -2346,7 +2346,8 @@ jobs:
             tests/test_auto_decisions.py \
             tests/test_clarify_respond_standalone.py \
             tests/test_clarify_github_facts.py \
-            tests/test_clarify_sandbox_base_image_preseed.py
+            tests/test_clarify_sandbox_base_image_preseed.py \
+            tests/test_clarify_alert_triage_recommended_only.py
 
       # Moved from tests-release-and-log-analysis, which took 15m10s of its 20
       # minutes on main (run 40625105162, budget-watch issue #8245). The run's
