@@ -107,11 +107,14 @@ ROLES: tuple[str, ...] = (
 	"BEHAVIOURAL_SMOKE",
 	"PANEL_REVIEWER",
 	"CS_INVESTIGATE",
+	# Unattended /audit-plans run by the plan autopilot (#10091); write profile.
+	"PLAN_AUDIT",
+	"ISSUE_PR_AUDIT",
 )
 UTILITY_ROLES: tuple[str, ...] = ("LOG_SUMMARY", "RETRO", "MATERIALITY", "SUMMARISER", "BEHAVIOURAL_SMOKE")
 # Roles whose codex call runs `--sandbox read-only` today keep a read-only
 # tool set on Claude; every other role edits its checkout.
-READ_ROLES: tuple[str, ...] = ("CLARIFY", "CLARIFY_RESPOND", "SECURITY_JUDGE", "SECURITY_AUDIT", "WORKFLOW_HEAL", "UNBLOCK_JUDGE", "PANEL_REVIEWER", "CS_INVESTIGATE")
+READ_ROLES: tuple[str, ...] = ("CLARIFY", "CLARIFY_RESPOND", "SECURITY_JUDGE", "SECURITY_AUDIT", "WORKFLOW_HEAL", "UNBLOCK_JUDGE", "PANEL_REVIEWER", "CS_INVESTIGATE", "ISSUE_PR_AUDIT")
 
 LABEL_CODEX = "ai:codex"
 LABEL_ENGINE_CLAUDE = "ai:engine-claude"
@@ -212,7 +215,7 @@ class EngineError(ValueError):
 # The slot never runs Claude, so its role stays out of ROLES (which drives the
 # Claude role defaults and claude_engine.json normalisation).
 CHATGPT_ROLES: tuple[str, ...] = ("PANEL_REVIEWER_CHATGPT",)
-CHATGPT_SLOT_DEFAULTS: dict[str, str] = {"model": "gpt-6-sol", "replaces": "openai/gpt-6-luna", "reasoning": "xhigh"}
+CHATGPT_SLOT_DEFAULTS: dict[str, str] = {"model": "gpt-6.2-sol", "replaces": "openai/gpt-6-luna", "reasoning": "xhigh"}
 CHATGPT_MODEL_RE = re.compile(r"^[a-z0-9][a-z0-9.-]{0,63}$")
 CHATGPT_REPLACES_RE = re.compile(r"^[a-z0-9-]+/[a-z0-9._-]+$")
 CHATGPT_REASONING: tuple[str, ...] = ("none", "low", "medium", "high", "xhigh")

@@ -11,6 +11,14 @@
 #
 # Decision order (every exit is a logged, stable prefix):
 #   AUTO_RELEASE_SKIPPED reason=disabled          kill switch
+#   AUTO_RELEASE_SKIPPED reason=stable_hold_active to=<v>
+#                                                 rollback-stable.yml rolled the
+#                                                 tag back; only a deliberate
+#                                                 release clears the hold (#9342)
+#   AUTO_RELEASE_SKIPPED reason=stable_hold_unknown
+#                                                 the hold could not be read;
+#                                                 fail closed (a skipped tick
+#                                                 costs at most 6 hours)
 #   AUTO_RELEASE_SKIPPED reason=up_to_date        branch tip == tag commit
 #   AUTO_RELEASE_SKIPPED reason=branch_not_ahead   branch is behind or diverged
 #                                                 from the tag; fail closed
@@ -28,8 +36,9 @@
 #                                                 recently and the Actions
 #                                                 queue is deep; a new cycle
 #                                                 would wait on the same queue
-#   AUTO_RELEASE_SKIPPED reason=runner_wait_long  the oldest live queued run of
-#                                                 this repository has waited
+#   AUTO_RELEASE_SKIPPED reason=runner_wait_long  the oldest queued job of a live
+#                                                 queued run of this repository
+#                                                 has waited
 #                                                 RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES
 #                                                 or longer; a new cycle would
 #                                                 time out on the same wait
@@ -38,8 +47,10 @@
 #
 # Runner-wait check (issue #10037): after every check above and before the
 # dispatch, the script measures the current runner wait as the age of the
-# oldest live `queued` run of this repository (runs older than
-# ZOMBIE_RUN_MAX_QUEUED_HOURS are wedged and left out) and skips the tick
+# oldest `queued` job in the oldest 3 live `queued` runs of this repository
+# (issue #10181: a run held by a concurrency group has no jobs and does not
+# count; runs older than ZOMBIE_RUN_MAX_QUEUED_HOURS are wedged and left
+# out) and skips the tick
 # with runner_wait_long while it is RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES or
 # longer (0 turns the check off). Bound (AD-2): once the newest gate run on
 # the stable branch (any status) is at least
@@ -48,7 +59,7 @@
 # (AUTO_RELEASE_RUNNER_WAIT_CHECK outcome=bound_reached), so a long queue
 # holds a release for at most one window. Costs 0 reads when disabled or the
 # bound is reached, otherwise 1 (2 when more than 100 runs are queued in the
-# window). Fail open: a failed read dispatches as before
+# window) plus at most 3 jobs reads. Fail open: a failed read dispatches as before
 # (AUTO_RELEASE_RUNNER_WAIT_CHECK outcome=read_failed).
 #
 # Runner-queue back-off: every gate cycle files five to nine fixture issues and
@@ -103,7 +114,8 @@
 # hotfix on `stable` is such a move) or for a human re-run. Attempts are
 # counted from the 30 most recent gate runs the workflow-runs read returns.
 #
-# API calls per run (§15): 2 ref reads (+1 to dereference an annotated tag),
+# API calls per run (§15): 1 contents read (the stable hold,
+# scripts/stable_hold.sh read), 2 ref reads (+1 to dereference an annotated tag),
 # 1 compare, 3 workflow-runs lists (the release gate, promote-main-to-stable,
 # and the legacy mark-stable path), at most 1 dispatch, plus at most 1
 # release-blocker report (`POST repos/<self>/dispatches`) per tick. The
@@ -153,6 +165,8 @@
 #   AUTO_RELEASE_STABLE_WORKFLOW_FILE   default test-and-mark-stable.yml
 #   AUTO_RELEASE_STABLE_MAX_ATTEMPTS    default 3 (failed gate runs per tip
 #                                       before the tip is held)
+#   STABLE_HOLD_BRANCH / STABLE_HOLD_FILE  read by scripts/stable_hold.sh
+#                                       (defaults ai/stable-hold, stable-hold.json)
 #   RELEASE_BLOCKER_HEAL_ENABLED        default true (kill switch for the
 #                                       release-blocker reporters)
 #   RELEASE_BLOCKER_GATE_FAILED_MIN_AGE_SECS  default 86400
@@ -177,7 +191,7 @@
 #   AUTO_RELEASE_STABLE_FIXTURE_CLEANUP_MAX
 #                                       default 30 (fixtures closed per tick)
 #   RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES
-#                                       default 30 (oldest live queued run age
+#                                       default 30 (oldest queued job wait
 #                                       at or above which the tick skips with
 #                                       runner_wait_long; 0 disables the check)
 #   GITHUB_OUTPUT                       receives dispatched=/sha=
@@ -593,6 +607,21 @@ if ! is_truthy "${AUTO_RELEASE_STABLE_ENABLED}"; then
 	skip_release disabled
 fi
 
+# Stable rollback hold (#9342): after rollback-stable.yml moved the tag back,
+# releasing the branch would re-ship the regression. `unknown`, a failing or
+# missing helper and any unexpected output all skip (fail closed).
+stable_hold_line="$(bash "${SCRIPT_DIR}/stable_hold.sh" read || true)"
+case "${stable_hold_line}" in
+	inactive) ;;
+	"active "*)
+		stable_hold_to="${stable_hold_line#active }"
+		[[ "${stable_hold_to}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || skip_release stable_hold_unknown
+		echo "::warning::A stable rollback hold is active (stable rolled back to ${stable_hold_to}); a deliberate release clears it."
+		skip_release stable_hold_active "to=${stable_hold_to}"
+		;;
+	*) skip_release stable_hold_unknown ;;
+esac
+
 branch_tip="$(gh_retry gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/${AUTO_RELEASE_STABLE_BRANCH}" | jq -r '.object.sha // empty')"
 if ! [[ "${branch_tip}" =~ ^[0-9a-f]{40}$ ]]; then
 	echo "::error::Could not resolve branch ${AUTO_RELEASE_STABLE_BRANCH} on ${GITHUB_REPOSITORY}."
@@ -851,12 +880,16 @@ else
 		rw_result="$(release_gate_oldest_queued_wait "${GITHUB_REPOSITORY}" "${RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES}" "${zq_cutoff}" 2>/dev/null || true)"
 		rw_outcome="$(printf '%s' "${rw_result}" | sed -n 's/^outcome=\([a-z_]*\) .*/\1/p' | head -n 1)"
 		rw_oldest_min="$(printf '%s' "${rw_result}" | sed -n 's/.* oldest_queued_min=\([0-9]*\) .*/\1/p' | head -n 1)"
-		rw_calls="$(printf '%s' "${rw_result}" | sed -n 's/.* calls=\([0-9]*\)$/\1/p' | head -n 1)"
+		# Issue #10181: `runs_unread=<n>` may follow `calls=`, so neither
+		# pattern is anchored at the end of the line.
+		rw_calls="$(printf '%s' "${rw_result}" | sed -n 's/.* calls=\([0-9]*\).*/\1/p' | head -n 1)"
+		rw_runs_unread="$(printf '%s' "${rw_result}" | sed -n 's/.* runs_unread=\([0-9]*\).*/\1/p' | head -n 1)"
+		[[ "${rw_runs_unread}" =~ ^[0-9]+$ ]] || rw_runs_unread=""
 		if [ "${rw_outcome}" = "long" ] && [[ "${rw_oldest_min}" =~ ^[0-9]+$ ]] && [ "${rw_oldest_min}" -ge "${RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES}" ]; then
-			echo "::warning::The oldest live queued run of ${GITHUB_REPOSITORY} has waited ${rw_oldest_min} minute(s) for a runner (limit ${RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES}); not starting a gate cycle that would time out on the same wait."
+			echo "::warning::The oldest queued job of ${GITHUB_REPOSITORY} has waited ${rw_oldest_min} minute(s) for a runner (limit ${RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES}); not starting a gate cycle that would time out on the same wait."
 			skip_release runner_wait_long "oldest_queued_min=${rw_oldest_min} max=${RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES} sha=${branch_tip} last_run=${rw_last_run_id} last_age_hours=${rw_last_age_hours} window_hours=${AUTO_RELEASE_STABLE_QUEUE_BACKOFF_HOURS}"
 		elif [ "${rw_outcome}" = "short" ] || [ "${rw_outcome}" = "long" ]; then
-			echo "AUTO_RELEASE_RUNNER_WAIT_CHECK outcome=clear max=${RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES} calls=${rw_calls:-0}"
+			echo "AUTO_RELEASE_RUNNER_WAIT_CHECK outcome=clear max=${RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES} calls=${rw_calls:-0}${rw_runs_unread:+ runs_unread=${rw_runs_unread}}"
 		else
 			echo "::warning::AUTO_RELEASE_RUNNER_WAIT_CHECK outcome=read_failed calls=${rw_calls:-0} — dispatching without the runner-wait check."
 		fi
