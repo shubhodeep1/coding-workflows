@@ -1229,7 +1229,10 @@ _pr_head_ci_runs_pending()
 # outcome=deferred pr= head= gate_run= gate_age_min= max=` line and one
 # `REVIEW_FINAL_CI pr= head= outcome=deferred reason=release_gate_active` line.
 # A gate at or past the bound logs outcome=bound_reached and an unreadable
-# input logs outcome=runs_unreadable; both dispatch (fail-open). No API call.
+# input logs outcome=runs_unreadable; both dispatch (fail-open). A caller that
+# has no listing sets PR_FINAL_CI_RELEASE_GATE_RUNS_UNREAD=1 instead: a
+# full-suite dispatch then logs outcome=runs_unread pr= head= (bound > 0
+# only) and dispatches. No API call.
 # Outputs: PR_FINAL_CI_OUTCOME = dispatched | exists | disabled | deferred |
 # dispatch_failed | invalid_input; PR_FINAL_CI_REASON = the decision's reason
 # token (in_flight, success, failure, no_run, ci_wiring_behind,
@@ -1418,7 +1421,9 @@ _pr_ensure_final_ci()
 	# Release-gate hold (issue #10266): a full run takes about 45 jobs of the
 	# account's runner pool, so while a release gate runs it waits for the
 	# next tick. Only the caller's own run listing is read (no API call).
-	if [ -n "${PR_FINAL_CI_RELEASE_GATE_RUNS_JSON:-}" ]; then
+	# PR_FINAL_CI_RELEASE_GATE_RUNS_UNREAD=1: the caller could not supply its
+	# run listing; logged here so only a full-suite dispatch reports it.
+	if [ -n "${PR_FINAL_CI_RELEASE_GATE_RUNS_JSON:-}" ] || [ "${PR_FINAL_CI_RELEASE_GATE_RUNS_UNREAD:-}" = "1" ]; then
 		local final_ci_gate_max="${RELEASE_GATE_FINAL_CI_HOLD_MAX_MINUTES:-300}" final_ci_gate_found="" final_ci_gate_rc=0
 		local final_ci_gate_run="" final_ci_gate_age=""
 		if ! [[ "${final_ci_gate_max}" =~ ^[0-9]{1,5}$ ]]; then
@@ -1426,7 +1431,9 @@ _pr_ensure_final_ci()
 			final_ci_gate_max=300
 		fi
 		final_ci_gate_max=$((10#${final_ci_gate_max}))
-		if [ "${final_ci_gate_max}" -gt 0 ]; then
+		if [ "${final_ci_gate_max}" -gt 0 ] && [ -z "${PR_FINAL_CI_RELEASE_GATE_RUNS_JSON:-}" ]; then
+			echo "RELEASE_GATE_FINAL_CI_HOLD outcome=runs_unread pr=${pr} head=${sha}"
+		elif [ "${final_ci_gate_max}" -gt 0 ]; then
 			final_ci_gate_found="$(_pr_final_ci_release_gate_active "${PR_FINAL_CI_RELEASE_GATE_RUNS_JSON}")" || final_ci_gate_rc=$?
 			if [ "${final_ci_gate_rc}" -eq 0 ]; then
 				final_ci_gate_run="${final_ci_gate_found%% *}"
@@ -1463,7 +1470,8 @@ _pr_ensure_final_ci()
 # a JSON array of workflow runs (or an object with a `workflow_runs` array).
 # Prints `<run id> <age minutes>` for the newest queued / in_progress /
 # requested / pending / waiting run whose `.path` (before any `@`) is
-# .github/workflows/test-and-mark-stable.yml and whose `created_at` parses.
+# .github/workflows/test-and-mark-stable.yml, optionally behind an
+# `<owner>/<repo>/` prefix, and whose `created_at` parses.
 # Returns 0 when there is one, 1 when there is none, 2 when the input is not
 # such JSON. No API call.
 _pr_final_ci_release_gate_active()
@@ -1474,7 +1482,8 @@ _pr_final_ci_release_gate_active()
 	fi
 	rga_found="$(printf '%s' "${rga_runs}" | jq -r '(if type == "array" then . else .workflow_runs end)
 		| [.[]? | select(type == "object")
-			| select(((.path // "") | tostring | split("@")[0]) == ".github/workflows/test-and-mark-stable.yml")
+			| select((.path // "") | tostring | split("@")[0]
+				| . == ".github/workflows/test-and-mark-stable.yml" or endswith("/.github/workflows/test-and-mark-stable.yml"))
 			| select(((.status // "") | tostring) as $s | ["queued", "in_progress", "requested", "pending", "waiting"] | index($s))
 			| select((.id // "") | tostring | test("^[0-9]{1,20}$"))
 			| {id: (.id | tostring), t: ((.created_at // "") | tostring | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601?)}

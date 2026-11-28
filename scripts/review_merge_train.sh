@@ -3095,12 +3095,15 @@ _mt_merge_lease_tick_multi()
 # (_MT_LEASE_RUNS_STATE=ok) it is passed as PR_FINAL_CI_RELEASE_GATE_RUNS_JSON,
 # so a full final CI waits while a test-and-mark-stable.yml run is active
 # (outcome deferred, return 1: the next tick decides again). The cache is
-# never filled for the hold: issue #10266 allows no added API call per tick,
-# so a cache nothing filled earlier in this tick (state "": a free lease with
-# no holder check, priority-lane check or release pass) or a failed listing
-# (state "failed") logs `RELEASE_GATE_FINAL_CI_HOLD outcome=runs_unread pr=
-# head=` and dispatches as before (fail-open). With
-# RELEASE_GATE_FINAL_CI_HOLD_MAX_MINUTES at 0 (hold off) no hold line is
+# never filled for the hold: issue #10266 allows no added API call per tick.
+# It is filled only by an earlier step of the same tick (holder revoke / idle
+# checks, a non-empty priority lane, the release pass); every other tick,
+# including the common healthy-holder tick and a free lease with an empty
+# merge-train queue, and a failed listing (state "failed") pass
+# PR_FINAL_CI_RELEASE_GATE_RUNS_UNREAD=1: a full-suite dispatch then logs
+# `RELEASE_GATE_FINAL_CI_HOLD outcome=runs_unread pr= head=` and dispatches as
+# before (fail-open); docs-only and sync-quick dispatches log no hold line.
+# With RELEASE_GATE_FINAL_CI_HOLD_MAX_MINUTES at 0 (hold off) no hold line is
 # logged. Sets
 # MT_LEASE_FINAL_CI_GATE_HELD=1 (0 otherwise, reset on every call) when the
 # gate held the dispatch, so both callers stop trying later waiters of that
@@ -3109,7 +3112,7 @@ MT_LEASE_FINAL_CI_GATE_HELD=0
 _mt_merge_lease_ready_final_ci()
 {
 	local rfc_pr="${1:-}" rfc_sha="${2:-}" rfc_ref="${3:-}" rfc_repo="${4:-}" rfc_wf="${REVIEW_FINAL_CI_WORKFLOW:-}" rfc_runs="" rfc_decision=""
-	local rfc_gate_runs=""
+	local rfc_gate_runs="" rfc_gate_unread=""
 	MT_LEASE_FINAL_CI_GATE_HELD=0
 	[ -n "${rfc_wf}" ] || return 1
 	[ "${MERGE_LEASE_FINAL_CI_STATE:-}" = "absent" ] || return 1
@@ -3124,12 +3127,14 @@ _mt_merge_lease_ready_final_ci()
 	[ "${rfc_decision}" = "dispatch no_run" ] || return 1
 	# Issue #10266: only a cache this tick already filled is read (see the
 	# header); no listing is made for the hold.
+	# An unfilled cache is reported by _pr_ensure_final_ci (runs_unread), and
+	# only when it reaches the full-suite dispatch the hold applies to.
 	if [ "${_MT_LEASE_RUNS_STATE:-}" = "ok" ] && [ -n "${_MT_LEASE_RUNS_JSON:-}" ]; then
 		rfc_gate_runs="${_MT_LEASE_RUNS_JSON}"
-	elif ! [[ "${RELEASE_GATE_FINAL_CI_HOLD_MAX_MINUTES:-300}" =~ ^0+$ ]]; then
-		_mt_log "RELEASE_GATE_FINAL_CI_HOLD outcome=runs_unread pr=${rfc_pr} head=${rfc_sha}"
+	else
+		rfc_gate_unread=1
 	fi
-	PR_FINAL_CI_RELEASE_GATE_RUNS_JSON="${rfc_gate_runs}" PR_FINAL_CI_RUNS_JSON="${rfc_runs}" PR_CHECKS_REPOSITORY="${MT_REPO}" _pr_ensure_final_ci "${MT_REPO}" "${rfc_pr}" "${rfc_sha}" "${rfc_ref}" || return 1
+	PR_FINAL_CI_RELEASE_GATE_RUNS_UNREAD="${rfc_gate_unread}" PR_FINAL_CI_RELEASE_GATE_RUNS_JSON="${rfc_gate_runs}" PR_FINAL_CI_RUNS_JSON="${rfc_runs}" PR_CHECKS_REPOSITORY="${MT_REPO}" _pr_ensure_final_ci "${MT_REPO}" "${rfc_pr}" "${rfc_sha}" "${rfc_ref}" || return 1
 	if [ "${PR_FINAL_CI_OUTCOME:-}" = "deferred" ] && [ "${PR_FINAL_CI_REASON:-}" = "release_gate_active" ]; then
 		MT_LEASE_FINAL_CI_GATE_HELD=1
 		return 1

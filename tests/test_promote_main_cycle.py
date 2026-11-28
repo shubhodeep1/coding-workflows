@@ -2243,12 +2243,18 @@ def test_retry_check_gate_cancel_cap_per_tip() -> None:
 	proc, final = _retry_check({"self_runs": three_on_tip, "self_run_jobs": {"883": _cancel_marker_jobs()}}, {"PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX": "4"})
 	assert "PROMOTE_CYCLE_RETRY outcome=dispatched after_run=883 age_min=120 reason=gate_runner_wait_cancel" in proc.stdout
 	assert len(final["dispatches"]) == 1
-	# Retries older than 24 h do not count.
+	# Retries older than 24 h on other tips do not count.
 	other = "8" * 40
-	mixed = [retry(880, 30 * 60), retry(881, 26 * 60), retry(882, 250), retry(883, 120)]
+	mixed = [retry(880, 30 * 60, head=other), retry(881, 26 * 60, head=other), retry(882, 250), retry(883, 120)]
 	proc, final = _retry_check({"self_runs": mixed, "self_run_jobs": {"883": _cancel_marker_jobs()}})
 	assert "PROMOTE_CYCLE_RETRY outcome=dispatched after_run=883 age_min=120 reason=gate_runner_wait_cancel" in proc.stdout
 	assert len(final["dispatches"]) == 1
+	# Per tip: retries on the same tip count at any age, so a main that stays
+	# put for days is not retried 3 more times every 24 h.
+	same_tip = [retry(880, 30 * 60), retry(881, 26 * 60), retry(882, 250), retry(883, 120)]
+	proc, final = _retry_check({"self_runs": same_tip, "self_run_jobs": {"883": _cancel_marker_jobs()}})
+	assert f"PROMOTE_CYCLE_RETRY outcome=cap_reached reason=gate_runner_wait_cancel after_run=883 head={TIP[:12]} retries=4 max=3\n" in proc.stdout
+	assert not final.get("dispatches")
 	# Retries on other tips count: each retry runs on main's tip at dispatch,
 	# so a moving main must not restart the count.
 	moving = [retry(881, 400, head="7" * 40), retry(882, 250, head=other), retry(883, 120)]

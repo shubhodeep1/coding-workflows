@@ -169,8 +169,9 @@
 #                                       poller retries after a gate runner-wait
 #                                       self-cancel: [cycle-retry] runs created in
 #                                       the last 24 h on any main tip (retries run on
-#                                       the tip of their dispatch); 1-99, any other
-#                                       value warns and uses 3
+#                                       the tip of their dispatch), and on the
+#                                       newest cycle run's tip at any age; 1-99,
+#                                       any other value warns and uses 3
 #                                       and when a release-blocker report is not delivered
 #   RELEASE_BLOCKER_HEAL_ENABLED        default true (kill switch for the
 #                                       release-blocker reporters below)
@@ -1856,12 +1857,14 @@ release_blocker_on_skip()
 # last 24 h, on any main tip (each retry runs on the tip of its dispatch, so a
 # per-head count would restart whenever main moves; runner_wait_long retries
 # count too), counted from the runs listing above (per_page=100, no extra
-# call), it logs outcome=cap_reached and dispatches nothing. The
-# runner_wait_long path itself is unchanged and uncapped.
+# call), it logs outcome=cap_reached and dispatches nothing. The same cap
+# also applies to the [cycle-retry] runs of the newest cycle run's head, of any
+# age in that listing (per tip), so retries= is the larger of the two counts.
+# The runner_wait_long path itself is unchanged and uncapped.
 promote_cycle_retry_check()
 {
 	local rc_runs="" rc_active="" rc_fields="" rc_id="" rc_status="" rc_conclusion="" rc_updated="" rc_age="" rc_jobs="" rc_marker=""
-	local rc_head="" rc_cancel_marker="" rc_reason="" rc_tip_retries=""
+	local rc_head="" rc_cancel_marker="" rc_reason="" rc_tip_retries="" rc_head_full="" rc_head_retries="0"
 	local rc_cutoff="0" rc_def="" rc_wait="" rc_wait_outcome="" rc_wait_min=""
 	if ! is_truthy "${PROMOTE_CYCLE_ENABLED}"; then
 		echo "PROMOTE_CYCLE_RETRY outcome=disabled reason=cycle_disabled"
@@ -1935,12 +1938,29 @@ promote_cycle_retry_check()
 		# that never clears could start a gate every hour. Every [cycle-retry]
 		# run created in the last 24 h counts, the retries of runner_wait_long
 		# skips included (the listing carries no step data). head= in the
-		# cap line is the newest cycle run's head, for context only.
+		# cap line is the newest cycle run's head.
+		# Per tip as well (issue #10266 acceptance "at most 3 times for one
+		# tip"): [cycle-retry] runs on that head in the same listing, of any
+		# age, so a main that stays put for days cannot get 3 more retries
+		# every 24 h. The cap applies when either count reaches it; no call
+		# is added. An unusable head skips only the per-tip count.
+		rc_head_full=""
+		[[ "${rc_head:-}" =~ ^[0-9a-f]{40}$ ]] && rc_head_full="${rc_head}"
 		rc_head="$(printf '%s' "${rc_head:-}" | tr -cd '0-9a-f' | cut -c1-12)"
 		rc_tip_retries="$(printf '%s' "${rc_runs}" | jq -r --arg retry_title "${PROMOTE_CYCLE_RETRY_TITLE}" '[.workflow_runs[]? | select(.event == "workflow_dispatch" and (.display_title // "") == $retry_title) | select((((.created_at // "") | tostring | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601?) // 0) > (now - 86400))] | length' 2>/dev/null || true)"
 		if ! [[ "${rc_tip_retries}" =~ ^[0-9]+$ ]]; then
 			echo "PROMOTE_CYCLE_RETRY outcome=read_failed lookup=runs run=${rc_id} reason=${rc_reason}"
 			return 0
+		fi
+		if [ -n "${rc_head_full}" ]; then
+			rc_head_retries="$(printf '%s' "${rc_runs}" | jq -r --arg retry_title "${PROMOTE_CYCLE_RETRY_TITLE}" --arg head "${rc_head_full}" '[.workflow_runs[]? | select(.event == "workflow_dispatch" and (.display_title // "") == $retry_title and (.head_sha // "") == $head)] | length' 2>/dev/null || true)"
+			if ! [[ "${rc_head_retries}" =~ ^[0-9]+$ ]]; then
+				echo "PROMOTE_CYCLE_RETRY outcome=read_failed lookup=runs run=${rc_id} reason=${rc_reason}"
+				return 0
+			fi
+			if [ "${rc_head_retries}" -gt "${rc_tip_retries}" ]; then
+				rc_tip_retries="${rc_head_retries}"
+			fi
 		fi
 		if [ "${rc_tip_retries}" -ge "${PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX}" ]; then
 			echo "PROMOTE_CYCLE_RETRY outcome=cap_reached reason=${rc_reason} after_run=${rc_id} head=${rc_head:-unknown} retries=${rc_tip_retries} max=${PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX}"

@@ -1909,6 +1909,8 @@ def test_release_gate_hold_helper_return_codes(fake_gh) -> None:
 		(json.dumps({"workflow_runs": [_gate_run(3, run_id=6, path=GATE_PATH)]}), "rc=0 out=6 3"),
 		(json.dumps([dict(_gate_run(3), created_at="bad")]), "rc=1 out="),
 		(json.dumps([dict(_gate_run(3), id="x;y")]), "rc=1 out="),
+		(json.dumps([_gate_run(3, run_id=7, path="owner/repo/" + GATE_PATH + "@refs/heads/main")]), "rc=0 out=7 3"),
+		(json.dumps([_gate_run(3, run_id=8, path="owner/repo/.github/workflows/test-and-mark-stable.yml.bak")]), "rc=1 out="),
 		("[]", "rc=1 out="),
 		("{}", "rc=2 out="),
 		("oops", "rc=2 out="),
@@ -1916,3 +1918,25 @@ def test_release_gate_hold_helper_return_codes(fake_gh) -> None:
 		result, calls = fake_gh(LIB_PRELUDE + body, {}, {"RUNS": runs})
 		assert expected in result.stdout, (runs, result.stdout, result.stderr)
 		assert calls == []
+
+
+def test_runs_unread_is_logged_only_for_a_full_suite_dispatch(fake_gh) -> None:
+	# A caller without a run listing (PR_FINAL_CI_RELEASE_GATE_RUNS_UNREAD=1):
+	# the full suite logs runs_unread and dispatches; docs-only and sync-quick
+	# dispatches, which the hold never applies to, log no hold line.
+	no_run = {RUNS_KEY: {"body": {"workflow_runs": []}}}
+	unread = {"PR_FINAL_CI_RELEASE_GATE_RUNS_UNREAD": "1"}
+	result, calls = _ensure(fake_gh, no_run, env=unread)
+	assert f"RELEASE_GATE_FINAL_CI_HOLD outcome=runs_unread pr=7 head={SHA}" in result.stdout, result.stdout + result.stderr
+	assert "rc=0 outcome=dispatched" in result.stdout
+	assert len(_dispatches(calls)) == 1
+	docs = {**no_run, f"repos/{REPO}/pulls/7/files": {"body": [{"filename": "docs/plans/x-plan.md"}]}}
+	result, calls = _ensure(fake_gh, docs, env=unread)
+	assert "RELEASE_GATE_FINAL_CI_HOLD" not in result.stdout, result.stdout
+	assert [d[-1] for d in _dispatches(calls)] == ["docs_only=true"]
+	result, calls = _ensure(fake_gh, no_run, env={**unread, "PR_FINAL_CI_SYNC_QUICK": "true"})
+	assert "RELEASE_GATE_FINAL_CI_HOLD" not in result.stdout, result.stdout
+	assert [d[-1] for d in _dispatches(calls)] == ["sync_quick=true"]
+	result, calls = _ensure(fake_gh, no_run, env={**unread, "RELEASE_GATE_FINAL_CI_HOLD_MAX_MINUTES": "0"})
+	assert "RELEASE_GATE_FINAL_CI_HOLD" not in result.stdout, result.stdout
+	assert len(_dispatches(calls)) == 1
