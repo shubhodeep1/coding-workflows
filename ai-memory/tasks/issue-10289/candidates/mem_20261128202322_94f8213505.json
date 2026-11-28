@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: The fix needs `scripts/review_conflict_resolve.sh` and `scripts/workflow_failure_heal.py`, and neither is in this heal issue's scope marker. How should scope be handled?\nChoices:\nA. Approve widening scope to `scripts/review_conflict_resolve.sh` and `scripts/workflow_failure_heal.py`, plus tests and a changelog fragment. Add `prompts/conflict-resolver-retry-provenance-prelude.txt` only if Q2 changes the prompt. The plan will be held at the heal scope gate for your explicit grant. (RECOMMENDED)\nB. Stay strictly inside the marker (the two workflow YAMLs, tests and changelog only). Note: the YAML can't see the script's internal exit class, so this can't cleanly set the named non-retryable reason. Expect a weaker or partial fix. **Note:** incompatible with Q2:B and Q2:C, because both edit files outside the marker.\nC. Close this heal issue and file a fresh, normally scoped (non-heal) issue for the same fix.\nQ2: Should this change also loosen the provenance gate (optional fix 2), or only stop the retry loop (fix 1)?\nChoices:\nA. Fix 1 only: add the named non-retryable reason `conflict_resolver_provenance_foreign_hunks`, written only when `IS_INTEGRATION_SYNC != true`. Also add it to `NON_RETRYABLE_FAILURE_REASONS`, add a per-reason remediation entry pointing at the provenance report, and add regression tests. The gate's behaviour stays exactly as it is. (RECOMMENDED)\nB. Fix 1 plus fix 2: the gate also accepts a line that is a character-level union of an ours line and a theirs line derived from the same stage-1 line, reusing the `_is_must_contain_resolver_union_merge_false_positive` logic. It ships with accept and reject tests. Note: it is unconfirmed that the 4 regions are such unions.\nC. Fix 1 plus a prompt-only change: edit the retry prelude so it no longer tells the model to keep merged lines, and make it describe the human-escalation outcome accurately instead. The gate logic stays unchanged.",
+  "fingerprint": "79e09490b302946944585e85142d0d52697d49eec9066be8217a2d0107dadbf0",
+  "lineage": {
+    "issue_number": 10289,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "46185258412",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46185258412",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261128202322_94f8213505",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10289,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "46185258412"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #10289 needs clarification",
+  "timestamps": {
+    "created_at": "2026-11-28T20:23:22Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
