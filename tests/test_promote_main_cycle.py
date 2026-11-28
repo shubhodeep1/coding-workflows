@@ -1004,6 +1004,8 @@ def test_pin_skips_when_a_wrapper_without_the_ref_is_not_a_pure_local_caller() -
 	cases = {
 		# A local call beside a call of another ref.
 		"internal-mixed.yml": LOCAL_CALLER_WRAPPER + "  other:\n    uses: o/r/.github/workflows/plan.yml@main\n",
+		# A @promote-candidate call beside a call of another ref.
+		"internal-pinned-mixed.yml": "jobs:\n  r:\n    uses: o/r/.github/workflows/review_autofix.yml@promote-candidate\n  p:\n    uses: o/r/.github/workflows/plan.yml@main\n",
 		# A quoted call of another ref.
 		"internal-quoted.yml": "jobs:\n  p:\n    uses: \"o/r/.github/workflows/plan.yml@main\"\n",
 		# No reusable-workflow call at all.

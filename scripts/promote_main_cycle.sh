@@ -803,19 +803,20 @@ pin_preflight()
 	# commit and is not part of the pinned pipeline, so it does not have to
 	# name promote-candidate (internal-sync-ai-labels.yml; the same exception
 	# as INTERNAL_LOCAL_CALLERS in tests/test_promote_candidate_follow.py).
-	# Any other wrapper without the ref keeps the cycle unpinned, and the log
-	# names it.
+	# Every reusable-workflow call of a wrapper must be local or name
+	# @promote-candidate, and a wrapper needs at least one such call: a
+	# wrapper mixing a @promote-candidate call with a call at another ref
+	# (e.g. @main) keeps the cycle unpinned too, and the log names it.
 	local pin_uses_any_re="^[[:space:]]*(-[[:space:]]+)?uses:[[:space:]]*[\"']?[^[:space:]#]*\.github/workflows/"
 	local pin_uses_local_re="^[[:space:]]*(-[[:space:]]+)?uses:[[:space:]]*[\"']?\./\.github/workflows/"
-	local pin_uses_all pin_uses_local
+	local pin_uses_all pin_uses_other
 	unpinned=""
 	for name in "${wrappers[@]}"; do
-		if grep -q '@promote-candidate' "${name}" 2>/dev/null; then
-			continue
-		fi
 		pin_uses_all="$(grep -cE "${pin_uses_any_re}" "${name}" 2>/dev/null || true)"
-		pin_uses_local="$(grep -cE "${pin_uses_local_re}" "${name}" 2>/dev/null || true)"
-		if [ "${pin_uses_all:-0}" -gt 0 ] && [ "${pin_uses_all}" = "${pin_uses_local}" ]; then
+		# Calls that are neither local nor at @promote-candidate. An
+		# unreadable wrapper gives an empty pin_uses_all and stays rejected.
+		pin_uses_other="$(grep -E "${pin_uses_any_re}" "${name}" 2>/dev/null | grep -vE "${pin_uses_local_re}" | grep -vc '@promote-candidate' || true)"
+		if [ "${pin_uses_all:-0}" -gt 0 ] && [ "${pin_uses_other:-1}" = "0" ]; then
 			continue
 		fi
 		unpinned="${name}"

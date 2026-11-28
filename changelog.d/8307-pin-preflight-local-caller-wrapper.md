@@ -14,4 +14,4 @@ What this means for operators: the next promote cycle should log `PROMOTE_CYCLE_
 
 ### For contributors
 
-A wrapper is exempt only when it has one or more `uses:` lines that name a `.github/workflows/` file and every one of them starts with `./`. A wrapper with a call at another ref, or with no reusable-workflow call at all, still keeps the cycle unpinned. `test_real_wrappers_and_support_pass_the_pin_preflight` in `tests/test_promote_main_cycle.py` runs the pre-flight against the repository's own workflow files, so a new wrapper that it rejects fails CI.
+A wrapper is exempt only when it has one or more `uses:` lines that name a `.github/workflows/` file and every one of them starts with `./`. A wrapper with a call at another ref, or with no reusable-workflow call at all, still keeps the cycle unpinned; this now includes a wrapper that names `@promote-candidate` on one call and another ref on a second call, which the old check accepted. `test_real_wrappers_and_support_pass_the_pin_preflight` in `tests/test_promote_main_cycle.py` runs the pre-flight against the repository's own workflow files, so a new wrapper that it rejects fails CI.
