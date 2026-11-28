@@ -933,7 +933,7 @@ PIN_REUSABLE = (
 PIN_ADVANCED = "4" * 40
 
 
-def _pinned_repo(tmp: Path, *, wrappers_pinned: bool = True, support_pinned: bool = True) -> Path:
+def _pinned_repo(tmp: Path, *, wrappers_pinned: bool = True, support_pinned: bool = True, extra_wrappers: dict[str, str] | None = None) -> Path:
 	"""A copy of the script in a fixture repo whose workflow files the pre-flight reads."""
 	repo = tmp / "repo"
 	(repo / "scripts").mkdir(parents=True)
@@ -948,6 +948,8 @@ def _pinned_repo(tmp: Path, *, wrappers_pinned: bool = True, support_pinned: boo
 	(workflows / "internal-review.yml").write_text("jobs:\n  r:\n    uses: o/r/.github/workflows/review_autofix.yml@promote-candidate\n", encoding="utf-8")
 	ref = "main" if not wrappers_pinned else "promote-candidate"
 	(workflows / "internal-plan.yml").write_text(f"jobs:\n  p:\n    uses: o/r/.github/workflows/plan.yml@{ref}\n", encoding="utf-8")
+	for wrapper_name, wrapper_text in (extra_wrappers or {}).items():
+		(workflows / wrapper_name).write_text(wrapper_text, encoding="utf-8")
 	for index, name in enumerate(PIN_REUSABLE):
 		marker = "SUPPORT_REF source=promote_candidate" if support_pinned or index else "SUPPORT_REF ref=main"
 		(workflows / f"{name}.yml").write_text(f"jobs:\n  j:\n    steps:\n      - run: echo {marker}\n", encoding="utf-8")
@@ -982,6 +984,47 @@ def test_pin_skips_when_a_wrapper_is_not_pinned() -> None:
 	with tempfile.TemporaryDirectory() as tmp:
 		proc, final, _ = _pinned_run(Path(tmp), {"gate_runs_sequence": GATE_SUCCESS}, wrappers_pinned=False)
 	_assert_unpinned_dispatch(proc, final, "wrappers_not_pinned")
+
+
+LOCAL_CALLER_WRAPPER = "jobs:\n  sync:\n    uses: ./.github/workflows/sync_ai_labels.yml\n"
+
+
+def test_pin_runs_with_a_wrapper_that_only_calls_a_local_workflow() -> None:
+	# internal-sync-ai-labels.yml (#8307) calls ./.github/workflows/sync_ai_labels.yml
+	# and never names promote-candidate. It kept every cycle from 2026-11-21 unpinned.
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final, _ = _pinned_run(Path(tmp), {}, extra_wrappers={"internal-sync-ai-labels.yml": LOCAL_CALLER_WRAPPER})
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	assert f"PROMOTE_CYCLE_PIN outcome=frozen candidate={TIP}" in proc.stdout, proc.stdout + proc.stderr
+	assert "reason=wrappers_not_pinned" not in proc.stdout
+	assert final["dispatches"][0][4] == "promote-candidate"
+
+
+def test_pin_skips_when_a_wrapper_without_the_ref_is_not_a_pure_local_caller() -> None:
+	cases = {
+		# A local call beside a call of another ref.
+		"internal-mixed.yml": LOCAL_CALLER_WRAPPER + "  other:\n    uses: o/r/.github/workflows/plan.yml@main\n",
+		# A quoted call of another ref.
+		"internal-quoted.yml": "jobs:\n  p:\n    uses: \"o/r/.github/workflows/plan.yml@main\"\n",
+		# No reusable-workflow call at all.
+		"internal-plain.yml": "jobs:\n  p:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n",
+	}
+	for wrapper_name, wrapper_text in cases.items():
+		with tempfile.TemporaryDirectory() as tmp:
+			proc, final, _ = _pinned_run(Path(tmp), {"gate_runs_sequence": GATE_SUCCESS}, extra_wrappers={wrapper_name: wrapper_text})
+		_assert_unpinned_dispatch(proc, final, "wrappers_not_pinned")
+		assert f"pin_preflight: wrapper without @promote-candidate: .github/workflows/{wrapper_name}" in proc.stderr, proc.stderr
+
+
+def test_real_wrappers_and_support_pass_the_pin_preflight() -> None:
+	# The repository's own internal-*.yml and reusable workflows, with the
+	# branch present and protected: the cycle must pin. A new wrapper that the
+	# pre-flight rejects fails here instead of silently unpinning every cycle.
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final, _ = _run(Path(tmp), {"compares": {TAG_COMMIT: _compare(["scripts/x.sh"])}, "pin_branch": "protected", "gate_runs_sequence": _gate_on("promote-candidate", TIP)})
+	assert "PROMOTE_CYCLE_PIN outcome=skipped" not in proc.stdout, proc.stdout + proc.stderr
+	assert f"PROMOTE_CYCLE_PIN outcome=frozen candidate={TIP}" in proc.stdout, proc.stdout + proc.stderr
+	assert final["dispatches"][0][4] == "promote-candidate"
 
 
 def test_pin_skips_when_support_is_not_pinned() -> None:

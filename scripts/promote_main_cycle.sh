@@ -80,7 +80,8 @@
 #
 # Pinned mode (docs/plans/pin-promote-cycle-to-candidate-plan.md, phase 3):
 # after guards 1-6 the cycle checks that pinning can run (switch on, every
-# internal-*.yml wrapper calls @promote-candidate, every reusable workflow
+# internal-*.yml wrapper calls @promote-candidate or calls only local
+# ./.github/workflows/ reusable workflows, every reusable workflow
 # resolves its support from promote-candidate, and the promote-candidate
 # branch exists and is protected). When it can, the cycle freezes the branch
 # at the candidate (the main tip) with the annotated tag promote-cycle-frozen,
@@ -797,8 +798,31 @@ pin_preflight()
 		PIN_PREFLIGHT_REASON=wrappers_not_pinned
 		return 1
 	fi
-	unpinned="$(grep -L '@promote-candidate' "${wrappers[@]}" 2>/dev/null || true)"
+	# A wrapper whose reusable-workflow calls are all local
+	# (uses: ./.github/workflows/...) runs the YAML and scripts of its own
+	# commit and is not part of the pinned pipeline, so it does not have to
+	# name promote-candidate (internal-sync-ai-labels.yml; the same exception
+	# as INTERNAL_LOCAL_CALLERS in tests/test_promote_candidate_follow.py).
+	# Any other wrapper without the ref keeps the cycle unpinned, and the log
+	# names it.
+	local pin_uses_any_re="^[[:space:]]*(-[[:space:]]+)?uses:[[:space:]]*[\"']?[^[:space:]#]*\.github/workflows/"
+	local pin_uses_local_re="^[[:space:]]*(-[[:space:]]+)?uses:[[:space:]]*[\"']?\./\.github/workflows/"
+	local pin_uses_all pin_uses_local
+	unpinned=""
+	for name in "${wrappers[@]}"; do
+		if grep -q '@promote-candidate' "${name}" 2>/dev/null; then
+			continue
+		fi
+		pin_uses_all="$(grep -cE "${pin_uses_any_re}" "${name}" 2>/dev/null || true)"
+		pin_uses_local="$(grep -cE "${pin_uses_local_re}" "${name}" 2>/dev/null || true)"
+		if [ "${pin_uses_all:-0}" -gt 0 ] && [ "${pin_uses_all}" = "${pin_uses_local}" ]; then
+			continue
+		fi
+		unpinned="${name}"
+		break
+	done
 	if [ -n "${unpinned}" ]; then
+		echo "pin_preflight: wrapper without @promote-candidate: ${unpinned}" >&2
 		PIN_PREFLIGHT_REASON=wrappers_not_pinned
 		return 1
 	fi
