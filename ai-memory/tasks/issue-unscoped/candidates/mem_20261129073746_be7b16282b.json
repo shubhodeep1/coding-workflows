@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.88,
+  "details": "When changing workflow YAML, shell/Python automation, or their behavior, look for the relevant tests under `tests/` and add or update a `changelog.d/` entry. The merged changes repeatedly use this pairing to document behavior and guard workflow contracts.",
+  "fingerprint": "8f5f9e892842fe393cde110f62687e363bd58dc11cda2521cf7708be2b78b2f7",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "46238513222",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46238513222",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10243",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10273",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10291",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10294",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10306",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10247",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10280",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10299",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10300",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10308"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261129073746_be7b16282b",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Workflow and script changes are commonly paired with focused contract tests and a changelog entry.",
+  "timestamps": {
+    "created_at": "2026-11-29T07:37:46Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
