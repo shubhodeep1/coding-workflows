@@ -82,14 +82,19 @@ UNWIRED_KEYS = (
 # MERGE_LEASE_CONFLICT_RELEASED_LABEL (issue #10098) are passed by the steps
 # that run the merge-lease tick (cancel_on_pr_close.yml, orchestrate_poll.yml,
 # review_autofix.yml); MERGE_LEASE_INLINE_SYNC_ENABLED (issue #10198) by the
-# review_autofix.yml gate and inline update-and-merge sites. Each defaults in
-# scripts/pr_checks_lib.sh, so rule 5 compares the workflow default with it.
+# review_autofix.yml gate and inline update-and-merge sites;
+# MERGE_LEASE_SOURCE_ISSUE_GUARD_ENABLED (issue #10241) by the steps that also
+# pass MERGE_LEASE_REVOKE_ENABLED in cancel_on_pr_close.yml, orchestrate_poll.yml
+# and review_autofix.yml (review_autofix_sweep.yml relies on the script default).
+# Each defaults in scripts/pr_checks_lib.sh, so rule 5 compares the workflow
+# default with it.
 OPTIONAL_KEYS = (
 	"MERGE_LEASE_HOLD_LABELS",
 	"MERGE_LEASE_READY_GRANT_ENABLED",
 	"MERGE_LEASE_CONFLICT_RELEASE_ENABLED",
 	"MERGE_LEASE_CONFLICT_RELEASED_LABEL",
 	"MERGE_LEASE_INLINE_SYNC_ENABLED",
+	"MERGE_LEASE_SOURCE_ISSUE_GUARD_ENABLED",
 )
 
 # (workflow file name, step name, key) -> the only literal value accepted.
