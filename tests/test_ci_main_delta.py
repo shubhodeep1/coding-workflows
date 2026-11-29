@@ -12,6 +12,10 @@ when the delta job asks for the full suite. The full suite also runs on a
     re-run counts from `created_at`); every untrusted selection writes
     `full_required=true` and exits 0 (never a pass on an unknown selection);
   * `run-tests`: pass, failure and timeout;
+  * sharding (issue #10316): a selection over the cap but within the shard
+    upper bound runs as 2-8 shards (`run-shard`, round robin, every file in
+    exactly one shard; a red or timed-out shard fails), above it the full
+    suite still runs;
   * the ci.yml wiring (job, gates, trigger, concurrency, `lint`) and the
     `lint` aggregate's behaviour for delta, scheduled and other runs.
 
@@ -35,6 +39,11 @@ SYNC_QUICK = REPO_ROOT / "scripts" / "ci_sync_quick.sh"
 CI_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 REPO = "owner/repo"
 DELTA_JOB = "tests-main-delta"
+SHARDS_JOB = "tests-main-delta-shards"
+SHARDS_IF = "inputs.mode != 'quick' && needs.tests-main-delta.outputs.full_required == 'false' && needs.tests-main-delta.outputs.shard_count != '0' && needs.tests-main-delta.outputs.shard_count != ''"
+# What `select` writes when the selection runs in tests-main-delta itself.
+UNSHARDED = {"shard_count": "0", "shard_indexes": "[]", "shard_tests": "[]", "full_required": "false"}
+STRUCTURE_TEST = "tests/test_ci_job_split_contract.py"
 GATED_JOBS = (
 	"tests-hooks-and-orchestrator",
 	"tests-heal-plan-and-validation",
@@ -221,7 +230,7 @@ def test_green_base_selects_every_change_since_it(repo: Repo) -> None:
 	repo.runs(_run(repo.base))
 	proc, outputs = repo.run("select")
 	assert proc.returncode == 0, proc.stdout + proc.stderr
-	assert outputs == {"full_required": "false"}
+	assert outputs == UNSHARDED
 	assert repo.listed() == ["tests/test_a.py", "tests/test_b.py", "tests/test_ci_job_split_contract.py"]
 	line = _terminal(proc)
 	assert line == f"CI_MAIN_DELTA mode=select outcome=ok reason=selected base={repo.base[:12]} head={head[:12]} changed=2 tests=2"
@@ -241,7 +250,7 @@ def test_scheduled_run_is_a_base_and_other_events_and_cancelled_runs_are_ignored
 		_run(mid, conclusion="failure", created="2026-11-26T05:00:00Z", head_branch="stable"),
 	)
 	proc, outputs = repo.run("select")
-	assert outputs == {"full_required": "false"}, proc.stdout
+	assert outputs == UNSHARDED, proc.stdout
 	assert repo.listed() == ["tests/test_b.py", "tests/test_ci_job_split_contract.py"]
 	assert f"base={mid[:12]}" in _terminal(proc)
 
@@ -249,7 +258,7 @@ def test_scheduled_run_is_a_base_and_other_events_and_cancelled_runs_are_ignored
 def test_head_equal_to_base_runs_only_the_structure_tests(repo: Repo) -> None:
 	repo.runs(_run(repo.base))
 	proc, outputs = repo.run("select")
-	assert outputs == {"full_required": "false"}
+	assert outputs == UNSHARDED
 	assert repo.listed() == ["tests/test_ci_job_split_contract.py"]
 	assert "outcome=ok reason=no_changes" in _terminal(proc)
 
@@ -259,7 +268,7 @@ def test_deleted_test_is_skipped(repo: Repo) -> None:
 	repo.commit("drop test")
 	repo.runs(_run(repo.base))
 	proc, outputs = repo.run("select")
-	assert outputs == {"full_required": "false"}, proc.stdout
+	assert outputs == UNSHARDED, proc.stdout
 	assert repo.listed() == ["tests/test_ci_job_split_contract.py"]
 
 
@@ -356,7 +365,7 @@ def test_green_run_created_after_the_red_run_finished_clears_it(repo: Repo) -> N
 		_run(later, created="2026-11-26T22:41:00Z", updated_at="2026-11-26T22:50:00Z"),
 	)
 	proc, outputs = repo.run("select")
-	assert outputs == {"full_required": "false"}, proc.stdout
+	assert outputs == UNSHARDED, proc.stdout
 	assert f"outcome=ok reason=selected base={later[:12]} " in _terminal(proc)
 
 
@@ -373,7 +382,7 @@ def test_green_push_queued_behind_the_red_run_clears_it(repo: Repo) -> None:
 		_run(queued, created="2026-11-26T10:15:00Z", run_started_at="2026-11-26T10:30:05Z", updated_at="2026-11-26T11:00:00Z"),
 	)
 	proc, outputs = repo.run("select")
-	assert outputs == {"full_required": "false"}, proc.stdout
+	assert outputs == UNSHARDED, proc.stdout
 	assert f"outcome=ok reason=selected base={queued[:12]} " in _terminal(proc)
 
 
@@ -402,7 +411,7 @@ def test_neutral_run_does_not_keep_an_earlier_red_base(repo: Repo) -> None:
 		_run(mid, created="2026-11-26T10:10:00Z", updated_at="2026-11-26T10:40:00Z"),
 	)
 	proc, outputs = repo.run("select")
-	assert outputs == {"full_required": "false"}, proc.stdout
+	assert outputs == UNSHARDED, proc.stdout
 	assert f"base={mid[:12]} " in _terminal(proc)
 
 
@@ -460,7 +469,8 @@ def test_head_mismatch_and_invalid_input_run_the_full_suite(repo: Repo) -> None:
 		({"FAKE_SELECTOR_EXTRA": "tests/test_orchestrate_poll_process.py"}, "sharded_test_selected"),
 		({"FAKE_SELECTOR_EXTRA": "tests/test_workflow_failure_heal.py"}, "sharded_test_selected"),
 		({"FAKE_SELECTOR_EXTRA": "tests/test_review_merge_train.py"}, "sharded_test_selected"),
-		({"MAIN_PUSH_DELTA_MAX_TEST_FILES": "1"}, "over_cap"),
+		# Sharding off (upper bound at or below the cap): over_cap as before.
+		({"MAIN_PUSH_DELTA_MAX_TEST_FILES": "1", "MAIN_PUSH_DELTA_SHARD_MAX_TEST_FILES": "1"}, "over_cap"),
 	],
 )
 def test_untrusted_selection_runs_the_full_suite(repo: Repo, env: dict, reason: str) -> None:
@@ -478,10 +488,154 @@ def test_cap_within_limit_and_invalid_cap_default(repo: Repo) -> None:
 	repo.commit("push 2", files={"src/b.sh": "echo 2\n"})
 	repo.runs(_run(repo.base))
 	_proc, outputs = repo.run("select", MAIN_PUSH_DELTA_MAX_TEST_FILES="2")
-	assert outputs == {"full_required": "false"}
+	assert outputs == UNSHARDED
 	proc, outputs = repo.run("select", MAIN_PUSH_DELTA_MAX_TEST_FILES="0")
-	assert outputs == {"full_required": "false"}
+	assert outputs == UNSHARDED
 	assert "CI_MAIN_DELTA mode=select outcome=note reason=cap_invalid_default cap=60" in proc.stdout
+
+
+# --- sharding (issue #10316) -------------------------------------------------
+
+
+def _generated(repo: Repo, count: int) -> list[str]:
+	"""`count` passing test files the fake selector returns for one docs change."""
+	paths = [f"tests/test_gen_{i:03d}.py" for i in range(count)]
+	for rel in paths:
+		(repo.root / rel).write_text(PASSING_TEST, encoding="utf-8")
+	repo.commit("docs", files={"docs.md": f"{count}\n"})
+	repo.runs(_run(repo.base))
+	return paths
+
+
+@pytest.mark.parametrize(("count", "shards"), [(90, 3), (125, 5), (227, 8), (61, 3), (240, 8)])
+def test_over_cap_selection_runs_as_shards(repo: Repo, count: int, shards: int) -> None:
+	# The recorded over-cap pushes (tests=90, 125, 227) with the defaults.
+	paths = _generated(repo, count)
+	proc, outputs = repo.run("select", FAKE_SELECTOR_EXTRA=",".join(paths))
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	assert outputs["full_required"] == "false"
+	assert outputs["shard_count"] == str(shards)
+	assert json.loads(outputs["shard_indexes"]) == list(range(shards))
+	assert json.loads(outputs["shard_tests"]) == [*paths, STRUCTURE_TEST]
+	assert repo.listed() == [*paths, STRUCTURE_TEST]
+	# full_required is written last, after every shard output.
+	assert list(outputs) == ["shard_count", "shard_indexes", "shard_tests", "full_required"]
+	line = _terminal(proc)
+	assert line == (f"CI_MAIN_DELTA mode=select outcome=ok reason=selected_sharded base={repo.base[:12]} "
+		# The range adds the generated files and docs.md.
+		f"head={repo.git('rev-parse', 'HEAD')[:12]} changed={count + 1} tests={count} shards={shards}")
+
+
+@pytest.mark.parametrize(
+	("count", "env"),
+	[
+		(241, {}),
+		# An upper bound at or below the cap turns sharding off.
+		(61, {"MAIN_PUSH_DELTA_SHARD_MAX_TEST_FILES": "60"}),
+		(90, {"MAIN_PUSH_DELTA_SHARD_MAX_TEST_FILES": "80"}),
+	],
+)
+def test_selection_above_the_shard_bound_runs_the_full_suite(repo: Repo, count: int, env: dict) -> None:
+	paths = _generated(repo, count)
+	proc, outputs = repo.run("select", FAKE_SELECTOR_EXTRA=",".join(paths), **env)
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	assert outputs == {"full_required": "true"}
+	assert "outcome=full_required reason=over_cap " in _terminal(proc)
+
+
+def test_invalid_shard_settings_fall_back_to_their_defaults(repo: Repo) -> None:
+	paths = _generated(repo, 90)
+	proc, outputs = repo.run("select", FAKE_SELECTOR_EXTRA=",".join(paths),
+		MAIN_PUSH_DELTA_SHARD_MAX_TEST_FILES="abc", MAIN_PUSH_DELTA_SHARD_TEST_FILES="0")
+	assert outputs["shard_count"] == "3", proc.stdout
+	assert "CI_MAIN_DELTA mode=select outcome=note reason=shard_cap_invalid_default shard_cap=240" in proc.stdout
+	assert "CI_MAIN_DELTA mode=select outcome=note reason=shard_files_invalid_default shard_files=30" in proc.stdout
+
+
+def test_per_shard_budget_sets_the_shard_count(repo: Repo) -> None:
+	paths = _generated(repo, 90)
+	_proc, outputs = repo.run("select", FAKE_SELECTOR_EXTRA=",".join(paths), MAIN_PUSH_DELTA_SHARD_TEST_FILES="45")
+	assert outputs["shard_count"] == "2"
+	# Clamped to 8 however small the budget.
+	_proc, outputs = repo.run("select", FAKE_SELECTOR_EXTRA=",".join(paths), MAIN_PUSH_DELTA_SHARD_TEST_FILES="1")
+	assert outputs["shard_count"] == "8"
+
+
+def test_sharded_test_in_a_sharded_selection_still_runs_the_full_suite(repo: Repo) -> None:
+	paths = _generated(repo, 90)
+	proc, outputs = repo.run("select", FAKE_SELECTOR_EXTRA=",".join([*paths, "tests/test_orchestrate_poll_process.py"]))
+	assert outputs == {"full_required": "true"}, proc.stdout
+	assert "reason=sharded_test_selected " in _terminal(proc)
+
+
+def test_shards_cover_every_selected_file_exactly_once(repo: Repo) -> None:
+	paths = _generated(repo, 125)
+	_proc, outputs = repo.run("select", FAKE_SELECTOR_EXTRA=",".join(paths))
+	count = int(outputs["shard_count"])
+	assert count == 5
+	seen: list[str] = []
+	for index in range(count):
+		proc, shard_outputs = repo.run("run-shard", CI_MAIN_DELTA_SHARD_INDEX=str(index), CI_MAIN_DELTA_SHARD_COUNT=outputs["shard_count"],
+			CI_MAIN_DELTA_SHARD_TESTS_JSON=outputs["shard_tests"])
+		assert proc.returncode == 0, proc.stdout + proc.stderr
+		# A shard leg writes no step output.
+		assert shard_outputs == {}
+		assert f"shard={index}/{count}" in proc.stdout
+		assert "outcome=ok reason=tests_passed" in _terminal(proc)
+		seen += repo.listed()
+	assert sorted(seen) == sorted(json.loads(outputs["shard_tests"]))
+	assert len(seen) == len(set(seen))
+
+
+def test_red_shard_fails_while_the_others_pass(repo: Repo) -> None:
+	(repo.root / "tests" / "test_a.py").write_text(FAILING_TEST, encoding="utf-8")
+	tests = json.dumps(["tests/test_a.py", "tests/test_b.py", STRUCTURE_TEST])
+	proc, outputs = repo.run("run-shard", CI_MAIN_DELTA_SHARD_INDEX="0", CI_MAIN_DELTA_SHARD_COUNT="2", CI_MAIN_DELTA_SHARD_TESTS_JSON=tests)
+	assert proc.returncode == 1, proc.stdout
+	assert outputs == {}
+	assert repo.listed() == ["tests/test_a.py", STRUCTURE_TEST]
+	assert "outcome=fail reason=tests_failed" in _terminal(proc)
+	proc, _outputs = repo.run("run-shard", CI_MAIN_DELTA_SHARD_INDEX="1", CI_MAIN_DELTA_SHARD_COUNT="2", CI_MAIN_DELTA_SHARD_TESTS_JSON=tests)
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	assert repo.listed() == ["tests/test_b.py"]
+
+
+def test_timed_out_shard_fails_and_never_asks_for_the_full_suite(repo: Repo) -> None:
+	stub = repo.bin / "timeout"
+	stub.write_text("#!/bin/sh\nexit 124\n", encoding="utf-8")
+	stub.chmod(0o755)
+	tests = json.dumps(["tests/test_a.py", "tests/test_b.py"])
+	proc, outputs = repo.run("run-shard", CI_MAIN_DELTA_SHARD_INDEX="0", CI_MAIN_DELTA_SHARD_COUNT="2", CI_MAIN_DELTA_SHARD_TESTS_JSON=tests)
+	assert proc.returncode == 1
+	assert outputs == {}
+	assert "outcome=fail reason=shard_timed_out" in _terminal(proc)
+
+
+@pytest.mark.parametrize(
+	("index", "count", "tests"),
+	[
+		("0", "1", '["tests/test_a.py"]'),
+		("0", "9", '["tests/test_a.py"]'),
+		("0", "", '["tests/test_a.py"]'),
+		("x", "2", '["tests/test_a.py"]'),
+		("2", "2", '["tests/test_a.py"]'),
+		("", "2", '["tests/test_a.py"]'),
+		("0", "2", "not json"),
+		("0", "2", ""),
+		("0", "2", "[]"),
+		("0", "2", '{"path": "tests/test_a.py"}'),
+		("0", "2", "[1]"),
+		("0", "2", '["tests/test_a.py\\nrm -rf /"]'),
+		("0", "2", '["tests/../scripts/x.py"]'),
+		("0", "2", '["scripts/ci_main_delta.sh"]'),
+		("0", "2", '["tests/test_a.py; true"]'),
+	],
+)
+def test_run_shard_rejects_bad_input(repo: Repo, index: str, count: str, tests: str) -> None:
+	proc, outputs = repo.run("run-shard", CI_MAIN_DELTA_SHARD_INDEX=index, CI_MAIN_DELTA_SHARD_COUNT=count, CI_MAIN_DELTA_SHARD_TESTS_JSON=tests)
+	assert proc.returncode == 1, proc.stdout + proc.stderr
+	assert outputs == {}
+	assert "CI_MAIN_DELTA mode=run_shard outcome=fail reason=shard_input_invalid " in _terminal(proc)
 
 
 # --- run-tests ----------------------------------------------------------------
@@ -561,16 +715,51 @@ def test_delta_job_wiring() -> None:
 	assert job["steps"][0]["name"] == "Checkout repository"
 	assert job["steps"][0]["with"]["fetch-depth"] == 0
 	assert job["steps"][0]["with"]["persist-credentials"] is False
+	for key in ("shard_count", "shard_indexes", "shard_tests"):
+		assert job["outputs"][key] == f"${{{{ steps.main_delta_select.outputs.{key} }}}}"
 	select = steps["Select the delta tests"]
 	assert select["id"] == "main_delta_select"
 	assert select["run"] == "bash scripts/ci_main_delta.sh select"
 	assert select["env"]["MAIN_PUSH_DELTA_MAX_TEST_FILES"] == "${{ vars.MAIN_PUSH_DELTA_MAX_TEST_FILES || '60' }}"
+	assert select["env"]["MAIN_PUSH_DELTA_SHARD_MAX_TEST_FILES"] == "${{ vars.MAIN_PUSH_DELTA_SHARD_MAX_TEST_FILES || '240' }}"
+	assert select["env"]["MAIN_PUSH_DELTA_SHARD_TEST_FILES"] == "${{ vars.MAIN_PUSH_DELTA_SHARD_TEST_FILES || '30' }}"
 	assert select["env"]["CI_MAIN_DELTA_HEAD_SHA"] == "${{ github.sha }}"
 	assert select["env"]["CI_MAIN_DELTA_BRANCH"] == "main"
 	run = steps["Run the delta tests"]
 	assert run["id"] == "main_delta_run"
-	assert run["if"] == "steps.main_delta_select.outputs.full_required == 'false'"
+	assert run["if"] == "steps.main_delta_select.outputs.full_required == 'false' && steps.main_delta_select.outputs.shard_count == '0'"
 	assert run["run"] == "bash scripts/ci_main_delta.sh run-tests"
+
+
+def test_shard_job_wiring() -> None:
+	import re
+	jobs = _ci()["jobs"]
+	job = jobs[SHARDS_JOB]
+	assert job["needs"] == DELTA_JOB
+	assert job["if"] == SHARDS_IF
+	assert job["timeout-minutes"] == 20
+	assert job["permissions"] == {"contents": "read"}
+	strategy = job["strategy"]
+	assert strategy["fail-fast"] is False
+	match = re.search(r"^CI_MAIN_DELTA_MAX_SHARDS=(\d+)$", SCRIPT.read_text(encoding="utf-8"), re.M)
+	assert match and strategy["max-parallel"] == int(match.group(1)) == 8
+	assert strategy["matrix"] == {"main-delta-shard": "${{ fromJSON(needs.tests-main-delta.outputs.shard_indexes) }}"}
+	assert job["steps"][0]["name"] == "Checkout repository"
+	assert job["steps"][0]["with"]["persist-credentials"] is False
+	step = next(s for s in job["steps"] if s.get("name") == "Run the delta test shard")
+	assert step["id"] == "main_delta_shard_run"
+	assert step["run"] == "bash scripts/ci_main_delta.sh run-shard"
+	assert step["env"] == {
+		"CI_MAIN_DELTA_HEAD_SHA": "${{ github.sha }}",
+		"CI_MAIN_DELTA_SHARD_INDEX": "${{ matrix.main-delta-shard }}",
+		"CI_MAIN_DELTA_SHARD_COUNT": "${{ needs.tests-main-delta.outputs.shard_count }}",
+		"CI_MAIN_DELTA_SHARD_TESTS_JSON": "${{ needs.tests-main-delta.outputs.shard_tests }}",
+	}
+	# No token or secret reaches the legs, and nothing is expanded into `run:`.
+	assert "secrets." not in json.dumps(job) and "github.token" not in json.dumps(job)
+	assert all("${{" not in str(s.get("run", "")) for s in job["steps"])
+	assert SHARDS_JOB in jobs["lint"]["needs"]
+	assert SHARDS_JOB in jobs["budget-watch"]["needs"]
 
 
 def test_gated_jobs_wait_for_the_delta_job() -> None:
@@ -598,6 +787,7 @@ def test_lint_env_and_status_run_kind() -> None:
 	env = steps["Require every CI job to succeed"]["env"]
 	assert env["CI_MAIN_DELTA_REQUESTED"] == "${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.MAIN_PUSH_DELTA_CI_ENABLED != 'false' }}"
 	assert env["CI_MAIN_DELTA_JOB"] == DELTA_JOB
+	assert env["CI_MAIN_DELTA_SHARDS_JOB"] == SHARDS_JOB
 	assert "CI_FINAL_STATUS_RUN_KIND" in steps["Report the final CI result as a commit status"]["env"]
 
 
@@ -622,15 +812,22 @@ def _aggregate(needs: dict, *, delta_requested: str, sync_quick: str = "false", 
 		"CI_SYNC_QUICK_JOB": "tests-sync-quick",
 		"CI_MAIN_DELTA_REQUESTED": delta_requested,
 		"CI_MAIN_DELTA_JOB": DELTA_JOB,
+		"CI_MAIN_DELTA_SHARDS_JOB": SHARDS_JOB,
 	})
 	return subprocess.run(["bash", "-c", step["run"]], env=env, capture_output=True, text=True)
 
 
-def _needs(gated: str, delta: str, full_required: str | None = "false") -> dict:
+def _needs(gated: str, delta: str, full_required: str | None = "false", *, shard_count: str | None = "0", shards: str = "skipped") -> dict:
 	needs = {"static-checks": {"result": "success", "outputs": {}}, "tests-sync-quick": {"result": "skipped", "outputs": {}}}
 	for job_id in GATED_JOBS:
 		needs[job_id] = {"result": gated, "outputs": {}}
-	needs[DELTA_JOB] = {"result": delta, "outputs": {} if full_required is None else {"full_required": full_required}}
+	outputs: dict[str, str] = {}
+	if full_required is not None:
+		outputs["full_required"] = full_required
+		if shard_count is not None:
+			outputs["shard_count"] = shard_count
+	needs[DELTA_JOB] = {"result": delta, "outputs": outputs}
+	needs[SHARDS_JOB] = {"result": shards, "outputs": {}}
 	return needs
 
 
@@ -664,3 +861,44 @@ def test_aggregate_delta_job_failing_is_named() -> None:
 	proc = _aggregate(_needs("skipped", "failure"), delta_requested="true")
 	assert proc.returncode == 1
 	assert DELTA_JOB in proc.stdout
+
+
+@pytest.mark.parametrize(
+	("shard_count", "shards", "full_required", "requested", "passes"),
+	[
+		# Sharded delta selection: the shard job must succeed.
+		("3", "success", "false", "true", True),
+		("8", "success", "false", "true", True),
+		("3", "failure", "false", "true", False),
+		("3", "cancelled", "false", "true", False),
+		("3", "skipped", "false", "true", False),
+		# A missing or invalid shard_count is never trusted.
+		(None, "skipped", "false", "true", False),
+		("", "skipped", "false", "true", False),
+		("1", "success", "false", "true", False),
+		("9", "success", "false", "true", False),
+		("x", "success", "false", "true", False),
+		# Unsharded selection: the shard job's skip is accepted, a red leg is not.
+		("0", "skipped", "false", "true", True),
+		("0", "failure", "false", "true", False),
+		# Full suite asked for: the gated jobs decide, the shard skip is accepted.
+		("", "skipped", "true", "true", True),
+		# Not a delta run: the skip is accepted.
+		("0", "skipped", "false", "false", True),
+	],
+)
+def test_aggregate_shard_matrix(shard_count: str | None, shards: str, full_required: str, requested: str, passes: bool) -> None:
+	gated = "success" if full_required == "true" or requested == "false" else "skipped"
+	delta = "skipped" if requested == "false" else "success"
+	proc = _aggregate(_needs(gated, delta, full_required, shard_count=shard_count, shards=shards), delta_requested=requested)
+	assert (proc.returncode == 0) is passes, proc.stdout + proc.stderr
+	if shards in ("failure", "cancelled") or (shard_count == "3" and shards == "skipped"):
+		assert SHARDS_JOB in proc.stdout
+
+
+def test_aggregate_sharded_shard_job_missing_from_needs_fails() -> None:
+	needs = _needs("skipped", "success", "false", shard_count="3", shards="success")
+	del needs[SHARDS_JOB]
+	proc = _aggregate(needs, delta_requested="true")
+	assert proc.returncode == 1
+	assert SHARDS_JOB in proc.stdout
