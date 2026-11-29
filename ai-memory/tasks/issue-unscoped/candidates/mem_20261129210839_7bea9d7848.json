@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/test_and_mark_stable_alt_model_runs.sh:35-37,116-118 | severity=high | confidence=4\n  flagged_by: [google_gemini-3_1-flash-lite]\n  PROBLEM: The use of date -d \"@${ALT_ISSUE_CREATED_EPOCH}\" relies on GNU-specific date extensions that are not POSIX compliant.\n  WHY: The command will likely fail on BSD-based systems such as macOS, causing the date parsing to exit non-zero or produce incorrect results and break run-list filtering. Severity was given as MAJOR and is mapped to high here. Other reviewers (anthropic_claude-sonnet-5_5, minimax_minimax-m3, z-ai_glm-5_3-flash) examined this concern and rejected it as a runtime defect, because the job runs on ubuntu-latest (GNU date) and the call fails open.\n- scripts/test_and_mark_stable_alt_model_runs.sh:50 | severity=high | confidence=3\n  flagged_by: [google_gemini-3_1-flash-lite]\n  PROBLEM: Parsing of workflow run JSON data using jq is not sufficiently resilient to all error states, particularly when the pipeline receives unexpected or partially formed input.\n  WHY: If jq encounters severe input issues that bypass the current error handling, the script could proceed with incomplete or corrupted data in ALT_DIAG_ACC or ALT_REPO_RUNS_JSON. Severity was given as MAJOR and is mapped to high here. Other reviewers (anthropic_claude-sonnet-5_5, minimax_minimax-m3, z-ai_glm-5_3-flash) examined this concern and rejected it, because jq calls error(\"invalid runs page\") on a non-array .workflow_runs and the `|| { ALT_DIAG_PARTIAL=1; break; }` guard catches it.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- scripts/test_and_mark_stable_alt_model_runs.sh:35-37,116-118 | severity=high | confidence=4\n  PROBLEM: The use of date -d \"@${ALT_ISSUE_CREATED_EPOCH}\" relies on GNU-specific date extensions that are not POSIX compliant.\n  WHY: The command will likely fail on BSD-based systems such as macOS, causing the date parsing to exit non-zero or produce incorrect results and break run-list filtering. Source severity was MAJOR.\n- scripts/test_and_mark_stable_alt_model_runs.sh:50 | severity=high | confidence=3\n  PROBLEM: Parsing of workflow run JSON data using jq is not sufficiently resilient to all error states, particularly when the pipeline receives unexpected or partially formed input.\n  WHY: If jq encounters severe input issues that bypass the current error handling, the script could proceed with incomplete or corrupted data in ALT_DIAG_ACC or ALT_REPO_RUNS_JSON. Source severity was MAJOR.\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "4cf086306a6ba00a3563c8c91e5388a45400b359fce658d31418cf300712324c",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10336,
+    "run_id": "46303490718",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46303490718",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261129210839_7bea9d7848",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10336,
+    "run_id": "46303490718"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-11-29T21:08:39Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
