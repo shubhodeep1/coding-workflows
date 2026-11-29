@@ -242,6 +242,12 @@ RUN_COST_TELEMETRY_FIELDS = (
     "cache_hit_rate",
     "wall_clock_p50_ms",
     "wall_clock_p99_ms",
+    "claude_calls",
+    "claude_input_tokens",
+    "claude_output_tokens",
+    "claude_cache_write_tokens",
+    "claude_cache_read_tokens",
+    "claude_cost_usd",
 )
 AGGREGATABLE_COST_FIELDS = (
     "codex_tokens_used",
@@ -276,6 +282,11 @@ AGGREGATABLE_COST_FIELDS = (
     "serena_probe_skipped",
     "break_glass_count",
     "context_budget_warn_count",
+    "claude_calls",
+    "claude_input_tokens",
+    "claude_output_tokens",
+    "claude_cache_write_tokens",
+    "claude_cache_read_tokens",
 )
 
 
@@ -624,6 +635,9 @@ def aggregate_run_cost_telemetry(runs: list[dict[str, Any]]) -> dict[str, Any]:
     }
     for field in AGGREGATABLE_COST_FIELDS:
         aggregate[field] = 0
+    # claude_cost_usd is a float; _to_int would truncate it, so it is summed
+    # separately and re-sanitised with _claude_cost (non-negative, finite).
+    aggregate["claude_cost_usd"] = 0.0
 
     for run in runs:
         telemetry = run.get("cost_telemetry")
@@ -632,12 +646,14 @@ def aggregate_run_cost_telemetry(runs: list[dict[str, Any]]) -> dict[str, Any]:
         aggregate["runs_with_log_telemetry"] += 1
         for field in AGGREGATABLE_COST_FIELDS:
             aggregate[field] += _to_int(telemetry.get(field), 0)
+        aggregate["claude_cost_usd"] += _claude_cost(telemetry.get("claude_cost_usd"))
         sample_ms = _to_int(telemetry.get("wall_clock_p99_ms"), 0)
         if sample_ms <= 0:
             sample_ms = _to_int(telemetry.get("wall_clock_p50_ms"), 0)
         if sample_ms > 0:
             aggregate["wall_clock_samples_ms"].append(sample_ms)
 
+    aggregate["claude_cost_usd"] = round(aggregate["claude_cost_usd"], 6)
     aggregate["cache_hit_rate"] = compute_cache_hit_rate(aggregate)
     aggregate["wall_clock_sample_count"] = len(aggregate["wall_clock_samples_ms"])
     aggregate["wall_clock_p50_ms"] = _percentile_int(aggregate["wall_clock_samples_ms"], 50)

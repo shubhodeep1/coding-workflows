@@ -512,6 +512,98 @@ def test_parse_log_counts_timestamped_codex_two_line_form_once() -> None:
 	assert single["codex_calls"] == 1
 
 
+def _claude_result_log_line(cost, input_tokens, output_tokens, cache_write, cache_read) -> str:
+	event = {
+		"type": "result",
+		"subtype": "success",
+		"total_cost_usd": cost,
+		"usage": {
+			"input_tokens": input_tokens,
+			"output_tokens": output_tokens,
+			"cache_creation_input_tokens": cache_write,
+			"cache_read_input_tokens": cache_read,
+		},
+	}
+	return "2026-11-29T00:00:00.0000000Z " + json.dumps(event)
+
+
+_CLAUDE_TELEMETRY_KEYS = (
+	"claude_calls",
+	"claude_input_tokens",
+	"claude_output_tokens",
+	"claude_cache_write_tokens",
+	"claude_cache_read_tokens",
+	"claude_cost_usd",
+)
+
+
+def test_build_run_cost_telemetry_carries_claude_fields() -> None:
+	log = "tokens used\n12,345\n" + _claude_result_log_line(0.0123, 10, 20, 30, 40)
+	telemetry = build_run_cost_telemetry(log)
+
+	assert telemetry["log_parsed"] is True
+	assert telemetry["claude_calls"] == 1
+	assert telemetry["claude_input_tokens"] == 10
+	assert telemetry["claude_output_tokens"] == 20
+	assert telemetry["claude_cache_write_tokens"] == 30
+	assert telemetry["claude_cache_read_tokens"] == 40
+	assert isinstance(telemetry["claude_cost_usd"], float)
+	assert telemetry["claude_cost_usd"] == 0.0123
+	assert telemetry["codex_tokens_used"] == 12345
+
+	keys = list(telemetry)
+	assert keys[0] == "codex_tokens_used"
+	p99_index = keys.index("wall_clock_p99_ms")
+	assert keys[p99_index + 1:p99_index + 1 + len(_CLAUDE_TELEMETRY_KEYS)] == list(_CLAUDE_TELEMETRY_KEYS)
+
+
+def test_aggregate_run_cost_telemetry_sums_claude_fields() -> None:
+	first = build_run_cost_telemetry(_claude_result_log_line(0.0123, 10, 20, 30, 40))
+	second = build_run_cost_telemetry(_claude_result_log_line(0.0045, 1, 2, 3, 4))
+	poisoned_infinite = dict(second, claude_cost_usd="Infinity")
+	poisoned_negative = dict(second, claude_cost_usd=-1)
+
+	aggregate = aggregate_run_cost_telemetry([
+		{"cost_telemetry": first},
+		{"cost_telemetry": second},
+	])
+	assert aggregate["runs_with_log_telemetry"] == 2
+	assert aggregate["claude_calls"] == 2
+	assert aggregate["claude_input_tokens"] == 11
+	assert aggregate["claude_output_tokens"] == 22
+	assert aggregate["claude_cache_write_tokens"] == 33
+	assert aggregate["claude_cache_read_tokens"] == 44
+	assert isinstance(aggregate["claude_cost_usd"], float)
+	assert aggregate["claude_cost_usd"] == 0.0168
+
+	with_poison = aggregate_run_cost_telemetry([
+		{"cost_telemetry": first},
+		{"cost_telemetry": poisoned_infinite},
+		{"cost_telemetry": poisoned_negative},
+	])
+	assert with_poison["claude_calls"] == 3
+	assert with_poison["claude_cost_usd"] == 0.0123
+
+
+def test_run_cost_telemetry_without_claude_events_is_zero() -> None:
+	telemetry = build_run_cost_telemetry("tokens used\n12,345")
+	for key in _CLAUDE_TELEMETRY_KEYS[:-1]:
+		assert telemetry[key] == 0
+	assert isinstance(telemetry["claude_cost_usd"], float)
+	assert telemetry["claude_cost_usd"] == 0.0
+
+	aggregate = aggregate_run_cost_telemetry([{"cost_telemetry": telemetry}])
+	for key in _CLAUDE_TELEMETRY_KEYS[:-1]:
+		assert aggregate[key] == 0
+	assert isinstance(aggregate["claude_cost_usd"], float)
+	assert aggregate["claude_cost_usd"] == 0.0
+	assert aggregate["cache_hit_rate"] is None
+
+	legacy = aggregate_run_cost_telemetry([{"cost_telemetry": {"log_parsed": True, "codex_tokens_used": 5}}])
+	assert legacy["claude_calls"] == 0
+	assert legacy["claude_cost_usd"] == 0.0
+
+
 def main() -> int:
 	test_funcs = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
 	passed = 0
