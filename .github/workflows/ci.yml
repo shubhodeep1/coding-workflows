@@ -3558,10 +3558,14 @@ jobs:
       # Moved from orchestrate-poll group 2 to group 3 in #10320: group 2 took
       # 28m48s of its 30 minutes on main (run 46223265672). The run's step
       # timings could not be read, so the pick is an estimate from test and
-      # subprocess counts, not a measurement. Group 3, not group 1, because
-      # this body also runs tests/test_clarify_sandbox_base_image_preseed.py,
-      # which group 1's pre-seed step runs too. Name and body unchanged; only
-      # the group guard changed.
+      # subprocess counts, not a measurement. It went to group 3 so that
+      # group 1, which took the check-failure triage step, does not take both
+      # moved steps. This body also runs
+      # tests/test_clarify_sandbox_base_image_preseed.py, which group 3's
+      # "Standalone clarify auto-decide tests (port P3)" step already runs
+      # (group 1 runs it twice), so group 3 now runs that module twice; the
+      # overlap did not decide between groups 1 and 3. Name and body
+      # unchanged; only the group guard changed.
       - name: Isolated agent container tests (codex_isolated_exec.sh)
         if: strategy.job-index == 3
         # The real-Docker e2e file skips itself unless CODEX_ISOLATION_DOCKER_E2E=1.

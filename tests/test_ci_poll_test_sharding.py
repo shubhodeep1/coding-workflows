@@ -6672,9 +6672,10 @@ class MovedPollGroupZero10261StepsContractTest(unittest.TestCase):
 # (target orchestrate-poll group, module paths its body names). The run's step
 # timings could not be read, so the pick is an estimate from test and
 # subprocess counts, not a measurement. Each step went to a different leg so
-# neither leg takes both; the isolated agent container step went to group 3,
-# not group 1, because its body also runs the clarify pre-seed module that
-# group 1's pre-seed step runs. Only the group guard changed; names, bodies
+# neither leg takes both. The isolated agent container step's body also runs
+# the clarify pre-seed module, which groups 1 and 3 both already ran, so group
+# 3 now runs it twice; that overlap did not decide between the two groups.
+# Only the group guard changed; names, bodies
 # and positions in the job are unchanged.
 POLL_GROUP_TWO_10320_SOURCE_GROUP = 2
 MOVED_POLL_GROUP_TWO_10320_STEPS = {
