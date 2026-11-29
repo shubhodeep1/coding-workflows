@@ -1008,6 +1008,10 @@ def test_pin_skips_when_a_wrapper_without_the_ref_is_not_a_pure_local_caller() -
 		"internal-pinned-mixed.yml": "jobs:\n  r:\n    uses: o/r/.github/workflows/review_autofix.yml@promote-candidate\n  p:\n    uses: o/r/.github/workflows/plan.yml@main\n",
 		# A quoted call of another ref.
 		"internal-quoted.yml": "jobs:\n  p:\n    uses: \"o/r/.github/workflows/plan.yml@main\"\n",
+		# The ref named only in an inline comment.
+		"internal-comment.yml": "jobs:\n  p:\n    uses: o/r/.github/workflows/plan.yml@main # @promote-candidate\n",
+		# A longer ref that starts with the pin branch name.
+		"internal-prefixed.yml": "jobs:\n  p:\n    uses: o/r/.github/workflows/plan.yml@promote-candidate-2\n",
 		# No reusable-workflow call at all.
 		"internal-plain.yml": "jobs:\n  p:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n",
 	}

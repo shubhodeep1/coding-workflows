@@ -809,21 +809,25 @@ pin_preflight()
 	# (e.g. @main) keeps the cycle unpinned too, and the log names it.
 	local pin_uses_any_re="^[[:space:]]*(-[[:space:]]+)?uses:[[:space:]]*[\"']?[^[:space:]#]*\.github/workflows/"
 	local pin_uses_local_re="^[[:space:]]*(-[[:space:]]+)?uses:[[:space:]]*[\"']?\./\.github/workflows/"
+	# A pinned call names @promote-candidate as the whole ref of the uses:
+	# value: only a closing quote, whitespace or a # comment may follow, so
+	# "@main # @promote-candidate" and "@promote-candidate-2" do not count.
+	local pin_uses_pinned_re="^[[:space:]]*(-[[:space:]]+)?uses:[[:space:]]*[\"']?[^[:space:]#\"']*@promote-candidate[\"']?[[:space:]]*(#.*)?$"
 	local pin_uses_all pin_uses_other
 	unpinned=""
 	for name in "${wrappers[@]}"; do
 		pin_uses_all="$(grep -cE "${pin_uses_any_re}" "${name}" 2>/dev/null || true)"
 		# Calls that are neither local nor at @promote-candidate. An
 		# unreadable wrapper gives an empty pin_uses_all and stays rejected.
-		pin_uses_other="$(grep -E "${pin_uses_any_re}" "${name}" 2>/dev/null | grep -vE "${pin_uses_local_re}" | grep -vc '@promote-candidate' || true)"
+		pin_uses_other="$(grep -E "${pin_uses_any_re}" "${name}" 2>/dev/null | grep -vE "${pin_uses_local_re}" | grep -vcE "${pin_uses_pinned_re}" || true)"
 		if [ "${pin_uses_all:-0}" -gt 0 ] && [ "${pin_uses_other:-1}" = "0" ]; then
 			continue
 		fi
+		# Name every rejected wrapper, not only the first one.
+		echo "pin_preflight: wrapper without @promote-candidate: ${name}" >&2
 		unpinned="${name}"
-		break
 	done
 	if [ -n "${unpinned}" ]; then
-		echo "pin_preflight: wrapper without @promote-candidate: ${unpinned}" >&2
 		PIN_PREFLIGHT_REASON=wrappers_not_pinned
 		return 1
 	fi

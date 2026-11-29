@@ -5383,8 +5383,9 @@ Two automations take the operator out of that loop by default:
   **Pinned mode** (default on, `PROMOTE_CYCLE_PIN_ENABLED`). After the guards of step 1 the cycle
   pins only when every `.github/workflows/internal-*.yml` calls `@promote-candidate` (a wrapper whose
   reusable-workflow calls are all local, `uses: ./.github/workflows/...`, such as
-  `internal-sync-ai-labels.yml`, is exempt; a wrapper that fails the check is named on stderr as
-  `pin_preflight: wrapper without @promote-candidate: <path>`), every reusable
+  `internal-sync-ai-labels.yml`, is exempt; a wrapper with any reusable-workflow call at another
+  ref, even beside a `@promote-candidate` call, is rejected; every wrapper that fails the check is
+  named on stderr as `pin_preflight: wrapper without @promote-candidate: <path>`), every reusable
   workflow it calls resolves its support from `promote-candidate` (`source=promote_candidate`), and
   the `promote-candidate` branch exists and is protected; otherwise it logs
   `PROMOTE_CYCLE_PIN outcome=skipped reason=disabled|wrappers_not_pinned|support_not_pinned|branch_missing|branch_unprotected|branch_lookup_failed`
