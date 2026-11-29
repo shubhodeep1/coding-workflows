@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/cost_audit.py:647 | severity=critical | confidence=5\n  flagged_by: [google_gemini-3_1-flash-lite]\n  PROBLEM: `aggregate_run_cost_telemetry` will crash if `claude_cost_usd` is missing in `telemetry`, because `_claude_cost(None)` is claimed to raise a TypeError.\n  WHY: Reviewer rated it BLOCKER (mapped to critical) and said the crash would break aggregation for any batch containing such a run. minimax_minimax-m3 and z-ai_glm-5_3-flash refuted this: `_claude_cost` calls `_to_float`, which catches TypeError/ValueError and returns 0.0 (scripts/cost_audit.py:159-162, 405-409).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Aggregate `claude_cost_usd` separately as a float rounded to 6 places, matching the rounding at lines 886 and 1118.\"\n  expected_change_site: scripts/cost_audit.py, aggregate_run_cost_telemetry()\n  confidence=1\n  flagged_by: [google_gemini-3_1-flash-lite]\n  EVIDENCE: The reviewer's own evidence says `round(..., 6)` is used at line 659 and \"The current implementation is correct\", so this is not a real gap.\n- requirement: \"Runs without Claude events give 0 / 0.0.\"\n  expected_change_site: tests/test_cost_audit_semble_metrics.py, test_run_cost_telemetry_without_claude_events_is_zero\n  confidence=1\n  flagged_by: [google_gemini-3_1-flash-lite]\n  EVIDENCE: The reviewer states the test is implemented and verifies this behavior, so this is not a real gap.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- scripts/cost_audit.py:647 | severity=BLOCKER | confidence=5\n  PROBLEM: `aggregate_run_cost_telemetry` will crash if `claude_cost_usd` is missing in `telemetry`.\n  WHY: `telemetry.get(\"claude_cost_usd\")` returns `None` for missing keys, and `_claude_cost(None)` will raise a `TypeError` inside the loop, crashing the aggregation job for any batch containing such a run.\n- TASK_GAP: Requirement: \"Aggregate `claude_cost_usd` separately as a float rounded to 6 places, matching the rounding at lines 886 and 1118.\"\n  Expected change site: scripts/cost_audit.py, aggregate_run_cost_telemetry()\n  Evidence of absence: The implementation uses `round(..., 6)` at line 659. The reviewer concludes the current implementation is correct.\n- TASK_GAP: Requirement: \"Runs without Claude events give 0 / 0.0.\"\n  Expected change site: tests/test_cost_audit_semble_metrics.py, test_run_cost_telemetry_without_claude_events_is_zero\n  Evidence of absence: The test is implemented and verifies this behavior.\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "855008eacc816be56fc4448e2165df39a0c56b99270bfa8a59d4f7e964e4fda5",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10348,
+    "run_id": "46270016797",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46270016797",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261129145357_ee2613263a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10348,
+    "run_id": "46270016797"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 3 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-11-29T14:53:57Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
