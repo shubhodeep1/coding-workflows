@@ -3293,7 +3293,7 @@ jobs:
     # in test-and-mark-stable run 39526632477 (2026-10-21, v1.37.0 attempt):
     # orchestrate-poll took 39.5 minutes and unit tests had run 19 more. The
     # prior release (run 39213880700, 2026-10-19) already used 56 of 60.
-    # 135, not 90 (backport of #9838 to stable, Refs #10303): run
+    # 135, not 90 (#9838, Refs #10303): stable's release gate run
     # 45567683554 (2026-11-25) was cancelled at exactly 90 minutes partway
     # through "Unit tests", with pytest at 76%.
     # 135, not 90: run 44689548109 (2026-11-20, v1.47.6) timed out at 90 in
@@ -5376,7 +5376,7 @@ jobs:
           && !inputs.dry_run
           && vars.E2E_ALT_MODEL_ENABLED != 'false' }}
     runs-on: ubuntu-latest
-    # 110, not 90 (parity with main; release gate run 45567683554, Refs #10303).
+    # 110, not 90 (also raised on stable after release gate run 45567683554, Refs #10303).
     # Issue #10225: 90 + 20; the wait budget is 4,500 s and one read may
     # wait out a rate-limit reset ((3 - 1) x 600 s).
     timeout-minutes: 110
@@ -5679,7 +5679,10 @@ jobs:
             if [ "${ALT_DIAG_FOUND}" = "0" ] && [ "${ALT_DIAG_PARTIAL}" = "1" ]; then
               echo "::warning::Alt-model implement diagnosis: no implement run found for issue #${ISSUE_NUMBER} in the newest $(( (ALT_DIAG_PAGE - 1) * 100 )) runs read (partial read: page ${ALT_DIAG_PAGE} failed)"
             elif [ "${ALT_DIAG_FOUND}" = "0" ]; then
-              echo "::warning::Alt-model implement diagnosis: no implement run found for issue #${ISSUE_NUMBER} (never created, or outside the newest 300 runs)"
+              # The page loop stops at a short page, so name the runs actually read.
+              ALT_DIAG_READ_COUNT=$(printf '%s' "${ALT_DIAG_JSON}" | jq '.workflow_runs | length' 2>/dev/null) || ALT_DIAG_READ_COUNT=""
+              [[ "${ALT_DIAG_READ_COUNT}" =~ ^[0-9]+$ ]] || ALT_DIAG_READ_COUNT="unknown"
+              echo "::warning::Alt-model implement diagnosis: no implement run found for issue #${ISSUE_NUMBER} (never created, or outside the newest ${ALT_DIAG_READ_COUNT} runs read)"
             elif [ "${ALT_DIAG_PARTIAL}" = "1" ]; then
               # Runs above came from a partial read; older ones may be unread.
               echo "::warning::Alt-model implement diagnosis: runs above are from the newest $(( (ALT_DIAG_PAGE - 1) * 100 )) runs read (partial read: page ${ALT_DIAG_PAGE} failed)"

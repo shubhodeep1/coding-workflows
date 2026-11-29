@@ -76,6 +76,9 @@ FAKES = r"""gh() {
   esac
   return 1
 }
+# Defined here so the steps skip sourcing scripts/gh_helpers.sh, whose
+# gh_api_retry calls `gh api -i ...` and would miss the fake's path cases.
+gh_api_retry() { gh api "$@"; }
 timeout() { shift; "$@"; }
 sleep() { :; }
 date() {
@@ -110,7 +113,10 @@ def _run_body(marker: str) -> str:
 		if line.strip() == "":
 			body.append("")
 			continue
-		assert line.startswith("          "), line
+		if not line.startswith("          "):
+			# A less-indented line (e.g. the comment block above the next
+			# step on main) ends the run body.
+			break
 		body.append(line[10:])
 	return "\n".join(body) + "\n"
 
@@ -293,7 +299,7 @@ class AltModelPhaseDiagnosticsTest(unittest.TestCase):
 		self._set_repo("ok", [_run(301, "success", name="Internal: AI Plan")])
 		result = self._wait()
 		self._assert_timeout_failure(result)
-		self.assertIn("::warning::Alt-model implement diagnosis: no implement run found for issue #10113 (never created, or outside the newest 300 runs)", result.stdout)
+		self.assertIn("::warning::Alt-model implement diagnosis: no implement run found for issue #10113 (never created, or outside the newest 1 runs read)", result.stdout)
 
 	def test_wait_timeout_reports_a_failed_lookup(self) -> None:
 		for mode in ("fail", "error_body"):
@@ -384,10 +390,8 @@ class AltModelPhaseDiagnosticsTest(unittest.TestCase):
 		self.assertIn("DEADLINE=$(( $(date +%s) + 4500 ))", body)
 		self.assertIn('timeout 20 gh api "${ALT_DIAG_QUERY}&page=${ALT_DIAG_PAGE}"', body)
 		self.assertIn('while [ "${ALT_DIAG_PAGE}" -le 3 ]; do', body)
-		self.assertTrue(
-			body.rstrip().endswith('echo "::error::Alt-model run timed out before reaching review stage"\nexit 1'),
-			body[-300:],
-		)
+		self.assertIn('echo "::error::Alt-model run timed out before reaching review stage', body)
+		self.assertTrue(body.rstrip().endswith("\nexit 1"), body[-300:])
 		capture = _run_body(CAPTURE_STEP)
 		self.assertIn('timeout 20 gh api "${alt_query}&page=${alt_page}"', capture)
 		self.assertIn('while [ "${alt_page}" -le 3 ]; do', capture)
