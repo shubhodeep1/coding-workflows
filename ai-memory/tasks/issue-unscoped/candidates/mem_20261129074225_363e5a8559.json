@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_runner_image_pin_contract.py:172-367 | severity=low | confidence=4\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The floating-runner checks exempt every exact `PIPELINE_RUNS_ON` expression (lines 172, 178, 190). `test_routed_jobs_keep_the_pipeline_runs_on_line` (lines 356-367) validates only the 30 registered jobs, and no assertion requires every job using the routed expression to appear in `ROUTED_RUNS_ON_JOBS`.\n  WHY: CI passes if an unregistered workflow job adopts the routed expression, so that job silently leaves the runner-pin contract and the problem surfaces later as an integration-sync conflict instead of a failing test. Both reviewers rated it NIT, mapped here to low, and both say it is a contract-guard gap with no runtime failure today.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: The runner-pin contract guard should cover routed jobs: every job whose `runs-on` line uses the routed expression must also be registered in `ROUTED_RUNS_ON_JOBS`.\n  expected_change_site: tests/test_runner_image_pin_contract.py\n  confidence=3\n  flagged_by: [google_gemini-3_1-flash-lite]\n  EVIDENCE: The `_is_routed_runs_on` exemption applies to all the floating runner pin tests. The positive registry assertion exists only in specific tests (`test_explicit_24_04_pins_untouched`, `test_routed_jobs_keep_the_pipeline_runs_on_line`), and no central assertion requires every routed line to exist in `ROUTED_RUNS_ON_JOBS`. All 30 jobs in this PR are correctly registered.\n- requirement: \"For each .github/workflows/*.yml, run git show isolated-base:<path>. Wherever a job's runs-on line there uses the PIPELINE_RUNS_ON expression, replace that job's runs-on line with the isolated-base line, byte for byte.\" (issue #10318)\n  expected_change_site: the 30 routed `runs-on` lines in `.github/workflows/*.yml`\n  confidence=5\n  flagged_by: [z-ai_glm-5_3-flash]\n  EVIDENCE: none \u2014 verified present. The PR diff touches exactly the 30 registered routed jobs, and each line matches the registry byte for byte (with `ubuntu-24.04` fallback for `security-audit.yml:95`). `ci.yml`, `workflow-templates/`, the nightly canary and `lint-pr-body-auto-close.yml` are unchanged. The test file skips routed lines and adds `test_routed_jobs_keep_the_pipeline_runs_on_line`. `changelog.d/9421-descope-routed-runner-pin.md` exists.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- TASK_GAP (TASK COMPLETENESS / INTENT GAPS)\n  File: tests/test_runner_image_pin_contract.py\n  Problem: Loophole in contract-guard for routed jobs.\n  Why it fails at runtime: The `_is_routed_runs_on` exemption applies to all the floating runner pin tests. The positive registry assertion is limited to `test_explicit_24_04_pins_untouched` and `test_routed_jobs_keep_the_pipeline_runs_on_line`, so an unregistered job that adopts the routed expression escapes both checks. All 30 jobs in this PR are registered, but there is no central assertion that every routed line exists in `ROUTED_RUNS_ON_JOBS`.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 3\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/test_runner_image_pin_contract.py:Lines 172, 178, 190, and 356-367 | severity=NIT | confidence=4\n  PROBLEM: The floating-runner checks exempt every exact `PIPELINE_RUNS_ON` expression, while `test_routed_jobs_keep_the_pipeline_runs_on_line` validates only the 30 registered jobs. No assertion checks that every workflow job using that expression appears in `ROUTED_RUNS_ON_JOBS`.\n  WHY: CI passes if an unregistered workflow job adopts the routed expression, which leaves that job outside the contract, and a later integration sync can carry an unvalidated runner change undetected.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_runner_image_pin_contract.py:lines 172, 178 and 190 (`test_no_floating_label_in_runs_on`, `test_only_the_canary_passes_the_floating_label`) versus lines 356-367 (`test_routed_jobs_keep_the_pipeline_runs_on_line`) | severity=NIT | confidence=3\n  PROBLEM: The `_is_routed_runs_on` exemption applies to every workflow and template file, but only the 30 jobs in `ROUTED_RUNS_ON_JOBS` are positively checked. An unregistered job adopting `${{ vars.PIPELINE_RUNS_ON == 'do-runner' && 'do-runner' || 'ubuntu-latest' }}` escapes both floating-label tests, and no test requires a routed line to be registered. This is the same class of loophole the last run closed for the ubuntu-24.04 fallback in `test_explicit_24_04_pins_untouched` (lines 341-353); the ubuntu-latest-fallback sibling is still unscoped.\n  WHY: There is no runtime failure today: the reviewer verified 30 `PIPELINE_RUNS_ON` occurrences, all registered and none in `workflow-templates/`. A future unregistered job (e.g. `check_failure_triage.yml`, `mark-stable.yml`) would pass CI and surface late as an integration-sync conflict on `orchestrator/project-9421`. Contract-guard gap only.\n- TASK_GAP\n  Requirement: \"For each .github/workflows/*.yml, run git show isolated-base:<path>. Wherever a job's runs-on line there uses the PIPELINE_RUNS_ON expression, replace that job's runs-on line with the isolated-base line, byte for byte.\" (issue #10318)\n  Expected change site: the 30 routed `runs-on` lines in `.github/workflows/*.yml`\n  Evidence of absence: none \u2014 verified present. All 30 routed jobs match the registry byte for byte (`ubuntu-24.04` fallback for `security-audit.yml:95`). `ci.yml`, `workflow-templates/`, the canary and `lint-pr-body-auto-close.yml` are unchanged. The test file adds `test_routed_jobs_keep_the_pipeline_runs_on_line`, and `changelog.d/9421-descope-routed-runner-pin.md` exists.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n- HARDENING_SUGGESTION: tests/test_runner_image_pin_contract.py `test_no_floating_label_in_runs_on` (lines 168-183) or `test_routed_jobs_keep_the_pipeline_runs_on_line` (lines 356-372)\n  Issue: Routed lines are exempted globally but not required to be registered.\n  Suggested minimal fix: When a line matches `_is_routed_runs_on`, require that its (file, job_id) pair is registered in `ROUTED_RUNS_ON_JOBS` with a matching fallback label; otherwise append it to `offenders`. About 6 lines changed. HARDENING_RISK_SCORE: 1\n- NOTE (no finding): The tightened `test_explicit_24_04_pins_untouched` (lines 340-353) is correct. `routed_24_04_files` resolves to {security-audit.yml}, and security-audit.yml:95 carries the routed `ubuntu-24.04` fallback. drift-audit.yml:20 and review_autofix_sweep.yml:123 keep the literal `runs-on: ubuntu-24.04` with no `PIPELINE_RUNS_ON`, which satisfies line 353. No new defects introduced.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "69f6730d8a7b0c5ca937efd9e2fb2d539db6fc4d5b638497dba5135a1ad0ba4f",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10319,
+    "run_id": "46237341676",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46237341676",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261129074225_363e5a8559",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10319,
+    "run_id": "46237341676"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-11-29T07:42:25Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
