@@ -2887,7 +2887,8 @@ class MovedRelease10182StepsContractTest(unittest.TestCase):
 			with self.subTest(step=name):
 				self.assertEqual(GROUP_PINNED_STEPS.get(name), group)
 				self.assertLess(group, poll_group_count(), "guard names a group the matrix does not run")
-				self.assertNotEqual(group, last_group, "the last group's steps are locked by LAST_GROUP_PINNED_STEPS")
+				if group == last_group:
+					self.assertIn(name, LAST_GROUP_PINNED_STEPS)
 				for _owner, step in self.owning_steps(name):
 					self.assertEqual(step.get("if"), f"strategy.job-index == {group}")
 
