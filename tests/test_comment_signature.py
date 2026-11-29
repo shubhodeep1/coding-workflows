@@ -327,6 +327,28 @@ def test_rate_limited_job_token_falls_back_without_caching(env):
 	assert "reason=job_token_rate_limited" in result.stderr
 
 
+def test_signed_post_fallback_logs_reason(env):
+	"""Issue #10176: every fallback to the caller's token says why, never a token."""
+	set_responses(env, [{"match": "--method POST", "token": JOB, "rc": 1, "stderr": "HTTP 403: You have exceeded a secondary rate limit"}])
+	result = run(env, f'gh api repos/{REPO}/issues/5/comments -f body=one')
+	assert result.returncode == 0, result.stderr
+	assert "AI_COMMENT_SIG outcome=fallback reason=job_token_rate_limited issue=5 status=403" in result.stderr
+
+	set_responses(env, [{"match": "--method POST", "token": JOB, "rc": 1, "stderr": "HTTP 403: Resource not accessible by integration"}])
+	result = run(env, f'gh api repos/{REPO}/issues/5/comments -f body=two; gh api repos/{REPO}/issues/5/comments -f body=three')
+	assert result.returncode == 0, result.stderr
+	assert "outcome=fallback reason=job_token_refused issue=5 status=403" in result.stderr
+	assert "outcome=fallback reason=job_token_refused_cached issue=5" in result.stderr
+
+	result = run(env, f'gh api repos/{REPO}/issues/5/comments -f body=four', extra={"AI_COMMENT_SIGNING_POST": "false"})
+	assert "outcome=fallback reason=post_switch_off issue=5" in result.stderr
+
+	result = run(env, 'gh api repos/acme/elsewhere/issues/5/comments -f body=five')
+	assert "outcome=fallback reason=repo_mismatch issue=5" in result.stderr
+	for token in (PAT, JOB, SECRET):
+		assert token not in result.stderr
+
+
 def test_posted_comment_carries_the_pat_user_id(env):
 	run(env, f'gh api repos/{REPO}/issues/5/comments -f body="escalation marker"')
 	body = comment_calls(env)[0]["payload"]["body"]
@@ -575,9 +597,9 @@ def test_script_using_the_activate_only_line_posts_signed(env, tmp_path):
 ACTIVATE_LINE = '[ -z "${BASH_SOURCE[0]:-}" ] || AI_COMMENT_SIG_ACTIVATE_ONLY=1 source "$(dirname "${BASH_SOURCE[0]}")/gh_helpers.sh" >/dev/null 2>&1 || true'
 ACTIVATED_SCRIPTS = (
 	"ai_engine_fallback_report.sh", "implement_handle_guard_block.sh", "implement_heal_preflight.sh",
-	"orchestrate_poll_process.sh", "plan_split_dispatch.sh",
+	"orchestrate_poll_process.sh", "orchestrate_poll_smoke_fixture_reap.sh", "plan_split_dispatch.sh",
 	"post_review_comment.sh", "review_autofix_step_evaluate_gate.sh", "review_conflict_resolve.sh",
-	"review_freshness_ci_failed.sh", "review_merge_train.sh",
+	"review_final_ci_failed.sh", "review_freshness_ci_failed.sh", "review_merge_train.sh",
 	"review_rb_judge_security_pass.sh", "review_single_issue_security_pass.sh", "security_audit.sh",
 	"unblock_judge.sh", "validate_process.sh", "workflow_failure_heal_phase_report.sh",
 	"workflow_failure_heal_pr_reconcile.sh",

@@ -14,11 +14,18 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
 
-import yaml
+# PyYAML is optional: without it `_step_script` reads the step's `run: |`
+# block from the workflow text, so these tests still run in a container
+# that has no PyYAML.
+try:
+	import yaml
+except ImportError:  # pragma: no cover - depends on the environment
+	yaml = None
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -79,12 +86,55 @@ fi
 exec /bin/date "$@"
 '''
 
-STUB_SLEEP = "#!/usr/bin/env bash\nexit 0\n"
+# Shell-function fakes prepended to each step body (see setUp).
+STUB_FAKES = (
+	'gh() { "$STUB_PYTHON" "$STUB_GH_PY" "$@"; }\n'
+	# Issue #10225: step reads go through gh_api_retry; pass them to the stub.
+	'gh_api_retry() { gh api "$@"; }\n'
+	'date() { bash "$STUB_DATE_SH" "$@"; }\n'
+	'sleep() { :; }\n'
+)
 
 OUTPUT_LINE_RE = re.compile(r"^[a-z_]+=[0-9]+$")
 
 
+def _step_script_from_text(step_id: str, job: str) -> str:
+	"""Return a step's literal `run: |` body by scanning the workflow text.
+
+	Jobs sit at 2-space indent, steps at `      - `, step keys at 8 spaces
+	and the run body at 10 spaces, as in the shipped workflow.
+	"""
+	lines = WORKFLOW.read_text(encoding="utf-8").split("\n")
+	try:
+		start = lines.index(f"  {job}:")
+	except ValueError:
+		raise AssertionError(f"job {job!r} not found") from None
+	end = next(
+		(k for k in range(start + 1, len(lines)) if re.match(r"^  [A-Za-z0-9_-]+:\s*$", lines[k])),
+		len(lines),
+	)
+	try:
+		id_line = lines.index(f"        id: {step_id}", start, end)
+	except ValueError:
+		raise AssertionError(f"step {step_id!r} not found in job {job!r}") from None
+	k = id_line + 1
+	while k < end and not lines[k].startswith("      - ") and lines[k] != "        run: |":
+		k += 1
+	if not (k < end and lines[k] == "        run: |"):
+		raise AssertionError(f"step {step_id!r} in job {job!r} has no literal run block")
+	body = []
+	for line in lines[k + 1:end]:
+		if line.strip() and not line.startswith(" " * 10):
+			break
+		body.append(line[10:])
+	while body and not body[-1].strip():
+		body.pop()
+	return "\n".join(body) + "\n"
+
+
 def _step_script(step_id: str, job: str = JOB) -> str:
+	if yaml is None:
+		return _step_script_from_text(step_id, job)
 	workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
 	for step in workflow["jobs"][job]["steps"]:
 		if step.get("id") == step_id:
@@ -97,17 +147,21 @@ class ClarifyNegativeOutputsTest(unittest.TestCase):
 	def setUp(self) -> None:
 		self._tmp = tempfile.TemporaryDirectory()
 		self.tmp = Path(self._tmp.name)
-		bin_dir = self.tmp / "bin"
-		bin_dir.mkdir()
-		for name, body in (("gh", STUB_GH), ("date", STUB_DATE), ("sleep", STUB_SLEEP)):
-			path = bin_dir / name
-			path.write_text(body, encoding="utf-8")
-			path.chmod(0o755)
+		# The fakes are shell functions, not PATH executables: the pre-push
+		# gate container mounts the temp dir noexec. Each stub is a file read
+		# by its interpreter, which noexec does not block.
+		stub_gh = self.tmp / "stub_gh.py"
+		stub_gh.write_text(STUB_GH, encoding="utf-8")
+		stub_date = self.tmp / "stub_date.sh"
+		stub_date.write_text(STUB_DATE, encoding="utf-8")
 		self.output = self.tmp / "github_output"
 		self.output.write_text("", encoding="utf-8")
 		self.gh_log = self.tmp / "gh.log"
 		self.env = {
-			"PATH": f"{bin_dir}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+			"PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+			"STUB_PYTHON": sys.executable,
+			"STUB_GH_PY": str(stub_gh),
+			"STUB_DATE_SH": str(stub_date),
 			"HOME": str(self.tmp),
 			"GITHUB_OUTPUT": str(self.output),
 			"GITHUB_RUN_ID": "1",
@@ -124,7 +178,7 @@ class ClarifyNegativeOutputsTest(unittest.TestCase):
 		env = dict(self.env)
 		env.update(extra)
 		return subprocess.run(
-			["bash", "-c", _step_script(step_id, job)],
+			["bash", "-c", STUB_FAKES + _step_script(step_id, job)],
 			env=env,
 			text=True,
 			capture_output=True,
@@ -193,7 +247,9 @@ class ClarifyNegativeOutputsTest(unittest.TestCase):
 			STUB_ISSUE_OUT="9782\n",
 		)
 		self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-		self.assertEqual(self._outputs(), ["pre_clarify_run_id=123", "issue_number=9782"])
+		# created_after_epoch (issue #10037) scopes the gate-cancel step; the
+		# fake `date +%s` starts at 1000.
+		self.assertEqual(self._outputs(), ["pre_clarify_run_id=123", "created_after_epoch=1000", "issue_number=9782"])
 
 	def test_create_step_non_numeric_issue_number_fails_closed(self) -> None:
 		for issue_out in ("", "null\n", "12abc\n"):
@@ -260,8 +316,14 @@ class ClarifyNegativeOutputsTest(unittest.TestCase):
 		)
 		self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 		outputs = self._outputs()
+		# The step also writes non-numeric `created_after=` and `title=`, so
+		# every line must be a `key=value` line (a leaked multi-line error
+		# body would add lines without one), and only the run-id and issue
+		# number keys guarded by #9797 must hold digits or nothing.
 		for line in outputs:
-			self.assertRegex(line, r"^[a-z_]+=[0-9]*$")
+			self.assertRegex(line, r"^[a-z_]+=")
+			if line.startswith("pre_") or line.startswith("issue_number="):
+				self.assertRegex(line, r"^[a-z_]+=[0-9]*$")
 		self.assertIn("pre_clarify_run_id=", outputs)
 		self.assertIn("issue_number=9790", outputs)
 		self.assertNotIn('"message":', result.stdout + result.stderr)

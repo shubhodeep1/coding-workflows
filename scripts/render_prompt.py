@@ -179,8 +179,24 @@ def load_prompt(prompt_path: Path) -> str:
 	if not prompt_path.is_file():
 		raise PromptLoadError(f"Prompt file not found: {prompt_path}")
 	try:
-		return _normalize_prompt_text(prompt_path.read_text(encoding="utf-8"))
-	except OSError as exc:
+		raw_prompt_bytes = prompt_path.read_bytes()
+		try:
+			decoded_prompt_text = raw_prompt_bytes.decode("utf-8")
+		except UnicodeDecodeError as decode_exc:
+			# Prompt files can embed PR/issue-derived bytes (untrusted). A single
+			# invalid byte used to abort the whole render with a traceback; keep
+			# valid UTF-8 byte-identical and replace only the bad bytes (U+FFFD).
+			# The warning names the path and offset only, never file content.
+			decoded_prompt_text = raw_prompt_bytes.decode("utf-8", errors="replace")
+			print(
+				f"WARNING: prompt file '{prompt_path}' contains invalid UTF-8 at byte "
+				f"{decode_exc.start}; replaced with U+FFFD",
+				file=sys.stderr,
+			)
+		return _normalize_prompt_text(decoded_prompt_text)
+	except (OSError, UnicodeDecodeError) as exc:
+		# Invalid UTF-8 in the prompt body is replaced above (#9261), so this
+		# handler names read failures; it supersedes #9341's exit-1 decode branch.
 		raise PromptLoadError(f"Unable to read prompt file '{prompt_path}': {exc}") from exc
 
 
@@ -683,6 +699,13 @@ def load_phase_c_persona_prefixes(prompt_path: Path | None) -> dict[str, str]:
 		raise PromptLoadError(
 			f"Unable to read persona source '{persona_source_path}': {exc}"
 		) from exc
+	except UnicodeDecodeError as exc:
+		# Trusted config stays strict (no errors="replace"), but a bad byte now
+		# names the path instead of escaping as a traceback (#9261/#9949).
+		# UnicodeDecodeError is not a json.JSONDecodeError subclass.
+		raise PromptLoadError(
+			f"Unable to decode persona source '{persona_source_path}' as UTF-8: {exc}"
+		) from exc
 	except json.JSONDecodeError as exc:
 		raise PromptLoadError(
 			f"Invalid JSON persona source '{persona_source_path}' at line {exc.lineno}, column {exc.colno}: {exc.msg}"
@@ -959,6 +982,10 @@ def _load_contract_payload(contract_path: Path) -> dict[str, Any]:
 		contract_text = contract_path.read_text(encoding="utf-8")
 	except OSError as exc:
 		raise ContractLoadError(f"Unable to read contract '{contract_path}': {exc}") from exc
+	except UnicodeDecodeError as exc:
+		# Contracts are trusted config and stay strict; name the path instead of
+		# letting the decode error escape as a traceback (#9261/#9949).
+		raise ContractLoadError(f"Unable to decode contract '{contract_path}': {exc}") from exc
 
 	if yaml is not None:
 		try:
@@ -1405,6 +1432,21 @@ def main(argv: list[str] | None = None) -> int:
 		sys.stdout.write(render_prompt_text(prompt_text, effective_values))
 	except RenderPromptError as exc:
 		print(f"ERROR: {exc}", file=sys.stderr)
+		return 1
+	except Exception as exc:
+		# This branch only names the failure on one stderr line instead of a raw
+		# traceback (#9341). Exit code 1 matches an uncaught Python exception, so
+		# there is no new pass or fallback path. SystemExit/KeyboardInterrupt are
+		# not Exception subclasses and keep their previous behaviour. CR/LF in
+		# the message are escaped so a multi-line message stays on one line.
+		unexpected_exc_message = str(exc).replace("\r", "\\r").replace("\n", "\\n")
+		# Cap the message so one unexpected exception cannot emit a multi-KB log line.
+		if len(unexpected_exc_message) > 1000:
+			unexpected_exc_message = unexpected_exc_message[:1000] + "...[truncated]"
+		print(
+			f"ERROR: render_prompt unexpected {type(exc).__name__}: {unexpected_exc_message} (prompt={prompt_path})",
+			file=sys.stderr,
+		)
 		return 1
 
 	return 0

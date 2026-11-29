@@ -74,7 +74,8 @@
 # fetch-plan; one comments read plus one cached identity read) and
 # acceptance_label (adds or removes ai:acceptance-unmet after a commit; one
 # write, plus one label create and one retry POST only after a failed POST).
-# Only these two modes call the GitHub API.
+# Only these two modes, and the final-CI repair marker and its ci/final
+# re-check below, call the GitHub API.
 #
 # Never blocks the push: the sourced step ends with status 0 on every path.
 # Log prefix: PREPUSH_TEST_GATE phase=review|resolver|heal|integration.
@@ -86,6 +87,31 @@
 # to GITHUB_ENV (the reviewer/editor steps skip), gates the PR head against its
 # merge-base with BASE_BRANCH and, on failures that head caused, runs
 # `review_conflict_resolve.sh --test-repair <result.json>` once.
+#
+# Final-CI repair (docs/plans/final-ci-failure-ci-fix-plan.md Phase 2): with
+# FINAL_CI_REPAIR=true (the gate's final_ci_repair output) on any head that
+# is not orchestrator/project-*, the same step gates the head against its
+# merge-base and, on failures the head caused, writes
+# INTEGRATION_TEST_REPAIR_ACTIVE=true and runs
+# `review_conflict_resolve.sh --test-repair <result.json> --final-ci` once.
+# A repair that commits and passes the re-run posts one comment ending in
+#   <!-- ai:final-ci-repair:v1 pr=<n> from=<approved head> repair=<new head> attempt=<k> -->
+# (up to 3 POST attempts, before the "Push all pending commits" step pushes
+# it; a push that then fails leaves a marker for a head that never landed,
+# which only uses up that head's one repair). A repair whose re-run was
+# skipped for step time is withheld. Every other outcome resets any repair
+# commit, writes INTEGRATION_TEST_REPAIR_ACTIVE=false so the same run falls
+# back to the full review round, posts the same marker with `repair=none`
+# (the head's one attempt is used up, the PR's two repairs are not), and logs
+# `FINAL_CI_REPAIR pr= head= outcome=fallback reason=not_reproduced|no_change|withheld|head_moved|skipped marker=posted|failed`.
+# The head must still be FINAL_CI_REPAIR_FROM_SHA (the gate's head).
+# Before either outcome (except head_moved) one GET commits/<head>/statuses
+# re-checks ci/final (issue #10023): when the newest github-actions[bot]
+# ci/final is success and newer than the hand-back marker (read from
+# PR_ISSUE_COMMENTS_FILE; the gate's rule), any repair commit is reset,
+# INTEGRATION_TEST_REPAIRED=false and INTEGRATION_TEST_REPAIR_ACTIVE=true are
+# written (nothing is pushed, no full review), no marker is posted, and it logs
+# `FINAL_CI_REPAIR pr= head= outcome=skipped reason=final_ci_now_green`.
 set -euo pipefail
 
 review_prepush_test_gate_log()
@@ -365,6 +391,16 @@ review_prepush_test_gate_changed()
 	} | sed '/^$/d' | sort -u
 }
 
+# Same list as review_prepush_test_gate_changed, but returns 1 when either git
+# read fails, so a git error is never mistaken for "no change" (issue #9519).
+review_prepush_test_gate_changed_checked()
+{
+	local rpg_cc_tracked rpg_cc_untracked
+	rpg_cc_tracked="$(git diff --name-only HEAD 2>/dev/null)" || return 1
+	rpg_cc_untracked="$(git ls-files --others --exclude-standard "${rpg_untracked_excludes[@]}" 2>/dev/null)" || return 1
+	printf '%s\n%s\n' "${rpg_cc_tracked}" "${rpg_cc_untracked}" | sed '/^$/d' | sort -u
+}
+
 # Docker image ids and registry references only; anything else is refused.
 review_prepush_test_gate_image_ok()
 {
@@ -613,11 +649,68 @@ review_prepush_test_gate_restore_symlinks()
 	done < <(git ls-files -s -z 2>/dev/null)
 }
 
+# Sets rpg_diag_paths_out to a bounded, sanitised comma list of $1 (one path
+# per line; at most 20 paths of at most 200 characters, each reduced to
+# [A-Za-z0-9._/+-]) and rpg_diag_paths_count to the number of paths; sets
+# rpg_diag_truncated=1 when a list or a path was cut. Untrusted file names
+# therefore cannot add fields, split the line or start a workflow command.
+review_prepush_test_gate_diag_paths()
+{
+	local list="$1" path clean n=0 out=""
+	while IFS= read -r path; do
+		[ -n "${path}" ] || continue
+		n=$((n + 1))
+		if [ "${n}" -gt 20 ]; then
+			rpg_diag_truncated=1
+			continue
+		fi
+		clean="$(printf '%s' "${path}" | LC_ALL=C tr -c 'A-Za-z0-9._/+-' '_')"
+		if [ "${#clean}" -gt 200 ]; then
+			clean="${clean:0:200}"
+			rpg_diag_truncated=1
+		fi
+		out="${out:+${out},}${clean}"
+	done <<< "${list}"
+	rpg_diag_paths_count="${n}"
+	rpg_diag_paths_out="${out:-none}"
+}
+
+# One PREPUSH_REPAIR_CHANGES line per repair turn in which the editor ran
+# (issue #9519): the editor-changed files before the repair and the changed
+# files after it (after stray rollback and symlink restore), with the
+# pre-repair gate status. A list that could not be read is `unknown`.
+# Args: EDITOR_RC BEFORE_OK BEFORE_LIST AFTER_OK AFTER_LIST. No API call.
+review_prepush_test_gate_repair_diag()
+{
+	local editor_rc="$1" before_ok="$2" before_list="$3" after_ok="$4" after_list="$5"
+	local before=unknown after=unknown before_paths=unknown after_paths=unknown
+	local rpg_diag_truncated=0 rpg_diag_paths_out="" rpg_diag_paths_count=0
+	local acceptance="${rpg_persist_state:-none}" extra="${rpg_persist_extra:-0}"
+	[[ "${editor_rc}" =~ ^[0-9]+$ ]] || editor_rc=unknown
+	case "${acceptance}" in met|unmet|not_run|none) ;; *) acceptance=none ;; esac
+	[[ "${extra}" =~ ^[0-9]+$ ]] || extra=0
+	if [ "${before_ok}" = true ]; then
+		review_prepush_test_gate_diag_paths "${before_list}"
+		before="${rpg_diag_paths_count}" before_paths="${rpg_diag_paths_out}"
+	fi
+	if [ "${after_ok}" = true ]; then
+		review_prepush_test_gate_diag_paths "${after_list}"
+		after="${rpg_diag_paths_count}" after_paths="${rpg_diag_paths_out}"
+	fi
+	echo "PREPUSH_REPAIR_CHANGES phase=${rpg_phase:-review} editor_rc=${editor_rc} pre_status=${rpg_pre_repair_status:-unknown} pre_failures=${rpg_pre_repair_failures:-unknown} acceptance=${acceptance} extra_unmet=${extra} before=${before} after=${after} before_paths=${before_paths} after_paths=${after_paths} truncated=${rpg_diag_truncated}" >&2
+	return 0
+}
+
 # One review editor turn. Sets rpg_repair to ran | skipped (...) | reverted (syntax)
-# | reverted (it removed the whole change for lint findings only); the gate re-runs only for ran.
+# | reverted (it removed the whole change for lint findings only)
+# | reverted (it removed the whole change while no failure was caused by it); the gate re-runs only for ran.
+# Logs one outcome=repair_diff line per editor turn.
 review_prepush_test_gate_repair()
 {
 	local result="$1" prompt rc editor editor_timeout validator sd
+	local rpg_pre_repair_changed="" rpg_pre_repair_ok=false rpg_pre_repair_status=unknown rpg_pre_repair_failures=unknown
+	local rpg_post_repair_changed="" rpg_post_repair_ok=false rpg_pre_repair_line=""
+	local repair_changed_before="" repair_changed_after="" repair_diff_paths
 	sd="$(review_prepush_test_gate_abs "${SUPPORT_SCRIPTS_DIR:-}")"
 	editor="$(review_prepush_test_gate_pick "${sd:+${sd}/review_apply_fixes.sh}")" || editor=""
 	if [ -z "${editor}" ] || ! grep -qxF '# supports: --repair-turn' "${editor}"; then
@@ -665,12 +758,40 @@ review_prepush_test_gate_repair()
 		rpg_repair="skipped (step time budget)"
 		return 0
 	fi
+	# Pre-repair state for the diagnostic line and the passing-change guard
+	# (issue #9519). An unreadable list or status stays unknown, and the guard
+	# then never fires (today's behaviour).
+	if rpg_pre_repair_changed="$(review_prepush_test_gate_changed_checked)"; then
+		rpg_pre_repair_ok=true
+	else
+		rpg_pre_repair_changed=""
+	fi
+	if rpg_pre_repair_line="$(review_prepush_test_gate_py status "${result}" 2>/dev/null)"; then
+		read -r rpg_pre_repair_status rpg_pre_repair_failures _ <<< "${rpg_pre_repair_line}"
+	fi
+	case "${rpg_pre_repair_status}" in pass|fail|unverified|skipped) ;; *) rpg_pre_repair_status=unknown ;; esac
+	if [ "${rpg_pre_repair_status}" = unknown ] || ! [[ "${rpg_pre_repair_failures}" =~ ^[0-9]+$ ]]; then
+		rpg_pre_repair_status=unknown rpg_pre_repair_failures=unknown
+	fi
+	repair_changed_before="$(review_prepush_test_gate_changed || true)"
 	rc=0
 	timeout --kill-after=30s "${editor_timeout}" bash "${editor}" --repair-turn "${prompt}" "${RUNTIME_DIR}/prepush_gate_repair_output.txt" || rc=$?
 	if review_prepush_test_gate_revert strays; then
 		review_prepush_test_gate_log "outcome=warning reason=stray_edits_rolled_back"
 	fi
 	review_prepush_test_gate_restore_symlinks
+	if rpg_post_repair_changed="$(review_prepush_test_gate_changed_checked)"; then
+		rpg_post_repair_ok=true
+	else
+		rpg_post_repair_changed=""
+	fi
+	review_prepush_test_gate_repair_diag "${rc}" "${rpg_pre_repair_ok}" "${rpg_pre_repair_changed}" \
+		"${rpg_post_repair_ok}" "${rpg_post_repair_changed}"
+	# One line per editor turn: what the editor left behind (#9519). Paths are
+	# untrusted worktree names, so keep [A-Za-z0-9._/-] only and at most 10.
+	repair_changed_after="$(review_prepush_test_gate_changed || true)"
+	repair_diff_paths="$(printf '%s\n' "${repair_changed_after}" | head -n 10 | tr -cd 'A-Za-z0-9._/\n-' | sed '/^$/d' | paste -sd, - || true)"
+	review_prepush_test_gate_log "outcome=repair_diff before=$(printf '%s\n' "${repair_changed_before}" | awk 'NF{n++} END{print n+0}' || true) after=$(printf '%s\n' "${repair_changed_after}" | awk 'NF{n++} END{print n+0}' || true) paths=${repair_diff_paths}"
 	if [ "${rc}" -ne 0 ]; then
 		# The sandbox writes edits back even after a failed attempt;
 		# unvalidated partial edits must not reach "Commit changes".
@@ -689,6 +810,17 @@ review_prepush_test_gate_repair()
 		rpg_repair="reverted (syntax)"
 		return 0
 	fi
+	# The validator rewrites files in place (strip_full_file_fence on changed
+	# YAML/JSON), so re-read the tree for the passing-change guard below; the
+	# PREPUSH_REPAIR_CHANGES line above keeps the pre-validator read. A failed
+	# read leaves the guard off (issue #9519 fail-safe).
+	if [ -n "${validator}" ]; then
+		if rpg_post_repair_changed="$(review_prepush_test_gate_changed_checked)"; then
+			rpg_post_repair_ok=true
+		else
+			rpg_post_repair_ok=false rpg_post_repair_changed=""
+		fi
+	fi
 	# A repair that leaves no change at all undid the editor's work instead of
 	# fixing it. For lint-only failures that edit usually restores code the PR
 	# base already had (PR #8747: three E101 lines a reviewer asked to restore),
@@ -698,6 +830,31 @@ review_prepush_test_gate_repair()
 		review_prepush_test_gate_revert all || true
 		review_prepush_test_gate_log "outcome=repair_reverted reason=lint_only_change_erased"
 		rpg_repair="reverted (it removed the whole change for lint findings only)"
+		return 0
+	fi
+	# Issue #9519 (run 43517436284): with the repair loop on, a repair can run
+	# on a result with no PR-caused failure (only an unmet done-check), and a
+	# repair that then erases the whole change leaves nothing to commit
+	# ("Editor changes lost"). When the pre-repair result passed with zero
+	# PR-caused failures, the editor had changes and the tree is now provably
+	# clean, keep the editor's change. The pre-repair result stays final, so
+	# an unmet done-check is still reported. Any unreadable input falls
+	# through to "ran" (today's behaviour). In the repair loop the pre-repair
+	# result is the run just before this turn (possibly a re-run after an
+	# earlier repair), and "revert all" restores this turn's baseline, the
+	# tree that run verified; a result with PR-caused failures never fires.
+	if [ "${rpg_pre_repair_ok}" = true ] && [ -n "${rpg_pre_repair_changed}" ] \
+		&& [ "${rpg_pre_repair_status}" = pass ] && [ "${rpg_pre_repair_failures}" = 0 ] \
+		&& [ "${rpg_post_repair_ok}" = true ] && [ -z "${rpg_post_repair_changed}" ]; then
+		review_prepush_test_gate_revert all || true
+		review_prepush_test_gate_log "outcome=repair_reverted reason=passing_change_erased"
+		# The untracked-file backup is best-effort; when the revert brought
+		# nothing back (or the tree cannot be read), say so instead of
+		# letting the line above imply the editor's change was restored.
+		if ! rpg_post_repair_changed="$(review_prepush_test_gate_changed_checked)" || [ -z "${rpg_post_repair_changed}" ]; then
+			review_prepush_test_gate_log "outcome=warning reason=passing_change_restore_empty"
+		fi
+		rpg_repair="reverted (it removed the whole change while no failure was caused by it)"
 		return 0
 	fi
 	rpg_repair="ran"
@@ -1061,12 +1218,17 @@ review_prepush_test_gate_integration_main()
 	# The step has timeout-minutes 120; keep 300 s for the push and summary.
 	local step_started="${SECONDS}" step_budget=6900 left
 	rpg_phase=integration
-	if [ "${POST_SYNC_TEST_REPAIR:-false}" != "true" ] || ! [[ "${branch}" =~ ^orchestrator/project-[1-9][0-9]*$ ]]; then
+	if [ "${FINAL_CI_REPAIR:-false}" = "true" ] && ! [[ "${branch}" =~ ^orchestrator/project- ]] \
+		&& [[ "${branch}" =~ ^[A-Za-z0-9._/-]+$ ]]; then
+		# Final-CI repair (see the header): the reviewer/editor steps keep
+		# running unless the gate reproduces a failure the head caused.
+		rpg_final_ci=true
+	elif [ "${POST_SYNC_TEST_REPAIR:-false}" != "true" ] || ! [[ "${branch}" =~ ^orchestrator/project-[1-9][0-9]*$ ]]; then
 		review_prepush_test_gate_log "outcome=skipped reason=not_requested"
 		return 0
 	fi
 	# First, so the reviewer/editor steps skip even when the gate cannot run.
-	if [ -n "${GITHUB_ENV:-}" ]; then
+	if [ -n "${GITHUB_ENV:-}" ] && [ "${rpg_final_ci}" != true ]; then
 		echo "INTEGRATION_TEST_REPAIR_ACTIVE=true" >> "${GITHUB_ENV}"
 	fi
 	review_prepush_test_gate_mode
@@ -1085,6 +1247,15 @@ review_prepush_test_gate_integration_main()
 	cd "${WORKSPACE_PATH:-${GITHUB_WORKSPACE:-$PWD}}" 2>/dev/null || return 0
 	rpg_worktree="$(git rev-parse --show-toplevel 2>/dev/null)" || rpg_worktree=""
 	[ -n "${rpg_worktree}" ] && cd "${rpg_worktree}" || { review_prepush_test_gate_log "outcome=skipped reason=no_git_checkout"; return 0; }
+	if [ "${rpg_final_ci}" = true ]; then
+		# Repair only the head the gate selected (the approved head).
+		rpg_final_ci_from="$(git rev-parse HEAD 2>/dev/null || true)"
+		if ! [[ "${rpg_final_ci_from}" =~ ^[0-9a-f]{40}$ ]] || [ "${rpg_final_ci_from}" != "${FINAL_CI_REPAIR_FROM_SHA:-}" ]; then
+			rpg_final_ci_reason=head_moved
+			review_prepush_test_gate_log "outcome=skipped reason=final_ci_head_moved"
+			return 0
+		fi
+	fi
 	if [[ "${base_branch}" =~ ^[A-Za-z0-9._/-]+$ ]]; then
 		git rev-parse --verify --quiet "refs/remotes/origin/${base_branch}" >/dev/null 2>&1 \
 			|| git fetch --no-tags --quiet origin "+refs/heads/${base_branch}:refs/remotes/origin/${base_branch}" 2>/dev/null || true
@@ -1139,7 +1310,13 @@ review_prepush_test_gate_integration_main()
 			rc=0
 			left=$(( step_budget - (SECONDS - step_started) ))
 			[ "${left}" -gt 0 ] || left=0
-			RESOLVER_TEST_REPAIR_BUDGET_SECS="${left}" bash "${resolver}" --test-repair "${gate_dir}/run1/result.json" || rc=$?
+			if [ "${rpg_final_ci}" = true ]; then
+				# Reproduced: the reviewer/editor steps skip from here on.
+				[ -z "${GITHUB_ENV:-}" ] || echo "INTEGRATION_TEST_REPAIR_ACTIVE=true" >> "${GITHUB_ENV}"
+				RESOLVER_TEST_REPAIR_BUDGET_SECS="${left}" bash "${resolver}" --test-repair "${gate_dir}/run1/result.json" --final-ci || rc=$?
+			else
+				RESOLVER_TEST_REPAIR_BUDGET_SECS="${left}" bash "${resolver}" --test-repair "${gate_dir}/run1/result.json" || rc=$?
+			fi
 			repair="resolver exit ${rc}"
 			if [ -n "${GITHUB_ENV:-}" ] && grep -qx 'INTEGRATION_TEST_REPAIRED=true' "${GITHUB_ENV}" 2>/dev/null; then
 				repair="committed"
@@ -1165,6 +1342,163 @@ review_prepush_test_gate_integration_main()
 		REVIEW_SANDBOX_ROOT="${root}" bash "${sd}/review_untrusted_sandbox.sh" cleanup >/dev/null 2>&1 || true
 	fi
 	review_prepush_test_gate_log "outcome=${status:-unverified} failures=${pr_caused:-0} inherited=${inherited:-0} mode=${rpg_mode} repair=$(printf '%s' "${repair}" | tr ' ()' '_  ' | tr -d ' ')"
+	if [ "${rpg_final_ci}" = true ]; then
+		if [ "${repair}" = committed ]; then
+			# Committed and the re-run found no PR-caused failure.
+			rpg_final_ci_reason=committed
+		elif [[ "${repair}" == withheld* ]] || [[ "${repair}" == "committed (re-run skipped"* ]]; then
+			# A repair the re-run rejected, or never re-ran, is not pushed.
+			rpg_final_ci_reason=withheld
+		elif [ "${status}" != fail ] || ! [ "${pr_caused:-0}" -gt 0 ] 2>/dev/null; then
+			rpg_final_ci_reason=not_reproduced
+		else
+			rpg_final_ci_reason=no_change
+		fi
+	fi
+	return 0
+}
+
+# Post one ai:final-ci-repair:v1 marker (up to 3 POST attempts; the gate
+# counts distinct `from` heads, so a duplicate from a retried POST is
+# harmless). Args: <from sha> <repair sha|none> <attempt> <lead text>.
+# Prints posted|failed.
+review_prepush_test_gate_final_ci_marker()
+{
+	local from="$1" repair="$2" attempt="$3" lead="$4" body try=1
+	if ! [[ "${PR_NUMBER:-}" =~ ^[1-9][0-9]*$ ]] || ! [[ "${GITHUB_REPOSITORY:-}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] \
+		|| ! [[ "${from}" =~ ^[0-9a-f]{40}$ ]]; then
+		echo failed
+		return 0
+	fi
+	body="$(printf '%s\n\n<!-- ai:final-ci-repair:v1 pr=%s from=%s repair=%s attempt=%s -->' "${lead}" "${PR_NUMBER}" "${from}" "${repair}" "${attempt}")"
+	while [ "${try}" -le 3 ]; do
+		if gh api -X POST "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" -f body="${body}" >/dev/null 2>&1; then
+			echo posted
+			return 0
+		fi
+		[ "${try}" -lt 3 ] && sleep "${FINAL_CI_REPAIR_MARKER_RETRY_SLEEP_SECS:-5}"
+		try=$((try + 1))
+	done
+	echo failed
+	return 0
+}
+
+# Issue #10023 (G3): prints green when the approved head's final CI turned
+# green after the failure that caused the hand-back, else not_green. One
+# GET commits/<from>/statuses (statuses come newest first): green only when
+# the newest ci/final posted by github-actions[bot] (scripts/ci_final_status.sh
+# posts it with github.token) is success and newer than the newest
+# ai:final-ci-failed:v1 marker for this head (the gate's rule; no older
+# failure is required, since a success newer than the marker can only come
+# from a run that finished after the hand-back). The marker
+# time comes from the PR comments snapshot "Collect PR metadata" already
+# wrote (PR_ISSUE_COMMENTS_FILE; no API call). Every comment naming the head
+# counts, whoever posted it: a later forged or quoted marker only makes green
+# harder, never easier. Without the time check, a stale success left in
+# place by a failed ci/final=failure POST (scripts/ci_final_status.sh) would
+# drop a repair the gate selected. Any invalid input, missing marker time,
+# failed read, status time not in the gate's strict ISO form, or other
+# output is not_green, so the repair goes on as before (fail open).
+review_prepush_test_gate_final_ci_now_green()
+{
+	local green_from="$1" green_out="" green_marker_at=""
+	if ! [[ "${GITHUB_REPOSITORY:-}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || ! [[ "${green_from}" =~ ^[0-9a-f]{40}$ ]] \
+		|| ! [[ "${PR_NUMBER:-}" =~ ^[1-9][0-9]*$ ]] || ! [ -r "${PR_ISSUE_COMMENTS_FILE:-}" ]; then
+		echo not_green
+		return 0
+	fi
+	green_marker_at="$(jq -r --arg m "<!-- ai:final-ci-failed:v1 pr=${PR_NUMBER} head=${green_from} -->" \
+		'[.[]? | objects | select((.body // "") | tostring | contains($m)) | (.created_at // "") | tostring] | max // ""' \
+		"${PR_ISSUE_COMMENTS_FILE}" 2>/dev/null)" || green_marker_at=""
+	# Strict ISO form: the value is spliced into the jq filter below.
+	if ! [[ "${green_marker_at}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]; then
+		echo not_green
+		return 0
+	fi
+	green_out="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${green_from}/statuses?per_page=100" \
+		--jq '[.[] | select(.context == "ci/final" and (.creator.login // "") == "github-actions[bot]") | {state, at: ((.created_at // "") | tostring)}] | if (length > 0) and (.[0].state == "success") and (.[0].at | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")) and (.[0].at > "'"${green_marker_at}"'") then "green" else "not_green" end' 2>/dev/null)" || green_out=""
+	if [ "${green_out}" = green ]; then
+		echo green
+	else
+		echo not_green
+	fi
+	return 0
+}
+
+# Final-CI repair epilogue (see the header). After a committed repair it
+# posts the ai:final-ci-repair:v1 marker; otherwise it resets any repair
+# commit and hands the run back to the full review round. Either way it
+# first re-checks the approved head's ci/final (issue #10023): when that
+# turned green, it drops any repair commit, keeps the reviewer/editor steps
+# skipped, pushes nothing and posts no marker. Always returns 0.
+review_prepush_test_gate_final_ci_finish()
+{
+	set +eu
+	set +o pipefail
+	local repaired="" head="" attempt="${FINAL_CI_REPAIR_ATTEMPT:-}" marker reason="${rpg_final_ci_reason:-skipped}"
+	local from="${rpg_final_ci_from:-}" log_head="${FINAL_CI_REPAIR_FROM_SHA:-?}"
+	if [ -n "${GITHUB_ENV:-}" ]; then
+		repaired="$(grep -E '^INTEGRATION_TEST_REPAIRED=' "${GITHUB_ENV}" 2>/dev/null | tail -n 1 | cut -d= -f2)"
+	fi
+	if [ -n "${rpg_worktree:-}" ]; then
+		head="$(git -C "${rpg_worktree}" rev-parse HEAD 2>/dev/null || true)"
+	fi
+	[[ "${attempt}" =~ ^[1-9][0-9]*$ ]] || attempt=1
+	# Re-check right before the push (the job can start long after the gate).
+	if [[ "${from}" =~ ^[0-9a-f]{40}$ ]] && [ "${reason}" != head_moved ] \
+		&& [ "$(review_prepush_test_gate_final_ci_now_green "${from}")" = green ]; then
+		if [ -n "${head}" ] && [ "${head}" != "${from}" ]; then
+			git -C "${rpg_worktree}" reset -q --hard "${from}" 2>/dev/null \
+				|| echo "::warning::FINAL_CI_REPAIR could not reset the repair commit; nothing is pushed (INTEGRATION_TEST_REPAIRED=false)."
+		fi
+		if [ -n "${GITHUB_ENV:-}" ]; then
+			echo "INTEGRATION_TEST_REPAIRED=false" >> "${GITHUB_ENV}"
+			echo "INTEGRATION_TEST_REPAIR_ACTIVE=true" >> "${GITHUB_ENV}"
+		fi
+		# No marker: a later dispatch on this head ends at the gate's
+		# final_ci_now_green skip instead of head_cap and a full review.
+		echo "FINAL_CI_REPAIR pr=${PR_NUMBER:-?} head=${from} outcome=skipped reason=final_ci_now_green"
+		return 0
+	fi
+	if [ "${repaired}" = true ] && [ "${reason}" = committed ] && [[ "${from}" =~ ^[0-9a-f]{40}$ ]] \
+		&& [[ "${head}" =~ ^[0-9a-f]{40}$ ]] && [ "${head}" != "${from}" ]; then
+		# The backticks are Markdown code spans, not command substitution.
+		# shellcheck disable=SC2016
+		marker="$(review_prepush_test_gate_final_ci_marker "${from}" "${head}" "${attempt}" "$(printf '**Final CI repair.** The final CI run failed on approved head `%s`; the test-repair path committed `%s` to fix the failures it reproduced (repair %s of at most 2 for this PR). The repair head is reviewed and gets its own final CI run.' \
+			"${from:0:12}" "${head:0:12}" "${attempt}")")"
+		[ "${marker}" = posted ] || echo "::warning::Could not post the final-CI repair marker on PR #${PR_NUMBER:-?}; the repair head still gets a full review."
+		echo "FINAL_CI_REPAIR pr=${PR_NUMBER:-?} head=${from} outcome=committed repair=${head} attempt=${attempt} marker=${marker}"
+		return 0
+	fi
+	[ "${reason}" != committed ] || reason=no_change
+	# Drop a withheld or unverified repair commit so the full review starts
+	# from the approved head, and let the reviewer/editor steps run.
+	if [[ "${from}" =~ ^[0-9a-f]{40}$ ]] && [ -n "${head}" ] && [ "${head}" != "${from}" ]; then
+		git -C "${rpg_worktree}" reset -q --hard "${from}" 2>/dev/null \
+			|| echo "::warning::FINAL_CI_REPAIR could not reset the repair commit; the full review runs on ${head}."
+	fi
+	if [ -n "${GITHUB_ENV:-}" ]; then
+		echo "INTEGRATION_TEST_REPAIRED=false" >> "${GITHUB_ENV}"
+		echo "INTEGRATION_TEST_REPAIR_ACTIVE=false" >> "${GITHUB_ENV}"
+	fi
+	# Record the attempt (repair=none) so this head is not tried again even
+	# when the fallback review that follows posts nothing.
+	# shellcheck disable=SC2016
+	marker="$(review_prepush_test_gate_final_ci_marker "${log_head}" none "${attempt}" "$(printf '**Final CI repair not applied** (`%s`) on head `%s`. This run continues with the full review round.' \
+		"${reason}" "${log_head:0:12}")")"
+	echo "FINAL_CI_REPAIR pr=${PR_NUMBER:-?} head=${log_head} outcome=fallback reason=${reason} marker=${marker}"
+	return 0
+}
+
+# Integration-mode entry: the orchestrator test repair, plus the final-CI
+# repair epilogue. Always returns 0.
+review_prepush_test_gate_integration_entry()
+{
+	rpg_final_ci=false rpg_final_ci_reason="" rpg_final_ci_from=""
+	review_prepush_test_gate_integration_main
+	if [ "${rpg_final_ci}" = true ]; then
+		review_prepush_test_gate_final_ci_finish
+	fi
 	return 0
 }
 
@@ -1219,7 +1553,7 @@ rpg_script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" 2>/dev/null && pwd -
 
 if [ "${BASH_SOURCE[0]}" != "$0" ]; then
 	if [ "${PREPUSH_TEST_GATE_STEP_MODE:-}" = "integration" ]; then
-		( review_prepush_test_gate_integration_main ) || true
+		( review_prepush_test_gate_integration_entry ) || true
 	elif [ "${PREPUSH_TEST_GATE_STEP_MODE:-}" = "acceptance_fetch" ]; then
 		( review_prepush_test_gate_acceptance_fetch_main ) || true
 	elif [ "${PREPUSH_TEST_GATE_STEP_MODE:-}" = "acceptance_label" ]; then

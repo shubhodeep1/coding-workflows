@@ -33,7 +33,7 @@ RECORD_KEYS = [
 	"fp_violations",
 	"markers",
 ]
-CLASS_TOKENS = ["timeout", "no_progress", "markers", "fingerprint", "scope", "commit", "other"]
+CLASS_TOKENS = ["timeout", "no_progress", "markers", "fingerprint", "scope", "commit", "provenance", "other"]
 HELPERS = [
 	"_resolver_terminal_now_ms",
 	"_resolver_terminal_attempt_end",
@@ -220,6 +220,15 @@ def test_valid_class_is_reported(tmp_path):
 	assert _fields(_records(proc.stdout)[0])["exit_class"] == "no_progress"
 
 
+def test_provenance_class_is_reported(tmp_path):
+	# Issue #9842: a resolution whose regions match neither side escalates
+	# with exit_class=provenance.
+	proc = _run(tmp_path, 'RESOLVER_TERMINAL_EXIT_CLASS="provenance"\nexit 1\n')
+	assert proc.returncode == 1
+	assert _fields(_records(proc.stdout)[0])["exit_class"] == "provenance"
+	assert "DISPATCH" in proc.stdout
+
+
 def test_two_attempts_are_timed(tmp_path):
 	body = (
 		"_resolver_terminal_attempt_begin\n_resolver_terminal_attempt_end\n_resolver_terminal_attempt_end\n"
@@ -235,7 +244,9 @@ def test_two_attempts_are_timed(tmp_path):
 
 
 def test_failing_date_still_emits_and_preserves_rc(tmp_path):
-	body = "date() { return 1; }\n_resolver_terminal_attempt_begin\nexit 5\n"
+	# No usable clock at all: EPOCHREALTIME is read before `date` (issue
+	# #9252), so it is unset too, as on bash < 5.
+	body = "unset EPOCHREALTIME\ndate() { return 1; }\n_resolver_terminal_attempt_begin\nexit 5\n"
 	proc = _run(tmp_path, body)
 	assert proc.returncode == 5
 	recs = _records(proc.stdout)

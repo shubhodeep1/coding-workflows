@@ -545,6 +545,10 @@ def build_concurrency_snapshot(
 		not isinstance(implementing_threshold_minutes, int) or implementing_threshold_minutes < 1
 	):
 		implementing_threshold_minutes = None
+	# Issue #9473: a queued run older than ZOMBIE_RUN_MAX_QUEUED_HOURS is
+	# wedged (zero jobs, cannot be cancelled) and never takes a cap slot, even
+	# when the threshold above is configured past 24 hours. Read once per call.
+	zombie_hours = zombie_run_max_queued_hours()
 
 	for run in runs:
 		if not isinstance(run, dict):
@@ -559,6 +563,9 @@ def build_concurrency_snapshot(
 			threshold_minutes=threshold_minutes,
 			implementing_threshold_minutes=implementing_threshold_minutes,
 		):
+			continue
+		if is_wedged_queued_run(run, effective_now_ts, zombie_hours):
+			log_zombie_run_ignored(run, "concurrency_snapshot", effective_now_ts)
 			continue
 		counts[state] += 1
 		global_running += 1
@@ -1514,6 +1521,10 @@ PHASE_LABELS_PRIORITY: list[str] = [
 	# work and the poller closes the source issue when it completes.
 	"ai:split-to-project",
 	"ai:blocked",
+	# Dependency wait (stuck-states P8 / confine plan Phase 4a): the item waits
+	# on a PR, issue or release. Human latches (ai:needs-human, ai:blocked)
+	# outrank it; it outranks every failure and stage label.
+	"ai:waiting-on-dependency",
 	"ai:clarify-failed",
 	"ai:clarify-respond-failed",
 	"ai:plan-failed",
@@ -1584,6 +1595,9 @@ DEDICATED_HANDLER_PHASES: set[str] = {
 	# Plan split source issue (Q152): close_plan_split_source_if_needed owns it.
 	"ai:split-to-project",
 	"ai:blocked",
+	# Dependency wait (stuck-states P8): the dependency-wait resume scan owns
+	# it, so detect_stalls and the failure-fingerprint breaker skip it.
+	"ai:waiting-on-dependency",
 	"ai:implementation-failed",
 	"ai:validating",
 	"ai:validation-fixing",
@@ -1602,12 +1616,22 @@ DEDICATED_HANDLER_PHASES: set[str] = {
 # codex stall-judge run plus Telegram alerts, until the recovery budget
 # closed the issue and the judge regenerated it under a fresh number
 # (issue #3906 on shubhodeep1/tele-funtoken-msg-scoring, 2026-09-01).
-# The guard that latches these labels already posted the human-facing
-# comment and CRITICAL alert, so stall recovery must pause exactly like
+# The guard that latches ai:destructive-blocked / ai:scope-blocked
+# already posted the human-facing comment and CRITICAL alert, so stall recovery must pause exactly like
 # it does for ai:needs-human until a human removes the latch.
+# ai:workflow-heal-escalated (issue #9248) is latched too: the workflow
+# failure heal intake sets it when a heal issue's own clarify / plan /
+# implement run fails the way the issue was filed for, or when the heal
+# lineage cap is hit, and post-merge verification
+# (workflow_failure_heal_verify.sh) sets it when a heal fix did not hold
+# for the second time.  Retrying such an issue only re-runs the failing
+# phase and adds another occurrence, so stall recovery pauses until a
+# human removes the label.  Appended last so first-match results for
+# the existing labels do not change.
 STALL_RECOVERY_LATCH_LABELS: tuple[str, ...] = (
 	"ai:destructive-blocked",
 	"ai:scope-blocked",
+	"ai:workflow-heal-escalated",
 )
 
 
@@ -2540,6 +2564,94 @@ def _parse_iso8601_to_epoch(iso_str: Any) -> int | None:
 		return None
 
 
+# Wedged queued workflow runs (issue #9473). Python twin of
+# zombie_queued_cutoff_epoch / zombie_queued_jq_def in scripts/gh_helpers.sh:
+# a run is wedged when its status is "queued" and its created_at is at least
+# ZOMBIE_RUN_MAX_QUEUED_HOURS (default 24; 0 or invalid disables) old.
+# GitHub refuses to cancel or delete such zero-job runs, so guards ignore them
+# instead. A missing or unparseable created_at keeps the run active.
+_ZOMBIE_RUN_MAX_QUEUED_HOURS_RE = re.compile(r"^[0-9]{1,5}$")
+_ZOMBIE_RUN_IGNORED_SEEN: set[tuple[str, str]] = set()
+
+
+def zombie_run_max_queued_hours(env: Any = None) -> int:
+	"""Return ZOMBIE_RUN_MAX_QUEUED_HOURS (default 24); 0 means disabled.
+
+	A value that is not a whole number of hours warns on stderr and
+	returns 0 (filter disabled), matching the Bash helper.
+	"""
+	source = os.environ if env is None else env
+	raw = source.get("ZOMBIE_RUN_MAX_QUEUED_HOURS", "")
+	raw = "" if raw is None else str(raw)
+	if raw == "":
+		return 24
+	if not _ZOMBIE_RUN_MAX_QUEUED_HOURS_RE.match(raw):
+		print(
+			"::warning::ZOMBIE_RUN_MAX_QUEUED_HOURS is not a whole number of hours; wedged-queued filter disabled",
+			file=sys.stderr,
+		)
+		return 0
+	return int(raw, 10)
+
+
+def _zombie_run_created_epoch(run: Any) -> int | None:
+	if not isinstance(run, dict):
+		return None
+	created = run.get("created_at")
+	if created is None:
+		created = run.get("createdAt")
+	# Same parse rule as the jq twin (fromdateiso8601): only Z-suffixed UTC
+	# values parse; offset or naive timestamps keep the run active.
+	if not isinstance(created, str) or not created.endswith("Z"):
+		return None
+	return _parse_iso8601_to_epoch(created)
+
+
+def is_wedged_queued_run(run: Any, now_epoch: int, max_hours: int) -> bool:
+	"""True when ``run`` is a queued run older than ``max_hours`` hours."""
+	if not isinstance(run, dict):
+		return False
+	if not isinstance(max_hours, int) or isinstance(max_hours, bool) or max_hours <= 0:
+		return False
+	if not isinstance(now_epoch, int) or isinstance(now_epoch, bool) or now_epoch <= 0:
+		return False
+	status = run.get("status")
+	if not isinstance(status, str) or status.lower() != "queued":
+		return False
+	created = _zombie_run_created_epoch(run)
+	if created is None:
+		return False
+	return created <= now_epoch - max_hours * 3600
+
+
+def _zombie_log_token(value: Any, allowed: str) -> str:
+	text = "-" if value is None or value == "" else str(value)
+	return re.sub(f"[^{allowed}]", "_", text)
+
+
+def log_zombie_run_ignored(run: Any, guard: str, now_epoch: int, *, stream: Any = None) -> None:
+	"""Emit one ZOMBIE_RUN_IGNORED line per (guard, run id) per process."""
+	if not isinstance(run, dict):
+		return
+	run_id = run.get("id")
+	if run_id is None:
+		run_id = run.get("databaseId")
+	run_token = _zombie_log_token(run_id, "A-Za-z0-9_.-")
+	guard_token = _zombie_log_token(guard, "A-Za-z0-9_.-")
+	key = (guard_token, run_token)
+	if key in _ZOMBIE_RUN_IGNORED_SEEN:
+		return
+	_ZOMBIE_RUN_IGNORED_SEEN.add(key)
+	workflow = run.get("path") or run.get("workflowName") or run.get("name")
+	workflow_token = _zombie_log_token(workflow, "A-Za-z0-9_./@-")
+	created = _zombie_run_created_epoch(run)
+	age = "-" if created is None or now_epoch <= 0 else str(max(0, (now_epoch - created) // 3600))
+	print(
+		f"ZOMBIE_RUN_IGNORED run={run_token} workflow={workflow_token} age_h={age} guard={guard_token}",
+		file=stream if stream is not None else sys.stderr,
+	)
+
+
 def detect_stalls(
 	state: dict[str, Any],
 	issue_labels: dict[str, list[str]],
@@ -2609,9 +2721,9 @@ def detect_stalls(
 		if "ai:needs-human" in labels:
 			continue
 		if stall_recovery_latch_label(labels) is not None:
-			# Human-gated latch (ai:destructive-blocked / ai:scope-blocked):
-			# implement.yml refuses every redispatch until a human removes
-			# it, so any recovery action here is a guaranteed no-op loop.
+			# Human-gated latch (any STALL_RECOVERY_LATCH_LABELS entry):
+			# the latch holds until a human removes it, so any recovery
+			# action here is a guaranteed no-op (or failing) loop.
 			# detect_stall_latched_issues() reports these for logging.
 			continue
 		phase = determine_phase(labels)
@@ -3709,6 +3821,23 @@ def cmd_check_wave_status(args: argparse.Namespace) -> int:
 			if value in ("open", "closed"):
 				issue_states[str(key)] = str(value)
 
+	# Issue #10059: optional close reasons (GitHub Issue.stateReason, lowercased)
+	# used only to tell a wave item "closed as already delivered" apart from a
+	# real loss of work. A missing reason fails closed (the item stays blocking).
+	issue_state_reasons: dict[str, str] = {}
+	if getattr(args, "issue_state_reasons_json", None):
+		try:
+			issue_state_reasons_raw = json.loads(args.issue_state_reasons_json)
+		except json.JSONDecodeError:
+			_print_json({"ok": False, "error": "issue_state_reasons_json must be valid JSON"})
+			return 1
+		if not isinstance(issue_state_reasons_raw, dict):
+			_print_json({"ok": False, "error": "issue_state_reasons_json must be an object mapping issue numbers to issue state reasons"})
+			return 1
+		for key, value in issue_state_reasons_raw.items():
+			if isinstance(value, str):
+				issue_state_reasons[str(key)] = value.strip().lower()
+
 	pr_states: dict[str, dict[str, Any]] = {}
 	if getattr(args, "pr_states_json", None):
 		pr_states_raw = json.loads(args.pr_states_json)
@@ -3730,6 +3859,10 @@ def cmd_check_wave_status(args: argparse.Namespace) -> int:
 	wave_id = wave.get("wave", current_wave_idx + 1)
 	all_merged = True
 	any_failed = False
+	# Issue #10059: true only when at least one closed / implementation-failed
+	# item is NOT "closed as already delivered". The completion comment and the
+	# completion alert read this; every other gate keeps reading any_failed.
+	any_failed_blocking = False
 	validation_dispatch_safe_despite_failures = True
 	any_review_blocked = False
 	statuses: list[dict[str, Any]] = []
@@ -3744,7 +3877,7 @@ def cmd_check_wave_status(args: argparse.Namespace) -> int:
 			source = "no_github_issue"
 			any_not_created = True
 			all_merged = False
-			statuses.append({"id": issue["id"], "github_issue": raw_gh_num, "status": status, "decision_source": source})
+			statuses.append({"id": issue["id"], "github_issue": raw_gh_num, "status": status, "decision_source": source, "closed_as_delivered": False})
 			continue
 
 		gh_num_str = str(raw_gh_num)
@@ -3776,12 +3909,21 @@ def cmd_check_wave_status(args: argparse.Namespace) -> int:
 			_maybe_unblock_task_state_dependents(wave_id, task_state_issue)
 		if status == "review-blocked":
 			any_review_blocked = True
+		has_blocking_failure_label = any(
+			label in VALIDATION_DISPATCH_BLOCKING_FAILURE_LABELS
+			for label in labels
+		)
+		closed_as_delivered = (
+			status == "closed"
+			and issue_state_for_status == "closed"
+			and issue_state_reasons.get(gh_num_str) == "completed"
+			and "ai:closed" in labels
+			and not has_blocking_failure_label
+		)
 		if status in ("closed", "implementation-failed"):
 			any_failed = True
-			has_blocking_failure_label = any(
-				label in VALIDATION_DISPATCH_BLOCKING_FAILURE_LABELS
-				for label in labels
-			)
+			if not closed_as_delivered:
+				any_failed_blocking = True
 			failure_is_safe_for_validation_dispatch = (
 				status == "closed"
 				and (issue_state_for_status == "closed" or "ai:closed" in labels)
@@ -3799,6 +3941,7 @@ def cmd_check_wave_status(args: argparse.Namespace) -> int:
 			"github_issue": raw_gh_num,
 			"status": status,
 			"decision_source": source,
+			"closed_as_delivered": closed_as_delivered,
 		})
 
 	# Gate project_complete on the default branch containing the integration
@@ -3825,6 +3968,7 @@ def cmd_check_wave_status(args: argparse.Namespace) -> int:
 		"wave": current_wave_idx + 1,
 		"wave_complete": all_merged,
 		"any_failed": any_failed,
+		"any_failed_blocking": any_failed_blocking,
 		"validation_dispatch_safe_despite_failures": any_failed and validation_dispatch_safe_despite_failures,
 		"any_review_blocked": any_review_blocked,
 		"any_not_created": any_not_created,
@@ -3878,6 +4022,151 @@ def cmd_extract_integration_branch(args: argparse.Namespace) -> int:
 	branch = extract_integration_branch(body)
 	if branch:
 		print(branch)
+	return 0
+
+
+# Failure-signature breaker (stuck-states P3b). Plan/clarify failure
+# handlers (P3a) append one AI_FAILURE_FINGERPRINT_V1 marker to their failure
+# comment; the poller trips a phase-failure label once the same (phase, fp)
+# repeats STALL_FINGERPRINT_REPEAT_MAX times in a row, so a failing plan that
+# flips the issue back to ai:clarification cannot loop forever. Only comments
+# authored by the pipeline's own verified login count, and the newest trusted
+# AI_FAILURE_FINGERPRINT_BREAKER_V1 comment (the breaker's own trip comment)
+# is the consumption point: markers at or before it never count again.
+FAILURE_FINGERPRINT_MARKER_PREFIX = "<!-- AI_FAILURE_FINGERPRINT_V1 "
+FAILURE_FINGERPRINT_MARKER_RE = re.compile(
+	r"<!-- AI_FAILURE_FINGERPRINT_V1 phase=([a-z][a-z0-9-]{0,31}) fp=([0-9a-f]{12}) run=([1-9][0-9]{0,19}) -->"
+)
+FAILURE_FINGERPRINT_BREAKER_MARKER = "AI_FAILURE_FINGERPRINT_BREAKER_V1"
+FAILURE_FINGERPRINT_PHASE_LABELS: dict[str, str] = {
+	"plan": "ai:plan-failed",
+	"clarify": "ai:clarify-failed",
+}
+FAILURE_FINGERPRINT_DEFAULT_LABEL = "ai:needs-human"
+FAILURE_FINGERPRINT_RECENT_MAX = 5
+
+
+def failure_fingerprint_label_for_phase(phase: str) -> str:
+	"""Map a fingerprint phase to the label the breaker applies."""
+	return FAILURE_FINGERPRINT_PHASE_LABELS.get(phase, FAILURE_FINGERPRINT_DEFAULT_LABEL)
+
+
+def evaluate_failure_fingerprint_breaker(
+	comments: Any,
+	trusted_login: Any,
+	repeat_max: Any,
+	comments_complete: bool,
+) -> dict[str, Any]:
+	"""Decide whether the failure-signature breaker trips. No I/O.
+
+	Returns ``{"decision": ...}`` where decision is one of ``trip``,
+	``needs_full_history``, ``none`` or ``identity_unavailable``. Any
+	uncertainty resolves to "no trip" so the legacy stall ladder keeps
+	running (fail closed toward the existing behaviour).
+	"""
+	login = trusted_login.strip() if isinstance(trusted_login, str) else ""
+	if not login:
+		return {"decision": "identity_unavailable"}
+	if isinstance(repeat_max, bool):
+		raise ValueError("repeat_max must be an integer")
+	repeat = int(repeat_max)
+	if repeat < 2:
+		raise ValueError(f"repeat_max must be >= 2, got {repeat}")
+	if not isinstance(comments, list):
+		raise ValueError("comments must be a JSON array")
+
+	trusted: list[tuple[str, int, str]] = []
+	for comment in comments:
+		if not isinstance(comment, dict):
+			continue
+		user = comment.get("user")
+		author = user.get("login") if isinstance(user, dict) else None
+		if not isinstance(author, str) or author != login:
+			continue
+		comment_id = comment.get("id")
+		if isinstance(comment_id, bool) or not isinstance(comment_id, int) or comment_id <= 0:
+			continue
+		body = comment.get("body")
+		if not isinstance(body, str):
+			continue
+		created_at = comment.get("created_at")
+		trusted.append((created_at if isinstance(created_at, str) else "", comment_id, body))
+	trusted.sort(key=lambda item: (item[0], item[1]))
+
+	window_start = 0
+	breaker_token = "<!-- " + FAILURE_FINGERPRINT_BREAKER_MARKER + " "
+	for idx, (_created_at, _comment_id, body) in enumerate(trusted):
+		if breaker_token in body:
+			window_start = idx + 1
+
+	markers: list[dict[str, Any]] = []
+	seen_runs: set[str] = set()
+	for _created_at, comment_id, body in trusted[window_start:]:
+		# Exactly one marker per comment; zero is "not a marker", more than
+		# one is malformed and skipped.
+		if body.count(FAILURE_FINGERPRINT_MARKER_PREFIX) != 1:
+			continue
+		match = FAILURE_FINGERPRINT_MARKER_RE.search(body)
+		if match is None:
+			continue
+		phase, fingerprint, run_id = match.group(1), match.group(2), match.group(3)
+		if run_id in seen_runs:
+			# A re-run of the same workflow run is never counted twice.
+			continue
+		seen_runs.add(run_id)
+		markers.append({"phase": phase, "fp": fingerprint, "run": run_id, "id": comment_id})
+
+	recent = markers[-FAILURE_FINGERPRINT_RECENT_MAX:]
+	streak = 0
+	if markers:
+		tail_key = (markers[-1]["phase"], markers[-1]["fp"])
+		for marker in reversed(markers):
+			if (marker["phase"], marker["fp"]) != tail_key:
+				break
+			streak += 1
+
+	if streak >= repeat:
+		tail = markers[-streak:]
+		phase = tail[-1]["phase"]
+		return {
+			"decision": "trip",
+			"phase": phase,
+			"fp": tail[-1]["fp"],
+			"runs": [marker["run"] for marker in tail],
+			"label": failure_fingerprint_label_for_phase(phase),
+			"tail_comment_id": tail[-1]["id"],
+			"streak": streak,
+			"recent": recent,
+		}
+	if (
+		not comments_complete
+		and streak >= 1
+		and window_start == 0
+		and streak == len(markers)
+	):
+		# The streak reaches the oldest comment in a truncated window, so
+		# older history could extend it (or hold a breaker comment).
+		return {"decision": "needs_full_history", "streak": streak, "recent": recent}
+	return {"decision": "none", "streak": streak, "recent": recent}
+
+
+def cmd_failure_fingerprint_breaker(args: argparse.Namespace) -> int:
+	"""Print the breaker decision as one JSON line; always exits 0."""
+	try:
+		with open(args.comments_file, "r", encoding="utf-8") as handle:
+			comments = json.load(handle)
+		complete_raw = str(args.comments_complete).strip().lower()
+		if complete_raw not in ("true", "false"):
+			raise ValueError("comments_complete must be true or false")
+		result = evaluate_failure_fingerprint_breaker(
+			comments,
+			args.trusted_login,
+			args.repeat_max,
+			complete_raw == "true",
+		)
+	except (OSError, ValueError, TypeError):
+		result = {"decision": "unavailable"}
+	print(json.dumps(result, separators=(",", ":"), sort_keys=True))
 	return 0
 
 
@@ -4214,6 +4503,25 @@ _UNROUTED_AUTOMATION_PREFIXES = (
 	"ai planning workflow",
 	"ai implementation workflow",
 )
+# Openings of the unblock judge's unmarked status notes
+# (scripts/unblock_actions.py). They are posted under the owner's account a
+# second after the judge's verdict comment, so they look like a human reply to
+# the block (fun-token-multi-chain#821: the "belongs in the harness" note paged
+# the operator twice). They only disqualify the comment as the human
+# candidate; they do not show that an earlier reply was handled.
+_UNROUTED_PIPELINE_PREFIXES = (
+	"the unblock judge found this work belongs in",
+	"the unblock judge has no verdicts left",
+	"next attempt, per the unblock judge:",
+	"unblock judge could not act on",
+	# The bare "this ... stays open" openings are common prose, so these keep
+	# the judge-specific words that follow them.
+	"this security finding stays open: its finding marker",
+	"this security finding stays open; it is tracked here until",
+	"this security finding stays open and blocked: the unblock judge",
+	"this pull request stays open: its linked issue's security finding marker",
+	"superseded: owning pr #",
+)
 
 
 def is_reclarify_command_body(body: Any) -> bool:
@@ -4242,6 +4550,8 @@ def _is_unrouted_non_human_body(body: Any) -> bool:
 		return True
 	text = body if isinstance(body, str) else ""
 	if _UNROUTED_PIPELINE_MARKER_RE.search(text):
+		return True
+	if text.lstrip().lower().startswith(_UNROUTED_PIPELINE_PREFIXES):
 		return True
 	if (_UNROUTED_CLAUDE_CODE_FOOTER_RE.search(text) and not text.lstrip().startswith("/")
 			and not is_reclarify_command_body(text)):
@@ -4735,6 +5045,7 @@ def build_parser() -> argparse.ArgumentParser:
 	p_check.add_argument("--labels-json", required=True, help='JSON: {"issue_num": ["label1", ...]}')
 	p_check.add_argument("--issue-states-json", default=None, help='Optional JSON: {"issue_num": "open|closed", ...}')
 	p_check.add_argument("--pr-states-json", default=None, help='Optional JSON: {"issue_num": {"state":"open|closed","merged":bool}, ...}')
+	p_check.add_argument("--issue-state-reasons-json", default=None, help='Optional JSON: {"issue_num": "completed|not_planned|reopened|duplicate", ...}')
 	p_check.add_argument(
 		"--integration-ahead-by",
 		default="0",
@@ -4793,6 +5104,16 @@ def build_parser() -> argparse.ArgumentParser:
 		),
 	)
 	p_stalls.set_defaults(func=cmd_check_stalls)
+
+	p_ffb = subparsers.add_parser(
+		"failure-fingerprint-breaker",
+		help="Evaluate the poller failure-signature breaker over an issue's comments",
+	)
+	p_ffb.add_argument("--comments-file", required=True, help="Path to a JSON array of issue comments")
+	p_ffb.add_argument("--trusted-login", default="", help="Pipeline login whose comments are trusted")
+	p_ffb.add_argument("--repeat-max", default="2", help="Identical consecutive fingerprints needed to trip (>= 2)")
+	p_ffb.add_argument("--comments-complete", default="false", help="true when the comments list is the full history")
+	p_ffb.set_defaults(func=cmd_failure_fingerprint_breaker)
 
 	p_ts = subparsers.add_parser("update-timestamps", help="Update issue phase timestamps in state")
 	p_ts.add_argument("--state-file", required=True)
