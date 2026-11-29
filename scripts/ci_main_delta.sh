@@ -112,6 +112,7 @@
 #   CI_MAIN_DELTA mode=select|run_tests|run_shard outcome=ok|full_required|fail reason=<token> base=<sha12|none> head=<sha12|none> changed=<n> tests=<n>
 #   CI_MAIN_DELTA mode=select outcome=ok reason=selected_sharded base=... head=... changed=<n> tests=<n> shards=<n>
 #     (run-shard: `mode=run_shard outcome=fail reason=shard_input_invalid`,
+#     `mode=run_shard outcome=fail reason=list_write_failed`,
 #     `mode=run_tests outcome=fail reason=shard_timed_out`)
 #   CI_MAIN_DELTA mode=output outcome=fail reason=output_write_failed base=... head=... changed=<n> tests=<n>
 #     (a failed GITHUB_OUTPUT write; the step exits 1)
