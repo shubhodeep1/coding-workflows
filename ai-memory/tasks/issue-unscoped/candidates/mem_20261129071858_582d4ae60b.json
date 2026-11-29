@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/test-and-mark-stable.yml:5378-5390 | severity=high | confidence=5\n  flagged_by: [google_gemini-3_1-flash-lite, minimax_minimax-m3, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The wait-step timeout diagnosis emits the partial-read warning only when ALT_DIAG_FOUND=0, so when a matching implement run was found and a later page failed, no partial-read notice is logged.\n  WHY: The operator cannot tell that further implement runs may sit on unread pages, and this contradicts changelog.d/10303-alt-model-phase-diagnostics.md; the capture step already prints the notice unconditionally. Severity disagreement: minimax_minimax-m3 said MAJOR, the other three said NIT, and the highest is used.\n- tests/test_test_and_mark_stable_alt_model_phase_diagnostics.py:328-339 | severity=low | confidence=5\n  flagged_by: [minimax_minimax-m3]\n  PROBLEM: test_wait_timeout_reports_a_partial_read only covers the ALT_DIAG_FOUND=0 path, with no test where a matching implement run is found on a successful page and a later page fails.\n  WHY: The wait step's found-and-partial branch is untested, so the defect at .github/workflows/test-and-mark-stable.yml:5378-5390 and any future change to it go undetected. The reviewer rated this NIT.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"When a later page of the run list cannot be read, both steps say the read was partial and how many runs it covered.\" (changelog.d/10303-alt-model-phase-diagnostics.md:1)\n  expected_change_site: .github/workflows/test-and-mark-stable.yml wait step (around lines 5378-5390), inside the `if [ \"${ALT_DIAG_OK}\" = \"1\" ]` branch\n  confidence=5\n  flagged_by: [minimax_minimax-m3]\n  EVIDENCE: The wait step emits the partial-read warning only in the ALT_DIAG_FOUND=0 branch (.github/workflows/test-and-mark-stable.yml:5386-5387), and the ALT_DIAG_FOUND=1 branch (lines 5388-5390) prints nothing extra. The capture step at lines 5440-5445 satisfies the contract.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- .github/workflows/test-and-mark-stable.yml:5381-5389 | severity=NIT | confidence=5\n  PROBLEM: The partial-read warning is emitted only when ALT_DIAG_FOUND=0.\n  WHY: If page 1 has a matching implement run and a later page read fails, ALT_DIAG_PARTIAL=1 and ALT_DIAG_FOUND=1, so both warning branches are skipped and the log gives no sign the lookup was incomplete.\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- .github/workflows/test-and-mark-stable.yml:5378-5390 | severity=MAJOR | confidence=5\n  PROBLEM: The wait-step timeout diagnosis emits the partial-read warning only when ALT_DIAG_FOUND=0, so it is dropped when a matching implement run was found and a later page failed.\n  WHY: The operator sees found runs with no sign the read was truncated, and runs on the unread page stay invisible. This contradicts changelog.d/10303-alt-model-phase-diagnostics.md:1, and the capture step at lines 5440-5445 already handles it correctly.\n- tests/test_test_and_mark_stable_alt_model_phase_diagnostics.py:328-339 | severity=NIT | confidence=5\n  PROBLEM: test_wait_timeout_reports_a_partial_read only exercises the ALT_DIAG_FOUND=0 path, with no test for a found implement run plus a failed later page.\n  WHY: The suite passes while the defect at .github/workflows/test-and-mark-stable.yml:5378-5390 is uncovered, and future edits to the partial-read conditions have no test gate.\n- TASK_GAP:\n  Requirement: \"When a later page of the run list cannot be read, both steps say the read was partial and how many runs it covered.\" (changelog.d/10303-alt-model-phase-diagnostics.md:1, PR description Auto-decisions AD-3 framing)\n  Expected change site: .github/workflows/test-and-mark-stable.yml wait step (around lines 5378-5390), inside the `if [ \"${ALT_DIAG_OK}\" = \"1\" ]` branch\n  Evidence of absence: The wait step emits the partial-read warning only in the ALT_DIAG_FOUND=0 branch (.github/workflows/test-and-mark-stable.yml:5386-5387), and the ALT_DIAG_FOUND=1 branch (lines 5388-5390) prints nothing extra. The capture step at lines 5440-5445 already satisfies this contract.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n- HARDENING_SUGGESTIONS: emit the partial-read warning whenever ALT_DIAG_PARTIAL=1 (mirroring the capture step), at .github/workflows/test-and-mark-stable.yml around lines 5381-5390, about 6 lines changed. HARDENING_RISK_SCORE: 3\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/test-and-mark-stable.yml:5386-5389 | severity=NIT | confidence=5\n  PROBLEM: The partial-read warning is emitted only when no implement run was found. If a run appears in the pages already read and a later page fails, the step omits that the lookup was incomplete.\n  WHY: The timeout diagnosis does not say that more implement runs may be on unread pages, despite the partial-read handling and changelog.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/test-and-mark-stable.yml:5386-5390 | severity=NIT | confidence=5\n  PROBLEM: The partial-read warning branch requires both ALT_DIAG_FOUND=0 and ALT_DIAG_PARTIAL=1, so when implement runs are found and a later page fails, both warning branches are skipped.\n  WHY: The log shows the found runs but never says the read was truncated, which contradicts the changelog line 3 claim that both steps say the read was partial. The capture step (lines 5443-5445) is unaffected.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "adacb652da2f6825ec5917d97171c602132d95373311b91140d9a7104e240924",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10311,
+    "run_id": "46234380698",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46234380698",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261129071858_582d4ae60b",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10311,
+    "run_id": "46234380698"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-11-29T07:18:58Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
