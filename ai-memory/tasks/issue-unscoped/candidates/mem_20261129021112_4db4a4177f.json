@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/promote_main_cycle.sh:810-823 | severity=high | confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The pin pre-flight only recognizes reusable-workflow calls when the workflow path is on the same line as `uses:`, so a folded YAML scalar (`uses: >-` followed by `owner/repo/.github/workflows/workflow.yml@main`) is not counted.\n  WHY: If that wrapper also has a recognized pinned call, the counts can pass, so `pin_preflight` reports a pinned cycle while GitHub runs the call at `@main`, outside the frozen candidate. The reviewer rated this MAJOR, which is mapped to high.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/promote_main_cycle.sh:810, 819-823 | severity=MAJOR | confidence=4\n  PROBLEM: The pre-flight only recognizes reusable-workflow calls when the workflow path appears on the same line as `uses:`. A valid folded YAML scalar such as `uses: >-` followed by `owner/repo/.github/workflows/workflow.yml@main` is not counted.\n  WHY: `pin_preflight` can report a pinned cycle while GitHub runs the folded-scalar call at `@main`, outside the frozen candidate.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "a1b8647b477b8769b1baf074a82527acefc0ce7f0a850debf524b4dc9deb03ab",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10296,
+    "run_id": "46211410188",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46211410188",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261129021112_4db4a4177f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10296,
+    "run_id": "46211410188"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-11-29T02:11:12Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
