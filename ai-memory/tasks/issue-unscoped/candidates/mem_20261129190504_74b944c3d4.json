@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Every job that merges a PR in the review workflow reads the PR immediately before the merge and proceeds only when state == \"open\", the PR is not a draft, and the head SHA equals the SHA the job is bound to.\"\n  expected_change_site: The checks adjacent to each merge call in `.github/workflows/review_autofix.yml`, `scripts/review_enable_auto_merge.sh`, `scripts/review_rb_judge.sh`, and `scripts/review_merge_train.sh`, including retry merge calls in `rb_judge_merge_retry_transient`.\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The checks are followed by more work before the merge calls. For example, `.github/workflows/review_autofix.yml:1767` checks, then runs freshness and follow-up guards at lines 1771 and 1782 before merging at line 1784. `scripts/review_enable_auto_merge.sh:451` checks, then runs freshness and security checks at lines 459 and 487 before merging at lines 531 or 582. In `scripts/review_rb_judge.sh`, the check at line 3605 precedes freshness and follow-up checks at lines 3613 and 3627, before the merge at line 3638. The retry read at line 3283 also omits `.draft`, and retry merge calls follow at lines 3367 and 3384 without a complete fresh state check.\n- requirement: \"The same check runs when the job starts and when it takes or asks for the merge lease,\" so \"a closed PR does not take the lease, does not update its branch and does not wait on checks.\"\n  expected_change_site: `scripts/pr_checks_lib.sh`, in `_pr_base_fresh_for_merge` before its `_merge_lease_gate` calls.\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: `_pr_base_fresh_for_merge` runs `_pr_base_freshness` at line 2853, then requests the lease at lines 2861 or 2902 without checking the PR state. `_pr_base_freshness` performs API reads at lines 2113 and 2163 first. A PR closed during those reads can therefore still reach the lease request and, on the overlap path, the branch-update flow.\n- requirement: \"On a closed PR the job ends with success, merges nothing, releases the lease if it holds it, and logs one line: `AUTOFIX_MERGE_SKIPPED pr=<n> head_sha=<sha> reason=pr_closed closed_at=<iso>`.\"\n  expected_change_site: The closed-PR retry handling in `scripts/review_rb_judge.sh`, `rb_judge_merge_retry_transient`.\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The retry read at line 3283 does not fetch `.closed_at`; when it finds the PR closed, line 3317 logs `closed_at=-` instead of the required ISO timestamp.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \"Every job that merges a PR in the review workflow reads the PR immediately before the merge and proceeds only when state == \"open\", the PR is not a draft, and the head SHA equals the SHA the job is bound to.\"\n  Expected change site: The checks adjacent to each merge call in `.github/workflows/review_autofix.yml`, `scripts/review_enable_auto_merge.sh`, `scripts/review_rb_judge.sh`, and `scripts/review_merge_train.sh`, including retry merge calls in `rb_judge_merge_retry_transient`.\n  Evidence of absence: The checks are followed by more work before the merge calls. For example, `.github/workflows/review_autofix.yml:1767` checks, then runs freshness and follow-up guards at lines 1771 and 1782 before merging at line 1784. `scripts/review_enable_auto_merge.sh:451` checks, then runs freshness and security checks at lines 459 and 487 before merging at lines 531 or 582. In `scripts/review_rb_judge.sh`, the check at line 3605 precedes freshness and follow-up checks at lines 3613 and 3627, before the merge at line 3638. The retry read at line 3283 also omits `.draft`, and retry merge calls follow at lines 3367 and 3384 without a complete fresh state check.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n- TASK_GAP\n  Requirement: \"The same check runs when the job starts and when it takes or asks for the merge lease,\" so \"a closed PR does not take the lease, does not update its branch and does not wait on checks.\"\n  Expected change site: `scripts/pr_checks_lib.sh`, in `_pr_base_fresh_for_merge` before its `_merge_lease_gate` calls.\n  Evidence of absence: `_pr_base_fresh_for_merge` runs `_pr_base_freshness` at line 2853, then requests the lease at lines 2861 or 2902 without checking the PR state. `_pr_base_freshness` performs API reads at lines 2113 and 2163 first. A PR closed during those reads can therefore still reach the lease request and, on the overlap path, the branch-update flow.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n- TASK_GAP\n  Requirement: \"On a closed PR the job ends with success, merges nothing, releases the lease if it holds it, and logs one line: `AUTOFIX_MERGE_SKIPPED pr=<n> head_sha=<sha> reason=pr_closed closed_at=<iso>`.\"\n  Expected change site: The closed-PR retry handling in `scripts/review_rb_judge.sh`, `rb_judge_merge_retry_transient`.\n  Evidence of absence: The retry read at line 3283 does not fetch `.closed_at`; when it finds the PR closed, line 3317 logs `closed_at=-` instead of the required ISO timestamp.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "02d7a440155496428c741475fa188b328c2611efd440473ece096c437ba39d08",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10269,
+    "run_id": "46288308348",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46288308348",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261129190504_74b944c3d4",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10269,
+    "run_id": "46288308348"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 3 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-11-29T19:05:04Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
