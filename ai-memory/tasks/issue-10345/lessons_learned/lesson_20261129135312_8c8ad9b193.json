@@ -1,0 +1,17 @@
+{
+  "discovered_at": "2026-11-29T13:53:12Z",
+  "issue_number": 10345,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 001 as out-of-scope; anchor=tests/test_issue_pr_audit.py:506-507; cited_path=tests/test_issue_pr_audit.py (also scripts/issue_pr_audit_run.sh:49 and analysis/issue_pr_audit_state.json); files_touched=changelog.d/wfopt-2026-11-28-2-claude-run-telemetry.md, scripts/cost_audit.py, tests/test_cost_audit_semble_metrics.py.",
+  "phase": "review_autofix",
+  "pr_number": 10348,
+  "record_id": "lesson_20261129135312_8c8ad9b193",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "tests/test_issue_pr_audit.py (also scripts/issue_pr_audit_run.sh:49 and analysis/issue_pr_audit_state.json)",
+    "tests/test_issue_pr_audit.py",
+    "changelog.d/wfopt-2026-11-28-2-claude-run-telemetry.md",
+    "scripts/cost_audit.py",
+    "tests/test_cost_audit_semble_metrics.py"
+  ]
+}
