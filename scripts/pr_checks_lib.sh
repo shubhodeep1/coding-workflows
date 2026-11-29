@@ -373,7 +373,9 @@ _pr_checks_completed()
 {
 	PR_CHECKS_LAST_REASON="query_failed"
 	PR_CHECKS_LAST_PENDING=0
+	# shellcheck disable=SC2034  # output for callers (documented above)
 	PR_CHECKS_LAST_BLOCKING_NAMES=""
+	# shellcheck disable=SC2034  # output for callers (documented above)
 	PR_CHECKS_LAST_BLOCKING_RUN_IDS=""
 	PR_CHECKS_LAST_TOTAL=""
 	# stderr dropped: _pr_wait_for_required_checks warns once per wait instead

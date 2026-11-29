@@ -1992,9 +1992,10 @@ rb_judge_red_check_failure_list()
 # that head so the request / hand-over comment and the alert still name them.
 # API cost (§14): one GET commits/<head>/check-runs, only on this degraded
 # path and only when a red-check comment is about to be posted. The live read
-# _pr_checks_completed already made keeps its listing local
-# (scripts/pr_checks_lib.sh exposes only counts), and the snapshot is the only
-# other source. Names only (sanitised like the renderer's), never log text;
+# _pr_checks_completed already made keeps its listing local (it exports
+# counts and, on a blocking result, PR_CHECKS_LAST_BLOCKING_NAMES /
+# _RUN_IDS from #10368, which this path does not read yet), and the snapshot
+# is the only other source. Names only (sanitised like the renderer's), never log text;
 # fails open (the fixed fallback line stays).
 rb_judge_red_check_fill_names()
 {
@@ -2417,7 +2418,7 @@ rb_judge_settled_check_diagnostics()
     fi
     body="**AI review/autofix — rerunning a cancelled or timed-out required check**
 
-The review-blocked judge approved this PR, but a required check-run on head \`${RB_JUDGED_HEAD_SHA:0:12}\` was cancelled or timed out. The failed jobs of Actions run ${run_id} are being re-run once for this head.
+The review-blocked judge approved this PR, but a required check-run on head \`${RB_JUDGED_HEAD_SHA:0:12}\` was cancelled or timed out. A re-run of the failed jobs of Actions run ${run_id} is requested once for this head.
 
 <!-- ai:rb-judge-settled-rerun:v1 pr=${PR_NUMBER} head=${RB_JUDGED_HEAD_SHA} run=${run_id} -->"
     if ! rb_judge_post_issue_comment -f "body=${body}" >/dev/null 2>&1; then
