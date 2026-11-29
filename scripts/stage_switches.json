@@ -273,6 +273,11 @@
 			"stage": "Final-CI merge resume. When a merge path's AUTO_MERGE_CHECKS_WAIT_MINUTES wait times out, the head gets a pending ai-review/final-ci-merge-pending commit status from the pipeline token and the PR gets ai:final-ci-merg..."
 		},
 		{
+			"name": "FINAL_CI_NOW_GREEN_MERGE_ENABLED",
+			"default": "true",
+			"stage": "An approved head whose failed final CI turned green goes to the deterministic-skip merge path (base-freshness check, final CI, merge lease, auto-merge) instead of ending the review run (issue #10183, review_autofix.yml gate)."
+		},
+		{
 			"name": "FINAL_CI_REFUSED_BASE_UPDATE_ENABLED",
 			"default": "true",
 			"stage": "When an approved head's final-CI dispatch is refused because the branch's ci.yml has no workflow_dispatch trigger and the base's copy has it, and the freshness check found the head clean, update the branch from its ba..."
@@ -401,6 +406,11 @@
 			"stage": "Poller-side gate for run-substate enrichment in state-snapshot exports."
 		},
 		{
+			"name": "MAIN_PUSH_DELTA_CI_ENABLED",
+			"default": "true",
+			"stage": "Push to main runs static checks plus the tests selected for the changes since main's last green CI run; false runs the full suite on every push (issue 10156)."
+		},
+		{
 			"name": "MEMORY_INJECTION_SCAN_ENABLED",
 			"default": "true",
 			"stage": "Turns on memory injection scan (clarify.yml, implement.yml, orchestrate.yml, orchestrate_clarify_respond.yml, plan.yml, review_autofix.yml, validate.yml); false turns that stage off."
@@ -458,6 +468,11 @@
 			"name": "MERGE_LEASE_REVOKE_ENABLED",
 			"default": "true",
 			"stage": "Merge-lease Phase 2: the merge-train tick revokes the lease from a holder that can no longer merge (draft, [skip ai] title, pipeline ai-review/head-gate failure, failed final CI, or idle; reasons revoked_*), grants a..."
+		},
+		{
+			"name": "MERGE_LEASE_SOURCE_ISSUE_GUARD_ENABLED",
+			"default": "true",
+			"stage": "Merge-lease tick skips and unlabels a waiter whose ai/issue-<n> source issue is closed as not planned (reason=source_issue_not_planned; one batched read per base; issue #10241); only false turns it off."
 		},
 		{
 			"name": "MERGE_RESOLVE_DELTA_REVIEW_ENABLED",
@@ -798,6 +813,12 @@
 			"stage": "Publishing switch for both stable release paths."
 		},
 		{
+			"name": "STABLE_ROLLBACK_ENABLED",
+			"default": "true",
+			"stage": "Kill switch for .github/workflows/rollback-stable.yml (#9342), the one-dispatch rollback of @stable to an earlier signed release; off logs STABLE_ROLLBACK outcome=skipped reason=disabled and changes nothing.",
+			"on_values": ["1", "yes", "on"]
+		},
+		{
 			"name": "STAGED_SUPPORT_LATCH_AUTO_RELEASE_ENABLED",
 			"default": "true",
 			"stage": "In this source repository only, release the ai:needs-human latch that implement.yml marks as a genuine IMPLEMENT_STAGED_SUPPORT_REBASE_CONFLICT once the engine carries scripts/implement_staged_support_workspace.sh (th..."
@@ -867,6 +888,11 @@
 			"name": "UNBLOCK_EXISTING_PR_ROUTING_ENABLED",
 			"default": "true",
 			"stage": "Unblock judge reset and stall recovery dispatch review on an open implementation PR instead of posting /approved (unblock_judge.yml, orchestrate_poll.yml, issue #9809)."
+		},
+		{
+			"name": "UNBLOCK_REISSUE_OWN_PR_GUARD_ENABLED",
+			"default": "true",
+			"stage": "Unblock judge reads an issue's own open ai/issue-<n> PRs, refuses a reissue while one is green, lease-waiting or unreadable, and closes the others when a reissue goes ahead (unblock_judge.yml, orchestrate_poll.yml, issue #10241); only false turns it off."
 		},
 		{
 			"name": "UNBLOCK_FIXUP_DELIVERED_CLOSE_ENABLED",
@@ -1027,6 +1053,11 @@
 			"default": "true",
 			"stage": "Turns on heal alert triage kind (added by open pull request #9396; listed before the merge so the registry tests pass on the merged tree); false turns that stage off.",
 			"pending": true
+		},
+		{
+			"name": "ISSUE_PR_AUDIT_ENABLED",
+			"default": "true",
+			"stage": "Daily issue/PR audit in workflow-log-analysis.yml (collect-logs, 06:00 UTC): audits every issue and PR the pipeline account can reach, writes analysis/issue-pr-audit-<date>.md and one blocked-items Telegram report (#10153)."
 		},
 		{
 			"name": "JUDGE_FILES_TOUCHED_COMPANIONS_ENABLED",

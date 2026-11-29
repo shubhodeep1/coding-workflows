@@ -67,6 +67,7 @@ CUTOVER_ROLES |= {"PANEL_REVIEWER"}  # Claude account-pool review-panel slot (sk
 CUTOVER_ROLES |= {"CS_INVESTIGATE"}  # CS ticket investigation (#9440), read profile, codex fallback
 CUTOVER_ROLES |= {"ALERT_TRIAGE"}  # hourly alert triage (#9394 phase 2), read profile, codex fallback
 CUTOVER_ROLES |= {"ALERT_BREAK_GLASS_REVIEWER"}  # alert self-fix break-glass reviewer (#9394 phase 3), read profile, codex fallback
+CUTOVER_ROLES |= {"PLAN_AUDIT"}  # plan autopilot audit (#10091), write profile, codex fallback
 CUTOVER_ROLES |= {"ISSUE_PR_AUDIT"}  # daily issue/PR audit (#10153), read profile, codex fallback
 
 

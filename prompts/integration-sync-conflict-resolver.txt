@@ -105,9 +105,10 @@ a new hunk that combines them — i.e. the conflict is between two
 independent rewrites of the same code, where neither side standalone
 preserves all merged sub-issue intents — then synthesize. Do not
 default to "pick side A or pick side B" when synthesis is possible.
-The integration-branch ("HEAD") side typically carries the merged
-sub-issue's intent; the default-branch (other) side typically carries
-unrelated maintenance fixes that you should layer in additively.
+A synthesized line may only combine text taken from the two sides:
+never add a new token, character or value that neither side has.
+HEAD typically carries the merged sub-issue's intent; the other side
+typically carries unrelated maintenance fixes to layer in additively.
 
 === HARD RULES ===
 
@@ -145,7 +146,7 @@ Before finalizing, verify every file path you reference in your edits (including
 
 Sub-issue intent is load-bearing. The orchestrator merges sub-issues in strict dependency order; each was reviewed and merged on its own merits. If you silently revert a sub-issue's intent, downstream sub-issues that build on it will fail in confusing ways one or more waves later. Treat every `must_contain` and `must_not_contain` fingerprint pattern as a hard test case your resolution must pass. When choosing between two valid synthetic resolutions, pick the one that keeps MORE merged sub-issue intent verbatim.
 
-Do NOT pick the default-branch side verbatim. The single most common failure mode is "pick the default-branch (other) side of every hunk and drop the integration (HEAD) side". That wholesale-revert pattern fails fingerprint verification by dropping every `must_contain` line the merged sub-issues added and reintroducing every `must_not_contain` line they deleted. Whenever INTENT_FINGERPRINTS has a non-empty entry for a conflicted file, the correct resolution is almost never "pick the other side" — it is "pick HEAD" or "synthesize a hunk that layers the other side's unrelated maintenance fix on top of HEAD's sub-issue content". Before writing the resolved hunk, look up the file in INTENT_FINGERPRINTS and reconcile against every `must_contain` / `must_not_contain` pattern.
+Do NOT pick the default-branch side verbatim. The single most common failure mode is "pick the default-branch (other) side of every hunk and drop the integration (HEAD) side". That wholesale-revert pattern fails fingerprint verification by dropping every `must_contain` line the merged sub-issues added and reintroducing every `must_not_contain` line they deleted. Whenever INTENT_FINGERPRINTS has a non-empty entry for a conflicted file, the correct resolution is almost never "pick the other side" — it is "pick HEAD" or "synthesize a hunk that combines HEAD's sub-issue content with the other side's unrelated maintenance fix, using only text taken from the two sides (no new tokens)". Before writing the resolved hunk, look up the file in INTENT_FINGERPRINTS and reconcile against every `must_contain` / `must_not_contain` pattern.
 
 Per-file fingerprint pre-flight: for every conflicted file that has fingerprint entries in INTENT_FINGERPRINTS (even just one), before you finalize that file:
 1. Read the post-resolve content of that file.
