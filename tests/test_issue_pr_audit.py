@@ -11,6 +11,7 @@ import datetime as dt
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -480,18 +481,16 @@ def _wrapper(tmp_path: Path, command: str, run_script: Path = RUN_SCRIPT, **env:
 	return subprocess.run(["bash", str(run_script), command], env=run_env, capture_output=True, text=True, timeout=120)
 
 
-def _wrapper_copy_without_state(tmp_path: Path) -> Path:
-	"""Copy of the wrapper and its helper in a repo root that has no audit state.
-
-	The wrapper reads analysis/issue_pr_audit_state.json under its own repo
-	root. Once main commits that file with today's last_tg_date, a run from the
-	checkout says already_sent_today before the SILENT check (final CI run
-	46243024076), so the Telegram test runs this copy instead.
-	"""
-	scripts_dir = tmp_path / "repo-without-state" / "scripts"
+def _private_audit_tree(tmp_path: Path) -> Path:
+	# The wrapper reads the repo-relative analysis/issue_pr_audit_state.json
+	# from its own checkout. The committed state carries the last daily
+	# Telegram date, so on that UTC day the real checkout answers
+	# already_sent_today (run 46256220649, 2026-11-29). A copy of the two
+	# scripts in a tree with no state file reads the empty state instead.
+	scripts_dir = tmp_path / "audit-tree" / "scripts"
 	scripts_dir.mkdir(parents=True)
-	for source in (RUN_SCRIPT, SCRIPT):
-		(scripts_dir / source.name).write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
+	shutil.copy2(RUN_SCRIPT, scripts_dir / RUN_SCRIPT.name)
+	shutil.copy2(SCRIPT, scripts_dir / SCRIPT.name)
 	return scripts_dir / RUN_SCRIPT.name
 
 
