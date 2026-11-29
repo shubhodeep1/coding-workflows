@@ -3109,6 +3109,7 @@ manifest_path, report_path = sys.argv[1:3]
 # A missing third argument means off (fail closed).
 union_accept = sys.argv[3:4] == ["1"]
 UNION_CANDIDATE_CAP = 64
+UNION_LINE_CAP = 4096
 MAX_BYTES = 2 * 1024 * 1024
 HUNK_LINE_CAP = 40
 REPORT_CAP = 16 * 1024
@@ -3168,33 +3169,76 @@ def _matched_positions(base, merged):
 	return positions
 
 
-def strict_union(hunk, provenant, ours_lines, theirs_lines):
-	"""True only for a one-line hunk whose line is a strict union of one
-	stage-2 line and one stage-3 line removed in the same hunk: text only
-	inserted against each side, and every character from one of them."""
+def _is_subsequence(short, long):
+	it = iter(long)
+	return all(item in it for item in short)
+
+
+def strict_union(hunk, provenant, ours_lines, theirs_lines, base_lines):
+	"""True only for a one-line hunk whose line L3 is a strict union of one
+	stage-2 line L1 and one stage-3 line L2 removed in the same hunk, under
+	the conditions of _is_must_contain_resolver_union_merge_false_positive:
+	L3 only inserts text into L1 and into L2, every run inserted into one
+	side is a substring of the other side, every character of L3 is matched
+	to L1 or L2, neither L1 nor L2 is a stage-1 line (each side changed it),
+	and one stage-1 line is kept whole, insert-only, in both L1 and L2 (both
+	sides edited the same base line). Applied to both sides symmetrically.
+	Fails closed: lines over UNION_LINE_CAP bytes and candidates past
+	UNION_CANDIDATE_CAP per side are never accepted (bounds the character
+	diff work; a missed pair is reported as foreign, never passed)."""
 	if not union_accept:
 		return False
 	nonblank = [norm(line) for line in hunk["added"] if norm(line)]
 	if len(nonblank) != 1:
 		return False
 	resolved_line = nonblank[0]
-	if resolved_line in provenant:
+	if resolved_line in provenant or len(resolved_line) > UNION_LINE_CAP:
 		return False
 	removed = []
 	for line in hunk["removed"]:
 		value = norm(line)
-		if value and value != resolved_line and value not in removed:
+		if value and value != resolved_line and value not in removed and value not in base_lines:
 			removed.append(value)
 	ours_candidates = [value for value in removed if value in ours_lines][:UNION_CANDIDATE_CAP]
 	theirs_candidates = [value for value in removed if value in theirs_lines][:UNION_CANDIDATE_CAP]
-	ours_ok = [value for value in ours_candidates if _only_inserts(value, resolved_line) is not None]
-	theirs_ok = [value for value in theirs_candidates if _only_inserts(value, resolved_line) is not None]
-	for ours_value in ours_ok:
+	ours_ok = {}
+	for value in ours_candidates:
+		inserted = _only_inserts(value, resolved_line)
+		if inserted:
+			ours_ok[value] = inserted
+	theirs_ok = {}
+	for value in theirs_candidates:
+		inserted = _only_inserts(value, resolved_line)
+		if inserted:
+			theirs_ok[value] = inserted
+	if not ours_ok or not theirs_ok:
+		return False
+	# A shared base line must be a subsequence of L3 (it is kept whole in L1,
+	# which L3 keeps whole), so this cheap filter bounds the difflib calls.
+	# Sorted (longest first) so the cap is deterministic across hash seeds.
+	shared_bases = sorted(
+		(line for line in base_lines if len(line) < len(resolved_line) and _is_subsequence(line, resolved_line)),
+		key=lambda line: (-len(line), line),
+	)[:UNION_CANDIDATE_CAP]
+	if not shared_bases:
+		return False
+	ours_bases = {value: {line for line in shared_bases if _only_inserts(line, value) is not None} for value in ours_ok}
+	theirs_bases = {value: {line for line in shared_bases if _only_inserts(line, value) is not None} for value in theirs_ok}
+	theirs_positions = {value: _matched_positions(value, resolved_line) for value in theirs_ok}
+	for ours_value, ours_inserted in ours_ok.items():
+		if not ours_bases[ours_value]:
+			continue
 		ours_positions = _matched_positions(ours_value, resolved_line)
-		for theirs_value in theirs_ok:
+		for theirs_value, theirs_inserted in theirs_ok.items():
 			if ours_value == theirs_value:
 				continue
-			if len(ours_positions | _matched_positions(theirs_value, resolved_line)) == len(resolved_line):
+			if not ours_bases[ours_value] & theirs_bases[theirs_value]:
+				continue
+			if not all(run in theirs_value for run in ours_inserted):
+				continue
+			if not all(run in ours_value for run in theirs_inserted):
+				continue
+			if len(ours_positions | theirs_positions[theirs_value]) == len(resolved_line):
 				return True
 	return False
 
@@ -3289,12 +3333,14 @@ try:
 		ours_lines = {norm(line) for line in blobs["stage2"].split(b"\n")}
 		theirs_lines = {norm(line) for line in blobs["stage3"].split(b"\n")}
 		provenant = ours_lines | theirs_lines
+		base_lines = {norm(line) for line in blobs["stage1"].split(b"\n")}
+		base_lines.discard(b"")
 		foreign = 0
 		union_accepted = 0
 		for hunk in hunks:
 			if all(not norm(line) or norm(line) in provenant for line in hunk["added"]):
 				continue
-			if strict_union(hunk, provenant, ours_lines, theirs_lines):
+			if strict_union(hunk, provenant, ours_lines, theirs_lines, base_lines):
 				union_accepted += 1
 				continue
 			foreign += 1

@@ -223,6 +223,21 @@ def test_union_with_extra_token_is_foreign(tmp_path):
 	assert "+sudo run a --ours --extra" in report.read_text(encoding="utf-8")
 
 
+def test_union_of_unrelated_replacements_is_foreign(tmp_path):
+	# Both sides replaced the base value (no stage-1 line kept insert-only in
+	# both), so gluing the two replacements together invents a new value.
+	repo = _conflict_repo(
+		tmp_path,
+		{"cmd.sh": "header\nval 1\nfooter\n"},
+		{"cmd.sh": "header\nval 2\nfooter\n"},
+		{"cmd.sh": "header\nval 3\nfooter\n"},
+	)
+	proc, report = _run_check(repo, ["cmd.sh"], {"cmd.sh": "header\nval 23\nfooter\n"})
+	assert _result(proc) == (1, 1)
+	assert "union_accepted" not in proc.stdout
+	assert "+val 23" in report.read_text(encoding="utf-8")
+
+
 @pytest.mark.parametrize("value", ["false", "FALSE", "maybe"])
 def test_union_accept_switch_off_or_invalid(tmp_path, value):
 	repo = _union_repo(tmp_path)
