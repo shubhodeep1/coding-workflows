@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/test-and-mark-stable.yml:5356-5442 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, minimax_minimax-m3, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The paginated run lookups (wait step diagnosis loop and capture step `alt_repo_runs_load`) `break` when a later page request fails, then treat the partial result as a complete successful read, so the wait step can report \"outside the newest 300 runs\" after reading only 100 and the capture step sets `ALT_REPO_RUNS_STATE=\"ok\"` on a truncated list.\n  WHY: The diagnostic is misleading about the range searched, though the failure is fail-open and warning-only; all reviewers rated it NIT (mapped to low) and suggest a partial/truncated flag.\n- tests/test_test_and_mark_stable_alt_model_phase_diagnostics.py:201-212 | severity=low | confidence=4\n  flagged_by: [minimax_minimax-m3]\n  PROBLEM: Tests cover only total lookup failure and full success, with no test for the partial page failure case (1 of 3 pages read), and the \"newest 300 runs\" wording is not pinned.\n  WHY: A regression in the post-loop success gate would not be caught by the existing suite.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Add a regression test in `tests/` that checks the `validate-scripts` `timeout-minutes` in `test-and-mark-stable.yml` (and in `mark-stable.yml`) is at least 135 (budget backport deferred to PR #10305).\n  expected_change_site: tests/\n  confidence=5\n  flagged_by: [google_gemini-3_1-flash-lite]\n  EVIDENCE: PR description states it was deferred (AD-3) because PR #10305 already delivered it and this PR is limited to diagnostics; reviewer rated it NIT.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- .github/workflows/test-and-mark-stable.yml:wait step paged diagnosis loop (`ALT_DIAG_PAGE_JSON=... || break`, then `ALT_DIAG_OK=1`) and `alt_repo_runs_load` | severity=NIT | confidence=3\n  PROBLEM: A failed page request ends the loop with `break`, and the pages already read are treated as a complete, successful read.\n  WHY: Fail-open, warning-only; the \"newest 300\" statement can be misleading after reading only 100 runs. A one-line partial flag would fix it; cosmetic because the run is already failing.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- .github/workflows/test-and-mark-stable.yml:5357-5374 and 5430-5438 | severity=NIT | confidence=4\n  PROBLEM: The pagination logic treats partial results as complete when a subsequent page request fails.\n  WHY: A transient failure on page 2 can lead to inaccurate diagnosis (e.g. reporting no runs exist when they are on the missing pages).\n- TASK_GAP:\n  Requirement: Add a regression test in `tests/` that checks the `validate-scripts` `timeout-minutes` in `test-and-mark-stable.yml` (and in `mark-stable.yml`) is at least 135.\n  Expected change site: tests/\n  Evidence of absence: The PR description states this was deferred; PR #10305 already delivered it and this PR is limited to diagnostics.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- .github/workflows/test-and-mark-stable.yml:5356-5388 and 5429-5442 | severity=NIT | confidence=4\n  PROBLEM: The pagination loops `break` on a failed page and the post-loop gates (`[ -n \"${ALT_DIAG_ACC}\" ]` line 5363, `[ -n \"${alt_runs_acc}\" ]` line 5436) only check that some page was read, not all 3.\n  WHY: The wait step's \"newest 300 runs\" wording is wrong when only ~100 were read, and the capture step sets `ALT_REPO_RUNS_STATE=\"ok\"` (line 5438) on a truncated list; operators cannot tell the diagnostic was truncated.\n- tests/test_test_and_mark_stable_alt_model_phase_diagnostics.py:201-212 | severity=NIT | confidence=4\n  PROBLEM: `test_capture_fails_open_when_repo_wide_list_is_unreadable` covers only total failure; no test exists for the 1-of-N partial-failure path.\n  WHY: A regression in the post-loop gate would not be caught, and the \"newest 300 runs\" wording is not pinned.\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/test-and-mark-stable.yml:5356-5364 and 5429-5438 | severity=NIT | confidence=4\n  PROBLEM: Both paginated lookups treat accumulated results as a complete successful lookup after a later page request fails.\n  WHY: After a full page 1 and a failed page 2, the wait step can report \"no implement run found\" or \"outside the newest 300 runs\" after checking only 100, and the capture step marks the partial list `ok`.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/test-and-mark-stable.yml:5356-5385 and 5429-5441 | severity=NIT | confidence=4\n  PROBLEM: When a later page request fails after an earlier page was read, both lookups treat the partial result as a complete successful lookup (`ALT_DIAG_OK=1` at 5363-5374; `ALT_REPO_RUNS_STATE=\"ok\"` at 5438).\n  WHY: A transient API failure on page 2 or 3 turns \"could not read enough history\" into a confident \"no implement run was found\" diagnosis; impact is limited to warning text and fail-open behaviour.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "f6a0d4fd11c4e2d88f3526daed3a3158054337d884f9b4e5cc91ca3907b6e0ef",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10311,
+    "run_id": "46227240690",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46227240690",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261129060217_c2288993a0",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10311,
+    "run_id": "46227240690"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-11-29T06:02:17Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
