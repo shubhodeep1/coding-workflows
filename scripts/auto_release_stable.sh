@@ -722,10 +722,13 @@ zombie_queued_log_ignored auto_release_gate "${zq_cutoff}" <<< "${runs_json}"
 # head_sha=<tip>) for the per-tip checks: the failed-attempt budget,
 # release_blocker_check_gate_failed and release_blocker_check_stale.
 # Audited reads (§14): the shared `runs_json` page above must stay unfiltered,
-# because active_count, the fixture cleanup, the runner-queue back-off
-# (last_gate_run) and the runner-wait bound (rw_last_gate) need every branch;
-# it holds only the 30 newest runs, so 30 newer gate_only runs on main pushed
-# the tip's failed runs out of it and the tick re-dispatched. The promote and
+# because active_count and the fixture cleanup need every branch. The
+# runner-queue back-off (last_gate_run) and the runner-wait bound
+# (rw_last_gate) select head_branch == <stable> but still read that shared
+# page, so they degrade open when the stable runs fall off it (out of scope
+# for issue #10358). The page holds only the 30 newest runs, so 30 newer
+# gate_only runs on main pushed the tip's failed runs out of it and the tick
+# re-dispatched. The promote and
 # legacy lists below are other workflows. No existing call answers a per-tip
 # question, so one bounded filtered read is added. A failed read or a body
 # without a workflow_runs array leaves tip_runs_ok=false, and the tick fails
@@ -733,10 +736,12 @@ zombie_queued_log_ignored auto_release_gate "${zq_cutoff}" <<< "${runs_json}"
 tip_runs_json=""
 tip_runs_ok="false"
 if [[ "${branch_tip}" =~ ^[0-9a-f]{40}$ ]]; then
-	if tip_runs_json="$(gh_retry gh api -X GET "repos/${GITHUB_REPOSITORY}/actions/workflows/${AUTO_RELEASE_STABLE_WORKFLOW_FILE}/runs" -f branch="${AUTO_RELEASE_STABLE_BRANCH}" -f head_sha="${branch_tip}" -f per_page=100 2>/dev/null)" \
+	if tip_runs_json="$(gh_retry gh api -X GET "repos/${GITHUB_REPOSITORY}/actions/workflows/${AUTO_RELEASE_STABLE_WORKFLOW_FILE}/runs" -f branch="${AUTO_RELEASE_STABLE_BRANCH}" -f head_sha="${branch_tip}" -f per_page=100)" \
 		&& printf '%s' "${tip_runs_json}" | jq -e '(.workflow_runs | type) == "array"' >/dev/null 2>&1; then
 		tip_runs_ok="true"
 	else
+		# stderr from gh_retry is not redirected, so the cause of a failed
+		# read shows before the guard_unavailable skip lines.
 		tip_runs_json=""
 	fi
 fi
