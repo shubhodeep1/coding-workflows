@@ -5,13 +5,24 @@
   "entry_id": "processed_command_10307_7249278763_approved",
   "issue_number": 10307,
   "metadata": {
+    "branch": "ai/issue-10307",
+    "changed_files": [
+      "agents.d/wfopt-2026-11-28-2-ci-subtest-slow.md",
+      "changelog.d/wfopt-2026-11-28-2-ci-subtest-slow.md",
+      "tests/test_security_audit_workflow_contract.py"
+    ],
+    "issue_number": 10307,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/10307",
+    "pr_number": 10310,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/10310",
+    "run_attempt": "1",
+    "run_id": "46214712415",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/46214712415"
   },
   "run_attempt": 1,
   "run_id": "46214712415",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-11-29T02:27:10Z",
+  "status": "completed",
+  "timestamp": "2026-11-29T02:59:36Z",
   "workflow": "implement"
 }
