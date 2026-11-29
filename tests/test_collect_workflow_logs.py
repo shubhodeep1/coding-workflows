@@ -3843,6 +3843,15 @@ def test_main_reviewer_findings_on_trusted_run_only():
 	assert "reviewer_findings" not in report["runs"][0]
 
 
+def test_normalize_workflow_family_tier1_stem_not_ci():
+	# workflow-optimization-2026-11-28-2 R3: tier1-* consumer workflows keep their stem family.
+	assert collector.normalize_workflow_family("Tier1 CI Doctor", ".github/workflows/tier1-ci-doctor.yml") == "tier1_ci_doctor"
+	assert collector.normalize_workflow_family("Tier1 CI Coach", ".github/workflows/tier1-ci-coach.yml") == "tier1_ci_coach"
+	assert collector.normalize_workflow_family("CI", ".github/workflows/ci.yml") == "ci"
+	assert collector.normalize_workflow_family("CI", None) == "ci"
+	assert collector.normalize_workflow_family("AI Review Autofix", ".github/workflows/ai-review-autofix.yml") == "review_autofix"
+
+
 def main() -> int:
 	test_funcs = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
 	passed = 0
