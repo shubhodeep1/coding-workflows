@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"If no such listing exists on that path, record the limit in the PR body as the issue's step 3 asks.\"\n  expected_change_site: PR description body (composed by the pipeline, not a repo file)\n  confidence=[5]\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: The PR description does not state that the healthy-holder tick and the empty-queue free lease stay runs_unread because no reusable listing exists; the limit appears only in the code comment at scripts/review_merge_train.sh:3106-3111 and changelog.d/10339-final-ci-hold-healthy-holder-limit.md. Severity NIT (all four reviewers).\n- requirement: Reuse an in-flight runs listing (e.g., MT_INFLIGHT_RUNS_ALL_JSON) when _MT_LEASE_RUNS_STATE is not ok before falling back to PR_FINAL_CI_RELEASE_GATE_RUNS_UNREAD=1.\n  expected_change_site: scripts/review_merge_train.sh, _mt_merge_lease_ready_final_ci (and _mt_release)\n  confidence=[4]\n  flagged_by: [google_gemini-3_1-flash-lite, openai_gpt-6-luna]\n  EVIDENCE: The diff only adds comments and tests, no reuse logic; _mt_merge_lease_ready_final_ci supplies runs only when the cache state is ok (lines 3138-3142), and the mktemp fallback at 3471-3472 runs in command substitution. Severity disagreement: MAJOR (gemini) vs NIT (luna); highest is MAJOR. Sonnet and glm verified the reuse is impossible and did not report it as a gap.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\nTASK_GAP:\n- Requirement: \"If no such listing exists on that path, record the limit in the PR body as the issue's step 3 asks.\"\n  Expected change site: the PR description (composed by the pipeline, not the diff).\n  Evidence of absence: The PR description has no statement of the healthy-holder and empty-queue free-lease runs_unread limit. The limit is recorded in the code comment at scripts/review_merge_train.sh:3106-3111 and in changelog.d/10339-final-ci-hold-healthy-holder-limit.md.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 3\n(Reuse-in-flight-listing fix checked and not reported as a gap: _mt_lease_runs_seed at scripts/review_merge_train.sh:1922-1929, seeding at 3467-3470 and 1856-1858, mktemp-failure subshell at 3471.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\nTASK_GAP:\n- Requirement: Reuse an in-flight runs listing (e.g., MT_INFLIGHT_RUNS_ALL_JSON) when _MT_LEASE_RUNS_STATE is not ok in _mt_merge_lease_ready_final_ci before falling back to PR_FINAL_CI_RELEASE_GATE_RUNS_UNREAD=1.\n  Expected change site: scripts/review_merge_train.sh, _mt_merge_lease_ready_final_ci\n  Evidence of absence: The PR diff modifies scripts/review_merge_train.sh solely to add comments; no functional logic was added to reuse the in-flight listing.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\nTASK_GAP:\n- Requirement: Record the limit in the PR body if no reusable listing exists on that path.\n  Expected change site: PR description body\n  Evidence of absence: The PR description does not state the runs_unread limit or the final-CI gate limit required by step 3 of the issue.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\nTASK_GAP:\n- Requirement: \"When `_MT_LEASE_RUNS_STATE` is not ok, reuse an in-flight runs listing the same tick already made \u2026 before falling back to `PR_FINAL_CI_RELEASE_GATE_RUNS_UNREAD=1`.\"\n  Expected change site: `scripts/review_merge_train.sh`, `_mt_merge_lease_ready_final_ci` and `_mt_release`.\n  Evidence of absence: `_mt_merge_lease_ready_final_ci` supplies runs only when cache state is `ok` (lines 3138\u20133142). In `_mt_release`, the `mktemp` fallback runs `_mt_inflight_review_branches` in command substitution (lines 3471\u20133472), so a same-tick listing is not available to the hold; the diff adds comments and tests but no reuse logic.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\nTASK_GAP:\n- Requirement: \"If no such listing exists on that path, record the limit in the PR body.\"\n  Expected change site: PR description body.\n  Evidence of absence: The PR description does not state the runs-unread limitation; the code comment and changelog fragment document it, but the PR-body note is absent.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\nTASK_GAP:\n- Requirement: \"If no such listing exists on that path, record the limit in the PR body as the issue's step 3 asks.\"\n  Expected change site: the PR description body (composed by the pipeline, not a repo file).\n  Evidence of absence: The PR body does not state that the healthy-holder tick and the empty-queue free lease stay `RELEASE_GATE_FINAL_CI_HOLD outcome=runs_unread` because no reusable in-tick listing exists; the limit is recorded only in the code comment at scripts/review_merge_train.sh:3106-3111 and changelog.d/10339-final-ci-hold-healthy-holder-limit.md. Other deliverables met: tests/test_merge_lease_ready_grant.py:326-352 `test_healthy_holder_tick_gate_hold_without_tick_listing`; no-new-API-call constraint holds.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n(Correctness note: the reuse-impossibility claim at scripts/review_merge_train.sh:3106-3111 was verified; listings at 1857-1858, 1944-1945, 3464-3467 are each followed by _mt_lease_runs_seed, and 3471 is subshell-confined.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "6398d9a256d655c8d90e649129432bc447e13efaa864a82fd8e400f1f7ec44fd",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10342,
+    "run_id": "46247023957",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46247023957",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261129095712_9f2125e70a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10342,
+    "run_id": "46247023957"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-11-29T09:57:12Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
