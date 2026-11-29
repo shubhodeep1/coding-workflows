@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: The suggested fix edits `scripts/issue_pr_audit_run.sh`, which is outside this heal issue's frozen edit scope. How should the state path be isolated?\nChoices:\nA) Change only the test. In `tests/**`, the wrapper tests run a copy of `issue_pr_audit_run.sh` and `issue_pr_audit.py` placed under `tmp_path/scripts/`. Because `REPO_ROOT` is worked out from `SCRIPT_DIR` (line 47), the script then reads `tmp_path/analysis/issue_pr_audit_state.json` and never the committed file. No production script changes, so it stays inside the frozen scope. The regression test for today's `last_tg_date` uses the same approach. (RECOMMENDED)\nB) Stay in scope by changing `scripts/issue_pr_audit.py`: add an `ISSUE_PR_AUDIT_STATE_PATH` environment override for the `--state` read in the `collect`, `classify` and `telegram` subcommands (default unchanged), and set it in the test's `_wrapper`. This adds a production override that ignores the wrapper's explicit `--state` argument.\nC) Follow the suggested fix as written: add `ISSUE_PR_AUDIT_STATE_PATH` (default `analysis/issue_pr_audit_state.json`) to `scripts/issue_pr_audit_run.sh` for the three read calls only, and isolate `_wrapper`. An operator must first grant scope for `scripts/issue_pr_audit_run.sh`, or the implement scope gate will refuse the plan.",
+  "fingerprint": "703ee297a05bad34258bcbb88439dbb72be5e4b384603e7194525f552e066e3c",
+  "lineage": {
+    "issue_number": 10335,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "46240550261",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46240550261",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261129080503_05c0c95133",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10335,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "46240550261"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #10335 needs clarification",
+  "timestamps": {
+    "created_at": "2026-11-29T08:05:03Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
