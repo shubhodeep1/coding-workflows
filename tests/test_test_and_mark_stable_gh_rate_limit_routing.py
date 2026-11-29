@@ -101,6 +101,18 @@ ALLOWLIST: tuple[tuple[str, str, str], ...] = (
 	),
 	(
 		WORKFLOW_REL,
+		"ALT_DIAG_PAGE_JSON=$(timeout 20 gh api",
+		"alt-model wait timeout diagnosis (Refs #10303): bounded on purpose by timeout 20 and 3 pages on the "
+		"failure path; a failed page keeps a partial read and the exit code is unchanged",
+	),
+	(
+		WORKFLOW_REL,
+		"alt_page_json=$(timeout 20 gh api",
+		"alt-model capture fallback run list (Refs #10303): bounded on purpose by timeout 20 and 3 pages, "
+		"fail open (an unreadable list leaves the phase run id unset)",
+	),
+	(
+		WORKFLOW_REL,
 		'PROJECT_BRANCH_PROBE_ERR="$(gh api',
 		"existence probe that captures gh's own stderr (2>&1) to tell 404 from other errors; routing would change it",
 	),
