@@ -2747,7 +2747,8 @@ class MovedRelease9966StepsContractTest(unittest.TestCase):
 # #10182's "Orchestrate lib unit tests" when this was planned (its headroom is
 # unmeasured), and group 1 already took #9966's steps. #10200 later also moved
 # three steps to group 3, so the merged group carries 8 guarded steps, more
-# than any other group; its combined time is unmeasured. The sharded "Promote cycle and
+# than any other group, and #10320 moved the isolated agent container step
+# there too (9 guarded steps); its combined time is unmeasured. The sharded "Promote cycle and
 # blocked-verdict unit tests" step stays in the source job.
 PROMOTE_10248_SOURCE_JOB_ID = "tests-promote-stall-and-review"
 PROMOTE_10248_TARGET_GROUP = 3

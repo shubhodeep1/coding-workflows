@@ -3553,7 +3553,8 @@ jobs:
       # no git history beyond HEAD (this job checks out at depth 1; every git
       # use in these modules is a temp repo), Node or the prepared .claude/
       # live copies, and this job has the same pip set and Python 3.12. They
-      # run in group 2 only, once per CI run. Names and bodies unchanged.
+      # ran in group 2 only until #10320 (see below); it now runs in group 3
+      # only, once per CI run. Names and bodies unchanged.
       # Moved from orchestrate-poll group 2 to group 3 in #10320: group 2 took
       # 28m48s of its 30 minutes on main (run 46223265672). The run's step
       # timings could not be read, so the pick is an estimate from test and
@@ -4459,7 +4460,10 @@ jobs:
       # headroom is unmeasured); group 1 already took #9966's two steps.
       # #10200 later also moved three steps to group 3 (below), so after the
       # merge group 3 carries 8 guarded steps, more than any other group
-      # (3-6). Its combined time is unmeasured: if budget-watch flags
+      # (3-6). #10320 then moved "Isolated agent container tests
+      # (codex_isolated_exec.sh)" from group 2 to group 3, so group 3 now
+      # carries 9 guarded steps (groups 0, 1, 2 and 4: 1, 6, 7 and 3).
+      # Its combined time is unmeasured: if budget-watch flags
       # orchestrate-poll (3), rebalance from its step timings. The modules need no checkout history
       # (both jobs check out at depth 1), Node or job-level env; the shared pip
       # install provides pytest and PyYAML. Names and bodies unchanged; each
