@@ -338,12 +338,19 @@ def test_canary_failure_reaches_heal_intake() -> None:
 
 
 def test_explicit_24_04_pins_untouched() -> None:
+	# Only files ROUTED_RUNS_ON_JOBS registers with an ubuntu-24.04 fallback may
+	# carry the routed expression; the others must keep the literal pin.
+	routed_24_04_files = {name for name, _job_id, fallback in ROUTED_RUNS_ON_JOBS if fallback == "ubuntu-24.04"}
+	routed_24_04 = "runs-on: " + _routed_runs_on_expression("ubuntu-24.04")
 	for name in EXPLICIT_24_04_PIN_FILES:
 		path = WORKFLOWS_DIR / name
 		assert path.is_file(), f"{_rel(path)} is missing"
 		text = path.read_text(encoding="utf-8")
-		routed_24_04 = "runs-on: " + _routed_runs_on_expression("ubuntu-24.04")
-		assert "runs-on: ubuntu-24.04" in text or routed_24_04 in text, f"{_rel(path)} lost its ubuntu-24.04 pin"
+		if name in routed_24_04_files:
+			assert routed_24_04 in text, f"{_rel(path)} lost its routed ubuntu-24.04 fallback"
+		else:
+			assert "runs-on: ubuntu-24.04" in text, f"{_rel(path)} lost its ubuntu-24.04 pin"
+			assert PIPELINE_RUNS_ON_VARIABLE not in text, f"{_rel(path)} is not registered as routed"
 
 
 def test_routed_jobs_keep_the_pipeline_runs_on_line() -> None:
