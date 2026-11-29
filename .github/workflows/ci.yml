@@ -151,7 +151,7 @@ jobs:
     # about 6 seconds), so prompt/template drift is red on CI quick.
     # It then took 11m15s of its 15 minutes on main (run 46188826759,
     # budget-watch issue #10301), so "Validation self-test unit tests" moved
-    # to orchestrate-poll (4), unchanged apart from its job-index guard. CI
+    # to orchestrate-poll (0), unchanged apart from its job-index guard. CI
     # quick no longer runs it; full and final CI still do.
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -3041,6 +3041,9 @@ jobs:
     # Since #10261, group 2 runs the merge-train, check-failure triage and
     # post-Codex recovery steps (moved from group 0); group 0 keeps its slice
     # and the fast-fail subset.
+    # Since #10301, group 0 also pins the validation self-test step (moved
+    # from static-checks). It went to group 4 first, and that leg was
+    # cancelled in final CI run 46222327593.
     # Skipped in quick mode (Phase 4): only static-checks runs there.
     # Push to main (issue #10156): skipped while tests-main-delta's selection
     # holds; runs when that job asks for the full suite (full_required).
@@ -3729,20 +3732,27 @@ jobs:
       # temp dirs; their repo-root uses are cwd and read-only git calls).
       # Rollback: restore the sequential 23-line body if a timed run shows
       # interference. Name unchanged; it had no matrix guard while it ran in
-      # static-checks, and since #10301 its guard is strategy.job-index == 4.
+      # static-checks, and since #10301 its guard is strategy.job-index == 0.
       # Moved from static-checks, which took 11m15s of its 15 minutes on main
       # (run 46188826759, budget-watch issue #10301). Step timings were not
       # readable; picked as the job's only multi-minute step (lane 0 alone
-      # about six minutes). Group 4 had the fewest pinned steps (three before
-      # this move, four with it) and the job has the only 30-minute budget.
-      # The pick is an estimate; re-measure group 4 from the first timed run.
-      # Name and body unchanged; the job-index guard keeps it to one matrix
-      # group. The "23"/"22" counts above date from #9362: the table now has
+      # about six minutes), so this step costs at most the 11m15s job total.
+      # It went to group 4 first, but group 4 already pins the unblock judge
+      # step (860s recorded in run 40065164413), the Claude engine judges and
+      # the validation harness sandbox steps, and orchestrate-poll (4) was
+      # cancelled in final CI run 46222327593 while every other job passed.
+      # Group 0 pins only the 11-test fast-fail subset besides its slice since
+      # #10261 moved its three steps to group 2 (it took 27m26s with them, run
+      # 46015617074), so it has the lightest pinned load of the five groups.
+      # The pick is an estimate from pinned loads, not a measurement; if
+      # budget-watch flags orchestrate-poll (0), read its step timings first.
+      # Name, position and body unchanged; the job-index guard keeps it to one
+      # matrix group. The "23"/"22" counts above date from #9362: the table now has
       # 25 commands (24 round-robin), and a #10301 grep of all 25 modules
       # found no fixed /tmp or RUNNER_TEMP write path (the RUNNER_TEMP uses
       # point it at each test's own temp dir).
       - name: Validation self-test unit tests
-        if: strategy.job-index == 4
+        if: strategy.job-index == 0
         run: |
           set -euo pipefail
           # One entry per original command, in the original order. py:<path>

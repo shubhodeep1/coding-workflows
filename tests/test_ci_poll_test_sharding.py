@@ -1164,8 +1164,10 @@ GROUP_PINNED_STEPS = {
 	# Moved from group 0 to group 1 in #8080, and to group 3 in #8396.
 	"Orchestrate poll single-file module tests": 3,
 	# "Validation self-test unit tests" (group 3 since #8394) left the matrix
-	# for static-checks in #8472; back to group 4 in #10301.
-	"Validation self-test unit tests": 4,
+	# for static-checks in #8472; back to the matrix in #10301, first group 4,
+	# then group 0 after orchestrate-poll (4) was cancelled in final CI run
+	# 46222327593.
+	"Validation self-test unit tests": 0,
 	# Moved from tests-release-and-log-analysis in #8759.
 	"Review autofix review-pipeline plumbing contract test": 1,
 	# "Review synthesize-smoke contract test" (group 0 since #8759) and
@@ -1223,13 +1225,13 @@ GROUP_PINNED_STEPS = {
 }
 # The only steps pinned to the last matrix group (#8118; #8772's step moved
 # on to group 0 in #8980; #9037 moved the Claude engine judges and validation
-# harness sandbox steps in from group 3; #10301 moved the validation
-# self-test step in from static-checks).
+# harness sandbox steps in from group 3; #10301 pinned the validation
+# self-test step here first, then moved it on to group 0 when
+# orchestrate-poll (4) was cancelled in final CI run 46222327593).
 LAST_GROUP_PINNED_STEPS = (
 	"Unblock judge, scan and orphan fix-up close tests (replace-claude-sessions Phase 7)",
 	"Orchestrator judges on the Claude engine tests (Phase 5c)",
 	"Validation harness sandbox tests",
-	"Validation self-test unit tests",
 )
 POLL_JOB_UNGUARDED_STEPS = {
 	"Checkout repository",
@@ -1273,8 +1275,9 @@ class PollGroupPinnedStepsTest(unittest.TestCase):
 
 		#8772 moved the CI wiring guard part 2 step into it as well, and #8980
 		moved that step on to group 0. #9037 moved the Claude engine judges
-		and validation harness sandbox steps in from group 3. #10301 moved the
-		validation self-test step in from static-checks.
+		and validation harness sandbox steps in from group 3. #10301 put the
+		validation self-test step here first, then in group 0, because
+		orchestrate-poll (4) was cancelled with it (final CI run 46222327593).
 
 		A later move into group 4 must update LAST_GROUP_PINNED_STEPS on purpose.
 		"""
@@ -3442,7 +3445,7 @@ class MovedStatic8394StepsContractTest(unittest.TestCase):
 POLL_GROUP_THREE_8472_SETUP_STEP = "Install Python CI dependencies"
 MOVED_POLL_GROUP_THREE_8472_STEPS = {
 	# VALIDATION_SELFTEST_STEP ran in static-checks from #8472 until it moved
-	# on to orchestrate-poll (4) in #10301; see MOVED_STATIC_10301_STEPS.
+	# on to orchestrate-poll (0) in #10301; see MOVED_STATIC_10301_STEPS.
 	# Empty on purpose: the class below keeps its per-step methods for
 	# history, and they check nothing while this is empty.
 	# MovedStatic10301StepsContractTest pins the step's location, including
@@ -5282,9 +5285,10 @@ class MovedPollGroupZero9214StepsContractTest(unittest.TestCase):
 		# also runs the merge-train step, before the triage step. Since #10182
 		# group 0 also runs the post-Codex recovery step, after the triage step.
 		# Since #10261 group 0 pins no step besides the fast-fail subset; any
-		# new group-0 step must update this test on purpose.
-		self.assertEqual(group_zero_guarded, [POLL_GROUP_ZERO_9214_FAST_FAIL_STEP])
-		self.assertEqual({name for name, group in GROUP_PINNED_STEPS.items() if group == 0}, set())
+		# new group-0 step must update this test on purpose. #10301 pinned the
+		# validation self-test step to group 0, after the fast-fail step.
+		self.assertEqual(group_zero_guarded, [POLL_GROUP_ZERO_9214_FAST_FAIL_STEP, VALIDATION_SELFTEST_STEP])
+		self.assertEqual({name for name, group in GROUP_PINNED_STEPS.items() if group == 0}, {VALIDATION_SELFTEST_STEP})
 
 
 # Step moved out of tests-release-and-log-analysis, which took 15m19s of its 20
@@ -6327,7 +6331,7 @@ sys.exit({rc})
 
 
 def validation_selftest_step() -> dict:
-	# The step runs in orchestrate-poll (4) since #10301 (static-checks before).
+	# The step runs in orchestrate-poll (0) since #10301 (static-checks before).
 	steps = [
 		step
 		for step in ci_workflow_job_steps(POLL_JOB_ID)
@@ -6402,7 +6406,7 @@ class ValidationSelftestConcurrencyContractTest(unittest.TestCase):
 	lanes 1-3. Every lane is reaped before any command is judged, a failing
 	command or a missing or non-numeric rc fails the step, and
 	CI_SUBTEST_START/END/HEARTBEAT lines time the commands. Since #10301 the
-	step runs in orchestrate-poll (4), not static-checks.
+	step runs in orchestrate-poll (0), not static-checks.
 	"""
 
 	def setUp(self) -> None:
@@ -6417,8 +6421,8 @@ class ValidationSelftestConcurrencyContractTest(unittest.TestCase):
 
 	def test_step_keeps_name_no_guard_and_runs_after_setup(self) -> None:
 		# Name kept for history: since #10301 the step runs in
-		# orchestrate-poll (4), so its only guard is the group-4 job-index guard.
-		self.assertEqual(self.step["if"], "strategy.job-index == 4")
+		# orchestrate-poll (0), so its only guard is the group-0 job-index guard.
+		self.assertEqual(self.step["if"], "strategy.job-index == 0")
 		names = [step.get("name") for step in ci_workflow_job_steps(POLL_JOB_ID)]
 		self.assertIn("Install Python CI dependencies", names)
 		self.assertLess(names.index("Install Python CI dependencies"), names.index(VALIDATION_SELFTEST_STEP))
@@ -6668,29 +6672,37 @@ class MovedPollGroupZero10261StepsContractTest(unittest.TestCase):
 		self.assertEqual(job["strategy"]["matrix"]["poll-group"], [0, 1, 2, 3, 4])
 
 	def test_group_zero_guards_only_the_fast_fail_step(self) -> None:
+		# Name kept for history: since #10301 group 0 also pins the
+		# validation self-test step (MOVED_STATIC_10301_STEPS), after the
+		# fast-fail step. None of the three steps moved out here may return.
 		source_guard = f"strategy.job-index == {POLL_GROUP_ZERO_10261_SOURCE_GROUP}"
 		group_zero_guarded = [
 			step.get("name")
 			for step in self.jobs()[POLL_JOB_ID]["steps"]
 			if str(step.get("if", "")) == source_guard
 		]
-		self.assertEqual(group_zero_guarded, [POLL_GROUP_ZERO_9214_FAST_FAIL_STEP])
+		self.assertEqual(group_zero_guarded, [POLL_GROUP_ZERO_9214_FAST_FAIL_STEP, VALIDATION_SELFTEST_STEP])
 
 
 # Step moved out of static-checks, which took 11m15s of its 15 minutes on main
 # (run 46188826759, budget-watch issue #10301): step name -> (orchestrate-poll
 # group, module paths its body names). The run's step timings were not
 # readable; the pick is the job's only multi-minute step (lane 0 alone about
-# six minutes). Group 4 had the fewest pinned steps and the job has the only
-# 30-minute budget. Name and body unchanged; only the group guard is new.
+# six minutes). It went to group 4 first, and orchestrate-poll (4), which
+# already pins the unblock judge, Claude engine judges and harness sandbox
+# steps, was cancelled in final CI run 46222327593. Group 0 pins only the
+# fast-fail subset besides its slice since #10261, the lightest pinned load
+# (an estimate, not a measurement). Name and body unchanged; only the group
+# guard is new.
 STATIC_10301_SOURCE_JOB_ID = "static-checks"
+STATIC_10301_REJECTED_GROUP = 4
 MOVED_STATIC_10301_STEPS = {
-	VALIDATION_SELFTEST_STEP: (4, VALIDATION_SELFTEST_MODULES),
+	VALIDATION_SELFTEST_STEP: (0, VALIDATION_SELFTEST_MODULES),
 }
 
 
 class MovedStatic10301StepsContractTest(unittest.TestCase):
-	"""The validation self-test step runs once, in orchestrate-poll (4) (#10301)."""
+	"""The validation self-test step runs once, in orchestrate-poll (0) (#10301)."""
 
 	def jobs(self) -> dict:
 		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
@@ -6713,7 +6725,10 @@ class MovedStatic10301StepsContractTest(unittest.TestCase):
 			with self.subTest(step=name):
 				self.assertEqual(GROUP_PINNED_STEPS.get(name), group)
 				self.assertLess(group, poll_group_count(), "guard names a group the matrix does not run")
-				self.assertIn(name, LAST_GROUP_PINNED_STEPS)
+				# orchestrate-poll (4) was cancelled with this step (final CI
+				# run 46222327593); it must not go back to that group.
+				self.assertNotEqual(group, STATIC_10301_REJECTED_GROUP)
+				self.assertNotIn(name, LAST_GROUP_PINNED_STEPS)
 				for _owner, step in self.owning_steps(name):
 					self.assertEqual(step.get("if"), f"strategy.job-index == {group}")
 
