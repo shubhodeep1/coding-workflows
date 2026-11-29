@@ -3078,9 +3078,24 @@ _verify_resolution_provenance()
   if [ "${_vp_enabled}" = "false" ] || [ "${_resolver_provenance_ready:-0}" != "1" ]; then
     return 0
   fi
+  # Strict one-line union acceptance (issue #10347, refs #10204 / #10100).
+  # Off switch only for the new path: unset, empty or true (any case) keeps
+  # it on; false turns it off; any other value turns it off with a warning
+  # that never echoes the raw value (no workflow-command injection).
+  local _vp_union_raw _vp_union_flag=1
+  _vp_union_raw="$(printf '%s' "${RESOLVER_PROVENANCE_UNION_ACCEPT_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')"
+  case "${_vp_union_raw}" in
+    true) _vp_union_flag=1 ;;
+    false) _vp_union_flag=0 ;;
+    *)
+      _vp_union_flag=0
+      echo "::warning::RESOLVER_PROVENANCE_UNION_ACCEPT_ENABLED is neither true nor false; strict-union acceptance is off."
+      ;;
+  esac
   rm -f -- "${RESOLVER_PROVENANCE_REPORT_FILE}" 2>/dev/null || true
   _vp_out="$(PYTHONDONTWRITEBYTECODE=1 PYTHONSAFEPATH=1 python3 - \
-       "${RESOLVER_PROVENANCE_STAGES_DIR}/manifest.json" "${RESOLVER_PROVENANCE_REPORT_FILE}" 2>/dev/null <<'PY'
+       "${RESOLVER_PROVENANCE_STAGES_DIR}/manifest.json" "${RESOLVER_PROVENANCE_REPORT_FILE}" "${_vp_union_flag}" 2>/dev/null <<'PY'
+import difflib
 import json
 import os
 import re
@@ -3091,6 +3106,9 @@ import sys
 import tempfile
 
 manifest_path, report_path = sys.argv[1:3]
+# A missing third argument means off (fail closed).
+union_accept = sys.argv[3:4] == ["1"]
+UNION_CANDIDATE_CAP = 64
 MAX_BYTES = 2 * 1024 * 1024
 HUNK_LINE_CAP = 40
 REPORT_CAP = 16 * 1024
@@ -3105,8 +3123,10 @@ def shown(path):
 	return path if SAFE_PATH.fullmatch(path) else "redacted"
 
 
-def log(path, outcome, hunks, reason=""):
+def log(path, outcome, hunks, reason="", union=0):
 	line = f"Resolver provenance: path={shown(path)} outcome={outcome} hunks={hunks}"
+	if union > 0:
+		line += f" union_accepted={union}"
 	if reason:
 		line += f" reason={reason}"
 	print(line)
@@ -3124,6 +3144,59 @@ def read_resolved(path):
 
 def report_name(path):
 	return path if SAFE_PATH.fullmatch(path) else json.dumps(path)
+
+
+# Same rule as _only_inserts / _matched_positions in
+# scripts/verify_integration_fingerprints.py (used by
+# _is_must_contain_resolver_union_merge_false_positive). Copied, not
+# imported: cwd is the untrusted PR workspace.
+def _only_inserts(base, merged):
+	inserted = []
+	for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, base, merged, autojunk=False).get_opcodes():
+		if tag == "equal":
+			continue
+		if tag != "insert" or i1 != i2:
+			return None
+		inserted.append(merged[j1:j2])
+	return inserted
+
+
+def _matched_positions(base, merged):
+	positions = set()
+	for _i, j, size in difflib.SequenceMatcher(None, base, merged, autojunk=False).get_matching_blocks():
+		positions.update(range(j, j + size))
+	return positions
+
+
+def strict_union(hunk, provenant, ours_lines, theirs_lines):
+	"""True only for a one-line hunk whose line is a strict union of one
+	stage-2 line and one stage-3 line removed in the same hunk: text only
+	inserted against each side, and every character from one of them."""
+	if not union_accept:
+		return False
+	nonblank = [norm(line) for line in hunk["added"] if norm(line)]
+	if len(nonblank) != 1:
+		return False
+	resolved_line = nonblank[0]
+	if resolved_line in provenant:
+		return False
+	removed = []
+	for line in hunk["removed"]:
+		value = norm(line)
+		if value and value != resolved_line and value not in removed:
+			removed.append(value)
+	ours_candidates = [value for value in removed if value in ours_lines][:UNION_CANDIDATE_CAP]
+	theirs_candidates = [value for value in removed if value in theirs_lines][:UNION_CANDIDATE_CAP]
+	ours_ok = [value for value in ours_candidates if _only_inserts(value, resolved_line) is not None]
+	theirs_ok = [value for value in theirs_candidates if _only_inserts(value, resolved_line) is not None]
+	for ours_value in ours_ok:
+		ours_positions = _matched_positions(ours_value, resolved_line)
+		for theirs_value in theirs_ok:
+			if ours_value == theirs_value:
+				continue
+			if len(ours_positions | _matched_positions(theirs_value, resolved_line)) == len(resolved_line):
+				return True
+	return False
 
 
 sections = []
@@ -3204,18 +3277,25 @@ try:
 					parse_failed = True
 					break
 				count = int(match.group(2)) if match.group(2) is not None else 1
-				current = {"start": int(match.group(1)), "count": count, "added": []}
+				current = {"start": int(match.group(1)), "count": count, "added": [], "removed": []}
 				hunks.append(current)
 			elif current is not None and line.startswith(b"+"):
 				current["added"].append(line[1:])
+			elif current is not None and line.startswith(b"-"):
+				current["removed"].append(line[1:])
 		if parse_failed:
 			log(path, "skipped", 0, "diff_failed")
 			continue
-		provenant = {norm(line) for line in blobs["stage2"].split(b"\n")}
-		provenant.update(norm(line) for line in blobs["stage3"].split(b"\n"))
+		ours_lines = {norm(line) for line in blobs["stage2"].split(b"\n")}
+		theirs_lines = {norm(line) for line in blobs["stage3"].split(b"\n")}
+		provenant = ours_lines | theirs_lines
 		foreign = 0
+		union_accepted = 0
 		for hunk in hunks:
 			if all(not norm(line) or norm(line) in provenant for line in hunk["added"]):
+				continue
+			if strict_union(hunk, provenant, ours_lines, theirs_lines):
+				union_accepted += 1
 				continue
 			foreign += 1
 			end = hunk["start"] + max(hunk["count"], 1) - 1
@@ -3226,7 +3306,7 @@ try:
 				body.append(f"... ({len(hunk['added']) - HUNK_LINE_CAP} more line(s))")
 			sections.append("\n".join(body) + "\n")
 		total += foreign
-		log(path, "foreign_hunks" if foreign else "ok", foreign)
+		log(path, "foreign_hunks" if foreign else "ok", foreign, union=union_accepted)
 finally:
 	shutil.rmtree(work_dir, ignore_errors=True)
 
