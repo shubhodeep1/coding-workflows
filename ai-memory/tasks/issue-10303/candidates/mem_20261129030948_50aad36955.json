@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: B\n\nRATIONALE:\nQ1: Option B is the only choice that adds code to the remaining two items without weakening a check. The budget backport is already handled: PR #10305 was opened for #10303, and the working checkout already has the raised budgets, for example `timeout-minutes: 67` on `dispatch_memory_maintenance` at `.github/workflows/test-and-mark-stable.yml:4301`. The evidence does not say why implement never started after `/approved`, so better diagnostics are the root-cause step there. The comment at lines 4328-4331 says not to lengthen watch timeouts to work around runner starvation (#9532), which matches B's choice to treat `orphan-workflows-test` as environmental. Option A leaves the alt-model failure impossible to diagnose. Option C stops starvation attempts from counting toward `AUTO_RELEASE_STABLE_MAX_ATTEMPTS`, which changes when the gate escalates; the issue's fix constraints forbid that.\n\nEXECUTION PLAN (required for any non-letter decision):\nQ1:\n  strategy: derive_from_repo\n  inputs:\n    - .github/workflows/test-and-mark-stable.yml: the alt-model wait loop (lines ~5285-5323, which posts `/approved` and logs \"Alt-model run timed out before reaching review stage\") and the `Capture alt-model phase run ids` step (lines 5325-5370, which looks up implement and review_autofix runs only with `branch=ai/issue-${ISSUE_NUMBER}`)\n    - .github/workflows/test-and-mark-stable.yml:4328-4331: the #9532 rule \"Do not lengthen the watch timeouts as a fix\"\n    - tests/** (contract tests for this workflow), changelog.d/*.md\n  steps:\n    - Keep every change inside the heal scope: `.github/workflows/test-and-mark-stable.yml`, `tests/**` and `changelog.d/*.md`. Do not change `scripts/auto_release_stable.sh`, `AUTO_RELEASE_STABLE_MAX_ATTEMPTS`, any timeout or any watch window.\n    - In `Capture alt-model phase run ids`, find the implement run even when it does not run on `ai/issue-<N>`. An implement run triggered by an issue comment runs on the default branch until it creates the branch. If the branch-filtered lookup returns nothing, fall back to the newest run with `id > PRE_IMPLEMENT` and no branch filter. Keep the #9797 guard: skip the phase when the baseline id is empty or not a number.\n    - When the alt-model wait times out, log one line per implement run created after the baseline (id > `PRE_IMPLEMENT`), showing its status and conclusion, or say explicitly that none was found. That lets the next failure tell \"queued\", \"skipped/ignored /approved\" and \"never created\" apart. Use one bounded `gh api` call (`timeout 20`, fail open), like the `DW_TIMEOUT_JOBS` probe at line 4336. The step's exit code and the existing `::error::` text stay the same.\n    - Leave `orphan-workflows-test` logic unchanged; it already cancels the child and logs queued-with-no-runner jobs (lines 4333-4339). Record in the changelog entry that the starvation is treated as environmental.\n    - Add a contract test under `tests/` that pins: the implement fallback lookup in `Capture alt-model phase run ids`, the timeout diagnostic line, the unchanged `exit 1` and error message, and that the watch-timeout values and the #9532 comment are still present.\n    - Add a `changelog.d/*.md` entry.\n  replaces_acceptance_criterion: none\n  equivalence_argument: Nothing in the repository shows why implement did not start, so a code fix would be invented. Better diagnostics make the next occurrence explain itself, and the gate's behaviour and its failure path stay exactly as they are.\n  reversibility: The changes only add logging and a run-id fallback. Reverting the commit restores the current behaviour, and nothing depends on the new state.",
+  "fingerprint": "9a14fddf109793dd8265bbe0a7e7988e8f9220eff0569565fb0cdc9e38199ef8",
+  "lineage": {
+    "issue_number": 10303,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "46217210267",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46217210267",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10303"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261129030948_50aad36955",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10303,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "46217210267"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #10303",
+  "timestamps": {
+    "created_at": "2026-11-29T03:09:48Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
