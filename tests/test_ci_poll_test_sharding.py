@@ -6044,7 +6044,7 @@ def run_promote_cycle_judge(step_run: str, files: dict[int, dict[str, str]]) -> 
 
 
 class PromoteCycleStepContractTest(unittest.TestCase):
-	"""The promote-cycle step runs its five modules in local shards (#7699).
+	"""The promote-cycle step runs its eight modules in local shards (#7699).
 
 	`tests-release-and-log-analysis` took 17m04s of its 20 minutes with this
 	step running serially (run 39257527801). The step stayed in that job, by
