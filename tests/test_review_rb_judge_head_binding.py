@@ -1110,6 +1110,19 @@ def test_pr_closed_with_a_moved_head_during_the_retry_delay_logs_and_releases(pa
 
 
 @pytest.mark.parametrize("path", MERGE_SITE_ORDER)
+def test_pr_retargeted_then_closed_during_the_retry_delay_releases_the_leased_base(path: str) -> None:
+	"""#10260: the lease is given back on the base the judge took it on
+	(PR_BASE_REF), not the base a retarget in the delay moved the PR to."""
+	closed = {"code": 0, "stdout": f"closed\tfalse\tfalse\t{OTHER}\tnone\tdevelop\t2026-11-24T12:04:00Z\n"}
+	responses = _first_failure(path) + [closed]
+	extra = {"BASH_FUNC__pr_merge_open_guard_release_lease%%": '() { echo "LEASE_RELEASE $*"; }', "PR_BASE_REF": "main"}
+	proc, _output, _calls, _sleeps = _run_merge_site_scripted(path, responses, extra_env=extra)
+	assert proc.returncode == 0, proc.stderr
+	assert "LEASE_RELEASE 42 main" in proc.stdout.splitlines()
+	assert "LEASE_RELEASE 42 develop" not in proc.stdout.splitlines()
+
+
+@pytest.mark.parametrize("path", MERGE_SITE_ORDER)
 def test_pr_merged_at_a_moved_head_logs_no_closed_skip_line(path: str) -> None:
 	"""#10260: a PR merged at another head stays head_moved with no pr_closed line."""
 	responses = _first_failure(path) + [_pr_state(state="closed", merged="true", head=OTHER)]

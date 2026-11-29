@@ -3307,8 +3307,10 @@ rb_judge_merge_retry_transient() {
         PR_MERGE_OPEN_GUARD_LOGGED="true"
         echo "AUTOFIX_MERGE_SKIPPED pr=${PR_NUMBER} head_sha=${RB_JUDGED_HEAD_SHA:-unknown} reason=pr_closed closed_at=${_rb_retry_closed_at:--}"
       fi
+      # The lease sits on the base the judge took it on (PR_BASE_REF), not a
+      # base the PR was retargeted to during the delay; same order as above.
       if declare -F _pr_merge_open_guard_release_lease >/dev/null 2>&1; then
-        PR_CHECKS_REPOSITORY="${REPOSITORY}" _pr_merge_open_guard_release_lease "${PR_NUMBER}" "${_rb_retry_base_ref:-${PR_BASE_REF:-}}" || true
+        PR_CHECKS_REPOSITORY="${REPOSITORY}" _pr_merge_open_guard_release_lease "${PR_NUMBER}" "${PR_BASE_REF:-${_rb_retry_base_ref:-}}" || true
       fi
     fi
     # Head first: a PR merged at a head other than the judged one is not the
