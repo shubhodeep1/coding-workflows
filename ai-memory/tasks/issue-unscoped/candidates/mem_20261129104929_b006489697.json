@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/test-and-mark-stable.yml:5652-5771 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, minimax_minimax-m3, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: Two new raw `gh api` reads (line 5652 `ALT_DIAG_PAGE_JSON=$(timeout 20 gh api ...)` and line 5771 `alt_page_json=$(timeout 20 gh api ...)`) match no needle in the ALLOWLIST in tests/test_test_and_mark_stable_gh_rate_limit_routing.py (lines 61-129), and they don't go through `gh_api_retry`.\n  WHY: `test_gate_reads_go_through_rate_limit_aware_helpers` (lines 518-532) fails on these unlisted reads, so CI cannot go green. Reviewers rated it MAJOR. The fix is to add two ALLOWLIST entries or to route the reads through `gh_api_retry`.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tests/test_test_and_mark_stable_gh_rate_limit_routing.py:61-129 (ALLOWLIST; test at 518-532; reads at .github/workflows/test-and-mark-stable.yml:5652 and 5771) | severity=MAJOR | confidence=5\n  PROBLEM: Two new raw `gh api` reads (`ALT_DIAG_PAGE_JSON=$(timeout 20 gh api ...)` and `alt_page_json=$(timeout 20 gh api ...)`) have no ALLOWLIST needle. The PR does not touch the test file.\n  WHY: `test_gate_reads_go_through_rate_limit_aware_helpers` collects both lines as unlisted and fails, so the PR cannot go green. The fix is two ALLOWLIST entries, or routing the reads through `gh_api_retry`.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- .github/workflows/test-and-mark-stable.yml:5652, 5771 | severity=MAJOR | confidence=4\n  PROBLEM: Raw `gh api` reads (`timeout 20 gh api \"${ALT_DIAG_QUERY}&page=${ALT_DIAG_PAGE}\"` and `timeout 20 gh api \"${alt_query}&page=${alt_page}\"`) are not routed through `gh_api_retry` or included in the ALLOWLIST.\n  WHY: tests/test_test_and_mark_stable_gh_rate_limit_routing.py enforces rate-limit-aware reads, so these calls cause CI failures in the `tests-system-python` job.\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- .github/workflows/test-and-mark-stable.yml:5652, 5771 | severity=MAJOR | confidence=5\n  PROBLEM: Two new raw `gh api` reads sit outside the ALLOWLIST in tests/test_test_and_mark_stable_gh_rate_limit_routing.py (lines 61-129). The closest needle, `DW_TIMEOUT_JOBS=\"$(timeout 20 gh api` at line 94, is anchored on a different variable name.\n  WHY: `_unlisted_reads` (test lines 298-313) appends both reads to `unlisted`, so the assertion at line 530 fails and blocks `tests-system-python`. The PR does not touch the test file.\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/test-and-mark-stable.yml:5652, 5771; tests/test_test_and_mark_stable_gh_rate_limit_routing.py:518-530 | severity=MAJOR | confidence=5\n  PROBLEM: Both new repo-wide run-list reads call `gh api` directly instead of using the rate-limit-aware helper or a documented exception.\n  WHY: The contract test fails on these unlisted reads. Under GitHub rate limiting, the diagnostics treat the response as a failed or invalid page and leave the run state unknown or the phase run ID unset.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/test-and-mark-stable.yml:5652, 5771; tests/test_test_and_mark_stable_gh_rate_limit_routing.py:61-129 | severity=MAJOR | confidence=5\n  PROBLEM: The PR adds two new raw `gh api` GET reads, but the ALLOWLIST (lines 61-129) has no needle covering them. The nearest needles are `DW_TIMEOUT_JOBS=\"$(timeout 20 gh api` (line 94) and `child_status=\"$(timeout 20 gh api` (line 99).\n  WHY: `test_gate_reads_go_through_rate_limit_aware_helpers` (lines 518-532) scans every workflow run body via `_all_raw_reads()` and fails on both lines. The fix is two ALLOWLIST entries in the existing \"bounded on purpose by timeout 20 ... fail soft\" pattern, or routing through `gh_api_retry`.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "a5a24171a5d0a095fa072be2428cd8a958006e398766bf5969dcf0c04da2058d",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10336,
+    "run_id": "46251789475",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46251789475",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261129104929_b006489697",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10336,
+    "run_id": "46251789475"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-11-29T10:49:29Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
