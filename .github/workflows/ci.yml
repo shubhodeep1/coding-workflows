@@ -4493,7 +4493,7 @@ jobs:
       # merge group 3 carries 8 guarded steps, more than any other group
       # (3-6). #10320 then moved "Isolated agent container tests
       # (codex_isolated_exec.sh)" from group 2 to group 3, so group 3 now
-      # carries 9 guarded steps (groups 0, 1, 2 and 4: 1, 6, 7 and 3).
+      # carries 9 guarded steps (groups 0, 1, 2 and 4: 2, 6, 7 and 3).
       # Its combined time is unmeasured: if budget-watch flags
       # orchestrate-poll (3), rebalance from its step timings. The modules need no checkout history
       # (both jobs check out at depth 1), Node or job-level env; the shared pip
