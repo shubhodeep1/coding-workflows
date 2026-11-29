@@ -3103,6 +3103,12 @@ _mt_merge_lease_tick_multi()
 # PR_FINAL_CI_RELEASE_GATE_RUNS_UNREAD=1: a full-suite dispatch then logs
 # `RELEASE_GATE_FINAL_CI_HOLD outcome=runs_unread pr= head=` and dispatches as
 # before (fail-open); docs-only and sync-quick dispatches log no hold line.
+# Issue #10339 checked whether MT_INFLIGHT_RUNS_ALL_JSON could stand in for an
+# unfilled cache: it cannot, because every in-shell listing seeds the cache
+# right away (_mt_lease_runs_seed), so a tick whose cache is not "ok" has no
+# complete listing to reuse. The healthy-holder tick and the empty-queue free
+# lease stay runs_unread; holding them needs an added per-tick API call, which
+# issue #10266 rules out.
 # With RELEASE_GATE_FINAL_CI_HOLD_MAX_MINUTES at 0 (hold off) no hold line is
 # logged. Sets
 # MT_LEASE_FINAL_CI_GATE_HELD=1 (0 otherwise, reset on every call) when the
