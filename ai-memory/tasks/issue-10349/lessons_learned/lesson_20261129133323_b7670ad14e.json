@@ -1,0 +1,16 @@
+{
+  "discovered_at": "2026-11-29T13:33:23Z",
+  "issue_number": 10349,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 002 as out-of-scope; anchor=docs/INVENTORY.md:126; cited_path=docs/INVENTORY.md; files_touched=.github/ai/claude_engine.json, scripts/claude_engine.py, tests/test_claude_engine.py.",
+  "phase": "review_autofix",
+  "pr_number": 10354,
+  "record_id": "lesson_20261129133323_b7670ad14e",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "docs/INVENTORY.md",
+    ".github/ai/claude_engine.json",
+    "scripts/claude_engine.py",
+    "tests/test_claude_engine.py"
+  ]
+}
