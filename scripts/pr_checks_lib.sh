@@ -3901,8 +3901,10 @@ _merge_lease_split_soft()
 # auto/forward-merge-stable-; comma-separated literal prefixes; empty, none
 # or off turns it off). The head ref comes from the listing already read.
 # Several holders per base (merge-lease-parallel Phase 5, Refs #9781):
-# MERGE_LEASE_MAX_HOLDERS (default 1, 1-5; not a whole number gives 1 with a
-# warning, out of range is clamped) PRs whose paths are pairwise disjoint
+# MERGE_LEASE_MAX_HOLDERS (default 2 since #10124, 1-5; set 1 for the
+# single-holder lease; empty or whitespace-only gives 2 without a warning,
+# any other value that is not a whole number of at most three digits gives 2
+# with a warning, 0 gives 1 and 6-999 give 5) PRs whose paths are pairwise disjoint
 # (Phase 4 soft class included) may hold one base's lease at once. With 2+
 # live holders the record keeps pr=/head=/acquired=/updated= for the primary,
 # expires= is the latest holder expiry (an old v1 reader then sees the primary
@@ -3911,8 +3913,8 @@ _merge_lease_split_soft()
 #   holder=<pr> head=<sha|> expires=<epoch> acquired=<epoch> updated=<epoch>
 #   holder_path=<pr> <path>   (one per path; `*` for a holder over the cap)
 # `paths:` holds the union, or `*`. One holder is written in the v1 shape, so
-# with the default of 1 the code path, record bytes, log lines and API calls
-# are those of Phases 1-4. _merge_lease_read sets MERGE_LEASE_HOLDER_ROWS
+# with MERGE_LEASE_MAX_HOLDERS=1 the code path, record bytes, log lines and API
+# calls are those of Phases 1-4. _merge_lease_read sets MERGE_LEASE_HOLDER_ROWS
 # (live rows `pr head expires acquired updated`, head `-` when unknown,
 # primary first), MERGE_LEASE_HOLDER_ALL_ROWS (expired rows too),
 # MERGE_LEASE_HOLDER_PATHS (`pr<TAB>path` lines) and MERGE_LEASE_HOLDER_COUNT;
@@ -3984,19 +3986,21 @@ _merge_lease_idle_seconds()
 }
 
 # Phase 5 (Refs #9781): holders allowed per base. MERGE_LEASE_MAX_HOLDERS
-# (default 1, range 1-5). A value that is not a whole number of at most three
-# digits uses 1 and prints one ::warning:: to stderr (the value shown is cut
-# to [0-9A-Za-z_-] and 32 characters); 0 gives 1, above 5 gives 5.
+# (default 2 since #10124, range 1-5; 1 restores the single-holder lease). An
+# empty or whitespace-only value uses 2 without a warning. A value that is not
+# a whole number of at most three digits uses 2 and prints one ::warning:: to
+# stderr (the value shown is cut to [0-9A-Za-z_-] and 32 characters); 0 gives
+# 1, above 5 gives 5.
 _merge_lease_max_holders()
 {
-	local lease_mh_raw="${MERGE_LEASE_MAX_HOLDERS:-1}" lease_mh_shown
+	local lease_mh_raw="${MERGE_LEASE_MAX_HOLDERS:-2}" lease_mh_shown
 	lease_mh_raw="${lease_mh_raw#"${lease_mh_raw%%[![:space:]]*}"}"
 	lease_mh_raw="${lease_mh_raw%"${lease_mh_raw##*[![:space:]]}"}"
-	[ -n "${lease_mh_raw}" ] || lease_mh_raw=1
+	[ -n "${lease_mh_raw}" ] || lease_mh_raw=2
 	if ! [[ "${lease_mh_raw}" =~ ^[0-9]{1,3}$ ]]; then
 		lease_mh_shown="$(printf '%s' "${lease_mh_raw}" | tr -cd '0-9A-Za-z_-' | cut -c1-32)"
-		echo "::warning::MERGE_LEASE_MAX_HOLDERS=${lease_mh_shown} is not an integer; using 1" >&2
-		echo 1
+		echo "::warning::MERGE_LEASE_MAX_HOLDERS=${lease_mh_shown} is not an integer; using 2" >&2
+		echo 2
 		return 0
 	fi
 	lease_mh_raw=$((10#${lease_mh_raw}))
@@ -5996,7 +6000,7 @@ _pr_final_ci_merge_pending_mark()
 }
 
 # ---------------------------------------------------------------------------
-# _pr_judge_merge_pending_mark <pr> <head_sha> <decision> (issue #9987)
+# _pr_judge_merge_pending_mark <pr> <head_sha> <decision> [<base_sha>] (issue #9987)
 #
 # Why: the review-blocked judge waits for the merge lease before it posts
 # ai-review/head-gate ("gates first"), and the lease tick refused a waiter
@@ -6015,10 +6019,18 @@ _pr_final_ci_merge_pending_mark()
 # or on invalid input. Fail-open: every outcome returns 0. Log:
 # `JUDGE_MERGE_PENDING pr=<n> head=<sha> decision=<token>
 # outcome=marked|failed|disabled|skipped reason=<token>`.
+#
+# <base_sha> (optional, issue #9991): the base tip the judge's freshness check
+# compared (PR_BASE_FRESHNESS_BASE_SHA). When it is a full 40-hex SHA the
+# description gains `; base=<sha>` (at most 123 characters, under GitHub's
+# 140), so stall recovery (_rb_judge_verdict_wait_check in
+# scripts/orchestrate_poll_process.sh) can tell whether the base moved under
+# the PR's files since the decision. Without it the text is unchanged.
 # ---------------------------------------------------------------------------
 _pr_judge_merge_pending_mark()
 {
 	local jmp_pr="${1:-}" jmp_head="${2:-}" jmp_decision="${3:-}" jmp_repo="${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}"
+	local jmp_base="${4:-}" jmp_description=""
 	local -a jmp_url_args=()
 	if ! _merge_lease_revoke_enabled; then
 		echo "JUDGE_MERGE_PENDING pr=${jmp_pr:-?} head=${jmp_head:-?} decision=${jmp_decision:-?} outcome=disabled reason=switch_off"
@@ -6038,13 +6050,49 @@ _pr_judge_merge_pending_mark()
 	if [[ "${RUN_URL:-}" =~ ^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/actions/runs/[0-9]+$ ]]; then
 		jmp_url_args=(-f "target_url=${RUN_URL}")
 	fi
+	jmp_description="Review-blocked judge decided ${jmp_decision}; waiting for the merge lease"
+	if [[ "${jmp_base}" =~ ^[0-9a-f]{40}$ ]]; then
+		jmp_description="${jmp_description}; base=${jmp_base}"
+	fi
 	if ! gh_retry _safe_gh_jq -X POST "repos/${jmp_repo}/statuses/${jmp_head}" \
 		-f state=success -f "context=${MERGE_LEASE_JUDGE_DECISION_CONTEXT:-ai-review/judge-merge-pending}" \
-		-f "description=Review-blocked judge decided ${jmp_decision}; waiting for the merge lease" \
+		-f "description=${jmp_description}" \
 		${jmp_url_args[@]+"${jmp_url_args[@]}"} >/dev/null 2>&1; then
 		echo "::warning::JUDGE_MERGE_PENDING pr=${jmp_pr} head=${jmp_head} decision=${jmp_decision} outcome=failed reason=status_post_failed (stall recovery still re-runs the judge)"
 		return 0
 	fi
 	echo "JUDGE_MERGE_PENDING pr=${jmp_pr} head=${jmp_head} decision=${jmp_decision} outcome=marked reason=lease_wait"
 	return 0
+}
+
+# ---------------------------------------------------------------------------
+# Verdict-wait dispatch skip switches (issue #9991; Refs #9987, #9939).
+#
+# _pr_verdict_wait_enabled: VERDICT_WAIT_DISPATCH_SKIP_ENABLED (default true;
+# true/1/yes/on, case-insensitive). Shared by the review sweep
+# (scripts/review_sweep_head_gate.sh, scripts/review_sweep_round_cap.sh) and
+# stall recovery (_rb_judge_verdict_wait_check in
+# scripts/orchestrate_poll_process.sh). Off restores the old dispatches, the
+# old round-cap rule and no verdict-wait alerts.
+#
+# _pr_verdict_wait_alert_hours: prints VERDICT_WAIT_ALERT_HOURS (default 6);
+# a value that is not a non-negative integer warns on stderr and prints 6.
+# 0 turns the alert off. No API call in either.
+# ---------------------------------------------------------------------------
+_pr_verdict_wait_enabled()
+{
+	case "$(printf '%s' "${VERDICT_WAIT_DISPATCH_SKIP_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" in
+		true|1|yes|on) return 0 ;;
+	esac
+	return 1
+}
+
+_pr_verdict_wait_alert_hours()
+{
+	local vwa_hours="${VERDICT_WAIT_ALERT_HOURS:-6}"
+	if ! [[ "${vwa_hours}" =~ ^[0-9]{1,5}$ ]]; then
+		echo "::warning::VERDICT_WAIT_ALERT_HOURS is not a non-negative integer; using 6." >&2
+		vwa_hours=6
+	fi
+	echo "$((10#${vwa_hours}))"
 }
