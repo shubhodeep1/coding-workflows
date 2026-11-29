@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/ci.yml:(no line given) | severity=low | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The `lint` aggregator gate fails with \"CI jobs that did not succeed: tests-system-python\" because the upstream `tests-system-python` job concluded `cancelled`.\n  WHY: The gate exits 1 for any needed job whose result is not `success`, and no changed file touches that job or the gate, so a re-run is needed rather than a code edit. Both reviewers rated it NIT. The source gives no numeric severity, so low is the nearest mapping. Confidence was 2 from anthropic_claude-sonnet-5_5 and 4 from z-ai_glm-5_3-flash, and the highest is used.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- .github/workflows/ci.yml:(no line given; aggregator gate, not in the diff) | severity=NIT | confidence=2\n  PROBLEM: The upstream job `tests-system-python` was cancelled, and the aggregator treats any non-success result as a failure.\n  WHY: The `lint` gate exits 1 until that job is re-run successfully. No changed file touches it.\n- All other sections (security, correctness, concurrency, error paths, performance, index-contract, naming, implicit-execution, task completeness): NONE. Hardening suggestions: NONE. HARDENING_RISK_SCORE: 0.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/ci.yml:(no line given; CI check-run on head ee4ce8cb31c74cc06c67300be11f47c795061150, run 46196335976) | severity=NIT | confidence=4\n  PROBLEM: The `lint` job fails because the upstream `tests-system-python` job concluded `cancelled` (not a test failure). The PR cannot reach a green required-check state until that job is re-run or confirmed as an infra cancellation.\n  WHY: The gate exits 1 for any needed job whose result is not `success`, and `cancelled` is not in the accepted set. No changed file touches `tests-system-python` or the gate, so this is an infra/re-run matter, not a diff defect.\n- All other sections: NONE. Hardening suggestions: NONE. HARDENING_RISK_SCORE: 0.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "b2da92f8fc549750fc56f48a38d8d143d764eb5fbcb5221655b2c6c90e609a08",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10300,
+    "run_id": "46201362211",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46201362211",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261129002120_8a636287dd",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10300,
+    "run_id": "46201362211"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-11-29T00:21:20Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
