@@ -114,11 +114,17 @@ class DirectReadyFirst(unittest.TestCase):
 		self.assertEqual(_ci_dispatches(h), [])
 		self.assertNotIn(REF, h.state.get("refs", {}))
 
-	def test_red_ci_final_acquires_as_before(self) -> None:
+	def test_red_ci_final_waits_without_a_dispatch(self) -> None:
+		# As the tick's _merge_lease_pr_ready: a red head does not take the
+		# slot (it would run the full suite on the update head while holding
+		# it); the final-CI hand-back sends it to review/autofix instead.
 		for final in ("failure", "error"):
 			h, rc, out = _run(_free(final=final))
-			self.assertEqual(rc, 0, (final, out))
-			self.assertIn("outcome=acquired", out)
+			self.assertEqual(rc, 1, (final, out))
+			self.assertIn(WAIT_LINE, out)
+			self.assertIn(f"final={final}", out)
+			self.assertNotIn(REF, h.state.get("refs", {}), final)
+			self.assertIn(WAIT, h.state["labels"]["5"])
 			self.assertEqual(_ci_dispatches(h), [])
 
 	def test_statuses_read_failure_acquires(self) -> None:
@@ -178,14 +184,26 @@ class DirectReadyFirst(unittest.TestCase):
 		self.assertIn("MERGE_LEASE pr=5 base=main mode=update outcome=renewed", out)
 		self.assertEqual(_statuses_reads(h), [])
 
-	def test_a_fork_head_waits_without_a_dispatch(self) -> None:
+	def test_a_fork_head_acquires_without_a_dispatch(self) -> None:
+		# No final CI can be dispatched for a fork head, so a wait could only
+		# end through the tick's idle fallback: acquire as before.
 		fork = _pull(5)
 		fork["head"]["repo"] = {"full_name": "someone/repo"}
 		h, rc, out = _run(_free(pulls=[fork]))
-		self.assertEqual(rc, 1, out)
-		self.assertIn(WAIT_LINE, out)
+		self.assertEqual(rc, 0, out)
+		self.assertIn("outcome=acquired", out)
+		self.assertNotIn(WAIT_LINE, out)
 		self.assertIn("the head branch is on a fork", out)
 		self.assertEqual(_ci_dispatches(h), [])
+
+	def test_a_failed_final_ci_dispatch_acquires(self) -> None:
+		st = _free()
+		st["fail"] = ["workflow run"]
+		h, rc, out = _run(st)
+		self.assertEqual(rc, 0, out)
+		self.assertIn("outcome=dispatch_failed", out)
+		self.assertIn("outcome=acquired", out)
+		self.assertNotIn(WAIT_LINE, out)
 
 	def test_a_multi_holder_join_waits_for_its_final_ci(self) -> None:
 		st = _free(pulls=[_pull(5), _pull(9)])

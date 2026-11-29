@@ -2586,7 +2586,12 @@ _pr_base_sync_dispatch_final_ci()
 										sync_ci_delta_count="$(printf '%s' "${PR_BASE_FRESHNESS_OVERLAP}" | tr ',' '\n' | bash "${sync_ci_classifier}" delta-count 2>/dev/null)" || true
 									fi
 									sync_ci_delta_count="$(printf '%s\n' "${sync_ci_delta_count}" | grep -E '^CI_SYNC_QUICK mode=delta_count ' | tail -n1)" || sync_ci_delta_count=""
-									[ -z "${sync_ci_delta_count}" ] || echo "${sync_ci_delta_count}"
+									if [ -n "${sync_ci_delta_count}" ]; then
+										echo "${sync_ci_delta_count}"
+									else
+										# Older script, a timeout or a crash: keep the quick run, but say so.
+										echo "CI_SYNC_QUICK mode=delta_count outcome=fail reason=no_output"
+									fi
 									if [[ "${sync_ci_delta_count}" =~ ^CI_SYNC_QUICK\ mode=delta_count\ outcome=ok\ selected=([0-9]{1,6})\ cap=([0-9]{1,3})$ ]] \
 										&& [ "$((10#${BASH_REMATCH[1]}))" -gt "$((10#${BASH_REMATCH[2]}))" ]; then
 										sync_ci_quick="false"
@@ -5297,13 +5302,19 @@ _merge_lease_pr_ready()
 # tick's read runs in another job). Fail-open: a failed read or a response
 # that is not an array proceeds. The newest ai-review/head-gate must be
 # `success` (any creator), else proceed (the tick's fail-open grant covers an
-# unconfirmed gate). Newest `ci/final`: success, failure or error proceed (a
-# red head keeps today's full suite on the update head); pending waits;
+# unconfirmed gate). Newest `ci/final`: success proceeds; pending, failure
+# and error wait without a dispatch (as _merge_lease_pr_ready treats them: a
+# red head goes back to review/autofix through the final-CI hand-back, and
+# holding the slot for it would run the full suite on the update head);
 # absent waits and calls _pr_ensure_final_ci once for a same-repo head (its
-# runs read dedupes repeat calls: outcome=exists). A fork head waits without
-# a dispatch; the tick's ready-final-CI step stays the backstop. The ensure
-# call runs with PR_FINAL_CI_WIRING_NO_UPDATE=true, so it never re-enters
-# the lease gate. Sets MERGE_LEASE_FINAL_CI_STATE (empty when not checked).
+# runs read dedupes repeat calls: outcome=exists). A head known to be on a
+# fork proceeds (acquires as before): nothing in the pipeline dispatches a
+# final CI for a fork head, so the wait could only end through the tick's
+# idle fallback. When the ensure call cannot start the run (fails, or
+# outcome=dispatch_failed, which includes a fork head found by its own PR
+# read) the PR also proceeds (fail-open). The ensure call runs with
+# PR_FINAL_CI_WIRING_NO_UPDATE=true, so it never re-enters the lease gate.
+# Sets MERGE_LEASE_FINAL_CI_STATE (empty when not checked).
 _merge_lease_direct_ready()
 {
 	local drd_pr="${1:-}" drd_head="${3:-}" drd_pulls="${4:-}"
@@ -5328,8 +5339,8 @@ _merge_lease_direct_ready()
 	read -r drd_gate drd_final <<< "${drd_states}"
 	[ "${drd_gate}" = "success" ] || return 0
 	case "${drd_final}" in
-		absent|pending) MERGE_LEASE_FINAL_CI_STATE="${drd_final}" ;;
-		success|failure|error) MERGE_LEASE_FINAL_CI_STATE="${drd_final}"; return 0 ;;
+		absent|pending|failure|error) MERGE_LEASE_FINAL_CI_STATE="${drd_final}" ;;
+		success) MERGE_LEASE_FINAL_CI_STATE="${drd_final}"; return 0 ;;
 		*) return 0 ;;
 	esac
 	if [ "${drd_final}" = "absent" ]; then
@@ -5341,7 +5352,8 @@ _merge_lease_direct_ready()
 			IFS=':' read -r drd_ref drd_head_repo <<< "${drd_row}"
 		fi
 		if [ -n "${drd_head_repo}" ] && [ "${drd_head_repo}" != "${drd_repo}" ]; then
-			echo "  [merge-lease] PR #${drd_pr}: the head branch is on a fork; its final CI is not dispatched here (the merge-lease tick dispatches it when it can)."
+			echo "  [merge-lease] PR #${drd_pr}: the head branch is on a fork, where no final CI can be dispatched; taking the merge lease as before."
+			return 0
 		else
 			# Unknown head repo: an empty ref makes _pr_ensure_final_ci read the
 			# PR itself and refuse a fork head.
@@ -5350,7 +5362,12 @@ _merge_lease_direct_ready()
 			elif [ -z "${drd_ref}" ]; then
 				drd_ref="${PR_CHECKS_HEAD_REF:-}"
 			fi
-			PR_FINAL_CI_WIRING_NO_UPDATE=true _pr_ensure_final_ci "${drd_repo}" "${drd_pr}" "${drd_head}" "${drd_ref}" || true
+			# Fail-open: a final CI that could not be started would never end
+			# the wait, so the PR acquires as before.
+			if ! PR_FINAL_CI_WIRING_NO_UPDATE=true _pr_ensure_final_ci "${drd_repo}" "${drd_pr}" "${drd_head}" "${drd_ref}" \
+				|| [ "${PR_FINAL_CI_OUTCOME:-}" = "dispatch_failed" ]; then
+				return 0
+			fi
 		fi
 	fi
 	MERGE_LEASE_REASON="final_ci_pending"

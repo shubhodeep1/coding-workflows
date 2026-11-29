@@ -195,7 +195,7 @@ def test_an_older_script_without_delta_count_keeps_the_quick_run(tmp_path: Path,
 	assert "delta-count) ci_sync_quick_delta_count" not in old_script
 	result, runs = _dispatch(tmp_path, monkeypatch, selected=500, script_text=old_script)
 	assert len(runs) == 1 and "sync_quick=true" in runs[0], result.stdout + result.stderr
-	assert "mode=delta_count" not in result.stdout
+	assert "CI_SYNC_QUICK mode=delta_count outcome=fail reason=no_output" in result.stdout
 	assert "reason=delta_overlap sync_quick=true" in result.stdout
 
 
