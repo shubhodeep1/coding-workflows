@@ -5,13 +5,27 @@
   "entry_id": "processed_command_10352_7255835033_approved",
   "issue_number": 10352,
   "metadata": {
+    "branch": "ai/issue-10352",
+    "changed_files": [
+      "changelog.d/10352-provenance-retry-state.md",
+      "prompts/conflict-resolver-retry-provenance-prelude.txt",
+      "prompts/conflict-resolver.txt",
+      "prompts/integration-sync-conflict-resolver.txt",
+      "scripts/review_conflict_resolve.sh",
+      "tests/test_review_conflict_resolve_provenance.py"
+    ],
+    "issue_number": 10352,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/10352",
+    "pr_number": 10359,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/10359",
+    "run_attempt": "1",
+    "run_id": "46262431034",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/46262431034"
   },
   "run_attempt": 1,
   "run_id": "46262431034",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-11-29T12:40:59Z",
+  "status": "completed",
+  "timestamp": "2026-11-29T13:01:50Z",
   "workflow": "implement"
 }
