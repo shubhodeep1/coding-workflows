@@ -5353,9 +5353,11 @@ jobs:
           # the filter below reads.
           ALT_DIAG_ACC=""
           ALT_DIAG_PAGE=1
+          # 1 when a page failed after earlier pages were read (partial read).
+          ALT_DIAG_PARTIAL=0
           while [ "${ALT_DIAG_PAGE}" -le 3 ]; do
-            ALT_DIAG_PAGE_JSON=$(timeout 20 gh api "${ALT_DIAG_QUERY}&page=${ALT_DIAG_PAGE}" 2>/dev/null) || break
-            ALT_DIAG_PAGE_RUNS=$(printf '%s' "${ALT_DIAG_PAGE_JSON}" | jq -c 'if (.workflow_runs | type) == "array" then [.workflow_runs[] | {id, name, display_title, status, conclusion, event, created_at}] else error("invalid runs page") end' 2>/dev/null) || break
+            ALT_DIAG_PAGE_JSON=$(timeout 20 gh api "${ALT_DIAG_QUERY}&page=${ALT_DIAG_PAGE}" 2>/dev/null) || { ALT_DIAG_PARTIAL=1; break; }
+            ALT_DIAG_PAGE_RUNS=$(printf '%s' "${ALT_DIAG_PAGE_JSON}" | jq -c 'if (.workflow_runs | type) == "array" then [.workflow_runs[] | {id, name, display_title, status, conclusion, event, created_at}] else error("invalid runs page") end' 2>/dev/null) || { ALT_DIAG_PARTIAL=1; break; }
             ALT_DIAG_ACC+="${ALT_DIAG_PAGE_RUNS}"$'\n'
             [ "$(printf '%s' "${ALT_DIAG_PAGE_RUNS}" | jq 'length' 2>/dev/null || echo 0)" -ge 100 ] || break
             ALT_DIAG_PAGE=$(( ALT_DIAG_PAGE + 1 ))
@@ -5381,7 +5383,9 @@ jobs:
               ALT_DIAG_FOUND=1
               echo "::warning::Alt-model implement diagnosis: run #${BASH_REMATCH[1]} status=${BASH_REMATCH[2]} conclusion=${BASH_REMATCH[3]} event=${BASH_REMATCH[4]} created_at=${BASH_REMATCH[5]}"
             done <<< "${ALT_DIAG_LINES}"
-            if [ "${ALT_DIAG_FOUND}" = "0" ]; then
+            if [ "${ALT_DIAG_FOUND}" = "0" ] && [ "${ALT_DIAG_PARTIAL}" = "1" ]; then
+              echo "::warning::Alt-model implement diagnosis: no implement run found for issue #${ISSUE_NUMBER} in the newest $(( (ALT_DIAG_PAGE - 1) * 100 )) runs read (partial read: page ${ALT_DIAG_PAGE} failed)"
+            elif [ "${ALT_DIAG_FOUND}" = "0" ]; then
               echo "::warning::Alt-model implement diagnosis: no implement run found for issue #${ISSUE_NUMBER} (never created, or outside the newest 300 runs)"
             fi
           else
@@ -5425,10 +5429,10 @@ jobs:
             # push this issue's runs off page 1. Each page is trimmed to the
             # fields the matcher reads; a failed page ends the read and keeps
             # the pages already read.
-            local alt_page=1 alt_page_json="" alt_page_runs="" alt_runs_acc=""
+            local alt_page=1 alt_page_json="" alt_page_runs="" alt_runs_acc="" alt_runs_partial=0
             while [ "${alt_page}" -le 3 ]; do
-              alt_page_json=$(timeout 20 gh api "${alt_query}&page=${alt_page}" 2>/dev/null) || break
-              alt_page_runs=$(printf '%s' "${alt_page_json}" | jq -c 'if (.workflow_runs | type) == "array" then [.workflow_runs[] | {id, name, display_title, status, conclusion, event, created_at}] else error("invalid runs page") end' 2>/dev/null) || break
+              alt_page_json=$(timeout 20 gh api "${alt_query}&page=${alt_page}" 2>/dev/null) || { alt_runs_partial=1; break; }
+              alt_page_runs=$(printf '%s' "${alt_page_json}" | jq -c 'if (.workflow_runs | type) == "array" then [.workflow_runs[] | {id, name, display_title, status, conclusion, event, created_at}] else error("invalid runs page") end' 2>/dev/null) || { alt_runs_partial=1; break; }
               alt_runs_acc+="${alt_page_runs}"$'\n'
               [ "$(printf '%s' "${alt_page_runs}" | jq 'length' 2>/dev/null || echo 0)" -ge 100 ] || break
               alt_page=$(( alt_page + 1 ))
@@ -5436,6 +5440,9 @@ jobs:
             if [ -n "${alt_runs_acc}" ] \
                 && ALT_REPO_RUNS_JSON=$(printf '%s' "${alt_runs_acc}" | jq -c -s '{workflow_runs: add}' 2>/dev/null); then
               ALT_REPO_RUNS_STATE="ok"
+              if [ "${alt_runs_partial}" = "1" ]; then
+                echo "  ⚠ alt-model repo-wide run list is partial (page ${alt_page} failed; matching on $(( (alt_page - 1) * 100 )) runs)"
+              fi
             else
               ALT_REPO_RUNS_JSON=""
             fi
