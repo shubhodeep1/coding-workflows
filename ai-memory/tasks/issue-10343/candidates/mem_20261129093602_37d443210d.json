@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: The diagnosed fix needs `scripts/orchestrate_poll_process.sh`, which is outside this heal issue's scope. Where should it be delivered, and does it include the pipeline-login author check (diagnosis step 3)?\nChoices:\nA) Close this heal issue and file a regular issue for `scripts/orchestrate_poll_process.sh`, `tests/test_orchestrate_poll_process.py` and a `changelog.d/` fragment. It covers all five diagnosed steps: the exact-shape selector in both extractors, `max_by` over matching comments only, the pipeline-login author check that fails closed, the same shape rule for the enrollment count, and the regression test. This also covers #10337's marker hardening, and #10337 is re-planned after it merges. (RECOMMENDED)\nB) Close this heal issue and file a regular issue with the same files, but only the shape-check steps (1, 2, 4, 5). The author check stays with #10337, which is re-planned after this fix merges.\nC) Close this heal issue and fold the whole fix into #10337's re-plan (`/reclarify` there). The new plan must not quote the literal `<!--` marker prefix, so the poller doesn't overwrite it again before the fix lands.",
+  "fingerprint": "c3eb625332f3198fc3654b2b23d1118f53a5b5369e625d2ecb5c5265276b2159",
+  "lineage": {
+    "issue_number": 10343,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "46247547980",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46247547980",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261129093602_37d443210d",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10343,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "46247547980"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #10343 needs clarification",
+  "timestamps": {
+    "created_at": "2026-11-29T09:36:02Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
