@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Add a regression test in tests/ that checks the validate-scripts timeout-minutes in test-and-mark-stable.yml (and in mark-stable.yml, which runs the same sharded step) is at least 135.\"\n  expected_change_site: tests/test_ci_poll_test_sharding.py, function test_validate_scripts_job_has_headroom_over_the_sharded_runtime (lines 476-491)\n  confidence=[4]\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite]\n  EVIDENCE: .github/workflows/mark-stable.yml line 287 reads \"timeout-minutes: 90\" and the test pins mark-stable to exactly 90 (line 484, asserted at line 491), the test comment at lines 479-481 says the mark-stable raise is a separate backport, the heal-scope marker lists no mark-stable.yml path (AD-1 option B), the PR description's deferred-scope list does not name it, and no test in this PR verifies the budget. Both reviewers rate it NIT and call it a scope-constrained deferral (PR #10305 per AD-3).\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\nTASK_GAP:\n- Requirement: \"Add a regression test in tests/ that checks the validate-scripts timeout-minutes in test-and-mark-stable.yml (and in mark-stable.yml, which runs the same sharded step) is at least 135.\" Only the test-and-mark-stable half is covered.\n  Expected change site: tests/test_ci_poll_test_sharding.py, function test_validate_scripts_job_has_headroom_over_the_sharded_runtime (lines 476-491, minimum and exact dicts at lines 483-484).\n  Evidence of absence: .github/workflows/mark-stable.yml line 287 reads \"timeout-minutes: 90\", and the test pins mark-stable to exactly 90 (line 484, asserted at line 491). The test comment at lines 479-481 says the mark-stable raise is a separate backport. The heal-scope marker lists no mark-stable.yml path, and AD-1 chose option B. This is a scope-constrained deferral, but the PR description's deferred-scope list does not name it.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 3\n(All other checklist categories: NONE. Reviewer notes rejected three other reviewers' items: the gemini MAJOR task gap, the alt_repo_runs_load partial-read MAJOR, and the ALT_DIAG_ACC NIT. Five check-runs were still in progress.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\nTASK_GAP:\n- Requirement: \"Add a regression test in tests/ that checks the validate-scripts timeout-minutes in test-and-mark-stable.yml (and in mark-stable.yml, which runs the same sharded step) is at least 135.\"\n  Expected change site: tests/test_ci_poll_test_sharding.py\n  Evidence of absence: The PR adds tests for the alt-model diagnostic loop, but no test verifies the validate-scripts budget in test-and-mark-stable.yml or mark-stable.yml.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n  Note: The requirement was marked satisfied/deferred in the issue summary comment (PR #10305 backported the budgets), so this is not a blocker.\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "069f69720aee65e344e67d40719f677c418174c6991cb9b144f71b0f4250ec48",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10311,
+    "run_id": "46239901090",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46239901090",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261129081402_174603f709",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10311,
+    "run_id": "46239901090"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-11-29T08:14:02Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
