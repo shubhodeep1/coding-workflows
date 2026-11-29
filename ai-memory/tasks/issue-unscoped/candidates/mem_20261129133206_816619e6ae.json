@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- docs/INVENTORY.md:124 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The last run reworded the `scripts/alert_inbox_store.sh` inventory entry (\"A 409 is retried up to 3 times with jitter\" -> \"up to 3 jittered 409 retries, branch bootstrap\"), but docs/INVENTORY.md is not in the plan grant (`files_touched: scripts/claude_engine.py, .github/ai/claude_engine.json, tests/test_claude_engine.py, tests/**, changelog.d/*, agents.d/*`).\n  WHY: The new wording is accurate and nothing fails at runtime, but editing a file outside the plan grant is scope expansion, which this pipeline forbids; the source severity was NIT, mapped here to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Record in the PR body: pre-merges main's #10153 role so final PR #9396 can take the project side; Refs #9394.\" (issue #10349, change spec item 4)\n  expected_change_site: the pull request body/description of this PR\n  confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: The PR description contains \"Refs #9394\" and a Post-merge line mentioning final PR #9396, but it never says the PR pre-merges main's #10153 ISSUE_PR_AUDIT role so final PR #9396 can take the project side, \"#10153\" does not appear anywhere in the body, and the `Closes` keyword targets fix-up issue #10349 rather than tracking issue #9394, so it complies with \u00a721; only the explanatory sentence is missing.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- TASK_GAP:\n  Requirement: \"Record in the PR body: pre-merges main's #10153 role so final PR #9396 can take the project side; Refs #9394.\" (issue #10349)\n  Expected change site: the description of this pull request.\n  Evidence of absence: The description has \"Refs #9394\", and its Post-merge line mentions final PR #9396. It never says the PR pre-merges main's #10153 ISSUE_PR_AUDIT role so that final PR #9396 can take the project side, and #10153 does not appear in the body. The \"Closes\" link points at fix-up issue #10349, not tracking issue #9394, so it follows \u00a721. Only the explanatory sentence is missing.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- TASK_GAP:\n  Requirement: \"Record in the PR body: pre-merges main's #10153 role so final PR #9396 can take the project side; Refs #9394.\"\n  Expected change site: Pull request description.\n  Evidence of absence: The PR description contains \"Refs #9394\" but omits the mandatory explanation regarding the pre-merge of main's #10153 role so that final PR #9396 can take the project side. #10153 is not mentioned in the PR description.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP:\n  Requirement: \"Record in the PR body: pre-merges main's #10153 role so final PR #9396 can take the project side; Refs #9394.\"\n  Expected change site: PR description/body.\n  Evidence of absence: The supplied PR description includes \"Refs #9394\" and mentions final PR #9396, but does not state that this change pre-merges main's #10153 role so the final PR can take the project side.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- docs/INVENTORY.md:line 124 (the `scripts/alert_inbox_store.sh` entry, changed by the last run) | severity=NIT | confidence=4\n  PROBLEM: The last-run edit rewrites the `alert_inbox_store.sh` inventory wording (\"A 409 is retried up to 3 times with jitter\" -> \"up to 3 jittered 409 retries, branch bootstrap\"). The content is accurate (scripts/alert_inbox_store.sh:17-18), but docs/INVENTORY.md is not in the plan grant (`files_touched: scripts/claude_engine.py, .github/ai/claude_engine.json, tests/test_claude_engine.py, tests/**, changelog.d/*, agents.d/*`), and the plan states \"Implementation is limited to these paths.\"\n  WHY: No runtime failure; this is a plan-grant scope violation (unrelated change in a non-granted file), which this pipeline treats as forbidden scope expansion.\n- TASK_GAP:\n  Requirement: \"Record in the PR body: pre-merges main's #10153 role so final PR #9396 can take the project side; Refs #9394.\" (issue #10349, change spec item 4)\n  Expected change site: the pull request body of this PR.\n  Evidence of absence: The PR description reads \"Automated implementation. Closes https://github.com/shubhodeep1/coding-workflows/issues/10349\" plus \"Refs #9394\" and a Post-merge line mentioning final PR #9396, but nowhere states that this PR pre-merges main's #10153 ISSUE_PR_AUDIT role so that final PR #9396 can take the project side; \"#10153\" does not appear anywhere in the body. The `Refs #9394` half is met, and `Closes` targets fix-up issue #10349, not tracking issue #9394, so it complies with the auto-close discipline.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "ef9b1a51c0fbc7c0e8c159737e4e74740fea5d5d41ed903ed98137fac4487bfa",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10354,
+    "run_id": "46258563384",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46258563384",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261129133206_816619e6ae",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10354,
+    "run_id": "46258563384"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-11-29T13:32:06Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
