@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_issue_pr_audit.py:476-495 | severity=low | confidence=1\n  flagged_by: [minimax_minimax-m3]\n  PROBLEM: The `_wrapper_copy_without_state` helper (lines 483-495) and `_wrapper` (line 476) rely on the copied wrapper's repo root lacking the state file and `tg_helpers.sh`. The reviewer concluded the approach is robust and reported no runtime failure.\n  WHY: The reviewer rated it NIT with confidence 1 and said the fix is sound. The wrapper's `cd \"${REPO_ROOT}\"` at scripts/issue_pr_audit_run.sh:322 makes the copy root the cwd, so the relative state path resolves under the empty copy.\n- agents.d/10301-validation-selftest-poll-group-4.md:filename vs body | severity=low | confidence=2\n  flagged_by: [minimax_minimax-m3]\n  PROBLEM: The fragment filename ends in \"poll-group-4\" while the body says `orchestrate-poll (0)`. The changelog fragment `changelog.d/10301-static-checks-validation-selftest-to-poll-group-4.md` has the same mismatch.\n  WHY: This is a documentation nit, not a runtime defect. The reviewer rated it NIT.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- tests/test_issue_pr_audit.py:476-495 | severity=NIT | confidence=1\n  PROBLEM: The `_wrapper_copy_without_state` helper (lines 483-495) and `_wrapper` (line 476) rely on the copy lacking the state file and `tg_helpers.sh`. The reviewer concluded the approach is robust.\n  WHY: It does not fail at runtime. `cd \"${REPO_ROOT}\"` (scripts/issue_pr_audit_run.sh:322) makes the copy root the cwd, so the state path resolves under the empty copy.\n- agents.d/10301-validation-selftest-poll-group-4.md:filename vs body | severity=NIT | confidence=2\n  PROBLEM: The fragment filename ends in \"poll-group-4\" while the body says `orchestrate-poll (0)`. The changelog fragment `changelog.d/10301-static-checks-validation-selftest-to-poll-group-4.md` has the same mismatch.\n  WHY: This is a documentation nit, not a runtime defect.\n- TASK_GAP (not absent) \u2014 Requirement: \"Move its slowest steps (see the run's step timings) into the CI job with the most headroom, unchanged, keeping job and step names. Do not raise timeout-minutes and do not split tests into new required job names.\" (issue #10301)\n  Expected change site: .github/workflows/ci.yml \u2014 \"Validation self-test unit tests\" relocated to orchestrate-poll with `strategy.job-index == 0`\n  Evidence of absence: not absent. The step is removed from static-checks and added to orchestrate-poll with `if: strategy.job-index == 0`. Timeouts and job ids are unchanged, and contract tests, changelog and agents fragments are present.\n  ISSUE_CONFIDENCE: 5\n- TASK_GAP (not absent) \u2014 Requirement: \"It went to group 4 first ... but orchestrate-poll (4) was cancelled in final CI run 46222327593\" \u2014 the PR must encode group 4 as the rejected location.\n  Expected change site: tests/test_ci_poll_test_sharding.py \u2014 `MovedStatic10301StepsContractTest`\n  Evidence of absence: not absent. `STATIC_10301_REJECTED_GROUP = 4` and `self.assertNotEqual(group, STATIC_10301_REJECTED_GROUP)` in `test_each_step_is_guarded_to_its_group` reject group 4.\n  ISSUE_CONFIDENCE: 5\n- TASK_GAP (not absent) \u2014 Requirement: \"Full and final CI still do [run the modules]\"\n  Expected change site: .github/workflows/ci.yml \u2014 orchestrate-poll group 0 on full and final CI\n  Evidence of absence: not absent. Header comments on orchestrate-poll skip quick mode only, and the matrix job definition is unchanged.\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "299a8874af32fed9cd55fa93678a34922b20844ebc1f3219abeff8184aa920f4",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10302,
+    "run_id": "46256203862",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46256203862",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261129123715_a50e572394",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10302,
+    "run_id": "46256203862"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-11-29T12:37:15Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
