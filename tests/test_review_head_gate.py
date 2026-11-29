@@ -106,6 +106,44 @@ def test_dispatch_skip_status_is_bound_to_gate_head(tmp_path: Path) -> None:
 	assert not any("--disable-auto" in call for call in calls)
 
 
+def test_dispatch_skip_status_names_the_skip_reason(tmp_path: Path) -> None:
+	# Issue #10151: the one success POST names the gate's skip reason.
+	result, calls = _run(tmp_path, EVENT_NAME="workflow_dispatch", EVENT_ACTION="", DETERMINISTIC_SKIP="true",
+		GATE_HEAD_SHA=NEW_HEAD, GATE_DET_SKIP_REASON="generated_chore")
+	assert result.returncode == 0, result.stderr
+	posts = _statuses(calls)
+	assert len(posts) == 1
+	assert f"repos/o/r/statuses/{NEW_HEAD}" in posts[0]
+	assert "state=success" in posts[0]
+	assert "description=deterministic skip: generated_chore" in posts[0]
+
+
+def test_dispatch_skip_without_a_reason_keeps_the_legacy_text(tmp_path: Path) -> None:
+	result, calls = _run(tmp_path, EVENT_NAME="workflow_dispatch", EVENT_ACTION="", DETERMINISTIC_SKIP="true",
+		GATE_HEAD_SHA=NEW_HEAD, GATE_DET_SKIP_REASON="")
+	assert result.returncode == 0, result.stderr
+	posts = _statuses(calls)
+	assert len(posts) == 1
+	assert "description=deterministic skip evaluated this head" in posts[0]
+
+
+def test_skip_awaiting_the_security_pass_posts_no_success(tmp_path: Path) -> None:
+	# The workflow passes DETERMINISTIC_SKIP=false while the security pass is
+	# still required; the reason alone must not post success.
+	result, calls = _run(tmp_path, EVENT_NAME="workflow_dispatch", EVENT_ACTION="", DETERMINISTIC_SKIP="false",
+		GATE_DET_SKIP_REASON="doc_only")
+	assert result.returncode == 0, result.stderr
+	assert not any("state=success" in call for call in _statuses(calls))
+
+
+def test_review_autofix_passes_the_skip_reason_to_the_gate() -> None:
+	text = (ROOT / ".github" / "workflows" / "review_autofix.yml").read_text(encoding="utf-8")
+	step = text[text.index("        id: head_gate\n"):]
+	step = step[:step.index("        run: |")]
+	assert "GATE_DET_SKIP_REASON: ${{ steps.evaluate.outputs.det_skip_reason }}" in step
+	assert "DETERMINISTIC_SKIP: ${{ steps.evaluate.outputs.det_skip_security_pass != 'true' && steps.evaluate.outputs.deterministic_skip || 'false' }}" in step
+
+
 def test_changed_event_head_marks_both_heads_pending(tmp_path: Path) -> None:
 	result, calls = _run(tmp_path, PR_EVENT_HEAD_SHA=NEW_HEAD, GATE_AUTO_MERGE_ENABLED="false")
 	assert result.returncode == 0
@@ -298,6 +336,42 @@ def test_a_head_whose_ci_failed_is_reviewed_without_api_calls(tmp_path: Path) ->
 	_ci_failed_marker(author="intruder"),
 ))
 def test_a_ci_failed_marker_for_another_head_pr_or_author_is_ignored(tmp_path: Path, marker: dict) -> None:
+	result, _calls = _freshness(tmp_path, [_marker(), marker])
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert "reason=freshness_sync" in result.stdout
+
+
+# --- freshness-sync after the full final CI failed on the head (PR #10152) ---
+
+def _final_ci_failed_marker(*, head: str = MERGE_HEAD, pr: int = 42, author: str = "github-actions[bot]", author_type: str = "Bot",
+	kind: str = "final-ci-failed") -> dict:
+	return {"author_login": author, "author_type": author_type,
+		"body": f"**The final CI run failed on head `{head[:12]}`.** ...\n\n<!-- ai:{kind}:v1 pr={pr} head={head} -->"}
+
+
+@pytest.mark.parametrize("marker", (
+	_final_ci_failed_marker(),
+	_final_ci_failed_marker(author="workflow-bot", author_type="User"),
+	_final_ci_failed_marker(author="Workflow-Bot", author_type="User"),
+	_final_ci_failed_marker(kind="final-ci-repair-request"),
+))
+def test_a_head_whose_final_ci_failed_is_reviewed_without_api_calls(tmp_path: Path, marker: dict) -> None:
+	result, calls = _freshness(tmp_path, [_marker(), marker])
+	assert result.returncode == 1
+	assert f"REVIEW_HEAD_GATE mode=freshness_sync pr=42 head={MERGE_HEAD} outcome=review reason=final_ci_failed_on_head from={APPROVED} sync=1" in result.stdout
+	assert calls == []
+
+
+@pytest.mark.parametrize("marker", (
+	_final_ci_failed_marker(head="f" * 40),
+	_final_ci_failed_marker(pr=43),
+	_final_ci_failed_marker(author="intruder", author_type="User"),
+	_final_ci_failed_marker(author="github-actions[bot]", author_type="User"),
+	_final_ci_failed_marker(kind="final-ci-stale-workflow"),
+	{"author_login": "github-actions[bot]", "author_type": "Bot",
+		"body": f"quoted <!-- ai:final-ci-failed:v1 pr=42 head={MERGE_HEAD} --> and more text"},
+))
+def test_a_final_ci_failed_marker_for_another_head_pr_or_author_is_ignored(tmp_path: Path, marker: dict) -> None:
 	result, _calls = _freshness(tmp_path, [_marker(), marker])
 	assert result.returncode == 0, result.stdout + result.stderr
 	assert "reason=freshness_sync" in result.stdout
