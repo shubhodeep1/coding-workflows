@@ -5168,6 +5168,9 @@ jobs:
           # A red required check on a judge merge goes to the final-CI repair or a
           # hand-over (issue #10063); false keeps the checks_failed page.
           RB_JUDGE_RED_CHECK_REPAIR_ENABLED: ${{ vars.RB_JUDGE_RED_CHECK_REPAIR_ENABLED || 'true' }}
+          # A merge_with_followup refused on settled failed required checks names
+          # them and reruns a cancelled/timed-out run once (issue #10137/#10368).
+          RB_JUDGE_SETTLED_CHECK_DIAGNOSTICS_ENABLED: ${{ vars.RB_JUDGE_SETTLED_CHECK_DIAGNOSTICS_ENABLED || 'true' }}
           FINAL_CI_REPAIR_ENABLED: ${{ vars.FINAL_CI_REPAIR_ENABLED || 'true' }}
           REVIEW_AUTOFIX_CALLER_WORKFLOW_REF: ${{ github.workflow_ref }}
           PR_SYNC_MERGE_BLOCKED_GUARD_ENABLED: ${{ vars.PR_SYNC_MERGE_BLOCKED_GUARD_ENABLED || 'true' }}
@@ -5359,6 +5362,8 @@ jobs:
           AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           MAX_AUTOFIX_ITERATIONS: ${{ vars.MAX_AUTOFIX_ITERATIONS || '5' }}
           JUDGE_SKIP_REASON: ${{ steps.rb_judge.outputs.judge_skip_reason }}
+          JUDGE_BLOCKING_CHECKS_SETTLED: ${{ steps.rb_judge.outputs.judge_blocking_checks_settled }}
+          JUDGE_BLOCKING_CHECK_NAMES: ${{ steps.rb_judge.outputs.judge_blocking_check_names }}
           RB_JUDGE_STATUS: ${{ steps.rb_judge.outputs.rb_judge_status }}
           RB_JUDGE_PROVIDER_UNAVAILABLE: ${{ steps.rb_judge.outputs.rb_judge_provider_unavailable }}
           JUDGE_MERGE_LEASE_BLOCKER: ${{ steps.rb_judge.outputs.judge_merge_lease_blocker }}

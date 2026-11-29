@@ -2204,6 +2204,240 @@ fi
 echo "judge_ci_failure_summary=${RB_JUDGE_CI_FAILURE_SUMMARY}" >> "$GITHUB_OUTPUT"
 # END rb-judge red-check repair (#10063)
 
+# BEGIN rb-judge settled-check diagnostics (#10137)
+# Issue #10137 (rebuilt as #10368): when merge_with_followup is refused as
+# blocking_check_runs and nothing is pending, the failed required checks are
+# settled and waiting will not turn them green. rb_judge_settled_check_diagnostics
+# runs only right after the fallback `judge_skip_reason=blocking_check_runs`
+# write (the branch where rb_judge_route_red_checks set no hand-over status),
+# never on the rb_judge_route_red_checks path, and never changes
+# judge_skip_reason. It writes step outputs judge_blocking_checks_settled=true
+# and judge_blocking_check_names (sanitised, one line, at most 10 names and
+# 500 characters) so the "Post review-blocked comment" step names the failed
+# checks instead of saying they are in flight. When every blocking run was
+# cancelled or timed out on an Actions run of this repository, it asks for
+# one rerun-failed-jobs per head and run id (marker
+# `<!-- ai:rb-judge-settled-rerun:v1 pr=<n> head=<sha40> run=<id> -->`,
+# posted before the rerun POST; at most 3 trusted markers per head).
+# Markers count only from the Actions bot (`github-actions[bot]`,
+# `github-actions`, `app/github-actions`) or the GH_PAT login.
+# Switch: RB_JUDGE_SETTLED_CHECK_DIAGNOSTICS_ENABLED (default true; false
+# turns it off; any other value is off with a warning).
+# Log key: RB_JUDGE_SETTLED_CHECKS pr= head= settled=true names= run= action= reason=
+# API cost (§14): the diagnosed path makes no extra call (it reads the
+# listing _pr_checks_completed already fetched and the PR_COMMENTS this
+# script holds); one GET /user only when a marker by a non-bot author must be
+# authenticated (cached in RB_JUDGE_RED_CHECK_PIPELINE_LOGIN); per rerun one
+# comment POST and one POST actions/runs/<id>/rerun-failed-jobs, at most 3
+# per head.
+RB_JUDGE_SETTLED_RERUN_CAP=3
+RB_JUDGE_SETTLED_COMMENTS_FILE="${RUNTIME_DIR:-${TMPDIR:-/tmp}}/rb_judge_settled_comments.json"
+RB_JUDGE_SETTLED_NAME_COUNT=0
+RB_JUDGE_SETTLED_NAMES=""
+
+rb_judge_settled_check_switch()
+{
+  local value
+  value="$(printf '%s' "${RB_JUDGE_SETTLED_CHECK_DIAGNOSTICS_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')"
+  case "${value}" in
+    ''|true) printf 'true' ;;
+    false) printf 'false' ;;
+    *)
+      echo "::warning::RB_JUDGE_SETTLED_CHECK_DIAGNOSTICS_ENABLED has an unrecognised value; the settled-check diagnostics are off. Use true or false." >&2
+      printf 'false'
+      ;;
+  esac
+}
+
+# rb_judge_settled_check_log <action> <reason> [<run>]
+rb_judge_settled_check_log()
+{
+  local head="${RB_JUDGED_HEAD_SHA:-unknown}"
+  echo "RB_JUDGE_SETTLED_CHECKS pr=${PR_NUMBER:-unknown} head=${head:0:7} settled=true names=${RB_JUDGE_SETTLED_NAME_COUNT:-0} run=${3:--} action=$1 reason=$2"
+}
+
+# rb_judge_settled_check_scan [<login>]: prints
+# `trusted=<k> unverified=<k> runs=<id,id,...>` for the settled-rerun markers
+# of this PR and judged head in PR_COMMENTS. Markers by the Actions bot or
+# <login> are trusted; with <login> empty, markers by other non-bot authors
+# are counted as unverified so the caller can authenticate them once.
+rb_judge_settled_check_scan()
+{
+  local login="${1:-}"
+  printf '%s' "${PR_COMMENTS:-[]}" > "${RB_JUDGE_SETTLED_COMMENTS_FILE}" 2>/dev/null || return 1
+  RB_SC_COMMENTS_FILE="${RB_JUDGE_SETTLED_COMMENTS_FILE}" RB_SC_PR="${PR_NUMBER:-}" RB_SC_HEAD="${RB_JUDGED_HEAD_SHA:-}" \
+    RB_SC_LOGIN="${login}" PYTHONDONTWRITEBYTECODE=1 python3 - <<'PY' 2>/dev/null
+import json
+import os
+import re
+
+pr = (os.environ.get("RB_SC_PR") or "").strip()
+head = (os.environ.get("RB_SC_HEAD") or "").strip().lower()
+login = (os.environ.get("RB_SC_LOGIN") or "").strip().lower()
+if not re.fullmatch(r"[1-9][0-9]*", pr) or not re.fullmatch(r"[0-9a-f]{40}", head):
+    raise SystemExit(2)
+with open(os.environ["RB_SC_COMMENTS_FILE"], encoding="utf-8") as handle:
+    comments = json.load(handle)
+if not isinstance(comments, list):
+    raise SystemExit(2)
+marker_re = re.compile("<!-- ai:rb-judge-settled-rerun:v1 pr=" + re.escape(pr) + " head=" + re.escape(head) + r" run=([1-9][0-9]*) -->\s*$")
+BOT_AUTHORS = ("github-actions[bot]", "github-actions", "app/github-actions")
+trusted = unverified = 0
+runs = []
+for comment in comments:
+    if not isinstance(comment, dict) or not isinstance(comment.get("body"), str):
+        continue
+    match = marker_re.search(comment["body"])
+    if not match:
+        continue
+    author = comment.get("author")
+    if isinstance(author, dict):
+        author = author.get("login")
+    author = str(author or comment.get("author_login") or "").strip().lower()
+    if author in BOT_AUTHORS or (login and author == login):
+        trusted += 1
+        if match.group(1) not in runs:
+            runs.append(match.group(1))
+    elif not login and author:
+        unverified += 1
+print(f"trusted={trusted} unverified={unverified} runs={','.join(runs) or '-'}")
+PY
+}
+
+# rb_judge_settled_check_names: sets RB_JUDGE_SETTLED_NAMES to the
+# sanitised, joined names of PR_CHECKS_LAST_BLOCKING_NAMES (same character
+# class as rb_judge_red_check_fill_names; at most 200 characters each, 10
+# entries, joined with `; `, cut to 500 characters; never a newline) and
+# RB_JUDGE_SETTLED_NAME_COUNT to their number. Call it directly (not in a
+# command substitution) so both globals reach the caller.
+rb_judge_settled_check_names()
+{
+  local line name joined="" count=0
+  RB_JUDGE_SETTLED_NAME_COUNT=0
+  RB_JUDGE_SETTLED_NAMES=""
+  while IFS= read -r line; do
+    [ -n "${line}" ] || continue
+    # `name:conclusion`: the conclusion is after the last colon.
+    name="${line%:*}"
+    name="$(printf '%s' "${name}" | LC_ALL=C sed 's/[^][A-Za-z0-9 _.\/:(),#+=@-]/ /g' | tr -s ' ' | sed 's/^ //; s/ $//' | cut -c1-200)"
+    [ -n "${name}" ] || continue
+    count=$((count + 1))
+    [ "${count}" -le 10 ] || break
+    joined="${joined:+${joined}; }${name}"
+  done <<< "${PR_CHECKS_LAST_BLOCKING_NAMES:-}"
+  [ "${count}" -le 10 ] || count=10
+  RB_JUDGE_SETTLED_NAME_COUNT="${count}"
+  RB_JUDGE_SETTLED_NAMES="$(printf '%s' "${joined}" | tr -d '\r\n' | cut -c1-500 | tr -d '\n')" || RB_JUDGE_SETTLED_NAMES=""
+  return 0
+}
+
+# rb_judge_settled_check_diagnostics: see the block comment. Never returns
+# non-zero and never writes judge_skip_reason.
+rb_judge_settled_check_diagnostics()
+{
+  local names="" line conclusion run_id all_rerunnable="true" run_ids="" scan="" trusted="" unverified="" marker_runs="" body=""
+  [ "$(rb_judge_settled_check_switch)" = "true" ] || return 0
+  [ "${PR_CHECKS_LAST_PENDING:-0}" = "0" ] || return 0
+  RB_JUDGE_SETTLED_NAME_COUNT=0
+  if ! [[ "${RB_JUDGED_HEAD_SHA:-}" =~ ^[0-9a-f]{40}$ ]]; then
+    rb_judge_settled_check_log diagnosed unresolved_head
+    return 0
+  fi
+  rb_judge_settled_check_names || true
+  names="${RB_JUDGE_SETTLED_NAMES:-}"
+  echo "judge_blocking_checks_settled=true" >> "${GITHUB_OUTPUT:-/dev/null}"
+  echo "judge_blocking_check_names=${names}" >> "${GITHUB_OUTPUT:-/dev/null}"
+  if [ -n "${names}" ]; then
+    rb_judge_settled_check_log diagnosed settled_failure
+  else
+    rb_judge_settled_check_log diagnosed names_unavailable
+  fi
+
+  # Rerun only when every blocking run was cancelled or timed out.
+  [ -n "${PR_CHECKS_LAST_BLOCKING_RUN_IDS:-}" ] || return 0
+  while IFS= read -r line; do
+    [ -n "${line}" ] || continue
+    conclusion="${line##*:}"
+    run_id="${line%%:*}"
+    case "${conclusion}" in
+      cancelled|timed_out) ;;
+      *) all_rerunnable="false" ;;
+    esac
+    if [ "${run_id}" = "none" ] || ! [[ "${run_id}" =~ ^[1-9][0-9]*$ ]]; then
+      run_id="none"
+    fi
+    if [ "${run_id}" = "none" ]; then
+      run_ids="${run_ids:+${run_ids} }none"
+    else
+      case " ${run_ids} " in
+        *" ${run_id} "*) ;;
+        *) run_ids="${run_ids:+${run_ids} }${run_id}" ;;
+      esac
+    fi
+  done <<< "${PR_CHECKS_LAST_BLOCKING_RUN_IDS}"
+  [ "${all_rerunnable}" = "true" ] || return 0
+  case " ${run_ids} " in
+    *" none "*)
+      rb_judge_settled_check_log rerun_skipped non_actions_check
+      return 0
+      ;;
+  esac
+  for run_id in ${run_ids}; do
+    if [ "${run_id}" = "${GITHUB_RUN_ID:-}" ]; then
+      rb_judge_settled_check_log rerun_skipped self_run "${run_id}"
+      continue
+    fi
+    if [ "${RB_JUDGE_COMMENTS_INCOMPLETE:-false}" = "true" ] || ! scan="$(rb_judge_settled_check_scan "")" || [ -z "${scan}" ]; then
+      rb_judge_settled_check_log rerun_skipped comments_unreadable "${run_id}"
+      continue
+    fi
+    unverified="$(printf '%s\n' "${scan}" | tr ' ' '\n' | sed -n 's/^unverified=\([0-9]*\)$/\1/p' | tail -n 1)"
+    if [ "${unverified:-0}" != "0" ]; then
+      # Markers by a non-bot author count only when it is the GH_PAT login.
+      if [ -z "${RB_JUDGE_RED_CHECK_PIPELINE_LOGIN:-}" ]; then
+        RB_JUDGE_RED_CHECK_PIPELINE_LOGIN="$(gh api user --jq '.login // ""' 2>/dev/null || true)"
+      fi
+      if [ -z "${RB_JUDGE_RED_CHECK_PIPELINE_LOGIN:-}" ] \
+        || ! scan="$(rb_judge_settled_check_scan "${RB_JUDGE_RED_CHECK_PIPELINE_LOGIN}")" || [ -z "${scan}" ]; then
+        rb_judge_settled_check_log rerun_skipped comments_unreadable "${run_id}"
+        continue
+      fi
+    fi
+    trusted="$(printf '%s\n' "${scan}" | tr ' ' '\n' | sed -n 's/^trusted=\([0-9]*\)$/\1/p' | tail -n 1)"
+    marker_runs="$(printf '%s\n' "${scan}" | tr ' ' '\n' | sed -n 's/^runs=\(.*\)$/\1/p' | tail -n 1)"
+    case ",${marker_runs}," in
+      *",${run_id},"*)
+        rb_judge_settled_check_log rerun_skipped already_requested "${run_id}"
+        continue
+        ;;
+    esac
+    if [ "${trusted:-0}" -ge "${RB_JUDGE_SETTLED_RERUN_CAP}" ] 2>/dev/null; then
+      rb_judge_settled_check_log rerun_skipped rerun_capped "${run_id}"
+      continue
+    fi
+    body="**AI review/autofix — rerunning a cancelled or timed-out required check**
+
+The review-blocked judge approved this PR, but a required check-run on head \`${RB_JUDGED_HEAD_SHA:0:12}\` was cancelled or timed out. The failed jobs of Actions run ${run_id} are being re-run once for this head.
+
+<!-- ai:rb-judge-settled-rerun:v1 pr=${PR_NUMBER} head=${RB_JUDGED_HEAD_SHA} run=${run_id} -->"
+    if ! rb_judge_post_issue_comment -f "body=${body}" >/dev/null 2>&1; then
+      rb_judge_settled_check_log rerun_skipped post_failed "${run_id}"
+      continue
+    fi
+    # The marker is in PR_COMMENTS for later runs; within this run it counts
+    # toward the cap and the per-run dedupe through this append.
+    PR_COMMENTS="$(printf '%s' "${PR_COMMENTS:-[]}" | jq -c --arg body "${body}" '(if type == "array" then . else [] end) + [{author: "github-actions[bot]", body: $body}]' 2>/dev/null || printf '%s' "${PR_COMMENTS:-[]}")"
+    if gh_retry gh api -X POST "repos/${REPOSITORY:-}/actions/runs/${run_id}/rerun-failed-jobs" >/dev/null 2>&1; then
+      rb_judge_settled_check_log rerun_requested cancelled_or_timed_out "${run_id}"
+    else
+      echo "::warning::PR #${PR_NUMBER:-unknown}: could not request a rerun of the failed jobs of Actions run ${run_id} (needs actions: write on GH_PAT)."
+      rb_judge_settled_check_log rerun_failed cancelled_or_timed_out "${run_id}"
+    fi
+  done
+  return 0
+}
+# END rb-judge settled-check diagnostics (#10137)
+
 # -----------------------------------------------------------
 # Build judge prompt
 # -----------------------------------------------------------
@@ -4232,6 +4466,7 @@ Leaving the PR's linked issues in ai:review-blocked. The workflow's review-block
               else
                 echo "::warning::PR #${PR_NUMBER} has blocking required check-run(s) for SHA ${RB_JUDGED_HEAD_SHA:0:7} — refusing merge_with_followup until required checks complete with success/neutral/skipped (a cancelled required check blocks; re-run it; non-required/advisory failures are ignored). Leaving linked issues in ai:review-blocked; stall recovery will re-fire the judge after checks settle."
                 echo "judge_skip_reason=blocking_check_runs" >> "$GITHUB_OUTPUT"
+                rb_judge_settled_check_diagnostics || true
               fi
             fi
           elif [ "${ENABLE_AUTO_MERGE}" = "true" ] \

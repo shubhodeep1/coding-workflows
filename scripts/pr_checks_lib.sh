@@ -52,6 +52,20 @@
 #                            the head (self-run excluded). Read by
 #                            _pr_wait_for_required_checks to tell a
 #                            settled failure from a pending one.
+#   PR_CHECKS_LAST_BLOCKING_NAMES — set by _pr_checks_completed (reset to ""
+#                            on entry, so every early return leaves it
+#                            empty): newline-separated `name:conclusion` of
+#                            the check-runs the blocking count selected (a
+#                            running check reports `queued`/`in_progress`;
+#                            control characters in the name become spaces).
+#                            Filled by _pr_checks_blocking_detail from the
+#                            listing already fetched (no extra API call).
+#   PR_CHECKS_LAST_BLOCKING_RUN_IDS — same order: newline-separated
+#                            `run_id:conclusion`; run_id is the Actions run
+#                            id from a details_url on this server and
+#                            repository, or `none` for any other check.
+#                            The return value and PR_CHECKS_LAST_REASON never
+#                            depend on either (issue #10137/#10368).
 #   AUTO_MERGE_WAIT_WORKFLOWS — workflow names (comma-separated, default
 #                            "CI"; none/off disables) whose not-yet-completed
 #                            runs on the head keep _pr_wait_for_required_checks
@@ -219,6 +233,71 @@ _pr_required_check_names_for_base()
 	echo "${ORCH_FINAL_MERGE_REQUIRED_CHECKS-${ORCH_FINAL_MERGE_REQUIRED_CHECKS_DEFAULT}}"
 }
 
+# _pr_checks_blocking_detail <check_runs_json> <required_names_csv> <self_run> <gate_drop_id>
+# Issue #10137/#10368: fills PR_CHECKS_LAST_BLOCKING_NAMES and
+# PR_CHECKS_LAST_BLOCKING_RUN_IDS with the check-runs the blocking count in
+# _pr_checks_completed selects. The selection repeats that count's filters
+# (the "*" branch and the required-set branch, the shared supersede defs,
+# the self-run and the #9212 gate-drop exclusions); keep the two in step
+# (tests/test_pr_checks_lib_required_filter.py checks the line count equals
+# the blocking count). Reads only the listing passed in. Fails open: on any
+# jq error both globals stay empty and it returns 0.
+_pr_checks_blocking_detail()
+{
+	local check_runs_json="${1:-}" names_csv="${2:-}" self_run="${3:-}" gate_drop_id="${4:-}"
+	local detail_repo="${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}" detail_prefix="" detail_selected="" detail_names="" detail_run_ids=""
+	PR_CHECKS_LAST_BLOCKING_NAMES=""
+	PR_CHECKS_LAST_BLOCKING_RUN_IDS=""
+	if [[ "${detail_repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+		detail_prefix="${GITHUB_SERVER_URL:-https://github.com}/${detail_repo}/actions/runs/"
+	fi
+	detail_selected="$(printf '%s' "${check_runs_json}" | jq -c --arg names "${names_csv}" --arg self_run "${self_run}" --arg gate_drop_id "${gate_drop_id}" --arg prefix "${detail_prefix}" --arg ci "${PR_CHECKS_LAST_CI_NAME:-none}" --arg bound "${PR_CHECKS_CI_RUN_IDS-__unbound__}" "${PR_CHECKS_JQ_SUPERSEDE_DEFS}"'
+		def _is_self_check_run: ($self_run != "") and ((.details_url // "") | test("/actions/runs/" + $self_run + "(/|$)"));
+		def _is_pending: .status != "completed" or (.conclusion != "success" and .conclusion != "neutral" and .conclusion != "skipped" and (.conclusion != "cancelled" or (._superseded | not)) and (._bound_rerun_succeeded | not));
+		($names | split(",") | map(gsub("^\\s+|\\s+$"; ""))) as $required |
+		(
+			if (type == "array") then
+				[.[]? | (.check_runs // [])[]]
+			elif (type == "object" and (.check_runs | type == "array")) then
+				.check_runs
+			else
+				null
+			end
+		) as $runs |
+		if ($runs == null) then empty
+		else
+			[$runs | _mark_superseded | .[] | select(
+				(
+					if $names == "*" then
+						_is_pending
+					else
+						(.status != "completed")
+						or (
+							(.conclusion != "success" and .conclusion != "neutral" and .conclusion != "skipped" and (.conclusion != "cancelled" or (._superseded | not)) and (._bound_rerun_succeeded | not))
+							and (.name as $n | $required | index($n))
+						)
+					end
+				)
+				and (_is_self_check_run | not)
+				and (($gate_drop_id == "") or (((.id // "") | tostring) != $gate_drop_id))
+			) | {
+				n: ((.name // "") | tostring | gsub("[[:cntrl:]]"; " ")),
+				c: ((.conclusion // .status // "unknown") | tostring | gsub("[^A-Za-z0-9_]"; "")),
+				r: (((.details_url // "") | tostring) as $u
+					| if ($prefix != "" and ($u | startswith($prefix))) then
+						(($u | ltrimstr($prefix) | capture("^(?<id>[0-9]+)(/|$)") | .id) // "none")
+					else "none" end)
+			}]
+		end
+	' 2>/dev/null)" || return 0
+	[ -n "${detail_selected}" ] || return 0
+	detail_names="$(printf '%s' "${detail_selected}" | jq -r '.[] | "\(.n):\(.c)"' 2>/dev/null)" || return 0
+	detail_run_ids="$(printf '%s' "${detail_selected}" | jq -r '.[] | "\(.r):\(.c)"' 2>/dev/null)" || return 0
+	PR_CHECKS_LAST_BLOCKING_NAMES="${detail_names}"
+	PR_CHECKS_LAST_BLOCKING_RUN_IDS="${detail_run_ids}"
+	return 0
+}
+
 # Helper: Check whether all check-runs on a PR's head commit have
 # completed AND none of the check-runs that count as "required"
 # are in an unacceptable conclusion (success/neutral/skipped are
@@ -294,6 +373,8 @@ _pr_checks_completed()
 {
 	PR_CHECKS_LAST_REASON="query_failed"
 	PR_CHECKS_LAST_PENDING=0
+	PR_CHECKS_LAST_BLOCKING_NAMES=""
+	PR_CHECKS_LAST_BLOCKING_RUN_IDS=""
 	PR_CHECKS_LAST_TOTAL=""
 	# stderr dropped: _pr_wait_for_required_checks warns once per wait instead
 	# of this call repeating an invalid-name warning on every poll.
@@ -710,6 +791,10 @@ _pr_checks_completed()
 		else
 			echo "  [check-runs] PR #${pr_number} has ${incomplete} blocking required check-run(s) (SHA ${head_sha:0:7}, required-set=${required_names_csv}). Skipping merge."
 		fi
+		# Issue #10137/#10368: name the blocking runs for the review-blocked
+		# judge's settled-check diagnostics. Same listing, no API call;
+		# fails open (the globals stay empty).
+		_pr_checks_blocking_detail "${check_runs_json}" "${required_names_csv}" "${self_run}" "${gate_sup_drop_id}" || true
 		PR_CHECKS_LAST_REASON="blocking"
 		return 1
 	fi
