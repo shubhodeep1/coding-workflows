@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- docs/INVENTORY.md:399-402 | severity=critical | confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The new script `scripts/test_and_mark_stable_alt_model_runs.sh` is missing from the Scripts section of docs/INVENTORY.md.\n  WHY: `tests/inventory_parity.py` fails `quick / static-checks` with \"Scripts: missing scripts/test_and_mark_stable_alt_model_runs.sh\", keeping the required gate red; reviewers rated it BLOCKER (mapped to critical).\n- scripts/test_and_mark_stable_alt_model_runs.sh:41,125 | severity=high | confidence=4\n  flagged_by: [google_gemini-3_1-flash-lite]\n  PROBLEM: `gh api` inside command substitution under `set -e` is claimed to abort the step on API errors, bypassing the `|| { ...; break; }` fail-open handling.\n  WHY: Rated MAJOR (mapped to high); anthropic_claude-sonnet-5_5 and z-ai_glm-5_3-flash checked the same path and found it guarded and not reproducible.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: The new helper script `scripts/test_and_mark_stable_alt_model_runs.sh` must be listed in the Scripts section of `docs/INVENTORY.md` so `tests/inventory_parity.py` does not flag it as missing.\n  expected_change_site: docs/INVENTORY.md, Scripts section\n  confidence=5\n  flagged_by: [minimax_minimax-m3]\n  EVIDENCE: docs/INVENTORY.md has no entry; `quick / static-checks` failed on head fb5313560bd02781fbfac7da716058463e46fb2d (run 46287356887) with \"Scripts: missing scripts/test_and_mark_stable_alt_model_runs.sh\"; neither the PR diff nor the last run diff touches docs/INVENTORY.md.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- docs/INVENTORY.md:\"## Scripts\" section, between the `scripts/templates/slot_manifest.schema.json` entry (line 401) and the `scripts/tg_helpers.sh` entry (line 402) | severity=BLOCKER | confidence=5\n  PROBLEM: `scripts/test_and_mark_stable_alt_model_runs.sh` was created without an entry in docs/INVENTORY.md, and `tests/inventory_exemptions.txt` has no entry for it.\n  WHY: `quick / static-checks` (job 141422912897) fails at \"Inventory parity (quick)\" (ci.yml:400-403) with exit code 1, and a second run at ci.yml:2608 fails the same way, so the PR cannot merge.\n- Checked and not reported: the claim that `alt_model_implement_diagnosis` fails when `gh api` returns a JSON error object (scripts/test_and_mark_stable_alt_model_runs.sh:41) is guarded and not reproducible.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- docs/INVENTORY.md:(missing entry under Scripts section) | severity=BLOCKER | confidence=5\n  PROBLEM: The new script `scripts/test_and_mark_stable_alt_model_runs.sh` is missing from the required scripts inventory.\n  WHY: `quick / static-checks` fails with `FAIL: docs/INVENTORY.md: Scripts: missing scripts/test_and_mark_stable_alt_model_runs.sh`, blocking merge.\n- scripts/test_and_mark_stable_alt_model_runs.sh:41 (and 125) | severity=MAJOR | confidence=4\n  PROBLEM: `gh api` inside command substitution under `set -e` aborts the whole step on API errors (e.g. 403, 500).\n  WHY: A failing `timeout 20 gh api ...` terminates the script and bypasses the `|| { ...; break; }` fail-open block, which stops the workflow step.\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- TASK_GAP:\n  Requirement: The new helper script `scripts/test_and_mark_stable_alt_model_runs.sh` must be listed in the Scripts section of `docs/INVENTORY.md` so `tests/inventory_parity.py` does not flag it as missing.\n  Expected change site: `docs/INVENTORY.md`, under the Scripts section\n  Evidence of absence: `quick / static-checks` failed on head `fb5313560bd02781fbfac7da716058463e46fb2d` (run 46287356887) with \"Scripts: missing scripts/test_and_mark_stable_alt_model_runs.sh\"; neither the PR diff nor the LAST RUN DIFF touches `docs/INVENTORY.md`.\n  SEVERITY: BLOCKER\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- docs/INVENTORY.md:399-402 | severity=BLOCKER | confidence=5\n  PROBLEM: The new script is missing from the required Scripts inventory.\n  WHY: `tests/inventory_parity.py:209-215, 276-280` fails on missing entries, and the CI log confirms `quick / static-checks` failed with `Scripts: missing scripts/test_and_mark_stable_alt_model_runs.sh`.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- docs/INVENTORY.md:114-444 (Scripts section, before line 402 `scripts/tg_helpers.sh`) | severity=BLOCKER | confidence=5\n  PROBLEM: `scripts/test_and_mark_stable_alt_model_runs.sh` was created but never documented in docs/INVENTORY.md, and `tests/inventory_exemptions.txt` has no exemption for it.\n  WHY: `quick / static-checks` (run 46287356887, job 141422912897) fails with `Scripts: missing scripts/test_and_mark_stable_alt_model_runs.sh` (exit code 1), so the required static gate stays red.\n- Checked and not reported: the pass-1 jq finding at scripts/test_and_mark_stable_alt_model_runs.sh:41 is already handled by the `|| { ALT_DIAG_PARTIAL=1; break; }` guards and the jq `error(\"invalid runs page\")` filter.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "00399bf723e5a23f9aac42997a13723f571cb5cf1e5c182832b9b07f7a2090dd",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10336,
+    "run_id": "46287357034",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46287357034",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261129184919_f4147c0c55",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10336,
+    "run_id": "46287357034"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-11-29T18:49:19Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
