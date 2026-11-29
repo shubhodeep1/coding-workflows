@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- changelog.d/10301-static-checks-validation-selftest-to-poll-group-4.md:filename | severity=low | confidence=[2]\n  flagged_by: [minimax_minimax-m3]\n  PROBLEM: The fragment slug still names `group-4`, but the fragment body describes the step moving to `orchestrate-poll (0)`.\n  WHY: Purely cosmetic, with no runtime failure; the file path misrepresents the entry, and `agents.d/10301-validation-selftest-poll-group-4.md` has the same stale name. Source severity was NIT.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- changelog.d/10301-static-checks-validation-selftest-to-poll-group-4.md:filename (slug `...-to-poll-group-4`) | severity=NIT | confidence=2\n  PROBLEM: The fragment slug still names `group-4`, but the fragment body describes the step moving to `orchestrate-poll (0)`.\n  WHY: No runtime failure, since the slug is just a path component. The file path misrepresents what the entry describes, and `agents.d/10301-validation-selftest-poll-group-4.md` has the same stale name.\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "b90d678a7d23b19df3b2e387b6d87f160677de2e5bf2d917ac09e26825d0d3c1",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10302,
+    "run_id": "46236427729",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46236427729",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261129074315_6b6f61ac1c",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10302,
+    "run_id": "46236427729"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-11-29T07:43:15Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
