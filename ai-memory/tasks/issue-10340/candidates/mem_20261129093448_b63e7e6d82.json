@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDecided on Q1: option A, a change to the test file only. Every point the decision depends on checks out at this snapshot:\n- `scripts/issue_pr_audit_run.sh` builds `REPO_ROOT` from its own location (lines 46\u201347), with `cd \"${SCRIPT_DIR}/..\"`.\n- The `telegram` subcommand reads the repo-relative `analysis/issue_pr_audit_state.json` from that root (lines 322\u2013323).\n- `scripts/issue_pr_audit.py` imports only the standard library and sets `STATE_VERSION = 1` (line 90).\n- `tg_helpers.sh` matters only after the silenced check. If it is missing, the result is still `telegram_not_configured` (line 338).\n\nDECISIONS:\nQ1: A\n\nRATIONALE:\nQ1: Option A fixes the root cause, which is a test reading live repository state. It touches only `tests/test_issue_pr_audit.py`, which falls under the heal scope's `tests/**`, and it changes no production code. The wrapper sets `REPO_ROOT=\"$(cd \"${SCRIPT_DIR}/..\" && pwd)\"` (lines 46\u201347) and reads the repo-relative `IPA_STATE_PATH=\"analysis/issue_pr_audit_state.json\"` (line 49) after `cd \"${REPO_ROOT}\"` (line 322). So copies of `issue_pr_audit_run.sh` and `issue_pr_audit.py` under `tmp_path/scripts/` read a state file that the test controls. Option B would add an environment variable, the production surface the issue says to avoid, when no variable is needed. Option C would leave the plan held as out of scope.\n\nEXECUTION PLAN (required for any non-letter decision):\n\nSETUP REQUIRED (only when a decision relies on a placeholder):\n\nNotes for the planner (binding detail for Q1=A):\n- Inputs: `tests/test_issue_pr_audit.py` (the `_wrapper` helper at lines 476\u2013480 and `test_wrapper_telegram_once_per_day_and_silenced` at lines 499\u2013512); `scripts/issue_pr_audit_run.sh` lines 46\u201350 and 306\u2013342; `scripts/issue_pr_audit.py` (`STATE_VERSION = 1` at line 90).\n- Steps:\n  1. Add a test-local helper that builds an isolated root under `tmp_path`, for example `tmp_path / \"root\"`. Check that the new name does not clash with any existing name in the test module. The helper creates `root/scripts/` and `root/analysis/`, then copies `RUN_SCRIPT` and the sibling `issue_pr_audit.py` into `root/scripts/`. It may write an optional state JSON to `root/analysis/issue_pr_audit_state.json`. Do not copy `tg_helpers.sh`; when it is missing, the not-configured branch at line 338 is still reached.\n  2. Let `_wrapper` take an optional script path, defaulting to `RUN_SCRIPT`, so the current callers behave exactly as before. Point it at the copied script for the `telegram` calls in `test_wrapper_telegram_once_per_day_and_silenced`. Keep `RUNNER_TEMP=tmp_path` so the work dir is still `tmp_path/issue-pr-audit`.\n  3. Keep the test's existing assertions in their current order (cache-hit gives `already_sent_today`, SILENT gives `silenced`, the default gives `telegram_not_configured`, an empty digest gives `empty`). They now run against an empty or missing isolated state.\n  4. Add a regression test for the per-day rule. Write the isolated state as `{\"version\": ipa.STATE_VERSION, \"last_tg_date\": <today UTC from datetime.now(timezone.utc)>}`. With a blocked digest and without `ISSUE_PR_AUDIT_TG_ALREADY_SENT`, assert that the output contains `reason=already_sent_today`.\n  5. Add a regression test showing the result does not depend on the committed file. With an empty isolated state and `ALERT_MSG_LEVEL=SILENT`, assert `reason=silenced`, and assert that the real `analysis/issue_pr_audit_state.json` is never read or written. For example, compare its bytes or mtime before and after, or simply note that the root is the tmp copy.\n  6. Do not change `telegram_decision`, `state_update`, `scripts/issue_pr_audit_run.sh`, or any workflow file. Do not skip or weaken the existing assertions.\n- Known small risk: the wrapper computes `today` itself with `date -u`. Step 4 could therefore fail if UTC midnight passes between the test computing today and the wrapper running. If the planner wants to remove that, compute today before and after the call and accept either date, or rerun once when the two differ.\n- If a human disagrees later, the change is in one test file and reverts cleanly. Option B or C can still be adopted later with a widened scope, without conflicting with these tests.",
+  "fingerprint": "96d4c5080ac743e5ae11efa1eeb94e7449294a99e0d8f5abf7b938dcdace412a",
+  "lineage": {
+    "issue_number": 10340,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "46246033636",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46246033636",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10340"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261129093448_b63e7e6d82",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10340,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "46246033636"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #10340",
+  "timestamps": {
+    "created_at": "2026-11-29T09:34:48Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
