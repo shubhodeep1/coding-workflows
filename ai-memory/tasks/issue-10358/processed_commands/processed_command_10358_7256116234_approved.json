@@ -5,13 +5,25 @@
   "entry_id": "processed_command_10358_7256116234_approved",
   "issue_number": 10358,
   "metadata": {
+    "branch": "ai/issue-10358",
+    "changed_files": [
+      "README.md",
+      "changelog.d/10358-auto-release-tip-scoped-gate-runs.md",
+      "scripts/auto_release_stable.sh",
+      "tests/test_auto_release_stable.py"
+    ],
+    "issue_number": 10358,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/10358",
+    "pr_number": 10362,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/10362",
+    "run_attempt": "1",
+    "run_id": "46264463373",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/46264463373"
   },
   "run_attempt": 1,
   "run_id": "46264463373",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-11-29T13:07:34Z",
+  "status": "completed",
+  "timestamp": "2026-11-29T14:16:17Z",
   "workflow": "implement"
 }
