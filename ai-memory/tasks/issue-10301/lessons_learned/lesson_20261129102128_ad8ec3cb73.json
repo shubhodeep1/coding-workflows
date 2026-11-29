@@ -1,0 +1,18 @@
+{
+  "discovered_at": "2026-11-29T10:21:28Z",
+  "issue_number": 10301,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 001 as out-of-scope; anchor=tests/test_issue_pr_audit.py:499-512; cited_path=scripts/issue_pr_audit_run.sh; files_touched=.github/workflows/ci.yml, agents.d/10301-validation-selftest-poll-group-4.md, changelog.d/10301-static-checks-validation-selftest-to-poll-group-4.md, tests/test_ci_poll_test_sharding.py.",
+  "phase": "review_autofix",
+  "pr_number": 10302,
+  "record_id": "lesson_20261129102128_ad8ec3cb73",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "scripts/issue_pr_audit_run.sh",
+    "tests/test_issue_pr_audit.py",
+    ".github/workflows/ci.yml",
+    "agents.d/10301-validation-selftest-poll-group-4.md",
+    "changelog.d/10301-static-checks-validation-selftest-to-poll-group-4.md",
+    "tests/test_ci_poll_test_sharding.py"
+  ]
+}
