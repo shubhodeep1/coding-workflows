@@ -565,6 +565,21 @@ def test_wrapper_telegram_silenced_ignores_committed_state(tmp_path: Path) -> No
 	(work / "digest.json").write_text(json.dumps({"blocked": [_blocked_entry("o/a", 1)]}), encoding="utf-8")
 	committed = REPO_ROOT / "analysis" / "issue_pr_audit_state.json"
 	before = committed.read_bytes() if committed.exists() else None
+	# Red leg: reproduce the failing SHA on any date. A wrapper whose checkout
+	# holds the committed state with today's last_tg_date (what the base test
+	# read on 2026-11-29) skips with already_sent_today before the silenced
+	# check, so the base test's silenced assertion could not pass.
+	committed_state = ipa.load_state(committed)
+	for _attempt in range(2):
+		today_before = _utc_today()
+		script = _isolated_audit_root(tmp_path, {**committed_state, "last_tg_date": today_before})
+		proc = _wrapper(tmp_path, "telegram", script_path=script, ALERT_MSG_LEVEL="SILENT")
+		if _utc_today() == today_before:
+			break
+	assert "ISSUE_PR_AUDIT_TG outcome=skipped reason=already_sent_today" in proc.stdout
+	assert "reason=silenced" not in proc.stdout
+	# Green leg: the isolated copy with an empty state reports silenced
+	# whatever date the committed state carries.
 	script = _isolated_audit_root(tmp_path)
 	proc = _wrapper(tmp_path, "telegram", script_path=script, ALERT_MSG_LEVEL="SILENT")
 	assert "ISSUE_PR_AUDIT_TG outcome=skipped reason=silenced" in proc.stdout
