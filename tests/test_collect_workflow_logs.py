@@ -3852,6 +3852,92 @@ def test_normalize_workflow_family_tier1_stem_not_ci():
 	assert collector.normalize_workflow_family("AI Review Autofix", ".github/workflows/ai-review-autofix.yml") == "review_autofix"
 
 
+# --- RESOLVER_TERMINAL lines (Refs #10290) ---
+
+_RT_FULL = (
+	"RESOLVER_TERMINAL run_id=123456 run_attempt=2 pr=42 attempts=3 attempt_ms=1200,3400,5600 "
+	"exit_class=fingerprint rc=1 fp_violations=7 markers=0 fp_tier=strict integration_sync=false"
+)
+_RT_EMPTY_MS = (
+	"RESOLVER_TERMINAL run_id=none run_attempt=none pr=none attempts=0 attempt_ms= "
+	"exit_class=scope rc=1 fp_violations=0 markers=unknown"
+)
+_RT_NONE_MS = (
+	"RESOLVER_TERMINAL run_id=99 run_attempt=1 pr=7 attempts=0 attempt_ms=none "
+	"exit_class=other rc=2 fp_violations=0 markers=unknown foo=bar fp_tier=ratio fp_tier=strict"
+)
+
+
+def test_resolver_terminal_parsed_from_full_logs():
+	full_logs = [
+		{"step_name": "job", "content": f"2026-04-10T12:00:00.1234567Z {_RT_FULL}\n{_RT_EMPTY_MS}\n{_RT_NONE_MS}\n"},
+		# Step-level copy of the same line (different timestamp) counts once.
+		{"step_name": "step", "content": f"2026-04-10T12:00:00.9999999Z {_RT_FULL}\n"},
+		{"step_name": "noise", "content": "\n".join([
+			f"echo '{_RT_FULL}'",
+			"::warning::RESOLVER_TERMINAL exit_class=timeout",
+			"RESOLVER_TERMINAL run_id=1 run_attempt=1 pr=1 attempts=1234 attempt_ms=1 exit_class=timeout rc=1 fp_violations=0 markers=0",
+			"RESOLVER_TERMINAL run_id=1 run_attempt=1 pr=1 attempts=1 attempt_ms=1 exit_class=Bad rc=1 fp_violations=0 markers=0",
+			"RESOLVER_TERMINAL run_id=1 run_attempt=1 pr=1 attempts=1 attempt_ms=1 exit_class=timeout fp_violations=0 markers=0",
+			"RESOLVER_TERMINAL run_id=1 run_attempt=1 pr=1 attempts=1 attempt_ms=1 exit_class=timeout rc=1 fp_violations=0 markers=0 trailing junk!",
+		])},
+	]
+	entries = collector._resolver_terminal_from_full_logs(full_logs)
+	assert entries == [
+		{"pr": 42, "attempts": 3, "exit_class": "fingerprint", "rc": 1, "fp_violations": 7, "markers": 0, "fp_tier": "strict", "integration_sync": "false"},
+		{"pr": None, "attempts": 0, "exit_class": "scope", "rc": 1, "fp_violations": 0, "markers": None},
+		{"pr": 7, "attempts": 0, "exit_class": "other", "rc": 2, "fp_violations": 0, "markers": None, "fp_tier": "ratio"},
+	]
+	assert collector._resolver_terminal_from_full_logs(None) == []
+	many = [{"step_name": "s", "content": "\n".join(
+		f"RESOLVER_TERMINAL run_id={n} run_attempt=1 pr=1 attempts=1 attempt_ms=10 exit_class=timeout rc=1 fp_violations=0 markers=0"
+		for n in range(40)
+	)}]
+	assert len(collector._resolver_terminal_from_full_logs(many)) == collector.RESOLVER_TERMINAL_MAX_PER_RUN
+
+
+def test_apply_resolver_terminal_trust_and_cache():
+	full_logs = [{"step_name": "job", "content": f"2026-04-10T12:00:00.0000000Z {_RT_FULL}\n"}]
+	entries = collector._resolver_terminal_from_full_logs(full_logs)
+	assert entries and entries[0]["exit_class"] == "fingerprint"
+	trusted = {"origin_trust": "trusted"}
+	collector._apply_resolver_terminal_from_full_logs(trusted, full_logs)
+	assert trusted["resolver_terminal"] == entries
+	fork = {"origin_trust": "fork", "resolver_terminal": [{"stale": True}]}
+	collector._apply_resolver_terminal_from_full_logs(fork, full_logs)
+	assert "resolver_terminal" not in fork
+	excluded = {"origin_trust": "trusted", "log_download_status": "excluded_untrusted_origin"}
+	collector._apply_resolver_terminal_from_full_logs(excluded, full_logs)
+	assert "resolver_terminal" not in excluded
+	quiet = {"origin_trust": "trusted"}
+	collector._apply_resolver_terminal_from_full_logs(quiet, [{"step_name": "s", "content": "nothing\n"}])
+	assert "resolver_terminal" not in quiet
+	row = {"origin_trust": "fork", "resolver_terminal": entries}
+	assert collector._apply_untrusted_origin_exclusion(row) is True
+	assert "resolver_terminal" not in row
+	assert collector._cached_resolver_terminal({"resolver_terminal": entries}) == entries
+	assert collector._cached_resolver_terminal({"resolver_terminal": "x"}) is None
+	assert collector._cached_resolver_terminal(None) is None
+
+
+def test_main_resolver_terminal_on_trusted_run_only():
+	log_text = f"2026-04-10T12:00:00.0000000Z {_RT_FULL}\n"
+	rc, report, _fetched, _stderr = _run_main_with_runs(
+		[_api_run(3, "pull_request", "owner/repo")], log_text_by_run={3: log_text},
+	)
+	assert rc == 0
+	assert report["runs"][0]["resolver_terminal"][0]["exit_class"] == "fingerprint"
+	rc, report, fetched, _stderr = _run_main_with_runs(
+		[_api_run(1, "pull_request", "attacker/repo")], log_text_by_run={1: log_text},
+	)
+	assert rc == 0
+	assert fetched == []
+	assert "resolver_terminal" not in report["runs"][0]
+	rc, report, _fetched, _stderr = _run_main_with_runs([_api_run(3, "pull_request", "owner/repo")])
+	assert rc == 0
+	assert "resolver_terminal" not in report["runs"][0]
+
+
 def main() -> int:
 	test_funcs = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
 	passed = 0
