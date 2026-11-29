@@ -5,13 +5,24 @@
   "entry_id": "processed_command_10369_7260527511_approved",
   "issue_number": 10369,
   "metadata": {
+    "branch": "ai/issue-10369",
+    "changed_files": [
+      "changelog.d/wfopt-2026-11-28-2-resolver-terminal-parser.md",
+      "scripts/collect_workflow_logs.py",
+      "tests/test_collect_workflow_logs.py"
+    ],
+    "issue_number": 10369,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/10369",
+    "pr_number": 10371,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/10371",
+    "run_attempt": "1",
+    "run_id": "46295546269",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/46295546269"
   },
   "run_attempt": 1,
   "run_id": "46295546269",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-11-29T18:42:43Z",
+  "status": "completed",
+  "timestamp": "2026-11-29T18:55:48Z",
   "workflow": "implement"
 }
