@@ -59,8 +59,11 @@
 # failed; the push trigger does not retry), no forward-merge run is active
 # (wedged queued runs aside) and no open same-repository
 # auto/forward-merge-stable-* PR carries the tip, the tick dispatches
-# forward-merge-stable-to-main.yml once on refs/heads/main. Any failed read
-# skips the dispatch (fail closed); the next tick tries again.
+# forward-merge-stable-to-main.yml once on refs/heads/main. A failed compare,
+# runs or pulls read skips the dispatch (fail closed); the next tick tries
+# again. A failed per-PR compare only means that PR does not count as
+# carrying the tip, so the tick may dispatch; the workflow's own fallback
+# dedupe then reuses such a PR instead of opening another.
 #
 # Runner-wait check (issue #10037): after every check above and before the
 # dispatch, the script measures the current runner wait as the age of the
