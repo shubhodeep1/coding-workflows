@@ -177,6 +177,27 @@ def test_no_success_in_last_five_runs_is_stale(harness: Harness) -> None:
 	assert "no success in the last 5" in sends[0]
 
 
+def test_runs_read_failed_with_stale_inbox_says_read_failed(harness: Harness) -> None:
+	harness.inbox([("b" * 32, 4)], [])
+	proc = harness.run(FAKE_GH_FAIL="true")
+	assert proc.returncode == 0
+	assert "stale_run=false stale_inbox=true alert=sent" in _result(proc.stdout)
+	sends = harness.send_calls()
+	assert len(sends) == 1
+	assert "Runs: read failed" in sends[0] and "unknown h ago" not in sends[0]
+
+
+def test_inbox_read_failed_with_stale_run_says_read_failed(harness: Harness) -> None:
+	# No bare repository at the remote URL: the inbox fetch fails.
+	harness.success_runs(5)
+	proc = harness.run()
+	assert proc.returncode == 0
+	assert "stale_run=true stale_inbox=false alert=sent" in _result(proc.stdout)
+	sends = harness.send_calls()
+	assert len(sends) == 1
+	assert "Inbox: read unavailable" in sends[0] and "0 unprocessed" not in sends[0]
+
+
 def test_stale_inbox_sends_one_message(harness: Harness) -> None:
 	harness.success_runs(1)
 	harness.inbox([("b" * 32, 4), ("c" * 32, 0.2)], [])

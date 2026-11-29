@@ -299,6 +299,9 @@ PY
 		msg+=$'\n'
 		if [ "${stale_inbox}" = "true" ]; then
 			msg+="- STALE inbox: ${unprocessed} unprocessed record(s) on ${ATW_BRANCH}, oldest ${oldest_age_hours} h old."
+		elif [ "${inbox_outcome}" != "ok" ]; then
+			# unavailable|failed: the 0 / none values are fallbacks, not a count.
+			msg+="- Inbox: read ${inbox_outcome} (see ALERT_TRIAGE_WATCHDOG log)."
 		else
 			msg+="- Inbox (${inbox_outcome}): ${unprocessed} unprocessed record(s), oldest ${oldest_age_hours} h."
 		fi
