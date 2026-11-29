@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nI've decided both questions; output follows.\n\nDECISIONS:\nQ1: A\nQ2: A\n\nRATIONALE:\nQ1: The fix belongs on `main`. `.github/workflows/auto-release-stable.yml` has no checkout `ref:` and runs on a schedule (cron `30 */6 * * *`), so each tick runs the default branch's copy of `scripts/auto_release_stable.sh` (line 64). The `stable` copy in this snapshot does not contain the reporter at all: there is no `stable_release_stale`, `rb_gate_runs_on_tip` or `rb_last_gate` anywhere in `scripts/`, `tests/` or the workflows. Its only related code is the budget count at `:245` (`runs?per_page=30`) and `:271`/`:274`. A fix on `stable` alone (B) would not change the scheduled tick, and the next main-to-stable promotion would conflict with it or overwrite it; that promotion path is the very release path that is stuck. Option C is out because the pipeline opens one PR on one branch. The PR must therefore base on the default branch. If implement can only check out `stable`, where the cited symbols don't exist, it should stop with `BLOCKED:` rather than patch the `stable` copy.\nQ2: Option B would make a human supply run logs and listings, which is a circular answer under the data-provision guard. Option C assumes a transient cause without evidence. The cross-branch 30-run window is a real defect whichever candidate is the cause: the stable copy's `:245` + `:271-276` show the same pattern, with `failed_attempts_on_tip` counted from the shared unfiltered page. The tip-scoped read fails closed with `guard_unavailable` and leaves timeouts, the attempt budget and kill switches unchanged. Its regression test (30+ newer `gate_only` runs on `main`, plus 3 failed runs on the `stable` tip just outside the shared page) shows the before and after: today the tick dispatches and reports `stable_release_stale`; with the fix it skips with `last_gate_failed`.\n\nEXECUTION PLAN (required for any non-letter decision):\n\nESCALATION (required for any ESCALATE decision):",
+  "fingerprint": "001945bb571566dd707f4d0e8c63b11432eade910d352c9108d59311f105691b",
+  "lineage": {
+    "issue_number": 10324,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "46235656359",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46235656359",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10324"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261129070303_c4296c9989",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10324,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "46235656359"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #10324",
+  "timestamps": {
+    "created_at": "2026-11-29T07:03:03Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
