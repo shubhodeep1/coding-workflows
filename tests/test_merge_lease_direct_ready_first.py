@@ -60,11 +60,11 @@ def _free(*, pulls: list[dict] | None = None, gate: str | None = "success", fina
 
 
 def _run(st: dict, *, arg: str = "ready_first", mode: str = "update", env: dict[str, str] | None = None,
-		base_paths: str = "shared.py", side_channel: bool = True) -> tuple[_Harness, int, str]:
+		base_paths: str = "shared.py", side_channel: bool = True, stub: str = "") -> tuple[_Harness, int, str]:
 	h = _Harness(st)
-	prelude = ""
+	prelude = stub
 	if side_channel:
-		prelude = (f"PR_BASE_FRESHNESS_HEAD_SHA={HEAD}\nPR_BASE_FRESHNESS_BASE_REF=main\n"
+		prelude += (f"PR_BASE_FRESHNESS_HEAD_SHA={HEAD}\nPR_BASE_FRESHNESS_BASE_REF=main\n"
 			f"PR_BASE_FRESHNESS_BASE_PATHS=$'{base_paths}'\nPR_BASE_FRESHNESS_OUTCOME=overlap\n")
 	res = h.lib(f'{prelude}_merge_lease_gate 5 main {HEAD} {mode} {arg}; rc=$?; '
 		'echo "rc=$rc outcome=$MERGE_LEASE_OUTCOME reason=$MERGE_LEASE_REASON blocker=$MERGE_LEASE_BLOCKER final=${MERGE_LEASE_FINAL_CI_STATE:-}"',
@@ -204,6 +204,17 @@ class DirectReadyFirst(unittest.TestCase):
 		self.assertIn("outcome=dispatch_failed", out)
 		self.assertIn("outcome=acquired", out)
 		self.assertNotIn(WAIT_LINE, out)
+
+	def test_a_deferred_final_ci_acquires(self) -> None:
+		# The ensure call finds the CI wiring behind a base the side channel
+		# did not cover (outcome=deferred): no run starts, so acquire as before.
+		stub = "_pr_final_ci_wiring_behind_update() { PR_FINAL_CI_WIRING_OUTCOME=held; return 0; }\n"
+		h, rc, out = _run(_free(), stub=stub)
+		self.assertEqual(rc, 0, out)
+		self.assertIn("outcome=deferred reason=ci_wiring_behind", out)
+		self.assertIn("outcome=acquired", out)
+		self.assertNotIn(WAIT_LINE, out)
+		self.assertEqual(_ci_dispatches(h), [])
 
 	def test_a_multi_holder_join_waits_for_its_final_ci(self) -> None:
 		st = _free(pulls=[_pull(5), _pull(9)])
