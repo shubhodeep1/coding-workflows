@@ -1,0 +1,16 @@
+{
+  "discovered_at": "2026-11-29T08:15:13Z",
+  "issue_number": 10303,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 001 as out-of-scope; anchor=tests/test_ci_poll_test_sharding.py:476-491; cited_path=tests/test_ci_poll_test_sharding.py; files_touched=.github/workflows/test-and-mark-stable.yml, changelog.d/10303-alt-model-phase-diagnostics.md, tests/test_test_and_mark_stable_alt_model_phase_diagnostics.py.",
+  "phase": "review_autofix",
+  "pr_number": 10311,
+  "record_id": "lesson_20261129081513_57cd01003e",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "tests/test_ci_poll_test_sharding.py",
+    ".github/workflows/test-and-mark-stable.yml",
+    "changelog.d/10303-alt-model-phase-diagnostics.md",
+    "tests/test_test_and_mark_stable_alt_model_phase_diagnostics.py"
+  ]
+}
