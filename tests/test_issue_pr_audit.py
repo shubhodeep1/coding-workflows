@@ -473,11 +473,23 @@ def test_telegram_decision() -> None:
 # --- shell wrapper ---------------------------------------------------------------
 
 
-def _wrapper(tmp_path: Path, command: str, **env: str) -> subprocess.CompletedProcess[str]:
+def _wrapper(tmp_path: Path, command: str, *, run_script: Path = RUN_SCRIPT, **env: str) -> subprocess.CompletedProcess[str]:
 	run_env = {key: value for key, value in os.environ.items() if not key.startswith(("ISSUE_PR_AUDIT", "GH_", "TG_", "GITHUB_"))}
 	run_env.update({"RUNNER_TEMP": str(tmp_path), "PYTHONDONTWRITEBYTECODE": "1", "GITHUB_REPOSITORY": HOST, "GITHUB_RUN_ID": "77"})
 	run_env.update(env)
-	return subprocess.run(["bash", str(RUN_SCRIPT), command], env=run_env, capture_output=True, text=True, timeout=120)
+	return subprocess.run(["bash", str(run_script), command], env=run_env, capture_output=True, text=True, timeout=120)
+
+
+def _isolated_run_script(tmp_path: Path) -> Path:
+	"""A copy of the wrapper and its helper in a checkout with no committed
+	analysis/issue_pr_audit_state.json. The wrapper reads that repo-relative
+	state, and the daily audit commits last_tg_date = today, so the real
+	checkout made the telegram decision depend on the calendar date."""
+	scripts = tmp_path / "isolated-checkout" / "scripts"
+	scripts.mkdir(parents=True)
+	for name in (RUN_SCRIPT.name, "issue_pr_audit.py"):
+		(scripts / name).write_bytes((RUN_SCRIPT.parent / name).read_bytes())
+	return scripts / RUN_SCRIPT.name
 
 
 def test_wrapper_kill_switch_and_missing_inputs(tmp_path: Path) -> None:
@@ -500,15 +512,16 @@ def test_wrapper_telegram_once_per_day_and_silenced(tmp_path: Path) -> None:
 	work = tmp_path / "issue-pr-audit"
 	work.mkdir()
 	(work / "digest.json").write_text(json.dumps({"blocked": [_blocked_entry("o/a", 1)]}), encoding="utf-8")
-	proc = _wrapper(tmp_path, "telegram", ISSUE_PR_AUDIT_TG_ALREADY_SENT="true")
+	script = _isolated_run_script(tmp_path)
+	proc = _wrapper(tmp_path, "telegram", run_script=script, ISSUE_PR_AUDIT_TG_ALREADY_SENT="true")
 	assert "ISSUE_PR_AUDIT_TG outcome=skipped reason=already_sent_today" in proc.stdout
 	assert "ISSUE_PR_AUDIT_END outcome=degraded" in proc.stdout
-	proc = _wrapper(tmp_path, "telegram", ALERT_MSG_LEVEL="SILENT")
+	proc = _wrapper(tmp_path, "telegram", run_script=script, ALERT_MSG_LEVEL="SILENT")
 	assert "ISSUE_PR_AUDIT_TG outcome=skipped reason=silenced" in proc.stdout
-	proc = _wrapper(tmp_path, "telegram")
+	proc = _wrapper(tmp_path, "telegram", run_script=script)
 	assert "ISSUE_PR_AUDIT_TG outcome=skipped reason=telegram_not_configured" in proc.stdout
 	(work / "digest.json").write_text(json.dumps({"blocked": []}), encoding="utf-8")
-	proc = _wrapper(tmp_path, "telegram")
+	proc = _wrapper(tmp_path, "telegram", run_script=script)
 	assert "ISSUE_PR_AUDIT_TG outcome=skipped reason=empty" in proc.stdout
 
 
