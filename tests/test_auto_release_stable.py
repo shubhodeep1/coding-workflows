@@ -65,6 +65,9 @@ if args[:1] == ["api"]:
             save(); sys.stderr.write("HTTP 502\n"); sys.exit(1)
         if "graphql_response" in state:
             respond(state["graphql_response"])
+        if "graphql_pages" in state:
+            pages = state["graphql_pages"]
+            respond(pages[min(len(state["graphql_calls"]) - 1, len(pages) - 1)])
         respond({"data": {"repository": {"pullRequests": {"pageInfo": {"hasNextPage": False}, "nodes": state.get("ready_prs", [])}}}})
     if path == "user":
         if state.get("user_error"):
@@ -1461,6 +1464,77 @@ def test_earlier_skips_make_no_graphql_read() -> None:
 	assert not final.get("graphql_calls")
 
 
+def test_ready_to_merge_label_on_the_linked_issue_skips_dispatch() -> None:
+	# The pipeline labels linked issues ai:ready-to-merge, not the PR.
+	pr = _ready_pr(gate_minutes_ago=None)
+	pr["closingIssuesReferences"] = {"nodes": [{"labels": {"nodes": [{"name": "ai:ready-to-merge"}]},
+		"timelineItems": {"nodes": [{"createdAt": _minutes_ago(40), "label": {"name": "ai:ready-to-merge"}}]}}]}
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final = _run(Path(tmp), _dispatching_state(ready_prs=[pr]))
+	assert proc.returncode == 0, proc.stderr
+	assert "AUTO_RELEASE_SKIPPED reason=ready_pr_pending pr=10311" in proc.stdout
+	assert "signal=label ready_age_min=40 " in proc.stdout
+	assert not final.get("dispatches")
+	assert "closingIssuesReferences" in final["graphql_calls"][0]["query"]
+
+
+def test_armed_auto_merge_skips_dispatch() -> None:
+	# GitHub completes an armed auto-merge without passing the merge hold.
+	pr = _ready_pr(gate_minutes_ago=None)
+	pr["autoMergeRequest"] = {"enabledAt": _minutes_ago(25)}
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final = _run(Path(tmp), _dispatching_state(ready_prs=[pr]))
+	assert "AUTO_RELEASE_SKIPPED reason=ready_pr_pending pr=10311" in proc.stdout
+	assert "signal=auto_merge ready_age_min=25 " in proc.stdout
+	assert not final.get("dispatches")
+
+
+def test_reposted_head_gate_cannot_reset_the_bound() -> None:
+	# Every review round re-posts head-gate success on the same head; the head
+	# commit's committedDate anchors the age, so the bound still ends the hold.
+	pr = _ready_pr(gate_minutes_ago=5)
+	pr["commits"]["nodes"][0]["commit"]["committedDate"] = _minutes_ago(7 * 60)
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final = _run(Path(tmp), _dispatching_state(ready_prs=[pr]))
+	assert proc.returncode == 0, proc.stderr
+	assert "AUTO_RELEASE_READY_PR_CHECK outcome=bound_reached pr=10311 ready_age_hours=7 max=6" in proc.stdout
+	assert "ready_pr_pending" not in proc.stdout
+	assert len(final["dispatches"]) == 1
+	# A head committed after the status (clock skew) keeps the status time.
+	pr["commits"]["nodes"][0]["commit"]["committedDate"] = _minutes_ago(1)
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final = _run(Path(tmp), _dispatching_state(ready_prs=[pr]))
+	assert "signal=head_gate ready_age_min=5 " in proc.stdout
+	assert not final.get("dispatches")
+
+
+def _page(nodes: list[dict], *, has_next: bool, cursor: str | None = None) -> dict:
+	return {"data": {"repository": {"pullRequests": {"pageInfo": {"hasNextPage": has_next, "endCursor": cursor}, "nodes": nodes}}}}
+
+
+def test_ready_pr_on_a_later_page_skips_dispatch() -> None:
+	idle = _ready_pr(10, gate_minutes_ago=None)
+	pages = [_page([idle], has_next=True, cursor="Y3Vyc29yOjUw"), _page([_ready_pr(10311)], has_next=False)]
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final = _run(Path(tmp), _dispatching_state(graphql_pages=pages))
+	assert "AUTO_RELEASE_SKIPPED reason=ready_pr_pending pr=10311" in proc.stdout
+	assert not final.get("dispatches")
+	assert len(final["graphql_calls"]) == 2
+	assert "after" not in final["graphql_calls"][0]
+	assert final["graphql_calls"][1]["after"] == "Y3Vyc29yOjUw"
+
+
+def test_ready_pr_listing_paging_is_bounded() -> None:
+	idle = _ready_pr(10, gate_minutes_ago=None)
+	pages = [_page([idle], has_next=True, cursor="Y3Vyc29y")]
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final = _run(Path(tmp), _dispatching_state(graphql_pages=pages))
+	assert len(final["graphql_calls"]) == 4
+	assert "::warning::AUTO_RELEASE_READY_PR_CHECK listing truncated after 4 page(s)" in proc.stdout
+	assert "AUTO_RELEASE_READY_PR_CHECK outcome=clear open_prs=4 ready=0 truncated=true" in proc.stdout
+	assert len(final["dispatches"]) == 1
+
+
 STALE_RUN = 46234788999
 
 
@@ -1483,6 +1557,29 @@ def test_stale_tip_retry_excludes_verified_run() -> None:
 	assert "release_in_flight" not in proc.stdout
 	assert f"AUTO_RELEASE_DISPATCHED sha={TIP}" in proc.stdout
 	assert final["window_jobs_reads"] == [f"repos/owner/repo/actions/runs/{STALE_RUN}/jobs?per_page=100"]
+
+
+def test_stale_tip_retry_accepts_an_in_progress_release_job_with_the_failed_stale_tip_step() -> None:
+	# The dispatch comes from the release job's own last step, so the job is
+	# usually still in_progress when the tick reads it.
+	for step_name in ("Assemble changelog fragments", "Tag version and update stable pointer"):
+		jobs = _release_job("in_progress", None)
+		jobs[1]["steps"] = [{"name": "Set up job", "status": "completed", "conclusion": "success"},
+			{"name": step_name, "status": "completed", "conclusion": "failure"},
+			{"name": "Retry the release check after a stale tip", "status": "in_progress", "conclusion": None}]
+		state = _dispatching_state(runs=[_stale_gate()], window_jobs={str(STALE_RUN): jobs})
+		with tempfile.TemporaryDirectory() as tmp:
+			proc, final = _run(Path(tmp), state, env={"AUTO_RELEASE_STALE_TIP_RUN_ID": str(STALE_RUN)})
+		assert f"AUTO_RELEASE_STALE_TIP_RETRY outcome=excluded run={STALE_RUN}" in proc.stdout, step_name
+		assert len(final["dispatches"]) == 1, step_name
+	# A failed step elsewhere in a running release job does not verify it.
+	jobs = _release_job("in_progress", None)
+	jobs[1]["steps"] = [{"name": "Create GitHub Release", "status": "completed", "conclusion": "failure"}]
+	state = _dispatching_state(runs=[_stale_gate()], window_jobs={str(STALE_RUN): jobs})
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final = _run(Path(tmp), state, env={"AUTO_RELEASE_STALE_TIP_RUN_ID": str(STALE_RUN)})
+	assert "reason=release_not_failed" in proc.stdout
+	assert not final.get("dispatches")
 
 
 def test_stale_tip_retry_still_counts_other_active_runs() -> None:

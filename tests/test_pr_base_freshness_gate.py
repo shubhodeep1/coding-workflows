@@ -1506,6 +1506,31 @@ class ReleaseGateMergeHold(unittest.TestCase):
 		self.assertEqual(rc, 1, out)
 		self.assertIn("RELEASE_GATE_MERGE_HOLD_BRANCH must match", out)
 
+	def test_merge_train_cache_is_reused_without_a_read(self) -> None:
+		# §14: the merge-train tick's in-flight listing (_MT_LEASE_RUNS_JSON,
+		# repository-wide, every run carries its own path) answers the hold.
+		other = _gate_run(20, "in_progress", 10)
+		other["path"] = ".github/workflows/ci.yml"
+		cache = json.dumps([other, _gate_run(21, "queued", 12)])
+		rc, out, calls = _hold_gate(gate_runs_json="", env={"_MT_LEASE_RUNS_STATE": "ok", "_MT_LEASE_RUNS_JSON": cache})
+		self.assertEqual(rc, 1, out)
+		self.assertIn("RELEASE_GATE_MERGE_HOLD outcome=deferred pr=7", out)
+		self.assertIn("gate_run=21 gate_age_min=12", out)
+		self.assertEqual(_gate_reads(calls), [])
+		# A cached run of another workflow, or one without a path, does not hold.
+		pathless = _gate_run(22, "in_progress", 10)
+		del pathless["path"]
+		rc, out, calls = _hold_gate(gate_runs_json="", env={"_MT_LEASE_RUNS_STATE": "ok",
+			"_MT_LEASE_RUNS_JSON": json.dumps([other, pathless])})
+		self.assertEqual(rc, 0, out)
+		self.assertIn("RELEASE_GATE_MERGE_HOLD outcome=clear pr=7 base=stable", out)
+		self.assertEqual(_gate_reads(calls), [])
+		# An unfilled cache falls back to the one workflow-scoped read.
+		rc, out, calls = _hold_gate([_gate_run(23, "in_progress", 10)], env={"_MT_LEASE_RUNS_STATE": "failed", "_MT_LEASE_RUNS_JSON": cache})
+		self.assertEqual(rc, 1, out)
+		self.assertIn("gate_run=23", out)
+		self.assertEqual(len(_gate_reads(calls)), 1)
+
 	def test_enable_auto_merge_maps_the_hold_to_its_own_reason(self) -> None:
 		text = ENABLE_AUTO_MERGE.read_text(encoding="utf-8")
 		start = text.index("base_freshness_defer_reason()")

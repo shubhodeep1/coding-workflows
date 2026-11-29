@@ -32292,6 +32292,17 @@ STALL_EOF
           echo "  [standalone-stall] Issue #${issue_num}: PR #${merge_pr} waits for the merge lease (PR #${MERGE_LEASE_BLOCKER:-?}); not counting a recovery attempt."
           echo "STANDALONE_STALL_MERGE issue=${issue_num} pr=${merge_pr} head=${_std_merge_log_head} outcome=lease_wait reason=merge_lease_wait"
           STALL_RECOVERY_EFFECTIVE_ACTION="attempt_merge_skipped_merge_lease_wait"
+        elif [ "${PR_BASE_FRESHNESS_OUTCOME:-}" = "release_gate_hold" ]; then
+          # Issue #10344: a release-mode gate for the base is in flight and
+          # _pr_base_fresh_for_merge holds the merge by design (bounded by
+          # RELEASE_GATE_MERGE_HOLD_MAX_MINUTES); a later poll retries, so
+          # the recovery budget is not spent and no refusal is notified.
+          if [ "${merge_required_checks_on}" = "true" ]; then
+            echo "STALL_MERGE_REFUSAL issue=${issue_num} pr=${merge_pr} head=${merge_head_sha:-unknown} reason=${STALL_MERGE_REFUSAL_REASON:-base_not_fresh}"
+          fi
+          echo "  [standalone-stall] Issue #${issue_num}: PR #${merge_pr} waits for the release gate on its base; not counting a recovery attempt."
+          echo "STANDALONE_STALL_MERGE issue=${issue_num} pr=${merge_pr} head=${_std_merge_log_head} outcome=release_gate_hold reason=release_gate_active"
+          STALL_RECOVERY_EFFECTIVE_ACTION="attempt_merge_skipped_release_gate_hold"
         elif [ "${merge_required_checks_on}" = "true" ] && [ -n "${STALL_MERGE_REFUSAL_REASON:-}" ]; then
           # Issue #9732: record the first refusal. A wait that timed out
           # because final CI is in flight is not a failed merge (the next

@@ -58,6 +58,9 @@ _pr_base_fresh_for_merge() {
     PR_BASE_FRESHNESS_OUTCOME="lease_wait"
     MERGE_LEASE_BLOCKER=12
   fi
+  if [ "${FRESH_RELEASE_GATE_HOLD:-false}" = true ]; then
+    PR_BASE_FRESHNESS_OUTCOME="release_gate_hold"
+  fi
   return "${FRESH_RC}"
 }
 _orch_squash_merge_bound() {
@@ -85,13 +88,14 @@ printf 'INCREMENT=%s\\n' "${STALL_RECOVERY_SHOULD_INCREMENT}"
 
 
 def _run(tmp_path: Path, *, pr_json: dict, checks_rc: int = 0, fresh_rc: int = 0, merge_rc: int = 0,
-		lease_wait: bool = False) -> dict:
+		lease_wait: bool = False, release_gate_hold: bool = False) -> dict:
 	calls_file = tmp_path / "calls.txt"
 	notify_file = tmp_path / "notify.txt"
 	script = SCRIPT_TEMPLATE.replace("__ARM__", _arm_text())
 	env = {**os.environ, "STUB_PR_NUM": "42", "STUB_PR_JSON": json.dumps(pr_json),
 		"CHECKS_RC": str(checks_rc), "FRESH_RC": str(fresh_rc), "MERGE_RC": str(merge_rc),
 		"FRESH_LEASE_WAIT": "true" if lease_wait else "false", "MERGE_OUTCOME": "merged",
+		"FRESH_RELEASE_GATE_HOLD": "true" if release_gate_hold else "false",
 		"CALLS_FILE": str(calls_file), "NOTIFY_FILE": str(notify_file)}
 	result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=False, env=env)
 	assert result.returncode == 0, result.stderr + result.stdout
@@ -156,6 +160,18 @@ def test_lease_wait_does_not_increment(tmp_path: Path) -> None:
 	assert result["notify"] == ""
 	assert result["calls"] == GATES[:2]
 	assert result["log"] == [f"STANDALONE_STALL_MERGE issue=7 pr=42 head={GOOD_SHA} outcome=lease_wait reason=merge_lease_wait"]
+
+
+@pytest.mark.skipif(shutil.which("jq") is None, reason="jq is required for PR JSON parsing")
+def test_release_gate_hold_does_not_increment(tmp_path: Path) -> None:
+	# Issue #10344: the release-gate merge hold defers by design, like the lease wait.
+	result = _run(tmp_path, pr_json=_pr(), fresh_rc=1, release_gate_hold=True)
+	assert result["values"]["EFFECTIVE"] == "attempt_merge_skipped_release_gate_hold"
+	assert result["values"]["INCREMENT"] in ("", "false")
+	assert result["values"]["TOOK_ACTION"] == ""
+	assert result["notify"] == ""
+	assert result["calls"] == GATES[:2]
+	assert result["log"] == [f"STANDALONE_STALL_MERGE issue=7 pr=42 head={GOOD_SHA} outcome=release_gate_hold reason=release_gate_active"]
 
 
 def test_log_prefix_registered() -> None:

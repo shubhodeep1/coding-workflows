@@ -55,15 +55,21 @@
 #   AUTO_RELEASE_DISPATCHED sha=<tip>
 #
 # Ready-PR check (issue #10344): the last check before the dispatch, so it
-# costs one GraphQL read only on the path that would otherwise dispatch. A
-# pull request counts as ready when it is not a draft and either its head
-# commit (oid == headRefOid) has ai-review/head-gate SUCCESS (ready since
-# that status's createdAt) or it carries ai:ready-to-merge (ready since the
-# newest labelled event for that label); with both, the newer time counts.
+# costs one GraphQL read per 50 open pull requests (at most 4) only on the
+# path that would otherwise dispatch. A pull request counts as ready when it
+# is not a draft and its head commit (oid == headRefOid) has
+# ai-review/head-gate SUCCESS (that status's createdAt), it or a linked issue
+# (closingIssuesReferences, where the pipeline puts the label) carries
+# ai:ready-to-merge (the newest labelled event for that label), or it has an
+# armed auto-merge (autoMergeRequest.enabledAt; GitHub merges it without
+# passing the merge hold). The newest signal is named; the PR is ready since
+# the older of that signal's time and the head commit's committedDate, so a
+# review round that re-posts the head-gate status cannot reset the age.
 # A ready PR older than the bound, or with no readable time, does not hold
 # the tick (AUTO_RELEASE_READY_PR_CHECK outcome=bound_reached), so a stuck PR
 # delays a release by at most one bound. Fail open: a failed or malformed
-# read dispatches as before (AUTO_RELEASE_READY_PR_CHECK outcome=read_failed).
+# read dispatches as before (AUTO_RELEASE_READY_PR_CHECK outcome=read_failed);
+# a listing longer than 4 pages warns and the pages read decide (truncated=true).
 #
 # Stale-tip retry (issue #10344): the release job of test-and-mark-stable.yml
 # dispatches this workflow with stale_tip_run_id=<its run id> after it
@@ -71,7 +77,9 @@
 # (its notify job runs after release), so it would hold this tick with
 # release_in_flight. The tick leaves exactly that run out of the in-flight
 # count, and only when it is listed active on the release branch and one
-# jobs read shows its `release` job completed with conclusion failure
+# jobs read shows its `release` job completed with conclusion failure, or
+# still running with a failed "Assemble changelog fragments" or "Tag version
+# and update stable pointer" step (the two RELEASE_STALE_TIP exits)
 # (AUTO_RELEASE_STALE_TIP_RETRY outcome=excluded). Anything else counts the
 # run as before (outcome=not_excluded reason=<r>; fail closed). Every other
 # guard still applies.
@@ -160,7 +168,7 @@
 # AUTO_RELEASE_STABLE_FIXTURE_CLEANUP_MAX). The gate-run listing already
 # fetched answers "is that run completed", so no run is read again.
 # Only on the path that would dispatch, with the ready-PR check on: +1
-# GraphQL read (open pull requests into the release branch, first 50).
+# GraphQL read per 50 open pull requests into the release branch (at most 4).
 # Only when AUTO_RELEASE_STALE_TIP_RUN_ID names a run listed active on the
 # release branch: +1 jobs read for that run.
 #
@@ -772,7 +780,14 @@ if [ -n "${AUTO_RELEASE_STALE_TIP_RUN_ID}" ]; then
 			if ! stale_tip_jobs="$(gh_retry gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${AUTO_RELEASE_STALE_TIP_RUN_ID}/jobs?per_page=100" 2>/dev/null)" \
 				|| ! printf '%s' "${stale_tip_jobs}" | jq -e '(.jobs | type) == "array"' >/dev/null 2>&1; then
 				stale_tip_reason="jobs_unreadable"
-			elif printf '%s' "${stale_tip_jobs}" | jq -e '[.jobs[] | select(type == "object" and .name == "release" and .status == "completed" and .conclusion == "failure")] | length > 0' >/dev/null 2>&1; then
+			# The dispatch comes from the release job's own last step, so that
+			# job is often still in_progress: a failed step of one of the two
+			# steps that exit RELEASE_STALE_TIP also verifies it (later
+			# publishing steps are skipped after a failure).
+			elif printf '%s' "${stale_tip_jobs}" | jq -e '[.jobs[] | select(type == "object" and .name == "release")
+				| select((.status == "completed" and .conclusion == "failure")
+					or ([.steps[]? | select(type == "object" and .conclusion == "failure"
+						and (((.name // "") | tostring) as $n | $n == "Assemble changelog fragments" or $n == "Tag version and update stable pointer"))] | length > 0))] | length > 0' >/dev/null 2>&1; then
 				stale_tip_excluded_run="${AUTO_RELEASE_STALE_TIP_RUN_ID}"
 			else
 				stale_tip_reason="release_not_failed"
@@ -993,37 +1008,67 @@ fi
 # would move the tip under a gate started now (RELEASE_STALE_TIP).
 auto_release_ready_pr_check()
 {
-	local rp_owner="${GITHUB_REPOSITORY%%/*}" rp_name="${GITHUB_REPOSITORY#*/}" rp_query rp_json="" rp_rows="" rp_open="" rp_truncated=""
+	local rp_owner="${GITHUB_REPOSITORY%%/*}" rp_name="${GITHUB_REPOSITORY#*/}" rp_query rp_json="" rp_rows="" rp_open="" rp_truncated="false"
 	local rp_number rp_head rp_signal rp_epoch rp_now rp_age_min rp_max_min rp_ready=0
+	local rp_nodes="[]" rp_page_nodes="" rp_after="" rp_page=0 rp_has_next="" rp_max_pages=4
+	local -a rp_after_args=()
 	if [ "${AUTO_RELEASE_STABLE_READY_PR_MAX_HOURS}" -eq 0 ]; then
 		echo "AUTO_RELEASE_READY_PR_CHECK outcome=disabled"
 		return 0
 	fi
-	rp_query='query($owner: String!, $name: String!, $branch: String!) { repository(owner: $owner, name: $name) { pullRequests(states: OPEN, baseRefName: $branch, first: 50) { pageInfo { hasNextPage } nodes { number isDraft headRefOid labels(first: 50) { nodes { name } } timelineItems(itemTypes: [LABELED_EVENT], last: 20) { nodes { ... on LabeledEvent { createdAt label { name } } } } commits(last: 1) { nodes { commit { oid status { context(name: "ai-review/head-gate") { state createdAt } } } } } } } } }'
-	if ! rp_json="$(gh_retry gh api graphql -f query="${rp_query}" -f owner="${rp_owner}" -f name="${rp_name}" -f branch="${AUTO_RELEASE_STABLE_BRANCH}" 2>/dev/null)" \
-		|| ! rp_open="$(printf '%s' "${rp_json}" | jq -er '.data.repository.pullRequests.nodes | if type == "array" then length else error("no nodes") end' 2>/dev/null)"; then
-		echo "::warning::AUTO_RELEASE_READY_PR_CHECK outcome=read_failed — dispatching without the ready-PR check."
-		return 0
-	fi
-	rp_truncated="$(printf '%s' "${rp_json}" | jq -r 'if .data.repository.pullRequests.pageInfo.hasNextPage == true then "true" else "false" end' 2>/dev/null || echo false)"
+	# Signals per open pull request: the head commit's ai-review/head-gate
+	# status, ai:ready-to-merge on the PR or on a linked issue (the pipeline
+	# labels linked issues), and an armed auto-merge (GitHub merges it by
+	# itself, without passing the merge hold). committedDate anchors the age.
+	rp_query='query($owner: String!, $name: String!, $branch: String!, $after: String) { repository(owner: $owner, name: $name) { pullRequests(states: OPEN, baseRefName: $branch, first: 50, after: $after) { pageInfo { hasNextPage endCursor } nodes { number isDraft headRefOid autoMergeRequest { enabledAt } labels(first: 50) { nodes { name } } timelineItems(itemTypes: [LABELED_EVENT], last: 20) { nodes { ... on LabeledEvent { createdAt label { name } } } } closingIssuesReferences(first: 5) { nodes { labels(first: 50) { nodes { name } } timelineItems(itemTypes: [LABELED_EVENT], last: 20) { nodes { ... on LabeledEvent { createdAt label { name } } } } } } commits(last: 1) { nodes { commit { oid committedDate status { context(name: "ai-review/head-gate") { state createdAt } } } } } } } } }'
+	# Bounded paging: at most rp_max_pages pages of 50 (one read each); past
+	# that the listing is reported truncated and the pages read decide.
+	while :; do
+		rp_page=$((rp_page + 1))
+		rp_after_args=()
+		[ -z "${rp_after}" ] || rp_after_args=(-f after="${rp_after}")
+		if ! rp_json="$(gh_retry gh api graphql -f query="${rp_query}" -f owner="${rp_owner}" -f name="${rp_name}" -f branch="${AUTO_RELEASE_STABLE_BRANCH}" ${rp_after_args[@]+"${rp_after_args[@]}"} 2>/dev/null)" \
+			|| ! rp_page_nodes="$(printf '%s' "${rp_json}" | jq -ec '.data.repository.pullRequests.nodes | if type == "array" then . else error("no nodes") end' 2>/dev/null)" \
+			|| ! rp_nodes="$(printf '%s\n%s\n' "${rp_nodes}" "${rp_page_nodes}" | jq -cs '.[0] + .[1]' 2>/dev/null)"; then
+			echo "::warning::AUTO_RELEASE_READY_PR_CHECK outcome=read_failed page=${rp_page} — dispatching without the ready-PR check."
+			return 0
+		fi
+		rp_has_next="$(printf '%s' "${rp_json}" | jq -r 'if .data.repository.pullRequests.pageInfo.hasNextPage == true then "true" else "false" end' 2>/dev/null || echo false)"
+		[ "${rp_has_next}" = "true" ] || break
+		rp_after="$(printf '%s' "${rp_json}" | jq -r '.data.repository.pullRequests.pageInfo.endCursor // empty | strings' 2>/dev/null || true)"
+		if [ "${rp_page}" -ge "${rp_max_pages}" ] || ! [[ "${rp_after}" =~ ^[A-Za-z0-9+/=_:-]{1,200}$ ]]; then
+			rp_truncated="true"
+			echo "::warning::AUTO_RELEASE_READY_PR_CHECK listing truncated after ${rp_page} page(s); pull requests past it are not checked."
+			break
+		fi
+	done
+	rp_open="$(printf '%s' "${rp_nodes}" | jq -r 'length' 2>/dev/null || echo 0)"
 	# One row per ready PR: number, head oid, signal, ready epoch ("-" when
 	# no time is readable). Only numbers, SHAs and fixed tokens are printed.
-	rp_rows="$(printf '%s' "${rp_json}" | jq -r '
+	# The signal named is the newest; the ready epoch is the older of that
+	# signal's time and the head commit's committedDate, so a review round
+	# that re-posts the head-gate status on the same head cannot reset the
+	# age, and the bound still ends the hold.
+	rp_rows="$(printf '%s' "${rp_nodes}" | jq -r '
 		def ts: if type == "string" then (sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601? // null) else null end;
-		.data.repository.pullRequests.nodes[]? | select(type == "object" and (.isDraft != true))
+		def label_time: if ([.labels.nodes[]?.name] | index("ai:ready-to-merge")) != null
+			then [([.timelineItems.nodes[]? | select((.label.name // "") == "ai:ready-to-merge") | (.createdAt | ts) | select(. != null)] | max)]
+			else [] end;
+		.[]? | select(type == "object" and (.isDraft != true))
 		| select((.number | type) == "number" and ((.headRefOid // "") | tostring | test("^[0-9a-f]{40}$")))
 		| (.commits.nodes[0].commit // {}) as $c
-		| (if ($c.oid // "") == .headRefOid and ($c.status.context.state // "") == "SUCCESS" then [($c.status.context.createdAt | ts)] else [] end) as $hg
-		| (if ([.labels.nodes[]?.name] | index("ai:ready-to-merge")) != null
-			then [([.timelineItems.nodes[]? | select((.label.name // "") == "ai:ready-to-merge") | (.createdAt | ts) | select(. != null)] | max)]
-			else [] end) as $lb
-		| select(($hg | length) > 0 or ($lb | length) > 0)
-		| ($hg[0] // null) as $hgt | ($lb[0] // null) as $lbt
-		| (if $hgt != null and ($lbt == null or $hgt >= $lbt) then ["head_gate", $hgt]
-			elif $lbt != null then ["label", $lbt]
-			elif ($hg | length) > 0 then ["head_gate", null]
-			else ["label", null] end) as $sig
-		| "\(.number)\t\(.headRefOid)\t\($sig[0])\t\(if $sig[1] == null then "-" else ($sig[1] | floor | tostring) end)"' 2>/dev/null)" || {
+		| (($c.oid // "") == .headRefOid) as $on_head
+		| (if $on_head and ($c.status.context.state // "") == "SUCCESS" then [["head_gate", ($c.status.context.createdAt | ts)]] else [] end) as $hg
+		| ([(., (.closingIssuesReferences.nodes[]? | select(type == "object"))) | label_time[]]) as $lbs
+		| (if ($lbs | length) > 0 then [["label", ($lbs | max)]] else [] end) as $lb
+		| (if (.autoMergeRequest | type) == "object" then [["auto_merge", (.autoMergeRequest.enabledAt | ts)]] else [] end) as $am
+		| ($hg + $lb + $am) as $sigs
+		| select(($sigs | length) > 0)
+		| ([$sigs[] | .[1] | select(. != null)] | max) as $newest
+		| ((if $newest == null then null else [$sigs[] | select(.[1] == $newest)] | first end) // $sigs[0]) as $sig
+		| (if $on_head then ($c.committedDate | ts) else null end) as $ct
+		| ([$sig[1], $ct] | map(select(. != null)) | min) as $ep
+		| "\(.number)\t\(.headRefOid)\t\($sig[0])\t\(if $ep == null then "-" else ($ep | floor | tostring) end)"' 2>/dev/null)" || {
 		echo "::warning::AUTO_RELEASE_READY_PR_CHECK outcome=read_failed — dispatching without the ready-PR check."
 		return 0
 	}

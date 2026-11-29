@@ -1532,18 +1532,30 @@ _pr_release_gate_merge_hold()
 		echo "::warning::RELEASE_GATE_MERGE_HOLD outcome=runs_unreadable pr=${rgmh_pr} base=${rgmh_base} reason=repo_unknown"
 		return 1
 	fi
-	# §14: no run listing exists on the review_enable_auto_merge.sh path, and
-	# the merge-train cache (_MT_LEASE_RUNS_JSON) is filled only on some ticks
-	# (#10266), so this one read is needed. It is made only for pull requests
-	# into the release branch with the hold on.
-	rgmh_runs="$(gh_retry _safe_gh_jq "repos/${rgmh_repo}/actions/workflows/test-and-mark-stable.yml/runs?branch=${rgmh_base}&per_page=20" 2>/dev/null)" || rgmh_runs=""
-	# The listing is workflow-scoped, so a run without `.path` belongs to it.
-	rgmh_filtered="$(printf '%s' "${rgmh_runs}" | jq -c --arg branch "${rgmh_base}" '
+	# §14: reuse the in-flight run listing the merge-train tick already read
+	# (_MT_LEASE_RUNS_JSON when _MT_LEASE_RUNS_STATE=ok: every in-flight run
+	# of the repository with id, status, head_branch, display_title, path and
+	# created_at), so the resume path makes no extra read. No such listing
+	# exists on the review_enable_auto_merge.sh path, and the merge-train
+	# cache is filled only on some ticks (#10266), so otherwise this one read
+	# is made, only for pull requests into the release branch with the hold on.
+	local rgmh_scoped="true"
+	if [ "${_MT_LEASE_RUNS_STATE:-}" = "ok" ] && [ -n "${_MT_LEASE_RUNS_JSON:-}" ] \
+		&& printf '%s' "${_MT_LEASE_RUNS_JSON}" | jq -e 'type == "array"' >/dev/null 2>&1; then
+		rgmh_runs="$(printf '%s' "${_MT_LEASE_RUNS_JSON}" | jq -c '{workflow_runs: .}' 2>/dev/null)" || rgmh_runs=""
+		rgmh_scoped="false"
+	else
+		rgmh_runs="$(gh_retry _safe_gh_jq "repos/${rgmh_repo}/actions/workflows/test-and-mark-stable.yml/runs?branch=${rgmh_base}&per_page=20" 2>/dev/null)" || rgmh_runs=""
+	fi
+	# A workflow-scoped listing's run without `.path` belongs to the gate; a
+	# repository-wide cached listing's run must name its own `.path`.
+	rgmh_filtered="$(printf '%s' "${rgmh_runs}" | jq -c --arg branch "${rgmh_base}" --arg scoped "${rgmh_scoped}" '
 		if type == "object" and ((.workflow_runs // null) | type) == "array" then
 			{workflow_runs: [.workflow_runs[] | select(type == "object")
 				| select(((.head_branch // "") | tostring) == $branch)
 				| select(((.display_title // .name // "") | tostring) as $t
 					| ($t | contains("[cycle:") | not) and ($t | endswith(" [gate_only]") | not) and ($t | endswith(" [dry_run]") | not))
+				| select($scoped == "true" or ((.path // "") | tostring) != "")
 				| .path = ((.path // ".github/workflows/test-and-mark-stable.yml") | tostring)]}
 		else error("not a run listing") end' 2>/dev/null)" || rgmh_filtered=""
 	if [ -z "${rgmh_filtered}" ]; then
