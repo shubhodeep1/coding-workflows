@@ -323,6 +323,32 @@ def test_unseeded_free_lease_tick_makes_no_listing_for_the_hold() -> None:
 	assert not any("actions/runs?status=" in c for c in h.calls), h.calls
 
 
+def test_healthy_holder_tick_gate_hold_without_tick_listing() -> None:
+	# Issue #10339: a healthy (fresh) holder makes no active-runs listing, so
+	# the tick has no cache to read and the hold fails open (runs_unread).
+	# Only a cache seeded in this tick is trusted; a stale, unseeded
+	# MT_INFLIGHT_RUNS_ALL_JSON is ignored, and no listing is added.
+	env = {**FCI, "MERGE_LEASE_MAX_HOLDERS": "2", "GATE_CACHE": _gate_cache()}
+	for prelude in ("", '_MT_LEASE_RUNS_STATE=""; MT_INFLIGHT_RUNS_ALL_JSON="${GATE_CACHE}"'):
+		st = _held(_pull(4), [_pull(5)])
+		st["active_runs"] = json.loads(_gate_cache())
+		h, out = _tick(st, env, prelude=prelude)
+		assert "pr=5 base=main mode=tick outcome=skipped reason=final_ci_pending" in out, (prelude, out)
+		assert out.count("RELEASE_GATE_FINAL_CI_HOLD outcome=runs_unread") == 1, (prelude, out)
+		assert "outcome=deferred" not in out, (prelude, out)
+		assert len(_ci_dispatches(h)) == 1, prelude
+		assert not any("actions/runs?status=" in c for c in h.calls), (prelude, h.calls)
+	# A cache the release pass seeded in this tick holds the dispatch.
+	st = _held(_pull(4), [_pull(5)])
+	st["active_runs"] = json.loads(_gate_cache())
+	prelude = '_MT_LEASE_RUNS_SEEDED=1; _MT_LEASE_RUNS_STATE=ok; _MT_LEASE_RUNS_JSON="${GATE_CACHE}"'
+	h, out = _tick(st, env, prelude=prelude)
+	assert out.count("RELEASE_GATE_FINAL_CI_HOLD outcome=deferred") == 1, out
+	assert _ci_dispatches(h) == []
+	assert WAIT in h.state["labels"]["5"]
+	assert "pr=4" in h.record()
+
+
 class ConflictRelease(unittest.TestCase):
 	def test_conflicting_holder_is_released_once(self) -> None:
 		st = _held(dict(_pull(4), mergeable=False, mergeable_state="dirty"), [_pull(5)])
