@@ -1,0 +1,17 @@
+{
+  "discovered_at": "2026-11-29T02:25:30Z",
+  "issue_number": 10303,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 001 as out-of-scope; anchor=tests/test_ci_poll_test_sharding.py:479-484; cited_path=.github/workflows/mark-stable.yml; files_touched=.github/workflows/test-and-mark-stable.yml, changelog.d/10303-stable-release-gate-budgets.md, tests/test_ci_poll_test_sharding.py, tests/test_validation_refresh_workflow_contract.py.",
+  "phase": "review_autofix",
+  "pr_number": 10305,
+  "record_id": "lesson_20261129022530_8b50bb5f69",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    ".github/workflows/mark-stable.yml",
+    "tests/test_ci_poll_test_sharding.py",
+    ".github/workflows/test-and-mark-stable.yml",
+    "changelog.d/10303-stable-release-gate-budgets.md",
+    "tests/test_validation_refresh_workflow_contract.py"
+  ]
+}
