@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.9,
+  "details": "Implementation Plan\n\n## Implementation plan for issue #10325\n\nPlanning ref: `main` at `1b2fa827b955508381e26d590d57fe7ce5b4f2fc`. The integration branch mismatch line reads `unknown`, not `true`, so it is not a blocker.\n\n## Files likely to change\n- `tests/e2e_smoke_canary.txt`\n\n## Acceptance\nACCEPTANCE: check validate-scripts\nACCEPTANCE: post-merge none: a canary text file that no workflow runs after merge\n\n## Functions or modules to implement\nNone. This is a data-file edit only.\n\n## Data structures affected\n`tests/e2e_smoke_canary.txt` currently holds two lines:\n```\nstatus: ok\ndecompose-run: 41445772297\n```\nAfter the change it must hold exactly these three lines, with LF line endings and one trailing newline after the last line (the usual convention for text files in this repo):\n```\nstatus: ok\nrun_id: alt-46234788999\nupdated-by: ai-pipeline\n```\nThe line `decompose-run: 41445772297` is removed.\n\n## API or interface changes\nNone.\n\n## Decisions\n### D1 \u2014 Replace the whole file instead of editing lines\n- Chosen: overwrite the file with exactly the three lines the issue specifies.\n- Alternatives considered: keep the `decompose-run` line and add the two new lines.\n- Why: the issue says the content must be \"exactly\" those three lines.\n\n## Security considerations\n- No trust boundary, endpoint, secret or external input is touched.\n- The file is static test data. No abuse case applies.\n\n## Potential risks or edge cases\n- Several tests mention `tests/e2e_smoke_canary.txt` by path, for example `tests/test_review_autofix_smoke_editor_override.py` and `tests/test_promote_main_cycle.py`. I expect they use only the path as a smoke target, not the file's contents, but I did not check each one; CI on the PR will show it.\n- The file must not end up with extra blank lines or CRLF line endings.\n\n## Testing considerations\n- Compare the file byte-for-byte against the expected three lines, for example with `printf 'status: ok\\nrun_id: alt-46234788999\\nupdated-by: ai-pipeline\\n' | cmp - tests/e2e_smoke_canary.txt`.\n- No new tests are needed. The existing CI on the PR is the check.\n\nScope-mode: Hold Scope\nReuse-audit: extends tests/e2e_smoke_canary.txt\nScope-mode justification: The issue fully specifies one edit to one existing file and forbids touching anything else, so the scope stays exactly as requested. No helper or new structure is needed.\n\nPLAN_SELF_CHECK: PASS\nSTATUS: CLEAR\nTo proceed reply:\n\n/approved\n\nTo restart clarification reply:\n\n/reclarify\n\n<!-- AI_ACCEPTANCE_V1 {\"checks\":[{\"name\":\"validate-scripts\"}],\"errors\":[],\"post_merge\":null,\"post_merge_none\":\"a canary text file that no workflow runs after merge\",\"schema\":\"acceptance.v1\",\"source\":\"plan\",\"state\":\"valid\",\"tests\":[]} -->\n<!-- ai:plan-proposal:v1 -->",
+  "fingerprint": "3f1864cbd208d9a6794b84d4321bfb91453e41d2b3052215064eb4a816d43e1c",
+  "lineage": {
+    "issue_number": 10325,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "46236043829",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46236043829",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10325"
+    ],
+    "workflow": "plan"
+  },
+  "record_id": "mem_20261129071004_59d8c43455",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10325,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "46236043829"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation plan posted for issue #10325",
+  "timestamps": {
+    "created_at": "2026-11-29T07:10:04Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
