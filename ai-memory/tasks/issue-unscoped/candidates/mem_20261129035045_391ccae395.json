@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_security_audit_workflow_contract.py:4181-4262 | severity=high | confidence=5\n  flagged_by: [google_gemini-3_1-flash-lite, minimax_minimax-m3, openai_gpt-6-luna]\n  PROBLEM: The `time.monotonic()` calls in `main()`'s per-case timing loop are unguarded, so a timing error could escape `main()` and change the exit code or replace the original test exception.\n  WHY: The issue says a timing error must never change the exit code; severity disagreement (gemini MAJOR, minimax NIT, openai NIT), highest used. sonnet-5_5 judged this not demonstrable because `time.monotonic()` does not realistically raise, and listed it only as a hardening suggestion with risk score 1.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\nHardening suggestion only (not a reported finding): tests/test_security_audit_workflow_contract.py, the `main()` `finally` block that appends `time.monotonic()` timings. The clock read and name build are not wrapped. Suggested fix: wrap the append in `try/except Exception: pass` (about 3 lines). HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- tests/test_security_audit_workflow_contract.py:4181, 4198 | severity=MAJOR | confidence=4\n  PROBLEM: The calls to `time.monotonic()` in the `main()` function's test loop are unguarded.\n  WHY: If `time.monotonic()` raises, the exception propagates out of the loop and ends the runner with a non-zero exit code, violating \"a timing error must never change the exit code\".\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- tests/test_security_audit_workflow_contract.py:4248, 4257-4262 | severity=NIT | confidence=5\n  PROBLEM: Both `time.monotonic()` calls are unguarded, although the issue says a timing error must never change the exit code. `_emit_ci_subtest_slow` has its own try/except, but the timing calls do not.\n  WHY: If the call at line 4248 raises, the case is skipped and the exception escapes `main()`. If the call at line 4261 raises inside the inner `finally`, it replaces any original test exception and escapes `main()`.\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/test_security_audit_workflow_contract.py:4248, 4261 | severity=NIT | confidence=5\n  PROBLEM: The calls to `time.monotonic()` are outside the emitter's error handling.\n  WHY: A start-time error prevents the case from running, and an end-time error escapes the `finally` block and can replace the case's original exception, violating the requirement that timing errors never change the exit code.\n=== END FINDINGS FROM openai_gpt-6-luna ===",
+  "fingerprint": "278448f6119aa7de70c8e568647a41489b6c00e9749a1f81fd8e742868ae6c49",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10310,
+    "run_id": "46218206163",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46218206163",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261129035045_391ccae395",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10310,
+    "run_id": "46218206163"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-11-29T03:50:45Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
