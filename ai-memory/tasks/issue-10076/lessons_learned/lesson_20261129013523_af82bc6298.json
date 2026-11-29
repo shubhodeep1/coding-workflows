@@ -1,0 +1,19 @@
+{
+  "discovered_at": "2026-11-29T01:35:23Z",
+  "issue_number": 10076,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 002 as out-of-scope; anchor=scripts/orchestrate_poll_process.sh:17829-17840; cited_path=scripts/orchestrate_poll_process.sh; files_touched=.github/workflows/promote-main-to-stable.yml, README.md, agents.d/10076-promote-hold-gate.md, agents.d/9342-stable-rollback.md, changelog.d/10076-promote-hold-gate.md, tests/test_promote_main_to_stable_push_retry.py.",
+  "phase": "review_autofix",
+  "pr_number": 10277,
+  "record_id": "lesson_20261129013523_af82bc6298",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "scripts/orchestrate_poll_process.sh",
+    ".github/workflows/promote-main-to-stable.yml",
+    "README.md",
+    "agents.d/10076-promote-hold-gate.md",
+    "agents.d/9342-stable-rollback.md",
+    "changelog.d/10076-promote-hold-gate.md",
+    "tests/test_promote_main_to_stable_push_retry.py"
+  ]
+}
