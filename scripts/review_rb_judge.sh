@@ -2416,7 +2416,7 @@ rb_judge_settled_check_diagnostics()
       rb_judge_settled_check_log rerun_skipped rerun_capped "${run_id}"
       continue
     fi
-    body="**AI review/autofix — rerunning a cancelled or timed-out required check**
+    body="**AI review/autofix — rerun requested for a cancelled or timed-out required check**
 
 The review-blocked judge approved this PR, but a required check-run on head \`${RB_JUDGED_HEAD_SHA:0:12}\` was cancelled or timed out. A re-run of the failed jobs of Actions run ${run_id} is requested once for this head.
 

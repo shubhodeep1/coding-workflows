@@ -52,7 +52,7 @@ case "${JUDGE_SKIP_REASON:-}" in
         RB_SETTLED_CHECK_LIST="the check names could not be read; see the PR's checks"
       fi
       BODY_HEADING="AI review/autofix — merge gated by failed required check-runs"
-      BODY_DETAIL="The review-blocked judge approved this PR, but these required check-runs on the head commit have already finished without success and will not turn green by waiting: ${RB_SETTLED_CHECK_LIST}. A cancelled or timed-out run gets at most one automatic rerun per head and run id; otherwise push a fix or rerun the check. Linked issues remain labelled \`ai:review-blocked\`."
+      BODY_DETAIL="The review-blocked judge approved this PR, but these required check-runs on the head commit have already finished without success and will not turn green by waiting: ${RB_SETTLED_CHECK_LIST}. Only when every one of them was cancelled or timed out does the judge request an automatic rerun, at most once per head and run id; otherwise push a fix or rerun the check. Linked issues remain labelled \`ai:review-blocked\`."
     else
       BODY_HEADING="AI review/autofix — merge gated by in-flight check-runs"
       BODY_DETAIL="The review-blocked judge approved this PR but other CI check-runs on the head commit had not yet completed when the merge was attempted. Stall recovery will re-fire the judge after the remaining check-runs settle; no action is required unless the blocking checks themselves are stuck. Linked issues remain labelled \`ai:review-blocked\` so the recovery ladder will retry."
