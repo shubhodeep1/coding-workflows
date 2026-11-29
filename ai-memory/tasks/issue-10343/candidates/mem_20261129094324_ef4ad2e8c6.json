@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nI chose REFRAME instead of one of the lettered options. The ESCALATE label applies only to Q1 for the rows that the heal lineage needs; nothing is actually escalated.\n\nDECISIONS:\nQ1: REFRAME\n\nRATIONALE:\nQ1: Options A, B and C all start with \"close this heal issue\" and then file a new issue or post `/reclarify` on #10337. The planner and implementer can't do any of that: they only change repository files and open one pull request. This issue also can't carry the fix itself. Its verified `ai:workflow-heal-scope:v1` marker allows only `.github/workflows/implement.yml`, `.github/workflows/internal-implement.yml`, `tests/**` and `changelog.d/*.md`. Any plan that lists `scripts/orchestrate_poll_process.sh` is held as `heal_scope_plan_out_of_scope` (`scripts/files_touched_scope_guard.py:1708`, `run_heal_plan_scope_gate`, agents.md L1502). The pipeline can't edit that marker either: `heal-scope verify-edits` refuses `marker_changed`. So the decision keeps the substance of option C: all five diagnosed steps, including the pipeline-login author check that fails closed, belong to #10337. That issue is open, its security-audit scope is exactly `scripts/orchestrate_poll_process.sh` and its access-control finding, and the diagnosis already says step 3 \"is the scope of #10337\". This issue changes no files.\n\nEXECUTION PLAN (required for any non-letter decision):\nQ1:\n  strategy: reframe\n  inputs:\n    - The issue body marker `<!-- ai:workflow-heal-scope:v1 paths=.github/workflows/implement.yml,.github/workflows/internal-implement.yml,tests/**,changelog.d/*.md ... -->`.\n    - `scripts/files_touched_scope_guard.py:1700-1710`, where the strict heal plan gate returns `heal_scope_plan_out_of_scope`.\n    - agents.md L1502, which covers the heal plan scope gate and the rule that only an unchanged marker passes `verify-edits`.\n    - GITHUB FACTS: #10337 is open and titled \"standalone-stall-state-marker-spoofing: high scripts/orchestrate_poll_process.sh:31146\". No open pull request delivers the fix.\n    - The diagnosis's five steps, which name the functions involved: `_extract_standalone_state_comment_id_from_comments`, `_extract_standalone_state_json_from_comments`, the enrollment count near line 30883, and the regression test in `tests/test_orchestrate_poll_process.py`.\n  steps:\n    - The planner does not list `scripts/orchestrate_poll_process.sh` for this issue, and does not add a regression test that fails on `main` without the script fix.\n    - The planner does not plan in-scope filler changes to `implement.yml`, `internal-implement.yml` or a lone changelog fragment just to have a pull request. None of them fixes the root cause, and the \"Extract implementation plan\" failure was correct behaviour: the plan really was gone.\n    - The planner emits a `BLOCKED:` plan for this issue with this reason: \"fix requires scripts/orchestrate_poll_process.sh, outside this heal issue's verified scope; owned by #10337 (exact-shape state-comment selector in both extractors, max_by over matching comments only, pipeline-login author check failing closed, same shape rule for the enrollment count, regression test with a newer plan comment quoting the marker).\"\n    - The plan adds no steps that close, file, comment on or re-plan any issue.\n  replaces_acceptance_criterion: \"Implement the suggested fix (steps 1-5) in this heal issue's PR\" becomes \"This heal issue ships no out-of-scope change and records #10337 as the owner of the complete fix, including the author check.\"\n  equivalence_argument: The fix is the same five steps with the same regression test. Only where it is delivered changes: #10337, whose scope covers the file and the security finding, instead of a heal issue whose verified scope can't reach the file. Putting the shape check and the author check in one pull request avoids splitting a single access-control fix across two issues. Whoever re-plans #10337 should note that its plan text must not quote the literal `<!-- AI_STANDALONE_STALL_STATE_V1` line; otherwise the poller overwrites it again before the fix merges.\n  reversibility: Nothing in the repository changes. If a person would rather the heal lineage carry the fix, they can widen this issue's scope marker or file a dedicated issue (option A or B), and the same five-step plan applies there unchanged.\n\nQ1 needs no ESCALATION section, because the decision is not ESCALATE. No SETUP REQUIRED section either, because nothing relies on a placeholder.",
+  "fingerprint": "5c215994a294a3ccc26584a4fee26fc455f40e2c2d787ad66561b501fcfb552a",
+  "lineage": {
+    "issue_number": 10343,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "46248178308",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46248178308",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10343"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261129094324_ef4ad2e8c6",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10343,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "46248178308"
+  },
+  "sensitive": true,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #10343",
+  "timestamps": {
+    "created_at": "2026-11-29T09:43:24Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
