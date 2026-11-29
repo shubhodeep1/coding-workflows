@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"In the PR body, write Refs #10304, never an auto-close keyword.\"\n  expected_change_site: PR description (composed by the pipeline; not a repository file)\n  confidence=[5]\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, minimax_minimax-m3, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: The PR description contains only \"Closes https://github.com/shubhodeep1/coding-workflows/issues/10352\" and no \"Refs #10304\" line, `changelog.d/10352-provenance-retry-state.md` carries `Refs #10304` but that does not satisfy the PR-body requirement, no auto-close keyword targets #10304 (the tracking issue), and #10352 is a sub-issue where `Closes` is allowed. Severity disagreement: reviewers rated it NIT (anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash) and MAJOR (google_gemini-3_1-flash-lite, minimax_minimax-m3); highest is MAJOR.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- TASK_GAP: Requirement: \"In the PR body, write Refs #10304, never an auto-close keyword.\"\n  Expected change site: the PR description, which the pipeline composes. It is not a repository file.\n  Evidence of absence: the PR description contains only \"Closes https://github.com/shubhodeep1/coding-workflows/issues/10352\" and no `Refs #10304` line. The changelog fragment `changelog.d/10352-provenance-retry-state.md` does carry `Refs #10304`. No auto-close keyword points at #10304. #10352 is a sub-issue, where `Closes` is allowed.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 3\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- TASK_GAP: Requirement: In the PR body, write Refs #10304, never an auto-close keyword.\n  Expected change site: PR description (composed by the pipeline; not a repository file)\n  Evidence of absence: The PR description contains no \"Refs #10304\" line; it references issue #10352 with \"Closes\" instead. The changelog fragment's \"Refs #10304\" does not satisfy the PR-body requirement.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- TASK_GAP: Requirement: \"In the PR body, write Refs #10304, never an auto-close keyword.\" (issue #10352, exact quote)\n  Expected change site: PR description body (composed by the pipeline; the editor cannot write to it directly).\n  Evidence of absence: The inlined PR description reads only \"Automated implementation. Closes https://github.com/shubhodeep1/coding-workflows/issues/10352\" and contains no `Refs #10304` line. #10304 is the orchestrator-tracking parent issue, so \u00a721 forbids auto-close keywords against it. The changelog fragment already carries `Refs #10304`. No test asserts the PR-body text.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP: Requirement: \"In the PR body, write Refs #10304, never an auto-close keyword.\"\n  Expected change site: PR description.\n  Evidence of absence: The inlined PR description contains no \"Refs #10304\"; it references issue #10352 with \"Closes\" instead. The changelog fragment's \"Refs #10304\" does not satisfy the PR-body requirement.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- TASK_GAP: Requirement: \"In the PR body, write Refs #10304, never an auto-close keyword.\" (linked issue #10352, exact quote)\n  Expected change site: the PR description (composed by the pipeline; not a repository file in this diff)\n  Evidence of absence: The inlined PR body reads \"Automated implementation. Closes https://github.com/shubhodeep1/coding-workflows/issues/10352\" and contains no \"Refs #10304\" line. No auto-close keyword targets #10304 itself, and \"Closes\" targets sub-issue #10352, which \u00a721 permits. Deferred by the editor for three consecutive rounds because the PR body is pipeline-composed.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "3db6aa70d1051edc7fbb57cd81601cd3aa2c9eb634f555e97d65d17d63f84bb9",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10359,
+    "run_id": "46316363806",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46316363806",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261129222744_8d4a7e17cc",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10359,
+    "run_id": "46316363806"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-11-29T22:27:44Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
