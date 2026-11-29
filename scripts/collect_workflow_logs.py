@@ -146,6 +146,23 @@ REVIEWER_FINDINGS_LINE = re.compile(
 )
 REVIEWER_FINDINGS_MAX_PER_RUN = 64
 REVIEWER_FINDINGS_COUNT_KEYS = ("raised", "lone", "lone_rejected", "lone_accepted", "shared")
+# Resolver exit records (scripts/review_conflict_resolve.sh
+# _resolver_terminal_emit_record, Refs #10290). Anchored at both ends with
+# ASCII-only, bounded widths; the optional prefix is the GitHub Actions log
+# timestamp. attempt_ms accepts both `none` (current emitter) and an empty
+# value. The optional tail admits later additive key=token pairs (at most 8),
+# of which only RESOLVER_TERMINAL_TAIL_KEYS are stored.
+RESOLVER_TERMINAL_PREFIX = "RESOLVER_TERMINAL "
+RESOLVER_TERMINAL_LINE = re.compile(
+    r"^(?:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z )?RESOLVER_TERMINAL "
+    r"run_id=([0-9]{1,20}|none) run_attempt=([0-9]{1,6}|none) pr=([0-9]{1,10}|none) "
+    r"attempts=([0-9]{1,3}) attempt_ms=([0-9,]{0,200}|none) exit_class=([a-z_]{1,20}) "
+    r"rc=([0-9]{1,3}) fp_violations=([0-9]{1,7}) markers=([0-9]{1,7}|unknown)"
+    r"((?: [a-z_]{1,32}=[a-z0-9_]{1,20}){0,8})$"
+)
+RESOLVER_TERMINAL_TAIL_PAIR = re.compile(r" ([a-z_]{1,32})=([a-z0-9_]{1,20})")
+RESOLVER_TERMINAL_MAX_PER_RUN = 16
+RESOLVER_TERMINAL_TAIL_KEYS = ("fp_tier", "integration_sync")
 ROOT_FAILURE_CLASS_CONCLUSIONS = frozenset({"failure", "cancelled"})
 # Leading GitHub Actions log timestamp, stripped only from the parent/child
 # telemetry dedup key (never from emitted lines). In review run 36237495547
@@ -338,6 +355,15 @@ def _cached_reviewer_findings(row: dict[str, Any] | None) -> list[dict[str, Any]
     if not isinstance(entries, list):
         return None
     return [dict(entry) for entry in entries[:REVIEWER_FINDINGS_MAX_PER_RUN] if isinstance(entry, dict)]
+
+
+def _cached_resolver_terminal(row: dict[str, Any] | None) -> list[dict[str, Any]] | None:
+    if not isinstance(row, dict):
+        return None
+    entries = row.get("resolver_terminal")
+    if not isinstance(entries, list):
+        return None
+    return [dict(entry) for entry in entries[:RESOLVER_TERMINAL_MAX_PER_RUN] if isinstance(entry, dict)]
 
 
 def _run_snapshot_for_cache(run: dict[str, Any]) -> dict[str, Any]:
@@ -957,7 +983,7 @@ def _apply_untrusted_origin_exclusion(row: dict[str, Any]) -> bool:
     if row.get("origin_trust", "trusted") == "trusted":
         return False
     row["log_download_status"] = "excluded_untrusted_origin"
-    for key in ("log_excerpts", "cost_telemetry", "log_summary", "log_summary_meta", "full_logs", "reviewer_findings"):
+    for key in ("log_excerpts", "cost_telemetry", "log_summary", "log_summary_meta", "full_logs", "reviewer_findings", "resolver_terminal"):
         row.pop(key, None)
     row["failure_point"] = {"job_name": None, "step_name": None}
     row["workflow_name"] = None
@@ -1860,6 +1886,73 @@ def _apply_reviewer_findings_from_full_logs(run: dict[str, Any], full_logs: list
         run.pop("reviewer_findings", None)
 
 
+def _resolver_terminal_from_full_logs(full_logs: Any) -> list[dict[str, Any]]:
+    """Parse RESOLVER_TERMINAL lines (Refs #10290).
+
+    Keeps the first copy per tuple of all captured fields, so the job-level
+    and step-level copies of one line (which differ only in the timestamp)
+    count once, and caps the result at RESOLVER_TERMINAL_MAX_PER_RUN entries.
+    Stores only integers and lowercase enum tokens; run_id, run_attempt and
+    attempt_ms are matched but not stored. Fails open: a parse error drops
+    only that line, and any other error yields [].
+    """
+    try:
+        if not isinstance(full_logs, list):
+            return []
+        entries: list[dict[str, Any]] = []
+        seen: set[tuple[str, ...]] = set()
+        for step in full_logs:
+            if not isinstance(step, dict):
+                continue
+            content = step.get("content")
+            if not isinstance(content, str) or RESOLVER_TERMINAL_PREFIX not in content:
+                continue
+            for line in content.splitlines():
+                match = RESOLVER_TERMINAL_LINE.fullmatch(line.rstrip())
+                if match is None:
+                    continue
+                key = tuple(group or "" for group in match.groups())
+                if key in seen:
+                    continue
+                try:
+                    pr_text = match.group(3)
+                    markers_text = match.group(9)
+                    entry: dict[str, Any] = {
+                        "pr": int(pr_text) if pr_text != "none" else None,
+                        "attempts": int(match.group(4)),
+                        "exit_class": match.group(6),
+                        "rc": int(match.group(7)),
+                        "fp_violations": int(match.group(8)),
+                        "markers": int(markers_text) if markers_text != "unknown" else None,
+                    }
+                    for tail_key, tail_value in RESOLVER_TERMINAL_TAIL_PAIR.findall(match.group(10) or ""):
+                        if tail_key in RESOLVER_TERMINAL_TAIL_KEYS and tail_key not in entry:
+                            entry[tail_key] = tail_value
+                except Exception:  # noqa: BLE001
+                    continue
+                seen.add(key)
+                entries.append(entry)
+                if len(entries) >= RESOLVER_TERMINAL_MAX_PER_RUN:
+                    return entries
+        return entries
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def _apply_resolver_terminal_from_full_logs(run: dict[str, Any], full_logs: list[dict[str, str]]) -> None:
+    """Set run["resolver_terminal"] for a trusted-origin run with lines; otherwise drop the key."""
+    entries: list[dict[str, Any]] = []
+    if (
+        run.get("origin_trust", "trusted") == "trusted"
+        and run.get("log_download_status") != "excluded_untrusted_origin"
+    ):
+        entries = _resolver_terminal_from_full_logs(full_logs)
+    if entries:
+        run["resolver_terminal"] = entries
+    else:
+        run.pop("resolver_terminal", None)
+
+
 def _sanitize_path_component(value: str, fallback: str) -> str:
     candidate = re.sub(r"[^a-zA-Z0-9._-]+", "_", value.strip())
     candidate = candidate.strip("._-")
@@ -2087,6 +2180,7 @@ def export_categorized_logs(
                 _apply_cost_telemetry_from_full_logs(run, full_logs)
                 _apply_root_failure_class_from_full_logs(run, full_logs)
                 _apply_reviewer_findings_from_full_logs(run, full_logs)
+                _apply_resolver_terminal_from_full_logs(run, full_logs)
         except Exception as exc:  # noqa: BLE001
             _apply_log_download_exception(run, exc)
             _append_log_error(errors, repository, run_id, exc)
@@ -2503,9 +2597,13 @@ def main(argv: list[str] | None = None) -> int:
                     run["root_failure_class"] = cached_root_failure_class
                     # Older cached rows without reviewer_findings are not
                     # fetched again (Refs #10058); they simply carry no lines.
+                    # The same holds for resolver_terminal (Refs #10290).
                     cached_reviewer_findings = _cached_reviewer_findings(cached_row)
                     if cached_reviewer_findings:
                         run["reviewer_findings"] = cached_reviewer_findings
+                    cached_resolver_terminal = _cached_resolver_terminal(cached_row)
+                    if cached_resolver_terminal:
+                        run["resolver_terminal"] = cached_resolver_terminal
                     run["log_download_status"] = "cached"
                     _set_diagnostic_failure_reason(run, "logs", None)
                     identity = (repository, run_id)
@@ -2516,6 +2614,8 @@ def main(argv: list[str] | None = None) -> int:
                         canonical["root_failure_class"] = cached_root_failure_class
                         if cached_reviewer_findings:
                             canonical["reviewer_findings"] = [dict(entry) for entry in cached_reviewer_findings]
+                        if cached_resolver_terminal:
+                            canonical["resolver_terminal"] = [dict(entry) for entry in cached_resolver_terminal]
                         canonical["log_download_status"] = "cached"
                         _set_diagnostic_failure_reason(canonical, "logs", None)
                     continue
@@ -2528,11 +2628,13 @@ def main(argv: list[str] | None = None) -> int:
                 _apply_cost_telemetry_from_full_logs(run, full_logs)
                 _apply_root_failure_class_from_full_logs(run, full_logs)
                 _apply_reviewer_findings_from_full_logs(run, full_logs)
+                _apply_resolver_terminal_from_full_logs(run, full_logs)
                 run["log_excerpts"] = log_excerpts
             else:
                 run.pop("log_excerpts", None)
                 run.pop("cost_telemetry", None)
                 run.pop("reviewer_findings", None)
+                run.pop("resolver_terminal", None)
             identity = (repository, run_id)
             canonical = run_rows_by_identity.get(identity)
             if canonical is not None:
@@ -2551,6 +2653,10 @@ def main(argv: list[str] | None = None) -> int:
                     canonical["reviewer_findings"] = [dict(entry) for entry in run["reviewer_findings"]]
                 else:
                     canonical.pop("reviewer_findings", None)
+                if "resolver_terminal" in run:
+                    canonical["resolver_terminal"] = [dict(entry) for entry in run["resolver_terminal"]]
+                else:
+                    canonical.pop("resolver_terminal", None)
 
             if isinstance(repo_cache, dict) and run["log_download_status"] == "success":
                 logs_seen_set = _touch_seen_set(_normalize_seen_set(repo_cache.get("logs_seen_set")), run_id)
@@ -2570,6 +2676,10 @@ def main(argv: list[str] | None = None) -> int:
                             merged_row["reviewer_findings"] = [dict(entry) for entry in run["reviewer_findings"]]
                         else:
                             merged_row.pop("reviewer_findings", None)
+                        if "resolver_terminal" in run:
+                            merged_row["resolver_terminal"] = [dict(entry) for entry in run["resolver_terminal"]]
+                        else:
+                            merged_row.pop("resolver_terminal", None)
                         updated_rows.append(merged_row)
                         replaced = True
                     else:
