@@ -291,6 +291,8 @@ PY
 			else
 				msg+="- STALE runs: last successful alert-triage.yml run ${run_age_hours} h ago (${last_success})."
 			fi
+		elif [ "${runs_outcome}" = "failed" ]; then
+			msg+="- Runs: read failed (see ALERT_TRIAGE_WATCHDOG log)."
 		else
 			msg+="- Runs: last successful alert-triage.yml run ${run_age_hours} h ago."
 		fi

@@ -496,7 +496,8 @@ jobs:
       # is older than ALERT_TRIAGE_WATCHDOG_STALE_HOURS. Skips unless
       # ALERT_TRIAGE_ENABLED=true and alert-triage.yml exists. A step in this
       # existing daily job, not a new job (§26); the Monday retro schedule is
-      # excluded so it pages at most once a day. It uses the job token
+      # excluded so it pages at most once per scheduled day (each manual
+      # dispatch or rerun can page again). It uses the job token
       # (contents: read, actions: read covers the runs list and the inbox
       # fetch) because GH_PAT and the Telegram secret never share a step. The
       # script always exits 0 and the step is continue-on-error (fail open).
