@@ -1,0 +1,3 @@
+<!-- changelog: changed -->
+- **Runner pin dropped on the jobs routed by `PIPELINE_RUNS_ON`.**
+  Phase 1's `ubuntu-26.04` pin is dropped on the 30 `runs-on` lines owned by #9722's `PIPELINE_RUNS_ON` switch. Those lines now match main byte for byte (fallback `ubuntu-latest`, or `ubuntu-24.04` for `security-audit`), so the integration sync of main into `orchestrator/project-9421` no longer conflicts on them. `ci.yml`, the other `ubuntu-26.04` pins, the consumer templates in `workflow-templates/` and the nightly `ubuntu-latest` canary are unchanged. `tests/test_runner_image_pin_contract.py` now skips the routed lines and checks that each routed job keeps main's exact expression.

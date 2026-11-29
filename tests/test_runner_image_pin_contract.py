@@ -13,6 +13,12 @@ run, which the workflow failure heal intake already turns into a heal issue.
 
 The three ``ubuntu-24.04`` jobs predate the pin and stay as they are.
 
+The jobs main routes through #9722's ``PIPELINE_RUNS_ON`` switch (fallback
+``ubuntu-latest``, or ``ubuntu-24.04`` for ``security-audit``) keep main's
+``runs-on`` line byte for byte, so the pin is dropped on those lines only
+(unblock descope of #9421). ``ROUTED_RUNS_ON_RE`` matches only that exact
+expression; any other floating ``runs-on`` is still flagged.
+
 To move the pin once the canary is green on a new image, update every
 ``runs-on``, the ``ci.yml`` fallback, ``PINNED_RUNNER_LABEL`` below and
 ``.github/actionlint.yaml`` together.
@@ -48,6 +54,56 @@ RUNS_ON_FLOATING_LINE_RE = re.compile(r"^\s*runs-on:.*" + re.escape(FLOATING_RUN
 PERMISSION_LEVELS = {"none": 0, "read": 1, "write": 2}
 SECRET_EXPRESSION_RE = re.compile(r"\$\{\{[^}]*\bsecrets\.")
 TAB_INDENT_RE = re.compile(r"^ *\t")
+PIPELINE_RUNS_ON_VARIABLE = "PIPELINE_RUNS_ON"
+ROUTED_RUNS_ON_FALLBACKS = ("ubuntu-latest", "ubuntu-24.04")
+ROUTED_RUNS_ON_RE = re.compile(
+	r"^(?:\s*runs-on: )?\$\{\{ vars\." + PIPELINE_RUNS_ON_VARIABLE
+	+ r" == 'do-runner' && 'do-runner' \|\| '(?:"
+	+ "|".join(re.escape(label) for label in ROUTED_RUNS_ON_FALLBACKS)
+	+ r")' \}\}$"
+)
+# (workflow file, job id, fallback label) for every job main routes through PIPELINE_RUNS_ON.
+ROUTED_RUNS_ON_JOBS = (
+	("cancel_on_pr_close.yml", "cancel-active-runs", "ubuntu-latest"),
+	("clarify.yml", "clarify", "ubuntu-latest"),
+	("clarify.yml", "heal-report", "ubuntu-latest"),
+	("cs_investigate.yml", "investigate", "ubuntu-latest"),
+	("implement.yml", "implement", "ubuntu-latest"),
+	("implement.yml", "heal-report", "ubuntu-latest"),
+	("issue_pr_status.yml", "sync-issue-status", "ubuntu-latest"),
+	("issue_pr_status.yml", "activation-verify", "ubuntu-latest"),
+	("memory_maintenance.yml", "memory_maintenance", "ubuntu-latest"),
+	("orchestrate.yml", "orchestrate", "ubuntu-latest"),
+	("orchestrate_clarify_respond.yml", "respond", "ubuntu-latest"),
+	("orchestrate_poll.yml", "poll", "ubuntu-latest"),
+	("orchestrate_poll.yml", "claude_pool_daily_usage", "ubuntu-latest"),
+	("plan.yml", "plan", "ubuntu-latest"),
+	("plan.yml", "heal-report", "ubuntu-latest"),
+	("review_autofix.yml", "gate", "ubuntu-latest"),
+	("review_autofix.yml", "post-merge-validate-dispatch", "ubuntu-latest"),
+	("review_autofix.yml", "post-merge-force-poll", "ubuntu-latest"),
+	("review_autofix.yml", "deterministic-skip-merge", "ubuntu-latest"),
+	("review_autofix.yml", "claude-fixer-auto-merge", "ubuntu-latest"),
+	("review_autofix.yml", "fingerprint-cap-block", "ubuntu-latest"),
+	("review_autofix.yml", "codex-agent", "ubuntu-latest"),
+	("security-audit.yml", "security-audit", "ubuntu-24.04"),
+	("sync_ai_labels.yml", "sync-labels", "ubuntu-latest"),
+	("unblock_judge.yml", "unblock-judge", "ubuntu-latest"),
+	("update_workflows.yml", "update-wrappers", "ubuntu-latest"),
+	("update_workflows.yml", "verify", "ubuntu-latest"),
+	("validate.yml", "validate", "ubuntu-latest"),
+	("validate.yml", "heal-report", "ubuntu-latest"),
+	("workflow_integrity.yml", "integrity", "ubuntu-latest"),
+)
+
+
+def _is_routed_runs_on(text: str) -> bool:
+	"""True only for main's exact PIPELINE_RUNS_ON expression, as a runs-on line or job value."""
+	return bool(ROUTED_RUNS_ON_RE.match(text))
+
+
+def _routed_runs_on_expression(fallback: str) -> str:
+	return "${{ vars." + PIPELINE_RUNS_ON_VARIABLE + " == 'do-runner' && 'do-runner' || '" + fallback + "' }}"
 
 
 def _workflow_files() -> list[Path]:
@@ -113,12 +169,13 @@ def test_no_floating_label_in_runs_on() -> None:
 	offenders: list[str] = []
 	for path in _workflow_files():
 		for line_no, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
-			if RUNS_ON_FLOATING_LINE_RE.match(line):
+			if RUNS_ON_FLOATING_LINE_RE.match(line) and not _is_routed_runs_on(line):
 				offenders.append(f"{_rel(path)}:{line_no}")
 		for job_id, job in _jobs(_load(path)).items():
 			if not isinstance(job, dict):
 				continue
-			if any(FLOATING_RUNNER_LABEL in label for label in _runs_on_labels(job.get("runs-on"))):
+			labels = _runs_on_labels(job.get("runs-on"))
+			if any(FLOATING_RUNNER_LABEL in label and not _is_routed_runs_on(label) for label in labels):
 				offenders.append(f"{_rel(path)} job={job_id}")
 	assert not offenders, (
 		f"runs-on must not use the floating {FLOATING_RUNNER_LABEL} label (pin {PINNED_RUNNER_LABEL}; "
@@ -130,6 +187,8 @@ def test_only_the_canary_passes_the_floating_label() -> None:
 	found: list[str] = []
 	for path in _workflow_files():
 		for line_no, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+			if _is_routed_runs_on(line):
+				continue
 			if FLOATING_RUNNER_LABEL in line and not line.strip().startswith("#"):
 				found.append(f"{_rel(path)}:{line_no}:{line.strip()}")
 	assert len(found) == 1, (
@@ -282,7 +341,28 @@ def test_explicit_24_04_pins_untouched() -> None:
 	for name in EXPLICIT_24_04_PIN_FILES:
 		path = WORKFLOWS_DIR / name
 		assert path.is_file(), f"{_rel(path)} is missing"
-		assert "runs-on: ubuntu-24.04" in path.read_text(encoding="utf-8"), f"{_rel(path)} lost its ubuntu-24.04 pin"
+		text = path.read_text(encoding="utf-8")
+		routed_24_04 = "runs-on: " + _routed_runs_on_expression("ubuntu-24.04")
+		assert "runs-on: ubuntu-24.04" in text or routed_24_04 in text, f"{_rel(path)} lost its ubuntu-24.04 pin"
+
+
+def test_routed_jobs_keep_the_pipeline_runs_on_line() -> None:
+	"""The descoped jobs carry main's #9722 PIPELINE_RUNS_ON line, not the ubuntu-26.04 pin."""
+	wrong: list[str] = []
+	for name, job_id, fallback in ROUTED_RUNS_ON_JOBS:
+		path = WORKFLOWS_DIR / name
+		assert path.is_file(), f"{_rel(path)} is missing"
+		job = _jobs(_load(path)).get(job_id)
+		assert isinstance(job, dict), f"{_rel(path)} lost job {job_id}"
+		expected = _routed_runs_on_expression(fallback)
+		if job.get("runs-on") != expected or not _is_routed_runs_on(expected):
+			wrong.append(f"{_rel(path)} job={job_id} runs-on={job.get('runs-on')!r}")
+	assert not wrong, f"routed jobs must keep main's PIPELINE_RUNS_ON runs-on line: {wrong}"
+	templated = [
+		_rel(path) for path in sorted(TEMPLATES_DIR.glob("*.y*ml"))
+		if PIPELINE_RUNS_ON_VARIABLE in path.read_text(encoding="utf-8")
+	]
+	assert not templated, f"workflow-templates/ must keep their runner pins, not {PIPELINE_RUNS_ON_VARIABLE}: {templated}"
 
 
 def test_actionlint_config_declares_the_pin() -> None:

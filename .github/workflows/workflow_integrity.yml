@@ -32,7 +32,7 @@ env:
 
 jobs:
   integrity:
-    runs-on: ubuntu-26.04
+    runs-on: ${{ vars.PIPELINE_RUNS_ON == 'do-runner' && 'do-runner' || 'ubuntu-latest' }}
     timeout-minutes: 10
     env:
       PYTHONDONTWRITEBYTECODE: "1"
