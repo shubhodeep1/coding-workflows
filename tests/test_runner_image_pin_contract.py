@@ -365,6 +365,15 @@ def test_routed_jobs_keep_the_pipeline_runs_on_line() -> None:
 		if job.get("runs-on") != expected or not _is_routed_runs_on(expected):
 			wrong.append(f"{_rel(path)} job={job_id} runs-on={job.get('runs-on')!r}")
 	assert not wrong, f"routed jobs must keep main's PIPELINE_RUNS_ON runs-on line: {wrong}"
+	# Reverse check: the floating-label exemption applies only to registered jobs.
+	registered = {(name, job_id) for name, job_id, _fallback in ROUTED_RUNS_ON_JOBS}
+	unregistered = [
+		f"{_rel(path)} job={job_id}" for path in _workflow_files() if path.parent == WORKFLOWS_DIR
+		for job_id, job in _jobs(_load(path)).items()
+		if isinstance(job, dict) and (path.name, job_id) not in registered
+		and any(_is_routed_runs_on(label) for label in _runs_on_labels(job.get("runs-on")))
+	]
+	assert not unregistered, f"register these routed jobs in ROUTED_RUNS_ON_JOBS: {unregistered}"
 	templated = [
 		_rel(path) for path in sorted(TEMPLATES_DIR.glob("*.y*ml"))
 		if PIPELINE_RUNS_ON_VARIABLE in path.read_text(encoding="utf-8")
