@@ -324,6 +324,8 @@ def test_ci_wiring() -> None:
 	# Pushes to main and the scheduled full runs on main (issue #10156).
 	assert job["if"] == "always() && (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main'"
 	assert "tests-main-delta" in job["needs"]
+	# Issue #10316: the delta shard legs are measured like any matrix job.
+	assert "tests-main-delta-shards" in job["needs"]
 	assert job["permissions"] == {"contents": "read", "actions": "read", "issues": "write"}
 	assert "budget-watch" not in ci["jobs"]["lint"]["needs"]
 	assert set(ci["jobs"]["lint"]["needs"]) <= set(job["needs"])
