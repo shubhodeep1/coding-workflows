@@ -11,9 +11,10 @@ For every region listed below:
   - Every resolved region must be taken verbatim from "ours" or "theirs".
     Resolve the conflict using only whole lines taken from "ours", from
     "theirs", or both sides' lines stacked together.
-  - A single line that merges both sides' edits is content found on
-    neither side, so it fails this check. Never drop one side's edit just
-    to pass this check: if no verbatim resolution is correct, the run then
+  - The one exception the check accepts is a single line where both sides
+    edited the same base line, combining only their two edits and adding
+    nothing neither side has. Never drop one side's edit just to pass this
+    check: if no verbatim resolution is correct, the run then
     escalates for review instead of losing an edit.
   - Do NOT invent new values, flip flags (for example `'false'` to
     `'true'`), rename identifiers, or re-add lines that exist only in the
