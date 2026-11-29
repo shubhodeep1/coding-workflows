@@ -4245,7 +4245,12 @@ def main() -> int:
 					for mark in getattr(globals()[name], "pytestmark", [])
 				)
 				for case_index, kwargs in enumerate(_parametrize_cases(globals()[name])):
-					started = time.monotonic()
+					# Timing must never change the outcome (#10307): a clock error
+					# drops this case's timing instead of skipping or failing it.
+					try:
+						started: float | None = time.monotonic()
+					except Exception:
+						started = None
 					try:
 						# Supply pytest's tmp_path fixture when a test declares it,
 						# since this runner calls tests without pytest.
@@ -4255,12 +4260,15 @@ def main() -> int:
 						else:
 							globals()[name](**kwargs)
 					finally:
-						slow_case_timings.append(
-							(
-								_ci_subtest_slow_case_name(name, case_index if is_parametrized else None),
-								round((time.monotonic() - started) * 1000),
+						try:
+							slow_case_timings.append(
+								(
+									_ci_subtest_slow_case_name(name, case_index if is_parametrized else None),
+									round((time.monotonic() - started) * 1000),
+								)
 							)
-						)
+						except Exception:
+							pass  # never replace the case's own exception
 	finally:
 		_emit_ci_subtest_slow(slow_case_timings)
 	return 0
