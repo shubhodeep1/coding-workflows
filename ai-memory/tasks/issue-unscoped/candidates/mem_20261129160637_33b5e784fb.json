@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Suggested fix item 1 \u2014 \"In `scripts/issue_pr_audit_run.sh`, add an optional read-path override for the `telegram` subcommand only. For example, add `ISSUE_PR_AUDIT_TG_STATE_PATH`, defaulting to `${IPA_STATE_PATH}`, and pass it as `--state` at line 323.\"\n  expected_change_site: scripts/issue_pr_audit_run.sh lines 30-38 (env block) and line 323 (--state argument)\n  confidence=[2]\n  flagged_by: [minimax_minimax-m3]\n  EVIDENCE: No diff hunk in `scripts/issue_pr_audit_run.sh`; the PR diff and last-run diff touch only `tests/test_issue_pr_audit.py`. Reviewer noted it is a NIT, that the PR chose Option A per AD-1, and that the heal-scope header excludes `scripts/issue_pr_audit_run.sh`.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- TASK_GAP:\n  Requirement: Suggested fix item 1 \u2014 \"In `scripts/issue_pr_audit_run.sh`, add an optional read-path override for the `telegram` subcommand only. For example, add `ISSUE_PR_AUDIT_TG_STATE_PATH`, defaulting to `${IPA_STATE_PATH}`, and pass it as `--state` at line 323.\"\n  Expected change site: scripts/issue_pr_audit_run.sh lines 30-38 (env block) and line 323 (--state argument).\n  Evidence of absence: No diff hunk in `scripts/issue_pr_audit_run.sh`. The PR diff and LAST RUN DIFF touch only `tests/test_issue_pr_audit.py`.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 2\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "c149c4bfe2ca3bde02f62158212806872c5d3faa713ea544b458166095e4253b",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10346,
+    "run_id": "46276557532",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46276557532",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261129160637_33b5e784fb",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10346,
+    "run_id": "46276557532"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-11-29T16:06:37Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
