@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/ci.yml:4494-4496 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, z-ai_glm-5_3-flash]\n  PROBLEM: The comment above \"Review autofix step-script contract and workflow file size guard tests\" says \"groups 0, 1, 2 and 4: 1, 6, 7 and 3\", but group 0 has two guarded steps (lines 3129 and 3770), not one.\n  WHY: There is no runtime effect, because it is a NIT. A later budget-watch rebalance would read a group 0 load of 1 instead of 2. The correct text is \"2, 6, 7 and 3\".\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Move its slowest steps (see the run's step timings) into the CI job with the most headroom.\"\n  expected_change_site: .github/workflows/ci.yml, the `strategy.job-index` guards for the steps moved from `orchestrate-poll (2)`\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The PR moves the triage step to group 1 and the isolated agent container step to group 3. Its workflow comments and changelog say the run's step timings could not be read and the placements are estimates, so the diff does not establish that these were the slowest steps or that either destination had the most headroom. Severity MAJOR. anthropic_claude-sonnet-5_5 and z-ai_glm-5_3-flash noted this gap and did not report it, because earlier editor passes deferred it as won't-fix with the estimate disclosed.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- .github/workflows/ci.yml:4494-4496 | severity=NIT | confidence=4\n  PROBLEM: The comment says \"groups 0, 1, 2 and 4: 1, 6, 7 and 3\", but group 0 has two `strategy.job-index == 0` guards, at lines 3129 and 3770. The correct text is \"2, 6, 7 and 3\".\n  WHY: There is no runtime effect. A later rebalance based on budget-watch would read a group 0 load of 1 instead of 2.\n- Task gap considered and not reported: the \"slowest steps / most headroom\" requirement. The reviewer cited the disclosed estimate and earlier deferrals.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- .github/workflows/ci.yml:4494-4496 | severity=NIT | confidence=4\n  PROBLEM: The comment states group 0 carries 1 guarded step, but it carries two (\"Orchestrate poll implementation-failed regression fast-fail\" and \"Validation self-test unit tests\").\n  WHY: The maintenance documentation is incorrect and could mislead future load rebalancing.\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \"Move its slowest steps (see the run's step timings) into the CI job with the most headroom.\"\n  Expected change site: `.github/workflows/ci.yml`, the `strategy.job-index` guards for the steps moved from `orchestrate-poll (2)`.\n  Evidence of absence: The PR moves the triage step to group 1 and the isolated agent container step to group 3. Its workflow comments and changelog state that the run's step timings could not be read and the placements are estimates, so the diff does not establish that these were the slowest steps or that either destination had the most headroom.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/ci.yml:4494-4496 | severity=NIT | confidence=4\n  PROBLEM: The comment added in this PR says \"groups 0, 1, 2 and 4: 1, 6, 7 and 3\", but group 0 pins two steps (guards at lines 3129 and 3770). The contract test `MovedPollGroupZero9214StepsContractTest.test_group_zero_keeps_only_its_slice_and_fast_fail` (tests/test_ci_poll_test_sharding.py:5300-5304) also asserts two. The correct text is \"2, 6, 7 and 3\".\n  WHY: There is no runtime failure. A later budget-watch rebalance of orchestrate-poll (3) would read a group 0 load of 1 instead of 2.\n- Task gap considered and not re-raised: the \"slowest steps / most headroom\" gap. The reviewer cited the disclosed estimate and three earlier won't-fix deferrals.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "0272c6d3442b6156df195a4a71d503ef4d9df4c6c09e561496ed5b71a7d3d486",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10333,
+    "run_id": "46278137068",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46278137068",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261129160404_f0cfeab1ff",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10333,
+    "run_id": "46278137068"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-11-29T16:04:04Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
