@@ -46,7 +46,8 @@
 #   AUTO_RELEASE_SKIPPED reason=ready_pr_pending  an open, non-draft pull request
 #                                                 into the release branch has a
 #                                                 green ai-review/head-gate on its
-#                                                 head or carries ai:ready-to-merge,
+#                                                 head, carries ai:ready-to-merge
+#                                                 or has an armed auto-merge,
 #                                                 ready for less than
 #                                                 AUTO_RELEASE_STABLE_READY_PR_MAX_HOURS;
 #                                                 its merge would make the gate
@@ -1022,7 +1023,8 @@ auto_release_ready_pr_check()
 	# Signals per open pull request: the head commit's ai-review/head-gate
 	# status, ai:ready-to-merge on the PR or on a linked issue (the pipeline
 	# labels linked issues), and an armed auto-merge (GitHub merges it by
-	# itself, without passing the merge hold). committedDate anchors the age.
+	# itself, without passing the merge hold). committedDate floors only the
+	# head-gate time; label and auto-merge times are used as they are.
 	rp_query='query($owner: String!, $name: String!, $branch: String!, $after: String) { repository(owner: $owner, name: $name) { pullRequests(states: OPEN, baseRefName: $branch, first: 50, after: $after) { pageInfo { hasNextPage endCursor } nodes { number isDraft headRefOid autoMergeRequest { enabledAt } labels(first: 50) { nodes { name } } timelineItems(itemTypes: [LABELED_EVENT], last: 20) { nodes { ... on LabeledEvent { createdAt label { name } } } } closingIssuesReferences(first: 5) { nodes { labels(first: 50) { nodes { name } } timelineItems(itemTypes: [LABELED_EVENT], last: 20) { nodes { ... on LabeledEvent { createdAt label { name } } } } } } commits(last: 1) { nodes { commit { oid committedDate status { context(name: "ai-review/head-gate") { state createdAt } } } } } } } } }'
 	# Bounded paging: at most rp_max_pages pages of 50 (one read each); past
 	# that the listing is reported truncated and the pages read decide.
@@ -1055,7 +1057,15 @@ auto_release_ready_pr_check()
 	# that re-posts the head-gate status on the same head cannot reset the
 	# age, and the bound still ends the hold.
 	rp_rows="$(printf '%s' "${rp_nodes}" | jq -r '
-		def ts: if type == "string" then (sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601? // null) else null end;
+		# committedDate is a GitTimestamp in the committer offset (not UTC),
+		# as in scripts/review_sweep_head_gate.sh gate_utc_ts: accept Z or
+		# +HH:MM / -HH:MM (fraction dropped) and return a UTC epoch.
+		def ts: try (if type == "string" then
+			((capture("^(?<d>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(\\.[0-9]+)?(?<z>Z|(?<s>[+-])(?<h>[0-9]{2}):?(?<m>[0-9]{2}))$")) // null) as $t
+			| if $t == null then null
+				else ((($t.d + "Z") | fromdateiso8601)
+					- (if $t.z == "Z" then 0 else (($t.h | tonumber) * 3600 + ($t.m | tonumber) * 60) * (if $t.s == "-" then -1 else 1 end) end)) end
+			else null end) catch null;
 		def label_time: if ([.labels.nodes[]?.name] | index("ai:ready-to-merge")) != null
 			then [([.timelineItems.nodes[]? | select((.label.name // "") == "ai:ready-to-merge") | (.createdAt | ts) | select(. != null)] | max)]
 			else [] end;

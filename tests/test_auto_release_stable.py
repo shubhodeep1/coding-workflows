@@ -1508,6 +1508,20 @@ def test_reposted_head_gate_cannot_reset_the_bound() -> None:
 	assert not final.get("dispatches")
 
 
+def test_offset_committed_date_still_floors_a_reposted_head_gate() -> None:
+	# committedDate is a GitTimestamp in the committer offset; a +02:00 value
+	# must still floor a freshly re-posted head-gate status at the old head.
+	committed = (datetime.now(timezone(timedelta(hours=2))) - timedelta(hours=7)).strftime("%Y-%m-%dT%H:%M:%S+02:00")
+	pr = _ready_pr(gate_minutes_ago=5)
+	pr["commits"]["nodes"][0]["commit"]["committedDate"] = committed
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final = _run(Path(tmp), _dispatching_state(ready_prs=[pr]))
+	assert proc.returncode == 0, proc.stderr
+	assert "AUTO_RELEASE_READY_PR_CHECK outcome=bound_reached pr=10311 ready_age_hours=7 max=6" in proc.stdout
+	assert "ready_pr_pending" not in proc.stdout
+	assert len(final["dispatches"]) == 1
+
+
 def test_fresh_label_or_auto_merge_on_an_old_head_still_holds() -> None:
 	# The committedDate floor applies to the head-gate time only: a PR armed or
 	# labelled 10 minutes ago on a 7-hour-old head is ready for 10 minutes.
