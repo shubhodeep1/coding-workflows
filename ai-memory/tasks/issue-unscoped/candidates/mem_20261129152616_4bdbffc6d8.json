@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"If no such listing exists on that path, record the limit in the PR body as the issue's step 3 asks.\"\n  expected_change_site: PR description/body (repo-side records: scripts/review_merge_train.sh:3106-3111 and changelog.d/10339-final-ci-hold-healthy-holder-limit.md)\n  confidence=[5]\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: The PR body holds only the pre-push gate table and acceptance table, and does not say that the healthy-holder tick and empty-queue free lease keep RELEASE_GATE_FINAL_CI_HOLD outcome=runs_unread, or that no same-tick listing exists to reuse. The code comment and changelog fragment record the limit. No repository edit can change the PR body. Severity NIT.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n\nTASK_GAP:\n- Requirement: \"If no such listing exists on that path, record the limit in the PR body as the issue's step 3 asks.\"\n  Expected change site: the PR description. The repository-side records are the comment at `scripts/review_merge_train.sh:3106-3111` and `changelog.d/10339-final-ci-hold-healthy-holder-limit.md`.\n  Evidence of absence: The PR body holds only the pre-push gate table and the acceptance table. It does not say that the healthy-holder tick and the empty-queue free lease keep `RELEASE_GATE_FINAL_CI_HOLD outcome=runs_unread` and dispatch as before. No repository edit can change the PR body.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 3\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n\nTASK_GAP:\n- Requirement: \"If no such listing exists on that path, record the limit in the PR body as the issue's step 3 asks.\"\n  Expected change site: PR description/body\n  Evidence of absence: The PR description does not record the limit; the requirement is fulfilled in the code comments and changelog fragment, but not in the PR body. The autofix editor deferred this, citing inability to edit the PR body from a repository workspace.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n\nTASK_GAP:\n- Requirement: \"If no such listing exists on that path, record the limit in the PR body as the issue's step 3 asks.\"\n  Expected change site: PR description/body.\n  Evidence of absence: The PR description does not explain that the healthy-holder tick and empty-queue free lease remain `runs_unread`, or that no same-tick listing can be reused without adding an API call. The code comment and changelog fragment document the limit.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n\nTASK_GAP:\n- Requirement: \"If no such listing exists on that path, record the limit in the PR body as the issue's step 3 asks.\"\n  Expected change site: PR description/body.\n  Evidence of absence: The PR description contains only the automated-implementation line, the pre-push gate table, and the acceptance table. It does not state the runs_unread limit or that no same-tick listing exists to reuse. Repository-side records exist at scripts/review_merge_train.sh:3106-3111 and changelog.d/10339-final-ci-hold-healthy-holder-limit.md. No repository edit can close this.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "c4b4cf13098f07cb7adaa6ab3006c90f6475192a3b0a6775d6f9bc6f9d077738",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10342,
+    "run_id": "46273576742",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46273576742",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261129152616_4bdbffc6d8",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10342,
+    "run_id": "46273576742"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-11-29T15:26:16Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
