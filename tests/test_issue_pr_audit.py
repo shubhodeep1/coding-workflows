@@ -500,15 +500,22 @@ def test_wrapper_telegram_once_per_day_and_silenced(tmp_path: Path) -> None:
 	work = tmp_path / "issue-pr-audit"
 	work.mkdir()
 	(work / "digest.json").write_text(json.dumps({"blocked": [_blocked_entry("o/a", 1)]}), encoding="utf-8")
-	proc = _wrapper(tmp_path, "telegram", ISSUE_PR_AUDIT_TG_ALREADY_SENT="true")
+	# The wrapper reads the committed analysis/issue_pr_audit_state.json, whose
+	# last_tg_date is the day of the latest audit report; pin the wrapper's
+	# `date -u +%Y-%m-%d` to a day that file never holds, so the result does not
+	# depend on the UTC day (run 46251398726, shard 31). An exported bash
+	# function, not a stub executable on PATH: tmp_path may be mounted noexec,
+	# and bash then silently falls back to the real `date`.
+	date_stub = {"BASH_FUNC_date%%": '() { if [ "$*" = "-u +%Y-%m-%d" ]; then echo 2000-01-01; else command date "$@"; fi; }'}
+	proc = _wrapper(tmp_path, "telegram", ISSUE_PR_AUDIT_TG_ALREADY_SENT="true", **date_stub)
 	assert "ISSUE_PR_AUDIT_TG outcome=skipped reason=already_sent_today" in proc.stdout
 	assert "ISSUE_PR_AUDIT_END outcome=degraded" in proc.stdout
-	proc = _wrapper(tmp_path, "telegram", ALERT_MSG_LEVEL="SILENT")
+	proc = _wrapper(tmp_path, "telegram", ALERT_MSG_LEVEL="SILENT", **date_stub)
 	assert "ISSUE_PR_AUDIT_TG outcome=skipped reason=silenced" in proc.stdout
-	proc = _wrapper(tmp_path, "telegram")
+	proc = _wrapper(tmp_path, "telegram", **date_stub)
 	assert "ISSUE_PR_AUDIT_TG outcome=skipped reason=telegram_not_configured" in proc.stdout
 	(work / "digest.json").write_text(json.dumps({"blocked": []}), encoding="utf-8")
-	proc = _wrapper(tmp_path, "telegram")
+	proc = _wrapper(tmp_path, "telegram", **date_stub)
 	assert "ISSUE_PR_AUDIT_TG outcome=skipped reason=empty" in proc.stdout
 
 
