@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_runner_image_pin_contract.py:340-346 | severity=low | confidence=4\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: `test_explicit_24_04_pins_untouched` accepts the routed `${{ vars.PIPELINE_RUNS_ON == 'do-runner' && 'do-runner' || 'ubuntu-24.04' }}` expression for every file in `EXPLICIT_24_04_PIN_FILES` (line 52), but only `security-audit.yml` is routed and listed in `ROUTED_RUNS_ON_JOBS`; `drift-audit.yml` and `review_autofix_sweep.yml` keep literal `runs-on: ubuntu-24.04` pins.\n  WHY: If `drift-audit.yml` or `review_autofix_sweep.yml` switched to the routed expression or lost its literal pin, the test would still pass. That job could then run on `do-runner` when `PIPELINE_RUNS_ON` is set, and no other test would catch it. Both reviewers rated it SEVERITY: NIT, which maps to low here.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/test_runner_image_pin_contract.py:340-346, `test_explicit_24_04_pins_untouched` | severity=NIT | confidence=4\n  PROBLEM: The assertion accepts the routed `PIPELINE_RUNS_ON` expression for every file in `EXPLICIT_24_04_PIN_FILES`, including `drift-audit.yml` and `review_autofix_sweep.yml`. Only `security-audit.yml` is listed in `ROUTED_RUNS_ON_JOBS`.\n  WHY: If either of those two jobs changes to the routed expression, this test still passes, allowing the job to run on `do-runner` when `PIPELINE_RUNS_ON` is set instead of enforcing its existing `ubuntu-24.04` runner.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_runner_image_pin_contract.py:lines 340-346 (test_explicit_24_04_pins_untouched), with EXPLICIT_24_04_PIN_FILES at line 52 | severity=NIT | confidence=3\n  PROBLEM: The test was relaxed to accept the routed `${{ vars.PIPELINE_RUNS_ON == 'do-runner' && 'do-runner' || 'ubuntu-24.04' }}` expression in place of the literal pin, and it applies this to all three files in EXPLICIT_24_04_PIN_FILES. Only security-audit.yml is routed through #9722 with a 24.04 fallback. drift-audit.yml and review_autofix_sweep.yml keep literal `runs-on: ubuntu-24.04` pins (verified at drift-audit.yml:20 and review_autofix_sweep.yml:123).\n  WHY: There is no runtime failure; this weakens a contract test. If drift-audit.yml or review_autofix_sweep.yml lost its literal pin, the drift would go undetected, because no other test covers those two files' 24.04 fallback form.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "65d644af90470f62300f2b1d8d7ca64bf8cacadeb351801a4104b92f5ffc2dab",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10319,
+    "run_id": "46233970361",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46233970361",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261129071522_bce0efb6ce",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10319,
+    "run_id": "46233970361"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-11-29T07:15:22Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
