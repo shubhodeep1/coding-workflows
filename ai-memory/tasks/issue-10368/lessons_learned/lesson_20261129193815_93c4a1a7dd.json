@@ -1,0 +1,22 @@
+{
+  "discovered_at": "2026-11-29T19:38:15Z",
+  "issue_number": 10368,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 005 as out-of-scope; anchor=tests/test_review_rb_judge_settled_check_diagnostics.py:1-1; cited_path=PR validation report (acceptance table, shellcheck/bash -n status, pre-push gate); files_touched=.github/workflows/review_autofix.yml, README.md, agents.d/10368-rb-judge-settled-check-diagnostics.md, changelog.d/10368-rb-judge-settled-check-diagnostics.md, scripts/pr_checks_lib.sh, scripts/review_autofix_step_post_review_blocked_comment.sh, scripts/review_rb_judge.sh, tests/test_pr_checks_lib_required_filter.py, tests/test_review_rb_judge_settled_check_diagnostics.py.",
+  "phase": "review_autofix",
+  "pr_number": 10370,
+  "record_id": "lesson_20261129193815_93c4a1a7dd",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "PR validation report (acceptance table, shellcheck/bash -n status, pre-push gate)",
+    "tests/test_review_rb_judge_settled_check_diagnostics.py",
+    ".github/workflows/review_autofix.yml",
+    "README.md",
+    "agents.d/10368-rb-judge-settled-check-diagnostics.md",
+    "changelog.d/10368-rb-judge-settled-check-diagnostics.md",
+    "scripts/pr_checks_lib.sh",
+    "scripts/review_autofix_step_post_review_blocked_comment.sh",
+    "scripts/review_rb_judge.sh",
+    "tests/test_pr_checks_lib_required_filter.py"
+  ]
+}
