@@ -405,8 +405,12 @@ DEFAULT_FAILURE_FINGERPRINT_MAX_IDENTICAL = 3
 # ``review_editor_sandbox_path_excluded`` when the editor changed nothing and
 # declined a finding only as "sandbox-excluded path" (#8321: PR #8250 was
 # re-reviewed 29 times on unchanged heads).
+# review_conflict_resolve.sh writes ``conflict_resolver_provenance_foreign_hunks``
+# from its terminal provenance abort: a repeat run on the same head re-feeds the
+# same conflict (#10289: #10066 collected 18 identical reports).
 NON_RETRYABLE_FAILURE_REASONS = frozenset(
 	{
+		"conflict_resolver_provenance_foreign_hunks",
 		"conflict_resolver_sandbox_path_host_only",
 		"conflict_resolver_sandbox_path_unsupported",
 		"conflict_resolver_sandbox_support_missing",
