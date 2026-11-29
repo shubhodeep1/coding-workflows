@@ -1093,6 +1093,33 @@ def test_pr_closed_during_the_retry_delay_logs_closed_at_from_the_read(path: str
 
 
 @pytest.mark.parametrize("path", MERGE_SITE_ORDER)
+def test_pr_closed_with_a_moved_head_during_the_retry_delay_logs_and_releases(path: str) -> None:
+	"""#10260: closed without merge while its head also moved during the retry
+	delay: the retry still stops as head_moved, but the pr_closed skip line is
+	logged once and a held lease is given back (same read, no extra call)."""
+	closed = {"code": 0, "stdout": f"closed\tfalse\tfalse\t{OTHER}\tnone\tmain\t2026-11-24T12:04:00Z\n"}
+	responses = _first_failure(path) + [closed]
+	release_stub = {"BASH_FUNC__pr_merge_open_guard_release_lease%%": '() { echo "LEASE_RELEASE $*"; }'}
+	proc, _output, calls, _sleeps = _run_merge_site_scripted(path, responses, extra_env=release_stub)
+	assert proc.returncode == 0, proc.stderr
+	assert calls[len(_expected_calls(path)):] == [calls[-1]] and calls[-1][0] == "api"
+	assert _retry_lines(proc.stdout)[-1].endswith("outcome=head_moved")
+	assert [line for line in proc.stdout.splitlines() if line.startswith("AUTOFIX_MERGE_SKIPPED")] == [
+		f"AUTOFIX_MERGE_SKIPPED pr=42 head_sha={JUDGED} reason=pr_closed closed_at=2026-11-24T12:04:00Z"]
+	assert "LEASE_RELEASE 42 main" in proc.stdout.splitlines()
+
+
+@pytest.mark.parametrize("path", MERGE_SITE_ORDER)
+def test_pr_merged_at_a_moved_head_logs_no_closed_skip_line(path: str) -> None:
+	"""#10260: a PR merged at another head stays head_moved with no pr_closed line."""
+	responses = _first_failure(path) + [_pr_state(state="closed", merged="true", head=OTHER)]
+	proc, _output, _calls, _sleeps = _run_merge_site_scripted(path, responses)
+	assert proc.returncode == 0, proc.stderr
+	assert _retry_lines(proc.stdout)[-1].endswith("outcome=head_moved")
+	assert "AUTOFIX_MERGE_SKIPPED" not in proc.stdout
+
+
+@pytest.mark.parametrize("path", MERGE_SITE_ORDER)
 @pytest.mark.parametrize("body", ['{"message":"Server Error"}', "<html>502 Bad Gateway</html>", "garbage\tfalse\tfalse\t" + OTHER])
 def test_error_body_on_stdout_counts_as_unreadable_pr_state(path: str, body: str) -> None:
 	"""gh api prints an HTTP error's body to stdout; it must not read as not_open or head_moved."""

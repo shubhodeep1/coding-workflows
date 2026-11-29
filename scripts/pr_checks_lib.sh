@@ -983,6 +983,9 @@ _pr_sync_merge_blocked_guard()
 # off (any case) disables it; then it returns 0 with no log and no call.
 # API calls (§14): 0 for JSON input, 1 GET otherwise. Never called inside a
 # wait loop.
+# Audit (§14): callers that already hold a fresh PR read pass it as $4 (0
+# calls); the GET runs only where no read exists after the last wait, since
+# the guard needs the live pre-merge state.
 # ---------------------------------------------------------------------------
 _pr_merge_open_guard()
 {

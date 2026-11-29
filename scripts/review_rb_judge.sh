@@ -3298,6 +3298,19 @@ rb_judge_merge_retry_transient() {
     esac
     _rb_retry_unreadable="false"
     [ -n "${_rb_retry_state}" ] || _rb_retry_unreadable="true"
+    # Issue #10260: closed without merge during the retry delay, also when its
+    # head moved in that delay (outcome head_moved below). The contractual skip
+    # line (once per job; closed_at from this read, "-" when absent) and a held
+    # lease given back; the outcome arms below still decide the give-up reason.
+    if [ "${_rb_retry_state}" = "closed" ] && [ "${_rb_retry_merged}" != "true" ] && [ "${_rb_retry_open_guard}" = "true" ]; then
+      if [ "${PR_MERGE_OPEN_GUARD_LOGGED:-}" != "true" ]; then
+        PR_MERGE_OPEN_GUARD_LOGGED="true"
+        echo "AUTOFIX_MERGE_SKIPPED pr=${PR_NUMBER} head_sha=${RB_JUDGED_HEAD_SHA:-unknown} reason=pr_closed closed_at=${_rb_retry_closed_at:--}"
+      fi
+      if declare -F _pr_merge_open_guard_release_lease >/dev/null 2>&1; then
+        PR_CHECKS_REPOSITORY="${REPOSITORY}" _pr_merge_open_guard_release_lease "${PR_NUMBER}" "${_rb_retry_base_ref:-${PR_BASE_REF:-}}" || true
+      fi
+    fi
     # Head first: a PR merged at a head other than the judged one is not the
     # judge's merge, so it stays a failure (head_moved).
     if [ -n "${_rb_retry_head}" ] && [ "${_rb_retry_head}" != "${RB_JUDGED_HEAD_SHA:-}" ]; then
@@ -3311,18 +3324,6 @@ rb_judge_merge_retry_transient() {
     fi
     if [ -n "${_rb_retry_state}" ] && [ "${_rb_retry_state}" != "open" ]; then
       echo "RB_JUDGE_MERGE_RETRY pr=${PR_NUMBER} head=${RB_JUDGED_HEAD_SHA:-unknown} path=${_rb_retry_path} attempt=${_rb_retry_attempt}/3 outcome=not_open"
-      # Issue #10260: closed during the retry delay. The contractual skip line
-      # (once per job; closed_at from this read, "-" when absent) and a held
-      # lease given back.
-      if [ "${_rb_retry_state}" = "closed" ] && [ "${_rb_retry_open_guard}" = "true" ]; then
-        if [ "${PR_MERGE_OPEN_GUARD_LOGGED:-}" != "true" ]; then
-          PR_MERGE_OPEN_GUARD_LOGGED="true"
-          echo "AUTOFIX_MERGE_SKIPPED pr=${PR_NUMBER} head_sha=${RB_JUDGED_HEAD_SHA:-unknown} reason=pr_closed closed_at=${_rb_retry_closed_at:--}"
-        fi
-        if declare -F _pr_merge_open_guard_release_lease >/dev/null 2>&1; then
-          PR_CHECKS_REPOSITORY="${REPOSITORY}" _pr_merge_open_guard_release_lease "${PR_NUMBER}" "${_rb_retry_base_ref:-${PR_BASE_REF:-}}" || true
-        fi
-      fi
       RB_MERGE_RETRY_GIVEUP="not_open"
       return 1
     fi
