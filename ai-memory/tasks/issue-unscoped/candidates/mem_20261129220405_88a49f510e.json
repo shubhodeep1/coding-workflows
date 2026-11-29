@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_rb_judge.sh:3305-3312 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, minimax_minimax-m3, openai_gpt-6-luna]\n  PROBLEM: In `rb_judge_merge_retry_transient`, the closed-PR lease release calls `_pr_merge_open_guard_release_lease \"${PR_NUMBER}\" \"${_rb_retry_base_ref:-${PR_BASE_REF:-}}\"`, so it uses the base from the retry's latest PR read instead of the base the judge took the lease on (`PR_BASE_REF`). If the PR is retargeted during the retry delay and then closed, the release looks on the new base and misses the lease.\n  WHY: `_pr_merge_open_guard_release_lease` reads only the lease record for the base it is given (scripts/pr_checks_lib.sh:1085-1087), so the original base's lease stays held until the merge-train `holder_closed` tick or TTL expiry frees it. That delays other PRs on that base. Nothing gets merged wrongly. All reviewers rated it NIT, mapped here to low. The suggested one-line fix is `\"${PR_BASE_REF:-${_rb_retry_base_ref:-}}\"`, which matches line 3212. z-ai_glm-5_3-flash traced the same scenario and judged it real but not introduced or worsened by this run, so it did not report it.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/review_rb_judge.sh:line 3311, rb_judge_merge_retry_transient: `_pr_merge_open_guard_release_lease \"${PR_NUMBER}\" \"${_rb_retry_base_ref:-${PR_BASE_REF:-}}\"`. Compare rb_judge_merge_open_guard at line 3212: `\"${PR_BASE_REF:-${PR_MERGE_OPEN_GUARD_BASE_REF:-}}\"`. | severity=NIT | confidence=3\n  PROBLEM: The closed-PR block releases the lease on the base from the retry's live read, not on the base where the judge took the lease (PR_BASE_REF). This is the opposite order from the open-guard wrapper at line 3212.\n  WHY: If the PR is retargeted during the 10/20/40 s retry delay and then closed, the release reads the new base's lease record and finds no holder row. The original base's lease stays held until the `holder_closed` tick or expiry frees it. Nothing is merged wrongly. Fix: `\"${PR_BASE_REF:-${_rb_retry_base_ref:-}}\"` (1 line). HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- scripts/review_rb_judge.sh:3305-3311 | severity=NIT | confidence=4\n  PROBLEM: In `rb_judge_merge_retry_transient`, the lease release uses `_rb_retry_base_ref` from the retry's latest PR read. After a retarget followed by a close with a moved head, `_pr_merge_open_guard_release_lease` (`scripts/pr_checks_lib.sh:1087`) finds no lease, and the original record stays held.\n  WHY: The retry returns `head_moved` after the release attempt while the original base's lease stays held until a later merge-train tick or expiry, which can delay other PRs on that base.\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- scripts/review_rb_judge.sh:rb_judge_merge_retry_transient, the new lease-release block added in this round at the head of the `not_open` / head-moved section (the call at `${_rb_retry_base_ref:-${PR_BASE_REF:-}}`). | severity=NIT | confidence=4\n  PROBLEM: If the PR is retargeted during the retry delay and then closed without merge, the release passes the new base from `_rb_retry_base_ref`, but the lease was taken on the old base. The `PR_BASE_REF` fallback fires only when `_rb_retry_base_ref` is empty, so the lease is not given back.\n  WHY: Younger PRs on the original base wait for the `holder_closed` tick or TTL expiry. This edge case contradicts agents.d/10049-merge-open-pr-guard.md (\"gives back the lease\"). tests/test_review_rb_judge_head_binding.py covers the same-base case but not the retarget case.\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/review_rb_judge.sh:3305-3312; the judge's initial base is read at 1297-1299, and the release helper reads the supplied base at scripts/pr_checks_lib.sh:1085-1087. | severity=NIT | confidence=4\n  PROBLEM: The retry releases the lease using `_rb_retry_base_ref` from the latest PR read. After a retarget, that is the new base, not the base whose lease the judge holds.\n  WHY: When the retargeted PR is closed with a moved head during the retry delay, the helper finds no lease on the new base. The original-base lease stays held until expiry or merge-train cleanup, which delays other PRs.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "bcaae044f6d6efb911851a676cef91d938c5442c1b85c5b279a16c8cac0c0c6a",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10269,
+    "run_id": "46311613266",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46311613266",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261129220405_88a49f510e",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10269,
+    "run_id": "46311613266"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-11-29T22:04:05Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
