@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/ci.yml:3561-3563 | severity=nit | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, z-ai_glm-5_3-flash]\n  PROBLEM: The rationale comment says the isolated agent container step went to group 3 because its body runs tests/test_clarify_sandbox_base_image_preseed.py, which group 1's pre-seed step also runs. Group 3 already runs that module at line 4494, so the stated reason does not hold.\n  WHY: CI still passes, but group 3 runs the module twice and the comment misleads the next rebalance. The reviewers' severity was \"nit\" for all three, so there is no disagreement. The function name here is not reported.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Move its slowest steps (see the run's step timings) into the CI job with the most headroom, unchanged.\"\n  expected_change_site: .github/workflows/ci.yml, the strategy.job-index guards for the moved orchestrate-poll steps\n  confidence=5\n  flagged_by: [google_gemini-3_1-flash-lite, openai_gpt-6-luna, anthropic_claude-sonnet-5_5]\n  EVIDENCE: Workflow comments at lines 4436-4439 say the selection is an estimate because the step timings could not be read, lines 4465-4467 say group 3's combined time is unmeasured, and the diff does not show that the moved steps are the slowest or that groups 1 and 3 have the most headroom. Severity disagreement: MAJOR from gemini and gpt-6-luna, NIT from sonnet-5_5 (confidence 2), which treated it as not a defect.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- .github/workflows/ci.yml:3561-3563 (comment above \"Isolated agent container tests (codex_isolated_exec.sh)\"; group-3 step at about line 4494) | severity=NIT | confidence=3\n  PROBLEM: The comment says the step went to group 3 rather than group 1 because its body runs tests/test_clarify_sandbox_base_image_preseed.py, which group 1's pre-seed step also runs. Group 3 already runs that module, so the reason does not hold and group 3's headroom is unmeasured. The reviewer did not open the group-3 step to confirm.\n  WHY: CI still passes. The cost is one repeated module run in group 3, and the comment is misleading.\n- TASK_GAP:\n  Requirement: \"Move its slowest steps (see the run's step timings) into the CI job with the most headroom, unchanged.\"\n  Expected change site: the `strategy.job-index` guards in `.github/workflows/ci.yml`.\n  Evidence of absence: Two steps were moved, the triage step to group 1 and the isolated agent container step to group 3, with names and bodies unchanged and `timeout-minutes` not raised. The step timings of run 46223265672 were unreadable, so the choice is an estimate, the same method used for #10248 and #10261. The reviewer treated this as not a defect.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 2\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- .github/workflows/ci.yml:3561-3563 | severity=NIT | confidence=3\n  PROBLEM: The rationale comment claims the isolated agent container step was moved to group 3 because its body also runs tests/test_clarify_sandbox_base_image_preseed.py, but group 3 already runs that module at line 4494.\n  WHY: It does not fail at runtime, but it runs a module redundantly in a leg with unmeasured headroom.\n- TASK_GAP:\n  Requirement: \"Move its slowest steps (see the run's step timings) into the CI job with the most headroom, unchanged.\"\n  Expected change site: .github/workflows/ci.yml, the strategy.job-index guards for the moved orchestrate-poll steps\n  Evidence of absence: The workflow comments at lines 4438-4439 say the selection is an estimate, and lines 4465-4466 say group 3's combined time is unmeasured, so the diff does not show that the moved steps are the slowest or that groups 1 and 3 have the most headroom.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP:\n  Requirement: \"Move its slowest steps (see the run's step timings) into the CI job with the most headroom, unchanged.\"\n  Expected change site: .github/workflows/ci.yml, the strategy.job-index guards for the moved orchestrate-poll steps.\n  Evidence of absence: The PR moves the triage and isolated-agent-container steps to groups 1 and 3, but lines 4436-4439 say the selection is an estimate because the run's step timings could not be read. Lines 4466-4467 say group 3's combined time is unmeasured. The diff therefore does not establish that the moved steps are the slowest or that their target groups have the most headroom.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/ci.yml:3561-3563 (guard at 3566; \"Standalone clarify auto-decide tests (port P3)\" step at lines 4486-4494, guard at 4487) | severity=NIT | confidence=4\n  PROBLEM: The comment justifies choosing group 3 over group 1 with \"this body also runs tests/test_clarify_sandbox_base_image_preseed.py, which group 1's pre-seed step runs too.\" Group 3 already runs that same module at line 4494, so after the move it runs it twice (lines 3575 and 4494), as group 1 would have, and the stated differentiator does not hold.\n  WHY: No CI failure. The comment misleads the next rebalance that the workflow comments at 4465-4469 anticipate.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "d79bfaff1d70b4efa5344510280f394aa102bf694403cce10299f096cb295392",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10333,
+    "run_id": "46243094439",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46243094439",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261129090939_32027945fd",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10333,
+    "run_id": "46243094439"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-11-29T09:09:39Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
