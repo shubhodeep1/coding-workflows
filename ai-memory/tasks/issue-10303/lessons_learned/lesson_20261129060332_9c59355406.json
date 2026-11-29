@@ -1,0 +1,16 @@
+{
+  "discovered_at": "2026-11-29T06:03:32Z",
+  "issue_number": 10303,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 003 as out-of-scope; anchor=tests/test_test_and_mark_stable_alt_model_phase_diagnostics.py:1-1; cited_path=tests/ (regression test that `validate-scripts` `timeout-minutes` is at least 135); files_touched=.github/workflows/test-and-mark-stable.yml, changelog.d/10303-alt-model-phase-diagnostics.md, tests/test_test_and_mark_stable_alt_model_phase_diagnostics.py.",
+  "phase": "review_autofix",
+  "pr_number": 10311,
+  "record_id": "lesson_20261129060332_9c59355406",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "tests/ (regression test that `validate-scripts` `timeout-minutes` is at least 135)",
+    "tests/test_test_and_mark_stable_alt_model_phase_diagnostics.py",
+    ".github/workflows/test-and-mark-stable.yml",
+    "changelog.d/10303-alt-model-phase-diagnostics.md"
+  ]
+}
