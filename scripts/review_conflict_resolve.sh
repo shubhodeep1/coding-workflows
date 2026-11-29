@@ -3197,7 +3197,10 @@ def strict_union(hunk, provenant, ours_lines, theirs_lines, base_lines):
 	removed = []
 	for line in hunk["removed"]:
 		value = norm(line)
-		if value and value != resolved_line and value not in removed and value not in base_lines:
+		# Insert-only means the side line is a strict subsequence of L3, so a
+		# line at least as long as L3 can never qualify; skipping it keeps
+		# every SequenceMatcher call bounded by UNION_LINE_CAP on both inputs.
+		if value and len(value) < len(resolved_line) and value not in removed and value not in base_lines:
 			removed.append(value)
 	ours_candidates = [value for value in removed if value in ours_lines][:UNION_CANDIDATE_CAP]
 	theirs_candidates = [value for value in removed if value in theirs_lines][:UNION_CANDIDATE_CAP]
