@@ -136,13 +136,15 @@ ROOT_FAILURE_CLASS_RE = re.compile(r"[a-z0-9_]{1,64}")
 # Per-reviewer finding counts (scripts/review_findings_record.py, Refs #10058).
 # Anchored at both ends with bounded widths; the optional prefix is the GitHub
 # Actions log timestamp. The ::warning:: failure line never matches.
+# The unavailable form may end in optional issues=<n> empty=<n> unmatched=<n>
+# counts, all three or none (Refs #10378).
 REVIEWER_FINDINGS_PREFIX = "REVIEWER_FINDINGS "
 REVIEWER_FINDINGS_LINE = re.compile(
     r"^(?:\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z )?REVIEWER_FINDINGS "
     r"pr=([0-9]{1,10}|unknown) round=([A-Za-z0-9_.:-]{1,64}) reviewer=([A-Za-z0-9_./:-]{1,160}) "
     r"(?:raised=([0-9]{1,7}) lone=([0-9]{1,7}) lone_rejected=([0-9]{1,7}) "
     r"lone_accepted=([0-9]{1,7}) shared=([0-9]{1,7})"
-    r"|outcome=unavailable reason=([a-z_]{1,64}))$"
+    r"|outcome=unavailable reason=([a-z_]{1,64})(?: issues=([0-9]{1,5}) empty=([0-9]{1,5}) unmatched=([0-9]{1,5}))?)$"
 )
 REVIEWER_FINDINGS_MAX_PER_RUN = 64
 REVIEWER_FINDINGS_COUNT_KEYS = ("raised", "lone", "lone_rejected", "lone_accepted", "shared")
@@ -1860,6 +1862,10 @@ def _reviewer_findings_from_full_logs(full_logs: Any) -> list[dict[str, Any]]:
                 if match.group(9) is not None:
                     entry["outcome"] = "unavailable"
                     entry["reason"] = match.group(9)
+                    if match.group(10) is not None:
+                        entry["issues"] = int(match.group(10))
+                        entry["empty"] = int(match.group(11))
+                        entry["unmatched"] = int(match.group(12))
                 else:
                     entry["outcome"] = "counted"
                     for offset, count_key in enumerate(REVIEWER_FINDINGS_COUNT_KEYS):

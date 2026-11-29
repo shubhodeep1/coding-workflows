@@ -3938,6 +3938,40 @@ def test_main_resolver_terminal_on_trusted_run_only():
 	assert "resolver_terminal" not in report["runs"][0]
 
 
+def test_reviewer_findings_flagged_by_missing_counts_parsed():
+	# Refs #10378: optional issues/empty/unmatched counts on the unavailable form.
+	new_line = (
+		"REVIEWER_FINDINGS pr=42 round=3 reviewer=x-ai/grok-5 outcome=unavailable "
+		"reason=flagged_by_missing issues=3 empty=1 unmatched=2"
+	)
+	expected = {
+		"pr": 42, "round": "3", "reviewer": "x-ai/grok-5", "outcome": "unavailable",
+		"reason": "flagged_by_missing", "issues": 3, "empty": 1, "unmatched": 2,
+	}
+	# Old-format line: no count keys.
+	old_entries = collector._reviewer_findings_from_full_logs([{"step_name": "s", "content": f"{_RF_UNAVAILABLE}\n"}])
+	assert old_entries == [{"pr": None, "round": "unknown", "reviewer": "x-ai_grok-5", "outcome": "unavailable", "reason": "flagged_by_missing"}]
+	for key in ("issues", "empty", "unmatched"):
+		assert key not in old_entries[0]
+	# New-format line, with and without an Actions timestamp.
+	for content in (f"{new_line}\n", f"2026-04-10T12:00:00.1234567Z {new_line}\n"):
+		assert collector._reviewer_findings_from_full_logs([{"step_name": "s", "content": content}]) == [expected]
+	# Bad counts make the whole line fail to match.
+	prefix = "REVIEWER_FINDINGS pr=42 round=3 reviewer=x-ai/grok-5 outcome=unavailable reason=flagged_by_missing"
+	for tail in (
+		" issues=abc empty=1 unmatched=2",
+		" issues=123456 empty=1 unmatched=2",
+		" issues=1 empty=2",
+		" empty=1 issues=3 unmatched=2",
+		" issues=-1 empty=1 unmatched=2",
+		" issues=3 empty=1 unmatched=2 extra=1",
+		" issues=3 empty=1 unmatched=",
+	):
+		assert collector._reviewer_findings_from_full_logs([{"step_name": "s", "content": prefix + tail + "\n"}]) == [], tail
+	# Cached rows keep the new keys.
+	assert collector._cached_reviewer_findings({"reviewer_findings": [expected]}) == [expected]
+
+
 def main() -> int:
 	test_funcs = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
 	passed = 0
