@@ -1,0 +1,16 @@
+{
+  "discovered_at": "2026-11-29T14:14:12Z",
+  "issue_number": 10339,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 002 as out-of-scope; anchor=changelog.d/10339-final-ci-hold-healthy-holder-limit.md:1-1; cited_path=PR description (pipeline-composed, not a repository file); files_touched=changelog.d/10339-final-ci-hold-healthy-holder-limit.md, scripts/review_merge_train.sh, tests/test_merge_lease_ready_grant.py.",
+  "phase": "review_autofix",
+  "pr_number": 10342,
+  "record_id": "lesson_20261129141412_5cad0820e7",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "PR description (pipeline-composed, not a repository file)",
+    "changelog.d/10339-final-ci-hold-healthy-holder-limit.md",
+    "scripts/review_merge_train.sh",
+    "tests/test_merge_lease_ready_grant.py"
+  ]
+}
