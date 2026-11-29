@@ -1,0 +1,16 @@
+{
+  "discovered_at": "2026-11-29T04:24:06Z",
+  "issue_number": 10303,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 005 as out-of-scope; anchor=.github/workflows/test-and-mark-stable.yml:5225-5261; cited_path=.github/workflows/test-and-mark-stable.yml (budget raises for validate-scripts, e2e-alt-model-test and the orphan-workflows dispatch steps); files_touched=.github/workflows/test-and-mark-stable.yml, changelog.d/10303-alt-model-phase-diagnostics.md, tests/test_test_and_mark_stable_alt_model_phase_diagnostics.py.",
+  "phase": "review_autofix",
+  "pr_number": 10311,
+  "record_id": "lesson_20261129042406_c0fef647b8",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    ".github/workflows/test-and-mark-stable.yml (budget raises for validate-scripts, e2e-alt-model-test and the orphan-workflows dispatch steps)",
+    ".github/workflows/test-and-mark-stable.yml",
+    "changelog.d/10303-alt-model-phase-diagnostics.md",
+    "tests/test_test_and_mark_stable_alt_model_phase_diagnostics.py"
+  ]
+}
