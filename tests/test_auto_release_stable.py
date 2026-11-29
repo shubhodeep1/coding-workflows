@@ -1508,6 +1508,21 @@ def test_reposted_head_gate_cannot_reset_the_bound() -> None:
 	assert not final.get("dispatches")
 
 
+def test_fresh_label_or_auto_merge_on_an_old_head_still_holds() -> None:
+	# The committedDate floor applies to the head-gate time only: a PR armed or
+	# labelled 10 minutes ago on a 7-hour-old head is ready for 10 minutes.
+	armed = _ready_pr(gate_minutes_ago=None)
+	armed["autoMergeRequest"] = {"enabledAt": _minutes_ago(10)}
+	labelled = _ready_pr(gate_minutes_ago=None, label_minutes_ago=10)
+	for pr, signal in ((armed, "auto_merge"), (labelled, "label")):
+		pr["commits"]["nodes"][0]["commit"]["committedDate"] = _minutes_ago(7 * 60)
+		with tempfile.TemporaryDirectory() as tmp:
+			proc, final = _run(Path(tmp), _dispatching_state(ready_prs=[pr]))
+		assert proc.returncode == 0, proc.stderr
+		assert f"reason=ready_pr_pending pr=10311 head={READY_HEAD} signal={signal} ready_age_min=10 " in proc.stdout, signal
+		assert not final.get("dispatches"), signal
+
+
 def _page(nodes: list[dict], *, has_next: bool, cursor: str | None = None) -> dict:
 	return {"data": {"repository": {"pullRequests": {"pageInfo": {"hasNextPage": has_next, "endCursor": cursor}, "nodes": nodes}}}}
 

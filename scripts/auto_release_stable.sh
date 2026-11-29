@@ -59,12 +59,15 @@
 # path that would otherwise dispatch. A pull request counts as ready when it
 # is not a draft and its head commit (oid == headRefOid) has
 # ai-review/head-gate SUCCESS (that status's createdAt), it or a linked issue
-# (closingIssuesReferences, where the pipeline puts the label) carries
+# (closingIssuesReferences only: an issue the pipeline found through its
+# title/body fallback is not linked there, so head-gate covers it) carries
 # ai:ready-to-merge (the newest labelled event for that label), or it has an
 # armed auto-merge (autoMergeRequest.enabledAt; GitHub merges it without
-# passing the merge hold). The newest signal is named; the PR is ready since
-# the older of that signal's time and the head commit's committedDate, so a
-# review round that re-posts the head-gate status cannot reset the age.
+# passing the merge hold). The newest signal is named and dates the PR. The
+# head-gate time alone is the older of the status's createdAt and the head
+# commit's committedDate, so a review round that re-posts the head-gate
+# status cannot reset the age; label and auto-merge times are used as they
+# are, so a PR armed or labelled minutes ago on an old head still holds.
 # A ready PR older than the bound, or with no readable time, does not hold
 # the tick (AUTO_RELEASE_READY_PR_CHECK outcome=bound_reached), so a stuck PR
 # delays a release by at most one bound. Fail open: a failed or malformed
@@ -1045,8 +1048,10 @@ auto_release_ready_pr_check()
 	rp_open="$(printf '%s' "${rp_nodes}" | jq -r 'length' 2>/dev/null || echo 0)"
 	# One row per ready PR: number, head oid, signal, ready epoch ("-" when
 	# no time is readable). Only numbers, SHAs and fixed tokens are printed.
-	# The signal named is the newest; the ready epoch is the older of that
-	# signal's time and the head commit's committedDate, so a review round
+	# The signal named is the newest, and its time is the ready epoch. Only
+	# the head-gate time is floored at the head commit's committedDate (the
+	# status is re-posted on the same head; label and auto-merge times are
+	# fixed event timestamps and are never pulled back), so a review round
 	# that re-posts the head-gate status on the same head cannot reset the
 	# age, and the bound still ends the hold.
 	rp_rows="$(printf '%s' "${rp_nodes}" | jq -r '
@@ -1058,7 +1063,10 @@ auto_release_ready_pr_check()
 		| select((.number | type) == "number" and ((.headRefOid // "") | tostring | test("^[0-9a-f]{40}$")))
 		| (.commits.nodes[0].commit // {}) as $c
 		| (($c.oid // "") == .headRefOid) as $on_head
-		| (if $on_head and ($c.status.context.state // "") == "SUCCESS" then [["head_gate", ($c.status.context.createdAt | ts)]] else [] end) as $hg
+		| (if $on_head then ($c.committedDate | ts) else null end) as $ct
+		| (($c.status.context.createdAt // null) | ts) as $st
+		| (if $on_head and ($c.status.context.state // "") == "SUCCESS"
+			then [["head_gate", (if $st == null then null elif $ct == null then $st else ([$st, $ct] | min) end)]] else [] end) as $hg
 		| ([(., (.closingIssuesReferences.nodes[]? | select(type == "object"))) | label_time[]]) as $lbs
 		| (if ($lbs | length) > 0 then [["label", ($lbs | max)]] else [] end) as $lb
 		| (if (.autoMergeRequest | type) == "object" then [["auto_merge", (.autoMergeRequest.enabledAt | ts)]] else [] end) as $am
@@ -1066,8 +1074,7 @@ auto_release_ready_pr_check()
 		| select(($sigs | length) > 0)
 		| ([$sigs[] | .[1] | select(. != null)] | max) as $newest
 		| ((if $newest == null then null else [$sigs[] | select(.[1] == $newest)] | first end) // $sigs[0]) as $sig
-		| (if $on_head then ($c.committedDate | ts) else null end) as $ct
-		| ([$sig[1], $ct] | map(select(. != null)) | min) as $ep
+		| $sig[1] as $ep
 		| "\(.number)\t\(.headRefOid)\t\($sig[0])\t\(if $ep == null then "-" else ($ep | floor | tostring) end)"' 2>/dev/null)" || {
 		echo "::warning::AUTO_RELEASE_READY_PR_CHECK outcome=read_failed — dispatching without the ready-PR check."
 		return 0
