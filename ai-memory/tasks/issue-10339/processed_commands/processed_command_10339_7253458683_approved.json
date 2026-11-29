@@ -5,13 +5,24 @@
   "entry_id": "processed_command_10339_7253458683_approved",
   "issue_number": 10339,
   "metadata": {
+    "branch": "ai/issue-10339",
+    "changed_files": [
+      "changelog.d/10339-final-ci-hold-healthy-holder-limit.md",
+      "scripts/review_merge_train.sh",
+      "tests/test_merge_lease_ready_grant.py"
+    ],
+    "issue_number": 10339,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/10339",
+    "pr_number": 10342,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/10342",
+    "run_attempt": "1",
+    "run_id": "46245150566",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/46245150566"
   },
   "run_attempt": 1,
   "run_id": "46245150566",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-11-29T09:00:57Z",
+  "status": "completed",
+  "timestamp": "2026-11-29T09:22:55Z",
   "workflow": "implement"
 }
