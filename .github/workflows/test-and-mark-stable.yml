@@ -5330,7 +5330,8 @@ jobs:
           done
           # Timeout diagnosis (release gate run 45567683554, Refs #10303): say
           # whether implement for this issue was queued, skipped or never
-          # created. One bounded read, fail open; the exit code is unchanged.
+          # created. A bounded read (at most 3 pages), fail open; the exit
+          # code is unchanged.
           # The reusable implement.yml has no runs of its own in this repo (the
           # work runs under internal-implement.yml), so match on the issue title.
           ALT_DIAG_TITLE="[E2E Smoke Test alt-model] update canary (run ${GITHUB_RUN_ID})"
@@ -5347,7 +5348,20 @@ jobs:
           fi
           ALT_DIAG_OK=0
           ALT_DIAG_LINES=""
-          if ALT_DIAG_JSON=$(timeout 20 gh api "${ALT_DIAG_QUERY}" 2>/dev/null) \
+          # Up to 3 pages of 100 (newest first); a failed page ends the read
+          # and keeps the pages already read. Pages are trimmed to the fields
+          # the filter below reads.
+          ALT_DIAG_ACC=""
+          ALT_DIAG_PAGE=1
+          while [ "${ALT_DIAG_PAGE}" -le 3 ]; do
+            ALT_DIAG_PAGE_JSON=$(timeout 20 gh api "${ALT_DIAG_QUERY}&page=${ALT_DIAG_PAGE}" 2>/dev/null) || break
+            ALT_DIAG_PAGE_RUNS=$(printf '%s' "${ALT_DIAG_PAGE_JSON}" | jq -c 'if (.workflow_runs | type) == "array" then [.workflow_runs[] | {id, name, display_title, status, conclusion, event, created_at}] else error("invalid runs page") end' 2>/dev/null) || break
+            ALT_DIAG_ACC+="${ALT_DIAG_PAGE_RUNS}"$'\n'
+            [ "$(printf '%s' "${ALT_DIAG_PAGE_RUNS}" | jq 'length' 2>/dev/null || echo 0)" -ge 100 ] || break
+            ALT_DIAG_PAGE=$(( ALT_DIAG_PAGE + 1 ))
+          done
+          if [ -n "${ALT_DIAG_ACC}" ] \
+              && ALT_DIAG_JSON=$(printf '%s' "${ALT_DIAG_ACC}" | jq -c -s '{workflow_runs: add}' 2>/dev/null) \
               && ALT_DIAG_LINES=$(printf '%s' "${ALT_DIAG_JSON}" | jq -r --arg t "${ALT_DIAG_TITLE}" --argjson pre "${ALT_DIAG_PRE}" '
                 def tok: if type == "string" and test("^[a-z_]+$") then . else "invalid" end;
                 if (.workflow_runs | type) != "array" then error("invalid runs page") else .workflow_runs end
@@ -5368,7 +5382,7 @@ jobs:
               echo "::warning::Alt-model implement diagnosis: run #${BASH_REMATCH[1]} status=${BASH_REMATCH[2]} conclusion=${BASH_REMATCH[3]} event=${BASH_REMATCH[4]} created_at=${BASH_REMATCH[5]}"
             done <<< "${ALT_DIAG_LINES}"
             if [ "${ALT_DIAG_FOUND}" = "0" ]; then
-              echo "::warning::Alt-model implement diagnosis: no implement run found for issue #${ISSUE_NUMBER} (never created, or outside the newest 100 runs)"
+              echo "::warning::Alt-model implement diagnosis: no implement run found for issue #${ISSUE_NUMBER} (never created, or outside the newest 300 runs)"
             fi
           else
             echo "::warning::Alt-model implement diagnosis: run lookup failed (state unknown)"
@@ -5407,8 +5421,20 @@ jobs:
                 alt_query="${alt_query}&created=>${alt_since}"
               fi
             fi
-            if ALT_REPO_RUNS_JSON=$(timeout 20 gh api "${alt_query}" 2>/dev/null) \
-                && printf '%s' "${ALT_REPO_RUNS_JSON}" | jq -e '(.workflow_runs | type) == "array"' >/dev/null 2>&1; then
+            # Up to 3 pages of 100 (newest first), so a busy window does not
+            # push this issue's runs off page 1. Each page is trimmed to the
+            # fields the matcher reads; a failed page ends the read and keeps
+            # the pages already read.
+            local alt_page=1 alt_page_json="" alt_page_runs="" alt_runs_acc=""
+            while [ "${alt_page}" -le 3 ]; do
+              alt_page_json=$(timeout 20 gh api "${alt_query}&page=${alt_page}" 2>/dev/null) || break
+              alt_page_runs=$(printf '%s' "${alt_page_json}" | jq -c 'if (.workflow_runs | type) == "array" then [.workflow_runs[] | {id, name, display_title, status, conclusion, event, created_at}] else error("invalid runs page") end' 2>/dev/null) || break
+              alt_runs_acc+="${alt_page_runs}"$'\n'
+              [ "$(printf '%s' "${alt_page_runs}" | jq 'length' 2>/dev/null || echo 0)" -ge 100 ] || break
+              alt_page=$(( alt_page + 1 ))
+            done
+            if [ -n "${alt_runs_acc}" ] \
+                && ALT_REPO_RUNS_JSON=$(printf '%s' "${alt_runs_acc}" | jq -c -s '{workflow_runs: add}' 2>/dev/null); then
               ALT_REPO_RUNS_STATE="ok"
             else
               ALT_REPO_RUNS_JSON=""
@@ -5445,14 +5471,17 @@ jobs:
             NEW_ID=$(gh api "${QUERY}" --jq "[.workflow_runs[] | select(.id > ${PRE})] | sort_by(.created_at) | last | .id // empty" 2>/dev/null) || NEW_ID=""
             [[ "${NEW_ID}" =~ ^[0-9]+$ ]] || NEW_ID=""
             ALT_MATCH_SOURCE=""
-            # Only with a real baseline: a re-run attempt reuses the title.
+            # Only with a real baseline and the issue-creation epoch: a re-run
+            # attempt reuses the title, and the baseline is often a synthetic
+            # 0 (the reusable workflow has no runs), so the epoch's
+            # `created=>` filter is the bound that excludes earlier attempts.
             case "${WF}" in
               clarify) ALT_RAW_PRE="${PRE_CLARIFY:-}" ;;
               plan) ALT_RAW_PRE="${PRE_PLAN:-}" ;;
               implement) ALT_RAW_PRE="${PRE_IMPLEMENT:-}" ;;
               *) ALT_RAW_PRE="" ;;
             esac
-            if [ -z "${NEW_ID}" ] && [[ "${ALT_RAW_PRE}" =~ ^[0-9]+$ ]]; then
+            if [ -z "${NEW_ID}" ] && [[ "${ALT_RAW_PRE}" =~ ^[0-9]+$ ]] && [[ "${ALT_ISSUE_CREATED_EPOCH:-}" =~ ^[0-9]+$ ]]; then
               alt_repo_runs_load
               if [ "${ALT_REPO_RUNS_STATE}" = "ok" ]; then
                 NEW_ID=$(printf '%s' "${ALT_REPO_RUNS_JSON}" | jq -r --arg t "${ALT_SMOKE_TITLE}" --arg wf "${WF}" --argjson pre "${PRE}" '

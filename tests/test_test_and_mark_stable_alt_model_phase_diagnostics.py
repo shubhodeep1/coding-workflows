@@ -56,7 +56,15 @@ FAKES = r"""gh() {
       case "$(cat "${FAKE_DIR}/repo_mode")" in
         fail) return 1 ;;
         error_body) printf '%s\n' '{"message": "API rate limit exceeded", "status": "403"}'; return 0 ;;
-        *) cat "${FAKE_DIR}/repo_runs.json"; return 0 ;;
+        *)
+          local page="${path##*&page=}"
+          if [ -f "${FAKE_DIR}/repo_runs_p${page}.json" ]; then
+            cat "${FAKE_DIR}/repo_runs_p${page}.json"
+          else
+            cat "${FAKE_DIR}/repo_runs.json"
+          fi
+          return 0
+          ;;
       esac
       ;;
     */comments) return 0 ;;
@@ -196,7 +204,7 @@ class AltModelPhaseDiagnosticsTest(unittest.TestCase):
 				self.output.write_text("", encoding="utf-8")
 				(self.tmp / "gh.log").unlink(missing_ok=True)
 				self._set_repo(mode, [])
-				result = self._capture()
+				result = self._capture(ALT_ISSUE_CREATED_EPOCH="1795922311")
 				self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 				self.assertEqual(self._outputs(), [])
 				self.assertNotIn('"message":', result.stdout + result.stderr)
@@ -214,6 +222,26 @@ class AltModelPhaseDiagnosticsTest(unittest.TestCase):
 		self.assertIn("alt-model clarify baseline run id unavailable", result.stdout)
 		self.assertIn("alt-model plan baseline run id unavailable", result.stdout)
 		self.assertEqual(self._repo_reads(), [])
+
+	def test_capture_skips_the_fallback_without_the_creation_epoch(self) -> None:
+		# A synthetic 0 baseline is no bound; without the epoch's created=>
+		# filter a re-run attempt's same-titled run could be picked.
+		self._set_repo("ok", [_run(204, "success")])
+		result = self._capture(PRE_CLARIFY="0", PRE_PLAN="0", PRE_IMPLEMENT="0", ALT_ISSUE_CREATED_EPOCH="")
+		self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+		self.assertEqual(self._outputs(), [])
+		self.assertEqual(self._repo_reads(), [])
+
+	def test_capture_reads_later_pages_up_to_the_cap(self) -> None:
+		filler = [_run(1000 + i, "success", name="Internal: AI Clarify", title="some other issue") for i in range(100)]
+		(self.tmp / "repo_runs_p1.json").write_text(json.dumps({"workflow_runs": filler}), encoding="utf-8")
+		(self.tmp / "repo_runs_p2.json").write_text(json.dumps({"workflow_runs": [_run(204, "success")]}), encoding="utf-8")
+		result = self._capture(ALT_ISSUE_CREATED_EPOCH="1795922311")
+		self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+		self.assertIn("implement_run_id=204", self._outputs())
+		reads = self._repo_reads()
+		self.assertEqual(len(reads), 2, reads)
+		self.assertTrue(reads[1].endswith("&page=2"), reads)
 
 	# --- wait step timeout diagnosis ---------------------------------------
 
@@ -266,12 +294,25 @@ class AltModelPhaseDiagnosticsTest(unittest.TestCase):
 				self.assertNotIn('"message":', result.stdout + result.stderr)
 
 	def test_wait_timeout_never_echoes_hostile_run_fields(self) -> None:
-		self._set_repo("ok", [_run(301, "::error::x", status="::error::x", event="a\n1 a b c d")])
+		self._set_repo("ok", [_run(301, "::error::x", status="::error::x", event="a\n1 a b c d", created="::error::y\n")])
 		result = self._wait()
 		self._assert_timeout_failure(result)
 		self.assertNotIn("::error::x", result.stdout)
+		self.assertNotIn("::error::y", result.stdout)
+		self.assertIn("event=invalid created_at=\n", result.stdout)
 		self.assertEqual(result.stdout.count("::error::"), 1, result.stdout)
 		self.assertIn("run #301 status=invalid conclusion=invalid event=invalid", result.stdout)
+
+	def test_wait_timeout_reads_at_most_three_full_pages(self) -> None:
+		filler = [_run(2000 + i, "success", name="Internal: AI Plan") for i in range(100)]
+		self._set_repo("ok", filler)
+		(self.tmp / "repo_runs_p3.json").write_text(json.dumps({"workflow_runs": filler + [_run(301, None, status="queued")]}), encoding="utf-8")
+		result = self._wait()
+		self._assert_timeout_failure(result)
+		self.assertIn("run #301 status=queued", result.stdout)
+		reads = self._repo_reads()
+		self.assertEqual(len(reads), 3, reads)
+		self.assertEqual([r.rsplit("&page=", 1)[1] for r in reads], ["1", "2", "3"])
 
 	def test_wait_timeout_without_epoch_or_baseline_still_diagnoses(self) -> None:
 		self._set_repo("ok", [_run(301, None, status="in_progress")])
@@ -303,12 +344,15 @@ class AltModelPhaseDiagnosticsTest(unittest.TestCase):
 	def test_wait_deadline_and_failure_path_are_unchanged(self) -> None:
 		body = _run_body(WAIT_STEP)
 		self.assertIn("DEADLINE=$(( $(date +%s) + 4500 ))", body)
-		self.assertIn('timeout 20 gh api "${ALT_DIAG_QUERY}"', body)
+		self.assertIn('timeout 20 gh api "${ALT_DIAG_QUERY}&page=${ALT_DIAG_PAGE}"', body)
+		self.assertIn('while [ "${ALT_DIAG_PAGE}" -le 3 ]; do', body)
 		self.assertTrue(
 			body.rstrip().endswith('echo "::error::Alt-model run timed out before reaching review stage"\nexit 1'),
 			body[-300:],
 		)
-		self.assertIn('timeout 20 gh api "${alt_query}"', _run_body(CAPTURE_STEP))
+		capture = _run_body(CAPTURE_STEP)
+		self.assertIn('timeout 20 gh api "${alt_query}&page=${alt_page}"', capture)
+		self.assertIn('while [ "${alt_page}" -le 3 ]; do', capture)
 
 	def test_orphan_watch_timeouts_and_9532_rule_are_unchanged(self) -> None:
 		wf = _workflow()
