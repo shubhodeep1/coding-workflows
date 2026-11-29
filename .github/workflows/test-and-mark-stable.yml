@@ -5387,6 +5387,9 @@ jobs:
               echo "::warning::Alt-model implement diagnosis: no implement run found for issue #${ISSUE_NUMBER} in the newest $(( (ALT_DIAG_PAGE - 1) * 100 )) runs read (partial read: page ${ALT_DIAG_PAGE} failed)"
             elif [ "${ALT_DIAG_FOUND}" = "0" ]; then
               echo "::warning::Alt-model implement diagnosis: no implement run found for issue #${ISSUE_NUMBER} (never created, or outside the newest 300 runs)"
+            elif [ "${ALT_DIAG_PARTIAL}" = "1" ]; then
+              # Runs above came from a partial read; older ones may be unread.
+              echo "::warning::Alt-model implement diagnosis: runs above are from the newest $(( (ALT_DIAG_PAGE - 1) * 100 )) runs read (partial read: page ${ALT_DIAG_PAGE} failed)"
             fi
           else
             echo "::warning::Alt-model implement diagnosis: run lookup failed (state unknown)"

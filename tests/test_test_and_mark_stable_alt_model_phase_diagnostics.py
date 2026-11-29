@@ -338,6 +338,20 @@ class AltModelPhaseDiagnosticsTest(unittest.TestCase):
 		self.assertNotIn("newest 300 runs", result.stdout)
 		self.assertEqual(len(self._repo_reads()), 2)
 
+	def test_wait_timeout_reports_a_partial_read_after_a_match(self) -> None:
+		filler = [_run(2000 + i, "success", name="Internal: AI Plan") for i in range(99)]
+		self._set_repo("ok", filler + [_run(301, None, status="queued")])
+		(self.tmp / "repo_fail_p2").write_text("", encoding="utf-8")
+		result = self._wait()
+		self._assert_timeout_failure(result)
+		self.assertIn("run #301 status=queued", result.stdout)
+		self.assertIn(
+			"::warning::Alt-model implement diagnosis: runs above are from the newest 100 runs read (partial read: page 2 failed)",
+			result.stdout,
+		)
+		self.assertNotIn("no implement run found", result.stdout)
+		self.assertEqual(len(self._repo_reads()), 2)
+
 	def test_wait_timeout_without_epoch_or_baseline_still_diagnoses(self) -> None:
 		self._set_repo("ok", [_run(301, None, status="in_progress")])
 		result = self._wait(PRE_IMPLEMENT="", ALT_ISSUE_CREATED_EPOCH="")
