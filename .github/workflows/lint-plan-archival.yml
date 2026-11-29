@@ -32,13 +32,13 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Checkout repository
+        # Default depth-1 checkout (issue #10363): the lint's two-dot
+        # `git diff --diff-filter=A BASE HEAD` compares two trees and needs
+        # neither history nor a merge base. The enumerate step fetches the
+        # base and head commits themselves at depth 1, so the full-history
+        # fetch of every branch and tag (which came close to the 5-minute
+        # limit in this repository) is not needed.
         uses: actions/checkout@v5
-        with:
-          # Need the merge-base diff to enumerate added files. Default
-          # checkout depth on pull_request is the merge commit; bump to
-          # full history so `git diff --diff-filter=A` against the base
-          # branch enumerates every added file in the PR.
-          fetch-depth: 0
 
       - name: Write PR body to file
         env:
@@ -54,6 +54,32 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
+          # Both SHAs come from the event payload; validate them before
+          # they are used as fetch arguments.
+          for sha_value in "${BASE_SHA}" "${HEAD_SHA}"; do
+            if ! [[ "${sha_value}" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error::Pull request base/head SHA is not a 40-hex commit id"
+              exit 1
+            fi
+          done
+          # Fetch just the two commits (depth 1, no tags) with the same
+          # bounded retry as forward-merge-stable-to-main.yml.
+          fetch_attempt=1
+          while [ "$fetch_attempt" -le 3 ]; do
+            if git fetch --no-tags --depth=1 origin "${BASE_SHA}" "${HEAD_SHA}" 2>/tmp/_git_fetch_err; then
+              break
+            fi
+            if [ "$fetch_attempt" -eq 3 ]; then
+              echo "::error::Failed to fetch the pull request base and head commits after 3 attempts"
+              cat /tmp/_git_fetch_err >&2 2>/dev/null || true
+              exit 1
+            fi
+            backoff=$(( 2 ** fetch_attempt ))
+            echo "::warning::git fetch failed (attempt ${fetch_attempt}/3), retrying in ${backoff}s..."
+            cat /tmp/_git_fetch_err >&2 2>/dev/null || true
+            sleep "${backoff}"
+            fetch_attempt=$((fetch_attempt + 1))
+          done
           # --diff-filter=A keeps only added files; --name-only emits one
           # path per line. Skip empty output (PR with no added files) by
           # touching the output file first.
