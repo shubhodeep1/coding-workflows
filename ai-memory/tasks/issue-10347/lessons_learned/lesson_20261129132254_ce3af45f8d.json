@@ -1,0 +1,19 @@
+{
+  "discovered_at": "2026-11-29T13:22:54Z",
+  "issue_number": 10347,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 003 as out-of-scope; anchor=changelog.d/10347-resolver-provenance-union-accept.md:1-2; cited_path=PR title / PR body (pipeline-composed description); files_touched=agents.d/10347-resolver-provenance-union-accept.md, changelog.d/10347-resolver-provenance-union-accept.md, prompts/integration-sync-conflict-resolver-retry-prelude.txt, prompts/integration-sync-conflict-resolver.txt, scripts/review_conflict_resolve.sh, tests/test_review_conflict_resolve_provenance.py.",
+  "phase": "review_autofix",
+  "pr_number": 10351,
+  "record_id": "lesson_20261129132254_ce3af45f8d",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "PR title / PR body (pipeline-composed description)",
+    "changelog.d/10347-resolver-provenance-union-accept.md",
+    "agents.d/10347-resolver-provenance-union-accept.md",
+    "prompts/integration-sync-conflict-resolver-retry-prelude.txt",
+    "prompts/integration-sync-conflict-resolver.txt",
+    "scripts/review_conflict_resolve.sh",
+    "tests/test_review_conflict_resolve_provenance.py"
+  ]
+}
