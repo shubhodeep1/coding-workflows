@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/ci.yml:3551-3556 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The comment block says the steps \"run in group 2 only\", but the isolated agent container step now runs in group 3 (guard at line 3565), which contradicts the added #10320 comment.\n  WHY: There is no runtime effect, but a later CI rebalance that reads this block could misplace the step. All reviewers rated it NIT.\n- .github/workflows/ci.yml:4460-4463 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The note says group 3 carries 8 guarded steps, \"more than any other group\". The PR adds a ninth (the isolated agent container step) without updating the count or the warning.\n  WHY: The stale note understates group 3's load for the next rebalance. anthropic_claude-sonnet-5_5 also raised that group 3 is already the most loaded and that group 0 was not considered (confidence 2, NIT). z-ai_glm-5_3-flash gave confidence 4. No runtime failure was shown.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Move its slowest steps (see the run's step timings) into the CI job with the most headroom, unchanged, keeping job and step names. Do not raise timeout-minutes and do not split tests into new required job names.\"\n  expected_change_site: .github/workflows/ci.yml, the `strategy.job-index` guards for the two moved steps (lines 3565 and 4441) and the target-group choice recorded in the adjacent comments\n  confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: The constraints are met (guards only, names kept, timeout-minutes 30, matrix unchanged). The comments at ci.yml 3558-3559 and 4436-4437 say step timings were unreadable, so the \"slowest\" and \"most headroom\" choices are estimates. ci.yml 4460-4463 names group 3 as the most loaded group, and group 0 (which pins only the fast-fail step) was not considered. All reviewers rated it NIT, and anthropic_claude-sonnet-5_5 and z-ai_glm-5_3-flash did not treat it as blocking.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- .github/workflows/ci.yml:3564-3565, 4460-4463 | severity=low (NIT) | confidence=2\n  PROBLEM: The isolated agent container step moves into group 3, which already has the most guarded steps. The note at 4460-4463 still says 8 steps (now 9), and the PR never says why group 0 was not chosen.\n  WHY: This is not a demonstrated failure. If group 3's unmeasured steps are heavy, orchestrate-poll (3) could hit the 30-minute limit.\n- .github/workflows/ci.yml:3551-3556 | severity=low (NIT) | confidence=4\n  PROBLEM: \"run in group 2 only\" contradicts the added #10320 comment at 3557-3563, since the step now runs in group 3.\n  WHY: There is no runtime effect, but a later rebalance could misplace the step.\n- TASK_GAP (NIT, confidence 2): Requirement: \"Move its slowest steps (see the run's step timings) into the CI job with the most headroom...\" Expected change site: `.github/workflows/ci.yml`, the group guards for the two moved steps. Evidence of absence: The constraints are met. Step timings were unreadable, so the choices are estimates, as in earlier budget-watch fixes #10248 and #10261. Not treated as a blocking gap.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- .github/workflows/ci.yml:3553 | severity=low (NIT) | confidence=4\n  PROBLEM: The comment says the steps \"run in group 2 only\", but the isolated agent container step moved to group 3.\n  WHY: This is a documentation defect that misleads future maintenance and load balancing, with no runtime failure.\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/ci.yml:3551-3556 (guard at line 3565) | severity=low (NIT) | confidence=4\n  PROBLEM: The comment says the steps \"run in group 2 only\", but this step now runs in group 3.\n  WHY: The workflow still runs, but the stale placement note can mislead future CI rebalancing.\n- TASK_GAP (NIT, confidence 4): Requirement: \"Move its slowest steps (see the run's step timings) into the CI job with the most headroom.\" Expected change site: `.github/workflows/ci.yml`, selection of the moved steps and their `strategy.job-index` guards. Evidence of absence: The steps move to groups 1 and 3, but the comments say timings were unreadable and the placements are estimates. Nothing shows the steps are the slowest or that groups 1 and 3 have the most headroom.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/ci.yml:3555-3556 (vs 3557-3563, guard at 3565) | severity=low (NIT) | confidence=4\n  PROBLEM: The old comment \"They run in group 2 only, once per CI run\" sits directly above the new #10320 comment that moves the step to group 3, so the two contradict each other.\n  WHY: There is no runtime failure, but the next budget-watch rebalance reads these comments to learn each step's group.\n- .github/workflows/ci.yml:4460-4463 | severity=low (NIT) | confidence=4\n  PROBLEM: The PR adds a ninth guarded step to group 3 without updating the note that says 8 guarded steps.\n  WHY: There is no runtime failure, but the stale note understates group 3's load for the next rebalance.\n- TASK_GAP (NIT, confidence 2): Requirement: \"Move its slowest steps (see the run's step timings) into the CI job with the most headroom, unchanged, keeping job and step names. Do not raise `timeout-minutes` and do not split tests into new required job names.\" Expected change site: .github/workflows/ci.yml, the two `strategy.job-index` guards (lines 3565 and 4441) and the target-group choice in the adjacent comments. Evidence of absence: The core deliverable is verified. Both guards are updated, names and bodies are unchanged, and `timeout-minutes: 30` and the 5-leg matrix are preserved (tests/test_ci_poll_test_sharding.py:6760-6764). The gap is limited to target selection. The comments at ci.yml 3558-3559 and 4436-4437 say timings were unreadable, ci.yml 4460-4463 names group 3 as the most loaded and was not updated, and group 0 pins only the fast-fail step (tests/test_ci_poll_test_sharding.py:5282-5283) and was not considered.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "9dbaa67f860d9249b20e4961d0fe85d40f4776168babb0a4ce36e19cdc754958",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10333,
+    "run_id": "46238556418",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46238556418",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261129081233_b0aeb312e6",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10333,
+    "run_id": "46238556418"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 3 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-11-29T08:12:33Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
