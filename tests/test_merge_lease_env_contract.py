@@ -29,8 +29,8 @@ Rules enforced here, for every workflow-level, job-level and step-level
    one is a separate, deliberate change.
 5. Optional settings. OPTIONAL_KEYS are read only by the steps that need
    them (MERGE_LEASE_HOLD_LABELS: the merge-train release steps; the
-   ready-first grant, conflict-release and inline-sync switches: the tick and
-   inline-merge steps), so they are not part of the full set. Where one is passed it uses the rule 2 form,
+   ready-first grant, conflict-release, inline-sync and source-issue guard
+   switches: the tick, gate and inline-merge steps), so they are not part of the full set. Where one is passed it uses the rule 2 form,
    and its default equals the scripts/pr_checks_lib.sh default when the
    script carries exactly one; otherwise every workflow site agrees.
 6. Unknown settings. Any other MERGE_LEASE_* env key must first be
