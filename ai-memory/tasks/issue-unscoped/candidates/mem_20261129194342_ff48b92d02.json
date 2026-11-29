@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_issue_pr_audit.py:477-499 | severity=low | confidence=3\n  flagged_by: [anthropic_claude-sonnet-5_5, minimax_minimax-m3]\n  PROBLEM: The PR deletes `_private_audit_tree` and adds an equivalent `_isolated_audit_run_script`. It also changes `_wrapper`'s third parameter from positional `run_script` to keyword-only `script`. This is rename and signature churn, and the changelog fragment and acceptance row may overstate the fix.\n  WHY: It does not fail at runtime, because every in-file caller was updated. Both reviewers rated it NIT, which I mapped to low. The z-ai_glm-5_3-flash reviewer checked a similar pass-1 finding and did not uphold it.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tests/test_issue_pr_audit.py:477-492,495 | severity=low (NIT) | confidence=3\n  PROBLEM: The PR deletes `_private_audit_tree`, which already isolated this test, and adds an equivalent `_isolated_audit_run_script`. It also changes `_wrapper`'s third parameter from positional `run_script` to keyword-only `script`. The changelog fragment and acceptance table may therefore be partly stale.\n  WHY: It does not fail at runtime. Every in-file caller was updated (lines 504-531 and 555-562), so the only cost is rename churn and an overstated changelog entry.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- tests/test_issue_pr_audit.py:477,488,494-499 | severity=low (NIT) | confidence=3\n  PROBLEM: The helper rename from `_private_audit_tree`/`audit-tree` to `_isolated_audit_run_script`/`audit-root`, and the change of `_wrapper`'s third parameter from positional `run_script: Path = RUN_SCRIPT` to keyword-only `script: Path | None = None`, are refactor churn. The new helper does the same work as the old one.\n  WHY: It does not fail at runtime. The change adds no behaviour the issue required, and the changelog fragment and the \"red-on-base\" acceptance row are called out as stale.\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "1102524e8cb8a31a639a0fc68ffbbde53499529fcae34a7e488a8fdea94d0d2b",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10353,
+    "run_id": "46297908872",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46297908872",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261129194342_ff48b92d02",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10353,
+    "run_id": "46297908872"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-11-29T19:43:42Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
