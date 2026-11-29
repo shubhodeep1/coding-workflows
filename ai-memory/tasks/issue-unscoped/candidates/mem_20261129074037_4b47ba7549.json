@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.73,
+  "details": "Several merged changes touch GitHub CLI/API helpers and workflow healing or dispatch paths. When modifying retries or fallback behavior, preserve clear distinctions between transient failures and terminal conditions, and test those outcomes separately.",
+  "fingerprint": "664325752718e22e40495272cba533ad3fec1ffcaa1d9d4450efd032fdccf476",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "46238513222",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46238513222",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10243",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10273",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10291",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10294",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10306",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10247",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10280",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10299",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10300",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10308"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261129074037_4b47ba7549",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Keep retry handling explicit about which external-operation failures are permanent versus recoverable.",
+  "timestamps": {
+    "created_at": "2026-11-29T07:40:37Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
