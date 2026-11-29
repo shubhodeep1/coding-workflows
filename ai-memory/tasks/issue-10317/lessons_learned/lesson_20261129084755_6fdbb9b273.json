@@ -1,0 +1,22 @@
+{
+  "discovered_at": "2026-11-29T08:47:55Z",
+  "issue_number": 10317,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 005 as out-of-scope; anchor=scripts/review_merge_train.sh:2529-2541; cited_path=scripts/review_merge_train.sh; files_touched=README.md, agents.d/10317-direct-acquire-ready-first.md, changelog.d/10317-direct-acquire-ready-first.md, scripts/ci_sync_quick.sh, scripts/pr_checks_lib.sh, scripts/stage_workflow_support.sh, tests/test_ci_sync_quick.py, tests/test_ci_sync_quick_delta_count.py, tests/test_merge_lease_direct_ready_first.py.",
+  "phase": "review_autofix",
+  "pr_number": 10323,
+  "record_id": "lesson_20261129084755_6fdbb9b273",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "scripts/review_merge_train.sh",
+    "README.md",
+    "agents.d/10317-direct-acquire-ready-first.md",
+    "changelog.d/10317-direct-acquire-ready-first.md",
+    "scripts/ci_sync_quick.sh",
+    "scripts/pr_checks_lib.sh",
+    "scripts/stage_workflow_support.sh",
+    "tests/test_ci_sync_quick.py",
+    "tests/test_ci_sync_quick_delta_count.py",
+    "tests/test_merge_lease_direct_ready_first.py"
+  ]
+}
