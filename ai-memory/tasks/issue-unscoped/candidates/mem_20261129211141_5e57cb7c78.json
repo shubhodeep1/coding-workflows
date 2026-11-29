@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_rb_judge.sh:2417-2435 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, minimax_minimax-m3, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The rerun marker comment title says \"rerunning\" and the body says a rerun \"is requested once\". It is posted before the rerun-failed-jobs POST, so on the rerun_failed path the comment claims a rerun that did not happen, and later runs dedupe it as already_requested and never retry.\n  WHY: Operators reading the PR comment may think a rerun started when it did not. All reviewers rated it NIT; the dedupe and cap behaviour is unchanged.\n- scripts/review_autofix_step_post_review_blocked_comment.sh:55 | severity=low | confidence=3\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The sentence \"at most one automatic rerun per head and run id\" reads as a per-run guarantee. rb_judge_settled_check_diagnostics only reruns when every blocking run was cancelled or timed_out (the `all_rerunnable` gate), so in the mixed case no rerun happens.\n  WHY: Operators may wait for an automatic rerun that the code path never takes.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: The PR description's acceptance table lists tests/test_review_rb_judge_settled_check_diagnostics.py (red-on-base), and its status is still \"not run\". Run the new tests, including tests/test_ci_wires_every_test_file.py.\n  expected_change_site: PR description acceptance table / validation result for tests/test_review_rb_judge_settled_check_diagnostics.py against the merge base\n  confidence=4\n  flagged_by: [google_gemini-3_1-flash-lite, openai_gpt-6-luna]\n  EVIDENCE: The PR description still records the test as \"not run\". The reported local run covers the PR head but does not establish the red-on-base result. (anthropic_claude-sonnet-5_5 and z-ai_glm-5_3-flash considered this and dropped it as not a code gap; only a gate can run it.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/review_rb_judge.sh:~2419-2424 | severity=NIT | confidence=3\n  PROBLEM: The bold title still says \"rerunning\" although the body now says \"is requested once\". The marker is posted before the rerun POST, so on failure it stays on the PR and later runs dedupe it as already_requested and never retry.\n  WHY: Only the title is misleading, and only on the failed-rerun path. The dedupe and cap behaviour is unchanged, and the warning and the rerun_failed log line already record the failure.\n- .github/workflows/review_autofix.yml (Telegram alert `blocking_check_runs)` case) | severity=NIT | confidence=1\n  PROBLEM: No problem found. The reviewer noted it checked this and flagged nothing: the old string is no longer referenced, and judge_skip_reason is unchanged.\n  WHY: Not a finding.\n- HARDENING: change the title to \"rerun requested for a cancelled or timed-out required check\" (1 line changed). Risk score 1.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\nTASK_GAP:\n- Requirement: \"Run the new tests, tests/test_review_rb_judge_settled_check_diagnostics.py and tests/test_ci_wires_every_test_file.py.\"\n  Expected change site: Acceptance table in PR description\n  Evidence of absence: The PR description still records tests/test_review_rb_judge_settled_check_diagnostics.py as \"not run\", and the CI context does not confirm it ran on the merge base.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- scripts/review_rb_judge.sh:2417 | severity=NIT | confidence=4\n  PROBLEM: The title line `body=\"**AI review/autofix \u2014 rerunning a cancelled or timed-out required check**` was left unchanged while the body was reworded to \"is requested\". On the failed-POST path the marker stays in PR_COMMENTS and is deduped as already_requested.\n  WHY: An operator may infer the rerun succeeded when it never occurred.\n- HARDENING: reword the title to something like \"requesting a re-run of a cancelled or timed-out required check\" (1 line changed).\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/review_rb_judge.sh:2419-2435 | severity=NIT | confidence=4\n  PROBLEM: The rerun comment says a rerun is happening and \"is requested once\" before the rerun API call succeeds. On failure the script logs rerun_failed, but the marker is already in PR_COMMENTS and later runs dedupe against it.\n  WHY: The operator-facing comment still says a rerun was requested while the check stays cancelled or timed out and this path will not retry.\nTASK_GAP:\n- Requirement: The PR description's acceptance table identifies tests/test_review_rb_judge_settled_check_diagnostics.py as a red-on-base test target whose status remains \"not run\" until a gate runs it.\n  Expected change site: PR validation result for tests/test_review_rb_judge_settled_check_diagnostics.py against the merge base.\n  Evidence of absence: The PR description reports this target as \"not run\". The local test run covers the PR head but does not establish the red-on-base result.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/review_rb_judge.sh:2419-2421, 2431-2435 | severity=NIT | confidence=4\n  PROBLEM: The marker heading still says \"rerunning\" and the body says \"is requested once\", but the marker is posted before the rerun API call. On the rerun_failed path (line 2435) the comment asserts a rerun that did not happen, and the marker at line 2423 makes later runs skip with already_requested (lines 2410-2413).\n  WHY: The warning only lives in the workflow log, so an operator reading the PR comment after a failed POST (e.g. missing `actions: write` on GH_PAT) is told a rerun was requested.\n- scripts/review_autofix_step_post_review_blocked_comment.sh:55 | severity=NIT | confidence=3\n  PROBLEM: \"at most one automatic rerun per head and run id\" reads as a per-run guarantee, but the rerun loop is only entered when every blocking run was cancelled or timed_out (`all_rerunnable` gate), so the mixed case gets no rerun.\n  WHY: The operator reads an offer of an automatic rerun that the code path never takes.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "b79fe7c2b7d6d509ae114fc2e50b95abed6819773f816602d51e0f4650250568",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10370,
+    "run_id": "46303928749",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46303928749",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261129211141_5e57cb7c78",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10370,
+    "run_id": "46303928749"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-11-29T21:11:41Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
