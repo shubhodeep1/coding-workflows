@@ -5310,9 +5310,10 @@ _merge_lease_pr_ready()
 # runs read dedupes repeat calls: outcome=exists). A head known to be on a
 # fork proceeds (acquires as before): nothing in the pipeline dispatches a
 # final CI for a fork head, so the wait could only end through the tick's
-# idle fallback. When the ensure call cannot start the run (fails, or
+# idle fallback. When the ensure call cannot start the run (fails,
 # outcome=dispatch_failed, which includes a fork head found by its own PR
-# read) the PR also proceeds (fail-open). The ensure call runs with
+# read, or outcome=deferred for a wiring-behind head) the PR also proceeds
+# (fail-open). The ensure call runs with
 # PR_FINAL_CI_WIRING_NO_UPDATE=true, so it never re-enters the lease gate.
 # Sets MERGE_LEASE_FINAL_CI_STATE (empty when not checked).
 _merge_lease_direct_ready()
@@ -5363,9 +5364,17 @@ _merge_lease_direct_ready()
 				drd_ref="${PR_CHECKS_HEAD_REF:-}"
 			fi
 			# Fail-open: a final CI that could not be started would never end
-			# the wait, so the PR acquires as before.
+			# the wait, so the PR acquires as before. `deferred`
+			# (ci_wiring_behind, the ensure call resolved a base the side
+			# channel did not cover) starts no run either, and a wiring-behind
+			# head cannot get a valid `ci/final`, so it also acquires and
+			# updates as before. `exists` with reason `failure` (a failed full
+			# run that never posted `ci/final`) is a red head and keeps
+			# waiting, as failure/error above; the final-CI sweep's base sync
+			# (scripts/review_final_ci_sweep.sh) and the tick's idle fallback
+			# are its backstops.
 			if ! PR_FINAL_CI_WIRING_NO_UPDATE=true _pr_ensure_final_ci "${drd_repo}" "${drd_pr}" "${drd_head}" "${drd_ref}" \
-				|| [ "${PR_FINAL_CI_OUTCOME:-}" = "dispatch_failed" ]; then
+				|| [ "${PR_FINAL_CI_OUTCOME:-}" = "dispatch_failed" ] || [ "${PR_FINAL_CI_OUTCOME:-}" = "deferred" ]; then
 				return 0
 			fi
 		fi
