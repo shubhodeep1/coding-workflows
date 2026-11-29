@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_security_audit_workflow_contract.py:4204 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, minimax_minimax-m3, openai_gpt-6-luna]\n  PROBLEM: `_emit_ci_subtest_slow` prints the new log token `CI_SUBTEST_SLOW_EMIT_FAILED`, but `agents.d/wfopt-2026-11-28-2-ci-subtest-slow.md` registers only `CI_SUBTEST_SLOW`.\n  WHY: Log-analysis tooling that reads the stable log-prefix registry will not recognise the token, which has no bullet and no `LOG_PREFIX.name=` line. Nothing breaks at runtime. All three reviewers rated it NIT, and I mapped NIT to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Register the new log token `CI_SUBTEST_SLOW_EMIT_FAILED` in the `Stable log prefixes (contractual)` section of the `agents.d/wfopt-2026-11-28-2-ci-subtest-slow.md` fragment, so log-analysis tooling recognises it as a contractual log token.\n  expected_change_site: agents.d/wfopt-2026-11-28-2-ci-subtest-slow.md\n  confidence=4\n  flagged_by: [google_gemini-3_1-flash-lite]\n  EVIDENCE: `CI_SUBTEST_SLOW_EMIT_FAILED` is introduced in `tests/test_security_audit_workflow_contract.py` within `_emit_ci_subtest_slow()` but is missing from the log-prefix registry fragment.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- agents.d/wfopt-2026-11-28-2-ci-subtest-slow.md, tests/test_security_audit_workflow_contract.py (`_emit_ci_subtest_slow`) | severity=NIT | confidence=3\n  PROBLEM: `print(\"CI_SUBTEST_SLOW_EMIT_FAILED\", file=sys.stderr, flush=True)` is a second log token. The fragment registers only `CI_SUBTEST_SLOW`, so the new token has no registry entry or `LOG_PREFIX.name=` line.\n  WHY: Nothing breaks at runtime. Log tooling that reads the registry would not recognise the token. The fix is to register it in the fragment, or to drop the stderr marker.\n- HARDENING_SUGGESTIONS: in agents.d/wfopt-2026-11-28-2-ci-subtest-slow.md, after the `CI_SUBTEST_SLOW` bullet, add a `- CI_SUBTEST_SLOW_EMIT_FAILED` bullet plus a `LOG_PREFIX.name=CI_SUBTEST_SLOW_EMIT_FAILED` line (about 2 lines changed). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- TASK_GAP:\n  Requirement: Register the new log token `CI_SUBTEST_SLOW_EMIT_FAILED` in the `Stable log prefixes (contractual)` section of the existing `agents.d/wfopt-2026-11-28-2-ci-subtest-slow.md` fragment to ensure it is recognized by log-analysis tooling as a contractual log token.\n  Expected change site: `agents.d/wfopt-2026-11-28-2-ci-subtest-slow.md`\n  Evidence of absence: `CI_SUBTEST_SLOW_EMIT_FAILED` is introduced in `tests/test_security_audit_workflow_contract.py` within `_emit_ci_subtest_slow()` but is missing from the log-prefix registry fragment.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- tests/test_security_audit_workflow_contract.py:~4204 | severity=NIT | confidence=4\n  PROBLEM: The error path in `_emit_ci_subtest_slow`'s outer `except Exception:` branch emits a new stable log prefix `CI_SUBTEST_SLOW_EMIT_FAILED` to stderr, but the agents.d fragment only registers `CI_SUBTEST_SLOW`. The repository's \u00a730 rule (and CLAUDE.md \u00a725) requires a registry bullet and a `LOG_PREFIX.name=PREFIX` line for each new prefix.\n  WHY: The token is reached only when `_ci_subtest_slow_lines(timings)` or the inner `print(line, flush=True)` raises. The registry scrape has no row for it, so the line is treated as unstructured noise instead of a \"timing emit failed\" signal.\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/test_security_audit_workflow_contract.py:4204 | severity=NIT | confidence=3\n  PROBLEM: The emission-error path in `_emit_ci_subtest_slow()` prints `CI_SUBTEST_SLOW_EMIT_FAILED`, but the `agents.d` fragment registers only `CI_SUBTEST_SLOW`.\n  WHY: If emitting the timing lines fails, workflow logs contain an undeclared prefix. The agents documentation says workflow-log-analysis and API-hygiene reporting depend on the registered stable log prefixes.\n=== END FINDINGS FROM openai_gpt-6-luna ===",
+  "fingerprint": "1fa83b2a80edf5a09ba9cd560690a9d403ed523a4ac095281c6b8f46d8d6a0d6",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10310,
+    "run_id": "46224227109",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46224227109",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261129045428_d2d50f7e05",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10310,
+    "run_id": "46224227109"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-11-29T04:54:28Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
