@@ -1867,8 +1867,11 @@ MOVED_POLL_GROUP_TWO_STEPS = {
 			"tests/test_promote_main_cycle.py",
 			"tests/test_apply_analysis_on_main.py",
 			"tests/test_auto_release_stable.py",
+			"tests/test_stable_hold.py",
+			"tests/test_rollback_stable.py",
 			"tests/test_orchestrate_poll_promote_cycle.py",
 			"tests/test_implement_blocked_verdict_terminalizes.py",
+			"tests/test_promote_candidate_follow.py",
 		),
 	),
 	"Review-blocked judge label propagation contract test": (
@@ -6073,7 +6076,9 @@ class PromoteCycleStepContractTest(unittest.TestCase):
 		self.assertEqual(self.step.get("if"), "strategy.job-index == 1")
 
 	def test_all_five_modules_are_named_literally(self) -> None:
-		self.assertEqual(len(self.modules), 5)
+		# The name predates the step's growth to 8 modules; it is kept so test
+		# selectors and history that cite it keep working (#10355).
+		self.assertEqual(len(self.modules), 8)
 		for module in self.modules:
 			with self.subTest(module=module):
 				self.assertIn(module, self.run)
