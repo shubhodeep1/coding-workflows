@@ -493,7 +493,9 @@ def _isolated_audit_run_script(tmp_path: Path) -> Path:
 
 
 def _wrapper(tmp_path: Path, command: str, *, script: Path | None = None, **env: str) -> subprocess.CompletedProcess[str]:
-	run_env = {key: value for key, value in os.environ.items() if not key.startswith(("ISSUE_PR_AUDIT", "GH_", "TG_", "GITHUB_"))}
+	# ALERT_MSG_LEVEL is dropped too: a host exporting SILENT would turn every
+	# telegram call into reason=silenced. Callers that need it pass it in **env.
+	run_env = {key: value for key, value in os.environ.items() if not key.startswith(("ISSUE_PR_AUDIT", "GH_", "TG_", "GITHUB_")) and key != "ALERT_MSG_LEVEL"}
 	run_env.update({"RUNNER_TEMP": str(tmp_path), "PYTHONDONTWRITEBYTECODE": "1", "GITHUB_REPOSITORY": HOST, "GITHUB_RUN_ID": "77"})
 	run_env.update(env)
 	return subprocess.run(["bash", str(script or RUN_SCRIPT), command], env=run_env, capture_output=True, text=True, timeout=120)
