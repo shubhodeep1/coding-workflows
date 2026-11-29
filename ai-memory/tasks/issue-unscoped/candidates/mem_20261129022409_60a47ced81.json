@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: The issue asks for a regression test that checks `validate-scripts` `timeout-minutes` is at least 135 in `test-and-mark-stable.yml` and also in `mark-stable.yml` (\"if it is also behind\").\n  expected_change_site: `.github/workflows/mark-stable.yml` (`validate-scripts` job) and `test_validate_scripts_job_has_headroom_over_the_sharded_runtime` in `tests/test_ci_poll_test_sharding.py`\n  confidence=[2]\n  flagged_by: [anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  EVIDENCE: `mark-stable.yml` is untouched, and the new test pins it with `exact = {\"mark-stable\": 90}`. This is a deliberate heal-scope decision (AD-1 in the PR description) because `mark-stable.yml` is outside `ai:workflow-heal-scope`. The follow-up backport has to move `mark-stable` into the `minimum` map. Reviewers reported severity NIT and no gap fixable within this PR's scope.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- TASK_GAP (severity=NIT, confidence=2)\n  Requirement: The issue asks for a regression test that checks `validate-scripts` `timeout-minutes` is at least 135 in `test-and-mark-stable.yml` and also in `mark-stable.yml` (\"if it is also behind\").\n  Expected change site: `.github/workflows/mark-stable.yml` (`validate-scripts` job) and `test_validate_scripts_job_has_headroom_over_the_sharded_runtime` in `tests/test_ci_poll_test_sharding.py`.\n  Evidence of absence: `mark-stable.yml` is untouched, and the new test pins it with `exact = {\"mark-stable\": 90}`. This is a deliberate heal-scope decision (AD-1). Nothing is fixable within this PR's scope.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- TASK_GAP (skipped with citation)\n  Requirement: The 135 minimum should also cover `mark-stable.yml`.\n  Expected change site: `tests/test_ci_poll_test_sharding.py:479-481`\n  Evidence of absence: `mark-stable.yml` is out of the issue's `ai:workflow-heal-scope:v1` marker, and the PR records this as AD-1. The `exact = {\"mark-stable\": 90}` pin matches the file's current value, so it is not a defect on this branch.\n- HARDENING (not a finding): `tests/test_ci_poll_test_sharding.py`, lines 483-484: once the follow-up raises `mark-stable.yml` to 135, move `\"mark-stable\": 135` into the `minimum` map and drop `exact`.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "0b2a76b2c8f6c34795e9a38e57acb9c60c4dc557cd7b55711a5db007f0b2176b",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10305,
+    "run_id": "46213657246",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46213657246",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261129022409_60a47ced81",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10305,
+    "run_id": "46213657246"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-11-29T02:24:09Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
