@@ -1,4 +1,0 @@
-<!-- changelog: fixed -->
-- **The `stable` release gate no longer runs out of time in its unit tests.** Release gate run 45567683554 was cancelled at exactly 90 minutes while `validate-scripts` was still running "Unit tests", and three such failures left `stable` unreleasable. On `stable`, `.github/workflows/test-and-mark-stable.yml` now gives `validate-scripts` 135 minutes (was 90), the three orphan-workflows dispatch steps 119, 37 and 67 minutes (were 95, 18 and 45) with their job at 240 minutes (was 165), and `e2e-alt-model-test` 110 minutes (was 90). The in-step watch windows are unchanged. Refs #10303.
-
-  For contributors: `tests/test_ci_poll_test_sharding.py` now requires at least 135 minutes for the `test-and-mark-stable` `validate-scripts` job, and `tests/test_validation_refresh_workflow_contract.py` pins the new step and job values.
