@@ -5,13 +5,24 @@
   "entry_id": "processed_command_10320_7252218290_approved",
   "issue_number": 10320,
   "metadata": {
+    "branch": "ai/issue-10320",
+    "changed_files": [
+      ".github/workflows/ci.yml",
+      "changelog.d/10320-ci-poll-group-two-steps-to-groups-1-3.md",
+      "tests/test_ci_poll_test_sharding.py"
+    ],
+    "issue_number": 10320,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/10320",
+    "pr_number": 10333,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/10333",
+    "run_attempt": "1",
+    "run_id": "46236132416",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/46236132416"
   },
   "run_attempt": 1,
   "run_id": "46236132416",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-11-29T07:07:41Z",
+  "status": "completed",
+  "timestamp": "2026-11-29T07:34:30Z",
   "workflow": "implement"
 }
