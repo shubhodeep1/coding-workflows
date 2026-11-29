@@ -522,6 +522,7 @@ def test_wrapper_telegram_once_per_day_and_silenced(tmp_path: Path) -> None:
 	work = tmp_path / "issue-pr-audit"
 	work.mkdir()
 	(work / "digest.json").write_text(json.dumps({"blocked": [_blocked_entry("o/a", 1)]}), encoding="utf-8")
+	# A copy with no committed state, so the result does not depend on the date.
 	script = _isolated_audit_root(tmp_path)
 	proc = _wrapper(tmp_path, "telegram", script_path=script, ISSUE_PR_AUDIT_TG_ALREADY_SENT="true")
 	assert "ISSUE_PR_AUDIT_TG outcome=skipped reason=already_sent_today" in proc.stdout
