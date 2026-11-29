@@ -3256,7 +3256,7 @@ rb_judge_merge_retry_transient() {
   local _rb_retry_mode="${1:-direct}" _rb_retry_path="${2:-unknown}"
   local _rb_retry_attempt=0 _rb_retry_delay="" _rb_retry_pr=""
   local _rb_retry_state="" _rb_retry_merged="" _rb_retry_auto="" _rb_retry_head="" _rb_retry_base=""
-  local _rb_retry_mergeable_state="" _rb_retry_base_ref="" _rb_retry_guard_json=""
+  local _rb_retry_mergeable_state="" _rb_retry_base_ref="" _rb_retry_guard_json="" _rb_retry_closed_at=""
   local _rb_retry_auto_only="false" _rb_retry_unreadable="false" _rb_retry_open_guard="true"
   case "$(printf '%s' "${PR_MERGE_OPEN_GUARD_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" in
     false|0|no|off) _rb_retry_open_guard="false" ;;
@@ -3280,19 +3280,21 @@ rb_judge_merge_retry_transient() {
     sleep "${_rb_retry_delay}"
     # The base ref (last field, #9671) lets the follow-up guard re-run below
     # see a retarget made during the delay; same single read, no extra call.
-    _rb_retry_pr="$(gh api "repos/${REPOSITORY}/pulls/${PR_NUMBER}" --jq '[.state, (.merged // false), (.auto_merge != null), .head.sha, (.mergeable_state // "none"), (.base.ref // "-")] | @tsv' 2>/dev/null)" || _rb_retry_pr=""
-    _rb_retry_mergeable_state=""; _rb_retry_base_ref=""
+    _rb_retry_pr="$(gh api "repos/${REPOSITORY}/pulls/${PR_NUMBER}" --jq '[.state, (.merged // false), (.auto_merge != null), .head.sha, (.mergeable_state // "none"), (.base.ref // "-"), (.closed_at // "-")] | @tsv' 2>/dev/null)" || _rb_retry_pr=""
+    _rb_retry_mergeable_state=""; _rb_retry_base_ref=""; _rb_retry_closed_at=""
     # Non-empty placeholders ("none", "-"): tab is IFS whitespace, so an
     # empty field would collapse and shift .base.ref into the mergeable
     # state (#9939). "none" lands in the guard's defer arm.
-    IFS=$'\t' read -r _rb_retry_state _rb_retry_merged _rb_retry_auto _rb_retry_head _rb_retry_mergeable_state _rb_retry_base_ref <<< "${_rb_retry_pr}" || true
+    IFS=$'\t' read -r _rb_retry_state _rb_retry_merged _rb_retry_auto _rb_retry_head _rb_retry_mergeable_state _rb_retry_base_ref _rb_retry_closed_at <<< "${_rb_retry_pr}" || true
     [ "${_rb_retry_base_ref}" != "-" ] || _rb_retry_base_ref=""
+    # #10260: closed_at (last field, "-" when null) for the pr_closed skip line.
+    [[ "${_rb_retry_closed_at}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?Z$ ]] || _rb_retry_closed_at=""
     _rb_retry_base="${_rb_retry_base_ref}"
     # gh api prints an HTTP error's response body to stdout (--jq is skipped),
     # so a failed read or a state other than open/closed counts as unreadable.
     case "${_rb_retry_state}" in
       open|closed) ;;
-      *) _rb_retry_state=""; _rb_retry_merged=""; _rb_retry_auto=""; _rb_retry_head=""; _rb_retry_mergeable_state=""; _rb_retry_base_ref=""; _rb_retry_base="" ;;
+      *) _rb_retry_state=""; _rb_retry_merged=""; _rb_retry_auto=""; _rb_retry_head=""; _rb_retry_mergeable_state=""; _rb_retry_base_ref=""; _rb_retry_base=""; _rb_retry_closed_at="" ;;
     esac
     _rb_retry_unreadable="false"
     [ -n "${_rb_retry_state}" ] || _rb_retry_unreadable="true"
@@ -3310,11 +3312,12 @@ rb_judge_merge_retry_transient() {
     if [ -n "${_rb_retry_state}" ] && [ "${_rb_retry_state}" != "open" ]; then
       echo "RB_JUDGE_MERGE_RETRY pr=${PR_NUMBER} head=${RB_JUDGED_HEAD_SHA:-unknown} path=${_rb_retry_path} attempt=${_rb_retry_attempt}/3 outcome=not_open"
       # Issue #10260: closed during the retry delay. The contractual skip line
-      # (once per job; this read has no closed_at) and a held lease given back.
+      # (once per job; closed_at from this read, "-" when absent) and a held
+      # lease given back.
       if [ "${_rb_retry_state}" = "closed" ] && [ "${_rb_retry_open_guard}" = "true" ]; then
         if [ "${PR_MERGE_OPEN_GUARD_LOGGED:-}" != "true" ]; then
           PR_MERGE_OPEN_GUARD_LOGGED="true"
-          echo "AUTOFIX_MERGE_SKIPPED pr=${PR_NUMBER} head_sha=${RB_JUDGED_HEAD_SHA:-unknown} reason=pr_closed closed_at=-"
+          echo "AUTOFIX_MERGE_SKIPPED pr=${PR_NUMBER} head_sha=${RB_JUDGED_HEAD_SHA:-unknown} reason=pr_closed closed_at=${_rb_retry_closed_at:--}"
         fi
         if declare -F _pr_merge_open_guard_release_lease >/dev/null 2>&1; then
           PR_CHECKS_REPOSITORY="${REPOSITORY}" _pr_merge_open_guard_release_lease "${PR_NUMBER}" "${_rb_retry_base_ref:-${PR_BASE_REF:-}}" || true

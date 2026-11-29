@@ -801,7 +801,7 @@ def test_transient_merge_error_is_retried_and_succeeds(path: str) -> None:
 	assert sleeps == ["10"]
 	expected = _expected_calls(path)
 	assert calls[: len(expected)] == expected
-	assert calls[len(expected)] == ["api", "repos/o/r/pulls/42", "--jq", '[.state, (.merged // false), (.auto_merge != null), .head.sha, (.mergeable_state // "none"), (.base.ref // "-")] | @tsv']
+	assert calls[len(expected)] == ["api", "repos/o/r/pulls/42", "--jq", '[.state, (.merged // false), (.auto_merge != null), .head.sha, (.mergeable_state // "none"), (.base.ref // "-"), (.closed_at // "-")] | @tsv']
 	assert calls[len(expected) + 1 :] == expected[:1]
 	retry = _retry_lines(proc.stdout)
 	assert retry == [f"RB_JUDGE_MERGE_RETRY pr=42 head={JUDGED} path={path} attempt=1/3 delay_s=10 reason=transient"]
@@ -1077,6 +1077,19 @@ def test_pr_closed_during_the_retry_delay_logs_the_skip_line(path: str) -> None:
 	assert _retry_lines(proc.stdout)[-1].endswith("outcome=not_open")
 	assert [line for line in proc.stdout.splitlines() if line.startswith("AUTOFIX_MERGE_SKIPPED")] == [
 		f"AUTOFIX_MERGE_SKIPPED pr=42 head_sha={JUDGED} reason=pr_closed closed_at=-"]
+
+
+@pytest.mark.parametrize("path", MERGE_SITE_ORDER)
+def test_pr_closed_during_the_retry_delay_logs_closed_at_from_the_read(path: str) -> None:
+	"""#10260: the retry read also carries closed_at (no extra call), so the
+	skip line names the close time."""
+	closed = {"code": 0, "stdout": f"closed\tfalse\tfalse\t{JUDGED}\tnone\tmain\t2026-11-24T12:04:00Z\n"}
+	responses = _first_failure(path) + [closed]
+	proc, _output, _calls, _sleeps = _run_merge_site_scripted(path, responses)
+	assert proc.returncode == 0, proc.stderr
+	assert _retry_lines(proc.stdout)[-1].endswith("outcome=not_open")
+	assert [line for line in proc.stdout.splitlines() if line.startswith("AUTOFIX_MERGE_SKIPPED")] == [
+		f"AUTOFIX_MERGE_SKIPPED pr=42 head_sha={JUDGED} reason=pr_closed closed_at=2026-11-24T12:04:00Z"]
 
 
 @pytest.mark.parametrize("path", MERGE_SITE_ORDER)
