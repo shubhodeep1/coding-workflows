@@ -165,6 +165,7 @@
 #                                       Issue #10266: it also re-dispatches a cycle
 #                                       skipped with smoke_gate_cancelled
 #                                       cause=runner_wait (reason=gate_runner_wait_cancel)
+#                                       and when a release-blocker report is not delivered
 #   PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX default 3 (issue #10266): at most this many
 #                                       poller retries after a gate runner-wait
 #                                       self-cancel: [cycle-retry] runs created in
@@ -172,7 +173,6 @@
 #                                       the tip of their dispatch), and on the
 #                                       newest cycle run's tip at any age; 1-99,
 #                                       any other value warns and uses 3
-#                                       and when a release-blocker report is not delivered
 #   RELEASE_BLOCKER_HEAL_ENABLED        default true (kill switch for the
 #                                       release-blocker reporters below)
 #   RELEASE_BLOCKER_CYCLE_SKIP_STREAK   default 3; consecutive scheduled ticks
