@@ -715,6 +715,21 @@ def test_workflow_tag_publication_helper_is_bounded_verified_and_fail_closed() -
 		)
 
 
+# Issue #10344: only test-and-mark-stable.yml has the stale-tip retry step,
+# so only its RELEASE_STALE_TIP exit writes the marker that step reads. These
+# two lines are the one allowed difference in the tagging step.
+STALE_TIP_RETRY_MARKER_LINES = (
+	"# Stale-tip retry marker (issue #10344), read by the job's last step.",
+	': > "${RUNNER_TEMP}/release_stale_tip"',
+)
+
+
+def _without_stale_tip_retry_marker(script: str) -> str:
+	return "".join(
+		line for line in script.splitlines(keepends=True) if line.strip() not in STALE_TIP_RETRY_MARKER_LINES
+	)
+
+
 def test_workflows_share_identical_publication_logic_and_call_order() -> None:
 	workflow_texts = [_read(workflow_path) for workflow_path in WORKFLOWS]
 	assert _workflow_publication_helper(workflow_texts[0]) == _workflow_publication_helper(
@@ -725,9 +740,14 @@ def test_workflows_share_identical_publication_logic_and_call_order() -> None:
 		"Tag version and update stable pointer",
 		"Create GitHub Release",
 	):
-		assert _workflow_step_script(workflow_texts[0], step_name) == _workflow_step_script(
-			workflow_texts[1], step_name
-		), f"both release workflows must keep byte-identical {step_name!r} shell logic"
+		legacy_script = _workflow_step_script(workflow_texts[0], step_name)
+		gate_script = _workflow_step_script(workflow_texts[1], step_name)
+		if step_name == "Tag version and update stable pointer":
+			for marker_line in STALE_TIP_RETRY_MARKER_LINES:
+				assert marker_line in gate_script, marker_line
+				assert marker_line not in legacy_script, marker_line
+			gate_script = _without_stale_tip_retry_marker(gate_script)
+		assert legacy_script == gate_script, f"both release workflows must keep byte-identical {step_name!r} shell logic"
 
 	for workflow_path, workflow_text in zip(WORKFLOWS, workflow_texts, strict=True):
 		version_call = 'publish_tag_with_remote_verification "refs/tags/$VERSION" immutable'

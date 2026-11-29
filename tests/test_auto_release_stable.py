@@ -58,6 +58,14 @@ if args[:1] == ["api"]:
         if hold == "malformed":
             doc["schema"] = "other"
         respond({"sha": "a" * 40, "encoding": "base64", "content": base64.b64encode(json.dumps(doc).encode()).decode()})
+    if path == "graphql":
+        # Issue #10344: the ready-PR check's one read of open PRs into stable.
+        state.setdefault("graphql_calls", []).append(fields)
+        if state.get("graphql_error"):
+            save(); sys.stderr.write("HTTP 502\n"); sys.exit(1)
+        if "graphql_response" in state:
+            respond(state["graphql_response"])
+        respond({"data": {"repository": {"pullRequests": {"pageInfo": {"hasNextPage": False}, "nodes": state.get("ready_prs", [])}}}})
     if path == "user":
         if state.get("user_error"):
             save(); sys.stderr.write("HTTP 403\n"); sys.exit(1)
@@ -1332,6 +1340,203 @@ def test_runner_wait_helper_fallback_is_declared() -> None:
 	text = SCRIPT.read_text(encoding="utf-8")
 	assert "declare -F release_gate_oldest_queued_wait >/dev/null 2>&1 || release_gate_oldest_queued_wait()" in text
 	assert 'skip_release runner_wait_long "oldest_queued_min=' in text
+
+
+# --- Ready-PR skip and stale-tip retry (issue #10344, Refs #10303) ---
+# 2026-11-29: the gate started at 06:43 on d430a6f1 while PR #10311 into
+# stable was in review; it merged at 08:16 and the release job refused to
+# publish (RELEASE_STALE_TIP) after 2h58m.
+
+READY_HEAD = "c" * 40
+
+
+def _ready_pr(number: int = 10311, *, gate_minutes_ago: float | None = 30, label_minutes_ago: float | None = None,
+		draft: bool = False, commit_oid: str = READY_HEAD, gate_state: str = "SUCCESS") -> dict:
+	status = None
+	if gate_minutes_ago is not None:
+		status = {"context": {"state": gate_state, "createdAt": _minutes_ago(gate_minutes_ago)}}
+	labels = []
+	events = []
+	if label_minutes_ago is not None:
+		labels.append({"name": "ai:ready-to-merge"})
+		events.append({"createdAt": _minutes_ago(label_minutes_ago + 60), "label": {"name": "ai:ready-to-merge"}})
+		events.append({"createdAt": _minutes_ago(label_minutes_ago), "label": {"name": "ai:ready-to-merge"}})
+		events.append({"createdAt": _minutes_ago(1), "label": {"name": "other"}})
+	return {"number": number, "isDraft": draft, "headRefOid": READY_HEAD,
+		"labels": {"nodes": labels + [{"name": "ai:pr-review"}]},
+		"timelineItems": {"nodes": events},
+		"commits": {"nodes": [{"commit": {"oid": commit_oid, "status": status}}]}}
+
+
+def _dispatching_state(**overrides: object) -> dict:
+	# Branch ahead, nothing in flight, no recent gate: the tick would dispatch.
+	return _state(tag_commit="3" * 40, **overrides)
+
+
+def test_ready_pr_into_stable_skips_dispatch() -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final = _run(Path(tmp), _dispatching_state(ready_prs=[_ready_pr(gate_minutes_ago=30)]))
+	assert proc.returncode == 0, proc.stderr
+	assert f"AUTO_RELEASE_SKIPPED reason=ready_pr_pending pr=10311 head={READY_HEAD} signal=head_gate ready_age_min=30 max_hours=6 sha={TIP}" in proc.stdout
+	assert not final.get("dispatches")
+	assert "dispatched=false" in final["github_output"]
+	assert len(final["graphql_calls"]) == 1
+	call = final["graphql_calls"][0]
+	assert call["owner"] == "owner" and call["name"] == "repo" and call["branch"] == "stable"
+	assert "baseRefName: $branch" in call["query"] and 'context(name: "ai-review/head-gate")' in call["query"]
+
+
+def test_ready_to_merge_label_skips_dispatch() -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final = _run(Path(tmp), _dispatching_state(ready_prs=[_ready_pr(gate_minutes_ago=None, label_minutes_ago=45)]))
+	assert proc.returncode == 0, proc.stderr
+	# The newest ai:ready-to-merge labelled event dates the label.
+	assert "AUTO_RELEASE_SKIPPED reason=ready_pr_pending pr=10311" in proc.stdout
+	assert "signal=label ready_age_min=45 " in proc.stdout
+	assert not final.get("dispatches")
+
+
+def test_newer_of_both_signals_dates_the_ready_pr() -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final = _run(Path(tmp), _dispatching_state(ready_prs=[_ready_pr(gate_minutes_ago=600, label_minutes_ago=20)]))
+	assert "signal=label ready_age_min=20 " in proc.stdout
+	assert not final.get("dispatches")
+
+
+def test_draft_pr_and_gate_on_an_old_head_do_not_hold() -> None:
+	for pr in (_ready_pr(draft=True), _ready_pr(commit_oid="d" * 40), _ready_pr(gate_state="PENDING"), _ready_pr(gate_minutes_ago=None)):
+		with tempfile.TemporaryDirectory() as tmp:
+			proc, final = _run(Path(tmp), _dispatching_state(ready_prs=[pr]))
+		assert proc.returncode == 0, proc.stderr
+		assert "AUTO_RELEASE_READY_PR_CHECK outcome=clear open_prs=1 ready=0" in proc.stdout, pr
+		assert len(final["dispatches"]) == 1, pr
+
+
+def test_ready_pr_past_bound_dispatches() -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final = _run(Path(tmp), _dispatching_state(ready_prs=[_ready_pr(gate_minutes_ago=7 * 60)]))
+	assert proc.returncode == 0, proc.stderr
+	assert "AUTO_RELEASE_READY_PR_CHECK outcome=bound_reached pr=10311 ready_age_hours=7 max=6" in proc.stdout
+	assert "ready_pr_pending" not in proc.stdout
+	assert f"AUTO_RELEASE_DISPATCHED sha={TIP}" in proc.stdout
+	assert len(final["dispatches"]) == 1
+
+
+def test_ready_pr_without_a_readable_time_does_not_hold() -> None:
+	pr = _ready_pr()
+	pr["commits"]["nodes"][0]["commit"]["status"]["context"]["createdAt"] = "garbage"
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final = _run(Path(tmp), _dispatching_state(ready_prs=[pr]))
+	assert "AUTO_RELEASE_READY_PR_CHECK outcome=bound_reached pr=10311 ready_age_hours=unknown max=6" in proc.stdout
+	assert len(final["dispatches"]) == 1
+
+
+def test_ready_pr_check_read_failure_fails_open() -> None:
+	for overrides in ({"graphql_error": True}, {"graphql_response": {"errors": [{"message": "x"}], "data": None}}):
+		with tempfile.TemporaryDirectory() as tmp:
+			proc, final = _run(Path(tmp), _dispatching_state(ready_prs=[_ready_pr()], **overrides))
+		assert proc.returncode == 0, proc.stderr
+		assert "::warning::AUTO_RELEASE_READY_PR_CHECK outcome=read_failed" in proc.stdout, overrides
+		assert len(final["dispatches"]) == 1, overrides
+
+
+def test_ready_pr_check_zero_disables_and_invalid_uses_the_default() -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final = _run(Path(tmp), _dispatching_state(ready_prs=[_ready_pr()]), env={"AUTO_RELEASE_STABLE_READY_PR_MAX_HOURS": "0"})
+	assert "AUTO_RELEASE_READY_PR_CHECK outcome=disabled" in proc.stdout
+	assert not final.get("graphql_calls")
+	assert len(final["dispatches"]) == 1
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final = _run(Path(tmp), _dispatching_state(ready_prs=[_ready_pr()]), env={"AUTO_RELEASE_STABLE_READY_PR_MAX_HOURS": "x"})
+	assert "AUTO_RELEASE_STABLE_READY_PR_MAX_HOURS is not a non-negative integer of at most 5 digits; using 6." in proc.stdout
+	assert "max_hours=6" in proc.stdout
+	assert not final.get("dispatches")
+
+
+def test_earlier_skips_make_no_graphql_read() -> None:
+	runs = [{"id": 1, "status": "in_progress", "conclusion": None, "head_sha": TIP, "head_branch": "stable", "created_at": _minutes_ago(10)}]
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final = _run(Path(tmp), _dispatching_state(runs=runs, ready_prs=[_ready_pr()]))
+	assert "AUTO_RELEASE_SKIPPED reason=release_in_flight active_runs=1" in proc.stdout
+	assert not final.get("graphql_calls")
+
+
+STALE_RUN = 46234788999
+
+
+def _stale_gate(status: str = "in_progress", branch: str = "stable") -> dict:
+	return {"id": STALE_RUN, "status": status, "conclusion": None, "head_sha": "8" * 40, "head_branch": branch,
+		"display_title": "Test & Mark Stable Release", "created_at": _minutes_ago(180)}
+
+
+def _release_job(status: str = "completed", conclusion: str | None = "failure") -> list[dict]:
+	return [{"id": 1, "name": "validate", "status": "completed", "conclusion": "success"},
+		{"id": 2, "name": "release", "status": status, "conclusion": conclusion}]
+
+
+def test_stale_tip_retry_excludes_verified_run() -> None:
+	state = _dispatching_state(runs=[_stale_gate()], window_jobs={str(STALE_RUN): _release_job()})
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final = _run(Path(tmp), state, env={"AUTO_RELEASE_STALE_TIP_RUN_ID": str(STALE_RUN)})
+	assert proc.returncode == 0, proc.stderr
+	assert f"AUTO_RELEASE_STALE_TIP_RETRY outcome=excluded run={STALE_RUN}" in proc.stdout
+	assert "release_in_flight" not in proc.stdout
+	assert f"AUTO_RELEASE_DISPATCHED sha={TIP}" in proc.stdout
+	assert final["window_jobs_reads"] == [f"repos/owner/repo/actions/runs/{STALE_RUN}/jobs?per_page=100"]
+
+
+def test_stale_tip_retry_still_counts_other_active_runs() -> None:
+	other = {"id": 5, "status": "queued", "conclusion": None, "head_sha": TIP, "head_branch": "main", "created_at": _minutes_ago(5)}
+	state = _dispatching_state(runs=[_stale_gate(), other], window_jobs={str(STALE_RUN): _release_job()})
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final = _run(Path(tmp), state, env={"AUTO_RELEASE_STALE_TIP_RUN_ID": str(STALE_RUN)})
+	assert "AUTO_RELEASE_STALE_TIP_RETRY outcome=excluded" in proc.stdout
+	assert "AUTO_RELEASE_SKIPPED reason=release_in_flight active_runs=1" in proc.stdout
+	assert not final.get("dispatches")
+
+
+def test_stale_tip_retry_refuses_unverified_runs() -> None:
+	cases = (
+		("abc", [_stale_gate()], _release_job(), "run=invalid reason=invalid_id", False),
+		(str(STALE_RUN), [_stale_gate()], _release_job("in_progress", None), "reason=release_not_failed", True),
+		(str(STALE_RUN), [_stale_gate()], _release_job("completed", "success"), "reason=release_not_failed", True),
+		(str(STALE_RUN), [_stale_gate(branch="main")], _release_job(), "reason=other_branch", False),
+		("999", [_stale_gate()], _release_job(), "run=999 reason=not_listed", False),
+	)
+	for run_id, runs, jobs, reason, jobs_read in cases:
+		state = _dispatching_state(runs=runs, window_jobs={str(STALE_RUN): jobs})
+		with tempfile.TemporaryDirectory() as tmp:
+			proc, final = _run(Path(tmp), state, env={"AUTO_RELEASE_STALE_TIP_RUN_ID": run_id})
+		assert proc.returncode == 0, proc.stderr
+		assert "AUTO_RELEASE_STALE_TIP_RETRY outcome=not_excluded" in proc.stdout and reason in proc.stdout, (run_id, reason, proc.stdout)
+		assert "AUTO_RELEASE_SKIPPED reason=release_in_flight active_runs=1" in proc.stdout, reason
+		assert not final.get("dispatches"), reason
+		assert bool(final.get("window_jobs_reads")) is jobs_read, reason
+
+
+def test_stale_tip_retry_completed_run_is_not_active_and_jobs_failure_fails_closed() -> None:
+	done = _stale_gate(status="completed")
+	done["conclusion"] = "failure"
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final = _run(Path(tmp), _dispatching_state(runs=[done]), env={"AUTO_RELEASE_STALE_TIP_RUN_ID": str(STALE_RUN)})
+	assert f"AUTO_RELEASE_STALE_TIP_RETRY outcome=not_excluded run={STALE_RUN} reason=not_active" in proc.stdout
+	assert not final.get("window_jobs_reads")
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final = _run(Path(tmp), _dispatching_state(runs=[_stale_gate()], window_jobs_error=True), env={"AUTO_RELEASE_STALE_TIP_RUN_ID": str(STALE_RUN)})
+	assert "reason=jobs_unreadable" in proc.stdout
+	assert "AUTO_RELEASE_SKIPPED reason=release_in_flight active_runs=1" in proc.stdout
+
+
+def test_workflow_passes_the_ready_pr_bound_and_the_stale_tip_input() -> None:
+	wf = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+	stale_input = wf["on"]["workflow_dispatch"]["inputs"]["stale_tip_run_id"]
+	assert stale_input["type"] == "string" and stale_input["required"] is False and stale_input["default"] == ""
+	run_step = next(s for s in wf["jobs"]["release-check"]["steps"] if "run" in s)
+	assert run_step["env"]["AUTO_RELEASE_STABLE_READY_PR_MAX_HOURS"] == "${{ vars.AUTO_RELEASE_STABLE_READY_PR_MAX_HOURS || '6' }}"
+	assert run_step["env"]["AUTO_RELEASE_STALE_TIP_RUN_ID"] == "${{ inputs.stale_tip_run_id || '' }}"
+	assert "stale_tip" not in run_step["run"]
+	assert set(wf["on"]) == {"schedule", "workflow_dispatch"}, "no new trigger"
+	assert list(wf["jobs"]) == ["release-check"], "no new job"
 
 
 # The wedged-queued guard contract cases (issue #9473) live in

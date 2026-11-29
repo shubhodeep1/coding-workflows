@@ -43,7 +43,38 @@
 #                                                 or longer; a new cycle would
 #                                                 time out on the same wait
 #                                                 (issue #10037; no attempt used)
+#   AUTO_RELEASE_SKIPPED reason=ready_pr_pending  an open, non-draft pull request
+#                                                 into the release branch has a
+#                                                 green ai-review/head-gate on its
+#                                                 head or carries ai:ready-to-merge,
+#                                                 ready for less than
+#                                                 AUTO_RELEASE_STABLE_READY_PR_MAX_HOURS;
+#                                                 its merge would make the gate
+#                                                 end RELEASE_STALE_TIP (issue
+#                                                 #10344; no attempt used)
 #   AUTO_RELEASE_DISPATCHED sha=<tip>
+#
+# Ready-PR check (issue #10344): the last check before the dispatch, so it
+# costs one GraphQL read only on the path that would otherwise dispatch. A
+# pull request counts as ready when it is not a draft and either its head
+# commit (oid == headRefOid) has ai-review/head-gate SUCCESS (ready since
+# that status's createdAt) or it carries ai:ready-to-merge (ready since the
+# newest labelled event for that label); with both, the newer time counts.
+# A ready PR older than the bound, or with no readable time, does not hold
+# the tick (AUTO_RELEASE_READY_PR_CHECK outcome=bound_reached), so a stuck PR
+# delays a release by at most one bound. Fail open: a failed or malformed
+# read dispatches as before (AUTO_RELEASE_READY_PR_CHECK outcome=read_failed).
+#
+# Stale-tip retry (issue #10344): the release job of test-and-mark-stable.yml
+# dispatches this workflow with stale_tip_run_id=<its run id> after it
+# refused to publish with RELEASE_STALE_TIP. That run is still in progress
+# (its notify job runs after release), so it would hold this tick with
+# release_in_flight. The tick leaves exactly that run out of the in-flight
+# count, and only when it is listed active on the release branch and one
+# jobs read shows its `release` job completed with conclusion failure
+# (AUTO_RELEASE_STALE_TIP_RETRY outcome=excluded). Anything else counts the
+# run as before (outcome=not_excluded reason=<r>; fail closed). Every other
+# guard still applies.
 #
 # Runner-wait check (issue #10037): after every check above and before the
 # dispatch, the script measures the current runner wait as the age of the
@@ -128,6 +159,10 @@
 # needs the type), then 1 PATCH per closed fixture (at most
 # AUTO_RELEASE_STABLE_FIXTURE_CLEANUP_MAX). The gate-run listing already
 # fetched answers "is that run completed", so no run is read again.
+# Only on the path that would dispatch, with the ready-PR check on: +1
+# GraphQL read (open pull requests into the release branch, first 50).
+# Only when AUTO_RELEASE_STALE_TIP_RUN_ID names a run listed active on the
+# release branch: +1 jobs read for that run.
 #
 # Release-blocker reporters (stuck-states P4 / release-blocker Phase 2a,
 # Refs #8291). Before the matching AUTO_RELEASE_* line, and without changing
@@ -194,6 +229,13 @@
 #                                       default 30 (oldest queued job wait
 #                                       at or above which the tick skips with
 #                                       runner_wait_long; 0 disables the check)
+#   AUTO_RELEASE_STABLE_READY_PR_MAX_HOURS
+#                                       default 6 (how long a ready pull
+#                                       request into the release branch holds
+#                                       the dispatch; 0 disables the check)
+#   AUTO_RELEASE_STALE_TIP_RUN_ID       default empty (set by the gate's
+#                                       release job after RELEASE_STALE_TIP
+#                                       through the stale_tip_run_id input)
 #   GITHUB_OUTPUT                       receives dispatched=/sha=
 
 set -euo pipefail
@@ -251,6 +293,8 @@ AUTO_RELEASE_STABLE_QUEUE_BACKOFF_HOURS="${AUTO_RELEASE_STABLE_QUEUE_BACKOFF_HOU
 AUTO_RELEASE_STABLE_FIXTURE_CLEANUP_ENABLED="${AUTO_RELEASE_STABLE_FIXTURE_CLEANUP_ENABLED:-true}"
 AUTO_RELEASE_STABLE_FIXTURE_CLEANUP_MAX="${AUTO_RELEASE_STABLE_FIXTURE_CLEANUP_MAX:-30}"
 RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES="${RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES:-30}"
+AUTO_RELEASE_STABLE_READY_PR_MAX_HOURS="${AUTO_RELEASE_STABLE_READY_PR_MAX_HOURS:-6}"
+AUTO_RELEASE_STALE_TIP_RUN_ID="${AUTO_RELEASE_STALE_TIP_RUN_ID:-}"
 
 for required_env in GITHUB_REPOSITORY GH_TOKEN; do
 	if [ -z "${!required_env:-}" ]; then
@@ -297,6 +341,11 @@ if ! [[ "${RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES}" =~ ^[0-9]{1,5}$ ]]; then
 	RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES=30
 fi
 RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES=$((10#${RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES}))
+if ! [[ "${AUTO_RELEASE_STABLE_READY_PR_MAX_HOURS}" =~ ^[0-9]{1,5}$ ]]; then
+	echo "::warning::AUTO_RELEASE_STABLE_READY_PR_MAX_HOURS is not a non-negative integer of at most 5 digits; using 6."
+	AUTO_RELEASE_STABLE_READY_PR_MAX_HOURS=6
+fi
+AUTO_RELEASE_STABLE_READY_PR_MAX_HOURS=$((10#${AUTO_RELEASE_STABLE_READY_PR_MAX_HOURS}))
 
 emit_output()
 {
@@ -698,10 +747,53 @@ zq_cutoff="$(zombie_queued_cutoff_epoch || echo 0)"
 [[ "${zq_cutoff}" =~ ^[0-9]+$ ]] || zq_cutoff=0
 zq_def="$(zombie_queued_jq_def 2>/dev/null || printf '%s' 'def is_wedged_queued($cutoff): false;')"
 zombie_queued_log_ignored auto_release_gate "${zq_cutoff}" <<< "${runs_json}"
+# Stale-tip retry (issue #10344, see the header): leave out only the run that
+# dispatched this tick, and only once its release job is verified failed.
+stale_tip_excluded_run=""
+if [ -n "${AUTO_RELEASE_STALE_TIP_RUN_ID}" ]; then
+	stale_tip_reason=""
+	stale_tip_shown="invalid"
+	if ! [[ "${AUTO_RELEASE_STALE_TIP_RUN_ID}" =~ ^[1-9][0-9]{0,19}$ ]]; then
+		stale_tip_reason="invalid_id"
+	else
+		stale_tip_shown="${AUTO_RELEASE_STALE_TIP_RUN_ID}"
+		stale_tip_fields="$(printf '%s' "${runs_json}" | jq -r --arg id "${AUTO_RELEASE_STALE_TIP_RUN_ID}" '[.workflow_runs[]? | select(((.id // "") | tostring) == $id)] | first // empty | "\((.status // "") | tostring)\t\((.head_branch // "") | tostring)"' 2>/dev/null || true)"
+		stale_tip_status=""
+		stale_tip_branch=""
+		IFS=$'\t' read -r stale_tip_status stale_tip_branch <<< "${stale_tip_fields}" || true
+		if [ -z "${stale_tip_fields}" ]; then
+			stale_tip_reason="not_listed"
+		elif [ -z "${stale_tip_status}" ] || ! [[ " queued in_progress waiting requested pending " == *" ${stale_tip_status} "* ]]; then
+			stale_tip_reason="not_active"
+		elif [ "${stale_tip_branch}" != "${AUTO_RELEASE_STABLE_BRANCH}" ]; then
+			stale_tip_reason="other_branch"
+		else
+			stale_tip_jobs=""
+			if ! stale_tip_jobs="$(gh_retry gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${AUTO_RELEASE_STALE_TIP_RUN_ID}/jobs?per_page=100" 2>/dev/null)" \
+				|| ! printf '%s' "${stale_tip_jobs}" | jq -e '(.jobs | type) == "array"' >/dev/null 2>&1; then
+				stale_tip_reason="jobs_unreadable"
+			elif printf '%s' "${stale_tip_jobs}" | jq -e '[.jobs[] | select(type == "object" and .name == "release" and .status == "completed" and .conclusion == "failure")] | length > 0' >/dev/null 2>&1; then
+				stale_tip_excluded_run="${AUTO_RELEASE_STALE_TIP_RUN_ID}"
+			else
+				stale_tip_reason="release_not_failed"
+			fi
+		fi
+	fi
+	if [ -n "${stale_tip_excluded_run}" ]; then
+		echo "AUTO_RELEASE_STALE_TIP_RETRY outcome=excluded run=${stale_tip_excluded_run}"
+	else
+		echo "AUTO_RELEASE_STALE_TIP_RETRY outcome=not_excluded run=${stale_tip_shown} reason=${stale_tip_reason}"
+	fi
+fi
 # Any branch: the gate's e2e-smoke-test job runs under a per-repository
 # cancel-in-progress group, so dispatching a stable gate while the promote
 # cycle's gate_only run on main is active would cancel that run.
 active_count="$(printf '%s' "${runs_json}" | jq -r --argjson zq_cutoff "${zq_cutoff}" "${zq_def}"'[.workflow_runs[]? | select(.status == "queued" or .status == "in_progress" or .status == "waiting" or .status == "requested" or .status == "pending") | select(is_wedged_queued($zq_cutoff) | not)] | length')"
+# The verified stale-tip run was counted above: it is listed active, and a run
+# whose release job already completed is not a wedged zero-job queued run.
+if [ -n "${stale_tip_excluded_run}" ] && [[ "${active_count}" =~ ^[0-9]+$ ]] && [ "${active_count}" -gt 0 ]; then
+	active_count=$((active_count - 1))
+fi
 # The gate-runs endpoint above cannot report a promotion that has moved
 # `stable` but has not dispatched its gate yet, so this requires a separate
 # workflow-scoped read.
@@ -895,6 +987,66 @@ else
 		fi
 	fi
 fi
+
+# Ready-PR check (issue #10344, see the header). Last before the dispatch: a
+# ready pull request into the release branch is about to merge, and that merge
+# would move the tip under a gate started now (RELEASE_STALE_TIP).
+auto_release_ready_pr_check()
+{
+	local rp_owner="${GITHUB_REPOSITORY%%/*}" rp_name="${GITHUB_REPOSITORY#*/}" rp_query rp_json="" rp_rows="" rp_open="" rp_truncated=""
+	local rp_number rp_head rp_signal rp_epoch rp_now rp_age_min rp_max_min rp_ready=0
+	if [ "${AUTO_RELEASE_STABLE_READY_PR_MAX_HOURS}" -eq 0 ]; then
+		echo "AUTO_RELEASE_READY_PR_CHECK outcome=disabled"
+		return 0
+	fi
+	rp_query='query($owner: String!, $name: String!, $branch: String!) { repository(owner: $owner, name: $name) { pullRequests(states: OPEN, baseRefName: $branch, first: 50) { pageInfo { hasNextPage } nodes { number isDraft headRefOid labels(first: 50) { nodes { name } } timelineItems(itemTypes: [LABELED_EVENT], last: 20) { nodes { ... on LabeledEvent { createdAt label { name } } } } commits(last: 1) { nodes { commit { oid status { context(name: "ai-review/head-gate") { state createdAt } } } } } } } } }'
+	if ! rp_json="$(gh_retry gh api graphql -f query="${rp_query}" -f owner="${rp_owner}" -f name="${rp_name}" -f branch="${AUTO_RELEASE_STABLE_BRANCH}" 2>/dev/null)" \
+		|| ! rp_open="$(printf '%s' "${rp_json}" | jq -er '.data.repository.pullRequests.nodes | if type == "array" then length else error("no nodes") end' 2>/dev/null)"; then
+		echo "::warning::AUTO_RELEASE_READY_PR_CHECK outcome=read_failed — dispatching without the ready-PR check."
+		return 0
+	fi
+	rp_truncated="$(printf '%s' "${rp_json}" | jq -r 'if .data.repository.pullRequests.pageInfo.hasNextPage == true then "true" else "false" end' 2>/dev/null || echo false)"
+	# One row per ready PR: number, head oid, signal, ready epoch ("-" when
+	# no time is readable). Only numbers, SHAs and fixed tokens are printed.
+	rp_rows="$(printf '%s' "${rp_json}" | jq -r '
+		def ts: if type == "string" then (sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601? // null) else null end;
+		.data.repository.pullRequests.nodes[]? | select(type == "object" and (.isDraft != true))
+		| select((.number | type) == "number" and ((.headRefOid // "") | tostring | test("^[0-9a-f]{40}$")))
+		| (.commits.nodes[0].commit // {}) as $c
+		| (if ($c.oid // "") == .headRefOid and ($c.status.context.state // "") == "SUCCESS" then [($c.status.context.createdAt | ts)] else [] end) as $hg
+		| (if ([.labels.nodes[]?.name] | index("ai:ready-to-merge")) != null
+			then [([.timelineItems.nodes[]? | select((.label.name // "") == "ai:ready-to-merge") | (.createdAt | ts) | select(. != null)] | max)]
+			else [] end) as $lb
+		| select(($hg | length) > 0 or ($lb | length) > 0)
+		| ($hg[0] // null) as $hgt | ($lb[0] // null) as $lbt
+		| (if $hgt != null and ($lbt == null or $hgt >= $lbt) then ["head_gate", $hgt]
+			elif $lbt != null then ["label", $lbt]
+			elif ($hg | length) > 0 then ["head_gate", null]
+			else ["label", null] end) as $sig
+		| "\(.number)\t\(.headRefOid)\t\($sig[0])\t\(if $sig[1] == null then "-" else ($sig[1] | floor | tostring) end)"' 2>/dev/null)" || {
+		echo "::warning::AUTO_RELEASE_READY_PR_CHECK outcome=read_failed — dispatching without the ready-PR check."
+		return 0
+	}
+	rp_now="$(date -u +%s)"
+	rp_max_min=$((AUTO_RELEASE_STABLE_READY_PR_MAX_HOURS * 60))
+	while IFS=$'\t' read -r rp_number rp_head rp_signal rp_epoch; do
+		[[ "${rp_number}" =~ ^[1-9][0-9]*$ ]] || continue
+		rp_ready=$((rp_ready + 1))
+		if ! [[ "${rp_epoch}" =~ ^[0-9]+$ ]] || [ "${rp_epoch}" -gt "${rp_now}" ]; then
+			echo "AUTO_RELEASE_READY_PR_CHECK outcome=bound_reached pr=${rp_number} ready_age_hours=unknown max=${AUTO_RELEASE_STABLE_READY_PR_MAX_HOURS}"
+			continue
+		fi
+		rp_age_min=$(( (rp_now - rp_epoch) / 60 ))
+		if [ "${rp_age_min}" -lt "${rp_max_min}" ]; then
+			echo "::warning::Pull request #${rp_number} into ${AUTO_RELEASE_STABLE_BRANCH} is ready to merge (${rp_signal}, ${rp_age_min} minute(s)); not starting a gate its merge would leave stale."
+			skip_release ready_pr_pending "pr=${rp_number} head=${rp_head} signal=${rp_signal} ready_age_min=${rp_age_min} max_hours=${AUTO_RELEASE_STABLE_READY_PR_MAX_HOURS} sha=${branch_tip}"
+		fi
+		echo "AUTO_RELEASE_READY_PR_CHECK outcome=bound_reached pr=${rp_number} ready_age_hours=$((rp_age_min / 60)) max=${AUTO_RELEASE_STABLE_READY_PR_MAX_HOURS}"
+	done <<< "${rp_rows}"
+	echo "AUTO_RELEASE_READY_PR_CHECK outcome=clear open_prs=${rp_open} ready=${rp_ready} truncated=${rp_truncated}"
+	return 0
+}
+auto_release_ready_pr_check || true
 
 echo "Dispatching ${AUTO_RELEASE_STABLE_WORKFLOW_FILE} on ${AUTO_RELEASE_STABLE_BRANCH} (tip ${branch_tip}, tag at ${tag_commit:-none})."
 # Fully qualified: `stable` is also a tag, and the release gate accepts

@@ -1,6 +1,9 @@
 ---
 name: Test & Mark Stable Release
-run-name: ${{ inputs.gate_cycle_id != '' && format('Test & Mark Stable Release [cycle:{0}]', inputs.gate_cycle_id) || 'Test & Mark Stable Release' }}
+# The [gate_only] / [dry_run] suffixes let the release-gate merge hold
+# (scripts/pr_checks_lib.sh, issue #10344) tell a run that publishes from one
+# that cannot; release-mode and cycle titles are unchanged.
+run-name: ${{ inputs.gate_cycle_id != '' && format('Test & Mark Stable Release [cycle:{0}]', inputs.gate_cycle_id) || inputs.gate_only && 'Test & Mark Stable Release [gate_only]' || inputs.dry_run && 'Test & Mark Stable Release [dry_run]' || 'Test & Mark Stable Release' }}
 
 "on":
   workflow_dispatch:
@@ -6347,6 +6350,8 @@ jobs:
             _remote_tip="$(git ls-remote origin "refs/heads/${SOURCE_BRANCH}" 2>/dev/null | awk '{print $1}' || true)"
             if [ -n "${_remote_tip}" ] && [ "${_remote_tip}" != "${RELEASE_TESTED_SHA}" ]; then
               echo "::error::RELEASE_STALE_TIP branch=${SOURCE_BRANCH} tested=${RELEASE_TESTED_SHA} tip=${_remote_tip}: the branch moved after this gate started; not releasing a stale checkout."
+              # Stale-tip retry marker (issue #10344), read by the job's last step.
+              : > "${RUNNER_TEMP}/release_stale_tip"
               exit 1
             fi
           done
@@ -6554,6 +6559,8 @@ jobs:
           fi
           if [ "${BRANCH_TIP}" != "${HEAD_SHA}" ]; then
             echo "::error::RELEASE_STALE_TIP branch=${SOURCE_BRANCH} tested=${RELEASE_TESTED_SHA} tip=${BRANCH_TIP}: the branch moved after this gate started; not tagging a stale checkout. The gate on the new tip owns the release."
+            # Stale-tip retry marker (issue #10344), read by the job's last step.
+            : > "${RUNNER_TEMP}/release_stale_tip"
             exit 1
           fi
 
@@ -6796,6 +6803,29 @@ jobs:
           echo ""
           echo "Changelog notes:"
           cat "${{ steps.changelog.outputs.notes_file }}"
+
+      # Stale-tip retry (issue #10344): a gate that refused to publish with
+      # RELEASE_STALE_TIP proved nothing about the new tip. Dispatch the
+      # Auto release stable check once, so the new tip does not wait up to six
+      # hours for the next tick; that tick keeps every guard and leaves this
+      # run out of its in-flight check only after verifying this job failed.
+      # No new permission: the dispatch uses GH_PAT (a github.token fallback
+      # lacks actions: write, so it fails as a warning).
+      - name: Retry the release check after a stale tip
+        if: failure()
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT || github.token }}
+        run: |
+          set -uo pipefail
+          if [ ! -f "${RUNNER_TEMP}/release_stale_tip" ]; then
+            exit 0
+          fi
+          if gh workflow run auto-release-stable.yml --repo "${GITHUB_REPOSITORY}" -f stale_tip_run_id="${GITHUB_RUN_ID}"; then
+            echo "RELEASE_STALE_TIP_RETRY outcome=dispatched run=${GITHUB_RUN_ID}"
+          else
+            echo "::warning::RELEASE_STALE_TIP_RETRY outcome=dispatch_failed run=${GITHUB_RUN_ID}"
+          fi
+          exit 0
 
   # ──────────────────────────────────────────────────────────────────
   # Job 3.5: Sync stable bug fixes back to main

@@ -1495,6 +1495,80 @@ _pr_final_ci_release_gate_active()
 	return 0
 }
 
+# _pr_release_gate_merge_hold <repo> <pr> <head_sha> <base_ref> (issue
+# #10344): a merge into the release branch while a release-mode
+# test-and-mark-stable.yml run for that branch is in flight moves the tip
+# under the gate, and its release job then refuses to publish
+# (RELEASE_STALE_TIP; run 46234788999 on 2026-11-29 ran 2h58m for nothing).
+# Returns 0 when the merge must wait, 1 otherwise. Does nothing (no API
+# call, no log line) unless <base_ref> is RELEASE_GATE_MERGE_HOLD_BRANCH
+# (default `stable`), so pull requests into `main` are never affected.
+# Release mode: runs whose display_title has no `[cycle:` marker and does not
+# end in ` [gate_only]` or ` [dry_run]` (the gate's run-name). Bounded by
+# RELEASE_GATE_MERGE_HOLD_MAX_MINUTES (default 300; 0 turns the hold off) so
+# a wedged gate cannot block the branch for good. Fails open: an unreadable
+# listing lets the merge proceed (the stale-tip guard still protects the
+# release). Every outcome logs one RELEASE_GATE_MERGE_HOLD line.
+_pr_release_gate_merge_hold()
+{
+	local rgmh_repo="${1:-}" rgmh_pr="${2:-}" rgmh_head="${3:-}" rgmh_base="${4:-}"
+	local rgmh_branch="${RELEASE_GATE_MERGE_HOLD_BRANCH:-stable}" rgmh_max="${RELEASE_GATE_MERGE_HOLD_MAX_MINUTES:-300}"
+	local rgmh_runs="" rgmh_filtered="" rgmh_found="" rgmh_rc=0 rgmh_run="" rgmh_age=""
+	if ! [[ "${rgmh_branch}" =~ ^[A-Za-z0-9._/-]+$ ]] || [[ "${rgmh_branch}" == *..* ]]; then
+		echo "::warning::RELEASE_GATE_MERGE_HOLD_BRANCH must match ^[A-Za-z0-9._/-]+\$ without '..'; using stable."
+		rgmh_branch="stable"
+	fi
+	[ -n "${rgmh_base}" ] && [ "${rgmh_base}" = "${rgmh_branch}" ] || return 1
+	if ! [[ "${rgmh_max}" =~ ^[0-9]{1,5}$ ]]; then
+		echo "::warning::RELEASE_GATE_MERGE_HOLD_MAX_MINUTES must be an integer from 0 to 99999; using 300."
+		rgmh_max=300
+	fi
+	rgmh_max=$((10#${rgmh_max}))
+	if [ "${rgmh_max}" -eq 0 ]; then
+		echo "RELEASE_GATE_MERGE_HOLD outcome=disabled pr=${rgmh_pr} base=${rgmh_base}"
+		return 1
+	fi
+	if ! [[ "${rgmh_repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+		echo "::warning::RELEASE_GATE_MERGE_HOLD outcome=runs_unreadable pr=${rgmh_pr} base=${rgmh_base} reason=repo_unknown"
+		return 1
+	fi
+	# §14: no run listing exists on the review_enable_auto_merge.sh path, and
+	# the merge-train cache (_MT_LEASE_RUNS_JSON) is filled only on some ticks
+	# (#10266), so this one read is needed. It is made only for pull requests
+	# into the release branch with the hold on.
+	rgmh_runs="$(gh_retry _safe_gh_jq "repos/${rgmh_repo}/actions/workflows/test-and-mark-stable.yml/runs?branch=${rgmh_base}&per_page=20" 2>/dev/null)" || rgmh_runs=""
+	# The listing is workflow-scoped, so a run without `.path` belongs to it.
+	rgmh_filtered="$(printf '%s' "${rgmh_runs}" | jq -c --arg branch "${rgmh_base}" '
+		if type == "object" and ((.workflow_runs // null) | type) == "array" then
+			{workflow_runs: [.workflow_runs[] | select(type == "object")
+				| select(((.head_branch // "") | tostring) == $branch)
+				| select(((.display_title // .name // "") | tostring) as $t
+					| ($t | contains("[cycle:") | not) and ($t | endswith(" [gate_only]") | not) and ($t | endswith(" [dry_run]") | not))
+				| .path = ((.path // ".github/workflows/test-and-mark-stable.yml") | tostring)]}
+		else error("not a run listing") end' 2>/dev/null)" || rgmh_filtered=""
+	if [ -z "${rgmh_filtered}" ]; then
+		echo "::warning::RELEASE_GATE_MERGE_HOLD outcome=runs_unreadable pr=${rgmh_pr} base=${rgmh_base}"
+		return 1
+	fi
+	rgmh_found="$(_pr_final_ci_release_gate_active "${rgmh_filtered}")" || rgmh_rc=$?
+	if [ "${rgmh_rc}" -eq 1 ]; then
+		echo "RELEASE_GATE_MERGE_HOLD outcome=clear pr=${rgmh_pr} base=${rgmh_base}"
+		return 1
+	fi
+	if [ "${rgmh_rc}" -ne 0 ]; then
+		echo "::warning::RELEASE_GATE_MERGE_HOLD outcome=runs_unreadable pr=${rgmh_pr} base=${rgmh_base}"
+		return 1
+	fi
+	rgmh_run="${rgmh_found%% *}"
+	rgmh_age="${rgmh_found##* }"
+	if [[ "${rgmh_age}" =~ ^[0-9]+$ ]] && [ "${rgmh_age}" -lt "${rgmh_max}" ]; then
+		echo "RELEASE_GATE_MERGE_HOLD outcome=deferred pr=${rgmh_pr} head=${rgmh_head:-unknown} base=${rgmh_base} gate_run=${rgmh_run} gate_age_min=${rgmh_age} max=${rgmh_max}"
+		return 0
+	fi
+	echo "RELEASE_GATE_MERGE_HOLD outcome=bound_reached pr=${rgmh_pr} head=${rgmh_head:-unknown} base=${rgmh_base} gate_run=${rgmh_run} gate_age_min=${rgmh_age:-?} max=${rgmh_max}"
+	return 1
+}
+
 # ---------------------------------------------------------------------------
 # Required-checks wait: cached stable reads, back-off and read routing
 # (GH_PAT budget part C, issue #9926).
@@ -2688,6 +2762,16 @@ _pr_base_fresh_for_merge()
 	# Run in this shell (no command substitution) so the side-channel
 	# variables survive for the log line and the update call.
 	_pr_base_freshness "${pr_number}" "${head_sha}" "${base_ref}" >/dev/null
+	# Release-gate merge hold (issue #10344): before any branch update or
+	# lease call, so a held PR gets neither while the gate runs.
+	if _pr_release_gate_merge_hold "${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}" "${pr_number}" \
+		"${PR_BASE_FRESHNESS_HEAD_SHA:-${head_sha:-}}" "${base_ref:-${PR_BASE_FRESHNESS_BASE_REF:-}}"; then
+		PR_BASE_FRESHNESS_OUTCOME="release_gate_hold"
+		PR_BASE_FRESHNESS_LAST_REASON="release_gate_active"
+		echo "MERGE_BASE_FRESHNESS pr=${pr_number} head_sha=${PR_BASE_FRESHNESS_HEAD_SHA:-${head_sha:-unknown}} base=${base_ref:-${PR_BASE_FRESHNESS_BASE_REF:-unknown}} outcome=release_gate_hold reason=release_gate_active action=defer"
+		echo "  [release-gate] PR #${pr_number}: a release-mode test-and-mark-stable.yml run for ${base_ref:-${PR_BASE_FRESHNESS_BASE_REF:-the base}} is in flight; deferring the merge until it ends."
+		return 1
+	fi
 	case "${PR_BASE_FRESHNESS_OUTCOME:-unknown}" in
 		overlap)
 			echo "MERGE_BASE_FRESHNESS pr=${pr_number} head_sha=${PR_BASE_FRESHNESS_HEAD_SHA:-unknown} base=${base_ref:-unknown} outcome=overlap reason=${PR_BASE_FRESHNESS_LAST_REASON} behind_by=${PR_BASE_FRESHNESS_BEHIND_BY:--} overlap=${PR_BASE_FRESHNESS_OVERLAP:--} soft_overlap=${PR_BASE_FRESHNESS_SOFT_OVERLAP:--}"
