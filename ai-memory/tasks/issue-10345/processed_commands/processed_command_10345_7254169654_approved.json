@@ -5,13 +5,24 @@
   "entry_id": "processed_command_10345_7254169654_approved",
   "issue_number": 10345,
   "metadata": {
+    "branch": "ai/issue-10345",
+    "changed_files": [
+      "changelog.d/wfopt-2026-11-28-2-claude-run-telemetry.md",
+      "scripts/cost_audit.py",
+      "tests/test_cost_audit_semble_metrics.py"
+    ],
+    "issue_number": 10345,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/10345",
+    "pr_number": 10348,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/10348",
+    "run_attempt": "1",
+    "run_id": "46250352882",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/46250352882"
   },
   "run_attempt": 1,
   "run_id": "46250352882",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-11-29T10:06:01Z",
+  "status": "completed",
+  "timestamp": "2026-11-29T10:18:16Z",
   "workflow": "implement"
 }
