@@ -3510,7 +3510,10 @@ jobs:
     # in test-and-mark-stable run 39526632477 (2026-10-21, v1.37.0 attempt):
     # orchestrate-poll took 39.5 minutes and unit tests had run 19 more. The
     # prior release (run 39213880700, 2026-10-19) already used 56 of 60.
-    timeout-minutes: 90
+    # 135, not 90 (backport of #9838 to stable, Refs #10303): run
+    # 45567683554 (2026-11-25) was cancelled at exactly 90 minutes partway
+    # through "Unit tests", with pytest at 76%.
+    timeout-minutes: 135
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
@@ -4046,8 +4049,9 @@ jobs:
     runs-on: ubuntu-latest
     # Sum of remaining in-step DEADLINEs (validation-refresh 5520s +
     # update_workflows 600s + memory-maintenance 2400s = 8520s = 142m);
-    # step limits 95 + 18 + 45 = 158m; the analyser steps below have no
-    # step limit, so the DEADLINE sum (142m) is what fits the 165m cap.
+    # step limits 119 + 37 + 67 = 223m (raised from 95 + 18 + 45 after
+    # release gate run 45567683554, Refs #10303); the analyser steps below
+    # have no step limit, so the step-limit sum (223m) fits the 240m cap.
     # The validation-refresh watch covers that workflow's whole 60-minute
     # `refresh` job budget (run 39694107256 timed out after 40m on a run
     # that was still in_progress) plus a 1800s runner-queue allowance
@@ -4058,11 +4062,11 @@ jobs:
     # up to wait_for_completion_secs=120s and then runs an OpenRouter
     # call; log1 of run #25200117236 observed ~40s per phase, so 3
     # phases under OpenRouter latency variance can plausibly reach
-    # 6–9m), runner queueing, and step setup. Cap at 165m so a runaway
+    # 6–9m), runner queueing, and step setup. Cap at 240m so a runaway
     # validation-refresh / update_workflows / memory_maintenance can
     # still be killed within a sensible budget. Down from 360m before
     # the workflow-log-analysis split-out.
-    timeout-minutes: 165
+    timeout-minutes: 240
     env:
       GH_TOKEN: ${{ secrets.GH_PAT }}
       AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
@@ -4123,7 +4127,7 @@ jobs:
       # deterministic ones whose failures still gate the release.
       - name: Dispatch & watch — validation-refresh
         id: dispatch_validation_refresh
-        timeout-minutes: 95
+        timeout-minutes: 119
         run: |
           set -euo pipefail
           sleep 4
@@ -4214,7 +4218,7 @@ jobs:
 
       - name: Dispatch & watch — update_workflows (allow_workflow_edits=false)
         id: dispatch_update_workflows
-        timeout-minutes: 18
+        timeout-minutes: 37
         run: |
           set -euo pipefail
           sleep 4
@@ -4294,7 +4298,7 @@ jobs:
 
       - name: Dispatch & watch — internal-memory-maintenance
         id: dispatch_memory_maintenance
-        timeout-minutes: 45
+        timeout-minutes: 67
         run: |
           set -euo pipefail
           sleep 4
@@ -5121,7 +5125,8 @@ jobs:
           && !inputs.dry_run
           && vars.E2E_ALT_MODEL_ENABLED != 'false' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    # 110, not 90 (parity with main; release gate run 45567683554, Refs #10303).
+    timeout-minutes: 110
     env:
       GH_TOKEN: ${{ secrets.GH_PAT }}
       AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}

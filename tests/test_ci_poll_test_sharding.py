@@ -474,11 +474,21 @@ class ReleaseValidateScriptsShardContractTest(unittest.TestCase):
 				)
 
 	def test_validate_scripts_job_has_headroom_over_the_sharded_runtime(self) -> None:
+		# test-and-mark-stable run 45567683554 (2026-11-25) was cancelled at
+		# exactly 90 minutes partway through "Unit tests", so its budget is
+		# at least 135 (backport of #9838, Refs #10303). mark-stable.yml is
+		# outside heal #10303's scope and gets its 135 raise in a separate
+		# backport of #9838, which should then require at least 135 for both.
+		# An unknown workflow name fails loudly through the KeyError below.
+		minimum = {"test-and-mark-stable": 135}
+		exact = {"mark-stable": 90}
 		for workflow_name, workflow_path in RELEASE_WORKFLOWS.items():
 			with self.subTest(workflow=workflow_name):
-				self.assertEqual(
-					load_release_validate_scripts_job(workflow_path)["timeout-minutes"], 90
-				)
+				timeout = load_release_validate_scripts_job(workflow_path)["timeout-minutes"]
+				if workflow_name in minimum:
+					self.assertGreaterEqual(timeout, minimum[workflow_name])
+				else:
+					self.assertEqual(timeout, exact[workflow_name])
 
 
 class ShardJudgeTest(unittest.TestCase):
