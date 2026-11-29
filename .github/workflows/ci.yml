@@ -3733,9 +3733,14 @@ jobs:
       # Moved from static-checks, which took 11m15s of its 15 minutes on main
       # (run 46188826759, budget-watch issue #10301). Step timings were not
       # readable; picked as the job's only multi-minute step (lane 0 alone
-      # about six minutes). Group 4 had the fewest pinned steps (three) and
-      # the job has the only 30-minute budget. Name and body unchanged; the
-      # job-index guard keeps it to one matrix group.
+      # about six minutes). Group 4 had the fewest pinned steps (three before
+      # this move, four with it) and the job has the only 30-minute budget.
+      # The pick is an estimate; re-measure group 4 from the first timed run.
+      # Name and body unchanged; the job-index guard keeps it to one matrix
+      # group. The "23"/"22" counts above date from #9362: the table now has
+      # 25 commands (24 round-robin), and a #10301 grep of all 25 modules
+      # found no fixed /tmp or RUNNER_TEMP write path (the RUNNER_TEMP uses
+      # point it at each test's own temp dir).
       - name: Validation self-test unit tests
         if: strategy.job-index == 4
         run: |

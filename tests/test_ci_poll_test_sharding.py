@@ -3443,6 +3443,11 @@ POLL_GROUP_THREE_8472_SETUP_STEP = "Install Python CI dependencies"
 MOVED_POLL_GROUP_THREE_8472_STEPS = {
 	# VALIDATION_SELFTEST_STEP ran in static-checks from #8472 until it moved
 	# on to orchestrate-poll (4) in #10301; see MOVED_STATIC_10301_STEPS.
+	# Empty on purpose: the class below keeps its per-step methods for
+	# history, and they check nothing while this is empty.
+	# MovedStatic10301StepsContractTest pins the step's location, including
+	# that it is no longer in static-checks; test_history_mapping_is_empty
+	# fails if a step is added here without its own live contract.
 }
 # Group 3's pinned steps once #8472 moved the step above out. #9037 then
 # moved the Claude engine judges and validation harness sandbox steps on to
@@ -3510,6 +3515,12 @@ class MovedPollGroupThree8472StepsContractTest(unittest.TestCase):
 		for name in MOVED_POLL_GROUP_THREE_8472_STEPS:
 			with self.subTest(step=name):
 				self.assertNotIn(name, poll_names)
+
+	def test_history_mapping_is_empty(self) -> None:
+		# Since #10301 the per-step methods above are history only; the moved
+		# step's live contract is MovedStatic10301StepsContractTest.
+		self.assertEqual(MOVED_POLL_GROUP_THREE_8472_STEPS, {})
+		self.assertIn(VALIDATION_SELFTEST_STEP, MOVED_STATIC_10301_STEPS)
 
 	def test_group_three_pins_the_single_file_judges_and_harness_steps(self) -> None:
 		# Since #9037 the judges and harness steps run in group 4, so group 3
