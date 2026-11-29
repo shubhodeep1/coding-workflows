@@ -20,7 +20,7 @@ TAG_COMMIT = "2" * 40
 OLD_BASELINE = "3" * 40
 
 MOCK_GH = r'''#!/usr/bin/env python3
-import json, os, sys
+import base64, json, os, sys
 from pathlib import Path
 state_path = Path(os.environ["MOCK_GH_STATE"])
 state = json.loads(state_path.read_text())
@@ -53,6 +53,17 @@ if args[:1] == ["api"]:
         if not a.startswith("-") and path is None:
             path = a
         i += 1
+    if "/contents/stable-hold.json" in path:
+        # Stable rollback hold (#9342); default: no hold branch (inactive).
+        hold = state.get("stable_hold", "inactive")
+        if hold == "inactive":
+            save(); sys.stderr.write("gh: Not Found (HTTP 404)\n"); sys.exit(1)
+        if hold == "unknown":
+            save(); sys.stderr.write("HTTP 503: Service Unavailable\n"); sys.exit(1)
+        doc = {"schema": "stable_hold.v1", "active": True, "to_version": "v1.45.0", "from_version": "v1.46.0"}
+        if hold == "malformed":
+            doc["schema"] = "other"
+        respond({"sha": "a" * 40, "encoding": "base64", "content": base64.b64encode(json.dumps(doc).encode()).decode()})
     # Bounded hold (stuck-states P4): aliased LabeledEvent history batch.
     if path == "graphql":
         import re as _re
@@ -922,7 +933,7 @@ PIN_REUSABLE = (
 PIN_ADVANCED = "4" * 40
 
 
-def _pinned_repo(tmp: Path, *, wrappers_pinned: bool = True, support_pinned: bool = True) -> Path:
+def _pinned_repo(tmp: Path, *, wrappers_pinned: bool = True, support_pinned: bool = True, extra_wrappers: dict[str, str] | None = None) -> Path:
 	"""A copy of the script in a fixture repo whose workflow files the pre-flight reads."""
 	repo = tmp / "repo"
 	(repo / "scripts").mkdir(parents=True)
@@ -930,11 +941,15 @@ def _pinned_repo(tmp: Path, *, wrappers_pinned: bool = True, support_pinned: boo
 	workflows.mkdir(parents=True)
 	script = repo / "scripts" / "promote_main_cycle.sh"
 	script.write_text(SCRIPT.read_text(encoding="utf-8"), encoding="utf-8")
+	# The stable-hold read (#9342) runs from the script's own directory.
+	(repo / "scripts" / "stable_hold.sh").write_text((SCRIPT.parent / "stable_hold.sh").read_text(encoding="utf-8"), encoding="utf-8")
 	# The real Telegram helper, so alert assertions in pinned tests can fail.
 	(repo / "scripts" / "tg_helpers.sh").write_text((REPO_ROOT / "scripts" / "tg_helpers.sh").read_text(encoding="utf-8"), encoding="utf-8")
 	(workflows / "internal-review.yml").write_text("jobs:\n  r:\n    uses: o/r/.github/workflows/review_autofix.yml@promote-candidate\n", encoding="utf-8")
 	ref = "main" if not wrappers_pinned else "promote-candidate"
 	(workflows / "internal-plan.yml").write_text(f"jobs:\n  p:\n    uses: o/r/.github/workflows/plan.yml@{ref}\n", encoding="utf-8")
+	for wrapper_name, wrapper_text in (extra_wrappers or {}).items():
+		(workflows / wrapper_name).write_text(wrapper_text, encoding="utf-8")
 	for index, name in enumerate(PIN_REUSABLE):
 		marker = "SUPPORT_REF source=promote_candidate" if support_pinned or index else "SUPPORT_REF ref=main"
 		(workflows / f"{name}.yml").write_text(f"jobs:\n  j:\n    steps:\n      - run: echo {marker}\n", encoding="utf-8")
@@ -969,6 +984,53 @@ def test_pin_skips_when_a_wrapper_is_not_pinned() -> None:
 	with tempfile.TemporaryDirectory() as tmp:
 		proc, final, _ = _pinned_run(Path(tmp), {"gate_runs_sequence": GATE_SUCCESS}, wrappers_pinned=False)
 	_assert_unpinned_dispatch(proc, final, "wrappers_not_pinned")
+
+
+LOCAL_CALLER_WRAPPER = "jobs:\n  sync:\n    uses: ./.github/workflows/sync_ai_labels.yml\n"
+
+
+def test_pin_runs_with_a_wrapper_that_only_calls_a_local_workflow() -> None:
+	# internal-sync-ai-labels.yml (#8307) calls ./.github/workflows/sync_ai_labels.yml
+	# and never names promote-candidate. It kept every cycle from 2026-11-21 unpinned.
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final, _ = _pinned_run(Path(tmp), {}, extra_wrappers={"internal-sync-ai-labels.yml": LOCAL_CALLER_WRAPPER})
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	assert f"PROMOTE_CYCLE_PIN outcome=frozen candidate={TIP}" in proc.stdout, proc.stdout + proc.stderr
+	assert "reason=wrappers_not_pinned" not in proc.stdout
+	assert final["dispatches"][0][4] == "promote-candidate"
+
+
+def test_pin_skips_when_a_wrapper_without_the_ref_is_not_a_pure_local_caller() -> None:
+	cases = {
+		# A local call beside a call of another ref.
+		"internal-mixed.yml": LOCAL_CALLER_WRAPPER + "  other:\n    uses: o/r/.github/workflows/plan.yml@main\n",
+		# A @promote-candidate call beside a call of another ref.
+		"internal-pinned-mixed.yml": "jobs:\n  r:\n    uses: o/r/.github/workflows/review_autofix.yml@promote-candidate\n  p:\n    uses: o/r/.github/workflows/plan.yml@main\n",
+		# A quoted call of another ref.
+		"internal-quoted.yml": "jobs:\n  p:\n    uses: \"o/r/.github/workflows/plan.yml@main\"\n",
+		# The ref named only in an inline comment.
+		"internal-comment.yml": "jobs:\n  p:\n    uses: o/r/.github/workflows/plan.yml@main # @promote-candidate\n",
+		# A longer ref that starts with the pin branch name.
+		"internal-prefixed.yml": "jobs:\n  p:\n    uses: o/r/.github/workflows/plan.yml@promote-candidate-2\n",
+		# No reusable-workflow call at all.
+		"internal-plain.yml": "jobs:\n  p:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n",
+	}
+	for wrapper_name, wrapper_text in cases.items():
+		with tempfile.TemporaryDirectory() as tmp:
+			proc, final, _ = _pinned_run(Path(tmp), {"gate_runs_sequence": GATE_SUCCESS}, extra_wrappers={wrapper_name: wrapper_text})
+		_assert_unpinned_dispatch(proc, final, "wrappers_not_pinned")
+		assert f"pin_preflight: wrapper without @promote-candidate: .github/workflows/{wrapper_name}" in proc.stderr, proc.stderr
+
+
+def test_real_wrappers_and_support_pass_the_pin_preflight() -> None:
+	# The repository's own internal-*.yml and reusable workflows, with the
+	# branch present and protected: the cycle must pin. A new wrapper that the
+	# pre-flight rejects fails here instead of silently unpinning every cycle.
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final, _ = _run(Path(tmp), {"compares": {TAG_COMMIT: _compare(["scripts/x.sh"])}, "pin_branch": "protected", "gate_runs_sequence": _gate_on("promote-candidate", TIP)})
+	assert "PROMOTE_CYCLE_PIN outcome=skipped" not in proc.stdout, proc.stdout + proc.stderr
+	assert f"PROMOTE_CYCLE_PIN outcome=frozen candidate={TIP}" in proc.stdout, proc.stdout + proc.stderr
+	assert final["dispatches"][0][4] == "promote-candidate"
 
 
 def test_pin_skips_when_support_is_not_pinned() -> None:
@@ -1294,6 +1356,37 @@ def test_stable_branch_compare_keeps_the_tag_change_log() -> None:
 		proc, _final, _ = _run(Path(tmp), state)
 	assert "  scripts/x.sh" in proc.stdout
 	assert "  scripts/y.sh" not in proc.stdout
+
+
+def test_stable_hold_active_skips_cycle() -> None:
+	# rollback-stable.yml moved the tag back (#9342): no guard runs, nothing
+	# is frozen, no gate is dispatched until a deliberate release clears it.
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final, _ = _run(Path(tmp), {"stable_hold": "active", "pin_branch": "protected"})
+	assert proc.returncode == 0, proc.stderr
+	assert "PROMOTE_CYCLE_SKIPPED reason=stable_hold_active to=v1.45.0" in proc.stdout
+	assert "outcome=skipped:stable_hold_active" in final["github_output"]
+	assert len(final["calls"]) == 1 and "/contents/stable-hold.json?ref=ai%2Fstable-hold" in final["calls"][0][1]
+	assert not final.get("dispatches") and not final.get("tag_objects_created")
+
+
+def test_stable_hold_unknown_skips_cycle() -> None:
+	for hold in ("unknown", "malformed"):
+		with tempfile.TemporaryDirectory() as tmp:
+			proc, final, _ = _run(Path(tmp), {"stable_hold": hold}, env={"GH_RETRY_MAX_ATTEMPTS": "1"})
+		assert proc.returncode == 0, proc.stderr
+		assert "PROMOTE_CYCLE_SKIPPED reason=stable_hold_unknown" in proc.stdout, hold
+		assert "outcome=skipped:stable_hold_unknown" in final["github_output"], hold
+		assert not final.get("dispatches"), hold
+
+
+def test_stable_hold_inactive_keeps_existing_behaviour() -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final, _ = _run(Path(tmp), {"compares": {TAG_COMMIT: _compare(["scripts/x.sh"])}, "gate_runs_sequence": GATE_SUCCESS})
+	assert proc.returncode == 0, proc.stderr
+	assert "stable_hold" not in proc.stdout
+	assert "/contents/stable-hold.json" in final["calls"][0][1]
+	assert "PROMOTE_CYCLE_DISPATCHED" in proc.stdout
 
 
 # --- Bounded hold for human-latched tracking issues (stuck-states P4) --------
