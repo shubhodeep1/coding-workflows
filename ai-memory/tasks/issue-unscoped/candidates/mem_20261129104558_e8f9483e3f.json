@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_issue_pr_audit.py:573-578 | severity=low | confidence=2\n  flagged_by: [minimax_minimax-m3]\n  PROBLEM: The red-leg `for _attempt in range(2)` retry loop in `test_wrapper_telegram_silenced_ignores_committed_state` does not bound the case where UTC midnight is crossed during both wrapper invocations, so the final assertion can fail.\n  WHY: This is an extremely narrow window, and the reviewer's suggested fix is a third attempt or accepting either today or today+1 (hardening suggestion, no severity stated; low assigned as a nit).\n- tests/test_issue_pr_audit.py:580 | severity=low | confidence=1\n  flagged_by: [minimax_minimax-m3]\n  PROBLEM: `assert \"reason=silenced\" not in proc.stdout` is a loose substring match. A future log line containing that substring would trip it even when the silenced path was correctly skipped.\n  WHY: The sibling test uses the full prefix `ISSUE_PR_AUDIT_TG outcome=skipped reason=silenced`, so binding to that prefix is more robust (hardening suggestion, no severity stated; low assigned as a nit).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Suggested fix step 1 (per AD-1 in the PR description): add an `ISSUE_PR_AUDIT_TG_STATE_PATH` override in `scripts/issue_pr_audit_run.sh` (Option B). The PR chose test-only Option A.\n  expected_change_site: scripts/issue_pr_audit_run.sh line 49\n  confidence=2\n  flagged_by: [minimax_minimax-m3]\n  EVIDENCE: scripts/issue_pr_audit_run.sh was not modified. The reviewer classifies this as deferred by approved AD-1 and heal scope (SEVERITY: NIT), not a true gap. z-ai_glm-5_3-flash reported the same item as an explicit deferral and not a gap.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- tests/test_issue_pr_audit.py:573-578 | confidence=2\n  PROBLEM: The red-leg retry loop `for _attempt in range(2)` does not bound the case where UTC midnight is crossed during both wrapper invocations, so the final assertion can fail.\n  WHY: The window is extremely narrow. Suggested fix: add a third attempt, or accept either `today_before` or `today_before + 1 day` (about 3 lines). HARDENING_RISK_SCORE: 2.\n- tests/test_issue_pr_audit.py:580 | confidence=1\n  PROBLEM: `assert \"reason=silenced\" not in proc.stdout` is a loose substring match.\n  WHY: Change it to `\"ISSUE_PR_AUDIT_TG outcome=skipped reason=silenced\" not in proc.stdout` to match the sibling test's convention (about 1 line). HARDENING_RISK_SCORE: 1.\n- TASK_GAP: Requirement: The deferred wrapper-script change (`ISSUE_PR_AUDIT_TG_STATE_PATH` override in `scripts/issue_pr_audit_run.sh` line 49) was acknowledged as TASK_GAP_DEFERRED. AD-1 chose Option A (test-file-only) because the heal scope restricts paths.\n  Expected change site: not applicable, deferred by approved AD-1.\n  Evidence of absence: deferred by design; cited decision AD-1 in PR description; prior editors classified this as TASK_GAP_DEFERRED.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 2\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "51670f639b85c4aea92d4aa8040599bb435de89171360b90e90d24f312a1c1c2",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10346,
+    "run_id": "46251764780",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46251764780",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261129104558_e8f9483e3f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10346,
+    "run_id": "46251764780"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 3 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-11-29T10:45:58Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
