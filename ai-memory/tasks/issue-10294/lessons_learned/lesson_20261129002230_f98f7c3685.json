@@ -1,0 +1,18 @@
+{
+  "discovered_at": "2026-11-29T00:22:30Z",
+  "issue_number": 10294,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 001 as out-of-scope; anchor=.github/workflows/ci.yml:1; cited_path=.github/workflows/ci.yml; files_touched=agents.d/10294-backfill-skip-failure.md, changelog.d/wfopt-2026-11-28-2-backfill-skip-failure.md, scripts/workflow_failure_heal.py, scripts/workflow_failure_heal_non_retryable_backfill.sh, tests/test_workflow_failure_heal_non_retryable_backfill.py.",
+  "phase": "review_autofix",
+  "pr_number": 10300,
+  "record_id": "lesson_20261129002230_f98f7c3685",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    ".github/workflows/ci.yml",
+    "agents.d/10294-backfill-skip-failure.md",
+    "changelog.d/wfopt-2026-11-28-2-backfill-skip-failure.md",
+    "scripts/workflow_failure_heal.py",
+    "scripts/workflow_failure_heal_non_retryable_backfill.sh",
+    "tests/test_workflow_failure_heal_non_retryable_backfill.py"
+  ]
+}
