@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\n\nRATIONALE:\nQ1: The #10316 sharding helper is not in the repo. `scripts/ci_main_delta.sh` has no shard runner, only a full-suite fallback (`sharded_test_selected`, `over_cap`), and the issue forbids building a second sharding implementation, so change 2 cannot land here. Changes 1 and 3 can land now, because the count is already computable. `ci_sync_quick_delta_select` and `ci_sync_quick_delta_cap` in `scripts/ci_sync_quick.sh` (lines 219-300) work it out from the overlap paths, and `_pr_base_sync_dispatch_final_ci` in `scripts/pr_checks_lib.sh` (lines 2493-2579) already holds those paths in `PR_BASE_FRESHNESS_OVERLAP`. So the dispatcher can count against the existing 60-file cap before it dispatches, without a new GitHub API call. Option B would delay change 3's 25-minute saving for no reason, and option C would block change 1, which fixes 28 of the 31 full runs.\n\nBinding constraints for the planner:\n(a) **Change 1:** apply the ready-first rule on the direct-acquire path, behind `MERGE_LEASE_READY_GRANT_ENABLED`. Log the decision on the existing `MERGE_LEASE` prefix with `reason=final_ci_pending`.\n(b) **Change 3, the count:** the dispatcher counts the selection only when the delta arm would pass `sync_quick=true` (reason `delta_overlap`). It uses the same selector and cap functions, so there is one source of truth.\n(c) **Change 3, over the cap:** a count above the cap dispatches the full suite with no quick run, logged as `MERGE_BASE_SYNC_FINAL_CI ... reason=delta_selection_too_large sync_quick=false`.\n(d) **Change 3, when the count fails:** a selector or count failure leaves today's behaviour unchanged (the quick run is dispatched). The quick run's own `verify` check in `tests-sync-quick` stays the authority.\n(e) **Switches:** with `MERGE_LEASE_READY_GRANT_ENABLED=false` or `MERGE_BASE_SYNC_DELTA_CI_ENABLED=false`, behaviour is as today.\n(f) **Acceptance criterion replaced:** \"the three over-cap cases run as shards and log `mode=verify outcome=ok`\" becomes \"replays with 178, 245 and 247 selected files against cap 60 dispatch the full suite directly, with no `[sync-quick]` run first\". Sharding those cases is deferred.\n(g) **PR body:** say that change 2 (sharding) is deferred until #10316 merges, and that its follow-up raises the limit to the shard upper bound. Use `Refs #10316`, not a closing keyword. The implementer adds no steps that open issues or act on other PRs.\n(h) **Tests and docs:** tests cover changes 1 and 3. `README.md`, one `agents.d/` fragment and one `changelog.d/` fragment cover what lands.",
+  "fingerprint": "e5ab7067ed86f96cebd64d60a12106cfb7a97279880bdf4ec19b1aa258cc7648",
+  "lineage": {
+    "issue_number": 10317,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "46225943252",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46225943252",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10317"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261129044844_6d8627fd68",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10317,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "46225943252"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #10317",
+  "timestamps": {
+    "created_at": "2026-11-29T04:48:44Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
