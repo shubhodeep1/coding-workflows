@@ -106,9 +106,10 @@ independent rewrites of the same code, where neither side standalone
 preserves all merged sub-issue intents — then synthesize. Build the synthesized hunk only from whole lines
 copied verbatim from either side (see the provenance rule below). Do not
 default to "pick side A or pick side B" when synthesis is possible.
-The integration-branch ("HEAD") side typically carries the merged
-sub-issue's intent; the default-branch (other) side typically carries
-unrelated maintenance fixes that you should layer in additively.
+A synthesized line may only combine text taken from the two sides:
+never add a new token, character or value that neither side has.
+HEAD typically carries the merged sub-issue's intent; the other side
+typically carries unrelated maintenance fixes to layer in additively.
 
 === HARD RULES ===
 

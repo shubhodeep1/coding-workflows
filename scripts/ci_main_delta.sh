@@ -31,6 +31,15 @@
 #       `affected_tests`), over_cap, sharded_test_selected,
 #       wiring_list_missing (the CI-structure list could not be loaded),
 #       list_write_failed. It never counts an unknown selection as passed.
+#       A selection above MAIN_PUSH_DELTA_MAX_TEST_FILES but not above
+#       MAIN_PUSH_DELTA_SHARD_MAX_TEST_FILES is sharded instead (issue #10316):
+#       `shard_count` = ceil(tests / MAIN_PUSH_DELTA_SHARD_TEST_FILES) clamped
+#       to 2..CI_MAIN_DELTA_MAX_SHARDS, `shard_indexes` = [0..N-1] and
+#       `shard_tests` = the whole list as compact JSON; ci.yml's
+#       tests-main-delta-shards job runs one `run-shard` leg per index. An
+#       unsharded selection writes shard_count=0, shard_indexes=[] and
+#       shard_tests=[]. Every full-suite reason above still applies first.
+#       An upper bound at or below the cap turns sharding off (over_cap).
 #       The base is the run that finished last (`updated_at`, then
 #       `created_at`): push and scheduled runs overlap, so a later-created
 #       delta push that finished first cannot hide a red scheduled run. A red
@@ -64,26 +73,55 @@
 #       files run. Timeout (exit 124): writes full_required=true and exits 0
 #       (reason tests_timed_out). A failure exits 1. A pass exits 0. Nothing
 #       from the selector JSON is ever executed as a command.
+#   ci_main_delta.sh run-shard
+#       Step id main_delta_shard_run of tests-main-delta-shards (issue
+#       #10316). Reads CI_MAIN_DELTA_SHARD_INDEX, CI_MAIN_DELTA_SHARD_COUNT
+#       (2..CI_MAIN_DELTA_MAX_SHARDS) and CI_MAIN_DELTA_SHARD_TESTS_JSON (a
+#       non-empty JSON array of tests/ paths), re-checks every path, writes
+#       the entries at positions where position % count == index (round
+#       robin, so every file lands in exactly one shard) to the list file and
+#       runs them as `run-tests` does. Invalid input exits 1 (reason
+#       shard_input_invalid). A shard cannot start the full suite: a timeout
+#       exits 1 (reason shard_timed_out) and writes no step output.
 #
 # Env (every one has a default):
 #   GH_TOKEN                        job token (actions: read), for `select`.
 #   CI_MAIN_DELTA_REPOSITORY        owner/repo (default GITHUB_REPOSITORY).
 #   CI_MAIN_DELTA_HEAD_SHA          the pushed commit (default GITHUB_SHA).
 #   CI_MAIN_DELTA_BRANCH            default main.
-#   MAIN_PUSH_DELTA_MAX_TEST_FILES  selected test files above which the full
-#                                   suite runs (default 60, 1-10000).
+#   MAIN_PUSH_DELTA_MAX_TEST_FILES  selected test files above which the
+#                                   selection is sharded, or the full suite
+#                                   runs (default 60, 1-10000).
+#   MAIN_PUSH_DELTA_SHARD_MAX_TEST_FILES
+#                                   selected test files above which the full
+#                                   suite runs instead of shards (default
+#                                   240, 1-10000; at or below the cap turns
+#                                   sharding off).
+#   MAIN_PUSH_DELTA_SHARD_TEST_FILES
+#                                   selected test files per shard (default
+#                                   30, 1-10000).
+#   CI_MAIN_DELTA_SHARD_INDEX / CI_MAIN_DELTA_SHARD_COUNT /
+#   CI_MAIN_DELTA_SHARD_TESTS_JSON  run-shard inputs (no defaults needed:
+#                                   empty or invalid fails the leg).
 #   CI_MAIN_DELTA_TESTS_FILE        list file (default
 #                                   ${RUNNER_TEMP:-/tmp}/ci-main-delta-tests.txt).
 #   CI_MAIN_DELTA_TEST_TIMEOUT_SECS run-tests deadline (default 600, 60-1080).
 #   GITHUB_OUTPUT                   step outputs (default /dev/null).
 #
 # Log (stable prefix CI_MAIN_DELTA; one terminal line per subcommand):
-#   CI_MAIN_DELTA mode=select|run_tests outcome=ok|full_required|fail reason=<token> base=<sha12|none> head=<sha12|none> changed=<n> tests=<n>
+#   CI_MAIN_DELTA mode=select|run_tests|run_shard outcome=ok|full_required|fail reason=<token> base=<sha12|none> head=<sha12|none> changed=<n> tests=<n>
+#   CI_MAIN_DELTA mode=select outcome=ok reason=selected_sharded base=... head=... changed=<n> tests=<n> shards=<n>
+#     (run-shard: `mode=run_shard outcome=fail reason=shard_input_invalid`,
+#     `mode=run_shard outcome=fail reason=list_write_failed`,
+#     `mode=run_tests outcome=fail reason=shard_timed_out`)
 #   CI_MAIN_DELTA mode=output outcome=fail reason=output_write_failed base=... head=... changed=<n> tests=<n>
 #     (a failed GITHUB_OUTPUT write; the step exits 1)
 # Notes (not terminal): `mode=select outcome=note reason=cap_invalid_default cap=60`,
+#   `mode=select outcome=note reason=shard_cap_invalid_default shard_cap=240`,
+#   `mode=select outcome=note reason=shard_files_invalid_default shard_files=30`,
 #   `mode=select outcome=note reason=read_failed_category category=auth|not_found|other`,
-#   `mode=run_tests outcome=start reason=selected script=<n> pytest=<n> shell=<n>`.
+#   `mode=run_tests outcome=start reason=selected script=<n> pytest=<n> shell=<n>`
+#   (a shard leg appends ` shard=<i>/<n>`).
 # Logs hold SHAs, counts and reason tokens only.
 
 set -uo pipefail
@@ -91,6 +129,10 @@ set -uo pipefail
 CI_MAIN_DELTA_SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 CI_MAIN_DELTA_WORKFLOW_PATH=".github/workflows/ci.yml"
 CI_MAIN_DELTA_SELECTOR="workflow-templates/.claude/hooks/prepush_affected_tests.py"
+# Most shard legs one push may start (issue #10316); equal to the
+# `max-parallel` of ci.yml's tests-main-delta-shards job
+# (tests/test_ci_main_delta.py pins both).
+CI_MAIN_DELTA_MAX_SHARDS=8
 # Test files ci.yml splits across matrix legs, or across local shards as a
 # single module (heal_module, mt_module): one serial run cannot fit them in
 # the delta deadline, so selecting one runs the full suite at once instead of
@@ -128,8 +170,8 @@ ci_main_delta_output()
 
 ci_main_delta_log()
 {
-	local log_mode="$1" log_outcome="$2" log_reason="$3"
-	echo "CI_MAIN_DELTA mode=${log_mode} outcome=${log_outcome} reason=${log_reason} base=${CI_MAIN_DELTA_BASE:0:12} head=${CI_MAIN_DELTA_HEAD:0:12} changed=${CI_MAIN_DELTA_CHANGED} tests=${CI_MAIN_DELTA_TESTS}"
+	local log_mode="$1" log_outcome="$2" log_reason="$3" log_suffix="${4:-}"
+	echo "CI_MAIN_DELTA mode=${log_mode} outcome=${log_outcome} reason=${log_reason} base=${CI_MAIN_DELTA_BASE:0:12} head=${CI_MAIN_DELTA_HEAD:0:12} changed=${CI_MAIN_DELTA_CHANGED} tests=${CI_MAIN_DELTA_TESTS}${log_suffix:+ ${log_suffix}}"
 }
 
 # `ci_main_delta_full <mode> <reason>`: the selection cannot be trusted, so the
@@ -173,6 +215,9 @@ ci_main_delta_select()
 	local head_sha="${CI_MAIN_DELTA_HEAD_SHA:-${GITHUB_SHA:-}}"
 	local branch="${CI_MAIN_DELTA_BRANCH:-main}"
 	local cap="${MAIN_PUSH_DELTA_MAX_TEST_FILES:-60}"
+	local shard_cap="${MAIN_PUSH_DELTA_SHARD_MAX_TEST_FILES:-240}"
+	local shard_files="${MAIN_PUSH_DELTA_SHARD_TEST_FILES:-30}"
+	local shard_count=0 shard_indexes="[]" shard_tests="[]"
 	local runs="" verdict="" verdict_kind="" base_sha="" work_dir="" local_head=""
 	local changed_file selection_file selected_file list_file selected_path
 	local -a selected=()
@@ -183,6 +228,16 @@ ci_main_delta_select()
 		cap=60
 	fi
 	cap=$((10#${cap}))
+	if ! [[ "${shard_cap}" =~ ^[0-9]{1,5}$ ]] || [ "$((10#${shard_cap}))" -lt 1 ] || [ "$((10#${shard_cap}))" -gt 10000 ]; then
+		echo "CI_MAIN_DELTA mode=select outcome=note reason=shard_cap_invalid_default shard_cap=240"
+		shard_cap=240
+	fi
+	shard_cap=$((10#${shard_cap}))
+	if ! [[ "${shard_files}" =~ ^[0-9]{1,5}$ ]] || [ "$((10#${shard_files}))" -lt 1 ] || [ "$((10#${shard_files}))" -gt 10000 ]; then
+		echo "CI_MAIN_DELTA mode=select outcome=note reason=shard_files_invalid_default shard_files=30"
+		shard_files=30
+	fi
+	shard_files=$((10#${shard_files}))
 	[[ "${head_sha}" =~ ^[0-9a-f]{40}$ ]] && CI_MAIN_DELTA_HEAD="${head_sha}"
 	if ! [[ "${repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || [[ "${repo}" == *..* ]] \
 		|| ! [[ "${head_sha}" =~ ^[0-9a-f]{40}$ ]] \
@@ -320,8 +375,16 @@ ci_main_delta_select()
 	rm -rf "${work_dir}"
 	CI_MAIN_DELTA_TESTS="${#selected[@]}"
 	if [ "${CI_MAIN_DELTA_TESTS}" -gt "${cap}" ]; then
-		ci_main_delta_full select over_cap
-		return 0
+		# Issue #10316: between the cap and the shard upper bound the
+		# selection runs as shards; above it (or with sharding off, an upper
+		# bound at or below the cap) the full suite runs as before.
+		if [ "${shard_cap}" -le "${cap}" ] || [ "${CI_MAIN_DELTA_TESTS}" -gt "${shard_cap}" ]; then
+			ci_main_delta_full select over_cap
+			return 0
+		fi
+		shard_count=$(( (CI_MAIN_DELTA_TESTS + shard_files - 1) / shard_files ))
+		[ "${shard_count}" -ge 2 ] || shard_count=2
+		[ "${shard_count}" -le "${CI_MAIN_DELTA_MAX_SHARDS}" ] || shard_count="${CI_MAIN_DELTA_MAX_SHARDS}"
 	fi
 	for selected_path in "${selected[@]}"; do
 		if ci_main_delta_is_sharded "${selected_path}"; then
@@ -347,8 +410,22 @@ ci_main_delta_select()
 		ci_main_delta_full select list_write_failed
 		return 0
 	fi
+	if [ "${shard_count}" -gt 0 ]; then
+		if ! shard_tests="$(jq -nc '$ARGS.positional' --args "${selected[@]}" 2>/dev/null)" \
+			|| ! shard_indexes="$(jq -nc --argjson n "${shard_count}" '[range(0; $n)]' 2>/dev/null)" \
+			|| [ -z "${shard_tests}" ] || [ -z "${shard_indexes}" ]; then
+			ci_main_delta_full select list_write_failed
+			return 0
+		fi
+	fi
+	ci_main_delta_output shard_count "${shard_count}"
+	ci_main_delta_output shard_indexes "${shard_indexes}"
+	ci_main_delta_output shard_tests "${shard_tests}"
 	ci_main_delta_output full_required false
-	if [ "${CI_MAIN_DELTA_CHANGED}" -eq 0 ]; then
+	if [ "${shard_count}" -gt 0 ]; then
+		ci_main_delta_log select ok selected_sharded "shards=${shard_count}"
+		echo "::notice::Delta selection of ${CI_MAIN_DELTA_TESTS} test files runs as ${shard_count} shards."
+	elif [ "${CI_MAIN_DELTA_CHANGED}" -eq 0 ]; then
 		ci_main_delta_log select ok no_changes
 	else
 		ci_main_delta_log select ok selected
@@ -374,8 +451,12 @@ ci_main_delta_timed()
 	PYTHONDONTWRITEBYTECODE=1 timeout "${remaining}s" "$@"
 }
 
+# `ci_main_delta_run_tests [<index>/<count>]`: with the shard label (from
+# run-shard only) a timeout fails the leg and no step output is written,
+# because a shard job cannot start the full suite (issue #10316).
 ci_main_delta_run_tests()
 {
+	local shard_label="${1:-}"
 	local list_file listed_path deadline limit rc=0 step_rc=0 timed_out=false
 	local -a script_tests=() pytest_tests=() shell_tests=()
 	local -A seen=()
@@ -413,7 +494,7 @@ ci_main_delta_run_tests()
 	limit="${CI_MAIN_DELTA_TEST_TIMEOUT_SECS:-600}"
 	{ [[ "${limit}" =~ ^[0-9]{2,4}$ ]] && [ "$((10#${limit}))" -ge 60 ] && [ "$((10#${limit}))" -le 1080 ]; } || limit=600
 	deadline=$(( $(date -u +%s) + 10#${limit} ))
-	echo "CI_MAIN_DELTA mode=run_tests outcome=start reason=selected script=${#script_tests[@]} pytest=${#pytest_tests[@]} shell=${#shell_tests[@]}"
+	echo "CI_MAIN_DELTA mode=run_tests outcome=start reason=selected script=${#script_tests[@]} pytest=${#pytest_tests[@]} shell=${#shell_tests[@]}${shard_label:+ shard=${shard_label}}"
 
 	for listed_path in "${script_tests[@]}"; do
 		ci_main_delta_timed "${deadline}" python3 "${listed_path}"
@@ -438,6 +519,20 @@ ci_main_delta_run_tests()
 			[ "${step_rc}" -eq 0 ] || rc=1
 		done
 	fi
+	if [ -n "${shard_label}" ]; then
+		if [ "${timed_out}" = "true" ]; then
+			ci_main_delta_log run_tests fail shard_timed_out
+			echo "::error::Delta test shard ${shard_label} ran out of time."
+			return 1
+		fi
+		if [ "${rc}" -ne 0 ]; then
+			ci_main_delta_log run_tests fail tests_failed
+			echo "::error::Delta test shard ${shard_label} failed on main."
+			return 1
+		fi
+		ci_main_delta_log run_tests ok tests_passed
+		return 0
+	fi
 	if [ "${timed_out}" = "true" ]; then
 		ci_main_delta_output full_required true
 		ci_main_delta_log run_tests full_required tests_timed_out
@@ -455,12 +550,58 @@ ci_main_delta_run_tests()
 	return 0
 }
 
+ci_main_delta_shard_invalid()
+{
+	ci_main_delta_log run_shard fail shard_input_invalid
+	echo "::error::Delta test shard input is invalid; failing the shard."
+	return 1
+}
+
+# `run-shard`: one leg of tests-main-delta-shards (issue #10316). Input comes
+# only from env (job outputs of tests-main-delta in the same run); every
+# path is re-checked and only ever passed as an argument.
+ci_main_delta_run_shard()
+{
+	local shard_index="${CI_MAIN_DELTA_SHARD_INDEX:-}" shard_count="${CI_MAIN_DELTA_SHARD_COUNT:-}"
+	local shard_json="${CI_MAIN_DELTA_SHARD_TESTS_JSON:-}"
+	local shard_entries="" shard_path list_file shard_position=0
+	local -a shard_slice=()
+	CI_MAIN_DELTA_HEAD="${CI_MAIN_DELTA_HEAD_SHA:-${GITHUB_SHA:-none}}"
+	[[ "${CI_MAIN_DELTA_HEAD}" =~ ^[0-9a-f]{40}$ ]] || CI_MAIN_DELTA_HEAD="none"
+	if ! [[ "${shard_count}" =~ ^[0-9]$ ]] || [ "${shard_count}" -lt 2 ] || [ "${shard_count}" -gt "${CI_MAIN_DELTA_MAX_SHARDS}" ] \
+		|| ! [[ "${shard_index}" =~ ^[0-9]$ ]] || [ "${shard_index}" -ge "${shard_count}" ]; then
+		ci_main_delta_shard_invalid
+		return 1
+	fi
+	if ! printf '%s' "${shard_json}" | jq -e 'type == "array" and length > 0 and all(.[]; type == "string" and (test("[\\n\\r]") | not))' >/dev/null 2>&1 \
+		|| ! shard_entries="$(printf '%s' "${shard_json}" | jq -r '.[]' 2>/dev/null)"; then
+		ci_main_delta_shard_invalid
+		return 1
+	fi
+	while IFS= read -r shard_path; do
+		if ! ci_main_delta_path_ok "${shard_path}"; then
+			ci_main_delta_shard_invalid
+			return 1
+		fi
+		[ $(( shard_position % shard_count )) -eq "${shard_index}" ] && shard_slice+=("${shard_path}")
+		shard_position=$((shard_position + 1))
+	done <<< "${shard_entries}"
+	CI_MAIN_DELTA_TESTS="${#shard_slice[@]}"
+	list_file="$(ci_main_delta_tests_file)"
+	if ! { [ "${#shard_slice[@]}" -eq 0 ] || printf '%s\n' "${shard_slice[@]}"; } > "${list_file}" 2>/dev/null; then
+		ci_main_delta_log run_shard fail list_write_failed
+		return 1
+	fi
+	ci_main_delta_run_tests "${shard_index}/${shard_count}"
+}
+
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
 	case "${1:-}" in
 		select) ci_main_delta_select ;;
 		run-tests) ci_main_delta_run_tests ;;
+		run-shard) ci_main_delta_run_shard ;;
 		*)
-			echo "usage: ci_main_delta.sh select | run-tests" >&2
+			echo "usage: ci_main_delta.sh select | run-tests | run-shard" >&2
 			exit 2
 			;;
 	esac

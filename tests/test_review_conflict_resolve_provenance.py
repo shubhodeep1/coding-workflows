@@ -35,6 +35,7 @@ _GIT_PINNING_ENV = (
 	"GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "BASH_ENV", "ENV",
 	"RESOLVER_PROVENANCE_CHECK_ENABLED", "RESOLVER_PROVENANCE_RETRY_MAX",
 	"RESOLVER_PROVENANCE_REPORT_FILE", "RESOLVER_PROVENANCE_RETRY_STATE_ENABLED",
+	"RESOLVER_PROVENANCE_REPORT_FILE", "RESOLVER_PROVENANCE_UNION_ACCEPT_ENABLED",
 )
 
 BASE_CFG = "name: ci\n  A: 1\n  ZOMBIE_RUN_REAPER_ENABLED: 'false'\nfooter\n"
@@ -194,6 +195,72 @@ def test_df30f80a_replay_flipped_flag_is_foreign(tmp_path):
 	assert "+  ZOMBIE_RUN_REAPER_ENABLED: 'true'" in text
 	# Hunk text never reaches the log.
 	assert "'true'" not in proc.stdout
+
+
+def _union_repo(tmp_path: Path) -> Path:
+	return _conflict_repo(
+		tmp_path,
+		{"cmd.sh": "header\nrun a\nfooter\n"},
+		{"cmd.sh": "header\nrun a --ours\nfooter\n"},
+		{"cmd.sh": "header\nsudo run a\nfooter\n"},
+	)
+
+
+def test_one_line_strict_union_passes(tmp_path):
+	# Issue #10347: a one-line hunk that only combines stage 2 and stage 3 text passes.
+	repo = _union_repo(tmp_path)
+	proc, report = _run_check(repo, ["cmd.sh"], {"cmd.sh": "header\nsudo run a --ours\nfooter\n"})
+	assert _result(proc) == (0, 0)
+	assert "Resolver provenance: path=cmd.sh outcome=ok hunks=0 union_accepted=1" in proc.stdout
+	assert not report.exists()
+
+
+def test_union_with_extra_token_is_foreign(tmp_path):
+	repo = _union_repo(tmp_path)
+	proc, report = _run_check(repo, ["cmd.sh"], {"cmd.sh": "header\nsudo run a --ours --extra\nfooter\n"})
+	assert _result(proc) == (1, 1)
+	assert "Resolver provenance: path=cmd.sh outcome=foreign_hunks hunks=1" in proc.stdout
+	assert "union_accepted" not in proc.stdout
+	assert "+sudo run a --ours --extra" in report.read_text(encoding="utf-8")
+
+
+def test_union_of_unrelated_replacements_is_foreign(tmp_path):
+	# Both sides replaced the base value (no stage-1 line kept insert-only in
+	# both), so gluing the two replacements together invents a new value.
+	repo = _conflict_repo(
+		tmp_path,
+		{"cmd.sh": "header\nval 1\nfooter\n"},
+		{"cmd.sh": "header\nval 2\nfooter\n"},
+		{"cmd.sh": "header\nval 3\nfooter\n"},
+	)
+	proc, report = _run_check(repo, ["cmd.sh"], {"cmd.sh": "header\nval 23\nfooter\n"})
+	assert _result(proc) == (1, 1)
+	assert "union_accepted" not in proc.stdout
+	assert "+val 23" in report.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("value", ["false", "FALSE", "maybe"])
+def test_union_accept_switch_off_or_invalid(tmp_path, value):
+	repo = _union_repo(tmp_path)
+	proc, report = _run_check(
+		repo, ["cmd.sh"], {"cmd.sh": "header\nsudo run a --ours\nfooter\n"},
+		env={"RESOLVER_PROVENANCE_UNION_ACCEPT_ENABLED": value},
+	)
+	assert _result(proc) == (1, 1)
+	assert "+sudo run a --ours" in report.read_text(encoding="utf-8")
+	warning = "::warning::RESOLVER_PROVENANCE_UNION_ACCEPT_ENABLED is neither true nor false; strict-union acceptance is off."
+	assert (warning in proc.stdout) is (value == "maybe")
+	assert "maybe" not in proc.stdout
+
+
+def test_union_accept_switch_true_any_case_keeps_it_on(tmp_path):
+	repo = _union_repo(tmp_path)
+	proc, _report = _run_check(
+		repo, ["cmd.sh"], {"cmd.sh": "header\nsudo run a --ours\nfooter\n"},
+		env={"RESOLVER_PROVENANCE_UNION_ACCEPT_ENABLED": "TRUE"},
+	)
+	assert _result(proc) == (0, 0)
+	assert "::warning::" not in proc.stdout
 
 
 @pytest.mark.parametrize("value", ["  A: 4", "  A: 1"], ids=["invented", "base_only"])
