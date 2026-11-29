@@ -746,7 +746,9 @@ _provenance_hunk_count=0
 # times in a row). Off switch for the new path only: unset, empty or `true`
 # (any case) keeps it on; `false` turns it off; any other value also turns it
 # off and logs a warning. The raw value is never echoed.
-RESOLVER_PROVENANCE_RETRY_STATE_ENABLED="$(printf '%s' "${RESOLVER_PROVENANCE_RETRY_STATE_ENABLED:-true}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+# Only leading/trailing whitespace is trimmed, so a malformed value such as
+# `t r u e` falls through to the warning branch instead of turning the path on.
+RESOLVER_PROVENANCE_RETRY_STATE_ENABLED="$(printf '%s' "${RESOLVER_PROVENANCE_RETRY_STATE_ENABLED:-true}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' | tr '[:upper:]' '[:lower:]')"
 case "${RESOLVER_PROVENANCE_RETRY_STATE_ENABLED}" in
   ""|true) RESOLVER_PROVENANCE_RETRY_STATE_ENABLED=true ;;
   false) RESOLVER_PROVENANCE_RETRY_STATE_ENABLED=false ;;

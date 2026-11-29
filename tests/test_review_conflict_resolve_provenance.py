@@ -35,7 +35,7 @@ _GIT_PINNING_ENV = (
 	"GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "BASH_ENV", "ENV",
 	"RESOLVER_PROVENANCE_CHECK_ENABLED", "RESOLVER_PROVENANCE_RETRY_MAX",
 	"RESOLVER_PROVENANCE_REPORT_FILE", "RESOLVER_PROVENANCE_RETRY_STATE_ENABLED",
-	"RESOLVER_PROVENANCE_REPORT_FILE", "RESOLVER_PROVENANCE_UNION_ACCEPT_ENABLED",
+	"RESOLVER_PROVENANCE_UNION_ACCEPT_ENABLED",
 )
 
 BASE_CFG = "name: ci\n  A: 1\n  ZOMBIE_RUN_REAPER_ENABLED: 'false'\nfooter\n"
@@ -601,6 +601,7 @@ def _retry_state_namespace() -> dict[str, object]:
 		(None, "true", False), ("", "true", False), ("true", "true", False), ("TRUE", "true", False),
 		(" True ", "true", False), ("false", "false", False), ("FALSE", "false", False),
 		("yes", "false", True), ("0", "false", True), ("off", "false", True),
+		("t r u e", "false", True),
 	],
 )
 def test_provenance_retry_state_switch_parsing(value, expected, warns):

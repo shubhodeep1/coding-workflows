@@ -106,8 +106,8 @@ independent rewrites of the same code, where neither side standalone
 preserves all merged sub-issue intents — then synthesize. Build the synthesized hunk only from whole lines
 copied verbatim from either side (see the provenance rule below). Do not
 default to "pick side A or pick side B" when synthesis is possible.
-A synthesized line may only combine text taken from the two sides:
-never add a new token, character or value that neither side has.
+A synthesized hunk stacks whole lines copied from the two sides: never
+add a new token, character or value, or merge both sides into one line.
 HEAD typically carries the merged sub-issue's intent; the other side
 typically carries unrelated maintenance fixes to layer in additively.
 
