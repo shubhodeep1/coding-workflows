@@ -1656,16 +1656,38 @@ if endpoint.startswith("repos/o/r/compare/"):
 		json.dump(state, open(state_path, "w"))
 		sys.exit(1)
 	done(os.environ.get("FAKE_GH_COMPARE_STATUS", ""))
+# #10383: the head branch protection read; unset fails like an unreadable answer.
+if endpoint.startswith("repos/o/r/branches/"):
+	state.setdefault("branch_reads", []).append(endpoint)
+	protected = os.environ.get("FAKE_GH_BRANCH_PROTECTED", "")
+	if protected not in ("true", "false"):
+		json.dump(state, open(state_path, "w"))
+		sys.exit(1)
+	done(protected)
+# #10383: the held fix-up's newest comments page.
+if endpoint.startswith("repos/o/r/issues/50/comments?per_page=100&page="):
+	state.setdefault("fixup_page_reads", []).append(endpoint)
+	if "FAKE_GH_FIXUP_COMMENTS_PAGE" not in os.environ:
+		json.dump(state, open(state_path, "w"))
+		sys.exit(1)
+	done(os.environ["FAKE_GH_FIXUP_COMMENTS_PAGE"])
 if endpoint.startswith("repos/o/r/pulls/"):
 	number = endpoint.rsplit("/", 1)[1]
 	head_repo = os.environ.get("FAKE_GH_PR_HEAD_REPO", "o/r")
 	base_ref = os.environ.get("FAKE_GH_PR_BASE", "main")
 	head_ref = os.environ.get("FAKE_GH_PR_HEAD_REF", "ai/issue-5" if base_ref.startswith("orchestrator/project-") else "ai/issue-7")
-	done(json.dumps({"number": int(number), "base": {"ref": base_ref},
+	pr_payload = {"number": int(number), "base": {"ref": base_ref},
 		"head": {"sha": "a" * 40, "ref": head_ref,
 			"repo": {"full_name": head_repo} if head_repo and head_repo != "null" else None},
 		"user": {"login": os.environ.get("FAKE_GH_PR_AUTHOR", "alice")},
-		"author_association": os.environ.get("FAKE_GH_PR_ASSOC", "MEMBER")}))
+		"author_association": os.environ.get("FAKE_GH_PR_ASSOC", "MEMBER")}
+	# #10383: the PR state and default branch only when a test sets them, so
+	# older tests keep the legacy fix-up routing.
+	if os.environ.get("FAKE_GH_PR_STATE"):
+		pr_payload["state"] = os.environ["FAKE_GH_PR_STATE"]
+	if os.environ.get("FAKE_GH_DEFAULT_BRANCH"):
+		pr_payload["base"]["repo"] = {"default_branch": os.environ["FAKE_GH_DEFAULT_BRANCH"]}
+	done(json.dumps(pr_payload))
 if method == "GET" and endpoint == "repos/o/r/issues/7" and not jq:
 	# CONSIST-001: fail the first N item reads with a chosen stderr; failed
 	# attempts do not count as item_issue_reads, so re-check logic is unchanged.
@@ -1806,7 +1828,7 @@ def test_comment_post_stays_single_attempt_on_a_transient_error(tmp_path: Path) 
 
 
 def test_only_the_listed_reads_are_wrapped_in_gh_retry() -> None:
-	"""CONSIST-001: the helper source, the pass-through fallback and the six wrapped reads."""
+	"""CONSIST-001: the helper source, the pass-through fallback and the seven wrapped reads."""
 	text = JUDGE.read_text(encoding="utf-8")
 	assert 'if [ -f "${SUPPORT_DIR}/scripts/gh_helpers.sh" ]; then' in text
 	assert 'source "${SUPPORT_DIR}/scripts/gh_helpers.sh" >/dev/null 2>&1 || true' in text
@@ -1818,11 +1840,13 @@ def test_only_the_listed_reads_are_wrapped_in_gh_retry() -> None:
 		'gh_retry gh api "repos/${REPOSITORY}/issues/${ITEM}" > "${RUNTIME_DIR}/item_recheck.json"',
 		'gh_retry gh api "repos/${REPOSITORY}/actions/runs/${candidate_id}"',
 		'gh_retry gh api "repos/${REPOSITORY}/issues/${BASH_REMATCH[1]}" --jq \'(.title // "") | .[0:400]\'',
+		# #10383: the fix-up head's branch protection.
+		'gh_retry gh api "repos/${REPOSITORY}/branches/${head}" --jq \'.protected\'',
 	):
 		assert text.count(read) == 1, read
-	# The list above is exhaustive: a seventh wrapped read must be added to it
+	# The list above is exhaustive: an eighth wrapped read must be added to it
 	# and to the CONSIST-001 header comments.
-	assert sum(1 for line in text.splitlines() if "gh_retry gh api" in line) == 6
+	assert sum(1 for line in text.splitlines() if "gh_retry gh api" in line) == 7
 	for line in text.splitlines():
 		if "gh_retry" in line:
 			for write in ("-X POST", "-X PATCH", "-X DELETE", "/dispatches", "-f body="):
@@ -7663,3 +7687,251 @@ def test_judge_fork_or_other_author_pr_does_not_trigger_the_wait_label_read(tmp_
 	assert "repos/o/r/actions/variables/MERGE_LEASE_WAIT_LABEL" not in state.get("actions_reads", [])
 	assert "outcome=refused" not in result.stdout
 	assert len(state["created"]) == 1
+
+
+# --- #10383: fix-up head routing, unroutable heads, escalated fix-up holds ---
+
+ROUTED_FACTS = {"pr_state": "open", "pr_default_branch": "main", "pr_head_protected": False}
+
+
+@pytest.mark.parametrize("name", ["descope", "operator_step"])
+@pytest.mark.parametrize("head", ["claude/fold-plan-archival-check", "ai/issue-9261", "feature/x"])
+def test_trusted_pr_fixup_routes_any_writable_same_repo_head(name: str, head: str) -> None:
+	ctx = _ctx("pr", pr_head_ref=head, needs_human_digest=True, **ROUTED_FACTS)
+	assert actions.fixup_head_route(ctx, {}) == {"route": "head", "reason": "writable_head"}
+	ops = actions.plan(_verdict(name, instructions="drop it", placeholder="NIGHTLY_TOKEN_UNSET_OPERATOR_STEP", operator_instructions="set it"), ctx)
+	created = [op for op in ops if op["op"] == "create_issue"]
+	assert len(created) == 1
+	body = created[0]["body"]
+	assert body.count("- Integration branch:") == 1
+	assert f"\n\n- Integration branch: `{head}`\n\n<!-- ai:unblock-provenance:v1 source_pr=7 " in body
+	assert actions.declared_integration_branch(body) == head
+	# The verdict reaches the judge unchanged.
+	verdict = _verdict(name, instructions="drop it")
+	assert actions.fixup_route_result(verdict, ctx, {})["verdict"] == verdict
+
+
+def test_pr_fixup_protection_unread_keeps_only_ai_issue_heads() -> None:
+	facts = dict(ROUTED_FACTS, pr_head_protected=None)
+	claude = _ctx("pr", pr_head_ref="claude/x", **facts)
+	assert actions.fixup_head_route(claude, {})["route"] == "check_protection"
+	assert "Integration branch" not in actions.plan(_verdict("descope", instructions="drop it"), claude)[0]["body"]
+	issue_head = _ctx("pr", pr_head_ref="ai/issue-12", **facts)
+	assert "- Integration branch: `ai/issue-12`" in actions.plan(_verdict("descope", instructions="drop it"), issue_head)[0]["body"]
+
+
+@pytest.mark.parametrize(("extra", "reason"), [
+	({"pr_head_ref": "main"}, "head_is_default_branch"),
+	({"pr_head_ref": "develop", "pr_default_branch": "develop"}, "head_is_default_branch"),
+	({"pr_head_ref": "stable"}, "head_is_stable"),
+	({"pr_head_ref": "promote-candidate"}, "head_is_promote_candidate"),
+	({"pr_head_ref": "orchestrator/project-9"}, "head_is_project_branch"),
+	({"pr_head_ref": "claude/x", "pr_head_protected": True}, "head_protected"),
+	({"pr_head_ref": "claude/x", "pr_state": "closed"}, "pr_not_open"),
+	({"pr_head_ref": "claude/../x"}, "head_ref_invalid"),
+])
+@pytest.mark.parametrize("name", ["descope", "operator_step"])
+def test_pr_fixup_refuses_unroutable_heads_and_files_no_issue(extra: dict, reason: str, name: str) -> None:
+	ctx = _ctx("pr", needs_human_digest=True, **dict(ROUTED_FACTS, **extra))
+	assert actions.fixup_head_route(ctx, {}) == {"route": "refuse", "reason": reason}
+	verdict = _verdict(name, instructions="drop it", placeholder="NIGHTLY_TOKEN_UNSET_OPERATOR_STEP", operator_instructions="set it")
+	routed = actions.fixup_route_result(verdict, ctx, {})
+	assert routed["route"] == "refuse" and routed["reason"] == reason
+	rewritten = routed["verdict"]
+	assert rewritten["verdict"] == "close" and rewritten["terminal_reason"] == "fixup_head_unroutable"
+	assert {key: rewritten[key] for key in ("item", "stop", "fingerprint", "round")} == {"item": 7, "stop": "blocked", "fingerprint": FP, "round": 1}
+	assert f"(`{reason}`)" in rewritten["reason"] and rewritten["reason"].endswith("Judge's reason: because")
+	assert "instructions" not in rewritten
+	# The rewritten close parks the PR; the plan fallback does too.
+	for planned in (actions.plan(rewritten, ctx), actions.plan(verdict, ctx)):
+		assert planned == [{"op": "needs_human", "issue": 7, "kind": "pr", "stop": "blocked", "reason": "fixup_head_unroutable"}]
+	# With the digest off nothing is parked: the fix-up is filed without the line.
+	off = _ctx("pr", **dict(ROUTED_FACTS, **extra))
+	assert actions.fixup_route_result(verdict, off, {})["verdict"] == verdict
+	created = [op for op in actions.plan(verdict, off) if op["op"] == "create_issue"]
+	assert len(created) == 1 and "Integration branch" not in created[0]["body"]
+
+
+def test_pr_fixup_never_routes_fork_untrusted_or_project_heads() -> None:
+	# A fork or untrusted head: no route, no issue created from its content.
+	untrusted = _ctx("pr", pr_trusted=False, pr_head_ref="claude/x", needs_human_digest=True, **ROUTED_FACTS)
+	assert untrusted["pr_state"] is None and untrusted["pr_default_branch"] is None and untrusted["pr_head_protected"] is None
+	assert actions.fixup_head_route(untrusted, {})["route"] == "none"
+	fork = _ctx("pr", pr_head_repo="evil/app", pr_head_ref="claude/x", needs_human_digest=True, **ROUTED_FACTS)
+	for ctx in (untrusted, fork):
+		assert not any(op["op"] == "create_issue" for op in actions.plan(_verdict("descope", instructions="drop it"), ctx))
+	# A project PR's fix-up still goes to the poller without a line.
+	project = _ctx("pr", tracking=40, pr_head_ref="claude/x", needs_human_digest=True, **ROUTED_FACTS)
+	assert actions.fixup_head_route(project, {})["route"] == "none"
+	ops = actions.plan(_verdict("descope", instructions="drop it"), project)
+	assert ops[0]["op"] == "comment" and "Integration branch" not in ops[0]["body"]
+	# Invalid facts are dropped, which keeps the legacy rule.
+	bad = _ctx("pr", pr_head_ref="claude/x", pr_state="merged", pr_default_branch="a..b", pr_head_protected="no")
+	assert (bad["pr_state"], bad["pr_default_branch"], bad["pr_head_protected"]) == (None, None, None)
+	assert actions.fixup_head_route(bad, {}) == {"route": "legacy", "reason": "facts_missing"}
+	# Other verdicts pass through fixup-route unchanged.
+	refused = _ctx("pr", pr_head_ref="stable", needs_human_digest=True, **ROUTED_FACTS)
+	retry = _verdict("retry_budget", instructions="x")
+	assert actions.fixup_route_result(retry, refused, {})["verdict"] == retry
+
+
+def test_fixup_head_routing_switch_off_keeps_legacy_routing(tmp_path: Path) -> None:
+	off = {"UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED": "false"}
+	claude = _ctx("pr", pr_head_ref="claude/x", needs_human_digest=True, **ROUTED_FACTS)
+	assert actions.fixup_head_route(claude, off) == {"route": "legacy", "reason": "disabled"}
+	stable = _ctx("pr", pr_head_ref="stable", needs_human_digest=True, **ROUTED_FACTS)
+	verdict = _verdict("descope", instructions="drop it")
+	assert actions.fixup_route_result(verdict, stable, off)["verdict"] == verdict
+	for value in ("FALSE", "nope"):
+		assert actions.fixup_head_route(claude, {"UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED": value})["route"] == "legacy"
+	if not shutil.which("jq"):
+		pytest.skip("jq is required for the unblock judge fixture")
+	pr = dict(ISSUE, pull_request={"url": "u"})
+	for head in ("claude/x", "stable"):
+		result, state = _judge(tmp_path, pr, verdict={"verdict": "descope", "reason": "r", "instructions": "drop it"},
+			FAKE_GH_PR_HEAD_REF=head, FAKE_GH_PR_STATE="open", FAKE_GH_DEFAULT_BRANCH="main", FAKE_GH_BRANCH_PROTECTED="false", **off)
+		assert "verdict=descope round=1 outcome=acted" in result.stdout, result.stdout + result.stderr
+		assert "op=fixup_route" not in result.stdout and "branch_reads" not in state
+		context = json.loads((tmp_path / "rt" / "context.json").read_text(encoding="utf-8"))
+		assert "pr_state" not in context and "pr_default_branch" not in context
+		bodies = [created["body"] for created in state["created"]]
+		assert len(bodies) == 1 and "Integration branch" not in bodies[0]
+	# The escalated hold keeps refreshing "Waiting for #50 closed" and reads no comments.
+	result, state = _escalated_hold_judge(tmp_path, **off)
+	assert "op=hold hold=item_closed ref=50 outcome=holding" in result.stdout, result.stdout + result.stderr
+	assert "fixup_page_reads" not in state and state["comments"] == []
+
+
+def test_judge_routes_a_claude_head_after_one_protection_read(tmp_path: Path) -> None:
+	if not shutil.which("jq"):
+		pytest.skip("jq is required for the unblock judge fixture")
+	pr = dict(ISSUE, pull_request={"url": "u"})
+	result, state = _judge(tmp_path, pr, verdict={"verdict": "descope", "reason": "r", "instructions": "drop it"},
+		FAKE_GH_PR_HEAD_REF="claude/fold-plan-archival-check", FAKE_GH_PR_STATE="open", FAKE_GH_DEFAULT_BRANCH="main",
+		FAKE_GH_BRANCH_PROTECTED="false")
+	assert "verdict=descope round=1 outcome=acted" in result.stdout, result.stdout + result.stderr
+	assert "op=fixup_route outcome=head reason=writable_head head=claude/fold-plan-archival-check" in result.stdout
+	assert state["branch_reads"] == ["repos/o/r/branches/claude/fold-plan-archival-check"]
+	bodies = [created["body"] for created in state["created"]]
+	assert len(bodies) == 1 and bodies[0].count("- Integration branch: `claude/fold-plan-archival-check`") == 1
+
+
+@pytest.mark.parametrize(("head", "protected", "reason", "branch_read"), [
+	("stable", "", "head_is_stable", False),
+	("main", "", "head_is_default_branch", False),
+	("orchestrator/project-9", "", "head_is_project_branch", False),
+	("claude/x", "true", "head_protected", True),
+])
+def test_judge_parks_pr_whose_fixup_head_is_unroutable(tmp_path: Path, head: str, protected: str, reason: str, branch_read: bool) -> None:
+	if not shutil.which("jq"):
+		pytest.skip("jq is required for the unblock judge fixture")
+	pr = dict(ISSUE, pull_request={"url": "u"})
+	result, state = _judge(tmp_path, pr, verdict={"verdict": "descope", "reason": "r", "instructions": "drop it"},
+		FAKE_GH_PR_HEAD_REF=head, FAKE_GH_PR_STATE="open", FAKE_GH_DEFAULT_BRANCH="main", FAKE_GH_BRANCH_PROTECTED=protected)
+	assert f"op=fixup_route outcome=refused reason={reason} action=park" in result.stdout, result.stdout + result.stderr
+	assert "verdict=close round=1 outcome=acted" in result.stdout
+	assert ("branch_reads" in state) == branch_read
+	assert not any(created.get("title", "").startswith("Unblock ") for created in state["created"])
+	verdicts = [c["body"] for c in state["comments"] if c["endpoint"] == "repos/o/r/issues/7/comments" and "ai:unblock:v1" in c["body"]]
+	assert len(verdicts) == 1 and verdicts[0].startswith("## Unblock judge: `close` (round 1)")
+	assert " verdict=close " in verdicts[0] and f"(`{reason}`)" in verdicts[0]
+	assert "NEEDS_HUMAN item=7 kind=pr reason=fixup_head_unroutable outcome=parked" in result.stderr
+	assert [label for _, label in state["labels_added"]] == ["ai:needs-human"]
+	assert not any(fields.get("state") == "closed" for _, fields in state["patched"])
+
+
+def test_judge_records_nothing_when_the_protection_read_fails(tmp_path: Path) -> None:
+	if not shutil.which("jq"):
+		pytest.skip("jq is required for the unblock judge fixture")
+	pr = dict(ISSUE, pull_request={"url": "u"})
+	result, state = _judge(tmp_path, pr, verdict={"verdict": "descope", "reason": "r", "instructions": "drop it"},
+		FAKE_GH_PR_HEAD_REF="claude/x", FAKE_GH_PR_STATE="open", FAKE_GH_DEFAULT_BRANCH="main")
+	assert "op=fixup_route outcome=skip reason=protection_unavailable head=claude/x" in result.stdout, result.stdout + result.stderr
+	assert state["comments"] == [] and state["created"] == [] and state["labels_added"] == []
+
+
+FIXUP_50 = {
+	"state": "open", "labels": [{"name": "ai:blocked"}], "user": {"login": BOT}, "comments": 3,
+	"body": "<!-- ai:unblock-fixup:v1 item=7 round=1 -->\n## Unblock descope for #7\n\nChange: x",
+}
+
+
+def _escalated_page(login: str = BOT, ref: int = 50) -> str:
+	return json.dumps([
+		{"user": {"login": BOT}, "body": "Planning blocked."},
+		{"user": {"login": login}, "body": f"This is the unblock judge's fix-up for #7.\n\n<!-- ai:unblock-fixup-escalated:v1 item={ref} -->\n"},
+	])
+
+
+def _escalated_hold_judge(tmp_path: Path, fixup: dict | None = None, comments: list | None = None, **env_extra):
+	pr = dict(ISSUE, pull_request={"url": "u"})
+	env_extra.setdefault("FAKE_GH_FIXUP_COMMENTS_PAGE", _escalated_page())
+	env_extra.setdefault("MOCK_UNBLOCK_JUDGE_JSON", "must not be read")
+	return _judge(tmp_path, pr, comments=comments if comments is not None else [_hold_comment("item_closed", "50")],
+		issues={"50": fixup or FIXUP_50}, **env_extra)
+
+
+def test_hold_on_escalated_fixup_parks_once(tmp_path: Path) -> None:
+	if not shutil.which("jq"):
+		pytest.skip("jq is required for the unblock judge fixture")
+	result, state = _escalated_hold_judge(tmp_path)
+	assert "op=hold hold=item_closed ref=50 outcome=fixup_escalated" in result.stdout, result.stdout + result.stderr
+	assert "verdict=close round=1 outcome=acted" in result.stdout
+	assert state["fixup_page_reads"] == ["repos/o/r/issues/50/comments?per_page=100&page=1"]
+	verdicts = [c["body"] for c in state["comments"] if "ai:unblock:v1" in c["body"]]
+	assert len(verdicts) == 1 and "Fix-up #50 is blocked and escalated to an operator" in verdicts[0]
+	assert "Terminal: fixup_escalated" in verdicts[0]
+	assert "NEEDS_HUMAN item=7 kind=pr reason=fixup_escalated outcome=parked" in result.stderr
+	assert [label for _, label in state["labels_added"]] == ["ai:needs-human"]
+	hold_patches = [fields["body"] for endpoint, fields in state["patched"] if endpoint == "repos/o/r/issues/comments/321"]
+	assert len(hold_patches) == 1
+	assert hold_patches[0].startswith("Stopped waiting for #50 closed (fixup_escalated)")
+	assert hold_patches[0].endswith("<!-- ai:unblock-wait:v1 item=7 hold=item_closed ref=50 expired -->")
+	# The next run sees the expired hold: no second escalation or hold patch.
+	expired = _hold_comment("item_closed", "50", state="expired")
+	again, state = _escalated_hold_judge(tmp_path, comments=[expired, _comment(verdicts[0], BOT, "2026-10-04T11:30:00Z")],
+		MOCK_UNBLOCK_JUDGE_JSON=json.dumps({"verdict": "retry_budget", "reason": "r", "instructions": "retry"}))
+	assert "outcome=fixup_escalated" not in again.stdout, again.stdout + again.stderr
+	assert "fixup_page_reads" not in state
+	assert not any(endpoint == "repos/o/r/issues/comments/321" for endpoint, _ in state["patched"])
+
+
+@pytest.mark.parametrize("case", ["forged_marker", "other_item", "not_blocked", "other_author", "page_unreadable", "digest_off"])
+def test_hold_on_fixup_without_verified_escalation_keeps_holding(tmp_path: Path, case: str) -> None:
+	if not shutil.which("jq"):
+		pytest.skip("jq is required for the unblock judge fixture")
+	fixup, env = dict(FIXUP_50), {}
+	if case == "forged_marker":
+		env["FAKE_GH_FIXUP_COMMENTS_PAGE"] = _escalated_page(login="mallory")
+	elif case == "other_item":
+		fixup["body"] = "<!-- ai:unblock-fixup:v1 item=8 round=1 -->\nfix"
+	elif case == "not_blocked":
+		fixup["labels"] = [{"name": "ai:needs-human"}]
+	elif case == "other_author":
+		fixup["user"] = {"login": "mallory"}
+	elif case == "page_unreadable":
+		env["FAKE_GH_FIXUP_COMMENTS_PAGE"] = None
+	else:
+		env["NEEDS_HUMAN_DIGEST_ENABLED"] = "false"
+	if env.get("FAKE_GH_FIXUP_COMMENTS_PAGE", "") is None:
+		env.pop("FAKE_GH_FIXUP_COMMENTS_PAGE")
+		pr = dict(ISSUE, pull_request={"url": "u"})
+		result, state = _judge(tmp_path, pr, comments=[_hold_comment("item_closed", "50")], issues={"50": fixup},
+			MOCK_UNBLOCK_JUDGE_JSON="must not be read")
+	else:
+		result, state = _escalated_hold_judge(tmp_path, fixup=fixup, **env)
+	assert "op=hold hold=item_closed ref=50 outcome=holding" in result.stdout, result.stdout + result.stderr
+	assert state["comments"] == [] and state["labels_added"] == []
+	assert ("fixup_page_reads" in state) == (case in ("forged_marker", "page_unreadable"))
+
+
+def test_ledger_host_terminal_forces_a_valid_close() -> None:
+	decision = ledger.decide(7, "blocked", FP, [], None, NOW, host_terminal="fixup_escalated")
+	assert decision["terminal"] is True and decision["terminal_reason"] == "fixup_escalated"
+	assert decision["allowed"] == ["close"]
+	verdict = ledger.validate({"verdict": "close", "reason": "escalated"}, decision, "o/r")
+	assert verdict["verdict"] == "close" and verdict["terminal_reason"] == "fixup_escalated"
+	assert ledger.decide(7, "blocked", FP, [], None, NOW) == ledger.decide(7, "blocked", FP, [], None, NOW, host_terminal="")
+	with pytest.raises(ledger.UsageError):
+		ledger.decide(7, "blocked", FP, [], None, NOW, host_terminal="item_cap")
+	assert "fixup_escalated" in ledger.TERMINAL_REASONS and ledger.HOST_TERMINAL_REASONS == ("fixup_escalated",)
