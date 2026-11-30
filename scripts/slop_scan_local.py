@@ -66,13 +66,17 @@ def _is_supported_path(path: str) -> bool:
 
 
 def _load_changed_paths(path: Path) -> list[str]:
-	# A missing changed-files list means nothing to scan (Refs #10412);
-	# directories and other read errors still raise.
-	if not path.exists():
+	# A missing changed-files list (or a symlink to a missing file) means
+	# nothing to scan (Refs #10412). Only FileNotFoundError is treated as
+	# "missing"; directories (IsADirectoryError), permission errors and
+	# other read failures still raise.
+	try:
+		text = path.read_text(encoding="utf-8", errors="replace")
+	except FileNotFoundError:
 		return []
 	return [
 		_normalize_path(line.strip())
-		for line in path.read_text(encoding="utf-8", errors="replace").splitlines()
+		for line in text.splitlines()
 		if line.strip()
 	]
 

@@ -56,13 +56,19 @@ if [ -d "${RUNTIME_DIR:-}" ]; then
   # or "true" (any case) stages it; "false" (any case) skips it; any other
   # value skips it and logs a warning. Symlinks are refused so cp cannot
   # follow a link to a runner file. Skip-if-missing and "|| true" as above.
+  # The switch is read from the step's process environment only; no
+  # workflow maps a repository variable onto it yet (the #10425 scope
+  # excluded workflow edits), so the ":-true" default below must stay.
   _stage_provenance_flag="${REVIEW_AUTOFIX_STAGE_PROVENANCE_REPORT_ENABLED:-true}"
   _stage_provenance_enabled=0
   case "${_stage_provenance_flag}" in
     [Tt][Rr][Uu][Ee]) _stage_provenance_enabled=1 ;;
     [Ff][Aa][Ll][Ss][Ee]) _stage_provenance_enabled=0 ;;
     *)
-      _stage_provenance_flag_safe="$(printf '%s' "${_stage_provenance_flag}" | tr -d '[:cntrl:]' | cut -c1-64 || true)"
+      _stage_provenance_flag_safe="$(printf '%s' "${_stage_provenance_flag}" | tr -d '[:cntrl:]' || true)"
+      # Bash substring counts characters in a UTF-8 locale, so multibyte
+      # values are not cut mid-codepoint the way byte-based cut -c can.
+      _stage_provenance_flag_safe="${_stage_provenance_flag_safe:0:64}"
       echo "::warning::REVIEW_AUTOFIX_STAGE_PROVENANCE_REPORT_ENABLED=${_stage_provenance_flag_safe} is not true/false; not staging resolver_provenance_report.txt"
       ;;
   esac
