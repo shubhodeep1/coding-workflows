@@ -339,6 +339,35 @@ def test_run_units_budget_exhaustion_is_a_timeout(tmp_path):
 	assert time.monotonic() - start < 10
 
 
+def test_run_units_baseline_early_return_drops_change_names(tmp_path):
+	# Issue #10374 follow-up: run_units merges each result over its unit
+	# ({**unit, **result}). A baseline re-run that times out or cannot start
+	# must not keep the change run's parsed name lists, so the name helpers
+	# fall back to the baseline's own tail.
+	change_lists = {
+		"full_names": ["tests/test_a.py::test_change_only"],
+		"full_unittest_names": ["test_change_only (mod.ChangeCase)"],
+		"full_first_failure": "AssertionError: change only",
+	}
+	keys = ("full_names", "full_unittest_names", "full_first_failure")
+	sleeper = "import time; print('FAIL: test_tail (mod.TailCase)', flush=True); time.sleep(30)"
+	cases = [
+		# Budget already spent: the first early return.
+		({"id": "spent", "file": None, "argv": [sys.executable, "-c", "pass"], "kind": "test", **change_lists}, -1, "timeout", []),
+		# Command cannot start: the command_unavailable early return.
+		({"id": "missing", "file": None, "argv": [str(tmp_path / "no-such-binary")], "kind": "test", **change_lists}, 60, "error", []),
+		# Killed at the deadline: the timeout return keeps only the tail.
+		({"id": "killed", "file": None, "argv": [sys.executable, "-c", sleeper], "kind": "test", **change_lists}, 1.5, "timeout", ["test_tail"]),
+	]
+	for unit, budget, status, tail_names in cases:
+		result = gate.run_units([unit], tmp_path, time.monotonic() + budget, 1)[0]
+		assert result["status"] == status, unit["id"]
+		assert all(result[key] is None for key in keys), unit["id"]
+		assert gate._unit_failing_set(result) == tail_names, unit["id"]
+		expected_qualified = ["test_tail (mod.TailCase)"] if tail_names else []
+		assert gate._unit_unittest_names(result) == expected_qualified, unit["id"]
+
+
 def test_run_gate_reports_timeouts_as_unverified(tmp_path, monkeypatch):
 	root = _repo(tmp_path, {"tests/test_a.py": ""})
 	monkeypatch.setattr(gate, "run_units", lambda units, cwd, deadline, shards: [{**u, "status": "timeout", "rc": None, "tail": ""} for u in units])
