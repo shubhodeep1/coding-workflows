@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":10385,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/10385\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/10394\",\"pr_number\":10394,\"branch\":\"ai/issue-10385\",\"run_id\":\"46344894124\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/46344894124\",\"changed_files\":[\".github/workflows/review_autofix.yml\",\".github/workflows/review_autofix_sweep.yml\",\"README.md\",\"agents.d/10385-pr-head-desync.md\",\"changelog.d/10385-pr-head-desync.md\",\"scripts/gh_helpers.sh\",\"scripts/review_autofix_step_push_pending_commits.sh\",\"scripts/review_sweep_round_cap.sh\",\"tests/test_pr_head_desync.py\",\"tests/test_review_sweep_round_cap.py\"]}",
+  "fingerprint": "a3155e91d01b4b4f27af7018a21f8805b170a1f1b10fda306d4c2e2d7a84ef72",
+  "lineage": {
+    "issue_number": 10385,
+    "parent_ids": [],
+    "pr_number": 10394,
+    "run_id": "46344894124",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46344894124",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/10394"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261130035323_c9061ad69f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10385,
+    "level": "run",
+    "pr_number": 10394,
+    "run_id": "46344894124"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #10385: https://github.com/shubhodeep1/coding-workflows/pull/10394",
+  "timestamps": {
+    "created_at": "2026-11-30T03:53:23Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
