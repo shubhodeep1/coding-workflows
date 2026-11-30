@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a defect): tests/test_alert_triage_watchdog.py, test_stale_run_sends_one_direct_error, after the assertion that checks for \"STALE runs\"\n  PROBLEM: The last run added the \"- Inbox: no unprocessed records.\" branch in scripts/alert_triage_watchdog.sh atw_main, but no test checks for that text, although this test already reaches that branch.\n  WHY: If the branch were reordered or removed, the old \"Inbox (ok): 0 unprocessed record(s), oldest none h.\" line could come back without any test failing; suggested fix: assert \"Inbox: no unprocessed records.\" in sends[0] and \"oldest none h\" not in sends[0] (estimated lines changed: 1; HARDENING_RISK_SCORE: 1)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a defect): tests/test_alert_triage_watchdog.py, test_stale_run_sends_one_direct_error\n  PROBLEM: The test has no assertion for the \"Inbox: no unprocessed records\" message text.\n  WHY: Suggested fix: assert that `\"- Inbox: no unprocessed records.\"` is present in the `tg_send_msg_direct` call when the inbox has no unprocessed records and the inbox check is not stale (estimated lines changed: 1; HARDENING_RISK_SCORE: 1)\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a defect): tests/test_alert_triage_watchdog.py, test_stale_run_sends_one_direct_error, lines 150-161\n  PROBLEM: This test uses an inbox with no unprocessed records, so it runs the new \"no unprocessed records\" message branch in scripts/alert_triage_watchdog.sh:306-307, but it does not assert that message.\n  WHY: Suggested fix: assert that `sends[0]` contains `Inbox: no unprocessed records.` (estimated lines changed: 1; HARDENING_RISK_SCORE: 1)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a defect): tests/test_alert_triage_watchdog.py, test_stale_run_sends_one_direct_error (lines ~151-167), after the \"STALE runs\" assertions\n  PROBLEM: The last run added the message branch scripts/alert_triage_watchdog.sh:306-307 (\"- Inbox: no unprocessed records.\"), and this is the only test that reaches it, but the test never asserts that text.\n  WHY: If the branch were reordered or removed, the \"Inbox (ok): 0 unprocessed record(s), oldest none h.\" wording could return without any test failing; suggested fix: add `assert \"Inbox: no unprocessed records.\" in sends[0]` and `assert \"oldest none h\" not in sends[0]` (estimated lines changed: 1-2; HARDENING_RISK_SCORE: 1)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "81893a8e4c6c79a2019d54ec837581a39afeea3b362a344b8cedd500a412b7a8",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10373,
+    "run_id": "46329769236",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46329769236",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261130010013_e4c24930c2",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10373,
+    "run_id": "46329769236"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 0 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-11-30T01:00:13Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
