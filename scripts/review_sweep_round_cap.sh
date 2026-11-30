@@ -158,7 +158,8 @@
 #   <head_repo> is not <owner/repo> (a fork, or a deleted fork, whose branch
 #   name could match a base-repo branch), or when an argument fails validation.
 #   API: one `GET repos/<repo>/git/ref/heads/<head_ref>`, plus, only when the
-#   tip differs from <head_sha>, one live `GET repos/<repo>/pulls/<pr>`:
+#   tip differs from <head_sha>, a live `GET repos/<repo>/pulls/<pr>` (up to 2
+#   reads, see below):
 #   <head_sha> comes from the tick-start snapshot, so the desync is reported
 #   only when the live recorded head is still <head_sha>. A live head equal to
 #   the tip logs `outcome=in_sync reason=snapshot_stale` and prints nothing.
@@ -482,11 +483,11 @@ review_sweep_head_desync_check()
 		return 0
 	fi
 	# <head_sha> comes from the sweep's tick-start PR snapshot, so a normal push
-	# after that snapshot also makes it differ from the tip. Confirm with one
-	# live pulls/<pr> read (this path only): report a desync only when the live
-	# recorded head is still <head_sha>; anything else falls through to the cap.
-	# Two spaced reads when the helper is there (a ref update can land a few
-	# seconds before the PR head follows); one plain read otherwise.
+	# after that snapshot also makes it differ from the tip. Confirm with a live
+	# pulls/<pr> read (this path only): two spaced reads when the helper is
+	# there (a ref update can land a few seconds before the PR head follows),
+	# one plain read otherwise. Live head at the tip -> round cap; still
+	# <head_sha> -> desync; neither -> `snapshot_stale` (caller skips the tick).
 	if type gh_pr_head_wait >/dev/null 2>&1; then
 		hdc_live="$(gh_pr_head_wait "${hdc_repo}" "${hdc_pr}" moved_from "${hdc_sha}" 2 || true)"
 	else
