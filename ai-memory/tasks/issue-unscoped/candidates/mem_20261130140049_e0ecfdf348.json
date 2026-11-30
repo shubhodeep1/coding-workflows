@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/alert_triage.py:173-195 | severity=low | confidence=3\n  flagged_by: [google_gemini-3_1-flash-lite]\n  PROBLEM: In fleet_verdict, the `lagging_consumer` check (lines 184-185) runs before the `unknown_release` check, so a group with one lagging consumer and one consumer whose `release_sha` is \"\" may get either reason, depending on the order of the checks.\n  WHY: Both reasons route to `fleet_environmental`, so routing stays safe, but the reason in the fleet log and notices may mislead and hide the main evidence of the regression. The source severity was NIT, mapped here to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"README.md: append-only rows for the four new variables under `<!-- anchor:required-variables-table -->`\"\n  expected_change_site: README.md\n  confidence=4\n  flagged_by: [google_gemini-3_1-flash-lite]\n  EVIDENCE: The PR adds the new variables, but they are not listed under the expected anchor `<!-- anchor:required-variables-table -->`. They are added after the existing table, which may break automated tools that look for the anchor. The source severity was MAJOR.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- HARDENING: agents.d/alert-triage-phase6-fleet-routes.md | the \"Stable log prefixes (contractual)\" block, the documented format \"ALERT_TRIAGE hotfix_scan kind=main_merged|stable_merged|gate_result pr=<n> outcome=...\"\n  PROBLEM: The last run added an optional \"tip_moved=true\" key to the \"hotfix_scan kind=stable_merged ... outcome=sent\" line in scripts/alert_triage_route.sh, but the registered line format does not list it.\n  WHY: The registry no longer names every key the line can carry. Parsers that read key=value pairs are unaffected.\n  FIX: Append \" [tip_moved=true]\" to the documented hotfix_scan kind=... format, and add the same key to the matching log-line comment in the header of scripts/alert_triage_route.sh. Estimated lines changed: 2. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- scripts/alert_triage.py:fleet_verdict (lines 173-195) | severity=NIT | confidence=3\n  PROBLEM: If one consumer has a lagging release and another has an unknown release (`release_sha` \"\"), the `lagging_consumer` check (lines 184-185) runs before the `unknown_release` check, so the group may get either reason depending on the order.\n  WHY: This is safe because both route to `fleet_environmental`, but the reason in the fleet log and notices may mislead if the main evidence of the regression is missed.\n- TASK_GAP:\n  Requirement: \"README.md: append-only rows for the four new variables under `<!-- anchor:required-variables-table -->`\"\n  Expected change site: README.md\n  Evidence of absence: The PR adds the new variables, but they are not listed under the expected anchor `<!-- anchor:required-variables-table -->`. They are added after the existing table, which may break automated tools that look for the anchor.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n- HARDENING: agents.d/alert-triage-phase6-fleet-routes.md | \"Stable log prefixes (contractual)\" block, the ALERT_TRIAGE hotfix_scan kind=... format\n  PROBLEM: The `tip_moved=true` key that the last run added to the `hotfix_scan kind=stable_merged...` log format is not registered in the format description.\n  FIX: Append \"[tip_moved=true]\" to the documented `hotfix_scan kind=...` line format. Estimated lines changed: 1. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n- HARDENING: agents.d/alert-triage-phase6-fleet-routes.md:5 | \"Stable log prefixes (contractual)\" block, the `ALERT_TRIAGE hotfix_scan kind=...` format string\n  PROBLEM: The LAST RUN DIFF added the optional `tip_moved=true` key on the `hotfix_scan kind=stable_merged pr=<n> outcome=sent` line at `scripts/alert_triage_route.sh:600`, but the registered format still lists only `kind`, `pr` and `outcome`.\n  WHY: A log-format reader that checks keys against the registry would see an undocumented key on the hotfix-gate sent path. The editor deliberately skipped updating the fragment, but the registry drift remains.\n  FIX: Append `[tip_moved=true]` to the documented `hotfix_scan kind=...` format string in `agents.d/alert-triage-phase6-fleet-routes.md:5`. Estimated lines changed: 1. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n- HARDENING: agents.d/alert-triage-phase6-fleet-routes.md:5 | the corresponding log is emitted at scripts/alert_triage_route.sh:600\n  PROBLEM: The emitted `tip_moved=true` suffix is not listed in the contractual log format.\n  FIX: Document `tip_moved=true` as an optional suffix. Estimated lines changed: 1. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- HARDENING: agents.d/alert-triage-phase6-fleet-routes.md:5 | \"Stable log prefixes (contractual)\" registry bullet, the `ALERT_TRIAGE hotfix_scan kind=...` format\n  PROBLEM: The optional `tip_moved=true` key that the last run added to the `outcome=sent` line is not listed in the registered format.\n  WHY: The registry does not name every key the line can carry.\n  FIX: Append `[, tip_moved=true]` to the `outcome=sent` token in the documented format. Estimated lines changed: 1. HARDENING_RISK_SCORE: 1\n- NOTE (task-gap deferral): The issue's \"Wire both into `.github/workflows/ci.yml`\" requirement is satisfied. `tests/test_alert_triage_fleet.py` was added to the explicit list, and `tests/test_alert_self_fix_stable_hotfix.py` runs through the tests-system-python catch-all (enforced by `tests/test_ci_wires_every_test_file.py`). The ci.yml comment records the reason for leaving it out of the list.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "0bc58395eae2e28255911d24ce6a4a61fe59f45aa25b950b207408c3aeae43fb",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10405,
+    "run_id": "46426299659",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46426299659",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261130140049_e0ecfdf348",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10405,
+    "run_id": "46426299659"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-11-30T14:00:49Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
