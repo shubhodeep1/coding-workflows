@@ -4238,6 +4238,8 @@ jobs:
           RESOLVER_NON_RETRYABLE_ESCALATE_ENABLED: ${{ vars.RESOLVER_NON_RETRYABLE_ESCALATE_ENABLED || 'true' }}
           # Provenance check: resolved regions must come from ours or theirs (#9842).
           RESOLVER_PROVENANCE_CHECK_ENABLED: ${{ vars.RESOLVER_PROVENANCE_CHECK_ENABLED || 'true' }}
+          # Reject resolutions that leave two top-level definitions of one name (#10422).
+          RESOLVER_DUPLICATE_DEFINITION_CHECK_ENABLED: ${{ vars.RESOLVER_DUPLICATE_DEFINITION_CHECK_ENABLED || 'true' }}
           # Modify/delete stage context and the in-loop unmerged-path check (#9886).
           CONFLICT_MODIFY_DELETE_TAKE_BASE_ENABLED: ${{ vars.CONFLICT_MODIFY_DELETE_TAKE_BASE_ENABLED || 'true' }}
           # Decoupled from EDITOR_REASONING_EFFORT: the smoke-test override
