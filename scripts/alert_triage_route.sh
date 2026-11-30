@@ -511,7 +511,7 @@ _at_hotfix_post()
 at_hotfix_scan()
 {
 	local dir="${AT_WORK_DIR}/hotfix" pending="" prs_file="" runs_file="" result="" markers=0 default_branch="${ALERT_TRIAGE_DEFAULT_BRANCH:-main}"
-	local kind="" pr="" action="" body="" outcome="" text=""
+	local kind="" pr="" action="" body="" outcome="" text="" stable_tip=""
 	if [ "${AT_STABLE_HOTFIX_ENABLED}" != "true" ]; then
 		_at_log "hotfix_scan skip reason=disabled"
 		return 0
@@ -541,6 +541,13 @@ at_hotfix_scan()
 			prs_file=""
 		fi
 	fi
+	# The gate is dispatched on refs/heads/stable, so it runs on the tip read
+	# here (after the PR read, no API call); a failed read falls back to the
+	# PR's merge commit in hotfix-scan-decide.
+	if [ -n "${prs_file}" ] && [ "$(jq -r '.stable | length' "${pending}")" != "0" ]; then
+		stable_tip="$(GITHUB_TOKEN="${GITHUB_TOKEN:-${GH_TOKEN:-}}" _at_git ls-remote origin refs/heads/stable 2>/dev/null | cut -f1 | head -n 1)" || stable_tip=""
+		[[ "${stable_tip}" =~ ^[0-9a-f]{40}$ ]] || stable_tip=""
+	fi
 	# One runs list, reused for every dispatched gate; fail open as above.
 	if [ "$(jq -r '.gate | length' "${pending}")" != "0" ]; then
 		runs_file="${dir}/runs.json"
@@ -550,7 +557,8 @@ at_hotfix_scan()
 		fi
 	fi
 	if ! result="$(_at_py hotfix-scan-decide --inbox-dir "${AT_INBOX_DIR}" --pending-file "${pending}" --prs-file "${prs_file}" \
-		--runs-file "${runs_file}" --default-branch "${default_branch}" --dry-run "${AT_DRY_RUN}" --run-id "${AT_RUN_ID}" --run-url "${AT_RUN_URL}")"; then
+		--runs-file "${runs_file}" --default-branch "${default_branch}" --dry-run "${AT_DRY_RUN}" --run-id "${AT_RUN_ID}" --run-url "${AT_RUN_URL}" \
+		--stable-tip "${stable_tip}")"; then
 		_at_log "hotfix_scan outcome=failed reason=decide"
 		exit 1
 	fi

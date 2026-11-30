@@ -176,6 +176,15 @@ def test_out_of_window_consumer_on_an_older_release_is_fleet_environmental(tmp_p
 	assert (_leads(doc)[0]["fleet_classification"], _leads(doc)[0]["fleet_reason"]) == ("fleet_environmental", "lagging_consumer")
 
 
+def test_out_of_window_consumer_with_an_unknown_release_is_not_a_regression(tmp_path: Path) -> None:
+	# The capture stores release_sha "" when it cannot read the checkout SHA:
+	# unknown evidence must never allow the destructive rollback route.
+	records = [_record(index, repo, CURRENT, minutes_ago=10 + index) for index, repo in enumerate(_repos(3))]
+	done = [_record(6, "unknown/x", "", minutes_ago=600)]
+	_, doc, _ = _prepare(tmp_path, records, done=done)
+	assert (_leads(doc)[0]["fleet_classification"], _leads(doc)[0]["fleet_reason"]) == ("fleet_environmental", "unknown_release")
+
+
 def test_window_and_processed_records_both_count(tmp_path: Path) -> None:
 	# Outside the 120-minute window: not a fleet.
 	records = [_record(0, "a/x", CURRENT, minutes_ago=10), _record(1, "b/x", CURRENT, minutes_ago=200), _record(2, "c/x", CURRENT, minutes_ago=400)]
@@ -505,6 +514,19 @@ def test_hotfix_scan_closed_unmerged_main_pr_escalates(tmp_path: Path) -> None:
 	result = harness.run("hotfix-scan", env)
 	assert "hotfix_scan kind=main_merged pr=5 outcome=abandoned" in result.stdout
 	assert harness.posts() == [] and harness.telegram_count() == 1
+
+
+def test_hotfix_scan_gate_marker_records_the_stable_tip_read_at_dispatch(tmp_path: Path) -> None:
+	# The gate runs on refs/heads/stable: when stable moved after the merge, the
+	# run's head_sha is the tip, not the PR's merge commit.
+	pending = {"main": [], "stable": [9], "gate": [], "query": "q"}
+	prs = {"data": {"repository": {"p9": {"merged": True, "baseRefName": "stable", "mergeCommit": {"oid": "b" * 40}}}}}
+	kwargs = {"pending": pending, "prs": prs, "runs": None, "default_branch": "main", "dry_run": False, "run_id": "7", "run_url": "u", "now": NOW}
+	at.hotfix_scan_decide(tmp_path / "a", tmp_path / "wa", stable_tip="c" * 40, **kwargs)
+	assert json.loads((tmp_path / "a" / "stable_hotfix" / "gate-pr-9.json").read_text(encoding="utf-8"))["stable_commit"] == "c" * 40
+	# No tip read: the merge commit is the fallback.
+	at.hotfix_scan_decide(tmp_path / "b", tmp_path / "wb", **kwargs)
+	assert json.loads((tmp_path / "b" / "stable_hotfix" / "gate-pr-9.json").read_text(encoding="utf-8"))["stable_commit"] == "b" * 40
 
 
 # --- workflow contract ----------------------------------------------------------------

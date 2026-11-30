@@ -451,6 +451,11 @@ def fleet_verdict(records: list[dict[str, Any]], window_records: list[dict[str, 
 		return {"classification": "fleet_environmental", "reason": "lagging_consumer"}
 	if any(record.get("release_sha") != current for record in window_records):
 		return {"classification": "fleet_environmental", "reason": "mixed_release"}
+	# An unknown release outside the window (capture stores "" when it cannot
+	# read the consumer's checkout SHA) is not evidence for a regression: the
+	# destructive rollback route fails closed.
+	if any(not record.get("release_sha") for record in consumer_records):
+		return {"classification": "fleet_environmental", "reason": "unknown_release"}
 	published = parse_time(release_ctx.get("published_at"))
 	first = min((moment for moment in (parse_time(record.get("captured_at")) for record in records) if moment is not None), default=None)
 	if published is None or first is None or first <= published:
@@ -1381,8 +1386,12 @@ def _hotfix_escalation(kind: str, number: int, outcome: str, run_url: str) -> st
 
 
 def hotfix_scan_decide(inbox_dir: Path, work_dir: Path, *, pending: dict[str, Any], prs: Any, runs: Any, default_branch: str,
-		dry_run: bool, run_id: str, run_url: str, now: datetime.datetime) -> dict[str, Any]:
-	"""Markers (written before any side effect) and the actions the shell performs."""
+		dry_run: bool, run_id: str, run_url: str, now: datetime.datetime, stable_tip: str = "") -> dict[str, Any]:
+	"""Markers (written before any side effect) and the actions the shell performs.
+
+	``stable_tip``: the stable branch tip the shell read (ls-remote) after the
+	PR read and right before the dispatch; the gate runs on it, so it is the
+	commit a gate run must match. "" or invalid -> the PR's merge commit."""
 	actions: list[dict[str, Any]] = []
 	markers = 0
 	stamp = iso(now)
@@ -1426,6 +1435,10 @@ def hotfix_scan_decide(inbox_dir: Path, work_dir: Path, *, pending: dict[str, An
 				_write_json(body_path, {"ref": STABLE_DISPATCH_REF, "inputs": {"skip_e2e": "false"}})
 				gate_marker = {"pr": number, "outcome": "dispatched", "dispatched_at": stamp, "run_id": run_id}
 				stable_oid = ((pr.get("mergeCommit") or {}).get("oid") or "") if isinstance(pr.get("mergeCommit"), dict) else ""
+				# The gate is dispatched on the moving branch ref: a write to stable
+				# after the merge makes the run's head_sha the newer tip.
+				if _HEX40_RE.match(stable_tip or ""):
+					stable_oid = stable_tip
 				if _HEX40_RE.match(stable_oid):
 					# Ties the gate result to a run on this hotfix's merge commit.
 					gate_marker["stable_commit"] = stable_oid
@@ -1527,6 +1540,7 @@ def main(argv: list[str] | None = None) -> int:
 	p.add_argument("--run-id", default=os.environ.get("GITHUB_RUN_ID", "0"))
 	p.add_argument("--run-url", default="")
 	p.add_argument("--now", default="")
+	p.add_argument("--stable-tip", default="")
 	args = parser.parse_args(argv)
 	work_dir = _work_dir(args.work_dir)
 	try:
@@ -1592,7 +1606,8 @@ def main(argv: list[str] | None = None) -> int:
 			runs = _read_json(Path(args.runs_file), None) if args.runs_file else None
 			print(json.dumps(hotfix_scan_decide(Path(args.inbox_dir), work_dir, pending=pending, prs=prs, runs=runs,
 				default_branch=args.default_branch, dry_run=args.dry_run.strip().lower() != "false",
-				run_id=re.sub(r"[^0-9]", "", args.run_id)[:20] or "0", run_url=args.run_url, now=resolve_now(args.now)), sort_keys=True))
+				run_id=re.sub(r"[^0-9]", "", args.run_id)[:20] or "0", run_url=args.run_url, now=resolve_now(args.now),
+				stable_tip=args.stable_tip.strip().lower() if _HEX40_RE.match(args.stable_tip.strip().lower()) else ""), sort_keys=True))
 	except (TriageError, ValueError) as exc:
 		print(f"alert_triage.py: {exc}", file=sys.stderr)
 		return 2
