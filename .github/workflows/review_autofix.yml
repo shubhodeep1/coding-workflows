@@ -1364,6 +1364,26 @@ jobs:
           path: .codex-skip-pr-head
           fetch-depth: 1
 
+      - name: Checkout PR head for delta count
+        # Issue #10401: the merge-lease delta count (scripts/pr_checks_lib.sh
+        # _pr_base_sync_dispatch_final_ci) needs a git work-tree root of the PR,
+        # and with the security pass off no .codex-skip-pr-head exists. This
+        # copy is data only: the job token, no persisted credentials, pinned to
+        # the gate-observed SHA, and no PR code runs (the selector comes from the
+        # verified support checkout and only reads files and runs git with hooks
+        # off). The dispatcher counts only same-repository heads. A failed
+        # checkout keeps the quick run (count logs reason=no_repo_root).
+        if: ${{ needs.gate.outputs.det_skip_security_pass != 'true' && env.REVIEW_FINAL_CI_WORKFLOW != '' }}
+        continue-on-error: true
+        uses: actions/checkout@v5
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ needs.gate.outputs.head_sha }}
+          token: ${{ github.token }}
+          persist-credentials: false
+          path: .codex-skip-count-head
+          fetch-depth: 1
+
       - name: Single-issue security pass (deterministic skip)
         # #8333: the same pass as codex-agent's "Single-issue security pass",
         # run for the gate head before any label or auto-merge. hold=false lets

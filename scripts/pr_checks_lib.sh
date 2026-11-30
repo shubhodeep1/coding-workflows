@@ -2842,8 +2842,11 @@ _pr_base_sync_dispatch_final_ci()
 										sync_ci_count_top="$(git rev-parse --show-toplevel 2>/dev/null)" || sync_ci_count_top=""
 										[ -z "${sync_ci_count_top}" ] || sync_ci_count_top="$(cd -- "${sync_ci_count_top}" 2>/dev/null && pwd -P)" || sync_ci_count_top=""
 										if [ -z "${sync_ci_count_top}" ] || [ "${sync_ci_count_top}" != "$(pwd -P 2>/dev/null)" ]; then
-											sync_ci_count_candidate="${DET_SKIP_SECURITY_PASS_CHECKOUT:-${GITHUB_WORKSPACE:-.}/.codex-skip-pr-head}"
-											if [ -d "${sync_ci_count_candidate}" ] && [ ! -L "${sync_ci_count_candidate}" ]; then
+											# Second candidate: the credential-free PR-head checkout that
+											# deterministic-skip-merge makes when the security pass is off
+											# (review_autofix.yml "Checkout PR head for delta count").
+											for sync_ci_count_candidate in "${DET_SKIP_SECURITY_PASS_CHECKOUT:-${GITHUB_WORKSPACE:-.}/.codex-skip-pr-head}" "${GITHUB_WORKSPACE:-.}/.codex-skip-count-head"; do
+												[ -d "${sync_ci_count_candidate}" ] && [ ! -L "${sync_ci_count_candidate}" ] || continue
 												sync_ci_count_candidate="$(cd -- "${sync_ci_count_candidate}" 2>/dev/null && pwd -P)" || sync_ci_count_candidate=""
 												sync_ci_count_top=""
 												if [ -n "${sync_ci_count_candidate}" ]; then
@@ -2852,8 +2855,9 @@ _pr_base_sync_dispatch_final_ci()
 												fi
 												if [ -n "${sync_ci_count_top}" ] && [ "${sync_ci_count_top}" = "${sync_ci_count_candidate}" ]; then
 													sync_ci_count_dir="${sync_ci_count_candidate}"
+													break
 												fi
-											fi
+											done
 										fi
 									fi
 									if command -v timeout >/dev/null 2>&1; then

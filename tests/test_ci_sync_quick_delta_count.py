@@ -360,3 +360,41 @@ def test_a_pr_checkout_that_is_not_a_work_tree_root_is_ignored(tmp_path: Path, m
 	assert "CI_SYNC_QUICK mode=delta_count outcome=fail reason=no_repo_root" in result.stdout
 	assert "reason=delta_overlap sync_quick=true" in result.stdout
 	assert not cwd_log.exists()
+
+
+def test_count_runs_in_the_count_checkout_when_the_security_pass_checkout_is_absent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	# Security pass off: no .codex-skip-pr-head, only the credential-free
+	# .codex-skip-count-head that review_autofix.yml checks out for the count.
+	workspace = tmp_path / "workspace"
+	count_head = _git_repo(workspace / ".codex-skip-count-head")
+	cwd_log = tmp_path / "cwd.txt"
+	_lib_dir(tmp_path)
+	monkeypatch.setattr(sq, "LIB", Path("support-scripts") / "pr_checks_lib.sh")
+	env = {**DELTA_ON, "STUB_SELECTED": "500", "STUB_CWD_LOG": str(cwd_log), "GITHUB_WORKSPACE": str(workspace)}
+	result, gh_calls, _ = sq._dispatch(tmp_path, overlap="scripts/tool.sh", green=True, env=env)
+	runs = sq._dispatches(gh_calls)
+	assert len(runs) == 1 and not any("sync_quick" in arg for arg in runs[0]), result.stdout + result.stderr
+	assert "CI_SYNC_QUICK mode=delta_count outcome=ok selected=500 cap=60" in result.stdout
+	assert "reason=delta_selection_too_large sync_quick=false" in result.stdout
+	assert "no_repo_root" not in result.stdout
+	assert cwd_log.read_text(encoding="utf-8").split() == [str(count_head.resolve())]
+
+
+def test_deterministic_skip_merge_has_a_credential_free_count_checkout() -> None:
+	text = WORKFLOWS[0].read_text(encoding="utf-8")
+	job = text[text.index("\n  deterministic-skip-merge:\n"):]
+	step = job[job.index("- name: Checkout PR head for delta count\n"):]
+	step = step[:step.index("\n      - name: ")]
+	assert "if: ${{ needs.gate.outputs.det_skip_security_pass != 'true' && env.REVIEW_FINAL_CI_WORKFLOW != '' }}" in step
+	assert "persist-credentials: false" in step
+	assert "token: ${{ github.token }}" in step
+	assert "secrets." not in step
+	assert "ref: ${{ needs.gate.outputs.head_sha }}" in step
+	assert "path: .codex-skip-count-head" in step
+	if yaml is not None:
+		steps = yaml.safe_load(text)["jobs"]["deterministic-skip-merge"]["steps"]
+		names = [s.get("name") for s in steps]
+		parsed = steps[names.index("Checkout PR head for delta count")]
+		assert parsed["with"]["persist-credentials"] is False
+		assert parsed["continue-on-error"] is True
+		assert names.index("Checkout merge-base freshness helper") < names.index("Checkout PR head for delta count")
