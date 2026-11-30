@@ -2945,8 +2945,10 @@ jobs:
     # Since #10320, group 1 runs the check-failure triage step and group 3
     # the isolated agent container step (both moved from group 2, which took
     # 28m48s of its 30 minutes on main, run 46223265672).
-    # Since #10355, group 1 also pins the promote-cycle and stall-recovery
-    # PR-lookup steps (moved from tests-promote-stall-and-review).
+    # Since #10355, group 1 also pins the stall-recovery PR-lookup step and
+    # group 0 the promote-cycle step (both moved from
+    # tests-promote-stall-and-review). The promote-cycle step went to group 1
+    # first, and that leg was cancelled in final CI run 46347038835.
     # Skipped in quick mode (Phase 4): only static-checks runs there.
     # Push to main (issue #10156): skipped while tests-main-delta's selection
     # holds; runs when that job asks for the full suite (full_required).
@@ -4325,31 +4327,44 @@ jobs:
 
       # Moved from tests-promote-stall-and-review, which took 19m08s of its 20
       # minutes on main (run 46245730399, budget-watch issue #10355), to group
-      # 1, together with the promote-cycle step below. The run's step timings
-      # were not readable, so the pick is an estimate from counts, not a
-      # measurement: about 68 tests, 40 subprocess call sites and 2,300 lines,
-      # that job's largest step with no location registry. Group 1's only
-      # new pinned step since #9966 is #10320's check-failure triage step
-      # (unmeasured), and this job has the only 30-minute budget
-      # (budget-watch warns at 22m30s). If budget-watch flags
+      # 1. The run's step timings were not readable, so the pick is an
+      # estimate from counts, not a measurement: about 68 tests, 40 subprocess
+      # call sites and 2,300 lines, that job's largest step with no location
+      # registry. This job has the only 30-minute budget (budget-watch warns
+      # at 22m30s). The promote-cycle step below moved with it to group 1
+      # first; orchestrate-poll (1) was then cancelled in final CI run
+      # 46347038835 while every other job passed, so that step went on to
+      # group 0 and this small step stayed in group 1 (with the #8805 plumbing
+      # step and #10320's check-failure triage step). If budget-watch flags
       # orchestrate-poll (1), rebalance from its step timings. The test needs
       # no checkout history (both jobs check out at depth 1), Node or job-level
-      # env. Name and body unchanged; only the group guard was added.
+      # env. Name unchanged; the group guard was added, and the body prints
+      # its elapsed seconds (the #10071 trap) so the next pick can read them.
       - name: Stall-recovery PR-lookup unit tests
         if: strategy.job-index == 1
         run: |
           set -euo pipefail
+          trap 'echo "step elapsed: ${SECONDS}s"' EXIT
           PYTHONDONTWRITEBYTECODE=1 python3 tests/test_stall_recovery_pr_lookup.py
 
       # Moved from tests-promote-stall-and-review, which took 19m08s of its 20
-      # minutes on main (run 46245730399, budget-watch issue #10355), to group
-      # 1. The run's step timings were not readable, so the pick is an estimate
-      # from counts, not a measurement: about 402 test functions and 404
-      # subprocess call sites across 8 modules, that job's largest step by far.
-      # The "Stall-recovery PR-lookup" step above (68 tests, 40 subprocess
-      # sites, 2,300 lines) moved with it. The /tmp/promote_cycle_* paths do
-      # not collide with any group-1 step. Name and body unchanged; only the
-      # group guard was added. The history below is kept.
+      # minutes on main (run 46245730399, budget-watch issue #10355). The
+      # run's step timings were not readable, so the pick is an estimate from
+      # counts, not a measurement: about 402 test functions and 404 subprocess
+      # call sites across 8 modules, that job's largest step by far. The
+      # "Stall-recovery PR-lookup" step above (68 tests, 40 subprocess sites,
+      # 2,300 lines) moved too. This step went to group 1 first, and
+      # orchestrate-poll (1) was cancelled in final CI run 46347038835 while
+      # every other job passed: group 1 also pins the #8805 plumbing step
+      # (about 367 tests), which #8805 keeps apart from other heavy steps, and
+      # #10320's check-failure triage step. It now runs in group 0, which
+      # pins only the 11-test fast-fail subset and #10301's validation
+      # self-test step besides its slice (the lightest pinned load, an
+      # estimate). If budget-watch flags orchestrate-poll (0), rebalance from
+      # its step timings. The /tmp/promote_cycle_* paths do not collide with
+      # any group-0 step. Name unchanged; the group guard was added, and the
+      # body prints its elapsed seconds (the #10071 trap) so the next pick can
+      # read them. The history below is kept.
       # Moved from tests-release-and-log-analysis, which took 15m14s of its 20
       # minutes on main (run 40750326439, budget-watch issue #8278). The pick is
       # an estimate: only 11 of the job's 25 test steps could run in the
@@ -4373,9 +4388,10 @@ jobs:
       # and each shard is a separate pytest process. The savings are an
       # estimate; the step timings of run 39257527801 were not readable.
       - name: Promote cycle and blocked-verdict unit tests
-        if: strategy.job-index == 1
+        if: strategy.job-index == 0
         run: |
           set -euo pipefail
+          trap 'echo "step elapsed: ${SECONDS}s"' EXIT
           pc_shards=4
           pc_modules=(
             tests/test_promote_main_cycle.py

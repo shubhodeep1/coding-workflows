@@ -1211,8 +1211,10 @@ GROUP_PINNED_STEPS = {
 	"Standalone clarify auto-decide tests (port P3)": 3,
 	# Moved from tests-promote-stall-and-review in #10355.
 	"Stall-recovery PR-lookup unit tests": 1,
-	# Moved from tests-promote-stall-and-review in #10355.
-	"Promote cycle and blocked-verdict unit tests": 1,
+	# Moved from tests-promote-stall-and-review in #10355, to group 1 first
+	# and on to group 0 after orchestrate-poll (1) was cancelled in final CI
+	# run 46347038835.
+	"Promote cycle and blocked-verdict unit tests": 0,
 	# Moved from tests-heal-plan-and-validation in #10200.
 	"Tracking issue comment cap tests": 2,
 	# Moved from tests-heal-plan-and-validation in #10200.
@@ -1860,7 +1862,7 @@ class MovedReleaseStepsContractTest(unittest.TestCase):
 # Steps moved out of orchestrate-poll (2), which took 19m28s of its 20 minutes
 # (run 39245970945, budget-watch issue #7697): step name -> (owning job id,
 # module paths its body names). The promote-cycle step moved on to
-# tests-promote-stall-and-review in #8278, and on to orchestrate-poll group 1
+# tests-promote-stall-and-review in #8278, and on to orchestrate-poll group 0
 # in #10355 (guarded to that group; see GROUP_PINNED_STEPS).
 MOVED_POLL_GROUP_TWO_STEPS = {
 	"Promote cycle and blocked-verdict unit tests": (
@@ -2770,7 +2772,7 @@ class MovedRelease9966StepsContractTest(unittest.TestCase):
 # than any other group, and #10320 moved the isolated agent container step
 # there too (9 guarded steps); its combined time is unmeasured. The sharded "Promote cycle and
 # blocked-verdict unit tests" step stayed in the source job until #10355 moved
-# it to group 1 (see MOVED_PROMOTE_10355_STEPS).
+# it to group 0 (see MOVED_PROMOTE_10355_STEPS).
 PROMOTE_10248_SOURCE_JOB_ID = "tests-promote-stall-and-review"
 PROMOTE_10248_TARGET_GROUP = 3
 PROMOTE_10248_SETUP_STEP = "Install Python CI dependencies"
@@ -2852,13 +2854,22 @@ class MovedPromote10248StepsContractTest(unittest.TestCase):
 # an estimate from counts, not a measurement: the sharded promote-cycle step
 # runs about 402 test functions with about 404 subprocess call sites across 8
 # modules, and the stall-recovery PR-lookup step (68 tests, 40 subprocess
-# sites) was the job's largest step with no location registry. Both go to
-# orchestrate-poll group 1: the poll job has the only 30-minute budget and
-# group 1's only new pinned step since #9966 is #10320's check-failure triage
-# step (unmeasured). If budget-watch flags
-# orchestrate-poll (1), rebalance from its step timings.
+# sites) was the job's largest step with no location registry. The poll job
+# has the only 30-minute budget. Both went to orchestrate-poll group 1 first;
+# that leg was cancelled in final CI run 46347038835 while every other job
+# passed. Group 1 also pins the #8805 plumbing step (kept apart from other
+# heavy steps) and #10320's check-failure triage step, so the promote-cycle
+# step went on to group 0, the lightest pinned load (the fast-fail subset and
+# #10301's validation self-test step), and the small stall-recovery step
+# stayed in group 1. Both print their elapsed seconds (the #10071 trap) so
+# the next rebalance can read step timings. If budget-watch flags either
+# group, rebalance from its step timings.
 PROMOTE_10355_SOURCE_JOB_ID = "tests-promote-stall-and-review"
-PROMOTE_10355_TARGET_GROUP = 1
+# step name -> orchestrate-poll group its guard names.
+PROMOTE_10355_TARGET_GROUPS = {
+	"Stall-recovery PR-lookup unit tests": 1,
+	"Promote cycle and blocked-verdict unit tests": 0,
+}
 PROMOTE_10355_SETUP_STEP = "Install Python CI dependencies"
 MOVED_PROMOTE_10355_STEPS = {
 	"Stall-recovery PR-lookup unit tests": ("tests/test_stall_recovery_pr_lookup.py",),
@@ -2876,7 +2887,7 @@ MOVED_PROMOTE_10355_STEPS = {
 
 
 class MovedPromote10355StepsContractTest(unittest.TestCase):
-	"""The steps moved out of tests-promote-stall-and-review run once, in orchestrate-poll (1) (#10355)."""
+	"""The steps moved out of tests-promote-stall-and-review run once, each in its orchestrate-poll group (#10355)."""
 
 	def jobs(self) -> dict:
 		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
@@ -2895,13 +2906,35 @@ class MovedPromote10355StepsContractTest(unittest.TestCase):
 				self.assertEqual([owner for owner, _step in self.owning_steps(name)], [POLL_JOB_ID])
 
 	def test_each_step_is_guarded_to_its_group(self) -> None:
-		# A guard naming a group the matrix does not run would skip the step silently.
-		self.assertLess(PROMOTE_10355_TARGET_GROUP, poll_group_count())
+		self.assertEqual(set(PROMOTE_10355_TARGET_GROUPS), set(MOVED_PROMOTE_10355_STEPS))
+		for name in MOVED_PROMOTE_10355_STEPS:
+			target_group = PROMOTE_10355_TARGET_GROUPS[name]
+			with self.subTest(step=name):
+				# A guard naming a group the matrix does not run would skip the step silently.
+				self.assertLess(target_group, poll_group_count())
+				self.assertEqual(GROUP_PINNED_STEPS.get(name), target_group)
+				for _owner, step in self.owning_steps(name):
+					self.assertEqual(step.get("if"), f"strategy.job-index == {target_group}")
+
+	def test_promote_cycle_step_left_the_cancelled_group_one(self) -> None:
+		# orchestrate-poll (1) was cancelled in final CI run 46347038835 with
+		# both steps pinned there; the heavy promote-cycle step must stay apart
+		# from the #8805 plumbing step that group 1 keeps.
+		self.assertNotEqual(
+			PROMOTE_10355_TARGET_GROUPS["Promote cycle and blocked-verdict unit tests"],
+			GROUP_PINNED_STEPS.get("Review autofix review-pipeline plumbing contract test"),
+		)
+
+	def test_each_step_prints_its_elapsed_seconds(self) -> None:
+		# The #10071 trap, set right after `set -euo pipefail`, so the next
+		# rebalance can read each step's duration from the log.
 		for name in MOVED_PROMOTE_10355_STEPS:
 			with self.subTest(step=name):
-				self.assertEqual(GROUP_PINNED_STEPS.get(name), PROMOTE_10355_TARGET_GROUP)
-				for _owner, step in self.owning_steps(name):
-					self.assertEqual(step.get("if"), f"strategy.job-index == {PROMOTE_10355_TARGET_GROUP}")
+				run = self.owning_steps(name)[0][1]["run"]
+				self.assertEqual(run.count(STEP_ELAPSED_TRAP_10071), 1)
+				lines = run.splitlines()
+				self.assertEqual(lines[0].strip(), "set -euo pipefail")
+				self.assertEqual(lines[1].strip(), STEP_ELAPSED_TRAP_10071)
 
 	def test_each_step_still_names_its_modules(self) -> None:
 		for name, modules in MOVED_PROMOTE_10355_STEPS.items():
@@ -3224,7 +3257,7 @@ class MovedHeal9018StepsContractTest(unittest.TestCase):
 RELEASE_8278_SOURCE_JOB_ID = "tests-release-and-log-analysis"
 RELEASE_8278_SETUP_STEP = "Install Python CI dependencies"
 MOVED_RELEASE_8278_STEPS = {
-	# Moved on from tests-promote-stall-and-review to orchestrate-poll group 1 in #10355.
+	# Moved on from tests-promote-stall-and-review to orchestrate-poll group 0 in #10355.
 	"Promote cycle and blocked-verdict unit tests": (POLL_JOB_ID, ()),
 	"Workflow scenario trace renderer coverage gate": (
 		"tests-hooks-and-orchestrator",
@@ -5398,8 +5431,16 @@ class MovedPollGroupZero9214StepsContractTest(unittest.TestCase):
 		# Since #10261 group 0 pins no step besides the fast-fail subset; any
 		# new group-0 step must update this test on purpose. #10301 pinned the
 		# validation self-test step to group 0, after the fast-fail step.
-		self.assertEqual(group_zero_guarded, [POLL_GROUP_ZERO_9214_FAST_FAIL_STEP, VALIDATION_SELFTEST_STEP])
-		self.assertEqual({name for name, group in GROUP_PINNED_STEPS.items() if group == 0}, {VALIDATION_SELFTEST_STEP})
+		# #10355 pinned the promote-cycle step to group 0, after the
+		# validation self-test step in workflow order.
+		self.assertEqual(
+			group_zero_guarded,
+			[POLL_GROUP_ZERO_9214_FAST_FAIL_STEP, VALIDATION_SELFTEST_STEP, PROMOTE_CYCLE_STEP_NAME],
+		)
+		self.assertEqual(
+			{name for name, group in GROUP_PINNED_STEPS.items() if group == 0},
+			{VALIDATION_SELFTEST_STEP, PROMOTE_CYCLE_STEP_NAME},
+		)
 
 
 # Step moved out of tests-release-and-log-analysis, which took 15m19s of its 20
@@ -6016,8 +6057,8 @@ class HealStepShardingContractTest(unittest.TestCase):
 
 PROMOTE_CYCLE_STEP_NAME = "Promote cycle and blocked-verdict unit tests"
 # Moved from tests-release-and-log-analysis in budget-watch issue #8278, and
-# from tests-promote-stall-and-review to orchestrate-poll group 1 in
-# budget-watch issue #10355.
+# from tests-promote-stall-and-review to orchestrate-poll group 0 in
+# budget-watch issue #10355 (group 1 first; that leg was cancelled).
 PROMOTE_CYCLE_JOB_ID = POLL_JOB_ID
 PROMOTE_CYCLE_AWK_RE = re.compile(
 	r"""awk -v n="\$\{pc_shard\}" -v total="\$\{pc_shards\}" '(?P<expr>[^']+)'"""
@@ -6063,8 +6104,8 @@ class PromoteCycleStepContractTest(unittest.TestCase):
 	processes. Every test must still run exactly once, and a shard that fails
 	or records no exit code must fail the step. Budget-watch issue #8278 moved
 	it, unchanged, to `tests-promote-stall-and-review`, and budget-watch issue
-	#10355 moved it, unchanged apart from its group guard, to orchestrate-poll
-	group 1.
+	#10355 moved it, unchanged apart from its group guard and elapsed-time
+	trap, to orchestrate-poll group 0.
 	"""
 
 	def setUp(self) -> None:
@@ -6084,7 +6125,7 @@ class PromoteCycleStepContractTest(unittest.TestCase):
 			if step.get("name") == PROMOTE_CYCLE_STEP_NAME
 		]
 		self.assertEqual(owners, [POLL_JOB_ID])
-		self.assertEqual(self.step.get("if"), "strategy.job-index == 1")
+		self.assertEqual(self.step.get("if"), "strategy.job-index == 0")
 
 	def test_all_five_modules_are_named_literally(self) -> None:
 		# The name predates the step's growth to 8 modules; it is kept so test
@@ -6793,14 +6834,19 @@ class MovedPollGroupZero10261StepsContractTest(unittest.TestCase):
 	def test_group_zero_guards_only_the_fast_fail_step(self) -> None:
 		# Name kept for history: since #10301 group 0 also pins the
 		# validation self-test step (MOVED_STATIC_10301_STEPS), after the
-		# fast-fail step. None of the three steps moved out here may return.
+		# fast-fail step, and since #10355 the promote-cycle step
+		# (MOVED_PROMOTE_10355_STEPS). None of the three steps moved out here
+		# may return.
 		source_guard = f"strategy.job-index == {POLL_GROUP_ZERO_10261_SOURCE_GROUP}"
 		group_zero_guarded = [
 			step.get("name")
 			for step in self.jobs()[POLL_JOB_ID]["steps"]
 			if str(step.get("if", "")) == source_guard
 		]
-		self.assertEqual(group_zero_guarded, [POLL_GROUP_ZERO_9214_FAST_FAIL_STEP, VALIDATION_SELFTEST_STEP])
+		self.assertEqual(
+			group_zero_guarded,
+			[POLL_GROUP_ZERO_9214_FAST_FAIL_STEP, VALIDATION_SELFTEST_STEP, PROMOTE_CYCLE_STEP_NAME],
+		)
 
 
 # Step moved out of static-checks, which took 11m15s of its 15 minutes on main
