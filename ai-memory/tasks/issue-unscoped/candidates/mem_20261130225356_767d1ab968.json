@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Expose both new fields everywhere `cache_hit_rate` is currently emitted.\"\n  expected_change_site: scripts/workflow_retro.py::render_retro_context_markdown()\n  confidence=[4]\n  flagged_by: [google_gemini-3_1-flash-lite, openai_gpt-6-luna]\n  EVIDENCE: scripts/workflow_retro.py emits cache_hit_rate in the Snapshot and Prompt Cache sections at lines 782 and 862, but neither section emits cache_hit_rate_usage_available or cache_hit_rate_coverage; the PR diff does not update scripts/workflow_retro.py. (Severity stated as MAJOR. Dissent: anthropic_claude-sonnet-5_5, minimax_minimax-m3 and z-ai_glm-5_3-flash judged this out of scope because the issue's files_touched excludes the file and the file only reads cache_hit_rate.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\nTASK_GAP:\n- Requirement: Expose both new fields everywhere `cache_hit_rate` is currently emitted.\n  Expected change site: scripts/workflow_retro.py::render_retro_context_markdown()\n  Evidence of absence: scripts/workflow_retro.py emits cache_hit_rate in the Snapshot and Prompt Cache sections at lines 782 and 862, but neither section emits cache_hit_rate_usage_available or cache_hit_rate_coverage.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\nTASK_GAP:\n- Requirement: \"Expose both new fields everywhere `cache_hit_rate` is currently emitted.\"\n  Expected change site: `scripts/workflow_retro.py::render_retro_context_markdown()`\n  Evidence of absence: The weekly retro still emits only `cache_hit_rate` in its Snapshot and Prompt Cache sections (lines 782 and 862). The PR diff does not update `scripts/workflow_retro.py` to emit `cache_hit_rate_usage_available` or `cache_hit_rate_coverage`.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "2d654b5662ce5f657fe20292aebfa484875ea3888bb0f3a4bec3d9925df7590a",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10426,
+    "run_id": "46528384257",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46528384257",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261130225356_767d1ab968",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10426,
+    "run_id": "46528384257"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-11-30T22:53:56Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
