@@ -7861,6 +7861,19 @@ def test_judge_parks_pr_whose_fixup_head_is_unroutable(tmp_path: Path, head: str
 	assert not any(fields.get("state") == "closed" for _, fields in state["patched"])
 
 
+def test_judge_parked_mixed_remedy_logs_its_original_verdict_to_the_guard(tmp_path: Path) -> None:
+	if not shutil.which("jq"):
+		pytest.skip("jq is required for the unblock judge fixture")
+	# #10383: the parking close keeps `parked_verdict`, so the guard logs the mixed remedy.
+	pr = dict(HEAL_ISSUE, labels=[{"name": "ai:blocked"}, {"name": "ai:harness-broken"}], pull_request={"url": "u"})
+	verdict = {"verdict": "descope", "reason": "narrower", "instructions": "Drop the check in src/app.py and fix validation/x.sh"}
+	result, state = _judge(tmp_path, pr, verdict=verdict, FAKE_GH_PR_HEAD_REF="stable", FAKE_GH_PR_STATE="open",
+		FAKE_GH_DEFAULT_BRANCH="main", **_harness_judge_env(tmp_path))
+	assert "op=fixup_route outcome=refused reason=head_is_stable action=park" in result.stdout, result.stdout + result.stderr
+	assert "UNBLOCK_TARGET_REPO_GUARD item=7 verdict=descope outcome=mixed paths=validation/x.sh" in result.stdout
+	assert not any(created.get("title", "").startswith("Unblock ") for created in state["created"])
+
+
 def test_judge_records_nothing_when_the_protection_read_fails(tmp_path: Path) -> None:
 	if not shutil.which("jq"):
 		pytest.skip("jq is required for the unblock judge fixture")
