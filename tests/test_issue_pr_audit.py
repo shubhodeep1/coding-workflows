@@ -1106,3 +1106,15 @@ def test_scrub_fails_closed_on_a_header_under_another_url_key(tmp_path: Path) ->
 	assert "ISSUE_PR_AUDIT_SKIPPED reason=credential_remaining stage=scrub-credentials" in out, out
 	assert "INFO: removed" not in out, out
 	assert not (tmp_path / "work" / "model-input.md").exists()
+
+
+def test_scrub_fails_closed_on_a_bare_extraheader(tmp_path: Path) -> None:
+	repo, _runner_temp, env = _scrub_repo(tmp_path)
+	# A bare http.extraheader has no URL subsection; git sends it to every URL.
+	_git_config(repo, "http.extraheader", "AUTHORIZATION: basic secret")
+	result = _scrub(repo, env)
+	out = result.stdout + result.stderr
+	assert result.returncode == 0, out
+	assert "ISSUE_PR_AUDIT_SKIPPED reason=credential_remaining stage=scrub-credentials" in out, out
+	assert "INFO: removed" not in out, out
+	assert not (tmp_path / "work" / "model-input.md").exists()
