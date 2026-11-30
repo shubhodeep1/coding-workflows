@@ -1,0 +1,529 @@
+#!/usr/bin/env python3
+"""PR head desync guard (issue #10385).
+
+A review run pushed an autofix commit to PR #10123's branch, but GitHub never
+moved the pull request's recorded head to it; 22 review rounds then ran on a
+head that could not change. These tests cover:
+
+- `gh_pr_head_wait` (scripts/gh_helpers.sh), the bounded live head re-read;
+- the push step script's `AUTOFIX_PUSH_PR_HEAD` check, run end to end against
+  a fake `git` and `gh`;
+- `review_sweep_head_desync_check` / `review_sweep_head_desync_escalate`
+  (scripts/review_sweep_round_cap.sh), the sweep's detect / resync / park path;
+- the wiring and docs (workflow env lines, README, agents fragment).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+GH_HELPERS = REPO_ROOT / "scripts" / "gh_helpers.sh"
+ROUND_CAP = REPO_ROOT / "scripts" / "review_sweep_round_cap.sh"
+PUSH_STEP = REPO_ROOT / "scripts" / "review_autofix_step_push_pending_commits.sh"
+REVIEW_WF = REPO_ROOT / ".github" / "workflows" / "review_autofix.yml"
+SWEEP_WF = REPO_ROOT / ".github" / "workflows" / "review_autofix_sweep.yml"
+README = REPO_ROOT / "README.md"
+AGENTS_FRAGMENT = REPO_ROOT / "agents.d" / "10385-pr-head-desync.md"
+
+OLD = "d" * 40
+NEW = "b" * 40
+OTHER = "c" * 40
+
+pytestmark = pytest.mark.skipif(shutil.which("jq") is None, reason="jq is required")
+
+FAKE_GH = r'''#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+root = Path(os.environ["FAKE_GH_DIR"])
+args = sys.argv[1:]
+with open(root / "calls.log", "a") as log:
+	log.write(json.dumps(args) + "\n")
+def flag(name):
+	return (root / name).exists()
+endpoint = next((a for a in args[1:] if a.startswith("repos/")), "")
+if args[:1] != ["api"]:
+	sys.exit(1)
+if "/git/ref/heads/" in endpoint:
+	if flag("ref_fails"):
+		sys.exit(1)
+	sys.stdout.write((root / "branch_tip").read_text().strip() + "\n")
+	sys.exit(0)
+if endpoint.endswith("/update-branch"):
+	with open(root / "update_branch.log", "a") as log:
+		log.write(json.dumps(args) + "\n")
+	# Like GitHub, refuse a PUT whose expected_head_sha is not the branch tip.
+	expected = root / "update_branch_expected"
+	if expected.exists() and "expected_head_sha=" + expected.read_text().strip() not in args:
+		sys.exit(1)
+	sys.exit(1 if flag("update_branch_fails") else 0)
+if endpoint.endswith("/comments"):
+	if flag("comment_fails"):
+		sys.exit(1)
+	with open(root / "comments.log", "a") as log:
+		log.write(json.dumps(args) + "\n")
+	sys.exit(0)
+if endpoint.endswith("/labels"):
+	if flag("label_fails"):
+		sys.exit(1)
+	with open(root / "labels.log", "a") as log:
+		log.write(json.dumps(args) + "\n")
+	sys.exit(0)
+parts = endpoint.split("/")
+if len(parts) == 5 and parts[3] == "pulls":
+	if flag("pulls_fail"):
+		sys.exit(1)
+	heads = json.loads((root / "heads.json").read_text())
+	counter = root / "pulls_count"
+	n = int(counter.read_text()) if counter.exists() else 0
+	counter.write_text(str(n + 1))
+	sys.stdout.write(heads[min(n, len(heads) - 1)] + "\n")
+	sys.exit(0)
+sys.stderr.write("unexpected gh call: " + " ".join(args) + "\n")
+sys.exit(1)
+'''
+
+FAKE_GIT = r'''#!/usr/bin/env bash
+root="${FAKE_GH_DIR}"
+echo "$*" >> "${root}/git.log"
+case "${1:-}" in
+	rev-parse) cat "${root}/local_head" ;;
+	ls-remote)
+		[ -f "${root}/ls_remote_fails" ] && exit 128
+		printf '%s\trefs/heads/x\n' "$(cat "${root}/remote_tip")"
+		;;
+	push) echo "To https://github.com/o/r"; echo "   1111111..2222222  HEAD -> x" ;;
+	*) exit 0 ;;
+esac
+'''
+
+
+def _bin(tmp_path: Path) -> Path:
+	bin_dir = tmp_path / "bin"
+	bin_dir.mkdir(exist_ok=True)
+	for name, body in (("gh", FAKE_GH), ("git", FAKE_GIT)):
+		path = bin_dir / name
+		path.write_text(body, encoding="utf-8")
+		path.chmod(0o755)
+	return bin_dir
+
+
+def _env(tmp_path: Path, **extra: str) -> dict[str, str]:
+	env = {
+		"PATH": f"{_bin(tmp_path)}:{os.environ['PATH']}",
+		"FAKE_GH_DIR": str(tmp_path),
+		"RUNNER_TEMP": str(tmp_path),
+		"HOME": str(tmp_path),
+		"GH_TOKEN": "x",
+		"PR_HEAD_DESYNC_READ_INTERVAL_SECONDS": "0",
+	}
+	env.update(extra)
+	return env
+
+
+def _lines(tmp_path: Path, name: str) -> list[str]:
+	path = tmp_path / name
+	return path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+
+
+def _pulls_calls(tmp_path: Path) -> int:
+	return sum(1 for line in _lines(tmp_path, "calls.log") if "repos/o/r/pulls/5" in line and "update-branch" not in line)
+
+
+def _heads(tmp_path: Path, *heads: str) -> None:
+	(tmp_path / "heads.json").write_text(json.dumps(list(heads)), encoding="utf-8")
+
+
+def _flags(tmp_path: Path, *flags: str) -> None:
+	for name in flags:
+		(tmp_path / name).write_text("", encoding="utf-8")
+
+
+# ---------------------------------------------------------------------------
+# gh_pr_head_wait
+# ---------------------------------------------------------------------------
+
+
+def _wait(tmp_path: Path, *args: str) -> subprocess.CompletedProcess:
+	script = f'source "{GH_HELPERS}"; gh_pr_head_wait "$@"; echo "rc=$?"'
+	return subprocess.run(["bash", "-c", script, "wait", *args], env=_env(tmp_path),
+		capture_output=True, text=True, cwd=tmp_path, check=False)
+
+
+def test_head_wait_immediate_match(tmp_path: Path) -> None:
+	_heads(tmp_path, NEW)
+	result = _wait(tmp_path, "o/r", "5", "equals", NEW)
+	assert result.stdout.splitlines() == [NEW, "rc=0"]
+	assert _pulls_calls(tmp_path) == 1
+
+
+def test_head_wait_match_on_third_read(tmp_path: Path) -> None:
+	_heads(tmp_path, OLD, OLD, NEW)
+	result = _wait(tmp_path, "o/r", "5", "equals", NEW, "3")
+	assert result.stdout.splitlines() == [NEW, "rc=0"]
+	assert _pulls_calls(tmp_path) == 3
+
+
+def test_head_wait_mismatch_after_three_reads(tmp_path: Path) -> None:
+	_heads(tmp_path, OLD)
+	result = _wait(tmp_path, "o/r", "5", "equals", NEW)
+	assert result.stdout.splitlines() == [OLD, "rc=1"]
+	assert _pulls_calls(tmp_path) == 3
+
+
+def test_head_wait_moved_from(tmp_path: Path) -> None:
+	_heads(tmp_path, OLD, NEW)
+	result = _wait(tmp_path, "o/r", "5", "moved_from", OLD)
+	assert result.stdout.splitlines() == [NEW, "rc=0"]
+
+
+def test_head_wait_every_read_failing(tmp_path: Path) -> None:
+	_flags(tmp_path, "pulls_fail")
+	result = _wait(tmp_path, "o/r", "5", "equals", NEW)
+	assert result.stdout.splitlines() == ["rc=2"]
+	assert _pulls_calls(tmp_path) == 3
+
+
+@pytest.mark.parametrize("args", [
+	("o/..", "5", "equals", NEW),
+	("o/r", "05", "equals", NEW),
+	("o/r", "5", "equals", "abc"),
+	("o/r", "5", "sideways", NEW),
+])
+def test_head_wait_invalid_input_reads_nothing(tmp_path: Path, args: tuple[str, ...]) -> None:
+	_heads(tmp_path, NEW)
+	result = _wait(tmp_path, *args)
+	assert result.stdout.splitlines() == ["rc=2"]
+	assert not _lines(tmp_path, "calls.log")
+
+
+# ---------------------------------------------------------------------------
+# The push step
+# ---------------------------------------------------------------------------
+
+
+def _run_push(tmp_path: Path, *, heads: tuple[str, ...] = (NEW,), remote_tip: str = NEW, flags: tuple[str, ...] = (),
+		**env: str) -> subprocess.CompletedProcess:
+	support = tmp_path / "support"
+	support.mkdir()
+	shutil.copy(GH_HELPERS, support / "gh_helpers.sh")
+	(tmp_path / "local_head").write_text(NEW + "\n", encoding="utf-8")
+	(tmp_path / "remote_tip").write_text(remote_tip + "\n", encoding="utf-8")
+	_heads(tmp_path, *heads)
+	_flags(tmp_path, *flags)
+	github_env = tmp_path / "github_env"
+	github_env.write_text("", encoding="utf-8")
+	full_env = _env(tmp_path, TARGET_BRANCH="ai/issue-10120", PR_NUMBER="5", GITHUB_REPOSITORY="o/r",
+		GITHUB_ENV=str(github_env), SUPPORT_SCRIPTS_DIR=str(support), LOCAL_HEAD_SHA=OLD)
+	full_env.update(env)
+	return subprocess.run(["bash", str(PUSH_STEP)], env=full_env, capture_output=True, text=True, cwd=tmp_path, check=False)
+
+
+def _head_line(result: subprocess.CompletedProcess) -> str:
+	lines = [line for line in result.stdout.splitlines() if line.startswith("AUTOFIX_PUSH_PR_HEAD ")]
+	assert len(lines) == 1, result.stdout
+	return lines[0]
+
+
+def test_push_head_follows_logs_synced(tmp_path: Path) -> None:
+	result = _run_push(tmp_path, heads=(OLD, NEW))
+	assert result.returncode == 0, result.stderr
+	assert _head_line(result) == f"AUTOFIX_PUSH_PR_HEAD pr=5 pushed={NEW} pr_head={NEW} branch_tip=not_read outcome=synced"
+	assert "::warning::AUTOFIX_PUSH_PR_HEAD" not in result.stdout
+	# The check writes nothing to GITHUB_ENV beyond the push's own line.
+	assert (tmp_path / "github_env").read_text().splitlines() == ["AUTOFIX_EDITS_PUSHED=true"]
+
+
+def test_push_head_stays_behind_logs_desync(tmp_path: Path) -> None:
+	result = _run_push(tmp_path, heads=(OLD,), remote_tip=NEW)
+	assert result.returncode == 0, result.stderr
+	assert _head_line(result) == f"AUTOFIX_PUSH_PR_HEAD pr=5 pushed={NEW} pr_head={OLD} branch_tip={NEW} outcome=desync"
+	assert "::warning::AUTOFIX_PUSH_PR_HEAD outcome=desync" in result.stdout
+	assert _pulls_calls(tmp_path) == 3
+
+
+def test_push_later_push_logs_superseded(tmp_path: Path) -> None:
+	result = _run_push(tmp_path, heads=(OTHER,), remote_tip=OTHER)
+	assert result.returncode == 0, result.stderr
+	assert _head_line(result) == f"AUTOFIX_PUSH_PR_HEAD pr=5 pushed={NEW} pr_head={OTHER} branch_tip={OTHER} outcome=superseded"
+	assert "::warning::AUTOFIX_PUSH_PR_HEAD" not in result.stdout
+
+
+def test_push_later_push_with_stale_head_is_still_desync(tmp_path: Path) -> None:
+	# The branch moved past our commit but the PR still records an older head.
+	result = _run_push(tmp_path, heads=(OLD,), remote_tip=OTHER)
+	assert result.returncode == 0, result.stderr
+	assert _head_line(result) == f"AUTOFIX_PUSH_PR_HEAD pr=5 pushed={NEW} pr_head={OLD} branch_tip={OTHER} outcome=desync"
+	assert "::warning::AUTOFIX_PUSH_PR_HEAD outcome=desync" in result.stdout
+
+
+def test_push_branch_tip_unreadable_is_desync_unknown(tmp_path: Path) -> None:
+	result = _run_push(tmp_path, heads=(OLD,), flags=("ls_remote_fails",))
+	assert result.returncode == 0, result.stderr
+	assert _head_line(result).endswith("branch_tip=unknown outcome=desync")
+
+
+def test_push_pulls_read_failing_is_read_failed(tmp_path: Path) -> None:
+	result = _run_push(tmp_path, flags=("pulls_fail",))
+	assert result.returncode == 0, result.stderr
+	assert _head_line(result) == f"AUTOFIX_PUSH_PR_HEAD pr=5 pushed={NEW} pr_head=unknown branch_tip=not_read outcome=read_failed"
+
+
+@pytest.mark.parametrize("value", ["false", "FALSE", "off", "0", "no"])
+def test_push_switch_off_reads_nothing(tmp_path: Path, value: str) -> None:
+	result = _run_push(tmp_path, heads=(OLD,), PR_HEAD_DESYNC_GUARD_ENABLED=value)
+	assert result.returncode == 0, result.stderr
+	assert "AUTOFIX_PUSH_PR_HEAD" not in result.stdout
+	assert _pulls_calls(tmp_path) == 0
+
+
+def test_push_without_the_helper_function_is_read_failed(tmp_path: Path) -> None:
+	# An old gh_helpers.sh (no gh_pr_head_wait) fails open.
+	support = tmp_path / "support"
+	result = _run_push(tmp_path, SUPPORT_SCRIPTS_DIR=str(tmp_path / "missing"))
+	assert support.exists()
+	assert result.returncode == 0, result.stderr
+	assert _head_line(result).endswith("outcome=read_failed")
+
+
+# ---------------------------------------------------------------------------
+# Sweep helpers
+# ---------------------------------------------------------------------------
+
+TG_STUBS = (
+	'tg_alert_configured() { return 0; }; '
+	# One line per alert: the message's own newline is flattened.
+	'tg_send_msg() { printf "%s|%s\\n" "${1//$\'\\n\'/ }" "$2" >> "${FAKE_GH_DIR}/alerts.log"; printf 123; }; '
+)
+
+
+def _sweep_helper(tmp_path: Path, call: str, *args: str, tg: bool = True, **env: str) -> subprocess.CompletedProcess:
+	script = f'source "{GH_HELPERS}"; source "{ROUND_CAP}"; {TG_STUBS if tg else ""}{call} "$@"'
+	return subprocess.run(["bash", "-c", script, "helper", *args], env=_env(tmp_path, **env),
+		capture_output=True, text=True, cwd=tmp_path, check=False)
+
+
+def _check(tmp_path: Path, *, tip: str = NEW, head_repo: str = "o/r", flags: tuple[str, ...] = (),
+		live: str = OLD, **env: str) -> subprocess.CompletedProcess:
+	(tmp_path / "branch_tip").write_text(tip + "\n", encoding="utf-8")
+	_heads(tmp_path, live)
+	_flags(tmp_path, *flags)
+	return _sweep_helper(tmp_path, "review_sweep_head_desync_check", "o/r", "5", "ai/issue-10120", OLD, head_repo, **env)
+
+
+def _ref_calls(tmp_path: Path) -> int:
+	return sum(1 for line in _lines(tmp_path, "calls.log") if "/git/ref/heads/" in line)
+
+
+def test_check_prints_the_branch_tip_on_desync(tmp_path: Path) -> None:
+	result = _check(tmp_path)
+	assert result.returncode == 0
+	assert result.stdout == NEW + "\n"
+	assert f"REVIEW_SWEEP_HEAD_DESYNC outcome=desync pr=#5 pr_head={OLD} branch_tip={NEW}" in result.stderr
+	assert _ref_calls(tmp_path) == 1
+	assert "repos/o/r/git/ref/heads/ai/issue-10120" in _lines(tmp_path, "calls.log")[0]
+
+
+def test_check_in_sync_prints_nothing(tmp_path: Path) -> None:
+	result = _check(tmp_path, tip=OLD)
+	assert result.stdout == ""
+	assert "outcome=in_sync" in result.stderr
+	assert _pulls_calls(tmp_path) == 0
+
+
+def test_check_stale_snapshot_live_head_at_tip_prints_nothing(tmp_path: Path) -> None:
+	# A normal push after the sweep's snapshot: the live head already follows.
+	result = _check(tmp_path, live=NEW)
+	assert result.stdout == ""
+	assert "REVIEW_SWEEP_HEAD_DESYNC outcome=in_sync reason=snapshot_stale pr=#5" in result.stderr
+	assert _pulls_calls(tmp_path) == 1
+
+
+def test_check_stale_snapshot_other_live_head_asks_for_a_recheck(tmp_path: Path) -> None:
+	# Snapshot head, live head and tip all differ: the caller skips this tick.
+	result = _check(tmp_path, live=OTHER)
+	assert result.stdout == "snapshot_stale\n"
+	assert "outcome=skipped reason=snapshot_stale" in result.stderr
+
+
+def test_check_desync_is_confirmed_by_two_live_reads(tmp_path: Path) -> None:
+	result = _check(tmp_path)
+	assert result.stdout == NEW + "\n"
+	assert _pulls_calls(tmp_path) == 2
+
+
+def test_check_head_catching_up_on_the_second_read_is_in_sync(tmp_path: Path) -> None:
+	(tmp_path / "branch_tip").write_text(NEW + "\n", encoding="utf-8")
+	_heads(tmp_path, OLD, NEW)
+	result = _sweep_helper(tmp_path, "review_sweep_head_desync_check", "o/r", "5", "ai/issue-10120", OLD, "o/r")
+	assert result.stdout == ""
+	assert "outcome=in_sync reason=snapshot_stale" in result.stderr
+	assert _pulls_calls(tmp_path) == 2
+
+
+def test_check_failed_live_head_read_prints_nothing(tmp_path: Path) -> None:
+	result = _check(tmp_path, flags=("pulls_fail",))
+	assert result.stdout == ""
+	assert "REVIEW_SWEEP_HEAD_DESYNC outcome=read_failed reason=pr_head pr=#5" in result.stderr
+
+
+def test_check_failed_read_prints_nothing(tmp_path: Path) -> None:
+	result = _check(tmp_path, flags=("ref_fails",))
+	assert result.returncode == 0
+	assert result.stdout == ""
+	assert "REVIEW_SWEEP_HEAD_DESYNC outcome=read_failed pr=#5" in result.stderr
+
+
+@pytest.mark.parametrize("head_repo", ["fork/r", ""])
+def test_check_fork_row_reads_nothing(tmp_path: Path, head_repo: str) -> None:
+	result = _check(tmp_path, head_repo=head_repo)
+	assert result.stdout == ""
+	assert "outcome=skipped reason=cross_repo" in result.stderr
+	assert _ref_calls(tmp_path) == 0
+
+
+def test_check_switch_off_reads_nothing(tmp_path: Path) -> None:
+	result = _check(tmp_path, PR_HEAD_DESYNC_GUARD_ENABLED="False")
+	assert result.stdout == ""
+	assert "outcome=skipped reason=disabled" in result.stderr
+	assert _ref_calls(tmp_path) == 0
+
+
+@pytest.mark.parametrize("ref", ["../x", "a..b", "a b", "x?y"])
+def test_check_rejects_unsafe_refs(tmp_path: Path, ref: str) -> None:
+	(tmp_path / "branch_tip").write_text(NEW, encoding="utf-8")
+	result = _sweep_helper(tmp_path, "review_sweep_head_desync_check", "o/r", "5", ref, OLD, "o/r")
+	assert result.stdout == ""
+	assert "outcome=skipped reason=invalid_input" in result.stderr
+	assert _ref_calls(tmp_path) == 0
+
+
+def _escalate(tmp_path: Path, *, labels: str = "[]", dry_run: str = "false", heads: tuple[str, ...] = (OLD,),
+		flags: tuple[str, ...] = (), tg: bool = True, **env: str) -> subprocess.CompletedProcess:
+	_heads(tmp_path, *heads)
+	_flags(tmp_path, *flags)
+	return _sweep_helper(tmp_path, "review_sweep_head_desync_escalate", "o/r", "5", OLD, NEW, labels, dry_run, tg=tg, **env)
+
+
+def _comment_body(tmp_path: Path) -> str:
+	comments = [json.loads(line) for line in _lines(tmp_path, "comments.log")]
+	assert len(comments) == 1
+	assert "repos/o/r/issues/5/comments" in comments[0]
+	return next(arg for arg in comments[0] if arg.startswith("body="))
+
+
+def test_escalate_refused_resync_parks_with_comment_label_and_one_alert(tmp_path: Path) -> None:
+	result = _escalate(tmp_path, flags=("update_branch_fails",))
+	assert result.returncode == 0
+	assert result.stdout == ""
+	puts = [json.loads(line) for line in _lines(tmp_path, "update_branch.log")]
+	assert len(puts) == 1 and "PUT" in puts[0] and f"expected_head_sha={NEW}" in puts[0]
+	body = _comment_body(tmp_path)
+	assert OLD in body and NEW in body
+	assert "did not move the pull request's recorded head to its branch tip" in body
+	assert body.rstrip().endswith(f"<!-- ai:review-head-desync:v1 pr_head={OLD} branch_tip={NEW} -->")
+	assert "ai:review-round-cap" not in body and "dispatched review rounds" not in body
+	assert "refused by GitHub" in body
+	labels = [json.loads(line) for line in _lines(tmp_path, "labels.log")]
+	# Through gh_api_retry --idempotent (it adds its own flags, such as -i).
+	assert len(labels) == 1
+	assert "repos/o/r/issues/5/labels" in labels[0] and "labels[]=ai:needs-human" in labels[0]
+	alerts = _lines(tmp_path, "alerts.log")
+	assert len(alerts) == 1 and OLD in alerts[0] and NEW in alerts[0] and alerts[0].endswith("|CRITICAL")
+	assert "REVIEW_SWEEP_HEAD_DESYNC outcome=escalated pr=#5" in result.stderr
+	assert "resync=refused alert=sent" in result.stderr
+
+
+def test_escalate_accepted_resync_with_moved_head_writes_nothing(tmp_path: Path) -> None:
+	# The fake accepts the PUT only with the branch tip as expected_head_sha.
+	(tmp_path / "update_branch_expected").write_text(NEW, encoding="utf-8")
+	result = _escalate(tmp_path, heads=(OLD, OTHER))
+	assert result.returncode == 0
+	assert result.stdout == "resynced\n"
+	assert f"outcome=resynced pr=#5 pr_head={OLD} branch_tip={NEW} pr_head_new={OTHER}" in result.stderr
+	assert len(_lines(tmp_path, "update_branch.log")) == 1
+	assert not _lines(tmp_path, "comments.log") and not _lines(tmp_path, "labels.log")
+	assert not _lines(tmp_path, "alerts.log")
+
+
+def test_escalate_accepted_resync_without_head_move_parks(tmp_path: Path) -> None:
+	result = _escalate(tmp_path, heads=(OLD,))
+	assert result.stdout == ""
+	assert "had not moved" in _comment_body(tmp_path)
+	assert "resync=not_confirmed" in result.stderr
+	assert _pulls_calls(tmp_path) == 3
+
+
+def test_escalate_already_labelled_makes_no_call(tmp_path: Path) -> None:
+	result = _escalate(tmp_path, labels='["ai:needs-human"]')
+	assert result.returncode == 0 and result.stdout == ""
+	assert "outcome=already_escalated" in result.stderr
+	assert not _lines(tmp_path, "calls.log")
+
+
+def test_escalate_dry_run_writes_nothing(tmp_path: Path) -> None:
+	result = _escalate(tmp_path, dry_run="true")
+	assert "outcome=dry_run" in result.stderr
+	assert not _lines(tmp_path, "calls.log")
+
+
+def test_escalate_resync_switch_off_sends_no_put(tmp_path: Path) -> None:
+	result = _escalate(tmp_path, PR_HEAD_DESYNC_RESYNC_ENABLED="off")
+	assert not _lines(tmp_path, "update_branch.log")
+	assert "not tried" in _comment_body(tmp_path)
+	assert "resync=disabled" in result.stderr
+
+
+def test_escalate_failed_comment_adds_no_label(tmp_path: Path) -> None:
+	result = _escalate(tmp_path, flags=("update_branch_fails", "comment_fails"))
+	assert "::warning::REVIEW_SWEEP_HEAD_DESYNC outcome=escalate_failed reason=comment_write" in result.stderr
+	assert not _lines(tmp_path, "labels.log") and not _lines(tmp_path, "alerts.log")
+
+
+def test_escalate_without_telegram_helpers_logs_helper_missing(tmp_path: Path) -> None:
+	result = _escalate(tmp_path, flags=("update_branch_fails",), tg=False)
+	assert "alert=helper_missing" in result.stderr
+
+
+# ---------------------------------------------------------------------------
+# Wiring and docs
+# ---------------------------------------------------------------------------
+
+
+def test_workflows_pass_the_switches_with_defaults() -> None:
+	guard = "PR_HEAD_DESYNC_GUARD_ENABLED: ${{ vars.PR_HEAD_DESYNC_GUARD_ENABLED || 'true' }}"
+	resync = "PR_HEAD_DESYNC_RESYNC_ENABLED: ${{ vars.PR_HEAD_DESYNC_RESYNC_ENABLED || 'true' }}"
+	review = REVIEW_WF.read_text(encoding="utf-8")
+	push_step = review[review.index("- name: Push all pending commits"):]
+	push_step = push_step[:push_step.index("run: |")]
+	assert guard in push_step
+	sweep = SWEEP_WF.read_text(encoding="utf-8")
+	assert guard in sweep and resync in sweep
+	assert 'head_repo: (.head.repo.full_name // ""),' in sweep
+	assert "reason=head_desync" in sweep
+	# The push script carries the default itself (CLAUDE.md §8).
+	assert '"${PR_HEAD_DESYNC_GUARD_ENABLED:-true}"' in PUSH_STEP.read_text(encoding="utf-8")
+
+
+def test_review_workflow_stays_under_the_contract_guard() -> None:
+	assert REVIEW_WF.stat().st_size < 430_000
+
+
+def test_readme_lists_both_switches() -> None:
+	text = README.read_text(encoding="utf-8")
+	assert "| `PR_HEAD_DESYNC_GUARD_ENABLED` |" in text
+	assert "| `PR_HEAD_DESYNC_RESYNC_ENABLED` |" in text
+
+
+def test_agents_fragment_registers_both_prefixes() -> None:
+	text = AGENTS_FRAGMENT.read_text(encoding="utf-8")
+	assert '<!-- agents: section="Stable log prefixes (contractual)" -->' in text
+	for prefix in ("AUTOFIX_PUSH_PR_HEAD", "REVIEW_SWEEP_HEAD_DESYNC"):
+		assert f"- `{prefix}`" in text
+		assert f"LOG_PREFIX.name={prefix}" in text
