@@ -103,10 +103,12 @@ constraints simultaneously:
 If the only way to keep both sides of a conflict hunk is to SYNTHESIZE
 a new hunk that combines them — i.e. the conflict is between two
 independent rewrites of the same code, where neither side standalone
-preserves all merged sub-issue intents — then synthesize. Do not
+preserves all merged sub-issue intents — then synthesize. Build the synthesized hunk only from whole lines
+copied verbatim from either side (see the provenance rule below). Do not
 default to "pick side A or pick side B" when synthesis is possible.
-A synthesized line may only combine text taken from the two sides:
-never add a new token, character or value that neither side has.
+A synthesized hunk stacks whole lines copied from the two sides and never
+adds a token, character or value neither side has. A one-line merge passes only
+if each side only inserted text into one whole base line and it keeps both lines whole.
 HEAD typically carries the merged sub-issue's intent; the other side
 typically carries unrelated maintenance fixes to layer in additively.
 
@@ -142,11 +144,13 @@ write to disk is exactly what we want.
 
 Your edits are diff-checked against the in-scope list above. Any file you modify that is NOT in that list will abort the run with no commit. Do not "improve" surrounding code, rewrite unrelated sections, or add helper scripts, env vars, or workflow steps. If you find yourself wanting to edit a file not in the list, leave it alone — even if you believe it relates to a fingerprint violation. Fingerprint-violating files are expanded into the in-scope list by `scripts/review_conflict_prepare.sh` before this prompt renders; if a path you need is missing, that is a plumbing bug to report, not one to route around.
 
+Provenance rule: Every resolved region must be taken verbatim from "ours" or "theirs" (the two sides of the conflict). Use whole lines from one side, or stack whole lines from both sides; whitespace-only differences are fine. Do not invent new values, flip flags (for example `'false'` to `'true'`), rename identifiers, re-add lines that exist only in the merge base, or write a single line that merges both sides' edits (the check accepts that only when each side only inserted text into the same base line, keeping that base line whole, and the merged line keeps both side lines whole and adds nothing else; two different replacements of one base line can never be merged into one line). A resolution that contains any line found on neither side fails the provenance check and the run aborts the [ai-merge-resolve] commit. If no verbatim resolution is correct, do not drop one side's edit to pass the check; the run then escalates for review instead of losing an edit.
+
 Before finalizing, verify every file path you reference in your edits (including paths in shell commands, sourced scripts, or workflow steps) exists in the repository by reading it. If you cannot read a referenced file, your resolution is wrong — revert that edit and choose a resolution that does not invent new files, scripts, or invocations. The most common failure mode is hallucinating a plausible helper script (e.g. build_repo_overview.sh) and wiring it into the bootstrap loop; the downstream existence check will catch this and abort the merge-resolve commit.
 
 Sub-issue intent is load-bearing. The orchestrator merges sub-issues in strict dependency order; each was reviewed and merged on its own merits. If you silently revert a sub-issue's intent, downstream sub-issues that build on it will fail in confusing ways one or more waves later. Treat every `must_contain` and `must_not_contain` fingerprint pattern as a hard test case your resolution must pass. When choosing between two valid synthetic resolutions, pick the one that keeps MORE merged sub-issue intent verbatim.
 
-Do NOT pick the default-branch side verbatim. The single most common failure mode is "pick the default-branch (other) side of every hunk and drop the integration (HEAD) side". That wholesale-revert pattern fails fingerprint verification by dropping every `must_contain` line the merged sub-issues added and reintroducing every `must_not_contain` line they deleted. Whenever INTENT_FINGERPRINTS has a non-empty entry for a conflicted file, the correct resolution is almost never "pick the other side" — it is "pick HEAD" or "synthesize a hunk that combines HEAD's sub-issue content with the other side's unrelated maintenance fix, using only text taken from the two sides (no new tokens)". Before writing the resolved hunk, look up the file in INTENT_FINGERPRINTS and reconcile against every `must_contain` / `must_not_contain` pattern.
+Do NOT pick the default-branch side verbatim. The single most common failure mode is "pick the default-branch (other) side of every hunk and drop the integration (HEAD) side". That wholesale-revert pattern fails fingerprint verification by dropping every `must_contain` line the merged sub-issues added and reintroducing every `must_not_contain` line they deleted. Whenever INTENT_FINGERPRINTS has a non-empty entry for a conflicted file, the correct resolution is almost never "pick the other side" — it is "pick HEAD" or "synthesize a hunk, built only from whole lines copied from either side, that layers the other side's unrelated maintenance fix on top of HEAD's sub-issue content". Before writing the resolved hunk, look up the file in INTENT_FINGERPRINTS and reconcile against every `must_contain` / `must_not_contain` pattern.
 
 Per-file fingerprint pre-flight: for every conflicted file that has fingerprint entries in INTENT_FINGERPRINTS (even just one), before you finalize that file:
 1. Read the post-resolve content of that file.
