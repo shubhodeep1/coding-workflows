@@ -18,8 +18,8 @@
 #      that passed the syntax check must not define the same top-level name
 #      twice (Python: `def`, `async def`, `class` directly in the module
 #      body; Bash: `name()` / `function name` at column 0, outside heredoc
-#      bodies; `@overload` and `@<f>.register` functions are not counted).
-#      PR #9442 kept
+#      bodies; `@overload` and singledispatch `@<f>.register` functions are
+#      not counted).  PR #9442 kept
 #      both sides' copies of `_base_deletion_superseding_commit`; the later
 #      one silently replaced the earlier one and the tests of the other side
 #      failed for hours.  A name already defined twice on a merge parent
@@ -234,6 +234,19 @@ HEREDOC_START = re.compile(
 	r"(?<!<)<<(?!<)(-?)[ \t]*(?:'([^'\n]+)'|\"([^\"\n]+)\"|\\?([A-Za-z_][A-Za-z0-9_.-]*))"
 )
 
+# One left-to-right pass over a line: a heredoc opener (groups 1-4), or a span
+# that cannot open one and is consumed whole (escaped character, quoted
+# string, `$(( ))` / `(( ))` arithmetic, trailing comment), so a `<<WORD`
+# inside `grep '<<EOF' f` or `$((1<<EOF))` queues no delimiter.
+SH_TOKEN = re.compile(
+	HEREDOC_START.pattern
+	+ r"|\\."
+	+ r"|'[^']*'"
+	+ r"|\"(?:[^\"\\]|\\.)*\""
+	+ r"|\$?\(\((?:[^()]|\([^()]*\))*\)\)"
+	+ r"|(?<![^ \t])#.*"
+)
+
 
 def sh_names(text, resolved):
 	"""Column-0 function names outside heredoc bodies.
@@ -259,20 +272,50 @@ def sh_names(text, resolved):
 		if match:
 			names.append(match.group(1) or match.group(2))
 		if not line.lstrip().startswith("#"):
-			for start in HEREDOC_START.finditer(line):
-				queue.append((start.group(1) == "-", start.group(2) or start.group(3) or start.group(4)))
+			for start in SH_TOKEN.finditer(line):
+				if start.group(1) is not None:
+					queue.append((start.group(1) == "-", start.group(2) or start.group(3) or start.group(4)))
 	if queue and resolved:
 		names.extend(m.group(1) or m.group(2) for m in map(SH_DEF.match, body) if m)
 	return names
 
 
-def repeatable(node):
-	"""`@overload` stubs and `@<f>.register` functions repeat a name on purpose."""
+def is_singledispatch(expr):
+	target = expr.func if isinstance(expr, ast.Call) else expr
+	ident = target.attr if isinstance(target, ast.Attribute) else getattr(target, "id", None)
+	return ident == "singledispatch"
+
+
+def dispatchers(tree):
+	"""Top-level names `@<f>.register` may extend: singledispatch functions
+	defined or assigned in this module, and names bound by `from ... import`
+	(an imported singledispatch function).  `import mod` names (for example
+	`atexit`) are not included, so `@atexit.register` duplicates still count.
+	"""
+	names = set()
+	for node in tree.body:
+		if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+			if any(map(is_singledispatch, node.decorator_list)):
+				names.add(node.name)
+		elif isinstance(node, ast.Assign) and isinstance(node.value, ast.Call) and is_singledispatch(node.value):
+			names.update(t.id for t in node.targets if isinstance(t, ast.Name))
+		elif isinstance(node, ast.ImportFrom):
+			names.update(alias.asname or alias.name for alias in node.names)
+	return names
+
+
+def repeatable(node, dispatch):
+	"""`@overload` / `@typing.overload` stubs and singledispatch `@<f>.register`
+	functions repeat a name on purpose; other registrars do not."""
 	for deco in node.decorator_list:
 		target = deco.func if isinstance(deco, ast.Call) else deco
-		ident = target.attr if isinstance(target, ast.Attribute) else getattr(target, "id", None)
-		if ident in ("overload", "register"):
+		if isinstance(target, ast.Name) and target.id == "overload":
 			return True
+		if isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name):
+			if target.attr == "overload" and target.value.id in ("typing", "typing_extensions"):
+				return True
+			if target.attr == "register" and target.value.id in dispatch:
+				return True
 	return False
 
 
@@ -283,11 +326,12 @@ def counts(mode, path, resolved=False):
 	seen = {}
 	if mode == "py":
 		tree = ast.parse(data, filename=path)
+		dispatch = dispatchers(tree)
 		names = [
 			node.name
 			for node in tree.body
 			if isinstance(node, ast.ClassDef)
-			or (isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and not repeatable(node))
+			or (isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and not repeatable(node, dispatch))
 		]
 	else:
 		names = sh_names(data.decode("utf-8", errors="replace"), resolved)

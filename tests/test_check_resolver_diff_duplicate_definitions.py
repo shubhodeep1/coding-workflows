@@ -309,6 +309,19 @@ def test_shell_heredoc_bodies_are_not_definitions(tmp_path: Path) -> None:
 	assert "file=scripts/x.sh names=one parents=head,merge_head" in result.stderr
 
 
+def test_false_heredoc_opener_closed_by_real_heredoc_is_rejected(tmp_path: Path) -> None:
+	"""A `<<EOF` in arithmetic or quotes opens no heredoc, even when a later real one closes on EOF."""
+	real = "cat <<EOF\nhello\nEOF\n"
+	dup = "one() {\n\techo theirs\n}\n"
+	for label, opener in (("arith", "EOF=0\nx=$((1<<EOF))\n"), ("quoted", "grep -q '<<EOF' f || true\n")):
+		repo, work = _setup(tmp_path / label)
+		_merge(repo, "scripts/x.sh", base=SH_BASE, ours=SH_OURS, theirs=SH_THEIRS)
+		resolved = SH_OURS + opener + dup + real
+		result = _check(repo, work, "scripts/x.sh", resolved)
+		assert result.returncode == 1, label + result.stdout + result.stderr
+		assert "reason=duplicate_definition file=scripts/x.sh names=one parents=head,merge_head" in result.stderr
+
+
 def test_overload_and_register_functions_pass(tmp_path: Path) -> None:
 	repo, work = _setup(tmp_path)
 	_merge(repo, "n.py", base=PY_BASE, ours=PY_OURS, theirs=PY_THEIRS)
@@ -331,6 +344,32 @@ def test_overload_and_register_functions_pass(tmp_path: Path) -> None:
 	result = _check(repo, work, "n.py", "import functools\n\n\n" + resolved)
 	assert result.returncode == 1, result.stdout + result.stderr
 	assert "file=n.py names=g" in result.stderr
+	# Registrars other than singledispatch (`atexit.register`, a registry
+	# object's `register`, `app.overload`) do not exempt a duplicate.
+	repo, work = _setup(tmp_path / "registrars")
+	_merge(repo, "n.py", base=PY_BASE, ours=PY_OURS, theirs=PY_THEIRS)
+	resolved = (
+		"import atexit\n\nregistry = object()\napp = object()\n\n\n"
+		"@atexit.register\ndef cleanup():\n\treturn 1\n\n\n"
+		"@atexit.register\ndef cleanup():\n\treturn 2\n\n\n"
+		"@registry.register\ndef hook():\n\treturn 1\n\n\n"
+		"@registry.register('x')\ndef hook():\n\treturn 2\n\n\n"
+		"@app.overload\ndef view():\n\treturn 1\n\n\n"
+		"@app.overload\ndef view():\n\treturn 2\n"
+	)
+	result = _check(repo, work, "n.py", resolved)
+	assert result.returncode == 1, result.stdout + result.stderr
+	assert "file=n.py names=cleanup,hook,view" in result.stderr
+	# An imported singledispatch function (`from ... import f`) still exempts.
+	repo, work = _setup(tmp_path / "imported")
+	_merge(repo, "n.py", base=PY_BASE, ours=PY_OURS, theirs=PY_THEIRS)
+	resolved = (
+		"from pkg.dispatch import render\n\n\n"
+		"@render.register\ndef _(x: int):\n\treturn 1\n\n\n"
+		"@render.register\ndef _(x: str):\n\treturn 2\n"
+	)
+	result = _check(repo, work, "n.py", resolved)
+	assert result.returncode == 0, result.stdout + result.stderr
 
 
 def test_clean_resolution_output_unchanged(tmp_path: Path) -> None:
