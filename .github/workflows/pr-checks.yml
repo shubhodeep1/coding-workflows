@@ -191,7 +191,7 @@ jobs:
     steps:
       - name: Checkout repository
         id: checkout
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           # Depth 2: the merge commit GitHub builds for the PR and its two
           # parents (the base tip and the PR head). The plan-archival group

@@ -153,7 +153,7 @@ jobs:
       id-token: write
     steps:
       - name: Checkout main
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: main
           fetch-depth: 1
@@ -222,7 +222,7 @@ jobs:
       cancel-in-progress: false
     steps:
       - name: Checkout stable (full history)
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: stable
           fetch-depth: 0

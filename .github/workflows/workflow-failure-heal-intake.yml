@@ -216,7 +216,7 @@ jobs:
           echo "GH_PAT_BUDGET phase=start workflow=workflow-failure-heal-intake job=intake remaining=${remaining} reset=${reset} used_in_job=unknown"
 
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           fetch-depth: 1
           token: ${{ secrets.GH_PAT }}
@@ -472,7 +472,7 @@ jobs:
       HEAL_SCOPE_RECOVERY_ENABLED: ${{ vars.HEAL_SCOPE_RECOVERY_ENABLED || 'true' }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           fetch-depth: 1
           persist-credentials: false
@@ -580,7 +580,7 @@ jobs:
           echo "GH_PAT_BUDGET phase=start workflow=workflow-failure-heal-intake job=recovery-scan remaining=${remaining} reset=${reset} used_in_job=unknown"
 
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           fetch-depth: 1
           token: ${{ secrets.GH_PAT }}
@@ -739,7 +739,7 @@ jobs:
           echo "GH_PAT_BUDGET phase=start workflow=workflow-failure-heal-intake job=heal-verify remaining=${remaining} reset=${reset} used_in_job=unknown"
 
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           fetch-depth: 1
           token: ${{ secrets.GH_PAT }}

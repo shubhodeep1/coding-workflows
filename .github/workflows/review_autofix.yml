@@ -573,7 +573,7 @@ jobs:
         # skip (#6743), which has its own kill switch.
         if: ${{ vars.REVIEW_FAILURE_FINGERPRINT_CAP_ENABLED != 'false' || inputs.force_rb_judge || github.event.inputs.force_rb_judge == 'true' }}
         continue-on-error: true
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: shubhodeep1/coding-workflows
           ref: ${{ steps.resolve_support.outputs.review_support_sha }}
@@ -617,7 +617,7 @@ jobs:
         id: checkout_retarget_helper
         if: ${{ vars.RETARGET_MERGED_BASE_ENABLED != 'false' }}
         continue-on-error: true
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: shubhodeep1/coding-workflows
           ref: ${{ steps.resolve_support.outputs.review_support_sha }}
@@ -651,7 +651,7 @@ jobs:
       - name: Checkout head-gate helper
         id: checkout_head_gate_helper
         continue-on-error: true
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: shubhodeep1/coding-workflows
           ref: ${{ steps.resolve_support.outputs.review_support_sha }}
@@ -905,7 +905,7 @@ jobs:
           echo "GH_PAT_BUDGET phase=start workflow=review_autofix job=post-merge-validate-dispatch remaining=${remaining} reset=${reset} used_in_job=unknown"
 
       - name: Checkout workflow support source
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: shubhodeep1/coding-workflows
           ref: ${{ needs.gate.outputs.review_support_sha }}
@@ -1001,7 +1001,7 @@ jobs:
           echo "GH_PAT_BUDGET phase=start workflow=review_autofix job=post-merge-force-poll remaining=${remaining} reset=${reset} used_in_job=unknown"
 
       - name: Checkout workflow support source
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: shubhodeep1/coding-workflows
           ref: ${{ needs.gate.outputs.review_support_sha }}
@@ -1150,7 +1150,7 @@ jobs:
       - name: Checkout merge-base freshness helper
         id: checkout_freshness_helper
         continue-on-error: true
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: shubhodeep1/coding-workflows
           ref: ${{ needs.gate.outputs.review_support_sha }}
@@ -1206,7 +1206,7 @@ jobs:
         # Same-repo heads only (the gate refuses fork heads), pinned to the
         # gate-observed SHA.
         if: ${{ needs.gate.outputs.det_skip_security_pass == 'true' }}
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: ${{ github.repository }}
           ref: ${{ needs.gate.outputs.head_sha }}
@@ -1811,7 +1811,7 @@ jobs:
           echo "GH_PAT_BUDGET phase=start workflow=review_autofix job=fingerprint-cap-block remaining=${remaining} reset=${reset} used_in_job=unknown"
 
       - name: Checkout workflow support source
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: shubhodeep1/coding-workflows
           ref: ${{ needs.gate.outputs.review_support_sha }}
@@ -2108,7 +2108,7 @@ jobs:
           df -B1 --output=avail,size / || true
 
       - name: Checkout repo
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           # Use the PR head SHA instead of the default merge ref
           # (refs/pull/<number>/merge). When the PR has merge conflicts,
@@ -2201,7 +2201,7 @@ jobs:
 
       - name: Checkout workflow support source
         id: checkout_support_source
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: shubhodeep1/coding-workflows
           ref: ${{ env.SCRIPT_REF }}

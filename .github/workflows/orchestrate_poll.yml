@@ -212,7 +212,7 @@ jobs:
       - name: Checkout workflow support source for gh retry
         id: checkout_pre_support_source
         continue-on-error: true
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: shubhodeep1/coding-workflows
           ref: ${{ env.SCRIPT_REF }}
@@ -223,7 +223,7 @@ jobs:
       - name: Checkout workflow support source fallback for gh retry
         if: ${{ steps.checkout_pre_support_source.outcome == 'failure' && env.SCRIPT_REF == 'stable' }}
         continue-on-error: true
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: shubhodeep1/coding-workflows
           ref: main
@@ -248,7 +248,7 @@ jobs:
       - name: Checkout workflow support source main snapshot for gh retry
         if: ${{ env.SCRIPT_REF == 'stable' }}
         continue-on-error: true
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: shubhodeep1/coding-workflows
           ref: main
@@ -622,7 +622,7 @@ jobs:
           lookup-only: true
 
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
           token: ${{ secrets.GH_PAT }}
@@ -774,7 +774,7 @@ jobs:
       - name: Checkout workflow support source
         continue-on-error: true
         id: checkout_support_source
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: shubhodeep1/coding-workflows
           ref: ${{ env.SCRIPT_REF }}
@@ -785,7 +785,7 @@ jobs:
       - name: Checkout workflow support source fallback
         if: ${{ steps.checkout_support_source.outcome == 'failure' && env.SCRIPT_REF == 'stable' }}
         continue-on-error: true
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: shubhodeep1/coding-workflows
           ref: main
@@ -811,7 +811,7 @@ jobs:
       - name: Checkout workflow support source main snapshot
         if: ${{ env.SCRIPT_REF == 'stable' }}
         continue-on-error: true
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: shubhodeep1/coding-workflows
           ref: main
@@ -2654,7 +2654,7 @@ jobs:
       cancel-in-progress: false
     steps:
       - name: Checkout coding-workflows
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -2756,14 +2756,14 @@ jobs:
       PLAN_AUTOPILOT_CODEX_MODEL: ${{ vars.PLAN_AUTOPILOT_CODEX_MODEL || '' }}
     steps:
       - name: Checkout repository for the plan audit
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           path: repo
           fetch-depth: 1
           persist-credentials: false
 
       - name: Checkout plan autopilot support
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: shubhodeep1/coding-workflows
           ref: ${{ needs.poll.outputs.plan_autopilot_support_ref }}

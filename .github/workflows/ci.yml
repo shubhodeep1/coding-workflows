@@ -177,7 +177,7 @@ jobs:
       ACTIONLINT_CACHE_DIR: /tmp/actionlint-cache
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           # Final-CI dispatch runs test the PR's merge ref (Phase 4); every
           # other event keeps the default ref.
@@ -723,7 +723,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           # Final-CI dispatch runs test the PR's merge ref (Phase 4); every
           # other event keeps the default ref.
@@ -1588,7 +1588,7 @@ jobs:
       # no further steps were moved. If budget-watch flags this job again, the
       # next fix must read that run's step timings before moving anything.
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           # Final-CI dispatch runs test the PR's merge ref (Phase 4); every
           # other event keeps the default ref.
@@ -1862,7 +1862,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           # Final-CI dispatch runs test the PR's merge ref (Phase 4); every
           # other event keeps the default ref.
@@ -2281,7 +2281,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           # Final-CI dispatch runs test the PR's merge ref (Phase 4); every
           # other event keeps the default ref.
@@ -3066,7 +3066,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           # Final-CI dispatch runs test the PR's merge ref (Phase 4); every
           # other event keeps the default ref.
@@ -4526,7 +4526,7 @@ jobs:
       CLAUDE_PARITY_PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           # Final-CI dispatch runs test the PR's merge ref (Phase 4); every
           # other event keeps the default ref.
@@ -5098,7 +5098,7 @@ jobs:
       contents: read
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           # Final-CI dispatch runs test the PR's merge ref (Phase 4); every
           # other event keeps the default ref.
@@ -5319,7 +5319,7 @@ jobs:
       # The merged tree, depth 3 (the merge, the update head and its two
       # parents), for the sync-quick check.
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: "${{ github.event_name == 'workflow_dispatch' && format('refs/pull/{0}/merge', inputs.pr_number) || '' }}"
           fetch-depth: 3
@@ -5407,7 +5407,7 @@ jobs:
       # Full history: the range runs from the last green base to this push.
       # The ref expression is empty here (push only); every worker job carries it.
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: "${{ github.event_name == 'workflow_dispatch' && format('refs/pull/{0}/merge', inputs.pr_number) || '' }}"
           fetch-depth: 0
@@ -5484,7 +5484,7 @@ jobs:
     steps:
       # The ref expression is empty here (push only); every worker job carries it.
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: "${{ github.event_name == 'workflow_dispatch' && format('refs/pull/{0}/merge', inputs.pr_number) || '' }}"
           fetch-depth: 1
@@ -5549,7 +5549,7 @@ jobs:
       issues: write
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
 
       - name: Check workflow sizes and CI job durations against their budgets
         env:
@@ -5611,7 +5611,7 @@ jobs:
       # merge's base and head parents.
       - name: Checkout the merged tree for the docs-only check
         if: inputs.docs_only == 'true'
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: "${{ format('refs/pull/{0}/merge', inputs.pr_number) }}"
           fetch-depth: 2
@@ -5741,7 +5741,7 @@ jobs:
       - name: Checkout the final CI status script
         if: always() && !cancelled()
         continue-on-error: true
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
           path: .ci-final-status
@@ -5791,7 +5791,7 @@ jobs:
       checks: read
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           # Trusted script from the default branch, not the PR head this run
           # tested; this job holds a write token.

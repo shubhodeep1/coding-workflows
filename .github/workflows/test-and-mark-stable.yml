@@ -347,7 +347,7 @@ jobs:
       version: ${{ steps.resolve.outputs.version }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           # The dispatched commit, not the branch name: the branch may move
           # while this run is queued, and every job must test the same commit
@@ -705,7 +705,7 @@ jobs:
       # checkout is left in place (idempotent re-checkout against
       # `ref: main`).
       - name: Checkout repository (early — needed by analyser & cleanup on early failure)
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: main
 
@@ -738,7 +738,7 @@ jobs:
       # never from the main checkout above, and copied to RUNNER_TEMP so they
       # live outside the workspace that the later Phase 5 re-checkout cleans.
       - name: Checkout release-gate step scripts
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
           path: .stable-e2e-step-src
@@ -2249,7 +2249,7 @@ jobs:
 
       # ── Phase 5: Orchestrator script integration test ──────────
       - name: Checkout repository for integration tests
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: main
 
@@ -3323,7 +3323,7 @@ jobs:
         leg: [orchestrate-poll, unit-tests]
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           # The dispatched commit, not the branch name: the branch may move
           # while this run is queued, and every job must test the same commit
@@ -3784,7 +3784,7 @@ jobs:
 
       # Required for the run-soft-error-analyzer composite action below.
       - name: Checkout repository (for soft-error analyser)
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: main
           fetch-depth: 1
@@ -3997,7 +3997,7 @@ jobs:
 
       # Required for the run-soft-error-analyzer composite action below.
       - name: Checkout repository (for soft-error analyser)
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: main
           fetch-depth: 1
@@ -4407,7 +4407,7 @@ jobs:
       # the action invokes scripts/analyze_soft_errors.py from the repo
       # checkout root.
       - name: Checkout repository (for soft-error analyser)
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: main
           fetch-depth: 1
@@ -4879,7 +4879,7 @@ jobs:
 
       # Required for the run-soft-error-analyzer composite action below.
       - name: Checkout repository (for soft-error analyser)
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: main
           fetch-depth: 1
@@ -5077,7 +5077,7 @@ jobs:
 
       # Required for the run-soft-error-analyzer composite action below.
       - name: Checkout repository (for soft-error analyser)
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: main
           fetch-depth: 1
@@ -5439,7 +5439,7 @@ jobs:
 
       # Required for the run-soft-error-analyzer composite action below.
       - name: Checkout repository (for soft-error analyser)
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: main
           fetch-depth: 1
@@ -5930,7 +5930,7 @@ jobs:
           fi
 
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           # The dispatched commit, not the branch name: the branch may move
           # while this run is queued, and every job must test the same commit
@@ -6101,7 +6101,7 @@ jobs:
       cancel-in-progress: false
     steps:
       - name: Checkout source branch
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           # The dispatched commit, not the branch name: the branch may move
           # while the test jobs run, and only the dispatched commit was tested.
@@ -6915,7 +6915,7 @@ jobs:
         id: checkout_repo
         if: always()
         continue-on-error: true
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           fetch-depth: 1
 

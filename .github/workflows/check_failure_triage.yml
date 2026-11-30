@@ -309,7 +309,7 @@ jobs:
         # Historical mode only: a closed PR's head may no longer be fetchable.
         # Normal mode evaluates to false and fails on a checkout error as before.
         continue-on-error: ${{ inputs.historical_run_id != '' }}
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: ${{ inputs.head_sha || github.sha }}
           fetch-depth: 1
@@ -318,7 +318,7 @@ jobs:
 
       - name: Checkout default-branch fallback (historical mode)
         if: ${{ inputs.historical_run_id != '' && steps.checkout_pr_head.outcome == 'failure' }}
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
           fetch-depth: 1
@@ -335,7 +335,7 @@ jobs:
         id: checkout_default_branch_tree
         if: ${{ inputs.historical_run_id == '' && github.event.repository.default_branch != '' && (vars.CHECK_TRIAGE_PR_BRANCH_ROUTING_ENABLED || 'false') == 'true' && (vars.CHECK_TRIAGE_TARGET_FILES_GUARD_ENABLED || 'true') != 'false' }}
         continue-on-error: true
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.event.repository.default_branch }}
           path: .codex-triage-default-branch
@@ -411,7 +411,7 @@ jobs:
       - name: Checkout workflow support source
         id: checkout_support_source
         continue-on-error: true
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: shubhodeep1/coding-workflows
           ref: ${{ env.SCRIPT_REF }}
@@ -422,7 +422,7 @@ jobs:
 
       - name: Checkout workflow support source fallback
         if: ${{ steps.checkout_support_source.outcome == 'failure' && env.SCRIPT_REF == 'stable' }}
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: shubhodeep1/coding-workflows
           ref: main

@@ -103,7 +103,7 @@ jobs:
             "${GITHUB_REPOSITORY}" "${WORKFLOW_HEAL_ISSUE_NUMBER}" "${WORKFLOW_HEAL_LABEL}" "${WORKFLOW_HEAL_IS_PULL_REQUEST}"
 
       - name: Checkout repository (wrapper pins)
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           fetch-depth: 1
           token: ${{ secrets.GH_PAT }}
@@ -157,7 +157,7 @@ jobs:
       - name: Checkout workflow support source
         id: checkout_support_source
         continue-on-error: true
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: shubhodeep1/coding-workflows
           ref: ${{ env.SCRIPT_REF }}
@@ -168,7 +168,7 @@ jobs:
 
       - name: Checkout workflow support source fallback
         if: ${{ steps.checkout_support_source.outcome == 'failure' && env.SCRIPT_REF == 'stable' }}
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: shubhodeep1/coding-workflows
           ref: main

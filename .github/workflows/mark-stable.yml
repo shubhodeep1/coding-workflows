@@ -140,7 +140,7 @@ jobs:
       version: ${{ steps.resolve.outputs.version }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ needs.source.outputs.branch }}
           fetch-depth: 0
@@ -291,7 +291,7 @@ jobs:
     timeout-minutes: 135
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: ${{ needs.source.outputs.branch }}
 
@@ -678,7 +678,7 @@ jobs:
           fi
 
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: ${{ needs.source.outputs.branch }}
           fetch-depth: 0
@@ -782,7 +782,7 @@ jobs:
       cancel-in-progress: false
     steps:
       - name: Checkout source branch
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           # The dispatched commit, not the branch name: the branch may move
           # while the test jobs run, and only the dispatched commit was tested.
