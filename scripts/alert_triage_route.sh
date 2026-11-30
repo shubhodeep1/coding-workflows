@@ -51,7 +51,7 @@
 # Log lines (stdout, stable prefixes ALERT_TRIAGE and ALERT_TRIAGE_FLEET):
 #   ALERT_TRIAGE_FLEET outcome=release_regression|fleet_environmental fleet=<key12> repos=<n> lead=<fp12> reason=<token>
 #   ALERT_TRIAGE hotfix_scan skip reason=disabled|no_inbox|nothing_pending
-#   ALERT_TRIAGE hotfix_scan kind=main_merged|stable_merged|gate_result pr=<n> outcome=sent|failed|skipped_dry_run|ok|abandoned|gate_missing|invalid_record
+#   ALERT_TRIAGE hotfix_scan kind=main_merged|stable_merged|gate_result pr=<n> outcome=sent|failed|skipped_dry_run|ok|abandoned|gate_missing|invalid_record [tip_moved=true]
 #   ALERT_TRIAGE skip reason=no_inbox|no_records
 #   ALERT_TRIAGE prepare records= groups= tracked= capped= model_groups= list_calls= evidence_gets=
 #   ALERT_TRIAGE diagnose fp=<fp12> outcome=ok|engine_failed|parse_failed|timeout|deadline
