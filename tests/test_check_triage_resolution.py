@@ -1432,7 +1432,19 @@ def test_final_ci_dispatch_run_binds_on_the_trusted_head_and_pr_branch(tmp_path,
 	assert result["check_name"] == FINAL_CI_RUN_NAME
 
 
+def test_final_ci_dispatch_run_binds_on_display_title_with_workflow_name(tmp_path, monkeypatch):
+	# GitHub's documented payload: `name` is the workflow name (`CI`, also the
+	# issue header's check name) and the run-name is `display_title`.
+	run = _final_ci_run(name="CI", display_title=FINAL_CI_RUN_NAME)
+	result, rc, _ = _gate(tmp_path, monkeypatch, issue=_issue(), routes=_final_ci_routes(run))
+	assert rc == 0 and result["status"] == "resolved", result
+	assert result["path"] == "merged" and result["evidence_sha"] == EVIDENCE_SHA
+
+
 @pytest.mark.parametrize("run, issue, pr", [
+	# Documented payload shape with a quick run or another PR number in display_title.
+	(_final_ci_run(name="CI", display_title=f"{FINAL_CI_RUN_NAME} [sync-quick]"), _issue(), None),
+	(_final_ci_run(name="CI", display_title=f"CI [pr:{PR + 1}]"), _issue(), None),
 	# Another workflow started by workflow_dispatch under the same run name.
 	(_final_ci_run(path=".github/workflows/other.yml@refs/heads/ai/issue-6937"), _final_ci_issue(), None),
 	# The run has no workflow path.
