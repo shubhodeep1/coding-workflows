@@ -412,7 +412,9 @@ def main(argv):
 			inherited = [e for e in inherited if e.get("file") != path]
 			base = entry.get("base") if entry.get("base") in STATUSES + ("not_run",) else "not_run"
 			note = NAMED_NOTE if moved or base == "fail" else NAMED_NOTE_FRESH.format(base)
-			excerpt = "\n".join(line for line in log_lines if path in line or (short and short in line))[-NAMED_LOG_CAP:]
+			# Whole-identifier match: test_a must not pick lines naming test_abc.
+			short_re = re.compile(r"(?<![A-Za-z0-9_])" + re.escape(short) + r"(?![A-Za-z0-9_])") if short else None
+			excerpt = "\n".join(line for line in log_lines if path in line or (short_re and short_re.search(line)))[-NAMED_LOG_CAP:]
 			if excerpt:
 				note += "\nFinal CI log lines naming this test:\n" + excerpt
 			for e in moved or [{"test": path, "names": []}]:
@@ -429,6 +431,9 @@ def main(argv):
 				result_path.write_text(json.dumps(result) + "\n", encoding="utf-8")
 			except OSError:
 				promoted = 0
+		elif promoted:
+			# Write skipped (symlinked or unreadable result.json): nothing persisted.
+			promoted = 0
 		state = "failed" if failed else ("incomplete" if not_run else "all_passed")
 		print(state, len(targets), failed, not_run, promoted)
 	return 0
