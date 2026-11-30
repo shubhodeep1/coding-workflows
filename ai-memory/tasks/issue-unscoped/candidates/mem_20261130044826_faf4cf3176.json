@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Done-check from the approved plan: `MovedPollGroupZero10375StepsContractTest`, `tests/test_ci_poll_test_sharding.py`, `tests/test_ci_job_split_contract.py`, and lint are acceptance checks.\n  expected_change_site: PR validation results for the listed tests and lint check\n  confidence=[5]\n  flagged_by: [google_gemini-3_1-flash-lite, openai_gpt-6-luna]\n  EVIDENCE: The PR description marks the test criteria `unmet` and lint `not run`, and the check-run snapshot shows a timed-out collection with 45 incomplete (queued) checks, so the acceptance checks are not verified. (minimax_minimax-m3 and z-ai_glm-5_3-flash noted this as gate status and not missing code.)\n- requirement: \"Move its slowest steps (see the run's step timings) into the CI job with the most headroom.\"\n  expected_change_site: `.github/workflows/ci.yml`, destination selection for \"Validation self-test unit tests\"\n  confidence=[4]\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The PR comments and changelog say the step timings of run 46301720001 could not be read and the destination was chosen by estimate, so the diff does not show that the moved step is among the slowest or that `tests-system-python (0)` has the most headroom.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\nTASK_GAP:\nRequirement: The PR acceptance table requires `MovedPollGroupZero10375StepsContractTest`, `tests/test_ci_poll_test_sharding.py`, `tests/test_ci_job_split_contract.py`, and lint to be verified; status remains \"not run\" until a gate runs it.\nExpected change site: PR validation results for the listed tests and lint check.\nEvidence of absence: The PR description still marks the test criteria `unmet` and lint `not run`, and the PR head check-runs show 45 incomplete jobs (queued), indicating the acceptance criteria have not yet been established as passing in CI.\nSEVERITY: MAJOR\nISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\nTASK_GAP:\nRequirement: \"Move its slowest steps (see the run's step timings) into the CI job with the most headroom.\"\nExpected change site: `.github/workflows/ci.yml`, the destination selection for \"Validation self-test unit tests.\"\nEvidence of absence: The PR comments and changelog state that run 46301720001's step timings could not be read and that the destination was selected by estimate. The diff therefore does not establish that the moved step is among the slowest or that `tests-system-python (0)` has the most headroom.\nSEVERITY: MAJOR\nISSUE_CONFIDENCE: 4\n\nTASK_GAP:\nRequirement: \"Done-check from the approved plan.\" The PR description lists `MovedPollGroupZero10375StepsContractTest`, `tests/test_ci_poll_test_sharding.py`, `tests/test_ci_job_split_contract.py`, and lint as acceptance checks.\nExpected change site: PR validation results for those tests and lint.\nEvidence of absence: The PR description marks the test criteria \"unmet\" and lint \"not run.\" The supplied check-run snapshot has a timed-out collection and 45 incomplete checks, so these acceptance checks are not verified.\nSEVERITY: MAJOR\nISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "c37cc09d44d8c820f9701240bfad6e4114a5afc2cf71b8c2df2e6d09bf5e9c37",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10379,
+    "run_id": "46336188220",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46336188220",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261130044826_faf4cf3176",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10379,
+    "run_id": "46336188220"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-11-30T04:48:26Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
