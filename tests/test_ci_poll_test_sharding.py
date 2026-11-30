@@ -2854,7 +2854,8 @@ class MovedPromote10248StepsContractTest(unittest.TestCase):
 # modules, and the stall-recovery PR-lookup step (68 tests, 40 subprocess
 # sites) was the job's largest step with no location registry. Both go to
 # orchestrate-poll group 1: the poll job has the only 30-minute budget and
-# group 1 had taken no new pinned step since #9966. If budget-watch flags
+# group 1's only new pinned step since #9966 is #10320's check-failure triage
+# step (unmeasured). If budget-watch flags
 # orchestrate-poll (1), rebalance from its step timings.
 PROMOTE_10355_SOURCE_JOB_ID = "tests-promote-stall-and-review"
 PROMOTE_10355_TARGET_GROUP = 1

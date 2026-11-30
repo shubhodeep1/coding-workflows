@@ -4328,9 +4328,10 @@ jobs:
       # 1, together with the promote-cycle step below. The run's step timings
       # were not readable, so the pick is an estimate from counts, not a
       # measurement: about 68 tests, 40 subprocess call sites and 2,300 lines,
-      # that job's largest step with no location registry. Group 1 had taken
-      # no new pinned step since #9966, and this job has the only 30-minute
-      # budget (budget-watch warns at 22m30s). If budget-watch flags
+      # that job's largest step with no location registry. Group 1's only
+      # new pinned step since #9966 is #10320's check-failure triage step
+      # (unmeasured), and this job has the only 30-minute budget
+      # (budget-watch warns at 22m30s). If budget-watch flags
       # orchestrate-poll (1), rebalance from its step timings. The test needs
       # no checkout history (both jobs check out at depth 1), Node or job-level
       # env. Name and body unchanged; only the group guard was added.
