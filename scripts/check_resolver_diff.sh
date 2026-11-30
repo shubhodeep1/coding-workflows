@@ -240,12 +240,18 @@ HEREDOC_START = re.compile(
 # inside `grep '<<EOF' f` or `$((1<<EOF))` queues no delimiter.  A comment
 # starts at a `#` after line start, a blank or a control-operator character
 # (`;`, `&`, `|`, `(`, `)`), as in `true;# <<EOF`.
+# Arithmetic bodies may nest balanced parentheses up to ARITH_DEPTH levels,
+# so `$(( ((a)+(1<<EOF)) ))` is consumed whole too.
+ARITH_DEPTH = 8
+ARITH_BODY = r"[^()]"
+for _ in range(ARITH_DEPTH):
+	ARITH_BODY = r"(?:[^()]|\(" + ARITH_BODY + r"*\))"
 SH_TOKEN = re.compile(
 	HEREDOC_START.pattern
 	+ r"|\\."
 	+ r"|'[^']*'"
 	+ r"|\"(?:[^\"\\]|\\.)*\""
-	+ r"|\$?\(\((?:[^()]|\([^()]*\))*\)\)"
+	+ r"|\$?\(\(" + ARITH_BODY + r"*\)\)"
 	+ r"|(?<![^ \t;&|()])#.*"
 )
 

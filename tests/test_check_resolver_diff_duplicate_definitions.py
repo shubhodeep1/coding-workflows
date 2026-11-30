@@ -318,6 +318,9 @@ def test_false_heredoc_opener_closed_by_real_heredoc_is_rejected(tmp_path: Path)
 		("quoted", "grep -q '<<EOF' f || true\n"),
 		("comment_after_operator", "true;# <<EOF\n"),
 		("comment_after_and", "true&&# <<EOF\n"),
+		("nested_arith", "a=1\nEOF=0\nx=$(( ((a)+(1<<EOF)) ))\n"),
+		("nested_arith_group", "EOF=0\ny=$(( ((1)) + (2<<EOF) ))\n"),
+		("deep_arith", "EOF=0\nz=$(( (((1)+((2)))<<EOF) ))\n"),
 	):
 		repo, work = _setup(tmp_path / label)
 		_merge(repo, "scripts/x.sh", base=SH_BASE, ours=SH_OURS, theirs=SH_THEIRS)
