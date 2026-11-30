@@ -6361,7 +6361,6 @@ sys.exit({rc})
 # before that). Since #10413 it runs in orchestrate-poll (1); the
 # SYSTEM_PYTHON_10375_* names stay for the history tests.
 SYSTEM_PYTHON_10375_TARGET_JOB_ID = "tests-system-python"
-SYSTEM_PYTHON_10375_GUARD_INDEX = 0
 SYSTEM_PYTHON_10375_SHARD_STEP = "System-Python test shard"
 VALIDATION_SELFTEST_10413_TARGET_GROUP = 1
 SYSTEM_PYTHON_10413_SOURCE_JOB_ID = "tests-system-python"
