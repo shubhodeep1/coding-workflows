@@ -5,13 +5,26 @@
   "entry_id": "processed_command_10433_7292592806_approved",
   "issue_number": 10433,
   "metadata": {
+    "branch": "ai/issue-10433",
+    "changed_files": [
+      "README.md",
+      "agents.d/10433-ci-budget-issue-step-timings.md",
+      "changelog.d/10433-ci-budget-issue-step-timings.md",
+      "scripts/ci_budget_watch.py",
+      "tests/test_ci_budget_watch.py"
+    ],
+    "issue_number": 10433,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/10433",
+    "pr_number": 10435,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/10435",
+    "run_attempt": "1",
+    "run_id": "46518143594",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/46518143594"
   },
   "run_attempt": 1,
   "run_id": "46518143594",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-11-30T22:04:12Z",
+  "status": "completed",
+  "timestamp": "2026-11-30T22:46:23Z",
   "workflow": "implement"
 }
