@@ -5,13 +5,34 @@
   "entry_id": "processed_command_10402_7274268704_approved",
   "issue_number": 10402,
   "metadata": {
+    "branch": "ai/issue-10402",
+    "changed_files": [
+      ".github/ai/label_contract.v1.json",
+      ".github/workflows/alert-self-fix.yml",
+      ".github/workflows/alert-triage.yml",
+      ".github/workflows/ci.yml",
+      "README.md",
+      "agents.d/alert-triage-phase6-fleet-routes.md",
+      "changelog.d/alert-triage-phase6-fleet-routes.md",
+      "scripts/alert_self_fix.sh",
+      "scripts/alert_triage.py",
+      "scripts/alert_triage_route.sh",
+      "scripts/label_helpers.sh",
+      "tests/test_alert_self_fix_stable_hotfix.py",
+      "tests/test_alert_triage_fleet.py"
+    ],
+    "issue_number": 10402,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/10402",
+    "pr_number": 10405,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/10405",
+    "run_attempt": "1",
+    "run_id": "46390942704",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/46390942704"
   },
   "run_attempt": 1,
   "run_id": "46390942704",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-11-30T10:03:50Z",
+  "status": "completed",
+  "timestamp": "2026-11-30T10:50:01Z",
   "workflow": "implement"
 }
