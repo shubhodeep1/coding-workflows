@@ -284,6 +284,10 @@
     "ai:verify-pending": {
       "color": "c5def5",
       "description": "Merged; waiting for the check after merge"
+    },
+    "ai:stable-hotfix": {
+      "color": "d93f0b",
+      "description": "Alert self-fix cherry-pick of a merged main fix onto stable (fleet outage)"
     }
   },
   "phase_groups": [

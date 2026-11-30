@@ -14,6 +14,16 @@ name: Alert Self-Fix
 #   PR labelled ai:alert-self-fix, records it on ai/alert-inbox and enables
 #   auto-merge (squash, head commit pinned). Logic: scripts/alert_self_fix.sh.
 #
+# stable hotfix (alert triage Phase 6, inputs `stable_hotfix` and
+#   `main_commit`, dispatched by alert triage for a fleet_environmental
+#   outage and again by its hourly hotfix-scan once the main fix merged):
+#   a commit already merged on the default branch is cherry-picked by the
+#   host onto stable (no editor: the engine steps run only when prepare
+#   outputs edit != 'false'; a conflict escalates), verified the same way,
+#   and opened as a PR to stable labelled ai:alert-self-fix and
+#   ai:stable-hotfix with auto-merge. One stable hotfix per fingerprint per
+#   24 hours. Break-glass never applies to it.
+#
 # break-glass (cron, only with vars.ALERT_TRIAGE_BREAK_GLASS_ENABLED == 'true',
 #   default off): posts ai-review/head-gate=success on a self-fix PR head only
 #   when all six conditions of scripts/alert_self_fix_break_glass.sh hold
@@ -45,6 +55,16 @@ name: Alert Self-Fix
         description: Alert triage diagnosis (compact JSON, at most 16 KiB)
         required: true
         type: string
+      stable_hotfix:
+        description: Stable hotfix lane (alert triage Phase 6); fingerprint is the fleet key
+        required: false
+        type: boolean
+        default: false
+      main_commit:
+        description: Commit already merged on the default branch to cherry-pick onto stable (stable_hotfix only)
+        required: false
+        type: string
+        default: ""
   schedule:
     - cron: '47 * * * *'
 
@@ -92,18 +112,20 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           ALERT_SELF_FIX_INPUT_FINGERPRINT: ${{ inputs.fingerprint }}
           ALERT_SELF_FIX_INPUT_DIAGNOSIS: ${{ inputs.diagnosis }}
+          ALERT_SELF_FIX_INPUT_STABLE_HOTFIX: ${{ inputs.stable_hotfix }}
+          ALERT_SELF_FIX_INPUT_MAIN_COMMIT: ${{ inputs.main_commit }}
           ALERT_SELF_FIX_DEFAULT_BRANCH: ${{ github.event.repository.default_branch || 'main' }}
         run: bash scripts/alert_self_fix.sh prepare
 
       - name: Install Codex CLI
-        if: steps.prepare.outputs.proceed == 'true'
+        if: steps.prepare.outputs.proceed == 'true' && steps.prepare.outputs.edit != 'false'
         continue-on-error: true
         uses: ./.github/actions/install-codex
         with:
           codex_version: ${{ vars.CODEX_VERSION || 'v0.171.0' }}
 
       - name: Create Codex config
-        if: steps.prepare.outputs.proceed == 'true'
+        if: steps.prepare.outputs.proceed == 'true' && steps.prepare.outputs.edit != 'false'
         continue-on-error: true
         env:
           ALERT_SELF_FIX_MODEL: ${{ vars.ALERT_SELF_FIX_MODEL || vars.WORKFLOW_EDITOR_MODEL || 'openai/gpt-6-sol' }}
@@ -117,21 +139,21 @@ jobs:
           echo "CODEX_HOME=$HOME/.codex" >> "$GITHUB_ENV"
 
       - name: Install Claude Code CLI
-        if: steps.prepare.outputs.proceed == 'true'
+        if: steps.prepare.outputs.proceed == 'true' && steps.prepare.outputs.edit != 'false'
         continue-on-error: true
         uses: ./.github/actions/install-claude
         with:
           config_path: .github/ai/claude_engine.json
 
       - name: Resolve Claude credential
-        if: steps.prepare.outputs.proceed == 'true'
+        if: steps.prepare.outputs.proceed == 'true' && steps.prepare.outputs.edit != 'false'
         continue-on-error: true
         uses: ./.github/actions/claude-pool-token
         with:
           config_path: .github/ai/claude_engine.json
 
       - name: Stage Claude engine support
-        if: steps.prepare.outputs.proceed == 'true'
+        if: steps.prepare.outputs.proceed == 'true' && steps.prepare.outputs.edit != 'false'
         continue-on-error: true
         run: |
           set -euo pipefail
@@ -147,7 +169,7 @@ jobs:
       # No GitHub token here: the editor runs in the credential-free sandbox.
       - name: Write the fix
         id: edit
-        if: steps.prepare.outputs.proceed == 'true'
+        if: steps.prepare.outputs.proceed == 'true' && steps.prepare.outputs.edit != 'false'
         env:
           ALERT_SELF_FIX_MODEL: ${{ vars.ALERT_SELF_FIX_MODEL || vars.WORKFLOW_EDITOR_MODEL || 'openai/gpt-6-sol' }}
           ALERT_SELF_FIX_EDITOR_TIMEOUT_SECS: ${{ vars.ALERT_SELF_FIX_EDITOR_TIMEOUT_SECS || '3600' }}

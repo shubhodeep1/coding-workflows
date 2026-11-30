@@ -3291,6 +3291,10 @@ only, both `false` by default) through `scripts/alert_inbox_capture.sh`:
 | `ALERT_TRIAGE_MAX_ALERTS` | `30` | Unprocessed inbox records read per alert triage run, oldest first |
 | `ALERT_TRIAGE_MAX_EVIDENCE_GETS` | `5` | GitHub GETs (jobs list and job log) alert triage spends on evidence per run, largest and oldest groups first |
 | `ALERT_TRIAGE_SELF_FIX_ENABLED` | `false` | Dispatch `alert-self-fix.yml` for a host-decided `pipeline_blocked` alert group; off (or the workflow missing) escalates instead |
+| `ALERT_TRIAGE_AUTO_ROLLBACK_ENABLED` | `false` | Alert triage Phase 6: a `release_regression` fleet outage dispatches `rollback-stable.yml` (previous release), at most once per 24 hours and only when `ai/stable-hold` reads inactive; off, capped or held escalates instead |
+| `ALERT_TRIAGE_STABLE_HOTFIX_ENABLED` | `false` | Alert triage Phase 6: a `fleet_environmental` outage dispatches `alert-self-fix.yml` with `stable_hotfix=true` (fix on `main`, cherry-pick PR to `stable` labelled `ai:stable-hotfix`, then the full `test-and-mark-stable.yml` gate), once per 24 hours per outage; also turns on the hourly hotfix scan. Off escalates instead |
+| `ALERT_TRIAGE_FLEET_MIN_REPOS` | `3` | Distinct consumer repositories reporting the same alert that make it a fleet group (minimum 2) |
+| `ALERT_TRIAGE_FLEET_WINDOW_MINUTES` | `120` | Window in which those repositories must report the alert for a fleet group |
 | `ALERT_TRIAGE_HEAL_STALL_HOURS` | `6` | An `ai:alert-triage` heal issue for the same fingerprint open longer than this makes the group `pipeline_blocked` |
 | `ALERT_TRIAGE_ISSUE_ESCALATE_HOURS` | `24` | Escalate (once) an `ai:alert-triage` issue open longer than this |
 | `ALERT_TRIAGE_PR_ESCALATE_HOURS` | `6` | Escalate (once) an `ai:alert-self-fix` pull request open longer than this |

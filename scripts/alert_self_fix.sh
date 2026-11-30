@@ -46,12 +46,31 @@
 #               captured into the inbox) with tokens only: fingerprint,
 #               stage, outcome, reason and run URL. Never model text.
 #
+# Stable hotfix lane (alert triage Phase 6, inputs `stable_hotfix` and
+# `main_commit`): prepare resolves a commit already merged on the default
+# branch (the `main_commit` input, else up to 3 hex tokens of the diagnosis's
+# proposed_fix, each proved through one compare GET to be a single-parent
+# commit on the default branch). None found: the normal main fix runs and its
+# self_fix/pr-<n>.json record gains `stable_hotfix: true` (the hourly
+# alert_triage_route.sh hotfix-scan re-dispatches with main_commit once it
+# merges). Found: one contents list checks the 24-hour cap
+# (stable_hotfix/claim-<fp>-<epoch>-<run>.json), a create-only claim is
+# written, the commit is cherry-picked (--no-commit) onto a worktree at the
+# stable tip as ai/alert-stable-hotfix-<fp8>-<run_id> (a conflict escalates
+# as cherry_pick_conflict; the model never sees it), the editor is skipped
+# (output edit=false), verify runs as usual and publish opens a PR to stable
+# labelled ai:alert-self-fix and ai:stable-hotfix, records
+# stable_hotfix/stable-pr-<m>.json (never self_fix/pr-<m>.json, so
+# break-glass never selects it) and enables auto-merge.
+#
 # Variables (every one has a default): ALERT_SELF_FIX_DEFAULT_BRANCH=main,
 # ALERT_SELF_FIX_EDITOR_TIMEOUT_SECS=3600, ALERT_SELF_FIX_GATE_TIMEOUT_MINUTES=20,
 # ALERT_SELF_FIX_MODEL=openai/gpt-6-sol, ALERT_SELF_FIX_STATE_DIR and
 # ALERT_SELF_FIX_TREE_DIR under $RUNNER_TEMP, ALERT_SELF_FIX_REMOTE_URL (this
 # repository on $GITHUB_SERVER_URL), ALERT_SELF_FIX_INPUT_FINGERPRINT and
-# ALERT_SELF_FIX_INPUT_DIAGNOSIS (empty: refused).
+# ALERT_SELF_FIX_INPUT_DIAGNOSIS (empty: refused),
+# ALERT_SELF_FIX_INPUT_STABLE_HOTFIX=false, ALERT_SELF_FIX_INPUT_MAIN_COMMIT
+# (empty), ALERT_SELF_FIX_STABLE_BRANCH=stable.
 #
 # Log lines (stdout, stable prefix ALERT_SELF_FIX):
 #   ALERT_SELF_FIX <stage> fp=<fp12> outcome=<token> [reason=<token>] [k=v]...
@@ -73,6 +92,9 @@ ASF_REMOTE_URL="${ALERT_SELF_FIX_REMOTE_URL:-${ASF_SERVER}/${ASF_SELF_REPO}.git}
 ASF_INBOX_BRANCH="ai/alert-inbox"
 ASF_LABEL="ai:alert-self-fix"
 ASF_DIAGNOSIS_MAX_BYTES=16384
+ASF_STABLE_BRANCH="${ALERT_SELF_FIX_STABLE_BRANCH:-stable}"
+ASF_HOTFIX_LABEL="ai:stable-hotfix"
+ASF_HOTFIX_CAP_SECS=86400
 export PYTHONDONTWRITEBYTECODE=1
 
 ASF_FP=""
@@ -111,6 +133,10 @@ if ! [[ "${ASF_DEFAULT_BRANCH}" =~ ^[A-Za-z0-9._/-]{1,100}$ ]] || [[ "${ASF_DEFA
 	printf 'ALERT_SELF_FIX error reason=bad_default_branch\n'
 	exit 1
 fi
+if ! [[ "${ASF_STABLE_BRANCH}" =~ ^[A-Za-z0-9._/-]{1,100}$ ]] || [[ "${ASF_STABLE_BRANCH}" == *..* ]]; then
+	printf 'ALERT_SELF_FIX error reason=bad_stable_branch\n'
+	exit 1
+fi
 
 # _asf_git_auth TOKEN ARGS — git with the token as an extra header through
 # GIT_CONFIG_* (never on argv, never logged) when the remote is https.
@@ -140,7 +166,7 @@ _asf_state()
 asf_prepare()
 {
 	local fp="${ALERT_SELF_FIX_INPUT_FINGERPRINT:-}" diagnosis="${ALERT_SELF_FIX_INPUT_DIAGNOSIS:-}"
-	local head="" pinned="${GITHUB_SHA:-}" prs="" branch="" heads="" rc=0
+	local head="" pinned="${GITHUB_SHA:-}" prs="" branch="" heads="" rc=0 main_commit="" resolved=""
 	rm -rf -- "${ASF_STATE_DIR}"
 	mkdir -p "${ASF_STATE_DIR}"
 	_asf_output "proceed=false"
@@ -182,6 +208,22 @@ json.dump(data, open(sys.argv[3], "w", encoding="utf-8"), sort_keys=True)
 		_asf_output "escalate=false"
 		return 0
 	fi
+	if [ "$(printf '%s' "${ALERT_SELF_FIX_INPUT_STABLE_HOTFIX:-false}" | tr '[:upper:]' '[:lower:]')" = "true" ]; then
+		main_commit="${ALERT_SELF_FIX_INPUT_MAIN_COMMIT:-}"
+		if [ -n "${main_commit}" ] && ! [[ "${main_commit}" =~ ^[0-9a-f]{40}$ ]]; then
+			_asf_fail prepare refused bad_main_commit
+		fi
+		resolved="$(_asf_resolve_main_commit "${main_commit}")" || resolved=""
+		if [ -n "${main_commit}" ] && [ "${resolved}" != "${main_commit}" ]; then
+			_asf_fail prepare refused main_commit_not_on_default
+		fi
+		if [ -n "${resolved}" ]; then
+			_asf_prepare_stable_hotfix "${fp}" "${resolved}"
+			return 0
+		fi
+		# No merged commit yet: fix main first; the record carries the lane.
+		printf '1\n' > "${ASF_STATE_DIR}/stable_hotfix"
+	fi
 	branch="ai/alert-self-fix-${fp:0:8}-${ASF_RUN_ID}"
 	heads="$(_asf_git_auth "${GITHUB_TOKEN:-}" -C "${ASF_REPO_ROOT}" ls-remote --heads "${ASF_REMOTE_URL}" "refs/heads/${branch}" 2>/dev/null)" || rc=$?
 	if [ "${rc}" -ne 0 ]; then
@@ -199,6 +241,118 @@ json.dump(data, open(sys.argv[3], "w", encoding="utf-8"), sort_keys=True)
 	printf '%s\n' "${pinned}" > "${ASF_STATE_DIR}/base_sha"
 	_asf_log prepare "outcome=ok branch=${branch}"
 	_asf_output "proceed=true"
+	_asf_output "edit=true"
+	_asf_output "branch=${branch}"
+	_asf_output "escalate=false"
+}
+
+# _asf_resolve_main_commit [MAIN_COMMIT] — print the full SHA of a commit
+# already merged on the default branch, or nothing. Candidates: MAIN_COMMIT,
+# else up to 3 hex tokens of the diagnosis's proposed_fix (model text: only
+# tokens are taken, and each must prove itself through one compare GET).
+_asf_resolve_main_commit()
+{
+	local given="${1:-}" candidate="" line="" status="" parents="" sha=""
+	local -a candidates=()
+	if [ -n "${given}" ]; then
+		candidates=("${given}")
+	else
+		while IFS= read -r candidate; do
+			[ -n "${candidate}" ] && candidates+=("${candidate}")
+		done < <(python3 -I -B -c '
+import json, re, sys
+try:
+	text = json.load(open(sys.argv[1], encoding="utf-8")).get("proposed_fix")
+except Exception:
+	text = ""
+seen = []
+for token in re.findall(r"\b[0-9a-fA-F]{7,40}\b", text if isinstance(text, str) else ""):
+	token = token.lower()
+	if re.search(r"[0-9]", token) and re.search(r"[a-f]", token) and token not in seen:
+		seen.append(token)
+print("\n".join(seen[:3]))
+' "${ASF_STATE_DIR}/diagnosis.json" 2>/dev/null)
+	fi
+	for candidate in "${candidates[@]}"; do
+		[[ "${candidate}" =~ ^[0-9a-f]{7,40}$ ]] || continue
+		line="$(GH_TOKEN="${GITHUB_TOKEN:-}" gh api "repos/${ASF_SELF_REPO}/compare/${candidate}...${ASF_DEFAULT_BRANCH}" \
+			--jq '[.status, (.base_commit.parents | length), .base_commit.sha] | @tsv' 2>/dev/null)" || continue
+		IFS=$'\t' read -r status parents sha <<< "${line}"
+		case "${status}" in ahead|identical) ;; *) continue ;; esac
+		if [ "${parents}" != "1" ] || ! [[ "${sha}" =~ ^[0-9a-f]{40}$ ]]; then
+			continue
+		fi
+		printf '%s\n' "${sha}"
+		return 0
+	done
+	return 1
+}
+
+# _asf_prepare_stable_hotfix FP SHA — the cap, the claim and the cherry-pick
+# onto a worktree at the stable tip. Never shown to the model.
+_asf_prepare_stable_hotfix()
+{
+	local fp="$1" sha="$2" names="" err="${ASF_STATE_DIR}/claims.err" name="" epoch=0 now=0 claim="${ASF_STATE_DIR}/claim.json" branch="" heads="" rc=0 stable_tip=""
+	now="$(date -u +%s)"
+	# Cap: one stable hotfix per fingerprint per 24 hours (one contents list;
+	# a missing folder is empty, any other failure fails closed).
+	if ! names="$(GH_TOKEN="${GITHUB_TOKEN:-}" gh api "repos/${ASF_SELF_REPO}/contents/stable_hotfix?ref=${ASF_INBOX_BRANCH}" --jq '.[].name' 2>"${err}")"; then
+		if grep -q 'HTTP 404' "${err}" 2>/dev/null; then
+			names=""
+		else
+			_asf_fail prepare failed claim_list_failed
+		fi
+	fi
+	while IFS= read -r name; do
+		if [[ "${name}" =~ ^claim-${fp}-([0-9]{1,12})-[0-9]{1,20}\.json$ ]]; then
+			epoch="$((10#${BASH_REMATCH[1]}))"
+			if [ $((now - epoch)) -lt "${ASF_HOTFIX_CAP_SECS}" ]; then
+				_asf_fail prepare refused hotfix_cap
+			fi
+		fi
+	done <<< "${names}"
+	branch="ai/alert-stable-hotfix-${fp:0:8}-${ASF_RUN_ID}"
+	heads="$(_asf_git_auth "${GITHUB_TOKEN:-}" -C "${ASF_REPO_ROOT}" ls-remote --heads "${ASF_REMOTE_URL}" "refs/heads/${branch}" 2>/dev/null)" || rc=$?
+	if [ "${rc}" -ne 0 ]; then
+		_asf_fail prepare failed ls_remote
+	fi
+	if [ -n "${heads}" ]; then
+		_asf_fail prepare refused branch_exists
+	fi
+	jq -n --arg fp "${fp}" --arg sha "${sha}" --arg run_id "${ASF_RUN_ID}" --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+		'{schema: "alert_stable_hotfix_claim.v1", fingerprint: $fp, main_commit: $sha, run_id: $run_id, claimed_at: $at}' > "${claim}"
+	asf_ledger_put "stable_hotfix/claim-${fp}-${now}-${ASF_RUN_ID}.json" "${claim}" || _asf_fail prepare failed claim_failed
+	if ! _asf_git_auth "${GITHUB_TOKEN:-}" -C "${ASF_REPO_ROOT}" fetch -q --no-tags --depth=2 "${ASF_REMOTE_URL}" \
+		"${sha}" "+refs/heads/${ASF_STABLE_BRANCH}:refs/remotes/alert-self-fix/stable" >/dev/null 2>&1; then
+		_asf_fail prepare failed fetch
+	fi
+	stable_tip="$(git -C "${ASF_REPO_ROOT}" rev-parse "refs/remotes/alert-self-fix/stable" 2>/dev/null)" || stable_tip=""
+	[[ "${stable_tip}" =~ ^[0-9a-f]{40}$ ]] || _asf_fail prepare failed fetch
+	# The worktree lives under RUNNER_TEMP and belongs to this job only.
+	rm -rf -- "${ASF_TREE}"
+	if ! git -C "${ASF_REPO_ROOT}" worktree add -q -b "${branch}" "${ASF_TREE}" "${stable_tip}" >/dev/null 2>&1; then
+		_asf_fail prepare failed worktree
+	fi
+	if ! git -C "${ASF_TREE}" cherry-pick --no-commit "${sha}" >/dev/null 2>&1; then
+		# A conflict escalates; nothing resolves it automatically. The reset
+		# only touches this job's own temp worktree.
+		git -C "${ASF_TREE}" cherry-pick --abort >/dev/null 2>&1 || git -C "${ASF_TREE}" reset -q --hard "${stable_tip}" >/dev/null 2>&1 || true
+		_asf_fail prepare conflict cherry_pick_conflict
+	fi
+	if git -C "${ASF_TREE}" diff --cached --quiet "${stable_tip}" 2>/dev/null; then
+		printf 'prepare skipped already_on_stable\n' > "${ASF_STATE_DIR}/last"
+		_asf_log prepare "outcome=skipped reason=already_on_stable"
+		_asf_output "escalate=false"
+		return 0
+	fi
+	printf '%s\n' "${branch}" > "${ASF_STATE_DIR}/branch"
+	printf '%s\n' "${stable_tip}" > "${ASF_STATE_DIR}/base_sha"
+	printf '%s\n' "${sha}" > "${ASF_STATE_DIR}/main_commit"
+	printf 'stable_hotfix\n' > "${ASF_STATE_DIR}/mode"
+	printf 'none\n' > "${ASF_STATE_DIR}/engine"
+	_asf_log prepare "outcome=ok branch=${branch} mode=stable_hotfix main_commit=${sha:0:12}"
+	_asf_output "proceed=true"
+	_asf_output "edit=false"
 	_asf_output "branch=${branch}"
 	_asf_output "escalate=false"
 }
@@ -442,7 +596,7 @@ print(status if status in ("pass", "fail", "unverified", "skipped", "timeout") e
 asf_ledger_put()
 {
 	local path="${1:-}" file="${2:-}" body="" err="" attempt=0
-	if ! [[ "${path}" =~ ^(self_fix|break_glass)/[A-Za-z0-9._-]{1,120}\.json$ ]] || [[ "${path}" == *..* ]] || [ ! -f "${file}" ]; then
+	if ! [[ "${path}" =~ ^(self_fix|break_glass|stable_hotfix)/[A-Za-z0-9._-]{1,120}\.json$ ]] || [[ "${path}" == *..* ]] || [ ! -f "${file}" ]; then
 		_asf_log ledger "outcome=failed reason=usage"
 		return 1
 	fi
@@ -476,12 +630,16 @@ asf_ledger_put()
 _asf_compose_body()
 {
 	local out="$1"
-	python3 -I -B - "${ASF_STATE_DIR}/diagnosis.json" "${out}" "${ASF_FP}" "${ASF_RUN_ID}" "${ASF_RUN_URL}" "${ASF_SELF_REPO}" "$(_asf_state engine || echo unknown)" <<'PY'
+	python3 -I -B - "${ASF_STATE_DIR}/diagnosis.json" "${out}" "${ASF_FP}" "${ASF_RUN_ID}" "${ASF_RUN_URL}" "${ASF_SELF_REPO}" "$(_asf_state engine || echo unknown)" \
+		"$(_asf_state main_commit || true)" "${ASF_STABLE_BRANCH}" <<'PY'
 import json
 import re
 import sys
 
 diagnosis_path, out, fp, run_id, run_url, repo, engine = sys.argv[1:8]
+# Phase 6 stable hotfix mode: the host-resolved main commit (40 hex) or "".
+main_commit = sys.argv[8] if len(sys.argv) > 8 and re.fullmatch(r"[0-9a-f]{40}", sys.argv[8]) else ""
+stable_branch = sys.argv[9] if len(sys.argv) > 9 else "stable"
 diagnosis = json.load(open(diagnosis_path, encoding="utf-8"))
 
 
@@ -518,11 +676,23 @@ def items(name):
 run_re = re.compile(r"\Ahttps://github\.com/" + re.escape(repo) + r"/actions/runs/[0-9]+(/job/[0-9]+)?\Z")
 refs = [run_url] + [item for item in diagnosis.get("evidence", []) if isinstance(item, str) and run_re.fullmatch(item)][:10]
 decisions = items("decisions")
+if main_commit:
+	header = [
+		f"<!-- alert-stable-hotfix:main_commit={main_commit} -->",
+		"",
+		f"Stable hotfix for fleet alert group `{fp[:12]}`: cherry-pick of commit `{main_commit}`, already merged on the default branch, onto `{stable_branch}` (alert triage plan Phase 6). Break-glass does not apply to this PR; once it merges, the hourly alert triage scan dispatches the full release gate.",
+	]
+	first_decision = "| 1 | Cherry-picked by the host (no model edit); verified by the credential-free pre-push affected-test gate before this PR opened. |"
+else:
+	header = [
+		"",
+		f"Alert self-fix for alert group `{fp[:12]}`, opened by the alert self-fix workflow (alert triage plan Phase 3).",
+	]
+	first_decision = f"| 1 | Engine: {engine}; verified by the credential-free pre-push affected-test gate before this PR opened. |"
 lines = [
 	f"<!-- alert-triage:fp={fp} -->",
 	f"<!-- alert-self-fix:run_id={run_id} -->",
-	"",
-	f"Alert self-fix for alert group `{fp[:12]}`, opened by the alert self-fix workflow (alert triage plan Phase 3).",
+	*header,
 	"",
 	"## Diagnosis",
 	"",
@@ -546,7 +716,7 @@ lines = [
 	"",
 	"| # | Decision |",
 	"|---|---|",
-	f"| 1 | Engine: {engine}; verified by the credential-free pre-push affected-test gate before this PR opened. |",
+	first_decision,
 	"| 2 | Auto-merge enabled (squash, head commit pinned); the normal review pipeline still gates the merge. |",
 	*(f"| {index} | {' '.join(decision.split()).replace('|', '/')} |" for index, decision in enumerate(decisions, start=3)),
 	"",
@@ -561,15 +731,39 @@ PY
 asf_publish()
 {
 	local branch="" base="" engine="" head="" body="${ASF_STATE_DIR}/pr_body.md" url="" pr="" pushed_at="" record="${ASF_STATE_DIR}/self_fix_record.json"
-	local author="codex-bot" lint_rc=0 put_rc=0 failed_reason=""
+	local author="codex-bot" lint_rc=0 put_rc=0 failed_reason="" mode="main" main_commit="" pr_base="${ASF_DEFAULT_BRANCH}" stable_hotfix=""
+	local commit_msg="" title="" record_path=""
+	local -a labels=(--label "${ASF_LABEL}")
 	branch="$(_asf_state branch)" || _asf_fail publish failed no_state
 	base="$(_asf_state base_sha)" || _asf_fail publish failed no_state
 	engine="$(_asf_state engine)" || engine="codex"
 	[ "${engine}" = "claude" ] && author="claude-bot"
+	mode="$(_asf_state mode)" || mode="main"
+	stable_hotfix="$(_asf_state stable_hotfix)" || stable_hotfix=""
+	commit_msg="alert-self-fix: group ${ASF_FP:0:12} (run ${ASF_RUN_ID})"
+	title="alert-self-fix: pipeline fix for alert group ${ASF_FP:0:12}"
+	record_path="self_fix/pr-%s.json"
+	if [ "${mode}" = "stable_hotfix" ]; then
+		main_commit="$(_asf_state main_commit)" || _asf_fail publish failed no_state
+		[[ "${main_commit}" =~ ^[0-9a-f]{40}$ ]] || _asf_fail publish failed no_state
+		author="alert-self-fix-bot"
+		pr_base="${ASF_STABLE_BRANCH}"
+		commit_msg="alert-stable-hotfix: group ${ASF_FP:0:12} (cherry picked from commit ${main_commit})"
+		title="alert-stable-hotfix: cherry-pick ${main_commit:0:12} onto ${ASF_STABLE_BRANCH} for alert group ${ASF_FP:0:12}"
+		labels+=(--label "${ASF_HOTFIX_LABEL}")
+		# Not self_fix/pr-<m>.json: break-glass ownership never matches it.
+		record_path="stable_hotfix/stable-pr-%s.json"
+		if [ -f "${ASF_SCRIPT_DIR}/label_helpers.sh" ]; then
+			(
+				# shellcheck disable=SC1091
+				source "${ASF_SCRIPT_DIR}/label_helpers.sh" && GH_TOKEN="${GH_TOKEN:-}" ensure_label_exists "${ASF_HOTFIX_LABEL}" "${ASF_SELF_REPO}"
+			) >/dev/null 2>&1 || true
+		fi
+	fi
 	[ -d "${ASF_TREE}" ] || _asf_fail publish failed no_worktree
 	git -C "${ASF_TREE}" add -A >/dev/null 2>&1 || _asf_fail publish failed stage
 	if ! git -C "${ASF_TREE}" -c user.name="${author}" -c user.email="${author}@users.noreply.invalid" \
-		commit -q --no-verify -m "alert-self-fix: group ${ASF_FP:0:12} (run ${ASF_RUN_ID})" >/dev/null 2>&1; then
+		commit -q --no-verify -m "${commit_msg}" >/dev/null 2>&1; then
 		_asf_fail publish failed commit
 	fi
 	head="$(git -C "${ASF_TREE}" rev-parse HEAD)"
@@ -585,8 +779,8 @@ asf_publish()
 	fi
 	pushed_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 	_asf_log publish "outcome=pushed branch=${branch} head=${head:0:12}"
-	if ! url="$(gh pr create --repo "${ASF_SELF_REPO}" --base "${ASF_DEFAULT_BRANCH}" --head "${branch}" \
-		--title "alert-self-fix: pipeline fix for alert group ${ASF_FP:0:12}" --body-file "${body}" --label "${ASF_LABEL}" 2>/dev/null)"; then
+	if ! url="$(gh pr create --repo "${ASF_SELF_REPO}" --base "${pr_base}" --head "${branch}" \
+		--title "${title}" --body-file "${body}" "${labels[@]}" 2>/dev/null)"; then
 		_asf_fail publish failed pr_create
 	fi
 	pr="$(printf '%s\n' "${url}" | sed -n 's#^.*/pull/\([0-9]\{1,10\}\)$#\1#p' | tail -n 1)"
@@ -595,12 +789,23 @@ asf_publish()
 	_asf_log publish "outcome=opened pr=${pr}"
 	# The ledger record proves to the break-glass scan that this workflow
 	# opened the PR and pushed exactly this head (plan D4).
-	jq -n --argjson pr "${pr}" --arg branch "${branch}" --arg head "${head}" --arg base "${base}" \
-		--arg run_id "${ASF_RUN_ID}" --arg fp "${ASF_FP}" --arg pushed_at "${pushed_at}" \
-		--slurpfile diagnosis "${ASF_STATE_DIR}/diagnosis.json" \
-		'{schema: "alert_self_fix_record.v1", pr: $pr, branch: $branch, head_sha: $head, base_sha: $base,
-		  run_id: $run_id, fingerprint: $fp, pushed_at: $pushed_at, diagnosis: $diagnosis[0]}' > "${record}"
-	asf_ledger_put "self_fix/pr-${pr}.json" "${record}" || put_rc=$?
+	if [ "${mode}" = "stable_hotfix" ]; then
+		jq -n --argjson pr "${pr}" --arg branch "${branch}" --arg head "${head}" --arg base "${base}" \
+			--arg run_id "${ASF_RUN_ID}" --arg fp "${ASF_FP}" --arg pushed_at "${pushed_at}" --arg main_commit "${main_commit}" \
+			'{schema: "alert_stable_hotfix_record.v1", pr: $pr, branch: $branch, head_sha: $head, base_sha: $base,
+			  run_id: $run_id, fingerprint: $fp, pushed_at: $pushed_at, main_commit: $main_commit}' > "${record}"
+	else
+		# stable_hotfix (Phase 6, optional field): the hourly hotfix-scan
+		# cherry-picks this PR's merge commit onto stable once it merges.
+		jq -n --argjson pr "${pr}" --arg branch "${branch}" --arg head "${head}" --arg base "${base}" \
+			--arg run_id "${ASF_RUN_ID}" --arg fp "${ASF_FP}" --arg pushed_at "${pushed_at}" --arg stable_hotfix "${stable_hotfix}" \
+			--slurpfile diagnosis "${ASF_STATE_DIR}/diagnosis.json" \
+			'{schema: "alert_self_fix_record.v1", pr: $pr, branch: $branch, head_sha: $head, base_sha: $base,
+			  run_id: $run_id, fingerprint: $fp, pushed_at: $pushed_at, diagnosis: $diagnosis[0]}
+			 + (if $stable_hotfix == "1" then {stable_hotfix: true} else {} end)' > "${record}"
+	fi
+	# shellcheck disable=SC2059  # record_path is one of two fixed formats above.
+	asf_ledger_put "$(printf "${record_path}" "${pr}")" "${record}" || put_rc=$?
 	[ "${put_rc}" -eq 0 ] || failed_reason="ledger_failed"
 	if GH_TOKEN="${GH_TOKEN:-}" gh pr merge "${pr}" --repo "${ASF_SELF_REPO}" --auto --squash --match-head-commit "${head}" >/dev/null 2>&1; then
 		_asf_log automerge "outcome=enabled pr=${pr}"
