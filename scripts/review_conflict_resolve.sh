@@ -760,7 +760,9 @@ _provenance_hunk_count=0
 _resolver_provenance_record_failure_reason()
 {
   local _rpnr_switch
-  _rpnr_switch="$(printf '%s' "${RESOLVER_PROVENANCE_NON_RETRYABLE_ENABLED:-true}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+  # Trim only leading/trailing whitespace so an interior-space value such as
+  # "t r u e" stays invalid (off + warning) instead of collapsing to "true".
+  _rpnr_switch="$(printf '%s' "${RESOLVER_PROVENANCE_NON_RETRYABLE_ENABLED:-true}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' | tr '[:upper:]' '[:lower:]')"
   case "${_rpnr_switch:-true}" in
     true) ;;
     false) return 0 ;;

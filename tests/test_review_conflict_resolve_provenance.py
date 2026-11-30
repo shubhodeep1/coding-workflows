@@ -463,9 +463,10 @@ _NON_RETRYABLE_LINE = "AUTOFIX_FAILURE_REASON=conflict_resolver_provenance_forei
 		("FALSE", None, "", False),
 		("yes", None, "", True),
 		("bogus", None, "", True),
+		("t r u e", None, "", True),
 		(None, "true", "", False),
 	],
-	ids=["unset", "empty", "true", "TRUE", "padded", "not_sync", "false", "FALSE", "yes", "bogus", "integration_sync"],
+	ids=["unset", "empty", "true", "TRUE", "padded", "not_sync", "false", "FALSE", "yes", "bogus", "interior_space", "integration_sync"],
 )
 def test_provenance_non_retryable_switch(tmp_path, switch, integration_sync, expected, warns):
 	env_file = tmp_path / "github_env"
