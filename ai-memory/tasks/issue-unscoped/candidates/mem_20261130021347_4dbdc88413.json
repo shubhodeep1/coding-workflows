@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"In the PR body, write Refs #10304, never an auto-close keyword.\"\n  expected_change_site: PR description (composed by the pipeline, not a repository file)\n  confidence=[5]\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, minimax_minimax-m3, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: PR description says \"Closes https://github.com/shubhodeep1/coding-workflows/issues/10352\" and has no `Refs #10304` line, changelog fragment changelog.d/10352-provenance-retry-state.md already ends with `Refs #10304`, no auto-close keyword targets tracking issue #10304, deferred because no file edit can fix the PR body. Severity NIT (all reviewers).\n- requirement: Forward the RESOLVER_PROVENANCE_RETRY_STATE_ENABLED repository variable into the review_autofix.yml workflow step (derived from a pass-1 finding, not named in the issue)\n  expected_change_site: .github/workflows/review_autofix.yml (resolver step env: block, around line 4729)\n  confidence=[5]\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite]\n  EVIDENCE: no hunk touches the workflow file, no reference to RESOLVER_PROVENANCE_RETRY_STATE_ENABLED in it, line 4729 forwards only RESOLVER_PROVENANCE_CHECK_ENABLED, the issue's files_touched grant excludes workflow YAML, changelog documents the limitation. Severity disagreement: anthropic_claude-sonnet-5_5 NIT, google_gemini-3_1-flash-lite MAJOR (highest is MAJOR).\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\nTASK_GAP:\nRequirement: \"In the PR body, write Refs #10304, never an auto-close keyword.\"\nExpected change site: the PR description, which the pipeline composes (not a repository file).\nEvidence of absence: PR description says \"Closes https://github.com/shubhodeep1/coding-workflows/issues/10352\" and has no `Refs #10304` line. The `Closes` targets sub-issue #10352, allowed by \u00a721. Changelog fragment ends with `Refs #10304`. Deferred in earlier rounds.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 3\n\nTASK_GAP:\nRequirement: forward the new switch to the resolver step (from the pass-1 finding, not the issue text).\nExpected change site: `env:` block of the resolver step in `.github/workflows/review_autofix.yml`, around line 4729.\nEvidence of absence: no hunk touches the workflow file; grep finds no reference to `RESOLVER_PROVENANCE_RETRY_STATE_ENABLED` there. Plan grant excludes workflow YAML; changelog states the limitation. Default-on behaviour unaffected.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\nTASK_GAP:\nRequirement: \"In the PR body, write Refs #10304, never an auto-close keyword.\"\nExpected change site: PR description (composed by the pipeline, not a repository file).\nEvidence of absence: PR description contains \"Closes https://github.com/shubhodeep1/coding-workflows/issues/10352\" but not \"Refs #10304\". Deferred because the PR description is not a repository file.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 5\n\nTASK_GAP:\nRequirement: \"Forward the RESOLVER_PROVENANCE_RETRY_STATE_ENABLED repository variable into the review_autofix.yml workflow step.\"\nExpected change site: .github/workflows/review_autofix.yml\nEvidence of absence: The workflow step does not map `RESOLVER_PROVENANCE_RETRY_STATE_ENABLED`. Known gap deferred because the workflow YAML was outside the approved `files_touched` list and the editor's infrastructure-protection rule forbids CI workflow edits.\nSEVERITY: MAJOR\nISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\nTASK_GAP:\nRequirement: \"In the PR body, write Refs #10304, never an auto-close keyword.\"\nExpected change site: PR description (the text rendered as the PR body on GitHub)\nEvidence of absence: PR description begins \"Automated implementation. Closes https://github.com/shubhodeep1/coding-workflows/issues/10352\" and contains no `Refs #10304` line. Changelog fragment `changelog.d/10352-provenance-retry-state.md` carries `Refs #10304`. `Closes #10352` targets the sub-issue, permitted under \u00a721.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 5\n\n(Also noted: no new defects from the LAST RUN DIFF; the changelog sentence is accurate against `.github/workflows/review_autofix.yml:4719-4767`, where line 4729 forwards `RESOLVER_PROVENANCE_CHECK_ENABLED` and not `RESOLVER_PROVENANCE_RETRY_STATE_ENABLED`.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\nTASK_GAP:\nRequirement: \"In the PR body, write Refs #10304, never an auto-close keyword.\"\nExpected change site: PR description.\nEvidence of absence: The PR description does not include `Refs #10304`. It references issue #10352 with \"Closes\"; no auto-close keyword targets #10304.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\nTASK_GAP:\nRequirement: \"In the PR body, write Refs #10304, never an auto-close keyword.\"\nExpected change site: This PR's description/body (composed by the implement pipeline, not a repository file).\nEvidence of absence: PR description reads \"Automated implementation. Closes https://github.com/shubhodeep1/coding-workflows/issues/10352\" and has no `Refs #10304` line. Changelog fragment ends with `Refs #10304` (changelog.d/10352-provenance-retry-state.md:2). `Closes #10352` targets the sub-issue, permitted by \u00a721. Deferred in five consecutive editor rounds.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 5\n\n(Also noted: no code findings; the changelog sentence was verified against scripts/review_conflict_resolve.sh:5114-5119 and :751-759 and `.github/workflows/review_autofix.yml:4729`.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "76732001f4844394ea80a5078ea7ce6cfa396a490ad852aad8f33d1a87a8484f",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10359,
+    "run_id": "46331638297",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46331638297",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261130021347_4dbdc88413",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10359,
+    "run_id": "46331638297"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-11-30T02:13:47Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
