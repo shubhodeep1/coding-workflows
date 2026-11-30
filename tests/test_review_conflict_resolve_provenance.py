@@ -15,6 +15,7 @@ in-progress conflicting merge.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -161,6 +162,7 @@ def _run_check(
 		+ "rc=0\n_verify_resolution_provenance || rc=$?\n"
 		+ "printf 'RC=%s HUNKS=%s\\n' \"${rc}\" \"${_provenance_hunk_count}\"\n"
 		+ "printf 'COMBINED=%s NEW=%s\\n' \"${_provenance_combined_count}\" \"${_provenance_combined_new_lines}\"\n"
+		+ "printf 'SKIPPED_DIGESTS=%s\\n' \"$(printf '%s' \"${_provenance_verify_skipped_digests:-}\" | tr '\\n' ',')\"\n"
 	)
 	proc = subprocess.run(["bash", "-c", program], cwd=repo, env=_env(env), capture_output=True, text=True)
 	assert proc.returncode == 0, proc.stderr
@@ -836,6 +838,14 @@ def test_provenance_prelude_renders_combined_rules_only_when_enabled():
 	assert "re-add lines that exist only in the merge base" in off.split("\n", 1)[0]
 
 
+def test_recheck_flag_is_reset_at_top_level():
+	# An inherited _provenance_recheck=1 must not silence the first check.
+	src = _src()
+	reset = src.index("\n_provenance_recheck=0\n")
+	assert reset < src.index("_verify_resolution_provenance()\n{")
+	assert "_provenance_recheck=0" not in _function("_verify_resolution_provenance")
+
+
 def test_combined_recheck_logs_no_second_decision(tmp_path):
 	# The gate's re-check (_provenance_recheck=1) still accepts, but the
 	# accepted region and decision lines are logged only by the first check.
@@ -856,6 +866,11 @@ def test_verify_reports_skipped_paths_to_the_gate(tmp_path):
 	proc, _report = _run_check(repo, ["blob.bin"], {"blob.bin": b"a\0invented\n"})
 	assert _result(proc) == (0, 0)
 	assert "reason=binary" in proc.stdout
+	# The gate compares skipped paths by identity: one sha256 per path, and
+	# the raw digest lines never reach the log.
+	digest = hashlib.sha256(b"blob.bin").hexdigest()
+	assert f"SKIPPED_DIGESTS={digest}," in proc.stdout
+	assert "PROVENANCE_SKIPPED_PATH_SHA" not in proc.stdout
 	src = _function("_verify_resolution_provenance")
 	assert '_provenance_verify_skipped_paths="${_vp_skipped}"' in src
 	failed_open = src.index('echo "Resolver provenance: outcome=skipped reason=verify_failed"')

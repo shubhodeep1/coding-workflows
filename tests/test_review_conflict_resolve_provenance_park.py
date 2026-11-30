@@ -152,7 +152,7 @@ def test_park_without_pr_number_skips_the_comment(tmp_path):
 
 def _run_combined_gate(
 	tmp: Path, status: str, reverify_rc: int = 0, reverify_count: int = 1,
-	extra: dict[str, str] | None = None, reverify_extra: str = "",
+	extra: dict[str, str] | None = None, reverify_extra: str = "", first_skipped: str = "",
 ) -> tuple[subprocess.CompletedProcess[str], dict[str, str]]:
 	env = _env(tmp, extra)
 	repo, _head, _base = _merging_repo(tmp, env)
@@ -165,7 +165,8 @@ def _run_combined_gate(
 		f"RESOLVER_COMBINED_COMMIT_MSG_FILE='{runtime / 'msg.txt'}'\n"
 		f"_resolver_prepush_gate_status='{status}'\n"
 		"_provenance_combined_count=1\n_provenance_combined_new_lines=1\n"
-		"_provenance_verify_skipped_paths=0\n"
+		f"_provenance_verify_skipped_paths={len(first_skipped.splitlines())}\n"
+		f"_provenance_verify_skipped_digests='{first_skipped}'\n"
 		"_verify_resolution_provenance()\n{\n  echo VERIFY_CALLED \"recheck=${_provenance_recheck:-0}\"\n"
 		f"  _provenance_combined_count={reverify_count}\n{reverify_extra}  return {reverify_rc}\n}}\n"
 		+ _function("_resolver_provenance_park")
@@ -242,6 +243,49 @@ def test_combined_head_with_an_unchecked_recheck_parks(tmp_path, reverify_extra)
 	assert proc.returncode == 1
 	assert "reason=reverify_failed" in proc.stdout and "reverify_strict" not in proc.stdout
 	assert f"AUTOFIX_FAILURE_REASON={REASON}" in Path(env["GITHUB_ENV"]).read_text(encoding="utf-8")
+
+
+DIGEST_A = "a" * 64 + "\n"
+DIGEST_B = "b" * 64 + "\n"
+
+
+@pytest.mark.parametrize(
+	"first,recheck_extra,count",
+	[
+		# The re-check still accepts a combined region but skipped one more path.
+		("", "  _provenance_verify_skipped_paths=1\n", 1),
+		# Same count, different path: caught by identity.
+		(DIGEST_A, f"  _provenance_verify_skipped_paths=1\n  _provenance_verify_skipped_digests='{DIGEST_B}'\n", 1),
+		(DIGEST_A, f"  _provenance_verify_skipped_paths=1\n  _provenance_verify_skipped_digests='{DIGEST_B}'\n", 0),
+	],
+	ids=["combined_left_newly_skipped", "combined_left_swapped_skip", "strict_swapped_skip"],
+)
+def test_combined_head_with_a_newly_skipped_path_parks(tmp_path, first, recheck_extra, count):
+	proc, env = _run_combined_gate(
+		tmp_path, "pass", reverify_rc=0, reverify_count=count, reverify_extra=recheck_extra, first_skipped=first,
+	)
+	assert proc.returncode == 1, proc.stdout + proc.stderr
+	assert "reason=reverify_failed" in proc.stdout and "reverify_strict" not in proc.stdout
+	assert "READY=" not in proc.stdout
+	assert f"AUTOFIX_FAILURE_REASON={REASON}" in Path(env["GITHUB_ENV"]).read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize(
+	"first,recheck_digests,count,ready",
+	[
+		(DIGEST_A, DIGEST_A, 1, "READY=true"),
+		(DIGEST_A + DIGEST_B, DIGEST_A, 1, "READY=true"),
+		(DIGEST_A, DIGEST_A, 0, "READY=false"),
+	],
+	ids=["same_skip_combined", "fewer_skips_combined", "same_skip_strict"],
+)
+def test_combined_head_with_the_same_or_fewer_skipped_paths_proceeds(tmp_path, first, recheck_digests, count, ready):
+	skipped = len(recheck_digests.splitlines())
+	extra = f"  _provenance_verify_skipped_paths={skipped}\n  _provenance_verify_skipped_digests='{recheck_digests}'\n"
+	proc, env = _run_combined_gate(tmp_path, "pass", reverify_rc=0, reverify_count=count, reverify_extra=extra, first_skipped=first)
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	assert ready in proc.stdout and "reverify_failed" not in proc.stdout
+	assert "AUTOFIX_FAILURE_REASON" not in Path(env["GITHUB_ENV"]).read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("rc,count", [(1, 0), (1, 1)])
@@ -364,3 +408,30 @@ def test_force_rb_judge_branch_skips_the_resolver_on_a_parked_head(tmp_path, new
 	cond_at = workflow.index("\n        if: ", step)
 	condition = workflow[cond_at:workflow.index("\n", cond_at + 1)]
 	assert "env.AUTOFIX_FORCE_RB_JUDGE_CONFLICT_SKIP != 'true'" in condition
+
+
+@pytest.mark.parametrize(
+	"decision,count,reason",
+	[
+		("count=1\nreason=conflict_resolver_combined_unverified\nnewest_reason=conflict_resolver_combined_unverified\n", "1", "conflict_resolver_combined_unverified"),
+		("count=x\nreason=conflict_resolver_combined_unverified\n", "0", ""),
+	],
+	ids=["forwarded", "parse_error_keeps_defaults"],
+)
+def test_force_rb_judge_branch_exports_the_same_head_cap_count_and_reason(tmp_path, decision, count, reason):
+	"""Issue #10387: a stall-poller dispatch bypasses the cap, but the resolver
+	still needs the same-head count and reason to park a second unverified gate."""
+	helper = tmp_path / "helper.py"
+	helper.write_text("import sys\nsys.stdout.write(" + repr(decision) + ")\n", encoding="utf-8")
+	program = (
+		"set -uo pipefail\n"
+		f"PR_NUMBER=42\npr_head_sha_gate={'a' * 40}\nfingerprint_cap_helper='{helper}'\n"
+		"FORCE_RB_JUDGE_CONFLICT_SKIP=false\nFINGERPRINT_CAP_REASON=''\nFINGERPRINT_CAP_COUNT=0\n"
+		"gate_fetch_marker_comments()\n{\n  gate_marker_fetch_state=ok\n  gate_marker_comments_file=/dev/null\n  gate_marker_author_login=bot\n}\n"
+		+ _frj_branch()
+		+ 'echo "CAP_COUNT=${FINGERPRINT_CAP_COUNT} CAP_REASON=${FINGERPRINT_CAP_REASON} SKIP=${FORCE_RB_JUDGE_CONFLICT_SKIP}"\n'
+	)
+	env = {key: value for key, value in os.environ.items() if key not in ("BASH_ENV", "ENV", "REVIEW_FORCE_RB_JUDGE_HOST_ONLY_SKIP_ENABLED")}
+	proc = subprocess.run(["bash", "-c", program], env=env, capture_output=True, text=True, check=False)
+	assert proc.returncode == 0, proc.stderr
+	assert f"CAP_COUNT={count} CAP_REASON={reason} SKIP=false" in proc.stdout

@@ -792,6 +792,9 @@ RESOLVER_COMBINED_COMMIT_MSG_FILE="${RUNTIME_DIR}/resolver_combined_commit_msg.t
 _provenance_combined_count=0
 _provenance_combined_new_lines=0
 _resolver_combined_commit_msg_ready=false
+# Only the gate's re-check sets this (as a local); a value inherited from the
+# environment must not silence the first check's accepted-region log lines.
+_provenance_recheck=0
 
 # Modify/delete stage context and in-loop unmerged-path check (issue #9886,
 # Phase 4 of docs/plans/pipeline-human-wait-elimination-plan.md). Before the
@@ -3156,6 +3159,10 @@ _verify_resolution_provenance()
   # take a fail-open return or a newly skipped path for a strict tree.
   _provenance_verify_failed_open=false
   _provenance_verify_skipped_paths=0
+  # One sha256 per skipped path, newline-separated: the gate compares which
+  # paths were skipped, not only how many.
+  _provenance_verify_skipped_digests=""
+  local _vp_skipped_digests=""
   _vp_enabled="$(printf '%s' "${RESOLVER_PROVENANCE_CHECK_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')"
   if [ "${_vp_enabled}" = "false" ] || [ "${_resolver_provenance_ready:-0}" != "1" ]; then
     return 0
@@ -3195,6 +3202,7 @@ _verify_resolution_provenance()
        "${RESOLVER_PROVENANCE_STAGES_DIR}/manifest.json" "${RESOLVER_PROVENANCE_REPORT_FILE}" "${_vp_union_flag}" \
        "${_vp_combined_flag}" "${_vp_budget}" "${_vp_combined_file}" "${_vp_rejected_file}" 2>/dev/null <<'PY'
 import difflib
+import hashlib
 import json
 import os
 import re
@@ -3742,6 +3750,9 @@ print(f"PROVENANCE_TOTAL_HUNKS={total}")
 print(f"PROVENANCE_COMBINED_REGIONS={combined_total if not total else 0}")
 print(f"PROVENANCE_COMBINED_NEW_LINES={combined_new_total if not total else 0}")
 print(f"PROVENANCE_SKIPPED_PATHS={len(SKIPPED_PATHS)}")
+# Digests, not paths: stdout reaches the log, and a hex token needs no escaping.
+for skipped_path in sorted(set(SKIPPED_PATHS)):
+	print("PROVENANCE_SKIPPED_PATH_SHA=" + hashlib.sha256(str(skipped_path).encode("utf-8", "surrogateescape")).hexdigest())
 PY
 )" || _vp_rc=$?
   while IFS= read -r _vp_line; do
@@ -3751,6 +3762,11 @@ PY
       PROVENANCE_COMBINED_REGIONS=*) _vp_comb="${_vp_line#PROVENANCE_COMBINED_REGIONS=}" ;;
       PROVENANCE_COMBINED_NEW_LINES=*) _vp_comb_new="${_vp_line#PROVENANCE_COMBINED_NEW_LINES=}" ;;
       PROVENANCE_SKIPPED_PATHS=*) _vp_skipped="${_vp_line#PROVENANCE_SKIPPED_PATHS=}" ;;
+      PROVENANCE_SKIPPED_PATH_SHA=*)
+        if [[ "${_vp_line#PROVENANCE_SKIPPED_PATH_SHA=}" =~ ^[0-9a-f]{64}$ ]]; then
+          _vp_skipped_digests+="${_vp_line#PROVENANCE_SKIPPED_PATH_SHA=}"$'\n'
+        fi
+        ;;
     esac
   done <<< "${_vp_out}"
   if [ "${_vp_rc}" -ne 0 ] || ! [[ "${_vp_total}" =~ ^[0-9]+$ ]]; then
@@ -3761,6 +3777,7 @@ PY
   fi
   [[ "${_vp_skipped}" =~ ^[0-9]+$ ]] || _vp_skipped=0
   _provenance_verify_skipped_paths="${_vp_skipped}"
+  _provenance_verify_skipped_digests="${_vp_skipped_digests}"
   _provenance_hunk_count="${_vp_total}"
   if [ "${_vp_total}" -gt 0 ]; then
     return 1
@@ -3929,6 +3946,7 @@ _resolver_combined_resolution_gate()
   local _cg_rows="${RUNTIME_DIR}/resolver_provenance_combined_rejected.tsv"
   local _cg_path _cg_start _cg_end _cg_rest _cg_skipped="${_provenance_verify_skipped_paths:-0}"
   local _cg_prior_count="${GATE_FINGERPRINT_CAP_COUNT:-0}"
+  local _cg_skipped_digests="${_provenance_verify_skipped_digests:-}" _cg_digest _cg_newly_skipped=false
   _resolver_combined_commit_msg_ready=false
   [[ "${_cg_skipped}" =~ ^[0-9]+$ ]] || _cg_skipped=0
   [[ "${_cg_prior_count}" =~ ^[0-9]+$ ]] || _cg_prior_count=0
@@ -3954,12 +3972,24 @@ _resolver_combined_resolution_gate()
     elif [ "${_provenance_verify_failed_open:-false}" = "true" ]; then
       # Fail-open return (verify_failed): the tree was not re-checked.
       _cg_reason="reverify_failed"
-    elif [ "${_provenance_combined_count:-0}" -le 0 ]; then
+    else
+      # A path the first check read is now missing, a symlink, binary or too
+      # large, so its regions were not re-checked. Checked whatever the
+      # combined count, and by path identity (digest), so an equal count
+      # with a different skipped path is caught too.
       if [ "${_provenance_verify_skipped_paths:-0}" -gt "${_cg_skipped}" ] 2>/dev/null; then
-        # A path the first check read is now missing, a symlink, binary or
-        # too large, so its regions were not re-checked.
+        _cg_newly_skipped=true
+      fi
+      while IFS= read -r _cg_digest; do
+        [ -n "${_cg_digest}" ] || continue
+        if ! grep -Fxq -- "${_cg_digest}" <<< "${_cg_skipped_digests}"; then
+          _cg_newly_skipped=true
+          break
+        fi
+      done <<< "${_provenance_verify_skipped_digests:-}"
+      if [ "${_cg_newly_skipped}" = "true" ]; then
         _cg_reason="reverify_failed"
-      else
+      elif [ "${_provenance_combined_count:-0}" -le 0 ]; then
         echo "RESOLVER_PROVENANCE_COMBINED outcome=rejected regions=${_cg_regions} new_lines=${_cg_new} reason=reverify_strict"
         return 0
       fi

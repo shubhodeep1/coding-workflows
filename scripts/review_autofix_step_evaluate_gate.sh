@@ -1037,6 +1037,16 @@ if [ "${SHOULD_RUN}" = "true" ] \
         frj_count="$(printf '%s\n' "${frj_decision}" | awk -F= '$1 == "count" { print $2 }' | tail -n 1)"
         frj_marker_reason="$(printf '%s\n' "${frj_decision}" | awk -F= '$1 == "reason" { print $2 }' | tail -n 1)"
         frj_newest_reason="$(printf '%s\n' "${frj_decision}" | awk -F= '$1 == "newest_reason" { print $2 }' | tail -n 1)"
+        # Issue #10387: the cap is bypassed here, but the resolver still
+        # reads the same-head count and reason (fingerprint_cap_count /
+        # fingerprint_cap_reason) to park a combined-resolution head whose
+        # pre-push gate is unverified a second time. Same fields the cap
+        # branch below exports; the fingerprint-cap job stays gated on
+        # fingerprint_cap, which this does not set. No extra API call.
+        if [[ "${frj_count}" =~ ^[0-9]+$ ]]; then
+          FINGERPRINT_CAP_COUNT="${frj_count}"
+          FINGERPRINT_CAP_REASON="${frj_marker_reason}"
+        fi
         [ -n "${frj_marker_reason}" ] || frj_marker_reason="none"
         if ! [[ "${frj_count}" =~ ^[0-9]+$ ]]; then
           frj_skip_reason="parse_error"
