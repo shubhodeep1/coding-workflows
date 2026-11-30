@@ -414,7 +414,11 @@ def main(argv):
 			note = NAMED_NOTE if moved or base == "fail" else NAMED_NOTE_FRESH.format(base)
 			# Whole-identifier match: test_a must not pick lines naming test_abc.
 			short_re = re.compile(r"(?<![A-Za-z0-9_])" + re.escape(short) + r"(?![A-Za-z0-9_])") if short else None
-			excerpt = "\n".join(line for line in log_lines if path in line or (short_re and short_re.search(line)))[-NAMED_LOG_CAP:]
+			# Path boundary: tests/test_a.py must not pick tests/test_a.pyi,
+			# xtests/test_a.py or tests/test_a.py.orig; a "/" prefix stays allowed
+			# so runner-absolute traceback paths still match.
+			path_re = re.compile(r"(?<![A-Za-z0-9_.-])" + re.escape(path) + r"(?![A-Za-z0-9_]|\.[A-Za-z0-9_])")
+			excerpt = "\n".join(line for line in log_lines if path_re.search(line) or (short_re and short_re.search(line)))[-NAMED_LOG_CAP:]
 			if excerpt:
 				note += "\nFinal CI log lines naming this test:\n" + excerpt
 			for e in moved or [{"test": path, "names": []}]:
