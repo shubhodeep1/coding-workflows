@@ -7872,6 +7872,11 @@ def test_judge_parked_mixed_remedy_logs_its_original_verdict_to_the_guard(tmp_pa
 	assert "op=fixup_route outcome=refused reason=head_is_stable action=park" in result.stdout, result.stdout + result.stderr
 	assert "UNBLOCK_TARGET_REPO_GUARD item=7 verdict=descope outcome=mixed paths=validation/x.sh" in result.stdout
 	assert not any(created.get("title", "").startswith("Unblock ") for created in state["created"])
+	# The round marker records the parking close: unblock_scan.py treats only a
+	# `close` as parked, so a recorded `descope` would be judged again.
+	verdicts = [c["body"] for c in state["comments"] if c["endpoint"] == "repos/o/r/issues/7/comments" and "ai:unblock:v1" in c["body"]]
+	assert len(verdicts) == 1 and " verdict=close " in verdicts[0]
+	assert "verdict=close round=1 outcome=acted" in result.stdout
 
 
 def test_judge_records_nothing_when_the_protection_read_fails(tmp_path: Path) -> None:
