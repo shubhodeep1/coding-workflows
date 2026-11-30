@@ -23,12 +23,17 @@ by an `[ai-merge-resolve]` commit still fails.
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import re
 import subprocess
 import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
+from types import ModuleType
+
+import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PREPARE = REPO_ROOT / "scripts" / "review_conflict_prepare.sh"
@@ -515,3 +520,115 @@ def test_fingerprint_base_deletion_invalid_flag_warns_without_missing_file() -> 
 		assert result.returncode == 0, result.stdout + result.stderr
 		assert SUPERSEDED_MARKER not in result.stderr
 		assert (result.stdout + result.stderr).count(INVALID_FLAG_WARNING) == 1, result.stderr
+
+
+# --- #10120: in-process fail-closed checks on _base_deletion_superseding_commit.
+
+
+def _load_verifier_in(repo: Path, monkeypatch: pytest.MonkeyPatch) -> ModuleType:
+	"""Load a fresh verifier module with the process cwd at `repo` and a clean env."""
+	monkeypatch.chdir(repo)
+	for key in list(os.environ):
+		if key.startswith("GIT_") or key == "BASH_ENV":
+			monkeypatch.delenv(key, raising=False)
+	for key in ("BASE_BRANCH", "INTEGRATION_FINGERPRINT_BASE_DELETION_SUPERSEDE_ENABLED"):
+		monkeypatch.delenv(key, raising=False)
+	spec = importlib.util.spec_from_file_location("verify_integration_fingerprints_10120", VERIFIER)
+	assert spec is not None and spec.loader is not None
+	mod = importlib.util.module_from_spec(spec)
+	spec.loader.exec_module(mod)
+	mod._BASE_DELETION_SUPERSEDE_CACHE.clear()
+	return mod
+
+
+def _main_commit_iso(repo: Path, offset_secs: int = 0) -> str:
+	ct = int(_git(repo, "log", "-1", "--format=%ct", "main").stdout.strip())
+	return datetime.fromtimestamp(ct + offset_secs, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def test_superseding_commit_control_case_returns_deletion(monkeypatch: pytest.MonkeyPatch) -> None:
+	with tempfile.TemporaryDirectory() as tmp_name:
+		_, repo = _setup(tmp_name)
+		mod = _load_verifier_in(repo, monkeypatch)
+		assert mod._base_deletion_superseding_commit(None, BEFORE_ALL_COMMITS, WORKFLOW) == (_main_tip(repo), "MERGE_HEAD")
+
+
+def test_superseding_commit_deletion_at_captured_at_returns_none(monkeypatch: pytest.MonkeyPatch) -> None:
+	with tempfile.TemporaryDirectory() as tmp_name:
+		_, repo = _setup(tmp_name)
+		mod = _load_verifier_in(repo, monkeypatch)
+		assert mod._base_deletion_superseding_commit(None, _main_commit_iso(repo), WORKFLOW) is None
+		mod._BASE_DELETION_SUPERSEDE_CACHE.clear()
+		earlier = _main_commit_iso(repo, offset_secs=-1)
+		assert mod._base_deletion_superseding_commit(None, earlier, WORKFLOW) == (_main_tip(repo), "MERGE_HEAD")
+
+
+@pytest.mark.parametrize("bad_captured_at", ["not-a-date", "", "   ", None, 1700000000, "2026-13-45T00:00:00Z"])
+def test_superseding_commit_unparseable_captured_at_returns_none(monkeypatch: pytest.MonkeyPatch, bad_captured_at: object) -> None:
+	with tempfile.TemporaryDirectory() as tmp_name:
+		_, repo = _setup(tmp_name)
+		mod = _load_verifier_in(repo, monkeypatch)
+		assert mod._base_deletion_superseding_commit(None, bad_captured_at, WORKFLOW) is None
+
+
+def test_superseding_commit_flag_false_returns_none(monkeypatch: pytest.MonkeyPatch) -> None:
+	with tempfile.TemporaryDirectory() as tmp_name:
+		_, repo = _setup(tmp_name)
+		mod = _load_verifier_in(repo, monkeypatch)
+		monkeypatch.setenv("INTEGRATION_FINGERPRINT_BASE_DELETION_SUPERSEDE_ENABLED", "false")
+		assert mod._base_deletion_superseding_commit(None, BEFORE_ALL_COMMITS, WORKFLOW) is None
+
+
+def test_superseding_commit_subprocess_raising_returns_none(monkeypatch: pytest.MonkeyPatch) -> None:
+	with tempfile.TemporaryDirectory() as tmp_name:
+		_, repo = _setup(tmp_name)
+		mod = _load_verifier_in(repo, monkeypatch)
+
+		def _raise(*_args: object, **_kwargs: object) -> None:
+			raise subprocess.TimeoutExpired(cmd="git", timeout=1)
+
+		monkeypatch.setattr(mod.subprocess, "run", _raise)
+		assert mod._base_deletion_superseding_commit(None, BEFORE_ALL_COMMITS, WORKFLOW) is None
+		assert mod._base_deletion_superseding_commit("main", BEFORE_ALL_COMMITS, WORKFLOW) is None
+
+
+def test_superseding_commit_missing_history_ref_returns_none(monkeypatch: pytest.MonkeyPatch) -> None:
+	with tempfile.TemporaryDirectory() as tmp_name:
+		_, repo = _setup(tmp_name)
+		mod = _load_verifier_in(repo, monkeypatch)
+		assert mod._base_deletion_superseding_commit("refs/heads/no-such-branch", BEFORE_ALL_COMMITS, WORKFLOW) is None
+		assert mod._base_deletion_superseding_commit("-c", BEFORE_ALL_COMMITS, WORKFLOW) is None
+		monkeypatch.setattr(mod, "_base_deletion_history_ref", lambda _ref: None)
+		assert mod._base_deletion_superseding_commit(None, BEFORE_ALL_COMMITS, WORKFLOW) is None
+		assert mod._BASE_DELETION_SUPERSEDE_CACHE == {}
+
+
+def test_superseding_commit_ls_tree_failure_returns_none(monkeypatch: pytest.MonkeyPatch) -> None:
+	with tempfile.TemporaryDirectory() as tmp_name:
+		_, repo = _setup(tmp_name)
+		mod = _load_verifier_in(repo, monkeypatch)
+		real_run = subprocess.run
+
+		def _fail_ls_tree(cmd: list[str], *args: object, **kwargs: object) -> subprocess.CompletedProcess[bytes]:
+			if "ls-tree" in cmd:
+				return subprocess.CompletedProcess(cmd, 128, b"", b"fatal: not a tree object")
+			return real_run(cmd, *args, **kwargs)
+
+		monkeypatch.setattr(mod.subprocess, "run", _fail_ls_tree)
+		assert mod._base_deletion_superseding_commit(None, BEFORE_ALL_COMMITS, WORKFLOW) is None
+
+
+def test_superseding_commit_cache_is_keyed_per_captured_at(monkeypatch: pytest.MonkeyPatch) -> None:
+	with tempfile.TemporaryDirectory() as tmp_name:
+		_, repo = _setup(tmp_name)
+		mod = _load_verifier_in(repo, monkeypatch)
+		tip = _main_tip(repo)
+		assert mod._base_deletion_superseding_commit(None, BEFORE_ALL_COMMITS, WORKFLOW) == (tip, "MERGE_HEAD")
+		assert mod._base_deletion_superseding_commit(None, AFTER_ALL_COMMITS, WORKFLOW) is None
+		assert mod._BASE_DELETION_SUPERSEDE_CACHE == {
+			(tip, WORKFLOW, BEFORE_ALL_COMMITS): (tip, "MERGE_HEAD"),
+			(tip, WORKFLOW, AFTER_ALL_COMMITS): None,
+		}
+		# Cached answers stay distinct on a repeat call.
+		assert mod._base_deletion_superseding_commit(None, BEFORE_ALL_COMMITS, WORKFLOW) == (tip, "MERGE_HEAD")
+		assert mod._base_deletion_superseding_commit(None, AFTER_ALL_COMMITS, WORKFLOW) is None
