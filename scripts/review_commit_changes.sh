@@ -218,9 +218,12 @@ else
           *) review_twin_path_ok="false" ;;
         esac
         # `..` only as a path component, matching _review_guard_valid_path in
-        # sync_claude_live_copies.py (a name such as a..b.md is valid).
+        # sync_claude_live_copies.py (a name such as a..b.md is valid). A
+        # backslash is printable ASCII the helper accepts, and the literal
+        # pathspec restores it, so it is not rejected here either: a listed
+        # path the shell skipped would be committed with a withheld count of 0.
         case "${review_twin_path}" in
-          ..|../*|*/../*|*/..|*'\'*|/*) review_twin_path_ok="false" ;;
+          ..|../*|*/../*|*/..|/*) review_twin_path_ok="false" ;;
         esac
         if printf '%s' "${review_twin_path}" | LC_ALL=C grep -q '[^[:print:]]'; then
           review_twin_path_ok="false"

@@ -232,6 +232,12 @@ def test_changes_lost_detector_is_suppressed_for_withheld_edits(tmp_path: Path) 
 	assert suppressed.returncode == 0, suppressed.stderr
 	assert "REVIEW_CLAUDE_TWIN_PARITY phase=changes_lost outcome=suppressed withheld=1" in suppressed.stdout
 	assert github_env.read_text(encoding="utf-8").strip() == "EDITOR_CHANGES_LOST=false"
+	# The detector also runs after a ledger-only commit (DID_COMMIT=true with
+	# LEDGER_ONLY_COMMIT_STRICT=true); the withheld edit is not lost there either.
+	ledger_only = run({"REVIEW_CLAUDE_TWIN_WITHHELD_COUNT": "1", "DID_COMMIT": "true", "LEDGER_ONLY_COMMIT_STRICT": "true"})
+	assert ledger_only.returncode == 0, ledger_only.stderr
+	assert "REVIEW_CLAUDE_TWIN_PARITY phase=changes_lost outcome=suppressed withheld=1" in ledger_only.stdout
+	assert github_env.read_text(encoding="utf-8").strip() == "EDITOR_CHANGES_LOST=false"
 	# Without withheld edits the detector still reports the lost claim as today.
 	baseline = run({"REVIEW_CLAUDE_TWIN_WITHHELD_COUNT": "0", "DID_COMMIT": "false"})
 	assert baseline.returncode == 0, baseline.stderr
@@ -270,6 +276,23 @@ def test_dotted_file_name_is_withheld_not_skipped(tmp_path: Path) -> None:
 	assert "outcome=invalid_path" not in result.stdout
 
 
+def test_backslash_file_name_is_withheld_not_skipped(tmp_path: Path) -> None:
+	"""A backslash is printable ASCII the helper lists; the shell must restore it too."""
+	root, base = _repo(tmp_path)
+	odd = "hooks/a\\b.py"
+	_write(root, f"workflow-templates/.claude/{odd}", "d1\n")
+	_write(root, f".claude/{odd}", "d1\n")
+	_git(root, "add", "-A")
+	_git(root, "commit", "-q", "-m", "PR adds a twin pair with a backslash in its name")
+	_write(root, f"workflow-templates/.claude/{odd}", "d2 editor\n")
+	result, env, committed = _run_commit(tmp_path, root, base)
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert (root / f"workflow-templates/.claude/{odd}").read_text(encoding="utf-8") == "d1\n"
+	assert committed.strip() == WITHHELD_LINE
+	assert env["REVIEW_CLAUDE_TWIN_WITHHELD_COUNT"] == "1"
+	assert "outcome=invalid_path" not in result.stdout
+
+
 def test_restore_failure_fails_closed(tmp_path: Path) -> None:
 	"""A path the helper withholds is never committed when it cannot be restored."""
 	root, base = _repo(tmp_path)
@@ -287,7 +310,7 @@ def test_restore_failure_fails_closed(tmp_path: Path) -> None:
 
 def test_withheld_edit_holds_auto_merge_and_ready_label() -> None:
 	text = WORKFLOW.read_text(encoding="utf-8")
-	for name in ("Enable auto-merge on PR", "Mark linked issues ready to merge"):
+	for name in ("Single-issue security pass", "Enable auto-merge on PR", "Mark linked issues ready to merge", "Telegram success"):
 		start = text.index(f"      - name: {name}\n")
 		step = text[start:text.index("\n      - name: ", start + 1)]
 		if_line = next(line for line in step.splitlines() if line.startswith("        if: "))

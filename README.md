@@ -4073,8 +4073,9 @@ twin that is absent, already differed, or that the PR did not change (the
 #8405 pending-sync case) is committed as before. A missing helper, base SHA or
 any helper error also commits as before; a listed template that cannot be
 restored fails the commit step instead of pushing the drift. While an edit is
-withheld, the run does not enable auto-merge or mark linked issues ready to
-merge. Switch:
+withheld, the run does not run the single-issue security pass, enable
+auto-merge, mark linked issues ready to merge or send the success
+notification. Switch:
 `REVIEW_CLAUDE_TWIN_PARITY_GUARD_ENABLED` (default `true`).
 
 ### Enabling auto-merge
