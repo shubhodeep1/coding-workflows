@@ -6931,7 +6931,7 @@ jobs:
         id: download_soft_errors
         if: always()
         continue-on-error: true
-        uses: actions/download-artifact@v6
+        uses: actions/download-artifact@v8
         with:
           # `actions/download-artifact@v6` accepts a glob in `pattern`
           # and downloads matching artifacts from the *current* workflow

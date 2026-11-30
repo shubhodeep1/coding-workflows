@@ -679,7 +679,7 @@ jobs:
       # credential-free job in this run. Data only; never sourced or executed.
       - name: Download historical reproduction results
         if: ${{ inputs.historical_repro_artifact_prefix != '' }}
-        uses: actions/download-artifact@v6
+        uses: actions/download-artifact@v8
         with:
           pattern: ${{ inputs.historical_repro_artifact_prefix }}*
           path: ${{ env.RUNTIME_DIR }}/historical_repro

@@ -830,7 +830,7 @@ jobs:
           fi
 
       - name: Download workflow log report artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: workflow-log-report
           path: .
@@ -1510,7 +1510,7 @@ jobs:
           fi
 
       - name: Download workflow log report artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: workflow-log-report
           path: .
@@ -1521,7 +1521,7 @@ jobs:
         # must NOT fail the analyze job. The downstream Codex prompt assembly
         # falls back to analysis_context.json only and emits a ::warning::.
         continue-on-error: true
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: workflow-log-output
           path: ${{ runner.temp }}/workflow-log-output
