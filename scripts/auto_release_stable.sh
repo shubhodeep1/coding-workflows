@@ -1208,7 +1208,10 @@ auto_release_ready_pr_check()
 	# labels linked issues), and an armed auto-merge (GitHub merges it by
 	# itself, without passing the merge hold). committedDate floors only the
 	# head-gate time; label and auto-merge times are used as they are.
-	rp_query='query($owner: String!, $name: String!, $branch: String!, $after: String) { repository(owner: $owner, name: $name) { pullRequests(states: OPEN, baseRefName: $branch, first: 50, after: $after) { pageInfo { hasNextPage endCursor } nodes { number isDraft headRefOid autoMergeRequest { enabledAt } labels(first: 50) { nodes { name } } timelineItems(itemTypes: [LABELED_EVENT], last: 20) { nodes { ... on LabeledEvent { createdAt label { name } } } } closingIssuesReferences(first: 5) { nodes { labels(first: 50) { nodes { name } } timelineItems(itemTypes: [LABELED_EVENT], last: 20) { nodes { ... on LabeledEvent { createdAt label { name } } } } } } commits(last: 1) { nodes { commit { oid committedDate status { context(name: "ai-review/head-gate") { state createdAt } } } } } } } } }'
+	# The labelled-event window is the newest 100 (GraphQL cannot filter by
+	# label name), so heavy label churn rarely pushes the ai:ready-to-merge
+	# event out; a label with no event in it still counts as undated.
+	rp_query='query($owner: String!, $name: String!, $branch: String!, $after: String) { repository(owner: $owner, name: $name) { pullRequests(states: OPEN, baseRefName: $branch, first: 50, after: $after) { pageInfo { hasNextPage endCursor } nodes { number isDraft headRefOid autoMergeRequest { enabledAt } labels(first: 50) { nodes { name } } timelineItems(itemTypes: [LABELED_EVENT], last: 100) { nodes { ... on LabeledEvent { createdAt label { name } } } } closingIssuesReferences(first: 5) { nodes { labels(first: 50) { nodes { name } } timelineItems(itemTypes: [LABELED_EVENT], last: 100) { nodes { ... on LabeledEvent { createdAt label { name } } } } } } commits(last: 1) { nodes { commit { oid committedDate status { context(name: "ai-review/head-gate") { state createdAt } } } } } } } } }'
 	# Bounded paging: at most rp_max_pages pages of 50 (one read each); past
 	# that the listing is reported truncated and the pages read decide.
 	while :; do

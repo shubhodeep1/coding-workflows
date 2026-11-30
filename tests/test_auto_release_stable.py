@@ -1496,6 +1496,9 @@ def test_ready_pr_into_stable_skips_dispatch() -> None:
 	call = final["graphql_calls"][0]
 	assert call["owner"] == "owner" and call["name"] == "repo" and call["branch"] == "stable"
 	assert "baseRefName: $branch" in call["query"] and 'context(name: "ai-review/head-gate")' in call["query"]
+	# The ai:ready-to-merge event must stay inside the labelled-event window
+	# for the PR and each linked issue, even with heavy label churn.
+	assert call["query"].count("timelineItems(itemTypes: [LABELED_EVENT], last: 100)") == 2
 
 
 def test_ready_to_merge_label_skips_dispatch() -> None:
