@@ -125,7 +125,7 @@ This file is the authoritative inventory for the Phase B drift-control surfaces.
 - `scripts/ai_memory.py` — CLI for AI memory operations used by GitHub workflows.
 - `scripts/ai_memory_lib.py` — Shared AI memory helpers for GitHub workflows.
 - `scripts/alert_inbox_capture.sh` — Sourced by `tg_helpers.sh`: reads the trusted `.github/ai/alert_inbox.json` switches and sends one `alert-inbox` `repository_dispatch` per captured WARNING/ERROR/CRITICAL alert (alert triage Phase 1, default off).
-- `scripts/alert_inbox_store.sh` — Body of `alert-inbox-intake.yml`: validates an `alert_inbox.v1` record and writes it to `ai/alert-inbox` with the Contents API (409 retry, branch bootstrap). A 409 is retried up to 3 times with jittered backoff.
+- `scripts/alert_inbox_store.sh` — Body of `alert-inbox-intake.yml`: validates an `alert_inbox.v1` record and writes it to `ai/alert-inbox` with the Contents API (up to 3 jittered 409 retries, branch bootstrap).
 - `scripts/alert_triage.py` — Hourly alert triage, the deterministic half: groups captured alerts, applies the ledger and tracking checks, collects bounded evidence, renders the model input, parses the reply and decides each group's route (alert triage Phase 2, default off).
 - `scripts/alert_triage_route.sh` — Body of `alert-triage.yml`: fetches the alert inbox, runs the triage model per group and performs the routes `scripts/alert_triage.py` decides (heal report, self-fix dispatch, escalation; dry-run by default).
 - `scripts/analyze_soft_errors.py` — Soft-error log analyzer for the release-gate smoke test.
