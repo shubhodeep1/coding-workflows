@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/ci.yml:4494-4765 | severity=low | confidence=2\n  flagged_by: [google_gemini-3_1-flash-lite]\n  PROBLEM: Step \"Validation self-test unit tests\" was moved to `orchestrate-poll (1)` without established performance data.\n  WHY: The step is computationally intensive (25 modules), so the added load could push `orchestrate-poll (1)` past its 30-minute timeout. The reviewer rated it NIT.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- .github/workflows/ci.yml:4494-4765 | severity=low | confidence=2\n  PROBLEM: Step \"Validation self-test unit tests\" was moved to `orchestrate-poll (1)` without established performance data.\n  WHY: The step is computationally intensive (25 modules, including unit tests and security audit checks). Moving it to a job that has not been profiled for this additional load risks triggering the 30-minute timeout of `orchestrate-poll (1)`.\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "213f84b54a4309a998b2e800058c04332a8aa5f70eddc93e2ad267fbe87b8511",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10420,
+    "run_id": "46466370172",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46466370172",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261130181016_c0efef3021",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10420,
+    "run_id": "46466370172"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-11-30T18:10:16Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
