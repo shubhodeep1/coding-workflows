@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- README.md:144 | severity=low | confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The `UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED` row says `unblock_judge.yml` does not forward the repository variable yet, but the workflow now forwards it.\n  WHY: Operators following the variable reference may think the repository variable cannot disable fix-up head routing and leave routing enabled. The reviewer rated this NIT, which is mapped to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: The issue (\"Activation gaps after PR #10391\") closes the activation gap so a repository variable set to `false` actually disables fix-up head routing. The README's stale sentence \"`unblock_judge.yml` does not forward this repository variable yet...\" should no longer be present.\n  expected_change_site: README.md:144, the trailing sentence of the `UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED` row in the Variables table\n  confidence=5\n  flagged_by: [google_gemini-3_1-flash-lite, minimax_minimax-m3, z-ai_glm-5_3-flash]\n  EVIDENCE: No diff hunk in README.md removes or rewrites the stale sentence, README.md is outside the `files_touched` grant, and the sentence is contradicted by .github/workflows/unblock_judge.yml:201 and changelog.d/10428-unblock-fixup-head-routing-var.md. Severity is NIT in all three reports.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- TASK_GAP:\n  Requirement: The issue (\"Activation gaps after PR #10391\") closes the activation gap so a repository variable set to `false` actually disables fix-up head routing. The README no longer needs to say the workflow does not forward the variable.\n  Expected change site: README.md:144, the trailing sentence of the `UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED` row in the Variables table.\n  Evidence of absence: No diff hunk in README.md removes or rewrites the stale sentence \"`unblock_judge.yml` does not forward this repository variable yet...\". This file is currently outside the `files_touched` grant, but remains an unmet requirement for fully closing the activation gap.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- TASK_GAP:\n  Requirement: The issue (\"Activation gaps after PR #10391\") closes the activation gap so a repository variable set to `false` actually disables fix-up head routing. The README's Variables table for `UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED` (README.md:144) still ends with \"`unblock_judge.yml` does not forward this repository variable yet, so until it does the switch takes effect only from the judge's job environment.\" That sentence is now false on this branch, contradicting changelog.d/10428-unblock-fixup-head-routing-var.md:2 and the env entry in .github/workflows/unblock_judge.yml:201.\n  Expected change site: README.md:144, the trailing sentence of the `UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED` row in the Variables table. The matching sentence in the released changelog.d/10383-unblock-fixup-head-routing.md:8 is folded history and should not be edited.\n  Evidence of absence: No diff hunk in README.md removes or rewrites the trailing sentence. README.md is not in the `files_touched` grant, and changelog.d/10383-unblock-fixup-head-routing.md:8 also still carries the stale text.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- README.md:144 | severity=low | confidence=5\n  PROBLEM: The `UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED` row says `unblock_judge.yml` does not forward the repository variable yet, but the workflow now forwards it.\n  WHY: Operators following the variable reference may think the repository variable cannot disable fix-up head routing and leave routing enabled. The reviewer rated this NIT, which is mapped to low.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- TASK_GAP:\n  Requirement: The issue (\"Activation gaps after PR #10391\") makes the `UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED` repository variable effective, and the new changelog fragment states \"`unblock_judge.yml` now forwards the `UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED` repository variable to the unblock judge.\" The README Variables table row for the same switch still ends with \"`unblock_judge.yml` does not forward this repository variable yet, so until it does the switch takes effect only from the judge's job environment\". That text is now false on this branch.\n  Expected change site: README.md:144, the trailing sentence of the `UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED` row in the Variables table.\n  Evidence of absence: No diff hunk in README.md; the PR touches only .github/workflows/unblock_judge.yml, tests/test_unblock_judge.py, and changelog.d/10428-unblock-fixup-head-routing-var.md. The stale sentence was verified verbatim at README.md:144. The identical sentence in changelog.d/10383-unblock-fixup-head-routing.md:8 belongs to another PR's pending fragment and must not be edited by this PR. README.md is not in the `files_touched` grant, so this is a documented-contract update rather than an in-grant edit.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n- Verification notes (no further findings): the env line at .github/workflows/unblock_judge.yml:201 matches its sibling switches' form, the script default in scripts/unblock_judge.sh:214 stays on, the new test's assertions hold against the current workflow, and scripts/stage_switches.json:897-901 already carries the correct entry.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "8ecfdc95f5eebddec688295bf9034e4be04a22d0693d91d762f04aaf031f84dd",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10430,
+    "run_id": "46508217573",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46508217573",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261130211520_fc3305157c",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10430,
+    "run_id": "46508217573"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-11-30T21:15:20Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
