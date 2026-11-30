@@ -1,0 +1,22 @@
+{
+  "discovered_at": "2026-11-30T01:57:34Z",
+  "issue_number": 10317,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 002 as out-of-scope; anchor=.github/workflows/review_autofix.yml:1305-1318; cited_path=.github/workflows/review_autofix.yml; files_touched=README.md, agents.d/10317-direct-acquire-ready-first.md, changelog.d/10317-direct-acquire-ready-first.md, scripts/ci_sync_quick.sh, scripts/pr_checks_lib.sh, scripts/stage_workflow_support.sh, tests/test_ci_sync_quick.py, tests/test_ci_sync_quick_delta_count.py, tests/test_merge_lease_direct_ready_first.py.",
+  "phase": "review_autofix",
+  "pr_number": 10323,
+  "record_id": "lesson_20261130015734_ea259c090c",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    ".github/workflows/review_autofix.yml",
+    "README.md",
+    "agents.d/10317-direct-acquire-ready-first.md",
+    "changelog.d/10317-direct-acquire-ready-first.md",
+    "scripts/ci_sync_quick.sh",
+    "scripts/pr_checks_lib.sh",
+    "scripts/stage_workflow_support.sh",
+    "tests/test_ci_sync_quick.py",
+    "tests/test_ci_sync_quick_delta_count.py",
+    "tests/test_merge_lease_direct_ready_first.py"
+  ]
+}
