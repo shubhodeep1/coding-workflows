@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/check_triage_resolution.py:489-497 | severity=high | confidence=5\n  flagged_by: [google_gemini-3_1-flash-lite, minimax_minimax-m3, openai_gpt-6-luna]\n  PROBLEM: The final-CI predicate compares `run.get(\"name\")` to `CI [pr:<n>]`, but the REST payload returns the workflow name `CI` in `name` and the custom run title in `display_title`, so real final-CI runs fail with `run_identity_mismatch`.\n  WHY: The resolution gate cannot close triage issues for failed final CI runs. Severity disagreement: gemini rated it BLOCKER, minimax and openai rated it MAJOR. The highest rating is used, and BLOCKER is mapped to high. anthropic_claude-sonnet-5_5 disputed this finding and reported no issue.\n- tests/test_check_triage_resolution.py:1401-1415 | severity=medium | confidence=5\n  flagged_by: [minimax_minimax-m3, openai_gpt-6-luna]\n  PROBLEM: The `_final_ci_run` fixture puts `CI [pr:<PR>]` in `name` and omits `display_title`. The related issue fixture also sets `check_name` to that title, so the tests do not reproduce the real payload.\n  WHY: The binding test passes for the wrong reason and keeps validating the broken predicate. Severity is MAJOR in the source, mapped to medium.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- scripts/check_triage_resolution.py:492 | severity=BLOCKER | confidence=5\n  PROBLEM: The predicate compares `run.get(\"name\")` to the custom run name `CI [pr:<n>]`. The GitHub Actions API returns the workflow name (`CI`) in `name` and the custom run name in `display_title`.\n  WHY: The predicate fails to match the real final CI `workflow_dispatch` run, so the gate returns `run_identity_mismatch` and leaves issues unresolved. The tests pass only because the fixture sets `name` instead of `display_title`.\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- scripts/check_triage_resolution.py:489-493 | severity=MAJOR | confidence=5\n  PROBLEM: The `final_ci_dispatch_run` predicate compares `run.get(\"name\")` to `CI [pr:<n>]`. In production `name` is `CI`, and the custom run name is in `display_title`.\n  WHY: The predicate is always False, so the gate returns `run_identity_mismatch` for every failed final CI run (the issue #9618 state). The PR's dry run used a fixture with the name in the wrong field.\n- tests/test_check_triage_resolution.py:1409-1415 | severity=MAJOR | confidence=5\n  PROBLEM: `_final_ci_run` sets `name` to `CI [pr:<PR>]` and omits `display_title`. The real payload has `name: \"CI\"` and `display_title: \"CI [pr:<PR>]\"`.\n  WHY: The binding test (lines 1425-1433) passes for the wrong reason and keeps validating the broken predicate. The fixture and the script must be fixed together.\n- scripts/check_triage_resolution.py:489-505 (hardening) | severity=low\n  PROBLEM: When the predicate fails, the code falls to `run_identity_mismatch` with no detail naming which sub-clause failed.\n  WHY: Operators cannot tell a field-name mistake from a real identity mismatch. Suggested fix: set `verdict[\"mismatch_detail\"]` (about 5 lines). HARDENING_RISK_SCORE: 3.\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/check_triage_resolution.py:489-497 | severity=MAJOR | confidence=5\n  PROBLEM: The predicate compares `run.get(\"name\")` to `CI [pr:<n>]` at line 492 and also requires the same field to equal `triage[\"check_name\"]` at line 495. The triage workflow passes `CI` as the check name, and the custom title is `display_title`.\n  WHY: A real final-CI run is rejected as `run_identity_mismatch`, so the gate cannot close the issue. The new fixture sets `name` to the custom title and changes the issue's failing check to that title (`tests/test_check_triage_resolution.py:1401-1415`), so it does not reproduce the payload.\n=== END FINDINGS FROM openai_gpt-6-luna ===",
+  "fingerprint": "8a4b58bfdc451f6e03bc2d54214aea255e9327abdd02190d82a5dc057239267d",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10382,
+    "run_id": "46336660349",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46336660349",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261130031137_d20f5d551d",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10382,
+    "run_id": "46336660349"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-11-30T03:11:37Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
