@@ -3726,7 +3726,15 @@ ${invalid_marker}" >/dev/null 2>&1 || invalid_record_rc=$?
 		unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} verdict=${verdict_name} round=${round} outcome=skip reason=plan_failed"
 		return 0
 	fi
-	unblock_log_target_repo_guard "${ops_file}" "${verdict_name}"
+	# #10383: a refused mixed remedy is recorded as a parking close that keeps
+	# its original name in `parked_verdict` (written only by fixup-route), and
+	# its heal report still goes out, so the guard logs that original name.
+	local unblock_guard_verdict="${verdict_name}"
+	if [ "${verdict_name}" = "close" ]; then
+		unblock_guard_verdict="$(jq -r 'if .terminal_reason == "fixup_head_unroutable" then (.parked_verdict // .verdict) else .verdict end | strings' "${RUNTIME_DIR}/verdict.json" 2>/dev/null | head -n 1 || true)"
+		[ -n "${unblock_guard_verdict}" ] || unblock_guard_verdict="${verdict_name}"
+	fi
+	unblock_log_target_repo_guard "${ops_file}" "${unblock_guard_verdict}"
 	local actuation_failed="false"
 	if ! unblock_run_ops "${ops_file}" "${project_failed_substituted}"; then
 		actuation_failed="true"
