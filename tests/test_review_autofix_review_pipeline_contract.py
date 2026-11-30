@@ -7048,7 +7048,8 @@ def test_deterministic_skip_merge_integration_pr_runs_no_merge_or_label_calls() 
 			'#!/bin/sh\nprintf "%s\\n" "$*" >> "$GH_CALLS"\n'
 			'case "$*" in *check-runs*) printf \'[{"check_runs":[{"name":"lint","status":"completed","conclusion":"success","details_url":""}]}]\' ;;\n'
 			f'  *compare/*) printf \'{{"ahead_by":0,"files":[]}}\' ;;\n'
-			f'  *pulls/42*) printf \'{{"head":{{"sha":"{head_sha}"}},"base":{{"ref":"main"}}}}\' ;;\nesac\n',
+			# Open-PR guard (#10260): the PR read also carries an open, ready state.
+			f'  *pulls/42*) printf \'{{"state":"open","draft":false,"head":{{"sha":"{head_sha}"}},"base":{{"ref":"main"}}}}\' ;;\nesac\n',
 			encoding="utf-8",
 		)
 		fake_gh.chmod(0o755)
@@ -7921,7 +7922,8 @@ def _run_auto_merge_helper_with_fake_gh(
 			        sys.stdout.write("")
 			        sys.exit(0)
 			    if path.endswith("/pulls/42"):
-			        sys.stdout.write(json.dumps({{"head": {{"ref": {head_ref!r}, "sha": {expected_head_sha!r}}}, "base": {{"ref": "main"}}, "body": ""}}))
+			        # Open-PR guard (#10260): an open, ready PR at the reviewed head.
+			        sys.stdout.write(json.dumps({{"state": "open", "draft": False, "head": {{"ref": {head_ref!r}, "sha": {expected_head_sha!r}}}, "base": {{"ref": "main"}}, "body": ""}}))
 			        sys.exit(0)
 			    # Merge-base freshness gate: the base did not move.
 			    if "/compare/" in path:
