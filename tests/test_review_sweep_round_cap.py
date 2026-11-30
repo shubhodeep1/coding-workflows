@@ -66,6 +66,11 @@ if args[1:2] == ["graphql"]:
 	for pr in fixture("pulls.json", []):
 		state = gate.get(str(pr["number"]), "PENDING")
 		status = None if state == "ABSENT" else {"context": {"state": state}}
+		# Review-blocked judge deferral status (issue #9991).
+		judge_state = fixture("judge.json", {}).get(str(pr["number"]))
+		if judge_state:
+			status = dict(status or {"context": None})
+			status["judgeMergePending"] = {"state": judge_state, "createdAt": "2026-11-17T00:00:00Z"}
 		commit = {"oid": pr["head"]["sha"], "status": status}
 		committed = commit_dates.get(str(pr["number"]), "2026-11-01T00:00:00Z")
 		if committed is not None:
@@ -90,6 +95,14 @@ if "--jq" in args and args[args.index("--jq") + 1] == ".default_branch":
 	out("main\n")
 if endpoint.endswith("/pulls"):
 	out(fixture("pulls.json", []))
+if endpoint.endswith("/actions/artifacts"):
+	# Infra-failed round markers (issue #9917); pages are already projected.
+	if (root / "artifacts_fail").exists():
+		sys.stderr.write("HTTP 502\n")
+		sys.exit(1)
+	pages = fixture("artifacts.json", [[]])
+	sys.stdout.write("".join(json.dumps(page) for page in pages))
+	sys.exit(0)
 if "/actions/workflows/" in endpoint and endpoint.endswith("/runs"):
 	if "event=workflow_dispatch" in args:
 		if (root / "rounds_fail").exists():
@@ -162,7 +175,7 @@ def _page(*runs: dict) -> dict:
 
 def _setup(tmp_path: Path, *, prs: list[dict] | None = None, rounds: list[dict] | None = None, active: list[dict] | None = None,
 		helper: bool = True, flags: tuple[str, ...] = (), gate: dict[str, str] | None = None,
-		commit_dates: dict[str, str | None] | None = None) -> Path:
+		commit_dates: dict[str, str | None] | None = None, artifacts: list | None = None) -> Path:
 	bin_dir = tmp_path / "bin"
 	bin_dir.mkdir()
 	gh = bin_dir / "gh"
@@ -178,6 +191,8 @@ def _setup(tmp_path: Path, *, prs: list[dict] | None = None, rounds: list[dict] 
 		(tmp_path / "gate.json").write_text(json.dumps(gate), encoding="utf-8")
 	if commit_dates is not None:
 		(tmp_path / "commit_dates.json").write_text(json.dumps(commit_dates), encoding="utf-8")
+	if artifacts is not None:
+		(tmp_path / "artifacts.json").write_text(json.dumps(artifacts), encoding="utf-8")
 	for flag in flags:
 		(tmp_path / flag).write_text("", encoding="utf-8")
 	# The head-gate helper is always staged (it supplies head_gate_state, which
@@ -246,7 +261,9 @@ def test_counts_dispatched_rounds_per_pr_across_pages(tmp_path: Path) -> None:
 	assert "REVIEW_SWEEP_ROUND_CAP outcome=counted window_hours=72 runs=6 prs=3 truncated=false" in result.stderr
 	# One paginated listing for all PRs, filtered at the API to dispatched runs in the window.
 	calls = [json.loads(line) for line in _lines(tmp_path, "calls.log")]
-	assert len(calls) == 1
+	# Plus one artifacts listing for the infra-failed round markers (issue #9917).
+	assert len(calls) == 2
+	assert "repos/o/r/actions/artifacts" in calls[1] and "name=review-round-infra-failed" in calls[1]
 	assert "--paginate" in calls[0] and "event=workflow_dispatch" in calls[0] and "per_page=100" in calls[0]
 	assert any(re.fullmatch(r"created=>=\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", arg) for arg in calls[0])
 	assert "repos/o/r/actions/workflows/internal-review.yml/runs" in calls[0]
@@ -317,8 +334,20 @@ def test_pr_at_the_cap_is_escalated_once_and_not_dispatched(tmp_path: Path) -> N
 	assert "10 dispatched review rounds in the last 48 hours (limit 10)" in body
 	assert "its head is still not approved" in body and "The label stays until a person removes it" in body
 	assert "`ai:needs-human`" in body and body.rstrip().endswith("<!-- ai:review-round-cap:v1 -->")
+	# PR #9839 follow-up: the head the cap was hit on, so the poller can
+	# release the label once the head moves.
+	assert f"<!-- ai:review-round-cap-head:v1 head={'0' * 40} -->\n<!-- ai:review-round-cap:v1 -->" in body
+	assert "or the PR moves to a new head" in body
 	# CLAUDE.md §19: the comment names no issue or PR number.
 	assert not re.search(r"#[0-9]", body)
+
+
+def test_escalate_head_marker_is_optional_and_wired_from_the_sweep() -> None:
+	text = (REPO_ROOT / "scripts" / "review_sweep_round_cap.sh").read_text(encoding="utf-8")
+	assert 'cap_head_sha="${8:-}"' in text
+	assert '[[ "${cap_head_sha}" =~ ^[0-9a-f]{40}$ ]]' in text
+	sweep = (REPO_ROOT / ".github" / "workflows" / "review_autofix_sweep.yml").read_text(encoding="utf-8")
+	assert "\"$(printf '%s' \"${row}\" | jq -r '.head_sha // \"\"' 2>/dev/null || true)\" || true" in sweep
 
 
 def test_already_escalated_pr_costs_no_write(tmp_path: Path) -> None:
@@ -521,7 +550,8 @@ def test_counts_use_the_callers_retry_wrapper_and_project_each_page(tmp_path: Pa
 	script = f'gh_api_retry() {{ echo wrapped >> "{tmp_path}/wrapper.log"; gh api "$@"; }}; source "{HELPER}"; review_sweep_round_counts o/r main 48'
 	result = subprocess.run(["bash", "-c", script], env=_env(tmp_path, bin_dir), capture_output=True, text=True, cwd=tmp_path, check=False)
 	assert json.loads(result.stdout) == {"5": 1}
-	assert _lines(tmp_path, "wrapper.log") == ["wrapped"]
+	# The runs listing and the infra-failed artifacts listing (issue #9917).
+	assert _lines(tmp_path, "wrapper.log") == ["wrapped", "wrapped"]
 	call = json.loads(_lines(tmp_path, "calls.log")[0])
 	assert "--jq" in call and "display_title" in call[call.index("--jq") + 1]
 
@@ -544,3 +574,61 @@ def test_workflow_passes_the_cap_knobs_with_defaults() -> None:
 	assert env["SWEEP_REVIEW_ROUND_WINDOW_HOURS"] == "${{ vars.SWEEP_REVIEW_ROUND_WINDOW_HOURS || '48' }}"
 	# The helper comes from the trusted default-branch checkout, like the head gate.
 	assert "source .ci-rerun-support/scripts/review_sweep_round_cap.sh" in _extract_step_script()
+
+
+# ---------------------------------------------------------------------------
+# review_sweep_round_cap_applies (issue #9991)
+# ---------------------------------------------------------------------------
+
+
+def _applies(row: dict, **env: str) -> bool:
+	full_env = {"PATH": os.environ["PATH"], **env}
+	result = subprocess.run(["bash", "-c", f'source "{HELPER}"; review_sweep_round_cap_applies "$1"', "applies", json.dumps(row)],
+		env=full_env, capture_output=True, text=True, check=False)
+	return result.returncode == 0
+
+
+@pytest.mark.parametrize("row, expected", [
+	({"head_gate_state": "pending"}, True),
+	({"head_gate_state": "absent"}, True),
+	({"head_gate_state": "success"}, False),
+	({}, False),
+	({"head_gate_state": "pending", "judge_merge_pending_state": "success"}, False),
+	({"head_gate_state": "pending", "judge_merge_pending_state": "failure"}, True),
+])
+def test_round_cap_applies_only_to_heads_without_a_verdict(row: dict, expected: bool) -> None:
+	assert _applies(row) is expected
+
+
+def test_round_cap_applies_switch_off_keeps_the_old_rule() -> None:
+	row = {"head_gate_state": "pending", "judge_merge_pending_state": "success"}
+	assert _applies(row, VERDICT_WAIT_DISPATCH_SKIP_ENABLED="false") is True
+	assert _applies({"head_gate_state": "success"}, VERDICT_WAIT_DISPATCH_SKIP_ENABLED="false") is False
+
+
+def test_judge_decided_head_is_not_labelled_needs_human(tmp_path: Path) -> None:
+	(tmp_path / "judge.json").write_text(json.dumps({"5": "SUCCESS"}), encoding="utf-8")
+	result = _run_sweep(tmp_path, prs=[_pr(5)], rounds=_rounds(**{"5": 40}), gate={"5": "PENDING"})
+	assert result.returncode == 0, result.stderr
+	# The cap still bounds the dispatches; only the label and comment are skipped.
+	assert "reason=review_round_cap" in result.stdout and "label=skipped_verdict" in result.stdout
+	assert _dispatched(tmp_path) == []
+	assert not _lines(tmp_path, "labels.log") and not _lines(tmp_path, "comments.log")
+
+
+def test_judge_decided_head_under_the_cap_is_dispatched(tmp_path: Path) -> None:
+	(tmp_path / "judge.json").write_text(json.dumps({"5": "SUCCESS"}), encoding="utf-8")
+	result = _run_sweep(tmp_path, prs=[_pr(5)], rounds=_rounds(**{"5": 2}), gate={"5": "PENDING"})
+	assert result.returncode == 0, result.stderr
+	assert "reason=review_round_cap" not in result.stdout
+	assert _dispatched(tmp_path) == ["5"]
+
+
+def test_judge_decided_head_is_capped_with_the_switch_off(tmp_path: Path) -> None:
+	(tmp_path / "judge.json").write_text(json.dumps({"5": "SUCCESS"}), encoding="utf-8")
+	result = _run_sweep(tmp_path, prs=[_pr(5)], rounds=_rounds(**{"5": 40}), gate={"5": "PENDING"},
+		env={"VERDICT_WAIT_DISPATCH_SKIP_ENABLED": "false"})
+	assert result.returncode == 0, result.stderr
+	assert "reason=review_round_cap" in result.stdout
+	assert "label=skipped_verdict" not in result.stdout
+	assert _dispatched(tmp_path) == []

@@ -220,7 +220,9 @@ class Wiring(unittest.TestCase):
 
 	def test_review_rb_judge_gates_both_merge_sites(self) -> None:
 		text = RB_JUDGE.read_text(encoding="utf-8")
-		self.assertEqual(text.count('if ! PR_CHECKS_REPOSITORY="${REPOSITORY}" _pr_base_fresh_for_merge "${PR_NUMBER}" "${RB_JUDGED_HEAD_SHA}" "${PR_BASE_REF:-}"; then'), 2)
+		# Merge-lease Phase 4 (#10198): the gated call carries the inline caller
+		# flag and falls back to _pr_base_sync_inline_merge on the update head.
+		self.assertEqual(text.count('if ! { PR_CHECKS_REPOSITORY="${REPOSITORY}" PR_BASE_SYNC_INLINE_CALLER=true _pr_base_fresh_for_merge "${PR_NUMBER}" "${RB_JUDGED_HEAD_SHA}" "${PR_BASE_REF:-}" || { type _pr_base_sync_inline_merge >/dev/null 2>&1 && '), 2)
 		# The transient-retry helper (#8524) repeats the head-bound merge call
 		# before the case block; it only runs after a gated site failed, so
 		# count the merge sites in the case block only.
@@ -235,12 +237,18 @@ class Wiring(unittest.TestCase):
 		# Each call to the retry helper follows its site's gate.
 		retry_calls = list(re.finditer(r"\|\| rb_judge_merge_retry_transient (?:auto|direct) (?:merge|terminal|sync); then", case_text))
 		self.assertEqual(len(retry_calls), 3)
-		# 3600: the #9939 blocked-merge guard and its deferral branch sit
-		# between merge_with_followup's gate and its merge call (3404 chars).
+		# 3400: the security follow-up guard branch (#9671) sits between the
+		# sync site's freshness gate and its merge call.
+		# The #9939 blocked-merge guard and its deferral branch sit there too
+		# (3756 chars with both); 4000 covers the two together.
+		# 4200: the #9987 `lease_wait` branch (judge-decision mark) sits there too.
+		# 4600: all three together (4357 chars).
+		# 5200: the merge-lease Phase 4 inline-merge fallback (#10198) lengthens
+		# the gated line itself by about 400 chars.
 		for call in retry_calls:
-			self.assertIn("_pr_base_fresh_for_merge", case_text[max(0, call.start() - 3600):call.start()])
+			self.assertIn("_pr_base_fresh_for_merge", case_text[max(0, call.start() - 5200):call.start()])
 		# merge_with_followup's synchronous merge is gated too.
-		self.assertIn('_pr_base_fresh_for_merge "${PR_NUMBER}" "${RB_JUDGED_HEAD_SHA}" "${PR_BASE_REF}"; then', text)
+		self.assertIn('_pr_base_fresh_for_merge "${PR_NUMBER}" "${RB_JUDGED_HEAD_SHA}" "${PR_BASE_REF}" || { type _pr_base_sync_inline_merge', text)
 
 	def test_poller_gates_its_direct_merge_sites(self) -> None:
 		text = POLLER.read_text(encoding="utf-8")
@@ -259,7 +267,7 @@ class Wiring(unittest.TestCase):
 		self.assertIn("path: .codex-freshness-src", job)
 		self.assertIn("scripts/pr_checks_lib.sh", job)
 		self.assertIn('[ "$(git -C .codex-freshness-src rev-parse HEAD 2>/dev/null)" = "${REVIEW_SUPPORT_SHA:-}" ]', job)
-		self.assertEqual(job.count('if ! _pr_base_fresh_for_merge "${PR_NUMBER}" "${PR_HEAD_SHA}" ""; then'), 2)
+		self.assertEqual(job.count('if ! PR_BASE_SYNC_INLINE_CALLER=true _pr_base_fresh_for_merge "${PR_NUMBER}" "${PR_HEAD_SHA}" "" && ! { type _pr_base_sync_inline_merge >/dev/null 2>&1 && '), 2)
 		self.assertIn("MERGE_BASE_FRESHNESS_ENABLED: ${{ vars.MERGE_BASE_FRESHNESS_ENABLED || 'true' }}", job)
 
 	def test_codex_agent_auto_merge_step_passes_the_variable(self) -> None:
@@ -323,7 +331,10 @@ _pr_wait_for_required_checks 7 {HEAD} {shlex.quote(base)} {max_minutes}; rc=$?
 printf 'rc=%s outcome=%s\\n' "${{rc}}" "${{PR_CHECKS_WAIT_OUTCOME}}"
 """
 	full_env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "PR_CHECKS_REPOSITORY": "owner/repo",
-		"AUTO_MERGE_CHECKS_POLL_SECONDS": poll, "GITHUB_RUN_ID": "4242", "PYTHONDONTWRITEBYTECODE": "1"}
+		"AUTO_MERGE_CHECKS_POLL_SECONDS": poll, "GITHUB_RUN_ID": "4242", "PYTHONDONTWRITEBYTECODE": "1",
+		# Back-off off (cap = base): these fixtures pin per-poll timing;
+		# tests/test_pr_checks_lib_wait_backoff.py covers the back-off (#9926).
+		"AUTO_MERGE_CHECKS_POLL_MAX_SECONDS": poll}
 	full_env.update(env or {})
 	res = subprocess.run(["bash", "-c", preamble], env=full_env, capture_output=True, text=True, timeout=120)
 	assert res.returncode == 0, res.stderr
@@ -693,6 +704,10 @@ class RequiredChecksWiring(unittest.TestCase):
 		self.assertEqual(job.count('elif ! _pr_wait_for_required_checks "${PR_NUMBER}" "${PR_HEAD_SHA}" "${PR_BASE_REF:-}"; then'), 2)
 		self.assertIn("AUTO_MERGE_CHECKS_WAIT_MINUTES: ${{ vars.AUTO_MERGE_CHECKS_WAIT_MINUTES || '45' }}", job)
 		self.assertIn("AUTO_MERGE_WAIT_WORKFLOWS: ${{ vars.AUTO_MERGE_WAIT_WORKFLOWS || 'CI' }}", job)
+		# Back-off cap and per-poll read token (#9926).
+		self.assertIn("AUTO_MERGE_CHECKS_POLL_MAX_SECONDS: ${{ vars.AUTO_MERGE_CHECKS_POLL_MAX_SECONDS || '180' }}", job)
+		self.assertEqual(job.count("GH_READ_TOKEN: ${{ vars.GH_READ_TOKEN_ENABLED != 'false' && github.token || '' }}"), 1)
+		self.assertEqual(job.count("GH_READ_TOKEN:"), 1)
 
 	def test_codex_agent_auto_merge_step_passes_the_wait_variables(self) -> None:
 		text = WORKFLOW.read_text(encoding="utf-8")
@@ -700,6 +715,9 @@ class RequiredChecksWiring(unittest.TestCase):
 		self.assertIn("AUTO_MERGE_CHECKS_WAIT_MINUTES: ${{ vars.AUTO_MERGE_CHECKS_WAIT_MINUTES || '45' }}", step)
 		self.assertIn("AUTO_MERGE_CHECKS_POLL_SECONDS: ${{ vars.AUTO_MERGE_CHECKS_POLL_SECONDS || '60' }}", step)
 		self.assertIn("AUTO_MERGE_WAIT_WORKFLOWS: ${{ vars.AUTO_MERGE_WAIT_WORKFLOWS || 'CI' }}", step)
+		self.assertIn("AUTO_MERGE_CHECKS_POLL_MAX_SECONDS: ${{ vars.AUTO_MERGE_CHECKS_POLL_MAX_SECONDS || '180' }}", step)
+		self.assertEqual(step.count("GH_READ_TOKEN: ${{ vars.GH_READ_TOKEN_ENABLED != 'false' && github.token || '' }}"), 1)
+		self.assertEqual(step.count("GH_READ_TOKEN:"), 1)
 
 	def test_freshness_is_rechecked_after_a_wait_on_every_auto_merge_path(self) -> None:
 		job = WORKFLOW.read_text(encoding="utf-8").split("  deterministic-skip-merge:", 1)[1].split("\n  claude-fixer-auto-merge:", 1)[0]
@@ -713,6 +731,10 @@ class RequiredChecksWiring(unittest.TestCase):
 		self.assertIn("AUTO_MERGE_CHECKS_WAIT_MINUTES: ${{ vars.AUTO_MERGE_CHECKS_WAIT_MINUTES || '45' }}", step)
 		self.assertIn("AUTO_MERGE_CHECKS_POLL_SECONDS: ${{ vars.AUTO_MERGE_CHECKS_POLL_SECONDS || '60' }}", step)
 		self.assertIn("AUTO_MERGE_WAIT_WORKFLOWS: ${{ vars.AUTO_MERGE_WAIT_WORKFLOWS || 'CI' }}", step)
+		self.assertIn("AUTO_MERGE_CHECKS_POLL_MAX_SECONDS: ${{ vars.AUTO_MERGE_CHECKS_POLL_MAX_SECONDS || '180' }}", step)
+		judge_step = text.split("- name: Review-blocked judge decision", 1)[1].split("\n      - name: ", 1)[0]
+		self.assertEqual(judge_step.count("GH_READ_TOKEN: ${{ vars.GH_READ_TOKEN_ENABLED != 'false' && github.token || '' }}"), 1)
+		self.assertEqual(judge_step.count("GH_READ_TOKEN:"), 1)
 
 	def test_review_rb_judge_waits_before_both_auto_merge_calls(self) -> None:
 		text = RB_JUDGE.read_text(encoding="utf-8")

@@ -90,12 +90,74 @@
 # `commits/<sha>/statuses?per_page=100` read (the combined `status` read of
 # the no-run pass carries no creator), `_pr_base_freshness` (one `pulls/<n>`,
 # one compare, one paginated PR-files read), for a push-CI base one
-# `runs?branch=<base>&event=push` read only when the tick's listing holds no
-# completed push run of that base (cached per base for the tick), then the
+# `runs?branch=<base>&status=completed` read (push and scheduled runs kept
+# on the client, issue #10156) only when the tick's listing holds no
+# completed push or scheduled run of that base (cached per base for the tick), then the
 # update-branch PUT and the existing observe / marker / dispatch calls. A
 # failed read skips the PR this tick.
 # Log: `REVIEW_FINAL_CI_BASE_SYNC pr=<n> head=<sha> outcome=synced|skipped|failed|dry_run reason=<token>`
 # (skip reasons include gate_untrusted and review_in_flight).
+#
+# Priority lane (issue #10048; helpers in scripts/pr_checks_lib.sh). With
+# PRIORITY_LANE_ENABLED on, snapshot rows marked `priority_lane: true` (a
+# verified linked-issue priority label, written by
+# scripts/review_sweep_head_gate.sh) are checked first (known gate-success
+# priority heads, then priority heads whose gate still needs a read), so the
+# per-tick cap reaches them first. The hold file
+# FINAL_CI_SWEEP_PRIORITY_LANE_FILE (written by the enumerate step; lines
+# `hold=true|false`, `priority=<csv>|-` and optional `since=<epoch>|-`, when
+# the hold started; missing or malformed = no hold)
+# says whether a priority PR's run has been queued past
+# PRIORITY_LANE_WAIT_MINUTES; while it does, the final-CI ensure and the
+# base sync of every other head wait (_pr_priority_lane_decide, at most
+# PRIORITY_LANE_MAX_DEFER_MINUTES from the hold start, or from the PR's
+# updated_at when the file has no `since=`). A head deferred this way spends
+# no FINAL_CI_SWEEP_MAX_PER_TICK slot and no status read, and the base-sync pass also takes
+# priority heads first. No API call.
+# Log: `PRIORITY_LANE pr=<n> outcome=... surface=final_ci`; the summary lines
+# gain `deferred_priority_lane=<n>`.
+# While the hold is active, a non-priority head whose gate the snapshot
+# does not know yet is decided before its status read. A `deferred` head is
+# not read this tick, so `deferred_priority_lane` can count a head whose gate
+# is not success. A `released` head is not counted there; it goes on to the
+# status read and, if its gate is not success, is counted in
+# `gate_not_success`. The two counters never count the same head in one tick.
+# Dispatch decisions are unaffected.
+#
+# Stale workflow file (issue #10093). scripts/review_final_ci_failed.sh posts
+# `<!-- ai:final-ci-stale-workflow:v1 pr=<n> head=<sha> -->` instead of a
+# hand-back when the head's final run was cut off at a job time limit while
+# the base's ci.yml differs. The same comments read (`_pr_base_sync_count
+# <pr> <sha>`) finds that marker, so it costs no extra call; a head that
+# also carries its `ai:final-ci-failed:v1` marker was already handed back and
+# counts as unmarked. A marked head
+# that is behind goes through the sync above unchanged (counted against
+# FINAL_CI_SWEEP_BASE_SYNC_MAX). A marked head that cannot be synced is
+# handed back to review on a terminal skip (max_syncs, up_to_date,
+# freshness_disabled, gate_failure|error|absent|untrusted,
+# update_branch_refused, which is how a conflicting update surfaces, or
+# FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED=false at sweep time, reason
+# stale_workflow_sync_disabled): the sweep runs the default-branch
+# scripts/review_final_ci_failed.sh with the stale and infra switches off
+# (its PR read, failed-marker check, marker POST and review dispatch; the
+# failed marker caps it at one hand-back per head) and appends
+# ` stale_workflow=handed_back` to the candidate's log line
+# (` stale_workflow=dry_run` under DRY_RUN, which runs nothing). Transient
+# skips (too_recent, review_in_flight, sync_count_unknown, gate_pending,
+# gate_unknown, other freshness outcomes, base_red) retry on a later tick.
+# With FINAL_CI_SWEEP_BASE_SYNC_MAX=0 (reason cap_zero) or
+# FINAL_CI_SWEEP_BASE_SYNC_ENABLED off (reason base_sync_disabled, after the
+# `outcome=disabled` line) nothing is synced, but each failed candidate still
+# gets the comments read (counted against the per-tick cap) so a marked head
+# is handed back: a branch's older ci.yml does not pass those switches to the
+# deferral. A hand-back whose script did not log `outcome=redispatched` or
+# `outcome=already_reported` appends ` stale_workflow=hand_back_failed`; the
+# head retries next tick unless the script already posted its
+# `ai:final-ci-failed:v1` marker (dispatch_failed), after which a push or
+# stall recovery re-runs review.
+# Env: FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED (default true; `false` or any
+# other value hands a marked head back), plus what the hand-back script
+# reads (FINAL_CI_FAILED_REDISPATCH_ENABLED, ALLOW_WORKFLOW_EDITS).
 
 set -uo pipefail
 
@@ -107,15 +169,33 @@ review_final_ci_sweep_base_sync_log()
 }
 
 # `review_final_ci_sweep_base_ci_red <base ref>`: returns 0 when the base has
-# push CI and its newest completed (success or failure) push run of the
-# workflow failed, 1 otherwise (green, no push CI, or unknown: an unreadable
+# push CI and its newest completed push or scheduled run of the workflow that
+# reports a result failed (failure, timed_out, startup_failure, ...), 1 otherwise (issue #10156: main's push runs are a
+# delta suite and its full suite runs on a schedule, so a red scheduled run is
+# a red base) (green, no push CI, or unknown: an unreadable
 # base result does not block the sync). Reads the tick's listing first
 # (FINAL_CI_SWEEP_LISTING_FILE), then at most one runs read per base, cached
-# in FINAL_CI_SWEEP_BASE_STATE for the tick.
+# in FINAL_CI_SWEEP_BASE_STATE for the tick. Runs are ordered by completion
+# (`updated_at`, then `created_at`): push and scheduled runs sit in separate
+# concurrency groups and overlap, so a later-created delta push that finished
+# first must not hide a scheduled full run that finished red after it.
+# A red run (any conclusion other than success; cancelled, skipped, neutral
+# and empty ones report no result and are dropped) stays the result until a
+# green run started after it finished (`run_started_at`, else `created_at`,
+# >= the red run's `updated_at`; a re-run, `run_attempt` > 1, counts from
+# `created_at`, since a partial re-run reuses its first attempt's delta
+# selection): a delta push that chose its base before that
+# red run finished cannot vouch for the tree it found broken, while a push
+# that queued in `ci-push-<ref>` behind the red run starts, and reads its
+# base, only after it.
 declare -A FINAL_CI_SWEEP_BASE_STATE=()
 review_final_ci_sweep_base_ci_red()
 {
 	local base="$1" state="" base_runs=""
+	local base_red_wins_jq='sort_by([(.updated_at // .created_at // ""), (.created_at // "")]) as $done
+		| ([$done[] | select((.conclusion // "") != "success")] | last) as $red
+		| if $red != null and ([$done[] | select(.conclusion == "success" and ((if ((.run_attempt // 1) | type == "number" and . <= 1) then (.run_started_at // .created_at // "") else (.created_at // "") end) >= ($red.updated_at // $red.created_at // "")))] | length) == 0
+		  then "failure" else ($done | last | (.conclusion // "")) end'
 	case "${base}" in
 		main|stable|orchestrator/project-*) ;;
 		*) return 1 ;;
@@ -125,14 +205,15 @@ review_final_ci_sweep_base_ci_red()
 	else
 		state="$(jq -r --arg base "${base}" '
 			[.workflow_runs[]? | select(type == "object")
-				| select((.event // "") == "push" and (.head_branch // "") == $base and (.status // "") == "completed")
-				| select((.conclusion // "") | IN("success", "failure"))]
-			| sort_by(.created_at // "") | last | (.conclusion // "")' "${FINAL_CI_SWEEP_LISTING_FILE}" 2>/dev/null | tail -n1)"
+				| select(((.event // "") | IN("push", "schedule")) and (.head_branch // "") == $base and (.status // "") == "completed")
+				| select((.conclusion // "") | IN("cancelled", "skipped", "neutral", "") | not)]
+			| '"${base_red_wins_jq}" "${FINAL_CI_SWEEP_LISTING_FILE}" 2>/dev/null | tail -n1)"
 		if [ -z "${state}" ]; then
-			base_runs="$(gh_retry _safe_gh_jq "repos/${REPOSITORY}/actions/workflows/${REVIEW_FINAL_CI_WORKFLOW}/runs?branch=${base}&event=push&status=completed&per_page=10" 2>/dev/null || echo "")"
+			base_runs="$(gh_retry _safe_gh_jq "repos/${REPOSITORY}/actions/workflows/${REVIEW_FINAL_CI_WORKFLOW}/runs?branch=${base}&status=completed&per_page=10" 2>/dev/null || echo "")"
 			state="$(printf '%s' "${base_runs}" | jq -r '
-				[.workflow_runs[]? | select(type == "object") | select((.conclusion // "") | IN("success", "failure"))]
-				| sort_by(.created_at // "") | last | (.conclusion // "")' 2>/dev/null | tail -n1)"
+				[.workflow_runs[]? | select(type == "object") | select((.event // "") | IN("push", "schedule"))
+					| select((.conclusion // "") | IN("cancelled", "skipped", "neutral", "") | not)]
+				| '"${base_red_wins_jq}" 2>/dev/null | tail -n1)"
 		fi
 		FINAL_CI_SWEEP_BASE_STATE["${base}"]="${state:-unknown}"
 		state="${state:-unknown}"
@@ -158,6 +239,54 @@ review_final_ci_sweep_active_review()
 		END { exit found ? 0 : 1 }' "${snapshot}"
 }
 
+# FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED at sweep time (issue #10093): returns
+# 0 when on (unset, empty or `true`); `false` is off; anything else is off
+# with a warning (the value is never echoed).
+review_final_ci_sweep_stale_sync_enabled()
+{
+	case "$(printf '%s' "${FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" in
+		''|true) return 0 ;;
+		false) return 1 ;;
+		*)
+			echo "::warning::FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED has an unrecognised value; stale-workflow heads are handed back to review. Use true or false."
+			return 1
+			;;
+	esac
+}
+
+# `review_final_ci_sweep_stale_hand_back <pr> <head sha>` (issue #10093):
+# hands a stale-workflow-marked head back to review through the
+# default-branch scripts/review_final_ci_failed.sh, with the stale and infra
+# switches off so it cannot defer again. Sets FINAL_CI_SWEEP_STALE_NOTE to
+# the suffix the caller appends to its REVIEW_FINAL_CI_BASE_SYNC line.
+review_final_ci_sweep_stale_hand_back()
+{
+	local hand_back_dir="${FINAL_CI_SWEEP_HELPERS_DIR:-${FINAL_CI_SWEEP_SCRIPT_DIR}}"
+	if [ "${DRY_RUN:-false}" = "true" ]; then
+		FINAL_CI_SWEEP_STALE_NOTE=" stale_workflow=dry_run"
+		return 0
+	fi
+	local hand_back_out
+	hand_back_out="$(PR_NUMBER="$1" PR_HEAD_SHA="$2" FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED=false \
+		FINAL_CI_FAILED_INFRA_RERUN_ENABLED=false FINAL_CI_FAILED_SYNC_QUICK=false \
+		timeout 120 bash "${hand_back_dir}/review_final_ci_failed.sh")" || true
+	[ -z "${hand_back_out}" ] || printf '%s\n' "${hand_back_out}"
+	# Only a hand-back that dispatched (or found one already reported) counts;
+	# anything else logs `hand_back_failed`. read_failed, marker_failed,
+	# disabled and a timeout before the failed-marker POST leave the head
+	# marked, so it retries next tick. dispatch_failed (and a timeout after
+	# that POST) already posted `ai:final-ci-failed:v1`, so the head counts as
+	# unmarked from then on and waits for a push or stall recovery, as on the
+	# normal hand-back path; superseded means the PR head moved and the new
+	# head gets its own final run.
+	if printf '%s\n' "${hand_back_out}" | grep -Eq "^REVIEW_FINAL_CI_FAILED pr=$1 head=$2 outcome=(redispatched|already_reported)( |\$)"; then
+		FINAL_CI_SWEEP_STALE_NOTE=" stale_workflow=handed_back"
+	else
+		FINAL_CI_SWEEP_STALE_NOTE=" stale_workflow=hand_back_failed"
+	fi
+	return 0
+}
+
 # `review_final_ci_sweep_base_sync <pr> <head sha> <head ref> <failed at>`:
 # one candidate of the base-sync pass (see the header). The checks that need
 # no API call come first; returns 2 when it stopped there, so the caller does
@@ -166,14 +295,18 @@ review_final_ci_sweep_base_sync()
 {
 	local number="$1" sha="$2" ref="$3" failed_at="$4"
 	local min_age="${FINAL_CI_SWEEP_BASE_SYNC_MIN_AGE_MINUTES:-30}" sync_cap="${FINAL_CI_SWEEP_BASE_SYNC_MAX:-3}"
-	local failed_epoch now_epoch base_ref sync_done sync_max gate
+	local failed_epoch now_epoch base_ref sync_done sync_max gate stale_marked=""
+	# Set by the caller when FINAL_CI_SWEEP_BASE_SYNC_ENABLED is off (issue #10093).
+	local sync_off="${FINAL_CI_SWEEP_BASE_SYNC_OFF:-}"
+	FINAL_CI_SWEEP_STALE_NOTE=""
 	{ [[ "${min_age}" =~ ^[0-9]{1,4}$ ]] && [ "$((10#${min_age}))" -le 1440 ]; } || min_age=30
 	min_age=$((10#${min_age}))
 	{ [[ "${sync_cap}" =~ ^[0-9]{1,2}$ ]] && [ "$((10#${sync_cap}))" -le 20 ]; } || sync_cap=3
 	sync_cap=$((10#${sync_cap}))
-	if [ "${sync_cap}" -eq 0 ]; then
-		review_final_ci_sweep_base_sync_log "${number}" "${sha}" skipped cap_zero
-		return 2
+	# A zero cap no longer stops before the comments read: a head already
+	# carrying the stale-workflow marker must still be handed back (issue #10093).
+	if [ "${sync_cap}" -eq 0 ] && [ -z "${sync_off}" ]; then
+		sync_off="cap_zero"
 	fi
 	# GNU date reads "" and "-" as today's midnight, so only an ISO timestamp counts.
 	if ! [[ "${failed_at}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z$ ]] || ! failed_epoch="$(date -u -d "${failed_at}" +%s 2>/dev/null)"; then
@@ -189,12 +322,27 @@ review_final_ci_sweep_base_sync()
 		review_final_ci_sweep_base_sync_log "${number}" "${sha}" skipped review_in_flight "head_ref=${ref}"
 		return 2
 	fi
-	if ! _pr_base_sync_count "${number}" || ! [[ "${PR_BASE_SYNC_FINAL_CI_COUNT:-}" =~ ^[0-9]+$ ]] || [ -z "${PR_BASE_SYNC_LOGIN:-}" ]; then
+	if ! _pr_base_sync_count "${number}" "${sha}" || ! [[ "${PR_BASE_SYNC_FINAL_CI_COUNT:-}" =~ ^[0-9]+$ ]] || [ -z "${PR_BASE_SYNC_LOGIN:-}" ]; then
 		review_final_ci_sweep_base_sync_log "${number}" "${sha}" skipped sync_count_unknown
 		return 0
 	fi
+	# Issue #10093: a head whose final run was cut off under an old ci.yml.
+	stale_marked="${PR_BASE_SYNC_STALE_WORKFLOW_MARKED:-false}"
+	if [ -n "${sync_off}" ]; then
+		# Syncing is off (cap 0 or base sync disabled): never sync, but hand a
+		# stale-workflow-marked head back to review.
+		[ "${stale_marked}" = "true" ] && review_final_ci_sweep_stale_hand_back "${number}" "${sha}"
+		review_final_ci_sweep_base_sync_log "${number}" "${sha}" skipped "${sync_off}" "${FINAL_CI_SWEEP_STALE_NOTE# }"
+		return 0
+	fi
+	if [ "${stale_marked}" = "true" ] && ! review_final_ci_sweep_stale_sync_enabled; then
+		review_final_ci_sweep_stale_hand_back "${number}" "${sha}"
+		review_final_ci_sweep_base_sync_log "${number}" "${sha}" skipped stale_workflow_sync_disabled "${FINAL_CI_SWEEP_STALE_NOTE# }"
+		return 0
+	fi
 	if [ "${PR_BASE_SYNC_FINAL_CI_COUNT}" -ge "${sync_cap}" ]; then
-		review_final_ci_sweep_base_sync_log "${number}" "${sha}" skipped max_syncs "syncs=${PR_BASE_SYNC_FINAL_CI_COUNT} max=${sync_cap}"
+		[ "${stale_marked}" = "true" ] && review_final_ci_sweep_stale_hand_back "${number}" "${sha}"
+		review_final_ci_sweep_base_sync_log "${number}" "${sha}" skipped max_syncs "syncs=${PR_BASE_SYNC_FINAL_CI_COUNT} max=${sync_cap}${FINAL_CI_SWEEP_STALE_NOTE}"
 		return 0
 	fi
 	# The gate status authorizes the reviewer skip the marker grants, so only
@@ -211,18 +359,26 @@ review_final_ci_sweep_base_sync()
 				  else ($s.state // "unknown") end
 			else "unknown" end' 2>/dev/null | tail -n1)"
 	if [ "${gate}" != "success" ]; then
-		review_final_ci_sweep_base_sync_log "${number}" "${sha}" skipped "gate_${gate:-unknown}"
+		case "${gate}" in
+			failure|error|absent|untrusted)
+				[ "${stale_marked}" = "true" ] && review_final_ci_sweep_stale_hand_back "${number}" "${sha}"
+				;;
+		esac
+		review_final_ci_sweep_base_sync_log "${number}" "${sha}" skipped "gate_${gate:-unknown}" "${FINAL_CI_SWEEP_STALE_NOTE# }"
 		return 0
 	fi
 	_pr_base_freshness "${number}" "${sha}" "" >/dev/null
 	case "${PR_BASE_FRESHNESS_OUTCOME:-unknown}" in
 		clean|overlap) ;;
 		fresh)
-			review_final_ci_sweep_base_sync_log "${number}" "${sha}" skipped up_to_date
+			[ "${stale_marked}" = "true" ] && review_final_ci_sweep_stale_hand_back "${number}" "${sha}"
+			review_final_ci_sweep_base_sync_log "${number}" "${sha}" skipped up_to_date "${FINAL_CI_SWEEP_STALE_NOTE# }"
 			return 0
 			;;
 		*)
-			review_final_ci_sweep_base_sync_log "${number}" "${sha}" skipped "freshness_${PR_BASE_FRESHNESS_OUTCOME:-unknown}" "detail=${PR_BASE_FRESHNESS_LAST_REASON:-none}"
+			[ "${stale_marked}" = "true" ] && [ "${PR_BASE_FRESHNESS_OUTCOME:-unknown}" = "disabled" ] \
+				&& review_final_ci_sweep_stale_hand_back "${number}" "${sha}"
+			review_final_ci_sweep_base_sync_log "${number}" "${sha}" skipped "freshness_${PR_BASE_FRESHNESS_OUTCOME:-unknown}" "detail=${PR_BASE_FRESHNESS_LAST_REASON:-none}${FINAL_CI_SWEEP_STALE_NOTE}"
 			return 0
 			;;
 	esac
@@ -236,7 +392,8 @@ review_final_ci_sweep_base_sync()
 		return 0
 	fi
 	if ! _pr_base_sync_for_fresh_ci "${number}" "${sha}"; then
-		review_final_ci_sweep_base_sync_log "${number}" "${sha}" failed update_branch_refused "base=${base_ref}"
+		[ "${stale_marked}" = "true" ] && review_final_ci_sweep_stale_hand_back "${number}" "${sha}"
+		review_final_ci_sweep_base_sync_log "${number}" "${sha}" failed update_branch_refused "base=${base_ref}${FINAL_CI_SWEEP_STALE_NOTE}"
 		return 0
 	fi
 	sync_done="${PR_BASE_SYNC_COUNT:-0}"
@@ -262,6 +419,10 @@ review_final_ci_sweep_main()
 {
 	local helpers_dir wf max listing candidates count checked=0 ensured=0 skipped_gate=0 number sha ref state known_state
 	local base_sync_switch base_sync_queue="" failed_candidates base_sync_checked=0 failed_at
+	# Priority lane (issue #10048; header).
+	local fci_lane_on=false fci_lane_hold=false fci_lane_deferred=0 fci_lane_rows="" fci_lane_n fci_lane_p fci_lane_u
+	local fci_lane_since="" fci_lane_done fci_lane_sorted fci_lane_first fci_lane_rest fci_lane_qline
+	local -A fci_lane_prio=() fci_lane_updated=()
 	wf="${REVIEW_FINAL_CI_WORKFLOW:-}"
 	if [ -z "${wf}" ]; then
 		echo "REVIEW_FINAL_CI_SWEEP outcome=disabled"
@@ -292,6 +453,28 @@ review_final_ci_sweep_main()
 		return 0
 	fi
 
+	if declare -F _pr_priority_lane_enabled >/dev/null 2>&1 && declare -F _pr_priority_lane_decide >/dev/null 2>&1 \
+		&& _pr_priority_lane_enabled; then
+		fci_lane_on=true
+		if [ -n "${FINAL_CI_SWEEP_PRIORITY_LANE_FILE:-}" ] && [ -f "${FINAL_CI_SWEEP_PRIORITY_LANE_FILE}" ] \
+			&& grep -qx 'hold=true' "${FINAL_CI_SWEEP_PRIORITY_LANE_FILE}" 2>/dev/null \
+			&& grep -Eqx 'priority=([1-9][0-9]*(,[1-9][0-9]*)*|-)' "${FINAL_CI_SWEEP_PRIORITY_LANE_FILE}" 2>/dev/null \
+			&& ! grep -Evqx 'hold=(true|false)|priority=([1-9][0-9]*(,[1-9][0-9]*)*|-)|since=([1-9][0-9]{0,11}|-)' "${FINAL_CI_SWEEP_PRIORITY_LANE_FILE}" 2>/dev/null; then
+			fci_lane_hold=true
+			# When the hold started (the starvation-cap origin); absent or `-`:
+			# the cap is counted from each PR's updated_at.
+			fci_lane_since="$(grep -Ex 'since=[1-9][0-9]{0,11}' "${FINAL_CI_SWEEP_PRIORITY_LANE_FILE}" 2>/dev/null | head -n1 | cut -d= -f2)"
+		fi
+		fci_lane_rows="$(jq -r '.[]? | select(type == "object" and ((.number | tostring) | test("^[1-9][0-9]*$")))
+			| "\(.number) \(if .priority_lane == true then "true" else "false" end) \((.updated_at // "") | tostring | if test("^[0-9T:.Z-]+$") then . else "-" end | if . == "" then "-" else . end)"' \
+			"${FINAL_CI_SWEEP_PR_SNAPSHOT}" 2>/dev/null || true)"
+		while read -r fci_lane_n fci_lane_p fci_lane_u; do
+			[[ "${fci_lane_n:-}" =~ ^[1-9][0-9]*$ ]] || continue
+			fci_lane_prio["${fci_lane_n}"]="${fci_lane_p}"
+			fci_lane_updated["${fci_lane_n}"]="${fci_lane_u}"
+		done <<< "${fci_lane_rows}"
+	fi
+
 	listing="$(gh_retry _safe_gh_jq "repos/${REPOSITORY}/actions/workflows/${wf}/runs?per_page=100" 2>/dev/null || echo "")"
 	if ! printf '%s' "${listing}" | jq -e 'type == "object" and (.workflow_runs | type) == "array"' >/dev/null 2>&1; then
 		echo "REVIEW_FINAL_CI_SWEEP outcome=skip reason=listing_failed"
@@ -300,7 +483,7 @@ review_final_ci_sweep_main()
 	# Candidates: snapshot heads with no run of the workflow in the listing
 	# (a run that is only cancelled / timed out / startup_failure does not
 	# count), outside orchestrator/project-*, matching HEAD_REF_FILTER.
-	candidates="$(jq -r --slurpfile listing <(printf '%s' "${listing}") --arg filter "${HEAD_REF_FILTER:-}" '
+	candidates="$(jq -r --slurpfile listing <(printf '%s' "${listing}") --arg filter "${HEAD_REF_FILTER:-}" --argjson lane_on "${fci_lane_on}" '
 		([$listing[0].workflow_runs[]
 			| select((.status // "") != "completed" or ((.conclusion // "") | IN("success", "failure")))
 			| .head_sha] | unique) as $covered
@@ -310,7 +493,17 @@ review_final_ci_sweep_main()
 			| select($filter == "" or ((.head_ref // "") | contains($filter)))
 			| select(.head_sha as $s | ($covered | index($s)) == null)
 			| . + {known_gate: (.head_gate_state // "unknown" | if type == "string" and test("^[a-z]{1,16}$") then . else "unknown" end)}]
-		| (map(select(.known_gate == "success")) + map(select(.known_gate != "success")))
+		| if $lane_on then
+			# Priority heads whose gate still needs a read come before other
+			# heads too (issue #10048), so a non-priority head cannot take the
+			# tick slot first; known non-success heads cost no slot anywhere.
+			(map(select(.known_gate == "success" and .priority_lane == true))
+				+ map(select(.known_gate != "success" and .priority_lane == true))
+				+ map(select(.known_gate == "success" and .priority_lane != true))
+				+ map(select(.known_gate != "success" and .priority_lane != true)))
+		else
+			(map(select(.known_gate == "success")) + map(select(.known_gate != "success")))
+		end
 		| .[] | "\(.number) \(.head_sha) \(.known_gate) \(.head_ref // "")"' "${FINAL_CI_SWEEP_PR_SNAPSHOT}" 2>/dev/null || true)"
 	count=0
 	[ -n "${candidates}" ] && count="$(printf '%s\n' "${candidates}" | grep -c .)"
@@ -320,6 +513,22 @@ review_final_ci_sweep_main()
 		if [ "${known_state:-unknown}" != "unknown" ] && [ "${known_state}" != "success" ]; then
 			skipped_gate=$((skipped_gate + 1))
 			continue
+		fi
+		# Priority lane (issue #10048): a non-priority head (gate known as
+		# success, or still to be read) is held back before the cap check and
+		# the status read, so a deferred head spends neither a slot nor a read
+		# and a later head past the cap is still reached this tick. Only while
+		# a slot is left, so a `released` line always means the head is
+		# checked now.
+		fci_lane_done=false
+		if [ "${fci_lane_on}" = "true" ] \
+			&& [ "${fci_lane_prio[${number}]:-false}" != "true" ] && [ "${checked}" -lt "${max}" ]; then
+			fci_lane_done=true
+			if ! _pr_priority_lane_decide final_ci "${number}" \
+				"${fci_lane_prio[${number}]:-false}" "${fci_lane_hold}" "${fci_lane_updated[${number}]:-}" "" "${fci_lane_since}"; then
+				fci_lane_deferred=$((fci_lane_deferred + 1))
+				continue
+			fi
 		fi
 		[ "${checked}" -lt "${max}" ] || continue
 		checked=$((checked + 1))
@@ -331,6 +540,13 @@ review_final_ci_sweep_main()
 		fi
 		if [ "${state}" != "success" ]; then
 			skipped_gate=$((skipped_gate + 1))
+			continue
+		fi
+		# Priority lane (issue #10048): a priority head logs `first` here,
+		# once its gate is read as success (other heads were decided above).
+		if [ "${fci_lane_on}" = "true" ] && [ "${fci_lane_done}" != "true" ] && ! _pr_priority_lane_decide final_ci "${number}" \
+			"${fci_lane_prio[${number}]:-false}" "${fci_lane_hold}" "${fci_lane_updated[${number}]:-}" "" "${fci_lane_since}"; then
+			fci_lane_deferred=$((fci_lane_deferred + 1))
 			continue
 		fi
 		if [ "${DRY_RUN:-false}" = "true" ]; then
@@ -345,15 +561,19 @@ review_final_ci_sweep_main()
 			base_sync_queue+="${number} ${sha} ${ref:--} ${PR_FINAL_CI_FAILED_AT:--}"$'\n'
 		fi
 	done <<< "${candidates}"
-	echo "REVIEW_FINAL_CI_SWEEP outcome=done candidates=${count} checked=${checked} gate_not_success=${skipped_gate} ensured=${ensured} cap=${max}"
+	echo "REVIEW_FINAL_CI_SWEEP outcome=done candidates=${count} checked=${checked} gate_not_success=${skipped_gate} ensured=${ensured} cap=${max} deferred_priority_lane=${fci_lane_deferred}"
 
 	# Base-sync pass (header: "Base sync after a failed final CI run").
 	base_sync_switch="$(printf '%s' "${FINAL_CI_SWEEP_BASE_SYNC_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')"
+	FINAL_CI_SWEEP_BASE_SYNC_OFF=""
 	case "${base_sync_switch}" in
 		true|1|yes|on) ;;
 		*)
 			echo "REVIEW_FINAL_CI_SWEEP_BASE_SYNC outcome=disabled"
-			return 0
+			# Issue #10093: no sync, but the pass still visits failed heads so a
+			# stale-workflow-marked one is handed back to review (an older
+			# branch's ci.yml lacks this switch, so its marker can still appear).
+			FINAL_CI_SWEEP_BASE_SYNC_OFF="base_sync_disabled"
 			;;
 	esac
 	# Heads the listing already covers whose completed runs are all failures:
@@ -386,14 +606,39 @@ review_final_ci_sweep_main()
 	PR_CHECKS_REPOSITORY="${REPOSITORY}"
 	# Oldest failure first, so a long-red PR is not starved by newer ones; a
 	# candidate that stopped before any API call (return 2) is not counted.
+	# Priority lane (issue #10048): with the lane on, priority heads come
+	# first (each group still oldest failure first), and the summary line
+	# counts only this pass's deferrals.
+	fci_lane_deferred=0
+	fci_lane_sorted="$(printf '%s' "${base_sync_queue}" | grep . | sort -k4,4)"
+	if [ "${fci_lane_on}" = "true" ] && [ -n "${fci_lane_sorted}" ]; then
+		fci_lane_first=""
+		fci_lane_rest=""
+		while IFS= read -r fci_lane_qline; do
+			[ -n "${fci_lane_qline}" ] || continue
+			if [ "${fci_lane_prio[${fci_lane_qline%% *}]:-false}" = "true" ]; then
+				fci_lane_first+="${fci_lane_qline}"$'\n'
+			else
+				fci_lane_rest+="${fci_lane_qline}"$'\n'
+			fi
+		done <<< "${fci_lane_sorted}"
+		fci_lane_sorted="${fci_lane_first}${fci_lane_rest}"
+	fi
 	while read -r number sha ref failed_at; do
 		[ -n "${number:-}" ] || continue
 		[ "${base_sync_checked}" -lt "${max}" ] || break
+		# Priority lane (issue #10048): a base sync dispatches a final CI run
+		# too, so it waits under the same hold.
+		if [ "${fci_lane_on}" = "true" ] && [ "${fci_lane_hold}" = "true" ] && ! _pr_priority_lane_decide final_ci "${number}" \
+			"${fci_lane_prio[${number}]:-false}" "${fci_lane_hold}" "${fci_lane_updated[${number}]:-}" "" "${fci_lane_since}"; then
+			fci_lane_deferred=$((fci_lane_deferred + 1))
+			continue
+		fi
 		review_final_ci_sweep_base_sync "${number}" "${sha}" "${ref}" "${failed_at}"
 		[ "$?" -eq 2 ] || base_sync_checked=$((base_sync_checked + 1))
-	done < <(printf '%s' "${base_sync_queue}" | grep . | sort -k4,4)
+	done < <(printf '%s' "${fci_lane_sorted}" | grep .)
 	rm -f "${FINAL_CI_SWEEP_LISTING_FILE}"
-	echo "REVIEW_FINAL_CI_SWEEP_BASE_SYNC outcome=done candidates=$(printf '%s' "${base_sync_queue}" | grep -c .) checked=${base_sync_checked} cap=${max}"
+	echo "REVIEW_FINAL_CI_SWEEP_BASE_SYNC outcome=done candidates=$(printf '%s' "${base_sync_queue}" | grep -c .) checked=${base_sync_checked} cap=${max} deferred_priority_lane=${fci_lane_deferred}"
 	return 0
 }
 
