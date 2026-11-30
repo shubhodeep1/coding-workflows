@@ -305,6 +305,13 @@ if args[:2] == ["issue", "create"]:
 	print(f"https://github.com/{repo}/issues/{next_num}")
 	sys.exit(0)
 
+if args[:2] == ["issue", "close"]:
+	# Issue #10381: the close_and_reissue arm closes a standalone source
+	# issue after its replacement exists.
+	state.setdefault("issue_close_args", []).append(args)
+	save()
+	sys.exit(1 if state.get("issue_close_should_fail", False) else 0)
+
 if args[:2] == ["pr", "close"]:
 	state.setdefault("pr_close_args", []).append(args)
 	save()
@@ -395,17 +402,22 @@ def _build_harness(
 	github_output: Path,
 	*,
 	enable_xpg_echo: bool = False,
+	safe_gh_jq_passthrough: bool = False,
 ) -> str:
 	"""Wrap the extracted close_and_reissue branch in a self-contained
-	bash harness with stubs for the helpers it depends on."""
+	bash harness with stubs for the helpers it depends on.
+
+	``safe_gh_jq_passthrough`` routes ``_safe_gh_jq`` to the mock gh
+	(issue #10381 source-issue read); by default it prints nothing."""
 	xpg_echo_line = "shopt -s xpg_echo\n\n" if enable_xpg_echo else ""
+	safe_gh_jq_body = 'gh api "$@"' if safe_gh_jq_passthrough else ":"
 	return f"""#!/usr/bin/env bash
 set -euo pipefail
 
 {xpg_echo_line}gh_retry() {{ "$@"; }}
 ensure_label_exists() {{ printf '%s\\n' "$1" >> "${{ENSURE_LABELS_FILE}}"; }}
 _resilient_phase_swap() {{ :; }}
-_safe_gh_jq() {{ :; }}
+_safe_gh_jq() {{ {safe_gh_jq_body}; }}
 flag_enabled() {{ case "${{1,,}}" in 1|true|yes|on) return 0 ;; *) return 1 ;; esac; }}
 
 GITHUB_OUTPUT="{github_output}"
@@ -432,6 +444,8 @@ def _run_close_and_reissue(
 	extra_env: dict[str, str] | None = None,
 	api_responses: dict[str, object] | None = None,
 	path_prefix: str | None = None,
+	safe_gh_jq_passthrough: bool = False,
+	issue_close_should_fail: bool = False,
 ) -> dict:
 	"""Run the close_and_reissue branch with FIRST_ISSUE_LABELS_JSON
 	pre-seeded to ``parent_label_set`` and return the captured gh
@@ -461,6 +475,8 @@ def _run_close_and_reissue(
 		mock_state: dict[str, object] = {}
 		if issue_create_should_fail:
 			mock_state["issue_create_should_fail"] = True
+		if issue_close_should_fail:
+			mock_state["issue_close_should_fail"] = True
 		run_cwd = tmp_path
 		resolved_judged_head = ""
 		repo_head_before = ""
@@ -498,6 +514,7 @@ def _run_close_and_reissue(
 				runtime_dir,
 				github_output,
 				enable_xpg_echo=enable_xpg_echo,
+				safe_gh_jq_passthrough=safe_gh_jq_passthrough,
 			),
 			encoding="utf-8",
 		)
@@ -637,6 +654,104 @@ def test_close_and_reissue_create_failure_reports_missing_replacement() -> None:
 	assert state["_github_output"].splitlines() == [
 		"judge_handled=true", "judge_action=close_and_reissue", "judge_reissue_created=false",
 	]
+
+
+_AUTO_CLOSE_REF_RE = re.compile(r"(?i)\b(close[sd]?|fix(e[sd])?|resolve[sd]?)\s*:?\s*#\d+")
+
+
+def _source_issue(labels: list[str], *, state: str = "open") -> dict[str, object]:
+	return {"repos/owner/repo/issues/41": {"number": 41, "state": state, "labels": [{"name": n} for n in labels]}}
+
+
+def _call_index(state: dict, prefix: list[str]) -> int:
+	for idx, call in enumerate(state.get("calls", [])):
+		if call[: len(prefix)] == prefix:
+			return idx
+	raise AssertionError(f"no call starting with {prefix}: {state.get('calls')}")
+
+
+def test_close_and_reissue_closes_standalone_source_after_replacement() -> None:
+	"""Issue #10381: a standalone linked issue carrying ai:closed is closed,
+	as not planned, only after the replacement issue exists."""
+	state = _run_close_and_reissue(
+		["bug"],
+		safe_gh_jq_passthrough=True,
+		api_responses=_source_issue(["ai:closed", "bug"]),
+	)
+	closes = state.get("issue_close_args", [])
+	assert len(closes) == 1, closes
+	args = closes[0]
+	assert args[:3] == ["issue", "close", "41"]
+	assert args[args.index("--repo") + 1] == "owner/repo"
+	assert args[args.index("--reason") + 1] == "not planned"
+	comment = args[args.index("--comment") + 1]
+	assert "PR #42" in comment
+	assert "Refs #4301" in comment
+	assert not _AUTO_CLOSE_REF_RE.search(comment), comment
+	assert _call_index(state, ["issue", "create"]) < _call_index(state, ["issue", "close"])
+	assert "RB_REISSUE_SOURCE_CLOSE issue=41 pr=42 replacement=4301 outcome=closed reason=replacement_created" in state["_stdout"]
+	assert "judge_reissue_created=true" in state["_github_output"]
+
+
+def test_close_and_reissue_keeps_source_open_when_replacement_fails() -> None:
+	state = _run_close_and_reissue(
+		["bug"],
+		issue_create_should_fail=True,
+		safe_gh_jq_passthrough=True,
+		api_responses=_source_issue(["ai:closed"]),
+	)
+	assert state.get("issue_close_args", []) == []
+	assert "Failed to create replacement issue for closed PR #42" in state["_stdout"]
+	assert "RB_REISSUE_SOURCE_CLOSE pr=42 replacement=none outcome=skipped reason=replacement_not_created" in state["_stdout"]
+	assert not any("issues/41" in " ".join(c) for c in state.get("api_calls", []))
+
+
+def test_close_and_reissue_leaves_wave_issue_to_poller() -> None:
+	"""A wave issue stays open so the poller keeps owning wave accounting and
+	review-blocked successor adoption; its replacement still carries
+	ai:orchestrator-managed so adoption can find it."""
+	state = _run_close_and_reissue(
+		["ai:orchestrator-managed"],
+		safe_gh_jq_passthrough=True,
+		api_responses=_source_issue(["ai:closed", "ai:orchestrator-managed"]),
+	)
+	assert state.get("issue_close_args", []) == []
+	creates = state.get("issue_create_args", [])
+	assert len(creates) == 1
+	assert creates[0][creates[0].index("--label") + 1] == "ai:orchestrator-managed"
+	assert "RB_REISSUE_SOURCE_CLOSE issue=41 pr=42 replacement=4301 outcome=skipped reason=wave_issue" in state["_stdout"]
+
+
+def test_close_and_reissue_skips_merged_closed_or_unswapped_source() -> None:
+	cases = [
+		(_source_issue(["ai:closed", "ai:merged"]), "merged"),
+		(_source_issue(["ai:closed"], state="closed"), "already_closed"),
+		(_source_issue(["ai:review-blocked"]), "no_ai_closed"),
+		(None, "issue_unreadable"),
+	]
+	for responses, reason in cases:
+		state = _run_close_and_reissue(["bug"], safe_gh_jq_passthrough=True, api_responses=responses)
+		assert state.get("issue_close_args", []) == [], reason
+		assert f"outcome=skipped reason={reason}" in state["_stdout"], state["_stdout"]
+
+
+def test_close_and_reissue_source_close_failure_only_warns() -> None:
+	state = _run_close_and_reissue(
+		["bug"],
+		safe_gh_jq_passthrough=True,
+		issue_close_should_fail=True,
+		api_responses=_source_issue(["ai:closed"]),
+	)
+	assert len(state.get("issue_close_args", [])) == 1
+	assert "RB_REISSUE_SOURCE_CLOSE issue=41 pr=42 replacement=4301 outcome=failed reason=close_failed" in state["_stdout"]
+	assert "::warning::Could not close issue #41" in state["_stdout"]
+	assert "judge_handled=true" in state["_github_output"]
+
+
+def test_rb_reissue_source_close_log_prefix_is_registered() -> None:
+	agents_text = _agents_text_with_fragments()
+	assert "- `RB_REISSUE_SOURCE_CLOSE`" in agents_text
+	assert "LOG_PREFIX.name=RB_REISSUE_SOURCE_CLOSE" in agents_text
 
 
 def test_review_blocked_prompt_includes_phase_e_schema_fields() -> None:
