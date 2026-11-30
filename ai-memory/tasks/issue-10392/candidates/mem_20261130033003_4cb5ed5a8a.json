@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: The drift is only on the unmerged PR #10252 branch. Where and when should this issue's change land?\nChoices:\n- A: Wait until #10252 merges, then open a follow-up PR on main that copies the merged template byte-for-byte over the live hook. An operator must first release #10252's blocker finding by hand, because the review loop will not auto-merge it while the finding stands. (RECOMMENDED)\n- B: Treat this as fixed in #10252 itself: the sync is pushed onto #10252's own branch, and this issue closes as having nothing to implement on main.\n- C: Add a CI test on main now that requires the live and template copies of `prepush_affected_tests.py` to match byte-for-byte, so #10252 (and the open PR #10376, which also edits the live hook) cannot merge with drift. Each PR then has to sync its own copies.\n**Note:** with C, #10252's autofix editor still cannot write the live hook, so #10252 would stay red until someone syncs it outside the review loop. If you pick C, also say whether A or B handles #10252.\nQ2: When the two copies differ, which one counts as correct?\nChoices:\n- A: The `workflow-templates/` copy is correct, and the live `.claude/hooks/` copy is overwritten with it. This is what the reviewer suggests, and it is what the conflict resolver's existing paired-copy rule does (`PAIRED_LIVE_COPIES` in `scripts/review_untrusted_workspace.py`). (RECOMMENDED)\n- B: The live `.claude/hooks/` copy from #10252 is correct, and the template is overwritten with it.\n- C: Merge the two: keep every change #10252 made in either copy, and write the identical result to both paths.",
+  "fingerprint": "992a1950a50b4b174073fbb33ce24dbb24a999b094c45a4599f49f084aa38007",
+  "lineage": {
+    "issue_number": 10392,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "46346281216",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46346281216",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261130033003_4cb5ed5a8a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10392,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "46346281216"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #10392 needs clarification",
+  "timestamps": {
+    "created_at": "2026-11-30T03:30:03Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
