@@ -154,6 +154,19 @@ jobs:
             echo 'GH_PAT_BUDGET phase=start workflow=review_autofix_sweep job=sweep remaining=unknown reset=unknown used_in_job=unknown'
           fi
 
+      - name: Install gh call counter
+        # Issue #9887: count this job's own gh calls for the GH_PAT_BUDGET end
+        # line. Sources only this job's trusted support copy; no token here.
+        continue-on-error: true
+        env:
+          GH_CALL_COUNTER_ENABLED: ${{ vars.GH_CALL_COUNTER_ENABLED || 'true' }}
+          GH_CALL_COUNTER_HELPERS: scripts/gh_helpers.sh
+        run: |
+          if [ -f "${GH_CALL_COUNTER_HELPERS}" ] && grep -q '^gh_call_counter_install()' "${GH_CALL_COUNTER_HELPERS}"; then
+            { source "${GH_CALL_COUNTER_HELPERS}" && gh_call_counter_install; } || true
+          fi
+          exit 0
+
       # Use the 30-minute sweep rather than the hourly Claude catch-all: it
       # already snapshots every open non-draft PR, including non-Claude PRs.
       # The sweep itself needs no checkout. Fetch only the default-branch
@@ -240,15 +253,22 @@ jobs:
           # runs every tick. P11b (Refs #8291) first shipped it default-on as
           # `ZOMBIE_RUN_REAPER_ENABLED: ${{ vars.ZOMBIE_RUN_REAPER_ENABLED || 'true' }}`;
           # setting the repo variable to true restores that.
+          # The same knob is the wedged-queued floor (issue #9473); 0 disables it.
           ZOMBIE_RUN_REAPER_ENABLED: ${{ vars.ZOMBIE_RUN_REAPER_ENABLED || 'false' }}
           # Also the wedged-queued floor beneath SWEEP_STALE_QUEUED_MINUTES
           # (issue #9473); 0 disables it. Defined once: a second key in this
           # env mapping is a duplicate YAML key.
           ZOMBIE_RUN_MAX_QUEUED_HOURS: ${{ vars.ZOMBIE_RUN_MAX_QUEUED_HOURS || '24' }}
           ZOMBIE_RUN_REAPER_TOKEN: ${{ github.token }}
+          # The full lease set (issue #10078, tests/test_merge_lease_env_contract.py).
           MERGE_LEASE_ENABLED: ${{ vars.MERGE_LEASE_ENABLED || 'true' }}
+          MERGE_LEASE_TTL_MINUTES: ${{ vars.MERGE_LEASE_TTL_MINUTES || '480' }}
           MERGE_LEASE_WAIT_LABEL: ${{ vars.MERGE_LEASE_WAIT_LABEL || 'ai:merge-lease-wait' }}
-          MERGE_LEASE_MAX_HOLDERS: ${{ vars.MERGE_LEASE_MAX_HOLDERS || '1' }}
+          MERGE_LEASE_REVOKE_ENABLED: ${{ vars.MERGE_LEASE_REVOKE_ENABLED || 'true' }}
+          MERGE_LEASE_IDLE_MINUTES: ${{ vars.MERGE_LEASE_IDLE_MINUTES || '180' }}
+          MERGE_LEASE_PRIORITY_HEAD_PREFIXES: ${{ vars.MERGE_LEASE_PRIORITY_HEAD_PREFIXES || 'auto/forward-merge-stable-' }}
+          MERGE_LEASE_SOFT_PATHS: ${{ vars.MERGE_LEASE_SOFT_PATHS || 'README.md,agents.md,AGENTS.md,docs/INVENTORY.md,CHANGELOG.md,agents.d/,changelog.d/' }}
+          MERGE_LEASE_MAX_HOLDERS: ${{ vars.MERGE_LEASE_MAX_HOLDERS || '2' }}
           # Smoke-PR backstop age limit in hours (issue #8953); 0 disables
           # the age rule (an issue_closed match still closes).
           SWEEP_SMOKE_PR_MAX_AGE_HOURS: ${{ vars.SWEEP_SMOKE_PR_MAX_AGE_HOURS || '6' }}
@@ -261,8 +281,29 @@ jobs:
           # in the last SWEEP_REVIEW_ROUND_WINDOW_HOURS gets ai:needs-human and
           # no dispatch. 'false' turns the cap off.
           SWEEP_REVIEW_ROUND_CAP_ENABLED: ${{ vars.SWEEP_REVIEW_ROUND_CAP_ENABLED || 'true' }}
+          # Rounds whose review engine was refused for lack of credentials (or
+          # a broker refusal) do not count toward the cap (issue #9917); 'false'
+          # counts every round again.
+          REVIEW_INFRA_FAILURE_EXCLUDED_ENABLED: ${{ vars.REVIEW_INFRA_FAILURE_EXCLUDED_ENABLED || 'true' }}
           SWEEP_REVIEW_MAX_ROUNDS: ${{ vars.SWEEP_REVIEW_MAX_ROUNDS || '10' }}
           SWEEP_REVIEW_ROUND_WINDOW_HOURS: ${{ vars.SWEEP_REVIEW_ROUND_WINDOW_HOURS || '48' }}
+          # Priority lane (issue #10048; scripts/pr_checks_lib.sh): a PR whose
+          # verified linked issue carries a priority label is dispatched first,
+          # and while its run waits in `queued` other dispatches are held back
+          # for at most PRIORITY_LANE_MAX_DEFER_MINUTES. 'false' turns it off.
+          MERGE_TRAIN_PRIORITY_LABELS: ${{ vars.MERGE_TRAIN_PRIORITY_LABELS || 'ai:workflow-heal,ai:security,ai:priority' }}
+          PRIORITY_LANE_ENABLED: ${{ vars.PRIORITY_LANE_ENABLED || 'true' }}
+          PRIORITY_LANE_WAIT_MINUTES: ${{ vars.PRIORITY_LANE_WAIT_MINUTES || '15' }}
+          PRIORITY_LANE_MAX_DEFER_MINUTES: ${{ vars.PRIORITY_LANE_MAX_DEFER_MINUTES || '120' }}
+          # Verdict-wait dispatch skip (issue #9991, scripts/review_sweep_head_gate.sh):
+          # a head that already has a verdict and only waits to merge is not
+          # re-reviewed; after VERDICT_WAIT_ALERT_HOURS (0 off) one alert per
+          # head names the blocker. 'false' restores the old dispatches.
+          VERDICT_WAIT_DISPATCH_SKIP_ENABLED: ${{ vars.VERDICT_WAIT_DISPATCH_SKIP_ENABLED || 'true' }}
+          VERDICT_WAIT_ALERT_HOURS: ${{ vars.VERDICT_WAIT_ALERT_HOURS || '6' }}
+          TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}
+          TG_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID }}
+          ALERT_MSG_LEVEL: ${{ vars.ALERT_MSG_LEVEL || 'WARNING' }}
         run: |
           set -euo pipefail
           # Classified retry for the active-run snapshot (issue #6634): the
@@ -285,10 +326,12 @@ jobs:
               number,
               head_ref: .head.ref,
               head_sha: .head.sha,
+              base_ref: (.base.ref // ""),
               title: (.title // ""),
               body: (.body // ""),
               labels: [.labels[]?.name // empty],
               created_at: (.created_at // ""),
+              updated_at: (.updated_at // ""),
               author: (.user.login // "")
             })')"
 
@@ -304,6 +347,15 @@ jobs:
           if [ -f .ci-rerun-support/scripts/review_sweep_round_cap.sh ]; then
             # shellcheck source=/dev/null
             source .ci-rerun-support/scripts/review_sweep_round_cap.sh
+          fi
+          # Verdict-wait alert sender (issue #9991); without it no alert is sent.
+          if [ -f .ci-rerun-support/scripts/tg_helpers.sh ]; then
+            # shellcheck source=/dev/null
+            source .ci-rerun-support/scripts/tg_helpers.sh || true
+          fi
+          verdict_wait_on=false
+          if type _pr_verdict_wait_enabled >/dev/null 2>&1 && _pr_verdict_wait_enabled; then
+            verdict_wait_on=true
           fi
           if [ "${PROVIDER_OUTAGE_PAUSED:-false}" != "true" ] \
             && printf '%s' "${prs_json}" | jq -e 'length > 0' >/dev/null 2>&1 \
@@ -348,6 +400,8 @@ jobs:
           skipped_merge_queued=0
           skipped_approved_final_ci_failed=0
           skipped_round_cap=0
+          skipped_priority_lane=0
+          skipped_verdict_wait=0
           failures=0
           # Smoke-PR backstop (issue #8953): release-gate smoke PRs whose
           # Implement run started after the gate gave up stayed open for days
@@ -644,6 +698,10 @@ jobs:
           # tick, so the counts would not be read. Fail-open: an empty result
           # (helper missing, cap off, failed listing) applies no cap this tick.
           round_cap_counts_json=""
+          # Counts before the infra-failed exclusion (issue #9917), for the
+          # dispatch backoff below; written by the helper, no extra API call.
+          round_cap_raw_counts_json='{}'
+          round_cap_raw_counts_file="${RUNNER_TEMP:-/tmp}/review-round-raw-counts.json"
           round_cap_max="${SWEEP_REVIEW_MAX_ROUNDS:-10}"
           round_cap_window_hours="${SWEEP_REVIEW_ROUND_WINDOW_HOURS:-48}"
           if ! [[ "${round_cap_max}" =~ ^[1-9][0-9]{0,3}$ ]]; then
@@ -657,7 +715,23 @@ jobs:
           if [ "${SWEEP_REVIEW_ROUND_CAP_ENABLED:-true}" != "false" ] \
             && [ "${active_snapshot_incomplete}" != "true" ] \
             && type review_sweep_round_counts >/dev/null 2>&1; then
-            round_cap_counts_json="$(GH_TOKEN="${READ_TOKEN}" review_sweep_round_counts "${REPOSITORY}" "${sweep_default_branch}" "${round_cap_window_hours}")"
+            rm -f -- "${round_cap_raw_counts_file}"
+            round_cap_counts_json="$(GH_TOKEN="${READ_TOKEN}" REVIEW_SWEEP_ROUND_RAW_COUNTS_FILE="${round_cap_raw_counts_file}" review_sweep_round_counts "${REPOSITORY}" "${sweep_default_branch}" "${round_cap_window_hours}")"
+            if [ -n "${round_cap_counts_json}" ] && [ -f "${round_cap_raw_counts_file}" ] && [ ! -L "${round_cap_raw_counts_file}" ] \
+              && jq -e 'type == "object"' "${round_cap_raw_counts_file}" >/dev/null 2>&1; then
+              round_cap_raw_counts_json="$(jq -c . "${round_cap_raw_counts_file}")"
+            fi
+          fi
+
+          # Priority lane hold (issue #10048, scripts/review_sweep_head_gate.sh):
+          # one queued-runs read, only while a priority PR is open. Fail-open:
+          # a missing helper or a failed read holds nothing back.
+          # priority_lane_since: when the hold started (the starvation-cap origin).
+          priority_lane_hold=false
+          priority_lane_prs=-
+          priority_lane_since=-
+          if [ "${active_snapshot_incomplete}" != "true" ] && type review_sweep_priority_lane_hold >/dev/null 2>&1; then
+            read -r priority_lane_hold priority_lane_prs priority_lane_since < <(GH_TOKEN="${READ_TOKEN}" review_sweep_priority_lane_hold "${REPOSITORY}" "${sweep_default_branch}" "${prs_json}" "${RUNNER_TEMP}/priority-lane-hold.txt" || echo "false - -") || true
           fi
 
           # Read into an array so counters survive the loop (no subshell pipe).
@@ -764,6 +838,10 @@ jobs:
               true|1|yes|on)
                 if [ "${merge_train_skip_active}" = "true" ] && printf '%s' "${row}" | jq -e --arg l "${MERGE_LEASE_WAIT_LABEL:-ai:merge-lease-wait}" '(.labels // []) | index($l) != null' >/dev/null 2>&1; then
                   echo "AUTOFIX_SWEEP_SKIP pr=#${pr_number} reason=merge_lease_wait head_ref=${head_ref}"
+                  # One alert per head that waits too long (issue #9991).
+                  if [ "${verdict_wait_on}" = "true" ] && type review_sweep_verdict_wait_alert >/dev/null 2>&1; then
+                    review_sweep_verdict_wait_alert "${REPOSITORY}" "${row}" "${DRY_RUN:-false}" || true
+                  fi
                   continue
                 fi
                 ;;
@@ -815,15 +893,41 @@ jobs:
             # full rounds, and labelling it would also stop the merge train's
             # final-CI resume. Without the head-gate annotation nothing is
             # capped. No API call here: the counts were read once before the loop.
-            if [ -n "${round_cap_counts_json}" ] \
-              && printf '%s' "${row}" | jq -e '(.head_gate_state // "") as $s | $s != "" and $s != "success"' >/dev/null 2>&1; then
+            # The cap (skip and infra backoff) keeps the inline rule above.
+            # review_sweep_round_cap_applies (issue #9991) only decides whether
+            # the capped PR is escalated (ai:needs-human + comment): a head the
+            # review-blocked judge already decided is still not dispatched past
+            # the cap, but it is not labelled (`label=skipped_verdict`).
+            round_cap_row_applies=false
+            if printf '%s' "${row}" | jq -e '(.head_gate_state // "") as $s | $s != "" and $s != "success"' >/dev/null 2>&1; then
+              round_cap_row_applies=true
+            fi
+            round_cap_may_label=true
+            if type review_sweep_round_cap_applies >/dev/null 2>&1 && ! review_sweep_round_cap_applies "${row}"; then
+              round_cap_may_label=false
+            fi
+            if [ -n "${round_cap_counts_json}" ] && [ "${round_cap_row_applies}" = "true" ]; then
               round_cap_rounds="$(printf '%s' "${round_cap_counts_json}" | jq -r --arg n "${pr_number}" '(.[$n] // 0) | if type == "number" then . else 0 end' 2>/dev/null || echo 0)"
               if [[ "${round_cap_rounds}" =~ ^[0-9]+$ ]] && [ "${round_cap_rounds}" -ge "${round_cap_max}" ]; then
-                review_sweep_round_cap_escalate "${REPOSITORY}" "${pr_number}" "${round_cap_rounds}" "${round_cap_max}" "${round_cap_window_hours}" \
-                  "$(printf '%s' "${row}" | jq -c '.labels // []' 2>/dev/null || echo '[]')" "${DRY_RUN:-false}" \
-                  "$(printf '%s' "${row}" | jq -r '.head_sha // ""' 2>/dev/null || true)" || true
-                echo "AUTOFIX_SWEEP_SKIP pr=#${pr_number} reason=review_round_cap rounds=${round_cap_rounds} max=${round_cap_max} window_hours=${round_cap_window_hours} head_ref=${head_ref}"
+                round_cap_label_note=""
+                if [ "${round_cap_may_label}" = "true" ]; then
+                  review_sweep_round_cap_escalate "${REPOSITORY}" "${pr_number}" "${round_cap_rounds}" "${round_cap_max}" "${round_cap_window_hours}" \
+                    "$(printf '%s' "${row}" | jq -c '.labels // []' 2>/dev/null || echo '[]')" "${DRY_RUN:-false}" \
+                    "$(printf '%s' "${row}" | jq -r '.head_sha // ""' 2>/dev/null || true)" || true
+                else
+                  round_cap_label_note=" label=skipped_verdict"
+                fi
+                echo "AUTOFIX_SWEEP_SKIP pr=#${pr_number} reason=review_round_cap rounds=${round_cap_rounds} max=${round_cap_max} window_hours=${round_cap_window_hours} head_ref=${head_ref}${round_cap_label_note}"
                 skipped_round_cap=$((skipped_round_cap + 1))
+                continue
+              fi
+              # Infra-failed rounds do not count (issue #9917), but a long
+              # broker or credential outage must not dispatch this PR every
+              # tick: at twice the cap in all rounds, skip the dispatch without
+              # a label. Dispatching resumes as old rounds leave the window.
+              round_cap_raw_rounds="$(printf '%s' "${round_cap_raw_counts_json}" | jq -r --arg n "${pr_number}" '(.[$n] // 0) | if type == "number" then . else 0 end' 2>/dev/null || echo 0)"
+              if [[ "${round_cap_raw_rounds}" =~ ^[0-9]+$ ]] && [ "${round_cap_raw_rounds}" -ge $((round_cap_max * 2)) ]; then
+                echo "AUTOFIX_SWEEP_SKIP pr=#${pr_number} reason=review_round_infra_backoff rounds=${round_cap_rounds} raw_rounds=${round_cap_raw_rounds} max=${round_cap_max} window_hours=${round_cap_window_hours} head_ref=${head_ref}"
                 continue
               fi
             fi
@@ -836,16 +940,74 @@ jobs:
             # and a new push or a re-run are the ways forward, not this sweep.
             # One runs read per approved head about to be dispatched; any other
             # answer (in flight, success, none, read_failed) dispatches as before.
-            if [ "${SWEEP_SKIP_APPROVED_FINAL_CI_FAILED:-true}" != "false" ] \
+            # Verdict-wait skip (issue #9991): an approved head that only waits
+            # to merge (auto-merge on, ai:final-ci-merge-pending, or a final CI
+            # run in flight) is not re-reviewed. The label and auto-merge state
+            # come from the annotated snapshot; a labelled head needs no read.
+            # Any other approved head gets the one runs read first, so a failed
+            # final CI keeps its own skip and token (or, with
+            # SWEEP_SKIP_APPROVED_FINAL_CI_FAILED=false, its re-review) and is
+            # never logged as a verdict wait, and a read_failed answer dispatches.
+            # Each skip follows its own switch.
+            verdict_wait_reason=""
+            if [ "${verdict_wait_on}" = "true" ] && type review_sweep_verdict_wait_reason >/dev/null 2>&1; then
+              verdict_wait_reason="$(review_sweep_verdict_wait_reason "${row}")"
+            fi
+            # Only the merge train's release step removes ai:final-ci-merge-pending
+            # and merges the head; with the train off the sweep is the fallback.
+            if [ "${verdict_wait_reason}" = "final_ci_merge_pending" ] && [ "${merge_train_skip_active}" != "true" ]; then
+              verdict_wait_reason=""
+              # The label is checked before auto-merge; keep the auto-merge wait.
+              if printf '%s' "${row}" | jq -e '.mergeable == "MERGEABLE" and (.auto_merge_enabled_at | type) == "string"' >/dev/null 2>&1; then
+                verdict_wait_reason="auto_merge_waiting"
+              fi
+            fi
+            approved_final_ci=""
+            if [ "${verdict_wait_reason}" != "final_ci_merge_pending" ] \
+              && { [ "${SWEEP_SKIP_APPROVED_FINAL_CI_FAILED:-true}" != "false" ] || [ "${verdict_wait_on}" = "true" ]; } \
               && type review_sweep_final_ci_state >/dev/null 2>&1 \
               && printf '%s' "${row}" | jq -e '.head_gate_state == "success"' >/dev/null 2>&1; then
               approved_head_sha="$(printf '%s' "${row}" | jq -r '.head_sha // ""')"
               approved_final_ci="$(GH_TOKEN="${READ_TOKEN}" review_sweep_final_ci_state "${REPOSITORY}" "${approved_head_sha}" ci.yml)"
-              if [ "${approved_final_ci}" = "failure" ]; then
+              if [ "${approved_final_ci}" = "failure" ] && [ "${SWEEP_SKIP_APPROVED_FINAL_CI_FAILED:-true}" != "false" ]; then
                 echo "AUTOFIX_SWEEP_SKIP pr=#${pr_number} reason=approved_head_final_ci_failed head_ref=${head_ref} head_sha=${approved_head_sha}"
                 skipped_approved_final_ci_failed=$((skipped_approved_final_ci_failed + 1))
                 continue
               fi
+            fi
+            if [ "${verdict_wait_on}" = "true" ] && [ "${approved_final_ci}" != "failure" ]; then
+              # Fail-open: a failed runs read dispatches as before, even when
+              # the snapshot names a wait (review_sweep_final_ci_state header).
+              if [ "${approved_final_ci}" = "read_failed" ]; then
+                verdict_wait_reason=""
+              fi
+              # A final CI run queued or running on the approved head decides
+              # the merge; a review run would not (issue #9991).
+              # Only a MERGEABLE head: a conflicted or not yet computed head is
+              # dispatched, as review_sweep_verdict_wait_reason does.
+              if [ -z "${verdict_wait_reason}" ] && [ "${approved_final_ci}" = "in_flight" ] \
+                && printf '%s' "${row}" | jq -e '.mergeable == "MERGEABLE"' >/dev/null 2>&1; then
+                verdict_wait_reason="final_ci_in_flight"
+              fi
+              if [ -n "${verdict_wait_reason}" ]; then
+                echo "VERDICT_WAIT_SKIP source=sweep pr=${pr_number} head=$(printf '%s' "${row}" | jq -r '.head_sha // ""') reason=${verdict_wait_reason}"
+                echo "AUTOFIX_SWEEP_SKIP pr=#${pr_number} reason=verdict_wait detail=${verdict_wait_reason} head_ref=${head_ref}"
+                # A running final CI is the blocker; else an auto-merge wait names
+                # the ruleset blocker, not a stale ai:final-ci-merge-pending label.
+                vw_alert_reason="${verdict_wait_reason}"
+                [ "${approved_final_ci}" = "in_flight" ] && vw_alert_reason="final_ci_in_flight"
+                type review_sweep_verdict_wait_alert >/dev/null 2>&1 && { review_sweep_verdict_wait_alert "${REPOSITORY}" "${row}" "${DRY_RUN:-false}" "${vw_alert_reason}" || true; }
+                skipped_verdict_wait=$((skipped_verdict_wait + 1))
+                continue
+              fi
+            fi
+
+            # Priority lane (issue #10048): a priority PR logs `first`; any
+            # other PR is held back while the hold is active, until the cap.
+            if type _pr_priority_lane_decide >/dev/null 2>&1 \
+              && ! _pr_priority_lane_decide sweep "${pr_number}" "$(printf '%s' "${row}" | jq -r '.priority_lane == true')" "${priority_lane_hold:-false}" "$(printf '%s' "${row}" | jq -r '.updated_at // ""')" "" "${priority_lane_since:-}"; then
+              skipped_priority_lane=$((skipped_priority_lane + 1))
+              continue
             fi
 
             if [ "${DRY_RUN}" = "true" ]; then
@@ -881,7 +1043,7 @@ jobs:
             fi
           done
 
-          echo "AUTOFIX_SWEEP_END dispatched=${dispatched} skipped_active=${skipped_active} skipped_filter=${skipped_filter} skipped_skip_ai=${skipped_skip_ai} skipped_merge_queued=${skipped_merge_queued} failures=${failures} candidates=${total} snapshot_incomplete=${active_snapshot_incomplete} closed_smoke=${closed_smoke} skipped_approved_final_ci_failed=${skipped_approved_final_ci_failed} skipped_round_cap=${skipped_round_cap}"
+          echo "AUTOFIX_SWEEP_END dispatched=${dispatched} skipped_active=${skipped_active} skipped_filter=${skipped_filter} skipped_skip_ai=${skipped_skip_ai} skipped_merge_queued=${skipped_merge_queued} failures=${failures} candidates=${total} snapshot_incomplete=${active_snapshot_incomplete} closed_smoke=${closed_smoke} skipped_approved_final_ci_failed=${skipped_approved_final_ci_failed} skipped_round_cap=${skipped_round_cap} skipped_priority_lane=${skipped_priority_lane} skipped_verdict_wait=${skipped_verdict_wait}"
 
       # Non-retryable failure backfill (issue #7291): re-send a review/autofix
       # failure whose trusted current-head marker names a non-retryable reason
@@ -908,24 +1070,11 @@ jobs:
           DRY_RUN: ${{ inputs.dry_run }}
         run: bash .ci-rerun-support/scripts/workflow_failure_heal_non_retryable_backfill.sh
 
-      - name: Record GH_PAT budget at sweep end
-        if: always()
-        env:
-          GH_TOKEN: ${{ secrets.GH_PAT }}
-          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
-          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
-          GH_PAT_BUDGET_FILE: ${{ runner.temp }}/gh_pat_budget_${{ github.run_id }}_${{ github.run_attempt }}_sweep
-        run: |
-          if [ -f scripts/gh_helpers.sh ] && grep -q '^gh_pat_budget()' scripts/gh_helpers.sh; then
-            source scripts/gh_helpers.sh
-            gh_pat_budget end review_autofix_sweep sweep "${GH_PAT_BUDGET_FILE}"
-          else
-            echo 'GH_PAT_BUDGET phase=end workflow=review_autofix_sweep job=sweep remaining=unknown reset=unknown used_in_job=unknown'
-          fi
-
       - name: Re-run cancelled CI failed jobs once
         env:
           GH_TOKEN: ${{ github.token }}
+          # Issue #9887: GH_TOKEN carries the job token here, not GH_PAT.
+          GH_CALL_COUNTER_TOKEN_KIND: github_token
           REPOSITORY: ${{ github.repository }}
           CI_CANCELLED_AUTO_RERUN_ENABLED: ${{ vars.CI_CANCELLED_AUTO_RERUN_ENABLED || 'true' }}
           CI_ACTION_RESOLUTION_RERUN_ENABLED: ${{ vars.CI_ACTION_RESOLUTION_RERUN_ENABLED || 'true' }}
@@ -961,14 +1110,35 @@ jobs:
           FINAL_CI_SWEEP_BASE_SYNC_MIN_AGE_MINUTES: ${{ vars.FINAL_CI_SWEEP_BASE_SYNC_MIN_AGE_MINUTES || '30' }}
           FINAL_CI_SWEEP_BASE_SYNC_MAX: ${{ vars.FINAL_CI_SWEEP_BASE_SYNC_MAX || '3' }}
           FINAL_CI_SWEEP_ACTIVE_REVIEW_RUNS: ${{ runner.temp }}/final-ci-active-review-runs.txt
+          # A head whose final run was cut off under an older ci.yml is synced,
+          # or handed back to review through review_final_ci_failed.sh (issue #10093).
+          FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED: ${{ vars.FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED || 'true' }}
+          FINAL_CI_FAILED_REDISPATCH_ENABLED: ${{ vars.FINAL_CI_FAILED_REDISPATCH_ENABLED || 'true' }}
+          ALLOW_WORKFLOW_EDITS: ${{ contains(' 1 true yes on ', format(' {0} ', vars.ALLOW_WORKFLOW_EDITS || 'true')) }}
           FINAL_CI_SWEEP_HELPERS_DIR: .ci-rerun-support/scripts
           HEAD_REF_FILTER: ${{ inputs.head_ref_filter }}
           DRY_RUN: ${{ inputs.dry_run }}
+          # The base sync can renew a merge lease, so it gets the full lease
+          # set (issue #10078, tests/test_merge_lease_env_contract.py).
+          MERGE_LEASE_ENABLED: ${{ vars.MERGE_LEASE_ENABLED || 'true' }}
+          MERGE_LEASE_TTL_MINUTES: ${{ vars.MERGE_LEASE_TTL_MINUTES || '480' }}
+          MERGE_LEASE_WAIT_LABEL: ${{ vars.MERGE_LEASE_WAIT_LABEL || 'ai:merge-lease-wait' }}
+          MERGE_LEASE_REVOKE_ENABLED: ${{ vars.MERGE_LEASE_REVOKE_ENABLED || 'true' }}
+          MERGE_LEASE_IDLE_MINUTES: ${{ vars.MERGE_LEASE_IDLE_MINUTES || '180' }}
+          MERGE_LEASE_PRIORITY_HEAD_PREFIXES: ${{ vars.MERGE_LEASE_PRIORITY_HEAD_PREFIXES || 'auto/forward-merge-stable-' }}
+          MERGE_LEASE_MAX_HOLDERS: ${{ vars.MERGE_LEASE_MAX_HOLDERS || '2' }}
           # Soft path class off here (merge-lease Phase 4, Refs #9781): the
           # sweep's base sync treats `clean` and `overlap` alike, so a
           # merge-tree probe (private repository plus a fetch per PR) could
           # never change its decision.
           MERGE_LEASE_SOFT_PATHS: none
+          # Priority lane (issue #10048): priority heads first; the hold file
+          # the enumerate step wrote defers other heads (missing file: no hold).
+          MERGE_TRAIN_PRIORITY_LABELS: ${{ vars.MERGE_TRAIN_PRIORITY_LABELS || 'ai:workflow-heal,ai:security,ai:priority' }}
+          PRIORITY_LANE_ENABLED: ${{ vars.PRIORITY_LANE_ENABLED || 'true' }}
+          PRIORITY_LANE_WAIT_MINUTES: ${{ vars.PRIORITY_LANE_WAIT_MINUTES || '15' }}
+          PRIORITY_LANE_MAX_DEFER_MINUTES: ${{ vars.PRIORITY_LANE_MAX_DEFER_MINUTES || '120' }}
+          FINAL_CI_SWEEP_PRIORITY_LANE_FILE: ${{ runner.temp }}/priority-lane-hold.txt
         run: bash .ci-rerun-support/scripts/review_final_ci_sweep.sh
 
       - name: Re-dispatch stale security holds
@@ -983,3 +1153,19 @@ jobs:
           # The PR-named wrapper keeps the judge run visible to the active-run guards.
           SECURITY_HOLD_REVIEW_WORKFLOW: internal-review.yml
         run: PYTHONDONTWRITEBYTECODE=1 python3 .ci-rerun-support/scripts/review_security_hold_sweep.py
+
+      - name: Record GH_PAT budget at sweep end
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
+          GH_PAT_BUDGET_FILE: ${{ runner.temp }}/gh_pat_budget_${{ github.run_id }}_${{ github.run_attempt }}_sweep
+        run: |
+          if [ -f scripts/gh_helpers.sh ] && grep -q '^gh_pat_budget()' scripts/gh_helpers.sh; then
+            source scripts/gh_helpers.sh
+            gh_pat_budget end review_autofix_sweep sweep "${GH_PAT_BUDGET_FILE}"
+          else
+            counter_keys="$(gh-call-counter-summary 2>/dev/null || printf '%s' 'calls_in_job=unknown paginated_in_job=unknown calls_by_token=unknown')"
+            echo "GH_PAT_BUDGET phase=end workflow=review_autofix_sweep job=sweep remaining=unknown reset=unknown used_in_job=unknown ${counter_keys}"
+          fi

@@ -73,6 +73,12 @@
 #                                             run (`CI [pr:<n>]`) even while the final-CI
 #                                             hand-back owns it (default true: skip
 #                                             reason=final_ci_repair_owns)
+#   CHECK_TRIAGE_RUN_TITLE                    the failing workflow run's display title
+#                                             (issue #9812; default empty). The final-CI
+#                                             skip matches `CI [pr:<n>]` against it, and
+#                                             against CHECK_TRIAGE_CHECK_NAME when empty:
+#                                             a workflow_run caller's check name is the
+#                                             workflow name (`CI`), not the run title
 #   FINAL_CI_FAILED_REDISPATCH_ENABLED        the final-CI hand-back's own switch (repo
 #                                             variable; unset/empty/true = on); when
 #                                             it is off, final CI runs are triaged again
@@ -453,6 +459,14 @@ case "${PR_HEAD_ROUTING_ENABLED,,}" in
 esac
 ROUTING_REF=""
 ROUTING_LINE=""
+# Target-files guard (issue #9823): on by default; only "false" (any case)
+# turns it off. See triage_target_files_guard.
+TARGET_FILES_GUARD_ENABLED="${CHECK_TRIAGE_TARGET_FILES_GUARD_ENABLED:-true}"
+if [ "${TARGET_FILES_GUARD_ENABLED,,}" = "false" ]; then
+	TARGET_FILES_GUARD_ENABLED="false"
+else
+	TARGET_FILES_GUARD_ENABLED="true"
+fi
 # Issue #6726: on by default. `false` (any case) turns it off; any other value
 # also turns it off and warns, so a typo never routes a fix to a branch.
 PR_HEAD_BRANCH_METADATA_ENABLED="${TRIAGE_PR_HEAD_BRANCH_METADATA_ENABLED:-true}"
@@ -509,13 +523,19 @@ esac
 # instead of reading the same run a second time.
 RELEASE_DOWNLOAD_RERUN_RUN_ID=""
 RELEASE_DOWNLOAD_RERUN_WORKFLOW_ID=""
+# Issue #9812: the gate's validated attempt-1 jobs payload for the run above
+# (workflow_run path only). triage_run_failed_job_names reuses it instead of
+# reading the same run's jobs a second time.
+RELEASE_DOWNLOAD_RERUN_JOBS_FILE=""
+RELEASE_DOWNLOAD_RERUN_JOBS_RUN_ID=""
 
 # Returns 0 when the annotations JSON array in $1 shows a github.com release
 # download that failed with HTTP 502/503/504. Annotation text is untrusted: it
 # is only pattern-matched here, never executed or used as a value. The
-# patterns live in this one place. A full per_page=100 page is accepted: the
-# match is an any(), so a match on a truncated page is also a match on the
-# whole list.
+# patterns live in this one place. A full per_page=100 page is rejected, as
+# failure_annotations() in scripts/ci_cancelled_rerun.py rejects it: the list
+# may be truncated, so the failure is triaged instead of re-run. The bounds
+# mirror that function; a change to either copy must update both.
 triage_release_download_classify()
 {
 	local rd_status_re='\b50[234]\b'
@@ -531,7 +551,7 @@ triage_release_download_classify()
 		--arg codeql_failure_re "${rd_codeql_failure_re}" \
 		--arg codeql_url_re "${rd_codeql_url_re}" \
 		--arg codeql_status_re "${rd_codeql_status_re}" '
-		if type == "array" and length <= 100
+		if type == "array" and length < 100
 			and all(.[]; type == "object" and (.message | type) == "string" and (.annotation_level | type) == "string")
 		then
 			[.[] | select(.annotation_level == "failure")] as $failures
@@ -612,12 +632,19 @@ triage_release_download_rerun_gate()
 	if [ -n "${CHECK_RUN_ID}" ]; then
 		rd_ids="${CHECK_RUN_ID}"
 	else
-		# Validated like list_run_jobs() in scripts/ci_cancelled_rerun.py.
+		# Validated like list_run_jobs() in scripts/ci_cancelled_rerun.py,
+		# including its bound (a page of 100 or more jobs is rejected); a
+		# change to either copy must update both. Known residual difference:
+		# jq has one number type, so an integral float (`5.0`) for `id` or
+		# `total_count` passes here while Python's `type(...) is int` rejects
+		# it. GitHub sends JSON integers, and fractional values fail both.
 		rd_jobs_json="$(gh_retry gh api -X GET "repos/${REPO}/actions/runs/${rd_run}/attempts/1/jobs" -f per_page=100 2>/dev/null || true)"
 		if [ -z "${rd_jobs_json}" ] || ! rd_ids="$(printf '%s' "${rd_jobs_json}" | jq -r '
 			if type == "object" and (.jobs | type) == "array" and (.total_count | type) == "number"
-				and .total_count == (.jobs | length) and .total_count <= 100
+				and .total_count == (.jobs | length) and .total_count < 100
 				and all(.jobs[]; type == "object" and .status == "completed"
+					and (.id | type) == "number" and .id > 0 and (.id | floor) == .id
+					and (.name | type) == "string"
 					and (.conclusion | type) == "string"
 					and (.check_run_url | type) == "string"
 					and (.check_run_url | test("/check-runs/[1-9][0-9]*$")))
@@ -625,6 +652,14 @@ triage_release_download_rerun_gate()
 			else error("invalid jobs payload") end' 2>/dev/null)"; then
 			echo "RELEASE_DOWNLOAD_RERUN outcome=skip reason=jobs_unreadable run=${rd_run}"
 			return 0
+		fi
+		# Issue #9812: keep the validated payload for triage_run_failed_job_names.
+		# Attempt 1 is the latest attempt here: run_attempt == 1 and
+		# status == completed were checked above. A failed write leaves the
+		# memo empty, so that function reads the jobs itself (fail open).
+		if printf '%s\n' "${rd_jobs_json}" > "${RUNTIME_DIR}/release_download_jobs_${rd_run}.json" 2>/dev/null; then
+			RELEASE_DOWNLOAD_RERUN_JOBS_FILE="${RUNTIME_DIR}/release_download_jobs_${rd_run}.json"
+			RELEASE_DOWNLOAD_RERUN_JOBS_RUN_ID="${rd_run}"
 		fi
 	fi
 	read -r -a rd_id_list <<< "${rd_ids}" || true
@@ -656,13 +691,22 @@ triage_release_download_rerun_gate()
 
 	# A write is never retried. The response (headers and body) goes to a
 	# private file that is never printed; success means exit 0 and HTTP 201,
-	# as rerun_failed_jobs() in scripts/ci_cancelled_rerun.py checks.
+	# as rerun_failed_jobs() in scripts/ci_cancelled_rerun.py checks (keep the
+	# two in sync). On the check_run path only CHECK_RUN_ID's job was
+	# classified, so only that job is re-run (POST actions/jobs/<id>/rerun,
+	# which also re-runs its dependents but never a sibling failed job; issue
+	# #9812). On the workflow_run path every failed job was classified, so
+	# rerun-failed-jobs re-runs exactly those.
 	if ! rd_post_file="$(mktemp "${RUNTIME_DIR}/release_download_rerun.XXXXXX" 2>/dev/null)"; then
 		echo "RELEASE_DOWNLOAD_RERUN outcome=skip reason=rerun_failed run=${rd_run}"
 		return 0
 	fi
 	rd_post_rc=0
-	gh api -i -X POST "repos/${REPO}/actions/runs/${rd_run}/rerun-failed-jobs" > "${rd_post_file}" 2>&1 || rd_post_rc=$?
+	if [ -n "${CHECK_RUN_ID}" ]; then
+		gh api -i -X POST "repos/${REPO}/actions/jobs/${CHECK_RUN_ID}/rerun" > "${rd_post_file}" 2>&1 || rd_post_rc=$?
+	else
+		gh api -i -X POST "repos/${REPO}/actions/runs/${rd_run}/rerun-failed-jobs" > "${rd_post_file}" 2>&1 || rd_post_rc=$?
+	fi
 	if [ "${rd_post_rc}" -eq 0 ] && head -n 1 "${rd_post_file}" 2>/dev/null | grep -qE '^HTTP/[^[:space:]]+ 201([^0-9]|$)'; then
 		rm -f "${rd_post_file}"
 		echo "RELEASE_DOWNLOAD_RERUN outcome=rerun run=${rd_run} job=${rd_id_list[0]} jobs=${rd_count} pr=${PR_NUMBER} check=${CHECK_NAME_DISPLAY}"
@@ -765,6 +809,135 @@ UPSTREAM_ROUTE_FILE="${RUNTIME_DIR}/upstream_route.json"
 UPSTREAM_HEAL_PY="${TRUSTED_SUPPORT_DIR}/scripts/workflow_failure_heal.py"
 # Set when DIAG_FILE holds the CI-log fallback body: untrusted log text never routes.
 UPSTREAM_DIAGNOSIS_FALLBACK="false"
+
+# --- Target-files guard (issue #9823, plan Phase 2) --------------------------
+# Branch routing sends the triage fix to the failing PR's head branch. When
+# none of the failing files the CI log names exist on that branch but all of
+# them exist on the default branch, the fix belongs on the default branch:
+# clear ROUTING_TARGET_BRANCH, so the issue carries no `Target branch:` line
+# (the existing default-branch route). The check is local only: the trusted
+# support helper extracts the files from the collected check-run context (no
+# credentials in its environment) and `git cat-file -e` reads the checkout's
+# objects. No GitHub API call and no fetch here. The default-branch tree comes
+# from the workspace's refs, else from the depth-1 default-branch checkout the
+# triage workflow stages in CHECK_TRIAGE_DEFAULT_BRANCH_TREE_DIR (its local
+# branch is named after the default branch). Any ref that does not resolve
+# locally keeps today's route (fail open). Behind
+# CHECK_TRIAGE_TARGET_FILES_GUARD_ENABLED (default true).
+triage_target_files_guard()
+{
+	local guard_target="${ROUTING_TARGET_BRANCH:-}" guard_default="${ROUTING_DEFAULT_BRANCH:-}" guard_sha="${HEAD_SHA:-}"
+	local guard_tests="" guard_path="" guard_target_commit="" guard_default_commit="" guard_ref=""
+	local guard_dir="" guard_default_dir="" guard_tree_dir="${CHECK_TRIAGE_DEFAULT_BRANCH_TREE_DIR:-}" guard_head_current=""
+	local guard_on_target=0 guard_on_default=0 guard_files_total=""
+	local -a guard_paths=() guard_dirs=()
+	# Git without system/global config or credentials; never prompts or fetches.
+	local -a guard_git_env=(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GH_TOKEN -u GITHUB_TOKEN -u OPENROUTER_API_KEY -u TG_BOT_SECRET
+		GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0 git)
+	local -a guard_git=("${guard_git_env[@]}" -C "${GITHUB_WORKSPACE:-.}")
+	guard_sha="${guard_sha,,}"
+	[ -n "${guard_target}" ] || return 0
+	[ "${HISTORICAL_MODE:-false}" != "true" ] || return 0
+	if [ "${TARGET_FILES_GUARD_ENABLED}" != "true" ]; then
+		log "routing outcome=keep reason=target_files_guard_disabled target_branch=${guard_target}"
+		return 0
+	fi
+	if ! [[ "${guard_default}" =~ ^[A-Za-z0-9._/-]{1,255}$ ]] || [[ "${guard_default}" == *..* ]]; then
+		log "routing outcome=keep reason=default_branch_invalid target_branch=${guard_target}"
+		return 0
+	fi
+	if [ ! -f "${UPSTREAM_HEAL_PY:-}" ] || [ -L "${UPSTREAM_HEAL_PY:-}" ]; then
+		log "routing outcome=keep reason=helper_missing target_branch=${guard_target}"
+		return 0
+	fi
+	if [ -s "${PR_CHECK_RUNS_CONTEXT_FILE:-}" ]; then
+		# A failed, timed-out or malformed extraction keeps the route but logs
+		# its own token, so it is never read as "no failing files".
+		if ! guard_tests="$(env -u GH_TOKEN -u GITHUB_TOKEN -u OPENROUTER_API_KEY -u TG_BOT_SECRET PYTHONDONTWRITEBYTECODE=1 \
+			timeout 60 python3 -I -B "${UPSTREAM_HEAL_PY}" heal-scope failing-tests --log-files "${PR_CHECK_RUNS_CONTEXT_FILE}" 2>/dev/null)" \
+			|| ! jq -e 'type == "object"' <<< "${guard_tests}" >/dev/null 2>&1; then
+			log "routing outcome=keep reason=helper_failed target_branch=${guard_target}"
+			return 0
+		fi
+	fi
+	# Paths come from untrusted CI log text: strict shape, no `..`, at most 20.
+	while IFS= read -r guard_path; do
+		[[ "${guard_path}" =~ ^[A-Za-z0-9_][A-Za-z0-9_./-]{0,199}$ ]] || continue
+		[[ "${guard_path}" != *..* ]] || continue
+		guard_paths+=("${guard_path}")
+		[ "${#guard_paths[@]}" -lt 20 ] || break
+	done < <(jq -r '.files // [] | .[]? | strings' <<< "${guard_tests}" 2>/dev/null || true)
+	if [ "${#guard_paths[@]}" -eq 0 ]; then
+		log "routing outcome=keep reason=no_failing_files target_branch=${guard_target}"
+		return 0
+	fi
+	# The helper caps .files at 20 (FAILING_TEST_LIMIT) without a truncation
+	# flag, and the loop above stops at 20 too: a list that long may omit a
+	# failing file the head has, so it cannot prove absence (fail open).
+	guard_files_total="$(jq -r '[.files // [] | .[]? | strings] | length' <<< "${guard_tests}" 2>/dev/null || true)"
+	if ! [[ "${guard_files_total}" =~ ^[0-9]+$ ]] || [ "${guard_files_total}" -ge 20 ]; then
+		log "routing outcome=keep reason=files_truncated target_branch=${guard_target}"
+		return 0
+	fi
+	guard_target_commit="$("${guard_git[@]}" rev-parse --verify --quiet "refs/remotes/origin/${guard_target}^{commit}" 2>/dev/null || true)"
+	if ! [[ "${guard_target_commit}" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]]; then
+		guard_target_commit=""
+		# The checkout is the failing commit. It stands for the PR head branch
+		# only while it is still that branch's tip; once the head advanced
+		# (possible with CHECK_TRIAGE_SKIP_HEAD_ADVANCED_ENABLED=false), files
+		# added since would read as missing, so keep the route (fail open).
+		guard_head_current="${PR_HEAD_SHA_CURRENT:-}"
+		guard_head_current="${guard_head_current,,}"
+		if [[ "${guard_sha}" =~ ^[0-9a-f]{40}$ ]] && [[ "${guard_head_current}" =~ ^[0-9a-f]{40}$ ]] && [ "${guard_head_current}" != "${guard_sha}" ]; then
+			log "routing outcome=keep reason=target_head_advanced target_branch=${guard_target}"
+			return 0
+		fi
+		if [[ "${guard_sha}" =~ ^[0-9a-f]{40}$ ]] && "${guard_git[@]}" cat-file -e "${guard_sha}^{commit}" >/dev/null 2>&1; then
+			guard_target_commit="${guard_sha}"
+		fi
+	fi
+	if [ -z "${guard_target_commit}" ]; then
+		log "routing outcome=keep reason=target_ref_unavailable target_branch=${guard_target}"
+		return 0
+	fi
+	guard_dirs=("${GITHUB_WORKSPACE:-.}")
+	if [ -n "${guard_tree_dir}" ] && [ -d "${guard_tree_dir}" ] && [ ! -L "${guard_tree_dir}" ]; then
+		guard_dirs+=("${guard_tree_dir}")
+	fi
+	for guard_dir in "${guard_dirs[@]}"; do
+		for guard_ref in "refs/remotes/origin/${guard_default}" "refs/heads/${guard_default}"; do
+			guard_default_commit="$("${guard_git_env[@]}" -C "${guard_dir}" rev-parse --verify --quiet "${guard_ref}^{commit}" 2>/dev/null || true)"
+			if [[ "${guard_default_commit}" =~ ^[0-9a-f]{40}([0-9a-f]{24})?$ ]]; then
+				guard_default_dir="${guard_dir}"
+				break 2
+			fi
+			guard_default_commit=""
+		done
+	done
+	if [ -z "${guard_default_commit}" ]; then
+		log "routing outcome=keep reason=default_ref_unavailable target_branch=${guard_target}"
+		return 0
+	fi
+	for guard_path in "${guard_paths[@]}"; do
+		if "${guard_git[@]}" cat-file -e "${guard_target_commit}:${guard_path}" >/dev/null 2>&1; then
+			guard_on_target=$((guard_on_target + 1))
+		fi
+		if "${guard_git_env[@]}" -C "${guard_default_dir}" cat-file -e "${guard_default_commit}:${guard_path}" >/dev/null 2>&1; then
+			guard_on_default=$((guard_on_default + 1))
+		fi
+	done
+	if [ "${guard_on_target}" -gt 0 ]; then
+		log "routing outcome=keep reason=files_on_target target_branch=${guard_target}"
+		return 0
+	fi
+	if [ "${guard_on_default}" -ne "${#guard_paths[@]}" ]; then
+		log "routing outcome=keep reason=files_absent_on_default target_branch=${guard_target}"
+		return 0
+	fi
+	ROUTING_TARGET_BRANCH=""
+	log "routing outcome=fallback reason=target_branch_lacks_files target_branch=${guard_default}"
+	return 0
+}
 
 # Classify the raw diagnosis (before neutralisation). Writes the decision to
 # UPSTREAM_ROUTE_FILE; never fails the run.
@@ -913,23 +1086,34 @@ triage_base_failure_heal_issue()
 
 # triage_run_failed_job_names <run id>
 #
-# Prints the names of the run's latest-attempt jobs whose conclusion is not
-# success, skipped or neutral, one per line. The tracked-failure skip compares
-# the PR run's list with the default branch run's, so a PR job that main runs
-# green is never folded into main's heal issue. API cost: one REST read (100
-# jobs). Returns 1 when the read fails or the page does not hold every job, so
-# the caller files as before.
+# Prints the names of the run's latest-attempt jobs whose conclusion is
+# failure or timed_out, one per line (issue #9812: cancelled, skipped,
+# neutral, success, action_required and a null conclusion do not count, so a
+# PR job cancelled by a newer push does not make the lists differ). The
+# tracked-failure skip compares the PR run's list with the default branch
+# run's, so a PR job that main runs green is never folded into main's heal
+# issue. API cost: one REST read (100 jobs), or none when the release-download
+# gate already read this run's jobs (RELEASE_DOWNLOAD_RERUN_JOBS_FILE; that
+# read is attempt 1, which the gate verified is the latest attempt). Returns 1
+# when the read fails or the page does not hold every job, so the caller files
+# as before.
 triage_run_failed_job_names()
 {
 	local failed_jobs_run_id="$1" failed_jobs_listing=""
 	[[ "${failed_jobs_run_id}" =~ ^[1-9][0-9]{0,19}$ ]] || return 1
-	if ! failed_jobs_listing="$(gh_retry gh api "repos/${REPO}/actions/runs/${failed_jobs_run_id}/jobs?filter=latest&per_page=100" 2>/dev/null)"; then
+	if [ "${failed_jobs_run_id}" = "${RELEASE_DOWNLOAD_RERUN_JOBS_RUN_ID}" ] &&
+		[ -n "${RELEASE_DOWNLOAD_RERUN_JOBS_FILE}" ] && [ -s "${RELEASE_DOWNLOAD_RERUN_JOBS_FILE}" ] &&
+		[ -r "${RELEASE_DOWNLOAD_RERUN_JOBS_FILE}" ] &&
+		failed_jobs_listing="$(cat "${RELEASE_DOWNLOAD_RERUN_JOBS_FILE}" 2>/dev/null)" && [ -n "${failed_jobs_listing}" ]; then
+		# Reused read; the jq filter below validates it like a fresh one.
+		:
+	elif ! failed_jobs_listing="$(gh_retry gh api "repos/${REPO}/actions/runs/${failed_jobs_run_id}/jobs?filter=latest&per_page=100" 2>/dev/null)"; then
 		return 1
 	fi
 	printf '%s' "${failed_jobs_listing}" | jq -r '
 		if type != "object" or (.jobs | type) != "array" or (.total_count // 0) > (.jobs | length) then error("incomplete") else . end
 		| .jobs[]
-		| select((.conclusion // "") as $c | ["success", "skipped", "neutral"] | index($c) | not)
+		| select((.conclusion // "") as $c | ["failure", "timed_out"] | index($c))
 		| (.name // "" | tostring)
 		| select(. != "")' 2>/dev/null || return 1
 }
@@ -1423,11 +1607,21 @@ if [ "${HISTORICAL_MODE}" != "true" ]; then
 		exit 0
 	fi
 	triage_final_ci_handback="$(printf '%s' "${FINAL_CI_FAILED_REDISPATCH_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')"
+	# Issue #9812: a workflow_run caller passes the workflow name (`CI`) as the
+	# check name; `CI [pr:<n>]` is the run's display title, which the reusable
+	# workflow passes as CHECK_TRIAGE_RUN_TITLE (workflow_dispatch runs only).
+	# Untrusted text: only regex-tested, and the PR number must still match.
+	triage_final_ci_title="${CHECK_TRIAGE_RUN_TITLE:-}"
+	triage_final_ci_title_source=run_title
+	if [ -z "${triage_final_ci_title}" ]; then
+		triage_final_ci_title="${CHECK_NAME}"
+		triage_final_ci_title_source=check_name
+	fi
 	if [ "$(printf '%s' "${CHECK_TRIAGE_SKIP_FINAL_CI_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" = "true" ] &&
 		{ [ -z "${triage_final_ci_handback}" ] || [ "${triage_final_ci_handback}" = "true" ]; } &&
-		[[ "${CHECK_NAME}" =~ ^CI\ \[pr:([1-9][0-9]*)\](\ \[[a-z0-9-]+\])?$ ]] &&
+		[[ "${triage_final_ci_title}" =~ ^CI\ \[pr:([1-9][0-9]*)\](\ \[[a-z0-9-]+\])?$ ]] &&
 		[ "${BASH_REMATCH[1]}" = "${PR_NUMBER}" ]; then
-		log "skip reason=final_ci_repair_owns pr=${PR_NUMBER} check=${CHECK_NAME_DISPLAY}"
+		log "skip reason=final_ci_repair_owns pr=${PR_NUMBER} check=${CHECK_NAME_DISPLAY} title_source=${triage_final_ci_title_source}"
 		exit 0
 	fi
 fi
@@ -1683,28 +1877,13 @@ fi
 # as before.
 BASE_GATE_ENABLED="${CHECK_FAILURE_TRIAGE_BASE_GATE_ENABLED:-true}"
 BASE_REF="$(printf '%s' "${PR_JSON}" | jq -r '.base.ref // ""' 2>/dev/null || true)"
-if [ "${HISTORICAL_MODE}" = "true" ]; then
-	# The PR is already closed (usually merged into its base), so comparing
-	# with the base branch's current result says nothing about this run.
-	log "base_gate outcome=bypassed reason=historical_mode pr=${PR_NUMBER}"
-elif [ "${BASE_GATE_ENABLED,,}" = "false" ]; then
-	log "base_gate outcome=disabled pr=${PR_NUMBER}"
-elif [ -n "${INTEGRATION_BRANCH}" ]; then
-	# Issue #6726: this issue is routed to the failing PR's own verified
-	# orchestrator/project-<N> head, so its fix lands on that PR's branch and a
-	# green base branch does not make the failure unfixable. No API reads.
-	log "base_gate outcome=file reason=integration_branch branch=${INTEGRATION_BRANCH} pr=${PR_NUMBER}"
-elif [ -n "${ROUTING_REF}" ]; then
-	# Issue #6974: routed to the failing PR's verified head ref (see above).
-	log "base_gate outcome=file reason=pr_head_route branch=${ROUTING_REF} pr=${PR_NUMBER}"
-elif [ -n "${ROUTING_TARGET_BRANCH}" ]; then
-	# Issue #7056: the issue carries a verified "Target branch:" line naming the
-	# failing PR's own head, so its fix lands on that branch and a green base
-	# branch does not make the failure unfixable. No API reads.
-	log "base_gate outcome=file reason=target_branch_route branch=${ROUTING_TARGET_BRANCH} pr=${PR_NUMBER}"
-elif ! [[ "${BASE_REF}" =~ ^[A-Za-z0-9._/-]{1,200}$ ]] || [[ "${BASE_REF}" == *..* ]]; then
-	log "base_gate outcome=unknown reason=base_ref_unavailable pr=${PR_NUMBER}"
-else
+# Issue #9823: the base-branch comparison below is a function, so it runs
+# again when the target-files guard (triage_target_files_guard) later clears a
+# PR-branch route that skipped it here (reason=target_branch_route): the
+# fallback issue then targets the default branch, so it must pass the same
+# green-base check as any default-branch issue (#7020).
+triage_base_gate_check()
+{
 	base_gate_conclusion=""
 	base_gate_reason=""
 	base_gate_run_id=""
@@ -1739,9 +1918,33 @@ else
 				base_gate_workflow_path=""
 			fi
 		fi
-		if [[ "${base_gate_workflow_id}" =~ ^[0-9]+$ ]]; then
+		if [[ "${base_gate_workflow_id}" =~ ^[0-9]+$ ]] && [ "${base_gate_workflow_path}" = ".github/workflows/ci.yml" ]; then
+			# Issue #10156: main's push runs are a delta suite and its full suite
+			# runs from ci.yml's `schedule` trigger, so the base result is the
+			# newest push or scheduled run. Same single read, a wider page,
+			# filtered on the client. Push and scheduled runs overlap (separate
+			# concurrency groups), so when the newest-created run is completed
+			# the result is the completed run that finished last (`updated_at`,
+			# ties to the API's newest-created order): a later-created delta push
+			# that finished green first must not hide a red scheduled full run.
+			# A red run (failure, timed_out, ...) stays the result until a green
+			# run started after it finished (`run_started_at`, else `created_at`;
+			# a re-run, `run_attempt` > 1, counts from `created_at`, since a
+			# partial re-run reuses its first attempt's delta selection):
+			# a delta push that chose its base before the red run finished cannot
+			# vouch for the tree it broke on, while a push queued behind the red
+			# run in `ci-push-<ref>` starts, and reads its base, only after it.
+			# A scheduled full run still in progress anywhere on the page also
+			# reads as pending: it sits in `ci-schedule-<ref>`, so a later-created
+			# delta push can finish first and sit above it at index 0. Push runs
+			# share one serial group, so only index 0 can be an in-flight push.
+			base_gate_conclusion="$(gh_retry gh api "repos/${REPO}/actions/workflows/${base_gate_workflow_id}/runs?branch=${BASE_REF}&per_page=10" \
+				--jq '[.workflow_runs[]? | select(type == "object") | select((.event // "") == "push" or (.event // "") == "schedule")] as $base_runs | if ($base_runs | length) == 0 then "" elif $base_runs[0].status != "completed" or any($base_runs[]; (.event // "") == "schedule" and (.status // "") != "completed") then "pending" else ([$base_runs | to_entries[] | select(.value.status == "completed")] | sort_by([(.value.updated_at // .value.created_at // ""), (0 - .key)]) | map(.value)) as $done | ([$done[] | select((.conclusion // "") | IN("success", "cancelled", "skipped", "neutral", "") | not)] | last) as $red | (if $red != null and ([$done[] | select((.conclusion // "") == "success" and ((if ((.run_attempt // 1) | type == "number" and . <= 1) then (.run_started_at // .created_at // "") else (.created_at // "") end) >= ($red.updated_at // $red.created_at // "")))] | length) == 0 then $red else ($done | last) end) | ((.conclusion // "") + " " + (.id // "" | tostring)) end' 2>/dev/null || true)"
+		elif [[ "${base_gate_workflow_id}" =~ ^[0-9]+$ ]]; then
 			base_gate_conclusion="$(gh_retry gh api "repos/${REPO}/actions/workflows/${base_gate_workflow_id}/runs?branch=${BASE_REF}&event=push&per_page=1" \
 				--jq '.workflow_runs[0] | if . == null then "" elif .status == "completed" then ((.conclusion // "") + " " + (.id // "" | tostring)) else "pending" end' 2>/dev/null || true)"
+		fi
+		if [[ "${base_gate_workflow_id}" =~ ^[0-9]+$ ]]; then
 			# A completed run also names its id ("<conclusion> <id>"); the
 			# tracked-failure skip below reads that run's failed jobs.
 			if [[ "${base_gate_conclusion}" == *" "* ]]; then
@@ -1899,6 +2102,32 @@ else
 			;;
 	esac
 	log "base_gate outcome=file base=${BASE_REF} base_conclusion=${base_gate_conclusion:-unknown}${base_gate_reason:+ reason=${base_gate_reason}} pr=${PR_NUMBER}"
+}
+BASE_GATE_TARGET_ROUTE_DEFERRED="false"
+if [ "${HISTORICAL_MODE}" = "true" ]; then
+	# The PR is already closed (usually merged into its base), so comparing
+	# with the base branch's current result says nothing about this run.
+	log "base_gate outcome=bypassed reason=historical_mode pr=${PR_NUMBER}"
+elif [ "${BASE_GATE_ENABLED,,}" = "false" ]; then
+	log "base_gate outcome=disabled pr=${PR_NUMBER}"
+elif [ -n "${INTEGRATION_BRANCH}" ]; then
+	# Issue #6726: this issue is routed to the failing PR's own verified
+	# orchestrator/project-<N> head, so its fix lands on that PR's branch and a
+	# green base branch does not make the failure unfixable. No API reads.
+	log "base_gate outcome=file reason=integration_branch branch=${INTEGRATION_BRANCH} pr=${PR_NUMBER}"
+elif [ -n "${ROUTING_REF}" ]; then
+	# Issue #6974: routed to the failing PR's verified head ref (see above).
+	log "base_gate outcome=file reason=pr_head_route branch=${ROUTING_REF} pr=${PR_NUMBER}"
+elif [ -n "${ROUTING_TARGET_BRANCH}" ]; then
+	# Issue #7056: the issue carries a verified "Target branch:" line naming the
+	# failing PR's own head, so its fix lands on that branch and a green base
+	# branch does not make the failure unfixable. No API reads.
+	log "base_gate outcome=file reason=target_branch_route branch=${ROUTING_TARGET_BRANCH} pr=${PR_NUMBER}"
+	BASE_GATE_TARGET_ROUTE_DEFERRED="true"
+elif ! [[ "${BASE_REF}" =~ ^[A-Za-z0-9._/-]{1,200}$ ]] || [[ "${BASE_REF}" == *..* ]]; then
+	log "base_gate outcome=unknown reason=base_ref_unavailable pr=${PR_NUMBER}"
+else
+	triage_base_gate_check
 fi
 
 # --- Lineage cap / escalation ----------------------------------------------
@@ -2413,6 +2642,22 @@ elif [ -f scripts/collect_pr_check_runs_context.py ]; then
 	fi
 else
 	log "warn context_collector_missing"
+fi
+
+# Issue #9823: after routing set the target and the context was collected,
+# before the route crosses the collect-stage metadata hand-off.
+triage_target_files_guard || true
+# The base gate skipped its comparison for the PR-branch route; when the guard
+# cleared that route, the issue now targets the default branch, so run the
+# comparison it skipped (same reads, skips and fail-open as above).
+if [ "${BASE_GATE_TARGET_ROUTE_DEFERRED}" = "true" ] && [ -z "${ROUTING_TARGET_BRANCH}" ] &&
+	[ -z "${INTEGRATION_BRANCH}" ] && [ -z "${ROUTING_REF}" ]; then
+	if ! [[ "${BASE_REF}" =~ ^[A-Za-z0-9._/-]{1,200}$ ]] || [[ "${BASE_REF}" == *..* ]]; then
+		log "base_gate outcome=unknown reason=base_ref_unavailable pr=${PR_NUMBER}"
+	else
+		log "base_gate outcome=recheck reason=target_files_fallback base=${BASE_REF} pr=${PR_NUMBER}"
+		triage_base_gate_check
+	fi
 fi
 
 if [ "${TRIAGE_STAGE}" = "collect" ]; then
