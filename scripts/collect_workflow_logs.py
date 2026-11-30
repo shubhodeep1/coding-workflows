@@ -193,6 +193,7 @@ AI_MEMORY_SUMMARY_INT_KEYS = (
     "retrieve_hits",
     "retrieve_tokens_sum",
     "retrieve_unavailable",
+    "unavailable",
     "fail_open",
     "disabled",
     "push_retries_max",
@@ -2067,6 +2068,12 @@ def _ai_memory_telemetry_payload(line: str) -> dict[str, Any] | None:
         miss_reason = raw.get("miss_reason")
         if isinstance(miss_reason, str) and miss_reason in AI_MEMORY_MISS_REASONS:
             payload["miss_reason"] = miss_reason
+        # Non-retrieve ops (review, search, export, processed-command-*,
+        # clarify-loop-guard in scripts/ai_memory.py) report a read outage as
+        # enabled=false plus `warning`; only the outage tokens are kept.
+        warning = raw.get("warning")
+        if isinstance(warning, str) and warning in AI_MEMORY_UNAVAILABLE_MISS_REASONS:
+            payload["warning"] = warning
         return payload
     except Exception:  # noqa: BLE001
         return None
@@ -2132,8 +2139,13 @@ def _ai_memory_from_full_logs(full_logs: Any) -> dict[str, Any] | None:
                 if payload.get("enabled") is False:
                     # A read outage also reports enabled=false; keep it out of
                     # `disabled`. No miss_reason (older emitters) counts as disabled.
+                    # `unavailable` counts outages of every op; `retrieve_unavailable`
+                    # stays the retrieve (miss_reason) subset.
                     if payload.get("miss_reason") in AI_MEMORY_UNAVAILABLE_MISS_REASONS:
                         summary["retrieve_unavailable"] += 1
+                        summary["unavailable"] += 1
+                    elif payload.get("warning") in AI_MEMORY_UNAVAILABLE_MISS_REASONS:
+                        summary["unavailable"] += 1
                     else:
                         summary["disabled"] += 1
                 method = payload.get("keyword_method")

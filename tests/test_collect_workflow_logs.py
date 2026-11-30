@@ -3997,6 +3997,7 @@ def test_ai_memory_telemetry_parsed_from_full_logs():
 		"retrieve_hits": 1,
 		"retrieve_tokens_sum": 500,
 		"retrieve_unavailable": 0,
+		"unavailable": 0,
 		"fail_open": 1,
 		"disabled": 2,
 		"keyword_method": {"llm": 1, "plain": 1, "none": 1},
@@ -4041,6 +4042,7 @@ def test_ai_memory_telemetry_rejects_malformed_and_oversized():
 		"retrieve_hits": 0,
 		"retrieve_tokens_sum": 0,
 		"retrieve_unavailable": 0,
+		"unavailable": 0,
 		"fail_open": 0,
 		"disabled": 0,
 		"keyword_method": {"llm": 0, "plain": 0, "none": 0},
@@ -4070,7 +4072,28 @@ def test_ai_memory_telemetry_separates_read_outages_from_kill_switch():
 	# Kill switch plus the unknown reason (treated like a reason-less older emitter).
 	assert summary["disabled"] == 2
 	assert summary["retrieve_unavailable"] == 2
+	assert summary["unavailable"] == 2
 	assert collector._ai_memory_telemetry_payload(lines[3]) == {"ok": True, "enabled": False, "op": "retrieve"}
+
+
+def test_ai_memory_telemetry_warning_outages_are_not_disabled():
+	# scripts/ai_memory.py review/search/export report a read outage as enabled=false plus warning.
+	lines = [
+		'AI_MEMORY_TELEMETRY: {"enabled": false, "ok": true, "op": "review", "stale_count": 0, "warning": "branch_unavailable"}',
+		'AI_MEMORY_TELEMETRY: {"enabled": false, "ok": true, "op": "search", "result_count": 0, "warning": "git_error"}',
+		'AI_MEMORY_TELEMETRY: {"enabled": false, "ok": true, "op": "export", "record_count": 0}',
+		'AI_MEMORY_TELEMETRY: {"enabled": false, "ok": true, "op": "prune", "warning": "prune_write_failed"}',
+		'AI_MEMORY_TELEMETRY: {"enabled": true, "ok": true, "op": "search", "warning": "branch_unavailable"}',
+	]
+	summary = collector._ai_memory_from_full_logs([{"step_name": "s", "content": "\n".join(lines) + "\n"}])
+	assert summary is not None
+	assert summary["ops"] == 5
+	assert summary["unavailable"] == 2
+	assert summary["retrieve_unavailable"] == 0
+	# Kill switch (no warning) and an unknown warning token still count as disabled.
+	assert summary["disabled"] == 2
+	assert collector._ai_memory_telemetry_payload(lines[3]) == {"ok": True, "enabled": False, "op": "prune"}
+	assert collector._ai_memory_telemetry_payload(lines[0])["warning"] == "branch_unavailable"
 
 
 def test_apply_ai_memory_telemetry_trust_and_cache():
@@ -4103,6 +4126,7 @@ def test_apply_ai_memory_telemetry_trust_and_cache():
 		"retrieve_hits": 0,
 		"retrieve_tokens_sum": 0,
 		"retrieve_unavailable": 0,
+		"unavailable": 0,
 		"fail_open": 0,
 		"disabled": 0,
 		"push_retries_max": 0,
