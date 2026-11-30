@@ -6239,6 +6239,7 @@ def non_retryable_backfill_candidates(
 # path; an unsupported path is a symlink or a name the sandbox cannot carry,
 # and missing support is a workflow-support defect, not a PR defect.
 _NON_RETRYABLE_EXPLANATIONS = {
+	"conflict_resolver_provenance_foreign_hunks": "Another review/autofix run cannot resolve this: the conflict resolver's output kept region(s) that match neither side of the conflict, and another run on the same head re-feeds the same conflict. Merge the conflict by hand, push, then remove `ai:needs-human`.",
 	"conflict_resolver_sandbox_path_host_only": "Another review/autofix run cannot resolve this: the conflicted path(s) are executed on the host and the resolver sandbox refuses them by design. Merge the conflict by hand, push, then remove `ai:needs-human`.",
 	"conflict_resolver_sandbox_path_unsupported": "Another review/autofix run cannot resolve this: the conflicted path(s) are symlinks or have names the resolver sandbox cannot carry, so it refuses them. Merge the conflict by hand, push, then remove `ai:needs-human`.",
 	"conflict_resolver_sandbox_support_missing": "Another review/autofix run cannot resolve this: the verified workflow support commit is missing the conflict resolver's sandbox support files, so no resolver run can start until workflow support is fixed. Ask a maintainer to fix workflow support, or merge the conflict by hand and push, then remove `ai:needs-human`.",
@@ -6262,7 +6263,7 @@ def render_non_retryable_comment(decision: dict[str, Any], *, pr_number: Any, he
 		lines.append("Conflicted path(s) that need a manual merge:")
 		lines.append("")
 		lines.extend(f"- `{sanitize_text(path).replace('@', '')}`" for path in paths)
-	elif reason not in ("conflict_resolver_sandbox_support_missing", "review_editor_sandbox_path_excluded"):
+	elif reason not in ("conflict_resolver_provenance_foreign_hunks", "conflict_resolver_sandbox_support_missing", "review_editor_sandbox_path_excluded"):
 		lines.append("The conflicted path(s) could not be read from the failure comment; see the latest review/autofix failure comment on this pull request.")
 	lines.extend(["", _NON_RETRYABLE_EXPLANATIONS.get(reason, _NON_RETRYABLE_EXPLANATION_DEFAULT), "", "No heal issue was opened."])
 	run_match = _RUN_URL_RE.fullmatch(str(intake_run_url or ""))

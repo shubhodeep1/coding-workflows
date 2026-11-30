@@ -8566,7 +8566,8 @@ def test_provenance_foreign_hunks_reason_is_non_retryable() -> None:
 	cap = heal.validate_payload(_autofix_payload(failure_reason="identical_failure_cap"))
 	assert heal.non_retryable_route(cap, comments=comments, trusted_login=NR_LOGIN)["reason"] == PROVENANCE_FOREIGN_HUNKS_REASON
 	body = heal.render_non_retryable_comment(decision, pr_number=4174, head_sha=SHA_B)
-	assert heal._NON_RETRYABLE_EXPLANATION_DEFAULT in body
+	assert heal._NON_RETRYABLE_EXPLANATIONS[PROVENANCE_FOREIGN_HUNKS_REASON] in body
+	assert "could not be read from the failure comment" not in body
 	assert body.rstrip().endswith(f"{NR_DIAG_MARKER_PREFIX} pr=4174 head={SHA_B} reason={PROVENANCE_FOREIGN_HUNKS_REASON} -->")
 
 

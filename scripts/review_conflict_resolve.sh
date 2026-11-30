@@ -744,9 +744,10 @@ _resolver_provenance_ready=0
 _provenance_hunk_count=0
 
 # Name the terminal provenance abort for the review-autofix-failure:v1 marker
-# ("Assemble failure evidence" reads AUTOFIX_FAILURE_REASON). The run has
-# already spent its in-run provenance retry budget (RESOLVER_PROVENANCE_RETRY_MAX),
-# and another run on the same head re-feeds the same conflict, so
+# ("Assemble failure evidence" reads AUTOFIX_FAILURE_REASON). The abort fires
+# once provenance failures exceed RESOLVER_PROVENANCE_RETRY_MAX or a provenance
+# failure lands on the final attempt (INTEGRATION_SYNC_RESOLVER_MAX_ATTEMPTS);
+# either way another run on the same head re-feeds the same conflict, so
 # workflow_failure_heal.py lists the reason in NON_RETRYABLE_FAILURE_REASONS
 # and the gate's identical-failure cap stops the head on the first marker
 # (#10289: #10066 collected 18 identical provenance reports).
