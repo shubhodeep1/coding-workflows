@@ -2,7 +2,7 @@
   "deferred": [],
   "running": [],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-11-29T02:05:03Z",
+  "tick_at": "2026-11-30T18:05:13Z",
   "totals": {
     "deferred": 0,
     "running": 0,
@@ -35,13 +35,14 @@
       "wave_complete": false
     },
     {
-      "current_wave": 0,
+      "current_wave": 3,
+      "integration_ahead_by": "55",
       "issue_counts": {
-        "closed": 0,
+        "closed": 1,
         "done": 0,
         "implementation_failed": 0,
-        "in_progress": 0,
-        "merged": 0,
+        "in_progress": 1,
+        "merged": 7,
         "not_created": 0,
         "ready_to_merge": 0,
         "review_blocked": 0,
@@ -49,20 +50,20 @@
       },
       "number": 9421,
       "project_complete": false,
-      "status": "in-progress",
+      "status": "failed",
       "title": "[Orchestrator] Stop runner-image drift, red-main cascades and queue-driven re-dispatch from jamming the pipeline",
-      "total_waves": 0,
+      "total_waves": 3,
       "wave_complete": false
     },
     {
-      "current_wave": 1,
-      "integration_ahead_by": "5",
+      "current_wave": 6,
+      "integration_ahead_by": "21",
       "issue_counts": {
         "closed": 0,
         "done": 0,
         "implementation_failed": 0,
         "in_progress": 0,
-        "merged": 4,
+        "merged": 1,
         "not_created": 0,
         "ready_to_merge": 0,
         "review_blocked": 0,
