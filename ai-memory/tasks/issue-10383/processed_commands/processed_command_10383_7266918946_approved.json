@@ -5,13 +5,29 @@
   "entry_id": "processed_command_10383_7266918946_approved",
   "issue_number": 10383,
   "metadata": {
+    "branch": "ai/issue-10383",
+    "changed_files": [
+      "README.md",
+      "agents.d/10383-unblock-fixup-head-routing.md",
+      "changelog.d/10383-unblock-fixup-head-routing.md",
+      "scripts/stage_switches.json",
+      "scripts/unblock_actions.py",
+      "scripts/unblock_judge.sh",
+      "scripts/unblock_ledger.py",
+      "tests/test_unblock_judge.py"
+    ],
+    "issue_number": 10383,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/10383",
+    "pr_number": 10391,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/10391",
+    "run_attempt": "1",
+    "run_id": "46340263980",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/46340263980"
   },
   "run_attempt": 1,
   "run_id": "46340263980",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-11-30T02:25:39Z",
+  "status": "completed",
+  "timestamp": "2026-11-30T03:14:16Z",
   "workflow": "implement"
 }
