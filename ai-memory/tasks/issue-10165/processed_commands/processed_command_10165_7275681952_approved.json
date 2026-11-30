@@ -5,13 +5,23 @@
   "entry_id": "processed_command_10165_7275681952_approved",
   "issue_number": 10165,
   "metadata": {
+    "branch": "ai/issue-10165",
+    "changed_files": [
+      "scripts/verify_integration_fingerprints.py",
+      "tests/test_conflict_one_sided_delete_workflow_path.py"
+    ],
+    "issue_number": 10165,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/10165",
+    "pr_number": 10406,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/10406",
+    "run_attempt": "1",
+    "run_id": "46400571856",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/46400571856"
   },
   "run_attempt": 1,
   "run_id": "46400571856",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-11-30T10:53:52Z",
+  "status": "completed",
+  "timestamp": "2026-11-30T11:05:30Z",
   "workflow": "implement"
 }
