@@ -538,6 +538,11 @@ review_sweep_head_desync_escalate()
 	if _review_head_desync_switch_on "${PR_HEAD_DESYNC_RESYNC_ENABLED:-true}"; then
 		# expected_head_sha is the real branch tip: a push in between makes
 		# GitHub refuse the call instead of merging onto another commit.
+		# GitHub documents it as "the most recent commit on the pull request's
+		# branch". Never send the stale recorded head here: if GitHub accepted
+		# it, the base would be merged onto that old commit and the branch
+		# tip's commits could drop off the branch. With the tip, the worst case
+		# is a 422, which parks the PR below (resync=refused).
 		if gh api -X PUT "repos/${hde_repo}/pulls/${hde_pr}/update-branch" -f "expected_head_sha=${hde_tip}" >/dev/null 2>&1; then
 			hde_resync="not_confirmed"
 			if type gh_pr_head_wait >/dev/null 2>&1; then

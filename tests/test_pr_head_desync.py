@@ -58,6 +58,10 @@ if "/git/ref/heads/" in endpoint:
 if endpoint.endswith("/update-branch"):
 	with open(root / "update_branch.log", "a") as log:
 		log.write(json.dumps(args) + "\n")
+	# Like GitHub, refuse a PUT whose expected_head_sha is not the branch tip.
+	expected = root / "update_branch_expected"
+	if expected.exists() and "expected_head_sha=" + expected.read_text().strip() not in args:
+		sys.exit(1)
 	sys.exit(1 if flag("update_branch_fails") else 0)
 if endpoint.endswith("/comments"):
 	if flag("comment_fails"):
@@ -437,6 +441,8 @@ def test_escalate_refused_resync_parks_with_comment_label_and_one_alert(tmp_path
 
 
 def test_escalate_accepted_resync_with_moved_head_writes_nothing(tmp_path: Path) -> None:
+	# The fake accepts the PUT only with the branch tip as expected_head_sha.
+	(tmp_path / "update_branch_expected").write_text(NEW, encoding="utf-8")
 	result = _escalate(tmp_path, heads=(OLD, OTHER))
 	assert result.returncode == 0
 	assert result.stdout == "resynced\n"
