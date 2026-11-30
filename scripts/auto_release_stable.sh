@@ -50,6 +50,26 @@
 #                                                 (issue #10037; no attempt used)
 #   AUTO_RELEASE_DISPATCHED sha=<tip>
 #
+# Forward-merge retry (issue #10363), logged before the decision above on
+# every tick that passes the kill switch and the stable hold, and never
+# changing it, the exit code or GITHUB_OUTPUT:
+#   AUTO_RELEASE_FORWARD_MERGE_RETRY outcome=disabled
+#   AUTO_RELEASE_FORWARD_MERGE_RETRY outcome=not_needed stable=<tip> base=main compare=behind|identical
+#   AUTO_RELEASE_FORWARD_MERGE_RETRY outcome=skipped reason=read_failed lookup=compare|runs|pulls stable=<tip>
+#   AUTO_RELEASE_FORWARD_MERGE_RETRY outcome=skipped reason=run_in_flight active_runs=<n> stable=<tip>
+#   AUTO_RELEASE_FORWARD_MERGE_RETRY outcome=skipped reason=pr_open pr=<n> stable=<tip>
+#   AUTO_RELEASE_FORWARD_MERGE_RETRY outcome=dispatched stable=<tip> base=main compare=ahead|diverged
+#   AUTO_RELEASE_FORWARD_MERGE_RETRY outcome=dispatch_failed stable=<tip> base=main (::warning::)
+# When the stable tip is not in main (a forward-merge run was cancelled or
+# failed; the push trigger does not retry), no forward-merge run is active
+# (wedged queued runs aside) and no open same-repository
+# auto/forward-merge-stable-* PR carries the tip, the tick dispatches
+# forward-merge-stable-to-main.yml once on refs/heads/main. A failed compare,
+# runs or pulls read skips the dispatch (fail closed); the next tick tries
+# again. A failed per-PR compare only means that PR does not count as
+# carrying the tip, so the tick may dispatch; the workflow's own fallback
+# dedupe then reuses such a PR instead of opening another.
+#
 # Runner-wait check (issue #10037): after every check above and before the
 # dispatch, the script measures the current runner wait as the age of the
 # oldest `queued` job in the oldest 3 live `queued` runs of this repository
@@ -139,6 +159,10 @@
 # needs the type), then 1 PATCH per closed fixture (at most
 # AUTO_RELEASE_STABLE_FIXTURE_CLEANUP_MAX). The gate-run listing already
 # fetched answers "is that run completed", so no run is read again.
+# Forward-merge retry (issue #10363): +1 compare (main...<tip>) per tick that
+# passes the stable hold; only when stable is not in main: +1 forward-merge
+# runs list, then (no run active) +1 paginated open-PR list into main plus at
+# most 5 compares (<tip>...<PR head>), and at most 1 dispatch.
 #
 # Release-blocker reporters (stuck-states P4 / release-blocker Phase 2a,
 # Refs #8291). Before the matching AUTO_RELEASE_* line, and without changing
@@ -205,6 +229,9 @@
 #                                       default 30 (oldest queued job wait
 #                                       at or above which the tick skips with
 #                                       runner_wait_long; 0 disables the check)
+#   AUTO_RELEASE_FORWARD_MERGE_RETRY_ENABLED
+#                                       default true (kill switch for the
+#                                       forward-merge retry, issue #10363)
 #   GITHUB_OUTPUT                       receives dispatched=/sha=
 
 set -euo pipefail
@@ -262,6 +289,7 @@ AUTO_RELEASE_STABLE_QUEUE_BACKOFF_HOURS="${AUTO_RELEASE_STABLE_QUEUE_BACKOFF_HOU
 AUTO_RELEASE_STABLE_FIXTURE_CLEANUP_ENABLED="${AUTO_RELEASE_STABLE_FIXTURE_CLEANUP_ENABLED:-true}"
 AUTO_RELEASE_STABLE_FIXTURE_CLEANUP_MAX="${AUTO_RELEASE_STABLE_FIXTURE_CLEANUP_MAX:-30}"
 RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES="${RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES:-30}"
+AUTO_RELEASE_FORWARD_MERGE_RETRY_ENABLED="${AUTO_RELEASE_FORWARD_MERGE_RETRY_ENABLED:-true}"
 
 for required_env in GITHUB_REPOSITORY GH_TOKEN; do
 	if [ -z "${!required_env:-}" ]; then
@@ -623,6 +651,103 @@ release_blocker_check_stale()
 	report_release_blocker stable_release_stale "${rb_age}" "${rb_evidence}" || true
 }
 
+# --- Forward-merge retry (issue #10363) --------------------------------------
+# A forward-merge-stable-to-main.yml run cancelled inside its checkout is not
+# retried (its triggers are a push to stable and one dispatch), and while
+# stable is not an ancestor of main the promote cycle refuses to promote.
+# Called as `auto_release_forward_merge_retry || true`; it only logs and may
+# dispatch, and never touches GITHUB_OUTPUT or the release decision.
+#
+# API audit (CLAUDE.md §14): the tick's own compare is tag...tip and its run
+# lists cover the release gate, promote and mark-stable workflows, so none of
+# them can say whether the tip is in main or a forward-merge is in flight.
+auto_release_forward_merge_retry()
+{
+	# The forward-merge workflow hardcodes main for its checkout, merge and PR
+	# base, so any other base here would never match it.
+	local forward_merge_base_branch="main"
+	local forward_merge_workflow_file="forward-merge-stable-to-main.yml"
+	local fm_compare_json="" fm_compare_status="" fm_runs_json="" fm_active="" fm_cutoff="" fm_def=""
+	local fm_pulls_json="" fm_candidates_tsv="" fm_pr_number="" fm_pr_head="" fm_pr_compare="" fm_seen=0 fm_carrying_pr=""
+	if ! is_truthy "${AUTO_RELEASE_FORWARD_MERGE_RETRY_ENABLED}"; then
+		echo "AUTO_RELEASE_FORWARD_MERGE_RETRY outcome=disabled"
+		return 0
+	fi
+	# The tip SHA, not the name: `stable` is both a branch and a tag.
+	if ! fm_compare_json="$(gh_retry gh api "repos/${GITHUB_REPOSITORY}/compare/${forward_merge_base_branch}...${branch_tip}" 2>/dev/null)"; then
+		echo "AUTO_RELEASE_FORWARD_MERGE_RETRY outcome=skipped reason=read_failed lookup=compare stable=${branch_tip}"
+		return 0
+	fi
+	fm_compare_status="$(printf '%s' "${fm_compare_json}" | jq -r '.status // empty | tostring' 2>/dev/null || true)"
+	case "${fm_compare_status}" in
+		behind|identical)
+			echo "AUTO_RELEASE_FORWARD_MERGE_RETRY outcome=not_needed stable=${branch_tip} base=${forward_merge_base_branch} compare=${fm_compare_status}"
+			return 0
+			;;
+		ahead|diverged) ;;
+		*)
+			echo "AUTO_RELEASE_FORWARD_MERGE_RETRY outcome=skipped reason=read_failed lookup=compare stable=${branch_tip}"
+			return 0
+			;;
+	esac
+	# Active forward-merge runs; wedged queued runs (issue #9473) do not count.
+	fm_cutoff="$(zombie_queued_cutoff_epoch 2>/dev/null || echo 0)"
+	[[ "${fm_cutoff}" =~ ^[0-9]+$ ]] || fm_cutoff=0
+	fm_def="$(zombie_queued_jq_def 2>/dev/null || printf '%s' 'def is_wedged_queued($cutoff): false;')"
+	if ! fm_runs_json="$(gh_retry gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/${forward_merge_workflow_file}/runs?per_page=20" 2>/dev/null)" \
+		|| ! fm_active="$(printf '%s' "${fm_runs_json}" | jq -r --argjson zq_cutoff "${fm_cutoff}" "${fm_def}"'if (.workflow_runs | type) != "array" then error("no runs") else [.workflow_runs[] | select(.status == "queued" or .status == "in_progress" or .status == "waiting" or .status == "requested" or .status == "pending") | select(is_wedged_queued($zq_cutoff) | not)] | length end' 2>/dev/null)" \
+		|| ! [[ "${fm_active}" =~ ^[0-9]+$ ]]; then
+		echo "AUTO_RELEASE_FORWARD_MERGE_RETRY outcome=skipped reason=read_failed lookup=runs stable=${branch_tip}"
+		return 0
+	fi
+	if [ "${fm_active}" -gt 0 ]; then
+		echo "AUTO_RELEASE_FORWARD_MERGE_RETRY outcome=skipped reason=run_in_flight active_runs=${fm_active} stable=${branch_tip}"
+		return 0
+	fi
+	# Open fallback PRs: the same filter as the workflow's own dedupe (a
+	# same-repository head whose ref starts with auto/forward-merge-stable-),
+	# so a fork PR with a matching name cannot suppress the retry.
+	if ! fm_pulls_json="$(gh_retry gh api "repos/${GITHUB_REPOSITORY}/pulls?state=open&base=${forward_merge_base_branch}&per_page=100" --paginate 2>/dev/null)" \
+		|| ! fm_candidates_tsv="$(printf '%s' "${fm_pulls_json}" | jq -rs --arg repo "${GITHUB_REPOSITORY}" '[.[] | if type == "array" then .[] else error("not a list") end] | .[] | select((.head.repo.full_name // "") == $repo and ((.head.ref // "") | tostring | startswith("auto/forward-merge-stable-"))) | "\(.number // "")\t\(.head.sha // "")"' 2>/dev/null)"; then
+		echo "AUTO_RELEASE_FORWARD_MERGE_RETRY outcome=skipped reason=read_failed lookup=pulls stable=${branch_tip}"
+		return 0
+	fi
+	while IFS=$'\t' read -r fm_pr_number fm_pr_head; do
+		[[ "${fm_pr_number}" =~ ^[1-9][0-9]*$ ]] || continue
+		[[ "${fm_pr_head}" =~ ^[0-9a-f]{40}$ ]] || continue
+		[ "${fm_seen}" -lt 5 ] || break
+		fm_seen=$((fm_seen + 1))
+		if [ "${fm_pr_head}" = "${branch_tip}" ]; then
+			fm_carrying_pr="${fm_pr_number}"
+			break
+		fi
+		# A merge-commit head (push_rejected fallback) or a resolver-pushed head
+		# carries the tip when it is identical to or ahead of it. A failed
+		# compare does not count: the workflow's own dedupe reuses such a PR.
+		fm_pr_compare="$(gh_retry gh api "repos/${GITHUB_REPOSITORY}/compare/${branch_tip}...${fm_pr_head}" 2>/dev/null | jq -r '.status // empty | tostring' 2>/dev/null || true)" # gh-loop-ok: at most 5 candidate PRs, only when stable is not in main
+		case "${fm_pr_compare}" in
+			identical|ahead)
+				fm_carrying_pr="${fm_pr_number}"
+				break
+				;;
+		esac
+	done <<< "${fm_candidates_tsv}"
+	if [ -n "${fm_carrying_pr}" ]; then
+		echo "AUTO_RELEASE_FORWARD_MERGE_RETRY outcome=skipped reason=pr_open pr=${fm_carrying_pr} stable=${branch_tip}"
+		return 0
+	fi
+	# Dispatch from the protected default branch: only its copy carries the
+	# narrowed fetch, and no writer-controlled workflow copy runs (#4701).
+	if gh_retry gh workflow run "${forward_merge_workflow_file}" \
+		--repo "${GITHUB_REPOSITORY}" \
+		--ref "refs/heads/${forward_merge_base_branch}" >/dev/null 2>&1; then
+		echo "AUTO_RELEASE_FORWARD_MERGE_RETRY outcome=dispatched stable=${branch_tip} base=${forward_merge_base_branch} compare=${fm_compare_status}"
+	else
+		echo "::warning::AUTO_RELEASE_FORWARD_MERGE_RETRY outcome=dispatch_failed stable=${branch_tip} base=${forward_merge_base_branch}"
+	fi
+	return 0
+}
+
 if ! is_truthy "${AUTO_RELEASE_STABLE_ENABLED}"; then
 	skip_release disabled
 fi
@@ -647,6 +772,10 @@ if ! [[ "${branch_tip}" =~ ^[0-9a-f]{40}$ ]]; then
 	echo "::error::Could not resolve branch ${AUTO_RELEASE_STABLE_BRANCH} on ${GITHUB_REPOSITORY}."
 	exit 1
 fi
+
+# Forward-merge retry (issue #10363): runs on every tick past the stable hold,
+# including ticks that then skip with up_to_date.
+auto_release_forward_merge_retry || true
 
 # The stable tag is annotated (`git tag -a` in the release job), so the ref
 # points at a tag object that must be dereferenced to its commit.
