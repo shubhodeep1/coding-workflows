@@ -1225,8 +1225,10 @@ _resolver_prepush_test_gate()
   # attempt's prepare-ephemeral to the 630 s its budget checks reserve.
   local resolver_gate_prepare_bounded=true
   # Final gate status for the combined-resolution commit (issue #10387):
-  # pass|fail|unverified|skipped. Every early return leaves `skipped`; the
-  # return code and the log lines are unchanged.
+  # pass|fail|unverified|skipped. Every early return leaves `skipped`, except
+  # the transient step-budget and gate-directory failures, which report
+  # `unverified` (the gate never ran; a later run may). The return code and
+  # the log lines are unchanged.
   _resolver_prepush_gate_status=skipped
   if [ ! -f "${gate_step}" ] || [ -L "${gate_step}" ]; then
     echo "PREPUSH_TEST_GATE phase=resolver outcome=skipped reason=module_absent" >&2
@@ -1266,9 +1268,13 @@ _resolver_prepush_test_gate()
   # own per-attempt timeout starts, so its checks reserve the same 630 s.
   if [ $(( gate_budget_end - SECONDS )) -lt $(( gate_wall + 630 )) ]; then
     echo "PREPUSH_TEST_GATE phase=resolver outcome=skipped reason=step_budget" >&2
+    _resolver_prepush_gate_status=unverified
     return 0
   fi
-  mkdir -p "${gate_dir}" 2>/dev/null || return 0
+  if ! mkdir -p "${gate_dir}" 2>/dev/null; then
+    _resolver_prepush_gate_status=unverified
+    return 0
+  fi
   # Done-check (repair loop only), obtained here in this token-bearing step and
   # never inside the credential-free gate: reuse the review step's
   # prepush_gate/acceptance.json (0 API calls), else one fetch-plan (at most one
@@ -3124,10 +3130,14 @@ PY
 # Sets _provenance_hunk_count.
 _verify_resolution_provenance()
 {
-  local _vp_enabled _vp_out="" _vp_rc=0 _vp_line _vp_total=0 _vp_comb=0 _vp_comb_new=0
+  local _vp_enabled _vp_out="" _vp_rc=0 _vp_line _vp_total=0 _vp_comb=0 _vp_comb_new=0 _vp_skipped=0
   _provenance_hunk_count=0
   _provenance_combined_count=0
   _provenance_combined_new_lines=0
+  # Issue #10387: read by _resolver_combined_resolution_gate, which must not
+  # take a fail-open return or a newly skipped path for a strict tree.
+  _provenance_verify_failed_open=false
+  _provenance_verify_skipped_paths=0
   _vp_enabled="$(printf '%s' "${RESOLVER_PROVENANCE_CHECK_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')"
   if [ "${_vp_enabled}" = "false" ] || [ "${_resolver_provenance_ready:-0}" != "1" ]; then
     return 0
@@ -3213,7 +3223,15 @@ def shown(path):
 	return path if SAFE_PATH.fullmatch(path) else "redacted"
 
 
+# Paths this run skipped (missing, symlink, too large, binary, merge or diff
+# failure). The combined-resolution gate compares the count of its re-check
+# with the first check (issue #10387): a newly skipped path was not re-checked.
+SKIPPED_PATHS = []
+
+
 def log(path, outcome, hunks, reason="", union=0, combined=0, new_lines=0):
+	if outcome == "skipped":
+		SKIPPED_PATHS.append(path)
 	line = f"Resolver provenance: path={shown(path)} outcome={outcome} hunks={hunks}"
 	if union > 0:
 		line += f" union_accepted={union}"
@@ -3458,6 +3476,24 @@ def shown_line(data):
 	return text[:COMBINED_SHOWN_CAP]
 
 
+def workflow_syntax_reason(data):
+	"""Syntax check for a combined region in a workflow file (issue #10387).
+
+	Workflow files stay out of check_resolver_diff.sh's set (it would run a
+	checker from the PR workspace), so the YAML is parsed here instead:
+	safe_load builds plain data and runs no code, and PYTHONSAFEPATH keeps the
+	workspace off sys.path. Without PyYAML the region is not accepted."""
+	try:
+		import yaml  # noqa: PLC0415
+	except ImportError:
+		return "syntax_unchecked"
+	try:
+		yaml.safe_load(data)
+	except Exception:  # noqa: BLE001 - any parse error rejects the region
+		return "syntax_failed"
+	return ""
+
+
 sections = []
 rejected_rows = []
 combined_rows = []
@@ -3563,6 +3599,7 @@ try:
 		combined_new_here = 0
 		blocks = None
 		pending = {}
+		workflow_reason = None
 
 		def mark_foreign(hunk, reason):
 			end = hunk["start"] + max(hunk["count"], 1) - 1
@@ -3633,6 +3670,10 @@ try:
 				reason = "bounds"
 			elif len(new_lines) > combined_budget:
 				reason = "new_lines_over_budget"
+			elif WORKFLOW_PATH.fullmatch(path):
+				if workflow_reason is None:
+					workflow_reason = workflow_syntax_reason(resolved)
+				reason = workflow_reason
 			if reason:
 				for hunk in block_hunks:
 					foreign += mark_foreign(hunk, reason)
@@ -3682,6 +3723,7 @@ if combined_out and combined_rows and not total:
 print(f"PROVENANCE_TOTAL_HUNKS={total}")
 print(f"PROVENANCE_COMBINED_REGIONS={combined_total if not total else 0}")
 print(f"PROVENANCE_COMBINED_NEW_LINES={combined_new_total if not total else 0}")
+print(f"PROVENANCE_SKIPPED_PATHS={len(SKIPPED_PATHS)}")
 PY
 )" || _vp_rc=$?
   while IFS= read -r _vp_line; do
@@ -3690,13 +3732,17 @@ PY
       PROVENANCE_TOTAL_HUNKS=*) _vp_total="${_vp_line#PROVENANCE_TOTAL_HUNKS=}" ;;
       PROVENANCE_COMBINED_REGIONS=*) _vp_comb="${_vp_line#PROVENANCE_COMBINED_REGIONS=}" ;;
       PROVENANCE_COMBINED_NEW_LINES=*) _vp_comb_new="${_vp_line#PROVENANCE_COMBINED_NEW_LINES=}" ;;
+      PROVENANCE_SKIPPED_PATHS=*) _vp_skipped="${_vp_line#PROVENANCE_SKIPPED_PATHS=}" ;;
     esac
   done <<< "${_vp_out}"
   if [ "${_vp_rc}" -ne 0 ] || ! [[ "${_vp_total}" =~ ^[0-9]+$ ]]; then
     rm -f -- "${_vp_combined_file}" "${_vp_combined_file}.paths" "${_vp_combined_file}.report" 2>/dev/null || true
     echo "Resolver provenance: outcome=skipped reason=verify_failed"
+    _provenance_verify_failed_open=true
     return 0
   fi
+  [[ "${_vp_skipped}" =~ ^[0-9]+$ ]] || _vp_skipped=0
+  _provenance_verify_skipped_paths="${_vp_skipped}"
   _provenance_hunk_count="${_vp_total}"
   if [ "${_vp_total}" -gt 0 ]; then
     return 1
@@ -3706,7 +3752,8 @@ PY
   if [ "${_vp_comb}" -gt 0 ]; then
     # Combined regions must pass the syntax check (check_resolver_diff.sh from
     # the verified support directory, in source and consumer repos alike).
-    # Workflow files are left out of the set: invariant 3 would run a checker
+    # Workflow files are left out of the set (the Python block above parses
+    # their YAML instead): invariant 3 would run a checker
     # from the PR workspace. PYTHONSAFEPATH keeps the workspace off sys.path
     # for its `python3 -m py_compile` / `-c` calls. Output is discarded: a
     # compiler message can quote model text.
@@ -3749,18 +3796,24 @@ PY
       _provenance_hunk_count="${_vp_comb}"
       return 1
     fi
-    # One line per accepted region (issue #10387), next to the per-path line.
-    while IFS=$'\t' read -r _vp_row_path _vp_row_start _vp_row_end _vp_row_rest; do
-      [[ "${_vp_row_start}" =~ ^[0-9]+$ ]] && [[ "${_vp_row_end}" =~ ^[0-9]+$ ]] || continue
-      _vp_shown="${_vp_row_path}"
-      [[ "${_vp_shown}" =~ ^[A-Za-z0-9._/-]{1,128}$ ]] || _vp_shown="redacted"
-      _vp_size="${_vp_row_rest%%$'\t'*}"
-      [[ "${_vp_size}" =~ ^[0-9]+$ ]] || _vp_size=0
-      printf 'Resolver provenance: path=%s outcome=combined_accepted lines=%s..%s new_lines=%s\n' "${_vp_shown}" "${_vp_row_start}" "${_vp_row_end}" "${_vp_size}"
-    done < "${_vp_combined_file}"
     _provenance_combined_count="${_vp_comb}"
     _provenance_combined_new_lines="${_vp_comb_new}"
-    echo "RESOLVER_PROVENANCE_COMBINED outcome=accepted regions=${_vp_comb} new_lines=${_vp_comb_new} reason=none"
+    # The gate's re-check (_provenance_recheck=1, set as a local there) logs
+    # nothing here: the accepted region and decision lines were already
+    # logged once by the check that accepted them, and the gate logs its own
+    # outcome only when it rejects.
+    if [ "${_provenance_recheck:-0}" != "1" ]; then
+      # One line per accepted region (issue #10387), next to the per-path line.
+      while IFS=$'\t' read -r _vp_row_path _vp_row_start _vp_row_end _vp_row_rest; do
+        [[ "${_vp_row_start}" =~ ^[0-9]+$ ]] && [[ "${_vp_row_end}" =~ ^[0-9]+$ ]] || continue
+        _vp_shown="${_vp_row_path}"
+        [[ "${_vp_shown}" =~ ^[A-Za-z0-9._/-]{1,128}$ ]] || _vp_shown="redacted"
+        _vp_size="${_vp_row_rest%%$'\t'*}"
+        [[ "${_vp_size}" =~ ^[0-9]+$ ]] || _vp_size=0
+        printf 'Resolver provenance: path=%s outcome=combined_accepted lines=%s..%s new_lines=%s\n' "${_vp_shown}" "${_vp_row_start}" "${_vp_row_end}" "${_vp_size}"
+      done < "${_vp_combined_file}"
+      echo "RESOLVER_PROVENANCE_COMBINED outcome=accepted regions=${_vp_comb} new_lines=${_vp_comb_new} reason=none"
+    fi
   fi
   return 0
 }
@@ -3842,17 +3895,25 @@ _resolver_provenance_park()
 # edited files) still accepts it; the commit body then lists the new lines
 # (RESOLVER_COMBINED_COMMIT_MSG_FILE; up to 200 lines of 200 characters, the
 # rest counted). A fresh check that passes with no combined region left (the
-# repair turn made the tree strict) takes today's plain commit. An
-# `unverified` gate (timeout, prepare failure) is transient: the run fails as
-# an ordinary, retryable resolver failure without the park. Any other miss
+# repair turn made the tree strict) takes today's plain commit; a re-check
+# that failed open (verify_failed) or skipped a path the first check read is
+# `reverify_failed`. An `unverified` gate (timeout, prepare failure, step
+# budget) is transient once per head: the first time the run fails with the
+# retryable AUTOFIX_FAILURE_REASON=conflict_resolver_combined_unverified and
+# no park; when the gate's newest trusted same-head failure marker already
+# carries that reason (GATE_FINGERPRINT_CAP_REASON / _COUNT, forwarded from
+# the gate job; unset means no prior failure) the head parks. Any other miss
 # parks the PR and exits 1. Without combined regions it is a no-op.
 _resolver_combined_resolution_gate()
 {
   local _cg_reason="" _cg_status="${_resolver_prepush_gate_status:-skipped}" _cg_regions _cg_new
   local _cg_snapshot="${RUNTIME_DIR}/resolver_provenance_combined_snapshot.tsv"
   local _cg_rows="${RUNTIME_DIR}/resolver_provenance_combined_rejected.tsv"
-  local _cg_path _cg_start _cg_end _cg_rest
+  local _cg_path _cg_start _cg_end _cg_rest _cg_skipped="${_provenance_verify_skipped_paths:-0}"
+  local _cg_prior_count="${GATE_FINGERPRINT_CAP_COUNT:-0}"
   _resolver_combined_commit_msg_ready=false
+  [[ "${_cg_skipped}" =~ ^[0-9]+$ ]] || _cg_skipped=0
+  [[ "${_cg_prior_count}" =~ ^[0-9]+$ ]] || _cg_prior_count=0
   [[ "${_provenance_combined_count:-0}" =~ ^[0-9]+$ ]] || return 0
   [ "${_provenance_combined_count:-0}" -gt 0 ] || return 0
   _cg_regions="${_provenance_combined_count}"
@@ -3867,11 +3928,23 @@ _resolver_combined_resolution_gate()
   if [ -z "${_cg_reason}" ]; then
     # The check reads no stdin. The redirect also keeps this call textually
     # distinct from the attempt loop's soft-validation provenance check.
+    # _provenance_recheck (dynamic scope) keeps it from logging the accepted
+    # region and decision lines a second time.
+    local _provenance_recheck=1
     if ! _verify_resolution_provenance </dev/null; then
       _cg_reason="reverify_failed"
+    elif [ "${_provenance_verify_failed_open:-false}" = "true" ]; then
+      # Fail-open return (verify_failed): the tree was not re-checked.
+      _cg_reason="reverify_failed"
     elif [ "${_provenance_combined_count:-0}" -le 0 ]; then
-      echo "RESOLVER_PROVENANCE_COMBINED outcome=rejected regions=${_cg_regions} new_lines=${_cg_new} reason=reverify_strict"
-      return 0
+      if [ "${_provenance_verify_skipped_paths:-0}" -gt "${_cg_skipped}" ] 2>/dev/null; then
+        # A path the first check read is now missing, a symlink, binary or
+        # too large, so its regions were not re-checked.
+        _cg_reason="reverify_failed"
+      else
+        echo "RESOLVER_PROVENANCE_COMBINED outcome=rejected regions=${_cg_regions} new_lines=${_cg_new} reason=reverify_strict"
+        return 0
+      fi
     fi
   fi
   if [ -z "${_cg_reason}" ] && ! _resolver_combined_commit_message; then
@@ -3883,9 +3956,14 @@ _resolver_combined_resolution_gate()
   fi
   echo "RESOLVER_PROVENANCE_COMBINED outcome=rejected regions=${_cg_regions} new_lines=${_cg_new} reason=${_cg_reason}"
   echo "::error::Conflict resolver combined resolution was not accepted (reason=${_cg_reason}); aborting [ai-merge-resolve] commit."
-  if [ "${_cg_reason}" = "prepush_unverified" ]; then
-    # Transient gate outcome: no non-retryable reason and no park comment, so
-    # a later run on this head may try again (the identical-failure cap bounds it).
+  if [ "${_cg_reason}" = "prepush_unverified" ] \
+    && { [ "${GATE_FINGERPRINT_CAP_REASON:-}" != "conflict_resolver_combined_unverified" ] || [ "${_cg_prior_count}" -lt 1 ]; }; then
+    # Transient gate outcome, first time on this head: a retryable reason and
+    # no park comment, so the next run may try again. That run parks if its
+    # gate is unverified again (the marker this reason leaves bounds it).
+    if [ -n "${GITHUB_ENV:-}" ]; then
+      echo "AUTOFIX_FAILURE_REASON=conflict_resolver_combined_unverified" >> "${GITHUB_ENV}" || true
+    fi
     RESOLVER_TERMINAL_EXIT_CLASS="provenance"
     echo "CONFLICT_RESOLVED=false" >> "$GITHUB_ENV"
     if type emit_conflict_resolver_substate >/dev/null 2>&1; then
@@ -3933,7 +4011,7 @@ CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 # close an issue on merge (CLAUDE.md §21). Model text must not carry either.
 SKIP_DIRECTIVE = re.compile(r"\[(\s*(?:skip\s*ci|ci\s*skip|no\s*ci|skip\s*actions|actions\s*skip)\s*)\]", re.I)
 SKIP_CHECKS = re.compile(r"(skip-checks)(\s*:)", re.I)
-CLOSE_KEYWORD = re.compile(r"\b(clos(?:e|es|ed)|fix(?:es|ed)?|resolv(?:e|es|ed))\b(?=\s*:?\s*(?:[\w.-]+/[\w.-]+)?#\d)", re.I)
+CLOSE_KEYWORD = re.compile(r"\b(clos(?:e|es|ed)|fix(?:es|ed)?|resolv(?:e|es|ed))\b(?=\s*:?\s*(?:(?:[\w.-]+/[\w.-]+)?#\d|https?://\S+/(?:issues|pull)/\d))", re.I)
 
 
 def clean(text):

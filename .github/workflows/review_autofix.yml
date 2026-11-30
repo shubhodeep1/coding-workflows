@@ -4792,6 +4792,9 @@ jobs:
           RESOLVER_PROVENANCE_COMBINED_ACCEPT_ENABLED: ${{ vars.RESOLVER_PROVENANCE_COMBINED_ACCEPT_ENABLED || 'true' }}
           # New non-blank lines allowed per conflict block (clamped to 0..20; 0 is strict).
           RESOLVER_PROVENANCE_COMBINED_NEW_LINE_BUDGET: ${{ vars.RESOLVER_PROVENANCE_COMBINED_NEW_LINE_BUDGET || '5' }}
+          # Newest trusted same-head failure marker: a second unverified gate on a combined head parks (#10387).
+          GATE_FINGERPRINT_CAP_REASON: ${{ needs.gate.outputs.fingerprint_cap_reason }}
+          GATE_FINGERPRINT_CAP_COUNT: ${{ needs.gate.outputs.fingerprint_cap_count }}
           # Modify/delete stage context and the in-loop unmerged-path check (#9886).
           CONFLICT_MODIFY_DELETE_TAKE_BASE_ENABLED: ${{ vars.CONFLICT_MODIFY_DELETE_TAKE_BASE_ENABLED || 'true' }}
           # Decoupled from EDITOR_REASONING_EFFORT: the smoke-test override

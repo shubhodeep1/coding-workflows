@@ -150,8 +150,11 @@ def test_park_without_pr_number_skips_the_comment(tmp_path):
 	assert f"AUTOFIX_FAILURE_REASON={REASON}" in Path(env["GITHUB_ENV"]).read_text(encoding="utf-8")
 
 
-def _run_combined_gate(tmp: Path, status: str, reverify_rc: int = 0, reverify_count: int = 1) -> tuple[subprocess.CompletedProcess[str], dict[str, str]]:
-	env = _env(tmp)
+def _run_combined_gate(
+	tmp: Path, status: str, reverify_rc: int = 0, reverify_count: int = 1,
+	extra: dict[str, str] | None = None, reverify_extra: str = "",
+) -> tuple[subprocess.CompletedProcess[str], dict[str, str]]:
+	env = _env(tmp, extra)
 	repo, _head, _base = _merging_repo(tmp, env)
 	runtime = Path(env["RUNTIME_DIR"])
 	combined = runtime / "combined.tsv"
@@ -162,8 +165,9 @@ def _run_combined_gate(tmp: Path, status: str, reverify_rc: int = 0, reverify_co
 		f"RESOLVER_COMBINED_COMMIT_MSG_FILE='{runtime / 'msg.txt'}'\n"
 		f"_resolver_prepush_gate_status='{status}'\n"
 		"_provenance_combined_count=1\n_provenance_combined_new_lines=1\n"
-		"_verify_resolution_provenance()\n{\n  echo VERIFY_CALLED\n"
-		f"  _provenance_combined_count={reverify_count}\n  return {reverify_rc}\n}}\n"
+		"_provenance_verify_skipped_paths=0\n"
+		"_verify_resolution_provenance()\n{\n  echo VERIFY_CALLED \"recheck=${_provenance_recheck:-0}\"\n"
+		f"  _provenance_combined_count={reverify_count}\n{reverify_extra}  return {reverify_rc}\n}}\n"
 		+ _function("_resolver_provenance_park")
 		+ _function("_resolver_combined_commit_message")
 		+ _function("_resolver_combined_resolution_gate")
@@ -190,16 +194,54 @@ def test_combined_head_without_a_passing_gate_parks(tmp_path, status):
 	assert "did not clear the pre-push test gate" in body and "match neither side" not in body
 
 
-@pytest.mark.parametrize("status", ["unverified", "bogus"])
-def test_combined_head_with_unverified_gate_fails_retryably_without_park(tmp_path, status):
-	proc, env = _run_combined_gate(tmp_path, status)
+@pytest.mark.parametrize(
+	"status,prior",
+	[
+		("unverified", {}),
+		("bogus", {}),
+		# A prior failure on this head with another reason does not count.
+		("unverified", {"GATE_FINGERPRINT_CAP_REASON": "conflict_resolver_failed", "GATE_FINGERPRINT_CAP_COUNT": "1"}),
+		("unverified", {"GATE_FINGERPRINT_CAP_REASON": "conflict_resolver_combined_unverified", "GATE_FINGERPRINT_CAP_COUNT": "0"}),
+	],
+)
+def test_combined_head_with_unverified_gate_fails_retryably_without_park(tmp_path, status, prior):
+	proc, env = _run_combined_gate(tmp_path, status, extra=prior)
 	assert proc.returncode == 1
 	assert "RESOLVER_PROVENANCE_COMBINED outcome=rejected regions=1 new_lines=1 reason=prepush_unverified" in proc.stdout
 	assert "VERIFY_CALLED" not in proc.stdout
 	github_env = Path(env["GITHUB_ENV"]).read_text(encoding="utf-8")
-	assert "CONFLICT_RESOLVED=false" in github_env and "AUTOFIX_FAILURE_REASON" not in github_env
+	assert "CONFLICT_RESOLVED=false" in github_env
+	# Retryable, but named, so the next run's gate sees it on this head.
+	assert "AUTOFIX_FAILURE_REASON=conflict_resolver_combined_unverified" in github_env
+	assert REASON not in github_env
 	assert not Path(env["FAKE_GH_LOG"]).exists()
 	assert "RESOLVER_PROVENANCE_PARK" not in proc.stdout
+
+
+@pytest.mark.parametrize("status", ["unverified", "bogus"])
+def test_second_unverified_gate_on_the_same_head_parks(tmp_path, status):
+	prior = {"GATE_FINGERPRINT_CAP_REASON": "conflict_resolver_combined_unverified", "GATE_FINGERPRINT_CAP_COUNT": "1"}
+	proc, env = _run_combined_gate(tmp_path, status, extra=prior)
+	assert proc.returncode == 1
+	github_env = Path(env["GITHUB_ENV"]).read_text(encoding="utf-8")
+	assert f"AUTOFIX_FAILURE_REASON={REASON}" in github_env and "CONFLICT_RESOLVED=false" in github_env
+	assert "conflict_resolver_combined_unverified" not in github_env
+	body = Path(env["FAKE_GH_BODY"]).read_text(encoding="utf-8")
+	assert "- `f.txt` lines 1..2: prepush_unverified" in body
+	assert "reason=combined_prepush_unverified" in proc.stdout
+
+
+@pytest.mark.parametrize(
+	"reverify_extra",
+	["  _provenance_verify_failed_open=true\n", "  _provenance_verify_skipped_paths=1\n"],
+	ids=["verify_failed_open", "path_newly_skipped"],
+)
+def test_combined_head_with_an_unchecked_recheck_parks(tmp_path, reverify_extra):
+	# A re-check that returned 0 without reading the tree is not a strict tree.
+	proc, env = _run_combined_gate(tmp_path, "pass", reverify_rc=0, reverify_count=0, reverify_extra=reverify_extra)
+	assert proc.returncode == 1
+	assert "reason=reverify_failed" in proc.stdout and "reverify_strict" not in proc.stdout
+	assert f"AUTOFIX_FAILURE_REASON={REASON}" in Path(env["GITHUB_ENV"]).read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("rc,count", [(1, 0), (1, 1)])
@@ -214,6 +256,8 @@ def test_combined_head_made_strict_by_the_repair_turn_takes_the_plain_commit(tmp
 	proc, env = _run_combined_gate(tmp_path, "pass", reverify_rc=0, reverify_count=0)
 	assert proc.returncode == 0, proc.stdout + proc.stderr
 	assert "READY=false" in proc.stdout and "reason=reverify_strict" in proc.stdout
+	# The re-check runs quiet so the accepted lines are not logged twice.
+	assert "VERIFY_CALLED recheck=1" in proc.stdout
 	assert not Path(env["FAKE_GH_LOG"]).exists()
 	assert "AUTOFIX_FAILURE_REASON" not in Path(env["GITHUB_ENV"]).read_text(encoding="utf-8")
 
@@ -239,7 +283,7 @@ def test_both_rejection_paths_call_the_park():
 	gate = _function("_resolver_combined_resolution_gate")
 	assert gate.index('_resolver_provenance_park "combined_${_cg_reason}"') < gate.rindex("exit 1")
 	# The transient `unverified` exit returns before the park call.
-	assert gate.index('if [ "${_cg_reason}" = "prepush_unverified" ]; then') < gate.index('_resolver_provenance_park "combined_${_cg_reason}"')
+	assert gate.index('if [ "${_cg_reason}" = "prepush_unverified" ] \\') < gate.index('_resolver_provenance_park "combined_${_cg_reason}"')
 	# The park comment carries the marker and never the report body.
 	park = _function("_resolver_provenance_park")
 	assert "ai:resolver-provenance-rejected:v1 pr=%s head=%s base=%s" in park
@@ -280,3 +324,43 @@ def test_force_rb_judge_skips_conflict_steps_on_the_park_marker():
 	assert text.index('frj_skip_reason="no_trusted_marker"') < branch < text.index('frj_skip_reason="reason_mismatch"')
 	assert '[ "${frj_marker_reason}" != "conflict_resolver_sandbox_path_host_only" ]' in text
 	assert '[ "${frj_newest_reason}" != "conflict_resolver_sandbox_path_host_only" ]' in text
+
+
+def _frj_branch() -> str:
+	text = GATE_STEP.read_text(encoding="utf-8")
+	start = text.index('    frj_skip_reason=""\n')
+	end_marker = 'echo "AUTOFIX_FORCE_RB_JUDGE_CONFLICT_SKIP pr=${PR_NUMBER}'
+	end = text.index("\n", text.index(end_marker, start)) + 1
+	return text[start:end]
+
+
+@pytest.mark.parametrize(
+	"newest,expected",
+	[(REASON, "outcome=skip reason=provenance_rejected_marker"), ("provider_unavailable", "outcome=run reason=reason_mismatch")],
+)
+def test_force_rb_judge_branch_skips_the_resolver_on_a_parked_head(tmp_path, newest, expected):
+	"""Runs the gate's force_rb_judge branch with a trusted same-head park marker.
+
+	FORCE_RB_JUDGE_CONFLICT_SKIP=true is what keeps the resolver steps (and so
+	the resolver model) from running on a stall-poller dispatch."""
+	helper = tmp_path / "helper.py"
+	helper.write_text(f"print('count=1')\nprint('reason={REASON}')\nprint('newest_reason={newest}')\n", encoding="utf-8")
+	program = (
+		"set -uo pipefail\n"
+		f"PR_NUMBER=42\npr_head_sha_gate={'a' * 40}\nfingerprint_cap_helper='{helper}'\n"
+		"FORCE_RB_JUDGE_CONFLICT_SKIP=false\n"
+		"gate_fetch_marker_comments()\n{\n  gate_marker_fetch_state=ok\n  gate_marker_comments_file=/dev/null\n  gate_marker_author_login=bot\n}\n"
+		+ _frj_branch()
+		+ 'echo "SKIP=${FORCE_RB_JUDGE_CONFLICT_SKIP}"\n'
+	)
+	env = {key: value for key, value in os.environ.items() if key not in ("BASH_ENV", "ENV", "REVIEW_FORCE_RB_JUDGE_HOST_ONLY_SKIP_ENABLED")}
+	proc = subprocess.run(["bash", "-c", program], env=env, capture_output=True, text=True, check=False)
+	assert proc.returncode == 0, proc.stderr
+	assert f"AUTOFIX_FORCE_RB_JUDGE_CONFLICT_SKIP pr=42 head={'a' * 40} {expected}" in proc.stdout
+	assert ("SKIP=true" in proc.stdout) is (newest == REASON)
+	# The resolver steps are gated on that flag.
+	workflow = (REPO_ROOT / ".github" / "workflows" / "review_autofix.yml").read_text(encoding="utf-8")
+	step = workflow.index("- name: Run Codex resolver, validate, stage, commit")
+	cond_at = workflow.index("\n        if: ", step)
+	condition = workflow[cond_at:workflow.index("\n", cond_at + 1)]
+	assert "env.AUTOFIX_FORCE_RB_JUDGE_CONFLICT_SKIP != 'true'" in condition

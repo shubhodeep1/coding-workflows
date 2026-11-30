@@ -88,6 +88,7 @@ def _apply(repo: Path, files: dict[str, object]) -> None:
 				_git(repo, "rm", "-q", "--", name)
 			continue
 		data = content.encode("utf-8") if isinstance(content, str) else content
+		path.parent.mkdir(parents=True, exist_ok=True)
 		path.write_bytes(data)
 		_git(repo, "add", "--", name)
 
@@ -770,8 +771,8 @@ def test_combined_commit_message_lists_new_lines_and_trailer(tmp_path):
 
 def test_combined_commit_message_neutralises_github_directives(tmp_path):
 	combined = tmp_path / "combined.tsv"
-	payload = ["# [skip ci]", "x [Actions Skip] y", "Fixes #12", "closes: o/r#3", "skip-checks: true", "fix the loop"]
-	combined.write_text("run.sh\t4\t9\t6\t" + json.dumps(payload) + "\n", encoding="utf-8")
+	payload = ["# [skip ci]", "x [Actions Skip] y", "Fixes #12", "closes: o/r#3", "skip-checks: true", "fix the loop", "Resolves https://github.com/o/r/issues/12"]
+	combined.write_text("run.sh\t4\t9\t7\t" + json.dumps(payload) + "\n", encoding="utf-8")
 	message = tmp_path / "msg.txt"
 	program = (
 		f"RESOLVER_PROVENANCE_COMBINED_FILE='{combined}'\nRESOLVER_COMBINED_COMMIT_MSG_FILE='{message}'\n"
@@ -782,6 +783,7 @@ def test_combined_commit_message_neutralises_github_directives(tmp_path):
 	text = message.read_text(encoding="utf-8")
 	assert not re.search(r"\[\s*(skip\s*ci|ci\s*skip|no\s*ci|skip\s*actions|actions\s*skip)\s*\]", text, re.I)
 	assert not re.search(r"\b(close[sd]?|fix(es|ed)?|resolve[sd]?)\b:?\s*([\w.-]+/[\w.-]+)?#\d", text, re.I)
+	assert not re.search(r"\b(close[sd]?|fix(es|ed)?|resolve[sd]?)\b:?\s*https?://", text, re.I)
 	assert not re.search(r"skip-checks\s*:", text, re.I)
 	assert "    + # (skip ci)" in text and "    + fix the loop" in text
 
@@ -792,6 +794,10 @@ def test_prepush_gate_status_is_set_on_every_return():
 	assert body.index("_resolver_prepush_gate_status=skipped") < first_return
 	tail = body[body.rindex('echo "PREPUSH_TEST_GATE phase=resolver outcome=${gate_status:-unverified}'):]
 	assert '_resolver_prepush_gate_status="${gate_status}"' in tail
+	# Transient early returns (the gate never ran) report unverified, not skipped.
+	budget = body.index('outcome=skipped reason=step_budget" >&2\n')
+	assert body.index("_resolver_prepush_gate_status=unverified", budget) < body.index("return 0", budget)
+	assert 'if ! mkdir -p "${gate_dir}" 2>/dev/null; then\n    _resolver_prepush_gate_status=unverified\n    return 0' in body
 	assert tail.index("_resolver_prepush_gate_status") < tail.index("return 0")
 
 
@@ -827,3 +833,63 @@ def test_provenance_prelude_renders_combined_rules_only_when_enabled():
 	on, off = builder.split("    else\n      _prov_combined_rules=", 1)
 	assert "interleave or reorder" in on and "${RESOLVER_PROVENANCE_COMBINED_NEW_LINE_BUDGET:-5}" in on
 	assert "re-add lines that exist only in the merge base" in off.split("\n", 1)[0]
+
+
+def test_combined_recheck_logs_no_second_decision(tmp_path):
+	# The gate's re-check (_provenance_recheck=1) still accepts, but the
+	# accepted region and decision lines are logged only by the first check.
+	repo = _fn_repo(tmp_path)
+	body = "  step_one --fast\n  step_two\n  step_two_v2\n  step_three\n"
+	proc, _report = _run_check(repo, ["run.sh"], {"run.sh": _fn(body)}, combined=True, env={"_provenance_recheck": "1"})
+	assert _result(proc) == (0, 0)
+	assert "COMBINED=1 NEW=0" in proc.stdout
+	assert "RESOLVER_PROVENANCE_COMBINED" not in proc.stdout
+	assert "outcome=combined_accepted" not in proc.stdout
+
+
+def test_verify_reports_skipped_paths_to_the_gate(tmp_path):
+	repo = _conflict_repo(
+		tmp_path, {"blob.bin": b"a\0base\n"}, {"blob.bin": b"a\0ours\n"}, {"blob.bin": b"a\0theirs\n"},
+	)
+	runtime = repo.parent / "runtime"
+	proc, _report = _run_check(repo, ["blob.bin"], {"blob.bin": b"a\0invented\n"})
+	assert _result(proc) == (0, 0)
+	assert "reason=binary" in proc.stdout
+	src = _function("_verify_resolution_provenance")
+	assert '_provenance_verify_skipped_paths="${_vp_skipped}"' in src
+	failed_open = src.index('echo "Resolver provenance: outcome=skipped reason=verify_failed"')
+	assert src.index("_provenance_verify_failed_open=true", failed_open) < src.index("return 0", failed_open)
+	assert runtime.exists()
+
+
+WF_BASE = "name: ci\non: push\njobs:\n  a:\n    runs-on: x\n    steps:\n      - run: one\n      - run: two\n"
+WF_OURS = "name: ci\non: push\njobs:\n  a:\n    runs-on: x\n    steps:\n      - run: one --fast\n      - run: two --fast\n"
+WF_THEIRS = "name: ci\non: push\njobs:\n  a:\n    runs-on: x\n    steps:\n      - run: one_v2\n      - run: two_v2\n      - run: three\n"
+
+
+def _yaml_available() -> bool:
+	return subprocess.run(["python3", "-c", "import yaml"], capture_output=True, check=False).returncode == 0
+
+
+@pytest.mark.parametrize("valid", [True, False], ids=["valid_yaml", "invalid_yaml"])
+def test_combined_region_in_workflow_file_is_yaml_checked(tmp_path, valid):
+	# Workflow files stay out of check_resolver_diff.sh; the verifier parses
+	# their YAML (safe_load) and rejects the region when it cannot.
+	path = ".github/workflows/ci.yml"
+	repo = _conflict_repo(tmp_path, {path: WF_BASE}, {path: WF_OURS}, {path: WF_THEIRS})
+	_git(repo, "config", "merge.conflictStyle", "diff3")
+	tail = "      - run: one --fast\n      - run: two\n      - run: two_v2\n      - run: three\n"
+	if not valid:
+		tail = "      - run: one --fast\n    : : [\n      - run: two_v2\n"
+	resolution = "name: ci\non: push\njobs:\n  a:\n    runs-on: x\n    steps:\n" + tail
+	proc, _report = _run_check(repo, [path], {path: resolution}, combined=True)
+	rejected = _rows(repo.parent / "runtime" / "rejected.tsv")
+	if valid and _yaml_available():
+		assert _result(proc) == (0, 0)
+		assert "combined_accepted=1" in proc.stdout
+		assert not rejected
+	else:
+		assert _result(proc) == (1, 1)
+		expected = "syntax_failed" if _yaml_available() else "syntax_unchecked"
+		assert [row[3] for row in rejected] == [expected]
+		assert not (repo.parent / "runtime" / "combined.tsv").exists()
