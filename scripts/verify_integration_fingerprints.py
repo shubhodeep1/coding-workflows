@@ -526,7 +526,8 @@ def _captured_at_to_epoch(captured_at: Any) -> int | None:
 	if not text:
 		return None
 	# datetime.fromisoformat only learned to accept a trailing 'Z' in
-	# Python 3.11; normalise it so the defense works on the 3.10 runners too.
+	# Python 3.11. The project requires >=3.12 (uv.lock), so this
+	# normalisation is purely defensive and keeps the parse explicit.
 	if text.endswith("Z"):
 		text = text[:-1] + "+00:00"
 	try:
