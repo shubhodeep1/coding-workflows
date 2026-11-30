@@ -1,0 +1,20 @@
+{
+  "discovered_at": "2026-11-30T08:56:39Z",
+  "issue_number": 10381,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 002 as out-of-scope; anchor=scripts/review_rb_judge.sh:1-1; cited_path=PR description (pull request body); files_touched=README.md, agents.d/10381-rb-reissue-source-close.md, changelog.d/10381-rb-reissue-source-close.md, scripts/orchestrate_poll_process.sh, scripts/review_rb_judge.sh, tests/test_close_sweep_reissued_ai_closed.py, tests/test_review_rb_judge_label_propagation.py.",
+  "phase": "review_autofix",
+  "pr_number": 10390,
+  "record_id": "lesson_20261130085639_1e35a6ced7",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "PR description (pull request body)",
+    "scripts/review_rb_judge.sh",
+    "README.md",
+    "agents.d/10381-rb-reissue-source-close.md",
+    "changelog.d/10381-rb-reissue-source-close.md",
+    "scripts/orchestrate_poll_process.sh",
+    "tests/test_close_sweep_reissued_ai_closed.py",
+    "tests/test_review_rb_judge_label_propagation.py"
+  ]
+}
