@@ -4907,8 +4907,9 @@ jobs:
       # and tests-system-python's slowest of 32 shards is documented at about
       # 11-12 minutes of its 20. Its catch-all shard step already runs these
       # 25 modules on this interpreter through pytest collection, so the
-      # modules now run on the runner's /usr/bin/python3 only, no longer on
-      # setup-python 3.12. The venv on PATH has the shared pip set; the
+      # modules now run only on the venv built from the runner's
+      # /usr/bin/python3 (sys.base_prefix /usr), no longer on setup-python
+      # 3.12. The venv on PATH has the shared pip set; the
       # /tmp/validation_selftest_step_* files do not collide with the shard
       # step's RUNNER_TEMP work dir. It stays after the shard step, so a red
       # shard skips it on that leg, as a red slice did in orchestrate-poll.
