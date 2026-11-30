@@ -29,7 +29,11 @@ from review_autofix_step_scripts import (  # noqa: E402
 )
 
 SCRIPTS_DIR = REPO_ROOT / "scripts"
-MAX_WORKFLOW_BYTES = 430_000
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+from ci_budget_watch import WORKFLOW_TEST_CEILING_BYTES  # noqa: E402
+
+# One shared ceiling with the size watcher, so the two cannot drift (#10166).
+MAX_WORKFLOW_BYTES = WORKFLOW_TEST_CEILING_BYTES
 WRAPPER_RE = re.compile(
 	r'STABLE_E2E_STEP_SCRIPT="\$\{RUNNER_TEMP\}/stable-e2e-step-scripts/(stable_e2e_step_[a-z0-9_]+\.sh)"'
 )
@@ -235,8 +239,12 @@ def _ordered(run: str, *needles: str) -> None:
 
 
 def test_wait_loops_fail_fast_on_claude_capacity() -> None:
-	"""Issue #8217: a phase paused on Claude capacity fails the gate at once."""
-	steps = _all_steps(_raw())
+	"""Issue #8217: a phase paused on Claude capacity fails the gate at once.
+
+	Reads the expanded text: the Phase 2 body lives in
+	scripts/stable_e2e_step_wait_plan.sh (#9473).
+	"""
+	steps = _all_steps(expanded_test_and_mark_stable_text())
 	clarify = _step(steps, CLARIFY_STEP)["run"]
 	_ordered(clarify, "grep -qE 'ai:planning|ai:awaiting-approval'", CAPACITY_MATCH, CAPACITY_STATUS, "Clarify phase stalled")
 	plan = _step(steps, PLAN_STEP)["run"]
@@ -336,7 +344,11 @@ def _run_orchestrate_capacity_check(tmp: Path, log: str, trackers: str = "0", lo
 	bash = shutil.which("bash")
 	assert bash is not None
 	run = _step(_all_steps(_raw()), ORCHESTRATE_STEP)["run"]
-	snippet = run[run.index('CAP_EVIDENCE=""'):run.index('echo "::error::Could not locate tracking issue')]
+	# Issue #10225: the step's reads go through gh_api_retry; keep the step's
+	# own first line, which sources scripts/gh_helpers.sh from the checkout.
+	source_line = run.splitlines()[0]
+	assert source_line.startswith("declare -F gh_api_retry >/dev/null || source scripts/gh_helpers.sh"), source_line
+	snippet = source_line + "\n" + run[run.index('CAP_EVIDENCE=""'):run.index('echo "::error::Could not locate tracking issue')]
 	bindir = tmp / "bin"
 	bindir.mkdir()
 	(tmp / "job.log").write_text(log, encoding="utf-8")
@@ -365,9 +377,14 @@ def _run_orchestrate_capacity_check(tmp: Path, log: str, trackers: str = "0", lo
 			"STUB_LOG_FAIL": "1" if log_fail else "0",
 			"GITHUB_OUTPUT": str(output),
 			"TEST_REPO": "o/r",
+			# One attempt per read keeps the failing-log case fast.
+			"GH_RETRY_MAX_ATTEMPTS": "1",
+			"TMPDIR": str(tmp),
+			"RUNNER_TEMP": str(tmp),
+			"GH_RATE_LIMIT_BREAKER_FILE": str(tmp / "breaker"),
 		}
 	)
-	result = subprocess.run([bash, "-c", snippet], env=env, capture_output=True, text=True, check=False, timeout=60)
+	result = subprocess.run([bash, "-c", snippet], env=env, capture_output=True, text=True, check=False, timeout=60, cwd=str(Path(__file__).resolve().parent.parent))
 	return result.returncode, output.read_text(encoding="utf-8"), result.stdout
 
 
@@ -595,6 +612,303 @@ def test_review_timeout_inventory_body_parses_as_bash() -> None:
 	run = _step(_e2e_steps(_raw()), TIMEOUT_INV_STEP)["run"]
 	result = subprocess.run([bash, "-n"], input=run, capture_output=True, text=True, check=False)
 	assert result.returncode == 0, result.stderr
+
+
+TIMEOUT_INV_REASON_WARNING = (
+	"::warning::Phase 4 review run never started before the review timeout "
+	"(runner queue or concurrency hold; cause unverified, may be environmental)"
+)
+
+
+def test_review_timeout_inventory_reads_timeout_reason() -> None:
+	"""Issue #10105: Phase 4d names wait-review's timeout_reason (#9619)."""
+	step = _step(_e2e_steps(_raw()), TIMEOUT_INV_STEP)
+	text = step["text"]
+	run = step["run"]
+	assert "\n          TIMEOUT_INV_REASON: ${{ steps.wait-review.outputs.timeout_reason }}\n" in text
+	assert "\n        id: review-timeout-inventory\n" in text
+	assert "\n        if: failure() && steps.wait-review.outputs.status == 'timeout'\n" in text
+	assert "\n        continue-on-error: true\n" in text
+	assert "\n        timeout-minutes: 3\n" in text
+	assert run.startswith("set -euo pipefail\n")
+	assert "${{" not in run
+	assert 'case "${TIMEOUT_INV_REASON:-}" in' in run
+	assert "review_run_never_started|inactivity)" in run
+	assert 'TIMEOUT_INV_REASON_VALUE="unknown"' in run
+	assert TIMEOUT_INV_REASON_WARNING in run
+	assert "cause unverified, may be environmental" in run
+	_ordered(
+		run,
+		"source scripts/gh_helpers.sh",
+		'echo "  Review timeout reason: ${TIMEOUT_INV_REASON_VALUE}"',
+		"Skipped review-timeout inventory",
+	)
+	# No GitHub API call was added: still exactly the runs and jobs fetches.
+	assert run.count('_safe_gh_jq "') == 2
+
+
+def test_review_timeout_inventory_reason_line_and_warning() -> None:
+	if shutil.which("bash") is None or shutil.which("jq") is None:
+		raise unittest.SkipTest("bash or jq is not installed")
+	import tempfile
+
+	runs = [_timeout_inv_run(800, "pull_request", "queued")]
+	with tempfile.TemporaryDirectory() as tmp:
+		rc, out, baseline_calls = _run_timeout_inventory(Path(tmp), runs, {})
+		assert rc == 0, out
+		assert "  Review timeout reason: unknown" in out
+		assert not [line for line in out.splitlines() if line.startswith("::")], out
+	cases = [
+		("review_run_never_started", "review_run_never_started", True),
+		("inactivity", "inactivity", False),
+		("", "unknown", False),
+		("bad;$(id)", "unknown", False),
+		("inactivity\n::warning::injected", "unknown", False),
+		("review_run_never_started ", "unknown", False),
+	]
+	for value, expected, warns in cases:
+		with tempfile.TemporaryDirectory() as tmp:
+			rc, out, calls = _run_timeout_inventory(Path(tmp), runs, {}, env_extra={"TIMEOUT_INV_REASON": value})
+			assert rc == 0, (value, out)
+			reason_lines = [line for line in out.splitlines() if "Review timeout reason:" in line]
+			assert reason_lines == [f"  Review timeout reason: {expected}"], (value, out)
+			command_lines = [line for line in out.splitlines() if line.startswith("::")]
+			if warns:
+				assert command_lines == [TIMEOUT_INV_REASON_WARNING], (value, out)
+			else:
+				assert command_lines == [], (value, out)
+			assert "injected" not in out and "$(id)" not in out, (value, out)
+			assert len(calls) == len(baseline_calls), (value, calls)
+	with tempfile.TemporaryDirectory() as tmp:
+		rc, out, calls = _run_timeout_inventory(
+			Path(tmp), runs, {}, env_extra={"TIMEOUT_INV_REASON": "review_run_never_started", "ISSUE_NUMBER": "1; rm"}
+		)
+		assert rc == 0, out
+		assert "  Review timeout reason: review_run_never_started" in out
+		assert [line for line in out.splitlines() if line.startswith("::")] == [TIMEOUT_INV_REASON_WARNING], out
+		assert "Skipped review-timeout inventory" in out
+		assert calls == []
+
+
+# Issue #9223: Phase 1 fails fast on clarify's own failure comment when it
+# names the newest scoped Clarify run, and names that run (built from its
+# numeric ID) plus the issue URL on timeout. The fakes are
+# shell functions, not PATH executables: the pre-push gate container mounts
+# the temp dir noexec (see test_test_and_mark_stable_alt_model_cleanup_pr_selector.py).
+_CLARIFY_FAKES = r"""gh() {
+  local ep="${2:-}" jq_expr="" data=""
+  if [ "${3:-}" = "--jq" ]; then jq_expr="${4:-}"; fi
+  printf '%s\n' "${ep}" >> "${FAKE_DIR}/calls"
+  case "${ep}" in
+    *actions/runs*)
+      if [ "${FAKE_RUNS_FAIL:-0}" = "1" ]; then return 1; fi
+      data=$(cat "${FAKE_DIR}/runs.json") ;;
+    */comments*) data=$(cat "${FAKE_DIR}/comments.json") ;;
+    *) data='{"labels":[{"name":"ai:clarifying"}]}' ;;
+  esac
+  if [ -n "${jq_expr}" ]; then printf '%s' "${data}" | jq -r "${jq_expr}"; else printf '%s' "${data}"; fi
+}
+sleep() { :; }
+"""
+CLARIFY_TITLE = "[E2E Smoke Test] canary (run 1)"
+FAILED_PREFIX = "AI clarification workflow failed for https://github.com/o/r/issues/42. Run: https://github.com/o/r/actions/runs/5"
+
+
+def _comment(body: str, association: str = "OWNER", login: str = "pat-user") -> dict:
+	return {"body": body, "author_association": association, "user": {"login": login}}
+
+
+def _clarify_run(run_id: object, url: str, created_at: str, title: str = CLARIFY_TITLE) -> dict:
+	return {"id": run_id, "name": "AI Clarify", "conclusion": None, "display_title": title, "created_at": created_at, "html_url": url}
+
+
+def _run_clarify_wait(tmp: Path, comments: list, runs: list | None = None, runs_fail: bool = False, timeout_minutes: str = "30") -> tuple[int, str, str, list[str]]:
+	import json
+
+	bash = shutil.which("bash")
+	assert bash is not None
+	# capture_run_id reads the created_after bound through a workflow
+	# expression; bash cannot expand it, so substitute it as GitHub would.
+	run = _step(_all_steps(_raw()), CLARIFY_STEP)["run"].replace(
+		"${{ steps.create-issue.outputs.created_after }}", "2026-11-13T00:00:00Z"
+	)
+	(tmp / "comments.json").write_text(json.dumps(comments), encoding="utf-8")
+	(tmp / "runs.json").write_text(json.dumps({"workflow_runs": runs or []}), encoding="utf-8")
+	output = tmp / "github_output"
+	output.write_text("", encoding="utf-8")
+	env = dict(os.environ)
+	env.update(
+		{
+			"FAKE_DIR": str(tmp),
+			"FAKE_RUNS_FAIL": "1" if runs_fail else "0",
+			"PHASE_TIMEOUT": timeout_minutes,
+			"POLL_INTERVAL": "0",
+			"TEST_REPO": "o/r",
+			"ISSUE_NUMBER": "42",
+			"ISSUE_TITLE": CLARIFY_TITLE,
+			"GITHUB_OUTPUT": str(output),
+			"GITHUB_SERVER_URL": "https://github.com",
+		}
+	)
+	result = subprocess.run(
+		[bash, "-c", _CLARIFY_FAKES + run],
+		cwd=str(REPO_ROOT),
+		env=env,
+		capture_output=True,
+		text=True,
+		check=False,
+		timeout=60,
+	)
+	calls_path = tmp / "calls"
+	calls = calls_path.read_text(encoding="utf-8").splitlines() if calls_path.exists() else []
+	return result.returncode, output.read_text(encoding="utf-8"), result.stdout, calls
+
+
+def _skip_without_bash_and_jq() -> None:
+	if shutil.which("bash") is None or shutil.which("jq") is None:
+		raise unittest.SkipTest("bash or jq is not installed")
+
+
+def test_clarify_wait_fails_fast_on_clarify_failed_comment() -> None:
+	_skip_without_bash_and_jq()
+	import tempfile
+
+	runs = [_clarify_run(5, "https://github.com/o/r/actions/runs/5", "2026-11-13T00:01:00Z")]
+	for association in ("OWNER", "MEMBER", "COLLABORATOR"):
+		with tempfile.TemporaryDirectory() as tmp:
+			rc, output, stdout, calls = _run_clarify_wait(Path(tmp), [_comment(FAILED_PREFIX, association)], runs=runs)
+			assert rc == 1, (association, stdout)
+			assert "status=clarify_failed" in output, output
+			assert "status=timeout" not in output
+			# The error line names the newest Clarify run, built from its ID.
+			assert "(Clarify run: https://github.com/o/r/actions/runs/5)" in stdout, stdout
+			# No comment body is echoed.
+			assert "AI clarification workflow failed for" not in stdout, stdout
+			# One poll: the count read and the 100-comment read.
+			comment_calls = [c for c in calls if "/comments" in c]
+			assert comment_calls == [
+				"repos/o/r/issues/42/comments",
+				"repos/o/r/issues/42/comments?per_page=100",
+			], comment_calls
+			# One newest-run lookup, which matched on its first page.
+			assert len([c for c in calls if "actions/runs" in c]) == 1, calls
+
+
+def test_clarify_wait_ignores_untrusted_or_non_prefix_failure_comment() -> None:
+	_skip_without_bash_and_jq()
+	import tempfile
+
+	cases = [
+		[_comment(FAILED_PREFIX, "NONE")],
+		[_comment(FAILED_PREFIX, "CONTRIBUTOR")],
+		[_comment("Note: " + FAILED_PREFIX, "OWNER")],
+		[_comment("AI clarification workflow was cancelled/timed out for https://github.com/o/r/issues/42.", "OWNER")],
+		[{"body": None, "user": {"login": "pat-user"}}],
+	]
+	for comments in cases:
+		with tempfile.TemporaryDirectory() as tmp:
+			rc, output, _, _ = _run_clarify_wait(Path(tmp), comments, timeout_minutes="0")
+			assert rc == 1, comments
+			assert "status=timeout" in output, (comments, output)
+			assert "clarify_failed" not in output, comments
+
+
+def test_clarify_wait_timeout_prints_issue_and_run_url() -> None:
+	_skip_without_bash_and_jq()
+	import tempfile
+
+	runs = [
+		_clarify_run(7, "https://github.com/o/r/actions/runs/7", "2026-11-13T00:01:00Z"),
+		_clarify_run(9, "https://github.com/o/r/actions/runs/9", "2026-11-13T00:02:00Z"),
+		_clarify_run(11, "https://github.com/o/r/actions/runs/11", "2026-11-13T00:03:00Z", title="other issue"),
+	]
+	with tempfile.TemporaryDirectory() as tmp:
+		rc, output, stdout, calls = _run_clarify_wait(Path(tmp), [], runs=runs, timeout_minutes="0")
+		assert rc == 1
+		assert "status=timeout" in output
+		assert "Issue: https://github.com/o/r/issues/42" in stdout
+		assert re.findall(r"https://\S+/actions/runs/\d+", stdout) == ["https://github.com/o/r/actions/runs/9"], stdout
+		assert "(Clarify run: https://github.com/o/r/actions/runs/9)" in stdout, stdout
+		assert len([c for c in calls if "actions/runs" in c]) == 1, calls
+	# The run URL is built only from a numeric run ID; html_url is never printed.
+	bad_runs = [
+		[_clarify_run("not-a-number", "https://github.com/o/r/actions/runs/9", "2026-11-13T00:02:00Z")],
+		[_clarify_run("::warning::injected", "https://github.com/o/r/actions/runs/9", "2026-11-13T00:02:00Z")],
+		[_clarify_run("9\n::warning::injected", "https://github.com/o/r/actions/runs/9", "2026-11-13T00:02:00Z")],
+	]
+	for case in bad_runs:
+		with tempfile.TemporaryDirectory() as tmp:
+			rc, output, stdout, _ = _run_clarify_wait(Path(tmp), [], runs=case, timeout_minutes="0")
+			assert rc == 1
+			assert "status=timeout" in output
+			assert "Issue: https://github.com/o/r/issues/42" in stdout
+			assert "/actions/runs/" not in stdout, stdout
+			assert "::warning::" not in stdout, stdout
+			assert "no non-skipped Clarify run titled" in stdout, stdout
+	with tempfile.TemporaryDirectory() as tmp:
+		rc, output, stdout, _ = _run_clarify_wait(Path(tmp), [], runs=runs, runs_fail=True, timeout_minutes="0")
+		assert rc == 1
+		assert "status=timeout" in output
+		assert "Issue: https://github.com/o/r/issues/42" in stdout
+		assert "/actions/runs/" not in stdout, stdout
+		assert "no non-skipped Clarify run titled" in stdout, stdout
+
+
+def test_clarify_wait_timeout_with_cancelled_comment_prints_one_run_url() -> None:
+	_skip_without_bash_and_jq()
+	import tempfile
+
+	cancelled = "AI clarification workflow was cancelled/timed out for https://github.com/o/r/issues/42. Run: https://github.com/o/r/actions/runs/7"
+	runs = [
+		_clarify_run(7, "https://github.com/o/r/actions/runs/7", "2026-11-13T00:01:00Z"),
+		_clarify_run(9, "https://github.com/o/r/actions/runs/9", "2026-11-13T00:02:00Z"),
+	]
+	# A newer run exists: only the newest run is named, not the cancelled one.
+	with tempfile.TemporaryDirectory() as tmp:
+		rc, output, stdout, _ = _run_clarify_wait(Path(tmp), [_comment(cancelled)], runs=runs, timeout_minutes="0")
+		assert rc == 1
+		assert "status=timeout" in output
+		assert "Issue: https://github.com/o/r/issues/42" in stdout
+		assert re.findall(r"https://\S+/actions/runs/\d+", stdout) == ["https://github.com/o/r/actions/runs/9"], stdout
+	# No newest run found: the cancelled run is the one URL printed.
+	with tempfile.TemporaryDirectory() as tmp:
+		rc, output, stdout, _ = _run_clarify_wait(Path(tmp), [_comment(cancelled)], runs=[], timeout_minutes="0")
+		assert rc == 1
+		assert "status=timeout" in output
+		assert re.findall(r"https://\S+/actions/runs/\d+", stdout) == ["https://github.com/o/r/actions/runs/7"], stdout
+
+
+def test_clarify_and_alt_model_timeouts_print_issue_url() -> None:
+	steps = _all_steps(_raw())
+	clarify = _step(steps, CLARIFY_STEP)["run"]
+	_ordered(
+		clarify,
+		CAPACITY_STATUS,
+		"status=clarify_failed",
+		'CLARIFY_STALL_RUN_ID=$(capture_run_id "Clarif")',
+		"Clarify phase stalled",
+		'echo "  Issue: ${CLARIFY_ISSUE_URL}"',
+	)
+	# Trusted authors only, and only clarify's own failed/cancelled prefixes.
+	assert 'author_association == "OWNER"' in clarify
+	assert '"AI clarification workflow failed for "' in clarify
+	assert '"AI clarification workflow was cancelled/timed out for "' in clarify
+	assert clarify.count("comments?per_page=100") == 1
+	assert "per_page=5&direction=desc" not in clarify
+	assert "CLARIFY_CREATED_AFTER" not in _step(steps, CLARIFY_STEP)["text"]
+	alt_step = _step(steps, ALT_MODEL_STEP)
+	alt = alt_step["run"]
+	_ordered(
+		alt,
+		'find_latest_scoped_run_field "${TEST_REPO}" "${ALT_CREATED_AFTER}" "Clarif" "${ALT_ISSUE_TITLE}" id',
+		"Alt-model run timed out before reaching review stage",
+		"Issue: ${GITHUB_SERVER_URL:-https://github.com}/${TEST_REPO}/issues/${ISSUE_NUMBER}",
+	)
+	assert "ALT_PRE_CLARIFY_RUN_ID" not in alt_step["text"]
+	assert "ALT_CREATED_AFTER: ${{ steps.create.outputs.created_after }}" in alt_step["text"]
+	# The parallel e2e-smoke-test job's Clarify run must not be picked (#9223).
+	assert "ALT_ISSUE_TITLE: ${{ steps.create.outputs.title }}" in alt_step["text"]
+	assert "${{" not in alt
 
 
 def main() -> int:

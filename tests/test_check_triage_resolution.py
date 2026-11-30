@@ -836,6 +836,83 @@ def test_open_head_needs_trusted_header_head_sha(tmp_path, monkeypatch):
 	assert result["status"] == "unverified" and result["reason"] == "triage_head_unavailable"
 
 
+# --- re-run on an unchanged open head (issue #9387) --------------------------
+
+RERUN_RUNS_KEY = rf"repos/{REPO}/actions/workflows/{WORKFLOW_ID}/runs\?head_sha={PR_HEAD_SHA}&event=pull_request&per_page=1"
+RERUN_CHECKS_KEY = rf"repos/{REPO}/commits/{PR_HEAD_SHA}/check-runs\?check_name=CI&filter=latest&per_page=100"
+RERUN_JOBS_KEY = rf"repos/{REPO}/actions/runs/{RUN_ID}/jobs\?filter=latest&per_page=100"
+
+
+def _rerun_run(**overrides):
+	# The triaged run itself, re-run on the same head.
+	run = _open_run(id=RUN_ID, head_sha=PR_HEAD_SHA, run_attempt=2,
+		html_url=f"https://github.com/{REPO}/actions/runs/{RUN_ID}")
+	run.update(overrides)
+	return run
+
+
+def _rerun_routes(**overrides):
+	# After the passing re-run the triaged run's latest jobs all succeeded.
+	routes = _open_routes(**{
+		rf"repos/{REPO}/pulls/{PR}": _open_pr(head_sha=PR_HEAD_SHA),
+		RERUN_RUNS_KEY: {"workflow_runs": [_rerun_run()]},
+		RERUN_JOBS_KEY: _jobs(BASE_JOBS, id_base=1),
+	})
+	routes.update(overrides)
+	return routes
+
+
+def test_open_head_rerun_resolves_on_unchanged_head(tmp_path, monkeypatch):
+	result, rc, fake = _gate(tmp_path, monkeypatch, routes=_rerun_routes(), dry_run=False)
+	assert rc == 0 and result["status"] == "resolved" and result["reason"] == "verified", result
+	assert result["path"] == "open_head_rerun" and result["pr_state"] == "open"
+	assert result["evidence_sha"] == PR_HEAD_SHA and result["triage_head_sha"] == PR_HEAD_SHA
+	assert [w[0][:3] for w in fake.writes] == [
+		["-X", "POST", f"repos/{REPO}/issues/{ISSUE}/comments"],
+		["-X", "POST", f"repos/{REPO}/issues/{ISSUE}/labels"],
+		["-X", "PATCH", f"repos/{REPO}/issues/{ISSUE}"],
+	]
+	body = fake.writes[0][1]["body"]
+	assert "is still open on the same head" in body and "a re-run of the failing check on that head passed" in body
+	assert "has merged" not in body
+	assert body.splitlines()[-1] == f"<!-- ai:check-triage-resolved:v1 issue={ISSUE} pr={PR} sha={PR_HEAD_SHA} -->"
+	assert f"actions/runs/{RUN_ID}" in body
+	assert not any("/compare/" in call[-1] or "branch=main" in call[-1] for call in fake.calls)
+
+
+@pytest.mark.parametrize("overrides", [
+	{RERUN_RUNS_KEY: {"workflow_runs": [_rerun_run(run_attempt=1)]}},
+	{RERUN_RUNS_KEY: {"workflow_runs": [_rerun_run(run_attempt=None)]}},
+	{RERUN_RUNS_KEY: {"workflow_runs": [_rerun_run(run_attempt="2")]}},
+	{RERUN_RUNS_KEY: {"workflow_runs": [_rerun_run(status="in_progress", conclusion=None)]}},
+	{RERUN_RUNS_KEY: {"workflow_runs": [_rerun_run(conclusion="failure")]}},
+	{RERUN_RUNS_KEY: {"workflow_runs": []}},
+	{RERUN_RUNS_KEY: mod.GhApiError("rc=1")},
+	# A passing re-run of another run on the same head is not evidence.
+	{RERUN_RUNS_KEY: {"workflow_runs": [_rerun_run(id=OPEN_RUN_ID)]}, OPEN_JOBS_KEY: _jobs(BASE_JOBS, id_base=1)},
+	# The triaged run's latest attempt still has a failed job.
+	{RERUN_JOBS_KEY: _jobs(PR_JOBS)},
+	{RERUN_JOBS_KEY: _jobs({"static-checks": "cancelled"}, id_base=1)},
+	{RERUN_JOBS_KEY: _jobs({"static-checks": "skipped"}, id_base=1)},
+	{RERUN_JOBS_KEY: {"total_count": 0, "jobs": []}},
+])
+def test_open_head_rerun_misses_keep_open_head_unchanged(tmp_path, monkeypatch, overrides):
+	result, rc, _ = _gate(tmp_path, monkeypatch, routes=_rerun_routes(**overrides))
+	assert rc == 0 and result["status"] == "unverified" and result["reason"] == "open_head_unchanged", result
+	assert "path" not in result
+	assert not any(w["method"] == "PATCH" or w["path"].endswith("/labels") for w in result["writes"])
+
+
+def test_open_head_rerun_check_run_triage(tmp_path, monkeypatch):
+	issue = _issue(body=_body(check_run_id=FAILED_JOB_ID))
+	passed = {"total_count": 1, "check_runs": [{"head_sha": PR_HEAD_SHA, "status": "completed", "conclusion": "success"}]}
+	result, rc, _ = _gate(tmp_path, monkeypatch, issue=issue, routes=_rerun_routes(**{RERUN_CHECKS_KEY: passed}))
+	assert rc == 0 and result["status"] == "resolved" and result["path"] == "open_head_rerun", result
+	failed = {"total_count": 1, "check_runs": [{"head_sha": PR_HEAD_SHA, "status": "completed", "conclusion": "failure"}]}
+	result, rc, _ = _gate(tmp_path, monkeypatch, issue=issue, routes=_rerun_routes(**{RERUN_CHECKS_KEY: failed}))
+	assert rc == 0 and result["status"] == "unverified" and result["reason"] == "open_head_unchanged", result
+
+
 def test_closed_pr_reports_pr_state(tmp_path, monkeypatch):
 	result, _, _ = _gate(tmp_path, monkeypatch, routes=_open_routes(**{rf"repos/{REPO}/pulls/{PR}": _open_pr(state="closed")}))
 	assert result["pr_state"] == "closed"
@@ -1201,3 +1278,210 @@ def test_no_traceback_flag_skips_job_log_reads_and_traceback_comment(tmp_path, m
 	assert rc == 0 and result["status"] == "unverified" and result["traceback_posted"] == []
 	assert not result["writes"]
 	assert not any(call[-1].endswith("/logs") for call in fake.calls)
+
+
+# --- issue #10156: ci.yml default-branch evidence from push and schedule runs ---
+
+CI_RUNS_KEY = rf"repos/{REPO}/actions/workflows/{WORKFLOW_ID}/runs\?branch=main&status=completed&per_page=20"
+SCHEDULE_SHA = "e" * 40
+
+
+def _ci_routes(base_runs, **overrides):
+	routes = _routes(**{rf"repos/{REPO}/actions/runs/{RUN_ID}": _run(path=".github/workflows/ci.yml@refs/heads/ai/issue-1")})
+	del routes[rf"repos/{REPO}/actions/workflows/{WORKFLOW_ID}/runs\?branch=main&event=push&status=completed&per_page=1"]
+	routes[CI_RUNS_KEY] = {"workflow_runs": base_runs}
+	routes[rf"repos/{REPO}/compare/{MERGE_SHA}\.\.\.{SCHEDULE_SHA}"] = {"status": "ahead"}
+	routes.update(overrides)
+	return routes
+
+
+def test_ci_scheduled_run_counts_as_default_branch_evidence(tmp_path, monkeypatch):
+	runs = [_base_run(event="workflow_dispatch", id=37000001001), _base_run(event="schedule")]
+	result, rc, fake = _gate(tmp_path, monkeypatch, routes=_ci_routes(runs))
+	assert rc == 0 and result["status"] == "resolved", result
+	assert result["evidence_sha"] == EVIDENCE_SHA
+	assert not any("event=push" in call[-1] for call in fake.calls)
+
+
+def test_ci_red_scheduled_run_newer_than_green_push_is_not_success(tmp_path, monkeypatch):
+	runs = [_base_run(event="schedule", conclusion="failure", id=37000001002), _base_run()]
+	result, rc, _ = _gate(tmp_path, monkeypatch, routes=_ci_routes(runs))
+	assert rc == 0 and result["status"] == "unverified" and result["reason"] == "default_run_not_success"
+
+
+def test_ci_red_scheduled_run_that_finished_last_is_not_success(tmp_path, monkeypatch):
+	# The delta push was created later but finished first; the scheduled full
+	# run that finished red after it is the branch's result.
+	runs = [
+		_base_run(id=37000001007, created_at="2026-11-26T22:35:00Z", updated_at="2026-11-26T22:45:00Z"),
+		_base_run(event="schedule", conclusion="failure", id=37000001008, created_at="2026-11-26T22:30:00Z", updated_at="2026-11-26T22:55:00Z"),
+	]
+	result, rc, _ = _gate(tmp_path, monkeypatch, routes=_ci_routes(runs))
+	assert rc == 0 and result["status"] == "unverified" and result["reason"] == "default_run_not_success"
+
+
+def test_ci_green_push_that_chose_its_base_before_a_red_run_finished_is_not_success(tmp_path, monkeypatch):
+	# The delta push was created while the scheduled full run was still
+	# running and finished green after that run failed: it cannot clear it.
+	runs = [
+		_base_run(id=37000001009, created_at="2026-11-26T22:35:00Z", updated_at="2026-11-26T22:45:00Z"),
+		_base_run(event="schedule", conclusion="failure", id=37000001010, created_at="2026-11-26T22:30:00Z", updated_at="2026-11-26T22:40:00Z"),
+	]
+	result, rc, _ = _gate(tmp_path, monkeypatch, routes=_ci_routes(runs))
+	assert rc == 0 and result["status"] == "unverified" and result["reason"] == "default_run_not_success"
+
+
+def test_ci_green_run_created_after_the_red_run_finished_clears_it(tmp_path, monkeypatch):
+	runs = [
+		_base_run(event="schedule", id=37000001011, created_at="2026-11-26T22:41:00Z", updated_at="2026-11-26T23:10:00Z"),
+		_base_run(event="schedule", conclusion="failure", id=37000001012, created_at="2026-11-26T22:00:00Z", updated_at="2026-11-26T22:40:00Z"),
+	]
+	routes = _ci_routes(runs, **{
+		rf"repos/{REPO}/actions/runs/37000001011/jobs\?filter=latest&per_page=100": _jobs(BASE_JOBS, id_base=1),
+	})
+	result, rc, _ = _gate(tmp_path, monkeypatch, routes=routes)
+	assert rc == 0 and result["status"] == "resolved", result
+
+
+def test_ci_green_push_queued_behind_the_red_run_clears_it(tmp_path, monkeypatch):
+	# Created before the red push finished, but queued in ci-push-main and
+	# started only after it: run_started_at, not created_at, decides.
+	runs = [
+		_base_run(id=37000001013, created_at="2026-11-26T10:15:00Z", run_started_at="2026-11-26T10:30:05Z", updated_at="2026-11-26T11:00:00Z"),
+		_base_run(conclusion="failure", id=37000001014, created_at="2026-11-26T10:00:00Z", run_started_at="2026-11-26T10:00:05Z", updated_at="2026-11-26T10:30:00Z"),
+	]
+	routes = _ci_routes(runs, **{
+		rf"repos/{REPO}/actions/runs/37000001013/jobs\?filter=latest&per_page=100": _jobs(BASE_JOBS, id_base=1),
+	})
+	result, rc, _ = _gate(tmp_path, monkeypatch, routes=routes)
+	assert rc == 0 and result["status"] == "resolved", result
+
+
+def test_ci_partial_rerun_of_a_delta_push_does_not_clear_a_red_run(tmp_path, monkeypatch):
+	# A re-run (run_attempt 2) starts after the red run finished but reuses
+	# the first attempt's delta selection: it counts from created_at.
+	runs = [
+		_base_run(id=37000001015, created_at="2026-11-26T22:35:00Z", run_started_at="2026-11-26T23:00:00Z", run_attempt=2, updated_at="2026-11-26T23:10:00Z"),
+		_base_run(event="schedule", conclusion="failure", id=37000001016, created_at="2026-11-26T22:30:00Z", updated_at="2026-11-26T22:40:00Z"),
+	]
+	result, rc, _ = _gate(tmp_path, monkeypatch, routes=_ci_routes(runs))
+	assert rc == 0 and result["status"] == "unverified" and result["reason"] == "default_run_not_success"
+
+
+def test_ci_delta_push_falls_back_to_the_newest_green_scheduled_run(tmp_path, monkeypatch):
+	delta = _base_run(id=37000001003)
+	scheduled = _base_run(event="schedule", id=37000001004, head_sha=SCHEDULE_SHA)
+	routes = _ci_routes([delta, scheduled], **{
+		rf"repos/{REPO}/actions/runs/37000001003/jobs\?filter=latest&per_page=100": _jobs({"static-checks": "success", "tests-main-delta": "success"}, id_base=1),
+		rf"repos/{REPO}/actions/runs/37000001004/jobs\?filter=latest&per_page=100": _jobs(BASE_JOBS, id_base=1),
+	})
+	result, rc, _ = _gate(tmp_path, monkeypatch, routes=routes)
+	assert rc == 0 and result["status"] == "resolved", result
+	assert result["evidence_sha"] == SCHEDULE_SHA
+
+
+def test_ci_delta_push_with_red_scheduled_run_stays_unresolved(tmp_path, monkeypatch):
+	delta = _base_run(id=37000001005)
+	scheduled = _base_run(event="schedule", id=37000001006, head_sha=SCHEDULE_SHA, conclusion="failure")
+	routes = _ci_routes([delta, scheduled], **{
+		rf"repos/{REPO}/actions/runs/37000001005/jobs\?filter=latest&per_page=100": _jobs({"static-checks": "success"}, id_base=1),
+		rf"repos/{REPO}/actions/runs/37000001006/jobs\?filter=latest&per_page=100": _jobs(BASE_JOBS, id_base=1),
+	})
+	result, rc, fake = _gate(tmp_path, monkeypatch, routes=routes)
+	assert rc == 0 and result["status"] == "unverified" and result["reason"] == "failed_jobs_not_resolved"
+	assert not any("runs/37000001006/jobs" in call[-1] for call in fake.calls)
+
+
+# --- issue #9618: a PR's final CI is a workflow_dispatch run of ci.yml ---
+
+FINAL_CI_RUN_NAME = f"CI [pr:{PR}]"
+FINAL_CI_RUN_PATH = ".github/workflows/ci.yml@refs/heads/ai/issue-6937"
+
+
+def _final_ci_issue(run_name=FINAL_CI_RUN_NAME, drop_head_sha=False):
+	body = _body().replace("- **Failing check:** `CI` ", f"- **Failing check:** `{run_name}` ")
+	assert run_name in body
+	if drop_head_sha:
+		body = "\n".join(line for line in body.splitlines() if not line.startswith("- **Head SHA:**"))
+	return _issue(body=body)
+
+
+def _final_ci_run(**overrides):
+	fields = {
+		"name": FINAL_CI_RUN_NAME, "event": "workflow_dispatch", "pull_requests": [],
+		"head_branch": PR_HEAD_BRANCH, "path": FINAL_CI_RUN_PATH,
+	}
+	fields.update(overrides)
+	return _run(**fields)
+
+
+def _final_ci_routes(run, pr=None):
+	return _ci_routes([_base_run()], **{
+		rf"repos/{REPO}/pulls/{PR}": _merged_pr_with_moved_head() if pr is None else pr,
+		rf"repos/{REPO}/actions/runs/{RUN_ID}": run,
+	})
+
+
+def test_final_ci_dispatch_run_binds_on_the_trusted_head_and_pr_branch(tmp_path, monkeypatch):
+	# Incident #9618: PR #9562's final CI (run name "CI [pr:9562]") failed, the
+	# PR was updated and merged, and the gate kept run_identity_mismatch
+	# because the run's event is workflow_dispatch.
+	result, rc, _ = _gate(tmp_path, monkeypatch, issue=_final_ci_issue(), routes=_final_ci_routes(_final_ci_run()))
+	assert rc == 0 and result["status"] == "resolved", result
+	assert result["path"] == "merged" and result["evidence_sha"] == EVIDENCE_SHA
+	assert result["check_name"] == FINAL_CI_RUN_NAME
+
+
+def test_final_ci_dispatch_run_binds_on_display_title_with_workflow_name(tmp_path, monkeypatch):
+	# GitHub's documented payload: `name` is the workflow name (`CI`, also the
+	# issue header's check name) and the run-name is `display_title`.
+	run = _final_ci_run(name="CI", display_title=FINAL_CI_RUN_NAME)
+	result, rc, _ = _gate(tmp_path, monkeypatch, issue=_issue(), routes=_final_ci_routes(run))
+	assert rc == 0 and result["status"] == "resolved", result
+	assert result["path"] == "merged" and result["evidence_sha"] == EVIDENCE_SHA
+
+
+@pytest.mark.parametrize("run, issue, pr", [
+	# Documented payload shape with a quick run or another PR number in display_title.
+	(_final_ci_run(name="CI", display_title=f"{FINAL_CI_RUN_NAME} [sync-quick]"), _issue(), None),
+	(_final_ci_run(name="CI", display_title=f"CI [pr:{PR + 1}]"), _issue(), None),
+	# Another workflow started by workflow_dispatch under the same run name.
+	(_final_ci_run(path=".github/workflows/other.yml@refs/heads/ai/issue-6937"), _final_ci_issue(), None),
+	# The run has no workflow path.
+	(_final_ci_run(path=None), _final_ci_issue(), None),
+	# The run name carries another PR number (the header names the same check).
+	(_final_ci_run(name=f"CI [pr:{PR + 1}]"), _final_ci_issue(run_name=f"CI [pr:{PR + 1}]"), None),
+	# A lease-time quick run is not the full final CI.
+	(_final_ci_run(name=f"{FINAL_CI_RUN_NAME} [sync-quick]"), _final_ci_issue(run_name=f"{FINAL_CI_RUN_NAME} [sync-quick]"), None),
+	# A plain manual dispatch of ci.yml keeps the workflow name.
+	(_final_ci_run(name="CI"), _issue(), None),
+	# The run is on another commit than the trusted header's Head SHA.
+	(_final_ci_run(head_sha="8" * 40), _final_ci_issue(), None),
+	# The run is on another branch than the PR's head branch.
+	(_final_ci_run(head_branch="other-branch"), _final_ci_issue(), None),
+	# The header has no Head SHA.
+	(_final_ci_run(), _final_ci_issue(drop_head_sha=True), None),
+	# The run lists the PR and sits on the PR's current head, but not on its head branch.
+	(_final_ci_run(pull_requests=[{"number": PR}], head_branch="main"), _final_ci_issue(), _pr()),
+	# Another event on the trusted head stays rejected.
+	(_final_ci_run(event="push"), _final_ci_issue(), None),
+	(_final_ci_run(event="schedule"), _final_ci_issue(), None),
+])
+def test_final_ci_dispatch_run_needs_ci_path_pr_name_and_trusted_head(tmp_path, monkeypatch, run, issue, pr):
+	result, _, _ = _gate(tmp_path, monkeypatch, issue=issue, routes=_final_ci_routes(run, pr=pr))
+	assert result["status"] == "unverified" and result["reason"] == "run_identity_mismatch", result
+	assert result["writes"] == []
+
+
+def test_final_ci_dispatch_run_on_an_open_pr_stays_unverified_and_posts_the_traceback(tmp_path, monkeypatch):
+	# The open-head paths still read pull_request runs only, so a moved head
+	# without one stays unverified; the bound run's traceback is posted once.
+	routes = _ci_routes([_base_run()], **{
+		rf"repos/{REPO}/pulls/{PR}": _open_pr(),
+		rf"repos/{REPO}/actions/runs/{RUN_ID}": _final_ci_run(),
+		OPEN_RUNS_KEY: {"workflow_runs": []},
+	})
+	result, rc, _ = _gate(tmp_path, monkeypatch, issue=_final_ci_issue(), routes=routes)
+	assert rc == 0 and result["status"] == "unverified" and result["reason"] == "open_head_run_missing", result
+	assert result["pr_state"] == "open" and result["traceback_posted"] == [FAILED_JOB_ID]
+	assert [write["path"] for write in result["writes"]] == [f"repos/{REPO}/issues/{ISSUE}/comments"]

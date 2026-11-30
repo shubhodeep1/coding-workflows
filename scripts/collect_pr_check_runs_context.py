@@ -40,8 +40,26 @@ LOG_SCAN_BYTES = 262144
 # huge line (an error embedding initcode hex) cannot crowd out the rest.
 LOG_LINE_CHAR_CAP = 2000
 LOG_TAIL_STEP_ERROR_MARKER = "##[error]"
+# The runner's own line for a failed run step. Test output that prints
+# "::error::" also shows up as "##[error]" in the log, so the first
+# "##[error]" can come from a passing test's expected output. On PR #9180 that
+# hid the real failure from every review autofix run (issue #9179). The last
+# such line is used, since a continue-on-error step prints one too.
+LOG_TAIL_STEP_EXIT_MARKER = "##[error]Process completed with exit code"
 LOG_TAIL_STEP_ERROR_AFTER_LINES = 5
 FAILURE_CONCLUSIONS = {"failure", "timed_out", "action_required", "cancelled", "stale", "startup_failure"}
+# Issue #10057: conclusions that mean "the job produced no result".
+NO_RESULT_CONCLUSIONS = {"cancelled", "timed_out"}
+
+
+def _no_result_split_enabled() -> bool:
+	# Same parsing as scripts/review_issue_ledger.sh (false/0/no/off is off),
+	# except that unset or empty stays off: callers that never set the switch
+	# (check_failure_triage.sh) keep their output unchanged.
+	value = os.environ.get("REVIEW_UNREACHABLE_FOLLOWUP_ENABLED", "").strip().lower()
+	return value not in ("", "false", "0", "no", "off")
+
+
 # Full commit SHA accepted for PR_CHECK_RUNS_HEAD_SHA_OVERRIDE (#6918).
 _HEAD_SHA_RE = re.compile(r"^[0-9a-fA-F]{40}$")
 # Cap on check identities listed per CHECK_RUNS_WAIT_PENDING line.
@@ -400,8 +418,12 @@ def _select_log_tail_window(out: bytes, *, log_tail_bytes: int, partial_start: b
 	"""Pick the ``failed[i].log_tail`` text from the scanned end of a job log.
 
 	When the scan holds a step-level ``##[error]`` line, the window ends at the
-	first one (plus up to 5 following lines) and is trimmed from the front to
-	``log_tail_bytes`` bytes and ``LOG_TAIL_LINES`` lines (issue #8799).
+	anchor line (plus up to 5 following lines) and is trimmed from the front to
+	``log_tail_bytes`` bytes and ``LOG_TAIL_LINES`` lines (issue #8799). The
+	runner's last ``##[error]Process completed with exit code`` line wins over
+	any other ``##[error]`` line, which may be a test's printed output (issue
+	#9179) or a tolerated continue-on-error step's exit line; without one, the
+	first ``##[error]`` line is the anchor as before.
 	Otherwise the window is the pre-#8799 one: the last ``log_tail_bytes``
 	bytes, last ``LOG_TAIL_LINES`` lines. A ``log_tail_anchor:`` line names the
 	window kind; it is informational and not counted in the byte budget.
@@ -411,14 +433,19 @@ def _select_log_tail_window(out: bytes, *, log_tail_bytes: int, partial_start: b
 	decoded = _redact_log_text(out.decode("utf-8", errors="replace"))
 	out = decoded.encode("utf-8")
 	lines = decoded.splitlines()
-	anchor: int | None = None
+	exit_anchor: int | None = None
+	first_error_anchor: int | None = None
 	for index, line in enumerate(lines):
 		# A partial range may start mid-line; that fragment is never an anchor.
 		if index == 0 and partial_start:
 			continue
-		if LOG_TAIL_STEP_ERROR_MARKER in line:
-			anchor = index
-			break
+		if LOG_TAIL_STEP_EXIT_MARKER in line:
+			# The last exit line wins: an earlier one can come from a tolerated
+			# continue-on-error step that did not fail the job.
+			exit_anchor = index
+		elif first_error_anchor is None and LOG_TAIL_STEP_ERROR_MARKER in line:
+			first_error_anchor = index
+	anchor = exit_anchor if exit_anchor is not None else first_error_anchor
 	if anchor is None:
 		tail = out[-log_tail_bytes:] if len(out) > log_tail_bytes else out
 		tail_lines = tail.decode("utf-8", errors="replace").splitlines()
@@ -566,6 +593,21 @@ def _build_context_text(*, raw_text: str, head_sha: str, final_status: str) -> s
 		if run.get("status") == "completed"
 		and (run.get("conclusion") or "") in FAILURE_CONCLUSIONS
 	]
+	# Issue #10057: a cancelled or timed-out job produced no result, so in
+	# reviewer/editor context it is listed under no_result[] instead of
+	# failed[]. Off unless the caller sets REVIEW_UNREACHABLE_FOLLOWUP_ENABLED
+	# to "true" (review_autofix.yml does, default on): check_failure_triage.sh
+	# runs this collector too and keeps its output unchanged. Never applied to
+	# the clean-result merge probe (CHECK_RUNS_EXCLUDE_SELF_FROM_CONTEXT), so a
+	# cancelled required check still blocks merge; FAILURE_CONCLUSIONS is
+	# unchanged.
+	no_result: list[dict[str, Any]] = []
+	if (
+		_no_result_split_enabled()
+		and os.environ.get("CHECK_RUNS_EXCLUDE_SELF_FROM_CONTEXT", "false") != "true"
+	):
+		no_result = [run for run in failed if (run.get("conclusion") or "") in NO_RESULT_CONCLUSIONS]
+		failed = [run for run in failed if (run.get("conclusion") or "") not in NO_RESULT_CONCLUSIONS]
 	log_tail_bytes = _clamp_log_tail_bytes(os.environ.get("CHECK_RUNS_LOG_TAIL_BYTES", str(DEFAULT_LOG_TAIL_BYTES)))
 	repository = os.environ.get("GITHUB_REPOSITORY", "")
 	token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") or ""
@@ -577,6 +619,8 @@ def _build_context_text(*, raw_text: str, head_sha: str, final_status: str) -> s
 	buf.write(f"total_check_runs: {len(runs)}\n")
 	buf.write(f"failed_count: {len(failed)}\n")
 	buf.write(f"incomplete_count: {len(incomplete)}\n")
+	if no_result:
+		buf.write(f"no_result_count: {len(no_result)}\n")
 	buf.write("\n")
 	if not failed and not incomplete and final_status not in ("api_error",):
 		buf.write("No failed or incomplete check-runs detected on the PR head SHA.\n")
@@ -615,6 +659,11 @@ def _build_context_text(*, raw_text: str, head_sha: str, final_status: str) -> s
 		buf.write(f"incomplete[{idx}].name: {_short(run.get('name'))}\n")
 		buf.write(f"incomplete[{idx}].status: {_short(run.get('status'))}\n")
 		buf.write(f"incomplete[{idx}].html_url: {_short(run.get('html_url'))}\n")
+		buf.write("\n")
+	for idx, run in enumerate(no_result):
+		buf.write(f"no_result[{idx}].name: {_short(run.get('name'))}\n")
+		buf.write(f"no_result[{idx}].conclusion: {_short(run.get('conclusion'))}\n")
+		buf.write(f"no_result[{idx}].html_url: {_short(run.get('html_url'))}\n")
 		buf.write("\n")
 	return buf.getvalue()
 

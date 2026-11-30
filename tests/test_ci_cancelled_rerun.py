@@ -4,6 +4,7 @@ import contextlib
 import importlib.util
 import io
 import json
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -33,12 +34,18 @@ def run(sha=SHA, number=11, conclusion="cancelled", attempt=1, run_id=123, **ext
 	}
 
 
-def exercise(prs=None, completed=None, active=None, enabled=True, dry_run=False, head_filter="", classify="genuine"):
+def exercise(prs=None, completed=None, active=None, enabled=True, dry_run=False, head_filter="", classify="genuine",
+		zombie_hours=0):
 	prs = [pr()] if prs is None else prs
 	completed = [run()] if completed is None else completed
 	active = [] if active is None else active
 	output = io.StringIO()
-	with mock.patch.object(HELPER, "list_runs", side_effect=lambda repo, status: completed if status == "completed" else active) as listing, \
+	# The fixtures carry a fixed 2026-10-03 created_at, so the wedged-queued
+	# filter (issue #9473) is off unless a test turns it on. Load it first so
+	# the lazy load cannot overwrite the patched hours.
+	HELPER._zombie_lib()
+	with mock.patch.dict(HELPER._ZOMBIE_LIB_STATE, {"hours": zombie_hours}), \
+		mock.patch.object(HELPER, "list_runs", side_effect=lambda repo, status: completed if status == "completed" else active) as listing, \
 		mock.patch.object(HELPER, "current_pr_heads", return_value={item["number"]: item["head_sha"] for item in prs if isinstance(item, dict) and type(item.get("number")) is int}), \
 		mock.patch.object(HELPER, "classify_runner_shutdown", return_value=classify) as classifier, \
 		mock.patch.object(HELPER, "rerun_failed_jobs", return_value=True) as post, contextlib.redirect_stdout(output):
@@ -100,6 +107,26 @@ def test_other_branch_push_on_same_sha_does_not_mask_cancelled_pr_run():
 	lines, _, post = exercise(completed=[run(), push])
 	assert "run=123 action=rerun reason=cancelled_ci" in lines[0]
 	post.assert_called_once_with(HELPER.SOURCE_REPO, 123)
+
+
+def _iso_hours_ago(hours):
+	stamp = datetime.now(timezone.utc) - timedelta(hours=hours)
+	return stamp.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def test_wedged_queued_run_does_not_block_but_fresh_queued_and_in_progress_do(capsys):
+	"""Issue #9473: only a queued run older than ZOMBIE_RUN_MAX_QUEUED_HOURS is ignored."""
+	wedged = run(status="queued", run_id=43095142301, created_at=_iso_hours_ago(25))
+	lines, _, post = exercise(active=[wedged], zombie_hours=24)
+	assert "action=rerun reason=cancelled_ci" in lines[0]
+	post.assert_called_once()
+	assert ("ZOMBIE_RUN_IGNORED run=43095142301 workflow=.github/workflows/ci.yml age_h=25 guard=ci_cancelled_rerun"
+		in capsys.readouterr().err)
+	for blocker in (run(status="queued", run_id=7, created_at=_iso_hours_ago(23)),
+			run(status="in_progress", run_id=8, created_at=_iso_hours_ago(100))):
+		lines, _, post = exercise(active=[wedged, blocker], zombie_hours=24)
+		assert "reason=active_run" in lines[0]
+		post.assert_not_called()
 
 
 @pytest.mark.parametrize("status", ["queued", "in_progress", "pending"])
@@ -394,7 +421,7 @@ def annotation(message, level="failure"):
 	return {"message": message, "annotation_level": level}
 
 
-def classify(jobs, annotations, enabled=True, checkout_enabled=True):
+def classify(jobs, annotations, enabled=True, checkout_enabled=True, abandoned_enabled=True):
 	"""Run the real classifier against stubbed jobs/annotations reads."""
 	def fake_annotations(repo, check_run_id):
 		value = annotations[check_run_id - 1000]
@@ -405,7 +432,7 @@ def classify(jobs, annotations, enabled=True, checkout_enabled=True):
 	with mock.patch.object(HELPER, "list_run_jobs", jobs_mock), \
 		mock.patch.object(HELPER, "failure_annotations", side_effect=fake_annotations) as reads:
 		return HELPER.classify_runner_shutdown(HELPER.SOURCE_REPO, 123, action_resolution_enabled=enabled,
-			checkout_fetch_enabled=checkout_enabled), reads
+			checkout_fetch_enabled=checkout_enabled, abandoned_job_enabled=abandoned_enabled), reads
 
 
 def test_shutdown_failure_with_lint_aggregate_is_classified_shutdown():
@@ -491,7 +518,8 @@ def test_shutdown_text_next_to_a_real_failure_is_genuine():
 
 def test_lint_alone_without_shutdown_job_is_unverified_or_genuine():
 	jobs = [job("static-checks", 1, "cancelled"), job("lint", 3)]
-	verdict, _ = classify(jobs, {3: [annotation("CI jobs that did not succeed: static-checks")]})
+	verdict, _ = classify(jobs, {3: [annotation("CI jobs that did not succeed: static-checks")]},
+		abandoned_enabled=False)
 	assert verdict == "unverified"
 
 
@@ -616,7 +644,8 @@ def test_action_resolution_verdict_reruns_once_with_new_reason():
 	lines, _, post = exercise(completed=[run(conclusion="failure")], classify="action_resolution")
 	assert lines == [f"CI_CANCELLED_RERUN pr=11 head={SHA} run=123 action=rerun reason=action_resolution"]
 	post.assert_called_once_with(HELPER.SOURCE_REPO, 123)
-	assert exercise.classifier.call_args.kwargs == {"action_resolution_enabled": True, "checkout_fetch_enabled": True}
+	assert exercise.classifier.call_args.kwargs == {"action_resolution_enabled": True, "checkout_fetch_enabled": True,
+		"abandoned_job_enabled": True}
 
 
 def test_action_resolution_flag_off_falls_back_to_genuine():
@@ -629,7 +658,8 @@ def test_action_resolution_flag_off_falls_back_to_genuine():
 		mock.patch.object(HELPER, "classify_runner_shutdown", return_value="genuine") as classifier, \
 		mock.patch.object(HELPER, "rerun_failed_jobs") as post, contextlib.redirect_stdout(output):
 		HELPER.process([pr()], HELPER.SOURCE_REPO, True, False, "", action_resolution_enabled=False)
-	assert classifier.call_args.kwargs == {"action_resolution_enabled": False, "checkout_fetch_enabled": True}
+	assert classifier.call_args.kwargs == {"action_resolution_enabled": False, "checkout_fetch_enabled": True,
+		"abandoned_job_enabled": True}
 	assert "action=skip reason=other_conclusion" in output.getvalue()
 	post.assert_not_called()
 
@@ -652,6 +682,7 @@ def test_main_reads_action_resolution_flag(tmp_path, monkeypatch):
 	snapshot.write_text(json.dumps([pr()]), encoding="utf-8")
 	monkeypatch.setenv("CI_CANCELLED_PR_SNAPSHOT", str(snapshot))
 	monkeypatch.delenv("CI_CHECKOUT_FETCH_RERUN_ENABLED", raising=False)
+	monkeypatch.delenv("CI_ABANDONED_JOB_RERUN_ENABLED", raising=False)
 	for value, expected in ((None, True), ("false", False), ("bogus", False)):
 		if value is None:
 			monkeypatch.delenv("CI_ACTION_RESOLUTION_RERUN_ENABLED", raising=False)
@@ -659,7 +690,8 @@ def test_main_reads_action_resolution_flag(tmp_path, monkeypatch):
 			monkeypatch.setenv("CI_ACTION_RESOLUTION_RERUN_ENABLED", value)
 		with mock.patch.object(HELPER, "process") as processed, contextlib.redirect_stderr(io.StringIO()):
 			HELPER.main()
-		assert processed.call_args.kwargs == {"action_resolution_enabled": expected, "checkout_fetch_enabled": True}
+		assert processed.call_args.kwargs == {"action_resolution_enabled": expected, "checkout_fetch_enabled": True,
+			"abandoned_job_enabled": True}
 
 
 @pytest.mark.parametrize("steps", [
@@ -866,6 +898,7 @@ def test_main_reads_checkout_fetch_flag(tmp_path, monkeypatch):
 	snapshot.write_text(json.dumps([pr()]), encoding="utf-8")
 	monkeypatch.setenv("CI_CANCELLED_PR_SNAPSHOT", str(snapshot))
 	monkeypatch.delenv("CI_ACTION_RESOLUTION_RERUN_ENABLED", raising=False)
+	monkeypatch.delenv("CI_ABANDONED_JOB_RERUN_ENABLED", raising=False)
 	for value, expected in ((None, True), ("false", False), ("bogus", False)):
 		if value is None:
 			monkeypatch.delenv("CI_CHECKOUT_FETCH_RERUN_ENABLED", raising=False)
@@ -873,9 +906,714 @@ def test_main_reads_checkout_fetch_flag(tmp_path, monkeypatch):
 			monkeypatch.setenv("CI_CHECKOUT_FETCH_RERUN_ENABLED", value)
 		with mock.patch.object(HELPER, "process") as processed, contextlib.redirect_stderr(io.StringIO()):
 			HELPER.main()
-		assert processed.call_args.kwargs == {"action_resolution_enabled": True, "checkout_fetch_enabled": expected}
+		assert processed.call_args.kwargs == {"action_resolution_enabled": True, "checkout_fetch_enabled": expected,
+			"abandoned_job_enabled": True}
 
 
 def test_workflow_forwards_checkout_fetch_flag():
 	text = (ROOT / ".github/workflows/review_autofix_sweep.yml").read_text(encoding="utf-8")
 	assert "CI_CHECKOUT_FETCH_RERUN_ENABLED: ${{ vars.CI_CHECKOUT_FETCH_RERUN_ENABLED || 'true' }}" in text
+
+
+# --- Abandoned-job recovery (issue #9146) ----------------------------------
+
+ABANDONED_LINT = [
+	annotation("CI jobs that did not succeed: static-checks, tests-hooks-and-orchestrator, "
+		"tests-release-and-log-analysis, orchestrate-poll"),
+	annotation("Process completed with exit code 1."),
+]
+CANCELED = "The operation was canceled."
+TIMEOUT = "The job running on runner GitHub Actions 12 has exceeded the maximum execution time of 30 minutes."
+
+
+def abandoned_jobs():
+	# Mirrors run 42673813893: four abandoned (reported cancelled), two green.
+	return [
+		job("static-checks", 1, "cancelled"),
+		job("tests-hooks-and-orchestrator", 2, "cancelled"),
+		job("tests-heal-plan-and-validation", 3, "success"),
+		job("tests-promote-stall-and-review", 4, "success"),
+		job("tests-release-and-log-analysis", 5, "cancelled"),
+		job("orchestrate-poll (0)", 6, "cancelled"),
+		job("lint", 9),
+	]
+
+
+@pytest.mark.parametrize("named_annotations", [
+	[],
+	[annotation(SHUTDOWN), annotation(CANCELED)],
+	[annotation(CANCELED)],
+])
+def test_lint_only_with_abandoned_named_jobs_is_abandoned(named_annotations):
+	annotations = {index: list(named_annotations) for index in (1, 2, 5, 6)}
+	annotations[9] = ABANDONED_LINT
+	verdict, reads = classify(abandoned_jobs(), annotations)
+	assert verdict == "abandoned"
+	assert reads.call_count == 1 + 4
+	assert {call.args[1] for call in reads.call_args_list} == {1009, 1001, 1002, 1005, 1006}
+
+
+@pytest.mark.parametrize("bad", [
+	[annotation(TIMEOUT), annotation(CANCELED)],
+	[annotation("Error: something broke")],
+	[annotation(SHUTDOWN), annotation("Process completed with exit code 1.")],
+])
+def test_abandoned_named_job_with_timeout_or_other_annotation_is_genuine(bad):
+	annotations = {index: [annotation(CANCELED)] for index in (1, 2, 5, 6)}
+	annotations[5] = bad
+	annotations[9] = ABANDONED_LINT
+	verdict, _ = classify(abandoned_jobs(), annotations)
+	assert verdict == "genuine"
+
+
+def test_abandoned_job_flag_off_keeps_unverified():
+	verdict, reads = classify(abandoned_jobs(), {9: ABANDONED_LINT}, abandoned_enabled=False)
+	assert verdict == "unverified"
+	assert [call.args[1] for call in reads.call_args_list] == [1009]
+
+
+def test_abandoned_over_read_cap_is_unverified():
+	count = HELPER.MAX_FAILED_JOBS_CLASSIFIED
+	jobs = [job(f"job-{index}", index, "cancelled") for index in range(1, count + 1)] + [job("lint", 99)]
+	names = ", ".join(f"job-{index}" for index in range(1, count + 1))
+	verdict, reads = classify(jobs, {99: [annotation(f"CI jobs that did not succeed: {names}")]})
+	assert verdict == "unverified"
+	assert [call.args[1] for call in reads.call_args_list] == [1099]
+
+
+def test_abandoned_within_read_cap_is_classified():
+	count = HELPER.MAX_FAILED_JOBS_CLASSIFIED - 1
+	jobs = [job(f"job-{index}", index, "cancelled") for index in range(1, count + 1)] + [job("lint", 99)]
+	names = ", ".join(f"job-{index}" for index in range(1, count + 1))
+	annotations = {index: [] for index in range(1, count + 1)}
+	annotations[99] = [annotation(f"CI jobs that did not succeed: {names}")]
+	verdict, reads = classify(jobs, annotations)
+	assert verdict == "abandoned"
+	assert reads.call_count == HELPER.MAX_FAILED_JOBS_CLASSIFIED
+
+
+def test_abandoned_unreadable_annotations_is_unverified():
+	annotations = {index: [annotation(CANCELED)] for index in (1, 2, 5, 6)}
+	annotations[2] = ValueError("annotations_unreadable")
+	annotations[9] = ABANDONED_LINT
+	verdict, _ = classify(abandoned_jobs(), annotations)
+	assert verdict == "unverified"
+
+
+def test_abandoned_named_jobs_are_deduplicated():
+	jobs = [job("orchestrate-poll (0)", 1, "cancelled"), job("lint", 9)]
+	verdict, reads = classify(jobs, {
+		1: [],
+		9: [annotation("CI jobs that did not succeed: orchestrate-poll, orchestrate-poll (0)")],
+	})
+	assert verdict == "abandoned"
+	assert [call.args[1] for call in reads.call_args_list] == [1009, 1001]
+
+
+def test_abandoned_does_not_change_mixed_shutdown_runs():
+	jobs = [job("static-checks", 1), job("orchestrate-poll (0)", 2, "cancelled"), job("lint", 3)]
+	verdict, reads = classify(jobs, {
+		1: [annotation(SHUTDOWN)],
+		3: [annotation("CI jobs that did not succeed: static-checks, orchestrate-poll")],
+	})
+	assert verdict == "shutdown"
+	assert reads.call_count == 2
+
+
+def test_abandoned_verdict_reruns_once_with_new_reason():
+	lines, _, post = exercise(completed=[run(conclusion="failure")], classify="abandoned")
+	assert lines == [f"CI_CANCELLED_RERUN pr=11 head={SHA} run=123 action=rerun reason=abandoned"]
+	post.assert_called_once_with(HELPER.SOURCE_REPO, 123)
+
+
+def test_abandoned_already_retried_is_not_rerun():
+	lines, _, post = exercise(completed=[run(conclusion="failure", attempt=2)], classify="abandoned")
+	assert lines == [f"CI_CANCELLED_RERUN pr=11 head={SHA} run=123 action=skip reason=already_retried"]
+	exercise.classifier.assert_not_called()
+	post.assert_not_called()
+
+
+@pytest.mark.parametrize("raw,expected,warned", [
+	(None, True, False), ("", True, False), ("true", True, False), ("TRUE", True, False),
+	("false", False, False), ("bogus", False, True),
+])
+def test_abandoned_job_flag_parser(raw, expected, warned):
+	err = io.StringIO()
+	with contextlib.redirect_stderr(err):
+		assert HELPER.abandoned_job_rerun_enabled(raw) is expected
+	assert ("::warning::CI_ABANDONED_JOB_RERUN_ENABLED" in err.getvalue()) is warned
+	if warned:
+		assert raw not in err.getvalue()
+
+
+def test_main_reads_abandoned_job_flag(tmp_path, monkeypatch):
+	snapshot = tmp_path / "snapshot.json"
+	snapshot.write_text(json.dumps([pr()]), encoding="utf-8")
+	monkeypatch.setenv("CI_CANCELLED_PR_SNAPSHOT", str(snapshot))
+	monkeypatch.delenv("CI_ACTION_RESOLUTION_RERUN_ENABLED", raising=False)
+	monkeypatch.delenv("CI_CHECKOUT_FETCH_RERUN_ENABLED", raising=False)
+	for value, expected in ((None, True), ("false", False), ("bogus", False)):
+		if value is None:
+			monkeypatch.delenv("CI_ABANDONED_JOB_RERUN_ENABLED", raising=False)
+		else:
+			monkeypatch.setenv("CI_ABANDONED_JOB_RERUN_ENABLED", value)
+		with mock.patch.object(HELPER, "process") as processed, contextlib.redirect_stderr(io.StringIO()):
+			HELPER.main()
+		assert processed.call_args.kwargs == {"action_resolution_enabled": True, "checkout_fetch_enabled": True,
+			"abandoned_job_enabled": expected}
+
+
+def test_process_forwards_abandoned_job_flag():
+	output = io.StringIO()
+	with mock.patch.object(HELPER, "list_runs", side_effect=lambda repo, status: [run(conclusion="failure")] if status == "completed" else []), \
+		mock.patch.object(HELPER, "current_pr_heads", return_value={11: SHA}), \
+		mock.patch.object(HELPER, "classify_runner_shutdown", return_value="unverified") as classifier, \
+		mock.patch.object(HELPER, "rerun_failed_jobs") as post, contextlib.redirect_stdout(output):
+		HELPER.process([pr()], HELPER.SOURCE_REPO, True, False, "", abandoned_job_enabled=False)
+	assert classifier.call_args.kwargs["abandoned_job_enabled"] is False
+	assert "action=skip reason=runner_shutdown_unverified" in output.getvalue()
+	post.assert_not_called()
+
+
+def test_workflow_forwards_abandoned_job_flag():
+	text = (ROOT / ".github/workflows/review_autofix_sweep.yml").read_text(encoding="utf-8")
+	assert "CI_ABANDONED_JOB_RERUN_ENABLED: ${{ vars.CI_ABANDONED_JOB_RERUN_ENABLED || 'true' }}" in text
+
+
+# --- Final-CI dispatch runs (final-ci-failure-ci-fix plan, Phase 1) ---------
+
+def final_run(sha=SHA, number=11, conclusion="failure", attempt=1, run_id=321, title=None, **extra):
+	return {
+		"id": run_id, "head_sha": sha, "pull_requests": [], "event": "workflow_dispatch",
+		"display_title": f"CI [pr:{number}]" if title is None else title, "status": "completed",
+		"conclusion": conclusion, "run_attempt": attempt, "created_at": "2026-11-17T06:00:00Z",
+		"path": ".github/workflows/ci.yml", "head_branch": "topic", **extra,
+	}
+
+
+@pytest.mark.parametrize("verdict,reason", [
+	("shutdown", "runner_shutdown"), ("action_resolution", "action_resolution"),
+	("checkout_fetch", "checkout_fetch"), ("abandoned", "abandoned"),
+])
+def test_final_ci_infra_failure_is_rerun_once_with_final_ci_flag(verdict, reason):
+	lines, _, post = exercise(completed=[final_run()], classify=verdict)
+	assert lines == [f"CI_CANCELLED_RERUN pr=11 head={SHA} run=321 action=rerun reason={reason} final_ci=true"]
+	post.assert_called_once_with(HELPER.SOURCE_REPO, 321)
+
+
+@pytest.mark.parametrize("verdict,reason", [("genuine", "other_conclusion"), ("unverified", "runner_shutdown_unverified")])
+def test_final_ci_genuine_or_unverified_failure_is_not_rerun(verdict, reason):
+	lines, _, post = exercise(completed=[final_run()], classify=verdict)
+	assert lines == [f"CI_CANCELLED_RERUN pr=11 head={SHA} run=321 action=skip reason={reason} final_ci=true"]
+	post.assert_not_called()
+
+
+def test_final_ci_cancelled_run_is_rerun_like_a_pr_run():
+	lines, _, post = exercise(completed=[final_run(conclusion="cancelled")])
+	assert lines == [f"CI_CANCELLED_RERUN pr=11 head={SHA} run=321 action=rerun reason=cancelled_ci final_ci=true"]
+	exercise.classifier.assert_not_called()
+	post.assert_called_once_with(HELPER.SOURCE_REPO, 321)
+
+
+@pytest.mark.parametrize("completed", [
+	[final_run(sha=OLD_SHA)],
+	[final_run(number=12)],
+	[final_run(title="CI [pr:11] [sync-quick]")],
+	[final_run(title="CI")],
+	[final_run(title="CI [pr:011]")],
+])
+def test_final_ci_run_must_name_the_pr_on_its_current_head(completed):
+	lines, _, post = exercise(completed=completed, classify="shutdown")
+	assert "reason=no_attributable_run" in lines[0]
+	post.assert_not_called()
+
+
+def test_final_ci_second_attempt_is_never_rerun():
+	lines, _, post = exercise(completed=[final_run(attempt=2)], classify="shutdown")
+	assert lines == [f"CI_CANCELLED_RERUN pr=11 head={SHA} run=321 action=skip reason=already_retried final_ci=true"]
+	exercise.classifier.assert_not_called()
+	post.assert_not_called()
+	# An older, re-attempted sync-quick or manual dispatch on the head does
+	# not use up the final run's re-run (the hand-back deferred to it).
+	for title in ("CI [pr:11] [sync-quick]", ""):
+		older = final_run(run_id=300, attempt=2, title=title, created_at="2026-11-17T05:00:00Z")
+		lines, _, post = exercise(completed=[final_run(), older], classify="shutdown")
+		assert lines == [f"CI_CANCELLED_RERUN pr=11 head={SHA} run=321 action=rerun reason=runner_shutdown final_ci=true"], title
+		post.assert_called_once_with(HELPER.SOURCE_REPO, 321)
+
+
+def test_newer_sync_quick_run_on_the_head_is_not_a_candidate():
+	newer = final_run(run_id=400, title="CI [pr:11] [sync-quick]", created_at="2026-11-17T07:00:00Z")
+	lines, _, post = exercise(completed=[final_run(), newer], classify="shutdown")
+	assert lines == [f"CI_CANCELLED_RERUN pr=11 head={SHA} run=400 action=skip reason=not_final_ci"]
+	post.assert_not_called()
+
+
+@pytest.mark.parametrize("title", ["CI [pr:11]", "CI [pr:11] [sync-quick]", "CI [pr:99]"])
+def test_active_dispatch_on_the_head_blocks(title):
+	active = final_run(run_id=500, title=title, status="in_progress", conclusion=None)
+	lines, _, post = exercise(completed=[final_run()], active=[active], classify="shutdown")
+	assert lines == [f"CI_CANCELLED_RERUN pr=11 head={SHA} run=321 action=skip reason=active_run final_ci=true"]
+	post.assert_not_called()
+
+
+def test_listing_accepts_dispatch_runs_only_with_a_title():
+	good = {"total_count": 2, "workflow_runs": [run(), final_run()]}
+	with mock.patch.object(HELPER.subprocess, "run", return_value=mock.Mock(returncode=0, stdout=json.dumps(good))):
+		assert len(HELPER.list_runs(HELPER.SOURCE_REPO, "completed")) == 2
+	bad = {"total_count": 1, "workflow_runs": [{k: v for k, v in final_run().items() if k != "display_title"}]}
+	other_event = {"total_count": 1, "workflow_runs": [final_run(event="schedule")]}
+	for payload in (bad, other_event):
+		with mock.patch.object(HELPER.subprocess, "run", return_value=mock.Mock(returncode=0, stdout=json.dumps(payload))):
+			with pytest.raises(ValueError, match="invalid_listing"):
+				HELPER.list_runs(HELPER.SOURCE_REPO, "completed")
+
+
+def test_list_run_jobs_can_ignore_the_callers_running_job():
+	payload = {"total_count": 2, "jobs": [job("lint", 1), dict(job("final-ci-failed", 2), status="in_progress", conclusion=None)]}
+	with mock.patch.object(HELPER.subprocess, "run", return_value=mock.Mock(returncode=0, stdout=json.dumps(payload))):
+		with pytest.raises(ValueError, match="jobs_unreadable"):
+			HELPER.list_run_jobs(HELPER.SOURCE_REPO, 123)
+		assert [item["name"] for item in HELPER.list_run_jobs(HELPER.SOURCE_REPO, 123, ("final-ci-failed",))] == ["lint"]
+	# The count must still match the whole page.
+	short = dict(payload, total_count=3)
+	with mock.patch.object(HELPER.subprocess, "run", return_value=mock.Mock(returncode=0, stdout=json.dumps(short))):
+		with pytest.raises(ValueError, match="jobs_unreadable"):
+			HELPER.list_run_jobs(HELPER.SOURCE_REPO, 123, ("final-ci-failed",))
+
+
+def test_classify_run_cli_prints_the_verdict(monkeypatch):
+	output = io.StringIO()
+	with mock.patch.object(HELPER, "classify_runner_shutdown", return_value="shutdown") as classifier, \
+		contextlib.redirect_stdout(output):
+		assert HELPER.classify_run_cli(["--repo", "o/r", "--run-id", "77", "--ignore-job", "final-ci-failed"]) == 0
+	assert output.getvalue() == "shutdown\n"
+	assert classifier.call_args.args == ("o/r", 77)
+	assert classifier.call_args.kwargs["ignore_job_names"] == ("final-ci-failed",)
+	monkeypatch.setenv("CI_CHECKOUT_FETCH_RERUN_ENABLED", "false")
+	with mock.patch.object(HELPER, "classify_runner_shutdown", return_value="genuine") as classifier, \
+		contextlib.redirect_stdout(io.StringIO()):
+		HELPER.classify_run_cli(["--repo", "o/r", "--run-id", "77"])
+	assert classifier.call_args.kwargs["checkout_fetch_enabled"] is False
+	assert classifier.call_args.kwargs["ignore_job_names"] == ()
+
+
+@pytest.mark.parametrize("argv", [
+	[], ["--repo", "o/r"], ["--repo", "o/r", "--run-id", "0"], ["--repo", "../r", "--run-id", "7"],
+	["--repo", "o/r", "--run-id", "7", "--bogus"], ["--repo", "o/r", "--run-id", "7", "--ignore-job", "a;b"],
+])
+def test_classify_run_cli_bad_arguments_print_unverified(argv):
+	output = io.StringIO()
+	with mock.patch.object(HELPER, "classify_runner_shutdown") as classifier, contextlib.redirect_stdout(output):
+		assert HELPER.classify_run_cli(argv) == 0
+	assert output.getvalue() == "unverified\n"
+	classifier.assert_not_called()
+
+
+def test_classify_run_against_its_own_running_run():
+	jobs = [job("static-checks", 1), job("lint", 2),
+		dict(job("final-ci-failed", 3), status="in_progress", conclusion=None)]
+	reads = {1: [annotation(SHUTDOWN)], 2: [annotation("CI jobs that did not succeed: static-checks")]}
+	payload = json.dumps({"total_count": 3, "jobs": jobs})
+	def fake(argv, **_kwargs):
+		endpoint = argv[4]
+		if endpoint.endswith("/attempts/1/jobs"):
+			return mock.Mock(returncode=0, stdout=payload)
+		check_run = int(endpoint.split("/")[-2]) - 1000
+		return mock.Mock(returncode=0, stdout=json.dumps(reads[check_run]))
+	with mock.patch.object(HELPER.subprocess, "run", side_effect=fake):
+		assert HELPER.classify_runner_shutdown(HELPER.SOURCE_REPO, 9, ignore_job_names=("final-ci-failed",)) == "shutdown"
+		assert HELPER.classify_runner_shutdown(HELPER.SOURCE_REPO, 9) == "unverified"
+
+
+# --- Run-cancelled verdict for ci/final (issue #10131) -----------------------
+
+def cancelled_job(name, job_id, started=False, runner_id=None, conclusion="cancelled"):
+	item = dict(job(name, job_id, conclusion), steps=[], runner_id=runner_id)
+	if started:
+		item["steps"] = [{"name": "Set up job", "conclusion": "success"}]
+		item["runner_id"] = job_id + 50 if runner_id is None else runner_id
+	return item
+
+
+def classify_cancelled(jobs, annotations=None, attempt=1):
+	annotations = annotations or {}
+	def fake_annotations(repo, check_run_id):
+		value = annotations[check_run_id - 1000]
+		if isinstance(value, Exception):
+			raise value
+		return [item for item in value if item["annotation_level"] == "failure"]
+	jobs_mock = mock.Mock(side_effect=jobs) if isinstance(jobs, Exception) else mock.Mock(return_value=jobs)
+	with mock.patch.object(HELPER, "list_run_jobs", jobs_mock) as listing, \
+		mock.patch.object(HELPER, "failure_annotations", side_effect=fake_annotations) as reads, \
+		mock.patch.object(HELPER.time, "sleep") as sleeper:
+		verdict = HELPER.classify_cancelled_run(HELPER.SOURCE_REPO, 123, ignore_job_names=("lint",), attempt=attempt)
+	assert listing.call_args.args == (HELPER.SOURCE_REPO, 123, ("lint",))
+	assert listing.call_args.kwargs == {"attempt": attempt}
+	# One retry of the jobs read when it fails, none otherwise.
+	assert listing.call_count == (2 if isinstance(jobs, Exception) else 1)
+	assert sleeper.call_count == listing.call_count - 1
+	return verdict, reads
+
+
+def test_cancelled_run_never_started_job_is_run_cancelled_without_annotation_reads():
+	jobs = [cancelled_job("static-checks", 1), cancelled_job("orchestrate-poll (0)", 2, started=True),
+		job("tests-sync-quick", 3, "skipped")]
+	verdict, reads = classify_cancelled(jobs)
+	assert verdict == "run_cancelled"
+	reads.assert_not_called()
+
+
+def test_cancelled_run_any_failure_is_not_cancelled():
+	jobs = [cancelled_job("static-checks", 1), job("orchestrate-poll", 2, "failure")]
+	verdict, reads = classify_cancelled(jobs)
+	assert verdict == "not_cancelled"
+	reads.assert_not_called()
+
+
+def test_cancelled_run_other_conclusion_is_not_cancelled():
+	verdict, _ = classify_cancelled([cancelled_job("static-checks", 1), job("x", 2, "timed_out")])
+	assert verdict == "not_cancelled"
+
+
+def test_cancelled_run_without_cancelled_job_is_unverified():
+	verdict, _ = classify_cancelled([job("static-checks", 1, "success"), job("x", 2, "skipped")])
+	assert verdict == "unverified"
+
+
+def test_cancelled_run_runner_assigned_without_steps_counts_as_started():
+	jobs = [cancelled_job("static-checks", 1, runner_id=7)]
+	verdict, reads = classify_cancelled(jobs, {1: [annotation(TIMEOUT)]})
+	assert verdict == "not_cancelled"
+	assert [call.args[1] for call in reads.call_args_list] == [1001]
+
+
+@pytest.mark.parametrize("named", [[], [annotation(CANCELED)], [annotation(SHUTDOWN), annotation(CANCELED)],
+	[annotation("The run was canceled by @someone."), annotation(CANCELED)],
+	[annotation("The run was canceled by @github-actions[bot].")],
+	[annotation("Canceling since a higher priority waiting request for 'ci-final-pr-12' exists"), annotation(CANCELED)]])
+def test_cancelled_run_started_jobs_with_cancel_annotations_only_are_run_cancelled(named):
+	jobs = [cancelled_job("static-checks", 1, started=True), cancelled_job("orchestrate-poll (0)", 2, started=True)]
+	verdict, reads = classify_cancelled(jobs, {1: list(named), 2: list(named)})
+	assert verdict == "run_cancelled"
+	assert reads.call_count == 2
+
+
+@pytest.mark.parametrize("bad", [
+	[annotation(TIMEOUT), annotation(CANCELED)],
+	[annotation("Error: something broke")],
+	[annotation("The run was canceled by @someone."), annotation(TIMEOUT)],
+	[annotation("The run was canceled by @someone. Error: extra")],
+])
+def test_cancelled_run_started_job_with_timeout_or_other_annotation_is_not_cancelled(bad):
+	jobs = [cancelled_job("static-checks", 1, started=True), cancelled_job("orchestrate-poll (0)", 2, started=True)]
+	verdict, _ = classify_cancelled(jobs, {1: [annotation(CANCELED)], 2: bad})
+	assert verdict == "not_cancelled"
+
+
+def test_cancelled_run_over_read_cap_is_unverified():
+	count = HELPER.MAX_FAILED_JOBS_CLASSIFIED + 1
+	jobs = [cancelled_job(f"job-{index}", index, started=True) for index in range(1, count + 1)]
+	verdict, reads = classify_cancelled(jobs)
+	assert verdict == "unverified"
+	reads.assert_not_called()
+
+
+def test_cancelled_run_at_read_cap_is_classified():
+	count = HELPER.MAX_FAILED_JOBS_CLASSIFIED
+	jobs = [cancelled_job(f"job-{index}", index, started=True) for index in range(1, count + 1)]
+	verdict, reads = classify_cancelled(jobs, {index: [] for index in range(1, count + 1)})
+	assert verdict == "run_cancelled"
+	assert reads.call_count == count
+
+
+@pytest.mark.parametrize("error", [ValueError("jobs_unreadable"), OSError("boom")])
+def test_cancelled_run_unreadable_jobs_is_unverified(error):
+	verdict, _ = classify_cancelled(error)
+	assert verdict == "unverified"
+
+
+def test_cancelled_run_passes_the_attempt_to_the_jobs_read():
+	verdict, _ = classify_cancelled([cancelled_job("static-checks", 1)], attempt=3)
+	assert verdict == "run_cancelled"
+
+
+def test_cancelled_run_jobs_read_retry_recovers():
+	jobs_mock = mock.Mock(side_effect=[ValueError("jobs_unreadable"), [cancelled_job("static-checks", 1)]])
+	with mock.patch.object(HELPER, "list_run_jobs", jobs_mock), mock.patch.object(HELPER.time, "sleep") as sleeper:
+		assert HELPER.classify_cancelled_run(HELPER.SOURCE_REPO, 123) == "run_cancelled"
+	assert jobs_mock.call_count == 2
+	sleeper.assert_called_once_with(2)
+
+
+def test_list_run_jobs_defaults_to_attempt_1_and_honours_attempt():
+	seen = []
+	def fake(argv, **_kwargs):
+		seen.append(argv[4])
+		return mock.Mock(returncode=0, stdout=json.dumps({"total_count": 0, "jobs": []}))
+	with mock.patch.object(HELPER.subprocess, "run", side_effect=fake):
+		HELPER.list_run_jobs("o/r", 9)
+		HELPER.list_run_jobs("o/r", 9, attempt=2)
+	assert seen == ["repos/o/r/actions/runs/9/attempts/1/jobs", "repos/o/r/actions/runs/9/attempts/2/jobs"]
+
+
+def test_cancelled_run_stops_annotation_reads_past_the_time_limit():
+	jobs = [cancelled_job("static-checks", 1, started=True), cancelled_job("orchestrate-poll (0)", 2, started=True)]
+	limit = HELPER.CLASSIFY_CANCELLED_READ_START_LIMIT_SECONDS
+	# Start, first read check (in time), second read check (past the limit).
+	clock = mock.Mock(side_effect=[0.0, 1.0, limit + 1.0])
+	with mock.patch.object(HELPER.time, "monotonic", clock):
+		verdict, reads = classify_cancelled(jobs, {1: [annotation(CANCELED)], 2: [annotation(CANCELED)]})
+	assert verdict == "unverified"
+	assert [call.args[1] for call in reads.call_args_list] == [1001]
+
+
+def test_cancelled_run_slow_jobs_read_leaves_no_annotation_reads():
+	# Worst case: the jobs reads used up the budget before the first
+	# annotation read, so none starts and the caller posts failure.
+	jobs = [cancelled_job("static-checks", 1, started=True)]
+	limit = HELPER.CLASSIFY_CANCELLED_READ_START_LIMIT_SECONDS
+	clock = mock.Mock(side_effect=[0.0, limit + 7.0])
+	with mock.patch.object(HELPER.time, "monotonic", clock):
+		verdict, reads = classify_cancelled(jobs, {1: [annotation(TIMEOUT)]})
+	assert verdict == "unverified"
+	reads.assert_not_called()
+
+
+def test_cancelled_run_unreadable_annotations_is_unverified():
+	jobs = [cancelled_job("static-checks", 1, started=True)]
+	verdict, _ = classify_cancelled(jobs, {1: ValueError("annotations_unreadable")})
+	assert verdict == "unverified"
+
+
+def test_classify_cancelled_run_cli_prints_the_verdict():
+	output = io.StringIO()
+	with mock.patch.object(HELPER, "classify_cancelled_run", return_value="run_cancelled") as classifier, \
+		contextlib.redirect_stdout(output):
+		assert HELPER.classify_cancelled_run_cli(["--repo", "o/r", "--run-id", "77",
+			"--ignore-job", "lint", "--ignore-job", "final-ci-failed"]) == 0
+	assert output.getvalue() == "run_cancelled\n"
+	assert classifier.call_args.args == ("o/r", 77)
+	assert classifier.call_args.kwargs["ignore_job_names"] == ("lint", "final-ci-failed")
+	assert classifier.call_args.kwargs["attempt"] == 1
+
+
+def test_classify_cancelled_run_cli_passes_the_attempt():
+	output = io.StringIO()
+	with mock.patch.object(HELPER, "classify_cancelled_run", return_value="run_cancelled") as classifier, \
+		contextlib.redirect_stdout(output):
+		assert HELPER.classify_cancelled_run_cli(["--repo", "o/r", "--run-id", "77", "--attempt", "2",
+			"--ignore-job", "lint"]) == 0
+	assert classifier.call_args.kwargs["attempt"] == 2
+
+
+@pytest.mark.parametrize("argv", [
+	[], ["--repo", "o/r"], ["--repo", "o/r", "--run-id", "0"], ["--repo", "../r", "--run-id", "7"],
+	["--repo", "o/r", "--run-id", "7", "--bogus"], ["--repo", "o/r", "--run-id", "7", "--ignore-job", "a;b"],
+	["--repo", "o/r", "--run-id", "7", "--attempt", "0"], ["--repo", "o/r", "--run-id", "7", "--attempt"],
+	["--repo", "o/r", "--run-id", "7", "--attempt", "2", "--attempt", "3"],
+])
+def test_classify_cancelled_run_cli_bad_arguments_print_unverified(argv):
+	output = io.StringIO()
+	with mock.patch.object(HELPER, "classify_cancelled_run") as classifier, contextlib.redirect_stdout(output):
+		assert HELPER.classify_cancelled_run_cli(argv) == 0
+	assert output.getvalue() == "unverified\n"
+	classifier.assert_not_called()
+
+
+def test_main_dispatches_classify_cancelled_run(monkeypatch):
+	monkeypatch.setattr(HELPER.sys, "argv", ["ci_cancelled_rerun.py", "classify-cancelled-run", "--repo", "o/r", "--run-id", "5"])
+	output = io.StringIO()
+	with mock.patch.object(HELPER, "classify_cancelled_run", return_value="not_cancelled"), \
+		mock.patch.object(HELPER, "classify_runner_shutdown") as other, contextlib.redirect_stdout(output):
+		with pytest.raises(SystemExit) as exit_info:
+			HELPER.main()
+	assert exit_info.value.code == 0
+	assert output.getvalue() == "not_cancelled\n"
+	other.assert_not_called()
+
+
+# --- Stale workflow file (issue #10093) -------------------------------------
+
+STALE_TIMEOUT = "The job has exceeded the maximum execution time of 20m0s"
+STALE_HEAD_BLOB, STALE_BASE_BLOB = "1" * 40, "2" * 40
+STALE_HEAD_CI = ("jobs:\n  orchestrate-poll:\n    # matrix\n    runs-on: ubuntu-latest\n    timeout-minutes: 20\n"
+	"    steps:\n      - run: x\n        timeout-minutes: 99\n  lint:\n    timeout-minutes: 5\n")
+STALE_BASE_CI = STALE_HEAD_CI.replace("timeout-minutes: 20", "timeout-minutes: 30")
+
+
+def step(name, conclusion):
+	return {"name": name, "status": "completed", "conclusion": conclusion}
+
+
+def stale_jobs(timeout_step_conclusion="cancelled", lint_step="Require every CI job to succeed"):
+	# Mirrors run 45520845433: orchestrate-poll (0) cut off at 20 minutes with
+	# no failed step, `lint` failed only at its require step, the rest green.
+	poll = dict(job("orchestrate-poll (0)", 1, "cancelled"), steps=[
+		step("Set up job", "success"), step("Checkout repository", "success"),
+		step("Run the main poll suite", "success"),
+		step("Check-failure triage workflow security tests", timeout_step_conclusion),
+		step("Complete job", "success"),
+	])
+	lint = dict(job("lint", 9), steps=[
+		step("Set up job", "success"), step(lint_step, "failure"), step("Complete job", "success"),
+	])
+	return [job("static-checks", 2, "success"), poll, job("orchestrate-poll (1)", 3, "success"), lint]
+
+
+def stale_annotations(timeout_message=STALE_TIMEOUT):
+	return {
+		# Passing tests print ##[error] lines; step conclusions decide.
+		1: [annotation("integration fingerprint drift detected (expected in this test)"),
+			annotation(timeout_message), annotation(CANCELED)],
+		9: [annotation("CI jobs that did not succeed: orchestrate-poll"), annotation("Process completed with exit code 1.")],
+	}
+
+
+def classify_stale(jobs, annotations, files=None, head=SHA, base="main", **kwargs):
+	files = files if files is not None else {
+		SHA: (STALE_HEAD_BLOB, STALE_HEAD_CI), "main": (STALE_BASE_BLOB, STALE_BASE_CI)}
+
+	def fake_annotations(repo, check_run_id):
+		return [item for item in annotations[check_run_id - 1000] if item["annotation_level"] == "failure"]
+
+	def fake_file(repo, ref):
+		value = files[ref]
+		if isinstance(value, Exception):
+			raise value
+		return value
+	with mock.patch.object(HELPER, "list_run_jobs", return_value=jobs), \
+		mock.patch.object(HELPER, "failure_annotations", side_effect=fake_annotations) as reads, \
+		mock.patch.object(HELPER, "workflow_file_at_ref", side_effect=fake_file) as file_reads:
+		verdict = HELPER.classify_runner_shutdown(HELPER.SOURCE_REPO, 123, stale_workflow_head=head,
+			stale_workflow_base=base, **kwargs)
+	return verdict, reads, file_reads
+
+
+@pytest.mark.parametrize("message", [STALE_TIMEOUT, TIMEOUT])
+def test_stale_workflow_timeout_verdict_for_a_cut_off_job_on_an_old_workflow(message):
+	verdict, reads, file_reads = classify_stale(stale_jobs(), stale_annotations(message))
+	assert verdict == "stale_workflow_timeout"
+	assert reads.call_count == 2
+	assert [call.args[1] for call in file_reads.call_args_list] == [SHA, "main"]
+	assert "stale_workflow_timeout" not in HELPER.INFRA_VERDICTS
+	# Without the stale arguments (the sweep's own path) nothing changes.
+	verdict, _ = classify(stale_jobs(), stale_annotations(message))
+	assert verdict == "genuine"
+	# The abandoned switch does not gate the stale class.
+	verdict, _, _ = classify_stale(stale_jobs(), stale_annotations(message), abandoned_job_enabled=False)
+	assert verdict == "stale_workflow_timeout"
+
+
+def test_stale_workflow_timeout_falls_back_to_the_file_difference_when_limits_do_not_parse():
+	files = {SHA: (STALE_HEAD_BLOB, ""), "main": (STALE_BASE_BLOB, "jobs:\n  other:\n    timeout-minutes: 5\n")}
+	verdict, _, _ = classify_stale(stale_jobs(), stale_annotations(), files=files)
+	assert verdict == "stale_workflow_timeout"
+
+
+@pytest.mark.parametrize("case", [
+	"equal_files", "step_failed", "base_limit_not_higher", "lint_failed_elsewhere", "abandoned_mixed_in",
+	"other_job_red", "no_timeout_annotation",
+])
+def test_stale_workflow_timeout_is_not_returned_when_files_match_or_a_step_failed(case):
+	jobs, annotations, files = stale_jobs(), stale_annotations(), None
+	if case == "equal_files":
+		files = {SHA: (STALE_HEAD_BLOB, STALE_HEAD_CI), "main": (STALE_HEAD_BLOB, STALE_HEAD_CI)}
+	elif case == "step_failed":
+		jobs = stale_jobs(timeout_step_conclusion="failure")
+	elif case == "base_limit_not_higher":
+		files = {SHA: (STALE_HEAD_BLOB, STALE_HEAD_CI), "main": (STALE_BASE_BLOB, STALE_HEAD_CI + "# changed\n")}
+	elif case == "lint_failed_elsewhere":
+		jobs = stale_jobs(lint_step="Check out the PR")
+	elif case == "abandoned_mixed_in":
+		jobs.append(job("tests-hooks-and-orchestrator", 4, "cancelled"))
+		annotations[4] = [annotation(SHUTDOWN)]
+		annotations[9][0] = annotation("CI jobs that did not succeed: orchestrate-poll, tests-hooks-and-orchestrator")
+	elif case == "other_job_red":
+		jobs.append(job("tests-hooks-and-orchestrator", 4, "cancelled"))
+	elif case == "no_timeout_annotation":
+		annotations[1] = [annotation("Error: something broke")]
+	verdict, _, file_reads = classify_stale(jobs, annotations, files=files)
+	assert verdict == "genuine"
+	if case not in ("equal_files", "base_limit_not_higher"):
+		file_reads.assert_not_called()
+
+
+def test_stale_workflow_unreadable_file_is_unverified():
+	files = {SHA: (STALE_HEAD_BLOB, STALE_HEAD_CI), "main": ValueError("workflow_unreadable")}
+	verdict, _, _ = classify_stale(stale_jobs(), stale_annotations(), files=files)
+	assert verdict == "unverified"
+
+
+def test_stale_workflow_verdict_is_never_rerun_by_the_sweep():
+	lines, _, post = exercise(completed=[run(conclusion="failure")], classify="stale_workflow_timeout")
+	assert "action=skip reason=runner_shutdown_unverified" in lines[0]
+	post.assert_not_called()
+
+
+def test_workflow_file_at_ref_parser():
+	import base64
+	payload = {"sha": STALE_HEAD_BLOB, "encoding": "base64", "content": base64.b64encode(STALE_HEAD_CI.encode()).decode()}
+	with mock.patch.object(HELPER.subprocess, "run", return_value=mock.Mock(returncode=0, stdout=json.dumps(payload))) as call:
+		assert HELPER.workflow_file_at_ref("o/r", "main") == (STALE_HEAD_BLOB, STALE_HEAD_CI)
+	assert call.call_args.args[0][-1] == "repos/o/r/contents/.github/workflows/ci.yml?ref=main"
+	for bad in ({"encoding": "base64"}, {"sha": "x"}, []):
+		with mock.patch.object(HELPER.subprocess, "run", return_value=mock.Mock(returncode=0, stdout=json.dumps(bad))):
+			with pytest.raises(ValueError, match="workflow_unreadable"):
+				HELPER.workflow_file_at_ref("o/r", "main")
+	with mock.patch.object(HELPER.subprocess, "run", return_value=mock.Mock(returncode=1, stdout="")):
+		with pytest.raises(ValueError, match="workflow_unreadable"):
+			HELPER.workflow_file_at_ref("o/r", "main")
+	assert HELPER.job_timeout_minutes(STALE_HEAD_CI, "orchestrate-poll") == 20
+	assert HELPER.job_timeout_minutes(STALE_HEAD_CI, "missing") is None
+
+
+def test_job_timeout_minutes_with_matrix_step_level_limit_and_matrix_suffix():
+	# Issue #10136: a strategy/matrix block, a step-only limit, and the
+	# matrix-suffixed job name that stale_workflow_verdict strips.
+	matrix_ci = ("jobs:\n  orchestrate-poll:\n    strategy:\n      fail-fast: false\n      matrix:\n"
+		"        shard: [0, 1]\n    runs-on: ubuntu-latest\n    timeout-minutes: 25\n    steps:\n"
+		"      - run: x\n  lint:\n    timeout-minutes: 5\n")
+	assert HELPER.job_timeout_minutes(matrix_ci, "orchestrate-poll") == 25
+	assert HELPER.job_timeout_minutes(matrix_ci, "lint") == 5
+	step_only_ci = ("jobs:\n  orchestrate-poll:\n    runs-on: ubuntu-latest\n    steps:\n      - run: x\n"
+		"        timeout-minutes: 99\n  lint:\n    timeout-minutes: 5\n")
+	assert HELPER.job_timeout_minutes(step_only_ci, "orchestrate-poll") is None
+	timeout_jobs = [job("orchestrate-poll (0)", 1, "cancelled")]
+
+	def verdict_for(head_text, base_text):
+		files = {SHA: (STALE_HEAD_BLOB, head_text), "main": (STALE_BASE_BLOB, base_text)}
+		with mock.patch.object(HELPER, "workflow_file_at_ref", side_effect=lambda repo, ref: files[ref]) as reads:
+			verdict = HELPER.stale_workflow_verdict(HELPER.SOURCE_REPO, SHA, "main", timeout_jobs)
+		assert [call.args[1] for call in reads.call_args_list] == [SHA, "main"]
+		return verdict
+
+	assert verdict_for(matrix_ci, matrix_ci.replace("timeout-minutes: 25", "timeout-minutes: 30")) == "stale_workflow_timeout"
+	# Equal or lower base limits are only seen when the " (0)" suffix is removed.
+	for base_limit in (25, 20):
+		base_ci = matrix_ci.replace("timeout-minutes: 25", f"timeout-minutes: {base_limit}") + "# base\n"
+		assert verdict_for(matrix_ci, base_ci) == "genuine"
+	# Neither limit parses: the differing files decide.
+	assert verdict_for(step_only_ci, step_only_ci) == "stale_workflow_timeout"
+
+
+def test_classify_run_cli_forwards_the_stale_workflow_arguments():
+	with mock.patch.object(HELPER, "classify_runner_shutdown", return_value="stale_workflow_timeout") as classifier, \
+		contextlib.redirect_stdout(io.StringIO()) as output:
+		HELPER.classify_run_cli(["--repo", "o/r", "--run-id", "7", "--stale-workflow-head", SHA,
+			"--stale-workflow-base", "ai/issue-9"])
+	assert output.getvalue() == "stale_workflow_timeout\n"
+	assert classifier.call_args.kwargs["stale_workflow_head"] == SHA
+	assert classifier.call_args.kwargs["stale_workflow_base"] == "ai/issue-9"
+
+
+@pytest.mark.parametrize("extra", [
+	["--stale-workflow-head", "nothex"], ["--stale-workflow-base", "a..b"], ["--stale-workflow-base", "-x"],
+	["--stale-workflow-base", "a b"], ["--stale-workflow-head"],
+])
+def test_classify_run_cli_rejects_bad_stale_workflow_arguments(extra):
+	with mock.patch.object(HELPER, "classify_runner_shutdown") as classifier, \
+		contextlib.redirect_stdout(io.StringIO()) as output:
+		HELPER.classify_run_cli(["--repo", "o/r", "--run-id", "7"] + extra)
+	assert output.getvalue() == "unverified\n"
+	classifier.assert_not_called()

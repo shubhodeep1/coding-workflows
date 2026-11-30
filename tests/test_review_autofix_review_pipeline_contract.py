@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
 """Contract tests for review-pipeline plumbing in review_autofix.yml."""
 
+# The embedded shell fixtures keep tab-then-space indentation on purpose
+# (their content is the shell script under test), so E101 is exempt here.
+# ruff: noqa: E101
+
 from __future__ import annotations
 
 import contextlib
 import hashlib
-import http.client
+import http.client  # noqa: F401 -- broker tests patch http.client.HTTPSConnection
 import importlib.util
 import inspect
 import io
@@ -96,7 +100,18 @@ def test_head_gate_is_verified_and_binds_merge_status_to_evaluated_head() -> Non
 	judge_lines = judge.splitlines()
 	for index, merge_line in enumerate(judge_lines):
 		if 'if gh pr merge "${PR_NUMBER}"' in merge_line and ('--match-head-commit "${RB_JUDGED_HEAD_SHA}"' in merge_line or '"${_match_head_arg[@]}"' in merge_line):
-			assert 'review_head_gate_post_status "${REPOSITORY}" "${RB_JUDGED_HEAD_SHA}" success' in judge_lines[index - 1]
+			if merge_line.lstrip().startswith("if "):
+				assert 'review_head_gate_post_status "${REPOSITORY}" "${RB_JUDGED_HEAD_SHA}" success' in judge_lines[index - 1]
+				continue
+			# #9939: the merge_with_followup sync site is `elif gh pr merge`,
+			# preceded by the blocked-merge guard's deferral branch. The
+			# success post must still come first, within that short branch,
+			# with no other merge attempt in between.
+			window = judge_lines[max(0, index - 8):index]
+			posts = [i for i, line in enumerate(window) if 'review_head_gate_post_status "${REPOSITORY}" "${RB_JUDGED_HEAD_SHA}" success' in line]
+			assert posts, merge_line
+			assert not any("gh pr merge" in line for line in window[posts[-1] + 1:]), merge_line
+			assert any("rb_judge_sync_merge_guard" in line for line in window[posts[-1] + 1:]), merge_line
 	assert judge.index('rb_security_merge_gate; then') < judge.index('review_head_gate_post_status "${REPOSITORY}" "${RB_JUDGED_HEAD_SHA}" success')
 	manual_status = 'review_head_gate_post_status "${REPOSITORY}" "${RB_JUDGED_HEAD_SHA}" success "review-blocked judge approved"'
 	assert f'else\n        {manual_status}\n        RB_MERGE_READY_LABEL_ALLOWED="true"' in judge
@@ -7033,16 +7048,25 @@ def test_deterministic_skip_merge_integration_pr_runs_no_merge_or_label_calls() 
 			'#!/bin/sh\nprintf "%s\\n" "$*" >> "$GH_CALLS"\n'
 			'case "$*" in *check-runs*) printf \'[{"check_runs":[{"name":"lint","status":"completed","conclusion":"success","details_url":""}]}]\' ;;\n'
 			f'  *compare/*) printf \'{{"ahead_by":0,"files":[]}}\' ;;\n'
-			f'  *pulls/42*) printf \'{{"head":{{"sha":"{head_sha}"}},"base":{{"ref":"main"}}}}\' ;;\nesac\n',
+			# Open-PR guard (#10260): the PR read also carries an open, ready state.
+			f'  *pulls/42*) printf \'{{"state":"open","draft":false,"head":{{"sha":"{head_sha}"}},"base":{{"ref":"main"}}}}\' ;;\nesac\n',
 			encoding="utf-8",
 		)
 		fake_gh.chmod(0o755)
 		# The verified merge-gate helper checkout the step sources
 		# (.codex-freshness-src pinned to REVIEW_SUPPORT_SHA); without it the
 		# required-checks wait fails closed and no auto-merge is enabled.
+		# The security follow-up guard (#9671) is sourced from the same
+		# checkout and runs review_single_issue_security_pass.sh from it;
+		# without both files the step refuses the merge.
 		helper = tmp / ".codex-freshness-src"
 		(helper / "scripts").mkdir(parents=True)
-		for name in ("pr_checks_lib.sh", "gh_helpers.sh"):
+		for name in (
+			"pr_checks_lib.sh",
+			"gh_helpers.sh",
+			"review_autofix_step_det_skip_followup_guard.sh",
+			"review_single_issue_security_pass.sh",
+		):
 			(helper / "scripts" / name).write_text((REPO_ROOT / "scripts" / name).read_text(encoding="utf-8"), encoding="utf-8")
 		git_env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@example.com", GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@example.com")
 		subprocess.run(["git", "init", "-q", str(helper)], check=True, env=git_env)
@@ -7081,6 +7105,14 @@ def test_deterministic_skip_merge_integration_pr_runs_no_merge_or_label_calls() 
 				# gh cannot bind to a CI run, so the wait would time out.
 				"GITHUB_REPOSITORY": "test-owner/test-repo",
 				"AUTO_MERGE_REQUIRED_CI_CHECK": "none",
+				# Security follow-up guard (#9671): the job passes the base ref
+				# and the step the default branch; a PR into the default branch
+				# is allowed with no API call. The guard resolves its support
+				# directory from GITHUB_WORKSPACE, so pin it to this sandbox
+				# instead of the runner's checkout.
+				"PR_BASE_REF": "main",
+				"DEFAULT_BRANCH": "main",
+				"GITHUB_WORKSPACE": str(tmp),
 			})
 			result = subprocess.run(["bash", "-c", step["run"]], env=env, cwd=tmp, capture_output=True, text=True, check=False)
 			assert result.returncode == 0, result.stderr
@@ -7090,6 +7122,7 @@ def test_deterministic_skip_merge_integration_pr_runs_no_merge_or_label_calls() 
 				assert not calls, calls
 				assert f"action=refuse reason={expected_reason}" in result.stdout
 			else:
+				assert "reason=security_followup_guard_" not in result.stdout, result.stdout
 				assert [call for call in calls if call.startswith("pr merge ")] == [
 					f"pr merge 42 --repo test-owner/test-repo --squash --auto --match-head-commit {head_sha}"
 				]
@@ -7889,7 +7922,8 @@ def _run_auto_merge_helper_with_fake_gh(
 			        sys.stdout.write("")
 			        sys.exit(0)
 			    if path.endswith("/pulls/42"):
-			        sys.stdout.write(json.dumps({{"head": {{"ref": {head_ref!r}, "sha": {expected_head_sha!r}}}, "base": {{"ref": "main"}}, "body": ""}}))
+			        # Open-PR guard (#10260): an open, ready PR at the reviewed head.
+			        sys.stdout.write(json.dumps({{"state": "open", "draft": False, "head": {{"ref": {head_ref!r}, "sha": {expected_head_sha!r}}}, "base": {{"ref": "main"}}, "body": ""}}))
 			        sys.exit(0)
 			    # Merge-base freshness gate: the base did not move.
 			    if "/compare/" in path:
@@ -8261,7 +8295,9 @@ def _step_explicit_env_names(step_name: str) -> list[str]:
 def test_editor_preflight_step_wiring() -> None:
 	preflight = _step_block('"Preflight: Verify required files before reviewer invocation"')
 	editor_env = _step_explicit_env_names("Apply fixes with editor model")
-	assert editor_env == ["GH_TOKEN", "REPOSITORY", "TOOL_CALL_BUDGET_JUDGE"], editor_env
+	# GH_READ_TOKEN is the read-only job-token value for polling reads (#9888).
+	# REVIEW_CONVERGENCE_AUTOFIX_COUNT carries the review round for the convergence rule (#10056).
+	assert editor_env == ["GH_READ_TOKEN", "GH_TOKEN", "REPOSITORY", "TOOL_CALL_BUDGET_JUDGE", "REVIEW_CONVERGENCE_AUTOFIX_COUNT"], editor_env
 	editor = _step_block("Apply fixes with editor model")
 	for name in editor_env:
 		line = next(line.strip() for line in editor.splitlines() if line.strip().startswith(f"{name}:"))
@@ -9299,6 +9335,9 @@ def test_review_editor_prompt_explains_sandbox_limits() -> None:
 	assert "edit both copies in the same run so they stay byte-identical" in block
 	assert 'new ".claude/docs/" files' in block and "cannot be created" in block
 	assert "selected .claude/docs/ reference files" in apply_fixes
+	# PR #9112 / issue #9111: the editor may create or edit .github/ai/chatgpt_pool.json.
+	assert '".github/ai/chatgpt_pool.json"' in block
+	assert ".github/ai/chatgpt_pool.json when present" in apply_fixes
 	assert "`" not in block and "$" not in block and "\\" not in block
 	spec = importlib.util.spec_from_file_location("review_untrusted_workspace_test", REPO_ROOT / "scripts/review_untrusted_workspace.py")
 	assert spec is not None and spec.loader is not None
@@ -9306,6 +9345,9 @@ def test_review_editor_prompt_explains_sandbox_limits() -> None:
 	spec.loader.exec_module(workspace_module)
 	assert not workspace_module.allowed(".claude/commands/audit-plans.md")
 	assert not workspace_module.allowed(".github/ai/other.json")
+	with mock.patch.dict(os.environ):
+		os.environ.pop("REVIEW_SANDBOX_ADMIT_CHATGPT_POOL_CONFIG_ENABLED", None)
+		assert workspace_module.allowed(".github/ai/chatgpt_pool.json")
 	assert not workspace_module.allowed(".claude/hooks/pr_merge_status_guard.py")
 	assert workspace_module.allowed(".github/workflows/x.yml")
 	assert workspace_module.allowed(".claude/hooks/gh_api_write_guard.py")
@@ -9516,6 +9558,123 @@ def test_review_other_sandbox_transfer_failure_evidence() -> None:
 			assert resolver_result.returncode == 7, resolver_result.stderr
 			assert resolver_result.stderr == f"::error::Conflict resolver sandbox transfer failed; refusing to accept output.{expected}\n"
 			assert resolver_result.stdout == ("transfer_rollback_failed\n" if diagnostic == "transfer_rollback_failed" else "sandbox_transfer_failed\n")
+
+
+def _load_review_workspace_module(module_name: str):
+	spec = importlib.util.spec_from_file_location(module_name, REPO_ROOT / "scripts/review_untrusted_workspace.py")
+	assert spec is not None and spec.loader is not None
+	module = importlib.util.module_from_spec(spec)
+	spec.loader.exec_module(module)
+	return module
+
+
+def test_review_isolation_admits_chatgpt_pool_config_behind_flag() -> None:
+	"""PR #9112 / issue #9111: .github/ai/chatgpt_pool.json is admitted behind an on-by-default off switch.
+
+	No pytest fixtures: main() runs this file under plain python3 in CI.
+	"""
+	module = _load_review_workspace_module("review_workspace_chatgpt_pool_flag")
+	flag = "REVIEW_SANDBOX_ADMIT_CHATGPT_POOL_CONFIG_ENABLED"
+	assert module.CHATGPT_POOL_CONFIG_FLAG == flag
+	with mock.patch.dict(os.environ):
+		os.environ.pop(flag, None)
+		assert module.allowed(".github/ai/chatgpt_pool.json")
+		stderr = io.StringIO()
+		with contextlib.redirect_stderr(stderr):
+			for value in ("", "true", "TRUE", "True"):
+				os.environ[flag] = value
+				assert module.allowed(".github/ai/chatgpt_pool.json"), value
+				# Every other .github/ai/ path stays rejected, including a case variant.
+				assert not module.allowed(".github/ai/other.json")
+				assert not module.allowed(".github/ai/WORKFLOW.md")
+				assert not module.allowed(".github/ai/ChatGPT_pool.json")
+				assert not module.allowed(".github/ai/chatgpt_pool.json/x")
+				assert module.allowed(".github/ai/claude_engine.json")
+			for value in ("false", "False", "FALSE"):
+				os.environ[flag] = value
+				assert not module.allowed(".github/ai/chatgpt_pool.json"), value
+				assert module.allowed(".github/ai/claude_engine.json")
+				assert not module.allowed(".github/ai/other.json")
+		assert stderr.getvalue() == ""
+		module._chatgpt_pool_config_flag_warned = False
+		os.environ[flag] = "maybe"
+		stderr = io.StringIO()
+		with contextlib.redirect_stderr(stderr):
+			assert not module.allowed(".github/ai/chatgpt_pool.json")
+			assert not module.allowed(".github/ai/chatgpt_pool.json")
+		err = stderr.getvalue()
+		assert err == "::warning::REVIEW_SANDBOX_ADMIT_CHATGPT_POOL_CONFIG_ENABLED has an unrecognised value; .github/ai/chatgpt_pool.json stays out of the review sandbox\n"
+		assert "maybe" not in err
+		os.environ[flag] = " true "
+		with contextlib.redirect_stderr(io.StringIO()):
+			assert not module.allowed(".github/ai/chatgpt_pool.json")
+
+
+def test_review_isolation_transfers_new_chatgpt_pool_config() -> None:
+	"""PR #9112 / issue #9111: an editor-created or edited chatgpt_pool.json survives transfer unless the flag is false."""
+	workspace_helper = REPO_ROOT / "scripts/review_untrusted_workspace.py"
+	flag = "REVIEW_SANDBOX_ADMIT_CHATGPT_POOL_CONFIG_ENABLED"
+	# ("false", True): with the switch off, an existing host file stays out of
+	# the sandbox and is never overwritten by an editor write.
+	for flag_value, existing in ((None, False), ("false", False), (None, True), ("false", True)):
+		with tempfile.TemporaryDirectory() as td:
+			root = Path(td)
+			host = root / "host"
+			source = root / "isolated" / "source"
+			source.mkdir(parents=True)
+			(host / ".github/ai").mkdir(parents=True)
+			(host / ".github/ai/claude_engine.json").write_text("{}\n")
+			if existing:
+				(host / ".github/ai/chatgpt_pool.json").write_text('{"enabled": false}\n')
+			subprocess.run(["git", "init", "-q", str(host)], env=_git_clean_env(), check=True)
+			subprocess.run(["git", "add", ".github"], cwd=host, env=_git_clean_env(), check=True)
+			manifest = root / "isolated" / "baseline.json"
+			env = {**_git_clean_env()}
+			env.pop(flag, None)
+			if flag_value is not None:
+				env[flag] = flag_value
+
+			def run(action: str) -> subprocess.CompletedProcess[str]:
+				return subprocess.run(
+					[sys.executable, str(workspace_helper), action, str(host), str(source), str(manifest)],
+					env=env, capture_output=True, text=True, check=False,
+				)
+
+			assert run("snapshot").returncode == 0
+			assert (source / ".github/ai/chatgpt_pool.json").exists() is (existing and flag_value != "false")
+			assert run("refresh").returncode == 0
+			(source / ".github/ai/chatgpt_pool.json").write_text('{"enabled": true}\n')
+			(source / ".github/ai/other.json").write_text("{}\n")
+			result = run("transfer")
+			assert result.returncode == 0, result.stderr
+			assert not (host / ".github/ai/other.json").exists()
+			if flag_value == "false" and existing:
+				assert (host / ".github/ai/chatgpt_pool.json").read_text() == '{"enabled": false}\n'
+			elif flag_value == "false":
+				assert not (host / ".github/ai/chatgpt_pool.json").exists()
+			else:
+				assert (host / ".github/ai/chatgpt_pool.json").read_text() == '{"enabled": true}\n'
+
+
+def test_review_isolation_snapshot_logs_unrecognised_chatgpt_pool_flag() -> None:
+	"""PR #9112 / issue #9111: snapshot (whose stderr reaches the Actions log) warns on a mistyped switch."""
+	workspace_helper = REPO_ROOT / "scripts/review_untrusted_workspace.py"
+	with tempfile.TemporaryDirectory() as td:
+		root = Path(td)
+		host = root / "host"
+		(host / ".github/ai").mkdir(parents=True)
+		(host / ".github/ai/claude_engine.json").write_text("{}\n")
+		subprocess.run(["git", "init", "-q", str(host)], env=_git_clean_env(), check=True)
+		subprocess.run(["git", "add", ".github"], cwd=host, env=_git_clean_env(), check=True)
+		(root / "isolated" / "source").mkdir(parents=True)
+		env = {**_git_clean_env(), "REVIEW_SANDBOX_ADMIT_CHATGPT_POOL_CONFIG_ENABLED": "flase"}
+		result = subprocess.run(
+			[sys.executable, str(workspace_helper), "snapshot", str(host), str(root / "isolated" / "source"), str(root / "isolated" / "baseline.json")],
+			env=env, capture_output=True, text=True, check=False,
+		)
+		assert result.returncode == 0, result.stderr
+		assert "::warning::REVIEW_SANDBOX_ADMIT_CHATGPT_POOL_CONFIG_ENABLED has an unrecognised value" in result.stderr
+		assert "flase" not in result.stderr
 
 
 def test_review_isolation_traverses_only_allowed_github_directories() -> None:
@@ -9753,7 +9912,9 @@ def test_review_isolation_transfers_into_active_work_tree() -> None:
 		github_env.write_text("")
 		prepared = subprocess.run(["bash", sandbox, "prepare"], cwd=work_tree, env=env, capture_output=True, text=True, timeout=120)
 		assert prepared.returncode == 0, prepared.stdout + prepared.stderr
-		sandbox_root = github_env.read_text().split("REVIEW_SANDBOX_ROOT=", 1)[1].strip()
+		# Read only the REVIEW_SANDBOX_ROOT line: prepare appends more keys after it
+		# (REVIEW_GITHUB_AI_GRANT_PATHS_FILE since #9920).
+		sandbox_root = next(line.split("=", 1)[1].strip() for line in github_env.read_text().splitlines() if line.startswith("REVIEW_SANDBOX_ROOT="))
 		prompt = root / "prompt.txt"
 		prompt.write_text("fix it\n")
 		config = root / "config.json"
@@ -10864,7 +11025,8 @@ def test_post_sync_test_repair_skips_every_reviewer_and_editor_step() -> None:
 	raw = WORKFLOW.read_text(encoding="utf-8")
 	pre_review = [line for line in raw.splitlines() if "env.AUTOFIX_PRE_REVIEW_RESOLVE != 'true'" in line]
 	# 19 since #8427 P3: the switch-gated done-check prepare and label steps.
-	assert len(pre_review) == 19, len(pre_review)
+	# 21 since #9052: the review findings record write and upload steps.
+	assert len(pre_review) == 21, len(pre_review)
 	for line in pre_review:
 		assert line.lstrip().startswith("if: "), line
 		assert _POST_SYNC_REPAIR_SKIP_CLAUSE in line, line
@@ -10886,7 +11048,7 @@ def test_post_sync_test_repair_skips_every_reviewer_and_editor_step() -> None:
 		"Telegram success",
 	):
 		assert _POST_SYNC_REPAIR_SKIP_CLAUSE in _step_block(name), name
-	assert raw.count(_POST_SYNC_REPAIR_SKIP_CLAUSE) == 28
+	assert raw.count(_POST_SYNC_REPAIR_SKIP_CLAUSE) == 30
 
 
 def test_post_sync_test_repair_commit_is_pushed() -> None:
@@ -10908,7 +11070,9 @@ def test_post_sync_test_repair_step_follows_the_topology_gate() -> None:
 	following = raw[topology + 1:step]
 	assert following.count("      - name: ") == 0
 	block = raw[step:reviewers]
-	assert "if: inputs.post_sync_test_repair && startsWith(env.TARGET_BRANCH, 'orchestrator/project-') && env.CAN_PUSH == 'true'" in block
+	# Widened for the final-CI repair (final-ci-failure-ci-fix plan, Phase 2).
+	assert ("if: ((inputs.post_sync_test_repair && startsWith(env.TARGET_BRANCH, 'orchestrator/project-')) "
+		"|| needs.gate.outputs.final_ci_repair == 'true') && env.CAN_PUSH == 'true'") in block
 	assert "continue-on-error: true" in block
 	assert "PREPUSH_TEST_GATE_STEP_MODE: integration" in block
 	assert "POST_SYNC_TEST_REPAIR: ${{ inputs.post_sync_test_repair }}" in block
@@ -10945,7 +11109,12 @@ def test_post_sync_test_repair_input_is_declared_on_both_triggers_and_the_templa
 
 
 def test_post_sync_test_repair_keeps_review_autofix_well_under_the_size_guard() -> None:
-	assert WORKFLOW.stat().st_size < 430_000, WORKFLOW.stat().st_size
+	# One shared ceiling with scripts/ci_budget_watch.py, so the watcher warns
+	# before this test fails (#10166).
+	sys.path.insert(0, str(REPO_ROOT / "scripts"))
+	from ci_budget_watch import WORKFLOW_TEST_CEILING_BYTES
+
+	assert WORKFLOW.stat().st_size < WORKFLOW_TEST_CEILING_BYTES, WORKFLOW.stat().st_size
 
 
 def test_post_sync_test_repair_step_script_mode_and_resolver_hand_off() -> None:
@@ -10973,6 +11142,570 @@ def test_review_collect_pr_metadata_does_not_shadow_shared_gh_retry() -> None:
 	assert commands, "expected gh_retry_to_file call sites in the helper"
 	assert all(command == "gh" for command in commands), commands
 	assert 'source "${SCRIPT_DIR}/gh_helpers.sh"' in text
+
+
+# --- Repeated reviewer failure stops the retry loop (issue #9533) ---------
+
+_RRF_REPO_ROOT = Path(__file__).resolve().parents[1]
+_RRF_POST_SUMMARY = _RRF_REPO_ROOT / "scripts" / "review_autofix_step_post_editor_summary.sh"
+_RRF_FAILURE_COMMENT = _RRF_REPO_ROOT / "scripts" / "review_autofix_step_failure_comment.sh"
+_RRF_HEAL_PY = _RRF_REPO_ROOT / "scripts" / "workflow_failure_heal.py"
+_RRF_HEAD = "a" * 40
+_RRF_CRASH = "/home/runner/work/_temp/support/scripts/render_prompt.sh: line 306: 1abc: invalid variable name\n"
+_RRF_FAKE_GH_HELPERS = '''gh_retry() {
+  local arg
+  for arg in "$@"; do
+    case "${arg}" in body=*) printf '%s' "${arg#body=}" > "${FAKE_GH_BODY_FILE}" ;; esac
+  done
+  return 0
+}
+'''
+
+
+def _rrf_run(tmp_path: Path, script: Path, extra_env: dict[str, str]) -> tuple[subprocess.CompletedProcess[str], str, str]:
+	support_dir = tmp_path / "support"
+	support_dir.mkdir(exist_ok=True)
+	(support_dir / "gh_helpers.sh").write_text(_RRF_FAKE_GH_HELPERS, encoding="utf-8")
+	runtime_dir = tmp_path / "runtime"
+	runtime_dir.mkdir(exist_ok=True)
+	(runtime_dir / "reviewers_stage_stderr.txt").write_text("starting reviewers\n" + _RRF_CRASH, encoding="utf-8")
+	summary_file = tmp_path / "editor_summary.txt"
+	summary_file.write_text("", encoding="utf-8")
+	github_env = tmp_path / "github_env"
+	github_env.write_text("", encoding="utf-8")
+	body_file = tmp_path / "posted_body.txt"
+	body_file.unlink(missing_ok=True)
+	env = {
+		"PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+		"HOME": str(tmp_path),
+		"PYTHONDONTWRITEBYTECODE": "1",
+		"FAKE_GH_BODY_FILE": str(body_file),
+		"SUPPORT_SCRIPTS_DIR": str(support_dir),
+		"RUNTIME_DIR": str(runtime_dir),
+		"EDITOR_SUMMARY_FILE": str(summary_file),
+		"COMMITTED_FILES_FILE": str(tmp_path / "missing_committed.txt"),
+		"PR_EDITOR_COMMENT_FILE": str(tmp_path / "pr_editor_comment.txt"),
+		"GITHUB_ENV": str(github_env),
+		"PR_NUMBER": "9356",
+		"REPOSITORY": "owner/repo",
+		"AUTOFIX_STEP_REPOSITORY": "owner/repo",
+		"AUTOFIX_STEP_SERVER_URL": "https://github.com",
+		"AUTOFIX_STEP_RUN_ID": "4242",
+		"GITHUB_RUN_ID": "4242",
+		"AUTOFIX_FAILURE_HEAD_SHA": _RRF_HEAD,
+		"REVIEW_SUPPORT_SHA": "1" * 40,
+		"AUTOFIX_FAILURE_HEAL_PY": str(_RRF_HEAL_PY),
+		"REVIEWERS_STEP_OUTCOME": "failure",
+		"REVIEW_FAILURE_RUN_URL": "https://github.com/owner/repo/actions/runs/4242",
+		**extra_env,
+	}
+	result = subprocess.run(["bash", str(script)], capture_output=True, text=True, env=env, timeout=120)
+	body = body_file.read_text(encoding="utf-8") if body_file.exists() else ""
+	return result, body, github_env.read_text(encoding="utf-8")
+
+
+def _rrf_first_failure_fp(tmp_path: Path) -> str:
+	result, body, github_env = _rrf_run(tmp_path, _RRF_POST_SUMMARY, {})
+	assert result.returncode == 1, result.stdout + result.stderr
+	assert "**AI review/autofix produced no output — will retry**" in body
+	assert "AUTOFIX_EDITOR_EMPTY_NOOP=true" in github_env
+	assert "AUTOFIX_REVIEWERS_FAILED_REPEATED" not in github_env
+	# Specification item 3: the crash line is named.
+	assert "**First error:** `render_prompt.sh: line 306: 1abc: invalid variable name`" in body
+	match = re.search(r"<!-- review-autofix-failure:v1 head=" + _RRF_HEAD + r" reason=reviewers_failed fp=([0-9a-f]{64}) ", body)
+	assert match, body
+	return match.group(1)
+
+
+def _rrf_gate_env(fp: str, *, head: str = _RRF_HEAD, count: str = "1", reason: str = "reviewers_failed") -> dict[str, str]:
+	return {
+		"GATE_FINGERPRINT_CAP_FP": fp,
+		"GATE_FINGERPRINT_CAP_REASON": reason,
+		"GATE_FINGERPRINT_CAP_COUNT": count,
+		"GATE_HEAD_SHA_FOR_FINGERPRINT": head,
+	}
+
+
+def test_second_same_head_same_fp_reviewers_failed_blocks_instead_of_retrying(tmp_path: Path) -> None:
+	fp = _rrf_first_failure_fp(tmp_path)
+	result, body, github_env = _rrf_run(tmp_path, _RRF_POST_SUMMARY, _rrf_gate_env(fp))
+	assert result.returncode == 1, result.stdout + result.stderr
+	assert body == "", "no 'will retry' comment on a repeated reviewer failure"
+	assert "AUTOFIX_EDITOR_EMPTY_NOOP=true" not in github_env
+	assert "AUTOFIX_REVIEWERS_FAILED=true" in github_env
+	assert "AUTOFIX_REVIEWERS_FAILED_REPEATED=true" in github_env
+	assert "AUTOFIX_REVIEWERS_FAILED_REPEATED_COUNT=2" in github_env
+	assert f"AUTOFIX_REVIEWERS_FAILED_REPEATED_FP={fp}" in github_env
+	assert f"AUTOFIX_REVIEWERS_FAILED_REPEATED pr=9356 head={_RRF_HEAD} fp={fp} count=2 max=2" in result.stdout
+
+
+@pytest.mark.parametrize("variant", ["other_fp", "other_head", "other_reason", "no_prior", "cap_disabled"])
+def test_reviewers_failed_with_a_different_fp_or_head_still_retries(tmp_path: Path, variant: str) -> None:
+	fp = _rrf_first_failure_fp(tmp_path)
+	env = {
+		"other_fp": _rrf_gate_env("e" * 64),
+		"other_head": _rrf_gate_env(fp, head="b" * 40),
+		"other_reason": _rrf_gate_env(fp, reason="editor_empty_noop"),
+		"no_prior": _rrf_gate_env(fp, count="0"),
+		"cap_disabled": {**_rrf_gate_env(fp), "REVIEW_FAILURE_FINGERPRINT_CAP_ENABLED": "false"},
+	}[variant]
+	result, body, github_env = _rrf_run(tmp_path, _RRF_POST_SUMMARY, env)
+	assert result.returncode == 1
+	assert "**AI review/autofix produced no output — will retry**" in body, variant
+	assert "AUTOFIX_EDITOR_EMPTY_NOOP=true" in github_env
+	assert "AUTOFIX_REVIEWERS_FAILED_REPEATED" not in github_env
+
+
+def test_repeated_reviewer_failure_comment_names_fingerprint_and_first_error(tmp_path: Path) -> None:
+	fp = "c" * 64
+	result, body, _github_env = _rrf_run(tmp_path, _RRF_FAILURE_COMMENT, {
+		"AUTOFIX_REVIEWERS_FAILED_REPEATED": "true",
+		"AUTOFIX_REVIEWERS_FAILED_REPEATED_COUNT": "2",
+		"AUTOFIX_REVIEWERS_FAILED_REPEATED_FP": fp,
+		"AUTOFIX_FAILED_STEP": "Run reviewer models",
+		"AUTOFIX_FAILURE_FIRST_ERROR": "render_prompt.sh: line 306: 1abc: invalid variable name",
+		"AUTOFIX_FAILURE_MARKER": f"<!-- review-autofix-failure:v1 head={_RRF_HEAD} reason=reviewers_failed fp={fp} degraded=0 run=4242 -->",
+	})
+	assert result.returncode == 0, result.stderr
+	assert f"**Repeated reviewer failure:** this head failed 2 times with fingerprint `{fp[:16]}` (reason `reviewers_failed`), so the review is not retried." in body
+	assert "**First error:** `render_prompt.sh: line 306: 1abc: invalid variable name`" in body
+	assert body.rstrip().endswith(f"fp={fp} degraded=0 run=4242 -->")
+	plain, plain_body, _ = _rrf_run(tmp_path, _RRF_FAILURE_COMMENT, {})
+	assert plain.returncode == 0 and "Repeated reviewer failure" not in plain_body
+
+
+def test_repeated_reviewer_failure_workflow_wiring() -> None:
+	reviewers = _step_block("Run reviewer models")
+	assert 'bash "${SUPPORT_SCRIPTS_DIR}/review_run_reviewers.sh" 2> >(tee -a "${RUNTIME_DIR:-/tmp}/reviewers_stage_stderr.txt" >&2) || reviewers_rc=$?' in reviewers
+	post_summary = _step_block("Post editor summary comment")
+	for line in (
+		"GATE_FINGERPRINT_CAP_FP: ${{ needs.gate.outputs.fingerprint_cap_fp }}",
+		"GATE_FINGERPRINT_CAP_REASON: ${{ needs.gate.outputs.fingerprint_cap_reason }}",
+		"GATE_FINGERPRINT_CAP_COUNT: ${{ needs.gate.outputs.fingerprint_cap_count }}",
+		"GATE_HEAD_SHA_FOR_FINGERPRINT: ${{ needs.gate.outputs.head_sha }}",
+		"REVIEW_FAILURE_FINGERPRINT_MAX_IDENTICAL_REVIEWERS_FAILED: ${{ vars.REVIEW_FAILURE_FINGERPRINT_MAX_IDENTICAL_REVIEWERS_FAILED || '2' }}",
+	):
+		assert line in post_summary, line
+	assert "REVIEW_FAILURE_FINGERPRINT_MAX_IDENTICAL_REVIEWERS_FAILED: ${{ vars.REVIEW_FAILURE_FINGERPRINT_MAX_IDENTICAL_REVIEWERS_FAILED || '2' }}" in _step_block("Evaluate review gate")
+	# The base-sync carry kill switch reaches every security-pass step. The
+	# fourth copy is the deterministic-skip-merge "Mark PR review-skipped ..."
+	# step, which runs the same pass inline after a merge-base update
+	# (merge-lease Phase 4, #10198, _pr_base_sync_inline_merge).
+	workflow_text = (_RRF_REPO_ROOT / ".github" / "workflows" / "review_autofix.yml").read_text(encoding="utf-8")
+	assert workflow_text.count("SECURITY_PASS_BASE_SYNC_CARRY_ENABLED: ${{ vars.SECURITY_PASS_BASE_SYNC_CARRY_ENABLED || 'true' }}") == 4
+
+
+_RRF_MARK_BLOCKED = _RRF_REPO_ROOT / "scripts" / "review_autofix_step_mark_review_blocked_workflow_failure.sh"
+
+
+@pytest.mark.parametrize("variant", ["fallback_issue", "issueless", "not_repeated"])
+def test_repeated_reviewer_failure_labels_fallback_issue_before_the_pr(tmp_path: Path, variant: str) -> None:
+	# Issue #9533: the PR itself is labelled only when no issue is found by
+	# closingIssuesReferences, the fallback numbers or the PR title/body.
+	support_dir = tmp_path / "support"
+	support_dir.mkdir()
+	calls_file = tmp_path / "gh_calls.txt"
+	(support_dir / "gh_helpers.sh").write_text('gh_retry() { printf \'%s\\n\' "$*" >> "${FAKE_GH_CALLS}"; return 0; }\n', encoding="utf-8")
+	pr_meta = tmp_path / "pr_meta.json"
+	pr_meta.write_text(json.dumps({"title": "t", "body": "no refs"}), encoding="utf-8")
+	env = {
+		"PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+		"HOME": str(tmp_path),
+		"FAKE_GH_CALLS": str(calls_file),
+		"SUPPORT_SCRIPTS_DIR": str(support_dir),
+		"REPOSITORY": "owner/repo",
+		"PR_NUMBER": "9356",
+		"PR_META_FILE": str(pr_meta),
+		"LINKED_ISSUES_JSON": "[]",
+		"LINKED_ISSUE_FALLBACK_NUMBERS_JSON": "[77]" if variant == "fallback_issue" else "[]",
+		"AUTOFIX_REVIEWERS_FAILED_REPEATED": "false" if variant == "not_repeated" else "true",
+	}
+	result = subprocess.run(["bash", str(_RRF_MARK_BLOCKED)], capture_output=True, text=True, env=env, timeout=60, check=False)
+	assert result.returncode == 0, result.stdout + result.stderr
+	calls = calls_file.read_text(encoding="utf-8") if calls_file.exists() else ""
+	if variant == "fallback_issue":
+		assert "repos/owner/repo/issues/77/labels" in calls
+		assert "issues/9356/labels" not in calls
+	elif variant == "issueless":
+		assert "repos/owner/repo/issues/9356/labels" in calls
+	else:
+		assert "/labels" not in calls
+		assert "No linked issues found for PR #9356" in result.stdout
+
+
+# ── Review convergence rule (issue #10056) ─────────────────────────
+
+_CONV_POST_SUMMARY = REPO_ROOT / "scripts" / "review_autofix_step_post_editor_summary.sh"
+_CONV_RB_JUDGE = REPO_ROOT / "scripts" / "review_rb_judge.sh"
+_CONV_CONSOLIDATOR_PROMPT = REPO_ROOT / "prompts" / "review-consolidator.txt"
+
+
+def test_review_convergence_workflow_env_defaults() -> None:
+	text = WORKFLOW.read_text(encoding="utf-8")
+	assert "      REVIEW_CONVERGENCE_ENABLED: ${{ vars.REVIEW_CONVERGENCE_ENABLED || 'true' }}\n" in text
+	assert "      REVIEW_CONVERGENCE_FROM_ROUND: ${{ vars.REVIEW_CONVERGENCE_FROM_ROUND || '3' }}\n" in text
+	assert "      REVIEW_CONVERGENCE_MIN_REVIEWERS: ${{ vars.REVIEW_CONVERGENCE_MIN_REVIEWERS || '2' }}\n" in text
+	step_start = text.index("      - name: Apply fixes with editor model\n")
+	step_end = text.index("\n      - name: ", step_start + 10)
+	step = text[step_start:step_end]
+	assert "          REVIEW_CONVERGENCE_AUTOFIX_COUNT: ${{ steps.retrigger_guard.outputs.autofix_iteration }}\n" in step
+	# The editor preflight mirrors the editor step's explicit env entries.
+	preflight_start = text.index('      - name: "Preflight: Verify required files before reviewer invocation"\n')
+	preflight_end = text.index("\n      - name: ", preflight_start + 10)
+	preflight = text[preflight_start:preflight_end]
+	assert "          REVIEW_CONVERGENCE_AUTOFIX_COUNT: ${{ steps.retrigger_guard.outputs.autofix_iteration }}\n" in preflight
+	assert "REVIEW_CONVERGENCE_AUTOFIX_COUNT" not in text.replace(step, "").replace(preflight, "")
+
+
+def _conv_render_editor_fragment(tmp_path: Path, advisory: str, enabled: str | None = None) -> str:
+	source = APPLY_FIXES.read_text(encoding="utf-8")
+	block_match = re.search(
+		r"^=== END \$\{RUNTIME_DIR\}/floor_tags\.txt ===\$\(if \[ -s \"\$\{RUNTIME_DIR\}/review_convergence_advisory\.txt\" \]; then\n.*?^fi\)\n",
+		source,
+		re.S | re.M,
+	)
+	directive_match = re.search(
+		r"^Treat \$\{RUNTIME_DIR\}/floor_tags\.txt as non-skippable floor findings.*?^fi\)\n",
+		source,
+		re.S | re.M,
+	)
+	assert block_match and directive_match
+	runtime_dir = tmp_path / "rt"
+	runtime_dir.mkdir(exist_ok=True)
+	(runtime_dir / "review_convergence_advisory.txt").write_text(advisory, encoding="utf-8")
+	script = (
+		f"RUNTIME_DIR={runtime_dir}\n"
+		"_embed_input_file() { cat \"$1\"; }\n"
+		"cat <<__EDITOR_PROMPT__\n"
+		+ block_match.group(0)
+		+ directive_match.group(0)
+		+ "END\n__EDITOR_PROMPT__\n"
+	)
+	env = {k: v for k, v in os.environ.items() if k != "REVIEW_CONVERGENCE_ENABLED"}
+	if enabled is not None:
+		env["REVIEW_CONVERGENCE_ENABLED"] = enabled
+	result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env, timeout=30, check=False)
+	assert result.returncode == 0, result.stderr
+	return result.stdout
+
+
+def test_review_convergence_editor_prompt_only_when_advisory_present(tmp_path: Path) -> None:
+	empty = _conv_render_editor_fragment(tmp_path, "")
+	assert "review_convergence_advisory.txt" not in empty
+	assert "REVIEW CONVERGENCE" not in empty
+	assert empty.endswith("floor_tags.txt ===\nTreat " + str(tmp_path / "rt") + "/floor_tags.txt as non-skippable floor findings that must be addressed or explicitly rejected with reason.\nEND\n")
+	rendered = _conv_render_editor_fragment(
+		tmp_path, "001\tsrc/a.py:2\tCORRECTNESS & LOGIC\thigh\talpha\t3\tsummary\n"
+	)
+	assert "(not blocking this round; one reviewer) ===" in rendered
+	assert "001\tsrc/a.py:2\tCORRECTNESS & LOGIC" in rendered
+	assert "`not blocking: one reviewer (convergence round 3)`" in rendered
+	assert "`=== ADVISORY ISSUE` stub" in rendered
+	assert "Make no edits for them." in rendered
+	# A CI failure on the head always blocks, in every round (#10056).
+	assert "This never applies to a failure listed in the CI / lint check-run snapshot: a CI failure on the head always blocks" in rendered
+
+
+def test_review_convergence_editor_prompt_on_resume_from_stubs(tmp_path: Path) -> None:
+	# A same-head resume restores the stubbed review_issues.txt without the
+	# advisory TSV; the directive still renders, with the round from the stub.
+	(tmp_path / "rt").mkdir()
+	(tmp_path / "rt" / "review_issues.txt").write_text(
+		"=== ADVISORY ISSUE 001 ===\nFILE: src/a.py\nCLASSIFICATION: advisory-lone\nCONVERGENCE_ROUND: 4\n"
+		"SUMMARY: x\n=== END ADVISORY ISSUE 001 ===\n",
+		encoding="utf-8",
+	)
+	rendered = _conv_render_editor_fragment(tmp_path, "")
+	assert "(not blocking this round; one reviewer) ===" not in rendered
+	assert "`not blocking: one reviewer (convergence round 4)`" in rendered
+	assert "a CI failure on the head always blocks" in rendered
+	# With the kill switch off, stubs restored from an earlier enabled run
+	# never render the directive, so the editor prompt is the previous one.
+	for off in ("false", "FALSE", "0", "off", "no"):
+		disabled = _conv_render_editor_fragment(tmp_path, "", enabled=off)
+		assert "REVIEW CONVERGENCE" not in disabled, off
+		assert disabled.endswith("/floor_tags.txt as non-skippable floor findings that must be addressed or explicitly rejected with reason.\nEND\n")
+	assert "REVIEW CONVERGENCE" in _conv_render_editor_fragment(tmp_path, "", enabled="true")
+
+
+def test_review_convergence_post_editor_summary_section(tmp_path: Path) -> None:
+	source = _CONV_POST_SUMMARY.read_text(encoding="utf-8")
+	start = source.index("# Review convergence rule (issue #10056).")
+	end = source.index("type gh_retry >/dev/null 2>&1 || gh_retry() { \"$@\"; }", start)
+	block = source[start:end]
+	runtime_dir = tmp_path / "rt"
+	runtime_dir.mkdir()
+	comment = tmp_path / "comment.md"
+	comment.write_text("AI autofix editor summary\n", encoding="utf-8")
+	(runtime_dir / "review_convergence_advisory.txt").write_text(
+		"001\tsrc/a.py:2\tCORRECTNESS & LOGIC\thigh\talpha\t3\tbad `code` @team <!-- x -->\n", encoding="utf-8"
+	)
+	env = {"PATH": os.environ.get("PATH", ""), "RUNTIME_DIR": str(runtime_dir), "PR_EDITOR_COMMENT_FILE": str(comment)}
+	result = subprocess.run(["bash", "-c", "set -euo pipefail\n" + block], capture_output=True, text=True, env=env, timeout=30, check=False)
+	assert result.returncode == 0, result.stderr
+	body = comment.read_text(encoding="utf-8")
+	assert "### Not blocking (one reviewer)" in body
+	bullet = [line for line in body.splitlines() if line.startswith("- `src/a.py:2`")]
+	assert bullet == ["- `src/a.py:2` (CORRECTNESS & LOGIC, high) — raised by alpha in round 3: bad code team !-- x --"]
+	(runtime_dir / "review_convergence_advisory.txt").write_text("", encoding="utf-8")
+	comment.write_text("AI autofix editor summary\n", encoding="utf-8")
+	result = subprocess.run(["bash", "-c", "set -euo pipefail\n" + block], capture_output=True, text=True, env=env, timeout=30, check=False)
+	assert result.returncode == 0, result.stderr
+	assert comment.read_text(encoding="utf-8") == "AI autofix editor summary\n"
+	# Rows past the 50-row cap are counted, never dropped silently, and
+	# markdown link characters are stripped.
+	(runtime_dir / "review_convergence_advisory.txt").write_text(
+		"".join(f"{i:03d}\tsrc/a.py:{i}\tCORRECTNESS & LOGIC\thigh\talpha\t3\tsee [x](https://e.invalid)\n" for i in range(1, 54)),
+		encoding="utf-8",
+	)
+	result = subprocess.run(["bash", "-c", "set -euo pipefail\n" + block], capture_output=True, text=True, env=env, timeout=30, check=False)
+	assert result.returncode == 0, result.stderr
+	body = comment.read_text(encoding="utf-8")
+	assert len([line for line in body.splitlines() if line.startswith("- `src/a.py:")]) == 50
+	assert "- ... and 3 more not shown here (see the review ledger)" in body
+	# URL schemes and # are stripped too, so no autolink or cross-reference.
+	assert "[x](" not in body and "https://" not in body and "see e.invalid" in body
+
+
+def test_review_convergence_post_editor_summary_from_resumed_stubs(tmp_path: Path) -> None:
+	# A same-head resume restores the stubbed review_issues.txt without the
+	# advisory TSV; the section is rebuilt from the stubs, and the kill
+	# switch off renders nothing.
+	source = _CONV_POST_SUMMARY.read_text(encoding="utf-8")
+	start = source.index("# Review convergence rule (issue #10056).")
+	end = source.index("type gh_retry >/dev/null 2>&1 || gh_retry() { \"$@\"; }", start)
+	block = source[start:end]
+	runtime_dir = tmp_path / "rt"
+	runtime_dir.mkdir()
+	(runtime_dir / "review_issues.txt").write_text(
+		"=== ISSUE 002 ===\nFILE: src/b.py\nLINES: 5\nCLASSIFICATION: must-fix\n=== END ISSUE 002 ===\n\n"
+		"=== ADVISORY ISSUE 001 ===\nFILE: src/a.py\nLINES: 7-9\nLENS: CORRECTNESS & LOGIC\nSEVERITY: high\n"
+		"FLAGGED_BY: alpha\nCLASSIFICATION: advisory-lone\nCONVERGENCE_PRIOR_CLASSIFICATION: must-fix\n"
+		"CONVERGENCE_REVIEWERS: alpha\nCONVERGENCE_ROUND: 4\nSUMMARY: see #12 at https://e.invalid @x\n"
+		"=== END ADVISORY ISSUE 001 ===\n",
+		encoding="utf-8",
+	)
+	comment = tmp_path / "comment.md"
+	tmp_dir = tmp_path / "tmp"
+	tmp_dir.mkdir()
+	for enabled, expected in (
+		("true", ["- `src/a.py:7-9` (CORRECTNESS & LOGIC, high) — raised by alpha in round 4: see 12 at e.invalid x"]),
+		("false", []),
+	):
+		comment.write_text("AI autofix editor summary\n", encoding="utf-8")
+		env = {
+			"PATH": os.environ.get("PATH", ""),
+			"RUNTIME_DIR": str(runtime_dir),
+			"PR_EDITOR_COMMENT_FILE": str(comment),
+			"REVIEW_CONVERGENCE_ENABLED": enabled,
+			"TMPDIR": str(tmp_dir),
+		}
+		result = subprocess.run(["bash", "-c", "set -euo pipefail\n" + block], capture_output=True, text=True, env=env, timeout=30, check=False)
+		assert result.returncode == 0, result.stderr
+		body = comment.read_text(encoding="utf-8")
+		assert [line for line in body.splitlines() if line.startswith("- `")] == expected, body
+		assert ("### Not blocking (one reviewer)" in body) == bool(expected)
+		# The temporary TSV built from the stubs is removed.
+		assert list(tmp_dir.iterdir()) == []
+
+
+def test_review_convergence_rb_judge_notes(tmp_path: Path) -> None:
+	source = _CONV_RB_JUDGE.read_text(encoding="utf-8")
+	flag_fn = re.search(r"^flag_enabled\(\) \{\n.*?^\}\n", source, re.S | re.M).group(0)
+	render_fn = re.search(r"^render_review_rb_convergence_advisory_file\(\) \{\n.*?^\}\n", source, re.S | re.M).group(0)
+	ledger = tmp_path / "ledger.txt"
+	ledger.write_text(
+		"=== LEDGER v1 ===\nPR_NUMBER: 1\nFIRST_SEEN_ITERATION: 1\nLAST_UPDATED_ITERATION: 1\n=== END HEADER ===\n\n"
+		"=== ENTRY iss_a ===\nFILE: src/a.py\nLINES: 2\nLENS: CORRECTNESS & LOGIC\nSEVERITY: high\nSTATUS: NEW\n"
+		"FIRST_SEEN_ITERATION: 1\nLAST_SEEN_ITERATION: 1\nPERSIST_COUNT: 1\nCONVERGENCE: advisory-lone\n"
+		"CONVERGENCE_ROUND: 3\nCONVERGENCE_REVIEWERS: alpha\nEDITOR_OUTCOMES:\n=== END ENTRY ===\n\n"
+		"=== ENTRY iss_b ===\nFILE: src/b.py\nLINES: 9\nLENS: SECURITY & INPUT VALIDATION\nSEVERITY: high\nSTATUS: NEW\n"
+		"FIRST_SEEN_ITERATION: 1\nLAST_SEEN_ITERATION: 1\nPERSIST_COUNT: 1\nEDITOR_OUTCOMES:\n=== END ENTRY ===\n",
+		encoding="utf-8",
+	)
+	out = tmp_path / "out.txt"
+	for enabled, expected in (
+		("true", "issue_id=iss_a; file=src/a.py; lines=2; lens=CORRECTNESS & LOGIC; severity=high; status=NEW; reviewers=alpha; round=3\n"),
+		("false", ""),
+	):
+		env = {"PATH": os.environ.get("PATH", ""), "REVIEW_CONVERGENCE_ENABLED": enabled}
+		script = flag_fn + render_fn + f'render_review_rb_convergence_advisory_file "{ledger}" "{out}"\n'
+		result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env, timeout=30, check=False)
+		assert result.returncode == 0, result.stderr
+		assert out.read_text(encoding="utf-8") == expected
+	assert "REVIEW_LEDGER_REREVIEW_ENABLED" not in render_fn
+	embed = source[source.index('echo "=== BEGIN CONVERGENCE ADVISORY NOTES ==="'):source.index('echo "=== END CONVERGENCE ADVISORY NOTES ==="')]
+	assert "printf 'UNTRUSTED_DATA: %s\\n' \"${line}\"" in embed
+	assert '"${RB_JUDGE_CONVERGENCE_ADVISORY_MAX_BYTES}"' in embed
+	assert "RB_JUDGE_CONVERGENCE_ADVISORY_MAX_BYTES=20000" in source
+	assert '"${RB_JUDGE_CONVERGENCE_ADVISORY_FILE:-}"' in source  # removed by the EXIT trap
+	judge_prompt = (REPO_ROOT / "prompts" / "mode-judge-review-blocked.txt").read_text(encoding="utf-8")
+	assert "`=== BEGIN CONVERGENCE ADVISORY NOTES ===`" in judge_prompt
+
+
+def test_review_convergence_rb_judge_notes_with_ledger_off(tmp_path: Path) -> None:
+	# With REVIEW_LEDGER_ENABLED=0 the ledger file is never written, but the
+	# classifier still writes this run's advisory TSV; the judge notes come
+	# from it so a lone finding still reaches the judge (#10056).
+	source = _CONV_RB_JUDGE.read_text(encoding="utf-8")
+	flag_fn = re.search(r"^flag_enabled\(\) \{\n.*?^\}\n", source, re.S | re.M).group(0)
+	render_fn = re.search(r"^render_review_rb_convergence_advisory_file\(\) \{\n.*?^\}\n", source, re.S | re.M).group(0)
+	runtime_dir = tmp_path / "rt"
+	runtime_dir.mkdir()
+	(runtime_dir / "review_convergence_advisory.txt").write_text(
+		"001\tsrc/a.py:7-9\tCORRECTNESS & LOGIC\thigh\talpha\t3\tsummary; text\n", encoding="utf-8"
+	)
+	out = tmp_path / "out.txt"
+	for enabled, expected in (
+		("true", "issue_id=001; file=src/a.py; lines=7-9; lens=CORRECTNESS & LOGIC; severity=high; status=advisory-lone; reviewers=alpha; round=3\n"),
+		("false", ""),
+	):
+		env = {
+			"PATH": os.environ.get("PATH", ""),
+			"REVIEW_CONVERGENCE_ENABLED": enabled,
+			"REVIEW_LEDGER_ENABLED": "0",
+			"RUNTIME_DIR": str(runtime_dir),
+		}
+		script = flag_fn + render_fn + f'render_review_rb_convergence_advisory_file "{tmp_path / "missing-ledger.txt"}" "{out}"\n'
+		result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env, timeout=30, check=False)
+		assert result.returncode == 0, result.stderr
+		assert out.read_text(encoding="utf-8") == expected
+
+
+def test_review_convergence_rb_judge_notes_with_ledger_off_from_resumed_stubs(tmp_path: Path) -> None:
+	# A same-head resume restores the stubbed review_issues.txt without the
+	# advisory TSV; with the ledger off the judge notes are rebuilt from the
+	# `=== ADVISORY ISSUE` stubs, so a lone finding still reaches the judge.
+	source = _CONV_RB_JUDGE.read_text(encoding="utf-8")
+	flag_fn = re.search(r"^flag_enabled\(\) \{\n.*?^\}\n", source, re.S | re.M).group(0)
+	render_fn = re.search(r"^render_review_rb_convergence_advisory_file\(\) \{\n.*?^\}\n", source, re.S | re.M).group(0)
+	runtime_dir = tmp_path / "rt"
+	runtime_dir.mkdir()
+	(runtime_dir / "review_issues.txt").write_text(
+		"=== ISSUE 002 ===\nFILE: src/b.py\nLINES: 5\nCLASSIFICATION: must-fix\n=== END ISSUE 002 ===\n\n"
+		"=== ADVISORY ISSUE 001 ===\nFILE: src/a.py\nLINES: 7-9\nLENS: CORRECTNESS & LOGIC\nSEVERITY: high\n"
+		"FLAGGED_BY: alpha\nCLASSIFICATION: advisory-lone\nCONVERGENCE_PRIOR_CLASSIFICATION: must-fix\n"
+		"CONVERGENCE_REVIEWERS: alpha\nCONVERGENCE_ROUND: 4\nSUMMARY: x; y\n=== END ADVISORY ISSUE 001 ===\n",
+		encoding="utf-8",
+	)
+	out = tmp_path / "out.txt"
+	for enabled, expected in (
+		("true", "issue_id=001; file=src/a.py; lines=7-9; lens=CORRECTNESS & LOGIC; severity=high; status=advisory-lone; reviewers=alpha; round=4\n"),
+		("false", ""),
+	):
+		env = {
+			"PATH": os.environ.get("PATH", ""),
+			"REVIEW_CONVERGENCE_ENABLED": enabled,
+			"REVIEW_LEDGER_ENABLED": "0",
+			"RUNTIME_DIR": str(runtime_dir),
+		}
+		script = flag_fn + render_fn + f'render_review_rb_convergence_advisory_file "{tmp_path / "missing-ledger.txt"}" "{out}"\n'
+		result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env, timeout=30, check=False)
+		assert result.returncode == 0, result.stderr
+		assert out.read_text(encoding="utf-8") == expected
+
+
+def test_review_convergence_ci_gates_untouched() -> None:
+	for name in ("review_head_gate.sh", "review_final_ci_failed.sh"):
+		assert "REVIEW_CONVERGENCE" not in (REPO_ROOT / "scripts" / name).read_text(encoding="utf-8")
+
+
+def test_review_convergence_consolidator_prompt_lenses_and_attribution() -> None:
+	text = _CONV_CONSOLIDATOR_PROMPT.read_text(encoding="utf-8")
+	lenses = (
+		"1. SECURITY & INPUT VALIDATION\n"
+		"2. CORRECTNESS & LOGIC\n"
+		"3. CONCURRENCY / RACES / IDEMPOTENCY\n"
+		"4. ERROR PATHS & EDGE CASES\n"
+		"5. PERFORMANCE & RESOURCE USE\n"
+		"6. INDEX-CONTRACT / DB RULES\n"
+		"7. NAMING / BACKWARD COMPATIBILITY\n"
+		"8. DOCS COVERAGE (DIATAXIS)\n"
+		"9. IMPLICIT-EXECUTION & TRUST-BOUNDARY RISKS\n"
+	)
+	assert lenses in text
+	assert "- CLASSIFICATION: must-fix | nice-to-have | unclassified | duplicate-of:<issue_id> | non-actionable.\n" in text
+	assert "Never emit `CLASSIFICATION: advisory-lone`" in text
+	assert "`FLAGGED_BY` must name every reviewer that raised the finding" in text
+	ledger = (REPO_ROOT / "scripts" / "review_issue_ledger.sh").read_text(encoding="utf-8")
+	# The ledger matches lens 1 and lens 9 by keyword, case-insensitively.
+	assert "ulens ~ /SECURITY|TRUST-BOUNDARY|IMPLICIT-EXECUTION/" in ledger
+
+
+def test_review_convergence_log_prefix_registered() -> None:
+	text = _agents_text_with_fragments()
+	assert "LOG_PREFIX.name=REVIEW_CONVERGENCE" in text
+	assert "- `REVIEW_CONVERGENCE`" in text
+
+
+# --- deterministic-skip final CI on the no-wait paths (issue #10151) ---------
+
+_DET_SKIP_MERGE_STEP = "Mark PR review-skipped, mark linked issues ready-to-merge, enable auto-merge"
+
+
+def _det_skip_ensure_final_ci_function(block: str) -> str:
+	start = block.index("          deterministic_skip_ensure_final_ci()\n")
+	end = block.index("\n          }\n", start) + len("\n          }\n")
+	return textwrap.dedent(block[start:end])
+
+
+def test_det_skip_merge_requests_final_ci_when_no_wait_runs() -> None:
+	block = _step_block(_DET_SKIP_MERGE_STEP)
+	assert "deterministic_skip_ensure_final_ci()\n" in block
+	# The fail-closed inline stub stays: an unverified checkout never arms
+	# auto-merge without the wait.
+	assert "          _pr_wait_for_required_checks() {\n            PR_CHECKS_WAIT_OUTCOME=\"unavailable\"" in block
+	# Called right after the head refresh on both paths that skip the wait.
+	no_auto = re.search(
+		r'elif \[ "\$\{ENABLE_AUTO_MERGE\}" != "true" \]; then\n\s+if deterministic_skip_head_is_current; then\n'
+		r'\s+auto_merge_ready_labels_allowed="true"\n\s+deterministic_skip_ensure_final_ci\n',
+		block,
+	)
+	assert no_auto, "ENABLE_AUTO_MERGE != true path must request final CI after the head refresh"
+	suppressed_at = block.index('auto_merge_summary="SUPPRESSED (forward-merge fallback head ref')
+	suppressed = block[block.rindex("            else\n", 0, suppressed_at):suppressed_at]
+	assert re.search(
+		r'if deterministic_skip_head_is_current; then\n\s+auto_merge_ready_labels_allowed="true"\n\s+deterministic_skip_ensure_final_ci\n',
+		suppressed,
+	), "forward-merge suppressed path must request final CI after the head refresh"
+	# Exactly two call sites plus the definition; none on the wait paths
+	# (the wait starts final CI itself, and a second request could dispatch twice).
+	assert len(re.findall(r"^\s+deterministic_skip_ensure_final_ci$", block, re.MULTILINE)) == 2
+	squash_from = block.index('echo "AUTOFIX_DET_SKIP_MERGE_BOUND pr=${PR_NUMBER} head_sha=${PR_HEAD_SHA} action=squash"')
+	squash_to = block.index('--squash --auto --match-head-commit "${PR_HEAD_SHA}"')
+	assert "deterministic_skip_ensure_final_ci" not in block[squash_from:squash_to]
+	merge_from = block.index('echo "AUTOFIX_DET_SKIP_MERGE_BOUND pr=${PR_NUMBER} head_sha=${PR_HEAD_SHA} action=merge_commit"')
+	merge_to = block.index('--merge --auto --match-head-commit "${PR_HEAD_SHA}"')
+	assert "deterministic_skip_ensure_final_ci" not in block[merge_from:merge_to]
+	# The docs-only classifier reaches the verified support checkout.
+	assert "            scripts/ci_docs_only_paths.sh\n" in _job_block("deterministic-skip-merge")
+
+
+@pytest.mark.parametrize("workflow,verified,library,expected", [
+	("ci.yml", "true", True, "CALL o/r 42 " + "a" * 40 + " docs/x"),
+	("ci.yml", "false", True, "outcome=dispatch_failed reason=library_unavailable"),
+	("ci.yml", "true", False, "outcome=dispatch_failed reason=library_unavailable"),
+	("", "true", True, ""),
+])
+def test_det_skip_ensure_final_ci_behaviour(workflow: str, verified: str, library: bool, expected: str) -> None:
+	function = _det_skip_ensure_final_ci_function(_step_block(_DET_SKIP_MERGE_STEP))
+	stub = '_pr_ensure_final_ci() { echo "CALL $*"; return 1; }\n' if library else ""
+	script = f"set -e\nfreshness_helper_verified={verified}\n{stub}{function}\ndeterministic_skip_ensure_final_ci\necho RC=$?\n"
+	env = {
+		"PATH": os.environ.get("PATH", ""),
+		"REVIEW_FINAL_CI_WORKFLOW": workflow,
+		"REPOSITORY": "o/r",
+		"PR_NUMBER": "42",
+		"PR_HEAD_SHA": "a" * 40,
+		"PR_HEAD_REF": "docs/x",
+	}
+	proc = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, check=False)
+	assert proc.returncode == 0, proc.stderr
+	assert proc.stdout.rstrip().endswith("RC=0"), proc.stdout
+	if expected:
+		assert expected in proc.stdout, proc.stdout
+	else:
+		assert proc.stdout.strip() == "RC=0", proc.stdout
 
 
 if __name__ == "__main__":

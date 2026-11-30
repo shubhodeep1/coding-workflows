@@ -355,13 +355,17 @@ def _run_real_watcher(cancel_switch: str | None = None) -> tuple[int, str, list[
 
 
 def test_real_watcher_against_queued_stub_times_out_and_cancels_once() -> None:
+	"""The name predates #9706 and is kept: the run is now cancelled twice,
+	once by the watcher and once by the workflow's timeout block."""
 	rc, out, calls = _run_real_watcher()
 	assert rc == 1, out
 	assert "status=queued" in out, out
 	assert "::error::validate run #4242 timed out" in out, out
 	assert "::warning::Timed-out child run #4242: jobs=3 queued_without_runner=2" in out, out
 	cancels = [c for c in calls if "/cancel" in c]
-	assert cancels == ["api -X POST repos/owner/repo/actions/runs/4242/cancel"], calls
+	# Since #9706 the watcher cancels the timed-out run itself, and the
+	# workflow block then posts its own cancel: the watcher's comes first.
+	assert cancels == ["api -X POST repos/owner/repo/actions/runs/4242/cancel"] * 2, calls
 
 
 def test_real_watcher_with_switch_off_issues_no_cancel() -> None:
@@ -369,6 +373,20 @@ def test_real_watcher_with_switch_off_issues_no_cancel() -> None:
 	assert rc == 1, out
 	assert "::error::validate run #4242 timed out" in out, out
 	assert not [c for c in calls if "/cancel" in c], calls
+
+
+def test_gate_enables_the_runner_wait_stop_and_keeps_the_timeout_blocks() -> None:
+	"""Issue #10037 (G3): the gate opts into the watcher's runner_wait stop at
+	workflow level (no inline run: growth); every call site keeps its timeout
+	block, and the watcher keeps the stop off by default for other callers."""
+	text = WORKFLOW.read_text(encoding="utf-8")
+	env_block = text[text.index("\nenv:\n"):text.index("\npermissions:\n")]
+	assert '  DISPATCH_WATCH_STOP_RELEASE_GATE: "true"\n' in env_block
+	for name, run in _step_runs().items():
+		assert BLOCK_START in run and BLOCK_END in run, name
+	watcher = WATCHER.read_text(encoding="utf-8")
+	assert '"${DISPATCH_WATCH_STOP_RELEASE_GATE:-false}"' in watcher
+	assert 'echo "::error::${DISPLAY_NAME} run #${NEW_ID} timed out"\nexit 1\n' in watcher
 
 
 def main() -> int:

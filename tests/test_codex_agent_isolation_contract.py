@@ -23,6 +23,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from agents_doc import agents_text as _agents_text_with_fragments  # noqa: E402
+from review_autofix_step_scripts import expanded_implement_text  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS = REPO_ROOT / "scripts"
@@ -33,7 +34,12 @@ HELPER = SCRIPTS / "codex_isolated_exec.sh"
 # entrypoints (Codex runs inside the isolated container there).
 # heal_isolated_implement.sh runs the workflow-heal editor in its own
 # credential-free `--network none --read-only --cap-drop ALL` container (#6463).
-CONTAINER_ENTRYPOINTS = {"codex_isolated_exec.sh", "clarify_isolated_run.sh", "heal_isolated_implement.sh"}
+# review_untrusted_sandbox.sh runs the ChatGPT account reviewer slot's Codex
+# CLI inside its `--network none --read-only --cap-drop ALL` review container
+# with a read-only /source and only a placeholder auth.json; the real
+# credential stays with the host relay (scripts/chatgpt_codex_relay.py,
+# Refs #8969; tests/test_review_chatgpt_reviewer_slot.py pins that branch).
+CONTAINER_ENTRYPOINTS = {"codex_isolated_exec.sh", "clarify_isolated_run.sh", "heal_isolated_implement.sh", "review_untrusted_sandbox.sh"}
 
 RAW_CODEX = re.compile(r'''(?:^|[\s;&|(]|--\s)(?<!Usage: )codex\s+(?:--ask-for-approval|-c\s|exec\b|"\$@")''')
 PY_RAW_CODEX = re.compile(r'''\[\s*"codex"\s*,''')
@@ -107,7 +113,9 @@ def test_thread_reuse_launches_through_the_isolated_launcher():
 	],
 )
 def test_each_agent_site_uses_the_helper(relative, needle):
-	assert needle in (REPO_ROOT / relative).read_text(encoding="utf-8")
+	# implement.yml sources two step bodies from scripts/ (#9678); inline them.
+	text = expanded_implement_text() if relative == ".github/workflows/implement.yml" else (REPO_ROOT / relative).read_text(encoding="utf-8")
+	assert needle in text
 
 
 @pytest.mark.parametrize(
@@ -164,7 +172,7 @@ def test_dependency_containers_require_the_registry_proxy():
 				assert "--network none" in line, helper_name
 	stage = (SCRIPTS / "stage_workflow_support.sh").read_text(encoding="utf-8")
 	assert "dependency_registry_proxy.py" in stage.split('REQUIRED_BOOTSTRAP_SCRIPTS="', 1)[1].split('"', 1)[0].split()
-	implement = (WORKFLOWS / "implement.yml").read_text(encoding="utf-8")
+	implement = expanded_implement_text()
 	assert "dependency_registry_proxy.py" in implement.split("for f in ", 1)[1].split("; do", 1)[0].split()
 	for workflow, minimum in (("implement.yml", 2), ("review_autofix.yml", 2)):
 		text = (WORKFLOWS / workflow).read_text(encoding="utf-8")
@@ -181,7 +189,7 @@ def step_block(workflow_text: str, name: str) -> str:
 
 
 def test_implement_runs_privileged_helpers_from_the_trusted_copy():
-	text = (WORKFLOWS / "implement.yml").read_text(encoding="utf-8")
+	text = expanded_implement_text()
 	stage = step_block(text, "Stage workflow support files")
 	# The trusted run copy exists in every repo, not only coding-workflows.
 	run_dir_line = 'IMPLEMENT_STAGED_SUPPORT_RUN_DIR="${RUNTIME_DIR}/staged_support_run/scripts"'
@@ -205,13 +213,13 @@ def test_implement_runs_privileged_helpers_from_the_trusted_copy():
 	assert 'CODEX_ISOLATED_MODE="workspace"' in codex_step
 	repair = step_block(text, "Attempt post-Codex syntax repair")
 	assert 'CODEX_ISOLATED_ROOT="${CODEX_ISOLATED_IMPLEMENT_ROOT:-}"' in repair
-	assert "CODEX_VERSION: ${{ vars.CODEX_VERSION || 'v0.114.0' }}" in text
+	assert "CODEX_VERSION: ${{ vars.CODEX_VERSION || 'v0.171.0' }}" in text
 	cleanup = step_block(text, "Cleanup temporary artifacts")
 	assert 'cleanup --root "${CODEX_ISOLATED_IMPLEMENT_ROOT}"' in cleanup
 
 
 def test_isolated_runs_carry_no_serena_hints():
-	text = (WORKFLOWS / "implement.yml").read_text(encoding="utf-8")
+	text = expanded_implement_text()
 	assert "Serena MCP is available in this run" not in text
 	for script in ("validate_process.sh", "self_heal_validation.sh"):
 		body = (SCRIPTS / script).read_text(encoding="utf-8")
@@ -312,7 +320,7 @@ def test_orchestrate_poll_stages_every_claude_isolation_support_file():
 )
 def test_workflows_pin_the_sandbox_codex_version(workflow):
 	text = (WORKFLOWS / workflow).read_text(encoding="utf-8")
-	assert "CODEX_VERSION: ${{ vars.CODEX_VERSION || 'v0.114.0' }}" in text
+	assert "CODEX_VERSION: ${{ vars.CODEX_VERSION || 'v0.171.0' }}" in text
 
 
 def test_poller_file_editing_judges_use_worktrees_and_trusted_push():
@@ -705,7 +713,7 @@ IMAGE_BUILD_RETRY_PREPARE = 'CODEX_ISOLATED_IMAGE_BUILD_ATTEMPTS=3 bash "${CODEX
 
 @pytest.mark.parametrize("step", ["Run Codex implementation", "Attempt post-Codex syntax repair"])
 def test_implement_prepare_retries_only_the_image_build_and_fails_closed(step):
-	block = step_block((WORKFLOWS / "implement.yml").read_text(encoding="utf-8"), step)
+	block = step_block(expanded_implement_text(), step)
 	assert block.count(IMAGE_BUILD_RETRY_PREPARE) == 1
 	after = block[block.index(IMAGE_BUILD_RETRY_PREPARE):]
 	assert after.index('echo "::error::CODEX_ISOLATION sandbox preparation failed; Codex is never run on the host."') < after.index("exit 1")
@@ -714,7 +722,7 @@ def test_implement_prepare_retries_only_the_image_build_and_fails_closed(step):
 
 
 def test_image_build_retry_knob_is_never_exported_by_implement():
-	text = (WORKFLOWS / "implement.yml").read_text(encoding="utf-8")
+	text = expanded_implement_text()
 	assert text.count("CODEX_ISOLATED_IMAGE_BUILD_ATTEMPTS") == 2
 	assert text.count(IMAGE_BUILD_RETRY_PREPARE) == 2
 	assert not re.search(r"^\s*CODEX_ISOLATED_IMAGE_BUILD_ATTEMPTS:", text, re.M)

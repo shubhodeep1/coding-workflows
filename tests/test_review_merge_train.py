@@ -17,6 +17,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import shutil
 import stat
 import subprocess
 from datetime import datetime, timedelta, timezone
@@ -255,7 +257,7 @@ def _run(subcommand: str, tmp_path: Path, bin_dir: Path, fixtures: Path, log: Pa
 	# opt in explicitly rather than inherit the live PR's paths or base branch.
 	for inherited_name in ("BASE_BRANCH", "PR_DIFF_FILE", "PR_NUMBER", "TARGET_BRANCH", "IS_SMOKE_TEST",
 			"MERGE_TRAIN_CONFLICT_CHECK_ENABLED", "MERGE_TRAIN_HEAD_MAX_AGE_HOURS", "MERGE_TRAIN_PRIORITY_LABELS",
-			"MERGE_TRAIN_IGNORE_PATHS"):
+			"MERGE_TRAIN_IGNORE_PATHS", "ZOMBIE_RUN_MAX_QUEUED_HOURS"):
 		run_env.pop(inherited_name, None)
 	run_env.update({
 		"PATH": f"{bin_dir}:{os.environ['PATH']}",
@@ -1264,7 +1266,9 @@ def test_release_holds_pr_for_review_run_that_changes_status_mid_listing(tmp_pat
 		(fixtures / "actions_runs_after_switch.json").write_text(
 			json.dumps({"workflow_runs": [dict(run, status=after)]}), encoding="utf-8")
 		(fixtures / "actions_runs_switch_at").write_text(str(switch_at), encoding="utf-8")
-		result, log_text, _env = _run("release", case_dir, bin_dir, fixtures, log)
+		# The fixed-date fixture is far older than 24h, so the wedged-queued
+		# rule (issue #9473) is switched off to observe the status flip alone.
+		result, log_text, _env = _run("release", case_dir, bin_dir, fixtures, log, ZOMBIE_RUN_MAX_QUEUED_HOURS="0")
 		assert result.returncode == 0, (switch_at, result.stderr)
 		assert "MERGE_TRAIN_RUNS_LISTING" not in result.stderr, (switch_at, result.stderr)
 		assert "MERGE_TRAIN_RELEASE_ACTIVE pr=4077" in result.stdout, (switch_at, result.stdout)
@@ -1303,7 +1307,8 @@ def test_release_holds_pr_for_review_run_that_changes_status_twice_mid_listing(t
 			(fixtures / "actions_runs_after_switch2.json").write_text(
 				json.dumps({"workflow_runs": [dict(run, status=third)]}), encoding="utf-8")
 			(fixtures / "actions_runs_switch2_at").write_text(str(switch2_at), encoding="utf-8")
-			result, log_text, _env = _run("release", case_dir, bin_dir, fixtures, log)
+			# See the single-switch test: the wedged-queued rule (issue #9473) is off here.
+			result, log_text, _env = _run("release", case_dir, bin_dir, fixtures, log, ZOMBIE_RUN_MAX_QUEUED_HOURS="0")
 			case = (statuses, switch_at, switch2_at)
 			assert result.returncode == 0, (case, result.stderr)
 			assert "MERGE_TRAIN_RUNS_LISTING" not in result.stderr, (case, result.stderr)
@@ -2245,6 +2250,44 @@ def test_conflict_probe_outside_a_checkout_keeps_the_blocker_when_the_fetch_fail
 	assert not list(tmp_path.glob("merge-train-probe.*"))
 
 
+@pytest.mark.parametrize("library", ["shared", "older"])
+def test_conflict_probe_wraps_the_shared_probe_and_falls_back(tmp_path: Path, library: str) -> None:
+	"""Plan D9 (merge-lease Phase 4, Refs #9781): with the staged library's shared
+	`_pr_*` probe the train's `_mt_*` functions delegate to it and keep the
+	merge-train-probe.* directory, MT_REPO and MERGE_TRAIN_PROBE_REPO on stdout;
+	an older staged library without it keeps the train's own body."""
+	bin_dir, fixtures, log = _install_fake_gh(tmp_path)
+	_work, shas = _git_fixture(tmp_path)
+	plain = tmp_path / "plain"
+	plain.mkdir()
+	support = tmp_path / "support"
+	support.mkdir()
+	for name in ("gh_helpers.sh", "pr_checks_lib.sh"):
+		shutil.copy(REPO_ROOT / "scripts" / name, support / name)
+	if library == "older":
+		with (support / "pr_checks_lib.sh").open("a", encoding="utf-8") as fh:
+			fh.write("\nunset -f _pr_probe_repo_log _pr_merge_tree_probe\n")
+	diff = _overlap_scenario(tmp_path, fixtures, _pr(4075, "ai/issue-4063", head_sha=shas["older"]),
+		_pr(4077, "ai/issue-4064", head_sha=shas["conflict"]))
+	result, _log_text, _env_out = _run("gate", tmp_path, bin_dir, fixtures, log, run_cwd=plain,
+		PR_DIFF_FILE=str(diff), MERGE_TRAIN_PRIORITY_LABELS="none", GITHUB_SERVER_URL=_probe_server(tmp_path),
+		SUPPORT_SCRIPTS_DIR=str(support), **_GATE_4077)
+	assert result.returncode == 0, result.stderr
+	assert f"MERGE_TRAIN_PROBE_REPO outcome=created origin=file://{tmp_path}/srv/acme/consumer.git" in result.stdout
+	assert "older=4075 overlap=paths conflict=conflict" in result.stdout
+	assert "PR_MERGE_TREE_PROBE_REPO" not in result.stdout + result.stderr
+	assert not list(tmp_path.glob("merge-train-probe.*"))
+	assert not list(tmp_path.glob("pr-merge-tree-probe.*"))
+	text = SCRIPT.read_text(encoding="utf-8")
+	for fn, call in (("_mt_git", "_pr_mt_git"), ("_mt_git_fetch", "_pr_mt_git_fetch"),
+			("_mt_probe_repo_cleanup", "_pr_probe_repo_cleanup"), ("_mt_probe_repo_init", "_pr_probe_repo_init"),
+			("_mt_conflict_probe", "_pr_merge_tree_probe")):
+		start = text.index(f"\n{fn}()\n{{")
+		body = text[start:text.index("\n}\n", start)]
+		delegated = body.split("if _mt_probe_via_lib; then", 1)[1].split("\n\tfi\n", 1)[0]
+		assert re.search(rf"\b{call}\b", delegated), fn
+
+
 def test_https_probe_fetch_passes_the_token_through_environment_only() -> None:
 	text = SCRIPT.read_text(encoding="utf-8")
 	fetch = text[text.index("_mt_git_fetch()\n"):text.index("_mt_probe_repo_cleanup()\n")]
@@ -2523,7 +2566,7 @@ def test_merge_train_conflict_aware_settings_are_wired_in_every_caller() -> None
 	expected = {
 		"MERGE_TRAIN_CONFLICT_CHECK_ENABLED": "${{ vars.MERGE_TRAIN_CONFLICT_CHECK_ENABLED || 'true' }}",
 		"MERGE_TRAIN_HEAD_MAX_AGE_HOURS": "${{ vars.MERGE_TRAIN_HEAD_MAX_AGE_HOURS || '6' }}",
-		"MERGE_TRAIN_PRIORITY_LABELS": "${{ vars.MERGE_TRAIN_PRIORITY_LABELS || 'ai:workflow-heal,ai:security' }}",
+		"MERGE_TRAIN_PRIORITY_LABELS": "${{ vars.MERGE_TRAIN_PRIORITY_LABELS || 'ai:workflow-heal,ai:security,ai:priority' }}",
 	}
 	workflows = REPO_ROOT / ".github" / "workflows"
 	review = yaml.safe_load((workflows / "review_autofix.yml").read_text(encoding="utf-8"))
@@ -2905,3 +2948,699 @@ def test_release_whitespace_only_dispatch_list_dispatches_nothing(tmp_path: Path
 	assert _dispatch_lines(log_text) == []
 	assert "could not be dispatched" in result.stdout
 	assert " dispatch_failed=1 " in result.stdout
+
+
+# ---------------------------------------------------------------------------
+# MERGE_TRAIN_RELEASE_SUMMARY API-cost fields (analysis/workflow-optimization-
+# 2026-10-08.md, GH API Call Audit #1). Appended after oldest_queued_age_secs=.
+# ---------------------------------------------------------------------------
+_MT_API_COST_FIELDS = ["file_list_fetches", "file_list_cache_hits", "active_listing_calls", "elapsed_ms"]
+
+
+def _release_summary_fields(stdout: str) -> tuple[str, dict[str, str]]:
+	summary = [line for line in stdout.splitlines() if line.startswith("MERGE_TRAIN_RELEASE_SUMMARY ")]
+	assert len(summary) == 1, stdout
+	return summary[0], dict(item.split("=", 1) for item in summary[0].split()[1:])
+
+
+def test_release_summary_appends_api_cost_fields(tmp_path: Path) -> None:
+	bin_dir, fixtures, log = _install_fake_gh(tmp_path)
+	(fixtures / "pulls.json").write_text(json.dumps([
+		_pr(4077, "ai/issue-4064", labels=["ai:merge-queued"]),
+		_pr(4081, "ai/issue-4059", labels=["ai:merge-queued"]),
+		_pr(4085, "ai/issue-4069", base="orchestrator/project-9", labels=["ai:merge-queued"]),
+		_pr(4090, "ai/issue-4073"),
+	]), encoding="utf-8")
+	(fixtures / "comments_4077.json").write_text(json.dumps([_marker_comment(97)]), encoding="utf-8")
+	_write_files(fixtures, 4077, ["backend/promo_email_sender.py"])
+	_write_files(fixtures, 4081, ["backend/promo_email_sender.py", "db/contracts/promo_email_jobs.yml"])
+	_write_files(fixtures, 4085, ["twap_router.py"])
+	_write_files(fixtures, 4090, ["backend/promo_email_sender.py"])
+	result, _log_text, _env = _run("release", tmp_path, bin_dir, fixtures, log, BASE_BRANCH="main")
+	assert result.returncode == 0, result.stderr
+	line, fields = _release_summary_fields(result.stdout)
+	# Existing prefix and fields stay byte-identical, in the same order.
+	assert line.startswith(
+		"MERGE_TRAIN_RELEASE_SUMMARY examined=2 released=1 base_filter=main overlap=1 active_review=0"
+		" runs_incomplete=0 files_unavailable=0 blockers_unavailable=0 marker_unavailable=0"
+		" claim_skipped=0 dispatch_failed=0 oldest_queued_age_secs=none "
+	), line
+	# The four new fields close the line, in this order.
+	assert [token.split("=", 1)[0] for token in line.split()[-4:]] == _MT_API_COST_FIELDS
+	for key in _MT_API_COST_FIELDS:
+		assert re.fullmatch(r"[0-9]+", fields[key]), (key, fields[key])
+	assert fields["active_listing_calls"] == "1"
+
+
+def test_release_counts_shared_blocker_file_list_once(tmp_path: Path) -> None:
+	bin_dir, fixtures, log = _install_fake_gh(tmp_path)
+	(fixtures / "pulls.json").write_text(json.dumps([
+		_pr(4077, "ai/issue-4064"),
+		_pr(4081, "ai/issue-4059", labels=["ai:merge-queued"]),
+		_pr(4090, "ai/issue-4073", labels=["ai:merge-queued"]),
+	]), encoding="utf-8")
+	_write_files(fixtures, 4077, ["backend/promo_email_sender.py"])
+	_write_files(fixtures, 4081, ["backend/promo_email_sender.py", "db/contracts/promo_email_jobs.yml"])
+	_write_files(fixtures, 4090, ["backend/promo_email_sender.py"])
+	result, log_text, _env = _run("release", tmp_path, bin_dir, fixtures, log, BASE_BRANCH="main")
+	assert result.returncode == 0, result.stderr
+	_line, fields = _release_summary_fields(result.stdout)
+	assert log_text.count("pulls/4077/files") == 1
+	assert int(fields["file_list_cache_hits"]) >= 1
+	# 4081 (own), 4077 (4081's blocker), 4090 (own) are fetched; 4090's pass
+	# reuses 4077 and 4081 from the cache.
+	assert fields["file_list_fetches"] == "3"
+	assert fields["file_list_cache_hits"] == "2"
+	assert int(fields["file_list_fetches"]) == sum(log_text.count(f"pulls/{n}/files") for n in (4077, 4081, 4090))
+
+
+def test_release_active_listing_calls_zero_or_one(tmp_path: Path) -> None:
+	bin_dir, fixtures, log = _install_fake_gh(tmp_path)
+	(fixtures / "pulls.json").write_text(json.dumps([
+		_pr(4077, "ai/issue-4064", labels=["ai:merge-queued"]),
+		_pr(4085, "ai/issue-4069", labels=["ai:merge-queued"]),
+	]), encoding="utf-8")
+	_write_files(fixtures, 4077, ["backend/a.py"])
+	_write_files(fixtures, 4085, ["backend/b.py"])
+	result, calls, _env = _run("release", tmp_path, bin_dir, fixtures, log, BASE_BRANCH="main")
+	assert result.returncode == 0, result.stderr
+	_line, fields = _release_summary_fields(result.stdout)
+	assert fields["examined"] == "2"
+	assert fields["active_listing_calls"] == "1"
+	assert re.fullmatch(r"[0-9]+", fields["elapsed_ms"])
+	assert "actions/runs" in calls
+
+	other_tmp = tmp_path / "other-base"
+	other_tmp.mkdir()
+	bin_dir, fixtures, log = _install_fake_gh(other_tmp)
+	(fixtures / "pulls.json").write_text(json.dumps([
+		_pr(4085, "ai/issue-4069", base="orchestrator/project-9", labels=["ai:merge-queued"]),
+	]), encoding="utf-8")
+	_write_files(fixtures, 4085, ["twap_router.py"])
+	result, calls, _env = _run("release", other_tmp, bin_dir, fixtures, log, BASE_BRANCH="main")
+	assert result.returncode == 0, result.stderr
+	_line, fields = _release_summary_fields(result.stdout)
+	assert fields["examined"] == "0"
+	assert fields["active_listing_calls"] == "0"
+	assert fields["file_list_fetches"] == "0"
+	assert fields["file_list_cache_hits"] == "0"
+	assert re.fullmatch(r"[0-9]+", fields["elapsed_ms"])
+	assert "actions/runs" not in calls
+
+
+# ---------------------------------------------------------------------------
+# Stale unattributed runs and the daily queue-age note.
+#
+# coding-workflows run 41814678900 (2026-11-04): GitHub accepted an
+# internal-review.yml dispatch and never started it. The run stayed "queued"
+# with no jobs and an unrendered title, so every release pass ended
+# reason=unattributed_run for six days and 16 PRs stayed queued unnoticed.
+# ---------------------------------------------------------------------------
+
+def _untitled_dispatch_run(run_id: int, status: str, hours_ago: float | None) -> dict:
+	run = {"id": run_id, "status": status, "event": "workflow_dispatch", "head_branch": "main",
+		"display_title": "Internal: AI Review & Autofix", "path": ".github/workflows/internal-review.yml"}
+	if hours_ago is not None:
+		run["created_at"] = _iso(hours_ago)
+	return run
+
+
+@pytest.mark.parametrize("status", ["queued", "requested", "pending", "waiting"])
+def test_release_ignores_stale_untitled_dispatch_that_never_started(tmp_path: Path, status: str) -> None:
+	bin_dir, fixtures, log = _install_fake_gh(tmp_path)
+	_queued_pr_4077(fixtures)
+	_write_runs(fixtures, [_untitled_dispatch_run(6100, status, 7)])
+	result, log_text, _env = _run("release", tmp_path, bin_dir, fixtures, log)
+	assert result.returncode == 0, result.stderr
+	assert ("MERGE_TRAIN_RUNS_LISTING outcome=ignored reason=stale_unattributed_run runs=1 ids=6100 max_age_hours=6"
+		in result.stderr)
+	assert "outcome=incomplete" not in result.stderr
+	assert "MERGE_TRAIN_RELEASED pr=4077 source=release" in result.stdout
+	assert "runs_incomplete=0" in result.stdout
+
+
+@pytest.mark.parametrize("run", [
+	_untitled_dispatch_run(6101, "queued", 1),       # younger than the limit
+	_untitled_dispatch_run(6102, "in_progress", 7),  # executing: could be any PR's review
+	_untitled_dispatch_run(6103, "queued", None),    # no created_at: age unknown
+	dict(_untitled_dispatch_run(6104, "queued", None), created_at="yesterday"),
+])
+def test_release_keeps_other_untitled_dispatches_unattributed(tmp_path: Path, run: dict) -> None:
+	bin_dir, fixtures, log = _install_fake_gh(tmp_path)
+	_queued_pr_4077(fixtures)
+	_write_runs(fixtures, [run])
+	result, log_text, _env = _run("release", tmp_path, bin_dir, fixtures, log)
+	assert result.returncode == 0, result.stderr
+	assert "MERGE_TRAIN_RUNS_LISTING outcome=incomplete reason=unattributed_run" in result.stderr
+	assert "outcome=ignored" not in result.stderr
+	assert "MERGE_TRAIN_RELEASED" not in result.stdout
+
+
+def test_release_stale_untitled_rule_can_be_turned_off(tmp_path: Path) -> None:
+	bin_dir, fixtures, log = _install_fake_gh(tmp_path)
+	_queued_pr_4077(fixtures)
+	_write_runs(fixtures, [_untitled_dispatch_run(6105, "queued", 200)])
+	# Issue #9473: the wedged-queued rule would also drop a 200-hour queued
+	# run, so it is switched off too to observe the stale rule alone.
+	result, log_text, _env = _run("release", tmp_path, bin_dir, fixtures, log,
+		MERGE_TRAIN_STALE_UNATTRIBUTED_RUN_HOURS="0", ZOMBIE_RUN_MAX_QUEUED_HOURS="0")
+	assert result.returncode == 0, result.stderr
+	assert "MERGE_TRAIN_RUNS_LISTING outcome=incomplete reason=unattributed_run" in result.stderr
+	assert "MERGE_TRAIN_RELEASED" not in result.stdout
+
+
+def test_release_drops_wedged_queued_review_run_even_with_stale_rule_off(tmp_path: Path) -> None:
+	"""Issue #9473: a queued run older than ZOMBIE_RUN_MAX_QUEUED_HOURS never holds the train."""
+	bin_dir, fixtures, log = _install_fake_gh(tmp_path)
+	_queued_pr_4077(fixtures)
+	_write_runs(fixtures, [_untitled_dispatch_run(6107, "queued", 200)])
+	result, _log_text, _env = _run("release", tmp_path, bin_dir, fixtures, log,
+		MERGE_TRAIN_STALE_UNATTRIBUTED_RUN_HOURS="0")
+	assert result.returncode == 0, result.stderr
+	assert ("ZOMBIE_RUN_IGNORED run=6107 workflow=.github/workflows/internal-review.yml age_h=200 guard=merge_train_release"
+		in result.stderr)
+	assert "outcome=incomplete" not in result.stderr
+	assert "MERGE_TRAIN_RELEASED pr=4077 source=release" in result.stdout
+
+
+@pytest.mark.parametrize("hours_ago,status,held", [
+	(25, "queued", False),
+	(23, "queued", True),
+	(100, "in_progress", True),
+])
+def test_release_wedged_rule_only_ages_out_old_queued_runs(tmp_path: Path, hours_ago: int, status: str, held: bool) -> None:
+	bin_dir, fixtures, log = _install_fake_gh(tmp_path)
+	_queued_pr_4077(fixtures)
+	run = {"id": 6200, "status": status, "event": "workflow_dispatch", "head_branch": "main",
+		"display_title": "Internal: AI Review & Autofix [pr:4077]", "path": ".github/workflows/internal-review.yml",
+		"created_at": _iso(hours_ago)}
+	_write_runs(fixtures, [run])
+	result, _log_text, _env = _run("release", tmp_path, bin_dir, fixtures, log)
+	assert result.returncode == 0, result.stderr
+	if held:
+		assert "MERGE_TRAIN_RELEASE_ACTIVE pr=4077" in result.stdout
+		assert "ZOMBIE_RUN_IGNORED" not in result.stderr
+	else:
+		assert "ZOMBIE_RUN_IGNORED run=6200 " in result.stderr
+		assert "MERGE_TRAIN_RELEASED pr=4077 source=release" in result.stdout
+
+
+def test_release_stale_untitled_limit_is_configurable_and_validated(tmp_path: Path) -> None:
+	bin_dir, fixtures, log = _install_fake_gh(tmp_path)
+	_queued_pr_4077(fixtures)
+	_write_runs(fixtures, [_untitled_dispatch_run(6106, "queued", 7)])
+	# A 12-hour limit keeps a 7-hour-old run unattributed.
+	result, _log_text, _env = _run("release", tmp_path, bin_dir, fixtures, log,
+		MERGE_TRAIN_STALE_UNATTRIBUTED_RUN_HOURS="12")
+	assert "reason=unattributed_run" in result.stderr
+	assert "MERGE_TRAIN_RELEASED" not in result.stdout
+	# A value that is not a whole number warns and falls back to 6 hours.
+	result, _log_text, _env = _run("release", tmp_path, bin_dir, fixtures, log,
+		MERGE_TRAIN_STALE_UNATTRIBUTED_RUN_HOURS="soon")
+	assert result.returncode == 0, result.stderr
+	assert "MERGE_TRAIN_STALE_UNATTRIBUTED_RUN_HOURS is not a whole number of hours; using 6." in result.stderr
+	assert "soon" not in result.stderr
+	assert "ids=6106 max_age_hours=6" in result.stderr
+	assert "MERGE_TRAIN_RELEASED pr=4077 source=release" in result.stdout
+
+
+def test_release_stale_untitled_run_does_not_hide_an_active_review(tmp_path: Path) -> None:
+	bin_dir, fixtures, log = _install_fake_gh(tmp_path)
+	_queued_pr_4077(fixtures)
+	_write_runs(fixtures, [
+		_untitled_dispatch_run(6107, "queued", 150),
+		{"id": 6108, "status": "in_progress", "event": "workflow_dispatch", "head_branch": "main",
+			"display_title": "Internal: AI Review & Autofix [pr:4077]",
+			"path": ".github/workflows/internal-review.yml", "created_at": _iso(0.1)},
+	])
+	result, log_text, _env = _run("release", tmp_path, bin_dir, fixtures, log)
+	assert result.returncode == 0, result.stderr
+	assert "outcome=ignored reason=stale_unattributed_run runs=1 ids=6107" in result.stderr
+	assert "MERGE_TRAIN_RELEASE_ACTIVE pr=4077" in result.stdout
+	assert "gh workflow run" not in log_text
+
+
+def _stall_alert_setup(tmp_path: Path, pr_hours_old: float = 30) -> tuple[Path, Path, Path, Path, dict]:
+	"""A queued PR the pass cannot release (a young untitled review run keeps
+	the listing incomplete), the real tg_helpers.sh and a fake curl that
+	records the Telegram call."""
+	bin_dir, fixtures, log = _install_fake_gh(tmp_path)
+	(fixtures / "pulls.json").write_text(json.dumps([
+		_pr(4077, "ai/issue-4064", labels=["ai:merge-queued"], created_at=_iso(pr_hours_old)),
+	]), encoding="utf-8")
+	_write_files(fixtures, 4077, ["backend/promo_email_sender.py"])
+	_write_runs(fixtures, [_untitled_dispatch_run(6200, "in_progress", 0.2)])
+	tg_log = tmp_path / "tg.log"
+	curl = bin_dir / "curl"
+	curl.write_text(
+		"#!/usr/bin/env bash\nprintf '%s\\n' \"$*\" >> \"${FAKE_TG_LOG}\"\n"
+		"[ ! -f \"${FAKE_GH_DIR}/tg_fail\" ] || exit 7\nprintf '%s' '{\"result\":{\"message_id\":77}}'\n",
+		encoding="utf-8")
+	curl.chmod(curl.stat().st_mode | stat.S_IEXEC)
+	env = {
+		"MERGE_TRAIN_TG_HELPERS": str(REPO_ROOT / "scripts" / "tg_helpers.sh"),
+		"MERGE_TRAIN_STALL_ALERT_HOUR_UTC": str(datetime.now(timezone.utc).hour),
+		"TG_BOT_SECRET": "test-bot-secret",
+		"TG_ADMIN_CHAT_ID": "12345",
+		"TG_CHAT_ID": "",
+		"ALERT_MSG_LEVEL": "WARNING",
+		"FAKE_TG_LOG": str(tg_log),
+		"BASE_BRANCH": "",
+	}
+	return bin_dir, fixtures, log, tg_log, env
+
+
+def _stall_note(comment_id: int, alert_date: str, author: str = "automation-bot") -> dict:
+	return {"id": comment_id, "user": {"login": author}, "created_at": "2026-10-01T00:00:00Z",
+		"body": f"<!-- merge-train:stalled alert_date={alert_date} -->\n**Merge train: still queued.**"}
+
+
+def _today_utc() -> str:
+	return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
+def test_release_sends_queue_age_note_once_for_an_old_queued_pr(tmp_path: Path) -> None:
+	bin_dir, fixtures, log, tg_log, env = _stall_alert_setup(tmp_path)
+	# One clock read gives both the slot hour and its start date, so they
+	# agree even if UTC midnight passes between setup and this point.
+	slot_start = datetime.now(timezone.utc)
+	env["MERGE_TRAIN_STALL_ALERT_HOUR_UTC"] = str(slot_start.hour)
+	today = slot_start.strftime("%Y-%m-%d")
+	result, log_text, _env = _run("release", tmp_path, bin_dir, fixtures, log, **env)
+	assert result.returncode == 0, result.stderr
+	assert "MERGE_TRAIN_RELEASED" not in result.stdout
+	assert re.search(r"MERGE_TRAIN_STALL_ALERT pr=4077 age_secs=\d+ queued=1 outcome=sent", result.stdout)
+	assert "gh api -X POST repos/acme/consumer/issues/4077/comments" in log_text
+	assert f"<!-- merge-train:stalled alert_date={today} -->" in log_text
+	assert "runs_incomplete=1" in log_text
+	sent = tg_log.read_text(encoding="utf-8")
+	assert sent.count("sendMessage") == 1
+	assert "WARNING" in sent and "#4077" in sent and "open 30h" in sent
+	assert "https://github.com/acme/consumer/pull/4077" in sent
+	# The summary line is unchanged and still last-but-one of the pass.
+	assert "MERGE_TRAIN_RELEASE_SUMMARY examined=1 released=0" in result.stdout
+
+	# Second tick the same day: today's note exists, nothing is sent again.
+	(fixtures / "comments_4077.json").write_text(json.dumps([_stall_note(900, today)]), encoding="utf-8")
+	log.write_text("", encoding="utf-8")
+	result, log_text, _env = _run("release", tmp_path, bin_dir, fixtures, log, **env)
+	assert "outcome=already_alerted" in result.stdout
+	assert "-X POST" not in log_text and "-X PATCH" not in log_text
+	assert tg_log.read_text(encoding="utf-8").count("sendMessage") == 1
+
+
+def test_release_queue_age_note_is_keyed_by_the_slot_start_date(tmp_path: Path) -> None:
+	"""A slot that started one hour ago keys the note by the slot's start
+	date (the previous UTC date when the slot crossed midnight), and a second
+	tick in the same slot is already alerted."""
+	bin_dir, fixtures, log, tg_log, env = _stall_alert_setup(tmp_path)
+	slot_start = datetime.now(timezone.utc) - timedelta(hours=1)
+	env["MERGE_TRAIN_STALL_ALERT_HOUR_UTC"] = str(slot_start.hour)
+	expected_date = slot_start.strftime("%Y-%m-%d")
+	result, log_text, _env = _run("release", tmp_path, bin_dir, fixtures, log, **env)
+	assert result.returncode == 0, result.stderr
+	assert "outcome=sent" in result.stdout
+	assert f"<!-- merge-train:stalled alert_date={expected_date} -->" in log_text
+	(fixtures / "comments_4077.json").write_text(json.dumps([_stall_note(903, expected_date)]), encoding="utf-8")
+	log.write_text("", encoding="utf-8")
+	result, log_text, _env = _run("release", tmp_path, bin_dir, fixtures, log, **env)
+	assert "outcome=already_alerted" in result.stdout
+	assert tg_log.read_text(encoding="utf-8").count("sendMessage") == 1
+
+
+def test_release_queue_age_note_updates_yesterdays_comment(tmp_path: Path) -> None:
+	bin_dir, fixtures, log, tg_log, env = _stall_alert_setup(tmp_path)
+	(fixtures / "comments_4077.json").write_text(json.dumps([_stall_note(901, "2026-01-01")]), encoding="utf-8")
+	result, log_text, _env = _run("release", tmp_path, bin_dir, fixtures, log, **env)
+	assert "outcome=sent" in result.stdout
+	assert "gh api -X PATCH repos/acme/consumer/issues/comments/901" in log_text
+	assert "issues/4077/comments -f body" not in log_text
+	assert tg_log.read_text(encoding="utf-8").count("sendMessage") == 1
+
+
+def test_release_queue_age_note_ignores_a_note_from_another_author(tmp_path: Path) -> None:
+	bin_dir, fixtures, log, tg_log, env = _stall_alert_setup(tmp_path)
+	(fixtures / "comments_4077.json").write_text(
+		json.dumps([_stall_note(902, _today_utc(), author="someone-else")]), encoding="utf-8")
+	result, log_text, _env = _run("release", tmp_path, bin_dir, fixtures, log, **env)
+	assert "outcome=sent" in result.stdout
+	assert "gh api -X POST repos/acme/consumer/issues/4077/comments" in log_text
+	assert "issues/comments/902" not in log_text
+
+
+@pytest.mark.parametrize("overrides,outcome", [
+	({"MERGE_TRAIN_STALL_ALERT_HOUR_UTC": str((datetime.now(timezone.utc).hour + 5) % 24)}, "outside_slot"),
+	({"MERGE_TRAIN_TG_HELPERS": ""}, "telegram_unavailable"),
+	({"MERGE_TRAIN_TG_HELPERS": "/nonexistent/tg_helpers.sh"}, "telegram_unavailable"),
+	({"TG_BOT_SECRET": ""}, "telegram_unconfigured"),
+	({"TG_ADMIN_CHAT_ID": ""}, "telegram_unconfigured"),
+	({"ALERT_MSG_LEVEL": "ERROR"}, "below_alert_level"),
+])
+def test_release_queue_age_note_skips_without_any_api_call(tmp_path: Path, overrides: dict, outcome: str) -> None:
+	bin_dir, fixtures, log, tg_log, env = _stall_alert_setup(tmp_path)
+	env.update(overrides)
+	result, log_text, _env = _run("release", tmp_path, bin_dir, fixtures, log, **env)
+	assert result.returncode == 0, result.stderr
+	assert "MERGE_TRAIN_STALL_ALERT pr=4077" in result.stdout and f"outcome={outcome}" in result.stdout
+	assert "issues/4077/comments" not in log_text
+	assert not tg_log.exists()
+
+
+@pytest.mark.parametrize("overrides,pr_hours_old", [
+	({}, 23),                                         # younger than the 24-hour threshold
+	({"MERGE_TRAIN_STALL_ALERT_HOURS": "0"}, 300),    # turned off
+	({"MERGE_TRAIN_STALL_ALERT_HOURS": "48"}, 30),    # threshold raised
+	({"BASE_BRANCH": "main"}, 300),                   # a PR close event, not a poll tick
+])
+def test_release_queue_age_note_is_silent_when_not_due(tmp_path: Path, overrides: dict, pr_hours_old: float) -> None:
+	bin_dir, fixtures, log, tg_log, env = _stall_alert_setup(tmp_path, pr_hours_old=pr_hours_old)
+	env.update(overrides)
+	result, log_text, _env = _run("release", tmp_path, bin_dir, fixtures, log, **env)
+	assert result.returncode == 0, result.stderr
+	assert "MERGE_TRAIN_STALL_ALERT" not in result.stdout
+	assert "issues/4077/comments" not in log_text
+	assert not tg_log.exists()
+
+
+@pytest.mark.parametrize("flag,outcome,telegram_calls", [
+	("comment_post_fail", "marker_write_failed", 0),
+	("fail_comments", "marker_unavailable", 0),
+	("fail_user", "marker_unavailable", 0),
+	("tg_fail", "not_delivered", 1),
+])
+def test_release_queue_age_note_failures_never_fail_the_pass(tmp_path: Path, flag: str, outcome: str,
+		telegram_calls: int) -> None:
+	bin_dir, fixtures, log, tg_log, env = _stall_alert_setup(tmp_path)
+	(fixtures / flag).touch()
+	result, log_text, _env = _run("release", tmp_path, bin_dir, fixtures, log, **env)
+	assert result.returncode == 0, result.stderr
+	assert f"outcome={outcome}" in result.stdout
+	assert "MERGE_TRAIN_RELEASE_SUMMARY examined=1 released=0" in result.stdout
+	sent = tg_log.read_text(encoding="utf-8") if tg_log.exists() else ""
+	assert sent.count("sendMessage") == telegram_calls
+
+
+def test_release_queue_age_note_skips_a_pr_released_in_this_pass(tmp_path: Path) -> None:
+	bin_dir, fixtures, log, tg_log, env = _stall_alert_setup(tmp_path, pr_hours_old=300)
+	_write_runs(fixtures, [])
+	result, log_text, _env = _run("release", tmp_path, bin_dir, fixtures, log, **env)
+	assert result.returncode == 0, result.stderr
+	assert "MERGE_TRAIN_RELEASED pr=4077 source=release" in result.stdout
+	assert "MERGE_TRAIN_STALL_ALERT" not in result.stdout
+	assert not tg_log.exists()
+
+
+def test_poll_release_step_passes_the_trusted_telegram_helper() -> None:
+	doc = yaml.safe_load((REPO_ROOT / ".github" / "workflows" / "orchestrate_poll.yml").read_text(encoding="utf-8"))
+	steps = [step for job in doc["jobs"].values() for step in job.get("steps", [])
+		if "review_merge_train.sh release" in str(step.get("run", ""))]
+	assert len(steps) == 1
+	env, run = steps[0]["env"], steps[0]["run"]
+	assert env["TG_BOT_SECRET"] == "${{ secrets.TG_BOT_SECRET }}"
+	assert env["TG_ADMIN_CHAT_ID"] == "${{ vars.TG_ADMIN_CHAT_ID || '' }}"
+	assert env["ALERT_MSG_LEVEL"] == "${{ env.ALERT_MSG_LEVEL || vars.ALERT_MSG_LEVEL || 'WARNING' }}"
+	assert '_mt_tg_helpers="$(pwd)/.codex-workflow-src/scripts/tg_helpers.sh"' in run
+	assert '_mt_tg_helpers="$(pwd)/.codex-workflow-src-main/scripts/tg_helpers.sh"' in run
+	assert 'MERGE_TRAIN_TG_HELPERS="${_mt_tg_helpers}"' in run
+	# Never the repository's own scripts/ copy.
+	assert "scripts/tg_helpers.sh" not in run.replace(".codex-workflow-src/scripts/tg_helpers.sh", "").replace(
+		".codex-workflow-src-main/scripts/tg_helpers.sh", "")
+
+
+def test_merge_lease_tick_metrics_are_additive_and_guarded():
+	"""Merge-lease Phase 1 metrics (Refs #9781): the tick emits MERGE_LEASE_METRIC
+	only behind a `declare -F` guard, so an older staged pr_checks_lib.sh without
+	the helper still releases and grants, and every existing MERGE_LEASE tick
+	line keeps its fields (Phase 1 step 1.1 only appends held_s=, merged= and
+	queue_len=)."""
+	text = SCRIPT.read_text()
+	start = text.index("_mt_merge_lease_tick()\n{")
+	body = text[start:text.index("\n}\n", start)]
+	assert "declare -F _merge_lease_metric >/dev/null 2>&1 && tick_metric_ok=1" in body
+	calls = [line.strip() for line in body.splitlines() if "_merge_lease_metric " in line and "declare -F" not in line]
+	# 9 Phase 1 calls plus Phase 2's skipped (skip_head_unchanged, ineligible)
+	# and no_waiter reason=no_eligible_waiter, plus #9983's skipped
+	# skip_head_unchanged for a candidate still held by a soft skip entry,
+	# plus #10098's skipped final_ci_pending|not_mergeable (ready-first grant).
+	assert len(calls) == 14, calls
+	for call in calls:
+		assert call.startswith('[ "${tick_metric_ok}" = 1 ] && _merge_lease_metric '), call
+		assert call.endswith("|| true"), call
+	for fmt in (
+		# #9983 G4: the held reason is holder_open or holder_runs_active.
+		'_mt_log "MERGE_LEASE pr=${MERGE_LEASE_PR} base=${tick_base} mode=tick outcome=held reason=${tick_held_why}"',
+		'tick_held_why="holder_open"',
+		# Phase 1 step 1.1 appends held_s= and merged= to the release line and
+		# queue_len= to the grant lines; the existing fields are unchanged.
+		'_mt_log "MERGE_LEASE pr=${MERGE_LEASE_PR} base=${tick_base} mode=tick outcome=released reason=${tick_reason} held_s=${tick_rel_held:--} merged=${tick_merged}"',
+		'_mt_log "MERGE_LEASE pr=- base=${tick_base} mode=tick outcome=no_waiter reason=lease_free"',
+		'_mt_log "MERGE_LEASE pr=${tick_first} base=${tick_base} mode=tick outcome=granted reason=${tick_grant_reason:-first_in_queue}${tick_queue_len_field}${tick_gate_field}"',
+		'_mt_log "MERGE_LEASE pr=${tick_first} base=${tick_base} mode=tick outcome=granted reason=dispatch_failed_sweep_retries${tick_queue_len_field}${tick_gate_field}"',
+		'_mt_warn "MERGE_LEASE mode=tick outcome=unavailable reason=refs_list_failed (no lease freed or granted this tick)"',
+		'_mt_warn "MERGE_LEASE base=${tick_base} mode=tick outcome=unavailable reason=read_failed"',
+	):
+		assert fmt in body, fmt
+	# The grant metric's ts is taken right after the lease write, before the
+	# unlabel and the dispatch, so dispatch latency is not counted as wait.
+	# rindex: the grant's unlabel is the last one (Phase 2 also unlabels an
+	# ineligible candidate in the grant loop, before any write).
+	assert body.index('tick_grant_ts="$(date -u +%s') < body.rindex('_merge_lease_unlabel_wait "${tick_first}"')
+	# No new GitHub call: the tick's gh reads are the matching-refs listing and
+	# the live holder-state read, as before the metrics.
+	assert body.count("gh_retry _safe_gh_jq") == 2
+
+
+def test_merge_lease_holder_runs_active_wiring_is_in_both_ticks():
+	"""Issue #9983 static contract. The behavioural scenarios run in
+	tests/test_merge_lease.py (HolderRunsActive, SoftSkipEntries, RunsHelpers),
+	whose fake gh models the lease ref. This file's fake does not, so this
+	test only checks the wiring. In both ticks, the cached active-run check
+	runs before revoked_no_head_gate and before revoked_idle. Three-field skip
+	entries and the hard-only pass-over list sit behind the `declare -F` guard.
+	_mt_release scopes the dispatched-PR list to its tick call."""
+	text = SCRIPT.read_text()
+	for fn, holder in (("_mt_merge_lease_tick", '"${MERGE_LEASE_PR}"'), ("_mt_merge_lease_tick_multi", '"${tm_h}"')):
+		start = text.index(f"{fn}()\n{{")
+		body = text[start:text.index("\n}\n", start)]
+		assert body.count(f"_mt_lease_pr_runs_active {holder}") == 2, fn
+		assert "declare -F _merge_lease_skips_hard >/dev/null 2>&1 && declare -F _merge_lease_skips_soft" in body, fn
+		assert "_merge_lease_skips_hard " in body, fn
+		assert "MERGE_LEASE_GATE_CONFIRMED" in body, fn
+	start = text.index("_mt_release() {")
+	body = text[start:text.index("\n}\n", start)]
+	set_at = body.index('_MT_LEASE_DISPATCHED_PRS="${release_released_prs}"')
+	tick_at = body.index('_mt_merge_lease_tick "${prs_json}" "${base_filter}"')
+	clear_at = body.index('_MT_LEASE_DISPATCHED_PRS=""')
+	assert set_at < tick_at < clear_at
+
+
+def test_merge_lease_unpark_wiring_is_in_both_ticks():
+	"""Issue #10044 static contract. The behavioural scenarios run in
+	tests/test_merge_lease.py (SoftSkipEntries, LeaseRecordCompat). Both
+	ticks write `_unparked` release tokens only behind the `declare -F`
+	guard on the staged library's helpers, log the un-park under the
+	existing MERGE_LEASE prefix after the grant write, and add no GitHub
+	call (the counts in the tests above are unchanged)."""
+	text = SCRIPT.read_text()
+	for fn, var, first in (("_mt_merge_lease_tick", "tick", "tick_first"), ("_mt_merge_lease_tick_multi", "tm", "tm_first")):
+		start = text.index(f"{fn}()\n{{")
+		body = text[start:text.index("\n}\n", start)]
+		guard = (f'[ "${{{var}_skip3}}" = 1 ] && declare -F _merge_lease_skip_release_token >/dev/null 2>&1 \\\n'
+			f'\t\t&& declare -F _merge_lease_skip_reason_is_soft >/dev/null 2>&1 && {var}_unpark_lib=1')
+		assert guard in body, fn
+		assert body.count("_merge_lease_skip_release_token \"") == 1, fn
+		fmt = (f'_mt_log "MERGE_LEASE pr=${{{first}}} base=${{{var}_base}} mode=tick outcome=unparked '
+			f'reason=head_gate_passed_after_${{{var}_unpark_why}}"')
+		assert body.count(fmt) == 1, fn
+		# Logged only after a successful grant write, and no metric event.
+		assert body.index(f'{var}_grant_ts="$(date -u +%s') < body.index(fmt), fn
+		assert "_merge_lease_metric unparked" not in body, fn
+		assert f'[ "${{{var}_unpark_lib}}" = 1 ] && [ -n "${{{var}_unpark_why}}" ]' in body, fn
+	multi = text[text.index("_mt_merge_lease_tick_multi()\n{"):]
+	multi = multi[:multi.index("\n}\n")]
+	# A live holder's retained marker never logs it as a skip-held waiter.
+	assert multi.index("held[$1] = 1") < multi.index('_mt_log "MERGE_LEASE pr=${tm_skip_pr} base=${tm_base} mode=tick outcome=skipped reason=skip_head_unchanged"')
+
+
+def test_list_open_prs_emits_the_title_for_the_merge_lease():
+	"""Merge-lease Phase 2 (Refs #9781): _mt_list_open_prs adds `title` (the
+	lease tick's `[skip ai]` check) and keeps every existing field."""
+	text = SCRIPT.read_text()
+	start = text.index("_mt_list_open_prs() {")
+	body = text[start:text.index("\n}\n", start)]
+	program = re.search(r"--jq '([^']*)'", body).group(1)
+	listing = [{"number": 5, "head": {"ref": "ai/issue-5", "sha": "a" * 40, "repo": {"full_name": "o/r"}},
+		"created_at": "2026-11-19T00:00:00Z", "base": {"ref": "main"}, "draft": False,
+		"labels": [{"name": "ai:merge-lease-wait"}], "title": "Fix [skip ai] \"quoted\""},
+		{"number": 6, "head": {"ref": "ai/issue-6", "sha": "b" * 40, "repo": None},
+		"base": {"ref": "main"}, "draft": True, "labels": []}]
+	res = subprocess.run(["jq", "-r", program], input=json.dumps(listing), capture_output=True, text=True, check=True)
+	rows = [json.loads(line) for line in res.stdout.splitlines()]
+	assert len(rows) == 2
+	assert rows[0] == {"number": 5, "head": "ai/issue-5", "head_repo": "o/r", "head_sha": "a" * 40,
+		"created_at": "2026-11-19T00:00:00Z", "updated_at": "", "base": "main", "draft": False, "labels": ["ai:merge-lease-wait"],
+		"title": 'Fix [skip ai] "quoted"'}
+	assert rows[1]["title"] == ""
+	assert rows[1]["head_repo"] == ""
+
+
+def test_merge_lease_tick_phase_2_is_guarded_by_the_staged_library():
+	"""Phase 2 runs only when the staged pr_checks_lib.sh has its helpers, and
+	the tick adds no direct GitHub call of its own."""
+	text = SCRIPT.read_text()
+	start = text.index("_mt_merge_lease_tick()\n{")
+	body = text[start:text.index("\n}\n", start)]
+	assert "declare -F _merge_lease_pr_eligible >/dev/null 2>&1" in body
+	assert 'if [ "${tick_p2_lib}" = 1 ] && _merge_lease_revoke_enabled; then' in body
+	assert "local tick_max_candidates=10" in body
+	assert '_mt_log "MERGE_LEASE pr=${tick_first} base=${tick_base} mode=tick outcome=skipped reason=${tick_skip_why}"' in body
+
+
+def test_merge_lease_tick_phase_5_is_guarded_and_keeps_the_single_holder_lines():
+	"""Merge-lease Phase 5 (Refs #9781): the multi-holder tick runs only when the
+	staged library has the Phase 5 helpers and MERGE_LEASE_MAX_HOLDERS > 1 or the
+	record lists 2+ live holders; the single-holder block keeps its pinned lines."""
+	text = SCRIPT.read_text()
+	start = text.index("_mt_merge_lease_tick()\n{")
+	body = text[start:text.index("\n}\n", start)]
+	for helper in ("_merge_lease_max_holders", "_merge_lease_write_holders", "_merge_lease_rows_without"):
+		assert f"declare -F {helper} >/dev/null 2>&1" in body, helper
+	assert '[ "${tick_p5_lib}" = 1 ] && tick_max_holders="$(_merge_lease_max_holders)"' in body
+	assert ('if [ "${tick_p5_lib}" = 1 ] && { [ "${tick_max_holders}" -gt 1 ] || [ "${MERGE_LEASE_HOLDER_COUNT:-0}" -gt 1 ]; }; then'
+		in body)
+	assert body.index("_mt_merge_lease_tick_multi ") < body.index('if [ "${MERGE_LEASE_STATE}" = "held" ]; then')
+	assert '_mt_log "MERGE_LEASE pr=${tick_first} base=${tick_base} mode=tick outcome=granted reason=${tick_grant_reason:-first_in_queue}${tick_queue_len_field}${tick_gate_field}"' in body
+	assert " holders=" not in body
+	multi_start = text.index("_mt_merge_lease_tick_multi()\n{")
+	multi = text[multi_start:text.index("\n}\n", multi_start)]
+	assert "outcome=skipped reason=holder_shares_paths blocker=${tm_blocker}" in multi
+	assert "outcome=granted reason=${tm_grant_reason:-first_in_queue}${tm_queue_len_field} holders=${tm_count}" in multi
+	assert multi.count("gh_retry _safe_gh_jq") == 1
+
+
+def _merge_lease_queue_first_from_train_rows(listing: list[dict], extra_env: dict[str, str] | None = None) -> str:
+	"""Run the _mt_list_open_prs --jq program over a REST listing, then the
+	staged library's _merge_lease_queue_first over the slurped rows."""
+	text = SCRIPT.read_text()
+	start = text.index("_mt_list_open_prs() {")
+	body = text[start:text.index("\n}\n", start)]
+	program = re.search(r"--jq '([^']*)'", body).group(1)
+	assert "head: .head.ref" in program
+	assert "head_repo: (.head.repo.full_name" in program
+	res = subprocess.run(["jq", "-r", program], input=json.dumps(listing), capture_output=True, text=True, check=True)
+	rows = "[" + ",".join(res.stdout.splitlines()) + "]"
+	env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "GITHUB_REPOSITORY": "o/r", "ROWS": rows, **(extra_env or {})}
+	lib = REPO_ROOT / "scripts" / "pr_checks_lib.sh"
+	out = subprocess.run(["bash", "-c", f'source {str(lib)!r}; _merge_lease_queue_first "${{ROWS}}" ""'],
+		env=env, capture_output=True, text=True, check=True)
+	return out.stdout
+
+
+def test_merge_lease_queue_ranks_forward_merge_rows_from_the_train_listing():
+	"""Merge-lease Phase 3 (Refs #9781): the tick's rows carry the head ref and
+	head repository, so a same-repository forward-merge waiter orders first."""
+	def pr(num: int, ref: str, repo: str = "o/r") -> dict:
+		return {"number": num, "head": {"ref": ref, "sha": f"{num:040d}", "repo": {"full_name": repo}},
+			"created_at": "2026-11-19T00:00:00Z", "base": {"ref": "main"}, "draft": False,
+			"labels": [{"name": "ai:merge-lease-wait"}], "title": ""}
+	listing = [pr(5, "ai/issue-5"), pr(12, "auto/forward-merge-stable-1-1")]
+	assert _merge_lease_queue_first_from_train_rows(listing) == "12"
+	# Unchanged ordering when no forward-merge PR waits.
+	assert _merge_lease_queue_first_from_train_rows([pr(5, "ai/issue-5"), pr(12, "ai/issue-12")]) == "5"
+	# A fork head with a forward-merge name gets no priority.
+	assert _merge_lease_queue_first_from_train_rows([pr(5, "ai/issue-5"), pr(12, "auto/forward-merge-stable-1-1", "x/r")]) == "5"
+	# The kill switch restores number order.
+	assert _merge_lease_queue_first_from_train_rows(listing, {"MERGE_LEASE_PRIORITY_HEAD_PREFIXES": "none"}) == "5"
+
+
+def _mt_dispatch_rb_judge_run(tmp_path: Path, pr: str, fail_judge: bool = False, fail_force: bool = False) -> tuple[subprocess.CompletedProcess, list[str]]:
+	"""Source the train script without its subcommand dispatch and call
+	_mt_dispatch_rb_judge with a logging `gh` stub (issue #9987)."""
+	text = SCRIPT.read_text()
+	cut = text.index('case "${MT_SUBCOMMAND}" in\n\tgate) _mt_gate ;;')
+	lib = tmp_path / "train_lib.sh"
+	lib.write_text(text[:cut])
+	bindir = tmp_path / "rbj_bin"
+	bindir.mkdir()
+	log = tmp_path / "rbj_gh.log"
+	gh = bindir / "gh"
+	fail_line = 'case "$*" in *review_rb_judge_dispatch.yml*) exit 1 ;; esac\n' if fail_judge else ""
+	if fail_force:
+		fail_line += 'case "$*" in *force_rb_judge=true*) exit 1 ;; esac\n'
+	gh.write_text("#!/usr/bin/env bash\n"
+		f"printf '%s\\n' \"$*\" >> {str(log)!r}\n"
+		+ fail_line
+		+ "exit 0\n")
+	gh.chmod(0o755)
+	env = {"PATH": f"{bindir}:{os.environ.get('PATH', '/usr/bin:/bin')}", "GITHUB_REPOSITORY": "o/r",
+		"SUPPORT_SCRIPTS_DIR": str(REPO_ROOT / "scripts"), "GH_RETRY_MAX_ATTEMPTS": "1"}
+	res = subprocess.run(["bash", "-c", f"source {str(lib)!r}\nset +e\ngh_retry() {{ \"$@\"; }}\n"
+		f"_mt_dispatch_rb_judge {pr} ai/issue-5; echo rc=$?"], env=env, capture_output=True, text=True, timeout=60)
+	return res, (log.read_text().splitlines() if log.exists() else [])
+
+
+def test_judge_decision_grant_dispatches_the_judge_workflow_once(tmp_path: Path) -> None:
+	"""Issue #9987: a judge-decision grant dispatches one judge-only run: a
+	`[pr:<n>]`-titled review wrapper with force_rb_judge=true and
+	allow_workflow_edits=false, with only the validated PR number."""
+	res, calls = _mt_dispatch_rb_judge_run(tmp_path, "5")
+	out = res.stdout + res.stderr
+	assert "rc=0" in out, out
+	assert calls == ["workflow run ai-review.yml --repo o/r -f pr_number=5 -f force_rb_judge=true -f allow_workflow_edits=false"]
+	assert "MERGE_TRAIN_DISPATCHED pr=5 workflow=ai-review.yml ref=default head=ai/issue-5" in out
+
+
+def test_judge_dispatch_rejects_an_invalid_pr_number(tmp_path: Path) -> None:
+	res, calls = _mt_dispatch_rb_judge_run(tmp_path, "0")
+	assert "rc=1" in res.stdout, res.stdout + res.stderr
+	assert calls == []
+
+
+def test_failed_judge_dispatch_falls_back_to_the_review_dispatch(tmp_path: Path) -> None:
+	"""No wrapper accepts force_rb_judge: review_rb_judge_dispatch.yml still
+	runs only the judge (no reviewer/editor round; G3 of #9987)."""
+	res, calls = _mt_dispatch_rb_judge_run(tmp_path, "5", fail_force=True)
+	out = res.stdout + res.stderr
+	assert "rc=0" in out, out
+	assert calls == ["workflow run ai-review.yml --repo o/r -f pr_number=5 -f force_rb_judge=true -f allow_workflow_edits=false", "workflow run internal-review.yml --repo o/r -f pr_number=5 -f force_rb_judge=true -f allow_workflow_edits=false", "workflow run review_rb_judge_dispatch.yml --repo o/r -f pr_number=5"]
+	assert "MERGE_TRAIN_DISPATCHED pr=5 workflow=review_rb_judge_dispatch.yml ref=default head=ai/issue-5" in out
+	assert "falling back to the review dispatch" not in out
+
+
+def test_no_force_wrapper_falls_back_to_the_plain_review_dispatch(tmp_path: Path) -> None:
+	res, calls = _mt_dispatch_rb_judge_run(tmp_path, "5", fail_judge=True, fail_force=True)
+	out = res.stdout + res.stderr
+	assert "rc=0" in out, out
+	assert calls[:3] == ["workflow run ai-review.yml --repo o/r -f pr_number=5 -f force_rb_judge=true -f allow_workflow_edits=false", "workflow run internal-review.yml --repo o/r -f pr_number=5 -f force_rb_judge=true -f allow_workflow_edits=false", "workflow run review_rb_judge_dispatch.yml --repo o/r -f pr_number=5"]
+	assert calls[3].startswith("workflow run ai-review.yml --repo o/r -f pr_number=5 -f allow_workflow_edits=")
+	assert len(calls) == 4
+	assert "falling back to the review dispatch" in out
+
+
+def test_judge_dispatch_prefers_wrappers_the_holder_check_can_see() -> None:
+	"""#9987 G3 with the #9983 holder rules: the force_rb_judge wrappers tried
+	first name a dispatched run `<workflow> [pr:<n>]`, which
+	_mt_lease_pr_runs_active counts as live work on the holder, so a granted
+	holder is not revoked while its judge run is queued or running.
+	review_rb_judge_dispatch.yml has no such run name, so it comes after them."""
+	for wf in (REPO_ROOT / "workflow-templates" / "ai-review.yml", REPO_ROOT / ".github" / "workflows" / "internal-review.yml"):
+		if wf.exists():
+			text = wf.read_text()
+			assert re.search(r"^run-name: .*\[pr:\{0\}\]", text, re.MULTILINE), wf
+			assert "force_rb_judge:" in text, wf
+	body = SCRIPT.read_text()
+	fn = body[body.index("_mt_dispatch_rb_judge() {"):]
+	fn = fn[:fn.index("\n}\n")]
+	assert fn.index("for mt_rbj_wf in ai-review.yml internal-review.yml; do") < fn.index("review_rb_judge_dispatch.yml --repo")
+	rbj = REPO_ROOT / ".github" / "workflows" / "review_rb_judge_dispatch.yml"
+	if rbj.exists():
+		assert "[pr:" not in rbj.read_text()
+
+
+def test_both_tick_loops_route_judge_decision_grants_to_the_judge() -> None:
+	text = SCRIPT.read_text()
+	for gate_var, fn_var in (("tick_first_gate", "tick_dispatch_fn"), ("tm_first_gate", "tm_dispatch_fn")):
+		assert f'if [ "${{{gate_var}}}" = "judge_decision" ]; then' in text
+		assert f'{fn_var}="_mt_dispatch_rb_judge"' in text
+		assert f'if "${{{fn_var}}}" ' in text
+	assert text.count('gate=judge_decision"') == 2

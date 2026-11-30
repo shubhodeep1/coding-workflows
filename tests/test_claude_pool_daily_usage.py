@@ -50,7 +50,7 @@ def env(tmp_path: Path) -> dict:
 	curl = fake_bin / "curl"
 	curl.write_text(FAKE_CURL, encoding="utf-8")
 	curl.chmod(curl.stat().st_mode | stat.S_IXUSR)
-	values = {key: value for key, value in os.environ.items() if not key.startswith(("CLAUDE_", "TG_", "GITHUB_", "ALERT_"))}
+	values = {key: value for key, value in os.environ.items() if not key.startswith(("CLAUDE_", "CHATGPT_", "TG_", "GITHUB_", "ALERT_"))}
 	values.update({
 		"PATH": f"{fake_bin}:{os.environ['PATH']}",
 		"FAKE_CURL_LOG": str(tmp_path / "curl.log"),
@@ -100,6 +100,7 @@ def test_report_lists_every_account_in_one_message() -> None:
 	report = claude_engine.pool_usage_report(probes, 0.95, now=0)
 	assert report == {
 		"accounts": 6, "usable": 2, "gated": 2, "auth_failed": 1, "probe_failed": 1,
+		"chatgpt_accounts": 0, "chatgpt_alerts": 0,
 		"text": "\n".join([
 			"Claude pool daily usage: 6 account(s), 2 usable, 2 at or above the 95% gate, 1 with a rejected token, 1 not probed.",
 			"ALPHA: 5h 12% (resets in 0.3h), 7d 48% (resets in 0.6h)",
@@ -146,6 +147,11 @@ def test_pool_usage_cli_reads_the_gate_from_the_config(tmp_path: Path) -> None:
 		("2026-10-17T09:30", {"CLAUDE_POOL_DAILY_USAGE_HOUR_UTC": "10"}, "false", "before_hour"),
 		("2026-10-17T00:30", {"CLAUDE_POOL_DAILY_USAGE_HOUR_UTC": "nonsense"}, "true", "due"),
 		("2026-10-17T00:30", {"CLAUDE_POOL_DAILY_USAGE_HOUR_UTC": "24"}, "true", "due"),
+		# An oversized value would wrap to hour 4 in 64-bit arithmetic; it falls back to 0.
+		("2026-10-17T00:30", {"CLAUDE_POOL_DAILY_USAGE_HOUR_UTC": "18446744073709551620"}, "true", "due"),
+		# Leading zeros keep their meaning: 023 is hour 23, not the fallback 0.
+		("2026-10-17T22:30", {"CLAUDE_POOL_DAILY_USAGE_HOUR_UTC": "023"}, "false", "before_hour"),
+		("2026-10-17T23:00", {"CLAUDE_POOL_DAILY_USAGE_HOUR_UTC": "023"}, "true", "due"),
 	],
 )
 def test_slot(env: dict, now: str, extra: dict, in_slot: str, reason: str) -> None:
@@ -164,7 +170,7 @@ def test_send_reaches_telegram_at_the_default_warning_threshold(env: dict) -> No
 	result = _run(env, "send", probes)
 	assert result.returncode == 0, result.stderr
 	assert "CLAUDE_POOL_DAILY_USAGE op=send accounts=2 usable=1 gated=1 auth_failed=0 probe_failed=0 outcome=sent" in result.stdout
-	assert _outputs(env) == {"sent": "true"}
+	assert _outputs(env) == {"sent": "true", "deferred": "false"}
 	text = _sent_text(env)
 	assert text.startswith("📊 Claude pool daily usage: 2 account(s), 1 usable, 1 at or above the 90% gate.\n")
 	# The 1970 reset times are in the past, so each note reads "resets now".
@@ -177,7 +183,7 @@ def test_send_reaches_telegram_at_the_default_warning_threshold(env: dict) -> No
 def test_send_honours_silent(env: dict) -> None:
 	result = _run(env, "send", [_probe("ALPHA", 0.1, 0.1)], ALERT_MSG_LEVEL="SILENT")
 	assert "outcome=not_delivered" in result.stdout
-	assert _outputs(env) == {"sent": "false"}
+	assert _outputs(env) == {"sent": "false", "deferred": "false"}
 	assert not env["log"].exists()
 
 
@@ -193,6 +199,154 @@ def test_send_with_unreadable_probes_still_reports(env: dict) -> None:
 	result = _run(env, "send", None, CLAUDE_POOL_PROBES="not json")
 	assert result.returncode == 0 and "outcome=sent" in result.stdout
 	assert _sent_text(env).startswith("📊 Claude pool daily usage: probe results unreadable.")
+
+
+# --- send: ChatGPT accounts section (trial plan Phase 4, Refs #8969) ----------
+
+
+def _chatgpt_status(*accounts: dict) -> str:
+	return json.dumps({"accounts": list(accounts), "gate": 0.9})
+
+
+def _chatgpt_account(name: str, *, outcome: str | None = "ok", weekly: float | None = 0.2, **extra: object) -> dict:
+	entry = {
+		"account": name, "generation": 1, "last_refresh": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 3600)),
+		"last_outcome": outcome, "usage": {"five_hour": 0.1, "weekly": weekly, "resets": {}}, "usable": True, "reason": None,
+	}
+	entry.update(extra)
+	return entry
+
+
+def test_send_appends_the_chatgpt_section_after_the_claude_lines(env: dict) -> None:
+	status = _chatgpt_status(
+		_chatgpt_account("TWO", outcome="auth_failed", auth_json={"tokens": {"refresh_token": "sentinel-refresh"}}),
+		_chatgpt_account("ONE"),
+	)
+	result = _run(env, "send", [_probe("ALPHA", 0.2, 0.1)], CHATGPT_POOL_STATUS=status, CHATGPT_POOL_STATUS_REASON="status")
+	assert result.returncode == 0, result.stderr
+	assert result.stdout.rstrip().endswith("outcome=sent truncated=false chatgpt_accounts=2 chatgpt_alerts=1")
+	text = _sent_text(env)
+	claude_line = text.index("ALPHA: 5h 20%")
+	section = text.index("\n\nChatGPT accounts: 2 account(s), 2 usable, 1 needing attention.\nONE: 5h 10%, weekly 20%, refreshed 1.0h ago, last outcome ok\n")
+	assert claude_line < section
+	assert "TWO: 5h 10%, weekly 20%, refreshed 1.0h ago, last outcome auth_failed; login rejected (auth_failed); save a new CHATGPT_POOL_AUTH_TWO" in text
+	assert "sentinel-refresh" not in text + result.stdout + result.stderr
+
+
+def test_send_with_no_chatgpt_accounts_is_unchanged(env: dict) -> None:
+	probes = [_probe("ALPHA", 0.2, 0.1)]
+	_run(env, "send", probes)
+	plain = _sent_text(env)
+	result = _run(env, "send", probes, CHATGPT_POOL_STATUS=_chatgpt_status(), CHATGPT_POOL_STATUS_REASON="status")
+	assert result.stdout.rstrip().endswith("chatgpt_accounts=0 chatgpt_alerts=0")
+	assert _sent_text(env) == plain
+
+
+@pytest.mark.parametrize(
+	("extra", "line"),
+	[
+		({"CHATGPT_POOL_STATUS": "", "CHATGPT_POOL_STATUS_REASON": "broker_refused_not_found"}, "ChatGPT accounts: unavailable (broker_refused_not_found)."),
+		({"CHATGPT_POOL_STATUS": "not json", "CHATGPT_POOL_STATUS_REASON": "status"}, "ChatGPT accounts: unavailable (status_invalid)."),
+	],
+)
+def test_send_shows_an_unavailable_chatgpt_line(env: dict, extra: dict, line: str) -> None:
+	result = _run(env, "send", [_probe("ALPHA", 0.2, 0.1)], **extra)
+	assert result.returncode == 0 and "outcome=sent" in result.stdout
+	text = _sent_text(env)
+	assert text.startswith("📊 Claude pool daily usage: 1 account(s), 1 usable.\n")
+	assert f"\n\n{line}\nProbed by " in text
+
+
+def test_send_without_probes_keeps_the_pool_reason_on_the_claude_headline(env: dict) -> None:
+	result = _run(env, "send", [], CLAUDE_POOL_REASON="not_probed", CHATGPT_POOL_STATUS="", CHATGPT_POOL_STATUS_REASON="broker_unavailable_503")
+	assert result.returncode == 0 and "outcome=sent" in result.stdout
+	text = _sent_text(env)
+	assert text.startswith("📊 Claude pool daily usage: no probe results (pool: not_probed).\n\nChatGPT accounts: unavailable (broker_unavailable_503).\n")
+	assert "(broker_unavailable_503) (pool:" not in text
+
+
+def test_unreadable_claude_probes_still_send_with_a_chatgpt_status(env: dict) -> None:
+	result = _run(env, "send", None, CLAUDE_POOL_PROBES="not json", CHATGPT_POOL_STATUS=_chatgpt_status(_chatgpt_account("ONE")))
+	assert result.returncode == 0 and "outcome=sent" in result.stdout
+	assert result.stdout.rstrip().endswith("chatgpt_accounts=0 chatgpt_alerts=0")
+	assert _sent_text(env).startswith("📊 Claude pool daily usage: probe results unreadable.")
+
+
+def test_send_with_an_oversized_chatgpt_status_reports_it_unavailable(env: dict) -> None:
+	status = json.dumps({"accounts": [], "pad": "x" * 100_001})
+	result = _run(env, "send", [_probe("ALPHA", 0.2, 0.1)], CHATGPT_POOL_STATUS=status, CHATGPT_POOL_STATUS_REASON="status")
+	assert result.returncode == 0 and "outcome=sent" in result.stdout
+	text = _sent_text(env)
+	assert text.startswith("📊 Claude pool daily usage: 1 account(s), 1 usable.\n")
+	assert "\n\nChatGPT accounts: unavailable (status_too_large).\n" in text
+
+
+# --- send: deferral on a temporary broker refusal (Refs #9990) -----------------
+
+
+@pytest.mark.parametrize("reason", ["broker_refused_workflow_sha_unverifiable", "broker_unavailable_503"])
+def test_send_defers_a_temporary_broker_refusal_inside_the_window(env: dict, reason: str) -> None:
+	result = _run(
+		env, "send", [], CLAUDE_POOL_REASON=reason,
+		CLAUDE_POOL_DAILY_USAGE_HOUR_UTC="0", CLAUDE_POOL_DAILY_USAGE_NOW=_epoch("2026-11-23T00:15"),
+	)
+	assert result.returncode == 0, result.stderr
+	assert _outputs(env) == {"sent": "false", "deferred": "true"}
+	assert f"CLAUDE_POOL_DAILY_USAGE op=send accounts=0 usable=0 gated=0 auth_failed=0 probe_failed=0 outcome=deferred reason={reason} truncated=false" in result.stdout
+	assert not env["log"].exists()
+
+
+@pytest.mark.parametrize(
+	("hour_utc", "now", "probes", "reason", "extra"),
+	[
+		# The window (default 2 hours) has passed.
+		("0", "2026-11-23T02:10", [], "broker_refused_workflow_sha_unverifiable", {}),
+		# The window is capped at hour 23, so the day's report still goes out.
+		("22", "2026-11-23T23:05", [], "broker_refused_workflow_sha_unverifiable", {}),
+		# Before the slot hour (a late job for yesterday's slot) never defers.
+		("6", "2026-11-23T00:03", [], "broker_unavailable_503", {}),
+		# Deferral disabled.
+		("0", "2026-11-23T00:15", [], "broker_refused_workflow_sha_unverifiable", {"CLAUDE_POOL_DAILY_USAGE_RETRY_HOURS": "0"}),
+		# A reason that is not a temporary broker answer.
+		("0", "2026-11-23T00:15", [], "no_accounts", {}),
+		# Probes present.
+		("0", "2026-11-23T00:15", [_probe("ALPHA", 0.2, 0.1)], "broker_refused_workflow_sha_unverifiable", {}),
+	],
+)
+def test_send_does_not_defer(env: dict, hour_utc: str, now: str, probes: list, reason: str, extra: dict) -> None:
+	result = _run(
+		env, "send", probes, CLAUDE_POOL_REASON=reason,
+		CLAUDE_POOL_DAILY_USAGE_HOUR_UTC=hour_utc, CLAUDE_POOL_DAILY_USAGE_NOW=_epoch(now), **extra,
+	)
+	assert result.returncode == 0, result.stderr
+	assert "outcome=sent" in result.stdout and "outcome=deferred" not in result.stdout
+	assert _outputs(env) == {"sent": "true", "deferred": "false"}
+	assert env["log"].exists()
+
+
+@pytest.mark.parametrize("retry_hours", ["abc", "24", "9223372036854775808"])
+def test_send_invalid_retry_hours_falls_back_to_two(env: dict, retry_hours: str) -> None:
+	common = {"CLAUDE_POOL_REASON": "broker_refused_workflow_sha_unverifiable", "CLAUDE_POOL_DAILY_USAGE_HOUR_UTC": "0", "CLAUDE_POOL_DAILY_USAGE_RETRY_HOURS": retry_hours}
+	inside = _run(env, "send", [], CLAUDE_POOL_DAILY_USAGE_NOW=_epoch("2026-11-23T01:30"), **common)
+	assert "::warning::CLAUDE_POOL_DAILY_USAGE op=send reason=retry_hours_invalid; using 2" in inside.stdout
+	assert "outcome=deferred" in inside.stdout
+	assert not env["log"].exists()
+	env["output"].unlink()
+	after = _run(env, "send", [], CLAUDE_POOL_DAILY_USAGE_NOW=_epoch("2026-11-23T02:00"), **common)
+	assert "outcome=sent" in after.stdout
+	assert _outputs(env) == {"sent": "true", "deferred": "false"}
+
+
+def test_send_zero_padded_retry_hours_keeps_its_value(env: dict) -> None:
+	# 003 means 3 hours, like a zero-padded CLAUDE_POOL_DAILY_USAGE_HOUR_UTC, not the fallback 2.
+	result = _run(
+		env, "send", [], CLAUDE_POOL_REASON="broker_refused_workflow_sha_unverifiable",
+		CLAUDE_POOL_DAILY_USAGE_HOUR_UTC="0", CLAUDE_POOL_DAILY_USAGE_RETRY_HOURS="003",
+		CLAUDE_POOL_DAILY_USAGE_NOW=_epoch("2026-11-23T02:30"),
+	)
+	assert "retry_hours_invalid" not in result.stdout
+	assert "outcome=deferred" in result.stdout
+	assert _outputs(env) == {"sent": "false", "deferred": "true"}
 
 
 def test_unknown_mode_never_fails(env: dict) -> None:
@@ -233,6 +387,9 @@ def test_orchestrate_poll_wiring() -> None:
 	assert send["run"] == "bash scripts/claude_pool_daily_usage.sh send"
 	assert send["env"]["CLAUDE_POOL_PROBES"] == "${{ steps.claude_pool.outputs.probes || '[]' }}"
 	assert save["if"] == "steps.pool_daily_send.outputs.sent == 'true'"
+	# Deferral window (issue #9990): the send step reads the slot hour and retry hours.
+	assert send["env"]["CLAUDE_POOL_DAILY_USAGE_HOUR_UTC"] == "${{ vars.CLAUDE_POOL_DAILY_USAGE_HOUR_UTC || '0' }}"
+	assert send["env"]["CLAUDE_POOL_DAILY_USAGE_RETRY_HOURS"] == "${{ vars.CLAUDE_POOL_DAILY_USAGE_RETRY_HOURS || '2' }}"
 
 
 def test_ci_runs_this_file() -> None:

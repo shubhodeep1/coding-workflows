@@ -22,9 +22,13 @@ import tempfile
 import sys
 from pathlib import Path
 
-import pytest
-
-yaml = pytest.importorskip("yaml")
+# PyYAML is optional: without it `_step` reads the step's `run: |` block
+# from the workflow text, so these tests still run in a container that has
+# no PyYAML (instead of the whole module being skipped).
+try:
+	import yaml
+except ImportError:  # pragma: no cover - depends on the environment
+	yaml = None
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "test-and-mark-stable.yml"
@@ -57,7 +61,42 @@ exit 1
 '''
 
 
+def _step_from_text(job: str, step_id: str) -> str:
+	"""Return a step's literal `run: |` body by scanning the workflow text.
+
+	Jobs sit at 2-space indent, steps at `      - `, step keys at 8 spaces
+	and the run body at 10 spaces, as in the shipped workflow.
+	"""
+	lines = WORKFLOW.read_text(encoding="utf-8").split("\n")
+	try:
+		start = lines.index(f"  {job}:")
+	except ValueError:
+		raise AssertionError(f"job {job} not found") from None
+	end = next(
+		(k for k in range(start + 1, len(lines)) if re.match(r"^  [A-Za-z0-9_-]+:\s*$", lines[k])),
+		len(lines),
+	)
+	try:
+		id_line = lines.index(f"        id: {step_id}", start, end)
+	except ValueError:
+		raise AssertionError(f"step {job}.{step_id} not found") from None
+	k = id_line + 1
+	while k < end and not lines[k].startswith("      - ") and lines[k] != "        run: |":
+		k += 1
+	assert k < end and lines[k] == "        run: |", f"step {job}.{step_id} has no literal run block"
+	body = []
+	for line in lines[k + 1:end]:
+		if line.strip() and not line.startswith(" " * 10):
+			break
+		body.append(line[10:])
+	while body and not body[-1].strip():
+		body.pop()
+	return "\n".join(body) + "\n"
+
+
 def _step(job: str, step_id: str) -> str:
+	if yaml is None:
+		return _step_from_text(job, step_id)
 	doc = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
 	for step in doc["jobs"][job]["steps"]:
 		if step.get("id") == step_id:
@@ -67,16 +106,18 @@ def _step(job: str, step_id: str) -> str:
 
 def _run_step(body: str, runs_mode: str) -> dict[str, str]:
 	with tempfile.TemporaryDirectory() as tmp:
-		bindir = Path(tmp) / "bin"
-		bindir.mkdir()
-		gh = bindir / "gh"
+		# The fake gh is a shell function that runs the stub through bash, not
+		# an executable on PATH: the pre-push gate container mounts the temp
+		# dir noexec, and bash reading a file is not blocked by noexec.
+		gh = Path(tmp) / "stub_gh.sh"
 		gh.write_text(STUB_GH, encoding="utf-8")
-		gh.chmod(0o755)
+		# Issue #10225: step reads go through gh_api_retry; pass them to the stub.
+		body = 'gh() { bash "$STUB_GH_SH" "$@"; }\ngh_api_retry() { gh api "$@"; }\n' + body
 		out = Path(tmp) / "github_output"
 		out.write_text("", encoding="utf-8")
 		env = {
 			**os.environ,
-			"PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}",
+			"STUB_GH_SH": str(gh),
 			"GITHUB_OUTPUT": str(out),
 			"GITHUB_RUN_ID": "1",
 			"TEST_REPO": "owner/repo",

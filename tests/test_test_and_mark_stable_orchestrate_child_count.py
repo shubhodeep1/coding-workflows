@@ -37,6 +37,9 @@ STUB_FUNCTIONS = """gh() {
 	n=$(wc -l < "${STUB_GH_LOG}" | tr -d ' ')
 	sed -n "${n}p" "${STUB_GH_PAYLOADS}"
 }
+gh_api_retry() {
+	gh api "$@"
+}
 sleep() {
 	echo "sleep $*" >> "${STUB_SLEEP_LOG}"
 }
@@ -92,7 +95,8 @@ class ChildCountStaticTests(unittest.TestCase):
 		self.assertIn('[ "${CHILD_COUNT}" -ge 2 ] && break', block)
 		self.assertIn('sort | unique | join(",")', block)
 		self.assertIn(BLOCK_END, block)
-		self.assertEqual(block.count("gh api"), 1)
+		self.assertEqual(block.count("gh_api_retry"), 1)
+		self.assertEqual(block.count("gh api"), 0)
 		self.assertIn("last gh api stderr during child-issue polling", run)
 		self.assertIn("expected >= 2", run)
 
@@ -157,6 +161,32 @@ class ChildCountBehaviourTests(unittest.TestCase):
 		self.assertNotEqual(proc.returncode, 0)
 		self.assertEqual(len(self._lines(tmp / "gh.log")), 1)
 		self.assertFalse(any(line.startswith("child_issues=") for line in self._lines(tmp / "output")))
+
+
+# The judge closed-tracking guard cases (issue #8953) live in
+# tests/test_orchestrate_judge_tracking_closed_guard.py and are collected here,
+# since CI already runs this file and ci.yml was outside that issue's file
+# grant. A name clash would hide a test, so it fails loudly.
+def _collect_judge_tracking_closed_guard_cases() -> None:
+	import importlib.util
+
+	spec = importlib.util.spec_from_file_location(
+		"orchestrate_judge_tracking_closed_guard_cases",
+		Path(__file__).resolve().parent / "test_orchestrate_judge_tracking_closed_guard.py",
+	)
+	cases = importlib.util.module_from_spec(spec)
+	spec.loader.exec_module(cases)
+	collected = 0
+	for case_name in dir(cases):
+		if case_name.startswith("test_") and callable(getattr(cases, case_name)):
+			assert case_name not in globals(), case_name
+			globals()[case_name] = getattr(cases, case_name)
+			collected += 1
+	# A renamed or emptied cases module must fail loudly, not collect nothing.
+	assert collected >= 6, f"only {collected} judge tracking-closed guard cases collected"
+
+
+_collect_judge_tracking_closed_guard_cases()
 
 
 if __name__ == "__main__":

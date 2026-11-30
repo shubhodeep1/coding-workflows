@@ -15,7 +15,9 @@ fakes and check that:
 - watch timeouts and the #9532 rule are unchanged.
 
 The fakes are shell functions prepended to the step script, not executables on
-PATH, so the tests also run where the temp dir is mounted noexec.
+PATH, so the tests also run where the temp dir is mounted noexec. The moved
+bodies live in scripts/test_and_mark_stable_alt_model_runs.sh, which the steps
+source from the checkout, so the steps run with the repository root as cwd.
 """
 
 from __future__ import annotations
@@ -32,6 +34,8 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "test-and-mark-stable.yml"
+HELPER_REL = "scripts/test_and_mark_stable_alt_model_runs.sh"
+HELPER = REPO_ROOT / HELPER_REL
 
 CREATE_STEP = "      - name: Create alt-model smoke issue\n"
 WAIT_STEP = "      - name: Wait for clarify→plan→implement (alt-model)\n"
@@ -76,6 +80,9 @@ FAKES = r"""gh() {
   esac
   return 1
 }
+# Defined here so the steps skip sourcing scripts/gh_helpers.sh, whose
+# gh_api_retry calls `gh api -i ...` and would miss the fake's path cases.
+gh_api_retry() { gh api "$@"; }
 timeout() { shift; "$@"; }
 sleep() { :; }
 date() {
@@ -95,6 +102,10 @@ def _workflow() -> str:
 	return WORKFLOW.read_text(encoding="utf-8")
 
 
+def _helper() -> str:
+	return HELPER.read_text(encoding="utf-8")
+
+
 def _step_text(marker: str) -> str:
 	wf = _workflow()
 	start = wf.index(marker)
@@ -110,7 +121,10 @@ def _run_body(marker: str) -> str:
 		if line.strip() == "":
 			body.append("")
 			continue
-		assert line.startswith("          "), line
+		if not line.startswith("          "):
+			# A less-indented line (e.g. the comment block above the next
+			# step on main) ends the run body.
+			break
 		body.append(line[10:])
 	return "\n".join(body) + "\n"
 
@@ -144,7 +158,7 @@ class AltModelPhaseDiagnosticsTest(unittest.TestCase):
 		(self.tmp / "repo_mode").write_text(mode, encoding="utf-8")
 		(self.tmp / "repo_runs.json").write_text(json.dumps({"workflow_runs": runs}), encoding="utf-8")
 
-	def _exec(self, marker: str, **extra: str) -> subprocess.CompletedProcess:
+	def _exec(self, marker: str, cwd: Path = REPO_ROOT, **extra: str) -> subprocess.CompletedProcess:
 		script = self.tmp / "step.sh"
 		script.write_text(FAKES + _run_body(marker), encoding="utf-8")
 		env = {
@@ -157,7 +171,7 @@ class AltModelPhaseDiagnosticsTest(unittest.TestCase):
 			"ISSUE_NUMBER": "10113",
 		}
 		env.update(extra)
-		return subprocess.run(["bash", "-e", str(script)], env=env, text=True, capture_output=True, timeout=60)
+		return subprocess.run(["bash", "-e", str(script)], cwd=str(cwd), env=env, text=True, capture_output=True, timeout=60)
 
 	def _outputs(self) -> list[str]:
 		return self.output.read_text(encoding="utf-8").splitlines()
@@ -256,10 +270,10 @@ class AltModelPhaseDiagnosticsTest(unittest.TestCase):
 
 	# --- wait step timeout diagnosis ---------------------------------------
 
-	def _wait(self, **extra: str) -> subprocess.CompletedProcess:
+	def _wait(self, cwd: Path = REPO_ROOT, **extra: str) -> subprocess.CompletedProcess:
 		env = {"PRE_IMPLEMENT": "100", "ALT_ISSUE_CREATED_EPOCH": "1795922311"}
 		env.update(extra)
-		return self._exec(WAIT_STEP, **env)
+		return self._exec(WAIT_STEP, cwd=cwd, **env)
 
 	def _assert_timeout_failure(self, result: subprocess.CompletedProcess) -> None:
 		self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
@@ -293,7 +307,7 @@ class AltModelPhaseDiagnosticsTest(unittest.TestCase):
 		self._set_repo("ok", [_run(301, "success", name="Internal: AI Plan")])
 		result = self._wait()
 		self._assert_timeout_failure(result)
-		self.assertIn("::warning::Alt-model implement diagnosis: no implement run found for issue #10113 (never created, or outside the newest 300 runs)", result.stdout)
+		self.assertIn("::warning::Alt-model implement diagnosis: no implement run found for issue #10113 (never created, or outside the newest 1 runs read)", result.stdout)
 
 	def test_wait_timeout_reports_a_failed_lookup(self) -> None:
 		for mode in ("fail", "error_body"):
@@ -368,9 +382,25 @@ class AltModelPhaseDiagnosticsTest(unittest.TestCase):
 		self.assertLess(body.index("ALT_ISSUE_CREATED_EPOCH_RAW=$(("), body.index('gh api "repos/${TEST_REPO}/issues"'))
 
 	def test_smoke_title_literal_matches_in_all_three_steps(self) -> None:
-		for marker in (CREATE_STEP, WAIT_STEP, CAPTURE_STEP):
+		self.assertIn(TITLE_LITERAL, _run_body(CREATE_STEP))
+		# The wait and capture lookups moved to the helper, one title each.
+		self.assertEqual(_helper().count(TITLE_LITERAL), 2)
+
+	def test_steps_source_the_helper_and_fail_open_without_it(self) -> None:
+		guard = f"if [ -f {HELPER_REL} ] && source {HELPER_REL}; then"
+		for marker in (WAIT_STEP, CAPTURE_STEP):
 			with self.subTest(step=marker.strip()):
-				self.assertIn(TITLE_LITERAL, _run_body(marker))
+				self.assertIn(guard, _run_body(marker))
+		self.assertTrue(os.access(HELPER, os.X_OK))
+		self._set_repo("ok", [_run(301, None, status="queued")])
+		result = self._wait(cwd=self.tmp)
+		self._assert_timeout_failure(result)
+		self.assertIn("::warning::Alt-model implement diagnosis: helper script missing (state unknown)", result.stdout)
+		self.assertEqual(self._repo_reads(), [])
+		result = self._exec(CAPTURE_STEP, cwd=self.tmp, PRE_CLARIFY="100", PRE_PLAN="100", PRE_IMPLEMENT="100", PRE_REVIEW="100", ALT_ISSUE_CREATED_EPOCH="1795922311")
+		self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+		self.assertEqual(self._outputs(), [])
+		self.assertEqual(self._repo_reads(), [])
 
 	def test_wait_and_capture_steps_receive_the_new_inputs(self) -> None:
 		wait = _step_text(WAIT_STEP)
@@ -382,15 +412,17 @@ class AltModelPhaseDiagnosticsTest(unittest.TestCase):
 	def test_wait_deadline_and_failure_path_are_unchanged(self) -> None:
 		body = _run_body(WAIT_STEP)
 		self.assertIn("DEADLINE=$(( $(date +%s) + 4500 ))", body)
-		self.assertIn('timeout 20 gh api "${ALT_DIAG_QUERY}&page=${ALT_DIAG_PAGE}"', body)
-		self.assertIn('while [ "${ALT_DIAG_PAGE}" -le 3 ]; do', body)
-		self.assertTrue(
-			body.rstrip().endswith('echo "::error::Alt-model run timed out before reaching review stage"\nexit 1'),
-			body[-300:],
-		)
-		capture = _run_body(CAPTURE_STEP)
-		self.assertIn('timeout 20 gh api "${alt_query}&page=${alt_page}"', capture)
-		self.assertIn('while [ "${alt_page}" -le 3 ]; do', capture)
+		self.assertIn("alt_model_implement_diagnosis || true", body)
+		self.assertIn('echo "::error::Alt-model run timed out before reaching review stage', body)
+		self.assertTrue(body.rstrip().endswith("\nexit 1"), body[-300:])
+		self.assertLess(body.index("alt_model_implement_diagnosis"), body.index('echo "::error::Alt-model run timed out'))
+		self.assertIn("alt_model_repo_wide_match", _run_body(CAPTURE_STEP))
+		helper = _helper()
+		self.assertIn('timeout 20 gh api "${ALT_DIAG_QUERY}&page=${ALT_DIAG_PAGE}"', helper)
+		self.assertIn('while [ "${ALT_DIAG_PAGE}" -le 3 ]; do', helper)
+		self.assertIn('timeout 20 gh api "${alt_query}&page=${alt_page}"', helper)
+		self.assertIn('while [ "${alt_page}" -le 3 ]; do', helper)
+		self.assertNotIn("${{", helper)
 
 	def test_orphan_watch_timeouts_and_9532_rule_are_unchanged(self) -> None:
 		wf = _workflow()
