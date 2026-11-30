@@ -82,14 +82,19 @@ def test_bait_injection_drops_blob_content() -> None:
     # Issue #10344 moved the Phase 3c bait-injection body out of the workflow
     # into scripts/stable_e2e_step_inject_bait.sh (430,000-byte headroom); the
     # step now only sources that script, so the body is checked there.
-    _step_run(STABLE_YML, "stable_e2e_step_inject_bait.sh\"")
+    step_run = _step_run(STABLE_YML, "stable_e2e_step_inject_bait.sh\"")
     run = BAIT_SCRIPT.read_text(encoding="utf-8")
     assert "Fetching current canary blob" in run
     assert "BLOB_CONTENT" not in run
     assert "BLOB_SHA=" in run
     assert "SHA + decoded content" not in run
+    # The workflow must not carry the body (or BLOB_CONTENT) inline again.
+    stable_text = STABLE_YML.read_text(encoding="utf-8")
+    assert "BLOB_CONTENT" not in step_run
+    assert "Fetching current canary blob" not in stable_text
+    assert "BLOB_CONTENT" not in stable_text
     # The separate, used WAVE_COUNT elsewhere in the file must survive.
-    assert "WAVE_COUNT" in STABLE_YML.read_text(encoding="utf-8")
+    assert "WAVE_COUNT" in stable_text
 
 
 def test_agents_fragment_registers_log_prefix() -> None:
