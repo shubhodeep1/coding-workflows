@@ -104,6 +104,12 @@ class _Harness:
 			# on the default; a test's own env still overrides them.
 			"MERGE_LEASE_TTL_MINUTES": "240",
 			"MERGE_LEASE_IDLE_MINUTES": "60",
+			# Issue #10124 raised the shipped MERGE_LEASE_MAX_HOLDERS default to
+			# 2. The single-holder tests were written against 1 (still the
+			# documented rollback), so pin it here instead of relying on the
+			# default; a test's own env still overrides it, and the tests of the
+			# unset default delete the key.
+			"MERGE_LEASE_MAX_HOLDERS": "1",
 		}
 
 	def lib(self, body: str, extra_env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
@@ -345,9 +351,13 @@ class FinalCiPendingMark(unittest.TestCase):
 		start = text.index("_pr_wait_for_required_checks()\n{")
 		body = text[start:text.index("\n}\n", start)]
 		timeouts = re.findall(r'echo "AUTOFIX_AUTO_MERGE_CHECKS ([^\n]*outcome=timeout[^\n]*)\n\t*([^\n]*)', body)
-		# A failed final CI dispatch leaves no run to wait for, so that exit must not mark.
-		marking = [follow for line, follow in timeouts if "reason=final_ci_dispatch_failed" not in line]
-		unmarked = [follow for line, follow in timeouts if "reason=final_ci_dispatch_failed" in line]
+		# A failed final CI dispatch, or a head held back because its CI wiring
+		# is behind the base (issue #9993), leaves no run to wait for, so those
+		# exits must not mark.
+		no_run = ("reason=final_ci_dispatch_failed", "reason=final_ci_wiring_behind")
+		marking = [follow for line, follow in timeouts if not any(r in line for r in no_run)]
+		unmarked = [follow for line, follow in timeouts if any(r in line for r in no_run)]
+		self.assertEqual(len(unmarked), 2)
 		self.assertEqual(len(marking), 3)
 		for follow in unmarked:
 			self.assertNotIn("_pr_final_ci_merge_pending_mark", follow)
@@ -1271,7 +1281,11 @@ class JudgeDecisionLeaseGrant(unittest.TestCase):
 		h1, _ = _p2_tick(with_judge)
 		h2, _ = _p2_tick(with_gate)
 		def reads(h: _Harness) -> list[str]:
-			return [c for c in _stable_calls(h.calls) if not c.startswith("gh workflow run")]
+			# Issue #10098: a confirmed head-gate waiter also gets the ready-
+			# first mergeability read (pulls/<n>); a judge-decision waiter is
+			# granted without it. Every other read must stay the same.
+			return [c for c in _stable_calls(h.calls) if not c.startswith("gh workflow run")
+				and c != "gh api repos/owner/repo/pulls/5"]
 		self.assertEqual(reads(h1), reads(h2))
 		self.assertEqual(sum("/statuses" in c for c in h1.calls), 1, h1.calls)
 
@@ -1648,9 +1662,11 @@ class Wiring(unittest.TestCase):
 				kind, value = match.group(1), match.group(2)
 				self.assertEqual(value, expected[kind], f"{path.relative_to(REPO_ROOT)}: MERGE_LEASE_{kind}_MINUTES default {value}")
 				counts[(path.name, kind)] = counts.get((path.name, kind), 0) + 1
+		# Issue #10078: the three poller steps and the two sweep steps that can
+		# grant or renew a lease now pass the full lease set, TTL included.
 		self.assertEqual(counts, {
-			(REVIEW.name, "TTL"): 3, (POLL.name, "TTL"): 1, (CLOSE.name, "TTL"): 1,
-			(REVIEW.name, "IDLE"): 3, (POLL.name, "IDLE"): 4, (CLOSE.name, "IDLE"): 1,
+			(REVIEW.name, "TTL"): 3, (POLL.name, "TTL"): 4, (CLOSE.name, "TTL"): 1, (SWEEP.name, "TTL"): 2,
+			(REVIEW.name, "IDLE"): 3, (POLL.name, "IDLE"): 4, (CLOSE.name, "IDLE"): 1, (SWEEP.name, "IDLE"): 2,
 		})
 		lib = LIB.read_text()
 		for needle in ("${MERGE_LEASE_TTL_MINUTES:-480}", "lease_ttl_minutes=480",
@@ -1702,7 +1718,10 @@ class Wiring(unittest.TestCase):
 			self.assertIn("MERGE_LEASE_TTL_MINUTES: ${{ vars.MERGE_LEASE_TTL_MINUTES || '480' }}", text, wf.name)
 
 	def test_merge_paths_get_the_lease_switches(self) -> None:
-		self.assertEqual(REVIEW.read_text().count("MERGE_LEASE_ENABLED: ${{ vars.MERGE_LEASE_ENABLED || 'true' }}"), 3)
+		# Issue #10017: the fourth and fifth are the single-issue security pass
+		# gates (codex-agent and deterministic skip), which read the lease to
+		# exempt the holder from the audit throttle.
+		self.assertEqual(REVIEW.read_text().count("MERGE_LEASE_ENABLED: ${{ vars.MERGE_LEASE_ENABLED || 'true' }}"), 5)
 
 	def test_release_steps_get_the_review_paths_switches(self) -> None:
 		for wf in (POLL, CLOSE):
@@ -1732,8 +1751,9 @@ class Wiring(unittest.TestCase):
 		for expansion in ("${MERGE_LEASE_REVOKE_ENABLED:-true}", "${MERGE_LEASE_IDLE_MINUTES:-180}",
 				"${MERGE_LEASE_PRIORITY_HEAD_PREFIXES-auto/forward-merge-stable-}"):
 			self.assertIn(expansion, lib)
-		# The sweep reads only MERGE_LEASE_ENABLED / MERGE_LEASE_WAIT_LABEL; if it
-		# ever calls the gate or tick, it needs the three lines above too.
+		# The sweep's lease-writing steps pass the full lease set (issue #10078,
+		# enforced by tests/test_merge_lease_env_contract.py), but it still
+		# never calls the gate or tick itself.
 		sweep = SWEEP.read_text()
 		for fn in ("_merge_lease_gate", "_merge_lease_queue_first", "_mt_merge_lease_tick"):
 			self.assertNotIn(fn, sweep)
@@ -1743,11 +1763,12 @@ class Wiring(unittest.TestCase):
 		that runs the freshness gate or the lease, with the helper's default."""
 		line = ("MERGE_LEASE_SOFT_PATHS: ${{ vars.MERGE_LEASE_SOFT_PATHS || "
 			"'README.md,agents.md,AGENTS.md,docs/INVENTORY.md,CHANGELOG.md,agents.d/,changelog.d/' }}")
-		for wf, expected in ((REVIEW, 3), (POLL, 4), (CLOSE, 1), (SWEEP, 0)):
+		for wf, expected in ((REVIEW, 3), (POLL, 4), (CLOSE, 1), (SWEEP, 1)):
 			text = wf.read_text()
 			self.assertEqual(text.count(line), expected, wf.name)
 			if wf is SWEEP:
-				# The sweep's base sync treats clean and overlap alike, so its
+				# The enumerate step carries the vars expression (issue #10078);
+				# the sweep's base sync treats clean and overlap alike, so its
 				# final-CI step pins the class off (no probe it cannot use).
 				step = text.split("- name: Ensure the final CI run on reviewed PR heads", 1)[1].split("\n      - name: ", 1)[0]
 				self.assertIn("          MERGE_LEASE_SOFT_PATHS: none\n", step)
@@ -1946,15 +1967,17 @@ def _holders(record: str) -> list[str]:
 class MultiHolderLease(unittest.TestCase):
 	def test_max_holders_validation(self) -> None:
 		h = _Harness({})
-		for raw, want, warns in (("abc", "1", True), ("0", "1", False), ("-1", "1", True), ("9", "5", False),
-				("2x", "1", True), ("", "1", False), (" 3 ", "3", False), ("1234", "1", True), ("2;echo x", "1", True)):
+		for raw, want, warns in (("abc", "2", True), ("0", "1", False), ("-1", "2", True), ("9", "5", False),
+				("2x", "2", True), ("", "2", False), (" ", "2", False), (" 3 ", "3", False), ("1", "1", False),
+				("1234", "2", True), ("2;echo x", "2", True)):
 			with self.subTest(raw=raw):
 				res = h.lib("_merge_lease_max_holders", {MAXH: raw})
 				self.assertEqual(res.stdout.strip(), want, res.stderr)
 				self.assertEqual("::warning::MERGE_LEASE_MAX_HOLDERS=" in res.stderr, warns, res.stderr)
 		res = h.lib("_merge_lease_max_holders", {MAXH: "2;echo x"})
-		self.assertIn("MERGE_LEASE_MAX_HOLDERS=2echox is not an integer; using 1", res.stderr)
-		self.assertEqual(h.lib("unset MERGE_LEASE_MAX_HOLDERS; _merge_lease_max_holders").stdout.strip(), "1")
+		self.assertIn("MERGE_LEASE_MAX_HOLDERS=2echox is not an integer; using 2", res.stderr)
+		# Issue #10124: the shipped default is 2.
+		self.assertEqual(h.lib("unset MERGE_LEASE_MAX_HOLDERS; _merge_lease_max_holders").stdout.strip(), "2")
 
 	def test_v1_record_reads_as_one_holder(self) -> None:
 		for skips in ([], [f"5:{_sha(5)}"]):
@@ -1996,6 +2019,44 @@ class MultiHolderLease(unittest.TestCase):
 		expires = [int(x) for x in re.findall(r"^holder=\d+ head=\S* expires=(\d+)", rec, re.M)]
 		self.assertEqual(int(old["expires"]), max(expires))
 		self.assertNotIn("ai:merge-lease-wait", h.state.get("labels", {}).get("7", []))
+
+	def test_unset_default_grants_a_second_disjoint_holder(self) -> None:
+		"""Issue #10124: with the variable unset, a newcomer whose paths are
+		disjoint from the live holder's becomes the second holder."""
+		st = {"pulls": [_pull(7), _pull(8)], "files": {"7": ["own.py"]}}
+		_seed_lease(st, _record(8, paths="shared.py", acquired=int(time.time()) - 60).replace(f"head={'b' * 40}", f"head={_sha(8)}"))
+		h = _Harness(st)
+		del h.env[MAXH]
+		rc, out = _gate(h, 7, "update")
+		self.assertEqual(rc, 0, out)
+		self.assertIn("outcome=acquired", out)
+		self.assertIn("holders=2", out)
+		self.assertEqual(_holders(h.record()), ["8", "7"])
+
+	def test_unset_default_overlapping_newcomer_waits(self) -> None:
+		"""Issue #10124: with the variable unset, a newcomer that shares a path
+		with the live holder waits on it and the record is not rewritten."""
+		st = {"pulls": [_pull(7), _pull(8)], "files": {"7": ["own.py", "shared.py"]}}
+		_seed_lease(st, _record(8, paths="shared.py", acquired=int(time.time()) - 60).replace(f"head={'b' * 40}", f"head={_sha(8)}"))
+		h = _Harness(st)
+		del h.env[MAXH]
+		rc, out = _gate(h, 7, "update")
+		self.assertEqual(rc, 1, out)
+		self.assertIn("outcome=wait reason=holder_shares_paths blocker=8", out)
+		self.assertEqual(h.state["refs"][REF], "c" * 40)
+
+	def test_explicit_one_keeps_single_holder_lease(self) -> None:
+		"""Issue #10124: MERGE_LEASE_MAX_HOLDERS=1 restores the single-holder
+		lease: a disjoint newcomer waits on the holder."""
+		st = {"pulls": [_pull(7), _pull(8)], "files": {"7": ["own.py"]}}
+		_seed_lease(st, _record(8, paths="shared.py", acquired=int(time.time()) - 60).replace(f"head={'b' * 40}", f"head={_sha(8)}"))
+		h = _Harness(st)
+		del h.env[MAXH]
+		rc, out = _gate(h, 7, "update", {MAXH: "1"})
+		self.assertEqual(rc, 1, out)
+		self.assertIn("outcome=wait reason=held blocker=8", out)
+		self.assertNotIn("holders=", out)
+		self.assertEqual(h.state["refs"][REF], "c" * 40)
 
 	def test_overlapping_newcomer_waits_on_the_holder_it_shares_with(self) -> None:
 		st = {"pulls": [_pull(7), _pull(8), _pull(9)], "files": {"7": ["b.py"]}}
@@ -2401,16 +2462,36 @@ class LeaseQueueSnapshot(unittest.TestCase):
 
 class MultiHolderWiring(unittest.TestCase):
 	def test_max_holders_switch_reaches_every_lease_path(self) -> None:
-		line = "MERGE_LEASE_MAX_HOLDERS: ${{ vars.MERGE_LEASE_MAX_HOLDERS || '1' }}"
-		for wf, expected, before in ((REVIEW, 3, "MERGE_LEASE_SOFT_PATHS: ${{ vars."), (POLL, 4, "MERGE_LEASE_SOFT_PATHS: ${{ vars."),
-				(CLOSE, 1, "MERGE_LEASE_SOFT_PATHS: ${{ vars."), (SWEEP, 1, "MERGE_LEASE_WAIT_LABEL: ${{ vars.")):
+		line = "MERGE_LEASE_MAX_HOLDERS: ${{ vars.MERGE_LEASE_MAX_HOLDERS || '2' }}"
+		# Issue #10017: two of REVIEW's hits are the single-issue security pass
+		# gates (codex-agent and deterministic skip), lease readers without the
+		# soft-path list; they follow MERGE_LEASE_ENABLED, and only those two may.
+		gate_before = "MERGE_LEASE_ENABLED: ${{ vars."
+		for wf, expected, before in ((REVIEW, 5, ("MERGE_LEASE_SOFT_PATHS: ${{ vars.", gate_before)), (POLL, 4, "MERGE_LEASE_SOFT_PATHS: ${{ vars."),
+				(CLOSE, 1, "MERGE_LEASE_SOFT_PATHS: ${{ vars."), (SWEEP, 2, ("MERGE_LEASE_SOFT_PATHS: ${{ vars.", "MERGE_LEASE_PRIORITY_HEAD_PREFIXES: ${{ vars."))):
+			# The sweep has two lease steps (issue #10078): the enumerate step
+			# ends with SOFT_PATHS, the final-CI step pins SOFT_PATHS: none after
+			# MAX_HOLDERS, so its MAX_HOLDERS follows PRIORITY_HEAD_PREFIXES.
 			lines = wf.read_text().splitlines()
 			hits = [i for i, ln in enumerate(lines) if ln.strip() == line]
 			self.assertEqual(len(hits), expected, wf.name)
 			for i in hits:
 				self.assertTrue(lines[i - 1].strip().startswith(before), f"{wf.name}:{i + 1}")
 				self.assertEqual(len(lines[i]) - len(lines[i].lstrip()), len(lines[i - 1]) - len(lines[i - 1].lstrip()))
-		self.assertIn("${MERGE_LEASE_MAX_HOLDERS:-1}", LIB.read_text())
+			if wf == REVIEW:
+				self.assertEqual(sum(lines[i - 1].strip().startswith(gate_before) for i in hits), 2, wf.name)
+		lib_text = LIB.read_text()
+		self.assertIn("${MERGE_LEASE_MAX_HOLDERS:-2}", lib_text)
+		# Issue #10124: the workflow default, the script default and the
+		# non-integer fallback are one value.
+		script_default = re.findall(r"\$\{MERGE_LEASE_MAX_HOLDERS:-(\d)\}", lib_text)
+		fallback = re.findall(r"MERGE_LEASE_MAX_HOLDERS=\$\{lease_mh_shown\} is not an integer; using (\d)", lib_text)
+		self.assertEqual(script_default, ["2"])
+		self.assertEqual(fallback, ["2"])
+		for wf in (REVIEW, POLL, CLOSE, SWEEP):
+			wf_defaults = re.findall(r"MERGE_LEASE_MAX_HOLDERS: \$\{\{ vars\.MERGE_LEASE_MAX_HOLDERS \|\| '(\d)' \}\}", wf.read_text())
+			self.assertTrue(wf_defaults, wf.name)
+			self.assertEqual(set(wf_defaults), set(script_default), wf.name)
 
 
 
@@ -2939,6 +3020,142 @@ class RunsHelpers(unittest.TestCase):
 		res = _Harness({"active_runs": [run], "fail": ["actions/runs?status="]}).train_fn(body)
 		self.assertIn("rc=1\nALL<>", res.stdout, res.stdout + res.stderr)
 		self.assertIn("reason=page_failed", res.stderr)
+
+
+def _issue_states(**states: tuple[str, str | None]) -> dict:
+	"""A batched source-issue reply: {"i5": {"number": 5, "state": ..., "stateReason": ...}}."""
+	return {"data": {"repository": {key: {"number": int(key[1:]), "state": state, "stateReason": reason}
+		for key, (state, reason) in states.items()}}}
+
+
+class LeaseSourceIssueGuard(unittest.TestCase):
+	"""Issue #10241 (G4): the tick does not grant the lease to an orphan of an
+	unblock re-issue (a waiter whose `ai/issue-<n>` issue is closed as not
+	planned), from one batched GraphQL read per base."""
+
+	def _free(self, issue5: tuple[str, str | None] = ("CLOSED", "NOT_PLANNED")) -> dict:
+		st = {"pulls": [_pull(5), _pull(6)], "labels": {"5": [WAIT], "6": [WAIT]}, "files": {"5": ["a"], "6": ["b"]},
+			"graphql": _issue_states(i5=issue5, i6=("OPEN", None))}
+		_seed_lease(st, _record(3, state="released", paths=""))
+		_gates_ok(st, 5, 6)
+		return st
+
+	@staticmethod
+	def _graphql_calls(h: _Harness) -> list[str]:
+		return [c for c in h.calls if "graphql" in c and "stateReason" in c]
+
+	def test_not_planned_source_issue_skips_the_waiter(self) -> None:
+		h, out = _p2_tick(self._free())
+		self.assertIn("MERGE_LEASE pr=5 base=main mode=tick outcome=skipped reason=source_issue_not_planned\n", out)
+		self.assertIn("MERGE_LEASE pr=6 base=main mode=tick outcome=granted reason=first_in_queue", out)
+		self.assertNotIn(WAIT, h.state["labels"]["5"], "the orphan is unlabelled")
+		self.assertIn("pr=6", h.record())
+		self.assertIn(("skipped", "5", "source_issue_not_planned"), [(r["event"], r["pr"], r["reason"]) for r in _metrics(out)])
+		calls = self._graphql_calls(h)
+		self.assertEqual(len(calls), 1, "one batched read per base")
+		self.assertIn("i5:issue(number:5)", calls[0])
+		self.assertIn("i6:issue(number:6)", calls[0])
+		self.assertNotIn(f"{_sha(5)}/statuses", " ".join(h.calls), "the orphan costs no eligibility read")
+
+	def test_completed_or_open_source_issue_is_granted(self) -> None:
+		for issue5 in (("CLOSED", "COMPLETED"), ("OPEN", None)):
+			h, out = _p2_tick(self._free(issue5))
+			self.assertIn("MERGE_LEASE pr=5 base=main mode=tick outcome=granted", out, issue5)
+			self.assertNotIn("source_issue_not_planned", out)
+
+	def test_switch_off_makes_no_read_and_grants(self) -> None:
+		for value in ("false", "FALSE"):
+			h, out = _p2_tick(self._free(), env={"MERGE_LEASE_SOURCE_ISSUE_GUARD_ENABLED": value})
+			self.assertIn("MERGE_LEASE pr=5 base=main mode=tick outcome=granted", out)
+			self.assertEqual(self._graphql_calls(h), [])
+		# Any other value keeps the guard.
+		_, out = _p2_tick(self._free(), env={"MERGE_LEASE_SOURCE_ISSUE_GUARD_ENABLED": "flase"})
+		self.assertIn("reason=source_issue_not_planned", out)
+
+	def test_revocation_switch_off_keeps_todays_grant(self) -> None:
+		h, out = _p2_tick(self._free(), env={"MERGE_LEASE_REVOKE_ENABLED": "false"})
+		self.assertIn("pr=5 base=main mode=tick outcome=granted", out)
+		self.assertEqual(self._graphql_calls(h), [])
+
+	def test_unreadable_reply_fails_open(self) -> None:
+		st = self._free()
+		st["graphql"] = {"errors": [{"message": "boom"}]}
+		h, out = _p2_tick(st)
+		self.assertIn("MERGE_LEASE pr=- base=main mode=tick outcome=unavailable reason=source_issue_read_failed", out)
+		self.assertIn("MERGE_LEASE pr=5 base=main mode=tick outcome=granted", out)
+
+	def test_fork_and_non_issue_heads_are_never_looked_up(self) -> None:
+		fork = _pull(5)
+		fork["head"]["repo"]["full_name"] = "evil/repo"
+		other = _pull(6, head_ref="feature/x")
+		st = {"pulls": [fork, other], "labels": {"5": [WAIT], "6": [WAIT]}, "files": {"5": ["a"], "6": ["b"]},
+			"graphql": _issue_states(i5=("CLOSED", "NOT_PLANNED"))}
+		_seed_lease(st, _record(3, state="released", paths=""))
+		_gates_ok(st, 5, 6)
+		h, out = _p2_tick(st)
+		self.assertEqual(self._graphql_calls(h), [])
+		self.assertNotIn("source_issue_not_planned", out)
+
+	def test_multi_holder_tick_skips_the_orphan(self) -> None:
+		st = self._free()
+		h, out = _p2_tick(st, env={MAXH: "2"})
+		self.assertIn("MERGE_LEASE pr=5 base=main mode=tick outcome=skipped reason=source_issue_not_planned\n", out)
+		self.assertIn("pr=6 base=main mode=tick outcome=granted reason=first_in_queue", out)
+		self.assertNotIn(WAIT, h.state["labels"]["5"])
+		self.assertEqual(len(self._graphql_calls(h)), 1)
+
+	def _orphan_gate_state(self, issue5: tuple[str, str | None] = ("CLOSED", "NOT_PLANNED")) -> dict:
+		return {"pulls": [_pull(5)], "labels": {"5": [WAIT]}, "files": {"5": ["a"]}, "graphql": _issue_states(i5=issue5)}
+
+	def test_update_gate_does_not_acquire_a_free_lease_for_an_orphan(self) -> None:
+		h = _Harness(self._orphan_gate_state())
+		rc, out = _gate(h, 5, "update")
+		self.assertEqual(rc, 1, out)
+		self.assertIn("MERGE_LEASE pr=5 base=main mode=update outcome=skipped reason=source_issue_not_planned", out)
+		self.assertIn("outcome=wait reason=source_issue_not_planned", out)
+		self.assertNotIn(REF, h.state.get("refs", {}), "an orphan never writes the lease")
+		self.assertNotIn(WAIT, h.state["labels"]["5"], "the orphan is unlabelled")
+		calls = self._graphql_calls(h)
+		self.assertEqual(len(calls), 1)
+		self.assertIn("i5:issue(number:5)", calls[0])
+
+	def test_update_gate_acquires_when_the_source_issue_is_not_an_orphan_or_unreadable(self) -> None:
+		for issue5 in (("CLOSED", "COMPLETED"), ("OPEN", None)):
+			h = _Harness(self._orphan_gate_state(issue5))
+			rc, out = _gate(h, 5, "update")
+			self.assertEqual(rc, 0, out)
+			self.assertIn("outcome=acquired", out)
+		st = self._orphan_gate_state()
+		st["graphql"] = {"errors": [{"message": "boom"}]}
+		rc, out = _gate(_Harness(st), 5, "update")
+		self.assertEqual(rc, 0, out)
+		self.assertIn("MERGE_LEASE pr=- base=main mode=update outcome=unavailable reason=source_issue_read_failed", out)
+		rc, out = _gate(_Harness(self._orphan_gate_state()), 5, "update", {"MERGE_LEASE_SOURCE_ISSUE_GUARD_ENABLED": "false"})
+		self.assertEqual(rc, 0, out)
+		self.assertIn("outcome=acquired", out)
+
+	def test_multi_holder_update_gate_does_not_join_for_an_orphan(self) -> None:
+		st = {"pulls": [_pull(5), _pull(8)], "labels": {"5": [WAIT]}, "files": {"5": ["a"], "8": ["b"]},
+			"graphql": _issue_states(i5=("CLOSED", "NOT_PLANNED"))}
+		_seed_lease(st, _record(8, paths="b"))
+		h = _Harness(st)
+		rc, out = _gate(h, 5, "update", {MAXH: "2"})
+		self.assertEqual(rc, 1, out)
+		self.assertIn("MERGE_LEASE pr=5 base=main mode=update outcome=skipped reason=source_issue_not_planned", out)
+		self.assertNotIn("pr=5\n", h.record())
+
+	def test_empty_reply_is_a_logged_read_failure(self) -> None:
+		h = _Harness({})
+		rows = json.dumps([{"number": 5, "head": "ai/issue-5", "head_repo": "owner/repo", "labels": [WAIT]}])
+		res = h.lib(f"gh_retry() {{ return 1; }}; _merge_lease_not_planned_source_prs '{rows}' main; echo rc=$?")
+		self.assertIn("rc=0", res.stdout)
+		self.assertIn("MERGE_LEASE pr=- base=main mode=tick outcome=unavailable reason=source_issue_read_failed", res.stderr)
+
+	def test_tick_steps_get_the_switch(self) -> None:
+		line = "MERGE_LEASE_SOURCE_ISSUE_GUARD_ENABLED: ${{ vars.MERGE_LEASE_SOURCE_ISSUE_GUARD_ENABLED || 'true' }}"
+		for path in (POLL, CLOSE, REVIEW):
+			text = path.read_text()
+			self.assertEqual(text.count(line), text.count("MERGE_LEASE_REVOKE_ENABLED:"), path.name)
 
 
 if __name__ == "__main__":

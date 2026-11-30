@@ -11,9 +11,22 @@
 #
 # Decision order (every exit is a logged, stable prefix):
 #   AUTO_RELEASE_SKIPPED reason=disabled          kill switch
+#   AUTO_RELEASE_SKIPPED reason=stable_hold_active to=<v>
+#                                                 rollback-stable.yml rolled the
+#                                                 tag back; only a deliberate
+#                                                 release clears the hold (#9342)
+#   AUTO_RELEASE_SKIPPED reason=stable_hold_unknown
+#                                                 the hold could not be read;
+#                                                 fail closed (a skipped tick
+#                                                 costs at most 6 hours)
 #   AUTO_RELEASE_SKIPPED reason=up_to_date        branch tip == tag commit
 #   AUTO_RELEASE_SKIPPED reason=branch_not_ahead   branch is behind or diverged
 #                                                 from the tag; fail closed
+#   AUTO_RELEASE_SKIPPED reason=guard_unavailable  the tag lookup, or the
+#                                                 tip-scoped gate-run read
+#                                                 (lookup=gate_runs_on_tip,
+#                                                 issue #10358), failed; fail
+#                                                 closed
 #   AUTO_RELEASE_SKIPPED reason=release_in_flight the gate (any branch), a
 #                                                 promote-main-to-stable run
 #                                                 or a legacy mark-stable run
@@ -28,7 +41,31 @@
 #                                                 recently and the Actions
 #                                                 queue is deep; a new cycle
 #                                                 would wait on the same queue
+#   AUTO_RELEASE_SKIPPED reason=runner_wait_long  the oldest queued job of a live
+#                                                 queued run of this repository
+#                                                 has waited
+#                                                 RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES
+#                                                 or longer; a new cycle would
+#                                                 time out on the same wait
+#                                                 (issue #10037; no attempt used)
 #   AUTO_RELEASE_DISPATCHED sha=<tip>
+#
+# Runner-wait check (issue #10037): after every check above and before the
+# dispatch, the script measures the current runner wait as the age of the
+# oldest `queued` job in the oldest 3 live `queued` runs of this repository
+# (issue #10181: a run held by a concurrency group has no jobs and does not
+# count; runs older than ZOMBIE_RUN_MAX_QUEUED_HOURS are wedged and left
+# out) and skips the tick
+# with runner_wait_long while it is RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES or
+# longer (0 turns the check off). Bound (AD-2): once the newest gate run on
+# the stable branch (any status) is at least
+# AUTO_RELEASE_STABLE_QUEUE_BACKOFF_HOURS old, or there is none in the
+# listing, the tick dispatches whatever the wait
+# (AUTO_RELEASE_RUNNER_WAIT_CHECK outcome=bound_reached), so a long queue
+# holds a release for at most one window. Costs 0 reads when disabled or the
+# bound is reached, otherwise 1 (2 when more than 100 runs are queued in the
+# window) plus at most 3 jobs reads. Fail open: a failed read dispatches as before
+# (AUTO_RELEASE_RUNNER_WAIT_CHECK outcome=read_failed).
 #
 # Runner-queue back-off: every gate cycle files five to nine fixture issues and
 # PRs and starts their clarify / plan / implement / review runs. Between
@@ -80,13 +117,20 @@
 # releases on a later tick by itself; a deterministic failure stops costing
 # gate runs after the budget and waits for the branch to move (a workflow-heal
 # hotfix on `stable` is such a move) or for a human re-run. Attempts are
-# counted from the 30 most recent gate runs the workflow-runs read returns.
+# counted from a tip-scoped read of the gate's runs (branch=<stable>,
+# head_sha=<tip>, newest 100 runs), so newer gate_only runs on other branches
+# cannot push the tip's failures out of view; a failed read skips the tick
+# with AUTO_RELEASE_SKIPPED reason=guard_unavailable lookup=gate_runs_on_tip
+# (issue #10358).
 #
-# API calls per run (§15): 2 ref reads (+1 to dereference an annotated tag),
-# 1 compare, 3 workflow-runs lists (the release gate, promote-main-to-stable,
-# and the legacy mark-stable path), at most 1 dispatch, plus at most 1
+# API calls per run (§15): 1 contents read (the stable hold,
+# scripts/stable_hold.sh read), 2 ref reads (+1 to dereference an annotated tag),
+# 1 compare, 4 workflow-runs lists (the release gate, promote-main-to-stable,
+# the legacy mark-stable path, plus the tip-scoped gate list of issue #10358),
+# at most 1 dispatch, plus at most 1
 # release-blocker report (`POST repos/<self>/dispatches`) per tick. The
-# reporters read no extra data: they reuse the run lists, the tag object
+# reporters read no data of their own: they reuse the run lists (the
+# tip-scoped gate list for the per-tip checks), the tag object
 # (`.tagger.date`) and the compare response (commit and base-commit dates).
 # Only when the newest completed stable gate run failed inside the back-off
 # window: +1 queued-runs count, and +1 wedged-runs count only when that count
@@ -132,6 +176,8 @@
 #   AUTO_RELEASE_STABLE_WORKFLOW_FILE   default test-and-mark-stable.yml
 #   AUTO_RELEASE_STABLE_MAX_ATTEMPTS    default 3 (failed gate runs per tip
 #                                       before the tip is held)
+#   STABLE_HOLD_BRANCH / STABLE_HOLD_FILE  read by scripts/stable_hold.sh
+#                                       (defaults ai/stable-hold, stable-hold.json)
 #   RELEASE_BLOCKER_HEAL_ENABLED        default true (kill switch for the
 #                                       release-blocker reporters)
 #   RELEASE_BLOCKER_GATE_FAILED_MIN_AGE_SECS  default 86400
@@ -155,6 +201,10 @@
 #                                       default true
 #   AUTO_RELEASE_STABLE_FIXTURE_CLEANUP_MAX
 #                                       default 30 (fixtures closed per tick)
+#   RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES
+#                                       default 30 (oldest queued job wait
+#                                       at or above which the tick skips with
+#                                       runner_wait_long; 0 disables the check)
 #   GITHUB_OUTPUT                       receives dispatched=/sha=
 
 set -euo pipefail
@@ -177,6 +227,12 @@ declare -F zombie_queued_log_ignored >/dev/null 2>&1 || zombie_queued_log_ignore
 {
 	cat >/dev/null 2>&1 || true
 	return 0
+}
+# Issue #10037: runner-wait reader from gh_helpers.sh. Without the helpers the
+# check fails open (dispatch as before).
+declare -F release_gate_oldest_queued_wait >/dev/null 2>&1 || release_gate_oldest_queued_wait()
+{
+	echo "outcome=read_failed oldest_queued_min=- queued_in_window=- calls=0"
 }
 # Issue #10032: without gh_helpers.sh, the queue count is the raw total read
 # once (the pre-#10032 behaviour), reported as "<total>\t0".
@@ -205,6 +261,7 @@ AUTO_RELEASE_STABLE_MAX_QUEUED_RUNS="${AUTO_RELEASE_STABLE_MAX_QUEUED_RUNS:-100}
 AUTO_RELEASE_STABLE_QUEUE_BACKOFF_HOURS="${AUTO_RELEASE_STABLE_QUEUE_BACKOFF_HOURS:-24}"
 AUTO_RELEASE_STABLE_FIXTURE_CLEANUP_ENABLED="${AUTO_RELEASE_STABLE_FIXTURE_CLEANUP_ENABLED:-true}"
 AUTO_RELEASE_STABLE_FIXTURE_CLEANUP_MAX="${AUTO_RELEASE_STABLE_FIXTURE_CLEANUP_MAX:-30}"
+RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES="${RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES:-30}"
 
 for required_env in GITHUB_REPOSITORY GH_TOKEN; do
 	if [ -z "${!required_env:-}" ]; then
@@ -246,6 +303,11 @@ if ! [[ "${AUTO_RELEASE_STABLE_FIXTURE_CLEANUP_MAX}" =~ ^[0-9]{1,3}$ ]]; then
 	AUTO_RELEASE_STABLE_FIXTURE_CLEANUP_MAX=30
 fi
 AUTO_RELEASE_STABLE_FIXTURE_CLEANUP_MAX=$((10#${AUTO_RELEASE_STABLE_FIXTURE_CLEANUP_MAX}))
+if ! [[ "${RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES}" =~ ^[0-9]{1,5}$ ]]; then
+	echo "::warning::RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES is not a non-negative integer of at most 5 digits; using 30."
+	RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES=30
+fi
+RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES=$((10#${RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES}))
 
 emit_output()
 {
@@ -464,7 +526,9 @@ release_blocker_check_in_flight()
 release_blocker_check_gate_failed()
 {
 	local rb_fields="" rb_id="" rb_updated="" rb_conclusion="" rb_claim_id="" rb_age="" rb_evidence=""
-	rb_fields="$(printf '%s' "${runs_json}" | jq -r --arg sha "${branch_tip}" --arg branch "${AUTO_RELEASE_STABLE_BRANCH}" '[.workflow_runs[]? | select(.status == "completed" and .head_sha == $sha and .head_branch == $branch and (.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "startup_failure"))] | sort_by(.created_at) | last // empty | ((.id // "") | tostring), ((.updated_at // "") | tostring), ((.conclusion // "") | tostring)' 2>/dev/null)" || rb_fields=""
+	# Issue #10358: the tip-scoped list, so a failed run pushed out of the
+	# shared any-branch page is still found.
+	rb_fields="$(printf '%s' "${tip_runs_json:-}" | jq -r --arg sha "${branch_tip}" --arg branch "${AUTO_RELEASE_STABLE_BRANCH}" '[.workflow_runs[]? | select(.status == "completed" and .head_sha == $sha and .head_branch == $branch and (.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "startup_failure"))] | sort_by(.created_at) | last // empty | ((.id // "") | tostring), ((.updated_at // "") | tostring), ((.conclusion // "") | tostring)' 2>/dev/null)" || rb_fields=""
 	{ IFS= read -r rb_id; IFS= read -r rb_updated; IFS= read -r rb_conclusion; } <<< "${rb_fields}" || true
 	rb_age="$(release_blocker_age_from_iso "${rb_updated:-}")"
 	if [ -z "${rb_age}" ]; then
@@ -507,7 +571,14 @@ release_blocker_check_stale()
 	if [ "${release_blocker_fired}" = "true" ]; then
 		return 0
 	fi
-	rb_gate_runs_on_tip="$(printf '%s' "${runs_json:-}" | jq -r --arg sha "${branch_tip}" --arg branch "${AUTO_RELEASE_STABLE_BRANCH}" '[.workflow_runs[]? | select(.head_sha == $sha and .head_branch == $branch and ((.status == "completed" and .conclusion == "cancelled") | not))] | length' 2>/dev/null)" || rb_gate_runs_on_tip=""
+	# Issue #10358: the gate count and the last gate come from the
+	# tip-scoped list; without it the tick cannot tell whether a gate ran on
+	# the tip, so the report is skipped (fail closed).
+	if [ "${tip_runs_ok:-false}" != "true" ]; then
+		echo "RELEASE_BLOCKER_REPORT_SKIPPED reason=guard_unavailable blocker=stable_release_stale lookup=gate_runs"
+		return 0
+	fi
+	rb_gate_runs_on_tip="$(printf '%s' "${tip_runs_json}" | jq -r --arg sha "${branch_tip}" --arg branch "${AUTO_RELEASE_STABLE_BRANCH}" '[.workflow_runs[]? | select(.head_sha == $sha and .head_branch == $branch and ((.status == "completed" and .conclusion == "cancelled") | not))] | length' 2>/dev/null)" || rb_gate_runs_on_tip=""
 	if ! [[ "${rb_gate_runs_on_tip}" =~ ^[0-9]+$ ]]; then
 		echo "RELEASE_BLOCKER_REPORT_SKIPPED reason=guard_unavailable blocker=stable_release_stale lookup=gate_runs"
 		return 0
@@ -540,7 +611,7 @@ release_blocker_check_stale()
 	if [ "${rb_age}" -lt "${RELEASE_BLOCKER_STABLE_STALE_SECS}" ]; then
 		return 0
 	fi
-	rb_last_gate="$(printf '%s' "${runs_json:-}" | jq -r --arg sha "${branch_tip}" --arg branch "${AUTO_RELEASE_STABLE_BRANCH}" '[.workflow_runs[]? | select(.status == "completed" and .head_sha == $sha and .head_branch == $branch)] | sort_by(.created_at) | last // empty | ((.id // "") | tostring), ((.conclusion // "") | tostring)' 2>/dev/null)" || rb_last_gate=""
+	rb_last_gate="$(printf '%s' "${tip_runs_json}" | jq -r --arg sha "${branch_tip}" --arg branch "${AUTO_RELEASE_STABLE_BRANCH}" '[.workflow_runs[]? | select(.status == "completed" and .head_sha == $sha and .head_branch == $branch)] | sort_by(.created_at) | last // empty | ((.id // "") | tostring), ((.conclusion // "") | tostring)' 2>/dev/null)" || rb_last_gate=""
 	{ IFS= read -r rb_last_id; IFS= read -r rb_last_conclusion; } <<< "${rb_last_gate}" || true
 	release_blocker_ensure_work_dir || { echo "RELEASE_BLOCKER_REPORT_SKIPPED reason=payload_invalid blocker=stable_release_stale stage=build detail=work_dir_unavailable"; release_blocker_fired="true"; return 0; }
 	rb_evidence="${RELEASE_BLOCKER_WORK_DIR}/evidence.txt"
@@ -555,6 +626,21 @@ release_blocker_check_stale()
 if ! is_truthy "${AUTO_RELEASE_STABLE_ENABLED}"; then
 	skip_release disabled
 fi
+
+# Stable rollback hold (#9342): after rollback-stable.yml moved the tag back,
+# releasing the branch would re-ship the regression. `unknown`, a failing or
+# missing helper and any unexpected output all skip (fail closed).
+stable_hold_line="$(bash "${SCRIPT_DIR}/stable_hold.sh" read || true)"
+case "${stable_hold_line}" in
+	inactive) ;;
+	"active "*)
+		stable_hold_to="${stable_hold_line#active }"
+		[[ "${stable_hold_to}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || skip_release stable_hold_unknown
+		echo "::warning::A stable rollback hold is active (stable rolled back to ${stable_hold_to}); a deliberate release clears it."
+		skip_release stable_hold_active "to=${stable_hold_to}"
+		;;
+	*) skip_release stable_hold_unknown ;;
+esac
 
 branch_tip="$(gh_retry gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/${AUTO_RELEASE_STABLE_BRANCH}" | jq -r '.object.sha // empty')"
 if ! [[ "${branch_tip}" =~ ^[0-9a-f]{40}$ ]]; then
@@ -632,6 +718,33 @@ zq_cutoff="$(zombie_queued_cutoff_epoch || echo 0)"
 [[ "${zq_cutoff}" =~ ^[0-9]+$ ]] || zq_cutoff=0
 zq_def="$(zombie_queued_jq_def 2>/dev/null || printf '%s' 'def is_wedged_queued($cutoff): false;')"
 zombie_queued_log_ignored auto_release_gate "${zq_cutoff}" <<< "${runs_json}"
+# Issue #10358: tip-scoped read of the gate's runs (branch=<stable>,
+# head_sha=<tip>) for the per-tip checks: the failed-attempt budget,
+# release_blocker_check_gate_failed and release_blocker_check_stale.
+# Audited reads (§14): the shared `runs_json` page above must stay unfiltered,
+# because active_count and the fixture cleanup need every branch. The
+# runner-queue back-off (last_gate_run) and the runner-wait bound
+# (rw_last_gate) select head_branch == <stable> but still read that shared
+# page, so they degrade open when the stable runs fall off it (out of scope
+# for issue #10358). The page holds only the 30 newest runs, so 30 newer
+# gate_only runs on main pushed the tip's failed runs out of it and the tick
+# re-dispatched. The promote and
+# legacy lists below are other workflows. No existing call answers a per-tip
+# question, so one bounded filtered read is added. A failed read or a body
+# without a workflow_runs array leaves tip_runs_ok=false, and the tick fails
+# closed below.
+tip_runs_json=""
+tip_runs_ok="false"
+if [[ "${branch_tip}" =~ ^[0-9a-f]{40}$ ]]; then
+	if tip_runs_json="$(gh_retry gh api -X GET "repos/${GITHUB_REPOSITORY}/actions/workflows/${AUTO_RELEASE_STABLE_WORKFLOW_FILE}/runs" -f branch="${AUTO_RELEASE_STABLE_BRANCH}" -f head_sha="${branch_tip}" -f per_page=100)" \
+		&& printf '%s' "${tip_runs_json}" | jq -e '(.workflow_runs | type) == "array"' >/dev/null 2>&1; then
+		tip_runs_ok="true"
+	else
+		# stderr from gh_retry is not redirected, so the cause of a failed
+		# read shows before the guard_unavailable skip lines.
+		tip_runs_json=""
+	fi
+fi
 # Any branch: the gate's e2e-smoke-test job runs under a per-repository
 # cancel-in-progress group, so dispatching a stable gate while the promote
 # cycle's gate_only run on main is active would cancel that run.
@@ -655,16 +768,23 @@ if [ "${active_count}" -gt 0 ]; then
 	release_blocker_check_stale || true
 	skip_release release_in_flight "active_runs=${active_count}"
 fi
+# Issue #10358: without the tip-scoped list the failed-attempt budget cannot be
+# counted, so the tick does not dispatch (fail closed; a skipped tick costs at
+# most 6 hours). The stale reporter prints its guard_unavailable line first.
+if [ "${tip_runs_ok}" != "true" ]; then
+	release_blocker_check_stale || true
+	skip_release guard_unavailable "lookup=gate_runs_on_tip sha=${branch_tip}"
+fi
 # Restrict to runs on the stable branch: the promote cycle runs the same
 # workflow in gate_only mode on the default branch, and when the two branches
 # share a tip a failed smoke gate there must not read as a failed release.
 # `cancelled` is deliberately not counted: a cancelled gate proved nothing
 # (concurrency, a runner loss, an operator), so the next tick simply tries
 # again instead of spending an attempt.
-failed_attempts_on_tip="$(printf '%s' "${runs_json}" | jq -r --arg sha "${branch_tip}" --arg branch "${AUTO_RELEASE_STABLE_BRANCH}" '[.workflow_runs[]? | select(.status == "completed" and .head_sha == $sha and .head_branch == $branch and (.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "startup_failure"))] | length')"
+failed_attempts_on_tip="$(printf '%s' "${tip_runs_json}" | jq -r --arg sha "${branch_tip}" --arg branch "${AUTO_RELEASE_STABLE_BRANCH}" '[.workflow_runs[]? | select(.status == "completed" and .head_sha == $sha and .head_branch == $branch and (.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "startup_failure"))] | length')"
 [[ "${failed_attempts_on_tip}" =~ ^[0-9]+$ ]] || failed_attempts_on_tip=0
 if [ "${failed_attempts_on_tip}" -ge "${AUTO_RELEASE_STABLE_MAX_ATTEMPTS}" ]; then
-	last_conclusion_on_tip="$(printf '%s' "${runs_json}" | jq -r --arg sha "${branch_tip}" --arg branch "${AUTO_RELEASE_STABLE_BRANCH}" '[.workflow_runs[]? | select(.status == "completed" and .head_sha == $sha and .head_branch == $branch and (.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "startup_failure"))] | sort_by(.created_at) | last | .conclusion // empty')"
+	last_conclusion_on_tip="$(printf '%s' "${tip_runs_json}" | jq -r --arg sha "${branch_tip}" --arg branch "${AUTO_RELEASE_STABLE_BRANCH}" '[.workflow_runs[]? | select(.status == "completed" and .head_sha == $sha and .head_branch == $branch and (.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "startup_failure"))] | sort_by(.created_at) | last | .conclusion // empty')"
 	echo "::warning::${AUTO_RELEASE_STABLE_WORKFLOW_FILE} already failed ${failed_attempts_on_tip} time(s) on ${AUTO_RELEASE_STABLE_BRANCH}@${branch_tip} (last '${last_conclusion_on_tip}', budget ${AUTO_RELEASE_STABLE_MAX_ATTEMPTS}); not re-dispatching until the branch moves or a human re-runs the gate."
 	release_blocker_check_gate_failed || true
 	release_blocker_check_stale || true
@@ -781,6 +901,51 @@ if [ "${AUTO_RELEASE_STABLE_MAX_QUEUED_RUNS}" -gt 0 ] && [[ "${last_gate_run_id:
 			skip_release runner_queue_deep "sha=${branch_tip} queued=${queued_runs} wedged=${queued_wedged_runs} max=${AUTO_RELEASE_STABLE_MAX_QUEUED_RUNS} last_run=${last_gate_run_id} last_age_hours=${last_gate_age_hours} window_hours=${AUTO_RELEASE_STABLE_QUEUE_BACKOFF_HOURS}"
 		else
 			echo "AUTO_RELEASE_QUEUE_CHECK outcome=clear queued=${queued_runs} wedged=${queued_wedged_runs} max=${AUTO_RELEASE_STABLE_MAX_QUEUED_RUNS} last_run=${last_gate_run_id} last_age_hours=${last_gate_age_hours}"
+		fi
+	fi
+fi
+
+# Runner-wait check (issue #10037, see the header). Every exit above keeps
+# priority; a skip here spends no attempt.
+if [ "${RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES}" -eq 0 ]; then
+	echo "AUTO_RELEASE_RUNNER_WAIT_CHECK outcome=disabled"
+else
+	# Bound (AD-2): the newest gate run on the stable branch, any status or
+	# conclusion (cancelled included), from the listing already read.
+	rw_last_gate="$(printf '%s' "${runs_json}" | jq -r --arg branch "${AUTO_RELEASE_STABLE_BRANCH}" '[.workflow_runs[]? | select(.head_branch == $branch)] | sort_by(.created_at) | last | if . == null then "" else "\(.id)\t\((.created_at // "") | (try (sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) catch 0))" end' 2>/dev/null || true)"
+	rw_last_run_id=""
+	rw_last_created_epoch=""
+	IFS=$'\t' read -r rw_last_run_id rw_last_created_epoch <<< "${rw_last_gate}" || true
+	[[ "${rw_last_run_id:-}" =~ ^[1-9][0-9]*$ ]] || rw_last_run_id=""
+	rw_last_age_hours="unknown"
+	if [ -n "${rw_last_run_id}" ] && [[ "${rw_last_created_epoch:-}" =~ ^[1-9][0-9]*$ ]]; then
+		rw_now_epoch="$(date -u +%s)"
+		if [ "${rw_now_epoch}" -ge "${rw_last_created_epoch}" ]; then
+			rw_last_age_hours=$(( (rw_now_epoch - rw_last_created_epoch) / 3600 ))
+		fi
+	fi
+	# No stable-branch gate run in the listing (D6), or one at least a window
+	# old: the bound is reached and the tick dispatches whatever the wait. An
+	# undatable newest run is treated the same way (fail open).
+	if [ -z "${rw_last_run_id}" ] || [ "${rw_last_age_hours}" = "unknown" ] \
+		|| [ "${rw_last_age_hours}" -ge "${AUTO_RELEASE_STABLE_QUEUE_BACKOFF_HOURS}" ]; then
+		echo "AUTO_RELEASE_RUNNER_WAIT_CHECK outcome=bound_reached last_run=${rw_last_run_id:-none} last_age_hours=${rw_last_age_hours} window_hours=${AUTO_RELEASE_STABLE_QUEUE_BACKOFF_HOURS}"
+	else
+		rw_result="$(release_gate_oldest_queued_wait "${GITHUB_REPOSITORY}" "${RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES}" "${zq_cutoff}" 2>/dev/null || true)"
+		rw_outcome="$(printf '%s' "${rw_result}" | sed -n 's/^outcome=\([a-z_]*\) .*/\1/p' | head -n 1)"
+		rw_oldest_min="$(printf '%s' "${rw_result}" | sed -n 's/.* oldest_queued_min=\([0-9]*\) .*/\1/p' | head -n 1)"
+		# Issue #10181: `runs_unread=<n>` may follow `calls=`, so neither
+		# pattern is anchored at the end of the line.
+		rw_calls="$(printf '%s' "${rw_result}" | sed -n 's/.* calls=\([0-9]*\).*/\1/p' | head -n 1)"
+		rw_runs_unread="$(printf '%s' "${rw_result}" | sed -n 's/.* runs_unread=\([0-9]*\).*/\1/p' | head -n 1)"
+		[[ "${rw_runs_unread}" =~ ^[0-9]+$ ]] || rw_runs_unread=""
+		if [ "${rw_outcome}" = "long" ] && [[ "${rw_oldest_min}" =~ ^[0-9]+$ ]] && [ "${rw_oldest_min}" -ge "${RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES}" ]; then
+			echo "::warning::The oldest queued job of ${GITHUB_REPOSITORY} has waited ${rw_oldest_min} minute(s) for a runner (limit ${RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES}); not starting a gate cycle that would time out on the same wait."
+			skip_release runner_wait_long "oldest_queued_min=${rw_oldest_min} max=${RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES} sha=${branch_tip} last_run=${rw_last_run_id} last_age_hours=${rw_last_age_hours} window_hours=${AUTO_RELEASE_STABLE_QUEUE_BACKOFF_HOURS}"
+		elif [ "${rw_outcome}" = "short" ] || [ "${rw_outcome}" = "long" ]; then
+			echo "AUTO_RELEASE_RUNNER_WAIT_CHECK outcome=clear max=${RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES} calls=${rw_calls:-0}${rw_runs_unread:+ runs_unread=${rw_runs_unread}}"
+		else
+			echo "::warning::AUTO_RELEASE_RUNNER_WAIT_CHECK outcome=read_failed calls=${rw_calls:-0} — dispatching without the runner-wait check."
 		fi
 	fi
 fi
