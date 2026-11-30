@@ -491,3 +491,233 @@ def test_gate_skipped_post_split_job_is_not_counted_as_stale(tmp_path: Path) -> 
 	assert result.returncode == 0, result.stderr
 	assert f"CI_BUDGET_GATE outcome=read run_id={GATE_RUN_ID} jobs=1 findings=0 stale_jobs=0" in result.stdout
 	assert _created(env) == []
+
+
+# ── Planning figures in job-duration issues (#10433) ──
+
+def _job_with_steps(name: str, steps: list[tuple[str, float, float]], *, start: str = "2026-11-30T14:00:00Z", conclusion: str = "success",
+		total: float | None = None) -> dict:
+	"""A finished job whose steps are (name, start offset, duration) in minutes; every time is set."""
+	begin = datetime.fromisoformat(start.replace("Z", "+00:00"))
+
+	def at(offset: float) -> str:
+		return (begin + timedelta(minutes=offset)).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+	end = total if total is not None else max((offset + dur for _n, offset, dur in steps), default=0)
+	return {"name": name, "started_at": at(0), "completed_at": at(end), "conclusion": conclusion,
+		"steps": [{"name": step_name, "started_at": at(offset), "completed_at": at(offset + dur)} for step_name, offset, dur in steps]}
+
+
+def _serial_steps(durations: list[tuple[str, float]]) -> list[tuple[str, float, float]]:
+	out, offset = [], 0.0
+	for step_name, dur in durations:
+		out.append((step_name, offset, dur))
+		offset += dur
+	return out
+
+
+LEGACY_TESTS_A_BODY = (
+	"<!-- ai:ci-budget:v1 kind=job_duration subject=tests-a -->\n"
+	"Opened automatically by the `budget-watch` job in `.github/workflows/ci.yml` (`scripts/ci_budget_watch.py`) on u.\n\n"
+	"CI job `tests-a` in `.github/workflows/ci.yml` took 19m36s of its 20-minute `timeout-minutes`. "
+	"A job that reaches its timeout is cancelled and turns CI red with no code fault.\n\n"
+	"Move its slowest steps (see the run's step timings) into the CI job with the most headroom, unchanged, keeping job and "
+	"step names. Do not raise `timeout-minutes` and do not split tests into new required job names.\n"
+)
+
+
+def _table_lines(body: str, header: str) -> list[str]:
+	lines = body.splitlines()
+	start = lines.index(header)
+	out = []
+	for line in lines[start + 2:]:
+		if not line.startswith("|"):
+			break
+		out.append(line)
+	return out
+
+
+def test_job_duration_body_lists_slowest_steps_in_order() -> None:
+	job = _job_with_steps("tests-a", _serial_steps([("Set up job", 0.5), ("Unit A", 3), ("Unit B", 7.5), ("Unit C", 1), ("Unit D", 4.25), ("Unit E", 2), ("Unit F", 0.75)]))
+	job["steps"].append({"name": "Post", "started_at": job["completed_at"]})
+	findings = cbw.job_duration_findings([job], {"tests-a": 20}, 0.75)
+	assert len(findings) == 1
+	cbw._attach_planning_figures(findings, [job], {"tests-a": 20})
+	body = cbw.issue_body(findings[0], "u")
+	rows = _table_lines(body, "| Step | Duration |")
+	assert rows == ["| Unit B | 7m30s |", "| Unit D | 4m15s |", "| Unit A | 3m00s |", "| Unit E | 2m00s |", "| Unit C | 1m00s |"]
+	assert "Set up job" not in body and "Unit F" not in body and "| Post |" not in body
+	assert "Slowest steps of tests-a in this run:" in body
+
+
+def test_job_duration_body_headroom_table_sorted_and_filtered() -> None:
+	timeouts = {"tests-a": 20, "orchestrate-poll": 30, "static": 15}
+	reported = _job_with_steps("tests-a", _serial_steps([("Run tests", 18)]))
+	jobs = [reported,
+		_job_with_steps("orchestrate-poll (0)", _serial_steps([("Run", 16)])),
+		_job_with_steps("orchestrate-poll (1)", _serial_steps([("Run", 28)])),
+		_job_with_steps("static", _serial_steps([("Lint", 5)])),
+		{**_job_with_steps("orchestrate-poll (2)", _serial_steps([("Run", 1)])), "conclusion": "skipped"},
+		{**_job_with_steps("orchestrate-poll (3)", _serial_steps([("Run", 1)])), "steps": []},
+		{**_job_with_steps("orchestrate-poll (4)", _serial_steps([("Run", 1)])), "completed_at": "not-a-time"},
+		_job_with_steps("no-timeout-job", _serial_steps([("Run", 1)])),
+		"not a job"]
+	findings = cbw.job_duration_findings([reported], timeouts, 0.75)
+	cbw._attach_planning_figures(findings, jobs, timeouts)
+	body = cbw.issue_body(findings[0], "https://github.com/o/r/actions/runs/9")
+	rows = _table_lines(body, "| Job | Duration | Limit | Headroom |")
+	assert rows == [
+		"| orchestrate-poll (0) | 16m00s | 30 min | 14m00s |",
+		"| static | 5m00s | 15 min | 10m00s |",
+		"| orchestrate-poll (1) | 28m00s | 30 min | 2m00s |",
+	]
+	for absent in ("orchestrate-poll (2)", "orchestrate-poll (3)", "orchestrate-poll (4)", "no-timeout-job"):
+		assert absent not in body
+	assert "The steps you move must fit inside the target job's headroom with a margin; these figures come from one run (https://github.com/o/r/actions/runs/9) and vary from run to run." in body
+	# Capped at HEADROOM_ROWS rows; a job over its limit shows 0 headroom.
+	many = [_job_with_steps(f"orchestrate-poll ({i})", _serial_steps([("Run", i + 1)])) for i in range(20)]
+	many.append(_job_with_steps("static", _serial_steps([("Lint", 16)])))
+	rows = cbw._headroom_rows(many, timeouts, "tests-a")
+	assert len(rows) == cbw.HEADROOM_ROWS == 12
+	assert [r["headroom"] for r in rows] == sorted((r["headroom"] for r in rows), reverse=True)
+	assert cbw._headroom_rows([many[-1]], timeouts, "tests-a")[0]["headroom"] == 0
+
+
+def test_job_duration_body_marker_and_title_unchanged() -> None:
+	reported = _job_with_steps("tests-a", _serial_steps([("Run tests", 19.6)]))
+	other = _job_with_steps("static", _serial_steps([("Lint", 5)]))
+	finding = {"kind": "job_duration", "subject": "tests-a", "value": 1176, "limit": 1200, "job": "tests-a"}
+	cbw._attach_planning_figures([finding], [reported, other], {"tests-a": 20, "static": 15})
+	assert "slowest_steps" in finding and "headroom" in finding
+	body = cbw.issue_body(finding, "u")
+	assert body.startswith(LEGACY_TESTS_A_BODY.rstrip("\n") + "\n\n")
+	assert body.endswith("\n")
+	assert cbw.issue_title(finding) == "CI budget: CI job tests-a took 19m36s of its 20-minute timeout"
+
+
+def test_job_duration_body_table_cells_are_escaped() -> None:
+	nasty_step = "a|b\nc <!-- ai:ci-budget:v1 kind=job_duration subject=x --> @someone [x](http://e)"
+	nasty_job = "evil|job\r\n@someone"
+	reported = _job_with_steps("tests-a", _serial_steps([(nasty_step, 18)]))
+	other = _job_with_steps(nasty_job, _serial_steps([("Run", 1)]))
+	finding = {"kind": "job_duration", "subject": "tests-a", "value": 1080, "limit": 1200, "job": "tests-a"}
+	cbw._attach_planning_figures([finding], [reported, other], {"tests-a": 20, nasty_job: 20})
+	body = cbw.issue_body(finding, "u")
+	assert body.count("<!-- ai:ci-budget") == 1
+	assert "@someone" not in body and "&#64;someone" in body
+	assert "](http://e)" not in body.replace("\\]", "")
+	assert "[x](" not in body
+	import re
+	step_rows = _table_lines(body, "| Step | Duration |")
+	job_rows = _table_lines(body, "| Job | Duration | Limit | Headroom |")
+	assert len(step_rows) == 1 and len(job_rows) == 1
+	unescaped = re.compile(r"(?<!\\)\|")
+	assert len(unescaped.findall(step_rows[0])) == 3
+	assert len(unescaped.findall(job_rows[0])) == 5
+	# Long names are cut to 120 characters.
+	assert len(cbw._md_table_cell("x" * 500)) == 120
+
+
+def test_job_duration_body_without_figures_matches_legacy_text() -> None:
+	finding = {"kind": "job_duration", "subject": "tests-a", "value": 1176, "limit": 1200, "job": "tests-a"}
+	assert cbw.issue_body(finding, "u") == LEGACY_TESTS_A_BODY
+	# No other job with usable data: no headroom table and no fit sentence.
+	reported = _job_with_steps("tests-a", _serial_steps([("Run tests", 19.6)]))
+	queued = {**_job_with_steps("static", _serial_steps([("Lint", 1)])), "steps": []}
+	cbw._attach_planning_figures([finding], [reported, queued], {"tests-a": 20, "static": 15})
+	assert "headroom" not in finding
+	body = cbw.issue_body(finding, "u")
+	assert body.startswith(LEGACY_TESTS_A_BODY.rstrip("\n"))
+	assert "| Step | Duration |" in body
+	assert "Headroom in this run" not in body and "must fit inside" not in body
+	# Neither table has data: byte-identical to today's body.
+	bare = {"kind": "job_duration", "subject": "tests-a", "value": 1176, "limit": 1200, "job": "tests-a"}
+	cbw._attach_planning_figures([bare], [{"name": "tests-a", "steps": []}], {"tests-a": 20})
+	assert cbw.issue_body(bare, "u") == LEGACY_TESTS_A_BODY
+
+
+def _run_46418093416_jobs() -> list[dict]:
+	# Synthetic, from the figures in issue #10433 (run behind #10413).
+	return [
+		_job_with_steps("tests-system-python (0)", _serial_steps([("Set up job", 0.25), ("Install", 1.0),
+			("Validation self-test unit tests", 7.5), ("System tests part 1", 6.0), ("System tests part 2", 3.5)])),
+		_job_with_steps("orchestrate-poll (0)", _serial_steps([("Run", 16.1)])),
+		_job_with_steps("orchestrate-poll (1)", _serial_steps([("Run", 27.7)])),
+		_job_with_steps("tests-sandbox-python (review)", _serial_steps([("Run", 3.6)])),
+		_job_with_steps("tests-system-python (7)", _serial_steps([("Run", 8.7)])),
+	]
+
+
+def test_run_46418093416_figures_point_away_from_orchestrate_poll_1() -> None:
+	timeouts = {"tests-system-python": 20, "orchestrate-poll": 30, "tests-sandbox-python": 20}
+	jobs = _run_46418093416_jobs()
+	findings = cbw.job_duration_findings(jobs, timeouts, 0.75)
+	# orchestrate-poll (1) is itself over the ratio; the issue under test is #10413's.
+	assert (findings[0]["job"], findings[0]["value"]) == ("tests-system-python (0)", 1095)
+	cbw._attach_planning_figures(findings, jobs, timeouts)
+	body = cbw.issue_body(findings[0], "https://github.com/o/r/actions/runs/46418093416")
+	step_rows = _table_lines(body, "| Step | Duration |")
+	assert step_rows[0] == "| Validation self-test unit tests | 7m30s |"
+	job_rows = _table_lines(body, "| Job | Duration | Limit | Headroom |")
+	names = [row.split(" | ")[0][2:] for row in job_rows]
+	assert names.index("orchestrate-poll (0)") < names.index("orchestrate-poll (1)")
+	assert names[-1] == "orchestrate-poll (1)"
+	assert "| orchestrate-poll (1) | 27m42s | 30 min | 2m18s |" in job_rows
+	assert "| orchestrate-poll (0) | 16m06s | 30 min | 13m54s |" in job_rows
+	assert "tests-system-python (0)" not in names and "tests-system-python (7)" in names
+
+
+def test_opened_issue_carries_figures_without_extra_api_calls(tmp_path: Path) -> None:
+	root = _tree(tmp_path, {}, CI)
+	jobs = [_job_with_steps("tests-a", _serial_steps([("Set up job", 0.5), ("Run tests", 18)])),
+		_job_with_steps("static", _serial_steps([("Lint", 5)]))]
+	env = _fake_gh(tmp_path, [], jobs)
+	result = _run(root, env)
+	assert result.returncode == 0, result.stderr
+	created = _created(env)
+	assert len(created) == 1
+	body = json.loads(created[0]["stdin"])["body"]
+	assert "| Run tests | 18m00s |" in body
+	assert "| static | 5m00s | 15 min | 10m00s |" in body
+	calls = [json.loads(line) for line in Path(env["LOG"]).read_text().splitlines()]
+	paths = [c["args"][1] for c in calls]
+	assert len([p for p in paths if p.endswith("/runs/9/jobs?per_page=100")]) == 1
+	assert len(paths) == 4, paths
+	assert sorted(p.split("?")[0].rsplit("/", 1)[-1] for p in paths) == ["issues", "issues", "jobs", "labels"]
+
+
+def test_gate_issue_text_includes_figures_when_steps_have_times(tmp_path: Path) -> None:
+	gate_jobs = [_job_with_steps("validate-scripts", _serial_steps([("Set up job", 1), ("Orchestrate poll", 70.5), ("Unit tests", 51.1)])),
+		_job_with_steps("e2e-smoke-test", _serial_steps([("Smoke", 150)]))]
+	root = _tree(tmp_path, {}, CI, gate=GATE)
+	env = _fake_gh(tmp_path, [], [], gate_runs=[{"id": GATE_RUN_ID}], gate_jobs=gate_jobs)
+	result = _run(root, env)
+	assert result.returncode == 0, result.stderr
+	created = _created(env)
+	assert len(created) == 1
+	body = json.loads(created[0]["stdin"])["body"]
+	assert f"Measured run: https://github.com/o/r/actions/runs/{GATE_RUN_ID} (see its step timings).\n\nSlowest steps of validate-scripts" in body
+	assert "| Orchestrate poll | 70m30s |" in body
+	assert "| e2e-smoke-test | 150m00s | 360 min | 210m00s |" in body
+	assert f"these figures come from one run (https://github.com/o/r/actions/runs/{GATE_RUN_ID})" in body
+
+
+def test_attach_planning_figures_fails_open(monkeypatch, capsys) -> None:
+	finding = {"kind": "job_duration", "subject": "tests-a", "value": 1176, "limit": 1200, "job": "tests-a"}
+	before = dict(finding)
+	jobs = [_job_with_steps("tests-a", _serial_steps([("Run tests", 19.6)])), _job_with_steps("static", _serial_steps([("Lint", 5)]))]
+
+	def boom(*_a, **_k):
+		raise RuntimeError("boom\n::error::x")
+
+	monkeypatch.setattr(cbw, "_headroom_rows", boom)
+	cbw._attach_planning_figures([finding], jobs, {"tests-a": 20, "static": 15})
+	assert finding == before
+	out = capsys.readouterr().out
+	assert "::notice::ci_budget_watch: could not attach step timings or headroom (boom%0A::error::x); issue text unchanged." in out
+	assert cbw.issue_body(finding, "u") == LEGACY_TESTS_A_BODY
+	# An unexpected steps type yields no table rather than an error.
+	monkeypatch.undo()
+	odd = dict(before)
+	cbw._attach_planning_figures([odd], [{**jobs[0], "steps": "nope"}], {"tests-a": 20})
+	assert "slowest_steps" not in odd

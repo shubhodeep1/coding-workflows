@@ -1,0 +1,12 @@
+<!-- agents: section="Workflow file size limit" -->
+- Planning figures in job-duration issues (#10433): `scripts/ci_budget_watch.py`
+  stores the slow job's `SLOWEST_STEPS_ROWS` (5) slowest steps and the headroom of
+  up to `HEADROOM_ROWS` (12) other jobs of the same run on each `job_duration`
+  finding (`_attach_planning_figures`), and `issue_body` appends them as markdown
+  tables after the existing paragraphs. Durations are measured like the check
+  (first started step to `completed_at`; skipped jobs, jobs that ran no step,
+  jobs with unusable times and jobs without `timeout-minutes` are left out;
+  matrix legs use the base job's timeout). Cells go through `_md_table_cell`
+  (line breaks, `|`, backticks, brackets, `&<>` and `@` escaped; 120-char cap).
+  No extra API read; any error prints a `::notice::` and leaves the issue text
+  as before. Marker and title are unchanged.
