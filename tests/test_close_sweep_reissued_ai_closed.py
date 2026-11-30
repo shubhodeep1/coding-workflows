@@ -76,11 +76,12 @@ def _run(
 	issues: list[dict],
 	timelines: dict[int, list[dict]],
 	*,
-	active: str = "",
+	active: str | None = "",
 	switch: str | None = None,
 	list_fail: bool = False,
 	close_rc: int = 0,
 	extra_env: dict[str, str] | None = None,
+	prelude: str = "",
 ) -> tuple[str, list[str]]:
 	assert shutil.which("jq") is not None, "jq is required for the sweep test"
 	with tempfile.TemporaryDirectory(prefix="test_close_sweep_reissued_") as td:
@@ -106,6 +107,7 @@ def _run(
 			'gh_retry() { "$@"; }\n'
 			'gh_retry_to_file() { local out="$1"; shift; if "$@" > "${out}"; then return 0; fi; : > "${out}"; return 1; }\n'
 			'issue_has_active_workflow() { [[ " ${ACTIVE_WORKFLOW_ISSUES} " == *" $1 "* ]]; }\n'
+			+ prelude
 			+ _function("_close_sweep_reissued_ai_closed")
 			+ "\n_close_sweep_reissued_ai_closed\n"
 		)
@@ -118,8 +120,9 @@ def _run(
 			"TL_DIR": str(tl_dir),
 			"LIST_FAIL": "1" if list_fail else "0",
 			"CLOSE_RC": str(close_rc),
-			"ACTIVE_WORKFLOW_ISSUES": active,
 		}
+		if active is not None:
+			env["ACTIVE_WORKFLOW_ISSUES"] = active
 		if switch is not None:
 			env["CLOSE_SWEEP_REISSUED_AI_CLOSED_ENABLED"] = switch
 		if extra_env:
@@ -195,6 +198,20 @@ def test_unverified_run_list_holds_the_close() -> None:
 		assert _closes(calls) == [], extra
 		assert _timeline_reads(calls) == [], extra
 		assert "CLOSE_MERGED_SWEEP issue=10 origin=reissued_ai_closed status=skip reason=run_unverifiable" in out, out
+
+
+def test_lazy_active_set_build_keeps_unverifiable_state_in_parent_shell() -> None:
+	"""With ACTIVE_WORKFLOW_ISSUES unset the sweep builds it in `$(...)`; the
+	actions-runs source must be primed in the parent shell first, so a
+	fallback blob still holds the close (review finding on PR #10381)."""
+	prelude = (
+		"_ensure_actions_runs_blob_has_self_run() { _ACTIONS_RUNS_BLOB_SOURCE=fallback; }\n"
+		"build_active_issue_set() { _ACTIONS_RUNS_BLOB_SOURCE=fallback; printf ''; }\n"
+	)
+	out, calls = _run([_issue(10, ["ai:closed"])], {10: [_xref_issue(20, 10)]}, active=None, prelude=prelude)
+	assert _closes(calls) == [], calls
+	assert _timeline_reads(calls) == [], calls
+	assert "CLOSE_MERGED_SWEEP issue=10 origin=reissued_ai_closed status=skip reason=run_unverifiable" in out, out
 
 
 def test_close_failure_warns_and_does_not_abort() -> None:

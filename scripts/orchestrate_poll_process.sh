@@ -28804,6 +28804,13 @@ _close_sweep_reissued_ai_closed() {
     else
       # Same active-run source as _close_sweep_check_triage_gate.
       if [ -z "${ACTIVE_WORKFLOW_ISSUES+x}" ] && declare -F build_active_issue_set >/dev/null 2>&1; then
+        # Prime the actions-runs blob in this (parent) shell first, as
+        # run_standalone_stall_recovery does: the build below runs in `$(...)`,
+        # so only a parent-shell load keeps _ACTIONS_RUNS_BLOB_SOURCE and
+        # STALL_ACTIVE_SET_UNVERIFIABLE visible to the run_unverifiable hold.
+        if declare -F _ensure_actions_runs_blob_has_self_run >/dev/null 2>&1; then
+          _ensure_actions_runs_blob_has_self_run || true
+        fi
         ACTIVE_WORKFLOW_ISSUES="$(build_active_issue_set 2>/dev/null || true)"
       fi
       if [ -n "${ACTIVE_WORKFLOW_ISSUES+x}" ] && declare -F issue_has_active_workflow >/dev/null 2>&1 \

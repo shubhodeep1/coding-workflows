@@ -745,7 +745,25 @@ def test_close_and_reissue_source_close_failure_only_warns() -> None:
 	assert len(state.get("issue_close_args", [])) == 1
 	assert "RB_REISSUE_SOURCE_CLOSE issue=41 pr=42 replacement=4301 outcome=failed reason=close_failed" in state["_stdout"]
 	assert "::warning::Could not close issue #41" in state["_stdout"]
+	# FIRST_ISSUE is the one the replacement's "- Replaces:" line names, so
+	# only its warning promises a sweep retry.
+	assert "the poller's close sweep will retry." in state["_stdout"]
+	assert "needs a manual close" not in state["_stdout"]
 	assert "judge_handled=true" in state["_github_output"]
+
+
+def test_close_and_reissue_non_first_source_close_failure_warns_manual_close() -> None:
+	state = _run_close_and_reissue(
+		["bug"],
+		safe_gh_jq_passthrough=True,
+		issue_close_should_fail=True,
+		api_responses=_source_issue(["ai:closed"]),
+		extra_env={"FIRST_ISSUE": "40"},
+	)
+	assert len(state.get("issue_close_args", [])) == 1
+	assert "RB_REISSUE_SOURCE_CLOSE issue=41 pr=42 replacement=4301 outcome=failed reason=close_failed" in state["_stdout"]
+	assert "no sweep retries it and it needs a manual close." in state["_stdout"]
+	assert "the poller's close sweep will retry" not in state["_stdout"]
 
 
 def test_rb_reissue_source_close_log_prefix_is_registered() -> None:
