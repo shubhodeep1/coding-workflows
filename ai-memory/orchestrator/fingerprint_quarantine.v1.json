@@ -682,16 +682,6 @@
     },
     {
       "consecutive_unchanged_runs": 1,
-      "first_seen_run_id": "46371859483",
-      "fp_key": [
-        ".github/workflows/lint-pr-body-auto-close.yml",
-        "runs\\-on:\\ ubuntu\\-26\\.04"
-      ],
-      "issue_key": "9422",
-      "last_seen_run_id": "46371859483"
-    },
-    {
-      "consecutive_unchanged_runs": 1,
       "first_seen_run_id": "46256208623",
       "fp_key": [
         ".github/workflows/memory_maintenance.yml",
