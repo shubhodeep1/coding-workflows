@@ -140,6 +140,9 @@ def _clear_caches(mod) -> None:
 		flag_latch = getattr(mod, "_BASE_DELETION_SUPERSEDE_FLAG_WARNED", None)
 		if flag_latch is not None:
 			flag_latch[0] = False
+		unsafe_latch = getattr(mod, "_BASE_DELETION_UNSAFE_BRANCH_WARNED", None)
+		if unsafe_latch is not None:
+			unsafe_latch[0] = False
 
 
 @contextlib.contextmanager
