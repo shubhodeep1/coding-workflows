@@ -622,11 +622,46 @@ def test_truncated_page_past_zombie_window_does_not_hold(tmp_path: Path) -> None
 	assert "rc=1" in result.stdout
 
 
+def test_truncated_page_without_a_visible_queued_anchor_fails_open(tmp_path: Path) -> None:
+	# A positive depth with no visible queued row (none at all, only in-progress
+	# rows, or no parseable created_at) has no anchor for the zombie-window
+	# test, so the hold must fail open (the shape the orchestrate-poll mocks use).
+	in_progress = [_run(run_id=i, name="Other", title="x", status="in_progress") for i in range(3)]
+	unparseable = [dict(_run(run_id=i, name="Other", title="x"), created_at="not-a-date") for i in range(3)]
+	for label, rows in (("no_rows", []), ("only_in_progress_rows", in_progress), ("no_parseable_created_at", unparseable)):
+		result = _linkage_truncated(tmp_path, total="80", rows=rows)
+		assert "rc=1" in result.stdout, label
+		assert "outcome=held" not in result.stdout, label
+
+
+def _function_body(text: str, name: str) -> tuple[int, int]:
+	start = text.index(f"\n{name}() {{\n")
+	return start, text.index("\n}\n", start)
+
+
 def test_stall_guards_call_the_truncated_page_hold() -> None:
 	text = POLLER_SCRIPT.read_text(encoding="utf-8")
-	assert text.count('&& queue_linkage_truncated_holds_stall_action "${action}" "${issue_num}"; then') == 2
+	call = 'queue_linkage_truncated_holds_stall_action "${action}" "${issue_num}"; then'
+	assert text.count("&& " + call) == 2
 	assert text.count("reason=queue_linkage_truncated phase=${phase} action=${action}") == 2
-	for guard in ('echo "STALL_SKIP issue=${issue_num} reason=active_workflow phase=${phase} action=${action}"',
-			"has a recent active workflow run"):
-		at = text.index(guard)
-		assert text.index("queue_linkage_truncated_holds_stall_action \"${action}\"", at) - at < 600, guard
+	# Each hold runs after its path's merged-PR reconcile (which queues no run,
+	# so a merged PR is still reconciled while the queue is deep) and before
+	# the first dispatch-capable guard of that path.
+	sites = (
+		("recover_stalled_issue",
+			'_reconcile_merged_pr_issue "${issue_num}" "${phase}" "${action}" "${STALL_MERGED_PR_NUM}"',
+			"# ---- Guard: owner hold on the linked PR",
+			'_dispatch_review_for_conflicts "${_lpr_num}"'),
+		("run_standalone_stall_recovery",
+			'_reconcile_standalone_merged_pr_issue "${issue_num}"',
+			"# ---- Merge-conflict pre-dispatch guard",
+			'_dispatch_review_for_conflicts "${STALL_CONFLICT_PR_NUM}"'),
+	)
+	for name, reconcile, next_guard, dispatch in sites:
+		start, end = _function_body(text, name)
+		hold = text.index(call, start)
+		assert hold < end, name
+		assert start < text.index(reconcile, start) < hold, name
+		assert hold < text.index(next_guard, start) < end, name
+		assert hold < text.index(dispatch, start) < end, name
+		assert text.index("reason=active_workflow", start) < hold or "has a recent active workflow run" in text[start:hold], name

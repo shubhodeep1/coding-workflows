@@ -21197,9 +21197,12 @@ queue_linkage_truncated_holds_stall_action() {
   qlt_stats="$(printf '%s' "${_ACTIONS_RUNS_BLOB_CACHE:-}" | jq -r --argjson now "$(date +%s)" --argjson max_age "$(( qlt_zombie * 60 ))" '
     [.workflow_runs[]? | objects | select((.status // "") == "queued")] as $q
     | ([$q[] | ((.created_at // empty | tostring | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601?) // empty)] | min) as $oldest
-    | "\($q | length) \(if $oldest == null then "true" else (($now - $oldest) < $max_age) end)"' 2>/dev/null || true)"
+    | "\($q | length) \(if $oldest == null then "false" else (($now - $oldest) < $max_age) end)"' 2>/dev/null || true)"
   read -r qlt_visible qlt_inside <<< "${qlt_stats}"
   [[ "${qlt_visible}" =~ ^[0-9]+$ ]] || return 1
+  # No visible queued row (or none with a parseable created_at) anchors the
+  # zombie-window test, so fail open rather than hold every stall action.
+  [ "${qlt_visible}" -gt 0 ] || return 1
   [ "${qlt_total}" -gt "${qlt_visible}" ] && [ "${qlt_inside}" = "true" ] || return 1
   echo "QUEUE_BACKPRESSURE outcome=held state=none action=${qlt_action} issue=${qlt_issue} queued=${qlt_total} visible=${qlt_visible} reason=linkage_truncated"
   return 0
@@ -32012,15 +32015,6 @@ PY
       fi
       continue
     fi
-    # Queued page truncated (Refs #9421): see queue_linkage_truncated_holds_stall_action.
-    if declare -F queue_linkage_truncated_holds_stall_action >/dev/null 2>&1 \
-      && queue_linkage_truncated_holds_stall_action "${action}" "${issue_num}"; then
-      echo "STALL_SKIP issue=${issue_num} reason=queue_linkage_truncated phase=${phase} action=${action}"
-      if [ -z "${state_comment_id}" ] || [ "${updated_state}" != "${state_json}" ]; then
-        write_standalone_state_json "${issue_num}" "${updated_state}" "${state_comment_id}"
-      fi
-      continue
-    fi
 
     # ---- Merged-PR + fresh-push guards ----
     # Check merged first so recently merged PRs are reconciled (ai:merged)
@@ -32173,6 +32167,18 @@ PY
         fi
         ;;
     esac
+    # Queued page truncated (Refs #9421): see queue_linkage_truncated_holds_stall_action.
+    # After the merged-PR, owner-hold and fresh-push guards (they queue no run,
+    # so a merged PR is still reconciled while the queue is deep) and before
+    # every re-dispatch path below.
+    if declare -F queue_linkage_truncated_holds_stall_action >/dev/null 2>&1 \
+      && queue_linkage_truncated_holds_stall_action "${action}" "${issue_num}"; then
+      echo "STALL_SKIP issue=${issue_num} reason=queue_linkage_truncated phase=${phase} action=${action}"
+      if [ -z "${state_comment_id}" ] || [ "${updated_state}" != "${state_json}" ]; then
+        write_standalone_state_json "${issue_num}" "${updated_state}" "${state_comment_id}"
+      fi
+      continue
+    fi
 
     # ---- Merge-conflict pre-dispatch guard (Q1:A, Q2:A, Q3:B) ----
     # When recovery_action_for_phase picks retrigger_review (ai:done phase),
@@ -33712,13 +33718,6 @@ recover_stalled_issue() {
     echo "STALL_SKIP issue=${issue_num} reason=active_workflow phase=${phase} action=${action}"
     return 1  # Signal: no action taken (caller should not increment counter)
   fi
-  # Queued page truncated (Refs #9421): this issue's tagged run may be queued
-  # outside the 50 rows the poller sees, so hold instead of re-dispatching.
-  if declare -F queue_linkage_truncated_holds_stall_action >/dev/null 2>&1 \
-    && queue_linkage_truncated_holds_stall_action "${action}" "${issue_num}"; then
-    echo "STALL_SKIP issue=${issue_num} reason=queue_linkage_truncated phase=${phase} action=${action}"
-    return 1
-  fi
 
   # ---- Guards: merged PR first, then fresh push suppression ----
   # Covers the race where autofix just pushed a commit but the next
@@ -33761,6 +33760,16 @@ recover_stalled_issue() {
     [ "${FRESH_PUSH_SOURCE:-cross_ref}" = "branch_fallback" ] && _fp_src_suffix=" source=branch_fallback"
     echo "STALL_SKIP issue=${issue_num} reason=fresh_push pr=${FRESH_PUSH_PR_NUM} pushed_age_secs=${FRESH_PUSH_AGE_SECS} phase=${phase} action=${action}${_fp_src_suffix}"
     return 1  # Signal: no action taken (caller should not increment counter)
+  fi
+  # Queued page truncated (Refs #9421): this issue's tagged run may be queued
+  # outside the 50 rows the poller sees, so hold instead of re-dispatching.
+  # Placed after the merged-PR and fresh-push guards (they queue no run, so a
+  # merged PR is still reconciled while the queue is deep) and before every
+  # dispatch path below, including the early open-PR resolver/autofix ones.
+  if declare -F queue_linkage_truncated_holds_stall_action >/dev/null 2>&1 \
+    && queue_linkage_truncated_holds_stall_action "${action}" "${issue_num}"; then
+    echo "STALL_SKIP issue=${issue_num} reason=queue_linkage_truncated phase=${phase} action=${action}"
+    return 1
   fi
 
   # ---- Guard: owner hold on the linked PR (draft / `[skip ai]` title) ----

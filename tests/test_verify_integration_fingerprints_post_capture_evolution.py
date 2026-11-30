@@ -137,7 +137,9 @@ def _clear_caches(mod) -> None:
 	base_deletion_cache = getattr(mod, "_BASE_DELETION_SUPERSEDE_CACHE", None)
 	if base_deletion_cache is not None:
 		base_deletion_cache.clear()
-		mod._BASE_DELETION_FLAG_WARNED = False
+		flag_latch = getattr(mod, "_BASE_DELETION_SUPERSEDE_FLAG_WARNED", None)
+		if flag_latch is not None:
+			flag_latch[0] = False
 
 
 @contextlib.contextmanager
@@ -638,7 +640,7 @@ def test_base_deletion_uses_origin_base_branch_without_merge_head():
 			_clear_caches(mod)
 			rc, out, err = _run_verifier(mod, [str(fp_path)], repo)
 		assert rc == 0, f"origin/$BASE_BRANCH must supply the base history; rc={rc}, stdout=\n{out}\nstderr=\n{err}"
-		assert "base_ref=refs/remotes/origin/main" in err, err
+		assert "base_ref=origin/main" in err, err
 		with _base_deletion_env(base_branch="--output=/tmp/x"):
 			_clear_caches(mod)
 			rc, out, err = _run_verifier(mod, [str(fp_path)], repo)
