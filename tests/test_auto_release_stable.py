@@ -21,7 +21,7 @@ TAG_OBJECT = "2" * 40
 RUN_ID = "4242"
 
 MOCK_GH = r'''#!/usr/bin/env python3
-import json, os, sys
+import base64, json, os, sys
 from pathlib import Path
 state_path = Path(os.environ["MOCK_GH_STATE"])
 state = json.loads(state_path.read_text())
@@ -47,6 +47,17 @@ if args[:1] == ["api"]:
         rest = rest[2:]
     path = rest[0]
     fields = dict(f.split("=", 1) for f in rest[1:] if "=" in f and not f.startswith("-"))
+    if "/contents/stable-hold.json" in path:
+        # Stable rollback hold (#9342); default: no hold branch (inactive).
+        hold = state.get("stable_hold", "inactive")
+        if hold == "inactive":
+            save(); sys.stderr.write("gh: Not Found (HTTP 404)\n"); sys.exit(1)
+        if hold == "unknown":
+            save(); sys.stderr.write("HTTP 503: Service Unavailable\n"); sys.exit(1)
+        doc = {"schema": "stable_hold.v1", "active": True, "to_version": "v1.45.0", "from_version": "v1.46.0"}
+        if hold == "malformed":
+            doc["schema"] = "other"
+        respond({"sha": "a" * 40, "encoding": "base64", "content": base64.b64encode(json.dumps(doc).encode()).decode()})
     if path == "user":
         if state.get("user_error"):
             save(); sys.stderr.write("HTTP 403\n"); sys.exit(1)
@@ -130,7 +141,22 @@ if args[:1] == ["api"]:
     if "/actions/workflows/mark-stable.yml/runs" in path:
         respond({"workflow_runs": state.get("legacy_runs", [])})
     if "/actions/workflows/" in path and "/runs" in path:
-        respond({"workflow_runs": state.get("runs", [])})
+        # One page, newest first, as GitHub returns it (issue #10358): the
+        # shared `?per_page=30` listing can miss older runs on the stable tip,
+        # while the tip-scoped read (-f branch= -f head_sha=) finds them.
+        from urllib.parse import parse_qs, urlsplit
+        query = parse_qs(urlsplit(path).query)
+        per_page = int(fields.get("per_page") or (query.get("per_page") or ["30"])[0])
+        runs = list(state.get("runs", []))
+        if "branch" in fields or "head_sha" in fields:
+            state.setdefault("tip_reads", []).append(fields)
+            if state.get("tip_runs_error"):
+                save(); sys.stderr.write("HTTP 503: Service Unavailable\n"); sys.exit(1)
+            if state.get("tip_runs_malformed"):
+                respond({"message": "unexpected"})
+            runs = [r for r in runs if r.get("head_branch") == fields.get("branch") and r.get("head_sha") == fields.get("head_sha")]
+        runs.sort(key=lambda r: r.get("created_at") or "", reverse=True)
+        respond({"workflow_runs": runs[:per_page]})
     save(); sys.stderr.write("unexpected api path " + path + "\n"); sys.exit(1)
 if args[:2] == ["workflow", "run"]:
     state.setdefault("dispatches", []).append(args[2:])
@@ -404,6 +430,37 @@ def test_compare_identical_counts_as_up_to_date() -> None:
 	assert not state.get("dispatches")
 
 
+def test_stable_hold_active_skips_release() -> None:
+	# rollback-stable.yml moved the tag back (#9342): the branch is ahead of
+	# the tag by design, and releasing it would re-ship the regression.
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, state = _run(Path(tmp), _state(tag_commit="3" * 40, stable_hold="active"))
+	assert proc.returncode == 0, proc.stderr
+	assert "AUTO_RELEASE_SKIPPED reason=stable_hold_active to=v1.45.0" in proc.stdout
+	assert not state.get("dispatches")
+	assert len(state["calls"]) == 1 and "/contents/stable-hold.json?ref=ai%2Fstable-hold" in state["calls"][0][1]
+	assert "dispatched=false" in state["github_output"]
+
+
+def test_stable_hold_unknown_skips_release() -> None:
+	for hold in ("unknown", "malformed"):
+		with tempfile.TemporaryDirectory() as tmp:
+			proc, state = _run(Path(tmp), _state(tag_commit="3" * 40, stable_hold=hold), env={"GH_RETRY_MAX_ATTEMPTS": "1"})
+		assert proc.returncode == 0, proc.stderr
+		assert "AUTO_RELEASE_SKIPPED reason=stable_hold_unknown" in proc.stdout, hold
+		assert not state.get("dispatches"), hold
+
+
+def test_stable_hold_inactive_keeps_existing_behaviour() -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, state = _run(Path(tmp), _state(tag_commit="3" * 40))
+	assert proc.returncode == 0, proc.stderr
+	assert "stable_hold" not in proc.stdout
+	assert f"AUTO_RELEASE_DISPATCHED sha={TIP}" in proc.stdout
+	assert "/contents/stable-hold.json" in state["calls"][0][1]
+	assert state["dispatches"] == [["test-and-mark-stable.yml", "--repo", "owner/repo", "--ref", "refs/heads/stable"]]
+
+
 def _hours_ago(hours: int) -> str:
 	from datetime import datetime, timedelta, timezone
 	return (datetime.now(timezone.utc) - timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -656,6 +713,72 @@ def test_stale_reported_when_the_tip_only_has_cancelled_gate_runs() -> None:
 	assert [r["blocker_reason"] for r in reports] == ["stable_release_stale"]
 	assert "/actions/runs/993" in reports[0]["blocker_evidence"]
 	assert "conclusion=cancelled" in reports[0]["blocker_evidence"]
+
+
+# Issue #10358: the per-tip checks read a tip-scoped list of gate runs, not
+# the shared 30-run page that newer gate_only runs on main can fill.
+
+
+def _main_gate_only_runs(count: int = 35) -> list[dict]:
+	return [
+		{"id": 50000 + i, "status": "completed", "conclusion": "success", "head_sha": "5" * 40, "head_branch": "main", "created_at": _ago(60 * (i + 1)), "updated_at": _ago(60 * i + 30)}
+		for i in range(count)
+	]
+
+
+def test_tip_failures_outside_the_shared_page_still_spend_the_budget() -> None:
+	tip_failures = [
+		{"id": 881 + i, "status": "completed", "conclusion": "failure", "head_sha": TIP, "head_branch": "stable", "created_at": _ago(3 * 86400 - 3600 * i), "updated_at": _ago(2 * 86400 - 3600 * i)}
+		for i in range(3)
+	]
+	state = _state(tag_commit="3" * 40, runs=_main_gate_only_runs() + tip_failures, tagger_date=_ago(3 * 86400), compare_commit_dates=[_ago(2 * 86400)])
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final = _run(Path(tmp), state)
+	assert proc.returncode == 0, proc.stderr
+	assert f"AUTO_RELEASE_SKIPPED reason=last_gate_failed sha={TIP} conclusion=failure attempts=3 max=3" in proc.stdout
+	assert not final.get("dispatches")
+	assert "dispatched=false" in final["github_output"]
+	reports = _reports(final)
+	assert not any(r["blocker_reason"] == "stable_release_stale" for r in reports)
+	# The gate-failed reporter finds the newest failed tip run in the tip list.
+	assert [r["blocker_reason"] for r in reports] == ["last_gate_failed"]
+	assert "run_ref=883" in proc.stdout
+	read = final["tip_reads"][0]
+	assert read["branch"] == "stable" and read["head_sha"] == TIP and read["per_page"] == "100"
+	assert len(final["tip_reads"]) == 1
+
+
+def test_tip_scoped_gate_read_failure_fails_closed() -> None:
+	for flag in ("tip_runs_error", "tip_runs_malformed"):
+		with tempfile.TemporaryDirectory() as tmp:
+			proc, final = _run(Path(tmp), _state(tag_commit="3" * 40, **{flag: True}))
+		assert proc.returncode == 0, (flag, proc.stderr)
+		assert "RELEASE_BLOCKER_REPORT_SKIPPED reason=guard_unavailable blocker=stable_release_stale lookup=gate_runs" in proc.stdout, flag
+		assert f"AUTO_RELEASE_SKIPPED reason=guard_unavailable lookup=gate_runs_on_tip sha={TIP}" in proc.stdout, flag
+		assert "AUTO_RELEASE_DISPATCHED" not in proc.stdout, flag
+		assert not final.get("dispatches"), flag
+		assert not final.get("heal_dispatches"), flag
+		assert "dispatched=false" in final["github_output"], flag
+
+
+def test_tip_scoped_gate_read_failure_keeps_the_in_flight_outcome() -> None:
+	active = {"id": 992, "status": "in_progress", "conclusion": None, "head_sha": "5" * 40, "head_branch": "main", "created_at": _ago(600)}
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final = _run(Path(tmp), _state(tag_commit="3" * 40, promote_runs=[active], tip_runs_error=True, tagger_date=_ago(3 * 86400), compare_commit_dates=[_ago(2 * 86400)]))
+	assert proc.returncode == 0, proc.stderr
+	assert "RELEASE_BLOCKER_REPORT_SKIPPED reason=guard_unavailable blocker=stable_release_stale lookup=gate_runs" in proc.stdout
+	assert "AUTO_RELEASE_SKIPPED reason=release_in_flight active_runs=1" in proc.stdout
+	assert "lookup=gate_runs_on_tip" not in proc.stdout
+	assert not final.get("dispatches")
+	assert not final.get("heal_dispatches")
+
+
+def test_tip_scoped_read_is_not_made_when_the_branch_is_up_to_date() -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final = _run(Path(tmp), _state())
+	assert proc.returncode == 0, proc.stderr
+	assert "AUTO_RELEASE_SKIPPED reason=up_to_date" in proc.stdout
+	assert not final.get("tip_reads")
 
 
 # Runner-queue back-off and fixture cleanup before a retry.

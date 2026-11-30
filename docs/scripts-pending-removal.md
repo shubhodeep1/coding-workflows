@@ -123,6 +123,7 @@ Copy this block when adding a new entry:
   - `gh workflow view promote-main-to-stable.yml -R shubhodeep1/coding-workflows` confirms the daily schedule still exists and the `cycle` job still runs `scripts/promote_main_cycle.sh`.
   - `gh api "repos/shubhodeep1/coding-workflows/issues?state=open&labels=ai:orchestrator-tracking,ai:comprehensive-test-pending"` returns `[]` (no proving or verifying run in flight).
   - `git ls-remote origin refs/heads/main 'refs/tags/stable^{}'` shows no code change on `main` since the tag, or a replacement promotion path is live.
+  - `GITHUB_REPOSITORY=shubhodeep1/coding-workflows GH_TOKEN=<token> bash scripts/stable_hold.sh read` prints `inactive` (no stable rollback hold is pausing the cycle, #9342).
   - `PYTHONDONTWRITEBYTECODE=1 python3 -m pytest tests/test_promote_main_cycle.py tests/test_apply_analysis_on_main.py tests/test_orchestrate_poll_promote_cycle.py` returns exit code 0.
   - `gh issue list -R shubhodeep1/coding-workflows --label ai:workflow-heal --state open --search 'in:title "Release blocker: cycle_"' --json number,title` returns no issue whose title starts with `Release blocker: cycle_` (no cycle release-blocker report from `promote_main_cycle.sh` is still open).
 - **Owner:** @shubhodeep1
@@ -136,6 +137,7 @@ Copy this block when adding a new entry:
   - `gh workflow view auto-release-stable.yml -R shubhodeep1/coding-workflows` confirms the 6-hourly schedule still exists and still runs `scripts/auto_release_stable.sh`.
   - `git ls-remote origin refs/heads/stable 'refs/tags/stable^{}'` prints the same commit for both refs (nothing on the `stable` branch is waiting for a release).
   - `gh api "repos/shubhodeep1/coding-workflows/actions/workflows/test-and-mark-stable.yml/runs?per_page=1"` shows the latest run was not dispatched by the schedule, i.e. a replacement release path is live.
+  - `GITHUB_REPOSITORY=shubhodeep1/coding-workflows GH_TOKEN=<token> bash scripts/stable_hold.sh read` prints `inactive`. While a stable rollback hold is active (#9342) the `stable` branch is ahead of the tag by design, so the same-commit check above does not apply until a release clears the hold.
   - `gh issue list -R shubhodeep1/coding-workflows --label ai:workflow-heal --state open --search "Release blocker in:title"` returns no issue titled `Release blocker: last_gate_failed on stable`, `Release blocker: release_in_flight on stable` or `Release blocker: stable_release_stale on stable` (no release-blocker report from this script is still being healed).
   - `PYTHONDONTWRITEBYTECODE=1 python3 -m pytest tests/test_auto_release_stable.py` returns exit code 0.
 - **Owner:** @shubhodeep1
@@ -439,4 +441,16 @@ Copy this block when adding a new entry:
   - The Actions jobs of those repositories over the last 30 days include no job with the label `do-runner` (jobs API, `labels` field).
   - The App Platform app and the Uptime check recorded in the agents file's `## DigitalOcean resources` table are deleted in the same change (ask-first, CLAUDE.md §22.B), and their rows are removed.
   - `tests/test_runner_scaler_*.py` and `tests/runner_scaler_fakes.py` are removed in the same PR.
+- **Owner:** @shubhodeep1
+
+### `scripts/plan_autopilot.py` (the `plan_autopilot` job of `.github/workflows/orchestrate_poll.yml`)
+
+- **Introduced in:** PR for #10091 (2026-11-25)
+- **Type:** long-running
+- **Removal trigger:** permanent — review annually. It is the only unattended path from `/audit-plans` to a started orchestrator project; the poller runs it behind `PLAN_AUTOPILOT_ENABLED` (default `false`).
+- **Removal preflight checks:**
+  - `grep -rn plan_autopilot .github/workflows` returns no caller (remove the `plan_autopilot` job and the poll job's `plan_autopilot_*` outputs and steps first).
+  - For every repository in `.github/ai/consumer_repos.json` and this one, `gh api repos/<repo>/actions/variables/PLAN_AUTOPILOT_ENABLED` returns HTTP 404 or a value other than `true`.
+  - `gh api 'repos/shubhodeep1/coding-workflows/pulls?state=open&per_page=100' --jq '[.[] | select((.head.ref | startswith("ai/plan-autopilot-")) and .head.repo.full_name == "shubhodeep1/coding-workflows")] | length'` prints `0` (no maintenance PR is still open).
+  - `tests/test_plan_autopilot.py`, `tests/test_plan_autopilot_workflow_contract.py`, `tests/test_plan_audit_prompt_contract.py` (and their `ci.yml` step), `prompts/mode-plan-audit.txt`, its template and render contract, and the `PLAN_AUDIT` role are removed in the same PR.
 - **Owner:** @shubhodeep1

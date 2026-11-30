@@ -17,6 +17,7 @@ This file is the authoritative inventory for the Phase B drift-control surfaces.
 - `prompts/mode-implement-repair.txt` — Role: post-Codex syntax repairer. Goal: fix syntax/parse failures captured after the main implementation pass using the captured diagnostics as source of truth.
 - `prompts/mode-implement-repair-tests.txt` — Role: pre-push test repairer. Goal: in one repair turn, fix the test failures this change caused, using the captured failures as evidence.
 - `prompts/mode-implement.txt` — Role: implementation-phase coder. Goal: implement the approved plan; modify only the files the plan requires; keep changes minimal and safe.
+- `prompts/mode-issue-pr-audit.txt` — Role: issue and pull request auditor for the daily issue/PR audit (#10153): classify flagged and newly blocked items and plan one `AUD-###` root-cause fix per distinct cause.
 - `prompts/mode-judge-interim.txt` — Role: judge. Goal: evaluate whether the latest autofix round still leaves actionable issues.
 - `prompts/mode-judge-security-pass-exhaustion.txt` — Role: security-pass exhaustion judge. Goal: decide whether each remaining finding is accepted with follow-up, gets another fix cycle, or fails the project.
 - `prompts/mode-judge-review-blocked.txt` — Role: review-blocked judge. Goal: a PR linked to an orchestrator-managed issue has been labeled `ai:review-blocked` (the autofix cycle could not resolve all issues after exhausting its retry budget, or the editor/workflow failed entirely).
@@ -49,6 +50,7 @@ This file is the authoritative inventory for the Phase B drift-control surfaces.
 
 - `.github/workflows/audit_consumer_drift.yml` — GitHub Actions workflow: Audit Consumer Drift.
 - `.github/workflows/auto-release-stable.yml` — GitHub Actions workflow: Auto release stable.
+- `.github/workflows/rollback-stable.yml` — GitHub Actions workflow: Roll back stable (dispatch-only; moves the `stable` and major tags back to an earlier signed release, holds auto-release, notifies consumers; #9342).
 - `.github/workflows/cancel_on_pr_close.yml` — GitHub Actions workflow: AI Cancel Runs on PR Close.
 - `.github/workflows/check_failure_triage.yml` — GitHub Actions workflow: AI Check Failure Triage (Reusable).
 - `.github/workflows/ci.yml` — GitHub Actions workflow: CI.
@@ -130,6 +132,8 @@ This file is the authoritative inventory for the Phase B drift-control surfaces.
 - `scripts/audit_consumer_drift.py` — Audit consumer workflow-wrapper drift against checked-in templates.
 - `scripts/auto_decisions.py` — Parse RECOMMENDED clarify answers and keep the standalone auto-decisions (AD) comment and PR-body section (port P3).
 - `scripts/auto_release_stable.sh` — Dispatch the release gate when the stable branch is ahead of its tag.
+- `scripts/rollback_stable.sh` — Roll `@stable` back to an earlier signed release (rollback-stable.yml): validate the target, set the hold, cancel in-flight releases, move the tags, notify consumers (#9342).
+- `scripts/stable_hold.sh` — Read / set / clear the stable rollback hold (`stable-hold.json` on branch `ai/stable-hold`) that pauses auto-release and the promote cycle after a rollback (#9342).
 - `scripts/blocker_check.py` — Python helper for blocker check.
 - `scripts/build_semble_wrapper.sh` — build_semble_wrapper.sh — fail-soft Semble BM25 wrapper builder.
 - `scripts/build_state_snapshot.py` — Python helper for build state snapshot.
@@ -138,6 +142,7 @@ This file is the authoritative inventory for the Phase B drift-control surfaces.
 - `scripts/check_agents_md_direct_edits.py` — CI check that fails a pull request adding documentation to agents.md / AGENTS.md directly instead of an agents.d fragment (CLAUDE.md §30).
 - `scripts/check_external_branch_advance.sh` — branch has advanced past a pinned local SHA due to a non-autofix push.
 - `scripts/check_failure_triage.sh` — Diagnose a failing pull-request check, enforce triage dedup/lineage rules, and open the follow-up triage issue.
+- `scripts/check_issue_pr_audit_report.py` — Structure check of the daily issue/PR audit report (#10153): trusted marker, the nine headings in order, every flagged and new blocked item mentioned, no dangling `AUD-###`, minimum size.
 - `scripts/check_triage_resolution.py` — Close an ai:check-triage issue once its linked PR merged and the failure is verified fixed on the default branch; otherwise post the failing job's traceback (issue #7095).
 - `scripts/check_integration_pr_readiness.py` — Check whether an orchestrator integration PR is ready to merge based on the tracking issue's sub-issue checkbox state.
 - `scripts/check_resolver_diff.sh` — Validate the output of the AI conflict-resolver step before committing.
@@ -148,6 +153,7 @@ This file is the authoritative inventory for the Phase B drift-control surfaces.
 - `scripts/ci_docs_only_paths.sh` — The list of paths no test job or CI step reads; a PR whose changed files are all on it gets a final CI run with `docs_only=true` (static checks and lint only, test jobs skipped; #9566). `classify` decides whether a PR's changed files are all docs-only and `verify` re-checks that in `ci.yml`'s `lint` job (log prefix `CI_DOCS_ONLY_GATE`, Refs #9528).
 - `scripts/ci_final_merge_ref_fresh.sh` — Final-CI step after each `refs/pull/<n>/merge` checkout: pins the run's base (the base tip when the run was dispatched, the same in every job), refreshes a merge ref GitHub has not recomputed, else merges the PR head into the pinned base locally (`outcome=merged_locally`); fails the job only on a conflict or a merge it cannot build (final-CI self-heal).
 - `scripts/ci_final_status.sh` — Last step of `ci.yml`'s `lint` job: posts the `ci/final` commit status (`success` only when every CI job succeeded and, in a docs-only run, the docs-only verify step did too; `failure` otherwise; nothing when cancelled) on the tested head, because GitHub does not evaluate the dispatched final CI's check-runs for a PR. Always exits 0; a failed post leaves the PR blocked (log prefix `CI_FINAL_STATUS`, Refs #9939).
+- `scripts/ci_main_delta.sh` — Body of `ci.yml`'s `tests-main-delta` job on a push to `main`: `select` takes the head of the push or scheduled CI run on `main` that finished last as the base when it succeeded, and runs the full suite (`base_red`) while a red run has no green run started after it finished (a re-run, `run_attempt` > 1, counts from its creation; one runs read), selects the affected tests with `prepush_affected_tests.py select` and writes `full_required=true` whenever the selection cannot be trusted, so the full suite runs in the same run; `run-tests` runs the selection and the CI-structure tests (log prefix `CI_MAIN_DELTA`, issue #10156).
 - `scripts/ci_sync_quick.sh` — Sync-quick final CI for merge-base freshness updates: `classify` says whether every overlap path is a CI-wiring file, `full-ci-green` whether the approved head passed a full final CI run; ci.yml's `tests-sync-quick` re-checks both (#9642).
 - `scripts/clarify_base_image_preseed.sh` — Seed the clarify sandbox's Docker Official Image base from a mirror before the build (CLARIFY_BASE_IMAGE_PRESEED log prefix).
 - `scripts/clarify_blocked_verify.sh` — Decide whether a clarify `BLOCKED:` answer cites a tracked path and build the one retry prompt (CLARIFY_BLOCKED_VERIFY log prefix).
@@ -196,6 +202,8 @@ This file is the authoritative inventory for the Phase B drift-control surfaces.
 - `scripts/emit_event.sh` — emit_event.sh — fail-open append-only JSONL mirror helper.
 - `scripts/evidence_pack.py` — Build the fenced, scrubbed evidence pack (trusted open pull requests touching the paths in play, default-branch history, recent default-branch runs) for clarify, plan and implement prompts (issue #8427, default off).
 - `scripts/files_touched_scope_guard.py` — files_touched scope-enforcement guard for the AI implement pipeline.
+- `scripts/issue_pr_audit.py` — Daily issue/PR audit logic (#10153): repository discovery, batched issue/PR reads with per-repository cursors, tier-1 rules, blocked detection, model input, state file, purge and the Telegram blocked-items report.
+- `scripts/issue_pr_audit_run.sh` — Step wrapper of the daily issue/PR audit in the `collect-logs` job of `workflow-log-analysis.yml` (#10153): collect, credential scrub, model pass with report check, report-PR delivery and the daily Telegram report.
 - `scripts/plan_superseded_merged_pr.py` — Plan-phase check that closes a CI-repair issue (or a re-issue of one) whose pull request already merged with the failing check passing on its final head (issue #7216; log prefix `PLAN_SUPERSEDED_MERGED_PR`).
 - `scripts/plan_scope_block_route.sh` — Plan-phase router run by the "Route planning scope block" step of `plan.yml`: validates the planner's `SCOPE_MISSING:` paths for a block caused only by missing `files_touched` scope and writes the trusted guard-rejection marker the unblock judge turns into an `override_guard` offer (issue #9534; log prefix `PLAN_SCOPE_BLOCK`).
 - `scripts/plan_split_dispatch.sh` — Plan-phase hand-off that starts an orchestrator project (Claude engine) for a pipeline-authored plan listing more than 50 files, instead of holding it for `/approved` (Q151; log prefix `PLAN_SPLIT`).
@@ -391,6 +399,7 @@ This file is the authoritative inventory for the Phase B drift-control surfaces.
 - `scripts/templates/serena_project.yml.j2` — Template asset for serena_project.yml.j2.
 - `scripts/templates/cs_verdict.v1.schema.json` — JSON Schema for the cs_verdict v1 output of `cs_investigate.yml`.
 - `scripts/templates/slot_manifest.schema.json` — Template asset for slot_manifest.schema.json.
+- `scripts/test_and_mark_stable_alt_model_runs.sh` — alt-model wait-timeout diagnosis and repo-wide run-list title match for the test-and-mark-stable.yml `e2e-alt-model-test` job, sourced fail-open from the job's checkout by its wait and capture steps (moved out to keep the workflow at or under the 430,000-byte headroom ceiling; Refs #10303).
 - `scripts/tg_helpers.sh` — tg_helpers.sh — Telegram message tracking & cleanup helpers.
 - `scripts/transcript_archive.sh` — transcript_archive.sh — fail-open JSON archive helper for captured phase output.
 - `scripts/truncate_to_utf8_byte_cap.py` — Truncate stdin to a UTF-8 byte cap on a codepoint boundary.

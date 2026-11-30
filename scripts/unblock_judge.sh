@@ -75,6 +75,20 @@
 # label instead of posting `/approved`, which implement.yml refuses with
 # `existing_pr`; `false` keeps today's reset; any other value is treated as
 # false and logged. Also read by scripts/unblock_actions.py.
+# UNBLOCK_REISSUE_OWN_PR_GUARD_ENABLED (default true; #10241; only `false`
+# turns it off, any other value keeps the guard): for an issue item one GraphQL
+# read (shared with the #9809 lookup, unblock_resolve_own_prs) lists its own
+# open `ai/issue-<n>` PRs by the pipeline login into context.json `own_prs`
+# and the judge context `own_pull_requests`. A standalone issue's `reissue`
+# is refused while one has a pipeline `ai-review/head-gate` success, carries
+# the merge-lease wait label, or the read failed: one comment ending in
+# `<!-- ai:unblock-wait:v1 item=<n> reason=<reason> pr=<m|unknown> -->`, no
+# round marker, nothing created or closed. A re-issue that goes ahead
+# comments "Superseded by #<new>" on each other own PR and closes it.
+# Log keys: UNBLOCK_JUDGE item=<n> op=own_prs outcome=ok|unknown count=<k> reason=<token>,
+# UNBLOCK_JUDGE item=<n> op=reissue outcome=refused reason=own_pr_green|own_pr_lease_wait|own_pr_unknown pr=<m|unknown>,
+# UNBLOCK_JUDGE item=<n> op=reissue outcome=own_pr_closed pr=<m> new=<k>,
+# UNBLOCK_JUDGE item=<n> op=comment issue=<m> outcome=skip reason=no_created_issue.
 # UNBLOCK_CREATED_ISSUES_FILE (optional, default unset): unblock_run_ops
 # appends each issue number it creates to this file.
 # UNBLOCK_NOTHING_TO_IMPLEMENT_CLOSE_ENABLED (default true; #8470): once a
@@ -1125,6 +1139,9 @@ unblock_triage_superseded_note()
 					"${RUNTIME_DIR}/item_comments.json" >/dev/null 2>&1; then
 				local triage_close_fp triage_close_round triage_close_marker
 				echo '[]' > "${RUNTIME_DIR}/failing_checks.json"
+				# Issue #10149: this park runs before unblock_linked_open_pr, so a
+				# linked_pr.json left in RUNTIME_DIR must not reach this evidence.
+				echo '{}' > "${RUNTIME_DIR}/linked_pr.json"
 				unblock_evidence > "${RUNTIME_DIR}/triage_superseded_evidence.json" 2>/dev/null \
 					|| echo '{"reason": "unreadable"}' > "${RUNTIME_DIR}/triage_superseded_evidence.json"
 				triage_close_fp="$(unblock_py "${SUPPORT_DIR}/scripts/unblock_ledger.py" fingerprint --stop "${ITEM_STOP}" --evidence-file "${RUNTIME_DIR}/triage_superseded_evidence.json" 2>/dev/null | jq -r '.fingerprint // empty' 2>/dev/null || true)"
@@ -1619,7 +1636,7 @@ unblock_log_target_repo_guard()
 # must not close an item, and a failed close must not add the terminal label.
 unblock_run_ops()
 {
-	local ops_file="$1" project_failed_guard="${2:-false}" count idx op issue number created body label close_failed="false" close_succeeded="false" ops_failed="false" unblock_removed_guard="" heal_sent="false" heal_skip_reason="" heal_rc=0 heal_planned="false" heal_warned="false" heal_unauth="false"
+	local ops_file="$1" project_failed_guard="${2:-false}" count idx op issue number created body label close_failed="false" close_succeeded="false" ops_failed="false" unblock_removed_guard="" heal_sent="false" heal_skip_reason="" heal_rc=0 heal_planned="false" heal_warned="false" heal_unauth="false" own_pr_comment_failed="false"
 	count="$(jq '.ops | length' "${ops_file}" 2>/dev/null || echo 0)"
 	for ((idx = 0; idx < count; idx++)); do
 		op="$(jq -r ".ops[${idx}].op" "${ops_file}")"
@@ -1644,8 +1661,25 @@ unblock_run_ops()
 		case "${op}" in
 			comment)
 				body="$(jq -r ".ops[${idx}].body" "${ops_file}")"
+				if [ "$(jq -r ".ops[${idx}].created_ref // false" "${ops_file}")" = "true" ]; then
+					# #10241: name the issue an earlier create_issue op made; no eval.
+					if ! [[ "${created}" =~ ^[0-9]+$ ]]; then
+						ops_failed="true"
+						unblock_log "item=${ITEM} op=comment issue=${issue} outcome=skip reason=no_created_issue"
+						continue
+					fi
+					local created_token="{created_issue}"
+					body="${body//"${created_token}"/${created}}"
+				fi
 				if ! gh api "repos/${REPOSITORY}/issues/${issue}/comments" -f body="${body}" >/dev/null 2>&1; then
-					ops_failed="true"
+					# #10241 (G3): a failed "Superseded by" comment must not skip the
+					# own PR's close that follows (the replacement already exists);
+					# the run still reports the failure at the end.
+					if [ "$(jq -r ".ops[${idx}].created_ref // false" "${ops_file}")" = "true" ]; then
+						own_pr_comment_failed="true"
+					else
+						ops_failed="true"
+					fi
 					unblock_log "item=${ITEM} op=comment issue=${issue} outcome=failed"
 					if [ "${body}" = "/approved" ] && [ -n "${unblock_removed_guard}" ]; then
 						# Keep a failed approval discoverable after its trigger label was cleared.
@@ -1810,6 +1844,10 @@ PY
 					gh api -X PATCH "repos/${REPOSITORY}/pulls/${issue}" -f state=closed >/dev/null 2>&1 \
 						&& close_succeeded="true" \
 						|| { close_failed="true"; ops_failed="true"; unblock_log "item=${ITEM} op=close issue=${issue} outcome=failed"; }
+					if [ "${close_failed}" != "true" ] && [ "${issue}" != "${ITEM}" ] && [[ "${created}" =~ ^[0-9]+$ ]]; then
+						# #10241 (G3): a re-issue retired the issue's own open PR.
+						unblock_log "item=${ITEM} op=reissue outcome=own_pr_closed pr=${issue} new=${created}"
+					fi
 				else
 					gh api -X PATCH "repos/${REPOSITORY}/issues/${issue}" -f state=closed -f state_reason=not_planned >/dev/null 2>&1 \
 						&& close_succeeded="true" \
@@ -1961,7 +1999,7 @@ PY
 	elif [ "${heal_unauth}" = "true" ] && [ "${heal_warned}" != "true" ]; then
 		unblock_tg "WARNING" "Unblock judge sent the harness heal report for #${ITEM} without a report identity; a heal intake that requires report authentication drops it, so check that the heal issue was filed (${REPOSITORY})."
 	fi
-	[ "${ops_failed}" != "true" ]
+	[ "${ops_failed}" != "true" ] && [ "${own_pr_comment_failed}" != "true" ]
 }
 
 # Normalised evidence for the fingerprint: the block's reason line and, for a
@@ -1969,7 +2007,7 @@ PY
 # so the same failure keeps the same fingerprint across runs.
 unblock_evidence()
 {
-	unblock_py - "${RUNTIME_DIR}/item_comments.json" "${UNBLOCK_LOGIN}" "${RUNTIME_DIR}/failing_checks.json" "${ITEM_KIND}" "${ITEM}" <<'PY'
+	unblock_py - "${RUNTIME_DIR}/item_comments.json" "${UNBLOCK_LOGIN}" "${RUNTIME_DIR}/failing_checks.json" "${ITEM_KIND}" "${ITEM}" "${RUNTIME_DIR}/linked_pr.json" <<'PY'
 import json, re, sys
 comments = json.load(open(sys.argv[1], encoding="utf-8"))
 login, kind, item = sys.argv[2], sys.argv[4], sys.argv[5]
@@ -1977,6 +2015,11 @@ try:
 	checks = json.load(open(sys.argv[3], encoding="utf-8"))
 except (OSError, ValueError):
 	checks = []
+# Issue #10149: an issue's open ai/issue-<n> pull request (unblock_linked_open_pr).
+try:
+	linked_pr = json.load(open(sys.argv[6], encoding="utf-8"))
+except (OSError, ValueError, IndexError):
+	linked_pr = {}
 def norm(text):
 	text = re.sub(r"https?://\S+", "", text)
 	text = re.sub(r"\b[0-9a-f]{7,40}\b", "", text)
@@ -1996,8 +2039,60 @@ if kind == "pr":
 	evidence["pr"] = item
 	if isinstance(checks, list) and checks:
 		evidence["checks"] = sorted({str(name) for name in checks if name})[:30]
+# Without an open pull request the key is left out, so existing fingerprints
+# do not change.
+if kind == "issue" and isinstance(linked_pr, dict) and type(linked_pr.get("number")) is int and linked_pr["number"] > 0:
+	evidence["linked_pr"] = linked_pr["number"]
 print(json.dumps(evidence))
 PY
+}
+
+# unblock_linked_open_pr (issue #10149, re-implementation of #9546): for an
+# issue item, find its open pull request on this repository's own
+# ai/issue-<n> branch and write {number, head_ref, head_sha, base_ref} to
+# linked_pr.json ({} when there is none, the read fails, or the switch
+# UNBLOCK_JUDGE_LINKED_PR_ENABLED is false). The judge then sees the work in
+# progress instead of re-implementing it from the default branch.
+# GitHub API audit (CLAUDE.md §14): the only other `pulls?head=` reads here
+# (unblock_fixup_delivered_close, unblock_heal_already_fixed) ask for
+# state=closed pull requests of fix-up branches, so they cannot answer this.
+# One read per issue item; fails open to {}.
+unblock_linked_open_pr()
+{
+	local out="${RUNTIME_DIR}/linked_pr.json" pulls_json="" found="" number="" outcome="none"
+	echo '{}' > "${out}"
+	if [ "${ITEM_KIND}" != "issue" ]; then
+		return 0
+	fi
+	if [ "$(printf '%s' "${UNBLOCK_JUDGE_LINKED_PR_ENABLED:-true}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" = "false" ]; then
+		unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} op=linked_pr_lookup outcome=disabled pr="
+		return 0
+	fi
+	if ! pulls_json="$(gh api -X GET "repos/${REPOSITORY}/pulls" -f state=open -f head="${REPOSITORY%%/*}:ai/issue-${ITEM}" -f per_page=5 2>/dev/null)" \
+		|| ! jq -e 'type == "array"' <<< "${pulls_json}" >/dev/null 2>&1; then
+		unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} op=linked_pr_lookup outcome=unavailable pr="
+		return 0
+	fi
+	# Only this repository's own branch counts: a fork's pull request never matches.
+	found="$(jq -c --arg ref "ai/issue-${ITEM}" --arg repo "${REPOSITORY}" '
+		[.[] | select(type == "object" and (.state // "open") == "open" and (.head.ref // "") == $ref
+			and ((.head.repo.full_name // "") | ascii_downcase) == ($repo | ascii_downcase))]
+		| first // empty
+		| {number: .number,
+			head_ref: ((.head.ref // "") | tostring | gsub("[^A-Za-z0-9._/-]"; "") | .[0:100]),
+			head_sha: ((.head.sha // "") | tostring | gsub("[^0-9a-f]"; "") | .[0:40]),
+			base_ref: ((.base.ref // "") | tostring | gsub("[^A-Za-z0-9._/-]"; "") | .[0:100])}' <<< "${pulls_json}" 2>/dev/null || true)"
+	if [ -n "${found}" ]; then
+		number="$(jq -r '.number // "" | tostring' <<< "${found}" 2>/dev/null || true)"
+	fi
+	if [[ "${number}" =~ ^[1-9][0-9]*$ ]] && jq -e '(.number | type) == "number"' <<< "${found}" >/dev/null 2>&1; then
+		printf '%s\n' "${found}" > "${out}"
+		outcome="found"
+	else
+		number=""
+	fi
+	unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} op=linked_pr_lookup outcome=${outcome} pr=${number}"
+	return 0
 }
 
 # Item/comments/check-runs and the optional run-log read do not include Actions
@@ -2249,6 +2344,13 @@ UNBLOCK_IMPL_PR_RESULT_FILE=""
 # Set when that lookup ran but its read or parse failed, so the recurrence
 # check keeps the hold instead of trusting a narrower listing (#9967).
 UNBLOCK_IMPL_PR_LOOKUP_FAILED=""
+# Set by unblock_resolve_implementation_pr to its GraphQL response file once
+# the read succeeded, so unblock_resolve_own_prs reuses it (#10241, §14).
+UNBLOCK_IMPL_PR_GRAPHQL_FILE=""
+# One query for both lookups (#9809, #10241): open `ai/issue-<n>` head PRs
+# (with the facts the own-PR guard needs) and the issue's cross-referencing PRs.
+# shellcheck disable=SC2016
+UNBLOCK_OWN_PR_GRAPHQL_QUERY='query($owner:String!,$name:String!,$head:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequests(headRefName:$head,states:OPEN,first:20){pageInfo{hasNextPage} nodes{number state headRefName headRefOid mergeStateStatus headRepository{nameWithOwner} author{login} labels(first:50){nodes{name}} commits(last:1){nodes{commit{oid status{headGate:context(name:"ai-review/head-gate"){state creator{login}} ciFinal:context(name:"ci/final"){state creator{login}}}}}}}} issue(number:$number){timelineItems(itemTypes:[CROSS_REFERENCED_EVENT],last:50){nodes{... on CrossReferencedEvent{source{... on PullRequest{number state body repository{nameWithOwner} headRepository{nameWithOwner} author{login} authorAssociation}}}}}}}}'
 
 # Existing-PR routing (#9809). Default on: unset, empty or `true`; `false`
 # turns it off; any other value turns it off and says so.
@@ -2286,15 +2388,16 @@ unblock_resolve_implementation_pr()
 	result_file="${RUNTIME_DIR}/impl_pr.json"
 	# Plain `gh` like unblock_resolve_ci_owner: the CONSIST-001 gh_retry list is
 	# fixed, and a failed read only keeps today's reset.
-	# shellcheck disable=SC2016
 	if ! gh api graphql \
-		-f query='query($owner:String!,$name:String!,$head:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequests(headRefName:$head,states:OPEN,first:5){nodes{number state headRefName headRepository{nameWithOwner}}} issue(number:$number){timelineItems(itemTypes:[CROSS_REFERENCED_EVENT],last:50){nodes{... on CrossReferencedEvent{source{... on PullRequest{number state body repository{nameWithOwner} headRepository{nameWithOwner} author{login} authorAssociation}}}}}}}}' \
+		-f query="${UNBLOCK_OWN_PR_GRAPHQL_QUERY}" \
 		-f owner="${owner}" -f name="${name}" -f head="ai/issue-${ITEM}" -F number="${ITEM}" \
 		> "${graphql_file}" 2>/dev/null; then
 		unblock_log "item=${ITEM} op=impl_pr outcome=unavailable reason=read_failed"
 		UNBLOCK_IMPL_PR_LOOKUP_FAILED="true"
 		return 0
 	fi
+	# #10241: unblock_resolve_own_prs reads the same response; no second call.
+	UNBLOCK_IMPL_PR_GRAPHQL_FILE="${graphql_file}"
 	if ! unblock_py "${SUPPORT_DIR}/scripts/unblock_actions.py" impl-pr --graphql-file "${graphql_file}" --item "${ITEM}" \
 		--repo "${REPOSITORY}" --pipeline-login "${UNBLOCK_LOGIN:-}" > "${result_file}" 2>/dev/null; then
 		unblock_log "item=${ITEM} op=impl_pr outcome=unavailable reason=parse_failed"
@@ -2320,6 +2423,140 @@ unblock_resolve_implementation_pr()
 		rm -f "${RUNTIME_DIR}/context_impl_pr.json"
 		unblock_log "item=${ITEM} op=impl_pr outcome=unavailable reason=context_write_failed pr=${impl_pr}"
 	fi
+	return 0
+}
+
+# Own-PR reissue guard (#10241). Default on: only `false` (any case) turns it
+# off; a typo keeps the guard, which fails toward no duplicate.
+unblock_reissue_own_pr_guard_enabled()
+{
+	[ "$(printf '%s' "${UNBLOCK_REISSUE_OWN_PR_GUARD_ENABLED:-true}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" != "false" ]
+}
+
+# The issue's own open pull requests (#10241, G1): merges `own_prs` into
+# context.json for unblock_actions.py and the judge context. Only the API's
+# head ref, head repository, author and status creator decide; model text and
+# the issue body never do. A failed read, parse or context write is recorded
+# as `unknown` (never as "none"), which refuses a reissue.
+# §14 audit: the #9809 lookup's GraphQL response is reused when this run made
+# it (one call for both); otherwise this is the one GraphQL read for the item.
+unblock_resolve_own_prs()
+{
+	local owner name graphql_file result_file reason="read" count own_wait_label="${MERGE_LEASE_WAIT_LABEL:-}"
+	[ "${ITEM_KIND:-}" = "issue" ] || return 0
+	unblock_reissue_own_pr_guard_enabled || return 0
+	result_file="${RUNTIME_DIR}/own_prs.json"
+	printf '{"status":"unknown","prs":[]}\n' > "${result_file}"
+	if [ -n "${UNBLOCK_IMPL_PR_GRAPHQL_FILE:-}" ] && [ -s "${UNBLOCK_IMPL_PR_GRAPHQL_FILE}" ]; then
+		graphql_file="${UNBLOCK_IMPL_PR_GRAPHQL_FILE}"
+		reason="reused"
+	else
+		owner="${REPOSITORY%%/*}"
+		name="${REPOSITORY#*/}"
+		graphql_file="${RUNTIME_DIR}/own_prs_graphql.json"
+		if ! gh api graphql \
+			-f query="${UNBLOCK_OWN_PR_GRAPHQL_QUERY}" \
+			-f owner="${owner}" -f name="${name}" -f head="ai/issue-${ITEM}" -F number="${ITEM}" \
+			> "${graphql_file}" 2>/dev/null; then
+			graphql_file=""
+			reason="read_failed"
+		fi
+	fi
+	# The parser marks `lease_wait` by the repository's merge-lease wait label.
+	# unblock_judge.yml does not forward MERGE_LEASE_WAIT_LABEL, so when it is
+	# unset the repository variable is read once. §14 audit: no other call in
+	# this run returns repository variables (the placeholder hold reads only its
+	# own name). The read is skipped when the response has no open
+	# `ai/issue-<n>` node the parser would keep (same repository and, when the
+	# pipeline login is known, its author): the label cannot change the result,
+	# and a fork or other-author PR must not turn a failed read into `unknown`.
+	# A missing variable (HTTP 404) keeps the default label; any other failed
+	# read makes the facts `unknown` (reason=label_read_failed), so a
+	# custom-labelled lease-waiting PR is never closed by a re-issue.
+	if [ -n "${graphql_file}" ] && [ -z "${own_wait_label}" ] \
+		&& ! jq -e --arg h "ai/issue-${ITEM}" --arg r "${REPOSITORY}" --arg l "${UNBLOCK_LOGIN:-}" '[.data.repository.pullRequests.nodes[]? | select(type == "object" and .headRefName == $h and .state == "OPEN"
+			and (((.headRepository.nameWithOwner? // "") | tostring | ascii_downcase) == ($r | ascii_downcase))
+			and ($l == "" or ((.author.login? // "") == $l)))] | length == 0' "${graphql_file}" >/dev/null 2>&1; then
+		local own_label_rc=0 own_label_err="${RUNTIME_DIR}/own_wait_label.err"
+		own_wait_label="$(gh api "repos/${REPOSITORY}/actions/variables/MERGE_LEASE_WAIT_LABEL" --jq '.value // ""' 2>"${own_label_err}")" || own_label_rc=$?
+		own_wait_label="$(printf '%s\n' "${own_wait_label}" | head -n 1 | tr -d '[:cntrl:]' | cut -c1-100)"
+		if [ "${own_label_rc}" != "0" ]; then
+			own_wait_label=""
+			if ! grep -q 'HTTP 404' "${own_label_err}" 2>/dev/null; then
+				graphql_file=""
+				reason="label_read_failed"
+			fi
+		fi
+		rm -f "${own_label_err}"
+	fi
+	if [ -n "${graphql_file}" ] && ! MERGE_LEASE_WAIT_LABEL="${own_wait_label:-ai:merge-lease-wait}" unblock_py "${SUPPORT_DIR}/scripts/unblock_actions.py" own-prs --graphql-file "${graphql_file}" \
+		--item "${ITEM}" --repo "${REPOSITORY}" --pipeline-login "${UNBLOCK_LOGIN:-}" > "${result_file}" 2>/dev/null; then
+		printf '{"status":"unknown","prs":[]}\n' > "${result_file}"
+		reason="parse_failed"
+	fi
+	if ! jq -e '.status == "ok" and (.prs | type) == "array"' "${result_file}" >/dev/null 2>&1; then
+		printf '{"status":"unknown","prs":[]}\n' > "${result_file}"
+		if [ "${reason}" = "read" ] || [ "${reason}" = "reused" ]; then
+			reason="unreadable"
+		fi
+	fi
+	if ! jq --slurpfile own "${result_file}" '. + {own_prs: $own[0]}' "${RUNTIME_DIR}/context.json" > "${RUNTIME_DIR}/context_own_prs.json" 2>/dev/null \
+		|| ! mv "${RUNTIME_DIR}/context_own_prs.json" "${RUNTIME_DIR}/context.json"; then
+		rm -f "${RUNTIME_DIR}/context_own_prs.json"
+		# The reissue guard runs with --require-facts, so a missing key is `unknown` there too.
+		unblock_log "item=${ITEM} op=own_prs outcome=unknown count=0 reason=context_write_failed"
+		return 0
+	fi
+	if jq -e '.status == "ok"' "${result_file}" >/dev/null 2>&1; then
+		count="$(jq -r '.prs | length' "${result_file}" 2>/dev/null | tr -cd '0-9' | cut -c1-3)"
+		unblock_log "item=${ITEM} op=own_prs outcome=ok count=${count:-0} reason=${reason}"
+	else
+		unblock_log "item=${ITEM} op=own_prs outcome=unknown count=0 reason=${reason}"
+	fi
+	return 0
+}
+
+# G2 (#10241): asks unblock_actions.py whether a standalone issue's `reissue`
+# must be refused because its own PR is green, lease-waiting or unreadable.
+# Returns 0 when it refused (the comment is posted or its failure logged; the
+# caller stops: no round marker, no ops), 1 when the reissue may proceed.
+unblock_reissue_own_pr_guard()
+{
+	local fp="$1" guard_file outcome="" reason pr body
+	unblock_reissue_own_pr_guard_enabled || return 1
+	guard_file="${RUNTIME_DIR}/own_pr_guard.json"
+	if unblock_py "${SUPPORT_DIR}/scripts/unblock_actions.py" own-pr-guard --context-file "${RUNTIME_DIR}/context.json" \
+		--require-facts > "${guard_file}" 2>/dev/null; then
+		outcome="$(jq -r '.outcome // ""' "${guard_file}" 2>/dev/null || true)"
+	fi
+	case "${outcome}" in
+		proceed|disabled) return 1 ;;
+		refused)
+			reason="$(jq -r '.reason // ""' "${guard_file}" | tr -cd 'a-z_' | cut -c1-40)"
+			pr="$(jq -r '.pr // "unknown"' "${guard_file}" | tr -cd 'a-z0-9' | cut -c1-20)"
+			body="$(jq -r '.body // ""' "${guard_file}")"
+			;;
+		*)
+			# Fail closed: a guard that cannot answer never lets a duplicate through.
+			reason="own_pr_unknown"
+			pr="unknown"
+			body=""
+			;;
+	esac
+	case "${reason}" in
+		own_pr_green|own_pr_lease_wait|own_pr_unknown) ;;
+		*) reason="own_pr_unknown"; pr="unknown"; body="" ;;
+	esac
+	if [ -z "${body}" ]; then
+		body="The unblock judge chose \`reissue\` for #${ITEM}, but nothing was re-issued: its open pull requests could not be checked, so a replacement could duplicate one of them. This item keeps its block and the unblock judge decides again on a later run.
+
+<!-- ai:unblock-wait:v1 item=${ITEM} reason=${reason} pr=${pr:-unknown} -->"
+	fi
+	if ! gh api "repos/${REPOSITORY}/issues/${ITEM}/comments" -f body="${body}" >/dev/null 2>&1; then
+		unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} verdict=reissue outcome=skip reason=record_failed"
+		return 0
+	fi
+	unblock_log "item=${ITEM} op=reissue outcome=refused reason=${reason} pr=${pr:-unknown}"
 	return 0
 }
 
@@ -2518,6 +2755,8 @@ unblock_main()
 	# issue's open implementation PR reaches plan, followup, hold-followup
 	# and regrant alike.
 	unblock_resolve_implementation_pr
+	# #10241 (G1): the issue's own open PRs, from the same GraphQL response.
+	unblock_resolve_own_prs
 
 	# A pending fix-up comes first (Q11): wait for it, or run its follow-up.
 	local last_activity="" wait_id wait_fixup wait_state wait_at wait_updated fixup_json
@@ -2940,6 +3179,7 @@ Still waiting for an operator; last checked ${now}.
 				> "${RUNTIME_DIR}/failing_checks.json" 2>/dev/null || echo '[]' > "${RUNTIME_DIR}/failing_checks.json"
 		fi
 	fi
+	unblock_linked_open_pr
 	unblock_evidence > "${RUNTIME_DIR}/evidence.json" 2>/dev/null || echo '{"reason": "unreadable"}' > "${RUNTIME_DIR}/evidence.json"
 	fp="$(unblock_py "${SUPPORT_DIR}/scripts/unblock_ledger.py" fingerprint --stop "${ITEM_STOP}" --evidence-file "${RUNTIME_DIR}/evidence.json" | jq -r '.fingerprint // empty')"
 	if ! [[ "${fp}" =~ ^[0-9a-f]{12}$ ]]; then
@@ -3062,7 +3302,7 @@ ${unblock_marker_entry}" >/dev/null 2>&1; then
 		unblock_ask_model || return 0
 	fi
 	local -a validate_args=()
-	local validate_ok="false" sandbox_reasked="false" validate_err sandbox_reason
+	local validate_ok="false" sandbox_reasked="false" validate_err sandbox_reason linked_reason=""
 	# At most two passes: a verdict whose instructions need network or remote
 	# access (sandbox_incompatible:<id>) gets one re-ask; anything else, or a
 	# second refusal, falls through to the invalid_verdict handling below.
@@ -3077,11 +3317,32 @@ ${unblock_marker_entry}" >/dev/null 2>&1; then
 		if [ "${UNBLOCK_INSTRUCTION_SANDBOX_CHECK_ENABLED}" != "false" ]; then
 			validate_args+=(--sandbox-check)
 		fi
+		# Issue #10149: an open pull request already carries the issue's work.
+		if jq -e '(.number | type) == "number"' "${RUNTIME_DIR}/linked_pr.json" >/dev/null 2>&1; then
+			validate_args+=(--linked-pr-file "${RUNTIME_DIR}/linked_pr.json")
+		fi
 		if unblock_py "${SUPPORT_DIR}/scripts/unblock_ledger.py" "${validate_args[@]}" > "${RUNTIME_DIR}/verdict.json"; then
 			validate_ok="true"
 			break
 		fi
 		validate_err="$(jq -r '.error // ""' "${RUNTIME_DIR}/verdict.json" 2>/dev/null || true)"
+		# Issue #10149: a verdict that would re-implement the work of the
+		# issue's open pull request gets the same single re-ask.
+		if [[ "${validate_err}" == linked_open_pr:* ]]; then
+			linked_reason="$(printf '%s' "${validate_err#linked_open_pr:}" | tr -cd '0-9' | cut -c1-20)"
+			if [ "${sandbox_reasked}" = "true" ] || [ "${terminal}" = "true" ]; then
+				unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} op=linked_pr_check outcome=refused_after_reask reason=linked_open_pr pr=${linked_reason}"
+				break
+			fi
+			sandbox_reasked="true"
+			unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} op=linked_pr_check outcome=reasked reason=linked_open_pr pr=${linked_reason}"
+			UNBLOCK_JUDGE_REASK_NOTE="Your previous verdict was refused: issue has open pull request #${linked_reason} carrying the work; retry_budget and reissue would re-implement it. Judge from the diff, or use wait on that pull request."
+			if ! unblock_ask_model; then
+				unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} op=linked_pr_check outcome=refused_after_reask reason=ask_failed"
+				return 0
+			fi
+			continue
+		fi
 		if [[ "${validate_err}" != sandbox_incompatible:* ]]; then
 			# A re-asked answer that fails for another reason still closes the re-ask in the log.
 			[ "${sandbox_reasked}" = "true" ] && unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} op=instruction_sandbox_check outcome=refused_after_reask reason=other"
@@ -3177,6 +3438,12 @@ ${invalid_marker}" >/dev/null 2>&1 || invalid_record_rc=$?
 			return 0
 		fi
 		unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} verdict=wait op=hold hold=${hold_kind} ref=${hold_ref} outcome=held"
+		return 0
+	fi
+	# #10241 (G2): before the round marker, so a refused reissue uses no round
+	# and is recorded as a wait (its comment ends in an ai:unblock-wait:v1 marker).
+	if [ "${verdict_name}" = "reissue" ] && [ "${ITEM_KIND}" = "issue" ] && [ -z "${tracking}" ] \
+		&& unblock_reissue_own_pr_guard "${fp}"; then
 		return 0
 	fi
 	round="$(jq -r '.round' "${RUNTIME_DIR}/verdict.json")"
@@ -3383,6 +3650,16 @@ unblock_ask_model()
 		: > "${RUNTIME_DIR}/pr_diff.txt"
 		if [ "${ITEM_KIND}" = "pr" ]; then
 			gh api "repos/${REPOSITORY}/pulls/${ITEM}" -H "Accept: application/vnd.github.diff" 2>/dev/null | head -c 120000 > "${RUNTIME_DIR}/pr_diff.txt" || true
+		elif [ "${ITEM_KIND}" = "issue" ]; then
+			# Issue #10149: the issue's open pull request carries the work, so
+			# the judge reads its diff (the same read as for a PR item).
+			local linked_diff_pr=""
+			linked_diff_pr="$(jq -r '.number // "" | tostring' "${RUNTIME_DIR}/linked_pr.json" 2>/dev/null || true)"
+			if [[ "${linked_diff_pr}" =~ ^[1-9][0-9]*$ ]]; then
+				gh api "repos/${REPOSITORY}/pulls/${linked_diff_pr}" -H "Accept: application/vnd.github.diff" 2>/dev/null | head -c 120000 > "${RUNTIME_DIR}/pr_diff.txt" || true
+				# Fail open, but say so: an empty diff is a failed read or a PR with no changes.
+				[ -s "${RUNTIME_DIR}/pr_diff.txt" ] || unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} op=linked_pr_diff outcome=unavailable pr=${linked_diff_pr}"
+			fi
 		fi
 	fi
 	echo '{}' > "${RUNTIME_DIR}/state_slice.json"
@@ -3423,6 +3700,29 @@ unblock_ask_model()
 		unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} outcome=skip reason=context_failed"
 		return 1
 	}
+	# #10241 (G1): only when context.json carries `own_prs`, so the judge
+	# context is byte-identical with UNBLOCK_REISSUE_OWN_PR_GUARD_ENABLED=false.
+	if jq -e 'has("own_prs")' "${RUNTIME_DIR}/context.json" >/dev/null 2>&1; then
+		if jq --slurpfile context "${RUNTIME_DIR}/context.json" '. + {own_pull_requests: $context[0].own_prs}' \
+			"${RUNTIME_DIR}/judge_context.json" > "${RUNTIME_DIR}/judge_context.json.tmp" 2>/dev/null; then
+			mv -f "${RUNTIME_DIR}/judge_context.json.tmp" "${RUNTIME_DIR}/judge_context.json"
+		else
+			rm -f "${RUNTIME_DIR}/judge_context.json.tmp"
+		fi
+	fi
+	# Issue #10149: an issue item's open pull request, only with
+	# UNBLOCK_JUDGE_LINKED_PR_ENABLED on (default true; off keeps the context
+	# byte-identical). null when the issue has none.
+	if [ "${ITEM_KIND}" = "issue" ] \
+		&& [ "$(printf '%s' "${UNBLOCK_JUDGE_LINKED_PR_ENABLED:-true}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" != "false" ]; then
+		if jq --slurpfile linked "${RUNTIME_DIR}/linked_pr.json" \
+			'. + {linked_open_pr: (($linked[0] // {}) | if (.number | type) == "number" then {number, head_ref, base_ref, head_sha} else null end)}' \
+			"${RUNTIME_DIR}/judge_context.json" > "${RUNTIME_DIR}/judge_context.json.tmp" 2>/dev/null; then
+			mv -f "${RUNTIME_DIR}/judge_context.json.tmp" "${RUNTIME_DIR}/judge_context.json"
+		else
+			rm -f "${RUNTIME_DIR}/judge_context.json.tmp"
+		fi
+	fi
 	# Attempt journal (issue #8428, P1): only with PERSIST_JOURNAL_ENABLED=true
 	# (default false) is `attempt_journal` added, so the context is
 	# byte-identical with the switch off. Rendered from the comments already
