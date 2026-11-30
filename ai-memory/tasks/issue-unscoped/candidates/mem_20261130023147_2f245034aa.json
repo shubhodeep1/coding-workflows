@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_conflict_resolve.sh:746-778 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5]\n  PROBLEM: `RESOLVER_PROVENANCE_NON_RETRYABLE_ENABLED` is read only inside the script and is not mapped into the workflow step `env:`, so a repository variable set to `false` never reaches the script (the call is at line 4984).\n  WHY: The script default `true` satisfies the \"unset keeps it on\" rule and \u00a78, so nothing changes at runtime; the switch still works from the step environment. Reported as NIT.\n- scripts/review_autofix_step_evaluate_gate.sh:1013-1045 | severity=low | confidence=3\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: On FORCE_RB_JUDGE=true dispatches the identical-failure cap is bypassed and the conflict skip honours only `conflict_resolver_sandbox_path_host_only`, so the new `conflict_resolver_provenance_foreign_hunks` reason does not stop a force_rb_judge dispatch loop.\n  WHY: The resolver re-runs and re-fails provenance on each force dispatch. Reported as NIT. This is pre-existing gate behaviour from #6743 and outside the issue's files_touched grant.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Gate the new code path behind RESOLVER_PROVENANCE_NON_RETRYABLE_ENABLED as an off switch; false turns it off.\n  expected_change_site: .github/workflows/review_autofix.yml (resolver step env mapping, near line 4729)\n  confidence=4\n  flagged_by: [google_gemini-3_1-flash-lite, openai_gpt-6-luna, anthropic_claude-sonnet-5_5]\n  EVIDENCE: The resolver step maps RESOLVER_PROVENANCE_CHECK_ENABLED at line 4729 but not RESOLVER_PROVENANCE_NON_RETRYABLE_ENABLED, so a repository variable set to false does not reach the script. Severity disagreement: gemini and luna rated MAJOR, while sonnet rated NIT and did not count it as a gap because the issue's grant excludes workflow files.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/review_conflict_resolve.sh:746-778 | severity=NIT | confidence=4\n  PROBLEM: `RESOLVER_PROVENANCE_NON_RETRYABLE_ENABLED` is not mapped into the workflow step `env:`, unlike the sibling `RESOLVER_PROVENANCE_CHECK_ENABLED` at `.github/workflows/review_autofix.yml:4729`.\n  WHY: Nothing changes at runtime because the script default is `true`. The mapping is a follow-up for a PR that may edit workflows.\n- TASK_GAP: Requirement: Tests must assert that the reason is written, that the flag set to false suppresses it, and that the reason is non-retryable. The change also needs a changelog fragment and an agents fragment.\n  Expected change site: `tests/test_review_conflict_resolve_provenance.py`, `tests/test_workflow_failure_heal.py`, `changelog.d/10350-*.md`, `agents.d/10350-*.md`\n  Evidence of absence: None. All four are present in the PR diff. The PR description lists two acceptance targets in `tests/test_workflow_failure_heal.py` as unmet, apparently because PyYAML is not installed, and CI should confirm them.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 2\n- TASK_GAP: Requirement: Forward the switch from repository variables in `.github/workflows/review_autofix.yml`. This was raised by another reviewer; the issue does not ask for it.\n  Expected change site: `.github/workflows/review_autofix.yml`, line 4729\n  Evidence of absence: The issue grants only scripts, tests, changelog and agents fragments. This is not a deliverable of the issue, so it is not counted as a gap.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 2\n- HARDENING_SUGGESTION: scripts/review_conflict_resolve.sh line 773, the `>> \"${GITHUB_ENV}\" || true` append. A failed append is silent. Suggested fix: replace `|| true` with `|| echo \"::warning::could not record AUTOFIX_FAILURE_REASON\"` (1 line). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- TASK_GAP: Requirement: Gate the new code path behind RESOLVER_PROVENANCE_NON_RETRYABLE_ENABLED as an off switch; false turns it off.\n  Expected change site: .github/workflows/review_autofix.yml\n  Evidence of absence: The resolver step maps RESOLVER_PROVENANCE_CHECK_ENABLED at line 4729 but does not map RESOLVER_PROVENANCE_NON_RETRYABLE_ENABLED, so a repository variable set to false will not reach the conflict resolver script.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP: Requirement: \"Gate only the new code path behind RESOLVER_PROVENANCE_NON_RETRYABLE_ENABLED as an off switch\"; setting it to `false` must turn the behavior off.\n  Expected change site: `.github/workflows/review_autofix.yml`, the conflict-resolver step's `env:` mapping.\n  Evidence of absence: The resolver step maps `RESOLVER_PROVENANCE_CHECK_ENABLED` at line 4729 but does not map `RESOLVER_PROVENANCE_NON_RETRYABLE_ENABLED`, so the helper cannot receive that setting from a repository variable and uses its default.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/review_autofix_step_evaluate_gate.sh:1013-1014, 1045 | severity=NIT | confidence=3\n  PROBLEM: On FORCE_RB_JUDGE=true dispatches the identical-failure cap is bypassed and the force-path conflict skip honours only `conflict_resolver_sandbox_path_host_only`, so the new `conflict_resolver_provenance_foreign_hunks` reason (recorded at scripts/review_conflict_resolve.sh:4984) does not stop a force_rb_judge dispatch loop.\n  WHY: The resolver re-runs and re-fails provenance on each force dispatch. This is pre-existing gate behaviour from #6743 and outside the issue's files_touched grant, so it should not be fixed in this PR.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "8e9b781677d1a9fe35e90ccc20ba2d103f346a20de1a46a7183f7d6dc7a304a7",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10360,
+    "run_id": "46333184480",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46333184480",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261130023147_2f245034aa",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10360,
+    "run_id": "46333184480"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-11-30T02:31:47Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
