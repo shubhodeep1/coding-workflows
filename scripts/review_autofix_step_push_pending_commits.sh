@@ -201,8 +201,9 @@ done
 # pulls/<n> live (gh_pr_head_wait: at most 3 reads, 10 s apart by default)
 # until .head.sha equals the pushed commit, and log one line:
 #   AUTOFIX_PUSH_PR_HEAD pr=<n> pushed=<sha> pr_head=<sha|unknown> branch_tip=<sha|unknown|not_read> outcome=<synced|desync|superseded|read_failed>
-# desync = the branch tip (git ls-remote, no API call) is still our commit but
-# the pull request shows another head; superseded = someone pushed after us.
+# desync = the pull request shows a head that is not the branch tip (git
+# ls-remote, no API call); superseded = someone pushed after us and the pull
+# request already shows that later commit.
 # Log only: this block never fails the step and writes nothing to GITHUB_ENV.
 # Switch: PR_HEAD_DESYNC_GUARD_ENABLED (default true; false/0/no/off, any
 # letter case, skips it). The default lives here so the PR-head copy of this
@@ -229,7 +230,10 @@ case "$(printf '%s' "${PR_HEAD_DESYNC_GUARD_ENABLED:-true}" | tr '[:upper:]' '[:
           if pr_head_check_ls="$(timeout 60 git ls-remote origin "refs/heads/${TARGET_BRANCH}" 2>/dev/null)" \
             && [[ "${pr_head_check_ls%%[[:space:]]*}" =~ ^[0-9a-f]{40}$ ]]; then
             pr_head_check_tip="${pr_head_check_ls%%[[:space:]]*}"
-            if [ "${pr_head_check_tip}" != "${pr_head_check_pushed}" ]; then
+            # superseded only when the pull request followed the later push;
+            # a recorded head behind both commits is still a desync.
+            if [ "${pr_head_check_tip}" != "${pr_head_check_pushed}" ] \
+              && [ "${pr_head_check_seen}" = "${pr_head_check_tip}" ]; then
               pr_head_check_outcome="superseded"
             fi
           fi

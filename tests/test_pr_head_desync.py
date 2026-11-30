@@ -245,10 +245,18 @@ def test_push_head_stays_behind_logs_desync(tmp_path: Path) -> None:
 
 
 def test_push_later_push_logs_superseded(tmp_path: Path) -> None:
+	result = _run_push(tmp_path, heads=(OTHER,), remote_tip=OTHER)
+	assert result.returncode == 0, result.stderr
+	assert _head_line(result) == f"AUTOFIX_PUSH_PR_HEAD pr=5 pushed={NEW} pr_head={OTHER} branch_tip={OTHER} outcome=superseded"
+	assert "::warning::AUTOFIX_PUSH_PR_HEAD" not in result.stdout
+
+
+def test_push_later_push_with_stale_head_is_still_desync(tmp_path: Path) -> None:
+	# The branch moved past our commit but the PR still records an older head.
 	result = _run_push(tmp_path, heads=(OLD,), remote_tip=OTHER)
 	assert result.returncode == 0, result.stderr
-	assert _head_line(result) == f"AUTOFIX_PUSH_PR_HEAD pr=5 pushed={NEW} pr_head={OLD} branch_tip={OTHER} outcome=superseded"
-	assert "::warning::AUTOFIX_PUSH_PR_HEAD" not in result.stdout
+	assert _head_line(result) == f"AUTOFIX_PUSH_PR_HEAD pr=5 pushed={NEW} pr_head={OLD} branch_tip={OTHER} outcome=desync"
+	assert "::warning::AUTOFIX_PUSH_PR_HEAD outcome=desync" in result.stdout
 
 
 def test_push_branch_tip_unreadable_is_desync_unknown(tmp_path: Path) -> None:
@@ -297,8 +305,10 @@ def _sweep_helper(tmp_path: Path, call: str, *args: str, tg: bool = True, **env:
 		capture_output=True, text=True, cwd=tmp_path, check=False)
 
 
-def _check(tmp_path: Path, *, tip: str = NEW, head_repo: str = "o/r", flags: tuple[str, ...] = (), **env: str) -> subprocess.CompletedProcess:
+def _check(tmp_path: Path, *, tip: str = NEW, head_repo: str = "o/r", flags: tuple[str, ...] = (),
+		live: str = OLD, **env: str) -> subprocess.CompletedProcess:
 	(tmp_path / "branch_tip").write_text(tip + "\n", encoding="utf-8")
+	_heads(tmp_path, live)
 	_flags(tmp_path, *flags)
 	return _sweep_helper(tmp_path, "review_sweep_head_desync_check", "o/r", "5", "ai/issue-10120", OLD, head_repo, **env)
 
@@ -320,6 +330,27 @@ def test_check_in_sync_prints_nothing(tmp_path: Path) -> None:
 	result = _check(tmp_path, tip=OLD)
 	assert result.stdout == ""
 	assert "outcome=in_sync" in result.stderr
+	assert _pulls_calls(tmp_path) == 0
+
+
+def test_check_stale_snapshot_live_head_at_tip_prints_nothing(tmp_path: Path) -> None:
+	# A normal push after the sweep's snapshot: the live head already follows.
+	result = _check(tmp_path, live=NEW)
+	assert result.stdout == ""
+	assert "REVIEW_SWEEP_HEAD_DESYNC outcome=in_sync reason=snapshot_stale pr=#5" in result.stderr
+	assert _pulls_calls(tmp_path) == 1
+
+
+def test_check_stale_snapshot_other_live_head_prints_nothing(tmp_path: Path) -> None:
+	result = _check(tmp_path, live=OTHER)
+	assert result.stdout == ""
+	assert "outcome=skipped reason=snapshot_stale" in result.stderr
+
+
+def test_check_failed_live_head_read_prints_nothing(tmp_path: Path) -> None:
+	result = _check(tmp_path, flags=("pulls_fail",))
+	assert result.stdout == ""
+	assert "REVIEW_SWEEP_HEAD_DESYNC outcome=read_failed reason=pr_head pr=#5" in result.stderr
 
 
 def test_check_failed_read_prints_nothing(tmp_path: Path) -> None:

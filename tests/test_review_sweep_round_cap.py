@@ -93,6 +93,16 @@ if endpoint.endswith("/update-branch"):
 	with open(root / "update_branch.log", "a") as log:
 		log.write(json.dumps(args) + "\n")
 	sys.exit(1 if (root / "update_branch_fails").exists() else 0)
+_parts = endpoint.split("/")
+if len(_parts) == 5 and _parts[3] == "pulls":
+	# Live head re-read of the desync guard; defaults to the snapshot head.
+	live = fixture("live_heads.json", {})
+	if _parts[4] in live:
+		out(live[_parts[4]] + "\n")
+	pr = next((p for p in fixture("pulls.json", []) if str(p["number"]) == _parts[4]), None)
+	if pr is None:
+		sys.exit(1)
+	out(pr["head"]["sha"] + "\n")
 if endpoint.endswith("/labels"):
 	if (root / "label_fails").exists():
 		sys.exit(1)
@@ -738,6 +748,20 @@ def test_desync_in_sync_or_fork_pr_keeps_the_round_cap(tmp_path: Path) -> None:
 	assert "AUTOFIX_SWEEP_SKIP pr=#6 reason=review_round_cap" in result.stdout
 	assert _ref_reads(tmp_path) == 1
 	assert "REVIEW_SWEEP_HEAD_DESYNC outcome=skipped reason=cross_repo pr=#6" in result.stderr
+
+
+def test_desync_stale_snapshot_keeps_the_round_cap(tmp_path: Path) -> None:
+	# A normal push after the tick's snapshot: the live PR head already equals
+	# the branch tip, so no resync, no desync comment, the round cap applies.
+	_write_tips(tmp_path, {"ai/issue-1005": DESYNC_TIP})
+	(tmp_path / "live_heads.json").write_text(json.dumps({"5": DESYNC_TIP}), encoding="utf-8")
+	result = _run_sweep(tmp_path, prs=[_same_repo_pr(5)], rounds=_rounds(**{"5": 40}))
+	assert result.returncode == 0, result.stderr
+	assert "reason=head_desync" not in result.stdout
+	assert "REVIEW_SWEEP_HEAD_DESYNC outcome=in_sync reason=snapshot_stale pr=#5" in result.stderr
+	assert "AUTOFIX_SWEEP_SKIP pr=#5 reason=review_round_cap" in result.stdout
+	assert not _lines(tmp_path, "update_branch.log")
+	assert _dispatched(tmp_path) == []
 
 
 def test_desync_under_the_cap_reads_nothing(tmp_path: Path) -> None:

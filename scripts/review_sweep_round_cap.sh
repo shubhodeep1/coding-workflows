@@ -157,9 +157,14 @@
 #   invalid_input>` when PR_HEAD_DESYNC_GUARD_ENABLED is false/0/no/off, when
 #   <head_repo> is not <owner/repo> (a fork, or a deleted fork, whose branch
 #   name could match a base-repo branch), or when an argument fails validation.
-#   API: exactly one `GET repos/<repo>/git/ref/heads/<head_ref>`. A failed read
-#   or a non-40-hex answer logs `outcome=read_failed` and prints nothing (fail
-#   open). Logs go to stderr.
+#   API: one `GET repos/<repo>/git/ref/heads/<head_ref>`, plus, only when the
+#   tip differs from <head_sha>, one live `GET repos/<repo>/pulls/<pr>`:
+#   <head_sha> comes from the tick-start snapshot, so the desync is reported
+#   only when the live recorded head is still <head_sha>. A live head equal to
+#   the tip logs `outcome=in_sync reason=snapshot_stale`; another live head
+#   logs `outcome=skipped reason=snapshot_stale`. A failed read or a non-40-hex
+#   answer logs `outcome=read_failed` and prints nothing (fail open). Logs go
+#   to stderr.
 #
 # review_sweep_head_desync_escalate <owner/repo> <pr> <pr_head> <branch_tip> <labels json> <dry run>
 #   Always returns 0. Prints `resynced` (stdout) when the caller should skip the
@@ -442,7 +447,7 @@ _review_head_desync_switch_on()
 
 review_sweep_head_desync_check()
 {
-	local hdc_repo="${1:-}" hdc_pr="${2:-}" hdc_ref="${3:-}" hdc_sha="${4:-}" hdc_head_repo="${5:-}" hdc_tip="" hdc_rc=0
+	local hdc_repo="${1:-}" hdc_pr="${2:-}" hdc_ref="${3:-}" hdc_sha="${4:-}" hdc_head_repo="${5:-}" hdc_tip="" hdc_rc=0 hdc_live=""
 	if ! _review_head_desync_switch_on "${PR_HEAD_DESYNC_GUARD_ENABLED:-true}"; then
 		echo "REVIEW_SWEEP_HEAD_DESYNC outcome=skipped reason=disabled pr=#${hdc_pr//[^0-9]/}" >&2
 		return 0
@@ -465,6 +470,24 @@ review_sweep_head_desync_check()
 	fi
 	if [ "${hdc_tip}" = "${hdc_sha}" ]; then
 		echo "REVIEW_SWEEP_HEAD_DESYNC outcome=in_sync pr=#${hdc_pr} pr_head=${hdc_sha}" >&2
+		return 0
+	fi
+	# <head_sha> comes from the sweep's tick-start PR snapshot, so a normal push
+	# after that snapshot also makes it differ from the tip. Confirm with one
+	# live pulls/<pr> read (this path only): report a desync only when the live
+	# recorded head is still <head_sha>; anything else falls through to the cap.
+	hdc_live="$(gh api "repos/${hdc_repo}/pulls/${hdc_pr}" --jq '.head.sha // ""' 2>/dev/null || true)"
+	hdc_live="$(printf '%s' "${hdc_live}" | tr -d '[:space:]')"
+	if ! [[ "${hdc_live}" =~ ^[0-9a-f]{40}$ ]]; then
+		echo "REVIEW_SWEEP_HEAD_DESYNC outcome=read_failed reason=pr_head pr=#${hdc_pr} pr_head=${hdc_sha} branch_tip=${hdc_tip}" >&2
+		return 0
+	fi
+	if [ "${hdc_live}" = "${hdc_tip}" ]; then
+		echo "REVIEW_SWEEP_HEAD_DESYNC outcome=in_sync reason=snapshot_stale pr=#${hdc_pr} pr_head=${hdc_live}" >&2
+		return 0
+	fi
+	if [ "${hdc_live}" != "${hdc_sha}" ]; then
+		echo "REVIEW_SWEEP_HEAD_DESYNC outcome=skipped reason=snapshot_stale pr=#${hdc_pr} pr_head=${hdc_sha} pr_head_live=${hdc_live} branch_tip=${hdc_tip}" >&2
 		return 0
 	fi
 	echo "REVIEW_SWEEP_HEAD_DESYNC outcome=desync pr=#${hdc_pr} pr_head=${hdc_sha} branch_tip=${hdc_tip}" >&2
