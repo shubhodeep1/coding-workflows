@@ -7636,6 +7636,17 @@ def test_unblock_judge_wires_the_own_pr_guard_and_lease_switch() -> None:
 		assert workflow.count(lease_line) == lease_count == workflow.count("MERGE_LEASE_REVOKE_ENABLED:"), name
 
 
+def test_unblock_judge_yml_forwards_fixup_head_routing_switch() -> None:
+	# #10428: the #10383 rollback switch must reach the judge step from a repository variable.
+	workflow = (ROOT / ".github" / "workflows" / "unblock_judge.yml").read_text(encoding="utf-8")
+	routing_line = "UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED: ${{ vars.UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED || 'true' }}"
+	assert workflow.count(routing_line) == 1
+	assert workflow.count("UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED:") == 1
+	position = workflow.index(routing_line)
+	assert workflow.index("UNBLOCK_REISSUE_OWN_PR_GUARD_ENABLED:") < position < workflow.index("UNBLOCK_INSTRUCTION_SANDBOX_CHECK_ENABLED:")
+	assert workflow.index("- name: Judge the blocked item") < position
+
+
 def test_own_prs_parser_treats_a_graphql_errors_reply_as_unknown(own_pr_guard_default: None) -> None:
 	# A partial reply can null `labels` or `status`; it must never read as "not waiting".
 	payload = _own_payload([_own_node(40, gate="PENDING")])
