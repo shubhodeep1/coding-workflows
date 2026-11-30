@@ -8,12 +8,17 @@ post-`git merge` state; you are starting over, not editing your previous
 output.
 
 For every region listed below:
-  - Resolve the conflict using whole lines taken from "ours", from
+  - Every resolved region must be taken verbatim from "ours" or "theirs".
+    Resolve the conflict using only whole lines taken from "ours", from
     "theirs", or both sides' lines stacked together.
 {{PROVENANCE_COMBINED_RULES}}
-  - If a correct resolution must merge both sides' edits into one line,
-    keep that merged line. Never drop one side's edit just to pass this
-    check: the run then escalates for review instead of losing an edit.
+  - The one exception the check accepts is a single line where each side
+    only inserted text into the same base line, keeping that base line
+    whole, and the merged line keeps both side lines whole and adds nothing
+    else; two different replacements of one base line never pass. Never
+    drop one side's edit just to pass this check: if no verbatim
+    resolution is correct, the run then escalates for review instead of
+    losing an edit.
   - Do NOT invent new values, flip flags (for example `'false'` to
     `'true'`) or rename identifiers.
   - Whitespace-only differences are fine.
