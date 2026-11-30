@@ -567,3 +567,66 @@ def test_heal_trend_issue_linked_runs_accepts_tagged_title(heal) -> None:
 	]}]
 	out = heal._trend_issue_linked_runs(issues, pages, repo="octo/example")
 	assert [run["display_title"] for run in out] == ["Fix the widget", "Internal: AI Plan [issue:42]"]
+
+
+# --- truncated queued page (Refs #9421) ----------------------------------------
+
+
+def _linkage_truncated(tmp_path: Path, *, total: str, rows: list[dict], action: str = "retrigger_plan",
+		high: str | None = None, ready: str = "true") -> subprocess.CompletedProcess[str]:
+	(tmp_path / "qlt.sh").write_text(_extract(("queue_linkage_truncated_holds_stall_action",)), encoding="utf-8")
+	(tmp_path / "blob.json").write_text(json.dumps({"workflow_runs": rows}), encoding="utf-8")
+	lines = ["set -euo pipefail", "source ./qlt.sh", f"ACTIONS_QUEUED_TOTAL='{total}'",
+		f"_ACTIONS_RUNS_BLOB_READY='{ready}'", '_ACTIONS_RUNS_BLOB_CACHE="$(cat ./blob.json)"']
+	if high is not None:
+		lines.append(f"ACTIONS_QUEUE_BACKPRESSURE_HIGH='{high}'")
+	lines.append(f"rc=0\nqueue_linkage_truncated_holds_stall_action '{action}' '42' || rc=$?\necho \"rc=${{rc}}\"")
+	result = _run_bash("\n".join(lines) + "\n", tmp_path)
+	assert result.returncode == 0, result.stderr
+	return result
+
+
+def _page(count: int = 50, age_minutes: int = 10) -> list[dict]:
+	return [_run(run_id=i, name="Other", title="x", age_minutes=age_minutes + i) for i in range(count)]
+
+
+def test_truncated_queued_page_holds_stall_redispatch(tmp_path: Path) -> None:
+	# 80 queued, only 50 visible: a tagged run may sit outside the page.
+	result = _linkage_truncated(tmp_path, total="80", rows=_page())
+	assert "rc=0" in result.stdout
+	assert ("QUEUE_BACKPRESSURE outcome=held state=none action=retrigger_plan issue=42 queued=80 visible=50 "
+		"reason=linkage_truncated") in result.stdout
+
+
+@pytest.mark.parametrize(
+	("kwargs", "label"),
+	[
+		({"total": "50"}, "fully_visible"),
+		({"total": ""}, "unknown_depth"),
+		({"total": "80", "high": "-1"}, "hold_switched_off"),
+		({"total": "80", "action": "escalate_human"}, "exempt_action"),
+		({"total": "80", "action": "run_stall_judge"}, "judge_exempt"),
+		({"total": "80", "ready": "false"}, "blob_not_primed"),
+	],
+)
+def test_truncated_queued_page_fails_open_otherwise(tmp_path: Path, kwargs: dict, label: str) -> None:
+	result = _linkage_truncated(tmp_path, rows=_page(), **kwargs)
+	assert "rc=1" in result.stdout, label
+	assert "outcome=held" not in result.stdout, label
+
+
+def test_truncated_page_past_zombie_window_does_not_hold(tmp_path: Path) -> None:
+	# Every unseen row is older than the oldest visible one, which is already
+	# past QUEUED_RUN_ZOMBIE_MINUTES (1440), so none of them could link.
+	result = _linkage_truncated(tmp_path, total="80", rows=_page(age_minutes=1500))
+	assert "rc=1" in result.stdout
+
+
+def test_stall_guards_call_the_truncated_page_hold() -> None:
+	text = POLLER_SCRIPT.read_text(encoding="utf-8")
+	assert text.count('&& queue_linkage_truncated_holds_stall_action "${action}" "${issue_num}"; then') == 2
+	assert text.count("reason=queue_linkage_truncated phase=${phase} action=${action}") == 2
+	for guard in ('echo "STALL_SKIP issue=${issue_num} reason=active_workflow phase=${phase} action=${action}"',
+			"has a recent active workflow run"):
+		at = text.index(guard)
+		assert text.index("queue_linkage_truncated_holds_stall_action \"${action}\"", at) - at < 600, guard

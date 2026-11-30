@@ -21169,6 +21169,42 @@ queue_backpressure_holds_uncapped_stall_action() {
   return 1
 }
 
+# queue_linkage_truncated_holds_stall_action <action> <issue> (Refs #9421).
+# build_active_issue_set sees only the queued rows of the loader's single
+# `status=queued&per_page=50` read (newest first), so between that page size
+# and ACTIONS_QUEUE_BACKPRESSURE_HIGH a tagged `<name> [issue:N]` run queued
+# outside the page reads as "no active run" and stall recovery would
+# re-dispatch the issue into the backed-up queue. When ACTIONS_QUEUED_TOTAL is
+# larger than the queued rows in this tick's memoised blob, and the oldest
+# visible queued row is still inside the QUEUED_RUN_ZOMBIE_MINUTES window (an
+# unseen row is older, so past the window it could not link anyway), the stall
+# guards hold the re-dispatch (fail closed) instead. No API call: it reads the
+# parent shell's blob only, and fails open when that blob is not primed, the
+# depth is unknown, or ACTIONS_QUEUE_BACKPRESSURE_HIGH < 1 / non-numeric (the
+# queue hold's off switch also turns this off). Exempt actions match the queue
+# hold, plus run_stall_judge. Returns 0 to hold (after one stdout line).
+queue_linkage_truncated_holds_stall_action() {
+  local qlt_action="$1" qlt_issue="$2" qlt_total="${ACTIONS_QUEUED_TOTAL:-}" qlt_high="${ACTIONS_QUEUE_BACKPRESSURE_HIGH:-150}"
+  local qlt_zombie="${QUEUED_RUN_ZOMBIE_MINUTES:-1440}" qlt_stats="" qlt_visible="" qlt_inside=""
+  case "${qlt_action}" in
+    attempt_merge|escalate_human|skip|run_stall_judge) return 1 ;;
+  esac
+  [[ "${qlt_total}" =~ ^[0-9]+$ ]] || return 1
+  [[ "${qlt_high}" =~ ^-?[0-9]+$ ]] && [ "${qlt_high}" -ge 1 ] || return 1
+  [ "${_ACTIONS_RUNS_BLOB_READY:-false}" = "true" ] || return 1
+  [[ "${qlt_zombie}" =~ ^[1-9][0-9]{0,6}$ ]] || qlt_zombie="${STALL_THRESHOLD_MINUTES:-120}"
+  [[ "${qlt_zombie}" =~ ^[0-9]+$ ]] || qlt_zombie=120
+  qlt_stats="$(printf '%s' "${_ACTIONS_RUNS_BLOB_CACHE:-}" | jq -r --argjson now "$(date +%s)" --argjson max_age "$(( qlt_zombie * 60 ))" '
+    [.workflow_runs[]? | objects | select((.status // "") == "queued")] as $q
+    | ([$q[] | ((.created_at // empty | tostring | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601?) // empty)] | min) as $oldest
+    | "\($q | length) \(if $oldest == null then "true" else (($now - $oldest) < $max_age) end)"' 2>/dev/null || true)"
+  read -r qlt_visible qlt_inside <<< "${qlt_stats}"
+  [[ "${qlt_visible}" =~ ^[0-9]+$ ]] || return 1
+  [ "${qlt_total}" -gt "${qlt_visible}" ] && [ "${qlt_inside}" = "true" ] || return 1
+  echo "QUEUE_BACKPRESSURE outcome=held state=none action=${qlt_action} issue=${qlt_issue} queued=${qlt_total} visible=${qlt_visible} reason=linkage_truncated"
+  return 0
+}
+
 # queue_backpressure_sample_state (stuck-backlog Phase 3c). Refreshes
 # QUEUE_BACKPRESSURE_ACTIVE in the calling shell through
 # queue_backpressure_holds_dispatch (one source of truth for the threshold),
@@ -31887,6 +31923,15 @@ PY
       fi
       continue
     fi
+    # Queued page truncated (Refs #9421): see queue_linkage_truncated_holds_stall_action.
+    if declare -F queue_linkage_truncated_holds_stall_action >/dev/null 2>&1 \
+      && queue_linkage_truncated_holds_stall_action "${action}" "${issue_num}"; then
+      echo "STALL_SKIP issue=${issue_num} reason=queue_linkage_truncated phase=${phase} action=${action}"
+      if [ -z "${state_comment_id}" ] || [ "${updated_state}" != "${state_json}" ]; then
+        write_standalone_state_json "${issue_num}" "${updated_state}" "${state_comment_id}"
+      fi
+      continue
+    fi
 
     # ---- Merged-PR + fresh-push guards ----
     # Check merged first so recently merged PRs are reconciled (ai:merged)
@@ -33545,6 +33590,13 @@ recover_stalled_issue() {
   if issue_has_active_workflow "${issue_num}"; then
     echo "STALL_SKIP issue=${issue_num} reason=active_workflow phase=${phase} action=${action}"
     return 1  # Signal: no action taken (caller should not increment counter)
+  fi
+  # Queued page truncated (Refs #9421): this issue's tagged run may be queued
+  # outside the 50 rows the poller sees, so hold instead of re-dispatching.
+  if declare -F queue_linkage_truncated_holds_stall_action >/dev/null 2>&1 \
+    && queue_linkage_truncated_holds_stall_action "${action}" "${issue_num}"; then
+    echo "STALL_SKIP issue=${issue_num} reason=queue_linkage_truncated phase=${phase} action=${action}"
+    return 1
   fi
 
   # ---- Guards: merged PR first, then fresh push suppression ----
