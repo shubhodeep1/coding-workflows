@@ -123,11 +123,15 @@ ipa_scrub_credentials()
 		git -C "${REPO_ROOT}" config --local --unset-all "${ipa_inc_key}" >/dev/null 2>&1 || true
 		if [ -n "${RUNNER_TEMP:-}" ] && [ "${ipa_inc_path#"${RUNNER_TEMP}"/}" != "${ipa_inc_path}" ]; then rm -f -- "${ipa_inc_path}"; fi
 	done < <(git -C "${REPO_ROOT}" config --local --get-regexp '^includeif\.gitdir(/i)?:.*\.path$' 2>/dev/null || true)
-	if git -C "${REPO_ROOT}" config --includes --get-all http.https://github.com/.extraheader >/dev/null 2>&1; then
+	# Only rc 1 (key absent) proves no credential remains; any other rc
+	# (0 = still set, 128 = config unreadable) fails closed.
+	local ipa_hdr_rc=0
+	git -C "${REPO_ROOT}" config --includes --get-all http.https://github.com/.extraheader >/dev/null 2>&1 || ipa_hdr_rc=$?
+	if [ "${ipa_hdr_rc}" -ne 1 ]; then
 		# Fail closed (D8): without the model input the analyze step skips the
 		# model pass; the Telegram blocked-items report still runs (degraded).
 		rm -f -- "${IPA_WORKDIR}/model-input.md"
-		echo "::warning::Issue/PR audit: a persisted checkout credential is still configured; the model pass is skipped."
+		echo "::warning::Issue/PR audit: a persisted checkout credential is still configured or could not be ruled out (git config rc=${ipa_hdr_rc}); the model pass is skipped."
 		echo "ISSUE_PR_AUDIT_SKIPPED reason=credential_remaining stage=scrub-credentials"
 		return 0
 	fi

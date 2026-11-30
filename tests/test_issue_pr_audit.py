@@ -1010,3 +1010,86 @@ def test_omitted_flagged_item_holds_the_cursor_for_the_next_run(monkeypatch) -> 
 	for entry in digest["items"]:
 		entry.pop("omitted", None)
 	assert ipa.state_update(next_state, digest, "2026-11-27")["repos"][HOST]["cursor"] == ipa.fmt_time(NOW)
+
+
+def _scrub_repo(tmp_path: Path) -> tuple[Path, Path, dict]:
+	"""A temp checkout holding a copy of the run script, so REPO_ROOT is the temp repo."""
+	repo = tmp_path / "repo"
+	(repo / "scripts").mkdir(parents=True)
+	shutil.copy(RUN_SCRIPT, repo / "scripts" / "issue_pr_audit_run.sh")
+	subprocess.run(["git", "init", "-q", str(repo)], check=True)
+	runner_temp = tmp_path / "runner-temp"
+	runner_temp.mkdir()
+	workdir = tmp_path / "work"
+	workdir.mkdir()
+	(workdir / "model-input.md").write_text("input\n", encoding="utf-8")
+	env = {
+		"PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+		"HOME": str(tmp_path),
+		"GIT_CONFIG_NOSYSTEM": "1",
+		"RUNNER_TEMP": str(runner_temp),
+		"ISSUE_PR_AUDIT_WORKDIR": str(workdir),
+	}
+	return repo, runner_temp, env
+
+
+def _git_config(repo: Path, *args: str) -> None:
+	subprocess.run(["git", "-C", str(repo), "config", "--local", *args], check=True)
+
+
+def _scrub(repo: Path, env: dict) -> subprocess.CompletedProcess:
+	return subprocess.run(["bash", str(repo / "scripts" / "issue_pr_audit_run.sh"), "scrub-credentials"],
+		env=env, capture_output=True, text=True, timeout=60, check=False)
+
+
+def test_scrub_removes_checkout_v6_include_credentials(tmp_path: Path) -> None:
+	repo, runner_temp, env = _scrub_repo(tmp_path)
+	git_dir = str(repo / ".git")
+	cred = runner_temp / "git-credentials-abc.config"
+	cred.write_text('[http "https://github.com/"]\n\textraheader = AUTHORIZATION: basic secret\n', encoding="utf-8")
+	cred_i = runner_temp / "git-credentials-def.config"
+	cred_i.write_text(cred.read_text(encoding="utf-8"), encoding="utf-8")
+	other = tmp_path / "other.config"
+	other.write_text("[core]\n\tautocrlf = false\n", encoding="utf-8")
+	_git_config(repo, f"includeIf.gitdir:{git_dir}.path", str(cred))
+	_git_config(repo, f"includeIf.gitdir/i:{git_dir}.path", str(cred_i))
+	_git_config(repo, f"includeIf.gitdir:{git_dir}/x.path", str(other))
+	_git_config(repo, "http.https://github.com/.extraheader", "AUTHORIZATION: basic legacy")
+	result = _scrub(repo, env)
+	out = result.stdout + result.stderr
+	assert result.returncode == 0, out
+	assert "INFO: removed the persisted checkout credential" in out, out
+	assert not cred.exists() and not cred_i.exists()
+	assert other.exists()
+	listed = subprocess.run(["git", "-C", str(repo), "config", "--local", "--list"], capture_output=True, text=True, check=True).stdout
+	assert "git-credentials-" not in listed and "extraheader" not in listed, listed
+	assert str(other) in listed, listed
+	assert (tmp_path / "work" / "model-input.md").exists()
+
+
+def test_scrub_fails_closed_when_a_credential_remains(tmp_path: Path) -> None:
+	repo, _runner_temp, env = _scrub_repo(tmp_path)
+	# A credential file outside RUNNER_TEMP, included under a name the scrub
+	# does not recognise, survives the cleanup.
+	kept = tmp_path / "kept.config"
+	kept.write_text('[http "https://github.com/"]\n\textraheader = AUTHORIZATION: basic secret\n', encoding="utf-8")
+	_git_config(repo, "include.path", str(kept))
+	result = _scrub(repo, env)
+	out = result.stdout + result.stderr
+	assert result.returncode == 0, out
+	assert "ISSUE_PR_AUDIT_SKIPPED reason=credential_remaining stage=scrub-credentials" in out, out
+	assert "INFO: removed" not in out, out
+	assert not (tmp_path / "work" / "model-input.md").exists()
+
+
+def test_scrub_fails_closed_when_the_config_is_unreadable(tmp_path: Path) -> None:
+	repo, _runner_temp, env = _scrub_repo(tmp_path)
+	broken = tmp_path / "broken.config"
+	broken.write_text("[http\n\textraheader = ???\n", encoding="utf-8")
+	_git_config(repo, "include.path", str(broken))
+	result = _scrub(repo, env)
+	out = result.stdout + result.stderr
+	assert result.returncode == 0, out
+	assert "reason=credential_remaining" in out and "could not be ruled out" in out, out
+	assert "INFO: removed" not in out, out
+	assert not (tmp_path / "work" / "model-input.md").exists()

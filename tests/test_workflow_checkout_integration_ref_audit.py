@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Audit actions/checkout@v7 workflows for integration-ref safety contracts."""
+"""Audit actions/checkout workflows (any version) for integration-ref safety contracts."""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ REQUIRED_RESOLVER_WORKFLOWS = {
 	"validate.yml",
 }
 
-# Explicit allow-list exceptions for checkout@v7 workflows that are not
+# Explicit allow-list exceptions for actions/checkout workflows that are not
 # orchestrator-managed issue execution paths.
 ALLOWLIST_EXCEPTIONS = {
 	"audit_consumer_drift.yml": "Consumer-wrapper drift audit is scheduled/manual repository maintenance, not an orchestrator issue-phase checkout path.",
@@ -86,8 +86,8 @@ def test_checkout_workflows_are_all_classified() -> None:
 	classified = REQUIRED_RESOLVER_WORKFLOWS | set(ALLOWLIST_EXCEPTIONS.keys())
 	missing = sorted(checkout_files - classified)
 	extra = sorted(classified - checkout_files)
-	assert not missing, f"Unclassified checkout@v7 workflows: {missing}"
-	assert not extra, f"Classified workflows without checkout@v7: {extra}"
+	assert not missing, f"Unclassified actions/checkout workflows: {missing}"
+	assert not extra, f"Classified workflows without actions/checkout: {extra}"
 
 
 def test_allowlist_entries_have_rationale() -> None:
