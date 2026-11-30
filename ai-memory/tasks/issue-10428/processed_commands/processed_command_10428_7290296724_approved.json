@@ -5,13 +5,24 @@
   "entry_id": "processed_command_10428_7290296724_approved",
   "issue_number": 10428,
   "metadata": {
+    "branch": "ai/issue-10428",
+    "changed_files": [
+      ".github/workflows/unblock_judge.yml",
+      "changelog.d/10428-unblock-fixup-head-routing-var.md",
+      "tests/test_unblock_judge.py"
+    ],
+    "issue_number": 10428,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/10428",
+    "pr_number": 10430,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/10430",
+    "run_attempt": "1",
+    "run_id": "46501650514",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/46501650514"
   },
   "run_attempt": 1,
   "run_id": "46501650514",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-11-30T20:15:26Z",
+  "status": "completed",
+  "timestamp": "2026-11-30T20:39:00Z",
   "workflow": "implement"
 }
