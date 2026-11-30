@@ -16,8 +16,12 @@ PHASE_H_CONTEXT_BUDGET_OVERFLOW_FIXTURE = (
 	REPO_ROOT / "scripts" / "fixtures" / "cloudflare-learnings" / "phase-h-context-budget-overflow.txt"
 )
 
+import cost_audit  # noqa: E402
 from cost_audit import (  # noqa: E402
+	RUN_COST_TELEMETRY_FIELDS,
 	aggregate_run_cost_telemetry,
+	compute_cache_hit_rate_coverage,
+	compute_cache_hit_rate_usage_available,
 	build_context_budget_warning,
 	build_context_budget_warn_line_for_file,
 	build_run_cost_telemetry,
@@ -602,6 +606,163 @@ def test_run_cost_telemetry_without_claude_events_is_zero() -> None:
 	legacy = aggregate_run_cost_telemetry([{"cost_telemetry": {"log_parsed": True, "codex_tokens_used": 5}}])
 	assert legacy["claude_calls"] == 0
 	assert legacy["claude_cost_usd"] == 0.0
+
+
+_CACHE_COVERAGE_AVAILABLE_LINE = (
+	"INFO: openrouter usage phase=review call=pass1 model=openai/gpt-5.4 "
+	"cache_enabled=true cache_breakpoint_enabled=false cache_breakpoint_fallback_retry=false "
+	"prompt_tokens=100 completion_tokens=25 total_tokens=125 "
+	"cache_creation_input_tokens=30 cache_read_input_tokens=40"
+)
+_CACHE_COVERAGE_UNAVAILABLE_LINE = (
+	"INFO: openrouter usage phase=review call=pass2 model=openai/gpt-5.4 "
+	"cache_enabled=true cache_breakpoint_enabled=na cache_breakpoint_fallback_retry=na "
+	"prompt_tokens=na completion_tokens=na total_tokens=na "
+	"cache_creation_input_tokens=na cache_read_input_tokens=na usage_available=false"
+)
+
+
+def _cache_coverage_log(available: int, unavailable: int) -> str:
+	lines = [_CACHE_COVERAGE_AVAILABLE_LINE] * available
+	lines += [_CACHE_COVERAGE_UNAVAILABLE_LINE] * unavailable
+	return "\n".join(lines)
+
+
+def test_cache_hit_rate_usage_available_survives_one_unavailable_call() -> None:
+	log = _cache_coverage_log(84, 1)
+	parsed = parse_log(log)
+	telemetry = build_run_cost_telemetry(log)
+	aggregate = aggregate_run_cost_telemetry([{"cost_telemetry": telemetry}])
+	expected_coverage = round(84 / 85, 6)
+	for values in (parsed, telemetry, aggregate):
+		assert values["cache_hit_rate"] is None
+		assert values["cache_hit_rate_usage_available"] == 0.235294
+		assert values["cache_hit_rate_usage_available"] == compute_cache_hit_rate_usage_available(values)
+		assert values["cache_hit_rate_coverage"] == expected_coverage
+		assert values["cache_hit_rate_coverage"] == 0.988235
+	assert list(RUN_COST_TELEMETRY_FIELDS[-2:]) == [
+		"cache_hit_rate_usage_available",
+		"cache_hit_rate_coverage",
+	]
+	assert list(RUN_COST_TELEMETRY_FIELDS[-5:-2]) == [
+		"or_usage_available_prompt_tokens",
+		"or_usage_available_cache_write_tokens",
+		"or_usage_available_cache_read_tokens",
+	]
+	assert RUN_COST_TELEMETRY_FIELDS[-6] == "claude_cost_usd"
+
+
+def test_cache_hit_rate_usage_available_matches_strict_rate_when_all_available() -> None:
+	log = _cache_coverage_log(3, 0)
+	telemetry = build_run_cost_telemetry(log)
+	assert telemetry["cache_hit_rate"] == 0.235294
+	assert telemetry["cache_hit_rate_usage_available"] == telemetry["cache_hit_rate"]
+	assert telemetry["cache_hit_rate_coverage"] == 1.0
+
+	other = build_run_cost_telemetry(_cache_coverage_log(2, 0))
+	aggregate = aggregate_run_cost_telemetry([
+		{"cost_telemetry": telemetry},
+		{"cost_telemetry": other},
+	])
+	assert aggregate["cache_hit_rate"] == 0.235294
+	assert aggregate["cache_hit_rate_usage_available"] == aggregate["cache_hit_rate"]
+	assert aggregate["cache_hit_rate_coverage"] == 1.0
+
+
+def test_cache_hit_rate_new_fields_none_without_openrouter_calls() -> None:
+	telemetry = build_run_cost_telemetry("tokens used\n12,345")
+	assert telemetry["cache_hit_rate_usage_available"] is None
+	assert telemetry["cache_hit_rate_coverage"] is None
+	aggregate = aggregate_run_cost_telemetry([{"cost_telemetry": telemetry}])
+	assert aggregate["cache_hit_rate_usage_available"] is None
+	assert aggregate["cache_hit_rate_coverage"] is None
+
+	legacy = aggregate_run_cost_telemetry([{"cost_telemetry": {"log_parsed": True, "codex_tokens_used": 5}}])
+	assert legacy["cache_hit_rate_usage_available"] is None
+	assert legacy["cache_hit_rate_coverage"] is None
+	assert compute_cache_hit_rate_usage_available({}) is None
+	assert compute_cache_hit_rate_coverage({}) is None
+
+
+_CACHE_COVERAGE_PARTIAL_LINE = (
+	"INFO: openrouter usage phase=review call=pass3 model=openai/gpt-5.4 "
+	"cache_enabled=true cache_breakpoint_enabled=na cache_breakpoint_fallback_retry=na "
+	"prompt_tokens=na completion_tokens=na total_tokens=na "
+	"cache_creation_input_tokens=na cache_read_input_tokens=1000 "
+	"usage_available=false usage_missing_reason=incomplete_fields"
+)
+
+
+def test_cache_hit_rate_usage_available_ignores_partial_usage_tokens() -> None:
+	log = _cache_coverage_log(2, 0) + "\n" + _CACHE_COVERAGE_PARTIAL_LINE
+	parsed = parse_log(log)
+	telemetry = build_run_cost_telemetry(log)
+	aggregate = aggregate_run_cost_telemetry([{"cost_telemetry": telemetry}])
+	for values in (parsed, telemetry, aggregate):
+		# The partial line still counts in the legacy totals...
+		assert values["or_cache_read_tokens"] == 1080
+		# ...but not in the usage-available totals the new rate reads.
+		assert values["or_usage_available_cache_read_tokens"] == 80
+		assert values["cache_hit_rate"] is None
+		assert values["cache_hit_rate_usage_available"] == 0.235294
+		assert values["cache_hit_rate_coverage"] == round(2 / 3, 6)
+
+
+def test_cache_hit_rate_usage_available_legacy_telemetry_without_split() -> None:
+	legacy = {
+		"log_parsed": True,
+		"or_prompt_tokens": 100,
+		"or_cache_write_tokens": 30,
+		"or_cache_read_tokens": 40,
+		"or_usage_available_calls": 1,
+		"or_usage_unavailable_calls": 0,
+	}
+	aggregate = aggregate_run_cost_telemetry([{"cost_telemetry": legacy}])
+	assert aggregate["cache_hit_rate"] == 0.235294
+	assert aggregate["cache_hit_rate_usage_available"] == aggregate["cache_hit_rate"]
+
+	legacy_unavailable = dict(legacy, or_usage_unavailable_calls=1)
+	aggregate = aggregate_run_cost_telemetry([{"cost_telemetry": legacy_unavailable}])
+	assert aggregate["cache_hit_rate_usage_available"] is None
+	assert aggregate["cache_hit_rate_coverage"] == 0.5
+
+
+def test_cost_audit_main_json_emits_usage_available_cache_fields() -> None:
+	import tempfile
+
+	log = _cache_coverage_log(84, 1)
+	run = {
+		"databaseId": 101,
+		"attempt": 1,
+		"createdAt": "2026-11-30T00:00:00Z",
+		"startedAt": "2026-11-30T00:00:00Z",
+		"updatedAt": "2026-11-30T00:01:00Z",
+		"conclusion": "success",
+		"headBranch": "main",
+		"status": "completed",
+	}
+	with tempfile.TemporaryDirectory() as tmp_dir:
+		out_path = Path(tmp_dir) / "report.json"
+		argv = ["cost_audit.py", "--workflows", "x.yml", "--json", str(out_path)]
+		with patch.object(cost_audit, "list_runs", return_value=[run]), \
+			patch.object(cost_audit, "gh", return_value=log), \
+			patch.object(sys, "argv", argv), \
+			contextlib.redirect_stdout(io.StringIO()) as stdout, \
+			contextlib.redirect_stderr(io.StringIO()) as stderr:
+			assert cost_audit.main() == 0
+		payload = json.loads(out_path.read_text(encoding="utf-8"))
+
+	summary = stdout.getvalue()
+	assert "| cache_hit_rate_usage_available | cache_hit_rate_coverage |" in summary
+	assert "| 23.5% | 98.8% |" in summary
+	assert "cache_hit_usage_available=23.5% cache_hit_coverage=98.8%" in stderr.getvalue()
+
+	per_workflow = payload["per_workflow"]["x.yml"]
+	per_run = payload["per_run"][0]
+	for values in (per_workflow, per_run):
+		assert values["cache_hit_rate"] is None
+		assert values["cache_hit_rate_usage_available"] == 0.235294
+		assert values["cache_hit_rate_coverage"] == 0.988235
 
 
 def main() -> int:
