@@ -32,7 +32,9 @@ Resolved (``path=merged``) means all of the following were read from GitHub
   branch tip completed with ``success``;
   workflow-run triage: the triage's run belongs to this repository and PR (it
   lists the PR, runs on the PR's current head, or runs on the trusted header's
-  Head SHA on the PR's head branch), and
+  Head SHA on the PR's head branch; a ``pull_request`` run, or the PR's final
+  CI: a ``workflow_dispatch`` run of ci.yml named ``CI [pr:<n>]`` on the
+  trusted header's Head SHA and the PR's head branch, issue #9618), and
   the newest completed default-branch push run of the same workflow concluded
   ``success`` with every failed PR job name (matrix suffix included) present
   exactly once and ``success``;
@@ -480,10 +482,24 @@ def verify_resolution(repo: str, triage: dict[str, Any], default_branch: str) ->
 			isinstance(triage_head, str) and bool(SHA_RE.match(triage_head)) and run.get("head_sha") == triage_head
 			and isinstance(head.get("ref"), str) and bool(head.get("ref")) and run.get("head_branch") == head.get("ref")
 		)
+		# Issue #9618: the pipeline starts a PR's final CI with workflow_dispatch
+		# (run name ``CI [pr:<n>]``), so that run never has the pull_request
+		# event. It binds only as ci.yml's run for this PR number on the
+		# trusted header's failed head and the PR's head branch.
+		# GitHub documents the run-name as ``display_title`` (``name`` being the
+		# workflow name), but the #9618 run carried it in ``name`` too, so an
+		# exact match on either field counts. Untrusted text: exact match only,
+		# so a ``[sync-quick]`` run or another PR number never binds.
+		final_ci_title = f"CI [pr:{triage['pr']}]"
+		final_ci_dispatch_run = (
+			run.get("event") == "workflow_dispatch" and on_triage_head
+			and str(run.get("path") or "").split("@", 1)[0] == CI_WORKFLOW_PATH
+			and (run.get("name") == final_ci_title or run.get("display_title") == final_ci_title)
+		)
 		if (
 			run.get("id") != run_id or run.get("name") != triage["check_name"]
 			or not isinstance(run_repo, str) or run_repo.lower() != repo.lower()
-			or run.get("event") != "pull_request"
+			or not (run.get("event") == "pull_request" or final_ci_dispatch_run)
 			or not (
 				triage["pr"] in run_prs
 				or (isinstance(head.get("sha"), str) and run.get("head_sha") == head.get("sha"))
