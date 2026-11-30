@@ -3293,6 +3293,9 @@ jobs:
     # in test-and-mark-stable run 39526632477 (2026-10-21, v1.37.0 attempt):
     # orchestrate-poll took 39.5 minutes and unit tests had run 19 more. The
     # prior release (run 39213880700, 2026-10-19) already used 56 of 60.
+    # 135, not 90 (#9838, Refs #10303): stable's release gate run
+    # 45567683554 (2026-11-25) was cancelled at exactly 90 minutes partway
+    # through "Unit tests", with pytest at 76%.
     # 135, not 90: run 44689548109 (2026-11-20, v1.47.6) timed out at 90 in
     # Unit tests: orchestrate-poll 52.7 min, unit tests ~45 min, ~100 min
     # total; the 2026-11-17 run 44093205767 already used 88 of 90. 135 keeps
@@ -3569,6 +3572,7 @@ jobs:
           PYTHONDONTWRITEBYTECODE=1 python3 tests/test_mark_stable_release_tag_refspec_contract.py
           PYTHONDONTWRITEBYTECODE=1 python3 tests/test_test_and_mark_stable_review_blocked_budget.py
           PYTHONDONTWRITEBYTECODE=1 python3 tests/test_test_and_mark_stable_clarify_negative_outputs.py
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_test_and_mark_stable_alt_model_phase_diagnostics.py
           PYTHONDONTWRITEBYTECODE=1 python3 tests/test_targeted_file_context.py
           PYTHONDONTWRITEBYTECODE=1 python3 tests/test_phase_prompt_untrusted_context_contract.py
           PYTHONDONTWRITEBYTECODE=1 python3 tests/test_security_audit_workflow_contract.py
@@ -5372,6 +5376,7 @@ jobs:
           && !inputs.dry_run
           && vars.E2E_ALT_MODEL_ENABLED != 'false' }}
     runs-on: ubuntu-latest
+    # 110, not 90 (also raised on stable after release gate run 45567683554, Refs #10303).
     # Issue #10225: 90 + 20; the wait budget is 4,500 s and one read may
     # wait out a rate-limit reset ((3 - 1) x 600 s).
     timeout-minutes: 110
@@ -5532,6 +5537,9 @@ jobs:
           BODY+=$'- Only modify `tests/e2e_smoke_canary.txt`.\n'
           BODY+=$'- This is fully specified — **no clarification is needed**.\n'
           BODY+="- Note: this run uses \`${ALT_EDITOR_MODEL}\` as the editor model override."
+          # Lower bound (120s back for clock skew) for the repo-wide run
+          # lookups in the wait and capture steps (Refs #10303).
+          ALT_ISSUE_CREATED_EPOCH_RAW=$(( $(date +%s) - 120 ))
           NUMBER=$(gh api "repos/${TEST_REPO}/issues" \
             -f title="${TITLE}" -f body="${BODY}" --jq '.number')
           if ! [[ "${NUMBER}" =~ ^[1-9][0-9]*$ ]]; then
@@ -5539,11 +5547,16 @@ jobs:
             exit 1
           fi
           echo "issue_number=${NUMBER}" >> "$GITHUB_OUTPUT"
+          if [[ "${ALT_ISSUE_CREATED_EPOCH_RAW}" =~ ^[0-9]+$ ]]; then
+            echo "alt_issue_created_epoch=${ALT_ISSUE_CREATED_EPOCH_RAW}" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Wait for clarify→plan→implement (alt-model)
         id: wait
         env:
           ISSUE_NUMBER: ${{ steps.create.outputs.issue_number }}
+          PRE_IMPLEMENT: ${{ steps.create.outputs.pre_implement_run_id }}
+          ALT_ISSUE_CREATED_EPOCH: ${{ steps.create.outputs.alt_issue_created_epoch }}
           ALT_ISSUE_TITLE: ${{ steps.create.outputs.title }}
           ALT_CREATED_AFTER: ${{ steps.create.outputs.created_after }}
         run: |
@@ -5608,6 +5621,15 @@ jobs:
             fi
             sleep 20
           done
+          # Timeout diagnosis (release gate run 45567683554, Refs #10303): say
+          # whether implement for this issue was queued, skipped or never
+          # created. Body in scripts/test_and_mark_stable_alt_model_runs.sh; fail open,
+          # the exit code is unchanged.
+          if [ -f scripts/test_and_mark_stable_alt_model_runs.sh ] && source scripts/test_and_mark_stable_alt_model_runs.sh; then
+            alt_model_implement_diagnosis || true
+          else
+            echo "::warning::Alt-model implement diagnosis: helper script missing (state unknown)"
+          fi
           # Name this issue's Clarify run (title-scoped; an empty title would
           # turn the filter off, so look up only with both values set) (#9223).
           ALT_CLARIFY_RUN_NOTE=""
@@ -5657,9 +5679,21 @@ jobs:
           PRE_PLAN: ${{ steps.create.outputs.pre_plan_run_id }}
           PRE_IMPLEMENT: ${{ steps.create.outputs.pre_implement_run_id }}
           PRE_REVIEW: ${{ steps.create.outputs.pre_review_autofix_run_id }}
+          ALT_ISSUE_CREATED_EPOCH: ${{ steps.create.outputs.alt_issue_created_epoch }}
         run: |
           declare -F gh_api_retry >/dev/null || source scripts/gh_helpers.sh  # #10225: rate-limit-aware reads
           set -euo pipefail
+          # Fallback for clarify/plan/implement (release gate run 45567683554,
+          # Refs #10303): in this repo the reusable clarify.yml, plan.yml and
+          # implement.yml have no runs of their own (the work runs under
+          # internal-*.yml), so their listings come back empty. On a miss,
+          # read the repo-wide run list once and match on this run's smoke
+          # issue title (scripts/test_and_mark_stable_alt_model_runs.sh). Fail open: an
+          # unreadable list or a missing helper leaves the phase unset.
+          ALT_RUNS_HELPER_OK=0
+          if [ -f scripts/test_and_mark_stable_alt_model_runs.sh ] && source scripts/test_and_mark_stable_alt_model_runs.sh; then
+            ALT_RUNS_HELPER_OK=1
+          fi
           # For each phase, find the most recent workflow run with an id
           # greater than the snapshot taken before the issue was created.
           # We additionally filter by `head_branch == ai/issue-${ISSUE_NUMBER}`
@@ -5688,9 +5722,13 @@ jobs:
             fi
             NEW_ID=$(gh_api_retry "${QUERY}" --jq "[.workflow_runs[] | select(.id > ${PRE})] | sort_by(.created_at) | last | .id // empty" 2>/dev/null) || NEW_ID=""
             [[ "${NEW_ID}" =~ ^[0-9]+$ ]] || NEW_ID=""
+            ALT_MATCH_SOURCE=""
+            if [ "${ALT_RUNS_HELPER_OK}" = "1" ]; then
+              alt_model_repo_wide_match
+            fi
             if [ -n "${NEW_ID}" ]; then
               echo "${WF}_run_id=${NEW_ID}" >> "$GITHUB_OUTPUT"
-              echo "  ✓ alt-model ${WF} run #${NEW_ID}"
+              echo "  ✓ alt-model ${WF} run #${NEW_ID}${ALT_MATCH_SOURCE}"
             else
               echo "  ⚠ alt-model ${WF} run not found (analyser will skip this phase)"
             fi
