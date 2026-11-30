@@ -769,7 +769,7 @@ class ReviewGuardError(Exception):
 
 def _review_guard_git(root: Path, *args: str) -> subprocess.CompletedProcess[bytes]:
 	result = subprocess.run(
-		["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", *args],
+		["git", "--literal-pathspecs", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", *args],
 		cwd=root, capture_output=True, check=False,
 	)
 	if result.returncode != 0:

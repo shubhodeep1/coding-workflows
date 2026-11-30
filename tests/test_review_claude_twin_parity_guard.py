@@ -293,6 +293,24 @@ def test_backslash_file_name_is_withheld_not_skipped(tmp_path: Path) -> None:
 	assert "outcome=invalid_path" not in result.stdout
 
 
+def test_glob_character_file_name_is_withheld(tmp_path: Path) -> None:
+	"""The helper passes literal pathspecs, so `[1]` names its own file, not a sibling `a1.py`."""
+	root, base = _repo(tmp_path)
+	odd = "hooks/a[1].py"
+	_write(root, f"workflow-templates/.claude/{odd}", "d1\n")
+	_write(root, f".claude/{odd}", "d1\n")
+	_write(root, "workflow-templates/.claude/hooks/a1.py", "s1\n")
+	_git(root, "add", "-A")
+	_git(root, "commit", "-q", "-m", "PR adds a twin pair with glob characters in its name")
+	_write(root, f"workflow-templates/.claude/{odd}", "d2 editor\n")
+	result, env, committed = _run_commit(tmp_path, root, base)
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert (root / f"workflow-templates/.claude/{odd}").read_text(encoding="utf-8") == "d1\n"
+	assert committed.strip() == WITHHELD_LINE
+	assert env["REVIEW_CLAUDE_TWIN_WITHHELD_COUNT"] == "1"
+	assert "outcome=invalid_path" not in result.stdout
+
+
 def test_restore_failure_fails_closed(tmp_path: Path) -> None:
 	"""A path the helper withholds is never committed when it cannot be restored."""
 	root, base = _repo(tmp_path)
