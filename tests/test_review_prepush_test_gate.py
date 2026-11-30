@@ -1062,6 +1062,9 @@ def test_final_ci_repair_runs_named_tests_the_gate_did_not_select(tmp_path):
 	result = json.loads((tmp_path / "runtime" / "prepush_gate_integration" / "run1" / "result.json").read_text(encoding="utf-8"))
 	assert result["status"] == "fail"
 	assert [(f["file"], f["names"]) for f in result["failures"]] == [(NAMED_FILE, [NAMED.split("::")[1]])]
+	assert "merge-base: not_run" in result["failures"][0]["tail"]
+	assert "also fails on the merge-base" not in result["failures"][0]["tail"]
+	assert "AssertionError: secret interpolated" in result["failures"][0]["tail"]
 	assert "tests/test_forged" not in _named_list(tmp_path)
 	repair = _git(repo, "rev-parse", "HEAD").strip()
 	assert f"FINAL_CI_REPAIR pr=7 head={head} outcome=committed repair={repair} attempt=2 marker=posted" in proc.stdout
@@ -1099,6 +1102,18 @@ def test_final_ci_repair_withholds_a_repair_while_a_named_test_still_fails(tmp_p
 	repo, env, github_env, head = _setup_named(tmp_path, [_named_result("pass", "fail"), _named_result("pass", "fail")])
 	proc = _run_step(tmp_path, repo, env)
 	assert "STEP_RETURNED" in proc.stdout, proc.stderr
+	assert f"FINAL_CI_REPAIR pr=7 head={head} outcome=fallback reason=withheld marker=posted" in proc.stdout
+	assert _git(repo, "rev-parse", "HEAD").strip() == head
+
+
+@pytest.mark.parametrize("run2_head", ["not_run", "unverified", None])
+def test_final_ci_repair_withholds_a_repair_when_run2_did_not_run_a_named_test(tmp_path, run2_head):
+	repo, env, github_env, head = _setup_named(tmp_path, [_named_result("pass", "fail"), _named_result("pass", run2_head)])
+	proc = _run_step(tmp_path, repo, env)
+	assert "STEP_RETURNED" in proc.stdout, proc.stderr
+	assert len((_work(tmp_path) / "resolver.log").read_text(encoding="utf-8").splitlines()) == 1
+	assert "outcome=final_ci_named named=1 failed=0 not_run=1 promoted=0" in proc.stderr
+	assert _env_lines(github_env, "INTEGRATION_TEST_REPAIRED")[-1] == "false"
 	assert f"FINAL_CI_REPAIR pr=7 head={head} outcome=fallback reason=withheld marker=posted" in proc.stdout
 	assert _git(repo, "rev-parse", "HEAD").strip() == head
 

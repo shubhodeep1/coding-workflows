@@ -112,7 +112,10 @@
 # reproduction-tests); a bare name counts only when exactly one file under
 # tests/ defines it; at most 20. A named test that fails on the head is moved
 # into failures[] (PR-caused) even when the merge-base fails it too, and the
-# resolver's allow-list accepts its file (PREPUSH_TEST_GATE_FINAL_CI_TESTS_FILE).
+# resolver's allow-list accepts its file (PREPUSH_TEST_GATE_FINAL_CI_TESTS_FILE);
+# its tail carries the final-CI log lines naming it (at most 4,000 chars). A
+# run2 (after a committed repair) in which a named test fails or did not run
+# withholds the repair.
 # not_reproduced only when the gate was not unverified and every named test ran
 # and passed; an unverified gate, or a named test that did not run, gives
 # reason=unverified (it uses up the attempt exactly as not_reproduced does).
@@ -157,6 +160,9 @@ SUMMARY_CAP = 8 * 1024
 NAMED_TEST_ID = re.compile(r"^tests/[A-Za-z0-9_./-]{1,200}\.py(?:::[A-Za-z_][A-Za-z0-9_]{0,160}){0,2}$")
 NAMED_LIMIT = 20
 NAMED_NOTE = "Named by the red final CI run on the merge ref; also fails on the merge-base."
+# A named failure added fresh states the merge-base status the gate saw.
+NAMED_NOTE_FRESH = "Named by the red final CI run on the merge ref; fails on the head (merge-base: {})."
+NAMED_LOG_CAP = 4000
 
 
 def load(path):
@@ -365,6 +371,8 @@ def main(argv):
 		# caused by the change into failures[]: the red final CI on the merge
 		# ref shows it must pass. Prints "<state> <named> <failed> <not_run>
 		# <promoted>"; state is none, all_passed, failed or incomplete.
+		# Optional LOGS (argv[4], the host-parsed final-CI log tails): the
+		# lines naming a promoted target go into its tail, capped.
 		targets = named_list(argv[3])
 		if not targets:
 			print("none 0 0 0 0")
@@ -374,6 +382,13 @@ def main(argv):
 		acceptance = result.get("acceptance") if isinstance(result.get("acceptance"), dict) else {}
 		failures, inherited = entries(result, "failures"), entries(result, "inherited")
 		failed = not_run = promoted = 0
+		changed = False
+		log_lines = []
+		if len(argv) > 4 and argv[4] and not Path(argv[4]).is_symlink():
+			try:
+				log_lines = Path(argv[4]).read_text(encoding="utf-8", errors="replace").splitlines()
+			except OSError:
+				log_lines = []
 		for target in targets:
 			entry = acceptance.get(target)
 			head = entry.get("head") if isinstance(entry, dict) else None
@@ -384,18 +399,32 @@ def main(argv):
 				continue
 			failed += 1
 			path, _sep, name = target.partition("::")
-			if any(e.get("file") == path for e in failures):
+			short = name.split("::")[-1] if name else ""
+			present = [e for e in failures if e.get("file") == path]
+			if present:
+				# Already PR-caused: list this named test on that entry too.
+				known = [n for n in (present[0].get("names") or []) if isinstance(n, str)]
+				if short and short not in known and len(known) < 20:
+					present[0]["names"] = known + [short]
+					changed = True
 				continue
 			moved = [e for e in inherited if e.get("file") == path]
 			inherited = [e for e in inherited if e.get("file") != path]
+			base = entry.get("base") if entry.get("base") in STATUSES + ("not_run",) else "not_run"
+			note = NAMED_NOTE if moved or base == "fail" else NAMED_NOTE_FRESH.format(base)
+			excerpt = "\n".join(line for line in log_lines if path in line or (short and short in line))[-NAMED_LOG_CAP:]
+			if excerpt:
+				note += "\nFinal CI log lines naming this test:\n" + excerpt
 			for e in moved or [{"test": path, "names": []}]:
 				names = [n for n in (e.get("names") or []) if isinstance(n, str)][:20]
-				if name and name.split("::")[-1] not in names:
-					names.append(name.split("::")[-1])
-				failures.append({"test": str(e.get("test") or path), "file": path, "names": names, "tail": NAMED_NOTE})
+				if short and short not in names:
+					names.append(short)
+				failures.append({"test": str(e.get("test") or path), "file": path, "names": names, "tail": note})
 			promoted += 1
-		if promoted and result and not result_path.is_symlink():
-			result["failures"], result["inherited"], result["status"] = failures, inherited, "fail"
+		if (promoted or changed) and result and not result_path.is_symlink():
+			result["failures"], result["inherited"] = failures, inherited
+			if promoted:
+				result["status"] = "fail"
 			try:
 				result_path.write_text(json.dumps(result) + "\n", encoding="utf-8")
 			except OSError:
@@ -1411,7 +1440,7 @@ review_prepush_test_gate_final_ci_named_tests()
 # Scores one final-CI gate result against the named list and promotes named
 # failures into failures[] (issue #10384). Logs one outcome=final_ci_named
 # line when the list is non-empty. Prints "<state> <promoted>".
-# Args: RESULT NAMED_LIST (empty: "none 0").
+# Args: RESULT NAMED_LIST (empty: "none 0") [LOGS: parsed final-CI log tails].
 review_prepush_test_gate_final_ci_score()
 {
 	local sc_line="" sc_state sc_named sc_failed sc_not_run sc_promoted
@@ -1419,7 +1448,7 @@ review_prepush_test_gate_final_ci_score()
 		echo "none 0"
 		return 0
 	fi
-	sc_line="$(review_prepush_test_gate_py final_ci_named "$1" "$2" 2>/dev/null)" || sc_line=""
+	sc_line="$(review_prepush_test_gate_py final_ci_named "$1" "$2" "${3:-}" 2>/dev/null)" || sc_line=""
 	read -r sc_state sc_named sc_failed sc_not_run sc_promoted <<< "${sc_line:-incomplete 0 0 0 0}"
 	case "${sc_state}" in none|all_passed|failed|incomplete) ;; *) sc_state=incomplete ;; esac
 	[[ "${sc_named}" =~ ^[0-9]+$ ]] || sc_named=0
@@ -1439,7 +1468,7 @@ review_prepush_test_gate_integration_main()
 	local branch="${TARGET_BRANCH:-}" base_branch="${BASE_BRANCH:-}" base="" sd resolver
 	local gate_dir root="" image="" prep_env="" venv_args=() status_line status="" pr_caused=0 inherited=0 repair="not needed" rc=0
 	# Final-CI named tests (issue #10384): list, --tests-file args, run1 values.
-	local named_tests="" named_args=() named_score="" named_promoted=0 gate_status1="" named_state1=none
+	local named_tests="" named_args=() named_score="" named_promoted=0 gate_status1="" named_state1=none named_state2=none
 	# The step has timeout-minutes 120; keep 300 s for the push and summary.
 	local step_started="${SECONDS}" step_budget=6900 left
 	rpg_phase=integration
@@ -1533,7 +1562,7 @@ review_prepush_test_gate_integration_main()
 	if [ "${rpg_final_ci}" = true ]; then
 		# Run1's own status and named state decide unverified vs not_reproduced.
 		gate_status1="${status:-unverified}"
-		named_score="$(review_prepush_test_gate_final_ci_score "${gate_dir}/run1/result.json" "${named_tests}")"
+		named_score="$(review_prepush_test_gate_final_ci_score "${gate_dir}/run1/result.json" "${named_tests}" "${gate_dir}/final_ci_logs.txt")"
 		read -r named_state1 named_promoted <<< "${named_score:-none 0}"
 		if [ "${named_promoted:-0}" != 0 ]; then
 			status_line="$(review_prepush_test_gate_py status "${gate_dir}/run1/result.json")" || status_line="unverified 0 0"
@@ -1573,9 +1602,9 @@ review_prepush_test_gate_integration_main()
 					rpg_phase=integration
 					read -r status pr_caused inherited <<< "${status_line:-unverified 0 0}"
 					if [ -n "${named_tests}" ]; then
-						# A named test still failing withholds the repair too.
-						named_score="$(review_prepush_test_gate_final_ci_score "${gate_dir}/run2/result.json" "${named_tests}")"
-						read -r _ named_promoted <<< "${named_score:-none 0}"
+						# A named test still failing, or not run, withholds the repair too.
+						named_score="$(review_prepush_test_gate_final_ci_score "${gate_dir}/run2/result.json" "${named_tests}" "${gate_dir}/final_ci_logs.txt")"
+						read -r named_state2 named_promoted <<< "${named_score:-incomplete 0}"
 						if [ "${named_promoted:-0}" != 0 ]; then
 							status_line="$(review_prepush_test_gate_py status "${gate_dir}/run2/result.json")" || status_line="unverified 0 0"
 							read -r status pr_caused inherited <<< "${status_line}"
@@ -1584,6 +1613,11 @@ review_prepush_test_gate_integration_main()
 					if [ "${status}" = fail ] && [ "${pr_caused:-0}" -gt 0 ] 2>/dev/null; then
 						echo "INTEGRATION_TEST_REPAIRED=false" >> "${GITHUB_ENV}"
 						repair="withheld (failures remain after repair)"
+					elif [ "${named_state2}" = failed ] || [ "${named_state2}" = incomplete ]; then
+						# Issue #10384: the repair is pushed only when every named
+						# test ran and passed on the repaired head.
+						echo "INTEGRATION_TEST_REPAIRED=false" >> "${GITHUB_ENV}"
+						repair="withheld (named final-CI test not verified after repair)"
 					fi
 				fi
 			fi
@@ -1602,10 +1636,13 @@ review_prepush_test_gate_integration_main()
 			rpg_final_ci_reason=withheld
 		elif [ "${status}" = fail ] && [ "${pr_caused:-0}" -gt 0 ] 2>/dev/null; then
 			rpg_final_ci_reason=no_change
-		elif [ "${gate_status1}" = unverified ] || [ "${named_state1}" = incomplete ] \
+		elif [ "${gate_status1}" = unverified ] || [ "${named_state1}" = incomplete ] || [ "${named_state1}" = failed ] \
 			|| { [ -n "${named_tests}" ] && [ "${gate_status1}" = skipped ]; }; then
 			# Issue #10384: a gate that could not verify the head, or a named
 			# test that did not run, is not evidence that the failure is gone.
+			# A named failure whose promotion into result.json did not persist
+			# (write error or symlinked result) is reported here, never as
+			# not_reproduced.
 			rpg_final_ci_reason=unverified
 		else
 			# Every named test ran and passed (or no named list and a clean gate).
