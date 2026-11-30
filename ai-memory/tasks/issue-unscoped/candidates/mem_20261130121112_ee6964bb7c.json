@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/collect_workflow_logs.py:2154 | severity=medium | confidence=5\n  flagged_by: [google_gemini-3_1-flash-lite, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The `unavailable` counter and warning allowlist omit `review_read_failed`, `search_read_failed` and `export_read_failed`. These warnings come with `ok=true, enabled=true` (scripts/ai_memory.py lines 1013, 1158, 1232), so read outages for those ops are undercounted.\n  WHY: Those read failures never reach `runs[].ai_memory.unavailable`. Severity disagreement: gemini rated it unspecified, luna and glm rated it NIT. The highest severity is mapped to medium.\n- scripts/collect_workflow_logs.py:2838-2840 | severity=high | confidence=4\n  flagged_by: [google_gemini-3_1-flash-lite, minimax_minimax-m3]\n  PROBLEM: Cached `ai_memory` summaries are restored in main() (lines 2838-2840 and 2853-2854) without re-checking the run's `origin_trust`.\n  WHY: A cached row from an earlier trusted state could put `ai_memory` back on a non-trusted run. Severity disagreement: minimax rated it MAJOR. anthropic_claude-sonnet-5_5 and z-ai_glm-5_3-flash checked this and found that it does not reproduce.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Accept enum strings only from fixed sets\" and check the emitters for exact operation names.\n  expected_change_site: scripts/collect_workflow_logs.py, `AI_MEMORY_TELEMETRY_OP_RE` and `_ai_memory_telemetry_payload`\n  confidence=5\n  flagged_by: [google_gemini-3_1-flash-lite, openai_gpt-6-luna]\n  EVIDENCE: `AI_MEMORY_TELEMETRY_OP_RE` (line 181) validates only token syntax, `_ai_memory_telemetry_payload` accepts any matching token, and the aggregator counts any `op` starting with `retrieve` (for example `retrieve-fake`).\n- requirement: \"the key is omitted on fork or untrusted-origin runs\"\n  expected_change_site: scripts/collect_workflow_logs.py lines 2838-2840 and 2853-2854 (cache restoration in main())\n  confidence=4\n  flagged_by: [minimax_minimax-m3]\n  EVIDENCE: The cache restoration copies `_cached_ai_memory(cached_row)` into `run` and `canonical` with no origin_trust guard. No test exercises a non-trusted run reusing a cached row that holds ai_memory.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- scripts/collect_workflow_logs.py:2154 | confidence=5\n  PROBLEM: The `unavailable` counter misses read failures for ops that report `ok: true`.\n  WHY: `review`, `search` and `export` report outages with `enabled: true, ok: true` and a `warning`. The `elif` counts only `ok: false`, so read outages are undercounted.\n- scripts/collect_workflow_logs.py:2840-2841 | confidence=4\n  PROBLEM: Cached `ai_memory` summaries are restored before the trust check.\n  WHY: The restoration relies on later post-processing to remove an invalid inclusion. Validating trust at the moment of restoration would be more robust.\n- TASK_GAP: requirement: \"Accept enum strings only from fixed sets\" and check the emitters for exact operation names.\n  Expected change site: scripts/collect_workflow_logs.py, `AI_MEMORY_TELEMETRY_OP_RE` and `_ai_memory_telemetry_payload`\n  Evidence of absence: `op` is validated only by the loose regex `[a-z][a-z0-9_-]{0,63}`, so `retrieve-fake` is counted as a retrieve. SEVERITY: MAJOR, ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- scripts/collect_workflow_logs.py:2838-2840, 2853-2854 | severity=medium | confidence=4\n  PROBLEM: Cached `ai_memory` summaries are restored without re-checking the current run's `origin_trust`.\n  WHY: A run cached as trusted and later classified as non-trusted would show `runs[].ai_memory`. That contradicts the rule that the key is omitted on fork or untrusted-origin runs. The reviewer rated it MAJOR.\n- TASK_GAP: requirement: \"the key is omitted on fork or untrusted-origin runs\"\n  Expected change site: scripts/collect_workflow_logs.py around lines 2838-2840 and 2853-2854\n  Evidence of absence: The cache restoration has no origin_trust guard, and no test covers the cache path with a non-trusted origin. SEVERITY: MAJOR, ISSUE_CONFIDENCE: 4\n- HARDENING (risk score 4): gate the cache restoration on `origin_trust == \"trusted\"` for both `run` and `canonical`, and add a regression test (~10 lines).\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/collect_workflow_logs.py:2075, 2151 | severity=low | confidence=5\n  PROBLEM: The `warning` allowlist and outage counter omit `review_read_failed`, `search_read_failed` and `export_read_failed` (scripts/ai_memory.py lines 1013, 1158, 1232).\n  WHY: Those emitters report `enabled: true, ok: true`, so the `unavailable` counter understates read outages. The reviewer rated it NIT.\n- TASK_GAP: requirement: \"Accept enum strings only from fixed sets\" and check the emitters for exact operation names.\n  Expected change site: scripts/collect_workflow_logs.py, `AI_MEMORY_TELEMETRY_OP_RE` and `_ai_memory_telemetry_payload`\n  Evidence of absence: `AI_MEMORY_TELEMETRY_OP_RE` (line 181) validates only syntax, and `retrieve-fake` is counted as a retrieve (line 2132). SEVERITY: NIT, ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/collect_workflow_logs.py:2142-2155 | severity=low | confidence=4\n  PROBLEM: Read failures of `review`, `search` and `export` (`ok=true, enabled=true, warning=<op>_read_failed`) reach no outage counter.\n  WHY: `unavailable` does not match the changelog description \"read outages of every op\". The reviewer rated it NIT.\n- HARDENING (risk score 1): add a tuple of the three `*_read_failed` tokens, keep those warnings in `_ai_memory_telemetry_payload`, and add one `elif` that increments `unavailable` (~8 lines).\n- Verified and rejected: the cached-row restoration finding. Cached rows were already stripped of `ai_memory` for untrusted origins before the snapshot was written.\n- Skipped: the `AI_MEMORY_TELEMETRY_OP_RE` task gap, treated as an accepted won't-fix.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "d0999fd365bafa6731a8a3c5a667db40551197e140cd2c18ba768d79a4da2e4b",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10399,
+    "run_id": "46411249663",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46411249663",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261130121112_ee6964bb7c",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10399,
+    "run_id": "46411249663"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 3 multi-reviewer item(s) across 4 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-11-30T12:11:12Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
