@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: REFRAME\nQ2: A\n\nRATIONALE:\nQ1: The repo already has a mechanism for this exact drift. `.github/workflows/sync-claude-live-copies.yml` runs on every push to `main` that touches `workflow-templates/.claude/**`. It runs `scripts/sync_claude_live_copies.py sync`, and when one push changed both copies and they still differ, the template wins (logged `both_changed ... action=template_wins`, #8405). `tests/test_claude_template_live_parity.py::test_live_copies_match_their_templates` allows this drift on purpose in PR CI and is strict on `main` pushes and the release gates. So option A's hand-written follow-up PR would compete with that sync (\u00a79). Option B would need the implementer to push onto another PR's branch, which the pipeline cannot do. Option C would duplicate the existing strict test and turn every template-changing PR red, even though editors cannot write `.claude/**`. The work is left to #10252 merging plus the existing sync. This issue only checks the result on `main` and falls back to option A's copy if the sync did not land. Releasing #10252's blocker finding is a review-loop action outside this issue's single PR, so no step here performs or waits on it. #10376 targets `ai/issue-10249`, not `main`, so the same sync covers its live-hook edit once #10252 merges.\nQ2: The `workflow-templates/.claude/hooks/prepush_affected_tests.py` copy counts as correct. That matches the reviewer's suggestion, the conflict resolver's `PAIRED_LIVE_COPIES` pairing in `scripts/review_untrusted_workspace.py`, and the sync script's existing `template_wins` rule.\n\nEXECUTION PLAN (required for any non-letter decision):\nQ1:\n  strategy: reframe\n  inputs:\n    - .github/workflows/sync-claude-live-copies.yml (push to main, paths `workflow-templates/.claude/**`)\n    - scripts/sync_claude_live_copies.py (`plan()` both_changed -> template_wins; `SECURITY_LIVE_PREFIXES = (\"hooks/\",)` may route the sync to a held draft PR)\n    - tests/test_claude_template_live_parity.py::test_live_copies_match_their_templates (strict when CLAUDE_PARITY_PR_BASE_SHA is unset)\n    - .github/ai/claude_template_divergence.json (must NOT list hooks/prepush_affected_tests.py; it does not today)\n    - workflow-templates/.claude/hooks/prepush_affected_tests.py, .claude/hooks/prepush_affected_tests.py\n  steps:\n    - Planner: hold this issue on the blocked path while GITHUB FACTS show PR #10252 open and unmerged. Add no steps that act on #10252 or #10376.\n    - Once #10252 has merged, the planner compares the two copies on `main` HEAD. If `.claude/hooks/prepush_affected_tests.py` already matches `workflow-templates/.claude/hooks/prepush_affected_tests.py` byte for byte, with the same executable mode, the plan is \"nothing to implement\": the existing sync PR delivered it.\n    - If they still differ on `main` (for example, no sync PR has merged yet, or the sync went to a held draft PR), the implementer copies the template file byte for byte over `.claude/hooks/prepush_affected_tests.py`, keeping the template's file mode, in one PR on `main`. Do not edit the template and do not add a divergence-allowlist entry.\n    - Do not add a new parity test. The existing `test_live_copies_match_their_templates` is the acceptance check.\n  replaces_acceptance_criterion: \"Sync the live hook byte-for-byte with the template inside PR #10252\" (which the #10252 autofix editor cannot write, and which this issue's own PR cannot push).\n  equivalence_argument: The finding's goal is that the reviewed template is the code the interactive `.claude/` hook runs. The strict parity test on `main` and the release gates guarantees that for every released tree. The post-merge sync, or the fallback copy, makes `main` match. The reviewer's notes confirm that the pipeline gates load only the `scripts/` and `workflow-templates/` copies (`scripts/review_autofix_step_prepush_test_gate.sh` lines 345-349), so the drift window affects only the interactive hook on an unmerged branch.\n  reversibility: If a human wants #10252 itself to carry the sync, they can push the template copy over the live hook on `ai/issue-10249` before merge. The post-merge check then finds the copies equal and the issue resolves as \"nothing to implement\". The fallback copy is a single-file change that can be reverted.\n\nSETUP REQUIRED (only when a decision relies on a placeholder):",
+  "fingerprint": "59e42d7421825bfaf91e4038f6d7b959be4dbf8ba31c4c2f40c2ccac2c17b9c1",
+  "lineage": {
+    "issue_number": 10392,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "46347401365",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46347401365",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10392"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261130033847_c62bc75000",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10392,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "46347401365"
+  },
+  "sensitive": true,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #10392",
+  "timestamps": {
+    "created_at": "2026-11-30T03:38:47Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
