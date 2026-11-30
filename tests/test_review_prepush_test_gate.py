@@ -1049,7 +1049,11 @@ def test_final_ci_repair_runs_named_tests_the_gate_did_not_select(tmp_path):
 	# failure, but the test the final CI named fails on the head.
 	queue = [_named_result("unverified", "fail", unverified=[{"item": "gate", "reason": "container_rc_0"}]),
 		_named_result("pass", "pass")]
-	repo, env, github_env, head = _setup_named(tmp_path, queue)
+	# Path-boundary decoys (no FAILED shape, so the test-ID parser skips them):
+	# lines naming another path that merely contains NAMED_FILE stay out of the tail.
+	decoys = "".join(f"2026-11-29T23:40:01.5000000Z note: {p} decoy_marker_{i}\n"
+		for i, p in enumerate((NAMED_FILE + "i", NAMED_FILE + ".orig", "x" + NAMED_FILE)))
+	repo, env, github_env, head = _setup_named(tmp_path, queue, tail=REPLAY_TAIL + decoys)
 	proc = _run_step(tmp_path, repo, env)
 	assert "STEP_RETURNED" in proc.stdout, proc.stderr
 	assert _named_list(tmp_path) == NAMED + "\n"
@@ -1065,6 +1069,7 @@ def test_final_ci_repair_runs_named_tests_the_gate_did_not_select(tmp_path):
 	assert "merge-base: not_run" in result["failures"][0]["tail"]
 	assert "also fails on the merge-base" not in result["failures"][0]["tail"]
 	assert "AssertionError: secret interpolated" in result["failures"][0]["tail"]
+	assert "decoy_marker_" not in result["failures"][0]["tail"]
 	assert "tests/test_forged" not in _named_list(tmp_path)
 	repair = _git(repo, "rev-parse", "HEAD").strip()
 	assert f"FINAL_CI_REPAIR pr=7 head={head} outcome=committed repair={repair} attempt=2 marker=posted" in proc.stdout
