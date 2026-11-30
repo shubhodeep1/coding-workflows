@@ -433,7 +433,7 @@ def test_reusable_report_workflow_binds_inputs_through_env() -> None:
 	stage = [s for s in job["steps"] if s.get("name") == "Stage workflow support files"][0]["run"]
 	for name in ("gh_helpers.sh", "tg_helpers.sh", "workflow_failure_heal.py", "workflow_failure_heal_report.sh"):
 		assert name in stage
-	report_checkout_steps = [step for step in job["steps"] if step.get("uses") == "actions/checkout@v5"]
+	report_checkout_steps = [step for step in job["steps"] if step.get("uses") == "actions/checkout@v7"]
 	assert len(report_checkout_steps) == 3
 	assert all(step["with"]["persist-credentials"] is False for step in report_checkout_steps)
 
@@ -7833,7 +7833,7 @@ def test_phase_workflows_wire_the_heal_report_job() -> None:
 		assert job["env"]["WORKFLOW_HEAL_PHASE_FAILURE_STREAK"] == "${{ vars.WORKFLOW_HEAL_PHASE_FAILURE_STREAK || '1' }}"
 		assert job["env"]["WORKFLOW_HEAL_ISSUE_NUMBER"] == "${{ github.event.issue.number }}"
 		assert job["env"]["GH_TOKEN"] == "${{ secrets.GH_PAT }}"
-		checkout = next(step for step in job["steps"] if step.get("uses") == "actions/checkout@v5")
+		checkout = next(step for step in job["steps"] if step.get("uses") == "actions/checkout@v7")
 		assert checkout["with"]["repository"] == "shubhodeep1/coding-workflows" and checkout["with"]["ref"] == "${{ env.SCRIPT_REF }}"
 		assert checkout["with"]["persist-credentials"] is False and checkout["continue-on-error"] is True
 		report = next(step["run"] for step in job["steps"] if step.get("name") == "Report the failed run to workflow failure heal")

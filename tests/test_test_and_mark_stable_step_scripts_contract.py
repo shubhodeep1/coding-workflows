@@ -150,7 +150,7 @@ def test_scripts_have_header_mode_and_no_expressions() -> None:
 def test_sparse_checkout_is_pinned_and_lists_the_registry() -> None:
 	steps = _e2e_steps(_raw())
 	checkout = _step(steps, "Checkout release-gate step scripts")["text"]
-	assert "\n        uses: actions/checkout@v5\n" in checkout
+	assert "\n        uses: actions/checkout@v7\n" in checkout
 	assert "\n          ref: ${{ github.sha }}\n" in checkout
 	assert "\n          path: .stable-e2e-step-src\n" in checkout
 	assert "\n          persist-credentials: false\n" in checkout

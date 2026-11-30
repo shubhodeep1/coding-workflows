@@ -454,7 +454,7 @@ def test_security_audit_workflow_has_required_triggers_and_checkout_contract() -
 	assert 'workflow_dispatch:' in content
 	assert 'workflow_call:' in content
 	assert 'cron: "0 8 * * 0"' in content
-	assert 'uses: actions/checkout@v5' in content
+	assert 'uses: actions/checkout@v7' in content
 	# The audit branch is data, checked out by its verified commit in a nested
 	# checkout; the default branch still supplies a branch head, not a tag.
 	assert 'ref: ${{ env.AUDIT_DATA_SHA }}' in content

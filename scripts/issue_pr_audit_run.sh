@@ -115,6 +115,18 @@ ipa_scrub_credentials()
 	# The checkout persisted github.token for the log collector's git fetch;
 	# the model step must not inherit it (D8). Delivery uses a one-shot helper.
 	git -C "${REPO_ROOT}" config --local --unset-all http.https://github.com/.extraheader >/dev/null 2>&1 || true
+	# actions/checkout v6+ keeps the header in ${RUNNER_TEMP}/git-credentials-*.config,
+	# pulled in by a local includeIf.gitdir:<path>.path entry: drop the entry and the file.
+	local ipa_inc_key ipa_inc_path
+	while read -r ipa_inc_key ipa_inc_path; do
+		case "${ipa_inc_path##*/}" in git-credentials-*.config) ;; *) continue ;; esac
+		git -C "${REPO_ROOT}" config --local --unset-all "${ipa_inc_key}" >/dev/null 2>&1 || true
+		if [ -n "${RUNNER_TEMP:-}" ] && [ "${ipa_inc_path#"${RUNNER_TEMP}"/}" != "${ipa_inc_path}" ]; then rm -f -- "${ipa_inc_path}"; fi
+	done < <(git -C "${REPO_ROOT}" config --local --get-regexp '^includeif\.gitdir:.*\.path$' 2>/dev/null || true)
+	if git -C "${REPO_ROOT}" config --includes --get-all http.https://github.com/.extraheader >/dev/null 2>&1; then
+		echo "::warning::Issue/PR audit: a persisted checkout credential is still configured before the model pass."
+		return 0
+	fi
 	echo "INFO: removed the persisted checkout credential before the issue/PR audit model pass."
 }
 
