@@ -154,7 +154,7 @@ jobs:
     # to orchestrate-poll (0), unchanged apart from its job-index guard. CI
     # quick no longer runs it; full and final CI still do.
     # Since #10375 it runs in tests-system-python leg 0 instead, and since
-    # #10413 in orchestrate-poll (3) (see that step).
+    # #10413 in tests-system-python leg 7 (see that step).
     runs-on: ubuntu-latest
     timeout-minutes: 15
     # Explicit since #9939: ci_pr_quick.yml grants `statuses: write` for
@@ -3052,10 +3052,9 @@ jobs:
     # Since #10375, the validation self-test step runs in tests-system-python
     # leg 0 (moved from group 0, which took 27m27s of its 30 minutes, run
     # 46301720001).
-    # Since #10413, group 3 also pins the validation self-test step (moved
-    # from tests-system-python leg 0, which took 18m15s of its 20 minutes,
-    # run 46418093416; group 1 was tried first and was cancelled at its
-    # 30-minute timeout in final CI run 46495389189).
+    # #10413 tried the validation self-test step in group 1 (cancelled at
+    # its 30-minute timeout in final CI run 46495389189) and group 3; it
+    # runs in tests-system-python leg 7 instead (see that step).
     # Skipped in quick mode (Phase 4): only static-checks runs there.
     # Push to main (issue #10156): skipped while tests-main-delta's selection
     # holds; runs when that job asks for the full suite (full_required).
@@ -4495,283 +4494,6 @@ jobs:
           set -euo pipefail
           PYTHONDONTWRITEBYTECODE=1 python3 tests/test_implement_post_codex_recovery.py
 
-      # Moved from tests-heal-plan-and-validation, which measured 15m04s of
-      # its 20 minutes on main (run 38481381592, issue #7334). Per-step
-      # timings for that run were not available when these steps were
-      # chosen. Step names and bodies are unchanged.
-      # Moved on from static-checks, which took 11m17s of its 15 minutes on
-      # main (run 40954844196, budget-watch issue #8394). The pick is an
-      # estimate from test and subprocess counts (the largest of the three
-      # moved steps), not measured. Pinned to group 3: its only other pinned
-      # steps were then two single-module steps (#8396 later added the
-      # orchestrate-poll single-file module step), its last budget-watch issue was
-      # #8072, and since then it lost the unblock step (#8072, #8091, #8118)
-      # and its slice shrank from 1/4 to 1/5 (#8113). Name and body unchanged.
-      # Moved again, from orchestrate-poll (3), back to static-checks:
-      # orchestrate-poll (3) took 19m30s of its 20 minutes on main (run
-      # 41071474282, budget-watch issue #8472) after it gained this step and
-      # the single-file module step together. This step is the slower of the
-      # two: on the PR head run 41097621008, tests-promote-stall-and-review
-      # was cancelled at its 20-minute timeout while this step was still in
-      # tests/test_security_audit_workflow_contract.py, almost six minutes
-      # after the module before it finished, with eleven modules left to run.
-      # Every 20-minute job sits near budget-watch's 15-minute line (#8278,
-      # #8279, #8281, #8395, #8466), so none has that much room. This job is
-      # the only one with a measured bound: it took 11m17s with this step and
-      # two other test steps (run 40954844196), so with this step alone it
-      # stays under that and under its 15-minute timeout. Name and body
-      # unchanged; it has no matrix guard because this job has no matrix.
-      # Overlapped in place, not moved: static-checks took 14m21s of its 15
-      # minutes on main (run 43139141266, budget-watch issue #9362). Every
-      # 20-minute job already sits near budget-watch's 15-minute line, and this
-      # step overloaded both jobs it moved to before (#8472, run 41097621008),
-      # so it stays here and its 23 module commands run in four concurrent
-      # lanes, following the single-file module step in orchestrate-poll (3).
-      # Lane 0 runs tests/test_security_audit_workflow_contract.py alone (about
-      # six minutes observed); the other 22 commands go round-robin, in list
-      # order, to lanes 1-3, and each lane runs its commands one after another.
-      # Each command is the same invocation as before (`python3 <module>`, or
-      # `python3 -m pytest -q -p no:cacheprovider <module>` for the six pytest
-      # entries), so each module's own main() runs unchanged. The run's step
-      # timings could not be read, so the saving (the job down to about 2
-      # minutes plus the security-audit module) is an estimate, not a
-      # measurement; the CI_SUBTEST_END lines time each module for the next
-      # adjustment and CI_SUBTEST_HEARTBEAT lines (about every 30s, from a loop
-      # an EXIT trap kills) name the modules still running.
-      # Behaviour change: a failing module no longer stops the later ones;
-      # every module runs and the step fails at the end, naming each failure.
-      # Fail closed: every lane is reaped before any result is judged, and a
-      # missing or non-numeric rc (or an unknown command kind) counts as a
-      # failure. Concurrency check: a grep of the 23 modules found no fixed
-      # /tmp, RUNNER_TEMP or repo-root write path (each writes under its own
-      # temp dirs; their repo-root uses are cwd and read-only git calls).
-      # Rollback: restore the sequential 23-line body if a timed run shows
-      # interference. Name unchanged; it had no matrix guard while it ran in
-      # static-checks, and since #10301 its guard is strategy.job-index == 0.
-      # Moved from static-checks, which took 11m15s of its 15 minutes on main
-      # (run 46188826759, budget-watch issue #10301). Step timings were not
-      # readable; picked as the job's only multi-minute step (lane 0 alone
-      # about six minutes), so this step costs at most the 11m15s job total.
-      # It went to group 4 first, but group 4 already pins the unblock judge
-      # step (860s recorded in run 40065164413), the Claude engine judges and
-      # the validation harness sandbox steps, and orchestrate-poll (4) was
-      # cancelled in final CI run 46222327593 while every other job passed.
-      # Group 0 pins only the 11-test fast-fail subset besides its slice since
-      # #10261 moved its three steps to group 2 (it took 27m26s with them, run
-      # 46015617074), so it has the lightest pinned load of the five groups.
-      # The pick is an estimate from pinned loads, not a measurement; if
-      # budget-watch flags orchestrate-poll (0), read its step timings first.
-      # Name, position and body unchanged; the job-index guard keeps it to one
-      # matrix group. The "23"/"22" counts above date from #9362: the table now has
-      # 25 commands (24 round-robin), and a #10301 grep of all 25 modules
-      # found no fixed /tmp or RUNNER_TEMP write path (the RUNNER_TEMP uses
-      # point it at each test's own temp dir).
-      # Moved again, from orchestrate-poll (0) to tests-system-python leg 0:
-      # orchestrate-poll (0) took 27m27s of its 30 minutes (run 46301720001,
-      # budget-watch issue #10375). The run's step timings could not be read,
-      # so the pick is an estimate, not a measurement: besides its slice (the
-      # matrix's own split) and the 11-test fast-fail subset, this was the
-      # leg's only pinned step. The target was also chosen by estimated
-      # headroom: every 20-minute single-leg test job was flagged at 15 to 18
-      # minutes recently (#10182 18m23s, #10200 18m44s, #10248 15m57s), poll
-      # groups 2 and 4 hit their limits (#10320, final CI run 46222327593),
-      # and tests-system-python's slowest of 32 shards is documented at about
-      # 11-12 minutes of its 20. Its catch-all shard step already runs these
-      # 25 modules on this interpreter through pytest collection, so the
-      # modules now run only on the venv built from the runner's
-      # /usr/bin/python3 (sys.base_prefix /usr), no longer on setup-python
-      # 3.12. The venv on PATH has the shared pip set; the
-      # /tmp/validation_selftest_step_* files do not collide with the shard
-      # step's RUNNER_TEMP work dir. It stays after the shard step, so a red
-      # shard skips it on that leg, as a red slice did in orchestrate-poll.
-      # Name and body unchanged; the job-index guard keeps it to one leg. If
-      # budget-watch flags tests-system-python (0), read its step timings first.
-      # Moved again, from tests-system-python leg 0 to orchestrate-poll (3):
-      # tests-system-python (0) took 18m15s of its 20 minutes (run
-      # 46418093416, budget-watch issue #10413). The run's step timings could
-      # not be read; this was the leg's only pinned step besides its shard
-      # (the matrix's own split). The system-python shards run 8-10 minutes
-      # each (run 46229761790, analysis/workflow-optimization-2026-11-29.md),
-      # so this step cost that leg about 8-10 minutes, more than the "about
-      # six minutes" of its lane 0 module alone. It went to group 1 first,
-      # but group 1 already pins six steps (among them the check-failure
-      # triage step since #10320) and orchestrate-poll (1) was cancelled at
-      # its 30-minute timeout in final CI run 46495389189 while every other
-      # job passed. static-checks (#10301), group 0 (#10375), group 4 (final
-      # CI run 46222327593) and group 1 (final CI run 46495389189) are
-      # excluded by the contract tests in tests/test_ci_poll_test_sharding.py.
-      # Of groups 2 and 3, group 3 has the lighter pinned load by count: its
-      # nine steps name about 1,070 test functions and 235 subprocess call
-      # sites, against about 1,640 and 237 for group 2 (which took 28m48s,
-      # run 46223265672, before #10320) and about 1,670 and 465 for group 1
-      # without this step. The pick is an estimate from those counts, not a
-      # measurement: no group's step timings could be read. The modules run
-      # on setup-python 3.12 again, as in #10301; the tests-system-python
-      # catch-all shard step still runs them through pytest on
-      # /usr/bin/python3. It is the poll job's last step, so a red slice
-      # skips it on that leg. Name and body unchanged; only the job-index
-      # guard changed. If budget-watch flags orchestrate-poll (3), read its
-      # step timings (and this step's CI_SUBTEST_END lines) first.
-      - name: Validation self-test unit tests
-        if: strategy.job-index == 3
-        run: |
-          set -euo pipefail
-          # One entry per original command, in the original order. py:<path>
-          # runs `python3 <path>`; pytest:<path> runs it under pytest.
-          vst_commands=(
-            py:tests/test_validation_selftest_runner.py
-            py:tests/test_validation_selftest_status.py
-            py:tests/test_nightly_validation_selftest_workflow_contract.py
-            py:tests/test_validation_refresh_runner.py
-            py:tests/test_validation_discovery_bootstrap.py
-            py:tests/test_validation_refresh_workflow_contract.py
-            py:tests/test_workflow_checkout_integration_ref_audit.py
-            pytest:tests/test_resolve_integration_ref_ci_triage.py
-            py:tests/test_drift_audit_job.py
-            py:tests/test_security_audit_workflow_contract.py
-            pytest:tests/test_security_audit_upstream_report.py
-            py:tests/test_security_audit_prompt_policy.py
-            py:tests/test_audit_consumer_drift.py
-            pytest:tests/test_workflow_integrity.py
-            py:tests/test_fingerprint_quarantine.py
-            py:tests/test_review_conflict_resolve_retry_state.py
-            pytest:tests/test_review_conflict_resolve_terminal_record.py
-            pytest:tests/test_review_conflict_resolve_provenance.py
-            pytest:tests/test_review_conflict_modify_delete.py
-            pytest:tests/test_epochrealtime_ms_clock.py
-            pytest:tests/test_touched_set_symlink_aware.py
-            py:tests/test_consumer_artifact_cleanup_preserves_tracked.py
-            py:tests/test_verify_integration_fingerprints_tiers.py
-            py:tests/test_verify_integration_fingerprints_post_capture_evolution.py
-            py:tests/test_verify_integration_fingerprints_resolver_union.py
-          )
-          vst_lanes=4
-          vst_lane0_path=tests/test_security_audit_workflow_contract.py
-          rm -f /tmp/validation_selftest_step_*.log /tmp/validation_selftest_step_*.rc \
-            /tmp/validation_selftest_step_*.start_ms /tmp/validation_selftest_step_*.end_ms
-          # Bash's own clock first: on ubuntu-26.04 runners `date +%s%3N` (Rust
-          # coreutils) gave readings that went backwards within a run, which
-          # printed negative elapsed_ms. `date` stays as the fallback for bash < 5.
-          vst_now_ms() { if [[ "${EPOCHREALTIME:-}" =~ ^([0-9]+)[.,]([0-9]{6})$ ]]; then printf '%s\n' "$(( 10#${BASH_REMATCH[1]} * 1000 + 10#${BASH_REMATCH[2]} / 1000 ))"; else date +%s%3N; fi; }
-          vst_step_start_ms="$(vst_now_ms || true)"
-          case "${vst_step_start_ms}" in
-            ''|*[!0-9]*)
-              vst_step_start_ms=0
-              echo "::warning::CI_SUBTEST clock unavailable; heartbeat elapsed_ms values will read 0" ;;
-          esac
-          # Lane 0 runs the security-audit contract module alone; the others go
-          # round-robin, in list order, to lanes 1 .. vst_lanes-1.
-          vst_lane_of=()
-          vst_rr=0
-          for vst_i in "${!vst_commands[@]}"; do
-            if [ "${vst_commands[${vst_i}]#*:}" = "${vst_lane0_path}" ]; then
-              vst_lane_of[${vst_i}]=0
-            else
-              vst_lane_of[${vst_i}]="$(( 1 + vst_rr % (vst_lanes - 1) ))"
-              vst_rr="$(( vst_rr + 1 ))"
-            fi
-          done
-          vst_pids=()
-          for (( vst_lane = 0; vst_lane < vst_lanes; vst_lane++ )); do
-            (
-              set +e
-              for vst_i in "${!vst_commands[@]}"; do
-                [ "${vst_lane_of[${vst_i}]}" = "${vst_lane}" ] || continue
-                vst_kind="${vst_commands[${vst_i}]%%:*}"
-                vst_path="${vst_commands[${vst_i}]#*:}"
-                vst_stem="/tmp/validation_selftest_step_${vst_i}"
-                echo "CI_SUBTEST_START subtest=${vst_path}"
-                vst_now_ms > "${vst_stem}.start_ms"
-                # An unknown kind fails closed instead of skipping the module.
-                case "${vst_kind}" in
-                  py) PYTHONDONTWRITEBYTECODE=1 python3 "${vst_path}" > "${vst_stem}.log" 2>&1 ;;
-                  pytest) PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider "${vst_path}" > "${vst_stem}.log" 2>&1 ;;
-                  *) echo "unknown command kind: ${vst_kind}" > "${vst_stem}.log"; false ;;
-                esac
-                vst_rc="$?"
-                vst_now_ms > "${vst_stem}.end_ms"
-                # Written last: the heartbeat treats a command with an rc file as finished.
-                echo "${vst_rc}" > "${vst_stem}.rc"
-              done
-            ) &
-            vst_pids+=("$!")
-          done
-          # Heartbeat while lanes run. sleep gets its own /dev/null fds so an
-          # orphaned sleep cannot hold the step's output pipe open.
-          (
-            while sleep 30 </dev/null >/dev/null 2>&1; do
-              vst_running=()
-              vst_pending=0
-              for vst_i in "${!vst_commands[@]}"; do
-                [ ! -e "/tmp/validation_selftest_step_${vst_i}.rc" ] || continue
-                vst_pending="$(( vst_pending + 1 ))"
-                [ ! -e "/tmp/validation_selftest_step_${vst_i}.start_ms" ] || vst_running+=("${vst_commands[${vst_i}]#*:}")
-              done
-              [ "${vst_pending}" -gt 0 ] || break
-              vst_beat_ms="$(vst_now_ms || true)"
-              vst_beat_elapsed_ms=0
-              case "${vst_beat_ms}" in
-                ''|*[!0-9]*) ;;
-                *) [ "${vst_step_start_ms}" = "0" ] || vst_beat_elapsed_ms="$((10#${vst_beat_ms} - 10#${vst_step_start_ms}))" ;;
-              esac
-              # A clock that steps backwards reads as 0, never a negative value.
-              [ "${vst_beat_elapsed_ms}" -ge 0 ] || vst_beat_elapsed_ms=0
-              vst_running_csv="$(IFS=,; echo "${vst_running[*]}")"
-              echo "CI_SUBTEST_HEARTBEAT running=${vst_running_csv:-none} elapsed_ms=${vst_beat_elapsed_ms}"
-            done
-          ) &
-          vst_heartbeat_pid="$!"
-          # The trap never calls exit, so the step keeps its own exit status.
-          trap 'kill "${vst_heartbeat_pid}" 2>/dev/null || true; wait "${vst_heartbeat_pid}" 2>/dev/null || true' EXIT
-          # Reap every lane before judging any command, so none is left orphaned.
-          for vst_pid in "${vst_pids[@]}"; do
-            wait "${vst_pid}" || true
-          done
-          vst_failed=()
-          vst_failed_ids=()
-          for vst_i in "${!vst_commands[@]}"; do
-            vst_path="${vst_commands[${vst_i}]#*:}"
-            vst_stem="/tmp/validation_selftest_step_${vst_i}"
-            # A missing or non-numeric exit code counts as a failure.
-            vst_rc="$(cat "${vst_stem}.rc" 2>/dev/null || echo 1)"
-            case "${vst_rc}" in
-              ''|*[!0-9]*) vst_rc=1 ;;
-            esac
-            # Timing is telemetry only: a missing or non-numeric start time gives 0;
-            # a missing or non-numeric end time is replaced by the current clock.
-            vst_start_ms="$(cat "${vst_stem}.start_ms" 2>/dev/null || true)"
-            vst_end_ms="$(cat "${vst_stem}.end_ms" 2>/dev/null || true)"
-            case "${vst_end_ms}" in
-              ''|*[!0-9]*) vst_end_ms="$(vst_now_ms || true)" ;;
-            esac
-            vst_elapsed_ms=0
-            case "${vst_start_ms}:${vst_end_ms}" in
-              :*|*:|*[!0-9:]*) ;;
-              *) vst_elapsed_ms="$((10#${vst_end_ms} - 10#${vst_start_ms}))" ;;
-            esac
-            # As in the heartbeat, a clock that steps backwards reads as 0.
-            [ "${vst_elapsed_ms}" -ge 0 ] || vst_elapsed_ms=0
-            echo "CI_SUBTEST_END subtest=${vst_path} elapsed_ms=${vst_elapsed_ms} rc=${vst_rc}"
-            echo "::group::validation self-test module ${vst_path}"
-            # "| " prefix: PR-controlled test output cannot act as a workflow command.
-            { cat "${vst_stem}.log" 2>/dev/null || true; } | sed 's/^/| /'
-            echo "::endgroup::"
-            if [ "${vst_rc}" != "0" ]; then
-              vst_failed+=("${vst_path}")
-              vst_failed_ids+=("${vst_i}")
-            fi
-          done
-          # Repeat failing modules' tails outside the collapsed groups. Each line
-          # gets a "| " prefix so log text cannot act as a workflow command.
-          for vst_j in "${!vst_failed[@]}"; do
-            echo "--- validation self-test module ${vst_failed[${vst_j}]} failed; last 40 log lines:"
-            { tail -n 40 "/tmp/validation_selftest_step_${vst_failed_ids[${vst_j}]}.log" 2>/dev/null || true; } | sed 's/^/| /'
-          done
-          if [ "${#vst_failed[@]}" -gt 0 ]; then
-            echo "::error::validation self-test modules failed: ${vst_failed[*]}"
-            exit 1
-          fi
-
   tests-system-python:
     # The whole pytest-collected tests/ suite on the runner's own
     # /usr/bin/python3 (#9233). The unattended pipelines (plan, clarify,
@@ -4784,7 +4506,7 @@ jobs:
     # editing the matrix list alone (job-index / job-total feed the step).
     # Since #10375, leg 0 also ran "Validation self-test unit tests" after
     # its shard (moved from orchestrate-poll (0)); since #10413 that step
-    # runs in orchestrate-poll (3) instead (leg 0 took 18m15s of its 20
+    # runs after the shard on leg 7 instead (leg 0 took 18m15s of its 20
     # minutes, run 46418093416).
     # Skipped in quick mode (Phase 4): only static-checks runs there.
     # Push to main (issue #10156): skipped while tests-main-delta's selection
@@ -5106,6 +4828,282 @@ jobs:
             echo "::error::System-Python shard ${shard_index} of ${shard_total} failed (pytest exit ${shard_rc}) on $(python3 --version 2>&1)."
           fi
           exit "${shard_rc}"
+
+      # Moved from tests-heal-plan-and-validation, which measured 15m04s of
+      # its 20 minutes on main (run 38481381592, issue #7334). Per-step
+      # timings for that run were not available when these steps were
+      # chosen. Step names and bodies are unchanged.
+      # Moved on from static-checks, which took 11m17s of its 15 minutes on
+      # main (run 40954844196, budget-watch issue #8394). The pick is an
+      # estimate from test and subprocess counts (the largest of the three
+      # moved steps), not measured. Pinned to group 3: its only other pinned
+      # steps were then two single-module steps (#8396 later added the
+      # orchestrate-poll single-file module step), its last budget-watch issue was
+      # #8072, and since then it lost the unblock step (#8072, #8091, #8118)
+      # and its slice shrank from 1/4 to 1/5 (#8113). Name and body unchanged.
+      # Moved again, from orchestrate-poll (3), back to static-checks:
+      # orchestrate-poll (3) took 19m30s of its 20 minutes on main (run
+      # 41071474282, budget-watch issue #8472) after it gained this step and
+      # the single-file module step together. This step is the slower of the
+      # two: on the PR head run 41097621008, tests-promote-stall-and-review
+      # was cancelled at its 20-minute timeout while this step was still in
+      # tests/test_security_audit_workflow_contract.py, almost six minutes
+      # after the module before it finished, with eleven modules left to run.
+      # Every 20-minute job sits near budget-watch's 15-minute line (#8278,
+      # #8279, #8281, #8395, #8466), so none has that much room. This job is
+      # the only one with a measured bound: it took 11m17s with this step and
+      # two other test steps (run 40954844196), so with this step alone it
+      # stays under that and under its 15-minute timeout. Name and body
+      # unchanged; it has no matrix guard because this job has no matrix.
+      # Overlapped in place, not moved: static-checks took 14m21s of its 15
+      # minutes on main (run 43139141266, budget-watch issue #9362). Every
+      # 20-minute job already sits near budget-watch's 15-minute line, and this
+      # step overloaded both jobs it moved to before (#8472, run 41097621008),
+      # so it stays here and its 23 module commands run in four concurrent
+      # lanes, following the single-file module step in orchestrate-poll (3).
+      # Lane 0 runs tests/test_security_audit_workflow_contract.py alone (about
+      # six minutes observed); the other 22 commands go round-robin, in list
+      # order, to lanes 1-3, and each lane runs its commands one after another.
+      # Each command is the same invocation as before (`python3 <module>`, or
+      # `python3 -m pytest -q -p no:cacheprovider <module>` for the six pytest
+      # entries), so each module's own main() runs unchanged. The run's step
+      # timings could not be read, so the saving (the job down to about 2
+      # minutes plus the security-audit module) is an estimate, not a
+      # measurement; the CI_SUBTEST_END lines time each module for the next
+      # adjustment and CI_SUBTEST_HEARTBEAT lines (about every 30s, from a loop
+      # an EXIT trap kills) name the modules still running.
+      # Behaviour change: a failing module no longer stops the later ones;
+      # every module runs and the step fails at the end, naming each failure.
+      # Fail closed: every lane is reaped before any result is judged, and a
+      # missing or non-numeric rc (or an unknown command kind) counts as a
+      # failure. Concurrency check: a grep of the 23 modules found no fixed
+      # /tmp, RUNNER_TEMP or repo-root write path (each writes under its own
+      # temp dirs; their repo-root uses are cwd and read-only git calls).
+      # Rollback: restore the sequential 23-line body if a timed run shows
+      # interference. Name unchanged; it had no matrix guard while it ran in
+      # static-checks, and since #10301 its guard is strategy.job-index == 0.
+      # Moved from static-checks, which took 11m15s of its 15 minutes on main
+      # (run 46188826759, budget-watch issue #10301). Step timings were not
+      # readable; picked as the job's only multi-minute step (lane 0 alone
+      # about six minutes), so this step costs at most the 11m15s job total.
+      # It went to group 4 first, but group 4 already pins the unblock judge
+      # step (860s recorded in run 40065164413), the Claude engine judges and
+      # the validation harness sandbox steps, and orchestrate-poll (4) was
+      # cancelled in final CI run 46222327593 while every other job passed.
+      # Group 0 pins only the 11-test fast-fail subset besides its slice since
+      # #10261 moved its three steps to group 2 (it took 27m26s with them, run
+      # 46015617074), so it has the lightest pinned load of the five groups.
+      # The pick is an estimate from pinned loads, not a measurement; if
+      # budget-watch flags orchestrate-poll (0), read its step timings first.
+      # Name, position and body unchanged; the job-index guard keeps it to one
+      # matrix group. The "23"/"22" counts above date from #9362: the table now has
+      # 25 commands (24 round-robin), and a #10301 grep of all 25 modules
+      # found no fixed /tmp or RUNNER_TEMP write path (the RUNNER_TEMP uses
+      # point it at each test's own temp dir).
+      # Moved again, from orchestrate-poll (0) to tests-system-python leg 0:
+      # orchestrate-poll (0) took 27m27s of its 30 minutes (run 46301720001,
+      # budget-watch issue #10375). The run's step timings could not be read,
+      # so the pick is an estimate, not a measurement: besides its slice (the
+      # matrix's own split) and the 11-test fast-fail subset, this was the
+      # leg's only pinned step. The target was also chosen by estimated
+      # headroom: every 20-minute single-leg test job was flagged at 15 to 18
+      # minutes recently (#10182 18m23s, #10200 18m44s, #10248 15m57s), poll
+      # groups 2 and 4 hit their limits (#10320, final CI run 46222327593),
+      # and tests-system-python's slowest of 32 shards is documented at about
+      # 11-12 minutes of its 20. Its catch-all shard step already runs these
+      # 25 modules on this interpreter through pytest collection, so the
+      # modules now run only on the venv built from the runner's
+      # /usr/bin/python3 (sys.base_prefix /usr), no longer on setup-python
+      # 3.12. The venv on PATH has the shared pip set; the
+      # /tmp/validation_selftest_step_* files do not collide with the shard
+      # step's RUNNER_TEMP work dir. It stays after the shard step, so a red
+      # shard skips it on that leg, as a red slice did in orchestrate-poll.
+      # Name and body unchanged; the job-index guard keeps it to one leg. If
+      # budget-watch flags tests-system-python (0), read its step timings first.
+      # Moved again, within tests-system-python, from leg 0 to leg 7:
+      # tests-system-python (0) took 18m15s of its 20 minutes (run
+      # 46418093416, budget-watch issue #10413); the step costs about 7.5
+      # minutes (final CI run 46495389189). #10413 first tried
+      # orchestrate-poll (1), which was cancelled at its 30-minute timeout
+      # in that run, then orchestrate-poll (3), picked from test and
+      # subprocess counts. Job totals from three green final CI runs on main
+      # (46489120832, 46457788476, 46462259048), as reported in the PR
+      # discussion, ruled out every poll group: groups 0-4 took 16.1-19.9,
+      # 27.4-27.8, 19.0-21.7, 16.2-24.7 and 18.5-23.4 minutes of 30, so with
+      # the step groups 1-4 pass 30 minutes in at least one run and group 0
+      # reaches about 27.4, as in #10375 (27m27s, run 46301720001). Leg 7
+      # was the quietest system-python leg in those runs (8.7, 7.9 and 7.2
+      # minutes of 20), so with the step it reaches about 16.2 minutes: it
+      # may cross budget-watch's 15-minute warn line, but not its timeout.
+      # The tests-sandbox-python legs had more room but run their tests in
+      # the sandbox images' own python3 (Debian 3.11) with no network, where
+      # this step's dependencies are unverified, so they were not used.
+      # The step runs on the same /usr/bin/python3 venv as on leg 0 since
+      # #10375, and stays after the shard step, so a red shard skips it on
+      # that leg. Name and body unchanged; only the job-index guard changed.
+      # Legs split the collected functions by NR % total, so a change in
+      # collection can move load between legs: if budget-watch flags
+      # tests-system-python (7), read its step timings (and this step's
+      # CI_SUBTEST_END lines) first.
+      - name: Validation self-test unit tests
+        if: strategy.job-index == 7
+        run: |
+          set -euo pipefail
+          # One entry per original command, in the original order. py:<path>
+          # runs `python3 <path>`; pytest:<path> runs it under pytest.
+          vst_commands=(
+            py:tests/test_validation_selftest_runner.py
+            py:tests/test_validation_selftest_status.py
+            py:tests/test_nightly_validation_selftest_workflow_contract.py
+            py:tests/test_validation_refresh_runner.py
+            py:tests/test_validation_discovery_bootstrap.py
+            py:tests/test_validation_refresh_workflow_contract.py
+            py:tests/test_workflow_checkout_integration_ref_audit.py
+            pytest:tests/test_resolve_integration_ref_ci_triage.py
+            py:tests/test_drift_audit_job.py
+            py:tests/test_security_audit_workflow_contract.py
+            pytest:tests/test_security_audit_upstream_report.py
+            py:tests/test_security_audit_prompt_policy.py
+            py:tests/test_audit_consumer_drift.py
+            pytest:tests/test_workflow_integrity.py
+            py:tests/test_fingerprint_quarantine.py
+            py:tests/test_review_conflict_resolve_retry_state.py
+            pytest:tests/test_review_conflict_resolve_terminal_record.py
+            pytest:tests/test_review_conflict_resolve_provenance.py
+            pytest:tests/test_review_conflict_modify_delete.py
+            pytest:tests/test_epochrealtime_ms_clock.py
+            pytest:tests/test_touched_set_symlink_aware.py
+            py:tests/test_consumer_artifact_cleanup_preserves_tracked.py
+            py:tests/test_verify_integration_fingerprints_tiers.py
+            py:tests/test_verify_integration_fingerprints_post_capture_evolution.py
+            py:tests/test_verify_integration_fingerprints_resolver_union.py
+          )
+          vst_lanes=4
+          vst_lane0_path=tests/test_security_audit_workflow_contract.py
+          rm -f /tmp/validation_selftest_step_*.log /tmp/validation_selftest_step_*.rc \
+            /tmp/validation_selftest_step_*.start_ms /tmp/validation_selftest_step_*.end_ms
+          # Bash's own clock first: on ubuntu-26.04 runners `date +%s%3N` (Rust
+          # coreutils) gave readings that went backwards within a run, which
+          # printed negative elapsed_ms. `date` stays as the fallback for bash < 5.
+          vst_now_ms() { if [[ "${EPOCHREALTIME:-}" =~ ^([0-9]+)[.,]([0-9]{6})$ ]]; then printf '%s\n' "$(( 10#${BASH_REMATCH[1]} * 1000 + 10#${BASH_REMATCH[2]} / 1000 ))"; else date +%s%3N; fi; }
+          vst_step_start_ms="$(vst_now_ms || true)"
+          case "${vst_step_start_ms}" in
+            ''|*[!0-9]*)
+              vst_step_start_ms=0
+              echo "::warning::CI_SUBTEST clock unavailable; heartbeat elapsed_ms values will read 0" ;;
+          esac
+          # Lane 0 runs the security-audit contract module alone; the others go
+          # round-robin, in list order, to lanes 1 .. vst_lanes-1.
+          vst_lane_of=()
+          vst_rr=0
+          for vst_i in "${!vst_commands[@]}"; do
+            if [ "${vst_commands[${vst_i}]#*:}" = "${vst_lane0_path}" ]; then
+              vst_lane_of[${vst_i}]=0
+            else
+              vst_lane_of[${vst_i}]="$(( 1 + vst_rr % (vst_lanes - 1) ))"
+              vst_rr="$(( vst_rr + 1 ))"
+            fi
+          done
+          vst_pids=()
+          for (( vst_lane = 0; vst_lane < vst_lanes; vst_lane++ )); do
+            (
+              set +e
+              for vst_i in "${!vst_commands[@]}"; do
+                [ "${vst_lane_of[${vst_i}]}" = "${vst_lane}" ] || continue
+                vst_kind="${vst_commands[${vst_i}]%%:*}"
+                vst_path="${vst_commands[${vst_i}]#*:}"
+                vst_stem="/tmp/validation_selftest_step_${vst_i}"
+                echo "CI_SUBTEST_START subtest=${vst_path}"
+                vst_now_ms > "${vst_stem}.start_ms"
+                # An unknown kind fails closed instead of skipping the module.
+                case "${vst_kind}" in
+                  py) PYTHONDONTWRITEBYTECODE=1 python3 "${vst_path}" > "${vst_stem}.log" 2>&1 ;;
+                  pytest) PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider "${vst_path}" > "${vst_stem}.log" 2>&1 ;;
+                  *) echo "unknown command kind: ${vst_kind}" > "${vst_stem}.log"; false ;;
+                esac
+                vst_rc="$?"
+                vst_now_ms > "${vst_stem}.end_ms"
+                # Written last: the heartbeat treats a command with an rc file as finished.
+                echo "${vst_rc}" > "${vst_stem}.rc"
+              done
+            ) &
+            vst_pids+=("$!")
+          done
+          # Heartbeat while lanes run. sleep gets its own /dev/null fds so an
+          # orphaned sleep cannot hold the step's output pipe open.
+          (
+            while sleep 30 </dev/null >/dev/null 2>&1; do
+              vst_running=()
+              vst_pending=0
+              for vst_i in "${!vst_commands[@]}"; do
+                [ ! -e "/tmp/validation_selftest_step_${vst_i}.rc" ] || continue
+                vst_pending="$(( vst_pending + 1 ))"
+                [ ! -e "/tmp/validation_selftest_step_${vst_i}.start_ms" ] || vst_running+=("${vst_commands[${vst_i}]#*:}")
+              done
+              [ "${vst_pending}" -gt 0 ] || break
+              vst_beat_ms="$(vst_now_ms || true)"
+              vst_beat_elapsed_ms=0
+              case "${vst_beat_ms}" in
+                ''|*[!0-9]*) ;;
+                *) [ "${vst_step_start_ms}" = "0" ] || vst_beat_elapsed_ms="$((10#${vst_beat_ms} - 10#${vst_step_start_ms}))" ;;
+              esac
+              # A clock that steps backwards reads as 0, never a negative value.
+              [ "${vst_beat_elapsed_ms}" -ge 0 ] || vst_beat_elapsed_ms=0
+              vst_running_csv="$(IFS=,; echo "${vst_running[*]}")"
+              echo "CI_SUBTEST_HEARTBEAT running=${vst_running_csv:-none} elapsed_ms=${vst_beat_elapsed_ms}"
+            done
+          ) &
+          vst_heartbeat_pid="$!"
+          # The trap never calls exit, so the step keeps its own exit status.
+          trap 'kill "${vst_heartbeat_pid}" 2>/dev/null || true; wait "${vst_heartbeat_pid}" 2>/dev/null || true' EXIT
+          # Reap every lane before judging any command, so none is left orphaned.
+          for vst_pid in "${vst_pids[@]}"; do
+            wait "${vst_pid}" || true
+          done
+          vst_failed=()
+          vst_failed_ids=()
+          for vst_i in "${!vst_commands[@]}"; do
+            vst_path="${vst_commands[${vst_i}]#*:}"
+            vst_stem="/tmp/validation_selftest_step_${vst_i}"
+            # A missing or non-numeric exit code counts as a failure.
+            vst_rc="$(cat "${vst_stem}.rc" 2>/dev/null || echo 1)"
+            case "${vst_rc}" in
+              ''|*[!0-9]*) vst_rc=1 ;;
+            esac
+            # Timing is telemetry only: a missing or non-numeric start time gives 0;
+            # a missing or non-numeric end time is replaced by the current clock.
+            vst_start_ms="$(cat "${vst_stem}.start_ms" 2>/dev/null || true)"
+            vst_end_ms="$(cat "${vst_stem}.end_ms" 2>/dev/null || true)"
+            case "${vst_end_ms}" in
+              ''|*[!0-9]*) vst_end_ms="$(vst_now_ms || true)" ;;
+            esac
+            vst_elapsed_ms=0
+            case "${vst_start_ms}:${vst_end_ms}" in
+              :*|*:|*[!0-9:]*) ;;
+              *) vst_elapsed_ms="$((10#${vst_end_ms} - 10#${vst_start_ms}))" ;;
+            esac
+            # As in the heartbeat, a clock that steps backwards reads as 0.
+            [ "${vst_elapsed_ms}" -ge 0 ] || vst_elapsed_ms=0
+            echo "CI_SUBTEST_END subtest=${vst_path} elapsed_ms=${vst_elapsed_ms} rc=${vst_rc}"
+            echo "::group::validation self-test module ${vst_path}"
+            # "| " prefix: PR-controlled test output cannot act as a workflow command.
+            { cat "${vst_stem}.log" 2>/dev/null || true; } | sed 's/^/| /'
+            echo "::endgroup::"
+            if [ "${vst_rc}" != "0" ]; then
+              vst_failed+=("${vst_path}")
+              vst_failed_ids+=("${vst_i}")
+            fi
+          done
+          # Repeat failing modules' tails outside the collapsed groups. Each line
+          # gets a "| " prefix so log text cannot act as a workflow command.
+          for vst_j in "${!vst_failed[@]}"; do
+            echo "--- validation self-test module ${vst_failed[${vst_j}]} failed; last 40 log lines:"
+            { tail -n 40 "/tmp/validation_selftest_step_${vst_failed_ids[${vst_j}]}.log" 2>/dev/null || true; } | sed 's/^/| /'
+          done
+          if [ "${#vst_failed[@]}" -gt 0 ]; then
+            echo "::error::validation self-test modules failed: ${vst_failed[*]}"
+            exit 1
+          fi
 
   tests-sandbox-python:
     # The tests that cover every in-container Python entry point, run inside
