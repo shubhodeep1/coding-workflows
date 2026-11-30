@@ -190,7 +190,7 @@ else
       MSG="$(printf 'PR review blocked — judge could not query head check-runs\nStall recovery will retry automatically')"
       JUDGE_ALERT_LEVEL="DEBUG" ;;
     blocking_check_runs)
-      MSG="$(printf 'PR review blocked — merge_with_followup approved but required check-runs on the head have not completed successfully\nThe PR comment says whether they are still running or already failed')"
+      MSG="$(printf 'PR review blocked — merge_with_followup approved but required check-runs on the head have not completed successfully\nSee the PR comment for details')"
       # #10368: this reason also covers required check-runs that already
       # failed (judge_blocking_checks_settled=true); the PR comment names them.
       JUDGE_ALERT_LEVEL="DEBUG" ;;
