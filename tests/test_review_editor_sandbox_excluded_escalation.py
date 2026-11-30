@@ -440,7 +440,7 @@ def test_twin_withheld_with_other_edits_marks_the_committed_head(tmp_path: Path)
 	assert last_line.startswith("<!-- review-autofix-failure:v1 ") and f"head={OTHER_HEAD}" in last_line and f"reason={REASON}" in last_line
 	assert body.count("review-autofix-failure:v1") == 1
 	assert "review-autofix-clean:v1" not in body
-	assert _twin_lines(result.stdout) == [f"REVIEW_CLAUDE_TWIN_PARITY phase=summary pr=8250 head={OTHER_HEAD} withheld=1 outcome=marker"]
+	assert _twin_lines(result.stdout) == [f"REVIEW_CLAUDE_TWIN_PARITY phase=summary pr=8250 head={OTHER_HEAD} withheld=1 listed=1 outcome=marker"]
 	counted = _count(tmp_path, body, OTHER_HEAD)
 	assert counted["count"] == "1" and counted["reason"] == REASON and counted["non_retryable"] == "true"
 
@@ -452,7 +452,7 @@ def test_twin_withheld_with_nothing_committed_marks_the_reviewed_head(tmp_path: 
 	assert f"- `{TWIN_TEMPLATE}`" in body
 	last_line = body.rstrip().splitlines()[-1]
 	assert f"head={HEAD}" in last_line and f"reason={REASON}" in last_line
-	assert _twin_lines(result.stdout) == [f"REVIEW_CLAUDE_TWIN_PARITY phase=summary pr=8250 head={HEAD} withheld=1 outcome=marker"]
+	assert _twin_lines(result.stdout) == [f"REVIEW_CLAUDE_TWIN_PARITY phase=summary pr=8250 head={HEAD} withheld=1 listed=1 outcome=marker"]
 	counted = _count(tmp_path, body, HEAD)
 	assert counted["non_retryable"] == "true"
 
@@ -464,7 +464,7 @@ def test_twin_withheld_beside_8321_marker_writes_one_marker(tmp_path: Path) -> N
 	assert body.count("review-autofix-failure:v1") == 1
 	assert "review-autofix-clean:v1" not in body
 	assert f"- `{TWIN_TEMPLATE}`" in body
-	assert _twin_lines(result.stdout) == [f"REVIEW_CLAUDE_TWIN_PARITY phase=summary pr=8250 head={HEAD} withheld=1 outcome=already_marked"]
+	assert _twin_lines(result.stdout) == [f"REVIEW_CLAUDE_TWIN_PARITY phase=summary pr=8250 head={HEAD} withheld=1 listed=1 outcome=already_marked"]
 
 
 def test_twin_withheld_without_helper_still_lists_paths(tmp_path: Path) -> None:
@@ -475,8 +475,9 @@ def test_twin_withheld_without_helper_still_lists_paths(tmp_path: Path) -> None:
 	result, body, _ = _run_step(tmp_path, summary, committed=TWIN_WITHHELD_LINE, heal_py=None, extra_env={"REVIEW_CLAUDE_TWIN_WITHHELD_COUNT": "2"})
 	assert result.returncode == 0, result.stderr + result.stdout
 	assert f"- `{TWIN_TEMPLATE}`" in body and "escape" not in body
+	assert "- ... and 1 more withheld path(s) not listed" in body
 	assert "review-autofix-failure:v1" not in body
-	assert _twin_lines(result.stdout) == [f"REVIEW_CLAUDE_TWIN_PARITY phase=summary pr=8250 head={HEAD} withheld=1 outcome=marker_unavailable"]
+	assert _twin_lines(result.stdout) == [f"REVIEW_CLAUDE_TWIN_PARITY phase=summary pr=8250 head={HEAD} withheld=2 listed=1 outcome=marker_unavailable"]
 
 
 def test_no_twin_section_without_withheld_count(tmp_path: Path) -> None:
@@ -486,3 +487,15 @@ def test_no_twin_section_without_withheld_count(tmp_path: Path) -> None:
 	result, body, _ = _run_step(tmp_path, _summary(status="edited", changes="- updated README.md"), committed="- README.md\n", extra_env={"DID_COMMIT": "true"})
 	assert result.returncode == 0, result.stderr + result.stdout
 	assert "Withheld template edits" not in body and _twin_lines(result.stdout) == []
+
+
+def test_twin_withheld_count_without_list_file_still_marks(tmp_path: Path) -> None:
+	"""The marker follows REVIEW_CLAUDE_TWIN_WITHHELD_COUNT, not the display filters."""
+	summary = _summary(status="edited", changes="- updated the hook template")
+	result, body, _ = _run_step(tmp_path, summary, committed=TWIN_WITHHELD_LINE, extra_env={"REVIEW_CLAUDE_TWIN_WITHHELD_COUNT": "1"})
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert "Withheld template edits" in body and "- ... and 1 more withheld path(s) not listed" in body
+	last_line = body.rstrip().splitlines()[-1]
+	assert f"head={HEAD}" in last_line and f"reason={REASON}" in last_line
+	assert "review-autofix-clean:v1" not in body
+	assert _twin_lines(result.stdout) == [f"REVIEW_CLAUDE_TWIN_PARITY phase=summary pr=8250 head={HEAD} withheld=1 listed=0 outcome=marker"]

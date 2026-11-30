@@ -251,3 +251,44 @@ def test_commit_step_wires_the_base_sha_and_default_on_switch() -> None:
 def test_support_bundle_stages_the_helper_as_optional() -> None:
 	text = STAGE_SCRIPT.read_text(encoding="utf-8")
 	assert 'OPTIONAL_BOOTSTRAP_SCRIPTS="${OPTIONAL_BOOTSTRAP_SCRIPTS} sync_claude_live_copies.py"' in text
+
+
+def test_dotted_file_name_is_withheld_not_skipped(tmp_path: Path) -> None:
+	"""`..` inside a name (not a path component) is valid in both the helper and the shell loop."""
+	root, base = _repo(tmp_path)
+	dotted = "hooks/a..b.py"
+	_write(root, f"workflow-templates/.claude/{dotted}", "d1\n")
+	_write(root, f".claude/{dotted}", "d1\n")
+	_git(root, "add", "-A")
+	_git(root, "commit", "-q", "-m", "PR adds a dotted twin pair")
+	_write(root, f"workflow-templates/.claude/{dotted}", "d2 editor\n")
+	result, env, committed = _run_commit(tmp_path, root, base)
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert (root / f"workflow-templates/.claude/{dotted}").read_text(encoding="utf-8") == "d1\n"
+	assert committed.strip() == WITHHELD_LINE
+	assert env["REVIEW_CLAUDE_TWIN_WITHHELD_COUNT"] == "1"
+	assert "outcome=invalid_path" not in result.stdout
+
+
+def test_restore_failure_fails_closed(tmp_path: Path) -> None:
+	"""A path the helper withholds is never committed when it cannot be restored."""
+	root, base = _repo(tmp_path)
+	reviewed = _git(root, "rev-parse", "HEAD")
+	_write(root, TEMPLATE, "v3 editor\n")
+	# An exported bash function (no executable wrapper, so a noexec TMPDIR
+	# still works) makes only `git restore` fail inside the commit step.
+	failing_restore = '() { if [ "$1" = "restore" ]; then return 1; fi; command git "$@"; }'
+	result, env, _ = _run_commit(tmp_path, root, base, extra_env={"BASH_FUNC_git%%": failing_restore})
+	assert result.returncode != 0
+	assert f"REVIEW_CLAUDE_TWIN_PARITY phase=commit pr=10252 outcome=restore_failed path={TEMPLATE}" in result.stdout
+	assert _commit_lines(result.stdout)[-1] == "REVIEW_CLAUDE_TWIN_PARITY phase=commit pr=10252 outcome=error withheld=0 reason=restore_failed"
+	assert _git(root, "rev-parse", "HEAD") == reviewed
+
+
+def test_withheld_edit_holds_auto_merge_and_ready_label() -> None:
+	text = WORKFLOW.read_text(encoding="utf-8")
+	for name in ("Enable auto-merge on PR", "Mark linked issues ready to merge"):
+		start = text.index(f"      - name: {name}\n")
+		step = text[start:text.index("\n      - name: ", start + 1)]
+		if_line = next(line for line in step.splitlines() if line.startswith("        if: "))
+		assert "(env.REVIEW_CLAUDE_TWIN_WITHHELD_COUNT || '0') == '0'" in if_line, name

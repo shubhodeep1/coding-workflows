@@ -443,9 +443,12 @@ case "${claude_twin_count}" in
   ''|*[!0-9]*) claude_twin_count=0 ;;
 esac
 claude_twin_file="${RUNTIME_DIR:-}/review_claude_twin_withheld.txt"
-if [ "${claude_twin_count}" -gt 0 ] && [ -n "${RUNTIME_DIR:-}" ] && [ -f "${claude_twin_file}" ] && [ ! -L "${claude_twin_file}" ]; then
+# The marker follows the authoritative count; listing a path is display only,
+# so a path the filters below drop (or a missing list file) never drops it.
+if [ "${claude_twin_count}" -gt 0 ]; then
   claude_twin_lines=""
   claude_twin_listed=0
+  [ -n "${RUNTIME_DIR:-}" ] && [ -f "${claude_twin_file}" ] && [ ! -L "${claude_twin_file}" ] || claude_twin_file="/dev/null"
   while IFS= read -r claude_twin_path; do
     [ "${claude_twin_listed}" -lt 20 ] || break
     case "${claude_twin_path}" in
@@ -453,7 +456,7 @@ if [ "${claude_twin_count}" -gt 0 ] && [ -n "${RUNTIME_DIR:-}" ] && [ -f "${clau
       *) continue ;;
     esac
     case "${claude_twin_path}" in
-      *..*|*'`'*|*'\'*) continue ;;
+      ..|../*|*/../*|*/..|*'`'*|*'\'*) continue ;;
     esac
     if printf '%s' "${claude_twin_path}" | LC_ALL=C grep -q '[^[:print:]]'; then
       continue
@@ -461,32 +464,33 @@ if [ "${claude_twin_count}" -gt 0 ] && [ -n "${RUNTIME_DIR:-}" ] && [ -f "${clau
     claude_twin_lines+=$'\n'"- \`${claude_twin_path}\` → \`.claude/${claude_twin_path#workflow-templates/.claude/}\`"
     claude_twin_listed=$((claude_twin_listed + 1))
   done < <(head -n 200 "${claude_twin_file}" 2>/dev/null || true)
-  if [ "${claude_twin_listed}" -gt 0 ]; then
-    claude_twin_section=$'\n\n'"Withheld template edits (live twin cannot follow from the review sandbox):${claude_twin_lines}"$'\n\n'"The review editor cannot write \`.claude/**\`, so these template edits were restored to the reviewed head to keep each twin pair identical; sync the live twin by hand or through a fix-up."
-    claude_twin_head="$(printf '%s' "${AUTOFIX_FAILURE_HEAD_SHA:-}" | tr 'A-F' 'a-f')"
-    claude_twin_committed_head="$(printf '%s' "${REVIEW_CLAUDE_TWIN_COMMITTED_HEAD:-}" | tr 'A-F' 'a-f')"
-    if [ "${DID_COMMIT:-}" = "true" ] && [[ "${claude_twin_committed_head}" =~ ^[0-9a-f]{40}$ ]]; then
-      claude_twin_head="${claude_twin_committed_head}"
-    fi
-    [[ "${claude_twin_head}" =~ ^[0-9a-f]{40}$ ]] || claude_twin_head=""
-    claude_twin_outcome="marker_unavailable"
-    if [ -n "${sandbox_excluded_marker_suffix}" ]; then
-      claude_twin_outcome="already_marked"
-    elif [ -n "${claude_twin_head}" ] && [ -n "${AUTOFIX_FAILURE_HEAL_PY:-}" ] && [ -f "${AUTOFIX_FAILURE_HEAL_PY}" ]; then
-      claude_twin_marker_line="$(PYTHONDONTWRITEBYTECODE=1 python3 "${AUTOFIX_FAILURE_HEAL_PY}" autofix-failure-fingerprint \
-        --failure-reason review_editor_sandbox_path_excluded \
-        --head-sha "${claude_twin_head}" \
-        --support-sha "${REVIEW_SUPPORT_SHA:-}" \
-        --run-id "${GITHUB_RUN_ID:-}" 2>/dev/null | sed -n 's/^marker=//p' | head -n 1 || true)"
-      if [ -n "${claude_twin_marker_line}" ]; then
-        claude_twin_marker_suffix=$'\n\n'"${claude_twin_marker_line}"
-        claude_twin_outcome="marker"
-      fi
-    fi
-    claude_twin_pr="${PR_NUMBER:-}"
-    [[ "${claude_twin_pr}" =~ ^[0-9]+$ ]] || claude_twin_pr="unknown"
-    echo "REVIEW_CLAUDE_TWIN_PARITY phase=summary pr=${claude_twin_pr} head=${claude_twin_head:-unknown} withheld=${claude_twin_listed} outcome=${claude_twin_outcome}"
+  if [ "${claude_twin_count}" -gt "${claude_twin_listed}" ]; then
+    claude_twin_lines+=$'\n'"- ... and $((claude_twin_count - claude_twin_listed)) more withheld path(s) not listed (see the REVIEW_CLAUDE_TWIN_PARITY phase=commit log lines)"
   fi
+  claude_twin_section=$'\n\n'"Withheld template edits (live twin cannot follow from the review sandbox):${claude_twin_lines}"$'\n\n'"The review editor cannot write \`.claude/**\`, so these template edits were restored to the reviewed head to keep each twin pair identical; sync the live twin by hand or through a fix-up."
+  claude_twin_head="$(printf '%s' "${AUTOFIX_FAILURE_HEAD_SHA:-}" | tr 'A-F' 'a-f')"
+  claude_twin_committed_head="$(printf '%s' "${REVIEW_CLAUDE_TWIN_COMMITTED_HEAD:-}" | tr 'A-F' 'a-f')"
+  if [ "${DID_COMMIT:-}" = "true" ] && [[ "${claude_twin_committed_head}" =~ ^[0-9a-f]{40}$ ]]; then
+    claude_twin_head="${claude_twin_committed_head}"
+  fi
+  [[ "${claude_twin_head}" =~ ^[0-9a-f]{40}$ ]] || claude_twin_head=""
+  claude_twin_outcome="marker_unavailable"
+  if [ -n "${sandbox_excluded_marker_suffix}" ]; then
+    claude_twin_outcome="already_marked"
+  elif [ -n "${claude_twin_head}" ] && [ -n "${AUTOFIX_FAILURE_HEAL_PY:-}" ] && [ -f "${AUTOFIX_FAILURE_HEAL_PY}" ]; then
+    claude_twin_marker_line="$(PYTHONDONTWRITEBYTECODE=1 python3 "${AUTOFIX_FAILURE_HEAL_PY}" autofix-failure-fingerprint \
+      --failure-reason review_editor_sandbox_path_excluded \
+      --head-sha "${claude_twin_head}" \
+      --support-sha "${REVIEW_SUPPORT_SHA:-}" \
+      --run-id "${GITHUB_RUN_ID:-}" 2>/dev/null | sed -n 's/^marker=//p' | head -n 1 || true)"
+    if [ -n "${claude_twin_marker_line}" ]; then
+      claude_twin_marker_suffix=$'\n\n'"${claude_twin_marker_line}"
+      claude_twin_outcome="marker"
+    fi
+  fi
+  claude_twin_pr="${PR_NUMBER:-}"
+  [[ "${claude_twin_pr}" =~ ^[0-9]+$ ]] || claude_twin_pr="unknown"
+  echo "REVIEW_CLAUDE_TWIN_PARITY phase=summary pr=${claude_twin_pr} head=${claude_twin_head:-unknown} withheld=${claude_twin_count} listed=${claude_twin_listed} outcome=${claude_twin_outcome}"
 fi
 
 # Clean same-head marker (#8952). A full review whose real editor summary
@@ -524,8 +528,9 @@ if [ "${editor_summary_is_real}" = "1" ]; then
 fi
 if [ "${editor_summary_is_real}" != "1" ]; then
   clean_marker_reason="fallback"
-elif [ -n "${claude_twin_marker_suffix}" ]; then
-  # Issue #10386: a withheld twin-parity edit is a sandbox-excluded finding.
+elif [ -n "${claude_twin_section}" ]; then
+  # Issue #10386: a withheld twin-parity edit is a sandbox-excluded finding,
+  # with or without its marker.
   clean_marker_reason="sandbox_excluded"
 elif [ "${clean_marker_status}" != "not-edited" ]; then
   clean_marker_reason="not_not_edited"

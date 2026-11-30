@@ -4071,7 +4071,10 @@ push lands (or the reviewed head when nothing was committed), so the next
 dispatch's identical-failure cap orders the fix-up in the same round. A live
 twin that is absent, already differed, or that the PR did not change (the
 #8405 pending-sync case) is committed as before. A missing helper, base SHA or
-any helper error also commits as before. Switch:
+any helper error also commits as before; a listed template that cannot be
+restored fails the commit step instead of pushing the drift. While an edit is
+withheld, the run does not enable auto-merge or mark linked issues ready to
+merge. Switch:
 `REVIEW_CLAUDE_TWIN_PARITY_GUARD_ENABLED` (default `true`).
 
 ### Enabling auto-merge
