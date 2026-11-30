@@ -6899,7 +6899,8 @@ $(printf '%s\n' "${unique_notes}" | sed 's/^/- /')"
 # between ticks). CHECK_TRIAGE_RESOLVED_GATE_ENABLED=false turns it off.
 # On ticks with no tracking issue the full poller does not run, so the
 # STANDALONE_RECOVERY_SWEEP_ONLY branch calls `close_merged_issues_sweep
-# triage_only`: only the ai:check-triage list call is made (no ai:merged /
+# triage_only`: only the ai:check-triage list call (plus the reissued_ai_closed
+# list, issue #10381) is made (no ai:merged /
 # ai:ready-to-merge lists) and only issues in this tick's gate window are
 # processed (timeline read, merged-candidate rules, then the gate pass). That
 # mode returns before any call (reason=triage_only_disabled) when
@@ -6915,10 +6916,21 @@ $(printf '%s\n' "${unique_notes}" | sed 's/^/- /')"
 #       (label contract) before closing; a label failure warns
 #       backfill_ai_merged_failed and still closes.
 #
+# Fourth origin class (issue #10381):
+#   - reissued_ai_closed: open issue carrying ai:closed whose review-blocked
+#       close_and_reissue replacement exists (_close_sweep_reissued_ai_closed);
+#       closed as "not planned". Runs in both modes (after the triage_only
+#       kill-switch return) while CLOSE_SWEEP_REISSUED_AI_CLOSED_ENABLED is not
+#       false, so triage_only mode also makes its one ai:closed list call. On
+#       idle ticks the triage_only_disabled return (gate off or a zero per-tick
+#       cap) also skips it; full ticks still run it.
+#
 # Gated by ENABLE_CLOSE_MERGED_ISSUES (default true).
 #
 # API hygiene (CLAUDE.md §15): up to 3 `gh issue list` calls per sweep
-# (one per label class) regardless of N issues. Per-issue cost is the
+# (one per label class) regardless of N issues, plus one ai:closed list for
+# the reissued_ai_closed origin (budget documented on
+# _close_sweep_reissued_ai_closed). Per-issue cost is the
 # existing single _issue_timeline_with_cross_refs_json call (GraphQL-first
 # with fail-open REST fallback) plus, in the ready_label-origin merged-PR
 # case, one `gh issue edit` to backfill ai:merged before close. For an
@@ -6951,6 +6963,11 @@ close_merged_issues_sweep() {
   echo "========================================"
   echo "Close merged issues sweep"
   echo "========================================"
+
+  # Issue #10381: stale review-blocked reissue sources (open + ai:closed).
+  # Runs in both modes, before the candidate lists, so it is not skipped by
+  # the `count -eq 0` return below.
+  _close_sweep_reissued_ai_closed || true
 
   local merged_json='[]' ready_json='[]'
   if [ "${_sweep_mode}" != "triage_only" ]; then
@@ -21745,19 +21762,46 @@ STANDALONE_STATE_MARKER_CLOSE="AI_STANDALONE_STALL_STATE_V1 -->"
 # GitHub API just to re-parse the same data, which was previously a
 # significant contributor to rate-limit pressure during standalone stall
 # recovery sweeps.
+#
+# Security (#9718): any commenter can post a body carrying the marker, so a
+# state comment counts only when its author is the pipeline's own login
+# (UNBLOCK_TRUSTED_LOGIN, the GH_PAT user that write_standalone_state_json
+# posts as), the same author filter extract_latest_valid_orchestrator_state
+# applies to ORCHESTRATOR_STATE_V1. The login is read from the global, so a
+# caller in a $(...) subshell does not repeat the `user` lookup; resolve it in
+# the parent shell first (run_standalone_stall_recovery does). An empty login
+# trusts no comment (fail closed): the parsers then return the default state
+# and no comment id.
+_standalone_state_trusted_login() {
+  if [ -z "${UNBLOCK_TRUSTED_LOGIN:-}" ] && [ "${UNBLOCK_TRUSTED_LOGIN_STATE:-unset}" = "unset" ]; then
+    unblock_trusted_login >/dev/null 2>&1 || true
+  fi
+  printf '%s' "${UNBLOCK_TRUSTED_LOGIN:-}"
+}
+
 _extract_standalone_state_comment_id_from_comments() {
   local comments_json="$1"
+  local _std_state_login
+  _std_state_login="$(_standalone_state_trusted_login)"
+  [ -n "${_std_state_login}" ] || return 0
   printf '%s' "${comments_json:-[]}" \
-    | jq -r --arg marker "${STANDALONE_STATE_MARKER_OPEN}" '(. // []) | [.[] | select((.body // "") | contains($marker))] | max_by(.created_at // "") | .id // ""' \
+    | jq -r --arg marker "${STANDALONE_STATE_MARKER_OPEN}" --arg login "${_std_state_login}" '(. // []) | [.[] | select(((.user.login // "") == $login) and ((.body // "") | contains($marker)))] | max_by(.created_at // "") | .id // ""' \
     2>/dev/null || true
 }
 
 _extract_standalone_state_json_from_comments() {
   local comments_json="$1"
   local state_raw
-  state_raw="$(printf '%s' "${comments_json:-[]}" \
-    | jq -r --arg marker "${STANDALONE_STATE_MARKER_OPEN}" '(. // []) | [.[] | select((.body // "") | contains($marker))] | max_by(.created_at // "") | .body // ""' \
-    2>/dev/null || echo "")"
+  local _std_state_login
+  # Security (#9718): only the pipeline's own state comments count; see
+  # _standalone_state_trusted_login above. Empty login: default state.
+  _std_state_login="$(_standalone_state_trusted_login)"
+  state_raw=""
+  if [ -n "${_std_state_login}" ]; then
+    state_raw="$(printf '%s' "${comments_json:-[]}" \
+      | jq -r --arg marker "${STANDALONE_STATE_MARKER_OPEN}" --arg login "${_std_state_login}" '(. // []) | [.[] | select(((.user.login // "") == $login) and ((.body // "") | contains($marker)))] | max_by(.created_at // "") | .body // ""' \
+      2>/dev/null || echo "")"
+  fi
 
   if [ -z "${state_raw}" ] || [ "${state_raw}" = "null" ]; then
     echo '{"schema_version":1,"last_seen_phase":"","status_since_ts":0,"stall_recovery_count":0,"phase_attempts":{},"conflict_override_count":{},"judge_escalate_streak":{},"failure_fingerprints":[]}'
@@ -25990,6 +26034,8 @@ invoke_stall_judge() {
   local target_pr=""
   local pr_state=""
   local pr_mergeable=""
+  local pr_merged=""
+  local pr_merged_at=""
   local head_ref=""
   local base_ref=""
   local head_sha=""
@@ -26004,6 +26050,16 @@ invoke_stall_judge() {
       linked_pr_json="$(_fetch_pr_json "${linked_pr}")"
     fi
     pr_state="$(_jq_field "${linked_pr_json}" '.state' 'open|closed|merged')"
+    # Issue #9482: REST `.state` is `closed` for a merged PR, so the judge
+    # could not tell a merged PR from an abandoned one. Read the merge
+    # signal from the payload already in hand (no extra API call).
+    pr_merged="$(_jq_field "${linked_pr_json}" '.merged' 'true|false')"
+    pr_merged_at="$(_jq_field "${linked_pr_json}" '.merged_at')"
+    # `.merged` is authoritative when present; merged_at only fills in when
+    # the payload lacks a boolean merged field.
+    if [ "${pr_merged}" = "true" ] || { [ -z "${pr_merged}" ] && [ -n "${pr_merged_at}" ]; }; then
+      pr_state="merged"
+    fi
     pr_mergeable="$(_jq_field "${linked_pr_json}" '.mergeable' 'true|false')"
     head_ref="$(_jq_field "${linked_pr_json}" '.head.ref')"
     base_ref="$(_jq_field "${linked_pr_json}" '.base.ref')"
@@ -26204,6 +26260,8 @@ invoke_stall_judge() {
     --arg target_pr "${target_pr}" \
     --arg pr_state "${pr_state}" \
     --arg pr_mergeable "${pr_mergeable}" \
+    --arg pr_merged "${pr_merged}" \
+    --arg pr_merged_at "${pr_merged_at}" \
     --arg head_ref "${head_ref}" \
     --arg base_ref "${base_ref}" \
     --argjson workflow_outcomes "${workflow_outcomes}" \
@@ -26222,6 +26280,8 @@ invoke_stall_judge() {
         number: (if $target_pr == "" then null else ($target_pr | tonumber) end),
         state: (if $pr_state == "" then null else $pr_state end),
         mergeable: (if $pr_mergeable == "" then null else ($pr_mergeable == "true") end),
+        merged: (if $pr_merged == "" then null else ($pr_merged == "true") end),
+        merged_at: (if $pr_merged_at == "" then null else $pr_merged_at end),
         head_ref: (if $head_ref == "" then null else $head_ref end),
         base_ref: (if $base_ref == "" then null else $base_ref end)
       },
@@ -26248,6 +26308,8 @@ invoke_stall_judge() {
       --arg target_pr "${target_pr}" \
       --arg pr_state "${pr_state}" \
       --arg pr_mergeable "${pr_mergeable}" \
+      --arg pr_merged "${pr_merged}" \
+      --arg pr_merged_at "${pr_merged_at}" \
       --arg head_ref "${head_ref}" \
       --arg base_ref "${base_ref}" \
       --arg linked_pr_source "${linked_pr_source}" \
@@ -26262,6 +26324,8 @@ invoke_stall_judge() {
           number: (if $target_pr == "" then null else ($target_pr | tonumber? // null) end),
           state: (if $pr_state == "" then null else $pr_state end),
           mergeable: (if $pr_mergeable == "" then null else ($pr_mergeable == "true") end),
+          merged: (if $pr_merged == "" then null else ($pr_merged == "true") end),
+          merged_at: (if $pr_merged_at == "" then null else $pr_merged_at end),
           head_ref: (if $head_ref == "" then null else $head_ref end),
           base_ref: (if $base_ref == "" then null else $base_ref end)
         },
@@ -26527,6 +26591,21 @@ invoke_stall_judge() {
       && _stall_judge_linked_pr_keeps_escalation "${issue_num}" "${linked_pr_json}" "${_keep_escalation_managed}" "${_keep_escalation_declared}"; then
     effective_action="escalate_human"
     echo "STALL_RECOVERY issue=${issue_num} reason=judge_escalate_kept linked_pr=${_STALL_KEEP_ESCALATION_REASON} pr=${target_pr:-none} base=$(_close_sweep_log_ref "${_STALL_KEEP_ESCALATION_BASE}" "unknown") phase=${phase}"
+  # Issue #9482: normalising escalate_human to attempt_merge is a guaranteed
+  # no-op when the linked PR is already closed or merged, so the issue would
+  # loop forever. Keep the judge's escalation in that case. An empty
+  # pr_state (fetch failure) is inconclusive and keeps the normalisation.
+  # The #9481 branch above already keeps every closed-unmerged PR and every
+  # PR merged into a non-target base, whoever authored it, so this elif in
+  # practice adds the PR merged into a target base. target_pr is only the
+  # last cross-reference, so require it to be the issue's implementation PR
+  # (payload already in hand, no API call) before keeping on that basis
+  # (#3816 / #3828 mis-target).
+  elif [ "${judge_action}" = "escalate_human" ] && [ "${effective_action}" = "attempt_merge" ] && \
+     [[ "${target_pr}" =~ ^[0-9]+$ ]] && { [ "${pr_state}" = "closed" ] || [ "${pr_state}" = "merged" ]; } && \
+     _pr_json_is_issue_implementation_pr "${issue_num}" "${linked_pr_json}"; then
+    effective_action="escalate_human"
+    echo "::notice::Stall judge action 'escalate_human' kept for issue #${issue_num}: linked PR #${target_pr} is ${pr_state}, so 'attempt_merge' cannot act (head=${head_ref:-unknown})."
   fi
   # Issue #10149: a review run of the PR's current head is waiting for a
   # runner, so escalating or closing the PR now would act on a review that
@@ -28331,6 +28410,9 @@ _reconcile_merged_pr_issue() {
 _STALL_STANDALONE_DEFAULT_BRANCH=""
 # Set once the lookup ran, so a failed read is not repeated per candidate.
 _STALL_STANDALONE_DEFAULT_BRANCH_TRIED=false
+# Issue #9482: set to true when the reconcile printed its own STALL_SKIP line,
+# so the caller does not log a second STALL_SKIP for the same skip.
+_STALL_STANDALONE_NT_SKIP_LOGGED=false
 # _stall_standalone_default_branch_resolve — fill _STALL_STANDALONE_DEFAULT_BRANCH
 # once per poller process (CWS_DEFAULT_BRANCH, else one memoized repos/<repo>
 # read). Shared by _reconcile_standalone_merged_pr_issue and the stall judge's
@@ -28398,6 +28480,7 @@ _reconcile_standalone_merged_pr_issue() {
   local issue_json_file="$6"
   local labels_json="${7:-[]}"
   local _stall_nt_base _stall_nt_body _stall_nt_declared _stall_nt_managed _stall_nt_pr_json
+  _STALL_STANDALONE_NT_SKIP_LOGGED=false
 
   _stall_nt_base="$(printf '%s' "${linked_json}" | jq -r '(.base_ref // .base.ref // "") | strings' 2>/dev/null | tr -d '\r\n' || echo "")"
   if [ -z "${_stall_nt_base}" ]; then
@@ -28430,6 +28513,7 @@ _reconcile_standalone_merged_pr_issue() {
     return 0
   fi
 
+  _STALL_STANDALONE_NT_SKIP_LOGGED=true
   echo "STALL_SKIP issue=${issue_num} reason=merged_non_target_base pr=${pr_num} base=$(_close_sweep_log_ref "${_stall_nt_base}" "unknown") declared=$(_close_sweep_log_ref "${_stall_nt_declared}" "none") phase=${phase} action=${action}"
   if printf '%s' "${labels_json}" | jq -e 'index("ai:check-triage") != null' >/dev/null 2>&1; then
     _stall_check_triage_resolution_gate "${issue_num}" "${pr_num}"
@@ -28713,6 +28797,179 @@ The PR this issue was filed for, #${_CT_GATE_PR}, was closed without merging, so
   rm -f "${_ctg_err_file}"
   echo "::warning::CLOSE_MERGED_SWEEP issue=${issue_num} triage_rule=skip reason=close_failed pr=${_CT_GATE_PR}"
   return 1
+}
+
+# _close_sweep_reissued_ai_closed (issue #10381)
+#
+# Backstop for the review workflow's close_and_reissue decision
+# (scripts/review_rb_judge.sh closes a standalone source issue itself after
+# its replacement exists; this pass catches a close that failed or was never
+# attempted). An open issue carrying ai:closed is closed as "not planned"
+# when all of these hold:
+#   - it carries no ai:merged (reason=merged_label; the merged sweep owns it),
+#     ai:orchestrator-managed / ai:orchestrator-tracking (reason=wave_issue;
+#     wave accounting and successor adoption stay with the poller), and no
+#     in-flight phase label ai:planning / ai:implementing / ai:clarification
+#     (reason=phase_active);
+#   - no pipeline run for it is active (issue_has_active_workflow over this
+#     tick's ACTIVE_WORKFLOW_ISSUES, reason=run_active), and the run list is
+#     verified (STALL_ACTIVE_SET_UNVERIFIABLE is not true and the actions-runs
+#     blob source is not "fallback"; otherwise reason=run_unverifiable);
+#   - its timeline shows no open cross-referenced PR (reason=open_linked_pr);
+#   - its timeline shows a cross-referenced replacement issue in this repo,
+#     numbered above it, authored by OWNER / MEMBER / COLLABORATOR, whose body
+#     has the exact line `- Type: review-blocked-reissue` and a line that is
+#     `- Replaces: #<n>` alone or followed by a space (reason=no_replacement
+#     otherwise). The body is untrusted text, so the author check gates it.
+# Each decision logs one `CLOSE_MERGED_SWEEP issue=<n>
+# origin=reissued_ai_closed` line; a closing summary line follows.
+# Switch: CLOSE_SWEEP_REISSUED_AI_CLOSED_ENABLED (default true; only "false",
+# any case, turns it off -> reason=disabled, no API call).
+# API calls: one `gh issue list --label ai:closed` per tick (at most 50
+# issues), plus for each issue that passes the label and active-run checks
+# one paginated issues/<n>/timeline read and, to close, one `gh issue close`
+# (with its comment). The first issue that passes the label checks may also
+# run _ensure_actions_runs_blob_has_self_run, at most once per tick
+# (_ACTIONS_RUNS_SELF_CHECK_DONE): 0 extra calls when the memoised blob is
+# live or holds the poller's own run, otherwise one forced live refetch
+# (3 REST reads, 1 on failure); on idle triage_only ticks nothing else may
+# have paid that cost. A failed list or timeline read fails open (skip,
+# retry next tick). Always returns 0.
+_close_sweep_reissued_ai_closed() {
+  local _rac_enabled _rac_list_json _rac_nums _rac_num _rac_labels _rac_reason
+  local _rac_timeline_file _rac_derived _rac_open_pr _rac_replacement _rac_comment
+  local _rac_selfcheck_ran
+  local _rac_closed=0 _rac_skipped=0
+  _rac_enabled="$(printf '%s' "${CLOSE_SWEEP_REISSUED_AI_CLOSED_ENABLED:-true}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+  if [ "${_rac_enabled}" = "false" ]; then
+    echo "CLOSE_MERGED_SWEEP origin=reissued_ai_closed outcome=skip reason=disabled"
+    return 0
+  fi
+  # §14 audit: the sweep's existing lists (ai:merged, ai:ready-to-merge,
+  # ai:check-triage) never return an issue whose only terminal label is
+  # ai:closed, and the triage_only idle-tick mode makes only the
+  # ai:check-triage list, so one ai:closed list per tick is needed.
+  if ! _rac_list_json="$(gh_retry gh issue list \
+      --repo "${GITHUB_REPOSITORY}" \
+      --state open \
+      --label "ai:closed" \
+      --json number,labels \
+      --limit 50 2>/dev/null </dev/null)" \
+      || ! printf '%s' "${_rac_list_json}" | jq -e 'type == "array"' >/dev/null 2>&1; then
+    echo "CLOSE_MERGED_SWEEP origin=reissued_ai_closed outcome=skip reason=list_failed"
+    return 0
+  fi
+  _rac_nums="$(printf '%s' "${_rac_list_json}" | jq -r '.[] | select(type == "object") | .number | select(type == "number") | tostring' 2>/dev/null || true)"
+  for _rac_num in ${_rac_nums}; do
+    [[ "${_rac_num}" =~ ^[0-9]+$ ]] || continue
+    _rac_labels="$(printf '%s' "${_rac_list_json}" | jq -c --argjson n "${_rac_num}" '
+        [.[] | select(type == "object" and .number == $n) | (.labels // [])[]
+          | if type == "object" then (.name // "") else . end | select(type == "string")]' 2>/dev/null || echo '[]')"
+    _rac_reason=""
+    _rac_open_pr=""
+    _rac_replacement=""
+    if printf '%s' "${_rac_labels}" | jq -e 'index("ai:merged") != null' >/dev/null 2>&1; then
+      _rac_reason="merged_label"
+    elif printf '%s' "${_rac_labels}" | jq -e 'index("ai:orchestrator-managed") != null or index("ai:orchestrator-tracking") != null' >/dev/null 2>&1; then
+      _rac_reason="wave_issue"
+    elif printf '%s' "${_rac_labels}" | jq -e 'index("ai:planning") != null or index("ai:implementing") != null or index("ai:clarification") != null' >/dev/null 2>&1; then
+      _rac_reason="phase_active"
+    else
+      # Same active-run source as _close_sweep_check_triage_gate.
+      # Prime the actions-runs blob in this (parent) shell first, as
+      # run_standalone_stall_recovery does: the build below runs in `$(...)`,
+      # so only a parent-shell load keeps _ACTIONS_RUNS_BLOB_SOURCE and
+      # STALL_ACTIVE_SET_UNVERIFIABLE visible to the run_unverifiable hold.
+      # Run it even when ACTIVE_WORKFLOW_ISSUES is already set: the
+      # PERSIST_BUDGET path builds that set from a cached (ttl_hit/etag_304)
+      # blob without this check. Memoized per tick, so no extra API call once
+      # it has run; when it runs here first, rebuild the set from the checked
+      # (memoized) blob.
+      _rac_selfcheck_ran="false"
+      if [ "${_ACTIONS_RUNS_SELF_CHECK_DONE:-false}" != "true" ] \
+          && declare -F _ensure_actions_runs_blob_has_self_run >/dev/null 2>&1; then
+        _ensure_actions_runs_blob_has_self_run || true
+        _rac_selfcheck_ran="true"
+      fi
+      if { [ -z "${ACTIVE_WORKFLOW_ISSUES+x}" ] || [ "${_rac_selfcheck_ran}" = "true" ]; } \
+          && declare -F build_active_issue_set >/dev/null 2>&1; then
+        ACTIVE_WORKFLOW_ISSUES="$(build_active_issue_set 2>/dev/null || true)"
+      fi
+      if [ -n "${ACTIVE_WORKFLOW_ISSUES+x}" ] && declare -F issue_has_active_workflow >/dev/null 2>&1 \
+          && issue_has_active_workflow "${_rac_num}"; then
+        _rac_reason="run_active"
+      elif [ "${STALL_ACTIVE_SET_UNVERIFIABLE:-false}" = "true" ] || [ "${_ACTIONS_RUNS_BLOB_SOURCE:-}" = "fallback" ]; then
+        # The run list was not confirmed live this tick, so an empty or stale
+        # ACTIVE_WORKFLOW_ISSUES cannot prove "no active run": hold the close
+        # until a tick with a verified run list.
+        _rac_reason="run_unverifiable"
+      fi
+    fi
+    if [ -z "${_rac_reason}" ]; then
+      _rac_timeline_file="${RUNTIME_DIR:-/tmp}/close_sweep_reissued_timeline_${_rac_num}.json"
+      rm -f "${_rac_timeline_file}"
+      # gh-loop-ok: per-issue timeline read, only for label/run-cleared ai:closed issues (list capped at 50)
+      if ! gh_retry_to_file "${_rac_timeline_file}" gh api --paginate \
+          "repos/${GITHUB_REPOSITORY}/issues/${_rac_num}/timeline?per_page=100" </dev/null \
+          || [ ! -s "${_rac_timeline_file}" ] \
+          || ! _rac_derived="$(jq -sc \
+            --arg type_marker "- Type: review-blocked-reissue" \
+            --arg replaces_prefix "- Replaces: #${_rac_num}" \
+            --arg repo_suffix "/repos/${GITHUB_REPOSITORY}" \
+            --argjson closed_issue "${_rac_num}" '
+              def body_lines: (.body // "") | split("\n") | map(rtrimstr("\r"));
+              if length == 0 or (all(.[]; type == "array") | not) then
+                error("timeline pagination output must contain JSON arrays")
+              else
+                [.[][] | select(type == "object" and .event == "cross-referenced") | .source.issue | select(type == "object")] as $src
+                | {
+                    open_pr: ([$src[]
+                      | select(.pull_request != null)
+                      | select(((.state // "") | ascii_downcase) == "open")
+                      | .number | select(type == "number")] | min),
+                    replacement: ([$src[]
+                      | select(.pull_request == null)
+                      | select((.number | type) == "number" and .number > $closed_issue)
+                      | select(((.repository_url // "") | ascii_downcase | endswith($repo_suffix | ascii_downcase)))
+                      | select(((.author_association // "") | ascii_upcase) as $a | ["OWNER", "MEMBER", "COLLABORATOR"] | index($a) != null)
+                      | . as $issue
+                      | ($issue | body_lines) as $lines
+                      | select(($lines | index($type_marker)) != null)
+                      | select(any($lines[]; . == $replaces_prefix or startswith($replaces_prefix + " ")))
+                      | $issue.number] | max)
+                  }
+              end
+            ' "${_rac_timeline_file}" 2>/dev/null)"; then
+        _rac_reason="timeline_unreadable"
+      else
+        _rac_open_pr="$(printf '%s' "${_rac_derived}" | jq -r '.open_pr // empty' 2>/dev/null || echo "")"
+        _rac_replacement="$(printf '%s' "${_rac_derived}" | jq -r '.replacement // empty' 2>/dev/null || echo "")"
+        if [ -n "${_rac_open_pr}" ]; then
+          _rac_reason="open_linked_pr pr=${_rac_open_pr}"
+        elif ! [[ "${_rac_replacement}" =~ ^[0-9]+$ ]]; then
+          _rac_reason="no_replacement"
+        fi
+      fi
+      rm -f "${_rac_timeline_file}"
+    fi
+    if [ -n "${_rac_reason}" ]; then
+      echo "CLOSE_MERGED_SWEEP issue=${_rac_num} origin=reissued_ai_closed status=skip reason=${_rac_reason}"
+      _rac_skipped=$((_rac_skipped + 1))
+      continue
+    fi
+    # No auto-close keyword before any issue reference (unattended §21).
+    _rac_comment="Replacement issue #${_rac_replacement} carries the remaining work (Refs #${_rac_replacement}). Marked not planned automatically by the orchestrator poller (close_merged_issues_sweep)."
+    # gh-loop-ok: write; one close per verified stale issue, no batch endpoint exists
+    if gh_retry gh issue close "${_rac_num}" --repo "${GITHUB_REPOSITORY}" --reason "not planned" --comment "${_rac_comment}" >/dev/null 2>&1 </dev/null; then
+      echo "CLOSE_MERGED_SWEEP issue=${_rac_num} origin=reissued_ai_closed replacement=${_rac_replacement} status=closed reason=reissued_replacement"
+      _rac_closed=$((_rac_closed + 1))
+    else
+      echo "::warning::CLOSE_MERGED_SWEEP issue=${_rac_num} origin=reissued_ai_closed replacement=${_rac_replacement} status=skip reason=close_failed"
+      _rac_skipped=$((_rac_skipped + 1))
+    fi
+  done
+  echo "CLOSE_MERGED_SWEEP origin=reissued_ai_closed closed=${_rac_closed} skipped=${_rac_skipped}"
+  return 0
 }
 
 # ---------------------------------------------------------------
@@ -30832,9 +31089,21 @@ run_standalone_stall_recovery() {
   local _pr_dependency_reason
   local _pr_dependency_login
   local _pr_dependency_comments_complete
+  # Issue #9482: implementation PR resolved by the merged-guard fallback,
+  # reused by attempt_merge so the tick does not fetch it twice.
+  local _std_prefetched_impl_pr_num=""
+  local _std_prefetched_impl_pr_json=""
+  # Failure reason when that fallback ran and missed; attempt_merge reuses it
+  # instead of repeating the same discovery in the same tick.
+  local _std_prefetched_impl_pr_miss_reason=""
 
   for ((c_idx=0; c_idx<c_count; c_idx++)); do
     issue_num="$(echo "${candidates}" | jq -r ".[${c_idx}].number")"
+    _std_prefetched_impl_pr_num=""
+    _std_prefetched_impl_pr_json=""
+    _std_prefetched_impl_pr_miss_reason=""
+    # Issue #9482: per-candidate reset so a stale true never leaks across issues.
+    _STALL_STANDALONE_NT_SKIP_LOGGED=false
     [ -n "${issue_num}" ] || continue
 
     if [ -n "${orchestrator_managed_set}" ] && echo "${orchestrator_managed_set}" | grep -qxF "${issue_num}"; then
@@ -31142,6 +31411,16 @@ PY
       continue
     fi
 
+    # Security (#9718): the state comment is trusted only from the pipeline's
+    # own login. Resolve it here, in this shell, so the cached value reaches
+    # the parsers' subshells. Without it no state comment can be verified, and
+    # recovering from a default state would post a fresh state comment every
+    # tick, so skip the candidate (fail closed; counters untouched).
+    unblock_trusted_login >/dev/null 2>&1 || true
+    if [ -z "${UNBLOCK_TRUSTED_LOGIN:-}" ]; then
+      echo "::warning::STANDALONE_STATE_AUTHOR_FILTER issue=${issue_num} outcome=identity_unavailable action=skip" >&2
+      continue
+    fi
     state_comment_id="$(_extract_standalone_state_comment_id_from_comments "${comments_json}")"
     state_json="$(_extract_standalone_state_json_from_comments "${comments_json}")"
 
@@ -31361,17 +31640,35 @@ PY
       # falling back to the legacy timeline/body heuristics.
       _std_linked_json="$(_single_issue_linked_pr_status_graphql "${issue_num}")"
     fi
-    if [ "${phase}" = "ai:done" ] && { [ -z "${_std_linked_json}" ] || [ "${_std_linked_json}" = "null" ] || [ "${_std_linked_json}" = "{}" ]; }; then
+    local _std_resolver_phase="false"
+    case "${phase}" in
+      # Issue #9482: a PR merged into an integration branch
+      # (orchestrator/project-*) never sets willCloseTarget, so both GraphQL
+      # lookups miss it. ai:ready-to-merge needs the same resolver fallback
+      # as ai:done, or the merged guard never fires and attempt_merge loops.
+      ai:done|ai:ready-to-merge) _std_resolver_phase="true" ;;
+    esac
+    if [ "${_std_resolver_phase}" = "true" ] && { [ -z "${_std_linked_json}" ] || [ "${_std_linked_json}" = "null" ] || [ "${_std_linked_json}" = "{}" ]; }; then
       # Batch + single-query miss: reuse the established implementation-PR
       # resolver before any stall judge, conflict dispatch, or empty commit.
+      # A resolver failure leaves _std_linked_json as it was (fail open).
       if _resolve_issue_implementation_pr "${issue_num}"; then
         _std_linked_json="$(printf '%s' "${STALL_IMPL_PR_JSON}" | jq -c '{
           number: (.number // null), state: (.state // null), merged: (.merged // false),
+          merged_at: (.merged_at // null),
           labels: [(.labels // [])[]? | if type == "object" then (.name // empty) else . end],
           head_ref: (.head.ref // null), head_sha: (.head.sha // null), base_ref: (.base.ref // null),
           mergeable: (.mergeable // null), merge_state_status: (.mergeable_state // null),
           draft: (.draft // null), title: (.title // null)
         }' 2>/dev/null || echo "null")"
+        if [[ "${STALL_IMPL_PR_NUM}" =~ ^[0-9]+$ ]]; then
+          _std_prefetched_impl_pr_num="${STALL_IMPL_PR_NUM}"
+          _std_prefetched_impl_pr_json="${STALL_IMPL_PR_JSON}"
+        fi
+      else
+        # Empty reason is normalised to not_implementation_pr, matching how
+        # attempt_merge treats any non-pr_fetch_failed miss.
+        _std_prefetched_impl_pr_miss_reason="${STALL_IMPL_PR_FAILURE_REASON:-not_implementation_pr}"
       fi
     fi
     if [ "${phase}" = "ai:done" ] && _linked_pr_is_merge_queued "${_std_linked_json}"; then
@@ -31391,6 +31688,10 @@ PY
     if _check_merged_pr_guard "${issue_num}" "${_std_linked_json}"; then
       echo "  [standalone-stall] Issue #${issue_num} linked PR #${STALL_MERGED_PR_NUM} is MERGED — skipping '${action}'."
       _reconcile_standalone_merged_pr_issue "${issue_num}" "${phase}" "${action}" "${STALL_MERGED_PR_NUM}" "${_std_linked_json}" "${_security_dependency_issue_file}" "${labels_json}"
+      # One STALL_SKIP per skip: the non-target-base reconcile logs its own.
+      if [ "${_STALL_STANDALONE_NT_SKIP_LOGGED}" != "true" ]; then
+        echo "STALL_SKIP issue=${issue_num} reason=linked_pr_merged pr=${STALL_MERGED_PR_NUM} phase=${phase} action=${action}"
+      fi
       if [ -z "${state_comment_id}" ] || [ "${updated_state}" != "${state_json}" ]; then
         write_standalone_state_json "${issue_num}" "${updated_state}" "${state_comment_id}"
       fi
@@ -32203,16 +32504,26 @@ STALL_EOF
         # the most destructive mis-target of all, so never resolve the merge
         # candidate from a bare mention-only cross-reference (issue #3816 /
         # PR #3828 incident — the last cross-reference was an unrelated PR).
-        if _resolve_issue_implementation_pr "${issue_num}"; then
+        local merge_pr_json=""
+        if [[ "${_std_prefetched_impl_pr_num:-}" =~ ^[0-9]+$ ]]; then
+          # Issue #9482: the merged-guard fallback already resolved (and
+          # verified) the implementation PR this tick; reuse it.
+          merge_pr="${_std_prefetched_impl_pr_num:-}"
+          merge_pr_json="${_std_prefetched_impl_pr_json:-}"
+        elif [ -n "${_std_prefetched_impl_pr_miss_reason:-}" ]; then
+          # The fallback already ran the resolver this tick and missed; reuse
+          # its failure reason rather than repeating discovery and fetches.
+          merge_pr=""
+          STALL_IMPL_PR_FAILURE_REASON="${_std_prefetched_impl_pr_miss_reason:-}"
+        elif _resolve_issue_implementation_pr "${issue_num}"; then
           merge_pr="${STALL_IMPL_PR_NUM}"
+          merge_pr_json="${STALL_IMPL_PR_JSON:-}"
         else
           merge_pr=""
         fi
         if [[ "${merge_pr}" =~ ^[0-9]+$ ]]; then
-          local merge_pr_json
           local merge_state
           local merge_mergeable
-          merge_pr_json="${STALL_IMPL_PR_JSON:-}"
           [ -n "${merge_pr_json}" ] || merge_pr_json="$(gh_retry gh api "repos/${GITHUB_REPOSITORY}/pulls/${merge_pr}" 2>/dev/null || echo "")"
           merge_state="$(printf '%s' "${merge_pr_json}" | jq -r 'if (type == "object" and .state?) then .state else empty end' 2>/dev/null | tail -n1)"
           merge_mergeable="$(printf '%s' "${merge_pr_json}" | jq -r 'if (type == "object" and (.mergeable == true or .mergeable == false)) then .mergeable else empty end' 2>/dev/null | tail -n1)"
