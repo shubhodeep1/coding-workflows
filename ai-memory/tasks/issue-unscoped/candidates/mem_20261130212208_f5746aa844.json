@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: The PR acceptance table includes tests/test_review_autofix_step_scripts_contract.py as a target; its status is unmet.\n  expected_change_site: tests/test_review_autofix_step_scripts_contract.py, or the corresponding acceptance result\n  confidence=[5]\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The PR diff does not change or resolve this target, and the PR description records it as unmet. The pre-push results list its failure as inherited.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP (severity=MAJOR | confidence=5)\n  Requirement: The PR acceptance table includes tests/test_review_autofix_step_scripts_contract.py as a target; its status is unmet.\n  Expected change site: tests/test_review_autofix_step_scripts_contract.py, or the corresponding acceptance result.\n  Evidence of absence: The PR diff does not change or resolve this target, and the PR description records it as unmet. The pre-push results list its failure as inherited.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "8190d5a5d7c0ed0b7893708a85a8921134c761a367924b2cc989dda2b0baaf5a",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10429,
+    "run_id": "46513242068",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46513242068",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261130212208_f5746aa844",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10429,
+    "run_id": "46513242068"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-11-30T21:22:08Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
