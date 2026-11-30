@@ -239,3 +239,49 @@ def test_call_site_runs_after_triage_only_kill_switch_and_before_lists() -> None
 	assert call < body.index('--label "ai:merged"')
 	assert call < body.index('--label "ai:check-triage"')
 	assert call < body.index('if [ "${count}" -eq 0 ]; then')
+
+
+def test_preset_active_set_still_runs_self_check_and_rebuilds() -> None:
+	"""ACTIVE_WORKFLOW_ISSUES already built from a cached (ttl_hit) blob without
+	the self-run check (PERSIST_BUDGET path): the sweep still runs the check in
+	the parent shell, so an unverifiable refetch holds the close, and a refetch
+	that shows an active run rebuilds the set (review finding on PR #10381)."""
+	held_prelude = (
+		"_ensure_actions_runs_blob_has_self_run() { _ACTIONS_RUNS_SELF_CHECK_DONE=true; STALL_ACTIVE_SET_UNVERIFIABLE=true; }\n"
+		"build_active_issue_set() { printf ''; }\n"
+	)
+	out, calls = _run(
+		[_issue(10, ["ai:closed"])],
+		{10: [_xref_issue(20, 10)]},
+		active="",
+		prelude=held_prelude,
+		extra_env={"_ACTIONS_RUNS_BLOB_SOURCE": "ttl_hit"},
+	)
+	assert _closes(calls) == [], calls
+	assert "CLOSE_MERGED_SWEEP issue=10 origin=reissued_ai_closed status=skip reason=run_unverifiable" in out, out
+	rebuild_prelude = (
+		"_ensure_actions_runs_blob_has_self_run() { _ACTIONS_RUNS_SELF_CHECK_DONE=true; _ACTIONS_RUNS_BLOB_SOURCE=live; }\n"
+		"build_active_issue_set() { printf '10'; }\n"
+	)
+	out, calls = _run(
+		[_issue(10, ["ai:closed"])],
+		{10: [_xref_issue(20, 10)]},
+		active="",
+		prelude=rebuild_prelude,
+		extra_env={"_ACTIONS_RUNS_BLOB_SOURCE": "ttl_hit"},
+	)
+	assert _closes(calls) == [], calls
+	assert "CLOSE_MERGED_SWEEP issue=10 origin=reissued_ai_closed status=skip reason=run_active" in out, out
+	done_prelude = (
+		"_ensure_actions_runs_blob_has_self_run() { echo SELF_CHECK_CALLED; }\n"
+		"build_active_issue_set() { echo REBUILT; }\n"
+	)
+	out, calls = _run(
+		[_issue(10, ["ai:closed"])],
+		{10: [_xref_issue(20, 10)]},
+		active="",
+		prelude=done_prelude,
+		extra_env={"_ACTIONS_RUNS_SELF_CHECK_DONE": "true", "_ACTIONS_RUNS_BLOB_SOURCE": "live"},
+	)
+	assert "SELF_CHECK_CALLED" not in out
+	assert len(_closes(calls)) == 1, calls

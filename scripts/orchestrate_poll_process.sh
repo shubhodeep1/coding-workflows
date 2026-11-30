@@ -28766,6 +28766,7 @@ The PR this issue was filed for, #${_CT_GATE_PR}, was closed without merging, so
 _close_sweep_reissued_ai_closed() {
   local _rac_enabled _rac_list_json _rac_nums _rac_num _rac_labels _rac_reason
   local _rac_timeline_file _rac_derived _rac_open_pr _rac_replacement _rac_comment
+  local _rac_selfcheck_ran
   local _rac_closed=0 _rac_skipped=0
   _rac_enabled="$(printf '%s' "${CLOSE_SWEEP_REISSUED_AI_CLOSED_ENABLED:-true}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
   if [ "${_rac_enabled}" = "false" ]; then
@@ -28803,14 +28804,23 @@ _close_sweep_reissued_ai_closed() {
       _rac_reason="phase_active"
     else
       # Same active-run source as _close_sweep_check_triage_gate.
-      if [ -z "${ACTIVE_WORKFLOW_ISSUES+x}" ] && declare -F build_active_issue_set >/dev/null 2>&1; then
-        # Prime the actions-runs blob in this (parent) shell first, as
-        # run_standalone_stall_recovery does: the build below runs in `$(...)`,
-        # so only a parent-shell load keeps _ACTIONS_RUNS_BLOB_SOURCE and
-        # STALL_ACTIVE_SET_UNVERIFIABLE visible to the run_unverifiable hold.
-        if declare -F _ensure_actions_runs_blob_has_self_run >/dev/null 2>&1; then
-          _ensure_actions_runs_blob_has_self_run || true
-        fi
+      # Prime the actions-runs blob in this (parent) shell first, as
+      # run_standalone_stall_recovery does: the build below runs in `$(...)`,
+      # so only a parent-shell load keeps _ACTIONS_RUNS_BLOB_SOURCE and
+      # STALL_ACTIVE_SET_UNVERIFIABLE visible to the run_unverifiable hold.
+      # Run it even when ACTIVE_WORKFLOW_ISSUES is already set: the
+      # PERSIST_BUDGET path builds that set from a cached (ttl_hit/etag_304)
+      # blob without this check. Memoized per tick, so no extra API call once
+      # it has run; when it runs here first, rebuild the set from the checked
+      # (memoized) blob.
+      _rac_selfcheck_ran="false"
+      if [ "${_ACTIONS_RUNS_SELF_CHECK_DONE:-false}" != "true" ] \
+          && declare -F _ensure_actions_runs_blob_has_self_run >/dev/null 2>&1; then
+        _ensure_actions_runs_blob_has_self_run || true
+        _rac_selfcheck_ran="true"
+      fi
+      if { [ -z "${ACTIVE_WORKFLOW_ISSUES+x}" ] || [ "${_rac_selfcheck_ran}" = "true" ]; } \
+          && declare -F build_active_issue_set >/dev/null 2>&1; then
         ACTIVE_WORKFLOW_ISSUES="$(build_active_issue_set 2>/dev/null || true)"
       fi
       if [ -n "${ACTIVE_WORKFLOW_ISSUES+x}" ] && declare -F issue_has_active_workflow >/dev/null 2>&1 \
