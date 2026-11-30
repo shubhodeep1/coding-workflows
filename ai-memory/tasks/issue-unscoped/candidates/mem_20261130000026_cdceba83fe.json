@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/review_autofix.yml:4719-4767 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The resolver step env block does not forward the `RESOLVER_PROVENANCE_RETRY_STATE_ENABLED` repository variable, so the script always defaults the switch to true.\n  WHY: Setting the repo variable to false has no effect, so the off switch is unreachable. Severity disagreement: sonnet-5_5 rated NIT (out of approved scope, follow-up); gemini, luna and glm rated MAJOR (mapped to high).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"In the PR body, write Refs #10304, never an auto-close keyword.\"\n  expected_change_site: PR description/body (pipeline-composed, not a repository file)\n  confidence=[5]\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, minimax_minimax-m3, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: The PR description reads \"Closes https://github.com/shubhodeep1/coding-workflows/issues/10352\" and has no `Refs #10304`, changelog.d/10352-provenance-retry-state.md already ends with `Refs #10304`, and no auto-close keyword targets tracking issue #10304.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- .github/workflows/review_autofix.yml:4729 | severity=NIT | confidence=3\n  PROBLEM: The new off switch is read only from the process environment in `scripts/review_conflict_resolve.sh`, and the workflow never forwards a repository variable for it, so setting a repo variable to false has no effect.\n  WHY: The resolver always sees the switch as unset and defaults it to true. The issue's approved `files_touched` excludes workflow YAML, so this is not a defect in the delivered diff and belongs in a follow-up.\n- TASK_GAP\n  Requirement: \"In the PR body, write Refs #10304, never an auto-close keyword.\"\n  Expected change site: PR description, composed by the pipeline\n  Evidence of absence: The PR description says \"Closes .../issues/10352\" and lacks `Refs #10304`. #10352 is a sub-issue, so the closing keyword is allowed under \u00a721. A file edit cannot fix it. All other deliverables are present.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- .github/workflows/review_autofix.yml:4719-4767 | severity=MAJOR | confidence=5\n  PROBLEM: The `RESOLVER_PROVENANCE_RETRY_STATE_ENABLED` repository variable is not passed as an environment variable to `scripts/review_conflict_resolve.sh`.\n  WHY: The script defaults the variable to true when unset, so setting the repo variable to false has no effect and the documented off switch is ineffective.\n- TASK_GAP\n  Requirement: \"In the PR body, write Refs #10304, never an auto-close keyword.\"\n  Expected change site: PR description (body)\n  Evidence of absence: The PR description contains \"Closes .../issues/10352\" and lacks \"Refs #10304\".\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- TASK_GAP\n  Requirement: \"In the PR body, write Refs #10304, never an auto-close keyword.\"\n  Expected change site: PR description/body (pipeline-composed, not a repository file)\n  Evidence of absence: The PR description reads \"Automated implementation. Closes .../issues/10352\", and `Refs #10304` is absent. The changelog fragment already ends with `Refs #10304`. No auto-close keyword points at tracking issue #10304.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 3\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/review_autofix.yml:4719-4767 (also scripts/review_conflict_resolve.sh lines 751 and 5114-5118) | severity=MAJOR | confidence=5\n  PROBLEM: The resolver script defaults `RESOLVER_PROVENANCE_RETRY_STATE_ENABLED` to true, but the workflow does not pass the repository variable into the resolver step's environment.\n  WHY: Setting the repo variable to false has no effect, so provenance retry state is persisted instead of honoring the off switch.\n- TASK_GAP\n  Requirement: \"In the PR body, write Refs #10304, never an auto-close keyword.\"\n  Expected change site: PR description/body\n  Evidence of absence: The PR description does not include `Refs #10304`. The changelog fragment includes it but does not satisfy the PR-body requirement.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/review_conflict_resolve.sh:751-758 | severity=none | confidence=n/a\n  PROBLEM: NONE. No new finding on the switch parse: the malformed-value branch logs a fixed message without echoing the raw value, and a regression test pins it.\n  WHY: N/A, no failing path demonstrated.\n- prompts/conflict-resolver-retry-provenance-prelude.txt:14-19, prompts/conflict-resolver.txt:52, prompts/integration-sync-conflict-resolver.txt:110-111 and 147, scripts/review_conflict_resolve.sh:2703 | severity=none | confidence=n/a\n  PROBLEM: NONE. No new finding: the reworded prompts match what `strict_union` (scripts/review_conflict_resolve.sh:3195-3264) accepts.\n  WHY: N/A.\n- .github/workflows/review_autofix.yml:4719-4767 | severity=MAJOR | confidence=4\n  PROBLEM: The resolver step `env:` block wires sibling switches (`RESOLVER_ESCAPE_THRESHOLD_N` at :4724, `RESOLVER_NON_RETRYABLE_ESCALATE_ENABLED` at :4727, `RESOLVER_PROVENANCE_CHECK_ENABLED` at :4729) but not `RESOLVER_PROVENANCE_RETRY_STATE_ENABLED`.\n  WHY: Setting the repo variable to false has no effect, because the guard at scripts/review_conflict_resolve.sh:5114 evaluates `${RESOLVER_PROVENANCE_RETRY_STATE_ENABLED:-true}` as true, so the required off switch is unreachable.\n- TASK_GAP\n  Requirement: \"In the PR body, write Refs #10304, never an auto-close keyword.\" (linked issue #10352)\n  Expected change site: PR description/body, composed by the implement pipeline\n  Evidence of absence: The PR description reads \"Automated implementation. Closes .../issues/10352\" and has no `Refs #10304`. The link exists only in changelog.d/10352-provenance-retry-state.md. No \u00a721 violation, since the `Closes` keyword targets sub-issue #10352. This is the fifth consecutive round reporting it.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "c49eec636bfb3ac6c9ae88508ddff82cdeeb848c4d9a251317916343653e37b8",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10359,
+    "run_id": "46318902548",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46318902548",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261130000026_cdceba83fe",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10359,
+    "run_id": "46318902548"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-11-30T00:00:26Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
