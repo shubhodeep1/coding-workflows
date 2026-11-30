@@ -248,13 +248,89 @@ def test_no_merge_head_uses_head_only(tmp_path: Path) -> None:
 	result = _check(repo, work, "pkg/mod.py", PY_OURS + "\n\ndef g():\n\treturn 2\n")
 	assert result.returncode == 1
 	assert "file=pkg/mod.py names=g parents=head" in result.stderr
-	# File new on both sides: no parent copy, so no exemption.
+	# Add/add file: both parent copies are readable and neither has the duplicate.
 	repo, work = _setup(tmp_path / "new")
 	_merge(repo, "new.py", base=None, ours=PY_OURS, theirs=PY_THEIRS)
 	_git(repo, "rm", "-q", "--cached", "new.py")
 	result = _check(repo, work, "new.py", PY_OURS + "\n\ndef g():\n\treturn 2\n")
 	assert result.returncode == 1
 	assert "file=new.py names=g parents=head,merge_head" in result.stderr
+
+
+def test_unreadable_or_unparseable_parent_gives_no_exemption(tmp_path: Path) -> None:
+	dup = "def h():\n\treturn 1\n\n\ndef h():\n\treturn 2\n"
+	# No MERGE_HEAD and the file is not on HEAD: no parent copy at all.
+	repo, work = _setup(tmp_path / "none")
+	_merge(repo, "pkg/mod.py", base=PY_BASE, ours=PY_OURS, theirs=PY_THEIRS, merge=False)
+	result = _check(repo, work, "fresh.py", PY_BASE + "\n\n" + dup)
+	assert result.returncode == 1, result.stdout + result.stderr
+	assert "file=fresh.py names=h parents=none" in result.stderr
+	# The HEAD copy defines h twice but does not parse: no exemption.
+	repo, work = _setup(tmp_path / "broken")
+	_merge(repo, "p.py", base=PY_BASE, ours=PY_BASE + "\n\n" + dup + "\n\ndef broken(:\n", theirs=PY_BASE + "\n\nX = 1\n", merge=False)
+	result = _check(repo, work, "p.py", PY_BASE + "\n\n" + dup)
+	assert result.returncode == 1, result.stdout + result.stderr
+	assert "file=p.py names=h parents=head" in result.stderr
+
+
+HEREDOC_FOO = "cat <<'EOF'\nfoo() {\n\ttrue\n}\nfoo() {\n\ttrue\n}\nEOF\n"
+
+
+def test_shell_heredoc_bodies_are_not_definitions(tmp_path: Path) -> None:
+	repo, work = _setup(tmp_path / "resolved")
+	_merge(repo, "scripts/x.sh", base=SH_BASE, ours=SH_OURS, theirs=SH_THEIRS)
+	resolved = (
+		SH_OURS
+		+ HEREDOC_FOO
+		+ "cat <<-END >/dev/null; cat <<\"TWO\"\n\tone() {\n\tEND\none() {\nTWO\n"
+	)
+	result = _check(repo, work, "scripts/x.sh", resolved)
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert "check_resolver_diff: OK" in result.stdout
+	# Heredoc lines in a parent copy do not exempt a real new duplicate.
+	repo, work = _setup(tmp_path / "parent")
+	_merge(
+		repo,
+		"scripts/x.sh",
+		base=SH_BASE,
+		ours=SH_BASE + HEREDOC_FOO,
+		theirs=SH_BASE + "foo() {\n\techo theirs\n}\n",
+	)
+	resolved = SH_BASE + HEREDOC_FOO + "foo() {\n\techo ours\n}\n" + "foo() {\n\techo theirs\n}\n"
+	result = _check(repo, work, "scripts/x.sh", resolved)
+	assert result.returncode == 1, result.stdout + result.stderr
+	assert "file=scripts/x.sh names=foo parents=head,merge_head" in result.stderr
+	# A `<<` that opens no heredoc (arithmetic shift) still counts what follows.
+	repo, work = _setup(tmp_path / "shift")
+	_merge(repo, "scripts/x.sh", base=SH_BASE, ours=SH_OURS, theirs=SH_THEIRS)
+	resolved = SH_OURS + "x=$((1<<n))\n" + "one() {\n\techo theirs\n}\n"
+	result = _check(repo, work, "scripts/x.sh", resolved)
+	assert result.returncode == 1, result.stdout + result.stderr
+	assert "file=scripts/x.sh names=one parents=head,merge_head" in result.stderr
+
+
+def test_overload_and_register_functions_pass(tmp_path: Path) -> None:
+	repo, work = _setup(tmp_path)
+	_merge(repo, "n.py", base=PY_BASE, ours=PY_OURS, theirs=PY_THEIRS)
+	resolved = (
+		"import functools\nimport typing\nfrom typing import overload\n\n\n"
+		"@functools.singledispatch\ndef f(x):\n\treturn x\n\n\n"
+		"@f.register\ndef _(x: int):\n\treturn 1\n\n\n"
+		"@f.register(str)\ndef _(x):\n\treturn 2\n\n\n"
+		"@overload\ndef k(x: int) -> int: ...\n\n\n"
+		"@typing.overload\ndef k(x: str) -> str: ...\n\n\n"
+		"def k(x):\n\treturn x\n"
+	)
+	result = _check(repo, work, "n.py", resolved)
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert "check_resolver_diff: OK" in result.stdout
+	# Another decorator does not exempt a duplicate.
+	repo, work = _setup(tmp_path / "other")
+	_merge(repo, "n.py", base=PY_BASE, ours=PY_OURS, theirs=PY_THEIRS)
+	resolved = PY_OURS + "\n\n@functools.cache\ndef g():\n\treturn 2\n"
+	result = _check(repo, work, "n.py", "import functools\n\n\n" + resolved)
+	assert result.returncode == 1, result.stdout + result.stderr
+	assert "file=n.py names=g" in result.stderr
 
 
 def test_clean_resolution_output_unchanged(tmp_path: Path) -> None:

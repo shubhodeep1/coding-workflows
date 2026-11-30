@@ -17,7 +17,9 @@
 #      Duplicate top-level definitions (#10422): a touched .py or .sh file
 #      that passed the syntax check must not define the same top-level name
 #      twice (Python: `def`, `async def`, `class` directly in the module
-#      body; Bash: `name()` / `function name` at column 0).  PR #9442 kept
+#      body; Bash: `name()` / `function name` at column 0, outside heredoc
+#      bodies; `@overload` and `@<f>.register` functions are not counted).
+#      PR #9442 kept
 #      both sides' copies of `_base_deletion_superseding_commit`; the later
 #      one silently replaced the earlier one and the tests of the other side
 #      failed for hours.  A name already defined twice on a merge parent
@@ -88,7 +90,7 @@ while [ "$#" -gt 0 ]; do
 			fi
 			shift 2 ;;
 		-h|--help)
-			sed -n '2,61p' "$0"; exit 0 ;;
+			sed -n '2,63p' "$0"; exit 0 ;;
 		*)
 			echo "::error::check_resolver_diff.sh: unknown argument: $1" >&2
 			exit 2 ;;
@@ -227,7 +229,54 @@ SH_DEF = re.compile(
 )
 
 
-def counts(mode, path):
+# `<<WORD`, `<<-WORD`, `<<'WORD'`, `<<"WORD"`, `<<\WORD`; not `<<<`.
+HEREDOC_START = re.compile(
+	r"(?<!<)<<(?!<)(-?)[ \t]*(?:'([^'\n]+)'|\"([^\"\n]+)\"|\\?([A-Za-z_][A-Za-z0-9_.-]*))"
+)
+
+
+def sh_names(text, resolved):
+	"""Column-0 function names outside heredoc bodies.
+
+	A heredoc that never meets its delimiter was probably misdetected (for
+	example `$((a<<b))`): the resolved file counts those lines again (fail
+	closed), a parent copy does not (no exemption from them).
+	"""
+	names = []
+	queue = []
+	body = []
+	for raw in text.splitlines():
+		line = raw.rstrip("\r")
+		if queue:
+			strip_tabs, word = queue[0]
+			if (line.lstrip("\t") if strip_tabs else line) == word:
+				queue.pop(0)
+				body = []
+			else:
+				body.append(line)
+			continue
+		match = SH_DEF.match(line)
+		if match:
+			names.append(match.group(1) or match.group(2))
+		if not line.lstrip().startswith("#"):
+			for start in HEREDOC_START.finditer(line):
+				queue.append((start.group(1) == "-", start.group(2) or start.group(3) or start.group(4)))
+	if queue and resolved:
+		names.extend(m.group(1) or m.group(2) for m in map(SH_DEF.match, body) if m)
+	return names
+
+
+def repeatable(node):
+	"""`@overload` stubs and `@<f>.register` functions repeat a name on purpose."""
+	for deco in node.decorator_list:
+		target = deco.func if isinstance(deco, ast.Call) else deco
+		ident = target.attr if isinstance(target, ast.Attribute) else getattr(target, "id", None)
+		if ident in ("overload", "register"):
+			return True
+	return False
+
+
+def counts(mode, path, resolved=False):
 	with open(path, "rb") as fh:
 		data = fh.read()
 	order = []
@@ -237,14 +286,11 @@ def counts(mode, path):
 		names = [
 			node.name
 			for node in tree.body
-			if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+			if isinstance(node, ast.ClassDef)
+			or (isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and not repeatable(node))
 		]
 	else:
-		names = []
-		for line in data.decode("utf-8", errors="replace").splitlines():
-			match = SH_DEF.match(line.rstrip("\r"))
-			if match:
-				names.append(match.group(1) or match.group(2))
+		names = sh_names(data.decode("utf-8", errors="replace"), resolved)
 	for name in names:
 		if name not in seen:
 			order.append(name)
@@ -257,7 +303,7 @@ def main():
 	mode = sys.argv[1]
 	if mode not in ("py", "sh"):
 		return 2
-	order, seen = counts(mode, sys.argv[2])
+	order, seen = counts(mode, sys.argv[2], resolved=True)
 	exempt = set()
 	for parent in sys.argv[3:]:
 		try:
