@@ -1093,3 +1093,16 @@ def test_scrub_fails_closed_when_the_config_is_unreadable(tmp_path: Path) -> Non
 	assert "reason=credential_remaining" in out and "could not be ruled out" in out, out
 	assert "INFO: removed" not in out, out
 	assert not (tmp_path / "work" / "model-input.md").exists()
+
+
+def test_scrub_fails_closed_on_a_header_under_another_url_key(tmp_path: Path) -> None:
+	repo, _runner_temp, env = _scrub_repo(tmp_path)
+	# A header for another server (for example a GHES host) is not removed by
+	# the github.com cleanup, so the probe must still see it.
+	_git_config(repo, "http.https://ghe.example.com/.extraheader", "AUTHORIZATION: basic secret")
+	result = _scrub(repo, env)
+	out = result.stdout + result.stderr
+	assert result.returncode == 0, out
+	assert "ISSUE_PR_AUDIT_SKIPPED reason=credential_remaining stage=scrub-credentials" in out, out
+	assert "INFO: removed" not in out, out
+	assert not (tmp_path / "work" / "model-input.md").exists()
