@@ -22,6 +22,11 @@
 #   AUTO_RELEASE_SKIPPED reason=up_to_date        branch tip == tag commit
 #   AUTO_RELEASE_SKIPPED reason=branch_not_ahead   branch is behind or diverged
 #                                                 from the tag; fail closed
+#   AUTO_RELEASE_SKIPPED reason=guard_unavailable  the tag lookup, or the
+#                                                 tip-scoped gate-run read
+#                                                 (lookup=gate_runs_on_tip,
+#                                                 issue #10358), failed; fail
+#                                                 closed
 #   AUTO_RELEASE_SKIPPED reason=release_in_flight the gate (any branch), a
 #                                                 promote-main-to-stable run
 #                                                 or a legacy mark-stable run
@@ -132,14 +137,20 @@
 # releases on a later tick by itself; a deterministic failure stops costing
 # gate runs after the budget and waits for the branch to move (a workflow-heal
 # hotfix on `stable` is such a move) or for a human re-run. Attempts are
-# counted from the 30 most recent gate runs the workflow-runs read returns.
+# counted from a tip-scoped read of the gate's runs (branch=<stable>,
+# head_sha=<tip>, newest 100 runs), so newer gate_only runs on other branches
+# cannot push the tip's failures out of view; a failed read skips the tick
+# with AUTO_RELEASE_SKIPPED reason=guard_unavailable lookup=gate_runs_on_tip
+# (issue #10358).
 #
 # API calls per run (§15): 1 contents read (the stable hold,
 # scripts/stable_hold.sh read), 2 ref reads (+1 to dereference an annotated tag),
-# 1 compare, 3 workflow-runs lists (the release gate, promote-main-to-stable,
-# and the legacy mark-stable path), at most 1 dispatch, plus at most 1
+# 1 compare, 4 workflow-runs lists (the release gate, promote-main-to-stable,
+# the legacy mark-stable path, plus the tip-scoped gate list of issue #10358),
+# at most 1 dispatch, plus at most 1
 # release-blocker report (`POST repos/<self>/dispatches`) per tick. The
-# reporters read no extra data: they reuse the run lists, the tag object
+# reporters read no data of their own: they reuse the run lists (the
+# tip-scoped gate list for the per-tip checks), the tag object
 # (`.tagger.date`) and the compare response (commit and base-commit dates).
 # Only when the newest completed stable gate run failed inside the back-off
 # window: +1 queued-runs count, and +1 wedged-runs count only when that count
@@ -543,7 +554,9 @@ release_blocker_check_in_flight()
 release_blocker_check_gate_failed()
 {
 	local rb_fields="" rb_id="" rb_updated="" rb_conclusion="" rb_claim_id="" rb_age="" rb_evidence=""
-	rb_fields="$(printf '%s' "${runs_json}" | jq -r --arg sha "${branch_tip}" --arg branch "${AUTO_RELEASE_STABLE_BRANCH}" '[.workflow_runs[]? | select(.status == "completed" and .head_sha == $sha and .head_branch == $branch and (.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "startup_failure"))] | sort_by(.created_at) | last // empty | ((.id // "") | tostring), ((.updated_at // "") | tostring), ((.conclusion // "") | tostring)' 2>/dev/null)" || rb_fields=""
+	# Issue #10358: the tip-scoped list, so a failed run pushed out of the
+	# shared any-branch page is still found.
+	rb_fields="$(printf '%s' "${tip_runs_json:-}" | jq -r --arg sha "${branch_tip}" --arg branch "${AUTO_RELEASE_STABLE_BRANCH}" '[.workflow_runs[]? | select(.status == "completed" and .head_sha == $sha and .head_branch == $branch and (.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "startup_failure"))] | sort_by(.created_at) | last // empty | ((.id // "") | tostring), ((.updated_at // "") | tostring), ((.conclusion // "") | tostring)' 2>/dev/null)" || rb_fields=""
 	{ IFS= read -r rb_id; IFS= read -r rb_updated; IFS= read -r rb_conclusion; } <<< "${rb_fields}" || true
 	rb_age="$(release_blocker_age_from_iso "${rb_updated:-}")"
 	if [ -z "${rb_age}" ]; then
@@ -586,7 +599,14 @@ release_blocker_check_stale()
 	if [ "${release_blocker_fired}" = "true" ]; then
 		return 0
 	fi
-	rb_gate_runs_on_tip="$(printf '%s' "${runs_json:-}" | jq -r --arg sha "${branch_tip}" --arg branch "${AUTO_RELEASE_STABLE_BRANCH}" '[.workflow_runs[]? | select(.head_sha == $sha and .head_branch == $branch and ((.status == "completed" and .conclusion == "cancelled") | not))] | length' 2>/dev/null)" || rb_gate_runs_on_tip=""
+	# Issue #10358: the gate count and the last gate come from the
+	# tip-scoped list; without it the tick cannot tell whether a gate ran on
+	# the tip, so the report is skipped (fail closed).
+	if [ "${tip_runs_ok:-false}" != "true" ]; then
+		echo "RELEASE_BLOCKER_REPORT_SKIPPED reason=guard_unavailable blocker=stable_release_stale lookup=gate_runs"
+		return 0
+	fi
+	rb_gate_runs_on_tip="$(printf '%s' "${tip_runs_json}" | jq -r --arg sha "${branch_tip}" --arg branch "${AUTO_RELEASE_STABLE_BRANCH}" '[.workflow_runs[]? | select(.head_sha == $sha and .head_branch == $branch and ((.status == "completed" and .conclusion == "cancelled") | not))] | length' 2>/dev/null)" || rb_gate_runs_on_tip=""
 	if ! [[ "${rb_gate_runs_on_tip}" =~ ^[0-9]+$ ]]; then
 		echo "RELEASE_BLOCKER_REPORT_SKIPPED reason=guard_unavailable blocker=stable_release_stale lookup=gate_runs"
 		return 0
@@ -619,7 +639,7 @@ release_blocker_check_stale()
 	if [ "${rb_age}" -lt "${RELEASE_BLOCKER_STABLE_STALE_SECS}" ]; then
 		return 0
 	fi
-	rb_last_gate="$(printf '%s' "${runs_json:-}" | jq -r --arg sha "${branch_tip}" --arg branch "${AUTO_RELEASE_STABLE_BRANCH}" '[.workflow_runs[]? | select(.status == "completed" and .head_sha == $sha and .head_branch == $branch)] | sort_by(.created_at) | last // empty | ((.id // "") | tostring), ((.conclusion // "") | tostring)' 2>/dev/null)" || rb_last_gate=""
+	rb_last_gate="$(printf '%s' "${tip_runs_json}" | jq -r --arg sha "${branch_tip}" --arg branch "${AUTO_RELEASE_STABLE_BRANCH}" '[.workflow_runs[]? | select(.status == "completed" and .head_sha == $sha and .head_branch == $branch)] | sort_by(.created_at) | last // empty | ((.id // "") | tostring), ((.conclusion // "") | tostring)' 2>/dev/null)" || rb_last_gate=""
 	{ IFS= read -r rb_last_id; IFS= read -r rb_last_conclusion; } <<< "${rb_last_gate}" || true
 	release_blocker_ensure_work_dir || { echo "RELEASE_BLOCKER_REPORT_SKIPPED reason=payload_invalid blocker=stable_release_stale stage=build detail=work_dir_unavailable"; release_blocker_fired="true"; return 0; }
 	rb_evidence="${RELEASE_BLOCKER_WORK_DIR}/evidence.txt"
@@ -827,6 +847,33 @@ zq_cutoff="$(zombie_queued_cutoff_epoch || echo 0)"
 [[ "${zq_cutoff}" =~ ^[0-9]+$ ]] || zq_cutoff=0
 zq_def="$(zombie_queued_jq_def 2>/dev/null || printf '%s' 'def is_wedged_queued($cutoff): false;')"
 zombie_queued_log_ignored auto_release_gate "${zq_cutoff}" <<< "${runs_json}"
+# Issue #10358: tip-scoped read of the gate's runs (branch=<stable>,
+# head_sha=<tip>) for the per-tip checks: the failed-attempt budget,
+# release_blocker_check_gate_failed and release_blocker_check_stale.
+# Audited reads (§14): the shared `runs_json` page above must stay unfiltered,
+# because active_count and the fixture cleanup need every branch. The
+# runner-queue back-off (last_gate_run) and the runner-wait bound
+# (rw_last_gate) select head_branch == <stable> but still read that shared
+# page, so they degrade open when the stable runs fall off it (out of scope
+# for issue #10358). The page holds only the 30 newest runs, so 30 newer
+# gate_only runs on main pushed the tip's failed runs out of it and the tick
+# re-dispatched. The promote and
+# legacy lists below are other workflows. No existing call answers a per-tip
+# question, so one bounded filtered read is added. A failed read or a body
+# without a workflow_runs array leaves tip_runs_ok=false, and the tick fails
+# closed below.
+tip_runs_json=""
+tip_runs_ok="false"
+if [[ "${branch_tip}" =~ ^[0-9a-f]{40}$ ]]; then
+	if tip_runs_json="$(gh_retry gh api -X GET "repos/${GITHUB_REPOSITORY}/actions/workflows/${AUTO_RELEASE_STABLE_WORKFLOW_FILE}/runs" -f branch="${AUTO_RELEASE_STABLE_BRANCH}" -f head_sha="${branch_tip}" -f per_page=100)" \
+		&& printf '%s' "${tip_runs_json}" | jq -e '(.workflow_runs | type) == "array"' >/dev/null 2>&1; then
+		tip_runs_ok="true"
+	else
+		# stderr from gh_retry is not redirected, so the cause of a failed
+		# read shows before the guard_unavailable skip lines.
+		tip_runs_json=""
+	fi
+fi
 # Any branch: the gate's e2e-smoke-test job runs under a per-repository
 # cancel-in-progress group, so dispatching a stable gate while the promote
 # cycle's gate_only run on main is active would cancel that run.
@@ -850,16 +897,23 @@ if [ "${active_count}" -gt 0 ]; then
 	release_blocker_check_stale || true
 	skip_release release_in_flight "active_runs=${active_count}"
 fi
+# Issue #10358: without the tip-scoped list the failed-attempt budget cannot be
+# counted, so the tick does not dispatch (fail closed; a skipped tick costs at
+# most 6 hours). The stale reporter prints its guard_unavailable line first.
+if [ "${tip_runs_ok}" != "true" ]; then
+	release_blocker_check_stale || true
+	skip_release guard_unavailable "lookup=gate_runs_on_tip sha=${branch_tip}"
+fi
 # Restrict to runs on the stable branch: the promote cycle runs the same
 # workflow in gate_only mode on the default branch, and when the two branches
 # share a tip a failed smoke gate there must not read as a failed release.
 # `cancelled` is deliberately not counted: a cancelled gate proved nothing
 # (concurrency, a runner loss, an operator), so the next tick simply tries
 # again instead of spending an attempt.
-failed_attempts_on_tip="$(printf '%s' "${runs_json}" | jq -r --arg sha "${branch_tip}" --arg branch "${AUTO_RELEASE_STABLE_BRANCH}" '[.workflow_runs[]? | select(.status == "completed" and .head_sha == $sha and .head_branch == $branch and (.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "startup_failure"))] | length')"
+failed_attempts_on_tip="$(printf '%s' "${tip_runs_json}" | jq -r --arg sha "${branch_tip}" --arg branch "${AUTO_RELEASE_STABLE_BRANCH}" '[.workflow_runs[]? | select(.status == "completed" and .head_sha == $sha and .head_branch == $branch and (.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "startup_failure"))] | length')"
 [[ "${failed_attempts_on_tip}" =~ ^[0-9]+$ ]] || failed_attempts_on_tip=0
 if [ "${failed_attempts_on_tip}" -ge "${AUTO_RELEASE_STABLE_MAX_ATTEMPTS}" ]; then
-	last_conclusion_on_tip="$(printf '%s' "${runs_json}" | jq -r --arg sha "${branch_tip}" --arg branch "${AUTO_RELEASE_STABLE_BRANCH}" '[.workflow_runs[]? | select(.status == "completed" and .head_sha == $sha and .head_branch == $branch and (.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "startup_failure"))] | sort_by(.created_at) | last | .conclusion // empty')"
+	last_conclusion_on_tip="$(printf '%s' "${tip_runs_json}" | jq -r --arg sha "${branch_tip}" --arg branch "${AUTO_RELEASE_STABLE_BRANCH}" '[.workflow_runs[]? | select(.status == "completed" and .head_sha == $sha and .head_branch == $branch and (.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "startup_failure"))] | sort_by(.created_at) | last | .conclusion // empty')"
 	echo "::warning::${AUTO_RELEASE_STABLE_WORKFLOW_FILE} already failed ${failed_attempts_on_tip} time(s) on ${AUTO_RELEASE_STABLE_BRANCH}@${branch_tip} (last '${last_conclusion_on_tip}', budget ${AUTO_RELEASE_STABLE_MAX_ATTEMPTS}); not re-dispatching until the branch moves or a human re-runs the gate."
 	release_blocker_check_gate_failed || true
 	release_blocker_check_stale || true

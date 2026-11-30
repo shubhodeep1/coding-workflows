@@ -11,6 +11,7 @@ import datetime as dt
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -473,26 +474,32 @@ def test_telegram_decision() -> None:
 # --- shell wrapper ---------------------------------------------------------------
 
 
-def _wrapper(tmp_path: Path, command: str, run_script: Path = RUN_SCRIPT, **env: str) -> subprocess.CompletedProcess[str]:
+def _wrapper(tmp_path: Path, command: str, *, script_path: Path = RUN_SCRIPT, **env: str) -> subprocess.CompletedProcess[str]:
 	run_env = {key: value for key, value in os.environ.items() if not key.startswith(("ISSUE_PR_AUDIT", "GH_", "TG_", "GITHUB_"))}
 	run_env.update({"RUNNER_TEMP": str(tmp_path), "PYTHONDONTWRITEBYTECODE": "1", "GITHUB_REPOSITORY": HOST, "GITHUB_RUN_ID": "77"})
 	run_env.update(env)
-	return subprocess.run(["bash", str(run_script), command], env=run_env, capture_output=True, text=True, timeout=120)
+	return subprocess.run(["bash", str(script_path), command], env=run_env, capture_output=True, text=True, timeout=120)
 
 
-def _wrapper_copy_without_state(tmp_path: Path) -> Path:
-	"""Copy of the wrapper and its helper in a repo root that has no audit state.
+def _isolated_audit_root(tmp_path: Path, state: dict | None = None) -> Path:
+	"""Copy the wrapper and its helper into a temporary repository root.
 
-	The wrapper reads analysis/issue_pr_audit_state.json under its own repo
-	root. Once main commits that file with today's last_tg_date, a run from the
-	checkout says already_sent_today before the SILENT check (final CI run
-	46243024076), so the Telegram test runs this copy instead.
+	The wrapper reads the repo-relative `analysis/issue_pr_audit_state.json`
+	under its own parent directory, so the copy reads a state file the test
+	controls instead of the committed one (#10340). `tg_helpers.sh` is left
+	out on purpose: without it the wrapper reports `telegram_not_configured`.
 	"""
-	scripts_dir = tmp_path / "repo-without-state" / "scripts"
-	scripts_dir.mkdir(parents=True)
-	for source in (RUN_SCRIPT, SCRIPT):
-		(scripts_dir / source.name).write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
-	return scripts_dir / RUN_SCRIPT.name
+	root = tmp_path / "isolated-audit-root"
+	(root / "scripts").mkdir(parents=True, exist_ok=True)
+	(root / "analysis").mkdir(parents=True, exist_ok=True)
+	shutil.copy2(RUN_SCRIPT, root / "scripts" / RUN_SCRIPT.name)
+	shutil.copy2(SCRIPT, root / "scripts" / SCRIPT.name)
+	state_path = root / "analysis" / "issue_pr_audit_state.json"
+	if state is None:
+		state_path.unlink(missing_ok=True)
+	else:
+		state_path.write_text(json.dumps(state), encoding="utf-8")
+	return root / "scripts" / RUN_SCRIPT.name
 
 
 def test_wrapper_kill_switch_and_missing_inputs(tmp_path: Path) -> None:
@@ -516,17 +523,69 @@ def test_wrapper_telegram_once_per_day_and_silenced(tmp_path: Path) -> None:
 	work.mkdir()
 	(work / "digest.json").write_text(json.dumps({"blocked": [_blocked_entry("o/a", 1)]}), encoding="utf-8")
 	# A copy with no committed state, so the result does not depend on the date.
-	script = _wrapper_copy_without_state(tmp_path)
-	proc = _wrapper(tmp_path, "telegram", run_script=script, ISSUE_PR_AUDIT_TG_ALREADY_SENT="true")
+	script = _isolated_audit_root(tmp_path)
+	proc = _wrapper(tmp_path, "telegram", script_path=script, ISSUE_PR_AUDIT_TG_ALREADY_SENT="true")
 	assert "ISSUE_PR_AUDIT_TG outcome=skipped reason=already_sent_today" in proc.stdout
 	assert "ISSUE_PR_AUDIT_END outcome=degraded" in proc.stdout
-	proc = _wrapper(tmp_path, "telegram", run_script=script, ALERT_MSG_LEVEL="SILENT")
+	proc = _wrapper(tmp_path, "telegram", script_path=script, ALERT_MSG_LEVEL="SILENT")
 	assert "ISSUE_PR_AUDIT_TG outcome=skipped reason=silenced" in proc.stdout
-	proc = _wrapper(tmp_path, "telegram", run_script=script)
+	proc = _wrapper(tmp_path, "telegram", script_path=script)
 	assert "ISSUE_PR_AUDIT_TG outcome=skipped reason=telegram_not_configured" in proc.stdout
 	(work / "digest.json").write_text(json.dumps({"blocked": []}), encoding="utf-8")
-	proc = _wrapper(tmp_path, "telegram", run_script=script)
+	proc = _wrapper(tmp_path, "telegram", script_path=script)
 	assert "ISSUE_PR_AUDIT_TG outcome=skipped reason=empty" in proc.stdout
+
+
+def _utc_today() -> str:
+	return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
+
+
+def test_wrapper_telegram_isolated_state_already_sent_today(tmp_path: Path) -> None:
+	work = tmp_path / "issue-pr-audit"
+	work.mkdir()
+	(work / "digest.json").write_text(json.dumps({"blocked": [_blocked_entry("o/a", 1)]}), encoding="utf-8")
+	# The wrapper computes today itself; retry once if UTC midnight passes mid-call.
+	for _attempt in range(2):
+		today_before = _utc_today()
+		script = _isolated_audit_root(tmp_path, {"version": ipa.STATE_VERSION, "repos": {}, "blocked": {}, "last_tg_date": today_before})
+		proc = _wrapper(tmp_path, "telegram", script_path=script)
+		if _utc_today() == today_before:
+			break
+	assert "ISSUE_PR_AUDIT_TG outcome=skipped reason=already_sent_today" in proc.stdout
+	# Control: a past date in the same copied state lets the decision through.
+	script = _isolated_audit_root(tmp_path, {"version": ipa.STATE_VERSION, "repos": {}, "blocked": {}, "last_tg_date": "2000-01-01"})
+	proc = _wrapper(tmp_path, "telegram", script_path=script, ALERT_MSG_LEVEL="SILENT")
+	assert "ISSUE_PR_AUDIT_TG outcome=skipped reason=silenced" in proc.stdout
+
+
+def test_wrapper_telegram_silenced_ignores_committed_state(tmp_path: Path) -> None:
+	# On the failing SHA this returned already_sent_today on 2026-11-29, because
+	# the committed state's last_tg_date was that day (#10340).
+	work = tmp_path / "issue-pr-audit"
+	work.mkdir()
+	(work / "digest.json").write_text(json.dumps({"blocked": [_blocked_entry("o/a", 1)]}), encoding="utf-8")
+	committed = REPO_ROOT / "analysis" / "issue_pr_audit_state.json"
+	before = committed.read_bytes() if committed.exists() else None
+	# Red leg: reproduce the failing SHA on any date. A wrapper whose checkout
+	# holds the committed state with today's last_tg_date (what the base test
+	# read on 2026-11-29) skips with already_sent_today before the silenced
+	# check, so the base test's silenced assertion could not pass.
+	committed_state = ipa.load_state(committed)
+	for _attempt in range(2):
+		today_before = _utc_today()
+		script = _isolated_audit_root(tmp_path, {**committed_state, "last_tg_date": today_before})
+		proc = _wrapper(tmp_path, "telegram", script_path=script, ALERT_MSG_LEVEL="SILENT")
+		if _utc_today() == today_before:
+			break
+	assert "ISSUE_PR_AUDIT_TG outcome=skipped reason=already_sent_today" in proc.stdout
+	assert "reason=silenced" not in proc.stdout
+	# Green leg: the isolated copy with an empty state reports silenced
+	# whatever date the committed state carries.
+	script = _isolated_audit_root(tmp_path)
+	proc = _wrapper(tmp_path, "telegram", script_path=script, ALERT_MSG_LEVEL="SILENT")
+	assert "ISSUE_PR_AUDIT_TG outcome=skipped reason=silenced" in proc.stdout
+	after = committed.read_bytes() if committed.exists() else None
+	assert after == before
 
 
 def test_wrapper_model_step_drops_credentials() -> None:
