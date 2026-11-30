@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: The diagnosed files are outside this issue's verified heal scope. Which way should the plan go?\nChoices:\n- A: Change the diagnosed shared scripts anyway. The plan lists `scripts/review_conflict_resolve.sh` (and `scripts/slop_scan_local.py` if Q3 says so) together with their tests. The heal-scope gate will hold the plan, and it needs your manual `/approved`. (RECOMMENDED)\n- B: Stay inside the current scope. Change only `.github/workflows/review_autofix.yml` and `tests/**`: after a failed resolver step, a workflow step copies `resolver_provenance_report.txt` from the run's runtime directory into the failure-log artifact. `scripts/` and `prompts/` are not touched. This grows a workflow file that already has a size limit (\u00a724).\n  **Note:** incompatible with Q2:B and Q3:A, which both need `scripts/` edits.\n- C: Make no code change. Close the heal as \"needs a manual merge of `main` into `ai/issue-10361`'s branch `ai/issue-10355`\", and fix the diagnostics in a separate issue that has the right scope.\nQ2: The root cause (a check that rejects a correct merge vs. invented content) is unconfirmed. What should this issue deliver?\nChoices:\n- A: Diagnostics only. On a terminal provenance failure (`RESOLVER_TERMINAL_EXIT_CLASS=provenance`), keep the provenance report in the failure-log directory. Emit the per-file `Resolver provenance: path=` lines before the `::error::` line. Add a regression test. Don't change resolver behaviour until the hunks have been looked at. (RECOMMENDED)\n- B: Diagnostics as in A, plus a new escalation. When every foreign hunk sits inside a conflicted region, post the rejected hunks on the PR and add `ai:needs-human` instead of failing again on every head. The provenance check itself stays as strict as it is now.\n- C: Diagnostics as in A, plus stricter retry feedback in `prompts/conflict-resolver.txt` that tells the model to copy lines verbatim from one side.\nQ3: Should the unrelated `scripts/slop_scan_local.py` crash be fixed here? Today `_load_changed_paths` raises `FileNotFoundError` when `pr_changed_files.txt` is missing. The failure doesn't block review, but it is noisy.\nChoices:\n- A: Yes. Return an empty list when the file is missing, and add a test for that case. (RECOMMENDED)\n- B: No. Leave it for a separate issue so this change stays small.",
+  "fingerprint": "9b667db6973bb243dfb5c30c1b92aa7478793475ca23bc071195a0dab1b6a136",
+  "lineage": {
+    "issue_number": 10412,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "46432582166",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46432582166",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261130135838_059e2441df",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10412,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "46432582166"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #10412 needs clarification",
+  "timestamps": {
+    "created_at": "2026-11-30T13:58:38Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
