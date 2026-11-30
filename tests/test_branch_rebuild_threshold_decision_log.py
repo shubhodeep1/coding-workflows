@@ -21,6 +21,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 POLLER = REPO_ROOT / "scripts" / "orchestrate_poll_process.sh"
 ORCHESTRATE_YML = REPO_ROOT / ".github" / "workflows" / "orchestrate.yml"
 STABLE_YML = REPO_ROOT / ".github" / "workflows" / "test-and-mark-stable.yml"
+BAIT_SCRIPT = REPO_ROOT / "scripts" / "stable_e2e_step_inject_bait.sh"
 
 LOG_KEY = "BRANCH_REBUILD_THRESHOLD_DECISION"
 
@@ -78,7 +79,12 @@ def test_orchestrate_summary_drops_wave_count() -> None:
 
 
 def test_bait_injection_drops_blob_content() -> None:
-    run = _step_run(STABLE_YML, "Fetching current canary blob")
+    # Issue #10344 moved the Phase 3c bait-injection body out of the workflow
+    # into scripts/stable_e2e_step_inject_bait.sh (430,000-byte headroom); the
+    # step now only sources that script, so the body is checked there.
+    _step_run(STABLE_YML, "stable_e2e_step_inject_bait.sh\"")
+    run = BAIT_SCRIPT.read_text(encoding="utf-8")
+    assert "Fetching current canary blob" in run
     assert "BLOB_CONTENT" not in run
     assert "BLOB_SHA=" in run
     assert "SHA + decoded content" not in run
