@@ -167,6 +167,15 @@ def test_lagging_consumer_on_an_older_release_is_fleet_environmental(tmp_path: P
 	assert (_leads(doc)[0]["fleet_classification"], _leads(doc)[0]["fleet_reason"]) == ("fleet_environmental", "lagging_consumer")
 
 
+def test_out_of_window_consumer_on_an_older_release_is_fleet_environmental(tmp_path: Path) -> None:
+	# Three consumers on the current release in the window, plus a retained
+	# record outside it from a consumer still on an older (not previous) release.
+	records = [_record(index, repo, CURRENT, minutes_ago=10 + index) for index, repo in enumerate(_repos(3))]
+	done = [_record(6, "old/x", OLDER, minutes_ago=600)]
+	_, doc, _ = _prepare(tmp_path, records, done=done)
+	assert (_leads(doc)[0]["fleet_classification"], _leads(doc)[0]["fleet_reason"]) == ("fleet_environmental", "lagging_consumer")
+
+
 def test_window_and_processed_records_both_count(tmp_path: Path) -> None:
 	# Outside the 120-minute window: not a fleet.
 	records = [_record(0, "a/x", CURRENT, minutes_ago=10), _record(1, "b/x", CURRENT, minutes_ago=200), _record(2, "c/x", CURRENT, minutes_ago=400)]
@@ -455,7 +464,7 @@ def test_hotfix_scan_dispatches_with_the_full_gate_and_writes_markers_once(tmp_p
 	posts = dict(harness.posts())
 	self_fix = posts[f"repos/{SELF}/actions/workflows/alert-self-fix.yml/dispatches"]
 	assert self_fix["inputs"]["main_commit"] == "a" * 40 and self_fix["inputs"]["stable_hotfix"] == "true" and self_fix["inputs"]["fingerprint"] == fp
-	assert posts[f"repos/{SELF}/actions/workflows/test-and-mark-stable.yml/dispatches"] == {"ref": "stable", "inputs": {"skip_e2e": "false"}}
+	assert posts[f"repos/{SELF}/actions/workflows/test-and-mark-stable.yml/dispatches"] == {"ref": "refs/heads/stable", "inputs": {"skip_e2e": "false"}}
 	files = harness.inbox_files()
 	assert "stable_hotfix/main-pr-5.json" in files and "stable_hotfix/gate-pr-9.json" in files
 	gh_log = (harness.logs / "gh.log").read_text(encoding="utf-8")
@@ -463,7 +472,12 @@ def test_hotfix_scan_dispatches_with_the_full_gate_and_writes_markers_once(tmp_p
 	# Second run: only the gate is pending; a failed gate run escalates.
 	dispatched = json.loads(_git(tmp_path, "--git-dir", str(harness.origin), "show", "ai/alert-inbox:stable_hotfix/gate-pr-9.json"))["dispatched_at"]
 	later = (at.parse_time(dispatched) + datetime.timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
-	(harness.logs / "runs.json").write_text(json.dumps({"workflow_runs": [{"id": 1, "created_at": later, "status": "completed", "conclusion": "failure", "head_branch": "stable"}]}), encoding="utf-8")
+	earlier = (at.parse_time(dispatched) + datetime.timedelta(minutes=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+	# A successful run on another commit (a promote dispatch) is not this hotfix's gate.
+	(harness.logs / "runs.json").write_text(json.dumps({"workflow_runs": [
+		{"id": 2, "created_at": earlier, "status": "completed", "conclusion": "success", "head_branch": "stable", "head_sha": "f" * 40},
+		{"id": 1, "created_at": later, "status": "completed", "conclusion": "failure", "head_branch": "stable", "head_sha": "b" * 40},
+	]}), encoding="utf-8")
 	assert harness.run("fetch", env).returncode == 0
 	result = harness.run("hotfix-scan", env)
 	assert "hotfix_scan kind=gate_result pr=9 outcome=failed" in result.stdout, result.stdout + result.stderr

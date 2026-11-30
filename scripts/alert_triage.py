@@ -95,6 +95,9 @@ HOTFIX_MARKER_SCHEMA = "alert_stable_hotfix_marker.v1"
 HOTFIX_GATE_WAIT_HOURS = 24
 HOTFIX_SCAN_MAX_PRS = 50
 STABLE_BRANCH = "stable"
+# `stable` is both a branch and a tag: the release gate accepts only the
+# fully qualified branch ref (test-and-mark-stable.yml "Validate dispatch ref").
+STABLE_DISPATCH_REF = "refs/heads/stable"
 
 _ID_RE = re.compile(r"\A[0-9a-f]{32}\Z")
 _FP_RE = re.compile(r"\A[0-9a-f]{64}\Z")
@@ -433,14 +436,18 @@ def fleet_window(records: list[dict[str, Any]], anchors: list[datetime.datetime]
 	return list(selected.values())
 
 
-def fleet_verdict(records: list[dict[str, Any]], window_records: list[dict[str, Any]], release_ctx: dict[str, Any]) -> dict[str, str]:
+def fleet_verdict(records: list[dict[str, Any]], window_records: list[dict[str, Any]], release_ctx: dict[str, Any], self_repo: str = "") -> dict[str, str]:
 	"""release_regression only when every condition holds; anything else is fleet_environmental."""
 	if not release_ctx.get("ok"):
 		return {"classification": "fleet_environmental", "reason": f"release_context_{safe_text(release_ctx.get('reason'), 30)}"}
 	current = release_ctx["current_sha"]
 	if any(record.get("release_sha") == release_ctx["previous_sha"] for record in records):
 		return {"classification": "fleet_environmental", "reason": "previous_release_seen"}
-	if any(record.get("release_sha") and record.get("release_sha") != current for record in window_records):
+	# A consumer on any non-current release, in the window or in any other
+	# retained record of the key, is evidence against a regression (the self
+	# repo's records carry its own checkout SHA and never count here).
+	consumer_records = [record for record in records if not self_repo or str(record.get("source_repo") or "").lower() != self_repo.lower()]
+	if any(record.get("release_sha") and record.get("release_sha") != current for record in window_records + consumer_records):
 		return {"classification": "fleet_environmental", "reason": "lagging_consumer"}
 	if any(record.get("release_sha") != current for record in window_records):
 		return {"classification": "fleet_environmental", "reason": "mixed_release"}
@@ -457,7 +464,7 @@ def classify_fleet(records: list[dict[str, Any]], anchors: list[datetime.datetim
 	window_records = fleet_window(records, anchors, self_repo=self_repo, min_repos=min_repos, window_minutes=window_minutes)
 	if not window_records:
 		return {"fleet": False}
-	verdict = fleet_verdict(records, window_records, release_ctx)
+	verdict = fleet_verdict(records, window_records, release_ctx, self_repo=self_repo)
 	repos = sorted({str(record["source_repo"]) for record in window_records if _REPO_RE.match(str(record.get("source_repo") or ""))}, key=str.lower)
 	return {"fleet": True, "repos": repos[:FLEET_MAX_REPOS], **verdict}
 
@@ -654,7 +661,7 @@ def prepare(*, inbox_dir: Path, repo_root: Path, config_path: Path, self_repo: s
 		loader = release_ctx_loader or (lambda: load_release_context(runner, self_repo, tag_refs_text))
 		release_ctx, result["release_reads"] = loader()
 	for key, info in fleet_info.items():
-		info.update(fleet_verdict(fleet_index.get(key, []), info["window"], release_ctx))
+		info.update(fleet_verdict(fleet_index.get(key, []), info["window"], release_ctx, self_repo=self_repo))
 		members = sorted((group for group in groups.values() if group["fleet_key"] == key), key=lambda group: (-len(group["records"]), group["first_captured_at"], group["fingerprint"]))
 		info["lead_fp"] = members[0]["fingerprint"]
 	result["fleet_groups"] = len(fleet_info)
@@ -1346,7 +1353,10 @@ def hotfix_scan_pending(inbox_dir: Path, self_repo: str) -> dict[str, Any]:
 		marker = _read_json(hotfix_dir / f"gate-pr-{number}.json", None)
 		if isinstance(marker, dict) and marker.get("outcome") == "dispatched" and parse_time(marker.get("dispatched_at")) \
 				and not (hotfix_dir / f"gate-result-pr-{number}.json").exists():
-			gates.append({"pr": number, "dispatched_at": marker["dispatched_at"]})
+			gate = {"pr": number, "dispatched_at": marker["dispatched_at"]}
+			if isinstance(marker.get("stable_commit"), str) and _HEX40_RE.match(marker["stable_commit"]):
+				gate["stable_commit"] = marker["stable_commit"]
+			gates.append(gate)
 	main_prs = main_prs[:HOTFIX_SCAN_MAX_PRS]
 	stable_prs = stable_prs[:HOTFIX_SCAN_MAX_PRS - len(main_prs)]
 	query = ""
@@ -1413,8 +1423,13 @@ def hotfix_scan_decide(inbox_dir: Path, work_dir: Path, *, pending: dict[str, An
 			if pr.get("merged") is True and pr.get("baseRefName") == STABLE_BRANCH:
 				# The release gate runs in full: skip_e2e is always false.
 				body_path = body_dir / f"gate-{number}.json"
-				_write_json(body_path, {"ref": STABLE_BRANCH, "inputs": {"skip_e2e": "false"}})
-				markers += _hotfix_marker(inbox_dir, f"gate-pr-{number}.json", {"pr": number, "outcome": "dispatched", "dispatched_at": stamp, "run_id": run_id}, dry_run)
+				_write_json(body_path, {"ref": STABLE_DISPATCH_REF, "inputs": {"skip_e2e": "false"}})
+				gate_marker = {"pr": number, "outcome": "dispatched", "dispatched_at": stamp, "run_id": run_id}
+				stable_oid = ((pr.get("mergeCommit") or {}).get("oid") or "") if isinstance(pr.get("mergeCommit"), dict) else ""
+				if _HEX40_RE.match(stable_oid):
+					# Ties the gate result to a run on this hotfix's merge commit.
+					gate_marker["stable_commit"] = stable_oid
+				markers += _hotfix_marker(inbox_dir, f"gate-pr-{number}.json", gate_marker, dry_run)
 				actions.append({"kind": "stable_merged", "pr": number, "action": "dispatch_gate", "body": str(body_path)})
 			elif pr.get("state") == "CLOSED" and pr.get("merged") is not True:
 				markers += _hotfix_marker(inbox_dir, f"gate-pr-{number}.json", {"pr": number, "outcome": "abandoned", "at": stamp, "run_id": run_id}, dry_run)
@@ -1427,7 +1442,10 @@ def hotfix_scan_decide(inbox_dir: Path, work_dir: Path, *, pending: dict[str, An
 			if dispatched is None:
 				continue
 			after = sorted((run for run in run_list if isinstance(run, dict) and (parse_time(run.get("created_at")) or dispatched) > dispatched
-				and run.get("head_branch") in (None, STABLE_BRANCH)), key=lambda run: str(run.get("created_at")))
+				and run.get("head_branch") in (None, STABLE_BRANCH)
+				# A run on another commit (a promote or operator dispatch) is not this
+				# hotfix's gate; markers written before stable_commit keep the old match.
+				and (not gate.get("stable_commit") or run.get("head_sha") == gate["stable_commit"])), key=lambda run: str(run.get("created_at")))
 			first = after[0] if after else None
 			if first is None:
 				if now - dispatched > datetime.timedelta(hours=HOTFIX_GATE_WAIT_HOURS):
