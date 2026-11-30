@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Move its slowest steps (see the run's step timings) into the CI job with the most headroom, unchanged, keeping job and step names. Do not raise timeout-minutes and do not split tests into new required job names.\"\n  expected_change_site: .github/workflows/ci.yml, the moved steps under orchestrate-poll group 1 (lines 4326-4452)\n  confidence=[3]\n  flagged_by: [anthropic_claude-sonnet-5_5, minimax_minimax-m3, openai_gpt-6-luna, google_gemini-3_1-flash-lite]\n  EVIDENCE: The moved steps were picked from test and subprocess counts, not measured step durations, because the timings of run 46245730399 were unreadable. This is stated in ci.yml:4326-4337 and ci.yml:4344-4374 (also lines 4328-4330 and 4346-4348), in changelog.d/10355-promote-job-budget-move.md:2, and in tests/test_ci_poll_test_sharding.py:2849-2859. The rebalance remedy is documented. Severity NIT. Gemini judged it not an unmet requirement.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\nTASK_GAP:\n- Requirement: \"Move its slowest steps (see the run's step timings) into the CI job with the most headroom, unchanged, keeping job and step names. Do not raise timeout-minutes and do not split tests into new required job names.\"\n  Expected change site: `.github/workflows/ci.yml`, the steps under `orchestrate-poll` group 1.\n  Evidence of absence: The PR picked the two steps from test and subprocess counts, not from measured step durations. All other requirements are delivered. The remedy is documented, and this is not a code defect.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 2\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\nTASK_GAP (concluded not an unmet requirement):\n- Requirement: move slow steps based on measured run timings.\n  Evidence of absence: The implementation uses estimates from test and subprocess counts because the timings for run 46245730399 were unavailable. The PR documents this and the rebalancing remedy, so the reviewer judged it not an unmet requirement.\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\nTASK_GAP:\n- Requirement: \"Move its slowest steps (see the run's step timings)\"\n  Expected change site: .github/workflows/ci.yml at the new steps under orchestrate-poll group 1 (lines 4326-4452) and the supporting test/comment sites\n  Evidence of absence: The timings for run 46245730399 could not be read, so the move is an estimate from test and subprocess counts. The PR acknowledges this in ci.yml:4326-4337, ci.yml:4344-4374, changelog.d/10355-promote-job-budget-move.md:2 and tests/test_ci_poll_test_sharding.py:2849-2859. The remedy is documented. The gap was deferred through five prior review rounds.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 3\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\nTASK_GAP:\n- Requirement: \"Move its slowest steps (see the run's step timings).\"\n  Expected change site: `.github/workflows/ci.yml`, the steps moved from `tests-promote-stall-and-review` to `orchestrate-poll` group 1.\n  Evidence of absence: The comments at lines 4328-4330 and 4346-4348 state that the timings were unreadable and the steps were chosen by counts. The diff does not establish that the moved steps were the slowest by timings.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 3\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "690e6d36321e9b4ee6696636a3aa81cbe81f20ad81a7d3bcb3efe892073b7cae",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10361,
+    "run_id": "46326874329",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46326874329",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261130004653_882666b697",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10361,
+    "run_id": "46326874329"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-11-30T00:46:53Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
