@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Move its slowest steps (see the run's step timings) into the CI job with the most headroom, unchanged, keeping job and step names. Do not raise timeout-minutes and do not split tests into new required job names.\"\n  expected_change_site: `.github/workflows/ci.yml` lines 4326-4352 (selection of steps moved from `tests-promote-stall-and-review` and their target group); `MOVED_PROMOTE_10355_STEPS` and `PROMOTE_10355_TARGET_GROUP` in `tests/test_ci_poll_test_sharding.py` lines 2849-2870\n  confidence=[5]\n  flagged_by: [anthropic_claude-sonnet-5_5, minimax_minimax-m3, openai_gpt-6-luna]\n  EVIDENCE: The step pick and the target job (`orchestrate-poll (1)`) are estimated from test and subprocess counts, because the step timings of run 46245730399 were unreadable (ci.yml comments at lines 4328\u20134330 and 4346\u20134348). The diff does not establish that the moved steps were the slowest or that the target had the most headroom. All explicit constraints are met: names, bodies, `timeout-minutes` and job ids are unchanged, and no new required job names were added. The limitation is documented with a remedy (rebalance from step timings if budget-watch flags the job). Severity disagreement: sonnet and minimax rated it NIT with confidence 2; luna rated it MAJOR with confidence 5.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- TASK_GAP (task completeness): \n  Requirement: \"Move its slowest steps (see the run's step timings) into the CI job with the most headroom, unchanged, keeping job and step names. Do not raise timeout-minutes and do not split tests into new required job names.\"\n  Expected change site: `.github/workflows/ci.yml`, in the choice of steps moved out of `tests-promote-stall-and-review` and in the choice of target group.\n  Evidence of absence: Every explicit constraint is met. The \"slowest steps\" and \"most headroom\" picks are estimated from test and subprocess counts, because the step timings of run 46245730399 were not readable. The comments, changelog and test comments say so and give the remedy. A deferred residual, not a missing implementation.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 2\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- TASK_GAP (task completeness):\n  Requirement: \"Move its slowest steps (see the run's step timings) into the CI job with the most headroom, unchanged, keeping job and step names. Do not raise timeout-minutes and do not split tests into new required job names.\"\n  Expected change site: `.github/workflows/ci.yml` lines 4326-4352 (selection of steps moved from `tests-promote-stall-and-review` and their target group); `MOVED_PROMOTE_10355_STEPS` and `PROMOTE_10355_TARGET_GROUP` in `tests/test_ci_poll_test_sharding.py` lines 2849-2870.\n  Evidence of absence: The step pick and target job rest on counts, not the run's step timings, which were unreadable. Names, bodies, `timeout-minutes` and job ids are kept, and no new required job names were added. The limitation is documented with a remedy. The last run's diff only corrected a comment inaccuracy and a duplicate \"budget\" word.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 2\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP (task completeness):\n  Requirement: \"Move its slowest steps (see the run's step timings) into the CI job with the most headroom.\"\n  Expected change site: `.github/workflows/ci.yml`, the selection of steps moved from `tests-promote-stall-and-review` and their destination.\n  Evidence of absence: The workflow comments at lines 4328\u20134330 and 4346\u20134348 state that the run's step timings were unreadable and the selection was estimated from counts. The diff therefore does not establish that the moved steps were the slowest or that `orchestrate-poll (1)` had the most headroom.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "c5394ea6294812a159993865ea862471498b6d8701f2678d927499cdfdc1b47c",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10361,
+    "run_id": "46332022234",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46332022234",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261130034639_be4e7c8877",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10361,
+    "run_id": "46332022234"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-11-30T03:46:39Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
