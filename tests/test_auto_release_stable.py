@@ -129,6 +129,24 @@ if args[:1] == ["api"]:
         if state.get("tagger_date"):
             tag["tagger"] = {"date": state["tagger_date"]}
         respond(tag)
+    if "/compare/main..." in path:
+        # Issue #10363: forward-merge retry compare main...<stable tip>.
+        state.setdefault("forward_compares", []).append(path)
+        if state.get("forward_compare_error"):
+            save(); sys.stderr.write("HTTP 503\n"); sys.exit(1)
+        respond({"status": state.get("forward_compare_status", "behind")})
+    if "/compare/" + state["branch_tip"] + "..." in path:
+        # Issue #10363: <tip>...<open forward-merge PR head>.
+        state.setdefault("pr_compares", []).append(path)
+        head = path.rsplit("...", 1)[1]
+        if head in state.get("pr_compare_errors", []):
+            save(); sys.stderr.write("HTTP 503\n"); sys.exit(1)
+        respond({"status": state.get("pr_compare", {}).get(head, "behind")})
+    if "/pulls?state=open" in path:
+        state.setdefault("pull_reads", []).append(rest)
+        if state.get("pulls_error"):
+            save(); sys.stderr.write("HTTP 403\n"); sys.exit(1)
+        respond(state.get("open_prs", []))
     if "/compare/" in path:
         compare = {"status": state.get("compare_status", "ahead"), "ahead_by": 1, "behind_by": 0}
         if state.get("compare_commit_dates"):
@@ -136,6 +154,10 @@ if args[:1] == ["api"]:
         if state.get("base_commit_date"):
             compare["base_commit"] = {"commit": {"committer": {"date": state["base_commit_date"]}}}
         respond(compare)
+    if "/actions/workflows/forward-merge-stable-to-main.yml/runs" in path:
+        if state.get("forward_runs_error"):
+            save(); sys.stderr.write("HTTP 503\n"); sys.exit(1)
+        respond({"workflow_runs": state.get("forward_merge_runs", [])})
     if "/actions/workflows/promote-main-to-stable.yml/runs" in path:
         respond({"workflow_runs": state.get("promote_runs", [])})
     if "/actions/workflows/mark-stable.yml/runs" in path:
@@ -159,6 +181,11 @@ if args[:1] == ["api"]:
         respond({"workflow_runs": runs[:per_page]})
     save(); sys.stderr.write("unexpected api path " + path + "\n"); sys.exit(1)
 if args[:2] == ["workflow", "run"]:
+    if args[2:3] == ["forward-merge-stable-to-main.yml"]:
+        if state.get("forward_dispatch_error"):
+            save(); sys.stderr.write("HTTP 403\n"); sys.exit(1)
+        state.setdefault("forward_dispatches", []).append(args[2:])
+        save(); sys.exit(0)
     state.setdefault("dispatches", []).append(args[2:])
     save(); sys.exit(0)
 save(); sys.stderr.write("unexpected gh call " + " ".join(args) + "\n"); sys.exit(1)
@@ -412,6 +439,7 @@ def test_workflow_contract() -> None:
 	assert run_step["env"]["TG_CHAT_ID"] == "${{ vars.TG_ADMIN_CHAT_ID }}"
 	assert run_step["env"]["AUTO_RELEASE_STABLE_ENABLED"] == "${{ vars.AUTO_RELEASE_STABLE_ENABLED || 'true' }}"
 	assert run_step["env"]["AUTO_RELEASE_STABLE_MAX_ATTEMPTS"] == "${{ vars.AUTO_RELEASE_STABLE_MAX_ATTEMPTS || '3' }}"
+	assert run_step["env"]["AUTO_RELEASE_FORWARD_MERGE_RETRY_ENABLED"] == "${{ vars.AUTO_RELEASE_FORWARD_MERGE_RETRY_ENABLED || 'true' }}"
 
 
 def test_branch_behind_or_diverged_from_tag_fails_closed() -> None:
@@ -1436,3 +1464,162 @@ def _collect_zombie_queued_guard_contract_cases() -> None:
 
 
 _collect_zombie_queued_guard_contract_cases()
+
+
+# --- Forward-merge retry (issue #10363) -------------------------------------
+# A forward-merge run cancelled inside its checkout is not retried by its own
+# triggers. Each tick dispatches forward-merge-stable-to-main.yml on main once
+# when the stable tip is not in main, no forward-merge run is active and no
+# open forward-merge PR carries the tip. The release decision never changes.
+
+FORWARD_DISPATCH = ["forward-merge-stable-to-main.yml", "--repo", "owner/repo", "--ref", "refs/heads/main"]
+
+
+def _fm_pr(number: int, head_sha: str, *, repo: str = "owner/repo", ref: str | None = None) -> dict:
+	return {
+		"number": number,
+		"head": {"sha": head_sha, "ref": ref or f"auto/forward-merge-stable-{number}-1", "repo": {"full_name": repo}},
+	}
+
+
+def test_forward_merge_retry_dispatches_when_stable_is_not_in_main() -> None:
+	for status in ("ahead", "diverged"):
+		with tempfile.TemporaryDirectory() as tmp:
+			proc, state = _run(Path(tmp), _state(forward_compare_status=status))
+		assert proc.returncode == 0, proc.stderr
+		assert state["forward_dispatches"] == [FORWARD_DISPATCH], status
+		assert f"AUTO_RELEASE_FORWARD_MERGE_RETRY outcome=dispatched stable={TIP} base=main compare={status}" in proc.stdout
+		# The 2026-11-29 case: the tag is current, so the release still skips.
+		assert f"AUTO_RELEASE_SKIPPED reason=up_to_date sha={TIP}" in proc.stdout
+		assert not state.get("dispatches")
+		assert "dispatched=false" in state["github_output"]
+		assert state["forward_compares"] == [f"repos/owner/repo/compare/main...{TIP}"]
+
+
+def test_forward_merge_retry_keeps_the_release_dispatch() -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, state = _run(Path(tmp), _state(tag_commit="3" * 40, forward_compare_status="ahead"))
+	assert proc.returncode == 0, proc.stderr
+	assert state["forward_dispatches"] == [FORWARD_DISPATCH]
+	assert state["dispatches"] == [["test-and-mark-stable.yml", "--repo", "owner/repo", "--ref", "refs/heads/stable"]]
+	assert "dispatched=true" in state["github_output"]
+
+
+def test_forward_merge_retry_not_needed_when_stable_is_in_main() -> None:
+	for status in ("behind", "identical"):
+		with tempfile.TemporaryDirectory() as tmp:
+			proc, state = _run(Path(tmp), _state(forward_compare_status=status))
+		assert proc.returncode == 0, proc.stderr
+		assert f"AUTO_RELEASE_FORWARD_MERGE_RETRY outcome=not_needed stable={TIP} base=main compare={status}" in proc.stdout
+		assert not state.get("forward_dispatches"), status
+		assert not any("forward-merge-stable-to-main.yml/runs" in " ".join(c) for c in state["calls"]), status
+		assert not state.get("pull_reads"), status
+
+
+def test_forward_merge_retry_skips_while_a_run_is_in_flight() -> None:
+	for run_status in ("queued", "in_progress"):
+		runs = [{"id": 7, "status": run_status, "conclusion": None, "created_at": _hours_ago(0)}]
+		with tempfile.TemporaryDirectory() as tmp:
+			proc, state = _run(Path(tmp), _state(forward_compare_status="ahead", forward_merge_runs=runs))
+		assert proc.returncode == 0, proc.stderr
+		assert f"AUTO_RELEASE_FORWARD_MERGE_RETRY outcome=skipped reason=run_in_flight active_runs=1 stable={TIP}" in proc.stdout
+		assert not state.get("forward_dispatches"), run_status
+		assert not state.get("pull_reads"), run_status
+
+
+def test_forward_merge_retry_ignores_a_wedged_queued_run() -> None:
+	runs = [{"id": 7, "status": "queued", "conclusion": None, "created_at": _hours_ago(48)}]
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, state = _run(Path(tmp), _state(forward_compare_status="ahead", forward_merge_runs=runs))
+	assert proc.returncode == 0, proc.stderr
+	assert state["forward_dispatches"] == [FORWARD_DISPATCH]
+
+
+def test_forward_merge_retry_skips_when_an_open_pr_carries_the_tip() -> None:
+	merge_head = "5" * 40
+	cases = [
+		([_fm_pr(10336, TIP)], {}),
+		([_fm_pr(10336, merge_head)], {merge_head: "ahead"}),
+		([_fm_pr(10336, merge_head)], {merge_head: "identical"}),
+	]
+	for prs, pr_compare in cases:
+		with tempfile.TemporaryDirectory() as tmp:
+			proc, state = _run(Path(tmp), _state(forward_compare_status="ahead", open_prs=prs, pr_compare=pr_compare))
+		assert proc.returncode == 0, proc.stderr
+		assert f"AUTO_RELEASE_FORWARD_MERGE_RETRY outcome=skipped reason=pr_open pr=10336 stable={TIP}" in proc.stdout
+		assert not state.get("forward_dispatches"), pr_compare
+	assert state["pull_reads"][0][1:] == ["--paginate"]
+
+
+def test_forward_merge_retry_dispatches_past_an_older_or_fork_pr() -> None:
+	older = "6" * 40
+	prs = [
+		_fm_pr(10336, older),
+		_fm_pr(10400, TIP, repo="someone/fork"),
+		_fm_pr(10401, TIP, ref="feature/other"),
+	]
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, state = _run(Path(tmp), _state(forward_compare_status="ahead", open_prs=prs, pr_compare={older: "behind"}))
+	assert proc.returncode == 0, proc.stderr
+	assert state["forward_dispatches"] == [FORWARD_DISPATCH]
+	# Only the same-repository forward-merge PR was compared.
+	assert state["pr_compares"] == [f"repos/owner/repo/compare/{TIP}...{older}"]
+
+
+def test_forward_merge_retry_failed_pr_compare_does_not_count_as_carrying() -> None:
+	head = "7" * 40
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, state = _run(Path(tmp), _state(forward_compare_status="ahead", open_prs=[_fm_pr(10336, head)], pr_compare_errors=[head]))
+	assert proc.returncode == 0, proc.stderr
+	assert state["forward_dispatches"] == [FORWARD_DISPATCH]
+
+
+def test_forward_merge_retry_compares_at_most_five_prs() -> None:
+	prs = [_fm_pr(20000 + i, f"{i:x}" * 40) for i in range(2, 10)]
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, state = _run(Path(tmp), _state(forward_compare_status="ahead", open_prs=prs))
+	assert proc.returncode == 0, proc.stderr
+	assert len(state["pr_compares"]) == 5
+	assert state["forward_dispatches"] == [FORWARD_DISPATCH]
+
+
+def test_forward_merge_retry_read_failures_fail_closed() -> None:
+	cases = [
+		({"forward_compare_error": True}, "compare"),
+		({"forward_compare_status": "weird"}, "compare"),
+		({"forward_compare_status": "ahead", "forward_runs_error": True}, "runs"),
+		({"forward_compare_status": "ahead", "pulls_error": True}, "pulls"),
+	]
+	for overrides, lookup in cases:
+		with tempfile.TemporaryDirectory() as tmp:
+			proc, state = _run(Path(tmp), _state(tag_commit="3" * 40, **overrides))
+		assert proc.returncode == 0, proc.stderr
+		assert f"AUTO_RELEASE_FORWARD_MERGE_RETRY outcome=skipped reason=read_failed lookup={lookup} stable={TIP}" in proc.stdout, lookup
+		assert not state.get("forward_dispatches"), lookup
+		# The release decision is unaffected.
+		assert f"AUTO_RELEASE_DISPATCHED sha={TIP}" in proc.stdout, lookup
+
+
+def test_forward_merge_retry_dispatch_failure_warns_and_release_goes_on() -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, state = _run(Path(tmp), _state(tag_commit="3" * 40, forward_compare_status="ahead", forward_dispatch_error=True))
+	assert proc.returncode == 0, proc.stderr
+	assert f"::warning::AUTO_RELEASE_FORWARD_MERGE_RETRY outcome=dispatch_failed stable={TIP} base=main" in proc.stdout
+	assert len(state["dispatches"]) == 1
+
+
+def test_forward_merge_retry_kill_switch() -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, state = _run(Path(tmp), _state(forward_compare_status="ahead"), env={"AUTO_RELEASE_FORWARD_MERGE_RETRY_ENABLED": "false"})
+	assert proc.returncode == 0, proc.stderr
+	assert "AUTO_RELEASE_FORWARD_MERGE_RETRY outcome=disabled" in proc.stdout
+	assert not state.get("forward_compares")
+	assert not state.get("forward_dispatches")
+
+
+def test_forward_merge_retry_does_not_run_during_a_stable_hold() -> None:
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, state = _run(Path(tmp), _state(forward_compare_status="ahead", stable_hold="active"))
+	assert proc.returncode == 0, proc.stderr
+	assert "AUTO_RELEASE_FORWARD_MERGE_RETRY" not in proc.stdout
+	assert not state.get("forward_dispatches")
