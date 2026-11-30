@@ -478,9 +478,13 @@ class ReleaseValidateScriptsShardContractTest(unittest.TestCase):
 				)
 
 	def test_validate_scripts_job_has_headroom_over_the_sharded_runtime(self) -> None:
+		# test-and-mark-stable run 45567683554 (2026-11-25) was cancelled at
+		# exactly 90 minutes partway through "Unit tests", so its budget is
+		# at least 135 (#9838, Refs #10303). Both release workflows must keep
+		# at least 135 minutes; a later raise above 135 stays valid.
 		for workflow_name, workflow_path in RELEASE_WORKFLOWS.items():
 			with self.subTest(workflow=workflow_name):
-				self.assertEqual(
+				self.assertGreaterEqual(
 					load_release_validate_scripts_job(workflow_path)["timeout-minutes"], 135
 				)
 
@@ -1158,7 +1162,8 @@ GROUP_PINNED_STEPS = {
 	# Moved from group 3 to group 1 in #8072, to group 0 in #8091, and to
 	# group 4 in #8118.
 	"Unblock judge, scan and orphan fix-up close tests (replace-claude-sessions Phase 7)": 4,
-	"Isolated agent container tests (codex_isolated_exec.sh)": 2,
+	# Moved from group 2 to group 3 in #10320.
+	"Isolated agent container tests (codex_isolated_exec.sh)": 3,
 	"Prebuilt sandbox image tests": 2,
 	"Review sandbox image build retry tests": 2,
 	# Moved from group 0 to group 1 in #8080, and to group 3 in #8396.
@@ -1185,7 +1190,8 @@ GROUP_PINNED_STEPS = {
 	"Validation harness sandbox tests": 4,
 	# Moved from tests-release-and-log-analysis in #9450.
 	# Moved from group 0 to group 2 in #10261.
-	"Check-failure triage workflow security tests": 2,
+	# Moved from group 2 to group 1 in #10320.
+	"Check-failure triage workflow security tests": 1,
 	# "Pre-push affected-test gate tests" (moved from
 	# tests-hooks-and-orchestrator to group 3 in #9391, and from group 3 to
 	# group 0 in #9639) left the matrix for tests-hooks-and-orchestrator in
@@ -2045,9 +2051,12 @@ class MovedHooksJobStepsContractTest(unittest.TestCase):
 				self.assertNotIn(name, source_names)
 
 	def test_group_two_steps_are_registered_as_group_pinned(self) -> None:
+		# #10320 moved the isolated agent container step on to group 3; the
+		# other two steps stay in group 2.
 		for name in MOVED_HOOKS_GROUP_TWO_STEPS:
+			expected_group = MOVED_POLL_GROUP_TWO_10320_STEPS.get(name, (2, ()))[0]
 			with self.subTest(step=name):
-				self.assertEqual(GROUP_PINNED_STEPS.get(name), 2)
+				self.assertEqual(GROUP_PINNED_STEPS.get(name), expected_group)
 
 
 # Steps moved out of tests-release-and-log-analysis, which took 15m01s of its
@@ -2494,7 +2503,8 @@ MOVED_PROMOTE_8771_STEPS = {
 			"tests/test_orchestrator_concurrency_caps.py",
 		),
 	),
-	# Issue #9450 moved it on to orchestrate-poll group 0; #10261 to group 2.
+	# Issue #9450 moved it on to orchestrate-poll group 0; #10261 to group 2;
+	# #10320 to group 1.
 	"Check-failure triage workflow security tests": (
 		POLL_JOB_ID,
 		(
@@ -2748,7 +2758,8 @@ class MovedRelease9966StepsContractTest(unittest.TestCase):
 # #10182's "Orchestrate lib unit tests" when this was planned (its headroom is
 # unmeasured), and group 1 already took #9966's steps. #10200 later also moved
 # three steps to group 3, so the merged group carries 8 guarded steps, more
-# than any other group; its combined time is unmeasured. The sharded "Promote cycle and
+# than any other group, and #10320 moved the isolated agent container step
+# there too (9 guarded steps); its combined time is unmeasured. The sharded "Promote cycle and
 # blocked-verdict unit tests" step stays in the source job.
 PROMOTE_10248_SOURCE_JOB_ID = "tests-promote-stall-and-review"
 PROMOTE_10248_TARGET_GROUP = 3
@@ -3461,11 +3472,13 @@ MOVED_POLL_GROUP_THREE_8472_STEPS = {
 # module step stays. #10182 then pinned "Orchestrate lib unit tests" (moved
 # from tests-release-and-log-analysis) to group 3. #10248 then pinned three
 # steps moved from tests-promote-stall-and-review to group 3
-# (MOVED_PROMOTE_10248_STEPS).
+# (MOVED_PROMOTE_10248_STEPS). #10320 then moved the isolated agent container
+# step from group 2 to group 3 (MOVED_POLL_GROUP_TWO_10320_STEPS).
 POLL_GROUP_THREE_8472_REMAINING_STEPS = {
 	SINGLE_FILE_MODULES_STEP,
 	*MOVED_PROMOTE_10248_STEPS,
 	"Orchestrate lib unit tests",
+	"Isolated agent container tests (codex_isolated_exec.sh)",
 }
 
 
@@ -5302,8 +5315,9 @@ class MovedPollGroupZero9214StepsContractTest(unittest.TestCase):
 RELEASE_9450_SOURCE_JOB_ID = "tests-release-and-log-analysis"
 RELEASE_9450_SETUP_STEP = "Install Python CI dependencies"
 RELEASE_9450_DERIVE_STEP = "Derive orchestrate poll test subsets"
-# #10261 moved the step on from group 0 to group 2.
-RELEASE_9450_TARGET_GROUP = 2
+# #10261 moved the step on from group 0 to group 2, and #10320 from group 2
+# to group 1.
+RELEASE_9450_TARGET_GROUP = 1
 RELEASE_9450_TIMEOUT_MINUTES = 20
 RELEASE_9450_STEP_NAME = "Check-failure triage workflow security tests"
 MOVED_RELEASE_9450_STEPS = {
@@ -5318,7 +5332,7 @@ MOVED_RELEASE_9450_STEPS = {
 
 
 class MovedRelease9450StepsContractTest(unittest.TestCase):
-	"""The check-failure triage step runs once, in orchestrate-poll group 2 (#9450, #10261)."""
+	"""The check-failure triage step runs once, in orchestrate-poll group 1 (#9450, #10261, #10320)."""
 
 	def jobs(self) -> dict:
 		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
@@ -6606,8 +6620,9 @@ MOVED_POLL_GROUP_ZERO_10261_STEPS = {
 		2,
 		(MERGE_TRAIN_MODULE, *MERGE_TRAIN_SMALL_MODULES),
 	),
+	# #10320 moved it on from group 2 to group 1.
 	"Check-failure triage workflow security tests": (
-		2,
+		1,
 		(
 			"tests/test_check_failure_triage_workflow_security.py",
 			"tests/test_check_failure_triage_post_stage.py",
@@ -6621,7 +6636,7 @@ MOVED_POLL_GROUP_ZERO_10261_STEPS = {
 
 
 class MovedPollGroupZero10261StepsContractTest(unittest.TestCase):
-	"""Group 0's pinned steps run once, in orchestrate-poll group 2 (#10261)."""
+	"""Group 0's pinned steps run once, in a group other than 0 (#10261; group 2, triage in group 1 since #10320)."""
 
 	def jobs(self) -> dict:
 		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
@@ -6758,6 +6773,103 @@ class MovedStatic10301StepsContractTest(unittest.TestCase):
 		job = self.jobs()[STATIC_10301_SOURCE_JOB_ID]
 		self.assertEqual(job.get("timeout-minutes"), 15)
 		self.assertNotIn("if", job)
+
+	def test_poll_job_keeps_its_budget_and_matrix(self) -> None:
+		job = self.jobs()[POLL_JOB_ID]
+		self.assertEqual(job.get("timeout-minutes"), 30)
+		self.assertEqual(job["strategy"]["matrix"]["poll-group"], [0, 1, 2, 3, 4])
+
+
+# Steps moved out of orchestrate-poll group 2, which took 28m48s of its 30
+# minutes on main (run 46223265672, budget-watch issue #10320): step name ->
+# (target orchestrate-poll group, module paths its body names). The run's step
+# timings could not be read, so the pick is an estimate from test and
+# subprocess counts, not a measurement. Each step went to a different leg so
+# neither leg takes both. The isolated agent container step's body also runs
+# the clarify pre-seed module, which groups 1 and 3 both already ran, so group
+# 3 now runs it twice; that overlap did not decide between the two groups.
+# Only the group guard changed; names, bodies
+# and positions in the job are unchanged.
+POLL_GROUP_TWO_10320_SOURCE_GROUP = 2
+MOVED_POLL_GROUP_TWO_10320_STEPS = {
+	"Check-failure triage workflow security tests": (
+		1,
+		(
+			"tests/test_check_failure_triage_workflow_security.py",
+			"tests/test_clarify_isolated_run.py",
+			"tests/test_check_failure_triage_post_stage.py",
+			"tests/test_check_failure_triage_transient_rerun.py",
+			"tests/test_check_failure_triage_owned_failures.py",
+		),
+	),
+	"Isolated agent container tests (codex_isolated_exec.sh)": (
+		3,
+		(
+			"tests/test_codex_agent_isolation_contract.py",
+			"tests/test_codex_isolated_exec.py",
+			"tests/test_dependency_registry_proxy.py",
+			"tests/test_codex_isolated_workspace.py",
+			"tests/test_codex_isolated_exec_docker_e2e.py",
+			"tests/test_heal_reproduce_docker_e2e.py",
+			"tests/test_integration_judge_scope_guard.py",
+			"tests/test_clarify_sandbox_base_image_preseed.py",
+		),
+	),
+}
+
+
+class MovedPollGroupTwo10320StepsContractTest(unittest.TestCase):
+	"""Two of group 2's serial steps run once, in groups 1 and 3 (#10320)."""
+
+	def jobs(self) -> dict:
+		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+
+	def owning_steps(self, name: str) -> list[tuple[str, dict]]:
+		return [
+			(job_id, step)
+			for job_id, job in self.jobs().items()
+			for step in job.get("steps", [])
+			if step.get("name") == name
+		]
+
+	def test_each_step_is_owned_only_by_the_poll_job(self) -> None:
+		for name in MOVED_POLL_GROUP_TWO_10320_STEPS:
+			with self.subTest(step=name):
+				self.assertEqual([owner for owner, _step in self.owning_steps(name)], [POLL_JOB_ID])
+
+	def test_each_step_is_guarded_to_its_group(self) -> None:
+		last_group = poll_group_count() - 1
+		for name, (group, _modules) in MOVED_POLL_GROUP_TWO_10320_STEPS.items():
+			with self.subTest(step=name):
+				self.assertEqual(GROUP_PINNED_STEPS.get(name), group)
+				# A guard naming a group the matrix does not run would skip
+				# these tests (security tests among them) silently.
+				self.assertLess(group, poll_group_count(), "guard names a group the matrix does not run")
+				self.assertNotEqual(group, last_group, "the last group's steps are locked by LAST_GROUP_PINNED_STEPS")
+				for _owner, step in self.owning_steps(name):
+					self.assertEqual(step.get("if"), f"strategy.job-index == {group}")
+
+	def test_no_moved_step_keeps_the_group_two_guard(self) -> None:
+		source_guard = f"strategy.job-index == {POLL_GROUP_TWO_10320_SOURCE_GROUP}"
+		for name, (group, _modules) in MOVED_POLL_GROUP_TWO_10320_STEPS.items():
+			with self.subTest(step=name):
+				self.assertNotEqual(group, POLL_GROUP_TWO_10320_SOURCE_GROUP)
+				self.assertNotEqual(GROUP_PINNED_STEPS.get(name), POLL_GROUP_TWO_10320_SOURCE_GROUP)
+				for _owner, step in self.owning_steps(name):
+					self.assertNotEqual(str(step.get("if", "")), source_guard)
+
+	def test_moved_steps_go_to_different_groups(self) -> None:
+		groups = [group for group, _modules in MOVED_POLL_GROUP_TWO_10320_STEPS.values()]
+		self.assertEqual(len(groups), len(set(groups)), groups)
+
+	def test_each_step_still_names_its_modules(self) -> None:
+		for name, (_group, modules) in MOVED_POLL_GROUP_TWO_10320_STEPS.items():
+			steps = self.owning_steps(name)
+			self.assertEqual(len(steps), 1, name)
+			for module in modules:
+				with self.subTest(step=name, module=module):
+					self.assertTrue((REPO_ROOT / module).is_file(), module)
+					self.assertIn(module, steps[0][1]["run"])
 
 	def test_poll_job_keeps_its_budget_and_matrix(self) -> None:
 		job = self.jobs()[POLL_JOB_ID]

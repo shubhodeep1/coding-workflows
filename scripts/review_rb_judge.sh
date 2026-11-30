@@ -877,6 +877,176 @@ PY
   fi
 }
 
+# Review convergence rule (issue #10056): lists the ledger entries the review
+# stage marked `CONVERGENCE: advisory-lone` (a finding one reviewer raised that
+# did not block a round) as compact informational notes for the judge. Runs
+# when REVIEW_CONVERGENCE_ENABLED is on (with the ledger off it reads this
+# run's review_convergence_advisory.txt instead, or the `=== ADVISORY ISSUE`
+# stubs in review_issues.txt when a same-head resume restored them without
+# the TSV); unlike the prior-round
+# decisions it does not need REVIEW_LEDGER_REREVIEW_ENABLED. Fail-open: any
+# error leaves the output file empty.
+render_review_rb_convergence_advisory_file() {
+  local ledger_path="$1"
+  local out_path="$2"
+  local tmp_path=""
+
+  : > "${out_path}"
+  if ! flag_enabled "${REVIEW_CONVERGENCE_ENABLED:-true}"; then
+    return 0
+  fi
+  if ! flag_enabled "${REVIEW_LEDGER_ENABLED:-1}"; then
+    # Ledger off: scripts/review_issue_ledger.sh still classifies and writes
+    # this run's advisory TSV (block id, file:lines, lens, severity,
+    # reviewers, round, summary), so the notes come from it instead and a
+    # lone finding still reaches the judge.
+    local conv_tsv_path="${REVIEW_CONVERGENCE_ADVISORY_FILE:-${RUNTIME_DIR:-}/review_convergence_advisory.txt}"
+    local conv_src_path="" conv_src_mode="tsv"
+    local conv_stub_path="${REVIEW_ISSUES_FILE:-${RUNTIME_DIR:-}/review_issues.txt}"
+    if [ -n "${RUNTIME_DIR:-}${REVIEW_CONVERGENCE_ADVISORY_FILE:-}" ] && [ -f "${conv_tsv_path}" ] && [ ! -L "${conv_tsv_path}" ] \
+      && [ -s "${conv_tsv_path}" ]; then
+      conv_src_path="${conv_tsv_path}"
+    elif [ -n "${RUNTIME_DIR:-}${REVIEW_ISSUES_FILE:-}" ] && [ -f "${conv_stub_path}" ] && [ ! -L "${conv_stub_path}" ] \
+      && grep -qs '^=== ADVISORY ISSUE ' "${conv_stub_path}"; then
+      # A same-head resume restores the stubbed review_issues.txt without
+      # the advisory TSV (as in review_autofix_step_post_editor_summary.sh),
+      # so the notes are rebuilt from the `=== ADVISORY ISSUE` stubs.
+      conv_src_path="${conv_stub_path}"
+      conv_src_mode="stubs"
+    fi
+    if [ -z "${conv_src_path}" ] || ! command -v python3 >/dev/null 2>&1; then
+      return 0
+    fi
+    tmp_path="$(mktemp)" || return 0
+    if PYTHONDONTWRITEBYTECODE=1 python3 - "${conv_src_path}" "${conv_src_mode}" > "${tmp_path}" <<'PY'
+from pathlib import Path
+import re
+import sys
+
+def clean(value: str) -> str:
+    value = re.sub(r"[\x00-\x1f\x7f]", " ", value)
+    return " ".join(value.replace(";", ",").split())[:300]
+
+raw_lines = Path(sys.argv[1]).read_text(encoding="utf-8", errors="replace").splitlines()
+rows = raw_lines
+if sys.argv[2] == "stubs":
+    # Rebuild TSV-shaped rows (block id, file:lines, lens, severity,
+    # reviewers, round, summary) from the `=== ADVISORY ISSUE` stubs.
+    rows = []
+    stub = None
+    for line in raw_lines:
+        if line.startswith("=== ADVISORY ISSUE ") and line.endswith(" ==="):
+            stub = {"ID": line[len("=== ADVISORY ISSUE "):-len(" ===")].strip()}
+            continue
+        if stub is None:
+            continue
+        if line.startswith("=== END ADVISORY ISSUE "):
+            rows.append("\t".join([
+                stub["ID"].replace("\t", " "),
+                f'{stub.get("FILE", "")}:{stub.get("LINES", "")}',
+                stub.get("LENS", ""),
+                stub.get("SEVERITY", ""),
+                stub.get("CONVERGENCE_REVIEWERS", ""),
+                stub.get("CONVERGENCE_ROUND", ""),
+                stub.get("SUMMARY", ""),
+            ]))
+            stub = None
+            continue
+        if ":" in line:
+            key, value = line.split(":", 1)
+            stub.setdefault(key.strip(), value.strip().replace("\t", " "))
+
+for row in rows[:200]:
+    cols = row.split("\t")
+    if len(cols) < 7 or not cols[0].strip():
+        continue
+    anchor = cols[1]
+    file_part, sep, lines_part = anchor.rpartition(":")
+    if not sep:
+        file_part, lines_part = anchor, ""
+    parts = [
+        f"issue_id={clean(cols[0]) or 'unknown'}",
+        f"file={clean(file_part) or 'unknown'}",
+        f"lines={clean(lines_part) or 'unknown'}",
+        f"lens={clean(cols[2]) or 'unknown'}",
+        f"severity={clean(cols[3]) or 'unknown'}",
+        "status=advisory-lone",
+        f"reviewers={clean(cols[4]) or 'none'}",
+        f"round={clean(cols[5]) or 'unknown'}",
+    ]
+    print("; ".join(parts))
+PY
+    then
+      mv "${tmp_path}" "${out_path}" 2>/dev/null || {
+        rm -f "${tmp_path}"
+        : > "${out_path}"
+      }
+    else
+      printf '%s\n' "::warning::review_blocked_judge convergence_advisory_skipped=1 reason=advisory_tsv_parse_failed" >&2
+      rm -f "${tmp_path}"
+      : > "${out_path}"
+    fi
+    return 0
+  fi
+  if [ ! -s "${ledger_path}" ] || ! command -v python3 >/dev/null 2>&1; then
+    return 0
+  fi
+
+  tmp_path="$(mktemp)" || return 0
+  if PYTHONDONTWRITEBYTECODE=1 python3 - "${ledger_path}" > "${tmp_path}" <<'PY'
+from pathlib import Path
+import re
+import sys
+
+raw = Path(sys.argv[1]).read_text(encoding="utf-8", errors="replace").splitlines()
+
+def clean(value: str) -> str:
+    value = re.sub(r"[\x00-\x1f\x7f]", " ", value)
+    return " ".join(value.replace(";", ",").split())[:300]
+
+entries = []
+current = None
+for line in raw:
+    if line.startswith("=== ENTRY ") and line.endswith(" ==="):
+        current = {"ISSUE_ID": line[len("=== ENTRY "):-len(" ===")].strip()}
+        continue
+    if line == "=== END ENTRY ===":
+        if current is not None:
+            entries.append(current)
+        current = None
+        continue
+    if current is None or line.startswith("  ") or ":" not in line:
+        continue
+    key, value = line.split(":", 1)
+    current.setdefault(key.strip(), value.strip())
+
+for entry in sorted(entries, key=lambda item: item.get("ISSUE_ID", "")):
+    if clean(entry.get("CONVERGENCE", "")) != "advisory-lone":
+        continue
+    parts = [
+        f'issue_id={clean(entry.get("ISSUE_ID", "")) or "unknown"}',
+        f'file={clean(entry.get("FILE", "")) or "unknown"}',
+        f'lines={clean(entry.get("LINES", "")) or "unknown"}',
+        f'lens={clean(entry.get("LENS", "")) or "unknown"}',
+        f'severity={clean(entry.get("SEVERITY", "")) or "unknown"}',
+        f'status={clean(entry.get("STATUS", "")) or "unknown"}',
+        f'reviewers={clean(entry.get("CONVERGENCE_REVIEWERS", "")) or "none"}',
+        f'round={clean(entry.get("CONVERGENCE_ROUND", "")) or "unknown"}',
+    ]
+    print("; ".join(parts))
+PY
+  then
+    mv "${tmp_path}" "${out_path}" 2>/dev/null || {
+      rm -f "${tmp_path}"
+      : > "${out_path}"
+    }
+  else
+    printf '%s\n' "::warning::review_blocked_judge convergence_advisory_skipped=1 reason=ledger_parse_failed ledger_path=${ledger_path}" >&2
+    rm -f "${tmp_path}"
+    : > "${out_path}"
+  fi
+}
+
 normalize_review_state() {
   case "${1:-}" in
     APPROVE|APPROVE_WITH_COMMENTS|COMMENT|REQUEST_CHANGES)
@@ -1606,6 +1776,10 @@ fi
 RB_JUDGE_PRIOR_ROUND_DECISIONS_FILE="${RUNTIME_DIR}/rb_judge_prior_round_decisions.txt"
 if command -v render_review_rb_prior_round_decisions_file >/dev/null 2>&1; then
   render_review_rb_prior_round_decisions_file "${REVIEW_LEDGER_PATH}" "${RB_JUDGE_PRIOR_ROUND_DECISIONS_FILE}"
+fi
+RB_JUDGE_CONVERGENCE_ADVISORY_FILE="${RUNTIME_DIR}/rb_judge_convergence_advisory.txt"
+if command -v render_review_rb_convergence_advisory_file >/dev/null 2>&1; then
+  render_review_rb_convergence_advisory_file "${REVIEW_LEDGER_PATH}" "${RB_JUDGE_CONVERGENCE_ADVISORY_FILE}"
 fi
 
 # BEGIN rb-judge red-check repair (#10063)
@@ -2453,7 +2627,7 @@ RB_JUDGE_SEMBLE_PREFETCH=""
 # #7659: the merge-error temp dir (set by rb_judge_merge_err_open) is also
 # removed here, so an abnormal exit between open and close leaves nothing.
 RB_MERGE_ERR_DIR=""
-trap 'case "${RB_MERGE_ERR_DIR:-}" in */rb-merge-err.*) rm -rf -- "${RB_MERGE_ERR_DIR}" 2>/dev/null || true ;; esac; _cleanup_prompt_budget; rm -f "${RB_JUDGE_SEMBLE_QUERY_FILE:-}" "${RB_JUDGE_REQUIREMENT_FILE:-}" "${RB_JUDGE_PR_META_RENDER_FILE:-}" "${RB_JUDGE_PR_COMMENTS_RENDER_FILE:-}" "${RB_JUDGE_PR_REVIEW_COMMENTS_RENDER_FILE:-}" "${RB_JUDGE_PRIOR_ROUND_DECISIONS_FILE:-}" "${RB_JUDGE_PR_DIFF_FILE:-}" "${RB_JUDGE_PR_DIFF_TMP_FILE:-}"' EXIT
+trap 'case "${RB_MERGE_ERR_DIR:-}" in */rb-merge-err.*) rm -rf -- "${RB_MERGE_ERR_DIR}" 2>/dev/null || true ;; esac; _cleanup_prompt_budget; rm -f "${RB_JUDGE_SEMBLE_QUERY_FILE:-}" "${RB_JUDGE_REQUIREMENT_FILE:-}" "${RB_JUDGE_PR_META_RENDER_FILE:-}" "${RB_JUDGE_PR_COMMENTS_RENDER_FILE:-}" "${RB_JUDGE_PR_REVIEW_COMMENTS_RENDER_FILE:-}" "${RB_JUDGE_PRIOR_ROUND_DECISIONS_FILE:-}" "${RB_JUDGE_CONVERGENCE_ADVISORY_FILE:-}" "${RB_JUDGE_PR_DIFF_FILE:-}" "${RB_JUDGE_PR_DIFF_TMP_FILE:-}"' EXIT
 
 {
   printf '%s\n' 'Review-blocked judge context.'
@@ -2504,6 +2678,7 @@ RB_JUDGE_PR_META_MAX_BYTES=50000
 RB_JUDGE_PR_COMMENTS_MAX_BYTES=150000
 RB_JUDGE_PR_REVIEW_COMMENTS_MAX_BYTES=100000
 RB_JUDGE_PRIOR_ROUND_DECISIONS_MAX_BYTES=50000
+RB_JUDGE_CONVERGENCE_ADVISORY_MAX_BYTES=20000
 _init_prompt_budget "${RB_JUDGE_CONTEXT_BUDGET_BYTES}"
 
 {
@@ -2599,6 +2774,14 @@ _init_prompt_budget "${RB_JUDGE_CONTEXT_BUDGET_BYTES}"
       printf 'UNTRUSTED_DATA: %s\n' "${line}"
     done < <(_embed_input_file "${RB_JUDGE_PRIOR_ROUND_DECISIONS_FILE}" "${RB_JUDGE_PRIOR_ROUND_DECISIONS_MAX_BYTES}")
     echo "=== END PRIOR ROUND DECISIONS ==="
+    echo
+  fi
+  if [ -s "${RB_JUDGE_CONVERGENCE_ADVISORY_FILE:-}" ]; then
+    echo "=== BEGIN CONVERGENCE ADVISORY NOTES ==="
+    while IFS= read -r line || [ -n "${line}" ]; do
+      printf 'UNTRUSTED_DATA: %s\n' "${line}"
+    done < <(_embed_input_file "${RB_JUDGE_CONVERGENCE_ADVISORY_FILE}" "${RB_JUDGE_CONVERGENCE_ADVISORY_MAX_BYTES}")
+    echo "=== END CONVERGENCE ADVISORY NOTES ==="
     echo
   fi
   # CI failures of the judged head (#10063): untrusted third-party log text,
@@ -3424,6 +3607,40 @@ rb_judge_sync_merge_guard() {
   return 0
 }
 
+# Issue #10260: the PR must still be open, not a draft and at the judged head
+# right before the head-gate success status and the merge call (a maintainer
+# may close it while the judge waits on checks). Wraps _pr_merge_open_guard
+# (scripts/pr_checks_lib.sh; 1 GET). A closed PR gives back the merge lease
+# it holds. Returns 1 with PR_MERGE_OPEN_GUARD_REASON set on a refusal;
+# fails closed (pr_state_unavailable) when the library did not load.
+# Optional: $1 phase (default pre_merge); $2 the PR JSON the judge already
+# read (no call; used for the start check before the first freshness/lease
+# call and for the not-open exits).
+rb_judge_merge_open_guard() {
+  if ! declare -F _pr_merge_open_guard >/dev/null 2>&1; then
+    PR_MERGE_OPEN_GUARD_REASON="pr_state_unavailable"
+    echo "AUTOFIX_MERGE_SKIPPED pr=${PR_NUMBER:-unknown} head_sha=${RB_JUDGED_HEAD_SHA:-unknown} reason=pr_state_unavailable"
+    echo "::warning::scripts/pr_checks_lib.sh is not loaded; the merge of PR #${PR_NUMBER:-unknown} is refused (its live state cannot be verified)."
+    return 1
+  fi
+  if PR_CHECKS_REPOSITORY="${REPOSITORY}" _pr_merge_open_guard "${PR_NUMBER}" "${RB_JUDGED_HEAD_SHA}" "${1:-pre_merge}" "${2:-}"; then
+    return 0
+  fi
+  if [ "${PR_MERGE_OPEN_GUARD_REASON:-}" = "pr_closed" ] && declare -F _pr_merge_open_guard_release_lease >/dev/null 2>&1; then
+    PR_CHECKS_REPOSITORY="${REPOSITORY}" _pr_merge_open_guard_release_lease "${PR_NUMBER}" "${PR_BASE_REF:-${PR_MERGE_OPEN_GUARD_BASE_REF:-}}" || true
+  fi
+  return 1
+}
+
+# RB_MERGE_STATUS for a refusal of rb_judge_merge_open_guard: a PR that is no
+# longer open is `not_open`; anything else waits for the next judge firing.
+rb_judge_merge_open_guard_status() {
+  case "${PR_MERGE_OPEN_GUARD_REASON:-}" in
+    pr_closed|pr_merged) echo "not_open" ;;
+    *) echo "mergeability_pending" ;;
+  esac
+}
+
 # Called only after the site's own `gh pr merge` attempts all failed
 # (`<attempts> || rb_judge_merge_retry_transient <auto|direct> <path>`).
 # Non-transient failures return 1 at once with no extra API call, so the
@@ -3432,10 +3649,15 @@ rb_judge_sync_merge_guard() {
 #   - returns 0 when the PR is merged, or (auto mode) auto-merge is enabled
 #     on the judged head: the failed call may have landed server-side;
 #   - returns 1 when the PR is closed or its head moved off the judged head;
-#   - otherwise repeats the same head-bound attempts (unreadable PR state
-#     also repeats them: --match-head-commit still binds the head). A site
-#     that ran the security follow-up guard (#9671) skips the attempt when
-#     the read gave no base ref: the base is not bound, so it reads again.
+#   - otherwise repeats the same head-bound attempts. A site that ran the
+#     security follow-up guard (#9671) skips the attempt when the read gave
+#     no base ref: the base is not bound, so it reads again.
+#   - #10260: an unreadable PR state skips the attempt too (no merge call on
+#     a state that cannot be read); the next attempt reads again. When the
+#     last read was unreadable it logs `AUTOFIX_MERGE_SKIPPED ...
+#     reason=pr_state_unavailable` before giving up (exhausted). Only
+#     PR_MERGE_OPEN_GUARD_ENABLED=false/0/no/off keeps the old retry on an
+#     unreadable state (--match-head-commit binds the head only).
 # At most 3 retries. Each prints one RB_JUDGE_MERGE_RETRY line. The retried
 # attempts overwrite the stderr files, so a final failure reports the last
 # error through rb_judge_merge_err_report as before.
@@ -3445,14 +3667,18 @@ rb_judge_sync_merge_guard() {
 # --auto is the only merge path left: auto mode then retries only --auto,
 # and only while the --auto stderr is transient; direct mode returns 1.
 # Sets RB_MERGE_RETRY_GIVEUP to why it returned 1: non_transient, head_moved,
-# not_open, deferred (direct mode only) or exhausted; read by
-# rb_judge_deferred_merge_pending.
+# not_open, deferred (direct mode only), state_unavailable (#10260: the last
+# attempt was skipped on an unreadable PR read; the sites map it to
+# mergeability_pending) or exhausted; read by rb_judge_deferred_merge_pending.
 rb_judge_merge_retry_transient() {
   local _rb_retry_mode="${1:-direct}" _rb_retry_path="${2:-unknown}"
   local _rb_retry_attempt=0 _rb_retry_delay="" _rb_retry_pr=""
   local _rb_retry_state="" _rb_retry_merged="" _rb_retry_auto="" _rb_retry_head="" _rb_retry_base=""
-  local _rb_retry_mergeable_state="" _rb_retry_base_ref="" _rb_retry_guard_json=""
-  local _rb_retry_auto_only="false"
+  local _rb_retry_mergeable_state="" _rb_retry_base_ref="" _rb_retry_guard_json="" _rb_retry_closed_at=""
+  local _rb_retry_auto_only="false" _rb_retry_unreadable="false" _rb_retry_open_guard="true"
+  case "$(printf '%s' "${PR_MERGE_OPEN_GUARD_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" in
+    false|0|no|off) _rb_retry_open_guard="false" ;;
+  esac
   RB_MERGE_RETRY_GIVEUP=""
   if [ "${RB_SYNC_MERGE_DEFERRED:-false}" = "true" ]; then
     RB_MERGE_RETRY_GIVEUP="deferred"
@@ -3472,20 +3698,39 @@ rb_judge_merge_retry_transient() {
     sleep "${_rb_retry_delay}"
     # The base ref (last field, #9671) lets the follow-up guard re-run below
     # see a retarget made during the delay; same single read, no extra call.
-    _rb_retry_pr="$(gh api "repos/${REPOSITORY}/pulls/${PR_NUMBER}" --jq '[.state, (.merged // false), (.auto_merge != null), .head.sha, (.mergeable_state // "none"), (.base.ref // "-")] | @tsv' 2>/dev/null)" || _rb_retry_pr=""
-    _rb_retry_mergeable_state=""; _rb_retry_base_ref=""
+    _rb_retry_pr="$(gh api "repos/${REPOSITORY}/pulls/${PR_NUMBER}" --jq '[.state, (.merged // false), (.auto_merge != null), .head.sha, (.mergeable_state // "none"), (.base.ref // "-"), (.closed_at // "-")] | @tsv' 2>/dev/null)" || _rb_retry_pr=""
+    _rb_retry_mergeable_state=""; _rb_retry_base_ref=""; _rb_retry_closed_at=""
     # Non-empty placeholders ("none", "-"): tab is IFS whitespace, so an
     # empty field would collapse and shift .base.ref into the mergeable
     # state (#9939). "none" lands in the guard's defer arm.
-    IFS=$'\t' read -r _rb_retry_state _rb_retry_merged _rb_retry_auto _rb_retry_head _rb_retry_mergeable_state _rb_retry_base_ref <<< "${_rb_retry_pr}" || true
+    IFS=$'\t' read -r _rb_retry_state _rb_retry_merged _rb_retry_auto _rb_retry_head _rb_retry_mergeable_state _rb_retry_base_ref _rb_retry_closed_at <<< "${_rb_retry_pr}" || true
     [ "${_rb_retry_base_ref}" != "-" ] || _rb_retry_base_ref=""
+    # #10260: closed_at (last field, "-" when null) for the pr_closed skip line.
+    [[ "${_rb_retry_closed_at}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?Z$ ]] || _rb_retry_closed_at=""
     _rb_retry_base="${_rb_retry_base_ref}"
     # gh api prints an HTTP error's response body to stdout (--jq is skipped),
     # so a failed read or a state other than open/closed counts as unreadable.
     case "${_rb_retry_state}" in
       open|closed) ;;
-      *) _rb_retry_state=""; _rb_retry_merged=""; _rb_retry_auto=""; _rb_retry_head=""; _rb_retry_mergeable_state=""; _rb_retry_base_ref=""; _rb_retry_base="" ;;
+      *) _rb_retry_state=""; _rb_retry_merged=""; _rb_retry_auto=""; _rb_retry_head=""; _rb_retry_mergeable_state=""; _rb_retry_base_ref=""; _rb_retry_base=""; _rb_retry_closed_at="" ;;
     esac
+    _rb_retry_unreadable="false"
+    [ -n "${_rb_retry_state}" ] || _rb_retry_unreadable="true"
+    # Issue #10260: closed without merge during the retry delay, also when its
+    # head moved in that delay (outcome head_moved below). The contractual skip
+    # line (once per job; closed_at from this read, "-" when absent) and a held
+    # lease given back; the outcome arms below still decide the give-up reason.
+    if [ "${_rb_retry_state}" = "closed" ] && [ "${_rb_retry_merged}" != "true" ] && [ "${_rb_retry_open_guard}" = "true" ]; then
+      if [ "${PR_MERGE_OPEN_GUARD_LOGGED:-}" != "true" ]; then
+        PR_MERGE_OPEN_GUARD_LOGGED="true"
+        echo "AUTOFIX_MERGE_SKIPPED pr=${PR_NUMBER} head_sha=${RB_JUDGED_HEAD_SHA:-unknown} reason=pr_closed closed_at=${_rb_retry_closed_at:--}"
+      fi
+      # The lease sits on the base the judge took it on (PR_BASE_REF), not a
+      # base the PR was retargeted to during the delay; same order as above.
+      if declare -F _pr_merge_open_guard_release_lease >/dev/null 2>&1; then
+        PR_CHECKS_REPOSITORY="${REPOSITORY}" _pr_merge_open_guard_release_lease "${PR_NUMBER}" "${PR_BASE_REF:-${_rb_retry_base_ref:-}}" || true
+      fi
+    fi
     # Head first: a PR merged at a head other than the judged one is not the
     # judge's merge, so it stays a failure (head_moved).
     if [ -n "${_rb_retry_head}" ] && [ "${_rb_retry_head}" != "${RB_JUDGED_HEAD_SHA:-}" ]; then
@@ -3514,6 +3759,15 @@ rb_judge_merge_retry_transient() {
     if [ -n "${RB_JUDGE_FOLLOWUP_GUARD_RESULT:-}" ] && [ -z "${_rb_retry_base}" ] \
       && [ "${SINGLE_PASS_FOLLOWUP_GUARD_SWITCH-}" != "false" ]; then
       echo "RB_JUDGE_MERGE_RETRY pr=${PR_NUMBER} head=${RB_JUDGED_HEAD_SHA:-unknown} path=${_rb_retry_path} attempt=${_rb_retry_attempt}/3 note=base_unverified action=skip_attempt"
+      continue
+    fi
+    # Issue #10260: fail closed on an unreadable state (rate limit, 5xx): the
+    # PR may have been closed or made a draft during the delay, so no merge
+    # call goes out on this read. The next attempt reads again.
+    if [ "${_rb_retry_unreadable}" = "true" ] && [ "${_rb_retry_open_guard}" = "true" ]; then
+      echo "RB_JUDGE_MERGE_RETRY pr=${PR_NUMBER} head=${RB_JUDGED_HEAD_SHA:-unknown} path=${_rb_retry_path} attempt=${_rb_retry_attempt}/3 note=pr_state_unavailable action=skip_attempt"
+      # Reset at the top of the next attempt; kept only when this was the last.
+      RB_MERGE_RETRY_GIVEUP="state_unavailable"
       continue
     fi
     # A PR retargeted during the delay (#9671): the guard re-run evaluates the
@@ -3553,6 +3807,19 @@ rb_judge_merge_retry_transient() {
     fi
     gh pr merge "${PR_NUMBER}" --repo "${REPOSITORY}" "${RB_MERGE_METHOD_FLAG:---squash}" --match-head-commit "${RB_JUDGED_HEAD_SHA}" 2>"${RB_MERGE_ERR_DIRECT_FILE}" && return 0
   done
+  # Issue #10260: the last read was unreadable, so nothing was merged on it;
+  # the contractual skip line (once per job), then the site's failure branch.
+  if [ "${_rb_retry_unreadable}" = "true" ] && [ "${_rb_retry_open_guard}" = "true" ] \
+    && [ "${PR_MERGE_OPEN_GUARD_LOGGED:-}" != "true" ]; then
+    PR_MERGE_OPEN_GUARD_LOGGED="true"
+    echo "AUTOFIX_MERGE_SKIPPED pr=${PR_NUMBER} head_sha=${RB_JUDGED_HEAD_SHA:-unknown} reason=pr_state_unavailable"
+  fi
+  # Issue #10260: the last attempt was skipped on an unreadable read; that is
+  # a wait for the next judge firing (mergeability_pending), not a failure.
+  # Its --auto stderr passed the transient check at that attempt's start.
+  if [ "${RB_MERGE_RETRY_GIVEUP:-}" = "state_unavailable" ]; then
+    return 1
+  fi
   # The last --auto attempt is never re-checked inside the loop: a
   # non-transient refusal there is non_transient, not exhausted (#9939).
   if [ "${_rb_retry_auto_only}" = "true" ] \
@@ -3737,7 +4004,11 @@ case "${RB_ACTION}" in
         # instead; other failures still fall through at once.
         # Gates first: the head-gate success status is posted only for a
         # merge request that actually follows it, right before it.
-        if ! { PR_CHECKS_REPOSITORY="${REPOSITORY}" PR_BASE_SYNC_INLINE_CALLER=true _pr_base_fresh_for_merge "${PR_NUMBER}" "${RB_JUDGED_HEAD_SHA}" "${PR_BASE_REF:-}" || { type _pr_base_sync_inline_merge >/dev/null 2>&1 && PR_CHECKS_REPOSITORY="${REPOSITORY}" FINAL_CI_MERGE_RESUME_ENABLED=false _pr_base_sync_inline_merge "${REPOSITORY}" "${PR_NUMBER}" "${RB_JUDGED_HEAD_SHA}" "${PR_BASE_SYNC_MERGE_SHA:-}" "${PR_BASE_FRESHNESS_BASE_REF:-${PR_BASE_REF:-}}" && RB_JUDGED_HEAD_SHA="${PR_BASE_SYNC_INLINE_HEAD}"; }; }; then
+        if ! rb_judge_merge_open_guard start "${_pr_json:-}"; then
+          # Issue #10260: start check on the judge's own PR read (no call):
+          # a draft or moved head asks for no lease and gets no branch update.
+          RB_MERGE_STATUS="$(rb_judge_merge_open_guard_status)"
+        elif ! { PR_CHECKS_REPOSITORY="${REPOSITORY}" PR_BASE_SYNC_INLINE_CALLER=true _pr_base_fresh_for_merge "${PR_NUMBER}" "${RB_JUDGED_HEAD_SHA}" "${PR_BASE_REF:-}" || { type _pr_base_sync_inline_merge >/dev/null 2>&1 && PR_CHECKS_REPOSITORY="${REPOSITORY}" FINAL_CI_MERGE_RESUME_ENABLED=false _pr_base_sync_inline_merge "${REPOSITORY}" "${PR_NUMBER}" "${RB_JUDGED_HEAD_SHA}" "${PR_BASE_SYNC_MERGE_SHA:-}" "${PR_BASE_FRESHNESS_BASE_REF:-${PR_BASE_REF:-}}" && RB_JUDGED_HEAD_SHA="${PR_BASE_SYNC_INLINE_HEAD}"; }; }; then
           if [ "${PR_BASE_FRESHNESS_OUTCOME:-}" = "overlap" ]; then
             echo "Review-blocked judge: base moved under files PR #${PR_NUMBER} touches; branch update requested, merge deferred to the synchronize run."
             RB_MERGE_STATUS="deferred_base_moved"
@@ -3755,6 +4026,13 @@ case "${RB_ACTION}" in
           [ "${PR_CHECKS_WAIT_OUTCOME:-}" = "failed" ] && RB_MERGE_STATUS="checks_failed"
           # #10063: a red required check goes to the final-CI repair or a hand-over.
           rb_judge_route_red_checks merge || true
+        elif ! rb_judge_merge_open_guard; then
+          # Issue #10260: closed, draft or moved since the judge read it; no
+          # success status, no merge and no ai:ready-to-merge. One live read
+          # right after the checks wait and before the post-wait freshness
+          # re-check, so a PR closed during the wait asks for no lease and
+          # gets no branch update.
+          RB_MERGE_STATUS="$(rb_judge_merge_open_guard_status)"
         elif [ "${PR_CHECKS_WAIT_WAITED_S:-0}" -gt 0 ] 2>/dev/null \
           && ! PR_CHECKS_REPOSITORY="${REPOSITORY}" _pr_base_fresh_for_merge "${PR_NUMBER}" "${RB_JUDGED_HEAD_SHA}" "${PR_BASE_REF:-}"; then
           # The wait can take minutes and --match-head-commit binds only the
@@ -3787,6 +4065,12 @@ case "${RB_ACTION}" in
             rb_judge_merge_err_close
             RB_MERGE_READY_LABEL_ALLOWED="true"
             RB_MERGE_STATUS="merge_requested"
+          elif [ "${RB_MERGE_RETRY_GIVEUP:-}" = "state_unavailable" ]; then
+            # Issue #10260: the retry could not read the PR's state, so no
+            # merge request went out; the next judge firing retries.
+            rb_judge_merge_err_close
+            echo "Review-blocked judge: PR #${PR_NUMBER} state unreadable during the merge retry; nothing merged. Re-dispatched by stall recovery."
+            RB_MERGE_STATUS="mergeability_pending"
           elif [ "${RB_SYNC_MERGE_DEFERRED:-false}" = "true" ] && rb_judge_deferred_merge_pending; then
             # The --auto request failed too (#9939): it was the only merge
             # path left, so record why before the stderr files go away.
@@ -3825,6 +4109,14 @@ case "${RB_ACTION}" in
       RB_MERGE_STATUS="mergeability_pending"
     else
       echo "PR #${PR_NUMBER} state=${PR_STATE:-unknown} mergeable=${PR_MERGEABLE:-null}, cannot merge (PR not open)."
+      if [ -z "${PR_STATE}" ] && [ "${ENABLE_AUTO_MERGE}" = "true" ]; then
+        # Issue #10260: the PR read failed (rate limit, 5xx); nothing merges.
+        echo "AUTOFIX_MERGE_SKIPPED pr=${PR_NUMBER} head_sha=${RB_JUDGED_HEAD_SHA:-unknown} reason=pr_state_unavailable"
+      elif [ "${PR_STATE}" = "closed" ] && [ "${ENABLE_AUTO_MERGE}" = "true" ]; then
+        # Issue #10260: closed before the judge's read; the guard on that read
+        # (no call) logs pr_closed/pr_merged and gives back a held lease.
+        rb_judge_merge_open_guard start "${_pr_json:-}" || true
+      fi
       RB_MERGE_STATUS="not_open"
     fi
 
@@ -3865,7 +4157,11 @@ case "${RB_ACTION}" in
         # Best-effort merge — see note above re: gh_retry.
         # Gates first: the head-gate success status is posted only for a
         # merge request that actually follows it, right before it.
-        if ! { PR_CHECKS_REPOSITORY="${REPOSITORY}" PR_BASE_SYNC_INLINE_CALLER=true _pr_base_fresh_for_merge "${PR_NUMBER}" "${RB_JUDGED_HEAD_SHA}" "${PR_BASE_REF:-}" || { type _pr_base_sync_inline_merge >/dev/null 2>&1 && PR_CHECKS_REPOSITORY="${REPOSITORY}" FINAL_CI_MERGE_RESUME_ENABLED=false _pr_base_sync_inline_merge "${REPOSITORY}" "${PR_NUMBER}" "${RB_JUDGED_HEAD_SHA}" "${PR_BASE_SYNC_MERGE_SHA:-}" "${PR_BASE_FRESHNESS_BASE_REF:-${PR_BASE_REF:-}}" && RB_JUDGED_HEAD_SHA="${PR_BASE_SYNC_INLINE_HEAD}"; }; }; then
+        if ! rb_judge_merge_open_guard start "${_rb_terminal_pr_json:-}"; then
+          # Issue #10260: start check on the judge's own PR read (no call):
+          # a draft or moved head asks for no lease and gets no branch update.
+          RB_MERGE_STATUS="$(rb_judge_merge_open_guard_status)"
+        elif ! { PR_CHECKS_REPOSITORY="${REPOSITORY}" PR_BASE_SYNC_INLINE_CALLER=true _pr_base_fresh_for_merge "${PR_NUMBER}" "${RB_JUDGED_HEAD_SHA}" "${PR_BASE_REF:-}" || { type _pr_base_sync_inline_merge >/dev/null 2>&1 && PR_CHECKS_REPOSITORY="${REPOSITORY}" FINAL_CI_MERGE_RESUME_ENABLED=false _pr_base_sync_inline_merge "${REPOSITORY}" "${PR_NUMBER}" "${RB_JUDGED_HEAD_SHA}" "${PR_BASE_SYNC_MERGE_SHA:-}" "${PR_BASE_FRESHNESS_BASE_REF:-${PR_BASE_REF:-}}" && RB_JUDGED_HEAD_SHA="${PR_BASE_SYNC_INLINE_HEAD}"; }; }; then
           if [ "${PR_BASE_FRESHNESS_OUTCOME:-}" = "overlap" ]; then
             echo "Review-blocked judge: base moved under files PR #${PR_NUMBER} touches; branch update requested, terminal merge deferred to the synchronize run."
             RB_MERGE_STATUS="deferred_base_moved"
@@ -3883,6 +4179,13 @@ case "${RB_ACTION}" in
           [ "${PR_CHECKS_WAIT_OUTCOME:-}" = "failed" ] && RB_MERGE_STATUS="checks_failed"
           # #10063: a red required check goes to the final-CI repair or a hand-over.
           rb_judge_route_red_checks terminal || true
+        elif ! rb_judge_merge_open_guard; then
+          # Issue #10260: closed, draft or moved since the judge read it; no
+          # success status, no merge and no ai:ready-to-merge. One live read
+          # right after the checks wait and before the post-wait freshness
+          # re-check, so a PR closed during the wait asks for no lease and
+          # gets no branch update.
+          RB_MERGE_STATUS="$(rb_judge_merge_open_guard_status)"
         elif [ "${PR_CHECKS_WAIT_WAITED_S:-0}" -gt 0 ] 2>/dev/null \
           && ! PR_CHECKS_REPOSITORY="${REPOSITORY}" _pr_base_fresh_for_merge "${PR_NUMBER}" "${RB_JUDGED_HEAD_SHA}" "${PR_BASE_REF:-}"; then
           # The wait can take minutes and --match-head-commit binds only the
@@ -3915,6 +4218,12 @@ case "${RB_ACTION}" in
             rb_judge_merge_err_close
             RB_MERGE_READY_LABEL_ALLOWED="true"
             RB_MERGE_STATUS="merge_requested"
+          elif [ "${RB_MERGE_RETRY_GIVEUP:-}" = "state_unavailable" ]; then
+            # Issue #10260: the retry could not read the PR's state, so no
+            # merge request went out; the next judge firing retries.
+            rb_judge_merge_err_close
+            echo "Review-blocked judge: PR #${PR_NUMBER} state unreadable during the merge retry; nothing merged. Re-dispatched by stall recovery."
+            RB_MERGE_STATUS="mergeability_pending"
           elif [ "${RB_SYNC_MERGE_DEFERRED:-false}" = "true" ] && rb_judge_deferred_merge_pending; then
             # The --auto request failed too (#9939): it was the only merge
             # path left, so record why before the stderr files go away.
@@ -3943,6 +4252,14 @@ case "${RB_ACTION}" in
         RB_MERGE_READY_LABEL_ALLOWED="true"
         RB_MERGE_STATUS="manual_merge_required"
       else
+        if [ -z "${PR_STATE}" ]; then
+          # Issue #10260: the PR read failed (rate limit, 5xx); nothing merges.
+          echo "AUTOFIX_MERGE_SKIPPED pr=${PR_NUMBER} head_sha=${RB_JUDGED_HEAD_SHA:-unknown} reason=pr_state_unavailable"
+        elif [ "${PR_STATE}" = "closed" ]; then
+          # Issue #10260: closed before the judge's read; the guard on that read
+          # (no call) logs pr_closed/pr_merged and gives back a held lease.
+          rb_judge_merge_open_guard start "${_rb_terminal_pr_json:-}" || true
+        fi
         RB_MERGE_STATUS="not_open"
       fi
 
@@ -4396,6 +4713,21 @@ Leaving the PR's linked issues in ai:review-blocked. The workflow's review-block
         # rejected the PR. Don't create the follow-up against a base
         # that doesn't contain the PR's changes.
         echo "::warning::PR #${PR_NUMBER} is closed without merge (merged=false). Skipping follow-up creation; the deferred gap will not be tracked because the source PR's changes never landed."
+        if [ "${ENABLE_AUTO_MERGE}" = "true" ]; then
+          # Issue #10260: the contractual skip line (and a held lease given
+          # back) on the judge's own read, no call. This arm checks the SHA
+          # only on its open path, so an unresolved one logs without it.
+          if [[ "${RB_JUDGED_HEAD_SHA:-}" =~ ^[0-9a-f]{40}$ ]]; then
+            rb_judge_merge_open_guard start "${_pr_json:-}" || true
+          else
+            echo "AUTOFIX_MERGE_SKIPPED pr=${PR_NUMBER} head_sha=unknown reason=pr_closed closed_at=$(printf '%s' "${_pr_json:-}" | jq -r '.closed_at // "-"' 2>/dev/null | grep -xE '[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z' || echo -)"
+            # The lease release needs only the PR number and base ref (read
+            # from the same _pr_json above), not the head SHA.
+            if declare -F _pr_merge_open_guard_release_lease >/dev/null 2>&1; then
+              PR_CHECKS_REPOSITORY="${REPOSITORY}" _pr_merge_open_guard_release_lease "${PR_NUMBER}" "${PR_BASE_REF:-}" || true
+            fi
+          fi
+        fi
       elif [ "${PR_STATE}" = "open" ] && [ "${PR_MERGEABLE}" = "true" ]; then
         # Check-runs gate: delegate to the shared `_pr_checks_completed`
         # helper in scripts/pr_checks_lib.sh — the SAME gate the
@@ -4470,6 +4802,17 @@ Leaving the PR's linked issues in ai:review-blocked. The workflow's review-block
                 rb_judge_settled_check_diagnostics || true
               fi
             fi
+          elif [ "${ENABLE_AUTO_MERGE}" = "true" ] && ! rb_judge_merge_open_guard start "${_pr_json:-}"; then
+            # Issue #10260: start check on the judge's own PR read (no call),
+            # before the freshness/lease call below: a draft or moved head
+            # asks for no lease and gets no branch update. Same mapping as
+            # the pre-merge guard further down.
+            if [ "$(rb_judge_merge_open_guard_status)" = "not_open" ]; then
+              echo "judge_skip_reason=pr_not_open" >> "$GITHUB_OUTPUT"
+              [ -z "${GITHUB_ENV:-}" ] || echo "PR_CLOSED=true" >> "$GITHUB_ENV"
+            else
+              echo "judge_skip_reason=mergeability_pending" >> "$GITHUB_OUTPUT"
+            fi
           elif [ "${ENABLE_AUTO_MERGE}" = "true" ] \
             && ! { PR_CHECKS_REPOSITORY="${REPOSITORY}" PR_BASE_SYNC_INLINE_CALLER=true _pr_base_fresh_for_merge "${PR_NUMBER}" "${RB_JUDGED_HEAD_SHA}" "${PR_BASE_REF}" || { type _pr_base_sync_inline_merge >/dev/null 2>&1 && PR_CHECKS_REPOSITORY="${REPOSITORY}" FINAL_CI_MERGE_RESUME_ENABLED=false _pr_base_sync_inline_merge "${REPOSITORY}" "${PR_NUMBER}" "${RB_JUDGED_HEAD_SHA}" "${PR_BASE_SYNC_MERGE_SHA:-}" "${PR_BASE_FRESHNESS_BASE_REF:-${PR_BASE_REF:-}}" && RB_JUDGED_HEAD_SHA="${PR_BASE_SYNC_INLINE_HEAD}"; }; }; then
             # Merge-base freshness gate (Q35: A): the base moved under files
@@ -4488,6 +4831,21 @@ Leaving the PR's linked issues in ai:review-blocked. The workflow's review-block
               echo "::warning::PR #${PR_NUMBER} base freshness could not be verified (${PR_BASE_FRESHNESS_LAST_REASON:-unknown}) — merge_with_followup deferred, no branch update requested. Leaving linked issues in ai:review-blocked."
               echo "judge_skip_reason=base_freshness_unknown" >> "$GITHUB_OUTPUT"
               rb_judge_emit_lease_blocker
+            fi
+          elif [ "${ENABLE_AUTO_MERGE}" = "true" ] && ! rb_judge_merge_open_guard; then
+            # Issue #10260: closed, draft or moved since the judge read it; no
+            # success status, no merge and so no follow-up issue. Mapped onto
+            # existing skip reasons so the alert and hand-over consumers in
+            # review_autofix.yml need no new case: a PR no longer open is
+            # `pr_not_open` (PR_CLOSED=true, as the early skip above); the
+            # rest retry through stall recovery (`mergeability_pending`).
+            if [ "$(rb_judge_merge_open_guard_status)" = "not_open" ]; then
+              echo "judge_skip_reason=pr_not_open" >> "$GITHUB_OUTPUT"
+              if [ -n "${GITHUB_ENV:-}" ]; then
+                echo "PR_CLOSED=true" >> "$GITHUB_ENV"
+              fi
+            else
+              echo "judge_skip_reason=mergeability_pending" >> "$GITHUB_OUTPUT"
             fi
           elif [ "${ENABLE_AUTO_MERGE}" = "true" ] && ! rb_judge_followup_merge_guard sync "${_pr_json:-}"; then
             # Security follow-up guard (#9671): no success status, no merge and
@@ -4531,6 +4889,12 @@ Leaving the PR's linked issues in ai:review-blocked. The workflow's review-block
               rb_judge_merge_err_close
               echo "PR #${PR_NUMBER} merged synchronously."
               MERGE_CONFIRMED="true"
+            elif [ "${RB_MERGE_RETRY_GIVEUP:-}" = "state_unavailable" ]; then
+              # Issue #10260: the retry could not read the PR's state, so no
+              # merge request went out; stall recovery re-fires the judge.
+              rb_judge_merge_err_close
+              echo "PR #${PR_NUMBER} state unreadable during the sync merge retry; nothing merged. Leaving linked issues in ai:review-blocked — stall recovery will re-fire the judge."
+              echo "judge_skip_reason=mergeability_pending" >> "$GITHUB_OUTPUT"
             elif [ "${RB_SYNC_MERGE_DEFERRED:-false}" = "true" ]; then
               # The guard inside the transient retry deferred (#9939).
               rb_judge_merge_err_close
@@ -4552,6 +4916,10 @@ Leaving the PR's linked issues in ai:review-blocked. The workflow's review-block
         echo "::warning::PR #${PR_NUMBER} has merge conflicts (mergeable=false); judge cannot merge as-is. Leaving linked issues in ai:review-blocked so the follow-up is not opened against unmerged code."
         echo "judge_skip_reason=merge_conflict" >> "$GITHUB_OUTPUT"
       else
+        if [ -z "${PR_STATE}" ] && [ "${ENABLE_AUTO_MERGE}" = "true" ]; then
+          # Issue #10260: the PR read failed (rate limit, 5xx); nothing merges.
+          echo "AUTOFIX_MERGE_SKIPPED pr=${PR_NUMBER} head_sha=${RB_JUDGED_HEAD_SHA:-unknown} reason=pr_state_unavailable"
+        fi
         echo "::warning::PR #${PR_NUMBER} state=${PR_STATE} mergeable=${PR_MERGEABLE:-null} merged=${PR_MERGED:-false}, cannot confirm merge (mergeability still computing or PR not open). Leaving linked issues in ai:review-blocked."
         echo "judge_skip_reason=mergeability_pending" >> "$GITHUB_OUTPUT"
       fi

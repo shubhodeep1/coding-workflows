@@ -22,6 +22,11 @@
 #   AUTO_RELEASE_SKIPPED reason=up_to_date        branch tip == tag commit
 #   AUTO_RELEASE_SKIPPED reason=branch_not_ahead   branch is behind or diverged
 #                                                 from the tag; fail closed
+#   AUTO_RELEASE_SKIPPED reason=guard_unavailable  the tag lookup, or the
+#                                                 tip-scoped gate-run read
+#                                                 (lookup=gate_runs_on_tip,
+#                                                 issue #10358), failed; fail
+#                                                 closed
 #   AUTO_RELEASE_SKIPPED reason=release_in_flight the gate (any branch), a
 #                                                 promote-main-to-stable run
 #                                                 or a legacy mark-stable run
@@ -44,6 +49,26 @@
 #                                                 time out on the same wait
 #                                                 (issue #10037; no attempt used)
 #   AUTO_RELEASE_DISPATCHED sha=<tip>
+#
+# Forward-merge retry (issue #10363), logged before the decision above on
+# every tick that passes the kill switch and the stable hold, and never
+# changing it, the exit code or GITHUB_OUTPUT:
+#   AUTO_RELEASE_FORWARD_MERGE_RETRY outcome=disabled
+#   AUTO_RELEASE_FORWARD_MERGE_RETRY outcome=not_needed stable=<tip> base=main compare=behind|identical
+#   AUTO_RELEASE_FORWARD_MERGE_RETRY outcome=skipped reason=read_failed lookup=compare|runs|pulls stable=<tip>
+#   AUTO_RELEASE_FORWARD_MERGE_RETRY outcome=skipped reason=run_in_flight active_runs=<n> stable=<tip>
+#   AUTO_RELEASE_FORWARD_MERGE_RETRY outcome=skipped reason=pr_open pr=<n> stable=<tip>
+#   AUTO_RELEASE_FORWARD_MERGE_RETRY outcome=dispatched stable=<tip> base=main compare=ahead|diverged
+#   AUTO_RELEASE_FORWARD_MERGE_RETRY outcome=dispatch_failed stable=<tip> base=main (::warning::)
+# When the stable tip is not in main (a forward-merge run was cancelled or
+# failed; the push trigger does not retry), no forward-merge run is active
+# (wedged queued runs aside) and no open same-repository
+# auto/forward-merge-stable-* PR carries the tip, the tick dispatches
+# forward-merge-stable-to-main.yml once on refs/heads/main. A failed compare,
+# runs or pulls read skips the dispatch (fail closed); the next tick tries
+# again. A failed per-PR compare only means that PR does not count as
+# carrying the tip, so the tick may dispatch; the workflow's own fallback
+# dedupe then reuses such a PR instead of opening another.
 #
 # Runner-wait check (issue #10037): after every check above and before the
 # dispatch, the script measures the current runner wait as the age of the
@@ -112,14 +137,20 @@
 # releases on a later tick by itself; a deterministic failure stops costing
 # gate runs after the budget and waits for the branch to move (a workflow-heal
 # hotfix on `stable` is such a move) or for a human re-run. Attempts are
-# counted from the 30 most recent gate runs the workflow-runs read returns.
+# counted from a tip-scoped read of the gate's runs (branch=<stable>,
+# head_sha=<tip>, newest 100 runs), so newer gate_only runs on other branches
+# cannot push the tip's failures out of view; a failed read skips the tick
+# with AUTO_RELEASE_SKIPPED reason=guard_unavailable lookup=gate_runs_on_tip
+# (issue #10358).
 #
 # API calls per run (§15): 1 contents read (the stable hold,
 # scripts/stable_hold.sh read), 2 ref reads (+1 to dereference an annotated tag),
-# 1 compare, 3 workflow-runs lists (the release gate, promote-main-to-stable,
-# and the legacy mark-stable path), at most 1 dispatch, plus at most 1
+# 1 compare, 4 workflow-runs lists (the release gate, promote-main-to-stable,
+# the legacy mark-stable path, plus the tip-scoped gate list of issue #10358),
+# at most 1 dispatch, plus at most 1
 # release-blocker report (`POST repos/<self>/dispatches`) per tick. The
-# reporters read no extra data: they reuse the run lists, the tag object
+# reporters read no data of their own: they reuse the run lists (the
+# tip-scoped gate list for the per-tip checks), the tag object
 # (`.tagger.date`) and the compare response (commit and base-commit dates).
 # Only when the newest completed stable gate run failed inside the back-off
 # window: +1 queued-runs count, and +1 wedged-runs count only when that count
@@ -128,6 +159,10 @@
 # needs the type), then 1 PATCH per closed fixture (at most
 # AUTO_RELEASE_STABLE_FIXTURE_CLEANUP_MAX). The gate-run listing already
 # fetched answers "is that run completed", so no run is read again.
+# Forward-merge retry (issue #10363): +1 compare (main...<tip>) per tick that
+# passes the stable hold; only when stable is not in main: +1 forward-merge
+# runs list, then (no run active) +1 paginated open-PR list into main plus at
+# most 5 compares (<tip>...<PR head>), and at most 1 dispatch.
 #
 # Release-blocker reporters (stuck-states P4 / release-blocker Phase 2a,
 # Refs #8291). Before the matching AUTO_RELEASE_* line, and without changing
@@ -194,6 +229,9 @@
 #                                       default 30 (oldest queued job wait
 #                                       at or above which the tick skips with
 #                                       runner_wait_long; 0 disables the check)
+#   AUTO_RELEASE_FORWARD_MERGE_RETRY_ENABLED
+#                                       default true (kill switch for the
+#                                       forward-merge retry, issue #10363)
 #   GITHUB_OUTPUT                       receives dispatched=/sha=
 
 set -euo pipefail
@@ -251,6 +289,7 @@ AUTO_RELEASE_STABLE_QUEUE_BACKOFF_HOURS="${AUTO_RELEASE_STABLE_QUEUE_BACKOFF_HOU
 AUTO_RELEASE_STABLE_FIXTURE_CLEANUP_ENABLED="${AUTO_RELEASE_STABLE_FIXTURE_CLEANUP_ENABLED:-true}"
 AUTO_RELEASE_STABLE_FIXTURE_CLEANUP_MAX="${AUTO_RELEASE_STABLE_FIXTURE_CLEANUP_MAX:-30}"
 RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES="${RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES:-30}"
+AUTO_RELEASE_FORWARD_MERGE_RETRY_ENABLED="${AUTO_RELEASE_FORWARD_MERGE_RETRY_ENABLED:-true}"
 
 for required_env in GITHUB_REPOSITORY GH_TOKEN; do
 	if [ -z "${!required_env:-}" ]; then
@@ -515,7 +554,9 @@ release_blocker_check_in_flight()
 release_blocker_check_gate_failed()
 {
 	local rb_fields="" rb_id="" rb_updated="" rb_conclusion="" rb_claim_id="" rb_age="" rb_evidence=""
-	rb_fields="$(printf '%s' "${runs_json}" | jq -r --arg sha "${branch_tip}" --arg branch "${AUTO_RELEASE_STABLE_BRANCH}" '[.workflow_runs[]? | select(.status == "completed" and .head_sha == $sha and .head_branch == $branch and (.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "startup_failure"))] | sort_by(.created_at) | last // empty | ((.id // "") | tostring), ((.updated_at // "") | tostring), ((.conclusion // "") | tostring)' 2>/dev/null)" || rb_fields=""
+	# Issue #10358: the tip-scoped list, so a failed run pushed out of the
+	# shared any-branch page is still found.
+	rb_fields="$(printf '%s' "${tip_runs_json:-}" | jq -r --arg sha "${branch_tip}" --arg branch "${AUTO_RELEASE_STABLE_BRANCH}" '[.workflow_runs[]? | select(.status == "completed" and .head_sha == $sha and .head_branch == $branch and (.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "startup_failure"))] | sort_by(.created_at) | last // empty | ((.id // "") | tostring), ((.updated_at // "") | tostring), ((.conclusion // "") | tostring)' 2>/dev/null)" || rb_fields=""
 	{ IFS= read -r rb_id; IFS= read -r rb_updated; IFS= read -r rb_conclusion; } <<< "${rb_fields}" || true
 	rb_age="$(release_blocker_age_from_iso "${rb_updated:-}")"
 	if [ -z "${rb_age}" ]; then
@@ -558,7 +599,14 @@ release_blocker_check_stale()
 	if [ "${release_blocker_fired}" = "true" ]; then
 		return 0
 	fi
-	rb_gate_runs_on_tip="$(printf '%s' "${runs_json:-}" | jq -r --arg sha "${branch_tip}" --arg branch "${AUTO_RELEASE_STABLE_BRANCH}" '[.workflow_runs[]? | select(.head_sha == $sha and .head_branch == $branch and ((.status == "completed" and .conclusion == "cancelled") | not))] | length' 2>/dev/null)" || rb_gate_runs_on_tip=""
+	# Issue #10358: the gate count and the last gate come from the
+	# tip-scoped list; without it the tick cannot tell whether a gate ran on
+	# the tip, so the report is skipped (fail closed).
+	if [ "${tip_runs_ok:-false}" != "true" ]; then
+		echo "RELEASE_BLOCKER_REPORT_SKIPPED reason=guard_unavailable blocker=stable_release_stale lookup=gate_runs"
+		return 0
+	fi
+	rb_gate_runs_on_tip="$(printf '%s' "${tip_runs_json}" | jq -r --arg sha "${branch_tip}" --arg branch "${AUTO_RELEASE_STABLE_BRANCH}" '[.workflow_runs[]? | select(.head_sha == $sha and .head_branch == $branch and ((.status == "completed" and .conclusion == "cancelled") | not))] | length' 2>/dev/null)" || rb_gate_runs_on_tip=""
 	if ! [[ "${rb_gate_runs_on_tip}" =~ ^[0-9]+$ ]]; then
 		echo "RELEASE_BLOCKER_REPORT_SKIPPED reason=guard_unavailable blocker=stable_release_stale lookup=gate_runs"
 		return 0
@@ -591,7 +639,7 @@ release_blocker_check_stale()
 	if [ "${rb_age}" -lt "${RELEASE_BLOCKER_STABLE_STALE_SECS}" ]; then
 		return 0
 	fi
-	rb_last_gate="$(printf '%s' "${runs_json:-}" | jq -r --arg sha "${branch_tip}" --arg branch "${AUTO_RELEASE_STABLE_BRANCH}" '[.workflow_runs[]? | select(.status == "completed" and .head_sha == $sha and .head_branch == $branch)] | sort_by(.created_at) | last // empty | ((.id // "") | tostring), ((.conclusion // "") | tostring)' 2>/dev/null)" || rb_last_gate=""
+	rb_last_gate="$(printf '%s' "${tip_runs_json}" | jq -r --arg sha "${branch_tip}" --arg branch "${AUTO_RELEASE_STABLE_BRANCH}" '[.workflow_runs[]? | select(.status == "completed" and .head_sha == $sha and .head_branch == $branch)] | sort_by(.created_at) | last // empty | ((.id // "") | tostring), ((.conclusion // "") | tostring)' 2>/dev/null)" || rb_last_gate=""
 	{ IFS= read -r rb_last_id; IFS= read -r rb_last_conclusion; } <<< "${rb_last_gate}" || true
 	release_blocker_ensure_work_dir || { echo "RELEASE_BLOCKER_REPORT_SKIPPED reason=payload_invalid blocker=stable_release_stale stage=build detail=work_dir_unavailable"; release_blocker_fired="true"; return 0; }
 	rb_evidence="${RELEASE_BLOCKER_WORK_DIR}/evidence.txt"
@@ -601,6 +649,103 @@ release_blocker_check_stale()
 		printf 'pending_since=%s tag_time=%s oldest_unreleased_commit=%s last_gate_on_tip=%s conclusion=%s\n' "$(release_blocker_safe "${rb_pending_since}")" "$(release_blocker_safe "${rb_tag_time}")" "$(release_blocker_safe "${compare_oldest_commit_date}")" "$(release_blocker_run_url "${rb_last_id:-}")" "${rb_last_conclusion:-none}"
 	} > "${rb_evidence}" 2>/dev/null || true
 	report_release_blocker stable_release_stale "${rb_age}" "${rb_evidence}" || true
+}
+
+# --- Forward-merge retry (issue #10363) --------------------------------------
+# A forward-merge-stable-to-main.yml run cancelled inside its checkout is not
+# retried (its triggers are a push to stable and one dispatch), and while
+# stable is not an ancestor of main the promote cycle refuses to promote.
+# Called as `auto_release_forward_merge_retry || true`; it only logs and may
+# dispatch, and never touches GITHUB_OUTPUT or the release decision.
+#
+# API audit (CLAUDE.md §14): the tick's own compare is tag...tip and its run
+# lists cover the release gate, promote and mark-stable workflows, so none of
+# them can say whether the tip is in main or a forward-merge is in flight.
+auto_release_forward_merge_retry()
+{
+	# The forward-merge workflow hardcodes main for its checkout, merge and PR
+	# base, so any other base here would never match it.
+	local forward_merge_base_branch="main"
+	local forward_merge_workflow_file="forward-merge-stable-to-main.yml"
+	local fm_compare_json="" fm_compare_status="" fm_runs_json="" fm_active="" fm_cutoff="" fm_def=""
+	local fm_pulls_json="" fm_candidates_tsv="" fm_pr_number="" fm_pr_head="" fm_pr_compare="" fm_seen=0 fm_carrying_pr=""
+	if ! is_truthy "${AUTO_RELEASE_FORWARD_MERGE_RETRY_ENABLED}"; then
+		echo "AUTO_RELEASE_FORWARD_MERGE_RETRY outcome=disabled"
+		return 0
+	fi
+	# The tip SHA, not the name: `stable` is both a branch and a tag.
+	if ! fm_compare_json="$(gh_retry gh api "repos/${GITHUB_REPOSITORY}/compare/${forward_merge_base_branch}...${branch_tip}" 2>/dev/null)"; then
+		echo "AUTO_RELEASE_FORWARD_MERGE_RETRY outcome=skipped reason=read_failed lookup=compare stable=${branch_tip}"
+		return 0
+	fi
+	fm_compare_status="$(printf '%s' "${fm_compare_json}" | jq -r '.status // empty | tostring' 2>/dev/null || true)"
+	case "${fm_compare_status}" in
+		behind|identical)
+			echo "AUTO_RELEASE_FORWARD_MERGE_RETRY outcome=not_needed stable=${branch_tip} base=${forward_merge_base_branch} compare=${fm_compare_status}"
+			return 0
+			;;
+		ahead|diverged) ;;
+		*)
+			echo "AUTO_RELEASE_FORWARD_MERGE_RETRY outcome=skipped reason=read_failed lookup=compare stable=${branch_tip}"
+			return 0
+			;;
+	esac
+	# Active forward-merge runs; wedged queued runs (issue #9473) do not count.
+	fm_cutoff="$(zombie_queued_cutoff_epoch 2>/dev/null || echo 0)"
+	[[ "${fm_cutoff}" =~ ^[0-9]+$ ]] || fm_cutoff=0
+	fm_def="$(zombie_queued_jq_def 2>/dev/null || printf '%s' 'def is_wedged_queued($cutoff): false;')"
+	if ! fm_runs_json="$(gh_retry gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/${forward_merge_workflow_file}/runs?per_page=20" 2>/dev/null)" \
+		|| ! fm_active="$(printf '%s' "${fm_runs_json}" | jq -r --argjson zq_cutoff "${fm_cutoff}" "${fm_def}"'if (.workflow_runs | type) != "array" then error("no runs") else [.workflow_runs[] | select(.status == "queued" or .status == "in_progress" or .status == "waiting" or .status == "requested" or .status == "pending") | select(is_wedged_queued($zq_cutoff) | not)] | length end' 2>/dev/null)" \
+		|| ! [[ "${fm_active}" =~ ^[0-9]+$ ]]; then
+		echo "AUTO_RELEASE_FORWARD_MERGE_RETRY outcome=skipped reason=read_failed lookup=runs stable=${branch_tip}"
+		return 0
+	fi
+	if [ "${fm_active}" -gt 0 ]; then
+		echo "AUTO_RELEASE_FORWARD_MERGE_RETRY outcome=skipped reason=run_in_flight active_runs=${fm_active} stable=${branch_tip}"
+		return 0
+	fi
+	# Open fallback PRs: the same filter as the workflow's own dedupe (a
+	# same-repository head whose ref starts with auto/forward-merge-stable-),
+	# so a fork PR with a matching name cannot suppress the retry.
+	if ! fm_pulls_json="$(gh_retry gh api "repos/${GITHUB_REPOSITORY}/pulls?state=open&base=${forward_merge_base_branch}&per_page=100" --paginate 2>/dev/null)" \
+		|| ! fm_candidates_tsv="$(printf '%s' "${fm_pulls_json}" | jq -rs --arg repo "${GITHUB_REPOSITORY}" '[.[] | if type == "array" then .[] else error("not a list") end] | .[] | select((.head.repo.full_name // "") == $repo and ((.head.ref // "") | tostring | startswith("auto/forward-merge-stable-"))) | "\(.number // "")\t\(.head.sha // "")"' 2>/dev/null)"; then
+		echo "AUTO_RELEASE_FORWARD_MERGE_RETRY outcome=skipped reason=read_failed lookup=pulls stable=${branch_tip}"
+		return 0
+	fi
+	while IFS=$'\t' read -r fm_pr_number fm_pr_head; do
+		[[ "${fm_pr_number}" =~ ^[1-9][0-9]*$ ]] || continue
+		[[ "${fm_pr_head}" =~ ^[0-9a-f]{40}$ ]] || continue
+		[ "${fm_seen}" -lt 5 ] || break
+		fm_seen=$((fm_seen + 1))
+		if [ "${fm_pr_head}" = "${branch_tip}" ]; then
+			fm_carrying_pr="${fm_pr_number}"
+			break
+		fi
+		# A merge-commit head (push_rejected fallback) or a resolver-pushed head
+		# carries the tip when it is identical to or ahead of it. A failed
+		# compare does not count: the workflow's own dedupe reuses such a PR.
+		fm_pr_compare="$(gh_retry gh api "repos/${GITHUB_REPOSITORY}/compare/${branch_tip}...${fm_pr_head}" 2>/dev/null | jq -r '.status // empty | tostring' 2>/dev/null || true)" # gh-loop-ok: at most 5 candidate PRs, only when stable is not in main
+		case "${fm_pr_compare}" in
+			identical|ahead)
+				fm_carrying_pr="${fm_pr_number}"
+				break
+				;;
+		esac
+	done <<< "${fm_candidates_tsv}"
+	if [ -n "${fm_carrying_pr}" ]; then
+		echo "AUTO_RELEASE_FORWARD_MERGE_RETRY outcome=skipped reason=pr_open pr=${fm_carrying_pr} stable=${branch_tip}"
+		return 0
+	fi
+	# Dispatch from the protected default branch: only its copy carries the
+	# narrowed fetch, and no writer-controlled workflow copy runs (#4701).
+	if gh_retry gh workflow run "${forward_merge_workflow_file}" \
+		--repo "${GITHUB_REPOSITORY}" \
+		--ref "refs/heads/${forward_merge_base_branch}" >/dev/null 2>&1; then
+		echo "AUTO_RELEASE_FORWARD_MERGE_RETRY outcome=dispatched stable=${branch_tip} base=${forward_merge_base_branch} compare=${fm_compare_status}"
+	else
+		echo "::warning::AUTO_RELEASE_FORWARD_MERGE_RETRY outcome=dispatch_failed stable=${branch_tip} base=${forward_merge_base_branch}"
+	fi
+	return 0
 }
 
 if ! is_truthy "${AUTO_RELEASE_STABLE_ENABLED}"; then
@@ -627,6 +772,10 @@ if ! [[ "${branch_tip}" =~ ^[0-9a-f]{40}$ ]]; then
 	echo "::error::Could not resolve branch ${AUTO_RELEASE_STABLE_BRANCH} on ${GITHUB_REPOSITORY}."
 	exit 1
 fi
+
+# Forward-merge retry (issue #10363): runs on every tick past the stable hold,
+# including ticks that then skip with up_to_date.
+auto_release_forward_merge_retry || true
 
 # The stable tag is annotated (`git tag -a` in the release job), so the ref
 # points at a tag object that must be dereferenced to its commit.
@@ -698,6 +847,33 @@ zq_cutoff="$(zombie_queued_cutoff_epoch || echo 0)"
 [[ "${zq_cutoff}" =~ ^[0-9]+$ ]] || zq_cutoff=0
 zq_def="$(zombie_queued_jq_def 2>/dev/null || printf '%s' 'def is_wedged_queued($cutoff): false;')"
 zombie_queued_log_ignored auto_release_gate "${zq_cutoff}" <<< "${runs_json}"
+# Issue #10358: tip-scoped read of the gate's runs (branch=<stable>,
+# head_sha=<tip>) for the per-tip checks: the failed-attempt budget,
+# release_blocker_check_gate_failed and release_blocker_check_stale.
+# Audited reads (§14): the shared `runs_json` page above must stay unfiltered,
+# because active_count and the fixture cleanup need every branch. The
+# runner-queue back-off (last_gate_run) and the runner-wait bound
+# (rw_last_gate) select head_branch == <stable> but still read that shared
+# page, so they degrade open when the stable runs fall off it (out of scope
+# for issue #10358). The page holds only the 30 newest runs, so 30 newer
+# gate_only runs on main pushed the tip's failed runs out of it and the tick
+# re-dispatched. The promote and
+# legacy lists below are other workflows. No existing call answers a per-tip
+# question, so one bounded filtered read is added. A failed read or a body
+# without a workflow_runs array leaves tip_runs_ok=false, and the tick fails
+# closed below.
+tip_runs_json=""
+tip_runs_ok="false"
+if [[ "${branch_tip}" =~ ^[0-9a-f]{40}$ ]]; then
+	if tip_runs_json="$(gh_retry gh api -X GET "repos/${GITHUB_REPOSITORY}/actions/workflows/${AUTO_RELEASE_STABLE_WORKFLOW_FILE}/runs" -f branch="${AUTO_RELEASE_STABLE_BRANCH}" -f head_sha="${branch_tip}" -f per_page=100)" \
+		&& printf '%s' "${tip_runs_json}" | jq -e '(.workflow_runs | type) == "array"' >/dev/null 2>&1; then
+		tip_runs_ok="true"
+	else
+		# stderr from gh_retry is not redirected, so the cause of a failed
+		# read shows before the guard_unavailable skip lines.
+		tip_runs_json=""
+	fi
+fi
 # Any branch: the gate's e2e-smoke-test job runs under a per-repository
 # cancel-in-progress group, so dispatching a stable gate while the promote
 # cycle's gate_only run on main is active would cancel that run.
@@ -721,16 +897,23 @@ if [ "${active_count}" -gt 0 ]; then
 	release_blocker_check_stale || true
 	skip_release release_in_flight "active_runs=${active_count}"
 fi
+# Issue #10358: without the tip-scoped list the failed-attempt budget cannot be
+# counted, so the tick does not dispatch (fail closed; a skipped tick costs at
+# most 6 hours). The stale reporter prints its guard_unavailable line first.
+if [ "${tip_runs_ok}" != "true" ]; then
+	release_blocker_check_stale || true
+	skip_release guard_unavailable "lookup=gate_runs_on_tip sha=${branch_tip}"
+fi
 # Restrict to runs on the stable branch: the promote cycle runs the same
 # workflow in gate_only mode on the default branch, and when the two branches
 # share a tip a failed smoke gate there must not read as a failed release.
 # `cancelled` is deliberately not counted: a cancelled gate proved nothing
 # (concurrency, a runner loss, an operator), so the next tick simply tries
 # again instead of spending an attempt.
-failed_attempts_on_tip="$(printf '%s' "${runs_json}" | jq -r --arg sha "${branch_tip}" --arg branch "${AUTO_RELEASE_STABLE_BRANCH}" '[.workflow_runs[]? | select(.status == "completed" and .head_sha == $sha and .head_branch == $branch and (.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "startup_failure"))] | length')"
+failed_attempts_on_tip="$(printf '%s' "${tip_runs_json}" | jq -r --arg sha "${branch_tip}" --arg branch "${AUTO_RELEASE_STABLE_BRANCH}" '[.workflow_runs[]? | select(.status == "completed" and .head_sha == $sha and .head_branch == $branch and (.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "startup_failure"))] | length')"
 [[ "${failed_attempts_on_tip}" =~ ^[0-9]+$ ]] || failed_attempts_on_tip=0
 if [ "${failed_attempts_on_tip}" -ge "${AUTO_RELEASE_STABLE_MAX_ATTEMPTS}" ]; then
-	last_conclusion_on_tip="$(printf '%s' "${runs_json}" | jq -r --arg sha "${branch_tip}" --arg branch "${AUTO_RELEASE_STABLE_BRANCH}" '[.workflow_runs[]? | select(.status == "completed" and .head_sha == $sha and .head_branch == $branch and (.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "startup_failure"))] | sort_by(.created_at) | last | .conclusion // empty')"
+	last_conclusion_on_tip="$(printf '%s' "${tip_runs_json}" | jq -r --arg sha "${branch_tip}" --arg branch "${AUTO_RELEASE_STABLE_BRANCH}" '[.workflow_runs[]? | select(.status == "completed" and .head_sha == $sha and .head_branch == $branch and (.conclusion == "failure" or .conclusion == "timed_out" or .conclusion == "startup_failure"))] | sort_by(.created_at) | last | .conclusion // empty')"
 	echo "::warning::${AUTO_RELEASE_STABLE_WORKFLOW_FILE} already failed ${failed_attempts_on_tip} time(s) on ${AUTO_RELEASE_STABLE_BRANCH}@${branch_tip} (last '${last_conclusion_on_tip}', budget ${AUTO_RELEASE_STABLE_MAX_ATTEMPTS}); not re-dispatching until the branch moves or a human re-runs the gate."
 	release_blocker_check_gate_failed || true
 	release_blocker_check_stale || true

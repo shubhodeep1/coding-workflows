@@ -6,11 +6,17 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import yaml
 
+
+# Moved review_autofix.yml step bodies live in scripts/review_autofix_step_*.sh
+# (#10166); read the workflow with them inlined again.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from review_autofix_step_scripts import expanded_review_autofix_text  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 WORKFLOW_DIR = REPO_ROOT / ".github" / "workflows"
@@ -27,7 +33,9 @@ UNTRUSTED_EXPRESSION = re.compile(r"\$\{\{\s*(?:inputs|github\.event\.inputs)\."
 
 
 def _workflow(name: str) -> dict[str, object]:
-	document = yaml.safe_load((WORKFLOW_DIR / name).read_text(encoding="utf-8"))
+	# review_autofix.yml step bodies moved to scripts/ are inlined again (#10166).
+	text = expanded_review_autofix_text() if name == "review_autofix.yml" else (WORKFLOW_DIR / name).read_text(encoding="utf-8")
+	document = yaml.safe_load(text)
 	assert isinstance(document, dict)
 	return document
 
@@ -506,7 +514,12 @@ def test_workflows_do_not_interpolate_secrets_into_remote_urls() -> None:
 	assert implement_push_env.get("GH_TOKEN") == "${{ secrets.GH_PAT }}"
 	review_push = _step("review_autofix.yml", "codex-agent", "Push all pending commits")
 	# The step sources its body from scripts/ (moved for the workflow size guard).
-	assert "review_autofix_step_push_pending_commits.sh" in str(review_push.get("run"))
+	# _workflow() inlines moved step bodies again (#10166), so the sourcing line
+	# is read from the workflow file as written.
+	raw_review_jobs = yaml.safe_load((WORKFLOW_DIR / "review_autofix.yml").read_text(encoding="utf-8"))["jobs"]
+	raw_review_push = [step for step in raw_review_jobs["codex-agent"]["steps"] if step.get("name") == "Push all pending commits"]
+	assert len(raw_review_push) == 1
+	assert "review_autofix_step_push_pending_commits.sh" in str(raw_review_push[0].get("run"))
 	review_push_body = (REPO_ROOT / "scripts" / "review_autofix_step_push_pending_commits.sh").read_text(encoding="utf-8")
 	assert ENV_BOUND_PUSH_URL in review_push_body
 	assert not (SECRET_IN_REMOTE_URL.search(review_push_body) or SECRET_IN_URL_AUTHORITY.search(review_push_body))
