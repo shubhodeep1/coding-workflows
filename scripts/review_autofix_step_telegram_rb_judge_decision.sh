@@ -190,7 +190,9 @@ else
       MSG="$(printf 'PR review blocked — judge could not query head check-runs\nStall recovery will retry automatically')"
       JUDGE_ALERT_LEVEL="DEBUG" ;;
     blocking_check_runs)
-      MSG="$(printf 'PR review blocked — merge_with_followup approved but check-runs are still in flight\nStall recovery will retry automatically')"
+      MSG="$(printf 'PR review blocked — merge_with_followup approved but required check-runs on the head have not completed successfully\nThe PR comment says whether they are still running or already failed')"
+      # #10368: this reason also covers required check-runs that already
+      # failed (judge_blocking_checks_settled=true); the PR comment names them.
       JUDGE_ALERT_LEVEL="DEBUG" ;;
     final_ci_repair_requested)
       # #10063: merge_with_followup on a red head goes to the final-CI repair.
