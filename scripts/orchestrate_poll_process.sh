@@ -23608,6 +23608,38 @@ To resume, fix the blocker, then remove \`ai:needs-human\`.
   return 0
 }
 
+# Issue #10168: one STALL_REVIEW_RETRIGGER_SKIP line for every stall-recovery
+# retrigger_review pass that dispatches no review, from the executor arm below
+# (path=executor: the managed path and the stall judge) and the inline arm of
+# run_standalone_stall_recovery plus its pre-dispatch guards (path=standalone).
+#   STALL_REVIEW_RETRIGGER_SKIP issue=<n> pr=<n|none> path=<path> reason=<token> detail=<token|none> phase=<phase>
+# Every value is reduced to [A-Za-z0-9:_.-] (no CR/LF, no `::`), so a PR or
+# label value cannot forge a second line or a workflow command. No API calls;
+# always returns 0 (safe under set -e). Logging only: callers keep their
+# existing STALL_SKIP lines, return codes and budget handling.
+_stall_retrigger_review_skip_log()
+{
+	local _srrsl_path="${1:-}" _srrsl_issue="${2:-}" _srrsl_pr="${3:-}" _srrsl_reason="${4:-}" _srrsl_detail="${5:-}" _srrsl_phase="${6:-}"
+	local _srrsl_name="" _srrsl_value=""
+	[[ "${_srrsl_issue}" =~ ^[0-9]{1,12}$ ]] || _srrsl_issue="unknown"
+	[[ "${_srrsl_pr}" =~ ^[0-9]{1,12}$ ]] || _srrsl_pr="none"
+	for _srrsl_name in _srrsl_path _srrsl_reason _srrsl_detail _srrsl_phase; do
+		_srrsl_value="$(printf '%s' "${!_srrsl_name}" | LC_ALL=C tr -cd 'A-Za-z0-9:_.-' 2>/dev/null || true)"
+		while [[ "${_srrsl_value}" == *::* ]]; do
+			_srrsl_value="${_srrsl_value//::/:}"
+		done
+		_srrsl_value="${_srrsl_value:0:64}"
+		printf -v "${_srrsl_name}" '%s' "${_srrsl_value}"
+	done
+	[ -n "${_srrsl_path}" ] || _srrsl_path="unknown"
+	[ -n "${_srrsl_reason}" ] || _srrsl_reason="unknown"
+	[ -n "${_srrsl_detail}" ] || _srrsl_detail="none"
+	[ -n "${_srrsl_phase}" ] || _srrsl_phase="none"
+	printf 'STALL_REVIEW_RETRIGGER_SKIP issue=%s pr=%s path=%s reason=%s detail=%s phase=%s\n' \
+		"${_srrsl_issue}" "${_srrsl_pr}" "${_srrsl_path}" "${_srrsl_reason}" "${_srrsl_detail}" "${_srrsl_phase}" || true
+	return 0
+}
+
 execute_stall_recovery_action() {
   local issue_num="$1"
   local phase="$2"
@@ -23881,6 +23913,7 @@ STALL_EOF
       else
         if [ "${STALL_IMPL_PR_FAILURE_REASON}" = "pr_fetch_failed" ]; then
           echo "  Issue #${issue_num} implementation PR lookup was inconclusive; retrying next poll without re-triggering implementation."
+          _stall_retrigger_review_skip_log executor "${issue_num}" "" pr_lookup_failed implementation "${phase}"
           STALL_RECOVERY_EFFECTIVE_ACTION="retrigger_review_skipped_pr_lookup_failed"
           return 1
         fi
@@ -23905,11 +23938,13 @@ STALL_EOF
         fi
         if _linked_pr_is_merge_queued "${_rtr_pr_json}"; then
           echo "STALL_SKIP issue=${issue_num} reason=merge_train_queued pr=${pr_num} phase=${phase} action=retrigger_review"
+          _stall_retrigger_review_skip_log executor "${issue_num}" "${pr_num}" merge_train none "${phase}"
           STALL_RECOVERY_EFFECTIVE_ACTION="retrigger_review_skipped_merge_train"
           return 1
         fi
         if _linked_pr_is_capacity_waiting "${_rtr_pr_json}"; then
           echo "STALL_SKIP issue=${issue_num} reason=claude_capacity_wait pr=${pr_num} phase=${phase} action=retrigger_review"
+          _stall_retrigger_review_skip_log executor "${issue_num}" "${pr_num}" capacity_wait none "${phase}"
           STALL_RECOVERY_EFFECTIVE_ACTION="retrigger_review_skipped_capacity_wait"
           return 1
         fi
@@ -23921,6 +23956,7 @@ STALL_EOF
         _rtr_ai_hold_reason="$(_stall_pr_ai_hold_reason "${_rtr_pr_json}" "${stall_minutes}")"
         if [ -n "${_rtr_ai_hold_reason}" ]; then
           echo "STALL_SKIP issue=${issue_num} reason=pr_ai_hold pr=${pr_num} detail=${_rtr_ai_hold_reason} phase=${phase} action=none"
+          _stall_retrigger_review_skip_log executor "${issue_num}" "${pr_num}" pr_ai_hold "${_rtr_ai_hold_reason}" "${phase}"
           STALL_RECOVERY_EFFECTIVE_ACTION="retrigger_review_skipped_pr_ai_hold"
           STALL_RECOVERY_SHOULD_INCREMENT="false"
           return 1
@@ -23932,6 +23968,7 @@ STALL_EOF
         if [ -n "${head_ref}" ] && [ "${head_ref}" != "null" ] && \
            { [ "${_rtr_mergeable}" = "false" ] || [ "${_rtr_merge_state}" = "dirty" ]; }; then
           echo "  Issue #${issue_num} PR #${pr_num} has merge conflicts (mergeable=${_rtr_mergeable:-unknown}, mergeable_state=${_rtr_merge_state:-unknown}) — routing to resolve_merge_conflict instead of pushing an empty commit."
+          _stall_retrigger_review_skip_log executor "${issue_num}" "${pr_num}" merge_conflict resolve_merge_conflict "${phase}"
           STALL_JUDGE_TARGET_PR="${pr_num}"
           STALL_JUDGE_HEAD_REF="${head_ref}"
           local _rtr_rc=0
@@ -24052,6 +24089,7 @@ STALL_EOF
             _rtr_pr_named_json="$(_pr_named_review_dispatch_runs "${pr_num}" "${_rtr_pr_named_lookback_min}")" || _rtr_pr_named_rc=$?
             if [ "${_rtr_pr_named_rc}" -ne 0 ]; then
               echo "  Issue #${issue_num} PR #${pr_num} review dispatch run listing incomplete (PR-named lookup); skipping redispatch and empty-commit push this cycle, the next poll cycle retries."
+              _stall_retrigger_review_skip_log executor "${issue_num}" "${pr_num}" listing_incomplete pr_named "${phase}"
               STALL_RECOVERY_EFFECTIVE_ACTION="retrigger_review_skipped_inflight"
               return 1
             fi
@@ -24084,6 +24122,7 @@ STALL_EOF
             fi
             if [ "${_rtr_dispatch_rc}" -eq 2 ]; then
               echo "  Issue #${issue_num} PR #${pr_num} dispatch helper skipped (already active or already dispatched this cycle); not incrementing stall recovery."
+              _stall_retrigger_review_skip_log executor "${issue_num}" "${pr_num}" dispatch_already_active redispatch "${phase}"
               STALL_RECOVERY_EFFECTIVE_ACTION="redispatch_review_autofix"
               return 0
             fi
@@ -24155,6 +24194,7 @@ STALL_EOF
           local _rtr_review_default_branch=""
           if ! _rtr_review_default_branch="$(_review_run_default_branch)"; then
             echo "  Issue #${issue_num} PR #${pr_num}: default branch unavailable; cannot verify review dispatch runs, skipping empty-commit push. The next poll cycle retries."
+            _stall_retrigger_review_skip_log executor "${issue_num}" "${pr_num}" default_branch_unavailable none "${phase}"
             STALL_RECOVERY_EFFECTIVE_ACTION="retrigger_review_skipped_inflight"
             return 1
           fi
@@ -24200,6 +24240,7 @@ STALL_EOF
           fi
           if [ -n "${_rtr_inflight_id}" ]; then
             echo "  Issue #${issue_num} PR #${pr_num} has in-flight review run #${_rtr_inflight_id} on ${head_ref} (fresh, <${REVIEW_RUN_MAX_RUNTIME_MINUTES}m); skipping empty-commit push to avoid invalidating its stale-base gate."
+            _stall_retrigger_review_skip_log executor "${issue_num}" "${pr_num}" inflight cached "${phase}"
             STALL_RECOVERY_EFFECTIVE_ACTION="retrigger_review_skipped_inflight"
             return 1
           fi
@@ -24212,11 +24253,13 @@ STALL_EOF
           _rtr_direct_inflight_id="$(_direct_inflight_review_run_on_branch "${head_ref}" "${pr_num}")"
           if [ "${_rtr_direct_inflight_id}" = "listing-incomplete" ]; then
             echo "  Issue #${issue_num} PR #${pr_num} review dispatch run listing incomplete (direct check); cannot rule out an in-flight review run on ${head_ref}, skipping empty-commit push. The next poll cycle retries."
+            _stall_retrigger_review_skip_log executor "${issue_num}" "${pr_num}" listing_incomplete direct "${phase}"
             STALL_RECOVERY_EFFECTIVE_ACTION="retrigger_review_skipped_inflight"
             return 1
           fi
           if [ -n "${_rtr_direct_inflight_id}" ]; then
             echo "  Issue #${issue_num} PR #${pr_num} has in-flight review run #${_rtr_direct_inflight_id} on ${head_ref} (direct check — cached scan missed it); skipping empty-commit push to avoid invalidating its stale-base gate."
+            _stall_retrigger_review_skip_log executor "${issue_num}" "${pr_num}" inflight direct "${phase}"
             STALL_RECOVERY_EFFECTIVE_ACTION="retrigger_review_skipped_inflight"
             return 1
           fi
@@ -24244,19 +24287,24 @@ STALL_EOF
             fi
             if [ "${_rtr_first_dispatch_rc}" -eq 2 ]; then
               echo "  Issue #${issue_num} PR #${pr_num} dispatch helper skipped (already active or already dispatched this cycle); not incrementing stall recovery."
+              _stall_retrigger_review_skip_log executor "${issue_num}" "${pr_num}" dispatch_already_active dispatch_first "${phase}"
               STALL_RECOVERY_EFFECTIVE_ACTION="redispatch_review_autofix"
               return 0
             fi
             echo "  Issue #${issue_num} PR #${pr_num} dispatch helper returned rc=${_rtr_first_dispatch_rc}; falling back to empty-commit push."
           fi
+          # Stage the empty-commit fallback stopped at, for the skip line.
+          local _rtr_push_fail_stage="fetch"
           if git fetch origin "+refs/heads/${head_ref}:refs/remotes/origin/${head_ref}" 2>/dev/null; then
             _rtr_origin_head_sha="$(git rev-parse --verify "refs/remotes/origin/${head_ref}" 2>/dev/null || echo "")"
             if [[ "${_rtr_head_sha}" =~ ^[0-9a-f]{40}$ ]] && [[ "${_rtr_origin_head_sha}" =~ ^[0-9a-f]{40}$ ]] && \
                [ "${_rtr_origin_head_sha}" != "${_rtr_head_sha}" ]; then
               echo "  Issue #${issue_num} PR #${pr_num} head advanced from ${_rtr_head_sha} to ${_rtr_origin_head_sha} after the PR-state snapshot; skipping empty-commit push to avoid racing newer review work."
+              _stall_retrigger_review_skip_log executor "${issue_num}" "${pr_num}" head_advanced none "${phase}"
               return 1
             fi
             if git checkout "origin/${head_ref}" 2>/dev/null; then
+              _rtr_push_fail_stage="push"
               git config user.name "codex-bot"
               git config user.email "codex-bot@users.noreply.invalid"
               git commit --allow-empty -m "[orchestrator] stall recovery: re-trigger review for issue #${issue_num}" 2>/dev/null || true
@@ -24270,14 +24318,22 @@ STALL_EOF
               git checkout --detach HEAD 2>/dev/null || true
             else
               echo "  Issue #${issue_num} PR #${pr_num} checkout origin/${head_ref} failed after fetch; skipping empty-commit push."
+              _rtr_push_fail_stage="checkout"
             fi
           fi
           if [ "${_rtr_push_succeeded}" != "true" ]; then
             echo "  Issue #${issue_num} PR #${pr_num} empty-commit retrigger did not reach a successful push; skipping recovery increment."
+            _stall_retrigger_review_skip_log executor "${issue_num}" "${pr_num}" fallback_push_failed "${_rtr_push_fail_stage}" "${phase}"
             return 1
           fi
         fi
+        # A numeric PR without a head ref reaches no dispatch; the attempt
+        # is still counted below, as before.
+        if [ -z "${head_ref}" ] || [ "${head_ref}" = "null" ]; then
+          _stall_retrigger_review_skip_log executor "${issue_num}" "${pr_num}" missing_head none "${phase}"
+        fi
       else
+        _stall_retrigger_review_skip_log executor "${issue_num}" "" no_implementation_pr retrigger_implement "${phase}"
         gh_retry gh api "repos/${GITHUB_REPOSITORY}/issues/${issue_num}/comments" \
           -f body="$(cat <<'STALL_EOF'
 /approved
@@ -31673,6 +31729,9 @@ PY
     fi
     if [ "${phase}" = "ai:done" ] && _linked_pr_is_merge_queued "${_std_linked_json}"; then
       echo "STALL_SKIP issue=${issue_num} reason=merge_train_queued pr=$(printf '%s' "${_std_linked_json}" | jq -r '.number // "unknown"') phase=${phase} action=${action}"
+      if [ "${action}" = "retrigger_review" ]; then
+        _stall_retrigger_review_skip_log standalone "${issue_num}" "$(printf '%s' "${_std_linked_json}" | jq -r '.number // empty' 2>/dev/null || true)" merge_train none "${phase}"
+      fi
       if [ -z "${state_comment_id}" ] || [ "${updated_state}" != "${state_json}" ]; then
         write_standalone_state_json "${issue_num}" "${updated_state}" "${state_comment_id}"
       fi
@@ -31680,6 +31739,9 @@ PY
     fi
     if [ "${phase}" = "ai:done" ] && _linked_pr_is_capacity_waiting "${_std_linked_json}"; then
       echo "STALL_SKIP issue=${issue_num} reason=claude_capacity_wait pr=$(printf '%s' "${_std_linked_json}" | jq -r '.number // "unknown"') phase=${phase} action=${action}"
+      if [ "${action}" = "retrigger_review" ]; then
+        _stall_retrigger_review_skip_log standalone "${issue_num}" "$(printf '%s' "${_std_linked_json}" | jq -r '.number // empty' 2>/dev/null || true)" capacity_wait none "${phase}"
+      fi
       if [ -z "${state_comment_id}" ] || [ "${updated_state}" != "${state_json}" ]; then
         write_standalone_state_json "${issue_num}" "${updated_state}" "${state_comment_id}"
       fi
@@ -31712,6 +31774,9 @@ PY
     _std_ai_hold_reason="$(_stall_pr_ai_hold_reason "${_std_linked_json}" "${elapsed_minutes}")"
     if [ -n "${_std_ai_hold_reason}" ]; then
       echo "STALL_SKIP issue=${issue_num} reason=pr_ai_hold pr=$(printf '%s' "${_std_linked_json}" | jq -r '.number // "unknown"' 2>/dev/null || echo unknown) detail=${_std_ai_hold_reason} phase=${phase} action=none requested_action=${action}"
+      if [ "${action}" = "retrigger_review" ]; then
+        _stall_retrigger_review_skip_log standalone "${issue_num}" "$(printf '%s' "${_std_linked_json}" | jq -r '.number // empty' 2>/dev/null || true)" pr_ai_hold "${_std_ai_hold_reason}" "${phase}"
+      fi
       if [ -z "${state_comment_id}" ] || [ "${updated_state}" != "${state_json}" ]; then
         write_standalone_state_json "${issue_num}" "${updated_state}" "${state_comment_id}"
       fi
@@ -31903,6 +31968,7 @@ PY
 
       if _linked_pr_is_merge_queued "${_std_conflict_linked}"; then
         echo "STALL_SKIP issue=${issue_num} reason=merge_train_queued pr=$(printf '%s' "${_std_conflict_linked}" | jq -r '.number // "unknown"') phase=${phase} action=${action}"
+        _stall_retrigger_review_skip_log standalone "${issue_num}" "$(printf '%s' "${_std_conflict_linked}" | jq -r '.number // empty' 2>/dev/null || true)" merge_train none "${phase}"
         if [ -z "${state_comment_id}" ] || [ "${updated_state}" != "${state_json}" ]; then
           write_standalone_state_json "${issue_num}" "${updated_state}" "${state_comment_id}"
         fi
@@ -31923,8 +31989,10 @@ PY
         # to the standalone close_and_reissue case below instead of
         # dispatching the resolver.
         echo "STALL_RECOVERY issue=${issue_num} reason=open_pr_retired_host_only_conflict pr=${STALL_CONFLICT_PR_NUM} phase=${phase} action=close_and_reissue override_from=${action}"
+        _stall_retrigger_review_skip_log standalone "${issue_num}" "${STALL_CONFLICT_PR_NUM}" merge_conflict close_and_reissue "${phase}"
         action="close_and_reissue"
       elif _check_open_pr_conflict_guard "${issue_num}" "${_std_conflict_linked}"; then
+        _stall_retrigger_review_skip_log standalone "${issue_num}" "${STALL_CONFLICT_PR_NUM}" merge_conflict dispatch_conflict_resolver "${phase}"
         local _std_conflict_head_sha=""
         local _std_override_count="0"
         local _std_next_count="0"
@@ -32257,6 +32325,15 @@ STALL_EOF
         # Return code of the dispatch-first review dispatch (cut-ci-runner-time
         # Phase 3); -1 means it was not tried.
         local _std_rtr_dispatch_rc=-1
+        # Issue #10168: the skip reason for the one STALL_REVIEW_RETRIGGER_SKIP
+        # line this pass writes at the end of the arm when no review is
+        # dispatched (a single emit site, so at most one line per pass).
+        # Assigned explicitly: this arm runs once per issue inside the loop.
+        local _std_rtr_skip_reason="" _std_rtr_skip_detail="" _std_rtr_default_branch_missing="false" _std_rtr_push_fail_stage="fetch"
+        _std_rtr_skip_reason=""
+        _std_rtr_skip_detail=""
+        _std_rtr_default_branch_missing="false"
+        _std_rtr_push_fail_stage="fetch"
         if [[ "${_STD_ITER_PR_NUM_CACHED:-}" =~ ^[0-9]+$ ]]; then
           pr_num="${_STD_ITER_PR_NUM_CACHED}"
           pr_lookup_ok="true"
@@ -32308,6 +32385,7 @@ STALL_EOF
               head_ref=""
               if [ "${STALL_IMPL_PR_FAILURE_REASON}" = "not_implementation_pr" ]; then
                 echo "  [standalone-stall] Issue #${issue_num}: linked PR #${pr_num} is not the issue's implementation PR and none could be resolved; skipping empty-commit retrigger."
+                _std_rtr_skip_reason="wrong_pr"
                 STALL_RECOVERY_EFFECTIVE_ACTION="retrigger_review_skipped_wrong_pr"
                 # Count this skip as recovery progress; otherwise standalone
                 # issues with only mention-only PRs reselect retrigger_review forever.
@@ -32316,6 +32394,8 @@ STALL_EOF
                 took_action="true"
               else
                 echo "  [standalone-stall] Issue #${issue_num}: implementation PR lookup was inconclusive (${STALL_IMPL_PR_FAILURE_REASON:-unknown}); retrying next poll without consuming recovery budget."
+                _std_rtr_skip_reason="pr_lookup_failed"
+                _std_rtr_skip_detail="implementation"
                 STALL_RECOVERY_EFFECTIVE_ACTION="retrigger_review_skipped_pr_lookup_failed"
               fi
             fi
@@ -32329,6 +32409,8 @@ STALL_EOF
             _std_rtr_ai_hold_reason="$(_stall_pr_ai_hold_reason "${pr_json}" "${elapsed_minutes}")"
             if [ -n "${_std_rtr_ai_hold_reason}" ]; then
               echo "STALL_SKIP issue=${issue_num} reason=pr_ai_hold pr=${pr_num} detail=${_std_rtr_ai_hold_reason} phase=${phase} action=none"
+              _std_rtr_skip_reason="pr_ai_hold"
+              _std_rtr_skip_detail="${_std_rtr_ai_hold_reason}"
               STALL_RECOVERY_EFFECTIVE_ACTION="retrigger_review_skipped_pr_ai_hold"
               head_ref=""
             fi
@@ -32403,18 +32485,29 @@ STALL_EOF
             if [ -z "${_std_rtr_inflight_id}" ] && [ -z "${_std_rtr_review_default_branch}" ]; then
               # Default branch unavailable (issue #6629): PR-named runs cannot
               # be verified, so treat the listing as incomplete (no push).
+              _std_rtr_default_branch_missing="true"
               _std_rtr_direct_inflight_id="listing-incomplete"
             elif [ -z "${_std_rtr_inflight_id}" ]; then
               _std_rtr_direct_inflight_id="$(_direct_inflight_review_run_on_branch "${head_ref}" "${pr_num}")"
             fi
 			if [ -n "${_std_rtr_inflight_id}" ]; then
 			  echo "  [standalone-stall] Issue #${issue_num} PR #${pr_num} has in-flight review run #${_std_rtr_inflight_id} on ${head_ref} (fresh, <${REVIEW_RUN_MAX_RUNTIME_MINUTES}m); skipping empty-commit push to avoid invalidating its stale-base gate."
+			  _std_rtr_skip_reason="inflight"
+			  _std_rtr_skip_detail="cached"
 			  STALL_RECOVERY_EFFECTIVE_ACTION="retrigger_review_skipped_inflight"
 			elif [ "${_std_rtr_direct_inflight_id}" = "listing-incomplete" ]; then
               echo "  [standalone-stall] Issue #${issue_num} PR #${pr_num} review dispatch run listing incomplete (direct check); cannot rule out an in-flight review run on ${head_ref}, skipping empty-commit push. The next poll cycle retries."
+              if [ "${_std_rtr_default_branch_missing}" = "true" ]; then
+                _std_rtr_skip_reason="default_branch_unavailable"
+              else
+                _std_rtr_skip_reason="listing_incomplete"
+                _std_rtr_skip_detail="direct"
+              fi
               STALL_RECOVERY_EFFECTIVE_ACTION="retrigger_review_skipped_inflight"
 			elif [ -n "${_std_rtr_direct_inflight_id}" ]; then
               echo "  [standalone-stall] Issue #${issue_num} PR #${pr_num} has in-flight review run #${_std_rtr_direct_inflight_id} on ${head_ref} (direct check — cached scan missed it); skipping empty-commit push to avoid invalidating its stale-base gate."
+              _std_rtr_skip_reason="inflight"
+              _std_rtr_skip_detail="direct"
               STALL_RECOVERY_EFFECTIVE_ACTION="retrigger_review_skipped_inflight"
             else
               # Dispatch first (cut-ci-runner-time Phase 3, plan D3): re-trigger
@@ -32432,6 +32525,8 @@ STALL_EOF
                 STALL_RECOVERY_EFFECTIVE_ACTION="redispatch_review_autofix"
               elif [ "${_std_rtr_dispatch_rc}" -eq 2 ]; then
                 echo "  [standalone-stall] Issue #${issue_num} PR #${pr_num} dispatch helper skipped (already active or already dispatched this cycle); not incrementing stall recovery."
+                _std_rtr_skip_reason="dispatch_already_active"
+                _std_rtr_skip_detail="dispatch_first"
                 STALL_RECOVERY_EFFECTIVE_ACTION="redispatch_review_autofix"
               else
                 echo "  [standalone-stall] Issue #${issue_num} PR #${pr_num} dispatch helper returned rc=${_std_rtr_dispatch_rc}; falling back to empty-commit push."
@@ -32442,7 +32537,9 @@ STALL_EOF
                 if [[ "${head_sha}" =~ ^[0-9a-f]{40}$ ]] && [[ "${_std_rtr_origin_head_sha}" =~ ^[0-9a-f]{40}$ ]] && \
                    [ "${_std_rtr_origin_head_sha}" != "${head_sha}" ]; then
                   echo "  [standalone-stall] Issue #${issue_num} PR #${pr_num} head advanced from ${head_sha} to ${_std_rtr_origin_head_sha} after the PR-state snapshot; skipping empty-commit push to avoid racing newer review work."
+                  _std_rtr_skip_reason="head_advanced"
                 elif git checkout "origin/${head_ref}" 2>/dev/null; then
+                  _std_rtr_push_fail_stage="push"
                   git config user.name "codex-bot"
                   git config user.email "codex-bot@users.noreply.invalid"
                   git commit --allow-empty -m "[standalone] stall recovery: re-trigger review for issue #${issue_num}" 2>/dev/null || true
@@ -32455,8 +32552,17 @@ STALL_EOF
                   git checkout --detach HEAD 2>/dev/null || true
                 else
                   echo "  [standalone-stall] Issue #${issue_num} PR #${pr_num} checkout origin/${head_ref} failed after fetch; skipping empty-commit push."
+                  _std_rtr_push_fail_stage="checkout"
                 fi
               fi
+            fi
+          fi
+          if [ -z "${_std_rtr_skip_reason}" ]; then
+            if [ -z "${head_ref}" ] || [ "${head_ref}" = "null" ]; then
+              _std_rtr_skip_reason="missing_head"
+            elif [ "${_std_rtr_dispatch_rc}" -ne 0 ] && [ "${_std_rtr_dispatch_rc}" -ne 2 ] && [ "${_std_rtr_push_succeeded}" != "true" ]; then
+              _std_rtr_skip_reason="fallback_push_failed"
+              _std_rtr_skip_detail="${_std_rtr_push_fail_stage}"
             fi
           fi
           if [ "${_std_rtr_dispatch_rc}" -eq 0 ]; then
@@ -32478,6 +32584,8 @@ STALL_EOF
             echo "  [standalone-stall] Issue #${issue_num} PR #${pr_num} empty-commit retrigger did not reach a successful push; skipping recovery increment."
           fi
         elif [ "${pr_lookup_ok}" = "true" ]; then
+          _std_rtr_skip_reason="no_implementation_pr"
+          _std_rtr_skip_detail="retrigger_implement"
           gh_retry gh api "repos/${GITHUB_REPOSITORY}/issues/${issue_num}/comments" -f body="$(cat <<'STALL_EOF'
 /approved
 
@@ -32487,6 +32595,13 @@ STALL_EOF
           tg_notify_issue "${issue_num}" "Standalone stall recovery: re-triggered implementation (ai:done but no linked PR; stuck ${elapsed_minutes}m, attempt $((recovery_count + 1)))." "DEBUG"
           STALL_RECOVERY_SHOULD_INCREMENT="true"
           took_action="true"
+        else
+          # The cross-ref PR lookup failed: nothing is dispatched or counted.
+          _std_rtr_skip_reason="pr_lookup_failed"
+          _std_rtr_skip_detail="cross_ref"
+        fi
+        if [ -n "${_std_rtr_skip_reason}" ]; then
+          _stall_retrigger_review_skip_log standalone "${issue_num}" "${pr_num:-}" "${_std_rtr_skip_reason}" "${_std_rtr_skip_detail}" "${phase}"
         fi
         ;;
       attempt_merge)
