@@ -34,7 +34,8 @@ _GIT_PINNING_ENV = (
 	"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
 	"GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "BASH_ENV", "ENV",
 	"RESOLVER_PROVENANCE_CHECK_ENABLED", "RESOLVER_PROVENANCE_RETRY_MAX",
-	"RESOLVER_PROVENANCE_REPORT_FILE",
+	"RESOLVER_PROVENANCE_REPORT_FILE", "RESOLVER_PROVENANCE_RETRY_STATE_ENABLED",
+	"RESOLVER_PROVENANCE_UNION_ACCEPT_ENABLED",
 )
 
 BASE_CFG = "name: ci\n  A: 1\n  ZOMBIE_RUN_REAPER_ENABLED: 'false'\nfooter\n"
@@ -194,6 +195,72 @@ def test_df30f80a_replay_flipped_flag_is_foreign(tmp_path):
 	assert "+  ZOMBIE_RUN_REAPER_ENABLED: 'true'" in text
 	# Hunk text never reaches the log.
 	assert "'true'" not in proc.stdout
+
+
+def _union_repo(tmp_path: Path) -> Path:
+	return _conflict_repo(
+		tmp_path,
+		{"cmd.sh": "header\nrun a\nfooter\n"},
+		{"cmd.sh": "header\nrun a --ours\nfooter\n"},
+		{"cmd.sh": "header\nsudo run a\nfooter\n"},
+	)
+
+
+def test_one_line_strict_union_passes(tmp_path):
+	# Issue #10347: a one-line hunk that only combines stage 2 and stage 3 text passes.
+	repo = _union_repo(tmp_path)
+	proc, report = _run_check(repo, ["cmd.sh"], {"cmd.sh": "header\nsudo run a --ours\nfooter\n"})
+	assert _result(proc) == (0, 0)
+	assert "Resolver provenance: path=cmd.sh outcome=ok hunks=0 union_accepted=1" in proc.stdout
+	assert not report.exists()
+
+
+def test_union_with_extra_token_is_foreign(tmp_path):
+	repo = _union_repo(tmp_path)
+	proc, report = _run_check(repo, ["cmd.sh"], {"cmd.sh": "header\nsudo run a --ours --extra\nfooter\n"})
+	assert _result(proc) == (1, 1)
+	assert "Resolver provenance: path=cmd.sh outcome=foreign_hunks hunks=1" in proc.stdout
+	assert "union_accepted" not in proc.stdout
+	assert "+sudo run a --ours --extra" in report.read_text(encoding="utf-8")
+
+
+def test_union_of_unrelated_replacements_is_foreign(tmp_path):
+	# Both sides replaced the base value (no stage-1 line kept insert-only in
+	# both), so gluing the two replacements together invents a new value.
+	repo = _conflict_repo(
+		tmp_path,
+		{"cmd.sh": "header\nval 1\nfooter\n"},
+		{"cmd.sh": "header\nval 2\nfooter\n"},
+		{"cmd.sh": "header\nval 3\nfooter\n"},
+	)
+	proc, report = _run_check(repo, ["cmd.sh"], {"cmd.sh": "header\nval 23\nfooter\n"})
+	assert _result(proc) == (1, 1)
+	assert "union_accepted" not in proc.stdout
+	assert "+val 23" in report.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("value", ["false", "FALSE", "maybe"])
+def test_union_accept_switch_off_or_invalid(tmp_path, value):
+	repo = _union_repo(tmp_path)
+	proc, report = _run_check(
+		repo, ["cmd.sh"], {"cmd.sh": "header\nsudo run a --ours\nfooter\n"},
+		env={"RESOLVER_PROVENANCE_UNION_ACCEPT_ENABLED": value},
+	)
+	assert _result(proc) == (1, 1)
+	assert "+sudo run a --ours" in report.read_text(encoding="utf-8")
+	warning = "::warning::RESOLVER_PROVENANCE_UNION_ACCEPT_ENABLED is neither true nor false; strict-union acceptance is off."
+	assert (warning in proc.stdout) is (value == "maybe")
+	assert "maybe" not in proc.stdout
+
+
+def test_union_accept_switch_true_any_case_keeps_it_on(tmp_path):
+	repo = _union_repo(tmp_path)
+	proc, _report = _run_check(
+		repo, ["cmd.sh"], {"cmd.sh": "header\nsudo run a --ours\nfooter\n"},
+		env={"RESOLVER_PROVENANCE_UNION_ACCEPT_ENABLED": "TRUE"},
+	)
+	assert _result(proc) == (0, 0)
+	assert "::warning::" not in proc.stdout
 
 
 @pytest.mark.parametrize("value", ["  A: 4", "  A: 1"], ids=["invented", "base_only"])
@@ -555,3 +622,244 @@ def test_stage_workflow_support_stages_prelude():
 	text = STAGE_SCRIPT.read_text(encoding="utf-8")
 	assert 'src=".codex-workflow-src/prompts/conflict-resolver-retry-provenance-prelude.txt"' in text
 	assert 'install -m 0644 "${src}" "${SUPPORT_PROMPTS_DIR}/conflict-resolver-retry-provenance-prelude.txt"' in text
+
+
+# ---------------------------------------------------------------------------
+# Provenance retry-state persistence (issue #10352, unblock step for #10304)
+# ---------------------------------------------------------------------------
+
+PROMPT_FILES = (
+	REPO_ROOT / "prompts" / "integration-sync-conflict-resolver.txt",
+	REPO_ROOT / "prompts" / "conflict-resolver.txt",
+	PRELUDE,
+)
+VERBATIM_RULE = 'Every resolved region must be taken verbatim from "ours" or "theirs"'
+
+
+def _switch_block() -> str:
+	src = _src()
+	start = src.index('RESOLVER_PROVENANCE_RETRY_STATE_ENABLED="$(printf')
+	return src[start:src.index("\nesac\n", start) + len("\nesac\n")]
+
+
+def _provenance_exit_block() -> str:
+	src = _src()
+	start = src.index("    if ! _verify_resolution_provenance; then\n")
+	end = src.index("\n      continue\n    fi\n", start) + len("\n      continue\n    fi\n")
+	return src[start:end]
+
+
+def _retry_state_builder_source() -> str:
+	src = _src()
+	start = src.index("_build_resolver_retry_state_artifact()\n{\n")
+	end = src.index("# AUTOFIX_RESOLVER_RETRY_STATE_PY_END\nPY\n}\n", start)
+	return src[start:end + len("# AUTOFIX_RESOLVER_RETRY_STATE_PY_END\nPY\n}\n")]
+
+
+def _retry_state_namespace() -> dict[str, object]:
+	match = re.search(
+		r"# AUTOFIX_RESOLVER_RETRY_STATE_PY_BEGIN\n(.*?)\n# AUTOFIX_RESOLVER_RETRY_STATE_PY_END",
+		_src(),
+		flags=re.S,
+	)
+	assert match
+	namespace: dict[str, object] = {"__name__": "resolver_provenance_retry_state_test"}
+	exec(match.group(1), namespace)
+	return namespace
+
+
+@pytest.mark.parametrize(
+	"value,expected,warns",
+	[
+		(None, "true", False), ("", "true", False), ("true", "true", False), ("TRUE", "true", False),
+		(" True ", "true", False), ("false", "false", False), ("FALSE", "false", False),
+		("yes", "false", True), ("0", "false", True), ("off", "false", True),
+		("t r u e", "false", True),
+	],
+)
+def test_provenance_retry_state_switch_parsing(value, expected, warns):
+	program = "set -euo pipefail\n" + _switch_block() + 'printf "SWITCH=%s\\n" "${RESOLVER_PROVENANCE_RETRY_STATE_ENABLED}"\n'
+	extra = {} if value is None else {"RESOLVER_PROVENANCE_RETRY_STATE_ENABLED": value}
+	proc = subprocess.run(["bash", "-c", program], env=_env(extra), capture_output=True, text=True, check=True)
+	assert f"SWITCH={expected}\n" in proc.stdout
+	assert ("::warning::RESOLVER_PROVENANCE_RETRY_STATE_ENABLED is not true or false" in proc.stdout) is warns
+
+
+def test_provenance_retry_state_switch_never_echoes_raw_value():
+	sentinel = "::error::injected_SENTINEL_10352"
+	program = "set -euo pipefail\n" + _switch_block() + 'printf "SWITCH=%s\\n" "${RESOLVER_PROVENANCE_RETRY_STATE_ENABLED}"\n'
+	proc = subprocess.run(
+		["bash", "-c", program], env=_env({"RESOLVER_PROVENANCE_RETRY_STATE_ENABLED": sentinel}),
+		capture_output=True, text=True, check=True,
+	)
+	assert "SWITCH=false\n" in proc.stdout
+	assert "SENTINEL" not in proc.stdout.upper() and "sentinel" not in proc.stdout.lower()
+
+
+def test_switch_lives_outside_retry_max_clamp_slice():
+	src = _src()
+	start = src.index('RESOLVER_PROVENANCE_RETRY_MAX="${RESOLVER_PROVENANCE_RETRY_MAX:-1}"')
+	end = src.index("_resolver_provenance_failures=0\n", start)
+	assert "RESOLVER_PROVENANCE_RETRY_STATE_ENABLED" not in src[start:end]
+	assert src.index("_provenance_hunk_count=0\n") < src.index('RESOLVER_PROVENANCE_RETRY_STATE_ENABLED="$(printf')
+
+
+@pytest.mark.parametrize("integration", ["true", "false"])
+@pytest.mark.parametrize("switch", ["", "false"], ids=["switch_on", "switch_off"])
+def test_provenance_terminal_exit_persists_retry_state(tmp_path, integration, switch):
+	github_env = tmp_path / "github_env"
+	github_env.write_text("", encoding="utf-8")
+	marker = tmp_path / "persist_marker"
+	program = (
+		"set -euo pipefail\n"
+		f"GITHUB_ENV='{github_env}'\n"
+		f"IS_INTEGRATION_SYNC='{integration}'\n"
+		+ _switch_block()
+		+ "RESOLVER_PROVENANCE_RETRY_MAX=1\n_resolver_provenance_failures=1\nattempt=1\n"
+		+ "INTEGRATION_SYNC_RESOLVER_MAX_ATTEMPTS=3\n_provenance_hunk_count=2\n"
+		+ f"RESOLVER_FP_VIOLATIONS_FILE='{tmp_path / 'fp'}'\nRESOLVER_FP_VIOLATIONS_PREV_FILE='{tmp_path / 'fp_prev'}'\n"
+		+ "_verify_resolution_provenance() { return 1; }\n"
+		+ "emit_conflict_resolver_substate() { :; }\n"
+		+ "_resolver_terminal_attempt_end() { :; }\n"
+		+ f"_persist_resolver_retry_state_from_current_failure() {{ printf '%s\\n' \"${{RESOLVER_TERMINAL_EXIT_CLASS}}\" > '{marker}'; return 1; }}\n"
+		+ "while :; do\n" + _provenance_exit_block() + "  break\ndone\necho REACHED_END\n"
+	)
+	proc = subprocess.run(
+		["bash", "-c", program], env=_env({"RESOLVER_PROVENANCE_RETRY_STATE_ENABLED": switch}),
+		capture_output=True, text=True, check=False,
+	)
+	assert proc.returncode == 1, proc.stderr
+	assert "REACHED_END" not in proc.stdout
+	env_text = github_env.read_text(encoding="utf-8")
+	assert "CONFLICT_RESOLVED=false" in env_text
+	switch_on = switch != "false"
+	if switch_on:
+		assert marker.read_text(encoding="utf-8") == "provenance\n"
+	else:
+		assert not marker.exists()
+	expect_reason = switch_on and integration != "true"
+	assert ("AUTOFIX_FAILURE_REASON=conflict_resolver_provenance" in env_text) is expect_reason
+
+
+def _run_persist(tmp_path: Path, env_extra: dict[str, str], *, builder: str) -> subprocess.CompletedProcess[str]:
+	payload = tmp_path / "pr_payload.json"
+	if not payload.exists():
+		payload.write_text('{"body": "PR body", "head": {"sha": "head-provenance"}}', encoding="utf-8")
+	github_env = tmp_path / "github_env"
+	github_env.touch()
+	program = (
+		"set -euo pipefail\n"
+		+ _function("_persist_resolver_retry_state_from_current_failure")
+		+ builder
+		+ "_sync_local_pr_body_from_file() { :; }\n"
+		+ "gh_retry() {\n"
+		+ "  local arg body_file=''\n"
+		+ "  for arg in \"$@\"; do case \"${arg}\" in body=@*) body_file=\"${arg#body=@}\" ;; esac; done\n"
+		+ "  if [ -n \"${body_file}\" ]; then jq --rawfile b \"${body_file}\" '.body = $b' \"${PR_PAYLOAD_FILE}\" > \"${PR_PAYLOAD_FILE}.new\" && mv \"${PR_PAYLOAD_FILE}.new\" \"${PR_PAYLOAD_FILE}\"; fi\n"
+		+ "  return 0\n"
+		+ "}\n"
+		+ "_persist_resolver_retry_state_from_current_failure\n"
+	)
+	env = {
+		"IS_INTEGRATION_SYNC": "true",
+		"RESOLVER_TERMINAL_EXIT_CLASS": "provenance",
+		"RESOLVER_FP_EXIT": "0",
+		"PR_NUMBER": "123",
+		"GITHUB_REPOSITORY": "owner/repo",
+		"GITHUB_ENV": str(github_env),
+		"PR_PAYLOAD_FILE": str(payload),
+		"RESOLVER_RETRY_STATE_ARTIFACT_FILE": str(tmp_path / "artifact.json"),
+		"SUPPORT_SCRIPTS_DIR": str(tmp_path / "no-support"),
+		"INTEGRATION_FINGERPRINTS_FILE": str(tmp_path / "missing-fingerprints.json"),
+	}
+	env.update(env_extra)
+	return subprocess.run(["bash", "-c", program], env=_env(env), capture_output=True, text=True, check=False)
+
+
+@pytest.mark.parametrize(
+	"env_extra,expected",
+	[
+		({}, "provenance"),
+		({"RESOLVER_PROVENANCE_RETRY_STATE_ENABLED": "false"}, None),
+		({"RESOLVER_TERMINAL_EXIT_CLASS": "other"}, None),
+		({"IS_INTEGRATION_SYNC": "false"}, None),
+		({"RESOLVER_ISOLATION_FAILURE_REASON": "sandbox_path_unsupported"}, "sandbox_path_unsupported"),
+	],
+	ids=["provenance", "switch_off", "other_class", "not_integration", "explicit_reason_wins"],
+)
+def test_persist_guard_proceeds_on_provenance_class(tmp_path, env_extra, expected):
+	marker = tmp_path / "builder_marker"
+	builder = (
+		"_build_resolver_retry_state_artifact() { "
+		f"printf '%s\\n' \"${{RESOLVER_ISOLATION_FAILURE_REASON:-}}\" > '{marker}'; return 1; }}\n"
+	)
+	proc = _run_persist(tmp_path, env_extra, builder=builder)
+	assert proc.returncode == 0, proc.stderr
+	if expected is None:
+		assert not marker.exists()
+	else:
+		assert marker.read_text(encoding="utf-8") == f"{expected}\n"
+
+
+def test_provenance_retry_state_counts_identical_failures(tmp_path):
+	if shutil.which("jq") is None or shutil.which("python3") is None:
+		pytest.skip("jq/python3 not available")
+	ns = _retry_state_namespace()
+	payload = tmp_path / "pr_payload.json"
+	builder = _retry_state_builder_source()
+	counts = []
+	signatures = []
+	for _ in range(2):
+		proc = _run_persist(tmp_path, {}, builder=builder)
+		assert proc.returncode == 0, proc.stderr
+		state = ns["extract_retry_state_from_body"](__import__("json").loads(payload.read_text(encoding="utf-8"))["body"])
+		assert state, proc.stdout
+		counts.append(state["consecutive_failure_count"])
+		signatures.append(state["failure_signature_sha256"])
+		assert state["last_failure_reason"] == "provenance"
+		assert state["isolation_failure_reason"] == "provenance"
+		assert state["non_retryable"] is False
+		assert state["escalated"] is False
+		assert state["last_regressed_by_resolver"][0]["fp_key"] == ["isolation_failure", "provenance"]
+	assert counts == [1, 2]
+	assert signatures[0] == signatures[1]
+
+	# Switch off: the PR body is left untouched.
+	before = payload.read_text(encoding="utf-8")
+	proc = _run_persist(tmp_path, {"RESOLVER_PROVENANCE_RETRY_STATE_ENABLED": "false"}, builder=builder)
+	assert proc.returncode == 0, proc.stderr
+	assert payload.read_text(encoding="utf-8") == before
+
+
+@pytest.mark.parametrize("previous_count,escalated", [(18, False), (19, True)])
+def test_provenance_retry_state_escalates_at_ladder_threshold(tmp_path, previous_count, escalated):
+	ns = _retry_state_namespace()
+	first = ns["build_resolver_retry_state_artifact"](
+		pr_payload={"body": "", "head": {"sha": "head-p"}}, pr_issue_comments=[], fingerprints={},
+		baseline_state={}, threshold=5, repository="owner/repo", pr_number="123", run_url="",
+		verifier_module=None, isolation_failure_reason="provenance",
+	)
+	state = dict(first["retry_state"])
+	state["consecutive_failure_count"] = previous_count
+	second = ns["build_resolver_retry_state_artifact"](
+		pr_payload={"body": ns["upsert_retry_state_block"]("", state), "head": {"sha": "head-p"}},
+		pr_issue_comments=[], fingerprints={}, baseline_state={}, threshold=5, repository="owner/repo",
+		pr_number="123", run_url="", verifier_module=None, isolation_failure_reason="provenance",
+	)
+	assert second["consecutive_failure_count"] == previous_count + 1
+	assert second["escalated"] is escalated
+
+
+def test_persist_passes_isolation_reason_to_builder():
+	body = _function("_persist_resolver_retry_state_from_current_failure")
+	assert 'RESOLVER_ISOLATION_FAILURE_REASON="${_resolver_isolation_failure_reason}" RESOLVER_FP_BASELINE_STATE_FILE=' in body
+
+
+def test_prompts_state_verbatim_rule():
+	for path in PROMPT_FILES:
+		text = path.read_text(encoding="utf-8")
+		assert VERBATIM_RULE in text, path.name
+	prelude = PRELUDE.read_text(encoding="utf-8")
+	assert "keep that merged line" not in prelude
+	assert "escalates for review" in prelude
+	assert "keep that merged line" not in _build_retry_prompt_source()
