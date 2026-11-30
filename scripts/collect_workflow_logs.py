@@ -187,6 +187,9 @@ AI_MEMORY_KEYWORD_METHODS = ("llm", "plain", "none")
 # reasons below), so the outages are counted apart from `disabled`.
 AI_MEMORY_MISS_REASONS = ("disabled", "branch_unavailable", "git_error", "no_eligible_records")
 AI_MEMORY_UNAVAILABLE_MISS_REASONS = ("branch_unavailable", "git_error")
+# review/search/export in scripts/ai_memory.py report a non-missing-branch
+# read failure as enabled=true, ok=true plus one of these warnings.
+AI_MEMORY_READ_FAILED_WARNINGS = ("review_read_failed", "search_read_failed", "export_read_failed")
 AI_MEMORY_SUMMARY_INT_KEYS = (
     "ops",
     "retrieve",
@@ -2072,7 +2075,9 @@ def _ai_memory_telemetry_payload(line: str) -> dict[str, Any] | None:
         # clarify-loop-guard in scripts/ai_memory.py) report a read outage as
         # enabled=false plus `warning`; only the outage tokens are kept.
         warning = raw.get("warning")
-        if isinstance(warning, str) and warning in AI_MEMORY_UNAVAILABLE_MISS_REASONS:
+        if isinstance(warning, str) and (
+            warning in AI_MEMORY_UNAVAILABLE_MISS_REASONS or warning in AI_MEMORY_READ_FAILED_WARNINGS
+        ):
             payload["warning"] = warning
         return payload
     except Exception:  # noqa: BLE001
@@ -2152,6 +2157,9 @@ def _ai_memory_from_full_logs(full_logs: Any) -> dict[str, Any] | None:
                     # processed-command-check/-list and clarify-loop-guard
                     # (scripts/ai_memory.py) report a git read failure as
                     # enabled=true, ok=false, warning=git_error.
+                    summary["unavailable"] += 1
+                elif payload.get("warning") in AI_MEMORY_READ_FAILED_WARNINGS:
+                    # review/search/export read failures (enabled=true, ok=true).
                     summary["unavailable"] += 1
                 method = payload.get("keyword_method")
                 if method in keyword_counts:

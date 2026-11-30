@@ -4105,12 +4105,31 @@ def test_ai_memory_telemetry_enabled_git_error_outages_count_as_unavailable():
 		'AI_MEMORY_TELEMETRY: {"enabled": true, "error": "git_error", "ok": false, "op": "clarify-loop-guard", "warning": "git_error"}',
 		# ok=true with an outage token, and ok=false with an unknown token, do not count.
 		'AI_MEMORY_TELEMETRY: {"enabled": true, "ok": true, "op": "search", "warning": "branch_unavailable"}',
-		'AI_MEMORY_TELEMETRY: {"enabled": true, "ok": false, "op": "search", "warning": "search_read_failed"}',
+		'AI_MEMORY_TELEMETRY: {"enabled": true, "ok": false, "op": "search", "warning": "prune_write_failed"}',
 	]
 	summary = collector._ai_memory_from_full_logs([{"step_name": "s", "content": "\n".join(lines) + "\n"}])
 	assert summary is not None
 	assert summary["ops"] == 5
 	assert summary["unavailable"] == 3
+
+
+def test_ai_memory_telemetry_read_failed_warnings_count_as_unavailable():
+	# review/search/export report a non-missing-branch read failure as
+	# enabled=true, ok=true, warning=<op>_read_failed (scripts/ai_memory.py).
+	lines = [
+		'AI_MEMORY_TELEMETRY: {"enabled": true, "ok": true, "op": "review", "since": "7d", "stale_count": 0, "warning": "review_read_failed"}',
+		'AI_MEMORY_TELEMETRY: {"enabled": true, "method": "keyword", "ok": true, "op": "search", "result_count": 0, "warning": "search_read_failed"}',
+		'AI_MEMORY_TELEMETRY: {"enabled": true, "ok": true, "op": "export", "record_count": 0, "warning": "export_read_failed"}',
+		'AI_MEMORY_TELEMETRY: {"enabled": true, "ok": true, "op": "history", "warning": "history_read_failed"}',
+	]
+	summary = collector._ai_memory_from_full_logs([{"step_name": "s", "content": "\n".join(lines) + "\n"}])
+	assert summary is not None
+	assert summary["ops"] == 4
+	assert summary["unavailable"] == 3
+	assert summary["retrieve_unavailable"] == 0
+	assert summary["disabled"] == 0
+	assert collector._ai_memory_telemetry_payload(lines[0])["warning"] == "review_read_failed"
+	assert "warning" not in collector._ai_memory_telemetry_payload(lines[3])
 	assert summary["retrieve_unavailable"] == 0
 	assert summary["disabled"] == 0
 
