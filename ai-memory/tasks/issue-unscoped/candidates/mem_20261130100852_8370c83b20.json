@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/ci.yml:2164-2165 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, minimax_minimax-m3, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The tombstone comment in tests-promote-stall-and-review says the promote-cycle step moved to orchestrate-poll group 1 in #10355, but the step is now pinned to group 0 (`if: strategy.job-index == 0`, line 4391).\n  WHY: It has no runtime effect, but it contradicts the job-header and step comments and points readers at the cancelled group-1 leg. All reviewers rated it NIT.\n- .github/workflows/ci.yml:4390-4391 | severity=high | confidence=4\n  flagged_by: [minimax_minimax-m3, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The promote-cycle step is re-pinned to orchestrate-poll group 0, which has recorded 27m05s (changelog.d/10273-poll-group-zero-budget-move.md:2) and 27m26s (changelog.d/10261-ci-poll-group-zero-steps-to-group-2.md:2) against a 30-minute timeout, and the rationale ignores the group's own slice runtime.\n  WHY: Adding about 326 s (or about 90-150 s sharded) could push group 0 past its timeout, cancel the leg and fail `lint`, the same failure as group 1 in run 46347038835. Reviewers rated it MAJOR. anthropic_claude-sonnet-5_5 explicitly judged this a placement risk, not a demonstrated bug.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Move its slowest steps (see the run's step timings) into the CI job with the most headroom.\"\n  expected_change_site: .github/workflows/ci.yml, selection and relocation of steps from tests-promote-stall-and-review\n  confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: Workflow comments at lines 4330-4333 and 4351-4354 say the step timings were unreadable and the selection was estimated from test and subprocess counts, so the diff has no timing-based identification of the slowest steps. Severity NIT.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- .github/workflows/ci.yml:2164-2165 | severity=low (NIT) | confidence=5\n  PROBLEM: The tombstone says group 1, but the step was re-pinned to group 0 (`if: strategy.job-index == 0`, about line 4391). It contradicts lines 2948-2951 and the step comment.\n  WHY: It has no runtime effect, but it points readers to the cancelled orchestrate-poll (1) leg (final CI run 46347038835).\n- HARDENING_SUGGESTIONS: change \"group 1\" to \"group 0\" at lines 2164-2165 (1 line). HARDENING_RISK_SCORE: 1\n- Other categories: NONE. It explicitly did not report the group-0 timeout risk as a defect (no current group-0 total exists, so it is a placement risk) or the minimax-m3 `trap - EXIT` suggestion.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- .github/workflows/ci.yml:2164-2165 | severity=low (NIT) | confidence=5\n  PROBLEM: The tombstone says the promote-cycle step moved to group 1, but it was re-pinned to group 0 (line 4391). It contradicts lines 2950, 4361-4363, 4372-4386 and the changelog.\n  WHY: It has no execution failure, but it misleads readers about the placement and about which leg was cancelled.\n- .github/workflows/ci.yml:4390-4391 (rationale comment at 4356-4367) | severity=high (MAJOR) | confidence=4\n  PROBLEM: The promote-cycle step (about 402 tests, wall about 326 s) is re-pinned to group 0. The rationale counts only pinned steps, but group 0 recorded 27m05s (changelog.d/10273-poll-group-zero-budget-move.md:2) and 27m26s (changelog.d/10261-ci-poll-group-zero-steps-to-group-2.md:2).\n  WHY: It would push group 0 to about 32m31s, past the 30-minute cap, so the leg is cancelled and `lint` fails, as with group 1 in run 46347038835.\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/ci.yml:2164-2165 (promote-cycle step pinned to group 0 at line 4391) | severity=low (NIT) | confidence=4\n  PROBLEM: The source-job tombstone says the step moved to group 1, contradicting its group 0 pin.\n  WHY: There is no immediate CI failure, but it directs future investigation or rebalancing to the wrong matrix leg.\n- .github/workflows/ci.yml:4391 (matrix timeout at line 2963; history at changelog.d/10273-poll-group-zero-budget-move.md:2 and lines 4372-4373) | severity=high (MAJOR) | confidence=4\n  PROBLEM: Group 0 is assigned the promote-cycle step based on its pinned-step count, without accounting for its near-timeout slice runtime.\n  WHY: The recorded 27m05s run leaves under 3 minutes of headroom and the step previously took 326 s, so it can exceed the 30-minute timeout, cancel group 0 and fail `lint`.\n- TASK_GAP:\n  Requirement: \"Move its slowest steps (see the run's step timings) into the CI job with the most headroom.\"\n  Expected change site: `.github/workflows/ci.yml`, selection and relocation of steps from `tests-promote-stall-and-review`\n  Evidence of absence: Comments at lines 4330-4333 and 4351-4354 say the step timings were unreadable and the selection was estimated from counts. The diff has no timing-based identification of the slowest steps.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n- HARDENING_SUGGESTIONS: NONE. HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/ci.yml:4360-4363, 4390-4391 (evidence at changelog.d/10273-poll-group-zero-budget-move.md:2 and ci.yml:3661-3663) | severity=high (MAJOR) | confidence=4\n  PROBLEM: The promote-cycle step (about 402 tests, 4 shards, 326 s serial) is re-pinned to group 0 as \"the lightest pinned load, an estimate\". This ignores the measured 27m05s group-0 datapoint, and the 27m05s record appears nowhere in the workflow comments or this PR's changelog fragment.\n  WHY: Adding about 90-150 s of sharded work puts the leg at about 28m30s-29m30s of 30m. If it crosses 30 minutes the leg is cancelled and `lint` fails, and the new trap only measures the step after the leg survives.\n- .github/workflows/ci.yml:2164-2165 | severity=low (NIT) | confidence=4\n  PROBLEM: The tombstone says group 1, but the guard at line 4391 pins the step to group 0, and lines 2948-2951 and 4356-4363 say group 0.\n  WHY: It has no runtime failure, but it contradicts the other #10355 comments and points at the cancelled group-1 leg.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "eb51475c50bd2c0c21869269e914acd5519fac9e623cbc3ab520572412022de5",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10361,
+    "run_id": "46381371541",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46381371541",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261130100852_8370c83b20",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10361,
+    "run_id": "46381371541"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-11-30T10:08:52Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
