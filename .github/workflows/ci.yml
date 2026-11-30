@@ -1865,6 +1865,8 @@ jobs:
     # Unit and contract tests, a contiguous slice of the old `lint` job's
     # step order. Each test job measured 2-8 minutes (#4707); 20 leaves
     # room for a cold runner.
+    # Since #10432 only the sharded promote-cycle step runs here; the other
+    # 47 test steps moved to tests-system-python legs 1-31.
     # Skipped in quick mode (Phase 4): only static-checks runs there.
     # Push to main (issue #10156): skipped while tests-main-delta's selection
     # holds; runs when that job asks for the full suite (full_required).
@@ -1904,278 +1906,6 @@ jobs:
         run: |
           set -euo pipefail
           python3 -m pip install yamllint coverage pyyaml jsonschema jinja2 pytest ruff
-
-      - name: Stall-recovery PR-lookup unit tests
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_stall_recovery_pr_lookup.py
-
-      - name: Heal counterfactual hold expiry unit tests
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_heal_counterfactual_hold_expiry.py
-
-      - name: Review editor stderr-drain unit tests
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_editor_fifo_drain.py
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q tests/test_editor_watchdog_kill_contract.py
-
-      - name: Sub-issue closing-PR resolution unit tests
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_subissue_closing_pr.py
-
-      - name: Fingerprint state self-heal unit tests
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_fingerprint_state_selfheal.py
-
-      - name: Stall-loop and churn fixes unit tests
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_stall_loop_and_churn_fixes.py
-
-      - name: Stall retired host-only conflict reissue tests
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_stall_retired_conflict_reissue.py
-
-      - name: Stall re-issue keeps ai:check-triage tests
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_stall_reissue_check_triage_label.py
-
-      - name: Stall reissue lineage label tests
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_stall_reissue_lineage_labels.py
-
-      - name: Stall-freshness branch-fallback unit tests
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_stall_freshness_branch_fallback.py
-
-      - name: Retrigger in-flight direct-fallback unit tests
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_retrigger_inflight_direct_fallback.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_linked_pr_implementation_guard.py
-
-      - name: Editor-changes-lost re-dispatch budget tests
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_editor_changes_lost_redispatch_budget.py
-
-      - name: Orchestrate-poll staged-script parity tests
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_orchestrate_poll_stages_readiness_script.py
-
-      - name: Actions-runs fetch-unconfirmed diagnostic unit tests
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_actions_runs_fetch_unconfirmed_warning.py
-
-      - name: Codex config writer contract tests
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_write_codex_config.py
-
-      - name: OpenCode plumbing contract tests
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_write_opencode_config.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_opencode_helpers.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_opencode_live_smoke_workflow.py
-
-      - name: Codex/watchdog helper shell tests
-        run: |
-          set -euo pipefail
-          bash scripts/dev/test_codex_helpers.sh
-          bash scripts/dev/test_write_guard.sh
-          bash scripts/dev/test_watchdog_helpers.sh
-
-      - name: Write guard root-path pattern tests
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_write_guard_root_pattern_chars.py
-
-      - name: Targeted file context contract tests
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_targeted_file_context.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_phase_prompt_untrusted_context_contract.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_cost_audit_semble_metrics.py
-
-      - name: Review autofix EDITOR_CHANGES_LOST shim regression tests
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_detect_editor_changes_lost.py
-
-      - name: Review autofix iteration count tests
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_review_autofix_iteration_count.py
-
-      # Moved from orchestrate-poll (2), which took 19m28s of its 20 minutes on
-      # main (run 39245970945, budget-watch issue #7697). It left this job in
-      # #7677 together with the promote cycle step, which went to
-      # tests-release-and-log-analysis then and came back to this job in
-      # #8278. The module needs no git
-      # history (this job checks out at depth 1). The choice rests on earlier
-      # recorded durations, not measurements. Name and body unchanged.
-      - name: Review-blocked judge label propagation contract test
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_rb_judge_label_propagation.py
-
-      - name: Review consolidator reject-verifier contract test
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_reject_verify.py
-
-      - name: Review autofix failure-log upload contract test
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_autofix_failure_log_upload.py
-
-      - name: Review autofix force-tick REPOSITORY env contract test
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_autofix_force_tick_repository_env.py
-
-      - name: Review autofix disk headroom contract test
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_autofix_disk_headroom_contract.py
-
-      - name: Review autofix smoke editor override contract test
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_autofix_smoke_editor_override.py
-
-      - name: Review autofix smoke conflict-resolver override contract test
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_autofix_smoke_conflict_resolver_override.py
-
-      - name: Review conflict-resolve smoke deterministic contract test
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_conflict_resolve_smoke_deterministic.py
-
-      - name: Review conflict-resolve reasoning step-down contract test
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_conflict_resolve_reasoning_step_down.py
-
-      - name: Review conflict manifest union contract test
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_conflict_manifest_union_contract.py
-
-      - name: Review conflict guard-hook template merge tests
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_conflict_guard_hook_template_merge.py
-
-      - name: Review conflict .ai asset take-base tests
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_conflict_ai_asset_take_base.py
-
-      - name: Integration conflict park and judge context tests
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_integration_conflict_park.py
-          # Stuck-states P12 (Refs #8291): the contract-list union pre-resolver
-          # runs before an integration-sync conflict is parked. Moved here from
-          # "Validation self-test unit tests", whose lane table is pinned to 23
-          # commands (budget-watch issue #9362).
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_sync_contract_list_union.py
-
-      - name: Review conflict folded-fragment keep test
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_conflict_folded_fragment_keep.py
-
-      - name: Review criss-cross clean merge and forward-merge dedupe tests
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_review_merge_criss_cross.py tests/test_forward_merge_fallback_dedupe.py
-
-      - name: Review judge-interim round-trip contract test
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_judge_interim_round_trip.py
-
-      - name: Validate driver synthesised filter contract test
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_validate_driver_synthesised_filter.py
-          # Issue #7079: the credential-scrub test and the wiring guard that
-          # requires this line land with PR #7012. Until then the file is
-          # absent here and pytest would exit 4, so run it only when present.
-          if [ -f tests/test_validate_driver_credential_scrub.py ]; then
-            PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_validate_driver_credential_scrub.py
-          else
-            echo "::notice::tests/test_validate_driver_credential_scrub.py not present on this ref; skipping (lands with PR #7012)."
-          fi
-
-      - name: Review apply-fixes smoke deterministic contract test
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_apply_fixes_smoke_deterministic.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_editor_capacity_fallback_contract.py
-
-      - name: Consumer sync PR review-skip tests
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_workflow_sync_skip.py
-
-      - name: Review-blocked judge self-run exclusion regression tests
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_rb_judge_self_run_exclusion.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_rereview_and_approval_rubric.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_surface_prompt_hardening.py
-
-      - name: Summariser sandbox-mode pin contract test
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_summarize_reviewer_consensus_sandbox_pin.py
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_summarize_reviewer_consensus_prompt.py
-
-      # Moved from tests-release-and-log-analysis, which took 15m10s of its 20
-      # minutes on main (run 40625105162, budget-watch issue #8245). The run's
-      # step timings could not be read, so these steps were chosen by their
-      # subprocess and test counts; the savings are an estimate, not a
-      # measurement. Names and bodies unchanged.
-      - name: Test-and-mark-stable plan polling guard regression tests
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_test_and_mark_stable_plan_polling_guard.py
-
-      - name: Release smoke gate run-lookup regression tests
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_release_smoke_run_lookup.py
-
-      - name: Consumer secrets propagation contract tests
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_propagate_consumer_secrets.py
-
-      - name: Review autofix sweep stale-queued guard tests
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_autofix_sweep_stale_queued.py
-
-      - name: Review autofix sweep zombie reaper tests
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_autofix_sweep_zombie_reaper.py
 
       # Moved from tests-release-and-log-analysis, which took 15m14s of its 20
       # minutes on main (run 40750326439, budget-watch issue #8278). The pick is
@@ -4516,6 +4246,8 @@ jobs:
     # editing the matrix list alone (job-index / job-total feed the step).
     # Since #10375, leg 0 also runs "Validation self-test unit tests" after
     # its shard (moved from orchestrate-poll (0)).
+    # Since #10432, legs 1-31 also run the 47 single-purpose test steps
+    # moved from tests-promote-stall-and-review, one or two per leg.
     # Skipped in quick mode (Phase 4): only static-checks runs there.
     # Push to main (issue #10156): skipped while tests-main-delta's selection
     # holds; runs when that job asks for the full suite (full_required).
@@ -5087,6 +4819,343 @@ jobs:
             echo "::error::validation self-test modules failed: ${vst_failed[*]}"
             exit 1
           fi
+
+      # Moved from tests-promote-stall-and-review, which took 19m08s of its 20
+      # minutes on main (run 46245730399, budget-watch issue #10432, re-issued
+      # from #10355). The run's step timings could not be read, so the pick is
+      # an estimate from local sampling, not a measurement. Earlier moves of a
+      # few steps each (#8466, #8771, #9363, #10248) did not hold, so all 47
+      # single-purpose test steps of that job moved here, in source order. The
+      # sharded "Promote cycle and blocked-verdict unit tests" step stays there:
+      # it holds most of that job's tests (estimated 6-10 minutes wall), and no
+      # leg or poll group has room for it. Each step k (0-based, source order)
+      # runs only on leg 1 + (k % 31): legs 1-16 take two steps, legs 17-31
+      # one, and leg 0 none (it runs the validation self-test step, #10375).
+      # Like that step, the moved modules now run on the venv built from the
+      # runner's /usr/bin/python3, no longer on setup-python 3.12; the
+      # catch-all shard step already runs them on this interpreter. They stay
+      # after the shard step, so a red shard skips them on that leg. Names and
+      # bodies unchanged (history comments kept); only the job-index guard is
+      # new. If budget-watch flags tests-system-python (N), read its step
+      # timings first.
+      - name: Stall-recovery PR-lookup unit tests
+        if: strategy.job-index == 1
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_stall_recovery_pr_lookup.py
+
+      - name: Heal counterfactual hold expiry unit tests
+        if: strategy.job-index == 2
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_heal_counterfactual_hold_expiry.py
+
+      - name: Review editor stderr-drain unit tests
+        if: strategy.job-index == 3
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_editor_fifo_drain.py
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q tests/test_editor_watchdog_kill_contract.py
+
+      - name: Sub-issue closing-PR resolution unit tests
+        if: strategy.job-index == 4
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_subissue_closing_pr.py
+
+      - name: Fingerprint state self-heal unit tests
+        if: strategy.job-index == 5
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_fingerprint_state_selfheal.py
+
+      - name: Stall-loop and churn fixes unit tests
+        if: strategy.job-index == 6
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_stall_loop_and_churn_fixes.py
+
+      - name: Stall retired host-only conflict reissue tests
+        if: strategy.job-index == 7
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_stall_retired_conflict_reissue.py
+
+      - name: Stall re-issue keeps ai:check-triage tests
+        if: strategy.job-index == 8
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_stall_reissue_check_triage_label.py
+
+      - name: Stall reissue lineage label tests
+        if: strategy.job-index == 9
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_stall_reissue_lineage_labels.py
+
+      - name: Stall-freshness branch-fallback unit tests
+        if: strategy.job-index == 10
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_stall_freshness_branch_fallback.py
+
+      - name: Retrigger in-flight direct-fallback unit tests
+        if: strategy.job-index == 11
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_retrigger_inflight_direct_fallback.py
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_linked_pr_implementation_guard.py
+
+      - name: Editor-changes-lost re-dispatch budget tests
+        if: strategy.job-index == 12
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_editor_changes_lost_redispatch_budget.py
+
+      - name: Orchestrate-poll staged-script parity tests
+        if: strategy.job-index == 13
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_orchestrate_poll_stages_readiness_script.py
+
+      - name: Actions-runs fetch-unconfirmed diagnostic unit tests
+        if: strategy.job-index == 14
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_actions_runs_fetch_unconfirmed_warning.py
+
+      - name: Codex config writer contract tests
+        if: strategy.job-index == 15
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_write_codex_config.py
+
+      - name: OpenCode plumbing contract tests
+        if: strategy.job-index == 16
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_write_opencode_config.py
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_opencode_helpers.py
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_opencode_live_smoke_workflow.py
+
+      - name: Codex/watchdog helper shell tests
+        if: strategy.job-index == 17
+        run: |
+          set -euo pipefail
+          bash scripts/dev/test_codex_helpers.sh
+          bash scripts/dev/test_write_guard.sh
+          bash scripts/dev/test_watchdog_helpers.sh
+
+      - name: Write guard root-path pattern tests
+        if: strategy.job-index == 18
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_write_guard_root_pattern_chars.py
+
+      - name: Targeted file context contract tests
+        if: strategy.job-index == 19
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_targeted_file_context.py
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_phase_prompt_untrusted_context_contract.py
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_cost_audit_semble_metrics.py
+
+      - name: Review autofix EDITOR_CHANGES_LOST shim regression tests
+        if: strategy.job-index == 20
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_detect_editor_changes_lost.py
+
+      - name: Review autofix iteration count tests
+        if: strategy.job-index == 21
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_review_autofix_iteration_count.py
+
+      # Moved from orchestrate-poll (2), which took 19m28s of its 20 minutes on
+      # main (run 39245970945, budget-watch issue #7697). It left this job in
+      # #7677 together with the promote cycle step, which went to
+      # tests-release-and-log-analysis then and came back to this job in
+      # #8278. The module needs no git
+      # history (this job checks out at depth 1). The choice rests on earlier
+      # recorded durations, not measurements. Name and body unchanged.
+      - name: Review-blocked judge label propagation contract test
+        if: strategy.job-index == 22
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_rb_judge_label_propagation.py
+
+      - name: Review consolidator reject-verifier contract test
+        if: strategy.job-index == 23
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_reject_verify.py
+
+      - name: Review autofix failure-log upload contract test
+        if: strategy.job-index == 24
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_autofix_failure_log_upload.py
+
+      - name: Review autofix force-tick REPOSITORY env contract test
+        if: strategy.job-index == 25
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_autofix_force_tick_repository_env.py
+
+      - name: Review autofix disk headroom contract test
+        if: strategy.job-index == 26
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_autofix_disk_headroom_contract.py
+
+      - name: Review autofix smoke editor override contract test
+        if: strategy.job-index == 27
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_autofix_smoke_editor_override.py
+
+      - name: Review autofix smoke conflict-resolver override contract test
+        if: strategy.job-index == 28
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_autofix_smoke_conflict_resolver_override.py
+
+      - name: Review conflict-resolve smoke deterministic contract test
+        if: strategy.job-index == 29
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_conflict_resolve_smoke_deterministic.py
+
+      - name: Review conflict-resolve reasoning step-down contract test
+        if: strategy.job-index == 30
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_conflict_resolve_reasoning_step_down.py
+
+      - name: Review conflict manifest union contract test
+        if: strategy.job-index == 31
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_conflict_manifest_union_contract.py
+
+      - name: Review conflict guard-hook template merge tests
+        if: strategy.job-index == 1
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_conflict_guard_hook_template_merge.py
+
+      - name: Review conflict .ai asset take-base tests
+        if: strategy.job-index == 2
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_conflict_ai_asset_take_base.py
+
+      - name: Integration conflict park and judge context tests
+        if: strategy.job-index == 3
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_integration_conflict_park.py
+          # Stuck-states P12 (Refs #8291): the contract-list union pre-resolver
+          # runs before an integration-sync conflict is parked. Moved here from
+          # "Validation self-test unit tests", whose lane table is pinned to 23
+          # commands (budget-watch issue #9362).
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_sync_contract_list_union.py
+
+      - name: Review conflict folded-fragment keep test
+        if: strategy.job-index == 4
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_conflict_folded_fragment_keep.py
+
+      - name: Review criss-cross clean merge and forward-merge dedupe tests
+        if: strategy.job-index == 5
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_review_merge_criss_cross.py tests/test_forward_merge_fallback_dedupe.py
+
+      - name: Review judge-interim round-trip contract test
+        if: strategy.job-index == 6
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_judge_interim_round_trip.py
+
+      - name: Validate driver synthesised filter contract test
+        if: strategy.job-index == 7
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_validate_driver_synthesised_filter.py
+          # Issue #7079: the credential-scrub test and the wiring guard that
+          # requires this line land with PR #7012. Until then the file is
+          # absent here and pytest would exit 4, so run it only when present.
+          if [ -f tests/test_validate_driver_credential_scrub.py ]; then
+            PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_validate_driver_credential_scrub.py
+          else
+            echo "::notice::tests/test_validate_driver_credential_scrub.py not present on this ref; skipping (lands with PR #7012)."
+          fi
+
+      - name: Review apply-fixes smoke deterministic contract test
+        if: strategy.job-index == 8
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_apply_fixes_smoke_deterministic.py
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_editor_capacity_fallback_contract.py
+
+      - name: Consumer sync PR review-skip tests
+        if: strategy.job-index == 9
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_workflow_sync_skip.py
+
+      - name: Review-blocked judge self-run exclusion regression tests
+        if: strategy.job-index == 10
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_rb_judge_self_run_exclusion.py
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_rereview_and_approval_rubric.py
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_surface_prompt_hardening.py
+
+      - name: Summariser sandbox-mode pin contract test
+        if: strategy.job-index == 11
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_summarize_reviewer_consensus_sandbox_pin.py
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_summarize_reviewer_consensus_prompt.py
+
+      # Moved from tests-release-and-log-analysis, which took 15m10s of its 20
+      # minutes on main (run 40625105162, budget-watch issue #8245). The run's
+      # step timings could not be read, so these steps were chosen by their
+      # subprocess and test counts; the savings are an estimate, not a
+      # measurement. Names and bodies unchanged.
+      - name: Test-and-mark-stable plan polling guard regression tests
+        if: strategy.job-index == 12
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_test_and_mark_stable_plan_polling_guard.py
+
+      - name: Release smoke gate run-lookup regression tests
+        if: strategy.job-index == 13
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_release_smoke_run_lookup.py
+
+      - name: Consumer secrets propagation contract tests
+        if: strategy.job-index == 14
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_propagate_consumer_secrets.py
+
+      - name: Review autofix sweep stale-queued guard tests
+        if: strategy.job-index == 15
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_autofix_sweep_stale_queued.py
+
+      - name: Review autofix sweep zombie reaper tests
+        if: strategy.job-index == 16
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_autofix_sweep_zombie_reaper.py
 
   tests-sandbox-python:
     # The tests that cover every in-container Python entry point, run inside
