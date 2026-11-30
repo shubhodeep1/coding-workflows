@@ -122,9 +122,13 @@ ipa_scrub_credentials()
 		case "${ipa_inc_path##*/}" in git-credentials-*.config) ;; *) continue ;; esac
 		git -C "${REPO_ROOT}" config --local --unset-all "${ipa_inc_key}" >/dev/null 2>&1 || true
 		if [ -n "${RUNNER_TEMP:-}" ] && [ "${ipa_inc_path#"${RUNNER_TEMP}"/}" != "${ipa_inc_path}" ]; then rm -f -- "${ipa_inc_path}"; fi
-	done < <(git -C "${REPO_ROOT}" config --local --get-regexp '^includeif\.gitdir:.*\.path$' 2>/dev/null || true)
+	done < <(git -C "${REPO_ROOT}" config --local --get-regexp '^includeif\.gitdir(/i)?:.*\.path$' 2>/dev/null || true)
 	if git -C "${REPO_ROOT}" config --includes --get-all http.https://github.com/.extraheader >/dev/null 2>&1; then
-		echo "::warning::Issue/PR audit: a persisted checkout credential is still configured before the model pass."
+		# Fail closed (D8): without the model input the analyze step skips the
+		# model pass; the Telegram blocked-items report still runs (degraded).
+		rm -f -- "${IPA_WORKDIR}/model-input.md"
+		echo "::warning::Issue/PR audit: a persisted checkout credential is still configured; the model pass is skipped."
+		echo "ISSUE_PR_AUDIT_SKIPPED reason=credential_remaining stage=scrub-credentials"
 		return 0
 	fi
 	echo "INFO: removed the persisted checkout credential before the issue/PR audit model pass."

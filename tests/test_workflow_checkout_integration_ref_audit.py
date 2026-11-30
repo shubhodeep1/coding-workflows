@@ -75,7 +75,8 @@ def _workflow_text(filename: str) -> str:
 def _checkout_workflow_files() -> set[str]:
 	files: set[str] = set()
 	for path in WORKFLOWS_DIR.glob("*.yml"):
-		if "uses: actions/checkout@v7" in path.read_text(encoding="utf-8"):
+		# Version-agnostic, so the next checkout major bump cannot blind the guard.
+		if "uses: actions/checkout@" in path.read_text(encoding="utf-8"):
 			files.add(path.name)
 	return files
 
