@@ -151,9 +151,11 @@
 #   Called by the sweep only for a capped, unlabelled PR it is about to escalate.
 #   GitHub once never moved a PR's recorded head to the commit pushed to its
 #   branch (PR #10123), so 22 review rounds ran on a head that could not change
-#   and the round cap parked the PR. Prints the branch tip only when it differs
-#   from <head_sha>; prints nothing otherwise (the caller then escalates as
-#   today). Reads nothing and logs `outcome=skipped reason=<disabled|cross_repo|
+#   and the round cap parked the PR. Prints one of three things: the branch
+#   tip on a confirmed desync; `snapshot_stale` when the live head moved
+#   during the tick but is still not the tip (the caller skips the PR for this
+#   tick; never pass it on as a SHA); nothing otherwise (the caller then
+#   escalates as today). Reads nothing and logs `outcome=skipped reason=<disabled|cross_repo|
 #   invalid_input>` when PR_HEAD_DESYNC_GUARD_ENABLED is false/0/no/off, when
 #   <head_repo> is not <owner/repo> (a fork, or a deleted fork, whose branch
 #   name could match a base-repo branch), or when an argument fails validation.
