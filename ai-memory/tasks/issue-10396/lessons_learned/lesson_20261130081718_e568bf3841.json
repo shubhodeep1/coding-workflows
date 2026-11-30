@@ -1,0 +1,16 @@
+{
+  "discovered_at": "2026-11-30T08:17:18Z",
+  "issue_number": 10396,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 004 as out-of-scope; anchor=scripts/analyze_workflow_logs.py:228-264; cited_path=scripts/analyze_workflow_logs.py; files_touched=changelog.d/wfopt-2026-11-28-2-memory-telemetry-summary.md, scripts/collect_workflow_logs.py, tests/test_collect_workflow_logs.py.",
+  "phase": "review_autofix",
+  "pr_number": 10399,
+  "record_id": "lesson_20261130081718_e568bf3841",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "scripts/analyze_workflow_logs.py",
+    "changelog.d/wfopt-2026-11-28-2-memory-telemetry-summary.md",
+    "scripts/collect_workflow_logs.py",
+    "tests/test_collect_workflow_logs.py"
+  ]
+}
