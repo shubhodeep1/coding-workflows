@@ -18,8 +18,9 @@
 # repos/<repo>/actions/workflows/alert-triage.yml/runs?per_page=5) and one
 # depth-1 git fetch of ai/alert-inbox. The token reaches git only through
 # GIT_CONFIG_* env (never argv or the URL) and only for https remotes.
-# A failed read logs its outcome and never pages (a single fetch cannot tell a
-# missing branch from a network error). The message is sent with
+# A failed read logs its outcome and never pages by itself (a single fetch
+# cannot tell a missing branch from a network error); when the other check is
+# stale, the message says that read failed instead of giving its values. The message is sent with
 # tg_send_msg_direct, which skips alert inbox capture, so it never loops back
 # into the inbox; it carries only counts, hours, the threshold and the run URL
 # (never inbox text). Fail open: the script always exits 0.
@@ -302,6 +303,8 @@ PY
 		elif [ "${inbox_outcome}" != "ok" ]; then
 			# unavailable|failed: the 0 / none values are fallbacks, not a count.
 			msg+="- Inbox: read ${inbox_outcome} (see ALERT_TRIAGE_WATCHDOG log)."
+		elif [ "${oldest_age_hours}" = "none" ]; then
+			msg+="- Inbox: no unprocessed records."
 		else
 			msg+="- Inbox (${inbox_outcome}): ${unprocessed} unprocessed record(s), oldest ${oldest_age_hours} h."
 		fi

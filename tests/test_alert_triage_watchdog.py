@@ -309,7 +309,11 @@ def _collect_logs_steps() -> str:
 def _step(job: str, name: str) -> str:
 	start = job.index(f"      - name: {name}\n")
 	nxt = job.find("\n      - name: ", start + 1)
-	return job[start:] if nxt == -1 else job[start:nxt]
+	# A blank line also ends the step, so the comment block of the next
+	# (issue/PR audit) step is not counted as part of this one.
+	blank = job.find("\n\n", start + 1)
+	ends = [pos for pos in (nxt, blank) if pos != -1]
+	return job[start:min(ends)] if ends else job[start:]
 
 
 def test_workflow_step_contract() -> None:
@@ -329,7 +333,8 @@ def test_workflow_step_contract() -> None:
 	if_line = next(line for line in step.splitlines() if line.strip().startswith("if:"))
 	assert "!cancelled()" in if_line
 	assert "github.event.schedule == '0 6 * * *'" in if_line
-	# Last in the job, after the stage switch steps and artifact uploads.
+	# After the stage switch steps and before the issue/PR audit steps (#10153),
+	# which follow it in the same job.
 	assert job.index("      - name: Record today's stage switch alert\n") < job.index("      - name: Alert triage watchdog\n")
-	assert job.rindex("      - name: ") == job.index("      - name: Alert triage watchdog\n")
+	assert job.index("      - name: Alert triage watchdog\n") < job.index("      - name: Install Claude Code CLI\n")
 	assert re.search(r"^\t", step, re.MULTILINE) is None
