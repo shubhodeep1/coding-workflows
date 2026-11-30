@@ -3996,6 +3996,7 @@ def test_ai_memory_telemetry_parsed_from_full_logs():
 		"retrieve": 5,
 		"retrieve_hits": 1,
 		"retrieve_tokens_sum": 500,
+		"retrieve_unavailable": 0,
 		"fail_open": 1,
 		"disabled": 2,
 		"keyword_method": {"llm": 1, "plain": 1, "none": 1},
@@ -4039,6 +4040,7 @@ def test_ai_memory_telemetry_rejects_malformed_and_oversized():
 		"retrieve": 2,
 		"retrieve_hits": 0,
 		"retrieve_tokens_sum": 0,
+		"retrieve_unavailable": 0,
 		"fail_open": 0,
 		"disabled": 0,
 		"keyword_method": {"llm": 0, "plain": 0, "none": 0},
@@ -4046,6 +4048,29 @@ def test_ai_memory_telemetry_rejects_malformed_and_oversized():
 	}
 	assert collector._ai_memory_telemetry_payload(typed_lines[2]) == {"op": "promote"}
 	assert collector._ai_memory_telemetry_payload(None) is None
+	# Trailing whitespace padding cannot evade the byte cap; a line terminator is not counted.
+	short_line = 'AI_MEMORY_TELEMETRY: {"op": "retrieve"}'
+	assert collector._ai_memory_telemetry_payload(short_line + " " * 5000) is None
+	assert collector._ai_memory_telemetry_payload(short_line + "\r\n") == {"op": "retrieve"}
+
+
+def test_ai_memory_telemetry_separates_read_outages_from_kill_switch():
+	# scripts/ai_memory.py emits enabled=false for the kill switch and for read outages.
+	lines = [
+		'AI_MEMORY_TELEMETRY: {"enabled": false, "miss_reason": "disabled", "ok": true, "op": "retrieve", "records_selected": 0}',
+		'AI_MEMORY_TELEMETRY: {"enabled": false, "miss_reason": "branch_unavailable", "ok": true, "op": "retrieve", "records_selected": 0}',
+		'AI_MEMORY_TELEMETRY: {"enabled": false, "miss_reason": "git_error", "ok": true, "op": "retrieve", "records_selected": 0}',
+		'AI_MEMORY_TELEMETRY: {"enabled": false, "miss_reason": "bogus", "ok": true, "op": "retrieve"}',
+		'AI_MEMORY_TELEMETRY: {"enabled": true, "miss_reason": "no_eligible_records", "ok": true, "op": "retrieve", "records_selected": 0}',
+	]
+	summary = collector._ai_memory_from_full_logs([{"step_name": "s", "content": "\n".join(lines) + "\n"}])
+	assert summary is not None
+	assert summary["ops"] == 5
+	assert summary["retrieve"] == 5
+	# Kill switch plus the unknown reason (treated like a reason-less older emitter).
+	assert summary["disabled"] == 2
+	assert summary["retrieve_unavailable"] == 2
+	assert collector._ai_memory_telemetry_payload(lines[3]) == {"ok": True, "enabled": False, "op": "retrieve"}
 
 
 def test_apply_ai_memory_telemetry_trust_and_cache():
@@ -4077,11 +4102,16 @@ def test_apply_ai_memory_telemetry_trust_and_cache():
 		"retrieve": 0,
 		"retrieve_hits": 0,
 		"retrieve_tokens_sum": 0,
+		"retrieve_unavailable": 0,
 		"fail_open": 0,
 		"disabled": 0,
 		"push_retries_max": 0,
 		"keyword_method": {"llm": 1, "plain": 0, "none": 0},
 	}
+	# Cached counters above the summed per-run bound are rejected, not clamped.
+	oversized_cache = {"ops": 3, "retrieve_tokens_sum": collector.AI_MEMORY_SUMMARY_MAX_INT + 1}
+	assert collector._cached_ai_memory({"ai_memory": oversized_cache})["retrieve_tokens_sum"] == 0
+	assert collector._cached_ai_memory({"ai_memory": {"ops": 10**100}}) is None
 	assert collector._cached_ai_memory({"ai_memory": {"ops": 0}}) is None
 	assert collector._cached_ai_memory({"ai_memory": "x"}) is None
 	assert collector._cached_ai_memory({}) is None

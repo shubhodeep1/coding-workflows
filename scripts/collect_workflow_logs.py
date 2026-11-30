@@ -181,15 +181,26 @@ AI_MEMORY_TELEMETRY_MAX_LINES_PER_RUN = 5000
 AI_MEMORY_TELEMETRY_OP_RE = re.compile(r"[a-z][a-z0-9_-]{0,63}")
 AI_MEMORY_TELEMETRY_MAX_INT = 10**9
 AI_MEMORY_KEYWORD_METHODS = ("llm", "plain", "none")
+# miss_reason values emitted by scripts/ai_memory.py cmd_retrieve and
+# scripts/ai_memory_lib.py. `enabled: false` is emitted both for the kill
+# switch (miss_reason "disabled") and for retrieve read outages (the two
+# reasons below), so the outages are counted apart from `disabled`.
+AI_MEMORY_MISS_REASONS = ("disabled", "branch_unavailable", "git_error", "no_eligible_records")
+AI_MEMORY_UNAVAILABLE_MISS_REASONS = ("branch_unavailable", "git_error")
 AI_MEMORY_SUMMARY_INT_KEYS = (
     "ops",
     "retrieve",
     "retrieve_hits",
     "retrieve_tokens_sum",
+    "retrieve_unavailable",
     "fail_open",
     "disabled",
     "push_retries_max",
 )
+# Upper bound for a re-validated cached summary counter: a summary is a sum of
+# at most AI_MEMORY_TELEMETRY_MAX_LINES_PER_RUN per-line values, each capped
+# at AI_MEMORY_TELEMETRY_MAX_INT.
+AI_MEMORY_SUMMARY_MAX_INT = AI_MEMORY_TELEMETRY_MAX_INT * AI_MEMORY_TELEMETRY_MAX_LINES_PER_RUN
 ROOT_FAILURE_CLASS_CONCLUSIONS = frozenset({"failure", "cancelled"})
 # Leading GitHub Actions log timestamp, stripped only from the parent/child
 # telemetry dedup key (never from emitted lines). In review run 36237495547
@@ -410,7 +421,7 @@ def _cached_ai_memory(row: dict[str, Any] | None) -> dict[str, Any] | None:
         return None
 
     def _non_negative_int(value: Any) -> int:
-        if type(value) is int and 0 <= value:
+        if type(value) is int and 0 <= value <= AI_MEMORY_SUMMARY_MAX_INT:
             return value
         return 0
 
@@ -2027,9 +2038,11 @@ def _ai_memory_telemetry_payload(line: str) -> dict[str, Any] | None:
     try:
         if not isinstance(line, str):
             return None
-        line_text = line.rstrip()
-        if len(line_text.encode("utf-8", errors="replace")) > AI_MEMORY_TELEMETRY_MAX_LINE_BYTES:
+        # Measure before stripping whitespace so padding cannot evade the cap;
+        # only the line terminator is excluded from the measured size.
+        if len(line.rstrip("\r\n").encode("utf-8", errors="replace")) > AI_MEMORY_TELEMETRY_MAX_LINE_BYTES:
             return None
+        line_text = line.rstrip()
         match = AI_MEMORY_TELEMETRY_LINE.fullmatch(line_text)
         if match is None:
             return None
@@ -2051,6 +2064,9 @@ def _ai_memory_telemetry_payload(line: str) -> dict[str, Any] | None:
         keyword_method = raw.get("keyword_method")
         if isinstance(keyword_method, str) and keyword_method in AI_MEMORY_KEYWORD_METHODS:
             payload["keyword_method"] = keyword_method
+        miss_reason = raw.get("miss_reason")
+        if isinstance(miss_reason, str) and miss_reason in AI_MEMORY_MISS_REASONS:
+            payload["miss_reason"] = miss_reason
         return payload
     except Exception:  # noqa: BLE001
         return None
@@ -2114,7 +2130,12 @@ def _ai_memory_from_full_logs(full_logs: Any) -> dict[str, Any] | None:
                 if payload.get("fail_open") is True:
                     summary["fail_open"] += 1
                 if payload.get("enabled") is False:
-                    summary["disabled"] += 1
+                    # A read outage also reports enabled=false; keep it out of
+                    # `disabled`. No miss_reason (older emitters) counts as disabled.
+                    if payload.get("miss_reason") in AI_MEMORY_UNAVAILABLE_MISS_REASONS:
+                        summary["retrieve_unavailable"] += 1
+                    else:
+                        summary["disabled"] += 1
                 method = payload.get("keyword_method")
                 if method in keyword_counts:
                     keyword_counts[method] += 1
