@@ -248,6 +248,8 @@ RUN_COST_TELEMETRY_FIELDS = (
     "claude_cache_write_tokens",
     "claude_cache_read_tokens",
     "claude_cost_usd",
+    "cache_hit_rate_usage_available",
+    "cache_hit_rate_coverage",
 )
 AGGREGATABLE_COST_FIELDS = (
     "codex_tokens_used",
@@ -476,6 +478,40 @@ def compute_cache_hit_rate(values: dict[str, Any]) -> Optional[float]:
     return round(ratio, 6)
 
 
+def compute_cache_hit_rate_usage_available(values: dict[str, Any]) -> Optional[float]:
+    """Token-ratio cache hit rate over the summed OpenRouter token totals.
+
+    Unlike `cache_hit_rate` (which stays None whenever any OpenRouter call
+    reported no usage), this rate is computed even when some calls had no
+    usage. All-`na` usage lines add 0 tokens, so the totals come from the
+    calls that reported usage; a partial-usage line (`usage_available=false`
+    with some numeric fields) still adds its numeric tokens. Read it together
+    with `cache_hit_rate_coverage`, the share of calls that reported usage.
+    Returns None when the token denominator is 0.
+    """
+    prompt_tokens = _to_int(values.get("or_prompt_tokens"), 0)
+    cache_write_tokens = _to_int(values.get("or_cache_write_tokens"), 0)
+    cache_read_tokens = _to_int(values.get("or_cache_read_tokens"), 0)
+    denominator = prompt_tokens + cache_write_tokens + cache_read_tokens
+    if denominator <= 0:
+        return None
+    ratio = cache_read_tokens / denominator
+    ratio = max(0.0, min(1.0, ratio))
+    return round(ratio, 6)
+
+
+def compute_cache_hit_rate_coverage(values: dict[str, Any]) -> Optional[float]:
+    """Share of OpenRouter calls that reported usage, or None with no calls."""
+    available_calls = max(_to_int(values.get("or_usage_available_calls"), 0), 0)
+    unavailable_calls = max(_to_int(values.get("or_usage_unavailable_calls"), 0), 0)
+    total_calls = available_calls + unavailable_calls
+    if total_calls <= 0:
+        return None
+    ratio = available_calls / total_calls
+    ratio = max(0.0, min(1.0, ratio))
+    return round(ratio, 6)
+
+
 @lru_cache(maxsize=4)
 def _load_model_catalog(catalog_path: str) -> dict[str, dict[str, Any]]:
     path = Path(catalog_path)
@@ -629,6 +665,8 @@ def aggregate_run_cost_telemetry(runs: list[dict[str, Any]]) -> dict[str, Any]:
         "runs_with_log_telemetry": 0,
         "wall_clock_sample_count": 0,
         "cache_hit_rate": None,
+        "cache_hit_rate_usage_available": None,
+        "cache_hit_rate_coverage": None,
         "wall_clock_p50_ms": None,
         "wall_clock_p99_ms": None,
         "wall_clock_samples_ms": [],
@@ -655,6 +693,8 @@ def aggregate_run_cost_telemetry(runs: list[dict[str, Any]]) -> dict[str, Any]:
 
     aggregate["claude_cost_usd"] = round(aggregate["claude_cost_usd"], 6)
     aggregate["cache_hit_rate"] = compute_cache_hit_rate(aggregate)
+    aggregate["cache_hit_rate_usage_available"] = compute_cache_hit_rate_usage_available(aggregate)
+    aggregate["cache_hit_rate_coverage"] = compute_cache_hit_rate_coverage(aggregate)
     aggregate["wall_clock_sample_count"] = len(aggregate["wall_clock_samples_ms"])
     aggregate["wall_clock_p50_ms"] = _percentile_int(aggregate["wall_clock_samples_ms"], 50)
     aggregate["wall_clock_p99_ms"] = _percentile_int(aggregate["wall_clock_samples_ms"], 99)
@@ -745,6 +785,8 @@ def parse_log(log: str, *, fallback_wall_clock_ms: int | None = None, run_key: s
         "break_glass_count": 0,
         "context_budget_warn_count": 0,
         "cache_hit_rate": None,
+        "cache_hit_rate_usage_available": None,
+        "cache_hit_rate_coverage": None,
         "wall_clock_p50_ms": None,
         "wall_clock_p99_ms": None,
     }
@@ -895,6 +937,8 @@ def parse_log(log: str, *, fallback_wall_clock_ms: int | None = None, run_key: s
     if out["semble_query_calls"] == 0:
         out["semble_bootstraps_unused"] = out["semble_bootstraps"]
     out["cache_hit_rate"] = compute_cache_hit_rate(out)
+    out["cache_hit_rate_usage_available"] = compute_cache_hit_rate_usage_available(out)
+    out["cache_hit_rate_coverage"] = compute_cache_hit_rate_coverage(out)
     out["wall_clock_p50_ms"] = _percentile_int(wall_clock_samples_ms, 50)
     out["wall_clock_p99_ms"] = _percentile_int(wall_clock_samples_ms, 99)
 
@@ -1000,6 +1044,8 @@ def main() -> int:
             "break_glass_count": 0,
             "context_budget_warn_count": 0,
             "cache_hit_rate": None,
+            "cache_hit_rate_usage_available": None,
+            "cache_hit_rate_coverage": None,
             "wall_clock_p50_ms": None,
             "wall_clock_p99_ms": None,
             "wall_clock_samples_ms": [],
@@ -1100,6 +1146,7 @@ def main() -> int:
                     "serena_probe_failed", "serena_probe_skipped",
                     "break_glass_count", "context_budget_warn_count",
                     "cache_hit_rate", "wall_clock_p50_ms", "wall_clock_p99_ms",
+                    "cache_hit_rate_usage_available", "cache_hit_rate_coverage",
                 )},
                 **{k: parsed[k] for k in CLAUDE_COUNT_KEYS},
                 "claude_cost_usd": parsed["claude_cost_usd"],
@@ -1127,6 +1174,8 @@ def main() -> int:
             )
 
         agg["cache_hit_rate"] = compute_cache_hit_rate(agg)
+        agg["cache_hit_rate_usage_available"] = compute_cache_hit_rate_usage_available(agg)
+        agg["cache_hit_rate_coverage"] = compute_cache_hit_rate_coverage(agg)
         agg["wall_clock_p50_ms"] = _percentile_int(agg["wall_clock_samples_ms"], 50)
         agg["wall_clock_p99_ms"] = _percentile_int(agg["wall_clock_samples_ms"], 99)
         agg.pop("wall_clock_samples_ms", None)
