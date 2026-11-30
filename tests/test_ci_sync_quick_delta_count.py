@@ -25,6 +25,11 @@ from pathlib import Path
 
 import pytest
 
+try:
+	import yaml
+except ModuleNotFoundError:  # PyYAML is absent in some test containers; the text scans below still run.
+	yaml = None
+
 _SPEC = importlib.util.spec_from_file_location("ci_sync_quick_count_helpers", Path(__file__).with_name("test_ci_sync_quick.py"))
 sq = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(sq)
@@ -42,6 +47,9 @@ STUB_SELECTOR = (
 	"args = sys.argv[1:]\n"
 	"assert args[0] == 'select' and args[args.index('--repo-root') + 1] == '.'\n"
 	"changed = open(args[args.index('--changed-files-file') + 1]).read()\n"
+	"cwd_log = os.environ.get('STUB_CWD_LOG')\n"
+	"if cwd_log:\n"
+	"\topen(cwd_log, 'a').write(os.path.realpath(os.getcwd()) + '\\n')\n"
 	"log = os.environ.get('STUB_CHANGED_LOG')\n"
 	"if log:\n"
 	"\topen(log, 'a').write(changed)\n"
@@ -240,3 +248,115 @@ def test_the_dispatcher_makes_no_extra_api_call_for_the_count(tmp_path: Path, mo
 	assert counted_api == plain_api
 	assert [c for c in counted_calls if c[:1] == ["api"]] == [c for c in plain_calls if c[:1] == ["api"]]
 	assert json.dumps(sq._dispatches(counted_calls)) == json.dumps(sq._dispatches(plain_calls))
+
+
+# --- issue #10401: cap forwarding, selector staging, count directory ---------
+
+CAP_ENV_VALUE = "${{ vars.MERGE_BASE_SYNC_DELTA_MAX_TEST_FILES || '60' }}"
+WORKFLOWS = (ROOT / ".github" / "workflows" / "review_autofix.yml", ROOT / ".github" / "workflows" / "orchestrate_poll.yml")
+
+
+def _env_blocks(doc: dict):
+	for job in (doc.get("jobs") or {}).values():
+		if not isinstance(job, dict):
+			continue
+		yield job.get("env") or {}
+		for step in job.get("steps") or []:
+			if isinstance(step, dict):
+				yield step.get("env") or {}
+
+
+def _mapping_siblings(lines: list[str], index: int) -> list[str]:
+	"""Lines of the YAML mapping that holds lines[index], at its indentation (text scan, no PyYAML)."""
+	indent = len(lines[index]) - len(lines[index].lstrip(" "))
+	siblings = []
+	for direction in (-1, 1):
+		i = index + direction
+		while 0 <= i < len(lines):
+			line = lines[i]
+			stripped = line.lstrip(" ")
+			if not stripped or stripped.startswith("#"):
+				i += direction
+				continue
+			depth = len(line) - len(stripped)
+			if depth < indent:
+				break
+			if depth == indent:
+				siblings.append(stripped)
+			i += direction
+	return siblings
+
+
+def test_review_and_poller_lease_steps_forward_the_delta_cap() -> None:
+	sites = 0
+	cap_line = f"MERGE_BASE_SYNC_DELTA_MAX_TEST_FILES: {CAP_ENV_VALUE}"
+	for path in WORKFLOWS:
+		lines = path.read_text(encoding="utf-8").splitlines()
+		for index, line in enumerate(lines):
+			if line.lstrip(" ").startswith("MERGE_LEASE_READY_GRANT_ENABLED:"):
+				sites += 1
+				assert cap_line in _mapping_siblings(lines, index), f"{path.name}:{index + 1}"
+		if yaml is not None:
+			for env in _env_blocks(yaml.safe_load("\n".join(lines))):
+				if isinstance(env, dict) and "MERGE_LEASE_READY_GRANT_ENABLED" in env:
+					assert env.get("MERGE_BASE_SYNC_DELTA_MAX_TEST_FILES") == CAP_ENV_VALUE, path.name
+	assert sites >= 7
+
+
+def test_deterministic_skip_merge_sparse_checkout_has_the_selector() -> None:
+	text = WORKFLOWS[0].read_text(encoding="utf-8")
+	job = text[text.index("\n  deterministic-skip-merge:\n"):]
+	step = job[job.index("- name: Checkout merge-base freshness helper\n"):]
+	step = step[:step.index("sparse-checkout-cone-mode: false")]
+	sparse = step[step.index("sparse-checkout: |\n"):].split()
+	assert "workflow-templates/.claude/hooks/prepush_affected_tests.py" in sparse
+	assert "scripts/ci_sync_quick.sh" in sparse
+	if yaml is not None:
+		doc = yaml.safe_load(text)
+		steps = doc["jobs"]["deterministic-skip-merge"]["steps"]
+		parsed = next(s for s in steps if s.get("name") == "Checkout merge-base freshness helper")
+		assert "workflow-templates/.claude/hooks/prepush_affected_tests.py" in parsed["with"]["sparse-checkout"].split()
+		assert parsed["with"]["sparse-checkout-cone-mode"] is False
+
+
+def _relative_dispatch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cwd: Path | None, candidate: Path, selected: int, cwd_log: Path):
+	# The deterministic-skip-merge step sources the library by a relative path.
+	_lib_dir(tmp_path)
+	monkeypatch.setattr(sq, "LIB", Path("support-scripts") / "pr_checks_lib.sh")
+	env = {**DELTA_ON, "STUB_SELECTED": str(selected), "STUB_CWD_LOG": str(cwd_log), "DET_SKIP_SECURITY_PASS_CHECKOUT": str(candidate)}
+	if cwd is not None:
+		shutil.copytree(tmp_path / "support-scripts", cwd / "support-scripts")
+	result, gh_calls, _ = sq._dispatch(tmp_path, overlap="scripts/tool.sh", green=True, env=env, cwd=cwd)
+	return result, sq._dispatches(gh_calls)
+
+
+def test_count_runs_in_the_pr_checkout_when_cwd_is_not_a_repository_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	pr_head = _git_repo(tmp_path / "pr-head")
+	cwd_log = tmp_path / "cwd.txt"
+	result, runs = _relative_dispatch(tmp_path, monkeypatch, None, pr_head, 500, cwd_log)
+	assert len(runs) == 1 and not any("sync_quick" in arg for arg in runs[0]), result.stdout + result.stderr
+	assert "CI_SYNC_QUICK mode=delta_count outcome=ok selected=500 cap=60" in result.stdout
+	assert "reason=delta_selection_too_large sync_quick=false" in result.stdout
+	assert "no_repo_root" not in result.stdout
+	assert cwd_log.read_text(encoding="utf-8").split() == [str(pr_head.resolve())]
+
+
+def test_count_keeps_the_cwd_when_it_is_a_repository_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	checkout = _git_repo(tmp_path / "checkout")
+	other = _git_repo(tmp_path / "pr-head")
+	cwd_log = tmp_path / "cwd.txt"
+	result, runs = _relative_dispatch(tmp_path, monkeypatch, checkout, other, 1, cwd_log)
+	assert len(runs) == 1 and "sync_quick=true" in runs[0], result.stdout + result.stderr
+	assert "CI_SYNC_QUICK mode=delta_count outcome=ok selected=1 cap=60" in result.stdout
+	assert cwd_log.read_text(encoding="utf-8").split() == [str(checkout.resolve())]
+
+
+def test_a_pr_checkout_that_is_not_a_work_tree_root_is_ignored(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	sub = _git_repo(tmp_path / "pr-head") / "sub"
+	sub.mkdir()
+	cwd_log = tmp_path / "cwd.txt"
+	result, runs = _relative_dispatch(tmp_path, monkeypatch, None, sub, 500, cwd_log)
+	assert len(runs) == 1 and "sync_quick=true" in runs[0], result.stdout + result.stderr
+	assert "CI_SYNC_QUICK mode=delta_count outcome=fail reason=no_repo_root" in result.stdout
+	assert "reason=delta_overlap sync_quick=true" in result.stdout
+	assert not cwd_log.exists()

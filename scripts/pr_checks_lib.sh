@@ -2753,6 +2753,7 @@ _pr_base_sync_dispatch_final_ci()
 	local sync_ci_attempts="${MERGE_BASE_SYNC_MERGE_REF_POLL_ATTEMPTS:-3}" sync_ci_sleep="${MERGE_BASE_SYNC_HEAD_POLL_SECONDS:-3}"
 	local sync_ci_i sync_ci_pull sync_ci_pull_head sync_ci_quick="false" sync_ci_verdict="" sync_ci_classifier sync_ci_reason="full_suite"
 	local sync_ci_delta_switch sync_ci_delta_probe="" sync_ci_delta_count=""
+	local sync_ci_count_dir="." sync_ci_count_script="" sync_ci_count_candidate="" sync_ci_count_top=""
 	# Merge-lease Phase 4: whether this call dispatched (or found) a quick
 	# final-CI run for the update head; read by _pr_base_sync_inline_merge.
 	PR_BASE_SYNC_CI_QUICK="false"
@@ -2825,10 +2826,40 @@ _pr_base_sync_dispatch_final_ci()
 									sync_ci_quick="true"
 									sync_ci_reason="delta_overlap"
 									# Issue #10317: count before dispatching (see above).
+									# Issue #10401: the count needs a git work-tree root;
+									# deterministic-skip-merge runs at a workspace with no work
+									# tree, so it uses the PR-head checkout of its security pass
+									# (DET_SKIP_SECURITY_PASS_CHECKOUT, same default as the inline
+									# sync pass). The script path is made absolute first because
+									# that job sources this library by a relative path. When the
+									# current directory is already a work-tree root it is kept;
+									# when neither is, the count logs no_repo_root as before.
+									sync_ci_count_script="${sync_ci_classifier}"
+									sync_ci_count_dir="."
+									sync_ci_count_top="$(cd -- "${sync_ci_classifier%/*}" 2>/dev/null && pwd -P)" || sync_ci_count_top=""
+									if [ -n "${sync_ci_count_top}" ] && [ -f "${sync_ci_count_top}/ci_sync_quick.sh" ]; then
+										sync_ci_count_script="${sync_ci_count_top}/ci_sync_quick.sh"
+										sync_ci_count_top="$(git rev-parse --show-toplevel 2>/dev/null)" || sync_ci_count_top=""
+										[ -z "${sync_ci_count_top}" ] || sync_ci_count_top="$(cd -- "${sync_ci_count_top}" 2>/dev/null && pwd -P)" || sync_ci_count_top=""
+										if [ -z "${sync_ci_count_top}" ] || [ "${sync_ci_count_top}" != "$(pwd -P 2>/dev/null)" ]; then
+											sync_ci_count_candidate="${DET_SKIP_SECURITY_PASS_CHECKOUT:-${GITHUB_WORKSPACE:-.}/.codex-skip-pr-head}"
+											if [ -d "${sync_ci_count_candidate}" ] && [ ! -L "${sync_ci_count_candidate}" ]; then
+												sync_ci_count_candidate="$(cd -- "${sync_ci_count_candidate}" 2>/dev/null && pwd -P)" || sync_ci_count_candidate=""
+												sync_ci_count_top=""
+												if [ -n "${sync_ci_count_candidate}" ]; then
+													sync_ci_count_top="$(git -C "${sync_ci_count_candidate}" rev-parse --show-toplevel 2>/dev/null)" || sync_ci_count_top=""
+													[ -z "${sync_ci_count_top}" ] || sync_ci_count_top="$(cd -- "${sync_ci_count_top}" 2>/dev/null && pwd -P)" || sync_ci_count_top=""
+												fi
+												if [ -n "${sync_ci_count_top}" ] && [ "${sync_ci_count_top}" = "${sync_ci_count_candidate}" ]; then
+													sync_ci_count_dir="${sync_ci_count_candidate}"
+												fi
+											fi
+										fi
+									fi
 									if command -v timeout >/dev/null 2>&1; then
-										sync_ci_delta_count="$(printf '%s' "${PR_BASE_FRESHNESS_OVERLAP}" | tr ',' '\n' | timeout 120 bash "${sync_ci_classifier}" delta-count 2>/dev/null)" || true
+										sync_ci_delta_count="$(printf '%s' "${PR_BASE_FRESHNESS_OVERLAP}" | tr ',' '\n' | ( cd -- "${sync_ci_count_dir}" && timeout 120 bash "${sync_ci_count_script}" delta-count ) 2>/dev/null)" || true
 									else
-										sync_ci_delta_count="$(printf '%s' "${PR_BASE_FRESHNESS_OVERLAP}" | tr ',' '\n' | bash "${sync_ci_classifier}" delta-count 2>/dev/null)" || true
+										sync_ci_delta_count="$(printf '%s' "${PR_BASE_FRESHNESS_OVERLAP}" | tr ',' '\n' | ( cd -- "${sync_ci_count_dir}" && bash "${sync_ci_count_script}" delta-count ) 2>/dev/null)" || true
 									fi
 									sync_ci_delta_count="$(printf '%s\n' "${sync_ci_delta_count}" | grep -E '^CI_SYNC_QUICK mode=delta_count ' | tail -n1)" || sync_ci_delta_count=""
 									if [ -n "${sync_ci_delta_count}" ]; then
