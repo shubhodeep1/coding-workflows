@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.9,
+  "details": "Clarification required\n\nClarification is required before planning (STATUS: NOT_CLEAR). The fix the issue asks for cannot get this job under budget, and the only changes that would are ones the issue rules out.\n\nPlanning ref: `c577fa1b88147b6adaca1f1c7152c91ba1b6dd42` on `main`. Integration branch mismatch: `unknown`, not `true`.\n\n**Why moving steps will not help**\n\n- **The job is almost all one step.** \"Workflow failure heal contract and driver tests\" (`.github/workflows/ci.yml`, line 1620) runs 15 modules split across 4 local processes. Together they hold about 1,020 test functions and about 650 subprocess call sites; `tests/test_workflow_failure_heal.py` alone has 612 functions and 385 call sites.\n- **The other steps are small.** The eleven other test steps (lines 1741\u20131843) hold about 133 test functions and almost no subprocess calls. #10200 moved five comparable steps out, and the job only fell from 18m44s to 18m08s. The job's own comment (lines 1565\u20131574) already says moving the remaining small steps will not help.\n- **The heal step cannot move whole.** #7387 tried that and the target job was cancelled at its timeout. Every other 20-minute test job has recorded 15\u201319 minutes after its last move-in. The `orchestrate-poll` legs (the only 30-minute job) recorded 27m05s to 28m48s in runs 46162139761 and 46223265672.\n- **More local processes will not help.** The workflow comments say the runner has 4 cores (lines 2770, 3446), and the step already runs 4 processes.\n- **Timings were not available.** The step timings for this job in run 46343350862 were cut off in the evidence I received, so I could not measure each step.\n\n18m08s is 91% of the 20-minute timeout, above budget-watch's 0.9 urgent ratio. A move-only change would leave the job above the 15-minute warning line, and budget-watch would most likely flag it again.\n\n> **Q1: How should `tests-heal-plan-and-validation` get back under its 20-minute budget, given the heal step cannot move whole and the small steps save under a minute?**\n>\n> Choices:\n> - **A** \u2014 Allow a second timeout exception, as was done for `orchestrate-poll` in #9916: raise this job's `timeout-minutes` from 20 to 30. Add it next to `orchestrate-poll` in the 20-minute-cap exception that `tests/test_ci_job_split_contract.py` checks. Update the job comment and add a changelog fragment. Job id, name, steps, matrix and runner count stay the same, and budget-watch then warns at 22m30s. This overrides the issue's \"do not raise timeout-minutes\" rule, for this job only. (RECOMMENDED)\n> - **B** \u2014 Make the job a 2-leg matrix that splits the heal functions in half (one more runner per CI run). The check names become `tests-heal-plan-and-validation (0)` and `(1)`, which are new required job names. That breaks the issue's other rule, and `lint` and the CI test lists that use the job name (`tests/test_ci_main_delta.py` and `tests/test_ci_docs_only_final_ci.py`, among others) would need updating.\n> - **C** \u2014 Do exactly what the issue says: move the eleven small steps, unchanged, into the least-loaded `orchestrate-poll` legs. Pin them in `tests/test_ci_poll_test_sharding.py` like the #10200 move, and add a changelog fragment. This should save under a minute, adds load to legs already at 27\u201329 of 30 minutes, and budget-watch will probably refile.\n> - **D** \u2014 Do not change CI wiring now. Close this as a recurrence, like #10273, and handle it once a run's step timings can be read.\n>\n> Reply: `Q1: A`\n\nPLAN_SELF_CHECK: BLOCKER: the issue's fix (move steps, keep timeout, no new job names) cannot bring the job under budget, because the heal step is nearly all of its 18m08s; the owner must choose an approach\nSTATUS: NOT_CLEAR\nReply with:\n/answer",
+  "fingerprint": "e1ffb2f32777473f82bd296fb506dace8560de30fea757b899825a5d66bac95a",
+  "lineage": {
+    "issue_number": 10400,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "46372320575",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46372320575",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10400"
+    ],
+    "workflow": "plan"
+  },
+  "record_id": "mem_20261130073321_1e508588b7",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10400,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "46372320575"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Plan requested re-clarification for issue #10400",
+  "timestamps": {
+    "created_at": "2026-11-30T07:33:21Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
