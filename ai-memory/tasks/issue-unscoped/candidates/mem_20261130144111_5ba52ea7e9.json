@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- README.md:171 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The \"Used By\" cell of the `MERGE_BASE_SYNC_DELTA_MAX_TEST_FILES` row still lists only `ci`, although the row description and workflow env exports show that review_autofix and orchestrate_poll also forward the variable.\n  WHY: This is documentation drift only, with no runtime failure, but an operator could wrongly conclude that changing the variable affects only ci.yml. All three reviewers rated it NIT, which is mapped to low. Confidence ranged from 4 to 5.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Update the README.md `MERGE_BASE_SYNC_DELTA_MAX_TEST_FILES` row so it reflects that review_autofix and orchestrate_poll now also forward the variable, including the \"Used By\" column.\n  expected_change_site: README.md row 171 (\"Used By\" cell of the `MERGE_BASE_SYNC_DELTA_MAX_TEST_FILES` entry)\n  confidence=4\n  flagged_by: [minimax_minimax-m3]\n  EVIDENCE: README.md:171 still shows `ci` only in the fourth column, although the description prose was rewritten. The sibling row `MERGE_BASE_SYNC_DELTA_CI_ENABLED` (line 170) annotates its multi-workflow reach in the same column.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- README.md:171 | severity=low (source: NIT) | confidence=4\n  PROBLEM: The description now says the review and poller merge-lease steps forward the cap (default 60) since #10401, but the \"Used By\" cell still lists only `ci`.\n  WHY: This is documentation drift only. An operator could think a change to the repository variable affects only ci.yml.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- TASK_GAP\n  Requirement: Update the README.md `MERGE_BASE_SYNC_DELTA_MAX_TEST_FILES` row so it reflects that review_autofix and orchestrate_poll now also forward the variable, including the \"Used By\" column.\n  Expected change site: README.md row 171 (\"Used By\" cell of the `MERGE_BASE_SYNC_DELTA_MAX_TEST_FILES` entry)\n  Evidence of absence: README.md:171 still shows `ci` only in the fourth column, although the description prose was rewritten. The sibling row `MERGE_BASE_SYNC_DELTA_CI_ENABLED` (line 170) uses the pattern `ci (review_autofix, orchestrate_poll: ...)`.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- README.md:171 | severity=low (source: NIT) | confidence=4\n  PROBLEM: The \"Used By\" column says only `ci`, while the row description and workflow env blocks show that review_autofix and orchestrate_poll also use this setting.\n  WHY: The table gives operators conflicting information about which workflows the variable affects.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- README.md:171 | severity=low (source: NIT) | confidence=5\n  PROBLEM: The last edit rewrote the description to say review and poller merge-lease steps forward the variable, but the \"Used By\" cell still reads just `ci`, although it is exported in review_autofix.yml (lines 1289, 5112, 5248) and orchestrate_poll.yml (lines 326, 1689, 1970, 2165).\n  WHY: This is documentation-only drift with no runtime failure, and it contradicts the same row's prose.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "000108b346369822bd66078d47f11b746a28e174fedb4bc835608c9ef2a3cd2b",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10403,
+    "run_id": "46434626429",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46434626429",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261130144111_5ba52ea7e9",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10403,
+    "run_id": "46434626429"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-11-30T14:41:11Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
