@@ -325,7 +325,12 @@ This file is the authoritative inventory for the Phase B drift-control surfaces.
 - `scripts/review_autofix_step_mark_ready_to_merge.sh` — body of the review_autofix.yml "Mark linked issues ready to merge" step (sourced by the step; moved out to keep the workflow under the §27 size guard).
 - `scripts/review_autofix_step_prepush_test_gate.sh` — body of the review_autofix.yml "Pre-push affected-test gate" step (one repair turn through `review_apply_fixes.sh --repair-turn`), and the shared `gate` / `repair-prompt` / `allow-list` entry point the conflict resolver and the heal editor call (issue #8201).
 - `scripts/review_autofix_step_checkout_pr_head_branch.sh` — body of the review_autofix.yml "Checkout PR head branch" step (sourced by the step; the step passes the repository as `REVIEW_HEAD_CHECKOUT_REPOSITORY`; moved out to keep the workflow under the §27 size guard).
-- `scripts/review_autofix_step_push_pending_commits.sh` — body of the review_autofix.yml "Push all pending commits" step (sourced by the step; moved out to keep the workflow under the 430,000-byte contract guard, issue #10169).
+- `scripts/review_autofix_step_telegram_rb_judge_decision.sh` — body of the review_autofix.yml "Telegram review-blocked judge decision" step (sourced by the step; the step passes the server URL, repository and run id as `AUTOFIX_STEP_SERVER_URL` / `AUTOFIX_STEP_REPOSITORY` / `AUTOFIX_STEP_RUN_ID`; moved out for size headroom, #10166).
+- `scripts/review_autofix_step_push_pending_commits.sh` — body of the review_autofix.yml "Push all pending commits" step (sourced by the step; moved out for size headroom, #10166).
+- `scripts/review_autofix_step_static_context.sh` — body of the review_autofix.yml "Pre-assemble static context (cacheable across runs)" step (sourced by the step; moved out for size headroom, #10166).
+- `scripts/review_autofix_step_resolve_ai_engine.sh` — body of the review_autofix.yml "Resolve AI engine" step (`id: ai_engine`; sourced by the step; moved out for size headroom, #10166).
+- `scripts/review_autofix_step_post_merge_validate_dispatch.sh` — body of the review_autofix.yml "Dispatch standalone validate for orchestrator short-circuit issues" step in the `post-merge-validate-dispatch` job (sourced only from the job's own verified `.codex-workflow-src` checkout at `WORKFLOW_SUPPORT_REF`; moved out for size headroom, #10166).
+- `scripts/review_autofix_step_fingerprint_cap_block.sh` — body of the review_autofix.yml "Apply identical-failure cap outcome" step in the `fingerprint-cap-block` job (sourced only from the job's own verified `.codex-workflow-src` sparse checkout at `WORKFLOW_SUPPORT_REF`; moved out for size headroom, #10166).
 - `scripts/review_autofix_sweep_reaper.sh` — sourced by the review_autofix_sweep.yml enumerate step from the trusted default-branch checkout: cancels, then force-cancels on 409, up to 10 review runs per sweep queued longer than `ZOMBIE_RUN_MAX_QUEUED_HOURS`, from the listing the sweep already fetched (P11b; log prefix `ZOMBIE_RUN_REAPED`).
 - `scripts/review_collect_pr_metadata.sh` — artifacts for review_autofix.yml.
 - `scripts/review_commit_changes.sh` — review_commit_changes.sh — stage + commit editor output in review_autofix.yml.
@@ -399,6 +404,7 @@ This file is the authoritative inventory for the Phase B drift-control surfaces.
 - `scripts/templates/serena_project.yml.j2` — Template asset for serena_project.yml.j2.
 - `scripts/templates/cs_verdict.v1.schema.json` — JSON Schema for the cs_verdict v1 output of `cs_investigate.yml`.
 - `scripts/templates/slot_manifest.schema.json` — Template asset for slot_manifest.schema.json.
+- `scripts/test_and_mark_stable_alt_model_runs.sh` — alt-model wait-timeout diagnosis and repo-wide run-list title match for the test-and-mark-stable.yml `e2e-alt-model-test` job, sourced fail-open from the job's checkout by its wait and capture steps (moved out to keep the workflow at or under the 430,000-byte headroom ceiling; Refs #10303).
 - `scripts/tg_helpers.sh` — tg_helpers.sh — Telegram message tracking & cleanup helpers.
 - `scripts/transcript_archive.sh` — transcript_archive.sh — fail-open JSON archive helper for captured phase output.
 - `scripts/truncate_to_utf8_byte_cap.py` — Truncate stdin to a UTF-8 byte cap on a codepoint boundary.
