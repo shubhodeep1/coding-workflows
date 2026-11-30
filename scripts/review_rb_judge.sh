@@ -4980,7 +4980,9 @@ $(printf '  - %s\n' "${RB_REISSUE_FILES[@]}")"
     # A failed close only warns; the poller's close_merged_issues_sweep
     # (origin=reissued_ai_closed) is the backstop.
     if [ "${RB_REISSUE_CREATED}" = "true" ]; then
-      RB_REISSUE_NEW_NUM="${NEW_URL##*/}"
+      # Keep only the last non-empty stdout line of `gh issue create` (the URL).
+      RB_REISSUE_NEW_URL_LAST="$(printf '%s\n' "${NEW_URL}" | sed '/^[[:space:]]*$/d' | tail -n 1 | tr -d '[:space:]')"
+      RB_REISSUE_NEW_NUM="${RB_REISSUE_NEW_URL_LAST##*/}"
       if ! [[ "${RB_REISSUE_NEW_NUM}" =~ ^[0-9]+$ ]]; then
         echo "RB_REISSUE_SOURCE_CLOSE pr=${PR_NUMBER} replacement=none outcome=skipped reason=replacement_number_invalid"
       else
@@ -5018,7 +5020,13 @@ $(printf '  - %s\n' "${RB_REISSUE_FILES[@]}")"
             echo "RB_REISSUE_SOURCE_CLOSE issue=${issue_number} pr=${PR_NUMBER} replacement=${RB_REISSUE_NEW_NUM} outcome=closed reason=replacement_created"
           else
             echo "RB_REISSUE_SOURCE_CLOSE issue=${issue_number} pr=${PR_NUMBER} replacement=${RB_REISSUE_NEW_NUM} outcome=failed reason=close_failed"
-            echo "::warning::Could not close issue #${issue_number} after its replacement #${RB_REISSUE_NEW_NUM} was created; the poller's close sweep will retry."
+            if [ "${issue_number}" = "${FIRST_ISSUE}" ]; then
+              echo "::warning::Could not close issue #${issue_number} after its replacement #${RB_REISSUE_NEW_NUM} was created; the poller's close sweep will retry."
+            else
+              # The replacement body's "- Replaces:" line names only FIRST_ISSUE,
+              # so the poller's close sweep cannot match this issue.
+              echo "::warning::Could not close issue #${issue_number} after its replacement #${RB_REISSUE_NEW_NUM} was created; the replacement does not name it, so no sweep retries it and it needs a manual close."
+            fi
           fi
         done <<< "${ISSUE_NUMBERS}"
       fi

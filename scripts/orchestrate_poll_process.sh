@@ -6921,7 +6921,9 @@ $(printf '%s\n' "${unique_notes}" | sed 's/^/- /')"
 #       close_and_reissue replacement exists (_close_sweep_reissued_ai_closed);
 #       closed as "not planned". Runs in both modes (after the triage_only
 #       kill-switch return) while CLOSE_SWEEP_REISSUED_AI_CLOSED_ENABLED is not
-#       false, so triage_only mode also makes its one ai:closed list call.
+#       false, so triage_only mode also makes its one ai:closed list call. On
+#       idle ticks the triage_only_disabled return (gate off or a zero per-tick
+#       cap) also skips it; full ticks still run it.
 #
 # Gated by ENABLE_CLOSE_MERGED_ISSUES (default true).
 #
@@ -28743,7 +28745,9 @@ The PR this issue was filed for, #${_CT_GATE_PR}, was closed without merging, so
 #     in-flight phase label ai:planning / ai:implementing / ai:clarification
 #     (reason=phase_active);
 #   - no pipeline run for it is active (issue_has_active_workflow over this
-#     tick's ACTIVE_WORKFLOW_ISSUES, reason=run_active);
+#     tick's ACTIVE_WORKFLOW_ISSUES, reason=run_active), and the run list is
+#     verified (STALL_ACTIVE_SET_UNVERIFIABLE is not true and the actions-runs
+#     blob source is not "fallback"; otherwise reason=run_unverifiable);
 #   - its timeline shows no open cross-referenced PR (reason=open_linked_pr);
 #   - its timeline shows a cross-referenced replacement issue in this repo,
 #     numbered above it, authored by OWNER / MEMBER / COLLABORATOR, whose body
@@ -28776,7 +28780,7 @@ _close_sweep_reissued_ai_closed() {
       --repo "${GITHUB_REPOSITORY}" \
       --state open \
       --label "ai:closed" \
-      --json number,labels,author \
+      --json number,labels \
       --limit 50 2>/dev/null </dev/null)" \
       || ! printf '%s' "${_rac_list_json}" | jq -e 'type == "array"' >/dev/null 2>&1; then
     echo "CLOSE_MERGED_SWEEP origin=reissued_ai_closed outcome=skip reason=list_failed"
@@ -28805,6 +28809,11 @@ _close_sweep_reissued_ai_closed() {
       if [ -n "${ACTIVE_WORKFLOW_ISSUES+x}" ] && declare -F issue_has_active_workflow >/dev/null 2>&1 \
           && issue_has_active_workflow "${_rac_num}"; then
         _rac_reason="run_active"
+      elif [ "${STALL_ACTIVE_SET_UNVERIFIABLE:-false}" = "true" ] || [ "${_ACTIONS_RUNS_BLOB_SOURCE:-}" = "fallback" ]; then
+        # The run list was not confirmed live this tick, so an empty or stale
+        # ACTIVE_WORKFLOW_ISSUES cannot prove "no active run": hold the close
+        # until a tick with a verified run list.
+        _rac_reason="run_unverifiable"
       fi
     fi
     if [ -z "${_rac_reason}" ]; then

@@ -80,6 +80,7 @@ def _run(
 	switch: str | None = None,
 	list_fail: bool = False,
 	close_rc: int = 0,
+	extra_env: dict[str, str] | None = None,
 ) -> tuple[str, list[str]]:
 	assert shutil.which("jq") is not None, "jq is required for the sweep test"
 	with tempfile.TemporaryDirectory(prefix="test_close_sweep_reissued_") as td:
@@ -121,6 +122,8 @@ def _run(
 		}
 		if switch is not None:
 			env["CLOSE_SWEEP_REISSUED_AI_CLOSED_ENABLED"] = switch
+		if extra_env:
+			env.update(extra_env)
 		result = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, check=True)
 		return result.stdout, calls.read_text(encoding="utf-8").splitlines()
 
@@ -184,6 +187,14 @@ def test_skips_held_issues_and_reads_timeline_only_when_needed() -> None:
 	for held in ("/12/", "/13/", "/14/", "/17/"):
 		assert held not in reads
 	assert "CLOSE_MERGED_SWEEP origin=reissued_ai_closed closed=0 skipped=9" in out
+
+
+def test_unverified_run_list_holds_the_close() -> None:
+	for extra in ({"STALL_ACTIVE_SET_UNVERIFIABLE": "true"}, {"_ACTIONS_RUNS_BLOB_SOURCE": "fallback"}):
+		out, calls = _run([_issue(10, ["ai:closed"])], {10: [_xref_issue(20, 10)]}, extra_env=extra)
+		assert _closes(calls) == [], extra
+		assert _timeline_reads(calls) == [], extra
+		assert "CLOSE_MERGED_SWEEP issue=10 origin=reissued_ai_closed status=skip reason=run_unverifiable" in out, out
 
 
 def test_close_failure_warns_and_does_not_abort() -> None:
