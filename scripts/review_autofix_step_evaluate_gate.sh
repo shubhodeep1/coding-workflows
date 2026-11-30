@@ -1042,6 +1042,12 @@ if [ "${SHOULD_RUN}" = "true" ] \
           frj_skip_reason="parse_error"
         elif [ "${frj_count}" -eq 0 ]; then
           frj_skip_reason="no_trusted_marker"
+        elif [ "${frj_marker_reason}" = "conflict_resolver_provenance_rejected" ] \
+          && [ "${frj_newest_reason}" = "conflict_resolver_provenance_rejected" ]; then
+          # Issue #10387: the resolver parked this head on a provenance
+          # failure; a stall-poller dispatch must not call its model again.
+          frj_skip_reason="provenance_rejected_marker"
+          FORCE_RB_JUDGE_CONFLICT_SKIP="true"
         elif [ "${frj_marker_reason}" != "conflict_resolver_sandbox_path_host_only" ]; then
           frj_skip_reason="reason_mismatch"
         elif [ "${frj_newest_reason}" != "conflict_resolver_sandbox_path_host_only" ]; then

@@ -4152,6 +4152,7 @@ def test_count_identical_failures_rules() -> None:
 def test_count_identical_failures_flags_non_retryable_reasons() -> None:
 	"""PR #6438: one non-retryable resolver failure is enough to stop the head."""
 	assert heal.NON_RETRYABLE_FAILURE_REASONS == {
+		"conflict_resolver_provenance_rejected",
 		"conflict_resolver_sandbox_path_host_only",
 		"conflict_resolver_sandbox_path_unsupported",
 		"conflict_resolver_sandbox_support_missing",
@@ -4171,6 +4172,8 @@ def test_count_identical_failures_flags_non_retryable_reasons() -> None:
 		assert heal.count_identical_failures(forged, head_sha=SHA_A, author_login=CAP_AUTHOR)["non_retryable"] is False
 	retryable = [_failure_marker_comment(AUTOFIX_FAILED_COMMENT, run="14", reason="conflict_resolver_sandbox_prepare_failed")]
 	assert heal.count_identical_failures(retryable, head_sha=SHA_A, author_login=CAP_AUTHOR)["non_retryable"] is False
+	# Issue #10387: the provenance park names its own remediation.
+	assert "combined-resolution rule" in heal._NON_RETRYABLE_EXPLANATIONS["conflict_resolver_provenance_rejected"]
 
 
 SUPPORT_S1 = "1" * 40

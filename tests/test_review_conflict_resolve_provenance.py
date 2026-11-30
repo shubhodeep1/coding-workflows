@@ -15,6 +15,7 @@ in-progress conflicting merge.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -35,6 +36,8 @@ _GIT_PINNING_ENV = (
 	"GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "BASH_ENV", "ENV",
 	"RESOLVER_PROVENANCE_CHECK_ENABLED", "RESOLVER_PROVENANCE_RETRY_MAX",
 	"RESOLVER_PROVENANCE_REPORT_FILE", "RESOLVER_PROVENANCE_UNION_ACCEPT_ENABLED",
+	"RESOLVER_PROVENANCE_COMBINED_ACCEPT_ENABLED", "RESOLVER_PROVENANCE_COMBINED_NEW_LINE_BUDGET",
+	"RESOLVER_PROVENANCE_COMBINED_FILE", "RESOLVER_PROVENANCE_REJECTED_FILE", "SUPPORT_SCRIPTS_DIR",
 )
 
 BASE_CFG = "name: ci\n  A: 1\n  ZOMBIE_RUN_REAPER_ENABLED: 'false'\nfooter\n"
@@ -115,7 +118,15 @@ def _run_check(
 	*,
 	paired: str = "",
 	env: dict[str, str] | None = None,
+	combined: bool = False,
 ) -> tuple[subprocess.CompletedProcess[str], Path]:
+	# The strict-rule tests run with the combined-resolution path (issue
+	# #10387) off; the combined tests below turn it on explicitly.
+	env = dict(env or {})
+	if combined:
+		env.setdefault("SUPPORT_SCRIPTS_DIR", str(REPO_ROOT / "scripts"))
+	else:
+		env.setdefault("RESOLVER_PROVENANCE_COMBINED_ACCEPT_ENABLED", "false")
 	runtime = repo.parent / "runtime"
 	runtime.mkdir(exist_ok=True)
 	index_file = runtime / "unmerged.z"
@@ -138,12 +149,16 @@ def _run_check(
 		f"RESOLVER_PAIRED_LIVE_FILE='{runtime / 'paired.txt'}'\n"
 		f"RESOLVER_PROVENANCE_STAGES_DIR='{runtime / 'stages'}'\n"
 		f"RESOLVER_PROVENANCE_REPORT_FILE='{report}'\n"
+		f"RESOLVER_PROVENANCE_COMBINED_FILE='{runtime / 'combined.tsv'}'\n"
+		f"RESOLVER_PROVENANCE_REJECTED_FILE='{runtime / 'rejected.tsv'}'\n"
+		+ _function("_resolver_combined_budget_clamp")
 		+ _function("_capture_resolution_provenance_stages")
 		+ _function("_verify_resolution_provenance")
 		+ "_capture_resolution_provenance_stages\n"
 		+ "printf 'READY=%s\\n' \"${_resolver_provenance_ready}\"\n"
 		+ "rc=0\n_verify_resolution_provenance || rc=$?\n"
 		+ "printf 'RC=%s HUNKS=%s\\n' \"${rc}\" \"${_provenance_hunk_count}\"\n"
+		+ "printf 'COMBINED=%s NEW=%s\\n' \"${_provenance_combined_count}\" \"${_provenance_combined_new_lines}\"\n"
 	)
 	proc = subprocess.run(["bash", "-c", program], cwd=repo, env=_env(env), capture_output=True, text=True)
 	assert proc.returncode == 0, proc.stderr
@@ -548,3 +563,232 @@ def test_stage_workflow_support_stages_prelude():
 	text = STAGE_SCRIPT.read_text(encoding="utf-8")
 	assert 'src=".codex-workflow-src/prompts/conflict-resolver-retry-provenance-prelude.txt"' in text
 	assert 'install -m 0644 "${src}" "${SUPPORT_PROMPTS_DIR}/conflict-resolver-retry-provenance-prelude.txt"' in text
+
+
+# ---------------------------------------------------------------------------
+# Combined-resolution acceptance (issue #10387)
+# ---------------------------------------------------------------------------
+
+FN_BASE = "#!/usr/bin/env bash\nrun()\n{\n  echo start\n  step_one\n  step_two\n  echo end\n}\nfooter\n"
+FN_OURS = "#!/usr/bin/env bash\nrun()\n{\n  echo start\n  step_one --fast\n  step_two --fast\n  echo end\n}\nfooter\n"
+FN_THEIRS = "#!/usr/bin/env bash\nrun()\n{\n  echo start\n  step_one_v2\n  step_two_v2\n  step_three\n  echo end\n}\nfooter\n"
+
+
+def _fn_repo(tmp_path: Path) -> Path:
+	repo = _conflict_repo(tmp_path, {"run.sh": FN_BASE}, {"run.sh": FN_OURS}, {"run.sh": FN_THEIRS})
+	_git(repo, "config", "merge.conflictStyle", "diff3")
+	return repo
+
+
+def _fn(body: str, tail: str = "") -> str:
+	return f"#!/usr/bin/env bash\nrun()\n{{\n  echo start\n{body}  echo end\n}}\nfooter\n{tail}"
+
+
+def _rows(path: Path) -> list[list[str]]:
+	if not path.exists():
+		return []
+	return [line.split("\t") for line in path.read_text(encoding="utf-8").splitlines()]
+
+
+def test_combined_interleaved_resolution_is_accepted(tmp_path):
+	# Both sides rewrote the same lines; the resolution interleaves lines from
+	# ours, theirs and the conflict's base. No line is new.
+	repo = _fn_repo(tmp_path)
+	body = "  step_one --fast\n  step_two\n  step_two_v2\n  step_three\n"
+	proc, report = _run_check(repo, ["run.sh"], {"run.sh": _fn(body)}, combined=True)
+	assert _result(proc) == (0, 0)
+	assert "Resolver provenance: path=run.sh outcome=ok hunks=0 combined_accepted=1 new_lines=0" in proc.stdout
+	assert "RESOLVER_PROVENANCE_COMBINED outcome=accepted regions=1 new_lines=0 reason=none" in proc.stdout
+	assert "COMBINED=1 NEW=0" in proc.stdout
+	rows = _rows(repo.parent / "runtime" / "combined.tsv")
+	assert len(rows) == 1 and rows[0][0] == "run.sh" and rows[0][3] == "0" and rows[0][4] == "[]"
+	assert not report.exists()
+
+
+def test_combined_interleaved_resolution_is_foreign_with_switch_off(tmp_path):
+	repo = _fn_repo(tmp_path)
+	body = "  step_one --fast\n  step_two\n  step_two_v2\n  step_three\n"
+	proc, _report = _run_check(repo, ["run.sh"], {"run.sh": _fn(body)})
+	assert _result(proc) == (1, 1)
+	assert _rows(repo.parent / "runtime" / "rejected.tsv")[0][3] == "not_combined_eligible"
+
+
+def test_combined_glue_lines_within_budget_are_listed(tmp_path):
+	repo = _fn_repo(tmp_path)
+	body = "  step_one --fast\n  if true; then\n    step_two_v2\n  fi\n  glue_call\n  step_three\n"
+	proc, _report = _run_check(repo, ["run.sh"], {"run.sh": _fn(body)}, combined=True)
+	assert _result(proc) == (0, 0)
+	# The re-indented theirs line is provenant (whitespace-normalised).
+	assert "combined_accepted=1 new_lines=3" in proc.stdout
+	rows = _rows(repo.parent / "runtime" / "combined.tsv")
+	assert rows[0][3] == "3"
+	assert json.loads(rows[0][4]) == ["  if true; then", "  fi", "  glue_call"]
+	# Hunk text never reaches the log.
+	assert "glue_call" not in proc.stdout
+
+
+def test_combined_resolution_over_new_line_budget_is_foreign(tmp_path):
+	repo = _fn_repo(tmp_path)
+	glue = "".join(f"  glue_{i}\n" for i in range(6))
+	body = f"  step_one --fast\n{glue}  step_three\n"
+	proc, report = _run_check(repo, ["run.sh"], {"run.sh": _fn(body)}, combined=True)
+	rc, hunks = _result(proc)
+	assert rc == 1 and hunks >= 1
+	assert "combined_accepted" not in proc.stdout
+	rejected = _rows(repo.parent / "runtime" / "rejected.tsv")
+	assert rejected and {row[3] for row in rejected} == {"new_lines_over_budget"}
+	assert rejected[0][0] == "run.sh"
+	assert "+  glue_5" in report.read_text(encoding="utf-8")
+	assert not (repo.parent / "runtime" / "combined.tsv").exists()
+
+
+def test_combined_budget_five_accepts_five_new_lines(tmp_path):
+	repo = _fn_repo(tmp_path)
+	glue = "".join(f"  glue_{i}\n" for i in range(5))
+	proc, _report = _run_check(repo, ["run.sh"], {"run.sh": _fn(f"  step_one --fast\n{glue}  step_three\n")}, combined=True)
+	assert _result(proc) == (0, 0)
+	assert "combined_accepted=1 new_lines=5" in proc.stdout
+
+
+def test_combined_budget_zero_is_strict(tmp_path):
+	repo = _fn_repo(tmp_path)
+	env = {"RESOLVER_PROVENANCE_COMBINED_NEW_LINE_BUDGET": "0"}
+	proc, _report = _run_check(repo, ["run.sh"], {"run.sh": _fn("  step_one --fast\n  glue_call\n")}, combined=True, env=env)
+	assert _result(proc) == (1, 1)
+	assert _rows(repo.parent / "runtime" / "rejected.tsv")[0][3] == "new_lines_over_budget"
+	# Lines from ours, theirs and the block's base still pass with budget 0.
+	(tmp_path / "second").mkdir()
+	repo2 = _fn_repo(tmp_path / "second")
+	proc, _report = _run_check(repo2, ["run.sh"], {"run.sh": _fn("  step_one\n  step_two_v2\n")}, combined=True, env=env)
+	assert _result(proc) == (0, 0)
+	assert "combined_accepted=1 new_lines=0" in proc.stdout
+
+
+def test_foreign_line_outside_conflict_block_stays_foreign(tmp_path):
+	repo = _fn_repo(tmp_path)
+	body = "  step_one --fast\n  step_two_v2\n"
+	proc, _report = _run_check(repo, ["run.sh"], {"run.sh": _fn(body, tail="invented_outside\n")}, combined=True)
+	assert _result(proc) == (1, 1)
+	rejected = _rows(repo.parent / "runtime" / "rejected.tsv")
+	assert [row[3] for row in rejected] == ["outside_conflict"]
+
+
+def test_base_line_outside_conflict_block_stays_foreign(tmp_path):
+	# A base-section line is provenant only inside its own block.
+	repo = _fn_repo(tmp_path)
+	body = "  step_one --fast\n  step_two_v2\n"
+	proc, _report = _run_check(repo, ["run.sh"], {"run.sh": _fn(body, tail="  step_two\n")}, combined=True)
+	assert _result(proc) == (1, 1)
+	assert [row[3] for row in _rows(repo.parent / "runtime" / "rejected.tsv")] == ["outside_conflict"]
+
+
+def test_flipped_flag_outside_conflict_stays_foreign_with_combined_on(tmp_path):
+	repo = _cfg_repo(tmp_path)
+	resolution = "name: ci\n  A: 2\n  ZOMBIE_RUN_REAPER_ENABLED: 'true'\nfooter\n"
+	proc, _report = _run_check(repo, ["cfg.yml"], {"cfg.yml": resolution}, combined=True)
+	assert _result(proc) == (1, 1)
+	assert [row[3] for row in _rows(repo.parent / "runtime" / "rejected.tsv")] == ["outside_conflict"]
+
+
+@pytest.mark.parametrize("value", ["false", "FALSE", "maybe"])
+def test_combined_switch_off_or_invalid(tmp_path, value):
+	repo = _fn_repo(tmp_path)
+	proc, _report = _run_check(
+		repo, ["run.sh"], {"run.sh": _fn("  step_one --fast\n  step_two\n")}, combined=True,
+		env={"RESOLVER_PROVENANCE_COMBINED_ACCEPT_ENABLED": value},
+	)
+	assert _result(proc) == (1, 1)
+	warning = "::warning::RESOLVER_PROVENANCE_COMBINED_ACCEPT_ENABLED is neither true nor false; combined acceptance is off."
+	assert (warning in proc.stdout) is (value == "maybe")
+	assert "maybe" not in proc.stdout
+
+
+def test_combined_region_failing_syntax_check_is_foreign(tmp_path):
+	repo = _fn_repo(tmp_path)
+	body = "  step_one --fast\n  if then fi (\n  step_two_v2\n"
+	proc, report = _run_check(repo, ["run.sh"], {"run.sh": _fn(body)}, combined=True)
+	assert _result(proc) == (1, 1)
+	assert "RESOLVER_PROVENANCE_COMBINED outcome=rejected regions=1 new_lines=1 reason=syntax_failed" in proc.stdout
+	assert "COMBINED=0" in proc.stdout
+	assert [row[3] for row in _rows(repo.parent / "runtime" / "rejected.tsv")] == ["syntax_failed"]
+	assert "(combined region failed syntax check)" in report.read_text(encoding="utf-8")
+	assert not (repo.parent / "runtime" / "combined.tsv").exists()
+
+
+def test_combined_without_support_scripts_fails_closed(tmp_path):
+	repo = _fn_repo(tmp_path)
+	proc, _report = _run_check(
+		repo, ["run.sh"], {"run.sh": _fn("  step_one --fast\n  step_two\n")}, combined=True,
+		env={"SUPPORT_SCRIPTS_DIR": "relative/scripts"},
+	)
+	assert _result(proc) == (1, 1)
+	assert "reason=syntax_failed" in proc.stdout
+
+
+@pytest.mark.parametrize(
+	"value,expected,warns",
+	[("", "5", False), ("0", "0", False), ("5", "5", False), ("007", "7", False), ("20", "20", False), ("21", "20", False), ("999999999999", "20", False), ("abc", "5", True), ("-1", "5", True)],
+)
+def test_combined_budget_clamp(value, expected, warns):
+	src = _src()
+	start = src.index("_resolver_combined_budget_clamp()\n{")
+	end = src.index('RESOLVER_PROVENANCE_COMBINED_FILE="${RUNTIME_DIR}/resolver_provenance_combined.tsv"', start)
+	program = "set -euo pipefail\n" + src[start:end] + 'printf "BUDGET=%s\\n" "${RESOLVER_PROVENANCE_COMBINED_NEW_LINE_BUDGET}"\n'
+	env = _env({"RESOLVER_PROVENANCE_COMBINED_NEW_LINE_BUDGET": value} if value else {})
+	proc = subprocess.run(["bash", "-c", program], env=env, capture_output=True, text=True, check=True)
+	assert f"BUDGET={expected}" in proc.stdout
+	assert ("::warning::" in proc.stdout) is warns
+	assert "abc" not in proc.stdout
+
+
+def test_combined_commit_message_lists_new_lines_and_trailer(tmp_path):
+	combined = tmp_path / "combined.tsv"
+	combined.write_text(
+		"run.sh\t4\t7\t2\t" + json.dumps(["  glue_call", "  if true; then"]) + "\n"
+		+ "lib.sh\t10\t12\t0\t[]\n",
+		encoding="utf-8",
+	)
+	message = tmp_path / "msg.txt"
+	program = (
+		f"RESOLVER_PROVENANCE_COMBINED_FILE='{combined}'\nRESOLVER_COMBINED_COMMIT_MSG_FILE='{message}'\n"
+		+ _function("_resolver_combined_commit_message")
+		+ "_resolver_combined_commit_message\n"
+	)
+	subprocess.run(["bash", "-c", program], env=_env(), check=True)
+	lines = message.read_text(encoding="utf-8").splitlines()
+	assert lines[0] == "[ai-merge-resolve] resolve merge conflicts"
+	assert "- run.sh lines 4..7: 2 new line(s)" in lines
+	assert "    +   glue_call" in lines and "    +   if true; then" in lines
+	assert "- lib.sh lines 10..12: 0 new line(s)" in lines
+	assert lines[-1] == "AI-Merge-Resolve-Combined: 2"
+
+
+def test_prepush_gate_status_is_set_on_every_return():
+	body = _function("_resolver_prepush_test_gate")
+	first_return = body.index("return 0")
+	assert body.index("_resolver_prepush_gate_status=skipped") < first_return
+	tail = body[body.rindex('echo "PREPUSH_TEST_GATE phase=resolver outcome=${gate_status:-unverified}'):]
+	assert '_resolver_prepush_gate_status="${gate_status}"' in tail
+	assert tail.index("_resolver_prepush_gate_status") < tail.index("return 0")
+
+
+def test_combined_commit_wiring():
+	src = _src()
+	call = src.index("  _resolver_prepush_test_gate || true\n")
+	gate = src.index("  _resolver_combined_resolution_gate\n", call)
+	commit_f = src.index('    git commit -F "${RESOLVER_COMBINED_COMMIT_MSG_FILE}"\n', gate)
+	commit_m = src.index('    git commit -m "[ai-merge-resolve] resolve merge conflicts"\n', gate)
+	assert call < gate < commit_f < commit_m
+	gate_fn = _function("_resolver_combined_resolution_gate")
+	assert 'pass) ;;' in gate_fn
+	assert gate_fn.index('_cg_reason="prepush_${_cg_status}"') < gate_fn.index("if ! _verify_resolution_provenance")
+	assert '_resolver_provenance_park "combined_${_cg_reason}" "${_cg_rows}"' in gate_fn
+	assert 'RESOLVER_TERMINAL_EXIT_CLASS="provenance"' in gate_fn and "exit 1" in gate_fn
+
+
+def test_workflow_maps_combined_variables_with_defaults():
+	text = REVIEW_WORKFLOW.read_text(encoding="utf-8")
+	assert "RESOLVER_PROVENANCE_COMBINED_ACCEPT_ENABLED: ${{ vars.RESOLVER_PROVENANCE_COMBINED_ACCEPT_ENABLED || 'true' }}" in text
+	assert "RESOLVER_PROVENANCE_COMBINED_NEW_LINE_BUDGET: ${{ vars.RESOLVER_PROVENANCE_COMBINED_NEW_LINE_BUDGET || '5' }}" in text
+	idx = text.index("RESOLVER_PROVENANCE_COMBINED_ACCEPT_ENABLED:")
+	assert text.rindex("RESOLVER_PROVENANCE_CHECK_ENABLED:", 0, idx) > text.rindex("env:", 0, idx)

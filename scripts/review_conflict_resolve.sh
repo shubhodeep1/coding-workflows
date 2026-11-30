@@ -740,6 +740,41 @@ _resolver_provenance_failures=0
 _resolver_provenance_ready=0
 _provenance_hunk_count=0
 
+# Combined-resolution acceptance (issue #10387). When both sides rewrote the
+# same lines, a resolved region inside that conflict block may interleave or
+# reorder lines from ours, theirs and the block's base section, plus at most
+# RESOLVER_PROVENANCE_COMBINED_NEW_LINE_BUDGET new non-blank lines per block
+# (default 5, clamped to 0..20; 0 is the strict form). Such a head commits only
+# after its syntax check and a passing pre-push gate, and lists every new line
+# in the [ai-merge-resolve] commit body. RESOLVER_PROVENANCE_COMBINED_ACCEPT_ENABLED
+# (default true) is parsed inside _verify_resolution_provenance. A provenance
+# failure the rule cannot accept parks the PR (_resolver_provenance_park).
+_resolver_combined_budget_clamp()
+{
+  local _cb="${1-}"
+  if ! [[ "${_cb}" =~ ^[0-9]+$ ]]; then
+    return 1
+  fi
+  _cb="${_cb#"${_cb%%[!0]*}"}"
+  [ -n "${_cb}" ] || _cb=0
+  if [ "${#_cb}" -gt 2 ] || [ "${_cb}" -gt 20 ]; then
+    _cb=20
+  fi
+  printf '%s' "${_cb}"
+}
+if _resolver_combined_budget_value="$(_resolver_combined_budget_clamp "${RESOLVER_PROVENANCE_COMBINED_NEW_LINE_BUDGET:-5}")"; then
+  RESOLVER_PROVENANCE_COMBINED_NEW_LINE_BUDGET="${_resolver_combined_budget_value}"
+else
+  echo "::warning::RESOLVER_PROVENANCE_COMBINED_NEW_LINE_BUDGET is not a non-negative integer; falling back to 5."
+  RESOLVER_PROVENANCE_COMBINED_NEW_LINE_BUDGET=5
+fi
+RESOLVER_PROVENANCE_COMBINED_FILE="${RUNTIME_DIR}/resolver_provenance_combined.tsv"
+RESOLVER_PROVENANCE_REJECTED_FILE="${RUNTIME_DIR}/resolver_provenance_rejected.tsv"
+RESOLVER_COMBINED_COMMIT_MSG_FILE="${RUNTIME_DIR}/resolver_combined_commit_msg.txt"
+_provenance_combined_count=0
+_provenance_combined_new_lines=0
+_resolver_combined_commit_msg_ready=false
+
 # Modify/delete stage context and in-loop unmerged-path check (issue #9886,
 # Phase 4 of docs/plans/pipeline-human-wait-elimination-plan.md). Before the
 # first model attempt, _resolver_modify_delete_context appends a
@@ -1189,6 +1224,10 @@ _resolver_prepush_test_gate()
   # Read by _resolver_sandbox_attempt (dynamic scope): bound the repair
   # attempt's prepare-ephemeral to the 630 s its budget checks reserve.
   local resolver_gate_prepare_bounded=true
+  # Final gate status for the combined-resolution commit (issue #10387):
+  # pass|fail|unverified|skipped. Every early return leaves `skipped`; the
+  # return code and the log lines are unchanged.
+  _resolver_prepush_gate_status=skipped
   if [ ! -f "${gate_step}" ] || [ -L "${gate_step}" ]; then
     echo "PREPUSH_TEST_GATE phase=resolver outcome=skipped reason=module_absent" >&2
     return 0
@@ -1451,6 +1490,10 @@ _resolver_prepush_test_gate()
     REVIEW_SANDBOX_ROOT="${gate_root}" bash "${gate_sandbox_sh}" cleanup >/dev/null 2>&1 || true
   fi
   echo "PREPUSH_TEST_GATE phase=resolver outcome=${gate_status:-unverified} failures=${gate_pr:-0} inherited=${gate_inh:-0} mode=${gate_mode} repair=$(printf '%s' "${gate_repair}" | tr ' ()' '_  ' | tr -d ' ')" >&2
+  case "${gate_status:-unverified}" in
+    pass|fail|skipped) _resolver_prepush_gate_status="${gate_status}" ;;
+    *) _resolver_prepush_gate_status=unverified ;;
+  esac
   return 0
 }
 
@@ -3072,8 +3115,10 @@ PY
 # Sets _provenance_hunk_count.
 _verify_resolution_provenance()
 {
-  local _vp_enabled _vp_out="" _vp_rc=0 _vp_line _vp_total=0
+  local _vp_enabled _vp_out="" _vp_rc=0 _vp_line _vp_total=0 _vp_comb=0 _vp_comb_new=0
   _provenance_hunk_count=0
+  _provenance_combined_count=0
+  _provenance_combined_new_lines=0
   _vp_enabled="$(printf '%s' "${RESOLVER_PROVENANCE_CHECK_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')"
   if [ "${_vp_enabled}" = "false" ] || [ "${_resolver_provenance_ready:-0}" != "1" ]; then
     return 0
@@ -3092,9 +3137,26 @@ _verify_resolution_provenance()
       echo "::warning::RESOLVER_PROVENANCE_UNION_ACCEPT_ENABLED is neither true nor false; strict-union acceptance is off."
       ;;
   esac
-  rm -f -- "${RESOLVER_PROVENANCE_REPORT_FILE}" 2>/dev/null || true
+  # Combined-resolution acceptance (issue #10387): same switch parse; any
+  # value other than true/false turns it off with a warning that never echoes
+  # the raw value.
+  local _vp_combined_raw _vp_combined_flag=1 _vp_budget _vp_combined_file _vp_rejected_file
+  _vp_combined_raw="$(printf '%s' "${RESOLVER_PROVENANCE_COMBINED_ACCEPT_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')"
+  case "${_vp_combined_raw}" in
+    true) _vp_combined_flag=1 ;;
+    false) _vp_combined_flag=0 ;;
+    *)
+      _vp_combined_flag=0
+      echo "::warning::RESOLVER_PROVENANCE_COMBINED_ACCEPT_ENABLED is neither true nor false; combined acceptance is off."
+      ;;
+  esac
+  _vp_budget="$(_resolver_combined_budget_clamp "${RESOLVER_PROVENANCE_COMBINED_NEW_LINE_BUDGET:-5}" 2>/dev/null)" || _vp_budget=5
+  _vp_combined_file="${RESOLVER_PROVENANCE_COMBINED_FILE:-${RESOLVER_PROVENANCE_REPORT_FILE%/*}/resolver_provenance_combined.tsv}"
+  _vp_rejected_file="${RESOLVER_PROVENANCE_REJECTED_FILE:-${RESOLVER_PROVENANCE_REPORT_FILE%/*}/resolver_provenance_rejected.tsv}"
+  rm -f -- "${RESOLVER_PROVENANCE_REPORT_FILE}" "${_vp_combined_file}" "${_vp_combined_file}.paths" "${_vp_rejected_file}" 2>/dev/null || true
   _vp_out="$(PYTHONDONTWRITEBYTECODE=1 PYTHONSAFEPATH=1 python3 - \
-       "${RESOLVER_PROVENANCE_STAGES_DIR}/manifest.json" "${RESOLVER_PROVENANCE_REPORT_FILE}" "${_vp_union_flag}" 2>/dev/null <<'PY'
+       "${RESOLVER_PROVENANCE_STAGES_DIR}/manifest.json" "${RESOLVER_PROVENANCE_REPORT_FILE}" "${_vp_union_flag}" \
+       "${_vp_combined_flag}" "${_vp_budget}" "${_vp_combined_file}" "${_vp_rejected_file}" 2>/dev/null <<'PY'
 import difflib
 import json
 import os
@@ -3108,13 +3170,31 @@ import tempfile
 manifest_path, report_path = sys.argv[1:3]
 # A missing third argument means off (fail closed).
 union_accept = sys.argv[3:4] == ["1"]
+# Combined-resolution acceptance (issue #10387): argv[4] flag, argv[5] new-line
+# budget, argv[6] combined sidecar, argv[7] rejected sidecar. A missing or
+# malformed argument means off, or a zero budget (fail closed).
+combined_out = sys.argv[6] if len(sys.argv) > 6 else ""
+rejected_out = sys.argv[7] if len(sys.argv) > 7 else ""
+combined_accept = sys.argv[4:5] == ["1"] and bool(combined_out)
+combined_budget = int(sys.argv[5]) if len(sys.argv) > 5 and re.fullmatch(r"[0-9]{1,2}", sys.argv[5]) else 0
+combined_budget = min(combined_budget, 20)
+COMBINED_BLOCK_CAP = 64
+COMBINED_SECTION_CAP = 2000
+COMBINED_REGION_CAP = 64
+COMBINED_LINE_CAP = 4096
+COMBINED_SHOWN_CAP = 200
+MARK_OPEN = re.compile(rb"^<{7}(?: |$)")
+MARK_BASE = re.compile(rb"^\|{7}(?: |$)")
+MARK_SEP = re.compile(rb"^={7}$")
+MARK_CLOSE = re.compile(rb"^>{7}(?: |$)")
+WORKFLOW_PATH = re.compile(r"\.github/workflows/.*\.ya?ml")
 UNION_CANDIDATE_CAP = 64
 UNION_LINE_CAP = 4096
 MAX_BYTES = 2 * 1024 * 1024
 HUNK_LINE_CAP = 40
 REPORT_CAP = 16 * 1024
 SAFE_PATH = re.compile(r"[A-Za-z0-9._/-]{1,128}")
-HUNK_RE = re.compile(rb"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
+HUNK_RE = re.compile(rb"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 
 with open(manifest_path, encoding="utf-8") as handle:
 	entries = json.load(handle).get("entries", [])
@@ -3124,10 +3204,12 @@ def shown(path):
 	return path if SAFE_PATH.fullmatch(path) else "redacted"
 
 
-def log(path, outcome, hunks, reason="", union=0):
+def log(path, outcome, hunks, reason="", union=0, combined=0, new_lines=0):
 	line = f"Resolver provenance: path={shown(path)} outcome={outcome} hunks={hunks}"
 	if union > 0:
 		line += f" union_accepted={union}"
+	if combined > 0:
+		line += f" combined_accepted={combined} new_lines={new_lines}"
 	if reason:
 		line += f" reason={reason}"
 	print(line)
@@ -3246,8 +3328,134 @@ def strict_union(hunk, provenant, ours_lines, theirs_lines, base_lines):
 	return False
 
 
+def parse_blocks(data, with_base):
+	"""Split merge-file output into conflict blocks (issue #10387).
+
+	Each block records its marker line numbers (`open`, `close`), its
+	normalised ours/base/theirs sections and its range in the ours and theirs
+	projections (non-conflict lines plus that side's sections). The
+	projections are the same for the two-sided and the diff3 output of one
+	merge, which is how blocks of the two runs are matched. Returns None on
+	unbalanced or out-of-order markers or when a bound is hit (fail closed)."""
+	lines = data.split(b"\n")
+	if lines and lines[-1] == b"":
+		lines.pop()
+	blocks = []
+	ours_proj = []
+	theirs_proj = []
+	state = None
+	current = None
+	for number, line in enumerate(lines, 1):
+		if state is None:
+			if MARK_OPEN.match(line):
+				current = {"open": number, "ours": [], "base": [], "theirs": [], "ours_at": len(ours_proj), "theirs_at": len(theirs_proj)}
+				state = "ours"
+			elif MARK_CLOSE.match(line) or (with_base and MARK_BASE.match(line)):
+				return None
+			else:
+				ours_proj.append(norm(line))
+				theirs_proj.append(norm(line))
+			continue
+		if MARK_OPEN.match(line):
+			return None
+		if with_base and state == "ours" and MARK_BASE.match(line):
+			state = "base"
+			continue
+		if MARK_SEP.match(line) and ((with_base and state == "base") or (not with_base and state == "ours")):
+			state = "theirs"
+			continue
+		if MARK_CLOSE.match(line):
+			if state != "theirs":
+				return None
+			current["close"] = number
+			current["ours_end"] = current["ours_at"] + len(current["ours"])
+			current["theirs_end"] = current["theirs_at"] + len(current["theirs"])
+			blocks.append(current)
+			if len(blocks) > COMBINED_BLOCK_CAP:
+				return None
+			state = None
+			current = None
+			continue
+		if with_base and MARK_BASE.match(line):
+			return None
+		section = current[state]
+		section.append(norm(line))
+		if len(section) > COMBINED_SECTION_CAP:
+			return None
+		if state == "ours":
+			ours_proj.append(norm(line))
+		elif state == "theirs":
+			theirs_proj.append(norm(line))
+	if state is not None:
+		return None
+	return blocks, ours_proj, theirs_proj
+
+
+def _strict_overlap(s1, e1, s2, e2):
+	return s1 < e1 and s2 < e2 and max(s1, s2) < min(e1, e2)
+
+
+def _touches(s1, e1, s2, e2):
+	if s1 < e1 and s2 < e2:
+		return max(s1, s2) < min(e1, e2)
+	return s1 <= e2 and s2 <= e1
+
+
+def combined_blocks(two_sided, diff3):
+	"""Blocks of the two-sided merge with the base section and eligibility
+	taken from the matching diff3 blocks, or None when the runs disagree."""
+	parsed = parse_blocks(two_sided, False)
+	parsed3 = parse_blocks(diff3, True)
+	if parsed is None or parsed3 is None:
+		return None
+	blocks, ours_proj, theirs_proj = parsed
+	blocks3, ours_proj3, theirs_proj3 = parsed3
+	if ours_proj != ours_proj3 or theirs_proj != theirs_proj3:
+		return None
+	for block in blocks:
+		matched = [
+			other for other in blocks3
+			if _touches(block["ours_at"], block["ours_end"], other["ours_at"], other["ours_end"])
+			and _touches(block["theirs_at"], block["theirs_end"], other["theirs_at"], other["theirs_end"])
+			and (
+				_strict_overlap(block["ours_at"], block["ours_end"], other["ours_at"], other["ours_end"])
+				or _strict_overlap(block["theirs_at"], block["theirs_end"], other["theirs_at"], other["theirs_end"])
+			)
+		]
+		base = [line for other in matched for line in other["base"]]
+		ours = [line for other in matched for line in other["ours"]]
+		theirs = [line for other in matched for line in other["theirs"]]
+		base_nb = [line for line in base if line]
+		block["base_set"] = {line for line in base if line}
+		# Both sides changed the base: the base section differs from each side.
+		block["eligible"] = bool(matched) and base_nb != [line for line in ours if line] and base_nb != [line for line in theirs if line]
+	return blocks
+
+
+def block_of(hunk, blocks):
+	"""Index of the conflict block the -U0 hunk lies strictly inside, or None."""
+	start, count = hunk["old_start"], hunk["old_count"]
+	for index, block in enumerate(blocks):
+		if count == 0:
+			if block["open"] <= start and start + 1 <= block["close"]:
+				return index
+		elif block["open"] <= start and start + count - 1 <= block["close"]:
+			return index
+	return None
+
+
+def shown_line(data):
+	text = re.sub(r"[\x00-\x1f\x7f]", "", data.decode("utf-8", "replace"))
+	return text[:COMBINED_SHOWN_CAP]
+
+
 sections = []
+rejected_rows = []
+combined_rows = []
+combined_real_paths = []
 total = 0
+combined_total = 0
+combined_new_total = 0
 work_dir = tempfile.mkdtemp(prefix="resolver_provenance_", dir=os.path.dirname(os.path.abspath(report_path)))
 try:
 	for entry in entries:
@@ -3323,8 +3531,9 @@ try:
 				if match is None:
 					parse_failed = True
 					break
-				count = int(match.group(2)) if match.group(2) is not None else 1
-				current = {"start": int(match.group(1)), "count": count, "added": [], "removed": []}
+				old_count = int(match.group(2)) if match.group(2) is not None else 1
+				count = int(match.group(4)) if match.group(4) is not None else 1
+				current = {"old_start": int(match.group(1)), "old_count": old_count, "start": int(match.group(3)), "count": count, "added": [], "removed": []}
 				hunks.append(current)
 			elif current is not None and line.startswith(b"+"):
 				current["added"].append(line[1:])
@@ -3340,13 +3549,12 @@ try:
 		base_lines.discard(b"")
 		foreign = 0
 		union_accepted = 0
-		for hunk in hunks:
-			if all(not norm(line) or norm(line) in provenant for line in hunk["added"]):
-				continue
-			if strict_union(hunk, provenant, ours_lines, theirs_lines, base_lines):
-				union_accepted += 1
-				continue
-			foreign += 1
+		combined_here = 0
+		combined_new_here = 0
+		blocks = None
+		pending = {}
+
+		def mark_foreign(hunk, reason):
 			end = hunk["start"] + max(hunk["count"], 1) - 1
 			body = [f"--- {report_name(path)} lines {hunk['start']}..{end} ---"]
 			for added in hunk["added"][:HUNK_LINE_CAP]:
@@ -3354,8 +3562,83 @@ try:
 			if len(hunk["added"]) > HUNK_LINE_CAP:
 				body.append(f"... ({len(hunk['added']) - HUNK_LINE_CAP} more line(s))")
 			sections.append("\n".join(body) + "\n")
+			rejected_rows.append(f"{shown(path)}\t{hunk['start']}\t{end}\t{reason}\n")
+			return 1
+
+		# Paths a TSV row or the newline-delimited syntax-check set cannot carry
+		# never get combined acceptance.
+		combined_path_ok = combined_accept and not re.search(r"[\x00-\x1f\x7f]", path)
+		if combined_path_ok:
+			try:
+				diff3 = subprocess.run(
+					["git", "merge-file", "-p", "--diff3", files["ours"], files["base"], files["theirs"]],
+					capture_output=True, check=False,
+				)
+				if 0 <= diff3.returncode < 128:
+					blocks = combined_blocks(merged.stdout, diff3.stdout)
+			except OSError:
+				blocks = None
+		for hunk in hunks:
+			if all(not norm(line) or norm(line) in provenant for line in hunk["added"]):
+				continue
+			if strict_union(hunk, provenant, ours_lines, theirs_lines, base_lines):
+				union_accepted += 1
+				continue
+			# (c) Combined acceptance (issue #10387): only inside one conflict
+			# block where both sides changed the base.
+			if not combined_accept:
+				foreign += mark_foreign(hunk, "not_combined_eligible")
+				continue
+			if blocks is None:
+				foreign += mark_foreign(hunk, "bounds")
+				continue
+			index = block_of(hunk, blocks)
+			if index is None:
+				foreign += mark_foreign(hunk, "outside_conflict")
+				continue
+			if not blocks[index]["eligible"]:
+				foreign += mark_foreign(hunk, "not_combined_eligible")
+				continue
+			pending.setdefault(index, []).append(hunk)
+		# Per-block line accounting across every hunk of the block that reached
+		# (c), so splitting a region into several -U0 hunks cannot bypass the
+		# budget. A line is provenant when it is on ours or theirs (the
+		# file-level rule) or in this block's base section; anything else is new.
+		for index in sorted(pending):
+			block_hunks = pending[index]
+			new_lines = []
+			too_long = False
+			for hunk in block_hunks:
+				for added in hunk["added"]:
+					value = norm(added)
+					if not value:
+						continue
+					if len(added) > COMBINED_LINE_CAP:
+						too_long = True
+						new_lines.append(added)
+					elif value not in provenant and value not in blocks[index]["base_set"]:
+						new_lines.append(added)
+			reason = ""
+			if too_long or combined_total >= COMBINED_REGION_CAP:
+				reason = "bounds"
+			elif len(new_lines) > combined_budget:
+				reason = "new_lines_over_budget"
+			if reason:
+				for hunk in block_hunks:
+					foreign += mark_foreign(hunk, reason)
+				continue
+			start = min(hunk["start"] for hunk in block_hunks)
+			end = max(hunk["start"] + max(hunk["count"], 1) - 1 for hunk in block_hunks)
+			shown_new = json.dumps([shown_line(line) for line in new_lines])
+			combined_rows.append(f"{report_name(path)}\t{start}\t{end}\t{len(new_lines)}\t{shown_new}\n")
+			if not WORKFLOW_PATH.fullmatch(path) and path not in combined_real_paths:
+				combined_real_paths.append(path)
+			combined_total += 1
+			combined_here += 1
+			combined_new_total += len(new_lines)
+			combined_new_here += len(new_lines)
 		total += foreign
-		log(path, "foreign_hunks" if foreign else "ok", foreign, union=union_accepted)
+		log(path, "foreign_hunks" if foreign else "ok", foreign, union=union_accepted, combined=combined_here, new_lines=combined_new_here)
 finally:
 	shutil.rmtree(work_dir, ignore_errors=True)
 
@@ -3368,16 +3651,29 @@ if total:
 		report = encoded[:REPORT_CAP - len(suffix)].decode("utf-8", "ignore").rstrip("\n") + suffix
 	with open(report_path, "w", encoding="utf-8") as handle:
 		handle.write(report)
+if rejected_out and rejected_rows:
+	with open(rejected_out, "w", encoding="utf-8") as handle:
+		handle.write("".join(rejected_rows))
+if combined_out and combined_rows and not total:
+	with open(combined_out, "w", encoding="utf-8") as handle:
+		handle.write("".join(combined_rows))
+	with open(combined_out + ".paths", "w", encoding="utf-8", errors="surrogateescape") as handle:
+		handle.write("".join(f"{item}\n" for item in combined_real_paths))
 print(f"PROVENANCE_TOTAL_HUNKS={total}")
+print(f"PROVENANCE_COMBINED_REGIONS={combined_total if not total else 0}")
+print(f"PROVENANCE_COMBINED_NEW_LINES={combined_new_total if not total else 0}")
 PY
 )" || _vp_rc=$?
   while IFS= read -r _vp_line; do
     case "${_vp_line}" in
       "Resolver provenance: "*) printf '%s\n' "${_vp_line}" ;;
       PROVENANCE_TOTAL_HUNKS=*) _vp_total="${_vp_line#PROVENANCE_TOTAL_HUNKS=}" ;;
+      PROVENANCE_COMBINED_REGIONS=*) _vp_comb="${_vp_line#PROVENANCE_COMBINED_REGIONS=}" ;;
+      PROVENANCE_COMBINED_NEW_LINES=*) _vp_comb_new="${_vp_line#PROVENANCE_COMBINED_NEW_LINES=}" ;;
     esac
   done <<< "${_vp_out}"
   if [ "${_vp_rc}" -ne 0 ] || ! [[ "${_vp_total}" =~ ^[0-9]+$ ]]; then
+    rm -f -- "${_vp_combined_file}" "${_vp_combined_file}.paths" 2>/dev/null || true
     echo "Resolver provenance: outcome=skipped reason=verify_failed"
     return 0
   fi
@@ -3385,7 +3681,228 @@ PY
   if [ "${_vp_total}" -gt 0 ]; then
     return 1
   fi
+  [[ "${_vp_comb}" =~ ^[0-9]+$ ]] || _vp_comb=0
+  [[ "${_vp_comb_new}" =~ ^[0-9]+$ ]] || _vp_comb_new=0
+  if [ "${_vp_comb}" -gt 0 ]; then
+    # Combined regions must pass the syntax check (check_resolver_diff.sh from
+    # the verified support directory, in source and consumer repos alike).
+    # Workflow files are left out of the set: invariant 3 would run a checker
+    # from the PR workspace. PYTHONSAFEPATH keeps the workspace off sys.path
+    # for its `python3 -m py_compile` / `-c` calls. Output is discarded: a
+    # compiler message can quote model text.
+    local _vp_checker="" _vp_syntax_ok=false _vp_row_path _vp_row_start _vp_row_end _vp_row_rest _vp_shown _vp_size
+    case "${SUPPORT_SCRIPTS_DIR:-}" in
+      /*) _vp_checker="${SUPPORT_SCRIPTS_DIR}/check_resolver_diff.sh" ;;
+    esac
+    if [ -n "${_vp_checker}" ] && [ -f "${_vp_checker}" ] && [ ! -L "${_vp_checker}" ] && [ -f "${_vp_combined_file}.paths" ] && \
+       PYTHONSAFEPATH=1 PYTHONDONTWRITEBYTECODE=1 bash "${_vp_checker}" --conflicted-set "${_vp_combined_file}.paths" \
+         --touched-set "${_vp_combined_file}.paths" --repo-root "${PWD}" >/dev/null 2>&1; then
+      _vp_syntax_ok=true
+    fi
+    if [ "${_vp_syntax_ok}" != "true" ]; then
+      while IFS=$'\t' read -r _vp_row_path _vp_row_start _vp_row_end _vp_row_rest; do
+        [[ "${_vp_row_start}" =~ ^[0-9]+$ ]] && [[ "${_vp_row_end}" =~ ^[0-9]+$ ]] || continue
+        _vp_shown="${_vp_row_path}"
+        [[ "${_vp_shown}" =~ ^[A-Za-z0-9._/-]{1,128}$ ]] || _vp_shown="redacted"
+        _vp_size=0
+        if [ -f "${RESOLVER_PROVENANCE_REPORT_FILE}" ]; then
+          _vp_size="$(wc -c < "${RESOLVER_PROVENANCE_REPORT_FILE}" 2>/dev/null || echo 0)"
+        fi
+        [[ "${_vp_size}" =~ ^[0-9]+$ ]] || _vp_size=0
+        # Stay inside the 16 KiB the retry-prompt builder reads.
+        if [ "$((_vp_size + ${#_vp_row_path} + 80))" -le 16370 ]; then
+          printf -- '--- %s lines %s..%s (combined region failed syntax check) ---\n' "${_vp_row_path}" "${_vp_row_start}" "${_vp_row_end}" >> "${RESOLVER_PROVENANCE_REPORT_FILE}" 2>/dev/null || true
+        fi
+        printf '%s\t%s\t%s\tsyntax_failed\n' "${_vp_shown}" "${_vp_row_start}" "${_vp_row_end}" >> "${_vp_rejected_file}" 2>/dev/null || true
+      done < "${_vp_combined_file}"
+      rm -f -- "${_vp_combined_file}" "${_vp_combined_file}.paths" 2>/dev/null || true
+      echo "RESOLVER_PROVENANCE_COMBINED outcome=rejected regions=${_vp_comb} new_lines=${_vp_comb_new} reason=syntax_failed"
+      _provenance_hunk_count="${_vp_comb}"
+      return 1
+    fi
+    _provenance_combined_count="${_vp_comb}"
+    _provenance_combined_new_lines="${_vp_comb_new}"
+    echo "RESOLVER_PROVENANCE_COMBINED outcome=accepted regions=${_vp_comb} new_lines=${_vp_comb_new} reason=none"
+  fi
   return 0
+}
+
+# _resolver_provenance_park (issue #10387): a provenance failure the
+# combined-resolution rule cannot accept parks the PR after this run. Writes
+# AUTOFIX_FAILURE_REASON=conflict_resolver_provenance_rejected (listed in
+# NON_RETRYABLE_FAILURE_REASONS in workflow_failure_heal.py, so the gate's
+# identical-failure cap stops the head on its first trusted marker and the
+# next run calls no model; integration-sync heads too) and posts one comment
+# naming each rejected region from the rows file ($2:
+# path<TAB>start<TAB>end<TAB>reason). The comment carries only safe paths
+# (else `redacted`), integer ranges and reason tokens, never model text, and
+# ends with the ai:resolver-provenance-rejected:v1 marker keyed by PR,
+# pre-merge head and merged base. One POST attempt (no retry, so no
+# duplicate); a failed post is logged and the failure reason still parks.
+_resolver_provenance_park()
+{
+  local _pp_reason="${1:-foreign_hunks}" _pp_rows="${2:-${RESOLVER_PROVENANCE_REJECTED_FILE:-}}"
+  local _pp_comment="${RUNTIME_DIR:-/tmp}/provenance_rejected_comment.md" _pp_state=skipped
+  local _pp_head _pp_base _pp_pr="${PR_NUMBER:-}" _pp_regions=0 _pp_listed=0 _pp_written=true
+  local _pp_path _pp_start _pp_end _pp_row_reason _pp_rest
+  [[ "${_pp_reason}" =~ ^[a-z][a-z0-9_]{0,60}$ ]] || _pp_reason="foreign_hunks"
+  if [ -n "${GITHUB_ENV:-}" ]; then
+    echo "AUTOFIX_FAILURE_REASON=conflict_resolver_provenance_rejected" >> "${GITHUB_ENV}" || true
+  fi
+  _pp_head="$(git rev-parse -q --verify HEAD 2>/dev/null || true)"
+  _pp_base="$(git rev-parse -q --verify MERGE_HEAD 2>/dev/null || true)"
+  [[ "${_pp_head}" =~ ^[0-9a-f]{40}$ ]] || _pp_head="unknown"
+  [[ "${_pp_base}" =~ ^[0-9a-f]{40}$ ]] || _pp_base="unknown"
+  [[ "${_pp_pr}" =~ ^[0-9]+$ ]] || _pp_pr=""
+  {
+    printf '%s\n\n' "**Conflict resolver: this merge conflict needs a person.** The resolved region(s) below match neither side of the conflict and are outside the combined-resolution rule, so no [ai-merge-resolve] commit was made and this pull request is parked: further review runs on this head do not call the resolver model. Merge the conflict by hand or push a new commit, then remove \`ai:needs-human\`."
+    if [ -n "${_pp_rows}" ] && [ -f "${_pp_rows}" ] && [ ! -L "${_pp_rows}" ]; then
+      while IFS=$'\t' read -r _pp_path _pp_start _pp_end _pp_row_reason _pp_rest; do
+        [[ "${_pp_start}" =~ ^[0-9]+$ ]] && [[ "${_pp_end}" =~ ^[0-9]+$ ]] || continue
+        [[ "${_pp_path}" =~ ^[A-Za-z0-9._/-]{1,128}$ ]] || _pp_path="redacted"
+        [[ "${_pp_row_reason}" =~ ^[a-z][a-z0-9_]{0,60}$ ]] || _pp_row_reason="foreign"
+        _pp_regions=$((_pp_regions + 1))
+        if [ "${_pp_listed}" -lt 50 ]; then
+          printf -- '- `%s` lines %s..%s: %s\n' "${_pp_path}" "${_pp_start}" "${_pp_end}" "${_pp_row_reason}"
+          _pp_listed=$((_pp_listed + 1))
+        fi
+      done < "${_pp_rows}"
+    fi
+    if [ "${_pp_regions}" -gt "${_pp_listed}" ]; then
+      printf -- '- ... %s more region(s)\n' "$((_pp_regions - _pp_listed))"
+    elif [ "${_pp_regions}" -eq 0 ]; then
+      printf -- '- (no region list was captured)\n'
+    fi
+    printf '\nCombined-resolution new-line budget: %s per conflict block.\n\n' "${RESOLVER_PROVENANCE_COMBINED_NEW_LINE_BUDGET:-5}"
+    printf '<!-- ai:resolver-provenance-rejected:v1 pr=%s head=%s base=%s -->\n' "${_pp_pr:-unknown}" "${_pp_head}" "${_pp_base}"
+  } > "${_pp_comment}" 2>/dev/null || _pp_written=false
+  if [ "${_pp_written}" != "true" ]; then
+    _pp_state=skipped
+    _pp_reason="comment_write_failed"
+  elif [ -z "${_pp_pr}" ] || [ -z "${GITHUB_REPOSITORY:-}" ]; then
+    _pp_state=skipped
+    _pp_reason="no_pr"
+  elif gh api "repos/${GITHUB_REPOSITORY}/issues/${_pp_pr}/comments" -F "body=@${_pp_comment}" >/dev/null 2>&1; then
+    _pp_state=posted
+  else
+    _pp_state=failed
+  fi
+  echo "RESOLVER_PROVENANCE_PARK pr=${_pp_pr:-unknown} head=${_pp_head} base=${_pp_base} regions=${_pp_regions} comment=${_pp_state} reason=${_pp_reason}"
+  return 0
+}
+
+# _resolver_combined_resolution_gate (issue #10387): runs right after the
+# pre-push gate. A head with combined regions commits only when the gate
+# status is `pass` and a fresh provenance check (a repair turn may have
+# edited files) still accepts it; the commit body then lists every new line
+# (RESOLVER_COMBINED_COMMIT_MSG_FILE). Any miss parks the PR and exits 1.
+# Without combined regions it is a no-op and today's commit runs.
+_resolver_combined_resolution_gate()
+{
+  local _cg_reason="" _cg_status="${_resolver_prepush_gate_status:-skipped}" _cg_regions _cg_new
+  local _cg_snapshot="${RUNTIME_DIR}/resolver_provenance_combined_snapshot.tsv"
+  local _cg_rows="${RUNTIME_DIR}/resolver_provenance_combined_rejected.tsv"
+  local _cg_path _cg_start _cg_end _cg_rest
+  _resolver_combined_commit_msg_ready=false
+  [[ "${_provenance_combined_count:-0}" =~ ^[0-9]+$ ]] || return 0
+  [ "${_provenance_combined_count:-0}" -gt 0 ] || return 0
+  _cg_regions="${_provenance_combined_count}"
+  _cg_new="${_provenance_combined_new_lines:-0}"
+  rm -f -- "${_cg_snapshot}" "${_cg_rows}" 2>/dev/null || true
+  cp -- "${RESOLVER_PROVENANCE_COMBINED_FILE}" "${_cg_snapshot}" 2>/dev/null || : > "${_cg_snapshot}"
+  case "${_cg_status}" in
+    pass) ;;
+    fail|skipped|unverified) _cg_reason="prepush_${_cg_status}" ;;
+    *) _cg_reason="prepush_unverified" ;;
+  esac
+  if [ -z "${_cg_reason}" ]; then
+    if ! _verify_resolution_provenance || [ "${_provenance_combined_count:-0}" -le 0 ]; then
+      _cg_reason="reverify_failed"
+    fi
+  fi
+  if [ -z "${_cg_reason}" ] && ! _resolver_combined_commit_message; then
+    _cg_reason="commit_message_failed"
+  fi
+  if [ -z "${_cg_reason}" ]; then
+    _resolver_combined_commit_msg_ready=true
+    return 0
+  fi
+  echo "RESOLVER_PROVENANCE_COMBINED outcome=rejected regions=${_cg_regions} new_lines=${_cg_new} reason=${_cg_reason}"
+  echo "::error::Conflict resolver combined resolution was not accepted (reason=${_cg_reason}); aborting [ai-merge-resolve] commit."
+  while IFS=$'\t' read -r _cg_path _cg_start _cg_end _cg_rest; do
+    [[ "${_cg_path}" =~ ^[A-Za-z0-9._/-]{1,128}$ ]] || _cg_path="redacted"
+    printf '%s\t%s\t%s\t%s\n' "${_cg_path}" "${_cg_start}" "${_cg_end}" "${_cg_reason}" >> "${_cg_rows}" 2>/dev/null || true
+  done < "${_cg_snapshot}"
+  if [ "${_cg_reason}" = "reverify_failed" ] && [ -f "${RESOLVER_PROVENANCE_REJECTED_FILE}" ]; then
+    cat -- "${RESOLVER_PROVENANCE_REJECTED_FILE}" >> "${_cg_rows}" 2>/dev/null || true
+  fi
+  RESOLVER_TERMINAL_EXIT_CLASS="provenance"
+  _resolver_provenance_park "combined_${_cg_reason}" "${_cg_rows}"
+  echo "CONFLICT_RESOLVED=false" >> "$GITHUB_ENV"
+  if type emit_conflict_resolver_substate >/dev/null 2>&1; then
+    emit_conflict_resolver_substate "Failed" "${attempt:-0}"
+  fi
+  exit 1
+}
+
+# Writes RESOLVER_COMBINED_COMMIT_MSG_FILE from the combined sidecar: the
+# unchanged subject, one `- <path> lines a..b: <k> new line(s)` row per region
+# with `    + <line>` for each new line (control characters stripped, 200
+# characters per line, 200 lines in total) and the
+# `AI-Merge-Resolve-Combined: <n>` trailer.
+_resolver_combined_commit_message()
+{
+  [ -f "${RESOLVER_PROVENANCE_COMBINED_FILE}" ] || return 1
+  PYTHONDONTWRITEBYTECODE=1 PYTHONSAFEPATH=1 python3 - \
+    "${RESOLVER_PROVENANCE_COMBINED_FILE}" "${RESOLVER_COMBINED_COMMIT_MSG_FILE}" 2>/dev/null <<'PY'
+import json
+import re
+import sys
+
+source, target = sys.argv[1:3]
+CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def clean(text):
+	return CONTROL.sub("", text)[:200]
+
+
+rows = []
+with open(source, encoding="utf-8") as handle:
+	for line in handle:
+		parts = line.rstrip("\n").split("\t")
+		if len(parts) != 5 or not parts[1].isdigit() or not parts[2].isdigit() or not parts[3].isdigit():
+			raise SystemExit(1)
+		new_lines = json.loads(parts[4])
+		if not isinstance(new_lines, list):
+			raise SystemExit(1)
+		rows.append((clean(parts[0]), parts[1], parts[2], int(parts[3]), [clean(str(item)) for item in new_lines]))
+if not rows:
+	raise SystemExit(1)
+out = [
+	"[ai-merge-resolve] resolve merge conflicts",
+	"",
+	"Combined resolution: these regions match neither side of the conflict and",
+	"were accepted by the combined-resolution rule (lines from ours, theirs and",
+	"the conflict's base, plus the new lines listed below).",
+	"",
+]
+listed = 0
+total_new = 0
+for path, start, end, count, new_lines in rows:
+	total_new += count
+	out.append(f"- {path} lines {start}..{end}: {count} new line(s)")
+	for item in new_lines:
+		if listed >= 200:
+			break
+		out.append("    + " + item)
+		listed += 1
+if total_new > listed:
+	out.append(f"    ... ({total_new - listed} more new line(s) not listed)")
+out.extend(["", f"AI-Merge-Resolve-Combined: {len(rows)}"])
+with open(target, "w", encoding="utf-8") as handle:
+	handle.write("\n".join(out) + "\n")
+PY
 }
 
 # _verify_fingerprints_soft: run verify_integration_fingerprints.py
@@ -5075,6 +5592,8 @@ while [ "${attempt}" -le "${INTEGRATION_SYNC_RESOLVER_MAX_ATTEMPTS}" ]; do
         echo "CONFLICT_RESOLVED=false" >> "$GITHUB_ENV"
         emit_conflict_resolver_substate "Failed" "${attempt}"
         RESOLVER_TERMINAL_EXIT_CLASS="provenance"
+        # Park after this run (issue #10387): the next run on this head calls no model.
+        _resolver_provenance_park "foreign_hunks" "${RESOLVER_PROVENANCE_REJECTED_FILE}"
         exit 1
       fi
       _prev_attempt_failure_kind="provenance"
@@ -5603,8 +6122,13 @@ if [ -n "$(git status --porcelain)" ] || git rev-parse -q --verify MERGE_HEAD >/
   # Pre-push affected-test gate (plan P4). Fail-open: the commit below always
   # follows, and every guard above has already passed.
   _resolver_prepush_test_gate || true
-
-  git commit -m "[ai-merge-resolve] resolve merge conflicts"
+  # Combined-resolution heads (issue #10387) need a passing gate; parks otherwise.
+  _resolver_combined_resolution_gate
+  if [ "${_resolver_combined_commit_msg_ready}" = "true" ]; then
+    git commit -F "${RESOLVER_COMBINED_COMMIT_MSG_FILE}"
+  else
+    git commit -m "[ai-merge-resolve] resolve merge conflicts"
+  fi
   # Host-only paths the prepare step resolved to the base version (issue
   # #6748): show the dropped PR-side changes on the PR. Fail-open.
   # .ai/ validation config the prepare step took from the base branch on an

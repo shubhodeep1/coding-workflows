@@ -4788,6 +4788,10 @@ jobs:
           RESOLVER_NON_RETRYABLE_ESCALATE_ENABLED: ${{ vars.RESOLVER_NON_RETRYABLE_ESCALATE_ENABLED || 'true' }}
           # Provenance check: resolved regions must come from ours or theirs (#9842).
           RESOLVER_PROVENANCE_CHECK_ENABLED: ${{ vars.RESOLVER_PROVENANCE_CHECK_ENABLED || 'true' }}
+          # Combined resolution inside a both-sides conflict, else park the PR (#10387).
+          RESOLVER_PROVENANCE_COMBINED_ACCEPT_ENABLED: ${{ vars.RESOLVER_PROVENANCE_COMBINED_ACCEPT_ENABLED || 'true' }}
+          # New non-blank lines allowed per conflict block (clamped to 0..20; 0 is strict).
+          RESOLVER_PROVENANCE_COMBINED_NEW_LINE_BUDGET: ${{ vars.RESOLVER_PROVENANCE_COMBINED_NEW_LINE_BUDGET || '5' }}
           # Modify/delete stage context and the in-loop unmerged-path check (#9886).
           CONFLICT_MODIFY_DELETE_TAKE_BASE_ENABLED: ${{ vars.CONFLICT_MODIFY_DELETE_TAKE_BASE_ENABLED || 'true' }}
           # Decoupled from EDITOR_REASONING_EFFORT: the smoke-test override
