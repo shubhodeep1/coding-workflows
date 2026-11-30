@@ -9,7 +9,8 @@ the reset is further away than GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS.
 
 These checks keep it that way:
 
-* (a) the five scripts/stable_e2e_step_*.sh bodies and every run: body of
+* (a) the five scripts/stable_e2e_step_*.sh bodies, the alt-model helper
+  scripts/test_and_mark_stable_alt_model_runs.sh and every run: body of
   .github/workflows/test-and-mark-stable.yml make no raw `gh api` read,
   `gh run view|list|watch`, `gh pr view|list|checks|diff` or
   `gh issue view|list` outside ALLOWLIST, and every ALLOWLIST entry still
@@ -37,6 +38,8 @@ STEP_SCRIPTS = (
 	"scripts/stable_e2e_step_deep_verify.sh",
 	"scripts/stable_e2e_step_wait_plan.sh",
 	"scripts/stable_e2e_step_wait_review.sh",
+	# Alt-model wait/capture lookups moved out of the workflow (Refs #10303).
+	"scripts/test_and_mark_stable_alt_model_runs.sh",
 )
 
 # Jobs that hold secrets.GH_PAT as GH_TOKEN. `validate` holds no PAT by
@@ -58,6 +61,7 @@ BUDGET_EXEMPT_JOBS = {
 # (path, substring of the logical line, reason). Each raw read must contain
 # the substring of an entry for its file; each entry must match at least once.
 _BAIT = "scripts/stable_e2e_step_verify_bait_removed.sh"
+_ALT_RUNS = "scripts/test_and_mark_stable_alt_model_runs.sh"
 ALLOWLIST: tuple[tuple[str, str, str], ...] = (
 	(
 		_BAIT,
@@ -98,6 +102,18 @@ ALLOWLIST: tuple[tuple[str, str, str], ...] = (
 		WORKFLOW_REL,
 		'child_status="$(timeout 20 gh api',
 		"cancel-on-gate-cancel cleanup: bounded on purpose by timeout 20 while the gate is being cancelled",
+	),
+	(
+		_ALT_RUNS,
+		"ALT_DIAG_PAGE_JSON=$(timeout 20 gh api",
+		"alt-model wait timeout diagnosis (Refs #10303): bounded on purpose by timeout 20 and 3 pages on the "
+		"failure path; a failed page keeps a partial read and the exit code is unchanged",
+	),
+	(
+		_ALT_RUNS,
+		"alt_page_json=$(timeout 20 gh api",
+		"alt-model capture fallback run list (Refs #10303): bounded on purpose by timeout 20 and 3 pages, "
+		"fail open (an unreadable list leaves the phase run id unset)",
 	),
 	(
 		WORKFLOW_REL,
