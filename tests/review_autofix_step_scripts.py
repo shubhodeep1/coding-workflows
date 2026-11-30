@@ -123,6 +123,8 @@ TEST_AND_MARK_STABLE_STEP_SCRIPTS: dict[str, str] = {
 	"Phase 4b: Verify editor restored canary (pytest + retry)": "stable_e2e_step_verify_bait_removed.sh",
 	"Deep verify: inspect all workflow run steps": "stable_e2e_step_deep_verify.sh",
 	"Phase 7: Close PR and verify cancel_on_pr_close fires": "stable_e2e_step_verify_cancel_on_close.sh",
+	# Issue #10344: moved to keep the workflow under the 430,000-byte headroom check.
+	"Phase 3c: Inject editor bait commit on PR branch": "stable_e2e_step_inject_bait.sh",
 }
 
 # implement.yml step name -> script under scripts/ (#9678). The wrapper reads

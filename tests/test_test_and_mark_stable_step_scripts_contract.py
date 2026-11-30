@@ -128,6 +128,12 @@ def test_moved_steps_keep_id_if_and_env() -> None:
 	assert "\n        if: steps.wait-implement.outputs.pr_number != ''\n" in cancel
 	for key in ("PR_NUMBER", "ISSUE_NUMBER"):
 		assert f"\n          {key}: ${{{{ " in cancel, key
+	# Issue #10344: Phase 3c moved out with its id, if and env kept.
+	bait = _step(steps, "Phase 3c: Inject editor bait commit on PR branch")["text"]
+	assert "\n        id: inject-bait\n" in bait
+	assert "\n        if: steps.wait-implement.outputs.pr_number != ''\n" in bait
+	for key in ("PR_NUMBER", "ISSUE_NUMBER"):
+		assert f"\n          {key}: ${{{{ " in bait, key
 
 
 def test_scripts_have_header_mode_and_no_expressions() -> None:

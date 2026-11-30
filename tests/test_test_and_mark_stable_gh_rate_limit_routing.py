@@ -9,7 +9,7 @@ the reset is further away than GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS.
 
 These checks keep it that way:
 
-* (a) the five scripts/stable_e2e_step_*.sh bodies, the alt-model helper
+* (a) the six scripts/stable_e2e_step_*.sh bodies, the alt-model helper
   scripts/test_and_mark_stable_alt_model_runs.sh and every run: body of
   .github/workflows/test-and-mark-stable.yml make no raw `gh api` read,
   `gh run view|list|watch`, `gh pr view|list|checks|diff` or
@@ -38,6 +38,7 @@ STEP_SCRIPTS = (
 	"scripts/stable_e2e_step_deep_verify.sh",
 	"scripts/stable_e2e_step_wait_plan.sh",
 	"scripts/stable_e2e_step_wait_review.sh",
+	"scripts/stable_e2e_step_inject_bait.sh",
 	# Alt-model wait/capture lookups moved out of the workflow (Refs #10303).
 	"scripts/test_and_mark_stable_alt_model_runs.sh",
 )
