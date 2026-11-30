@@ -143,6 +143,20 @@ for f in ${OPTIONAL_BOOTSTRAP_SCRIPTS}; do
   install -m 0755 "${src}" "${SUPPORT_SCRIPTS_DIR}/${f}"
 done
 
+# prepush_affected_tests.py (issue #10317): the pre-push test selector, staged
+# next to ci_sync_quick.sh so the dispatcher's pre-dispatch delta count runs
+# the verified copy (ci_sync_quick_selector_path prefers it). Optional and
+# silent: without it the count fails and the quick run is dispatched as before.
+# The destination name sits in selector_name because the source lives under
+# workflow-templates/.claude/hooks/, not scripts/, and
+# scripts/check_workflow_script_refs.py reads a literal SUPPORT_SCRIPTS_DIR
+# path as a scripts/ reference.
+selector_name="prepush_affected_tests.py"
+selector_src=".codex-workflow-src/workflow-templates/.claude/hooks/${selector_name}"
+if [ -f "${selector_src}" ] && [ ! -L "${selector_src}" ]; then
+  install -m 0644 "${selector_src}" "${SUPPORT_SCRIPTS_DIR}/${selector_name}"
+fi
+
 for f in setup_serena.sh serena_stats_emit.py mcp_handshake_probe.py; do
   src=".codex-workflow-src/scripts/${f}"
   if [ ! -f "${src}" ]; then

@@ -478,9 +478,13 @@ class ReleaseValidateScriptsShardContractTest(unittest.TestCase):
 				)
 
 	def test_validate_scripts_job_has_headroom_over_the_sharded_runtime(self) -> None:
+		# test-and-mark-stable run 45567683554 (2026-11-25) was cancelled at
+		# exactly 90 minutes partway through "Unit tests", so its budget is
+		# at least 135 (#9838, Refs #10303). Both release workflows must keep
+		# at least 135 minutes; a later raise above 135 stays valid.
 		for workflow_name, workflow_path in RELEASE_WORKFLOWS.items():
 			with self.subTest(workflow=workflow_name):
-				self.assertEqual(
+				self.assertGreaterEqual(
 					load_release_validate_scripts_job(workflow_path)["timeout-minutes"], 135
 				)
 
