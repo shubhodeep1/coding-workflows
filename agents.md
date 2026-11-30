@@ -2080,6 +2080,8 @@ Stall recovery honours an owner hold on the linked PR. A PR is held when it is o
 
 A hold logs `STALL_SKIP issue=<n> reason=pr_ai_hold pr=<m> detail=draft|skip_ai_title phase=<phase> action=none requested_action=<action>` (any phase since #9733), dispatches nothing, pushes no empty commit, counts no recovery attempt and does not reset the stall clock, so the issue is checked again on the next tick and recovery resumes on its own once the hold is lifted. A payload without the fields, or a closed or merged PR, is not held (fail open). `_dispatch_review_for_conflicts` and the review gate are unchanged, so a manual `workflow_dispatch` of `internal-review.yml` still overrides `[skip ai]`. Tests: `tests/test_orchestrate_poll_process.py` (`pr_ai_hold` cases).
 
+Compressed state chains (`ORCH_STATE_COMPRESS`, default `false`). `scripts/orchestrate_state_v2.py pack` zlib-compresses the state (level 9) when `--compress` is passed or `ORCH_STATE_COMPRESS` is true, and base64-encodes `zlib:` + the compressed bytes instead of the raw JSON. The opener `<!-- ORCHESTRATOR_STATE_V2 part=N/M manifest=<64hex> -->`, the closer and the manifest (sha256 of the raw, uncompressed state) are byte-for-byte as before, so the poller's jq filters, `prune-plan` and `_ORCHESTRATOR_STATE_V2_COMMENT_RE` in `scripts/workflow_failure_heal.py` match either form. `extract` and `prune-plan` inflate a payload that starts with `zlib:` with at most 8 MiB of output (`MAX_DECOMPRESSED_STATE_BYTES`); a corrupt, truncated, oversized or trailing-data stream is dropped like a hash mismatch and the walk continues to older chains. Readers always accept both forms; the variable only gates the writer (`post_state_comment` in `scripts/orchestrate_poll_process.sh` and the initial post in `orchestrate.yml`). It must stay `false` until every consumer pin in `.github/ai/consumer_repos.json` carries this reader: a reader that cannot parse a newer chain falls back to an older one or to none, and no valid state makes the poller run `rebuild_tracking_state`. `post_state_comment`'s unchanged-content skip hashes the state JSON, not the payload, so it works in both modes. Measured on tracking #8291 (472 KB compact state, 442 KB of it `merged_issue_fingerprints`): 84 KB compressed, 112 KB base64, 2 parts instead of 12.
+
 ## Plan Decisions advisory lint
 
 - `scripts/lint_plan_decisions.py` is the fail-open linter for the plan
@@ -5738,6 +5740,9 @@ Active workflow files (regenerate with `make generate`):
 
 <!-- TREE:START id=workflows -->
 ```
+.github/workflows/alert-inbox-intake.yml
+.github/workflows/alert-self-fix.yml
+.github/workflows/alert-triage.yml
 .github/workflows/audit_consumer_drift.yml
 .github/workflows/auto-release-stable.yml
 .github/workflows/cancel_on_pr_close.yml

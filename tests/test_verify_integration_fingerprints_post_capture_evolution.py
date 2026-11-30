@@ -137,6 +137,7 @@ def _clear_caches(mod) -> None:
 	base_deletion_cache = getattr(mod, "_BASE_DELETION_SUPERSEDE_CACHE", None)
 	if base_deletion_cache is not None:
 		base_deletion_cache.clear()
+		mod._BASE_DELETION_FLAG_WARNED = False
 		flag_latch = getattr(mod, "_BASE_DELETION_SUPERSEDE_FLAG_WARNED", None)
 		if flag_latch is not None:
 			flag_latch[0] = False

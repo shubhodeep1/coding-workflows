@@ -6908,7 +6908,8 @@ $(printf '%s\n' "${unique_notes}" | sed 's/^/- /')"
 # between ticks). CHECK_TRIAGE_RESOLVED_GATE_ENABLED=false turns it off.
 # On ticks with no tracking issue the full poller does not run, so the
 # STANDALONE_RECOVERY_SWEEP_ONLY branch calls `close_merged_issues_sweep
-# triage_only`: only the ai:check-triage list call is made (no ai:merged /
+# triage_only`: only the ai:check-triage list call (plus the reissued_ai_closed
+# list, issue #10381) is made (no ai:merged /
 # ai:ready-to-merge lists) and only issues in this tick's gate window are
 # processed (timeline read, merged-candidate rules, then the gate pass). That
 # mode returns before any call (reason=triage_only_disabled) when
@@ -6924,10 +6925,21 @@ $(printf '%s\n' "${unique_notes}" | sed 's/^/- /')"
 #       (label contract) before closing; a label failure warns
 #       backfill_ai_merged_failed and still closes.
 #
+# Fourth origin class (issue #10381):
+#   - reissued_ai_closed: open issue carrying ai:closed whose review-blocked
+#       close_and_reissue replacement exists (_close_sweep_reissued_ai_closed);
+#       closed as "not planned". Runs in both modes (after the triage_only
+#       kill-switch return) while CLOSE_SWEEP_REISSUED_AI_CLOSED_ENABLED is not
+#       false, so triage_only mode also makes its one ai:closed list call. On
+#       idle ticks the triage_only_disabled return (gate off or a zero per-tick
+#       cap) also skips it; full ticks still run it.
+#
 # Gated by ENABLE_CLOSE_MERGED_ISSUES (default true).
 #
 # API hygiene (CLAUDE.md §15): up to 3 `gh issue list` calls per sweep
-# (one per label class) regardless of N issues. Per-issue cost is the
+# (one per label class) regardless of N issues, plus one ai:closed list for
+# the reissued_ai_closed origin (budget documented on
+# _close_sweep_reissued_ai_closed). Per-issue cost is the
 # existing single _issue_timeline_with_cross_refs_json call (GraphQL-first
 # with fail-open REST fallback) plus, in the ready_label-origin merged-PR
 # case, one `gh issue edit` to backfill ai:merged before close. For an
@@ -6960,6 +6972,11 @@ close_merged_issues_sweep() {
   echo "========================================"
   echo "Close merged issues sweep"
   echo "========================================"
+
+  # Issue #10381: stale review-blocked reissue sources (open + ai:closed).
+  # Runs in both modes, before the candidate lists, so it is not skipped by
+  # the `count -eq 0` return below.
+  _close_sweep_reissued_ai_closed || true
 
   local merged_json='[]' ready_json='[]'
   if [ "${_sweep_mode}" != "triage_only" ]; then
@@ -29350,6 +29367,179 @@ The PR this issue was filed for, #${_CT_GATE_PR}, was closed without merging, so
   rm -f "${_ctg_err_file}"
   echo "::warning::CLOSE_MERGED_SWEEP issue=${issue_num} triage_rule=skip reason=close_failed pr=${_CT_GATE_PR}"
   return 1
+}
+
+# _close_sweep_reissued_ai_closed (issue #10381)
+#
+# Backstop for the review workflow's close_and_reissue decision
+# (scripts/review_rb_judge.sh closes a standalone source issue itself after
+# its replacement exists; this pass catches a close that failed or was never
+# attempted). An open issue carrying ai:closed is closed as "not planned"
+# when all of these hold:
+#   - it carries no ai:merged (reason=merged_label; the merged sweep owns it),
+#     ai:orchestrator-managed / ai:orchestrator-tracking (reason=wave_issue;
+#     wave accounting and successor adoption stay with the poller), and no
+#     in-flight phase label ai:planning / ai:implementing / ai:clarification
+#     (reason=phase_active);
+#   - no pipeline run for it is active (issue_has_active_workflow over this
+#     tick's ACTIVE_WORKFLOW_ISSUES, reason=run_active), and the run list is
+#     verified (STALL_ACTIVE_SET_UNVERIFIABLE is not true and the actions-runs
+#     blob source is not "fallback"; otherwise reason=run_unverifiable);
+#   - its timeline shows no open cross-referenced PR (reason=open_linked_pr);
+#   - its timeline shows a cross-referenced replacement issue in this repo,
+#     numbered above it, authored by OWNER / MEMBER / COLLABORATOR, whose body
+#     has the exact line `- Type: review-blocked-reissue` and a line that is
+#     `- Replaces: #<n>` alone or followed by a space (reason=no_replacement
+#     otherwise). The body is untrusted text, so the author check gates it.
+# Each decision logs one `CLOSE_MERGED_SWEEP issue=<n>
+# origin=reissued_ai_closed` line; a closing summary line follows.
+# Switch: CLOSE_SWEEP_REISSUED_AI_CLOSED_ENABLED (default true; only "false",
+# any case, turns it off -> reason=disabled, no API call).
+# API calls: one `gh issue list --label ai:closed` per tick (at most 50
+# issues), plus for each issue that passes the label and active-run checks
+# one paginated issues/<n>/timeline read and, to close, one `gh issue close`
+# (with its comment). The first issue that passes the label checks may also
+# run _ensure_actions_runs_blob_has_self_run, at most once per tick
+# (_ACTIONS_RUNS_SELF_CHECK_DONE): 0 extra calls when the memoised blob is
+# live or holds the poller's own run, otherwise one forced live refetch
+# (3 REST reads, 1 on failure); on idle triage_only ticks nothing else may
+# have paid that cost. A failed list or timeline read fails open (skip,
+# retry next tick). Always returns 0.
+_close_sweep_reissued_ai_closed() {
+  local _rac_enabled _rac_list_json _rac_nums _rac_num _rac_labels _rac_reason
+  local _rac_timeline_file _rac_derived _rac_open_pr _rac_replacement _rac_comment
+  local _rac_selfcheck_ran
+  local _rac_closed=0 _rac_skipped=0
+  _rac_enabled="$(printf '%s' "${CLOSE_SWEEP_REISSUED_AI_CLOSED_ENABLED:-true}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+  if [ "${_rac_enabled}" = "false" ]; then
+    echo "CLOSE_MERGED_SWEEP origin=reissued_ai_closed outcome=skip reason=disabled"
+    return 0
+  fi
+  # §14 audit: the sweep's existing lists (ai:merged, ai:ready-to-merge,
+  # ai:check-triage) never return an issue whose only terminal label is
+  # ai:closed, and the triage_only idle-tick mode makes only the
+  # ai:check-triage list, so one ai:closed list per tick is needed.
+  if ! _rac_list_json="$(gh_retry gh issue list \
+      --repo "${GITHUB_REPOSITORY}" \
+      --state open \
+      --label "ai:closed" \
+      --json number,labels \
+      --limit 50 2>/dev/null </dev/null)" \
+      || ! printf '%s' "${_rac_list_json}" | jq -e 'type == "array"' >/dev/null 2>&1; then
+    echo "CLOSE_MERGED_SWEEP origin=reissued_ai_closed outcome=skip reason=list_failed"
+    return 0
+  fi
+  _rac_nums="$(printf '%s' "${_rac_list_json}" | jq -r '.[] | select(type == "object") | .number | select(type == "number") | tostring' 2>/dev/null || true)"
+  for _rac_num in ${_rac_nums}; do
+    [[ "${_rac_num}" =~ ^[0-9]+$ ]] || continue
+    _rac_labels="$(printf '%s' "${_rac_list_json}" | jq -c --argjson n "${_rac_num}" '
+        [.[] | select(type == "object" and .number == $n) | (.labels // [])[]
+          | if type == "object" then (.name // "") else . end | select(type == "string")]' 2>/dev/null || echo '[]')"
+    _rac_reason=""
+    _rac_open_pr=""
+    _rac_replacement=""
+    if printf '%s' "${_rac_labels}" | jq -e 'index("ai:merged") != null' >/dev/null 2>&1; then
+      _rac_reason="merged_label"
+    elif printf '%s' "${_rac_labels}" | jq -e 'index("ai:orchestrator-managed") != null or index("ai:orchestrator-tracking") != null' >/dev/null 2>&1; then
+      _rac_reason="wave_issue"
+    elif printf '%s' "${_rac_labels}" | jq -e 'index("ai:planning") != null or index("ai:implementing") != null or index("ai:clarification") != null' >/dev/null 2>&1; then
+      _rac_reason="phase_active"
+    else
+      # Same active-run source as _close_sweep_check_triage_gate.
+      # Prime the actions-runs blob in this (parent) shell first, as
+      # run_standalone_stall_recovery does: the build below runs in `$(...)`,
+      # so only a parent-shell load keeps _ACTIONS_RUNS_BLOB_SOURCE and
+      # STALL_ACTIVE_SET_UNVERIFIABLE visible to the run_unverifiable hold.
+      # Run it even when ACTIVE_WORKFLOW_ISSUES is already set: the
+      # PERSIST_BUDGET path builds that set from a cached (ttl_hit/etag_304)
+      # blob without this check. Memoized per tick, so no extra API call once
+      # it has run; when it runs here first, rebuild the set from the checked
+      # (memoized) blob.
+      _rac_selfcheck_ran="false"
+      if [ "${_ACTIONS_RUNS_SELF_CHECK_DONE:-false}" != "true" ] \
+          && declare -F _ensure_actions_runs_blob_has_self_run >/dev/null 2>&1; then
+        _ensure_actions_runs_blob_has_self_run || true
+        _rac_selfcheck_ran="true"
+      fi
+      if { [ -z "${ACTIVE_WORKFLOW_ISSUES+x}" ] || [ "${_rac_selfcheck_ran}" = "true" ]; } \
+          && declare -F build_active_issue_set >/dev/null 2>&1; then
+        ACTIVE_WORKFLOW_ISSUES="$(build_active_issue_set 2>/dev/null || true)"
+      fi
+      if [ -n "${ACTIVE_WORKFLOW_ISSUES+x}" ] && declare -F issue_has_active_workflow >/dev/null 2>&1 \
+          && issue_has_active_workflow "${_rac_num}"; then
+        _rac_reason="run_active"
+      elif [ "${STALL_ACTIVE_SET_UNVERIFIABLE:-false}" = "true" ] || [ "${_ACTIONS_RUNS_BLOB_SOURCE:-}" = "fallback" ]; then
+        # The run list was not confirmed live this tick, so an empty or stale
+        # ACTIVE_WORKFLOW_ISSUES cannot prove "no active run": hold the close
+        # until a tick with a verified run list.
+        _rac_reason="run_unverifiable"
+      fi
+    fi
+    if [ -z "${_rac_reason}" ]; then
+      _rac_timeline_file="${RUNTIME_DIR:-/tmp}/close_sweep_reissued_timeline_${_rac_num}.json"
+      rm -f "${_rac_timeline_file}"
+      # gh-loop-ok: per-issue timeline read, only for label/run-cleared ai:closed issues (list capped at 50)
+      if ! gh_retry_to_file "${_rac_timeline_file}" gh api --paginate \
+          "repos/${GITHUB_REPOSITORY}/issues/${_rac_num}/timeline?per_page=100" </dev/null \
+          || [ ! -s "${_rac_timeline_file}" ] \
+          || ! _rac_derived="$(jq -sc \
+            --arg type_marker "- Type: review-blocked-reissue" \
+            --arg replaces_prefix "- Replaces: #${_rac_num}" \
+            --arg repo_suffix "/repos/${GITHUB_REPOSITORY}" \
+            --argjson closed_issue "${_rac_num}" '
+              def body_lines: (.body // "") | split("\n") | map(rtrimstr("\r"));
+              if length == 0 or (all(.[]; type == "array") | not) then
+                error("timeline pagination output must contain JSON arrays")
+              else
+                [.[][] | select(type == "object" and .event == "cross-referenced") | .source.issue | select(type == "object")] as $src
+                | {
+                    open_pr: ([$src[]
+                      | select(.pull_request != null)
+                      | select(((.state // "") | ascii_downcase) == "open")
+                      | .number | select(type == "number")] | min),
+                    replacement: ([$src[]
+                      | select(.pull_request == null)
+                      | select((.number | type) == "number" and .number > $closed_issue)
+                      | select(((.repository_url // "") | ascii_downcase | endswith($repo_suffix | ascii_downcase)))
+                      | select(((.author_association // "") | ascii_upcase) as $a | ["OWNER", "MEMBER", "COLLABORATOR"] | index($a) != null)
+                      | . as $issue
+                      | ($issue | body_lines) as $lines
+                      | select(($lines | index($type_marker)) != null)
+                      | select(any($lines[]; . == $replaces_prefix or startswith($replaces_prefix + " ")))
+                      | $issue.number] | max)
+                  }
+              end
+            ' "${_rac_timeline_file}" 2>/dev/null)"; then
+        _rac_reason="timeline_unreadable"
+      else
+        _rac_open_pr="$(printf '%s' "${_rac_derived}" | jq -r '.open_pr // empty' 2>/dev/null || echo "")"
+        _rac_replacement="$(printf '%s' "${_rac_derived}" | jq -r '.replacement // empty' 2>/dev/null || echo "")"
+        if [ -n "${_rac_open_pr}" ]; then
+          _rac_reason="open_linked_pr pr=${_rac_open_pr}"
+        elif ! [[ "${_rac_replacement}" =~ ^[0-9]+$ ]]; then
+          _rac_reason="no_replacement"
+        fi
+      fi
+      rm -f "${_rac_timeline_file}"
+    fi
+    if [ -n "${_rac_reason}" ]; then
+      echo "CLOSE_MERGED_SWEEP issue=${_rac_num} origin=reissued_ai_closed status=skip reason=${_rac_reason}"
+      _rac_skipped=$((_rac_skipped + 1))
+      continue
+    fi
+    # No auto-close keyword before any issue reference (unattended §21).
+    _rac_comment="Replacement issue #${_rac_replacement} carries the remaining work (Refs #${_rac_replacement}). Marked not planned automatically by the orchestrator poller (close_merged_issues_sweep)."
+    # gh-loop-ok: write; one close per verified stale issue, no batch endpoint exists
+    if gh_retry gh issue close "${_rac_num}" --repo "${GITHUB_REPOSITORY}" --reason "not planned" --comment "${_rac_comment}" >/dev/null 2>&1 </dev/null; then
+      echo "CLOSE_MERGED_SWEEP issue=${_rac_num} origin=reissued_ai_closed replacement=${_rac_replacement} status=closed reason=reissued_replacement"
+      _rac_closed=$((_rac_closed + 1))
+    else
+      echo "::warning::CLOSE_MERGED_SWEEP issue=${_rac_num} origin=reissued_ai_closed replacement=${_rac_replacement} status=skip reason=close_failed"
+      _rac_skipped=$((_rac_skipped + 1))
+    fi
+  done
+  echo "CLOSE_MERGED_SWEEP origin=reissued_ai_closed closed=${_rac_closed} skipped=${_rac_skipped}"
+  return 0
 }
 
 # ---------------------------------------------------------------

@@ -1978,6 +1978,7 @@ MOVED_HOOKS_JOB_STEPS = {
 			"tests/test_clarify_respond_standalone.py",
 			"tests/test_clarify_github_facts.py",
 			"tests/test_clarify_sandbox_base_image_preseed.py",
+			"tests/test_clarify_alert_triage_recommended_only.py",
 		),
 	),
 }

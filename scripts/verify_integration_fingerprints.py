@@ -337,11 +337,23 @@ _AI_MERGE_RESOLVE_SUBJECT_PREFIX = "[ai-merge-resolve]"
 # keeps it on, "false" turns it off, any other value turns it off and logs one
 # warning. Cache keyed on (history_sha, normalized_path, captured_at); value is
 # (deleting_commit_sha, history_ref_label) or None (defense fails CLOSED).
+# Off switch for the base-deletion supersede defense (issue #9930, unblocking
+# project #9421). Unset, empty or "true" (any case) keeps the defense on;
+# "false" turns it off and restores the strict legacy behaviour; any other
+# value also turns it off and logs one warning. The default lives here (not in
+# a workflow) because the resolver stages this helper from main (§8).
 _BASE_DELETION_SUPERSEDE_ENV = "INTEGRATION_FINGERPRINT_BASE_DELETION_SUPERSEDE_ENABLED"
+
+# Cache for the base-deletion supersede defense, keyed on
+# (history_commit_sha, normalized_path, captured_at). Value is
+# (deleting_commit_sha, history_label) on a confirmed supersede, else None.
 _BASE_DELETION_SUPERSEDE_CACHE: dict[tuple[str, str, str], tuple[str, str] | None] = {}
 _BASE_DELETION_SUPERSEDE_FLAG_WARNED: list[bool] = [False]
 _BASE_DELETION_UNSAFE_BRANCH_WARNED: list[bool] = [False]
 _SAFE_BASE_BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$")
+
+# Warn-once latch for an invalid _BASE_DELETION_SUPERSEDE_ENV value.
+_BASE_DELETION_FLAG_WARNED = False
 
 # Cache for the must_contain post-capture-evolution false-positive defense,
 # keyed on (ref, normalized_path, regex_src, captured_at). Value is the
