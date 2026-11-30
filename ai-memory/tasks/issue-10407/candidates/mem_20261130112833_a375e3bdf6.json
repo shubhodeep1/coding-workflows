@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: What should this follow-up issue deliver, given that both findings are about PR #10376's description rather than repository code?\nChoices:\nA) Nothing to implement in the repository. Close the issue as satisfied by PR #10376's existing work and CI result (the parity test runs in head CI), and open no new PR. (RECOMMENDED)\nB) Post one comment on PR #10376 recording the reconciliation (`Refs #10249`, `Refs #10312`, no auto-close keywords per \u00a721) and the result of `python3 -m pytest -q tests/test_claude_template_live_parity.py tests/test_prepush_affected_tests.py`. Change no repository files.\nC) Open a new PR that adds or tightens a repository check, such as a parity assertion that names `.claude/hooks/prepush_affected_tests.py` against its `workflow-templates/` copy, so future reconciliation is enforced by CI rather than recorded in a PR description. **Note:** open PR #10395 (issue #10386) already edits `tests/test_claude_template_live_parity.py` and `tests/test_prepush_affected_tests.py`, and open PR #10252 (issue #10249) edits both hook copies. This option will likely conflict with those PRs and may need to wait until they merge.",
+  "fingerprint": "97db3c20aead31b5cda2e2b6dadf9886d52b7f3722a6383fe9f1ecfff3eed061",
+  "lineage": {
+    "issue_number": 10407,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "46408843675",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46408843675",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261130112833_a375e3bdf6",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10407,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "46408843675"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #10407 needs clarification",
+  "timestamps": {
+    "created_at": "2026-11-30T11:28:33Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
