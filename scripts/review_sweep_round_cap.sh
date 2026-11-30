@@ -161,10 +161,19 @@
 #   tip differs from <head_sha>, one live `GET repos/<repo>/pulls/<pr>`:
 #   <head_sha> comes from the tick-start snapshot, so the desync is reported
 #   only when the live recorded head is still <head_sha>. A live head equal to
-#   the tip logs `outcome=in_sync reason=snapshot_stale`; another live head
-#   logs `outcome=skipped reason=snapshot_stale`. A failed read or a non-40-hex
-#   answer logs `outcome=read_failed` and prints nothing (fail open). Logs go
-#   to stderr.
+#   the tip logs `outcome=in_sync reason=snapshot_stale` and prints nothing.
+#   A live head that differs from both <head_sha> and the tip (the head moved
+#   during the tick but is still not the tip) logs `outcome=skipped
+#   reason=snapshot_stale` and prints `snapshot_stale`: the caller then skips
+#   the PR for this tick without escalating, so neither the round-cap text
+#   (pinned to a head the PR no longer has) nor a desync park is written, and
+#   the next tick re-checks with a fresh snapshot. The live read goes through
+#   gh_pr_head_wait (gh_helpers.sh) when it is defined: up to 2 reads,
+#   PR_HEAD_DESYNC_READ_INTERVAL_SECONDS apart, stopping once the head moved
+#   from <head_sha>, so a branch ref GitHub moved seconds before the PR head
+#   is not taken for a desync; otherwise one plain read. A failed read or a
+#   non-40-hex answer logs `outcome=read_failed` and prints nothing (fail
+#   open). Logs go to stderr.
 #
 # review_sweep_head_desync_escalate <owner/repo> <pr> <pr_head> <branch_tip> <labels json> <dry run>
 #   Always returns 0. Prints `resynced` (stdout) when the caller should skip the
@@ -476,7 +485,13 @@ review_sweep_head_desync_check()
 	# after that snapshot also makes it differ from the tip. Confirm with one
 	# live pulls/<pr> read (this path only): report a desync only when the live
 	# recorded head is still <head_sha>; anything else falls through to the cap.
-	hdc_live="$(gh api "repos/${hdc_repo}/pulls/${hdc_pr}" --jq '.head.sha // ""' 2>/dev/null || true)"
+	# Two spaced reads when the helper is there (a ref update can land a few
+	# seconds before the PR head follows); one plain read otherwise.
+	if type gh_pr_head_wait >/dev/null 2>&1; then
+		hdc_live="$(gh_pr_head_wait "${hdc_repo}" "${hdc_pr}" moved_from "${hdc_sha}" 2 || true)"
+	else
+		hdc_live="$(gh api "repos/${hdc_repo}/pulls/${hdc_pr}" --jq '.head.sha // ""' 2>/dev/null || true)"
+	fi
 	hdc_live="$(printf '%s' "${hdc_live}" | tr -d '[:space:]')"
 	if ! [[ "${hdc_live}" =~ ^[0-9a-f]{40}$ ]]; then
 		echo "REVIEW_SWEEP_HEAD_DESYNC outcome=read_failed reason=pr_head pr=#${hdc_pr} pr_head=${hdc_sha} branch_tip=${hdc_tip}" >&2
@@ -487,7 +502,11 @@ review_sweep_head_desync_check()
 		return 0
 	fi
 	if [ "${hdc_live}" != "${hdc_sha}" ]; then
+		# The head moved during the tick and is still not the tip: neither the
+		# round cap (counted for <head_sha>) nor a desync park fits yet. Tell
+		# the caller to skip this PR for this tick; the next tick re-checks.
 		echo "REVIEW_SWEEP_HEAD_DESYNC outcome=skipped reason=snapshot_stale pr=#${hdc_pr} pr_head=${hdc_sha} pr_head_live=${hdc_live} branch_tip=${hdc_tip}" >&2
+		printf 'snapshot_stale\n'
 		return 0
 	fi
 	echo "REVIEW_SWEEP_HEAD_DESYNC outcome=desync pr=#${hdc_pr} pr_head=${hdc_sha} branch_tip=${hdc_tip}" >&2

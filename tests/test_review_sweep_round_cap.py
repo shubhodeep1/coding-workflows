@@ -94,7 +94,7 @@ if endpoint.endswith("/update-branch"):
 		log.write(json.dumps(args) + "\n")
 	sys.exit(1 if (root / "update_branch_fails").exists() else 0)
 _parts = endpoint.split("/")
-if len(_parts) == 5 and _parts[3] == "pulls":
+if len(_parts) == 5 and _parts[3] == "pulls" and "PATCH" not in args:
 	# Live head re-read of the desync guard; defaults to the snapshot head.
 	live = fixture("live_heads.json", {})
 	if _parts[4] in live:
@@ -761,6 +761,22 @@ def test_desync_stale_snapshot_keeps_the_round_cap(tmp_path: Path) -> None:
 	assert "REVIEW_SWEEP_HEAD_DESYNC outcome=in_sync reason=snapshot_stale pr=#5" in result.stderr
 	assert "AUTOFIX_SWEEP_SKIP pr=#5 reason=review_round_cap" in result.stdout
 	assert not _lines(tmp_path, "update_branch.log")
+	assert _dispatched(tmp_path) == []
+
+
+def test_desync_head_moved_but_not_to_the_tip_skips_without_escalating(tmp_path: Path) -> None:
+	# Snapshot head A, live head B, branch tip C: neither the round-cap text
+	# (pinned to A) nor a desync park is written; the next tick re-checks.
+	_write_tips(tmp_path, {"ai/issue-1005": DESYNC_TIP})
+	(tmp_path / "live_heads.json").write_text(json.dumps({"5": "c" * 40}), encoding="utf-8")
+	result = _run_sweep(tmp_path, prs=[_same_repo_pr(5)], rounds=_rounds(**{"5": 40}))
+	assert result.returncode == 0, result.stderr
+	assert f"AUTOFIX_SWEEP_SKIP pr=#5 reason=head_desync_recheck pr_head={'0' * 40} head_ref=ai/issue-1005" in result.stdout
+	assert "reason=review_round_cap" not in result.stdout
+	assert "REVIEW_SWEEP_HEAD_DESYNC outcome=skipped reason=snapshot_stale pr=#5" in result.stderr
+	assert "skipped_round_cap=1" in result.stdout
+	assert not _lines(tmp_path, "update_branch.log")
+	assert not _lines(tmp_path, "labels.log") and not _lines(tmp_path, "comments.log")
 	assert _dispatched(tmp_path) == []
 
 

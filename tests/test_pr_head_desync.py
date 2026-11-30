@@ -341,10 +341,26 @@ def test_check_stale_snapshot_live_head_at_tip_prints_nothing(tmp_path: Path) ->
 	assert _pulls_calls(tmp_path) == 1
 
 
-def test_check_stale_snapshot_other_live_head_prints_nothing(tmp_path: Path) -> None:
+def test_check_stale_snapshot_other_live_head_asks_for_a_recheck(tmp_path: Path) -> None:
+	# Snapshot head, live head and tip all differ: the caller skips this tick.
 	result = _check(tmp_path, live=OTHER)
-	assert result.stdout == ""
+	assert result.stdout == "snapshot_stale\n"
 	assert "outcome=skipped reason=snapshot_stale" in result.stderr
+
+
+def test_check_desync_is_confirmed_by_two_live_reads(tmp_path: Path) -> None:
+	result = _check(tmp_path)
+	assert result.stdout == NEW + "\n"
+	assert _pulls_calls(tmp_path) == 2
+
+
+def test_check_head_catching_up_on_the_second_read_is_in_sync(tmp_path: Path) -> None:
+	(tmp_path / "branch_tip").write_text(NEW + "\n", encoding="utf-8")
+	_heads(tmp_path, OLD, NEW)
+	result = _sweep_helper(tmp_path, "review_sweep_head_desync_check", "o/r", "5", "ai/issue-10120", OLD, "o/r")
+	assert result.stdout == ""
+	assert "outcome=in_sync reason=snapshot_stale" in result.stderr
+	assert _pulls_calls(tmp_path) == 2
 
 
 def test_check_failed_live_head_read_prints_nothing(tmp_path: Path) -> None:
