@@ -93,6 +93,8 @@ jobs:
           # Stale-tip retry (issue #10344): validated by the script; reaches it
           # only through env, never inline in run.
           AUTO_RELEASE_STALE_TIP_RUN_ID: ${{ inputs.stale_tip_run_id || '' }}
+          # Forward-merge retry (issue #10363): re-dispatch forward-merge-stable-to-main.yml when stable is not in main.
+          AUTO_RELEASE_FORWARD_MERGE_RETRY_ENABLED: ${{ vars.AUTO_RELEASE_FORWARD_MERGE_RETRY_ENABLED || 'true' }}
         run: |
           set -euo pipefail
           bash scripts/auto_release_stable.sh

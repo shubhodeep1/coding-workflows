@@ -950,6 +950,172 @@ _pr_sync_merge_blocked_guard()
 }
 
 # ---------------------------------------------------------------------------
+# _pr_merge_open_guard <pr_number> <bound_head_sha> <phase> [<pr_json>]
+#
+# Issue #10260 (re-issued from #10049). A review run merged
+# tele-funtoken-msg-scoring PR #5800 22 minutes after a maintainer closed it
+# without merging: the gate passed while the PR was open, the merge job
+# started after the close, and GitHub accepts a merge of a closed, unmerged
+# PR whose branch still exists (`--match-head-commit` binds only the head).
+# Every review merge path calls this guard when it starts (before the merge
+# lease or a branch update) and once more right before the merge call.
+#
+# Input:  $1 PR number; $2 the head SHA the job is bound to (40-hex);
+#         $3 phase (start|pre_merge|lease; used only in warnings);
+#         $4 optional PR REST JSON (a value starting with `{`, used as it
+#         is, no call); otherwise 1 GET pulls/<n>.
+# Output: PR_MERGE_OPEN_GUARD_REASON (empty on proceed),
+#         PR_MERGE_OPEN_GUARD_CLOSED_AT (ISO-8601 or empty),
+#         PR_MERGE_OPEN_GUARD_BASE_REF (.base.ref or empty).
+# Return: 0 proceed, 1 refuse (merge nothing).
+# Decision, in order:
+#   invalid input / failed read / non-object JSON / state not open|closed
+#                            -> pr_state_unavailable (fails closed)
+#   closed and merged_at set -> pr_merged
+#   closed                   -> pr_closed
+#   draft                    -> pr_draft
+#   head.sha != bound        -> head_moved
+# Log (one stdout line per job on a refusal; PR_MERGE_OPEN_GUARD_LOGGED):
+#   AUTOFIX_MERGE_SKIPPED pr=<n> head_sha=<sha> reason=pr_closed closed_at=<iso>
+#   AUTOFIX_MERGE_SKIPPED pr=<n> head_sha=<sha> reason=<reason>
+# pr_state_unavailable also emits a ::warning:: naming the phase.
+# Switch: PR_MERGE_OPEN_GUARD_ENABLED (default true). Only false / 0 / no /
+# off (any case) disables it; then it returns 0 with no log and no call.
+# API calls (§14): 0 for JSON input, 1 GET otherwise. Never called inside a
+# wait loop.
+# Audit (§14): callers that already hold a fresh PR read pass it as $4 (0
+# calls); the GET runs only where no read exists after the last wait, since
+# the guard needs the live pre-merge state.
+# ---------------------------------------------------------------------------
+_pr_merge_open_guard()
+{
+	local open_guard_pr="${1:-}" open_guard_bound="${2:-}" open_guard_phase="${3:-unknown}" open_guard_input="${4:-}"
+	local open_guard_repo="${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}"
+	local open_guard_json="" open_guard_fields="" open_guard_state="" open_guard_draft="" open_guard_head=""
+	local open_guard_closed_at="" open_guard_merged_at="" open_guard_reason=""
+	PR_MERGE_OPEN_GUARD_REASON=""
+	PR_MERGE_OPEN_GUARD_CLOSED_AT=""
+	PR_MERGE_OPEN_GUARD_BASE_REF=""
+
+	case "$(printf '%s' "${PR_MERGE_OPEN_GUARD_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" in
+		false|0|no|off) return 0 ;;
+	esac
+
+	if ! [[ "${open_guard_pr}" =~ ^[1-9][0-9]*$ ]] || ! [[ "${open_guard_bound}" =~ ^[0-9a-f]{40}$ ]]; then
+		open_guard_reason="pr_state_unavailable"
+	elif [ "${open_guard_input:0:1}" = "{" ]; then
+		open_guard_json="${open_guard_input}"
+	elif [ -n "${open_guard_repo}" ]; then
+		open_guard_json="$(gh_retry _safe_gh_jq "repos/${open_guard_repo}/pulls/${open_guard_pr}" 2>/dev/null)" || open_guard_json=""
+	fi
+
+	if [ -z "${open_guard_reason}" ]; then
+		if [ -z "${open_guard_json}" ] || ! open_guard_fields="$(printf '%s' "${open_guard_json}" | jq -r '
+			if type != "object" then error("not an object") else . end
+			| [ (if (.state | type) == "string" then .state else "" end),
+				(if .draft == true then "true" else "false" end),
+				(if (.head | type) == "object" and (.head.sha | type) == "string" then .head.sha else "" end),
+				(if (.closed_at | type) == "string" then .closed_at else "" end),
+				(if (.merged_at | type) == "string" then .merged_at else "" end),
+				(if (.base | type) == "object" and (.base.ref | type) == "string" then .base.ref else "" end) ]
+			| map(gsub("[\u001f\n\r]"; "")) | join("\u001f")' 2>/dev/null)"; then
+			open_guard_reason="pr_state_unavailable"
+		else
+			# Unit separator (not whitespace), so empty fields keep their place.
+			IFS=$'\x1f' read -r open_guard_state open_guard_draft open_guard_head open_guard_closed_at open_guard_merged_at PR_MERGE_OPEN_GUARD_BASE_REF <<< "${open_guard_fields}"
+			[[ "${open_guard_closed_at}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?Z$ ]] || open_guard_closed_at=""
+			[[ "${PR_MERGE_OPEN_GUARD_BASE_REF}" =~ ^[A-Za-z0-9._/-]+$ ]] || PR_MERGE_OPEN_GUARD_BASE_REF=""
+			PR_MERGE_OPEN_GUARD_CLOSED_AT="${open_guard_closed_at}"
+			case "${open_guard_state}" in
+				closed)
+					if [ -n "${open_guard_merged_at}" ]; then
+						open_guard_reason="pr_merged"
+					else
+						open_guard_reason="pr_closed"
+					fi
+					;;
+				open)
+					if [ "${open_guard_draft}" = "true" ]; then
+						open_guard_reason="pr_draft"
+					elif [ "${open_guard_head}" != "${open_guard_bound}" ]; then
+						open_guard_reason="head_moved"
+					fi
+					;;
+				*)
+					open_guard_reason="pr_state_unavailable"
+					;;
+			esac
+		fi
+	fi
+
+	[ -n "${open_guard_reason}" ] || return 0
+	PR_MERGE_OPEN_GUARD_REASON="${open_guard_reason}"
+	if [ "${open_guard_reason}" = "pr_state_unavailable" ]; then
+		echo "::warning::Could not read the live state of PR #${open_guard_pr:-unknown} (phase ${open_guard_phase}); failing closed: nothing is merged. The next review run retries."
+	fi
+	if [ "${PR_MERGE_OPEN_GUARD_LOGGED:-}" != "true" ]; then
+		PR_MERGE_OPEN_GUARD_LOGGED="true"
+		if [ "${open_guard_reason}" = "pr_closed" ]; then
+			echo "AUTOFIX_MERGE_SKIPPED pr=${open_guard_pr:-unknown} head_sha=${open_guard_bound:-unknown} reason=pr_closed closed_at=${open_guard_closed_at:--}"
+		else
+			echo "AUTOFIX_MERGE_SKIPPED pr=${open_guard_pr:-unknown} head_sha=${open_guard_bound:-unknown} reason=${open_guard_reason}"
+		fi
+	fi
+	return 1
+}
+
+# _pr_merge_open_guard_release_lease <pr_number> <base_ref>
+#
+# Issue #10260: a review merge job that refused a closed PR
+# (_pr_merge_open_guard reason pr_closed) gives back the merge lease when
+# that PR holds it, so younger PRs are not kept waiting for the TTL. A single
+# holder gets a `released` record; with several holders only its row is
+# removed (`released` when none are left). A lost compare-and-swap (rc 3) is
+# re-read and retried once. Logs `MERGE_LEASE ... mode=release
+# outcome=released reason=pr_closed` only when it released something. Fails
+# open: a read or write failure only warns (the merge-train tick frees a
+# closed holder as `holder_closed`). API: 1-2 reads plus at most 2 writes.
+_pr_merge_open_guard_release_lease()
+{
+	local open_rel_pr="${1:-}" open_rel_base="${2:-}" open_rel_attempt open_rel_rc open_rel_rows
+	[[ "${open_rel_pr}" =~ ^[1-9][0-9]*$ ]] || return 0
+	declare -F _merge_lease_enabled >/dev/null 2>&1 || return 0
+	_merge_lease_enabled || return 0
+	_merge_lease_valid_base "${open_rel_base}" || return 0
+	for open_rel_attempt in 1 2; do
+		open_rel_rc=0
+		_merge_lease_read "${open_rel_base}" || open_rel_rc=$?
+		if [ "${open_rel_rc}" -eq 2 ]; then
+			return 0
+		elif [ "${open_rel_rc}" -ne 0 ]; then
+			echo "::warning::Could not read the merge lease on ${open_rel_base} to release it for closed PR #${open_rel_pr}; the merge-train tick frees it."
+			return 0
+		fi
+		[ "${MERGE_LEASE_STATE:-}" = "held" ] || return 0
+		open_rel_rc=0
+		# Every holder row of the record (live or expired); a single-holder
+		# record is its one row, so this covers both record shapes.
+		open_rel_rows="${MERGE_LEASE_HOLDER_ALL_ROWS:-}"
+		if [ -z "$(_merge_lease_holder_row "${open_rel_pr}" "${open_rel_rows}")" ]; then
+			return 0
+		fi
+		open_rel_rows="$(_merge_lease_rows_without "${open_rel_pr}" "${open_rel_rows}")"
+		if [ -z "${open_rel_rows}" ]; then
+			_merge_lease_write "${open_rel_base}" released "${open_rel_pr}" "${MERGE_LEASE_HEAD:-}" "" || open_rel_rc=$?
+		else
+			_merge_lease_write_holders "${open_rel_base}" "${open_rel_rows}" || open_rel_rc=$?
+		fi
+		if [ "${open_rel_rc}" -eq 0 ]; then
+			_merge_lease_log "${open_rel_pr}" "${open_rel_base}" release released pr_closed
+			return 0
+		fi
+		[ "${open_rel_rc}" -eq 3 ] || break
+	done
+	echo "::warning::Could not release the merge lease on ${open_rel_base} for closed PR #${open_rel_pr}; the merge-train tick frees it."
+	return 0
+}
+
+# ---------------------------------------------------------------------------
 # Required-checks wait before enabling auto-merge (2026-10-09).
 #
 # `gh pr merge --auto` merges as soon as the base branch's required status
@@ -2651,9 +2817,20 @@ _pr_merge_resolve_final_ci_quick()
 # dispatch also passes sync_quick=true (reason delta_overlap); tests-sync-quick
 # then runs the delta suite. A failed check logs overlap_other or
 # approved_head_not_full_green and dispatches the full suite.
+# Pre-dispatch count (issue #10317, change 3): once the delta arm would pass
+# sync_quick=true, `ci_sync_quick.sh delta-count` (the same selector and cap
+# functions verify uses) counts the selection for the overlap paths in the
+# current checkout, bounded by `timeout 120` when available. Only a line
+# `CI_SYNC_QUICK mode=delta_count outcome=ok selected=<n> cap=<c>` with n > c
+# switches to the full suite at once (reason delta_selection_too_large,
+# sync_quick=false), instead of a quick run that would fail its verify step.
+# Anything else (an older script without delta-count, no repository root,
+# a selector failure, a timeout) dispatches the quick run as before, and the
+# tests-sync-quick verify step stays the authority.
 # API budget (§15): the merge-ref reads above, at most one runs read for the
 # sync-quick check (wiring or delta arm, never both), then _pr_ensure_final_ci's
-# own runs read, PR-files read and dispatch. Always returns 0.
+# own runs read, PR-files read and dispatch. The delta count makes no GitHub
+# call. Always returns 0.
 # Log: `MERGE_BASE_SYNC_FINAL_CI pr=<n> head=<sha> outcome=<word> reason=<token> sync_quick=true|false`.
 _pr_base_sync_dispatch_final_ci()
 {
@@ -2661,7 +2838,7 @@ _pr_base_sync_dispatch_final_ci()
 	local repo="${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}"
 	local sync_ci_attempts="${MERGE_BASE_SYNC_MERGE_REF_POLL_ATTEMPTS:-3}" sync_ci_sleep="${MERGE_BASE_SYNC_HEAD_POLL_SECONDS:-3}"
 	local sync_ci_i sync_ci_pull sync_ci_pull_head sync_ci_quick="false" sync_ci_verdict="" sync_ci_classifier sync_ci_reason="full_suite"
-	local sync_ci_delta_switch sync_ci_delta_probe=""
+	local sync_ci_delta_switch sync_ci_delta_probe="" sync_ci_delta_count=""
 	# Merge-lease Phase 4: whether this call dispatched (or found) a quick
 	# final-CI run for the update head; read by _pr_base_sync_inline_merge.
 	PR_BASE_SYNC_CI_QUICK="false"
@@ -2733,6 +2910,24 @@ _pr_base_sync_dispatch_final_ci()
 								if bash "${sync_ci_classifier}" full-ci-green "${repo}" "${pr_number}" "${sync_from_head}" "${REVIEW_FINAL_CI_WORKFLOW:-}"; then
 									sync_ci_quick="true"
 									sync_ci_reason="delta_overlap"
+									# Issue #10317: count before dispatching (see above).
+									if command -v timeout >/dev/null 2>&1; then
+										sync_ci_delta_count="$(printf '%s' "${PR_BASE_FRESHNESS_OVERLAP}" | tr ',' '\n' | timeout 120 bash "${sync_ci_classifier}" delta-count 2>/dev/null)" || true
+									else
+										sync_ci_delta_count="$(printf '%s' "${PR_BASE_FRESHNESS_OVERLAP}" | tr ',' '\n' | bash "${sync_ci_classifier}" delta-count 2>/dev/null)" || true
+									fi
+									sync_ci_delta_count="$(printf '%s\n' "${sync_ci_delta_count}" | grep -E '^CI_SYNC_QUICK mode=delta_count ' | tail -n1)" || sync_ci_delta_count=""
+									if [ -n "${sync_ci_delta_count}" ]; then
+										echo "${sync_ci_delta_count}"
+									else
+										# Older script, a timeout or a crash: keep the quick run, but say so.
+										echo "CI_SYNC_QUICK mode=delta_count outcome=fail reason=no_output"
+									fi
+									if [[ "${sync_ci_delta_count}" =~ ^CI_SYNC_QUICK\ mode=delta_count\ outcome=ok\ selected=([0-9]{1,6})\ cap=([0-9]{1,3})$ ]] \
+										&& [ "$((10#${BASH_REMATCH[1]}))" -gt "$((10#${BASH_REMATCH[2]}))" ]; then
+										sync_ci_quick="false"
+										sync_ci_reason="delta_selection_too_large"
+									fi
 								else
 									sync_ci_reason="approved_head_not_full_green"
 								fi
@@ -2791,14 +2986,20 @@ _pr_base_fresh_for_merge()
 			# branch. Any other PR waits without updating, so N approved PRs
 			# no longer each spend a CI run on a combined tree the next merge
 			# makes stale. A lease that cannot be read fails open (as before).
-			if ! _merge_lease_gate "${pr_number}" "${base_ref:-${PR_BASE_FRESHNESS_BASE_REF:-}}" "${PR_BASE_FRESHNESS_HEAD_SHA:-}" update; then
+			# Issue #10317: ready_first makes a fresh acquire wait for a green
+			# full final CI on this head first (_merge_lease_direct_ready).
+			if ! _merge_lease_gate "${pr_number}" "${base_ref:-${PR_BASE_FRESHNESS_BASE_REF:-}}" "${PR_BASE_FRESHNESS_HEAD_SHA:-}" update ready_first; then
 				PR_BASE_FRESHNESS_OUTCOME="lease_wait"
 				PR_BASE_FRESHNESS_LAST_REASON="merge_lease_${MERGE_LEASE_REASON:-held}"
 				if [ "${MERGE_LEASE_REASON:-}" = "source_issue_not_planned" ]; then
 					# Issue #10241 (G4): the gate unlabelled an orphan; no grant will come.
 					echo "  [merge-lease] PR #${pr_number}: its ai/issue-<n> source issue is closed as not planned, so the merge lease for ${base_ref:-${PR_BASE_FRESHNESS_BASE_REF:-the base}} is not granted to it; not updating the branch."
 				else
-					echo "  [merge-lease] PR #${pr_number}: the merge lease for ${base_ref:-${PR_BASE_FRESHNESS_BASE_REF:-the base}} is held by or queued for PR #${MERGE_LEASE_BLOCKER:-?}; not updating the branch. This PR is labelled ${MERGE_LEASE_WAIT_LABEL:-ai:merge-lease-wait} and is re-dispatched when the lease is granted to it."
+					if [ "${MERGE_LEASE_REASON:-}" = "final_ci_pending" ]; then
+						echo "  [merge-lease] PR #${pr_number}: waiting for its final CI on ${PR_BASE_FRESHNESS_HEAD_SHA:-this head} before taking the merge lease for ${base_ref:-${PR_BASE_FRESHNESS_BASE_REF:-the base}}; not updating the branch. This PR is labelled ${MERGE_LEASE_WAIT_LABEL:-ai:merge-lease-wait} and is re-dispatched when the lease is granted to it."
+					else
+						echo "  [merge-lease] PR #${pr_number}: the merge lease for ${base_ref:-${PR_BASE_FRESHNESS_BASE_REF:-the base}} is held by or queued for PR #${MERGE_LEASE_BLOCKER:-?}; not updating the branch. This PR is labelled ${MERGE_LEASE_WAIT_LABEL:-ai:merge-lease-wait} and is re-dispatched when the lease is granted to it."
+					fi
 				fi
 				return 1
 			fi
@@ -5512,6 +5713,106 @@ _merge_lease_pr_ready()
 	return 0
 }
 
+# _merge_lease_direct_ready <pr> <base> <head> [<pulls_json>]
+# Issue #10317 (Refs #10098): the ready-first rule on the path that takes a
+# free slot directly (_merge_lease_gate ... update ready_first, passed only by
+# _pr_base_fresh_for_merge's overlap branch). A PR whose head gate is green
+# but whose head has no `ci/final` success gets its full final CI dispatched
+# and waits without a slot, so the update head's final CI can then take the
+# delta / sync-quick arm instead of approved_head_not_full_green.
+# 0 = proceed (acquire as before), 1 = wait (MERGE_LEASE_REASON=final_ci_pending).
+# Inactive (0, no call): MERGE_LEASE_READY_GRANT_ENABLED off, an empty
+# REVIEW_FINAL_CI_WORKFLOW, an invalid PR / head / repo, or a head whose CI
+# wiring is not known to be current: the freshness side channel must be for
+# this head (PR_BASE_FRESHNESS_HEAD_SHA) and list the base-side paths
+# (PR_BASE_FRESHNESS_BASE_PATHS, not __truncated__) without
+# .github/workflows/<REVIEW_FINAL_CI_WORKFLOW>. A wiring-behind head cannot
+# get a valid `ci/final`, so it acquires and updates as before.
+# One `GET commits/<head>/statuses` read (no listing carries statuses; the
+# tick's read runs in another job). Fail-open: a failed read or a response
+# that is not an array proceeds. The newest ai-review/head-gate must be
+# `success` (any creator), else proceed (the tick's fail-open grant covers an
+# unconfirmed gate). Newest `ci/final`: success proceeds; pending, failure
+# and error wait without a dispatch (as _merge_lease_pr_ready treats them: a
+# red head goes back to review/autofix through the final-CI hand-back, and
+# holding the slot for it would run the full suite on the update head);
+# absent waits and calls _pr_ensure_final_ci once for a same-repo head (its
+# runs read dedupes repeat calls: outcome=exists). A head known to be on a
+# fork proceeds (acquires as before): nothing in the pipeline dispatches a
+# final CI for a fork head, so the wait could only end through the tick's
+# idle fallback. When the ensure call cannot start the run (fails,
+# outcome=dispatch_failed, which includes a fork head found by its own PR
+# read, or outcome=deferred for a wiring-behind head) the PR also proceeds
+# (fail-open). The ensure call runs with
+# PR_FINAL_CI_WIRING_NO_UPDATE=true, so it never re-enters the lease gate.
+# Sets MERGE_LEASE_FINAL_CI_STATE (empty when not checked).
+_merge_lease_direct_ready()
+{
+	local drd_pr="${1:-}" drd_head="${3:-}" drd_pulls="${4:-}"
+	local drd_repo="${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}" drd_wf="${REVIEW_FINAL_CI_WORKFLOW:-}"
+	local drd_statuses="" drd_states="" drd_gate="" drd_final="" drd_row="" drd_ref="" drd_head_repo=""
+	MERGE_LEASE_FINAL_CI_STATE=""
+	_merge_lease_ready_grant_enabled || return 0
+	[ -n "${drd_wf}" ] || return 0
+	[[ "${drd_wf}" =~ ^[A-Za-z0-9._-]+\.ya?ml$ ]] || return 0
+	[[ "${drd_pr}" =~ ^[1-9][0-9]*$ ]] || return 0
+	[[ "${drd_head}" =~ ^[0-9a-f]{40}$ ]] || return 0
+	[[ "${drd_repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] && [[ "${drd_repo}" != *..* ]] || return 0
+	[ "${PR_BASE_FRESHNESS_HEAD_SHA:-}" = "${drd_head}" ] || return 0
+	[ -n "${PR_BASE_FRESHNESS_BASE_PATHS:-}" ] && [ "${PR_BASE_FRESHNESS_BASE_PATHS}" != "__truncated__" ] || return 0
+	if printf '%s\n' "${PR_BASE_FRESHNESS_BASE_PATHS}" | grep -Fxq -- ".github/workflows/${drd_wf}"; then
+		return 0
+	fi
+	drd_statuses="$(gh_retry _safe_gh_jq "repos/${drd_repo}/commits/${drd_head}/statuses?per_page=100" 2>/dev/null)" || return 0
+	# Newest first, as the head-gate read of _merge_lease_pr_eligible.
+	drd_states="$(jq -r 'def newest($c): ([ .[] | select(type == "object" and .context == $c) ][0] // {}) | ((.state // "absent") | tostring | gsub("[^a-z]"; "")) | if . == "" then "absent" else . end;
+		if type == "array" then "\(newest("ai-review/head-gate")) \(newest("ci/final"))" else empty end' <<< "${drd_statuses}" 2>/dev/null | tail -n1)" || return 0
+	read -r drd_gate drd_final <<< "${drd_states}"
+	[ "${drd_gate}" = "success" ] || return 0
+	case "${drd_final}" in
+		absent|pending|failure|error) MERGE_LEASE_FINAL_CI_STATE="${drd_final}" ;;
+		success) MERGE_LEASE_FINAL_CI_STATE="${drd_final}"; return 0 ;;
+		*) return 0 ;;
+	esac
+	if [ "${drd_final}" = "absent" ]; then
+		drd_row="$(jq -r --argjson n "${drd_pr}" '[ .[]? | if type == "array" then .[] else . end | select(type == "object" and .number == $n) ][0]
+			| if . == null then "" else "\((.head.ref // "") | tostring | gsub(":"; "")):\((.head.repo.full_name // "") | tostring | gsub(":"; ""))" end' <<< "${drd_pulls:-[]}" 2>/dev/null | tail -n1)" || drd_row=""
+		if [ -n "${drd_row}" ]; then
+			# `:` is not valid in a ref or a repository name, and a non-blank
+			# IFS keeps an empty first field.
+			IFS=':' read -r drd_ref drd_head_repo <<< "${drd_row}"
+		fi
+		if [ -n "${drd_head_repo}" ] && [ "${drd_head_repo}" != "${drd_repo}" ]; then
+			echo "  [merge-lease] PR #${drd_pr}: the head branch is on a fork, where no final CI can be dispatched; taking the merge lease as before."
+			return 0
+		else
+			# Unknown head repo: an empty ref makes _pr_ensure_final_ci read the
+			# PR itself and refuse a fork head.
+			if [ -z "${drd_head_repo}" ]; then
+				drd_ref=""
+			elif [ -z "${drd_ref}" ]; then
+				drd_ref="${PR_CHECKS_HEAD_REF:-}"
+			fi
+			# Fail-open: a final CI that could not be started would never end
+			# the wait, so the PR acquires as before. `deferred`
+			# (ci_wiring_behind, the ensure call resolved a base the side
+			# channel did not cover) starts no run either, and a wiring-behind
+			# head cannot get a valid `ci/final`, so it also acquires and
+			# updates as before. `exists` with reason `failure` (a failed full
+			# run that never posted `ci/final`) is a red head and keeps
+			# waiting, as failure/error above; the final-CI sweep's base sync
+			# (scripts/review_final_ci_sweep.sh) and the tick's idle fallback
+			# are its backstops.
+			if ! PR_FINAL_CI_WIRING_NO_UPDATE=true _pr_ensure_final_ci "${drd_repo}" "${drd_pr}" "${drd_head}" "${drd_ref}" \
+				|| [ "${PR_FINAL_CI_OUTCOME:-}" = "dispatch_failed" ] || [ "${PR_FINAL_CI_OUTCOME:-}" = "deferred" ]; then
+				return 0
+			fi
+		fi
+	fi
+	MERGE_LEASE_REASON="final_ci_pending"
+	return 1
+}
+
 # _merge_lease_label_conflict_released <pr>: adds the conflict-released label
 # (ensure_label_exists first when label_helpers.sh is loaded). Returns the
 # label POST's exit code; a failure prints one ::warning:: line. The tick
@@ -5699,7 +6000,7 @@ _merge_lease_gate_multi_wait()
 	return 1
 }
 
-# _merge_lease_gate_multi <pr> <base> <head> update|merge <max_holders>
+# _merge_lease_gate_multi <pr> <base> <head> update|merge <max_holders> [ready_first]
 # Phase 5 (Refs #9781): _merge_lease_gate's decision when the record just
 # read has a live holder and MERGE_LEASE_MAX_HOLDERS > 1, or 2+ live holders.
 # 0 proceed, 1 wait (labelled, except a holder's merge-mode wait), 3 lost the compare-and-swap (the caller reads
@@ -5720,7 +6021,7 @@ _merge_lease_gate_multi_wait()
 #   as a holder. Unreadable files of the caller or a waiter count as `*`.
 _merge_lease_gate_multi()
 {
-	local gm_pr="$1" gm_base="$2" gm_head="$3" gm_mode="$4" gm_max="$5"
+	local gm_pr="$1" gm_base="$2" gm_head="$3" gm_mode="$4" gm_max="$5" gm_ready_first="${6:-}"
 	local gm_repo="${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}" gm_rows="${MERGE_LEASE_HOLDER_ROWS:-}"
 	local gm_count="${MERGE_LEASE_HOLDER_COUNT:-0}" gm_own_row gm_own_paths="" gm_own_read=0 gm_line gm_h gm_h_head gm_hpaths
 	local gm_soft="" gm_now gm_rc=0 gm_keep_acq gm_new_rows gm_pulls_json gm_first gm_excluded="" gm_cand_n=0 gm_cand_paths
@@ -5926,6 +6227,13 @@ _merge_lease_gate_multi()
 			return 1
 		done
 	fi
+	# Issue #10317: a fresh join with ready_first waits for its final CI
+	# (_merge_lease_direct_ready); a renewal above is never checked.
+	if [ "${gm_ready_first}" = "ready_first" ] && ! _merge_lease_direct_ready "${gm_pr}" "${gm_base}" "${gm_head}" "${gm_pulls_json:-}"; then
+		MERGE_LEASE_BLOCKER=""
+		_merge_lease_gate_multi_wait "${gm_pr}" "${gm_base}" update final_ci_pending -
+		return 1
+	fi
 	# Disjoint from every holder and first among the disjoint waiters: join.
 	_merge_lease_holder_paths_set "${gm_pr}" "${gm_own_paths}"
 	gm_new_rows="$(printf '%s\n%s\n' "${gm_rows}" "${gm_pr} ${gm_row_head} $((gm_now + gm_ttl)) ${gm_now} ${gm_now}" | sed '/^$/d')"
@@ -5956,7 +6264,11 @@ _merge_lease_gate_multi()
 	esac
 }
 
-# _merge_lease_gate <pr> <base> <head> update|merge
+# _merge_lease_gate <pr> <base> <head> update|merge [ready_first]
+# ready_first (issue #10317; update mode only, opt-in): a fresh acquire or
+# join first runs _merge_lease_direct_ready; a PR whose head has no `ci/final`
+# success yet waits labelled with MERGE_LEASE_REASON=final_ci_pending and
+# an empty MERGE_LEASE_BLOCKER. A renewal is never checked.
 # Returns 0 to proceed (MERGE_LEASE_OUTCOME acquired|renewed|free|no_overlap|
 # self|unavailable|disabled), 1 to wait (MERGE_LEASE_OUTCOME=wait,
 # MERGE_LEASE_REASON, MERGE_LEASE_BLOCKER = the PR waited on). A waiting PR is
@@ -5966,8 +6278,9 @@ _merge_lease_gate_multi()
 # because the tick never grants a holder; the review sweep retries it.
 _merge_lease_gate()
 {
-	local lease_pr="$1" lease_base="$2" lease_head="$3" lease_mode="$4"
+	local lease_pr="$1" lease_base="$2" lease_head="$3" lease_mode="$4" lease_ready_first="${5:-}"
 	local lease_repo="${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}"
+	[ "${lease_mode}" = "update" ] || lease_ready_first=""
 	local lease_rc=0 lease_own_paths="" lease_pulls_json="" lease_first="" lease_attempt lease_was_waiting=0
 	local lease_max_holders=1 lease_multi_rc=0
 	MERGE_LEASE_OUTCOME=""
@@ -6003,7 +6316,7 @@ _merge_lease_gate()
 		if [ "${lease_rc}" -eq 0 ] && [ "${MERGE_LEASE_HOLDER_COUNT:-0}" -ge 1 ] \
 			&& { [ "${lease_max_holders}" -gt 1 ] || [ "${MERGE_LEASE_HOLDER_COUNT:-0}" -gt 1 ]; }; then
 			lease_multi_rc=0
-			_merge_lease_gate_multi "${lease_pr}" "${lease_base}" "${lease_head}" "${lease_mode}" "${lease_max_holders}" || lease_multi_rc=$?
+			_merge_lease_gate_multi "${lease_pr}" "${lease_base}" "${lease_head}" "${lease_mode}" "${lease_max_holders}" "${lease_ready_first}" || lease_multi_rc=$?
 			[ "${lease_multi_rc}" -eq 3 ] && continue
 			return "${lease_multi_rc}"
 		fi
@@ -6105,6 +6418,19 @@ _merge_lease_gate()
 				_merge_lease_metric proceed "${lease_base}" "${lease_pr}" update max_hold_reached "$(_merge_lease_metric_hold_seconds "${lease_keep_acquired}" 2>/dev/null)" || true
 				return 0
 			fi
+		fi
+		# Issue #10317: ready-first on a fresh direct acquire. Our own record
+		# (held, live or past expiry) is a renewal and is never checked.
+		if [ "${lease_ready_first}" = "ready_first" ] \
+			&& ! { [ "${lease_rc}" -eq 0 ] && [ "${MERGE_LEASE_PR:-}" = "${lease_pr}" ] && [ "${MERGE_LEASE_STATE:-}" = "held" ]; } \
+			&& ! _merge_lease_direct_ready "${lease_pr}" "${lease_base}" "${lease_head}" "${lease_pulls_json}"; then
+			MERGE_LEASE_BLOCKER=""
+			MERGE_LEASE_OUTCOME="wait"
+			MERGE_LEASE_REASON="final_ci_pending"
+			_merge_lease_log "${lease_pr}" "${lease_base}" update wait final_ci_pending
+			_merge_lease_metric wait "${lease_base}" "${lease_pr}" update final_ci_pending || true
+			_merge_lease_label_wait "${lease_pr}"
+			return 1
 		fi
 		[ -n "${lease_own_paths}" ] || lease_own_paths="$(_merge_lease_pr_paths "${lease_pr}" 2>/dev/null || true)"
 		lease_rc=0
