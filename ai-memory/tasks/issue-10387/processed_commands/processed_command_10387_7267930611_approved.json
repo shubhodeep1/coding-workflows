@@ -5,13 +5,36 @@
   "entry_id": "processed_command_10387_7267930611_approved",
   "issue_number": 10387,
   "metadata": {
+    "branch": "ai/issue-10387",
+    "changed_files": [
+      ".github/workflows/review_autofix.yml",
+      "README.md",
+      "agents.d/10387-resolver-combined-provenance.md",
+      "changelog.d/10387-resolver-combined-provenance.md",
+      "prompts/conflict-resolver-retry-provenance-prelude.txt",
+      "scripts/review_autofix_step_evaluate_gate.sh",
+      "scripts/review_conflict_resolve.sh",
+      "scripts/workflow_failure_heal.py",
+      "tests/test_conflict_ai_asset_take_base.py",
+      "tests/test_conflict_manifest_union_contract.py",
+      "tests/test_merge_resolve_delta_review.py",
+      "tests/test_review_conflict_resolve_provenance.py",
+      "tests/test_review_conflict_resolve_provenance_park.py",
+      "tests/test_review_conflict_resolve_sandbox_only.py",
+      "tests/test_workflow_failure_heal.py"
+    ],
+    "issue_number": 10387,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/10387",
+    "pr_number": 10397,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/10397",
+    "run_attempt": "1",
+    "run_id": "46347342284",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/46347342284"
   },
   "run_attempt": 1,
   "run_id": "46347342284",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-11-30T03:33:52Z",
+  "status": "completed",
+  "timestamp": "2026-11-30T04:49:57Z",
   "workflow": "implement"
 }
