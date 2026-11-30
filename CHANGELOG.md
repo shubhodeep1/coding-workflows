@@ -686,6 +686,19 @@ Until now such an issue waited for a human forever, because a counterfactual hol
 
 Refs #8808.
 
+- **Orchestrator state readers accept zlib-compressed state chains, and a new `ORCH_STATE_COMPRESS` variable lets the writer compress them.** The writer stays off by default in this release.
+
+A large project's state is split across many tracking-issue comments: tracking issue #8291 writes a 472 KB state as 12 `ORCHESTRATOR_STATE_V2` parts, 442 KB of it the regex lists in `merged_issue_fingerprints`. `scripts/orchestrate_state_v2.py` can now compress the state before base64, which packs the same state into 2 parts. `extract` and `prune-plan` read compressed and uncompressed chains, with an 8 MiB limit on inflated output. The comment header, closer and manifest hash are unchanged.
+
+| The numbers that matter | Value |
+| --- | --- |
+| #8291 state, uncompressed | 472 KB, 12 comment parts per write |
+| #8291 state, compressed | 84 KB zlib, 112 KB base64, 2 comment parts per write |
+| New repository variable | `ORCH_STATE_COMPRESS`, default `false` |
+| Inflated-output limit | 8 MiB |
+
+What this means for operators: nothing changes until `ORCH_STATE_COMPRESS` is `true`. Do not set it before every consumer repository has synced a `stable` release with this reader, because an older reader that meets a compressed chain finds no valid state and rebuilds the tracking state. A later release turns it on by default once that has happened.
+
 ### For contributors
 
 The signer is embedded in `scripts/gh_helpers.sh` and written to `RUNNER_TEMP` on activation, so it travels wherever the helpers are staged. `tests/test_comment_signature.py` fails when the embedded copy and `scripts/comment_signature.py` differ. Inside Actions the first activation adds the shim to `GITHUB_PATH`, so later steps and Python scripts run from a step go through it. `tests/conftest.py` strips the signing variables for the test session. Comment calls made with `curl` and steps before the first `gh_helpers.sh` source in a job keep the PAT.
@@ -4784,6 +4797,24 @@ The weekly and per-branch security audit (`.github/workflows/security-audit.yml`
 | Extra API calls | security audit: none; budget watch: one closed-issue listing, only when a finding below 90% has no open issue |
 
 What this means for operators: one open security follow-up per defect and branch, in place of a new issue on each audit cycle. Consumer repositories get the security-audit change on their next `@stable` sync. A CI job that hovers around 75% of its timeout produces one issue per week at most, and a job that is really about to time out still gets one at once.
+
+- **The release gate's alt-model job now says why it timed out.** In release gate run 45567683554 the alt-model wait in `.github/workflows/test-and-mark-stable.yml` ran out with the smoke issue still awaiting approval, and the capture step reported every phase run as "not found". That step listed the reusable `clarify.yml`, `plan.yml` and `implement.yml`, which have no runs of their own in this repository (the work runs under `internal-*.yml`). When that lookup misses, the capture step now reads the repository's run list once (at most 3 pages of 100, newer than the smoke issue, and only when the issue's creation time is known) and picks the clarify, plan and implement runs whose title is this run's smoke issue. A timed-out wait now logs the state of each implement run for the issue (queued, skipped, or none found) before the same error and exit code. When a later page of the run list cannot be read, both steps say the read was partial and how many runs it covered. The orphan-workflows job's child that sat queued with no runner is treated as runner starvation: no watch window was lengthened (#9532). Refs #10303.
+
+  For contributors: the diagnosis, the run-list read and the title match live in `scripts/test_and_mark_stable_alt_model_runs.sh`, which the wait and capture steps source from the job's checkout (a missing file skips them), so the workflow stays under its 430,000-byte ceiling. `tests/test_test_and_mark_stable_alt_model_phase_diagnostics.py` runs the three steps against fakes and pins the unchanged deadline and watch timeouts.
+
+- **The `stable` release gate no longer runs out of time in its unit tests.** Release gate run 45567683554 was cancelled at exactly 90 minutes while `validate-scripts` was still running "Unit tests", and three such failures left `stable` unreleasable. On `stable`, `.github/workflows/test-and-mark-stable.yml` now gives `validate-scripts` 135 minutes (was 90), the three orphan-workflows dispatch steps 119, 37 and 67 minutes (were 95, 18 and 45) with their job at 240 minutes (was 165), and `e2e-alt-model-test` 110 minutes (was 90). The in-step watch windows are unchanged. Refs #10303.
+
+  For contributors: `tests/test_ci_poll_test_sharding.py` now requires at least 135 minutes for the `test-and-mark-stable` `validate-scripts` job, and `tests/test_validation_refresh_workflow_contract.py` pins the new step and job values.
+
+- **Implement runs stay inside an issue's `files_touched` list.** The implement prompt the workflow sends used to tell the editor to update every test listed under the advisory "Expected files" section, and it said nothing about the issue's `files_touched` list. An editor that followed it could change a test outside that list, and the commit-time scope guard then refused the commit and marked the issue `ai:scope-blocked`. The prompt now says to stay inside `files_touched` plus the issue's own `changelog.d/` and `agents.d/` fragments, to update only the listed tests inside that scope, and to report an out-of-scope test in the summary instead of editing it. On a workflow heal issue it names the verified `ai:workflow-heal-scope:v1` marker's `paths=` list as the scope, which is the list the heal-route scope guard checks. The scope guard is unchanged.
+
+  For contributors: `tests/test_implement_inline_prompt_files_touched_scope.py` pins the new wording in the inline prompt in `.github/workflows/implement.yml`.
+
+- **Implement now waits out a GitHub rate limit when it reads the issue comments.** The `Fetch issue comments` step of `implement.yml` reads the comments through the `gh_api_retry` helper, which waits for the rate-limit reset GitHub reports (up to `GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS`, 600 s by default). Before, the step retried five times with short fixed sleeps, about 30 seconds in total, and failed the whole implement run when the shared `GH_PAT` quota was exhausted for longer (consumer run 44848177993 failed with a reset 553 s away).
+
+The step's own five attempts are kept, because the approval comment can take a moment to appear. The retry helper's `GH_API_RETRY` lines now reach the job log instead of being discarded. When no read succeeded, the step first prints `::error::Unable to read issue comments (GitHub API unavailable or rate-limited).`, so a failed read is no longer reported only as a missing approval comment; the existing `Unable to fetch triggering approval comment from issue comments.` line is unchanged.
+
+Refs #9858.
 
 ### For contributors
 
