@@ -1771,7 +1771,9 @@ def test_attempt_logs_name_the_running_engine(path: str, engine_var: str, name_v
 
 
 def _implement_engine_display_name_function() -> str:
-	text = (REPO_ROOT / ".github/workflows/implement.yml").read_text(encoding="utf-8")
+	# The editor step body lives in scripts/implement_step_run_codex_implementation.sh (#10409).
+	from review_autofix_step_scripts import expanded_implement_text
+	text = expanded_implement_text()
 	match = re.search(r"(?ms)^(\s*)implement_engine_display_name\(\)\n\1\{\n.*?^\1\}\n", text)
 	assert match, "implement.yml must define implement_engine_display_name()"
 	return textwrap.dedent(match.group(0))
@@ -1801,7 +1803,9 @@ def test_implement_engine_display_name_follows_the_fallback_marker(tmp_path: Pat
 
 
 def test_implement_attempt_logs_and_diagnostics_use_the_engine_name() -> None:
-	text = (REPO_ROOT / ".github/workflows/implement.yml").read_text(encoding="utf-8")
+	# The editor step body lives in scripts/implement_step_run_codex_implementation.sh (#10409).
+	from review_autofix_step_scripts import expanded_implement_text
+	text = expanded_implement_text()
 	assert 'echo "Codex implement attempt' not in text
 	assert 'echo "${implement_engine_name} implement attempt ${attempt}/${max_attempts}..."' in text
 	assert 'diag_reason="Codex ' not in text
