@@ -313,7 +313,12 @@ def test_false_heredoc_opener_closed_by_real_heredoc_is_rejected(tmp_path: Path)
 	"""A `<<EOF` in arithmetic or quotes opens no heredoc, even when a later real one closes on EOF."""
 	real = "cat <<EOF\nhello\nEOF\n"
 	dup = "one() {\n\techo theirs\n}\n"
-	for label, opener in (("arith", "EOF=0\nx=$((1<<EOF))\n"), ("quoted", "grep -q '<<EOF' f || true\n")):
+	for label, opener in (
+		("arith", "EOF=0\nx=$((1<<EOF))\n"),
+		("quoted", "grep -q '<<EOF' f || true\n"),
+		("comment_after_operator", "true;# <<EOF\n"),
+		("comment_after_and", "true&&# <<EOF\n"),
+	):
 		repo, work = _setup(tmp_path / label)
 		_merge(repo, "scripts/x.sh", base=SH_BASE, ours=SH_OURS, theirs=SH_THEIRS)
 		resolved = SH_OURS + opener + dup + real
@@ -370,6 +375,26 @@ def test_overload_and_register_functions_pass(tmp_path: Path) -> None:
 	)
 	result = _check(repo, work, "n.py", resolved)
 	assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_aliased_singledispatch_and_overload_pass(tmp_path: Path) -> None:
+	repo, work = _setup(tmp_path)
+	_merge(repo, "n.py", base=PY_BASE, ours=PY_OURS, theirs=PY_THEIRS)
+	resolved = (
+		"import typing as t\nfrom functools import singledispatch as dispatch\n"
+		"from typing import overload as ov\n\n\n"
+		"@dispatch\ndef convert(x):\n\treturn x\n\n\n"
+		"@convert.register\ndef _(x: int):\n\treturn 1\n\n\n"
+		"@convert.register\ndef _(x: str):\n\treturn 2\n\n\n"
+		"render = dispatch(convert)\n\n\n"
+		"@render.register\ndef _(x: bytes):\n\treturn 3\n\n\n"
+		"@t.overload\ndef k(x: int) -> int: ...\n\n\n"
+		"@ov\ndef k(x: str) -> str: ...\n\n\n"
+		"def k(x):\n\treturn x\n"
+	)
+	result = _check(repo, work, "n.py", resolved)
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert "check_resolver_diff: OK" in result.stdout
 
 
 def test_clean_resolution_output_unchanged(tmp_path: Path) -> None:

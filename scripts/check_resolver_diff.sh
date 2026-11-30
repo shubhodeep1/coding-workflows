@@ -237,14 +237,16 @@ HEREDOC_START = re.compile(
 # One left-to-right pass over a line: a heredoc opener (groups 1-4), or a span
 # that cannot open one and is consumed whole (escaped character, quoted
 # string, `$(( ))` / `(( ))` arithmetic, trailing comment), so a `<<WORD`
-# inside `grep '<<EOF' f` or `$((1<<EOF))` queues no delimiter.
+# inside `grep '<<EOF' f` or `$((1<<EOF))` queues no delimiter.  A comment
+# starts at a `#` after line start, a blank or a control-operator character
+# (`;`, `&`, `|`, `(`, `)`), as in `true;# <<EOF`.
 SH_TOKEN = re.compile(
 	HEREDOC_START.pattern
 	+ r"|\\."
 	+ r"|'[^']*'"
 	+ r"|\"(?:[^\"\\]|\\.)*\""
 	+ r"|\$?\(\((?:[^()]|\([^()]*\))*\)\)"
-	+ r"|(?<![^ \t])#.*"
+	+ r"|(?<![^ \t;&|()])#.*"
 )
 
 
@@ -280,10 +282,25 @@ def sh_names(text, resolved):
 	return names
 
 
-def is_singledispatch(expr):
+def import_aliases(tree, modules, name):
+	"""Local names bound to `<module>.<name>` by top-level imports: `name`
+	itself plus `from <module> import <name> as x` aliases, and the module
+	names plus `import <module> as m` aliases."""
+	names = {name}
+	mods = set(modules)
+	for node in tree.body:
+		if isinstance(node, ast.ImportFrom) and node.module in modules:
+			names.update(alias.asname or alias.name for alias in node.names if alias.name == name)
+		elif isinstance(node, ast.Import):
+			mods.update(alias.asname for alias in node.names if alias.name in modules and alias.asname)
+	return names, mods
+
+
+def is_singledispatch(expr, local=("singledispatch",)):
 	target = expr.func if isinstance(expr, ast.Call) else expr
-	ident = target.attr if isinstance(target, ast.Attribute) else getattr(target, "id", None)
-	return ident == "singledispatch"
+	if isinstance(target, ast.Attribute):
+		return target.attr == "singledispatch"
+	return getattr(target, "id", None) in local
 
 
 def dispatchers(tree):
@@ -293,26 +310,29 @@ def dispatchers(tree):
 	`atexit`) are not included, so `@atexit.register` duplicates still count.
 	"""
 	names = set()
+	local, _ = import_aliases(tree, ("functools",), "singledispatch")
 	for node in tree.body:
 		if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-			if any(map(is_singledispatch, node.decorator_list)):
+			if any(is_singledispatch(deco, local) for deco in node.decorator_list):
 				names.add(node.name)
-		elif isinstance(node, ast.Assign) and isinstance(node.value, ast.Call) and is_singledispatch(node.value):
+		elif isinstance(node, ast.Assign) and isinstance(node.value, ast.Call) and is_singledispatch(node.value, local):
 			names.update(t.id for t in node.targets if isinstance(t, ast.Name))
 		elif isinstance(node, ast.ImportFrom):
 			names.update(alias.asname or alias.name for alias in node.names)
 	return names
 
 
-def repeatable(node, dispatch):
-	"""`@overload` / `@typing.overload` stubs and singledispatch `@<f>.register`
-	functions repeat a name on purpose; other registrars do not."""
+def repeatable(node, dispatch, overloads=(("overload",), ("typing", "typing_extensions"))):
+	"""`@overload` / `@typing.overload` stubs (including import aliases such as
+	`@t.overload` or `@ov`) and singledispatch `@<f>.register` functions repeat
+	a name on purpose; other registrars do not."""
+	overload_names, overload_mods = overloads
 	for deco in node.decorator_list:
 		target = deco.func if isinstance(deco, ast.Call) else deco
-		if isinstance(target, ast.Name) and target.id == "overload":
+		if isinstance(target, ast.Name) and target.id in overload_names:
 			return True
 		if isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name):
-			if target.attr == "overload" and target.value.id in ("typing", "typing_extensions"):
+			if target.attr == "overload" and target.value.id in overload_mods:
 				return True
 			if target.attr == "register" and target.value.id in dispatch:
 				return True
@@ -327,11 +347,12 @@ def counts(mode, path, resolved=False):
 	if mode == "py":
 		tree = ast.parse(data, filename=path)
 		dispatch = dispatchers(tree)
+		overloads = import_aliases(tree, ("typing", "typing_extensions"), "overload")
 		names = [
 			node.name
 			for node in tree.body
 			if isinstance(node, ast.ClassDef)
-			or (isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and not repeatable(node, dispatch))
+			or (isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and not repeatable(node, dispatch, overloads))
 		]
 	else:
 		names = sh_names(data.decode("utf-8", errors="replace"), resolved)
