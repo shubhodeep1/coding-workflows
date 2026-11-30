@@ -2162,7 +2162,8 @@ jobs:
           PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_autofix_sweep_zombie_reaper.py
 
       # `Promote cycle and blocked-verdict unit tests` moved to orchestrate-poll
-      # group 1 in #10355; its history comment moved with it.
+      # group 0 in #10355 (group 1 first; that leg was cancelled); its history
+      # comment moved with it.
 
   tests-release-and-log-analysis:
     # Unit and contract tests, a contiguous slice of the old `lint` job's
@@ -4360,11 +4361,16 @@ jobs:
       # #10320's check-failure triage step. It now runs in group 0, which
       # pins only the 11-test fast-fail subset and #10301's validation
       # self-test step besides its slice (the lightest pinned load, an
-      # estimate). If budget-watch flags orchestrate-poll (0), rebalance from
-      # its step timings. The /tmp/promote_cycle_* paths do not collide with
-      # any group-0 step. Name unchanged; the group guard was added, and the
-      # body prints its elapsed seconds (the #10071 trap) so the next pick can
-      # read them. The history below is kept.
+      # estimate). Group 0's last recorded totals, 27m26s (run 46015617074)
+      # and 27m05s (run 46162139761), predate #10261's move of three steps to
+      # group 2 (#10273 changed nothing for that reason); its total since
+      # #10261 and #10301 is unmeasured (it passed in run 46347038835), so
+      # its headroom with this step is unproven. If budget-watch flags
+      # orchestrate-poll (0), rebalance from its step timings. The
+      # /tmp/promote_cycle_* paths do not collide with any group-0 step. Name
+      # unchanged; the group guard was added, and the body prints its elapsed
+      # seconds (the #10071 trap) so the next pick can read them. The history
+      # below is kept.
       # Moved from tests-release-and-log-analysis, which took 15m14s of its 20
       # minutes on main (run 40750326439, budget-watch issue #8278). The pick is
       # an estimate: only 11 of the job's 25 test steps could run in the
