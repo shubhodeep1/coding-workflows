@@ -16,6 +16,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from agents_doc import agents_text as _agents_text_with_fragments  # noqa: E402
+from review_autofix_step_scripts import expanded_test_and_mark_stable_text  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 POLLER = REPO_ROOT / "scripts" / "orchestrate_poll_process.sh"
@@ -33,7 +34,10 @@ def _function_body(text: str, name: str) -> str:
 
 def _step_run(path: Path, needle: str) -> str:
     yaml = pytest.importorskip("yaml")
-    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    # test-and-mark-stable.yml sources the Phase 3c bait-injection body from
+    # scripts/stable_e2e_step_inject_bait.sh (#10410); read it inlined.
+    text = expanded_test_and_mark_stable_text() if path == STABLE_YML else path.read_text(encoding="utf-8")
+    data = yaml.safe_load(text)
     runs = []
     for job in (data.get("jobs") or {}).values():
         for step in job.get("steps") or []:
