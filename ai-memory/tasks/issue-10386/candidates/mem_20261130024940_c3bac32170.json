@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1. When the new host-side check finds that an editor edit to a `workflow-templates/.claude/**` file would leave a twin pair different, what should happen? This applies only where the pair was identical at the reviewed head and the pull request changes the live twin.\nChoices:\nA. Withhold that edit. Restore the template file to the reviewed head, keep the editor's other edits, and report the finding as unreachable through the existing `review_editor_sandbox_path_excluded` route, so the fix-up is ordered in the same round. Model-written content never reaches a live `.claude/` file. (RECOMMENDED)\nB. Copy the edited template onto the live twin on the host, outside the sandbox, in the same commit. The pair stays identical by construction, but a model-written edit reaches a live `.claude/hooks/` file, which the sandbox rule exists to prevent.\nC. Do both, depending on the path: copy (B) for twins outside `.claude/hooks/`, such as commands and docs, and withhold (A) for `.claude/hooks/**` and `.claude/settings*.json`.\n**Note:** C adds a per-path allowlist. That edges toward changing the sandbox policy, which the issue puts out of scope. If you choose it, say which paths may be copied.",
+  "fingerprint": "7be05040d7efbd3f22708df11ef961850700620d4e9c1fbea6ebd7d7f301c841",
+  "lineage": {
+    "issue_number": 10386,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "46341278564",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46341278564",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261130024940_c3bac32170",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10386,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "46341278564"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #10386 needs clarification",
+  "timestamps": {
+    "created_at": "2026-11-30T02:49:40Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
