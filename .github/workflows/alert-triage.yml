@@ -10,6 +10,10 @@ name: Alert Triage
 #   already tracked       -> ledger occurrence
 #   healable              -> repository_dispatch workflow-failure-heal, kind alert_triage
 #   pipeline_blocked      -> alert-self-fix.yml (only with ALERT_TRIAGE_SELF_FIX_ENABLED=true)
+#   release_regression    -> rollback-stable.yml (fleet lead; ALERT_TRIAGE_AUTO_ROLLBACK_ENABLED=true,
+#                            24-hour cap, no active stable hold)
+#   fleet_environmental   -> alert-self-fix.yml with stable_hotfix=true (fleet lead;
+#                            ALERT_TRIAGE_STABLE_HOTFIX_ENABLED=true) + one fleet-outage notice
 #   unsure / failures     -> done marker + one direct Telegram escalation
 #
 # All logic lives in scripts/alert_triage.py (deterministic) and
@@ -64,6 +68,11 @@ env:
   ALERT_TRIAGE_HEAL_STALL_HOURS: ${{ vars.ALERT_TRIAGE_HEAL_STALL_HOURS || '6' }}
   ALERT_TRIAGE_ISSUE_ESCALATE_HOURS: ${{ vars.ALERT_TRIAGE_ISSUE_ESCALATE_HOURS || '24' }}
   ALERT_TRIAGE_PR_ESCALATE_HOURS: ${{ vars.ALERT_TRIAGE_PR_ESCALATE_HOURS || '6' }}
+  # Phase 6 fleet routes (both switches default off).
+  ALERT_TRIAGE_AUTO_ROLLBACK_ENABLED: ${{ vars.ALERT_TRIAGE_AUTO_ROLLBACK_ENABLED || 'false' }}
+  ALERT_TRIAGE_STABLE_HOTFIX_ENABLED: ${{ vars.ALERT_TRIAGE_STABLE_HOTFIX_ENABLED || 'false' }}
+  ALERT_TRIAGE_FLEET_MIN_REPOS: ${{ vars.ALERT_TRIAGE_FLEET_MIN_REPOS || '3' }}
+  ALERT_TRIAGE_FLEET_WINDOW_MINUTES: ${{ vars.ALERT_TRIAGE_FLEET_WINDOW_MINUTES || '120' }}
 
 jobs:
   triage:
@@ -160,3 +169,14 @@ jobs:
           TG_ADMIN_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID }}
           ALERT_TRIAGE_DEFAULT_BRANCH: ${{ github.event.repository.default_branch || 'main' }}
         run: bash scripts/alert_triage_route.sh route
+
+      # Phase 6 stable hotfix lane, advanced once an hour (no polling loop);
+      # a no-op unless ALERT_TRIAGE_STABLE_HOTFIX_ENABLED is 'true'.
+      - name: Stable hotfix scan
+        if: steps.inbox.outputs.present == 'true' && steps.prepare.outcome == 'success'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}
+          TG_ADMIN_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID }}
+          ALERT_TRIAGE_DEFAULT_BRANCH: ${{ github.event.repository.default_branch || 'main' }}
+        run: bash scripts/alert_triage_route.sh hotfix-scan
