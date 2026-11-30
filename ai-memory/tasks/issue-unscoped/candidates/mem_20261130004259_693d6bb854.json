@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_findings_record.py:736-755 | severity=medium | confidence=5\n  flagged_by: [google_gemini-3_1-flash-lite]\n  PROBLEM: The non-folded issue counting logic (`issues_count`, `empty_count`, `unmatched_count`) is placed inside `duplicate_target`, so it runs on every iteration.\n  WHY: The reviewer says this makes per-issue processing O(N^2) and gives wrong counts, because `folded` and `has_unmatched` are not final until the fold loop completes. Severity was not stated by the source. Reviewers minimax_minimax-m3 and z-ai_glm-5_3-flash dispute the finding, saying the block sits at function level after the fold pass and runs once.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- scripts/review_findings_record.py:736-755 | confidence=5\n  PROBLEM: The non-folded issue counting logic (`issues_count`, `empty_count`, `unmatched_count`) is placed inside `duplicate_target`.\n  WHY: Because `duplicate_target` is called iteratively, the counting runs in every iteration (O(N^2)) and the counts are wrong, since the `folded` set and `has_unmatched` state are not final until the fold loop completes. The counting should run once after the folding loop.\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "fa7a1a0318e85eb82b320875acc931cb048aa2f2757389e4d46bedcffe022068",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10380,
+    "run_id": "46326087421",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46326087421",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261130004259_693d6bb854",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10380,
+    "run_id": "46326087421"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-11-30T00:42:59Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
