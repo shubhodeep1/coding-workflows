@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":10386,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/10386\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/10395\",\"pr_number\":10395,\"branch\":\"ai/issue-10386\",\"run_id\":\"46346491937\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/46346491937\",\"changed_files\":[\".github/workflows/review_autofix.yml\",\"README.md\",\"agents.d/10386-review-claude-twin-parity-guard.md\",\"changelog.d/10386-review-claude-twin-parity-guard.md\",\"scripts/review_autofix_step_editor_uncommitted_changes.sh\",\"scripts/review_autofix_step_post_editor_summary.sh\",\"scripts/review_commit_changes.sh\",\"scripts/stage_workflow_support.sh\",\"scripts/sync_claude_live_copies.py\",\"tests/test_claude_template_live_parity.py\",\"tests/test_review_autofix_clean_same_head_gate.py\",\"tests/test_review_claude_twin_parity_guard.py\",\"tests/test_review_editor_sandbox_excluded_escalation.py\"]}",
+  "fingerprint": "e93f649b47b63cb04f5b15cbad9304645de5377d3517e34baee0f65195eaf45c",
+  "lineage": {
+    "issue_number": 10386,
+    "parent_ids": [],
+    "pr_number": 10395,
+    "run_id": "46346491937",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46346491937",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/10395"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261130042920_f5bca0e72b",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10386,
+    "level": "run",
+    "pr_number": 10395,
+    "run_id": "46346491937"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #10386: https://github.com/shubhodeep1/coding-workflows/pull/10395",
+  "timestamps": {
+    "created_at": "2026-11-30T04:29:20Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
