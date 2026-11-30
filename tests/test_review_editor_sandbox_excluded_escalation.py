@@ -409,3 +409,80 @@ def test_finding_that_does_not_name_gitleaksignore_logs_nothing(tmp_path: Path) 
 	assert _suggestion_lines(result.stdout) == []
 	assert "```text" not in body
 	assert _escalation_lines(result.stdout) == [f"AUTOFIX_SANDBOX_EXCLUDED_ESCALATION pr=8250 head={head} findings=1 outcome=marker"]
+
+
+# Issue #10386: the commit step withheld a template edit whose live .claude/
+# twin the sandbox cannot follow. The summary lists it and ends with the
+# review_editor_sandbox_path_excluded marker on the head the next dispatch
+# reviews, so the cap orders the fix-up in the same round.
+TWIN_TEMPLATE = "workflow-templates/.claude/hooks/prepush_affected_tests.py"
+TWIN_WITHHELD_LINE = "- none (edits withheld for safety: claude_twin_parity)\n"
+
+
+def _twin_lines(output: str) -> list[str]:
+	return [line for line in output.splitlines() if line.startswith("REVIEW_CLAUDE_TWIN_PARITY ")]
+
+
+def _run_twin(tmp_path: Path, summary: str, *, committed: str, extra_env: dict[str, str]) -> tuple[subprocess.CompletedProcess[str], str, str]:
+	runtime_dir = tmp_path / "runtime"
+	runtime_dir.mkdir(exist_ok=True)
+	(runtime_dir / "review_claude_twin_withheld.txt").write_text(TWIN_TEMPLATE + "\n", encoding="utf-8")
+	return _run_step(tmp_path, summary, committed=committed, extra_env={"REVIEW_CLAUDE_TWIN_WITHHELD_COUNT": "1", **extra_env})
+
+
+def test_twin_withheld_with_other_edits_marks_the_committed_head(tmp_path: Path) -> None:
+	summary = _summary(status="edited", changes="- updated README.md and the hook template")
+	result, body, _ = _run_twin(tmp_path, summary, committed="- README.md\n", extra_env={"DID_COMMIT": "true", "REVIEW_CLAUDE_TWIN_COMMITTED_HEAD": OTHER_HEAD})
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert "Withheld template edits (live twin cannot follow from the review sandbox):" in body
+	assert f"- `{TWIN_TEMPLATE}` → `.claude/hooks/prepush_affected_tests.py`" in body
+	last_line = body.rstrip().splitlines()[-1]
+	assert last_line.startswith("<!-- review-autofix-failure:v1 ") and f"head={OTHER_HEAD}" in last_line and f"reason={REASON}" in last_line
+	assert body.count("review-autofix-failure:v1") == 1
+	assert "review-autofix-clean:v1" not in body
+	assert _twin_lines(result.stdout) == [f"REVIEW_CLAUDE_TWIN_PARITY phase=summary pr=8250 head={OTHER_HEAD} withheld=1 outcome=marker"]
+	counted = _count(tmp_path, body, OTHER_HEAD)
+	assert counted["count"] == "1" and counted["reason"] == REASON and counted["non_retryable"] == "true"
+
+
+def test_twin_withheld_with_nothing_committed_marks_the_reviewed_head(tmp_path: Path) -> None:
+	summary = _summary(status="edited", changes="- updated the hook template")
+	result, body, _ = _run_twin(tmp_path, summary, committed=TWIN_WITHHELD_LINE, extra_env={})
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert f"- `{TWIN_TEMPLATE}`" in body
+	last_line = body.rstrip().splitlines()[-1]
+	assert f"head={HEAD}" in last_line and f"reason={REASON}" in last_line
+	assert _twin_lines(result.stdout) == [f"REVIEW_CLAUDE_TWIN_PARITY phase=summary pr=8250 head={HEAD} withheld=1 outcome=marker"]
+	counted = _count(tmp_path, body, HEAD)
+	assert counted["non_retryable"] == "true"
+
+
+def test_twin_withheld_beside_8321_marker_writes_one_marker(tmp_path: Path) -> None:
+	summary = _summary(ignored="- .claude/docs/s25-x.md needs an edit — sandbox-excluded path")
+	result, body, _ = _run_twin(tmp_path, summary, committed=TWIN_WITHHELD_LINE, extra_env={})
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert body.count("review-autofix-failure:v1") == 1
+	assert "review-autofix-clean:v1" not in body
+	assert f"- `{TWIN_TEMPLATE}`" in body
+	assert _twin_lines(result.stdout) == [f"REVIEW_CLAUDE_TWIN_PARITY phase=summary pr=8250 head={HEAD} withheld=1 outcome=already_marked"]
+
+
+def test_twin_withheld_without_helper_still_lists_paths(tmp_path: Path) -> None:
+	runtime_dir = tmp_path / "runtime"
+	runtime_dir.mkdir(exist_ok=True)
+	(runtime_dir / "review_claude_twin_withheld.txt").write_text(TWIN_TEMPLATE + "\n../escape\n", encoding="utf-8")
+	summary = _summary(status="edited", changes="- updated the hook template")
+	result, body, _ = _run_step(tmp_path, summary, committed=TWIN_WITHHELD_LINE, heal_py=None, extra_env={"REVIEW_CLAUDE_TWIN_WITHHELD_COUNT": "2"})
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert f"- `{TWIN_TEMPLATE}`" in body and "escape" not in body
+	assert "review-autofix-failure:v1" not in body
+	assert _twin_lines(result.stdout) == [f"REVIEW_CLAUDE_TWIN_PARITY phase=summary pr=8250 head={HEAD} withheld=1 outcome=marker_unavailable"]
+
+
+def test_no_twin_section_without_withheld_count(tmp_path: Path) -> None:
+	runtime_dir = tmp_path / "runtime"
+	runtime_dir.mkdir(exist_ok=True)
+	(runtime_dir / "review_claude_twin_withheld.txt").write_text(TWIN_TEMPLATE + "\n", encoding="utf-8")
+	result, body, _ = _run_step(tmp_path, _summary(status="edited", changes="- updated README.md"), committed="- README.md\n", extra_env={"DID_COMMIT": "true"})
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert "Withheld template edits" not in body and _twin_lines(result.stdout) == []

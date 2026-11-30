@@ -8,7 +8,21 @@ set -euo pipefail
 
 EDITOR_CHANGES_LOST="false"
 
-if [ -s "${EDITOR_SUMMARY_FILE:-}" ]; then
+# Issue #10386: the commit step withheld template edits whose live .claude/
+# twin the sandbox cannot follow, and the summary step reported them through
+# the review_editor_sandbox_path_excluded marker. That is not a lost edit, so
+# no changes-lost redispatch races the identical-failure cap.
+review_twin_changes_lost_suppressed="false"
+review_twin_changes_lost_count="${REVIEW_CLAUDE_TWIN_WITHHELD_COUNT:-0}"
+case "${review_twin_changes_lost_count}" in
+  ''|*[!0-9]*) review_twin_changes_lost_count=0 ;;
+esac
+if [ "${review_twin_changes_lost_count}" -gt 0 ] && [ "${DID_COMMIT:-}" != "true" ]; then
+  review_twin_changes_lost_suppressed="true"
+  echo "REVIEW_CLAUDE_TWIN_PARITY phase=changes_lost outcome=suppressed withheld=${review_twin_changes_lost_count}"
+fi
+
+if [ "${review_twin_changes_lost_suppressed}" != "true" ] && [ -s "${EDITOR_SUMMARY_FILE:-}" ]; then
   # Prefer the authoritative "Change status:" section emitted by
   # the editor prompt (see scripts/review_apply_fixes.sh editor
   # response format). The section contains exactly one bullet

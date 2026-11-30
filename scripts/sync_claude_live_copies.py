@@ -28,6 +28,12 @@ Subcommands:
           BASE_BRANCH unless one is already open. --dry-run stops after the copy.
           --keep-committed-security-paths with --dry-run leaves hooks and
           settings.json untouched so CI checks the committed live copies.
+  review-guard --reviewed-head SHA --base SHA: print the templates (under
+          `workflow-templates/.claude/`) whose uncommitted worktree edit would
+          leave a twin pair different, where the pair was identical at the
+          reviewed head and the PR (base...reviewed head) changed the live
+          twin. The review commit step restores them (issue #10386). Exit 2 on
+          any error; the caller then pushes as before.
 
 `sync` runs from `.github/workflows/sync-claude-live-copies.yml` on pushes to
 main that touch `workflow-templates/.claude/**`. It fails open: an unreachable `before` commit (first push,
@@ -753,6 +759,103 @@ def sync(root: Path, before: str, after: str, *, dry_run: bool, keep_committed_s
 	return 0
 
 
+REVIEW_GUARD_MAX_PATHS = 200
+REVIEW_GUARD_SHA_RE = re.compile(r"[0-9a-f]{40,64}")
+
+
+class ReviewGuardError(Exception):
+	"""Any review-guard failure; the caller falls back to today's push."""
+
+
+def _review_guard_git(root: Path, *args: str) -> subprocess.CompletedProcess[bytes]:
+	result = subprocess.run(
+		["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", *args],
+		cwd=root, capture_output=True, check=False,
+	)
+	if result.returncode != 0:
+		raise ReviewGuardError(f"git {args[0]} failed")
+	return result
+
+
+def _review_guard_tree_entry(root: Path, commit: str, path: str) -> tuple[str, str] | None:
+	"""(mode, blob id) of path at commit, or None when absent (as `_blob_at` in tests/claude_template_drift.py)."""
+	output = _review_guard_git(root, "ls-tree", "-z", commit, "--", path).stdout
+	if not output:
+		return None
+	entry = output.split(b"\0", 1)[0].decode("utf-8", "replace")
+	meta, separator, name = entry.partition("\t")
+	parts = meta.split()
+	if not separator or name != path or len(parts) != 3 or parts[1] != "blob":
+		raise ReviewGuardError("unexpected tree entry")
+	return parts[0], parts[2]
+
+
+def _review_guard_valid_path(path: str) -> bool:
+	return (
+		path.startswith(TEMPLATE_PREFIX)
+		and len(path) > len(TEMPLATE_PREFIX)
+		and not path.startswith("/")
+		and ".." not in Path(path).parts
+		and all(32 <= ord(char) < 127 for char in path)
+	)
+
+
+def review_twin_guard(root: Path, reviewed_head: str, base: str) -> list[str]:
+	"""Templates whose worktree edit would leave a once-identical, PR-changed twin pair different (issue #10386).
+
+	A template is listed only when its pair is not allowlisted as divergent,
+	was identical (mode and blob) at the reviewed head, the PR changed the live
+	twin (base...reviewed_head), and the worktree copies now differ in
+	presence, content or exec bit (the `mismatched()` rule). A live twin that is
+	absent, already differed, or is untouched by the PR (the #8405 pending-sync
+	case) is never listed. Raises ReviewGuardError on any error.
+	"""
+	if not REVIEW_GUARD_SHA_RE.fullmatch(reviewed_head) or not REVIEW_GUARD_SHA_RE.fullmatch(base):
+		raise ReviewGuardError("invalid commit id")
+	for commit in (reviewed_head, base):
+		_review_guard_git(root, "cat-file", "-e", f"{commit}^{{commit}}")
+	if (root / LIVE_PREFIX).is_symlink() or (root / TEMPLATE_PREFIX).is_symlink() or (root / TEMPLATE_PREFIX).parent.is_symlink():
+		raise ReviewGuardError("unsafe symlink root")
+	allowlist = root / ALLOWLIST_PATH
+	if allowlist.is_symlink():
+		raise ReviewGuardError("unsafe allowlist symlink")
+	try:
+		divergent = load_divergent(root) if allowlist.exists() else set()
+	except (OSError, ValueError) as exc:
+		raise ReviewGuardError("invalid divergence allowlist") from exc
+	raw = _review_guard_git(root, "diff", "--no-renames", "--name-only", "-z", reviewed_head, "--", TEMPLATE_PREFIX).stdout
+	candidates = [item.decode("utf-8", "replace") for item in raw.split(b"\0") if item]
+	if len(candidates) > REVIEW_GUARD_MAX_PATHS:
+		raise ReviewGuardError("too many template edits")
+	withheld: list[str] = []
+	for path in candidates:
+		if not _review_guard_valid_path(path):
+			raise ReviewGuardError("invalid template path")
+		relative = path[len(TEMPLATE_PREFIX):]
+		for part in (Path(relative), *Path(relative).parents):
+			if (root / LIVE_PREFIX / part).is_symlink() or (root / TEMPLATE_PREFIX / part).is_symlink():
+				raise ReviewGuardError("unsafe symlink")
+		if relative in divergent:
+			continue
+		template_entry = _review_guard_tree_entry(root, reviewed_head, TEMPLATE_PREFIX + relative)
+		live_entry = _review_guard_tree_entry(root, reviewed_head, LIVE_PREFIX + relative)
+		if template_entry is None or live_entry is None or template_entry != live_entry:
+			continue
+		if not _review_guard_git(root, "diff", "--no-renames", "--name-only", "-z", f"{base}...{reviewed_head}", "--", LIVE_PREFIX + relative).stdout:
+			continue
+		template_file = root / TEMPLATE_PREFIX / relative
+		live_file = root / LIVE_PREFIX / relative
+		if (
+			not template_file.is_file()
+			or not live_file.is_file()
+			or not filecmp.cmp(template_file, live_file, shallow=False)
+			or (template_file.stat().st_mode & 0o111) != (live_file.stat().st_mode & 0o111)
+		):
+			withheld.append(path)
+			log(f"review_guard path={path} action=withhold")
+	return withheld
+
+
 def main(argv: list[str] | None = None) -> int:
 	parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
 	parser.add_argument("--root", default=str(REPO_ROOT))
@@ -765,8 +868,20 @@ def main(argv: list[str] | None = None) -> int:
 		if name == "sync":
 			command.add_argument("--dry-run", action="store_true")
 			command.add_argument("--keep-committed-security-paths", action="store_true")
+	review_guard = sub.add_parser("review-guard")
+	review_guard.add_argument("--reviewed-head", required=True)
+	review_guard.add_argument("--base", required=True)
 	args = parser.parse_args(argv)
 	root = Path(args.root)
+	if args.command == "review-guard":
+		try:
+			withheld = review_twin_guard(root, args.reviewed_head, args.base)
+		except (ReviewGuardError, OSError, ValueError) as exc:
+			log(f"review_guard error reason={type(exc).__name__}")
+			return 2
+		for path in withheld:
+			print(path)
+		return 0
 	if args.command == "check":
 		drift = mismatched(root)
 		for relative in drift:

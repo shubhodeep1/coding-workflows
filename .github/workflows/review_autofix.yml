@@ -4381,6 +4381,9 @@ jobs:
           GH_PAT: ${{ secrets.GH_PAT }}
           AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
           AI_COMMENT_JOB_TOKEN: ${{ github.token }}
+          # Issue #10386: Claude twin parity guard (default on).
+          REVIEW_TWIN_PARITY_BASE_SHA: ${{ needs.gate.outputs.base_sha }}
+          REVIEW_CLAUDE_TWIN_PARITY_GUARD_ENABLED: ${{ vars.REVIEW_CLAUDE_TWIN_PARITY_GUARD_ENABLED || 'true' }}
         run: |
           set -euo pipefail
           bash "${SUPPORT_SCRIPTS_DIR}/review_commit_changes.sh"

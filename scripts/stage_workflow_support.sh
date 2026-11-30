@@ -104,6 +104,11 @@ OPTIONAL_BOOTSTRAP_SCRIPTS="${OPTIONAL_BOOTSTRAP_SCRIPTS} ci_sync_quick.sh"
 # #10240). Optional so a support ref without it still bootstraps; the
 # judge then logs RB_JUDGE_RED_CHECK outcome=dispatch_failed as today.
 OPTIONAL_BOOTSTRAP_SCRIPTS="${OPTIONAL_BOOTSTRAP_SCRIPTS} review_freshness_ci_failed.sh"
+# sync_claude_live_copies.py: review_commit_changes.sh runs its review-guard
+# subcommand to withhold template edits whose live .claude/ twin the review
+# sandbox cannot follow (#10386). Optional: without it the commit step logs
+# REVIEW_CLAUDE_TWIN_PARITY outcome=skipped reason=helper_absent and pushes as before.
+OPTIONAL_BOOTSTRAP_SCRIPTS="${OPTIONAL_BOOTSTRAP_SCRIPTS} sync_claude_live_copies.py"
 for f in ${REQUIRED_BOOTSTRAP_SCRIPTS}; do
   src=".codex-workflow-src/scripts/${f}"
   if [ ! -f "${src}" ]; then
