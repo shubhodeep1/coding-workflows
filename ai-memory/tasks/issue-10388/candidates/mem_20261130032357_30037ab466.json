@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\n\nRATIONALE:\nQ1: All three findings are about PR #10376's metadata or which file was treated as the source of truth. Each reviewer's suggested approach says \"no repository file edit satisfies this\" and \"make no further edit to either hook file\". The functional work, making `.claude/hooks/prepush_affected_tests.py` byte-identical to `workflow-templates/.claude/hooks/prepush_affected_tests.py`, is delivered by PR #10376, which GITHUB FACTS show as open and unmerged (base `ai/issue-10249`). This checkout does not have that work yet: neither hook copy contains `_UNITTEST_QUALIFIED_RE`. The pipeline-capability rule allows leaving the work to that open PR, so A is the right choice. B adds review-loop pipeline scope that this issue never asked for. C asks a human to act by hand and would close the issue before the parity fix is actually on `main`.\n\nExecution notes for the planner (binding, letter decision A):\n- Make no edits to either hook file, the review loop, or any other repository file. Do not plan any step that edits PR #10376's description, posts comments, closes issues, or waits on or checks PR #10376. The pipeline cannot do any of these.\n- Emit the planning block with the exact nothing-to-implement reason: `work is already on the planning ref; nothing to implement`. Hold the issue on the blocked path until PR #10376 reaches `main`. PR #10376 merges into `ai/issue-10249` first, and the code reaches `main` only when that branch merges too.\n- After that, closing is left to the existing automation, which is documented in `agents.d/10015-plan-nothing-to-implement-verify.md` and `agents.d/10062-unblock-nothing-to-implement-verified-close.md`. The plan's `ACCEPTANCE: test` lines must name `tests/test_claude_template_live_parity.py` and `tests/test_prepush_affected_tests.py`. `scripts/plan_nothing_to_implement_verify.sh` closes the issue only when both pass at HEAD. Otherwise the block stays and the unblock judge re-plans later.\n- Leave PR #10376's stale PR-body tables and its missing `Refs #10249` / `Refs #10312` note as they are. These are nice-to-have, PR-metadata-only findings, and the run-time outcome (parity test passing in CI on the PR head) is already met.\n\nEXECUTION PLAN (required for any non-letter decision):\n(none; Q1 is a letter decision)\n\nESCALATION (required for any ESCALATE decision):\n(none)",
+  "fingerprint": "22f732c8a5ad94941fb5da804c746de4402568b16e93b978254c5f476f80cb3d",
+  "lineage": {
+    "issue_number": 10388,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "46344331148",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46344331148",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10388"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261130032357_30037ab466",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10388,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "46344331148"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #10388",
+  "timestamps": {
+    "created_at": "2026-11-30T03:23:57Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
