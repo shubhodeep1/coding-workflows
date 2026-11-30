@@ -4096,6 +4096,25 @@ def test_ai_memory_telemetry_warning_outages_are_not_disabled():
 	assert collector._ai_memory_telemetry_payload(lines[0])["warning"] == "branch_unavailable"
 
 
+def test_ai_memory_telemetry_enabled_git_error_outages_count_as_unavailable():
+	# processed-command-check/-list and clarify-loop-guard report a git read failure
+	# as enabled=true, ok=false, warning=git_error (scripts/ai_memory.py).
+	lines = [
+		'AI_MEMORY_TELEMETRY: {"enabled": true, "error": "git_error", "exists": false, "ok": false, "op": "processed-command-check", "warning": "git_error"}',
+		'AI_MEMORY_TELEMETRY: {"count": 0, "enabled": true, "error": "git_error", "ok": false, "op": "processed-command-list", "warning": "git_error"}',
+		'AI_MEMORY_TELEMETRY: {"enabled": true, "error": "git_error", "ok": false, "op": "clarify-loop-guard", "warning": "git_error"}',
+		# ok=true with an outage token, and ok=false with an unknown token, do not count.
+		'AI_MEMORY_TELEMETRY: {"enabled": true, "ok": true, "op": "search", "warning": "branch_unavailable"}',
+		'AI_MEMORY_TELEMETRY: {"enabled": true, "ok": false, "op": "search", "warning": "search_read_failed"}',
+	]
+	summary = collector._ai_memory_from_full_logs([{"step_name": "s", "content": "\n".join(lines) + "\n"}])
+	assert summary is not None
+	assert summary["ops"] == 5
+	assert summary["unavailable"] == 3
+	assert summary["retrieve_unavailable"] == 0
+	assert summary["disabled"] == 0
+
+
 def test_apply_ai_memory_telemetry_trust_and_cache():
 	full_logs = [{"step_name": "job", "content": f"2026-04-10T12:00:00.0000000Z {_AM_HIT}\n"}]
 	summary = collector._ai_memory_from_full_logs(full_logs)

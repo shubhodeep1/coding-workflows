@@ -2148,6 +2148,11 @@ def _ai_memory_from_full_logs(full_logs: Any) -> dict[str, Any] | None:
                         summary["unavailable"] += 1
                     else:
                         summary["disabled"] += 1
+                elif payload.get("ok") is False and payload.get("warning") in AI_MEMORY_UNAVAILABLE_MISS_REASONS:
+                    # processed-command-check/-list and clarify-loop-guard
+                    # (scripts/ai_memory.py) report a git read failure as
+                    # enabled=true, ok=false, warning=git_error.
+                    summary["unavailable"] += 1
                 method = payload.get("keyword_method")
                 if method in keyword_counts:
                     keyword_counts[method] += 1
