@@ -4111,6 +4111,8 @@ def test_ai_memory_telemetry_enabled_git_error_outages_count_as_unavailable():
 	assert summary is not None
 	assert summary["ops"] == 5
 	assert summary["unavailable"] == 3
+	assert summary["retrieve_unavailable"] == 0
+	assert summary["disabled"] == 0
 
 
 def test_ai_memory_telemetry_read_failed_warnings_count_as_unavailable():
@@ -4130,8 +4132,6 @@ def test_ai_memory_telemetry_read_failed_warnings_count_as_unavailable():
 	assert summary["disabled"] == 0
 	assert collector._ai_memory_telemetry_payload(lines[0])["warning"] == "review_read_failed"
 	assert "warning" not in collector._ai_memory_telemetry_payload(lines[3])
-	assert summary["retrieve_unavailable"] == 0
-	assert summary["disabled"] == 0
 
 
 def test_apply_ai_memory_telemetry_trust_and_cache():
