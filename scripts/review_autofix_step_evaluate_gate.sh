@@ -1001,8 +1001,9 @@ if [ "${SHOULD_RUN}" = "true" ] \
   && [ "${FINGERPRINT_CAP_SUPPORT_VERIFIED:-false}" = "true" ] \
   && [[ "${PR_NUMBER}" =~ ^[0-9]+$ ]]; then
   # force_rb_judge runs enter even with the cap disabled: they never
-  # evaluate the cap, only the host-only conflict skip below (#6743),
-  # which has its own kill switch.
+  # evaluate the cap, only the conflict skip below. Its host-only outcome
+  # (#6743) has its own kill switch; the #10387 same-head count/reason
+  # forwarding and the provenance-park skip run whatever that switch says.
   fingerprint_cap_helper=""
   for fingerprint_cap_candidate in .codex-workflow-src/scripts/workflow_failure_heal.py; do
     if [ -f "${fingerprint_cap_candidate}" ] && grep -q 'autofix-identical-failure-count' "${fingerprint_cap_candidate}"; then
@@ -1018,9 +1019,7 @@ if [ "${SHOULD_RUN}" = "true" ] \
     # Anything unverifiable keeps the conflict steps.
     frj_skip_reason=""
     frj_marker_reason="none"
-    if [ "${REVIEW_FORCE_RB_JUDGE_HOST_ONLY_SKIP_ENABLED:-true}" = "false" ]; then
-      frj_skip_reason="disabled"
-    elif ! [[ "${pr_head_sha_gate}" =~ ^[0-9a-f]{40}$ ]]; then
+    if ! [[ "${pr_head_sha_gate}" =~ ^[0-9a-f]{40}$ ]]; then
       frj_skip_reason="head_sha_unavailable"
     elif [ -z "${fingerprint_cap_helper}" ]; then
       frj_skip_reason="helper_missing"
@@ -1065,6 +1064,10 @@ if [ "${SHOULD_RUN}" = "true" ] \
           # the counter passes over) has another reason.
           frj_skip_reason="newest_reason_mismatch"
           frj_marker_reason="${frj_newest_reason:-none}"
+        elif [ "${REVIEW_FORCE_RB_JUDGE_HOST_ONLY_SKIP_ENABLED:-true}" = "false" ]; then
+          # Issue #10387: the #6743 switch turns off only this host-only
+          # outcome, not the lookup above that the resolver's park needs.
+          frj_skip_reason="disabled"
         else
           frj_skip_reason="host_only_marker"
           FORCE_RB_JUDGE_CONFLICT_SKIP="true"

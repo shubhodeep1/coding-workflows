@@ -435,3 +435,33 @@ def test_force_rb_judge_branch_exports_the_same_head_cap_count_and_reason(tmp_pa
 	proc = subprocess.run(["bash", "-c", program], env=env, capture_output=True, text=True, check=False)
 	assert proc.returncode == 0, proc.stderr
 	assert f"CAP_COUNT={count} CAP_REASON={reason} SKIP=false" in proc.stdout
+
+
+@pytest.mark.parametrize(
+	"marker,expected_skip,expected_reason",
+	[
+		(REASON, "true", "provenance_rejected_marker"),
+		("conflict_resolver_combined_unverified", "false", "reason_mismatch"),
+		("conflict_resolver_sandbox_path_host_only", "false", "disabled"),
+	],
+)
+def test_force_rb_judge_branch_ignores_the_host_only_switch_for_10387(tmp_path, marker, expected_skip, expected_reason):
+	"""Issue #10387: REVIEW_FORCE_RB_JUDGE_HOST_ONLY_SKIP_ENABLED=false turns
+	off only the #6743 host-only skip; the same-head count/reason forwarding
+	and the provenance-park skip still run."""
+	helper = tmp_path / "helper.py"
+	helper.write_text(f"print('count=1')\nprint('reason={marker}')\nprint('newest_reason={marker}')\n", encoding="utf-8")
+	program = (
+		"set -uo pipefail\n"
+		f"PR_NUMBER=42\npr_head_sha_gate={'a' * 40}\nfingerprint_cap_helper='{helper}'\n"
+		"FORCE_RB_JUDGE_CONFLICT_SKIP=false\nFINGERPRINT_CAP_REASON=''\nFINGERPRINT_CAP_COUNT=0\n"
+		"gate_fetch_marker_comments()\n{\n  gate_marker_fetch_state=ok\n  gate_marker_comments_file=/dev/null\n  gate_marker_author_login=bot\n}\n"
+		+ _frj_branch()
+		+ 'echo "CAP_COUNT=${FINGERPRINT_CAP_COUNT} CAP_REASON=${FINGERPRINT_CAP_REASON} SKIP=${FORCE_RB_JUDGE_CONFLICT_SKIP}"\n'
+	)
+	env = {key: value for key, value in os.environ.items() if key not in ("BASH_ENV", "ENV")}
+	env["REVIEW_FORCE_RB_JUDGE_HOST_ONLY_SKIP_ENABLED"] = "false"
+	proc = subprocess.run(["bash", "-c", program], env=env, capture_output=True, text=True, check=False)
+	assert proc.returncode == 0, proc.stderr
+	assert f"CAP_COUNT=1 CAP_REASON={marker} SKIP={expected_skip}" in proc.stdout
+	assert f"reason={expected_reason} " in proc.stdout
