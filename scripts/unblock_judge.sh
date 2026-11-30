@@ -101,7 +101,8 @@
 # host-forced terminal close (`decide --host-terminal fixup_escalated`), so
 # the item is parked instead of waiting forever. `false` restores the
 # `ai/issue-<n>`-only line, no refusal and the plain hold.
-# Log keys: UNBLOCK_JUDGE item=<n> op=fixup_route outcome=head|refused|legacy|none|skip reason=<token> head=<ref>,
+# Log keys: UNBLOCK_JUDGE item=<n> op=fixup_route outcome=head|refused|legacy|none|skip reason=<token> [action=park|fixup] head=<ref>
+# (`action=` only on outcome=refused: `park` records the parking close, `fixup` files the fix-up with the digest off),
 # UNBLOCK_JUDGE item=<n> op=hold hold=item_closed ref=<f> outcome=fixup_escalated,
 # UNBLOCK_JUDGE item=<n> op=comment issue=<m> outcome=skip reason=no_created_issue.
 # UNBLOCK_CREATED_ISSUES_FILE (optional, default unset): unblock_run_ops
@@ -2703,7 +2704,8 @@ unblock_fixup_head_route()
 		*) outcome="none" ;;
 	esac
 	if [ "${outcome}" = "refused" ]; then
-		# `park`: a mixed remedy keeps its verdict and plan() parks the PR.
+		# Only with the digest off: the verdict is kept and the fix-up filed
+		# without the line (`action=fixup`). A parking rewrite returned above.
 		route_action="$(jq -r '.action // "fixup"' "${route_file}" 2>/dev/null | tr -cd 'a-z' | cut -c1-10)"
 		unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} op=fixup_route outcome=refused reason=${reason} action=${route_action:-fixup} head=${head_log}"
 	else

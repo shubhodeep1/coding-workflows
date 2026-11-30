@@ -7776,17 +7776,23 @@ def test_pr_fixup_never_routes_fork_untrusted_or_project_heads() -> None:
 
 
 def test_pr_fixup_refused_mixed_remedy_parks_and_keeps_heal_report(harness_env) -> None:
-	# A mixed remedy on a refused head keeps its verdict, so plan() parks the PR
-	# and still files the heal report for the harness-owned half.
+	# A mixed remedy on a refused head is recorded as the parking close too (the
+	# scanner skips a parked item only after a `close` marker), and plan() still
+	# files the heal report for the harness-owned half, once.
 	ctx = _ctx("pr", stop="validation-failed", labels=["ai:validation-failed", "ai:harness-broken"],
 		pr_head_ref="stable", needs_human_digest=True, **ROUTED_FACTS)
 	verdict = _verdict("descope", stop="validation-failed", target_repo="consumer", instructions="Drop the check in src/app.py and fix validation/x.sh")
 	routed = actions.fixup_route_result(verdict, ctx)
-	assert routed["route"] == "refuse" and routed["reason"] == "head_is_stable"
-	assert routed["verdict"] == verdict and routed["action"] == "park"
-	ops = actions.plan(verdict, ctx)
-	assert [op["op"] for op in ops] == ["needs_human", "heal_report"]
-	assert ops[0]["reason"] == "fixup_head_unroutable" and ops[1]["reason"] == "mixed_harness_part"
+	assert routed["route"] == "refuse" and routed["reason"] == "head_is_stable" and routed["action"] == "park"
+	rewritten = routed["verdict"]
+	assert rewritten["verdict"] == "close" and rewritten["terminal_reason"] == "fixup_head_unroutable"
+	assert rewritten["parked_verdict"] == "descope" and rewritten["instructions"] == verdict["instructions"]
+	for planned in (actions.plan(rewritten, ctx), actions.plan(verdict, ctx)):
+		assert [op["op"] for op in planned] == ["needs_human", "heal_report"]
+		assert planned[0]["reason"] == "fixup_head_unroutable" and planned[1]["reason"] == "mixed_harness_part"
+	# A close the model could not have written (no parked_verdict) only parks.
+	bare = {key: value for key, value in rewritten.items() if key != "parked_verdict"}
+	assert [op["op"] for op in actions.plan(bare, ctx)] == ["needs_human"]
 
 
 def test_fixup_head_routing_switch_off_keeps_legacy_routing(tmp_path: Path) -> None:

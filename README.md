@@ -4716,10 +4716,12 @@ and resolver chains, a failed project) now goes to the unblock judge
   head's protection once (`GET repos/<repo>/branches/<head>`). If that read
   fails, nothing is recorded and the next run asks again. A head that
   qualifies logs `UNBLOCK_JUDGE item=<n> op=fixup_route outcome=head`. A
-  refused head (`outcome=refused reason=head_is_default_branch|head_is_stable|head_is_promote_candidate|head_is_project_branch|head_protected|pr_not_open|head_ref_invalid`)
+  refused head (`outcome=refused reason=head_is_default_branch|head_is_stable|head_is_promote_candidate|head_is_project_branch|head_protected|pr_not_open|head_ref_invalid action=park|fixup`)
   gets no fix-up: the verdict is recorded as a `close` with
   `terminal_reason: fixup_head_unroutable` and the pull request is parked in
-  the needs-human digest. An item whose `item_closed` hold waits on its own
+  the needs-human digest (`action=park`; `action=fixup` only with the digest
+  off). A verdict whose change is partly harness-owned is parked the same way
+  and still sends its heal report once. An item whose `item_closed` hold waits on its own
   fix-up, when that fix-up is open, labelled `ai:blocked` and carries the
   pipeline's `ai:unblock-fixup-escalated:v1` marker, is parked the same way
   (`outcome=fixup_escalated`, a ledger-forced close with

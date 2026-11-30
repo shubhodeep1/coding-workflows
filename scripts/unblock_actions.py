@@ -104,8 +104,10 @@ the network; the shell only executes.
       `terminal_reason: "fixup_head_unroutable"`, so the judge records a close
       and parks the PR instead of filing a fix-up that cannot be planned; any
       other verdict comes back unchanged. A harness-routed verdict is `none`;
-      a mixed one keeps its verdict with `"action": "park"`, so `plan` parks
-      the PR and still files the heal report for the harness-owned half.
+      a mixed one becomes the same parking close (so the scanner sees it as
+      parked) with `parked_verdict`, `instructions` and `target_repo` kept, so
+      `plan` parks the PR and still files the heal report for the
+      harness-owned half once. A rewritten answer carries `"action": "park"`.
   ci-owner --item-file PATH --repo R
       Reads the already-fetched item JSON and prints
       `{"pr": n|null, "reason": s, "declared_branch": s|null}`: the pull
@@ -874,10 +876,6 @@ def fixup_route_result(verdict: dict, ctx: dict, env: object = None) -> dict:
 		return {"route": "none", "reason": "harness", "verdict": verdict}
 	if route["route"] != "refuse" or not ctx["needs_human_digest"]:
 		return {**route, "verdict": verdict}
-	# A mixed remedy keeps its verdict: plan() parks the PR and still files the
-	# heal report for the harness-owned half, which a bare close would drop.
-	if harness_mode == "mixed":
-		return {**route, "verdict": verdict, "action": "park"}
 	head = ctx.get("pr_head_ref") or "(invalid)"
 	original = " ".join(str(verdict.get("reason") or "").split())[:FIXUP_ROUTE_REASON_MAX]
 	reason = (
@@ -894,7 +892,16 @@ def fixup_route_result(verdict: dict, ctx: dict, env: object = None) -> dict:
 		"fingerprint": verdict.get("fingerprint"),
 		"round": verdict.get("round"),
 	}
-	return {**route, "verdict": rewritten}
+	# A mixed remedy is recorded as the same parking close (the scanner treats
+	# only a `close` marker as parked), but it keeps the original verdict name,
+	# instructions and target_repo, so plan() still files the heal report for
+	# the harness-owned half once.
+	if harness_mode == "mixed":
+		rewritten["parked_verdict"] = name
+		for field in ("instructions", "target_repo"):
+			if field in verdict:
+				rewritten[field] = verdict[field]
+	return {**route, "verdict": rewritten, "action": "park"}
 
 
 def _closing_keyword_re(item: int) -> re.Pattern:
@@ -1690,6 +1697,17 @@ def plan(verdict: dict, ctx: dict) -> list[dict]:
 	if name in PROTECTED_HANDOFF_VERDICTS and ctx["needs_human_digest"] and fixup_head_route(ctx)["route"] == "refuse":
 		parked = [{"op": "needs_human", "issue": item, "kind": ctx["kind"], "stop": ctx["stop"], "reason": FIXUP_HEAD_UNROUTABLE_REASON}]
 		return parked + (_mixed_heal_ops(ctx, verdict, route) if route["mode"] == "mixed" else [])
+	# #10383: the parking close fixup-route wrote for a refused mixed remedy
+	# still files the heal report for its harness-owned half. Only fixup-route
+	# writes this terminal reason (validate never accepts it from the model).
+	if (
+		name == "close" and verdict.get("terminal_reason") == FIXUP_HEAD_UNROUTABLE_REASON and ctx["needs_human_digest"]
+		and verdict.get("parked_verdict") in PROTECTED_HANDOFF_VERDICTS and fixup_head_route(ctx)["route"] == "refuse"
+	):
+		parked_original = {**verdict, "verdict": verdict["parked_verdict"]}
+		parked_route = _harness_route(parked_original, ctx)
+		parked = [{"op": "needs_human", "issue": item, "kind": ctx["kind"], "stop": ctx["stop"], "reason": FIXUP_HEAD_UNROUTABLE_REASON}]
+		return parked + (_mixed_heal_ops(ctx, parked_original, parked_route) if parked_route["mode"] == "mixed" else [])
 	if name == "retry_budget":
 		ops += [{"op": "comment", "issue": item, "body": f"Next attempt, per the unblock judge: {verdict['instructions']}"}]
 		ops += reset_ops(ctx, verdict["instructions"])
