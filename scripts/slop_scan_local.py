@@ -66,6 +66,10 @@ def _is_supported_path(path: str) -> bool:
 
 
 def _load_changed_paths(path: Path) -> list[str]:
+	# A missing changed-files list means nothing to scan (Refs #10412);
+	# directories and other read errors still raise.
+	if not path.exists():
+		return []
 	return [
 		_normalize_path(line.strip())
 		for line in path.read_text(encoding="utf-8", errors="replace").splitlines()

@@ -48,6 +48,29 @@ if [ -d "${RUNTIME_DIR:-}" ]; then
     [ -f "${RUNTIME_DIR}/${f}" ] && \
       cp -f "${RUNTIME_DIR}/${f}" "${STAGE_DIR}/runtime/${f}" || true
   done
+
+  # resolver_provenance_report.txt is written by
+  # scripts/review_conflict_resolve.sh as untrusted model output; stage it
+  # so provenance-retry failures can be post-mortemed (Refs #10412).
+  # Off switch: REVIEW_AUTOFIX_STAGE_PROVENANCE_REPORT_ENABLED. Unset, empty
+  # or "true" (any case) stages it; "false" (any case) skips it; any other
+  # value skips it and logs a warning. Symlinks are refused so cp cannot
+  # follow a link to a runner file. Skip-if-missing and "|| true" as above.
+  _stage_provenance_flag="${REVIEW_AUTOFIX_STAGE_PROVENANCE_REPORT_ENABLED:-true}"
+  _stage_provenance_enabled=0
+  case "${_stage_provenance_flag}" in
+    [Tt][Rr][Uu][Ee]) _stage_provenance_enabled=1 ;;
+    [Ff][Aa][Ll][Ss][Ee]) _stage_provenance_enabled=0 ;;
+    *)
+      _stage_provenance_flag_safe="$(printf '%s' "${_stage_provenance_flag}" | tr -d '[:cntrl:]' | cut -c1-64 || true)"
+      echo "::warning::REVIEW_AUTOFIX_STAGE_PROVENANCE_REPORT_ENABLED=${_stage_provenance_flag_safe} is not true/false; not staging resolver_provenance_report.txt"
+      ;;
+  esac
+  if [ "${_stage_provenance_enabled}" = "1" ]; then
+    [ -f "${RUNTIME_DIR}/resolver_provenance_report.txt" ] && \
+      [ ! -L "${RUNTIME_DIR}/resolver_provenance_report.txt" ] && \
+      cp -f "${RUNTIME_DIR}/resolver_provenance_report.txt" "${STAGE_DIR}/runtime/resolver_provenance_report.txt" || true
+  fi
 fi
 
 # Per-attempt editor stdout / stderr — the primary signal for
