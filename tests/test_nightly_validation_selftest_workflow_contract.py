@@ -136,7 +136,7 @@ def test_status_commit_runs_in_separate_job_from_generated_tests() -> None:
 	assert "if: always() && github.ref_type == 'branch'" in commit_job
 	assert 'contents: read' in commit_job
 	assert 'uses: actions/checkout@v5' in commit_job
-	assert 'uses: actions/download-artifact@v4' in commit_job
+	assert 'uses: actions/download-artifact@v8' in commit_job
 	assert 'name: validation-selftest-summary-${{ github.run_id }}-${{ github.run_attempt }}' in commit_job
 	assert 'validation_selftest_matrix.py' not in commit_job
 	assert commit_job.index('python3 scripts/validation_selftest_status.py') < commit_job.index('git push origin')

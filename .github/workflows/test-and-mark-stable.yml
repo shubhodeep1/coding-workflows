@@ -6933,7 +6933,7 @@ jobs:
         continue-on-error: true
         uses: actions/download-artifact@v8
         with:
-          # `actions/download-artifact@v6` accepts a glob in `pattern`
+          # `actions/download-artifact@v8` accepts a glob in `pattern`
           # and downloads matching artifacts from the *current* workflow
           # run. Each artifact lands in its own subdirectory (default
           # behaviour); the consolidation script tolerates both that
