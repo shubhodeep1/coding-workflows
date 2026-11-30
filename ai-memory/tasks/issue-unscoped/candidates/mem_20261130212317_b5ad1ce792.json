@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Workflow changes in this repository must be paired with contract tests that protect workflow behavior and verify the integration of scripts and YAML edits (as per repository learnings mem_20260823095357_44615961ff, mem_20260921072315_3a413a45af, mem_20260825082538_a5bd2b1563, mem_20260923005656_47dd8d22dd).\n  expected_change_site: Contract tests that verify the actions/setup-python version tag in workflow definitions.\n  confidence=4\n  flagged_by: [google_gemini-3_1-flash-lite]\n  EVIDENCE: The PR diff contains 13 file modifications (12 workflows and 1 composite action) bumping actions/setup-python@v6 to @v7, but does not include updates to any contract tests that verify these version pins. Note: anthropic_claude-sonnet-5_5 examined this claim and dropped it, finding no live setup-python version pins and no test asserting the version tag.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- TASK_GAP\n  Requirement: Workflow changes in this repository must be paired with contract tests that protect workflow behavior and verify the integration of scripts and YAML edits (as per repository learnings mem_20260823095357_44615961ff, mem_20260921072315_3a413a45af, mem_20260825082538_a5bd2b1563, mem_20260923005656_47dd8d22dd).\n  Expected change site: Contract tests that verify the actions/setup-python version tag in workflow definitions.\n  Evidence of absence: The PR diff contains 13 file modifications (12 workflows and 1 composite action) bumping actions/setup-python@v6 to @v7, but does not include updates to any contract tests that verify these version pins, which is a required practice for workflow modifications in this repository.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===",
+  "fingerprint": "daaf86adec92d18dfc1aee0f4c7a5618dc7855ace695d2e0000187d77691b7fc",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10416,
+    "run_id": "46504900057",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46504900057",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261130212317_b5ad1ce792",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10416,
+    "run_id": "46504900057"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-11-30T21:23:17Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
