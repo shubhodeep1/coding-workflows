@@ -49,6 +49,8 @@ CI_RUNS_ON_EXPRESSION = "${{ inputs.runner_image || '" + PINNED_RUNNER_LABEL + "
 CANARY_JOB_ID = "runner-image-canary"
 CANARY_USES = "./.github/workflows/ci.yml"
 CANARY_SMOKE_STEP_NAME = "Runner-image canary system python smoke"
+CI_STATUS_JOB_ID = "lint"
+CI_STATUS_STEP_NAMES = ("Checkout the final CI status script", "Report the final CI result as a commit status")
 EXPLICIT_24_04_PIN_FILES = ("drift-audit.yml", "security-audit.yml", "review_autofix_sweep.yml")
 RUNS_ON_FLOATING_LINE_RE = re.compile(r"^\s*runs-on:.*" + re.escape(FLOATING_RUNNER_LABEL))
 PERMISSION_LEVELS = {"none": 0, "read": 1, "write": 2}
@@ -77,6 +79,7 @@ ROUTED_RUNS_ON_JOBS = (
 	("orchestrate_clarify_respond.yml", "respond", "ubuntu-latest"),
 	("orchestrate_poll.yml", "poll", "ubuntu-latest"),
 	("orchestrate_poll.yml", "claude_pool_daily_usage", "ubuntu-latest"),
+	("orchestrate_poll.yml", "plan_autopilot", "ubuntu-latest"),
 	("plan.yml", "plan", "ubuntu-latest"),
 	("plan.yml", "heal-report", "ubuntu-latest"),
 	("review_autofix.yml", "gate", "ubuntu-latest"),
@@ -311,6 +314,28 @@ def test_ci_side_effects_stay_push_only() -> None:
 		permissions = job.get("permissions") if isinstance(job.get("permissions"), dict) else {}
 		writes = any(level == "write" for level in permissions.values())
 		reads_secret = bool(SECRET_EXPRESSION_RE.search(json.dumps(job)))
+		if job_id == CI_STATUS_JOB_ID and not reads_secret:
+			# `lint` runs on every event and holds statuses: write for the
+			# `ci/final` status (#9939). It may keep that one write scope while
+			# every step that carries a token is off under the canary call:
+			# guarded on `!inputs.runner_image`, or on a docs-only final CI
+			# (the canary passes neither docs_only nor pr_number).
+			write_scopes = {scope for scope, level in permissions.items() if level == "write"}
+			assert write_scopes == {"statuses"}, f"ci.yml job {job_id} may only write statuses, got {sorted(write_scopes)}"
+			steps = [step for step in job.get("steps", []) if isinstance(step, dict)]
+			for name in CI_STATUS_STEP_NAMES:
+				guarded = [step for step in steps if step.get("name") == name]
+				assert len(guarded) == 1 and "!inputs.runner_image" in str(guarded[0].get("if", "")), (
+					f"ci.yml step {name!r} must carry `!inputs.runner_image` so the runner-image canary never posts a commit status"
+				)
+			for step in steps:
+				if "GH_TOKEN" not in (step.get("env") or {}) and not str(step.get("uses", "")).startswith("actions/checkout@"):
+					continue
+				step_if = str(step.get("if", ""))
+				assert "!inputs.runner_image" in step_if or "inputs.docs_only == 'true'" in step_if, (
+					f"ci.yml job {job_id} step {step.get('name')!r} carries a token and must be off under the runner-image canary"
+				)
+			continue
 		if writes or reads_secret:
 			assert "github.event_name == 'push'" in str(job.get("if", "")), (
 				f"ci.yml job {job_id} writes or reads a secret, so it must stay push-only "

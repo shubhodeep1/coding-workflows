@@ -42,6 +42,31 @@ capture_step_failure() {
   } >> "${CAPTURE_FILE}" || true
 }
 
+# Diagnostics only (#9940, Refs #9937): print one IMPLEMENT_SYMLINK_DELETE
+# line for every symlink tracked in HEAD that no longer exists in the
+# worktree. Called before and after the artifact cleanup below, so the log
+# shows whether the editor result (both stages) or the cleanup (post_cleanup
+# only) removed it. Fails open: never changes behaviour or the exit status.
+implement_log_tracked_symlink_deletes() {
+  local symlink_stage="${1:-unknown}"
+  local symlink_record symlink_meta symlink_path symlink_safe_path
+  while IFS= read -r -d '' symlink_record; do
+    symlink_meta="${symlink_record%%$'\t'*}"
+    if [ "${symlink_meta%% *}" != "120000" ]; then
+      continue
+    fi
+    symlink_path="${symlink_record#*$'\t'}"
+    if [ -z "${symlink_path}" ]; then
+      continue
+    fi
+    if [ ! -L "${symlink_path}" ] && [ ! -e "${symlink_path}" ]; then
+      symlink_safe_path="${symlink_path//[[:space:][:cntrl:]]/?}"
+      echo "IMPLEMENT_SYMLINK_DELETE path=${symlink_safe_path} stage=${symlink_stage}"
+    fi
+  done < <(git ls-tree -r -z --full-tree HEAD 2>/dev/null | grep -z '^120000 ' || true)
+  return 0
+}
+
 FAILED_COMMAND=""
 LAST_COMMAND=""
 trap 'LAST_COMMAND="${BASH_COMMAND}"' DEBUG
@@ -63,6 +88,8 @@ on_step_exit() {
 trap on_step_exit EXIT
 exec 3>&2
 exec 2> >(tee "${STEP_STDERR_FILE}" >&3)
+
+implement_log_tracked_symlink_deletes pre_cleanup || true
 
 # Remove workflow-generated/fetched artifacts BEFORE checking for
 # changes so they don't cause false-positive "file changes" detection.
@@ -298,6 +325,8 @@ if [ "${SERENA_PROJECT_PREEXISTED:-false}" != "true" ] && [ -n "${SERENA_PROJECT
   fi
 fi
 
+implement_log_tracked_symlink_deletes post_cleanup || true
+
 porcelain_status="$(git status --porcelain)"
 if [ -z "${porcelain_status}" ]; then
   echo "No repository changes were produced by Codex implementation (worktree clean after artifact cleanup)."
@@ -454,6 +483,69 @@ if [ "${is_self_repo}" = "true" ]; then
       fi
       rm -f -- "${self_repo_github_ai_staged_file}" "${self_repo_github_ai_allowlist_file}" "${self_repo_github_ai_stderr_file}"
     fi
+  fi
+fi
+# Plan-granted .github/ai/<file> additions, every repository (issue #9920,
+# pipeline human-wait elimination plan Phase 5 / R3). add_o_excludes keeps
+# ':!.github/ai', so a new file there was never staged even when the issue's
+# trusted files_touched list named it exactly. Stage each literal direct
+# child of .github/ai/ from the trusted automation-path grant that
+# files_touched_scope_guard.py --emit-automation-grant wrote before the
+# editor ran (an open, pipeline-authored grant has paths: [] and grants
+# nothing here). The deletion guards, the automation-path grant guard and the
+# files_touched guard below still check every staged path. With
+# ALLOW_WORKFLOW_EDITS off nothing is staged: the automation-path guard would
+# otherwise turn today's silent exclusion into a failed run. Switch:
+# GITHUB_AI_PLAN_GRANT_WRITE_ENABLED (unset/empty/true = on; false = off;
+# any other value = off with a warning). The self-repo block above is kept.
+github_ai_grant_flag_raw="${GITHUB_AI_PLAN_GRANT_WRITE_ENABLED-}"
+github_ai_grant_flag="${github_ai_grant_flag_raw,,}"
+github_ai_grant_enabled="false"
+case "${github_ai_grant_flag}" in
+  ''|true) github_ai_grant_enabled="true" ;;
+  false) ;;
+  *)
+    github_ai_grant_flag_safe="$(printf '%s' "${github_ai_grant_flag_raw}" | tr -cd '[:print:]' | sed 's/::/: :/g' | cut -c1-64 || true)"
+    echo "::warning::GITHUB_AI_PLAN_GRANT_WRITE_ENABLED='${github_ai_grant_flag_safe}' is not true/false; plan-granted .github/ai additions disabled."
+    ;;
+esac
+if [ "${github_ai_grant_enabled}" = "true" ]; then
+  github_ai_grant_file="${AUTOMATION_PATH_GRANT_FILE:-${RUNTIME_DIR:-/nonexistent}/automation_path_grant.json}"
+  if [ "${ALLOW_WORKFLOW_EDITS:-false}" != "true" ]; then
+    echo "IMPLEMENT_GITHUB_AI_GRANT outcome=skipped reason=workflow_edits_disabled"
+  elif [ ! -f "${github_ai_grant_file}" ] || [ -L "${github_ai_grant_file}" ]; then
+    echo "IMPLEMENT_GITHUB_AI_GRANT outcome=skipped reason=grant_unavailable"
+  else
+    github_ai_grant_paths="$(jq -r 'select(.trusted == true and ((.open // false) == false)) | .paths[]? | strings | select(test("[\\r\\n]") | not)' "${github_ai_grant_file}" 2>/dev/null || true)"
+    while IFS= read -r github_ai_grant_path; do
+      [ -n "${github_ai_grant_path}" ] || continue
+      case "${github_ai_grant_path}" in
+        .github/ai/*) ;;
+        *) continue ;;
+      esac
+      case "${github_ai_grant_path}" in
+        # Literal direct children only: no glob, traversal, trailing slash,
+        # backslash or control character, and exactly three segments.
+        *'*'*|*'?'*|*'['*|*..*|*/|*'\'*|*$'\r'*|.github/ai/*/*) continue ;;
+      esac
+      [ "${github_ai_grant_path}" != ".github/ai/" ] || continue
+      github_ai_grant_path_safe="$(printf '%s' "${github_ai_grant_path}" | tr -cd '[:print:]' | sed 's/::/: :/g' | cut -c1-200 || true)"
+      if [ -L "${github_ai_grant_path}" ]; then
+        echo "IMPLEMENT_GITHUB_AI_GRANT path=${github_ai_grant_path_safe} outcome=refused"
+      elif [ -f "${github_ai_grant_path}" ]; then
+        # An ignored path (or any other add failure) is refused rather than
+        # aborting the commit step under set -e with no outcome logged.
+        if git add -- "${github_ai_grant_path}" >/dev/null 2>&1; then
+          echo "IMPLEMENT_GITHUB_AI_GRANT path=${github_ai_grant_path_safe} outcome=staged"
+        else
+          echo "IMPLEMENT_GITHUB_AI_GRANT path=${github_ai_grant_path_safe} outcome=refused reason=add_failed"
+        fi
+      elif [ -e "${github_ai_grant_path}" ]; then
+        echo "IMPLEMENT_GITHUB_AI_GRANT path=${github_ai_grant_path_safe} outcome=refused"
+      else
+        echo "IMPLEMENT_GITHUB_AI_GRANT path=${github_ai_grant_path_safe} outcome=absent"
+      fi
+    done <<< "${github_ai_grant_paths}"
   fi
 fi
 if [ "${is_self_repo}" = "false" ] && [ -f scripts/.gitignore ]; then
@@ -735,6 +827,77 @@ else
   fi
 fi
 # <<< files_touched scope-enforcement guard (commit) <<<
+
+# >>> auto-heal remediation no-code guard (commit) >>>
+# An auto-heal remediation issue (a body line opens with the
+# `<!-- auto-heal-remediation:v1` marker) asks for a code fix to a live alert.
+# When every staged path is a doc, test, fragment or DB contract path, the
+# change cannot fix the alert, and merging it closes the alert unfixed
+# (2026-11 audit: consumer remediation PRs that changed only README and
+# tests). Stop before the commit so no PR is opened and no review runs; the
+# "Destructive-commit guard — label + alert on rejection" step parks the issue
+# with ai:scope-blocked and one comment (scope_violation_blocked=
+# remediation-no-code). Reads only the issue body already on disk
+# (ISSUE_BODY_FILE), no API call. Fails OPEN: toggle off, heal route, no body
+# file, a failed mktemp, a missing helper or any helper exit other than 40 all
+# log-and-allow. A run that started from a prior PR's branch
+# (PRIOR_PR_BASELINE_BRANCH) is skipped too: that branch may already hold the
+# code change, and this run's staged set is only the delta on top of it.
+if [ "${REMEDIATION_NO_CODE_GUARD_ENABLED:-true}" != "true" ]; then
+  echo "::notice::Remediation no-code guard disabled (REMEDIATION_NO_CODE_GUARD_ENABLED='${REMEDIATION_NO_CODE_GUARD_ENABLED:-true}')."
+elif [ -n "${PRIOR_PR_BASELINE_BRANCH:-}" ]; then
+  echo "IMPLEMENT_REMEDIATION_NO_CODE_GUARD outcome=allow reason=prior_pr_baseline issue=${ISSUE_NUMBER:-}"
+elif [ "${HEAL_ROUTE:-false}" != true ] && [ -n "${ISSUE_BODY_FILE:-}" ] && [ -f "${ISSUE_BODY_FILE}" ]; then
+  # Same query as the automation-path guard: core.quotePath=false keeps
+  # non-ASCII names literal (a C-quoted name would read as code), and
+  # --no-renames plus T lists a moved-away code path and type changes.
+  remediation_staged="$(git -c core.quotePath=false diff --cached --name-only --no-renames --diff-filter=ACMDT || true)"
+  if [ -n "${remediation_staged}" ]; then
+    remediation_staged_file="$(mktemp "${TMPDIR:-/tmp}/implement-remediation-staged.XXXXXX" 2>/dev/null || true)"
+    remediation_record=""
+    remediation_rc=0
+    if [ -z "${remediation_staged_file}" ] || ! printf '%s\n' "${remediation_staged}" > "${remediation_staged_file}"; then
+      remediation_rc=126
+    elif [ -f "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-scripts}/files_touched_scope_guard.py" ]; then
+      set +e
+      remediation_record="$(python3 "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-scripts}/files_touched_scope_guard.py" \
+        --remediation-no-code-check \
+        --issue-body-file "${ISSUE_BODY_FILE}" \
+        --staged-file "${remediation_staged_file}")"
+      remediation_rc=$?
+      set -e
+    else
+      remediation_rc=127
+    fi
+    [ -z "${remediation_staged_file}" ] || rm -f "${remediation_staged_file}"
+    remediation_reason="$(printf '%s' "${remediation_record}" | jq -r '.reason // ""' 2>/dev/null || true)"
+    [[ "${remediation_reason}" =~ ^[a-z_]+$ ]] || remediation_reason="unknown"
+    case "${remediation_rc}" in
+      0)
+        echo "IMPLEMENT_REMEDIATION_NO_CODE_GUARD outcome=allow reason=${remediation_reason} issue=${ISSUE_NUMBER:-}"
+        ;;
+      40)
+        remediation_count="$(printf '%s\n' "${remediation_staged}" | sed '/^$/d' | wc -l | tr -d ' ')"
+        echo "::error::Refusing to commit: issue #${ISSUE_NUMBER:-} is an auto-heal remediation and all ${remediation_count} staged path(s) are docs, tests, fragments or DB contracts. A remediation must change code."
+        printf '%s\n' "${remediation_staged}" | sed '/^$/d;s/^/  - /'
+        echo "IMPLEMENT_REMEDIATION_NO_CODE_GUARD outcome=block reason=no_code_change issue=${ISSUE_NUMBER:-} count=${remediation_count}"
+        {
+          echo "scope_violation_blocked=remediation-no-code"
+          echo "scope_violation_count=${remediation_count}"
+          echo 'scope_violation_files<<__SVF_EOF__'
+          printf '%s\n' "${remediation_staged}" | sed '/^$/d'
+          echo '__SVF_EOF__'
+        } >> "$GITHUB_OUTPUT"
+        exit 1
+        ;;
+      *)
+        echo "::warning::Remediation no-code guard failed open (helper exit ${remediation_rc}); staged change set not checked this run."
+        echo "IMPLEMENT_REMEDIATION_NO_CODE_GUARD outcome=allow reason=helper_error issue=${ISSUE_NUMBER:-}"
+        ;;
+    esac
+  fi
+fi
+# <<< auto-heal remediation no-code guard (commit) <<<
 
 # If every Codex-produced change was filtered out by the path exclusions
 # above (or stripped by the fetched-manifest cleanup earlier in this step),

@@ -109,6 +109,9 @@ def test_clarify_predicate_preserves_opened_and_trusted_reclarify_routes() -> No
 			"!contains(toJson(github.event.issue.labels.*.name), 'ai:scheduled-validation-failed')",
 			# The heal intake report queue issue is automation state, not a task.
 			"!contains(toJson(github.event.issue.labels.*.name), 'ai:heal-intake-queue')",
+			# Plan autopilot status and decision issues are automation state (#10091).
+			"!contains(toJson(github.event.issue.labels.*.name), 'ai:plan-autopilot')",
+			"!contains(toJson(github.event.issue.labels.*.name), 'ai:plan-decision')",
 			"github.event.issue.user.type == 'User'",
 			"contains(fromJson('[\"OWNER\",\"MEMBER\",\"COLLABORATOR\"]'), github.event.issue.author_association)",
 			"github.event.issue.user.type == 'Bot'",
@@ -153,6 +156,8 @@ RECLARIFY_CASES = (
 	("/reclarify", True),
 	("/reclarify [auto-requeued-by-poller]\n<!-- ai:reclarify-replay:v1 source=1 -->", True),
 	("/reclarify\n<!-- ai:security-dependency-released:7 -->", True),
+	# Stuck-states P8c: the unmerged-predecessor release (posted with GH_PAT).
+	("/reclarify\n<!-- AI_SECURITY_DEPENDENCY_RELEASED_V1 reason=predecessor_unmerged issue=7 depends_on=6 -->", True),
 	("please run /reclarify later", False),
 	("Clarification blocked: human input required.\n\nProvide the input, then run /reclarify or continue with /answer.", False),
 	("text\n/reclarify\n<!-- ai:clarification-questions -->", False),

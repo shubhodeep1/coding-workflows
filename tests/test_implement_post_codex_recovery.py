@@ -23,6 +23,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from review_autofix_step_scripts import expanded_implement_text  # noqa: E402
 from codex_isolation_fakes import enable_fake_isolation  # noqa: E402
 IMPLEMENT_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "implement.yml"
 IMPLEMENT_COMMIT_SCRIPT = REPO_ROOT / "scripts" / "implement_commit_changes.sh"
@@ -32,7 +33,8 @@ FILES_TOUCHED_SCOPE_GUARD = REPO_ROOT / "scripts" / "files_touched_scope_guard.p
 
 
 def _workflow_text() -> str:
-	return IMPLEMENT_WORKFLOW.read_text(encoding="utf-8")
+	# Two step bodies live in scripts/implement_step_*.sh (#9678); inline them.
+	return expanded_implement_text()
 
 
 def _implement_commit_script_text() -> str:
@@ -50,7 +52,7 @@ def test_generated_manifest_staging_excludes_modifications_but_accepts_deletion(
 	preflight_stage = preflight[preflight.index(start):preflight.index('while IFS= read -r -d \'\' untracked_candidate', preflight.index(start))]
 	for stage in (commit_stage, preflight_stage):
 		assert stage.count(f"':!{path}'") == 2
-		assert f'git add -u -- "${{add_u_excludes[@]}}"' in stage
+		assert 'git add -u -- "${add_u_excludes[@]}"' in stage
 		assert f'git rm --cached --quiet -- {path}' in stage
 		assert f'IMPLEMENT_GENERATED_MANIFEST_UNTRACKED path={path}' in stage
 
@@ -1063,8 +1065,8 @@ def test_resolve_checkout_ref_ignores_prior_pr_baseline_branch_when_present() ->
 				- Type: review-blocked-reissue
 				- prior_pr_baseline_branch: {baseline_branch}
 				- files_touched:
-				  - src/app.py
-				"""
+				\x20\x20- src/app.py
+				"""  # noqa: E101 - YAML list indent inside the dedented body
 			),
 			default_checkout_ref="orchestrator/project-829",
 			branch_exists={baseline_branch: True},
@@ -1702,6 +1704,76 @@ def test_commit_helper_treats_unset_fetched_manifest_as_empty() -> None:
 		assert "did_commit=false" in github_output.read_text(encoding="utf-8")
 
 
+def _run_commit_helper_with_tracked_symlink(tmp_path: Path, *, remove_link: bool, manifest_lists_link: bool, link_name: str = "CLAUDE.md") -> subprocess.CompletedProcess:
+	"""#9940: commit docs/<link_name> -> ../README.md, then run the commit helper."""
+	repo_dir = tmp_path / "repo"
+	_bootstrap_git_repo(repo_dir)
+	(repo_dir / "scripts").mkdir()
+	shutil.copy2(IMPLEMENT_COMMIT_SCRIPT, repo_dir / "scripts" / "implement_commit_changes.sh")
+	(repo_dir / "docs").mkdir()
+	os.symlink("../README.md", repo_dir / "docs" / link_name)
+	_git(["git", "add", "scripts/implement_commit_changes.sh", f"docs/{link_name}"], cwd=repo_dir)
+	_git(["git", "commit", "-m", "add helper and link"], cwd=repo_dir)
+	if remove_link:
+		(repo_dir / "docs" / link_name).unlink()
+	github_output = tmp_path / "github_output.txt"
+	github_output.write_text("", encoding="utf-8")
+	runtime_dir = tmp_path / "runtime"
+	runtime_dir.mkdir()
+	env_overrides = {
+		"ENFORCE_FILES_TOUCHED": "false",
+		"GITHUB_OUTPUT": str(github_output),
+		"GITHUB_REPOSITORY": "owner/repo",
+		"ISSUE_NUMBER": "9940",
+		"RUNTIME_DIR": str(runtime_dir),
+		"SERENA_PROJECT_BOOTSTRAP_HASH": "",
+		"SERENA_PROJECT_PREEXISTED": "false",
+		"TMPDIR": str(runtime_dir),
+	}
+	if manifest_lists_link:
+		fetched_manifest = tmp_path / "fetched_manifest.txt"
+		fetched_manifest.write_text("docs/CLAUDE.md\n", encoding="utf-8")
+		env_overrides["FETCHED_MANIFEST"] = str(fetched_manifest)
+	env = _isolated_test_env(env_overrides, cwd=repo_dir)
+	return subprocess.run(
+		["bash", "scripts/implement_commit_changes.sh"],
+		cwd=str(repo_dir),
+		env=env,
+		text=True,
+		capture_output=True,
+		timeout=60,
+	)
+
+
+def test_commit_helper_logs_tracked_symlink_delete_stages() -> None:
+	with tempfile.TemporaryDirectory(prefix="test_commit_symlink_delete_") as td:
+		proc = _run_commit_helper_with_tracked_symlink(Path(td), remove_link=True, manifest_lists_link=False)
+		assert "IMPLEMENT_SYMLINK_DELETE path=docs/CLAUDE.md stage=pre_cleanup" in proc.stdout, proc.stdout + proc.stderr
+		assert "IMPLEMENT_SYMLINK_DELETE path=docs/CLAUDE.md stage=post_cleanup" in proc.stdout, proc.stdout + proc.stderr
+
+
+def test_commit_helper_logs_symlink_removed_by_artifact_cleanup() -> None:
+	with tempfile.TemporaryDirectory(prefix="test_commit_symlink_cleanup_") as td:
+		proc = _run_commit_helper_with_tracked_symlink(Path(td), remove_link=False, manifest_lists_link=True)
+		assert "stage=pre_cleanup" not in proc.stdout, proc.stdout + proc.stderr
+		assert "IMPLEMENT_SYMLINK_DELETE path=docs/CLAUDE.md stage=post_cleanup" in proc.stdout, proc.stdout + proc.stderr
+
+
+def test_commit_helper_symlink_delete_path_masks_whitespace_and_control_chars() -> None:
+	with tempfile.TemporaryDirectory(prefix="test_commit_symlink_sanitize_") as td:
+		proc = _run_commit_helper_with_tracked_symlink(Path(td), remove_link=True, manifest_lists_link=False, link_name="my link\x1bx")
+		assert "IMPLEMENT_SYMLINK_DELETE path=docs/my?link?x stage=pre_cleanup" in proc.stdout, proc.stdout + proc.stderr
+		assert "IMPLEMENT_SYMLINK_DELETE path=docs/my?link?x stage=post_cleanup" in proc.stdout, proc.stdout + proc.stderr
+		assert "\x1b" not in proc.stdout
+
+
+def test_commit_helper_logs_no_symlink_delete_for_intact_links() -> None:
+	with tempfile.TemporaryDirectory(prefix="test_commit_symlink_intact_") as td:
+		proc = _run_commit_helper_with_tracked_symlink(Path(td), remove_link=False, manifest_lists_link=False)
+		assert proc.returncode == 0, proc.stdout + proc.stderr
+		assert "IMPLEMENT_SYMLINK_DELETE" not in proc.stdout
+
+
 def test_commit_helper_rolls_back_post_commit_scope_lock_violation() -> None:
 	with tempfile.TemporaryDirectory(prefix="test_commit_scope_lock_") as td:
 		tmp_path = Path(td)
@@ -1837,6 +1909,10 @@ def _run_github_ai_add_fixture(
 	env.pop("IMPLEMENT_STAGED_SUPPORT_RUN_DIR", None)
 	if not extra_env or "IMPLEMENT_SELF_REPO_GITHUB_AI_ADDS_ENABLED" not in extra_env:
 		env.pop("IMPLEMENT_SELF_REPO_GITHUB_AI_ADDS_ENABLED", None)
+	# These cases isolate the #9111 self-repo block; the #9920 plan-grant block
+	# (default on) is covered by tests/test_github_ai_plan_grant_write.py.
+	if not extra_env or "GITHUB_AI_PLAN_GRANT_WRITE_ENABLED" not in extra_env:
+		env["GITHUB_AI_PLAN_GRANT_WRITE_ENABLED"] = "false"
 	for key in ("STAGED_SUPPORT_LEDGER", "STAGED_SUPPORT_BASE_DIR", "STAGED_SUPPORT_EDITOR_HEAD_LEDGER",
 			"HEAL_ROUTE", "SCOPE_LOCK_LABEL_ENABLED", "ISSUE_SCOPE_LOCK_GLOB", "FETCHED_MANIFEST"):
 		env.pop(key, None)
@@ -1920,6 +1996,19 @@ def test_commit_helper_consumer_repo_never_stages_github_ai_file() -> None:
 		assert "self-repo .github/ai additions" not in proc.stdout, details
 		assert committed == ["tests/new_test.py"], details
 		assert ".github/ai/x.json" in untracked.splitlines(), details
+
+
+def test_commit_helper_consumer_repo_stages_plan_granted_github_ai_file() -> None:
+	"""#9920: with the plan-grant switch on, the exact granted path is staged in a consumer repo."""
+	with tempfile.TemporaryDirectory(prefix="test_commit_github_ai_grant_consumer_") as td:
+		proc, committed, untracked = _run_github_ai_add_fixture(
+			Path(td), repository="owner/repo", extra_env={"GITHUB_AI_PLAN_GRANT_WRITE_ENABLED": "true"},
+		)
+		details = f"stdout:\n{proc.stdout}\n\nstderr:\n{proc.stderr}"
+		assert proc.returncode == 0, details
+		assert "IMPLEMENT_GITHUB_AI_GRANT path=.github/ai/x.json outcome=staged" in proc.stdout, details
+		assert sorted(committed) == [".github/ai/x.json", "tests/new_test.py"], details
+		assert ".github/ai/y.json" in untracked.splitlines(), details
 
 
 # ---------------------------------------------------------------------------
@@ -2547,7 +2636,9 @@ def test_stage_workflow_support_step_records_self_repo_staged_support_ledger() -
 	assert 'echo "STAGED_SUPPORT_LEDGER=${STAGED_SUPPORT_LEDGER}"' in stage_block
 	assert 'echo "STAGED_SUPPORT_BASE_DIR=${STAGED_SUPPORT_BASE_DIR}"' in stage_block
 	assert 'echo "IMPLEMENT_STAGED_SUPPORT_RUN_DIR=${IMPLEMENT_STAGED_SUPPORT_RUN_DIR}"' in stage_block
-	assert 'install -m 0755 "scripts/${_staged_support_runtime_script}" "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR}/${_staged_support_runtime_script}"' in stage_block
+	# P2b: the run dir copies from the bundle (or scripts/ under the kill switch).
+	assert 'install -m 0755 "${support_run_src}/${_staged_support_runtime_script}" "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR}/${_staged_support_runtime_script}"' in stage_block
+	assert 'support_run_src="scripts"' in stage_block
 	assert 'for _staged_support_path in "${_staged_support_installed_paths[@]}"; do' in stage_block
 	assert 'git diff --quiet HEAD -- "${_staged_support_path}"' in stage_block
 	assert "IMPLEMENT_STAGED_SUPPORT_LEDGER ref=${SCRIPT_REF} overwritten_tracked_files=" in stage_block
@@ -2858,7 +2949,7 @@ def test_destructive_snapshot_upload_wiring() -> None:
 	upload = _step_block_text("Upload destructive-rejection snapshot")
 	assert "id: handle_guard_block" in handler
 	assert "always() && steps.handle_guard_block.outputs.rejection_snapshot == 'true'" in upload
-	assert "uses: actions/upload-artifact@v6" in upload
+	assert "uses: actions/upload-artifact@v7" in upload
 	assert "name: destructive-rejection-issue-${{ env.ISSUE_NUMBER }}" in upload
 	assert "path: ${{ env.RUNTIME_DIR }}/destructive_rejection/destructive_rejection.json" in upload
 	assert "retention-days: 30" in upload and "continue-on-error: true" in upload
@@ -3012,9 +3103,9 @@ def test_guard_handler_fails_open_without_gh_helpers() -> None:
 def test_guard_handler_gh_retry_wiring_contract() -> None:
 	stage_block = _step_block_text("Stage workflow support files")
 	handler = _implement_guard_handler_text()
-	assert 'install -m 0644 scripts/gh_helpers.sh "${RUNTIME_DIR}/gh_helpers.sh"' in stage_block
-	assert stage_block.index('install -m 0755 scripts/implement_handle_guard_block.sh "${RUNTIME_DIR}/implement_handle_guard_block.sh"') < stage_block.index(
-		'install -m 0644 scripts/gh_helpers.sh "${RUNTIME_DIR}/gh_helpers.sh"'
+	assert 'install -m 0644 "${support_run_src}/gh_helpers.sh" "${RUNTIME_DIR}/gh_helpers.sh"' in stage_block
+	assert stage_block.index('install -m 0755 "${support_run_src}/implement_handle_guard_block.sh" "${RUNTIME_DIR}/implement_handle_guard_block.sh"') < stage_block.index(
+		'install -m 0644 "${support_run_src}/gh_helpers.sh" "${RUNTIME_DIR}/gh_helpers.sh"'
 	)
 	assert 'GUARD_BLOCK_GH_HELPERS_FILE="$(dirname "${BASH_SOURCE[0]}")/gh_helpers.sh"' in handler
 	assert 'source "${GUARD_BLOCK_GH_HELPERS_FILE}" && declare -F gh_retry' in handler
@@ -3034,7 +3125,7 @@ def test_guard_handler_runtime_wiring_and_expression_size_contract() -> None:
 	assert "/tmp/scope_comment.md" not in _implement_guard_handler_text()
 	assert "/tmp/destructive_comment.md" not in _implement_guard_handler_text()
 	assert "implement_commit_changes.sh implement_handle_guard_block.sh build_static_context.sh" in stage_block
-	assert 'install -m 0755 scripts/implement_handle_guard_block.sh "${RUNTIME_DIR}/implement_handle_guard_block.sh"' in stage_block
+	assert 'install -m 0755 "${support_run_src}/implement_handle_guard_block.sh" "${RUNTIME_DIR}/implement_handle_guard_block.sh"' in stage_block
 	assert workflow.find("- name: Stage workflow support files") < workflow.find("- name: Commit changes") < workflow.find("- name: Destructive-commit guard — label + alert on rejection")
 	assert _extract_run_script("Destructive-commit guard — label + alert on rejection") == (
 		'set -euo pipefail\nbash "${RUNTIME_DIR}/implement_handle_guard_block.sh"\n'
@@ -5624,10 +5715,10 @@ def test_validator_offending_bytes_redacts_secrets() -> None:
 
 	Two layered guards (per Copilot review):
 	(a) Path denylist: skip the dump for files whose names match
-	    common secret-bearing patterns (.env, *secret*, *.pem, ...).
+		common secret-bearing patterns (.env, *secret*, *.pem, ...).
 	(b) Per-line redaction: replace lines whose key contains
-	    secret-like keywords (token/password/api_key/...) or whose
-	    value contains a long opaque token with a redaction marker.
+		secret-like keywords (token/password/api_key/...) or whose
+		value contains a long opaque token with a redaction marker.
 	"""
 	with tempfile.TemporaryDirectory(prefix="test_validator_redact_") as td:
 		repo_dir = Path(td)

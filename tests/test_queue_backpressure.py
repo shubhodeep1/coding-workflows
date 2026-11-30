@@ -548,7 +548,8 @@ def test_workflow_restores_and_saves_marker() -> None:
 
 def test_workflow_adds_no_job() -> None:
 	jobs = _poll_jobs()
-	assert set(jobs) == {"poll", "claude_pool_daily_usage"}
+	# plan_autopilot is main's job (not added by queue backpressure).
+	assert set(jobs) == {"poll", "claude_pool_daily_usage", "plan_autopilot"}
 
 
 def test_refresh_runs_on_every_tick_path() -> None:

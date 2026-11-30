@@ -25,6 +25,8 @@ import sys
 import textwrap
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from review_autofix_step_scripts import expanded_review_autofix_text  # noqa: E402
@@ -110,7 +112,7 @@ def test_gate_script_wiring() -> None:
 	assert 'base_ref: (.base.ref // ""), base_sha: (.base.sha // ""), head_repo:' in text
 	assert '"${AUTOFIX_SKIP_CLEAN_SAME_HEAD:-true}" = "false"' in text
 	assert 'echo "base_sha=${pr_base_sha_gate}" >> "${GITHUB_OUTPUT}"' in text
-	assert 'or ($b | contains("<!-- review-autofix-clean:v1 ")) or ($b | contains("<!-- ai:single-issue-security-pass:v1 ")) or ($b | contains("<!-- ai:freshness-ci-failed:v1 ")) or ($b | contains("<!-- ai:final-ci-failed:v1 ")) or ($b | contains("<!-- ai:final-ci-repair:v1 "))) |' in text
+	assert 'or ($b | contains("<!-- review-autofix-clean:v1 ")) or ($b | contains("<!-- ai:single-issue-security-pass:v1 ")) or ($b | contains("<!-- ai:freshness-ci-failed:v1 ")) or ($b | contains("<!-- ai:final-ci-failed:v1 ")) or ($b | contains("<!-- ai:final-ci-repair:v1 ")) or ($b | contains("<!-- ai:final-ci-repair-request:v1 "))) |' in text
 	assert 'body: "", activity_only: true}))]' in text
 	# Order: terminal same-head skip, clean same-head skip, fingerprint cap.
 	block_start = text.index("# ----- Clean same-head skip (issue #8952) -----")
@@ -133,7 +135,9 @@ def test_gate_script_wiring() -> None:
 
 def test_summary_script_appends_the_marker_last() -> None:
 	text = SUMMARY_SCRIPT.read_text(encoding="utf-8")
-	assert '-f body="$(cat "${PR_EDITOR_COMMENT_FILE}")${sandbox_excluded_marker_suffix}${clean_marker_suffix}"' in text
+	# Issue #10057 inserts the unreachable-findings section before the
+	# markers; the clean marker still comes last.
+	assert '-f body="$(cat "${PR_EDITOR_COMMENT_FILE}")${unreachable_summary_section}${sandbox_excluded_marker_suffix}${clean_marker_suffix}"' in text
 	assert "AUTOFIX_CLEAN_MARKER_BASE_SHA:-" in text
 
 
@@ -330,7 +334,7 @@ if "/commits/" in endpoint and "/statuses" in endpoint:
 		sys.exit(1)
 	emit(fixture.get("statuses", []))
 if endpoint.endswith("/pulls/42/files"):
-	emit([{"filename": "scripts/tool.sh", "status": "modified"}])
+	emit(fixture.get("files", [{"filename": "scripts/tool.sh", "status": "modified"}]))
 sys.exit(2)
 '''
 
@@ -522,10 +526,10 @@ def _editor_summary(status: str = "not-edited", ignored: str = "- none") -> str:
 	)
 
 
-def _run_writer(tmp_path: Path, summary: str, *, committed: str = "- none\n", **env_overrides: str) -> tuple[subprocess.CompletedProcess, str]:
+def _run_writer(tmp_path: Path, summary: str, *, committed: str = "- none\n", gh_func: str = FAKE_GH_FUNC, **env_overrides: str) -> tuple[subprocess.CompletedProcess, str]:
 	support_dir = tmp_path / "support"
 	support_dir.mkdir(exist_ok=True)
-	(support_dir / "gh_helpers.sh").write_text(FAKE_GH_FUNC, encoding="utf-8")
+	(support_dir / "gh_helpers.sh").write_text(gh_func, encoding="utf-8")
 	summary_file = tmp_path / "editor_summary.txt"
 	summary_file.write_text(summary, encoding="utf-8")
 	committed_file = tmp_path / "committed.txt"
@@ -587,6 +591,190 @@ def test_writer_skips_the_marker_for_the_fallback_summary(tmp_path: Path) -> Non
 	assert result.returncode == 0, result.stderr
 	assert "review-autofix-clean:v1" not in body
 	assert "AUTOFIX_CLEAN_SAME_HEAD_MARKER outcome=not_written reason=fallback" in result.stdout
+
+
+# ---------------------------------------------------------------------------
+# Stale ai:review-blocked clear after a clean review (issue #9369 / #9716)
+# ---------------------------------------------------------------------------
+
+FAKE_GH_STALE_FUNC = """gh() {
+  local prev="" arg
+  printf '%s ' "${@//$'\\n'/ }" >> "${FAKE_GH_LOG}"
+  printf '\\n' >> "${FAKE_GH_LOG}"
+  for arg in "$@"; do
+    if [ "${prev}" = "-f" ] && [ "${arg#body=}" != "${arg}" ]; then
+      printf '%s' "${arg#body=}" > "${FAKE_GH_BODY_FILE}"
+    fi
+    prev="${arg}"
+  done
+  if [ "${1:-}" = "api" ] && [ "${2:-}" = "user" ]; then
+    [ -n "${FAKE_GH_USER_LOGIN:-}" ] || return 1
+    printf '%s\\n' "${FAKE_GH_USER_LOGIN}"
+    return 0
+  fi
+  if [ "${2:-}" = "-X" ] && [ "${3:-}" = "DELETE" ]; then
+    case "${FAKE_GH_DELETE_MODE:-ok}" in
+      ok) return 0 ;;
+      404) echo "gh: Not Found (HTTP 404)" >&2; return 1 ;;
+      notfound) echo "gh: not found (AI_COMMENT_SIG shim)" >&2; return 127 ;;
+      *) printf '%s\\n' "::error::gh command failed after 5 attempts: api -X DELETE" "::warning::  stderr: gh: Server Error (HTTP 500)" >&2; return 1 ;;
+    esac
+  fi
+  return 0
+}
+gh_retry() { "$@"; }
+"""
+
+STALE_LINE = "REVIEW_BLOCKED_STALE_CLEAR "
+DELETE_URL = "repos/o/r/issues/42/labels/ai%3Areview-blocked"
+
+
+def _cap_comment(head: str = OTHER_HEAD, support: str | None = SUPPORT, *, comment_id: int = 20, author: str = PIPELINE,
+		pr_label: bool = True, inline: bool = False) -> dict[str, object]:
+	support_field = f" support={support}" if support else ""
+	marker = f"<!-- review-autofix-failure-cap:v1 head={head} fp={'b' * 16} reason=reviewers_failed count=3{support_field} -->"
+	labeled = "this pull request (no linked issue found)" if pr_label else "linked issue(s) #7"
+	body = f"**AI review/autofix stopped: identical failure repeated**\n\nLabeled `ai:review-blocked`: {labeled}.\n\n"
+	body += f"Quoted from an older run: {marker} (see above)" if inline else marker
+	return {"id": comment_id, "user": {"login": author, "type": "User"}, "body": body}
+
+
+def _run_stale_clear(tmp_path: Path, comments: list[dict[str, object]], *, labels: tuple[str, ...] = ("ai:review-blocked",),
+		user_login: str = PIPELINE, delete_mode: str = "ok", **env_overrides: str) -> tuple[subprocess.CompletedProcess, list[str], list[str]]:
+	payload = tmp_path / "pr_payload.json"
+	payload.write_text(json.dumps({"number": 42, "labels": [{"name": name} for name in labels]}), encoding="utf-8")
+	comments_file = tmp_path / "pr_issue_comments.json"
+	comments_file.write_text(json.dumps(comments), encoding="utf-8")
+	log = tmp_path / "gh_calls.log"
+	log.write_text("", encoding="utf-8")
+	env = {"PR_PAYLOAD_FILE": str(payload), "PR_ISSUE_COMMENTS_FILE": str(comments_file), "FAKE_GH_LOG": str(log),
+		"FAKE_GH_USER_LOGIN": user_login, "FAKE_GH_DELETE_MODE": delete_mode}
+	env.update(env_overrides)
+	result, _ = _run_writer(tmp_path, _editor_summary(), gh_func=FAKE_GH_STALE_FUNC, **env)
+	stale_lines = [line for line in result.stdout.splitlines() if line.startswith(STALE_LINE)]
+	calls = [line for line in log.read_text(encoding="utf-8").splitlines() if line.strip()]
+	return result, stale_lines, calls
+
+
+def _stale_line(outcome: str, reason: str, *, cap_head: str = "none", cap_support: str = "none", clean_support: str = SUPPORT) -> str:
+	return (f"{STALE_LINE}pr=42 outcome={outcome} reason={reason} cap_head={cap_head} cap_support={cap_support} "
+		f"clean_head={HEAD} clean_support={clean_support}")
+
+
+def _user_calls(calls: list[str]) -> int:
+	return sum(1 for call in calls if call.startswith("api user "))
+
+
+def _delete_calls(calls: list[str]) -> int:
+	return sum(1 for call in calls if call.startswith("api -X DELETE ") and DELETE_URL in call)
+
+
+def test_stale_clear_removes_label_after_head_change(tmp_path: Path) -> None:
+	result, lines, calls = _run_stale_clear(tmp_path, [_cap_comment()])
+	assert result.returncode == 0, result.stderr
+	assert lines == [_stale_line("removed", "cap_head_mismatch", cap_head=OTHER_HEAD, cap_support=SUPPORT)], result.stdout
+	assert _user_calls(calls) == 1 and _delete_calls(calls) == 1, calls
+	# The clean marker still ends the posted comment.
+	assert "AUTOFIX_CLEAN_SAME_HEAD_MARKER outcome=written" in result.stdout
+	# A trusted author differing only in case still matches.
+	_, lines, calls = _run_stale_clear(tmp_path, [_cap_comment(author=PIPELINE.upper())])
+	assert lines[0].split(" ")[2] == "outcome=removed" and _delete_calls(calls) == 1
+
+
+def test_stale_clear_removes_label_on_support_mismatch(tmp_path: Path) -> None:
+	result, lines, calls = _run_stale_clear(tmp_path, [_cap_comment(head=HEAD, support=OTHER_SUPPORT)])
+	assert result.returncode == 0, result.stderr
+	assert lines == [_stale_line("removed", "cap_support_mismatch", cap_head=HEAD, cap_support=OTHER_SUPPORT)], result.stdout
+	assert _user_calls(calls) == 1 and _delete_calls(calls) == 1
+
+
+def test_stale_clear_removes_label_when_cap_support_missing(tmp_path: Path) -> None:
+	result, lines, calls = _run_stale_clear(tmp_path, [_cap_comment(head=HEAD, support=None)])
+	assert result.returncode == 0, result.stderr
+	assert lines == [_stale_line("removed", "cap_support_mismatch", cap_head=HEAD)], result.stdout
+	assert _delete_calls(calls) == 1
+	# With no review-support SHA the clean marker says support=none: heads only.
+	result, lines, calls = _run_stale_clear(tmp_path, [_cap_comment(head=HEAD, support=None)], REVIEW_SUPPORT_SHA="")
+	assert lines == [_stale_line("kept", "same_head_same_support", cap_head=HEAD, clean_support="none")], result.stdout
+	assert _user_calls(calls) == 0 and _delete_calls(calls) == 0
+
+
+def test_stale_clear_keeps_label_same_head_same_support(tmp_path: Path) -> None:
+	result, lines, calls = _run_stale_clear(tmp_path, [_cap_comment(head=HEAD, support=SUPPORT)])
+	assert result.returncode == 0, result.stderr
+	assert lines == [_stale_line("kept", "same_head_same_support", cap_head=HEAD, cap_support=SUPPORT)], result.stdout
+	assert _user_calls(calls) == 0 and _delete_calls(calls) == 0
+
+
+def test_stale_clear_keeps_label_without_cap_marker(tmp_path: Path) -> None:
+	result, lines, calls = _run_stale_clear(tmp_path, [_summary_comment(comment_id=5)])
+	assert result.returncode == 0, result.stderr
+	assert lines == [_stale_line("kept", "no_cap_marker")], result.stdout
+	assert _user_calls(calls) == 0 and _delete_calls(calls) == 0
+	# A marker quoted inline, not on its own line, does not count.
+	_, lines, calls = _run_stale_clear(tmp_path, [_cap_comment(inline=True)])
+	assert lines == [_stale_line("kept", "no_cap_marker")]
+	assert _user_calls(calls) == 0 and _delete_calls(calls) == 0
+
+
+def test_stale_clear_keeps_label_for_untrusted_cap_author(tmp_path: Path) -> None:
+	result, lines, calls = _run_stale_clear(tmp_path, [_cap_comment(author="intruder")])
+	assert result.returncode == 0, result.stderr
+	assert lines == [_stale_line("kept", "untrusted_cap_author", cap_head=OTHER_HEAD, cap_support=SUPPORT)], result.stdout
+	assert _user_calls(calls) == 1 and _delete_calls(calls) == 0
+	# The newest trusted marker wins: a newer marker from another author does
+	# not shadow the older trusted stale one.
+	_, lines, calls = _run_stale_clear(tmp_path, [_cap_comment(comment_id=20), _cap_comment(comment_id=30, author="intruder")])
+	assert lines == [_stale_line("removed", "cap_head_mismatch", cap_head=OTHER_HEAD, cap_support=SUPPORT)]
+	assert _user_calls(calls) == 1 and _delete_calls(calls) == 1
+	# A newer stale forged marker cannot remove a label the trusted marker holds.
+	_, lines, calls = _run_stale_clear(tmp_path, [_cap_comment(head=HEAD, comment_id=20), _cap_comment(comment_id=30, author="intruder")])
+	assert lines == [_stale_line("kept", "same_head_same_support", cap_head=HEAD, cap_support=SUPPORT)]
+	assert _user_calls(calls) == 1 and _delete_calls(calls) == 0
+	# Without a trusted login nothing is removed.
+	_, lines, calls = _run_stale_clear(tmp_path, [_cap_comment()], user_login="")
+	assert lines[0].split(" ")[2:4] == ["outcome=kept", "reason=marker_author_unavailable"] and _delete_calls(calls) == 0
+
+
+def test_stale_clear_delete_failure_logs_error_and_exits_zero(tmp_path: Path) -> None:
+	result, lines, calls = _run_stale_clear(tmp_path, [_cap_comment()], delete_mode="fail")
+	assert result.returncode == 0, result.stderr
+	assert lines == [_stale_line("error", "delete_failed", cap_head=OTHER_HEAD, cap_support=SUPPORT)], result.stdout
+	assert "::warning::Could not remove stale ai:review-blocked from PR #42: gh: Server Error (HTTP 500)" in result.stdout
+	assert _delete_calls(calls) == 1
+	assert "EDITOR_SUMMARY_POSTED=true" in (tmp_path / "github_env").read_text(encoding="utf-8")
+	# A 404 means the label is already gone.
+	result, lines, _ = _run_stale_clear(tmp_path, [_cap_comment()], delete_mode="404")
+	assert result.returncode == 0 and lines == [_stale_line("removed", "cap_head_mismatch", cap_head=OTHER_HEAD, cap_support=SUPPORT)]
+	# Other "not found" text without HTTP 404 is a failure, not "already gone".
+	result, lines, _ = _run_stale_clear(tmp_path, [_cap_comment()], delete_mode="notfound")
+	assert result.returncode == 0 and lines == [_stale_line("error", "delete_failed", cap_head=OTHER_HEAD, cap_support=SUPPORT)]
+
+
+def test_stale_clear_keeps_label_when_absent_or_from_another_path(tmp_path: Path) -> None:
+	result, lines, calls = _run_stale_clear(tmp_path, [_cap_comment()], labels=("bug",))
+	assert result.returncode == 0, result.stderr
+	assert lines == [_stale_line("kept", "label_absent")], result.stdout
+	assert calls == [call for call in calls if "/comments" in call]
+	# A cap that labelled linked issues did not put the label on this PR.
+	_, lines, calls = _run_stale_clear(tmp_path, [_cap_comment(pr_label=False)])
+	assert lines == [_stale_line("kept", "cap_not_pr_label", cap_head=OTHER_HEAD, cap_support=SUPPORT)]
+	assert _user_calls(calls) == 0 and _delete_calls(calls) == 0
+
+
+def test_stale_clear_runs_only_after_a_clean_marker(tmp_path: Path) -> None:
+	result, lines, calls = _run_stale_clear(tmp_path, [_cap_comment()], DID_COMMIT="true")
+	assert result.returncode == 0, result.stderr
+	assert "AUTOFIX_CLEAN_SAME_HEAD_MARKER outcome=not_written reason=committed" in result.stdout
+	assert lines == [] and _user_calls(calls) == 0 and _delete_calls(calls) == 0
+
+
+def test_stale_clear_falls_back_to_one_read_without_a_snapshot(tmp_path: Path) -> None:
+	result, lines, calls = _run_stale_clear(tmp_path, [_cap_comment()], PR_PAYLOAD_FILE=str(tmp_path / "missing.json"))
+	assert result.returncode == 0, result.stderr
+	# The stub's PR read returns no labels.
+	assert lines == [_stale_line("kept", "label_absent")], result.stdout
+	assert sum(1 for call in calls if call.startswith("api repos/o/r/pulls/42 ")) == 1
 
 
 # ---------------------------------------------------------------------------
@@ -691,6 +879,209 @@ def test_gate_final_ci_repair_ignores_a_provider_pause_notice(tmp_path: Path) ->
 	assert outputs["final_ci_repair"] == "true", result.stdout
 
 
+# Issue #10023: a final CI attempt that turned green after the hand-back.
+_HEAD_GATE_SUCCESS = {"context": "ai-review/head-gate", "state": "success", "creator": {"login": PIPELINE}}
+
+
+def _ci_final(state: str, created_at: str, creator: str = "github-actions[bot]") -> dict:
+	return {"context": "ci/final", "state": state, "created_at": created_at, "creator": {"login": creator}}
+
+
+def test_gate_final_ci_repair_skips_a_head_whose_final_ci_turned_green(tmp_path: Path) -> None:
+	# GitHub lists statuses newest first; the marker is at 2026-11-06T12:00:00Z.
+	statuses = [_ci_final("success", "2026-11-06T13:00:00Z"), _HEAD_GATE_SUCCESS, _ci_final("failure", "2026-11-06T11:59:00Z")]
+	result, outputs, calls = _run_gate(tmp_path, _repair_fixture(statuses=statuses))
+	assert f"FINAL_CI_REPAIR pr=42 head={HEAD} outcome=skipped reason=final_ci_now_green" in result.stdout, result.stdout + result.stderr
+	assert outputs["final_ci_repair"] == "false" and outputs["final_ci_repair_attempt"] == ""
+	assert outputs["should_run"] == "false" and outputs["skip_reason"] == "final_ci_now_green"
+	assert "outcome=selected" not in result.stdout
+	# One searchable skip line per skip (issue #4985).
+	assert f"AUTOFIX_GATE_SKIP reason=final_ci_now_green pr=42 head_sha={HEAD}" in result.stdout
+	assert result.stdout.count("AUTOFIX_GATE_SKIP ") == 1
+	assert _statuses_calls(calls) == 1
+
+
+@pytest.mark.parametrize("ci_final", [
+	[_ci_final("failure", "2026-11-06T13:00:00Z"), _ci_final("success", "2026-11-06T12:30:00Z")],
+	[_ci_final("success", "2026-11-06T11:00:00Z")],
+	[_ci_final("success", "2026-11-06T13:00:00Z", creator="mallory")],
+	[_ci_final("success", "not-a-time")],
+	[],
+], ids=["newest_failure", "older_than_marker", "untrusted_creator", "unparseable_time", "no_ci_final"])
+def test_gate_final_ci_repair_still_selected_when_final_ci_is_not_newer_green(tmp_path: Path, ci_final: list) -> None:
+	result, outputs, calls = _run_gate(tmp_path, _repair_fixture(statuses=[*ci_final, _HEAD_GATE_SUCCESS]))
+	assert outputs["should_run"] == "true", result.stdout + result.stderr
+	assert outputs["final_ci_repair"] == "true" and outputs["final_ci_repair_attempt"] == "1"
+	assert f"FINAL_CI_REPAIR pr=42 head={HEAD} outcome=selected attempt=1" in result.stdout
+	assert "final_ci_now_green" not in result.stdout
+	assert _statuses_calls(calls) == 1
+
+
+def test_gate_final_ci_now_green_needs_a_pipeline_head_gate_success(tmp_path: Path) -> None:
+	# An unapproved head keeps the full review even when ci/final is green.
+	statuses = [_ci_final("success", "2026-11-06T13:00:00Z"), {"context": "ai-review/head-gate", "state": "pending", "creator": {"login": PIPELINE}}]
+	result, outputs, _ = _run_gate(tmp_path, _repair_fixture(statuses=statuses))
+	assert outputs["should_run"] == "true" and outputs["final_ci_repair"] == "false"
+	assert "reason=head_gate_not_success state=pending" in result.stdout
+	assert "final_ci_now_green" not in result.stdout
+
+
+# Issue #10183: a now-green approved head goes to the deterministic-skip merge
+# path instead of ending the run. Replays PR #10021: hand-back marker at
+# 08:37:53, ci/final success (a re-run) at 09:15:13, head gate success.
+_NOW_GREEN_MARKER_AT = "2026-11-26T08:37:53Z"
+_NOW_GREEN_STATUSES = [_ci_final("success", "2026-11-26T09:15:13Z"), _HEAD_GATE_SUCCESS, _ci_final("failure", "2026-11-26T08:23:49Z")]
+
+
+def _now_green_fixture(*, labels: list[str] | None = None, mergeable: object = True, mergeable_state: str = "clean") -> dict:
+	fixture = _repair_fixture(statuses=list(_NOW_GREEN_STATUSES))
+	for comment in fixture["comments"]:
+		if comment["id"] == 40:
+			comment["created_at"] = _NOW_GREEN_MARKER_AT
+	fixture["pr"]["labels"] = [{"name": name} for name in (labels or [])]
+	fixture["pr"]["mergeable"] = mergeable
+	fixture["pr"]["mergeable_state"] = mergeable_state
+	return fixture
+
+
+def _now_green_old_end(outputs: dict[str, str]) -> None:
+	assert outputs["should_run"] == "false" and outputs["skip_reason"] == "final_ci_now_green"
+	assert outputs["deterministic_skip"] == "false" and outputs["det_skip_reason"] == ""
+	assert outputs["final_ci_repair"] == "false"
+
+
+def test_gate_final_ci_now_green_routes_to_the_deterministic_skip_merge(tmp_path: Path) -> None:
+	result, outputs, calls = _run_gate(tmp_path, _now_green_fixture(), SINGLE_ISSUE_SECURITY_PASS_ENABLED="false")
+	assert outputs["should_run"] == "false" and outputs["skip_reason"] == "final_ci_now_green", result.stdout + result.stderr
+	assert outputs["deterministic_skip"] == "true" and outputs["det_skip_reason"] == "final_ci_now_green", result.stdout
+	assert outputs["final_ci_repair"] == "false" and outputs["final_ci_repair_attempt"] == ""
+	assert f"FINAL_CI_REPAIR pr=42 head={HEAD} outcome=skipped reason=final_ci_now_green" in result.stdout
+	assert f"FINAL_CI_NOW_GREEN_MERGE pr=42 head={HEAD} outcome=routed det_skip_reason=final_ci_now_green" in result.stdout
+	assert "outcome=selected" not in result.stdout
+	assert result.stdout.count("AUTOFIX_GATE_SKIP ") == 1
+	assert _statuses_calls(calls) == 1
+
+
+@pytest.mark.parametrize("value", ["false", "FALSE", "maybe"])
+def test_gate_final_ci_now_green_merge_switch_off_keeps_the_old_end(tmp_path: Path, value: str) -> None:
+	result, outputs, _ = _run_gate(tmp_path, _now_green_fixture(), FINAL_CI_NOW_GREEN_MERGE_ENABLED=value)
+	_now_green_old_end(outputs)
+	assert f"FINAL_CI_NOW_GREEN_MERGE pr=42 head={HEAD} outcome=not_routed reason=disabled" in result.stdout, result.stdout
+	assert f"FINAL_CI_REPAIR pr=42 head={HEAD} outcome=skipped reason=final_ci_now_green" in result.stdout
+	warning = "FINAL_CI_NOW_GREEN_MERGE_ENABLED has an unrecognised value" in result.stdout
+	assert warning == (value == "maybe")
+
+
+_SECURITY_PASS_ENV = {"SINGLE_ISSUE_SECURITY_PASS_ENABLED": "true", "DEFAULT_BRANCH": "main"}
+
+
+@pytest.mark.parametrize(("fixture_kwargs", "env", "reason"), [
+	({"mergeable": False, "mergeable_state": "dirty"}, {}, "reason=conflict"),
+	({"mergeable_state": "dirty"}, {}, "reason=conflict"),
+	({"labels": ["force-review"]}, {}, "reason=force_review"),
+	({}, {**_SECURITY_PASS_ENV, "AUTOFIX_SKIP_RUNS_SECURITY_PASS": "false"}, "reason=security_pass detail=skip_job_pass_off"),
+	({"labels": ["ai:security-pass-failed"]}, {**_SECURITY_PASS_ENV, "AUTOFIX_SKIP_RUNS_SECURITY_PASS": "true"},
+		"reason=security_pass detail=security_pass_failed"),
+], ids=["conflict", "dirty_state", "force_review", "security_pass_off", "security_pass_failed"])
+def test_gate_final_ci_now_green_not_routed_when_blocked(tmp_path: Path, fixture_kwargs: dict, env: dict, reason: str) -> None:
+	env = {"SINGLE_ISSUE_SECURITY_PASS_ENABLED": "false", **env}
+	result, outputs, _ = _run_gate(tmp_path, _now_green_fixture(**fixture_kwargs), **env)
+	_now_green_old_end(outputs)
+	assert f"FINAL_CI_NOW_GREEN_MERGE pr=42 head={HEAD} outcome=not_routed {reason}" in result.stdout, result.stdout + result.stderr
+	assert "outcome=routed" not in result.stdout
+
+
+def test_gate_final_ci_now_green_routes_with_the_skip_job_security_pass(tmp_path: Path) -> None:
+	result, outputs, _ = _run_gate(tmp_path, _now_green_fixture(), **_SECURITY_PASS_ENV, AUTOFIX_SKIP_RUNS_SECURITY_PASS="true")
+	assert outputs["deterministic_skip"] == "true" and outputs["det_skip_reason"] == "final_ci_now_green", result.stdout + result.stderr
+	assert outputs["should_run"] == "false" and outputs["final_ci_repair"] == "false"
+	assert outputs["det_skip_security_pass"] == "true"
+	pr_json = json.loads(outputs["det_skip_security_pass_pr_json"])
+	assert pr_json["head"]["sha"] == HEAD and pr_json["base"]["ref"] == "main"
+	assert "AUTOFIX_GATE_DET_SKIP_SECURITY_PASS pr=42 candidate=final_ci_now_green route=skip_job" in result.stdout
+
+
+def test_gate_final_ci_now_green_routes_a_generated_chore_without_the_security_pass(tmp_path: Path) -> None:
+	# A generated chore PR carries no code to audit: like the doc-only /
+	# small-diff path, the now-green route neither holds it for the pass nor
+	# asks the skip job to run one.
+	fixture = _now_green_fixture()
+	fixture["pr"]["head"]["ref"] = "auto/workflow-log-analysis-report-123-1"
+	fixture["pr"]["user"] = {"login": PIPELINE, "type": "User"}
+	fixture["files"] = [{"filename": "analysis/workflow-optimization-2026-11-26.md", "status": "added"}]
+	result, outputs, _ = _run_gate(tmp_path, fixture, **_SECURITY_PASS_ENV, AUTOFIX_SKIP_RUNS_SECURITY_PASS="false")
+	assert "AUTOFIX_GATE_GENERATED_CHORE pr=42 kind=workflow_log_analysis_report outcome=skip_candidate" in result.stdout, result.stdout + result.stderr
+	assert outputs["should_run"] == "false" and outputs["skip_reason"] == "final_ci_now_green", result.stdout
+	assert outputs["deterministic_skip"] == "true" and outputs["det_skip_reason"] == "final_ci_now_green", result.stdout
+	assert outputs.get("det_skip_security_pass", "false") != "true"
+	assert f"FINAL_CI_NOW_GREEN_MERGE pr=42 head={HEAD} outcome=routed det_skip_reason=final_ci_now_green" in result.stdout
+
+
+def test_gate_final_ci_now_green_generated_chore_skips_the_pass_with_the_skip_job_pass_on(tmp_path: Path) -> None:
+	# With AUTOFIX_SKIP_RUNS_SECURITY_PASS=true the gate always writes
+	# det_skip_security_pass, so this run shows the chore is not handed a pass.
+	fixture = _now_green_fixture()
+	fixture["pr"]["head"]["ref"] = "auto/workflow-log-analysis-report-123-1"
+	fixture["pr"]["user"] = {"login": PIPELINE, "type": "User"}
+	fixture["files"] = [{"filename": "analysis/workflow-optimization-2026-11-26.md", "status": "added"}]
+	result, outputs, _ = _run_gate(tmp_path, fixture, **_SECURITY_PASS_ENV, AUTOFIX_SKIP_RUNS_SECURITY_PASS="true")
+	assert outputs["deterministic_skip"] == "true" and outputs["det_skip_reason"] == "final_ci_now_green", result.stdout + result.stderr
+	assert outputs["det_skip_security_pass"] == "false"
+	assert "AUTOFIX_GATE_DET_SKIP_SECURITY_PASS" not in result.stdout
+
+
+def test_gate_final_ci_now_green_generated_chore_clears_a_stale_pass_flag_from_the_freshness_path(tmp_path: Path) -> None:
+	# Production path: HEAD_GATE_HELPER_VERIFIED=true lets the freshness-sync
+	# fast path set DET_SKIP_SECURITY_PASS_REQUIRED before its helper fails
+	# (no ai:merge-base-sync:v1 marker). The chore exemption must still hold.
+	_stage_head_gate_src(tmp_path)
+	fixture = _now_green_fixture()
+	fixture["pr"]["head"]["ref"] = "auto/workflow-log-analysis-report-123-1"
+	fixture["pr"]["user"] = {"login": PIPELINE, "type": "User"}
+	fixture["files"] = [{"filename": "analysis/workflow-optimization-2026-11-26.md", "status": "added"}]
+	result, outputs, _ = _run_gate(tmp_path, fixture, **_SECURITY_PASS_ENV, AUTOFIX_SKIP_RUNS_SECURITY_PASS="true",
+		HEAD_GATE_HELPER_VERIFIED="true", GH_RETRY_MAX_ATTEMPTS="1")
+	assert outputs["deterministic_skip"] == "true" and outputs["det_skip_reason"] == "final_ci_now_green", result.stdout + result.stderr
+	assert outputs["det_skip_security_pass"] == "false", result.stdout
+	assert "AUTOFIX_GATE_DET_SKIP_SECURITY_PASS " not in result.stdout
+
+
+def test_gate_final_ci_now_green_keeps_the_pass_for_a_non_chore_on_the_freshness_path(tmp_path: Path) -> None:
+	_stage_head_gate_src(tmp_path)
+	result, outputs, _ = _run_gate(tmp_path, _now_green_fixture(), **_SECURITY_PASS_ENV, AUTOFIX_SKIP_RUNS_SECURITY_PASS="true",
+		HEAD_GATE_HELPER_VERIFIED="true", GH_RETRY_MAX_ATTEMPTS="1")
+	assert outputs["deterministic_skip"] == "true" and outputs["det_skip_reason"] == "final_ci_now_green", result.stdout + result.stderr
+	assert outputs["det_skip_security_pass"] == "true", result.stdout
+
+
+def _job_block(text: str, job: str) -> str:
+	match = re.search(rf"^  {re.escape(job)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)", text, re.M | re.S)
+	assert match, job
+	return match.group(1)
+
+
+def test_deterministic_skip_merge_job_accepts_final_ci_now_green() -> None:
+	text = WORKFLOW.read_text(encoding="utf-8")
+	job = _job_block(text, "deterministic-skip-merge")
+	job_if = re.search(r"^    if: (.+)$", job, re.M)
+	assert job_if and job_if.group(1).strip() == "${{ needs.gate.outputs.deterministic_skip == 'true' }}"
+	# No DET_SKIP_REASON allowlist: the only reason-specific branch is the
+	# freshness_sync failed-CI redispatch, so final_ci_now_green takes the
+	# generic freshness / lease / required-checks / merge path.
+	comparisons = re.findall(r'"\$\{DET_SKIP_REASON[^}]*\}"\s*!?=\s*"([^"]*)"', job)
+	assert comparisons == ["freshness_sync"]
+	assert not re.search(r"case\s+\"?\$\{?DET_SKIP_REASON", job)
+	gate_job = _job_block(text, "gate")
+	assert "FINAL_CI_NOW_GREEN_MERGE_ENABLED: ${{ vars.FINAL_CI_NOW_GREEN_MERGE_ENABLED || 'true' }}" in gate_job
+	script = GATE_SCRIPT.read_text(encoding="utf-8")
+	branch = script.split('echo "AUTOFIX_GATE_SKIP reason=final_ci_now_green ', 1)[1].split("elif", 1)[0]
+	assert "gate_final_ci_now_green_merge_route || true" in branch
+	assert "${FINAL_CI_NOW_GREEN_MERGE_ENABLED:-true}" in script
+	registry = json.loads((REPO_ROOT / "scripts" / "stage_switches.json").read_text(encoding="utf-8"))
+	entry = next(entry for entry in registry["switches"] if entry["name"] == "FINAL_CI_NOW_GREEN_MERGE_ENABLED")
+	assert entry["default"] == "true"
+
+
 # ---------------------------------------------------------------------------
 # Final-CI repair delta review output (final-ci-failure-ci-fix plan, Phase 3)
 # ---------------------------------------------------------------------------
@@ -743,3 +1134,106 @@ def test_gate_keeps_the_full_review_when_the_delta_check_fails(tmp_path: Path) -
 		if expected:
 			assert expected in result.stdout, (expected, result.stdout)
 		assert _commit_calls(calls) == commit_reads, expected
+
+
+# ---------------------------------------------------------------------------
+# Red final CI routed to the repair (issue #10063)
+# ---------------------------------------------------------------------------
+
+def _hand_back_fixture(body: str, *, author: str = "github-actions[bot]", author_type: str = "Bot", head_ref: str = "ai/issue-42",
+		base_ref: str = "main", statuses: list | None = None, extra: tuple = ()) -> dict:
+	fixture = _gate_fixture(pr={"head": {"ref": head_ref, "sha": HEAD, "repo": {"full_name": "o/r"}}, "base": {"ref": base_ref, "sha": BASE}})
+	fixture["comments"].append({"id": 90, "user": {"login": author, "type": author_type}, "created_at": "2026-11-06T12:00:00Z",
+		"author_association": "NONE", "body": body})
+	fixture["comments"].extend(extra)
+	fixture["statuses"] = statuses if statuses is not None else [{"context": "ai-review/head-gate", "state": "success", "creator": {"login": PIPELINE}}]
+	return fixture
+
+
+def _request_body(head: str = HEAD, pr: str = "42") -> str:
+	return f"**Final CI is red.**\n\nFailing:\n- `CI / tests`\n\n<!-- ai:final-ci-repair-request:v1 pr={pr} head={head} -->"
+
+
+def _freshness_body(head: str = HEAD) -> str:
+	return f"CI failed on the updated head.\n<!-- ai:freshness-ci-failed:v1 pr=42 head={head} -->"
+
+
+def test_final_ci_repair_accepts_freshness_ci_failed_marker(tmp_path: Path) -> None:
+	# PR #9679: a base-update head posts only the freshness marker.
+	result, outputs, calls = _run_gate(tmp_path, _hand_back_fixture(_freshness_body(), author=PIPELINE, author_type="User"))
+	assert outputs["should_run"] == "true", result.stdout + result.stderr
+	assert outputs["final_ci_repair"] == "true" and outputs["final_ci_repair_attempt"] == "1", result.stdout
+	assert f"FINAL_CI_REPAIR pr=42 head={HEAD} outcome=selected attempt=1 marker=freshness approval=head_gate" in result.stdout
+	assert _statuses_calls(calls) == 1
+	# The head-gate condition still applies to a freshness hand-back.
+	result, outputs, _ = _run_gate(tmp_path, _hand_back_fixture(_freshness_body(), author=PIPELINE, author_type="User", statuses=[]))
+	assert outputs["final_ci_repair"] == "false" and "reason=head_gate_not_success state=none" in result.stdout
+
+
+def test_final_ci_repair_accepts_judge_repair_request_marker(tmp_path: Path) -> None:
+	result, outputs, calls = _run_gate(tmp_path, _hand_back_fixture(_request_body(), statuses=[]))
+	assert outputs["should_run"] == "true", result.stdout + result.stderr
+	assert outputs["final_ci_repair"] == "true" and outputs["final_ci_repair_attempt"] == "1", result.stdout
+	assert f"FINAL_CI_REPAIR pr=42 head={HEAD} outcome=selected attempt=1 marker=judge approval=judge" in result.stdout
+	# The judge approved the head: no statuses read.
+	assert _statuses_calls(calls) == 0
+	# The dispatched run is not skipped as clean same-head.
+	assert "AUTOFIX_GATE_CLEAN_SAME_HEAD_CHECK outcome=no_skip reason=final_ci_repair_request pr=42" in result.stdout
+	# The judge posts after the round's own outputs: an older failure comment does not block it.
+	older_failure = {"id": 60, "user": {"login": PIPELINE, "type": "User"}, "created_at": "2026-11-06T11:00:00Z", "author_association": "OWNER",
+		"body": f"**AI review/autofix failed**\n<!-- review-autofix-failure:v1 head={HEAD} reason=r fp={'a' * 64} degraded=0 run=9 -->"}
+	result, outputs, _ = _run_gate(tmp_path, _hand_back_fixture(_request_body(), extra=(older_failure,)))
+	assert outputs["final_ci_repair"] == "true", result.stdout
+	# The pipeline login is trusted too.
+	result, outputs, _ = _run_gate(tmp_path, _hand_back_fixture(_request_body(), author=PIPELINE, author_type="User"))
+	assert outputs["final_ci_repair"] == "true", result.stdout
+
+
+def test_final_ci_repair_accepts_an_integration_branch_base(tmp_path: Path) -> None:
+	result, outputs, _ = _run_gate(tmp_path, _hand_back_fixture(_request_body(), head_ref="claude/issue-9669", base_ref="orchestrator/project-9394"))
+	assert outputs["final_ci_repair"] == "true", result.stdout
+	# An orchestrator/project-* HEAD keeps post_sync_test_repair.
+	result, outputs, _ = _run_gate(tmp_path, _hand_back_fixture(_request_body(), head_ref="orchestrator/project-9394"))
+	assert outputs["final_ci_repair"] == "false" and "reason=orchestrator_head" in result.stdout
+
+
+def test_final_ci_repair_ignores_forged_or_foreign_request_markers(tmp_path: Path) -> None:
+	cases = [
+		_hand_back_fixture(_request_body(), author="mallory", author_type="User"),
+		_hand_back_fixture(_request_body(), author="github-actions[bot]", author_type="User"),
+		_hand_back_fixture(_request_body(head=OTHER_HEAD)),
+		_hand_back_fixture(_request_body(pr="43")),
+		_hand_back_fixture(_freshness_body(), author="mallory", author_type="User"),
+	]
+	for fixture in cases:
+		result, outputs, calls = _run_gate(tmp_path, fixture)
+		assert outputs["final_ci_repair"] == "false", result.stdout
+		assert "FINAL_CI_REPAIR " not in result.stdout and _statuses_calls(calls) == 0
+
+
+def test_final_ci_repair_request_keeps_the_caps(tmp_path: Path) -> None:
+	result, outputs, _ = _run_gate(tmp_path, _hand_back_fixture(_request_body(), extra=(_repair_marker(HEAD, 50, repair="none"),)))
+	assert outputs["final_ci_repair"] == "false"
+	assert f"FINAL_CI_REPAIR pr=42 head={HEAD} outcome=skipped reason=head_cap repairs=0" in result.stdout
+	result, outputs, _ = _run_gate(tmp_path, _hand_back_fixture(_request_body(), extra=(_repair_marker(OTHER_HEAD, 50), _repair_marker(BASE, 51, attempt=2))))
+	assert outputs["final_ci_repair"] == "false" and "outcome=skipped reason=pr_cap repairs=2" in result.stdout
+
+
+def test_final_ci_repair_request_rearms_the_same_head_skips() -> None:
+	text = GATE_SCRIPT.read_text(encoding="utf-8")
+	# Terminal same-head: the jq pre-filter keeps the request and the regex accepts it.
+	assert 'contains("<!-- ai:final-ci-repair-request:v1 ")) or ((((.author_login' in text
+	assert '"<!-- ai:(?:final-ci-failed|final-ci-repair-request):v1 pr=" + re.escape(pr_number)' in text
+	# Deterministic skip suppression.
+	assert 'test("<!-- ai:(final-ci-failed|final-ci-repair-request):v1 pr=" + $pr + " head=" + $head' in text
+
+
+def test_clean_parser_final_ci_repair_request_rearms(tmp_path: Path) -> None:
+	request = {"id": 30, "author_login": "github-actions[bot]", "author_type": "Bot", "created_at": "2026-11-06T12:00:00Z", "body": _request_body()}
+	decision = _run_parser(tmp_path, [_summary_comment(), request])[1]
+	assert decision["decision"] == "no_skip" and decision["reason"] == "final_ci_repair_request", decision
+	# Older than the clean marker, untrusted, or another head: no re-arm.
+	for record in (dict(request, created_at="2026-11-05T00:00:00Z"), dict(request, author_login="mallory"),
+			dict(request, body=_request_body(head=OTHER_HEAD))):
+		decision = _run_parser(tmp_path, [_summary_comment(), record])[1]
+		assert decision["decision"] == "candidate", (record, decision)

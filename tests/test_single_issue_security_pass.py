@@ -7,7 +7,9 @@ import base64
 import datetime as dt
 import json
 import os
+import re
 import subprocess
+import textwrap
 from pathlib import Path
 
 import pytest
@@ -35,6 +37,18 @@ with open(os.environ["FAKE_GH_LOG"], "a") as log:
 args = sys.argv[1:]
 fail = os.environ.get("FAKE_GH_FAIL", "")
 if args[:2] == ["workflow", "run"]:
+	# Issue #10104: entry n is the stderr of the n-th dispatch (null succeeds);
+	# calls past the end reuse the last entry.
+	if os.environ.get("FAKE_GH_DISPATCH_ERRORS"):
+		errors = json.loads(os.environ["FAKE_GH_DISPATCH_ERRORS"])
+		n = sum(json.loads(line)[:2] == ["workflow", "run"] for line in open(os.environ["FAKE_GH_LOG"]))
+		error = errors[min(n, len(errors)) - 1]
+		if error is None:
+			sys.exit(0)
+		sys.stderr.write(error)
+		sys.exit(1)
+	if "reject_delta_inputs" in fail and any(arg.startswith(("audit_diff_since=", "prior_findings=")) for arg in args):
+		sys.exit(1)
 	sys.exit(1 if "dispatch" in fail else 0)
 if args[:2] == ["api", "user"]:
 	if "identity" in fail:
@@ -68,6 +82,10 @@ if "followup_comment" in fail and len(args) > 1 and args[1].startswith("repos/o/
 if args[:3] == ["api", "-X", "PATCH"]:
 	sys.exit(1 if "close" in fail else 0)
 if args[:2] == ["api", "repos/o/r/issues/42/comments"]:
+	if os.environ.get("FAKE_GH_SIG_STDERR"):
+		# Issue #10176: what the signing shim writes on a fallback, plus an
+		# error body the gate must not echo.
+		sys.stderr.write("AI_COMMENT_SIG outcome=fallback reason=job_token_rate_limited issue=42 status=403\nHTTP 403: private error body\n")
 	if "comment_write" in fail and (fail != "comment_write_once" or sum(
 		json.loads(line)[:2] == args[:2] for line in open(os.environ["FAKE_GH_LOG"])
 	) == 1):
@@ -110,6 +128,22 @@ if args[0] == "api" and any("/actions/workflows/" in arg for arg in args):
 		sys.exit(1)
 	print(open(os.environ["FAKE_GH_RUNS"]).read())
 	sys.exit(0)
+if args[0] == "api" and "--paginate" in args and "repos/o/r/issues/42/comments?per_page=100" in args:
+	# Issue #10176: the gate's fresh comments read.
+	if "fresh_comments" in fail:
+		sys.exit(1)
+	if os.environ.get("FAKE_GH_FRESH_COMMENTS"):
+		print(open(os.environ["FAKE_GH_FRESH_COMMENTS"]).read())
+		sys.exit(0)
+# Issue #10017: the merge-lease read (git/matching-refs, then git/commits).
+if args[0] == "api" and len(args) > 1 and args[1] == "repos/o/r/git/matching-refs/merge-lease/main":
+	if "lease" in fail:
+		sys.exit(1)
+	print(os.environ.get("FAKE_GH_LEASE_REFS", "[]"))
+	sys.exit(0)
+if args[0] == "api" and len(args) > 1 and args[1].startswith("repos/o/r/git/commits/"):
+	print(os.environ.get("FAKE_GH_LEASE_COMMIT", "{}"))
+	sys.exit(0)
 if args[0] == "api" and "--paginate" in args:
 	if "comments_once" in fail and sum('"--paginate"' in line for line in open(os.environ["FAKE_GH_LOG"])) == 1:
 		sys.exit(1)
@@ -143,6 +177,10 @@ if args[:2] == ["merge-base", "--is-ancestor"]:
 	if os.environ.get("FAKE_GIT_INCOMPLETE_ANCESTRY") == "true" and not os.path.exists(os.environ.get("FAKE_GIT_UNSHALLOW_MARKER", "")):
 		sys.exit(1)
 	sys.exit(0 if args[2] in os.environ.get("FAKE_GIT_ANCESTORS", "").split(",") and args[3] == os.environ.get("FAKE_GIT_HEAD", "c" * 40) else 1)
+if args[:1] == ["diff"] and "--name-only" in args and "FAKE_GIT_DIFF_FILES" in os.environ:
+	print("\n".join(name for name in os.environ["FAKE_GIT_DIFF_FILES"].split(",") if name))
+	sys.exit(0)
+print("FAKE_GIT unmatched: " + " ".join(args), file=sys.stderr)
 sys.exit(1)
 '''
 
@@ -164,13 +202,16 @@ def _comment(body: str, association: str = "OWNER", login: str = "owner", age_ho
 	return {"id": comment_id, "body": body, "author_association": association, "user": {"login": login}, "created_at": created}
 
 
-def _pr(base: str = "main", head_ref: str = "ai/issue-7", head_repo: str = "o/r", labels: tuple = ()) -> dict:
-	return {
+def _pr(base: str = "main", head_ref: str = "ai/issue-7", head_repo: str = "o/r", labels: tuple = (), comments: int | None = None) -> dict:
+	pr = {
 		"state": "open",
 		"base": {"ref": base},
 		"head": {"ref": head_ref, "sha": HEAD, "repo": {"full_name": head_repo}},
 		"labels": [{"name": name} for name in labels],
 	}
+	if comments is not None:
+		pr["comments"] = comments
+	return pr
 
 
 def _run(tmp_path: Path, mode: str, pr: dict | None = None, comments: list | None = None, env: dict | None = None, skip: bool = False, security_issues: list | str | None = None, branch_prs: list | str | None = None, head_prs: list | str | None = None, cwd: Path | None = None, real_git: bool = False):
@@ -223,9 +264,16 @@ def _run(tmp_path: Path, mode: str, pr: dict | None = None, comments: list | Non
 		SUPPORT_SCRIPTS_DIR=str(support),
 		GITHUB_WORKSPACE=str(tmp_path),
 	)
-	for name in ("SINGLE_ISSUE_SECURITY_PASS_ENABLED", "MAX_SECURITY_PASS_CYCLES", "ORCH_INTEGRATION_BRANCH_PATTERN", "SECURITY_PASS_PENDING_STALE_HOURS", "SECURITY_PASS_FOLLOWUP_STALE_HOURS", "SECURITY_PASS_PENDING_MARKER_ATTEMPTS", "SECURITY_PASS_PENDING_MARKER_RETRY_DELAY_SECS", "SECURITY_PASS_AUTHOR_LOGIN_FALLBACK", "FAKE_GIT_ANCESTORS", "FAKE_GIT_SHALLOW", "FAKE_GIT_FETCH_FAIL", "FAKE_GIT_UNSHALLOW_MARKER", "FAKE_GIT_INCOMPLETE_ANCESTRY", "FAKE_GH_RUNS", "SECURITY_PASS_MAX_AUDIT_ATTEMPTS", "SECURITY_PASS_MAX_CONCURRENT_AUDITS", "SECURITY_PASS_PENDING_CANCEL_CHECK_MINUTES"):
+	for name in ("SINGLE_ISSUE_SECURITY_PASS_ENABLED", "MAX_SECURITY_PASS_CYCLES", "ORCH_INTEGRATION_BRANCH_PATTERN", "SECURITY_PASS_PENDING_STALE_HOURS", "SECURITY_PASS_FOLLOWUP_STALE_HOURS", "SECURITY_PASS_PENDING_MARKER_ATTEMPTS", "SECURITY_PASS_PENDING_MARKER_RETRY_DELAY_SECS", "SECURITY_PASS_AUTHOR_LOGIN_FALLBACK", "FAKE_GIT_ANCESTORS", "FAKE_GIT_SHALLOW", "FAKE_GIT_FETCH_FAIL", "FAKE_GIT_UNSHALLOW_MARKER", "FAKE_GIT_INCOMPLETE_ANCESTRY", "FAKE_GIT_DIFF_FILES", "GITHUB_ENV", "SINGLE_ISSUE_SECURITY_PASS_DELTA_ENABLED", "SECURITY_PASS_DELTA_SINCE", "SECURITY_PASS_PRIOR_FINDINGS_FILE", "SECURITY_PASS_FINDINGS_FILE", "SECURITY_PASS_DELTA_SINCE_INPUT", "SECURITY_PASS_PRIOR_FINDINGS_INPUT", "SECURITY_PASS_AUDIT_CHECKOUT"):
+		run_env.pop(name, None)
+	for name in ("FAKE_GH_RUNS", "SECURITY_PASS_MAX_AUDIT_ATTEMPTS", "SECURITY_PASS_MAX_CONCURRENT_AUDITS", "SECURITY_PASS_PENDING_CANCEL_CHECK_MINUTES"):
+		run_env.pop(name, None)
+	for name in ("FAKE_GH_DISPATCH_ERRORS", "SECURITY_PASS_DISPATCH_RETRIES", "SECURITY_PASS_DISPATCH_RETRY_DELAY_SECS"):
+		run_env.pop(name, None)
+	for name in ("MERGE_LEASE_ENABLED", "MERGE_LEASE_MAX_HOLDERS", "MERGE_LEASE_REF_PREFIX", "PR_CHECKS_REPOSITORY", "FAKE_GH_LEASE_REFS", "FAKE_GH_LEASE_COMMIT"):
 		run_env.pop(name, None)
 	run_env["SECURITY_PASS_PENDING_MARKER_RETRY_DELAY_SECS"] = "0"
+	run_env["SECURITY_PASS_DISPATCH_RETRY_DELAY_SECS"] = "0"
 	# The pass defaults to off; tests that exercise it opt in, and None unsets a name.
 	run_env["SINGLE_ISSUE_SECURITY_PASS_ENABLED"] = "true"
 	run_env.update(env or {})
@@ -308,9 +356,186 @@ def test_first_clean_review_dispatches_the_audit(tmp_path: Path) -> None:
 	stale = [_comment(_marker("clean", OLD, 1)), _comment(_marker("clean", HEAD, 1), association="NONE", login="someone")]
 	result, calls, output = _run(tmp_path, "gate", comments=stale)
 	assert output == "hold=true\nhold_reason=audit_dispatched\n" and "outcome=dispatched cycle=2" in result.stdout
-	assert ["workflow", "run", "ai-security-audit.yml", "-R", "o/r", "--ref", "main", "-f", "ref=ai/issue-7", "-f", "pr_number=42"] in calls
+	# A trusted clean result for an older head requests a delta re-audit (P5a).
+	assert ["workflow", "run", "ai-security-audit.yml", "-R", "o/r", "--ref", "main", "-f", "ref=ai/issue-7", "-f", "pr_number=42", "-f", f"audit_diff_since={OLD}"] in calls
 	posted = [call for call in calls if call[:2] == ["api", "repos/o/r/issues/42/comments"]]
 	assert posted and posted[0][-1].endswith(_marker("pending", HEAD, 2))
+
+
+# ---------------------------------------------------------------------------
+# Issue #10176: a stale or unusable comments snapshot is read again, fresh,
+# before the gate dispatches an audit or posts a marker.
+# ---------------------------------------------------------------------------
+
+def _fresh_comments(tmp_path: Path, comments: list) -> str:
+	path = tmp_path / "fresh_comments.json"
+	path.write_text(json.dumps(comments), encoding="utf-8")
+	return str(path)
+
+
+def _comment_posts(calls: list) -> list:
+	return [call for call in calls if call[:2] == ["api", "repos/o/r/issues/42/comments"]]
+
+
+def _audit_dispatches(calls: list) -> list:
+	return [call for call in calls if call[:2] == ["workflow", "run"]]
+
+
+@pytest.mark.parametrize("snapshot", ["empty", "missing", "unreadable"])
+def test_empty_or_unreadable_snapshot_with_fresh_clean_marker_ends_clean(tmp_path: Path, snapshot: str) -> None:
+	# The 2026-11-26 20:22 case (PR #10175): the job-start snapshot predates the
+	# audit's markers, while the PR already carries status=clean for the head.
+	env = {"FAKE_GH_FRESH_COMMENTS": _fresh_comments(tmp_path, [
+		_comment(_marker("pending", HEAD, 1), age_hours=0.5, comment_id=1),
+		_comment("ok\n" + _marker("clean", HEAD, 1), comment_id=2),
+	])}
+	if snapshot == "missing":
+		env["PR_ISSUE_COMMENTS_FILE"] = str(tmp_path / "missing.json")
+	elif snapshot == "unreadable":
+		(tmp_path / "garbage.json").write_text("not json", encoding="utf-8")
+		env["PR_ISSUE_COMMENTS_FILE"] = str(tmp_path / "garbage.json")
+	result, calls, output = _run(tmp_path, "gate", env=env)
+	assert result.returncode == 0, result.stderr
+	assert output == "hold=false\n" and "outcome=clean" in result.stdout
+	assert not _audit_dispatches(calls) and not _comment_posts(calls)
+	assert "source=fresh" in result.stdout
+	# One fresh read, and a re-entry repeats neither /user nor the read.
+	assert sum("--paginate" in call and "repos/o/r/issues/42/comments?per_page=100" in call for call in calls) == 1
+	assert sum(call[:2] == ["api", "user"] for call in calls) == 1
+
+
+@pytest.mark.parametrize("case", ["read_failed", "read_empty", "missing_snapshot_read_failed", "missing_snapshot_read_empty"])
+def test_failed_or_empty_fresh_comments_read_holds_markers_unverifiable(tmp_path: Path, case: str) -> None:
+	pr = _pr()
+	env: dict = {}
+	if case.endswith("read_failed"):
+		env["FAKE_GH_FAIL"] = "fresh_comments"
+		detail = "fresh_read_failed"
+	else:
+		env["FAKE_GH_FRESH_COMMENTS"] = _fresh_comments(tmp_path, [])
+		pr = _pr(comments=3)
+		detail = "fresh_read_empty"
+	if case.startswith("missing_snapshot"):
+		env["PR_ISSUE_COMMENTS_FILE"] = str(tmp_path / "missing.json")
+	result, calls, output = _run(tmp_path, "gate", pr=pr, env=env)
+	assert result.returncode == 0, result.stderr
+	assert output == "hold=true\nhold_reason=markers_unverifiable\n"
+	assert f"reason=markers_unverifiable detail={detail}" in result.stdout
+	# The hold still logs the view it rejects with the four fields.
+	assert re.search(r"outcome=markers_read comments=(unreadable|[0-9]+) markers=[0-9]+ author=owner source=[a-z_]+ ", result.stdout), result.stdout
+	if detail == "fresh_read_empty":
+		assert "outcome=markers_read comments=0 markers=0 author=owner source=fresh age_s=0 " in result.stdout
+	# No dispatch, no marker, so no cycle is counted.
+	assert not _audit_dispatches(calls) and not _comment_posts(calls)
+
+
+def test_empty_fresh_read_on_a_pr_without_comments_still_dispatches(tmp_path: Path) -> None:
+	result, calls, output = _run(tmp_path, "gate", pr=_pr(comments=0), env={"FAKE_GH_FRESH_COMMENTS": _fresh_comments(tmp_path, [])})
+	assert output == "hold=true\nhold_reason=audit_dispatched\n"
+	assert _comment_posts(calls)[0][-1].endswith(_marker("pending", HEAD, 1))
+
+
+def test_marker_reread_switch_off_holds_on_an_unusable_snapshot_as_before(tmp_path: Path) -> None:
+	result, calls, output = _run(tmp_path, "gate", env={
+		"PR_ISSUE_COMMENTS_FILE": str(tmp_path / "missing.json"),
+		"SECURITY_PASS_MARKER_REREAD_ENABLED": "false",
+		"FAKE_GH_FRESH_COMMENTS": _fresh_comments(tmp_path, [_comment(_marker("clean", HEAD, 1))]),
+	})
+	assert output == "hold=true\nhold_reason=markers_unverifiable\n"
+	assert "detail=" not in result.stdout
+	assert not any("--paginate" in call for call in calls)
+
+
+@pytest.mark.parametrize("dispatch_fails", [True, False])
+@pytest.mark.parametrize("reread, guard, expected_cycle", [("true", "true", 2), ("false", "true", 2), ("false", "false", 1)])
+def test_marker_cycle_number_is_never_reused(tmp_path: Path, reread: str, guard: str, expected_cycle: int, dispatch_fails: bool) -> None:
+	env = {
+		"FAKE_GH_FRESH_COMMENTS": _fresh_comments(tmp_path, [_comment(_marker("failed", HEAD, 1))]),
+		"SECURITY_PASS_MARKER_REREAD_ENABLED": reread,
+		"SECURITY_PASS_CYCLE_REUSE_GUARD_ENABLED": guard,
+	}
+	if dispatch_fails:
+		env["FAKE_GH_FAIL"] = "dispatch"
+	result, calls, output = _run(tmp_path, "gate", env=env)
+	posts = _comment_posts(calls)
+	status = "failed" if dispatch_fails else "pending"
+	assert len(posts) == 1 and posts[0][-1].endswith(_marker(status, HEAD, expected_cycle)), result.stdout
+	assert output == f"hold=true\nhold_reason={'dispatch_failed' if dispatch_fails else 'audit_dispatched'}\n"
+	if reread == "false" and guard == "true":
+		assert "outcome=cycle_renumbered from=1 to=2" in result.stdout
+	if reread == "false" and guard == "false":
+		# Both switches off: no fresh read at all, today's numbering.
+		assert not any("--paginate" in call for call in calls)
+
+
+def test_cycle_guard_without_reread_continues_when_the_fresh_read_fails(tmp_path: Path) -> None:
+	result, calls, output = _run(tmp_path, "gate", env={
+		"FAKE_GH_FAIL": "fresh_comments", "SECURITY_PASS_MARKER_REREAD_ENABLED": "false",
+	})
+	assert output == "hold=true\nhold_reason=audit_dispatched\n"
+	assert "outcome=cycle_guard result=unverified detail=fresh_read_failed" in result.stdout
+
+
+def test_gate_logs_the_markers_view(tmp_path: Path) -> None:
+	stale = [_comment(_marker("clean", OLD, 1)), _comment(_marker("clean", HEAD, 1), association="NONE", login="someone", comment_id=2)]
+	epoch = int(dt.datetime.now(dt.timezone.utc).timestamp()) - 30
+	(tmp_path / "comments.json.source").write_text(f"cache {epoch}\n", encoding="utf-8")
+	result, calls, output = _run(tmp_path, "gate", comments=stale)
+	assert output == "hold=true\nhold_reason=audit_dispatched\n"
+	assert re.search(
+		r"SINGLE_ISSUE_SECURITY_PASS mode=gate pr=42 head=" + HEAD
+		+ r" outcome=markers_read comments=2 markers=1 author=owner source=cache age_s=[0-9]+ sig_shim=(on|off)$",
+		result.stdout, re.MULTILINE,
+	), result.stdout
+	assert re.search(r"outcome=markers_read comments=2 markers=1 author=owner source=fresh age_s=0 sig_shim=(on|off)$", result.stdout, re.MULTILINE)
+	# A sidecar outside the fixed set is not trusted.
+	bad = tmp_path / "bad"
+	bad.mkdir()
+	(bad / "comments.json.source").write_text("$(evil) 12x\n", encoding="utf-8")
+	result, calls, output = _run(bad, "gate", comments=stale)
+	assert re.search(r"outcome=markers_read comments=2 markers=1 author=owner source=unknown age_s=[0-9]+ ", result.stdout)
+	assert "evil" not in result.stdout
+
+
+def test_reentry_logs_the_fresh_view_once(tmp_path: Path) -> None:
+	# Snapshot: no marker for the head; fresh view: the head is clean.
+	env = {"FAKE_GH_FRESH_COMMENTS": _fresh_comments(tmp_path, [_comment("ok\n" + _marker("clean", HEAD, 1))])}
+	result, calls, output = _run(tmp_path, "gate", comments=[_comment(_marker("clean", OLD, 1))], env=env)
+	assert output == "hold=false\n" and "outcome=reread reason=markers_changed" in result.stdout, result.stdout
+	assert not _audit_dispatches(calls) and not _comment_posts(calls)
+	assert len(re.findall(r"outcome=markers_read .*source=fresh age_s=0 ", result.stdout)) == 1, result.stdout
+
+
+@pytest.mark.parametrize("token", ["cache_hit", "cache_miss", "fallback", "direct"])
+def test_markers_read_reports_the_sidecar_provenance(tmp_path: Path, token: str) -> None:
+	epoch = int(dt.datetime.now(dt.timezone.utc).timestamp()) - 600
+	(tmp_path / "comments.json.source").write_text(f"{token} {epoch}\n", encoding="utf-8")
+	result, calls, output = _run(tmp_path, "gate", comments=[_comment(_marker("clean", OLD, 1))])
+	match = re.search(rf"outcome=markers_read comments=1 markers=1 author=owner source={token} age_s=([0-9]+) ", result.stdout)
+	assert match and int(match.group(1)) >= 600, result.stdout
+
+
+def test_sig_shim_is_on_behind_the_gh_call_counter(tmp_path: Path) -> None:
+	# Production keeps the gh call counter first on PATH, ahead of the shim.
+	counter = tmp_path / "gh_call_counter.abc123"
+	shim = tmp_path / "ai_comment_sig_shim.def456"
+	for directory in (counter, shim):
+		directory.mkdir()
+		(directory / "gh").write_text("#!/usr/bin/env bash\nexec \"${FAKE_REAL_GH}\" \"$@\"\n", encoding="utf-8")
+		(directory / "gh").chmod(0o755)
+	bin_dir = tmp_path / "bin"
+	env = {"FAKE_REAL_GH": str(bin_dir / "gh"), "PATH": f"{counter}:{shim}:{bin_dir}:{os.environ['PATH']}"}
+	result, calls, output = _run(tmp_path, "gate", comments=[_comment(_marker("clean", OLD, 1))], env=env)
+	assert re.search(r"outcome=markers_read .* sig_shim=on$", result.stdout, re.MULTILINE), result.stdout
+	result, calls, output = _run(tmp_path, "gate", comments=[_comment(_marker("clean", OLD, 1))])
+	assert re.search(r"outcome=markers_read .* sig_shim=off$", result.stdout, re.MULTILINE), result.stdout
+
+
+@pytest.mark.parametrize("fail", ["", "dispatch"])
+def test_gate_echoes_only_allow_listed_signing_shim_lines(tmp_path: Path, fail: str) -> None:
+	result, calls, output = _run(tmp_path, "gate", env={"FAKE_GH_SIG_STDERR": "1", "FAKE_GH_FAIL": fail})
+	assert "AI_COMMENT_SIG outcome=fallback reason=job_token_rate_limited issue=42 status=403" in result.stdout
+	assert "private error body" not in result.stdout + result.stderr
 
 
 def test_pending_marker_write_failure_fails_closed_with_distinct_reason(tmp_path: Path) -> None:
@@ -698,15 +923,41 @@ def test_extension_checkout_mismatch_holds_without_granting_or_merging(tmp_path:
 	assert not any(call[:2] in (["workflow", "run"], ["api", "repos/o/r/issues/42/labels"]) for call in calls)
 
 
+@pytest.mark.parametrize("mode", ["gate", "status"])
+def test_unpushed_commit_on_top_of_the_pr_head_holds_as_head_unpushed(tmp_path: Path, mode: str) -> None:
+	# PR #9283 (run 43161924339): the PR head HEAD was audited clean, then the
+	# conflict resolver committed [ai-merge-resolve] locally (OLD here) with
+	# the push deferred until after the review-blocked judge. The merge must
+	# hold (the new head is unaudited), but as head_unpushed, which the judge
+	# alert treats as self-clearing, not extensions_unverifiable. Only an
+	# extension marker needs the checkout at the PR head (no marker: #9011).
+	comments = [_comment(_marker("clean", HEAD, 6)), _comment(_extension(OLD), comment_id=9)]
+	result, calls, output = _run(tmp_path, mode, comments=comments, env={"FAKE_GIT_HEAD": OLD, "FAKE_GIT_ANCESTORS": HEAD})
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert "extensions_unverifiable" not in result.stdout
+	assert not any(call[:2] in (["workflow", "run"], ["api", "repos/o/r/issues/42/labels"], ["api", "repos/o/r/issues/42/comments"]) for call in calls)
+	if mode == "gate":
+		assert output == "hold=true\nhold_reason=head_unpushed\n"
+		assert "outcome=hold reason=head_unpushed" in result.stdout and f"checkout={OLD}" in result.stdout
+	else:
+		assert output == "" and "SINGLE_ISSUE_SECURITY_PASS_STATE=unverifiable" in result.stdout
+
+
+def test_head_unpushed_is_a_self_clearing_judge_hold() -> None:
+	assert "security_hold_awaiting_followups|security_hold_head_unpushed)" in REVIEW.read_text(encoding="utf-8")
+
+
 def test_unpushed_local_commit_without_extensions_does_not_hold(tmp_path: Path) -> None:
 	# PRs #9011 / #9134: the review job's deferred [ai-merge-resolve] commit
 	# moved the checkout past the PR head before the judge's merge gate ran.
 	# With no extension marker there is nothing to verify against the checkout.
+	# FAKE_GIT_ANCESTORS: the deferred commit really descends from the PR head,
+	# so a head_unpushed hold placed ahead of the marker check would fail here.
 	comments = [_comment("ok\n" + _marker("clean", HEAD, 1))]
-	result, calls, output = _run(tmp_path, "gate", comments=comments, env={"FAKE_GIT_HEAD": OLD})
+	result, calls, output = _run(tmp_path, "gate", comments=comments, env={"FAKE_GIT_HEAD": OLD, "FAKE_GIT_ANCESTORS": HEAD})
 	assert output == "hold=false\n" and "outcome=clean" in result.stdout
-	assert "extensions_unverifiable" not in result.stdout
-	result, calls, output = _run(tmp_path, "status", comments=comments, env={"FAKE_GIT_HEAD": OLD})
+	assert "extensions_unverifiable" not in result.stdout and "head_unpushed" not in result.stdout
+	result, calls, output = _run(tmp_path, "status", comments=comments, env={"FAKE_GIT_HEAD": OLD, "FAKE_GIT_ANCESTORS": HEAD})
 	assert "SINGLE_ISSUE_SECURITY_PASS_STATE=unverifiable" not in result.stdout
 
 
@@ -990,10 +1241,22 @@ def test_review_wiring() -> None:
 	assert gate["env"]["SECURITY_PASS_PENDING_MARKER_RETRY_DELAY_SECS"] == "${{ vars.SECURITY_PASS_PENDING_MARKER_RETRY_DELAY_SECS || '5' }}"
 	assert gate["env"]["SECURITY_PASS_FOLLOWUP_STALE_HOURS"] == "${{ vars.SECURITY_PASS_FOLLOWUP_STALE_HOURS || '24' }}"
 	assert _steps(REVIEW, "codex-agent")["Review-blocked judge decision"]["env"]["SECURITY_PASS_EXHAUSTED_HEAD_AUDIT_ATTEMPTS"] == gate["env"]["SECURITY_PASS_EXHAUSTED_HEAD_AUDIT_ATTEMPTS"]
+	# Issue #9942: the lost-attempt budget reaches the gate and status mode.
+	assert gate["env"]["SECURITY_PASS_LOST_AUDIT_RETRIES"] == "${{ vars.SECURITY_PASS_LOST_AUDIT_RETRIES || '2' }}"
+	assert _steps(REVIEW, "codex-agent")["Review-blocked judge decision"]["env"]["SECURITY_PASS_LOST_AUDIT_RETRIES"] == gate["env"]["SECURITY_PASS_LOST_AUDIT_RETRIES"]
 	assert _steps(REVIEW, "codex-agent")["Review-blocked judge decision"]["env"]["SECURITY_PASS_PENDING_MARKER_ATTEMPTS"] == gate["env"]["SECURITY_PASS_PENDING_MARKER_ATTEMPTS"]
 	assert _steps(REVIEW, "codex-agent")["Review-blocked judge decision"]["env"]["SECURITY_PASS_PENDING_MARKER_RETRY_DELAY_SECS"] == gate["env"]["SECURITY_PASS_PENDING_MARKER_RETRY_DELAY_SECS"]
 	assert _steps(REVIEW, "codex-agent")["Review-blocked judge decision"]["env"]["SECURITY_PASS_FOLLOWUP_STALE_HOURS"] == gate["env"]["SECURITY_PASS_FOLLOWUP_STALE_HOURS"]
+	# Issue #10104: the in-run dispatch retry settings reach every gate step.
+	assert gate["env"]["SECURITY_PASS_DISPATCH_RETRIES"] == "${{ vars.SECURITY_PASS_DISPATCH_RETRIES || '2' }}"
+	assert gate["env"]["SECURITY_PASS_DISPATCH_RETRY_DELAY_SECS"] == "${{ vars.SECURITY_PASS_DISPATCH_RETRY_DELAY_SECS || '20' }}"
+	for name in ("SECURITY_PASS_DISPATCH_RETRIES", "SECURITY_PASS_DISPATCH_RETRY_DELAY_SECS"):
+		assert _steps(REVIEW, "codex-agent")["Review-blocked judge decision"]["env"][name] == gate["env"][name]
+		assert _steps(REVIEW, "deterministic-skip-merge")["Single-issue security pass (deterministic skip)"]["env"][name] == gate["env"][name]
 	assert gate["env"]["SECURITY_PASS_AUTHOR_LOGIN_FALLBACK"] == "${{ secrets.GH_PAT == '' && 'github-actions[bot]' || '' }}"
+	# Issue #10017: the merge-lease holder exception to the audit throttle.
+	assert gate["env"]["MERGE_LEASE_ENABLED"] == "${{ vars.MERGE_LEASE_ENABLED || 'true' }}"
+	assert gate["env"]["MERGE_LEASE_MAX_HOLDERS"] == "${{ vars.MERGE_LEASE_MAX_HOLDERS || '2' }}"
 	assert gate["if"] == steps["Enable auto-merge on PR"]["if"].replace(" && steps.single_issue_security_pass.outputs.hold != 'true'", "")
 	for name in ("Enable auto-merge on PR", "Mark linked issues ready to merge"):
 		assert steps[name]["if"].endswith("&& steps.single_issue_security_pass.outputs.hold != 'true'")
@@ -1075,6 +1338,7 @@ def _run_skip_step(tmp_path: Path, comments: list | None = None, pr: dict | None
 		DEFAULT_BRANCH="main",
 		SINGLE_ISSUE_SECURITY_PASS_ENABLED="true",
 		SECURITY_PASS_PENDING_MARKER_RETRY_DELAY_SECS="0",
+		SECURITY_PASS_DISPATCH_RETRY_DELAY_SECS="0",
 		DET_SKIP_SECURITY_PASS_RETRY_SLEEP_SECS="0",
 		DET_SKIP_SECURITY_PASS_PR_JSON=json.dumps(pr or _pr()),
 		DET_SKIP_SECURITY_PASS_SUPPORT_DIR=str(support),
@@ -1275,6 +1539,526 @@ def test_skip_step_holds_when_python_ignores_safe_path(tmp_path: Path) -> None:
 	assert ["api", "user", "--jq", '.login // ""'] not in calls
 	assert not any(call[:2] == ["workflow", "run"] for call in calls)
 	assert not any(any("/statuses/" in arg for arg in call) for call in calls)
+
+
+# ----- Delta re-audit with prior-finding carry-forward (stuck-states P5a) -----
+LEGACY_DISPATCH = ["workflow", "run", "ai-security-audit.yml", "-R", "o/r", "--ref", "main", "-f", "ref=ai/issue-7", "-f", "pr_number=42"]
+NEW_HEAD = "e" * 40
+
+
+def _audit_dispatches(calls: list) -> list:
+	return [call for call in calls if call[:3] == ["workflow", "run", "ai-security-audit.yml"]]
+
+
+def _audited_lines(findings: list) -> str:
+	raw = json.dumps(findings, separators=(",", ":")).encode("utf-8")
+	digest = __import__("hashlib").sha256(raw).hexdigest()
+	return f"Audited findings (base64 JSON): {base64.b64encode(raw).decode('ascii')}\nAudited findings sha256: {digest}"
+
+
+def _prior_finding(finding_id: str = "F-9", file: str = "a.py", severity: str = "high") -> dict:
+	return {
+		"finding_id": finding_id, "owasp_or_stride_category": "A01", "severity": severity, "confidence": 9,
+		"file": file, "line": 3, "exploit_scenario": "x", "recommendation": "y",
+	}
+
+
+def _findings_result(head: str, cycle: int, findings: list, payload: str | None = None) -> str:
+	ids = base64.b64encode(json.dumps([f["finding_id"] for f in findings]).encode("ascii")).decode("ascii")
+	lines = payload if payload is not None else _audited_lines(findings)
+	return f"## result\n\nFinding IDs (base64 JSON): {ids}\n\n{lines}\n\n" + f"<!-- ai:single-issue-security-pass:v1 status=findings head={head} cycle={cycle} -->"
+
+
+def test_delta_dispatch_from_a_findings_result_sends_since_and_comment_id(tmp_path: Path) -> None:
+	comments = [_comment(_findings_result(OLD, 1, [_prior_finding()]), comment_id=5, age_hours=2)]
+	result, calls, output = _run(tmp_path, "gate", comments=comments)
+	assert output == "hold=true\nhold_reason=audit_dispatched\n"
+	assert _audit_dispatches(calls) == [LEGACY_DISPATCH + ["-f", f"audit_diff_since={OLD}", "-f", "prior_findings=5"]]
+	posted = [call for call in calls if call[:2] == ["api", "repos/o/r/issues/42/comments"]]
+	assert f"delta re-audit of the changes since `{OLD}`" in posted[-1][-1]
+	assert posted[-1][-1].endswith("\n\n" + _marker("pending", HEAD, 2))
+	assert f"delta_since={OLD}" in result.stdout
+
+
+@pytest.mark.parametrize("comments", [
+	[],
+	[_comment(_marker("failed", HEAD, 1))],
+	[_comment(_marker("clean", OLD, 1)), _comment(_marker("findings", HEAD, 2), comment_id=2), _comment(_marker("failed", HEAD, 3), comment_id=3)],
+])
+def test_no_older_completed_result_keeps_todays_dispatch(tmp_path: Path, comments: list) -> None:
+	result, calls, output = _run(tmp_path, "gate", comments=comments)
+	assert output == "hold=true\nhold_reason=audit_dispatched\n"
+	assert _audit_dispatches(calls) == [LEGACY_DISPATCH]
+	posted = [call for call in calls if call[:2] == ["api", "repos/o/r/issues/42/comments"]]
+	assert "delta re-audit" not in posted[-1][-1]
+
+
+def test_delta_switch_off_keeps_todays_dispatch_and_comment(tmp_path: Path) -> None:
+	comments = [_comment(_findings_result(OLD, 1, [_prior_finding()]), comment_id=5, age_hours=2)]
+	result, calls, output = _run(tmp_path, "gate", comments=comments, env={"SINGLE_ISSUE_SECURITY_PASS_DELTA_ENABLED": "false"})
+	assert output == "hold=true\nhold_reason=audit_dispatched\n"
+	assert _audit_dispatches(calls) == [LEGACY_DISPATCH]
+	posted = [call for call in calls if call[:2] == ["api", "repos/o/r/issues/42/comments"]]
+	assert posted[-1][-1] == (
+		"body=## Single-issue security pass\n\nAuto-merge waits for the security audit of `" + HEAD + "` (cycle 2 of 5). "
+		"Findings become follow-up issues against this branch; a clean audit re-runs the review, which then merges.\n\n" + _marker("pending", HEAD, 2)
+	)
+
+
+def test_exhausted_head_retry_stays_a_full_audit(tmp_path: Path) -> None:
+	result, calls, output = _run(tmp_path, "gate", comments=[_comment(_findings_result(OLD, 5, [_prior_finding()]), comment_id=5)])
+	assert output == "hold=true\nhold_reason=audit_dispatched\n" and "reason=exhausted_retry" in result.stdout
+	assert _audit_dispatches(calls) == [LEGACY_DISPATCH]
+
+
+def test_rejected_delta_dispatch_falls_back_to_legacy_arguments(tmp_path: Path) -> None:
+	comments = [_comment(_findings_result(OLD, 1, [_prior_finding()]), comment_id=5, age_hours=2)]
+	result, calls, output = _run(tmp_path, "gate", comments=comments, env={"FAKE_GH_FAIL": "reject_delta_inputs"})
+	assert result.returncode == 0 and output == "hold=true\nhold_reason=audit_dispatched\n"
+	assert "outcome=delta_fallback reason=dispatch_rejected" in result.stdout
+	assert _audit_dispatches(calls) == [LEGACY_DISPATCH + ["-f", f"audit_diff_since={OLD}", "-f", "prior_findings=5"], LEGACY_DISPATCH]
+	posted = [call for call in calls if call[:2] == ["api", "repos/o/r/issues/42/comments"]]
+	assert "delta re-audit" not in posted[-1][-1] and posted[-1][-1].endswith(_marker("pending", HEAD, 2))
+
+
+def test_double_dispatch_failure_takes_the_dispatch_failed_path(tmp_path: Path) -> None:
+	comments = [_comment(_findings_result(OLD, 1, [_prior_finding()]), comment_id=5, age_hours=2)]
+	result, calls, output = _run(tmp_path, "gate", comments=comments, env={"FAKE_GH_FAIL": "dispatch"})
+	assert result.returncode == 0 and output == "hold=true\nhold_reason=dispatch_failed\n"
+	assert "outcome=delta_fallback" in result.stdout and len(_audit_dispatches(calls)) == 2
+	posted = [call for call in calls if call[:2] == ["api", "repos/o/r/issues/42/comments"]]
+	assert posted[-1][-1].endswith(_marker("failed", HEAD, 2))
+
+
+# Issue #10104: record why the audit dispatch failed and retry transient failures.
+WRAPPER_HINT = "predates the `pr_number` input"
+RATE_LIMIT_403 = "HTTP 403: API rate limit exceeded for installation ID 1. (https://api.github.com/repos/o/r/actions/workflows/security-audit.yml/dispatches)"
+
+
+def _dispatch_errors(*errors: str | None) -> dict:
+	return {"FAKE_GH_DISPATCH_ERRORS": json.dumps(list(errors))}
+
+
+def _posted(calls: list) -> list:
+	return [call for call in calls if call[:2] == ["api", "repos/o/r/issues/42/comments"]]
+
+
+def test_a_transient_dispatch_failure_is_retried_in_the_same_run(tmp_path: Path) -> None:
+	result, calls, output = _run(tmp_path, "gate", env=_dispatch_errors("HTTP 502: Bad Gateway", None))
+	assert result.returncode == 0 and output == "hold=true\nhold_reason=audit_dispatched\n"
+	assert len(_audit_dispatches(calls)) == 2
+	assert "outcome=dispatch_retry attempt=1 dispatch_error=server_error" in result.stdout
+	assert "outcome=dispatched cycle=1" in result.stdout and "dispatch_attempts=2" in result.stdout
+	assert "::warning::security-audit dispatch attempt 1 failed (dispatch_error=server_error): HTTP 502: Bad Gateway" in result.stdout
+	posted = _posted(calls)
+	assert len(posted) == 1 and posted[0][-1].endswith(_marker("pending", HEAD, 1))
+	assert not any(_marker("failed", HEAD, 1) in call[-1] for call in posted)
+
+
+def test_a_first_attempt_dispatch_logs_no_attempt_count(tmp_path: Path) -> None:
+	result, calls, output = _run(tmp_path, "gate")
+	assert output == "hold=true\nhold_reason=audit_dispatched\n"
+	assert "outcome=dispatched" in result.stdout and "dispatch_attempts=" not in result.stdout
+
+
+def test_a_rate_limited_dispatch_failure_records_the_class_and_the_cycle(tmp_path: Path) -> None:
+	result, calls, output = _run(tmp_path, "gate", env=_dispatch_errors(RATE_LIMIT_403))
+	assert result.returncode == 0 and output == "hold=true\nhold_reason=dispatch_failed\n"
+	assert len(_audit_dispatches(calls)) == 3
+	assert "outcome=hold reason=dispatch_failed workflow=ai-security-audit.yml cycle=1 dispatch_error=rate_limited" in result.stdout
+	posted = _posted(calls)
+	assert len(posted) == 1 and posted[0][-1].endswith(_marker("failed", HEAD, 1))
+	assert "The error class is `rate_limited`: a GitHub API rate limit." in posted[0][-1]
+	assert WRAPPER_HINT not in posted[0][-1] and "api.github.com" not in posted[0][-1]
+
+
+def test_a_rejected_dispatch_is_not_retried_and_keeps_the_wrapper_hint(tmp_path: Path) -> None:
+	result, calls, output = _run(tmp_path, "gate", env=_dispatch_errors("HTTP 422: Unexpected inputs provided: [\"pr_number\"]"))
+	assert output == "hold=true\nhold_reason=dispatch_failed\n"
+	assert len(_audit_dispatches(calls)) == 1 and "outcome=dispatch_retry" not in result.stdout
+	assert "reason=dispatch_failed workflow=ai-security-audit.yml cycle=1 dispatch_error=rejected" in result.stdout
+	body = _posted(calls)[0][-1]
+	assert "The error class is `rejected`: GitHub rejected the workflow, ref or inputs." in body and WRAPPER_HINT in body
+
+
+@pytest.mark.parametrize(
+	"error, expected",
+	[
+		("HTTP 429: Too Many Requests", "rate_limited"),
+		("HTTP 403: You have exceeded a secondary rate limit", "rate_limited"),
+		("HTTP 403: Resource not accessible by integration", "auth"),
+		("HTTP 401: Bad credentials", "auth"),
+		("HTTP 404: Not Found", "rejected"),
+		("could not find any workflows named security-audit.yml", "rejected"),
+		("HTTP 409: Conflict", "other"),
+		("", "other"),
+		("dial tcp: lookup api.github.com: no such host", "network"),
+	],
+)
+def test_dispatch_error_classes(tmp_path: Path, error: str, expected: str) -> None:
+	result, calls, output = _run(tmp_path, "gate", env={**_dispatch_errors(error), "SECURITY_PASS_DISPATCH_RETRIES": "0"})
+	assert output == "hold=true\nhold_reason=dispatch_failed\n"
+	assert f"dispatch_error={expected}" in result.stdout and len(_audit_dispatches(calls)) == 1
+
+
+def test_zero_dispatch_retries_make_one_attempt(tmp_path: Path) -> None:
+	result, calls, output = _run(tmp_path, "gate", env={**_dispatch_errors("HTTP 502: Bad Gateway", None), "SECURITY_PASS_DISPATCH_RETRIES": "0"})
+	assert output == "hold=true\nhold_reason=dispatch_failed\n"
+	assert len(_audit_dispatches(calls)) == 1 and "outcome=dispatch_retry" not in result.stdout
+	assert "reason=dispatch_failed workflow=ai-security-audit.yml cycle=1 dispatch_error=server_error" in result.stdout
+
+
+@pytest.mark.parametrize(
+	"settings, warning",
+	[
+		({"SECURITY_PASS_DISPATCH_RETRIES": "abc"}, "::warning::SECURITY_PASS_DISPATCH_RETRIES is not a whole number from 0 to 5; using the default 2."),
+		({"SECURITY_PASS_DISPATCH_RETRIES": "99"}, "::warning::SECURITY_PASS_DISPATCH_RETRIES is not a whole number from 0 to 5; using the default 2."),
+	],
+)
+def test_invalid_dispatch_retry_settings_fall_back_to_the_default(tmp_path: Path, settings: dict, warning: str) -> None:
+	result, calls, output = _run(tmp_path, "gate", env={**_dispatch_errors("HTTP 502: Bad Gateway"), **settings})
+	assert warning in result.stdout and "abc" not in result.stdout.split(warning)[0][-40:]
+	assert output == "hold=true\nhold_reason=dispatch_failed\n" and len(_audit_dispatches(calls)) == 3
+
+
+def test_an_invalid_dispatch_retry_delay_falls_back_to_the_default(tmp_path: Path) -> None:
+	# Zero retries, so the fallback delay of 20 seconds is never slept.
+	result, calls, output = _run(tmp_path, "gate", env={**_dispatch_errors("HTTP 502: Bad Gateway"), "SECURITY_PASS_DISPATCH_RETRIES": "0", "SECURITY_PASS_DISPATCH_RETRY_DELAY_SECS": "99"})
+	assert "::warning::SECURITY_PASS_DISPATCH_RETRY_DELAY_SECS is not a whole number from 0 to 60; using the default 20." in result.stdout
+	assert len(_audit_dispatches(calls)) == 1
+
+
+def test_the_dispatch_error_warning_never_carries_a_token(tmp_path: Path) -> None:
+	job_token = "s3cretJobTokenValue0123456789"
+	classic = "ghp_" + "A1b2C3d4E5" * 4
+	fine_grained = "github_pat_" + "11ABCDEFG0" * 6
+	jwt = "eyJ" + "hbGciOiJSUzI1NiJ9" * 2 + ".eyJzdWIiOiIxIn0.sig"
+	error = (
+		f"HTTP 502: upstream said token={job_token} auth={classic}\n::error::injected {fine_grained} "
+		f"https://user:{job_token}@example.com Authorization: Bearer abc.def {jwt} " + "x" * 300
+	)
+	result, calls, output = _run(tmp_path, "gate", env={**_dispatch_errors(error), "SECURITY_PASS_DISPATCH_RETRIES": "0", "GH_TOKEN": job_token})
+	text = result.stdout + result.stderr
+	for secret in (job_token, classic, fine_grained, classic[4:], fine_grained[11:], "abc.def", "hbGciOiJSUzI1NiJ9"):
+		assert secret not in text
+	assert not any(line.startswith("::error::injected") for line in text.splitlines())
+	warnings = [line for line in result.stdout.splitlines() if line.startswith("::warning::security-audit dispatch attempt 1 failed")]
+	assert len(warnings) == 1
+	excerpt = warnings[0].split("(dispatch_error=server_error): ", 1)[1]
+	assert 0 < len(excerpt) <= 200 and "[redacted]" in excerpt
+	assert job_token not in _posted(calls)[0][-1] and "upstream said" not in _posted(calls)[0][-1]
+
+
+def test_an_exhausted_retry_dispatch_failure_logs_the_error_class(tmp_path: Path) -> None:
+	result, calls, output = _run(tmp_path, "gate", comments=[_comment(_marker("failed", HEAD, 5))], env=_dispatch_errors("HTTP 503: Service Unavailable"))
+	assert output == "hold=true\nhold_reason=dispatch_failed\n"
+	assert "reason=dispatch_failed_exhausted cycle=6 dispatch_error=server_error" in result.stdout
+	assert len(_audit_dispatches(calls)) == 3
+	body = _posted(calls)[0][-1]
+	assert body.endswith(_marker("failed", HEAD, 6)) and "The error class is `server_error`: a GitHub server error." in body
+
+
+def test_delta_fallback_shares_the_dispatch_retry_budget(tmp_path: Path) -> None:
+	comments = [_comment(_findings_result(OLD, 1, [_prior_finding()]), comment_id=5, age_hours=2)]
+	result, calls, output = _run(tmp_path, "gate", comments=comments, env=_dispatch_errors("HTTP 422: Unexpected inputs", "HTTP 502: Bad Gateway", None))
+	assert output == "hold=true\nhold_reason=audit_dispatched\n"
+	assert "outcome=delta_fallback reason=dispatch_rejected" in result.stdout and "dispatch_attempts=3" in result.stdout
+	assert "outcome=delta_fallback reason=dispatch_rejected cycle=" in result.stdout and "workflow=ai-security-audit.yml dispatch_error=rejected" in result.stdout
+	assert _audit_dispatches(calls) == [LEGACY_DISPATCH + ["-f", f"audit_diff_since={OLD}", "-f", "prior_findings=5"], LEGACY_DISPATCH, LEGACY_DISPATCH]
+
+
+def test_delta_fallback_stops_when_the_shared_budget_is_used(tmp_path: Path) -> None:
+	comments = [_comment(_findings_result(OLD, 1, [_prior_finding()]), comment_id=5, age_hours=2)]
+	# Delta: 502, 502, 502 uses both retries; the plain fallback then gets one call.
+	result, calls, output = _run(tmp_path, "gate", comments=comments, env=_dispatch_errors("HTTP 502: Bad Gateway"))
+	assert output == "hold=true\nhold_reason=dispatch_failed\n"
+	assert len(_audit_dispatches(calls)) == 4 and result.stdout.count("outcome=dispatch_retry") == 2
+	# The fallback line names the transient class, not only the historical reason.
+	assert "outcome=delta_fallback reason=dispatch_rejected" in result.stdout
+	assert [line for line in result.stdout.splitlines() if "outcome=delta_fallback" in line][0].endswith("dispatch_error=server_error")
+	assert "dispatch_error=server_error" in result.stdout
+
+
+def _delta(tmp_path: Path, comments: list, env: dict | None = None):
+	github_env = tmp_path / "github_env"
+	github_env.write_text("", encoding="utf-8")
+	run_env = {
+		"GITHUB_ENV": str(github_env), "RUNNER_TEMP": str(tmp_path),
+		"SECURITY_PASS_PR_NUMBER": "42", "SECURITY_PASS_HEAD_SHA": HEAD,
+		"SECURITY_PASS_DELTA_SINCE_INPUT": OLD, "SECURITY_PASS_PRIOR_FINDINGS_INPUT": "5",
+		"FAKE_GIT_ANCESTORS": OLD,
+	}
+	run_env.update(env or {})
+	result, calls, _ = _run(tmp_path, "delta", comments=comments, env=run_env)
+	return result, calls, github_env.read_text(encoding="utf-8")
+
+
+def test_delta_mode_narrows_after_verifying_a_trusted_findings_result(tmp_path: Path) -> None:
+	prior = [_prior_finding()]
+	result, calls, written = _delta(tmp_path, [_comment(_findings_result(OLD, 1, prior), comment_id=5)])
+	prior_file = tmp_path / "single-pass-prior-findings.json"
+	assert written == (
+		f"SECURITY_AUDIT_DIFF_SINCE={OLD}\nSECURITY_PASS_DELTA_SINCE={OLD}\n"
+		f"SECURITY_AUDIT_PRIOR_FINDINGS={prior_file}\nSECURITY_PASS_PRIOR_FINDINGS_FILE={prior_file}\n"
+	)
+	assert json.loads(prior_file.read_text(encoding="utf-8")) == prior
+	assert f"mode=delta pr=42 head={HEAD} outcome=delta since={OLD} prior_findings=1" in result.stdout
+	assert not any(call[:2] == ["workflow", "run"] for call in calls)
+
+
+def test_delta_mode_clean_source_sends_since_only(tmp_path: Path) -> None:
+	result, _, written = _delta(tmp_path, [_comment(_marker("clean", OLD, 1), comment_id=5)], env={"SECURITY_PASS_PRIOR_FINDINGS_INPUT": ""})
+	assert written == f"SECURITY_AUDIT_DIFF_SINCE={OLD}\nSECURITY_PASS_DELTA_SINCE={OLD}\n"
+	assert "outcome=delta" in result.stdout
+
+
+@pytest.mark.parametrize("comments, env, reason", [
+	([_comment(_findings_result(OLD, 1, [_prior_finding()]), comment_id=5)], {"SINGLE_ISSUE_SECURITY_PASS_DELTA_ENABLED": "false"}, "disabled"),
+	([_comment(_findings_result(OLD, 1, [_prior_finding()]), comment_id=5)], {"SECURITY_PASS_DELTA_SINCE_INPUT": ""}, "no_delta_input"),
+	([_comment(_findings_result(OLD, 1, [_prior_finding()]), comment_id=5)], {"SECURITY_PASS_DELTA_SINCE_INPUT": HEAD}, "no_delta_input"),
+	([_comment(_findings_result(OLD, 1, [_prior_finding()]), comment_id=5)], {"SECURITY_PASS_DELTA_SINCE_INPUT": NEW_HEAD}, "input_mismatch"),
+	([_comment(_findings_result(OLD, 1, [_prior_finding()]), comment_id=5)], {"SECURITY_PASS_PRIOR_FINDINGS_INPUT": "6"}, "input_mismatch"),
+	([_comment(_marker("clean", OLD, 1), comment_id=5)], {}, "input_mismatch"),
+	([_comment(_findings_result(OLD, 1, [_prior_finding()]), comment_id=5, login="someone")], {}, "input_mismatch"),
+	([_comment(_findings_result(OLD, 1, [_prior_finding()], payload=_audited_lines([_prior_finding()]).replace("sha256: ", "sha256: 0")[:-1]), comment_id=5)], {}, "prior_findings_unverifiable"),
+	([_comment(_findings_result(OLD, 1, [_prior_finding()], payload=_audited_lines([_prior_finding("F-10")]).split("\n")[0] + "\n" + _audited_lines([_prior_finding()]).split("\n")[1]), comment_id=5)], {}, "prior_findings_unverifiable"),
+	([_comment(_findings_result(OLD, 1, [_prior_finding()], payload=""), comment_id=5)], {}, "prior_findings_unverifiable"),
+	([_comment(_findings_result(OLD, 1, [_prior_finding()]), comment_id=5)], {"FAKE_GIT_ANCESTORS": ""}, "not_ancestor"),
+	([_comment(_findings_result(OLD, 1, [_prior_finding()]), comment_id=5)], {"FAKE_GIT_HEAD": NEW_HEAD}, "checkout_mismatch"),
+	([_comment(_findings_result(OLD, 1, [_prior_finding()]), comment_id=5), _comment(_marker("findings", HEAD, 2), comment_id=6)], {}, "input_mismatch"),
+])
+def test_delta_mode_fails_open_to_a_full_audit(tmp_path: Path, comments: list, env: dict, reason: str) -> None:
+	result, _, written = _delta(tmp_path, comments, env=env)
+	assert result.returncode == 0 and written == ""
+	assert f"outcome=full reason={reason}" in result.stdout
+
+
+def _carry_report(tmp_path: Path, env: dict | None = None, prior: list | None = None, current: list | None = None, security_issues=None, findings: str | None = None):
+	prior_file = tmp_path / "prior.json"
+	prior_file.write_text(json.dumps(prior if prior is not None else [_prior_finding()]), encoding="utf-8")
+	current_findings = current if current is not None else []
+	findings_file = tmp_path / "current.json"
+	findings_file.write_text(json.dumps(current_findings), encoding="utf-8")
+	count = findings if findings is not None else str(len(current_findings))
+	run_env = {
+		"SECURITY_PASS_PR_NUMBER": "42", "SECURITY_PASS_HEAD_SHA": HEAD,
+		"SECURITY_PASS_AUDIT_OUTCOME": "success", "SECURITY_PASS_FINDINGS": count,
+		"SECURITY_PASS_FINDING_IDS_B64": base64.b64encode(json.dumps([f["finding_id"] for f in current_findings]).encode("ascii")).decode("ascii"),
+		"SECURITY_PASS_DELTA_SINCE": OLD, "SECURITY_PASS_PRIOR_FINDINGS_FILE": str(prior_file),
+		"SECURITY_PASS_FINDINGS_FILE": str(findings_file), "FAKE_GIT_DIFF_FILES": "b.py",
+	}
+	run_env.update(env or {})
+	if security_issues is None:
+		security_issues = [[{"state": "open", "body": _followup_body(finding_id="F-9"), "user": {"login": "owner"}}]]
+	result, calls, _ = _run(tmp_path, "report", comments=[_comment(_marker("pending", HEAD, 2))], env=run_env, security_issues=security_issues)
+	posted = [call for call in calls if call[:2] == ["api", "repos/o/r/issues/42/comments"]]
+	return result, calls, posted[-1][-1][5:] if posted else ""
+
+
+def _ids_in(body: str) -> list:
+	line = next(line for line in body.splitlines() if line.startswith("Finding IDs (base64 JSON): "))
+	return json.loads(base64.b64decode(line.split(": ", 1)[1]))
+
+
+def test_untouched_open_prior_finding_is_carried_into_a_zero_finding_delta(tmp_path: Path) -> None:
+	result, calls, body = _carry_report(tmp_path)
+	assert body.endswith(_marker("findings", HEAD, 2, ()).split("\n")[-1])
+	assert "## Single-issue security pass: 1 finding(s)" in body and _ids_in(body) == ["F-9"]
+	assert f"Carried forward (file untouched since `{OLD}`, follow-up open): F-9" in body
+	assert _audited_lines([_prior_finding()]) in body
+	assert "outcome=findings cycle=2 findings=1" in result.stdout
+	# Findings below the cycle cap wait for the follow-up merge, as today.
+	assert not any(call[:3] == ["workflow", "run", "ai-review.yml"] for call in calls)
+
+
+def test_carried_result_round_trips_through_delta_and_keeps_the_gate_holding(tmp_path: Path) -> None:
+	_, _, body = _carry_report(tmp_path, current=[_prior_finding("F-1", file="b.py", severity="critical")])
+	assert _ids_in(body) == ["F-1", "F-9"]
+	stored = [_prior_finding("F-1", file="b.py", severity="critical"), _prior_finding()]
+	assert _audited_lines(stored) in body
+	delta_dir = tmp_path / "delta"
+	delta_dir.mkdir()
+	result, _, written = _delta(delta_dir, [_comment(body, comment_id=8)], env={
+		"SECURITY_PASS_HEAD_SHA": NEW_HEAD, "FAKE_GIT_HEAD": NEW_HEAD, "SECURITY_PASS_DELTA_SINCE_INPUT": HEAD,
+		"SECURITY_PASS_PRIOR_FINDINGS_INPUT": "8", "FAKE_GIT_ANCESTORS": HEAD,
+	})
+	assert f"SECURITY_AUDIT_DIFF_SINCE={HEAD}" in written and "prior_findings=2" in result.stdout
+	assert json.loads((delta_dir / "single-pass-prior-findings.json").read_text(encoding="utf-8")) == stored
+	gate_dir = tmp_path / "gate"
+	gate_dir.mkdir()
+	issues = [[{"state": "open", "body": _followup_body(finding_id=fid), "user": {"login": "owner"}} for fid in ("F-1", "F-9")]]
+	_, _, output = _run(gate_dir, "gate", comments=[_comment(_marker("pending", HEAD, 2), comment_id=1), _comment(body, comment_id=8)], security_issues=issues)
+	assert output == "hold=true\nhold_reason=awaiting_followups\n"
+
+
+@pytest.mark.parametrize("env, issues", [
+	({"FAKE_GIT_DIFF_FILES": "a.py"}, None),
+	({"FAKE_GIT_DIFF_FILES": "c.py,a.py"}, None),
+	({}, [[{"state": "open", "body": _followup_body(finding_id="F-8"), "user": {"login": "owner"}}]]),
+	({}, [[{"state": "open", "body": _followup_body(finding_id="F-9"), "user": {"login": "someone"}}]]),
+])
+def test_touched_or_closed_prior_finding_is_resolved(tmp_path: Path, env: dict, issues) -> None:
+	result, calls, body = _carry_report(tmp_path, env=env, security_issues=issues)
+	assert body.startswith("## Single-issue security pass: clean") and "Carried forward" not in body
+	assert ["workflow", "run", "ai-review.yml", "-R", "o/r", "--ref", "main", "-f", "pr_number=42"] in calls
+
+
+def test_re_reported_prior_finding_is_not_carried_twice(tmp_path: Path) -> None:
+	_, calls, body = _carry_report(tmp_path, current=[_prior_finding()])
+	assert _ids_in(body) == ["F-9"] and "Carried forward" not in body
+	assert not any("repos/o/r/issues?labels=ai:security&state=open&per_page=100" in call for call in calls)
+
+
+def test_listing_failure_carries_every_candidate(tmp_path: Path) -> None:
+	_, _, body = _carry_report(tmp_path, env={"FAKE_GH_FAIL": "followups", "FAKE_GIT_DIFF_FILES": "c.py"}, prior=[_prior_finding(), _prior_finding("F-7", file="b.py")])
+	assert sorted(_ids_in(body)) == ["F-7", "F-9"]
+	assert "follow-up state unverifiable" in body
+
+
+def test_git_failure_carries_every_prior_finding_with_an_open_followup(tmp_path: Path) -> None:
+	issues = [[{"state": "open", "body": _followup_body(finding_id=fid), "user": {"login": "owner"}} for fid in ("F-7", "F-9")]]
+	_, _, body = _carry_report(tmp_path, env={"FAKE_GIT_DIFF_FILES": None}, prior=[_prior_finding(), _prior_finding("F-7", file="b.py")], security_issues=issues)
+	assert sorted(_ids_in(body)) == ["F-7", "F-9"]
+
+
+def test_over_cap_audited_findings_are_omitted(tmp_path: Path) -> None:
+	big = dict(_prior_finding("F-1", file="b.py"), exploit_scenario="z" * 60000)
+	result, _, body = _carry_report(tmp_path, current=[big], prior=[_prior_finding("F-1", file="b.py")])
+	assert _ids_in(body) == ["F-1"] and "Audited findings" not in body
+	assert "reason=prior_findings_omitted" in result.stdout
+
+
+def test_full_audit_findings_are_stored_for_the_next_delta(tmp_path: Path) -> None:
+	current = [_prior_finding("F-1", file="b.py")]
+	_, _, body = _carry_report(tmp_path, current=current, env={"SECURITY_PASS_DELTA_SINCE": None, "SECURITY_PASS_PRIOR_FINDINGS_FILE": None})
+	assert _audited_lines(current) in body and "Carried forward" not in body
+
+
+def test_delta_switch_off_report_body_is_unchanged(tmp_path: Path) -> None:
+	_, calls, body = _carry_report(tmp_path, env={"SINGLE_ISSUE_SECURITY_PASS_DELTA_ENABLED": "false"})
+	assert body == (
+		f"## Single-issue security pass: clean\n\nThe audit of `{HEAD}` found nothing to fix. The review re-runs and merges this head.\n\n"
+		+ _marker("clean", HEAD, 2)
+	)
+	findings_dir = tmp_path / "findings"
+	findings_dir.mkdir()
+	_, _, findings_body = _carry_report(findings_dir, env={"SINGLE_ISSUE_SECURITY_PASS_DELTA_ENABLED": "false"}, current=[_prior_finding("F-1", file="b.py")])
+	assert "Audited findings" not in findings_body and "Carried forward" not in findings_body
+	assert findings_body.endswith(_marker("findings", HEAD, 2, ("F-1",)))
+
+
+def test_delta_audit_wiring() -> None:
+	workflow = yaml.safe_load(AUDIT.read_text(encoding="utf-8"))
+	triggers = workflow.get("on", workflow.get(True))
+	for trigger in ("workflow_dispatch", "workflow_call"):
+		for name in ("audit_diff_since", "prior_findings"):
+			assert triggers[trigger]["inputs"][name]["default"] == "" and triggers[trigger]["inputs"][name]["type"] == "string"
+	steps = _steps(AUDIT, "security-audit")
+	names = list(steps)
+	delta = steps["Resolve single-issue security pass delta"]
+	assert names.index("Verify audit data and resolve scope") + 1 == names.index("Resolve single-issue security pass delta") < names.index("Run security audit")
+	assert delta["if"] == "inputs.pr_number != '' && inputs.audit_diff_since != '' && env.SECURITY_AUDIT_TARGET_REF != ''"
+	assert delta["continue-on-error"] is True
+	assert "${{" not in delta["run"]
+	assert 'bash "${GITHUB_WORKSPACE}/scripts/review_single_issue_security_pass.sh" delta' in delta["run"]
+	assert "audit-data/scripts" not in delta["run"]
+	assert delta["env"]["SECURITY_PASS_DELTA_SINCE_INPUT"] == "${{ inputs.audit_diff_since || '' }}"
+	assert delta["env"]["SECURITY_PASS_PRIOR_FINDINGS_INPUT"] == "${{ inputs.prior_findings || '' }}"
+	assert delta["env"]["SINGLE_ISSUE_SECURITY_PASS_DELTA_ENABLED"] == "${{ vars.SINGLE_ISSUE_SECURITY_PASS_DELTA_ENABLED || 'true' }}"
+	assert delta["env"]["SECURITY_PASS_AUTHOR_LOGIN_FALLBACK"] == "${{ secrets.GH_PAT == '' && 'github-actions[bot]' || '' }}"
+	run = steps["Run security audit"]
+	assert run["env"]["SECURITY_AUDIT_PASS_FINDINGS_OUT"] == "${{ inputs.pr_number != '' && format('{0}/single-pass-findings.json', runner.temp) || '' }}"
+	report = steps["Report single-issue security pass"]
+	assert report["env"]["SINGLE_ISSUE_SECURITY_PASS_DELTA_ENABLED"] == delta["env"]["SINGLE_ISSUE_SECURITY_PASS_DELTA_ENABLED"]
+	assert report["env"]["SECURITY_PASS_FINDINGS_FILE"] == "${{ format('{0}/single-pass-findings.json', runner.temp) }}"
+	template = AUDIT_TEMPLATE.read_text(encoding="utf-8")
+	assert "audit_diff_since: ${{ inputs.audit_diff_since || '' }}" in template
+	assert "prior_findings: ${{ inputs.prior_findings || '' }}" in template
+	template_inputs = yaml.safe_load(template)
+	template_triggers = template_inputs.get("on", template_inputs.get(True))
+	assert {"audit_diff_since", "prior_findings"} <= set(template_triggers["workflow_dispatch"]["inputs"])
+	review_text = expanded_review_autofix_text()
+	assert review_text.count("SINGLE_ISSUE_SECURITY_PASS_DELTA_ENABLED: ${{ vars.SINGLE_ISSUE_SECURITY_PASS_DELTA_ENABLED || 'true' }}") >= 4
+
+
+def test_findings_source_without_stored_payload_keeps_todays_dispatch(tmp_path: Path) -> None:
+	comments = [_comment(_findings_result(OLD, 1, [_prior_finding()], payload=""), comment_id=5, age_hours=2)]
+	result, calls, output = _run(tmp_path, "gate", comments=comments)
+	assert output == "hold=true\nhold_reason=audit_dispatched\n"
+	assert _audit_dispatches(calls) == [LEGACY_DISPATCH]
+	posted = [call for call in calls if call[:2] == ["api", "repos/o/r/issues/42/comments"]]
+	assert "delta re-audit" not in posted[-1][-1] and "delta_since=" not in result.stdout
+
+
+def test_carry_forward_diff_lists_rename_sources() -> None:
+	text = (Path(__file__).resolve().parents[1] / "scripts" / "review_single_issue_security_pass.sh").read_text(encoding="utf-8")
+	assert 'diff --no-renames --name-only "${carry_since}..${head_sha}"' in text
+
+
+# Stuck-states P5b: one consolidated follow-up per cycle carries one leading
+# `<!-- ai:security-finding:<id> -->` line per finding.
+def _consolidated_body(finding_ids: tuple[str, ...], branch: str = "ai/issue-7", trailer: str = "") -> str:
+	markers = "".join(f"<!-- ai:security-finding:{finding_id} -->\n" for finding_id in finding_ids)
+	return f"{markers}Refs #9000\n\n- Pull request: #42\n- Integration branch: `{branch}`\n\n## Findings\n{trailer}"
+
+
+def test_consolidated_followup_covers_every_leading_marker(tmp_path: Path) -> None:
+	comments = [_comment(_marker("findings", HEAD, 2, ("F-1", "F-2")))]
+	issues = [[{"state": "open", "body": _consolidated_body(("F-1", "F-2")), "user": {"login": "owner"}}]]
+	result, calls, output = _run(tmp_path, "gate", comments=comments, security_issues=issues)
+	assert result.returncode == 0 and output == "hold=true\nhold_reason=awaiting_followups\n"
+	assert len([call for call in calls if "repos/o/r/issues?labels=ai:security&state=open&per_page=100" in call]) == 1
+
+
+def test_consolidated_followup_missing_an_id_still_pages(tmp_path: Path) -> None:
+	comments = [_comment(_marker("findings", HEAD, 2, ("F-1", "F-2")))]
+	issues = [[{"state": "open", "body": _consolidated_body(("F-1",)), "user": {"login": "owner"}}]]
+	result, _, output = _run(tmp_path, "gate", comments=comments, security_issues=issues)
+	assert result.returncode == 0 and output == "hold=true\nhold_reason=followups_missing\n"
+
+
+@pytest.mark.parametrize("trailer", [
+	"Quoted: <!-- ai:security-finding:F-2 -->\n",
+	"<!-- ai:security-finding:F-2 -->\n",
+])
+def test_marker_outside_the_leading_block_does_not_count(tmp_path: Path, trailer: str) -> None:
+	comments = [_comment(_marker("findings", HEAD, 2, ("F-1", "F-2")))]
+	issues = [[{"state": "open", "body": _consolidated_body(("F-1",), trailer=trailer), "user": {"login": "owner"}}]]
+	result, _, output = _run(tmp_path, "gate", comments=comments, security_issues=issues)
+	assert result.returncode == 0 and output == "hold=true\nhold_reason=followups_missing\n"
+
+
+@pytest.mark.parametrize("login, state", [("other", "open"), ("owner", "closed")])
+def test_consolidated_followup_from_other_author_or_closed_does_not_count(tmp_path: Path, login: str, state: str) -> None:
+	comments = [_comment(_marker("findings", HEAD, 2, ("F-1", "F-2")))]
+	issues = [[{"state": state, "body": _consolidated_body(("F-1", "F-2")), "user": {"login": login}}]]
+	result, _, output = _run(tmp_path, "gate", comments=comments, security_issues=issues)
+	assert result.returncode == 0 and output == "hold=true\nhold_reason=followups_missing\n"
+
+
+@pytest.mark.parametrize("issues", [
+	[[{"state": "open", "body": _consolidated_body(("F-1", "F-2")), "user": {"login": "owner"}}]],
+	[[]],
+])
+def test_findings_head_never_merges_with_or_without_consolidated_followup(tmp_path: Path, issues: list) -> None:
+	# Severity gating is unchanged: a findings result for this head holds the merge.
+	comments = [_comment(_marker("findings", HEAD, 2, ("F-1", "F-2")))]
+	result, calls, output = _run(tmp_path, "gate", comments=comments, security_issues=issues)
+	assert result.returncode == 0 and output.startswith("hold=true\n")
+	assert not any(call[:2] == ["workflow", "run"] for call in calls)
+
+
+def test_prior_finding_covered_by_second_consolidated_marker_is_carried(tmp_path: Path) -> None:
+	issues = [[{"state": "open", "body": _consolidated_body(("F-1", "F-9")), "user": {"login": "owner"}}]]
+	_, _, body = _carry_report(tmp_path, security_issues=issues)
+	assert _ids_in(body) == ["F-9"]
+	assert f"Carried forward (file untouched since `{OLD}`, follow-up open): F-9" in body
+
+
+def test_prior_finding_quoted_below_the_leading_block_is_not_carried(tmp_path: Path) -> None:
+	issues = [[{"state": "open", "body": _consolidated_body(("F-1",), trailer="<!-- ai:security-finding:F-9 -->\n"), "user": {"login": "owner"}}]]
+	_, _, body = _carry_report(tmp_path, security_issues=issues)
+	assert "## Single-issue security pass: clean" in body
 
 
 # --- Base-sync carry (issue #9533) ---------------------------------------
@@ -1671,16 +2455,253 @@ def test_auto_merge_helper_runs_followup_guard_before_merge() -> None:
 	# The guard runs again after the required-checks wait, before any --auto
 	# merge, even when the wait returned without polling.
 	wait = text.index("_pr_wait_for_required_checks", status)
-	recheck = text.index("\nif ! run_security_followup_guard; then\n\texit 0\nfi\n", wait)
+	recheck = text.index("\nif ! run_security_followup_guard post_wait; then\n\texit 0\nfi\n", wait)
 	assert "-gt 0 ] 2>/dev/null && ! run_security_followup_guard" not in text
 	assert recheck < text.index("gh_retry gh pr merge")
+	# #9671: each call names its phase on the refusal line; the keys before
+	# it are unchanged.
+	first = text.index("\nif ! run_security_followup_guard pre_status; then\n\texit 0\nfi\n")
+	assert guard < first < status
+	assert "action=refuse reason=security_followup_guard_${_followup_guard_result:-unavailable} phase=${_followup_guard_phase}" in text
+	assert '_followup_guard_phase="${1:-unknown}"' in text
+
+
+# --- #9671: the deterministic-skip merge path runs the same guard ----------
+
+DET_SKIP_GUARD_LIB = ROOT / "scripts" / "review_autofix_step_det_skip_followup_guard.sh"
+
+STUB_GUARD = """#!/usr/bin/env bash
+printf '%s\\n' "$*" > "${STUB_GUARD_ARGS}"
+cp "${PR_PAYLOAD_FILE}" "${STUB_GUARD_PAYLOAD}"
+printf '%s\\n' "${SINGLE_ISSUE_SECURITY_PASS_ENABLED-<unset>}" > "${STUB_GUARD_SWITCH}"
+echo "SINGLE_ISSUE_SECURITY_PASS mode=followup_guard stub=1"
+echo "SINGLE_ISSUE_SECURITY_PASS_FOLLOWUP_MERGE=${STUB_GUARD_RESULT}"
+"""
+
+
+def _det_skip_guard(tmp_path: Path, result: str = "allow", *, stub: bool = True, support: Path | None = None, env: dict | None = None):
+	"""Source the library and call det_skip_followup_merge_guard once."""
+	bin_dir = tmp_path / "bin"
+	bin_dir.mkdir(exist_ok=True)
+	gh = bin_dir / "gh"
+	gh.write_text(FAKE_GH, encoding="utf-8")
+	gh.chmod(0o755)
+	scratch = tmp_path / "scratch"
+	scratch.mkdir(exist_ok=True)
+	if support is None:
+		support = tmp_path / "support"
+		support.mkdir(exist_ok=True)
+		if stub:
+			script = support / "review_single_issue_security_pass.sh"
+			script.write_text(STUB_GUARD, encoding="utf-8")
+			script.chmod(0o755)
+	log = tmp_path / "calls.log"
+	log.write_text("", encoding="utf-8")
+	run_env = {
+		"PATH": f"{bin_dir}:{os.environ['PATH']}",
+		"TMPDIR": str(scratch),
+		"FAKE_GH_LOG": str(log),
+		"STUB_GUARD_RESULT": result,
+		"STUB_GUARD_ARGS": str(tmp_path / "stub_args"),
+		"STUB_GUARD_PAYLOAD": str(tmp_path / "stub_payload.json"),
+		"STUB_GUARD_SWITCH": str(tmp_path / "stub_switch"),
+		"DET_SKIP_FOLLOWUP_GUARD_SUPPORT_DIR": str(support),
+		"REPOSITORY": "o/r",
+		"PR_NUMBER": "77",
+		"PR_BASE_REF": "ai/issue-7",
+		"PR_HEAD_REF": "ai/issue-9399",
+		"PR_HEAD_SHA": HEAD,
+		"DEFAULT_BRANCH": "main",
+		"GH_RETRY_MAX_ATTEMPTS": "1",
+	}
+	for name, value in (env or {}).items():
+		if value is None:
+			run_env.pop(name, None)
+		else:
+			run_env[name] = value
+	harness = (
+		"set -euo pipefail\n"
+		f"source {str(DET_SKIP_GUARD_LIB)!r}\n"
+		"rc=0; det_skip_followup_merge_guard || rc=$?\n"
+		'echo "RC=${rc} RESULT=${DET_SKIP_FOLLOWUP_GUARD_RESULT}"\n'
+	)
+	proc = subprocess.run(["bash", "-c", harness], env=run_env, text=True, capture_output=True, timeout=60)
+	calls = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines() if line.strip()]
+	assert sorted(p.name for p in scratch.iterdir()) == [], "temp payload left behind"
+	return proc, calls
+
+
+def test_det_skip_followup_guard_allow_returns_zero(tmp_path: Path) -> None:
+	proc, calls = _det_skip_guard(tmp_path, "allow")
+	assert proc.returncode == 0, proc.stderr
+	assert "RC=0 RESULT=allow" in proc.stdout.splitlines()
+	assert "SINGLE_ISSUE_SECURITY_PASS mode=followup_guard stub=1" in proc.stdout.splitlines()
+	assert "AUTOFIX_DET_SKIP_MERGE_BOUND" not in proc.stdout
+	assert (tmp_path / "stub_args").read_text(encoding="utf-8").strip() == "followup-guard"
+	payload = json.loads((tmp_path / "stub_payload.json").read_text(encoding="utf-8"))
+	assert payload["base"] == {"ref": "ai/issue-7", "repo": {"default_branch": "main"}}
+	assert payload["head"] == {"ref": "ai/issue-9399", "sha": HEAD}
+	assert payload["state"] == "open" and payload["number"] == 77
+	# Unset kill switch reaches the guard as empty, which keeps it on.
+	assert (tmp_path / "stub_switch").read_text(encoding="utf-8").strip() == ""
+	assert calls == []
+
+
+@pytest.mark.parametrize("result, expected", [("refuse", "refuse"), ("unverifiable", "unverifiable"), ("bogus", "unavailable"), ("", "unavailable")])
+def test_det_skip_followup_guard_non_allow_refuses(tmp_path: Path, result: str, expected: str) -> None:
+	proc, _calls = _det_skip_guard(tmp_path, result)
+	assert proc.returncode == 0, proc.stderr
+	assert f"RC=1 RESULT={expected}" in proc.stdout.splitlines()
+	assert f"AUTOFIX_DET_SKIP_MERGE_BOUND pr=77 head_sha={HEAD} action=refuse reason=security_followup_guard_{expected}" in proc.stdout.splitlines()
+	assert sum(line.startswith("::warning::") for line in proc.stdout.splitlines()) == 1
+
+
+@pytest.mark.parametrize("env", [{"PR_BASE_REF": ""}, {"DEFAULT_BRANCH": ""}, {"PR_BASE_REF": None}, {"DEFAULT_BRANCH": None}])
+def test_det_skip_followup_guard_missing_input_fails_closed(tmp_path: Path, env: dict) -> None:
+	proc, _calls = _det_skip_guard(tmp_path, "allow", env=env)
+	assert "RC=1 RESULT=unavailable" in proc.stdout.splitlines()
+	assert "reason=security_followup_guard_unavailable" in proc.stdout
+	assert not (tmp_path / "stub_args").exists()
+
+
+def test_det_skip_followup_guard_missing_script_fails_closed(tmp_path: Path) -> None:
+	proc, _calls = _det_skip_guard(tmp_path, "allow", stub=False)
+	assert "RC=1 RESULT=unavailable" in proc.stdout.splitlines()
+	assert "reason=security_followup_guard_unavailable" in proc.stdout
+
+
+def test_det_skip_followup_guard_passes_explicit_kill_switch(tmp_path: Path) -> None:
+	_proc, _calls = _det_skip_guard(tmp_path, "allow", env={"SINGLE_ISSUE_SECURITY_PASS_ENABLED": "false"})
+	assert (tmp_path / "stub_switch").read_text(encoding="utf-8").strip() == "false"
+
+
+@pytest.mark.parametrize("base", ["main", "orchestrator/project-9"])
+def test_det_skip_followup_guard_real_guard_default_or_integration_base_makes_no_call(tmp_path: Path, base: str) -> None:
+	proc, calls = _det_skip_guard(tmp_path, support=ROOT / "scripts", env={"PR_BASE_REF": base})
+	assert "RC=0 RESULT=allow" in proc.stdout.splitlines(), proc.stdout + proc.stderr
+	assert ("reason=default_base" if base == "main" else "reason=integration_base") in proc.stdout
+	assert calls == []
+
+
+def test_det_skip_followup_guard_real_guard_refuses_into_clean_head(tmp_path: Path) -> None:
+	(tmp_path / "comments.json").write_text(json.dumps([_comment(_marker("clean", HEAD, 2))]), encoding="utf-8")
+	(tmp_path / "head_prs.json").write_text(json.dumps([PARENT_PR]), encoding="utf-8")
+	proc, calls = _det_skip_guard(tmp_path, support=ROOT / "scripts", env={"FAKE_GH_COMMENTS": str(tmp_path / "comments.json"), "FAKE_GH_HEAD_PRS": str(tmp_path / "head_prs.json")})
+	assert "RC=1 RESULT=refuse" in proc.stdout.splitlines(), proc.stdout + proc.stderr
+	assert "reason=parent_head_clean" in proc.stdout
+	assert f"AUTOFIX_DET_SKIP_MERGE_BOUND pr=77 head_sha={HEAD} action=refuse reason=security_followup_guard_refuse" in proc.stdout
+	assert ["api", "--paginate", "repos/o/r/pulls?state=open&head=o:ai%2Fissue-7&per_page=100"] in calls
+	assert not any(call[:2] == ["pr", "merge"] for call in calls)
+
+
+def test_det_skip_followup_guard_library_has_no_expressions() -> None:
+	text = DET_SKIP_GUARD_LIB.read_text(encoding="utf-8")
+	assert "${{" not in text
+	assert os.access(DET_SKIP_GUARD_LIB, os.X_OK)
+
+
+def _det_skip_merge_job_text() -> str:
+	"""The deterministic-skip-merge job, up to the next top-level job key."""
+	text = expanded_review_autofix_text()
+	start = text.index("\n  deterministic-skip-merge:\n") + 1
+	match = re.search(r"\n  [A-Za-z0-9_-]+:\n", text[start:])
+	return text[start: start + match.start()] if match else text[start:]
+
+
+def test_det_skip_merge_step_runs_followup_guard_before_both_auto_merges() -> None:
+	job = _det_skip_merge_job_text()
+	for method, indent in (("--merge", " " * 14), ("--squash", " " * 12)):
+		merge = f'{indent}elif gh_retry gh pr merge "${{PR_NUMBER}}" --repo "${{REPOSITORY}}" {method} --auto --match-head-commit "${{PR_HEAD_SHA}}"; then\n'
+		assert job.count(merge) == 1, method
+		guard = (
+			f"{indent}elif ! det_skip_followup_merge_guard; then\n"
+			f'{indent}  auto_merge_summary="REFUSED (security follow-up guard: ${{DET_SKIP_FOLLOWUP_GUARD_RESULT:-unavailable}})"\n'
+		)
+		assert guard + merge in job, method
+		# After the required-checks wait and the post-wait freshness check.
+		before = job[: job.index(guard + merge)]
+		assert before.rindex("_pr_wait_for_required_checks") < before.rindex("_pr_base_fresh_for_merge")
+	assert job.count("elif ! det_skip_followup_merge_guard; then") == 2
+	# Fail-closed stub first; the verified library replaces it.
+	stub = job.index("          det_skip_followup_merge_guard() {\n")
+	verified = job.index("            freshness_helper_verified=true\n")
+	source = job.index("              source .codex-freshness-src/scripts/review_autofix_step_det_skip_followup_guard.sh\n")
+	assert stub < verified < source
+	assert "reason=security_followup_guard_unavailable" in job[stub:verified]
+	assert "            scripts/review_autofix_step_det_skip_followup_guard.sh\n" in job
+	step = job[job.index("      - name: Mark PR review-skipped, mark linked issues ready-to-merge, enable auto-merge\n"):]
+	step_env = step[: step.index("        run: |\n")]
+	assert "          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}\n" in step_env
+	assert "          SINGLE_ISSUE_SECURITY_PASS_ENABLED: ${{ vars.SINGLE_ISSUE_SECURITY_PASS_ENABLED }}\n" in step_env
+
+
+def test_review_job_forwards_raw_followup_guard_kill_switch() -> None:
+	text = REVIEW.read_text(encoding="utf-8")
+	auto = text.index("      - name: Enable auto-merge on PR\n")
+	auto_env = text[auto: text.index("        run: |\n", auto)]
+	assert auto_env.count("SINGLE_ISSUE_SECURITY_PASS_ENABLED:") == 1
+	assert "          SINGLE_ISSUE_SECURITY_PASS_ENABLED: ${{ vars.SINGLE_ISSUE_SECURITY_PASS_ENABLED }}\n" in auto_env
+	judge = text.index("      - name: Review-blocked judge decision\n        id: rb_judge\n")
+	judge_env = text[judge: text.index("        run: |\n", judge)]
+	assert "          SINGLE_PASS_FOLLOWUP_GUARD_SWITCH: ${{ vars.SINGLE_ISSUE_SECURITY_PASS_ENABLED }}\n" in judge_env
+	# The judge's own security-pass setting keeps its `false` default.
+	assert "          SINGLE_ISSUE_SECURITY_PASS_ENABLED: ${{ vars.SINGLE_ISSUE_SECURITY_PASS_ENABLED || 'false' }}\n" in judge_env
+
+
+@pytest.mark.parametrize("result, merged", [("allow", True), ("refuse", False), ("unverifiable", False)])
+def test_det_skip_squash_segment_merges_only_on_allow(tmp_path: Path, result: str, merged: bool) -> None:
+	job = _det_skip_merge_job_text()
+	# The squash site sits at 12 spaces; anchor on its line start so the
+	# deeper `--merge` site's identical text does not match.
+	start = job.index("\n            elif ! det_skip_followup_merge_guard; then\n            ") + 1
+	tail = '              echo "::warning::Could not enable auto-merge on PR #${PR_NUMBER}. Check that \'Allow auto-merge\' is enabled in repo settings and branch protection is configured."\n            fi\n'
+	end = job.index(tail, start) + len(tail)
+	segment = textwrap.dedent("            if false; then :\n" + job[start:end])
+	support = tmp_path / "support"
+	support.mkdir()
+	script = support / "review_single_issue_security_pass.sh"
+	script.write_text(STUB_GUARD, encoding="utf-8")
+	script.chmod(0o755)
+	log = tmp_path / "merge.log"
+	harness = (
+		"set -euo pipefail\n"
+		f'gh_retry() {{ printf \'%s\\n\' "$*" >> {str(log)!r}; return 0; }}\n'
+		f"source {str(DET_SKIP_GUARD_LIB)!r}\n"
+		"auto_merge_ready_labels_allowed=false\n"
+		+ segment
+		+ 'echo "LABELS=${auto_merge_ready_labels_allowed} SUMMARY=${auto_merge_summary}"\n'
+	)
+	env = {
+		"PATH": os.environ["PATH"],
+		"TMPDIR": str(tmp_path),
+		"STUB_GUARD_RESULT": result,
+		"STUB_GUARD_ARGS": str(tmp_path / "a"),
+		"STUB_GUARD_PAYLOAD": str(tmp_path / "p"),
+		"STUB_GUARD_SWITCH": str(tmp_path / "s"),
+		"DET_SKIP_FOLLOWUP_GUARD_SUPPORT_DIR": str(support),
+		"REPOSITORY": "o/r",
+		"PR_NUMBER": "77",
+		"PR_BASE_REF": "ai/issue-7",
+		"PR_HEAD_REF": "ai/issue-9399",
+		"PR_HEAD_SHA": HEAD,
+		"DEFAULT_BRANCH": "main",
+	}
+	proc = subprocess.run(["bash", "-c", harness], env=env, text=True, capture_output=True, timeout=60)
+	assert proc.returncode == 0, proc.stderr
+	merges = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+	if merged:
+		assert merges == [f"gh pr merge 77 --repo o/r --squash --auto --match-head-commit {HEAD}"]
+		assert "LABELS=true SUMMARY=ENABLED (squash)" in proc.stdout.splitlines()
+	else:
+		assert merges == []
+		assert f"LABELS=false SUMMARY=REFUSED (security follow-up guard: {result})" in proc.stdout.splitlines()
 
 
 def test_followup_merge_guard_honours_explicit_kill_switch(tmp_path: Path) -> None:
 	result, calls, _ = _guard(tmp_path, [_comment(_marker("clean", HEAD, 2))], env={"SINGLE_ISSUE_SECURITY_PASS_ENABLED": "false"})
 	assert "SINGLE_ISSUE_SECURITY_PASS_FOLLOWUP_MERGE=allow" in result.stdout.splitlines()
 	assert "reason=disabled" in result.stdout and calls == []
-	# Unset keeps the guard on: the auto-merge step does not pass the variable.
+	# Unset keeps the guard on: the step envs pass the raw repository variable.
 	result, _, _ = _guard(tmp_path, [_comment(_marker("clean", HEAD, 2))], env={"SINGLE_ISSUE_SECURITY_PASS_ENABLED": None})
 	assert "SINGLE_ISSUE_SECURITY_PASS_FOLLOWUP_MERGE=refuse" in result.stdout.splitlines()
 
@@ -1822,9 +2843,12 @@ def _iso(age_minutes: float) -> str:
 	return (dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=age_minutes)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _runs(tmp_path: Path, runs: list) -> str:
+def _runs(tmp_path: Path, runs: list, total_count: int | None = None) -> str:
 	path = tmp_path / "runs.json"
-	path.write_text(json.dumps({"workflow_runs": runs}), encoding="utf-8")
+	payload = {"workflow_runs": runs}
+	if total_count is not None:
+		payload["total_count"] = total_count
+	path.write_text(json.dumps(payload), encoding="utf-8")
 	return str(path)
 
 
@@ -1940,6 +2964,101 @@ def test_concurrent_audits_are_throttled_without_using_a_cycle(tmp_path: Path, a
 		assert output == "hold=true\nhold_reason=audit_dispatched\n" and "outcome=dispatched cycle=1" in result.stdout
 
 
+def _lease(holder_pr: int, expires_in: int = 3600) -> dict:
+	# Issue #10017: a held single-holder `merge-lease v1` record for main,
+	# built at test time so its expiry is relative to now.
+	now = int(dt.datetime.now(dt.timezone.utc).timestamp())
+	message = "\n".join([
+		"merge-lease v1", "state=held", f"pr={holder_pr}", f"head={HEAD}", f"expires={now + expires_in}",
+		f"acquired={now - 600}", f"updated={now - 60}", "paths:", "scripts/x.sh",
+	])
+	return {
+		"FAKE_GH_LEASE_REFS": json.dumps([{"ref": "refs/merge-lease/main", "object": {"sha": "a" * 40}}]),
+		"FAKE_GH_LEASE_COMMIT": json.dumps({"tree": {"sha": "b" * 40}, "message": message}),
+	}
+
+
+def _lease_reads(calls: list) -> int:
+	return sum(1 for call in calls if any("git/matching-refs/merge-lease" in arg for arg in call))
+
+
+def _throttle_runs(tmp_path: Path, active: int) -> str:
+	runs = [_audit_run("in_progress" if n % 2 else "queued", None, 5, 1, pr=100 + n) for n in range(active)]
+	return _runs(tmp_path, runs)
+
+
+def test_lease_holder_skips_the_audit_throttle(tmp_path: Path) -> None:
+	env = {"FAKE_GH_RUNS": _throttle_runs(tmp_path, 3), "MERGE_LEASE_ENABLED": "true", "GH_RETRY_MAX_ATTEMPTS": "1", **_lease(42)}
+	result, calls, output = _run(tmp_path, "gate", env=env)
+	assert output == "hold=true\nhold_reason=audit_dispatched\n", result.stdout + result.stderr
+	assert sum(call[:2] == ["workflow", "run"] for call in calls) == 1
+	assert any(call[:2] == ["api", "repos/o/r/issues/42/comments"] for call in calls)
+	assert "outcome=dispatched cycle=1 " in result.stdout and "throttle=lease_holder_exempt" in result.stdout
+	assert "audit_throttled" not in result.stdout
+	assert _lease_reads(calls) == 1
+
+
+@pytest.mark.parametrize(
+	"case, active, extra, note, reads",
+	[
+		("other_holder", 3, {}, "", 1),
+		("no_ref", 3, {}, "", 1),
+		("read_fails", 3, {"FAKE_GH_FAIL": "lease"}, "lease_check=read_failed", 1),
+		("expired", 3, {}, "", 1),
+		("disabled_false", 3, {"MERGE_LEASE_ENABLED": "false"}, "", 0),
+		("disabled_unset", 3, {"MERGE_LEASE_ENABLED": None}, "", 0),
+		("over_cap", 4, {"MERGE_LEASE_MAX_HOLDERS": "1"}, "throttle=lease_holder_over_cap", 1),
+	],
+)
+def test_lease_holder_exemption_falls_back_to_the_throttle(tmp_path: Path, case: str, active: int, extra: dict, note: str, reads: int) -> None:
+	lease = {
+		"other_holder": _lease(77),
+		"no_ref": {"FAKE_GH_LEASE_REFS": "[]"},
+		"expired": _lease(42, expires_in=-60),
+	}.get(case, _lease(42))
+	env = {"FAKE_GH_RUNS": _throttle_runs(tmp_path, active), "MERGE_LEASE_ENABLED": "true", "GH_RETRY_MAX_ATTEMPTS": "1", **lease, **extra}
+	result, calls, output = _run(tmp_path, "gate", env=env)
+	assert output == "hold=true\nhold_reason=audit_throttled\n", result.stdout + result.stderr
+	assert f"reason=audit_throttled active={active} max=3 cycle=0" in result.stdout
+	assert not any(call[:2] == ["workflow", "run"] for call in calls)
+	assert not any(call[:2] == ["api", "repos/o/r/issues/42/comments"] for call in calls)
+	assert "throttle=lease_holder_exempt" not in result.stdout
+	if note:
+		assert note in result.stdout
+	else:
+		assert "throttle=" not in result.stdout and "lease_check=" not in result.stdout
+	assert _lease_reads(calls) == reads
+
+
+def test_lease_is_not_read_below_the_limit(tmp_path: Path) -> None:
+	env = {"FAKE_GH_RUNS": _throttle_runs(tmp_path, 2), "MERGE_LEASE_ENABLED": "true", "GH_RETRY_MAX_ATTEMPTS": "1", **_lease(42)}
+	result, calls, output = _run(tmp_path, "gate", env=env)
+	assert output == "hold=true\nhold_reason=audit_dispatched\n" and "outcome=dispatched cycle=1" in result.stdout
+	assert "throttle=" not in result.stdout
+	assert _lease_reads(calls) == 0
+
+
+def test_lease_check_never_sources_the_pr_checkouts_emit_event(tmp_path: Path) -> None:
+	# Issue #10017 review: the det-skip gate runs from the PR-head checkout with
+	# a sparse support copy that lacks emit_event.sh. gh_helpers.sh falls back
+	# to a cwd-relative scripts/emit_event.sh, so the lease check must cd into
+	# the support directory before sourcing it.
+	support = tmp_path / "support"
+	support.mkdir()
+	for name in ("gh_helpers.sh", "pr_checks_lib.sh"):
+		(support / name).write_text((ROOT / "scripts" / name).read_text(encoding="utf-8"), encoding="utf-8")
+	pr_head = tmp_path / "pr_head"
+	(pr_head / "scripts").mkdir(parents=True)
+	sentinel = tmp_path / "pr_code_ran"
+	(pr_head / "scripts" / "emit_event.sh").write_text(f"touch {str(sentinel)!r}\n", encoding="utf-8")
+	env = {"FAKE_GH_RUNS": _throttle_runs(tmp_path, 3), "MERGE_LEASE_ENABLED": "true", "GH_RETRY_MAX_ATTEMPTS": "1", **_lease(42)}
+	result, calls, output = _run(tmp_path, "gate", env=env, cwd=pr_head)
+	assert output == "hold=true\nhold_reason=audit_dispatched\n", result.stdout + result.stderr
+	assert "throttle=lease_holder_exempt" in result.stdout
+	assert _lease_reads(calls) == 1
+	assert not sentinel.exists()
+
+
 def test_throttle_fails_open_when_runs_cannot_be_listed(tmp_path: Path) -> None:
 	result, calls, output = _run(tmp_path, "gate", env={"FAKE_GH_RUNS": _runs(tmp_path, []), "FAKE_GH_FAIL": "runs"})
 	assert output == "hold=true\nhold_reason=audit_dispatched\n" and "outcome=dispatched cycle=1" in result.stdout
@@ -2028,3 +3147,137 @@ def test_audit_scope_step_wires_the_delta_helper() -> None:
 	assert 'review_single_issue_security_pass.sh" since' in scope["run"]
 	assert 'echo "SECURITY_AUDIT_DIFF_SINCE=${audit_since}" >> "$GITHUB_ENV"' in scope["run"]
 	assert "SECURITY_PASS_MAX_AUDIT_ATTEMPTS" in steps["Report single-issue security pass"]["env"]
+
+
+# --- Issue #9942: lost post-cap head attempts ---------------------------------
+
+
+def _lost_attempt_comments(ages_hours: list, failed_cycles: tuple = ()) -> list:
+	# A failed cycle 5 on HEAD fills the 5-cycle budget (cycles 1-4 have no
+	# marker and still count); each age is a pending head attempt above it.
+	comments = [_comment(_marker("failed", HEAD, 5), comment_id=1, age_hours=ages_hours[0] + 1)]
+	for offset, age in enumerate(ages_hours):
+		cycle = 6 + offset
+		comments.append(_comment(_marker("pending", HEAD, cycle), comment_id=10 + cycle, age_hours=age))
+		if cycle in failed_cycles:
+			comments.append(_comment(_marker("failed", HEAD, cycle), comment_id=30 + cycle, age_hours=age - 0.01))
+	return comments
+
+
+def _lost_run(marker_age_hours: float, pr: int = 42) -> dict:
+	# Dispatched a few seconds before its marker, cancelled long ago.
+	minutes = marker_age_hours * 60
+	return _audit_run("completed", "cancelled", minutes + 0.1, minutes - 5, pr=pr)
+
+
+def _listing_calls(calls: list) -> list:
+	return [call for call in calls if any("/actions/workflows/" in arg for arg in call)]
+
+
+def test_lost_head_markers_do_not_count_toward_head_attempts(tmp_path: Path) -> None:
+	runs = [_lost_run(9), _lost_run(7)]
+	env = {"FAKE_GH_RUNS": _runs(tmp_path, runs, total_count=2)}
+	comments = _lost_attempt_comments([9, 7])
+	result, calls, output = _run(tmp_path, "gate", comments=comments, env=env)
+	assert output == "hold=true\nhold_reason=audit_dispatched\n", result.stdout
+	assert "reason=exhausted_retry" in result.stdout
+	assert "outcome=retry reason=lost_audit_not_counted head_attempts=0 lost_attempts=2" in result.stdout
+	assert any(call[:2] == ["workflow", "run"] for call in calls)
+	assert not any(call[:2] == ["api", "repos/o/r/issues/42/labels"] for call in calls)
+	posted = [call for call in calls if call[:2] == ["api", "repos/o/r/issues/42/comments"]]
+	assert "head attempt 1 of 2" in posted[-1][-1] and posted[-1][-1].endswith(_marker("pending", HEAD, 8))
+	# The lost classification and the throttle share one listing.
+	assert len(_listing_calls(calls)) == 1
+	result, calls, _ = _run(tmp_path, "status", comments=comments, env=env)
+	assert "SINGLE_ISSUE_SECURITY_PASS_STATE=needs_audit" in result.stdout
+	assert len(_listing_calls(calls)) == 1
+
+
+def test_lost_markers_beyond_budget_count_again(tmp_path: Path) -> None:
+	ages = [10, 9, 8, 7]
+	env = {"FAKE_GH_RUNS": _runs(tmp_path, [_lost_run(age) for age in ages], total_count=4)}
+	result, calls, output = _run(tmp_path, "gate", comments=_lost_attempt_comments(ages), env=env)
+	assert output == "hold=true\nhold_reason=exhausted_without_completed_audit\n", result.stdout
+	assert "reason=exhausted_without_completed_audit cycle=5 head_attempts=2 lost_attempts=4" in result.stdout
+	assert "lost_audit_not_counted" not in result.stdout
+	assert not any(call[:2] == ["workflow", "run"] for call in calls)
+	assert ["api", "repos/o/r/issues/42/labels", "-f", "labels[]=ai:security-pass-failed"] in calls
+
+
+def test_later_marker_live_run_does_not_make_earlier_marker_live(tmp_path: Path) -> None:
+	# The cycle-7 audit was dispatched 10 seconds before its marker and is
+	# still running: it belongs to cycle 7, not to cycle 6's window.
+	runs = [_lost_run(9), _audit_run("in_progress", None, 7 * 60 + 10 / 60, 1)]
+	env = {"FAKE_GH_RUNS": _runs(tmp_path, runs, total_count=2)}
+	result, calls, output = _run(tmp_path, "gate", comments=_lost_attempt_comments([9, 7]), env=env)
+	assert output == "hold=true\nhold_reason=audit_dispatched\n", result.stdout
+	assert "reason=lost_audit_not_counted head_attempts=1 lost_attempts=1" in result.stdout
+	posted = [call for call in calls if call[:2] == ["api", "repos/o/r/issues/42/comments"]]
+	assert "head attempt 2 of 2" in posted[-1][-1]
+
+
+def _run_old_lost_markers(tmp_path: Path):
+	runs = [_lost_run(30), _lost_run(28)]
+	env = {"FAKE_GH_RUNS": _runs(tmp_path, runs, total_count=2)}
+	return _run(tmp_path, "gate", comments=_lost_attempt_comments([30, 28]), env=env)
+
+
+def test_listing_window_widens_to_oldest_pending_head_marker(tmp_path: Path) -> None:
+	result, calls, _ = _run_old_lost_markers(tmp_path)
+	listings = _listing_calls(calls)
+	assert len(listings) == 1, result.stdout
+	created = [arg for arg in listings[0] if arg.startswith("created=>=")]
+	assert len(created) == 1
+	start = dt.datetime.strptime(created[0][len("created=>="):], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
+	expected = dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=30, minutes=2)
+	assert abs((start - expected).total_seconds()) < 120
+	assert start < dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=25)
+
+
+def test_two_cancelled_runs_older_than_24h_dispatch_retry(tmp_path: Path) -> None:
+	result, calls, output = _run_old_lost_markers(tmp_path)
+	assert output == "hold=true\nhold_reason=audit_dispatched\n", result.stdout
+	assert "reason=lost_audit_not_counted head_attempts=0 lost_attempts=2" in result.stdout
+	assert any(call[:2] == ["workflow", "run"] for call in calls)
+
+
+@pytest.mark.parametrize("total_count", [150, None])
+def test_truncated_listing_counts_markers_outside_returned_window(tmp_path: Path, total_count) -> None:
+	# More runs exist than were returned (or the count is missing): the oldest
+	# returned run is 8 hours old, so cycle 6's window (from 9h2m ago) is not
+	# covered and counts; cycle 7's window is covered and is lost.
+	runs = [_lost_run(7), _audit_run("completed", "success", 8 * 60, 7 * 60, pr=300)]
+	env = {"FAKE_GH_RUNS": _runs(tmp_path, runs, total_count=total_count)}
+	result, calls, output = _run(tmp_path, "gate", comments=_lost_attempt_comments([9, 7]), env=env)
+	assert output == "hold=true\nhold_reason=audit_dispatched\n", result.stdout
+	assert "reason=lost_audit_not_counted head_attempts=1 lost_attempts=1" in result.stdout
+
+
+def test_lost_audit_retries_zero_restores_counting(tmp_path: Path) -> None:
+	ages = [30, 28]
+	env = {"FAKE_GH_RUNS": _runs(tmp_path, [_lost_run(age) for age in ages], total_count=2), "SECURITY_PASS_LOST_AUDIT_RETRIES": "0"}
+	result, calls, output = _run(tmp_path, "gate", comments=_lost_attempt_comments(ages), env=env)
+	assert output == "hold=true\nhold_reason=exhausted_without_completed_audit\n", result.stdout
+	assert "head_attempts=2 lost_attempts=0" in result.stdout
+	assert not any(call[:2] == ["workflow", "run"] for call in calls)
+	# No classification, so no listing (and never a widened one).
+	assert _listing_calls(calls) == []
+
+
+def test_unavailable_run_listing_counts_lost_markers(tmp_path: Path) -> None:
+	comments = _lost_attempt_comments([9, 7])
+	for env in ({}, {"FAKE_GH_RUNS": _runs(tmp_path, [_lost_run(9), _lost_run(7)], total_count=2), "FAKE_GH_FAIL": "runs"}, {"FAKE_GH_RUNS": _runs(tmp_path, [], total_count=0)}):
+		result, calls, output = _run(tmp_path, "gate", comments=comments, env=env)
+		assert output == "hold=true\nhold_reason=exhausted_without_completed_audit\n", (env, result.stdout)
+		assert "head_attempts=2 lost_attempts=0" in result.stdout, env
+
+
+def test_failed_head_attempt_still_counts_next_to_a_lost_one(tmp_path: Path) -> None:
+	runs = [_lost_run(9), _lost_run(7)]
+	env = {"FAKE_GH_RUNS": _runs(tmp_path, runs, total_count=2)}
+	result, calls, output = _run(tmp_path, "gate", comments=_lost_attempt_comments([9, 7], failed_cycles=(6,)), env=env)
+	assert output == "hold=true\nhold_reason=audit_dispatched\n", result.stdout
+	assert "reason=lost_audit_not_counted head_attempts=1 lost_attempts=1" in result.stdout
+	result, calls, output = _run(tmp_path, "gate", comments=_lost_attempt_comments([9, 7], failed_cycles=(6, 7)), env=env)
+	assert output == "hold=true\nhold_reason=exhausted_without_completed_audit\n", result.stdout
+	assert "head_attempts=2 lost_attempts=0" in result.stdout

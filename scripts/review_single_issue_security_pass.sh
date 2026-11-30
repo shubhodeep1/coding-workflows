@@ -47,6 +47,13 @@
 #               (3; 0 = off) audit runs already queued or running: hold
 #               with hold_reason=audit_throttled, no marker and no cycle
 #               used; the next review run (sweep tick) tries again.
+#               Issue #10017: a PR that holds its base's merge lease
+#               (MERGE_LEASE_ENABLED set and true) skips the limit and is
+#               dispatched, logged `throttle=lease_holder_exempt`; at most
+#               MERGE_LEASE_MAX_HOLDERS extra audits run this way, a
+#               best-effort bound like the limit itself (count and dispatch
+#               are not atomic across PRs). The lease is read once, only at
+#               the limit; a failed read throttles.
 #             - `status=findings` for the current head: hold=true until the
 #               follow-up fixes change the head.
 #             - otherwise, with fewer than MAX_SECURITY_PASS_CYCLES cycles
@@ -56,6 +63,10 @@
 #               hold=true and exhausted=true only if this head has completed
 #               with findings. Otherwise retry a bounded number of audits of
 #               this head, then hold without entering security-exhaustion mode.
+#               A pending head attempt whose audit run is provably lost
+#               (single_pass_marker_audit_lost) does not count, up to
+#               SECURITY_PASS_LOST_AUDIT_RETRIES (default 2; 0 restores the
+#               old counting) per head; lost ones beyond that count again.
 #               The review-blocked judge (scripts/review_rb_judge.sh) can
 #               decide to merge only an exhausted, audited head.
 #             Cycles available = MAX_SECURITY_PASS_CYCLES plus one per
@@ -75,6 +86,9 @@
 #           are younger than the limit; followups_missing,
 #           followups_unverifiable, followups_stalled, markers_unverifiable,
 #           extensions_unverifiable, label_write_failed, pending_marker_failed,
+#           head_unpushed (an extension marker needs the checkout at the PR
+#           head, but it holds a commit on top of it that this run has not
+#           pushed yet; the push re-runs the review),
 #           cycles_exhausted,
 #           exhausted_without_completed_audit or dispatch_failed otherwise.
 #           review_rb_judge.sh passes it on so a judge merge held here alerts
@@ -100,13 +114,48 @@
 #           (#9479): their PRs into the head ref are closed and the issues are
 #           closed as not_planned. Failures only log
 #           outcome=followup_retire_failed; the clean result still stands.
+#           Delta carry-forward (stuck-states P5a,
+#           SINGLE_ISSUE_SECURITY_PASS_DELTA_ENABLED, default true): after a
+#           delta audit, a prior finding that was not re-reported, whose file is
+#           untouched since the delta base and whose follow-up is still open is
+#           carried into the result (a follow-up listing or git failure carries
+#           every such candidate), so a delta audit that reports 0 cannot publish
+#           `clean` while it stays unfixed. A findings result also stores the
+#           audited findings above the marker (`Audited findings (base64 JSON):`
+#           and `Audited findings sha256:`, omitted over 40,000 encoded bytes)
+#           so the next delta audit can verify them.
+#   delta   Run by security-audit.yml before the audit when the gate requested
+#           a delta re-audit. The dispatch inputs `audit_diff_since` and
+#           `prior_findings` are requests: this mode re-derives them from the
+#           pipeline account's markers, checks ancestry in the audit-data
+#           checkout and the stored findings' sha256, and only then writes
+#           SECURITY_AUDIT_DIFF_SINCE / SECURITY_AUDIT_PRIOR_FINDINGS (plus
+#           SECURITY_PASS_DELTA_SINCE / SECURITY_PASS_PRIOR_FINDINGS_FILE for the
+#           report) to GITHUB_ENV. Anything else writes nothing, so the audit
+#           runs in full (`mode=delta outcome=full reason=<r>`).
 #   followup-guard
-#           Run by review_enable_auto_merge.sh for the reviewed PR
-#           (PR_PAYLOAD_FILE = its /pulls/<n> JSON). Prints
+#           Run before a merge by review_enable_auto_merge.sh, by each
+#           review_rb_judge.sh merge site (rb_judge_followup_merge_guard, #9671)
+#           and by the deterministic-skip-merge job
+#           (review_autofix_step_det_skip_followup_guard.sh) for the PR
+#           (PR_PAYLOAD_FILE = its /pulls/<n> JSON, or on the skip path a
+#           payload built from the gate's outputs). Prints
 #           SINGLE_ISSUE_SECURITY_PASS_FOLLOWUP_MERGE=allow|refuse|unverifiable.
 #           Refuses (and comments once) when the PR's base is the head branch
 #           of an open standalone PR whose current head has a status=clean
 #           marker as its latest completed result.
+#
+# Delta dispatch (gate): when SINGLE_ISSUE_SECURITY_PASS_DELTA_ENABLED is not
+# `false`, the dispatch is not an exhausted-head retry and the latest trusted
+# completed (clean/findings) marker is for an older head, the gate adds
+# `-f audit_diff_since=<that head>` and, for findings,
+# `-f prior_findings=<that comment id>`. Any failed delta dispatch (for
+# example a consumer wrapper without the inputs, or a transient failure that
+# used up the shared retry budget) is retried once with today's arguments
+# (`outcome=delta_fallback reason=dispatch_rejected dispatch_error=<class>`,
+# where the class names the cause; #10104). The first cycle, the
+# exhausted-head retry and the switch off keep today's exact arguments, so the
+# final exhausted-head audit stays a full merge-base..head audit.
 #
 # Marker (last non-empty line of a comment by the pipeline account; any other
 # author is ignored):
@@ -124,17 +173,31 @@
 # at most 3 GETs for the skip check and one /user identity read (the gate
 # job's /user result is not exported), plus one paginated open ai:security
 # issue listing only for current-head findings in gate mode, plus at most one
-# audit-runs listing (shared by the cancelled-audit check of a pending marker
-# and the concurrency throttle before a dispatch), then one dispatch
+# audit-runs listing (shared by the cancelled-audit check of a pending marker,
+# the lost-attempt classification past a cap, also in status mode, and the
+# concurrency throttle before a dispatch), then one dispatch
 # and up to SECURITY_PASS_PENDING_MARKER_ATTEMPTS pending-marker POSTs (default 3,
 # valid range 1-10; backoff base defaults to 5s, range 0-30s), or one label
-# write. A head with no clean marker may add the base-sync carry's one
-# commits/<head> and one compare read (issue #9533; only when a trusted
-# merge-base-sync marker names the head). report: one PR read to bind the audit inputs, one /user
-# identity read, one paginated comments read, one comment and at most one dispatch.
-# A clean report adds one paginated open ai:security issue listing, one
-# paginated pulls?base=<head ref> listing when a follow-up matches, and one
-# comment plus one close per retired issue or PR. followup-guard: none for a PR
+# write. A failed delta dispatch adds one dispatch (the legacy retry). A
+# transient dispatch failure (#10104) repeats the same call at most
+# SECURITY_PASS_DISPATCH_RETRIES more times per run (default 2, range 0-5),
+# one budget shared by the delta dispatch and its fallback. A head
+# with no clean marker may add the base-sync carry's one commits/<head> and one
+# compare read (issue #9533; only when a trusted merge-base-sync marker names
+# the head).
+# Issue #10176: plus at most one fresh paginated read of this PR's comments
+# per gate run, only when the comments snapshot is unusable (missing, empty or
+# not an array) or right before a dispatch (after the throttle check). When the
+# fresh view holds other markers than the snapshot, the gate re-enters itself
+# once on the fresh view with no further comments, /user or skip-check read; a
+# re-entry may repeat the base-sync carry's commits/compare reads once.
+# report: one PR read to bind the audit inputs, one /user
+# identity read, one paginated comments read, one comment and at most one dispatch,
+# plus one paginated open ai:security listing when a delta audit left
+# carry-forward candidates. A clean report adds one paginated open ai:security
+# issue listing, one paginated pulls?base=<head ref> listing when a follow-up
+# matches, and one comment plus one close per retired issue or PR.
+# delta: one /user read and one paginated comments read. followup-guard: none for a PR
 # into the default or an integration branch; otherwise one paginated
 # head-filtered pulls listing, one /user read, one paginated parent comments read, at most one
 # paginated read of this PR's comments (skipped when PR_ISSUE_COMMENTS_FILE is
@@ -142,9 +205,27 @@
 # "Enable auto-merge on PR" step (review_enable_auto_merge.sh) invokes it up to
 # twice, before the success status and again after the required-checks wait,
 # so one step can double them; a refusal on the first call skips the second.
+# The review-blocked judge and the deterministic-skip-merge job invoke it once
+# per merge attempt, right before the merge (#9671), with a payload they
+# already hold, so they add no PR read of their own.
 #
 # Log: SINGLE_ISSUE_SECURITY_PASS mode= pr= head= outcome= reason= cycle=
 #      (followup_guard adds parent=; retirement adds item=, issues=, prs=)
+#      Issue #10176 (gate): outcome=markers_read comments=<n|unreadable>
+#      markers=<n> author=<login> source=<cache_hit|cache_miss|fallback|cache|direct|synthesized|fresh|unknown>
+#      age_s=<n|unknown> sig_shim=<on|off>, once per view (also for the view a
+#      markers_unverifiable hold rejects, with markers=0); a markers_unverifiable
+#      hold after a fresh read adds detail=fresh_read_failed|fresh_read_empty;
+#      outcome=reread reason=markers_changed before a re-entry;
+#      outcome=cycle_renumbered from= to=; outcome=cycle_guard result=unverified.
+#      AI_COMMENT_SIG lines the signing shim writes for the gate's own comment
+#      posts are echoed when they match a strict allow-list (no error bodies).
+# Switches (issue #10176; default on, `false` restores the earlier behaviour):
+#   SECURITY_PASS_MARKER_REREAD_ENABLED      fresh read, re-entry, and the
+#                                            markers_unverifiable hold on a
+#                                            failed or empty fresh read
+#   SECURITY_PASS_CYCLE_REUSE_GUARD_ENABLED  number a new pending or failed
+#                                            marker above every trusted cycle
 set -uo pipefail
 
 SECURITY_PASS_MARKER_RE='^<!-- ai:single-issue-security-pass:v1 status=(pending|clean|findings|failed) head=([0-9a-f]{40}) cycle=([1-9][0-9]*) -->$'
@@ -209,7 +290,7 @@ single_pass_marker()
 single_pass_post_pending_marker()
 {
 	local body="$1" marker="${1##*$'\n'}" attempts="${SECURITY_PASS_PENDING_MARKER_ATTEMPTS:-3}"
-	local delay="${SECURITY_PASS_PENDING_MARKER_RETRY_DELAY_SECS:-5}" attempt response
+	local delay="${SECURITY_PASS_PENDING_MARKER_RETRY_DELAY_SECS:-5}" attempt response pending_sig_err pending_post_ok
 	[[ "${attempts}" =~ ^[1-9][0-9]*$ ]] || attempts=3
 	[[ "${delay}" =~ ^[0-9]+$ ]] || delay=5
 	# Invalid or out-of-range attempts (1-10) and delay (0-30s) use defaults.
@@ -222,13 +303,281 @@ single_pass_post_pending_marker()
 		if [ "${attempt}" -gt 1 ] && [ "${delay}" -gt 0 ]; then
 			sleep "$((delay * (attempt - 1)))"
 		fi
-		if response="$(gh api "repos/${REPOSITORY}/issues/${PR_NUMBER:-}/comments" -f body="${body}" 2>/dev/null)" \
+		pending_sig_err="$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/single_pass_sig.XXXXXX" 2>/dev/null)" || pending_sig_err=""
+		pending_post_ok="false"
+		if response="$(gh api "repos/${REPOSITORY}/issues/${PR_NUMBER:-}/comments" -f body="${body}" 2>"${pending_sig_err:-/dev/null}")" \
 			&& jq -e --arg m "${marker}" '(.id | type == "number") and ((.body // "") | type == "string") and (.body | contains($m))' <<< "${response}" >/dev/null 2>&1; then
+			pending_post_ok="true"
+		fi
+		single_pass_sig_log "${pending_sig_err}"
+		[ -z "${pending_sig_err}" ] || rm -f "${pending_sig_err}"
+		if [ "${pending_post_ok}" = "true" ]; then
 			return 0
 		fi
 		single_pass_log "mode=gate pr=${PR_NUMBER} outcome=marker_retry attempt=${attempt}"
 	done
 	return 1
+}
+
+# Audit dispatch retry settings (#10104). One budget per gate run, shared by
+# the delta dispatch and its plain fallback, so the added wait stays at most
+# retries x delay (40s by default). Invalid or out-of-range values (retries
+# 0-5, delay 0-60s) use the defaults; the raw value is never echoed.
+single_pass_dispatch_settings()
+{
+	local retries="${SECURITY_PASS_DISPATCH_RETRIES:-2}" delay="${SECURITY_PASS_DISPATCH_RETRY_DELAY_SECS:-20}"
+	if [[ "${retries}" =~ ^[0-9]{1,2}$ ]] && [ "$((10#${retries}))" -le 5 ]; then
+		retries=$((10#${retries}))
+	else
+		echo "::warning::SECURITY_PASS_DISPATCH_RETRIES is not a whole number from 0 to 5; using the default 2."
+		retries=2
+	fi
+	if [[ "${delay}" =~ ^[0-9]{1,3}$ ]] && [ "$((10#${delay}))" -le 60 ]; then
+		delay=$((10#${delay}))
+	else
+		echo "::warning::SECURITY_PASS_DISPATCH_RETRY_DELAY_SECS is not a whole number from 0 to 60; using the default 20."
+		delay=20
+	fi
+	SINGLE_PASS_DISPATCH_RETRIES_LEFT="${retries}"
+	SINGLE_PASS_DISPATCH_RETRY_DELAY="${delay}"
+	SINGLE_PASS_DISPATCH_ATTEMPTS=0
+	SINGLE_PASS_DISPATCH_ERROR=""
+}
+
+# Classifies `gh workflow run` error output: rate_limited, server_error,
+# network, rejected, auth or other. Status extraction and rate-limit patterns
+# follow _gh_api_classify (gh_helpers.sh), which activate-only mode does not load.
+single_pass_dispatch_error_class()
+{
+	local text="${1:-}" lower status
+	lower="${text,,}"
+	if [[ "${text}" =~ HTTP\ ([0-9]{3}) ]]; then
+		status="${BASH_REMATCH[1]}"
+		if [ "${status}" = "429" ] || { [ "${status}" = "403" ] && [[ "${lower}" =~ rate\ limit|secondary\ rate|abuse\ detection ]]; }; then
+			echo rate_limited
+		elif [[ "${status}" =~ ^5 ]]; then
+			echo server_error
+		elif [ "${status}" = "401" ] || [ "${status}" = "403" ]; then
+			echo auth
+		elif [ "${status}" = "404" ] || [ "${status}" = "422" ]; then
+			echo rejected
+		else
+			echo other
+		fi
+	elif [[ "${lower}" == *"could not find any workflows"* ]]; then
+		# gh's unknown-workflow error carries no HTTP status; retrying cannot help.
+		echo rejected
+	elif [ -z "${text//[[:space:]]/}" ]; then
+		# No output is no evidence of a transient fault: no retry, as before.
+		echo other
+	else
+		echo network
+	fi
+}
+
+# Prints the dispatch error for the log: the job's token values and token-
+# shaped strings are redacted and control characters removed BEFORE the text
+# is cut to 200 characters, so a token split at the cut is never shown.
+single_pass_dispatch_error_excerpt()
+{
+	local text="${1:-}" token
+	for token in "${GH_TOKEN:-}" "${GITHUB_TOKEN:-}"; do
+		if [ -n "${token}" ]; then
+			text="${text//"${token}"/[redacted]}"
+		fi
+	done
+	text="$(printf '%s' "${text}" \
+		| tr '\n\r\t' '   ' \
+		| LC_ALL=C tr -cd '[:print:]' \
+		| sed -E 's#([[:alpha:]][[:alnum:]+.-]*://)[^/@[:space:]]+@#\1[redacted]@#g; s#([Aa]uthorization:[[:space:]]*)(([Bb]earer|[Bb]asic|[Tt]oken)[[:space:]]+)?[^[:space:]]+#\1[redacted]#g; s#([Bb]earer[[:space:]]+)[^[:space:]]+#\1[redacted]#g; s#(github_pat_|gh[pousr]_)[[:alnum:]_]+#\1[redacted]#g; s#(sk-or-)[[:alnum:]_-]+#\1[redacted]#g; s#eyJ[[:alnum:]_-]{10,}(\.[[:alnum:]_-]*){0,2}#[redacted]#g' \
+		| tr -s ' ' \
+		| sed -E 's/^ //; s/ $//')"
+	text="${text:0:200}"
+	printf '%s' "${text:-(empty)}"
+}
+
+# Runs one audit dispatch (`gh <args>`), keeping its error output in memory
+# only. rate_limited, server_error and network failures are retried while the
+# run's budget lasts; each retry repeats the same single call. Accepted
+# residual (#10104 Risks): a `network` failure may hide a dispatch GitHub
+# already accepted, so a retry can start a second audit of the same head; the
+# per-PR concurrency group in security-audit.yml keeps at most one pending run.
+single_pass_dispatch_audit()
+{
+	local err dispatch_class
+	while :; do
+		SINGLE_PASS_DISPATCH_ATTEMPTS=$((${SINGLE_PASS_DISPATCH_ATTEMPTS:-0} + 1))
+		# 2>&1 first captures stderr into err; >/dev/null then drops stdout. Do not reorder.
+		# gh-loop-ok: one dispatch, repeated only for a transient class within the bounded retry budget (0-5).
+		if err="$(gh "$@" 2>&1 >/dev/null)"; then
+			SINGLE_PASS_DISPATCH_ERROR=""
+			return 0
+		fi
+		dispatch_class="$(single_pass_dispatch_error_class "${err}")"
+		SINGLE_PASS_DISPATCH_ERROR="${dispatch_class}"
+		echo "::warning::security-audit dispatch attempt ${SINGLE_PASS_DISPATCH_ATTEMPTS} failed (dispatch_error=${dispatch_class}): $(single_pass_dispatch_error_excerpt "${err}")"
+		case "${dispatch_class}" in
+			rate_limited|server_error|network) ;;
+			*) return 1 ;;
+		esac
+		if [ "${SINGLE_PASS_DISPATCH_RETRIES_LEFT:-0}" -le 0 ]; then
+			return 1
+		fi
+		SINGLE_PASS_DISPATCH_RETRIES_LEFT=$((SINGLE_PASS_DISPATCH_RETRIES_LEFT - 1))
+		if [ "${SINGLE_PASS_DISPATCH_RETRY_DELAY:-0}" -gt 0 ]; then
+			sleep "${SINGLE_PASS_DISPATCH_RETRY_DELAY}"
+		fi
+		single_pass_log "mode=gate pr=${PR_NUMBER:-} head=${SINGLE_PASS_DISPATCH_HEAD:-} outcome=dispatch_retry attempt=${SINGLE_PASS_DISPATCH_ATTEMPTS} dispatch_error=${dispatch_class}"
+	done
+}
+
+# Short reader-facing phrase for a dispatch error class (comment text only).
+single_pass_dispatch_error_phrase()
+{
+	case "${1:-}" in
+		rate_limited) echo "a GitHub API rate limit" ;;
+		server_error) echo "a GitHub server error" ;;
+		network) echo "a network error" ;;
+		rejected) echo "GitHub rejected the workflow, ref or inputs" ;;
+		auth) echo "an authentication or permission error" ;;
+		*) echo "an unrecognised error" ;;
+	esac
+}
+
+# Issue #10176: echo only the signing shim's own AI_COMMENT_SIG lines from a
+# captured stderr file (outcome and fallback reason of a comment post); every
+# other line, such as an API error body, is dropped.
+single_pass_sig_log()
+{
+	[ -n "${1:-}" ] && [ -s "$1" ] || return 0
+	grep -E '^AI_COMMENT_SIG outcome=[a-z_]+( [a-z_]+=[A-Za-z0-9_.-]+)*$' "$1" 2>/dev/null | head -n 5 || true
+}
+
+# Posts one comment on the PR (output discarded) and echoes the shim's
+# AI_COMMENT_SIG lines. Returns gh's status.
+single_pass_post_comment_logged()
+{
+	local logged_body="$1" logged_err logged_rc=0
+	logged_err="$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/single_pass_sig.XXXXXX" 2>/dev/null)" || logged_err=""
+	gh api "repos/${REPOSITORY}/issues/${PR_NUMBER}/comments" -f body="${logged_body}" >/dev/null 2>"${logged_err:-/dev/null}" || logged_rc=$?
+	single_pass_sig_log "${logged_err}"
+	[ -z "${logged_err}" ] || rm -f "${logged_err}"
+	return "${logged_rc}"
+}
+
+# Issue #10176: one fresh paginated read of this PR's comments (the same
+# shape as the collect step's read; through the signing shim when it is on
+# PATH). At most one per gate run: always sets SINGLE_PASS_COMMENTS_REREAD=done.
+# On success SINGLE_PASS_FRESH_COMMENTS_PATH holds a JSON array file; returns 1
+# on any failure (no retry loop: the hold is retried by the next review run).
+# Files are listed in SINGLE_PASS_FRESH_COMMENTS_FILES and removed by
+# single_pass_fresh_cleanup.
+SINGLE_PASS_COMMENTS_REREAD=""
+SINGLE_PASS_GATE_REENTRY=""
+SINGLE_PASS_FRESH_COMMENTS_PATH=""
+SINGLE_PASS_FRESH_COMMENTS_FILES=()
+single_pass_fresh_comments()
+{
+	local fresh_out
+	SINGLE_PASS_COMMENTS_REREAD="done"
+	SINGLE_PASS_FRESH_COMMENTS_PATH=""
+	fresh_out="$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/single_pass_fresh_comments.XXXXXX" 2>/dev/null)" || return 1
+	SINGLE_PASS_FRESH_COMMENTS_FILES+=("${fresh_out}")
+	if ! gh api --paginate "repos/${REPOSITORY}/issues/${PR_NUMBER}/comments?per_page=100" 2>/dev/null \
+		| jq -s 'if all(.[]; type == "array") then (add // []) else error("not array pages") end' > "${fresh_out}" 2>/dev/null \
+		|| ! jq -e 'type == "array"' "${fresh_out}" >/dev/null 2>&1; then
+		return 1
+	fi
+	SINGLE_PASS_FRESH_COMMENTS_PATH="${fresh_out}"
+	return 0
+}
+
+single_pass_fresh_cleanup()
+{
+	local fresh_file
+	for fresh_file in "${SINGLE_PASS_FRESH_COMMENTS_FILES[@]+"${SINGLE_PASS_FRESH_COMMENTS_FILES[@]}"}"; do
+		rm -f "${fresh_file}"
+	done
+	SINGLE_PASS_FRESH_COMMENTS_FILES=()
+}
+
+# Issue #10176: the issue-comment count the PR payload reports (0 when absent
+# or not a non-negative number).
+single_pass_payload_comment_count()
+{
+	local payload_count
+	payload_count="$(jq -r '(.comments // 0) | if type == "number" and . >= 0 then floor else 0 end' "$1" 2>/dev/null)" || payload_count=0
+	[[ "${payload_count}" =~ ^[0-9]{1,9}$ ]] || payload_count=0
+	printf '%s\n' "${payload_count}"
+}
+
+# Issue #10176: one diagnostic line describing the comments view the gate
+# decides on. Arguments: comments file, marker TSV, head, `fresh` for a fresh
+# read (anything else reads the file's `.source` sidecar written by
+# review_collect_pr_metadata.sh: `<cache_hit|cache_miss|fallback|cache|direct|synthesized> <epoch>`).
+# age_s is measured from that epoch (for cache_hit, when the cached entry was
+# fetched; for the legacy `cache` token a hit may be older still) or, without
+# a valid sidecar, from the file's mtime. No token or secret is printed.
+single_pass_view_log()
+{
+	local view_file="$1" view_markers="$2" view_head="$3" view_source="$4"
+	local view_comments view_marker_count view_age="unknown" view_token="" view_epoch="" view_now view_shim="off" view_path_dir view_old_ifs="${IFS}"
+	view_comments="$(jq -r 'if type == "array" then length else "unreadable" end' "${view_file}" 2>/dev/null)" || view_comments="unreadable"
+	[[ "${view_comments}" =~ ^[0-9]+$ ]] || view_comments="unreadable"
+	view_marker_count="$(printf '%s\n' "${view_markers}" | awk -F'\t' 'NF >= 5 { n++ } END { print n + 0 }')"
+	view_now="$(date +%s)"
+	if [ "${view_source}" = "fresh" ]; then
+		view_age=0
+	else
+		view_source="unknown"
+		if [ -n "${view_file}" ] && [ -f "${view_file}.source" ] && [ -r "${view_file}.source" ]; then
+			{ read -r view_token view_epoch _ || true; } < "${view_file}.source"
+			case "${view_token}" in
+				cache|cache_hit|cache_miss|fallback|direct|synthesized)
+					if [[ "${view_epoch}" =~ ^[0-9]{1,12}$ ]]; then
+						view_source="${view_token}"
+						view_epoch="$((10#${view_epoch}))"
+					else
+						view_epoch=""
+					fi
+					;;
+				*) view_epoch="" ;;
+			esac
+		fi
+		if [ "${view_source}" = "unknown" ] && [ -n "${view_file}" ] && [ -f "${view_file}" ]; then
+			view_epoch="$(stat -c %Y "${view_file}" 2>/dev/null || stat -f %m "${view_file}" 2>/dev/null || true)"
+			[[ "${view_epoch}" =~ ^[0-9]{1,12}$ ]] || view_epoch=""
+		fi
+		if [ -n "${view_epoch}" ] && [[ "${view_now}" =~ ^[0-9]+$ ]]; then
+			view_age=$((view_now - view_epoch))
+			[ "${view_age}" -ge 0 ] || view_age=0
+		fi
+	fi
+	# The gh call counter is kept first on PATH (it execs the next gh, the
+	# shim; gh_helpers.sh _gh_call_counter_refront), so scan every PATH entry
+	# for the shim dir rather than only the first gh.
+	IFS=":"
+	for view_path_dir in ${PATH}; do
+		case "${view_path_dir}" in
+			*/ai_comment_sig_shim.*)
+				if [ -x "${view_path_dir}/gh" ]; then
+					view_shim="on"
+					break
+				fi
+				;;
+		esac
+	done
+	IFS="${view_old_ifs}"
+	single_pass_log "mode=gate pr=${PR_NUMBER} head=${view_head} outcome=markers_read comments=${view_comments} markers=${view_marker_count} author=${SECURITY_PASS_AUTHOR_LOGIN:-} source=${view_source} age_s=${view_age} sig_shim=${view_shim}"
+}
+
+# Issue #10176: the lowest cycle number no trusted marker uses yet:
+# max(candidate, highest cycle in the marker TSV + 1). Pure text processing.
+single_pass_next_free_cycle()
+{
+	printf '%s\n' "$1" | awk -F'\t' -v c="$2" '
+		NF >= 5 && $5 ~ /^[0-9]+$/ { if ($5 + 0 > m) m = $5 + 0 }
+		END { n = m + 1; if (c + 0 > n) n = c + 0; print n }'
 }
 
 # Prints the pipeline's markers as TSV: created_at, id, status, head, cycle.
@@ -365,16 +714,27 @@ single_pass_cycle_accounting()
 		}'
 }
 
-# One Actions read shared by the cancelled-audit check and the concurrency
-# throttle (CLAUDE.md §15): the audit workflow's runs created in the last 24
-# hours (an audit times out after 60 minutes, so no live run is older), one
-# page of 100. Cached in SINGLE_PASS_AUDIT_RUNS for the rest of the gate run.
-# Returns 1 when the listing is unavailable; callers fail open.
+# One Actions read shared by the cancelled-audit check, the lost-attempt
+# classification and the concurrency throttle (CLAUDE.md §15): the audit
+# workflow's runs created in the last 24 hours (an audit times out after 60
+# minutes, so no live run is older), one page of 100. Issue #9942: when the
+# gate is past a cap, SINGLE_PASS_AUDIT_RUNS_FROM holds the created_at of the
+# oldest pending head marker above it, and the listing starts 120 seconds
+# before that marker if that is earlier (still one request; it only widens).
+# SINGLE_PASS_AUDIT_RUNS_SINCE_EPOCH records the start actually used. The
+# listing is incomplete when total_count is missing or exceeds the returned
+# runs; single_pass_marker_audit_lost then classifies only markers whose
+# window starts at or after the oldest returned run. Cached in
+# SINGLE_PASS_AUDIT_RUNS for the rest of the gate run. Returns 1 when the
+# listing is unavailable; callers fail open (the throttle) or count the
+# marker (lost-attempt classification).
 SINGLE_PASS_AUDIT_RUNS=""
 SINGLE_PASS_AUDIT_RUNS_STATE="unfetched"
+SINGLE_PASS_AUDIT_RUNS_FROM=""
+SINGLE_PASS_AUDIT_RUNS_SINCE_EPOCH=""
 single_pass_audit_runs()
 {
-	local workflow since
+	local workflow since since_epoch audit_runs_from_epoch
 	if [ "${SINGLE_PASS_AUDIT_RUNS_STATE}" = "fetched" ]; then
 		return 0
 	fi
@@ -382,7 +742,18 @@ single_pass_audit_runs()
 		return 1
 	fi
 	workflow="$(single_pass_audit_workflow)"
-	since="$(date -u -d '24 hours ago' +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || true)"
+	since_epoch="$(date -u -d '24 hours ago' +%s 2>/dev/null || true)"
+	if [[ "${since_epoch}" =~ ^[0-9]+$ ]] \
+		&& [[ "${SINGLE_PASS_AUDIT_RUNS_FROM}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?Z$ ]] \
+		&& audit_runs_from_epoch="$(date -u -d "${SINGLE_PASS_AUDIT_RUNS_FROM}" +%s 2>/dev/null)" \
+		&& [[ "${audit_runs_from_epoch}" =~ ^[0-9]+$ ]] \
+		&& [ "$((audit_runs_from_epoch - 120))" -lt "${since_epoch}" ]; then
+		since_epoch=$((audit_runs_from_epoch - 120))
+	fi
+	since=""
+	if [[ "${since_epoch}" =~ ^[0-9]+$ ]]; then
+		since="$(date -u -d "@${since_epoch}" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || true)"
+	fi
 	if [ -z "${since}" ] \
 		|| ! SINGLE_PASS_AUDIT_RUNS="$(gh api -X GET "repos/${REPOSITORY}/actions/workflows/${workflow}/runs" -f per_page=100 -f "created=>=${since}" 2>/dev/null)" \
 		|| ! jq -e '.workflow_runs | type == "array"' <<< "${SINGLE_PASS_AUDIT_RUNS}" >/dev/null 2>&1; then
@@ -390,6 +761,7 @@ single_pass_audit_runs()
 		SINGLE_PASS_AUDIT_RUNS=""
 		return 1
 	fi
+	SINGLE_PASS_AUDIT_RUNS_SINCE_EPOCH="${since_epoch}"
 	SINGLE_PASS_AUDIT_RUNS_STATE="fetched"
 	return 0
 }
@@ -421,12 +793,130 @@ single_pass_pending_audit_state()
 	' <<< "${SINGLE_PASS_AUDIT_RUNS}" 2>/dev/null || echo unknown
 }
 
+# Issue #9942. Prints lost|live|unknown for a post-cap pending head attempt,
+# with the same "lost" rule as single_pass_pending_audit_state but over the
+# window [created - 120s, next_created - 120s) (unbounded without a next
+# marker on this head). The audit is dispatched before its marker is posted,
+# so ending the window 120s before the next marker keeps that attempt's run
+# out of this one. Never fetches: the caller fills the cache in its own shell.
+# unknown (counted as an attempt) when the listing is not fetched, the window
+# starts before the listing, the listing is incomplete (total_count missing or
+# above the returned runs) and the window starts before its oldest run, no run
+# for this PR falls in the window, or jq fails.
+single_pass_marker_audit_lost()
+{
+	local lost_marker_created="$1" lost_marker_next="${2:-}"
+	if [ "${SINGLE_PASS_AUDIT_RUNS_STATE}" != "fetched" ] || ! [[ "${SINGLE_PASS_AUDIT_RUNS_SINCE_EPOCH}" =~ ^[0-9]+$ ]]; then
+		echo unknown
+		return 0
+	fi
+	jq -r --arg created "${lost_marker_created}" --arg next "${lost_marker_next}" --arg pr "${PR_NUMBER}" \
+		--argjson since "${SINGLE_PASS_AUDIT_RUNS_SINCE_EPOCH}" '
+		def ts: sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601;
+		(($created | ts) - 120) as $window_start
+		| (if $next == "" then null else (($next | ts) - 120) end) as $window_end
+		| .workflow_runs as $all
+		| if $window_start < $since then "unknown"
+		  elif ((.total_count | type) != "number" or .total_count > ($all | length))
+			and (($all | length) == 0 or $window_start < ([$all[] | (.created_at // "") | ts] | min)) then "unknown"
+		  else
+			[$all[]
+			| select(((.display_title // "") | endswith(" (PR #" + $pr + ")"))
+				and (((.created_at // "") | ts) as $c | $c >= $window_start and ($window_end == null or $c < $window_end)))]
+			| if length == 0 then "unknown"
+			  elif any(.[]; .status != "completed") then "live"
+			  elif all(.[]; ((.updated_at // "") | ts) <= (now - 600)) then "lost"
+			  else "live" end
+		  end
+	' <<< "${SINGLE_PASS_AUDIT_RUNS}" 2>/dev/null || echo unknown
+}
+
 # Prints how many audit runs are queued or running right now, or nothing when
 # the listing is unavailable (the caller then dispatches as before).
 single_pass_active_audits()
 {
 	single_pass_audit_runs || return 0
 	jq -r '[.workflow_runs[] | select(.status != "completed")] | length' <<< "${SINGLE_PASS_AUDIT_RUNS}" 2>/dev/null || true
+}
+
+# Issue #10017: may this PR skip the audit throttle because it holds the
+# merge lease of its base? Input: <base> <active audits> <throttle limit>.
+# Prints exactly one token and always returns 0:
+#   exempt      the PR is a live holder (expired holder rows do not count) and
+#               active < limit + MERGE_LEASE_MAX_HOLDERS, so at most
+#               MERGE_LEASE_MAX_HOLDERS extra audits run this way;
+#   not_holder  no lease ref yet, or the PR is not among the live holders;
+#   over_cap    the PR holds, but the extended bound is reached too;
+#   disabled    MERGE_LEASE_ENABLED is unset, empty or not true (no read);
+#   unreadable  the lease read failed or the lease helpers are missing.
+# API calls: none unless enabled; then one _merge_lease_read (at most two
+# GETs: git/matching-refs, then git/commits). The caller asks only at the
+# limit. Every token but `exempt` keeps the throttle (fail safe). Unset
+# MERGE_LEASE_ENABLED counts as disabled, unlike the lib default, so a
+# helper staged under an older workflow without the variable throttles as
+# before. The lib runs in a subshell, like single_pass_base_sync_carry, so
+# sourcing the full helpers cannot redefine this gate's functions or options.
+single_pass_lease_holder_exempt()
+{
+	local lease_check_base="$1" lease_check_active="$2" lease_check_max="$3" lease_check_dir lease_check_token
+	if [ -z "${MERGE_LEASE_ENABLED:-}" ]; then
+		echo disabled
+		return 0
+	fi
+	if [ -n "${SUPPORT_SCRIPTS_DIR:-}" ] && [ -f "${SUPPORT_SCRIPTS_DIR}/pr_checks_lib.sh" ] && [ -f "${SUPPORT_SCRIPTS_DIR}/gh_helpers.sh" ]; then
+		lease_check_dir="${SUPPORT_SCRIPTS_DIR}"
+	else
+		lease_check_dir="$(cd "$(dirname -- "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)" || lease_check_dir=""
+	fi
+	if [ -z "${lease_check_dir}" ] || [ ! -f "${lease_check_dir}/pr_checks_lib.sh" ] \
+		|| ! [[ "${lease_check_active}" =~ ^[0-9]+$ ]] || ! [[ "${lease_check_max}" =~ ^[0-9]+$ ]]; then
+		echo unreadable
+		return 0
+	fi
+	lease_check_token="$(
+		# The det-skip gate runs from the PR-head checkout; cd keeps
+		# gh_helpers.sh's cwd-relative scripts/emit_event.sh fallback inside
+		# the trusted support directory, like single_pass_inherited_clean.
+		cd "${lease_check_dir}" || { echo unreadable; exit 0; }
+		# shellcheck source=/dev/null
+		source "${lease_check_dir}/gh_helpers.sh" >/dev/null 2>&1 || true
+		type gh_retry >/dev/null 2>&1 || gh_retry() { "$@"; }
+		type _safe_gh_jq >/dev/null 2>&1 || _safe_gh_jq() { gh api "$@"; }
+		# shellcheck source=/dev/null
+		source "${lease_check_dir}/pr_checks_lib.sh" >/dev/null 2>&1 || { echo unreadable; exit 0; }
+		set +e
+		declare -F _merge_lease_read _merge_lease_enabled _merge_lease_holder_row _merge_lease_max_holders _merge_lease_valid_base >/dev/null 2>&1 \
+			|| { echo unreadable; exit 0; }
+		_merge_lease_enabled || { echo disabled; exit 0; }
+		_merge_lease_valid_base "${lease_check_base}" || { echo unreadable; exit 0; }
+		PR_CHECKS_REPOSITORY="${REPOSITORY}"
+		# A failed read only keeps the throttle, so cap retries here (subshell
+		# only; an operator-set GH_RETRY_MAX_ATTEMPTS still wins).
+		GH_RETRY_MAX_ATTEMPTS="${GH_RETRY_MAX_ATTEMPTS:-2}"
+		lease_check_rc=0
+		_merge_lease_read "${lease_check_base}" >/dev/null 2>&1 || lease_check_rc=$?
+		if [ "${lease_check_rc}" = "2" ]; then
+			echo not_holder
+			exit 0
+		fi
+		[ "${lease_check_rc}" = "0" ] || { echo unreadable; exit 0; }
+		if [ -z "$(_merge_lease_holder_row "${PR_NUMBER}" 2>/dev/null)" ]; then
+			echo not_holder
+			exit 0
+		fi
+		lease_check_holders="$(_merge_lease_max_holders 2>/dev/null)"
+		[[ "${lease_check_holders}" =~ ^[0-9]+$ ]] || lease_check_holders=1
+		if [ "$((10#${lease_check_active}))" -lt $((10#${lease_check_max} + 10#${lease_check_holders})) ]; then
+			echo exempt
+		else
+			echo over_cap
+		fi
+	)" || lease_check_token=""
+	case "${lease_check_token}" in
+		exempt|not_holder|over_cap|disabled|unreadable) echo "${lease_check_token}" ;;
+		*) echo unreadable ;;
+	esac
+	return 0
 }
 
 single_pass_review_workflow()
@@ -438,11 +928,31 @@ single_pass_review_workflow()
 	fi
 }
 
-# Input: PR head ref. Output: JSON array of {number, marker} for the open
-# pipeline-authored ai:security issues whose `Integration branch:` line is that
-# ref; `marker` is the body's first line when it is an
-# `<!-- ai:security-finding:<id> -->` marker, otherwise "". The PR payload and
-# cached PR comments lack issue state, and LINKED_ISSUES_JSON lists issues the
+# Delta re-audit source (stuck-states P5a). Input: the TSV printed by
+# single_pass_markers and the current head. Output:
+# `<head>\t<comment_id>\t<status>\t<cycle>` of the latest trusted completed
+# (clean/findings) marker, or nothing when there is none, when it is for the
+# current head (conservative: a completed result for this head must not be
+# superseded by an older one) or when a findings marker has no valid comment id.
+# No API calls.
+single_pass_delta_source()
+{
+	local delta_markers_tsv="$1" delta_current_head="$2"
+	printf '%s\n' "${delta_markers_tsv}" | awk -F'\t' -v h="${delta_current_head}" '
+		NF >= 5 && ($3 == "clean" || $3 == "findings") { line = $4 "\t" $2 "\t" $3 "\t" $5; last_head = $4; last_status = $3; last_id = $2 }
+		END {
+			if (line == "" || last_head == h) exit 0
+			if (last_status == "findings" && last_id !~ /^[1-9][0-9]*$/) exit 0
+			print line
+		}'
+}
+
+# Input: PR head ref. Output: JSON array of {number, marker, body} for the
+# open pipeline-authored ai:security issues whose `Integration branch:` line is
+# that ref; `marker` is the body's first line when it is an
+# `<!-- ai:security-finding:<id> -->` marker, otherwise "". `body` is the issue
+# body; single_pass_open_followup_ids reads its leading marker block. The PR
+# payload and cached PR comments lack issue state, and LINKED_ISSUES_JSON lists issues the
 # PR closes, not audit follow-ups. One paginated issues listing (one API call
 # per page), shared by the gate's follow-up count and the report's clean-audit
 # retirement. An incomplete or malformed listing returns 1.
@@ -470,7 +980,9 @@ single_pass_followup_issues()
 			  else "" end
 			| gsub("^\\s+|\\s+$"; "") | sub("^`"; "") | sub("`$"; "")
 			| gsub("^\\s+|\\s+$"; "") | . == $ref))
-		| {number: (.number // null), marker: (.body | split("\n")[0] | if test("^<!-- ai:security-finding:[^<>\\r\\n]+ -->$") then . else "" end)}]
+		| {number: (.number // null),
+		   marker: (.body | split("\n")[0] | if test("^<!-- ai:security-finding:[^<>\\r\\n]+ -->$") then . else "" end),
+		   body: .body}]
 	' "${followup_file}" 2>/dev/null)" || [ -z "${followup_list}" ]; then
 		rm -f "${followup_file}"
 		return 1
@@ -479,21 +991,40 @@ single_pass_followup_issues()
 	printf '%s\n' "${followup_list}"
 }
 
-# Input: PR head ref and JSON array of current finding IDs. Output: integer
-# count of IDs covered by matching open follow-ups (single_pass_followup_issues).
-# Only gate-mode current-head findings call this. A failed listing returns 1 so
-# the gate holds and pages.
-single_pass_open_followups()
+# Input: PR head ref and JSON array of finding IDs. Output: JSON array of the
+# IDs covered by matching open follow-ups. An issue covers every ID in its
+# leading marker block: the run of `<!-- ai:security-finding:<id> -->` lines
+# from line 1 (one line in a legacy per-finding body, one per finding in a
+# stuck-states P5b consolidated body). A marker further down never counts. The PR
+# state comes from the shared issues listing (single_pass_followup_issues).
+# Gate-mode current-head findings (through single_pass_open_followups) and
+# report-mode delta carry-forward call this. A failed or malformed listing
+# returns 1 so the caller fails closed.
+single_pass_open_followup_ids()
 {
-	local followup_ref="$1" expected_ids="$2" followup_issues followup_total
+	local followup_ref="$1" expected_ids="$2" followup_issues followup_covered
 	followup_issues="$(single_pass_followup_issues "${followup_ref}")" || return 1
-	if ! followup_total="$(jq -r --argjson ids "${expected_ids}" '
-		[.[].marker] as $issue_markers
-		| [$ids[] | select(. as $id | any($issue_markers[]; . == ("<!-- ai:security-finding:" + $id + " -->")))] | length
+	if ! followup_covered="$(jq -c --argjson ids "${expected_ids}" '
+		[.[]
+		| .body | split("\n")
+		| (map(gsub("\\s+$"; "") | test("^<!-- ai:security-finding:[^<>]+ -->$")) | index(false)) as $block_end
+		| .[0:($block_end // length)] | map(gsub("\\s+$"; ""))] | flatten as $issue_markers
+		| [$ids[] | select(. as $id | any($issue_markers[]; . == ("<!-- ai:security-finding:" + $id + " -->")))]
 	' <<< "${followup_issues}" 2>/dev/null)"; then
 		return 1
 	fi
-	printf '%s\n' "${followup_total}"
+	printf '%s\n' "${followup_covered}"
+}
+
+# Input: PR head ref and JSON array of current finding IDs. Output: integer
+# count of IDs covered by matching open follow-ups (see
+# single_pass_open_followup_ids). Only gate-mode current-head findings call
+# this. A failed listing returns 1 so the gate holds and pages.
+single_pass_open_followups()
+{
+	local followup_covered_ids
+	followup_covered_ids="$(single_pass_open_followup_ids "$1" "$2")" || return 1
+	jq -er 'length' <<< "${followup_covered_ids}" 2>/dev/null || return 1
 }
 
 # Called by single_pass_report after a status=clean marker for <head_sha> is
@@ -649,11 +1180,12 @@ single_pass_carry_skip()
 single_pass_base_sync_carry()
 {
 	local comments_file="$1" head_sha="$2" base_ref="$3" head_ref="$4" markers_tsv="$5"
-	local carry_dir carry_tmp carry_result carry_rc carry_from carry_base_parent carry_sha carry_mb carry_from_status
+	local carry_dir carry_tmp carry_result carry_rc carry_from carry_base_parent carry_sha carry_mb carry_from_status carry_mr_rc carry_mr_from carry_mr_remerge carry_mr_delta
 	local carry_pr_files carry_audited_files carry_patch_audited carry_patch_head
 	local -a carry_paths=()
 	single_pass_carry_from=""
 	single_pass_carry_skip_reason=""
+	single_pass_remerge_since=""
 	if [ "${SECURITY_PASS_BASE_SYNC_CARRY_ENABLED:-true}" = "false" ]; then
 		single_pass_carry_skip "${head_sha}" disabled
 		return 1
@@ -670,7 +1202,7 @@ single_pass_base_sync_carry()
 		return 1
 	fi
 	carry_tmp="$(mktemp -d)" || { single_pass_carry_skip "${head_sha}" tmp_unavailable; return 1; }
-	if ! jq '[.[]? | select(type == "object") | {author_login: (.user.login // ""), body: (.body // "")}]' "${comments_file}" > "${carry_tmp}/comments.json" 2>/dev/null; then
+	if ! jq '[.[]? | select(type == "object") | {author_login: (.user.login // ""), author_type: (.user.type // ""), body: (.body // "")}]' "${comments_file}" > "${carry_tmp}/comments.json" 2>/dev/null; then
 		rm -rf "${carry_tmp}"
 		single_pass_carry_skip "${head_sha}" comments_unreadable
 		return 1
@@ -678,6 +1210,13 @@ single_pass_base_sync_carry()
 	# The shared verifier runs in a subshell so sourcing its helpers cannot
 	# change this gate's own functions (gh_retry) or shell options.
 	carry_result="$(
+		# The det-skip gate runs from the PR-head checkout; cd keeps
+		# gh_helpers.sh's cwd-relative scripts/emit_event.sh fallback inside
+		# the trusted support directory, like single_pass_inherited_clean.
+		# The cd is subshell-local, so the git checks below still run in
+		# the checkout; review_head_gate_freshness_sync reads only absolute
+		# paths and the API.
+		cd "${carry_dir}" || exit 3
 		# shellcheck source=/dev/null
 		source "${carry_dir}/gh_helpers.sh" >/dev/null 2>&1 || true
 		type gh_retry >/dev/null 2>&1 || gh_retry() { "$@"; }
@@ -685,10 +1224,65 @@ single_pass_base_sync_carry()
 		source "${carry_dir}/review_head_gate.sh" >/dev/null 2>&1 || exit 3
 		set +e
 		review_head_gate_freshness_sync "${REPOSITORY}" "${PR_NUMBER}" "${head_sha}" "${base_ref}" "${SECURITY_PASS_AUTHOR_LOGIN}" "${carry_tmp}/comments.json" > "${carry_tmp}/helper.log" 2>/dev/null
-		printf '%s %s %s\n' "$?" "${REVIEW_HEAD_GATE_FRESHNESS_FROM:-}" "${REVIEW_HEAD_GATE_FRESHNESS_BASE_PARENT:-}"
+		carry_fs_rc="$?"
+		# Resolution-only review (merge-lease short critical section plan,
+		# Phase 3): a head that is no freshness update may be the resolver's
+		# verified [ai-merge-resolve] merge of an audited head.
+		carry_mr_rc="-"
+		# Same switch parse as the gate and _pr_merge_resolve_marker_post:
+		# only empty or true (any case) is on; any other value is off.
+		carry_mr_switch="$(printf '%s' "${MERGE_RESOLVE_DELTA_REVIEW_ENABLED:-true}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+		if [ "${carry_fs_rc}" != "0" ] && { [ -z "${carry_mr_switch}" ] || [ "${carry_mr_switch}" = "true" ]; } \
+			&& type review_head_gate_merge_resolve >/dev/null 2>&1 \
+			&& grep -Fq "resolve=${head_sha} " "${carry_tmp}/comments.json" 2>/dev/null; then
+			review_head_gate_merge_resolve "${REPOSITORY}" "${PR_NUMBER}" "${head_sha}" "${base_ref}" "${SECURITY_PASS_AUTHOR_LOGIN}" "${carry_tmp}/comments.json" >> "${carry_tmp}/helper.log" 2>/dev/null
+			carry_mr_rc="$?"
+		fi
+		# Every field is printed non-empty ("-" for none): the default-IFS
+		# read below would otherwise collapse empty fields and shift the rest.
+		printf '%s %s %s %s %s\n' "${carry_fs_rc:--}" "${REVIEW_HEAD_GATE_FRESHNESS_FROM:--}" "${REVIEW_HEAD_GATE_FRESHNESS_BASE_PARENT:--}" "${carry_mr_rc:--}" "${REVIEW_HEAD_GATE_MERGE_RESOLVE_FROM:--}"
 	)" || carry_result=""
 	[ -s "${carry_tmp}/helper.log" ] && cat "${carry_tmp}/helper.log"
-	read -r carry_rc carry_from carry_base_parent <<< "${carry_result}"
+	read -r carry_rc carry_from carry_base_parent carry_mr_rc carry_mr_from <<< "${carry_result}"
+	[ "${carry_from:-}" = "-" ] && carry_from=""
+	[ "${carry_base_parent:-}" = "-" ] && carry_base_parent=""
+	[ "${carry_mr_rc:-}" = "-" ] && carry_mr_rc=""
+	[ "${carry_mr_from:-}" = "-" ] && carry_mr_from=""
+	if [ "${carry_rc:-}" != "0" ] && [ "${carry_mr_rc:-}" = "0" ] && [[ "${carry_mr_from:-}" =~ ^[0-9a-f]{40}$ ]]; then
+		# A verified resolution head is never released without an audit: it
+		# gets a delta audit since its audited first parent (D4), and the
+		# gate skips the freshness inheritance walk for it.
+		carry_from_status="$(printf '%s\n' "${markers_tsv}" | awk -F'\t' -v h="${carry_mr_from}" '$4 == h' | tail -n 1 | cut -f3)"
+		# The delta audit keeps only files changed in <from>..<head>. A file the
+		# resolution kept at <from>'s content (e.g. dropping a base change) is in
+		# the remerge diff but not in that range, so the carry is granted only
+		# when <from>..<head> covers every remerge-diff file. Any git failure
+		# (missing objects, no merge base, git < 2.36) falls through to the
+		# full audit (freshness_unverified).
+		# A shallow checkout (the deterministic-skip job uses fetch-depth 1)
+		# usually has the head but not its parents or their merge base, so
+		# unshallow when any of them is missing, not only the head.
+		if [ "${carry_from_status}" = "clean" ] && { ! git cat-file -e "${head_sha}^{commit}" 2>/dev/null \
+			|| ! git merge-base "${head_sha}^1" "${head_sha}^2" >/dev/null 2>&1; } \
+			&& [ "$(git rev-parse --is-shallow-repository 2>/dev/null)" = "true" ] && git check-ref-format --branch "${head_ref}" >/dev/null 2>&1; then
+			git fetch --no-tags --unshallow origin "+refs/heads/${head_ref}:refs/remotes/origin/${head_ref}" >/dev/null 2>&1 || true
+		fi
+		if [ "${carry_from_status}" = "clean" ] && { [ "$(git rev-parse --verify -q "${head_sha}^1" 2>/dev/null)" != "${carry_mr_from}" ] \
+			|| ! git merge-base "${head_sha}^1" "${head_sha}^2" >/dev/null 2>&1 \
+			|| ! carry_mr_remerge="$(git show --remerge-diff --no-ext-diff --format= --name-only "${head_sha}" 2>/dev/null)" \
+			|| ! carry_mr_delta="$(git diff --no-ext-diff --name-only "${carry_mr_from}..${head_sha}" -- 2>/dev/null)" \
+			|| [ -n "$(LC_ALL=C comm -23 <(printf '%s\n' "${carry_mr_remerge}" | sed '/^$/d' | LC_ALL=C sort -u) <(printf '%s\n' "${carry_mr_delta}" | sed '/^$/d' | LC_ALL=C sort -u))" ]; }; then
+			single_pass_log "mode=gate pr=${PR_NUMBER:-} head=${head_sha} outcome=merge_resolve_scope_uncovered from=${carry_mr_from}"
+			carry_from_status="scope_uncovered"
+		fi
+		if [ "${carry_from_status}" = "clean" ]; then
+			rm -rf "${carry_tmp}"
+			single_pass_remerge_since="${carry_mr_from}"
+			single_pass_log "mode=gate pr=${PR_NUMBER:-} head=${head_sha} outcome=merge_resolve_carry from=${carry_mr_from}"
+			single_pass_carry_skip "${head_sha}" merge_resolve_audit
+			return 1
+		fi
+	fi
 	if [ "${carry_rc:-}" != "0" ] || ! [[ "${carry_from:-}" =~ ^[0-9a-f]{40}$ ]] || ! [[ "${carry_base_parent:-}" =~ ^[0-9a-f]{40}$ ]]; then
 		rm -rf "${carry_tmp}"
 		single_pass_carry_skip "${head_sha}" "$([ -n "${carry_result}" ] && echo freshness_unverified || echo helper_missing)"
@@ -765,7 +1359,7 @@ single_pass_inherited_clean()
 	inherit_work="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/single_pass_inherit.XXXXXX" 2>/dev/null)" || return 1
 	inherit_comments="${inherit_work}/comments.json"
 	inherit_markers="${inherit_work}/markers.tsv"
-	if ! jq '[.[]? | select(type == "object") | {author_login: (.user.login // ""), body: (.body // "")}]' "${comments_file}" > "${inherit_comments}" 2>/dev/null \
+	if ! jq '[.[]? | select(type == "object") | {author_login: (.user.login // ""), author_type: (.user.type // ""), body: (.body // "")}]' "${comments_file}" > "${inherit_comments}" 2>/dev/null \
 		|| ! printf '%s\n' "${markers}" > "${inherit_markers}"; then
 		rm -rf "${inherit_work}"
 		return 1
@@ -807,10 +1401,24 @@ single_pass_gate()
 	local max_cycles="${MAX_SECURITY_PASS_CYCLES:-5}" stale_hours="${SECURITY_PASS_PENDING_STALE_HOURS:-6}"
 	local followup_stale_hours="${SECURITY_PASS_FOLLOWUP_STALE_HOURS:-24}" followup_count followup_age followup_ids followup_expected
 	local exhausted_head_limit="${SECURITY_PASS_EXHAUSTED_HEAD_AUDIT_ATTEMPTS:-2}" exhausted_retry="false" head_attempts=0
+	# Issue #9942: lost (cancelled, never reported) head attempts forgiven per
+	# head; 0 restores the old counting.
+	local lost_audit_retries="${SECURITY_PASS_LOST_AUDIT_RETRIES:-2}" lost_window_cap=0 lost_attempts=0 lost_forgiven=0
+	local lost_row_created lost_row_cycle lost_row_result lost_row_next
 	local pattern="${ORCH_INTEGRATION_BRANCH_PATTERN:-^orchestrator/project-}"
 	local state base head_ref head_sha head_repo labels linked skip_json markers latest latest_status latest_head latest_created
 	local cycles_used next_cycle age_hours workflow body extensions effective_max completed_findings failed_marker_unrecorded="false"
+	local gate_checkout_head
+	# Issue #10176: comments-view bookkeeping (see single_pass_fresh_comments).
+	local gate_view_source="snapshot" snapshot_detail="" gate_reread_on="true" gate_guard_on="true"
+	local fresh_detail="" fresh_view="" fresh_markers="" guard_markers="" renumbered_cycle reentry_rc
+	local delta_source="" delta_since="" delta_comment_id="" delta_status="" delta_note="" dispatch_ok="false" dispatch_error_class="" dispatch_error_sentence="" dispatch_wrapper_hint=""
+	local -a dispatch_args=() delta_dispatch_args=()
+	# Set by single_pass_base_sync_carry for a verified resolution head.
+	single_pass_remerge_since=""
 	local attempts_used cap_cycle effective_attempts pending_state="" active_audits
+	# Issue #10017: merge-lease holder exception to the audit throttle.
+	local lease_exempt="" lease_throttle_note=""
 	local max_attempts="${SECURITY_PASS_MAX_AUDIT_ATTEMPTS:-}" max_concurrent="${SECURITY_PASS_MAX_CONCURRENT_AUDITS:-3}"
 	local cancel_check_minutes="${SECURITY_PASS_PENDING_CANCEL_CHECK_MINUTES:-20}"
 	[[ "${max_cycles}" =~ ^[1-9][0-9]*$ ]] || max_cycles=5
@@ -824,6 +1432,8 @@ single_pass_gate()
 	[[ "${stale_hours}" =~ ^[1-9][0-9]*$ ]] || stale_hours=6
 	[[ "${followup_stale_hours}" =~ ^[1-9][0-9]*$ ]] || followup_stale_hours=24
 	[[ "${exhausted_head_limit}" =~ ^[1-9][0-9]*$ ]] || exhausted_head_limit=2
+	[[ "${lost_audit_retries}" =~ ^[0-9]{1,3}$ ]] || lost_audit_retries=2
+	lost_audit_retries=$((10#${lost_audit_retries}))
 	if [ "${SINGLE_ISSUE_SECURITY_PASS_ENABLED:-false}" = "false" ]; then
 		single_pass_log "mode=gate pr=${PR_NUMBER:-} outcome=skip reason=disabled"
 		single_pass_state skip
@@ -852,24 +1462,58 @@ single_pass_gate()
 	fi
 	# Skip only when the sole linked issue is verified; mixed-issue PRs
 	# must not inherit one follow-up's exemption.
-	linked="$(printf '%s' "${LINKED_ISSUES_JSON:-[]}" | jq -r 'if type == "array" and length == 1 then .[0].number // empty else empty end' 2>/dev/null || true)"
-	if [[ "${linked}" =~ ^[0-9]+$ ]] && [ -f "${SUPPORT_SCRIPTS_DIR:-scripts}/security_pass_skip.py" ]; then
-		skip_json="$(PYTHONDONTWRITEBYTECODE=1 python3 "${SUPPORT_SCRIPTS_DIR:-scripts}/security_pass_skip.py" --repo "${REPOSITORY}" --issue "${linked}" 2>/dev/null || true)"
-		if [ "$(printf '%s' "${skip_json}" | jq -r '.skip // false' 2>/dev/null)" = "true" ]; then
-			single_pass_log "mode=gate pr=${PR_NUMBER} head=${head_sha} outcome=skip reason=verified_followup issue=${linked}"
-			single_pass_state skip
-			single_pass_output false
-			return 0
+	# Issue #10176: a re-entry on a fresh comments view reuses the skip result
+	# and the identity the first pass resolved, so it makes no repeated reads.
+	if [ "${SINGLE_PASS_GATE_REENTRY:-}" != "true" ]; then
+		linked="$(printf '%s' "${LINKED_ISSUES_JSON:-[]}" | jq -r 'if type == "array" and length == 1 then .[0].number // empty else empty end' 2>/dev/null || true)"
+		if [[ "${linked}" =~ ^[0-9]+$ ]] && [ -f "${SUPPORT_SCRIPTS_DIR:-scripts}/security_pass_skip.py" ]; then
+			skip_json="$(PYTHONDONTWRITEBYTECODE=1 python3 "${SUPPORT_SCRIPTS_DIR:-scripts}/security_pass_skip.py" --repo "${REPOSITORY}" --issue "${linked}" 2>/dev/null || true)"
+			if [ "$(printf '%s' "${skip_json}" | jq -r '.skip // false' 2>/dev/null)" = "true" ]; then
+				single_pass_log "mode=gate pr=${PR_NUMBER} head=${head_sha} outcome=skip reason=verified_followup issue=${linked}"
+				single_pass_state skip
+				single_pass_output false
+				return 0
+			fi
 		fi
+		# The gate job also probes /user, but its identity is not exported to this job.
+		SECURITY_PASS_AUTHOR_LOGIN="$(gh api user --jq '.login // ""' 2>/dev/null || true)"
+		if [ -z "${SECURITY_PASS_AUTHOR_LOGIN}" ]; then
+			SECURITY_PASS_AUTHOR_LOGIN="${SECURITY_PASS_AUTHOR_LOGIN_FALLBACK:-}"
+		fi
+	else
+		gate_view_source="fresh"
 	fi
-	# The gate job also probes /user, but its identity is not exported to this job.
-	SECURITY_PASS_AUTHOR_LOGIN="$(gh api user --jq '.login // ""' 2>/dev/null || true)"
-	if [ -z "${SECURITY_PASS_AUTHOR_LOGIN}" ]; then
-		SECURITY_PASS_AUTHOR_LOGIN="${SECURITY_PASS_AUTHOR_LOGIN_FALLBACK:-}"
+	# Issue #10176: an unusable snapshot (missing, empty or not an array) is
+	# read again once, fresh, before the gate holds on it. A fresh read that
+	# fails, or returns no comments while the PR payload counts some, keeps the
+	# markers_unverifiable hold with a detail= field. `false` holds as before.
+	if [ -n "${SECURITY_PASS_AUTHOR_LOGIN}" ] \
+		&& { [ ! -s "${comments}" ] || ! jq -e 'type == "array"' "${comments}" >/dev/null 2>&1; } \
+		&& [ "${SECURITY_PASS_MARKER_REREAD_ENABLED:-true}" != "false" ] \
+		&& [ "${SINGLE_PASS_COMMENTS_REREAD}" != "done" ]; then
+		snapshot_detail=" detail=fresh_read_failed"
+		if single_pass_fresh_comments; then
+			if [ "$(jq -r 'length' "${SINGLE_PASS_FRESH_COMMENTS_PATH}" 2>/dev/null)" = "0" ] \
+				&& [ "$(single_pass_payload_comment_count "${pr_json}")" -ge 1 ]; then
+				snapshot_detail=" detail=fresh_read_empty"
+			else
+				snapshot_detail=""
+				comments="${SINGLE_PASS_FRESH_COMMENTS_PATH}"
+				gate_view_source="fresh"
+			fi
+		fi
 	fi
 	if [ -z "${SECURITY_PASS_AUTHOR_LOGIN}" ] || [ ! -s "${comments}" ] \
 		|| ! jq -e 'type == "array"' "${comments}" >/dev/null 2>&1; then
-		single_pass_log "mode=gate pr=${PR_NUMBER} head=${head_sha} outcome=hold reason=markers_unverifiable"
+		# Issue #10176: the view this hold rejects (the empty fresh read, or
+		# else the unusable snapshot), so the hold carries the comments,
+		# markers, author and source fields too.
+		if [ "${snapshot_detail}" = " detail=fresh_read_empty" ]; then
+			single_pass_view_log "${SINGLE_PASS_FRESH_COMMENTS_PATH}" "" "${head_sha}" fresh
+		else
+			single_pass_view_log "${comments}" "" "${head_sha}" "${gate_view_source}"
+		fi
+		single_pass_log "mode=gate pr=${PR_NUMBER} head=${head_sha} outcome=hold reason=markers_unverifiable${snapshot_detail}"
 		single_pass_state unverifiable
 		single_pass_output true markers_unverifiable
 		return 0
@@ -880,7 +1524,26 @@ single_pass_gate()
 		single_pass_output true markers_unverifiable
 		return 0
 	fi
+	single_pass_view_log "${comments}" "${markers}" "${head_sha}" "${gate_view_source}"
 	if ! extensions="$(single_pass_extensions "${comments}" "${head_sha}" . "${head_ref}")"; then
+		# The checkout can be ahead of the PR head when this run made a commit
+		# it has not pushed yet: the conflict resolver's [ai-merge-resolve]
+		# commit is pushed by the job's final push step, after the review-blocked
+		# judge. An extension marker can only be checked with the checkout at the
+		# PR head, so the merge holds, but the push starts a new review whose
+		# gate audits the new head: no human is needed (PRs #9338 and #9283
+		# paged extensions_unverifiable for this). Checked only here, after an
+		# extension marker failed: with no marker an unpushed local commit must
+		# not hold the gate (#9011 / #9134). A checkout that is not a descendant
+		# of the PR head still takes the extensions_unverifiable hold.
+		gate_checkout_head="$(git rev-parse HEAD 2>/dev/null || true)"
+		if [[ "${gate_checkout_head}" =~ ^[0-9a-f]{40}$ ]] && [ "${gate_checkout_head}" != "${head_sha}" ] \
+			&& git merge-base --is-ancestor "${head_sha}" "${gate_checkout_head}" 2>/dev/null; then
+			single_pass_log "mode=gate pr=${PR_NUMBER} head=${head_sha} checkout=${gate_checkout_head} outcome=hold reason=head_unpushed"
+			single_pass_state unverifiable
+			single_pass_output true head_unpushed
+			return 0
+		fi
 		single_pass_log "mode=gate pr=${PR_NUMBER} head=${head_sha} outcome=hold reason=extensions_unverifiable"
 		single_pass_state unverifiable
 		single_pass_output true extensions_unverifiable
@@ -894,6 +1557,16 @@ single_pass_gate()
 	[[ "${attempts_used}" =~ ^[0-9]+$ ]] || attempts_used=0
 	[[ "${cycles_used}" =~ ^[0-9]+$ ]] || cycles_used=0
 	[[ "${cap_cycle}" =~ ^[0-9]+$ ]] || cap_cycle=0
+	# Issue #9942: past a cap, start the one audit-run listing early enough to
+	# cover the oldest pending head attempt above it (set before any fetch, so
+	# every caller shares the same cached listing). Off with 0 retries.
+	if [ "${lost_audit_retries}" -gt 0 ] && { [ "${cycles_used}" -ge "${effective_max}" ] || [ "${attempts_used}" -ge "${effective_attempts}" ]; }; then
+		lost_window_cap="${cap_cycle}"
+		if [ "${lost_window_cap}" -eq 0 ] || [ "${lost_window_cap}" -gt "${effective_attempts}" ]; then
+			lost_window_cap="${effective_attempts}"
+		fi
+		SINGLE_PASS_AUDIT_RUNS_FROM="$(printf '%s\n' "${markers}" | awk -F'\t' -v h="${head_sha}" -v cap="${lost_window_cap}" '$3 == "pending" && $4 == h && $5 + 0 > cap + 0 { print $1; exit }')"
+	fi
 	latest="$(printf '%s\n' "${markers}" | awk -F'\t' -v h="${head_sha}" '$4 == h' | tail -n 1)"
 	latest_created="$(printf '%s' "${latest}" | cut -f1)"
 	latest_status="$(printf '%s' "${latest}" | cut -f3)"
@@ -923,7 +1596,7 @@ single_pass_gate()
 			return 0
 		fi
 		case "${single_pass_carry_skip_reason:-}" in
-			freshness_unverified|parents_mismatch|changed_files_differ|patch_mismatch) ;;
+			freshness_unverified|parents_mismatch|changed_files_differ|patch_mismatch|merge_resolve_audit) ;;
 			*)
 				if inherited="$(single_pass_inherited_clean "${comments}" "${markers}" "${head_sha}" "${default_branch}")"; then
 					single_pass_log "mode=gate pr=${PR_NUMBER} head=${head_sha} outcome=clean reason=freshness_sync_inherited from=${inherited%% *} hops=${inherited##* }"
@@ -1020,9 +1693,47 @@ single_pass_gate()
 			cap_cycle="${effective_attempts}"
 		fi
 		if [ -z "${completed_findings}" ]; then
-			head_attempts="$(printf '%s\n' "${markers}" | awk -F'\t' -v h="${head_sha}" -v cap="${cap_cycle}" '($3 == "pending" || $3 == "failed") && $4 == h && $5 + 0 > cap && !seen[$5]++ { n++ } END { print n + 0 }')"
+			if [ "${lost_audit_retries}" -gt 0 ]; then
+				# Issue #9942: one row per post-cap head attempt (distinct cycle
+				# with a pending or failed marker): first created, cycle, 1 when
+				# the cycle has any non-pending marker, and the created_at of
+				# the next later-cycle marker on this head (window end). A cycle
+				# with a result counts; a pending-only one counts unless its
+				# audit run is provably lost. Up to lost_audit_retries lost
+				# attempts are forgiven; any beyond count again.
+				single_pass_audit_runs || true
+				while IFS=$'\t' read -r lost_row_created lost_row_cycle lost_row_result lost_row_next; do
+					[[ "${lost_row_cycle:-}" =~ ^[0-9]+$ ]] || continue
+					if [ "${lost_row_result}" = "0" ] && [ "$(single_pass_marker_audit_lost "${lost_row_created}" "${lost_row_next}")" = "lost" ]; then
+						lost_attempts=$((lost_attempts + 1))
+					else
+						head_attempts=$((head_attempts + 1))
+					fi
+				done <<< "$(printf '%s\n' "${markers}" | awk -F'\t' -v h="${head_sha}" -v cap="${cap_cycle}" '
+					$4 == h { n++; cr[n] = $1; st[n] = $3; cy[n] = $5 + 0 }
+					END {
+						for (i = 1; i <= n; i++) {
+							c = cy[i]
+							if (c <= cap + 0 || (st[i] != "pending" && st[i] != "failed") || (c in done)) continue
+							done[c] = 1
+							res = 0
+							for (j = 1; j <= n; j++) if (cy[j] == c && st[j] != "pending") res = 1
+							nx = ""
+							for (j = i + 1; j <= n; j++) if (cy[j] > c) { nx = cr[j]; break }
+							printf "%s\t%d\t%d\t%s\n", cr[i], c, res, nx
+						}
+					}')"
+				lost_forgiven="${lost_attempts}"
+				[ "${lost_forgiven}" -le "${lost_audit_retries}" ] || lost_forgiven="${lost_audit_retries}"
+				head_attempts=$((head_attempts + lost_attempts - lost_forgiven))
+			else
+				head_attempts="$(printf '%s\n' "${markers}" | awk -F'\t' -v h="${head_sha}" -v cap="${cap_cycle}" '($3 == "pending" || $3 == "failed") && $4 == h && $5 + 0 > cap && !seen[$5]++ { n++ } END { print n + 0 }')"
+			fi
 			if [ "${head_attempts}" -lt "${exhausted_head_limit}" ]; then
 				exhausted_retry="true"
+				if [ "${lost_forgiven}" -gt 0 ]; then
+					single_pass_log "mode=gate pr=${PR_NUMBER} head=${head_sha} outcome=retry reason=lost_audit_not_counted head_attempts=${head_attempts} lost_attempts=${lost_attempts}"
+				fi
 			fi
 		fi
 		if [ "${exhausted_retry}" != "true" ]; then
@@ -1060,7 +1771,7 @@ No completed audit exists for \`${head_sha}\`. Auto-merge stays off. A new push 
 				single_pass_output true cycles_exhausted
 				single_pass_exhausted_output
 			else
-				single_pass_log "mode=gate pr=${PR_NUMBER} head=${head_sha} outcome=hold reason=exhausted_without_completed_audit cycle=${cycles_used} head_attempts=${head_attempts}"
+				single_pass_log "mode=gate pr=${PR_NUMBER} head=${head_sha} outcome=hold reason=exhausted_without_completed_audit cycle=${cycles_used} head_attempts=${head_attempts} lost_attempts=${lost_attempts}"
 				single_pass_output true exhausted_without_completed_audit
 			fi
 			return 0
@@ -1080,40 +1791,182 @@ No completed audit exists for \`${head_sha}\`. Auto-merge stays off. A new push 
 		single_pass_audit_runs || true
 		active_audits="$(single_pass_active_audits)"
 		if [[ "${active_audits}" =~ ^[0-9]+$ ]] && [ "${active_audits}" -ge "${max_concurrent}" ]; then
-			single_pass_log "mode=gate pr=${PR_NUMBER} head=${head_sha} outcome=hold reason=audit_throttled active=${active_audits} max=${max_concurrent} cycle=${cycles_used}"
-			single_pass_output true audit_throttled
-			return 0
+			# Issue #10017: a PR holding its base's merge lease skips the
+			# limit (bounded by MERGE_LEASE_MAX_HOLDERS extra audits). The
+			# lease is read only here, at the limit; anything but `exempt`
+			# throttles as before. Like the base throttle, the bound is
+			# best-effort: count and dispatch are not atomic across PRs, so
+			# gates of different holders racing at the limit can each add
+			# one; the next gate run counts them.
+			lease_exempt="$(single_pass_lease_holder_exempt "${base}" "${active_audits}" "${max_concurrent}")"
+			if [ "${lease_exempt}" = "exempt" ]; then
+				lease_throttle_note=" throttle=lease_holder_exempt"
+			else
+				single_pass_log "mode=gate pr=${PR_NUMBER} head=${head_sha} outcome=hold reason=audit_throttled active=${active_audits} max=${max_concurrent} cycle=${cycles_used}$([ "${lease_exempt}" = "over_cap" ] && printf ' throttle=lease_holder_over_cap')"
+				if [ "${lease_exempt}" = "unreadable" ]; then
+					single_pass_log "mode=gate pr=${PR_NUMBER} head=${head_sha} lease_check=read_failed"
+				fi
+				single_pass_output true audit_throttled
+				return 0
+			fi
 		fi
 	fi
-	if ! gh workflow run "${workflow}" -R "${REPOSITORY}" --ref "${default_branch}" -f ref="${head_ref}" -f pr_number="${PR_NUMBER}" >/dev/null 2>&1; then
+	# Issue #10176: the comments snapshot is taken when the job starts, and a
+	# review run can reach this point much later (merge-train wait, reviewer
+	# models), after an audit already posted its markers. Before a dispatch, and
+	# so before any pending or failed marker is posted, read the comments once
+	# more, fresh. A failed read, or an empty one while the PR payload counts
+	# comments, holds (markers_unverifiable): no dispatch, no marker, no cycle.
+	# Other markers in the fresh view re-enter the gate once on that view, which
+	# then decides clean, pending or a dispatch numbered from it.
+	[ "${SECURITY_PASS_MARKER_REREAD_ENABLED:-true}" != "false" ] || gate_reread_on="false"
+	[ "${SECURITY_PASS_CYCLE_REUSE_GUARD_ENABLED:-true}" != "false" ] || gate_guard_on="false"
+	guard_markers="${markers}"
+	if { [ "${gate_reread_on}" = "true" ] || [ "${gate_guard_on}" = "true" ]; } && [ "${SINGLE_PASS_COMMENTS_REREAD}" != "done" ]; then
+		fresh_detail="fresh_read_failed"
+		if single_pass_fresh_comments; then
+			fresh_view="${SINGLE_PASS_FRESH_COMMENTS_PATH}"
+			if [ "$(jq -r 'length' "${fresh_view}" 2>/dev/null)" = "0" ] \
+				&& [ "$(single_pass_payload_comment_count "${pr_json}")" -ge 1 ]; then
+				fresh_detail="fresh_read_empty"
+			elif fresh_markers="$(single_pass_markers "${fresh_view}")"; then
+				fresh_detail=""
+			fi
+		fi
+		if [ -n "${fresh_detail}" ]; then
+			# Issue #10176: an empty fresh view is logged before it is rejected
+			# (the snapshot view was logged above).
+			[ "${fresh_detail}" != "fresh_read_empty" ] || single_pass_view_log "${fresh_view}" "" "${head_sha}" fresh
+			if [ "${gate_reread_on}" = "true" ]; then
+				single_pass_log "mode=gate pr=${PR_NUMBER} head=${head_sha} outcome=hold reason=markers_unverifiable detail=${fresh_detail} cycle=${cycles_used}"
+				single_pass_state unverifiable
+				single_pass_output true markers_unverifiable
+				return 0
+			fi
+			single_pass_log "mode=gate pr=${PR_NUMBER} head=${head_sha} outcome=cycle_guard result=unverified detail=${fresh_detail}"
+		else
+			# A re-entry logs the fresh view itself, so it is logged here only
+			# when no re-entry follows (one markers_read line per view).
+			if [ "${fresh_markers}" != "${markers}" ] && [ "${gate_reread_on}" = "true" ]; then
+				single_pass_log "mode=gate pr=${PR_NUMBER} head=${head_sha} outcome=reread reason=markers_changed"
+				reentry_rc=0
+				SINGLE_PASS_GATE_REENTRY=true PR_ISSUE_COMMENTS_FILE="${fresh_view}" single_pass_gate || reentry_rc=$?
+				rm -f "${fresh_view}"
+				return "${reentry_rc}"
+			fi
+			single_pass_view_log "${fresh_view}" "${fresh_markers}" "${head_sha}" fresh
+			if [ "${fresh_markers}" != "${markers}" ]; then
+				guard_markers="${fresh_markers}"
+			fi
+		fi
+	fi
+	# Never reuse a cycle number a trusted marker already carries: the next
+	# pending or failed marker is numbered above the highest one in view.
+	if [ "${gate_guard_on}" = "true" ]; then
+		renumbered_cycle="$(single_pass_next_free_cycle "${guard_markers}" "${next_cycle}")"
+		if [[ "${renumbered_cycle}" =~ ^[0-9]+$ ]] && [ "${renumbered_cycle}" != "${next_cycle}" ]; then
+			single_pass_log "mode=gate pr=${PR_NUMBER} head=${head_sha} outcome=cycle_renumbered from=${next_cycle} to=${renumbered_cycle}"
+			next_cycle="${renumbered_cycle}"
+		fi
+	fi
+	single_pass_dispatch_settings
+	SINGLE_PASS_DISPATCH_HEAD="${head_sha}"
+	dispatch_args=(workflow run "${workflow}" -R "${REPOSITORY}" --ref "${default_branch}" -f ref="${head_ref}" -f pr_number="${PR_NUMBER}")
+	# Delta re-audit (stuck-states P5a): never for the exhausted-head retry, so
+	# the final audit of an exhausted head stays a full merge-base..head audit.
+	if [ "${SINGLE_ISSUE_SECURITY_PASS_DELTA_ENABLED:-true}" != "false" ] && [ "${exhausted_retry}" != "true" ]; then
+		delta_source="$(single_pass_delta_source "${markers}" "${head_sha}")"
+		# Resolution-only review (merge-lease plan Phase 3, D4): a verified
+		# resolution head is audited as a delta since its clean first parent.
+		# security_audit.sh keeps only PR-range files (merge-base..head) that
+		# also changed in <from>..<head>. single_pass_base_sync_carry grants
+		# this only when <from>..<head> contains every file of the head's
+		# remerge diff, so the audited scope covers the resolution (plus any
+		# PR file the base changed cleanly); otherwise the head is audited in full.
+		# The audit job re-derives the source from the trusted markers and
+		# runs a full audit when it is not that head (input_mismatch).
+		if [[ "${single_pass_remerge_since:-}" =~ ^[0-9a-f]{40}$ ]]; then
+			delta_source="$(printf '%s\t\tclean\t' "${single_pass_remerge_since}")"
+		fi
+		if [ -n "${delta_source}" ]; then
+			delta_since="$(printf '%s' "${delta_source}" | cut -f1)"
+			delta_comment_id="$(printf '%s' "${delta_source}" | cut -f2)"
+			delta_status="$(printf '%s' "${delta_source}" | cut -f3)"
+			# A findings result without the stored payload (posted before P5a,
+			# or omitted over the size cap) can never be verified by the audit,
+			# so request a full audit instead of announcing a delta re-audit.
+			if [ "${delta_status}" = "findings" ] && ! jq -e --argjson id "${delta_comment_id}" \
+				'any(.[]?; type == "object" and .id == $id and ((.body // "") | test("(^|\n)Audited findings sha256: [0-9a-f]{64}")))' \
+				"${comments}" >/dev/null 2>&1; then
+				delta_since=""
+			fi
+		fi
+		if [ -n "${delta_since}" ]; then
+			delta_dispatch_args=("${dispatch_args[@]}" -f audit_diff_since="${delta_since}")
+			if [ "${delta_status}" = "findings" ]; then
+				delta_dispatch_args+=(-f prior_findings="${delta_comment_id}")
+			fi
+		fi
+	fi
+	if [ -n "${delta_since}" ]; then
+		if single_pass_dispatch_audit "${delta_dispatch_args[@]}"; then
+			dispatch_ok="true"
+			delta_note="This is a delta re-audit of the changes since \`${delta_since}\`, the last audited head"
+			if [ "${delta_status}" = "findings" ]; then
+				delta_note+="; its open findings are verified again or carried forward."
+			else
+				delta_note+="."
+			fi
+		else
+			# Any failed delta dispatch (for example a consumer wrapper that
+			# predates the delta inputs, or a transient failure that used up the
+			# shared retry budget; dispatch_error names the cause) is retried once
+			# with today's arguments instead of burning a cycle.
+			# reason=dispatch_rejected keeps its historical form (#10104).
+			single_pass_log "mode=gate pr=${PR_NUMBER} head=${head_sha} outcome=delta_fallback reason=dispatch_rejected cycle=${next_cycle} workflow=${workflow} dispatch_error=${SINGLE_PASS_DISPATCH_ERROR:-other}"
+			if single_pass_dispatch_audit "${dispatch_args[@]}"; then
+				dispatch_ok="true"
+			fi
+		fi
+	elif single_pass_dispatch_audit "${dispatch_args[@]}"; then
+		dispatch_ok="true"
+	fi
+	if [ "${dispatch_ok}" != "true" ]; then
+		dispatch_error_class="${SINGLE_PASS_DISPATCH_ERROR:-other}"
+		dispatch_error_sentence="The error class is \`${dispatch_error_class}\`: $(single_pass_dispatch_error_phrase "${dispatch_error_class}")."
 		if [ "${exhausted_retry}" = "true" ]; then
 			# Record the failed retry as a used head attempt (head_attempts counts
 			# failed markers above the cap), so repeated dispatch failures reach
 			# the ai:security-pass-failed label instead of retrying forever.
 			body="## Single-issue security pass: retry audit
 
-The retry audit of \`${head_sha}\` could not be dispatched (\`${workflow}\`). Auto-merge stays off, and this counts as head attempt $((head_attempts + 1)) of ${exhausted_head_limit}. Once the head attempts are used up, the PR is labelled \`ai:security-pass-failed\`.
+The retry audit of \`${head_sha}\` could not be dispatched (\`${workflow}\`). ${dispatch_error_sentence} Auto-merge stays off, and this counts as head attempt $((head_attempts + 1)) of ${exhausted_head_limit}. Once the head attempts are used up, the PR is labelled \`ai:security-pass-failed\`.
 
 $(single_pass_marker failed "${head_sha}" "${next_cycle}")"
-			if ! gh api "repos/${REPOSITORY}/issues/${PR_NUMBER}/comments" -f body="${body}" >/dev/null 2>&1; then
+			if ! single_pass_post_comment_logged "${body}"; then
 				echo "::error::Could not post the failed security-pass marker on PR #${PR_NUMBER}; the head attempt is not recorded. Holding the merge and failing closed so workflow recovery retries."
 				failed_marker_unrecorded="true"
 			fi
-			single_pass_log "mode=gate pr=${PR_NUMBER} head=${head_sha} outcome=hold reason=dispatch_failed_exhausted cycle=${next_cycle}"
+			single_pass_log "mode=gate pr=${PR_NUMBER} head=${head_sha} outcome=hold reason=dispatch_failed_exhausted cycle=${next_cycle} dispatch_error=${dispatch_error_class}"
 		else
 			# Below the cycle cap, record the failed dispatch as a used cycle so
 			# repeated failures count toward exhaustion.
 			echo "::warning::Could not dispatch ${workflow} for PR #${PR_NUMBER}; holding auto-merge and recording cycle $((cycles_used + 1)) of ${effective_max} as failed. A later review run retries the dispatch."
+			# Only a rejected dispatch can come from an old consumer wrapper.
+			dispatch_wrapper_hint=""
+			if [ "${dispatch_error_class}" = "rejected" ]; then
+				dispatch_wrapper_hint=" A consumer \`ai-security-audit.yml\` that predates the \`pr_number\` input fails this way; syncing the wrapper fixes it."
+			fi
 			body="## Single-issue security pass
 
-The audit of \`${head_sha}\` could not be dispatched (\`${workflow}\`). A consumer \`ai-security-audit.yml\` that predates the \`pr_number\` input fails this way; syncing the wrapper fixes it. Auto-merge stays off, and this counts as cycle $((cycles_used + 1)) of ${effective_max}. A later review run retries the dispatch. Once the cycles are used up, the PR is labelled \`ai:security-pass-failed\`.
+The audit of \`${head_sha}\` could not be dispatched (\`${workflow}\`). ${dispatch_error_sentence}${dispatch_wrapper_hint} Auto-merge stays off, and this counts as cycle $((cycles_used + 1)) of ${effective_max}. A later review run retries the dispatch. Once the cycles are used up, the PR is labelled \`ai:security-pass-failed\`.
 
 $(single_pass_marker failed "${head_sha}" "${next_cycle}")"
-			if ! gh api "repos/${REPOSITORY}/issues/${PR_NUMBER}/comments" -f body="${body}" >/dev/null 2>&1; then
+			if ! single_pass_post_comment_logged "${body}"; then
 				echo "::error::Could not post the failed security-pass marker on PR #${PR_NUMBER}; the cycle is not recorded. Holding the merge and failing closed so workflow recovery retries."
 				failed_marker_unrecorded="true"
 			fi
-			single_pass_log "mode=gate pr=${PR_NUMBER} head=${head_sha} outcome=hold reason=dispatch_failed workflow=${workflow} cycle=${next_cycle}"
+			single_pass_log "mode=gate pr=${PR_NUMBER} head=${head_sha} outcome=hold reason=dispatch_failed workflow=${workflow} cycle=${next_cycle} dispatch_error=${dispatch_error_class}"
 		fi
 		echo "::warning::Could not dispatch ${workflow} for PR #${PR_NUMBER}; holding the merge until an audit can run."
 		single_pass_output true dispatch_failed
@@ -1135,7 +1988,9 @@ $(single_pass_marker pending "${head_sha}" "${next_cycle}")"
 		body="## Single-issue security pass
 
 Auto-merge waits for the security audit of \`${head_sha}\` (cycle $((cycles_used + 1)) of ${effective_max}). Findings become follow-up issues against this branch; a clean audit re-runs the review, which then merges.
-
+${delta_note:+
+${delta_note}
+}
 $(single_pass_marker pending "${head_sha}" "${next_cycle}")"
 	fi
 	if ! single_pass_post_pending_marker "${body}"; then
@@ -1144,8 +1999,151 @@ $(single_pass_marker pending "${head_sha}" "${next_cycle}")"
 		single_pass_output true pending_marker_failed
 		return 1
 	fi
-	single_pass_log "mode=gate pr=${PR_NUMBER} head=${head_sha} outcome=dispatched cycle=${next_cycle} workflow=${workflow}$([ "${exhausted_retry}" = "true" ] && printf ' reason=exhausted_retry')"
+	single_pass_log "mode=gate pr=${PR_NUMBER} head=${head_sha} outcome=dispatched cycle=${next_cycle} workflow=${workflow}$([ "${exhausted_retry}" = "true" ] && printf ' reason=exhausted_retry')$([ -n "${delta_note}" ] && printf ' delta_since=%s' "${delta_since}")$([ "${SINGLE_PASS_DISPATCH_ATTEMPTS:-1}" -gt 1 ] && printf ' dispatch_attempts=%s' "${SINGLE_PASS_DISPATCH_ATTEMPTS}")${lease_throttle_note}"
 	single_pass_output true audit_dispatched
+}
+
+# Shared by report and delta: the pipeline identity, then the
+# installation-token fallback (SECURITY_PASS_AUTHOR_LOGIN_FALLBACK).
+single_pass_resolve_author()
+{
+	# No other report/delta-side call provides the identity of the comment author.
+	SECURITY_PASS_AUTHOR_LOGIN="$(gh api user --jq '.login // ""' 2>/dev/null || true)"
+	if [ -z "${SECURITY_PASS_AUTHOR_LOGIN}" ]; then
+		SECURITY_PASS_AUTHOR_LOGIN="${SECURITY_PASS_AUTHOR_LOGIN_FALLBACK:-}"
+	fi
+	[ -n "${SECURITY_PASS_AUTHOR_LOGIN}" ]
+}
+
+single_pass_delta_full()
+{
+	single_pass_log "mode=delta pr=${SECURITY_PASS_PR_NUMBER:-} head=${SECURITY_PASS_HEAD_SHA:-} outcome=full reason=$1"
+}
+
+# `delta` mode (stuck-states P5a): decide whether this audit may be narrowed to
+# the changes since the last audited head. Fails open to a full audit: on any
+# doubt it writes nothing to GITHUB_ENV.
+single_pass_delta_resolve()
+{
+	local pr_number="${SECURITY_PASS_PR_NUMBER:-}" head_sha="${SECURITY_PASS_HEAD_SHA:-}"
+	local since="${SECURITY_PASS_DELTA_SINCE_INPUT:-}" prior_input="${SECURITY_PASS_PRIOR_FINDINGS_INPUT:-}"
+	local checkout="${SECURITY_PASS_AUDIT_CHECKOUT:-${GITHUB_WORKSPACE:-.}/audit-data}"
+	local delta_comments_file delta_markers delta_resolved source_head source_id source_status source_cycle
+	local delta_payload_line delta_payload_b64 delta_payload_digest prior_out delta_prior_count=0 ancestor_rc=0
+	if [ "${SINGLE_ISSUE_SECURITY_PASS_DELTA_ENABLED:-true}" = "false" ]; then
+		single_pass_delta_full disabled
+		return 0
+	fi
+	if ! [[ "${since}" =~ ^[0-9a-f]{40}$ ]] || ! [[ "${head_sha}" =~ ^[0-9a-f]{40}$ ]] || ! [[ "${pr_number}" =~ ^[0-9]+$ ]] \
+		|| [ "${since}" = "${head_sha}" ]; then
+		single_pass_delta_full no_delta_input
+		return 0
+	fi
+	if [ -z "${GITHUB_ENV:-}" ]; then
+		single_pass_delta_full github_env_unset
+		return 0
+	fi
+	if [ -n "${GITHUB_WORKSPACE:-}" ] && [ -f "${GITHUB_WORKSPACE}/scripts/gh_helpers.sh" ]; then
+		# shellcheck source=/dev/null
+		source "${GITHUB_WORKSPACE}/scripts/gh_helpers.sh"
+	fi
+	if ! single_pass_resolve_author; then
+		single_pass_delta_full author_unverifiable
+		return 0
+	fi
+	delta_comments_file="$(mktemp)" || { single_pass_delta_full comments_unverifiable; return 0; }
+	# No earlier step in the audit job reads the PR comments.
+	if ! { { if type gh_retry >/dev/null 2>&1; then
+		gh_retry gh api --paginate "repos/${REPOSITORY}/issues/${pr_number}/comments?per_page=100"
+	else
+		gh api --paginate "repos/${REPOSITORY}/issues/${pr_number}/comments?per_page=100"
+	fi; } 2>/dev/null | jq -s 'add // []' > "${delta_comments_file}" 2>/dev/null; } \
+		|| ! jq -e 'type == "array"' "${delta_comments_file}" >/dev/null 2>&1 \
+		|| ! delta_markers="$(single_pass_markers "${delta_comments_file}")"; then
+		rm -f "${delta_comments_file}"
+		single_pass_delta_full comments_unverifiable
+		return 0
+	fi
+	delta_resolved="$(single_pass_delta_source "${delta_markers}" "${head_sha}")"
+	source_head="$(printf '%s' "${delta_resolved}" | cut -f1)"
+	source_id="$(printf '%s' "${delta_resolved}" | cut -f2)"
+	source_status="$(printf '%s' "${delta_resolved}" | cut -f3)"
+	source_cycle="$(printf '%s' "${delta_resolved}" | cut -f4)"
+	# The dispatch inputs are a request; only the trusted markers decide.
+	if [ -z "${delta_resolved}" ] || [ "${source_head}" != "${since}" ] \
+		|| { [ "${source_status}" = "findings" ] && [ "${prior_input}" != "${source_id}" ]; } \
+		|| { [ "${source_status}" = "clean" ] && [ -n "${prior_input}" ]; }; then
+		rm -f "${delta_comments_file}"
+		single_pass_delta_full input_mismatch
+		return 0
+	fi
+	if [ "$(git -C "${checkout}" rev-parse HEAD 2>/dev/null || true)" != "${head_sha}" ]; then
+		rm -f "${delta_comments_file}"
+		single_pass_delta_full checkout_mismatch
+		return 0
+	fi
+	git -C "${checkout}" merge-base --is-ancestor "${since}" "${head_sha}" 2>/dev/null || ancestor_rc=$?
+	if [ "${ancestor_rc}" -ne 0 ]; then
+		rm -f "${delta_comments_file}"
+		single_pass_delta_full not_ancestor
+		return 0
+	fi
+	prior_out=""
+	if [ "${source_status}" = "findings" ]; then
+		delta_payload_line="$(jq -r --argjson id "${source_id}" --arg author "${SECURITY_PASS_AUTHOR_LOGIN}" --arg marker "$(single_pass_marker findings "${source_head}" "${source_cycle}")" '
+			[.[] | select(type == "object" and .id == $id and .user.login == $author and (.body | type) == "string")
+			| .body | split("\n") | map(gsub("^\\s+|\\s+$"; "")) | map(select(length > 0))
+			| select(.[-1] == $marker)]
+			| if length == 1 then .[0] else empty end
+			| [map(select(startswith("Audited findings (base64 JSON): ")) | ltrimstr("Audited findings (base64 JSON): ")),
+			   map(select(startswith("Audited findings sha256: ")) | ltrimstr("Audited findings sha256: "))]
+			| if (.[0] | length) == 1 and (.[1] | length) == 1 then .[0][0] + "\t" + .[1][0] else empty end
+		' "${delta_comments_file}" 2>/dev/null)" || delta_payload_line=""
+		rm -f "${delta_comments_file}"
+		delta_payload_b64="$(printf '%s' "${delta_payload_line}" | cut -f1)"
+		delta_payload_digest="$(printf '%s' "${delta_payload_line}" | cut -f2)"
+		prior_out="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/single-pass-prior-findings.json"
+		if [ -z "${delta_payload_line}" ] || ! [[ "${delta_payload_b64}" =~ ^[A-Za-z0-9+/=]+$ ]] || ! [[ "${delta_payload_digest}" =~ ^[0-9a-f]{64}$ ]] \
+			|| ! delta_prior_count="$(PYTHONDONTWRITEBYTECODE=1 python3 -c '
+import base64, binascii, hashlib, json, os, sys
+try:
+	raw = base64.b64decode(sys.argv[1], validate=True)
+except (binascii.Error, ValueError):
+	sys.exit(1)
+if hashlib.sha256(raw).hexdigest() != sys.argv[2]:
+	sys.exit(1)
+try:
+	data = json.loads(raw.decode("utf-8"))
+except (UnicodeDecodeError, json.JSONDecodeError):
+	sys.exit(1)
+if not isinstance(data, list) or not data or not all(
+	isinstance(item, dict) and isinstance(item.get("file"), str) and item["file"].strip() for item in data
+):
+	sys.exit(1)
+tmp = sys.argv[3] + ".tmp"
+with open(tmp, "wb") as handle:
+	handle.write(raw)
+os.replace(tmp, sys.argv[3])
+print(len(data))
+' "${delta_payload_b64}" "${delta_payload_digest}" "${prior_out}" 2>/dev/null)"; then
+			single_pass_delta_full prior_findings_unverifiable
+			return 0
+		fi
+	else
+		rm -f "${delta_comments_file}"
+	fi
+	if ! {
+		printf 'SECURITY_AUDIT_DIFF_SINCE=%s\n' "${since}"
+		printf 'SECURITY_PASS_DELTA_SINCE=%s\n' "${since}"
+		if [ -n "${prior_out}" ]; then
+			printf 'SECURITY_AUDIT_PRIOR_FINDINGS=%s\n' "${prior_out}"
+			printf 'SECURITY_PASS_PRIOR_FINDINGS_FILE=%s\n' "${prior_out}"
+		fi
+	} >> "${GITHUB_ENV}"; then
+		single_pass_delta_full github_env_write_failed
+		return 0
+	fi
+	single_pass_log "mode=delta pr=${pr_number} head=${head_sha} outcome=delta since=${since} prior_findings=${delta_prior_count}"
 }
 
 single_pass_report()
@@ -1154,6 +2152,12 @@ single_pass_report()
 	local findings="${SECURITY_PASS_FINDINGS:-}" default_branch="${DEFAULT_BRANCH:-}" comments_file status cycle body review_workflow pr_head report_ids report_ids_invalid="false"
 	local extensions=0 report_markers="" report_used=0 report_final="false"
 	local max_cycles="${MAX_SECURITY_PASS_CYCLES:-5}" max_attempts="${SECURITY_PASS_MAX_AUDIT_ATTEMPTS:-}"
+	local delta_on="false" carry_since="${SECURITY_PASS_DELTA_SINCE:-}" carry_prior="${SECURITY_PASS_PRIOR_FINDINGS_FILE:-}"
+	local current_ids_json="" carry_touched carry_git_ok carry_candidates="[]" carry_open carry_listing_ok="true" carried="[]" carried_count=0 carried_ids=""
+	local audited_json="" audited_b64="" audited_digest=""
+	if [ "${SINGLE_ISSUE_SECURITY_PASS_DELTA_ENABLED:-true}" != "false" ]; then
+		delta_on="true"
+	fi
 	[[ "${max_cycles}" =~ ^[1-9][0-9]*$ ]] || max_cycles=5
 	[[ "${max_attempts}" =~ ^[1-9][0-9]{0,3}$ ]] || max_attempts=$((max_cycles * 2))
 	[ "${max_attempts}" -ge "${max_cycles}" ] || max_attempts="${max_cycles}"
@@ -1186,12 +2190,7 @@ single_pass_report()
 		single_pass_log "mode=report pr=${pr_number} head=${head_sha} outcome=skip reason=pr_head_mismatch"
 		return 0
 	fi
-	# No other report-side call provides the identity of the comment author.
-	SECURITY_PASS_AUTHOR_LOGIN="$(gh api user --jq '.login // ""' 2>/dev/null || true)"
-	if [ -z "${SECURITY_PASS_AUTHOR_LOGIN}" ]; then
-		SECURITY_PASS_AUTHOR_LOGIN="${SECURITY_PASS_AUTHOR_LOGIN_FALLBACK:-}"
-	fi
-	if [ -z "${SECURITY_PASS_AUTHOR_LOGIN}" ]; then
+	if ! single_pass_resolve_author; then
 		single_pass_log "mode=report pr=${pr_number} head=${head_sha} outcome=skip reason=author_unverifiable"
 		return 0
 	fi
@@ -1231,6 +2230,67 @@ single_pass_report()
 		single_pass_log "mode=report pr=${pr_number} head=${head_sha} outcome=skip reason=pending_unverifiable"
 		return 0
 	fi
+	if [ "${delta_on}" = "true" ] && [ "${outcome}" = "success" ] && [[ "${findings}" =~ ^[0-9]+$ ]]; then
+		current_ids_json="$(printf '%s' "${SECURITY_PASS_FINDING_IDS_B64:-}" | base64 -d 2>/dev/null | jq -c --argjson count "${findings}" 'select(type == "array" and length == $count and (unique | length) == length and all(.[]; type == "string" and length > 0 and test("^[^<>\\r\\n]+$")))' 2>/dev/null)" || current_ids_json=""
+		# Delta carry-forward (stuck-states P5a): only after a delta audit that
+		# was given prior findings.
+		if [[ "${carry_since}" =~ ^[0-9a-f]{40}$ ]] && [ -n "${carry_prior}" ] && [ -r "${carry_prior}" ]; then
+			carry_git_ok="true"
+			if ! carry_touched="$(git -C "${GITHUB_WORKSPACE:-.}/audit-data" diff --no-renames --name-only "${carry_since}..${head_sha}" 2>/dev/null)"; then
+				# Fail closed: without the touched-file list every prior finding
+				# that was not re-reported is carried.
+				carry_git_ok="false"
+				carry_touched=""
+			fi
+			carry_candidates="$(jq -c --argjson current "${current_ids_json:-[]}" --argjson git_ok "${carry_git_ok}" \
+				--argjson touched "$(printf '%s' "${carry_touched}" | jq -R -s -c 'split("\n") | map(select(length > 0))')" '
+				[.[]? | select(type == "object" and (.finding_id | type) == "string" and (.finding_id | test("^[^<>\\r\\n]+$")) and (.file | type) == "string")
+				| select(.finding_id as $f | any($current[]; . == $f) | not)
+				| select(($git_ok | not) or ((.file | gsub("^\\s+|\\s+$"; "") | ltrimstr("./")) as $p | any($touched[]; . == $p) | not))]
+				| unique_by(.finding_id)
+			' "${carry_prior}" 2>/dev/null)" || carry_candidates="[]"
+			if [ "$(jq -r 'length' <<< "${carry_candidates}" 2>/dev/null || echo 0)" -gt 0 ]; then
+				if carry_open="$(single_pass_open_followup_ids "${SECURITY_PASS_AUDIT_BRANCH}" "$(jq -c '[.[].finding_id]' <<< "${carry_candidates}")")"; then
+					carried="$(jq -c --argjson open "${carry_open}" '[.[] | select(.finding_id as $f | any($open[]; . == $f))]' <<< "${carry_candidates}" 2>/dev/null)" || carried="${carry_candidates}"
+				else
+					# Fail closed: an unverifiable listing carries every candidate.
+					carry_listing_ok="false"
+					carried="${carry_candidates}"
+				fi
+			fi
+			carried_count="$(jq -r 'length' <<< "${carried}" 2>/dev/null || echo 0)"
+			if [ "${carried_count}" -gt 0 ]; then
+				carried_ids="$(jq -r '[.[].finding_id] | join(", ")' <<< "${carried}")"
+				findings=$((findings + carried_count))
+				status="findings"
+				if [ -n "${current_ids_json}" ]; then
+					SECURITY_PASS_FINDING_IDS_B64="$(jq -c --argjson add "$(jq -c '[.[].finding_id]' <<< "${carried}")" '. + $add' <<< "${current_ids_json}" | tr -d '
+' | base64 | tr -d '
+')"
+				fi
+				single_pass_log "mode=report pr=${pr_number} head=${head_sha} outcome=carried carried=${carried_count} since=${carry_since} listing_ok=${carry_listing_ok}"
+			fi
+		fi
+		if [ "${status}" = "findings" ]; then
+			# Store the audited findings for the next cycle's delta re-audit.
+			if [ -n "${SECURITY_PASS_FINDINGS_FILE:-}" ] && [ -r "${SECURITY_PASS_FINDINGS_FILE}" ] \
+				&& audited_json="$(jq -c --argjson carried "${carried}" '
+					select(type == "array" and all(.[]; type == "object"))
+					| [(. + $carried)[] | {finding_id, owasp_or_stride_category, severity, confidence, file, line, exploit_scenario, recommendation} | with_entries(select(.value != null))]
+					| unique_by(.finding_id) | select(length > 0)
+				' "${SECURITY_PASS_FINDINGS_FILE}" 2>/dev/null)" && [ -n "${audited_json}" ]; then
+				audited_b64="$(printf '%s' "${audited_json}" | base64 | tr -d '
+')"
+				audited_digest="$(printf '%s' "${audited_json}" | sha256sum | cut -d' ' -f1)"
+				if [ "${#audited_b64}" -gt 40000 ] || ! [[ "${audited_digest}" =~ ^[0-9a-f]{64}$ ]]; then
+					audited_b64=""
+				fi
+			fi
+			if [ -z "${audited_b64}" ]; then
+				single_pass_log "mode=report pr=${pr_number} head=${head_sha} outcome=findings reason=prior_findings_omitted"
+			fi
+		fi
+	fi
 	case "${status}" in
 		clean) body="## Single-issue security pass: clean
 
@@ -1244,6 +2304,16 @@ The audit of \`${head_sha}\` filed follow-up issues against this branch. Their m
 			else
 				report_ids_invalid="true"
 				echo "::warning::Audit finding IDs are missing or invalid; re-dispatching review so the gate can alert instead of silencing these findings."
+			fi
+			if [ -n "${carried_ids}" ]; then
+				if [ "${carry_listing_ok}" = "true" ]; then
+					body+=$'\n\n'"Carried forward (file untouched since \`${carry_since}\`, follow-up open): ${carried_ids}"
+				else
+					body+=$'\n\n'"Carried forward (file untouched since \`${carry_since}\`, follow-up state unverifiable): ${carried_ids}"
+				fi
+			fi
+			if [ -n "${audited_b64}" ]; then
+				body+=$'\n\n'"Audited findings (base64 JSON): ${audited_b64}"$'\n'"Audited findings sha256: ${audited_digest}"
 			fi ;;
 		*) body="## Single-issue security pass: audit failed
 
@@ -1297,8 +2367,9 @@ single_pass_followup_merge_guard()
 		source "$(dirname -- "${BASH_SOURCE[0]}")/gh_helpers.sh" 2>/dev/null || true
 	fi
 	# Kill switch: an explicit `false` turns the guard off like the gate. Unset
-	# keeps it on, because the auto-merge step env does not pass the variable
-	# and a silently disabled guard would let a follow-up move a clean head.
+	# keeps it on: the callers pass the raw repository variable (never the
+	# `|| 'false'` step default), and a silently disabled guard would let a
+	# follow-up move a clean head.
 	if [ "${SINGLE_ISSUE_SECURITY_PASS_ENABLED-}" = "false" ]; then
 		single_pass_followup_guard_emit allow disabled
 		return 0
@@ -1490,16 +2561,25 @@ single_pass_since()
 
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
 	case "${1:-}" in
-		gate) single_pass_gate ;;
+		gate)
+			single_pass_gate_rc=0
+			single_pass_gate || single_pass_gate_rc=$?
+			single_pass_fresh_cleanup
+			exit "${single_pass_gate_rc}"
+			;;
 		status)
 			SINGLE_PASS_STATUS_ONLY="true"
-			single_pass_gate
+			single_pass_gate_rc=0
+			single_pass_gate || single_pass_gate_rc=$?
+			single_pass_fresh_cleanup
+			exit "${single_pass_gate_rc}"
 			;;
 		report) single_pass_report ;;
+		delta) single_pass_delta_resolve ;;
 		followup-guard) single_pass_followup_merge_guard ;;
 		since) single_pass_since ;;
 		*)
-			echo "usage: $0 gate|status|report|followup-guard|since" >&2
+			echo "usage: $0 gate|status|report|delta|followup-guard|since" >&2
 			exit 2
 			;;
 	esac

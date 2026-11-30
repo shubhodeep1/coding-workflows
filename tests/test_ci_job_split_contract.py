@@ -13,7 +13,8 @@ keeps that split honest:
      unless every needed job succeeded. Without `always()` it would be
      skipped, and GitHub counts a skipped required check as passing;
   3. no test step runs in more than one job, and every job has a budget
-     that keeps CI well under 20 minutes.
+     that keeps CI well under 20 minutes, except the single pinned
+     exception in `JOB_TIMEOUT_EXCEPTIONS_MINUTES` (#9916).
 
 The aggregate step's shell is run for real against simulated `needs`
 results, so the tests cover what it does, not only what it says.
@@ -40,6 +41,16 @@ AGGREGATE_STEP_NAME = "Require every CI job to succeed"
 # (scripts/ci_final_merge_ref_fresh.sh; tests/test_ci_final_merge_ref_fresh.py).
 PER_JOB_SETUP_STEPS = ("Checkout repository", "Verify the final-CI merge ref is current", "Setup Python", "Install Python CI dependencies")
 MAX_JOB_TIMEOUT_MINUTES = 20
+# Per-job exceptions to MAX_JOB_TIMEOUT_MINUTES. Adding or widening an entry
+# here is a reviewed decision. #9916: the repository owner raised
+# `orchestrate-poll` to 30 minutes after its shards were cancelled at the
+# 20-minute cap on 2026-11-21 (runs 44915291684 and 44917124015).
+# tests-sync-quick: 30 minutes for the delta suite after a clean merge-base
+# update (merge-lease short critical section, Phase 2).
+JOB_TIMEOUT_EXCEPTIONS_MINUTES = {"orchestrate-poll": 30, "tests-sync-quick": 30}
+# The single `lint` job's budget before the #4707 split; no exception may
+# reach it.
+OLD_SINGLE_JOB_BUDGET_MINUTES = 45
 # Jobs deliberately outside the aggregate: they run only on pushes to main,
 # wait for the worker jobs so they can read their durations, and must never
 # gate merges. Their own predicate and `lint.needs` exclusion are pinned in
@@ -50,7 +61,27 @@ MAX_JOB_TIMEOUT_MINUTES = 20
 ADVISORY_JOB_IDS = frozenset({"budget-watch"})
 # Alias kept for the advisory-job wiring test below.
 POST_AGGREGATE_ADVISORY_JOBS = ADVISORY_JOB_IDS
-ADVISORY_JOB_IF = "always() && github.event_name == 'push' && github.ref == 'refs/heads/main'"
+# Pushes to main and the scheduled full runs on main (issue #10156).
+ADVISORY_JOB_IF = "always() && (github.event_name == 'push' || github.event_name == 'schedule') && github.ref == 'refs/heads/main'"
+# Issue #10156: on a push to main the seven gated test jobs wait for the delta
+# job, which is skipped at once in every other run, and run only when it asks
+# for the full suite. This is the one `needs` a worker job may carry.
+MAIN_DELTA_JOB_ID = "tests-main-delta"
+MAIN_DELTA_JOB_IF = "inputs.mode != 'quick' && github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.MAIN_PUSH_DELTA_CI_ENABLED != 'false'"
+MAIN_DELTA_GATED_IF = "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (github.event_name != 'push' || github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false' || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
+# Issue #10316: the shard legs of an over-cap delta selection wait for
+# tests-main-delta's selection, and run only when it sharded the list.
+MAIN_DELTA_SHARDS_JOB_ID = "tests-main-delta-shards"
+MAIN_DELTA_SHARDS_JOB_IF = "inputs.mode != 'quick' && needs.tests-main-delta.outputs.full_required == 'false' && needs.tests-main-delta.outputs.shard_count != '0' && needs.tests-main-delta.outputs.shard_count != ''"
+MAIN_DELTA_GATED_JOBS = frozenset({
+	"tests-hooks-and-orchestrator",
+	"tests-heal-plan-and-validation",
+	"tests-promote-stall-and-review",
+	"tests-release-and-log-analysis",
+	"orchestrate-poll",
+	"tests-system-python",
+	"tests-sandbox-python",
+})
 # The final-CI hand-back job (cut-ci-runner-time Phase 4) runs only after a
 # failed `lint` in a workflow_dispatch run and gates nothing, so it is neither
 # a worker job nor in `lint.needs`. Pinned in FinalCiFailedJobTest below.
@@ -123,11 +154,25 @@ class AggregateJobWiringTest(unittest.TestCase):
 		self.assertEqual(_aggregate_step()["env"]["CI_NEEDS_JSON"], "${{ toJSON(needs) }}")
 
 	def test_no_other_job_waits_on_another(self) -> None:
-		"""The split only helps if the worker jobs start together."""
+		"""The split only helps if the worker jobs start together.
+
+		Exception (issue #10156): the seven gated test jobs need
+		tests-main-delta, which is skipped at once outside a push to main.
+		Issue #10316: so do the delta shard legs, which run only on a push to
+		main whose selection was sharded.
+		"""
 		jobs = _ci_jobs()
 		for job_id in _worker_job_ids(jobs):
 			with self.subTest(job=job_id):
-				self.assertNotIn("needs", jobs[job_id])
+				if job_id in MAIN_DELTA_GATED_JOBS:
+					self.assertEqual(jobs[job_id]["needs"], MAIN_DELTA_JOB_ID)
+					self.assertEqual(jobs[job_id]["if"], MAIN_DELTA_GATED_IF)
+				elif job_id == MAIN_DELTA_SHARDS_JOB_ID:
+					self.assertEqual(jobs[job_id]["needs"], MAIN_DELTA_JOB_ID)
+					self.assertEqual(jobs[job_id]["if"], MAIN_DELTA_SHARDS_JOB_IF)
+				else:
+					self.assertNotIn("needs", jobs[job_id])
+		self.assertEqual(jobs[MAIN_DELTA_JOB_ID]["if"], MAIN_DELTA_JOB_IF)
 
 	def test_advisory_jobs_stay_outside_the_aggregate_and_main_only(self) -> None:
 		jobs = _ci_jobs()
@@ -168,6 +213,13 @@ class FinalCiFailedJobTest(unittest.TestCase):
 			with self.subTest(job=job_id):
 				if job_id == "static-checks":
 					self.assertNotIn("if", jobs[job_id])
+				elif job_id == MAIN_DELTA_JOB_ID:
+					# Runs only on a push to main; tests/test_ci_main_delta.py pins it.
+					self.assertEqual(jobs[job_id]["if"], MAIN_DELTA_JOB_IF)
+				elif job_id == MAIN_DELTA_SHARDS_JOB_ID:
+					# Needs tests-main-delta, which quick mode skips, so the legs
+					# skip too; tests/test_ci_main_delta.py pins the job.
+					self.assertEqual(jobs[job_id]["if"], MAIN_DELTA_SHARDS_JOB_IF)
 				elif job_id == "tests-sync-quick":
 					# Runs only in a sync-quick final-CI dispatch, never in quick
 					# mode; tests/test_ci_sync_quick.py pins that gate.
@@ -176,7 +228,7 @@ class FinalCiFailedJobTest(unittest.TestCase):
 					# Docs-only and sync-quick final CI also skip them;
 					# tests/test_ci_docs_only_final_ci.py and
 					# tests/test_ci_sync_quick.py pin those gates.
-					self.assertEqual(jobs[job_id]["if"], "inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true'")
+					self.assertEqual(jobs[job_id]["if"], MAIN_DELTA_GATED_IF)
 
 
 class SystemPythonJobTest(unittest.TestCase):
@@ -214,6 +266,15 @@ class SystemPythonJobTest(unittest.TestCase):
 		self.assertIn("pytest --collect-only -q -p no:cacheprovider tests", shard_step["run"])
 		self.assertIn("'NR % total == n'", shard_step["run"])
 		self.assertIn('-v n="${shard_index}" -v total="${shard_total}"', shard_step["run"])
+
+	def test_system_python_shard_count_covers_budget(self) -> None:
+		# 24 shards let shard 11 take 15m16s of 20 minutes (run 43412753795, #9469).
+		shards = _ci_jobs()[self.SYSTEM_PYTHON_JOB_ID]["strategy"]["matrix"]["system-python-shard"]
+		self.assertGreaterEqual(
+			len(shards),
+			32,
+			"run 43412753795 (#9469): 24 shards left shard 11 at 15m16s of its 20-minute timeout",
+		)
 
 	def test_system_python_shard_keeps_default_tmpdir(self) -> None:
 		"""Regression guard for run 43053071771 (#9313).
@@ -293,7 +354,19 @@ class JobLayoutTest(unittest.TestCase):
 			with self.subTest(job=job_id):
 				self.assertIsInstance(job.get("timeout-minutes"), int)
 				self.assertGreater(job["timeout-minutes"], 0)
-				self.assertLessEqual(job["timeout-minutes"], MAX_JOB_TIMEOUT_MINUTES)
+				self.assertLessEqual(
+					job["timeout-minutes"],
+					JOB_TIMEOUT_EXCEPTIONS_MINUTES.get(job_id, MAX_JOB_TIMEOUT_MINUTES),
+				)
+
+	def test_timeout_exceptions_are_pinned(self) -> None:
+		jobs = _ci_jobs()
+		for job_id, exception_minutes in JOB_TIMEOUT_EXCEPTIONS_MINUTES.items():
+			with self.subTest(job=job_id):
+				self.assertIn(job_id, jobs)
+				self.assertEqual(jobs[job_id].get("timeout-minutes"), exception_minutes)
+				self.assertGreater(exception_minutes, MAX_JOB_TIMEOUT_MINUTES)
+				self.assertLess(exception_minutes, OLD_SINGLE_JOB_BUDGET_MINUTES)
 
 	def test_no_step_runs_in_more_than_one_job(self) -> None:
 		seen: dict[str, str] = {}

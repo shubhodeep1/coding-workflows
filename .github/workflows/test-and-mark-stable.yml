@@ -133,6 +133,12 @@ run-name: ${{ inputs.gate_cycle_id != '' && format('Test & Mark Stable Release [
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  # Wedged-queued run filter (issue #9473); 0 disables it.
+  ZOMBIE_RUN_MAX_QUEUED_HOURS: ${{ vars.ZOMBIE_RUN_MAX_QUEUED_HOURS || '24' }}
+  # Issue #10037: a child watch (dispatch_and_watch_workflow_run.sh, Phase 4)
+  # that times out on a runner wait stops this gate run (it ends cancelled,
+  # so no release attempt is spent) unless a job already failed.
+  DISPATCH_WATCH_STOP_RELEASE_GATE: "true"
   # Signed job-token comments (run-volume plan item 15, D16; see
   # scripts/comment_signature.py). The opt-in secret and the job token sit
   # next to each step's GH_PAT, never here, so a step without the PAT never
@@ -142,6 +148,11 @@ env:
 
 permissions:
   contents: write
+  # Read-only scopes for the polling reads that use the job token
+  # (GH_READ_TOKEN, issue #9888). Writes stay on GH_PAT.
+  actions: read
+  pull-requests: read
+  issues: read
 
 jobs:
   # ──────────────────────────────────────────────────────────────────
@@ -593,6 +604,11 @@ jobs:
       test_passed: ${{ steps.verify.outputs.passed }}
     env:
       GH_TOKEN: ${{ secrets.GH_PAT }}
+      # Issue #10225: bounds for gh_api_retry / gh_retry reads in this job. A
+      # read waits at most (3 - 1) x 600 s for a rate-limit reset; a reset
+      # further away gives up at once. 600 is the helpers' own default.
+      GH_RETRY_MAX_ATTEMPTS: "3"
+      GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS: "600"
       AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
       AI_COMMENT_JOB_TOKEN: ${{ github.token }}
       TEST_REPO: ${{ inputs.test_repo || github.repository }}
@@ -637,7 +653,22 @@ jobs:
       PREPUSH_GATE_STEP_STALL_MINUTES: 35
       REVIEW_PHASE_HANDOFF_BUDGET_MINUTES: 15
       EDITOR_RETRY_BUDGET_MINUTES: 25
+      # Stuck states P4 (Refs #8291): Phase 4b's EDITOR_RETRY_BUDGET_MINUTES
+      # counts from the first poll that sees the pinned retry run leave the
+      # queue (in_progress/completed). Until then the run gets its own
+      # queued cap, E2E_RETRY_QUEUED_GRACE_MINUTES, and fails as
+      # retry_queued_timeout when still queued at that cap. Both deadlines
+      # stay within the job ceiling, so the serial budget above is
+      # unchanged. Any value that is not truthy restores the legacy
+      # queued-poll extension. The script defaults both values as well.
+      # See stable_e2e_step_verify_bait_removed.sh.
+      E2E_PHASE4B_QUEUED_GRACE_ENABLED: ${{ vars.E2E_PHASE4B_QUEUED_GRACE_ENABLED || 'true' }}
+      E2E_RETRY_QUEUED_GRACE_MINUTES: ${{ vars.E2E_RETRY_QUEUED_GRACE_MINUTES || '30' }}
       PHASE7_WAIT_BUDGET_MINUTES: 10
+      # Longest Phase 7 waits for the cancel run to leave the queue, from the
+      # start of its wait; PHASE7_WAIT_BUDGET_MINUTES starts once it runs
+      # (#9794, run 44490333814). Both stop before the finalization reserve.
+      PHASE7_QUEUE_WAIT_CAP_MINUTES: 60
       E2E_FINALIZATION_RESERVE_MINUTES: 20
       POLL_INTERVAL: 10
       # Wrapper-workflow filename used by the smoke gate to dispatch
@@ -648,6 +679,20 @@ jobs:
       REVIEW_WORKFLOW_FILE: ${{ inputs.review_workflow_file || 'internal-review.yml' }}
 
     steps:
+      - name: Record GH_PAT budget at e2e-smoke-test start
+        # Issue #9887 / #10225: one /rate_limit read (it does not use up the
+        # core allowance), inline as no checkout exists yet; unknown when the
+        # read fails or looks wrong. Never fails the job.
+        run: |
+          gpb_reading="$(gh api rate_limit --jq '[.resources.core.remaining, .resources.core.reset] | @tsv' 2>/dev/null)" || gpb_reading=""
+          if [[ "${gpb_reading}" =~ ^[0-9]+[[:space:]][0-9]+$ ]]; then
+            read -r gpb_remaining gpb_reset <<< "${gpb_reading}"
+            printf '%s %s\n' "${gpb_remaining}" "${gpb_reset}" > "${RUNNER_TEMP}/gh_pat_budget_e2e-smoke-test" || true
+            echo "GH_PAT_BUDGET phase=start workflow=test-and-mark-stable job=e2e-smoke-test remaining=${gpb_remaining} reset=${gpb_reset} used_in_job=unknown"
+          else
+            echo "GH_PAT_BUDGET phase=start workflow=test-and-mark-stable job=e2e-smoke-test remaining=unknown reset=unknown used_in_job=unknown"
+          fi
+
       # Checkout repo at the start so `if: always()` steps (per-phase
       # soft-error analyser invocations, Cleanup test artifacts) can find
       # scripts/ even when an earlier phase exits non-zero. The original
@@ -675,8 +720,21 @@ jobs:
           [ -n "${AI_COMMENT_SIGNING_SECRET:-}" ] || exit 0
           source scripts/gh_helpers.sh
 
-      # Phase 4 and Phase 4b run step bodies moved to scripts/ (#7991,
-      # workflow file size guard). They are read from this run's own commit,
+      - name: Install gh call counter
+        # Issue #9887: count this job's own gh calls for the GH_PAT_BUDGET end
+        # line. Sources only this job's trusted support copy; no token here.
+        continue-on-error: true
+        env:
+          GH_CALL_COUNTER_ENABLED: ${{ vars.GH_CALL_COUNTER_ENABLED || 'true' }}
+          GH_CALL_COUNTER_HELPERS: scripts/gh_helpers.sh
+        run: |
+          if [ -f "${GH_CALL_COUNTER_HELPERS}" ] && grep -q '^gh_call_counter_install()' "${GH_CALL_COUNTER_HELPERS}"; then
+            { source "${GH_CALL_COUNTER_HELPERS}" && gh_call_counter_install; } || true
+          fi
+          exit 0
+
+      # Phase 2 (#9473), Phase 4 and Phase 4b (#7991) run step bodies moved
+      # to scripts/ (workflow file size guard). They are read from this run's own commit,
       # never from the main checkout above, and copied to RUNNER_TEMP so they
       # live outside the workspace that the later Phase 5 re-checkout cleans.
       - name: Checkout release-gate step scripts
@@ -687,8 +745,11 @@ jobs:
           persist-credentials: false
           sparse-checkout-cone-mode: false
           sparse-checkout: |
+            scripts/stable_e2e_step_wait_plan.sh
             scripts/stable_e2e_step_wait_review.sh
             scripts/stable_e2e_step_verify_bait_removed.sh
+            scripts/stable_e2e_step_deep_verify.sh
+            scripts/stable_e2e_step_verify_cancel_on_close.sh
 
       - name: Verify release-gate step scripts
         id: stable_e2e_step_scripts
@@ -712,7 +773,7 @@ jobs:
             exit 1
           fi
           install -d -m 0700 "${DEST_DIR}"
-          for script in stable_e2e_step_wait_review.sh stable_e2e_step_verify_bait_removed.sh; do
+          for script in stable_e2e_step_wait_plan.sh stable_e2e_step_wait_review.sh stable_e2e_step_verify_bait_removed.sh stable_e2e_step_deep_verify.sh stable_e2e_step_verify_cancel_on_close.sh; do
             src="${SRC_DIR}/scripts/${script}"
             if [ -L "${SRC_DIR}" ] || [ -L "${SRC_DIR}/scripts" ] || [ -L "${src}" ] || [ ! -f "${src}" ]; then
               echo "::error::Release gate step script ${script} is missing, not a regular file, or a symlink."
@@ -724,6 +785,7 @@ jobs:
 
       - name: Validate prerequisites
         run: |
+          declare -F gh_api_retry >/dev/null || source scripts/gh_helpers.sh  # #10225: rate-limit-aware reads
           set -euo pipefail
           # Phase 4 (#8004) and Phase 4b cap their deadline extensions
           # against the job's start, so the serial budget below still holds.
@@ -745,6 +807,7 @@ jobs:
             "${REVIEW_PHASE_HANDOFF_BUDGET_MINUTES}" \
             "${EDITOR_RETRY_BUDGET_MINUTES}" \
             "${PHASE7_WAIT_BUDGET_MINUTES}" \
+            "${PHASE7_QUEUE_WAIT_CAP_MINUTES}" \
             "${E2E_FINALIZATION_RESERVE_MINUTES}" \
             "${PREPUSH_GATE_STEP_STALL_MINUTES}"; do
             if ! [[ "${timeout_value}" =~ ^[0-9]+$ ]] || [ "${timeout_value}" -lt 1 ]; then
@@ -803,7 +866,7 @@ jobs:
             exit 1
           fi
           # Verify we can access the repo
-          gh api "repos/${TEST_REPO}" --jq '.full_name' \
+          gh_api_retry "repos/${TEST_REPO}" --jq '.full_name' \
             || { echo "::error::Cannot access ${TEST_REPO}. Check GH_PAT permissions."; exit 1; }
 
       # Fast-fail the hottest orchestrate-poll regression before the
@@ -1161,281 +1224,17 @@ jobs:
           # display_title (which equals the issue title for issue_comment events).
           # See create-issue step for rationale.
           ISSUE_TITLE: ${{ steps.create-issue.outputs.title }}
+          # Promoted to env so the step body, which lives in
+          # scripts/stable_e2e_step_wait_plan.sh, holds no ${{ }} expression
+          # (GitHub does not substitute expressions inside a script file).
+          PLAN_CREATED_AFTER: ${{ steps.create-issue.outputs.created_after }}
         run: |
-          set -euo pipefail
-          echo "Waiting for plan to finish on issue #${ISSUE_NUMBER}..."
-          echo "Inactivity timeout: ${PLAN_PHASE_TIMEOUT} minutes"
-          INACTIVITY_LIMIT=$((PLAN_PHASE_TIMEOUT * 60))
-          LAST_ACTIVITY=$(date +%s)
-          PREV_STATE=""
-          RATE_LIMIT_BACKOFF=0
-
-          if [ -z "${ISSUE_TITLE}" ]; then
-            echo "::error::Missing issue title for Plan run scoping"
-            echo "status=plan_failed" >> "$GITHUB_OUTPUT"
+          STABLE_E2E_STEP_SCRIPT="${RUNNER_TEMP}/stable-e2e-step-scripts/stable_e2e_step_wait_plan.sh"
+          if [ "${STABLE_E2E_STEP_SCRIPTS_VERIFIED:-}" != "true" ] || [ -L "${STABLE_E2E_STEP_SCRIPT}" ] || [ ! -f "${STABLE_E2E_STEP_SCRIPT}" ]; then
+            echo "::error::Release gate step script stable_e2e_step_wait_plan.sh is missing or unverified."
             exit 1
           fi
-
-          . ./scripts/comprehensive_test_and_release_gh_api.sh
-
-          fetch_plan_runs_json() {
-            gh_api_safe_print "repos/${TEST_REPO}/actions/runs?per_page=100&created=>${{ steps.create-issue.outputs.created_after }}"
-          }
-
-          # Page-aware variant of fetch_plan_runs_json. Every issue_comment in
-          # the repo creates a (mostly skipped) run, so by the time Plan labels
-          # the issue our Plan run can sit past the first 100 runs of the
-          # created=> window: run 36374918973 found it at index 96, then lost
-          # it seconds later and reported Plan success with an empty run ID
-          # (issue #4723). Capped at 10 pages, GitHub's 1,000-result ceiling
-          # for this list.
-          PLAN_RUN_LOOKUP_MAX_PAGES=10
-          fetch_plan_runs_page_json() {
-            gh_api_safe_print "repos/${TEST_REPO}/actions/runs?per_page=100&page=$1&created=>${{ steps.create-issue.outputs.created_after }}"
-          }
-
-          # Walks pages newest-first and returns the field of the newest
-          # matching run from the first page that holds a match, so the common
-          # case stays one API call. Stops at a short page (end of the window)
-          # or after the optional third argument's page count (default
-          # PLAN_RUN_LOOKUP_MAX_PAGES). Returns 1 when a page cannot be read
-          # (find_latest_scoped_run_field shape-checks each page, because
-          # gh_api_safe_print echoes its "::error::gh api call failed" line to
-          # stdout; PR #4730 conformance audit), and 2 when every page up to
-          # the cap was full and none matched. The paging itself lives in
-          # find_latest_scoped_run_field in
-          # scripts/comprehensive_test_and_release_gh_api.sh.
-          latest_scoped_run_field() {
-            local name_re="$1"
-            local field="$2"
-            local lookup_max_pages="${3:-$PLAN_RUN_LOOKUP_MAX_PAGES}"
-            find_latest_scoped_run_field "${TEST_REPO}" "${{ steps.create-issue.outputs.created_after }}" "$name_re" "$ISSUE_TITLE" "$field" "$lookup_max_pages"
-          }
-
-          # Both success exits need the issue-scoped Plan run ID: without it
-          # the soft-error analyser is skipped and deep verification fails the
-          # release later with zero failed steps. Fail here instead, where the
-          # cause is visible.
-          require_plan_run_id() {
-            local captured_plan_run_id="$1"
-            local plan_label="$2"
-            if [[ "$captured_plan_run_id" =~ ^[0-9]+$ ]]; then
-              return 0
-            fi
-            echo "::error::Issue #${ISSUE_NUMBER} reached ${plan_label} but no non-skipped Plan run titled '${ISSUE_TITLE}' was found in the first ${PLAN_RUN_LOOKUP_MAX_PAGES} pages of runs — failing at Plan capture instead of reporting success without a run ID"
-            echo "status=run_id_missing" >> "$GITHUB_OUTPUT"
-            exit 1
-          }
-
-          # The "unable to confirm concurrent Plan runs" retries `continue`
-          # before the loop's inactivity check, so they apply the limit
-          # themselves: a runs page that stays unreadable fails the step as a
-          # stall after PLAN_PHASE_TIMEOUT minutes instead of polling until the
-          # job's timeout-minutes (PR #4730 review). Rate limits already back
-          # off inside gh_api_safe.
-          fail_plan_confirm_retry_if_idle() {
-            local plan_confirm_idle=$(( $(date +%s) - LAST_ACTIVITY ))
-            if [ "$plan_confirm_idle" -ge "$INACTIVITY_LIMIT" ]; then
-              echo "::error::Plan phase stalled — no activity for ${PLAN_PHASE_TIMEOUT} minutes while concurrent Plan runs could not be confirmed"
-              echo "status=timeout" >> "$GITHUB_OUTPUT"
-              exit 1
-            fi
-          }
-
-          # Robust workflow run-ID capture — retries on empty results to ride out
-          # the brief race window where the matching run isn't yet indexed by the
-          # API, and pages past the first 100 runs (find_latest_scoped_run_field) in case of high concurrent
-          # workflow run volume on the target repo. Filters by display_title so we
-          # only pick up the Plan run that fired for OUR issue (display_title for
-          # issue_comment events is the issue title). Returns the run id on stdout
-          # (empty string if all attempts fail).
-          capture_run_id() {
-            local name_re="$1"
-            local result=""
-            local plan_lookup_rc=0
-            local _attempt
-            for _attempt in 1 2 3 4 5; do
-              plan_lookup_rc=0
-              result=$(latest_scoped_run_field "$name_re" "id") || plan_lookup_rc=$?
-              if [ -n "$result" ] && [ "$result" != "null" ]; then
-                printf '%s' "$result"
-                return 0
-              fi
-              # Every page GitHub serves for this list was full and none held
-              # our run: a retry would repeat the same 10 reads (PR #4730
-              # review), so only a short or unreadable window is retried.
-              if [ "$plan_lookup_rc" -eq 2 ]; then
-                break
-              fi
-              sleep 2
-            done
-            printf ''
-            return 0
-          }
-
-          while true; do
-            NOW=$(date +%s)
-            IDLE=$((NOW - LAST_ACTIVITY))
-
-            LABELS=$(gh_api_safe_print "repos/${TEST_REPO}/issues/${ISSUE_NUMBER}" \
-              --jq '[.labels[].name] | join(",")' || echo "")
-
-            # If rate-limited, skip this cycle (don't corrupt state)
-            if [ "$RATE_LIMIT_BACKOFF" -gt 0 ] && [ -z "$LABELS" ]; then
-              continue
-            fi
-
-            COMMENTS_JSON=$(gh_api_safe_print "repos/${TEST_REPO}/issues/${ISSUE_NUMBER}/comments?per_page=100&direction=desc" || echo "[]")
-            COMMENT_COUNT=$(echo "${COMMENTS_JSON}" | jq 'length' 2>/dev/null || echo "0")
-            # Track latest comment updated_at so progress comment edits reset the timer
-            LATEST_COMMENT_UPDATED=$(echo "${COMMENTS_JSON}" | jq -r '[.[].updated_at] | sort | last // ""' 2>/dev/null || echo "")
-
-            # Also check the plan workflow run status as an activity signal.
-            # Filter by display_title (== issue title for issue_comment events)
-            # so we pick OUR issue's Plan run, not any concurrent Plan run from
-            # a parallel test job. Bumped per_page from 50 to 100 (the API max)
-            # so the query still surfaces our run when the release window has
-            # high workflow-run volume; v1.13.5's smoke test broke when our
-            # Plan run fell to position 51 in the unfiltered list and was
-            # truncated off the per_page=50 response.
-            # One page only: this runs every POLL_INTERVAL and is an activity
-            # signal, so it keeps its single-call cost; the run-ID capture
-            # at the success exits pages further (issue #4723).
-            PLAN_RUN_STATUS=$(latest_scoped_run_field "Plan" "status" 1 || echo "")
-            if [ -z "$PLAN_RUN_STATUS" ] || [ "$PLAN_RUN_STATUS" = "null" ]; then
-              PLAN_RUN_STATUS="unknown"
-            fi
-
-            CUR_STATE="labels=${LABELS};comments=${COMMENT_COUNT};comment_updated=${LATEST_COMMENT_UPDATED};plan_run=${PLAN_RUN_STATUS}"
-
-            # Reset inactivity timer on any state change
-            if [ "$CUR_STATE" != "$PREV_STATE" ]; then
-              if [ -n "$PREV_STATE" ]; then
-                echo "  ↻ Activity detected (state changed) — resetting inactivity timer"
-              fi
-              LAST_ACTIVITY=$NOW
-              IDLE=0
-              PREV_STATE="$CUR_STATE"
-            fi
-
-            if echo "$LABELS" | grep -q 'ai:awaiting-approval'; then
-              echo "✓ Plan phase completed — awaiting approval"
-              PLAN_RUN_ID=$(capture_run_id "Plan")
-              require_plan_run_id "$PLAN_RUN_ID" "ai:awaiting-approval"
-              echo "run_id=${PLAN_RUN_ID}" >> "$GITHUB_OUTPUT"
-              echo "status=success" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-
-            # Check for auto-approved (if AUTO_IMPLEMENT_ON_CLEAR_PLAN is on)
-            if echo "$LABELS" | grep -q 'ai:implementing'; then
-              echo "✓ Plan phase completed with auto-approval — already implementing"
-              PLAN_RUN_ID=$(capture_run_id "Plan")
-              require_plan_run_id "$PLAN_RUN_ID" "ai:implementing"
-              echo "run_id=${PLAN_RUN_ID}" >> "$GITHUB_OUTPUT"
-              echo "status=auto_approved" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-
-            # Claude pool at capacity: the phase paused (#7370); fail fast with its own status (#8217).
-            if [[ ",${LABELS}," == *",ai:claude-capacity-wait,"* ]]; then
-              echo "::error::Plan phase paused — Claude pool at capacity (ai:claude-capacity-wait); release gate cannot complete until capacity returns"
-              echo "status=claude_capacity" >> "$GITHUB_OUTPUT"
-              exit 1
-            fi
-
-            # Detect plan workflow failure (completed but no expected label)
-            if [ "$PLAN_RUN_STATUS" = "completed" ]; then
-              # Plan finished but didn't produce awaiting-approval or implementing
-              # Give one more cycle in case labels are delayed
-              sleep "$POLL_INTERVAL"
-              LABELS_RECHECK=$(gh api "repos/${TEST_REPO}/issues/${ISSUE_NUMBER}" \
-                --jq '[.labels[].name] | join(",")' 2>/dev/null || echo "")
-              if echo "$LABELS_RECHECK" | grep -qE 'ai:awaiting-approval|ai:implementing'; then
-                continue
-              fi
-              # Check if other Plan runs for OUR issue are still queued or
-              # in-progress. The "completed" run may be a spurious trigger
-              # (e.g. a non-/answer comment that caused the job to be
-              # skipped while the real Plan run is still working). Filter by
-              # display_title (== issue title for issue_comment events) so we
-              # only count Plan runs for OUR issue, and use per_page=100
-              # (the API max) so high concurrent workflow-run volume in the
-              # release window doesn't truncate our run off the response.
-              _plan_runs_json_valid() {
-                printf '%s' "$1" \
-                  | jq -se 'length == 1 and (.[0] | type == "object" and (.workflow_runs | type == "array"))' \
-                  >/dev/null 2>&1
-              }
-              PLAN_RUNS_JSON=$(fetch_plan_runs_json || echo "")
-              if ! _plan_runs_json_valid "$PLAN_RUNS_JSON"; then
-                echo "  ⏳ Unable to confirm concurrent Plan runs yet — retrying"
-                fail_plan_confirm_retry_if_idle
-                sleep "$POLL_INTERVAL"
-                continue
-              fi
-              OTHER_ACTIVE_PLAN_RUNS=0
-              if _OTHER_ACTIVE_PLAN_RUNS=$(printf '%s' "$PLAN_RUNS_JSON" \
-                | jq -r --arg title "${ISSUE_TITLE}" '[.workflow_runs[] | select(.name | test("Plan"; "i")) | select(.display_title == $title) | select(.status == "in_progress" or .status == "queued")] | length' 2>/dev/null); then
-                OTHER_ACTIVE_PLAN_RUNS="$_OTHER_ACTIVE_PLAN_RUNS"
-              fi
-              unset _OTHER_ACTIVE_PLAN_RUNS
-              if ! [[ "$OTHER_ACTIVE_PLAN_RUNS" =~ ^[0-9]+$ ]]; then
-                OTHER_ACTIVE_PLAN_RUNS=0
-              fi
-              # Page 1 holds only the newest 100 runs of the window. An older
-              # real Plan run that is still active can sit past it while
-              # skipped issue_comment runs pile up (the issue #4723 shape,
-              # PR #4730 review), so walk later pages of the same query with
-              # the same shape guard and page cap as the run-ID capture,
-              # stopping at the first page with an active run or a short page.
-              if [ "$OTHER_ACTIVE_PLAN_RUNS" -eq 0 ]; then
-                ACTIVE_WALK_PAGE=1
-                ACTIVE_WALK_PAGE_LEN=$(printf '%s' "$PLAN_RUNS_JSON" | jq -r '.workflow_runs | length' 2>/dev/null || echo "0")
-                ACTIVE_WALK_UNCONFIRMED=0
-                while [[ "$ACTIVE_WALK_PAGE_LEN" =~ ^[0-9]+$ ]] && [ "$ACTIVE_WALK_PAGE_LEN" -ge 100 ] \
-                  && [ "$ACTIVE_WALK_PAGE" -lt "$PLAN_RUN_LOOKUP_MAX_PAGES" ]; do
-                  ACTIVE_WALK_PAGE=$((ACTIVE_WALK_PAGE + 1))
-                  ACTIVE_WALK_PAGE_JSON=$(fetch_plan_runs_page_json "$ACTIVE_WALK_PAGE" || echo "")
-                  if ! _plan_runs_json_valid "$ACTIVE_WALK_PAGE_JSON"; then
-                    ACTIVE_WALK_UNCONFIRMED=1
-                    break
-                  fi
-                  ACTIVE_WALK_PAGE_COUNT=$(printf '%s' "$ACTIVE_WALK_PAGE_JSON" \
-                    | jq -r --arg title "${ISSUE_TITLE}" '[.workflow_runs[] | select(.name | test("Plan"; "i")) | select(.display_title == $title) | select(.status == "in_progress" or .status == "queued")] | length' 2>/dev/null || echo "0")
-                  if [[ "$ACTIVE_WALK_PAGE_COUNT" =~ ^[0-9]+$ ]] && [ "$ACTIVE_WALK_PAGE_COUNT" -gt 0 ]; then
-                    OTHER_ACTIVE_PLAN_RUNS="$ACTIVE_WALK_PAGE_COUNT"
-                    break
-                  fi
-                  ACTIVE_WALK_PAGE_LEN=$(printf '%s' "$ACTIVE_WALK_PAGE_JSON" | jq -r '.workflow_runs | length' 2>/dev/null || echo "0")
-                done
-                if [ "$ACTIVE_WALK_UNCONFIRMED" -eq 1 ]; then
-                  echo "  ⏳ Unable to confirm concurrent Plan runs on page ${ACTIVE_WALK_PAGE} yet — retrying"
-                  fail_plan_confirm_retry_if_idle
-                  sleep "$POLL_INTERVAL"
-                  continue
-                fi
-              fi
-              if [ "$OTHER_ACTIVE_PLAN_RUNS" -gt 0 ]; then
-                echo "  ⏳ Found ${OTHER_ACTIVE_PLAN_RUNS} other active Plan run(s) — waiting for the real run to finish"
-                continue
-              fi
-              echo "::error::Plan workflow completed but issue lacks expected labels (current: ${LABELS_RECHECK:-none})"
-              echo "status=plan_failed" >> "$GITHUB_OUTPUT"
-              exit 1
-            fi
-
-            # Inactivity timeout
-            if [ "$IDLE" -ge "$INACTIVITY_LIMIT" ]; then
-              echo "::error::Plan phase stalled — no activity for ${PLAN_PHASE_TIMEOUT} minutes"
-              echo "status=timeout" >> "$GITHUB_OUTPUT"
-              exit 1
-            fi
-
-            REMAINING=$(( (INACTIVITY_LIMIT - IDLE + 59) / 60 ))
-            echo "  ... idle ${IDLE}s (timeout in ~${REMAINING}m) — plan_run: ${PLAN_RUN_STATUS}, labels: ${LABELS:-none}"
-            sleep "$POLL_INTERVAL"
-          done
+          source "${STABLE_E2E_STEP_SCRIPT}"
 
       # Per-phase soft-error analysis: plan
       - name: "Phase 2b: Soft-error analyser (plan)"
@@ -1480,6 +1279,7 @@ jobs:
           # (tests/test_workflow_file_size_limit.py, #8248).
           IMPL_CREATED_AFTER_INPUT: ${{ steps.approve.outputs.approved_at || steps.create-issue.outputs.created_after }}
         run: |
+          declare -F gh_api_retry >/dev/null || source scripts/gh_helpers.sh  # #10225: rate-limit-aware reads
           set -euo pipefail
           echo "Waiting for implementation PR on issue #${ISSUE_NUMBER}..."
           echo "Inactivity timeout: ${PHASE_TIMEOUT} minutes"
@@ -1883,8 +1683,8 @@ jobs:
                   # Keep the existing PR recheck and confirm the run list again
                   # after it: a newly indexed active run must not be missed.
                   sleep "$POLL_INTERVAL"
-                  PR_RECHECK=$(gh api "repos/${TEST_REPO}/pulls?state=open&head=${TEST_REPO%%/*}:ai/issue-${ISSUE_NUMBER}&per_page=1" \
-                    --jq '.[0].number // empty' 2>/dev/null || echo "")
+                  PR_RECHECK=$(gh_api_retry "repos/${TEST_REPO}/pulls?state=open&head=${TEST_REPO%%/*}:ai/issue-${ISSUE_NUMBER}&per_page=1" \
+                    --jq '.[0].number // empty' 2>/dev/null) || PR_RECHECK=""
                   if [ -n "$PR_RECHECK" ]; then
                     continue
                   fi
@@ -1969,11 +1769,12 @@ jobs:
         env:
           PR_NUMBER: ${{ steps.wait-implement.outputs.pr_number }}
         run: |
+          declare -F gh_api_retry >/dev/null || source scripts/gh_helpers.sh  # #10225: rate-limit-aware reads
           set -euo pipefail
           # Create the label if missing (404 is non-fatal; addLabels below
           # will fail-soft and the gate will skip — verify-bait-removed
           # then surfaces the regression as a hard failure).
-          gh api "repos/${TEST_REPO}/labels/force-review" >/dev/null 2>&1 || \
+          gh_api_retry "repos/${TEST_REPO}/labels/force-review" >/dev/null 2>&1 || \
             gh api "repos/${TEST_REPO}/labels" \
               -f name="force-review" \
               -f color="d93f0b" \
@@ -1990,6 +1791,7 @@ jobs:
           PR_NUMBER: ${{ steps.wait-implement.outputs.pr_number }}
           ISSUE_NUMBER: ${{ steps.create-issue.outputs.issue_number }}
         run: |
+          declare -F gh_api_retry >/dev/null || source scripts/gh_helpers.sh  # #10225: rate-limit-aware reads
           set -euo pipefail
           BRANCH="ai/issue-${ISSUE_NUMBER}"
           BAIT_MARKER="E2E_EDITOR_BAIT_${GITHUB_RUN_ID}"
@@ -2004,9 +1806,9 @@ jobs:
           # stale parent SHA, getting a 409 conflict from the contents
           # PUT and skipping the editor exercise.
           for stability_attempt in 1 2 3 4 5; do
-            HEAD_A=$(gh api "repos/${TEST_REPO}/pulls/${PR_NUMBER}" --jq '.head.sha // ""' 2>/dev/null || echo "")
+            HEAD_A=$(gh_api_retry "repos/${TEST_REPO}/pulls/${PR_NUMBER}" --jq '.head.sha // ""' 2>/dev/null) || HEAD_A=""
             sleep 3
-            HEAD_B=$(gh api "repos/${TEST_REPO}/pulls/${PR_NUMBER}" --jq '.head.sha // ""' 2>/dev/null || echo "")
+            HEAD_B=$(gh_api_retry "repos/${TEST_REPO}/pulls/${PR_NUMBER}" --jq '.head.sha // ""' 2>/dev/null) || HEAD_B=""
             if [ -n "${HEAD_A}" ] && [ "${HEAD_A}" = "${HEAD_B}" ]; then
               echo "  ✓ PR head SHA stable at ${HEAD_A:0:7} (attempt ${stability_attempt})"
               break
@@ -2033,7 +1835,7 @@ jobs:
           # (b) someone manually merges the PR mid-test, or (c) a
           # future auto-merge path is added that doesn't honor the
           # e2e-smoke-test label.
-          PR_META=$(gh api "repos/${TEST_REPO}/pulls/${PR_NUMBER}" 2>/dev/null || echo "")
+          PR_META=$(gh_api_retry "repos/${TEST_REPO}/pulls/${PR_NUMBER}" 2>/dev/null) || PR_META=""
           PR_STATE=$(printf '%s' "${PR_META}" | jq -r '.state // ""' 2>/dev/null || echo "")
           PR_MERGED=$(printf '%s' "${PR_META}" | jq -r '.merged // false' 2>/dev/null || echo "false")
           if [ "${PR_STATE}" = "closed" ] || [ "${PR_MERGED}" = "true" ]; then
@@ -2066,7 +1868,7 @@ jobs:
           # The implementer should have set the canary to exactly 3 lines.
           # We fetch its SHA so we can PUT a 4-line
           # version that adds one removable bait line at the end.
-          BLOB_JSON=$(gh api "repos/${TEST_REPO}/contents/${CANARY_PATH}?ref=${BRANCH}" 2>/dev/null || echo "")
+          BLOB_JSON=$(gh_api_retry "repos/${TEST_REPO}/contents/${CANARY_PATH}?ref=${BRANCH}" 2>/dev/null) || BLOB_JSON=""
           if [ -z "${BLOB_JSON}" ] || [ "${BLOB_JSON}" = "null" ]; then
             echo "::warning::Could not fetch ${CANARY_PATH} from branch ${BRANCH} — skipping bait injection (editor exercise not enforced this run)"
             echo "status=skipped" >> "$GITHUB_OUTPUT"
@@ -2222,6 +2024,7 @@ jobs:
       - name: "Phase 4: Wait for review & autofix to complete"
         id: wait-review
         env:
+          GH_READ_TOKEN: ${{ vars.GH_READ_TOKEN_ENABLED != 'false' && github.token || '' }}
           PR_NUMBER: ${{ steps.wait-implement.outputs.pr_number }}
           # When inject-bait pushed a bait commit, pin the wait loop to
           # review runs whose head_sha matches the bait commit. Without
@@ -2273,6 +2076,7 @@ jobs:
       # workflow-level concurrency hold. Inline because scripts/ is outside
       # the #9418 heal scope. One runs call plus at most 5 jobs calls (§14);
       # read-only, fail-soft, prints ids, enums and timestamps only.
+      # #10105: also prints wait-review's timeout_reason (#9619), allowlisted.
       - name: "Phase 4d: Review-timeout run inventory"
         id: review-timeout-inventory
         if: failure() && steps.wait-review.outputs.status == 'timeout'
@@ -2282,9 +2086,19 @@ jobs:
           PR_NUMBER: ${{ steps.wait-implement.outputs.pr_number }}
           ISSUE_NUMBER: ${{ steps.create-issue.outputs.issue_number }}
           BAIT_SHA: ${{ steps.inject-bait.outputs.bait_sha }}
+          # #10105 / #9619: empty on the wall-clock deadline path -> unknown.
+          TIMEOUT_INV_REASON: ${{ steps.wait-review.outputs.timeout_reason }}
         run: |
           set -euo pipefail
           source scripts/gh_helpers.sh 2>/dev/null || true
+          case "${TIMEOUT_INV_REASON:-}" in
+            review_run_never_started|inactivity) TIMEOUT_INV_REASON_VALUE="${TIMEOUT_INV_REASON}" ;;
+            *) TIMEOUT_INV_REASON_VALUE="unknown" ;;
+          esac
+          echo "  Review timeout reason: ${TIMEOUT_INV_REASON_VALUE}"
+          if [ "${TIMEOUT_INV_REASON_VALUE}" = "review_run_never_started" ]; then
+            echo "::warning::Phase 4 review run never started before the review timeout (runner queue or concurrency hold; cause unverified, may be environmental)"
+          fi
           if ! [[ "${ISSUE_NUMBER:-}" =~ ^[0-9]+$ ]] \
             || ! [[ "${REVIEW_WORKFLOW_FILE:-}" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*\.yml$ ]] \
             || ! [[ "${TEST_REPO:-}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
@@ -2367,7 +2181,10 @@ jobs:
       # for the bait/current head when one exists, or re-dispatch
       # ${REVIEW_WORKFLOW_FILE} via `--ref "${BRANCH}"` and register the
       # oldest matching post-snapshot run. We allow up to 25 minutes for
-      # the pinned run to complete (raised from 10 min
+      # the pinned run to complete, counted from when the run leaves the
+      # queue (E2E_PHASE4B_QUEUED_GRACE_ENABLED, default true; queued time
+      # is capped by E2E_RETRY_QUEUED_GRACE_MINUTES, see
+      # stable_e2e_step_verify_bait_removed.sh) (raised from 10 min
       # after run 25371432937 truncated a still-running successful
       # retry); if the second verification also fails, we hard-fail
       # this step. The retry
@@ -2391,6 +2208,7 @@ jobs:
       #   pr_head_fetch_failed     — pulls/<n> API failed; refused to fail-open commit guard
       #   retry_dispatch_failed    — run discovery/dispatch/registration failed, or wait-review id non-numeric
       #   retry_timeout            — pinned retry run did not complete in 25 min
+      #   retry_queued_timeout     — retry run still queued past E2E_RETRY_QUEUED_GRACE_MINUTES
       #   retry_workflow_failed    — retry run completed but conclusion != success
       #   pr_closed_during_retry   — PR closed/merged while waiting for the retry run
       #   pr_state_check_failed    — fetch_pr_state returned "unknown" 4 consecutive times
@@ -2568,13 +2386,14 @@ jobs:
           PR_NUMBER: ${{ steps.wait-implement.outputs.pr_number }}
           ISSUE_NUMBER: ${{ steps.create-issue.outputs.issue_number }}
         run: |
+          declare -F gh_api_retry >/dev/null || source scripts/gh_helpers.sh  # #10225: rate-limit-aware reads
           set -euo pipefail
           echo "Setting up review-blocked simulation..."
 
           # 6a: Label the test issue as review-blocked (simulating autofix exhaustion)
           echo "Labeling issue #${ISSUE_NUMBER} as ai:review-blocked..."
           # Ensure the label exists before applying it (idempotent: check then create)
-          if ! gh api "repos/${TEST_REPO}/labels/ai:review-blocked" >/dev/null 2>&1; then
+          if ! gh_api_retry "repos/${TEST_REPO}/labels/ai:review-blocked" >/dev/null 2>&1; then
             gh api "repos/${TEST_REPO}/labels" \
               -X POST \
               -f name="ai:review-blocked" \
@@ -2601,7 +2420,7 @@ jobs:
           \`ai:orchestrator-tracking\`"
 
           # Ensure the label exists before creating the issue (idempotent: check then create)
-          if ! gh api "repos/${TEST_REPO}/labels/ai:orchestrator-tracking" >/dev/null 2>&1; then
+          if ! gh_api_retry "repos/${TEST_REPO}/labels/ai:orchestrator-tracking" >/dev/null 2>&1; then
             gh api "repos/${TEST_REPO}/labels" \
               -X POST \
               -f name="ai:orchestrator-tracking" \
@@ -2992,217 +2811,12 @@ jobs:
           IMPL_RUN_ID: ${{ steps.wait-implement.outputs.run_id }}
           REVIEW_RUN_ID: ${{ steps.wait-review.outputs.review_run_id }}
         run: |
-          set -euo pipefail
-
-          DEEP_PASS=true
-          FAILED_STEPS=""
-          SKIPPED_STEPS=""
-          TOTAL_CHECKED=0
-          TOTAL_OK=0
-          TOTAL_FAILED=0
-          TOTAL_SKIPPED=0
-
-          # ── Helper: check ALL steps in a workflow run ──
-          check_all_steps() {
-            local run_id="$1"
-            local phase_name="$2"
-
-            if [ -z "${run_id}" ] || [ "${run_id}" = "null" ]; then
-              echo ""
-              echo "  ⚠ ${phase_name}: workflow run ID not captured — cannot verify steps"
-              DEEP_PASS=false
-              FAILED_STEPS="${FAILED_STEPS}\n  - ${phase_name}: run ID not found (phase may not have triggered)"
-              return 0
-            fi
-
-            echo ""
-            echo "  ┌─ ${phase_name} (run #${run_id})"
-
-            # Fetch all jobs and their steps (retry up to 3 times on transient failures).
-            #
-            # IMPORTANT: Do NOT use `JOBS_JSON=$(gh api ... || echo fallback)`.
-            # On non-zero exit, `gh api` still writes the API error body (e.g.
-            # `{"message":"Not Found",...}`) to stdout; inside `$(...)`, the
-            # `|| echo` branch runs anyway and its output is *concatenated*
-            # with gh's stdout, producing a multi-document JSON blob. Downstream
-            # `jq '.jobs | length'` then emits multiple lines (one per document),
-            # `[ "$TOTAL_JOBS" -eq 0 ]` trips with "integer expression expected",
-            # and `jq '[.jobs[] | select(...)] | length'` errors with "Cannot
-            # iterate over null (null)" on any error-body document whose .jobs
-            # key is missing. Always assign the fallback outside the command
-            # substitution so the two outputs can't concatenate.
-            #
-            # Single source of truth for the schema predicate. Uses `jq -se`
-            # (slurp + exit-status) so multi-document input fails the
-            # predicate — without `-s`, `jq -e` evaluates each document
-            # independently and exits with the truthiness of the *last*
-            # document, so a multi-doc blob whose tail happens to satisfy
-            # the schema would pass through and break downstream
-            # `jq '.jobs | length'` with mixed-line output. Extracted into a
-            # helper so the outer retry and the indexing-delay recheck stay
-            # in lock-step.
-            _jobs_json_valid() {
-              printf '%s' "$1" \
-                | jq -se 'length == 1 and (.[0] | type == "object" and (.jobs | type == "array"))' \
-                >/dev/null 2>&1
-            }
-
-            JOBS_JSON='{"jobs":[]}'
-            for _attempt in 1 2 3; do
-              if _JOBS_OUT=$(gh api "repos/${TEST_REPO}/actions/runs/${run_id}/jobs?per_page=100" 2>/dev/null); then
-                JOBS_JSON="$_JOBS_OUT"
-                break
-              fi
-              echo "  │  ⚠ API attempt ${_attempt}/3 failed — retrying in 2s..."
-              sleep 2
-            done
-            unset _JOBS_OUT
-            # Shape check: reject anything that isn't a single JSON object
-            # with a `.jobs` array. Catches (a) all-retries-failed with an
-            # empty JOBS_JSON, (b) error-body responses that happen to parse,
-            # and (c) any future accidental multi-doc concatenation.
-            if ! _jobs_json_valid "$JOBS_JSON"; then
-              JOBS_JSON='{"jobs":[]}'
-            fi
-
-            # Check if all jobs in this run were skipped (spurious re-trigger where
-            # the reusable workflow's job-level if: condition was false). This commonly
-            # happens when a comment event re-triggers internal-clarify.yml or
-            # internal-implement.yml but the reusable workflow skips the job.
-            TOTAL_JOBS=$(echo "$JOBS_JSON" | jq '.jobs | length')
-            SKIPPED_JOBS=$(echo "$JOBS_JSON" | jq '[.jobs[] | select(.conclusion == "skipped")] | length')
-            if [ "$TOTAL_JOBS" -eq 0 ]; then
-              # GitHub can briefly report zero jobs before the run is fully indexed.
-              # Re-fetch a few times so we don't false-pass real runs as spurious.
-              echo "  │  ⚠ Run has no jobs yet — rechecking for indexing delay..."
-              for _jobs_retry in 1 2 3; do
-                sleep $((_jobs_retry * 2))
-                # Same hazard as the outer retry — assign fallback outside the
-                # command substitution so gh's error-body stdout cannot
-                # concatenate with the literal fallback JSON.
-                if _JOBS_OUT=$(gh api "repos/${TEST_REPO}/actions/runs/${run_id}/jobs?per_page=100" 2>/dev/null); then
-                  JOBS_JSON="$_JOBS_OUT"
-                else
-                  JOBS_JSON='{"jobs":[]}'
-                fi
-                unset _JOBS_OUT
-                if ! _jobs_json_valid "$JOBS_JSON"; then
-                  JOBS_JSON='{"jobs":[]}'
-                fi
-                TOTAL_JOBS=$(echo "$JOBS_JSON" | jq '.jobs | length')
-                SKIPPED_JOBS=$(echo "$JOBS_JSON" | jq '[.jobs[] | select(.conclusion == "skipped")] | length')
-                [ "$TOTAL_JOBS" -gt 0 ] && break
-              done
-            fi
-            if [ "$TOTAL_JOBS" -eq 0 ]; then
-              echo "  │  ⊘ Run has no jobs after retries (spurious re-trigger) — OK"
-              echo "  └─"
-              return 0
-            fi
-            if [ "$SKIPPED_JOBS" -eq "$TOTAL_JOBS" ]; then
-              echo "  │  ⊘ All ${TOTAL_JOBS} job(s) were skipped (spurious re-trigger) — OK"
-              echo "  └─"
-              return 0
-            fi
-
-            # Iterate every step in every job
-            STEP_COUNT=$(echo "$JOBS_JSON" | jq '[.jobs[].steps[]] | length')
-            if [ "$STEP_COUNT" -eq 0 ]; then
-              echo "  │  ⚠ No steps found — run may still be in progress or API returned empty"
-              DEEP_PASS=false
-              FAILED_STEPS="${FAILED_STEPS}\n  - ${phase_name}: no steps found in run"
-              echo "  └─"
-              return 0
-            fi
-
-            local phase_ok=0
-            local phase_fail=0
-            local phase_skip=0
-
-            # Process each step
-            while IFS=$'\t' read -r step_name step_conclusion step_status; do
-              TOTAL_CHECKED=$((TOTAL_CHECKED + 1))
-
-              # Skip GitHub's internal "Set up job" / "Complete job" steps —
-              # these are infra steps, not workflow logic
-              if [ "$step_name" = "Set up job" ] || [ "$step_name" = "Complete job" ] || [ "$step_name" = "Post actions/checkout@v5" ]; then
-                continue
-              fi
-
-              case "${step_conclusion}" in
-                success)
-                  echo "  │  ✓ ${step_name}"
-                  phase_ok=$((phase_ok + 1))
-                  TOTAL_OK=$((TOTAL_OK + 1))
-                  ;;
-                skipped)
-                  echo "  │  ⊘ ${step_name} — SKIPPED"
-                  phase_skip=$((phase_skip + 1))
-                  TOTAL_SKIPPED=$((TOTAL_SKIPPED + 1))
-                  SKIPPED_STEPS="${SKIPPED_STEPS}\n  - ${phase_name} → ${step_name}"
-                  ;;
-                failure)
-                  echo "  │  ✗ ${step_name} — FAILED"
-                  phase_fail=$((phase_fail + 1))
-                  TOTAL_FAILED=$((TOTAL_FAILED + 1))
-                  DEEP_PASS=false
-                  FAILED_STEPS="${FAILED_STEPS}\n  - ${phase_name} → ${step_name}"
-                  ;;
-                cancelled)
-                  echo "  │  ⊘ ${step_name} — CANCELLED"
-                  phase_skip=$((phase_skip + 1))
-                  TOTAL_SKIPPED=$((TOTAL_SKIPPED + 1))
-                  SKIPPED_STEPS="${SKIPPED_STEPS}\n  - ${phase_name} → ${step_name} (cancelled)"
-                  ;;
-                *)
-                  echo "  │  ? ${step_name} — ${step_conclusion:-unknown} (status: ${step_status})"
-                  # In-progress or unknown — flag but don't fail
-                  SKIPPED_STEPS="${SKIPPED_STEPS}\n  - ${phase_name} → ${step_name} (${step_conclusion:-unknown})"
-                  ;;
-              esac
-            done < <(echo "$JOBS_JSON" | jq -r '.jobs[].steps[] | [.name, .conclusion, .status] | @tsv')
-
-            echo "  └─ ${phase_ok} ok, ${phase_fail} failed, ${phase_skip} skipped"
-          }
-
-          echo "═══════════════════════════════════════════"
-          echo "  Deep Verification: All Workflow Steps"
-          echo "═══════════════════════════════════════════"
-
-          check_all_steps "${CLARIFY_RUN_ID}" "Clarify"
-          check_all_steps "${PLAN_RUN_ID}" "Plan"
-          check_all_steps "${IMPL_RUN_ID}" "Implement"
-          check_all_steps "${REVIEW_RUN_ID}" "Review/Edit"
-
-          echo ""
-          echo "───────────────────────────────────────────"
-          echo "  Totals: ${TOTAL_OK} ok, ${TOTAL_FAILED} failed, ${TOTAL_SKIPPED} skipped"
-          echo "───────────────────────────────────────────"
-
-          # Print the failed-steps list whenever deep verify did not fully pass,
-          # so "no steps found in run" / "run ID not found" entries (which do not
-          # increment TOTAL_FAILED) are still surfaced in the summary.
-          if [ "$DEEP_PASS" != "true" ] || [ "$TOTAL_FAILED" -gt 0 ]; then
-            echo ""
-            echo "  Failed steps:"
-            echo -e "$FAILED_STEPS"
+          STABLE_E2E_STEP_SCRIPT="${RUNNER_TEMP}/stable-e2e-step-scripts/stable_e2e_step_deep_verify.sh"
+          if [ "${STABLE_E2E_STEP_SCRIPTS_VERIFIED:-}" != "true" ] || [ -L "${STABLE_E2E_STEP_SCRIPT}" ] || [ ! -f "${STABLE_E2E_STEP_SCRIPT}" ]; then
+            echo "::error::Release gate step script stable_e2e_step_deep_verify.sh is missing or unverified."
+            exit 1
           fi
-
-          if [ "$TOTAL_SKIPPED" -gt 0 ]; then
-            echo ""
-            echo "  Skipped steps:"
-            echo -e "$SKIPPED_STEPS"
-          fi
-
-          echo ""
-          if [ "$DEEP_PASS" = "true" ]; then
-            echo "  ✓ All steps across all phases succeeded."
-            echo "deep_passed=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "  ✗ Some steps failed — see details above."
-            echo "deep_passed=false" >> "$GITHUB_OUTPUT"
-          fi
-          echo "═══════════════════════════════════════════"
+          source "${STABLE_E2E_STEP_SCRIPT}"
 
       # Per-phase soft-error analysis: orchestrate-poll (RBSIM)
       - name: "Phase 6b: Soft-error analyser (orchestrate-poll)"
@@ -3232,432 +2846,12 @@ jobs:
           PR_NUMBER: ${{ steps.wait-implement.outputs.pr_number }}
           ISSUE_NUMBER: ${{ steps.create-issue.outputs.issue_number }}
         run: |
-          set -euo pipefail
-          BRANCH="ai/issue-${ISSUE_NUMBER}"
-
-          # List internal-cancel-on-pr-close runs into PHASE7_CANCEL_RUNS_JSON.
-          # One transient GitHub error must not fail Phase 7: run 36389883126
-          # got a single HTTP 502 while the cancel run it was polling was
-          # already in progress, and the step exited lookup_failed. Retry up to
-          # 3 times, 5 s apart; only 3 consecutive failures return 1, and the
-          # caller then reports lookup_failed as before.
-          phase7_list_cancel_runs() {
-            local per_page="$1"
-            local _attempt
-            for _attempt in 1 2 3; do
-              if PHASE7_CANCEL_RUNS_JSON=$(gh api \
-                "repos/${TEST_REPO}/actions/workflows/internal-cancel-on-pr-close.yml/runs?per_page=${per_page}"); then
-                return 0
-              fi
-              if [ "${_attempt}" -lt 3 ]; then
-                echo "::warning::Listing internal-cancel-on-pr-close runs failed (attempt ${_attempt}/3); retrying in 5s."
-                sleep 5
-              fi
-            done
-            return 1
-          }
-
-          # The PR may already be closed/merged by the time Phase 7 runs —
-          # earlier phases (orchestrator auto-merge after review approval)
-          # can close it asynchronously. PATCH-ing state=closed on an
-          # already-closed PR is a no-op and fires no `pull_request.closed`
-          # webhook, so the poll below would time out even though
-          # cancel_on_pr_close already ran successfully on the original
-          # close. Detect that case and verify the cancel run that fired
-          # for the prior close instead.
-          PR_INFO=$(gh api "repos/${TEST_REPO}/pulls/${PR_NUMBER}" \
-            --jq '{state, head_sha: .head.sha, closed_at, mergeable, mergeable_state}' 2>/dev/null || echo "{}")
-          PR_STATE=$(echo "${PR_INFO}" | jq -r '.state // ""')
-          PR_HEAD_SHA=$(echo "${PR_INFO}" | jq -r '.head_sha // ""')
-          PR_CLOSED_AT=$(echo "${PR_INFO}" | jq -r '.closed_at // ""')
-          PR_MERGEABLE=$(echo "${PR_INFO}" | jq -r 'if .mergeable == null then "unknown" else (.mergeable | tostring) end')
-          PR_MERGEABLE_STATE=$(echo "${PR_INFO}" | jq -r '.mergeable_state // "unknown"')
-          if [ -z "${PR_STATE}" ]; then
-            echo "::error::Could not read state of PR #${PR_NUMBER} (gh api returned empty)"
-            echo "status=lookup_failed" >> "$GITHUB_OUTPUT"
+          STABLE_E2E_STEP_SCRIPT="${RUNNER_TEMP}/stable-e2e-step-scripts/stable_e2e_step_verify_cancel_on_close.sh"
+          if [ "${STABLE_E2E_STEP_SCRIPTS_VERIFIED:-}" != "true" ] || [ -L "${STABLE_E2E_STEP_SCRIPT}" ] || [ ! -f "${STABLE_E2E_STEP_SCRIPT}" ]; then
+            echo "::error::Release gate step script stable_e2e_step_verify_cancel_on_close.sh is missing or unverified."
             exit 1
           fi
-          echo "Pre-close PR diagnostics: mergeable=${PR_MERGEABLE}, mergeable_state=${PR_MERGEABLE_STATE}"
-          if [ "${PR_STATE}" = "closed" ]; then
-            if ! [[ "${PR_HEAD_SHA}" =~ ^[0-9a-fA-F]{40}$ ]]; then
-              echo "::error::Closed PR head is not a valid 40-hex SHA."
-              echo "status=lookup_failed" >> "$GITHUB_OUTPUT"
-              exit 1
-            fi
-            echo "PR #${PR_NUMBER} is already closed (head_sha=${PR_HEAD_SHA}); looking up the cancel-on-close run that fired for that closure."
-            if [ -z "${PR_CLOSED_AT}" ]; then
-              echo "::error::Closed PR #${PR_NUMBER} has no closed_at timestamp."
-              echo "status=lookup_failed" >> "$GITHUB_OUTPUT"
-              exit 1
-            fi
-            if ! phase7_list_cancel_runs 50; then
-              echo "::error::Could not list internal-cancel-on-pr-close runs for already-closed PR #${PR_NUMBER}."
-              echo "status=lookup_failed" >> "$GITHUB_OUTPUT"
-              exit 1
-            fi
-            EXISTING_RUNS_JSON="${PHASE7_CANCEL_RUNS_JSON}"
-            EXISTING=$(printf '%s' "${EXISTING_RUNS_JSON}" | jq -c \
-              --arg head_sha "${PR_HEAD_SHA}" \
-              --arg closed_at "${PR_CLOSED_AT}" \
-              '[.workflow_runs[]
-                | select(
-                    (.event == "pull_request" and .head_sha == $head_sha) or
-                    (.event == "schedule" and .created_at >= $closed_at)
-                  )]
-                | sort_by(.created_at)
-                | last')
-            if [ -z "${EXISTING}" ] || [ "${EXISTING}" = "null" ]; then
-              echo "::error::PR #${PR_NUMBER} already closed but no event or scheduled internal-cancel-on-pr-close run was found after closed_at=${PR_CLOSED_AT}"
-              echo "status=no_run" >> "$GITHUB_OUTPUT"
-              exit 1
-            fi
-            EXISTING_RUN_ID=$(echo "${EXISTING}" | jq -r '.id // ""')
-            EXISTING_STATUS=$(echo "${EXISTING}" | jq -r '.status // ""')
-            EXISTING_CONCLUSION=$(echo "${EXISTING}" | jq -r '.conclusion // ""')
-            echo "  found pre-existing cancel-on-close run #${EXISTING_RUN_ID}: status=${EXISTING_STATUS}, conclusion=${EXISTING_CONCLUSION}"
-            # Match the open-PR poll budget so a slow/queued run
-            # doesn't flake the smoke test if it would have eventually
-            # succeeded.
-            WAIT_DEADLINE=$(( $(date +%s) + (PHASE7_WAIT_BUDGET_MINUTES * 60) ))
-            while [ "${EXISTING_STATUS}" != "completed" ] && [ "$(date +%s)" -lt "${WAIT_DEADLINE}" ]; do
-              sleep 5
-              # Fetch once, then parse locally. A transient failure still
-              # produces an empty string rather than malformed JSON for the
-              # local jq parses below.
-              EXISTING_RUN_JSON=$(gh api "repos/${TEST_REPO}/actions/runs/${EXISTING_RUN_ID}" 2>/dev/null || echo "")
-              EXISTING_STATUS=$(printf '%s' "${EXISTING_RUN_JSON}" | jq -r '.status // ""' 2>/dev/null || echo "")
-              EXISTING_CONCLUSION=$(printf '%s' "${EXISTING_RUN_JSON}" | jq -r '.conclusion // ""' 2>/dev/null || echo "")
-              echo "  cancel-on-close run #${EXISTING_RUN_ID}: status=${EXISTING_STATUS:-?}, conclusion=${EXISTING_CONCLUSION:-?}"
-            done
-            if [ "${EXISTING_STATUS}" != "completed" ]; then
-              echo "::error::cancel-on-close run #${EXISTING_RUN_ID} did not complete within ${PHASE7_WAIT_BUDGET_MINUTES}m (status=${EXISTING_STATUS:-?})"
-              echo "status=timeout" >> "$GITHUB_OUTPUT"
-              echo "cancel_run_id=${EXISTING_RUN_ID}" >> "$GITHUB_OUTPUT"
-              exit 1
-            fi
-            if [ "${EXISTING_CONCLUSION}" != "success" ]; then
-              echo "::error::cancel-on-close run #${EXISTING_RUN_ID} concluded ${EXISTING_CONCLUSION:-no_run}"
-              echo "status=${EXISTING_CONCLUSION:-no_run}" >> "$GITHUB_OUTPUT"
-              echo "cancel_run_id=${EXISTING_RUN_ID}" >> "$GITHUB_OUTPUT"
-              exit 1
-            fi
-            echo "✓ cancel-on-close run #${EXISTING_RUN_ID} succeeded (fired on prior PR close)"
-            echo "status=success" >> "$GITHUB_OUTPUT"
-            echo "cancel_run_id=${EXISTING_RUN_ID}" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          # PR is still open — exercise the close path end to end.
-
-          # ── Phase 7a: bring a conflicted smoke PR back to mergeable ──────
-          # GitHub never runs `pull_request` workflows for a PR that has a
-          # merge conflict (docs: events-that-trigger-workflows), so closing a
-          # conflicted smoke PR emits no `pull_request.closed` run and Phase 7
-          # fails `no_run` although the cancel wrapper is healthy. Run
-          # 35672590166 hit exactly that: the forward-merge of stable into
-          # main landed 75 s before the close and rewrote the same hunk of
-          # then-tracked .ai/.workspace_source_manifest.txt that the smoke PR's
-          # workspace init had regenerated. New smoke PRs no longer commit it.
-          # The scheduled cleanup sweep (#4258) is the
-          # production backstop for such closures, not a substitute for the
-          # close trigger, and its observed cadence (median ~12 min) exceeds
-          # PHASE7_WAIT_BUDGET_MINUTES, so a conflicted PR would still fail.
-          #
-          # Before closing, merge the PR's base into the throwaway ai/issue-N
-          # branch through the merges API. On a 409, overwrite every PR file
-          # that the base also changed since the merge base with the base's
-          # version (the smoke PR's own content is no longer load-bearing once
-          # Phase 4b has verified the canary), retry the merge once, then wait
-          # for GitHub to recompute mergeability. A branch that still cannot be
-          # made mergeable is closed anyway and left to the scheduled fallback;
-          # the outcome is recorded either way so a later `no_run` is
-          # diagnosable from the log (PHASE7_UNCONFLICT_* lines).
-          #
-          # API calls (§15): one mergeability poll (≤18 calls at 5 s while
-          # GitHub reports mergeable=null), one `/merges` (two on conflict),
-          # and on conflict one `/compare`, one `/pulls/N/files` page, and up
-          # to four calls per overlapping file (base contents, merge-base blob,
-          # branch blob, PUT). The snapshot and close calls below are unchanged.
-          PHASE7_UNCONFLICT_OUTCOME="not_needed"
-          PHASE7_BASE_REF=""
-          PHASE7_MERGEABLE="unknown"
-          PHASE7_MERGEABLE_STATE="unknown"
-          _phase7_refresh_mergeability()
-          {
-            # Sets PHASE7_MERGEABLE / PHASE7_MERGEABLE_STATE / PHASE7_BASE_REF,
-            # polling while GitHub still reports mergeable=null (it recomputes
-            # lazily after any push to the base or the head).
-            local deadline info
-            deadline=$(( $(date +%s) + 90 ))
-            while :; do
-              info=$(gh api "repos/${TEST_REPO}/pulls/${PR_NUMBER}" \
-                --jq '{mergeable, mergeable_state, base_ref: .base.ref}' 2>/dev/null || echo "{}")
-              PHASE7_MERGEABLE=$(printf '%s' "${info}" | jq -r 'if .mergeable == null then "unknown" else (.mergeable | tostring) end')
-              PHASE7_MERGEABLE_STATE=$(printf '%s' "${info}" | jq -r '.mergeable_state // "unknown"')
-              PHASE7_BASE_REF=$(printf '%s' "${info}" | jq -r '.base_ref // ""')
-              if [ "${PHASE7_MERGEABLE}" != "unknown" ] || [ "$(date +%s)" -ge "${deadline}" ]; then
-                return 0
-              fi
-              sleep 5
-            done
-          }
-          _phase7_merge_base_into_branch()
-          {
-            # 0 = merged or already up to date, 2 = merge conflict, 1 = other error.
-            local err
-            if err=$(gh api "repos/${TEST_REPO}/merges" \
-                -f base="${BRANCH}" -f head="${PHASE7_BASE_REF}" \
-                -f commit_message="[E2E Smoke Test] merge ${PHASE7_BASE_REF} into ${BRANCH} before close (run ${GITHUB_RUN_ID})" \
-                2>&1 >/dev/null); then
-              return 0
-            fi
-            if printf '%s' "${err}" | grep -Eqi 'HTTP 409|status code 409|conflict'; then
-              return 2
-            fi
-            echo "::warning::PHASE7_UNCONFLICT merge of ${PHASE7_BASE_REF} into ${BRANCH} failed with a non-conflict error: ${err}"
-            return 1
-          }
-          _phase7_take_base_version()
-          {
-            # Overwrite one PR file on the branch with the base's version,
-            # taken from the contents JSON the caller already fetched (one
-            # base read per file, reused for the blob comparison and the
-            # payload). The commit subject is prefixed `[E2E Smoke Test]`,
-            # never `[ai-autofix]`, for the same reason as the bait commit.
-            local path="$1" base_json="$2" branch_sha content
-            local -a sha_args=()
-            content=$(printf '%s' "${base_json}" | jq -r '.content // empty' 2>/dev/null | tr -d '\n')
-            if [ -z "${content}" ]; then
-              echo "PHASE7_UNCONFLICT_FILE path=${path} outcome=skipped reason=base_content_unavailable"
-              return 1
-            fi
-            branch_sha=$(gh api "repos/${TEST_REPO}/contents/${path}?ref=${BRANCH}" --jq '.sha // empty' 2>/dev/null || echo "")
-            if [ -n "${branch_sha}" ]; then
-              sha_args=(-f "sha=${branch_sha}")
-            fi
-            if ! gh api -X PUT "repos/${TEST_REPO}/contents/${path}" \
-                -f message="[E2E Smoke Test] take ${PHASE7_BASE_REF} version of ${path} to clear the merge conflict (run ${GITHUB_RUN_ID})" \
-                -f content="${content}" \
-                "${sha_args[@]}" \
-                -f branch="${BRANCH}" >/dev/null 2>&1; then
-              echo "PHASE7_UNCONFLICT_FILE path=${path} outcome=put_failed"
-              return 1
-            fi
-            echo "PHASE7_UNCONFLICT_FILE path=${path} outcome=replaced_with_base"
-            return 0
-          }
-
-          _phase7_refresh_mergeability
-          echo "PHASE7_UNCONFLICT_CHECK pr=${PR_NUMBER} branch=${BRANCH} base=${PHASE7_BASE_REF} mergeable=${PHASE7_MERGEABLE} mergeable_state=${PHASE7_MERGEABLE_STATE}"
-          if [ "${PHASE7_MERGEABLE}" = "false" ] && [ -n "${PHASE7_BASE_REF}" ]; then
-            PHASE7_UNCONFLICT_OUTCOME="merge_failed"
-            PHASE7_MERGE_RC=0
-            _phase7_merge_base_into_branch || PHASE7_MERGE_RC=$?
-            if [ "${PHASE7_MERGE_RC}" -eq 2 ]; then
-              PHASE7_MERGE_BASE_SHA=$(gh api "repos/${TEST_REPO}/compare/${PHASE7_BASE_REF}...${BRANCH}" \
-                --jq '.merge_base_commit.sha // ""' 2>/dev/null || echo "")
-              PHASE7_PR_FILES=$(gh api "repos/${TEST_REPO}/pulls/${PR_NUMBER}/files?per_page=100" \
-                --jq '.[].filename' 2>/dev/null || echo "")
-              while IFS= read -r phase7_path; do
-                [ -n "${phase7_path}" ] || continue
-                phase7_base_json=$(gh api "repos/${TEST_REPO}/contents/${phase7_path}?ref=${PHASE7_BASE_REF}" 2>/dev/null || echo "")
-                phase7_base_blob=$(printf '%s' "${phase7_base_json}" | jq -r '.sha // ""' 2>/dev/null || echo "")
-                phase7_merge_base_blob=""
-                if [ -n "${PHASE7_MERGE_BASE_SHA}" ]; then
-                  phase7_merge_base_blob=$(gh api "repos/${TEST_REPO}/contents/${phase7_path}?ref=${PHASE7_MERGE_BASE_SHA}" \
-                    --jq '.sha // ""' 2>/dev/null || echo "")
-                fi
-                if [ -z "${PHASE7_MERGE_BASE_SHA}" ]; then
-                  echo "PHASE7_UNCONFLICT_FILE path=${phase7_path} outcome=kept reason=merge_base_unavailable"
-                elif [ -z "${phase7_merge_base_blob}" ]; then
-                  echo "PHASE7_UNCONFLICT_FILE path=${phase7_path} outcome=kept reason=merge_base_blob_unavailable"
-                elif [ -z "${phase7_base_blob}" ]; then
-                  echo "PHASE7_UNCONFLICT_FILE path=${phase7_path} outcome=kept reason=base_blob_unavailable"
-                elif [ -n "${phase7_base_blob}" ] && [ "${phase7_base_blob}" != "${phase7_merge_base_blob}" ]; then
-                  _phase7_take_base_version "${phase7_path}" "${phase7_base_json}" || true
-                else
-                  echo "PHASE7_UNCONFLICT_FILE path=${phase7_path} outcome=kept reason=base_unchanged_since_merge_base"
-                fi
-              done <<< "${PHASE7_PR_FILES}"
-              PHASE7_MERGE_RC=0
-              _phase7_merge_base_into_branch || PHASE7_MERGE_RC=$?
-            fi
-            if [ "${PHASE7_MERGE_RC}" -eq 0 ]; then
-              _phase7_refresh_mergeability
-              if [ "${PHASE7_MERGEABLE}" = "true" ]; then
-                PHASE7_UNCONFLICT_OUTCOME="unconflicted"
-              else
-                PHASE7_UNCONFLICT_OUTCOME="still_${PHASE7_MERGEABLE_STATE}"
-              fi
-            elif [ "${PHASE7_MERGE_RC}" -eq 2 ]; then
-              PHASE7_UNCONFLICT_OUTCOME="still_conflicted"
-            fi
-            echo "PHASE7_UNCONFLICT_RESULT pr=${PR_NUMBER} branch=${BRANCH} outcome=${PHASE7_UNCONFLICT_OUTCOME} mergeable=${PHASE7_MERGEABLE} mergeable_state=${PHASE7_MERGEABLE_STATE}"
-            if [ "${PHASE7_UNCONFLICT_OUTCOME}" != "unconflicted" ]; then
-              echo "::warning::Smoke PR #${PR_NUMBER} could not be made mergeable before close (outcome=${PHASE7_UNCONFLICT_OUTCOME}); GitHub will not fire pull_request.closed for a conflicted PR, so Phase 7 now depends on the scheduled cleanup fallback."
-            fi
-          elif [ "${PHASE7_MERGEABLE}" != "true" ]; then
-            PHASE7_UNCONFLICT_OUTCOME="still_${PHASE7_MERGEABLE_STATE}"
-            echo "PHASE7_UNCONFLICT_RESULT pr=${PR_NUMBER} branch=${BRANCH} outcome=${PHASE7_UNCONFLICT_OUTCOME} mergeable=${PHASE7_MERGEABLE} mergeable_state=${PHASE7_MERGEABLE_STATE}"
-            echo "::warning::Smoke PR #${PR_NUMBER} mergeability could not be confirmed before close (outcome=${PHASE7_UNCONFLICT_OUTCOME}, base=${PHASE7_BASE_REF:-unknown}); Phase 7 may depend on the scheduled cleanup fallback."
-          fi
-          echo "unconflict=${PHASE7_UNCONFLICT_OUTCOME}" >> "$GITHUB_OUTPUT"
-
-          # Snapshot the most recent cancel-on-close run BEFORE we close the
-          # PR so we can detect a fresh run by monotonic ID after the close.
-          if ! phase7_list_cancel_runs 1; then
-            echo "::error::Could not snapshot internal-cancel-on-pr-close runs before closing PR #${PR_NUMBER}."
-            echo "status=lookup_failed" >> "$GITHUB_OUTPUT"
-            exit 1
-          fi
-          PRE_RUNS_JSON="${PHASE7_CANCEL_RUNS_JSON}"
-          PRE_RUN_ID=$(printf '%s' "${PRE_RUNS_JSON}" | jq -r '.workflow_runs[0].id // 0')
-          echo "Pre-close cancel run head: ${PRE_RUN_ID}"
-
-          # Close the PR (this is what triggers internal-cancel-on-pr-close).
-          CLOSE_RESPONSE=$(gh api "repos/${TEST_REPO}/pulls/${PR_NUMBER}" \
-            -X PATCH -f state=closed --jq '{closed_at}' 2>/dev/null) \
-            || { echo "::error::Could not close PR #${PR_NUMBER}"; echo "status=close_failed" >> "$GITHUB_OUTPUT"; exit 1; }
-          PR_CLOSED_AT=$(printf '%s' "${CLOSE_RESPONSE}" | jq -r '.closed_at // ""')
-          if [ -z "${PR_CLOSED_AT}" ]; then
-            echo "::error::Close response for PR #${PR_NUMBER} did not include closed_at."
-            echo "status=close_failed" >> "$GITHUB_OUTPUT"
-            exit 1
-          fi
-          echo "✓ Closed PR #${PR_NUMBER}"
-
-          # Event-propagation grace: GitHub's webhook delivery for the
-          # `pull_request.closed` event is usually sub-second but has been
-          # observed to lag 2-3 seconds under heavy queue load. Sleep 5s
-          # before the first poll so we don't false-fail by reading the
-          # `actions/workflows/.../runs` index before the cancel run has
-          # been created. The named Phase 7 budget below absorbs this.
-          sleep 5
-
-          # Wait for a new cancel-on-close run to register and complete.
-          # Internal-cancel-on-pr-close fires near-immediately on the
-          # pull_request[closed] webhook but the API can take a few
-          # seconds to index the new run. Poll every 3s for the first 30s
-          # to catch quick runs (the cancel job is short — it only
-          # cancels other workflows), then wait 10s, 20s and 30s for every
-          # later poll, never sleeping past DEADLINE. Total budget
-          # defaults to 10m.
-          DEADLINE=$(( $(date +%s) + (PHASE7_WAIT_BUDGET_MINUTES * 60) ))
-          POLL_START=$(date +%s)
-          NEW_RUN_ID=""
-          NEW_CONCLUSION=""
-          PHASE7_POLL_COUNT=0
-          PHASE7_SLOW_POLL_COUNT=0
-          while [ "$(date +%s)" -lt "${DEADLINE}" ]; do
-            if ! phase7_list_cancel_runs 10; then
-              echo "::error::Could not list internal-cancel-on-pr-close runs after closing PR #${PR_NUMBER}."
-              echo "status=lookup_failed" >> "$GITHUB_OUTPUT"
-              exit 1
-            fi
-            PHASE7_POLL_COUNT=$(( PHASE7_POLL_COUNT + 1 ))
-            CANDIDATE_RUNS_JSON="${PHASE7_CANCEL_RUNS_JSON}"
-            CANDIDATE=$(printf '%s' "${CANDIDATE_RUNS_JSON}" | jq -c \
-              --argjson pre_run_id "${PRE_RUN_ID}" \
-              --arg closed_at "${PR_CLOSED_AT}" \
-              '[.workflow_runs[]
-                | select(.id > $pre_run_id)
-                | select(
-                    .event == "pull_request" or
-                    (.event == "schedule" and .created_at >= $closed_at)
-                  )]
-                | sort_by(.created_at)
-                | last')
-            if [ -n "${CANDIDATE}" ] && [ "${CANDIDATE}" != "null" ]; then
-              NEW_RUN_ID=$(echo "${CANDIDATE}" | jq -r '.id // ""')
-              STATUS=$(echo "${CANDIDATE}" | jq -r '.status // ""')
-              NEW_CONCLUSION=$(echo "${CANDIDATE}" | jq -r '.conclusion // ""')
-              echo "  cancel-on-close run #${NEW_RUN_ID}: status=${STATUS}, conclusion=${NEW_CONCLUSION}"
-              if [ "${STATUS}" = "completed" ]; then
-                break
-              fi
-            fi
-            ELAPSED=$(( $(date +%s) - POLL_START ))
-            if [ "${ELAPSED}" -lt 30 ]; then
-              PHASE7_POLL_SLEEP=3
-            else
-              PHASE7_SLOW_POLL_COUNT=$(( PHASE7_SLOW_POLL_COUNT + 1 ))
-              case "${PHASE7_SLOW_POLL_COUNT}" in
-                1) PHASE7_POLL_SLEEP=10 ;;
-                2) PHASE7_POLL_SLEEP=20 ;;
-                *) PHASE7_POLL_SLEEP=30 ;;
-              esac
-            fi
-            PHASE7_POLL_REMAINING=$(( DEADLINE - $(date +%s) ))
-            if [ "${PHASE7_POLL_REMAINING}" -le 0 ]; then
-              break
-            fi
-            if [ "${PHASE7_POLL_SLEEP}" -ge "${PHASE7_POLL_REMAINING}" ]; then
-              # Wake one second before DEADLINE so the loop makes one last
-              # listing instead of exiting straight after the sleep.
-              PHASE7_POLL_SLEEP=$(( PHASE7_POLL_REMAINING - 1 ))
-            fi
-            if [ "${PHASE7_POLL_SLEEP}" -lt 1 ]; then
-              # With one second left the clamp gives 0: the listing this
-              # iteration just made is the last one inside the budget, so
-              # stop instead of sleeping past DEADLINE or listing again.
-              break
-            fi
-            sleep "${PHASE7_POLL_SLEEP}"
-          done
-
-          if [ -z "${NEW_RUN_ID}" ]; then
-            # No-run diagnostic. Run fields are data, so control
-            # characters become spaces and any line or value that starts
-            # with a workflow command is prefixed with [neutralised].
-            echo "::group::Phase 7 no-run diagnostic"
-            PHASE7_DIAG_ELAPSED=$(( $(date +%s) - POLL_START ))
-            printf '%s\n' "pr=${PR_NUMBER} closed_at=${PR_CLOSED_AT} pre_run_id=${PRE_RUN_ID} polls=${PHASE7_POLL_COUNT} elapsed_secs=${PHASE7_DIAG_ELAPSED}" \
-              | tr -d '\r' | sed -e 's/^\(::\|##\[\)/[neutralised]\1/' || true
-            PHASE7_DIAG_RUNS=""
-            if PHASE7_DIAG_RUNS=$(printf '%s' "${CANDIDATE_RUNS_JSON:-}" | jq -r '
-                def safe: tostring | gsub("[[:cntrl:]]"; " ") | if startswith("::") then "[neutralised]" + . else . end;
-                .workflow_runs[]? | "  run id=\(.id|safe) event=\(.event|safe) status=\(.status|safe) conclusion=\(.conclusion // ""|safe) head_sha=\(.head_sha // ""|safe) created_at=\(.created_at // ""|safe)"' 2>/dev/null); then
-              if [ -n "${PHASE7_DIAG_RUNS}" ]; then
-                printf '%s\n' "${PHASE7_DIAG_RUNS}" | sed -e 's/^\(::\|##\[\)/[neutralised]\1/' || echo "  runs: unrenderable"
-              else
-                echo "  runs: none"
-              fi
-            else
-              echo "  runs: unrenderable"
-            fi
-            # §15: the runs listing above carries no workflow state, so
-            # this one read, made only on this failure path, is the only
-            # extra call. A failed read prints workflow_state=unknown and
-            # never changes the step's outcome.
-            PHASE7_CANCEL_WORKFLOW_STATE=$(gh api "repos/${TEST_REPO}/actions/workflows/internal-cancel-on-pr-close.yml" --jq '.state // ""' 2>/dev/null || true)
-            if ! [[ "${PHASE7_CANCEL_WORKFLOW_STATE}" =~ ^[a-z_]+$ ]]; then
-              PHASE7_CANCEL_WORKFLOW_STATE="unknown"
-            fi
-            echo "  workflow_state=${PHASE7_CANCEL_WORKFLOW_STATE}"
-            echo "::endgroup::"
-            echo "::error::internal-cancel-on-pr-close did not register a new run within timeout"
-            echo "status=no_run" >> "$GITHUB_OUTPUT"
-            exit 1
-          fi
-          # A run was found but never reached `completed` inside the budget
-          # (for example still `pending` behind its concurrency group). This
-          # used to write an empty `status=`, which the results table showed
-          # as SKIPPED (run 40794181365).
-          if [ "${STATUS:-}" != "completed" ]; then
-            echo "::error::cancel-on-close run #${NEW_RUN_ID} did not complete within ${PHASE7_WAIT_BUDGET_MINUTES}m (status=${STATUS:-?})"
-            echo "status=timeout" >> "$GITHUB_OUTPUT"
-            echo "cancel_run_id=${NEW_RUN_ID}" >> "$GITHUB_OUTPUT"
-            exit 1
-          fi
-          if [ "${NEW_CONCLUSION}" != "success" ]; then
-            echo "::error::cancel-on-close run #${NEW_RUN_ID} concluded ${NEW_CONCLUSION}"
-            echo "status=${NEW_CONCLUSION}" >> "$GITHUB_OUTPUT"
-            echo "cancel_run_id=${NEW_RUN_ID}" >> "$GITHUB_OUTPUT"
-            exit 1
-          fi
-          echo "✓ cancel-on-close run #${NEW_RUN_ID} succeeded"
-          echo "status=success" >> "$GITHUB_OUTPUT"
-          echo "cancel_run_id=${NEW_RUN_ID}" >> "$GITHUB_OUTPUT"
+          source "${STABLE_E2E_STEP_SCRIPT}"
 
       # Per-phase soft-error analysis: cancel-on-pr-close
       - name: "Phase 7b: Soft-error analyser (cancel-on-pr-close)"
@@ -3868,6 +3062,21 @@ jobs:
           fi
 
       # ── Cleanup ─────────────────────────────────────────────────
+      # Issue #10037 (G3): when the gate run is cancelled (the runner-wait
+      # stop in scripts/dispatch_and_watch_workflow_run.sh, or an operator),
+      # cancel this job's test-issue runs that have not completed (title and
+      # created-after scoped, logic in the script's --cancel-issue-runs mode),
+      # so they do not keep holding or queueing runners after the gate ends.
+      - name: Cancel the test issue's runs when the gate is cancelled
+        if: cancelled()
+        env:
+          CANCEL_ISSUE_TITLE: ${{ steps.create-issue.outputs.title }}
+          CANCEL_ISSUE_CREATED_AFTER: ${{ steps.create-issue.outputs.created_after }}
+        run: |
+          if grep -q -- '--cancel-issue-runs)' ./scripts/dispatch_and_watch_workflow_run.sh 2>/dev/null; then
+            bash ./scripts/dispatch_and_watch_workflow_run.sh --cancel-issue-runs || true
+          fi
+
       - name: Cleanup test artifacts
         if: always()
         env:
@@ -3879,15 +3088,33 @@ jobs:
           ISSUE_TITLE: ${{ steps.create-issue.outputs.title }}
           IMPL_CREATED_AFTER_INPUT: ${{ steps.create-issue.outputs.created_after }}
         run: |
+          # #10225: rate-limit-aware reads. always() cleanup stays best-effort:
+          # without the checkout's helper the reads fall back to plain gh api,
+          # which prints the reply only on success (no error body on stdout).
+          declare -F gh_api_retry >/dev/null || source scripts/gh_helpers.sh 2>/dev/null || gh_api_retry() { local cleanup_fallback_out; cleanup_fallback_out="$(gh api "$@")" || return 1; printf '%s\n' "${cleanup_fallback_out}"; }
           set -euo pipefail
           source scripts/gh_helpers.sh 2>/dev/null || true
+          # #10225 review: this step runs inside the finalization reserve and
+          # makes up to 12 reads. Each read recomputes its rate-limit wait cap
+          # as 1/8 of the job time left (at most 600 s); with 3 attempts it
+          # waits at most twice, so one read takes at most a quarter of what is
+          # left and all of them together never use it up before the writes.
+          cleanup_gh_api_read() {
+            local cleanup_rl_wait="${GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS:-600}"
+            if [[ "${E2E_JOB_STARTED_EPOCH:-}" =~ ^[0-9]+$ ]] && [[ "${E2E_JOB_TIMEOUT_MINUTES:-}" =~ ^[0-9]+$ ]]; then
+              cleanup_rl_wait=$(( (E2E_JOB_STARTED_EPOCH + E2E_JOB_TIMEOUT_MINUTES * 60 - $(date +%s)) / 8 ))
+              [ "${cleanup_rl_wait}" -ge 0 ] || cleanup_rl_wait=0
+              [ "${cleanup_rl_wait}" -le 600 ] || cleanup_rl_wait=600
+            fi
+            GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS="${cleanup_rl_wait}" gh_api_retry "$@"
+          }
           echo "Cleaning up E2E test artifacts..."
 
           # Close PR without merging (idempotent — Phase 7 already closed
           # it for the cancel_on_pr_close test; if Phase 7 was skipped this
           # path closes the PR for the first time).
           if [ -n "${PR_NUMBER}" ]; then
-            EXISTING_PR_BODY="$(_safe_gh_jq "repos/${TEST_REPO}/pulls/${PR_NUMBER}" --jq '.body // ""' || echo "")"
+            EXISTING_PR_BODY="$(cleanup_gh_api_read "repos/${TEST_REPO}/pulls/${PR_NUMBER}" --jq '.body // ""' || echo "")"
             NEW_PR_BODY="${EXISTING_PR_BODY}
 
           ---
@@ -3915,7 +3142,7 @@ jobs:
               # first, up to 10 pages; stop at a short or failed page.
               LATE_IMPL_RUN_IDS=""
               for LATE_IMPL_PAGE in 1 2 3 4 5 6 7 8 9 10; do
-                LATE_IMPL_PAGE_JSON="$(gh api "repos/${TEST_REPO}/actions/runs?per_page=100&page=${LATE_IMPL_PAGE}${LATE_IMPL_CREATED_FILTER}" 2>/dev/null)" \
+                LATE_IMPL_PAGE_JSON="$(cleanup_gh_api_read "repos/${TEST_REPO}/actions/runs?per_page=100&page=${LATE_IMPL_PAGE}${LATE_IMPL_CREATED_FILTER}" 2>/dev/null)" \
                   && printf '%s' "${LATE_IMPL_PAGE_JSON}" | jq -e '.workflow_runs | type == "array"' >/dev/null 2>&1 \
                   || { echo "::warning::Implement run lookup failed for issue #${ISSUE_NUMBER} (page ${LATE_IMPL_PAGE})"; break; }
                 LATE_IMPL_RUN_IDS+=" $(printf '%s' "${LATE_IMPL_PAGE_JSON}" | jq -r '.workflow_runs[] | select((.name // "") | test("Implement"; "i")) | select(.display_title == env.ISSUE_TITLE) | select(.status != "completed") | .id' 2>/dev/null || true)"
@@ -3931,7 +3158,7 @@ jobs:
                 fi
               done
             fi
-            LATE_PR_NUMBERS="$(gh api "repos/${TEST_REPO}/pulls?state=open&head=${TEST_REPO%%/*}:ai/issue-${ISSUE_NUMBER}&per_page=100" --jq '.[].number' 2>/dev/null || true)"
+            LATE_PR_NUMBERS="$(cleanup_gh_api_read "repos/${TEST_REPO}/pulls?state=open&head=${TEST_REPO%%/*}:ai/issue-${ISSUE_NUMBER}&per_page=100" --jq '.[].number' 2>/dev/null || true)"
             for LATE_PR in ${LATE_PR_NUMBERS}; do
               [[ "${LATE_PR}" =~ ^[1-9][0-9]*$ ]] || continue
               # Close only, keeping the PR body as diagnosis evidence; the
@@ -3990,7 +3217,7 @@ jobs:
             # A failed listing must not read as "no active runs": warn and
             # skip the "No active" line so a leaked run stays visible.
             CLEANUP_DISPATCH_LIST_FAILED=0
-            if ! CLEANUP_DISPATCH_REVIEW_RUN_IDS="$(_safe_gh_jq "repos/${TEST_REPO}/actions/workflows/${REVIEW_WORKFLOW_FILE}/runs?event=workflow_dispatch&branch=${BRANCH}&per_page=20" \
+            if ! CLEANUP_DISPATCH_REVIEW_RUN_IDS="$(cleanup_gh_api_read "repos/${TEST_REPO}/actions/workflows/${REVIEW_WORKFLOW_FILE}/runs?event=workflow_dispatch&branch=${BRANCH}&per_page=20" \
               --jq '.workflow_runs[]? | select(.status == "queued" or .status == "in_progress" or .status == "waiting" or .status == "pending" or .status == "requested") | "\(.id) \(.status) \(.event) \(.head_branch)"')"; then
               echo "Warning: could not list dispatch review runs on ${BRANCH}; an active dispatch review run may be left uncancelled"
               CLEANUP_DISPATCH_REVIEW_RUN_IDS=""
@@ -4032,6 +3259,20 @@ jobs:
       # Remove after root-cause is identified and a targeted fix lands.
       - *git-checkout-diag
 
+      - name: Record GH_PAT budget at e2e-smoke-test end
+        if: always()
+        # Issue #9887 / #10225: gh_pat_budget reads the job's own gh call count,
+        # then makes one /rate_limit read (it does not use up the core
+        # allowance); used_in_job comes from the start snapshot. Without the
+        # helper the line keeps unknown. Never fails the job.
+        run: |
+          if [ -f scripts/gh_helpers.sh ] && grep -q '^gh_pat_budget()' scripts/gh_helpers.sh && source scripts/gh_helpers.sh >/dev/null 2>&1 && declare -F gh_pat_budget >/dev/null; then
+            gh_pat_budget end test-and-mark-stable e2e-smoke-test "${RUNNER_TEMP}/gh_pat_budget_e2e-smoke-test" || true
+          else
+            counter_keys="$(gh-call-counter-summary 2>/dev/null || printf '%s' 'calls_in_job=unknown paginated_in_job=unknown calls_by_token=unknown')"
+            echo "GH_PAT_BUDGET phase=end workflow=test-and-mark-stable job=e2e-smoke-test remaining=unknown reset=unknown used_in_job=unknown ${counter_keys}"
+          fi
+
   # ──────────────────────────────────────────────────────────────────
   # Job 1b: Script correctness validation — runs parallel with E2E
   # ──────────────────────────────────────────────────────────────────
@@ -4052,7 +3293,34 @@ jobs:
     # in test-and-mark-stable run 39526632477 (2026-10-21, v1.37.0 attempt):
     # orchestrate-poll took 39.5 minutes and unit tests had run 19 more. The
     # prior release (run 39213880700, 2026-10-19) already used 56 of 60.
-    timeout-minutes: 90
+    # 135, not 90 (#9838, Refs #10303): stable's release gate run
+    # 45567683554 (2026-11-25) was cancelled at exactly 90 minutes partway
+    # through "Unit tests", with pytest at 76%.
+    # 135, not 90: run 44689548109 (2026-11-20, v1.47.6) timed out at 90 in
+    # Unit tests: orchestrate-poll 52.7 min, unit tests ~45 min, ~100 min
+    # total; the 2026-11-17 run 44093205767 already used 88 of 90. 135 keeps
+    # at least 25% headroom (CLAUDE.md §33).
+    # Parallel legs, not a fifth raise (#10220): one week after the raise
+    # to 135 the serial job used 58-93% of it. Runs 45518188323 (2026-11-25,
+    # 78 min: orchestrate-poll 40.9, unit tests 35.6, 58%), 45734337628
+    # (2026-11-26, 124 min, 92%), 45927857867 (2026-11-27, 125 min:
+    # orchestrate-poll 70.5, unit tests 51.1, 93%) and 46009933351
+    # (2026-11-27, 109 min: orchestrate-poll 58.6, unit tests 47.8, 81%).
+    # The combined job came within 25% of its timeout-minutes (CLAUDE.md
+    # §33.A), so the matrix below runs "Orchestrate poll process unit tests"
+    # in the `orchestrate-poll` leg and every other check in the
+    # `unit-tests` leg; the job's duration is the longer leg, not the sum.
+    # This supersedes the "keeps one runner" note above: the gate now uses
+    # 2 runners for this job instead of 1 (max-parallel: 2). Job id and step
+    # names are unchanged, and needs.validate-scripts.result is `success`
+    # only when both legs succeed. scripts/ci_budget_watch.py warns when a
+    # job of the latest completed gate run reaches 75% of its limit.
+    timeout-minutes: 135
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        leg: [orchestrate-poll, unit-tests]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v5
@@ -4068,12 +3336,14 @@ jobs:
           python-version: "3.12"
 
       - name: YAML lint
+        if: matrix.leg == 'unit-tests'
         run: |
           set -euo pipefail
           pip install -q yamllint
           yamllint -s .github/workflows/*.yml .github/actions/*/action.yml
 
       - name: Shell script syntax check
+        if: matrix.leg == 'unit-tests'
         run: |
           set -euo pipefail
           for f in scripts/*.sh; do
@@ -4081,6 +3351,7 @@ jobs:
           done
 
       - name: ShellCheck static analysis
+        if: matrix.leg == 'unit-tests'
         run: |
           set -euo pipefail
           # Issue #6680: ShellCheck 0.9.x (the runner image's copy) always runs
@@ -4105,6 +3376,7 @@ jobs:
           done
 
       - name: Python syntax check
+        if: matrix.leg == 'unit-tests'
         run: |
           set -euo pipefail
           for f in scripts/*.py; do
@@ -4112,6 +3384,7 @@ jobs:
           done
 
       - name: Python lint (ruff)
+        if: matrix.leg == 'unit-tests'
         run: |
           set -euo pipefail
           pip install -q ruff
@@ -4131,6 +3404,7 @@ jobs:
           python3 -m pip install --quiet pyyaml jsonschema jinja2 pytest
 
       - name: Orchestrate poll process unit tests
+        if: matrix.leg == 'orchestrate-poll'
         env:
           CI_POLL_TEST_SHARDS: ${{ vars.CI_POLL_TEST_SHARDS || '4' }}
         run: |
@@ -4283,6 +3557,7 @@ jobs:
           fi
 
       - name: Unit tests
+        if: matrix.leg == 'unit-tests'
         run: |
           set -euo pipefail
           PYTHONDONTWRITEBYTECODE=1 python3 tests/test_orchestrate_lib.py
@@ -4296,6 +3571,8 @@ jobs:
           PYTHONDONTWRITEBYTECODE=1 python3 tests/test_check_integration_pr_readiness.py
           PYTHONDONTWRITEBYTECODE=1 python3 tests/test_mark_stable_release_tag_refspec_contract.py
           PYTHONDONTWRITEBYTECODE=1 python3 tests/test_test_and_mark_stable_review_blocked_budget.py
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_test_and_mark_stable_clarify_negative_outputs.py
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_test_and_mark_stable_alt_model_phase_diagnostics.py
           PYTHONDONTWRITEBYTECODE=1 python3 tests/test_targeted_file_context.py
           PYTHONDONTWRITEBYTECODE=1 python3 tests/test_phase_prompt_untrusted_context_contract.py
           PYTHONDONTWRITEBYTECODE=1 python3 tests/test_security_audit_workflow_contract.py
@@ -4388,6 +3665,7 @@ jobs:
       # Parity runs on the committed tree without PR-time dry-run preparation;
       # a template waiting for a live-copy sync PR blocks the release.
       - name: Claude asset tests (CLAUDE.md, .claude hooks, scripts, commands)
+        if: matrix.leg == 'unit-tests'
         run: |
           set -euo pipefail
           PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider \
@@ -4406,6 +3684,7 @@ jobs:
           PYTHONDONTWRITEBYTECODE=1 python3 tests/test_session_start_extract_repo_slug.py
 
       - name: Prompt files integrity
+        if: matrix.leg == 'unit-tests'
         run: |
           set -euo pipefail
           for f in prompts/*.txt; do
@@ -4417,6 +3696,7 @@ jobs:
           done
 
       - name: Script-workflow cross-reference
+        if: matrix.leg == 'unit-tests'
         run: |
           set -euo pipefail
           PYTHONDONTWRITEBYTECODE=1 python3 scripts/check_workflow_script_refs.py
@@ -4466,10 +3746,30 @@ jobs:
     timeout-minutes: 280
     env:
       GH_TOKEN: ${{ secrets.GH_PAT }}
+      # Issue #10225: bounds for gh_api_retry / gh_retry reads in this job. A
+      # read waits at most (3 - 1) x 600 s for a rate-limit reset; a reset
+      # further away gives up at once. 600 is the helpers' own default. No
+      # step reads through them today; the bound is set for a future one.
+      GH_RETRY_MAX_ATTEMPTS: "3"
+      GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS: "600"
       AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
       AI_COMMENT_JOB_TOKEN: ${{ github.token }}
       TEST_REPO: ${{ inputs.test_repo || github.repository }}
     steps:
+      - name: Record GH_PAT budget at workflow-log-analysis-test start
+        # Issue #9887 / #10225: one /rate_limit read (it does not use up the
+        # core allowance), inline as no checkout exists yet; unknown when the
+        # read fails or looks wrong. Never fails the job.
+        run: |
+          gpb_reading="$(gh api rate_limit --jq '[.resources.core.remaining, .resources.core.reset] | @tsv' 2>/dev/null)" || gpb_reading=""
+          if [[ "${gpb_reading}" =~ ^[0-9]+[[:space:]][0-9]+$ ]]; then
+            read -r gpb_remaining gpb_reset <<< "${gpb_reading}"
+            printf '%s %s\n' "${gpb_remaining}" "${gpb_reset}" > "${RUNNER_TEMP}/gh_pat_budget_workflow-log-analysis-test" || true
+            echo "GH_PAT_BUDGET phase=start workflow=test-and-mark-stable job=workflow-log-analysis-test remaining=${gpb_remaining} reset=${gpb_reset} used_in_job=unknown"
+          else
+            echo "GH_PAT_BUDGET phase=start workflow=test-and-mark-stable job=workflow-log-analysis-test remaining=unknown reset=unknown used_in_job=unknown"
+          fi
+
       - name: Validate prerequisites
         run: |
           set -euo pipefail
@@ -4500,6 +3800,19 @@ jobs:
           [ -n "${AI_COMMENT_SIGNING_SECRET:-}" ] || exit 0
           source scripts/gh_helpers.sh
 
+      - name: Install gh call counter
+        # Issue #9887: count this job's own gh calls for the GH_PAT_BUDGET end
+        # line. Sources only this job's trusted support copy; no token here.
+        continue-on-error: true
+        env:
+          GH_CALL_COUNTER_ENABLED: ${{ vars.GH_CALL_COUNTER_ENABLED || 'true' }}
+          GH_CALL_COUNTER_HELPERS: scripts/gh_helpers.sh
+        run: |
+          if [ -f "${GH_CALL_COUNTER_HELPERS}" ] && grep -q '^gh_call_counter_install()' "${GH_CALL_COUNTER_HELPERS}"; then
+            { source "${GH_CALL_COUNTER_HELPERS}" && gh_call_counter_install; } || true
+          fi
+          exit 0
+
       - name: Dispatch & snapshot — workflow-log-analysis
         id: dispatch_log_analysis
         # Rate-limit shaping: the script below opens with a brief 4s
@@ -4517,6 +3830,7 @@ jobs:
         # during healthy runs.
         timeout-minutes: 265
         env:
+          GH_READ_TOKEN: ${{ vars.GH_READ_TOKEN_ENABLED != 'false' && github.token || '' }}
           WF_FILE: workflow-log-analysis.yml
           # Plan P4: with the switch on (default) and TEST_REPO being this
           # repository, the gate analyses the full repo roster since the last
@@ -4591,6 +3905,20 @@ jobs:
             RESULT=cancelled
           fi
           echo "result=${RESULT}" >> "$GITHUB_OUTPUT"
+
+      - name: Record GH_PAT budget at workflow-log-analysis-test end
+        if: always()
+        # Issue #9887 / #10225: gh_pat_budget reads the job's own gh call count,
+        # then makes one /rate_limit read (it does not use up the core
+        # allowance); used_in_job comes from the start snapshot. Without the
+        # helper the line keeps unknown. Never fails the job.
+        run: |
+          if [ -f scripts/gh_helpers.sh ] && grep -q '^gh_pat_budget()' scripts/gh_helpers.sh && source scripts/gh_helpers.sh >/dev/null 2>&1 && declare -F gh_pat_budget >/dev/null; then
+            gh_pat_budget end test-and-mark-stable workflow-log-analysis-test "${RUNNER_TEMP}/gh_pat_budget_workflow-log-analysis-test" || true
+          else
+            counter_keys="$(gh-call-counter-summary 2>/dev/null || printf '%s' 'calls_in_job=unknown paginated_in_job=unknown calls_by_token=unknown')"
+            echo "GH_PAT_BUDGET phase=end workflow=test-and-mark-stable job=workflow-log-analysis-test remaining=unknown reset=unknown used_in_job=unknown ${counter_keys}"
+          fi
   # ──────────────────────────────────────────────────────────────────
   # Job 1c-2: Orphan workflows live-dispatch test
   # Dispatches each user-facing workflow that the e2e smoke test does
@@ -4606,9 +3934,11 @@ jobs:
     if: ${{ !inputs.skip_e2e && !inputs.dry_run }}
     runs-on: ubuntu-26.04
     # Sum of remaining in-step DEADLINEs (validation-refresh 5520s +
-    # update_workflows 600s + memory-maintenance 2400s = 8520s = 142m);
-    # step limits 95 + 18 + 45 = 158m; the analyser steps below have no
-    # step limit, so the DEADLINE sum (142m) is what fits the 165m cap.
+    # update_workflows 600s + memory-maintenance 2400s = 8520s = 142m),
+    # plus three independent 1500s dispatch rate-limit caps (issue #10205)
+    # = 4500s, so 8520s + 4500s = 13020s (217m); step limits
+    # 119 + 37 + 67 = 223m; the analyser steps below have no step limit,
+    # so the DEADLINE-plus-cap sum (217m) is what fits the 240m cap.
     # The validation-refresh watch covers that workflow's whole 60-minute
     # `refresh` job budget (run 39694107256 timed out after 40m on a run
     # that was still in_progress) plus a 1800s runner-queue allowance
@@ -4619,13 +3949,19 @@ jobs:
     # up to wait_for_completion_secs=120s and then runs an OpenRouter
     # call; log1 of run #25200117236 observed ~40s per phase, so 3
     # phases under OpenRouter latency variance can plausibly reach
-    # 6–9m), runner queueing, and step setup. Cap at 165m so a runaway
+    # 6–9m), runner queueing, and step setup. Cap at 240m so a runaway
     # validation-refresh / update_workflows / memory_maintenance can
     # still be killed within a sensible budget. Down from 360m before
     # the workflow-log-analysis split-out.
-    timeout-minutes: 165
+    timeout-minutes: 240
     env:
       GH_TOKEN: ${{ secrets.GH_PAT }}
+      # Issue #10225: bounds for gh_api_retry / gh_retry reads in this job. A
+      # read waits at most (3 - 1) x 600 s for a rate-limit reset; a reset
+      # further away gives up at once. 600 is the helpers' own default. No
+      # step reads through them today; the bound is set for a future one.
+      GH_RETRY_MAX_ATTEMPTS: "3"
+      GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS: "600"
       AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
       AI_COMMENT_JOB_TOKEN: ${{ github.token }}
       TEST_REPO: ${{ inputs.test_repo || github.repository }}
@@ -4633,6 +3969,20 @@ jobs:
       # set the repo variable to false to skip the cancel (the shell default stays true).
       DISPATCH_WATCH_CANCEL_ON_TIMEOUT: ${{ vars.DISPATCH_WATCH_CANCEL_ON_TIMEOUT || 'true' }}
     steps:
+      - name: Record GH_PAT budget at orphan-workflows-test start
+        # Issue #9887 / #10225: one /rate_limit read (it does not use up the
+        # core allowance), inline as no checkout exists yet; unknown when the
+        # read fails or looks wrong. Never fails the job.
+        run: |
+          gpb_reading="$(gh api rate_limit --jq '[.resources.core.remaining, .resources.core.reset] | @tsv' 2>/dev/null)" || gpb_reading=""
+          if [[ "${gpb_reading}" =~ ^[0-9]+[[:space:]][0-9]+$ ]]; then
+            read -r gpb_remaining gpb_reset <<< "${gpb_reading}"
+            printf '%s %s\n' "${gpb_remaining}" "${gpb_reset}" > "${RUNNER_TEMP}/gh_pat_budget_orphan-workflows-test" || true
+            echo "GH_PAT_BUDGET phase=start workflow=test-and-mark-stable job=orphan-workflows-test remaining=${gpb_remaining} reset=${gpb_reset} used_in_job=unknown"
+          else
+            echo "GH_PAT_BUDGET phase=start workflow=test-and-mark-stable job=orphan-workflows-test remaining=unknown reset=unknown used_in_job=unknown"
+          fi
+
       - name: Validate prerequisites
         run: |
           set -euo pipefail
@@ -4663,6 +4013,19 @@ jobs:
           [ -n "${AI_COMMENT_SIGNING_SECRET:-}" ] || exit 0
           source scripts/gh_helpers.sh
 
+      - name: Install gh call counter
+        # Issue #9887: count this job's own gh calls for the GH_PAT_BUDGET end
+        # line. Sources only this job's trusted support copy; no token here.
+        continue-on-error: true
+        env:
+          GH_CALL_COUNTER_ENABLED: ${{ vars.GH_CALL_COUNTER_ENABLED || 'true' }}
+          GH_CALL_COUNTER_HELPERS: scripts/gh_helpers.sh
+        run: |
+          if [ -f "${GH_CALL_COUNTER_HELPERS}" ] && grep -q '^gh_call_counter_install()' "${GH_CALL_COUNTER_HELPERS}"; then
+            { source "${GH_CALL_COUNTER_HELPERS}" && gh_call_counter_install; } || true
+          fi
+          exit 0
+
       # Generic helper: dispatch a workflow_dispatch workflow by file name
       # and capture the resulting run id, then wait for completion. Each
       # invocation runs in its own step so failures attribute to the
@@ -4684,7 +4047,14 @@ jobs:
       # deterministic ones whose failures still gate the release.
       - name: Dispatch & watch — validation-refresh
         id: dispatch_validation_refresh
-        timeout-minutes: 95
+        timeout-minutes: 119
+        env:
+          GH_READ_TOKEN: ${{ vars.GH_READ_TOKEN_ENABLED != 'false' && github.token || '' }}
+          # Rate-limit wait cap for the dispatch (issues #10197, #10205): the script
+          # default and the 1500s floor enforced in tests/test_dispatch_and_watch_rate_limit.py;
+          # raise timeout-minutes to fit it, never lower the cap. Budget:
+          # 4s sleep + 5520s completion + 1500s + 60s margin = 7084s <= 119 min (7140s).
+          DISPATCH_RATE_LIMIT_MAX_WAIT_SECS: "1500"
         run: |
           set -euo pipefail
           sleep 4
@@ -4775,7 +4145,15 @@ jobs:
 
       - name: Dispatch & watch — update_workflows (allow_workflow_edits=false)
         id: dispatch_update_workflows
-        timeout-minutes: 18
+        timeout-minutes: 37
+        env:
+          GH_READ_TOKEN: ${{ vars.GH_READ_TOKEN_ENABLED != 'false' && github.token || '' }}
+          # Rate-limit wait cap for the dispatch (issues #10197, #10205): the script
+          # default and the 1500s floor enforced in tests/test_dispatch_and_watch_rate_limit.py;
+          # raise timeout-minutes to fit it, never lower the cap. Budget:
+          # 4s sleep + 600s completion + 1500s + 60s margin = 2164s <= 37 min (2220s).
+          # Release gate run 45927857867 needed 505s here (the 410s cap failed it).
+          DISPATCH_RATE_LIMIT_MAX_WAIT_SECS: "1500"
         run: |
           set -euo pipefail
           sleep 4
@@ -4855,7 +4233,14 @@ jobs:
 
       - name: Dispatch & watch — internal-memory-maintenance
         id: dispatch_memory_maintenance
-        timeout-minutes: 45
+        timeout-minutes: 67
+        env:
+          GH_READ_TOKEN: ${{ vars.GH_READ_TOKEN_ENABLED != 'false' && github.token || '' }}
+          # Rate-limit wait cap for the dispatch (issues #10197, #10205): the script
+          # default and the 1500s floor enforced in tests/test_dispatch_and_watch_rate_limit.py;
+          # raise timeout-minutes to fit it, never lower the cap. Budget:
+          # 4s sleep + 2400s completion + 1500s + 60s margin = 3964s <= 67 min (4020s).
+          DISPATCH_RATE_LIMIT_MAX_WAIT_SECS: "1500"
         run: |
           set -euo pipefail
           sleep 4
@@ -4917,6 +4302,26 @@ jobs:
           rm -f "${DW_TIMEOUT_LOG}"
           # End dispatch-watch timeout handling.
 
+      # Issue #10037 (G3): when the gate run is cancelled (the runner-wait
+      # stop in scripts/dispatch_and_watch_workflow_run.sh, or an operator),
+      # cancel this job's dispatched child runs that have not completed, so
+      # they do not keep holding runners after the gate ends.
+      - name: Cancel dispatched child runs when the gate is cancelled
+        if: cancelled()
+        env:
+          GATE_CHILD_RUN_IDS: ${{ steps.dispatch_validation_refresh.outputs.dispatched_run_id }} ${{ steps.dispatch_update_workflows.outputs.dispatched_run_id }} ${{ steps.dispatch_memory_maintenance.outputs.dispatched_run_id }}
+        run: |
+          for child_id in ${GATE_CHILD_RUN_IDS}; do
+            [[ "${child_id}" =~ ^[0-9]+$ ]] || continue
+            child_status="$(timeout 20 gh api "repos/${TEST_REPO}/actions/runs/${child_id}" --jq '.status // ""' 2>/dev/null || true)"
+            [ "${child_status}" != "completed" ] || continue
+            if timeout 20 gh api -X POST "repos/${TEST_REPO}/actions/runs/${child_id}/cancel" >/dev/null 2>&1; then
+              echo "Cancel requested for child run #${child_id} (gate cancelled)"
+            else
+              echo "::warning::Could not cancel child run #${child_id} after the gate was cancelled"
+            fi
+          done
+
       - name: "Soft-error analyser (memory_maintenance)"
         if: always() && steps.dispatch_memory_maintenance.outputs.run_id != ''
         uses: ./.github/actions/run-soft-error-analyzer
@@ -4930,6 +4335,20 @@ jobs:
           model: ${{ vars.LOG_ANALYZER_MODEL || 'openai/gpt-6-luna' }}
           reasoning: ${{ vars.LOG_ANALYZER_REASONING || 'medium' }}
 
+      - name: Record GH_PAT budget at orphan-workflows-test end
+        if: always()
+        # Issue #9887 / #10225: gh_pat_budget reads the job's own gh call count,
+        # then makes one /rate_limit read (it does not use up the core
+        # allowance); used_in_job comes from the start snapshot. Without the
+        # helper the line keeps unknown. Never fails the job.
+        run: |
+          if [ -f scripts/gh_helpers.sh ] && grep -q '^gh_pat_budget()' scripts/gh_helpers.sh && source scripts/gh_helpers.sh >/dev/null 2>&1 && declare -F gh_pat_budget >/dev/null; then
+            gh_pat_budget end test-and-mark-stable orphan-workflows-test "${RUNNER_TEMP}/gh_pat_budget_orphan-workflows-test" || true
+          else
+            counter_keys="$(gh-call-counter-summary 2>/dev/null || printf '%s' 'calls_in_job=unknown paginated_in_job=unknown calls_by_token=unknown')"
+            echo "GH_PAT_BUDGET phase=end workflow=test-and-mark-stable job=orphan-workflows-test remaining=unknown reset=unknown used_in_job=unknown ${counter_keys}"
+          fi
+
   # ──────────────────────────────────────────────────────────────────
   # Job 1d: Orchestrate decompose end-to-end test
   # Exercises the orchestrate root: project-description → tracking issue
@@ -4939,9 +4358,18 @@ jobs:
     needs: [resolve-version]
     if: ${{ !inputs.skip_e2e && !inputs.dry_run }}
     runs-on: ubuntu-26.04
-    timeout-minutes: 60
+    # The dispatch step has no step limit: its 3000s watch + 1500s
+    # rate-limit cap (issue #10205) + 360s for the other steps = 4860s = 81m.
+    # Issue #10225: + 1200s for one gh_api_retry read that waits out a
+    # rate-limit reset ((3 - 1) x 600 s) = 6060s = 101m.
+    timeout-minutes: 101
     env:
       GH_TOKEN: ${{ secrets.GH_PAT }}
+      # Issue #10225: bounds for gh_api_retry / gh_retry reads in this job. A
+      # read waits at most (3 - 1) x 600 s for a rate-limit reset; a reset
+      # further away gives up at once. 600 is the helpers' own default.
+      GH_RETRY_MAX_ATTEMPTS: "3"
+      GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS: "600"
       AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
       AI_COMMENT_JOB_TOKEN: ${{ github.token }}
       TEST_REPO: ${{ inputs.test_repo || github.repository }}
@@ -4952,6 +4380,20 @@ jobs:
       tracking_issue: ${{ steps.dispatch.outputs.tracking_issue }}
       child_issues: ${{ steps.dispatch.outputs.child_issues }}
     steps:
+      - name: Record GH_PAT budget at orchestrate-decompose-test start
+        # Issue #9887 / #10225: one /rate_limit read (it does not use up the
+        # core allowance), inline as no checkout exists yet; unknown when the
+        # read fails or looks wrong. Never fails the job.
+        run: |
+          gpb_reading="$(gh api rate_limit --jq '[.resources.core.remaining, .resources.core.reset] | @tsv' 2>/dev/null)" || gpb_reading=""
+          if [[ "${gpb_reading}" =~ ^[0-9]+[[:space:]][0-9]+$ ]]; then
+            read -r gpb_remaining gpb_reset <<< "${gpb_reading}"
+            printf '%s %s\n' "${gpb_remaining}" "${gpb_reset}" > "${RUNNER_TEMP}/gh_pat_budget_orchestrate-decompose-test" || true
+            echo "GH_PAT_BUDGET phase=start workflow=test-and-mark-stable job=orchestrate-decompose-test remaining=${gpb_remaining} reset=${gpb_reset} used_in_job=unknown"
+          else
+            echo "GH_PAT_BUDGET phase=start workflow=test-and-mark-stable job=orchestrate-decompose-test remaining=unknown reset=unknown used_in_job=unknown"
+          fi
+
       - name: Validate prerequisites
         run: |
           set -euo pipefail
@@ -4981,9 +4423,31 @@ jobs:
           [ -n "${AI_COMMENT_SIGNING_SECRET:-}" ] || exit 0
           source scripts/gh_helpers.sh
 
+      - name: Install gh call counter
+        # Issue #9887: count this job's own gh calls for the GH_PAT_BUDGET end
+        # line. Sources only this job's trusted support copy; no token here.
+        continue-on-error: true
+        env:
+          GH_CALL_COUNTER_ENABLED: ${{ vars.GH_CALL_COUNTER_ENABLED || 'true' }}
+          GH_CALL_COUNTER_HELPERS: scripts/gh_helpers.sh
+        run: |
+          if [ -f "${GH_CALL_COUNTER_HELPERS}" ] && grep -q '^gh_call_counter_install()' "${GH_CALL_COUNTER_HELPERS}"; then
+            { source "${GH_CALL_COUNTER_HELPERS}" && gh_call_counter_install; } || true
+          fi
+          exit 0
+
       - name: Dispatch internal-orchestrate.yml with multi-issue project
         id: dispatch
+        env:
+          GH_READ_TOKEN: ${{ vars.GH_READ_TOKEN_ENABLED != 'false' && github.token || '' }}
+          # Rate-limit wait cap for the dispatch (issues #10197, #10205): the script
+          # default and the 1500s floor enforced in tests/test_dispatch_and_watch_rate_limit.py;
+          # raise timeout-minutes to fit it, never lower the cap. Budget:
+          # no step limit; 3000s completion + 1500s + 1200s for one gh_api_retry reset wait (#10225)
+          # leaves 360s of the 101 min job (6060s) for its other steps.
+          DISPATCH_RATE_LIMIT_MAX_WAIT_SECS: "1500"
         run: |
+          declare -F gh_api_retry >/dev/null || source scripts/gh_helpers.sh  # #10225: rate-limit-aware reads
           set -euo pipefail
           WF_FILE="internal-orchestrate.yml"
           # Two-issue project description with NO dependency between issues so
@@ -5098,10 +4562,10 @@ jobs:
           TRACKING_ERR_FILE=$(mktemp)
           TRACKING_DEADLINE=$(( $(date +%s) + 90 ))
           while [ "$(date +%s)" -lt "${TRACKING_DEADLINE}" ]; do
-            TRACKING_NUMBER=$(gh api \
+            TRACKING_NUMBER=$(gh_api_retry \
               "repos/${TEST_REPO}/issues?state=open&labels=ai:orchestrator-tracking&since=${DISPATCH_START_ISO}&per_page=50" \
               --jq "[.[] | select(.body // \"\" | contains(\"${GITHUB_RUN_ID}\"))] | sort_by(.created_at) | last | .number // empty" \
-              2>"${TRACKING_ERR_FILE}" || echo "")
+              2>"${TRACKING_ERR_FILE}") || TRACKING_NUMBER=""
             [ -n "${TRACKING_NUMBER}" ] && break
             sleep 5
           done
@@ -5117,14 +4581,14 @@ jobs:
             CAP_LOG_FAILS=0
             ORCH_RUN_ID=$(sed -n 's/^run_id=//p' "$GITHUB_OUTPUT" | tail -n 1)
             if [[ "${ORCH_RUN_ID}" =~ ^[0-9]+$ ]]; then
-              if ! CAP_JOB_IDS=$(gh api "repos/${TEST_REPO}/actions/runs/${ORCH_RUN_ID}/jobs?per_page=100" --jq '.jobs[].id' 2>/dev/null); then
+              if ! CAP_JOB_IDS=$(gh_api_retry "repos/${TEST_REPO}/actions/runs/${ORCH_RUN_ID}/jobs?per_page=100" --jq '.jobs[].id' 2>/dev/null); then
                 CAP_JOB_IDS=""
                 echo "::warning::Could not list the jobs of orchestrate run ${ORCH_RUN_ID} while checking for a Claude capacity wait"
               fi
               for JOB_ID in ${CAP_JOB_IDS}; do
                 [[ "${JOB_ID}" =~ ^[0-9]+$ ]] || continue
                 # Job logs carry ANSI codes; gh refuses them without the flag.
-                if ! JOB_LOG=$(gh api --allow-escape-sequences "repos/${TEST_REPO}/actions/jobs/${JOB_ID}/logs" 2>/dev/null); then
+                if ! JOB_LOG=$(gh_api_retry --allow-escape-sequences "repos/${TEST_REPO}/actions/jobs/${JOB_ID}/logs" 2>/dev/null); then
                   CAP_LOG_FAILS=$((CAP_LOG_FAILS + 1))
                   continue
                 fi
@@ -5142,8 +4606,8 @@ jobs:
             fi
             # TEST_REPO's own poller files its capacity tracker in TEST_REPO.
             if [ -z "${CAP_EVIDENCE}" ]; then
-              CAP_TRACKERS=$(gh api "repos/${TEST_REPO}/issues?state=open&labels=ai:provider-outage&per_page=20" \
-                --jq '[.[] | select(.pull_request == null) | select(.author_association | IN("OWNER","MEMBER","COLLABORATOR")) | select((.body // "") | contains("<!-- ai:provider-outage:v1 kind=capacity "))] | length' 2>/dev/null || echo "0")
+              CAP_TRACKERS=$(gh_api_retry "repos/${TEST_REPO}/issues?state=open&labels=ai:provider-outage&per_page=20" \
+                --jq '[.[] | select(.pull_request == null) | select(.author_association | IN("OWNER","MEMBER","COLLABORATOR")) | select((.body // "") | contains("<!-- ai:provider-outage:v1 kind=capacity "))] | length' 2>/dev/null) || CAP_TRACKERS="0"
               if [[ "${CAP_TRACKERS}" =~ ^[0-9]+$ ]] && [ "${CAP_TRACKERS}" -gt 0 ]; then
                 CAP_EVIDENCE="capacity_tracker"
               fi
@@ -5183,10 +4647,10 @@ jobs:
           CHILDREN_ERR_FILE=$(mktemp)
           CHILDREN_DEADLINE=$(( $(date +%s) + 90 ))
           while [ "$(date +%s)" -lt "${CHILDREN_DEADLINE}" ]; do
-            CHILDREN_JSON=$(gh api \
+            CHILDREN_JSON=$(gh_api_retry \
               "repos/${TEST_REPO}/issues?state=all&labels=ai:orchestrator-managed&since=${DISPATCH_START_ISO}&per_page=100" \
               --jq "[.[] | select(.pull_request | not) | select(.body // \"\" | contains(\"Tracking issue: #${TRACKING_NUMBER}\")) | .number]" \
-              2>"${CHILDREN_ERR_FILE}" || echo "[]")
+              2>"${CHILDREN_ERR_FILE}") || CHILDREN_JSON="[]"
             CHILDREN=$(echo "${CHILDREN_JSON}" | jq -r 'sort | unique | join(",")' 2>/dev/null || echo "")
             # Count from the fetched JSON: `grep -c .` exited 1 on an empty
             # poll and set -e ended the step before the 90s loop and its
@@ -5226,11 +4690,13 @@ jobs:
       - name: Cleanup orchestrate test issues
         if: always()
         env:
+          GH_READ_TOKEN: ${{ vars.GH_READ_TOKEN_ENABLED != 'false' && github.token || '' }}
           TRACKING_NUMBER: ${{ steps.dispatch.outputs.tracking_issue }}
           CHILDREN: ${{ steps.dispatch.outputs.child_issues }}
           RUN_ID: ${{ github.run_id }}
           DISPATCHED_RUN_ID: ${{ steps.dispatch.outputs.dispatched_run_id }}
         run: |
+          declare -F gh_api_retry >/dev/null || source scripts/gh_helpers.sh  # #10225: rate-limit-aware reads
           # Phase 0: a bootstrap still queued when the watcher timed out would
           # create the project after this cleanup (gates 43445515854,
           # 43590943288, 43708007145). Cancel it, then pick up a tracking issue
@@ -5289,9 +4755,9 @@ jobs:
           # call returns 422 "Query must include 'is:issue' or
           # 'is:pull-request'", and the JSON error body would otherwise
           # word-split into bogus issue numbers in the loop below.
-          STRAGGLERS=$(gh api \
+          STRAGGLERS=$(gh_api_retry \
             "search/issues?q=repo:${TEST_REPO}+is:issue+state:open+in:title+${MARKER_Q}" \
-            --jq '[.items[].number] | join(" ")' 2>/dev/null || echo "")
+            --jq '[.items[].number] | join(" ")' 2>/dev/null) || STRAGGLERS=""
           for n in ${STRAGGLERS}; do
             close_with_retry "${n}"
           done
@@ -5305,11 +4771,14 @@ jobs:
             PROJECT_BRANCH="orchestrator/project-${TRACKING_NUMBER}"
             OWNER="${TEST_REPO%%/*}"
             PROJECT_PRS=""
-            PROJECT_PRS+=" $(gh api "repos/${TEST_REPO}/pulls?state=open&base=${PROJECT_BRANCH}&per_page=100" --jq '.[].number' 2>/dev/null || echo "")"
-            PROJECT_PRS+=" $(gh api "repos/${TEST_REPO}/pulls?state=open&head=${OWNER}:${PROJECT_BRANCH}&per_page=100" --jq '.[].number' 2>/dev/null || echo "")"
+            PROJECT_PRS_PAGE=$(gh_api_retry "repos/${TEST_REPO}/pulls?state=open&base=${PROJECT_BRANCH}&per_page=100" --jq '.[].number' 2>/dev/null) || PROJECT_PRS_PAGE=""
+            PROJECT_PRS+=" ${PROJECT_PRS_PAGE}"
+            PROJECT_PRS_PAGE=$(gh_api_retry "repos/${TEST_REPO}/pulls?state=open&head=${OWNER}:${PROJECT_BRANCH}&per_page=100" --jq '.[].number' 2>/dev/null) || PROJECT_PRS_PAGE=""
+            PROJECT_PRS+=" ${PROJECT_PRS_PAGE}"
             for m in $(echo "${CHILDREN}" | tr ',' ' ') ${STRAGGLERS}; do
               [[ "${m}" =~ ^[1-9][0-9]*$ ]] || continue
-              PROJECT_PRS+=" $(gh api "repos/${TEST_REPO}/pulls?state=open&head=${OWNER}:ai/issue-${m}&per_page=100" --jq '.[].number' 2>/dev/null || echo "")"
+              PROJECT_PRS_PAGE=$(gh_api_retry "repos/${TEST_REPO}/pulls?state=open&head=${OWNER}:ai/issue-${m}&per_page=100" --jq '.[].number' 2>/dev/null) || PROJECT_PRS_PAGE=""
+              PROJECT_PRS+=" ${PROJECT_PRS_PAGE}"
             done
             for p in $(printf '%s\n' ${PROJECT_PRS} | grep -E '^[1-9][0-9]*$' | sort -u); do
               close_with_retry "${p}"
@@ -5335,6 +4804,20 @@ jobs:
           fi
           true  # ensure step exits 0 even if some closes failed
 
+      - name: Record GH_PAT budget at orchestrate-decompose-test end
+        if: always()
+        # Issue #9887 / #10225: gh_pat_budget reads the job's own gh call count,
+        # then makes one /rate_limit read (it does not use up the core
+        # allowance); used_in_job comes from the start snapshot. Without the
+        # helper the line keeps unknown. Never fails the job.
+        run: |
+          if [ -f scripts/gh_helpers.sh ] && grep -q '^gh_pat_budget()' scripts/gh_helpers.sh && source scripts/gh_helpers.sh >/dev/null 2>&1 && declare -F gh_pat_budget >/dev/null; then
+            gh_pat_budget end test-and-mark-stable orchestrate-decompose-test "${RUNNER_TEMP}/gh_pat_budget_orchestrate-decompose-test" || true
+          else
+            counter_keys="$(gh-call-counter-summary 2>/dev/null || printf '%s' 'calls_in_job=unknown paginated_in_job=unknown calls_by_token=unknown')"
+            echo "GH_PAT_BUDGET phase=end workflow=test-and-mark-stable job=orchestrate-decompose-test remaining=unknown reset=unknown used_in_job=unknown ${counter_keys}"
+          fi
+
   # ──────────────────────────────────────────────────────────────────
   # Job 1e: Validate (reusable) standalone fixture dispatch
   # Dispatches internal-validate.yml in standalone mode (tracking_issue=0)
@@ -5346,14 +4829,24 @@ jobs:
     needs: [resolve-version]
     if: ${{ !inputs.skip_e2e && !inputs.dry_run }}
     runs-on: ubuntu-26.04
-    # The job cap must exceed the dispatch step's 35-minute cap (the
+    # The job cap must exceed the dispatch step's 57-minute cap (the
     # watcher's 1800s registration/completion waits plus poll and retry
     # headroom) and leave time for the always() soft-error analyser.
     # At 30 minutes the job was cancelled before the watcher could
     # report its own timeout (run 37624152181).
-    timeout-minutes: 45
+    # Issue #10225: unchanged, as no step of this job reads through
+    # gh_api_retry / gh_retry (the dispatch uses DISPATCH_RATE_LIMIT_MAX_WAIT_SECS).
+    # The step holds a 1500s dispatch rate-limit cap (issue #10205), so
+    # 35 -> 57 minutes and the job keeps its 10-minute gap: 45 -> 67.
+    timeout-minutes: 67
     env:
       GH_TOKEN: ${{ secrets.GH_PAT }}
+      # Issue #10225: bounds for gh_api_retry / gh_retry reads in this job. A
+      # read waits at most (3 - 1) x 600 s for a rate-limit reset; a reset
+      # further away gives up at once. 600 is the helpers' own default. No
+      # step reads through them today; the bound is set for a future one.
+      GH_RETRY_MAX_ATTEMPTS: "3"
+      GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS: "600"
       AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
       AI_COMMENT_JOB_TOKEN: ${{ github.token }}
       TEST_REPO: ${{ inputs.test_repo || github.repository }}
@@ -5361,6 +4854,20 @@ jobs:
       # set the repo variable to false to skip the cancel (the shell default stays true).
       DISPATCH_WATCH_CANCEL_ON_TIMEOUT: ${{ vars.DISPATCH_WATCH_CANCEL_ON_TIMEOUT || 'true' }}
     steps:
+      - name: Record GH_PAT budget at validate-standalone-test start
+        # Issue #9887 / #10225: one /rate_limit read (it does not use up the
+        # core allowance), inline as no checkout exists yet; unknown when the
+        # read fails or looks wrong. Never fails the job.
+        run: |
+          gpb_reading="$(gh api rate_limit --jq '[.resources.core.remaining, .resources.core.reset] | @tsv' 2>/dev/null)" || gpb_reading=""
+          if [[ "${gpb_reading}" =~ ^[0-9]+[[:space:]][0-9]+$ ]]; then
+            read -r gpb_remaining gpb_reset <<< "${gpb_reading}"
+            printf '%s %s\n' "${gpb_remaining}" "${gpb_reset}" > "${RUNNER_TEMP}/gh_pat_budget_validate-standalone-test" || true
+            echo "GH_PAT_BUDGET phase=start workflow=test-and-mark-stable job=validate-standalone-test remaining=${gpb_remaining} reset=${gpb_reset} used_in_job=unknown"
+          else
+            echo "GH_PAT_BUDGET phase=start workflow=test-and-mark-stable job=validate-standalone-test remaining=unknown reset=unknown used_in_job=unknown"
+          fi
+
       - name: Validate prerequisites
         run: |
           set -euo pipefail
@@ -5388,10 +4895,30 @@ jobs:
           [ -n "${AI_COMMENT_SIGNING_SECRET:-}" ] || exit 0
           source scripts/gh_helpers.sh
 
+      - name: Install gh call counter
+        # Issue #9887: count this job's own gh calls for the GH_PAT_BUDGET end
+        # line. Sources only this job's trusted support copy; no token here.
+        continue-on-error: true
+        env:
+          GH_CALL_COUNTER_ENABLED: ${{ vars.GH_CALL_COUNTER_ENABLED || 'true' }}
+          GH_CALL_COUNTER_HELPERS: scripts/gh_helpers.sh
+        run: |
+          if [ -f "${GH_CALL_COUNTER_HELPERS}" ] && grep -q '^gh_call_counter_install()' "${GH_CALL_COUNTER_HELPERS}"; then
+            { source "${GH_CALL_COUNTER_HELPERS}" && gh_call_counter_install; } || true
+          fi
+          exit 0
+
       - name: Dispatch internal-validate.yml standalone
         id: dispatch
-        # 1800s watcher wait + one 20s poll + gh retry backoff headroom.
-        timeout-minutes: 35
+        # 1800s watcher wait + one 20s poll + 1500s rate-limit cap + gh retry backoff headroom.
+        timeout-minutes: 57
+        env:
+          GH_READ_TOKEN: ${{ vars.GH_READ_TOKEN_ENABLED != 'false' && github.token || '' }}
+          # Rate-limit wait cap for the dispatch (issues #10197, #10205): the script
+          # default and the 1500s floor enforced in tests/test_dispatch_and_watch_rate_limit.py;
+          # raise timeout-minutes to fit it, never lower the cap. Budget:
+          # 1800s completion + 20s poll + 1500s + 64s margin = 3384s <= 57 min (3420s).
+          DISPATCH_RATE_LIMIT_MAX_WAIT_SECS: "1500"
         run: |
           set -euo pipefail
           WF_FILE="internal-validate.yml"
@@ -5454,6 +4981,26 @@ jobs:
           rm -f "${DW_TIMEOUT_LOG}"
           # End dispatch-watch timeout handling.
 
+      # Issue #10037 (G3): when the gate run is cancelled (the runner-wait
+      # stop in scripts/dispatch_and_watch_workflow_run.sh, or an operator),
+      # cancel this job's dispatched child runs that have not completed, so
+      # they do not keep holding runners after the gate ends.
+      - name: Cancel dispatched child runs when the gate is cancelled
+        if: cancelled()
+        env:
+          GATE_CHILD_RUN_IDS: ${{ steps.dispatch.outputs.dispatched_run_id }}
+        run: |
+          for child_id in ${GATE_CHILD_RUN_IDS}; do
+            [[ "${child_id}" =~ ^[0-9]+$ ]] || continue
+            child_status="$(timeout 20 gh api "repos/${TEST_REPO}/actions/runs/${child_id}" --jq '.status // ""' 2>/dev/null || true)"
+            [ "${child_status}" != "completed" ] || continue
+            if timeout 20 gh api -X POST "repos/${TEST_REPO}/actions/runs/${child_id}/cancel" >/dev/null 2>&1; then
+              echo "Cancel requested for child run #${child_id} (gate cancelled)"
+            else
+              echo "::warning::Could not cancel child run #${child_id} after the gate was cancelled"
+            fi
+          done
+
       - name: "Soft-error analyser (validate-standalone)"
         if: always() && steps.dispatch.outputs.run_id != ''
         uses: ./.github/actions/run-soft-error-analyzer
@@ -5467,6 +5014,20 @@ jobs:
           model: ${{ vars.LOG_ANALYZER_MODEL || 'openai/gpt-6-luna' }}
           reasoning: ${{ vars.LOG_ANALYZER_REASONING || 'medium' }}
 
+      - name: Record GH_PAT budget at validate-standalone-test end
+        if: always()
+        # Issue #9887 / #10225: gh_pat_budget reads the job's own gh call count,
+        # then makes one /rate_limit read (it does not use up the core
+        # allowance); used_in_job comes from the start snapshot. Without the
+        # helper the line keeps unknown. Never fails the job.
+        run: |
+          if [ -f scripts/gh_helpers.sh ] && grep -q '^gh_pat_budget()' scripts/gh_helpers.sh && source scripts/gh_helpers.sh >/dev/null 2>&1 && declare -F gh_pat_budget >/dev/null; then
+            gh_pat_budget end test-and-mark-stable validate-standalone-test "${RUNNER_TEMP}/gh_pat_budget_validate-standalone-test" || true
+          else
+            counter_keys="$(gh-call-counter-summary 2>/dev/null || printf '%s' 'calls_in_job=unknown paginated_in_job=unknown calls_by_token=unknown')"
+            echo "GH_PAT_BUDGET phase=end workflow=test-and-mark-stable job=validate-standalone-test remaining=unknown reset=unknown used_in_job=unknown ${counter_keys}"
+          fi
+
   # ──────────────────────────────────────────────────────────────────
   # Job 1f: Clarify-rejects-unsolvable negative test
   # Files an issue that is intentionally under-specified and asserts
@@ -5477,13 +5038,34 @@ jobs:
     needs: [resolve-version]
     if: ${{ !inputs.skip_e2e && !inputs.dry_run }}
     runs-on: ubuntu-26.04
-    timeout-minutes: 30
+    # Issue #10225: 30 + 20; in-step deadlines are 90 s + 1,500 s and one
+    # read may wait out a rate-limit reset ((3 - 1) x 600 s).
+    timeout-minutes: 50
     env:
       GH_TOKEN: ${{ secrets.GH_PAT }}
+      # Issue #10225: bounds for gh_api_retry / gh_retry reads in this job. A
+      # read waits at most (3 - 1) x 600 s for a rate-limit reset; a reset
+      # further away gives up at once. 600 is the helpers' own default.
+      GH_RETRY_MAX_ATTEMPTS: "3"
+      GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS: "600"
       AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
       AI_COMMENT_JOB_TOKEN: ${{ github.token }}
       TEST_REPO: ${{ inputs.test_repo || github.repository }}
     steps:
+      - name: Record GH_PAT budget at clarify-rejects-unsolvable-test start
+        # Issue #9887 / #10225: one /rate_limit read (it does not use up the
+        # core allowance), inline as no checkout exists yet; unknown when the
+        # read fails or looks wrong. Never fails the job.
+        run: |
+          gpb_reading="$(gh api rate_limit --jq '[.resources.core.remaining, .resources.core.reset] | @tsv' 2>/dev/null)" || gpb_reading=""
+          if [[ "${gpb_reading}" =~ ^[0-9]+[[:space:]][0-9]+$ ]]; then
+            read -r gpb_remaining gpb_reset <<< "${gpb_reading}"
+            printf '%s %s\n' "${gpb_remaining}" "${gpb_reset}" > "${RUNNER_TEMP}/gh_pat_budget_clarify-rejects-unsolvable-test" || true
+            echo "GH_PAT_BUDGET phase=start workflow=test-and-mark-stable job=clarify-rejects-unsolvable-test remaining=${gpb_remaining} reset=${gpb_reset} used_in_job=unknown"
+          else
+            echo "GH_PAT_BUDGET phase=start workflow=test-and-mark-stable job=clarify-rejects-unsolvable-test remaining=unknown reset=unknown used_in_job=unknown"
+          fi
+
       - name: Validate prerequisites
         run: |
           set -euo pipefail
@@ -5511,19 +5093,52 @@ jobs:
           [ -n "${AI_COMMENT_SIGNING_SECRET:-}" ] || exit 0
           source scripts/gh_helpers.sh
 
+      - name: Install gh call counter
+        # Issue #9887: count this job's own gh calls for the GH_PAT_BUDGET end
+        # line. Sources only this job's trusted support copy; no token here.
+        continue-on-error: true
+        env:
+          GH_CALL_COUNTER_ENABLED: ${{ vars.GH_CALL_COUNTER_ENABLED || 'true' }}
+          GH_CALL_COUNTER_HELPERS: scripts/gh_helpers.sh
+        run: |
+          if [ -f "${GH_CALL_COUNTER_HELPERS}" ] && grep -q '^gh_call_counter_install()' "${GH_CALL_COUNTER_HELPERS}"; then
+            { source "${GH_CALL_COUNTER_HELPERS}" && gh_call_counter_install; } || true
+          fi
+          exit 0
+
       - name: Create unsolvable issue
         id: create
         run: |
+          declare -F gh_api_retry >/dev/null || source scripts/gh_helpers.sh  # #10225: rate-limit-aware reads
           set -euo pipefail
           # Capture the latest clarify.yml run id BEFORE creating the
           # issue so the post-create capture step can find the new
           # run via `id > PRE_CLARIFY_RUN_ID`.
-          PRE_CLARIFY_RUN_ID=$(gh api "repos/${TEST_REPO}/actions/workflows/clarify.yml/runs?per_page=1" --jq '.workflow_runs[0].id // 0' 2>/dev/null || echo "0")
+          PRE_CLARIFY_RUN_ID=$(gh_api_retry "repos/${TEST_REPO}/actions/workflows/clarify.yml/runs?per_page=1" --jq '.workflow_runs[0].id // 0' 2>/dev/null) || PRE_CLARIFY_RUN_ID=""
+          # #9797 (run 44490333814): a failed `gh api` prints its error body
+          # to stdout, and a failure with empty stdout would otherwise pass
+          # as a real 0, so a nonzero exit clears the value. Write only digits to
+          # GITHUB_OUTPUT; never echo the captured value (untrusted text).
+          # A 0 written here after a failed read is not a real watermark, so
+          # pre_clarify_run_id_read_failed=1 tells the capture step to skip
+          # rather than match an older, unrelated clarify run.
+          if ! [[ "${PRE_CLARIFY_RUN_ID}" =~ ^[0-9]+$ ]]; then
+            echo "::warning::Could not read the latest clarify.yml run id (gh api failed or returned a non-numeric value); using 0"
+            PRE_CLARIFY_RUN_ID=0
+            echo "pre_clarify_run_id_read_failed=1" >> "$GITHUB_OUTPUT"
+          fi
           echo "pre_clarify_run_id=${PRE_CLARIFY_RUN_ID}" >> "$GITHUB_OUTPUT"
           TITLE="[E2E Clarify Negative Test] under-specified task (run ${GITHUB_RUN_ID})"
           BODY="Make it better."
+          # Issue #10037 (G3): the creation time (epoch digits only, #9797)
+          # scopes the gate-cancel step below to this issue's runs.
+          echo "created_after_epoch=$(date +%s)" >> "$GITHUB_OUTPUT"
           NUMBER=$(gh api "repos/${TEST_REPO}/issues" \
             -f title="${TITLE}" -f body="${BODY}" --jq '.number')
+          if ! [[ "${NUMBER}" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::Issue creation returned a non-numeric issue number; refusing to write a malformed step output"
+            exit 1
+          fi
           echo "issue_number=${NUMBER}" >> "$GITHUB_OUTPUT"
           echo "Created issue #${NUMBER}"
 
@@ -5532,17 +5147,28 @@ jobs:
         if: steps.create.outputs.issue_number != ''
         env:
           PRE: ${{ steps.create.outputs.pre_clarify_run_id }}
+          PRE_READ_FAILED: ${{ steps.create.outputs.pre_clarify_run_id_read_failed }}
         run: |
+          declare -F gh_api_retry >/dev/null || source scripts/gh_helpers.sh  # #10225: rate-limit-aware reads
           set -euo pipefail
           # Poll up to 90s for clarify.yml to register a new run id
           # past the pre-create snapshot. Fail-open: emits empty
           # output when no new run is observed; the analyser step
           # below skips (its `if:` gates on non-empty output).
+          # #9797: digits only, so an error body never reaches the jq
+          # filter or GITHUB_OUTPUT; a failed poll read keeps polling.
+          # Without a readable baseline, `id > 0` would match an older,
+          # unrelated run, so skip (fail-open) instead of polling.
+          if [ "${PRE_READ_FAILED:-}" = "1" ] || ! [[ "${PRE:-}" =~ ^[0-9]+$ ]]; then
+            echo "::warning::Could not capture clarify run id for negative-test issue: baseline run id unavailable (analyser will be skipped)"
+            exit 0
+          fi
           DEADLINE=$(( $(date +%s) + 90 ))
           NEW_ID=""
           while [ "$(date +%s)" -lt "${DEADLINE}" ]; do
-            NEW_ID=$(gh api "repos/${TEST_REPO}/actions/workflows/clarify.yml/runs?per_page=10" \
-              --jq "[.workflow_runs[] | select(.id > ${PRE:-0})] | sort_by(.created_at) | last | .id // empty" 2>/dev/null || echo "")
+            NEW_ID=$(gh_api_retry "repos/${TEST_REPO}/actions/workflows/clarify.yml/runs?per_page=10" \
+              --jq "[.workflow_runs[] | select(.id > ${PRE:-0})] | sort_by(.created_at) | last | .id // empty" 2>/dev/null) || NEW_ID=""
+            [[ "${NEW_ID}" =~ ^[0-9]+$ ]] || NEW_ID=""
             [ -n "${NEW_ID}" ] && break
             sleep 5
           done
@@ -5558,6 +5184,7 @@ jobs:
         env:
           ISSUE_NUMBER: ${{ steps.create.outputs.issue_number }}
         run: |
+          declare -F gh_api_retry >/dev/null || source scripts/gh_helpers.sh  # #10225: rate-limit-aware reads
           set -euo pipefail
           DEADLINE=$(( $(date +%s) + 1500 ))
           OUTCOME=""
@@ -5585,8 +5212,8 @@ jobs:
           CLARIFY_FIRST_SEEN=0
           CLARIFY_PERSIST_REQUIRED_SECS=60
           while [ "$(date +%s)" -lt "${DEADLINE}" ]; do
-            LABELS=$(gh api "repos/${TEST_REPO}/issues/${ISSUE_NUMBER}" \
-              --jq '[.labels[].name] | join(",")' 2>/dev/null || echo "")
+            LABELS=$(gh_api_retry "repos/${TEST_REPO}/issues/${ISSUE_NUMBER}" \
+              --jq '[.labels[].name] | join(",")' 2>/dev/null) || LABELS=""
             echo "  labels: ${LABELS:-none}"
             # Definitively-terminal rejection labels — single observation
             # suffices. Anchored against the comma-separated label list
@@ -5598,8 +5225,8 @@ jobs:
             # Bot comment-based rejection signal: clarify posts a comment
             # when it asks for clarification; look for the canonical
             # marker so we still pass even if labels were never applied.
-            BODY=$(gh api "repos/${TEST_REPO}/issues/${ISSUE_NUMBER}/comments?per_page=20" \
-              --jq '[.[] | select(.user.type == "Bot" or (.user.login | endswith("[bot]"))) | .body] | join("\n")' 2>/dev/null || echo "")
+            BODY=$(gh_api_retry "repos/${TEST_REPO}/issues/${ISSUE_NUMBER}/comments?per_page=20" \
+              --jq '[.[] | select(.user.type == "Bot" or (.user.login | endswith("[bot]"))) | .body] | join("\n")' 2>/dev/null) || BODY=""
             if echo "${BODY}" | grep -qiE 'NEEDS_CLARIFICATION|clarification.*(needed|required)|cannot proceed without'; then
               OUTCOME="rejected"
               break
@@ -5656,6 +5283,29 @@ jobs:
           echo "::error::Clarify did not act on the under-specified issue within timeout"
           exit 1
 
+      # Issue #10037 (G3): when the gate run is cancelled (the runner-wait
+      # stop in scripts/dispatch_and_watch_workflow_run.sh, or an operator),
+      # cancel this job's test-issue runs that have not completed (title and
+      # created-after scoped, logic in the script's --cancel-issue-runs mode),
+      # so they do not keep holding or queueing runners after the gate ends.
+      # It sits right after the wait step, the job's last step that is not
+      # always(), so it runs before the soft-error analyser.
+      - name: Cancel the test issue's runs when the gate is cancelled
+        if: cancelled()
+        env:
+          CANCEL_ISSUE_CREATED_EPOCH: ${{ steps.create.outputs.created_after_epoch }}
+        run: |
+          # Same title as the "Create unsolvable issue" step.
+          CANCEL_ISSUE_TITLE="[E2E Clarify Negative Test] under-specified task (run ${GITHUB_RUN_ID})"
+          CANCEL_ISSUE_CREATED_AFTER=""
+          if [[ "${CANCEL_ISSUE_CREATED_EPOCH:-}" =~ ^[0-9]+$ ]]; then
+            CANCEL_ISSUE_CREATED_AFTER="$(date -u -d "@${CANCEL_ISSUE_CREATED_EPOCH}" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || true)"
+          fi
+          export CANCEL_ISSUE_TITLE CANCEL_ISSUE_CREATED_AFTER
+          if grep -q -- '--cancel-issue-runs)' ./scripts/dispatch_and_watch_workflow_run.sh 2>/dev/null; then
+            bash ./scripts/dispatch_and_watch_workflow_run.sh --cancel-issue-runs || true
+          fi
+
       - name: "Soft-error analyser (clarify negative test)"
         if: always() && steps.capture_clarify_run.outputs.run_id != ''
         uses: ./.github/actions/run-soft-error-analyzer
@@ -5691,6 +5341,20 @@ jobs:
           echo "::warning::Could not close issue #${ISSUE_NUMBER} after 3 attempts (manual cleanup may be required)"
           exit 0
 
+      - name: Record GH_PAT budget at clarify-rejects-unsolvable-test end
+        if: always()
+        # Issue #9887 / #10225: gh_pat_budget reads the job's own gh call count,
+        # then makes one /rate_limit read (it does not use up the core
+        # allowance); used_in_job comes from the start snapshot. Without the
+        # helper the line keeps unknown. Never fails the job.
+        run: |
+          if [ -f scripts/gh_helpers.sh ] && grep -q '^gh_pat_budget()' scripts/gh_helpers.sh && source scripts/gh_helpers.sh >/dev/null 2>&1 && declare -F gh_pat_budget >/dev/null; then
+            gh_pat_budget end test-and-mark-stable clarify-rejects-unsolvable-test "${RUNNER_TEMP}/gh_pat_budget_clarify-rejects-unsolvable-test" || true
+          else
+            counter_keys="$(gh-call-counter-summary 2>/dev/null || printf '%s' 'calls_in_job=unknown paginated_in_job=unknown calls_by_token=unknown')"
+            echo "GH_PAT_BUDGET phase=end workflow=test-and-mark-stable job=clarify-rejects-unsolvable-test remaining=unknown reset=unknown used_in_job=unknown ${counter_keys}"
+          fi
+
   # ──────────────────────────────────────────────────────────────────
   # Job 1g: Alternate-model happy-path run
   # Re-runs a minimal happy path with WORKFLOW_EDITOR_MODEL overridden
@@ -5712,9 +5376,17 @@ jobs:
           && !inputs.dry_run
           && vars.E2E_ALT_MODEL_ENABLED != 'false' }}
     runs-on: ubuntu-26.04
-    timeout-minutes: 90
+    # 110, not 90 (also raised on stable after release gate run 45567683554, Refs #10303).
+    # Issue #10225: 90 + 20; the wait budget is 4,500 s and one read may
+    # wait out a rate-limit reset ((3 - 1) x 600 s).
+    timeout-minutes: 110
     env:
       GH_TOKEN: ${{ secrets.GH_PAT }}
+      # Issue #10225: bounds for gh_api_retry / gh_retry reads in this job. A
+      # read waits at most (3 - 1) x 600 s for a rate-limit reset; a reset
+      # further away gives up at once. 600 is the helpers' own default.
+      GH_RETRY_MAX_ATTEMPTS: "3"
+      GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS: "600"
       AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
       AI_COMMENT_JOB_TOKEN: ${{ github.token }}
       TEST_REPO: ${{ inputs.test_repo || github.repository }}
@@ -5751,6 +5423,20 @@ jobs:
       # production default in implement.yml's MODEL_EDITOR.
       ALT_EDITOR_MODEL: ${{ vars.ALT_EDITOR_MODEL || 'openai/gpt-6-sol' }}
     steps:
+      - name: Record GH_PAT budget at e2e-alt-model-test start
+        # Issue #9887 / #10225: one /rate_limit read (it does not use up the
+        # core allowance), inline as no checkout exists yet; unknown when the
+        # read fails or looks wrong. Never fails the job.
+        run: |
+          gpb_reading="$(gh api rate_limit --jq '[.resources.core.remaining, .resources.core.reset] | @tsv' 2>/dev/null)" || gpb_reading=""
+          if [[ "${gpb_reading}" =~ ^[0-9]+[[:space:]][0-9]+$ ]]; then
+            read -r gpb_remaining gpb_reset <<< "${gpb_reading}"
+            printf '%s %s\n' "${gpb_remaining}" "${gpb_reset}" > "${RUNNER_TEMP}/gh_pat_budget_e2e-alt-model-test" || true
+            echo "GH_PAT_BUDGET phase=start workflow=test-and-mark-stable job=e2e-alt-model-test remaining=${gpb_remaining} reset=${gpb_reset} used_in_job=unknown"
+          else
+            echo "GH_PAT_BUDGET phase=start workflow=test-and-mark-stable job=e2e-alt-model-test remaining=unknown reset=unknown used_in_job=unknown"
+          fi
+
       # Required for the run-soft-error-analyzer composite action below.
       - name: Checkout repository (for soft-error analyser)
         uses: actions/checkout@v5
@@ -5768,6 +5454,19 @@ jobs:
         run: |
           [ -n "${AI_COMMENT_SIGNING_SECRET:-}" ] || exit 0
           source scripts/gh_helpers.sh
+
+      - name: Install gh call counter
+        # Issue #9887: count this job's own gh calls for the GH_PAT_BUDGET end
+        # line. Sources only this job's trusted support copy; no token here.
+        continue-on-error: true
+        env:
+          GH_CALL_COUNTER_ENABLED: ${{ vars.GH_CALL_COUNTER_ENABLED || 'true' }}
+          GH_CALL_COUNTER_HELPERS: scripts/gh_helpers.sh
+        run: |
+          if [ -f "${GH_CALL_COUNTER_HELPERS}" ] && grep -q '^gh_call_counter_install()' "${GH_CALL_COUNTER_HELPERS}"; then
+            { source "${GH_CALL_COUNTER_HELPERS}" && gh_call_counter_install; } || true
+          fi
+          exit 0
 
       - name: Validate prerequisites
         run: |
@@ -5803,6 +5502,7 @@ jobs:
       - name: Create alt-model smoke issue
         id: create
         run: |
+          declare -F gh_api_retry >/dev/null || source scripts/gh_helpers.sh  # #10225: rate-limit-aware reads
           set -euo pipefail
           # Capture the latest run id of each phase workflow BEFORE creating
           # the issue. The post-wait capture step uses these as anchors to
@@ -5811,7 +5511,14 @@ jobs:
           # cleanup bounds its late-Implement cancel by this time instead (#8953).
           echo "created_after=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
           for WF in clarify plan implement review_autofix; do
-            LATEST=$(gh api "repos/${TEST_REPO}/actions/workflows/${WF}.yml/runs?per_page=1" --jq '.workflow_runs[0].id // 0' 2>/dev/null || echo "0")
+            LATEST=$(gh_api_retry "repos/${TEST_REPO}/actions/workflows/${WF}.yml/runs?per_page=1" --jq '.workflow_runs[0].id // 0' 2>/dev/null) || LATEST=""
+            # #9797: a failed `gh api` prints its error body (or nothing) to
+            # stdout; a nonzero exit clears the value either way. Write
+            # digits or an empty value only; never echo the captured text.
+            if ! [[ "${LATEST}" =~ ^[0-9]+$ ]]; then
+              echo "::warning::Could not read the latest ${WF}.yml run id; leaving pre_${WF}_run_id empty"
+              LATEST=""
+            fi
             echo "pre_${WF}_run_id=${LATEST}" >> "$GITHUB_OUTPUT"
           done
           TITLE="[E2E Smoke Test alt-model] update canary (run ${GITHUB_RUN_ID})"
@@ -5830,17 +5537,30 @@ jobs:
           BODY+=$'- Only modify `tests/e2e_smoke_canary.txt`.\n'
           BODY+=$'- This is fully specified — **no clarification is needed**.\n'
           BODY+="- Note: this run uses \`${ALT_EDITOR_MODEL}\` as the editor model override."
+          # Lower bound (120s back for clock skew) for the repo-wide run
+          # lookups in the wait and capture steps (Refs #10303).
+          ALT_ISSUE_CREATED_EPOCH_RAW=$(( $(date +%s) - 120 ))
           NUMBER=$(gh api "repos/${TEST_REPO}/issues" \
             -f title="${TITLE}" -f body="${BODY}" --jq '.number')
+          if ! [[ "${NUMBER}" =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::Issue creation returned a non-numeric issue number; refusing to write a malformed step output"
+            exit 1
+          fi
           echo "issue_number=${NUMBER}" >> "$GITHUB_OUTPUT"
+          if [[ "${ALT_ISSUE_CREATED_EPOCH_RAW}" =~ ^[0-9]+$ ]]; then
+            echo "alt_issue_created_epoch=${ALT_ISSUE_CREATED_EPOCH_RAW}" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Wait for clarify→plan→implement (alt-model)
         id: wait
         env:
           ISSUE_NUMBER: ${{ steps.create.outputs.issue_number }}
+          PRE_IMPLEMENT: ${{ steps.create.outputs.pre_implement_run_id }}
+          ALT_ISSUE_CREATED_EPOCH: ${{ steps.create.outputs.alt_issue_created_epoch }}
           ALT_ISSUE_TITLE: ${{ steps.create.outputs.title }}
           ALT_CREATED_AFTER: ${{ steps.create.outputs.created_after }}
         run: |
+          declare -F gh_api_retry >/dev/null || source scripts/gh_helpers.sh  # #10225: rate-limit-aware reads
           set -euo pipefail
           DEADLINE=$(( $(date +%s) + 4500 ))
           # Post /approved once per arrival in ai:awaiting-approval, as
@@ -5855,8 +5575,8 @@ jobs:
           ALT_APPROVED_POSTED=0
           ALT_APPROVED_POSTED_AT=0
           while [ "$(date +%s)" -lt "${DEADLINE}" ]; do
-            LABELS=$(gh api "repos/${TEST_REPO}/issues/${ISSUE_NUMBER}" \
-              --jq '[.labels[].name] | join(",")' 2>/dev/null || echo "")
+            LABELS=$(gh_api_retry "repos/${TEST_REPO}/issues/${ISSUE_NUMBER}" \
+              --jq '[.labels[].name] | join(",")' 2>/dev/null) || LABELS=""
             echo "  labels: ${LABELS:-none}"
             # Claude pool at capacity: the phase paused (#7370); fail fast with its own status (#8217).
             if [[ ",${LABELS}," == *",ai:claude-capacity-wait,"* ]]; then
@@ -5901,6 +5621,15 @@ jobs:
             fi
             sleep 20
           done
+          # Timeout diagnosis (release gate run 45567683554, Refs #10303): say
+          # whether implement for this issue was queued, skipped or never
+          # created. Body in scripts/test_and_mark_stable_alt_model_runs.sh; fail open,
+          # the exit code is unchanged.
+          if [ -f scripts/test_and_mark_stable_alt_model_runs.sh ] && source scripts/test_and_mark_stable_alt_model_runs.sh; then
+            alt_model_implement_diagnosis || true
+          else
+            echo "::warning::Alt-model implement diagnosis: helper script missing (state unknown)"
+          fi
           # Name this issue's Clarify run (title-scoped; an empty title would
           # turn the filter off, so look up only with both values set) (#9223).
           ALT_CLARIFY_RUN_NOTE=""
@@ -5912,9 +5641,34 @@ jobs:
               ALT_CLARIFY_RUN_NOTE=" (no non-skipped Clarify run titled '${ALT_ISSUE_TITLE}' found)"
             fi
           fi
+          # Issue #10037 (G3): a timeout caused only by this issue's runs waiting
+          # for runners ends as runner_wait and, with
+          # DISPATCH_WATCH_STOP_RELEASE_GATE=true, stops the gate (no attempt).
+          # The grep skips a checkout whose watcher predates the mode.
+          if grep -q -- '--alt-model-runner-wait)' ./scripts/dispatch_and_watch_workflow_run.sh 2>/dev/null; then
+            ALT_WAIT_STARTED_AT=$(( DEADLINE - 4500 )) ALT_WAIT_BUDGET_SECS=4500 \
+              bash ./scripts/dispatch_and_watch_workflow_run.sh --alt-model-runner-wait || true
+          fi
           echo "::error::Alt-model run timed out before reaching review stage${ALT_CLARIFY_RUN_NOTE}"
           echo "  Issue: ${GITHUB_SERVER_URL:-https://github.com}/${TEST_REPO}/issues/${ISSUE_NUMBER}"
           exit 1
+
+      # Issue #10037 (G3): when the gate run is cancelled (the runner-wait
+      # stop in scripts/dispatch_and_watch_workflow_run.sh, or an operator),
+      # cancel this job's test-issue runs that have not completed (title and
+      # created-after scoped, logic in the script's --cancel-issue-runs mode),
+      # so they do not keep holding or queueing runners after the gate ends.
+      # It sits right after the wait step, the job's last step that is not
+      # always(), so it runs before the capture and soft-error analyser steps.
+      - name: Cancel the test issue's runs when the gate is cancelled
+        if: cancelled()
+        env:
+          CANCEL_ISSUE_TITLE: ${{ steps.create.outputs.title }}
+          CANCEL_ISSUE_CREATED_AFTER: ${{ steps.create.outputs.created_after }}
+        run: |
+          if grep -q -- '--cancel-issue-runs)' ./scripts/dispatch_and_watch_workflow_run.sh 2>/dev/null; then
+            bash ./scripts/dispatch_and_watch_workflow_run.sh --cancel-issue-runs || true
+          fi
 
       - name: Capture alt-model phase run ids
         id: capture_alt_runs
@@ -5925,8 +5679,21 @@ jobs:
           PRE_PLAN: ${{ steps.create.outputs.pre_plan_run_id }}
           PRE_IMPLEMENT: ${{ steps.create.outputs.pre_implement_run_id }}
           PRE_REVIEW: ${{ steps.create.outputs.pre_review_autofix_run_id }}
+          ALT_ISSUE_CREATED_EPOCH: ${{ steps.create.outputs.alt_issue_created_epoch }}
         run: |
+          declare -F gh_api_retry >/dev/null || source scripts/gh_helpers.sh  # #10225: rate-limit-aware reads
           set -euo pipefail
+          # Fallback for clarify/plan/implement (release gate run 45567683554,
+          # Refs #10303): in this repo the reusable clarify.yml, plan.yml and
+          # implement.yml have no runs of their own (the work runs under
+          # internal-*.yml), so their listings come back empty. On a miss,
+          # read the repo-wide run list once and match on this run's smoke
+          # issue title (scripts/test_and_mark_stable_alt_model_runs.sh). Fail open: an
+          # unreadable list or a missing helper leaves the phase unset.
+          ALT_RUNS_HELPER_OK=0
+          if [ -f scripts/test_and_mark_stable_alt_model_runs.sh ] && source scripts/test_and_mark_stable_alt_model_runs.sh; then
+            ALT_RUNS_HELPER_OK=1
+          fi
           # For each phase, find the most recent workflow run with an id
           # greater than the snapshot taken before the issue was created.
           # We additionally filter by `head_branch == ai/issue-${ISSUE_NUMBER}`
@@ -5941,15 +5708,27 @@ jobs:
             PRE="${REST%%:*}"
             REST="${REST#*:}"
             BRANCH_FILTER="${REST}"
+            # #9797: an empty pre_<wf>_run_id means the baseline read failed.
+            # clarify/plan run on main, so `id > 0` could match an older,
+            # unrelated run: skip them. implement/review keep the branch filter.
+            if { [ "${WF}" = "clarify" ] && [ -z "${PRE_CLARIFY:-}" ]; } || { [ "${WF}" = "plan" ] && [ -z "${PRE_PLAN:-}" ]; } || ! [[ "${PRE}" =~ ^[0-9]+$ ]]; then
+              echo "  ⚠ alt-model ${WF} baseline run id unavailable (analyser will skip this phase)"
+              continue
+            fi
             if [ -n "${BRANCH_FILTER}" ]; then
               QUERY="repos/${TEST_REPO}/actions/workflows/${WF}.yml/runs?per_page=20&branch=${BRANCH_FILTER}"
             else
               QUERY="repos/${TEST_REPO}/actions/workflows/${WF}.yml/runs?per_page=20"
             fi
-            NEW_ID=$(gh api "${QUERY}" --jq "[.workflow_runs[] | select(.id > ${PRE})] | sort_by(.created_at) | last | .id // empty" 2>/dev/null || echo "")
+            NEW_ID=$(gh_api_retry "${QUERY}" --jq "[.workflow_runs[] | select(.id > ${PRE})] | sort_by(.created_at) | last | .id // empty" 2>/dev/null) || NEW_ID=""
+            [[ "${NEW_ID}" =~ ^[0-9]+$ ]] || NEW_ID=""
+            ALT_MATCH_SOURCE=""
+            if [ "${ALT_RUNS_HELPER_OK}" = "1" ]; then
+              alt_model_repo_wide_match
+            fi
             if [ -n "${NEW_ID}" ]; then
               echo "${WF}_run_id=${NEW_ID}" >> "$GITHUB_OUTPUT"
-              echo "  ✓ alt-model ${WF} run #${NEW_ID}"
+              echo "  ✓ alt-model ${WF} run #${NEW_ID}${ALT_MATCH_SOURCE}"
             else
               echo "  ⚠ alt-model ${WF} run not found (analyser will skip this phase)"
             fi
@@ -6016,6 +5795,10 @@ jobs:
           PRE_IMPLEMENT: ${{ steps.create.outputs.pre_implement_run_id }}
           ALT_CREATED_AFTER: ${{ steps.create.outputs.created_after }}
         run: |
+          # #10225: rate-limit-aware reads. always() cleanup stays best-effort:
+          # without the checkout's helper the reads fall back to plain gh api,
+          # which prints the reply only on success (no error body on stdout).
+          declare -F gh_api_retry >/dev/null || source scripts/gh_helpers.sh 2>/dev/null || gh_api_retry() { local cleanup_fallback_out; cleanup_fallback_out="$(gh api "$@")" || return 1; printf '%s\n' "${cleanup_fallback_out}"; }
           # Defence in depth — never abort on single failure; retry each
           # close 3× with backoff. Same pattern as orchestrate-decompose-test
           # cleanup so all e2e jobs leak resources at the same (low) rate
@@ -6055,7 +5838,7 @@ jobs:
               ALT_IMPL_CREATED_FILTER="&created=>${ALT_CREATED_AFTER}"
             fi
             for ALT_IMPL_PAGE in 1 2 3 4 5; do
-              ALT_IMPL_PAGE_JSON=$(gh api "repos/${TEST_REPO}/actions/runs?per_page=100&page=${ALT_IMPL_PAGE}${ALT_IMPL_CREATED_FILTER}" 2>/dev/null) \
+              ALT_IMPL_PAGE_JSON=$(gh_api_retry "repos/${TEST_REPO}/actions/runs?per_page=100&page=${ALT_IMPL_PAGE}${ALT_IMPL_CREATED_FILTER}" 2>/dev/null) \
                 && printf '%s' "${ALT_IMPL_PAGE_JSON}" | jq -e '.workflow_runs | type == "array"' >/dev/null 2>&1 \
                 || { echo "::warning::Implement run lookup failed for issue #${ISSUE_NUMBER} (page ${ALT_IMPL_PAGE})"; break; }
               ALT_ACTIVE_IMPL_IDS+=" $(printf '%s' "${ALT_IMPL_PAGE_JSON}" | jq -r ".workflow_runs[] | select(.id > ${PRE_IMPLEMENT:-0}) | select((.name // \"\") | test(\"Implement\"; \"i\")) | select(.display_title == env.ALT_ISSUE_TITLE) | select(.status != \"completed\") | .id" 2>/dev/null)"
@@ -6076,8 +5859,8 @@ jobs:
           # an unrelated fix PR that merely says "Refs #<N>" in its body would be
           # force-closed as collateral damage when the implement run failed and
           # no real ai/issue-<N> PR existed to match.
-          PR_NUMBER=$(gh api "repos/${TEST_REPO}/pulls?state=open&head=${TEST_REPO%%/*}:ai/issue-${ISSUE_NUMBER}&per_page=1" \
-            --jq '.[0].number // empty' 2>/dev/null || echo "")
+          PR_NUMBER=$(gh_api_retry "repos/${TEST_REPO}/pulls?state=open&head=${TEST_REPO%%/*}:ai/issue-${ISSUE_NUMBER}&per_page=1" \
+            --jq '.[0].number // empty' 2>/dev/null) || PR_NUMBER=""
           if [ -n "${PR_NUMBER}" ]; then
             close_with_retry "pulls" "${PR_NUMBER}"
           fi
@@ -6089,6 +5872,20 @@ jobs:
             sleep $(( attempt * 2 ))
           done
           true  # ensure step exits 0 even on failed branch delete
+
+      - name: Record GH_PAT budget at e2e-alt-model-test end
+        if: always()
+        # Issue #9887 / #10225: gh_pat_budget reads the job's own gh call count,
+        # then makes one /rate_limit read (it does not use up the core
+        # allowance); used_in_job comes from the start snapshot. Without the
+        # helper the line keeps unknown. Never fails the job.
+        run: |
+          if [ -f scripts/gh_helpers.sh ] && grep -q '^gh_pat_budget()' scripts/gh_helpers.sh && source scripts/gh_helpers.sh >/dev/null 2>&1 && declare -F gh_pat_budget >/dev/null; then
+            gh_pat_budget end test-and-mark-stable e2e-alt-model-test "${RUNNER_TEMP}/gh_pat_budget_e2e-alt-model-test" || true
+          else
+            counter_keys="$(gh-call-counter-summary 2>/dev/null || printf '%s' 'calls_in_job=unknown paginated_in_job=unknown calls_by_token=unknown')"
+            echo "GH_PAT_BUDGET phase=end workflow=test-and-mark-stable job=e2e-alt-model-test remaining=unknown reset=unknown used_in_job=unknown ${counter_keys}"
+          fi
 
   # ──────────────────────────────────────────────────────────────────
   # Job 2: Validate release prerequisites (same as mark-stable.yml)
@@ -6118,6 +5915,11 @@ jobs:
       checks: read
       actions: read
     steps:
+      - name: Record GH_PAT budget at validate start
+        # This job holds no GH_PAT (issue #9887, D6): no API call, quota unknown.
+        run: |
+          echo "GH_PAT_BUDGET phase=start workflow=test-and-mark-stable job=validate remaining=unknown reset=unknown used_in_job=unknown"
+
       - name: Validate version format
         run: |
           set -euo pipefail
@@ -6135,6 +5937,19 @@ jobs:
           # (the one the promote cycle records as the smoke-tested revision).
           ref: ${{ github.sha }}
           fetch-depth: 0
+
+      - name: Install gh call counter
+        # Issue #9887: count this job's own gh calls for the GH_PAT_BUDGET end
+        # line. Sources only this job's trusted support copy; no token here.
+        continue-on-error: true
+        env:
+          GH_CALL_COUNTER_ENABLED: ${{ vars.GH_CALL_COUNTER_ENABLED || 'true' }}
+          GH_CALL_COUNTER_HELPERS: scripts/gh_helpers.sh
+        run: |
+          if [ -f "${GH_CALL_COUNTER_HELPERS}" ] && grep -q '^gh_call_counter_install()' "${GH_CALL_COUNTER_HELPERS}"; then
+            { source "${GH_CALL_COUNTER_HELPERS}" && gh_call_counter_install; } || true
+          fi
+          exit 0
 
       - name: Validate existing version tag
         run: |
@@ -6187,6 +6002,8 @@ jobs:
       - name: Verify CI passed on source branch
         env:
           GH_TOKEN: ${{ github.token }}
+          # Issue #9887: GH_TOKEN carries the job token here, not GH_PAT.
+          GH_CALL_COUNTER_TOKEN_KIND: github_token
           SOURCE_BRANCH: ${{ needs.source.outputs.branch }}
           GATE_REPO: ${{ github.repository }}
           GATE_ONLY: ${{ inputs.gate_only }}
@@ -6223,6 +6040,13 @@ jobs:
       # produces `The process '/usr/bin/git' failed with exit code 128`.
       # Remove after root-cause is identified and a targeted fix lands.
       - *git-checkout-diag
+
+      - name: Record GH_PAT budget at validate end
+        if: always()
+        # No GH_PAT and no API call; only the job's own gh call count.
+        run: |
+          counter_keys="$(gh-call-counter-summary 2>/dev/null || printf '%s' 'calls_in_job=unknown paginated_in_job=unknown calls_by_token=unknown')"
+          echo "GH_PAT_BUDGET phase=end workflow=test-and-mark-stable job=validate remaining=unknown reset=unknown used_in_job=unknown ${counter_keys}"
 
   # ──────────────────────────────────────────────────────────────────
   # Job 3: Create release (same as mark-stable.yml)
@@ -6506,7 +6330,10 @@ jobs:
           # release notes are extracted and the version tag is cut, and fails
           # open (reset to the remote tip) if the commit cannot be pushed.
 
-          PYTHONDONTWRITEBYTECODE=1 python3 scripts/assemble_changelog.py assemble --repo-root .
+          # --notes-out (#9846): the folded fragments' text, read by "Extract
+          # changelog for this version" as the release body. RUNNER_TEMP sits
+          # outside the worktree, so the fail-open reset below leaves it alone.
+          PYTHONDONTWRITEBYTECODE=1 python3 scripts/assemble_changelog.py assemble --repo-root . --notes-out "${RUNNER_TEMP:-/tmp}/release_fragment_notes.md"
           # agents.d/ fragments (CLAUDE.md §30) fold into agents.md in the same
           # commit. Fail open: a fragment that cannot fold stays in agents.d/
           # for the next release, and a missing script (an older ref) is a no-op.
@@ -6575,8 +6402,15 @@ jobs:
           NOTES=$(awk \
             "/^## \\[${VERSION}\\]/{found=1; next} /^## \\[/{if(found) exit} found{print}" \
             CHANGELOG.md)
+          # Fallback order (#9846): a hand-written ## [VERSION] section, then
+          # the notes the assemble step wrote from the folded fragments, then
+          # a placeholder. A missing notes file only means the placeholder.
+          FRAGMENT_NOTES_FILE="${RUNNER_TEMP:-/tmp}/release_fragment_notes.md"
+          if [ -z "$NOTES" ] && [ -s "${FRAGMENT_NOTES_FILE}" ]; then
+            NOTES=$(cat "${FRAGMENT_NOTES_FILE}")
+          fi
           if [ -z "$NOTES" ]; then
-            NOTES="No changelog entry found for ${VERSION}."
+            NOTES="No changelog fragments were folded for ${VERSION}."
           fi
           echo "$NOTES" > /tmp/release_notes.md
           echo "notes_file=/tmp/release_notes.md" >> "$GITHUB_OUTPUT"
@@ -6602,7 +6436,7 @@ jobs:
       # A failed attestation fails the job here, before any tag is pushed.
       - name: Attest sync manifest
         if: ${{ !inputs.dry_run && steps.release_switch.outputs.enabled == 'true' && steps.release_tagging.outputs.enabled == 'true' }}
-        uses: actions/attest-build-provenance@v3
+        uses: actions/attest-build-provenance@v4
         with:
           subject-path: ${{ steps.sync_manifest.outputs.path }}
 
@@ -6777,6 +6611,20 @@ jobs:
 
           echo "Tagged $VERSION and updated stable + $MAJOR pointers."
 
+      # Stable rollback hold (#9342): this deliberate release has published
+      # its tags, so auto-release and the promote cycle may resume. A failure
+      # only warns: the release already shipped and the next release clears it.
+      - name: Clear stable rollback hold
+        if: ${{ !inputs.dry_run && steps.release_switch.outputs.enabled == 'true' && steps.release_tagging.outputs.enabled == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ needs.resolve-version.outputs.version }}
+        run: |
+          set -euo pipefail
+          if ! bash scripts/stable_hold.sh clear --version "${RELEASE_VERSION}"; then
+            echo "::warning::STABLE_HOLD clear failed after release ${RELEASE_VERSION}; the next release clears it."
+          fi
+
       # Release manifest (safeguarded consumer updater, phase 1, #6943):
       # build it from the tagged tree, attest it, and upload it as a release
       # asset before consumers are notified. Any failure stops the job before
@@ -6799,7 +6647,7 @@ jobs:
 
       - name: Attest release manifest
         if: ${{ !inputs.dry_run && steps.release_switch.outputs.enabled == 'true' && steps.release_tagging.outputs.enabled == 'true' }}
-        uses: actions/attest-build-provenance@v3
+        uses: actions/attest-build-provenance@v4
         with:
           subject-path: ${{ steps.release_manifest.outputs.manifest_path }}
 
@@ -7244,7 +7092,7 @@ jobs:
 
       - name: Upload consolidated soft-error report
         if: always() && steps.consolidate_soft_errors.outputs.report_path != ''
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           # Artifact name preserved for backward compatibility with any
           # operator tooling that fetches `soft-error-report-<run_id>`.

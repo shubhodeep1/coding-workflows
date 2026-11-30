@@ -56,7 +56,7 @@ jobs:
 
       - name: Upload validation self-test artifacts
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: validation-selftest-${{ github.run_id }}-${{ github.run_attempt }}
           if-no-files-found: warn
@@ -69,7 +69,7 @@ jobs:
       # and workspaces never reach the job that holds a write token.
       - name: Upload validation self-test summary for status commit
         if: always()
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: validation-selftest-summary-${{ github.run_id }}-${{ github.run_attempt }}
           if-no-files-found: warn
@@ -496,7 +496,9 @@ jobs:
     # starts, skipped jobs included, so this grant must cover them all. The
     # write scopes come from ci.yml's budget-watch (issues: write; push only,
     # skipped here) and final-ci-failed (issues, pull-requests and actions:
-    # write; skipped here by `!inputs.runner_image`). Read scopes count too:
+    # write; skipped here by `!inputs.runner_image`) and lint (statuses: write
+    # since #9939, for the `ci/final` status of a final-CI dispatch, which this
+    # call never is). Read scopes count too:
     # final-ci-failed also asks for checks: read. When ci.yml gains a scope,
     # widen this grant; test_canary_grants_exactly_what_ci_jobs_request
     # recomputes the union and is the source of truth. ci.yml jobs that declare
@@ -509,6 +511,7 @@ jobs:
       actions: write
       issues: write
       checks: read
+      statuses: write
     concurrency:
       group: ${{ github.workflow }}-runner-image-canary-${{ github.ref }}
       cancel-in-progress: true

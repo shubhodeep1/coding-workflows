@@ -62,6 +62,9 @@ GROUP_AWK_RE = re.compile(
 	r"""awk -v n="\$\{poll_group\}" -v total="\$\{poll_groups\}" '(?P<expr>[^']+)'"""
 )
 POLL_JOB_ID = "orchestrate-poll"
+# #9916: the repository owner raised the poll job's limit from 20 to 30
+# minutes after shards were cancelled at the 20-minute cap on 2026-11-21.
+POLL_JOB_TIMEOUT_MINUTES = 30
 SINGLE_FILE_MODULES_STEP = "Orchestrate poll single-file module tests"
 SINGLE_FILE_MODULES = (
 	"tests/test_orchestrate_poll_noop_suspicious_recovery.py",
@@ -344,8 +347,9 @@ class PollStepContractTest(unittest.TestCase):
 
 class JobBudgetTest(unittest.TestCase):
 	def test_poll_job_has_headroom_over_the_sharded_runtime(self) -> None:
-		# About 5 minutes per group measured (#4707); 20 covers a cold runner.
-		self.assertEqual(load_poll_job()["timeout-minutes"], 20)
+		# About 5 minutes per group measured (#4707); shards reached 15-20
+		# minutes by 2026-11-21 and were cancelled at 20, so #9916 raised it to 30.
+		self.assertEqual(load_poll_job()["timeout-minutes"], POLL_JOB_TIMEOUT_MINUTES)
 
 	def test_lint_aggregate_job_only_reads_results(self) -> None:
 		self.assertEqual(load_lint_job()["timeout-minutes"], 5)
@@ -474,10 +478,14 @@ class ReleaseValidateScriptsShardContractTest(unittest.TestCase):
 				)
 
 	def test_validate_scripts_job_has_headroom_over_the_sharded_runtime(self) -> None:
+		# test-and-mark-stable run 45567683554 (2026-11-25) was cancelled at
+		# exactly 90 minutes partway through "Unit tests", so its budget is
+		# at least 135 (#9838, Refs #10303). Both release workflows must keep
+		# at least 135 minutes; a later raise above 135 stays valid.
 		for workflow_name, workflow_path in RELEASE_WORKFLOWS.items():
 			with self.subTest(workflow=workflow_name):
-				self.assertEqual(
-					load_release_validate_scripts_job(workflow_path)["timeout-minutes"], 90
+				self.assertGreaterEqual(
+					load_release_validate_scripts_job(workflow_path)["timeout-minutes"], 135
 				)
 
 
@@ -978,8 +986,11 @@ class CiFailedShardLogSummaryTest(unittest.TestCase):
 
 
 MERGE_TRAIN_STEP_NAME = "Merge-train and gh_helpers rate-limit tests (CLAUDE.md §15)"
-# Moved back here from orchestrate-poll group 1 (budget-watch issue #7766).
-MERGE_TRAIN_JOB_ID = "tests-hooks-and-orchestrator"
+# Moved back to tests-hooks-and-orchestrator from orchestrate-poll group 1
+# (budget-watch issue #7766), and from there into orchestrate-poll group 0
+# (budget-watch issue #9496), and on to group 2 (#10261).
+MERGE_TRAIN_JOB_ID = POLL_JOB_ID
+MERGE_TRAIN_POLL_GROUP = 2
 MERGE_TRAIN_MODULE = "tests/test_review_merge_train.py"
 MERGE_TRAIN_SMALL_MODULES = (
 	"tests/test_gh_helpers_parse_reset_header.py",
@@ -1037,6 +1048,15 @@ class MergeTrainStepContractTest(unittest.TestCase):
 	Budget-watch issue #7766: group 1 then took 15m42s of its 20 minutes (run
 	39526504422), so the step moved, unchanged and still sharded, to
 	`tests-hooks-and-orchestrator`, which has no matrix and so no group guard.
+
+	Budget-watch issue #9496: `tests-hooks-and-orchestrator` then took 16m09s
+	of its 20 minutes (run 43544291165), so the step moved, unchanged and
+	still sharded, back into `orchestrate-poll`, guarded to group 0. The pick
+	is an estimate from test and subprocess counts, not a measurement.
+
+	Budget-watch issue #10261: group 0 then took 27m26s of its 30 minutes (run
+	46015617074), so the step, unchanged, is now guarded to group 2. The pick
+	is again an estimate, not a measurement.
 	"""
 
 	def setUp(self) -> None:
@@ -1048,8 +1068,10 @@ class MergeTrainStepContractTest(unittest.TestCase):
 		files["rest"] = {"log": "ok\n", "rc": "0\n"}
 		return files
 
-	def test_step_keeps_its_name_in_the_hooks_job_without_guard(self) -> None:
-		self.assertNotIn("if", self.step)
+	def test_step_runs_once_in_poll_group_zero(self) -> None:
+		"""Runs once, in orchestrate-poll group 2 since #10261 (the name predates the move)."""
+		self.assertLess(MERGE_TRAIN_POLL_GROUP, poll_group_count())
+		self.assertEqual(self.step.get("if"), f"strategy.job-index == {MERGE_TRAIN_POLL_GROUP}")
 		jobs = yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
 		owners = [
 			job_id
@@ -1057,11 +1079,12 @@ class MergeTrainStepContractTest(unittest.TestCase):
 			for step in job.get("steps", [])
 			if step.get("name") == MERGE_TRAIN_STEP_NAME
 		]
-		self.assertEqual(owners, [MERGE_TRAIN_JOB_ID])
+		self.assertEqual(owners, [POLL_JOB_ID])
 
-	def test_step_left_the_poll_job(self) -> None:
-		poll_step_names = [step.get("name") for step in load_poll_job()["steps"]]
-		self.assertNotIn(MERGE_TRAIN_STEP_NAME, poll_step_names)
+	def test_step_left_the_hooks_job(self) -> None:
+		jobs = yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+		hooks_step_names = [step.get("name") for step in jobs["tests-hooks-and-orchestrator"]["steps"]]
+		self.assertNotIn(MERGE_TRAIN_STEP_NAME, hooks_step_names)
 
 	def test_all_six_modules_are_named_literally(self) -> None:
 		for module in (MERGE_TRAIN_MODULE, *MERGE_TRAIN_SMALL_MODULES):
@@ -1139,13 +1162,17 @@ GROUP_PINNED_STEPS = {
 	# Moved from group 3 to group 1 in #8072, to group 0 in #8091, and to
 	# group 4 in #8118.
 	"Unblock judge, scan and orphan fix-up close tests (replace-claude-sessions Phase 7)": 4,
-	"Isolated agent container tests (codex_isolated_exec.sh)": 2,
+	# Moved from group 2 to group 3 in #10320.
+	"Isolated agent container tests (codex_isolated_exec.sh)": 3,
 	"Prebuilt sandbox image tests": 2,
 	"Review sandbox image build retry tests": 2,
 	# Moved from group 0 to group 1 in #8080, and to group 3 in #8396.
 	"Orchestrate poll single-file module tests": 3,
 	# "Validation self-test unit tests" (group 3 since #8394) left the matrix
-	# for static-checks in #8472.
+	# for static-checks in #8472; back to the matrix in #10301, first group 4,
+	# then group 0 after orchestrate-poll (4) was cancelled in final CI run
+	# 46222327593.
+	"Validation self-test unit tests": 0,
 	# Moved from tests-release-and-log-analysis in #8759.
 	"Review autofix review-pipeline plumbing contract test": 1,
 	# "Review synthesize-smoke contract test" (group 0 since #8759) and
@@ -1162,13 +1189,51 @@ GROUP_PINNED_STEPS = {
 	# group 4 in #9037.
 	"Validation harness sandbox tests": 4,
 	# Moved from tests-release-and-log-analysis in #9450.
-	"Check-failure triage workflow security tests": 0,
-	# Moved from tests-hooks-and-orchestrator in #9391.
-	"Pre-push affected-test gate tests": 3,
+	# Moved from group 0 to group 2 in #10261.
+	# Moved from group 2 to group 1 in #10320.
+	"Check-failure triage workflow security tests": 1,
+	# "Pre-push affected-test gate tests" (moved from
+	# tests-hooks-and-orchestrator to group 3 in #9391, and from group 3 to
+	# group 0 in #9639) left the matrix for tests-hooks-and-orchestrator in
+	# #9895; see MOVED_POLL_GROUP_ZERO_9895_STEPS.
+	# Moved from tests-release-and-log-analysis in #9966.
+	"Judge Semble prefetch contract test": 1,
+	# Moved from tests-release-and-log-analysis in #9966.
+	"Regression tests wired by the CI wiring guard (part 1)": 1,
+	# Moved from tests-hooks-and-orchestrator in #9496.
+	# Moved from group 0 to group 2 in #10261.
+	"Merge-train and gh_helpers rate-limit tests (CLAUDE.md §15)": 2,
+	# Moved from tests-hooks-and-orchestrator in #9496.
+	"Review Semble contract test": 1,
+	# Moved from tests-hooks-and-orchestrator in #9496.
+	"Clarify sandbox base image pre-seed tests (#6985)": 1,
+	# Moved from tests-promote-stall-and-review in #10248.
+	"Review autofix step-script contract and workflow file size guard tests": 3,
+	# Moved from tests-promote-stall-and-review in #10248.
+	"Review autofix retired Claude-fixer hand-off and validate target_ref contract tests": 3,
+	# Moved from tests-promote-stall-and-review in #10248.
+	"Standalone clarify auto-decide tests (port P3)": 3,
+	# Moved from tests-heal-plan-and-validation in #10200.
+	"Tracking issue comment cap tests": 2,
+	# Moved from tests-heal-plan-and-validation in #10200.
+	"Workflow log analysis contract tests": 2,
+	# Moved from tests-heal-plan-and-validation in #10200.
+	"Review conflict-resolve sandbox-only tests": 3,
+	# Moved from tests-heal-plan-and-validation in #10200.
+	"Review conflict-resolve retry-prelude rendering contract test": 3,
+	# Moved from tests-heal-plan-and-validation in #10200.
+	"Review-blocked judge security-pass helper tests": 3,
+	# Moved from tests-release-and-log-analysis in #10182.
+	"Orchestrate lib unit tests": 3,
+	# Moved from tests-release-and-log-analysis in #10182.
+	# Moved from group 0 to group 2 in #10261.
+	"Implement post-Codex recovery unit tests": 2,
 }
 # The only steps pinned to the last matrix group (#8118; #8772's step moved
 # on to group 0 in #8980; #9037 moved the Claude engine judges and validation
-# harness sandbox steps in from group 3).
+# harness sandbox steps in from group 3; #10301 pinned the validation
+# self-test step here first, then moved it on to group 0 when
+# orchestrate-poll (4) was cancelled in final CI run 46222327593).
 LAST_GROUP_PINNED_STEPS = (
 	"Unblock judge, scan and orphan fix-up close tests (replace-claude-sessions Phase 7)",
 	"Orchestrator judges on the Claude engine tests (Phase 5c)",
@@ -1216,7 +1281,9 @@ class PollGroupPinnedStepsTest(unittest.TestCase):
 
 		#8772 moved the CI wiring guard part 2 step into it as well, and #8980
 		moved that step on to group 0. #9037 moved the Claude engine judges
-		and validation harness sandbox steps in from group 3.
+		and validation harness sandbox steps in from group 3. #10301 put the
+		validation self-test step here first, then in group 0, because
+		orchestrate-poll (4) was cancelled with it (final CI run 46222327593).
 
 		A later move into group 4 must update LAST_GROUP_PINNED_STEPS on purpose.
 		"""
@@ -1460,7 +1527,9 @@ class UnblockStepShardingContractTest(unittest.TestCase):
 
 
 WIRING_PART1_STEP_NAME = "Regression tests wired by the CI wiring guard (part 1)"
-WIRING_PART1_JOB_ID = "tests-promote-stall-and-review"
+# Issue #9363 moved the step on to tests-release-and-log-analysis.
+# Issue #9966 moved the step on to orchestrate-poll group 1.
+WIRING_PART1_JOB_ID = "orchestrate-poll"
 WIRING_PART1_MODULES = (
 	"tests/test_ai_memory_cli.py",
 	"tests/test_branch_rebuild.py",
@@ -1575,7 +1644,10 @@ class WiringGuardPartOneShardingContractTest(unittest.TestCase):
 	#8150 did. Every listed module must collect at least one test, every
 	test must run exactly once, and a shard that fails or records no exit
 	code must fail the step. Issue #9018 moved the step, unchanged, to
-	tests-promote-stall-and-review.
+	tests-promote-stall-and-review. Issue #9363 moved it, unchanged, to
+	tests-release-and-log-analysis. Issue #9966 moved it to orchestrate-poll,
+	where its only change is the `strategy.job-index == 1` guard that keeps
+	it in one matrix group.
 	"""
 
 	def setUp(self) -> None:
@@ -1594,7 +1666,8 @@ class WiringGuardPartOneShardingContractTest(unittest.TestCase):
 			if step.get("name") == WIRING_PART1_STEP_NAME
 		]
 		self.assertEqual(owners, [WIRING_PART1_JOB_ID])
-		self.assertNotIn("if", self.step)
+		# Since #9966 the step runs in one orchestrate-poll matrix group.
+		self.assertEqual(self.step.get("if"), "strategy.job-index == 1")
 		self.assertIn("wg1_shards=4", self.run)
 
 	def test_module_array_matches_the_constant_and_files_exist(self) -> None:
@@ -1861,8 +1934,9 @@ MOVED_HOOKS_JOB_STEPS = {
 	# unchanged, to tests-promote-stall-and-review. Issue #8771 moved
 	# "Orchestrate lib unit tests" on to tests-heal-plan-and-validation.
 	# Issue #8993 moved it on to tests-release-and-log-analysis.
+	# Issue #10182 moved it on to orchestrate-poll group 3.
 	"Orchestrate lib unit tests": (
-		"tests-release-and-log-analysis",
+		POLL_JOB_ID,
 		(
 			"tests/test_orchestrate_lib.py",
 			"tests/test_task_state.py",
@@ -1874,8 +1948,10 @@ MOVED_HOOKS_JOB_STEPS = {
 			"tests/test_orchestrator_concurrency_caps.py",
 		),
 	),
+	# Issue #9363 moved it on from tests-promote-stall-and-review.
+	# Issue #9966 moved it on to orchestrate-poll group 1.
 	"Judge Semble prefetch contract test": (
-		"tests-promote-stall-and-review",
+		"orchestrate-poll",
 		(
 			"tests/test_judge_semble_prefetch_contract.py",
 			"tests/test_implement_semble_contract.py",
@@ -1893,8 +1969,9 @@ MOVED_HOOKS_JOB_STEPS = {
 			"tests/test_smoke_alert_silencing_contract.py",
 		),
 	),
+	# Issue #10248 moved it on to orchestrate-poll group 3.
 	"Standalone clarify auto-decide tests (port P3)": (
-		"tests-promote-stall-and-review",
+		"orchestrate-poll",
 		(
 			"tests/test_auto_decisions.py",
 			"tests/test_clarify_respond_standalone.py",
@@ -1933,7 +2010,12 @@ class MovedHooksJobStepsContractTest(unittest.TestCase):
 		for name in MOVED_HOOKS_JOB_STEPS:
 			with self.subTest(step=name):
 				for _owner, step in self.owning_steps(name):
-					self.assertNotIn("if", step)
+					# A step moved on into the orchestrate-poll matrix (#9966) keeps
+					# its single group guard; every other step stays unguarded.
+					if name in GROUP_PINNED_STEPS:
+						self.assertEqual(step.get("if"), f"strategy.job-index == {GROUP_PINNED_STEPS[name]}")
+					else:
+						self.assertNotIn("if", step)
 
 	def test_moved_step_modules_exist_and_are_named(self) -> None:
 		for name, (_job_id, paths) in MOVED_HOOKS_JOB_STEPS.items():
@@ -1969,16 +2051,21 @@ class MovedHooksJobStepsContractTest(unittest.TestCase):
 				self.assertNotIn(name, source_names)
 
 	def test_group_two_steps_are_registered_as_group_pinned(self) -> None:
+		# #10320 moved the isolated agent container step on to group 3; the
+		# other two steps stay in group 2.
 		for name in MOVED_HOOKS_GROUP_TWO_STEPS:
+			expected_group = MOVED_POLL_GROUP_TWO_10320_STEPS.get(name, (2, ()))[0]
 			with self.subTest(step=name):
-				self.assertEqual(GROUP_PINNED_STEPS.get(name), 2)
+				self.assertEqual(GROUP_PINNED_STEPS.get(name), expected_group)
 
 
 # Steps moved out of tests-release-and-log-analysis, which took 15m01s of its
 # 20 minutes (run 40368173231, budget-watch issue #8208): step name -> module
-# paths its body names.
+# paths its body names. #8208 moved them to tests-heal-plan-and-validation; #9420
+# moved them on to tests-hooks-and-orchestrator, so "HEAL" in the constant names
+# below records where they first went, not where they run now.
 RELEASE_TO_HEAL_SOURCE_JOB_ID = "tests-release-and-log-analysis"
-RELEASE_TO_HEAL_TARGET_JOB_ID = "tests-heal-plan-and-validation"
+RELEASE_TO_HEAL_TARGET_JOB_ID = "tests-hooks-and-orchestrator"
 RELEASE_TO_HEAL_SETUP_STEP = "Install Python CI dependencies"
 MOVED_RELEASE_TO_HEAL_STEPS = {
 	"Mark-stable release-tag refspec contract test": (
@@ -1996,7 +2083,11 @@ MOVED_RELEASE_TO_HEAL_STEPS = {
 
 
 class MovedReleaseToHealStepsContractTest(unittest.TestCase):
-	"""The steps moved out of tests-release-and-log-analysis run once, in one job (#8208)."""
+	"""The steps moved out of tests-release-and-log-analysis run once, in one job (#8208).
+
+	They moved on from tests-heal-plan-and-validation to tests-hooks-and-orchestrator
+	in #9420; the test method names are kept.
+	"""
 
 	def jobs(self) -> dict:
 		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
@@ -2128,11 +2219,8 @@ RELEASE_LOG_TO_HEAL_SOURCE_JOB_ID = "tests-release-and-log-analysis"
 RELEASE_LOG_TO_HEAL_TARGET_JOB_ID = "tests-heal-plan-and-validation"
 RELEASE_LOG_TO_HEAL_SETUP_STEP = "Install Python CI dependencies"
 MOVED_RELEASE_LOG_TO_HEAL_STEPS = {
-	"Workflow log analysis contract tests": (
-		"tests/test_workflow_retro.py",
-		"tests/test_workflow_log_analysis_failure_contract.py",
-		"tests/test_stage_workflow_log_bundle.py",
-	),
+	# "Workflow log analysis contract tests" moved on to orchestrate-poll
+	# group 2 in #10200; see MOVED_HEAL_10200_STEPS.
 	"Semantic cache unit tests": (
 		"tests/test_semantic_cache.py",
 	),
@@ -2182,7 +2270,9 @@ class MovedReleaseLogStepsToHealContractTest(unittest.TestCase):
 	def test_moved_steps_left_the_source_job(self) -> None:
 		source_names = {step.get("name") for step in self.jobs()[RELEASE_LOG_TO_HEAL_SOURCE_JOB_ID]["steps"]}
 		# Issue #9018 moved the Node pair back to this class's source job, so
-		# only the two steps that stay in the heal job are checked here.
+		# only the steps that stayed in the heal job are checked here (two
+		# then). Issue #10200 moved the workflow log analysis step on to
+		# orchestrate-poll, so only the semantic cache step is left here.
 		for name in MOVED_RELEASE_LOG_TO_HEAL_STEPS:
 			with self.subTest(step=name):
 				self.assertNotIn(name, source_names)
@@ -2391,14 +2481,16 @@ class MovedPromote8466StepsContractTest(unittest.TestCase):
 # subprocess counts; the run's step timings were not readable. The two steps
 # first went to different jobs; issue #8993 moved "Orchestrate lib unit tests"
 # on to tests-release-and-log-analysis, so both ran in that job until issue
-# #9450 moved the triage step on to orchestrate-poll group 0. The two steps no
-# longer share a job.
+# #9450 moved the triage step on to orchestrate-poll group 0. Issue #10182
+# moved "Orchestrate lib unit tests" on to orchestrate-poll group 3, so both
+# steps run in the poll matrix again, in different groups.
 PROMOTE_8771_SOURCE_JOB_ID = "tests-promote-stall-and-review"
 PROMOTE_8771_SETUP_STEP = "Install Python CI dependencies"
 MOVED_PROMOTE_8771_STEPS = {
 	# Issue #8993 moved it on from tests-heal-plan-and-validation.
+	# Issue #10182 moved it on to orchestrate-poll group 3.
 	"Orchestrate lib unit tests": (
-		"tests-release-and-log-analysis",
+		POLL_JOB_ID,
 		(
 			"tests/test_orchestrate_lib.py",
 			"tests/test_orchestrate_initial_state_v2.py",
@@ -2411,7 +2503,8 @@ MOVED_PROMOTE_8771_STEPS = {
 			"tests/test_orchestrator_concurrency_caps.py",
 		),
 	),
-	# Issue #9450 moved it on to orchestrate-poll group 0.
+	# Issue #9450 moved it on to orchestrate-poll group 0; #10261 to group 2;
+	# #10320 to group 1.
 	"Check-failure triage workflow security tests": (
 		POLL_JOB_ID,
 		(
@@ -2442,8 +2535,9 @@ class MovedPromote8771StepsContractTest(unittest.TestCase):
 				self.assertEqual([owner for owner, _step in self.owning_steps(name)], [job_id])
 
 	def test_each_step_has_no_matrix_guard(self) -> None:
-		# Since #9450 the triage step runs in the orchestrate-poll matrix;
-		# without its group guard it would run once per group.
+		# Since #9450 the triage step, and since #10182 the orchestrate lib
+		# step, run in the orchestrate-poll matrix; without its group guard
+		# such a step would run once per group.
 		for name in MOVED_PROMOTE_8771_STEPS:
 			with self.subTest(step=name):
 				for _owner, step in self.owning_steps(name):
@@ -2478,18 +2572,387 @@ class MovedPromote8771StepsContractTest(unittest.TestCase):
 				self.assertLess(names.index(PROMOTE_8771_SETUP_STEP), names.index(name))
 
 
+# Steps moved out of tests-promote-stall-and-review, which took 21m25s of its
+# 20 minutes (run 43138350536, budget-watch issue #9363): step name -> (target
+# job id, module paths its body names). The run's step timings were not
+# readable; the pick is an estimate from test and subprocess counts. The steps
+# go to two jobs so that no single job takes all of them. The wiring guard
+# part 1 modules are pinned by WIRING_PART1_MODULES and the Judge Semble
+# modules by MOVED_HOOKS_JOB_STEPS.
+PROMOTE_9363_SOURCE_JOB_ID = "tests-promote-stall-and-review"
+PROMOTE_9363_SETUP_STEP = "Install Python CI dependencies"
+MOVED_PROMOTE_9363_STEPS = {
+	# Issue #9966 moved these two on to orchestrate-poll group 1.
+	WIRING_PART1_STEP_NAME: ("orchestrate-poll", ()),
+	"Judge Semble prefetch contract test": ("orchestrate-poll", ()),
+	# Issue #10200 moved these three on to orchestrate-poll group 3.
+	"Review conflict-resolve sandbox-only tests": (
+		"orchestrate-poll",
+		("tests/test_review_conflict_resolve_sandbox_only.py",),
+	),
+	"Review conflict-resolve retry-prelude rendering contract test": (
+		"orchestrate-poll",
+		("tests/test_review_conflict_resolve_retry_prelude_render.py",),
+	),
+	"Review-blocked judge security-pass helper tests": (
+		"orchestrate-poll",
+		(
+			"tests/test_review_rb_judge_security_pass.py",
+			"tests/test_review_rb_judge_head_binding.py",
+			"tests/test_review_enable_auto_merge_cdpath.py",
+			"tests/test_review_rb_judge_draft_skip.py",
+			"tests/test_rb_judge_incomplete_comment_context.py",
+		),
+	),
+}
+
+
+class MovedPromote9363StepsContractTest(unittest.TestCase):
+	"""The steps moved out of tests-promote-stall-and-review run once, in their target jobs (#9363)."""
+
+	def jobs(self) -> dict:
+		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+
+	def owning_steps(self, name: str) -> list[tuple[str, dict]]:
+		return [
+			(job_id, step)
+			for job_id, job in self.jobs().items()
+			for step in job.get("steps", [])
+			if step.get("name") == name
+		]
+
+	def test_each_step_is_owned_only_by_its_target_job(self) -> None:
+		for name, (job_id, _modules) in MOVED_PROMOTE_9363_STEPS.items():
+			with self.subTest(step=name):
+				self.assertEqual([owner for owner, _step in self.owning_steps(name)], [job_id])
+
+	def test_each_step_has_no_matrix_guard(self) -> None:
+		for name in MOVED_PROMOTE_9363_STEPS:
+			with self.subTest(step=name):
+				for _owner, step in self.owning_steps(name):
+					# A step moved on into the orchestrate-poll matrix (#9966) keeps
+					# its single group guard; every other step stays unguarded.
+					if name in GROUP_PINNED_STEPS:
+						self.assertEqual(step.get("if"), f"strategy.job-index == {GROUP_PINNED_STEPS[name]}")
+					else:
+						self.assertNotIn("if", step)
+
+	def test_each_step_still_names_its_modules(self) -> None:
+		for name, (_job_id, modules) in MOVED_PROMOTE_9363_STEPS.items():
+			steps = self.owning_steps(name)
+			self.assertEqual(len(steps), 1, name)
+			for module in modules:
+				with self.subTest(step=name, module=module):
+					self.assertTrue((REPO_ROOT / module).is_file(), module)
+					self.assertIn(module, steps[0][1]["run"])
+
+	def test_moved_steps_left_the_source_job(self) -> None:
+		source_names = {step.get("name") for step in self.jobs()[PROMOTE_9363_SOURCE_JOB_ID]["steps"]}
+		for name in MOVED_PROMOTE_9363_STEPS:
+			with self.subTest(step=name):
+				self.assertNotIn(name, source_names)
+
+	def test_moved_steps_run_after_the_target_job_setup(self) -> None:
+		for name, (job_id, _modules) in MOVED_PROMOTE_9363_STEPS.items():
+			names = [step.get("name") for step in self.jobs()[job_id]["steps"]]
+			with self.subTest(step=name):
+				self.assertIn(PROMOTE_9363_SETUP_STEP, names, job_id)
+				self.assertIn(name, names)
+				self.assertLess(names.index(PROMOTE_9363_SETUP_STEP), names.index(name))
+
+	def test_no_target_is_the_source_job(self) -> None:
+		for name, (job_id, _modules) in MOVED_PROMOTE_9363_STEPS.items():
+			with self.subTest(step=name):
+				self.assertNotEqual(job_id, PROMOTE_9363_SOURCE_JOB_ID)
+
+
+# Steps moved out of tests-release-and-log-analysis, which took 19m01s of its
+# 20 minutes (run 45035315687, budget-watch issue #9966): step name -> module
+# paths its body names. The run's step timings were not readable; the pick is
+# an estimate from test and subprocess counts; both steps were already in the
+# job when it measured 15m19s (run 43352637124), so the cause of the rise to
+# 19m01s is not identified. Both go to orchestrate-poll group 1, the job with
+# the only 30-minute budget. The wiring guard part 1 modules are pinned by
+# WIRING_PART1_MODULES.
+RELEASE_9966_SOURCE_JOB_ID = "tests-release-and-log-analysis"
+RELEASE_9966_TARGET_GROUP = 1
+RELEASE_9966_SETUP_STEP = "Install Python CI dependencies"
+MOVED_RELEASE_9966_STEPS = {
+	WIRING_PART1_STEP_NAME: (),
+	"Judge Semble prefetch contract test": (
+		"tests/test_judge_semble_prefetch_contract.py",
+		"tests/test_implement_semble_contract.py",
+		"tests/test_record_id_format_contract.py",
+		"tests/test_clarify_informal_detect.py",
+		"tests/test_repo_root_helper.py",
+		"tests/test_generate_resource_id.py",
+		"tests/test_update_repo_tree.py",
+		"tests/test_validate_semble_contract.py",
+		"tests/test_mcp_handshake_probe.py",
+		"tests/test_setup_serena_toml.py",
+		"tests/test_serena_stats_emit.py",
+		"tests/test_validate_process_template_mode.py",
+		"tests/test_semble_workflow_parity_contract.py",
+		"tests/test_smoke_alert_silencing_contract.py",
+	),
+}
+
+
+class MovedRelease9966StepsContractTest(unittest.TestCase):
+	"""The steps moved out of tests-release-and-log-analysis run once, in orchestrate-poll (1) (#9966)."""
+
+	def jobs(self) -> dict:
+		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+
+	def owning_steps(self, name: str) -> list[tuple[str, dict]]:
+		return [
+			(job_id, step)
+			for job_id, job in self.jobs().items()
+			for step in job.get("steps", [])
+			if step.get("name") == name
+		]
+
+	def test_each_step_is_owned_only_by_the_poll_job(self) -> None:
+		for name in MOVED_RELEASE_9966_STEPS:
+			with self.subTest(step=name):
+				self.assertEqual([owner for owner, _step in self.owning_steps(name)], [POLL_JOB_ID])
+
+	def test_each_step_is_guarded_to_its_group(self) -> None:
+		for name in MOVED_RELEASE_9966_STEPS:
+			with self.subTest(step=name):
+				self.assertEqual(GROUP_PINNED_STEPS.get(name), RELEASE_9966_TARGET_GROUP)
+				for _owner, step in self.owning_steps(name):
+					self.assertEqual(step.get("if"), f"strategy.job-index == {RELEASE_9966_TARGET_GROUP}")
+
+	def test_each_step_still_names_its_modules(self) -> None:
+		for name, modules in MOVED_RELEASE_9966_STEPS.items():
+			steps = self.owning_steps(name)
+			self.assertEqual(len(steps), 1, name)
+			for module in modules:
+				with self.subTest(step=name, module=module):
+					self.assertTrue((REPO_ROOT / module).is_file(), module)
+					self.assertIn(module, steps[0][1]["run"])
+
+	def test_moved_steps_left_the_source_job(self) -> None:
+		source_names = {step.get("name") for step in self.jobs()[RELEASE_9966_SOURCE_JOB_ID]["steps"]}
+		for name in MOVED_RELEASE_9966_STEPS:
+			with self.subTest(step=name):
+				self.assertNotIn(name, source_names)
+
+	def test_moved_steps_run_after_the_poll_job_setup(self) -> None:
+		names = [step.get("name") for step in self.jobs()[POLL_JOB_ID]["steps"]]
+		for name in MOVED_RELEASE_9966_STEPS:
+			with self.subTest(step=name):
+				self.assertIn(RELEASE_9966_SETUP_STEP, names)
+				self.assertIn(name, names)
+				self.assertLess(names.index(RELEASE_9966_SETUP_STEP), names.index(name))
+
+
+# Steps moved out of tests-promote-stall-and-review, which took 15m57s of its
+# 20 minutes (run 46098026068, budget-watch issue #10248): step name -> module
+# paths its body names. The run's step timings were not readable (statuses
+# only); the pick is an estimate from test and subprocess counts (about 207
+# tests and about 173 subprocess or bash call sites together), not a
+# measurement. All three go to orchestrate-poll group 3: the poll job has the
+# only 30-minute budget, group 3 pinned only the single-file module step and
+# #10182's "Orchestrate lib unit tests" when this was planned (its headroom is
+# unmeasured), and group 1 already took #9966's steps. #10200 later also moved
+# three steps to group 3, so the merged group carries 8 guarded steps, more
+# than any other group, and #10320 moved the isolated agent container step
+# there too (9 guarded steps); its combined time is unmeasured. The sharded "Promote cycle and
+# blocked-verdict unit tests" step stays in the source job.
+PROMOTE_10248_SOURCE_JOB_ID = "tests-promote-stall-and-review"
+PROMOTE_10248_TARGET_GROUP = 3
+PROMOTE_10248_SETUP_STEP = "Install Python CI dependencies"
+MOVED_PROMOTE_10248_STEPS = {
+	"Review autofix step-script contract and workflow file size guard tests": (
+		"tests/test_review_autofix_step_scripts_contract.py",
+		"tests/test_workflow_file_size_limit.py",
+		"tests/test_implement_step_scripts_contract.py",
+		"tests/test_test_and_mark_stable_step_scripts_contract.py",
+	),
+	"Review autofix retired Claude-fixer hand-off and validate target_ref contract tests": (
+		"tests/test_review_autofix_claude_fixer_mode.py",
+		"tests/test_validate_target_ref_input.py",
+	),
+	"Standalone clarify auto-decide tests (port P3)": (
+		"tests/test_auto_decisions.py",
+		"tests/test_clarify_respond_standalone.py",
+		"tests/test_clarify_github_facts.py",
+		"tests/test_clarify_sandbox_base_image_preseed.py",
+	),
+}
+
+
+class MovedPromote10248StepsContractTest(unittest.TestCase):
+	"""The steps moved out of tests-promote-stall-and-review run once, in orchestrate-poll (3) (#10248)."""
+
+	def jobs(self) -> dict:
+		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+
+	def owning_steps(self, name: str) -> list[tuple[str, dict]]:
+		return [
+			(job_id, step)
+			for job_id, job in self.jobs().items()
+			for step in job.get("steps", [])
+			if step.get("name") == name
+		]
+
+	def test_each_step_is_owned_only_by_the_poll_job(self) -> None:
+		for name in MOVED_PROMOTE_10248_STEPS:
+			with self.subTest(step=name):
+				self.assertEqual([owner for owner, _step in self.owning_steps(name)], [POLL_JOB_ID])
+
+	def test_each_step_is_guarded_to_its_group(self) -> None:
+		# A guard naming a group the matrix does not run would skip the step silently.
+		self.assertLess(PROMOTE_10248_TARGET_GROUP, poll_group_count())
+		for name in MOVED_PROMOTE_10248_STEPS:
+			with self.subTest(step=name):
+				self.assertEqual(GROUP_PINNED_STEPS.get(name), PROMOTE_10248_TARGET_GROUP)
+				for _owner, step in self.owning_steps(name):
+					self.assertEqual(step.get("if"), f"strategy.job-index == {PROMOTE_10248_TARGET_GROUP}")
+
+	def test_each_step_still_names_its_modules(self) -> None:
+		for name, modules in MOVED_PROMOTE_10248_STEPS.items():
+			steps = self.owning_steps(name)
+			self.assertEqual(len(steps), 1, name)
+			for module in modules:
+				with self.subTest(step=name, module=module):
+					self.assertTrue((REPO_ROOT / module).is_file(), module)
+					self.assertIn(module, steps[0][1]["run"])
+
+	def test_moved_steps_left_the_source_job(self) -> None:
+		source_names = {step.get("name") for step in self.jobs()[PROMOTE_10248_SOURCE_JOB_ID]["steps"]}
+		for name in MOVED_PROMOTE_10248_STEPS:
+			with self.subTest(step=name):
+				self.assertNotIn(name, source_names)
+
+	def test_moved_steps_run_after_the_poll_job_setup(self) -> None:
+		names = [step.get("name") for step in self.jobs()[POLL_JOB_ID]["steps"]]
+		for name in MOVED_PROMOTE_10248_STEPS:
+			with self.subTest(step=name):
+				self.assertIn(PROMOTE_10248_SETUP_STEP, names)
+				self.assertIn(name, names)
+				self.assertLess(names.index(PROMOTE_10248_SETUP_STEP), names.index(name))
+
+
+# Steps moved out of tests-release-and-log-analysis, which took 18m23s of its
+# 20 minutes (run 45766722607, budget-watch issue #10182, re-issued from
+# #10162): step name -> (orchestrate-poll group, module paths its body names).
+# The run's step timings were not readable; the pick is an estimate from test
+# and subprocess counts: the two heaviest steps of that job that run their
+# tests one after another and can move whole. They go to two different groups
+# of the job with the only 30-minute budget; neither is the last group, whose
+# steps LAST_GROUP_PINNED_STEPS locks. #10261 moved the post-Codex recovery
+# step on from group 0 to group 2, so RELEASE_10182_GROUP_ZERO_STEPS is empty.
+RELEASE_10182_SOURCE_JOB_ID = "tests-release-and-log-analysis"
+RELEASE_10182_SETUP_STEP = "Install Python CI dependencies"
+MOVED_RELEASE_10182_STEPS = {
+	"Orchestrate lib unit tests": (
+		3,
+		(
+			"tests/test_orchestrate_lib.py",
+			"tests/test_orchestrate_initial_state_v2.py",
+			"tests/test_orchestrate_state_v2_compression.py",
+			"tests/test_task_state.py",
+			"tests/test_task_state_unblock.py",
+			"tests/test_blocker_check.py",
+			"tests/test_codex_stall_guard_poller.py",
+			"tests/test_orchestrate_force_tick.py",
+			"tests/test_orchestrate_poll_follow_up.py",
+			"tests/test_orchestrator_concurrency_caps.py",
+		),
+	),
+	"Implement post-Codex recovery unit tests": (
+		2,
+		("tests/test_implement_post_codex_recovery.py",),
+	),
+}
+RELEASE_10182_GROUP_ZERO_STEPS = tuple(
+	name for name, (group, _modules) in MOVED_RELEASE_10182_STEPS.items() if group == 0
+)
+
+
+class MovedRelease10182StepsContractTest(unittest.TestCase):
+	"""The steps moved out of tests-release-and-log-analysis run once, in one orchestrate-poll group (#10182)."""
+
+	def jobs(self) -> dict:
+		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+
+	def owning_steps(self, name: str) -> list[tuple[str, dict]]:
+		return [
+			(job_id, step)
+			for job_id, job in self.jobs().items()
+			for step in job.get("steps", [])
+			if step.get("name") == name
+		]
+
+	def test_each_step_is_owned_only_by_the_poll_job(self) -> None:
+		for name in MOVED_RELEASE_10182_STEPS:
+			with self.subTest(step=name):
+				self.assertEqual([owner for owner, _step in self.owning_steps(name)], [POLL_JOB_ID])
+
+	def test_each_step_is_guarded_to_its_group(self) -> None:
+		last_group = poll_group_count() - 1
+		for name, (group, _modules) in MOVED_RELEASE_10182_STEPS.items():
+			with self.subTest(step=name):
+				self.assertEqual(GROUP_PINNED_STEPS.get(name), group)
+				self.assertLess(group, poll_group_count(), "guard names a group the matrix does not run")
+				if group == last_group:
+					self.assertIn(name, LAST_GROUP_PINNED_STEPS)
+				for _owner, step in self.owning_steps(name):
+					self.assertEqual(step.get("if"), f"strategy.job-index == {group}")
+
+	def test_the_steps_go_to_different_groups(self) -> None:
+		groups = [group for group, _modules in MOVED_RELEASE_10182_STEPS.values()]
+		self.assertEqual(len(groups), len(set(groups)))
+
+	def test_each_step_still_names_its_modules(self) -> None:
+		for name, (_group, modules) in MOVED_RELEASE_10182_STEPS.items():
+			steps = self.owning_steps(name)
+			self.assertEqual(len(steps), 1, name)
+			for module in modules:
+				with self.subTest(step=name, module=module):
+					self.assertTrue((REPO_ROOT / module).is_file(), module)
+					self.assertIn(module, steps[0][1]["run"])
+
+	def test_each_module_runs_once_in_ci(self) -> None:
+		# A module left behind in the release job would run twice per CI run.
+		text = CI_WF.read_text(encoding="utf-8")
+		for name, (_group, modules) in MOVED_RELEASE_10182_STEPS.items():
+			for module in modules:
+				with self.subTest(step=name, module=module):
+					self.assertEqual(len(re.findall(rf"\b{re.escape(module)}\b", text)), 1, module)
+
+	def test_moved_steps_left_the_source_job(self) -> None:
+		source_names = {step.get("name") for step in self.jobs()[RELEASE_10182_SOURCE_JOB_ID]["steps"]}
+		for name in MOVED_RELEASE_10182_STEPS:
+			with self.subTest(step=name):
+				self.assertNotIn(name, source_names)
+
+	def test_moved_steps_run_after_the_poll_job_setup(self) -> None:
+		names = [step.get("name") for step in self.jobs()[POLL_JOB_ID]["steps"]]
+		for name in MOVED_RELEASE_10182_STEPS:
+			with self.subTest(step=name):
+				self.assertIn(RELEASE_10182_SETUP_STEP, names)
+				self.assertIn(name, names)
+				self.assertLess(names.index(RELEASE_10182_SETUP_STEP), names.index(name))
+
+
 # Steps moved out of tests-heal-plan-and-validation, which took 16m08s of its
 # 20 minutes (run 42373283876, budget-watch issue #8993): step name -> (target
 # job id, module paths its body names). The run's step timings were not
 # readable; the pick is the heal job's slowest unsplit steps in the planning
 # sandbox, an estimate. #8993 split them across two jobs so that no single job
 # took all of them; #9078 moved the two in tests-hooks-and-orchestrator on, so
-# all three now run in tests-release-and-log-analysis.
+# all three ran in tests-release-and-log-analysis until #10182 moved
+# "Orchestrate lib unit tests" on to orchestrate-poll group 3.
 HEAL_8993_SOURCE_JOB_ID = "tests-heal-plan-and-validation"
 HEAL_8993_SETUP_STEP = "Install Python CI dependencies"
 MOVED_HEAL_8993_STEPS = {
+	# Issue #10182 moved it on to orchestrate-poll group 3.
 	"Orchestrate lib unit tests": (
-		"tests-release-and-log-analysis",
+		POLL_JOB_ID,
 		(
 			"tests/test_orchestrate_lib.py",
 			"tests/test_orchestrate_initial_state_v2.py",
@@ -2538,10 +3001,17 @@ class MovedHeal8993StepsContractTest(unittest.TestCase):
 				self.assertEqual([owner for owner, _step in self.owning_steps(name)], [job_id])
 
 	def test_each_step_has_no_matrix_guard(self) -> None:
+		# Since #10182 the orchestrate lib step runs in the orchestrate-poll
+		# matrix; without its group guard it would run once per group.
 		for name in MOVED_HEAL_8993_STEPS:
 			with self.subTest(step=name):
 				for _owner, step in self.owning_steps(name):
-					self.assertNotIn("if", step)
+					if name in GROUP_PINNED_STEPS:
+						group = GROUP_PINNED_STEPS[name]
+						self.assertLess(group, poll_group_count())
+						self.assertEqual(step.get("if"), f"strategy.job-index == {group}")
+					else:
+						self.assertNotIn("if", step)
 
 	def test_each_step_still_names_its_modules(self) -> None:
 		for name, (_job_id, modules) in MOVED_HEAL_8993_STEPS.items():
@@ -2576,12 +3046,15 @@ class MovedHeal8993StepsContractTest(unittest.TestCase):
 # 20 minutes (run 42413379208, budget-watch issue #9018): step name -> (target
 # job id, paths its body names). The run's step timings were not readable; the
 # pick is the heal job's heaviest steps that can move, an estimate. The wiring
-# guard part 1 modules are pinned by WIRING_PART1_MODULES. The steps go to two
-# jobs so that no single job takes both moves.
+# guard part 1 modules are pinned by WIRING_PART1_MODULES. The steps went to two
+# jobs so that no single job took both moves; issue #9363 later moved part 1
+# on to the Node pair's job.
 HEAL_9018_SOURCE_JOB_ID = "tests-heal-plan-and-validation"
 HEAL_9018_SETUP_STEP = "Install Python CI dependencies"
 MOVED_HEAL_9018_STEPS = {
-	WIRING_PART1_STEP_NAME: ("tests-promote-stall-and-review", ()),
+	# Issue #9363 moved it on from tests-promote-stall-and-review.
+	# Issue #9966 moved it on to orchestrate-poll group 1.
+	WIRING_PART1_STEP_NAME: ("orchestrate-poll", ()),
 	HOOKS_NODE_SETUP_STEP: ("tests-release-and-log-analysis", ()),
 	HOOKS_VITEST_STEP: ("tests-release-and-log-analysis", ("tools/claude-pool-broker",)),
 }
@@ -2610,7 +3083,12 @@ class MovedHeal9018StepsContractTest(unittest.TestCase):
 		for name in MOVED_HEAL_9018_STEPS:
 			with self.subTest(step=name):
 				for _owner, step in self.owning_steps(name):
-					self.assertNotIn("if", step)
+					# A step moved on into the orchestrate-poll matrix (#9966) keeps
+					# its single group guard; every other step stays unguarded.
+					if name in GROUP_PINNED_STEPS:
+						self.assertEqual(step.get("if"), f"strategy.job-index == {GROUP_PINNED_STEPS[name]}")
+					else:
+						self.assertNotIn("if", step)
 
 	def test_named_directories_exist(self) -> None:
 		for name, (_job_id, paths) in MOVED_HEAL_9018_STEPS.items():
@@ -2637,8 +3115,14 @@ class MovedHeal9018StepsContractTest(unittest.TestCase):
 			with self.subTest(step=name):
 				self.assertNotEqual(job_id, HEAL_9018_SOURCE_JOB_ID)
 
-	def test_steps_go_to_two_jobs(self) -> None:
-		self.assertGreater(len({job_id for job_id, _paths in MOVED_HEAL_9018_STEPS.values()}), 1)
+	def test_part1_target_agrees_with_the_9363_move(self) -> None:
+		# Issue #9018 sent these steps to two jobs. Issue #9363 moved wiring
+		# guard part 1 on to the Node pair's job, so the two-job check no
+		# longer holds; both registries must name the same target for it.
+		self.assertEqual(
+			MOVED_HEAL_9018_STEPS[WIRING_PART1_STEP_NAME][0],
+			MOVED_PROMOTE_9363_STEPS[WIRING_PART1_STEP_NAME][0],
+		)
 
 # Steps moved out of tests-release-and-log-analysis, which took 15m14s of its
 # 20 minutes (run 40750326439, budget-watch issue #8278): step name -> (new job
@@ -2808,9 +3292,11 @@ VALIDATION_SELFTEST_MODULES = (
 )
 # VALIDATION_SELFTEST_MODULES is kept as it is for
 # MovedPollGroupThree8472StepsContractTest. It lists 21 paths while the step
-# runs 23 commands: VALIDATION_SELFTEST_COMMANDS below (budget-watch issue
-# #9362) also covers tests/test_review_conflict_resolve_terminal_record.py
-# and tests/test_epochrealtime_ms_clock.py (#9252), which this tuple leaves out.
+# runs 25 commands: VALIDATION_SELFTEST_COMMANDS below (budget-watch issue
+# #9362) also covers tests/test_review_conflict_resolve_terminal_record.py,
+# tests/test_review_conflict_resolve_provenance.py (#9842),
+# tests/test_review_conflict_modify_delete.py (#9886) and
+# tests/test_epochrealtime_ms_clock.py (#9252), which this tuple leaves out.
 # The step's command table, (kind, path) in the original order: "py" runs
 # `python3 <path>` and "pytest" runs `python3 -m pytest -q -p no:cacheprovider
 # <path>`, as the sequential body did before #9362.
@@ -2832,6 +3318,8 @@ VALIDATION_SELFTEST_COMMANDS = (
 	("py", "tests/test_fingerprint_quarantine.py"),
 	("py", "tests/test_review_conflict_resolve_retry_state.py"),
 	("pytest", "tests/test_review_conflict_resolve_terminal_record.py"),
+	("pytest", "tests/test_review_conflict_resolve_provenance.py"),
+	("pytest", "tests/test_review_conflict_modify_delete.py"),
 	("pytest", "tests/test_epochrealtime_ms_clock.py"),
 	("pytest", "tests/test_touched_set_symlink_aware.py"),
 	("py", "tests/test_consumer_artifact_cleanup_preserves_tracked.py"),
@@ -2853,8 +3341,9 @@ STATIC_8394_SOURCE_JOB_ID = "static-checks"
 STATIC_8394_SETUP_STEP = "Install Python CI dependencies"
 MOVED_STATIC_8394_STEPS = {
 	# Issue #9078 moved it on to tests-release-and-log-analysis.
+	# Issue #10182 moved it on to orchestrate-poll group 0.
 	"Implement post-Codex recovery unit tests": (
-		"tests-release-and-log-analysis",
+		POLL_JOB_ID,
 		("tests/test_implement_post_codex_recovery.py",),
 	),
 	# "Validation self-test unit tests" moved on to orchestrate-poll (3), then
@@ -2967,21 +3456,34 @@ class MovedStatic8394StepsContractTest(unittest.TestCase):
 # steps (run 40954844196, #8394).
 POLL_GROUP_THREE_8472_SETUP_STEP = "Install Python CI dependencies"
 MOVED_POLL_GROUP_THREE_8472_STEPS = {
-	VALIDATION_SELFTEST_STEP: ("static-checks", VALIDATION_SELFTEST_MODULES),
+	# VALIDATION_SELFTEST_STEP ran in static-checks from #8472 until it moved
+	# on to orchestrate-poll (0) in #10301; see MOVED_STATIC_10301_STEPS.
+	# Empty on purpose: the class below keeps its per-step methods for
+	# history, and they check nothing while this is empty.
+	# MovedStatic10301StepsContractTest pins the step's location, including
+	# that it is no longer in static-checks; test_history_mapping_is_empty
+	# fails if a step is added here without its own live contract.
 }
 # Group 3's pinned steps once #8472 moved the step above out. #9037 then
 # moved the Claude engine judges and validation harness sandbox steps on to
 # group 4, so only the single-file module step stays. #9391 then pinned the
 # pre-push affected-test gate step (moved from tests-hooks-and-orchestrator)
-# to group 3.
+# to group 3, and #9639 moved that step on to group 0, so only the single-file
+# module step stays. #10182 then pinned "Orchestrate lib unit tests" (moved
+# from tests-release-and-log-analysis) to group 3. #10248 then pinned three
+# steps moved from tests-promote-stall-and-review to group 3
+# (MOVED_PROMOTE_10248_STEPS). #10320 then moved the isolated agent container
+# step from group 2 to group 3 (MOVED_POLL_GROUP_TWO_10320_STEPS).
 POLL_GROUP_THREE_8472_REMAINING_STEPS = {
 	SINGLE_FILE_MODULES_STEP,
-	"Pre-push affected-test gate tests",
+	*MOVED_PROMOTE_10248_STEPS,
+	"Orchestrate lib unit tests",
+	"Isolated agent container tests (codex_isolated_exec.sh)",
 }
 
 
 class MovedPollGroupThree8472StepsContractTest(unittest.TestCase):
-	"""The step moved out of orchestrate-poll (3) runs once, unguarded, in static-checks (#8472)."""
+	"""The step moved out of orchestrate-poll (3) ran once, unguarded, in static-checks (#8472) until #10301."""
 
 	def jobs(self) -> dict:
 		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
@@ -3031,16 +3533,28 @@ class MovedPollGroupThree8472StepsContractTest(unittest.TestCase):
 			with self.subTest(step=name):
 				self.assertNotIn(name, poll_names)
 
+	def test_history_mapping_is_empty(self) -> None:
+		# Since #10301 the per-step methods above are history only; the moved
+		# step's live contract is MovedStatic10301StepsContractTest.
+		self.assertEqual(MOVED_POLL_GROUP_THREE_8472_STEPS, {})
+		self.assertIn(VALIDATION_SELFTEST_STEP, MOVED_STATIC_10301_STEPS)
+
 	def test_group_three_pins_the_single_file_judges_and_harness_steps(self) -> None:
 		# Since #9037 the judges and harness steps run in group 4, so group 3
-		# pins the single-file module step and, since #9391, also the pre-push
-		# gate step (name kept for history).
+		# pins the single-file module step (name kept for history). The
+		# pre-push gate step #9391 pinned here moved on to group 0 in #9639.
+		# #10200 pinned three review steps from tests-heal-plan-and-validation
+		# to group 3; MovedHeal10200StepsContractTest pins those, so they are
+		# left out of this comparison.
 		guarded = {
 			step.get("name")
 			for step in load_poll_job()["steps"]
 			if str(step.get("if", "")) == "strategy.job-index == 3"
 		}
-		self.assertEqual(guarded, POLL_GROUP_THREE_8472_REMAINING_STEPS)
+		heal_10200_group_three = {
+			name for name, (group, _modules) in MOVED_HEAL_10200_STEPS.items() if group == 3
+		}
+		self.assertEqual(guarded - heal_10200_group_three, POLL_GROUP_THREE_8472_REMAINING_STEPS)
 
 
 class MovedHealToHooksStepsContractTest(unittest.TestCase):
@@ -3470,15 +3984,16 @@ MOVED_POLL_GROUP_TWO_8772_STEPS = {
 }
 # The body's first and last module, the module count and the sha256 below pin
 # the step's module set, which #9021's in-place sharding kept. #9056 added
-# tests/test_ci_actionlint_cache.py (53 -> 54 modules).
+# tests/test_ci_actionlint_cache.py (53 -> 54 modules). #9485 added
+# tests/test_sync_dependabot_exclusions.py (54 -> 55 modules).
 POLL_GROUP_TWO_8772_BOUNDARY_MODULES = (
 	"tests/test_ai_memory_sync_reference_files.py",
 	"tests/test_workflow_untrusted_input_contract.py",
 )
-POLL_GROUP_TWO_8772_MODULE_COUNT = 54
+POLL_GROUP_TWO_8772_MODULE_COUNT = 55
 # sha256 of the sorted, newline-joined module paths, so swapping an interior
 # module for another one is caught too.
-POLL_GROUP_TWO_8772_MODULE_SET_SHA256 = "7a3ed25f8f1aaca89c28d47d55b31abcfac8fe8fae5096a7796ae615e888dc80"
+POLL_GROUP_TWO_8772_MODULE_SET_SHA256 = "db4ba29afc92a8a0d4aa231c1d7222566427053b460b92addb52b79617e8119c"
 
 
 class MovedPollGroupTwo8772StepsContractTest(unittest.TestCase):
@@ -3866,13 +4381,16 @@ class MovedPollGroupThree9037StepsContractTest(unittest.TestCase):
 # minutes (run 42513195209, budget-watch issue #9078): step name -> (target job
 # id, module paths its body names). The run's step timings were not readable;
 # the pick is the hooks job's slowest unsplit steps in the planning sandbox, an
-# estimate. None needs Node or the prepared .claude/ live copies, so they run
-# at the end of tests-release-and-log-analysis without a guard.
+# estimate. None needs Node or the prepared .claude/ live copies, so they ran
+# at the end of tests-release-and-log-analysis without a guard. Issue #10182
+# moved "Implement post-Codex recovery unit tests" on to orchestrate-poll
+# group 0; the other two still run in tests-release-and-log-analysis.
 HOOKS_9078_SOURCE_JOB_ID = "tests-hooks-and-orchestrator"
 HOOKS_9078_SETUP_STEP = "Install Python CI dependencies"
 MOVED_HOOKS_9078_STEPS = {
+	# Issue #10182 moved it on to orchestrate-poll group 0.
 	"Implement post-Codex recovery unit tests": (
-		"tests-release-and-log-analysis",
+		POLL_JOB_ID,
 		("tests/test_implement_post_codex_recovery.py",),
 	),
 	"Merge-base freshness gate (pr_checks_lib) tests": (
@@ -3909,11 +4427,22 @@ class MovedHooks9078StepsContractTest(unittest.TestCase):
 				self.assertEqual([owner for owner, _step in self.owning_steps(name)], [job_id])
 
 	def test_each_step_has_no_guard(self) -> None:
-		for name in MOVED_HOOKS_9078_STEPS:
+		# Since #10182 the post-Codex recovery step runs in the orchestrate-poll
+		# matrix and keeps its single group guard; the steps still in
+		# tests-release-and-log-analysis stay unguarded.
+		for name, (job_id, _modules) in MOVED_HOOKS_9078_STEPS.items():
 			with self.subTest(step=name):
-				self.assertNotIn(name, GROUP_PINNED_STEPS)
+				if job_id == POLL_JOB_ID:
+					self.assertIn(name, GROUP_PINNED_STEPS)
+				else:
+					self.assertNotIn(name, GROUP_PINNED_STEPS)
 				for _owner, step in self.owning_steps(name):
-					self.assertNotIn("if", step)
+					if name in GROUP_PINNED_STEPS:
+						group = GROUP_PINNED_STEPS[name]
+						self.assertLess(group, poll_group_count())
+						self.assertEqual(step.get("if"), f"strategy.job-index == {group}")
+					else:
+						self.assertNotIn("if", step)
 
 	def test_each_step_still_names_its_modules(self) -> None:
 		for name, (_job_id, modules) in MOVED_HOOKS_9078_STEPS.items():
@@ -3951,10 +4480,14 @@ class MovedHooks9078StepsContractTest(unittest.TestCase):
 # by test and subprocess counts (the job's largest step that had never moved
 # and is not split), an estimate, not a measurement. It needs only temp git
 # repos, no Node, no git history beyond HEAD and no prepared .claude/ live
-# copies, so it runs once per CI run in orchestrate-poll group 3, the group
-# with the lightest pinned load.
+# copies, so #9391 pinned it to orchestrate-poll group 3, then the group with
+# the lightest pinned load. #9639 moved it on to group 0, and #9895 out of the
+# poll matrix back to tests-hooks-and-orchestrator; it still runs once per CI
+# run.
 HOOKS_9391_SOURCE_JOB_ID = "tests-hooks-and-orchestrator"
 HOOKS_9391_TARGET_JOB_ID = POLL_JOB_ID
+# The poll group #9391 pinned the step to (kept as the record of #9391; the
+# step moved on to group 0 in #9639, see MovedPollGroupThree9639StepsContractTest).
 HOOKS_9391_TARGET_GROUP = 3
 HOOKS_9391_SETUP_STEP = "Install Python CI dependencies"
 HOOKS_9391_RUFF_LINE = (
@@ -3977,7 +4510,7 @@ MOVED_HOOKS_9391_STEPS = {
 
 
 class MovedHooks9391StepsContractTest(unittest.TestCase):
-	"""The step moved out of tests-hooks-and-orchestrator runs once, in orchestrate-poll (3) (#9391)."""
+	"""The step moved out of tests-hooks-and-orchestrator runs once (#9391; group 0 since #9639; back in tests-hooks-and-orchestrator since #9895)."""
 
 	def jobs(self) -> dict:
 		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
@@ -3991,25 +4524,27 @@ class MovedHooks9391StepsContractTest(unittest.TestCase):
 		]
 
 	def test_each_step_is_owned_only_by_the_poll_job(self) -> None:
+		# Name kept for history (#9391 moved the step into the poll job); #9895
+		# moved it back to tests-hooks-and-orchestrator, so the owner is read
+		# from MOVED_POLL_GROUP_ZERO_9895_STEPS.
 		for name in MOVED_HOOKS_9391_STEPS:
 			with self.subTest(step=name):
 				self.assertEqual(
 					[owner for owner, _step in self.owning_steps(name)],
-					[HOOKS_9391_TARGET_JOB_ID],
+					[MOVED_POLL_GROUP_ZERO_9895_STEPS[name]],
 				)
 
 	def test_each_step_runs_in_group_three(self) -> None:
-		# Without the guard the step would run in every group; a wrong index
-		# would skip it silently.
-		self.assertLess(HOOKS_9391_TARGET_GROUP, poll_group_count())
+		# Name kept for history (#9391 pinned the step to group 3); the step
+		# moved on to group 0 in #9639, and out of the poll matrix back to
+		# tests-hooks-and-orchestrator in #9895
+		# (MovedPollGroupZero9895StepsContractTest). The target job has no
+		# matrix, so the step is no longer group-pinned and carries no guard.
 		for name in MOVED_HOOKS_9391_STEPS:
 			with self.subTest(step=name):
-				self.assertEqual(GROUP_PINNED_STEPS.get(name), HOOKS_9391_TARGET_GROUP)
-				self.assertIn(name, POLL_GROUP_THREE_8472_REMAINING_STEPS)
-				self.assertEqual(
-					poll_job_step(name).get("if"),
-					f"strategy.job-index == {HOOKS_9391_TARGET_GROUP}",
-				)
+				self.assertNotIn(name, GROUP_PINNED_STEPS)
+				for _owner, step in self.owning_steps(name):
+					self.assertNotIn("if", step)
 
 	def test_each_step_still_names_its_modules(self) -> None:
 		for name, modules in MOVED_HOOKS_9391_STEPS.items():
@@ -4024,18 +4559,403 @@ class MovedHooks9391StepsContractTest(unittest.TestCase):
 					self.assertIn(module, run)
 
 	def test_moved_steps_left_the_hooks_job(self) -> None:
-		source_names = {step.get("name") for step in self.jobs()[HOOKS_9391_SOURCE_JOB_ID]["steps"]}
+		# Name kept for history (#9391 moved the step out of this job). #9895
+		# moved it back, the only job with a recorded total that includes the
+		# step (15m32s, #9391), so the step must now appear here exactly once,
+		# and nowhere in this job when its #9895 owner is another job.
+		source_names = [step.get("name") for step in self.jobs()[HOOKS_9391_SOURCE_JOB_ID]["steps"]]
 		for name in MOVED_HOOKS_9391_STEPS:
+			with self.subTest(step=name):
+				expected = 1 if MOVED_POLL_GROUP_ZERO_9895_STEPS.get(name) == HOOKS_9391_SOURCE_JOB_ID else 0
+				self.assertEqual(source_names.count(name), expected)
+
+	def test_moved_steps_run_after_the_poll_job_setup(self) -> None:
+		# Name kept for history; since #9895 the setup order is checked in the
+		# step's current owner job.
+		for name in MOVED_HOOKS_9391_STEPS:
+			owner = MOVED_POLL_GROUP_ZERO_9895_STEPS[name]
+			names = [step.get("name") for step in self.jobs()[owner]["steps"]]
+			with self.subTest(step=name):
+				self.assertIn(HOOKS_9391_SETUP_STEP, names, owner)
+				self.assertIn(name, names)
+				self.assertLess(names.index(HOOKS_9391_SETUP_STEP), names.index(name))
+
+
+# Steps moved out of tests-hooks-and-orchestrator, which took 16m09s of its 20
+# minutes (run 43544291165, budget-watch issue #9496): step name -> (target
+# poll group, module paths its body names). The run's step timings were not
+# readable, so the steps were picked by test and subprocess counts, an
+# estimate, not a measurement. The merge-train step (the job's largest step
+# that needs no git history or prepared .claude/ live copies) runs in group 0,
+# which had carried its slice, the fast-fail subset, since #9450 the
+# check-failure triage step after #9214 and since #9639 the pre-push
+# affected-test gate step (its headroom is unmeasured); the
+# Semble and pre-seed steps run in group 1, which pinned only the
+# review-pipeline plumbing step. #10261 moved the merge-train step on to
+# group 2.
+HOOKS_9496_SOURCE_JOB_ID = "tests-hooks-and-orchestrator"
+HOOKS_9496_TARGET_JOB_ID = POLL_JOB_ID
+HOOKS_9496_SETUP_STEP = "Install Python CI dependencies"
+MOVED_HOOKS_9496_STEPS = {
+	MERGE_TRAIN_STEP_NAME: (
+		MERGE_TRAIN_POLL_GROUP,
+		(
+			MERGE_TRAIN_MODULE,
+			"tests/test_gh_helpers_parse_reset_header.py",
+			"tests/test_gh_retry_stdout_isolation.py",
+			"tests/test_gh_retry_permanent_auth_failures.py",
+			"tests/test_gh_retry_final_stderr_redaction.py",
+			"tests/test_gh_api_retry.py",
+			"tests/test_gh_api_retry_py.py",
+			"tests/test_gh_pr_comments_argv_limit.py",
+		),
+	),
+	"Review Semble contract test": (
+		1,
+		("tests/test_review_semble_contract.py",),
+	),
+	"Clarify sandbox base image pre-seed tests (#6985)": (
+		1,
+		("tests/test_clarify_sandbox_base_image_preseed.py",),
+	),
+}
+# The steps group 0 pins after the fast-fail subset, in order (#9496).
+# Empty since #10261 moved the merge-train step on to group 2.
+POLL_GROUP_ZERO_9496_PINNED_STEPS = ()
+
+
+class MovedHooks9496StepsContractTest(unittest.TestCase):
+	"""The steps moved out of tests-hooks-and-orchestrator run once, in orchestrate-poll groups 1 and 2 (#9496, #10261)."""
+
+	def jobs(self) -> dict:
+		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+
+	def owning_steps(self, name: str) -> list[tuple[str, dict]]:
+		return [
+			(job_id, step)
+			for job_id, job in self.jobs().items()
+			for step in job.get("steps", [])
+			if step.get("name") == name
+		]
+
+	def test_each_step_is_owned_only_by_the_poll_job(self) -> None:
+		for name in MOVED_HOOKS_9496_STEPS:
+			with self.subTest(step=name):
+				self.assertEqual(
+					[owner for owner, _step in self.owning_steps(name)],
+					[HOOKS_9496_TARGET_JOB_ID],
+				)
+
+	def test_each_step_runs_in_its_group(self) -> None:
+		# Without the guard a step would run in every group; a wrong index
+		# would skip it silently.
+		for name, (group, _modules) in MOVED_HOOKS_9496_STEPS.items():
+			with self.subTest(step=name):
+				self.assertLess(group, poll_group_count())
+				self.assertEqual(GROUP_PINNED_STEPS.get(name), group)
+				self.assertEqual(poll_job_step(name).get("if"), f"strategy.job-index == {group}")
+
+	def test_each_step_still_names_its_modules(self) -> None:
+		for name, (_group, modules) in MOVED_HOOKS_9496_STEPS.items():
+			steps = self.owning_steps(name)
+			self.assertEqual(len(steps), 1, name)
+			run = steps[0][1]["run"]
+			for module in modules:
+				with self.subTest(step=name, module=module):
+					self.assertTrue((REPO_ROOT / module).is_file(), module)
+					self.assertIn(module, run)
+
+	def test_preseed_step_keeps_its_runner_temp_tmpdir(self) -> None:
+		run = poll_job_step("Clarify sandbox base image pre-seed tests (#6985)")["run"]
+		self.assertIn('TMPDIR="${RUNNER_TEMP}"', run)
+
+	def test_moved_steps_left_the_hooks_job(self) -> None:
+		source_names = {step.get("name") for step in self.jobs()[HOOKS_9496_SOURCE_JOB_ID]["steps"]}
+		for name in MOVED_HOOKS_9496_STEPS:
 			with self.subTest(step=name):
 				self.assertNotIn(name, source_names)
 
 	def test_moved_steps_run_after_the_poll_job_setup(self) -> None:
 		names = [step.get("name") for step in load_poll_job()["steps"]]
-		self.assertIn(HOOKS_9391_SETUP_STEP, names)
-		for name in MOVED_HOOKS_9391_STEPS:
+		self.assertIn(HOOKS_9496_SETUP_STEP, names)
+		for name in MOVED_HOOKS_9496_STEPS:
 			with self.subTest(step=name):
 				self.assertIn(name, names)
-				self.assertLess(names.index(HOOKS_9391_SETUP_STEP), names.index(name))
+				self.assertLess(names.index(HOOKS_9496_SETUP_STEP), names.index(name))
+
+	def test_moved_steps_run_after_the_poll_slice(self) -> None:
+		"""Appended after the poll slice, so the fast-fail signal and slice are not delayed."""
+		names = [step.get("name") for step in load_poll_job()["steps"]]
+		slice_index = names.index("Orchestrate poll process unit tests")
+		for name in MOVED_HOOKS_9496_STEPS:
+			with self.subTest(step=name):
+				self.assertLess(slice_index, names.index(name))
+
+	def test_group_one_guarded_steps_match_its_pins(self) -> None:
+		"""Every group-1 guarded step is pinned once in GROUP_PINNED_STEPS, and vice versa (#9496)."""
+		group_one_guarded = [
+			step.get("name")
+			for step in load_poll_job()["steps"]
+			if str(step.get("if", "")) == "strategy.job-index == 1"
+		]
+		self.assertEqual(len(group_one_guarded), len(set(group_one_guarded)))
+		self.assertEqual(set(group_one_guarded), {name for name, group in GROUP_PINNED_STEPS.items() if group == 1})
+
+
+# The #9496 picks were estimates because the run's step results had no
+# durations (#10071). Each moved step now prints its own elapsed seconds from
+# an EXIT trap, so the line also prints when the step fails, and the next
+# budget-watch pick can read the duration from the log.
+STEP_ELAPSED_TRAP_10071 = "trap 'echo \"step elapsed: ${SECONDS}s\"' EXIT"
+STEP_ELAPSED_10071_STEPS = (
+	MERGE_TRAIN_STEP_NAME,
+	"Review Semble contract test",
+	"Clarify sandbox base image pre-seed tests (#6985)",
+)
+STEP_ELAPSED_10071_LINE_RE = re.compile(r"^step elapsed: \d+s$", re.MULTILINE)
+
+
+class StepElapsedLine10071ContractTest(unittest.TestCase):
+	"""The three #9496 steps print their elapsed seconds on success and on failure (#10071)."""
+
+	def run_trap(self, exit_code: int) -> subprocess.CompletedProcess:
+		script = f"set -euo pipefail\n{STEP_ELAPSED_TRAP_10071}\nexit {exit_code}\n"
+		return subprocess.run(
+			["bash", "-c", script],
+			capture_output=True,
+			text=True,
+			timeout=30,
+			check=False,
+		)
+
+	def test_each_step_prints_its_elapsed_seconds(self) -> None:
+		for name in STEP_ELAPSED_10071_STEPS:
+			with self.subTest(step=name):
+				self.assertEqual(poll_job_step(name)["run"].count(STEP_ELAPSED_TRAP_10071), 1)
+
+	def test_trap_is_set_before_the_first_command(self) -> None:
+		for name in STEP_ELAPSED_10071_STEPS:
+			with self.subTest(step=name):
+				run = poll_job_step(name)["run"]
+				lines = run.splitlines()
+				self.assertEqual(lines[0].strip(), "set -euo pipefail")
+				self.assertEqual(lines[1].strip(), STEP_ELAPSED_TRAP_10071)
+				trap_index = run.index(STEP_ELAPSED_TRAP_10071)
+				self.assertLess(trap_index, run.index("python3"))
+				# No `exit` may run before the trap is set, or that path would
+				# skip the elapsed line.
+				self.assertNotIn("exit", run[:trap_index])
+
+	def test_trap_prints_on_failure_and_keeps_the_exit_status(self) -> None:
+		result = self.run_trap(3)
+		self.assertEqual(result.returncode, 3)
+		self.assertEqual(len(STEP_ELAPSED_10071_LINE_RE.findall(result.stdout)), 1, result.stdout)
+
+	def test_trap_prints_on_success(self) -> None:
+		result = self.run_trap(0)
+		self.assertEqual(result.returncode, 0)
+		self.assertEqual(len(STEP_ELAPSED_10071_LINE_RE.findall(result.stdout)), 1, result.stdout)
+
+
+# Step moved from orchestrate-poll group 3 to group 0: orchestrate-poll (3)
+# took 15m17s of its 20 minutes on main (run 43993691500, budget-watch issue
+# #9639). The run's step results gave statuses only, with no durations, so the
+# pick is an estimate, not a measurement: the step was group 3's newest load
+# (#9391) and likely the heavier of its two pinned steps (about 472 tests in 10
+# serial pytest runs). The target is chosen by the weight of a group's pinned
+# steps, not their count: group 0 pins the fast-fail subset (11 tests) and the
+# triage step (about 162s, #9450). Group 1 is avoided because it pins the
+# review-pipeline plumbing step (about 367 tests, 145 subprocess sites), which
+# #8805 kept apart from another heavy step (POLL_GROUP_ONE_8805_KEPT_STEP_NAME).
+# Name and body unchanged; the step still runs once per CI run.
+# #9895 then moved the step out of the poll matrix back to
+# tests-hooks-and-orchestrator; POLL_GROUP_THREE_9639_TARGET_GROUP is kept as
+# the record of #9639.
+POLL_GROUP_THREE_9639_SOURCE_GROUP = 3
+POLL_GROUP_THREE_9639_TARGET_GROUP = 0
+POLL_GROUP_THREE_9639_SETUP_STEP = "Install Python CI dependencies"
+MOVED_POLL_GROUP_THREE_9639_STEPS = {
+	"Pre-push affected-test gate tests": POLL_GROUP_THREE_9639_TARGET_GROUP,
+}
+
+
+class MovedPollGroupThree9639StepsContractTest(unittest.TestCase):
+	"""The pre-push gate step left orchestrate-poll group 3 (#9639) and runs once (tests-hooks-and-orchestrator since #9895)."""
+
+	def jobs(self) -> dict:
+		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+
+	def owning_steps(self, name: str) -> list[tuple[str, dict]]:
+		return [
+			(job_id, step)
+			for job_id, job in self.jobs().items()
+			for step in job.get("steps", [])
+			if step.get("name") == name
+		]
+
+	def test_step_runs_once_in_its_target_group(self) -> None:
+		# Name kept for history (#9639 pinned the step to group 0); #9895 moved
+		# it out of the poll matrix, so it runs once in its new job and is no
+		# longer guarded to group 0.
+		for name, group in MOVED_POLL_GROUP_THREE_9639_STEPS.items():
+			with self.subTest(step=name):
+				owners = self.owning_steps(name)
+				self.assertEqual([owner for owner, _step in owners], [POLL_GROUP_ZERO_9895_TARGET_JOB_ID])
+				self.assertNotIn(name, GROUP_PINNED_STEPS)
+				self.assertNotEqual(owners[0][1].get("if"), f"strategy.job-index == {group}")
+				self.assertNotIn("if", owners[0][1])
+
+	def test_step_left_group_three(self) -> None:
+		source_guard = f"strategy.job-index == {POLL_GROUP_THREE_9639_SOURCE_GROUP}"
+		source_names = {
+			step.get("name")
+			for step in load_poll_job()["steps"]
+			if str(step.get("if", "")) == source_guard
+		}
+		for name in MOVED_POLL_GROUP_THREE_9639_STEPS:
+			with self.subTest(step=name):
+				self.assertNotIn(name, source_names)
+				self.assertNotIn(name, POLL_GROUP_THREE_8472_REMAINING_STEPS)
+
+	def test_step_avoids_the_last_group(self) -> None:
+		for name, group in MOVED_POLL_GROUP_THREE_9639_STEPS.items():
+			with self.subTest(step=name):
+				self.assertNotEqual(group, poll_group_count() - 1)
+				self.assertNotIn(name, LAST_GROUP_PINNED_STEPS)
+
+	def test_step_runs_after_the_poll_job_setup(self) -> None:
+		# Name kept for history; since #9895 the order is checked in the step's
+		# current owner job.
+		names = [step.get("name") for step in self.jobs()[POLL_GROUP_ZERO_9895_TARGET_JOB_ID]["steps"]]
+		self.assertIn(POLL_GROUP_THREE_9639_SETUP_STEP, names)
+		setup_index = names.index(POLL_GROUP_THREE_9639_SETUP_STEP)
+		for name in MOVED_POLL_GROUP_THREE_9639_STEPS:
+			with self.subTest(step=name):
+				self.assertIn(name, names)
+				self.assertLess(setup_index, names.index(name))
+
+	def test_step_body_is_unchanged(self) -> None:
+		for name in MOVED_POLL_GROUP_THREE_9639_STEPS:
+			steps = self.owning_steps(name)
+			self.assertEqual(len(steps), 1, name)
+			body = steps[0][1]["run"]
+			self.assertIn(HOOKS_9391_RUFF_LINE, body)
+			for module in MOVED_HOOKS_9391_STEPS[name]:
+				with self.subTest(step=name, module=module):
+					self.assertIn(module, body)
+
+	def test_step_stays_apart_from_the_plumbing_step(self) -> None:
+		# Group 1 keeps the review-pipeline plumbing step (#8805), and the
+		# heavy pre-push gate step must not be put in the same leg with it.
+		# Since #9895 the step is in no poll leg, so this reads the workflow:
+		# the plumbing step keeps its group 1 guard and the pre-push gate step
+		# is absent from the poll job, so the two can share no leg.
+		plumbing_group = GROUP_PINNED_STEPS.get(POLL_GROUP_ONE_8805_KEPT_STEP_NAME)
+		self.assertEqual(plumbing_group, 1)
+		self.assertEqual(
+			poll_job_step(POLL_GROUP_ONE_8805_KEPT_STEP_NAME).get("if"),
+			f"strategy.job-index == {plumbing_group}",
+		)
+		poll_names = {step.get("name") for step in load_poll_job()["steps"]}
+		for name in MOVED_POLL_GROUP_THREE_9639_STEPS:
+			with self.subTest(step=name):
+				self.assertNotIn(name, poll_names)
+				self.assertNotIn(name, GROUP_PINNED_STEPS)
+
+
+# Step moved out of the orchestrate-poll matrix (group 0), which took 20m02s of
+# its 20 minutes on main (run 44909097036, budget-watch issue #9895), so it
+# was cancelled at its timeout. The step arrived in group 0 with #9639 the
+# same day; before that, six CI runs were cancelled mid-step while it sat in
+# group 3. The run's step results carry statuses only, and no candidate job's
+# current total with this step is measured. tests-hooks-and-orchestrator ran
+# 15m32s with it (run 43220859648, #9391), but #9420 later moved six steps
+# (MOVED_HEAL_9420_STEPS) into that job, so its total now is unmeasured and
+# above 15m32s. tests-heal-plan-and-validation last took 15m35s (run
+# 43314513853, #9420) and then lost those six steps. The target was kept as
+# the only single-leg job that has run this step inside its cap, a judgment,
+# not a measured margin. Name and body unchanged; the target job has no
+# matrix, so the step runs unguarded, once per CI run, after the same pip
+# install.
+POLL_GROUP_ZERO_9895_SOURCE_JOB_ID = POLL_JOB_ID
+POLL_GROUP_ZERO_9895_TARGET_JOB_ID = "tests-hooks-and-orchestrator"
+POLL_GROUP_ZERO_9895_SETUP_STEP = "Install Python CI dependencies"
+POLL_GROUP_ZERO_9895_TIMEOUT_MINUTES = 20
+MOVED_POLL_GROUP_ZERO_9895_STEPS = {
+	"Pre-push affected-test gate tests": POLL_GROUP_ZERO_9895_TARGET_JOB_ID,
+}
+
+
+class MovedPollGroupZero9895StepsContractTest(unittest.TestCase):
+	"""The pre-push gate step moved out of orchestrate-poll group 0 runs once, in tests-hooks-and-orchestrator (#9895)."""
+
+	def jobs(self) -> dict:
+		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+
+	def owning_steps(self, name: str) -> list[tuple[str, dict]]:
+		return [
+			(job_id, step)
+			for job_id, job in self.jobs().items()
+			for step in job.get("steps", [])
+			if step.get("name") == name
+		]
+
+	def test_each_step_is_owned_only_by_its_target_job(self) -> None:
+		for name, job_id in MOVED_POLL_GROUP_ZERO_9895_STEPS.items():
+			with self.subTest(step=name):
+				self.assertEqual([owner for owner, _step in self.owning_steps(name)], [job_id])
+
+	def test_each_step_has_no_matrix_guard(self) -> None:
+		for name in MOVED_POLL_GROUP_ZERO_9895_STEPS:
+			with self.subTest(step=name):
+				self.assertNotIn(name, GROUP_PINNED_STEPS)
+				steps = self.owning_steps(name)
+				self.assertEqual(len(steps), 1, name)
+				for _owner, step in steps:
+					self.assertNotIn("if", step)
+
+	def test_each_step_body_is_unchanged(self) -> None:
+		for name in MOVED_POLL_GROUP_ZERO_9895_STEPS:
+			steps = self.owning_steps(name)
+			self.assertEqual(len(steps), 1, name)
+			body = steps[0][1]["run"]
+			self.assertIn(HOOKS_9391_RUFF_LINE, body)
+			for module in MOVED_HOOKS_9391_STEPS[name]:
+				with self.subTest(step=name, module=module):
+					self.assertTrue((REPO_ROOT / module).is_file(), module)
+					self.assertIn(module, body)
+
+	def test_moved_steps_left_the_poll_job(self) -> None:
+		source_names = {step.get("name") for step in self.jobs()[POLL_GROUP_ZERO_9895_SOURCE_JOB_ID]["steps"]}
+		for name in MOVED_POLL_GROUP_ZERO_9895_STEPS:
+			with self.subTest(step=name):
+				self.assertNotIn(name, source_names)
+
+	def test_moved_steps_run_after_the_target_job_setup(self) -> None:
+		for name, job_id in MOVED_POLL_GROUP_ZERO_9895_STEPS.items():
+			names = [step.get("name") for step in self.jobs()[job_id]["steps"]]
+			with self.subTest(step=name):
+				self.assertIn(POLL_GROUP_ZERO_9895_SETUP_STEP, names, job_id)
+				self.assertIn(name, names)
+				self.assertLess(names.index(POLL_GROUP_ZERO_9895_SETUP_STEP), names.index(name))
+
+	def test_no_target_is_the_source_job(self) -> None:
+		for name, job_id in MOVED_POLL_GROUP_ZERO_9895_STEPS.items():
+			with self.subTest(step=name):
+				self.assertNotEqual(job_id, POLL_GROUP_ZERO_9895_SOURCE_JOB_ID)
+
+	def test_target_has_no_matrix_and_timeouts_are_unchanged(self) -> None:
+		jobs = self.jobs()
+		self.assertNotIn("strategy", jobs[POLL_GROUP_ZERO_9895_TARGET_JOB_ID])
+		self.assertEqual(
+			jobs[POLL_GROUP_ZERO_9895_TARGET_JOB_ID].get("timeout-minutes"),
+			POLL_GROUP_ZERO_9895_TIMEOUT_MINUTES,
+		)
+		# #9916 deliberately raised the source poll job's limit; the target stays at 20.
+		self.assertEqual(
+			jobs[POLL_GROUP_ZERO_9895_SOURCE_JOB_ID].get("timeout-minutes"),
+			POLL_JOB_TIMEOUT_MINUTES,
+		)
 
 
 # Issue #9021: orchestrate-poll (0) took 15m15s of its 20 minutes (run
@@ -4373,15 +5293,16 @@ class MovedPollGroupZero9214StepsContractTest(unittest.TestCase):
 			if str(step.get("if", "")) == "strategy.job-index == 0"
 		]
 		# Issue #9450 pinned the check-failure triage step to group 0, after the
-		# fast-fail step.
-		self.assertEqual(
-			group_zero_guarded,
-			[POLL_GROUP_ZERO_9214_FAST_FAIL_STEP, RELEASE_9450_STEP_NAME],
-		)
-		self.assertEqual(
-			{name for name, group in GROUP_PINNED_STEPS.items() if group == 0},
-			{RELEASE_9450_STEP_NAME},
-		)
+		# fast-fail step; #9639 pinned the pre-push gate step there, right after
+		# the fast-fail step in workflow order, and #9895 moved it out of the
+		# poll matrix back to tests-hooks-and-orchestrator. Since #9496 group 0
+		# also runs the merge-train step, before the triage step. Since #10182
+		# group 0 also runs the post-Codex recovery step, after the triage step.
+		# Since #10261 group 0 pins no step besides the fast-fail subset; any
+		# new group-0 step must update this test on purpose. #10301 pinned the
+		# validation self-test step to group 0, after the fast-fail step.
+		self.assertEqual(group_zero_guarded, [POLL_GROUP_ZERO_9214_FAST_FAIL_STEP, VALIDATION_SELFTEST_STEP])
+		self.assertEqual({name for name, group in GROUP_PINNED_STEPS.items() if group == 0}, {VALIDATION_SELFTEST_STEP})
 
 
 # Step moved out of tests-release-and-log-analysis, which took 15m19s of its 20
@@ -4389,11 +5310,14 @@ class MovedPollGroupZero9214StepsContractTest(unittest.TestCase):
 # id, module paths its body names). The run's step timings were not readable;
 # the pick is the job's slowest unsplit step after the CI wiring guard part 2
 # step in the planning sandbox (about 162s), a relative weight, not a
-# measurement. Group 0 has pinned no step since #9214 moved part 2 out of it.
+# measurement. When #9450 was planned, group 0 had pinned no step since #9214
+# moved part 2 out of it; since #9496 it also pins the merge-train step.
 RELEASE_9450_SOURCE_JOB_ID = "tests-release-and-log-analysis"
 RELEASE_9450_SETUP_STEP = "Install Python CI dependencies"
 RELEASE_9450_DERIVE_STEP = "Derive orchestrate poll test subsets"
-RELEASE_9450_TARGET_GROUP = 0
+# #10261 moved the step on from group 0 to group 2, and #10320 from group 2
+# to group 1.
+RELEASE_9450_TARGET_GROUP = 1
 RELEASE_9450_TIMEOUT_MINUTES = 20
 RELEASE_9450_STEP_NAME = "Check-failure triage workflow security tests"
 MOVED_RELEASE_9450_STEPS = {
@@ -4408,7 +5332,7 @@ MOVED_RELEASE_9450_STEPS = {
 
 
 class MovedRelease9450StepsContractTest(unittest.TestCase):
-	"""The check-failure triage step runs once, in orchestrate-poll group 0 (#9450)."""
+	"""The check-failure triage step runs once, in orchestrate-poll group 1 (#9450, #10261, #10320)."""
 
 	def jobs(self) -> dict:
 		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
@@ -4466,7 +5390,222 @@ class MovedRelease9450StepsContractTest(unittest.TestCase):
 	def test_source_and_target_timeouts_are_unchanged(self) -> None:
 		jobs = self.jobs()
 		self.assertEqual(jobs[RELEASE_9450_SOURCE_JOB_ID].get("timeout-minutes"), RELEASE_9450_TIMEOUT_MINUTES)
-		self.assertEqual(jobs[POLL_JOB_ID].get("timeout-minutes"), RELEASE_9450_TIMEOUT_MINUTES)
+		# #9916 deliberately raised the poll job's limit; the source job stays at 20.
+		self.assertEqual(jobs[POLL_JOB_ID].get("timeout-minutes"), POLL_JOB_TIMEOUT_MINUTES)
+
+
+# Steps moved out of tests-heal-plan-and-validation, which took 15m35s of its 20
+# minutes (run 43314513853, budget-watch issue #9420, re-issued as #9684), to the
+# end of tests-hooks-and-orchestrator: step name -> module paths its body names.
+# That run's step timings could not be read, so the pick is an estimate from
+# planning-sandbox timings and test and subprocess counts. The last three are the
+# #8208 group pinned by MovedReleaseToHealStepsContractTest.
+HEAL_9420_SOURCE_JOB_ID = "tests-heal-plan-and-validation"
+HEAL_9420_TARGET_JOB_ID = "tests-hooks-and-orchestrator"
+HEAL_9420_SETUP_STEP = "Install Python CI dependencies"
+HEAL_9420_TIMEOUT_MINUTES = 20
+MOVED_HEAL_9420_STEPS = {
+	"Merge probe unit tests": (
+		"tests/test_merge_probe.py",
+	),
+	"Validation shell-quoting and credential-scrub tests": (
+		"tests/test_render_validation_templates_shell_quoting.py",
+		"tests/test_validate_driver_credential_scrub.py",
+		"tests/test_validation_streaming_output.py",
+		"tests/test_validate_scheduled_mode.py",
+		"tests/test_validate_scheduled_sink.py",
+		"tests/test_validate_presetup_cleanup_contract.py",
+	),
+	"Shared PR check-runs merge gate (pr_checks_lib) tests": (
+		"tests/test_pr_checks_lib_required_filter.py",
+	),
+	"Mark-stable release-tag refspec contract test": (
+		"tests/test_mark_stable_release_tag_refspec_contract.py",
+	),
+	"Release CI gate tests (stubbed gh; both release workflows)": (
+		"tests/test_release_ci_gate.py",
+	),
+	"Cancelled CI sweep recovery tests": (
+		"tests/test_ci_cancelled_rerun.py",
+	),
+}
+
+
+class MovedHeal9420StepsContractTest(unittest.TestCase):
+	"""The six steps moved out of the heal job run once, in tests-hooks-and-orchestrator (#9420)."""
+
+	def jobs(self) -> dict:
+		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+
+	def owning_steps(self, name: str) -> list[tuple[str, dict]]:
+		return [
+			(job_id, step)
+			for job_id, job in self.jobs().items()
+			for step in job.get("steps", [])
+			if step.get("name") == name
+		]
+
+	def test_each_step_is_owned_only_by_the_hooks_job(self) -> None:
+		for name in MOVED_HEAL_9420_STEPS:
+			with self.subTest(step=name):
+				self.assertEqual(
+					[owner for owner, _step in self.owning_steps(name)],
+					[HEAL_9420_TARGET_JOB_ID],
+				)
+
+	def test_each_step_has_no_guard(self) -> None:
+		for name in MOVED_HEAL_9420_STEPS:
+			with self.subTest(step=name):
+				for _owner, step in self.owning_steps(name):
+					self.assertNotIn("if", step)
+
+	def test_each_step_still_names_its_modules(self) -> None:
+		for name, modules in MOVED_HEAL_9420_STEPS.items():
+			steps = self.owning_steps(name)
+			self.assertEqual(len(steps), 1, name)
+			for module in modules:
+				with self.subTest(step=name, module=module):
+					self.assertTrue((REPO_ROOT / module).is_file(), module)
+					self.assertIn(module, steps[0][1]["run"])
+
+	def test_moved_steps_left_the_source_job(self) -> None:
+		source_names = {step.get("name") for step in self.jobs()[HEAL_9420_SOURCE_JOB_ID]["steps"]}
+		for name in MOVED_HEAL_9420_STEPS:
+			with self.subTest(step=name):
+				self.assertNotIn(name, source_names)
+
+	def test_moved_steps_run_after_setup_in_their_original_order(self) -> None:
+		names = [step.get("name") for step in self.jobs()[HEAL_9420_TARGET_JOB_ID]["steps"]]
+		self.assertIn(HEAL_9420_SETUP_STEP, names)
+		setup_index = names.index(HEAL_9420_SETUP_STEP)
+		positions = []
+		for name in MOVED_HEAL_9420_STEPS:
+			with self.subTest(step=name):
+				self.assertIn(name, names)
+				self.assertLess(setup_index, names.index(name))
+				positions.append(names.index(name))
+		self.assertEqual(positions, sorted(positions))
+
+	def test_target_is_not_the_source_job(self) -> None:
+		self.assertNotEqual(HEAL_9420_TARGET_JOB_ID, HEAL_9420_SOURCE_JOB_ID)
+		self.assertEqual(RELEASE_TO_HEAL_TARGET_JOB_ID, HEAL_9420_TARGET_JOB_ID)
+
+	def test_source_and_target_timeouts_are_unchanged(self) -> None:
+		jobs = self.jobs()
+		self.assertEqual(jobs[HEAL_9420_SOURCE_JOB_ID].get("timeout-minutes"), HEAL_9420_TIMEOUT_MINUTES)
+		self.assertEqual(jobs[HEAL_9420_TARGET_JOB_ID].get("timeout-minutes"), HEAL_9420_TIMEOUT_MINUTES)
+
+
+# Steps moved out of tests-heal-plan-and-validation, which took 18m44s of its
+# 20 minutes (run 45931627782, budget-watch issue #10200): step name ->
+# (orchestrate-poll matrix group, module paths its body names). The run's step
+# timings were not readable; the pick is an estimate from test and subprocess
+# counts. The tracking comment cap and workflow log analysis steps go to group
+# 2 and the three #9363 review steps stay together in group 3, the two groups
+# with the least pinned load when this was planned. Dict order is the steps'
+# original relative order in the heal job.
+HEAL_10200_SOURCE_JOB_ID = "tests-heal-plan-and-validation"
+HEAL_10200_SETUP_STEP = "Install Python CI dependencies"
+HEAL_10200_TIMEOUT_MINUTES = 20
+MOVED_HEAL_10200_STEPS = {
+	"Tracking issue comment cap tests": (
+		2,
+		(
+			"tests/test_tracking_comment_cap.py",
+			"tests/test_tg_helpers_cleanup.py",
+			"tests/test_tg_tracking_write_status.py",
+		),
+	),
+	"Workflow log analysis contract tests": (
+		2,
+		(
+			"tests/test_workflow_retro.py",
+			"tests/test_workflow_log_analysis_failure_contract.py",
+			"tests/test_stage_workflow_log_bundle.py",
+			"tests/test_check_workflow_analysis_report.py",
+			"tests/test_workflow_log_analysis_purge_safety.py",
+			"tests/test_workflow_log_analysis_since_last_report.py",
+		),
+	),
+	"Review conflict-resolve sandbox-only tests": (
+		3,
+		("tests/test_review_conflict_resolve_sandbox_only.py",),
+	),
+	"Review conflict-resolve retry-prelude rendering contract test": (
+		3,
+		("tests/test_review_conflict_resolve_retry_prelude_render.py",),
+	),
+	"Review-blocked judge security-pass helper tests": (
+		3,
+		(
+			"tests/test_review_rb_judge_security_pass.py",
+			"tests/test_review_rb_judge_head_binding.py",
+			"tests/test_review_enable_auto_merge_cdpath.py",
+			"tests/test_review_rb_judge_draft_skip.py",
+			"tests/test_rb_judge_incomplete_comment_context.py",
+		),
+	),
+}
+
+
+class MovedHeal10200StepsContractTest(unittest.TestCase):
+	"""The five steps moved out of the heal job run once, in orchestrate-poll (2) and (3) (#10200)."""
+
+	def jobs(self) -> dict:
+		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+
+	def owning_steps(self, name: str) -> list[tuple[str, dict]]:
+		return [
+			(job_id, step)
+			for job_id, job in self.jobs().items()
+			for step in job.get("steps", [])
+			if step.get("name") == name
+		]
+
+	def test_each_step_is_owned_only_by_the_poll_job(self) -> None:
+		for name in MOVED_HEAL_10200_STEPS:
+			with self.subTest(step=name):
+				self.assertEqual([owner for owner, _step in self.owning_steps(name)], [POLL_JOB_ID])
+
+	def test_each_step_is_guarded_to_its_group(self) -> None:
+		for name, (group, _modules) in MOVED_HEAL_10200_STEPS.items():
+			with self.subTest(step=name):
+				self.assertEqual(GROUP_PINNED_STEPS.get(name), group)
+				self.assertLess(group, poll_group_count())
+				for _owner, step in self.owning_steps(name):
+					self.assertEqual(step.get("if"), f"strategy.job-index == {group}")
+
+	def test_each_step_still_names_its_modules(self) -> None:
+		for name, (_group, modules) in MOVED_HEAL_10200_STEPS.items():
+			steps = self.owning_steps(name)
+			self.assertEqual(len(steps), 1, name)
+			for module in modules:
+				with self.subTest(step=name, module=module):
+					self.assertTrue((REPO_ROOT / module).is_file(), module)
+					self.assertIn(module, steps[0][1]["run"])
+
+	def test_moved_steps_left_the_source_job(self) -> None:
+		source_names = {step.get("name") for step in self.jobs()[HEAL_10200_SOURCE_JOB_ID]["steps"]}
+		for name in MOVED_HEAL_10200_STEPS:
+			with self.subTest(step=name):
+				self.assertNotIn(name, source_names)
+
+	def test_moved_steps_run_after_setup_in_their_original_order(self) -> None:
+		names = [step.get("name") for step in self.jobs()[POLL_JOB_ID]["steps"]]
+		self.assertIn(HEAL_10200_SETUP_STEP, names)
+		setup_index = names.index(HEAL_10200_SETUP_STEP)
+		positions = []
+		for name in MOVED_HEAL_10200_STEPS:
+			with self.subTest(step=name):
+				self.assertIn(name, names)
+				self.assertLess(setup_index, names.index(name))
+				positions.append(names.index(name))
+		self.assertEqual(positions, sorted(positions))
+
+	def test_source_and_target_timeouts_are_unchanged(self) -> None:
+		jobs = self.jobs()
+		self.assertEqual(jobs[HEAL_10200_SOURCE_JOB_ID].get("timeout-minutes"), HEAL_10200_TIMEOUT_MINUTES)
+		self.assertEqual(jobs[POLL_JOB_ID].get("timeout-minutes"), POLL_JOB_TIMEOUT_MINUTES)
 
 
 # Issue #9045: tests-heal-plan-and-validation took 17m00s of its 20 minutes
@@ -5207,13 +6346,14 @@ sys.exit({rc})
 
 
 def validation_selftest_step() -> dict:
+	# The step runs in orchestrate-poll (0) since #10301 (static-checks before).
 	steps = [
 		step
-		for step in ci_workflow_job_steps("static-checks")
+		for step in ci_workflow_job_steps(POLL_JOB_ID)
 		if step.get("name") == VALIDATION_SELFTEST_STEP
 	]
 	if len(steps) != 1:
-		raise AssertionError(f"expected one {VALIDATION_SELFTEST_STEP!r} step in static-checks, found {len(steps)}")
+		raise AssertionError(f"expected one {VALIDATION_SELFTEST_STEP!r} step in {POLL_JOB_ID}, found {len(steps)}")
 	return steps[0]
 
 
@@ -5272,15 +6412,16 @@ def run_validation_selftest_body(step_run: str, entries: list[str], lane0_path: 
 
 
 class ValidationSelftestConcurrencyContractTest(unittest.TestCase):
-	"""static-checks runs the validation self-test commands in concurrent lanes.
+	"""The validation self-test step runs its commands in concurrent lanes.
 
 	static-checks took 14m21s of its 15 minutes on main (run 43139141266,
-	budget-watch issue #9362). The step stays in static-checks under its own
-	name and runs its 23 commands, unchanged, in four lanes: lane 0 runs the
+	budget-watch issue #9362). The step kept its own name and runs its 25
+	commands, unchanged, in four lanes: lane 0 runs the
 	security-audit contract module alone and the others go round-robin to
 	lanes 1-3. Every lane is reaped before any command is judged, a failing
 	command or a missing or non-numeric rc fails the step, and
-	CI_SUBTEST_START/END/HEARTBEAT lines time the commands.
+	CI_SUBTEST_START/END/HEARTBEAT lines time the commands. Since #10301 the
+	step runs in orchestrate-poll (0), not static-checks.
 	"""
 
 	def setUp(self) -> None:
@@ -5294,17 +6435,21 @@ class ValidationSelftestConcurrencyContractTest(unittest.TestCase):
 		}
 
 	def test_step_keeps_name_no_guard_and_runs_after_setup(self) -> None:
-		self.assertNotIn("if", self.step)
-		names = [step.get("name") for step in ci_workflow_job_steps("static-checks")]
+		# Name kept for history: since #10301 the step runs in
+		# orchestrate-poll (0), so its only guard is the group-0 job-index guard.
+		self.assertEqual(self.step["if"], "strategy.job-index == 0")
+		names = [step.get("name") for step in ci_workflow_job_steps(POLL_JOB_ID)]
 		self.assertIn("Install Python CI dependencies", names)
 		self.assertLess(names.index("Install Python CI dependencies"), names.index(VALIDATION_SELFTEST_STEP))
+		static_names = [step.get("name") for step in ci_workflow_job_steps(STATIC_10301_SOURCE_JOB_ID)]
+		self.assertNotIn(VALIDATION_SELFTEST_STEP, static_names)
 
 	def test_command_table_matches_every_original_command(self) -> None:
 		array = VALIDATION_SELFTEST_STEP_ARRAY_RE.search(self.run)
 		self.assertIsNotNone(array)
 		entries = [tuple(entry.split(":", 1)) for entry in array.group("entries").split()]
 		self.assertEqual(entries, list(VALIDATION_SELFTEST_COMMANDS))
-		self.assertEqual(len(entries), 23)
+		self.assertEqual(len(entries), 25)
 		for kind, path in entries:
 			with self.subTest(path=path):
 				self.assertIn(kind, ("py", "pytest"))
@@ -5460,6 +6605,276 @@ class ValidationSelftestConcurrencyContractTest(unittest.TestCase):
 			self.assertIn(f"CI_SUBTEST_END subtest={fake} elapsed_ms=", result.stdout)
 			self.assertIn("| unknown command kind: nope", result.stdout)
 			self.assertNotIn("should not run", result.stdout)
+
+
+# Steps moved out of orchestrate-poll group 0, which took 27m26s of its 30
+# minutes on main (run 46015617074, budget-watch issue #10261, re-issued from
+# #10223): step name -> (target orchestrate-poll group, module paths its body
+# names). The run's step timings were not readable, so the pick is an
+# estimate from test and subprocess counts, not a measurement. Only the group
+# guard changed; names, bodies and positions in the job are unchanged. Group 0
+# keeps its slice and the fast-fail subset.
+POLL_GROUP_ZERO_10261_SOURCE_GROUP = 0
+MOVED_POLL_GROUP_ZERO_10261_STEPS = {
+	MERGE_TRAIN_STEP_NAME: (
+		2,
+		(MERGE_TRAIN_MODULE, *MERGE_TRAIN_SMALL_MODULES),
+	),
+	# #10320 moved it on from group 2 to group 1.
+	"Check-failure triage workflow security tests": (
+		1,
+		(
+			"tests/test_check_failure_triage_workflow_security.py",
+			"tests/test_check_failure_triage_post_stage.py",
+		),
+	),
+	"Implement post-Codex recovery unit tests": (
+		2,
+		("tests/test_implement_post_codex_recovery.py",),
+	),
+}
+
+
+class MovedPollGroupZero10261StepsContractTest(unittest.TestCase):
+	"""Group 0's pinned steps run once, in a group other than 0 (#10261; group 2, triage in group 1 since #10320)."""
+
+	def jobs(self) -> dict:
+		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+
+	def owning_steps(self, name: str) -> list[tuple[str, dict]]:
+		return [
+			(job_id, step)
+			for job_id, job in self.jobs().items()
+			for step in job.get("steps", [])
+			if step.get("name") == name
+		]
+
+	def test_each_step_is_owned_only_by_the_poll_job(self) -> None:
+		for name in MOVED_POLL_GROUP_ZERO_10261_STEPS:
+			with self.subTest(step=name):
+				self.assertEqual([owner for owner, _step in self.owning_steps(name)], [POLL_JOB_ID])
+
+	def test_each_step_is_guarded_to_its_group(self) -> None:
+		last_group = poll_group_count() - 1
+		for name, (group, _modules) in MOVED_POLL_GROUP_ZERO_10261_STEPS.items():
+			with self.subTest(step=name):
+				self.assertEqual(GROUP_PINNED_STEPS.get(name), group)
+				self.assertLess(group, poll_group_count(), "guard names a group the matrix does not run")
+				self.assertNotEqual(group, last_group, "the last group's steps are locked by LAST_GROUP_PINNED_STEPS")
+				for _owner, step in self.owning_steps(name):
+					self.assertEqual(step.get("if"), f"strategy.job-index == {group}")
+
+	def test_no_moved_step_keeps_the_group_zero_guard(self) -> None:
+		source_guard = f"strategy.job-index == {POLL_GROUP_ZERO_10261_SOURCE_GROUP}"
+		for name, (group, _modules) in MOVED_POLL_GROUP_ZERO_10261_STEPS.items():
+			with self.subTest(step=name):
+				self.assertNotEqual(group, POLL_GROUP_ZERO_10261_SOURCE_GROUP)
+				self.assertNotEqual(GROUP_PINNED_STEPS.get(name), POLL_GROUP_ZERO_10261_SOURCE_GROUP)
+				for _owner, step in self.owning_steps(name):
+					self.assertNotEqual(str(step.get("if", "")), source_guard)
+
+	def test_each_step_still_names_its_modules(self) -> None:
+		for name, (_group, modules) in MOVED_POLL_GROUP_ZERO_10261_STEPS.items():
+			steps = self.owning_steps(name)
+			self.assertEqual(len(steps), 1, name)
+			for module in modules:
+				with self.subTest(step=name, module=module):
+					self.assertTrue((REPO_ROOT / module).is_file(), module)
+					self.assertIn(module, steps[0][1]["run"])
+
+	def test_poll_job_keeps_its_budget_and_matrix(self) -> None:
+		job = self.jobs()[POLL_JOB_ID]
+		self.assertEqual(job.get("timeout-minutes"), 30)
+		self.assertEqual(job["strategy"]["matrix"]["poll-group"], [0, 1, 2, 3, 4])
+
+	def test_group_zero_guards_only_the_fast_fail_step(self) -> None:
+		# Name kept for history: since #10301 group 0 also pins the
+		# validation self-test step (MOVED_STATIC_10301_STEPS), after the
+		# fast-fail step. None of the three steps moved out here may return.
+		source_guard = f"strategy.job-index == {POLL_GROUP_ZERO_10261_SOURCE_GROUP}"
+		group_zero_guarded = [
+			step.get("name")
+			for step in self.jobs()[POLL_JOB_ID]["steps"]
+			if str(step.get("if", "")) == source_guard
+		]
+		self.assertEqual(group_zero_guarded, [POLL_GROUP_ZERO_9214_FAST_FAIL_STEP, VALIDATION_SELFTEST_STEP])
+
+
+# Step moved out of static-checks, which took 11m15s of its 15 minutes on main
+# (run 46188826759, budget-watch issue #10301): step name -> (orchestrate-poll
+# group, module paths its body names). The run's step timings were not
+# readable; the pick is the job's only multi-minute step (lane 0 alone about
+# six minutes). It went to group 4 first, and orchestrate-poll (4), which
+# already pins the unblock judge, Claude engine judges and harness sandbox
+# steps, was cancelled in final CI run 46222327593. Group 0 pins only the
+# fast-fail subset besides its slice since #10261, the lightest pinned load
+# (an estimate, not a measurement). Name and body unchanged; only the group
+# guard is new.
+STATIC_10301_SOURCE_JOB_ID = "static-checks"
+STATIC_10301_REJECTED_GROUP = 4
+MOVED_STATIC_10301_STEPS = {
+	VALIDATION_SELFTEST_STEP: (0, VALIDATION_SELFTEST_MODULES),
+}
+
+
+class MovedStatic10301StepsContractTest(unittest.TestCase):
+	"""The validation self-test step runs once, in orchestrate-poll (0) (#10301)."""
+
+	def jobs(self) -> dict:
+		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+
+	def owning_steps(self, name: str) -> list[tuple[str, dict]]:
+		return [
+			(job_id, step)
+			for job_id, job in self.jobs().items()
+			for step in job.get("steps", [])
+			if step.get("name") == name
+		]
+
+	def test_each_step_is_owned_only_by_the_poll_job(self) -> None:
+		for name in MOVED_STATIC_10301_STEPS:
+			with self.subTest(step=name):
+				self.assertEqual([owner for owner, _step in self.owning_steps(name)], [POLL_JOB_ID])
+
+	def test_each_step_is_guarded_to_its_group(self) -> None:
+		for name, (group, _modules) in MOVED_STATIC_10301_STEPS.items():
+			with self.subTest(step=name):
+				self.assertEqual(GROUP_PINNED_STEPS.get(name), group)
+				self.assertLess(group, poll_group_count(), "guard names a group the matrix does not run")
+				# orchestrate-poll (4) was cancelled with this step (final CI
+				# run 46222327593); it must not go back to that group.
+				self.assertNotEqual(group, STATIC_10301_REJECTED_GROUP)
+				self.assertNotIn(name, LAST_GROUP_PINNED_STEPS)
+				for _owner, step in self.owning_steps(name):
+					self.assertEqual(step.get("if"), f"strategy.job-index == {group}")
+
+	def test_moved_steps_left_static_checks(self) -> None:
+		source_names = {step.get("name") for step in self.jobs()[STATIC_10301_SOURCE_JOB_ID]["steps"]}
+		for name in MOVED_STATIC_10301_STEPS:
+			with self.subTest(step=name):
+				self.assertNotIn(name, source_names)
+
+	def test_each_step_still_names_its_modules(self) -> None:
+		for name, (_group, modules) in MOVED_STATIC_10301_STEPS.items():
+			steps = self.owning_steps(name)
+			self.assertEqual(len(steps), 1, name)
+			for module in modules:
+				with self.subTest(step=name, module=module):
+					self.assertTrue((REPO_ROOT / module).is_file(), module)
+					self.assertIn(module, steps[0][1]["run"])
+		steps = self.owning_steps(VALIDATION_SELFTEST_STEP)
+		self.assertEqual(len(steps), 1, VALIDATION_SELFTEST_STEP)
+		for _kind, module in VALIDATION_SELFTEST_COMMANDS:
+			with self.subTest(command=module):
+				self.assertTrue((REPO_ROOT / module).is_file(), module)
+				self.assertIn(module, steps[0][1]["run"])
+
+	def test_static_checks_keeps_its_budget_and_no_guard(self) -> None:
+		job = self.jobs()[STATIC_10301_SOURCE_JOB_ID]
+		self.assertEqual(job.get("timeout-minutes"), 15)
+		self.assertNotIn("if", job)
+
+	def test_poll_job_keeps_its_budget_and_matrix(self) -> None:
+		job = self.jobs()[POLL_JOB_ID]
+		self.assertEqual(job.get("timeout-minutes"), 30)
+		self.assertEqual(job["strategy"]["matrix"]["poll-group"], [0, 1, 2, 3, 4])
+
+
+# Steps moved out of orchestrate-poll group 2, which took 28m48s of its 30
+# minutes on main (run 46223265672, budget-watch issue #10320): step name ->
+# (target orchestrate-poll group, module paths its body names). The run's step
+# timings could not be read, so the pick is an estimate from test and
+# subprocess counts, not a measurement. Each step went to a different leg so
+# neither leg takes both. The isolated agent container step's body also runs
+# the clarify pre-seed module, which groups 1 and 3 both already ran, so group
+# 3 now runs it twice; that overlap did not decide between the two groups.
+# Only the group guard changed; names, bodies
+# and positions in the job are unchanged.
+POLL_GROUP_TWO_10320_SOURCE_GROUP = 2
+MOVED_POLL_GROUP_TWO_10320_STEPS = {
+	"Check-failure triage workflow security tests": (
+		1,
+		(
+			"tests/test_check_failure_triage_workflow_security.py",
+			"tests/test_clarify_isolated_run.py",
+			"tests/test_check_failure_triage_post_stage.py",
+			"tests/test_check_failure_triage_transient_rerun.py",
+			"tests/test_check_failure_triage_owned_failures.py",
+		),
+	),
+	"Isolated agent container tests (codex_isolated_exec.sh)": (
+		3,
+		(
+			"tests/test_codex_agent_isolation_contract.py",
+			"tests/test_codex_isolated_exec.py",
+			"tests/test_dependency_registry_proxy.py",
+			"tests/test_codex_isolated_workspace.py",
+			"tests/test_codex_isolated_exec_docker_e2e.py",
+			"tests/test_heal_reproduce_docker_e2e.py",
+			"tests/test_integration_judge_scope_guard.py",
+			"tests/test_clarify_sandbox_base_image_preseed.py",
+		),
+	),
+}
+
+
+class MovedPollGroupTwo10320StepsContractTest(unittest.TestCase):
+	"""Two of group 2's serial steps run once, in groups 1 and 3 (#10320)."""
+
+	def jobs(self) -> dict:
+		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+
+	def owning_steps(self, name: str) -> list[tuple[str, dict]]:
+		return [
+			(job_id, step)
+			for job_id, job in self.jobs().items()
+			for step in job.get("steps", [])
+			if step.get("name") == name
+		]
+
+	def test_each_step_is_owned_only_by_the_poll_job(self) -> None:
+		for name in MOVED_POLL_GROUP_TWO_10320_STEPS:
+			with self.subTest(step=name):
+				self.assertEqual([owner for owner, _step in self.owning_steps(name)], [POLL_JOB_ID])
+
+	def test_each_step_is_guarded_to_its_group(self) -> None:
+		last_group = poll_group_count() - 1
+		for name, (group, _modules) in MOVED_POLL_GROUP_TWO_10320_STEPS.items():
+			with self.subTest(step=name):
+				self.assertEqual(GROUP_PINNED_STEPS.get(name), group)
+				# A guard naming a group the matrix does not run would skip
+				# these tests (security tests among them) silently.
+				self.assertLess(group, poll_group_count(), "guard names a group the matrix does not run")
+				self.assertNotEqual(group, last_group, "the last group's steps are locked by LAST_GROUP_PINNED_STEPS")
+				for _owner, step in self.owning_steps(name):
+					self.assertEqual(step.get("if"), f"strategy.job-index == {group}")
+
+	def test_no_moved_step_keeps_the_group_two_guard(self) -> None:
+		source_guard = f"strategy.job-index == {POLL_GROUP_TWO_10320_SOURCE_GROUP}"
+		for name, (group, _modules) in MOVED_POLL_GROUP_TWO_10320_STEPS.items():
+			with self.subTest(step=name):
+				self.assertNotEqual(group, POLL_GROUP_TWO_10320_SOURCE_GROUP)
+				self.assertNotEqual(GROUP_PINNED_STEPS.get(name), POLL_GROUP_TWO_10320_SOURCE_GROUP)
+				for _owner, step in self.owning_steps(name):
+					self.assertNotEqual(str(step.get("if", "")), source_guard)
+
+	def test_moved_steps_go_to_different_groups(self) -> None:
+		groups = [group for group, _modules in MOVED_POLL_GROUP_TWO_10320_STEPS.values()]
+		self.assertEqual(len(groups), len(set(groups)), groups)
+
+	def test_each_step_still_names_its_modules(self) -> None:
+		for name, (_group, modules) in MOVED_POLL_GROUP_TWO_10320_STEPS.items():
+			steps = self.owning_steps(name)
+			self.assertEqual(len(steps), 1, name)
+			for module in modules:
+				with self.subTest(step=name, module=module):
+					self.assertTrue((REPO_ROOT / module).is_file(), module)
+					self.assertIn(module, steps[0][1]["run"])
+
+	def test_poll_job_keeps_its_budget_and_matrix(self) -> None:
+		job = self.jobs()[POLL_JOB_ID]
+		self.assertEqual(job.get("timeout-minutes"), 30)
+		self.assertEqual(job["strategy"]["matrix"]["poll-group"], [0, 1, 2, 3, 4])
 
 
 if __name__ == "__main__":

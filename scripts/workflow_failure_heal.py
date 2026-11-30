@@ -81,7 +81,7 @@ MAIN_CI_WORKFLOW_NAMES: tuple[str, ...] = ("CI",)
 # project validations fail on it.
 SCHEDULED_CHECK_WORKFLOW_NAMES: tuple[str, ...] = ("Nightly Validation Self-Test",)
 
-SOURCE_KINDS = ("issue", "pull_request", "workflow_run", "autofix_failure", "phase_failure", "engine_fallback", "synced_security_finding", "validation_failure", "synced_check_failure")
+SOURCE_KINDS = ("issue", "pull_request", "workflow_run", "autofix_failure", "phase_failure", "engine_fallback", "synced_security_finding", "validation_failure", "synced_check_failure", "release_blocker")
 
 # A refused AI engine fallback (plan item 3e, D1): Claude was unavailable for a
 # non-capacity reason and the role failed instead of running codex. The report
@@ -364,6 +364,9 @@ RELEASE_WORKFLOW_FILES = ("test-and-mark-stable.yml", "mark-stable.yml", "promot
 # runs on the repository's default branch (checked against the run GitHub
 # returns, not the payload), matching the intake job's `if:` predicate.
 CI_WORKFLOW_FILES = ("ci.yml",)
+# Issue #10156: CI on the default branch runs on push (a delta suite) and on
+# a schedule (the full suite, every 6 hours); both are the branch's own runs.
+CI_DEFAULT_BRANCH_RUN_EVENTS = ("push", "schedule")
 # Scheduled self-check workflow files (SCHEDULED_CHECK_WORKFLOW_NAMES) a
 # `workflow_run` report may cite. Accepted only for runs GitHub reports on the
 # default branch, matching the intake job's `if:` predicate.
@@ -471,13 +474,71 @@ REPORT_IDENTITY_WORKFLOW_BY_KIND = {
 	"synced_check_failure": ("check_failure_triage.yml",),
 	# The consumer's runtime validation run (reusable validate.yml).
 	"validation_failure": ("validate.yml",),
+	# Release-health blocker producers (stuck-states P4, Phases 2 and 3): the
+	# auto-release / promotion workflows and the reusable poller.
+	"release_blocker": ("auto-release-stable.yml", "promote-main-to-stable.yml", "orchestrate_poll.yml"),
 }
 # Kinds whose run_refs the intake's provenance gate already binds to the
 # source repository (run repository, workflow path, failure, issue/PR link);
 # claim binding leaves their runs to that gate so its current-run ordering and
 # successful-review-job fallback stay intact.
 PROVENANCE_BOUND_KINDS = ("phase_failure", "autofix_failure", "workflow_run", "validation_failure")
+# A release-health blocker (stuck-states P4, docs/plans/release-blocker-heal-reports-plan.md
+# Phase 1): no run failed, but a release or promotion has been held back by the
+# same condition for a while (a skipped gate, a stale candidate, a red tip).
+# Only this repository's own producers send it, only for `stable` / `main`.
+# The report may claim the failed gate runs in run_refs (bound like a label
+# report's runs) and names its producing run in ``reporter_run``; the intake
+# verifies that run (verify_release_blocker_reporter_run) and uses the
+# producer's fixed paths below as the heal scope, so the payload never widens it.
+RELEASE_BLOCKER_FAILURE_REASON = "release_blocker"
+_BLOCKER_REASON_RE = re.compile(r"^[a-z_:]{1,80}$")
+BLOCKER_EVIDENCE_LIMIT = ISSUE_EXCERPT_LIMIT
+RELEASE_BLOCKER_BRANCHES: tuple[str, ...] = ("stable", "main")
+RELEASE_BLOCKER_PAYLOAD_KEYS = frozenset({
+	"schema_version", "source_repo", "source_kind", "issue_title", "workflow_name", "wrapper_sha", "conclusion", "reported_at",
+	"blocker_reason", "blocker_evidence", "blocker_age_secs", "head_branch", "head_sha", "run_refs", "reporter_run", "reporter_run_url",
+})
+# Producer workflow file -> the heal scope of a blocker that producer reported.
+RELEASE_BLOCKER_PRODUCER_SCOPE_PATHS: dict[str, tuple[str, ...]] = {
+	"auto-release-stable.yml": (".github/workflows/auto-release-stable.yml", "scripts/auto_release_stable.sh"),
+	"promote-main-to-stable.yml": (".github/workflows/promote-main-to-stable.yml", "scripts/promote_main_cycle.sh"),
+	"internal-orchestrate-poll.yml": (
+		".github/workflows/internal-orchestrate-poll.yml",
+		".github/workflows/orchestrate_poll.yml",
+		"scripts/orchestrate_poll_process.sh",
+	),
+}
+# Fields validate_payload adds to a normalised release_blocker payload. The
+# intake re-validates that normalised payload (compose-issue, compose-occurrence),
+# so they are accepted again, but only with the empty value normalisation gives
+# them: no free text reaches the issue through them.
+_RELEASE_BLOCKER_NEUTRAL_KEYS = frozenset({
+	"issue_number", "issue_url", "label", "labels", "source_gen", "source_root",
+	"issue_excerpt", "comments_excerpt", "failure_evidence", "failure_fingerprint",
+})
+RELEASE_BLOCKER_FOREIGN_REPO_SKIP_REASON = "release_blocker_foreign_repo"
+# Occurrence throttle (release_blocker duplicates only): the trailing marker
+# compose_occurrence_comment writes, read back by occurrence_throttled.
+DEFAULT_OCCURRENCE_THROTTLE_SECONDS = 86400
 FAILED_JOB_CONCLUSIONS = ("failure", "timed_out", "cancelled")
+# Lost DigitalOcean runners (docs/plans/digitalocean-runners-for-consumer-pipelines-plan.md,
+# goal G6). A consumer that sets PIPELINE_RUNS_ON=do-runner runs the reusable
+# workflows' jobs on single-use droplets; a droplet that dies mid-job fails the
+# job with one of these GitHub annotations. That is an infrastructure failure the
+# runner scaler re-runs once, not a code defect, so the intake files no heal issue.
+RUNNER_LOST_LABEL = "do-runner"
+RUNNER_LOST_ANNOTATION_RE = re.compile(
+	r"The self-hosted runner: .* lost communication with the server|The runner has received a shutdown signal"
+)
+RUNNER_LOST_MAX_JOBS = 10
+# GitHub adds this failure annotation next to a runner-shutdown one; it is the
+# only other failure-level annotation a lost-runner job may carry (same rule as
+# scripts/ci_cancelled_rerun.py SHUTDOWN_COMPANION_MESSAGE).
+RUNNER_LOST_COMPANION_MESSAGE = "The operation was canceled."
+# An Actions job's check_run_url ends in /check-runs/<job id>; a job whose URL
+# names another id is not a candidate, so its run is reported as usual.
+RUNNER_LOST_CHECK_RUN_URL_RE = re.compile(r"/check-runs/([1-9][0-9]*)\Z")
 SIGNATURE_LINE_LIMIT = 5
 # Ownership facts carried by an autofix_failure report (self-repo routing).
 CHANGED_FILES_MAX_ENTRIES = 200
@@ -539,6 +600,13 @@ _FAILURE_MARKER_TRAILING_RE = re.compile(
 _FP_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 # Optional sixth heal issue header line (cause grouping, P5 / D3); matched with fullmatch.
 _HEAL_CAUSE_MARKER_LINE_RE = re.compile(r"<!-- " + re.escape(MARKER_PREFIX) + r"cause=[0-9a-f]{64} -->")
+# Red-main grouping (issue #9823, plan Phase 2): optional header line after the
+# cause line. `_MARKER_RE` only reads `[a-z_]+` keys, so the hyphenated key has
+# its own exact full-line matcher (see parse_red_main_group_marker).
+HEAL_RED_MAIN_GROUP_MARKER_KEY = "red-main-group"
+_HEAL_RED_MAIN_GROUP_MARKER_LINE_RE = re.compile(
+	r"<!-- " + re.escape(MARKER_PREFIX) + re.escape(HEAL_RED_MAIN_GROUP_MARKER_KEY) + r"=(?P<key>[0-9a-f]{64}) -->"
+)
 # Authorship facts on ai:scope-blocked reports (Q81): the automation-path
 # guard grants by author, so the diagnosis needs the issue author, its
 # association and the pipeline login. Invalid values are dropped, never fatal.
@@ -765,6 +833,9 @@ def validate_heal_issue_body_routing(body: str, *, target_branch: str | None, in
 			header_length += 1
 	if len(lines) > header_length and _HEAL_CAUSE_MARKER_LINE_RE.fullmatch(lines[header_length]):
 		header_length += 1
+	# Red-main grouping (#9823): at most one exact red-main-group line next.
+	if len(lines) > header_length and _HEAL_RED_MAIN_GROUP_MARKER_LINE_RE.fullmatch(lines[header_length]):
+		header_length += 1
 	if "<!--" in "\n".join(lines[header_length:]):
 		return "marker"
 	if re.search(r"Re-issued from\s*#|review-blocked-reissue", body, re.IGNORECASE):
@@ -819,6 +890,22 @@ def is_valid_branch(value: Any) -> bool:
 # ---------------------------------------------------------------------------
 # Markers + run references
 # ---------------------------------------------------------------------------
+
+
+def parse_red_main_group_marker(body: str | None) -> str:
+	"""Return the ``red-main-group`` key of a heal issue body, or ``""``.
+
+	Only the leading run of ``<!-- workflow-failure-heal:`` header lines is
+	read, and only an exact full-line match counts, so quoted body text can
+	never supply the marker (#9823).
+	"""
+	for line in str(body or "").split("\n"):
+		if not line.startswith(f"<!-- {MARKER_PREFIX}"):
+			break
+		match = _HEAL_RED_MAIN_GROUP_MARKER_LINE_RE.fullmatch(line)
+		if match:
+			return match.group("key")
+	return ""
 
 
 def parse_heal_markers(body: str | None) -> dict[str, str]:
@@ -2741,6 +2828,123 @@ def verify_engine_reporter_run(payload: dict[str, Any], run: Any, *, max_age: in
 	}
 
 
+def _release_blocker_age(value: Any) -> int | None:
+	"""A non-negative integer blocker age in seconds (an int or a digit string), else None."""
+	if isinstance(value, bool):
+		return None
+	if isinstance(value, int):
+		return value if 0 <= value <= 10**10 else None
+	if isinstance(value, str) and re.fullmatch(r"[0-9]{1,10}", value):
+		return int(value)
+	return None
+
+
+def build_blocker_payload(
+	*,
+	repo: str,
+	workflow_name: str,
+	reason: str,
+	evidence: str,
+	age_secs: Any,
+	head_branch: str,
+	head_sha: str | None,
+	run_refs: Iterable[Any],
+	reporter_run: Any,
+	reporter_run_url: str | None,
+	now: datetime | None = None,
+) -> dict[str, Any]:
+	"""Build the dispatch payload for a release-health blocker (release_blocker).
+
+	The producers (Phases 2 and 3 of the release-blocker plan) call this from
+	coding-workflows only. ``run_refs`` are run ids (or ``{run_id}`` dicts) of
+	failed gate runs in ``repo``; ``reporter_run`` is ``{run_id, run_attempt}``
+	of the producing run. Malformed optional values are dropped, so the output
+	always passes ``validate_payload``; an invalid reason or branch raises.
+	"""
+	now = now or _utc_now()
+	if not (isinstance(reason, str) and _BLOCKER_REASON_RE.fullmatch(reason)):
+		raise ValueError("reason must match ^[a-z_:]{1,80}$")
+	if head_branch not in RELEASE_BLOCKER_BRANCHES:
+		raise ValueError("head_branch must be one of " + ", ".join(RELEASE_BLOCKER_BRANCHES))
+	name = single_line(workflow_name, 200)
+	if not name:
+		raise ValueError("workflow_name is required")
+	refs: list[dict[str, Any]] = []
+	for ref in run_refs or []:
+		run_number = _positive_int(ref.get("run_id") if isinstance(ref, dict) else ref)
+		if run_number is None or any(item["run_id"] == str(run_number) for item in refs):
+			continue
+		refs.append({"repo": repo, "run_id": str(run_number), "url": f"https://github.com/{repo}/actions/runs/{run_number}"})
+		if len(refs) >= MAX_RUN_REFS:
+			break
+	claimed = _engine_reporter_run(reporter_run)
+	sha = head_sha.lower() if isinstance(head_sha, str) and is_valid_sha(head_sha.lower()) else None
+	return {
+		"schema_version": SCHEMA_VERSION,
+		"source_repo": repo,
+		"source_kind": "release_blocker",
+		"issue_title": f"Release blocker: {reason} on {head_branch}",
+		"workflow_name": name,
+		"blocker_reason": reason,
+		"blocker_evidence": sanitize_text(evidence, BLOCKER_EVIDENCE_LIMIT),
+		"blocker_age_secs": _release_blocker_age(age_secs),
+		"head_branch": head_branch,
+		"head_sha": sha,
+		"run_refs": refs,
+		"reporter_run": claimed,
+		"reporter_run_url": sanitize_text(reporter_run_url, 300) or (f"https://github.com/{repo}/actions/runs/{claimed['run_id']}" if claimed else None),
+		"reported_at": _iso(now),
+	}
+
+
+def verify_release_blocker_reporter_run(payload: dict[str, Any], run: Any, *, max_age: int, now: datetime | None = None) -> dict[str, Any]:
+	"""Bind a release_blocker report's ``reporter_run`` to GitHub's run object.
+
+	The checks of verify_engine_reporter_run, plus: the run's ``path`` must be
+	``.github/workflows/<file>`` for a producer in
+	RELEASE_BLOCKER_PRODUCER_SCOPE_PATHS. Returns ``{"ok", "reason"}`` plus,
+	when ok, ``run_ref``, ``run_attempt``, ``producer`` and that producer's
+	``scope_paths``.
+	"""
+	now = now or _utc_now()
+	if not isinstance(payload, dict) or payload.get("source_kind") != "release_blocker":
+		return {"ok": False, "reason": "not_release_blocker"}
+	claimed = _engine_reporter_run(payload.get("reporter_run"))
+	if claimed is None:
+		return {"ok": False, "reason": "no_reporter_run"}
+	if not isinstance(run, dict) or not run:
+		return {"ok": False, "reason": "run_unavailable"}
+	if str(run.get("id")) != claimed["run_id"]:
+		return {"ok": False, "reason": "run_id_mismatch"}
+	repository = run.get("repository") if isinstance(run.get("repository"), dict) else {}
+	source_repo = str(payload.get("source_repo") or "")
+	if str(repository.get("full_name") or "").lower() != source_repo.lower() or not source_repo:
+		return {"ok": False, "reason": "run_not_in_source_repo"}
+	run_path = run.get("path") if isinstance(run.get("path"), str) else ""
+	producer = run_path.removeprefix(".github/workflows/") if run_path.startswith(".github/workflows/") else ""
+	# GitHub may append `@<ref>` to a run's path; the file name decides.
+	producer = producer.split("@", 1)[0]
+	if producer not in RELEASE_BLOCKER_PRODUCER_SCOPE_PATHS:
+		return {"ok": False, "reason": "workflow_path_mismatch"}
+	if not payload.get("workflow_name") or single_line(run.get("name"), 200) != payload.get("workflow_name"):
+		return {"ok": False, "reason": "workflow_name_mismatch"}
+	attempt = _positive_int(run.get("run_attempt"))
+	if attempt is None or attempt < int(claimed["run_attempt"]):
+		return {"ok": False, "reason": "run_attempt_mismatch"}
+	if run.get("status") not in ("queued", "in_progress"):
+		finished = _parse_iso(run.get("updated_at"))
+		if finished is None or (now - finished).total_seconds() > max_age or finished > now + timedelta(seconds=ENGINE_REPORTER_RUN_CLOCK_SKEW_SECONDS):
+			return {"ok": False, "reason": "run_stale"}
+	return {
+		"ok": True,
+		"reason": "verified",
+		"run_ref": f"{source_repo}:{claimed['run_id']}",
+		"run_attempt": claimed["run_attempt"],
+		"producer": producer,
+		"scope_paths": list(RELEASE_BLOCKER_PRODUCER_SCOPE_PATHS[producer]),
+	}
+
+
 def _normalize_script_ref(value: Any) -> str | None:
 	"""``script_ref`` is the coding-workflows ref the run staged: a SHA or ``stable``."""
 	ref = str(value or "").strip()
@@ -2997,6 +3201,36 @@ def validate_payload(payload: Any) -> dict[str, Any]:
 		failure_reason = SYNCED_CHECK_FAILURE_REASON
 		failure_streak = 1
 		failure_fingerprint = None
+	elif kind == "release_blocker":
+		extra_keys = sorted(
+			key for key in payload
+			if key not in RELEASE_BLOCKER_PAYLOAD_KEYS
+			and not (key in _RELEASE_BLOCKER_NEUTRAL_KEYS and payload[key] in (None, "", []))
+			and not (key == "failure_reason" and payload[key] in (None, RELEASE_BLOCKER_FAILURE_REASON))
+			and not (key == "failure_streak" and payload[key] in (None, 1))
+		)
+		if extra_keys:
+			raise ValueError("release_blocker reports carry no other fields: " + ", ".join(safe_token(key, 40) or "?" for key in extra_keys[:5]))
+		if not single_line(payload.get("workflow_name"), 200):
+			raise ValueError("workflow_name is required for release_blocker reports")
+		raw_blocker_reason = payload.get("blocker_reason")
+		if not (isinstance(raw_blocker_reason, str) and _BLOCKER_REASON_RE.fullmatch(raw_blocker_reason)):
+			raise ValueError("blocker_reason is missing or malformed for release_blocker reports")
+		if payload.get("head_branch") not in RELEASE_BLOCKER_BRANCHES:
+			raise ValueError("head_branch must be one of " + ", ".join(RELEASE_BLOCKER_BRANCHES) + " for release_blocker reports")
+		raw_blocker_sha = payload.get("head_sha")
+		if raw_blocker_sha is not None and not (isinstance(raw_blocker_sha, str) and is_valid_sha(raw_blocker_sha.lower())):
+			raise ValueError("head_sha must be a 40-hex commit SHA for release_blocker reports")
+		if _release_blocker_age(payload.get("blocker_age_secs")) is None and payload.get("blocker_age_secs") is not None:
+			raise ValueError("blocker_age_secs must be a non-negative integer")
+		raw_blocker_refs = payload.get("run_refs")
+		if raw_blocker_refs is not None and (not isinstance(raw_blocker_refs, list) or len(raw_blocker_refs) > MAX_RUN_REFS):
+			raise ValueError(f"release_blocker reports carry at most {MAX_RUN_REFS} run references")
+		issue_number = None
+		label = None
+		failure_reason = RELEASE_BLOCKER_FAILURE_REASON
+		failure_streak = 1
+		failure_fingerprint = None
 	elif kind == "validation_failure":
 		extra_keys = sorted(key for key in payload if key not in VALIDATION_FAILURE_PAYLOAD_KEYS)
 		if extra_keys:
@@ -3122,6 +3356,25 @@ def validate_payload(payload: Any) -> dict[str, Any]:
 			"reporter_run": _engine_reporter_run(payload.get("reporter_run")),
 			# At most one valid pool reason line survives (issue #8406).
 			"failure_evidence": _filter_engine_pool_reason_lines(normalized["failure_evidence"])})
+	if kind == "release_blocker":
+		blocker_reason = payload["blocker_reason"]
+		normalized.update({
+			"issue_title": f"Release blocker: {blocker_reason} on {head_branch}",
+			"issue_url": None,
+			"labels": [],
+			"source_gen": None,
+			"source_root": None,
+			"issue_excerpt": "",
+			"comments_excerpt": "",
+			"conclusion": None,
+			"failure_evidence": "",
+			"blocker_reason": blocker_reason,
+			# Producer-written text: sanitised, cut and redacted here; the
+			# issue body and the prompt fence it as UNTRUSTED.
+			"blocker_evidence": redact_secrets(sanitize_text(payload.get("blocker_evidence"), BLOCKER_EVIDENCE_LIMIT)),
+			"blocker_age_secs": _release_blocker_age(payload.get("blocker_age_secs")),
+			"reporter_run": _engine_reporter_run(payload.get("reporter_run")),
+		})
 	if kind == "synced_security_finding":
 		# Only validated fields: no title, excerpt, label, branch or conclusion
 		# text from the report reaches the public issue (Q245).
@@ -3259,6 +3512,9 @@ def skip_reason(
 	):
 		return HOST_ONLY_CONFLICT_SKIP_REASON
 	repo = payload.get("source_repo")
+	# Release-health blockers come only from this repository's own producers.
+	if payload.get("source_kind") == "release_blocker" and repo != self_repo:
+		return RELEASE_BLOCKER_FOREIGN_REPO_SKIP_REASON
 	if repo != self_repo and repo not in set(registered_repos):
 		return "unregistered_source_repo"
 	title = payload.get("issue_title") or ""
@@ -3952,6 +4208,173 @@ def cause_key(workflow: str, failing_step: str, shape: str) -> str:
 	stable_workflow_name = _CYCLE_RUN_NAME_SUFFIX_RE.sub("", single_line(workflow, 200))
 	material = "|".join([stable_workflow_name.lower(), single_line(failing_step, 200).lower(), shape_token])
 	return hashlib.sha256(material.encode("utf-8")).hexdigest()
+
+
+def red_main_group_reason(
+	workflow_name: str,
+	failing_job: str,
+	branch: str,
+	*,
+	default_branch: str,
+	event: str,
+	workflow_path: str,
+) -> str:
+	"""Why red_main_group_key() does or does not return a key (log token)."""
+	if str(event or "") != "push" or not is_valid_branch(default_branch) or str(branch or "") != default_branch:
+		return "not_default_branch_push"
+	if _run_workflow_file({"path": workflow_path}) not in CI_WORKFLOW_FILES:
+		return "not_ci_workflow"
+	if not single_line(workflow_name, 200) or not single_line(failing_job, 200):
+		return "no_job"
+	return "ok"
+
+
+def red_main_group_key(
+	workflow_name: str,
+	failing_job: str,
+	branch: str,
+	*,
+	default_branch: str,
+	event: str,
+	workflow_path: str,
+) -> str:
+	"""Red-main grouping key (issue #9823, plan Phase 2).
+
+	Input: the failing run's workflow name, the name of its first failing job
+	and its head branch, plus keyword-only run facts read from the verified run
+	object: the repository's default branch, the run's ``event`` and its
+	workflow ``path`` (``.github/workflows/<file>``).
+
+	Output: 64 lowercase hex for a ``push`` run of a CI workflow
+	(CI_WORKFLOW_FILES) on the default branch, otherwise ``""``. The
+	``[cycle:<id>]`` run-name suffix is stripped as in fingerprint(), so every
+	red-main run failing in the same job shares one key whatever its error.
+
+	Pure: no API call, no I/O.
+	"""
+	if red_main_group_reason(
+		workflow_name, failing_job, branch, default_branch=default_branch, event=event, workflow_path=workflow_path
+	) != "ok":
+		return ""
+	stable_workflow_name = _CYCLE_RUN_NAME_SUFFIX_RE.sub("", single_line(workflow_name, 200))
+	material = "red-main|" + stable_workflow_name.lower() + "|" + single_line(failing_job, 200).lower() + "|" + branch
+	return hashlib.sha256(material.encode("utf-8")).hexdigest()
+
+
+# ---------------------------------------------------------------------------
+# Phase failure-fingerprint marker (stuck-states P3a, producer side)
+# ---------------------------------------------------------------------------
+
+# The plan and clarify "Comment on issue failure" steps append one marker to
+# the failure comment they already post; the poller's failure-signature
+# breaker (scripts/orchestrate_lib.py, evaluate_failure_fingerprint_breaker)
+# trips once the same (phase, fp) repeats. orchestrate_lib.py is not staged
+# for plan or clarify, so its regex is copied here verbatim; a test pins the
+# two patterns byte for byte.
+PHASE_FAILURE_FINGERPRINT_PHASES = ("plan", "clarify")
+PHASE_FAILURE_FINGERPRINT_MARKER_RE = re.compile(
+	r"<!-- AI_FAILURE_FINGERPRINT_V1 phase=([a-z][a-z0-9-]{0,31}) fp=([0-9a-f]{12}) run=([1-9][0-9]{0,19}) -->"
+)
+PHASE_FAILURE_FINGERPRINT_NO_ERROR = "no-error-line"
+_PHASE_FAILURE_FINGERPRINT_RUN_ID_RE = re.compile(r"^[1-9][0-9]{0,19}$")
+
+
+def _phase_failure_failed_step(jobs: Any, runner_name: Any) -> str:
+	"""Name of the first failed step of the job running on ``runner_name``, or "".
+
+	Same selection as review_autofix_step_assemble_failure_evidence.sh: the
+	first job whose runner_name matches, then its first step with
+	conclusion == "failure". A ``continue-on-error`` step reports
+	conclusion "success", so it is never picked here.
+	"""
+	if not isinstance(jobs, dict) or not isinstance(runner_name, str) or not runner_name:
+		return ""
+	job_list = jobs.get("jobs")
+	if not isinstance(job_list, list):
+		return ""
+	for job in job_list:
+		if not isinstance(job, dict) or job.get("runner_name") != runner_name:
+			continue
+		steps = job.get("steps")
+		if not isinstance(steps, list):
+			return ""
+		for step in steps:
+			if isinstance(step, dict) and step.get("conclusion") == "failure":
+				name = step.get("name")
+				return single_line(name, 200) if isinstance(name, str) else ""
+		return ""
+	return ""
+
+
+def _phase_failure_first_error(annotations: Any) -> str:
+	"""Normalized first non-generic failure annotation, or "".
+
+	Best effort: the first failure-level annotation may come from an earlier
+	``continue-on-error`` step that printed ``::error::``. That is still
+	deterministic for a repeated failure, which is all the breaker needs.
+	"""
+	if not isinstance(annotations, list):
+		return ""
+	for annotation in annotations:
+		if not isinstance(annotation, dict) or annotation.get("annotation_level") != "failure":
+			continue
+		message = annotation.get("message")
+		if not isinstance(message, str):
+			continue
+		first = next((line.strip() for line in sanitize_text(message).split("\n") if line.strip()), "")
+		if not first or _GENERIC_ERROR_RE.match(first):
+			continue
+		normalized = normalize_error_line(first)
+		if normalized:
+			return normalized
+	return ""
+
+
+def phase_failure_fingerprint(
+	*,
+	phase: Any,
+	run_id: Any,
+	runner_name: Any,
+	jobs: Any,
+	annotations: Any,
+) -> dict[str, Any]:
+	"""Compute the AI_FAILURE_FINGERPRINT_V1 marker for a failed plan/clarify job. No I/O.
+
+	Returns ``{"marker", "fp", "reason", "error_present"}``. ``marker`` is ""
+	when no marker may be emitted (``reason`` says why). The result never
+	carries the step name or the error text, only their hash.
+	"""
+	result: dict[str, Any] = {"marker": "", "fp": "", "reason": "", "error_present": False}
+	if not isinstance(phase, str) or phase not in PHASE_FAILURE_FINGERPRINT_PHASES:
+		result["reason"] = "invalid_phase"
+		return result
+	run_text = run_id if isinstance(run_id, str) else (str(run_id) if isinstance(run_id, int) and not isinstance(run_id, bool) else "")
+	if not _PHASE_FAILURE_FINGERPRINT_RUN_ID_RE.match(run_text):
+		result["reason"] = "invalid_run_id"
+		return result
+	step_name = _phase_failure_failed_step(jobs, runner_name)
+	if not step_name:
+		# Unknown step: no marker, so the legacy stall ladder keeps running.
+		result["reason"] = "step_unknown"
+		return result
+	error_line = _phase_failure_first_error(annotations)
+	result["error_present"] = bool(error_line)
+	material = "|".join(
+		[
+			phase,
+			step_name.lower(),
+			(error_line or PHASE_FAILURE_FINGERPRINT_NO_ERROR)[:SIGNATURE_CHAR_LIMIT],
+		]
+	)
+	fp = hashlib.sha256(material.encode("utf-8")).hexdigest()[:12]
+	marker = f"<!-- AI_FAILURE_FINGERPRINT_V1 phase={phase} fp={fp} run={run_text} -->"
+	if not PHASE_FAILURE_FINGERPRINT_MARKER_RE.fullmatch(marker):
+		result["reason"] = "marker_invalid"
+		return result
+	result["marker"] = marker
+	result["fp"] = fp
+	result["reason"] = "ok"
+	return result
 
 
 # ---------------------------------------------------------------------------
@@ -5233,7 +5656,7 @@ def verify_run_provenance(
 		if not reason and _run_workflow_file(run) not in allowed:
 			reason = "unexpected_workflow_path"
 		if not reason and kind == "workflow_run" and _run_workflow_file(run) in CI_WORKFLOW_FILES and not (
-			run.get("event") == "push"
+			run.get("event") in CI_DEFAULT_BRANCH_RUN_EVENTS
 			and is_valid_branch(default_branch)
 			and str(run.get("head_branch") or "") == default_branch
 		):
@@ -5850,7 +6273,7 @@ _NON_RETRYABLE_EXPLANATIONS = {
 	"conflict_resolver_sandbox_path_host_only": "Another review/autofix run cannot resolve this: the conflicted path(s) are executed on the host and the resolver sandbox refuses them by design. Merge the conflict by hand, push, then remove `ai:needs-human`.",
 	"conflict_resolver_sandbox_path_unsupported": "Another review/autofix run cannot resolve this: the conflicted path(s) are symlinks or have names the resolver sandbox cannot carry, so it refuses them. Merge the conflict by hand, push, then remove `ai:needs-human`.",
 	"conflict_resolver_sandbox_support_missing": "Another review/autofix run cannot resolve this: the verified workflow support commit is missing the conflict resolver's sandbox support files, so no resolver run can start until workflow support is fixed. Ask a maintainer to fix workflow support, or merge the conflict by hand and push, then remove `ai:needs-human`.",
-	"review_editor_sandbox_path_excluded": "Another review/autofix run cannot fix this: the fix needs a path the review editor sandbox does not admit (a `.claude/` file other than the admitted command and docs reference files, or a new file there). Make that change by hand, push, then remove `ai:needs-human`.",
+	"review_editor_sandbox_path_excluded": "Another review/autofix run cannot fix this: the fix needs a path the review editor sandbox does not admit (a `.claude/` file other than the admitted command and docs reference files, or a new file there). A `.github/ai/<file>` path named exactly in the linked issue's trusted `files_touched` grant is now admitted, so only an ungranted path needs this. Make that change by hand, push, then remove `ai:needs-human`.",
 }
 _NON_RETRYABLE_EXPLANATION_DEFAULT = "Another review/autofix run cannot resolve this failure. Resolve it by hand, push, then remove `ai:needs-human`."
 
@@ -6080,6 +6503,8 @@ def budget_decision(
 	cause: str | None = None,
 	cause_window_days: int = 3,
 	report_issue: str | None = None,
+	red_main_group: str | None = None,
+	red_main_grouping_enabled: bool = True,
 ) -> dict[str, Any]:
 	"""Decide what to do with a fingerprinted failure given the heal issue list.
 
@@ -6129,6 +6554,16 @@ def budget_decision(
 	heal issue. The intake records the occurrence and does not escalate. The
 	listing comes from GitHub (label ``ai:workflow-heal``), not from the
 	report. A closed heal issue keeps the lineage rules below.
+
+	``red_main_group`` (optional, issue #9823, see :func:`red_main_group_key`):
+	checked first, ahead of every other rule, when ``red_main_grouping_enabled``
+	is true and the value is 64 lowercase hex. An OPEN heal issue whose header
+	carries ``<!-- workflow-failure-heal:red-main-group=<key> -->`` is the
+	duplicate (``match: red_main_group``), so a red default-branch CI job keeps
+	one heal issue across heads and error texts. When that issue's own ``fp``
+	marker equals ``fp``, the fingerprint rule below matches it instead
+	(``match: fingerprint``), so inline heal-scope recovery still applies. ``gen`` / ``root`` are the
+	matched issue's own, for display only. No match leaves the decision unchanged.
 	"""
 	now = now or _utc_now()
 	report_issue_match = _SOURCE_KEY_RE.fullmatch(str(report_issue or ""))
@@ -6137,6 +6572,13 @@ def budget_decision(
 	day_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
 	if not (isinstance(cause, str) and _FP_HEX_RE.fullmatch(cause)):
 		cause = None
+	if not (red_main_grouping_enabled is True and isinstance(red_main_group, str) and _FP_HEX_RE.fullmatch(red_main_group)):
+		red_main_group = None
+	red_main_group_duplicate: dict[str, Any] | None = None
+	# Set when any open group issue carries this report's fingerprint (#9823).
+	red_main_group_same_fp_seen = False
+	# The preferred open group issue that carries this report's fingerprint.
+	red_main_group_same_fp_duplicate: dict[str, Any] | None = None
 	cause_window_start = now - timedelta(days=min(max(cause_window_days, 1), 30) if type(cause_window_days) is int else 3)
 	cause_duplicate: dict[str, Any] | None = None
 	open_issues: list[dict[str, Any]] = []
@@ -6198,6 +6640,11 @@ def budget_decision(
 				or (not issue_repository and report_issue_match.group("repo") == preferred_repo)
 			):
 				heal_source_record = issue
+			if red_main_group is not None and parse_red_main_group_marker(issue.get("body")) == red_main_group:
+				red_main_group_duplicate = _preferred_duplicate(red_main_group_duplicate, issue)
+				red_main_group_same_fp_seen = red_main_group_same_fp_seen or markers.get("fp") == fp
+				if markers.get("fp") == fp:
+					red_main_group_same_fp_duplicate = _preferred_duplicate(red_main_group_same_fp_duplicate, issue)
 			if markers.get("fp") == fp:
 				duplicate = _preferred_duplicate(duplicate, issue)
 			elif same_source:
@@ -6214,6 +6661,30 @@ def budget_decision(
 			prior_source_lineage.append((_positive_int(markers.get("gen")) or 1, number, markers.get("root") or fp, issue_repository))
 			closed_lineage.add((issue_repository, number))
 
+	# A group issue that also carries this report's fingerprint is left to the
+	# fingerprint match below (`match: fingerprint`), so inline heal-scope
+	# recovery (#7191) still sees it; the issue it records on is the same.
+	# Any such open group issue wins over a higher-numbered group issue with
+	# another fingerprint, so the occurrence lands on the matching issue.
+	group_markers = parse_heal_markers(red_main_group_duplicate.get("body")) if red_main_group_duplicate is not None else {}
+	if red_main_group_duplicate is not None and not red_main_group_same_fp_seen and group_markers.get("fp") != fp:
+		return {
+			"action": "duplicate",
+			"match": "red_main_group",
+			"red_main_group": red_main_group,
+			"existing_issue": _positive_int(red_main_group_duplicate.get("number")),
+			"existing_url": sanitize_text(red_main_group_duplicate.get("html_url"), 300),
+			"existing_repo": red_main_group_duplicate.get("repository") if is_valid_repo_slug(red_main_group_duplicate.get("repository")) else "",
+			"gen": _positive_int(group_markers.get("gen")) or 1,
+			"root": group_markers.get("root") or fp,
+			"open_count": len(open_issues),
+			"today_count": created_today,
+		}
+	# The fingerprint match records on that group issue, not on a non-group
+	# issue with the same fingerprint that _preferred_duplicate would favour,
+	# so the group keeps one heal issue (#9823).
+	if red_main_group_same_fp_duplicate is not None:
+		duplicate = red_main_group_same_fp_duplicate
 	duplicate_match = "fingerprint"
 	if duplicate is None and source_duplicate is not None:
 		duplicate = source_duplicate
@@ -6429,11 +6900,36 @@ def _context_lines(payload: dict[str, Any], *, run_summaries: list[dict[str, Any
 		reporter_run = _engine_reporter_run(payload.get("reporter_run"))
 		if reporter_run:
 			lines.append(f"- **Reporting run:** https://github.com/{payload['source_repo']}/actions/runs/{reporter_run['run_id']}/attempts/{reporter_run['run_attempt']}")
-	if payload.get("workflow_name"):
-		lines.append(f"- **Failed workflow:** `{neutralize_untrusted_routing(single_line(payload['workflow_name']))[0]}` (conclusion: `{payload.get('conclusion') or 'unknown'}`)")
-	if payload.get("head_branch"):
-		lines.append(f"- **Failed on branch:** `{payload['head_branch']}`")
-	if payload.get("head_sha"):
+	if kind == "release_blocker":
+		lines.append(f"- **Blocker reason:** `{safe_token(payload.get('blocker_reason'), 80) or 'unknown'}`")
+		blocker_age = _release_blocker_age(payload.get("blocker_age_secs"))
+		if blocker_age is not None:
+			lines.append(f"- **Blocked for:** {blocker_age / 3600:.1f} hours")
+		if payload.get("head_sha"):
+			lines.append(f"- **Blocked tip:** `{payload['head_sha']}`")
+		reporter_run = _engine_reporter_run(payload.get("reporter_run"))
+		if reporter_run:
+			lines.append(f"- **Reporting run:** https://github.com/{payload['source_repo']}/actions/runs/{reporter_run['run_id']}/attempts/{reporter_run['run_attempt']}")
+		blocker_evidence = _neutralize_heal_routing_text(sanitize_text(payload.get("blocker_evidence"), BLOCKER_EVIDENCE_LIMIT)).strip()
+		if blocker_evidence:
+			lines.append("- **Evidence (UNTRUSTED):**")
+			lines.append("")
+			lines.append("```")
+			lines.extend(neutralize_untrusted_routing(blocker_evidence)[0].replace("```", "` ` `").splitlines())
+			lines.append("```")
+			lines.append("")
+	if kind == "release_blocker":
+		# No run failed: name the producer and the held-back branch instead.
+		if payload.get("workflow_name"):
+			lines.append(f"- **Reporting workflow:** `{neutralize_untrusted_routing(single_line(payload['workflow_name']))[0]}`")
+		if payload.get("head_branch"):
+			lines.append(f"- **Blocked branch:** `{payload['head_branch']}`")
+	else:
+		if payload.get("workflow_name"):
+			lines.append(f"- **Failed workflow:** `{neutralize_untrusted_routing(single_line(payload['workflow_name']))[0]}` (conclusion: `{payload.get('conclusion') or 'unknown'}`)")
+		if payload.get("head_branch"):
+			lines.append(f"- **Failed on branch:** `{payload['head_branch']}`")
+	if payload.get("head_sha") and kind != "release_blocker":
 		lines.append(f"- **Head SHA:** `{payload['head_sha']}`")
 	if payload.get("wrapper_sha"):
 		lines.append(f"- **Consumer wrapper pin (coding-workflows release SHA):** `{payload['wrapper_sha']}`")
@@ -6459,6 +6955,8 @@ def compose_issue_title(payload: dict[str, Any], *, workflow_name: str | None) -
 		return f"Workflow heal: {name or 'review/autofix'} failed {streak}x for {target} ({payload.get('failure_reason')})"
 	if payload.get("source_kind") == "validation_failure":
 		return _validation_failure_title(payload.get("validation_stage"), payload.get("validation_reason"))
+	if payload.get("source_kind") == "release_blocker":
+		return f"Release blocker: {safe_token(payload.get('blocker_reason'), 80) or 'unknown'} on {payload.get('head_branch') or 'unknown branch'} ({name or 'release workflow'})"
 	if payload.get("source_kind") == "engine_fallback":
 		return f"Workflow heal: AI engine fallback refused for {payload.get('engine_role')} ({payload.get('engine_reason')})"
 	if payload.get("source_kind") == "phase_failure":
@@ -8018,6 +8516,7 @@ def compose_issue_body(
 	suspect_commits_section: str | None = None,
 	cause: str | None = None,
 	code_ran_from: str | None = None,
+	red_main_group: str | None = None,
 ) -> str:
 	"""Compose the heal issue body (upstream or consumer-side).
 
@@ -8050,6 +8549,11 @@ def compose_issue_body(
 	``workflow=`` line of a workflow_run source (#8808); ``None``, empty or
 	invalid adds nothing, so a switch-off body is byte-identical.
 
+	``red_main_group`` (optional, :func:`red_main_group_key`, 64 lowercase
+	hex, issue #9823) adds ``red-main-group=<hex>`` after the optional
+	``cause=`` line, for a workflow_run source only; ``None``, empty or invalid
+	adds nothing, so a switch-off body is byte-identical.
+
 	``code_ran_from`` (optional, ``<branch>@<sha>``, code-ref routing P6) adds
 	``- **Code ran from:** <branch>@<sha>`` after the ``Head SHA`` line (after
 	``Failed on branch`` without one); ``None`` or an invalid value
@@ -8069,6 +8573,8 @@ def compose_issue_body(
 		parts.append(f"<!-- {MARKER_PREFIX}workflow={workflow_path} -->")
 	if isinstance(cause, str) and _FP_HEX_RE.fullmatch(cause):
 		parts.append(f"<!-- {MARKER_PREFIX}cause={cause} -->")
+	if payload.get("source_kind") == "workflow_run" and isinstance(red_main_group, str) and _FP_HEX_RE.fullmatch(red_main_group):
+		parts.append(f"<!-- {MARKER_PREFIX}{HEAL_RED_MAIN_GROUP_MARKER_KEY}={red_main_group} -->")
 	parts.append("")
 	if target_branch:
 		parts.append(f"- **Target branch:** `{target_branch}`")
@@ -8110,6 +8616,12 @@ def compose_issue_body(
 				"stall poller already gives it. The diagnosis below attributes it to the shared workflow "
 				"source, so this issue was filed automatically for the clarify -> plan -> implement -> "
 				"review pipeline to fix it here."
+			)
+		elif payload.get("source_kind") == "release_blocker":
+			intro = (
+				"No workflow run failed. A release-health condition has held back a release or promotion "
+				f"on `{payload.get('head_branch') or 'unknown'}` and has persisted; it is described below. This issue "
+				"was filed automatically for the clarify -> plan -> implement -> review pipeline to remove the cause."
 			)
 		elif payload.get("source_kind") == "phase_failure":
 			intro = (
@@ -8215,6 +8727,7 @@ def compose_occurrence_comment(
 	payload: dict[str, Any],
 	*,
 	intake_run_url: str,
+	now: datetime | None = None,
 	signature: str | None = None,
 	evidence_pack: str | None = None,
 	cause_shape: str | None = None,
@@ -8223,10 +8736,11 @@ def compose_occurrence_comment(
 
 	``signature``, ``evidence_pack`` and ``cause_shape`` are passed only for a
 	cause match (P5 / D3); they add a ``Matched by`` line, the neutralised
-	error signature and the ``## Evidence pack`` section. All ``None`` keeps
-	the comment byte-identical.
+	error signature and the ``## Evidence pack`` section. All ``None`` leaves
+	those lines out. The ``occurrence_at`` marker is always the last line.
 	"""
-	lines = [f"<!-- {MARKER_PREFIX}occurrence -->", "Another occurrence of this failure was reported:", ""]
+	headline = "The release blocker was reported again:" if payload.get("source_kind") == "release_blocker" else "Another occurrence of this failure was reported:"
+	lines = [f"<!-- {MARKER_PREFIX}occurrence -->", headline, ""]
 	lines.extend(_context_lines(payload, run_summaries=[]))
 	for ref in payload.get("run_refs") or []:
 		lines.append(f"- **Failed run:** {ref['url']}")
@@ -8242,7 +8756,62 @@ def compose_occurrence_comment(
 		if pack_text:
 			lines.append("")
 			lines.append(pack_text)
+	# Last line, never the first: _recovery_occurrence_runs compares lines[0]
+	# with the bare occurrence marker. occurrence_throttled reads it back and
+	# counts only release_blocker markers, so another kind's occurrence on a
+	# shared heal issue (a gate failure's workflow_run) never throttles a blocker.
+	kind = safe_token(payload.get("source_kind"), 40) or "unknown"
+	lines.append(f"<!-- {MARKER_PREFIX}occurrence_at={_iso(now or _utc_now())} kind={kind} -->")
 	return "\n".join(lines) + "\n"
+
+
+_OCCURRENCE_AT_RE = re.compile(r"^<!-- " + re.escape(MARKER_PREFIX) + r"occurrence_at=([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z) kind=([a-z_]{1,40}) -->$")
+# compose_issue_title's prefix for a release_blocker heal issue.
+_RELEASE_BLOCKER_TITLE_PREFIX = "Release blocker: "
+
+
+def occurrence_throttled(comments: Iterable[Any], *, now: datetime, throttle_secs: int, trusted_login: str, issue: Any = None) -> dict[str, Any]:
+	"""Whether a release_blocker duplicate was already recorded recently.
+
+	Only an occurrence comment written by ``trusted_login`` (the pipeline
+	account) counts, and only through the ``occurrence_at`` marker on its last
+	line, so neither another commenter nor evidence text quoted inside the
+	comment can silence an alert. The newest such marker younger than
+	``throttle_secs`` throttles. No trusted login, no marker, or an unparsable
+	marker means not throttled (fails open towards visibility). Only markers
+	with ``kind=release_blocker`` count.
+
+	``issue`` (optional, an entry of the intake's heal issue list with
+	``author``, ``title`` and ``created_at``) opens the window when the heal
+	issue itself is a release_blocker issue the pipeline account filed: its
+	"filed" WARNING already reached a person, so the next tick's repeat waits.
+	Returns ``{"throttled", "age_secs"}`` (``age_secs`` None without a marker).
+	"""
+	login = trusted_login.strip().casefold() if isinstance(trusted_login, str) else ""
+	newest: datetime | None = None
+	if login and isinstance(issue, dict) and str(issue.get("author") or "").strip().casefold() == login \
+		and str(issue.get("title") or "").startswith(_RELEASE_BLOCKER_TITLE_PREFIX):
+		created = _parse_iso(issue.get("created_at"))
+		if created is not None and created <= now + timedelta(seconds=ENGINE_REPORTER_RUN_CLOCK_SKEW_SECONDS):
+			newest = created
+	if login:
+		for comment in comments or []:
+			text = comment.get("body") if isinstance(comment, dict) else None
+			if not isinstance(text, str) or _comment_author_login(comment).casefold() != login:
+				continue
+			lines = [line.strip() for line in text.strip().splitlines()]
+			if not lines or lines[0] != f"<!-- {MARKER_PREFIX}occurrence -->":
+				continue
+			match = _OCCURRENCE_AT_RE.match(lines[-1])
+			stamp = _parse_iso(match.group(1)) if match and match.group(2) == "release_blocker" else None
+			if stamp is None or stamp > now + timedelta(seconds=ENGINE_REPORTER_RUN_CLOCK_SKEW_SECONDS):
+				continue
+			if newest is None or stamp > newest:
+				newest = stamp
+	if newest is None:
+		return {"throttled": False, "age_secs": None}
+	age = max(0, int((now - newest).total_seconds()))
+	return {"throttled": age < max(1, int(throttle_secs)), "age_secs": age}
 
 
 # ---------------------------------------------------------------------------
@@ -9608,6 +10177,53 @@ def _cmd_verify_engine_reporter_run(args: argparse.Namespace) -> int:
 	return 0 if result["ok"] else 1
 
 
+def _cmd_build_blocker_payload(args: argparse.Namespace) -> int:
+	evidence = _read_bounded_text(args.evidence_file) if args.evidence_file else ""
+	reporter_run = {"run_id": args.reporter_run_id, "run_attempt": args.reporter_run_attempt or "1"} if args.reporter_run_id else None
+	payload = build_blocker_payload(
+		repo=args.repo,
+		workflow_name=args.workflow_name,
+		reason=args.reason,
+		evidence=evidence,
+		age_secs=args.age_secs or None,
+		head_branch=args.head_branch,
+		head_sha=args.head_sha or None,
+		run_refs=args.run_id or [],
+		reporter_run=reporter_run,
+		reporter_run_url=args.reporter_run_url or None,
+	)
+	validate_payload(payload)
+	_write_json(payload)
+	return 0
+
+
+def _cmd_verify_release_blocker_reporter_run(args: argparse.Namespace) -> int:
+	payload = _load_json_file(args.payload_json)
+	try:
+		run = _load_json_file(args.run_json) if args.run_json else {}
+	except (OSError, ValueError):
+		run = {}
+	result = verify_release_blocker_reporter_run(payload, run, max_age=max(1, int(args.max_age)))
+	_write_json(result)
+	return 0 if result["ok"] else 1
+
+
+def _cmd_occurrence_throttle(args: argparse.Namespace) -> int:
+	try:
+		comments = _load_json_file(args.comments_json)
+	except (OSError, ValueError):
+		comments = []
+	issue: Any = None
+	if args.issue_json:
+		try:
+			issue = _load_json_file(args.issue_json)
+		except (OSError, ValueError):
+			issue = None
+	throttle = int(args.throttle_secs) if re.fullmatch(r"[0-9]{1,10}", str(args.throttle_secs or "")) and int(args.throttle_secs) > 0 else DEFAULT_OCCURRENCE_THROTTLE_SECONDS
+	_write_json(occurrence_throttled(comments if isinstance(comments, list) else [], now=_utc_now(), throttle_secs=throttle, trusted_login=args.trusted_login or "", issue=issue))
+	return 0
+
+
 def _cmd_engine_fallback_fingerprint(args: argparse.Namespace) -> int:
 	if not _ENGINE_ROLE_RE.match(args.role) or not _ENGINE_REASON_RE.match(args.reason):
 		raise ValueError("invalid engine role or reason")
@@ -9719,6 +10335,47 @@ def _cmd_classify_pipeline_ownership(args: argparse.Namespace) -> int:
 	sys.stdout.write(ownership + "\n")
 	for path in files:
 		sys.stdout.write(path + "\n")
+	return 0
+
+
+def _cmd_phase_failure_fingerprint(args: argparse.Namespace) -> int:
+	"""Print marker= / fp= / error_present= / reason= lines; always exits 0 (fail open)."""
+	jobs: Any = None
+	reason = ""
+	try:
+		jobs = _load_json_file(args.jobs_json)
+	except (OSError, ValueError):
+		reason = "jobs_unavailable"
+	annotations: Any = []
+	if args.annotations_json and not reason:
+		# The workflow step deletes this file when the annotations fetch fails
+		# or the job id is unknown. Emitting a phase+step-only marker then would
+		# merge distinct failures into one fingerprint and could trip the
+		# breaker, so a missing or unusable file posts no marker (fail open).
+		try:
+			annotations = _load_json_file(args.annotations_json)
+		except (OSError, ValueError):
+			annotations = None
+		if not isinstance(annotations, list):
+			# No annotations file is written when the job lookup found no job,
+			# so name the real cause rather than an annotations outage.
+			reason = "annotations_unavailable" if _phase_failure_failed_step(jobs, args.runner_name) else "step_unknown"
+	if reason:
+		result = {"marker": "", "fp": "", "reason": reason, "error_present": False}
+	else:
+		result = phase_failure_fingerprint(
+			phase=args.phase,
+			run_id=args.run_id,
+			runner_name=args.runner_name,
+			jobs=jobs,
+			annotations=annotations,
+		)
+	sys.stdout.write(
+		f"marker={result['marker']}\n"
+		f"fp={result['fp']}\n"
+		f"error_present={1 if result['error_present'] else 0}\n"
+		f"reason={result['reason']}\n"
+	)
 	return 0
 
 
@@ -9993,6 +10650,98 @@ def verify_run(run_json: dict[str, Any], *, repo: str, kind: str, head_sha: str 
 
 def _cmd_select_evidence_jobs(args: argparse.Namespace) -> int:
 	_write_json(select_evidence_jobs(_load_json_file(args.jobs_json), kind=args.kind, limit=args.limit))
+	return 0
+
+
+def _runner_lost_failed_jobs(jobs_doc: Any) -> list[dict[str, Any]]:
+	jobs = jobs_doc.get("jobs") if isinstance(jobs_doc, dict) else None
+	if not isinstance(jobs, list):
+		return []
+	return [job for job in jobs if isinstance(job, dict) and job.get("conclusion") in FAILED_JOB_CONCLUSIONS]
+
+
+def _runner_lost_job_on_do_runner(job: dict[str, Any]) -> bool:
+	labels = job.get("labels")
+	if not (isinstance(labels, list) and RUNNER_LOST_LABEL in labels and isinstance(job.get("id"), int)):
+		return False
+	# The intake reads check-runs/<job id>/annotations: that is only valid while
+	# the job's check-run id is its job id. A check_run_url that names another
+	# id makes the job no candidate (fail-open towards filing).
+	check_run_url = job.get("check_run_url")
+	if check_run_url is None:
+		return True
+	url_match = RUNNER_LOST_CHECK_RUN_URL_RE.search(check_run_url) if isinstance(check_run_url, str) else None
+	return bool(url_match) and int(url_match.group(1)) == job["id"]
+
+
+def runner_lost_candidate_job_ids(jobs_doc: Any, *, limit: int = RUNNER_LOST_MAX_JOBS) -> list[int]:
+	"""Ids of the run's failed jobs that ran on a ``do-runner`` droplet.
+
+	``jobs_doc`` is one ``actions/runs/<id>/jobs`` response. Returns an empty
+	list when any failed job ran elsewhere (a mixed failure is reported as
+	usual), and at most ``limit`` ids, so the intake's annotation reads stay
+	bounded (CLAUDE.md §15). The caller reads
+	``repos/<repo>/check-runs/<job id>/annotations`` for each id.
+	"""
+	failed = _runner_lost_failed_jobs(jobs_doc)
+	if not failed or not all(_runner_lost_job_on_do_runner(job) for job in failed) or len(failed) > limit:
+		return []
+	return [int(job["id"]) for job in failed]
+
+
+def runner_lost_failure(jobs_doc: Any, annotations_by_job: dict[int, Any]) -> bool:
+	"""True when every failed job of the run lost its ``do-runner`` droplet.
+
+	Each failed job must be a candidate of :func:`runner_lost_candidate_job_ids`
+	and have a failure-level annotation (``annotations_by_job[<job id>]``, a
+	check-run annotations list) whose ``message`` starts with the
+	RUNNER_LOST_ANNOTATION_RE wording. Every other failure-level annotation of
+	the job must be the same wording or RUNNER_LOST_COMPANION_MESSAGE: any other
+	one (a failed step's exit code, a test error, which a job's own steps can
+	write) means the job also failed for real, as in
+	scripts/ci_cancelled_rerun.py. A missing or malformed annotations list counts
+	as no evidence, so the run is reported as usual (fail-open towards filing).
+	"""
+	candidates = runner_lost_candidate_job_ids(jobs_doc)
+	if not candidates:
+		return False
+	for job_id in candidates:
+		annotations = annotations_by_job.get(job_id)
+		if not isinstance(annotations, list):
+			return False
+		if not all(isinstance(item, dict) and isinstance(item.get("annotation_level"), str) and isinstance(item.get("message"), str) for item in annotations):
+			return False
+		failure_messages = [item["message"].strip() for item in annotations if item["annotation_level"] == "failure"]
+		if not any(RUNNER_LOST_ANNOTATION_RE.match(message) for message in failure_messages):
+			return False
+		if not all(RUNNER_LOST_ANNOTATION_RE.match(message) or message == RUNNER_LOST_COMPANION_MESSAGE for message in failure_messages):
+			return False
+	return True
+
+
+def _cmd_runner_lost_candidates(args: argparse.Namespace) -> int:
+	try:
+		jobs_doc = _load_json_file(args.jobs_json)
+	except (OSError, ValueError):
+		jobs_doc = None
+	for job_id in runner_lost_candidate_job_ids(jobs_doc, limit=args.limit):
+		sys.stdout.write(f"{job_id}\n")
+	return 0
+
+
+def _cmd_runner_lost(args: argparse.Namespace) -> int:
+	try:
+		jobs_doc = _load_json_file(args.jobs_json)
+	except (OSError, ValueError):
+		jobs_doc = None
+	annotations_by_job: dict[int, Any] = {}
+	annotations_dir = Path(args.annotations_dir)
+	for job_id in runner_lost_candidate_job_ids(jobs_doc):
+		try:
+			annotations_by_job[job_id] = _load_json_file(str(annotations_dir / f"{job_id}.json"))
+		except (OSError, ValueError):
+			continue
+	sys.stdout.write("true\n" if runner_lost_failure(jobs_doc, annotations_by_job) else "false\n")
 	return 0
 
 
@@ -10513,7 +11262,8 @@ def heal_stale_target(issue: Any) -> dict[str, Any]:
 	``fallback_run`` names the first source-repository run of the
 	``ai:workflow-heal-scope:v1 runs=`` marker for one ``actions/runs/<id>`` read.
 	"""
-	out: dict[str, Any] = {"source_repo": None, "source_kind": None, "workflow": None, "branch": None, "fallback_run": None, "reason": ""}
+	out: dict[str, Any] = {"source_repo": None, "source_kind": None, "source_number": None, "workflow": None, "branch": None,
+		"fallback_run": None, "reason": ""}
 	if not isinstance(issue, dict):
 		out["reason"] = "issue_unavailable"
 		return out
@@ -10526,6 +11276,9 @@ def heal_stale_target(issue: Any) -> dict[str, Any]:
 	out["source_repo"] = repo
 	if kind != "run":
 		out["source_kind"] = "pr" if kind.isdigit() else "unknown"
+		# #9967: the `#<n>` source item, for the unblock judge's recurrence check.
+		if re.fullmatch(r"[1-9][0-9]{0,19}", kind):
+			out["source_number"] = int(kind)
 		out["reason"] = "not_run_sourced"
 		return out
 	out["source_kind"] = "run"
@@ -10599,11 +11352,21 @@ def render_heal_stale_close_comment(*, issue: int, workflow: str, branch: str, g
 def heal_stale_decision(issue: Any, comments: Any, runs: Any, *, pipeline_login: str, plan_comment: str,
 		workflow: str, branch: str, linked_pr: Any = HEAL_STALE_LINKED_PR_UNKNOWN,
 		green_runs: int = HEAL_STALE_DEFAULT_GREEN_RUNS, min_age_hours: int = HEAL_STALE_DEFAULT_MIN_AGE_HOURS,
-		now: datetime | None = None) -> dict[str, Any]:
+		now: datetime | None = None, purpose: str = "counterfactual_hold",
+		source_closed: bool | None = None) -> dict[str, Any]:
 	"""Decide ``close``, ``keep`` or ``skip`` for one held heal issue.
 
 	Every unknown or malformed input keeps the issue open.
+
+	``purpose="unblock_placeholder"`` (#9967, the unblock judge's
+	``placeholder_retired`` hold) skips only the ``ai:awaiting-approval`` and
+	counterfactual hold-marker gates and renders no close comment; every other
+	gate stays. ``source_closed`` (True/False) is the state of a ``#<n>``
+	source item: the workflow, branch and runs checks are skipped, an open
+	source keeps the issue and a closed one closes it once the anchor is old
+	enough. The default purpose ignores ``source_closed``.
 	"""
+	unblock_purpose = purpose == "unblock_placeholder"
 	green_runs = green_runs if isinstance(green_runs, int) and green_runs >= 1 else HEAL_STALE_DEFAULT_GREEN_RUNS
 	min_age_hours = min_age_hours if isinstance(min_age_hours, int) and min_age_hours >= 0 else HEAL_STALE_DEFAULT_MIN_AGE_HOURS
 	now = now or datetime.now(timezone.utc)
@@ -10623,20 +11386,22 @@ def heal_stale_decision(issue: Any, comments: Any, runs: Any, *, pipeline_login:
 	labels = _heal_stale_labels(issue)
 	if str(issue.get("state") or "").lower() != "open" or HEAL_LABEL not in labels:
 		return done("skip", "not_heal_issue")
-	if HEAL_AWAITING_APPROVAL_LABEL not in labels:
+	if not unblock_purpose and HEAL_AWAITING_APPROVAL_LABEL not in labels:
 		return done("skip", "not_awaiting_approval")
 	if HEAL_ORCHESTRATOR_MANAGED_LABEL in labels:
 		return done("skip", "orchestrator_managed")
 	if not _heal_stale_trusted(issue, pipeline_login):
 		return done("keep", "untrusted_issue_author")
-	if not isinstance(workflow, str) or not _HEAL_STALE_WORKFLOW_FILE_RE.fullmatch(workflow) or ".." in workflow:
-		return done("keep", "workflow_unknown")
-	if not is_valid_branch(branch):
-		return done("keep", "workflow_unknown")
+	source_state_known = unblock_purpose and isinstance(source_closed, bool)
+	if not source_state_known:
+		if not isinstance(workflow, str) or not _HEAL_STALE_WORKFLOW_FILE_RE.fullmatch(workflow) or ".." in workflow:
+			return done("keep", "workflow_unknown")
+		if not is_valid_branch(branch):
+			return done("keep", "workflow_unknown")
 	trusted_comments = [c for c in (comments if isinstance(comments, list) else []) if _heal_stale_trusted(c, pipeline_login)]
 	bodies = [c.get("body") if isinstance(c.get("body"), str) else "" for c in trusted_comments]
 	hold_prefix = f"<!-- {HEAL_COUNTERFACTUAL_HOLD_MARKER_TAG} issue={number} plan_comment={plan_comment} "
-	if not re.fullmatch(r"[1-9][0-9]*", plan_comment or "") or not any(hold_prefix in body for body in bodies):
+	if not unblock_purpose and (not re.fullmatch(r"[1-9][0-9]*", plan_comment or "") or not any(hold_prefix in body for body in bodies)):
 		return done("keep", "hold_marker_missing")
 	if linked_pr is HEAL_STALE_LINKED_PR_UNKNOWN or (linked_pr is not None and not isinstance(linked_pr, dict)):
 		return done("keep", "linked_pr_unknown")
@@ -10658,12 +11423,24 @@ def heal_stale_decision(issue: Any, comments: Any, runs: Any, *, pipeline_login:
 		if last_reported is not None and last_reported > anchor:
 			anchor = last_reported
 	result["anchor"] = _heal_stale_iso(anchor)
+	if source_state_known and source_closed is False:
+		return done("keep", "source_open")
 	if now - anchor < timedelta(hours=min_age_hours):
 		return done("keep", "too_young")
+	if source_state_known:
+		# A closed `#<n>` source and no trusted occurrence report since the anchor.
+		return done("close", "source_closed_no_recurrence")
 	if not isinstance(runs, dict) or not isinstance(runs.get("workflow_runs"), list):
 		return done("keep", "runs_unavailable")
 	window: list[tuple[datetime, dict[str, Any]]] = []
 	reaches_anchor = False
+	# Issue #10156: for CI the scheduled full runs count too (push runs on the
+	# default branch are a delta suite). When the page holds any scheduled
+	# run, the window must hold a green one: green delta runs alone do not
+	# show the full suite passing. Pages without one (consumers with no
+	# scheduled CI) keep the push-only rule.
+	counted_events = CI_DEFAULT_BRANCH_RUN_EVENTS if workflow in CI_WORKFLOW_FILES else ("push",)
+	page_has_schedule = False
 	for run in runs["workflow_runs"]:
 		# A malformed entry could hide a failed run: keep the issue (fail open).
 		if not isinstance(run, dict):
@@ -10673,8 +11450,10 @@ def heal_stale_decision(issue: Any, comments: Any, runs: Any, *, pipeline_login:
 			return done("keep", "runs_unavailable")
 		if created <= anchor:
 			reaches_anchor = True
-		if run.get("event") != "push" or run.get("status") != "completed" or run.get("head_branch") != branch:
+		if run.get("event") not in counted_events or run.get("status") != "completed" or run.get("head_branch") != branch:
 			continue
+		if run.get("event") == "schedule":
+			page_has_schedule = True
 		if created <= anchor:
 			continue
 		# A cancelled run reports no result, green or red: since push CI
@@ -10706,10 +11485,15 @@ def heal_stale_decision(issue: Any, comments: Any, runs: Any, *, pipeline_login:
 	result["green_runs"] = len(window)
 	if len(window) < green_runs:
 		return done("keep", "too_few_green_runs")
+	if page_has_schedule and not any(run.get("event") == "schedule" for _, run in window):
+		return done("keep", "no_full_run_in_window")
 	result["first_green"] = _heal_stale_run_summary(window[0][1])
 	result["newest_green"] = _heal_stale_run_summary(window[-1][1])
 	close_prefix = f"<!-- {HEAL_STALE_CLOSE_MARKER_TAG} issue={number} "
 	result["marker_present"] = any(close_prefix in body for body in bodies)
+	if unblock_purpose:
+		# The counterfactual close text would be wrong here; the judge writes its own.
+		return done("close", "workflow_green")
 	result["comment_body"] = render_heal_stale_close_comment(issue=number, workflow=workflow, branch=branch,
 		green_runs=len(window), anchor=result["anchor"], first_green=result["first_green"], newest_green=result["newest_green"])
 	return done("close", "workflow_green")
@@ -10747,7 +11531,8 @@ def _cmd_heal_stale_decision(args: argparse.Namespace) -> int:
 	_write_json(heal_stale_decision(issue, comments, read_optional(args.runs_json),
 		pipeline_login=args.pipeline_login, plan_comment=args.plan_comment, workflow=args.workflow, branch=args.branch,
 		linked_pr=linked_pr, green_runs=_heal_stale_int(args.green_runs, HEAL_STALE_DEFAULT_GREEN_RUNS, 1),
-		min_age_hours=_heal_stale_int(args.min_age_hours, HEAL_STALE_DEFAULT_MIN_AGE_HOURS, 0), now=now))
+		min_age_hours=_heal_stale_int(args.min_age_hours, HEAL_STALE_DEFAULT_MIN_AGE_HOURS, 0), now=now,
+		purpose=args.purpose, source_closed={"true": True, "false": False}.get(args.source_closed)))
 	return 0
 
 
@@ -11152,8 +11937,24 @@ def _cmd_budget(args: argparse.Namespace) -> int:
 		cause=args.cause or None,
 		cause_window_days=min(max(args.cause_window_days, 1), 30),
 		report_issue=args.report_issue or None,
+		red_main_group=getattr(args, "red_main_group", "") or None,
+		# Second gate behind the intake's own switch (#9823): only "false" turns it off.
+		red_main_grouping_enabled=os.environ.get("WORKFLOW_HEAL_RED_MAIN_GROUPING_ENABLED", "true").strip().lower() != "false",
 	)
 	_write_json(decision)
+	return 0
+
+
+def _cmd_red_main_group_key(args: argparse.Namespace) -> int:
+	"""Print {"key", "reason"} for a run (red-main grouping, #9823). Pure, no API call; always exits 0."""
+	run_facts = {
+		"default_branch": args.default_branch,
+		"event": args.event,
+		"workflow_path": args.workflow_path,
+	}
+	reason = red_main_group_reason(args.workflow_name, args.failing_job, args.branch, **run_facts)
+	key = red_main_group_key(args.workflow_name, args.failing_job, args.branch, **run_facts) if reason == "ok" else ""
+	_write_json({"key": key, "reason": reason})
 	return 0
 
 
@@ -11429,6 +12230,7 @@ def _cmd_compose_issue(args: argparse.Namespace) -> int:
 		suspect_commits_section=suspect_commits_text or None,
 		cause=getattr(args, "cause", "") or None,
 		code_ran_from=getattr(args, "code_ran_from", "") or None,
+		red_main_group=getattr(args, "red_main_group", "") or None,
 	)
 	reason = validate_heal_issue_body_routing(body, target_branch=args.target_branch or None, integration_branch=args.integration_branch or None)
 	if reason:
@@ -11801,6 +12603,33 @@ def build_parser() -> argparse.ArgumentParser:
 	p.add_argument("--max-age", default=str(DEFAULT_REPORT_MAX_AGE_SECONDS), help="max seconds since a finished run ended")
 	p.set_defaults(func=_cmd_verify_engine_reporter_run)
 
+	p = sub.add_parser("build-blocker-payload", help="Build the payload for a release-health blocker (release_blocker)")
+	p.add_argument("--repo", required=True)
+	p.add_argument("--workflow-name", required=True, help="display name of the producing workflow run")
+	p.add_argument("--reason", required=True, help="blocker reason token (^[a-z_:]{1,80}$)")
+	p.add_argument("--evidence-file", default="", help="file with the producer's evidence lines")
+	p.add_argument("--age-secs", default="", help="how long the condition has persisted, in seconds")
+	p.add_argument("--head-branch", required=True, choices=RELEASE_BLOCKER_BRANCHES)
+	p.add_argument("--head-sha", default="")
+	p.add_argument("--run-id", action="append", default=[], help="a failed gate run in --repo (repeatable)")
+	p.add_argument("--reporter-run-id", default="", help="GITHUB_RUN_ID of the producing run")
+	p.add_argument("--reporter-run-attempt", default="", help="GITHUB_RUN_ATTEMPT of the producing run (default 1)")
+	p.add_argument("--reporter-run-url", default="")
+	p.set_defaults(func=_cmd_build_blocker_payload)
+
+	p = sub.add_parser("verify-release-blocker-reporter-run", help="Bind a release_blocker report's reporter_run to the fetched run object; exit 1 when it does not bind")
+	p.add_argument("--payload-json", required=True, help="the validated payload")
+	p.add_argument("--run-json", default="", help="GET repos/<source_repo>/actions/runs/<run_id> response")
+	p.add_argument("--max-age", default=str(DEFAULT_REPORT_MAX_AGE_SECONDS), help="max seconds since a finished run ended")
+	p.set_defaults(func=_cmd_verify_release_blocker_reporter_run)
+
+	p = sub.add_parser("occurrence-throttle", help="Print {throttled, age_secs} for a release_blocker duplicate from the heal issue's comments")
+	p.add_argument("--comments-json", required=True, help="issue comments (REST list)")
+	p.add_argument("--throttle-secs", default=str(DEFAULT_OCCURRENCE_THROTTLE_SECONDS))
+	p.add_argument("--trusted-login", default="", help="pipeline account; only its markers count")
+	p.add_argument("--issue-json", default="", help="the duplicate heal issue's list entry (author, title, created_at)")
+	p.set_defaults(func=_cmd_occurrence_throttle)
+
 	p = sub.add_parser("engine-fallback-fingerprint", help="Print the dedup fingerprint of a refused AI engine fallback (role, reason)")
 	p.add_argument("--role", required=True)
 	p.add_argument("--reason", required=True)
@@ -11938,6 +12767,14 @@ def build_parser() -> argparse.ArgumentParser:
 	p.add_argument("--payload-json", required=True)
 	p.set_defaults(func=_cmd_classify_pipeline_ownership)
 
+	p = sub.add_parser("phase-failure-fingerprint", help="Print marker= / fp= / error_present= / reason= for a failed plan/clarify job (stuck-states P3a); always exits 0")
+	p.add_argument("--phase", required=True, choices=PHASE_FAILURE_FINGERPRINT_PHASES)
+	p.add_argument("--run-id", required=True)
+	p.add_argument("--runner-name", required=True)
+	p.add_argument("--jobs-json", required=True, help="jobs API response of the current run attempt")
+	p.add_argument("--annotations-json", default="", help="check-run annotations of the current job; omitted is []; a supplied file that is missing, unreadable or not a list gives reason=annotations_unavailable (step_unknown when no failed step is found) and no marker")
+	p.set_defaults(func=_cmd_phase_failure_fingerprint)
+
 	p = sub.add_parser("autofix-failure-streak", help="Count trailing review/autofix failure comments on a PR")
 	p.add_argument("--comments-json", required=True)
 	p.add_argument("--author-login", default="", help="pipeline login; other authors' comments are skipped (empty: legacy, every author)")
@@ -12045,6 +12882,16 @@ def build_parser() -> argparse.ArgumentParser:
 	p.add_argument("--limit", type=int, default=3)
 	p.set_defaults(func=_cmd_select_evidence_jobs)
 
+	p = sub.add_parser("runner-lost-candidates", help="Print the failed do-runner job ids of a run (empty unless every failed job ran on do-runner)")
+	p.add_argument("--jobs-json", required=True)
+	p.add_argument("--limit", type=int, default=RUNNER_LOST_MAX_JOBS)
+	p.set_defaults(func=_cmd_runner_lost_candidates)
+
+	p = sub.add_parser("runner-lost", help="Print true when every failed job of the run lost its do-runner droplet")
+	p.add_argument("--jobs-json", required=True)
+	p.add_argument("--annotations-dir", required=True)
+	p.set_defaults(func=_cmd_runner_lost)
+
 	p = sub.add_parser("verify-run")
 	p.add_argument("--run-json", required=True)
 	p.add_argument("--repo", required=True)
@@ -12074,6 +12921,9 @@ def build_parser() -> argparse.ArgumentParser:
 	p.add_argument("--green-runs", default=str(HEAL_STALE_DEFAULT_GREEN_RUNS))
 	p.add_argument("--min-age-hours", default=str(HEAL_STALE_DEFAULT_MIN_AGE_HOURS))
 	p.add_argument("--now", default="")
+	# #9967: the unblock judge's placeholder_retired recurrence check; the defaults keep the poller's behaviour.
+	p.add_argument("--purpose", default="counterfactual_hold", choices=("counterfactual_hold", "unblock_placeholder"))
+	p.add_argument("--source-closed", default="", choices=("", "true", "false"), help="unblock_placeholder: a `#<n>` source item's state")
 	p.set_defaults(func=_cmd_heal_stale_decision)
 
 	p = sub.add_parser("heal-queue", help="Heal intake report queue: print a ticket body (ticket) or decide whether a ticket's run may enter the intake (position)")
@@ -12297,7 +13147,17 @@ def build_parser() -> argparse.ArgumentParser:
 	p.add_argument("--reissues-json", default="", help="issues opening with the unblock judge's re-issue line (Q147)")
 	p.add_argument("--cause", default="", help="cause grouping key (P5 / D3); empty disables the cause match")
 	p.add_argument("--cause-window-days", type=int, default=3, help="cause match window in days (clamped to 1..30)")
+	p.add_argument("--red-main-group", default="", help="red-main grouping key (#9823); empty disables the group match")
 	p.set_defaults(func=_cmd_budget)
+
+	p = sub.add_parser("red-main-group-key", help="Red-main grouping key for a default-branch push CI run as JSON; pure, no API call")
+	p.add_argument("--workflow-name", default="")
+	p.add_argument("--failing-job", default="")
+	p.add_argument("--branch", default="")
+	p.add_argument("--default-branch", default="")
+	p.add_argument("--event", default="")
+	p.add_argument("--workflow-path", default="")
+	p.set_defaults(func=_cmd_red_main_group_key)
 
 	p = sub.add_parser("heal-already-fixed", help="Closed siblings whose fix merged, for a blocked heal issue (Q148)")
 	p.add_argument("--item-json", required=True)
@@ -12337,6 +13197,7 @@ def build_parser() -> argparse.ArgumentParser:
 	p.add_argument("--trend-file", default="")
 	p.add_argument("--suspect-commits-file", default="")
 	p.add_argument("--cause", default="", help="cause grouping key for the sixth header line (P5 / D3)")
+	p.add_argument("--red-main-group", default="", help="red-main grouping key header line (#9823)")
 	p.add_argument("--code-ran-from", default="", help="<branch>@<sha> for the `Code ran from` line (code-ref routing P6); invalid values add nothing")
 	p.add_argument("--max-depth", type=int, default=DEFAULT_MAX_LINEAGE_DEPTH)
 	p.add_argument("--intake-run-url", required=True)
