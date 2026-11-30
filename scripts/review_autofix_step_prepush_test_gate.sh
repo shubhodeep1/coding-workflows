@@ -309,6 +309,11 @@ def main(argv):
 	elif mode == "final_ci_log_tails":
 		# Only the failed[i].log_tail blocks of a PR_CHECK_RUNS_CONTEXT file whose
 		# head_sha is HEAD; check-run titles and summaries are never read.
+		# Every failed check-run on HEAD is read, not only the red final-CI run:
+		# the hand-back marker carries no run id to filter details_url on. A test
+		# named by another failed check-run is promoted only when the gate sees it
+		# fail on HEAD, and the final CI runs the full suite on the merge ref, so
+		# it would fail there too.
 		# Exit 2: head mismatch, 3: no log tail, 4: unreadable.
 		try:
 			lines = Path(argv[2]).read_text(encoding="utf-8", errors="replace").splitlines()
