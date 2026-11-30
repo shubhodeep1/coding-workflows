@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_conflict_resolve.sh:762-763 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The switch parser uses `tr -d '[:space:]'`, which strips interior whitespace, so a value such as `t r u e` collapses to `true` and keeps the feature on with no warning.\n  WHY: The contract says any value other than unset, empty or `true` turns the feature off with a warning. All reviewers rated this NIT (low). Leading and trailing trimming is intentional, so a trim limited to the ends would stay compatible.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: `RESOLVER_PROVENANCE_NON_RETRYABLE_ENABLED` as an off switch, forwarded from repository variables in .github/workflows/review_autofix.yml (severity disagreement: gemini rated NIT, luna rated MAJOR, so the highest, MAJOR, applies)\n  expected_change_site: .github/workflows/review_autofix.yml (resolver step env, around line 4729), and the README.md environment-variable table\n  confidence=[5]\n  flagged_by: [google_gemini-3_1-flash-lite, openai_gpt-6-luna]\n  EVIDENCE: The PR diff has no workflow or README change, the workflow maps RESOLVER_PROVENANCE_CHECK_ENABLED at line 4729 but not the new switch, and the README variable table has no entry for it.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/review_conflict_resolve.sh:`_resolver_provenance_record_failure_reason` (`_rpnr_switch` line) | severity=low (source: NIT) | confidence=4\n  PROBLEM: `tr -d '[:space:]'` deletes interior whitespace, so `t r u e` collapses to `true` and keeps the feature on.\n  WHY: The issue says any value other than unset, empty or `true` turns the feature off with a warning. No warning is logged and `AUTOFIX_FAILURE_REASON` is still written. The input is contrived and the effect is small.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- scripts/review_conflict_resolve.sh:763 | severity=low (source: NIT) | confidence=5\n  PROBLEM: The switch parser uses `tr -d '[:space:]'` before checking the value, so `t r u e` becomes `true` and enables the feature.\n  WHY: Values other than unset, empty or `true` (case-insensitive) must turn the switch off with a warning, but values with embedded spaces pass as `true`.\n- TASK_GAP: Requirement: \"forwarding RESOLVER_PROVENANCE_NON_RETRYABLE_ENABLED from repository variables in .github/workflows/review_autofix.yml\"\n  Expected change site: .github/workflows/review_autofix.yml (around line 4729, resolver step env)\n  Evidence of absence: The PR diff contains no workflow file changes, so the repository variable is not mapped to the resolver step's environment. The issue was deferred in the previous run, but the gap remains per the original task intent.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/review_conflict_resolve.sh:763 | severity=low (source: NIT) | confidence=5\n  PROBLEM: The switch parser removes all whitespace before validating, so `t r u e` is converted to `true` despite the contract that other values turn the feature off.\n  WHY: With `RESOLVER_PROVENANCE_NON_RETRYABLE_ENABLED=t r u e`, the helper records the non-retryable reason instead of disabling the behavior and warning.\n- TASK_GAP: Requirement: \"`RESOLVER_PROVENANCE_NON_RETRYABLE_ENABLED` as an off switch\"; setting it to `false` must turn the behavior off.\n  Expected change site: `.github/workflows/review_autofix.yml`, resolver step `env:`, and the `README.md` environment-variable table.\n  Evidence of absence: The workflow maps `RESOLVER_PROVENANCE_CHECK_ENABLED` at line 4729 but not the new switch, and the README variable table has no entry for it. Repository variables are not automatically exported to the step environment, so the variable never reaches the helper and it defaults to `true`. The PR diff contains no workflow or README change.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/review_conflict_resolve.sh:762-763 | severity=low (source: NIT) | confidence=3\n  PROBLEM: The switch parser strips all whitespace before lowercasing, so `t r u e` or `Tr Ue` collapses to `true` and turns the behavior on silently with no warning.\n  WHY: This contradicts the issue spec and the function's own comment block at lines 750-755. Leading and trailing trimming is intentional (the `padded` test case). The behavior is reachable only via a contrived operator value, and it is a prior-round finding left unfixed.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "15ef868f52daeb4aa1d7385b3d3c1ee147756f9c72c65b74e3cc67c0a98758f7",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10360,
+    "run_id": "46344474617",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46344474617",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261130044015_90d6231c6f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10360,
+    "run_id": "46344474617"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-11-30T04:40:15Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
