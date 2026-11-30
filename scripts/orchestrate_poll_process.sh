@@ -28761,8 +28761,13 @@ The PR this issue was filed for, #${_CT_GATE_PR}, was closed without merging, so
 # API calls: one `gh issue list --label ai:closed` per tick (at most 50
 # issues), plus for each issue that passes the label and active-run checks
 # one paginated issues/<n>/timeline read and, to close, one `gh issue close`
-# (with its comment). A failed list or timeline read fails open (skip, retry
-# next tick). Always returns 0.
+# (with its comment). The first issue that passes the label checks may also
+# run _ensure_actions_runs_blob_has_self_run, at most once per tick
+# (_ACTIONS_RUNS_SELF_CHECK_DONE): 0 extra calls when the memoised blob is
+# live or holds the poller's own run, otherwise one forced live refetch
+# (3 REST reads, 1 on failure); on idle triage_only ticks nothing else may
+# have paid that cost. A failed list or timeline read fails open (skip,
+# retry next tick). Always returns 0.
 _close_sweep_reissued_ai_closed() {
   local _rac_enabled _rac_list_json _rac_nums _rac_num _rac_labels _rac_reason
   local _rac_timeline_file _rac_derived _rac_open_pr _rac_replacement _rac_comment
