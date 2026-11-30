@@ -511,7 +511,7 @@ _at_hotfix_post()
 at_hotfix_scan()
 {
 	local dir="${AT_WORK_DIR}/hotfix" pending="" prs_file="" runs_file="" result="" markers=0 default_branch="${ALERT_TRIAGE_DEFAULT_BRANCH:-main}"
-	local kind="" pr="" action="" body="" outcome="" text="" stable_tip=""
+	local kind="" pr="" action="" body="" outcome="" text="" stable_tip="" tip_after=""
 	if [ "${AT_STABLE_HOTFIX_ENABLED}" != "true" ]; then
 		_at_log "hotfix_scan skip reason=disabled"
 		return 0
@@ -590,7 +590,15 @@ Run: ${AT_RUN_URL}"
 					outcome="dispatch_failed"
 				fi
 				if [ "${outcome}" = "sent" ]; then
-					_at_log "hotfix_scan kind=${kind} pr=${pr} outcome=sent"
+					tip_after=""
+					if [ "${action}" = "dispatch_gate" ] && [ -n "${stable_tip}" ]; then
+						# The marker recorded stable_tip; a write to stable before this POST
+						# runs the gate on a newer tip, so a later gate_missing is traceable.
+						tip_after="$(GITHUB_TOKEN="${GITHUB_TOKEN:-${GH_TOKEN:-}}" _at_git ls-remote origin refs/heads/stable 2>/dev/null | cut -f1 | head -n 1)" || tip_after=""
+						[[ "${tip_after}" =~ ^[0-9a-f]{40}$ ]] && [ "${tip_after}" != "${stable_tip}" ] || tip_after=""
+					fi
+					_at_log "hotfix_scan kind=${kind} pr=${pr} outcome=sent${tip_after:+ tip_moved=true}"
+					[ -z "${tip_after}" ] || echo "::warning::Alert triage: stable moved before the hotfix gate dispatch for PR #${pr}; the gate run may not match the recorded commit."
 				else
 					_at_log "hotfix_scan kind=${kind} pr=${pr} outcome=failed reason=${outcome}"
 					_at_send group "hotfix_${pr}" "Alert triage: stable hotfix lane ${kind} for PR #${pr} could not dispatch (reason ${outcome}); it needs a human.

@@ -1440,7 +1440,8 @@ def hotfix_scan_decide(inbox_dir: Path, work_dir: Path, *, pending: dict[str, An
 				if _HEX40_RE.match(stable_tip or ""):
 					stable_oid = stable_tip
 				if _HEX40_RE.match(stable_oid):
-					# Ties the gate result to a run on this hotfix's merge commit.
+					# Ties the gate result to a run on the commit the gate was dispatched
+					# on: the stable tip read at dispatch, else the PR's merge commit.
 					gate_marker["stable_commit"] = stable_oid
 				markers += _hotfix_marker(inbox_dir, f"gate-pr-{number}.json", gate_marker, dry_run)
 				actions.append({"kind": "stable_merged", "pr": number, "action": "dispatch_gate", "body": str(body_path)})
