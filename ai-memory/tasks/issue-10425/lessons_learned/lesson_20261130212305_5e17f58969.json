@@ -1,0 +1,18 @@
+{
+  "discovered_at": "2026-11-30T21:23:05Z",
+  "issue_number": 10425,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 001 as out-of-scope; anchor=tests/test_review_autofix_step_scripts_contract.py:1-1; cited_path=tests/test_review_autofix_step_scripts_contract.py; files_touched=changelog.d/10412-resolver-provenance-report-artifact.md, scripts/review_autofix_step_stage_codex_logs.sh, scripts/slop_scan_local.py, tests/test_review_autofix_stage_codex_logs.py, tests/test_slop_scan_local.py.",
+  "phase": "review_autofix",
+  "pr_number": 10429,
+  "record_id": "lesson_20261130212305_5e17f58969",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "tests/test_review_autofix_step_scripts_contract.py",
+    "changelog.d/10412-resolver-provenance-report-artifact.md",
+    "scripts/review_autofix_step_stage_codex_logs.sh",
+    "scripts/slop_scan_local.py",
+    "tests/test_review_autofix_stage_codex_logs.py",
+    "tests/test_slop_scan_local.py"
+  ]
+}
