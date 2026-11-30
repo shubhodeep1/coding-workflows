@@ -1841,7 +1841,7 @@ def test_only_the_listed_reads_are_wrapped_in_gh_retry() -> None:
 		'gh_retry gh api "repos/${REPOSITORY}/actions/runs/${candidate_id}"',
 		'gh_retry gh api "repos/${REPOSITORY}/issues/${BASH_REMATCH[1]}" --jq \'(.title // "") | .[0:400]\'',
 		# #10383: the fix-up head's branch protection.
-		'gh_retry gh api "repos/${REPOSITORY}/branches/${head}" --jq \'.protected\'',
+		'gh_retry gh api "repos/${REPOSITORY}/branches/${head_uri}" --jq \'.protected\'',
 	):
 		assert text.count(read) == 1, read
 	# The list above is exhaustive: an eighth wrapped read must be added to it
@@ -7775,6 +7775,20 @@ def test_pr_fixup_never_routes_fork_untrusted_or_project_heads() -> None:
 	assert actions.fixup_route_result(retry, refused, {})["verdict"] == retry
 
 
+def test_pr_fixup_refused_mixed_remedy_parks_and_keeps_heal_report(harness_env) -> None:
+	# A mixed remedy on a refused head keeps its verdict, so plan() parks the PR
+	# and still files the heal report for the harness-owned half.
+	ctx = _ctx("pr", stop="validation-failed", labels=["ai:validation-failed", "ai:harness-broken"],
+		pr_head_ref="stable", needs_human_digest=True, **ROUTED_FACTS)
+	verdict = _verdict("descope", stop="validation-failed", target_repo="consumer", instructions="Drop the check in src/app.py and fix validation/x.sh")
+	routed = actions.fixup_route_result(verdict, ctx)
+	assert routed["route"] == "refuse" and routed["reason"] == "head_is_stable"
+	assert routed["verdict"] == verdict and routed["action"] == "park"
+	ops = actions.plan(verdict, ctx)
+	assert [op["op"] for op in ops] == ["needs_human", "heal_report"]
+	assert ops[0]["reason"] == "fixup_head_unroutable" and ops[1]["reason"] == "mixed_harness_part"
+
+
 def test_fixup_head_routing_switch_off_keeps_legacy_routing(tmp_path: Path) -> None:
 	off = {"UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED": "false"}
 	claude = _ctx("pr", pr_head_ref="claude/x", needs_human_digest=True, **ROUTED_FACTS)
@@ -7811,7 +7825,8 @@ def test_judge_routes_a_claude_head_after_one_protection_read(tmp_path: Path) ->
 		FAKE_GH_BRANCH_PROTECTED="false")
 	assert "verdict=descope round=1 outcome=acted" in result.stdout, result.stdout + result.stderr
 	assert "op=fixup_route outcome=head reason=writable_head head=claude/fold-plan-archival-check" in result.stdout
-	assert state["branch_reads"] == ["repos/o/r/branches/claude/fold-plan-archival-check"]
+	# The slash-bearing head is one URL-encoded path segment.
+	assert state["branch_reads"] == ["repos/o/r/branches/claude%2Ffold-plan-archival-check"]
 	bodies = [created["body"] for created in state["created"]]
 	assert len(bodies) == 1 and bodies[0].count("- Integration branch: `claude/fold-plan-archival-check`") == 1
 

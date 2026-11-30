@@ -2651,7 +2651,7 @@ unblock_fixup_head_routing_enabled()
 # recorded this run (the next run retries).
 unblock_fixup_head_route()
 {
-	local route_file="${RUNTIME_DIR}/fixup_route.json" route reason head head_log protected_raw outcome
+	local route_file="${RUNTIME_DIR}/fixup_route.json" route reason head head_log head_uri protected_raw outcome route_action
 	head="$(jq -r '.pr_head_ref // "" | strings' "${RUNTIME_DIR}/context.json" 2>/dev/null | head -n 1 || true)"
 	head_log="$(printf '%s' "${head}" | tr -cd 'A-Za-z0-9._/-' | cut -c1-200)"
 	if ! unblock_py "${SUPPORT_DIR}/scripts/unblock_actions.py" fixup-route --verdict-file "${RUNTIME_DIR}/verdict.json" \
@@ -2665,7 +2665,11 @@ unblock_fixup_head_route()
 		# run already made carry no branch protection, so this is one extra GET,
 		# only for a standalone trusted PR given a descope / operator_step verdict
 		# whose head passed every name rule (unblock_actions.py validated it).
-		protected_raw="$(gh_retry gh api "repos/${REPOSITORY}/branches/${head}" --jq '.protected' 2>/dev/null | head -n 1 || true)"
+		# The branch is one path segment, so a `claude/...` head is URL-encoded
+		# (as scripts/pr_checks_lib.sh does); an empty encoding fails closed.
+		head_uri="$(printf '%s' "${head}" | jq -sRr '@uri' 2>/dev/null || true)"
+		protected_raw=""
+		[ -n "${head_uri}" ] && protected_raw="$(gh_retry gh api "repos/${REPOSITORY}/branches/${head_uri}" --jq '.protected' 2>/dev/null | head -n 1 || true)"
 		case "${protected_raw}" in
 			true|false) ;;
 			*)
@@ -2699,7 +2703,9 @@ unblock_fixup_head_route()
 		*) outcome="none" ;;
 	esac
 	if [ "${outcome}" = "refused" ]; then
-		unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} op=fixup_route outcome=refused reason=${reason} action=fixup head=${head_log}"
+		# `park`: a mixed remedy keeps its verdict and plan() parks the PR.
+		route_action="$(jq -r '.action // "fixup"' "${route_file}" 2>/dev/null | tr -cd 'a-z' | cut -c1-10)"
+		unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} op=fixup_route outcome=refused reason=${reason} action=${route_action:-fixup} head=${head_log}"
 	else
 		unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} op=fixup_route outcome=${outcome} reason=${reason} head=${head_log}"
 	fi

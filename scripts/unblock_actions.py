@@ -103,7 +103,9 @@ the network; the shell only executes.
       is rewritten, when the needs-human digest is on, to `close` with
       `terminal_reason: "fixup_head_unroutable"`, so the judge records a close
       and parks the PR instead of filing a fix-up that cannot be planned; any
-      other verdict comes back unchanged. A harness-routed verdict is `none`.
+      other verdict comes back unchanged. A harness-routed verdict is `none`;
+      a mixed one keeps its verdict with `"action": "park"`, so `plan` parks
+      the PR and still files the heal report for the harness-owned half.
   ci-owner --item-file PATH --repo R
       Reads the already-fetched item JSON and prints
       `{"pr": n|null, "reason": s, "declared_branch": s|null}`: the pull
@@ -259,7 +261,6 @@ PR_FIXUP_HEAD_REF_RE = re.compile(r"^ai/issue-[0-9]+$")
 # integration branches); the default branch and protected branches too.
 FIXUP_HEAD_REFUSED_REFS = ("stable", "promote-candidate")
 FIXUP_PROJECT_HEAD_RE = re.compile(r"^orchestrator/project-[1-9][0-9]*$")
-FIXUP_HEAD_ROUTES = ("legacy", "none", "refuse", "check_protection", "head")
 FIXUP_HEAD_UNROUTABLE_REASON = "fixup_head_unroutable"
 FIXUP_ROUTE_REASON_MAX = 600
 MAX_COMMAND_TEXT = 300
@@ -833,10 +834,9 @@ def fixup_head_route(ctx: dict, env: object = None) -> dict:
 		return result("refuse", "pr_not_open")
 	if head == default:
 		return result("refuse", "head_is_default_branch")
-	if head == "stable":
-		return result("refuse", "head_is_stable")
-	if head == "promote-candidate":
-		return result("refuse", "head_is_promote_candidate")
+	if head in FIXUP_HEAD_REFUSED_REFS:
+		# `stable` -> head_is_stable, `promote-candidate` -> head_is_promote_candidate.
+		return result("refuse", "head_is_" + head.replace("-", "_"))
 	if FIXUP_PROJECT_HEAD_RE.fullmatch(head):
 		return result("refuse", "head_is_project_branch")
 	protected = ctx.get("pr_head_protected")
@@ -869,10 +869,15 @@ def fixup_route_result(verdict: dict, ctx: dict, env: object = None) -> dict:
 		return {**route, "verdict": verdict}
 	# Harness-owned work files no fix-up here (a heal report instead), so the
 	# head does not matter and no protection read is asked for.
-	if route["route"] in ("refuse", "check_protection", "head") and _harness_route(verdict, ctx, env)["mode"] == "harness":
+	harness_mode = _harness_route(verdict, ctx, env)["mode"] if route["route"] in ("refuse", "check_protection", "head") else "off"
+	if harness_mode == "harness":
 		return {"route": "none", "reason": "harness", "verdict": verdict}
 	if route["route"] != "refuse" or not ctx["needs_human_digest"]:
 		return {**route, "verdict": verdict}
+	# A mixed remedy keeps its verdict: plan() parks the PR and still files the
+	# heal report for the harness-owned half, which a bare close would drop.
+	if harness_mode == "mixed":
+		return {**route, "verdict": verdict, "action": "park"}
 	head = ctx.get("pr_head_ref") or "(invalid)"
 	original = " ".join(str(verdict.get("reason") or "").split())[:FIXUP_ROUTE_REASON_MAX]
 	reason = (
