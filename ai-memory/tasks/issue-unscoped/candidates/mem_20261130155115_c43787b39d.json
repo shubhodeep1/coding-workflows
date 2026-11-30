@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_rb_judge.sh:2470 | severity=low | confidence=3\n  flagged_by: [google_gemini-3_1-flash-lite]\n  PROBLEM: `rb_judge_settled_check_scan` uses `os.environ[\"RB_SC_COMMENTS_FILE\"]` without validating the file content format beyond `json.load`.\n  WHY: Malformed PR_COMMENTS raises `json.JSONDecodeError` and blocks marker dedupe, though the caller fails open via `rerun_skipped`; explicit error handling would be clearer (reviewer labeled it NIT).\n- scripts/review_rb_judge.sh:2441-2442 | severity=high | confidence=4\n  flagged_by: [google_gemini-3_1-flash-lite]\n  PROBLEM: `rb_judge_settled_check_scan` uses a `marker_re` regex that assumes the marker is at the very end of the comment body (`\\s*$`).\n  WHY: Text after the marker makes the search fail, so dedupe can miss existing markers and cause redundant rerun requests or reach the rerun cap unnecessarily (reviewer labeled it MAJOR).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- scripts/review_rb_judge.sh:2470 | severity=low | confidence=3\n  PROBLEM: `rb_judge_settled_check_scan` uses `os.environ[\"RB_SC_COMMENTS_FILE\"]` without validating the file content format beyond `json.load`.\n  WHY: Malformed PR_COMMENTS raises `json.JSONDecodeError` and blocks marker dedupe, though the caller fails open via `rerun_skipped`; explicit error handling would be clearer (reviewer labeled it NIT).\n- scripts/review_rb_judge.sh:2441-2442 | severity=high | confidence=4\n  PROBLEM: `rb_judge_settled_check_scan` uses a `marker_re` regex that assumes the marker is at the very end of the comment body (`\\s*$`).\n  WHY: Text after the marker makes the search fail, so dedupe can miss existing markers and cause redundant rerun requests or reach the rerun cap unnecessarily (reviewer labeled it MAJOR).\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "ff34225df461bdbc761eea17a6946ddf9ab9551eb73d393415a5c9f5d4a80448",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10370,
+    "run_id": "46444992204",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46444992204",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261130155115_c43787b39d",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10370,
+    "run_id": "46444992204"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-11-30T15:51:15Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
