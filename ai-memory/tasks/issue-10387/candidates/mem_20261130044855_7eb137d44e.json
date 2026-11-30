@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":10387,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/10387\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/10397\",\"pr_number\":10397,\"branch\":\"ai/issue-10387\",\"run_id\":\"46347342284\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/46347342284\",\"changed_files\":[\".github/workflows/review_autofix.yml\",\"README.md\",\"agents.d/10387-resolver-combined-provenance.md\",\"changelog.d/10387-resolver-combined-provenance.md\",\"prompts/conflict-resolver-retry-provenance-prelude.txt\",\"scripts/review_autofix_step_evaluate_gate.sh\",\"scripts/review_conflict_resolve.sh\",\"scripts/workflow_failure_heal.py\",\"tests/test_conflict_ai_asset_take_base.py\",\"tests/test_conflict_manifest_union_contract.py\",\"tests/test_merge_resolve_delta_review.py\",\"tests/test_review_conflict_resolve_provenance.py\",\"tests/test_review_conflict_resolve_provenance_park.py\",\"tests/test_review_conflict_resolve_sandbox_only.py\",\"tests/test_workflow_failure_heal.py\"]}",
+  "fingerprint": "1699b219e011578b7f2ba998745238ac6d0176148e9e782d54690a14ca0ad38a",
+  "lineage": {
+    "issue_number": 10387,
+    "parent_ids": [],
+    "pr_number": 10397,
+    "run_id": "46347342284",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46347342284",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/10397"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261130044855_7eb137d44e",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10387,
+    "level": "run",
+    "pr_number": 10397,
+    "run_id": "46347342284"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #10387: https://github.com/shubhodeep1/coding-workflows/pull/10397",
+  "timestamps": {
+    "created_at": "2026-11-30T04:48:55Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
