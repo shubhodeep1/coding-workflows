@@ -65,6 +65,9 @@ POLL_JOB_ID = "orchestrate-poll"
 # #9916: the repository owner raised the poll job's limit from 20 to 30
 # minutes after shards were cancelled at the 20-minute cap on 2026-11-21.
 POLL_JOB_TIMEOUT_MINUTES = 30
+# #10400: the repository owner raised tests-heal-plan-and-validation's limit
+# from 20 to 30 minutes after it took 18m08s of 20 (run 46343350862).
+HEAL_JOB_TIMEOUT_MINUTES_10400 = 30
 SINGLE_FILE_MODULES_STEP = "Orchestrate poll single-file module tests"
 SINGLE_FILE_MODULES = (
 	"tests/test_orchestrate_poll_noop_suspicious_recovery.py",
@@ -5497,7 +5500,8 @@ class MovedHeal9420StepsContractTest(unittest.TestCase):
 
 	def test_source_and_target_timeouts_are_unchanged(self) -> None:
 		jobs = self.jobs()
-		self.assertEqual(jobs[HEAL_9420_SOURCE_JOB_ID].get("timeout-minutes"), HEAL_9420_TIMEOUT_MINUTES)
+		# #10400 raised the source job to 30 minutes.
+		self.assertEqual(jobs[HEAL_9420_SOURCE_JOB_ID].get("timeout-minutes"), HEAL_JOB_TIMEOUT_MINUTES_10400)
 		self.assertEqual(jobs[HEAL_9420_TARGET_JOB_ID].get("timeout-minutes"), HEAL_9420_TIMEOUT_MINUTES)
 
 
@@ -5511,7 +5515,8 @@ class MovedHeal9420StepsContractTest(unittest.TestCase):
 # original relative order in the heal job.
 HEAL_10200_SOURCE_JOB_ID = "tests-heal-plan-and-validation"
 HEAL_10200_SETUP_STEP = "Install Python CI dependencies"
-HEAL_10200_TIMEOUT_MINUTES = 20
+# #10400 raised the source job to 30 minutes.
+HEAL_10200_TIMEOUT_MINUTES = HEAL_JOB_TIMEOUT_MINUTES_10400
 MOVED_HEAL_10200_STEPS = {
 	"Tracking issue comment cap tests": (
 		2,
@@ -5620,7 +5625,8 @@ class MovedHeal10200StepsContractTest(unittest.TestCase):
 HEAL_9045_JOB_ID = "tests-heal-plan-and-validation"
 HEAL_9045_STEP_NAME = "Workflow failure heal contract and driver tests"
 HEAL_9045_SHARDS = 4
-HEAL_9045_TIMEOUT_MINUTES = 20
+# #10400 raised the source job to 30 minutes.
+HEAL_9045_TIMEOUT_MINUTES = HEAL_JOB_TIMEOUT_MINUTES_10400
 HEAL_9045_MAIN_MODULE = "tests/test_workflow_failure_heal.py"
 HEAL_9045_MODULES = (
 	HEAL_9045_MAIN_MODULE,
