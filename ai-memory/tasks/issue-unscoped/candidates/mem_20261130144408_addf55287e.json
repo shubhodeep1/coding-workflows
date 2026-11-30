@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_autofix_step_telegram_rb_judge_decision.sh:193-196 | severity=low | confidence=4\n  flagged_by: [minimax_minimax-m3, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The Telegram alert for `blocking_check_runs` says the PR comment says whether checks are still running or already failed, but with `RB_JUDGE_SETTLED_CHECK_DIAGNOSTICS_ENABLED=false` (or checks still pending) the comment keeps the legacy \"in-flight\" text.\n  WHY: A DEBUG alert points the operator to a comment that does not make the promised distinction; reviewers rated it NIT (mapped to low), and anthropic_claude-sonnet-5_5 considered the same wording point a non-defect and did not report it.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- scripts/review_autofix_step_telegram_rb_judge_decision.sh:193-196 | severity=NIT | confidence=4\n  PROBLEM: The Telegram message's second line says the PR comment says whether checks are still running or already failed, which is accurate only when the switch is on and `PR_CHECKS_LAST_PENDING=0`.\n  WHY: Otherwise the comment step posts the legacy in-flight text (scripts/review_autofix_step_post_review_blocked_comment.sh:51-53), so the alert contradicts the comment.\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/review_autofix_step_telegram_rb_judge_decision.sh:193-196 | severity=NIT | confidence=4\n  PROBLEM: The Telegram alert says the PR comment distinguishes running from failed checks, but disabling `RB_JUDGE_SETTLED_CHECK_DIAGNOSTICS_ENABLED` leaves that comment on its legacy \"in-flight\" text (interacts with `scripts/review_autofix_step_post_review_blocked_comment.sh:45-58`).\n  WHY: With the switch off, `judge_blocking_checks_settled` is not written, so the comment step takes its fallback branch and the alert's promise does not hold.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/review_autofix_step_telegram_rb_judge_decision.sh:193-195 | severity=NIT | confidence=4\n  PROBLEM: The new message says \"The PR comment says whether they are still running or already failed\", but that distinction exists only when settled-check diagnostics are on.\n  WHY: With the switch off, `rb_judge_settled_check_diagnostics` in `scripts/review_rb_judge.sh` returns before writing `judge_blocking_checks_settled`, so the comment keeps the legacy \"in-flight\" text and the alert misdirects the operator.\n- scripts/review_autofix_step_telegram_rb_judge_decision.sh:193 | severity=NIT | confidence=1\n  PROBLEM: HARDENING_SUGGESTIONS: the alert's second line over-claims when the settled diagnostics switch is off; suggested fix is to soften the wording to be true in both configurations, or drop the second line (1 line changed, HARDENING_RISK_SCORE: 1).\n  WHY: One printf string change, no new wiring.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "7e01fc5f432a1d57b760bf2504aa35350d48a336b01757fd0b1a386efd19282e",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10370,
+    "run_id": "46434752444",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46434752444",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261130144408_addf55287e",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10370,
+    "run_id": "46434752444"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-11-30T14:44:08Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
