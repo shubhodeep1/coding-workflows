@@ -147,6 +147,50 @@
 #   Dispatches the sweep skips for a verdict-wait reason create no run, so
 #   they never count as rounds. No API call.
 
+# review_sweep_head_desync_check <owner/repo> <pr> <head_ref> <head_sha> <head_repo> (issue #10385)
+#   Called by the sweep only for a capped, unlabelled PR it is about to escalate.
+#   GitHub once never moved a PR's recorded head to the commit pushed to its
+#   branch (PR #10123), so 22 review rounds ran on a head that could not change
+#   and the round cap parked the PR. Prints the branch tip only when it differs
+#   from <head_sha>; prints nothing otherwise (the caller then escalates as
+#   today). Reads nothing and logs `outcome=skipped reason=<disabled|cross_repo|
+#   invalid_input>` when PR_HEAD_DESYNC_GUARD_ENABLED is false/0/no/off, when
+#   <head_repo> is not <owner/repo> (a fork, or a deleted fork, whose branch
+#   name could match a base-repo branch), or when an argument fails validation.
+#   API: exactly one `GET repos/<repo>/git/ref/heads/<head_ref>`. A failed read
+#   or a non-40-hex answer logs `outcome=read_failed` and prints nothing (fail
+#   open). Logs go to stderr.
+#
+# review_sweep_head_desync_escalate <owner/repo> <pr> <pr_head> <branch_tip> <labels json> <dry run>
+#   Always returns 0. Prints `resynced` (stdout) when the caller should skip the
+#   PR without parking it; every log line goes to stderr. Already labelled
+#   `ai:needs-human`: writes nothing (`outcome=already_escalated`). <dry run> =
+#   true writes nothing (`outcome=dry_run`).
+#   Resync: unless PR_HEAD_DESYNC_RESYNC_ENABLED is false/0/no/off (default
+#   true), one `PUT pulls/<pr>/update-branch -f expected_head_sha=<branch_tip>`
+#   with the caller's GH_TOKEN (the sweep's PAT, so the merge commit starts a
+#   synchronize review). Measured on PR #10123: accepted with the real branch
+#   tip when the branch is behind its base, and the PR head moved; refused (422)
+#   with the stale head. It is also refused when the branch is up to date or on
+#   a conflict. When accepted, gh_pr_head_wait (gh_helpers.sh, if defined)
+#   confirms the head moved: `outcome=resynced`, prints `resynced`. Otherwise
+#   the PR is parked with resync=<refused|not_confirmed|disabled>. Never closes
+#   or reopens the PR and never pushes a commit.
+#   Park: one comment naming both commits (marker
+#   `<!-- ai:review-head-desync:v1 pr_head=<sha> branch_tip=<sha> -->`, no
+#   round-cap text or markers), then the `ai:needs-human` label (comment first,
+#   as in review_sweep_round_cap_escalate), then one CRITICAL Telegram alert
+#   when tg_alert_configured/tg_send_msg are defined. The label stops every
+#   later tick from reaching this function, so the alert is sent once. The
+#   poller does not release this label: a person removes it once the PR shows
+#   the branch tip.
+#   API: at most 1 PUT + 3 `GET pulls/<pr>` + 1 comment + 1 label write.
+#
+# Logs (stderr):
+#   REVIEW_SWEEP_HEAD_DESYNC outcome=<skipped|read_failed|in_sync|desync> pr=#<n> ...
+#   REVIEW_SWEEP_HEAD_DESYNC outcome=<already_escalated|dry_run|resynced|escalated> pr=#<n> pr_head=<sha> branch_tip=<sha> ...
+#   ::warning::REVIEW_SWEEP_HEAD_DESYNC outcome=escalate_failed reason=<invalid_input|comment_write|label_write> pr=#<n> ...
+
 REVIEW_SWEEP_ROUND_CAP_LABEL="ai:needs-human"
 REVIEW_SWEEP_ROUND_CAP_MARKER="<!-- ai:review-round-cap:v1 -->"
 REVIEW_ROUND_INFRA_ARTIFACT_NAME="review-round-infra-failed"
@@ -385,4 +429,123 @@ review_sweep_round_cap_applies()
 		type == "object"
 		and ((.head_gate_state // "") as $s | $s != "" and $s != "success")
 		and (($vw | not) or (.judge_merge_pending_state != "success"))' >/dev/null 2>&1
+}
+
+# PR_HEAD_DESYNC_* switches (issue #10385): on unless false/0/no/off, any case.
+_review_head_desync_switch_on()
+{
+	case "$(printf '%s' "${1:-true}" | tr '[:upper:]' '[:lower:]')" in
+		false|0|no|off) return 1 ;;
+	esac
+	return 0
+}
+
+review_sweep_head_desync_check()
+{
+	local hdc_repo="${1:-}" hdc_pr="${2:-}" hdc_ref="${3:-}" hdc_sha="${4:-}" hdc_head_repo="${5:-}" hdc_tip="" hdc_rc=0
+	if ! _review_head_desync_switch_on "${PR_HEAD_DESYNC_GUARD_ENABLED:-true}"; then
+		echo "REVIEW_SWEEP_HEAD_DESYNC outcome=skipped reason=disabled pr=#${hdc_pr//[^0-9]/}" >&2
+		return 0
+	fi
+	if ! [[ "${hdc_repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || [[ "${hdc_repo}" == *..* ]] \
+		|| ! [[ "${hdc_pr}" =~ ^[1-9][0-9]*$ ]] || ! [[ "${hdc_ref}" =~ ^[A-Za-z0-9._/-]+$ ]] || [[ "${hdc_ref}" == *..* ]] \
+		|| ! [[ "${hdc_sha}" =~ ^[0-9a-f]{40}$ ]]; then
+		echo "REVIEW_SWEEP_HEAD_DESYNC outcome=skipped reason=invalid_input pr=#${hdc_pr//[^0-9]/}" >&2
+		return 0
+	fi
+	if [ "${hdc_head_repo}" != "${hdc_repo}" ]; then
+		echo "REVIEW_SWEEP_HEAD_DESYNC outcome=skipped reason=cross_repo pr=#${hdc_pr}" >&2
+		return 0
+	fi
+	hdc_tip="$(gh api "repos/${hdc_repo}/git/ref/heads/${hdc_ref}" --jq 'if type == "object" then (.object.sha // empty) else empty end' 2>/dev/null)" || hdc_rc=$?
+	hdc_tip="$(printf '%s' "${hdc_tip}" | tr -d '[:space:]')"
+	if [ "${hdc_rc}" -ne 0 ] || ! [[ "${hdc_tip}" =~ ^[0-9a-f]{40}$ ]]; then
+		echo "REVIEW_SWEEP_HEAD_DESYNC outcome=read_failed pr=#${hdc_pr} rc=${hdc_rc}" >&2
+		return 0
+	fi
+	if [ "${hdc_tip}" = "${hdc_sha}" ]; then
+		echo "REVIEW_SWEEP_HEAD_DESYNC outcome=in_sync pr=#${hdc_pr} pr_head=${hdc_sha}" >&2
+		return 0
+	fi
+	echo "REVIEW_SWEEP_HEAD_DESYNC outcome=desync pr=#${hdc_pr} pr_head=${hdc_sha} branch_tip=${hdc_tip}" >&2
+	printf '%s\n' "${hdc_tip}"
+	return 0
+}
+
+review_sweep_head_desync_escalate()
+{
+	local hde_repo="${1:-}" hde_pr="${2:-}" hde_pr_head="${3:-}" hde_tip="${4:-}" hde_labels="${5:-[]}" hde_dry_run="${6:-false}"
+	local hde_fields hde_resync="disabled" hde_resync_text hde_new_head="" hde_wait_rc=0 hde_body hde_alert="helper_missing" hde_msg_id=""
+	hde_fields="pr=#${hde_pr//[^0-9]/} pr_head=${hde_pr_head//[^0-9a-f]/} branch_tip=${hde_tip//[^0-9a-f]/}"
+	if ! [[ "${hde_repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || [[ "${hde_repo}" == *..* ]] || ! [[ "${hde_pr}" =~ ^[1-9][0-9]*$ ]] \
+		|| ! [[ "${hde_pr_head}" =~ ^[0-9a-f]{40}$ ]] || ! [[ "${hde_tip}" =~ ^[0-9a-f]{40}$ ]] || [ "${hde_pr_head}" = "${hde_tip}" ]; then
+		echo "::warning::REVIEW_SWEEP_HEAD_DESYNC outcome=escalate_failed reason=invalid_input ${hde_fields}" >&2
+		return 0
+	fi
+	if printf '%s' "${hde_labels}" | jq -e --arg l "${REVIEW_SWEEP_ROUND_CAP_LABEL}" 'type == "array" and index($l) != null' >/dev/null 2>&1; then
+		echo "REVIEW_SWEEP_HEAD_DESYNC outcome=already_escalated ${hde_fields}" >&2
+		return 0
+	fi
+	if [ "${hde_dry_run}" = "true" ]; then
+		echo "REVIEW_SWEEP_HEAD_DESYNC outcome=dry_run ${hde_fields}" >&2
+		return 0
+	fi
+	if _review_head_desync_switch_on "${PR_HEAD_DESYNC_RESYNC_ENABLED:-true}"; then
+		# expected_head_sha is the real branch tip: a push in between makes
+		# GitHub refuse the call instead of merging onto another commit.
+		if gh api -X PUT "repos/${hde_repo}/pulls/${hde_pr}/update-branch" -f "expected_head_sha=${hde_tip}" >/dev/null 2>&1; then
+			hde_resync="not_confirmed"
+			if type gh_pr_head_wait >/dev/null 2>&1; then
+				hde_new_head="$(gh_pr_head_wait "${hde_repo}" "${hde_pr}" moved_from "${hde_pr_head}" 3)" || hde_wait_rc=$?
+				if [ "${hde_wait_rc}" -eq 0 ] && [[ "${hde_new_head}" =~ ^[0-9a-f]{40}$ ]]; then
+					echo "REVIEW_SWEEP_HEAD_DESYNC outcome=resynced ${hde_fields} pr_head_new=${hde_new_head}" >&2
+					printf 'resynced\n'
+					return 0
+				fi
+			fi
+		else
+			hde_resync="refused"
+		fi
+	fi
+	case "${hde_resync}" in
+		refused) hde_resync_text="tried (\"update branch\" with the branch tip) and refused by GitHub, for example because the branch is already up to date with its base or has a conflict." ;;
+		not_confirmed) hde_resync_text="requested (\"update branch\" with the branch tip), but the pull request's head had not moved when the sweep checked again." ;;
+		*) hde_resync_text="not tried (turned off by PR_HEAD_DESYNC_RESYNC_ENABLED)." ;;
+	esac
+	hde_body="The review sweep has stopped dispatching reviews for this PR: GitHub did not move the pull request's recorded head to its branch tip after a push, so every review runs against a head that cannot change. The PR is labelled \`${REVIEW_SWEEP_ROUND_CAP_LABEL}\`.
+
+- Head recorded on the pull request: \`${hde_pr_head}\`
+- Branch tip: \`${hde_tip}\`
+- Automatic resync: ${hde_resync_text}
+
+What to do: use \"Update branch\" on the pull request or push to its branch, check that the pull request now shows the branch tip as its head, then remove \`${REVIEW_SWEEP_ROUND_CAP_LABEL}\`. The label is not removed automatically.
+
+<!-- ai:review-head-desync:v1 pr_head=${hde_pr_head} branch_tip=${hde_tip} -->"
+	# Comment first, label second (same reason as review_sweep_round_cap_escalate).
+	if ! gh api "repos/${hde_repo}/issues/${hde_pr}/comments" -f body="${hde_body}" >/dev/null 2>&1; then
+		echo "::warning::REVIEW_SWEEP_HEAD_DESYNC outcome=escalate_failed reason=comment_write ${hde_fields} resync=${hde_resync}" >&2
+		return 0
+	fi
+	local -a hde_label_api=(gh api)
+	if type gh_api_retry >/dev/null 2>&1; then
+		hde_label_api=(gh_api_retry --idempotent)
+	fi
+	if ! "${hde_label_api[@]}" "repos/${hde_repo}/issues/${hde_pr}/labels" -f "labels[]=${REVIEW_SWEEP_ROUND_CAP_LABEL}" >/dev/null 2>&1; then
+		echo "::warning::REVIEW_SWEEP_HEAD_DESYNC outcome=escalate_failed reason=label_write ${hde_fields} resync=${hde_resync}" >&2
+		return 0
+	fi
+	if type tg_alert_configured >/dev/null 2>&1 && type tg_send_msg >/dev/null 2>&1; then
+		if tg_alert_configured CRITICAL; then
+			hde_msg_id="$(tg_send_msg "${hde_repo} PR ${hde_pr}: the pull request's recorded head ${hde_pr_head} is behind its branch tip ${hde_tip} (GitHub missed a head update; resync ${hde_resync}). The review sweep stopped dispatching and labelled it ${REVIEW_SWEEP_ROUND_CAP_LABEL}."$'\n'"https://github.com/${hde_repo}/pull/${hde_pr}" CRITICAL 2>/dev/null || true)"
+			if [ -n "${hde_msg_id}" ]; then
+				hde_alert="sent"
+			else
+				hde_alert="not_delivered"
+			fi
+		else
+			hde_alert="telegram_unconfigured"
+		fi
+	fi
+	echo "REVIEW_SWEEP_HEAD_DESYNC outcome=escalated ${hde_fields} resync=${hde_resync} alert=${hde_alert}" >&2
+	return 0
 }
