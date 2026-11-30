@@ -3331,7 +3331,7 @@ jobs:
           ref: ${{ github.sha }}
 
       - name: Setup Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
@@ -6923,7 +6923,7 @@ jobs:
         id: setup_python
         if: always()
         continue-on-error: true
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
