@@ -157,6 +157,8 @@ def test_stale_run_sends_one_direct_error(harness: Harness) -> None:
 	sends = harness.send_calls()
 	assert len(sends) == 1
 	assert "ERROR" in sends[0] and "STALE runs" in sends[0] and "threshold 3 h" in sends[0]
+	# The only record is done: the inbox line says so instead of "0 ... oldest none h".
+	assert "Inbox: no unprocessed records." in sends[0] and "oldest none h" not in sends[0]
 	assert "actions/runs/777" in sends[0]
 	assert "secret alert text" not in harness.log("curl.log")
 	# Direct send: no alert inbox capture dispatch.
