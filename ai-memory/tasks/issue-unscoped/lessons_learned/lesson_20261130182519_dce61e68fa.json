@@ -1,0 +1,16 @@
+{
+  "discovered_at": "2026-11-30T18:25:19Z",
+  "issue_number": null,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 008 as out-of-scope; anchor=.github/workflows/*.yml:checkout steps; cited_path=.github/workflows/*.yml (switching `actions/checkout@v7` from a major tag to a commit SHA); files_touched=.github/workflows/*.yml, scripts/issue_pr_audit_run.sh, tests/*.py.",
+  "phase": "review_autofix",
+  "pr_number": 10418,
+  "record_id": "lesson_20261130182519_dce61e68fa",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    ".github/workflows/*.yml (switching `actions/checkout@v7` from a major tag to a commit SHA)",
+    ".github/workflows/*.yml",
+    "scripts/issue_pr_audit_run.sh",
+    "tests/*.py"
+  ]
+}
