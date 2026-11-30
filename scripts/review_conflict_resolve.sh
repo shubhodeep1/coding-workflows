@@ -770,7 +770,9 @@ _resolver_provenance_record_failure_reason()
       ;;
   esac
   if [ -n "${GITHUB_ENV:-}" ] && [ "${IS_INTEGRATION_SYNC:-false}" != "true" ]; then
-    echo "AUTOFIX_FAILURE_REASON=conflict_resolver_provenance_foreign_hunks" >> "${GITHUB_ENV}" || true
+    echo "AUTOFIX_FAILURE_REASON=conflict_resolver_provenance_foreign_hunks" >> "${GITHUB_ENV}" \
+      || echo "::warning::could not record AUTOFIX_FAILURE_REASON=conflict_resolver_provenance_foreign_hunks in GITHUB_ENV." \
+      || true
   fi
   return 0
 }
