@@ -3972,6 +3972,147 @@ def test_reviewer_findings_flagged_by_missing_counts_parsed():
 	assert collector._cached_reviewer_findings({"reviewer_findings": [expected]}) == [expected]
 
 
+# AI_MEMORY_TELEMETRY per-run summary (issue #10396, Refs #10290).
+_AM_HIT = 'AI_MEMORY_TELEMETRY: {"estimated_tokens": 500, "keyword_method": "llm", "ok": true, "op": "retrieve", "records_selected": 3}'
+_AM_MISS = 'AI_MEMORY_TELEMETRY: {"estimated_tokens": 0, "keyword_method": "plain", "ok": true, "op": "retrieve", "records_selected": 0}'
+_AM_DISABLED = 'AI_MEMORY_TELEMETRY: {"enabled":false,"fail_open":false,"op":"retrieve","records_selected":0}'
+_AM_FAIL_OPEN = 'AI_MEMORY_TELEMETRY: {"fail_open":true,"ok":false,"op":"record-run-event"}'
+_AM_PUSH = 'AI_MEMORY_TELEMETRY: {"did_push": true, "ok": true, "op": "record-run-event", "push_attempts": 4}'
+_AM_NONE = 'AI_MEMORY_TELEMETRY: {"keyword_method": "none", "ok": true, "op": "retrieve", "records_selected": 0}'
+
+
+def test_ai_memory_telemetry_parsed_from_full_logs():
+	full_logs = [
+		# Job-level copies (different timestamps) of descendant step lines count once.
+		{"step_name": "job", "content": f"2026-04-10T12:00:00.1111111Z {_AM_HIT}\n2026-04-10T12:00:01.1111111Z {_AM_DISABLED}\n"},
+		{"step_name": "job/step", "content": f"2026-04-10T12:00:00.9999999Z {_AM_HIT}\n"},
+		# Two identical real events in sibling steps both count.
+		{"step_name": "job/a", "content": f"{_AM_DISABLED}\n"},
+		{"step_name": "job/b", "content": f"{_AM_DISABLED}\n"},
+		{"step_name": "other", "content": "\n".join(["noise", _AM_MISS, _AM_FAIL_OPEN, _AM_PUSH, _AM_NONE]) + "\n"},
+	]
+	assert collector._ai_memory_from_full_logs(full_logs) == {
+		"ops": 7,
+		"retrieve": 5,
+		"retrieve_hits": 1,
+		"retrieve_tokens_sum": 500,
+		"fail_open": 1,
+		"disabled": 2,
+		"keyword_method": {"llm": 1, "plain": 1, "none": 1},
+		"push_retries_max": 3,
+	}
+	assert collector._ai_memory_from_full_logs(None) is None
+	assert collector._ai_memory_from_full_logs([]) is None
+	assert collector._ai_memory_from_full_logs([{"step_name": "s", "content": "nothing here\n"}]) is None
+
+
+def test_ai_memory_telemetry_rejects_malformed_and_oversized():
+	oversized = 'AI_MEMORY_TELEMETRY: {"op": "retrieve", "records_selected": 1, "pad": "' + ("x" * 5000) + '"}'
+	assert len(oversized.encode("utf-8")) > collector.AI_MEMORY_TELEMETRY_MAX_LINE_BYTES
+	bad_lines = [
+		'AI_MEMORY_TELEMETRY: {"op": "retrieve", "records_selected": 1',
+		'AI_MEMORY_TELEMETRY: {not json}',
+		'AI_MEMORY_TELEMETRY: ["op", "retrieve"]',
+		'AI_MEMORY_TELEMETRY: {"records_selected": 1}',
+		'AI_MEMORY_TELEMETRY: {"op": "Op!", "records_selected": 1}',
+		'AI_MEMORY_TELEMETRY: {"op": 7}',
+		f"::warning::{_AM_HIT}",
+		f"echo '{_AM_HIT}'",
+		f"+ echo {_AM_HIT}",
+		oversized,
+	]
+	for line in bad_lines:
+		assert collector._ai_memory_telemetry_payload(line) is None, line[:80]
+	bad_run = [{"step_name": "s", "content": "\n".join(bad_lines) + "\n"}]
+	assert collector._ai_memory_from_full_logs(bad_run) is None
+	# Bad field values are dropped, but a valid op still counts toward ops.
+	typed_lines = [
+		'AI_MEMORY_TELEMETRY: {"op": "retrieve", "records_selected": true, "estimated_tokens": 1.5}',
+		'AI_MEMORY_TELEMETRY: {"op": "retrieve", "records_selected": 1.5, "estimated_tokens": -4}',
+		'AI_MEMORY_TELEMETRY: {"op": "promote", "keyword_method": "regex", "fail_open": "true", "enabled": 0, "push_attempts": 99999999999}',
+	]
+	summary = collector._ai_memory_from_full_logs(
+		[{"step_name": "s", "content": "\n".join(bad_lines + typed_lines) + "\n"}]
+	)
+	assert summary == {
+		"ops": 3,
+		"retrieve": 2,
+		"retrieve_hits": 0,
+		"retrieve_tokens_sum": 0,
+		"fail_open": 0,
+		"disabled": 0,
+		"keyword_method": {"llm": 0, "plain": 0, "none": 0},
+		"push_retries_max": 0,
+	}
+	assert collector._ai_memory_telemetry_payload(typed_lines[2]) == {"op": "promote"}
+	assert collector._ai_memory_telemetry_payload(None) is None
+
+
+def test_apply_ai_memory_telemetry_trust_and_cache():
+	full_logs = [{"step_name": "job", "content": f"2026-04-10T12:00:00.0000000Z {_AM_HIT}\n"}]
+	summary = collector._ai_memory_from_full_logs(full_logs)
+	assert summary is not None and summary["retrieve_hits"] == 1
+	trusted = {"origin_trust": "trusted"}
+	collector._apply_ai_memory_from_full_logs(trusted, full_logs)
+	assert trusted["ai_memory"] == summary
+	fork = {"origin_trust": "fork", "ai_memory": {"ops": 9}}
+	collector._apply_ai_memory_from_full_logs(fork, full_logs)
+	assert "ai_memory" not in fork
+	excluded = {"origin_trust": "trusted", "log_download_status": "excluded_untrusted_origin"}
+	collector._apply_ai_memory_from_full_logs(excluded, full_logs)
+	assert "ai_memory" not in excluded
+	quiet = {"origin_trust": "trusted", "ai_memory": {"ops": 1}}
+	collector._apply_ai_memory_from_full_logs(quiet, [{"step_name": "s", "content": "nothing\n"}])
+	assert "ai_memory" not in quiet
+	row = {"origin_trust": "fork", "ai_memory": summary}
+	assert collector._apply_untrusted_origin_exclusion(row) is True
+	assert "ai_memory" not in row
+	assert collector._cached_ai_memory({"ai_memory": summary}) == summary
+	poisoned = {
+		"ops": 2, "retrieve": -1, "fail_open": True, "disabled": "3", "extra": 5,
+		"keyword_method": {"llm": 1, "regex": 9, "plain": "3"},
+	}
+	assert collector._cached_ai_memory({"ai_memory": poisoned}) == {
+		"ops": 2,
+		"retrieve": 0,
+		"retrieve_hits": 0,
+		"retrieve_tokens_sum": 0,
+		"fail_open": 0,
+		"disabled": 0,
+		"push_retries_max": 0,
+		"keyword_method": {"llm": 1, "plain": 0, "none": 0},
+	}
+	assert collector._cached_ai_memory({"ai_memory": {"ops": 0}}) is None
+	assert collector._cached_ai_memory({"ai_memory": "x"}) is None
+	assert collector._cached_ai_memory({}) is None
+	assert collector._cached_ai_memory(None) is None
+	copied = collector._copy_ai_memory(summary)
+	copied["keyword_method"]["llm"] = 99
+	assert summary["keyword_method"]["llm"] == 1
+
+
+def test_main_ai_memory_telemetry_on_trusted_run_only():
+	log_text = f"2026-04-10T12:00:00.0000000Z {_AM_HIT}\n2026-04-10T12:00:01.0000000Z {_AM_MISS}\n"
+	rc, report, _fetched, _stderr = _run_main_with_runs(
+		[_api_run(3, "pull_request", "owner/repo")], log_text_by_run={3: log_text},
+	)
+	assert rc == 0
+	ai_memory = report["runs"][0]["ai_memory"]
+	assert ai_memory["ops"] == 2
+	assert ai_memory["retrieve"] == 2
+	assert ai_memory["retrieve_hits"] == 1
+	assert ai_memory["keyword_method"] == {"llm": 1, "plain": 1, "none": 0}
+	rc, report, fetched, _stderr = _run_main_with_runs(
+		[_api_run(1, "pull_request", "attacker/repo")], log_text_by_run={1: log_text},
+	)
+	assert rc == 0
+	assert fetched == []
+	assert "ai_memory" not in report["runs"][0]
+	rc, report, _fetched, _stderr = _run_main_with_runs([_api_run(3, "pull_request", "owner/repo")])
+	assert rc == 0
+	assert "ai_memory" not in report["runs"][0]
+
+
 def main() -> int:
 	test_funcs = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
 	passed = 0
