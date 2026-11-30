@@ -10,13 +10,7 @@ output.
 For every region listed below:
   - Resolve the conflict using whole lines taken from "ours", from
     "theirs", or both sides' lines stacked together.
-  - When both sides rewrote the same lines, you may interleave or reorder
-    lines from "ours", "theirs" and that conflict's base version, inside
-    that conflict only.
-  - A few new glue lines per conflict (repository budget, default 5) are
-    tolerated and listed in the merge commit for review. Anything more,
-    or any new line outside a conflict, parks the pull request for a
-    person.
+{{PROVENANCE_COMBINED_RULES}}
   - If a correct resolution must merge both sides' edits into one line,
     keep that merged line. Never drop one side's edit just to pass this
     check: the run then escalates for review instead of losing an edit.

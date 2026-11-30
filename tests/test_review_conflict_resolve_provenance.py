@@ -599,6 +599,7 @@ def test_combined_interleaved_resolution_is_accepted(tmp_path):
 	assert _result(proc) == (0, 0)
 	assert "Resolver provenance: path=run.sh outcome=ok hunks=0 combined_accepted=1 new_lines=0" in proc.stdout
 	assert "RESOLVER_PROVENANCE_COMBINED outcome=accepted regions=1 new_lines=0 reason=none" in proc.stdout
+	assert re.search(r"^Resolver provenance: path=run\.sh outcome=combined_accepted lines=\d+\.\.\d+ new_lines=0$", proc.stdout, re.M)
 	assert "COMBINED=1 NEW=0" in proc.stdout
 	rows = _rows(repo.parent / "runtime" / "combined.tsv")
 	assert len(rows) == 1 and rows[0][0] == "run.sh" and rows[0][3] == "0" and rows[0][4] == "[]"
@@ -711,7 +712,11 @@ def test_combined_region_failing_syntax_check_is_foreign(tmp_path):
 	assert "RESOLVER_PROVENANCE_COMBINED outcome=rejected regions=1 new_lines=1 reason=syntax_failed" in proc.stdout
 	assert "COMBINED=0" in proc.stdout
 	assert [row[3] for row in _rows(repo.parent / "runtime" / "rejected.tsv")] == ["syntax_failed"]
-	assert "(combined region failed syntax check)" in report.read_text(encoding="utf-8")
+	report_text = report.read_text(encoding="utf-8")
+	assert "(combined region failed syntax check)" in report_text
+	# The retry sees the lines it added there.
+	assert "+  if then fi (" in report_text
+	assert "outcome=combined_accepted" not in proc.stdout
 	assert not (repo.parent / "runtime" / "combined.tsv").exists()
 
 
@@ -763,6 +768,24 @@ def test_combined_commit_message_lists_new_lines_and_trailer(tmp_path):
 	assert lines[-1] == "AI-Merge-Resolve-Combined: 2"
 
 
+def test_combined_commit_message_neutralises_github_directives(tmp_path):
+	combined = tmp_path / "combined.tsv"
+	payload = ["# [skip ci]", "x [Actions Skip] y", "Fixes #12", "closes: o/r#3", "skip-checks: true", "fix the loop"]
+	combined.write_text("run.sh\t4\t9\t6\t" + json.dumps(payload) + "\n", encoding="utf-8")
+	message = tmp_path / "msg.txt"
+	program = (
+		f"RESOLVER_PROVENANCE_COMBINED_FILE='{combined}'\nRESOLVER_COMBINED_COMMIT_MSG_FILE='{message}'\n"
+		+ _function("_resolver_combined_commit_message")
+		+ "_resolver_combined_commit_message\n"
+	)
+	subprocess.run(["bash", "-c", program], env=_env(), check=True)
+	text = message.read_text(encoding="utf-8")
+	assert not re.search(r"\[\s*(skip\s*ci|ci\s*skip|no\s*ci|skip\s*actions|actions\s*skip)\s*\]", text, re.I)
+	assert not re.search(r"\b(close[sd]?|fix(es|ed)?|resolve[sd]?)\b:?\s*([\w.-]+/[\w.-]+)?#\d", text, re.I)
+	assert not re.search(r"skip-checks\s*:", text, re.I)
+	assert "    + # (skip ci)" in text and "    + fix the loop" in text
+
+
 def test_prepush_gate_status_is_set_on_every_return():
 	body = _function("_resolver_prepush_test_gate")
 	first_return = body.index("return 0")
@@ -792,3 +815,15 @@ def test_workflow_maps_combined_variables_with_defaults():
 	assert "RESOLVER_PROVENANCE_COMBINED_NEW_LINE_BUDGET: ${{ vars.RESOLVER_PROVENANCE_COMBINED_NEW_LINE_BUDGET || '5' }}" in text
 	idx = text.index("RESOLVER_PROVENANCE_COMBINED_ACCEPT_ENABLED:")
 	assert text.rindex("RESOLVER_PROVENANCE_CHECK_ENABLED:", 0, idx) > text.rindex("env:", 0, idx)
+
+
+def test_provenance_prelude_renders_combined_rules_only_when_enabled():
+	prelude = (REPO_ROOT / "prompts" / "conflict-resolver-retry-provenance-prelude.txt").read_text(encoding="utf-8")
+	assert "{{PROVENANCE_COMBINED_RULES}}" in prelude
+	assert "interleave" not in prelude
+	src = _src()
+	builder = src[src.index('if [ "${_failure_kind}" = "provenance" ]; then'):src.index('_retry_prompt_outcome="provenance-prelude"')]
+	assert 'PROVENANCE_COMBINED_RULES="${_prov_combined_rules}" \\' in builder
+	on, off = builder.split("    else\n      _prov_combined_rules=", 1)
+	assert "interleave or reorder" in on and "${RESOLVER_PROVENANCE_COMBINED_NEW_LINE_BUDGET:-5}" in on
+	assert "re-add lines that exist only in the merge base" in off.split("\n", 1)[0]

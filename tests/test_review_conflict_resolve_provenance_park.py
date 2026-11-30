@@ -130,6 +130,7 @@ def test_park_sets_reason_and_posts_one_comment_with_marker(tmp_path):
 	assert "- `redacted` lines 3..3: outside_conflict" in lines
 	assert "we ird" not in body and "bad" not in body
 	assert "Combined-resolution new-line budget: 5 per conflict block." in lines
+	assert "match neither side of the conflict" in body
 	assert f"RESOLVER_PROVENANCE_PARK pr=42 head={head} base={base} regions=2 comment=posted reason=foreign_hunks" in proc.stdout
 
 
@@ -173,11 +174,11 @@ def _run_combined_gate(tmp: Path, status: str, reverify_rc: int = 0, reverify_co
 	return proc, env
 
 
-@pytest.mark.parametrize("status", ["fail", "skipped", "unverified", "bogus"])
+@pytest.mark.parametrize("status", ["fail", "skipped"])
 def test_combined_head_without_a_passing_gate_parks(tmp_path, status):
 	proc, env = _run_combined_gate(tmp_path, status)
 	assert proc.returncode == 1
-	expected = "prepush_unverified" if status == "bogus" else f"prepush_{status}"
+	expected = f"prepush_{status}"
 	assert f"RESOLVER_PROVENANCE_COMBINED outcome=rejected regions=1 new_lines=1 reason={expected}" in proc.stdout
 	assert "VERIFY_CALLED" not in proc.stdout
 	github_env = Path(env["GITHUB_ENV"]).read_text(encoding="utf-8")
@@ -185,14 +186,36 @@ def test_combined_head_without_a_passing_gate_parks(tmp_path, status):
 	body = Path(env["FAKE_GH_BODY"]).read_text(encoding="utf-8")
 	assert f"- `f.txt` lines 1..2: {expected}" in body
 	assert f"reason=combined_{expected}" in proc.stdout
+	# The lead sentence names the gate, not foreign lines.
+	assert "did not clear the pre-push test gate" in body and "match neither side" not in body
 
 
-@pytest.mark.parametrize("rc,count", [(1, 0), (0, 0)])
+@pytest.mark.parametrize("status", ["unverified", "bogus"])
+def test_combined_head_with_unverified_gate_fails_retryably_without_park(tmp_path, status):
+	proc, env = _run_combined_gate(tmp_path, status)
+	assert proc.returncode == 1
+	assert "RESOLVER_PROVENANCE_COMBINED outcome=rejected regions=1 new_lines=1 reason=prepush_unverified" in proc.stdout
+	assert "VERIFY_CALLED" not in proc.stdout
+	github_env = Path(env["GITHUB_ENV"]).read_text(encoding="utf-8")
+	assert "CONFLICT_RESOLVED=false" in github_env and "AUTOFIX_FAILURE_REASON" not in github_env
+	assert not Path(env["FAKE_GH_LOG"]).exists()
+	assert "RESOLVER_PROVENANCE_PARK" not in proc.stdout
+
+
+@pytest.mark.parametrize("rc,count", [(1, 0), (1, 1)])
 def test_combined_head_failing_the_recheck_parks(tmp_path, rc, count):
 	proc, _env_used = _run_combined_gate(tmp_path, "pass", reverify_rc=rc, reverify_count=count)
 	assert proc.returncode == 1
 	assert "VERIFY_CALLED" in proc.stdout
 	assert "reason=reverify_failed" in proc.stdout
+
+
+def test_combined_head_made_strict_by_the_repair_turn_takes_the_plain_commit(tmp_path):
+	proc, env = _run_combined_gate(tmp_path, "pass", reverify_rc=0, reverify_count=0)
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	assert "READY=false" in proc.stdout and "reason=reverify_strict" in proc.stdout
+	assert not Path(env["FAKE_GH_LOG"]).exists()
+	assert "AUTOFIX_FAILURE_REASON" not in Path(env["GITHUB_ENV"]).read_text(encoding="utf-8")
 
 
 def test_combined_head_with_passing_gate_gets_the_commit_message(tmp_path):
@@ -214,7 +237,9 @@ def test_both_rejection_paths_call_the_park():
 	block = src[terminal:src.index("exit 1", terminal) + 6]
 	assert block.index('RESOLVER_TERMINAL_EXIT_CLASS="provenance"') < block.index('_resolver_provenance_park "foreign_hunks" "${RESOLVER_PROVENANCE_REJECTED_FILE}"')
 	gate = _function("_resolver_combined_resolution_gate")
-	assert gate.index('_resolver_provenance_park "combined_${_cg_reason}"') < gate.index("exit 1")
+	assert gate.index('_resolver_provenance_park "combined_${_cg_reason}"') < gate.rindex("exit 1")
+	# The transient `unverified` exit returns before the park call.
+	assert gate.index('if [ "${_cg_reason}" = "prepush_unverified" ]; then') < gate.index('_resolver_provenance_park "combined_${_cg_reason}"')
 	# The park comment carries the marker and never the report body.
 	park = _function("_resolver_provenance_park")
 	assert "ai:resolver-provenance-rejected:v1 pr=%s head=%s base=%s" in park

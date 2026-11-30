@@ -2713,7 +2713,16 @@ _build_retry_prompt() {
     if [ -f "${_prov_report_file}" ] && [ ! -L "${_prov_report_file}" ] && [ -s "${_prov_report_file}" ]; then
       _prov_report="$(head -c 16384 -- "${_prov_report_file}" 2>/dev/null || true)"
     fi
+    # Combined-resolution rules (issue #10387) are rendered only when that path
+    # is on, so a retry with the switch off is told the strict rule it is held to.
+    local _prov_combined_rules
+    if [ "$(printf '%s' "${RESOLVER_PROVENANCE_COMBINED_ACCEPT_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" = "true" ]; then
+      _prov_combined_rules="$(printf '%s\n' "  - When both sides rewrote the same lines, you may interleave or reorder" "    lines from \"ours\", \"theirs\" and that conflict's base version, inside" "    that conflict only." "  - At most ${RESOLVER_PROVENANCE_COMBINED_NEW_LINE_BUDGET:-5} new glue line(s) per conflict are tolerated and listed in" "    the merge commit for review. Anything more, or any new line outside" "    a conflict, parks the pull request for a person.")"
+    else
+      _prov_combined_rules="  - Do NOT re-add lines that exist only in the merge base, and add no new lines."
+    fi
     if [ -f "${_prov_tpl}" ]; then
+      PROVENANCE_COMBINED_RULES="${_prov_combined_rules}" \
       PRELUDE_TPL="${_prov_tpl}" \
         ORIGINAL_PROMPT_FILE="${CONFLICT_RESOLVER_PROMPT_FILE}" \
         PREVIOUS_ATTEMPT_NUMBER="${_prev_attempt}" \
@@ -3153,7 +3162,7 @@ _verify_resolution_provenance()
   _vp_budget="$(_resolver_combined_budget_clamp "${RESOLVER_PROVENANCE_COMBINED_NEW_LINE_BUDGET:-5}" 2>/dev/null)" || _vp_budget=5
   _vp_combined_file="${RESOLVER_PROVENANCE_COMBINED_FILE:-${RESOLVER_PROVENANCE_REPORT_FILE%/*}/resolver_provenance_combined.tsv}"
   _vp_rejected_file="${RESOLVER_PROVENANCE_REJECTED_FILE:-${RESOLVER_PROVENANCE_REPORT_FILE%/*}/resolver_provenance_rejected.tsv}"
-  rm -f -- "${RESOLVER_PROVENANCE_REPORT_FILE}" "${_vp_combined_file}" "${_vp_combined_file}.paths" "${_vp_rejected_file}" 2>/dev/null || true
+  rm -f -- "${RESOLVER_PROVENANCE_REPORT_FILE}" "${_vp_combined_file}" "${_vp_combined_file}.paths" "${_vp_combined_file}.report" "${_vp_rejected_file}" 2>/dev/null || true
   _vp_out="$(PYTHONDONTWRITEBYTECODE=1 PYTHONSAFEPATH=1 python3 - \
        "${RESOLVER_PROVENANCE_STAGES_DIR}/manifest.json" "${RESOLVER_PROVENANCE_REPORT_FILE}" "${_vp_union_flag}" \
        "${_vp_combined_flag}" "${_vp_budget}" "${_vp_combined_file}" "${_vp_rejected_file}" 2>/dev/null <<'PY'
@@ -3452,6 +3461,7 @@ def shown_line(data):
 sections = []
 rejected_rows = []
 combined_rows = []
+combined_sections = []
 combined_real_paths = []
 total = 0
 combined_total = 0
@@ -3631,6 +3641,10 @@ try:
 			end = max(hunk["start"] + max(hunk["count"], 1) - 1 for hunk in block_hunks)
 			shown_new = json.dumps([shown_line(line) for line in new_lines])
 			combined_rows.append(f"{report_name(path)}\t{start}\t{end}\t{len(new_lines)}\t{shown_new}\n")
+			# Retry-report section, used only when the syntax check rejects it.
+			combined_body = [f"--- {report_name(path)} lines {start}..{end} (combined region failed syntax check) ---"]
+			combined_body.extend("+" + added.decode("utf-8", "replace") for hunk in block_hunks for added in hunk["added"][:HUNK_LINE_CAP])
+			combined_sections.append("\n".join(combined_body) + "\n")
 			if not WORKFLOW_PATH.fullmatch(path) and path not in combined_real_paths:
 				combined_real_paths.append(path)
 			combined_total += 1
@@ -3638,6 +3652,10 @@ try:
 			combined_new_total += len(new_lines)
 			combined_new_here += len(new_lines)
 		total += foreign
+		# A path with a foreign hunk parks the run and drops its combined rows,
+		# so its line reports no combined acceptance.
+		if foreign:
+			combined_here = combined_new_here = 0
 		log(path, "foreign_hunks" if foreign else "ok", foreign, union=union_accepted, combined=combined_here, new_lines=combined_new_here)
 finally:
 	shutil.rmtree(work_dir, ignore_errors=True)
@@ -3659,6 +3677,8 @@ if combined_out and combined_rows and not total:
 		handle.write("".join(combined_rows))
 	with open(combined_out + ".paths", "w", encoding="utf-8", errors="surrogateescape") as handle:
 		handle.write("".join(f"{item}\n" for item in combined_real_paths))
+	with open(combined_out + ".report", "w", encoding="utf-8") as handle:
+		handle.write("".join(combined_sections))
 print(f"PROVENANCE_TOTAL_HUNKS={total}")
 print(f"PROVENANCE_COMBINED_REGIONS={combined_total if not total else 0}")
 print(f"PROVENANCE_COMBINED_NEW_LINES={combined_new_total if not total else 0}")
@@ -3673,7 +3693,7 @@ PY
     esac
   done <<< "${_vp_out}"
   if [ "${_vp_rc}" -ne 0 ] || ! [[ "${_vp_total}" =~ ^[0-9]+$ ]]; then
-    rm -f -- "${_vp_combined_file}" "${_vp_combined_file}.paths" 2>/dev/null || true
+    rm -f -- "${_vp_combined_file}" "${_vp_combined_file}.paths" "${_vp_combined_file}.report" 2>/dev/null || true
     echo "Resolver provenance: outcome=skipped reason=verify_failed"
     return 0
   fi
@@ -3709,17 +3729,35 @@ PY
           _vp_size="$(wc -c < "${RESOLVER_PROVENANCE_REPORT_FILE}" 2>/dev/null || echo 0)"
         fi
         [[ "${_vp_size}" =~ ^[0-9]+$ ]] || _vp_size=0
-        # Stay inside the 16 KiB the retry-prompt builder reads.
-        if [ "$((_vp_size + ${#_vp_row_path} + 80))" -le 16370 ]; then
+        # Stay inside the 16 KiB the retry-prompt builder reads. The
+        # sections with the added lines come from the .report sidecar below.
+        if [ ! -s "${_vp_combined_file}.report" ] && [ "$((_vp_size + ${#_vp_row_path} + 80))" -le 16370 ]; then
           printf -- '--- %s lines %s..%s (combined region failed syntax check) ---\n' "${_vp_row_path}" "${_vp_row_start}" "${_vp_row_end}" >> "${RESOLVER_PROVENANCE_REPORT_FILE}" 2>/dev/null || true
         fi
         printf '%s\t%s\t%s\tsyntax_failed\n' "${_vp_shown}" "${_vp_row_start}" "${_vp_row_end}" >> "${_vp_rejected_file}" 2>/dev/null || true
       done < "${_vp_combined_file}"
-      rm -f -- "${_vp_combined_file}" "${_vp_combined_file}.paths" 2>/dev/null || true
+      if [ -s "${_vp_combined_file}.report" ] && [ ! -L "${_vp_combined_file}.report" ]; then
+        _vp_size=0
+        [ -f "${RESOLVER_PROVENANCE_REPORT_FILE}" ] && _vp_size="$(wc -c < "${RESOLVER_PROVENANCE_REPORT_FILE}" 2>/dev/null || echo 0)"
+        [[ "${_vp_size}" =~ ^[0-9]+$ ]] || _vp_size=0
+        if [ "${_vp_size}" -lt 16000 ]; then
+          head -c "$((16000 - _vp_size))" -- "${_vp_combined_file}.report" >> "${RESOLVER_PROVENANCE_REPORT_FILE}" 2>/dev/null || true
+        fi
+      fi
+      rm -f -- "${_vp_combined_file}" "${_vp_combined_file}.paths" "${_vp_combined_file}.report" 2>/dev/null || true
       echo "RESOLVER_PROVENANCE_COMBINED outcome=rejected regions=${_vp_comb} new_lines=${_vp_comb_new} reason=syntax_failed"
       _provenance_hunk_count="${_vp_comb}"
       return 1
     fi
+    # One line per accepted region (issue #10387), next to the per-path line.
+    while IFS=$'\t' read -r _vp_row_path _vp_row_start _vp_row_end _vp_row_rest; do
+      [[ "${_vp_row_start}" =~ ^[0-9]+$ ]] && [[ "${_vp_row_end}" =~ ^[0-9]+$ ]] || continue
+      _vp_shown="${_vp_row_path}"
+      [[ "${_vp_shown}" =~ ^[A-Za-z0-9._/-]{1,128}$ ]] || _vp_shown="redacted"
+      _vp_size="${_vp_row_rest%%$'\t'*}"
+      [[ "${_vp_size}" =~ ^[0-9]+$ ]] || _vp_size=0
+      printf 'Resolver provenance: path=%s outcome=combined_accepted lines=%s..%s new_lines=%s\n' "${_vp_shown}" "${_vp_row_start}" "${_vp_row_end}" "${_vp_size}"
+    done < "${_vp_combined_file}"
     _provenance_combined_count="${_vp_comb}"
     _provenance_combined_new_lines="${_vp_comb_new}"
     echo "RESOLVER_PROVENANCE_COMBINED outcome=accepted regions=${_vp_comb} new_lines=${_vp_comb_new} reason=none"
@@ -3755,7 +3793,14 @@ _resolver_provenance_park()
   [[ "${_pp_base}" =~ ^[0-9a-f]{40}$ ]] || _pp_base="unknown"
   [[ "${_pp_pr}" =~ ^[0-9]+$ ]] || _pp_pr=""
   {
-    printf '%s\n\n' "**Conflict resolver: this merge conflict needs a person.** The resolved region(s) below match neither side of the conflict and are outside the combined-resolution rule, so no [ai-merge-resolve] commit was made and this pull request is parked: further review runs on this head do not call the resolver model. Merge the conflict by hand or push a new commit, then remove \`ai:needs-human\`."
+    case "${_pp_reason}" in
+      combined_*)
+        printf '%s\n\n' "**Conflict resolver: this merge conflict needs a person.** The combined resolution of the region(s) below passed the provenance rule but did not clear the pre-push test gate or the final re-check (reason \`${_pp_reason}\`), so no [ai-merge-resolve] commit was made and this pull request is parked: further review runs on this head do not call the resolver model. Line numbers refer to the resolver's discarded resolution. Merge the conflict by hand or push a new commit, then remove \`ai:needs-human\`."
+        ;;
+      *)
+        printf '%s\n\n' "**Conflict resolver: this merge conflict needs a person.** The resolved region(s) below match neither side of the conflict and are outside the combined-resolution rule, so no [ai-merge-resolve] commit was made and this pull request is parked: further review runs on this head do not call the resolver model. Line numbers refer to the resolver's discarded resolution. Merge the conflict by hand or push a new commit, then remove \`ai:needs-human\`."
+        ;;
+    esac
     if [ -n "${_pp_rows}" ] && [ -f "${_pp_rows}" ] && [ ! -L "${_pp_rows}" ]; then
       while IFS=$'\t' read -r _pp_path _pp_start _pp_end _pp_row_reason _pp_rest; do
         [[ "${_pp_start}" =~ ^[0-9]+$ ]] && [[ "${_pp_end}" =~ ^[0-9]+$ ]] || continue
@@ -3794,9 +3839,13 @@ _resolver_provenance_park()
 # _resolver_combined_resolution_gate (issue #10387): runs right after the
 # pre-push gate. A head with combined regions commits only when the gate
 # status is `pass` and a fresh provenance check (a repair turn may have
-# edited files) still accepts it; the commit body then lists every new line
-# (RESOLVER_COMBINED_COMMIT_MSG_FILE). Any miss parks the PR and exits 1.
-# Without combined regions it is a no-op and today's commit runs.
+# edited files) still accepts it; the commit body then lists the new lines
+# (RESOLVER_COMBINED_COMMIT_MSG_FILE; up to 200 lines of 200 characters, the
+# rest counted). A fresh check that passes with no combined region left (the
+# repair turn made the tree strict) takes today's plain commit. An
+# `unverified` gate (timeout, prepare failure) is transient: the run fails as
+# an ordinary, retryable resolver failure without the park. Any other miss
+# parks the PR and exits 1. Without combined regions it is a no-op.
 _resolver_combined_resolution_gate()
 {
   local _cg_reason="" _cg_status="${_resolver_prepush_gate_status:-skipped}" _cg_regions _cg_new
@@ -3816,8 +3865,13 @@ _resolver_combined_resolution_gate()
     *) _cg_reason="prepush_unverified" ;;
   esac
   if [ -z "${_cg_reason}" ]; then
-    if ! _verify_resolution_provenance || [ "${_provenance_combined_count:-0}" -le 0 ]; then
+    # The check reads no stdin. The redirect also keeps this call textually
+    # distinct from the attempt loop's soft-validation provenance check.
+    if ! _verify_resolution_provenance </dev/null; then
       _cg_reason="reverify_failed"
+    elif [ "${_provenance_combined_count:-0}" -le 0 ]; then
+      echo "RESOLVER_PROVENANCE_COMBINED outcome=rejected regions=${_cg_regions} new_lines=${_cg_new} reason=reverify_strict"
+      return 0
     fi
   fi
   if [ -z "${_cg_reason}" ] && ! _resolver_combined_commit_message; then
@@ -3829,6 +3883,16 @@ _resolver_combined_resolution_gate()
   fi
   echo "RESOLVER_PROVENANCE_COMBINED outcome=rejected regions=${_cg_regions} new_lines=${_cg_new} reason=${_cg_reason}"
   echo "::error::Conflict resolver combined resolution was not accepted (reason=${_cg_reason}); aborting [ai-merge-resolve] commit."
+  if [ "${_cg_reason}" = "prepush_unverified" ]; then
+    # Transient gate outcome: no non-retryable reason and no park comment, so
+    # a later run on this head may try again (the identical-failure cap bounds it).
+    RESOLVER_TERMINAL_EXIT_CLASS="provenance"
+    echo "CONFLICT_RESOLVED=false" >> "$GITHUB_ENV"
+    if type emit_conflict_resolver_substate >/dev/null 2>&1; then
+      emit_conflict_resolver_substate "Failed" "${attempt:-0}"
+    fi
+    exit 1
+  fi
   while IFS=$'\t' read -r _cg_path _cg_start _cg_end _cg_rest; do
     [[ "${_cg_path}" =~ ^[A-Za-z0-9._/-]{1,128}$ ]] || _cg_path="redacted"
     printf '%s\t%s\t%s\t%s\n' "${_cg_path}" "${_cg_start}" "${_cg_end}" "${_cg_reason}" >> "${_cg_rows}" 2>/dev/null || true
@@ -3847,8 +3911,9 @@ _resolver_combined_resolution_gate()
 
 # Writes RESOLVER_COMBINED_COMMIT_MSG_FILE from the combined sidecar: the
 # unchanged subject, one `- <path> lines a..b: <k> new line(s)` row per region
-# with `    + <line>` for each new line (control characters stripped, 200
-# characters per line, 200 lines in total) and the
+# with `    + <line>` for each new line (control characters stripped, GitHub
+# skip-CI directives and closing keywords neutralised, 200 characters per
+# line, 200 lines in total) and the
 # `AI-Merge-Resolve-Combined: <n>` trailer.
 _resolver_combined_commit_message()
 {
@@ -3863,8 +3928,20 @@ source, target = sys.argv[1:3]
 CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 
 
+# GitHub reads these in a commit message: a skip-CI directive would stop CI
+# on the resolution head, a closing keyword before an issue reference could
+# close an issue on merge (CLAUDE.md §21). Model text must not carry either.
+SKIP_DIRECTIVE = re.compile(r"\[(\s*(?:skip\s*ci|ci\s*skip|no\s*ci|skip\s*actions|actions\s*skip)\s*)\]", re.I)
+SKIP_CHECKS = re.compile(r"(skip-checks)(\s*:)", re.I)
+CLOSE_KEYWORD = re.compile(r"\b(clos(?:e|es|ed)|fix(?:es|ed)?|resolv(?:e|es|ed))\b(?=\s*:?\s*(?:[\w.-]+/[\w.-]+)?#\d)", re.I)
+
+
 def clean(text):
-	return CONTROL.sub("", text)[:200]
+	text = CONTROL.sub("", text)
+	text = SKIP_DIRECTIVE.sub(r"(\1)", text)
+	text = SKIP_CHECKS.sub(r"\1_\2", text)
+	text = CLOSE_KEYWORD.sub(r"\1_", text)
+	return text[:200]
 
 
 rows = []
