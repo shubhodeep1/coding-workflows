@@ -5,13 +5,27 @@
   "entry_id": "processed_command_10422_7286902828_approved",
   "issue_number": 10422,
   "metadata": {
+    "branch": "ai/issue-10422",
+    "changed_files": [
+      ".github/workflows/review_autofix.yml",
+      "README.md",
+      "agents.d/10422-resolver-duplicate-definition-check.md",
+      "changelog.d/10422-resolver-duplicate-definition-check.md",
+      "scripts/check_resolver_diff.sh",
+      "tests/test_check_resolver_diff_duplicate_definitions.py"
+    ],
+    "issue_number": 10422,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/10422",
+    "pr_number": 10424,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/10424",
+    "run_attempt": "1",
+    "run_id": "46477599490",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/46477599490"
   },
   "run_attempt": 1,
   "run_id": "46477599490",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-11-30T17:56:07Z",
+  "status": "completed",
+  "timestamp": "2026-11-30T18:27:29Z",
   "workflow": "implement"
 }
