@@ -4833,8 +4833,12 @@ jobs:
       # one, and leg 0 none (it runs the validation self-test step, #10375).
       # Like that step, the moved modules now run on the venv built from the
       # runner's /usr/bin/python3, no longer on setup-python 3.12; the
-      # catch-all shard step already runs them on this interpreter. They stay
-      # after the shard step, so a red shard skips them on that leg. Names and
+      # catch-all shard step already runs the Python modules under tests/ on
+      # this interpreter. It does not run the three scripts/dev shell suites
+      # of "Codex/watchdog helper shell tests" (leg 17): that step is their
+      # only CI runner, so do not remove it as a duplicate. They stay
+      # after the shard step, so a red shard skips them on that leg (for the
+      # leg-17 shell suites too, until that shard is green). Names and
       # bodies unchanged (history comments kept); only the job-index guard is
       # new. If budget-watch flags tests-system-python (N), read its step
       # timings first.

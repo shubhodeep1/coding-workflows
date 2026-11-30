@@ -1884,8 +1884,11 @@ MOVED_POLL_GROUP_TWO_STEPS = {
 class MovedPollGroupTwoStepsContractTest(unittest.TestCase):
 	"""The steps moved out of orchestrate-poll (2) run once, in one job (#7697).
 
-	A step that kept its `if: strategy.job-index == 2` guard would never run
-	in a job without a matrix, so the guard must be gone.
+	The leftover orchestrate-poll `if: strategy.job-index == 2` guard must be
+	gone. A step moved on to tests-system-python in #10432 carries exactly its
+	one-leg guard (promote_10432_guard); every other step carries no guard.
+	Do not delete a one-leg guard to match the test name: an unguarded step
+	would run on every tests-system-python leg.
 	"""
 
 	def owning_steps(self, name: str) -> list[tuple[str, dict]]:
@@ -2167,7 +2170,12 @@ MOVED_RELEASE_TO_PROMOTE_STEPS = {
 
 
 class MovedReleaseToPromoteStepsContractTest(unittest.TestCase):
-	"""The steps moved out of tests-release-and-log-analysis run once, in one job (#8245)."""
+	"""The steps moved out of tests-release-and-log-analysis run once, in one job (#8245).
+
+	Since #10432 that job is tests-system-python (RELEASE_TO_PROMOTE_TARGET_JOB_ID),
+	not tests-promote-stall-and-review, and each step carries exactly its one-leg
+	guard (promote_10432_guard). The method names predate that move.
+	"""
 
 	def jobs(self) -> dict:
 		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
