@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/check_resolver_diff.sh:243-281 | severity=high | confidence=4\n  flagged_by: [google_gemini-3_1-flash-lite, minimax_minimax-m3, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The `SH_TOKEN` arithmetic alternative `\\$?\\(\\((?:[^()]|\\([^()]*\\))*\\)\\)` at line 248 consumes only one level of nested parentheses, so a `<<` inside a deeper `$(( ))` expression is matched by `HEREDOC_START` and queued as a false heredoc delimiter.\n  WHY: Duplicate function definitions after the false opener go into the heredoc body, which is cleared when a later real heredoc closes `EOF` (line 268 in `sh_names`, lines 265-281), so the scan exits 0 and the `[ai-merge-resolve]` commit goes through with the duplicates (fail open). Every flagging reviewer rated it MAJOR, mapped here to high. The reviewers disagree on the trigger: minimax and luna cite `x=$(( ((1<<EOF)) ))`. glm and anthropic_claude-sonnet-5_5 say that example does not reproduce, because finditer consumes the inner `((1<<EOF))`. glm confirms the bug with `mask=$(( f((1)) + (2<<EOF) ))`. anthropic_claude-sonnet-5_5 confirms the bug with `$(( ((a)+(1<<EOF)) ))`, but listed it only as hardening because the preconditions are unlikely.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- HARDENING: scripts/check_resolver_diff.sh line 248, the SH_TOKEN arithmetic alternative `\\$?\\(\\((?:[^()]|\\([^()]*\\))*\\)\\)`: it allows only one level of nested parentheses, so in `$(( ((a)+(1<<EOF)) ))` the `<<EOF` is read as a heredoc opener. Suggested fix: add a nesting level `(?:[^()]|\\((?:[^()]|\\([^()]*\\))*\\))*` plus a case in `test_false_heredoc_opener_closed_by_real_heredoc_is_rejected`. The reviewer did not raise this as a finding (unlikely preconditions; the regex was not changed in the last run) and says the pass-1 example `x=$(( ((1<<EOF)) ))` does not reproduce.\n- HARDENING: README.md `RESOLVER_DUPLICATE_DEFINITION_CHECK_ENABLED` table row: it no longer matches the agents.d fragment (comment after `;`/`&`/`|`/`(`/`)`; import aliases `@t.overload`, `@ov`, aliased `singledispatch`). Docs only. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- scripts/check_resolver_diff.sh:248 | severity=MAJOR | confidence=4\n  PROBLEM: The arithmetic expression regex \\$?\\(\\((?:[^()]|\\([^()]*\\))*\\)\\) handles only one level of nested parentheses in bash (( )) arithmetic.\n  WHY: Deeper nesting (e.g. x=$(( (((1+2))) ))) is not matched, so a later `<<` can be read as a heredoc opener when a real heredoc follows, which can skip duplicate-definition checks and allow invalid merges.\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- scripts/check_resolver_diff.sh:248 (`SH_TOKEN` arithmetic alternative `r\"|\\$?\\(\\((?:[^()]|\\([^()]*\\))*\\)\\)\"\"`) | severity=MAJOR | confidence=4\n  PROBLEM: The arithmetic alternative handles only one nesting level, so for `x=$(( ((1<<EOF)) ))` the `$(( ... ))` is not consumed and `HEREDOC_START` queues `EOF` as a heredoc opener.\n  WHY: A duplicate `one() { ... }` before a real `cat <<EOF ... EOF` is pushed into the heredoc body, the later `EOF` clears it, the scanner exits 0 and the `[ai-merge-resolve]` commit is created. Existing tests only cover one level (`$((1<<EOF))`).\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/check_resolver_diff.sh:243-249, 265-281 | severity=MAJOR | confidence=4\n  PROBLEM: The arithmetic-expression alternative handles only one nested parenthesis level, so for `EOF=0; x=$(( ((1<<EOF)) ))` it treats `<<EOF` as a heredoc opener.\n  WHY: The scanner queues `EOF` and collects later duplicate function definitions as heredoc body. When the real heredoc closes `EOF`, line 268 clears that body, so the duplicate check passes and the resolver can commit the duplicates.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/check_resolver_diff.sh:248 (`SH_TOKEN` arithmetic alternative `\\$?\\(\\((?:[^()]|\\([^()]*\\))*\\)\\)`), with heredoc-queue handling in `sh_names` (lines 265-281) | severity=MAJOR | confidence=4\n  PROBLEM: The arithmetic token consumes only one paren level, so in `mask=$(( f((1)) + (2<<EOF) ))` finditer consumes only `((1))` and `HEREDOC_START` queues `EOF` as a false delimiter. The pass-1 example `$(( ((1<<EOF)) ))` does NOT reproduce.\n  WHY: With duplicate definitions and then a real `cat <<EOF ... EOF`, the false queue pops on the real `EOF` and clears the body, the scan exits 0 and the `[ai-merge-resolve]` commit proceeds with the duplicate. This is the same fail-open class as in the `test_false_heredoc_opener_closed_by_real_heredoc_is_rejected` shapes.\n- HARDENING: README.md `RESOLVER_DUPLICATE_DEFINITION_CHECK_ENABLED` table row: it no longer matches the agents.d fragment (comment-after-operator rule; import-alias exemptions `@t.overload`, `@ov`, aliased `singledispatch`). Leave the script header alone, because it is line-count-pinned by the `sed -n '2,63p'` help range. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "ccd23952e7c8063aa26f7561f46b10bac87f4e2d746fe44c6582a189ce4a3add",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10424,
+    "run_id": "46519987276",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46519987276",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261130224926_9da62cf710",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10424,
+    "run_id": "46519987276"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-11-30T22:49:26Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
