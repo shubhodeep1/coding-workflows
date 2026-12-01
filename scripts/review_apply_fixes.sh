@@ -1403,7 +1403,9 @@ PY
   if [ -s "${ru_notes_file}" ]; then
     ru_notes="$(grep -c . "${ru_notes_file}" || true)"
     [[ "${ru_notes}" =~ ^[0-9]+$ ]] || ru_notes=0
-    PYTHONDONTWRITEBYTECODE=1 python3 -I -B - "${ru_notes_file}" "$([ -s "${ru_summary_file}" ] && echo 1 || echo 0)" >> "${ru_summary_file}" <<'PY' || true
+    # A render failure keeps the step fail-open but is logged, and the
+    # count then reports 0 so the log never claims notes that were not shown.
+    PYTHONDONTWRITEBYTECODE=1 python3 -I -B - "${ru_notes_file}" "$([ -s "${ru_summary_file}" ] && echo 1 || echo 0)" >> "${ru_summary_file}" <<'PY' || { echo "::warning::review_unreachable_followup_sync: author-side notes render failed; section left out of the editor-summary comment"; ru_notes=0; }
 import pathlib
 import re
 import sys
@@ -1413,6 +1415,11 @@ notes_path, has_previous = sys.argv[1:3]
 
 def safe(text, limit=120):
 	return re.sub(r"[^A-Za-z0-9 ._/&:,()+-]", "", str(text))[:limit] or "unknown"
+
+
+def safe_summary(text, limit=200):
+	# Free text: disarm URL schemes and www. hosts so no link is autolinked.
+	return safe(re.sub(r"(?i)://|\bwww\.", " ", str(text)), limit)
 
 
 rows = []
@@ -1428,7 +1435,7 @@ if rows:
 	print("These findings need no change to any repository file (for example they concern only the PR title or description). The autofix editor cannot act on them and no follow-up issue is opened; the PR author may act on them.")
 	print("")
 	for _issue_id, path, line_range, lens, severity, summary in rows:
-		print(f"- {safe(lens)} ({safe(severity, 20)}): {safe(summary, 200)} (anchor {safe(path, 200)} lines {safe(line_range, 40)})")
+		print(f"- {safe(lens)} ({safe(severity, 20)}): {safe_summary(summary)} (anchor {safe(path, 200)} lines {safe(line_range, 40)})")
 PY
   fi
   echo "REVIEW_UNREACHABLE pr=${ru_pr:-unknown} round=${ru_round} findings=${ru_findings:-0} followup=${ru_followup:-none} outcome=${ru_outcome} author_notes=${ru_notes}"
@@ -1442,16 +1449,32 @@ PY
 _review_unreachable_editor_scope_note() {
   local ru_scope_file="${RUNTIME_DIR}/review_unreachable_all.tsv"
   local ru_scope_paths=""
+  # Issue #10438: anchor paths of author-side notes (CHANGE_SITE: none on a
+  # path the editor may not change). They are not in the unreachable file, so
+  # without this list the editor would fall back to "sandbox-excluded path",
+  # which the post-editor-summary step escalates as a non-retryable failure.
+  local ru_note_scope_file="${RUNTIME_DIR}/review_no_change_site_notes.tsv"
+  local ru_note_scope_paths=""
   case "$(printf '%s' "${REVIEW_UNREACHABLE_FOLLOWUP_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" in
     false|0|no|off) return 0 ;;
   esac
-  [ -s "${ru_scope_file}" ] || return 0
-  ru_scope_paths="$(awk -F '\t' 'NF >= 7 && $2 ~ /^[A-Za-z0-9._][A-Za-z0-9._\/-]*$/ && !seen[$2]++ { print "- " $2 }' "${ru_scope_file}" 2>/dev/null | head -n 50)"
-  [ -n "${ru_scope_paths}" ] || return 0
+  if [ -s "${ru_scope_file}" ]; then
+    ru_scope_paths="$(awk -F '\t' 'NF >= 7 && $2 ~ /^[A-Za-z0-9._][A-Za-z0-9._\/-]*$/ && !seen[$2]++ { print "- " $2 }' "${ru_scope_file}" 2>/dev/null | head -n 50)"
+  fi
+  if [ -s "${ru_note_scope_file}" ]; then
+    ru_note_scope_paths="$(awk -F '\t' 'NF >= 6 && $2 ~ /^[A-Za-z0-9._][A-Za-z0-9._\/-]*$/ && !seen[$2]++ { print "- " $2 }' "${ru_note_scope_file}" 2>/dev/null | head -n 20)"
+  fi
   # Leading newline: the call sits at the end of a prompt line, so nothing
   # (not even a blank line) is added when this prints nothing.
-  printf '\n%s\n' "Exception to the rule above (unreachable paths, recorded by the review ledger): the autofix editor may not change the files listed below in this PR. Do not edit them, even when ${RUNTIME_DIR}/reviewer_bundle.txt raises a finding on them. List each such finding under \"Ignored suggestions:\" with the reason \"unreachable (tracked in follow-up)\", or \"sandbox-excluded path\" when its review_issues.txt block carries \"UNREACHABLE: security-hold\"."
-  printf '%s\n' "${ru_scope_paths}"
+  if [ -n "${ru_scope_paths}" ]; then
+    printf '\n%s\n' "Exception to the rule above (unreachable paths, recorded by the review ledger): the autofix editor may not change the files listed below in this PR. Do not edit them, even when ${RUNTIME_DIR}/reviewer_bundle.txt raises a finding on them. List each such finding under \"Ignored suggestions:\" with the reason \"unreachable (tracked in follow-up)\", or \"sandbox-excluded path\" when its review_issues.txt block carries \"UNREACHABLE: security-hold\"."
+    printf '%s\n' "${ru_scope_paths}"
+  fi
+  if [ -n "${ru_note_scope_paths}" ]; then
+    printf '\n%s\n' "Exception to the rule above (author-side notes, recorded by the review ledger): findings anchored on the files listed below need no repository change (for example they concern only the PR title or description). They are listed for the PR author in the editor-summary comment, and no follow-up issue is opened. Do not edit these files for them, even when ${RUNTIME_DIR}/reviewer_bundle.txt raises them. List each such finding under \"Ignored suggestions:\" with the reason \"author-side note (no repository change site)\". A finding on one of these files that the unreachable-paths exception above also covers follows that exception instead."
+    printf '%s\n' "${ru_note_scope_paths}"
+  fi
+  return 0
 }
 
 # Issue #10057: a same-head partial resume reuses the ledger stage, but the

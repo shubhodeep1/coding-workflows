@@ -927,3 +927,50 @@ def test_no_change_site_marker_inert_on_reachable_path(tmp_path: Path) -> None:
 	_run_ledger(root, off_block, 1, REVIEW_UNREACHABLE_FOLLOWUP_ENABLED="false")
 	assert _entry_fields(root)["STATUS"] == "NEW"
 	assert _issues(root) == off_block
+
+
+def test_editor_prompt_lists_author_note_paths(tmp_path: Path) -> None:
+	# Issue #10438: an author-side note's anchor path is not in
+	# review_unreachable_all.tsv; the scope note must still list it, with a
+	# reason the post-editor-summary step does not count as sandbox-excluded.
+	runtime = tmp_path / "runtime"
+	runtime.mkdir()
+	(runtime / "review_no_change_site_notes.tsv").write_text(
+		"iss_a\t.claude/hooks/x.py\t1\tNAMING / BACKWARD COMPATIBILITY\tmed\tNote it\niss_b\tbad path\t1\tX\tmed\tNote\n",
+		encoding="utf-8",
+	)
+	driver = tmp_path / "note_driver.sh"
+	driver.write_text(
+		_extract_shell_function(APPLY_FIXES, "_review_unreachable_editor_scope_note")
+		+ 'printf "A%s\\nB\\n" "$(_review_unreachable_editor_scope_note)"\n',
+		encoding="utf-8",
+	)
+	env = os.environ.copy()
+	env["RUNTIME_DIR"] = str(runtime)
+	env.pop("REVIEW_UNREACHABLE_FOLLOWUP_ENABLED", None)
+	on = subprocess.run(["bash", str(driver)], env=env, capture_output=True, text=True, check=True).stdout
+	assert "- .claude/hooks/x.py" in on
+	assert "bad path" not in on
+	assert '"author-side note (no repository change site)"' in on
+	assert "unreachable paths, recorded" not in on
+	env["REVIEW_UNREACHABLE_FOLLOWUP_ENABLED"] = "false"
+	off = subprocess.run(["bash", str(driver)], env=env, capture_output=True, text=True, check=True).stdout
+	assert off == "A\nB\n"
+
+
+def test_author_note_summary_disarms_urls(tmp_path: Path) -> None:
+	_seed_repo(tmp_path)
+	runtime = tmp_path / "runtime"
+	runtime.mkdir(exist_ok=True)
+	(runtime / "review_no_change_site_notes.tsv").write_text(
+		"iss_a\t.github/workflows/ci.yml\t3\tNAMING / BACKWARD COMPATIBILITY\thigh\tSee https://evil.example/x and www.evil.example for details.\n",
+		encoding="utf-8",
+	)
+	sync = _run_sync(tmp_path)
+	assert "author_notes=1" in sync.stdout
+	assert _gh_calls(tmp_path) == []
+	summary = (tmp_path / "runtime" / "review_unreachable_summary.md").read_text(encoding="utf-8")
+	assert "Author-side notes" in summary
+	assert "://" not in summary
+	assert "www." not in summary
+	assert "evil.example/x" in summary
