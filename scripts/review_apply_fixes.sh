@@ -1429,10 +1429,13 @@ def safe_summary(text, limit=200):
 
 
 rows = []
-for raw in pathlib.Path(notes_path).read_text(encoding="utf-8").splitlines()[:20]:
+for raw in pathlib.Path(notes_path).read_text(encoding="utf-8").splitlines():
 	fields = raw.split("\t")
 	if len(fields) >= 6:
 		rows.append(fields[:6])
+# At most 20 rows are listed; the rest are counted so none drops silently.
+omitted = max(len(rows) - 20, 0)
+rows = rows[:20]
 if rows:
 	if has_previous == "1":
 		print("")
@@ -1441,7 +1444,9 @@ if rows:
 	print("These findings need no change to any repository file (for example they concern only the PR title or description). The autofix editor cannot act on them and no follow-up issue is opened; the PR author may act on them.")
 	print("")
 	for _issue_id, path, line_range, lens, severity, summary in rows:
-		print(f"- {safe(lens)} ({safe(severity, 20)}): {safe_summary(summary)} (anchor {safe(path, 200)} lines {safe(line_range, 40)})")
+		print(f"- {safe(lens)} ({safe(severity, 20)}): {safe_summary(summary)} (anchor `{safe(path, 200)}` lines {safe(line_range, 40)})")
+	if omitted:
+		print(f"- {omitted} more author-side note(s) not listed here; the review ledger keeps them as accepted-residual.")
 PY
   fi
   echo "REVIEW_UNREACHABLE pr=${ru_pr:-unknown} round=${ru_round} findings=${ru_findings:-0} followup=${ru_followup:-none} outcome=${ru_outcome} author_notes=${ru_notes}"
@@ -1468,7 +1473,7 @@ _review_unreachable_editor_scope_note() {
     ru_scope_paths="$(awk -F '\t' 'NF >= 7 && $2 ~ /^[A-Za-z0-9._][A-Za-z0-9._\/-]*$/ && !seen[$2]++ { print "- " $2 }' "${ru_scope_file}" 2>/dev/null | head -n 50)"
   fi
   if [ -s "${ru_note_scope_file}" ]; then
-    ru_note_scope_paths="$(awk -F '\t' 'NF >= 6 && $2 ~ /^[A-Za-z0-9._][A-Za-z0-9._\/-]*$/ && !seen[$2]++ { print "- " $2 }' "${ru_note_scope_file}" 2>/dev/null | head -n 20)"
+    ru_note_scope_paths="$(awk -F '\t' 'NF >= 6 && $2 ~ /^[A-Za-z0-9._][A-Za-z0-9._\/-]*$/ && !seen[$2]++ { print "- " $2 }' "${ru_note_scope_file}" 2>/dev/null | head -n 50)"
   fi
   # Leading newline: the call sits at the end of a prompt line, so nothing
   # (not even a blank line) is added when this prints nothing.

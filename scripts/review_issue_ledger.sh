@@ -2347,7 +2347,9 @@ if [ "${REVIEW_UNREACHABLE_ACTIVE}" = "1" ]; then
 	printf '%s' "${unreachable_new_rows}" | LC_ALL=C sort > "${UNREACHABLE_NEW_FILE}"
 	printf '%s' "${unreachable_all_rows}" | LC_ALL=C sort > "${UNREACHABLE_ALL_FILE}"
 	if [ -n "${no_change_site_rows}" ]; then
-		printf '%s' "${no_change_site_rows}" | LC_ALL=C sort | awk 'NR <= 20' > "${NO_CHANGE_SITE_NOTES_FILE}"
+		# Every row is written (one per marked finding this round); the
+		# editor-summary render lists 20 and states how many more there are.
+		printf '%s' "${no_change_site_rows}" | LC_ALL=C sort > "${NO_CHANGE_SITE_NOTES_FILE}"
 	fi
 	rewrite_review_issues_without_residuals "${REVIEW_ISSUES_FILE}" "${keep_block_ids_file}" "${residual_block_ids_file}" "${filtered_review_issues_file}" "${unreachable_block_ids_file}" "${hold_block_ids_file}"
 else

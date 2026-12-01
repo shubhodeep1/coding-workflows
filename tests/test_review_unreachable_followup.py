@@ -998,3 +998,21 @@ def test_author_note_summary_drops_ampersand(tmp_path: Path) -> None:
 	summary = (tmp_path / "runtime" / "review_unreachable_summary.md").read_text(encoding="utf-8")
 	assert "Ping commatuser about 351234 and num99." in summary
 	assert "&" not in summary.split("\n", 1)[1]
+
+
+def test_author_note_summary_counts_rows_past_the_cap(tmp_path: Path) -> None:
+	# More than 20 notes: 20 are listed, the rest are counted in the comment,
+	# and the anchor path sits in a code span so it is never autolinked.
+	_seed_repo(tmp_path)
+	runtime = tmp_path / "runtime"
+	runtime.mkdir(exist_ok=True)
+	(runtime / "review_no_change_site_notes.tsv").write_text(
+		"".join(f"iss_{n:02d}\twww.example/x.yml\t{n}\tNAMING / BACKWARD COMPATIBILITY\tmed\tNote {n}.\n" for n in range(23)),
+		encoding="utf-8",
+	)
+	sync = _run_sync(tmp_path)
+	assert "author_notes=23" in sync.stdout
+	assert _gh_calls(tmp_path) == []
+	summary = (tmp_path / "runtime" / "review_unreachable_summary.md").read_text(encoding="utf-8")
+	assert summary.count("(anchor `www.example/x.yml` lines") == 20
+	assert "- 3 more author-side note(s) not listed here" in summary
