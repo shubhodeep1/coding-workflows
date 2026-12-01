@@ -1987,3 +1987,29 @@ def test_budget_deferral_notice_is_never_read_by_classify_run():
 def test_budget_deferral_notice_matches_the_final_ci_failed_script():
 	text = (ROOT / "scripts/review_final_ci_failed.sh").read_text(encoding="utf-8")
 	assert 'echo "::notice::' + HELPER.BUDGET_DEFERRAL_NOTICE.format(number="${PR_NUMBER}") + '"' in text
+
+
+@pytest.mark.parametrize("extra,kwargs", [
+	({"base_ref": "main"}, {"budget_timeout_enabled": False}),
+	({}, {}), ({"base_ref": "a..b"}, {}),
+])
+def test_budget_deferral_notice_reruns_when_the_budget_class_is_off_in_the_sweep(extra, kwargs):
+	# The switch flipped to false, or the snapshot lost its base_ref, after
+	# final-ci-failed deferred the run: the notice still re-runs it once.
+	lines, gh = run_budget_sweep([pr(number=10404, **extra)],
+		[final_run(number=10404, run_id=BUDGET_RUN_ID)], gh=budget_deferral_gh(), **kwargs)
+	assert lines == [
+		f"CI_CANCELLED_RERUN pr=10404 head={SHA} run={BUDGET_RUN_ID} action=rerun reason=budget_timeout final_ci=true",
+		f"CI_BUDGET_TIMEOUT_RERUN verdict=budget_timeout run={BUDGET_RUN_ID} jobs=tests-system-python issues=none "
+		"source=sweep action=rerun",
+	]
+	assert gh.count("/rerun-failed-jobs") == 1
+	assert gh.count("/issues") == 0 and gh.count("/contents/") == 0
+
+
+def test_budget_class_off_without_a_notice_keeps_the_skip():
+	lines, gh = run_budget_sweep([pr(number=10404, base_ref="main")],
+		[final_run(number=10404, run_id=BUDGET_RUN_ID)], gh=budget_deferral_gh(notice_pr=999),
+		budget_timeout_enabled=False)
+	assert lines == [f"CI_CANCELLED_RERUN pr=10404 head={SHA} run={BUDGET_RUN_ID} action=skip reason=other_conclusion final_ci=true"]
+	assert gh.count("/rerun-failed-jobs") == 0 and gh.count("/issues") == 0

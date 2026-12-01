@@ -790,11 +790,17 @@ def classify_runner_shutdown(repo: str, run_id: int, action_resolution_enabled: 
 	read failed since), the `final-ci-failed` job's budget deferral notice
 	for that PR still gives "budget_timeout" (one annotations GET), so a
 	deferred run is never left without a re-run or a hand-back.
-	`budget_issues` is then empty.
+	`budget_issues` is then empty. That check also runs when the budget
+	class itself is off for the sweep (switch now `false`, or no usable
+	base ref): the in-run deferral already happened, so it is honoured;
+	no issues or contents read is made then.
 	"""
 	stale_enabled = bool(stale_workflow_head) and bool(stale_workflow_base) and stale_workflow_check
 	budget_mode = budget_timeout_enabled and bool(stale_workflow_head) and bool(stale_workflow_base)
-	timeout_mode = stale_enabled or budget_mode
+	# A final-CI run deferred in-run is recognised by its notice even when
+	# the budget class is off for the sweep now (issue #10440 review).
+	deferral_mode = positive_number(budget_deferral_pr)
+	timeout_mode = stale_enabled or budget_mode or deferral_mode
 	try:
 		jobs = list_run_jobs(repo, run_id, ignore_job_names)
 		if any(job["conclusion"] not in BENIGN_JOB_CONCLUSIONS for job in jobs):
@@ -895,8 +901,8 @@ def classify_runner_shutdown(repo: str, run_id: int, action_resolution_enabled: 
 				if stale_verdict == STALE_WORKFLOW_VERDICT or not budget_mode:
 					return stale_verdict
 			budget_verdict = budget_timeout_verdict(repo, stale_workflow_head, stale_workflow_base, timeout_jobs,
-				limits_agree, budget_issue_cache, details)
-			if budget_verdict == "genuine" and budget_mode and positive_number(budget_deferral_pr):
+				limits_agree, budget_issue_cache, details) if budget_mode else "genuine"
+			if budget_verdict == "genuine" and deferral_mode:
 				# The in-run classifier deferred this run with no marker: honour
 				# that decision rather than strand the head (issue #10440 review).
 				deferral_jobs = [job for job in jobs if job["name"] == FINAL_CI_FAILED_JOB_NAME
@@ -1134,6 +1140,11 @@ def process(prs: list, repo: str, enabled: bool, dry_run: bool, head_filter: str
 					"stale_workflow_check": False, "budget_timeout_enabled": True,
 					"budget_issue_cache": budget_issue_cache, "details": budget_details,
 					"budget_deferral_pr": number if final_ci else 0}
+			elif final_ci:
+				# Budget class off for this PR (switch false or no usable
+				# base_ref): still honour an in-run deferral notice, which
+				# posted no hand-back marker (issue #10440 review).
+				budget_kwargs = {"details": budget_details, "budget_deferral_pr": number}
 			verdict = classify_runner_shutdown(repo, run_id, action_resolution_enabled=action_resolution_enabled,
 				checkout_fetch_enabled=checkout_fetch_enabled, abandoned_job_enabled=abandoned_job_enabled,
 				**budget_kwargs)
