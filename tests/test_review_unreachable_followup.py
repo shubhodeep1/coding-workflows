@@ -980,3 +980,21 @@ def test_author_note_summary_disarms_urls(tmp_path: Path) -> None:
 	assert "evil.example/x" in summary
 	assert "evil2.example" in summary and "evil3.example" in summary
 	assert "evil4.example" in summary
+
+
+def test_author_note_summary_drops_ampersand(tmp_path: Path) -> None:
+	# Free-text summaries drop "&", so no character reference (for example
+	# "&commat;user" or "&#35;1234") reaches the PR comment renderer.
+	_seed_repo(tmp_path)
+	runtime = tmp_path / "runtime"
+	runtime.mkdir(exist_ok=True)
+	(runtime / "review_no_change_site_notes.tsv").write_text(
+		"iss_a\t.github/workflows/ci.yml\t3\tNAMING / BACKWARD COMPATIBILITY\thigh\tPing &commat;user about &#35;1234 and &num;99.\n",
+		encoding="utf-8",
+	)
+	sync = _run_sync(tmp_path)
+	assert "author_notes=1" in sync.stdout
+	assert _gh_calls(tmp_path) == []
+	summary = (tmp_path / "runtime" / "review_unreachable_summary.md").read_text(encoding="utf-8")
+	assert "Ping commatuser about 351234 and num99." in summary
+	assert "&" not in summary.split("\n", 1)[1]

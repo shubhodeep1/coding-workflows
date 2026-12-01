@@ -1421,7 +1421,9 @@ def safe_summary(text, limit=200):
 	# Free text: disarm URL schemes and www. hosts so no link is autolinked.
 	# Filter characters first: removing them after the URL pass could rebuild
 	# a pattern (for example "https:?//x" -> "https://x").
-	filtered = re.sub(r"[^A-Za-z0-9 ._/&:,()+-]", "", str(text))
+	# "&" is dropped too (unlike safe()), so no character reference such as
+	# "&commat" can reach the comment renderer.
+	filtered = re.sub(r"[^A-Za-z0-9 ._/:,()+-]", "", str(text))
 	# No \b anchor: "_" survives the filter and GFM autolinks "_www.host".
 	return re.sub(r"(?i)://|www\.", " ", filtered)[:limit] or "unknown"
 
