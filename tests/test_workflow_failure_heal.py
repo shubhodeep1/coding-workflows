@@ -3686,9 +3686,9 @@ def test_intake_report_without_runs_skips_quietly_instead_of_paging(tmp_path: Pa
 		assert "skip reason=scope_marker_unresolved" not in result.stdout
 	# A report that named a run still pages: there the unresolved scope is a fault.
 	intake = INTAKE_SCRIPT.read_text(encoding="utf-8")
-	# Four call sites: the engine_fallback and release_blocker pre-diagnosis
-	# skips, the marker guard and the creation gate.
-	assert intake.count("_heal_report_claimed_no_runs; then") == 4
+	# Five call sites: the engine_fallback, alert_triage and release_blocker
+	# pre-diagnosis skips, the marker guard and the creation gate.
+	assert intake.count("_heal_report_claimed_no_runs; then") == 5
 	# Claimed runs that validate-payload drops (here a foreign repository) still
 	# page: the raw report named runs, so the missing scope is a fault.
 	tg_log = tmp_path / "tg-dropped.log"
@@ -4152,6 +4152,7 @@ def test_count_identical_failures_rules() -> None:
 def test_count_identical_failures_flags_non_retryable_reasons() -> None:
 	"""PR #6438: one non-retryable resolver failure is enough to stop the head."""
 	assert heal.NON_RETRYABLE_FAILURE_REASONS == {
+		"conflict_resolver_provenance_foreign_hunks",
 		"conflict_resolver_sandbox_path_host_only",
 		"conflict_resolver_sandbox_path_unsupported",
 		"conflict_resolver_sandbox_support_missing",
@@ -8545,6 +8546,29 @@ def test_non_retryable_route_decisions() -> None:
 	body = heal.render_non_retryable_comment(decision, pr_number=4174, head_sha=SHA_B, intake_run_url=f"https://github.com/{SELF_REPO}/actions/runs/777")
 	assert "`.claude/hooks/pr_merge_status_guard.py`" in body and "manual merge" in body.lower()
 	assert body.rstrip().endswith(f"{NR_DIAG_MARKER_PREFIX} pr=4174 head={SHA_B} reason={HOST_ONLY_REASON} -->")
+
+
+PROVENANCE_FOREIGN_HUNKS_REASON = "conflict_resolver_provenance_foreign_hunks"
+
+
+def test_provenance_foreign_hunks_reason_is_non_retryable() -> None:
+	"""#10289: the resolver's terminal provenance abort stops the head on its first marker."""
+	assert PROVENANCE_FOREIGN_HUNKS_REASON in heal.NON_RETRYABLE_FAILURE_REASONS
+	assert heal._FAILURE_REASON_RE.match(PROVENANCE_FOREIGN_HUNKS_REASON)
+	payload = heal.validate_payload(_autofix_payload(failure_reason=PROVENANCE_FOREIGN_HUNKS_REASON))
+	comments = [_nr_failure_comment(reason=PROVENANCE_FOREIGN_HUNKS_REASON, first_error="Conflict resolver output contains 1 region(s) matching neither side of the conflict")]
+	decision = heal.non_retryable_route(payload, comments=comments, trusted_login=NR_LOGIN)
+	assert decision["route"] is True
+	assert decision["reason"] == PROVENANCE_FOREIGN_HUNKS_REASON
+	assert decision["detail"] == "non_retryable"
+	assert decision["suffix"] == heal.non_retryable_suffix(PROVENANCE_FOREIGN_HUNKS_REASON) != "unknown"
+	# An identical_failure_cap report routes on a trusted same-head marker carrying it.
+	cap = heal.validate_payload(_autofix_payload(failure_reason="identical_failure_cap"))
+	assert heal.non_retryable_route(cap, comments=comments, trusted_login=NR_LOGIN)["reason"] == PROVENANCE_FOREIGN_HUNKS_REASON
+	body = heal.render_non_retryable_comment(decision, pr_number=4174, head_sha=SHA_B)
+	assert heal._NON_RETRYABLE_EXPLANATIONS[PROVENANCE_FOREIGN_HUNKS_REASON] in body
+	assert "could not be read from the failure comment" not in body
+	assert body.rstrip().endswith(f"{NR_DIAG_MARKER_PREFIX} pr=4174 head={SHA_B} reason={PROVENANCE_FOREIGN_HUNKS_REASON} -->")
 
 
 SANDBOX_EXCLUDED_REASON = "review_editor_sandbox_path_excluded"

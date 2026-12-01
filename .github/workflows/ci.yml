@@ -1575,12 +1575,21 @@ jobs:
     # left is the sharded heal step. If budget-watch flags this job again,
     # moving the remaining small steps will not help: read the step timings
     # first.
+    # Budget-watch issue #10400: this job took 18m08s of its 20 minutes on
+    # main (run 46343350862). Most of that is the sharded heal step, which
+    # cannot move whole (#7387), and #10200's five moved steps saved only
+    # about 36 seconds. The repository owner raised this one job to 30
+    # minutes, as #9916 did for orchestrate-poll; budget-watch now warns at
+    # 22m30s (0.75 x 30). JOB_TIMEOUT_EXCEPTIONS_MINUTES in
+    # tests/test_ci_job_split_contract.py pins the value. If budget-watch
+    # flags this job again, read the step timings and consider sharding the
+    # heal module further.
     # Push to main (issue #10156): skipped while tests-main-delta's selection
     # holds; runs when that job asks for the full suite (full_required).
     needs: tests-main-delta
     if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (github.event_name != 'push' || github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false' || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       # Budget-watch issue #9697 (run 44214045174, 15m24s of 20 minutes) was
       # measured before #9702 moved six steps from this job to the job that
@@ -1807,6 +1816,18 @@ jobs:
           PYTHONDONTWRITEBYTECODE=1 python3 tests/test_validate_lint_test_script_prologue.py
 
       # `Tracking issue comment cap tests` moved on to orchestrate-poll group 2 in #10200.
+
+      # Alert triage Phase 3 (Refs #9394): tests/test_alert_self_fix.py and
+      # tests/test_alert_self_fix_break_glass.py (and the Phase 6
+      # tests/test_alert_self_fix_stable_hotfix.py) are not named here. The
+      # tests-system-python catch-all collects and runs every tests/test_*.py,
+      # and this job was measured at 17m00s of its 20 minutes (#9045), so
+      # their ~70 subprocess-heavy tests would only run a second time here.
+      - name: Alert inbox capture and store tests
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_tg_helpers_alert_inbox.py tests/test_alert_inbox_store.py tests/test_alert_triage.py tests/test_alert_triage_route.py tests/test_workflow_failure_heal_alert_triage_kind.py tests/test_alert_triage_watchdog.py tests/test_alert_triage_fleet.py
+
       - name: Daily consumer health check tests
         run: |
           set -euo pipefail
@@ -4299,7 +4320,8 @@ jobs:
             tests/test_auto_decisions.py \
             tests/test_clarify_respond_standalone.py \
             tests/test_clarify_github_facts.py \
-            tests/test_clarify_sandbox_base_image_preseed.py
+            tests/test_clarify_sandbox_base_image_preseed.py \
+            tests/test_clarify_alert_triage_recommended_only.py
 
       # Moved on from tests-heal-plan-and-validation, which took 18m44s of its
       # 20 minutes on main (run 45931627782, budget-watch issue #10200), to
