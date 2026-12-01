@@ -30949,7 +30949,8 @@ _security_audit_tracker_stall_guard() {
 # empty), plus one repository GET for the default branch only when a
 # PR-named dispatched run is listed and the branch is not memoized here, and
 # no per-item call when no PR's newest review run failed. Per candidate (at
-# most 5 per tick): one PR GET, one git commit GET for a dispatched run, one
+# most 5 per tick): one PR GET, one git commit GET for a dispatched run (or
+# for a pull_request run with an already re-run dispatched sibling), one
 # jobs GET, at most 10 annotation GETs and one
 # rerun-failed-jobs POST.
 #

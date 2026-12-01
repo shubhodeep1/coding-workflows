@@ -1434,6 +1434,12 @@ def review_runner_lost_process(repo: str, enabled: bool, dry_run: bool, now: dat
 		# pull_request review run of this PR on the same head that was
 		# already re-run blocks another POST (a dispatched candidate is
 		# checked against the PR head in review_dispatch_head_guard).
+		# The cap only sees runs in the REVIEW_RUNNER_LOST_LOOKBACK_MINUTES
+		# listing (no durable per-head marker): a re-run older than that
+		# window no longer blocks. A dispatched sibling's head is inferred
+		# from committer dates (review_dispatched_sibling_retried), so a
+		# commit pushed well after its committer date can be skipped as
+		# already_retried; both fail safe to the ai:done stall ladder.
 		if run["run_attempt"] > 1 or (head is not None and any(
 				other["run_attempt"] > 1 and review_run_head(other) == head for other in by_pr[number])):
 			review_runner_lost_decision(number, head, run_id, "skipped", "already_retried")
@@ -1515,8 +1521,11 @@ def review_runner_lost_cli(argv: list[str]) -> int:
 	dry_run = os.environ.get("DRY_RUN", "false").strip().lower() == "true"
 	try:
 		review_runner_lost_process(argv[1], enabled, dry_run)
-	except Exception:  # noqa: BLE001 - fail open toward no re-run; the stall ladder still recovers
+	except Exception as exc:  # noqa: BLE001 - fail open toward no re-run; the stall ladder still recovers
 		review_runner_lost_decision(None, None, None, "skipped", "error")
+		# Class name only (never the message, which may carry API text), so a
+		# regression is visible in the job log without changing the exit code.
+		print(f"::warning::review-runner-lost unexpected {type(exc).__name__}", file=sys.stderr)
 	return 0
 
 
