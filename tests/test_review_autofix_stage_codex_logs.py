@@ -157,4 +157,7 @@ def test_allowlist_matches_resolver_report_default_basename() -> None:
 	stager = SCRIPT.read_text(encoding="utf-8")
 	assert "RESOLVER_PROVENANCE_REPORT_FILE:-${RUNTIME_DIR}/" + REPORT in resolver
 	assert '"Resolver provenance: "*) printf' in resolver
+	terminal_error = "region(s) matching neither side of the conflict; aborting [ai-merge-resolve] commit."
+	assert terminal_error in resolver
+	assert resolver.index('"Resolver provenance: "*) printf') < resolver.index(terminal_error)
 	assert '"${RUNTIME_DIR}/' + REPORT + '"' in stager

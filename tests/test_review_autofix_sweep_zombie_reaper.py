@@ -169,6 +169,10 @@ class SweepZombieReaperTest(unittest.TestCase):
 			"HOME": str(self.tmp),
 			"TMPDIR": str(self.tmp),
 			"RUNNER_TEMP": str(self.tmp),
+			# gh_helpers.sh defaults the breaker to a fixed /tmp path, not
+			# TMPDIR; a line another test left there skips the --optional
+			# cancel POSTs (final CI 46718810657, 46739578047, shard 13).
+			"GH_RATE_LIMIT_BREAKER_FILE": str(self.tmp / "gh_rate_limit_breaker"),
 			"REPOSITORY": "o/r",
 			"GH_TOKEN": "pat-token",
 			"READ_TOKEN": "read-token",
