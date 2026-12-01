@@ -5,13 +5,32 @@
   "entry_id": "processed_command_10458_7304831700_approved",
   "issue_number": 10458,
   "metadata": {
+    "branch": "ai/issue-10458",
+    "changed_files": [
+      ".github/workflows/orchestrate_poll.yml",
+      "README.md",
+      "agents.d/10458-review-runner-lost-rerun.md",
+      "changelog.d/10458-review-runner-lost-rerun.md",
+      "scripts/ci_cancelled_rerun.py",
+      "scripts/orchestrate_poll_process.sh",
+      "scripts/workflow_failure_heal.py",
+      "tests/test_ci_cancelled_rerun.py",
+      "tests/test_orchestrate_poll_process.py",
+      "tests/test_review_runner_lost_rerun.py",
+      "tests/test_workflow_failure_heal.py"
+    ],
+    "issue_number": 10458,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/10458",
+    "pr_number": 10460,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/10460",
+    "run_attempt": "1",
+    "run_id": "46603634151",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/46603634151"
   },
   "run_attempt": 1,
   "run_id": "46603634151",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-01T08:15:59Z",
+  "status": "completed",
+  "timestamp": "2026-12-01T08:54:50Z",
   "workflow": "implement"
 }
