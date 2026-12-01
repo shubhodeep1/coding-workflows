@@ -758,7 +758,23 @@ claude_run()
 			return "${AI_ENGINE_FALLBACK_EXIT}"
 			;;
 		75)
-			ai_engine_fallback "${role}" all_usage_limit
+			# A standard or utility list used up while the core list still has
+			# an account outside it: only that tier is out of capacity, so no
+			# wait record opens the pool-wide tracker (as ai_engine_tier_fallback).
+			local core_name core_outside=false
+			if [ "${tier}" != "core" ]; then
+				while IFS= read -r core_name; do
+					case " ${accounts[*]} " in
+						*" ${core_name} "*) ;;
+						*) core_outside=true ;;
+					esac
+				done < <(ai_engine_accounts core 2>/dev/null)
+			fi
+			if [ "${core_outside}" = "true" ]; then
+				CLAUDE_POOL_CAPACITY_WAIT_ENABLED=false ai_engine_fallback "${role}" all_usage_limit
+			else
+				ai_engine_fallback "${role}" all_usage_limit
+			fi
 			return "${AI_ENGINE_FALLBACK_EXIT}"
 			;;
 		78)

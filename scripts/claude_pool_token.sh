@@ -172,10 +172,11 @@ write_tier_files()
 	if ! (
 		umask 077
 		[ ! -L "${tier_order}" ] || rm -f -- "${tier_order}"
+		# No set -e here: each write fails the subshell itself, not chmod.
 		if [ "$#" -gt 0 ]; then
-			printf '%s\n' "$@" > "${tier_order}"
+			printf '%s\n' "$@" > "${tier_order}" || exit 1
 		else
-			: > "${tier_order}"
+			: > "${tier_order}" || exit 1
 		fi
 		chmod 0600 "${tier_order}"
 	) 2>/dev/null; then
@@ -369,13 +370,19 @@ mapfile -t ordered < <(printf '%s' "${verdict}" | python3 -c 'import json,sys; p
 # gates. Each list is kept to names in the core list, so the token pruning
 # below never removes a token a tier needs. `--known-only` leaves out an
 # account without a usage reading: it was never shown to be under the lower
-# gate (core keeps such accounts, as before).
+# gate (core keeps such accounts, as before). A tier whose gate equals the
+# core gate skips `--known-only`, so its list is the core list and the
+# rollback (all three gates at gate_utilization) restores the old lists.
 for tier in standard utility; do
 	tier_gate="${gate_standard}"
 	[ "${tier}" != utility ] || tier_gate="${gate_utility}"
 	tier_outcome="choose_failed"
 	tier_names=()
-	if tier_verdict="$(printf '%s' "${probes}" | engine_py choose --gate "${tier_gate}" --known-only)"; then
+	tier_choose_args=(choose --gate "${tier_gate}" --known-only)
+	if python3 -c 'import sys; sys.exit(0 if float(sys.argv[1]) == float(sys.argv[2]) else 1)' "${tier_gate}" "${gate}" 2>/dev/null; then
+		tier_choose_args=(choose --gate "${tier_gate}")
+	fi
+	if tier_verdict="$(printf '%s' "${probes}" | engine_py "${tier_choose_args[@]}")"; then
 		tier_outcome="$(printf '%s' "${tier_verdict}" | python3 -c 'import json,re,sys; o=json.load(sys.stdin)["outcome"]; print(o if re.fullmatch(r"[a-z_]{1,40}", o) else "choose_failed")' 2>/dev/null)" || tier_outcome="choose_failed"
 		if [ "${tier_outcome}" = "selected" ]; then
 			while IFS= read -r name; do

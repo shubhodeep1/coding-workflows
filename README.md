@@ -3646,7 +3646,9 @@ once per tier gate (`claude_engine.py tier-gates` prints
 `core=<g> standard=<g> utility=<g>`). An account at or above a tier's gate is
 left out of that tier's list, so lower-priority roles stop using an account
 before the core roles must; so is an account whose probe gave no usage reading
-(`choose --known-only`), which the core list keeps. An empty tier list gives
+(`choose --known-only`, only for a tier whose gate is below the core gate),
+which the core list keeps. An empty tier list, or one whose accounts all hit
+their usage limit while the core list has another account, gives
 the reason `all_gated`; only a failed tier `choose` gives `choose_failed`, which
 is `no_credential` (exit 76 under the `capacity` policy). While the core list still has accounts this is the
 codex fallback (exit 75) even with the capacity wait on, so one tier never

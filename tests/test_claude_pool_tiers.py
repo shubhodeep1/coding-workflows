@@ -397,7 +397,11 @@ def test_pool_script_fails_closed_on_a_tier_write_failure() -> None:
 	text = (REPO_ROOT / "scripts" / "claude_pool_token.sh").read_text(encoding="utf-8")
 	assert text.count("|| finish false pool_write_failed") >= 4
 	assert 'write_tier_files "${tier}" "${tier_outcome}" "${tier_names[@]}" || finish false pool_write_failed' in text
-	assert 'engine_py choose --gate "${tier_gate}" --known-only' in text
+	assert 'tier_choose_args=(choose --gate "${tier_gate}" --known-only)' in text
+	assert 'engine_py "${tier_choose_args[@]}"' in text
+	# A failed list write fails the subshell, not only a failed chmod.
+	assert 'printf \'%s\\n\' "$@" > "${tier_order}" || exit 1' in text
+	assert ': > "${tier_order}" || exit 1' in text
 
 
 def test_a_failed_pool_overwrites_stale_tier_reasons(env: dict) -> None:
@@ -406,6 +410,28 @@ def test_a_failed_pool_overwrites_stale_tier_reasons(env: dict) -> None:
 	result, outputs = _run(env, ACTIONS_ID_TOKEN_REQUEST_URL=None)
 	assert outputs["reason"] == "oidc_unavailable"
 	assert (_reason(env, "standard"), _reason(env, "utility")) == ("oidc_unavailable", "oidc_unavailable")
+
+
+def test_rollback_gates_keep_an_account_without_a_reading_in_every_tier(env: dict) -> None:
+	# With every tier gate equal to the core gate (the documented rollback),
+	# the tier lists equal the core list, unknown readings included.
+	config = json.loads(env["config"].read_text(encoding="utf-8"))
+	config["gate_utilization"] = 0.95
+	config["tier_gates"] = {"core": 0.95, "standard": 0.95, "utility": 0.95}
+	env["config"].write_text(json.dumps(config), encoding="utf-8")
+	_Stub.broker_body["accounts"] = [{"name": "ACC_X", "token": "tok-x"}]
+	env["env"]["FAKE_PROBE_TABLE"] = json.dumps({"tok-x": {"five": None, "seven": None}})
+	result, outputs = _run(env)
+	assert outputs["available"] == "true", result.stdout + result.stderr
+	for name in ("order", "order.standard", "order.utility"):
+		assert _lines(env["pool"] / name) == ["ACC_X"], name
+
+
+def test_a_failed_tier_reason_write_fails_the_pool(env: dict) -> None:
+	(Path(env["env"]["RUNNER_TEMP"]) / "claude-pool-reason.utility").mkdir()
+	result, outputs = _run(env, CLAUDE_POOL_PROBE="false")
+	assert (outputs["available"], outputs["reason"]) == ("false", "pool_write_failed"), result.stdout + result.stderr
+	assert not env["pool"].exists()
 
 
 # --- ai_engine.sh ----------------------------------------------------------------
@@ -454,6 +480,25 @@ def test_empty_tier_and_empty_core_still_wait_when_the_capacity_wait_is_on(sandb
 	result = _claude_run(sandbox, role="LOG_SUMMARY", CLAUDE_POOL_CAPACITY_WAIT_ENABLED="true")
 	assert _rc(result) == 80, result.stderr
 	assert "AI_ENGINE_CAPACITY_WAIT role=LOG_SUMMARY reason=all_gated" in result.stderr
+
+
+def test_tier_used_up_with_a_core_account_left_takes_the_codex_fallback(sandbox: dict) -> None:
+	# order.utility=[A] runs out (usage limit) while core still has B: no wait.
+	_accounts(sandbox, A="TOK_LIMIT_a", B="TOK_OK_b")
+	(sandbox["pool"] / "order.utility").write_text("A\n", encoding="utf-8")
+	result = _claude_run(sandbox, role="LOG_SUMMARY", CLAUDE_POOL_CAPACITY_WAIT_ENABLED="true")
+	assert _rc(result) == 75, result.stderr
+	assert "AI_ENGINE_FALLBACK role=LOG_SUMMARY reason=all_usage_limit" in result.stderr
+	assert "AI_ENGINE_CAPACITY_WAIT" not in result.stderr
+	assert [call["token"] for call in _calls(sandbox)] == ["TOK_LIMIT_a"]
+
+
+def test_tier_used_up_with_no_core_account_left_still_waits(sandbox: dict) -> None:
+	_accounts(sandbox, A="TOK_LIMIT_a", B="TOK_LIMIT_b")
+	(sandbox["pool"] / "order.utility").write_text("A\nB\n", encoding="utf-8")
+	result = _claude_run(sandbox, role="LOG_SUMMARY", CLAUDE_POOL_CAPACITY_WAIT_ENABLED="true")
+	assert _rc(result) == 80, result.stderr
+	assert "AI_ENGINE_CAPACITY_WAIT role=LOG_SUMMARY reason=all_usage_limit" in result.stderr
 
 
 def test_missing_tier_list_falls_back_to_order(sandbox: dict) -> None:
