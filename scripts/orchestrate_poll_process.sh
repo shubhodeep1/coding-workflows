@@ -33642,9 +33642,6 @@ recover_stalled_issue() {
         _opr_hold_reason="$(_stall_pr_ai_hold_reason "${_opr_json}" "${stall_minutes}")"
         if [ -n "${_opr_hold_reason}" ]; then
           echo "STALL_SKIP issue=${issue_num} reason=pr_ai_hold pr=${_lpr_num} detail=${_opr_hold_reason} phase=${phase} action=none requested_action=${action}"
-          if [ "${action}" = "retrigger_review" ]; then
-            _stall_retrigger_review_skip_log managed "${issue_num}" "${_lpr_num}" pr_ai_hold "${_opr_hold_reason}" "${phase}"
-          fi
           STALL_RECOVERY_EFFECTIVE_ACTION="${action}_skipped_pr_ai_hold"
           STALL_RECOVERY_SHOULD_INCREMENT="false"
           return 1

@@ -9,10 +9,12 @@ Three layers:
   per path is closed, the standalone arm has a single emit site) and over the
   managed pre-executor guards of recover_stalled_issue (`path=managed`);
 - behavioural scenarios through the shared `_run_poller` harness for the
-  standalone arm (`path=standalone`), the managed executor (`path=executor`)
-  and the managed pre-executor owner-hold guard (`path=managed`). Reasons with no working harness knob (missing_head,
-  head_advanced, the fetch stage of fallback_push_failed, listing_incomplete
-  on the direct check, inflight) are covered by the static contract only.
+  standalone arm and guards (`path=standalone`), the managed executor
+  (`path=executor`) and the managed pre-executor guards (`path=managed`).
+  Reasons with no working harness knob (missing_head, head_advanced, the
+  fetch stage of fallback_push_failed, listing_incomplete on the direct
+  check, inflight on the direct check) are covered by the static contract
+  only.
 """
 
 from __future__ import annotations
@@ -215,9 +217,11 @@ def test_managed_pre_executor_guards_log_only_for_retrigger_review():
 	calls = re.findall(r'_stall_retrigger_review_skip_log managed "[^"]*" (?:"[^"]*"|"\$\(.*?\)") ([a-z_]+) ', fn)
 	assert set(calls) == MANAGED_GUARD_REASONS
 	# Every managed call sits directly under an action == retrigger_review gate.
+	# Four sites: the open-PR owner-hold re-check runs only for the early-phase
+	# actions (its case arm excludes retrigger_review), so it does not log.
 	lines = fn.splitlines()
 	sites = [i for i, line in enumerate(lines) if "_stall_retrigger_review_skip_log managed" in line]
-	assert len(sites) == len(calls) == 5
+	assert len(sites) == len(calls) == 4
 	for index in sites:
 		assert lines[index - 1].strip() == 'if [ "${action}" = "retrigger_review" ]; then', lines[index]
 
@@ -264,7 +268,30 @@ def _standalone_wrong_pr_run() -> dict:
 	)
 
 
+def _review_run_in_progress(branch: str) -> list[dict]:
+	# A fresh in-progress review_autofix run on `branch` (far-future start so
+	# it stays under the zombie cutoff), as in
+	# test_retrigger_review_skips_empty_commit_when_review_run_inflight.
+	return [{
+		"id": 26088864015,
+		"name": "Review Autofix",
+		"path": ".github/workflows/review_autofix.yml",
+		"status": "in_progress",
+		"head_branch": branch,
+		"run_started_at": "2999-01-01T00:00:00Z",
+	}]
+
+
+# A head branch that is not the issue's ai/issue-<n> branch, so the
+# active-workflow guard does not claim the run and the in-flight check does.
+INFLIGHT_HEAD_REF = "claude/retrigger-review-inflight-run"
+
+
 STANDALONE_CASES = {
+	"active_workflow": (
+		lambda: _standalone_dispatch_first_run(actions_runs_workflow_runs=_review_run_in_progress("ai/issue-503")),
+		"STALL_REVIEW_RETRIGGER_SKIP issue=503 pr=none path=standalone reason=active_workflow detail=none phase=ai:done",
+	),
 	"dispatch_already_active": (
 		lambda: _standalone_dispatch_first_run(active_autofix_runs=[
 			{"workflow": "review_autofix.yml", "branch": "ai/issue-503", "status": "queued", "conclusion": ""},
@@ -340,6 +367,11 @@ EXECUTOR_CASES = {
 		{},
 		"STALL_REVIEW_RETRIGGER_SKIP issue=10 pr=91 path=executor reason=dispatch_already_active detail=dispatch_first phase=ai:done",
 	),
+	"inflight": (
+		{"actions_runs_workflow_runs": _review_run_in_progress(INFLIGHT_HEAD_REF)},
+		{"headRefName": INFLIGHT_HEAD_REF, "headRefFromApi": INFLIGHT_HEAD_REF},
+		"STALL_REVIEW_RETRIGGER_SKIP issue=10 pr=91 path=executor reason=inflight detail=cached phase=ai:done",
+	),
 	"fallback_push_failed": (
 		{"review_dispatch_fail_for_prs": [91], "mock_git_checkout_fail": True},
 		{},
@@ -372,6 +404,37 @@ def test_executor_dispatch_writes_no_skip_line():
 	result = _managed_held_pr_run("ai:done", 0, {})
 	assert any(str(d.get("pr_number")) == "91" for d in result.get("review_dispatches", [])), result["stdout"]
 	assert _skip_lines(result["stdout"]) == []
+
+
+# --- behavioural: managed pre-executor guards -------------------------------------------------
+
+
+MANAGED_CASES = {
+	"active_workflow": (
+		{"actions_runs_workflow_runs": _review_run_in_progress("ai/issue-10")},
+		{},
+		"STALL_REVIEW_RETRIGGER_SKIP issue=10 pr=none path=managed reason=active_workflow detail=none phase=ai:done",
+	),
+	"merge_train": (
+		{},
+		{"labels": ["ai:merge-queued"]},
+		"STALL_REVIEW_RETRIGGER_SKIP issue=10 pr=91 path=managed reason=merge_train detail=none phase=ai:done",
+	),
+	"capacity_wait": (
+		{},
+		{"labels": ["ai:claude-capacity-wait"]},
+		"STALL_REVIEW_RETRIGGER_SKIP issue=10 pr=91 path=managed reason=capacity_wait detail=none phase=ai:done",
+	),
+}
+
+
+@pytest.mark.parametrize("reason", sorted(MANAGED_CASES))
+def test_managed_guard_logs_one_line(reason: str):
+	extra, pr_extra, expected = MANAGED_CASES[reason]
+	result = _managed_held_pr_run("ai:done", 0, pr_extra, **extra)
+	assert _skip_lines(result["stdout"]) == [expected], result["stdout"]
+	assert result.get("git_push_calls", []) in ([], None)
+	assert result.get("review_dispatches", []) == []
 
 
 def test_managed_owner_hold_guard_logs_for_retrigger_review():
