@@ -1,0 +1,19 @@
+{
+  "discovered_at": "2026-12-01T05:19:49Z",
+  "issue_number": 10168,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 004 as out-of-scope; anchor=tests/test_stall_retrigger_review_skip_log.py:1-30; cited_path=AGENTS.md, CLAUDE.md (cause of the `copilot-pull-request-reviewer` external check failure); files_touched=agents.d/10168-stall-retrigger-review-skip-log.md, changelog.d/10168-stall-retrigger-review-skip-log.md, scripts/alert_self_fix_break_glass.sh, scripts/orchestrate_poll_process.sh, tests/test_alert_self_fix_break_glass.py, tests/test_stall_retrigger_review_skip_log.py.",
+  "phase": "review_autofix",
+  "pr_number": 10436,
+  "record_id": "lesson_20261201051949_a06aa5292e",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "AGENTS.md, CLAUDE.md (cause of the `copilot-pull-request-reviewer` external check failure)",
+    "tests/test_stall_retrigger_review_skip_log.py",
+    "agents.d/10168-stall-retrigger-review-skip-log.md",
+    "changelog.d/10168-stall-retrigger-review-skip-log.md",
+    "scripts/alert_self_fix_break_glass.sh",
+    "scripts/orchestrate_poll_process.sh",
+    "tests/test_alert_self_fix_break_glass.py"
+  ]
+}
