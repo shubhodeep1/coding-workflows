@@ -1,0 +1,18 @@
+{
+  "discovered_at": "2026-12-01T01:36:54Z",
+  "issue_number": 10413,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 001 as out-of-scope; anchor=none (external GitHub check run, no repository file):none; cited_path=none (external check `copilot-pull-request-reviewer`, run 46550187981, job 142311203646); files_touched=.github/workflows/ci.yml, agents.d/10413-validation-selftest-poll-group-1.md, changelog.d/10413-validation-selftest-to-poll-group-1.md, tests/test_ci_poll_test_sharding.py.",
+  "phase": "review_autofix",
+  "pr_number": 10420,
+  "record_id": "lesson_20261201013654_63d5eb8ba1",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "none (external check `copilot-pull-request-reviewer`, run 46550187981, job 142311203646)",
+    "none (external GitHub check run, no repository file)",
+    ".github/workflows/ci.yml",
+    "agents.d/10413-validation-selftest-poll-group-1.md",
+    "changelog.d/10413-validation-selftest-to-poll-group-1.md",
+    "tests/test_ci_poll_test_sharding.py"
+  ]
+}
