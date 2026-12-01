@@ -92,18 +92,17 @@ in `scripts/orchestrate_poll_process.sh` for the capture half.
 
 from __future__ import annotations
 
+import difflib
+import hashlib
 import json
 import os
 import re
 import subprocess
 import sys
 import tempfile
-import hashlib
-import difflib
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
-
 
 _SCRIPT_DIR = Path(__file__).resolve().parent
 if str(_SCRIPT_DIR) not in sys.path:
@@ -133,7 +132,7 @@ def _normalize_ref(ref: str | None) -> str | None:
 
 
 def _utc_now_iso() -> str:
-	return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+	return datetime.now(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
 
 def _current_head_sha(ref: str | None = None) -> str:
@@ -476,7 +475,7 @@ def _is_must_not_contain_partial_removal_false_positive(
 	ref: str | None,
 	pr_num: Any,
 	path: str,
-	pattern: "re.Pattern[str]",
+	pattern: re.Pattern[str],
 ) -> str | None:
 	"""Detect must_not_contain capture false positives (multi-occurrence partial removal).
 
@@ -527,7 +526,8 @@ def _captured_at_to_epoch(captured_at: Any) -> int | None:
 	if not text:
 		return None
 	# datetime.fromisoformat only learned to accept a trailing 'Z' in
-	# Python 3.11; normalise it so the defense works on the 3.10 runners too.
+	# Python 3.11. The project requires >=3.12 (uv.lock), so this
+	# normalisation is purely defensive and keeps the parse explicit.
 	if text.endswith("Z"):
 		text = text[:-1] + "+00:00"
 	try:
@@ -535,7 +535,7 @@ def _captured_at_to_epoch(captured_at: Any) -> int | None:
 	except ValueError:
 		return None
 	if parsed.tzinfo is None:
-		parsed = parsed.replace(tzinfo=timezone.utc)
+		parsed = parsed.replace(tzinfo=UTC)
 	try:
 		return int(parsed.timestamp())
 	except (OverflowError, OSError, ValueError):
@@ -888,9 +888,7 @@ def _is_safe_base_branch_name(name: str) -> bool:
 		return False
 	if ".." in name or "//" in name or "@{" in name:
 		return False
-	if name.endswith("/") or name.endswith(".") or name.endswith(".lock"):
-		return False
-	return True
+	return not name.endswith(("/", ".", ".lock"))
 
 
 def _rev_parse_commit(rev: str) -> str | None:
@@ -2671,11 +2669,10 @@ def compare_against_baseline(
 					else:
 						violations.append(state["violation"])
 					continue
-				if kind == "must_contain":
-					if baseline_satisfied is not False:
-						mc_compare_expected += 1
-						if state["satisfied"]:
-							mc_compare_satisfied += 1
+				if kind == "must_contain" and baseline_satisfied is not False:
+					mc_compare_expected += 1
+					if state["satisfied"]:
+						mc_compare_satisfied += 1
 				if baseline_satisfied is None:
 					if not state["satisfied"]:
 						violations.append(state["violation"])
