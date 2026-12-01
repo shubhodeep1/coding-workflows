@@ -5,13 +5,34 @@
   "entry_id": "processed_command_10501_7327541435_approved",
   "issue_number": 10501,
   "metadata": {
+    "branch": "ai/issue-10501",
+    "changed_files": [
+      ".github/workflows/check_failure_triage.yml",
+      ".github/workflows/internal-check-failure-triage.yml",
+      ".github/workflows/orchestrate_poll.yml",
+      "README.md",
+      "agents.d/10501-final-pr-red-check.md",
+      "changelog.d/10501-final-pr-red-check.md",
+      "scripts/check_failure_triage.sh",
+      "scripts/orchestrate_poll_process.sh",
+      "tests/test_check_failure_triage_transient_rerun.py",
+      "tests/test_check_failure_triage_workflow_security.py",
+      "tests/test_ci_failure_workflow_run_triggers.py",
+      "tests/test_orchestrate_final_merge_required_checks_gate.py",
+      "workflow-templates/ai-check-failure-triage.yml"
+    ],
+    "issue_number": 10501,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/10501",
+    "pr_number": 10505,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/10505",
+    "run_attempt": "1",
+    "run_id": "46758030241",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/46758030241"
   },
   "run_attempt": 1,
   "run_id": "46758030241",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-01T22:19:27Z",
+  "status": "completed",
+  "timestamp": "2026-12-01T23:30:16Z",
   "workflow": "implement"
 }
