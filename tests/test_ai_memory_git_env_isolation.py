@@ -460,6 +460,10 @@ def _init_upstream_with_sparse_memory_store(root: Path, memory_root_dir: str = "
 
 	upstream = root / "upstream.git"
 	_git(root, "clone", "--quiet", "--bare", str(source), str(upstream))
+	# Serve partial clones like GitHub does, so the sparse write's blobless
+	# clone (--filter=blob:none) and its lazy blob fetches are exercised.
+	_git(upstream, "config", "uploadpack.allowFilter", "true")
+	_git(upstream, "config", "uploadpack.allowAnySHA1InWant", "true")
 	host = root / "host"
 	_git(root, "clone", "--quiet", "--branch", "main", upstream.as_uri(), str(host))
 	return {"upstream": upstream, "host": host, "memory_sha": memory_sha}
@@ -535,14 +539,27 @@ def test_record_run_event_sparse_clone_commits_only_the_ledger_line() -> None:
 		root = Path(td)
 		fixture = _init_upstream_with_sparse_memory_store(root)
 		upstream = Path(fixture["upstream"])
-		with _capture_write_clones() as captured:
-			result = _persist_ledger_event(
-				Path(fixture["host"]),
-				sparse_paths=ai_memory_lib.run_event_sparse_paths(_SPARSE_RUN_ID),
-			)
+		original_apply = ai_memory_lib._apply_memory_write_sparse_checkout
+		clone_filters: list[str] = []
+
+		def recording_apply(temp_dir: Path, *args: object, **kwargs: object) -> None:
+			clone_filters.append(_git_out(Path(temp_dir), "config", "--get", "remote.origin.partialclonefilter"))
+			return original_apply(temp_dir, *args, **kwargs)
+
+		ai_memory_lib._apply_memory_write_sparse_checkout = recording_apply
+		try:
+			with _capture_write_clones() as captured:
+				result = _persist_ledger_event(
+					Path(fixture["host"]),
+					sparse_paths=ai_memory_lib.run_event_sparse_paths(_SPARSE_RUN_ID),
+				)
+		finally:
+			ai_memory_lib._apply_memory_write_sparse_checkout = original_apply
 
 		assert result["did_push"] is True
 		assert result["sparse"] is True
+		# The sparse clone is blobless: blobs outside the cone are never fetched.
+		assert clone_filters == ["blob:none"], clone_filters
 		assert len(captured) == 1, captured
 		clone_files = captured[0]
 		assert not any("/archive/" in name or "/tasks/" in name for name in clone_files), clone_files
@@ -737,6 +754,13 @@ def test_memory_write_sparse_dirs_cover_both_roots_and_reject_unsafe_paths() -> 
 			assert exc.reason == "invalid_path"
 		else:
 			raise AssertionError(f"accepted unsafe sparse path {unsafe_root!r}/{unsafe_path!r}")
+	for bare_text in ("schemas", b"schemas"):
+		try:
+			ai_memory_lib._memory_write_sparse_dirs("ai-memory", bare_text)
+		except ai_memory_lib._MemorySparseWriteFallback as exc:
+			assert exc.reason == "invalid_path"
+		else:
+			raise AssertionError(f"accepted bare string sparse paths {bare_text!r}")
 	assert ai_memory_lib.candidate_sparse_paths(42, "run-1")[-1] == "tasks/issue-42/candidates"
 	assert ai_memory_lib.candidate_sparse_paths(None, "run-1")[-1] == "tasks/issue-unscoped/candidates"
 	assert ai_memory_lib.run_event_sparse_paths("a/b c") == ["runs/a_b_c/ledger", "schemas", "config"]

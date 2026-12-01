@@ -3333,6 +3333,9 @@ def _memory_write_sparse_dirs(memory_root_relative: str, sparse_paths: Any) -> l
     Raises _MemorySparseWriteFallback("invalid_path") for an empty, absolute,
     `..`, `-`-leading or glob-like component.
     """
+    if isinstance(sparse_paths, (str, bytes)):
+        # A bare string would be split into one-character cone directories.
+        raise _MemorySparseWriteFallback("invalid_path")
     sparse_dirs: list[str] = []
     for root in _memory_write_sparse_roots(memory_root_relative):
         for sparse_path in list(sparse_paths or []):
@@ -3491,8 +3494,13 @@ def _clone_for_memory_branch(repo_root: Path, memory_branch: str, sparse_dirs: l
         ]
         if sparse_dirs:
             # Sparse write checkout (issue #10497): check out nothing yet;
-            # _apply_memory_write_sparse_checkout sets the cone first.
-            fast_clone_args.append("--no-checkout")
+            # _apply_memory_write_sparse_checkout sets the cone first. The
+            # blobless filter keeps the clone from downloading every blob of
+            # the tip tree (archive/, the cache file): only the blobs inside
+            # the cone are fetched, at checkout. A server without partial
+            # clone support ignores the filter with a warning, so the clone
+            # stays a complete shallow clone.
+            fast_clone_args.extend(["--no-checkout", "--filter=blob:none"])
         fast_clone_args.extend(["--branch", memory_branch, origin_url, str(temp_dir)])
         fast_clone = _run_git(temp_dir.parent, fast_clone_args, check=False)
         if fast_clone.returncode == 0 and sparse_dirs:
@@ -3938,6 +3946,9 @@ def persist_memory_operation(
                     reclone_started = time.monotonic()
                     clone_dir = _clone_write_dir([])
                     clone_ms += _memory_persist_elapsed_ms(reclone_started)
+                    # Restart the write timer so the re-clone counts in
+                    # clone_ms only and write_ms covers the second write.
+                    write_started = time.monotonic()
                     clone_is_sparse = False
                     checkout_files = _memory_checkout_file_count(clone_dir)
                     memory_root, op_result = _write_into_clone(clone_dir)
