@@ -125,6 +125,9 @@ base_freshness_defer_reason()
 		echo "base_moved_overlap"
 	elif [ "${PR_BASE_FRESHNESS_OUTCOME:-}" = "lease_wait" ]; then
 		echo "merge_lease_wait"
+	elif [ "${PR_BASE_FRESHNESS_OUTCOME:-}" = "release_gate_hold" ]; then
+		# Issue #10344: a release-mode gate for the base is in flight.
+		echo "release_gate_hold"
 	else
 		echo "base_freshness_unknown"
 	fi
@@ -427,6 +430,8 @@ if ! printf '%s\n' "${_orch_pr_head_ref}" | grep -Eq -- "${ORCH_INTEGRATION_BRAN
 		echo "Auto-merge not enabled for PR #${PR_NUMBER}: the base moved under files this PR touches since its checks ran. The branch update's synchronize run re-validates and re-enables auto-merge."
 	elif [ "${PR_BASE_FRESHNESS_OUTCOME:-}" = "lease_wait" ]; then
 		echo "Auto-merge not enabled for PR #${PR_NUMBER}: waiting for the merge lease held by or queued for PR #${MERGE_LEASE_BLOCKER:-?}. The merge-train release re-dispatches this PR when the lease is granted to it."
+	elif [ "${PR_BASE_FRESHNESS_OUTCOME:-}" = "release_gate_hold" ]; then
+		echo "Auto-merge not enabled for PR #${PR_NUMBER}: a release-mode test-and-mark-stable.yml run for ${_orch_pr_base_ref:-the base} is in flight; merge deferred until it ends (the review sweep or the next review round retries)."
 	else
 		echo "Auto-merge not enabled for PR #${PR_NUMBER}: base freshness could not be verified (${PR_BASE_FRESHNESS_LAST_REASON:-unknown}); no branch update was requested. The review sweep or the next review round retries."
 	fi
@@ -462,6 +467,8 @@ if [ "${PR_CHECKS_WAIT_WAITED_S:-0}" -gt 0 ] 2>/dev/null \
 		echo "Auto-merge not enabled for PR #${PR_NUMBER}: the base moved under files this PR touches while its checks ran. The branch update's synchronize run re-validates and re-enables auto-merge."
 	elif [ "${PR_BASE_FRESHNESS_OUTCOME:-}" = "lease_wait" ]; then
 		echo "Auto-merge not enabled for PR #${PR_NUMBER}: waiting for the merge lease held by or queued for PR #${MERGE_LEASE_BLOCKER:-?} after the checks wait. The merge-train release re-dispatches this PR when the lease is granted to it."
+	elif [ "${PR_BASE_FRESHNESS_OUTCOME:-}" = "release_gate_hold" ]; then
+		echo "Auto-merge not enabled for PR #${PR_NUMBER}: a release-mode test-and-mark-stable.yml run for ${_orch_pr_base_ref:-the base} is in flight; merge deferred until it ends (the review sweep or the next review round retries)."
 	else
 		echo "Auto-merge not enabled for PR #${PR_NUMBER}: base freshness could not be verified after the checks wait (${PR_BASE_FRESHNESS_LAST_REASON:-unknown}); no branch update was requested. The review sweep or the next review round retries."
 	fi

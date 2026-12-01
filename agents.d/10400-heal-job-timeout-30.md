@@ -1,0 +1,2 @@
+<!-- agents: section="Review pipeline consolidator + ledger contract" -->
+- **`tests-heal-plan-and-validation` time limit (#10400).** Since #10400 the `tests-heal-plan-and-validation` job runs at 30 minutes, not 20 as the "CI job layout (#4707)" bullet says. The repository owner raised it after the job took 18m08s of 20 (run 46343350862); its sharded heal step cannot move whole (#7387). Budget-watch still warns at 0.75 of the limit (22m30s). `JOB_TIMEOUT_EXCEPTIONS_MINUTES` in `tests/test_ci_job_split_contract.py` pins the value.
