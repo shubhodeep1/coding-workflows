@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: The requested change is to PR #10376's description, not to any file in the repository. What should this issue deliver?\nChoices:\nA) No repository change. The author of PR #10376 updates its description by hand. The note says the template copy was synced to the live copy (both blobs are identical), links #10249 and #10312 with `Refs` only, and is checked with `scripts/lint_pr_body_auto_close.py`. This issue is then closed as not planned. (RECOMMENDED)\nB) Fix the root cause in the review loop. A finding that only cites the PR description should stop being pinned to an unrelated protected file and filed as an \"unreachable\" follow-up issue. This changes `scripts/review_issue_ledger.sh` and the unreachable-finding hand-off in `scripts/review_apply_fixes.sh`, with contract tests. PR #10376's description itself is left alone.\nC) Both: the author updates PR #10376's description as in A, and the pipeline also makes the review-loop fix in B.",
+  "fingerprint": "4e8f0f4bc8cd43290f97ca8111c28d8e07cf07304c372042d9ca2ae337521699",
+  "lineage": {
+    "issue_number": 10438,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "46546751971",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46546751971",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261201005430_a15f27f01f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10438,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "46546751971"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #10438 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-01T00:54:30Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
