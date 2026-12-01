@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/ci.yml:5735-5738 | severity=high | confidence=5\n  flagged_by: [google_gemini-3_1-flash-lite, minimax_minimax-m3, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The final CI lint gate fails because the tests-system-python job was cancelled, and the gate rejects any needed job result other than success or an allowed skip.\n  WHY: Severity disagreement: gemini and gpt-6-luna said MAJOR, while minimax and glm said NIT, so the highest is used. Minimax and glm said the cancellation is not traceable to any PR diff hunk and needs a re-run, not a code edit.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Implementation is limited to these paths.\" (the linked issue's files_touched grant)\n  expected_change_site: The PR's changed-file set, constrained by the linked issue's files_touched grant\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: README.md is not in the grant, but the latest run changed its UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED row at README.md:144.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- .github/workflows/ci.yml | severity=high (source: MAJOR) | confidence=5\n  PROBLEM: The lint check failed due to a cancelled 'tests-system-python' job.\n  WHY: The final CI check reports failure until the cancelled test job completes successfully. The failure is not mapped to a PR diff hunk.\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- .github/workflows/ci.yml:5735-5738 | severity=low (source: NIT) | confidence=3\n  PROBLEM: The lint gate fails because tests-system-python was cancelled mid-run. The cancellation is not traceable to any diff hunk in the PR.\n  WHY: The PR diff touches only unblock_judge.yml, README.md, changelog.d/10428-... and tests/test_unblock_judge.py, none of which affect the system-python test shard. A re-run on the same head should resolve it.\n- TASK_GAP (reported as a gap, but the reviewer found all deliverables present): severity=low (source: NIT) | confidence=5\n  Requirement: the linked issue asks for one fix. In .github/workflows/unblock_judge.yml, the 'Judge the blocked item' step env gets the comment `# #10383: fix-up head routing; false restores ai/issue-<n>-only routing.` followed by `UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED: ${{ vars.UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED || 'true' }}`, placed next to UNBLOCK_REISSUE_OWN_PR_GUARD_ENABLED, with 2-space YAML indentation.\n  Expected change site: .github/workflows/unblock_judge.yml around line 199-201\n  Evidence of absence: The env entry is present at line 201, between UNBLOCK_REISSUE_OWN_PR_GUARD_ENABLED at line 199 and UNBLOCK_INSTRUCTION_SANDBOX_CHECK_ENABLED at line 203, with the exact #10383 comment at line 200. tests/test_unblock_judge.py::test_unblock_judge_yml_forwards_fixup_head_routing_switch pins the position, and changelog.d/10428-unblock-fixup-head-routing-var.md carries the fragment. All deliverables are present.\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/ci.yml:5735-5738 | severity=high (source: MAJOR) | confidence=5\n  PROBLEM: The final CI check is failing because tests-system-python was cancelled, and the gate rejects any dependency result other than success or an explicitly allowed skip.\n  WHY: The lint check exits with failure, leaving the PR's final CI check red until the cancelled test job is rerun successfully.\n- TASK_GAP: severity=low (source: NIT) | confidence=5\n  Requirement: \"Implementation is limited to these paths.\"\n  Expected change site: The PR's changed-file set, constrained by the linked issue's files_touched grant.\n  Evidence of absence: README.md is not in the grant, but the latest run changed its UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED row at README.md:144.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/ci.yml:5735-5738 | severity=low (source: NIT) | confidence=4\n  PROBLEM: The final CI lint check failed on head 38f729460250 because the tests-system-python job (run 46534496378, job 142256744389) ended cancelled, and the lint gate rejects any needed job whose result is not success. The cancellation is not traceable to any hunk in this PR. The gate accepts tests-sync-quick, tests-main-delta and tests-main-delta-shards as allowed skips, so only the cancelled job failed it.\n  WHY: The check run blocks the pipeline until the cancelled job is re-run. The reviewer called it infrastructure noise (runner or queue cancellation), not a defect in the changed code, and said to re-run tests-system-python rather than edit code.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "a32a91b6c9f57476c34e68ff102e01c9d69266ca93c900db028954fae36f0da7",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10430,
+    "run_id": "46550994056",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "github-actions[bot]",
+    "run_attempt": 1,
+    "run_id": "46550994056",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261201015401_e29c7cee49",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10430,
+    "run_id": "46550994056"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-01T01:54:01Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
