@@ -745,7 +745,11 @@ def test_combined_budget_counts_every_hunk_of_one_conflict_block(tmp_path):
 	rc, hunks = _result(proc)
 	assert rc == 1 and hunks >= 1
 	assert "combined_accepted" not in proc.stdout
-	assert {row[3] for row in _rows(repo.parent / "runtime" / "rejected.tsv")} == {"new_lines_over_budget"}
+	rejected = _rows(repo.parent / "runtime" / "rejected.tsv")
+	assert {row[3] for row in rejected} == {"new_lines_over_budget"}
+	# Pin the split this test depends on: two adding -U0 hunks of 3 new lines
+	# each (one rejected row per hunk), so only per-block accounting rejects.
+	assert len(rejected) == 2 and hunks == 2
 
 
 def test_combined_budget_zero_is_strict(tmp_path):
