@@ -1117,6 +1117,11 @@ review_unreachable_followup_sync() {
   local ru_followup="" ru_findings=0 ru_outcome="skipped" ru_body_file="" ru_gh_out="" ru_recorded=""
   local ru_orphan_mark="" ru_record_value="" ru_skip_create=""
   local ru_title="" ru_find_jq=""
+  # Issue #10438: author-side notes (findings with no repository change
+  # site) written by review_issue_ledger.sh. They are only rendered into the
+  # summary; they never reach ru_new_file, so they never create or comment.
+  local ru_notes_file="${RUNTIME_DIR}/review_no_change_site_notes.tsv"
+  local ru_notes=0
   rm -f "${ru_summary_file}"
   [[ "${ru_pr}" =~ ^[1-9][0-9]{0,9}$ ]] || ru_pr=""
   # Built after validation, so only a numeric PR number reaches the jq text.
@@ -1395,7 +1400,38 @@ if rows:
 		print(f"- `{safe(path, 200)}` lines {safe(line_range, 40)} - {safe(lens)} (reason: {safe(reason, 60)}; follow-up: {safe(followup, 20)}){suffix}")
 PY
   fi
-  echo "REVIEW_UNREACHABLE pr=${ru_pr:-unknown} round=${ru_round} findings=${ru_findings:-0} followup=${ru_followup:-none} outcome=${ru_outcome}"
+  if [ -s "${ru_notes_file}" ]; then
+    ru_notes="$(grep -c . "${ru_notes_file}" || true)"
+    [[ "${ru_notes}" =~ ^[0-9]+$ ]] || ru_notes=0
+    PYTHONDONTWRITEBYTECODE=1 python3 -I -B - "${ru_notes_file}" "$([ -s "${ru_summary_file}" ] && echo 1 || echo 0)" >> "${ru_summary_file}" <<'PY' || true
+import pathlib
+import re
+import sys
+
+notes_path, has_previous = sys.argv[1:3]
+
+
+def safe(text, limit=120):
+	return re.sub(r"[^A-Za-z0-9 ._/&:,()+-]", "", str(text))[:limit] or "unknown"
+
+
+rows = []
+for raw in pathlib.Path(notes_path).read_text(encoding="utf-8").splitlines()[:20]:
+	fields = raw.split("\t")
+	if len(fields) >= 6:
+		rows.append(fields[:6])
+if rows:
+	if has_previous == "1":
+		print("")
+	print("### Author-side notes (no repository change site)")
+	print("")
+	print("These findings need no change to any repository file (for example they concern only the PR title or description). The autofix editor cannot act on them and no follow-up issue is opened; the PR author may act on them.")
+	print("")
+	for _issue_id, path, line_range, lens, severity, summary in rows:
+		print(f"- {safe(lens)} ({safe(severity, 20)}): {safe(summary, 200)} (anchor {safe(path, 200)} lines {safe(line_range, 40)})")
+PY
+  fi
+  echo "REVIEW_UNREACHABLE pr=${ru_pr:-unknown} round=${ru_round} findings=${ru_findings:-0} followup=${ru_followup:-none} outcome=${ru_outcome} author_notes=${ru_notes}"
   return 0
 }
 

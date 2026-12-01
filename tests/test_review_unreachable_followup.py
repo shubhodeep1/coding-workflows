@@ -807,3 +807,123 @@ def test_unavailable_ci_context_marks_no_new_finding_unreachable(tmp_path: Path)
 	context.write_text("", encoding="utf-8")
 	_run_ledger(tmp_path, block, 2, IS_WORKFLOW_SOURCE_REPO="false", PR_CHECK_RUNS_CONTEXT_FILE=str(context))
 	assert _entry_fields(tmp_path)["STATUS"] == "unreachable"
+
+
+# Issue #10438: findings with no repository change site (`CHANGE_SITE: none`).
+
+
+def _mark_no_change_site(block: str, suggested: str | None = None) -> str:
+	marked = block.replace("CLASSIFICATION: must-fix\n", "CLASSIFICATION: must-fix\nCHANGE_SITE: none\n", 1)
+	if suggested is not None:
+		marked = marked.replace("  Add the guard.\n", f"  {suggested}\n", 1)
+	return marked
+
+
+def _tsv_rows(root: Path, name: str) -> list[str]:
+	path = root / "runtime" / name
+	return path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+
+
+def test_no_change_site_finding_on_unreachable_path_becomes_author_note(tmp_path: Path) -> None:
+	_seed_repo(tmp_path)
+	block = _mark_no_change_site(
+		_issue_block("001", ".github/workflows/ci.yml", "NAMING / BACKWARD COMPATIBILITY"),
+		"Note the hook sync in the PR body, see #10249 @someone <b>x</b>.",
+	)
+	result = _run_ledger(tmp_path, block, 1)
+	fields = _entry_fields(tmp_path)
+	assert fields["STATUS"] == "accepted-residual"
+	assert "UNREACHABLE" not in _ledger_text(tmp_path)
+	assert "accepted_residual_added=0" in result.stderr
+	issues = _issues(tmp_path)
+	assert "=== RESIDUAL ISSUE 001 ===" in issues
+	assert "=== ISSUE 001 ===" not in issues
+	assert "UNREACHABLE" not in issues
+	assert _tsv_rows(tmp_path, "review_unreachable_new.tsv") == []
+	assert _tsv_rows(tmp_path, "review_unreachable_all.tsv") == []
+	notes = _tsv_rows(tmp_path, "review_no_change_site_notes.tsv")
+	assert len(notes) == 1
+	assert notes[0].split("\t")[1:5] == [".github/workflows/ci.yml", "3", "NAMING / BACKWARD COMPATIBILITY", "high"]
+
+	sync = _run_sync(tmp_path)
+	assert _gh_calls(tmp_path) == []
+	assert "findings=0 followup=none outcome=skipped author_notes=1" in sync.stdout
+	summary = (tmp_path / "runtime" / "review_unreachable_summary.md").read_text(encoding="utf-8")
+	assert summary.startswith("### Author-side notes (no repository change site)")
+	assert "Unreachable findings" not in summary
+	assert "Note the hook sync in the PR body, see 10249 someone bx/b." in summary
+	for forbidden in ("#", "@", "<", ">"):
+		assert forbidden not in summary.split("\n", 1)[1]
+
+	# The note repeats while the finding persists; still no follow-up issue.
+	_run_ledger(tmp_path, block, 2)
+	assert _entry_fields(tmp_path)["STATUS"] == "accepted-residual"
+	assert len(_tsv_rows(tmp_path, "review_no_change_site_notes.tsv")) == 1
+	_run_sync(tmp_path)
+	assert _gh_calls(tmp_path) == []
+
+
+def test_ordinary_unreachable_finding_still_filed(tmp_path: Path) -> None:
+	_seed_repo(tmp_path)
+	block = _issue_block("001", ".github/workflows/ci.yml", "NAMING / BACKWARD COMPATIBILITY")
+	_run_ledger(tmp_path, block, 1)
+	assert _entry_fields(tmp_path)["STATUS"] == "unreachable"
+	assert "=== UNREACHABLE ISSUE 001 ===" in _issues(tmp_path)
+	assert not (tmp_path / "runtime" / "review_no_change_site_notes.tsv").exists()
+	sync = _run_sync(tmp_path)
+	calls = _gh_calls(tmp_path)
+	assert len(calls) == 1 and calls[0].startswith("issue create")
+	assert "findings=1 followup=777 outcome=recorded author_notes=0" in sync.stdout
+	summary = (tmp_path / "runtime" / "review_unreachable_summary.md").read_text(encoding="utf-8")
+	assert "Author-side notes" not in summary
+
+
+def test_no_change_site_marker_keeps_security_hold(tmp_path: Path) -> None:
+	_seed_repo(tmp_path)
+	block = _mark_no_change_site(_issue_block("001", ".github/workflows/ci.yml", "SECURITY & INPUT VALIDATION"))
+	_run_ledger(tmp_path, block, 1)
+	fields = _entry_fields(tmp_path)
+	assert fields["STATUS"] == "unreachable"
+	assert fields["UNREACHABLE_SECURITY"] == "true"
+	assert "=== ISSUE 001 ===\nUNREACHABLE: security-hold\n" in _issues(tmp_path)
+	all_rows = _tsv_rows(tmp_path, "review_unreachable_all.tsv")
+	assert len(all_rows) == 1 and all_rows[0].split("\t")[4] == "true"
+	assert not (tmp_path / "runtime" / "review_no_change_site_notes.tsv").exists()
+	sync = _run_sync(tmp_path)
+	assert _gh_calls(tmp_path)[0].startswith("issue create")
+	assert "author_notes=0" in sync.stdout
+
+
+def test_prior_ledger_without_marker_still_parses(tmp_path: Path) -> None:
+	_seed_repo(tmp_path)
+	plain = _issue_block("001", ".github/workflows/ci.yml", "NAMING / BACKWARD COMPATIBILITY")
+	_run_ledger(tmp_path, plain, 1)
+	_run_sync(tmp_path)
+	assert len(_gh_calls(tmp_path)) == 1
+	# Round 2 adds the marker: the sticky unreachable entry from the older
+	# ledger is kept as is and no second issue is opened.
+	result = _run_ledger(tmp_path, _mark_no_change_site(plain), 2)
+	assert "ledger_reset=0" in result.stderr
+	fields = _entry_fields(tmp_path)
+	assert fields["STATUS"] == "unreachable"
+	assert fields["UNREACHABLE_FOLLOWUP"] == "#777"
+	assert not (tmp_path / "runtime" / "review_no_change_site_notes.tsv").exists()
+	sync = _run_sync(tmp_path)
+	assert len(_gh_calls(tmp_path)) == 1
+	assert "findings=0 followup=777 outcome=skipped author_notes=0" in sync.stdout
+
+
+def test_no_change_site_marker_inert_on_reachable_path(tmp_path: Path) -> None:
+	_seed_repo(tmp_path)
+	block = _mark_no_change_site(_issue_block("001", "scripts/x.sh", "NAMING / BACKWARD COMPATIBILITY"))
+	_run_ledger(tmp_path, block, 1)
+	assert _entry_fields(tmp_path)["STATUS"] == "NEW"
+	assert _issues(tmp_path) == block
+	assert not (tmp_path / "runtime" / "review_no_change_site_notes.tsv").exists()
+	# Switched off, the marker is never read.
+	root = tmp_path / "off"
+	_seed_repo(root)
+	off_block = _mark_no_change_site(_issue_block("001", ".github/workflows/ci.yml", "NAMING / BACKWARD COMPATIBILITY"))
+	_run_ledger(root, off_block, 1, REVIEW_UNREACHABLE_FOLLOWUP_ENABLED="false")
+	assert _entry_fields(root)["STATUS"] == "NEW"
+	assert _issues(root) == off_block

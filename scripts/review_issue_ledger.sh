@@ -1637,6 +1637,77 @@ collect_ci_exempt_blocks()
 	' "${issues_file}" > "${out_file}"
 }
 
+# Issue #10438: a block carrying the exact line `CHANGE_SITE: none` says the
+# finding has no repository change site (for example it concerns only the PR
+# title or description). Writes `<block_id>\t<summary>` for each such block;
+# the summary is the first non-empty SUGGESTED_APPROACH line with tabs and
+# control characters removed, capped at 200 characters. The line is matched
+# anywhere in the block because review_reject_verify.sh may re-render unknown
+# headers after its own field order.
+collect_no_change_site_blocks()
+{
+	local issues_file="$1"
+	local out_file="$2"
+	: > "${out_file}"
+	if [ ! -s "${issues_file}" ]; then
+		return 0
+	fi
+	gawk '
+		function trim(s) {
+			sub(/^[[:space:]]+/, "", s)
+			sub(/[[:space:]]+$/, "", s)
+			return s
+		}
+		function clean(s) {
+			gsub(/[[:cntrl:]]/, " ", s)
+			s = trim(s)
+			if (length(s) > 200) {
+				s = substr(s, 1, 200)
+			}
+			return s
+		}
+		BEGIN {
+			block = ""
+		}
+		{
+			line = $0
+			sub(/\r$/, "", line)
+			if (match(line, /^=== ISSUE[[:space:]]+(.+)[[:space:]]+===$/, m)) {
+				block = trim(m[1])
+				marked = 0
+				in_suggested = 0
+				summary = ""
+				next
+			}
+			if (line ~ /^=== END ISSUE[[:space:]]+/) {
+				if (block != "" && marked) {
+					printf "%s\t%s\n", block, summary
+				}
+				block = ""
+				next
+			}
+			if (block == "") {
+				next
+			}
+			if (line == "CHANGE_SITE: none") {
+				marked = 1
+				in_suggested = 0
+				next
+			}
+			if (match(line, /^[A-Z][A-Z_]*:[[:space:]]*(.*)$/, h)) {
+				in_suggested = (line ~ /^SUGGESTED_APPROACH:/)
+				if (in_suggested && summary == "" && trim(h[1]) != "") {
+					summary = clean(h[1])
+				}
+				next
+			}
+			if (in_suggested && summary == "" && trim(line) != "") {
+				summary = clean(line)
+			}
+		}
+	' "${issues_file}" > "${out_file}"
+}
+
 # Issue #10057: the CI exemption above can only clear a finding when the
 # check-runs context was actually collected. When the caller names a context
 # file but it is missing, empty, or reports a collection failure, a finding
@@ -1705,7 +1776,10 @@ esac
 UNREACHABLE_NEW_FILE="${UNREACHABLE_NEW_FILE:-${RUNTIME_DIR}/review_unreachable_new.tsv}"
 UNREACHABLE_ALL_FILE="${UNREACHABLE_ALL_FILE:-${RUNTIME_DIR}/review_unreachable_all.tsv}"
 UNREACHABLE_PRE_ISSUES_FILE="${UNREACHABLE_PRE_ISSUES_FILE:-${RUNTIME_DIR}/review_issues.pre_unreachable.txt}"
-rm -f "${UNREACHABLE_NEW_FILE}" "${UNREACHABLE_ALL_FILE}" "${UNREACHABLE_PRE_ISSUES_FILE}"
+# Issue #10438: author-side notes (findings with no repository change site)
+# for the editor-summary comment; never sent to the follow-up issue step.
+NO_CHANGE_SITE_NOTES_FILE="${NO_CHANGE_SITE_NOTES_FILE:-${RUNTIME_DIR}/review_no_change_site_notes.tsv}"
+rm -f "${UNREACHABLE_NEW_FILE}" "${UNREACHABLE_ALL_FILE}" "${UNREACHABLE_PRE_ISSUES_FILE}" "${NO_CHANGE_SITE_NOTES_FILE}"
 
 mkdir -p "$(dirname "${LEDGER_STATUS_FILE}")"
 
@@ -1744,6 +1818,7 @@ filtered_review_issues_file="${tmp_dir}/review_issues.filtered.txt"
 unreachable_paths_file="${tmp_dir}/unreachable_paths.txt"
 unreachable_result_file="${tmp_dir}/unreachable_result.tsv"
 ci_exempt_blocks_file="${tmp_dir}/ci_exempt_blocks.txt"
+no_change_site_blocks_file="${tmp_dir}/no_change_site_blocks.tsv"
 unreachable_block_ids_file="${tmp_dir}/unreachable_block_ids.tsv"
 hold_block_ids_file="${tmp_dir}/hold_block_ids.txt"
 
@@ -1969,6 +2044,8 @@ fi
 
 declare -A UNREACHABLE_PATH_REASON=()
 declare -A CI_EXEMPT_BLOCK=()
+declare -A NO_CHANGE_SITE_BLOCK=()
+declare -A NO_CHANGE_SITE_SUMMARY=()
 if [ "${REVIEW_UNREACHABLE_ACTIVE}" = "1" ] && [ "${#CURRENT_PRESENT[@]}" -gt 0 ]; then
 	: > "${unreachable_paths_file}"
 	for issue_id in "${!CURRENT_PRESENT[@]}"; do
@@ -1994,6 +2071,15 @@ if [ "${REVIEW_UNREACHABLE_ACTIVE}" = "1" ] && [ "${#CURRENT_PRESENT[@]}" -gt 0 
 		[ -n "${exempt_block}" ] || continue
 		CI_EXEMPT_BLOCK["${exempt_block}"]=1
 	done < "${ci_exempt_blocks_file}"
+	# Issue #10438: fail toward the old behaviour if the scan fails.
+	if ! collect_no_change_site_blocks "${REVIEW_ISSUES_FILE}" "${no_change_site_blocks_file}"; then
+		: > "${no_change_site_blocks_file}"
+	fi
+	while IFS=$'\t' read -r ncs_block ncs_summary || [ -n "${ncs_block}" ]; do
+		[ -n "${ncs_block}" ] || continue
+		NO_CHANGE_SITE_BLOCK["${ncs_block}"]=1
+		NO_CHANGE_SITE_SUMMARY["${ncs_block}"]="${ncs_summary}"
+	done < "${no_change_site_blocks_file}"
 fi
 
 declare -A FINAL_FILE=()
@@ -2015,6 +2101,7 @@ declare -A COUNT_TRANSITIONS=([NEW]=0 [PERSISTING]=0 [FIXED]=0 [RESURGENT]=0 [ac
 : > "${hold_block_ids_file}"
 unreachable_new_rows=""
 unreachable_all_rows=""
+no_change_site_rows=""
 
 accepted_residual_added=0
 
@@ -2061,7 +2148,22 @@ for issue_id in "${!CURRENT_PRESENT[@]}"; do
 				;;
 		esac
 	fi
-	if [ "${REVIEW_UNREACHABLE_ACTIVE}" = "1" ] && [ "${status}" != "unreachable" ] && [ "${status}" != "accepted-residual" ] \
+	# Issue #10438: a non-security finding marked `CHANGE_SITE: none` whose
+	# anchor path the editor cannot change is an author-side note: it becomes
+	# accepted-residual (no UNREACHABLE_* keys, no follow-up issue) and is
+	# listed in the editor-summary comment. The marker is inert on reachable
+	# paths, CI-exempt blocks and security findings (they keep the hold).
+	no_change_site_note=0
+	if [ "${REVIEW_UNREACHABLE_ACTIVE}" = "1" ] && [ "${status}" != "unreachable" ] \
+		&& [ -n "${current_block}" ] && [ -n "${NO_CHANGE_SITE_BLOCK["${current_block}"]:-}" ] \
+		&& [ -n "${UNREACHABLE_PATH_REASON["${CURRENT_FILE["${issue_id}"]}"]:-}" ] \
+		&& [ -z "${CI_EXEMPT_BLOCK["${current_block}"]:-}" ] \
+		&& ! unreachable_lens_is_security "${CURRENT_LENS["${issue_id}"]}" "${CURRENT_FLOOR["${issue_id}"]:-}"; then
+		no_change_site_note=1
+		status="accepted-residual"
+		no_change_site_rows+="${issue_id}"$'\t'"${CURRENT_FILE["${issue_id}"]}"$'\t'"${CURRENT_LINES["${issue_id}"]:--}"$'\t'"${CURRENT_LENS["${issue_id}"]}"$'\t'"${CURRENT_SEVERITY["${issue_id}"]:--}"$'\t'"${NO_CHANGE_SITE_SUMMARY["${current_block}"]:--}"$'\n'
+	fi
+	if [ "${REVIEW_UNREACHABLE_ACTIVE}" = "1" ] && [ "${no_change_site_note}" = "0" ] && [ "${status}" != "unreachable" ] && [ "${status}" != "accepted-residual" ] \
 		&& [ -n "${UNREACHABLE_PATH_REASON["${CURRENT_FILE["${issue_id}"]}"]:-}" ] \
 		&& [ -z "${CI_EXEMPT_BLOCK["${current_block:-_}"]:-}" ]; then
 		status="unreachable"
@@ -2244,6 +2346,9 @@ if [ "${REVIEW_UNREACHABLE_ACTIVE}" = "1" ]; then
 	fi
 	printf '%s' "${unreachable_new_rows}" | LC_ALL=C sort > "${UNREACHABLE_NEW_FILE}"
 	printf '%s' "${unreachable_all_rows}" | LC_ALL=C sort > "${UNREACHABLE_ALL_FILE}"
+	if [ -n "${no_change_site_rows}" ]; then
+		printf '%s' "${no_change_site_rows}" | LC_ALL=C sort | awk 'NR <= 20' > "${NO_CHANGE_SITE_NOTES_FILE}"
+	fi
 	rewrite_review_issues_without_residuals "${REVIEW_ISSUES_FILE}" "${keep_block_ids_file}" "${residual_block_ids_file}" "${filtered_review_issues_file}" "${unreachable_block_ids_file}" "${hold_block_ids_file}"
 else
 	rewrite_review_issues_without_residuals "${REVIEW_ISSUES_FILE}" "${keep_block_ids_file}" "${residual_block_ids_file}" "${filtered_review_issues_file}"
