@@ -97,6 +97,19 @@ HEAL_LIST_MAX_PAGES = 5
 TRUSTED_ASSOCIATIONS = ("OWNER", "MEMBER", "COLLABORATOR")
 HARD_BLOCK_LABELS = ("ai:needs-human", "ai:scope-blocked", "ai:destructive-blocked")
 NEVER_BLOCKED_LABEL = "ai:waiting-on-dependency"
+# Pipeline-owned parking labels (#10454): an open item that carries one of these
+# is a tracker, never a blocked item. ISSUE_PR_AUDIT_TRACKER_LABELS replaces the
+# list; "none" turns the exclusion off.
+TRACKER_PARKING_LABELS = (
+	"ai:operator-step",
+	"ai:retro",
+	"ai:security-audit",
+	"ai:auto-heal-source",
+	"ai:consumer-health",
+	"ai:provider-outage",
+	"ai:heal-intake-queue",
+	"ai:scheduled-validation-failed",
+)
 DEFAULT_BLOCKED_LABELS = (
 	"ai:needs-human,ai:blocked,ai:scope-blocked,ai:destructive-blocked,ai:review-blocked,"
 	"ai:implementation-failed,ai:plan-failed,ai:clarify-failed,ai:validation-failed,"
@@ -165,9 +178,21 @@ def _env_bool(env: dict[str, str], name: str, default: bool) -> bool:
 
 
 def load_settings(env: dict[str, str] | None = None) -> dict[str, Any]:
-	"""Every ``ISSUE_PR_AUDIT_*`` knob with its default; invalid values fall back."""
+	"""Every ``ISSUE_PR_AUDIT_*`` knob with its default; invalid values fall back.
+
+	``ISSUE_PR_AUDIT_TRACKER_LABELS`` (#10454): empty means TRACKER_PARKING_LABELS
+	(the default lives here, not only in the workflow), ``none`` means no
+	tracker labels, anything else replaces the list.
+	"""
 	env = dict(os.environ if env is None else env)
 	labels = env.get("ISSUE_PR_AUDIT_BLOCKED_LABELS") or DEFAULT_BLOCKED_LABELS
+	tracker_raw = (env.get("ISSUE_PR_AUDIT_TRACKER_LABELS") or "").strip()
+	if not tracker_raw:
+		tracker_labels = TRACKER_PARKING_LABELS
+	elif tracker_raw.lower() == "none":
+		tracker_labels = ()
+	else:
+		tracker_labels = tuple(part for part in re.split(r"[,\s]+", tracker_raw) if part)
 	exclude = env.get("ISSUE_PR_AUDIT_EXCLUDE_REPOS") or ""
 	return {
 		"initial_lookback_hours": _env_int(env, "ISSUE_PR_AUDIT_INITIAL_LOOKBACK_HOURS", 24, 1, 24 * 90),
@@ -185,6 +210,7 @@ def load_settings(env: dict[str, str] | None = None) -> dict[str, Any]:
 		"max_blocked_logs": _env_int(env, "ISSUE_PR_AUDIT_MAX_BLOCKED_LOGS", 10, 0, 100),
 		"tg_when_empty": _env_bool(env, "ISSUE_PR_AUDIT_TG_WHEN_EMPTY", False),
 		"redact_private_in_public": _env_bool(env, "ISSUE_PR_AUDIT_REDACT_PRIVATE_IN_PUBLIC", True),
+		"tracker_labels": tracker_labels,
 	}
 
 
@@ -766,12 +792,20 @@ def clean_category(item: dict[str, Any], detail: dict[str, Any] | None) -> str:
 	return f"{who}_{'pr' if item['is_pr'] else 'issue'}_clean"
 
 
+def is_tracker_item(item: dict[str, Any], settings: dict[str, Any]) -> bool:
+	"""The item carries a tracker parking label (#10454); such an item is never blocked."""
+	tracker_labels = settings.get("tracker_labels", TRACKER_PARKING_LABELS)
+	return bool(set(item.get("labels") or []).intersection(tracker_labels))
+
+
 def blocked_latch(item: dict[str, Any], detail: dict[str, Any] | None, now: dt.datetime, settings: dict[str, Any]) -> str:
 	"""Why an open item is blocked with no path to completion; ``""`` when it is not."""
 	if item.get("state") != "open":
 		return ""
 	labels = set(item.get("labels") or [])
 	if NEVER_BLOCKED_LABEL in labels:
+		return ""
+	if is_tracker_item(item, settings):
 		return ""
 	hard = sorted(labels.intersection(HARD_BLOCK_LABELS))
 	if hard:
@@ -1185,11 +1219,14 @@ def classify(raw: dict[str, Any], state: dict[str, Any], settings: dict[str, Any
 				clean_counts[entry["category"]] = clean_counts.get(entry["category"], 0) + 1
 				clean_keys.append(entry["key"])
 			items.append(entry)
+		trackers = 0
 		for item in record.get("open") or []:
 			key = item_key(item["repo"], item["number"])
 			detail = details.get(key)
 			latch = blocked_latch(item, detail, now, settings)
 			if not latch:
+				if item.get("state") == "open" and NEVER_BLOCKED_LABEL not in (item.get("labels") or []) and is_tracker_item(item, settings):
+					trackers += 1
 				continue
 			state_key = item_key(display, item["number"])
 			fingerprint = blocked_fingerprint(item, latch)
@@ -1204,7 +1241,7 @@ def classify(raw: dict[str, Any], state: dict[str, Any], settings: dict[str, Any
 			blocked.append(entry)
 			cov["blocked"] += 1
 			next_state["blocked"][state_key] = {"since": fmt_time(since), "fingerprint": fingerprint, "diagnosed_run": run_id if is_new else int(old.get("diagnosed_run") or 0) if old else run_id}
-		log(f"ISSUE_PR_AUDIT_REPO repo={display} items={cov['items']} flagged={cov['flagged']} blocked={cov['blocked']} outcome=ok")
+		log(f"ISSUE_PR_AUDIT_REPO repo={display} items={cov['items']} flagged={cov['flagged']} blocked={cov['blocked']} outcome=ok trackers={trackers}")
 		coverage.append(cov)
 	# A repository that could not be read, or was not read in full, keeps its
 	# blocked entries (and their since) instead of losing them. Only
