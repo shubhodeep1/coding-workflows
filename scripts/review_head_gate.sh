@@ -298,8 +298,14 @@ review_head_gate_activation_log_fast_path()
 		if [[ "${al_final_out}" != *"state=success outcome=posted"* ]]; then
 			# Withdraw the head-gate success posted above before handing the
 			# head back to the normal path (it holds head-gate pending until
-			# its own work clears). A failed re-post leaves a ::warning:: line.
-			review_head_gate_post_status "${al_repo}" "${al_sha}" pending "activation-log fast path: ci/final post failed; normal review"
+			# its own work clears). A failed re-post leaves the helper's generic
+			# ::warning:: line plus one naming this path; rc 2 either way.
+			local al_withdraw_out=""
+			al_withdraw_out="$(review_head_gate_post_status "${al_repo}" "${al_sha}" pending "activation-log fast path: ci/final post failed; normal review")"
+			[ -n "${al_withdraw_out}" ] && printf '%s\n' "${al_withdraw_out}"
+			if [[ "${al_withdraw_out}" != *"state=pending outcome=posted"* ]]; then
+				echo "::warning::REVIEW_HEAD_GATE activation-log fast path could not withdraw the head-gate success on PR #${al_pr} after the ci/final post failed; the normal path re-posts the gate."
+			fi
 			al_log skipped final_ci_post_failed
 			return 2
 		fi
