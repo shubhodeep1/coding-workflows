@@ -134,7 +134,7 @@ def _run_step(*, runs: dict | None = None, runs_fail: bool = False, heal: list |
 		for name in ("BASH_ENV", "ENV", "AUTOMATION_PATH_PLAN_AUTO_APPROVAL_ENABLED", "ALLOW_WORKFLOW_EDITS",
 			"HEAL_PLAN_GRANT_BODY_EDIT_FIX_ENABLED", "HEAL_ROUTE", "PLAN_COMMENT_ID", "RED_BASE_APPROVAL_HOLD_ENABLED",
 			"RED_BASE_HOLD_WORKFLOWS", "ENFORCE_FILES_TOUCHED", "ALLOW_OUT_OF_SCOPE_FILES",
-			"PLAN_FILES_TOUCHED_GATE_ENABLED", "PLAN_BASE_CI_GATE_STAGED"):
+			"PLAN_FILES_TOUCHED_GATE_ENABLED", "PLAN_BASE_CI_GATE_STAGED", "PLAN_RED_BASE_BRANCH"):
 			env.pop(name, None)
 		if staged:
 			env["PLAN_BASE_CI_GATE_STAGED"] = "true"
@@ -337,6 +337,49 @@ def test_auto_approve_step_wiring() -> None:
 	assert "[ ! -L scripts/plan_base_ci_gate.sh ]" in run
 	assert 'if [ "${PLAN_BASE_CI_GATE_STAGED:-false}" = "true" ]' in run
 	assert 'echo "auto_approve_hold_reason=base_ci_red" >> "$GITHUB_OUTPUT"' in run
+	# The hold tracks the refctx-resolved base, default branch otherwise (Refs #10445).
+	assert env["PLAN_RED_BASE_BRANCH"] == "${{ steps.refctx.outputs.ref || github.event.repository.default_branch }}"
+	assert 'red_base_hold_branch="${PLAN_RED_BASE_BRANCH:-${PLAN_DEFAULT_BRANCH:-}}"' in run
+	assert 'red_base_approval_hold_check "${PLAN_STEP_REPO}" "${red_base_hold_branch}"' in run
+	assert 'red_base_approval_hold_comment "${PLAN_STEP_REPO}" "${ISSUE_NUMBER}" "${red_base_hold_branch}"' in run
+	assert 'red_base_approval_hold_check "${PLAN_STEP_REPO}" "${PLAN_DEFAULT_BRANCH:-}"' not in run
+	assert 'red_base_approval_hold_comment "${PLAN_STEP_REPO}" "${ISSUE_NUMBER}" "${PLAN_DEFAULT_BRANCH:-}"' not in run
+	assert run.index('red_base_hold_branch="') < hold
+	assert "without re-checking base CI" not in run
+	assert "that check is not in this phase" not in run
+	assert "_plan_red_base_gate" in run and "#9766" in run
+
+
+def test_red_base_hold_tracks_refctx_integration_branch() -> None:
+	branch = "orchestrator/project-9421"
+	result = _run_step(runs=RED_RUNS, heal=[_heal_issue(branch=branch)], extra_env={"PLAN_RED_BASE_BRANCH": branch})
+	assert result["approvals"] == [], result
+	assert "auto_approve_hold_reason=base_ci_red" in result["output"]
+	assert _runs_calls(result) == ["api repos/owner/repo/actions/workflows/ci.yml/runs?branch=orchestrator%2Fproject-9421"
+		"&event=push&status=completed&per_page=10"]
+	assert f"push run on `{branch}` failed" in result["summary"]
+	assert "`_plan_red_base_gate` (#9766)" in result["summary"]
+	assert len(result["posts"]) == 1 and HOLD_MARKER in result["posts"][0]
+	# A heal issue that targets the default branch does not track the integration branch's failure.
+	untracked = _run_step(runs=RED_RUNS, heal=[_heal_issue(branch="main")], extra_env={"PLAN_RED_BASE_BRANCH": branch})
+	assert untracked["approvals"] == [APPROVAL_POST], untracked
+	assert "status=pending reason=failure_untracked" in untracked["stdout"]
+
+
+def test_red_base_hold_empty_refctx_falls_back_to_default_branch() -> None:
+	result = _run_step(runs=RED_RUNS, heal=[_heal_issue()], extra_env={"PLAN_RED_BASE_BRANCH": ""})
+	assert result["approvals"] == [], result
+	assert "auto_approve_hold_reason=base_ci_red" in result["output"]
+	assert _runs_calls(result) == ["api repos/owner/repo/actions/workflows/ci.yml/runs?branch=main&event=push&status=completed&per_page=10"]
+	assert "push run on `main` failed" in result["summary"]
+	assert len(result["posts"]) == 1 and result["posts"][0].rstrip().endswith(HOLD_MARKER)
+
+
+def test_red_base_hold_invalid_refctx_fails_open() -> None:
+	result = _run_step(runs=RED_RUNS, heal=[_heal_issue()], extra_env={"PLAN_RED_BASE_BRANCH": "bad..ref"})
+	assert result["approvals"] == [APPROVAL_POST], result
+	assert "reason=input_invalid" in result["stdout"]
+	assert _runs_calls(result) == []
 
 
 def test_helper_is_staged_from_the_workflow_source() -> None:
