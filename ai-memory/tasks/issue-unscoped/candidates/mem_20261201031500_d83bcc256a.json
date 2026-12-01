@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.88,
+  "details": "When changing workflow behavior or operational policy, check whether both repository artifacts are expected and keep them aligned with the implementation. Recent merged changes repeatedly paired these files with updates to scripts, workflows, or tests.",
+  "fingerprint": "aa3fc82f7a01afb504f4b4124738160f298bf40c4557e3d9cdd5ba6d39bffc10",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "46565389452",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46565389452",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10165",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10350",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10385",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10400",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10423",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10360",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10394",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10404",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10406",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10426"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261201031500_d83bcc256a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Workflow behavior changes commonly include both an `agents.d/` note and a `changelog.d/` entry.",
+  "timestamps": {
+    "created_at": "2026-12-01T03:15:00Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
