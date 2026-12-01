@@ -895,6 +895,11 @@
 			"stage": "Unblock judge reads an issue's own open ai/issue-<n> PRs, refuses a reissue while one is green, lease-waiting or unreadable, and closes the others when a reissue goes ahead (unblock_judge.yml, orchestrate_poll.yml, issue #10241); only false turns it off."
 		},
 		{
+			"name": "UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED",
+			"default": "true",
+			"stage": "Unblock judge routes a trusted PR's fix-up to any open same-repository head except the default branch, stable, promote-candidate, orchestrator/project-<n> and protected branches, parks the PR instead of filing an unroutable fix-up, and parks an item whose hold waits on a blocked, escalated fix-up (unblock_judge.yml, issue #10383)."
+		},
+		{
 			"name": "UNBLOCK_FIXUP_DELIVERED_CLOSE_ENABLED",
 			"default": "true",
 			"stage": "When a fix-up the judge filed merged into the default branch through its ai/issue-<f> pull request, and that pull request changed every file a standalone, pipeline-authored ai:workflow-heal issue lists under ## Affect..."

@@ -5339,6 +5339,69 @@ $(printf '  - %s\n' "${RB_REISSUE_FILES[@]}")"
       echo "::warning::Judge chose close_and_reissue but provided no new issue details."
     fi
 
+    # Issue #10381: close each standalone linked issue, but only after the
+    # replacement issue exists so the remaining work always has an open
+    # tracking issue. Wave issues (ai:orchestrator-managed /
+    # ai:orchestrator-tracking) stay open: the poller owns wave accounting and
+    # review-blocked successor adoption for them. Closed as "not planned" so
+    # closed_as_delivered (orchestrate_lib.py) never reads this as delivered.
+    # A failed close only warns; the poller's close_merged_issues_sweep
+    # (origin=reissued_ai_closed) is the backstop.
+    if [ "${RB_REISSUE_CREATED}" = "true" ]; then
+      # Keep only the last non-empty stdout line of `gh issue create` (the URL).
+      RB_REISSUE_NEW_URL_LAST="$(printf '%s\n' "${NEW_URL}" | sed '/^[[:space:]]*$/d' | tail -n 1 | tr -d '[:space:]')"
+      RB_REISSUE_NEW_NUM="${RB_REISSUE_NEW_URL_LAST##*/}"
+      if ! [[ "${RB_REISSUE_NEW_NUM}" =~ ^[0-9]+$ ]]; then
+        echo "RB_REISSUE_SOURCE_CLOSE pr=${PR_NUMBER} replacement=none outcome=skipped reason=replacement_number_invalid"
+      else
+        while IFS= read -r issue_number; do
+          [[ "${issue_number}" =~ ^[0-9]+$ ]] || continue
+          # §14 audit: the linked-issue GraphQL read and FIRST_ISSUE_LABELS_JSON
+          # were captured before the ai:closed swap above, and
+          # _resilient_phase_swap may stop on ai:merged, so one fresh REST read
+          # per linked issue is the only way to see the post-swap state.
+          # gh-loop-ok: one read per linked issue of the closed PR (usually one)
+          RB_SRC_JSON="$(gh_retry _safe_gh_jq "repos/${REPOSITORY}/issues/${issue_number}" 2>/dev/null </dev/null || true)"
+          RB_SRC_SKIP=""
+          if [ -z "${RB_SRC_JSON}" ] || ! printf '%s' "${RB_SRC_JSON}" | jq -e 'type == "object" and ((.state // null) | type == "string")' >/dev/null 2>&1; then
+            RB_SRC_SKIP="issue_unreadable"
+          else
+            RB_SRC_LABELS="$(printf '%s' "${RB_SRC_JSON}" | jq -c '[(.labels // [])[] | if type == "object" then (.name // "") else . end | select(type == "string")]' 2>/dev/null || echo '[]')"
+            if [ "$(printf '%s' "${RB_SRC_JSON}" | jq -r '.state | ascii_downcase' 2>/dev/null || echo "")" != "open" ]; then
+              RB_SRC_SKIP="already_closed"
+            elif ! printf '%s' "${RB_SRC_LABELS}" | jq -e 'index("ai:closed") != null' >/dev/null 2>&1; then
+              RB_SRC_SKIP="no_ai_closed"
+            elif printf '%s' "${RB_SRC_LABELS}" | jq -e 'index("ai:merged") != null' >/dev/null 2>&1; then
+              RB_SRC_SKIP="merged"
+            elif printf '%s' "${RB_SRC_LABELS}" | jq -e 'index("ai:orchestrator-managed") != null or index("ai:orchestrator-tracking") != null' >/dev/null 2>&1; then
+              RB_SRC_SKIP="wave_issue"
+            fi
+          fi
+          if [ -n "${RB_SRC_SKIP}" ]; then
+            echo "RB_REISSUE_SOURCE_CLOSE issue=${issue_number} pr=${PR_NUMBER} replacement=${RB_REISSUE_NEW_NUM} outcome=skipped reason=${RB_SRC_SKIP}"
+            continue
+          fi
+          # No auto-close keyword before any issue reference (unattended §21).
+          RB_SRC_COMMENT="The review-blocked judge rejected the approach in PR #${PR_NUMBER}. The remaining work continues in the replacement issue (Refs #${RB_REISSUE_NEW_NUM}). This issue keeps the \`ai:closed\` label and is now marked not planned."
+          # gh-loop-ok: write; one close per standalone linked issue
+          if gh_retry gh issue close "${issue_number}" --repo "${REPOSITORY}" --reason "not planned" --comment "${RB_SRC_COMMENT}" >/dev/null 2>&1 </dev/null; then
+            echo "RB_REISSUE_SOURCE_CLOSE issue=${issue_number} pr=${PR_NUMBER} replacement=${RB_REISSUE_NEW_NUM} outcome=closed reason=replacement_created"
+          else
+            echo "RB_REISSUE_SOURCE_CLOSE issue=${issue_number} pr=${PR_NUMBER} replacement=${RB_REISSUE_NEW_NUM} outcome=failed reason=close_failed"
+            if [ "${issue_number}" = "${FIRST_ISSUE}" ]; then
+              echo "::warning::Could not close issue #${issue_number} after its replacement #${RB_REISSUE_NEW_NUM} was created; the poller's close sweep will retry."
+            else
+              # The replacement body's "- Replaces:" line names only FIRST_ISSUE,
+              # so the poller's close sweep cannot match this issue.
+              echo "::warning::Could not close issue #${issue_number} after its replacement #${RB_REISSUE_NEW_NUM} was created; the replacement does not name it, so no sweep retries it and it needs a manual close."
+            fi
+          fi
+        done <<< "${ISSUE_NUMBERS}"
+      fi
+    else
+      echo "RB_REISSUE_SOURCE_CLOSE pr=${PR_NUMBER} replacement=none outcome=skipped reason=replacement_not_created"
+    fi
+
     echo "REISSUE_MODE requested_raw=${RB_REISSUE_MODE_RAW:-<empty>} effective=${RB_EFFECTIVE_REISSUE_MODE} feature_flag=${REISSUE_PRESERVE_BASELINE_ENABLED:-true}"
 
     echo "judge_handled=true" >> "$GITHUB_OUTPUT"
