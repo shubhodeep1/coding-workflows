@@ -1,0 +1,23 @@
+<!-- changelog: fixed -->
+- **A review run that lost its GitHub-hosted runner is re-run once by the poller, without waiting for the stall ladder (Refs #10458).**
+
+On 2026-12-01 an AI Review run in a consumer (run 46582705844) lost its hosted runner. GitHub failed the job about 44 minutes later with only the annotation `The hosted runner lost communication with the server. ...`. Nothing re-ran it until the 120-minute `ai:done` stall ladder fired, and the project's final validation was held for 89 minutes.
+
+Each poll tick now runs `scripts/ci_cancelled_rerun.py review-runner-lost` right after standalone stall recovery. That applies to the full poller and to the idle-tick sweep, in consumer repositories and in coding-workflows. It lists the `ai-review.yml` and `internal-review.yml` runs created in the last 6 hours and takes each PR's newest run: the single associated PR of a `pull_request` run, or the `[pr:<N>]` run-name of a dispatched run. When that run failed and every failed job carries only runner-loss annotations (or `The operation was canceled.`), it re-runs the failed jobs once and logs `REVIEW_RUNNER_LOST_RERUN ... outcome=rerun reason=runner_lost`. It skips the run when:
+- the PR has a newer review run;
+- the run, or a same-head `pull_request` review run, was already re-run (`run_attempt` > 1);
+- the PR is closed or a draft, or carries `[skip ai]`;
+- a `pull_request` run's head is no longer the PR's head.
+
+Any other failure annotation, or unreadable evidence, leaves the run to the stall ladder as before. There is no full re-run fallback.
+
+The CI classifier (`classify_runner_shutdown`, `shutdown_only_annotations`) and `scripts/workflow_failure_heal.py` `RUNNER_LOST_ANNOTATION_RE` now also accept `The hosted runner lost communication with the server` (and `The hosted runner: <name> lost ...`). The CI classifier also accepts the self-hosted `The self-hosted runner: <name> lost communication with the server` text. So a CI job lost this way is re-run by the sweep as `runner_shutdown`, and `classify-cancelled-run` (used by `scripts/ci_final_status.sh`) treats a cancelled job carrying that text like one carrying the shutdown text.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Extra API calls, nothing to do | 2 runs listings per poll tick (one per review wrapper; a missing wrapper answers 404) |
+| Extra API calls per candidate | 1 PR read, 1 jobs read, at most 10 annotation reads, 1 `rerun-failed-jobs` POST; at most 5 candidates per tick |
+| New repo variables | `REVIEW_RUNNER_LOST_RERUN_ENABLED` (default `true`; `false` turns the pass off with no API call) |
+| New jobs, workflows or permissions | none (the poll step's existing `GH_PAT` is used; `ci_cancelled_rerun.py` is now staged with the poller's support scripts) |
+
+What this means for operators: recovery still waits for GitHub's own lost-runner timeout and the next poll tick. A run whose runner is lost again on its re-run is not re-run a second time.

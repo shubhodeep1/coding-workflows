@@ -59,6 +59,20 @@ base's limit for that job is higher, when both limits parse). That costs two
 contents GETs, only on this path. The verdict is not an infra verdict: the
 sweep never re-runs it (the branch's old limit would apply again).
 Annotation and workflow file text are never logged.
+Runner-loss text (issue #10458): besides the runner-shutdown annotation,
+GitHub's "The hosted runner lost communication with the server" and
+"The self-hosted runner: <name> lost communication with the server"
+annotations count wherever the shutdown text does (runner_loss_message).
+`review-runner-lost --repo <o/r>` (issue #10458) is the poller's fast path for
+review runs (ai-review.yml / internal-review.yml) that lost their runner: one
+runs GET per wrapper (runs created in the last
+REVIEW_RUNNER_LOST_LOOKBACK_MINUTES, a 404 counts as no runs) and nothing
+else when no PR's newest review run failed; per candidate that passes the
+cheap guards, one PR GET, one attempt-1 jobs GET, at most
+MAX_FAILED_JOBS_CLASSIFIED annotation GETs and one rerun-failed-jobs POST, for
+at most MAX_FAILURE_CLASSIFICATIONS_PER_TICK candidates. It prints one
+REVIEW_RUNNER_LOST_RERUN line per decision; REVIEW_RUNNER_LOST_RERUN_ENABLED
+(default true) turns it off.
 """
 
 from __future__ import annotations
@@ -71,7 +85,7 @@ import re
 import subprocess
 import sys
 import time
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 
@@ -124,6 +138,17 @@ def _is_wedged_queued(run: object, now_epoch: int, guard: str) -> bool:
 # Runner-shutdown classification (issue #7109). The runner writes this text as
 # an `##[error]` line, which GitHub records as a failure annotation on the job.
 RUNNER_SHUTDOWN_PREFIX = "The runner has received a shutdown signal"
+# Lost-runner wording (issue #10458, consumer AI Review run 46582705844): a
+# GitHub-hosted job whose runner stopped answering is failed by GitHub with
+# only this annotation (the shutdown text, if any, stays in the log), and a
+# self-hosted one with the second form (the same wording as
+# scripts/workflow_failure_heal.py RUNNER_LOST_ANNOTATION_RE). Both count as
+# runner-loss text wherever RUNNER_SHUTDOWN_PREFIX does (runner_loss_message).
+RUNNER_LOST_HOSTED_PREFIX = "The hosted runner lost communication with the server"
+# GitHub also names the runner in the hosted form ("The hosted runner: <name>
+# lost communication ..."); accept that variant alongside the self-hosted one.
+RUNNER_LOST_SELF_HOSTED_PATTERN = re.compile(r"The self-hosted runner: .* lost communication with the server")
+RUNNER_LOST_HOSTED_NAMED_PATTERN = re.compile(r"The hosted runner: .* lost communication with the server")
 # Action-resolution classification (issues #8470 / #8471, run 41054179361):
 # a job that failed before any step ran because GitHub could not resolve an
 # action tag that resolved in the run's other jobs. Used with .fullmatch()
@@ -225,11 +250,20 @@ def abandoned_job_rerun_enabled(raw: str | None) -> bool:
 	return False
 
 
+def runner_loss_message(message: str) -> bool:
+	# Issue #10458: the runner-shutdown text, or GitHub's hosted or
+	# self-hosted "lost communication with the server" text.
+	text = message.strip()
+	return text.startswith(RUNNER_SHUTDOWN_PREFIX) or text.startswith(RUNNER_LOST_HOSTED_PREFIX) \
+		or bool(RUNNER_LOST_SELF_HOSTED_PATTERN.match(text)) or bool(RUNNER_LOST_HOSTED_NAMED_PATTERN.match(text))
+
+
 def shutdown_only_annotations(annotations: list[dict]) -> bool:
-	# Q2 "medium" rule (issue #9146): every failure annotation is the runner
-	# shutdown text or the exact cancel companion; none at all also counts.
-	# A timeout-minutes cancellation leaves its own annotation and fails this.
-	return all(item["message"].startswith(RUNNER_SHUTDOWN_PREFIX)
+	# Q2 "medium" rule (issue #9146): every failure annotation is runner-loss
+	# text (runner_loss_message, issue #10458) or the exact cancel companion;
+	# none at all also counts. A timeout-minutes cancellation leaves its own
+	# annotation and fails this.
+	return all(runner_loss_message(item["message"])
 		or item["message"].strip() == SHUTDOWN_COMPANION_MESSAGE for item in annotations)
 
 
@@ -615,8 +649,8 @@ def classify_runner_shutdown(repo: str, run_id: int, action_resolution_enabled: 
 			annotations = failure_annotations(repo, check_run_id)
 			if job["name"] == CI_AGGREGATE_JOB_NAME:
 				aggregate_annotations.append(annotations)
-			elif any(item["message"].startswith(RUNNER_SHUTDOWN_PREFIX) for item in annotations) \
-					and all(item["message"].startswith(RUNNER_SHUTDOWN_PREFIX)
+			elif any(runner_loss_message(item["message"]) for item in annotations) \
+					and all(runner_loss_message(item["message"])
 						or item["message"].strip() == SHUTDOWN_COMPANION_MESSAGE for item in annotations):
 				# Any other failure annotation (a failed step's exit code, a
 				# test error) means the job also failed for real.
@@ -1001,9 +1035,267 @@ def classify_cancelled_run_cli(argv: list[str]) -> int:
 	return 0
 
 
+# --- Review runs that lost their runner (issue #10458) ---------------------
+# The poller (scripts/orchestrate_poll_process.sh run_review_runner_lost_rerun)
+# calls `review-runner-lost` once per tick, in consumer and source
+# repositories alike, so unlike process() there is no SOURCE_REPO check.
+# A missing wrapper answers 404 and counts as no runs (consumers have no
+# internal-review.yml; coding-workflows has no ai-review.yml).
+REVIEW_RUNNER_LOST_WRAPPERS = ("ai-review.yml", "internal-review.yml")
+# The exact dispatch run-names of the two wrappers, as matched by
+# trusted_pr_named in scripts/orchestrate_poll_process.sh.
+REVIEW_RUNNER_LOST_RUN_TITLE = re.compile(r"(?:AI Review|Internal: AI Review & Autofix) \[pr:([1-9][0-9]*)\]\Z")
+REVIEW_RUNNER_LOST_LOOKBACK_MINUTES = 360
+REVIEW_RUNNER_LOST_REASON_PATTERN = re.compile(r"[a-z_]+\Z")
+
+
+def review_runner_lost_decision(pr: object, head: object, run: object, outcome: str, reason: str,
+		wrapper: str = "") -> None:
+	# Same field validation as decision(); `wrapper` is only ever a
+	# REVIEW_RUNNER_LOST_WRAPPERS constant.
+	pr_text = str(pr) if positive_number(pr) else "none"
+	head_text = head if isinstance(head, str) and SHA_PATTERN.fullmatch(head) else "none"
+	run_text = str(run) if positive_number(run) else "none"
+	reason_text = reason if REVIEW_RUNNER_LOST_REASON_PATTERN.fullmatch(reason) else "invalid"
+	suffix = f" wrapper={wrapper}" if wrapper in REVIEW_RUNNER_LOST_WRAPPERS else ""
+	print(f"REVIEW_RUNNER_LOST_RERUN pr={pr_text} head={head_text} run={run_text} "
+		f"outcome={outcome} reason={reason_text}{suffix}", flush=True)
+
+
+def list_review_runs(repo: str, wrapper: str, cutoff_iso: str) -> list[dict]:
+	"""One runs GET for ``wrapper`` (runs created at or after ``cutoff_iso``).
+
+	Returns [] on a 404 (the repository has no such wrapper). Raises
+	ValueError on any other failure or a malformed payload. GitHub lists runs
+	newest first, so a run visible on the page has every newer run of the
+	same workflow on the page too; the newest-run rule is applied locally by
+	(created_at, id).
+	"""
+	result = subprocess.run(
+		["gh", "api", "-X", "GET", f"repos/{repo}/actions/workflows/{wrapper}/runs",
+			"-f", f"created=>={cutoff_iso}", "-f", "per_page=100"],
+		capture_output=True, text=True, timeout=30, check=False,
+	)
+	if result.returncode != 0:
+		if "HTTP 404" in (result.stderr or ""):
+			return []
+		raise ValueError("listing_unavailable")
+	try:
+		payload = json.loads(result.stdout)
+	except ValueError as exc:
+		raise ValueError("invalid_listing") from exc
+	if not isinstance(payload, dict) or not isinstance(payload.get("workflow_runs"), list) \
+			or len(payload["workflow_runs"]) > 100:
+		raise ValueError("invalid_listing")
+	runs = payload["workflow_runs"]
+	for run in runs:
+		if not isinstance(run, dict) or not positive_number(run.get("id")) \
+				or not isinstance(run.get("status"), str) \
+				or not (run.get("conclusion") is None or isinstance(run.get("conclusion"), str)) \
+				or not isinstance(run.get("event"), str) \
+				or not isinstance(run.get("head_sha"), str) or not SHA_PATTERN.fullmatch(run["head_sha"]) \
+				or not isinstance(run.get("pull_requests"), list) \
+				or not (run.get("display_title") is None or isinstance(run.get("display_title"), str)) \
+				or not positive_number(run.get("run_attempt")) \
+				or not isinstance(run.get("created_at"), str):
+			raise ValueError("invalid_listing")
+		try:
+			created_at = datetime.fromisoformat(run["created_at"].replace("Z", "+00:00"))
+		except ValueError as exc:
+			raise ValueError("invalid_listing") from exc
+		if created_at.tzinfo is None:
+			raise ValueError("invalid_listing")
+	return runs
+
+
+def review_run_pr(run: dict) -> int | None:
+	"""The PR a review run belongs to, or None.
+
+	A `pull_request` run: its single associated PR (fork PRs list none and are
+	never candidates). A `workflow_dispatch` run: the number in its exact
+	`[pr:<N>]` run-name. Anything else (a scheduled sweep, say): None.
+	"""
+	if run.get("event") == "pull_request":
+		items = run.get("pull_requests")
+		if isinstance(items, list) and len(items) == 1 and isinstance(items[0], dict) \
+				and positive_number(items[0].get("number")):
+			return items[0]["number"]
+		return None
+	if run.get("event") == "workflow_dispatch":
+		match = REVIEW_RUNNER_LOST_RUN_TITLE.fullmatch(run.get("display_title") or "")
+		return int(match[1]) if match else None
+	return None
+
+
+def review_run_head(run: dict) -> str | None:
+	# The PR head a `pull_request` review run reviewed; None for a dispatched
+	# run (its head_sha is the default branch's commit).
+	if run.get("event") != "pull_request":
+		return None
+	items = run.get("pull_requests")
+	if isinstance(items, list) and len(items) == 1 and isinstance(items[0], dict) \
+			and isinstance(items[0].get("head"), dict) and isinstance(items[0]["head"].get("sha"), str) \
+			and SHA_PATTERN.fullmatch(items[0]["head"]["sha"]):
+		return items[0]["head"]["sha"]
+	return None
+
+
+def classify_review_runner_lost(repo: str, run_id: int) -> str:
+	"""Return "runner_lost", "genuine" or "unverified" for attempt 1 of a review run.
+
+	Fail closed: every failed job needs at least one runner-loss annotation
+	(runner_loss_message) and no failure annotation other than runner-loss
+	text or SHUTDOWN_COMPANION_MESSAGE. A failing step always adds its own
+	"Process completed with exit code N." annotation, so a real failure is
+	"genuine". One jobs GET plus at most MAX_FAILED_JOBS_CLASSIFIED
+	annotation GETs. Annotation text is never logged.
+	"""
+	try:
+		jobs = list_run_jobs(repo, run_id)
+		if any(job["conclusion"] not in BENIGN_JOB_CONCLUSIONS for job in jobs):
+			return "genuine"
+		failed = [job for job in jobs if job["conclusion"] == "failure"]
+		if not failed or len(failed) > MAX_FAILED_JOBS_CLASSIFIED:
+			return "unverified"
+		for job in failed:
+			check_run_id = int(CHECK_RUN_URL_PATTERN.search(job["check_run_url"])[1])
+			annotations = failure_annotations(repo, check_run_id)
+			if not any(runner_loss_message(item["message"]) for item in annotations) \
+					or not all(runner_loss_message(item["message"])
+						or item["message"].strip() == SHUTDOWN_COMPANION_MESSAGE for item in annotations):
+				return "genuine"
+		return "runner_lost"
+	except (ValueError, OSError, subprocess.TimeoutExpired):
+		return "unverified"
+
+
+def fetch_pr(repo: str, number: int) -> dict:
+	"""One PR GET; raises ValueError("pr_unavailable") on any error or bad shape."""
+	result = subprocess.run(
+		["gh", "api", "-X", "GET", f"repos/{repo}/pulls/{number}"],
+		capture_output=True, text=True, timeout=30, check=False,
+	)
+	if result.returncode != 0:
+		raise ValueError("pr_unavailable")
+	try:
+		payload = json.loads(result.stdout)
+	except ValueError as exc:
+		raise ValueError("pr_unavailable") from exc
+	if not isinstance(payload, dict) or payload.get("state") not in ("open", "closed") \
+			or type(payload.get("draft")) is not bool \
+			or not isinstance(payload.get("head"), dict) or not isinstance(payload["head"].get("sha"), str) \
+			or not SHA_PATTERN.fullmatch(payload["head"]["sha"]) \
+			or not isinstance(payload.get("title"), str) \
+			or not (payload.get("body") is None or isinstance(payload.get("body"), str)):
+		raise ValueError("pr_unavailable")
+	return payload
+
+
+def _review_run_order(run: dict) -> tuple[float, int]:
+	return (datetime.fromisoformat(run["created_at"].replace("Z", "+00:00")).timestamp(), run["id"])
+
+
+def review_runner_lost_process(repo: str, enabled: bool, dry_run: bool, now: datetime | None = None) -> None:
+	"""Re-run the failed jobs of a PR's newest review run once when it lost its runner."""
+	if not enabled:
+		review_runner_lost_decision(None, None, None, "skipped", "disabled")
+		return
+	cutoff = (now or datetime.now(timezone.utc)) - timedelta(minutes=REVIEW_RUNNER_LOST_LOOKBACK_MINUTES)
+	cutoff_iso = cutoff.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+	runs: list[dict] = []
+	for wrapper in REVIEW_RUNNER_LOST_WRAPPERS:
+		try:
+			runs.extend(list_review_runs(repo, wrapper, cutoff_iso))
+		except (ValueError, OSError, subprocess.TimeoutExpired):
+			review_runner_lost_decision(None, None, None, "skipped", "listing_unavailable", wrapper=wrapper)
+	newest: dict[int, dict] = {}
+	by_pr: dict[int, list[dict]] = {}
+	for run in runs:
+		number = review_run_pr(run)
+		if number is None:
+			continue
+		by_pr.setdefault(number, []).append(run)
+		if number not in newest or _review_run_order(run) > _review_run_order(newest[number]):
+			newest[number] = run
+	candidates = sorted((run for number_runs in by_pr.values() for run in number_runs
+		if run["status"] == "completed" and run.get("conclusion") == "failure"),
+		key=_review_run_order, reverse=True)
+	if not candidates:
+		review_runner_lost_decision(None, None, None, "none", "no_failed_review_run")
+		return
+	classified = 0
+	for run in candidates:
+		number = review_run_pr(run)
+		head = review_run_head(run)
+		run_id = run["id"]
+		if newest[number] is not run:
+			review_runner_lost_decision(number, head, run_id, "skipped", "newer_review_run")
+			continue
+		# Once per run (its own attempt) and once per head: a visible
+		# pull_request review run of this PR on the same head that was
+		# already re-run blocks another POST.
+		if run["run_attempt"] > 1 or (head is not None and any(
+				other["run_attempt"] > 1 and review_run_head(other) == head for other in by_pr[number])):
+			review_runner_lost_decision(number, head, run_id, "skipped", "already_retried")
+			continue
+		if classified >= MAX_FAILURE_CLASSIFICATIONS_PER_TICK:
+			review_runner_lost_decision(number, head, run_id, "skipped", "tick_cap")
+			continue
+		classified += 1
+		try:
+			pr_payload = fetch_pr(repo, number)
+		except (ValueError, OSError, subprocess.TimeoutExpired):
+			review_runner_lost_decision(number, head, run_id, "skipped", "pr_unavailable")
+			continue
+		pr_head = pr_payload["head"]["sha"]
+		if pr_payload["state"] != "open":
+			review_runner_lost_decision(number, pr_head, run_id, "skipped", "pr_closed")
+		elif pr_payload["draft"]:
+			review_runner_lost_decision(number, pr_head, run_id, "skipped", "draft")
+		elif "[skip ai]" in pr_payload["title"] or skip_ai_body(pr_payload.get("body") or ""):
+			review_runner_lost_decision(number, pr_head, run_id, "skipped", "skip_ai")
+		elif run["event"] == "pull_request" and head != pr_head:
+			# A dispatched run checks out the PR head at run time, so only a
+			# pull_request run is bound to a head (a push makes a newer run).
+			review_runner_lost_decision(number, head, run_id, "skipped", "head_moved")
+		elif dry_run:
+			review_runner_lost_decision(number, pr_head, run_id, "skipped", "dry_run")
+		else:
+			verdict = classify_review_runner_lost(repo, run_id)
+			if verdict == "genuine":
+				review_runner_lost_decision(number, pr_head, run_id, "skipped", "not_runner_lost")
+			elif verdict != "runner_lost":
+				review_runner_lost_decision(number, pr_head, run_id, "skipped", "unverified")
+			elif rerun_failed_jobs(repo, run_id):
+				review_runner_lost_decision(number, pr_head, run_id, "rerun", "runner_lost")
+			else:
+				review_runner_lost_decision(number, pr_head, run_id, "skipped", "rerun_refused")
+
+
+def review_runner_lost_cli(argv: list[str]) -> int:
+	"""`review-runner-lost --repo <o/r>`; always returns 0.
+
+	REVIEW_RUNNER_LOST_RERUN_ENABLED (default `true`; only `true`, any case,
+	keeps it on) and DRY_RUN (default `false`) come from the environment.
+	"""
+	if len(argv) != 2 or argv[0] != "--repo" or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", argv[1]) \
+			or ".." in argv[1]:
+		review_runner_lost_decision(None, None, None, "skipped", "invalid_args")
+		return 0
+	enabled = os.environ.get("REVIEW_RUNNER_LOST_RERUN_ENABLED", "true").strip().lower() == "true"
+	dry_run = os.environ.get("DRY_RUN", "false").strip().lower() == "true"
+	try:
+		review_runner_lost_process(argv[1], enabled, dry_run)
+	except Exception:  # noqa: BLE001 - fail open toward no re-run; the stall ladder still recovers
+		review_runner_lost_decision(None, None, None, "skipped", "error")
+	return 0
+
+
 def main() -> None:
 	if sys.argv[1:2] == ["classify-run"]:
 		raise SystemExit(classify_run_cli(sys.argv[2:]))
+	if sys.argv[1:2] == ["review-runner-lost"]:
+		raise SystemExit(review_runner_lost_cli(sys.argv[2:]))
 	if sys.argv[1:2] == ["classify-cancelled-run"]:
 		raise SystemExit(classify_cancelled_run_cli(sys.argv[2:]))
 	path = os.environ.get("CI_CANCELLED_PR_SNAPSHOT", "")

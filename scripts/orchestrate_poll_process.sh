@@ -30926,6 +30926,56 @@ _security_audit_tracker_stall_guard() {
   return 0
 }
 
+# ---------------------------------------------------------------
+# Review runs that lost their runner (issue #10458)
+# ---------------------------------------------------------------
+# A review run (ai-review.yml / internal-review.yml) whose GitHub-hosted
+# runner was lost fails with only GitHub's "lost communication with the
+# server" annotation, and before this pass nothing re-ran it until the
+# 120-minute ai:done stall ladder fired. Once per poller process, after
+# standalone stall recovery (so a review that retrigger_review just started
+# shows up as the PR's newer run), scripts/ci_cancelled_rerun.py
+# review-runner-lost re-runs the failed jobs of a PR's newest review run once
+# when every failed job carries only runner-loss annotations. It prints one
+# REVIEW_RUNNER_LOST_RERUN line per decision.
+#
+# §14 audit: the existing data is not enough. The shared
+# _load_actions_runs_cached blob keeps only 20 completed runs repo-wide
+# (status=completed&per_page=20), so a failed review run is usually gone from
+# it; _pr_named_review_runs reads only workflow_dispatch runs; and the
+# head-branch `gh run list` lookups are per PR. The helper instead makes one
+# runs GET per review wrapper per tick (runs created in the last 6 hours; a
+# 404 for a wrapper the repository lacks counts as empty) and no per-item call
+# when no PR's newest review run failed. Per candidate (at most 5 per tick):
+# one PR GET, one jobs GET, at most 10 annotation GETs and one
+# rerun-failed-jobs POST.
+#
+# Fail-open: a missing helper, an error or a timeout logs a skipped line and
+# returns 0, so the tick goes on and the stall ladder still recovers.
+# REVIEW_RUNNER_LOST_RERUN_ENABLED=false turns it off with no API call.
+_REVIEW_RUNNER_LOST_RERUN_DONE="false"
+run_review_runner_lost_rerun() {
+  if [ "${_REVIEW_RUNNER_LOST_RERUN_DONE}" = "true" ]; then
+    return 0
+  fi
+  _REVIEW_RUNNER_LOST_RERUN_DONE="true"
+  if ! _is_truthy "${REVIEW_RUNNER_LOST_RERUN_ENABLED:-true}"; then
+    echo "REVIEW_RUNNER_LOST_RERUN pr=none head=none run=none outcome=skipped reason=disabled"
+    return 0
+  fi
+  if [ ! -f scripts/ci_cancelled_rerun.py ]; then
+    echo "REVIEW_RUNNER_LOST_RERUN pr=none head=none run=none outcome=skipped reason=helper_missing"
+    return 0
+  fi
+  local _rrl_rc=0
+  REVIEW_RUNNER_LOST_RERUN_ENABLED="true" PYTHONDONTWRITEBYTECODE=1 \
+    timeout 300 python3 scripts/ci_cancelled_rerun.py review-runner-lost --repo "${GITHUB_REPOSITORY}" || _rrl_rc=$?
+  if [ "${_rrl_rc}" -ne 0 ]; then
+    echo "REVIEW_RUNNER_LOST_RERUN pr=none head=none run=none outcome=skipped reason=error rc=${_rrl_rc}"
+  fi
+  return 0
+}
+
 run_standalone_stall_recovery() {
   if [ "${ENABLE_STANDALONE_STALL_RECOVERY}" != "true" ]; then
     echo "Standalone stall recovery disabled by ENABLE_STANDALONE_STALL_RECOVERY=${ENABLE_STANDALONE_STALL_RECOVERY}."
@@ -34636,6 +34686,8 @@ fi
 if _is_truthy "${STANDALONE_RECOVERY_SWEEP_ONLY:-false}"; then
   prime_phase_concurrency_snapshot ".github/ai/concurrency_caps.yml"
   run_standalone_stall_recovery
+  # Issue #10458: after recovery, re-run review runs that lost their runner.
+  run_review_runner_lost_rerun || true
   # Issue #9481: gate stuck ai:check-triage issues (any phase) on idle ticks
   # too; this step forwards the full poller's env, so the kill switches apply.
   close_merged_issues_sweep triage_only || echo "CLOSE_MERGED_SWEEP outcome=skip reason=error mode=triage_only rc=$?"
@@ -41852,6 +41904,8 @@ _orch_poll_cycle_project_flush || true
 if [ "${STANDALONE_PR_SWEEP_ONLY_ACTIVE}" != "true" ]; then
   run_standalone_stall_recovery
   run_persist_postmerge_verify || echo "PERSIST postmerge outcome=error reason=rc_$?"
+  # Issue #10458: after recovery, re-run review runs that lost their runner.
+  run_review_runner_lost_rerun || true
 
   release_staged_support_needs_human_latches
   release_head_bound_needs_human_latches || echo "NEEDS_HUMAN_HEAD_LATCH outcome=skip reason=error rc=$?"
