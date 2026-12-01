@@ -2449,6 +2449,9 @@ jobs:
         # the questions comment triggers, answers with the Claude
         # clarify-respond worker and falls back to these RECOMMENDED picks
         # itself (issue #6262 follow-up).
+        # An issue labelled ai:alert-triage never delegates and never pages
+        # (Q10, docs/plans/alert-triage-auto-heal-plan.md): it takes these
+        # RECOMMENDED picks with the poster's Telegram alerts silenced.
         id: standalone_auto_decide
         if: steps.refctx.outputs.label_missing_hold != 'true' && (env.CLAUDE_CAPACITY_WAIT != 'true' && (steps.post_questions.outcome == 'success' && steps.clarify_route.outputs.is_orchestrator_managed != 'true' && steps.clarify_route.outputs.is_forced_reclarify != 'true'))
         continue-on-error: true
@@ -2476,7 +2479,17 @@ jobs:
             echo "STANDALONE_AUTO_DECIDE issue=${ISSUE_NUMBER} outcome=skip reason=no_question_comment_id"
             exit 0
           fi
-          if [ "${STANDALONE_CLARIFY_RESPOND_ENABLED}" != "false" ]; then
+          # Q10: exact label name from the issue read above (no API call); a
+          # missing or unreadable file counts as unlabelled (today's behaviour).
+          AUTO_DECIDE_ALERT_TRIAGE=false
+          if [ -n "${ISSUE_META_FILE:-}" ] && jq -e '[(.labels // [])[]?.name] | index("ai:alert-triage") != null' "${ISSUE_META_FILE}" >/dev/null 2>&1; then
+            AUTO_DECIDE_ALERT_TRIAGE=true
+          fi
+          AUTO_DECIDE_POSTER_ALERT_LEVEL="${ALERT_MSG_LEVEL}"
+          if [ "${AUTO_DECIDE_ALERT_TRIAGE}" = "true" ]; then
+            AUTO_DECIDE_POSTER_ALERT_LEVEL="SILENT"
+            echo "STANDALONE_AUTO_DECIDE issue=${ISSUE_NUMBER} outcome=recommended_only reason=alert_triage_recommended_only"
+          elif [ "${STANDALONE_CLARIFY_RESPOND_ENABLED}" != "false" ]; then
             echo "STANDALONE_AUTO_DECIDE issue=${ISSUE_NUMBER} outcome=skip reason=delegated_to_clarify_respond"
             echo "delegated=true" >> "$GITHUB_OUTPUT"
             exit 0
@@ -2509,6 +2522,7 @@ jobs:
             CLARIFICATION_COMMENT_ID="${AUTO_DECIDE_CLARIFICATION_COMMENT_ID}" \
             THREAD_HISTORY_FILE="${AUTO_DECIDE_THREAD_HISTORY_FILE}" \
             ISSUE_TITLE="${ISSUE_TITLE:-}" \
+            ALERT_MSG_LEVEL="${AUTO_DECIDE_POSTER_ALERT_LEVEL}" \
             env ${SUPPORT_SCRIPTS_DIR:+"GIT_DIR=${GITHUB_WORKSPACE}/.git"} bash "${SUPPORT_SCRIPTS_DIR:-scripts}/orchestrate_parse_and_post_answer.sh" 2>&1 | tee "${AUTO_DECIDE_POST_LOG}"; then
             echo "STANDALONE_AUTO_DECIDE issue=${ISSUE_NUMBER} outcome=failed reason=answer_poster_failed"
             exit 0
@@ -2655,6 +2669,14 @@ jobs:
           # (CRITICAL).
           if [ "${CLARIFY_AUTO_DECIDE_DELEGATED}" = "true" ]; then
             echo "AI_PHASE_GATE_V1 phase=clarify gate=tg_alert reason=delegated_to_clarify_respond outcome=skip issue=${ISSUE_NUMBER}"
+            exit 0
+          fi
+          # Q10 (docs/plans/alert-triage-auto-heal-plan.md): an ai:alert-triage
+          # issue never pages, even with no RECOMMENDED option; the triage
+          # job's 24-hour stuck-issue escalation is the backstop. A human
+          # /reclarify still pages.
+          if [ "${{ steps.clarify_route.outputs.is_forced_reclarify }}" != "true" ] && [ -n "${ISSUE_META_FILE:-}" ] && jq -e '[(.labels // [])[]?.name] | index("ai:alert-triage") != null' "${ISSUE_META_FILE}" >/dev/null 2>&1; then
+            echo "AI_PHASE_GATE_V1 phase=clarify gate=tg_alert reason=alert_triage_recommended_only outcome=skip issue=${ISSUE_NUMBER}"
             exit 0
           fi
 
