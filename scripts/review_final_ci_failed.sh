@@ -87,6 +87,24 @@
 # stale-marker POST falls back to the hand-back.
 # `outcome=stale_workflow_sync_deferred reason=stale_workflow_timeout` is the
 # new outcome of the Logs: line above.
+# Budget timeout (issue #10440): when every job `lint` names was cut off at
+# its time limit (no failed step), the head and base ci.yml agree on that
+# job's limit, and an open `ai:ci-budget` issue (Bot or OWNER/MEMBER/
+# COLLABORATOR) carries `<!-- ai:ci-budget:v1 kind=job_duration
+# subject=<job base name> -->` for each, classify-run answers
+# `budget_timeout`. That is handled like the infra verdicts above
+# (outcome=infra_rerun_deferred reason=budget_timeout, no marker, no review
+# dispatch, the sweep re-runs the failed jobs once; a second timeout on
+# attempt 2 is handed back). The stale-workflow verdict still wins. Needs
+# the infra deferral on and CI_BUDGET_TIMEOUT_RERUN_ENABLED (unset, empty or
+# `true` = on; `false` = off; anything else = off with a warning in the
+# classifier), and a valid base ref; classify-run then also gets the
+# --stale-workflow-* values even when the stale deferral is off (a stale
+# answer is then ignored and the head handed back). The classifier's
+# `CI_BUDGET_TIMEOUT_RERUN verdict=budget_timeout run=<id> jobs=<names>
+# issues=<numbers> source=classify_run` line is forwarded to stderr when it
+# matches its fixed shape. Extra API budget: one open-issues GET, only when
+# every failure is a time-limit cut-off.
 
 set -uo pipefail
 # Signed job-token comments (run-volume plan item 15): route this script's
@@ -127,6 +145,8 @@ review_final_ci_failed_infra_verdict()
 {
 	local final_ci_stale_base="${1:-}" final_ci_stale_head_ref="${2:-}" final_ci_stale_head_repo="${3:-}"
 	local final_ci_infra_switch final_ci_infra_verdict final_ci_infra_ok=true final_ci_stale_ok=false
+	local final_ci_budget_ok=false final_ci_budget_switch final_ci_classify_output final_ci_budget_line
+	local final_ci_budget_env=false
 	local final_ci_stale_sweep_switch final_ci_stale_sweep_max
 	local -a final_ci_stale_args=()
 	final_ci_infra_switch="$(printf '%s' "${FINAL_CI_FAILED_INFRA_RERUN_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')"
@@ -160,6 +180,15 @@ review_final_ci_failed_infra_verdict()
 				;;
 		esac
 	fi
+	# Budget-timeout deferral (issue #10440): an infra verdict, so it needs
+	# the infra deferral on, plus its own switch and a usable base ref.
+	final_ci_budget_switch="$(printf '%s' "${CI_BUDGET_TIMEOUT_RERUN_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')"
+	if [ "${final_ci_infra_ok}" = "true" ] && [[ "${final_ci_stale_base}" =~ ^[A-Za-z0-9._/-]+$ ]] \
+		&& [[ "${final_ci_stale_base}" != *..* ]] && [[ "${final_ci_stale_base}" != -* ]] \
+		&& { [ -z "${final_ci_budget_switch}" ] || [ "${final_ci_budget_switch}" = "true" ]; }; then
+		final_ci_budget_ok=true
+		final_ci_budget_env="${CI_BUDGET_TIMEOUT_RERUN_ENABLED:-true}"
+	fi
 	# Both deferrals exist only in the sweep's source repository, and only
 	# for attempt 1 of the run.
 	if [ "${REPOSITORY}" != "shubhodeep1/coding-workflows" ] \
@@ -168,13 +197,25 @@ review_final_ci_failed_infra_verdict()
 		|| { [ "${final_ci_infra_ok}" != "true" ] && [ "${final_ci_stale_ok}" != "true" ]; }; then
 		return 0
 	fi
-	if [ "${final_ci_stale_ok}" = "true" ]; then
+	if [ "${final_ci_stale_ok}" = "true" ] || [ "${final_ci_budget_ok}" = "true" ]; then
 		final_ci_stale_args=(--stale-workflow-head "${PR_HEAD_SHA}" --stale-workflow-base "${final_ci_stale_base}")
 	fi
-	final_ci_infra_verdict="$(PYTHONDONTWRITEBYTECODE=1 timeout 120 python3 "${REVIEW_FINAL_CI_FAILED_SCRIPT_DIR}/ci_cancelled_rerun.py" classify-run \
+	# The classifier's budget class runs only when this deferral could use it
+	# (no issues read, no budget line on a hand-back).
+	final_ci_classify_output="$(CI_BUDGET_TIMEOUT_RERUN_ENABLED="${final_ci_budget_env}" PYTHONDONTWRITEBYTECODE=1 timeout 120 python3 "${REVIEW_FINAL_CI_FAILED_SCRIPT_DIR}/ci_cancelled_rerun.py" classify-run \
 		--repo "${REPOSITORY}" --run-id "${FINAL_CI_FAILED_RUN_ID}" --ignore-job final-ci-failed \
-		${final_ci_stale_args[@]+"${final_ci_stale_args[@]}"} 2>/dev/null | tail -n 1)"
+		${final_ci_stale_args[@]+"${final_ci_stale_args[@]}"} 2>/dev/null)"
+	final_ci_infra_verdict="$(printf '%s\n' "${final_ci_classify_output}" | tail -n 1)"
+	# Forward only the fixed-shape budget line (no workflow commands).
+	while IFS= read -r final_ci_budget_line; do
+		if [ "${final_ci_budget_ok}" = "true" ] && [[ "${final_ci_budget_line}" =~ ^CI_BUDGET_TIMEOUT_RERUN\ verdict=budget_timeout\ run=[0-9]+\ jobs=[A-Za-z0-9_.,-]+\ issues=[0-9,]+\ source=classify_run$ ]]; then
+			printf '%s\n' "${final_ci_budget_line}" >&2
+		fi
+	done <<<"${final_ci_classify_output}"
 	case "${final_ci_infra_verdict}" in
+		budget_timeout)
+			[ "${final_ci_budget_ok}" = "true" ] && printf '%s' "${final_ci_infra_verdict}"
+			;;
 		shutdown|action_resolution|checkout_fetch|abandoned)
 			[ "${final_ci_infra_ok}" = "true" ] && printf '%s' "${final_ci_infra_verdict}"
 			;;
@@ -295,6 +336,11 @@ review_final_ci_failed_main()
 		fi
 		echo "::warning::Could not post the stale-workflow marker on PR #${PR_NUMBER}; sending it back to review instead."
 		final_ci_infra_reason=""
+	fi
+	if [ "${final_ci_infra_reason}" = "budget_timeout" ]; then
+		echo "::notice::The final CI run for PR #${PR_NUMBER} failed only because jobs covered by an open ai:ci-budget issue hit their time limit; the review sweep re-runs its failed jobs once instead of sending the PR back to review."
+		review_final_ci_failed_log infra_rerun_deferred "reason=budget_timeout"
+		return 0
 	fi
 	if [ -n "${final_ci_infra_reason}" ]; then
 		echo "::notice::The final CI run for PR #${PR_NUMBER} failed for an infrastructure reason (${final_ci_infra_reason}); the review sweep re-runs its failed jobs once instead of sending the PR back to review."

@@ -691,7 +691,7 @@ def test_main_reads_action_resolution_flag(tmp_path, monkeypatch):
 		with mock.patch.object(HELPER, "process") as processed, contextlib.redirect_stderr(io.StringIO()):
 			HELPER.main()
 		assert processed.call_args.kwargs == {"action_resolution_enabled": expected, "checkout_fetch_enabled": True,
-			"abandoned_job_enabled": True}
+			"abandoned_job_enabled": True, "budget_timeout_enabled": True}
 
 
 @pytest.mark.parametrize("steps", [
@@ -907,7 +907,7 @@ def test_main_reads_checkout_fetch_flag(tmp_path, monkeypatch):
 		with mock.patch.object(HELPER, "process") as processed, contextlib.redirect_stderr(io.StringIO()):
 			HELPER.main()
 		assert processed.call_args.kwargs == {"action_resolution_enabled": True, "checkout_fetch_enabled": expected,
-			"abandoned_job_enabled": True}
+			"abandoned_job_enabled": True, "budget_timeout_enabled": True}
 
 
 def test_workflow_forwards_checkout_fetch_flag():
@@ -1060,7 +1060,7 @@ def test_main_reads_abandoned_job_flag(tmp_path, monkeypatch):
 		with mock.patch.object(HELPER, "process") as processed, contextlib.redirect_stderr(io.StringIO()):
 			HELPER.main()
 		assert processed.call_args.kwargs == {"action_resolution_enabled": True, "checkout_fetch_enabled": True,
-			"abandoned_job_enabled": expected}
+			"abandoned_job_enabled": expected, "budget_timeout_enabled": True}
 
 
 def test_process_forwards_abandoned_job_flag():
@@ -1617,3 +1617,318 @@ def test_classify_run_cli_rejects_bad_stale_workflow_arguments(extra):
 		HELPER.classify_run_cli(["--repo", "o/r", "--run-id", "7"] + extra)
 	assert output.getvalue() == "unverified\n"
 	classifier.assert_not_called()
+
+
+# --- Budget timeout (issue #10440) ------------------------------------------
+
+BUDGET_TIMEOUT = "The job has exceeded the maximum execution time of 20m0s"
+BUDGET_BLOB, BUDGET_OTHER_BLOB = "3" * 40, "4" * 40
+BUDGET_CI = ("jobs:\n  tests-system-python:\n    strategy:\n      fail-fast: false\n    runs-on: ubuntu-latest\n"
+	"    timeout-minutes: 20\n    steps:\n      - run: x\n  lint:\n    timeout-minutes: 5\n")
+BUDGET_RUN_ID = 46509172239
+
+
+def budget_jobs(step_conclusion="cancelled"):
+	# Modelled on run 46509172239 (PR #10404): tests-system-python (0) cut off
+	# at its 20-minute limit with no failed step, `lint` failed only at its
+	# require step, every other job green.
+	system = dict(job("tests-system-python (0)", 1, "cancelled"), steps=[
+		step("Set up job", "success"), step("Checkout repository", "success"),
+		step("Run system-python tests", step_conclusion), step("Complete job", "success"),
+	])
+	lint = dict(job("lint", 9), steps=[
+		step("Set up job", "success"), step("Require every CI job to succeed", "failure"),
+		step("Complete job", "success"),
+	])
+	return [job("static-checks", 2, "success"), system, job("tests-system-python (1)", 3, "success"), lint]
+
+
+def budget_annotations():
+	return {
+		1: [annotation(BUDGET_TIMEOUT), annotation(CANCELED)],
+		9: [annotation("CI jobs that did not succeed: tests-system-python"),
+			annotation("Process completed with exit code 1.")],
+	}
+
+
+def budget_issue(number=10413, subject="tests-system-python", association="OWNER", user_type="User",
+		kind="job_duration", **extra):
+	return {"number": number, "state": "open", "user": {"type": user_type}, "author_association": association,
+		"body": f"`{subject}` is close to its limit.\n\n<!-- ai:ci-budget:v1 kind={kind} subject={subject} -->",
+		**extra}
+
+
+class BudgetGh:
+	"""Fake `gh api` covering every read and write of this path."""
+
+	def __init__(self, jobs=None, annotations=None, issues=None, files=None, completed=None, prs=None):
+		import base64
+		self.b64 = base64.b64encode
+		self.jobs = budget_jobs() if jobs is None else jobs
+		self.annotations = budget_annotations() if annotations is None else annotations
+		self.issues = [budget_issue()] if issues is None else issues
+		self.files = {SHA: (BUDGET_BLOB, BUDGET_CI), OLD_SHA: (BUDGET_BLOB, BUDGET_CI),
+			"main": (BUDGET_BLOB, BUDGET_CI)} if files is None else files
+		self.completed = completed or []
+		self.prs = prs or []
+		self.calls = []
+
+	def __call__(self, argv, **_kwargs):
+		self.calls.append(list(argv))
+		endpoint = next(arg for arg in argv if arg.startswith("repos/"))
+		repo = HELPER.SOURCE_REPO
+
+		def ok(payload):
+			return mock.Mock(returncode=0, stdout=json.dumps(payload))
+		if endpoint.endswith("/rerun-failed-jobs"):
+			return mock.Mock(returncode=0, stdout="HTTP/2.0 201 Created\n\n{}")
+		if "/attempts/" in endpoint:
+			return ok({"total_count": len(self.jobs), "jobs": self.jobs})
+		if "/check-runs/" in endpoint:
+			return ok(self.annotations.get(int(endpoint.split("/")[-2]) - 1000, []))
+		if "/contents/" in endpoint:
+			value = self.files[endpoint.split("?ref=", 1)[1]]
+			if isinstance(value, Exception):
+				return mock.Mock(returncode=1, stdout="")
+			return ok({"sha": value[0], "encoding": "base64", "content": self.b64(value[1].encode()).decode()})
+		if endpoint == f"repos/{repo}/issues":
+			if isinstance(self.issues, Exception):
+				return mock.Mock(returncode=1, stdout="")
+			return ok(self.issues)
+		if endpoint == f"repos/{repo}/actions/workflows/ci.yml/runs":
+			status = next(arg.split("=", 1)[1] for arg in argv if arg.startswith("status="))
+			runs = self.completed if status == "completed" else []
+			return ok({"total_count": len(runs), "workflow_runs": runs})
+		if endpoint.startswith(f"repos/{repo}/pulls"):
+			return ok([self.prs])
+		raise AssertionError(f"unexpected gh call {endpoint}")
+
+	def count(self, marker):
+		return sum(1 for argv in self.calls if any(marker in arg for arg in argv))
+
+	def order(self):
+		return [("issues" if arg.endswith("/issues") else "contents") for argv in self.calls for arg in argv
+			if arg.startswith("repos/") and (arg.endswith("/issues") or "/contents/" in arg)]
+
+
+def classify_budget(gh=None, stale=True, enabled=True, cache=None, base="main"):
+	gh = gh or BudgetGh()
+	details = {}
+	with mock.patch.object(HELPER.subprocess, "run", side_effect=gh):
+		verdict = HELPER.classify_runner_shutdown(HELPER.SOURCE_REPO, BUDGET_RUN_ID, stale_workflow_head=SHA,
+			stale_workflow_base=base, stale_workflow_check=stale, budget_timeout_enabled=enabled,
+			budget_issue_cache=cache, details=details)
+	return verdict, gh, details
+
+
+def test_budget_timeout_is_an_infra_verdict():
+	assert "budget_timeout" in HELPER.INFRA_VERDICTS
+	assert "stale_workflow_timeout" not in HELPER.INFRA_VERDICTS
+
+
+@pytest.mark.parametrize("stale,order", [(True, ["contents", "contents", "issues"]),
+	(False, ["issues", "contents", "contents"])])
+def test_budget_timeout_with_a_matching_open_budget_issue(stale, order):
+	verdict, gh, details = classify_budget(stale=stale)
+	assert verdict == "budget_timeout"
+	assert gh.count("/issues") == 1
+	# In-run: the stale read comes first; sweep: the pair only after a match.
+	assert gh.order() == order
+	assert details == {"budget_jobs": ["tests-system-python"], "budget_issues": [10413]}
+
+
+@pytest.mark.parametrize("issues", [
+	[], [budget_issue(state="closed")], [budget_issue(subject="tests-hooks-and-orchestrator")],
+	[budget_issue(subject="tests-system")], [budget_issue(association="NONE")],
+	[budget_issue(association="CONTRIBUTOR")], [budget_issue(pull_request={"url": "x"})],
+	[budget_issue(kind="gate_duration")], ValueError("unreadable"), {"not": "a list"},
+])
+def test_budget_timeout_fails_closed_without_a_matching_trusted_open_issue(issues):
+	for stale in (True, False):
+		verdict, gh, details = classify_budget(BudgetGh(issues=issues), stale=stale)
+		assert verdict == "genuine"
+		assert details == {}
+		if not stale:
+			assert gh.count("/contents/") == 0
+
+
+def test_budget_timeout_bot_author_counts():
+	verdict, _, _ = classify_budget(BudgetGh(issues=[budget_issue(association="NONE", user_type="Bot")]))
+	assert verdict == "budget_timeout"
+
+
+def test_budget_timeout_failed_step_or_other_red_job_is_genuine():
+	verdict, gh, _ = classify_budget(BudgetGh(jobs=budget_jobs(step_conclusion="failure")))
+	assert verdict == "genuine"
+	assert gh.count("/issues") == 0
+	jobs = budget_jobs() + [job("tests-hooks-and-orchestrator", 4)]
+	annotations = {**budget_annotations(), 4: [annotation("AssertionError: boom")]}
+	verdict, gh, _ = classify_budget(BudgetGh(jobs=jobs, annotations=annotations))
+	assert verdict == "genuine"
+	assert gh.count("/issues") == 0
+
+
+def test_budget_timeout_stale_workflow_still_wins():
+	files = {SHA: (BUDGET_BLOB, BUDGET_CI),
+		"main": (BUDGET_OTHER_BLOB, BUDGET_CI.replace("timeout-minutes: 20", "timeout-minutes: 30"))}
+	verdict, gh, _ = classify_budget(BudgetGh(files=files))
+	assert verdict == "stale_workflow_timeout"
+	assert gh.count("/issues") == 0
+
+
+@pytest.mark.parametrize("stale", [True, False])
+def test_budget_timeout_limits_that_differ_or_do_not_parse_are_genuine(stale):
+	raised = {SHA: (BUDGET_BLOB, BUDGET_CI.replace("timeout-minutes: 20", "timeout-minutes: 30")),
+		"main": (BUDGET_OTHER_BLOB, BUDGET_CI)}
+	unparsed = {SHA: (BUDGET_BLOB, BUDGET_CI), "main": (BUDGET_OTHER_BLOB, "jobs:\n  other:\n    timeout-minutes: 5\n")}
+	for files in (raised, unparsed):
+		verdict, _, _ = classify_budget(BudgetGh(files=files), stale=stale)
+		assert verdict == ("stale_workflow_timeout" if stale and files is unparsed else "genuine")
+
+
+def test_budget_timeout_unreadable_workflow_in_the_sweep_is_genuine():
+	files = {SHA: (BUDGET_BLOB, BUDGET_CI), "main": ValueError("x")}
+	verdict, _, _ = classify_budget(BudgetGh(files=files), stale=False)
+	assert verdict == "genuine"
+
+
+def test_budget_timeout_switch_off_keeps_todays_verdict():
+	verdict, gh, _ = classify_budget(enabled=False, stale=False)
+	assert verdict == "genuine"
+	assert gh.count("/issues") == 0
+	verdict, gh, _ = classify_budget(enabled=False, stale=True)
+	assert verdict == "genuine"
+	assert gh.count("/issues") == 0
+
+
+def test_budget_issue_cache_reads_once_including_failures():
+	cache = {}
+	for _ in range(2):
+		verdict, gh, _ = classify_budget(cache=cache)
+	assert verdict == "budget_timeout"
+	assert gh.count("/issues") == 0
+	cache = {}
+	classify_budget(BudgetGh(issues=ValueError("x")), cache=cache)
+	verdict, gh, _ = classify_budget(cache=cache)
+	assert verdict == "genuine"
+	assert gh.count("/issues") == 0
+
+
+def test_open_budget_issue_numbers_parser():
+	issues = [budget_issue(number=20), budget_issue(number=7), budget_issue(number=8, subject="lint"),
+		budget_issue(number=3, association="NONE")]
+	with mock.patch.object(HELPER.subprocess, "run", return_value=mock.Mock(returncode=0, stdout=json.dumps(issues))) as call:
+		assert HELPER.open_budget_issue_numbers("o/r") == {"tests-system-python": 7, "lint": 8}
+	argv = call.call_args.args[0]
+	assert argv[4] == "repos/o/r/issues" and "labels=ai:ci-budget" in argv and "state=open" in argv
+	for bad in ({"x": 1}, [1], "nope"):
+		with mock.patch.object(HELPER.subprocess, "run", return_value=mock.Mock(returncode=0, stdout=json.dumps(bad))):
+			with pytest.raises(ValueError, match="budget_issues_unreadable"):
+				HELPER.open_budget_issue_numbers("o/r")
+
+
+@pytest.mark.parametrize("raw,expected,warned", [
+	(None, True, False), ("", True, False), ("TRUE", True, False), ("false", False, False), ("maybe", False, True),
+])
+def test_budget_timeout_flag_parser(raw, expected, warned):
+	err = io.StringIO()
+	with contextlib.redirect_stderr(err):
+		assert HELPER.budget_timeout_rerun_enabled(raw) is expected
+	assert ("::warning::" in err.getvalue()) is warned
+	assert "maybe" not in err.getvalue()
+
+
+def test_classify_run_cli_prints_the_budget_line_then_the_verdict(monkeypatch):
+	argv = ["--repo", HELPER.SOURCE_REPO, "--run-id", str(BUDGET_RUN_ID), "--ignore-job", "final-ci-failed",
+		"--stale-workflow-head", SHA, "--stale-workflow-base", "main"]
+	monkeypatch.delenv("CI_BUDGET_TIMEOUT_RERUN_ENABLED", raising=False)
+	output = io.StringIO()
+	with mock.patch.object(HELPER.subprocess, "run", side_effect=BudgetGh()), contextlib.redirect_stdout(output):
+		assert HELPER.classify_run_cli(argv) == 0
+	assert output.getvalue() == (f"CI_BUDGET_TIMEOUT_RERUN verdict=budget_timeout run={BUDGET_RUN_ID} "
+		"jobs=tests-system-python issues=10413 source=classify_run\nbudget_timeout\n")
+	monkeypatch.setenv("CI_BUDGET_TIMEOUT_RERUN_ENABLED", "false")
+	output = io.StringIO()
+	with mock.patch.object(HELPER.subprocess, "run", side_effect=BudgetGh()), contextlib.redirect_stdout(output):
+		HELPER.classify_run_cli(argv)
+	assert output.getvalue() == "genuine\n"
+
+
+def run_budget_sweep(prs, completed, gh=None, **kwargs):
+	gh = gh or BudgetGh()
+	gh.completed = completed
+	gh.prs = [{"number": item["number"], "head": {"sha": item["head_sha"]}, "draft": False} for item in prs]
+	output = io.StringIO()
+	with mock.patch.object(HELPER.subprocess, "run", side_effect=gh), contextlib.redirect_stdout(output):
+		HELPER.process(prs, HELPER.SOURCE_REPO, True, False, "", **kwargs)
+	return output.getvalue().splitlines(), gh
+
+
+def test_budget_timeout_replay_of_run_46509172239_reruns_once():
+	lines, gh = run_budget_sweep([pr(number=10404, base_ref="main")],
+		[final_run(number=10404, run_id=BUDGET_RUN_ID)])
+	assert lines == [
+		f"CI_CANCELLED_RERUN pr=10404 head={SHA} run={BUDGET_RUN_ID} action=rerun reason=budget_timeout final_ci=true",
+		f"CI_BUDGET_TIMEOUT_RERUN verdict=budget_timeout run={BUDGET_RUN_ID} jobs=tests-system-python issues=10413 "
+		"source=sweep action=rerun",
+	]
+	assert gh.count("/rerun-failed-jobs") == 1
+	assert gh.count(f"/actions/runs/{BUDGET_RUN_ID}/rerun-failed-jobs") == 1
+	assert gh.count("/issues") == 1
+	# No second `CI [pr:10404]` dispatch and no full re-run.
+	assert gh.count("/dispatches") == 0 and gh.count("/rerun") == 1
+	assert not any("workflow" in argv[:3] for argv in gh.calls)
+
+
+def test_budget_timeout_second_attempt_is_never_rerun():
+	lines, gh = run_budget_sweep([pr(number=10404, base_ref="main")],
+		[final_run(number=10404, run_id=BUDGET_RUN_ID, attempt=2)])
+	assert lines == [f"CI_CANCELLED_RERUN pr=10404 head={SHA} run={BUDGET_RUN_ID} action=skip reason=already_retried final_ci=true"]
+	assert gh.count("/rerun-failed-jobs") == 0
+
+
+def test_budget_timeout_without_issue_in_the_sweep_is_other_conclusion():
+	lines, gh = run_budget_sweep([pr(number=10404, base_ref="main")],
+		[final_run(number=10404, run_id=BUDGET_RUN_ID)], gh=BudgetGh(issues=[]))
+	assert lines == [f"CI_CANCELLED_RERUN pr=10404 head={SHA} run={BUDGET_RUN_ID} action=skip reason=other_conclusion final_ci=true"]
+	assert gh.count("/rerun-failed-jobs") == 0
+	assert gh.count("/contents/") == 0
+
+
+def test_budget_issues_are_read_once_per_tick():
+	prs = [pr(number=11, base_ref="main"), pr(sha=OLD_SHA, number=12, base_ref="main")]
+	completed = [final_run(number=11, run_id=321), final_run(sha=OLD_SHA, number=12, run_id=322)]
+	lines, gh = run_budget_sweep(prs, completed)
+	assert [line for line in lines if line.startswith("CI_CANCELLED_RERUN")] == [
+		f"CI_CANCELLED_RERUN pr=11 head={SHA} run=321 action=rerun reason=budget_timeout final_ci=true",
+		f"CI_CANCELLED_RERUN pr=12 head={OLD_SHA} run=322 action=rerun reason=budget_timeout final_ci=true",
+	]
+	assert gh.count("/issues") == 1
+	assert gh.count("/rerun-failed-jobs") == 2
+
+
+@pytest.mark.parametrize("base_ref", [None, "", "a..b", "-x", "a b", 7])
+def test_invalid_base_ref_or_switch_off_disables_budget_mode_in_the_sweep(base_ref):
+	extra = {} if base_ref is None else {"base_ref": base_ref}
+	lines, gh = run_budget_sweep([pr(number=10404, **extra)], [final_run(number=10404, run_id=BUDGET_RUN_ID)])
+	assert "action=skip reason=other_conclusion" in lines[0]
+	assert gh.count("/issues") == 0
+	lines, gh = run_budget_sweep([pr(number=10404, base_ref="main")], [final_run(number=10404, run_id=BUDGET_RUN_ID)],
+		budget_timeout_enabled=False)
+	assert "action=skip reason=other_conclusion" in lines[0]
+	assert gh.count("/issues") == 0
+
+
+def test_sweep_never_runs_the_stale_check_itself():
+	files = {SHA: (BUDGET_BLOB, BUDGET_CI),
+		"main": (BUDGET_OTHER_BLOB, BUDGET_CI.replace("timeout-minutes: 20", "timeout-minutes: 30"))}
+	lines, gh = run_budget_sweep([pr(number=10404, base_ref="main")], [final_run(number=10404, run_id=BUDGET_RUN_ID)],
+		gh=BudgetGh(files=files))
+	assert "action=skip reason=other_conclusion" in lines[0]
+	assert gh.count("/rerun-failed-jobs") == 0
+
+
+def test_workflows_forward_the_budget_timeout_flag():
+	line = "CI_BUDGET_TIMEOUT_RERUN_ENABLED: ${{ vars.CI_BUDGET_TIMEOUT_RERUN_ENABLED || 'true' }}"
+	for path in (".github/workflows/review_autofix_sweep.yml", ".github/workflows/ci.yml"):
+		assert line in (ROOT / path).read_text(encoding="utf-8")
