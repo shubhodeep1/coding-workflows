@@ -1,0 +1,17 @@
+{
+  "discovered_at": "2026-12-01T01:55:55Z",
+  "issue_number": 10428,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 001 as out-of-scope; anchor=.github/workflows/ci.yml:5735-5738; cited_path=.github/workflows/ci.yml; files_touched=.github/workflows/unblock_judge.yml, README.md, changelog.d/10428-unblock-fixup-head-routing-var.md, tests/test_unblock_judge.py.",
+  "phase": "review_autofix",
+  "pr_number": 10430,
+  "record_id": "lesson_20261201015555_09189e6d63",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    ".github/workflows/ci.yml",
+    ".github/workflows/unblock_judge.yml",
+    "README.md",
+    "changelog.d/10428-unblock-fixup-head-routing-var.md",
+    "tests/test_unblock_judge.py"
+  ]
+}
