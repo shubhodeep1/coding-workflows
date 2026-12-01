@@ -1875,7 +1875,8 @@ jobs:
     # step order. Each test job measured 2-8 minutes (#4707); 20 leaves
     # room for a cold runner.
     # Since #10432 only the sharded promote-cycle step runs here; the other
-    # 47 test steps moved to tests-system-python legs 1-31.
+    # 47 test steps moved to tests-system-python legs 0-6 and 8-31 (leg 7
+    # runs the validation self-test step, #10413, and takes none).
     # Skipped in quick mode (Phase 4): only static-checks runs there.
     # Push to main (issue #10156): skipped while tests-main-delta's selection
     # holds; runs when that job asks for the full suite (full_required).
@@ -3843,7 +3844,7 @@ jobs:
           # Keep the raw collect output so a collection error prints its traceback.
           PYTHONDONTWRITEBYTECODE=1 python3 -m pytest --collect-only -q -p no:cacheprovider "${mt_module}" \
             > /tmp/merge_train_collect.log 2>&1 \
-            || { cat /tmp/merge_train_collect.log; echo "::error::Test collection failed for ${mt_module}."; exit 1; }
+            || { sed 's/^/| /' /tmp/merge_train_collect.log; echo "::error::Test collection failed for ${mt_module}."; exit 1; }
           { grep -F "${mt_module}::" /tmp/merge_train_collect.log || true; } \
             | sed 's/\[.*$//' | awk '!seen[$0]++' > /tmp/merge_train_tests.txt
           mt_test_count="$(wc -l < /tmp/merge_train_tests.txt | tr -d '[:space:]')"
@@ -3898,7 +3899,8 @@ jobs:
               mt_stem="/tmp/merge_train_shard_${mt_id}"
             fi
             echo "::group::merge-train step shard ${mt_id}"
-            cat "${mt_stem}.log" || true
+            # Prefix every line so log text cannot act as a workflow command.
+            { cat "${mt_stem}.log" 2>/dev/null || true; } | sed 's/^/| /'
             echo "::endgroup::"
             # A missing or non-numeric exit code counts as a failure.
             mt_rc="$(cat "${mt_stem}.rc" 2>/dev/null || echo 1)"
