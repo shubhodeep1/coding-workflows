@@ -3998,7 +3998,9 @@ jobs:
       # plumbing step, which #8805 and #9639 kept apart from other heavy steps
       # under the old 20-minute cap, so if budget-watch flags group 1 next,
       # measure the step timings before moving anything again. Name and body
-      # unchanged; only the group guard is new.
+      # unchanged; only the group guard is new. Since #10443 group 1 no longer
+      # pins the plumbing step (moved to group 0) or wiring guard part 1 (moved
+      # to tests-heal-plan-and-validation); this step stays in group 1.
       # In the older text below, "this job" means tests-release-and-log-analysis.
       # Its bounded base-commit fetch is that job's own step: orchestrate-poll
       # checks out at depth 1 and fetches no base commit on push and

@@ -4094,8 +4094,9 @@ class MovedPollGroupTwo8772StepsContractTest(unittest.TestCase):
 POLL_GROUP_ONE_8805_SOURCE_GROUP = 1
 POLL_GROUP_ONE_8805_SETUP_STEP = "Install Python CI dependencies"
 POLL_GROUP_ONE_8805_STEP_NAME = "Validation bootstrap and family direct-run tests"
-# Group 1's other heavy pinned step; it stays there so the two are not put
-# back together in one leg.
+# Group 1's other heavy pinned step at #8805, kept apart so the two are not
+# put back together in one leg. #10443 moved it on to group 0; it must still
+# run on a different leg from the bootstrap step (constant name kept).
 POLL_GROUP_ONE_8805_KEPT_STEP_NAME = "Review autofix review-pipeline plumbing contract test"
 MOVED_POLL_GROUP_ONE_8805_STEPS = {
 	POLL_GROUP_ONE_8805_STEP_NAME: 2,
@@ -4871,8 +4872,8 @@ class MovedPollGroupThree9639StepsContractTest(unittest.TestCase):
 					self.assertIn(module, body)
 
 	def test_step_stays_apart_from_the_plumbing_step(self) -> None:
-		# Group 1 keeps the review-pipeline plumbing step (#8805), and the
-		# heavy pre-push gate step must not be put in the same leg with it.
+		# The review-pipeline plumbing step (group 1 from #8805, group 0 since
+		# #10443) and the heavy pre-push gate step must not share a leg.
 		# Since #9895 the step is in no poll leg, so this reads the workflow:
 		# the plumbing step keeps its group guard (group 1, group 0 since
 		# #10443) and the pre-push gate step is absent from the poll job, so
