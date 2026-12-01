@@ -36,10 +36,12 @@ runs once per approved head as a `workflow_dispatch` run named
 associated `pull_request` run (the same listings, guards and once-per-head
 cap; a `CI [pr:<n>] [sync-quick]` or manual dispatch on the head is never a
 candidate, blocks while active, and as the head's newest run skips with
-`not_final_ci`). A failed one is re-run only for the four infra
-verdicts above; its decision line ends in `final_ci=true`.
+`not_final_ci`). A failed one is re-run only for the infra verdicts
+(the four above and `budget_timeout` below); its decision line ends in
+`final_ci=true`.
 `classify-run --repo <o/r> --run-id <id> [--ignore-job <name>]` prints one
-run's verdict (one word) and exits 0; scripts/review_final_ci_failed.sh uses
+run's verdict (one word) as its last line and exits 0 (on `budget_timeout`
+one CI_BUDGET_TIMEOUT_RERUN line comes first); scripts/review_final_ci_failed.sh uses
 it from inside the run, ignoring its own in-progress `final-ci-failed` job.
 `classify-cancelled-run --repo <o/r> --run-id <id> [--attempt <n>]
 [--ignore-job <name>]` prints `run_cancelled`, `not_cancelled` or
@@ -1211,8 +1213,10 @@ def classify_run_cli(argv: list[str]) -> int:
 	"""`classify-run --repo <o/r> --run-id <id> [--ignore-job <name>]...
 	[--stale-workflow-head <sha> --stale-workflow-base <ref>]`.
 
-	Prints one word, the classify_runner_shutdown verdict for attempt 1 of
-	the run, and returns 0. Bad arguments print `unverified`. The per-cause
+	Prints the classify_runner_shutdown verdict for attempt 1 of the run as
+	its last line (one word), and returns 0; on `budget_timeout` one
+	CI_BUDGET_TIMEOUT_RERUN line comes first. Bad arguments print
+	`unverified`. The per-cause
 	switches are read from the same env vars as the sweep. API reads: one
 	jobs GET plus the annotation GETs classify_runner_shutdown makes, plus
 	two contents GETs on the stale-workflow path (issue #10093) when both
