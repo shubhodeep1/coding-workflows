@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/verify_integration_fingerprints.py:103, 537 (also tests/test_conflict_one_sided_delete_workflow_path.py:32) | severity=high | confidence=4\n  flagged_by: [google_gemini-3_1-flash-lite, openai_gpt-6-luna]\n  PROBLEM: The change imports and uses datetime.UTC, which is unavailable on Python 3.10, so the module (and the test module) fails with ImportError there.\n  WHY: The existing comment at lines 528-529 accounts for Python 3.10 compatibility. Severity disagreement: gemini said BLOCKER (mapped to high), luna said MAJOR (high is the highest stated). z-ai_glm-5_3-flash and minimax_minimax-m3 refute this as a runtime defect because the repo pins Python 3.12.\n- scripts/verify_integration_fingerprints.py:528-531 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The comment above the trailing-Z normalization claims it works \"on the 3.10 runners too\", which is stale and misleading now that the module imports datetime.UTC.\n  WHY: No runtime failure, because all CI pins 3.12 and uv.lock requires >=3.12, but the comment misleads maintainers. Reported as NIT.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"a captured_at that does not parse returns None\"\n  expected_change_site: scripts/verify_integration_fingerprints.py in _captured_at_to_epoch()\n  confidence=4\n  flagged_by: [google_gemini-3_1-flash-lite]\n  EVIDENCE: The diff for _captured_at_to_epoch() (lines 534-540) only changes timezone handling. (Refuted by z-ai_glm-5_3-flash, which says the function already returns None on unparseable input at lines 523-535.)\n- requirement: \"When subprocess.run raises, the function returns None (monkeypatch it).\"\n  expected_change_site: tests/test_conflict_one_sided_delete_workflow_path.py\n  confidence=4\n  flagged_by: [google_gemini-3_1-flash-lite, minimax_minimax-m3]\n  EVIDENCE: Gemini found no test hunk that monkeypatches subprocess.run (diff lines 543-549). minimax_minimax-m3 reports the four tests already exist from PR #10123 (lines 556, 567, 582, 621), rates the gap NIT and says \"Not a gap\".\n- requirement: \"Two calls with different captured_at values on the same history do not share a cache entry. Clear _BASE_DELETION_SUPERSEDE_CACHE between tests.\"\n  expected_change_site: tests/test_conflict_one_sided_delete_workflow_path.py\n  confidence=5\n  flagged_by: [google_gemini-3_1-flash-lite, minimax_minimax-m3]\n  EVIDENCE: Gemini found no test hunk with cache-clearing or cache-isolation logic. minimax_minimax-m3 says the test at line 621 exists and _load_verifier_in clears the cache at line 540, so this is not a gap.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- scripts/verify_integration_fingerprints.py:103, 537 | severity=BLOCKER | confidence=4\n  PROBLEM: Incompatibility with Python < 3.11.\n  WHY: datetime.UTC was introduced in Python 3.11, and the codebase explicitly supports 3.10, so this raises ImportError on 3.10.\n- TASK_GAP: Requirement: \"a captured_at that does not parse returns None\"\n  Expected change site: scripts/verify_integration_fingerprints.py in _captured_at_to_epoch()\n  Evidence of absence: The diff for _captured_at_to_epoch() (lines 534-540) only updates timezone handling and does not implement returning None beyond the existing ValueError handling.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n- TASK_GAP: Requirement: \"When subprocess.run raises, the function returns None (monkeypatch it).\"\n  Expected change site: tests/test_conflict_one_sided_delete_workflow_path.py\n  Evidence of absence: The diff (lines 543-549) only updates datetime timezone handling, and no test hunk monkeypatches the _base_deletion_superseding_commit / _main_commit_iso path.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n- TASK_GAP: Requirement: \"Two calls with different captured_at values on the same history do not share a cache entry. Clear _BASE_DELETION_SUPERSEDE_CACHE between tests.\"\n  Expected change site: tests/test_conflict_one_sided_delete_workflow_path.py\n  Evidence of absence: No test hunk adds cache-clearing logic or verifies cache isolation between calls.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- TASK_GAP (assessed as not a gap): Requirement: \"Add tests for _base_deletion_superseding_commit: a) A deletion commit whose timestamp equals captured_at returns None. b) A captured_at that does not parse returns None. c) When subprocess.run raises, the function returns None (monkeypatch it). d) Two calls with different captured_at values on the same history do not share a cache entry. Clear _BASE_DELETION_SUPERSEDE_CACHE between tests.\"\n  Expected change site: tests/test_conflict_one_sided_delete_workflow_path.py\n  Evidence of absence: All four tests already exist from PR #10123 (lines 556, 567, 582, 621), and _load_verifier_in (line 540) clears _BASE_DELETION_SUPERSEDE_CACHE. The PR author documented this in PR comment entry[0].\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n- Summary: No real defects. The Python 3.11 concern is invalid because uv.lock requires >=3.12 and all workflows pin 3.12, and the gemini TASK_GAPs are invalid because the tests exist. Diff hunks at lines 95-105, 478, 537, 135, 546, 890 and 2671 are equivalent refactors.\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/verify_integration_fingerprints.py; tests/test_conflict_one_sided_delete_workflow_path.py:verifier line 103 and line 537; test line 32 | severity=MAJOR | confidence=4\n  PROBLEM: The change imports and uses datetime.UTC, which is unavailable in Python 3.10, and the existing comment at lines 528-529 accounts for 3.10 compatibility.\n  WHY: On Python 3.10, importing the verifier raises ImportError before fingerprint verification can run, and importing the test module also fails.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/verify_integration_fingerprints.py:528-531 (also tests/test_conflict_one_sided_delete_workflow_path.py:32) | severity=NIT | confidence=4\n  PROBLEM: The import of UTC (line 103) makes the module unimportable on Python 3.10, but the comment still claims the Z-suffix normalization works \"on the 3.10 runners too\", so the comment is now factually wrong.\n  WHY: No runtime failure, because CI pins 3.12, uv.lock requires >=3.12 and scripts/semantic_cache.py:24 already uses the same import. The stale comment misleads maintainers.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "efc1835ce734ec995fc4b579f9fc20f3c317f324890fdb5f6dde9327bc06adb1",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10406,
+    "run_id": "46405831087",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46405831087",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261130120257_f6a9ec6400",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10406,
+    "run_id": "46405831087"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 3 multi-reviewer item(s) across 5 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-11-30T12:02:57Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

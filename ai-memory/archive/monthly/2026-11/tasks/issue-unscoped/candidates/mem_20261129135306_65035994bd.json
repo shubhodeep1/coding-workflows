@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_issue_pr_audit.py:499-512 | severity=critical | confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: test_wrapper_telegram_once_per_day_and_silenced expects reason=silenced, but the wrapper reads the committed analysis/issue_pr_audit_state.json (scripts/issue_pr_audit_run.sh:49, 322-324), whose last_tg_date equals the CI run's UTC date, so telegram_decision returns already_sent_today first (assertion at line 507 fails).\n  WHY: The failure makes tests-system-python (31) fail and the aggregate lint check fail with it, so it blocks the merge. Severity disagreement: MAJOR from anthropic_claude-sonnet-5_5, BLOCKER from openai_gpt-6-luna and z-ai_glm-5_3-flash. The highest is used, mapped to critical.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tests/test_issue_pr_audit.py:506-507 | severity=MAJOR | confidence=5\n  PROBLEM: test_wrapper_telegram_once_per_day_and_silenced sets RUNNER_TEMP to tmp_path, but the wrapper reads the committed analysis/issue_pr_audit_state.json under the repo root (scripts/issue_pr_audit_run.sh line 49 and lines 322-324). That state's last_tg_date equals the CI run's UTC date, so telegram_decision returns already_sent_today before the ALERT_MSG_LEVEL=SILENT check at line 333.\n  WHY: The assertion at line 507 sees reason=already_sent_today instead of reason=silenced, which fails tests-system-python (31) and the aggregate lint check. The failure is date-dependent and not caused by the PR's hold-gate changes. A fix is test-side state isolation, for example an env override for IPA_STATE_PATH.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/test_issue_pr_audit.py:499-507 | severity=BLOCKER | confidence=5\n  PROBLEM: The PR-head CI run fails test_wrapper_telegram_once_per_day_and_silenced. The test expects reason=silenced, but the wrapper reads the committed state, whose last_tg_date is 2026-11-29 (analysis/issue_pr_audit_state.json:384). telegram_decision (scripts/issue_pr_audit.py:1618-1622) returns already_sent_today before the wrapper reaches its silenced check (scripts/issue_pr_audit_run.sh:49,323-334).\n  WHY: On the CI run date the second wrapper call exits through the already_sent_today branch, so the assertion at line 507 fails. This is a current CI blocker, though it is unrelated to the PR's changed files.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_issue_pr_audit.py:499-512 | severity=BLOCKER | confidence=5\n  PROBLEM: The test's second wrapper call (ALERT_MSG_LEVEL=SILENT) expects \"ISSUE_PR_AUDIT_TG outcome=skipped reason=silenced\". The wrapper reads the repo-relative committed state file analysis/issue_pr_audit_state.json (IPA_STATE_PATH at scripts/issue_pr_audit_run.sh:49, resolved against REPO_ROOT via `cd \"${REPO_ROOT}\"` at line 322). Its committed last_tg_date is \"2026-11-29\" (line 384), brought onto the PR head by merge-resolve commit eb4efa45. telegram_decision (scripts/issue_pr_audit.py:1621) returns (False, \"already_sent_today\") before the silenced check at scripts/issue_pr_audit_run.sh:333.\n  WHY: tests-system-python (31) failed with \"AssertionError: assert 'ISSUE_PR_AUDIT_TG outcome=skipped reason=silenced' in 'ISSUE_PR_AUDIT_TG outcome=skipped reason=already_sent_today...'\", and the aggregate lint job then failed. Any CI run on a UTC day matching the committed last_tg_date fails. The durable fix is state isolation for the wrapper test, for example IPA_STATE_PATH=\"${ISSUE_PR_AUDIT_STATE_PATH:-analysis/issue_pr_audit_state.json}\" with the test pointing it at a temp file. Both files sit outside the plan grant's files_touched.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "396656518ed581df51346b388fe27312135e8b7d26fc72dd7580e62c8b2f9f2a",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10277,
+    "run_id": "46262200822",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "github-actions[bot]",
+    "run_attempt": 1,
+    "run_id": "46262200822",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261129135306_65035994bd",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10277,
+    "run_id": "46262200822"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-11-29T13:53:06Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

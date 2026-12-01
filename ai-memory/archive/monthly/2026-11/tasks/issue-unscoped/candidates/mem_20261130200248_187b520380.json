@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Record in the PR body that the separately edited live copy was dropped in favour of the template copy (Refs #10249, Refs #10312).\"\n  expected_change_site: PR description (PR #10376 body)\n  confidence=[5]\n  flagged_by: [google_gemini-3_1-flash-lite, openai_gpt-6-luna]\n  EVIDENCE: The PR body does not contain the required note or the mandatory Refs links to #10249 or #10312, and it still uses \"Closes\" for the sub-issue instead of \"Refs\". Severity NIT in both reviews.\n- requirement: Run python3 -m pytest -q tests/test_claude_template_live_parity.py tests/test_prepush_affected_tests.py and confirm both pass.\n  expected_change_site: PR description acceptance table / validation results\n  confidence=[4]\n  flagged_by: [google_gemini-3_1-flash-lite, openai_gpt-6-luna]\n  EVIDENCE: The acceptance table row for the live-parity test still reads \"unmet\" and the pre-push gate lists it under inherited failures, although head CI is green; it does not confirm that both tests passed. Severity disagreement: google_gemini-3_1-flash-lite=NIT, openai_gpt-6-luna=MAJOR (highest is MAJOR).\n- requirement: Update the acceptance table to reflect the actual state of the checks (lint and tests-hooks-and-orchestrator listed as not run).\n  expected_change_site: PR description acceptance table rows for lint and tests-hooks-and-orchestrator\n  confidence=[4]\n  flagged_by: [google_gemini-3_1-flash-lite]\n  EVIDENCE: The table shows a stale \"not run\" status while head CI (run 7b619f6) has completed 20 check runs with 0 failures. Severity NIT.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\nTASK_GAP:\nRequirement: \"Record in the PR body that the separately edited live copy was dropped in favour of the template copy (Refs #10249, Refs #10312).\"\nExpected change site: PR description (PR #10376 body)\nEvidence of absence: The PR body does not contain the required note or the mandatory Refs links; it still uses \"Closes\" for the sub-issue instead of \"Refs\".\nSEVERITY: NIT\nISSUE_CONFIDENCE: 5\n\nTASK_GAP:\nRequirement: Run python3 -m pytest -q tests/test_claude_template_live_parity.py tests/test_prepush_affected_tests.py and confirm both pass.\nExpected change site: PR description acceptance table / check-run results\nEvidence of absence: The acceptance table row for the live-parity test still reads \"unmet\", and the pre-push gate incorrectly lists it under inherited failures despite head CI being green.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 4\n\nTASK_GAP:\nRequirement: Update the acceptance table to reflect the actual state of the checks (lint and tests-hooks-and-orchestrator listed as not run).\nExpected change site: PR description acceptance table rows for lint and tests-hooks-and-orchestrator.\nEvidence of absence: The table reflects stale \"not run\" status while head CI (run 7b619f6) has completed 20 check runs with 0 failures.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\nTASK_GAP:\nRequirement: \"Record in the PR body that the separately edited live copy was dropped in favour of the template copy (Refs #10249, Refs #10312).\"\nExpected change site: PR #10376 description.\nEvidence of absence: The provided PR description contains no note about dropping the live copy and no references to #10249 or #10312.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 5\n\nTASK_GAP:\nRequirement: \"Run python3 -m pytest -q tests/test_claude_template_live_parity.py tests/test_prepush_affected_tests.py and confirm both pass.\"\nExpected change site: PR description validation results and acceptance table.\nEvidence of absence: The PR description marks the live-parity test as \"unmet\" and lists it among inherited failures; it does not confirm that both requested tests passed.\nSEVERITY: MAJOR\nISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "90f7ad27f86db8a69611ebdb758af4ed9e8f33217851d87724916c777509bb58",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10376,
+    "run_id": "46491062071",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46491062071",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261130200248_187b520380",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10376,
+    "run_id": "46491062071"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-11-30T20:02:48Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/auto_release_stable.sh:718-727 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, minimax_minimax-m3, z-ai_glm-5_3-flash]\n  PROBLEM: The comment at lines 724-727 and the changelog.d/10358-auto-release-tip-scoped-gate-runs.md sentence say the runner-queue back-off (`last_gate_run`) and runner-wait bound (`rw_last_gate`) need every branch. Both filter on `.head_branch == $branch` (lines 865 and 910), so they are stable-branch-scoped. Only `active_count` (line 746) and the fixture cleanup (line 800) need every branch.\n  WHY: Severity disagreement: minimax_minimax-m3 rated it MAJOR and the other three rated it NIT, so the highest is used. The two reads stay on the shared 30-run page and degrade open when 30 or more newer main runs fill it. The comment hides this exposure from maintainers.\n- scripts/auto_release_stable.sh:736 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, minimax_minimax-m3, z-ai_glm-5_3-flash]\n  PROBLEM: The new tip-scoped `gh_retry gh api` read discards stderr with `2>/dev/null`, unlike the sibling reads at lines 713, 750 and 757.\n  WHY: When the read fails (403, 429 or 5xx), the replayed error is lost and the log shows only the `guard_unavailable` skip lines. The fail-closed behaviour itself is correct, so only diagnosability suffers.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/auto_release_stable.sh:724-727 | severity=NIT | confidence=4\n  PROBLEM: The comment and changelog claim `last_gate_run` (line 865) and `rw_last_gate` (line 910) need every branch. Both select `.head_branch == $branch`, and only `active_count` (line 746) and the fixture cleanup (line 800) need every branch.\n  WHY: Behaviour is unchanged. When 30 or more newer `gate_only` runs on main fill the shared page, both reads come back empty and degrade open, and the wording hides that exposure.\n- scripts/auto_release_stable.sh:736 | severity=NIT | confidence=3\n  PROBLEM: `2>/dev/null` discards the stderr that `gh_retry` replays. The sibling reads (lines 713, 750, 757) do not redirect stderr.\n  WHY: When the tip-scoped read fails, the cause is lost. The fail-closed behaviour is correct.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- scripts/auto_release_stable.sh:718-727 | severity=NIT | confidence=4\n  PROBLEM: The comments and changelog say `last_gate_run` and `rw_last_gate` need \"every branch\", but the implementation filters on `.head_branch == $branch`.\n  WHY: The inaccurate documentation could confuse future maintenance.\n- scripts/auto_release_stable.sh:736 | severity=NIT | confidence=3\n  PROBLEM: The tip-scoped `gh_retry gh api` call redirects stderr to `/dev/null`.\n  WHY: This discards replayed stderr, which makes persistent read failures (403, 429, 5xx) hard to diagnose. The fail-closed logic is correct.\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- scripts/auto_release_stable.sh:724-727 (comment), 865, 910 | severity=MAJOR | confidence=4\n  PROBLEM: The comment says `last_gate_run` (line 865) and `rw_last_gate` (line 910) need every branch. Both filter with `.head_branch == $branch`. Under the 30+ newer main runs trigger, both reads return no stable-branch id and degrade open, so the fix is partial for two of the four listed consumers.\n  WHY: The runner-queue back-off no longer backs off and the runner-wait bound no longer waits. Dispatch can land in a saturated queue or race with a recent failed gate, and maintainers who trust the comment may miss the two consumers left on the shared page.\n- scripts/auto_release_stable.sh:736 | severity=NIT | confidence=4\n  PROBLEM: The new tip-scoped read discards stderr with `2>/dev/null`, while the sibling reads at lines 701, 713, 750 and 757 keep it.\n  WHY: A persistent failure shows the same two skip lines every 6 hours, and rate limiting, auth and network causes cannot be told apart. The skip decision itself is correct.\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/auto_release_stable.sh:724-727 (cross-checked against :865 and :910) | severity=NIT | confidence=4\n  PROBLEM: The \u00a714 audit comment says the runner-queue back-off (`last_gate_run`) and runner-wait bound (`rw_last_gate`) need every branch. Both filter on `.head_branch == $branch` (:865, :910). The same phrasing is in changelog.d/10358-auto-release-tip-scoped-gate-runs.md. Only `active_count` (:746) and the fixture cleanup's `done_run_ids` (:800) are branch-agnostic.\n  WHY: There is no runtime failure. The two reads keep the shared 30-run page and degrade open under the issue's trigger, but the comment hides that exposure and invites someone to move them onto the tip-scoped list, which would change their semantics.\n- scripts/auto_release_stable.sh:736 | severity=NIT | confidence=3\n  PROBLEM: The new tip-scoped read discards stderr with `2>/dev/null`, while the sibling reads (:713, :750, :757) keep it and :655 replays it.\n  WHY: A failed read (403, 429 or 5xx) leaves no cause in the log, so a persistent failure is undiagnosable and can silently skip releases every 6 hours. The skip decision itself is correct.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "babd825f006f86d0ffd1a677ca69e82e6631299db00853511e95ee5f23b681d1",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10362,
+    "run_id": "46294940107",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46294940107",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261129193814_5dc1609614",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10362,
+    "run_id": "46294940107"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-11-29T19:38:14Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

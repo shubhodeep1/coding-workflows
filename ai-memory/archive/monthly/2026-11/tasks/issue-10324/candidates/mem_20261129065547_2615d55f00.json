@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: Which branch should the fix land on, given that the reporter and the scheduled run use `main`'s copy of `scripts/auto_release_stable.sh`?\nChoices:\nA) `main` (the default branch). Change the `main` code the issue cites (`failed_attempts_on_tip`, `last_conclusion_on_tip`, `rb_gate_runs_on_tip`, `rb_last_gate`), since that copy drives the scheduled tick and reports `stable_release_stale`. It reaches `stable` through the normal promotion. (RECOMMENDED)\nB) `stable`, as the issue header says. Only `failed_attempts_on_tip` and `last_conclusion_on_tip` at `:245`/`:271` can change there, because the reporter doesn't exist on that branch. The scheduled tick won't change until the fix is forward-merged, and the merge may conflict with `main`'s restructured script.\nC) Both: the full fix on `main`, plus the matching budget-count fix on `stable` so the two copies don't drift.\nQ2: Without the log of run 46234394279 (its `AUTO_RELEASE_*` line) or the full list of `stable` gate runs, which scope should the plan take?\nChoices:\nA) Make the candidate-1 hardening anyway: one tip-scoped read (`runs?branch=<stable>&head_sha=<tip>&per_page=30`) for the attempt budget and the blocker classification. It fails closed with `guard_unavailable` and comes with the regression test the issue describes. The shared cross-branch 30-run window is a latent defect whichever candidate turns out to be the cause. No timeout, budget or kill switch changes. (RECOMMENDED)\nB) Hold the code change until someone posts the missing evidence (the run 46234394279 `AUTO_RELEASE_*` line and the `stable` gate runs since 2026-11-20), then pick candidate 1, 2 or 3.\nC) Treat it as candidate 3 (the tip moved recently, so it's transient): no code change, record that in the plan and let the next gate clear it.",
+  "fingerprint": "c13ca7ef2f3c3e8240a363e6eb801236fa7ca10635b9c95900402a60e9145a1f",
+  "lineage": {
+    "issue_number": 10324,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "46235286560",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46235286560",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261129065547_2615d55f00",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10324,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "46235286560"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #10324 needs clarification",
+  "timestamps": {
+    "created_at": "2026-11-29T06:55:47Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

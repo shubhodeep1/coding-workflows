@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"The same check runs when the job starts and when it takes or asks for the merge lease.\"\n  expected_change_site: `scripts/pr_checks_lib.sh::_pr_base_fresh_for_merge`, before each `_merge_lease_gate` call.\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The review callers check PR state before entering `_pr_base_fresh_for_merge`, but that function runs `_pr_base_freshness` at line 2856 and then requests the lease at lines 2864 or 2905 without checking PR state again. If the PR closes during the freshness lookup, the job can still take the lease and update the branch before the later pre-merge check refuses to merge. (Source severity: NIT.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \"The same check runs when the job starts and when it takes or asks for the merge lease.\"\n  Expected change site: `scripts/pr_checks_lib.sh::_pr_base_fresh_for_merge`, before each `_merge_lease_gate` call.\n  Evidence of absence: The review callers check PR state before entering `_pr_base_fresh_for_merge`, but that function runs `_pr_base_freshness` at line 2856 and then requests the lease at lines 2864 or 2905 without checking PR state again. If the PR closes during the freshness lookup, the job can still take the lease and update the branch before the later pre-merge check refuses to merge.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "53b7920b8b955e39c6d1a923953740f030ff1e845868e013cad6a21d539a7115",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10269,
+    "run_id": "46319900138",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46319900138",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261130001048_455ec627e1",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10269,
+    "run_id": "46319900138"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-11-30T00:10:48Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

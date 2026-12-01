@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: What should this issue deliver for the two remaining items?\nChoices:\nA) No code change. Write up both failures as environmental: no runner for the memory-maintenance child, and an implement start that cannot be seen. Close the remaining scope and let the fresh gate on the new `stable` tip show whether they come back.\nB) Change only diagnostics, inside the heal scope (`test-and-mark-stable.yml`, `tests/**`, `changelog.d/*.md`):\n   - Make `Capture alt-model phase run ids` find the smoke issue's clarify, plan and implement runs reliably.\n   - When the alt-model wait times out, log the status and conclusion of the implement run for that issue, so the next failure shows whether implement was queued, skipped or never created.\n   - Treat the `orphan-workflows-test` runner starvation as environmental. Do not lengthen the watch windows, following the #9532 rule at lines 4324-4327.\n   - Pin the new behaviour with a contract test. (RECOMMENDED)\nC) Do B, and also change how the gate behaves:\n   - Report \"child queued with no runner\" in `orphan-workflows-test` as its own runner-starvation status.\n   - Have `scripts/auto_release_stable.sh` stop counting those attempts toward `AUTO_RELEASE_STABLE_MAX_ATTEMPTS`.\n   **Note:** C changes when the gate escalates, which may break the rule \"do not weaken the failing check, guard, or escalation\". The plan phase may then send it back for re-clarification.",
+  "fingerprint": "c571b5cd87254895cac11f4e6fe600f2131247ab88dcac6bcc50ceed7bfcd541",
+  "lineage": {
+    "issue_number": 10303,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "46216544229",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46216544229",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261129024510_dad325e4c0",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10303,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "46216544229"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #10303 needs clarification",
+  "timestamps": {
+    "created_at": "2026-11-29T02:45:10Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

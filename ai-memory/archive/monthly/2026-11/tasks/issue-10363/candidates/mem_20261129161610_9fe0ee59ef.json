@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":10363,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/10363\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/10366\",\"pr_number\":10366,\"branch\":\"ai/issue-10363\",\"run_id\":\"46277504547\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/46277504547\",\"changed_files\":[\".github/workflows/auto-release-stable.yml\",\".github/workflows/forward-merge-stable-to-main.yml\",\".github/workflows/lint-plan-archival.yml\",\"README.md\",\"agents.d/10363-forward-merge-narrow-fetch-retry.md\",\"changelog.d/10363-forward-merge-narrow-fetch-retry.md\",\"scripts/auto_release_stable.sh\",\"tests/test_auto_release_stable.py\",\"tests/test_forward_merge_checkout_budget.py\"]}",
+  "fingerprint": "a63805258973873444607310fdb049c69fec081505474571cb4d359be7de0fe0",
+  "lineage": {
+    "issue_number": 10363,
+    "parent_ids": [],
+    "pr_number": 10366,
+    "run_id": "46277504547",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46277504547",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/10366"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261129161610_9fe0ee59ef",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10363,
+    "level": "run",
+    "pr_number": 10366,
+    "run_id": "46277504547"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #10363: https://github.com/shubhodeep1/coding-workflows/pull/10366",
+  "timestamps": {
+    "created_at": "2026-11-29T16:16:10Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

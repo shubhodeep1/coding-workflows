@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/auto_release_stable.sh:1198-1296 | severity=low | confidence=3\n  flagged_by: [google_gemini-3_1-flash-lite]\n  PROBLEM: The ready-PR check queries `closingIssuesReferences` to find `ai:ready-to-merge` labels on linked issues, but the query is limited to `first: 5` linked issues (line 1215), so a PR that links more than 5 issues is missed when the label is on one of the others.\n  WHY: The release gate would start without spotting that ready PR and would likely end in a RELEASE_STALE_TIP failure when the PR merges. The source gave no severity, so this ledger set severity=low.\n- tests/test_branch_rebuild_threshold_decision_log.py:85-90 | severity=low | confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The test checks that the workflow run mentions the moved script and that the script lacks `BLOB_CONTENT`, but it no longer checks that the workflow run itself lacks `BLOB_CONTENT`.\n  WHY: If the old bait-injection body is put back inline next to the script reference, the test still passes, so the workflow could carry the duplicated body again without this contract test noticing. The source severity was NIT.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Retry sooner after a stale tip. ... If the plan can do it without a new job or trigger, let the release job (or the existing notify job) dispatch auto-release-stable.yml once after RELEASE_STALE_TIP ... If that needs new permissions or a new job, leave it out and say so.\"\n  expected_change_site: .github/workflows/test-and-mark-stable.yml\n  confidence=3\n  flagged_by: [google_gemini-3_1-flash-lite]\n  EVIDENCE: The retry was added to the `release` job as an `if: failure()` step that brings in `GH_PAT` (secrets.GH_PAT) (lines 6634-6635 in `test-and-mark-stable.yml`), although the requirement says to leave the retry out and say so if it needs new permissions. The `release` permissions already included `contents: write`, `id-token: write`, `attestations: write`, `checks: read` and `actions: read`, so `GH_PAT` may not need new permissions, but it is a new requirement for the step. The implementer did not say why it was acceptable. The reviewer called the implementation probably acceptable in intent (severity NIT).\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- scripts/auto_release_stable.sh:auto_release_ready_pr_check() (lines 1198-1296) | confidence=3\n  PROBLEM: The ready-PR check queries `closingIssuesReferences` for `ai:ready-to-merge` labels on linked issues, but the query is limited to `first: 5` linked issues (line 1215). If a PR links more than 5 issues and the label is on one of the others, it is not detected.\n  WHY: A ready PR linked to more than 5 issues is not identified as ready, so the release gate starts and likely hits a RELEASE_STALE_TIP failure when that PR merges.\n- TASK_GAP\n  Requirement: \"Retry sooner after a stale tip. A gate that ended RELEASE_STALE_TIP proved nothing about the new tip and costs nothing against its attempt budget today; keep that. If the plan can do it without a new job or trigger, let the release job (or the existing notify job) dispatch auto-release-stable.yml once after RELEASE_STALE_TIP\"\n  Expected change site: .github/workflows/test-and-mark-stable.yml\n  Evidence of absence: The retry was added to the `release` job as an `if: failure()` step. The requirement also says \"If that needs new permissions or a new job, leave it out and say so\", but the implementation adds `GH_PAT` (secrets.GH_PAT) to the `release` job (lines 6634-6635 in `test-and-mark-stable.yml`). The reviewer judged the implementation probably acceptable in intent.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 3\n- TASK_GAP\n  Requirement: \"Retry sooner after a stale tip. ... If that needs new permissions or a new job, leave it out and say so.\"\n  Expected change site: .github/workflows/test-and-mark-stable.yml\n  Evidence of absence: The implementation added `GH_PAT` to the release job for the stale-tip retry step. `contents: write`, `id-token: write`, `attestations: write`, `checks: read` and `actions: read` were already in the `release` permissions, so `GH_PAT` may not need new permissions, but it is a new requirement for the step. The implementer did not say this was acceptable.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 3\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/test_branch_rebuild_threshold_decision_log.py:85-90 | severity=NIT | confidence=4\n  PROBLEM: The test checks that the workflow run mentions the moved script and that the script lacks `BLOB_CONTENT`, but it no longer checks that the workflow run itself lacks `BLOB_CONTENT`.\n  WHY: If the old bait-injection body is put back inline next to the script reference, the test still passes, so the workflow can carry the duplicated body again without this contract test noticing.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "e0092f408659af941a2580ef65e761bd0ee99d62bb2e0d5e8cf1f02e81216fc4",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10356,
+    "run_id": "46517709454",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46517709454",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261130224003_5dc80311cf",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10356,
+    "run_id": "46517709454"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 3 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-11-30T22:40:03Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

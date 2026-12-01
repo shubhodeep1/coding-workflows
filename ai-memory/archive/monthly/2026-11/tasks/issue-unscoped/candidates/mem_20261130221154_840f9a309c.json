@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Record in the PR body that the separately edited live copy was dropped in favour of (synced to) the template copy (Refs #10249, Refs #10312), and use Refs #10374 with no auto-close keywords\n  expected_change_site: PR description/body\n  confidence=[5]\n  flagged_by: [google_gemini-3_1-flash-lite, minimax_minimax-m3, openai_gpt-6-luna]\n  EVIDENCE: The PR description lacks the requested note and the correct Refs links; it contains \"Closes\" for #10374, the test-gate summary and the acceptance table. Severity NIT across reviewers. minimax notes Closes #10374 is acceptable since it is a sub-issue.\n- requirement: Run python3 -m pytest -q tests/test_claude_template_live_parity.py tests/test_prepush_affected_tests.py and confirm both pass (refresh the acceptance table)\n  expected_change_site: PR description acceptance table / tests/test_prepush_affected_tests.py\n  confidence=[5]\n  flagged_by: [google_gemini-3_1-flash-lite, minimax_minimax-m3, openai_gpt-6-luna]\n  EVIDENCE: The acceptance table still lists tests/test_claude_template_live_parity.py as \"unmet\" and lint/tests as \"not run\", and the inherited-failures list still names failing tests, although head CI is green (0 failed / 0 incomplete); the new test is at tests/test_prepush_affected_tests.py:342. Severity NIT; luna says the supplied results do not confirm both tests pass.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- TASK_GAP\n  Requirement: Record in the PR body that the separately edited live copy was synced to the template copy (Refs #10249, Refs #10312), and use Refs #10374 with no auto-close keywords.\n  Expected change site: PR description/body\n  Evidence of absence: The PR description does not contain the requested note or correct Refs links.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n- TASK_GAP\n  Requirement: Run both pytest files and refresh the acceptance table.\n  Expected change site: PR description (acceptance table)\n  Evidence of absence: The acceptance table in the PR body still lists tests/test_claude_template_live_parity.py as \"unmet\" and lint/test checks as \"not run\" despite green CI on the head commit.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 3\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- TASK_GAP\n  Requirement: \"Record in the PR body that the separately edited live copy was dropped in favour of the template copy (Refs #10249, Refs #10312), and use Refs #10374 with no auto-close keywords\" (issue #10374 + unblock judge entry 7282595368).\n  Expected change site: PR description / PR body.\n  Evidence of absence: The supplied PR description contains only \"Closes https://github.com/shubhodeep1/coding-workflows/issues/10374\", the pre-push test-gate summary, and the acceptance table (tests/test_claude_template_live_parity.py still \"unmet\", lint / tests-hooks-and-orchestrator \"not run\"). The note and the corrected Refs linkage are absent. The autofix editor cannot edit the PR description. The Closes #10374 keyword is fine as #10374 is an ai:unblock-fixup sub-issue (\u00a721 carve-out).\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n- TASK_GAP\n  Requirement: \"Then run python3 -m pytest -q tests/test_claude_template_live_parity.py tests/test_prepush_affected_tests.py and confirm both pass\" (issue #10374).\n  Expected change site: tests/test_prepush_affected_tests.py plus CI acceptance.\n  Evidence of absence: The new test test_run_units_baseline_early_return_drops_change_names is on HEAD at tests/test_prepush_affected_tests.py:342, but the PR body acceptance row for tests/test_claude_template_live_parity.py still shows \"unmet\" and the inherited-failures list still names that test plus tests/test_workflow_failure_heal.py::test_role_and_access_are_allowlisted. Head CI shows 0 failed / 0 incomplete across 20-21 check runs, so the PR body has not been refreshed.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \"Record in the PR body that the separately edited live copy was dropped in favour of the template copy (Refs #10249, Refs #10312).\"\n  Expected change site: PR description/body.\n  Evidence of absence: The supplied PR description contains no such note or references. It states \"Closes\" for issue #10374 and includes implementation and test-gate details.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n- TASK_GAP\n  Requirement: \"Run python3 -m pytest -q tests/test_claude_template_live_parity.py tests/test_prepush_affected_tests.py and confirm both pass.\"\n  Expected change site: PR validation evidence for `tests/test_claude_template_live_parity.py` and `tests/test_prepush_affected_tests.py`.\n  Evidence of absence: The acceptance table marks `tests/test_claude_template_live_parity.py::test_live_copies_match_their_templates` as unmet, and the test-gate report lists it among inherited failures, so the supplied results do not confirm both pass.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "1b113fe339c34cc520e5d1e36cc2ae85ffc247452f46743d4c459ab93d026299",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10376,
+    "run_id": "46516483909",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46516483909",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261130221154_840f9a309c",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10376,
+    "run_id": "46516483909"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-11-30T22:11:54Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

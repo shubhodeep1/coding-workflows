@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_sweep_round_cap.sh:154-156 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, minimax_minimax-m3, z-ai_glm-5_3-flash]\n  PROBLEM: The opening summary in the review_sweep_head_desync_check header says \"Prints the branch tip only when it differs from <head_sha>; prints nothing otherwise (the caller then escalates as today).\" It lists two outputs, but the function also prints a third, `snapshot_stale` (line 510), which later header lines (165-170) document.\n  WHY: Nothing fails at runtime today, because the shipped sweep caller in .github/workflows/review_autofix_sweep.yml handles `snapshot_stale` as a skip (`reason=head_desync_recheck`). A future caller written from this summary would pass `snapshot_stale` to review_sweep_head_desync_escalate as a branch tip. That call fails with `escalate_failed reason=invalid_input` because the value is not 40-hex, so the PR is neither parked nor rechecked. All three reviewers rated it SEVERITY: NIT, which maps to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/review_sweep_round_cap.sh:lines 154-156 | severity=NIT | confidence=4\n  PROBLEM: The header contract for review_sweep_head_desync_check says \"Prints the branch tip only when it differs from <head_sha>; prints nothing otherwise (the caller then escalates as today).\" This omits the third output, `printf 'snapshot_stale\\n'` at line 510, which lines 165-170 document. The last autofix run updated the API line (158-162) and the inline comment (485-490) but left this sentence unchanged.\n  WHY: The shipped sweep checks `snapshot_stale` before its `-n` check, so nothing fails today. A new caller written from the summary would pass `snapshot_stale` to review_sweep_head_desync_escalate, which rejects it as `escalate_failed reason=invalid_input`, so the PR gets neither a park nor a recheck. Fix: list all three outputs (branch tip, `snapshot_stale`, or nothing) in a 2-line comment edit. Hardening suggestion for the same location, HARDENING_RISK_SCORE: 1. (2 related items)\n- TASK COMPLETENESS / INTENT GAPS: NONE. All deliverables of issue #10385 are in the diff, and un-sticking #10123 and the round-cap limit/window are out of scope.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- scripts/review_sweep_round_cap.sh:lines 154-156 | severity=NIT | confidence=4\n  PROBLEM: The opening summary of the review_sweep_head_desync_check header lists two stdout outputs. The function also prints the literal `snapshot_stale` (line 510), which is documented later at lines 166-170. The LAST RUN DIFF updated the API line (lines 161-162) and the inline comment (lines 485-490) but missed this opening sentence.\n  WHY: Nothing fails at runtime today, because the shipped caller (the `head_desync_tip=\"snapshot_stale\"` branch) handles all three outputs. A future caller using `[ -n \"$tip\" ]` would pass `snapshot_stale` to review_sweep_head_desync_escalate. That function validates against `^[0-9a-f]{40}$` and emits `::warning::REVIEW_SWEEP_HEAD_DESYNC outcome=escalate_failed reason=invalid_input` (line 539) instead of parking the PR. Hardening suggestion: extend the sentence to list all three outcomes (2 lines, HARDENING_RISK_SCORE: 1). (2 related items)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/review_sweep_round_cap.sh:lines 154-156 (header comment for review_sweep_head_desync_check); contradicted by lines 166-168 and the `printf 'snapshot_stale\\n'` at line 510 | severity=NIT | confidence=4\n  PROBLEM: The header's opening summary lists two outputs. The function has a third, `snapshot_stale` (line 510), on which the sweep in .github/workflows/review_autofix_sweep.yml skips the PR (`reason=head_desync_recheck`) instead of escalating. The previous autofix run rewrote the API line and the inline comment but left this sentence stale.\n  WHY: Nothing fails today, but the sentence misdocuments the contract. A future caller would pass `snapshot_stale` as a branch-tip SHA to review_sweep_head_desync_escalate, which fails with `escalate_failed reason=invalid_input` (line 524-525 rejects a non-40-hex tip). Fix: a two-line comment edit listing all three outputs.\n- TASK COMPLETENESS / INTENT GAPS: NONE. All deliverables of issue #10385 are present, and un-sticking #10123 and the round-cap limit/window are out of scope.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "f692915ecd7851cea279d75684aeb71bc001245e47cffc2d3a8248e6dc9450d0",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10394,
+    "run_id": "46397542551",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46397542551",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261130113624_0c5f215f4e",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10394,
+    "run_id": "46397542551"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-11-30T11:36:24Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

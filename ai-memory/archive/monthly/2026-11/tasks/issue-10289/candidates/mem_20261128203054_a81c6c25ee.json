@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\nQ2: A\n\nRATIONALE:\nQ1: The fix has to edit `scripts/review_conflict_resolve.sh`, where the provenance abort at lines 4941-4950 sets `RESOLVER_TERMINAL_EXIT_CLASS=\"provenance\"` and runs `exit 1` without writing `AUTOFIX_FAILURE_REASON`. It also has to edit `scripts/workflow_failure_heal.py`, where `NON_RETRYABLE_FAILURE_REASONS` at lines 408-415 has no provenance entry. The exit class goes only to stdout (the `RESOLVER_TERMINAL` line at line 532), so the in-scope YAML cannot set a reason that the cap treats as non-retryable. That rules out B. C needs someone to close this issue and file a new one, which the planner and implementer cannot do. One correction to how option A describes itself: no grant mechanism exists. `run_heal_plan_scope_gate` in `scripts/files_touched_scope_guard.py` (line 1708) holds the plan with `heal_scope_plan_out_of_scope`. The hold text in `plan.yml` (lines 3981-3984) says `/approved` alone does not help, because implement enforces the frozen scope marker. The planner should therefore list the full, exact file set. That hold is the expected outcome, and the held plan is what a maintainer uses to make the fix outside the heal pipeline.\nQ2: Fix 1 alone stops the loop. It needs no data we lack and leaves the gate exactly as strict as it is. Fix 2 (B) would loosen a guard even though nobody has confirmed that the 4 regions are two-sided unions; the provenance report is only in a failure-log artifact that is not in the repo. The issue's fix constraints also forbid weakening the check. C is unnecessary because, with fix 1, the prelude's promise is already accurate. `prompts/conflict-resolver-retry-provenance-prelude.txt` lines 13-15 say \"the run then escalates for review\". The named non-retryable reason makes that true through the existing #6756 routing, which posts a diagnosis and adds `ai:needs-human`.\n\nEXECUTION PLAN (required for any non-letter decision):\nNone required: both decisions are lettered options. Notes for the planner:\n- Q1:A means the plan's file list names exact paths: `scripts/review_conflict_resolve.sh`, `scripts/workflow_failure_heal.py`, the regression tests under `tests/` and one `changelog.d/<issue>-<slug>.md` fragment. Leave out the prelude prompt, since Q2 does not change it.\n- Q2:A means:\n  - In the provenance abort branch, before `exit 1`, append `AUTOFIX_FAILURE_REASON=conflict_resolver_provenance_foreign_hunks` to `${GITHUB_ENV}`. Use the same guard as `_resolver_fail_closed` (lines 809-812): `GITHUB_ENV` must be non-empty and `IS_INTEGRATION_SYNC` must not be `true`.\n  - Add `conflict_resolver_provenance_foreign_hunks` to `NON_RETRYABLE_FAILURE_REASONS`.\n  - Add a per-reason remediation entry (`non_retryable_suffix`) that points to `resolver_provenance_report.txt` in the run's failure-log artifact.\n  - Add tests:\n    - a non-integration provenance abort writes the reason;\n    - an integration-sync PR does not write it;\n    - one marker carrying the reason makes `count_identical_failures` return `non_retryable=true`.\n  - Do not touch `RESOLVER_PROVENANCE_CHECK_ENABLED`, `RESOLVER_PROVENANCE_RETRY_MAX` or the logic of `_verify_resolution_provenance`.\n\nESCALATION (required for any ESCALATE decision):\nNone.",
+  "fingerprint": "af32d63b57ae8e5b76b9c8ebd74cd80604beef5f7079519fea47835c7a02ab3f",
+  "lineage": {
+    "issue_number": 10289,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "46186105591",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46186105591",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10289"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261128203054_a81c6c25ee",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10289,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "46186105591"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #10289",
+  "timestamps": {
+    "created_at": "2026-11-28T20:30:54Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

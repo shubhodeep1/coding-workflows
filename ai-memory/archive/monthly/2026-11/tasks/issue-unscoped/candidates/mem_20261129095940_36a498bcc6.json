@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Move its slowest steps (see the run's step timings) into the CI job with the most headroom.\"\n  expected_change_site: .github/workflows/ci.yml, the `strategy.job-index` guards for \"Isolated agent container tests (codex_isolated_exec.sh)\" (line 3570) and \"Check-failure triage workflow security tests\"\n  confidence=[4]\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, openai_gpt-6-luna]\n  EVIDENCE: No measurement shows these are the slowest steps or that groups 1 and 3 have the most headroom; workflow comments (lines 3558\u20133562 and 4440\u20134444) state step timings from run 46223265672 could not be read and placement is an estimate; group 3 already carries 9 guarded steps and group 4 is the known-lightest leg. Severity disagreement: NIT (anthropic_claude-sonnet-5_5, confidence 2) vs MAJOR (google_gemini-3_1-flash-lite, openai_gpt-6-luna); highest used.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\nTASK_GAP:\n- Requirement: \"Move its slowest steps (see the run's step timings) into the CI job with the most headroom.\"\n  Expected change site: `.github/workflows/ci.yml`, the guards on \"Isolated agent container tests (codex_isolated_exec.sh)\" (line 3570) and \"Check-failure triage workflow security tests\".\n  Evidence of absence: No measurement shows these are the slowest steps or that groups 1 and 3 have the most headroom. Workflow comments say step timings were unreadable and the choice is an estimate (same method as #10248 and #10261). Group 3 now carries 9 guarded steps, combined time unmeasured. The 15m17s, 16m44s and 19m30s figures at lines 139, 720 and 1459-1472 were taken under the old 20-minute budget; the job's budget is now 30 minutes. Disclosure is explicit; no defect, only an unverified estimate.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 2\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\nTASK_GAP:\n- Requirement: \"Move its slowest steps (see the run's step timings) into the CI job with the most headroom.\"\n  Expected change site: .github/workflows/ci.yml, the `strategy.job-index` guards for the \"Check-failure triage workflow security tests\" and \"Isolated agent container tests (codex_isolated_exec.sh)\" steps.\n  Evidence of absence: Steps moved to orchestrate-poll legs 1 and 3 based on estimates, not measured headroom; no evidence these legs have more headroom than the lightest leg (group 4). Group 3 already carries 9 guarded steps, potentially exacerbating load. PR description and comments acknowledge timings from run 46223265672 could not be read.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\nTASK_GAP:\n- Requirement: \"Move its slowest steps (see the run's step timings) into the CI job with the most headroom.\"\n  Expected change site: `.github/workflows/ci.yml`, the target guards for \"Check-failure triage workflow security tests\" and \"Isolated agent container tests (codex_isolated_exec.sh)\".\n  Evidence of absence: Steps moved to groups 1 and 3, but workflow comments at lines 3558\u20133562 and 4440\u20134444 state step timings could not be read and placements are estimates; diff does not establish slowest steps or most-headroom groups.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "0f73f84fccc00b966ba7dd25cf78f6685d14856fa8a3d31a7594d730599439ed",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10333,
+    "run_id": "46247582595",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46247582595",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261129095940_36a498bcc6",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10333,
+    "run_id": "46247582595"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-11-29T09:59:40Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

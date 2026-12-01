@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Move its slowest steps (see the run's step timings) into the CI job with the most headroom.\"\n  expected_change_site: .github/workflows/ci.yml (orchestrate-poll step allocation and the destination job tests-system-python (0))\n  confidence=[4]\n  flagged_by: [google_gemini-3_1-flash-lite, openai_gpt-6-luna, anthropic_claude-sonnet-5_5]\n  EVIDENCE: The workflow moves \"Validation self-test unit tests\" to tests-system-python leg 0, but the run's step timings could not be read and the destination choice is an estimate, so the diff does not identify the slowest steps or establish that the destination job has the most headroom. Severity MAJOR per google_gemini-3_1-flash-lite and openai_gpt-6-luna. anthropic_claude-sonnet-5_5 rated it NIT with confidence 1 and did not report a gap.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\nTASK_GAP (reported as a non-gap, SEVERITY: NIT, ISSUE_CONFIDENCE: 1):\n- Requirement: \"Move its slowest steps (see the run's step timings) into the CI job with the most headroom, unchanged, keeping job and step names. Do not raise timeout-minutes and do not split tests into new required job names.\"\n  Expected change site: `.github/workflows/ci.yml`\n  Evidence of absence: The step timings could not be read, so the choice of step and destination job is an estimate. The PR documents this openly, and the diff meets the other constraints. The reviewer decided not to report a gap.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\nTASK_GAP:\n- Requirement: \"Move its slowest steps (see the run's step timings) into the CI job with the most headroom.\"\n  Expected change site: .github/workflows/ci.yml, and justification for step and job selection\n  Evidence of absence: The PR diff moves \"Validation self-test unit tests\" to tests-system-python leg 0. It states that \"The run's step timings could not be read\", so the destination choice is an estimate and not based on the required timing evidence.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\nTASK_GAP:\n- Requirement: \"Move its slowest steps (see the run's step timings) into the CI job with the most headroom.\"\n  Expected change site: `.github/workflows/ci.yml`, the `orchestrate-poll` step allocation and the selected destination job.\n  Evidence of absence: The workflow moves \"Validation self-test unit tests\" to `tests-system-python (0)`. Its comments state the source run's step timings were unreadable and describe the destination choice as an estimate. The diff does not identify the slowest steps from those timings or establish that the destination job has the most headroom.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "0d9be87d9fe95d06b69b9cf27593b9127464cb02a0c0435561657d923d20deb6",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10379,
+    "run_id": "46336167046",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46336167046",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261130030701_269f855a5f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10379,
+    "run_id": "46336167046"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-11-30T03:07:01Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

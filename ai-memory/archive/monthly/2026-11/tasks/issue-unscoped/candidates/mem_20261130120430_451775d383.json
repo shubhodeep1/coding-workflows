@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_conflict_resolve.sh:5153-5159 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: On the default non-integration path, the terminal provenance abort appends two `AUTOFIX_FAILURE_REASON` lines to GITHUB_ENV (`conflict_resolver_provenance`, then `conflict_resolver_provenance_foreign_hunks`), so the #10352 value is overridden and the changelog and comments do not say so.\n  WHY: The runner keeps the last value, which is the intended outcome, so this is redundancy and doc drift rather than a failure (both reviewers rated it NIT).\n- .github/workflows/review_autofix.yml:4786-4796 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna]\n  PROBLEM: The resolver step forwards `RESOLVER_PROVENANCE_CHECK_ENABLED` but not `RESOLVER_PROVENANCE_NON_RETRYABLE_ENABLED` from repository variables.\n  WHY: Setting the off switch as a repository variable has no effect, because the script defaults to true. The workflow file is outside the issue's `files_touched` grant, and earlier editor runs deferred it. Anthropic cited about line 4729 or 4796; severity was NIT from both.\n- scripts/review_conflict_resolve.sh:772-780 | severity=low | confidence=3\n  flagged_by: [google_gemini-3_1-flash-lite]\n  PROBLEM: `_resolver_provenance_record_failure_reason` defaults to recording the reason when the switch is unset, and invalid switch values only warn on the abort path.\n  WHY: Misconfiguration could stay silent until an abort happens (NIT).\n- scripts/review_conflict_resolve.sh:785 | severity=low | confidence=3\n  flagged_by: [google_gemini-3_1-flash-lite]\n  PROBLEM: Appending to `GITHUB_ENV` uses `|| echo \"::warning::...\" || true`.\n  WHY: The trailing `|| true` masks a failure of the `echo` itself, which could make debugging harder (NIT).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: forward `RESOLVER_PROVENANCE_NON_RETRYABLE_ENABLED` from repository variables in `.github/workflows/review_autofix.yml`\n  expected_change_site: .github/workflows/review_autofix.yml\n  confidence=5\n  flagged_by: [google_gemini-3_1-flash-lite]\n  EVIDENCE: The workflow file is excluded from the `files_touched` grant, and no diff hunk adds the `env:` mapping for the new repository variable. Gemini rated this MAJOR.\n- requirement: Write `AUTOFIX_FAILURE_REASON=conflict_resolver_provenance_foreign_hunks` before the provenance abort's `exit 1`, behind the switch, with tests and fragments\n  expected_change_site: scripts/review_conflict_resolve.sh, scripts/workflow_failure_heal.py, both test files, changelog.d/10350-\u2026md, agents.d/10350-\u2026md\n  confidence=2\n  flagged_by: [anthropic_claude-sonnet-5_5]\n  EVIDENCE: None. Every deliverable is present. The two acceptance tests are marked \"unmet\" only because of an inherited PyYAML-missing failure of `tests/test_workflow_failure_heal.py`. Anthropic rated this NIT.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/review_conflict_resolve.sh:5153-5159 | severity=low | confidence=4\n  PROBLEM: The #10352 block writes `AUTOFIX_FAILURE_REASON=conflict_resolver_provenance`, then the new call writes `AUTOFIX_FAILURE_REASON=conflict_resolver_provenance_foreign_hunks`, so GITHUB_ENV gets two lines and the last one wins.\n  WHY: Not a failure. The marker carries the new, more specific reason, but the changelog and agents fragment do not say it supersedes the #10352 value.\n- .github/workflows/review_autofix.yml:(resolver step env, about line 4729 or 4796) | severity=low | confidence=3\n  PROBLEM: `RESOLVER_PROVENANCE_NON_RETRYABLE_ENABLED` is never passed into the resolver step.\n  WHY: The default keeps the feature on, but the off switch cannot be set through a repository variable. This is a deferred follow-up outside the `files_touched` grant.\n- TASK_GAP (all deliverables present) | severity=low | confidence=2\n  Requirement: Write the foreign-hunks reason before `exit 1`, behind the switch, skipped for integration-sync PRs, added to `NON_RETRYABLE_FAILURE_REASONS`, with tests and fragments.\n  Expected change site: `scripts/review_conflict_resolve.sh`, `scripts/workflow_failure_heal.py`, both test files, `changelog.d/10350-\u2026md`, `agents.d/10350-\u2026md`.\n  Evidence of absence: None. The two \"unmet\" tests are attributed to an inherited PyYAML-missing environment problem.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- scripts/review_conflict_resolve.sh:772-780 | severity=low | confidence=3\n  PROBLEM: `_resolver_provenance_record_failure_reason` records the failure reason whenever the switch is not explicitly `false`, and the switch logic may be too permissive about what counts as true or false.\n  WHY: Invalid-value warnings fire only on the abort path, so silent misconfiguration is possible.\n- scripts/review_conflict_resolve.sh:785 | severity=low | confidence=3\n  PROBLEM: Appending to `GITHUB_ENV` uses `|| echo \"::warning::...\" || true`.\n  WHY: If the `echo` fails, `|| true` masks it, which could make debugging harder.\n- TASK_GAP | severity=high | confidence=5\n  Requirement: \"forward `RESOLVER_PROVENANCE_NON_RETRYABLE_ENABLED` from repository variables in `.github/workflows/review_autofix.yml`\"\n  Expected change site: .github/workflows/review_autofix.yml\n  Evidence of absence: The workflow file was excluded from the `files_touched` grant, and no diff hunk adds the `env:` mapping.\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/review_autofix.yml:4786-4796; scripts/review_conflict_resolve.sh:783-793 | severity=low | confidence=5\n  PROBLEM: The resolver step forwards `RESOLVER_PROVENANCE_CHECK_ENABLED` but not `RESOLVER_PROVENANCE_NON_RETRYABLE_ENABLED`, and repository variables are not added to the process environment automatically.\n  WHY: Setting the switch to false as a repository variable leaves it unset, so the script defaults to true and records the reason. The advertised off switch cannot disable the behavior in the workflow.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/review_conflict_resolve.sh:5153-5159 | severity=low | confidence=4\n  PROBLEM: On the default non-integration path, two `AUTOFIX_FAILURE_REASON` lines are appended to GITHUB_ENV (line 5155 `conflict_resolver_provenance`, line 793 via the helper called at 5159 `conflict_resolver_provenance_foreign_hunks`), and the last value wins.\n  WHY: This is not a failure. The #10352 retry-state accounting still runs, but the changelog and the comment at 5148-5152 do not say the new reason supersedes the older one.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "fe8f45c52d08ba674a7bfd93771c794b86e85ddf404d428a73a640ae3c1ae8ae",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10360,
+    "run_id": "46406511705",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46406511705",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261130120430_451775d383",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10360,
+    "run_id": "46406511705"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 6 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-11-30T12:04:30Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

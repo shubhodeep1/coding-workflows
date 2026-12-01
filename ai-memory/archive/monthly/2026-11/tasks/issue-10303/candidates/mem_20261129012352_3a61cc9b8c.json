@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: B\nQ2: DERIVE_FROM_REPO\n\nRATIONALE:\nQ1: Option A would stall the issue unless a human steps in. The heal scope comes from the intake-written `ai:workflow-heal-scope:v1` marker, and the implement preflight (`scripts/implement_heal_preflight.sh`) refuses an issue whose body has been edited. The plan gate (`run_heal_plan_scope_gate` in `scripts/files_touched_scope_guard.py`) also holds any plan that lists a path outside the verified scope, so adding `.github/workflows/mark-stable.yml` puts the plan on hold. Option C would delete the existing check on `mark-stable.yml` (`tests/test_ci_poll_test_sharding.py:476-481`), and the fix constraints forbid weakening a check. Option B fixes the failing gate (`test-and-mark-stable.yml`) and keeps every existing check; raising `mark-stable.yml` (90 at line 287) to 135 is left for a separate backport.\nQ2: Option A can't be followed here. The read-only snapshot is `stable`'s tree, not `main`'s (it shows validate-scripts 90 at line 3513, orphan job 165 at line 4065 and alt-model 90 at line 5124), so `main`'s value for this job was never found in the repository. The data-provision guard therefore rules A out. Option C breaks the contract in `tests/test_validation_refresh_workflow_contract.py:155`, which requires the sum of the dispatch step timeouts to be strictly below the job timeout. With the new step timeouts of 119+37+67=223, a 165-minute job fails that test. The value is therefore derived from the repository's own invariant, in the spirit of option B.\n\nEXECUTION PLAN (required for any non-letter decision):\nQ2:\n  strategy: derive_from_repo\n  inputs:\n    - `.github/workflows/test-and-mark-stable.yml` (on `stable`): the `orphan-workflows-test` job at line 4043, with `timeout-minutes: 165` at line 4065 and the budget comment at lines 4047-4064. The dispatch step timeouts are 95/18/45 (lines 4126, 4217, 4297).\n    - `tests/test_validation_refresh_workflow_contract.py`. Lines 143-147 and 155 hold the invariants: the watch window covers the child budget plus 60s, the watch window is shorter than the step timeout, the step timeout is shorter than the job timeout, and the sum of the dispatch steps is shorter than the job timeout. Lines 172-175 pin the literal values `--completion-timeout-secs 5520`, step `timeout-minutes: 95`, job `== 165` and the string `\"8520s\"`.\n    - The issue's stated new step budgets: 119/37/67 (sum 223).\n  steps:\n    - Set the `orphan-workflows-test` job `timeout-minutes` to 240. That is the 223-minute step sum plus 17 minutes of headroom, which keeps the margin the existing comment requires for prerequisite validation, checkout and the analyser steps. It stays strictly above the step sum and under the 360-minute hosted-job limit.\n    - Raise the three dispatch step timeouts to 119/37/67. Change each step's in-step watch window or DEADLINE only as far as needed to keep the contract invariants above true; in particular, the watch window must stay shorter than the step timeout.\n    - Rewrite the budget comment at lines 4047-4064 so the step sum, the DEADLINE sum and the job cap match the new numbers. Keep the incident references (runs 39694107256, 40831286935, 25200117236).\n    - Update the literal pins in `tests/test_validation_refresh_workflow_contract.py:172-175` to the new values: job 240, step 119, and the DEADLINE-sum string and completion-timeout value actually used. Leave the relational assertions at lines 143-155 unchanged.\n  replaces_acceptance_criterion: \"Copy `main`'s current orphan-workflows-test job timeout.\"\n  equivalence_argument: The job only needs to outlast the sum of its dispatch steps plus setup headroom, which is exactly what line 155 of the contract test enforces. 240 meets that with headroom comparable to today's (158 to 165). If `main` uses a different value, the only difference is a few minutes of headroom; the gate's pass/fail behaviour is the same.\n  reversibility: This is a one-line change to a job timeout plus its test pin. A later backport can set it to `main`'s exact value, updating the comment and the test pin together.\n\nQ1 (selected letter B, steps to bind the planner):\n  - In `test-and-mark-stable.yml`, raise `validate-scripts` `timeout-minutes` from 90 to 135 (line 3513) and add a comment line citing run 45567683554 and #9838.\n  - Split `test_validate_scripts_job_has_headroom_over_the_sharded_runtime` (`tests/test_ci_poll_test_sharding.py:476-481`). It should require at least 135 for the `test-and-mark-stable` entry of `RELEASE_WORKFLOWS` and still require exactly 90 for `mark-stable`. Add a comment that `mark-stable.yml` is outside this heal's scope and will follow in a separate backport.\n  - Do not edit `.github/workflows/mark-stable.yml`.",
+  "fingerprint": "0574d42c17c8e4b52cb9e0e5750dfa52a89d5b41264ad5c971a0e465251e3e38",
+  "lineage": {
+    "issue_number": 10303,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "46209930153",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46209930153",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10303"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261129012352_3a61cc9b8c",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10303,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "46209930153"
+  },
+  "sensitive": true,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #10303",
+  "timestamps": {
+    "created_at": "2026-11-29T01:23:52Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

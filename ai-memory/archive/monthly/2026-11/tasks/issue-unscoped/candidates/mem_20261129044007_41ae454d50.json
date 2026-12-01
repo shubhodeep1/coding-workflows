@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Pass the two switches through the env: of the steps that run these scripts. G4 adds MERGE_LEASE_SOURCE_ISSUE_GUARD_ENABLED.\n  expected_change_site: .github/workflows/review_autofix_sweep.yml\n  confidence=5\n  flagged_by: [google_gemini-3_1-flash-lite]\n  EVIDENCE: Both steps in review_autofix_sweep.yml pass MERGE_LEASE_REVOKE_ENABLED but not MERGE_LEASE_SOURCE_ISSUE_GUARD_ENABLED; implementation deferred because the file is outside the plan grant files_touched list (reviewer severity NIT)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- TASK_GAP\n  Requirement: Pass the two switches through the env: of the steps that run these scripts. G4 adds MERGE_LEASE_SOURCE_ISSUE_GUARD_ENABLED.\n  Expected change site: .github/workflows/review_autofix_sweep.yml\n  Evidence of absence: Both steps in review_autofix_sweep.yml pass MERGE_LEASE_REVOKE_ENABLED but not MERGE_LEASE_SOURCE_ISSUE_GUARD_ENABLED. Note: Implementation is deferred because the file is outside the plan grant files_touched list, and this run does not permit editing CI workflows outside that scope.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "2e22e37a0e4a17bd22a19d6a59f9095d8fbd3778ccec477182889d71f53c0fa0",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10246,
+    "run_id": "46223484545",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46223484545",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261129044007_41ae454d50",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10246,
+    "run_id": "46223484545"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-11-29T04:40:07Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

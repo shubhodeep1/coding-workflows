@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/cost_audit.py:693-701 | severity=low | confidence=3\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: Legacy cached telemetry rows that contain usage-less calls leave their tokens out of the new usage-available totals, but their available calls still count toward `cache_hit_rate_coverage`.\n  WHY: During the transition window, coverage reads higher than the share of calls that contribute tokens to `cache_hit_rate_usage_available`. The reviewer rated it NIT and said the behaviour is deliberate and test-covered. anthropic_claude-sonnet-5_5 saw the same behaviour but chose not to raise it.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Expose both new fields everywhere `cache_hit_rate` is currently emitted,\" including per-repo/per-family reporting.\n  expected_change_site: scripts/workflow_retro.py, `render_retro_context_markdown()` cache-rate entries at lines 782 and 862\n  confidence=4\n  flagged_by: [google_gemini-3_1-flash-lite, minimax_minimax-m3, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: scripts/workflow_retro.py:782 and :862 render only `cache_hit_rate`, although `build_weekly_retro_payload()` receives the expanded aggregate from `aggregate_run_cost_telemetry()` at line 653. The weekly retro Markdown therefore omits `cache_hit_rate_usage_available` and `cache_hit_rate_coverage`, and tests/test_workflow_retro.py:234 does not assert on the new fields. anthropic_claude-sonnet-5_5 considered this out of scope and did not report it.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- TASK_GAP:\n  Requirement: Expose both new fields everywhere `cache_hit_rate` is currently emitted, including per-repo/per-family reporting.\n  Expected change site: scripts/workflow_retro.py, render_retro_context_markdown()'s cache-rate entries at lines 782 and 862.\n  Evidence of absence: The PR diff does not update the entries at scripts/workflow_retro.py:782 and 862. Although `build_weekly_retro_payload()` receives the expanded aggregate at lines 653 and 713, the renderer still emits only `cache_hit_rate`, so the weekly retro Markdown omits `cache_hit_rate_usage_available` and `cache_hit_rate_coverage`.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- TASK_GAP:\n  Requirement: \"Expose both new fields everywhere `cache_hit_rate` is currently emitted,\" specifically \"any per-repo/per-family aggregation that sets `cache_hit_rate`.\"\n  Expected change site: scripts/workflow_retro.py at lines 782 and 862 (the two cache_hit_rate emitters in render_retro_context_markdown).\n  Evidence of absence: The PR diff and LAST RUN DIFF do not modify scripts/workflow_retro.py. build_weekly_retro_payload at line 653 already calls the updated aggregate_run_cost_telemetry, so the cost_telemetry dict it stores in payload[\"cost_telemetry\"] carries the new keys, but the two Markdown lines at 782 (\"Prompt cache hit rate:\") and 862 (\"## Prompt Cache & Token Telemetry\" -> \"Prompt cache hit rate:\") only read cost_telemetry.get('cache_hit_rate'). The weekly retro Markdown therefore omits cache_hit_rate_usage_available and cache_hit_rate_coverage. tests/test_workflow_retro.py:234 only asserts cache_hit_rate == 0.25 and never asserts on the new fields, so no test fails today.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP:\n  Requirement: \u201cExpose both new fields everywhere `cache_hit_rate` is currently emitted,\u201d including per-repo/per-family reporting.\n  Expected change site: `scripts/workflow_retro.py`, `render_retro_context_markdown()` at the snapshot and Prompt Cache & Token Telemetry entries.\n  Evidence of absence: The PR adds the fields to `aggregate_run_cost_telemetry()`, which `build_weekly_retro_payload()` calls, but the renderer at lines 782 and 862 emits only `cache_hit_rate`. Generated weekly-retro Markdown therefore omits `cache_hit_rate_usage_available` and `cache_hit_rate_coverage`.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/cost_audit.py:693-701 | severity=low | confidence=3\n  PROBLEM: Legacy cached telemetry rows that contain usage-less calls leave their tokens out of the new usage-available totals, but their available calls still count toward `cache_hit_rate_coverage`.\n  WHY: In windows that mix such legacy rows, `cache_hit_rate_coverage` reads higher than the share of calls that contribute tokens to `cache_hit_rate_usage_available`. This affects the transition window only, is deliberate per the inline comment, and is covered by `test_cache_hit_rate_usage_available_legacy_telemetry_without_split`. The reviewer rated it NIT.\n- TASK_GAP:\n  Requirement: \"Expose both new fields everywhere `cache_hit_rate` is currently emitted\" (linked issue #10423, including downstream reporting surfaces; the change must let the motivating scenario, a usable cache hit rate even when some OpenRouter calls lack usage, be visible where the strict rate was previously reported).\n  Expected change site: scripts/workflow_retro.py, `render_retro_context_markdown()` cache-rate entries at lines 782 and 862.\n  Evidence of absence: `build_weekly_retro_payload()` receives the expanded aggregate via `aggregate_run_cost_telemetry(runs)` at scripts/workflow_retro.py:653, and that aggregate now carries `cache_hit_rate_usage_available` and `cache_hit_rate_coverage` (scripts/cost_audit.py:710-712). Neither scripts/workflow_retro.py:782 nor :862 reads them, and both render only `cost_telemetry.get('cache_hit_rate')`. The weekly retro Markdown therefore still shows \"Prompt cache hit rate: 0.0%\" (via `_fmt_percent(None)` for the strict field) with no usage-available rate and no coverage in exactly the scenario the issue fixes.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "e6d0bc22b6f7a9851744e125cd443c797650ba24eaa781435a8b1589e84c71f3",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10426,
+    "run_id": "46506922792",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46506922792",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261130211400_7f140937b3",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10426,
+    "run_id": "46506922792"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-11-30T21:14:00Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

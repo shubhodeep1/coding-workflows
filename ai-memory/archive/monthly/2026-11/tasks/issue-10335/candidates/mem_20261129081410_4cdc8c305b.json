@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\n\nRATIONALE:\nQ1: Option A fixes the test isolation using only `tests/**` and `changelog.d/*.md`, which are inside the frozen heal scope. No production script changes, no new environment variables, and the once-per-day guard stays as it is. I checked that it works. `scripts/issue_pr_audit_run.sh:46-47` works out `REPO_ROOT` as the parent of the script's own directory, and lines 49 and 322-323 read the state at `${REPO_ROOT}/analysis/issue_pr_audit_state.json`. So a copy of the script under `tmp_path/scripts/` reads `tmp_path/analysis/...`. `scripts/issue_pr_audit.py` imports only the standard library (lines 74-88), and `load_state` (lines 1497-1505) treats a missing state file as `last_tg_date: \"\"`. Option B adds a production override that ignores the wrapper's explicit `--state` argument. Option C needs an operator to widen the scope first.\n\nEXECUTION PLAN (required for any non-letter decision):\nQ1:\n  strategy: derive_from_repo (lettered choice A; the details below tie it to the repo)\n  inputs:\n    - scripts/issue_pr_audit_run.sh lines 46-50 (`SCRIPT_DIR`, `REPO_ROOT`, the hard-coded `IPA_STATE_PATH`, `IPA_PY` using `${SCRIPT_DIR}/issue_pr_audit.py`), line 309 (`today=\"$(date -u +%Y-%m-%d)\"`), lines 322-341 (telegram decision, then the SILENT check, then the check for missing TG secrets or a missing `${SCRIPT_DIR}/tg_helpers.sh`)\n    - scripts/issue_pr_audit.py `load_state` (lines 1497-1505) and `telegram_decision` (the `already_sent_today` short-circuit)\n    - tests/test_issue_pr_audit.py: `REPO_ROOT` and `RUN_SCRIPT` (lines 20-22), `_wrapper` (lines 476-480), `test_wrapper_telegram_once_per_day_and_silenced` (lines 499-512)\n  steps:\n    - In tests/test_issue_pr_audit.py, add a helper with a new, non-colliding name (for example `_isolated_run_script(tmp_path)`). It copies `REPO_ROOT/scripts/issue_pr_audit_run.sh` and `REPO_ROOT/scripts/issue_pr_audit.py` into `tmp_path / \"audit-root\" / \"scripts\"` and returns the path of the copied `.sh`. Use a subdirectory so the copy cannot collide with the `RUNNER_TEMP` workdir `tmp_path/issue-pr-audit`. Do not copy `tg_helpers.sh`: without TG secrets the wrapper reports `telegram_not_configured` either way, which is what the test expects.\n    - Extend `_wrapper` with an optional keyword-only `script: Path | None = None` parameter, defaulting to `RUN_SCRIPT`, so existing callers behave the same. Do not rename `_wrapper` or `RUN_SCRIPT`.\n    - In `test_wrapper_telegram_once_per_day_and_silenced`, pass `script=_isolated_run_script(tmp_path)` to every `_wrapper` call. Leave every assertion as it is (`already_sent_today` with the cache flag, then `silenced`, `telegram_not_configured`, `empty`). They now pass on any date because the copied root has no committed state.\n    - Add a regression test, for example `test_wrapper_telegram_ignores_committed_state_and_honours_state_date`. With the isolated copy, write `<copy_root>/analysis/issue_pr_audit_state.json` with the committed file's version and `\"last_tg_date\"` set to today's UTC date (`datetime.now(timezone.utc).strftime(\"%Y-%m-%d\")`), plus `repos: {}` and `blocked: {}`. Use the digest with one blocked entry, as the existing test does. Call `_wrapper(..., ALERT_MSG_LEVEL=\"SILENT\", script=copy)` without `ISSUE_PR_AUDIT_TG_ALREADY_SENT` and assert `reason=already_sent_today`. Then rewrite the state with `\"last_tg_date\": \"2000-01-01\"`, call again with `ALERT_MSG_LEVEL=\"SILENT\"`, and assert `reason=silenced`. To avoid a flake at UTC midnight, compute the date again after the first call and, if it changed, rewrite the state with the new date and repeat that call once.\n    - Add a test that the real `RUN_SCRIPT` is never used by the telegram wrapper tests. One way: assert that the committed `REPO_ROOT/analysis/issue_pr_audit_state.json` was not changed by the test (compare bytes before and after).\n    - Add `changelog.d/<issue-number>-issue-pr-audit-test-state-isolation.md`, describing a test-only fix: the wrapper telegram tests no longer read the committed audit state. No behaviour change.\n    - Do not edit `scripts/issue_pr_audit_run.sh`, `scripts/issue_pr_audit.py`, `telegram_decision`, the once-per-day guard, or `analysis/issue_pr_audit_state.json`.\n  replaces_acceptance_criterion: The suggested fix's steps 1-2 (an `ISSUE_PR_AUDIT_STATE_PATH` override in `issue_pr_audit_run.sh`, set in `_wrapper`) are replaced by running a copied tree whose `REPO_ROOT` is under `tmp_path`.\n  equivalence_argument: The defect is that the test reads repository data that changes every day. With the copied tree, `REPO_ROOT` resolves under `tmp_path`, so the state file the test reads is under the test's control. That is the same isolation the env override would give, and the tested code paths (decision, SILENT, config check, empty digest) are unchanged. The regression test reproduces the original failure: a state dated today gives `already_sent_today` without the cache flag. It also shows that the `silenced` branch is reached when the date differs. Production behaviour and the guard are unchanged, which satisfies \"do not weaken the check\".\n  reversibility: The change is test-only and self-contained. If a human later wants the env override (option C), they can add it to the script after a scope grant and simplify the test helper. Nothing in production or the state file depends on this change.",
+  "fingerprint": "9db2a8e207eefe0b73b3609b8a2dcbf2d52d875adc5141dc38b835f4de2c3e17",
+  "lineage": {
+    "issue_number": 10335,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "46240882561",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46240882561",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10335"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261129081410_4cdc8c305b",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10335,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "46240882561"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #10335",
+  "timestamps": {
+    "created_at": "2026-11-29T08:14:10Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

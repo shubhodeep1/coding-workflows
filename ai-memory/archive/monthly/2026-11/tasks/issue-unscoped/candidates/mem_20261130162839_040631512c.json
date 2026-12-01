@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_test_and_mark_stable_gh_rate_limit_routing.py:12-47 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, minimax_minimax-m3, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The module docstring says \"the five scripts/stable_e2e_step_*.sh bodies\", but STEP_SCRIPTS now lists eight (nine counting the alt-model helper).\n  WHY: This is documentation drift only and causes no runtime failure, but it misstates the contract's coverage. All reviewers rated it NIT, mapped here to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tests/test_test_and_mark_stable_gh_rate_limit_routing.py:12 (STEP_SCRIPTS lines 42-44) | severity=NIT | confidence=5\n  PROBLEM: STEP_SCRIPTS now lists eight stable_e2e_step_*.sh scripts, so the \"five\" in the module docstring is stale.\n  WHY: It doesn't fail at runtime. This is documentation drift only.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- tests/test_test_and_mark_stable_gh_rate_limit_routing.py:12 | severity=NIT | confidence=5\n  PROBLEM: The module docstring refers to \"the five scripts/stable_e2e_step_*.sh bodies\", but there are now eight.\n  WHY: Documentation drift that misleads maintainers about the allowlist contract coverage.\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- tests/test_test_and_mark_stable_gh_rate_limit_routing.py:12 (STEP_SCRIPTS lines 35-47) | severity=NIT | confidence=5\n  PROBLEM: The docstring still says \"(a) the five scripts/stable_e2e_step_*.sh bodies\", but this PR extends STEP_SCRIPTS to nine entries. Those are the original five, the three new scripts (wait_implement, inject_bait, review_blocked_sim) and the pre-existing test_and_mark_stable_alt_model_runs.sh.\n  WHY: Documentation drift only. The ALLOWLIST check still works against the actual tuple, but readers are misled about how many scripts the contract covers.\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/test_test_and_mark_stable_gh_rate_limit_routing.py:12-14 (STEP_SCRIPTS lines 35-46) | severity=NIT | confidence=5\n  PROBLEM: The docstring says the contract scans five stable step scripts, but STEP_SCRIPTS now contains eight.\n  WHY: There is no runtime failure. The test still scans every tuple entry, but its description understates the coverage.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_test_and_mark_stable_gh_rate_limit_routing.py:12 (STEP_SCRIPTS lines 35-47) | severity=NIT | confidence=5\n  PROBLEM: The docstring still says \"(a) the five scripts/stable_e2e_step_*.sh bodies\", but this PR adds three scripts to STEP_SCRIPTS. The set is now eight stable_e2e_step_*.sh entries, or nine with the alt-model helper.\n  WHY: There is no runtime failure and the allowlist contract tests still pass. The docstring now misstates the covered file set, which is drift introduced by this PR's edit to the same tuple.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "93884b8bee62161be50df51fb00e0c459b7f50ef99fbe93265d69392806c110a",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10414,
+    "run_id": "46447486706",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46447486706",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261130162839_040631512c",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10414,
+    "run_id": "46447486706"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-11-30T16:28:39Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

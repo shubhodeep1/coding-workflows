@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Run the new tests, tests/test_review_rb_judge_red_check_repair.py and tests/test_ci_wires_every_test_file.py.\"\n  expected_change_site: tests/\n  confidence=[4]\n  flagged_by: [google_gemini-3_1-flash-lite]\n  EVIDENCE: The PR diff and last run diff do not contain tests/test_review_rb_judge_red_check_repair.py; the file appears missing or replaced by tests/test_review_rb_judge_settled_check_diagnostics.py (reviewer severity: NIT). Other reviewers (anthropic_claude-sonnet-5_5, minimax_minimax-m3, z-ai_glm-5_3-flash) judged this a false positive.\n- requirement: The acceptance criteria require a red-on-base run of `tests/test_review_rb_judge_settled_check_diagnostics.py`.\n  expected_change_site: Validation gate for `tests/test_review_rb_judge_settled_check_diagnostics.py`\n  confidence=[4]\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The PR acceptance table reports this check as `not run`; a reported pass on the PR head does not satisfy the red-on-base criterion (reviewer severity: NIT).\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\nTASK_GAP:\n- Requirement: \"Run the new tests, tests/test_review_rb_judge_red_check_repair.py and tests/test_ci_wires_every_test_file.py.\"\n  Expected change site: tests/\n  Evidence of absence: The PR diff and last run diff do not contain tests/test_review_rb_judge_red_check_repair.py. The test file appears to be missing or was replaced by the new tests/test_review_rb_judge_settled_check_diagnostics.py, which was not explicitly requested in the task requirement.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\nTASK_GAP:\n- Requirement: The acceptance criteria require a red-on-base run of `tests/test_review_rb_judge_settled_check_diagnostics.py`.\n  Expected change site: Validation gate for `tests/test_review_rb_judge_settled_check_diagnostics.py`.\n  Evidence of absence: The PR acceptance table reports this check as `not run`. A reported pass on the PR head does not satisfy the red-on-base criterion.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "e9ecf51f308ba07adf45f47d14443f900c1289533b7ffa7dd97c7b77394d723c",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10370,
+    "run_id": "46316630165",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46316630165",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261129223855_840da20f96",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10370,
+    "run_id": "46316630165"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-11-29T22:38:55Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: Which way should conflicts that the provenance check rejects be handled?\nChoices:\nA) Combined-resolution path only: accept a region that matches neither side under the narrow conditions in the issue (inside a hunk where both sides changed the base, line accounting, syntax check, pre-push gate, marked commit with no approval carried over). The switch defaults on. A rejected region keeps today's retry and park behaviour.\nB) Keep the check as it is. After the first provenance failure on a head, post the rejected regions (file and line range) and park the pull request at once. No more model calls on that head.\nC) Both: A's combined-resolution path, with B's immediate park and region list as the fallback when A's conditions are not met. (RECOMMENDED)\nQ2: If a combined resolution is allowed (Q1 = A or C), may a region contain lines that are in neither side nor the base?\nChoices:\nA) No. Every non-blank line must come from ours, theirs or the base. Lines may be reordered or interleaved, but none may be new.\nB) Yes, up to a small fixed number per hunk: default 5, set by a repository variable, with each new line listed in the `[ai-merge-resolve]` commit body. More than that is rejected. (RECOMMENDED)\nC) Yes, with a different per-hunk limit (give the number in your answer).\n**Note:** ignored if Q1 = B. Choose A if you want the strictest version. The #9442 `scripts/unblock_judge.sh` hand resolution may have needed glue lines (a new function header, for example), which only B or C would accept.\nQ3: How should this work be ordered against open PR #10359 (fix-up #10352), which changes `scripts/review_conflict_resolve.sh` and adds the saved provenance-failure retry state?\nChoices:\nA) Wait for #10359 to merge, then build the \"park after one run on the same head\" and \"second run makes no model call\" behaviour on its saved retry state. (RECOMMENDED)\nB) Start now on the current `main` and add a separate per-head failure marker for this issue, accepting a likely conflict with #10359 later.",
+  "fingerprint": "4d0dca4904e36c8c49644e6430a532e73eb3d3dc885fe3c3ad3fd61bdcd4226a",
+  "lineage": {
+    "issue_number": 10387,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "46341328156",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46341328156",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261130025030_4b0125b2e2",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10387,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "46341328156"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #10387 needs clarification",
+  "timestamps": {
+    "created_at": "2026-11-30T02:50:30Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

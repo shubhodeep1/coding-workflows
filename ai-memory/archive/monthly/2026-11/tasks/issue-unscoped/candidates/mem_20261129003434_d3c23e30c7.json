@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/promote-main-to-stable.yml:305-323 | severity=high | confidence=4\n  flagged_by: [google_gemini-3_1-flash-lite]\n  PROBLEM: The strict version regex may fail if `stable_hold.sh` read output carries trailing whitespace or a newline, so an active hold falls through to the fail-closed \"unknown\" branch.\n  WHY: An active hold would be mislabelled as an unknown error (reviewer severity MAJOR; mapped to high).\n- .github/workflows/promote-main-to-stable.yml:282 | severity=low | confidence=3\n  flagged_by: [google_gemini-3_1-flash-lite]\n  PROBLEM: `git show origin/main:scripts/stable_hold.sh` may fail if the remote tracking branch is missing or out of sync, even when the file exists on origin/main.\n  WHY: The job would fall back to treating the hold as `unknown` (fail closed) and skip a valid promotion (reviewer severity NIT; mapped to low).\n- .github/workflows/promote-main-to-stable.yml:271-273 | severity=low | confidence=2\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The gate's `gh_retry` runs with the default 5 attempts and 600s rate-limit waits inside a job with a 10-minute `timeout-minutes`. A failing hold read can end the run as a timeout failure instead of the documented warn-and-exit-0 skip. The reviewer suggests `GH_RETRY_MAX_ATTEMPTS: '1'` in the step `env:`.\n  WHY: The outcome is still fail closed, but the run conclusion differs from the documented behaviour (hardening suggestion, risk score 2).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- .github/workflows/promote-main-to-stable.yml:305-323 | severity=MAJOR | confidence=4\n  PROBLEM: The strict version regex may fail if `stable_hold.sh` read output carries trailing whitespace or a newline, so an active hold falls through to the fail-closed \"unknown\" branch.\n  WHY: An active hold would be treated as an unknown error.\n- .github/workflows/promote-main-to-stable.yml:282 | severity=NIT | confidence=3\n  PROBLEM: `git show` of `scripts/stable_hold.sh` relies on `origin/main` being present and in sync.\n  WHY: The job may fall back to `unknown` and skip a valid promotion.\n- TASK COMPLETENESS: the reviewer checked the requirement \"Add tests that use the stable_hold read 404 / 503 / active fixtures\" against tests/test_promote_main_to_stable_push_retry.py. It concluded the requirement is covered, so there is no gap.\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/promote-main-to-stable.yml:271-273 | severity=low | confidence=2\n  PROBLEM: The gate's `gh_retry` runs with the default 5 attempts and 600s rate-limit waits inside a job with a 10-minute `timeout-minutes`. A failing hold read can end the run as a timeout failure instead of the documented warn-and-exit-0 skip. The reviewer suggests `GH_RETRY_MAX_ATTEMPTS: '1'` in the step `env:`.\n  WHY: The outcome is still fail closed, but the run conclusion differs from the documented behaviour (hardening suggestion, risk score 2).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "5044ed502bf76acaf074c0ecc2140a9aa81f873a342e0dbbb547d4b06e9f589c",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10277,
+    "run_id": "46201516885",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46201516885",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261129003434_d3c23e30c7",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10277,
+    "run_id": "46201516885"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 3 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-11-29T00:34:34Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

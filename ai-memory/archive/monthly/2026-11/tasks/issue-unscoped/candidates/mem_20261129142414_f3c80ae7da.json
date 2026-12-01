@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \u201cGate only this new path with RESOLVER_PROVENANCE_UNION_ACCEPT_ENABLED\u201d and \u201cfalse turns it off.\u201d\n  expected_change_site: resolver step environment in `.github/workflows/review_autofix.yml` (and README Variables table)\n  confidence=[4]\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: `.github/workflows/review_autofix.yml:4729` maps `RESOLVER_PROVENANCE_CHECK_ENABLED` from repository variables but the resolver step does not map `RESOLVER_PROVENANCE_UNION_ACCEPT_ENABLED`, so the script defaults to `true` in workflow runs and a repository variable set to `false` does not reach it, and the README Variables table has no entry for the new switch\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\nTASK_GAP:\n- Requirement: \u201cGate only this new path with RESOLVER_PROVENANCE_UNION_ACCEPT_ENABLED\u201d and \u201cfalse turns it off.\u201d\n  Expected change site: The resolver step environment in `.github/workflows/review_autofix.yml`, with the variable documented in the README Variables table.\n  Evidence of absence: `.github/workflows/review_autofix.yml:4729` maps `RESOLVER_PROVENANCE_CHECK_ENABLED` from repository variables, but the resolver step does not map `RESOLVER_PROVENANCE_UNION_ACCEPT_ENABLED`. The script therefore defaults the new switch to `true` in workflow runs; setting a repository variable to `false` does not reach the script. The README Variables table also has no entry for the new switch.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "5b27e9f7827a9c16232b9aced8d1d52b930c0f4f208ef00bb5643d479b981b71",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10351,
+    "run_id": "46268624714",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46268624714",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261129142414_f3c80ae7da",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10351,
+    "run_id": "46268624714"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-11-29T14:24:14Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

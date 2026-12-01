@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: C\nQ2: B\nQ3: B\n\nRATIONALE:\nQ1: Option C is the only choice that meets both acceptance criteria. Conflicts that are really combinations, such as PR #10066's `scripts/review_issue_ledger.sh` and #9442's `scripts/unblock_judge.sh`, get a way to be resolved. Every other rejected conflict costs at most one review run, because the pull request parks at once with the rejected regions listed. With A alone, a rejected conflict keeps today's retry-and-park loop, so \"no pull request spends more than one review run\" would still fail. With B alone, nothing can ever be resolved this way, which is the thing the issue asks for.\nQ2: Under B, a region may carry up to 5 new lines per hunk (repository variable), and each new line is listed in the `[ai-merge-resolve]` commit body. The #9442 hand resolution (commit `63e1c8b56d0`) had to write a function body that matches neither side, so it probably needed glue lines such as a new function header, and the strict version (A) would still reject it. The risk is held down by the other conditions: the region must sit inside a hunk where both sides changed the base, the file must pass its syntax check, the pre-push gate must pass, the new lines are listed in the commit, and the next round reviews the resolution in full. Option C would need a number the issue gives no basis for.\nQ3: The pipeline cannot hold this issue on the blocked path waiting for #10359. That PR is a prerequisite with different scope, not a delivery of this issue's work, and it does not merge the combined-resolution path. On current `main`, `scripts/review_conflict_resolve.sh` already has what is needed to start: `_verify_resolution_provenance` (line 3073), the provenance retry budget `RESOLVER_PROVENANCE_RETRY_MAX` (lines 728-737) and the provenance failure branch (line 5070). So the work starts now. The new failure marker is kept separate from #10359's saved retry state, which keeps any later conflict small and mechanical.\n\nEXECUTION PLAN (required for any non-letter decision):\n(All decisions are letters. These binding constraints are for the planner.)\nQ1 (C):\n  - Extend `_verify_resolution_provenance` in `scripts/review_conflict_resolve.sh`. Combined acceptance is checked after the existing strict-union check, which is gated by `RESOLVER_PROVENANCE_UNION_ACCEPT_ENABLED` (see `agents.d/10347-resolver-provenance-union-accept.md`). It accepts only when all of these hold:\n    - the region lies inside a conflict hunk where both stage 2 and stage 3 differ from stage 1;\n    - every non-blank line is a stage-1, stage-2 or stage-3 line of that hunk, or it counts against the new-line budget (Q2);\n    - the file passes its syntax check;\n    - the pre-push affected-test gate passes on the merged tree.\n  - Bounds fail closed, in the same style as the union-accept bounds.\n  - The switch is a new `RESOLVER_PROVENANCE_COMBINED_ACCEPT_ENABLED`, script default `true`. `false` turns off only this path. Any other value turns it off with a `::warning::` that does not echo the value. Forward it from a repository variable in `.github/workflows/review_autofix.yml`, keep that file under the 480,000-byte guard (\u00a724), and add it to `scripts/stage_switches.json` if the switch registry requires it.\n  - Each accepted region is logged on the existing `Resolver provenance:` line with a new `outcome=combined_accepted` value, or a `combined_accepted=<n>` counter placed after `hunks=` in the same way as `union_accepted`. The `foreign_hunks` meaning stays unchanged.\n  - Mark a combined-resolution commit so the next review round reviews the resolution and never carries the earlier approval. The existing merge-resolve recogniser, `review_head_gate_merge_resolve` in `scripts/review_head_gate.sh` (lines 456-478), narrows review to the `git show --remerge-diff` resolution. Reuse it. Never let a combined-resolution head get a gate pass that is carried over without review.\n  - Fallback: if a region fails the combined conditions, stop after that run's attempts. Post one comment that names each rejected region (file and line range), and park the pull request. The next run on the same head must not call the model.\n  - Tests go in `tests/test_review_conflict_resolve_provenance.py` plus head-gate tests. They must cover the five cases listed in item 4 of the issue.\n  - Documentation is `README.md`, one `agents.d/` fragment (sections \"Workflow architecture\" and \"Stable log prefixes (contractual)\") and one `changelog.d/` fragment.\nQ2 (B):\n  - The budget is a repository variable, `RESOLVER_PROVENANCE_COMBINED_NEW_LINE_BUDGET`, default `5`. A non-integer or negative value falls back to 5 with a warning. A value of `0` gives the strict line-provenance behaviour of option A.\n  - Count new non-blank lines per hunk. A hunk over the budget is rejected and goes to the Q1 fallback.\n  - Each new line, with its file and hunk, is listed in the `[ai-merge-resolve]` commit body.\nQ3 (B):\n  - Implement on current `main`. Key the \"failed provenance on this head\" marker by PR, head SHA and base SHA, and give it a name of its own that cannot clash with #10359's retry-state identifiers.\n  - Check the marker before any model call, so a second run on that head parks without calling the model.\n  - Keep the edits away from the retry-state block that #10359 touches where possible. If #10359 merges first, the conflict is limited to adjacent edits and the two markers can sit side by side.\n  - Reversibility: once #10359 merges, a follow-up can fold this marker into its saved retry state.\n\nSETUP REQUIRED (only when a decision relies on a placeholder):\n- None. Both new variables have defaults in the script: `RESOLVER_PROVENANCE_COMBINED_ACCEPT_ENABLED` is `true` and `RESOLVER_PROVENANCE_COMBINED_NEW_LINE_BUDGET` is `5`.",
+  "fingerprint": "9d5f7fb452e56048cf31233599ab95015d5702174cb479353e7c0bcfd9120d3a",
+  "lineage": {
+    "issue_number": 10387,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "46343301898",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46343301898",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10387"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261130025849_9d2491cf54",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10387,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "46343301898"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #10387",
+  "timestamps": {
+    "created_at": "2026-11-30T02:58:49Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

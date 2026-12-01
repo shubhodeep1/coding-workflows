@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.9,
+  "details": "Implementation Plan\n\n## Planning ref\nHEAD `73566fe276272b2c61cc22577ea6c2eb5cad9afc` on `main`. This workspace is a read-only snapshot on the local `isolated` branch. The `Integration branch mismatch:` line reads `unknown`, not `true`, so this is not a mismatch block.\n\n## Files likely to change\n- `changelog.d/10273-poll-group-zero-budget-move.md`\n\n## Acceptance\nACCEPTANCE: test tests/test_assemble_changelog.py\nACCEPTANCE: test tests/test_changelog_fragment_contract.py\nACCEPTANCE: test tests/test_ci_poll_test_sharding.py::MovedPollGroupZero10261StepsContractTest\nACCEPTANCE: post-merge none: the change is limited to one changelog fragment, which only feeds release-note assembly; no workflow, script or CI wiring changes\n\n## Pre-change automation surface (\u00a720.E)\n- No new script, and no existing script is extended. The change only modifies an existing changelog fragment.\n- Entry point: none is added. `scripts/assemble_changelog.py` already reads the fragment during the release assembly that runs today.\n- No long-running supervisor is needed.\n- No database work.\n- No entry is needed in `docs/scripts-pending-removal.md`.\n\n## Functions or modules to implement\nNone. The only work is rewriting the text of the fragment `changelog.d/10273-poll-group-zero-budget-move.md`.\n\nCurrent text (verified on the planning ref) has three false claims:\n- It says the steps \"Check-failure triage workflow security tests\" and \"Implement post-Codex recovery unit tests\" \"now run in `orchestrate-poll (4)`\".\n- It says the steps carry a `strategy.job-index == 4` guard.\n- It says `MovedPollGroupZero10273StepsContractTest` pins them.\n\nWhat the code actually shows:\n- In `.github/workflows/ci.yml`, line 4425/4426 (`Check-failure triage workflow security tests`) and line 4664/4665 (`Implement post-Codex recovery unit tests`) both have `if: strategy.job-index == 2`.\n- In `tests/test_ci_poll_test_sharding.py`, lines 6578-6598 hold `MOVED_POLL_GROUP_ZERO_10261_STEPS`, which maps both steps (and the merge-train step) to group 2, and `MovedPollGroupZero10261StepsContractTest` pins them there.\n- No class or comment in that test file mentions #10273, and no test class named `MovedPollGroupZero10273StepsContractTest` exists.\n\nReplacement text:\n- Keep the first line `<!-- changelog: fixed -->`. `CATEGORY_MARKER` in `scripts/assemble_changelog.py` reads it, and keeping it holds the release-notes category steady.\n- Write one `- **...**` bullet in the same style as `changelog.d/10261-*.md`. It should say:\n  - `orchestrate-poll (0)` came close to its 30-minute timeout on main (keep the run 46162139761 figure of 27m05s).\n  - #10261 had already moved \"Check-failure triage workflow security tests\" and \"Implement post-Codex recovery unit tests\" (together with the merge-train step) from group 0 to `orchestrate-poll (2)`, where `MovedPollGroupZero10261StepsContractTest` pins them.\n  - #10273 changed no CI wiring: job ids, job names, the matrix, step guards and `timeout-minutes` are unchanged.\n  - If budget-watch flags group 0 or group 2 again, rebalance from that run's step timings.\n  - End with `Refs #10273.`\n- The text must not contain the words \"group 4\", `strategy.job-index == 4` or `MovedPollGroupZero10273StepsContractTest`.\n\n## Data structures affected\nNone.\n\n## API or interface changes\nNone. Release notes stop describing a move that never happened.\n\n## Decisions\n### D1 \u2014 Rewrite the fragment instead of deleting it\n- Chosen: rewrite `changelog.d/10273-poll-group-zero-budget-move.md` so it matches main.\n- Alternatives considered: delete the fragment, which the issue also allows; edit `.github/workflows/ci.yml` or the tests so they match the fragment, which the issue forbids.\n- Why: the rewrite is listed first in the issue. It keeps a true record that #10273 merged with no wiring change, and it leaves the 10273 entry in the release notes. Deleting would also be valid, but it loses that record.\n\n### D2 \u2014 Add no new test\n- Chosen: rely on the existing fragment assembler tests and `MovedPollGroupZero10261StepsContractTest`.\n- Alternatives considered: add a test that greps this fragment for \"group 4\".\n- Why: the issue asks for the smallest change, and \u00a79 says not to create tests unless asked. A text check on a single fragment would be brittle and gets folded away at release.\n\n## Security considerations\n- No trust boundary, endpoint, secret or external input is touched.\n- Fragment text becomes public release notes. The new text names only public run IDs, step names and issue numbers. It contains no credentials.\n- Abuse cases: none, since the change is documentation only.\n\n## Potential risks or edge cases\n- Conflict confirmed: the issue's claims match the code. The fragment says group 4 and names a test class that does not exist, while `ci.yml` and the test file say group 2.\n- Open PRs #10302, #9396, #9442 and #10167 touch `ci.yml` and/or `tests/test_ci_poll_test_sharding.py`, but not this fragment, so they should not conflict. If one of them later moves these steps again, its own fragment will describe that move.\n- Leave the marker line as it is. An unrecognised marker would fall back to the default category \"Added\".\n\n## Testing considerations\n- Run `PYTHONDONTWRITEBYTECODE=1 python -m pytest tests/test_assemble_changelog.py tests/test_changelog_fragment_contract.py -q`.\n- Run `MovedPollGroupZero10261StepsContractTest` to confirm the wiring the new text describes is unchanged.\n- Run `grep -n \"group 4\\|10273StepsContractTest\\|job-index == 4\" changelog.d/10273-poll-group-zero-budget-move.md`. It should return nothing.\n- Confirm `git diff --stat` shows only the one fragment, and that `.github/workflows/ci.yml` is unchanged.\n\nScope-mode: Hold Scope\nReuse-audit: extends changelog.d/10261-poll-group-zero-budget-move fragment style\nScope-mode justification: The issue names one wrong fragment and says to leave `ci.yml` unchanged. The plan rewrites only that fragment to match main, in the style of the existing #10261 fragment. It adds no tests or wiring, which would go beyond what was asked.\n\nPLAN_SELF_CHECK: PASS\nSTATUS: CLEAR\nTo proceed reply:\n\n/approved\n\nTo restart clarification reply:\n\n/reclarify\n\n<!-- AI_ACCEPTANCE_V1 {\"checks\":[],\"errors\":[],\"post_merge\":null,\"post_merge_none\":\"the change is limited to one changelog fragment, which only feeds release-note assembly; no workflow, script or CI wiring changes\",\"schema\":\"acceptance.v1\",\"source\":\"plan\",\"state\":\"valid\",\"tests\":[{\"name\":\"\",\"path\":\"tests/test_assemble_changelog.py\",\"red_on_base\":false},{\"name\":\"\",\"path\":\"tests/test_changelog_fragment_contract.py\",\"red_on_base\":false},{\"name\":\"MovedPollGroupZero10261StepsContractTest\",\"path\":\"tests/test_ci_poll_test_sharding.py\",\"red_on_base\":false}]} -->\n<!-- ai:plan-proposal:v1 -->",
+  "fingerprint": "073249990aafb709cbc4ac582c1ad34429c1f95ade00e37bba5d2b2996bdee25",
+  "lineage": {
+    "issue_number": 10313,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "46222918410",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46222918410",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10313"
+    ],
+    "workflow": "plan"
+  },
+  "record_id": "mem_20261129040743_35e5009ec0",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10313,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "46222918410"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation plan posted for issue #10313",
+  "timestamps": {
+    "created_at": "2026-11-29T04:07:43Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

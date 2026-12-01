@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_ci_poll_test_sharding.py:5428 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, minimax_minimax-m3, z-ai_glm-5_3-flash]\n  PROBLEM: Method name `test_each_step_runs_once_in_group_zero` still says \"group zero\" while its body asserts `RELEASE_9450_TARGET_GROUP`, which this PR changed to 4.\n  WHY: The test passes, but a failure report would name the wrong group. All reviewers rated it NIT. Gemini cited the related method `test_group_zero_keeps_only_its_slice_and_fast_fail` (approx. line 5353) instead.\n- .github/workflows/ci.yml:3149 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, minimax_minimax-m3, z-ai_glm-5_3-flash]\n  PROBLEM: The comment \"that step runs in orchestrate-poll group 0 since #10182\" is stale because \"Implement post-Codex recovery unit tests\" now runs in group 4.\n  WHY: The comment has no runtime effect, but it points readers to the wrong group. All reviewers rated it NIT.\n- .github/workflows/ci.yml:4361-4362 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, minimax_minimax-m3, z-ai_glm-5_3-flash]\n  PROBLEM: The comment \"this step in group 0, 'Orchestrate lib unit tests' in group 3\" is stale because the triage step now runs in group 4 (guard at ci.yml:4387).\n  WHY: The comment has no runtime effect, but it contradicts the guard a few lines below it. All reviewers rated it NIT. Confidence ranged from 3 to 4.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tests/test_ci_poll_test_sharding.py:5428 | severity=low (NIT) | confidence=4\n  PROBLEM: Method `test_each_step_runs_once_in_group_zero` asserts `RELEASE_9450_TARGET_GROUP`, which is now 4, but its name still says \"group zero\".\n  WHY: The test passes, but a failure report would name the wrong group. Renaming changes a test identifier, so this is low priority.\n- .github/workflows/ci.yml:3149 and 4361-4362 | severity=low (NIT) | confidence=4\n  PROBLEM: Two comments are stale. Line 3149 says the step runs in orchestrate-poll group 0 since #10182. Lines 4361-4362 say \"this step in group 0, 'Orchestrate lib unit tests' in group 3\". Both steps now run in group 4.\n  WHY: The comments have no runtime effect, but a reader following the pointer to group 0 finds nothing.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- tests/test_ci_poll_test_sharding.py:~5353 | severity=low (NIT) | confidence=4\n  PROBLEM: Method `test_group_zero_keeps_only_its_slice_and_fast_fail` has a misleading name because the test is no longer only about group 0.\n  WHY: The test passes, but the name misleads maintainers and a failure report would be confusing.\n- .github/workflows/ci.yml:~3149, ~4361-4362 | severity=low (NIT) | confidence=3\n  PROBLEM: Comments describing the orchestration group for specific steps are stale after the move to group 4.\n  WHY: The comments mislead maintainers tracing the CI budget migration, though they have no runtime effect.\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- tests/test_ci_poll_test_sharding.py:5428 | severity=low (NIT) | confidence=4\n  PROBLEM: Method `test_each_step_runs_once_in_group_zero` asserts `RELEASE_9450_TARGET_GROUP`, which this PR changed from 0 to 4. The class docstring at line 5410 already says group 4.\n  WHY: The test passes, but a failure report would still print \"in_group_zero\". Renaming the method to `test_each_step_runs_once_in_its_target_group` is suggested.\n- .github/workflows/ci.yml:3149 | severity=low (NIT) | confidence=4\n  PROBLEM: The cross-reference points readers to group 0 for \"Implement post-Codex recovery unit tests\", but this PR moved it to group 4 (guard at line 4625).\n  WHY: The comment has no runtime effect, but it misdirects a maintainer.\n- .github/workflows/ci.yml:4361-4362 | severity=low (NIT) | confidence=3\n  PROBLEM: The comment names the wrong group for the triage step, which now runs in group 4 (guard at line 4387). \"Orchestrate lib unit tests\" still runs in group 3.\n  WHY: The comment has no runtime effect, but it now states the wrong group for one of the two steps it names.\n- TASK_GAP check: Requirement: \"Move its slowest steps ... into the CI job with the most headroom, unchanged, keeping job and step names. Do not raise timeout-minutes and do not split tests into new required job names.\" | Expected change site: .github/workflows/ci.yml orchestrate-poll job and tests/test_ci_poll_test_sharding.py | severity=low (NIT) | confidence=1\n  PROBLEM: The reviewer reported no gap. Both steps moved to group 4 (ci.yml:4387 and ci.yml:4625), and the names, job id, matrix size 5 and timeout 30 are unchanged.\n  WHY: The reviewer concluded \"No gaps.\"\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/ci.yml:3149 | severity=low (NIT) | confidence=4\n  PROBLEM: The comment \"that step runs in orchestrate-poll group 0 since #10182\" above the \"Merge-base freshness gate (pr_checks_lib) tests\" step is stale. The referenced step moved to group 4 (guard at ci.yml:4625).\n  WHY: The comment has no runtime effect, but it points readers to the wrong matrix group.\n- .github/workflows/ci.yml:4361-4362 | severity=low (NIT) | confidence=4\n  PROBLEM: The comment \"(this step in group 0, 'Orchestrate lib unit tests' in group 3)\" is stale. The step's guard at line 4387 is now `strategy.job-index == 4`.\n  WHY: The comment has no runtime effect, but it contradicts the code a few lines below it.\n- tests/test_ci_poll_test_sharding.py:5428 | severity=low (NIT) | confidence=4\n  PROBLEM: Method `test_each_step_runs_once_in_group_zero` in `MovedRelease9450StepsContractTest` still says \"group zero\", but it asserts `RELEASE_9450_TARGET_GROUP`, which this PR changed to 4 (line 5394).\n  WHY: The test passes, but a failure report would name the wrong group.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "485acec8cf034f32758011e5e278b20852f146f528763d834b2faefd617c9fb3",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10280,
+    "run_id": "46184045842",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46184045842",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261128201234_6b668a13ee",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10280,
+    "run_id": "46184045842"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 3 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-11-28T20:12:34Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

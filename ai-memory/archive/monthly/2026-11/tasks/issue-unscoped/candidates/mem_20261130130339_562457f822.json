@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_collect_workflow_logs.py:4099-4138 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, minimax_minimax-m3, z-ai_glm-5_3-flash]\n  PROBLEM: The trailing assertions (`retrieve_unavailable == 0`, `disabled == 0`) that closed the git_error test were left in the new read_failed test, where they repeat the identical assertions four lines earlier, so the git_error test no longer has them.\n  WHY: Nothing fails at runtime, but a regression that counted the git_error lines as `disabled` or `retrieve_unavailable` would no longer be caught. Reviewers rated this NIT, mapped here to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"In the same log-scan pass that handles REVIEWER_FINDINGS \u2026 parse lines matching an anchored AI_MEMORY_TELEMETRY: prefix.\"\n  expected_change_site: scripts/collect_workflow_logs.py (`_reviewer_findings_from_full_logs` scan / `_ai_memory_from_full_logs`)\n  confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna]\n  EVIDENCE: `_reviewer_findings_from_full_logs` scans `full_logs` at lines 1915\u20131949, `_ai_memory_from_full_logs` adds separate scans at lines 2103\u20132115 and 2121\u20132132, and the call sites invoke the parsers separately at lines 2419\u20132421 and 2874\u20132876. anthropic_claude-sonnet-5_5 judged the intent met (confidence 1) and did not treat it as a gap.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tests/test_collect_workflow_logs.py:`test_ai_memory_telemetry_enabled_git_error_outages_count_as_unavailable` / `test_ai_memory_telemetry_read_failed_warnings_count_as_unavailable` | severity=NIT | confidence=5\n  PROBLEM: The two trailing assertions that closed the git_error test were left behind when the new read_failed test was inserted, so they now repeat four lines earlier in the new test.\n  WHY: Nothing fails, but a regression that counted the git_error lines as `disabled` or `retrieve_unavailable` would not be caught.\nTASK_GAP (raised then withdrawn):\n- Requirement: \"In the same log-scan pass that handles REVIEWER_FINDINGS \u2026 parse lines matching an anchored AI_MEMORY_TELEMETRY: prefix.\"\n  Expected change site: `scripts/collect_workflow_logs.py` call sites of `_apply_reviewer_findings_from_full_logs`.\n  Evidence of absence: none. `_apply_ai_memory_from_full_logs` is called in the same `full_logs` block in both `export_categorized_logs` and `main`, and reuses the same list. The reviewer did not raise it as a gap.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 1\n- Hardening: add the two assertions to the git_error test and delete the duplicate pair in the read_failed test (HARDENING_RISK_SCORE: 1).\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- tests/test_collect_workflow_logs.py:4122-4123 and 4126-4127 | severity=NIT | confidence=5\n  PROBLEM: Duplicate assertions in `test_ai_memory_telemetry_read_failed_warnings_count_as_unavailable`.\n  WHY: Does not fail at runtime, but it is a copy-paste artifact that reduces test maintainability.\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- tests/test_collect_workflow_logs.py:4102-4114 and 4116-4138 | severity=NIT | confidence=5\n  PROBLEM: The two trailing assertions (`retrieve_unavailable == 0`, `disabled == 0`) moved from the git_error test into the new read_failed test, where they duplicate assertions at lines 4129-4130 vs 4133-4134. The git_error test now ends at `assert summary[\"unavailable\"] == 3`.\n  WHY: Nothing breaks at runtime, but a regression that added the git_error lines to `disabled` or double-counted them would not be caught.\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\nTASK_GAP:\n- Requirement: \u201cIn the same log-scan pass that handles REVIEWER_FINDINGS,\u201d parse the AI memory telemetry lines.\n  Expected change site: `scripts/collect_workflow_logs.py`, the scan that handles `_reviewer_findings_from_full_logs`.\n  Evidence of absence: `_reviewer_findings_from_full_logs` scans `full_logs` separately at lines 1915\u20131949. `_ai_memory_from_full_logs` adds its own scans at lines 2103\u20132115 and 2121\u20132132, and the call sites invoke the parsers separately at lines 2419\u20132421 and 2874\u20132876.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_collect_workflow_logs.py:4099-4113 and 4116-4134 | severity=NIT | confidence=5\n  PROBLEM: The git_error test's trailing assertions (`retrieve_unavailable == 0`, `disabled == 0`) were dropped, and the new read_failed test ends with a duplicate pair at lines 4133-4134 repeating lines 4129-4130.\n  WHY: Nothing fails today, but after this change no test asserts that the git_error lines stay out of `retrieve_unavailable` and `disabled`.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "79953a7d0cb2f40ee29ab7a78d7c902804a92d77184ffec9170dbc60c82073f5",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10399,
+    "run_id": "46416638320",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46416638320",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261130130339_562457f822",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10399,
+    "run_id": "46416638320"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-11-30T13:03:39Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

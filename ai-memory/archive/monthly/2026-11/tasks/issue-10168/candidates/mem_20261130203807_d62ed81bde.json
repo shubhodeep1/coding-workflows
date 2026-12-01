@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: Goal 2 says to apply \"any remaining reviewer nits\" on the alert self-fix / break-glass files after PR #10085. Those review comments are not in the repository. What should goal 2 cover?\nChoices:\nA) Re-check only. Fix concrete defects the plan finds in `scripts/alert_self_fix.sh`, `scripts/alert_self_fix_break_glass.sh`, their two tests and `agents.d/alert-triage-phase3-self-fix-break-glass.md`. Make no change to those files if none are found. Keep all six break-glass conditions, the never-override-failure rule, and `ALERT_TRIAGE_BREAK_GLASS_ENABLED` defaulting to `false`, and add tests that lock them in. (RECOMMENDED)\nB) Apply a specific list of nits. Paste the list in your `/answer`, one line per nit with its file and the change wanted.\nC) Drop goal 2 from this issue and deliver only the stall-recovery skip logging (goal 1).\nQ2: Which `retrigger_review` code paths in `scripts/orchestrate_poll_process.sh` should log one stable-prefix line naming the skip reason each time no review is dispatched?\nChoices:\nA) Both: the inline standalone `retrigger_review` arm and `execute_stall_recovery_action retrigger_review` (managed path and stall judge). Both write the same prefix with a `path=` field. Each existing skip reason gets a test, for example inflight, merge_train, missing head, pr_ai_hold, draft, skip_ai_title, capacity wait, default branch unavailable, and an incomplete PR-named run listing. (RECOMMENDED)\nB) Only the inline standalone `retrigger_review` arm.\nC) Only `execute_stall_recovery_action retrigger_review` (managed path and stall judge).",
+  "fingerprint": "14fcb099ae45705538e892747e5bdbcd94f6172d475ba25e338543f167a9e840",
+  "lineage": {
+    "issue_number": 10168,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "46507179782",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46507179782",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261130203807_d62ed81bde",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10168,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "46507179782"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #10168 needs clarification",
+  "timestamps": {
+    "created_at": "2026-11-30T20:38:07Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

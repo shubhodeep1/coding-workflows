@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: The sharding helper from #10316 is not in the repository and no PR for it is open. What should this issue deliver?\nChoices:\n- A: Change 1, plus change 3 using the existing `MERGE_BASE_SYNC_DELTA_MAX_TEST_FILES` cap (60) as the limit. The dispatcher counts the selection before it dispatches, and a selection over 60 goes straight to the full suite with no failed `[sync-quick]` run first. This saves about 25 minutes in each over-cap case. Change 2 (sharding) moves to its own issue, and that issue raises the limit to the shard upper bound once #10316 merges. Tests and docs (changes 4 and 5) cover what lands here. (RECOMMENDED)\n- B: Change 1 only, as the issue's fallback says. Changes 2 and 3 move together to a new issue that waits for #10316.\n- C: Wait for #10316 to merge, then deliver changes 1 to 5 in one PR (pipeline result: `WAITING: issue=shubhodeep1/coding-workflows#10316`).",
+  "fingerprint": "44d79da5f7858e153b3353096f3b4cf596887a16a99e24445085ceeb0c5ffdfc",
+  "lineage": {
+    "issue_number": 10317,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "46225275150",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46225275150",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261129044227_3e4ec4d460",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10317,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "46225275150"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #10317 needs clarification",
+  "timestamps": {
+    "created_at": "2026-11-29T04:42:27Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

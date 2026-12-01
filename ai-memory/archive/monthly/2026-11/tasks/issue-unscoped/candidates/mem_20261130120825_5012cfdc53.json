@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Issue #10401 fix 2 \u2014 make the step that calls `_pr_base_fresh_for_merge` in `deterministic-skip-merge` run the delta count from a git work-tree root of the PR, so the count does not end with `no_repo_root` and an over-cap selection dispatches the full suite.\n  expected_change_site: `.github/workflows/review_autofix.yml` deterministic-skip-merge PR-head checkout (lines ~1352-1364, gate at line 1358) and `scripts/pr_checks_lib.sh` `_pr_base_sync_dispatch_final_ci` (lines ~2826-2865)\n  confidence=[5]\n  flagged_by: [anthropic_claude-sonnet-5_5, minimax_minimax-m3, openai_gpt-6-luna]\n  EVIDENCE: The PR-head checkout `.codex-skip-pr-head` is gated on `needs.gate.outputs.det_skip_security_pass == 'true'` (review_autofix.yml:1358). With the security pass off, no PR work tree exists, so the count runs from `.` (pr_checks_lib.sh:2845-2857), logs `no_repo_root`, and keeps the quick run (pr_checks_lib.sh:2868-2874). The PR documents this in agents.d/10401-delta-count-gaps.md. Severity disagreement: anthropic_claude-sonnet-5_5 rated it NIT (confidence 3), while minimax_minimax-m3 and openai_gpt-6-luna rated it MAJOR (confidence 4 and 5). The sonnet reviewer notes the prior round deferred it deliberately for security reasons (a widened PR-head checkout would expose GH_PAT on unscreened, possibly fork, heads).\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n\n- TASK_GAP:\n  Requirement: Fix 2 of issue #10401 asks that the step calling `_pr_base_fresh_for_merge` in `deterministic-skip-merge` run the delta count from a git work-tree root of the PR, so the count does not end with `no_repo_root`.\n  Expected change site: `.github/workflows/review_autofix.yml`, the `deterministic-skip-merge` job's PR-head checkout (about lines 1352-1364), or the count-directory selection in `scripts/pr_checks_lib.sh` `_pr_base_sync_dispatch_final_ci`.\n  Evidence of absence: The PR-head checkout `.codex-skip-pr-head` is gated on `needs.gate.outputs.det_skip_security_pass == 'true'` (review_autofix.yml line 1358). With the security pass off, no PR work tree exists, so the count runs from `.` and logs `no_repo_root`. The previous autofix round deliberately deferred it for security reasons, and the PR documents the fallback in `agents.d/10401-delta-count-gaps.md`.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 3\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- TASK_GAP:\n  Requirement: Issue #10401 fix #2 \u2014 \"make the step that calls _pr_base_fresh_for_merge in deterministic-skip-merge run the count from a git work-tree root of the PR, for example by running that call from the PR checkout directory, so delta-count does not end with no_repo_root.\"\n  Expected change site: scripts/pr_checks_lib.sh _pr_base_sync_dispatch_final_ci (lines 2826-2865), specifically the work-tree-root resolution chain. Alternatively, .github/workflows/review_autofix.yml lines 1352-1364.\n  Evidence of absence: The fallback chain in scripts/pr_checks_lib.sh tries DET_SKIP_SECURITY_PASS_CHECKOUT only when that directory exists (lines 2845-2855). The PR-head checkout at review_autofix.yml 1352-1364 is gated on det_skip_security_pass == 'true' (line 1358), which defaults to false, so on the common path the count falls back to \".\" and logs no_repo_root (reason=no_repo_root), and the quick run is kept. An over-cap selection does not dispatch the full suite. The PR's own agents.d/10401-delta-count-gaps.md documents this as a known limitation. The LAST RUN DIFF does not touch scripts/pr_checks_lib.sh or the PR-head checkout step.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP:\n  Requirement: \"Make the step that calls `_pr_base_fresh_for_merge` in `deterministic-skip-merge` run the count from a git work-tree root of the PR,\" so an over-cap selection dispatches the full suite.\n  Expected change site: `.github/workflows/review_autofix.yml` PR-head checkout gate and `scripts/pr_checks_lib.sh` `_pr_base_sync_dispatch_final_ci`.\n  Evidence of absence: The PR-head checkout is conditional on `needs.gate.outputs.det_skip_security_pass == 'true'` (`review_autofix.yml:1358`). When it is absent, the count-directory selection in `pr_checks_lib.sh:2845-2857` leaves the directory as `.`, and the count failure keeps the quick run (`pr_checks_lib.sh:2868-2874`). The PR documents this fallback in `agents.d/10401-delta-count-gaps.md:3`; the issue does not defer it.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "5eaca2d969733200a8a43d8196d9a1b63e092b79245f645bb03185d975907bbb",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10403,
+    "run_id": "46412053390",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46412053390",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261130120825_5012cfdc53",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10403,
+    "run_id": "46412053390"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-11-30T12:08:25Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

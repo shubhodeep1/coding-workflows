@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: The fix the issue asks for (persist a provenance stop as a resolver failure, record a named `AUTOFIX_FAILURE_REASON`, and make the resolver prompts agree with the check) has to change files outside this issue's heal scope, and that scope cannot be widened here. How should this proceed?\nChoices:\nA) Move the work to a regular issue (not a heal issue) whose scope covers `scripts/review_conflict_resolve.sh`, the three resolver prompt files, `tests/test_review_conflict_resolve_provenance.py` and a `changelog.d` fragment, and close this heal issue as superseded. The fix stays as suggested: the check stays as strict, a regression test ships, and the retry limit is not raised. (RECOMMENDED)\nB) Stay inside the current heal scope (the two workflow YAML files and `tests/**`). This allows only a workflow-level workaround, such as re-labelling the step failure from the workflow side. It cannot persist resolver retry state or change the prompts, so it probably will not stop the loop or meet the issue's \"remove the cause\" rule.\nC) Make no code change under this issue. Let the heal lineage escalate to a person at generation 3 and keep PR #9442 on hold until someone fixes the resolver by hand.",
+  "fingerprint": "f43ee573439bdb5438cf7978b23d77d954e3963f3974c6b70a544804c8eb9e56",
+  "lineage": {
+    "issue_number": 10304,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "46209804918",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46209804918",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261129011946_790f7d221a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10304,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "46209804918"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #10304 needs clarification",
+  "timestamps": {
+    "created_at": "2026-11-29T01:19:46Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

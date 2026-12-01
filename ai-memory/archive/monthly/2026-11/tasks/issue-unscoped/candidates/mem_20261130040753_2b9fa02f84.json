@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/verify_integration_fingerprints.py:920-927 | severity=low | confidence=3\n  flagged_by: [google_gemini-3_1-flash-lite]\n  PROBLEM: In ref mode, the history resolved by _base_deletion_history_ref can be the integration branch's own head rather than the trusted base branch.\n  WHY: A non-resolver deletion made on the integration branch after capture could incorrectly satisfy a must_contain fingerprint, bypassing the check.\n- scripts/verify_integration_fingerprints.py:994-1022 | severity=low | confidence=3\n  flagged_by: [google_gemini-3_1-flash-lite]\n  PROBLEM: Git subprocess errors (non-zero return code from ls-tree or log) leave result as None, which is then cached as a permanent failure for the key (history_sha, normalized_path, captured_at).\n  WHY: Transient git failures cause a persistent false violation for the rest of the process. Another reviewer (anthropic_claude-sonnet-5_5) considered this and judged it not a defect because it fails closed and the cache lives for one process.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Fail closed on git errors, a bad captured_at or a missing ref\", with tests in tests/test_conflict_one_sided_delete_workflow_path.py\n  expected_change_site: tests/test_conflict_one_sided_delete_workflow_path.py (new test functions for an unparseable captured_at, a raising subprocess.run, an unresolvable ref from _base_deletion_history_ref, a non-zero ls-tree, and separate cache entries per captured_at)\n  confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, minimax_minimax-m3, z-ai_glm-5_3-flash]\n  EVIDENCE: No test exercises _captured_at_to_epoch returning None, a raising subprocess.run, an unresolvable ref, or a non-zero ls-tree; the code paths exist at scripts/verify_integration_fingerprints.py:968-979 and in the bare `except` near line 1024, but no test pins them; no test asserts that different captured_at values get separate _BASE_DELETION_SUPERSEDE_CACHE entries. Severity ranged from NIT (anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash) to MAJOR (google_gemini-3_1-flash-lite, minimax_minimax-m3).\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n\nTASK_GAP:\n- Requirement: \"Fail closed on git errors, a bad captured_at or a missing ref\", and extend tests/test_conflict_one_sided_delete_workflow_path.py.\n  Expected change site: tests/test_conflict_one_sided_delete_workflow_path.py\n  Evidence of absence: No test asserts a fail-closed result for an unparseable captured_at, an unresolvable --ref, or a git error. The code handles all three, and the tests the issue explicitly names are present, so this is a coverage nit.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 2\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- scripts/verify_integration_fingerprints.py:920-927 | severity=NIT | confidence=3\n  PROBLEM: In ref mode, the history resolved by _base_deletion_history_ref can be the integration branch's own head rather than the trusted base branch.\n  WHY: A non-resolver deletion made on the integration branch after capture could incorrectly satisfy a must_contain fingerprint, bypassing the check.\n- scripts/verify_integration_fingerprints.py:994-1022 | severity=NIT | confidence=3\n  PROBLEM: Git subprocess errors leave result as None, which is cached as a permanent failure for the key.\n  WHY: Transient git failures result in a persistent false violation for the rest of the process.\n\nTASK_GAP:\n- Requirement: Fail closed on git errors, bad captured_at or a missing ref, with tests for it in tests/test_conflict_one_sided_delete_workflow_path.py.\n  Expected change site: new test functions in tests/test_conflict_one_sided_delete_workflow_path.py\n  Evidence of absence: The new tests do not exercise a bad captured_at value, a monkeypatched subprocess error in _base_deletion_superseding_commit, or a monkeypatched _base_deletion_history_ref.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\nTASK_GAP:\n- Requirement: \"Fail closed on git errors, a bad captured_at or a missing ref\", plus the five listed in-process test cases (equal-timestamp returns None, unparseable captured_at returns None, subprocess.run raising returns None, non-zero ls-tree returns None, separate cache entries per captured_at).\n  Expected change site: tests/test_conflict_one_sided_delete_workflow_path.py, new test functions for those cases.\n  Evidence of absence: None of the existing tests exercise _captured_at_to_epoch returning None, a raising subprocess.run, an unresolvable ref, or a non-zero ls-tree; the code paths exist at verify_integration_fingerprints.py:968-979 and the bare `except Exception` at line 1024, but no test asserts them. No test asserts that different captured_at values get separate cache entries.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\nTASK_GAP:\n- Requirement: \"Fail closed on git errors, a bad captured_at or a missing ref\". The missing-ref path is covered by test_fingerprint_base_deletion_origin_base_branch_fallback, but the bad-captured_at and git-error fail-closed paths have no test.\n  Expected change site: tests/test_conflict_one_sided_delete_workflow_path.py, additional in-process verifier tests after line 517.\n  Evidence of absence: The test file ends at line 517 and none of the nine supersede-defense tests exercises an invalid captured_at or a failing git subprocess; the code paths exist at scripts/verify_integration_fingerprints.py:969-979 and the `except` guard.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 3\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "8c09511f8f4d35fbd38e3f50641127ddeaa1c88967ef2df61d5c9b41fcd2c86b",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10123,
+    "run_id": "46341397779",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46341397779",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261130040753_2b9fa02f84",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10123,
+    "run_id": "46341397779"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-11-30T04:07:53Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_conflict_resolve.sh:765-766 | severity=low | confidence=4\n  flagged_by: [google_gemini-3_1-flash-lite]\n  PROBLEM: A whitespace-only value for RESOLVER_PROVENANCE_NON_RETRYABLE_ENABLED is trimmed to an empty string, which the case statement treats as the default \"on\" behavior instead of an invalid value that logs a warning and turns the feature off.\n  WHY: The reviewer says the specification requires whitespace-only values to turn the feature off, but the trim makes them indistinguishable from unset or empty. The reviewer rated this NIT. Two other reviewers (anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash) examined the same behavior and judged it not a defect.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Gate only the new code path behind RESOLVER_PROVENANCE_NON_RETRYABLE_ENABLED as an off switch.\"\n  expected_change_site: .github/workflows/review_autofix.yml, resolver step env: block\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: .github/workflows/review_autofix.yml maps RESOLVER_PROVENANCE_CHECK_ENABLED at line 4729 but not RESOLVER_PROVENANCE_NON_RETRYABLE_ENABLED, so the script receives the variable as unset and defaults it to true. (Severity MAJOR per reviewer. anthropic_claude-sonnet-5_5 judged the workflow change outside the grant and not a gap.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- scripts/review_conflict_resolve.sh:765-766 | severity=low (reported as NIT) | confidence=4\n  PROBLEM: A whitespace-only value for RESOLVER_PROVENANCE_NON_RETRYABLE_ENABLED is trimmed to an empty string, which the case statement treats as the default \"on\" behavior instead of an invalid value that logs a warning and turns the feature off.\n  WHY: The specification requires whitespace-only values to turn the feature off and log a warning, but the trim makes them indistinguishable from unset or empty, which is treated as enabled.\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP:\n  Requirement: \"Gate only the new code path behind RESOLVER_PROVENANCE_NON_RETRYABLE_ENABLED as an off switch.\"\n  Expected change site: .github/workflows/review_autofix.yml, in the resolver step's env: block.\n  Evidence of absence: The workflow maps RESOLVER_PROVENANCE_CHECK_ENABLED at line 4729 but does not map RESOLVER_PROVENANCE_NON_RETRYABLE_ENABLED. Repository variables are not automatically exported to the script's environment, so setting this variable in repository configuration will not disable the behavior; the script receives it as unset and defaults it to true.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "c0fc6cba7e42b4caa4b4477fb172205afa0be18129bc155b0622a142681a1f62",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10360,
+    "run_id": "46358786478",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46358786478",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261130070313_2f441cc768",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10360,
+    "run_id": "46358786478"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-11-30T07:03:13Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

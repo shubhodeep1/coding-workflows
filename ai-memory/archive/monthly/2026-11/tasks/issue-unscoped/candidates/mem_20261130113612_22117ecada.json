@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/collect_workflow_logs.py:2139-2150 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, minimax_minimax-m3, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The `unavailable` counter in `_ai_memory_from_full_logs` only increments inside the `if payload.get(\"enabled\") is False:` gate. The `processed-command-check`, `processed-command-list` and `clarify-loop-guard` emitters (scripts/ai_memory.py:2055, 2111, 2213) report git read failures as `enabled=True, ok=False, warning=\"git_error\"`, so those lines land in neither `unavailable` nor `disabled`.\n  WHY: `runs[].ai_memory.unavailable` undercounts read outages, and the changelog claim that it counts outages of every op is overstated. Severity disagreement: reviewers rated it NIT (anthropic_claude-sonnet-5_5, openai_gpt-6-luna, z-ai_glm-5_3-flash) and MAJOR (google_gemini-3_1-flash-lite, minimax_minimax-m3). The highest rating is used, mapped to high.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"In the same log-scan pass that handles REVIEWER_FINDINGS,\" parse the AI memory telemetry lines\n  expected_change_site: scripts/collect_workflow_logs.py, in or alongside `_reviewer_findings_from_full_logs`\n  confidence=4\n  flagged_by: [google_gemini-3_1-flash-lite, openai_gpt-6-luna]\n  EVIDENCE: `_ai_memory_from_full_logs` (lines 2092-2127) performs a separate scan, invoked at lines 2406-2408 after `_apply_reviewer_findings_from_full_logs`, and `_reviewer_findings_from_full_logs` scans independently at lines 1907-1946. (anthropic_claude-sonnet-5_5, minimax_minimax-m3 and z-ai_glm-5_3-flash examined this candidate and judged the intent satisfied.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/collect_workflow_logs.py:`_ai_memory_from_full_logs`, `if payload.get(\"enabled\") is False:` block | severity=NIT | confidence=4\n  PROBLEM: The `unavailable` counter only counts outage warnings when `enabled` is False. Three emitters in scripts/ai_memory.py (lines 2055, 2111, 2213) report `enabled=True, ok=False, warning=\"git_error\"`, so they land in neither `unavailable` nor `disabled`.\n  WHY: A `git_error` outage on those ops is invisible in `runs[].ai_memory.unavailable`, so the outage rate is undercounted. The reviewer suggests counting an outage when `enabled is False` or `ok is False`, and adding a test line for `enabled: true, ok: false, warning: git_error`.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- scripts/collect_workflow_logs.py:2139 | severity=MAJOR | confidence=5\n  PROBLEM: The `unavailable` counter only increments when `enabled` is False. Outages with `enabled: True, ok: False` (e.g. `git_error`) are omitted.\n  WHY: The telemetry undercounts real failures, despite the requirement to capture outages across every op.\n- TASK_GAP: Requirement: \"In the same log-scan pass that handles REVIEWER_FINDINGS,\" parse the AI memory telemetry lines.\n  Expected change site: scripts/collect_workflow_logs.py, alongside _reviewer_findings_from_full_logs\n  Evidence of absence: The telemetry parsing logic `_ai_memory_from_full_logs` remains a separate pass invoked at lines 2406-2408, rather than integrating into the existing log-scan pass.\n  severity=NIT | confidence=4\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- scripts/collect_workflow_logs.py:2139-2148 | severity=MAJOR | confidence=5\n  PROBLEM: The `unavailable` counter only increments inside the `enabled is False` branch. Three emitters in scripts/ai_memory.py (lines 2055, 2111, 2213) emit `ok=False, enabled=True, warning=\"git_error\"`, so those outages are never counted.\n  WHY: The outage rate is undercounted for the processed-command and clarify-loop-guard paths. `test_ai_memory_telemetry_warning_outages_are_not_disabled` covers only `enabled: false` emitters. The changelog entry `changelog.d/wfopt-2026-11-28-2-memory-telemetry-summary.md` overstates what is measured.\n- (Task gaps: none. The reviewer judged that the \"same log-scan pass\" candidate is satisfied, because `_apply_ai_memory_from_full_logs` is invoked alongside `_apply_reviewer_findings_from_full_logs` at scripts/collect_workflow_logs.py:2406-2408 and 2860-2864.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/collect_workflow_logs.py:2139-2148 | severity=NIT | confidence=5\n  PROBLEM: The `unavailable` counter is updated only when `enabled` is false. The emitters for `processed-command-check`, `processed-command-list` and `clarify-loop-guard` report Git errors with `enabled=true, ok=false, warning=\"git_error\"` (scripts/ai_memory.py:2055, 2111, 2213).\n  WHY: Those outage lines are counted as neither unavailable nor disabled, so the per-run outage summary undercounts them.\n- TASK_GAP: Requirement: \"In the same log-scan pass that handles REVIEWER_FINDINGS,\" parse AI memory telemetry lines.\n  Expected change site: `scripts/collect_workflow_logs.py`, the scan in or alongside `_reviewer_findings_from_full_logs`.\n  Evidence of absence: `_reviewer_findings_from_full_logs` scans independently at lines 1907-1946. `_ai_memory_from_full_logs` performs a separate scan at lines 2092-2127 and is invoked separately at lines 2406-2408. The requested shared scan is not implemented.\n  severity=NIT | confidence=4\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/collect_workflow_logs.py:2139-2150 | severity=NIT | confidence=5\n  PROBLEM: The `unavailable` counter is only incremented inside the `enabled is False` branch. The emitters at scripts/ai_memory.py:2055, 2111 and 2213 report `enabled=True, ok=False, warning=\"git_error\"`, and the gate at line 2139 skips them.\n  WHY: `runs[].ai_memory.unavailable` undercounts, and the changelog claim that `unavailable` counts read outages of every op is overstated. The new test covers only `enabled: false` lines. The reviewer suggests counting an outage when `warning` or `miss_reason` is an outage token and (`enabled is False` or `ok is False`), counting each line once.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "d208e294dbd5ecdb08bc02fc3a9d5a435d977a2782763a79c0b1928f8b20cfcb",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10399,
+    "run_id": "46397176102",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46397176102",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261130113612_22117ecada",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10399,
+    "run_id": "46397176102"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-11-30T11:36:12Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

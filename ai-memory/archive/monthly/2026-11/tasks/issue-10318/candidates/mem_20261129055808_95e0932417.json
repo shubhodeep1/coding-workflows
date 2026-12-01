@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":10318,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/10318\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/10319\",\"pr_number\":10319,\"branch\":\"ai/issue-10318\",\"run_id\":\"46226755698\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/46226755698\",\"changed_files\":[\".github/workflows/cancel_on_pr_close.yml\",\".github/workflows/clarify.yml\",\".github/workflows/cs_investigate.yml\",\".github/workflows/implement.yml\",\".github/workflows/issue_pr_status.yml\",\".github/workflows/memory_maintenance.yml\",\".github/workflows/orchestrate.yml\",\".github/workflows/orchestrate_clarify_respond.yml\",\".github/workflows/orchestrate_poll.yml\",\".github/workflows/plan.yml\",\".github/workflows/review_autofix.yml\",\".github/workflows/security-audit.yml\",\".github/workflows/sync_ai_labels.yml\",\".github/workflows/unblock_judge.yml\",\".github/workflows/update_workflows.yml\",\".github/workflows/validate.yml\",\".github/workflows/workflow_integrity.yml\",\"changelog.d/9421-descope-routed-runner-pin.md\",\"tests/test_runner_image_pin_contract.py\"]}",
+  "fingerprint": "d5b0b7910384e0c5a41123d1ccc334407e2dc2c586c6710b41a26a7768e344d4",
+  "lineage": {
+    "issue_number": 10318,
+    "parent_ids": [],
+    "pr_number": 10319,
+    "run_id": "46226755698",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46226755698",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/10319"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261129055808_95e0932417",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10318,
+    "level": "run",
+    "pr_number": 10319,
+    "run_id": "46226755698"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #10318: https://github.com/shubhodeep1/coding-workflows/pull/10319",
+  "timestamps": {
+    "created_at": "2026-11-29T05:58:08Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

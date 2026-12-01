@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_issue_pr_audit.py:585-591 | severity=low | confidence=2\n  flagged_by: [google_gemini-3_1-flash-lite]\n  PROBLEM: The red-leg check asserts `reason=silenced` is absent but does not explicitly assert the `already_sent_today` outcome in the second check, nor that the green leg resets or overrides the state.\n  WHY: Red-leg verification is fragmented across assertions; a more robust check would ensure committed_state with today's date consistently prevents `reason=silenced` (source severity NIT).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Add an optional environment variable to `scripts/issue_pr_audit_run.sh` to override the `telegram` state path, defaulting to `${IPA_STATE_PATH}`.\n  expected_change_site: scripts/issue_pr_audit_run.sh\n  confidence=[4]\n  flagged_by: [google_gemini-3_1-flash-lite]\n  EVIDENCE: scripts/issue_pr_audit_run.sh has no read-path override. The last autofix run deferred it (\"TASK_GAP_DEFERRED ... outside the heal scope\"). The fix is test-side isolation only, so the production script stays unhardened against reliance on the committed state. Source severity MAJOR.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- tests/test_issue_pr_audit.py:585-591 | severity=NIT | confidence=2\n  PROBLEM: The test verifies `reason=silenced` is NOT present in the red-leg output but does not explicitly assert the expected `already_sent_today` outcome in the same block for the second check in that leg, nor that the green leg resets or overrides the state.\n  WHY: The red-leg verification is fragmented across assertions. A more robust check would ensure the `committed_state` with today's date consistently prevents `reason=silenced`.\n- TASK_GAP:\n  Requirement: Add an optional environment variable to `scripts/issue_pr_audit_run.sh` to override the `telegram` state path, defaulting to `${IPA_STATE_PATH}`.\n  Expected change site: scripts/issue_pr_audit_run.sh\n  Evidence of absence: The last autofix run explicitly deferred this implementation (\"TASK_GAP_DEFERRED: Gemini's request to add a read-path override... That script is outside the heal scope\"). The fix is implemented purely by test-side isolation, so the production script remains unhardened against future reliance on the committed state.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "2a6923216a189a7ae4f958eb1e01b226977c09e27fea1109058fbfaf7e98fcf2",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10346,
+    "run_id": "46256199444",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46256199444",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261129123529_67a3fa8bf0",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10346,
+    "run_id": "46256199444"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-11-29T12:35:29Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

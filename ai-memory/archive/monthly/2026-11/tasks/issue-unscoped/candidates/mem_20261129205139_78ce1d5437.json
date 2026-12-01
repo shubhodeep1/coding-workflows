@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- changelog.d/10335-issue-pr-audit-test-state-isolation.md:2 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, minimax_minimax-m3, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The release note presents copy-based state isolation as new in this PR, but the base already had it through `_private_audit_tree`.\n  WHY: Documentation wording only, with no runtime effect. The PR's net change is a helper rename, a keyword-only `script` parameter and one new regression test. All reviewers rated it NIT.\n- tests/test_issue_pr_audit.py:496 | severity=low | confidence=3\n  flagged_by: [minimax_minimax-m3, anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The `_wrapper` env filter does not strip `ALERT_MSG_LEVEL`. A host that exports `SILENT` makes `scripts/issue_pr_audit_run.sh:333` return `silenced`, so the assertions at lines 529 and 532 fail.\n  WHY: This is a latent test-isolation gap that only triggers when the host exports the variable. It was raised as a NIT finding by minimax_minimax-m3 (confidence 3) and as a hardening suggestion by the other two (risk score 1).\n- tests/test_issue_pr_audit.py:_wrapper/_isolated_audit_run_script | severity=low | confidence=1\n  flagged_by: [anthropic_claude-sonnet-5_5]\n  PROBLEM: The private helper `_private_audit_tree` was renamed to `_isolated_audit_run_script`, and `_wrapper`'s `run_script` positional parameter became keyword-only `script`.\n  WHY: Every caller in the file uses the new form, so there is no contract break. The reviewer rated it NIT.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tests/test_issue_pr_audit.py:_wrapper/_isolated_audit_run_script | severity=NIT | confidence=1\n  PROBLEM: Private test helpers were renamed (`_private_audit_tree` to `_isolated_audit_run_script`) and `_wrapper`'s third parameter changed from positional `run_script` to keyword-only `script`.\n  WHY: Every caller uses the new form, so there is no external contract break.\n- changelog.d/10335-issue-pr-audit-test-state-isolation.md:2 | severity=NIT | confidence=4\n  PROBLEM: The fragment presents copy-based isolation as new, but the base already had it through `_private_audit_tree`.\n  WHY: Documentation wording only, with no runtime effect.\n- HARDENING_SUGGESTIONS: tests/test_issue_pr_audit.py `_wrapper` env filter. `ALERT_MSG_LEVEL` is inherited from the host, so a host exporting `SILENT` would change the `telegram_not_configured` and `empty` assertions. Suggested fix: also drop `ALERT_MSG_LEVEL` and `TG_*` in the filter (1 line). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- tests/test_issue_pr_audit.py:518-532 and 495-499 | severity=NIT | confidence=3\n  PROBLEM: The `_wrapper` env filter at line 496 lets `ALERT_MSG_LEVEL=SILENT` from the host through. The third assertion in `test_wrapper_telegram_once_per_day_and_silenced` (lines 528-529) then gets `reason=silenced` from `scripts/issue_pr_audit_run.sh:333` instead of the asserted `reason=telegram_not_configured`.\n  WHY: This is a pre-existing latent test-isolation gap. It only triggers when the host exports `ALERT_MSG_LEVEL=SILENT`.\n- changelog.d/10335-issue-pr-audit-test-state-isolation.md:2 | severity=NIT | confidence=4\n  PROBLEM: The fragment overstates the fix as if isolation landed in this PR. The base already had it through `_private_audit_tree`.\n  WHY: Documentation only. A release-notes reader would believe the isolation shipped here.\n- HARDENING_SUGGESTIONS: tests/test_issue_pr_audit.py line 496. `ALERT_MSG_LEVEL` is read by `scripts/issue_pr_audit_run.sh:333` but not stripped. Suggested fix: extend the filter with `and key != \"ALERT_MSG_LEVEL\"` (1 line). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- changelog.d/10335-issue-pr-audit-test-state-isolation.md:2 | severity=NIT | confidence=5\n  PROBLEM: The fragment says the tests \"now run a copy\" and \"Before, they read the committed\" state, but the base already copied the wrapper and helper through `_private_audit_tree`.\n  WHY: No runtime failure. The release note misattributes pre-existing isolation to this PR.\n- HARDENING_SUGGESTIONS: NONE. HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- changelog.d/10335-issue-pr-audit-test-state-isolation.md:2 | severity=NIT | confidence=4\n  PROBLEM: The release note attributes copy-based isolation to this PR, but the base branch already had it through `_private_audit_tree`. The PR's net change is a rename to `_isolated_audit_run_script`, a keyword-only `script` parameter, one regression test and the fragment.\n  WHY: No runtime failure. The inaccurate release note would mislead readers of CHANGELOG.md.\n- HARDENING_SUGGESTIONS: tests/test_issue_pr_audit.py `_wrapper` env filter at line 496. `ALERT_MSG_LEVEL` is not stripped, so a host exporting `SILENT` makes the assertions at lines 529 and 532 fail. Suggested fix: also drop `ALERT_MSG_LEVEL` in the filter (1 line). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "343c6871eb31805b1f2bf8f013a92bb20082c40d2ab8e4b75d276e97c9772fa3",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10353,
+    "run_id": "46302774274",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46302774274",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261129205139_78ce1d5437",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10353,
+    "run_id": "46302774274"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-11-29T20:51:39Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

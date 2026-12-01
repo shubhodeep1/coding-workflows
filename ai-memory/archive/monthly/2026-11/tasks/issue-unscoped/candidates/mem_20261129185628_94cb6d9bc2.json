@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_ci_poll_test_sharding.py:6047 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The `PromoteCycleStepContractTest` docstring still says the step runs \"five modules\", but the step now names 8 and the test asserts 8.\n  WHY: The stale count misleads a future maintainer, though nothing fails at runtime. Both reviewers rated it NIT.\n- .github/workflows/ci.yml:4311-4440 | severity=low | confidence=2\n  flagged_by: [anthropic_claude-sonnet-5_5]\n  PROBLEM: Both moved steps go to `orchestrate-poll` group 1 (`if: strategy.job-index == 1`) on a recency argument, not a measurement of headroom.\n  WHY: Nothing fails now. It would matter only if group 1 reached 30 minutes, and the PR documents a rebalance remedy. The reviewer rated it NIT.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Move its slowest steps (see the run's step timings) into the CI job with the most headroom, unchanged, keeping job and step names. Do not raise `timeout-minutes` and do not split tests into new required job names.\"\n  expected_change_site: `.github/workflows/ci.yml` step-pick rationale at lines 4311-4336, `changelog.d/10355-promote-job-budget-move.md`, `tests/test_ci_poll_test_sharding.py`\n  confidence=3\n  flagged_by: [anthropic_claude-sonnet-5_5, minimax_minimax-m3]\n  EVIDENCE: The step timings for run 46245730399 were unreadable, so the pick of group 1 rests on recency and on test and subprocess counts, not on measured headroom or measured slowest steps. The PR documents this limitation and a rebalance remedy. Step names, bodies and `timeout-minutes` are unchanged, and no new job names were added. Both reviewers rated it NIT.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- .github/workflows/ci.yml:4311-4440 | severity=low | confidence=2\n  PROBLEM: Both moved steps go to group 1 on a recency argument, not a measurement of headroom. The count of 7 `strategy.job-index == 1` occurrences includes the 2 new steps, so the group had 5 pinned steps before the PR.\n  WHY: It does not fail now. It would show up only if group 1 reached 30 minutes. Rated NIT.\n- tests/test_ci_poll_test_sharding.py:6047 | severity=low | confidence=4\n  PROBLEM: The `PromoteCycleStepContractTest` docstring still says \"five modules\", but the step now names 8 and the test asserts 8.\n  WHY: The stale docstring misleads a reader but does not fail at runtime. Rated NIT.\n- TASK_GAP: Requirement: \"Move its slowest steps (see the run's step timings) into the CI job with the most headroom, unchanged, keeping job and step names. Do not raise `timeout-minutes` and do not split tests into new required job names.\"\n  Expected change site: `.github/workflows/ci.yml`; `tests/test_ci_poll_test_sharding.py`; the changelog fragment.\n  Evidence of absence: Every concrete deliverable is in the diff. The pick rests on test and subprocess counts because the step timings for run 46245730399 could not be read. The PR states this and gives a rebalance remedy, so the reviewer counts it as an acknowledged limitation. Rated NIT, confidence 2.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- TASK_GAP: Requirement: \"Move its slowest steps (see the run's step timings) into the CI job with the most headroom, unchanged, keeping job and step names. Do not raise `timeout-minutes` and do not split tests into new required job names.\" (issue #10355)\n  Expected change site: `.github/workflows/ci.yml` step-pick rationale at lines 4311-4336 and `changelog.d/10355-promote-job-budget-move.md`\n  Evidence of absence: The step pick rests on \"Group 1 had taken no new pinned step since #9966\" (recency), not on measured headroom. The step timings for 46245730399 were not readable, so neither headroom nor \"slowest steps\" can be measured. The remedy assumes the next budget-watch run will surface readable timings. Step names, bodies, `timeout-minutes` and job names are unchanged. Rated NIT, confidence 3.\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_ci_poll_test_sharding.py:6047 | severity=low | confidence=5\n  PROBLEM: The `PromoteCycleStepContractTest` docstring says \"five modules\", but the last run updated `test_all_five_modules_are_named_literally` to assert `len(self.modules) == 8` (line 6081). The docstring now contradicts the assertion in the same class.\n  WHY: It causes no runtime failure, but it may mislead a maintainer editing the step's module list. Rated NIT.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "9a0c4a2554e42cb28643304e5a378111ddb5a831a20f0a948ec6d2d421792fba",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10361,
+    "run_id": "46287657564",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46287657564",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261129185628_94cb6d9bc2",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10361,
+    "run_id": "46287657564"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-11-29T18:56:28Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

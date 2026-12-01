@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\n\nRATIONALE:\nQ1: Option A keeps the sandbox rule as it stands, and the issue puts that rule out of scope. Model-written content never reaches a live `.claude/` file, and the fix-up is ordered in the same round instead of after a red final CI, which meets the acceptance criteria. The route it reports through already exists: `review_editor_sandbox_path_excluded` appears in `scripts/review_autofix_step_post_editor_summary.sh`, `scripts/workflow_failure_heal.py` and `scripts/workflow_failure_heal_intake.sh`. Option B lets a model-written edit reach `.claude/hooks/`, which the sandbox exists to prevent. Option C adds a per-path copy allowlist, which changes the sandbox policy and is out of scope.\n\nBinding constraints for the planner:\n- Restore only the template files that fail the check, back to the reviewed head. Keep and push the editor's other edits.\n- Reuse the pair resolution in `tests/claude_template_drift.py` and `scripts/sync_claude_live_copies.py`. Do not add a second pair list.\n- Leave the #8405 pending-sync case alone. If the live twin does not exist, already differed from the template at the reviewed head, or is not changed by the PR against its base, push the edit as today.\n- Put the behaviour behind a switch that defaults to on. Off restores today's behaviour.",
+  "fingerprint": "9c2567e7b54c6b9e303bde6d5cc48cbff4e0dbe7b7c6484668e953adf85b383a",
+  "lineage": {
+    "issue_number": 10386,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "46343218805",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46343218805",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10386"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261130025820_130de0b1c9",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10386,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "46343218805"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #10386",
+  "timestamps": {
+    "created_at": "2026-11-30T02:58:20Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

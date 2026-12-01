@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":10396,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/10396\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/10399\",\"pr_number\":10399,\"branch\":\"ai/issue-10396\",\"run_id\":\"46363953471\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/46363953471\",\"changed_files\":[\"changelog.d/wfopt-2026-11-28-2-memory-telemetry-summary.md\",\"scripts/collect_workflow_logs.py\",\"tests/test_collect_workflow_logs.py\"]}",
+  "fingerprint": "054f5b8301b7d195f060fb97fafd32797cb8214b7600118bb4ccfb9501685505",
+  "lineage": {
+    "issue_number": 10396,
+    "parent_ids": [],
+    "pr_number": 10399,
+    "run_id": "46363953471",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46363953471",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/10399"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261130063757_cb317b88b8",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10396,
+    "level": "run",
+    "pr_number": 10399,
+    "run_id": "46363953471"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #10396: https://github.com/shubhodeep1/coding-workflows/pull/10399",
+  "timestamps": {
+    "created_at": "2026-11-30T06:37:57Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1. Which part of the repository should this issue change?\nChoices:\nA. One reusable workflow and its helper scripts, for example clarify, plan, implement, review_autofix, orchestrate or validate. Name it in your answer. (RECOMMENDED)\nB. Documentation only (README.md, docs/, agents.d/ fragments)\nC. Prompt templates under prompts/\nD. Tests or CI only\nE. Something else. Describe it in your answer.\nQ2. What does \"better\" mean here?\nChoices:\nA. Fix a specific bug or failure you have seen. Give a run ID, log line or PR number. (RECOMMENDED)\nB. Lower cost or run volume, such as fewer runner jobs, fewer GitHub API calls or fewer model tokens.\nC. Faster delivery, meaning less time from issue to merged PR.\nD. Clearer operator docs or log output.\nE. A new capability. Describe the behavior you expect.\nQ3. How will we know the change worked?\nChoices:\nA. A measurable result you name, for example \"run X no longer fails with Y\" or \"jobs per PR drop from N to M\". (RECOMMENDED)\nB. A new or updated contract test passes that covers the described behavior.\nC. Docs updated, with no change in behavior.",
+  "fingerprint": "a7473d64460952ef21414b0f8d01164a90525c0dc6bf44fda2312413feaec46d",
+  "lineage": {
+    "issue_number": 10329,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "46235954547",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46235954547",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261129071619_a045e51287",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10329,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "46235954547"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #10329 needs clarification",
+  "timestamps": {
+    "created_at": "2026-11-29T07:16:19Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

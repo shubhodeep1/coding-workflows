@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"The daily analysis cannot tell whether a repeating resolver failure is timeout, fingerprint, scope, and so on.\" / \"If a JSON schema or allowlist pins run-row keys ... extend it additively.\"\n  expected_change_site: scripts/analyze_workflow_logs.py::_normalized_run_view\n  confidence=[5]\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: The collector adds `resolver_terminal` to run rows, but `_normalized_run_view` (lines 228-264) carries `reviewer_findings` and not `resolver_terminal`. The `failing_runs`, `slow_runs` and `recent_runs` in `analysis_context.json` are built from those views, so the resolver data is dropped. No analyzer passthrough or regression test is in the PR diff. Severity disagreement: anthropic_claude-sonnet-5_5 rated it NIT with confidence 2 and called it out of scope for `files_touched`. The other three reviewers rated it MAJOR.\n- requirement: \"Expected files (advisory, from the decomposition; includes the tests and registries this change affects. Update them in the same change.)\"\n  expected_change_site: tests/test_render_prompt_foundation.py, tests/test_workflow_log_analysis_failure_contract.py, tests/test_workflow_log_analysis_since_last_report.py\n  confidence=[4]\n  flagged_by: [google_gemini-3_1-flash-lite]\n  EVIDENCE: The PR diff has no edits to the three advisory test files. Note that anthropic_claude-sonnet-5_5 and z-ai_glm-5_3-flash found this is not a real gap: the list is advisory, and the files contain no run-row key pins.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n\nTASK_GAP:\nRequirement: \"Append to `tests/test_collect_workflow_logs.py`: a timestamped line, the empty `attempt_ms=`, a line with the extra `fp_tier=strict integration_sync=false` tail, a malformed line, an untrusted-origin run.\"\nExpected change site: `tests/test_collect_workflow_logs.py`\nEvidence of absence: Not a gap. The three new tests cover each case. Skipped.\n\nTASK_GAP:\nRequirement: Expected files list `tests/test_render_prompt_foundation.py`, `tests/test_workflow_log_analysis_failure_contract.py` and `tests/test_workflow_log_analysis_since_last_report.py`, described as advisory.\nExpected change site: those three test files.\nEvidence of absence: Not a gap. The list is advisory, and the pre-push gate reported 0 failures caused by this change. Skipped.\n\nTASK_GAP:\nRequirement: \"If a JSON schema or allowlist pins run-row keys (check the `log_excerpts`/`reviewer_findings` key list near line 954), extend it additively.\" The reviewer pass-1 flagged `scripts/analyze_workflow_logs.py::_normalized_run_view`, which carries `reviewer_findings` but not `resolver_terminal`.\nExpected change site: `scripts/collect_workflow_logs.py` near line 954.\nEvidence of absence: The diff extends the allowlist the issue names. `scripts/analyze_workflow_logs.py` is outside `files_touched`, so the analyzer passthrough is a follow-up, reported only as a low-severity note.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 2\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\nTASK_GAP:\nRequirement: \"Expected files (advisory, from the decomposition; includes the tests and registries this change affects. Update them in the same change.)\"\nExpected change site: tests/test_render_prompt_foundation.py, tests/test_workflow_log_analysis_failure_contract.py, tests/test_workflow_log_analysis_since_last_report.py\nEvidence of absence: The PR diff does not contain any edits to these three files, despite the task decomposition naming them as expected files to update.\nSEVERITY: MAJOR\nISSUE_CONFIDENCE: 4\n\nTASK_GAP:\nRequirement: \"If a JSON schema or allowlist pins run-row keys ... extend it additively.\"\nExpected change site: scripts/analyze_workflow_logs.py::_normalized_run_view\nEvidence of absence: The PR adds `resolver_terminal` to collector run rows, but `_normalized_run_view` only carries `reviewer_findings`. The normalized views populate `failing_runs`, `slow_runs` and `recent_runs` in `analysis_context.json`, so the structured resolver data is dropped.\nSEVERITY: MAJOR\nISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\nTASK_GAP:\nRequirement: \u201cThe daily analysis cannot tell whether a repeating resolver failure is timeout, fingerprint, scope, and so on.\u201d\nExpected change site: `scripts/analyze_workflow_logs.py::_normalized_run_view` and its analysis-context tests.\nEvidence of absence: The collector adds `resolver_terminal` to run rows, but `_normalized_run_view` does not copy that field. `prepare_analysis_context` builds `failing_runs`, `slow_runs` and `recent_runs` from those views, so the resolver records are dropped. No analyzer passthrough or regression test is in the PR diff.\nSEVERITY: MAJOR\nISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\nTASK_GAP:\nRequirement: Issue #10369 problem statement \u2014 \"no `scripts/*.py` parses it. So the daily analysis cannot tell whether a repeating resolver failure is `timeout`, `fingerprint`, `scope`, and so on.\" The daily analysis model is fed `analysis_context.json`, built by `scripts/analyze_workflow_logs.py` from the collector report (`.github/workflows/workflow-log-analysis.yml:1751`).\nExpected change site: `scripts/analyze_workflow_logs.py::_normalized_run_view` (lines 228-264), which carries `reviewer_findings` (line 250-254) but not `resolver_terminal`. The normalized views feed `failing_runs`, `slow_runs` and `recent_runs` (lines 535-565). There is also no analogue of `aggregate_reviewer_findings(runs)` at line 567.\nEvidence of absence: The PR diff touches only `scripts/collect_workflow_logs.py`, `tests/test_collect_workflow_logs.py` and the changelog fragment. `_normalized_run_view` still filters run rows to a fixed key set that omits `resolver_terminal`, so the parsed data is dropped from every run list the Codex analysis pass reads. `scripts/analyze_workflow_logs.py` is outside the `files_touched` plan grant, so the fix likely needs orchestrator follow-up.\nSEVERITY: MAJOR\nISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "4fd10368bd84de0a612e882431e9314f64ebc001a3f4837653e2c1b8efb9c4ef",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10371,
+    "run_id": "46297853976",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46297853976",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261129193100_bbb63bd9bf",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10371,
+    "run_id": "46297853976"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-11-29T19:31:00Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

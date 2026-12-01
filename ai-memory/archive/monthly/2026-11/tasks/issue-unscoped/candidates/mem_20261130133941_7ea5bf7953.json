@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_autofix_step_telegram_rb_judge_decision.sh:192-194 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, minimax_minimax-m3, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The `blocking_check_runs)` Telegram alert still says \"check-runs are still in flight / Stall recovery will retry automatically\". The merge resolution dropped the earlier reworded alert text. The step does not receive `JUDGE_BLOCKING_CHECKS_SETTLED`, so it cannot tell a settled failure from a pending check.\n  WHY: For a settled failed required check, the PR comment says the checks failed while the alert says they are in flight. Severity disagreement: sonnet, gemini and glm said NIT, minimax and luna said MAJOR (mapped to high). luna also noted that the DEBUG level means the default ALERT_MSG_LEVEL=WARNING filters the alert out, so the operator gets no alert.\n- .github/workflows/review_autofix.yml:5251-5277 | severity=low | confidence=3\n  flagged_by: [minimax_minimax-m3]\n  PROBLEM: The new step outputs `judge_blocking_checks_settled` and `judge_blocking_check_names` are wired into the comment step (4864-4878) but not into the Telegram step env.\n  WHY: The diagnostic is only partly wired, so the Telegram alert shows the pre-diagnosis wording.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/review_autofix_step_telegram_rb_judge_decision.sh:192-194 | severity=low | confidence=4\n  PROBLEM: The merge resolution kept the base step script, so the alert says \"still in flight\" again. The Telegram step env (review_autofix.yml 5251-5277) lacks `JUDGE_BLOCKING_CHECKS_SETTLED`.\n  WHY: The PR comment and the alert disagree for a settled failure. The alert is DEBUG level, the text matches base, and the file is not in `files_touched`. Optional fix: reword line 193 to \"required check-runs on the head have not completed successfully\".\n- All other categories (security, correctness, concurrency, error paths, performance, index contract, trust boundary, task completeness): NONE.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- scripts/review_autofix_step_post_review_blocked_comment.sh:192-194 | severity=low | confidence=4\n  PROBLEM: The Telegram alert for `blocking_check_runs` says \"check-runs are still in flight\" and \"Stall recovery will retry automatically\".\n  WHY: This contradicts the settled-failure case (`JUDGE_BLOCKING_CHECKS_SETTLED` true) and regresses the alert to an inaccurate state.\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- scripts/review_autofix_step_telegram_rb_judge_decision.sh:192-194 | severity=high | confidence=4\n  PROBLEM: The alert still says \"still in flight / Stall recovery will retry automatically\". The PR comment at scripts/review_autofix_step_post_review_blocked_comment.sh:53-58 says \"merge gated by failed required check-runs\". The merge resolution dropped the prior autofix round's reworded alert.\n  WHY: On the settled-check fallback path, the comment and the Telegram alert give opposite diagnoses for the same head. Operators who triage from Telegram get the wrong one.\n- scripts/review_autofix_step_telegram_rb_judge_decision.sh:192-194 | severity=low | confidence=3\n  PROBLEM: The comment step reads the new settled-check outputs (review_autofix.yml:4864-4878). The Telegram step (5251-5277) does not.\n  WHY: The diagnostic is partly wired, and the alert shows the pre-diagnosis wording.\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/review_autofix_step_telegram_rb_judge_decision.sh:192-194 | severity=high | confidence=5\n  PROBLEM: The settled-check path keeps `judge_skip_reason=blocking_check_runs`, so the Telegram step still says \"check-runs are still in flight\" and always uses DEBUG. The workflow does not pass the settled-check output to it.\n  WHY: With the default ALERT_MSG_LEVEL=WARNING, `tg_helpers.sh` filters out the DEBUG message, so the operator gets no alert for a settled failure. With DEBUG enabled, the message wrongly says stall recovery will retry automatically.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/review_autofix_step_telegram_rb_judge_decision.sh:193 | severity=low | confidence=4\n  PROBLEM: The merge resolution adopted the base step-script reference (review_autofix.yml:5279) and dropped the head's reworded alert text. The script still says \"check-runs are still in flight\\nStall recovery will retry automatically\". The alert step does not receive `JUDGE_BLOCKING_CHECKS_SETTLED`.\n  WHY: For a settled failed required check, the PR comment and the Telegram DEBUG alert contradict each other. This silently reverts an earlier editor fix. Suggested fix: reword to \"merge_with_followup approved but required check-runs on the head have not completed successfully\".\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "83eb5cd8f87d81ee479cf108cc054bd20c1ace814acb0eb36a4230ccc8a6fac9",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10370,
+    "run_id": "46419047649",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46419047649",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261130133941_7ea5bf7953",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10370,
+    "run_id": "46419047649"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-11-30T13:39:41Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

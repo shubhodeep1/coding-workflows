@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \u201cIn final-CI repair mode, take the failed test files (and node ids where the log has them) of the red final-CI run for the repaired head\u201d by reading the failed jobs\u2019 logs.\n  expected_change_site: scripts/collect_pr_check_runs_context.py, which collects the failed-job log tails consumed by scripts/review_autofix_step_prepush_test_gate.sh.\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: scripts/collect_pr_check_runs_context.py:640-651 fetches a failed job\u2019s log tail only when its check-run summary is empty. When a failed job has a non-empty summary, its snapshot has no log tail; the new reader then reports no_log_tail at scripts/review_autofix_step_prepush_test_gate.sh:1413-1418 and falls back to the gate\u2019s own selection at lines 1438-1442. Thus tests named only in that failed job\u2019s log are not run, despite the log being available to fetch.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- HARDENING (not a finding): file: tests/test_review_prepush_test_gate.py | location: `REPLAY_TAIL` and `test_final_ci_repair_runs_named_tests_the_gate_did_not_select`\n  PROBLEM: No test checks the path-boundary rule from the last run (`scripts/review_autofix_step_prepush_test_gate.sh:420`). If the filter went back to `path in line`, every current test would still pass.\n  WHY: suggested minimal fix: Add one decoy line to `REPLAY_TAIL` that names `NAMED_FILE + \"i\"` (a `.pyi` path) with a distinct marker text, then assert that the marker is not in `result[\"failures\"][0][\"tail\"]`; estimated lines changed: 3; HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \u201cIn final-CI repair mode, take the failed test files (and node ids where the log has them) of the red final-CI run for the repaired head\u201d by reading the failed jobs\u2019 logs.\n  Expected change site: scripts/collect_pr_check_runs_context.py, which collects the failed-job log tails consumed by scripts/review_autofix_step_prepush_test_gate.sh.\n  Evidence of absence: scripts/collect_pr_check_runs_context.py:640-651 fetches a failed job\u2019s log tail only when its check-run summary is empty. When a failed job has a non-empty summary, its snapshot has no log tail; the new reader then reports no_log_tail at scripts/review_autofix_step_prepush_test_gate.sh:1413-1418 and falls back to the gate\u2019s own selection at lines 1438-1442. Thus tests named only in that failed job\u2019s log are not run, despite the log being available to fetch.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n- HARDENING (not a finding): file: tests/test_review_prepush_test_gate.py | location: REPLAY_TAIL at lines 1026-1028 and the excerpt assertion at line 1067\n  PROBLEM: The new path-boundary regex is not covered by a regression test; the replay tail contains no decoy path such as NAMED_FILE + \"i\" or NAMED_FILE + \".orig\".\n  WHY: suggested minimal fix: Add one decoy line for each suffix to REPLAY_TAIL and assert neither appears in the promoted failure tail; estimated lines changed: 4; HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- HARDENING (not a finding): file: tests/test_review_prepush_test_gate.py | location: REPLAY_TAIL fixture (~line 1041) and test_final_ci_repair_runs_named_tests_the_gate_did_not_select (~line 1053)\n  PROBLEM: The suite has no line that exercises the new path-boundary regex's exclusion cases. REPLAY_TAIL has no decoy such as `tests/test_workflow_untrusted_input_contract.pyi`, `tests/test_workflow_untrusted_input_contract.py.orig` or an `xtests/...` line, so reverting path_re to the old substring match would still leave all current tests passing.\n  WHY: suggested minimal fix: Add one decoy line to REPLAY_TAIL (e.g. `2026-11-29T23:40:01.1234567Z FAILED tests/test_workflow_untrusted_input_contract.pyi::decoy - boom`) and assert `\"tests/test_workflow_untrusted_input_contract.pyi\" not in result[\"failures\"][0][\"tail\"]`; optionally add an `xtests/<NAMED_FILE>` decoy; estimated lines changed: 4; HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "7d97bbac6d8165b824ec9c5a2e984fff44525e8007c4803bc96e3db891d13df9",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10393,
+    "run_id": "46387717492",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46387717492",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261130104527_ae056ee766",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10393,
+    "run_id": "46387717492"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-11-30T10:45:27Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

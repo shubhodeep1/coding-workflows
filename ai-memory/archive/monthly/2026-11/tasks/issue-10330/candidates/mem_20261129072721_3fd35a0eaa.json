@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.9,
+  "details": "Implementation Plan\n\n## Plan for issue #10330: overwrite `tests/e2e_smoke_canary.txt`\n\nPlanning ref: `main` at `1b2fa827b955508381e26d590d57fe7ce5b4f2fc`. The integration branch mismatch line reads `unknown`, not `true`, so it does not block this plan.\n\n## Files likely to change\n- `tests/e2e_smoke_canary.txt`\n\n## Acceptance\nACCEPTANCE: check validate-scripts\nACCEPTANCE: post-merge none: this is a smoke-canary content change with no post-merge workflow behaviour to verify\n\n## Functions or modules to implement\n- None. The task replaces the whole content of `tests/e2e_smoke_canary.txt` with exactly these lines, each ending in a newline:\n  - `status: ok`\n  - `run_id: 46234788999`\n  - `updated-by: ai-pipeline`\n- The equivalent command is `printf 'status: ok\\nrun_id: 46234788999\\nupdated-by: ai-pipeline\\n' > tests/e2e_smoke_canary.txt`.\n\n## Data structures affected\n- None.\n\n## API or interface changes\n- None.\n\n## Decisions\n### D1 \u2014 Overwrite the whole file\n- Chosen: replace all of the file's content with the three lines, ending in one trailing newline.\n- Alternatives considered: edit only the existing lines in place.\n- Why: the issue requires exactly three lines and nothing else, so a full overwrite is the only way to guarantee that.\n\n## Security considerations\n- This change touches no trust boundary and adds no endpoint, credential or input handling.\n- The `run_id` value is a public run number, not a secret.\n\n## Potential risks or edge cases\n- Open PR #10331 (for issue #10325) also changes this file. Whichever PR merges second may hit a merge conflict, and the conflict resolver should keep the later issue's content. That PR does not deliver this issue's content, so this plan is not a duplicate of it.\n- The file must end with a single newline after the last line, with no extra blank line and no CRLF line endings.\n\n## Testing considerations\n- Check that `cat -A tests/e2e_smoke_canary.txt` shows exactly three lines, each ending in `$`.\n- Check that `git diff --stat` lists only this one file.\n\nScope-mode: Hold Scope\nReuse-audit: extends tests/e2e_smoke_canary.txt\nScope-mode justification: The issue fully specifies one change to one existing file. Nothing needs to be added or removed from that scope.\n\nPLAN_SELF_CHECK: PASS\nSTATUS: CLEAR\nTo proceed reply:\n\n/approved\n\nTo restart clarification reply:\n\n/reclarify\n\n<!-- AI_ACCEPTANCE_V1 {\"checks\":[{\"name\":\"validate-scripts\"}],\"errors\":[],\"post_merge\":null,\"post_merge_none\":\"this is a smoke-canary content change with no post-merge workflow behaviour to verify\",\"schema\":\"acceptance.v1\",\"source\":\"plan\",\"state\":\"valid\",\"tests\":[]} -->\n<!-- ai:plan-proposal:v1 -->",
+  "fingerprint": "8592c8d9a9cf4d56756c0cfd493745c7da7595f7c22e1fc529dfe8da77eb2328",
+  "lineage": {
+    "issue_number": 10330,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "46237469376",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46237469376",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10330"
+    ],
+    "workflow": "plan"
+  },
+  "record_id": "mem_20261129072721_3fd35a0eaa",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10330,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "46237469376"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation plan posted for issue #10330",
+  "timestamps": {
+    "created_at": "2026-11-29T07:27:21Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: Where should the change that keeps the test away from the live `analysis/issue_pr_audit_state.json` go, given that the heal scope does not include `scripts/issue_pr_audit_run.sh`?\nChoices:\n- A: Change tests only (`tests/test_issue_pr_audit.py`). The wrapper tests copy `issue_pr_audit_run.sh` and `issue_pr_audit.py` into a temporary `scripts/` folder. The wrapper's root then becomes the temporary directory, so the state file it reads is a temporary `analysis/issue_pr_audit_state.json` the test controls. Production code does not change. The test also gets the regression checks the issue asks for: `already_sent_today` from a temporary state file holding today's UTC date, and `silenced` with an empty state, whatever the committed file contains. (RECOMMENDED)\n- B: Add an optional environment variable, defaulting to the current `--state` argument, that only the `telegram` subcommand of `scripts/issue_pr_audit.py` reads to override its state path. This file is in scope. The wrapper's `_wrapper` helper in the tests sets it to a temporary file, and the same regression checks are added. Production behaviour is unchanged while the variable is unset.\n- C: Follow the issue's suggested fix as written: add `ISSUE_PR_AUDIT_TG_STATE_PATH` to `scripts/issue_pr_audit_run.sh`. The heal scope must be widened first (for example with `/reclarify`, or by fixing this outside the heal pipeline), or the plan will be held as `heal_scope_plan_out_of_scope`.",
+  "fingerprint": "fce2e5c106afa4d5fcd34dce8fa70b0d41d45c3aecad0306abe54e3741d29084",
+  "lineage": {
+    "issue_number": 10340,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "46245436396",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46245436396",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261129091022_e700b61b5e",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10340,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "46245436396"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #10340 needs clarification",
+  "timestamps": {
+    "created_at": "2026-11-29T09:10:22Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

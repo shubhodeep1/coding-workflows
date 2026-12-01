@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- README.md:about line 3245 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5]\n  PROBLEM: The README row for `REVIEW_FAILURE_FINGERPRINT_CAP_ENABLED` names only three members of `NON_RETRYABLE_FAILURE_REASONS` (`conflict_resolver_sandbox_path_host_only`, `conflict_resolver_sandbox_path_unsupported`, `conflict_resolver_sandbox_support_missing`), but this PR also adds `conflict_resolver_provenance_rejected` to that set in scripts/workflow_failure_heal.py (about line 414).\n  WHY: Only the documentation is affected, not the code: an operator looking for why a head stopped after one `conflict_resolver_provenance_rejected` marker will not find that reason in the row; the source rated it SEVERITY: NIT, which is shown here as low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- README.md:The `REVIEW_FAILURE_FINGERPRINT_CAP_ENABLED` row (about line 3245) | severity=NIT | confidence=4\n  PROBLEM: This PR adds `conflict_resolver_provenance_rejected` to `NON_RETRYABLE_FAILURE_REASONS` (scripts/workflow_failure_heal.py, about line 414). The README row that lists that set's members still names only the three sandbox reasons. The PR edited this row around line 3243 but did not update this sentence.\n  WHY: The code is not affected. An operator who reads this row to find out why a head stopped after a single `conflict_resolver_provenance_rejected` marker will not find that reason listed. This is a documentation fix only.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding; HARDENING_RISK_SCORE: 0): scripts/review_autofix_step_evaluate_gate.sh:1045-1048\n  PROBLEM: `FINGERPRINT_CAP_REASON` is exported for any parsed count, including reasons the resolver does not use (e.g. a stale host-only marker reason while the newest marker is `provider_unavailable`, overwritten at 1066 after the export).\n  WHY: No fix is needed. The resolver only acts on `conflict_resolver_combined_unverified` and treats any other value as a first failure (fail-safe). Estimated lines changed: 0.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "b8c259ab8812ec6a3dd772faf67e3d306e03b99deb3f542777396bf97ceff360",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10397,
+    "run_id": "46425446762",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46425446762",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261130140110_8a67b2dc09",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10397,
+    "run_id": "46425446762"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-11-30T14:01:10Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

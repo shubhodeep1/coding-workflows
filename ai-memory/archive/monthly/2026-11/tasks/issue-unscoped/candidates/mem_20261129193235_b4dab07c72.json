@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Approach step 4 of the linked issue says to pass the two switches through the env: of the steps that run these scripts. G5 says MERGE_LEASE_SOURCE_ISSUE_GUARD_ENABLED=false restores today's lease grant. (gemini phrasing: Forward UNBLOCK_REISSUE_OWN_PR_GUARD_ENABLED and MERGE_LEASE_SOURCE_ISSUE_GUARD_ENABLED in .github/workflows/review_autofix_sweep.yml.)\n  expected_change_site: .github/workflows/review_autofix_sweep.yml, the two `env:` blocks that already forward MERGE_LEASE_REVOKE_ENABLED (line 267 and line 1126; gemini cites line 267 and line 1035)\n  confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, minimax_minimax-m3]\n  EVIDENCE: On HEAD, a grep of review_autofix_sweep.yml finds only MERGE_LEASE_REVOKE_ENABLED at lines 267 and 1126, and no line forwards MERGE_LEASE_SOURCE_ISSUE_GUARD_ENABLED, PR DIFF and LAST RUN DIFF contain zero hunks touching `review_autofix_sweep.yml`, so the sweep falls back to the script default `true` from `_merge_lease_source_issue_guard_enabled` in `scripts/pr_checks_lib.sh:3981-3987` and setting the variable to `false` has no effect there, the gap fails safe (default-on), it is documented in README.md (line 184) and agents.d/10241-unblock-reissue-own-pr-guard.md, the file is outside the plan grant's files_touched, and earlier rounds accepted it as a NIT residual\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- TASK_GAP\n  Requirement: Approach step 4 of the linked issue says to pass the two switches through the env: of the steps that run these scripts. G5 says MERGE_LEASE_SOURCE_ISSUE_GUARD_ENABLED=false restores today's lease grant.\n  Expected change site: .github/workflows/review_autofix_sweep.yml. These are the two steps that already forward MERGE_LEASE_REVOKE_ENABLED, at lines 267 and 1126.\n  Evidence of absence: On HEAD, a grep of review_autofix_sweep.yml finds only MERGE_LEASE_REVOKE_ENABLED at lines 267 and 1126. No line forwards MERGE_LEASE_SOURCE_ISSUE_GUARD_ENABLED, and the PR does not touch that file. So the sweep's lease paths always take the script default `true` from _merge_lease_source_issue_guard_enabled in scripts/pr_checks_lib.sh. The gap fails safe, is documented in README.md and agents.d/10241-unblock-reissue-own-pr-guard.md, the file is outside the plan grant's files_touched, and earlier rounds and the judge accepted it as a NIT residual. The reviewer lists it only to complete the task-gap lens.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 3\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- TASK_GAP\n  Requirement: Forward UNBLOCK_REISSUE_OWN_PR_GUARD_ENABLED and MERGE_LEASE_SOURCE_ISSUE_GUARD_ENABLED in .github/workflows/review_autofix_sweep.yml.\n  Expected change site: .github/workflows/review_autofix_sweep.yml, in the two steps that already forward MERGE_LEASE_REVOKE_ENABLED (line 267 and line 1035).\n  Evidence of absence: The workflow file is unchanged in the PR diff, and grep confirms these steps pass only MERGE_LEASE_REVOKE_ENABLED.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- TASK_GAP\n  Requirement: Approach step 4 \u2014 \"Pass the two switches through the env: of the steps that run these scripts\" \u2014 and G5's \"Only `false` turns the guard off\" semantics. Both switches are forwarded in `cancel_on_pr_close.yml`, `orchestrate_poll.yml`, `review_autofix.yml`, and `unblock_judge.yml`, but `review_autofix_sweep.yml` is unchanged. Its two steps that pass `MERGE_LEASE_REVOKE_ENABLED` (lines 267 and 1126) do not pass the G4 switch, so the sweep falls back to the script default `true` from `_merge_lease_source_issue_guard_enabled` in `scripts/pr_checks_lib.sh:3981-3987`.\n  Expected change site: `.github/workflows/review_autofix_sweep.yml` \u2014 the two `env:` blocks (line 267, line 1126) that already pass `MERGE_LEASE_REVOKE_ENABLED`, plus the equivalent wiring for the unblock-judge call sites if any exist on this file. The fix is one env line per block.\n  Evidence of absence: PR DIFF and LAST RUN DIFF contain zero hunks touching `review_autofix_sweep.yml`. The plan grant's `files_touched` omits this workflow file. The README row for `MERGE_LEASE_SOURCE_ISSUE_GUARD_ENABLED` (line 184) and `agents.d/10241-unblock-reissue-own-pr-guard.md` document the gap. The gap fails safe (default-on), but a consumer setting `false` would see no effect on the sweep path.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "05e5a62a05d9cca38b0452f67ac98e45fc21ae58b49ff4161c85ffebe4266a89",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10246,
+    "run_id": "46296899780",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46296899780",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261129193235_b4dab07c72",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10246,
+    "run_id": "46296899780"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-11-29T19:32:35Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

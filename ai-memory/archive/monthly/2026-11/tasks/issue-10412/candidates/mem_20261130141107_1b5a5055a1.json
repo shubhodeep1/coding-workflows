@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\nQ2: DERIVE_FROM_REPO\nQ3: A\n\nRATIONALE:\nQ1: The defect is in shared scripts that the heal scope does not include. The scope is the intake producer's fixed path set (`.github/workflows/internal-review.yml`, `.github/workflows/review_autofix.yml`, `tests/**`, `changelog.d/*.md`). Option B would fall back to an inline `run:` edit in `review_autofix.yml`. That works against the pattern of moving step bodies into `scripts/` (\u00a724): the step at `review_autofix.yml:5543-5551` already only sources `scripts/review_autofix_step_stage_codex_logs.sh`. B would also rule out Q3:A. Option C ships nothing. So the plan names the out-of-scope `scripts/` files and accepts the heal-scope hold that `run_heal_plan_scope_gate` applies (`scripts/files_touched_scope_guard.py:1608-1637`).\nQ2: The root cause is not confirmed, so this issue changes diagnostics only (option A's intent). The repo shows that option A's stated mechanism would not work. Copying the report into `CODEX_REVIEW_AUTOFIX_FAILURE_LOG_DIR` from the resolver's terminal branch (`review_conflict_resolve.sh:5101-5121`) would be wiped later. The staging step script runs `rm -rf \"${STAGE_DIR}\"` at line 13 of `scripts/review_autofix_step_stage_codex_logs.sh` before it collects anything. The working fix is to add the report to that script's existing allowlist of `RUNTIME_DIR` files (lines 30-49). The report defaults to `${RUNTIME_DIR}/resolver_provenance_report.txt` (`review_conflict_resolve.sh:726`), and the only `rm` on it is at line 3113, at the start of each verification. The per-file `Resolver provenance: path=` lines come from the verifier in `_verify_resolution_provenance` (line 3145), and that function returns before the terminal `::error::` at line 5105. So the ordering already holds by construction; the plan only checks that the captured output is actually echoed. Option B's escalation and option C's prompt change wait until a captured report shows which side is at fault.\nQ3: This is a small, separate fail-open fix with no behaviour risk. `_load_changed_paths` (`scripts/slop_scan_local.py:68-73`) calls `path.read_text` with no existence check, and the run's log shows the resulting `FileNotFoundError`. The file is already in `scripts/`, which Q1 brings into scope.\n\nEXECUTION PLAN (required for any non-letter decision):\nQ2:\n  strategy: derive_from_repo\n  inputs:\n    - scripts/review_autofix_step_stage_codex_logs.sh (lines 12-14 STAGE_DIR reset; lines 30-50 RUNTIME_DIR file allowlist)\n    - scripts/review_conflict_resolve.sh (line 726 RESOLVER_PROVENANCE_REPORT_FILE default; line 3113 per-verify rm; lines 3114-3151 verifier output with per-file log lines; lines 5101-5121 terminal provenance branch)\n    - .github/workflows/review_autofix.yml lines 5526-5561 (stage step gated on failure(); upload of CODEX_REVIEW_AUTOFIX_FAILURE_LOG_DIR); read only, no edit expected\n  steps:\n    - Add `resolver_provenance_report.txt` to the `for f in ...` allowlist in `scripts/review_autofix_step_stage_codex_logs.sh`, so a failed run copies `${RUNTIME_DIR}/resolver_provenance_report.txt` to `${STAGE_DIR}/runtime/`. Leave the other entries, the STAGE_DIR reset and the fail-open `|| true` as they are.\n    - In `scripts/review_conflict_resolve.sh`, check that the captured `_vp_out` (which carries the `Resolver provenance: path=` lines) is printed to the job log before `_verify_resolution_provenance` returns. Change nothing if it already is. If it is not, print it there, which still happens before the `::error::` at line 5105. Do not move or reword the existing `::error::` text.\n    - Do not copy the report into the failure-log directory from the resolver itself, because the staging step's `rm -rf` would delete it. Do not change RESOLVER_PROVENANCE_RETRY_MAX, the strict_union rules, the foreign-hunk counting, or the prompts.\n    - Add a regression test under `tests/`. It runs `scripts/review_autofix_step_stage_codex_logs.sh` with temporary `RUNNER_TEMP` and `RUNTIME_DIR` directories, with `RUNTIME_DIR` holding a sample `resolver_provenance_report.txt`, and asserts the file appears under `<RUNNER_TEMP>/codex-review-autofix-failure-logs/runtime/`. A second case without the file asserts the script still exits 0. Build any other env the script needs from the script itself, with temp paths only. Add a `changelog.d/` fragment.\n    - Q3: in `scripts/slop_scan_local.py`, make `_load_changed_paths` return `[]` when the path does not exist. Keep the identifier names and the read for an existing file unchanged. Add a test for the missing-file case.\n  replaces_acceptance_criterion: Option A's \"copy `${RESOLVER_PROVENANCE_REPORT_FILE}` into `CODEX_REVIEW_AUTOFIX_FAILURE_LOG_DIR` from the terminal provenance branch\" and \"make sure the `Resolver provenance: path=` lines appear before the `::error::` line\".\n  equivalence_argument: The intent is that the rejected hunk text and the per-file outcomes appear in the uploaded `codex-review-autofix-failure-logs-<run>-<attempt>` artifact. Copying through the existing staging allowlist puts the report in that artifact on every failed run, the provenance case included. A copy made from the resolver would be deleted by `rm -rf \"${STAGE_DIR}\"`, so this route is the one that delivers the intent. The per-file log lines already come before the terminal error because the verifier finishes before line 5105.\n  reversibility: Removing the single allowlist entry restores the previous behaviour. The staging copy fails open (`|| true`), so a missing report never fails the job. Resolver behaviour does not change, so a later issue can still add option B's escalation or option C's prompt change once a captured report shows which side is at fault.\n\nI made two assumptions:\n- The heal-scope gate's hold on this out-of-scope plan clears through the normal `/approved` path, from a person or from stall recovery. That hold is expected and is not a reason to escalate.\n- The resolver writes `resolver_provenance_report.txt` whenever it finds a foreign hunk. Lines 3085-3133 describe a capped report written for the retry prompt.\n\nFor PR #10361 itself, `main` still has to be merged manually into `ai/issue-10355`. The planner and implementer cannot do that. GITHUB FACTS confirm the branch is `ai/issue-10355`; `ai/issue-10361` does not exist.",
+  "fingerprint": "03ae69d5e8b583f0c55cd5901ba1513c60d5bb498e69f07c79864cfd33a79346",
+  "lineage": {
+    "issue_number": 10412,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "46433827944",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46433827944",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10412"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261130141107_1b5a5055a1",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10412,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "46433827944"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #10412",
+  "timestamps": {
+    "created_at": "2026-11-30T14:11:07Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

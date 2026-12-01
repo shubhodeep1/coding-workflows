@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/promote-main-to-stable.yml:57,206,269-317,319 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, minimax_minimax-m3, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The promote job does not restrict the dispatch ref, so a workflow_dispatch with ref stable runs the older workflow definition that has no hold gate and reaches the fast-forward step during an active rollback hold.\n  WHY: This bypasses the fail-closed hold gate and can re-release rolled-back code. Reviewers rated it MAJOR with confidence 3 to 4. A fix is a github.ref == 'refs/heads/main' guard, as in publish-sandbox-images.yml:50-55.\n- scripts/orchestrate_poll_process.sh:17829-17840,18130-18138,3519 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5]\n  PROBLEM: A promote run skipped by the hold exits 0 with success, but comprehensive_promotion_release_outcome returns pending, so after COMPREHENSIVE_PROMOTION_HOLD_MAX_SECS (21600 s) the poller marks the promotion failed with reason hold_timeout and releases the hold on the final PR.\n  WHY: Every skipped promotion stalls the final PR merge for up to six hours and is then reported as a failure. The reviewer notes the README and agents.d/10076 document this as an accepted trade-off. minimax_minimax-m3 and z-ai_glm-5_3-flash judged it intentional or out of scope.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/orchestrate_poll_process.sh:17829-17840,18130-18138,3519 | severity=MAJOR | confidence=4\n  PROBLEM: A held promote run exits 0 with success, so the poller's outcome function returns pending. After COMPREHENSIVE_PROMOTION_HOLD_MAX_SECS the poller marks the promotion failed (hold_timeout), sends a release_blocker heal report and releases the hold on the final PR.\n  WHY: Every skipped promotion stalls the final PR merge for up to six hours and then reports a deliberate skip as a failure. The README and agents.d/10076 describe this as an accepted trade-off.\n- .github/workflows/promote-main-to-stable.yml:57,206,269-317,319 | severity=MAJOR | confidence=3\n  PROBLEM: The promote job has no dispatch-ref restriction. A workflow_dispatch that selects stable runs stable's workflow file, which has no hold gate, and goes straight to the fast-forward step.\n  WHY: A manual dispatch with ref stable can move stable while a rollback hold is active. It needs an operator to choose that ref. The reviewer suggests a fail-closed check on github.ref (HARDENING_RISK_SCORE: 2).\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- .github/workflows/promote-main-to-stable.yml:54-57,205-206 | severity=MAJOR | confidence=4\n  PROBLEM: workflow_dispatch has no branches filter and the promote job's if: does not check github.ref. Dispatching from stable or any other ref without the gate runs an ungated workflow that fast-forwards stable during a hold.\n  WHY: publish-sandbox-images.yml:50-55 already guards the same class of problem with github.ref == 'refs/heads/main'. The promote job holds contents: write and actions: write.\n- TASK_GAP (7 related items, all reported as implemented, severity=NIT, confidence=5)\n  Requirement: the hold read before the fast-forward, fail-closed PROMOTE_SKIPPED, PROMOTE_STABLE_HOLD_GATE_ENABLED, the 404/503/active tests, the README update, the agents.d fragment and scripts/rollback_stable.sh untouched.\n  Evidence of absence: none. All are present. The gate stages stable_hold.sh from origin/main, which matches the issue's plan note.\n- The poller hold-cap side effect from anthropic_claude-sonnet-5_5 is judged documented, out of scope and NIT.\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/promote-main-to-stable.yml:206,269-317 | severity=MAJOR | confidence=4\n  PROBLEM: The promote job does not restrict the dispatch ref. A manual workflow_dispatch can select stable, whose workflow definition lacks this gate.\n  WHY: After the change merges to the default branch but before it reaches stable, a dispatch from stable can reach the fast-forward step without checking the rollback hold.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/promote-main-to-stable.yml:57,206,319-468 | severity=MAJOR | confidence=3\n  PROBLEM: The promote job's if: does not restrict the dispatch ref, so gh workflow run --ref stable runs stable's older workflow copy, which has no hold gate, and reaches \"Fast-forward stable to main\".\n  WHY: The automated poller dispatch uses main (scripts/orchestrate_poll_process.sh:18070), so only operator dispatch is exposed. An operator following the README's dispatch guidance but selecting stable skips the gate and re-releases rolled-back code. The suggested fix is && github.ref == 'refs/heads/main' at line 206.\n- The poller hold-cap behavior (scripts/orchestrate_poll_process.sh:17829-17841,18098-18144) was treated as documented, intended and not re-reported. All issue #10076 deliverables were found present.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "48b8e44c704a95e929a1b8e3753b27b98f3a4d98e6df8898b7f53809e9eef6ef",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10277,
+    "run_id": "46207725433",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46207725433",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261129013352_e442afa1bf",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10277,
+    "run_id": "46207725433"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-11-29T01:33:52Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}

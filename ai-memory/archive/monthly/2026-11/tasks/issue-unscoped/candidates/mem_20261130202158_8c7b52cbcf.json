@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/cost_audit.py:481-500,802-822 | severity=high | confidence=5\n  flagged_by: [google_gemini-3_1-flash-lite, minimax_minimax-m3, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: parse_log() adds numeric OpenRouter token fields to the shared totals before it classifies a call as usage-unavailable, so cache_hit_rate_usage_available includes tokens from unavailable calls. The skew carries into aggregate_run_cost_telemetry (lines 695-697) and the per-workflow aggregation in main() (lines 1176-1178).\n  WHY: The rate is meant to cover only usage-available calls, and partial-usage lines (usage_available=false with some numeric fields) skew it and make it disagree with cache_hit_rate_coverage. Severity is MAJOR in all four sources, mapped here to high.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Expose both new fields everywhere cache_hit_rate is currently emitted.\"\n  expected_change_site: scripts/cost_audit.py::main (summary table at lines 1197-1214 and the per-run output at lines 1169-1170)\n  confidence=4\n  flagged_by: [google_gemini-3_1-flash-lite, minimax_minimax-m3, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: The summary table header and rows at lines 1197-1214 print only cache_hit_rate, and the per-run stderr line at 1169-1170 prints only cache_hit=. Neither includes cache_hit_rate_usage_available or cache_hit_rate_coverage, which appear only in the JSON output. Severity differs by reviewer: MAJOR from gemini, NIT from the other three.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- scripts/cost_audit.py:808-822 | severity=major | confidence=4\n  PROBLEM: or_prompt_tokens, or_completion_tokens and the other token totals accumulate across all OpenRouter calls, including those marked usage_unavailable.\n  WHY: compute_cache_hit_rate_usage_available() uses these totals, so tokens from unavailable calls corrupt the usage-available rate. parse_log() should accumulate usage-available tokens separately.\n- TASK_GAP: Requirement: \"Expose both new fields everywhere cache_hit_rate is currently emitted.\" (naming the CLI summary)\n  Expected change site: scripts/cost_audit.py::main, lines 1197-1214 (CLI summary table)\n  Evidence of absence: The table header at lines 1197-1200 and the row printing at lines 1204-1214 have no columns for cache_hit_rate_usage_available or cache_hit_rate_coverage.\n  severity=MAJOR | confidence=4\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- scripts/cost_audit.py:481-500,802-822 | severity=major | confidence=4\n  PROBLEM: parse_log() (lines 808-812) adds token fields to the totals before classifying availability (lines 814-822). Partial-usage calls with usage_available=false therefore still feed the denominator of compute_cache_hit_rate_usage_available. The docstring at lines 486-488 acknowledges this, and the shipped test covers only the all-`na` case (line 620).\n  WHY: The reported rate is lower than a token ratio over usage-available calls. The same arithmetic runs in aggregate_run_cost_telemetry() (lines 696-697) and in the per-workflow aggregation in main() (lines 1177-1178).\n- TASK_GAP: Requirement: \"Expose both new fields everywhere `cache_hit_rate` is currently emitted: ... any per-repo/per-family aggregation that sets `cache_hit_rate`.\" (issue #10423, change item 3)\n  Expected change site: scripts/cost_audit.py main() summary table at lines 1197-1214\n  Evidence of absence: The table prints a cache_hit_rate column but none for cache_hit_rate_usage_available or cache_hit_rate_coverage. The fields were added to RUN_COST_TELEMETRY_FIELDS (lines 251-252), parse_log (788-789, 940-941), aggregate_run_cost_telemetry (668-669, 696-697), the per-workflow aggregation in main() (1047-1048, 1177-1178) and the per_run dict (1149). The new JSON-path test passes, and nothing covers the stdout summary.\n  severity=NIT | confidence=4\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/cost_audit.py:492-495,808-822 | severity=major | confidence=5\n  PROBLEM: cache_hit_rate_usage_available includes numeric token fields from calls marked usage-unavailable. parse_log() adds token values before checking availability, and the helper computes its rate directly from those totals.\n  WHY: The usage producer keeps numeric fields when others are missing and emits usage_available=false for that partial record. The record is excluded from the available-call count but still changes the reported rate, including in aggregated results.\n- TASK_GAP: Requirement: \"Expose both new fields everywhere cache_hit_rate is currently emitted.\"\n  Expected change site: scripts/cost_audit.py::main, per-run console output and the human-readable summary table\n  Evidence of absence: The per-run output at lines 1169-1170 emits only cache_hit_rate. The summary table at lines 1197-1212 includes only the cache_hit_rate column.\n  severity=NIT | confidence=4\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/cost_audit.py:481-500,695-697,802-822,1176-1178 | severity=major | confidence=4\n  PROBLEM: The linked issue says the totals \"already come only from usage-available calls\", but that is false. scripts/review_run_reviewers.sh:630-636 sets usage_available=false when any of the five usage fields is missing, and lines 643-648 still print the numeric fields it has. parse_log adds every numeric field (lines 808-812) before classifying availability (814-822). A partial line such as prompt_tokens=na with cache_read_input_tokens=1000 adds 1000 to or_cache_read_tokens and 0 to or_prompt_tokens, so the rate can reach 1.0 from an unavailable call.\n  WHY: The skewed totals flow into aggregate_run_cost_telemetry (695-697) and the per-workflow aggregation in main() (1176-1178). cache_hit_rate_usage_available then no longer describes the same population as cache_hit_rate_coverage, and the docstring at lines 486-488 documents the inclusion.\n- TASK_GAP: Requirement: \"Expose both new fields everywhere cache_hit_rate is currently emitted\" (linked issue, requirement 3)\n  Expected change site: scripts/cost_audit.py main(), the summary table (lines 1197-1213) and the per-run stderr summary line (line 1169)\n  Evidence of absence: The header (line 1199) and row formatter (line 1210) emit only cache_hit_rate via fmt_rate(a['cache_hit_rate']). The per-run stderr line at 1169 prints cache_hit= only. The new fields appear only in the JSON entries (lines 1148-1149, 1177-1178). The reviewer notes this applies only under the literal \"everywhere\" reading.\n  severity=NIT | confidence=3\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "a633c0a4ba3fd0817b70e9e88f7caa8f57dda83d4eb618b678a336f8a701b041",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10426,
+    "run_id": "46493253915",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46493253915",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261130202158_8c7b52cbcf",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10426,
+    "run_id": "46493253915"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-11-30T20:21:58Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
