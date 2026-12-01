@@ -416,8 +416,9 @@ def test_force_rb_judge_branch_skips_the_resolver_on_a_parked_head(tmp_path, new
 	[
 		("count=1\nreason=conflict_resolver_combined_unverified\nnewest_reason=conflict_resolver_combined_unverified\n", "1", "conflict_resolver_combined_unverified"),
 		("count=x\nreason=conflict_resolver_combined_unverified\n", "0", ""),
+		("count=1\nreason=Bad;Token\n", "1", ""),
 	],
-	ids=["forwarded", "parse_error_keeps_defaults"],
+	ids=["forwarded", "parse_error_keeps_defaults", "malformed_reason_dropped"],
 )
 def test_force_rb_judge_branch_exports_the_same_head_cap_count_and_reason(tmp_path, decision, count, reason):
 	"""Issue #10387: a stall-poller dispatch bypasses the cap, but the resolver

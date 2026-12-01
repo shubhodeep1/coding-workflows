@@ -734,6 +734,20 @@ def test_combined_budget_five_accepts_five_new_lines(tmp_path):
 	assert "combined_accepted=1 new_lines=5" in proc.stdout
 
 
+def test_combined_budget_counts_every_hunk_of_one_conflict_block(tmp_path):
+	# The budget is per conflict block (the issue's "conflict hunk"): new
+	# lines split across several -U0 hunks of one block are added up, so
+	# 3 + 3 new lines around a kept theirs line exceed the default 5.
+	repo = _fn_repo(tmp_path)
+	first = "".join(f"  glue_a{i}\n" for i in range(3))
+	second = "".join(f"  glue_b{i}\n" for i in range(3))
+	proc, _report = _run_check(repo, ["run.sh"], {"run.sh": _fn(f"  step_one --fast\n{first}  step_two_v2\n{second}")}, combined=True)
+	rc, hunks = _result(proc)
+	assert rc == 1 and hunks >= 1
+	assert "combined_accepted" not in proc.stdout
+	assert {row[3] for row in _rows(repo.parent / "runtime" / "rejected.tsv")} == {"new_lines_over_budget"}
+
+
 def test_combined_budget_zero_is_strict(tmp_path):
 	repo = _fn_repo(tmp_path)
 	env = {"RESOLVER_PROVENANCE_COMBINED_NEW_LINE_BUDGET": "0"}
