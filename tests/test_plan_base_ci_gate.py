@@ -257,6 +257,8 @@ def test_failure_behind_ten_cancelled_runs_still_holds() -> None:
 	result = _run_step(runs=runs, heal=[_heal_issue()])
 	assert result["approvals"] == []
 	assert "run=9002 status=red reason=base_ci_red" in result["stdout"]
+	# The stub ignores per_page, so pin the page size that keeps 11 rows visible.
+	assert _runs_calls(result)[0].endswith("per_page=30")
 
 
 def test_untracked_failure_approves() -> None:
