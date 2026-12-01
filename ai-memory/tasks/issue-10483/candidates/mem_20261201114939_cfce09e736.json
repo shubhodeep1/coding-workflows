@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.8,
+  "details": "{\"project_title\":\"Claude pool capacity tiers and the remaining OpenRouter callers (memory learnings, soft-error analyzer, interim judge)\",\"issues\":[{\"id\":\"phase1-capacity-tiers\",\"title\":\"Claude pool: per-role capacity tiers (core 0.95 / standard 0.85 / utility 0.75) with per-tier order and reason files\",\"priority\":1},{\"id\":\"phase2-memory-learnings-pool\",\"title\":\"Run the memory learnings extractor (MEMORY_LEARNINGS) on the Claude pool with OpenRouter capacity fallback\",\"priority\":2},{\"id\":\"phase3-soft-error-analyzer-pool\",\"title\":\"Run the release-gate soft-error analyzer (SOFT_ERROR_ANALYZER) on the Claude pool with a 3,000,000-char Claude-path budget\",\"priority\":3},{\"id\":\"phase4-judge-interim-pool\",\"title\":\"Run the review interim judge (JUDGE_INTERIM) on the Claude pool in the read-only review sandbox\",\"priority\":4}],\"dependency_edges\":[{\"from\":\"phase1-capacity-tiers\",\"to\":\"phase2-memory-learnings-pool\"},{\"from\":\"phase2-memory-learnings-pool\",\"to\":\"phase3-soft-error-analyzer-pool\"},{\"from\":\"phase3-soft-error-analyzer-pool\",\"to\":\"phase4-judge-interim-pool\"}]}",
+  "fingerprint": "42cb2cc4750ade0e20897b9efcd980eba5808fe52bdfbdebbe5704b07f241046",
+  "lineage": {
+    "issue_number": 10483,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "46633391418",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46633391418",
+    "source_refs": [],
+    "workflow": "orchestrate"
+  },
+  "record_id": "mem_20261201114939_cfce09e736",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10483,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "46633391418"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Decomposed project 'Claude pool capacity tiers and the remaining OpenRouter callers (memory learnings, soft-error analyzer, interim judge)' into 4 issues (tracking #10483)",
+  "timestamps": {
+    "created_at": "2026-12-01T11:49:39Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
