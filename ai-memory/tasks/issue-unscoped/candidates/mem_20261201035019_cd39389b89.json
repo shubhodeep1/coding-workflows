@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"For every other job of the same run that has a `timeout-minutes` and ran at least one step,\" list duration, limit and headroom (limit minus duration), \"sorted by headroom, largest first,\" with at most 12 rows.\n  expected_change_site: scripts/ci_budget_watch.py, `_headroom_rows` (lines 281-321)\n  confidence=5\n  flagged_by: [google_gemini-3_1-flash-lite, minimax_minimax-m3, openai_gpt-6-luna]\n  EVIDENCE: The implementation at scripts/ci_budget_watch.py:315-324 sorts green jobs ahead of non-green jobs before it sorts by headroom, so non-green jobs with more headroom are listed after green jobs with less headroom (gemini), The sort at `scripts/ci_budget_watch.py:315` uses the key `(\"conclusion\" in row, -row[\"headroom\"], row[\"job\"])`, which puts every green row ahead of every non-green row regardless of headroom; with run 46418093416, a non-green row with up to 28m of headroom (orchestrate-poll (6), cancelled at 2 minutes) appears after a green row with 2m of headroom; tests `test_job_duration_body_headroom_table_sorted_and_filtered` (rows 571-578) and `test_run_46418093416_figures_point_away_from_orchestrate_poll_1` (row 712+) codify that order; the deviation is intentional and documented in the docstring, the README row and the agents.d and changelog.d fragments, and was accepted in earlier rounds because of the #10413/#10420 false-headroom risk (minimax), Lines 315-324 select non-green rows by least headroom and append them after the green rows; the updated docstring at lines 288-291 describes this order, which is contrary to the required global sort (luna). All three reviewers rated it SEVERITY: MAJOR. anthropic_claude-sonnet-5_5 and z-ai_glm-5_3-flash explicitly declined to re-raise it: the order is a deliberate, documented won't-fix from prior rounds.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- TASK_GAP\n  Requirement: \u201cFor every other job of the same run that has a `timeout-minutes` and ran at least one step,\u201d list duration, limit, and headroom, \u201csorted by headroom, largest first,\u201d with at most 12 rows.\n  Expected change site: scripts/ci_budget_watch.py, _headroom_rows\n  Evidence of absence: The implementation at scripts/ci_budget_watch.py:315-324 enforces a green-job-first sort before sorting by headroom, causing non-green jobs with significantly higher headroom to be listed after green jobs with lower headroom, directly violating the \"sorted by headroom, largest first\" requirement.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- TASK_GAP\n  Requirement: \"for every other job of the same run that has a `timeout-minutes` and ran at least one step, its duration, limit and headroom (limit minus duration), sorted by headroom, largest first, at most 12 rows\"\n  Expected change site: `scripts/ci_budget_watch.py`, `_headroom_rows` (lines 281-321) and the corresponding docstring updated in the LAST RUN DIFF.\n  Evidence of absence: The sort at `scripts/ci_budget_watch.py:315` uses the key `(\"conclusion\" in row, -row[\"headroom\"], row[\"job\"])`, so every green row comes before every non-green row regardless of headroom. With run 46418093416, a non-green row with up to 28m of headroom (orchestrate-poll (6), cancelled at 2 minutes) is listed after a green row with 2m of headroom. Tests `test_job_duration_body_headroom_table_sorted_and_filtered` (rows 571-578) and `test_run_46418093416_figures_point_away_from_orchestrate_poll_1` (row 712+) codify that order. The deviation is intentional and documented in the docstring, the README row and the agents.d and changelog.d fragments, for a stated reason: a leg that stopped early can show false headroom (#10413/#10420). It was accepted in earlier rounds, but the issue spec is still not met globally.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \u201cFor every other job of the same run that has a `timeout-minutes` and ran at least one step,\u201d include its duration, limit, and headroom, \u201csorted by headroom, largest first,\u201d with at most 12 rows.\n  Expected change site: `scripts/ci_budget_watch.py`, `_headroom_rows`.\n  Evidence of absence: Lines 315-324 sort green jobs ahead of non-green jobs regardless of headroom, select non-green rows by least headroom, and append them after green rows. The updated docstring at lines 288-291 describes this ordering. Thus a non-green job with more headroom can appear after a green job with less headroom, contrary to the required global sort.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "d68b6c2fee68f452f6aae8ec64fe16e7249deb629615245f41e21093cd8b02da",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10435,
+    "run_id": "46566936558",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46566936558",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261201035019_cd39389b89",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10435,
+    "run_id": "46566936558"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-01T03:50:19Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
