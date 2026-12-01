@@ -1044,7 +1044,12 @@ if [ "${SHOULD_RUN}" = "true" ] \
         # fingerprint_cap, which this does not set. No extra API call.
         if [[ "${frj_count}" =~ ^[0-9]+$ ]]; then
           FINGERPRINT_CAP_COUNT="${frj_count}"
-          FINGERPRINT_CAP_REASON="${frj_marker_reason}"
+          # Only a reason token reaches the gate output; malformed or empty
+          # helper output leaves it empty (the resolver's first-failure path).
+          FINGERPRINT_CAP_REASON=""
+          if [[ "${frj_marker_reason}" =~ ^[a-z][a-z0-9_]{0,80}$ ]]; then
+            FINGERPRINT_CAP_REASON="${frj_marker_reason}"
+          fi
         fi
         [ -n "${frj_marker_reason}" ] || frj_marker_reason="none"
         if ! [[ "${frj_count}" =~ ^[0-9]+$ ]]; then
