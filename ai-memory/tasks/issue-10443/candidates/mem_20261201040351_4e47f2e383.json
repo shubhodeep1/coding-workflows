@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":10443,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/10443\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/10447\",\"pr_number\":10447,\"branch\":\"ai/issue-10443\",\"run_id\":\"46565359237\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/46565359237\",\"changed_files\":[\".github/workflows/ci.yml\",\"changelog.d/10443-poll-group-one-budget-move.md\",\"tests/test_ci_poll_test_sharding.py\"]}",
+  "fingerprint": "f8bd3385322c07dec32ad14355935760028fed93a1c8be3d1495222e048fac06",
+  "lineage": {
+    "issue_number": 10443,
+    "parent_ids": [],
+    "pr_number": 10447,
+    "run_id": "46565359237",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46565359237",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/10447"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261201040351_4e47f2e383",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10443,
+    "level": "run",
+    "pr_number": 10447,
+    "run_id": "46565359237"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #10443: https://github.com/shubhodeep1/coding-workflows/pull/10447",
+  "timestamps": {
+    "created_at": "2026-12-01T04:03:51Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
