@@ -766,6 +766,32 @@ def test_base_line_outside_conflict_block_stays_foreign(tmp_path):
 	assert [row[3] for row in _rows(repo.parent / "runtime" / "rejected.tsv")] == ["outside_conflict"]
 
 
+COALESCED_BASE = "hdr\nL1\n--\nL2\nftr\n"
+COALESCED_OURS = "hdr\nL1  \n--\nL2_ours\nftr\n"
+COALESCED_THEIRS = "hdr\nL1_theirs\n--\nL2_theirs\nftr\n"
+
+
+@pytest.mark.parametrize("ours_l1,eligible", [("L1  ", False), ("L1_ours", True)], ids=["one_side_whitespace_only", "both_rewritten"])
+def test_coalesced_block_needs_every_diff3_block_eligible(tmp_path, ours_l1, eligible):
+	# The two-sided merge coalesces two conflicts across the `--` line; diff3
+	# keeps them apart. When ours only re-spaced L1 (base == ours after
+	# normalisation), that diff3 block is not a both-sides rewrite, so the
+	# whole two-sided block is not combined-eligible and the base-only L2
+	# line stays foreign.
+	ours = COALESCED_OURS.replace("L1  ", ours_l1)
+	repo = _conflict_repo(tmp_path, {"m.txt": COALESCED_BASE}, {"m.txt": ours}, {"m.txt": COALESCED_THEIRS})
+	resolution = "hdr\nL1_theirs\n--\nL2\nL2_theirs\nftr\n"
+	proc, _report = _run_check(repo, ["m.txt"], {"m.txt": resolution}, combined=True)
+	rejected = _rows(repo.parent / "runtime" / "rejected.tsv")
+	if eligible:
+		assert _result(proc) == (0, 0)
+		assert "combined_accepted=1 new_lines=0" in proc.stdout
+		assert not rejected
+	else:
+		assert _result(proc) == (1, 1)
+		assert [row[3] for row in rejected] == ["not_combined_eligible"]
+
+
 def test_flipped_flag_outside_conflict_stays_foreign_with_combined_on(tmp_path):
 	repo = _cfg_repo(tmp_path)
 	resolution = "name: ci\n  A: 2\n  ZOMBIE_RUN_REAPER_ENABLED: 'true'\nfooter\n"

@@ -3520,7 +3520,19 @@ def combined_blocks(two_sided, diff3):
 		base_nb = [line for line in base if line]
 		block["base_set"] = {line for line in base if line}
 		# Both sides changed the base: the base section differs from each side.
-		block["eligible"] = bool(matched) and base_nb != [line for line in ours if line] and base_nb != [line for line in theirs if line]
+		# Checked on every matched diff3 block too, so a two-sided block that
+		# coalesces several diff3 blocks is eligible only when each of them is
+		# (one block where the base equals a side must not ride on another).
+		block["eligible"] = (
+			bool(matched)
+			and base_nb != [line for line in ours if line]
+			and base_nb != [line for line in theirs if line]
+			and all(
+				[line for line in other["base"] if line] != [line for line in other["ours"] if line]
+				and [line for line in other["base"] if line] != [line for line in other["theirs"] if line]
+				for other in matched
+			)
+		)
 	return blocks
 
 

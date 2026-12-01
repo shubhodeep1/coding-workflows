@@ -60,7 +60,7 @@ def _env(tmp: Path, extra: dict[str, str] | None = None) -> dict[str, str]:
 	gh.write_text(FAKE_GH, encoding="utf-8")
 	gh.chmod(0o755)
 	env.update({
-		"PATH": f"{bin_dir}:{os.environ['PATH']}",
+		"PATH": f"{bin_dir}:{os.environ.get('PATH', '/usr/bin:/bin')}",
 		"FAKE_GH_LOG": str(tmp / "gh.log"),
 		"FAKE_GH_BODY": str(tmp / "gh_body.md"),
 		"GIT_CONFIG_GLOBAL": os.devnull,
