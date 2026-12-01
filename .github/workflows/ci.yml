@@ -1879,9 +1879,12 @@ jobs:
       # estimate from test and subprocess counts, not timings (one of the
       # release job's heavier steps; part 2 is recorded as larger and stays
       # there). In group 1 the 4 local shards ran after the poll shard step, so
-      # they did not compete with it (this job has no poll shard step; since
-      # #10443 they run after its serial steps). Name and body unchanged; only the group
-      # guard is new. In the older text below, "this job" means the job named
+      # they did not compete with it. tests-heal-plan-and-validation has no
+      # poll shard step; since #10443 the 4 local shards run after
+      # tests-heal-plan-and-validation's serial steps. In #9966 the name and
+      # body were unchanged and the only change then was a new group guard;
+      # #10443 dropped that guard because tests-heal-plan-and-validation has
+      # no matrix (see below). In the older text below, "this job" means the job named
       # at each move; the base-commit fetch it names is
       # tests-release-and-log-analysis's, not orchestrate-poll's (see the step
       # above).
