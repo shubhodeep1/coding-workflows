@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/plan_base_ci_gate.sh:299 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, z-ai_glm-5_3-flash]\n  PROBLEM: The hold comment that `red_base_approval_hold_comment` posts says \"Stall recovery may approve the plan later without re-checking base CI\". This is no longer true, because `_plan_auto_approval_gate` in scripts/orchestrate_poll_process.sh now calls `_plan_red_base_gate` first (#9766).\n  WHY: The wrong guidance could lead a maintainer to reply `/approved` by hand, which starts the inherited-red-base implement run the hold exists to prevent. All three reviewers rated it SEVERITY: NIT, which is mapped here to low. c73d378 fixed the same claim in the plan.yml step summary, and tests/test_plan_base_ci_gate.py:351 checks the phrase only in that step summary, not in the posted comment.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/plan_base_ci_gate.sh:line 299, red_base_approval_hold_comment: hold_body+=\"Stall recovery may approve the plan later without re-checking base CI, and a maintainer can reply \\`/approved\\` to start now. ...\" | severity=NIT | confidence=4\n  PROBLEM: The issue comment posted on every held plan still says stall recovery approves without re-checking base CI. That has not been true since `_plan_auto_approval_gate` in scripts/orchestrate_poll_process.sh started calling `_plan_red_base_gate` first (#9766). c73d378 corrected the plan.yml step summary, and tests/test_plan_base_ci_gate.py:351 checks only the auto_approve run body, not the helper's comment body.\n  WHY: The comment contradicts both the poller and the step summary. A maintainer who reads it may reply `/approved` by hand, which launches the inherited-red-base implement run the hold exists to prevent. No code fails; the problem is wrong guidance in a pipeline artefact. (1 related item: the hardening suggestion replaces the sentence with \"Stall recovery re-checks base CI before it approves, and a maintainer can reply `/approved` to start now.\" and optionally asserts in test_red_base_holds_the_approval that the posted comment does not contain the phrase; estimated 2 lines; HARDENING_RISK_SCORE: 1)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- scripts/plan_base_ci_gate.sh:299 | severity=NIT | confidence=4\n  PROBLEM: The hold comment text incorrectly states that stall recovery can approve a plan without re-checking the base CI.\n  WHY: `_plan_auto_approval_gate` now calls `_plan_red_base_gate` before approving. Maintainers who read the outdated comment may post `/approved` by hand, which could start an implement run on a red base.\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/plan_base_ci_gate.sh:line 299, in red_base_approval_hold_comment, the hold_body sentence \"Stall recovery may approve the plan later without re-checking base CI, and a maintainer can reply \\`/approved\\` to start now.\" | severity=NIT | confidence=5\n  PROBLEM: The posted hold comment still claims stall recovery approves a held plan without re-checking base CI. That stopped being true in Phase 2b (#9766), when `_plan_auto_approval_gate` started running `_plan_red_base_gate` first. c73d378 fixed the same claim in plan.yml and `changelog.d/9421-plan-red-base-integration-branch.md` but missed this comment body, and tests/test_plan_base_ci_gate.py:351 asserts `\"without re-checking base CI\" not in run` only for the plan.yml step.\n  WHY: This is not a code failure but posted misinformation that can prompt a manual `/approved`, which starts the inherited-red-base implement run the hold exists to prevent. The fix breaks no test. (1 related item: the hardening suggestion replaces the sentence with \"Stall recovery re-checks base CI before it approves, and a maintainer can reply `/approved` to start now.\"; estimated 1 line; HARDENING_RISK_SCORE: 1)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "a31610dfe6da207c2eb85a88b19fbd5b4b0ea5b9ea24c6bc48ba331a90c791a3",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 9442,
+    "run_id": "46631719990",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46631719990",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261201123718_ceff0ea016",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 9442,
+    "run_id": "46631719990"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-01T12:37:18Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
