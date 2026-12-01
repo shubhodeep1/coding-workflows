@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: The config flip, the six tests, the README default column and the changelog fragment are all delivered; the agents.d fragment should reflect that `capture_enabled` now ships `true`.\n  expected_change_site: `agents.d/alert-triage-phase1-inbox-capture.md`, line 2\n  confidence=[4]\n  flagged_by: [anthropic_claude-sonnet-5_5]\n  EVIDENCE: `agents.d/alert-triage-phase1-inbox-capture.md` line 2 still says \"Both switches ship `false`\" and the file is not in the PR diff. Note that minimax_minimax-m3 says this finding is a false positive, because line 2 has no such sentence.\n- requirement: The PR description (\"turn on alert inbox capture (project #9394 rollout step 2)\") and its scope note about consumer repositories capturing after the next `@stable` release imply that the shipped-default comments in the alert-inbox code and docs reflect the new `capture_enabled: true` state.\n  expected_change_site: `scripts/alert_inbox_capture.sh:18`, `.github/workflows/alert-inbox-intake.yml:10`, `docs/INVENTORY.md:126`\n  confidence=[5]\n  flagged_by: [minimax_minimax-m3]\n  EVIDENCE: `scripts/alert_inbox_capture.sh:18` (\"Both switches ship as false, so this file is inert by default.\"), `.github/workflows/alert-inbox-intake.yml:10` (\"Both switches ship as false, so nothing dispatches here by default.\"), `docs/INVENTORY.md:126` (\"alert triage Phase 1, default off\"). None of the three files is edited by the PR, and each still carries the pre-activation wording.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- TASK_GAP (severity=NIT, confidence=4)\n  Requirement: The config flip, the six tests, the README default column and the changelog fragment are all delivered. The PR description does not list `agents.d/` updates.\n  Expected change site: `agents.d/alert-triage-phase1-inbox-capture.md`, line 2.\n  Evidence of absence: The fragment still says \"Both switches ship `false`\", which is stale now that `capture_enabled` ships `true`. The sentence is documentation only and has no runtime effect. The file is not in the PR diff.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- TASK_GAP (severity=NIT, confidence=5)\n  Requirement: The PR description (\"turn on alert inbox capture (project #9394 rollout step 2)\") and its scope note about consumer repositories capturing after the next `@stable` release imply that the shipped-default comments in the alert-inbox code and docs reflect the new `capture_enabled: true` state.\n  Expected change site: `scripts/alert_inbox_capture.sh:18`, `.github/workflows/alert-inbox-intake.yml:10`, `docs/INVENTORY.md:126`.\n  Evidence of absence: The PR flips `capture_enabled` to `true` but does not edit these three files. Each still carries its pre-activation wording.\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===",
+  "fingerprint": "bf3b4b2a7eec5ab3e24488a8842aa1b69bf04eb714ca200a8c6134969f99026c",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10482,
+    "run_id": "46728843666",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46728843666",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261201205235_01d4170da3",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10482,
+    "run_id": "46728843666"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-01T20:52:35Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
