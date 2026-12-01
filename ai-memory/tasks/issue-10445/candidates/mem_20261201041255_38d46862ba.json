@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":10445,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/10445\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/10449\",\"pr_number\":10449,\"branch\":\"ai/issue-10445\",\"run_id\":\"46567883078\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/46567883078\",\"changed_files\":[\".github/workflows/plan.yml\",\"agents.d/9421-plan-red-base-integration-branch.md\",\"changelog.d/9421-plan-red-base-integration-branch.md\",\"tests/test_plan_base_ci_gate.py\"]}",
+  "fingerprint": "bb647a552f1d833fc1970191c55f3ea710385b314cb4d71024543b17bcba0c11",
+  "lineage": {
+    "issue_number": 10445,
+    "parent_ids": [],
+    "pr_number": 10449,
+    "run_id": "46567883078",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46567883078",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/10449"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261201041255_38d46862ba",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10445,
+    "level": "run",
+    "pr_number": 10449,
+    "run_id": "46567883078"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #10445: https://github.com/shubhodeep1/coding-workflows/pull/10449",
+  "timestamps": {
+    "created_at": "2026-12-01T04:12:55Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
