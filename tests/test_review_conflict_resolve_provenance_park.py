@@ -128,7 +128,8 @@ def test_park_sets_reason_and_posts_one_comment_with_marker(tmp_path):
 	assert "- `scripts/a.sh` lines 10..14: new_lines_over_budget" in lines
 	# Unsafe paths are redacted; malformed rows are dropped.
 	assert "- `redacted` lines 3..3: outside_conflict" in lines
-	assert "we ird" not in body and "bad" not in body
+	# Match the listed token: the marker's hex SHAs can contain "bad".
+	assert "we ird" not in body and "`bad`" not in body
 	assert "Combined-resolution new-line budget: 5 per conflict block." in lines
 	assert "match neither side of the conflict" in body
 	assert f"RESOLVER_PROVENANCE_PARK pr=42 head={head} base={base} regions=2 comment=posted reason=foreign_hunks" in proc.stdout

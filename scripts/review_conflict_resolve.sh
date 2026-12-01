@@ -725,6 +725,9 @@ RESOLVER_MODEL_INDEX_FILE="${RUNTIME_DIR}/resolver_model_index"
 # The terminal provenance abort also records the non-retryable failure reason
 # conflict_resolver_provenance_foreign_hunks; RESOLVER_PROVENANCE_NON_RETRYABLE_ENABLED
 # (default true) is its off switch (see _resolver_provenance_record_failure_reason).
+# Issue #10387: the abort then calls _resolver_provenance_park, whose later
+# AUTOFIX_FAILURE_REASON=conflict_resolver_provenance_rejected wins whatever
+# that switch says, integration-sync heads included.
 RESOLVER_PROVENANCE_STAGES_DIR="${RUNTIME_DIR}/resolver_provenance_stages"
 RESOLVER_PROVENANCE_REPORT_FILE="${RESOLVER_PROVENANCE_REPORT_FILE:-${RUNTIME_DIR}/resolver_provenance_report.txt}"
 RESOLVER_PROVENANCE_CHECK_ENABLED="$(printf '%s' "${RESOLVER_PROVENANCE_CHECK_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')"
@@ -813,6 +816,9 @@ _provenance_recheck=0
 # Off switch: RESOLVER_PROVENANCE_NON_RETRYABLE_ENABLED. Unset, empty or true
 # (any case) records the reason; false turns it off; any other value also
 # turns it off and logs a warning. Always returns 0.
+# Issue #10387: on the terminal abort _resolver_provenance_park runs next and
+# appends conflict_resolver_provenance_rejected, which wins over this record
+# (and over the generic integration-sync reason) whatever this switch says.
 _resolver_provenance_record_failure_reason()
 {
   local _rpnr_switch
@@ -5864,6 +5870,8 @@ while [ "${attempt}" -le "${INTEGRATION_SYNC_RESOLVER_MAX_ATTEMPTS}" ]; do
         # name the reason for the review-autofix-failure:v1 marker (same
         # pattern as _resolver_fail_closed); integration-sync PRs keep the
         # generic reason so their retry-state accounting drives park/rebuild.
+        # Issue #10387: the park below then writes the non-retryable
+        # conflict_resolver_provenance_rejected, which wins for every head.
         if [ "${RESOLVER_PROVENANCE_RETRY_STATE_ENABLED:-true}" = "true" ]; then
           if [ -n "${GITHUB_ENV:-}" ] && [ "${IS_INTEGRATION_SYNC:-false}" != "true" ]; then
             echo "AUTOFIX_FAILURE_REASON=conflict_resolver_provenance" >> "${GITHUB_ENV}" || true
