@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/review_autofix.yml:172-173 | severity=low | confidence=2\n  flagged_by: [anthropic_claude-sonnet-5_5, minimax_minimax-m3, z-ai_glm-5_3-flash]\n  PROBLEM: A stale comment still reads \"(shipped false)\" in a file this PR does not touch. It is comment-only and has no runtime effect.\n  WHY: The reviewers describe it as out of scope or accepted in a prior round. Anthropic rated it a nit. The other two cited it as a residual note. The cited line ranges differ slightly (171-173, 173).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"A daily scheduled check the owner asked for confirms the first reviews here show the `chatgpt/gpt-6.2-astra` slot `ok`, and opens a revert PR if the account refuses the model.\"\n  expected_change_site: A scheduled workflow or owner-side script that watches the first `chatgpt/gpt-6.2-astra` runs\n  confidence=[3]\n  flagged_by: [anthropic_claude-sonnet-5_5, minimax_minimax-m3]\n  EVIDENCE: No diff hunk adds this check, and `.github/workflows/*.yml` is not in `pr_changed_files.txt`. The PR description says \"No workflow, job or trigger changes (\u00a733)\". The reviewers treat the check as deferred to the owner's scheduled follow-up (severity NIT).\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- .github/workflows/review_autofix.yml:172-173 | severity=low (nit)\n  PROBLEM: A stale comment still reads \"(shipped false)\". The PR does not touch that file. The comment has no runtime effect.\n  WHY: A follow-up change should fix it.\n- TASK_GAP:\n  Requirement: \"A daily scheduled check the owner asked for confirms the first reviews here show the `chatgpt/gpt-6.2-astra` slot `ok`, and opens a revert PR if the account refuses the model.\"\n  Expected change site: A scheduled workflow or script.\n  Evidence of absence: No diff hunk adds this check. The PR description says \"No workflow, job or trigger changes (\u00a733)\" and describes the check as the owner's scheduled follow-up. The reviewer treats it as deferred.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 2\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- .github/workflows/review_autofix.yml:171-173\n  PROBLEM: The stale \"(shipped false)\" comment is out of scope and was excluded from this PR. The reviewer lists it as a remaining item, not a new finding.\n  WHY: It is comment-only.\n- TASK_GAP:\n  Requirement: \"A daily scheduled check the owner asked for confirms the first reviews here show the `chatgpt/gpt-6.2-astra` slot `ok`, and opens a revert PR if the account refuses the model before any release carries it.\"\n  Expected change site: A new scheduled workflow (or owner-side script) that watches the first `chatgpt/gpt-6.2-astra` runs and opens a revert PR if the slot fails.\n  Evidence of absence: The PR DIFF and LAST RUN DIFF contain no new workflow, job or trigger. The `claude-workers` `chatgpt-pool-refresh.yml` is in a separate repository.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 3\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/review_autofix.yml:173\n  PROBLEM: The stale \"(shipped false)\" comment remains. It is comment-only, in a file this PR does not touch, and was accepted as won't-fix in a prior round.\n  WHY: It does not change the runtime behavior of the slot.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "2ea391c014a132c36da1bb43f3b107dba0e0b08df9571c05beef2f25927e7296",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10456,
+    "run_id": "46631707496",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46631707496",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261201122130_d8d8408db8",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10456,
+    "run_id": "46631707496"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-01T12:21:30Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
