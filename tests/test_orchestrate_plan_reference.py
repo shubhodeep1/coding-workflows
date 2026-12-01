@@ -221,6 +221,27 @@ def test_three_pr_only_plans_stay_within_six_calls(tmp_path: Path) -> None:
 	assert any("plans=3 inlined=3" in line for line in _lines(proc))
 
 
+def test_branch_placeholder_does_not_hide_the_pr_fallback(tmp_path: Path) -> None:
+	for placeholder in ("none", "N/A", "-"):
+		fixtures = {
+			f"repos/{REPO}/pulls/9": _pr("feature/plan", REPO),
+			_contents_endpoint("docs/c.md", "feature/plan"): _contents("C\n"),
+		}
+		description = f"- Path: docs/c.md\n- Branch: {placeholder}\n- PR: https://github.com/{REPO}/pull/9\n"
+		proc, out, calls = _run(tmp_path, description, fixtures)
+		assert calls == [["api", f"repos/{REPO}/pulls/9"], ["api", _contents_endpoint("docs/c.md", "feature/plan")]], placeholder
+		assert f"{PREFIX} path=docs/c.md ref=feature/plan outcome=inlined" in _lines(proc), placeholder
+		assert out.read_text(encoding="utf-8") == "--- plan: docs/c.md (ref feature/plan) ---\nC\n"
+
+
+def test_unreadable_bundle_member_has_no_section(tmp_path: Path) -> None:
+	fixtures = {_contents_endpoint("docs/p1.md", "br"): _contents("plan 1\n")}
+	proc, out, _calls = _run(tmp_path, "- Path: docs/p1.md\n- Branch: br\n- Path: docs/p2.md\n- Branch: br\n", fixtures)
+	assert f"{PREFIX} path=docs/p2.md ref=br outcome=not_found" in _lines(proc)
+	assert out.read_text(encoding="utf-8") == "--- plan: docs/p1.md (ref br) ---\nplan 1\n"
+	assert not (tmp_path / "referenced_plan.txt.tmp").exists()
+
+
 def test_no_reference_lines_makes_no_call_and_no_file(tmp_path: Path) -> None:
 	proc, out, calls = _run(tmp_path, "Title\nBranch: x\nSee docs/plans/a.md for details.\n")
 	assert proc.returncode == 0 and calls == [] and not out.exists()
@@ -294,7 +315,33 @@ def test_fetch_step_sits_before_build_prompt_with_job_token() -> None:
 	assert "${{" not in run
 	assert "scripts/orchestrate_plan_reference.py" in run
 	assert '--out "${RUNTIME_DIR}/referenced_plan.txt"' in run
-	assert "|| true" in run
+	assert "|| true" not in run
+	assert '|| echo "ORCHESTRATE_PLAN_REFERENCE outcome=read_failed reason=step_exit rc=$?"' in run
+	assert 'else echo "ORCHESTRATE_PLAN_REFERENCE outcome=skipped reason=helper_unavailable"; fi' in run
+
+
+def _fetch_run_body() -> str:
+	return _text_step("Fetch referenced plan").split("        run: |\n", 1)[1]
+
+
+def test_fetch_step_logs_a_helper_kill_and_a_missing_helper(tmp_path: Path) -> None:
+	run = "\n".join(line.strip() for line in _fetch_run_body().splitlines()) + "\n"
+	bin_dir = tmp_path / "bin"
+	bin_dir.mkdir()
+	fake_python = bin_dir / "python3"
+	fake_python.write_text("#!/bin/sh\nexit 124\n", encoding="utf-8")
+	fake_python.chmod(0o755)
+	env = dict(os.environ, RUNTIME_DIR=str(tmp_path), PROJECT_DESCRIPTION="- Path: docs/a.md", GITHUB_REPOSITORY=REPO)
+	env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
+	work = tmp_path / "work"
+	(work / "scripts").mkdir(parents=True)
+	proc = subprocess.run(["bash", "-e", "-c", run], cwd=work, env=env, capture_output=True, text=True, timeout=30)
+	assert proc.returncode == 0, proc.stderr
+	assert proc.stdout.strip() == f"{PREFIX} outcome=skipped reason=helper_unavailable"
+	(work / "scripts" / "orchestrate_plan_reference.py").write_text("", encoding="utf-8")
+	proc = subprocess.run(["bash", "-e", "-c", run], cwd=work, env=env, capture_output=True, text=True, timeout=30)
+	assert proc.returncode == 0, proc.stderr
+	assert proc.stdout.strip() == f"{PREFIX} outcome=read_failed reason=step_exit rc=124"
 
 
 def test_staging_loads_the_helper_optionally() -> None:
@@ -343,3 +390,6 @@ def test_prompts_name_the_referenced_plan_block() -> None:
 		text = prompt.read_text(encoding="utf-8")
 		assert "=== REFERENCED PLAN ===" in text, prompt
 		assert "--- plan: <path> (ref <ref>) ---" in text, prompt
+		# A partial block (one bundle member unreadable) must not read as complete.
+		assert "The block can\n  be partial" in text, prompt
+		assert "`--- plan: <path>` section, and name each such path in `project_summary`." in text, prompt

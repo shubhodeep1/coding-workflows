@@ -27,7 +27,15 @@ Log lines (contractual prefix `ORCHESTRATE_PLAN_REFERENCE`):
 
 Per-plan outcomes: inlined, on_default, not_found, too_large, invalid_path,
 invalid_ref, foreign_repo, read_failed. Fail open: the helper always exits 0,
-and it never writes a partial `--out` file. Plan text never goes to stdout.
+and it never writes a truncated `--out` file (a temp file is renamed into
+place). A plan that cannot be read gets no section while the plans that were
+read are still written; the decomposer prompt treats every referenced path
+without a `--- plan: <path>` section as unavailable. Plan text never goes to
+stdout. "Fetch referenced plan" itself logs
+`ORCHESTRATE_PLAN_REFERENCE outcome=read_failed reason=step_exit rc=<n>` when
+the helper exits non-zero (e.g. the 240 s timeout) and
+`ORCHESTRATE_PLAN_REFERENCE outcome=skipped reason=helper_unavailable` when the
+helper was not staged.
 
 Switch: ORCHESTRATE_PLAN_REFERENCE_FETCH_ENABLED (default `true`; `false`
 turns the fetch off; any other value keeps it on with a warning).
@@ -108,7 +116,9 @@ def parse_reference_groups(text: str) -> tuple[list[dict], int]:
 			continue
 		if current is None:
 			continue
-		if key == "pr" and value.lower() in ABSENT_PR_VALUES:
+		# Placeholders ("none", "-", "n/a") mean "absent" for Branch: as for PR:, so a
+		# placeholder branch never hides the PR fallback of the same group.
+		if key in ("pr", "branch") and value.lower() in ABSENT_PR_VALUES:
 			continue
 		if not current[key]:
 			current[key] = value

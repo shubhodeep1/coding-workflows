@@ -868,7 +868,8 @@ jobs:
         # Referenced plan (issue #10461): the decomposer has no shell, so the
         # plan a reference-only description names (- Path:/- Branch:/- PR:) is
         # read here with the job token, from this repository only. Fail open:
-        # no file means "Build Codex prompt" is unchanged. Logs ORCHESTRATE_PLAN_REFERENCE.
+        # no file means "Build Codex prompt" is unchanged. Logs ORCHESTRATE_PLAN_REFERENCE,
+        # including a step-level line when the helper is killed (timeout) or not staged.
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
@@ -876,7 +877,7 @@ jobs:
           PYTHONDONTWRITEBYTECODE: "1"
           PROJECT_DESCRIPTION: ${{ inputs.project_description }}
         run: |
-          if [ -f scripts/orchestrate_plan_reference.py ]; then printf '%s\n' "${PROJECT_DESCRIPTION}" > "${RUNTIME_DIR}/referenced_plan_description.txt" && timeout 240 python3 -B scripts/orchestrate_plan_reference.py --description-file "${RUNTIME_DIR}/referenced_plan_description.txt" --repo "${GITHUB_REPOSITORY}" --checkout . --out "${RUNTIME_DIR}/referenced_plan.txt" || true; fi
+          if [ -f scripts/orchestrate_plan_reference.py ]; then printf '%s\n' "${PROJECT_DESCRIPTION}" > "${RUNTIME_DIR}/referenced_plan_description.txt" && timeout 240 python3 -B scripts/orchestrate_plan_reference.py --description-file "${RUNTIME_DIR}/referenced_plan_description.txt" --repo "${GITHUB_REPOSITORY}" --checkout . --out "${RUNTIME_DIR}/referenced_plan.txt" || echo "ORCHESTRATE_PLAN_REFERENCE outcome=read_failed reason=step_exit rc=$?"; else echo "ORCHESTRATE_PLAN_REFERENCE outcome=skipped reason=helper_unavailable"; fi
 
       - name: Build Codex prompt
         env:

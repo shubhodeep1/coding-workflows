@@ -11,7 +11,10 @@ Rules:
   per-phase file lists (`files_touched`) and dependency graph. When the
   description references a plan but the block is absent, keep the
   conservative decomposition and state in `project_summary` that the
-  referenced plan text was not available to the decomposer.
+  referenced plan text was not available to the decomposer. The block can
+  be partial: a plan whose text could not be read has no section. Apply the
+  absent-block rule to every path the description references that has no
+  `--- plan: <path>` section, and name each such path in `project_summary`.
 - Each issue must be self-contained: its body must have enough context for
   the AI pipeline (clarify → plan → implement → review) to handle it
   without knowledge of sibling issues.
