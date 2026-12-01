@@ -169,8 +169,8 @@ jobs:
     # budget-watch issue #10301), so "Validation self-test unit tests" moved
     # to orchestrate-poll (0), unchanged apart from its job-index guard. CI
     # quick no longer runs it; full and final CI still do.
-    # Since #10375 it runs in tests-system-python leg 0 instead (see that
-    # step).
+    # Since #10375 it runs in tests-system-python leg 0 instead, and since
+    # #10413 in tests-system-python leg 7 (see that step).
     runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
     timeout-minutes: 15
     # Explicit since #9939: ci_pr_quick.yml grants `statuses: write` for
@@ -3103,6 +3103,9 @@ jobs:
     # Since #10375, the validation self-test step runs in tests-system-python
     # leg 0 (moved from group 0, which took 27m27s of its 30 minutes, run
     # 46301720001).
+    # #10413 tried the validation self-test step in group 1 (cancelled at
+    # its 30-minute timeout in final CI run 46495389189) and group 3; it
+    # runs in tests-system-python leg 7 instead (see that step).
     # Skipped in quick mode (Phase 4): only static-checks runs there.
     # Push to main (issue #10156): skipped while tests-main-delta's selection
     # holds; runs when that job asks for the full suite (full_required).
@@ -4554,8 +4557,10 @@ jobs:
     # step proves sys.base_prefix is /usr. The shard step collects once and
     # runs the functions with NR % total == index; raise the shard count by
     # editing the matrix list alone (job-index / job-total feed the step).
-    # Since #10375, leg 0 also runs "Validation self-test unit tests" after
-    # its shard (moved from orchestrate-poll (0)).
+    # Since #10375, leg 0 also ran "Validation self-test unit tests" after
+    # its shard (moved from orchestrate-poll (0)); since #10413 that step
+    # runs after the shard on leg 7 instead (leg 0 took 18m15s of its 20
+    # minutes, run 46418093416).
     # Skipped in quick mode (Phase 4): only static-checks runs there.
     # Push to main (issue #10156): skipped while tests-main-delta's selection
     # holds; runs when that job asks for the full suite (full_required).
@@ -4968,8 +4973,35 @@ jobs:
       # shard skips it on that leg, as a red slice did in orchestrate-poll.
       # Name and body unchanged; the job-index guard keeps it to one leg. If
       # budget-watch flags tests-system-python (0), read its step timings first.
+      # Moved again, within tests-system-python, from leg 0 to leg 7:
+      # tests-system-python (0) took 18m15s of its 20 minutes (run
+      # 46418093416, budget-watch issue #10413); the step costs about 7.5
+      # minutes (final CI run 46495389189). #10413 first tried
+      # orchestrate-poll (1), which was cancelled at its 30-minute timeout
+      # in that run, then orchestrate-poll (3), picked from test and
+      # subprocess counts. Job totals from three green final CI runs on main
+      # (46489120832, 46457788476, 46462259048), as reported in the PR
+      # discussion, ruled out every poll group: groups 0-4 took 16.1-19.9,
+      # 27.4-27.8, 19.0-21.7, 16.2-24.7 and 18.5-23.4 minutes of 30, so with
+      # the step groups 1, 3 and 4 pass 30 minutes in at least one run
+      # (35.3, 32.2 and 30.9), group 2 reaches about 29.2 (under a minute
+      # to spare) and group 0 about 27.4, as in #10375 (27m27s, run
+      # 46301720001); both are too tight to use. Leg 7
+      # was the quietest system-python leg in those runs (8.7, 7.9 and 7.2
+      # minutes of 20), so with the step it reaches about 16.2 minutes: it
+      # may cross budget-watch's 15-minute warn line, but not its timeout.
+      # The tests-sandbox-python legs had more room but run their tests in
+      # the sandbox images' own python3 (Debian 3.11) with no network, where
+      # this step's dependencies are unverified, so they were not used.
+      # The step runs on the same /usr/bin/python3 venv as on leg 0 since
+      # #10375, and stays after the shard step, so a red shard skips it on
+      # that leg. Name and body unchanged; only the job-index guard changed.
+      # Legs split the collected functions by NR % total, so a change in
+      # collection can move load between legs: if budget-watch flags
+      # tests-system-python (7), read its step timings (and this step's
+      # CI_SUBTEST_END lines) first.
       - name: Validation self-test unit tests
-        if: strategy.job-index == 0
+        if: strategy.job-index == 7
         run: |
           set -euo pipefail
           # One entry per original command, in the original order. py:<path>
