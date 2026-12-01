@@ -61,7 +61,7 @@ jobs:
       matrix:
         ref: ${{ github.event_name == 'push' && fromJSON(format('["{0}"]', github.ref_name)) || fromJSON('["main","stable"]') }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
         with:
           ref: ${{ matrix.ref }}
           persist-credentials: false

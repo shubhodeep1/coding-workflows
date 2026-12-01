@@ -43,7 +43,7 @@ jobs:
       WORKFLOW_HEAL_PR_RECONCILE_ENABLED: ${{ vars.WORKFLOW_HEAL_PR_RECONCILE_ENABLED || 'true' }}
     steps:
       - name: Checkout main
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: main
           token: ${{ secrets.GH_PAT }}
