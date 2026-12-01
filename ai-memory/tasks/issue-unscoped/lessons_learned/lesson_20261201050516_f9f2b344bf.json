@@ -1,0 +1,20 @@
+{
+  "discovered_at": "2026-12-01T05:05:16Z",
+  "issue_number": null,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 001 as out-of-scope; anchor=copilot-pull-request-reviewer (external check, no repository file):n/a; cited_path=copilot-pull-request-reviewer (external check, run 46573783694, job 142391093993); files_touched=.github/workflows/orchestrate.yml, .github/workflows/orchestrate_poll.yml, README.md, agents.md, changelog.d/8291-orch-state-compress-default-on.md, tests/test_orchestrate_state_v2_compression.py.",
+  "phase": "review_autofix",
+  "pr_number": 10448,
+  "record_id": "lesson_20261201050516_f9f2b344bf",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "copilot-pull-request-reviewer (external check, run 46573783694, job 142391093993)",
+    "copilot-pull-request-reviewer (external check, no repository file)",
+    ".github/workflows/orchestrate.yml",
+    ".github/workflows/orchestrate_poll.yml",
+    "README.md",
+    "agents.md",
+    "changelog.d/8291-orch-state-compress-default-on.md",
+    "tests/test_orchestrate_state_v2_compression.py"
+  ]
+}
