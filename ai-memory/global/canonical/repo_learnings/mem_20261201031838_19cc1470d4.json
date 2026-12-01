@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.77,
+  "details": "The repository has a synchronization script and parity tests for Claude workflow copies. When editing a template or a live copy, use the repository\u2019s sync mechanism and verify parity so the copies do not drift.",
+  "fingerprint": "c1830abd29f22f4f17f296900be8c5bae69ab53cae5ef7d02f53c6ab9803256e",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "46565389452",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46565389452",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10165",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10350",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10385",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10400",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10423",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10360",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10394",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10404",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10406",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10426"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261201031838_19cc1470d4",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "active",
+  "summary": "Changes to Claude workflow templates should preserve parity with their live copies.",
+  "timestamps": {
+    "created_at": "2026-12-01T03:18:38Z",
+    "promoted_at": "2026-12-01T03:19:32Z",
+    "superseded_at": null
+  }
+}
