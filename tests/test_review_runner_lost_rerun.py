@@ -297,6 +297,22 @@ def test_dispatched_run_after_a_retried_same_head_pull_request_run_is_already_re
 	assert not fake.posts()
 
 
+def test_dispatched_run_after_a_retried_same_head_dispatched_run_is_already_retried():
+	# The stall ladder re-dispatches on the same head: an earlier dispatched
+	# run created after the head commit and already re-run used the one re-run.
+	older = review_run(run_id=499, event="workflow_dispatch", attempt=2, created="2026-12-01T05:10:00Z")
+	fake = FakeGh(runs={"ai-review.yml": [review_run(event="workflow_dispatch"), older]})
+	lines = exercise(fake)
+	assert lines[0].endswith("run=500 outcome=skipped reason=already_retried")
+	assert lines[1].endswith("run=499 outcome=skipped reason=newer_review_run")
+	assert not fake.posts()
+	# A re-run dispatched run from before the head commit was on another head.
+	older = review_run(run_id=499, event="workflow_dispatch", attempt=2, created="2026-12-01T04:50:00Z")
+	fake = FakeGh(runs={"ai-review.yml": [review_run(event="workflow_dispatch"), older]})
+	assert exercise(fake)[0].endswith("run=500 outcome=rerun reason=runner_lost")
+	assert len(fake.posts()) == 1
+
+
 def test_branch_copy_dispatch_is_ignored_and_does_not_hide_the_real_run():
 	spoof = dict(review_run(run_id=777, event="workflow_dispatch", created="2026-12-01T06:50:00Z"), head_branch="evil")
 	fake = FakeGh(runs={"ai-review.yml": [spoof, review_run()]})
@@ -371,6 +387,11 @@ def test_missing_wrapper_is_an_empty_listing_and_no_failure_makes_two_calls():
 	fake = FakeGh(runs={"ai-review.yml": [review_run(conclusion="success")]})
 	lines = exercise(fake)
 	assert lines == ["REVIEW_RUNNER_LOST_RERUN pr=none head=none run=none outcome=none reason=no_failed_review_run"]
+	assert len(fake.calls) == 2 and not fake.non_listing_calls()
+	# A non-failed PR-named dispatched run costs no default-branch read.
+	fake = FakeGh(runs={"ai-review.yml": [review_run(event="workflow_dispatch", conclusion="success")]},
+		default_branch=None)
+	assert exercise(fake) == ["REVIEW_RUNNER_LOST_RERUN pr=none head=none run=none outcome=none reason=no_failed_review_run"]
 	assert len(fake.calls) == 2 and not fake.non_listing_calls()
 
 

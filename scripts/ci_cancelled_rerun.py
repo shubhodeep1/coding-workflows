@@ -1262,7 +1262,11 @@ def review_dispatch_head_guard(repo: str, run: dict, pr_head: str, siblings: lis
 	unreadable one head_unproven. Residual risk: a commit dated before the
 	dispatch but pushed after the gate read the head is not seen as a move.
 	Once per head across event types: a same-head pull_request review run of
-	the PR that was already re-run makes it already_retried (no API call).
+	the PR that was already re-run makes it already_retried (no API call),
+	and so does another dispatched review run of the PR that was already
+	re-run and was created at or after the head commit's committer date
+	(it ran on this unmoved head; the stall ladder re-dispatches on the
+	same head).
 	"""
 	if any(other["run_attempt"] > 1 and review_run_head(other) == pr_head for other in siblings):
 		return "already_retried"
@@ -1271,7 +1275,13 @@ def review_dispatch_head_guard(repo: str, run: dict, pr_head: str, siblings: lis
 	except (ValueError, OSError, subprocess.TimeoutExpired):
 		return "head_unproven"
 	created_at = datetime.fromisoformat(run["created_at"].replace("Z", "+00:00"))
-	return "head_moved" if committed_at > created_at else None
+	if committed_at > created_at:
+		return "head_moved"
+	if any(other is not run and other.get("event") == "workflow_dispatch" and other["run_attempt"] > 1
+			and datetime.fromisoformat(other["created_at"].replace("Z", "+00:00")) >= committed_at
+			for other in siblings):
+		return "already_retried"
+	return None
 
 
 def classify_review_runner_lost(repo: str, run_id: int) -> str:
@@ -1348,6 +1358,11 @@ def review_runner_lost_process(repo: str, enabled: bool, dry_run: bool, now: dat
 	if listing_failed:
 		# Without every listing a PR's newest review run cannot be proven, so
 		# nothing is re-run this tick; the stall ladder still recovers.
+		return
+	# No failed run, no candidate: stop before the default-branch read so an
+	# idle tick costs only the listings.
+	if not any(run["status"] == "completed" and run.get("conclusion") == "failure" for run in runs):
+		review_runner_lost_decision(None, None, None, "none", "no_failed_review_run")
 		return
 	default_branch = ""
 	if any(review_run_dispatch_title(run) is not None for run in runs):
