@@ -296,7 +296,7 @@ red_base_approval_hold_comment()
 	fi
 	hold_body="**Automatic approval held: CI on \`${comment_branch}\` is red.**"$'\n\n'
 	hold_body+="The plan is ready. The newest \`${comment_workflow}\` push run on \`${comment_branch}\` ${run_line}, and workflow-heal issue #${comment_heal} tracks it, so no automatic \`/approved\` was posted. A pull request started now would inherit the red base and fail CI."$'\n\n'
-	hold_body+="Stall recovery may approve the plan later without re-checking base CI, and a maintainer can reply \`/approved\` to start now. \`RED_BASE_APPROVAL_HOLD_ENABLED=false\` turns the hold off."$'\n\n'
+	hold_body+="Stall recovery re-checks base CI before it approves, and a maintainer can reply \`/approved\` to start now. \`RED_BASE_APPROVAL_HOLD_ENABLED=false\` turns the hold off."$'\n\n'
 	hold_body+="${comment_marker}"
 	if ! _red_base_hold_gh api "repos/${comment_repo}/issues/${comment_issue}/comments" -f body="${hold_body}" >/dev/null 2>&1; then
 		echo "::warning::Could not post the red-base approval hold comment for issue #${comment_issue}."

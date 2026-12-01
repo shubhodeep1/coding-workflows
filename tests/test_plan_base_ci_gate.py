@@ -199,6 +199,7 @@ def test_red_base_holds_the_approval() -> None:
 	assert result["posts"][0].rstrip().endswith(HOLD_MARKER)
 	assert "**Automatic approval held: CI on `main` is red.**" in result["posts"][0]
 	assert "/approved" in result["posts"][0] and "[auto-approved-by-plan]" not in result["posts"][0]
+	assert "without re-checking base CI" not in result["posts"][0]
 	assert "### Automatic plan approval held (base CI red)" in result["summary"]
 	runs_calls = _runs_calls(result)
 	assert runs_calls == ["api repos/owner/repo/actions/workflows/ci.yml/runs?branch=main&event=push&status=completed&per_page=10"]
