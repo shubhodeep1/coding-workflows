@@ -82,6 +82,8 @@ declare -A _AI_LABEL_COLORS=(
 	["ai:check-triage-escalated"]="b60205"
 	["ai:workflow-heal"]="d876e3"
 	["ai:workflow-heal-escalated"]="b60205"
+	["ai:alert-triage"]="c5def5"
+	["ai:alert-self-fix"]="5319e7"
 	["ai:operator-step"]="fbca04"
 	["ai:provider-outage"]="b60205"
 	["ai:scheduled-validation-failed"]="b60205"
@@ -90,6 +92,7 @@ declare -A _AI_LABEL_COLORS=(
 	["ai:engine-claude"]="d4c5f9"
 	["ai:acceptance-unmet"]="fbca04"
 	["ai:verify-pending"]="c5def5"
+	["ai:stable-hotfix"]="d93f0b"
 )
 
 declare -A _AI_LABEL_DESCS=(
@@ -154,6 +157,8 @@ declare -A _AI_LABEL_DESCS=(
 	["ai:check-triage-escalated"]="Check-failure auto-fix chain hit the lineage cap; needs human attention"
 	["ai:workflow-heal"]="Issue auto-filed from an escalated workflow failure by workflow failure heal"
 	["ai:workflow-heal-escalated"]="Workflow failure heal chain hit the lineage cap; needs human attention"
+	["ai:alert-triage"]="Issue filed by hourly alert triage for a captured workflow alert"
+	["ai:alert-self-fix"]="Pull request opened by alert self-fix for a pipeline-blocking alert"
 	["ai:operator-step"]="Steps only a person can take; the pipeline continues and gated work stays off until they are done"
 	["ai:provider-outage"]="Model provider outage tracker (automation); the review sweep resumes and closes it on recovery"
 	["ai:scheduled-validation-failed"]="Weekly scheduled validation of the default branch is failing; closes when a later run passes"
@@ -162,6 +167,7 @@ declare -A _AI_LABEL_DESCS=(
 	["ai:engine-claude"]="Run every model role of this work on Claude (Opus 5.5, high effort); ai:codex wins when both are set"
 	["ai:acceptance-unmet"]="The PR does not yet meet its plan's done-check"
 	["ai:verify-pending"]="Merged; waiting for the check after merge"
+	["ai:stable-hotfix"]="Alert self-fix cherry-pick of a merged main fix onto stable (fleet outage)"
 )
 
 _AI_PHASE_LABELS='["ai:done","ai:implementing","ai:awaiting-approval","ai:planning","ai:clarification","ai:validating","ai:validated","ai:validation-failed","ai:validation-fixing","ai:validation-recovery","ai:security-pass","ai:security-pass-fixing","ai:security-pass-failed","ai:ready-to-merge","ai:needs-human","ai:blocked","ai:waiting-on-dependency","ai:review-blocked","ai:implementation-failed","ai:merged","ai:closed"]'

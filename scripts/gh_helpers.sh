@@ -1878,6 +1878,64 @@ gh_pr_cache_evict()
 	return 0
 }
 
+# ---------------------------------------------------------------
+# gh_pr_head_wait <repo> <pr> <mode> <sha> [<reads>] [<interval>] (issue #10385)
+#   Waits a bounded time for a pull request's recorded head
+#   (`pulls/<pr>` `.head.sha`) to reach a state:
+#     equals      — `.head.sha` equals <sha> (the commit just pushed);
+#     moved_from  — `.head.sha` is a 40-hex SHA that differs from <sha>.
+#   Reads: a live `gh api repos/<repo>/pulls/<pr> --jq .head.sha`, never
+#   gh_pr_cached_read (its 120 s entries would serve the old head). The first
+#   read is immediate; it stops at the first match; at most <reads> reads
+#   (default 3, capped at 10), <interval> seconds apart (default
+#   PR_HEAD_DESYNC_READ_INTERVAL_SECONDS, itself default 10; clamped to 0-30).
+#   So at most <reads> REST calls and (<reads> - 1) * <interval> seconds.
+#   stdout: the last valid head it saw, or nothing.
+#   Returns 0 on a match, 1 when every read answered and none matched, 2 when
+#   every read failed or the input was invalid (fail open: callers treat 2 as
+#   "unknown"). Never exits the caller.
+# ---------------------------------------------------------------
+gh_pr_head_wait()
+{
+	local phw_repo="${1:-}" phw_pr="${2:-}" phw_mode="${3:-}" phw_sha="${4:-}" phw_reads="${5:-3}"
+	local phw_interval="${6:-${PR_HEAD_DESYNC_READ_INTERVAL_SECONDS:-10}}"
+	local phw_i=0 phw_head="" phw_last=""
+	if ! [[ "${phw_repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || [[ "${phw_repo}" == *..* ]] \
+		|| ! [[ "${phw_pr}" =~ ^[1-9][0-9]*$ ]] || ! [[ "${phw_sha}" =~ ^[0-9a-f]{40}$ ]]; then
+		return 2
+	fi
+	case "${phw_mode}" in
+		equals|moved_from) ;;
+		*) return 2 ;;
+	esac
+	[[ "${phw_reads}" =~ ^[1-9][0-9]{0,2}$ ]] || phw_reads=3
+	[ "${phw_reads}" -le 10 ] || phw_reads=10
+	[[ "${phw_interval}" =~ ^[0-9]{1,4}$ ]] || phw_interval=10
+	phw_interval=$((10#${phw_interval}))
+	[ "${phw_interval}" -le 30 ] || phw_interval=30
+	while [ "${phw_i}" -lt "${phw_reads}" ]; do
+		if [ "${phw_i}" -gt 0 ] && [ "${phw_interval}" -gt 0 ]; then
+			sleep "${phw_interval}"
+		fi
+		phw_i=$((phw_i + 1))
+		# gh-loop-ok: bounded head re-read, at most <reads> (max 10) calls
+		phw_head="$(gh api "repos/${phw_repo}/pulls/${phw_pr}" --jq '.head.sha // ""' 2>/dev/null || true)"
+		phw_head="$(printf '%s' "${phw_head}" | tr -d '[:space:]')"
+		[[ "${phw_head}" =~ ^[0-9a-f]{40}$ ]] || continue
+		phw_last="${phw_head}"
+		if { [ "${phw_mode}" = "equals" ] && [ "${phw_head}" = "${phw_sha}" ]; } \
+			|| { [ "${phw_mode}" = "moved_from" ] && [ "${phw_head}" != "${phw_sha}" ]; }; then
+			printf '%s\n' "${phw_head}"
+			return 0
+		fi
+	done
+	if [ -n "${phw_last}" ]; then
+		printf '%s\n' "${phw_last}"
+		return 1
+	fi
+	return 2
+}
+
 _gh_pr_cache_evict_for_cmd()
 {
 	[ -n "${RUNNER_TEMP:-}" ] && [ -d "${RUNNER_TEMP}/gh_pr_read_cache" ] || return 0
