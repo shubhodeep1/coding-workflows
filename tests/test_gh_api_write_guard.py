@@ -228,7 +228,7 @@ ASK_CALLS = {
 	"repo settings": "gh api -X PATCH repos/shubhodeep1/coding-workflows -f visibility=public",
 	"replace labels": "gh api -X PUT repos/shubhodeep1/coding-workflows/issues/5/labels -f 'labels[]=x'",
 	"issue with assignee": "gh api repos/shubhodeep1/coding-workflows/issues -f title=T -f 'assignees[]=someone'",
-	"issue with milestone": "gh api repos/shubhodeep1/coding-workflows/issues -f title=T -F milestone=3",
+	"issue with milestone": "gh api repos/shubhodeep1/coding-workflows/issues -f title=T -f milestone=3",
 	"issue in another repo": "gh api repos/evil/repo/issues -f title=T -f body=B",
 	"issue PUT": "gh api -X PUT repos/shubhodeep1/coding-workflows/issues -f title=T",
 	"clear labels": "gh api -X DELETE repos/shubhodeep1/coding-workflows/issues/5/labels",
