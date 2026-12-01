@@ -541,6 +541,31 @@ jobs:
           path: ${{ runner.temp }}/stage-switch-alert-day
           key: stage-switch-off-alert-${{ steps.stage_switch_read.outputs.day }}
 
+      # Alert triage watchdog (alert triage plan Phase 5, decision Q11,
+      # Refs #9394): one direct Telegram ERROR when the last successful
+      # alert-triage.yml run, or the oldest unprocessed ai/alert-inbox record,
+      # is older than ALERT_TRIAGE_WATCHDOG_STALE_HOURS. Skips unless
+      # ALERT_TRIAGE_ENABLED=true and alert-triage.yml exists. A step in this
+      # existing daily job, not a new job (§26); the Monday retro schedule is
+      # excluded so it pages at most once per scheduled day (each manual
+      # dispatch or rerun can page again). It uses the job token
+      # (contents: read, actions: read covers the runs list and the inbox
+      # fetch) because GH_PAT and the Telegram secret never share a step. The
+      # script always exits 0 and the step is continue-on-error (fail open).
+      - name: Alert triage watchdog
+        id: alert_triage_watchdog
+        if: ${{ !cancelled() && (github.event_name != 'schedule' || github.event.schedule == '0 6 * * *') }}
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          ALERT_TRIAGE_ENABLED: ${{ vars.ALERT_TRIAGE_ENABLED || 'false' }}
+          ALERT_TRIAGE_WATCHDOG_STALE_HOURS: ${{ vars.ALERT_TRIAGE_WATCHDOG_STALE_HOURS || '3' }}
+          GH_TOKEN: ${{ github.token }}
+          TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}
+          TG_ADMIN_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID }}
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: bash scripts/alert_triage_watchdog.sh
+
       # --- Daily issue/PR audit (#10153) -------------------------------------
       # Folded into this job (§26): no new job. Runs after the PAT budget and
       # stage switch reports. Every run: body is in scripts/issue_pr_audit_run.sh
