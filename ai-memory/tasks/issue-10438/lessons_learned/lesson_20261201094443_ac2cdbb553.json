@@ -1,0 +1,25 @@
+{
+  "discovered_at": "2026-12-01T09:44:43Z",
+  "issue_number": 10438,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 004 as out-of-scope; anchor=scripts/review_apply_fixes.sh:1400-1447; cited_path=external check-run `copilot-pull-request-reviewer` (no repository file); files_touched=README.md, agents.d/10438-review-no-change-site-notes.md, changelog.d/10438-review-no-change-site-notes.md, prompts/review-consolidator.txt, scripts/review_apply_fixes.sh, scripts/review_issue_ledger.sh, scripts/review_parse_consolidator.sh, tests/fixtures/review_pipeline/consolidator_change_site.txt, tests/fixtures/review_pipeline/consolidator_change_site_unknown_value.txt, tests/fixtures/review_pipeline/consolidator_change_site_wrong_case.txt, tests/test_review_parse_consolidator.py, tests/test_review_unreachable_followup.py.",
+  "phase": "review_autofix",
+  "pr_number": 10441,
+  "record_id": "lesson_20261201094443_ac2cdbb553",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "external check-run `copilot-pull-request-reviewer` (no repository file)",
+    "scripts/review_apply_fixes.sh",
+    "README.md",
+    "agents.d/10438-review-no-change-site-notes.md",
+    "changelog.d/10438-review-no-change-site-notes.md",
+    "prompts/review-consolidator.txt",
+    "scripts/review_issue_ledger.sh",
+    "scripts/review_parse_consolidator.sh",
+    "tests/fixtures/review_pipeline/consolidator_change_site.txt",
+    "tests/fixtures/review_pipeline/consolidator_change_site_unknown_value.txt",
+    "tests/fixtures/review_pipeline/consolidator_change_site_wrong_case.txt",
+    "tests/test_review_parse_consolidator.py",
+    "tests/test_review_unreachable_followup.py"
+  ]
+}
