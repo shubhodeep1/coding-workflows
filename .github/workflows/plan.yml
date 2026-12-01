@@ -4140,7 +4140,7 @@ jobs:
             # Red-base approval hold (Refs #9421): stall recovery releases it, so
             # no human is needed and the notice is DEBUG.
             MSG+=$'\n'
-            MSG+="Automatic approval held: CI on the default branch is red (stall recovery or a maintainer /approved releases it)."
+            MSG+="Automatic approval held: CI on the tracked base branch is red (stall recovery or a maintainer /approved releases it)."
             tg_send_phase_tracked "${ISSUE_NUMBER}" "plan" "${MSG}" "DEBUG"
           else
             tg_send_phase_tracked "${ISSUE_NUMBER}" "plan" "${MSG}" "CRITICAL"

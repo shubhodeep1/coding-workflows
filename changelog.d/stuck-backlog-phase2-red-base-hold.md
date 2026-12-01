@@ -18,4 +18,4 @@ The Telegram notice for this hold goes out at `DEBUG`, not as the usual `CRITICA
 
 What this means for consumer repos: after the next `@stable` sync, the hold applies when the consumer's CI workflow is `.github/workflows/ci.yml` and the workflow-heal pipeline files heal issues there. A consumer whose CI file has another name sets `RED_BASE_HOLD_WORKFLOWS` to its path; until then the runs read finds nothing and approval behaves as before. `RED_BASE_APPROVAL_HOLD_ENABLED=false` turns the hold off.
 
-Not in this change: a red-base check on the poller's own stall-recovery approval (`_plan_auto_approval_gate` in `scripts/orchestrate_poll_process.sh`). Until that lands, stall recovery may approve a held plan before the base turns green.
+The poller's own stall-recovery approval (`_plan_auto_approval_gate` in `scripts/orchestrate_poll_process.sh`) gets the same red-base check in this release; see the stall-recovery red-base entry.
