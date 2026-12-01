@@ -188,6 +188,8 @@ fi
 
 WORK_DIR="${RUNTIME_DIR:-${RUNNER_TEMP:-/tmp}}"
 REPORT_DIR="$(mktemp -d "${WORK_DIR%/}/ai-engine-fallback-report-XXXXXXXX" 2>/dev/null || mktemp -d)"
+# Remove the scratch dir (and the report identity token in it, #10476) on any exit.
+trap 'rm -rf -- "${REPORT_DIR}" 2>/dev/null || true' EXIT
 
 # wait_marker_present <comments_json> <login> <regex>
 # 0 when a comment by <login> matches <regex>; 1 when none does; 2 when the

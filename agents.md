@@ -5804,6 +5804,7 @@ Active workflow files (regenerate with `make generate`):
 .github/workflows/workflow-failure-heal-intake.yml
 .github/workflows/workflow-log-analysis.yml
 .github/workflows/workflow_failure_heal.yml
+.github/workflows/workflow_failure_heal_non_retryable_backfill.yml
 .github/workflows/workflow_integrity.yml
 .github/workflows/workspace-cache-maintenance.yml
 ```
