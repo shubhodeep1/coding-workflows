@@ -166,7 +166,9 @@ red_base_approval_hold_check()
 	for workflow_path in "${hold_workflows[@]}"; do
 		workflow_file="${workflow_path##*/}"
 		run_state=""
-		if runs_json="$(_red_base_hold_gh_api "repos/${hold_repo}/actions/workflows/${workflow_file}/runs?branch=${branch_encoded}&event=push&status=completed&per_page=10" 2>/dev/null)"; then
+		# per_page=30 (one call either way): a burst of cancelled push runs must not
+		# push the newest success/failure off the page and read as "pending".
+		if runs_json="$(_red_base_hold_gh_api "repos/${hold_repo}/actions/workflows/${workflow_file}/runs?branch=${branch_encoded}&event=push&status=completed&per_page=30" 2>/dev/null)"; then
 			run_state="$(printf '%s' "${runs_json}" | jq -r '
 				if type != "object" or (.workflow_runs | type) != "array" then error("bad_listing") else . end
 				| [.workflow_runs[] | select(type == "object") | select((.conclusion // "") | IN("success", "failure"))]

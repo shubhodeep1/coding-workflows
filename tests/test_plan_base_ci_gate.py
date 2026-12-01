@@ -202,7 +202,7 @@ def test_red_base_holds_the_approval() -> None:
 	assert "without re-checking base CI" not in result["posts"][0]
 	assert "### Automatic plan approval held (base CI red)" in result["summary"]
 	runs_calls = _runs_calls(result)
-	assert runs_calls == ["api repos/owner/repo/actions/workflows/ci.yml/runs?branch=main&event=push&status=completed&per_page=10"]
+	assert runs_calls == ["api repos/owner/repo/actions/workflows/ci.yml/runs?branch=main&event=push&status=completed&per_page=30"]
 	assert len(_heal_calls(result)) == 1
 
 
@@ -246,6 +246,14 @@ def test_green_base_approves_unchanged_without_heal_read() -> None:
 
 def test_newest_cancelled_run_does_not_hide_a_red_base() -> None:
 	runs = _runs((9002, "failure", "2026-11-18T01:00:00Z"), (9003, "cancelled", "2026-11-18T02:00:00Z"))
+	result = _run_step(runs=runs, heal=[_heal_issue()])
+	assert result["approvals"] == []
+	assert "run=9002 status=red reason=base_ci_red" in result["stdout"]
+
+
+def test_failure_behind_ten_cancelled_runs_still_holds() -> None:
+	cancelled = [(9100 + i, "cancelled", f"2026-11-18T{2 + i:02d}:00:00Z") for i in range(10)]
+	runs = _runs((9002, "failure", "2026-11-18T01:00:00Z"), *cancelled)
 	result = _run_step(runs=runs, heal=[_heal_issue()])
 	assert result["approvals"] == []
 	assert "run=9002 status=red reason=base_ci_red" in result["stdout"]
@@ -361,7 +369,7 @@ def test_red_base_hold_tracks_refctx_integration_branch() -> None:
 	assert "auto_approve_hold_reason=base_ci_red" in result["output"]
 	encoded_branch = branch.replace("/", "%2F")
 	assert encoded_branch == "orchestrator%2Fproject-9421"
-	assert _runs_calls(result) == [f"api repos/owner/repo/actions/workflows/ci.yml/runs?branch={encoded_branch}&event=push&status=completed&per_page=10"]
+	assert _runs_calls(result) == [f"api repos/owner/repo/actions/workflows/ci.yml/runs?branch={encoded_branch}&event=push&status=completed&per_page=30"]
 	assert f"push run on `{branch}` failed" in result["summary"]
 	assert "`_plan_red_base_gate` (#9766)" in result["summary"]
 	assert len(result["posts"]) == 1 and HOLD_MARKER in result["posts"][0]
@@ -375,7 +383,7 @@ def test_red_base_hold_empty_refctx_falls_back_to_default_branch() -> None:
 	result = _run_step(runs=RED_RUNS, heal=[_heal_issue()], extra_env={"PLAN_RED_BASE_BRANCH": ""})
 	assert result["approvals"] == [], result
 	assert "auto_approve_hold_reason=base_ci_red" in result["output"]
-	assert _runs_calls(result) == ["api repos/owner/repo/actions/workflows/ci.yml/runs?branch=main&event=push&status=completed&per_page=10"]
+	assert _runs_calls(result) == ["api repos/owner/repo/actions/workflows/ci.yml/runs?branch=main&event=push&status=completed&per_page=30"]
 	assert "push run on `main` failed" in result["summary"]
 	assert len(result["posts"]) == 1 and result["posts"][0].rstrip().endswith(HOLD_MARKER)
 
@@ -386,7 +394,7 @@ def test_red_base_hold_invalid_refctx_falls_back_to_default_branch() -> None:
 	assert result["approvals"] == [], result
 	assert "reason=input_invalid" in result["stdout"]
 	assert "auto_approve_hold_reason=base_ci_red" in result["output"]
-	assert _runs_calls(result) == ["api repos/owner/repo/actions/workflows/ci.yml/runs?branch=main&event=push&status=completed&per_page=10"]
+	assert _runs_calls(result) == ["api repos/owner/repo/actions/workflows/ci.yml/runs?branch=main&event=push&status=completed&per_page=30"]
 	assert "push run on `main` failed" in result["summary"]
 	assert len(result["posts"]) == 1 and HOLD_MARKER in result["posts"][0]
 	# A green default branch still approves after the fallback.
@@ -654,13 +662,13 @@ def test_poller_red_base_gate_holds_on_red() -> None:
 		"heal=777 branch=orchestrator/project-1") in managed["stdout"]
 	assert "STALL_SKIP issue=501 reason=base_ci_red_hold phase=ai:awaiting-approval action=none" in managed["stdout"]
 	assert managed["runs_calls"] == ["api repos/owner/repo/actions/workflows/ci.yml/runs?branch=orchestrator%2Fproject-1"
-		"&event=push&status=completed&per_page=10"]
+		"&event=push&status=completed&per_page=30"]
 	# An unmanaged issue tracks the default branch even when a branch is passed.
 	unmanaged = _run_poller_gate("gate 502 orchestrator/project-1")
 	assert "rc[502]=1" in unmanaged["stdout"], unmanaged
 	assert "STALL_SKIP issue=502 reason=base_ci_red_hold" in unmanaged["stdout"]
 	assert unmanaged["runs_calls"] == ["api repos/owner/repo/actions/workflows/ci.yml/runs?branch=main"
-		"&event=push&status=completed&per_page=10"]
+		"&event=push&status=completed&per_page=30"]
 	# No comment read or post from the poller gate.
 	assert all("/comments" not in call for call in managed["calls"] + unmanaged["calls"])
 

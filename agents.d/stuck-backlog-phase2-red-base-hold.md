@@ -8,7 +8,7 @@ The staging loop also writes `PLAN_BASE_CI_GATE_STAGED=true` (installed) or `fal
 2. Exemption for `ai:workflow-heal` issues and for the heal route (`heal_cf_route=true`).
 3. Anchored input checks on the repo, branch and issue number.
 4. `RED_BASE_HOLD_WORKFLOWS`, default `.github/workflows/ci.yml`: comma-separated `.github/workflows/<file>.y(a)ml` paths. Duplicates are dropped and at most 5 are kept.
-5. One `actions/workflows/<file>/runs?branch=<default branch, / as %2F>&event=push&status=completed&per_page=10` read per workflow. The newest run whose conclusion is `success` or `failure` decides, so a newer cancelled run cannot hide a red base.
+5. One `actions/workflows/<file>/runs?branch=<default branch, / as %2F>&event=push&status=completed&per_page=30` read per workflow (30, not 10, so a burst of cancelled push runs does not push the newest decisive run off the page). The newest run whose conclusion is `success` or `failure` decides, so a newer cancelled run cannot hide a red base.
 6. Only when a workflow failed: one `issues?state=open&labels=ai:workflow-heal&sort=created&direction=asc&per_page=100` read, matched as in `triage_base_failure_heal_issue` (#9272). The issue must not be a PR, its author must be OWNER, MEMBER or COLLABORATOR, line 4 must be `source=<repo>#run`, the `workflow=<path>` marker must be in the first 7 lines, and the exact `Target branch` line must be present.
 
 It sets `RED_BASE_HOLD_STATUS` (`red`, `green`, `pending` or `unknown`), `RED_BASE_HOLD_REASON`, `RED_BASE_HOLD_RED`, `RED_BASE_HOLD_HEAL`, `RED_BASE_HOLD_WORKFLOW` and `RED_BASE_HOLD_RUN_ID`. It returns 0 (hold) only for `red`. Every read fails open: `runs_lookup_failed`, `heal_lookup_failed`, `failure_untracked` and `no_completed_run` do not hold.
