@@ -2,7 +2,7 @@
 
 Grounding note: this report folds the prior recommendation triage into one final artifact. "Actioned" is based on current repository state on this ref, not on historical intent or external GitHub issue state.
 
-## Processed source docs (139)
+## Processed source docs (140)
 The filenames below are retained for provenance. The source docs listed below are no longer present under `analysis/` on this ref because their triage now lives here.
 
 - `analysis/workflow-optimization-2026-04-21.md`
@@ -144,6 +144,7 @@ The filenames below are retained for provenance. The source docs listed below ar
 - `analysis/workflow-optimization-2026-10-07-3.md`
 - `analysis/workflow-optimization-2026-10-07-4.md`
 - `analysis/workflow-optimization-2026-10-08.md`
+- `analysis/workflow-optimization-2026-11-28-2.md`
 
 ## Downstream local issue ID recheck (repo-state only)
 | Local ID | Recommendation | Files checked | Result | Current repo evidence |
@@ -2283,3 +2284,32 @@ Sibling work for this doc was tracked under Refs #9099. Applied rows cite the si
 | Restoring the full-log archive | rejected | `.github/workflows/workflow-log-analysis.yml` already fails open with a warning when the `workflow-log-output` artifact is missing (comment at line 1031). Its absence is runtime artifact state, not a code defect. |
 | Executive Summary / Per-Repo Breakdown / Pipeline Flow Bottlenecks / Metrics Appendix | informational | No action beyond the rows above. |
 | Section 6 summary tables / Safety Tag Legend / Summary Counts / Implement-Stage Handoff; Dead Calls (DEAD-API-###) | informational | Summaries of the rows above; the doc reports no dead calls. |
+
+### `analysis/workflow-optimization-2026-11-28-2.md`
+Source doc: `analysis/workflow-optimization-2026-11-28-2.md`
+Processed: 2026-12-01
+Source commit: `f9b3ff877842fa8effe2e4c4eec3fc061b2efd5d`
+
+| Recommendation | Verdict | Evidence / reason |
+|---|---|---|
+| S1 (restore Semble pickle index from actions/cache) | rejected | It would restore a pickle index (`SEMBLE_INDEX_PATH` in `scripts/build_semble_wrapper.sh`) from a cross-run actions/cache into review/judge jobs that hold secrets and also run untrusted agent processes. That is unsafe deserialization (§6). |
+| S2, measurement part | applied | `CI_SUBTEST_SLOW` per-case timing (`CI_SUBTEST_SLOW_THRESHOLD_MS`, `CI_SUBTEST_SLOW_LIMIT`) in `main()` of `tests/test_security_audit_workflow_contract.py`. Changelog `changelog.d/wfopt-2026-11-28-2-ci-subtest-slow.md`, fragment `agents.d/wfopt-2026-11-28-2-ci-subtest-slow.md`. |
+| S2, lane split | rejected | The doc makes the split depend on the measurement, so it waits until there is data. |
+| C1 step 1 | applied | `claude_calls`, `claude_input_tokens`, `claude_output_tokens`, `claude_cache_write_tokens`, `claude_cache_read_tokens` and `claude_cost_usd` in `RUN_COST_TELEMETRY_FIELDS` (`scripts/cost_audit.py`). Changelog `changelog.d/wfopt-2026-11-28-2-claude-run-telemetry.md`. |
+| C1 step 2 | rejected | Synthetic `usage_available=false` resolver lines carry no counts and would make `compute_cache_hit_rate` return null. |
+| R1 steps 1-2 | applied | `fp_tier` / `integration_sync` tokens on `RESOLVER_TERMINAL` (`_resolver_terminal_emit_record`, `scripts/review_conflict_resolve.sh`), and the collector's `resolver_terminal` parser (`RESOLVER_TERMINAL_LINE`, `scripts/collect_workflow_logs.py`). Changelogs `changelog.d/wfopt-2026-11-28-2-resolver-terminal-fields.md` and `changelog.d/wfopt-2026-11-28-2-resolver-terminal-parser.md`; fragment `agents.d/wfopt-2026-11-28-2-resolver-terminal-fields.md`. |
+| R1 step 3 (same-head breaker) | rejected | Premature until `exit_class` data exists. |
+| R2 | applied | Empty-batch guard in `_cpr_fetch_pr_state_batches` (`.github/workflows/cancel_on_pr_close.yml`): no GraphQL call for an input with no numeric line. Changelog `changelog.d/wfopt-2026-11-28-2-cancel-empty-pr-batch.md`. |
+| R3, collector part | applied | `tier1-*` family in `normalize_workflow_family` (`scripts/collect_workflow_logs.py`). Changelog `changelog.d/wfopt-2026-11-28-2-tier1-family.md`. |
+| R3, consumer mongo-explorer part | rejected | Outside this repository. |
+| R4 | applied | `flagged_by_missing_counts` (`issues`/`empty`/`unmatched`) in `scripts/review_findings_record.py`; `REVIEWER_FINDINGS_LINE` extended in `scripts/collect_workflow_logs.py`. Changelog `changelog.d/wfopt-2026-11-28-2-reviewer-findings-counts.md`, fragment `agents.d/wfopt-2026-11-28-2-reviewer-findings-counts.md`. |
+| M1 | applied | `runs[].ai_memory` run-row summary (`_copy_ai_memory`, `scripts/collect_workflow_logs.py`). Changelog `changelog.d/wfopt-2026-11-28-2-memory-telemetry-summary.md`. |
+| G1 | applied | GraphQL validation-error patterns in `_is_gh_permanent_failure` (`scripts/gh_helpers.sh`). Changelog `changelog.d/wfopt-2026-11-28-2-graphql-permanent-errors.md`. |
+| P1 | applied | `cache_hit_rate_usage_available` and `cache_hit_rate_coverage` (`compute_cache_hit_rate_usage_available`, `scripts/cost_audit.py`). Changelog `changelog.d/wfopt-2026-11-28-2-cache-hit-coverage.md`. |
+| O1 | applied | `failure=` token on backfill skip rows in `scripts/workflow_failure_heal_non_retryable_backfill.sh`. Changelog `changelog.d/wfopt-2026-11-28-2-backfill-skip-failure.md`. |
+| F1 | applied | `runner_wait_seconds_max` / `runner_wait_seconds_sum` in `compute_run_metrics()` (via `_runner_wait_from_jobs`, `scripts/collect_workflow_logs.py`), taken from job timestamps the collector already fetches, with no new API calls. Changelog `changelog.d/wfopt-2026-11-28-2-runner-wait.md`. |
+| GH API "PR read cache" | rejected | The doc recommends no change. |
+| "Semble/Serena assessment" | rejected | The doc recommends no change. |
+| "Loop-lint warnings (PR #9902)" | rejected | Out of scope; they belong to that PR's review. |
+| Doc-dropped "close-cleanup unlinked-run listing" | already-implemented | The `unlinked_active_run_count` / `unlinked_run_listing_jq` block in `.github/workflows/cancel_on_pr_close.yml`. |
+| Doc-dropped "Resolve trusted review support commit cause lines" | already-implemented | Per the prior verdict the doc cites. |
