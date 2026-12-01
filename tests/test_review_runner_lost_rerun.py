@@ -9,6 +9,7 @@ import contextlib
 import importlib.util
 import io
 import json
+import os
 import re
 import subprocess
 from datetime import datetime, timezone
@@ -61,7 +62,7 @@ class FakeGh:
 	"""Routes `gh api` argv to canned answers and records every call."""
 
 	def __init__(self, runs=None, prs=None, jobs=None, annotations=None, missing=("internal-review.yml",),
-			listing_error=(), post_status=201, jobs_error=False):
+			listing_error=(), post_status=201, jobs_error=False, default_branch="main", commit_dates=None):
 		self.runs = runs or {}
 		self.prs = prs or {}
 		self.jobs = jobs or {}
@@ -70,6 +71,8 @@ class FakeGh:
 		self.listing_error = listing_error
 		self.post_status = post_status
 		self.jobs_error = jobs_error
+		self.default_branch = default_branch
+		self.commit_dates = commit_dates or {}
 		self.calls = []
 
 	@staticmethod
@@ -87,7 +90,17 @@ class FakeGh:
 			if wrapper in self.missing:
 				return self.answer(argv, returncode=1, stderr="gh: Not Found (HTTP 404)")
 			runs = self.runs.get(wrapper, [])
-			return self.answer(argv, json.dumps({"total_count": len(runs), "workflow_runs": runs}))
+			page = int(next((part[len("page="):] for part in argv if part.startswith("page=")), "1"))
+			return self.answer(argv, json.dumps({"total_count": len(runs),
+				"workflow_runs": runs[(page - 1) * 100: page * 100]}))
+		if endpoint == f"repos/{REPO}":
+			if self.default_branch is None:
+				return self.answer(argv, returncode=1, stderr="gh: Server Error (HTTP 502)")
+			return self.answer(argv, self.default_branch + "\n")
+		commit = re.fullmatch(rf"repos/{REPO}/git/commits/([0-9a-f]{{40}})", endpoint)
+		if commit:
+			# Default: the head commit predates the runs' created_at.
+			return self.answer(argv, self.commit_dates.get(commit[1], "2026-12-01T05:00:00Z") + "\n")
 		pull = re.fullmatch(rf"repos/{REPO}/pulls/([0-9]+)", endpoint)
 		if pull:
 			return self.answer(argv, json.dumps(self.prs.get(int(pull[1]), pr_payload())))
@@ -111,9 +124,12 @@ class FakeGh:
 		return [call for call in self.calls if not any(part.endswith("/runs") and "/workflows/" in part for part in call)]
 
 
-def exercise(fake, enabled=True, dry_run=False):
+def exercise(fake, enabled=True, dry_run=False, env=None):
 	output = io.StringIO()
-	with mock.patch.object(HELPER.subprocess, "run", side_effect=fake), contextlib.redirect_stdout(output):
+	environment = {"REVIEW_RUNNER_LOST_SKIP_PRS_FILE": "", "REVIEW_RUNNER_LOST_DEFAULT_BRANCH": ""}
+	environment.update(env or {})
+	with mock.patch.object(HELPER.subprocess, "run", side_effect=fake), contextlib.redirect_stdout(output), \
+			mock.patch.dict(os.environ, environment):
 		HELPER.review_runner_lost_process(REPO, enabled, dry_run, now=NOW)
 	return output.getvalue().splitlines()
 
@@ -231,15 +247,117 @@ def test_unreadable_jobs_are_unverified():
 	assert not fake.posts()
 
 
+def listed(run, wrapper="ai-review.yml"):
+	return dict(run, **{HELPER.REVIEW_RUNNER_LOST_LISTED_KEY: wrapper})
+
+
 def test_dispatch_title_maps_to_its_pr():
 	run = review_run(event="workflow_dispatch", number=5958)
-	assert HELPER.review_run_pr(run) == 5958
-	assert HELPER.review_run_pr(review_run(event="workflow_dispatch", title="Internal: AI Review & Autofix [pr:12]")) == 12
-	assert HELPER.review_run_pr(review_run(event="workflow_dispatch", title="AI Review [pr:12] [sync]")) is None
-	assert HELPER.review_run_pr(review_run(event="schedule", title="AI Review")) is None
-	# A dispatched run has no head binding: the PR's current head is reviewed.
+	assert HELPER.review_run_pr(listed(run), "main") == 5958
+	assert HELPER.review_run_pr(listed(review_run(event="workflow_dispatch",
+		title="Internal: AI Review & Autofix [pr:12]"), "internal-review.yml"), "main") == 12
+	assert HELPER.review_run_pr(listed(review_run(event="workflow_dispatch", title="AI Review [pr:12] [sync]")), "main") is None
+	assert HELPER.review_run_pr(listed(review_run(event="schedule", title="AI Review")), "main") is None
+	# Provenance (trusted_pr_named, issue #6629): the title must be its own
+	# wrapper's, head_branch null/empty/default, and the default branch known.
+	assert HELPER.review_run_pr(listed(review_run(event="workflow_dispatch",
+		title="Internal: AI Review & Autofix [pr:12]")), "main") is None
+	assert HELPER.review_run_pr(listed(dict(run, head_branch="main")), "main") == 5958
+	assert HELPER.review_run_pr(listed(dict(run, head_branch="feature")), "main") is None
+	assert HELPER.review_run_pr(listed(run), "") is None
+	assert HELPER.review_run_pr(run, "main") is None
+	# A dispatched run is re-run when the PR head commit predates the run.
 	fake = FakeGh(runs={"ai-review.yml": [run]}, prs={5958: pr_payload(sha=OTHER_SHA)})
 	assert exercise(fake) == [f"REVIEW_RUNNER_LOST_RERUN pr=5958 head={OTHER_SHA} run=500 outcome=rerun reason=runner_lost"]
+	assert [call for call in fake.calls if call[-3] == f"repos/{REPO}/git/commits/{OTHER_SHA}"]
+
+
+def test_dispatched_run_whose_head_moved_is_not_rerun():
+	# rerun-failed-jobs keeps gate's attempt-1 review_checkout_sha, so a head
+	# pushed after the dispatch would not be the head re-reviewed.
+	run = review_run(event="workflow_dispatch")
+	fake = FakeGh(runs={"ai-review.yml": [run]}, prs={5958: pr_payload(sha=OTHER_SHA)},
+		commit_dates={OTHER_SHA: "2026-12-01T06:00:00Z"})
+	assert exercise(fake) == [f"REVIEW_RUNNER_LOST_RERUN pr=5958 head={OTHER_SHA} run=500 outcome=skipped reason=head_moved"]
+	assert not fake.posts()
+	assert not [call for call in fake.calls if "/jobs" in call[-1]]
+
+
+def test_dispatched_run_with_unreadable_head_commit_is_unproven():
+	fake = FakeGh(runs={"ai-review.yml": [review_run(event="workflow_dispatch")]},
+		commit_dates={SHA: "not-a-date"})
+	assert exercise(fake)[-1].endswith("outcome=skipped reason=head_unproven")
+	assert not fake.posts()
+
+
+def test_dispatched_run_after_a_retried_same_head_pull_request_run_is_already_retried():
+	sibling = review_run(run_id=499, attempt=2, conclusion="success", created="2026-12-01T05:00:00Z")
+	fake = FakeGh(runs={"ai-review.yml": [review_run(event="workflow_dispatch"), sibling]})
+	assert exercise(fake)[-1].endswith("run=500 outcome=skipped reason=already_retried")
+	assert not fake.posts()
+
+
+def test_branch_copy_dispatch_is_ignored_and_does_not_hide_the_real_run():
+	spoof = dict(review_run(run_id=777, event="workflow_dispatch", created="2026-12-01T06:50:00Z"), head_branch="evil")
+	fake = FakeGh(runs={"ai-review.yml": [spoof, review_run()]})
+	lines = exercise(fake)
+	assert lines == [f"REVIEW_RUNNER_LOST_RERUN pr=5958 head={SHA} run=500 outcome=rerun reason=runner_lost"]
+	assert [call[-1] for call in fake.posts()] == [f"repos/{REPO}/actions/runs/500/rerun-failed-jobs"]
+
+
+def test_default_branch_unavailable_fails_closed():
+	fake = FakeGh(runs={"ai-review.yml": [review_run(event="workflow_dispatch")]}, default_branch=None)
+	assert exercise(fake) == [
+		"REVIEW_RUNNER_LOST_RERUN pr=none head=none run=none outcome=skipped reason=default_branch_unavailable"]
+	assert not fake.posts()
+	# A default branch passed by the poller saves the repository read.
+	fake = FakeGh(runs={"ai-review.yml": [review_run(event="workflow_dispatch")]}, default_branch=None)
+	assert exercise(fake, env={"REVIEW_RUNNER_LOST_DEFAULT_BRANCH": "main"})[-1].endswith("outcome=rerun reason=runner_lost")
+	assert not [call for call in fake.calls if call[-3:] == [f"repos/{REPO}", "--jq", ".default_branch"]]
+
+
+def test_pr_dispatched_this_tick_is_skipped(tmp_path):
+	tracker = tmp_path / "tracker"
+	tracker.write_text("rb-judge:5958\n5958\n", encoding="utf-8")
+	fake = FakeGh(runs={"ai-review.yml": [review_run()]})
+	lines = exercise(fake, env={"REVIEW_RUNNER_LOST_SKIP_PRS_FILE": str(tracker)})
+	assert lines == [f"REVIEW_RUNNER_LOST_RERUN pr=5958 head={SHA} run=500 outcome=skipped reason=dispatched_this_tick"]
+	assert not fake.non_listing_calls()
+	# Only plain PR numbers count.
+	tracker.write_text("rb-judge:5958\n", encoding="utf-8")
+	fake = FakeGh(runs={"ai-review.yml": [review_run()]})
+	assert exercise(fake, env={"REVIEW_RUNNER_LOST_SKIP_PRS_FILE": str(tracker)})[-1].endswith("outcome=rerun reason=runner_lost")
+	# An unreadable tracker fails closed.
+	fake = FakeGh(runs={"ai-review.yml": [review_run()]})
+	assert exercise(fake, env={"REVIEW_RUNNER_LOST_SKIP_PRS_FILE": str(tmp_path / "missing")}) == [
+		"REVIEW_RUNNER_LOST_RERUN pr=none head=none run=none outcome=skipped reason=skip_list_unavailable"]
+	assert not fake.non_listing_calls()
+
+
+def test_pull_request_run_without_a_head_is_head_unbound():
+	run = review_run()
+	run["pull_requests"] = [{"number": 5958}]
+	fake = FakeGh(runs={"ai-review.yml": [run]})
+	assert exercise(fake) == ["REVIEW_RUNNER_LOST_RERUN pr=5958 head=none run=500 outcome=skipped reason=head_unbound"]
+	assert not fake.posts()
+
+
+def test_long_listing_is_paginated_and_truncation_logged():
+	runs = [review_run(run_id=1000 + index, number=1 + index, conclusion="success",
+		created="2026-12-01T05:00:00Z") for index in range(HELPER.REVIEW_RUNNER_LOST_MAX_PAGES * 100 + 1)]
+	fake = FakeGh(runs={"ai-review.yml": runs})
+	lines = exercise(fake)
+	assert lines == [
+		"REVIEW_RUNNER_LOST_RERUN pr=none head=none run=none outcome=skipped reason=listing_truncated wrapper=ai-review.yml",
+		"REVIEW_RUNNER_LOST_RERUN pr=none head=none run=none outcome=none reason=no_failed_review_run",
+	]
+	pages = [call for call in fake.calls if call[4].endswith("/ai-review.yml/runs")]
+	assert [call[-1] for call in pages] == [f"page={page}" for page in range(1, HELPER.REVIEW_RUNNER_LOST_MAX_PAGES + 1)]
+	# A failed run on the second page is still found.
+	runs = [review_run(run_id=1000 + index, number=1 + index, conclusion="success") for index in range(150)]
+	runs[120]["conclusion"] = "failure"
+	fake = FakeGh(runs={"ai-review.yml": runs})
+	assert exercise(fake)[-1] == f"REVIEW_RUNNER_LOST_RERUN pr=121 head={SHA} run=1120 outcome=rerun reason=runner_lost"
 
 
 def test_fork_pull_request_run_is_never_a_candidate():
@@ -256,13 +374,18 @@ def test_missing_wrapper_is_an_empty_listing_and_no_failure_makes_two_calls():
 	assert len(fake.calls) == 2 and not fake.non_listing_calls()
 
 
-def test_listing_failure_skips_only_that_wrapper():
+def test_listing_failure_stops_the_tick():
+	# Without both listings the PR's newest run cannot be proven.
 	fake = FakeGh(runs={"internal-review.yml": [review_run(event="workflow_dispatch",
 		title="Internal: AI Review & Autofix [pr:5958]")]}, missing=(), listing_error=("ai-review.yml",))
 	lines = exercise(fake)
-	assert lines[0] == ("REVIEW_RUNNER_LOST_RERUN pr=none head=none run=none outcome=skipped "
-		"reason=listing_unavailable wrapper=ai-review.yml")
-	assert lines[-1].endswith("outcome=rerun reason=runner_lost")
+	assert lines == [("REVIEW_RUNNER_LOST_RERUN pr=none head=none run=none outcome=skipped "
+		"reason=listing_unavailable wrapper=ai-review.yml")]
+	assert not fake.non_listing_calls()
+	# The same dispatched run is re-run when both listings answer.
+	fake = FakeGh(runs={"internal-review.yml": [review_run(event="workflow_dispatch",
+		title="Internal: AI Review & Autofix [pr:5958]")]}, missing=("ai-review.yml",))
+	assert exercise(fake)[-1].endswith("outcome=rerun reason=runner_lost")
 
 
 def test_malformed_listing_is_listing_unavailable():
@@ -297,6 +420,10 @@ def test_poller_runs_the_pass_after_stall_recovery_fail_open():
 	assert "\nrun_review_runner_lost_rerun() {\n" in poller
 	body = poller.split("\nrun_review_runner_lost_rerun() {\n", 1)[1].split("\n}\n", 1)[0]
 	assert 'REVIEW_RUNNER_LOST_RERUN_ENABLED:-true' in body
+	# Only `true` (any case) keeps it on, as in the helper; the raw value is forwarded.
+	assert "_is_truthy" not in body and 'REVIEW_RUNNER_LOST_RERUN_ENABLED="${_rrl_switch}"' in body
+	assert 'REVIEW_RUNNER_LOST_SKIP_PRS_FILE="${_CONFLICT_DISPATCH_TRACKER:-}"' in body
+	assert 'REVIEW_RUNNER_LOST_DEFAULT_BRANCH="${_rrl_default_branch}"' in body
 	assert "timeout 300 python3 scripts/ci_cancelled_rerun.py review-runner-lost" in body
 	assert "reason=error rc=" in body and "reason=helper_missing" in body
 	assert "return 0" in body and "exit" not in body
