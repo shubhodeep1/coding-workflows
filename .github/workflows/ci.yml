@@ -1957,7 +1957,7 @@ jobs:
           # Keep the raw collect output so a collection error prints its traceback.
           PYTHONDONTWRITEBYTECODE=1 python3 -m pytest --collect-only -q -p no:cacheprovider "${pc_modules[@]}" \
             > /tmp/promote_cycle_collect.log 2>&1 \
-            || { cat /tmp/promote_cycle_collect.log; echo "::error::Test collection failed for the promote-cycle modules."; exit 1; }
+            || { sed 's/^/| /' /tmp/promote_cycle_collect.log; echo "::error::Test collection failed for the promote-cycle modules."; exit 1; }
           : > /tmp/promote_cycle_tests.txt
           for pc_module in "${pc_modules[@]}"; do
             pc_module_count="$({ grep -F "${pc_module}::" /tmp/promote_cycle_collect.log || true; } \
@@ -1997,7 +1997,8 @@ jobs:
             [ -s "/tmp/promote_cycle_shard_${pc_shard}.txt" ] || continue
             pc_stem="/tmp/promote_cycle_shard_${pc_shard}"
             echo "::group::promote-cycle step shard ${pc_shard}"
-            cat "${pc_stem}.log" || true
+            # Prefix every line so log text cannot act as a workflow command.
+            { cat "${pc_stem}.log" 2>/dev/null || true; } | sed 's/^/| /'
             echo "::endgroup::"
             # A missing or non-numeric exit code counts as a failure.
             pc_rc="$(cat "${pc_stem}.rc" 2>/dev/null || echo 1)"
@@ -3216,7 +3217,7 @@ jobs:
           # Keep the raw collect output so a collection error prints its traceback.
           PYTHONDONTWRITEBYTECODE=1 python3 -m pytest --collect-only -q -p no:cacheprovider "${ub_modules[@]}" \
             > /tmp/unblock_step_collect.log 2>&1 \
-            || { cat /tmp/unblock_step_collect.log; echo "::error::Test collection failed for the unblock step modules."; exit 1; }
+            || { sed 's/^/| /' /tmp/unblock_step_collect.log; echo "::error::Test collection failed for the unblock step modules."; exit 1; }
           { grep -E '^tests/test_(unblock_judge|unblock_scan|orphan_fixup_close)\.py::' /tmp/unblock_step_collect.log || true; } \
             | sed 's/\[.*$//' | awk '!seen[$0]++' > /tmp/unblock_step_tests.txt
           ub_test_count="$(wc -l < /tmp/unblock_step_tests.txt | tr -d '[:space:]')"
@@ -3252,7 +3253,8 @@ jobs:
           for ub_id in "${ub_ids[@]}"; do
             ub_stem="/tmp/unblock_step_shard_${ub_id}"
             echo "::group::unblock step shard ${ub_id}"
-            cat "${ub_stem}.log" || true
+            # Prefix every line so log text cannot act as a workflow command.
+            { cat "${ub_stem}.log" 2>/dev/null || true; } | sed 's/^/| /'
             echo "::endgroup::"
             # A missing or non-numeric exit code counts as a failure.
             ub_rc="$(cat "${ub_stem}.rc" 2>/dev/null || echo 1)"
@@ -4260,8 +4262,9 @@ jobs:
     # its shard (moved from orchestrate-poll (0)); since #10413 that step
     # runs after the shard on leg 7 instead (leg 0 took 18m15s of its 20
     # minutes, run 46418093416).
-    # Since #10432, legs 1-31 also run the 47 single-purpose test steps
-    # moved from tests-promote-stall-and-review, one or two per leg.
+    # Since #10432, every leg but 7 (which runs the validation self-test
+    # step) also runs one or two of the 47 single-purpose test steps moved
+    # from tests-promote-stall-and-review.
     # Skipped in quick mode (Phase 4): only static-checks runs there.
     # Push to main (issue #10156): skipped while tests-main-delta's selection
     # holds; runs when that job asks for the full suite (full_required).
@@ -4870,8 +4873,11 @@ jobs:
       # sharded "Promote cycle and blocked-verdict unit tests" step stays there:
       # it holds most of that job's tests (estimated 6-10 minutes wall), and no
       # leg or poll group has room for it. Each step k (0-based, source order)
-      # runs only on leg 1 + (k % 31): legs 1-16 take two steps, legs 17-31
-      # one, and leg 0 none (it runs the validation self-test step, #10375).
+      # runs only on leg 1 + (k % 31), except that leg 7 runs the validation
+      # self-test step (#10413, about 16.2 of its 20 minutes), so the two
+      # steps that formula puts on leg 7 (k=6 and k=37) run on leg 0, which
+      # has pinned no step since #10413: legs 0-6 and 8-16 take two steps,
+      # legs 17-31 one, and leg 7 none.
       # Like that step, the moved modules now run on the venv built from the
       # runner's /usr/bin/python3, no longer on setup-python 3.12; the
       # catch-all shard step already runs the Python modules under tests/ on
@@ -4921,7 +4927,7 @@ jobs:
           PYTHONDONTWRITEBYTECODE=1 python3 tests/test_stall_loop_and_churn_fixes.py
 
       - name: Stall retired host-only conflict reissue tests
-        if: strategy.job-index == 7
+        if: strategy.job-index == 0
         run: |
           set -euo pipefail
           PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_stall_retired_conflict_reissue.py
@@ -5126,7 +5132,7 @@ jobs:
           PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_judge_interim_round_trip.py
 
       - name: Validate driver synthesised filter contract test
-        if: strategy.job-index == 7
+        if: strategy.job-index == 0
         run: |
           set -euo pipefail
           PYTHONDONTWRITEBYTECODE=1 python3 tests/test_validate_driver_synthesised_filter.py

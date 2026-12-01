@@ -1918,7 +1918,10 @@ class MovedPollGroupTwoStepsContractTest(unittest.TestCase):
 		for name in MOVED_POLL_GROUP_TWO_STEPS:
 			with self.subTest(step=name):
 				for _owner, step in self.owning_steps(name):
-					self.assertEqual(step.get("if"), promote_10432_guard(name))
+					if promote_10432_guard(name) is None:
+						self.assertNotIn("if", step)
+					else:
+						self.assertEqual(step.get("if"), promote_10432_guard(name))
 
 	def test_each_step_still_names_its_modules(self) -> None:
 		for name, (_job_id, modules) in MOVED_POLL_GROUP_TWO_STEPS.items():
@@ -2207,7 +2210,10 @@ class MovedReleaseToPromoteStepsContractTest(unittest.TestCase):
 		for name in MOVED_RELEASE_TO_PROMOTE_STEPS:
 			with self.subTest(step=name):
 				for _owner, step in self.owning_steps(name):
-					self.assertEqual(step.get("if"), promote_10432_guard(name))
+					if promote_10432_guard(name) is None:
+						self.assertNotIn("if", step)
+					else:
+						self.assertEqual(step.get("if"), promote_10432_guard(name))
 
 	def test_each_step_still_names_its_modules(self) -> None:
 		for name, modules in MOVED_RELEASE_TO_PROMOTE_STEPS.items():
@@ -7124,7 +7130,8 @@ class MovedPollGroupTwo10320StepsContractTest(unittest.TestCase):
 # the pick is an estimate, not a measurement. Every single-purpose test step
 # moved; the sharded promote-cycle step stays in the source job because no
 # leg or poll group has room for it. Step k (0-based, source order) runs on
-# leg 1 + (k % 31); leg 0 runs the validation self-test step (#10375) and
+# leg 1 + (k % 31), except the two steps that formula puts on leg 7 (k=6 and
+# k=37) run on leg 0: leg 7 runs the validation self-test step (#10413) and
 # takes none. Names and bodies unchanged; only the job-index guard is new.
 PROMOTE_10432_SOURCE_JOB_ID = "tests-promote-stall-and-review"
 PROMOTE_10432_TARGET_JOB_ID = "tests-system-python"
@@ -7171,7 +7178,7 @@ MOVED_PROMOTE_10432_STEPS: dict[str, tuple[int, tuple[str, ...]]] = {
 		),
 	),
 	"Stall retired host-only conflict reissue tests": (
-		7,
+		0,
 		(
 			"tests/test_stall_retired_conflict_reissue.py",
 		),
@@ -7366,7 +7373,7 @@ MOVED_PROMOTE_10432_STEPS: dict[str, tuple[int, tuple[str, ...]]] = {
 		),
 	),
 	"Validate driver synthesised filter contract test": (
-		7,
+		0,
 		(
 			"tests/test_validate_driver_synthesised_filter.py",
 			"tests/test_validate_driver_credential_scrub.py",
@@ -7476,13 +7483,25 @@ class MovedPromote10432StepsContractTest(unittest.TestCase):
 	def test_legs_stay_in_the_matrix_and_spread_the_load(self) -> None:
 		# A guard naming a leg the matrix does not run would skip the step silently.
 		shards = self.jobs()[PROMOTE_10432_TARGET_JOB_ID]["strategy"]["matrix"]["system-python-shard"]
+		# The leg that runs the validation self-test step takes no moved step;
+		# read it from that step's guard so a later move of the step is tracked.
+		selftest_steps = [
+			step
+			for step in self.jobs()[PROMOTE_10432_TARGET_JOB_ID]["steps"]
+			if step.get("name") == VALIDATION_SELFTEST_STEP
+		]
+		self.assertEqual(len(selftest_steps), 1)
+		selftest_match = re.fullmatch(r"strategy\.job-index == (\d+)", str(selftest_steps[0].get("if", "")))
+		self.assertIsNotNone(selftest_match, "the validation self-test step must be guarded to one leg")
+		selftest_leg = int(selftest_match.group(1))
 		per_leg: dict[int, int] = {}
 		for name, (leg, _modules) in MOVED_PROMOTE_10432_STEPS.items():
 			with self.subTest(step=name):
-				self.assertGreaterEqual(leg, 1, "leg 0 runs the validation self-test step (#10375)")
+				self.assertGreaterEqual(leg, 0)
+				self.assertNotEqual(leg, selftest_leg, "that leg runs the validation self-test step (#10413)")
 				self.assertLessEqual(leg, len(shards) - 1, "guard names a leg the matrix does not run")
 			per_leg[leg] = per_leg.get(leg, 0) + 1
-		self.assertNotIn(0, per_leg)
+		self.assertNotIn(selftest_leg, per_leg)
 		for leg, count in per_leg.items():
 			with self.subTest(leg=leg):
 				self.assertLessEqual(count, PROMOTE_10432_MAX_STEPS_PER_LEG)
