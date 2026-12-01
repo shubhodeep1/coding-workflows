@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/ci.yml:5722-5725 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, z-ai_glm-5_3-flash]\n  PROBLEM: The `lint` aggregate job fails because the `tests-system-python (0)` shard ended `cancelled`. This does not map to any hunk in the PR, and `ci.yml` is not a changed file.\n  WHY: The aggregate treats any non-success result as a failure, so a cancelled shard turns `lint` red until it is re-run. Severity disagreement: sonnet-5_5 gave NIT, glm-5_3-flash gave MAJOR, and gemini gave none. The highest, MAJOR, is mapped to high.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- .github/workflows/ci.yml:(`lint` aggregate job) | severity=NIT | confidence=2\n  PROBLEM: The failed check-run on head f48cdc10af79 comes from `tests-system-python (0)` ending `cancelled`. No failing test, file or line appears in the log, and `ci.yml` is not among the PR's changed files.\n  WHY: The aggregate counts any result other than `success` as a failure, so one cancelled shard turns `lint` red. Nothing in the diff causes it, and re-running the shard is the only fix.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- .github/workflows/ci.yml:5722-5725 | confidence=5\n  PROBLEM: The lint aggregate check failed due to a cancelled test shard.\n  WHY: The aggregate lint check interprets any non-success result (including cancelled) as a failure. This does not map to a defect in the changed files but causes CI failure.\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/ci.yml:5722-5725 | severity=MAJOR | confidence=4\n  PROBLEM: The `lint` aggregate exits 1 on any needed-job result other than `success`. The cancelled `tests-system-python` shard (run 46496428502, job 142122476744) turns the final CI red, although every other job succeeded.\n  WHY: The PR gate stays red until `tests-system-python` is re-run, and the cancelled run never shows that the shard passes on this head. No code change in the PR fixes it, because the remedy is a CI re-run.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "872bff48618420feb0bbb4dd7f9ff8c377ecae1b548dbdd30619dc85f80c341c",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10419,
+    "run_id": "46552425262",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46552425262",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261201015458_fd9002d810",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10419,
+    "run_id": "46552425262"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-01T01:54:58Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
