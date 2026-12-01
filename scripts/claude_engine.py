@@ -61,6 +61,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import decimal
 import json
 import math
 import os
@@ -529,7 +530,10 @@ def role_tier(config: dict[str, Any], role: str) -> str:
 
 def format_gate(value: Any) -> str:
 	"""A gate as plain decimal text (``0.95``, ``1``), never scientific notation."""
-	return ("%.6f" % float(value)).rstrip("0").rstrip(".")
+	# Decimal of the shortest repr keeps every digit of a tiny gate (1e-07 ->
+	# 0.0000001), so the text is never empty and never matches as 0.
+	text = format(decimal.Decimal(repr(float(value))), "f")
+	return text.rstrip("0").rstrip(".") if "." in text else text
 
 
 def load_config(path: Path | None = None) -> tuple[dict[str, Any], list[str]]:

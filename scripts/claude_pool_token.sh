@@ -149,11 +149,13 @@ write_tier_reason()
 {
 	local tier="$1" tier_reason="$2"
 	case "${tier}" in standard|utility) ;; *) return 1 ;; esac
+	# Returns 1 when the write fails and leaves the tier unmarked, so finish
+	# retries it; finish's own calls stay best-effort.
 	(
 		umask 077
 		[ ! -L "${pool_reason_file}.${tier}" ] || rm -f -- "${pool_reason_file}.${tier}"
 		printf '%s\n' "${tier_reason}" > "${pool_reason_file}.${tier}"
-	) 2>/dev/null || true
+	) 2>/dev/null || return 1
 	pool_tier_reasons_written="${pool_tier_reasons_written}${tier} "
 }
 
@@ -181,7 +183,12 @@ write_tier_files()
 		echo "CLAUDE_POOL tier=${tier} write_failed=true"
 		return 1
 	fi
-	write_tier_reason "${tier}" "${tier_reason}"
+	# A missing tier reason would make ai_engine.sh read the core reason
+	# (`selected` -> no_credential, exit 76) for an empty tier list.
+	if ! write_tier_reason "${tier}" "${tier_reason}"; then
+		echo "CLAUDE_POOL tier=${tier} write_failed=true"
+		return 1
+	fi
 }
 
 [ ! -L "${pool_dir}" ] || finish false pool_dir_invalid

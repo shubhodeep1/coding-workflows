@@ -563,7 +563,11 @@ claude_run()
 	local tier tier_gate="unknown" tier_gates_line=""
 	tier="$(_ai_engine_json_field "${resolved}" tier 2>/dev/null)" || tier="core"
 	case "${tier}" in core|standard|utility) ;; *) tier="core" ;; esac
-	tier_gates_line="$(_ai_engine_py tier-gates 2>/dev/null)" || tier_gates_line=""
+	# The gate only feeds the once-per-role AI_ENGINE_TIER line below.
+	case " ${_AI_ENGINE_TIER_LOGGED_ROLES} " in
+		*" ${role} "*) ;;
+		*) tier_gates_line="$(_ai_engine_py tier-gates 2>/dev/null)" || tier_gates_line="" ;;
+	esac
 	if [[ " ${tier_gates_line} " =~ \ ${tier}=([0-9.]+)\  ]]; then
 		tier_gate="${BASH_REMATCH[1]}"
 	fi

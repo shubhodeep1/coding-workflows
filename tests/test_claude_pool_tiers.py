@@ -27,8 +27,15 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from scripts import claude_engine as ce  # noqa: E402
-from test_ai_engine import _accounts, _bash, _calls, _claude_run, _rc, sandbox  # noqa: E402,F401
-from test_claude_pool_token import _Stub, _run, env  # noqa: E402,F401
+import test_ai_engine  # noqa: E402
+import test_claude_pool_token  # noqa: E402
+from test_ai_engine import _accounts, _bash, _calls, _claude_run, _rc  # noqa: E402,F401
+from test_claude_pool_token import _Stub, _run  # noqa: E402,F401
+
+# Shared fixtures bound by assignment, not import, so the test parameters
+# that request them are not F811 redefinitions of an imported name.
+sandbox = test_ai_engine.sandbox
+env = test_claude_pool_token.env
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 ENGINE = REPO_ROOT / "scripts" / "claude_engine.py"
@@ -497,3 +504,15 @@ def test_review_sandbox_uses_the_tier_account_list() -> None:
 	assert '"$(ai_engine_no_account_reason "${claude_tier}")"' in text
 	assert 'ai_engine_tier_fallback "${claude_role}" "${claude_tier}"' in text
 	assert "< <(ai_engine_accounts)\n" not in text
+
+
+def test_format_gate_is_never_empty_or_scientific() -> None:
+	assert [ce.format_gate(v) for v in (0.95, 1, 1.0, 0.75, 1e-7, 0.123456789)] == ["0.95", "1", "1", "0.75", "0.0000001", "0.123456789"]
+	gates = ce.normalize_config({"tier_gates": {"standard": 1e-6, "utility": 1e-7}})[0]["tier_gates"]
+	assert [ce.format_gate(gates[t]) for t in ("standard", "utility")] == ["0.000001", "0.0000001"]
+
+
+def test_pool_script_fails_closed_on_a_tier_reason_write_failure() -> None:
+	text = (REPO_ROOT / "scripts" / "claude_pool_token.sh").read_text(encoding="utf-8")
+	assert ') 2>/dev/null || return 1\n\tpool_tier_reasons_written=' in text
+	assert 'if ! write_tier_reason "${tier}" "${tier_reason}"; then' in text
