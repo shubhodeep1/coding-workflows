@@ -722,6 +722,9 @@ RESOLVER_MODEL_INDEX_FILE="${RUNTIME_DIR}/resolver_model_index"
 # must appear on "ours" or "theirs" (whitespace-normalised). A foreign region
 # retries once with a prompt naming the hunks and escalates on the next failure.
 # RESOLVER_PROVENANCE_CHECK_ENABLED=false (any case) restores today's behaviour.
+# The terminal provenance abort also records the non-retryable failure reason
+# conflict_resolver_provenance_foreign_hunks; RESOLVER_PROVENANCE_NON_RETRYABLE_ENABLED
+# (default true) is its off switch (see _resolver_provenance_record_failure_reason).
 RESOLVER_PROVENANCE_STAGES_DIR="${RUNTIME_DIR}/resolver_provenance_stages"
 RESOLVER_PROVENANCE_REPORT_FILE="${RESOLVER_PROVENANCE_REPORT_FILE:-${RUNTIME_DIR}/resolver_provenance_report.txt}"
 RESOLVER_PROVENANCE_CHECK_ENABLED="$(printf '%s' "${RESOLVER_PROVENANCE_CHECK_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')"
@@ -757,6 +760,42 @@ case "${RESOLVER_PROVENANCE_RETRY_STATE_ENABLED}" in
     RESOLVER_PROVENANCE_RETRY_STATE_ENABLED=false
     ;;
 esac
+
+# Name the terminal provenance abort for the review-autofix-failure:v1 marker
+# ("Assemble failure evidence" reads AUTOFIX_FAILURE_REASON). The abort fires
+# once provenance failures exceed RESOLVER_PROVENANCE_RETRY_MAX or a provenance
+# failure lands on the final attempt (INTEGRATION_SYNC_RESOLVER_MAX_ATTEMPTS);
+# either way another run on the same head re-feeds the same conflict, so
+# workflow_failure_heal.py lists the reason in NON_RETRYABLE_FAILURE_REASONS
+# and the gate's identical-failure cap stops the head on the first marker
+# (#10289: #10066 collected 18 identical provenance reports).
+# Integration-sync PRs keep the generic reason: their failures must keep
+# counting toward the resolver retry-state escape threshold, whose
+# escalation drives the orchestrator's automatic branch rebuild.
+# Off switch: RESOLVER_PROVENANCE_NON_RETRYABLE_ENABLED. Unset, empty or true
+# (any case) records the reason; false turns it off; any other value also
+# turns it off and logs a warning. Always returns 0.
+_resolver_provenance_record_failure_reason()
+{
+  local _rpnr_switch
+  # Trim only leading/trailing whitespace so an interior-space value such as
+  # "t r u e" stays invalid (off + warning) instead of collapsing to "true".
+  _rpnr_switch="$(printf '%s' "${RESOLVER_PROVENANCE_NON_RETRYABLE_ENABLED:-true}" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' | tr '[:upper:]' '[:lower:]')"
+  case "${_rpnr_switch:-true}" in
+    true) ;;
+    false) return 0 ;;
+    *)
+      echo "::warning::RESOLVER_PROVENANCE_NON_RETRYABLE_ENABLED is not true/false; treating it as false (not recording the non-retryable provenance reason)."
+      return 0
+      ;;
+  esac
+  if [ -n "${GITHUB_ENV:-}" ] && [ "${IS_INTEGRATION_SYNC:-false}" != "true" ]; then
+    echo "AUTOFIX_FAILURE_REASON=conflict_resolver_provenance_foreign_hunks" >> "${GITHUB_ENV}" \
+      || echo "::warning::could not record AUTOFIX_FAILURE_REASON=conflict_resolver_provenance_foreign_hunks in GITHUB_ENV." \
+      || true
+  fi
+  return 0
+}
 
 # Modify/delete stage context and in-loop unmerged-path check (issue #9886,
 # Phase 4 of docs/plans/pipeline-human-wait-elimination-plan.md). Before the
@@ -5117,6 +5156,7 @@ while [ "${attempt}" -le "${INTEGRATION_SYNC_RESOLVER_MAX_ATTEMPTS}" ]; do
           fi
           _persist_resolver_retry_state_from_current_failure || true
         fi
+        _resolver_provenance_record_failure_reason || true
         exit 1
       fi
       _prev_attempt_failure_kind="provenance"
