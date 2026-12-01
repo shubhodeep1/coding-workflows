@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
 # Body of the "Phase 3c: Inject editor bait commit on PR branch" step of the e2e-smoke-test job in
-# .github/workflows/test-and-mark-stable.yml, moved here verbatim (#10410)
+# .github/workflows/test-and-mark-stable.yml, moved here verbatim (issue #10344)
 # to keep that workflow at or under the 430,000-byte headroom ceiling
 # (tests/test_test_and_mark_stable_step_scripts_contract.py). The step keeps
 # its name, id, if and env in the workflow; its run: block checks
