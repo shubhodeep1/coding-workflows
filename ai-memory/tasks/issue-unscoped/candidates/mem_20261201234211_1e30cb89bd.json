@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/ci_cancelled_rerun.py:1413-1418 | severity=high | confidence=4\n  flagged_by: [minimax_minimax-m3]\n  PROBLEM: In `review_runner_lost_process`, the early exit `no_failed_review_run` fires only when no listed run at all is `status == \"completed\"` and `conclusion == \"failure\"`. So when every failed run is an older sibling that the `newer_review_run` guard will block, the helper still does the default-branch `GET repos/<repo>`, reads the skip list, and runs the per-candidate loop.\n  WHY: Source severity is MAJOR, mapped to high. A consumer with stale failed review runs pays for the repository GET and the tracker read on every poll tick, and gets one `newer_review_run` log line per stale run. This breaks the promise in agents.d/10458-review-runner-lost-rerun.md:4, the README and the changelog that no further call is made when no PR's newest review run failed. The suggested fix is to filter `newest.values()` to completed/failure runs and use that list as both the early-exit predicate and `candidates`. It also needs updates to `test_newer_review_run_blocks_the_older_failed_one` and to the second half of `test_retried_run_and_retried_same_head_sibling_block`.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- scripts/ci_cancelled_rerun.py:review_runner_lost_process, around lines 1413-1418 (candidates construction following the existing default-branch read and skip-list read); the agents.md description at agents.d/10458-review-runner-lost-rerun.md:4 | severity=MAJOR | confidence=4\n  PROBLEM: The early-exit `no_failed_review_run` check only tests whether any listed run has `status == \"completed\"` and `conclusion == \"failure\"`. As a result, the default-branch read, the skip-list read and the per-candidate loop run even when every failure is an older sibling that `newer_review_run` will always block. Copilot review comment 4762383600 on line 1414 raised the same point.\n  WHY: Every poll tick then makes an extra repository GET and tracker read, and logs one `newer_review_run` line per stale failed run. This contradicts the \"no further call\" guarantee in the agents.d fragment, README and changelog. The proposed fix is to filter `newest.values()` to completed/failure runs, use the result as both the early-exit predicate and `candidates`, and update `test_newer_review_run_blocks_the_older_failed_one` and `test_retried_run_and_retried_same_head_sibling_block`.\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "4b5c0cf6d685d27fc2952c23d66d85fff412cf820e60df8bf0b416643262b9f7",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10460,
+    "run_id": "46764880211",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46764880211",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261201234211_1e30cb89bd",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10460,
+    "run_id": "46764880211"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-01T23:42:11Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
