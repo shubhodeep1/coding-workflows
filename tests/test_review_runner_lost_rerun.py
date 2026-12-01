@@ -313,6 +313,41 @@ def test_dispatched_run_after_a_retried_same_head_dispatched_run_is_already_retr
 	assert len(fake.posts()) == 1
 
 
+def test_retried_dispatched_sibling_with_a_pull_request_run_on_another_head_between_does_not_block():
+	# A pull_request run on another head between the re-run dispatched run and
+	# the candidate shows the head changed after that re-run.
+	older = review_run(run_id=498, event="workflow_dispatch", attempt=2, created="2026-12-01T05:10:00Z")
+	between = review_run(run_id=499, sha=OTHER_SHA, conclusion="success", created="2026-12-01T05:20:00Z")
+	fake = FakeGh(runs={"ai-review.yml": [review_run(event="workflow_dispatch"), between, older]})
+	assert exercise(fake)[0].endswith("run=500 outcome=rerun reason=runner_lost")
+	assert len(fake.posts()) == 1
+
+
+def test_pull_request_run_after_a_retried_same_head_dispatched_run_is_already_retried():
+	# Issue #10458 once-per-head cap, other direction: a reopen on the same
+	# head after a dispatched re-run must not earn the head a second re-run.
+	older = review_run(run_id=499, event="workflow_dispatch", attempt=2, created="2026-12-01T05:10:00Z")
+	fake = FakeGh(runs={"ai-review.yml": [review_run(), older]})
+	lines = exercise(fake)
+	assert lines[0] == f"REVIEW_RUNNER_LOST_RERUN pr=5958 head={SHA} run=500 outcome=skipped reason=already_retried"
+	assert not fake.posts()
+	assert [call for call in fake.calls if call[-3] == f"repos/{REPO}/git/commits/{SHA}"]
+	# A dispatched re-run from before the head commit was on another head.
+	older = review_run(run_id=499, event="workflow_dispatch", attempt=2, created="2026-12-01T04:50:00Z")
+	fake = FakeGh(runs={"ai-review.yml": [review_run(), older]})
+	assert exercise(fake)[0].endswith("run=500 outcome=rerun reason=runner_lost")
+	assert len(fake.posts()) == 1
+	# An unreadable head commit fails safe.
+	older = review_run(run_id=499, event="workflow_dispatch", attempt=2, created="2026-12-01T05:10:00Z")
+	fake = FakeGh(runs={"ai-review.yml": [review_run(), older]}, commit_dates={SHA: "not-a-date"})
+	assert exercise(fake)[0].endswith("run=500 outcome=skipped reason=head_unproven")
+	assert not fake.posts()
+	# No re-run dispatched sibling: no commit read for a pull_request run.
+	fake = FakeGh(runs={"ai-review.yml": [review_run()]})
+	exercise(fake)
+	assert not [call for call in fake.calls if "/git/commits/" in call[-3]]
+
+
 def test_branch_copy_dispatch_is_ignored_and_does_not_hide_the_real_run():
 	spoof = dict(review_run(run_id=777, event="workflow_dispatch", created="2026-12-01T06:50:00Z"), head_branch="evil")
 	fake = FakeGh(runs={"ai-review.yml": [spoof, review_run()]})

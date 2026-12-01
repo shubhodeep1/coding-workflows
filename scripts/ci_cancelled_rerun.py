@@ -70,7 +70,8 @@ created in the last REVIEW_RUNNER_LOST_LOOKBACK_MINUTES, a 404 counts as no
 runs), one repository GET for the default branch only when a PR-named
 dispatched run is listed and REVIEW_RUNNER_LOST_DEFAULT_BRANCH is empty, and
 nothing else when no PR's newest review run failed; per candidate that passes
-the cheap guards, one PR GET, one git commit GET for a dispatched run, one
+the cheap guards, one PR GET, one git commit GET for a dispatched run (or for
+a pull_request run with an already re-run dispatched sibling), one
 attempt-1 jobs GET, at most MAX_FAILED_JOBS_CLASSIFIED annotation GETs and one
 rerun-failed-jobs POST, for at most MAX_FAILURE_CLASSIFICATIONS_PER_TICK
 candidates. It prints one REVIEW_RUNNER_LOST_RERUN line per decision;
@@ -1277,11 +1278,35 @@ def review_dispatch_head_guard(repo: str, run: dict, pr_head: str, siblings: lis
 	created_at = datetime.fromisoformat(run["created_at"].replace("Z", "+00:00"))
 	if committed_at > created_at:
 		return "head_moved"
-	if any(other is not run and other.get("event") == "workflow_dispatch" and other["run_attempt"] > 1
-			and datetime.fromisoformat(other["created_at"].replace("Z", "+00:00")) >= committed_at
-			for other in siblings):
+	if review_dispatched_sibling_retried(run, pr_head, committed_at, siblings):
 		return "already_retried"
 	return None
+
+
+def review_dispatched_sibling_retried(run: dict, head: str, committed_at: datetime, siblings: list[dict]) -> bool:
+	"""True when another dispatched review run of the PR was already re-run on ``head``.
+
+	A dispatched sibling with run_attempt > 1 counts when it was created at or
+	after ``head``'s committer date, unless a pull_request review run of the
+	PR on another head was created between it and ``run``: that run shows the
+	head changed after the sibling ran, so its re-run was for an older head
+	(no API call; the committer date alone cannot show when ``head`` was
+	pushed). Used for both dispatched and pull_request candidates, so the
+	once-per-head cap holds across event types (issue #10458).
+	"""
+	run_created = datetime.fromisoformat(run["created_at"].replace("Z", "+00:00"))
+	for other in siblings:
+		if other is run or other.get("event") != "workflow_dispatch" or other["run_attempt"] < 2:
+			continue
+		other_created = datetime.fromisoformat(other["created_at"].replace("Z", "+00:00"))
+		if other_created < committed_at:
+			continue
+		if any(between.get("event") == "pull_request" and review_run_head(between) not in (None, head)
+				and other_created < datetime.fromisoformat(between["created_at"].replace("Z", "+00:00")) < run_created
+				for between in siblings):
+			continue
+		return True
+	return False
 
 
 def classify_review_runner_lost(repo: str, run_id: int) -> str:
@@ -1439,6 +1464,20 @@ def review_runner_lost_process(repo: str, enabled: bool, dry_run: bool, now: dat
 				reason, log_head = "head_unbound", None
 			elif head != pr_head:
 				reason, log_head = "head_moved", head
+			elif any(other.get("event") == "workflow_dispatch" and other["run_attempt"] > 1
+					for other in by_pr[number]):
+				# Once per head across event types: a dispatched review run of
+				# this PR already re-run on this head (review_run_head is None
+				# for it) blocks the POST. One git commit GET, made only when
+				# such a re-run dispatched sibling is listed; unreadable fails
+				# safe as head_unproven.
+				try:
+					committed_at = review_head_committed_at(repo, head)
+				except (ValueError, OSError, subprocess.TimeoutExpired):
+					reason = "head_unproven"
+				else:
+					if review_dispatched_sibling_retried(run, head, committed_at, by_pr[number]):
+						reason = "already_retried"
 		else:
 			reason = review_dispatch_head_guard(repo, run, pr_head, by_pr[number])
 		if reason is None and dry_run:
