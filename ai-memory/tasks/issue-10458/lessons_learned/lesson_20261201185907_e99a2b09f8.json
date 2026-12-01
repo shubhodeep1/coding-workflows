@@ -1,0 +1,25 @@
+{
+  "discovered_at": "2026-12-01T18:59:07Z",
+  "issue_number": 10458,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 007 as out-of-scope; anchor=N/A:N/A; cited_path=copilot-pull-request-reviewer external check (run 46702956103; no repository file); files_touched=.github/workflows/orchestrate_poll.yml, README.md, agents.d/10458-review-runner-lost-rerun.md, changelog.d/10458-review-runner-lost-rerun.md, scripts/ci_cancelled_rerun.py, scripts/orchestrate_poll_process.sh, scripts/workflow_failure_heal.py, tests/test_ci_cancelled_rerun.py, tests/test_orchestrate_poll_process.py, tests/test_review_runner_lost_rerun.py, tests/test_workflow_failure_heal.py.",
+  "phase": "review_autofix",
+  "pr_number": 10460,
+  "record_id": "lesson_20261201185907_e99a2b09f8",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "copilot-pull-request-reviewer external check (run 46702956103; no repository file)",
+    "N/A",
+    ".github/workflows/orchestrate_poll.yml",
+    "README.md",
+    "agents.d/10458-review-runner-lost-rerun.md",
+    "changelog.d/10458-review-runner-lost-rerun.md",
+    "scripts/ci_cancelled_rerun.py",
+    "scripts/orchestrate_poll_process.sh",
+    "scripts/workflow_failure_heal.py",
+    "tests/test_ci_cancelled_rerun.py",
+    "tests/test_orchestrate_poll_process.py",
+    "tests/test_review_runner_lost_rerun.py",
+    "tests/test_workflow_failure_heal.py"
+  ]
+}
