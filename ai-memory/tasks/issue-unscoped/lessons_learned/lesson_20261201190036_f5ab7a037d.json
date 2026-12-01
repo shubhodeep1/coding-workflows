@@ -1,0 +1,16 @@
+{
+  "discovered_at": "2026-12-01T19:00:36Z",
+  "issue_number": null,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 002 as out-of-scope; anchor=(check-run mapping; no diff site):n/a; cited_path=check-runs `review / codex-agent` and `copilot-pull-request-reviewer` (no repository path); files_touched=.github/workflows/plan.yml, changelog.d/stuck-backlog-phase2-red-base-hold.md.",
+  "phase": "review_autofix",
+  "pr_number": 9442,
+  "record_id": "lesson_20261201190036_f5ab7a037d",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "check-runs `review / codex-agent` and `copilot-pull-request-reviewer` (no repository path)",
+    "(check-run mapping; no diff site)",
+    ".github/workflows/plan.yml",
+    "changelog.d/stuck-backlog-phase2-red-base-hold.md"
+  ]
+}
