@@ -11,9 +11,14 @@ Three layers:
 - behavioural scenarios through the shared `_run_poller` harness for the
   standalone arm and guards (`path=standalone`), the managed executor
   (`path=executor`) and the managed pre-executor guards (`path=managed`).
-  Reasons with no working harness knob (listing_incomplete and inflight on
-  the direct check, and the executor-arm guards that the managed
-  pre-executor guards reach first) are covered by the static contract only.
+  Sites the harness cannot reach are covered by the static contract only:
+  executor default_branch_unavailable and executor listing_incomplete on the
+  direct check (the review dispatch helper reads the same PR-named listing
+  and default branch first and returns rc 2), standalone pr_lookup_failed
+  with detail=implementation (a mention-only rejection always outranks a PR
+  fetch failure in _resolve_issue_implementation_pr), and the executor-arm
+  merge_train / capacity_wait / pr_ai_hold guards that the managed
+  pre-executor guards reach first.
 """
 
 from __future__ import annotations
@@ -286,6 +291,62 @@ def _review_run_in_progress(branch: str) -> list[dict]:
 INFLIGHT_HEAD_REF = "claude/retrigger-review-inflight-run"
 
 
+def _direct_inflight_run(branch: str) -> list[dict]:
+	# A live review run that only the direct `gh run list --branch` check sees
+	# (the cached actions-runs scan is empty).
+	return [{"branch": branch, "status": "in_progress", "name": "Review Autofix", "databaseId": 4242}]
+
+
+# A completed failed review run on the head branch: the executor takes the
+# redispatch path and skips its own PR-named lookup.
+FAILED_REVIEW_RUN = [{
+	"workflow": "review_autofix.yml",
+	"branch": "ai/issue-10",
+	"status": "completed",
+	"conclusion": "failure",
+	"createdAt": "2026-01-01T00:00:00Z",
+}]
+
+
+def _standalone_no_pr_run(**extra) -> dict:
+	# Standalone ai:done issue #505 with no linked PR.
+	import json
+
+	comment = (
+		"<!-- AI_STANDALONE_STALL_STATE_V1\n"
+		+ json.dumps({"schema_version": 1, "last_seen_phase": "ai:done", "status_since_ts": 1, "stall_recovery_count": 0})
+		+ "\nAI_STANDALONE_STALL_STATE_V1 -->"
+	)
+	return _run_poller(
+		state=_base_state(status="complete"),
+		enable_validation="false",
+		max_validate_cycles="3",
+		issue_labels={10: ["ai:merged"], 505: ["ai:done"]},
+		issue_comments={505: [comment]},
+		mock_gh_issue_list_label_filter=True,
+		prs=[],
+		mock_git_push_success=True,
+		**extra,
+	)
+
+
+def _managed_no_pr_run(**extra) -> dict:
+	# Managed issue #10 in ai:done with no linked PR.
+	state = _base_state(status="in_progress")
+	issue = state["waves"][0]["issues"][0]
+	issue.update(status="in_progress", last_seen_phase="ai:done", status_since_ts=1, stall_recovery_count=0)
+	return _run_poller(
+		state=state,
+		enable_validation="false",
+		max_validate_cycles="3",
+		issue_labels={10: ["ai:done"]},
+		prs=[],
+		mock_git_push_success=True,
+		env_overrides={"STALL_FINGERPRINT_BREAKER_ENABLED": "false"},
+		**extra,
+	)
+
+
 STANDALONE_CASES = {
 	"active_workflow": (
 		lambda: _standalone_dispatch_first_run(actions_runs_workflow_runs=_review_run_in_progress("ai/issue-503")),
@@ -337,6 +398,22 @@ STANDALONE_CASES = {
 	"wrong_pr": (
 		_standalone_wrong_pr_run,
 		"STALL_REVIEW_RETRIGGER_SKIP issue=501 pr=416 path=standalone reason=wrong_pr detail=none phase=ai:done",
+	),
+	"inflight_direct": (
+		lambda: _standalone_dispatch_first_run(active_autofix_runs=_direct_inflight_run("ai/issue-503")),
+		"STALL_REVIEW_RETRIGGER_SKIP issue=503 pr=418 path=standalone reason=inflight detail=direct phase=ai:done",
+	),
+	"listing_incomplete": (
+		lambda: _standalone_dispatch_first_run(mock_store_extra={"pr_named_listing_fail": True}),
+		"STALL_REVIEW_RETRIGGER_SKIP issue=503 pr=418 path=standalone reason=listing_incomplete detail=direct phase=ai:done",
+	),
+	"no_implementation_pr": (
+		_standalone_no_pr_run,
+		"STALL_REVIEW_RETRIGGER_SKIP issue=505 pr=none path=standalone reason=no_implementation_pr detail=retrigger_implement phase=ai:done",
+	),
+	"pr_lookup_failed_cross_ref": (
+		lambda: _standalone_no_pr_run(timeline_fail_for_issues=[505]),
+		"STALL_REVIEW_RETRIGGER_SKIP issue=505 pr=none path=standalone reason=pr_lookup_failed detail=cross_ref phase=ai:done",
 	),
 }
 
@@ -416,6 +493,17 @@ EXECUTOR_CASES = {
 		{},
 		"STALL_REVIEW_RETRIGGER_SKIP issue=10 pr=91 path=executor reason=listing_incomplete detail=pr_named phase=ai:done",
 	),
+	"inflight_direct": (
+		{"active_autofix_runs": _direct_inflight_run("ai/issue-10")},
+		{},
+		"STALL_REVIEW_RETRIGGER_SKIP issue=10 pr=91 path=executor reason=inflight detail=direct phase=ai:done",
+	),
+	"dispatch_already_active_redispatch": (
+		# The redispatch helper cannot rule out a live PR-named run (rc 2).
+		{"active_autofix_runs": FAILED_REVIEW_RUN, "mock_store_extra": {"pr_named_listing_fail": True}},
+		{},
+		"STALL_REVIEW_RETRIGGER_SKIP issue=10 pr=91 path=executor reason=dispatch_already_active detail=redispatch phase=ai:done",
+	),
 }
 
 
@@ -427,6 +515,30 @@ def test_executor_skip_logs_one_line(reason: str):
 	assert result.get("git_push_calls", []) in ([], None)
 	if reason != "merge_conflict":
 		assert result.get("review_dispatches", []) == []
+
+
+EXECUTOR_NO_PR_CASES = {
+	"no_implementation_pr": (
+		{},
+		"STALL_REVIEW_RETRIGGER_SKIP issue=10 pr=none path=executor reason=no_implementation_pr detail=retrigger_implement phase=ai:done",
+	),
+	"pr_lookup_failed": (
+		# Cross-reference discovery fails, so the implementation-PR lookup is
+		# inconclusive.
+		{"timeline_fail_for_issues": [10]},
+		"STALL_REVIEW_RETRIGGER_SKIP issue=10 pr=none path=executor reason=pr_lookup_failed detail=implementation phase=ai:done",
+	),
+}
+
+
+@pytest.mark.parametrize("reason", sorted(EXECUTOR_NO_PR_CASES))
+def test_executor_no_pr_skip_logs_one_line(reason: str):
+	extra, expected = EXECUTOR_NO_PR_CASES[reason]
+	result = _managed_no_pr_run(**extra)
+	assert "Action: retrigger_review" in result["stdout"], result["stdout"]
+	assert _skip_lines(result["stdout"]) == [expected], result["stdout"]
+	assert result.get("git_push_calls", []) in ([], None)
+	assert result.get("review_dispatches", []) == []
 
 
 def test_executor_dispatch_writes_no_skip_line():
