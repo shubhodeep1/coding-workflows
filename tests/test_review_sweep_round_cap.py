@@ -79,6 +79,30 @@ if args[1:2] == ["graphql"]:
 			"commits": {"nodes": [{"commit": commit}]}})
 	out({"data": {"repository": {"pullRequests": {"pageInfo": {"hasNextPage": False, "endCursor": None}, "nodes": nodes}}}})
 endpoint = next((a for a in args[1:] if a.startswith("repos/")), "")
+if "/git/ref/heads/" in endpoint:
+	# Branch-tip read of the PR head desync guard (issue #10385); the
+	# answer is already projected to the SHA.
+	if (root / "ref_fails").exists():
+		sys.exit(1)
+	tips = fixture("branch_tips.json", {})
+	ref = endpoint.split("/git/ref/heads/", 1)[1]
+	if ref not in tips:
+		sys.exit(1)
+	out(tips[ref] + "\n")
+if endpoint.endswith("/update-branch"):
+	with open(root / "update_branch.log", "a") as log:
+		log.write(json.dumps(args) + "\n")
+	sys.exit(1 if (root / "update_branch_fails").exists() else 0)
+_parts = endpoint.split("/")
+if len(_parts) == 5 and _parts[3] == "pulls" and "PATCH" not in args:
+	# Live head re-read of the desync guard; defaults to the snapshot head.
+	live = fixture("live_heads.json", {})
+	if _parts[4] in live:
+		out(live[_parts[4]] + "\n")
+	pr = next((p for p in fixture("pulls.json", []) if str(p["number"]) == _parts[4]), None)
+	if pr is None:
+		sys.exit(1)
+	out(pr["head"]["sha"] + "\n")
 if endpoint.endswith("/labels"):
 	if (root / "label_fails").exists():
 		sys.exit(1)
@@ -632,3 +656,133 @@ def test_judge_decided_head_is_capped_with_the_switch_off(tmp_path: Path) -> Non
 	assert "reason=review_round_cap" in result.stdout
 	assert "label=skipped_verdict" not in result.stdout
 	assert _dispatched(tmp_path) == []
+
+
+# ---------------------------------------------------------------------------
+# PR head desync guard (issue #10385)
+# ---------------------------------------------------------------------------
+
+DESYNC_TIP = "b" * 40
+
+
+def _same_repo_pr(number: int, labels: tuple[str, ...] = ()) -> dict:
+	pr = _pr(number, labels)
+	pr["head"]["repo"] = {"full_name": "o/r"}
+	return pr
+
+
+def _ref_reads(tmp_path: Path) -> int:
+	return sum(1 for line in _lines(tmp_path, "calls.log") if "/git/ref/heads/" in line)
+
+
+def _write_tips(tmp_path: Path, tips: dict[str, str]) -> None:
+	(tmp_path / "branch_tips.json").write_text(json.dumps(tips), encoding="utf-8")
+
+
+def test_desynced_pr_is_parked_with_the_desync_comment_not_the_round_cap(tmp_path: Path) -> None:
+	_write_tips(tmp_path, {"ai/issue-1005": DESYNC_TIP})
+	result = _run_sweep(tmp_path, prs=[_same_repo_pr(5)], rounds=_rounds(**{"5": 40}), flags=("update_branch_fails",))
+	assert result.returncode == 0, result.stderr
+	assert _dispatched(tmp_path) == []
+	assert f"AUTOFIX_SWEEP_SKIP pr=#5 reason=head_desync pr_head={'0' * 40} branch_tip={DESYNC_TIP} head_ref=ai/issue-1005" in result.stdout
+	assert "reason=review_round_cap" not in result.stdout
+	assert "skipped_round_cap=1" in result.stdout
+	assert _ref_reads(tmp_path) == 1
+	assert len(_lines(tmp_path, "update_branch.log")) == 1
+	comments = [json.loads(line) for line in _lines(tmp_path, "comments.log")]
+	assert len(comments) == 1
+	body = next(arg for arg in comments[0] if arg.startswith("body="))
+	assert "0" * 40 in body and DESYNC_TIP in body
+	assert "<!-- ai:review-head-desync:v1 " in body
+	assert "ai:review-round-cap" not in body and "dispatched review rounds" not in body
+	assert _lines(tmp_path, "labels.log") == ["api repos/o/r/issues/5/labels -f labels[]=ai:needs-human"]
+	assert "REVIEW_SWEEP_HEAD_DESYNC outcome=escalated pr=#5" in result.stderr
+
+
+def test_desynced_pr_accepted_resync_still_parks_without_confirmation(tmp_path: Path) -> None:
+	# The sweep test checkout has no scripts/gh_helpers.sh, so the head move
+	# cannot be confirmed: the PR is parked with resync=not_confirmed.
+	_write_tips(tmp_path, {"ai/issue-1005": DESYNC_TIP})
+	result = _run_sweep(tmp_path, prs=[_same_repo_pr(5)], rounds=_rounds(**{"5": 40}))
+	assert result.returncode == 0, result.stderr
+	assert "reason=head_desync" in result.stdout and "resync=requested" not in result.stdout
+	assert "resync=not_confirmed" in result.stderr
+	assert _dispatched(tmp_path) == []
+
+
+def test_desynced_pr_already_labelled_costs_no_read_or_write(tmp_path: Path) -> None:
+	_write_tips(tmp_path, {"ai/issue-1005": DESYNC_TIP})
+	result = _run_sweep(tmp_path, prs=[_same_repo_pr(5, labels=("ai:needs-human",))], rounds=_rounds(**{"5": 40}))
+	assert result.returncode == 0, result.stderr
+	assert _ref_reads(tmp_path) == 0
+	assert "REVIEW_SWEEP_ROUND_CAP outcome=already_escalated pr=#5" in result.stdout
+	assert not _lines(tmp_path, "labels.log") and not _lines(tmp_path, "comments.log")
+	assert not _lines(tmp_path, "update_branch.log")
+	assert _dispatched(tmp_path) == []
+
+
+@pytest.mark.parametrize("kwargs", [
+	# A failed branch read falls back to the round cap (fail open).
+	{"flags": ("ref_fails",)},
+	# The switch off: no branch read at all.
+	{"env": {"PR_HEAD_DESYNC_GUARD_ENABLED": "false"}},
+])
+def test_desync_unreadable_or_off_keeps_the_round_cap(tmp_path: Path, kwargs: dict) -> None:
+	_write_tips(tmp_path, {"ai/issue-1005": DESYNC_TIP})
+	result = _run_sweep(tmp_path, prs=[_same_repo_pr(5)], rounds=_rounds(**{"5": 40}), **kwargs)
+	assert result.returncode == 0, result.stderr
+	assert "reason=review_round_cap" in result.stdout and "reason=head_desync" not in result.stdout
+	assert "REVIEW_SWEEP_ROUND_CAP outcome=escalated pr=#5" in result.stdout
+	assert not _lines(tmp_path, "update_branch.log")
+	if kwargs.get("env"):
+		assert _ref_reads(tmp_path) == 0
+	assert _dispatched(tmp_path) == []
+
+
+def test_desync_in_sync_or_fork_pr_keeps_the_round_cap(tmp_path: Path) -> None:
+	# PR 5: tip equals the recorded head; PR 6: a fork (no head repo), no read.
+	_write_tips(tmp_path, {"ai/issue-1005": "0" * 40, "ai/issue-1006": DESYNC_TIP})
+	result = _run_sweep(tmp_path, prs=[_same_repo_pr(5), _pr(6)], rounds=_rounds(**{"5": 40, "6": 40}))
+	assert result.returncode == 0, result.stderr
+	assert "AUTOFIX_SWEEP_SKIP pr=#5 reason=review_round_cap" in result.stdout
+	assert "AUTOFIX_SWEEP_SKIP pr=#6 reason=review_round_cap" in result.stdout
+	assert _ref_reads(tmp_path) == 1
+	assert "REVIEW_SWEEP_HEAD_DESYNC outcome=skipped reason=cross_repo pr=#6" in result.stderr
+
+
+def test_desync_stale_snapshot_keeps_the_round_cap(tmp_path: Path) -> None:
+	# A normal push after the tick's snapshot: the live PR head already equals
+	# the branch tip, so no resync, no desync comment, the round cap applies.
+	_write_tips(tmp_path, {"ai/issue-1005": DESYNC_TIP})
+	(tmp_path / "live_heads.json").write_text(json.dumps({"5": DESYNC_TIP}), encoding="utf-8")
+	result = _run_sweep(tmp_path, prs=[_same_repo_pr(5)], rounds=_rounds(**{"5": 40}))
+	assert result.returncode == 0, result.stderr
+	assert "reason=head_desync" not in result.stdout
+	assert "REVIEW_SWEEP_HEAD_DESYNC outcome=in_sync reason=snapshot_stale pr=#5" in result.stderr
+	assert "AUTOFIX_SWEEP_SKIP pr=#5 reason=review_round_cap" in result.stdout
+	assert not _lines(tmp_path, "update_branch.log")
+	assert _dispatched(tmp_path) == []
+
+
+def test_desync_head_moved_but_not_to_the_tip_skips_without_escalating(tmp_path: Path) -> None:
+	# Snapshot head A, live head B, branch tip C: neither the round-cap text
+	# (pinned to A) nor a desync park is written; the next tick re-checks.
+	_write_tips(tmp_path, {"ai/issue-1005": DESYNC_TIP})
+	(tmp_path / "live_heads.json").write_text(json.dumps({"5": "c" * 40}), encoding="utf-8")
+	result = _run_sweep(tmp_path, prs=[_same_repo_pr(5)], rounds=_rounds(**{"5": 40}))
+	assert result.returncode == 0, result.stderr
+	assert f"AUTOFIX_SWEEP_SKIP pr=#5 reason=head_desync_recheck pr_head={'0' * 40} head_ref=ai/issue-1005" in result.stdout
+	assert "reason=review_round_cap" not in result.stdout
+	assert "REVIEW_SWEEP_HEAD_DESYNC outcome=skipped reason=snapshot_stale pr=#5" in result.stderr
+	assert "skipped_round_cap=1" in result.stdout
+	assert not _lines(tmp_path, "update_branch.log")
+	assert not _lines(tmp_path, "labels.log") and not _lines(tmp_path, "comments.log")
+	assert _dispatched(tmp_path) == []
+
+
+def test_desync_under_the_cap_reads_nothing(tmp_path: Path) -> None:
+	_write_tips(tmp_path, {"ai/issue-1005": DESYNC_TIP})
+	result = _run_sweep(tmp_path, prs=[_same_repo_pr(5)], rounds=_rounds(**{"5": 2}))
+	assert result.returncode == 0, result.stderr
+	assert _dispatched(tmp_path) == ["5"]
+	assert _ref_reads(tmp_path) == 0
