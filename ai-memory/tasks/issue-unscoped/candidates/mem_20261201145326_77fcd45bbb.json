@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"the new lines are few (a small fixed budget per hunk, for example 5) and are listed in the commit body\" (issue #10387, option A; PR description AD-2) / \"A region may carry up to 5 new lines per hunk (repository variable).\"\n  expected_change_site: `scripts/review_conflict_resolve.sh`, combined-resolution line accounting inside `_verify_resolution_provenance`'s combined block\n  confidence=5\n  flagged_by: [minimax_minimax-m3, openai_gpt-6-luna]\n  EVIDENCE: The implementation adds up new lines from every pending hunk in a conflict block before it checks `len(new_lines) > combined_budget`, and the cross-pollination cites lines 3737-3755 for this logic. So a block whose hunks are each inside the per-hunk budget is rejected when the total is over budget; for example, two hunks with three new lines each are rejected. The README and the agents fragment document per-block accounting, but the issue text and AD-2 say per-hunk. Reviewer severities: MAJOR (minimax_minimax-m3) and MAJOR (openai_gpt-6-luna).\n- requirement: \"Post one comment that names each rejected region (file and line range)\" (issue #10387, \"Changes (for option A or C; B needs only items 3 to 5)\" item 3; acceptance criterion \"with the rejected regions listed\")\n  expected_change_site: `scripts/review_conflict_resolve.sh`, `_resolver_provenance_park` listing loop\n  confidence=5\n  flagged_by: [minimax_minimax-m3, openai_gpt-6-luna]\n  EVIDENCE: The function lists at most 50 regions (`_pp_listed < 50`) and only counts the rest (`... N more region(s)`), while the rejected-row file has no upper bound. A head with more than 50 rejected regions therefore gets a comment that does not name each one. Reviewer severities disagree: MAJOR (minimax_minimax-m3) and NIT (openai_gpt-6-luna).\n- requirement: \"each new line is listed in the `[ai-merge-resolve]` commit body\" (PR description AD-2 verbatim)\n  expected_change_site: `scripts/review_conflict_resolve.sh`, `_resolver_combined_commit_message`\n  confidence=5\n  flagged_by: [minimax_minimax-m3, openai_gpt-6-luna]\n  EVIDENCE: The function stops listing new lines at 200 (`if listed >= 200: break`) and counts the rest (`... ({total_new - listed} more new line(s) not listed)`). The configured budget (default 5, clamp 0..20) and the 64-region cap allow more than 200 new lines in total, so accepted lines past the cap are not listed in the commit body. Reviewer severities disagree: MAJOR (minimax_minimax-m3) and NIT (openai_gpt-6-luna).\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- TASK_GAP | severity=MAJOR | confidence=5\n  Requirement: \"the new lines are few (a small fixed budget per hunk, for example 5) and are listed in the commit body\" (issue #10387, option A description, also restated in the PR description's AD-2).\n  Expected change site: `scripts/review_conflict_resolve.sh`, combined-resolution line accounting inside `_verify_resolution_provenance`'s combined block.\n  Evidence of absence: The implementation adds up new lines from every pending hunk in a conflict block before it checks `len(new_lines) > combined_budget`, with lines 3737-3755 cited. A block whose hunks are each inside the per-hunk budget is rejected when the total is over budget. The README and agents fragment document per-block accounting, but the issue's verbatim text and AD-2 say per-hunk.\n- TASK_GAP | severity=MAJOR | confidence=5\n  Requirement: \"Post one comment that names each rejected region (file and line range)\" (issue #10387, \"Changes (for option A or C; B needs only items 3 to 5)\" item 3, restated in the acceptance criterion \"with the rejected regions listed\").\n  Expected change site: `scripts/review_conflict_resolve.sh`, `_resolver_provenance_park` listing loop.\n  Evidence of absence: The function lists at most 50 regions (`_pp_listed < 50`) and counts the rest (`... N more region(s)`), while the rejected-row file has no upper bound. A head with more than 50 rejected regions gets a comment that does not name each one.\n- TASK_GAP | severity=MAJOR | confidence=5\n  Requirement: \"each new line is listed in the `[ai-merge-resolve]` commit body\" (PR description AD-2 verbatim).\n  Expected change site: `scripts/review_conflict_resolve.sh`, `_resolver_combined_commit_message`.\n  Evidence of absence: The function stops listing new lines at 200 (`if listed >= 200: break`) and counts the rest (`... ({total_new - listed} more new line(s) not listed)`). The budget (default 5, clamp 0..20) and the 64-region cap allow more than 200 new lines in total, so accepted lines past the cap are not listed.\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP | severity=MAJOR | confidence=5\n  Requirement: \"A region may carry up to 5 new lines per hunk (repository variable).\"\n  Expected change site: `scripts/review_conflict_resolve.sh`, `_verify_resolution_provenance` combined-resolution line accounting.\n  Evidence of absence: The implementation gathers new lines from all pending hunks in a conflict block and compares the combined count with the budget, so two hunks with three new lines each are rejected even though each hunk is within budget.\n- TASK_GAP | severity=NIT | confidence=5\n  Requirement: \"Post one comment that names each rejected region (file and line range).\"\n  Expected change site: `scripts/review_conflict_resolve.sh`, `_resolver_provenance_park`.\n  Evidence of absence: The comment lists at most 50 regions; any further rejected regions are only counted, not named.\n- TASK_GAP | severity=NIT | confidence=5\n  Requirement: Each new line accepted under the combined-resolution rule is listed in the `[ai-merge-resolve]` commit body.\n  Expected change site: `scripts/review_conflict_resolve.sh`, `_resolver_combined_commit_message`.\n  Evidence of absence: The commit-message generator stops listing lines after 200 and counts the rest, while the configured limits allow more than 200 new lines.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "38573bec39684fbc8e58f9b7bb0bddeb8b8577bf6b3de892c4520948bcb925c8",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10397,
+    "run_id": "46650445727",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46650445727",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261201145326_77fcd45bbb",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10397,
+    "run_id": "46650445727"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 3 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-01T14:53:26Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
