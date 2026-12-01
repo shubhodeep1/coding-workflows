@@ -196,17 +196,19 @@ review_head_gate_updater_exempt()
 #   {pr, state, draft, base_ref, default_branch, base_retargeted, head_repo,
 #    repo, head_sha, changed_files, labels, mergeable, mergeable_state,
 #    force_review_title, files: [{filename, previous_filename, status}] | null}
-# API budget (§14): no read. Writes only on a qualifying PR: one head-gate
-# status POST (GH_TOKEN, GH_PAT), one ci/final status POST through
-# scripts/ci_final_status.sh with REVIEW_ACTIVATION_LOG_JOB_TOKEN (the job's
-# github.token, so the status comes from the GitHub Actions app the ruleset
-# requires), and one `gh pr merge --squash --auto --match-head-commit`.
+# API budget (§14): no read. Writes only on a qualifying PR, in this order:
+# one ci/final status POST through scripts/ci_final_status.sh with
+# REVIEW_ACTIVATION_LOG_JOB_TOKEN (the job's github.token, so the status
+# comes from the GitHub Actions app the ruleset requires; only where
+# REVIEW_FINAL_CI_WORKFLOW is set), one head-gate status POST (GH_TOKEN,
+# GH_PAT), and one `gh pr merge --squash --auto --match-head-commit`.
+# ci/final precedes head-gate so no reader sees head-gate success without
+# it (the final-CI sweep would otherwise dispatch a run in between).
 # Fails closed: any missing, invalid or unreadable input logs outcome=skipped,
-# posts nothing and returns 1 (normal review path). Return 2: head-gate
-# success posted but the ci/final post failed; head-gate is re-posted as
-# pending (so the premature success cannot stand while the normal path's
-# security pass or review runs) and the caller takes today's path, which
-# posts its own success where that path would. Return 0:
+# posts nothing and returns 1 (normal review path). A failed ci/final post
+# posts nothing else and returns 1; a failed head-gate post after it leaves
+# ci/final success and returns 1 (the normal path still holds head-gate
+# until its own review or security pass clears). Return 0:
 # posted; activation_log_fast_path=true is written to GITHUB_OUTPUT even when
 # enabling auto-merge failed (reason=auto_merge_failed; the next gate run
 # retries). Logs exactly one
@@ -279,13 +281,11 @@ review_head_gate_activation_log_fast_path()
 		al_log skipped job_token_unavailable
 		return 1
 	fi
-	# review_head_gate_post_status always returns 0, so read its outcome line.
-	al_post_out="$(review_head_gate_post_status "${al_repo}" "${al_sha}" success "activation-log fast path")"
-	[ -n "${al_post_out}" ] && printf '%s\n' "${al_post_out}"
-	if [[ "${al_post_out}" != *"state=success outcome=posted"* ]]; then
-		al_log skipped post_failed
-		return 1
-	fi
+	# ci/final goes first (#10489 review): an observer that sees this path's
+	# head-gate success then also sees ci/final success, so the final-CI
+	# sweep (scripts/review_final_ci_sweep.sh, which reads head-gate success
+	# from its snapshot without a per-head read) cannot catch the window
+	# between the two posts and dispatch a final CI run for this head.
 	if [ -n "${REVIEW_FINAL_CI_WORKFLOW:-}" ]; then
 		# The one ci/final posting path (scripts/ci_final_status.sh), run kind
 		# activation_log for the fixed description; it always exits 0.
@@ -296,19 +296,20 @@ review_head_gate_activation_log_fast_path()
 			bash "$(dirname -- "${BASH_SOURCE[0]}")/ci_final_status.sh" 2>/dev/null || true)"
 		[ -n "${al_final_out}" ] && printf '%s\n' "${al_final_out}"
 		if [[ "${al_final_out}" != *"state=success outcome=posted"* ]]; then
-			# Withdraw the head-gate success posted above before handing the
-			# head back to the normal path (it holds head-gate pending until
-			# its own work clears). A failed re-post leaves the helper's generic
-			# ::warning:: line plus one naming this path; rc 2 either way.
-			local al_withdraw_out=""
-			al_withdraw_out="$(review_head_gate_post_status "${al_repo}" "${al_sha}" pending "activation-log fast path: ci/final post failed; normal review")"
-			[ -n "${al_withdraw_out}" ] && printf '%s\n' "${al_withdraw_out}"
-			if [[ "${al_withdraw_out}" != *"state=pending outcome=posted"* ]]; then
-				echo "::warning::REVIEW_HEAD_GATE activation-log fast path could not withdraw the head-gate success on PR #${al_pr} after the ci/final post failed; the normal path re-posts the gate."
-			fi
+			# Nothing of this path stands yet: the normal path takes the head.
 			al_log skipped final_ci_post_failed
-			return 2
+			return 1
 		fi
+	fi
+	# review_head_gate_post_status always returns 0, so read its outcome line.
+	# A failed post here leaves ci/final success (this head needs no CI, as
+	# decided above); head-gate stays with the normal path, which still holds
+	# the merge behind its own review or security pass.
+	al_post_out="$(review_head_gate_post_status "${al_repo}" "${al_sha}" success "activation-log fast path")"
+	[ -n "${al_post_out}" ] && printf '%s\n' "${al_post_out}"
+	if [[ "${al_post_out}" != *"state=success outcome=posted"* ]]; then
+		al_log skipped post_failed
+		return 1
 	fi
 	# Same method and head binding as review_enable_auto_merge.sh's tail;
 	# GH_TOKEN is GH_PAT so the merge still fires the post-merge events.
@@ -343,8 +344,8 @@ review_head_gate_main()
 	fi
 	# #10489: the activation-log fast path. Only the late gate call passes
 	# the evaluate step's input file. rc 0: head-gate success is posted, so
-	# neither branch below posts it again; rc 1 and rc 2 (ci/final post
-	# failed, head-gate re-posted as pending): today's path below.
+	# neither branch below posts it again; any other rc (nothing qualified,
+	# or a status post failed): today's path below.
 	if [ -n "${GATE_ACTIVATION_LOG_INPUT_FILE:-}" ] && [ -n "${GATE_HEAD_SHA:-}" ]; then
 		local al_rc=0
 		review_head_gate_activation_log_fast_path "${REPOSITORY:-}" "${PR_NUMBER:-}" "${GATE_HEAD_SHA}" "${GATE_ACTIVATION_LOG_INPUT_FILE}" || al_rc=$?

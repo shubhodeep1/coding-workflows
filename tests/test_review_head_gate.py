@@ -835,6 +835,9 @@ def test_activation_log_posts_ci_final_with_the_job_token(tmp_path: Path) -> Non
 	assert "state=success" in final[0]["args"]
 	assert "description=docs/deploy-activation only: CI not required" in final[0]["args"]
 	assert len(_status_posts(calls, "ai-review/head-gate")) == 1
+	# ci/final is posted before head-gate, so a reader (the final-CI sweep)
+	# never sees head-gate success without ci/final success.
+	assert calls.index(final[0]) < calls.index(_status_posts(calls, "ai-review/head-gate")[0])
 	assert "activation_log_fast_path=true" in output
 
 
@@ -918,32 +921,40 @@ def test_activation_log_head_gate_post_failure_falls_back(tmp_path: Path) -> Non
 
 def test_activation_log_ci_final_failure_writes_no_output(tmp_path: Path) -> None:
 	result, calls, output = _activation(tmp_path, REVIEW_FINAL_CI_WORKFLOW="ci.yml", FAKE_FAIL="ci_final")
-	assert result.returncode == 2
-	# The success is withdrawn (re-posted as pending) before the normal path.
-	gate = _status_posts(calls, "ai-review/head-gate")
-	assert [next(a for a in call["args"] if a.startswith("state=")) for call in gate] == ["state=success", "state=pending"]
+	assert result.returncode == 1
+	# ci/final goes first, so its failure leaves no head-gate success behind.
+	assert len(_status_posts(calls, "ci/final")) == 1
+	assert _status_posts(calls, "ai-review/head-gate") == []
 	assert _merge_calls(calls) == [] and output == ""
 	assert "outcome=skipped reason=final_ci_post_failed" in result.stdout
 
 
+def test_activation_log_head_gate_failure_after_ci_final_falls_back(tmp_path: Path) -> None:
+	result, calls, output = _activation(tmp_path, REVIEW_FINAL_CI_WORKFLOW="ci.yml", FAKE_FAIL="head_gate")
+	assert result.returncode == 1
+	assert len(_status_posts(calls, "ci/final")) == 1
+	assert _merge_calls(calls) == [] and output == ""
+	assert "outcome=skipped reason=post_failed" in result.stdout
+
+
 def test_gate_main_takes_todays_path_after_a_ci_final_failure(tmp_path: Path) -> None:
-	# rc=2: the gate main falls through, so the deterministic skip posts its
-	# own success after the pending, exactly as without the fast path.
+	# rc=1: the gate main falls through, so the deterministic skip posts its
+	# own success, exactly as without the fast path.
 	result, calls, output = _activation(tmp_path, main=True, REVIEW_FINAL_CI_WORKFLOW="ci.yml", FAKE_FAIL="ci_final",
 		DETERMINISTIC_SKIP="true", GATE_DET_SKIP_REASON="docs_only")
 	assert result.returncode == 0, result.stderr
 	gate = _status_posts(calls, "ai-review/head-gate")
-	assert [next(a for a in call["args"] if a.startswith("state=")) for call in gate] == ["state=success", "state=pending", "state=success"]
+	assert [next(a for a in call["args"] if a.startswith("state=")) for call in gate] == ["state=success"]
 	assert "description=deterministic skip: docs_only" in gate[-1]["args"]
 	assert _merge_calls(calls) == [] and output == ""
 
 
 def test_gate_main_leaves_the_head_pending_after_a_ci_final_failure_without_a_skip(tmp_path: Path) -> None:
-	# Security-pass hold / codex-agent path: head-gate stays pending.
+	# Security-pass hold / codex-agent path: no head-gate success is posted,
+	# so the head keeps the gate's earlier pending.
 	result, calls, output = _activation(tmp_path, main=True, REVIEW_FINAL_CI_WORKFLOW="ci.yml", FAKE_FAIL="ci_final")
 	assert result.returncode == 0, result.stderr
-	gate = _status_posts(calls, "ai-review/head-gate")
-	assert [next(a for a in call["args"] if a.startswith("state=")) for call in gate] == ["state=success", "state=pending"]
+	assert _status_posts(calls, "ai-review/head-gate") == []
 	assert output == ""
 
 
