@@ -498,6 +498,79 @@ def test_verify_runs_inside_soft_validation_success_branch():
 	assert "\n      continue\n" in retry
 
 
+def test_provenance_abort_records_non_retryable_reason():
+	"""#10289: the terminal provenance abort names its non-retryable reason."""
+	src = _src()
+	block = src[src.index("if ! _verify_resolution_provenance; then"):]
+	exit_class = block.index('RESOLVER_TERMINAL_EXIT_CLASS="provenance"')
+	call = block.index("_resolver_provenance_record_failure_reason || true")
+	first_exit = block.index("exit 1")
+	assert exit_class < call < first_exit
+	assert block[call:first_exit].strip() == "_resolver_provenance_record_failure_reason || true"
+	# The retry half never records the reason.
+	retry = block[first_exit:block.index('echo "Conflict resolver succeeded on attempt ${attempt} (soft validation passed)."')]
+	assert "_resolver_provenance_record_failure_reason" not in retry
+	assert src.count("_resolver_provenance_record_failure_reason || true") == 1
+	assert '"${RESOLVER_PROVENANCE_NON_RETRYABLE_ENABLED:-true}"' in _function("_resolver_provenance_record_failure_reason")
+
+
+_NON_RETRYABLE_LINE = "AUTOFIX_FAILURE_REASON=conflict_resolver_provenance_foreign_hunks\n"
+
+
+@pytest.mark.parametrize(
+	"switch,integration_sync,expected,warns",
+	[
+		(None, None, _NON_RETRYABLE_LINE, False),
+		("", None, _NON_RETRYABLE_LINE, False),
+		("true", None, _NON_RETRYABLE_LINE, False),
+		("TRUE", None, _NON_RETRYABLE_LINE, False),
+		(" True ", None, _NON_RETRYABLE_LINE, False),
+		("true", "false", _NON_RETRYABLE_LINE, False),
+		("false", None, "", False),
+		("FALSE", None, "", False),
+		("yes", None, "", True),
+		("bogus", None, "", True),
+		("t r u e", None, "", True),
+		(None, "true", "", False),
+	],
+	ids=["unset", "empty", "true", "TRUE", "padded", "not_sync", "false", "FALSE", "yes", "bogus", "interior_space", "integration_sync"],
+)
+def test_provenance_non_retryable_switch(tmp_path, switch, integration_sync, expected, warns):
+	env_file = tmp_path / "github_env"
+	env_file.write_text("", encoding="utf-8")
+	extra = {"GITHUB_ENV": str(env_file)}
+	if switch is not None:
+		extra["RESOLVER_PROVENANCE_NON_RETRYABLE_ENABLED"] = switch
+	if integration_sync is not None:
+		extra["IS_INTEGRATION_SYNC"] = integration_sync
+	env = {k: v for k, v in _env(extra).items() if switch is not None or k != "RESOLVER_PROVENANCE_NON_RETRYABLE_ENABLED"}
+	if integration_sync is None:
+		env.pop("IS_INTEGRATION_SYNC", None)
+	program = (
+		"set -euo pipefail\n"
+		+ _function("_resolver_provenance_record_failure_reason")
+		+ "_resolver_provenance_record_failure_reason\necho DONE\n"
+	)
+	proc = subprocess.run(["bash", "-c", program], env=env, capture_output=True, text=True)
+	assert proc.returncode == 0, proc.stderr
+	assert "DONE" in proc.stdout
+	assert env_file.read_text(encoding="utf-8") == expected
+	assert ("::warning::RESOLVER_PROVENANCE_NON_RETRYABLE_ENABLED" in proc.stdout) is warns
+
+
+def test_provenance_non_retryable_without_github_env(tmp_path):
+	env = {k: v for k, v in _env().items() if k not in ("GITHUB_ENV", "RESOLVER_PROVENANCE_NON_RETRYABLE_ENABLED", "IS_INTEGRATION_SYNC")}
+	program = (
+		"set -euo pipefail\n"
+		+ _function("_resolver_provenance_record_failure_reason")
+		+ "_resolver_provenance_record_failure_reason\necho DONE\n"
+	)
+	proc = subprocess.run(["bash", "-c", program], cwd=tmp_path, env=env, capture_output=True, text=True)
+	assert proc.returncode == 0, proc.stderr
+	assert proc.stdout.strip() == "DONE"
+	assert list(tmp_path.iterdir()) == []
+
+
 def test_capture_runs_once_before_the_retry_loop():
 	src = _src()
 	capture = src.index("\n_capture_resolution_provenance_stages || true\n")

@@ -13,8 +13,8 @@ keeps that split honest:
      unless every needed job succeeded. Without `always()` it would be
      skipped, and GitHub counts a skipped required check as passing;
   3. no test step runs in more than one job, and every job has a budget
-     that keeps CI well under 20 minutes, except the single pinned
-     exception in `JOB_TIMEOUT_EXCEPTIONS_MINUTES` (#9916).
+     that keeps CI well under 20 minutes, except the pinned exceptions in
+     `JOB_TIMEOUT_EXCEPTIONS_MINUTES` (#9916, #10400).
 
 The aggregate step's shell is run for real against simulated `needs`
 results, so the tests cover what it does, not only what it says.
@@ -47,7 +47,10 @@ MAX_JOB_TIMEOUT_MINUTES = 20
 # 20-minute cap on 2026-11-21 (runs 44915291684 and 44917124015).
 # tests-sync-quick: 30 minutes for the delta suite after a clean merge-base
 # update (merge-lease short critical section, Phase 2).
-JOB_TIMEOUT_EXCEPTIONS_MINUTES = {"orchestrate-poll": 30, "tests-sync-quick": 30}
+# #10400: the repository owner raised `tests-heal-plan-and-validation` to 30
+# minutes after it took 18m08s of 20 (run 46343350862); its heal step cannot
+# move whole (#7387).
+JOB_TIMEOUT_EXCEPTIONS_MINUTES = {"orchestrate-poll": 30, "tests-sync-quick": 30, "tests-heal-plan-and-validation": 30}
 # The single `lint` job's budget before the #4707 split; no exception may
 # reach it.
 OLD_SINGLE_JOB_BUDGET_MINUTES = 45
