@@ -5,13 +5,33 @@
   "entry_id": "processed_command_10438_7297303426_approved",
   "issue_number": 10438,
   "metadata": {
+    "branch": "ai/issue-10438",
+    "changed_files": [
+      "README.md",
+      "agents.d/10438-review-no-change-site-notes.md",
+      "changelog.d/10438-review-no-change-site-notes.md",
+      "prompts/review-consolidator.txt",
+      "scripts/review_apply_fixes.sh",
+      "scripts/review_issue_ledger.sh",
+      "scripts/review_parse_consolidator.sh",
+      "tests/fixtures/review_pipeline/consolidator_change_site.txt",
+      "tests/fixtures/review_pipeline/consolidator_change_site_unknown_value.txt",
+      "tests/fixtures/review_pipeline/consolidator_change_site_wrong_case.txt",
+      "tests/test_review_parse_consolidator.py",
+      "tests/test_review_unreachable_followup.py"
+    ],
+    "issue_number": 10438,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/10438",
+    "pr_number": 10441,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/10441",
+    "run_attempt": "1",
+    "run_id": "46552004744",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/46552004744"
   },
   "run_attempt": 1,
   "run_id": "46552004744",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-01T01:19:29Z",
+  "status": "completed",
+  "timestamp": "2026-12-01T01:51:01Z",
   "workflow": "implement"
 }
