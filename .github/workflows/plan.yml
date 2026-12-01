@@ -4066,7 +4066,19 @@ jobs:
                 red_base_hold_branch="${PLAN_RED_BASE_BRANCH:-${PLAN_DEFAULT_BRANCH:-}}"
                 red_base_labels_json="$(printf '%s' "${CURRENT_ISSUE_JSON}" | jq -c '[.labels[]?.name // empty]' 2>/dev/null)" || red_base_labels_json="[]"
                 [ -n "${red_base_labels_json}" ] || red_base_labels_json="[]"
+                red_base_hold_held="false"
                 if red_base_approval_hold_check "${PLAN_STEP_REPO}" "${red_base_hold_branch}" "${ISSUE_NUMBER}" "${red_base_labels_json}" "${heal_cf_route:-false}"; then
+                  red_base_hold_held="true"
+                elif [ "${RED_BASE_HOLD_REASON:-}" = "input_invalid" ] && [ -n "${PLAN_DEFAULT_BRANCH:-}" ] \
+                  && [ "${red_base_hold_branch}" != "${PLAN_DEFAULT_BRANCH}" ]; then
+                  # An invalid refctx ref falls back to the default branch (#10445); the
+                  # helper's anchored check stays the only validation.
+                  red_base_hold_branch="${PLAN_DEFAULT_BRANCH}"
+                  if red_base_approval_hold_check "${PLAN_STEP_REPO}" "${red_base_hold_branch}" "${ISSUE_NUMBER}" "${red_base_labels_json}" "${heal_cf_route:-false}"; then
+                    red_base_hold_held="true"
+                  fi
+                fi
+                if [ "${red_base_hold_held}" = "true" ]; then
                   echo "AI_PHASE_GATE_V1 phase=plan gate=auto_approve reason=base_ci_red outcome=defer issue=${ISSUE_NUMBER}"
                   echo "auto_approve_hold_reason=base_ci_red" >> "$GITHUB_OUTPUT"
                   {

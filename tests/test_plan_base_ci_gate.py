@@ -345,6 +345,9 @@ def test_auto_approve_step_wiring() -> None:
 	assert 'red_base_approval_hold_check "${PLAN_STEP_REPO}" "${PLAN_DEFAULT_BRANCH:-}"' not in run
 	assert 'red_base_approval_hold_comment "${PLAN_STEP_REPO}" "${ISSUE_NUMBER}" "${PLAN_DEFAULT_BRANCH:-}"' not in run
 	assert run.index('red_base_hold_branch="') < hold
+	# An invalid refctx ref (helper reason input_invalid) falls back to the default branch.
+	assert 'elif [ "${RED_BASE_HOLD_REASON:-}" = "input_invalid" ] && [ -n "${PLAN_DEFAULT_BRANCH:-}" ]' in run
+	assert 'red_base_hold_branch="${PLAN_DEFAULT_BRANCH}"' in run
 	assert "without re-checking base CI" not in run
 	assert "that check is not in this phase" not in run
 	assert "_plan_red_base_gate" in run and "#9766" in run
@@ -355,8 +358,9 @@ def test_red_base_hold_tracks_refctx_integration_branch() -> None:
 	result = _run_step(runs=RED_RUNS, heal=[_heal_issue(branch=branch)], extra_env={"PLAN_RED_BASE_BRANCH": branch})
 	assert result["approvals"] == [], result
 	assert "auto_approve_hold_reason=base_ci_red" in result["output"]
-	assert _runs_calls(result) == ["api repos/owner/repo/actions/workflows/ci.yml/runs?branch=orchestrator%2Fproject-9421"
-		"&event=push&status=completed&per_page=10"]
+	encoded_branch = branch.replace("/", "%2F")
+	assert encoded_branch == "orchestrator%2Fproject-9421"
+	assert _runs_calls(result) == [f"api repos/owner/repo/actions/workflows/ci.yml/runs?branch={encoded_branch}&event=push&status=completed&per_page=10"]
 	assert f"push run on `{branch}` failed" in result["summary"]
 	assert "`_plan_red_base_gate` (#9766)" in result["summary"]
 	assert len(result["posts"]) == 1 and HOLD_MARKER in result["posts"][0]
@@ -375,11 +379,19 @@ def test_red_base_hold_empty_refctx_falls_back_to_default_branch() -> None:
 	assert len(result["posts"]) == 1 and result["posts"][0].rstrip().endswith(HOLD_MARKER)
 
 
-def test_red_base_hold_invalid_refctx_fails_open() -> None:
+def test_red_base_hold_invalid_refctx_falls_back_to_default_branch() -> None:
+	# The helper rejects the ref (input_invalid); the step asks it again with the default branch.
 	result = _run_step(runs=RED_RUNS, heal=[_heal_issue()], extra_env={"PLAN_RED_BASE_BRANCH": "bad..ref"})
-	assert result["approvals"] == [APPROVAL_POST], result
+	assert result["approvals"] == [], result
 	assert "reason=input_invalid" in result["stdout"]
-	assert _runs_calls(result) == []
+	assert "auto_approve_hold_reason=base_ci_red" in result["output"]
+	assert _runs_calls(result) == ["api repos/owner/repo/actions/workflows/ci.yml/runs?branch=main&event=push&status=completed&per_page=10"]
+	assert "push run on `main` failed" in result["summary"]
+	assert len(result["posts"]) == 1 and HOLD_MARKER in result["posts"][0]
+	# A green default branch still approves after the fallback.
+	green = _run_step(runs=GREEN_RUNS, heal=[_heal_issue()], extra_env={"PLAN_RED_BASE_BRANCH": "bad..ref"})
+	assert green["approvals"] == [APPROVAL_POST], green
+	assert "reason=base_green" in green["stdout"]
 
 
 def test_helper_is_staged_from_the_workflow_source() -> None:
