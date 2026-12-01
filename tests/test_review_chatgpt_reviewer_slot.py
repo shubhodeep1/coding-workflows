@@ -832,6 +832,15 @@ def test_workflow_wiring_defaults_off() -> None:
 		assert f"{name}: ${{{{ {expr} || '' }}}}" in reviewers
 
 
+def test_workflow_slot_comment_says_shipped_on() -> None:
+	# The env comment above REVIEWER_CHATGPT_SLOT_ENABLED must agree with the
+	# shipped switch value (on since go-live, #10456; Refs #10502).
+	text = WORKFLOW.read_text(encoding="utf-8")
+	assert "(shipped false)" not in text
+	assert "shipped true since #10456" in text
+	assert json.loads(_shipped_config_text())["reviewer_slot_enabled"] is True
+
+
 def _resolve_step_body() -> str:
 	text = expanded_review_autofix_text()
 	step = text.split("      - name: Resolve AI engine\n", 1)[1].split("      - name: Install Claude Code CLI", 1)[0]
