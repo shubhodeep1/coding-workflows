@@ -1,0 +1,21 @@
+{
+  "discovered_at": "2026-12-01T14:03:37Z",
+  "issue_number": null,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 002 as out-of-scope; anchor=.github/workflows/review_autofix.yml:1-1; cited_path=.github/workflows/ (scheduled go-live check and revert-PR automation; none exists in the diff); files_touched=.github/ai/chatgpt_pool.json, README.md, agents.d/10129-codex-v0171-pin.md, agents.d/chatgpt-reviewer-slot.md, changelog.d/8969-chatgpt-reviewer-go-live.md, scripts/claude_engine.py, tests/test_review_chatgpt_reviewer_slot.py.",
+  "phase": "review_autofix",
+  "pr_number": 10456,
+  "record_id": "lesson_20261201140337_016dba9600",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    ".github/workflows/ (scheduled go-live check and revert-PR automation; none exists in the diff)",
+    ".github/workflows/review_autofix.yml",
+    ".github/ai/chatgpt_pool.json",
+    "README.md",
+    "agents.d/10129-codex-v0171-pin.md",
+    "agents.d/chatgpt-reviewer-slot.md",
+    "changelog.d/8969-chatgpt-reviewer-go-live.md",
+    "scripts/claude_engine.py",
+    "tests/test_review_chatgpt_reviewer_slot.py"
+  ]
+}
