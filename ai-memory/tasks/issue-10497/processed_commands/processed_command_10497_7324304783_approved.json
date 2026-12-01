@@ -5,13 +5,31 @@
   "entry_id": "processed_command_10497_7324304783_approved",
   "issue_number": 10497,
   "metadata": {
+    "branch": "ai/issue-10497",
+    "changed_files": [
+      "README.md",
+      "agents.d/10497-ai-memory-sparse-write.md",
+      "changelog.d/10497-ai-memory-sparse-write.md",
+      "scripts/ai_memory.py",
+      "scripts/ai_memory_lib.py",
+      "scripts/ledger_emit_substate.sh",
+      "tests/test_ai_memory_cli.py",
+      "tests/test_ai_memory_git_env_isolation.py",
+      "tests/test_ai_memory_processed_command_entry.py",
+      "tests/test_run_substate_ledger.py"
+    ],
+    "issue_number": 10497,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/10497",
+    "pr_number": 10500,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/10500",
+    "run_attempt": "1",
+    "run_id": "46735379131",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/46735379131"
   },
   "run_attempt": 1,
   "run_id": "46735379131",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-01T20:21:40Z",
+  "status": "completed",
+  "timestamp": "2026-12-01T20:57:17Z",
   "workflow": "implement"
 }
