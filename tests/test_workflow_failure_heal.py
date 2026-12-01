@@ -3823,6 +3823,26 @@ def test_autofix_report_dispatches_past_streak_threshold() -> None:
 		assert all(call[:1] != ["api"] or "/dispatches" in " ".join(call) for call in state["calls"])
 
 
+def test_autofix_report_reporter_run_url_override_keeps_run_refs() -> None:
+	# Issue #10476: the non-retryable backfill names its own run as the
+	# reporter run (the run its OIDC identity is bound to); run_url and
+	# run_refs keep the historical failed run. Unset keeps REPORT_RUN_URL.
+	backfill_run = f"https://github.com/{CONSUMER_REPO}/actions/runs/777"
+	for override, expected in ((backfill_run, backfill_run), (None, f"https://github.com/{CONSUMER_REPO}/actions/runs/500")):
+		with tempfile.TemporaryDirectory(prefix="heal-autofix-reporter-url-") as tmp_name:
+			tmp = Path(tmp_name)
+			flags = {"AUTOFIX_EDITOR_EMPTY_NOOP": "true", "AUTOFIX_STREAK_AUTHOR_LOGIN": "workflow-bot"}
+			if override:
+				flags["REPORT_REPORTER_RUN_URL"] = override
+			work, state_file, env = _stage_autofix_report(tmp, comments=[], flags=flags)
+			result = _run(work / "scripts" / AUTOFIX_REPORT_SCRIPT.name, work, env)
+			assert result.returncode == 0, result.stderr + result.stdout
+			report = _state(state_file)["dispatches"][0]["body"]["client_payload"]["report"]
+			assert report["reporter_run_url"] == expected
+			assert report["run_refs"][0]["run_id"] == "500"
+			assert report["run_refs"][0]["url"] == f"https://github.com/{CONSUMER_REPO}/actions/runs/500"
+
+
 def test_autofix_report_default_threshold_reports_the_first_failure() -> None:
 	# Unset, empty, zero or non-numeric all mean the default of 1: one failed
 	# review run is enough to reach the heal intake.
@@ -6375,6 +6395,59 @@ def test_verify_report_identity_rejections() -> None:
 	for token, kwargs, expected in cases:
 		result = _verify_id(token, **kwargs)
 		assert result["ok"] is False and result["reason"] == expected, (expected, result)
+
+
+ENGINE_FALLBACK_REPORTER_WORKFLOWS = (
+	"clarify.yml",
+	"plan.yml",
+	"implement.yml",
+	"orchestrate.yml",
+	"orchestrate_clarify_respond.yml",
+	"orchestrate_poll.yml",
+	"security-audit.yml",
+	"validate.yml",
+)
+
+
+def test_verify_report_identity_engine_fallback_workflows() -> None:
+	# Issue #10476: the "Report refused AI engine fallbacks" step of each phase
+	# workflow attaches an identity the intake binds to that workflow.
+	assert heal.REPORT_IDENTITY_WORKFLOW_BY_KIND["engine_fallback"] == ENGINE_FALLBACK_REPORTER_WORKFLOWS
+	for workflow_file in ENGINE_FALLBACK_REPORTER_WORKFLOWS:
+		claims = _id_claims(job_workflow_ref=f"{SELF_REPO}/.github/workflows/{workflow_file}@{SHA_A}")
+		result = _verify_id(_sign_test_jwt(claims), kind="engine_fallback")
+		assert result["ok"] is True and result["reason"] == "verified", (workflow_file, result)
+	for ref in (
+		f"{SELF_REPO}/.github/workflows/review_autofix.yml@{SHA_A}",
+		f"{CONSUMER_REPO}/.github/workflows/ai-plan.yml@refs/heads/main",
+		f"{CONSUMER_REPO}/.github/workflows/plan.yml@refs/heads/main",
+	):
+		result = _verify_id(_sign_test_jwt(_id_claims(job_workflow_ref=ref)), kind="engine_fallback")
+		assert result["ok"] is False and result["reason"] == "job_workflow_ref_mismatch", (ref, result)
+	# The reporter run binding still applies.
+	other_run = _id_claims(job_workflow_ref=f"{SELF_REPO}/.github/workflows/plan.yml@{SHA_A}", run_id="999")
+	assert _verify_id(_sign_test_jwt(other_run), kind="engine_fallback")["reason"] == "reporter_run_mismatch"
+
+
+def test_verify_report_identity_autofix_backfill_workflows() -> None:
+	# Issue #10476: the non-retryable backfill runs from this repository's
+	# sweep and from the reusable workflow consumers call; review_autofix.yml stays.
+	assert heal.REPORT_IDENTITY_WORKFLOW_BY_KIND["autofix_failure"] == (
+		"review_autofix.yml",
+		"review_autofix_sweep.yml",
+		"workflow_failure_heal_non_retryable_backfill.yml",
+	)
+	consumer = _id_claims(job_workflow_ref=f"{SELF_REPO}/.github/workflows/workflow_failure_heal_non_retryable_backfill.yml@{SHA_A}")
+	assert _verify_id(_sign_test_jwt(consumer), kind="autofix_failure")["ok"] is True
+	sweep = _id_claims(repository=SELF_REPO, job_workflow_ref=f"{SELF_REPO}/.github/workflows/review_autofix_sweep.yml@refs/heads/main")
+	sweep_result = _verify_id(_sign_test_jwt(sweep), kind="autofix_failure", repo=SELF_REPO, run_url=f"https://github.com/{SELF_REPO}/actions/runs/{_ID_RUN_ID}")
+	assert sweep_result["ok"] is True, sweep_result
+	# A job defined in the consumer's own ai-review.yml is never accepted.
+	local = _id_claims(job_workflow_ref=f"{CONSUMER_REPO}/.github/workflows/ai-review.yml@refs/heads/main")
+	assert _verify_id(_sign_test_jwt(local), kind="autofix_failure")["reason"] == "job_workflow_ref_mismatch"
+	# The backfill workflow attests autofix_failure reports only.
+	assert _verify_id(_sign_test_jwt(consumer), kind="engine_fallback")["reason"] == "job_workflow_ref_mismatch"
+	assert _verify_id(_sign_test_jwt(consumer), kind="issue")["reason"] == "job_workflow_ref_mismatch"
 
 
 def test_rs256_verify_rejects_short_moduli_and_length_mismatch() -> None:

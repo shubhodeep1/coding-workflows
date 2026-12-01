@@ -23,7 +23,9 @@ WORKFLOWS_DIR = ROOT / ".github" / "workflows"
 TEMPLATES_DIR = ROOT / "workflow-templates"
 VARIABLE = "PIPELINE_RUNS_ON"
 # Reusable workflows that keep GitHub-hosted runners whatever the caller sets.
-UNROUTED_REUSABLE = {"ci.yml", "workflow_failure_heal.yml", "check_failure_triage.yml"}
+# workflow_failure_heal_non_retryable_backfill.yml (#10476) hosts the consumer
+# ai-review.yml backfill job, which ran on ubuntu-latest before and still does.
+UNROUTED_REUSABLE = {"ci.yml", "workflow_failure_heal.yml", "check_failure_triage.yml", "workflow_failure_heal_non_retryable_backfill.yml"}
 # A job's previous runner, kept as the fallback; every other routed job used ubuntu-latest.
 FALLBACK_RUNNER = {("security-audit.yml", "security-audit"): "ubuntu-24.04"}
 
