@@ -283,7 +283,13 @@ def _slowest_steps(job: dict[str, Any], limit: int = SLOWEST_STEPS_ROWS) -> list
 
 
 def _headroom_rows(jobs: list[Any], timeouts: dict[str, int], reported_name: str, limit: int = HEADROOM_ROWS) -> list[dict[str, Any]]:
-	"""Other jobs of the run with a timeout, most headroom first. Matrix legs use the base job's timeout."""
+	"""Other jobs of the run with a timeout, at most `limit` rows. Matrix legs use the base job's timeout.
+
+	Green (`success`) jobs come first, most headroom first. After them come up
+	to NON_GREEN_HEADROOM_ROWS other jobs (more when green rows leave room),
+	each labelled with its conclusion. The ones with the least headroom are
+	kept, and they are listed most headroom first.
+	"""
 	rows: list[dict[str, Any]] = []
 	for job in jobs:
 		if not isinstance(job, dict):
