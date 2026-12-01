@@ -794,10 +794,10 @@ def emit_reviewer_findings_lines(record: dict) -> None:
 			tail = f"outcome=unavailable reason={findings['reason']}"
 			missing_counts = findings.get("flagged_by_missing_counts")
 			if findings["reason"] == "flagged_by_missing" and isinstance(missing_counts, dict):
-				tail += (
-					f" issues={int(missing_counts['issues'])} empty={int(missing_counts['empty'])}"
-					f" unmatched={int(missing_counts['unmatched'])}"
-				)
+				# Log-only tail: append it only when all three counts are non-negative ints.
+				count_values = [missing_counts.get(key) for key in ("issues", "empty", "unmatched")]
+				if all(type(value) is int and value >= 0 for value in count_values):
+					tail += f" issues={count_values[0]} empty={count_values[1]} unmatched={count_values[2]}"
 		print(f"{head} {tail}", flush=True)
 
 

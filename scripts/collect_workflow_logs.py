@@ -165,6 +165,24 @@ RESOLVER_TERMINAL_LINE = re.compile(
 RESOLVER_TERMINAL_TAIL_PAIR = re.compile(r" ([a-z_]{1,32})=([a-z0-9_]{1,20})")
 RESOLVER_TERMINAL_MAX_PER_RUN = 16
 RESOLVER_TERMINAL_TAIL_KEYS = ("fp_tier", "integration_sync")
+# Token allowlists mirror _resolver_terminal_emit_record: a line whose
+# exit_class is outside the emitter's set is dropped, and a tail value
+# outside its key's set is not stored (log text is untrusted).
+RESOLVER_TERMINAL_EXIT_CLASSES = frozenset(
+    {"ok", "timeout", "no_progress", "markers", "fingerprint", "scope", "commit", "provenance", "other"}
+)
+RESOLVER_TERMINAL_TAIL_VALUES = {
+    "fp_tier": frozenset({"strict", "ratio", "count_only", "warn_only", "unknown"}),
+    "integration_sync": frozenset({"true", "false"}),
+}
+# Integer field bounds, matching the widths RESOLVER_TERMINAL_LINE accepts.
+RESOLVER_TERMINAL_INT_BOUNDS = {
+    "pr": 10**10 - 1,
+    "attempts": 999,
+    "rc": 999,
+    "fp_violations": 10**7 - 1,
+    "markers": 10**7 - 1,
+}
 # Memory telemetry lines (scripts/ai_memory.py _emit_telemetry and
 # scripts/memory_helpers.sh, Refs #10290 / issue #10396). Anchored at both
 # ends; the optional prefix is the GitHub Actions log timestamp, so
@@ -399,13 +417,41 @@ def _cached_reviewer_findings(row: dict[str, Any] | None) -> list[dict[str, Any]
     return [dict(entry) for entry in entries[:REVIEWER_FINDINGS_MAX_PER_RUN] if isinstance(entry, dict)]
 
 
+def _sanitized_resolver_terminal_entry(entry: Any) -> dict[str, Any] | None:
+    """Rebuild one resolver_terminal entry from allowlisted keys, bounded ints
+    and allowlisted tokens; None when a required field fails (cached data is
+    untrusted, like ai_memory)."""
+    if not isinstance(entry, dict):
+        return None
+    exit_class = entry.get("exit_class")
+    if not isinstance(exit_class, str) or exit_class not in RESOLVER_TERMINAL_EXIT_CLASSES:
+        return None
+    cleaned: dict[str, Any] = {}
+    for key, upper in RESOLVER_TERMINAL_INT_BOUNDS.items():
+        value = entry.get(key)
+        if value is None and key in ("pr", "markers"):
+            cleaned[key] = None
+        elif type(value) is int and 0 <= value <= upper:
+            cleaned[key] = value
+        else:
+            return None
+    cleaned["exit_class"] = exit_class
+    ordered = {key: cleaned[key] for key in ("pr", "attempts", "exit_class", "rc", "fp_violations", "markers")}
+    for tail_key in RESOLVER_TERMINAL_TAIL_KEYS:
+        tail_value = entry.get(tail_key)
+        if isinstance(tail_value, str) and tail_value in RESOLVER_TERMINAL_TAIL_VALUES[tail_key]:
+            ordered[tail_key] = tail_value
+    return ordered
+
+
 def _cached_resolver_terminal(row: dict[str, Any] | None) -> list[dict[str, Any]] | None:
     if not isinstance(row, dict):
         return None
     entries = row.get("resolver_terminal")
     if not isinstance(entries, list):
         return None
-    return [dict(entry) for entry in entries[:RESOLVER_TERMINAL_MAX_PER_RUN] if isinstance(entry, dict)]
+    sanitized = (_sanitized_resolver_terminal_entry(entry) for entry in entries[:RESOLVER_TERMINAL_MAX_PER_RUN])
+    return [entry for entry in sanitized if entry is not None]
 
 
 def _copy_ai_memory(summary: dict[str, Any]) -> dict[str, Any]:
@@ -744,10 +790,11 @@ def normalize_workflow_family(workflow_name: str | None, workflow_path: str | No
             return family
 
     # workflow-optimization-2026-11-28-2 R3: consumer tier1-* workflows are not CI; classify by stem before the "ci" substring fallback.
+    # The ai-/internal- prefix is stripped first so prefixed tier1 files match too.
     if workflow_path:
-        tier1_stem = Path(workflow_path).stem.lower()
+        tier1_stem = re.sub(r"^(ai-|internal-)", "", Path(workflow_path).stem.lower())
         if tier1_stem.startswith("tier1-"):
-            return re.sub(r"^(ai-|internal-)", "", tier1_stem).replace("-", "_")
+            return tier1_stem.replace("-", "_")
 
     if "ci" in normalized:
         return "ci"
@@ -1404,6 +1451,8 @@ def _runner_wait_family_stats(runs: list[dict[str, Any]]) -> dict[str, dict[str,
 
     Rows without the field (no jobs payload, or cached before the field
     existed) are left out; families with no qualifying run are omitted.
+    The jobs payload is fetched only for failed and cancelled runs, so these
+    percentiles describe those runs' queue wait, not the whole family's.
     """
     by_family: dict[str, list[int]] = {}
     for item in runs:
@@ -2067,8 +2116,14 @@ def _resolver_terminal_from_full_logs(full_logs: Any) -> list[dict[str, Any]]:
                         "fp_violations": int(match.group(8)),
                         "markers": int(markers_text) if markers_text != "unknown" else None,
                     }
+                    if entry["exit_class"] not in RESOLVER_TERMINAL_EXIT_CLASSES:
+                        continue
                     for tail_key, tail_value in RESOLVER_TERMINAL_TAIL_PAIR.findall(match.group(10) or ""):
-                        if tail_key in RESOLVER_TERMINAL_TAIL_KEYS and tail_key not in entry:
+                        if (
+                            tail_key in RESOLVER_TERMINAL_TAIL_KEYS
+                            and tail_key not in entry
+                            and tail_value in RESOLVER_TERMINAL_TAIL_VALUES[tail_key]
+                        ):
                             entry[tail_key] = tail_value
                 except Exception:  # noqa: BLE001
                     continue
@@ -2164,6 +2219,8 @@ def _ai_memory_from_full_logs(full_logs: Any) -> dict[str, Any] | None:
         line_step_names: dict[str, set[str]] = {}
         scanned = 0
         for raw_step in full_logs:
+            if scanned >= AI_MEMORY_TELEMETRY_MAX_LINES_PER_RUN:
+                break
             step = _normalized_full_log_step(raw_step)
             if step is None or AI_MEMORY_TELEMETRY_PREFIX not in step["content"]:
                 continue
@@ -2182,6 +2239,8 @@ def _ai_memory_from_full_logs(full_logs: Any) -> dict[str, Any] | None:
         accepted = 0
         scanned = 0
         for step in steps:
+            if scanned >= AI_MEMORY_TELEMETRY_MAX_LINES_PER_RUN:
+                break
             step_name = step["step_name"]
             for line in step["content"].splitlines():
                 if AI_MEMORY_TELEMETRY_PREFIX not in line:
@@ -2768,6 +2827,18 @@ def main(argv: list[str] | None = None) -> int:
                     row_copy.get("root_failure_class")
                 )
                 row_copy["symptom_step"] = _symptom_step_from_row(row_copy)
+                # Re-validate the cached additive telemetry keys the same way
+                # the cached-log path does; drop them when nothing survives.
+                reused_resolver_terminal = _cached_resolver_terminal(row_copy)
+                if reused_resolver_terminal:
+                    row_copy["resolver_terminal"] = reused_resolver_terminal
+                else:
+                    row_copy.pop("resolver_terminal", None)
+                reused_ai_memory = _cached_ai_memory(row_copy)
+                if reused_ai_memory is not None:
+                    row_copy["ai_memory"] = reused_ai_memory
+                else:
+                    row_copy.pop("ai_memory", None)
                 # Re-stamp origin from the live run, never from the cached row,
                 # so a fork row cached before #6637 cannot re-emit its excerpts.
                 _stamp_run_origin(row_copy, run, repo)

@@ -3849,6 +3849,8 @@ def test_normalize_workflow_family_tier1_stem_not_ci():
 	assert collector.normalize_workflow_family("Tier1 CI Coach", ".github/workflows/tier1-ci-coach.yml") == "tier1_ci_coach"
 	assert collector.normalize_workflow_family("CI", ".github/workflows/ci.yml") == "ci"
 	assert collector.normalize_workflow_family("CI", None) == "ci"
+	assert collector.normalize_workflow_family("Tier1 CI Doctor", ".github/workflows/internal-tier1-ci-doctor.yml") == "tier1_ci_doctor"
+	assert collector.normalize_workflow_family("Tier1 CI Coach", ".github/workflows/ai-tier1-ci-coach.yml") == "tier1_ci_coach"
 	assert collector.normalize_workflow_family("AI Review Autofix", ".github/workflows/ai-review-autofix.yml") == "review_autofix"
 
 
@@ -3880,13 +3882,18 @@ def test_resolver_terminal_parsed_from_full_logs():
 			"RESOLVER_TERMINAL run_id=1 run_attempt=1 pr=1 attempts=1 attempt_ms=1 exit_class=Bad rc=1 fp_violations=0 markers=0",
 			"RESOLVER_TERMINAL run_id=1 run_attempt=1 pr=1 attempts=1 attempt_ms=1 exit_class=timeout fp_violations=0 markers=0",
 			"RESOLVER_TERMINAL run_id=1 run_attempt=1 pr=1 attempts=1 attempt_ms=1 exit_class=timeout rc=1 fp_violations=0 markers=0 trailing junk!",
+			# exit_class outside the emitter's set is dropped.
+			"RESOLVER_TERMINAL run_id=1 run_attempt=1 pr=1 attempts=1 attempt_ms=1 exit_class=bogus rc=1 fp_violations=0 markers=0",
 		])},
+		# Tail values outside their allowlist are not stored.
+		{"step_name": "tail", "content": "RESOLVER_TERMINAL run_id=5 run_attempt=1 pr=5 attempts=1 attempt_ms=1 exit_class=ok rc=0 fp_violations=0 markers=0 fp_tier=bogus integration_sync=yes\n"},
 	]
 	entries = collector._resolver_terminal_from_full_logs(full_logs)
 	assert entries == [
 		{"pr": 42, "attempts": 3, "exit_class": "fingerprint", "rc": 1, "fp_violations": 7, "markers": 0, "fp_tier": "strict", "integration_sync": "false"},
 		{"pr": None, "attempts": 0, "exit_class": "scope", "rc": 1, "fp_violations": 0, "markers": None},
 		{"pr": 7, "attempts": 0, "exit_class": "other", "rc": 2, "fp_violations": 0, "markers": None, "fp_tier": "ratio"},
+		{"pr": 5, "attempts": 1, "exit_class": "ok", "rc": 0, "fp_violations": 0, "markers": 0},
 	]
 	assert collector._resolver_terminal_from_full_logs(None) == []
 	many = [{"step_name": "s", "content": "\n".join(
@@ -3917,6 +3924,19 @@ def test_apply_resolver_terminal_trust_and_cache():
 	assert "resolver_terminal" not in row
 	assert collector._cached_resolver_terminal({"resolver_terminal": entries}) == entries
 	assert collector._cached_resolver_terminal({"resolver_terminal": "x"}) is None
+	# Cached entries are re-validated: bad tokens, types or bounds drop the entry
+	# (or just a bad tail value), and unknown keys are not carried.
+	poisoned = [
+		dict(entries[0], extra="x" * 500),
+		dict(entries[0], exit_class="bogus"),
+		dict(entries[0], rc="1"),
+		dict(entries[0], attempts=-1),
+		dict(entries[0], fp_violations=True),
+		dict(entries[0], fp_tier="bogus", integration_sync="yes"),
+		"not-a-dict",
+	]
+	base = {key: entries[0][key] for key in ("pr", "attempts", "exit_class", "rc", "fp_violations", "markers")}
+	assert collector._cached_resolver_terminal({"resolver_terminal": poisoned}) == [entries[0], base]
 	assert collector._cached_resolver_terminal(None) is None
 
 

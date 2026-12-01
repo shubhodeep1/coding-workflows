@@ -518,7 +518,6 @@ def test_wrapper_kill_switch_and_missing_inputs(tmp_path: Path) -> None:
 
 
 def test_wrapper_telegram_once_per_day_and_silenced(tmp_path: Path) -> None:
-	script = _isolated_audit_run_script(tmp_path)
 	work = tmp_path / "issue-pr-audit"
 	work.mkdir()
 	(work / "digest.json").write_text(json.dumps({"blocked": [_blocked_entry("o/a", 1)]}), encoding="utf-8")

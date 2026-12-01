@@ -54,6 +54,7 @@ GRAPHQL_SCHEMA_ERROR_SAMPLES = [
 	"GraphQL: Variable $owner is declared by anonymous query but not used",
 	'GraphQL: Parse error on "}" (RCURLY) at [3, 1]',
 	"GraphQL: Field 'pullRequestz' doesn't exist on type 'Repository' (repository.pullRequestz)",
+	"GraphQL: Field 'field2' doesn't exist on type 'Repository' (repository.field2)",
 ]
 
 
