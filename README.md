@@ -3645,9 +3645,17 @@ The pool step probes each account once, then runs `claude_engine.py choose`
 once per tier gate (`claude_engine.py tier-gates` prints
 `core=<g> standard=<g> utility=<g>`). An account at or above a tier's gate is
 left out of that tier's list, so lower-priority roles stop using an account
-before the core roles must. An empty tier list gives the reason `all_gated`,
-the usual capacity fallback (exit 75, or 80 while the capacity wait is on).
-`claude_run` logs `AI_ENGINE_TIER role= tier= gate= accounts=` once per role.
+before the core roles must; so is an account whose probe gave no usage reading
+(`choose --known-only`), which the core list keeps. An empty tier list gives
+the reason `all_gated`. While the core list still has accounts this is the
+codex fallback (exit 75) even with the capacity wait on, so one tier never
+opens the pool-wide capacity tracker that pauses the core roles; with the core
+list empty too it is the usual capacity fallback (exit 75, or 80 while the
+capacity wait is on). A failed write of a tier list fails the whole pool step
+(`pool_write_failed`) rather than leaving the tier on the wider `order`.
+`claude_run` logs `AI_ENGINE_TIER role= tier= gate= accounts=` once per role;
+`CLAUDE_POOL tier_list_missing tier= fallback=order` marks a tier read from
+`order` because an older pool action wrote no tier list.
 A tier gate outside (0, 1], or a `tier_gates` that breaks core >= standard >=
 utility, is ignored with a warning and the defaults are used; a lower tier is
 never above the tier above it. A role's `role_defaults` entry may set

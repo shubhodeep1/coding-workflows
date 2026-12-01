@@ -134,12 +134,13 @@ finish()
 		printf '%s\n' "${reason}" > "${reason_file}"
 	) 2>/dev/null || true
 	# A tier this run did not reach gets the core outcome, so no stale tier
-	# reason survives either.
+	# reason survives either. A failed pool overwrites every tier reason, also
+	# one the tier loop already wrote, so all roles see the same failure.
 	for tier in standard utility; do
-		case "${pool_tier_reasons_written}" in
-			*" ${tier} "*) ;;
-			*) write_tier_reason "${tier}" "${reason}" ;;
-		esac
+		if [ "${available}" = "true" ] && [[ "${pool_tier_reasons_written}" == *" ${tier} "* ]]; then
+			continue
+		fi
+		write_tier_reason "${tier}" "${reason}"
 	done
 	exit 0
 }
@@ -157,8 +158,9 @@ write_tier_reason()
 }
 
 # write_tier_files <tier> <reason> [names...]: `order.<tier>` (empty without
-# names) and the tier's reason file. A failed list write removes the list, so
-# ai_engine.sh reads `order` as an older pool action would.
+# names) and the tier's reason file. A failed list write removes the list and
+# returns 1; the caller then fails the whole pool (pool_write_failed), since a
+# missing list would make ai_engine.sh read the wider core `order`.
 write_tier_files()
 {
 	local tier="$1" tier_reason="$2" tier_order
@@ -177,6 +179,7 @@ write_tier_files()
 	) 2>/dev/null; then
 		rm -f -- "${tier_order}"
 		echo "CLAUDE_POOL tier=${tier} write_failed=true"
+		return 1
 	fi
 	write_tier_reason "${tier}" "${tier_reason}"
 }
@@ -193,7 +196,8 @@ gate="$(engine_py config --config "${config}" --key gate_utilization 2>/dev/null
 # or malformed answer uses the core gate for both, today's behaviour.
 gate_standard="${gate}"
 gate_utility="${gate}"
-tier_gates_line="$(engine_py tier-gates --config "${config}" 2>/dev/null)" || tier_gates_line=""
+# Its stderr (an ignored invalid tier_gates value) stays in the job log.
+tier_gates_line="$(engine_py tier-gates --config "${config}")" || tier_gates_line=""
 tier_gate_re='(0?\.[0-9]+|1(\.0+)?)'
 if [[ "${tier_gates_line}" =~ ^core=${tier_gate_re}\ standard=${tier_gate_re}\ utility=${tier_gate_re}$ ]]; then
 	gate_standard="${BASH_REMATCH[3]}"
@@ -316,8 +320,8 @@ write_order()
 if [ "${probe_enabled}" = "false" ]; then
 	write_order "${accounts[@]}" || finish false pool_write_failed
 	# No readings: every tier gets the broker order.
-	write_tier_files standard probe_skipped "${accounts[@]}"
-	write_tier_files utility probe_skipped "${accounts[@]}"
+	write_tier_files standard probe_skipped "${accounts[@]}" || finish false pool_write_failed
+	write_tier_files utility probe_skipped "${accounts[@]}" || finish false pool_write_failed
 	finish true probe_skipped "${#accounts[@]}"
 fi
 command -v claude >/dev/null 2>&1 || finish false cli_missing
@@ -356,13 +360,15 @@ fi
 mapfile -t ordered < <(printf '%s' "${verdict}" | python3 -c 'import json,sys; print("\n".join(json.load(sys.stdin)["order"]))')
 # 6. The capacity tiers: the same probes under the standard and utility
 # gates. Each list is kept to names in the core list, so the token pruning
-# below never removes a token a tier needs.
+# below never removes a token a tier needs. `--known-only` leaves out an
+# account without a usage reading: it was never shown to be under the lower
+# gate (core keeps such accounts, as before).
 for tier in standard utility; do
 	tier_gate="${gate_standard}"
 	[ "${tier}" != utility ] || tier_gate="${gate_utility}"
 	tier_outcome="choose_failed"
 	tier_names=()
-	if tier_verdict="$(printf '%s' "${probes}" | engine_py choose --gate "${tier_gate}")"; then
+	if tier_verdict="$(printf '%s' "${probes}" | engine_py choose --gate "${tier_gate}" --known-only)"; then
 		tier_outcome="$(printf '%s' "${tier_verdict}" | python3 -c 'import json,re,sys; o=json.load(sys.stdin)["outcome"]; print(o if re.fullmatch(r"[a-z_]{1,40}", o) else "choose_failed")' 2>/dev/null)" || tier_outcome="choose_failed"
 		if [ "${tier_outcome}" = "selected" ]; then
 			while IFS= read -r name; do
@@ -373,7 +379,7 @@ for tier in standard utility; do
 			[ "${#tier_names[@]}" -gt 0 ] || tier_outcome="all_gated"
 		fi
 	fi
-	write_tier_files "${tier}" "${tier_outcome}" "${tier_names[@]}"
+	write_tier_files "${tier}" "${tier_outcome}" "${tier_names[@]}" || finish false pool_write_failed
 	echo "CLAUDE_POOL tier=${tier} gate=${tier_gate} outcome=${tier_outcome} accounts=${#tier_names[@]}"
 done
 for name in "${accounts[@]}"; do

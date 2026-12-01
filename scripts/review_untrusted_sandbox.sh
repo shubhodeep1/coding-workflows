@@ -771,7 +771,7 @@ if [ "${engine}" = claude ]; then
 	# The role's capacity tier (claude_engine.py ROLE_TIERS) picks its accounts.
 	claude_tier="$(ai_engine_role_tier "${claude_role}")"
 	mapfile -t claude_accounts < <(ai_engine_accounts "${claude_tier}")
-	[ "${#claude_accounts[@]}" -gt 0 ] || { ai_engine_fallback "${claude_role}" "$(ai_engine_no_account_reason "${claude_tier}")"; exit "${AI_ENGINE_FALLBACK_EXIT}"; }
+	[ "${#claude_accounts[@]}" -gt 0 ] || { ai_engine_tier_fallback "${claude_role}" "${claude_tier}" "$(ai_engine_no_account_reason "${claude_tier}")"; exit "${AI_ENGINE_FALLBACK_EXIT}"; }
 	claude_home="${root}/home"
 	claude_tools='Read,Grep,Glob,Bash,Edit,Write'
 	claude_permissions=bypassPermissions

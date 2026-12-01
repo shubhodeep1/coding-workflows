@@ -1005,7 +1005,7 @@ def _usable_at(probe: dict[str, Any], gate: float) -> int | None:
 	return max(resets) if resets else None
 
 
-def choose_account(probes: list[dict[str, Any]], gate: float, now: float | None = None) -> dict[str, Any]:
+def choose_account(probes: list[dict[str, Any]], gate: float, now: float | None = None, known_only: bool = False) -> dict[str, Any]:
 	"""Order the accounts for one job: the one whose spare quota expires soonest first.
 
 	Every account strictly below ``gate`` is ranked in three groups, ties to
@@ -1029,6 +1029,10 @@ def choose_account(probes: list[dict[str, Any]], gate: float, now: float | None 
 	nothing is usable: ``no_accounts``, ``all_gated`` (``resets_at`` is the
 	earliest time one is usable again), ``auth_failed`` (only token
 	failures), ``crashed``.
+
+	``known_only`` (the standard and utility capacity tiers) leaves group 3
+	out of ``order``: such an account was never shown to be under ``gate``.
+	When that leaves nothing usable the verdict is ``all_gated``.
 	"""
 	now = _now_seconds(now)
 	ordered = sorted(probes, key=lambda probe: str(probe.get("account", "")))
@@ -1061,7 +1065,7 @@ def choose_account(probes: list[dict[str, Any]], gate: float, now: float | None 
 				eligible.append((peak, name))
 			else:
 				by_reset.append((-spare, name))
-	order = [name for _, name in sorted(by_reset)] + [name for _, name in sorted(eligible)] + unknown
+	order = [name for _, name in sorted(by_reset)] + [name for _, name in sorted(eligible)] + ([] if known_only else unknown)
 	verdict: dict[str, Any] = {
 		"outcome": "selected",
 		"account": order[0] if order else "",
@@ -1076,7 +1080,7 @@ def choose_account(probes: list[dict[str, Any]], gate: float, now: float | None 
 		return verdict
 	if not ordered:
 		verdict["outcome"] = "no_accounts"
-	elif gated:
+	elif gated or (known_only and unknown):
 		times = [time for time in (_usable_at(probe, gate) for probe in gated) if time is not None]
 		verdict.update(outcome="all_gated", resets_at=min(times) if times else None)
 	elif auth_failed:
@@ -1664,7 +1668,7 @@ def cmd_choose(args: argparse.Namespace) -> int:
 		gate = config["gate_utilization"]
 	if not (0 < gate <= 1):
 		raise EngineError("gate must be in (0, 1]")
-	_print_json(choose_account(probes, gate))
+	_print_json(choose_account(probes, gate, known_only=args.known_only))
 	return 0
 
 
@@ -1790,6 +1794,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 	p = sub.add_parser("choose")
 	p.add_argument("--gate", type=float, default=None)
+	p.add_argument("--known-only", action="store_true")
 	p.add_argument("--config", default="")
 	p.set_defaults(func=cmd_choose)
 

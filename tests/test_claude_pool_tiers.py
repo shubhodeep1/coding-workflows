@@ -208,6 +208,29 @@ def test_cli_resolve_tier_and_tier_gates(tmp_path: Path) -> None:
 	assert "invalid config value ignored: tier_gates" in result.stderr
 
 
+def test_known_only_leaves_out_accounts_without_a_reading() -> None:
+	probes = [
+		{"account": "A", "five_hour": 0.1, "seven_day": 0.2},
+		{"account": "B", "five_hour": None, "seven_day": None},
+	]
+	assert ce.choose_account(probes, 0.75)["order"] == ["A", "B"]
+	assert ce.choose_account(probes, 0.75, known_only=True)["order"] == ["A"]
+	verdict = ce.choose_account([probes[1]], 0.75, known_only=True)
+	assert verdict["outcome"] == "all_gated" and verdict["order"] == []
+	# The core list keeps them, as before.
+	assert ce.choose_account([probes[1]], 0.95)["order"] == ["B"]
+
+
+def test_cli_choose_known_only() -> None:
+	probes = json.dumps([{"account": "A", "five_hour": 0.1, "seven_day": 0.2}, {"account": "B"}])
+	result = subprocess.run(
+		[sys.executable, str(ENGINE), "choose", "--gate", "0.75", "--known-only"], input=probes,
+		capture_output=True, text=True, check=False, env={"PATH": "/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE": "1"},
+	)
+	assert result.returncode == 0, result.stderr
+	assert json.loads(result.stdout)["order"] == ["A"]
+
+
 # --- claude_pool_token.sh ------------------------------------------------------
 
 # A minimal stand-in for the curl calls scripts/claude_pool_token.sh makes
@@ -354,6 +377,22 @@ def test_core_all_gated_writes_every_tier_reason(env: dict) -> None:
 	assert (_reason(env), _reason(env, "standard"), _reason(env, "utility")) == ("all_gated",) * 3
 
 
+def test_invalid_tier_gates_warning_reaches_the_job_log(env: dict) -> None:
+	config = json.loads(env["config"].read_text(encoding="utf-8"))
+	config["tier_gates"] = {"standard": 0.5, "utility": 0.9}
+	env["config"].write_text(json.dumps(config), encoding="utf-8")
+	result, outputs = _run(env)
+	assert outputs["available"] == "true", result.stdout + result.stderr
+	assert "invalid config value ignored: tier_gates" in result.stderr
+
+
+def test_pool_script_fails_closed_on_a_tier_write_failure() -> None:
+	text = (REPO_ROOT / "scripts" / "claude_pool_token.sh").read_text(encoding="utf-8")
+	assert text.count("|| finish false pool_write_failed") >= 4
+	assert 'write_tier_files "${tier}" "${tier_outcome}" "${tier_names[@]}" || finish false pool_write_failed' in text
+	assert 'engine_py choose --gate "${tier_gate}" --known-only' in text
+
+
 def test_a_failed_pool_overwrites_stale_tier_reasons(env: dict) -> None:
 	runner_temp = Path(env["env"]["RUNNER_TEMP"])
 	(runner_temp / "claude-pool-reason.utility").write_text("selected\n", encoding="utf-8")
@@ -390,8 +429,21 @@ def test_core_role_still_runs_on_the_same_pool(sandbox: dict) -> None:
 	assert len(_calls(sandbox)) == 1
 
 
-def test_empty_tier_waits_when_the_capacity_wait_is_on(sandbox: dict) -> None:
+def test_empty_tier_with_core_accounts_takes_the_codex_fallback_even_with_the_wait_on(sandbox: dict) -> None:
+	# Only the tier is out of capacity: no wait record, so the pool-wide
+	# capacity tracker that pauses the core roles is never opened.
 	_tier_pool(sandbox, [])
+	result = _claude_run(sandbox, role="LOG_SUMMARY", CLAUDE_POOL_CAPACITY_WAIT_ENABLED="true")
+	assert _rc(result) == 75, result.stderr
+	assert "AI_ENGINE_FALLBACK role=LOG_SUMMARY reason=all_gated" in result.stderr
+	assert "AI_ENGINE_CAPACITY_WAIT" not in result.stderr
+	records = (sandbox["runner_temp"] / "ai-engine-fallback-records.tsv").read_text(encoding="utf-8").splitlines()
+	assert records[-1].split("\t")[5] == "codex"
+
+
+def test_empty_tier_and_empty_core_still_wait_when_the_capacity_wait_is_on(sandbox: dict) -> None:
+	_tier_pool(sandbox, [])
+	(sandbox["pool"] / "order").write_text("", encoding="utf-8")
 	result = _claude_run(sandbox, role="LOG_SUMMARY", CLAUDE_POOL_CAPACITY_WAIT_ENABLED="true")
 	assert _rc(result) == 80, result.stderr
 	assert "AI_ENGINE_CAPACITY_WAIT role=LOG_SUMMARY reason=all_gated" in result.stderr
@@ -401,6 +453,7 @@ def test_missing_tier_list_falls_back_to_order(sandbox: dict) -> None:
 	_tier_pool(sandbox, None)
 	result = _bash(sandbox, "ai_engine_accounts utility; ai_engine_accounts standard; ai_engine_accounts")
 	assert result.stdout.split() == ["A", "A", "A"], result.stderr
+	assert "CLAUDE_POOL tier_list_missing tier=utility fallback=order" in result.stderr
 	result = _claude_run(sandbox, role="LOG_SUMMARY")
 	assert _rc(result) == 0, result.stderr
 	assert "AI_ENGINE_TIER role=LOG_SUMMARY tier=utility gate=0.75 accounts=1" in result.stderr
@@ -442,4 +495,5 @@ def test_review_sandbox_uses_the_tier_account_list() -> None:
 	assert 'claude_tier="$(ai_engine_role_tier "${claude_role}")"' in text
 	assert 'mapfile -t claude_accounts < <(ai_engine_accounts "${claude_tier}")' in text
 	assert '"$(ai_engine_no_account_reason "${claude_tier}")"' in text
+	assert 'ai_engine_tier_fallback "${claude_role}" "${claude_tier}"' in text
 	assert "< <(ai_engine_accounts)\n" not in text

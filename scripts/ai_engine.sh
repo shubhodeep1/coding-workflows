@@ -50,6 +50,13 @@
 #       (CLAUDE_POOL_REASON or CLAUDE_POOL_REASON_FILE), else `no_credential`.
 #       For tier `standard` or `utility` the tier's reason file
 #       (CLAUDE_POOL_REASON_FILE.<tier>) is read first when it exists.
+#   ai_engine_tier_fallback <role> <tier> <reason>
+#       ai_engine_fallback for a role whose tier list is empty, with the
+#       tier's reason (ai_engine_no_account_reason <tier>). While the core
+#       list still has accounts, only that tier is out of capacity, so the
+#       capacity wait is off for this call: the
+#       role takes the codex fallback (exit 75) and no wait record opens the
+#       pool-wide capacity tracker that would pause the core roles too.
 #   ai_engine_role_tier <role>
 #       The role's capacity tier (`core`, `standard` or `utility`) from
 #       claude_engine.py; anything unresolvable is `core`.
@@ -284,6 +291,21 @@ ai_engine_no_account_reason()
 	fi
 }
 
+ai_engine_tier_fallback()
+{
+	local role="${1:-unknown}" tier="${2:-core}" reason="${3:-no_credential}" core_count=0
+	case "${tier}" in
+		standard|utility)
+			core_count="$(ai_engine_accounts core 2>/dev/null | wc -l)" || core_count=0
+			;;
+	esac
+	if [ "${core_count:-0}" -gt 0 ] 2>/dev/null; then
+		CLAUDE_POOL_CAPACITY_WAIT_ENABLED=false ai_engine_fallback "${role}" "${reason}"
+	else
+		ai_engine_fallback "${role}" "${reason}"
+	fi
+}
+
 ai_engine_fallback()
 {
 	local role="${1:-unknown}" reason="${2:-unknown}" demote="${3:-}" class policy action record_role records_file
@@ -383,6 +405,10 @@ ai_engine_accounts()
 			# A symlinked tier list is ignored; `order` is never wider than core.
 			if [ -f "${pool_dir}/order.${tier}" ] && [ ! -L "${pool_dir}/order.${tier}" ]; then
 				order_file="${pool_dir}/order.${tier}"
+			elif [ -f "${order_file}" ]; then
+				# Seen only with an older pool action: a current one writes
+				# every tier list or fails the whole pool.
+				echo "CLAUDE_POOL tier_list_missing tier=${tier} fallback=order" >&2
 			fi
 			;;
 		*) echo "::warning::AI engine: unknown capacity tier; using the core account list." >&2 ;;
@@ -578,7 +604,7 @@ claude_run()
 			;;
 	esac
 	if [ "${#accounts[@]}" -eq 0 ]; then
-		ai_engine_fallback "${role}" "$(ai_engine_no_account_reason "${tier}")"
+		ai_engine_tier_fallback "${role}" "${tier}" "$(ai_engine_no_account_reason "${tier}")"
 		return "${AI_ENGINE_FALLBACK_EXIT}"
 	fi
 	# The pool's token files must never reach the model's copy of <workdir>,
