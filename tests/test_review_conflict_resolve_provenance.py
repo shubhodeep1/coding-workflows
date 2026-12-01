@@ -524,7 +524,13 @@ def test_provenance_abort_records_non_retryable_reason():
 	call = block.index("_resolver_provenance_record_failure_reason || true")
 	first_exit = block.index("exit 1")
 	assert exit_class < call < first_exit
-	assert block[call:first_exit].strip() == "_resolver_provenance_record_failure_reason || true"
+	# Issue #10387: the provenance park follows the reason record (its later
+	# GITHUB_ENV line wins), then the run exits.
+	assert [line.strip() for line in block[call:first_exit].strip().splitlines()] == [
+		"_resolver_provenance_record_failure_reason || true",
+		"# Park after this run (issue #10387): the next run on this head calls no model.",
+		'_resolver_provenance_park "foreign_hunks" "${RESOLVER_PROVENANCE_REJECTED_FILE}"',
+	]
 	# The retry half never records the reason.
 	retry = block[first_exit:block.index('echo "Conflict resolver succeeded on attempt ${attempt} (soft validation passed)."')]
 	assert "_resolver_provenance_record_failure_reason" not in retry
