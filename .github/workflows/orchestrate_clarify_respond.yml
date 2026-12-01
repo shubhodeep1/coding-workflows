@@ -20,7 +20,9 @@ name: AI Orchestrate Clarify Respond (Reusable)
 #            open and not ai:orchestrator-managed, no human asked to answer
 #            (<!-- ai:clarification-human-answer -->, posted after
 #            /reclarify), and neither STANDALONE_AUTO_DECIDE_ENABLED nor
-#            STANDALONE_CLARIFY_RESPOND_ENABLED is false.
+#            STANDALONE_CLARIFY_RESPOND_ENABLED is false. An ai:alert-triage
+#            issue is skipped (reason=alert_triage_recommended_only):
+#            clarify.yml answers it with the RECOMMENDED picks (Q10).
 #          Every later step runs only when steps.check_orchestrator.outputs.
 #          respond is true.
 
@@ -211,6 +213,10 @@ jobs:
               STANDALONE_SKIP_REASON="issue_closed"
             elif printf '%s' "${ISSUE_PAYLOAD}" | jq -e '[(.labels // [])[]?.name] | index("ai:orchestrator-managed") != null' >/dev/null; then
               STANDALONE_SKIP_REASON="orchestrator_label_without_metadata"
+            elif printf '%s' "${ISSUE_PAYLOAD}" | jq -e '[(.labels // [])[]?.name] | index("ai:alert-triage") != null' >/dev/null; then
+              # Q10 (docs/plans/alert-triage-auto-heal-plan.md): clarify.yml
+              # answers these with the RECOMMENDED picks and never pages.
+              STANDALONE_SKIP_REASON="alert_triage_recommended_only"
             fi
             if [ -n "${STANDALONE_SKIP_REASON}" ]; then
               echo "AI_PHASE_GATE_V1 phase=orchestrate_clarify_respond gate=standalone reason=${STANDALONE_SKIP_REASON} outcome=skip issue=${ISSUE_NUMBER}"
