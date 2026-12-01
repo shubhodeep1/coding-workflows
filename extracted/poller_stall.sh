@@ -227,8 +227,43 @@ build_active_issue_set() {
     ] | unique | .[]
   ' 2>/dev/null || true)"
 
+  # [issue:N] run-name linkage (stuck-backlog Phase 3). Clarify, plan and
+  # implement wrappers run on the default branch, so head_branch carries no
+  # issue number; their run-name is "<workflow name> [issue:N]". A run links
+  # only when its event is issues/issue_comment AND display_title equals
+  # name + " [issue:N]" exactly, so a pull-request title carrying a forged tag
+  # cannot suppress another issue's stall recovery. Untagged runs are
+  # unaffected. Tagged queued runs stay linked up to QUEUED_RUN_ZOMBIE_MINUTES
+  # (default 1440) after creation, because a backed-up queue holds them past
+  # the general stall cutoff.
+  QUEUED_RUN_ZOMBIE_MINUTES="${QUEUED_RUN_ZOMBIE_MINUTES:-1440}"
+  local tagged_zombie_minutes="${QUEUED_RUN_ZOMBIE_MINUTES}"
+  if ! [[ "${tagged_zombie_minutes}" =~ ^[1-9][0-9]{0,6}$ ]]; then
+    tagged_zombie_minutes="${STALL_THRESHOLD_MINUTES:-120}"
+  fi
+  [[ "${tagged_zombie_minutes}" =~ ^[0-9]+$ ]] || tagged_zombie_minutes=120
+  local tagged_run_jq_defs='
+    def tagged_issue_num:
+      if (((.event // "") == "issues") or ((.event // "") == "issue_comment"))
+         and ((.name | type) == "string")
+         and ((.display_title | type) == "string")
+      then
+        ((.display_title | capture("\\[issue:(?<num>[1-9][0-9]{0,9})\\]$")? | .num) // null) as $n
+        | if ($n != null) and (.display_title == (.name + " [issue:" + $n + "]")) then $n else empty end
+      else empty end;
+    def created_epoch:
+      ((.created_at // empty | tostring | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601?) // null);
+  '
+  local tagged_fresh_nums
+  tagged_fresh_nums="$(printf '%s' "${fresh_runs}" | jq -r "${tagged_run_jq_defs}"' [.[]? | tagged_issue_num] | unique | .[]' 2>/dev/null || true)"
+  local tagged_queued_nums
+  tagged_queued_nums="$(printf '%s' "${all_runs}" | jq -r \
+    --argjson now "${now_epoch}" \
+    --argjson max_age "$(( tagged_zombie_minutes * 60 ))" \
+    "${tagged_run_jq_defs}"' [.[]? | select((.status // "") == "queued") | created_epoch as $c | select($c != null and ($now - $c) < $max_age) | tagged_issue_num] | unique | .[]' 2>/dev/null || true)"
+
   # Combine and deduplicate
-  printf '%s\n%s\n' "${issue_nums}" "${branch_nums}" | sort -u | grep -E '^[0-9]+$' || true
+  printf '%s\n%s\n%s\n%s\n' "${issue_nums}" "${branch_nums}" "${tagged_fresh_nums}" "${tagged_queued_nums}" | sort -u | grep -E '^[0-9]+$' || true
 }
 
 cancel_zombie_runs_for_issue() {

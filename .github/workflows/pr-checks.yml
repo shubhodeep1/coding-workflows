@@ -174,7 +174,7 @@ jobs:
   # add a job-level `name:` (it would change the check-run name) or a
   # job-level `if:` (a skipped job reports `skipped`, which reads as passed).
   pr-body-lint:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     # Three former 5-minute jobs whose real work is under a minute each.
     timeout-minutes: 10
     # No `concurrency:` group, like the two workflows this job replaces
