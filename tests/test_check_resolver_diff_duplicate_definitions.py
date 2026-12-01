@@ -287,6 +287,13 @@ def test_shell_heredoc_bodies_are_not_definitions(tmp_path: Path) -> None:
 	result = _check(repo, work, "scripts/x.sh", resolved)
 	assert result.returncode == 0, result.stdout + result.stderr
 	assert "check_resolver_diff: OK" in result.stdout
+	# A heredoc opened after a multi-line quote closes is still skipped.
+	repo, work = _setup(tmp_path / "after_quote")
+	_merge(repo, "scripts/x.sh", base=SH_BASE, ours=SH_OURS, theirs=SH_THEIRS)
+	resolved = SH_OURS + "msg=\"a\nb\" ; " + HEREDOC_FOO
+	result = _check(repo, work, "scripts/x.sh", resolved)
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert "check_resolver_diff: OK" in result.stdout
 	# Heredoc lines in a parent copy do not exempt a real new duplicate.
 	repo, work = _setup(tmp_path / "parent")
 	_merge(
@@ -321,6 +328,9 @@ def test_false_heredoc_opener_closed_by_real_heredoc_is_rejected(tmp_path: Path)
 		("nested_arith", "a=1\nEOF=0\nx=$(( ((a)+(1<<EOF)) ))\n"),
 		("nested_arith_group", "EOF=0\ny=$(( ((1)) + (2<<EOF) ))\n"),
 		("deep_arith", "EOF=0\nz=$(( (((1)+((2)))<<EOF) ))\n"),
+		("multiline_double_quote", 'x="text\n<<EOF\n"\n'),
+		("multiline_single_quote", "y='a\ncat <<EOF\n'\n"),
+		("multiline_quote_line_continuation", 'z="a\\\n<<EOF b\\" c\n"\n'),
 	):
 		repo, work = _setup(tmp_path / label)
 		_merge(repo, "scripts/x.sh", base=SH_BASE, ours=SH_OURS, theirs=SH_THEIRS)

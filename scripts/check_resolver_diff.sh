@@ -254,6 +254,14 @@ SH_TOKEN = re.compile(
 	+ r"|\$?\(\(" + ARITH_BODY + r"*\)\)"
 	+ r"|(?<![^ \t;&|()])#.*"
 )
+# Resolved file only: a quote still open at the end of a line (groups 5-6)
+# continues on the next lines, and no `<<WORD` inside it opens a heredoc, so
+# a multi-line `x="... <<EOF ..."` cannot swallow the definitions before a
+# later real `cat <<EOF ... EOF`.  A misread quote can only hide a heredoc
+# opener, which counts more lines (fail closed); parent copies keep the
+# plain scan so they never gain an exemption from it.
+SH_TOKEN_OPEN = re.compile(SH_TOKEN.pattern + r"|(?:(')[^']*|(\")(?:[^\"\\]|\\.)*\\?)$")
+QUOTE_END = {"'": re.compile(r"[^']*'"), '"': re.compile(r"(?:[^\"\\]|\\.)*\"")}
 
 
 def sh_names(text, resolved):
@@ -266,6 +274,8 @@ def sh_names(text, resolved):
 	names = []
 	queue = []
 	body = []
+	quote = None
+	tokens = SH_TOKEN_OPEN if resolved else SH_TOKEN
 	for raw in text.splitlines():
 		line = raw.rstrip("\r")
 		if queue:
@@ -279,10 +289,20 @@ def sh_names(text, resolved):
 		match = SH_DEF.match(line)
 		if match:
 			names.append(match.group(1) or match.group(2))
-		if not line.lstrip().startswith("#"):
-			for start in SH_TOKEN.finditer(line):
-				if start.group(1) is not None:
-					queue.append((start.group(1) == "-", start.group(2) or start.group(3) or start.group(4)))
+		rest = line
+		if quote:
+			close = QUOTE_END[quote].match(line)
+			if not close:
+				continue
+			rest = line[close.end():]
+			quote = None
+		elif line.lstrip().startswith("#"):
+			continue
+		for start in tokens.finditer(rest):
+			if start.group(1) is not None:
+				queue.append((start.group(1) == "-", start.group(2) or start.group(3) or start.group(4)))
+			elif resolved and (start.group(5) or start.group(6)):
+				quote = start.group(5) or start.group(6)
 	if queue and resolved:
 		names.extend(m.group(1) or m.group(2) for m in map(SH_DEF.match, body) if m)
 	return names
