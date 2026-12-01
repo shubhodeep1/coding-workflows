@@ -1,0 +1,32 @@
+{
+  "discovered_at": "2026-12-01T01:56:06Z",
+  "issue_number": 10409,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 001 as out-of-scope; anchor=.github/workflows/ci.yml:5722-5725; cited_path=.github/workflows/ci.yml; files_touched=.github/workflows/implement.yml, agents.d/10409-implement-editor-step-script.md, changelog.d/10409-implement-editor-step-script.md, docs/INVENTORY.md, scripts/implement_step_run_codex_implementation.sh, scripts/stage_support_for_phase.sh, tests/review_autofix_step_scripts.py, tests/test_ai_engine.py, tests/test_check_agents_md_direct_edits.py, tests/test_codex_isolated_exec_claude_contract.py, tests/test_codex_isolated_workspace.py, tests/test_codex_stall_guard_poller.py, tests/test_implement_inline_prompt_files_touched_scope.py, tests/test_implement_prepush_test_gate.py, tests/test_implement_prompt_pinned_sha_contract.py, tests/test_implement_step_scripts_contract.py, tests/test_phase_prompt_untrusted_context_contract.py, tests/test_render_prompt_foundation.py, tests/test_workflow_untrusted_input_contract.py.",
+  "phase": "review_autofix",
+  "pr_number": 10419,
+  "record_id": "lesson_20261201015606_afd396839b",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    ".github/workflows/ci.yml",
+    ".github/workflows/implement.yml",
+    "agents.d/10409-implement-editor-step-script.md",
+    "changelog.d/10409-implement-editor-step-script.md",
+    "docs/INVENTORY.md",
+    "scripts/implement_step_run_codex_implementation.sh",
+    "scripts/stage_support_for_phase.sh",
+    "tests/review_autofix_step_scripts.py",
+    "tests/test_ai_engine.py",
+    "tests/test_check_agents_md_direct_edits.py",
+    "tests/test_codex_isolated_exec_claude_contract.py",
+    "tests/test_codex_isolated_workspace.py",
+    "tests/test_codex_stall_guard_poller.py",
+    "tests/test_implement_inline_prompt_files_touched_scope.py",
+    "tests/test_implement_prepush_test_gate.py",
+    "tests/test_implement_prompt_pinned_sha_contract.py",
+    "tests/test_implement_step_scripts_contract.py",
+    "tests/test_phase_prompt_untrusted_context_contract.py",
+    "tests/test_render_prompt_foundation.py",
+    "tests/test_workflow_untrusted_input_contract.py"
+  ]
+}
