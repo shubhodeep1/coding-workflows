@@ -4530,13 +4530,24 @@ jobs:
     # its shard (moved from orchestrate-poll (0)); since #10413 that step
     # runs after the shard on leg 7 instead (leg 0 took 18m15s of its 20
     # minutes, run 46418093416).
+    # #10459: the repository owner raised this job's limit from 20 to 30
+    # minutes, as #9916 did for orchestrate-poll and #10400 for
+    # tests-heal-plan-and-validation. In final CI run 46597811875 leg 7 ran
+    # its shard for 16m51s and was cancelled 2m50s into "Validation
+    # self-test unit tests" (about 7.5 minutes) with no test failure. In six
+    # final CI runs (11-30 16:05 to 12-01 07:22 UTC), 3 to 7 of the 32
+    # shards took over 12.5 minutes, a different shard each time, slowest
+    # 17.0, so no fixed leg has 7.5 minutes of room under 20; 17.0 + 7.5 =
+    # 24.5 minutes fits under 30. Budget-watch now warns at 22m30s (0.75 x
+    # 30). JOB_TIMEOUT_EXCEPTIONS_MINUTES in
+    # tests/test_ci_job_split_contract.py pins the value.
     # Skipped in quick mode (Phase 4): only static-checks runs there.
     # Push to main (issue #10156): skipped while tests-main-delta's selection
     # holds; runs when that job asks for the full suite (full_required).
     needs: tests-main-delta
     if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (github.event_name != 'push' || github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false' || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -4544,6 +4555,8 @@ jobs:
         # 3.14 (run 43053071771), so the count went to 24. At 24 shards,
         # shard 11 still took 15m16s of 20 minutes (run 43412753795, #9469);
         # 32 brings the slowest shard to roughly 11-12 minutes.
+        # Runs on 11-30 and 12-01 measured the shard step at a median of
+        # about 10 minutes and a slowest of 17.0 (#10459).
         system-python-shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31]
     permissions:
       contents: read
@@ -4969,6 +4982,10 @@ jobs:
       # collection can move load between legs: if budget-watch flags
       # tests-system-python (7), read its step timings (and this step's
       # CI_SUBTEST_END lines) first.
+      # Since #10459 the job's limit is 30 minutes and budget-watch's warn
+      # line is 22m30s: the slow shard changes from run to run (final CI run
+      # 46597811875 cancelled leg 7 at 20 minutes with no test failure), so
+      # the step stays on leg 7 and the job limit was raised instead.
       - name: Validation self-test unit tests
         if: strategy.job-index == 7
         run: |
