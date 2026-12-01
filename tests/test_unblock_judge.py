@@ -7205,6 +7205,19 @@ def test_unblock_judge_wires_existing_pr_routing() -> None:
 	assert "UNBLOCK_EXISTING_PR_ROUTING_ENABLED: ${{ vars.UNBLOCK_EXISTING_PR_ROUTING_ENABLED || 'true' }}" in workflow
 
 
+def test_unblock_judge_workflow_forwards_fixup_head_routing_switch() -> None:
+	# #10427: the repository variable reaches the judge step, default on.
+	workflow = (ROOT / ".github" / "workflows" / "unblock_judge.yml").read_text(encoding="utf-8")
+	step = workflow.split("      - name: Judge the blocked item\n", 1)[1]
+	assert "          UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED: ${{ vars.UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED || 'true' }}\n" in step
+	assert workflow.count("UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED:") == 1
+	assert workflow.count("UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED:") == workflow.count("UNBLOCK_EXISTING_PR_ROUTING_ENABLED:")
+	readme = (ROOT / "README.md").read_text(encoding="utf-8")
+	rows = [line for line in readme.splitlines() if line.startswith("| `UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED` |")]
+	assert len(rows) == 1
+	assert "does not forward this repository variable yet" not in rows[0]
+
+
 def test_judge_routes_issue_reset_to_open_implementation_pr(tmp_path: Path) -> None:
 	plan_comment = _comment("Implementation Plan\n\nDo it", "pipeline-bot", "2026-10-04T07:00:00Z")
 	payload = json.dumps(_impl_pr_payload([{"number": 40, "state": "OPEN", "headRefName": "ai/issue-7", "headRepository": {"nameWithOwner": "o/r"}}]))
