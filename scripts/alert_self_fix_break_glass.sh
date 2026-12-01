@@ -52,6 +52,7 @@
 # Log lines (stdout, stable prefix ALERT_BREAK_GLASS):
 #   ALERT_BREAK_GLASS skip reason=<token>
 #   ALERT_BREAK_GLASS evaluate pr=<n> head=<sha12> condition=<1-6> outcome=true|false reason=<token>
+#   ALERT_BREAK_GLASS candidate pr=<n> head=<sha12>
 #   ALERT_BREAK_GLASS escalate pr=<n> head=<sha12> outcome=sent|failed|deduplicated reason=<token>
 #   ALERT_BREAK_GLASS pass pr=<n> head=<sha12> outcome=posted|post_failed|ledger_failed|recheck_failed reason=<token>
 #   ALERT_BREAK_GLASS notice pr=<n> outcome=sent|failed
