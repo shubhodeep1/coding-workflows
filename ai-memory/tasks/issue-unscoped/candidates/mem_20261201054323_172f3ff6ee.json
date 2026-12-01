@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/orchestrate_state_v2.py:80-81 | severity=low | confidence=5\n  flagged_by: [minimax_minimax-m3]\n  PROBLEM: The docstring still says the variable \"must stay off\" until every reader on every consumer pin can inflate, which contradicts the new workflow default of true.\n  WHY: The reviewer rated this a NIT, which maps to low. It is documentation staleness only, with no runtime failure.\n- agents.md:2083 | severity=high | confidence=3\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The `copilot-pull-request-reviewer` check fails with HTTP 422 `custom_instructions_too_large` because its request includes the repository's `AGENTS.md` and `CLAUDE.md` custom instructions.\n  WHY: The reviewers disagree on severity. openai_gpt-6-luna rated it MAJOR (mapped to high) and z-ai_glm-5_3-flash rated it NIT (mapped to low), so the highest is used. z-ai_glm-5_3-flash called it an external service-side limit that this diff cannot fix. openai_gpt-6-luna noted that the log does not establish whether the agents.md paragraph alone caused the overflow.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- scripts/orchestrate_state_v2.py:80-81 | severity=NIT | confidence=5\n  PROBLEM: The docstring still says the variable \"must stay off\" until every reader on every consumer pin can inflate. That precondition is now met, and the workflow default was flipped to true, so the docstring contradicts the new behaviour.\n  WHY: There is no runtime failure, only stale documentation. It is the only place left in the repo that tells a reader to keep the variable off.\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- agents.md:2083 | severity=MAJOR | confidence=3\n  PROBLEM: The `copilot-pull-request-reviewer` check fails with HTTP 422 `custom_instructions_too_large`, and its request includes the repository's `AGENTS.md` and `CLAUDE.md` custom instructions.\n  WHY: Copilot rejects the request before review starts, so the check fails with no automated review result. The log does not establish whether this paragraph alone caused the size limit to be exceeded.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- (external check, not in diff; head SHA 2e6e537330eacc2b48f5d1d47cd6c1e8d2fd5aaf), check run `copilot-pull-request-reviewer` (run 46573783694, job 142391093993) | severity=NIT | confidence=5\n  PROBLEM: The check fails with HTTP 422 `custom_instructions_too_large` (\"Prompt too big after adding system message\") before any review starts. The log names `AGENTS.md` and `CLAUDE.md` as the custom instructions built for the repo.\n  WHY: This is an external service-side prompt-size rejection, not a defect in the changed code, so this PR's diff cannot fix it. The prior editor round (run 46573766495, comment 7301425338) already investigated it and ignored it on the same head SHA, so it is surfaced only for the record.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "32fea88932de7fa23a698ce6c4189123172c31e6940bd179768de0c0ed7ecbf0",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10448,
+    "run_id": "46581741497",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46581741497",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261201054323_172f3ff6ee",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10448,
+    "run_id": "46581741497"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-01T05:43:23Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
