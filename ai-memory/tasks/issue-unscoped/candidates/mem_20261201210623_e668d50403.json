@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_review_autofix_sweep_zombie_reaper.py:235 | severity=low | confidence=2\n  flagged_by: [anthropic_claude-sonnet-5_5]\n  PROBLEM: `self.assertEqual(self.posts(), [\"cancel 334\", \"force-cancel 334\"])` in `test_409_leads_to_force_cancel_with_real_gh_helpers` failed in CI job `tests-system-python (13)` with `[] != ['cancel 334', 'force-cancel 334']`, because the fake gh recorded no cancel POST.\n  WHY: The PR touches only `tests/test_review_autofix_stage_codex_logs.py` and `tests/test_slop_scan_local.py`, so the failure is likely drift on main or a flaky test, and nothing in the diff needs changing. The reviewer rated it NIT.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tests/test_review_autofix_sweep_zombie_reaper.py:235 | severity=low | confidence=2\n  PROBLEM: `self.assertEqual(self.posts(), [\"cancel 334\", \"force-cancel 334\"])` in `test_409_leads_to_force_cancel_with_real_gh_helpers` failed in CI job `tests-system-python (13)` with `[] != ['cancel 334', 'force-cancel 334']`, because the fake gh recorded no cancel POST.\n  WHY: The PR touches only `tests/test_review_autofix_stage_codex_logs.py` and `tests/test_slop_scan_local.py`, so the failure is likely drift on main or a flaky test. A re-run (46739578047) is queued and its result is unconfirmed. Nothing in the diff needs changing. The reviewer rated it NIT.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===",
+  "fingerprint": "ad4e413138f08d91cd328023cc5e90a1b2de621c5353ce066321b8c65cd142be",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10493,
+    "run_id": "46731104120",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46731104120",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261201210623_e668d50403",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10493,
+    "run_id": "46731104120"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-01T21:06:23Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
