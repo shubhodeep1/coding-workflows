@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import subprocess
+import sys
 
 import yaml
 
@@ -201,7 +202,10 @@ def test_prompts_the_pipeline_sends_name_the_fragment_rule() -> None:
 	"""The implement prompt `implement.yml` actually sends is the inline
 	`mode-implement-inline.txt` heredoc, which never mentioned agents.d/;
 	`prompts/mode-implement.txt` did, but is not what the workflow sends."""
-	workflow = (ROOT / ".github" / "workflows" / "implement.yml").read_text(encoding="utf-8")
+	# The inline prompt lives in scripts/implement_step_run_codex_implementation.sh (#10409).
+	sys.path.insert(0, str(Path(__file__).resolve().parent))
+	from review_autofix_step_scripts import expanded_implement_text
+	workflow = expanded_implement_text()
 	inline_parts = workflow.split('cat > "${PROMPT_TEMPLATE_FILE}" <<\'EOF\'', 1)[1].split("\n          EOF\n", 1)
 	assert len(inline_parts) == 2, "inline implement prompt heredoc terminator not found"
 	inline_prompt = inline_parts[0]
