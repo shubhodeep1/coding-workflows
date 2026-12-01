@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/ci.yml:5744-5747 | severity=low | confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The current PR-head CI run is failing because its required jobs were cancelled; the aggregate step reports those cancellations as unsuccessful.\n  WHY: The run log shows eight needed jobs with `cancelled` results, so the `lint` check exits 1; the reviewer calls this a validation failure rather than a defect in the PR changes, and the cause of the cancellations is not established (source severity: NIT).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: The acceptance table lists a red-on-base run of `tests/test_review_rb_judge_settled_check_diagnostics.py` (status \"not run\").\n  expected_change_site: Validation result for `tests/test_review_rb_judge_settled_check_diagnostics.py` in the PR description or gate output\n  confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna]\n  EVIDENCE: The acceptance table marks the target \"not run\". The test file is new in this PR, so it has no merge-base counterpart. The current CI run's required jobs were cancelled. Sonnet treats this as a gate result, not a code gap (severity NIT, confidence 2). Luna rates it NIT with confidence 5.\n- requirement: Run `tests/test_review_rb_judge_red_check_repair.py`.\n  expected_change_site: Validation result for `tests/test_review_rb_judge_red_check_repair.py`\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The acceptance table marks this target \"not run\". The current-head CI context does not show this test completing, because the required jobs were cancelled.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- TASK_GAP (no file:line) | severity=NIT | confidence=2\n  Requirement: The acceptance table lists a red-on-base run of tests/test_review_rb_judge_settled_check_diagnostics.py, with status \"not run\".\n  Expected change site: A validation-gate result in the PR description. No repository file can supply it.\n  Evidence of absence: The table says the status stays \"not run\" until a gate runs it. The test file is new in this PR, so it does not exist on the merge base. Earlier editor runs report it passing on the PR head (28/28). This is a gate result, not a missing deliverable.\n- Other notes: The only change in the last autofix run is one line in scripts/review_autofix_step_telegram_rb_judge_decision.sh, at line 193. The new wording is true whether checks are still running, already failed, or the diagnostics switch is off. The alert level stays DEBUG. The failed `lint` check-run (run 46555343435) is not caused by this diff; its log shows every needed CI job cancelled, matching the timeout tracked in #10413. HARDENING_SUGGESTIONS: NONE. HARDENING_RISK_SCORE: 0.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/ci.yml:5744-5747 | severity=NIT | confidence=5\n  PROBLEM: The current PR-head CI run is failing because its required jobs were cancelled; the aggregate step reports those cancellations as unsuccessful.\n  WHY: The run log shows eight needed jobs with `cancelled` results, so the `lint` check exits 1. This is a validation failure, not evidence of a defect in the PR changes; the cancellation cause is not established.\n- TASK_GAP\n  Requirement: Run `tests/test_review_rb_judge_settled_check_diagnostics.py` as a red-on-base acceptance check.\n  Expected change site: Validation result for `tests/test_review_rb_judge_settled_check_diagnostics.py`.\n  Evidence of absence: The PR description's acceptance table marks this target \"not run.\" The current run's required jobs were cancelled, not a red-on-base result for this test.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n- TASK_GAP\n  Requirement: Run `tests/test_review_rb_judge_red_check_repair.py`.\n  Expected change site: Validation result for `tests/test_review_rb_judge_red_check_repair.py`.\n  Evidence of absence: The PR description's acceptance table marks this target \"not run.\" The current-head CI context does not show this test completing; the required jobs were cancelled.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "c01f83986e0bd50685010b3b54e6c06b9c139adf4e0ff11ba71953474861279a",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10370,
+    "run_id": "46553760827",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "github-actions[bot]",
+    "run_attempt": 1,
+    "run_id": "46553760827",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261201021723_1cacdfffb1",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10370,
+    "run_id": "46553760827"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-01T02:17:23Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
