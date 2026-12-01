@@ -11,10 +11,9 @@ Three layers:
 - behavioural scenarios through the shared `_run_poller` harness for the
   standalone arm and guards (`path=standalone`), the managed executor
   (`path=executor`) and the managed pre-executor guards (`path=managed`).
-  Reasons with no working harness knob (missing_head, head_advanced, the
-  fetch stage of fallback_push_failed, listing_incomplete on the direct
-  check, inflight on the direct check) are covered by the static contract
-  only.
+  Reasons with no working harness knob (listing_incomplete and inflight on
+  the direct check, and the executor-arm guards that the managed
+  pre-executor guards reach first) are covered by the static contract only.
 """
 
 from __future__ import annotations
@@ -306,6 +305,19 @@ STANDALONE_CASES = {
 		lambda: _standalone_dispatch_first_run(review_dispatch_fail_for_prs=[418], mock_git_checkout_fail=True),
 		"STALL_REVIEW_RETRIGGER_SKIP issue=503 pr=418 path=standalone reason=fallback_push_failed detail=checkout phase=ai:done",
 	),
+	"fallback_push_failed_fetch": (
+		lambda: _standalone_dispatch_first_run(review_dispatch_fail_for_prs=[418], missing_git_branch_fetches=["ai/issue-503"]),
+		"STALL_REVIEW_RETRIGGER_SKIP issue=503 pr=418 path=standalone reason=fallback_push_failed detail=fetch phase=ai:done",
+	),
+	"missing_head": (
+		lambda: _standalone_pr_ai_hold_run({"headRefName": "", "headRefFromApi": ""}),
+		"STALL_REVIEW_RETRIGGER_SKIP issue=504 pr=419 path=standalone reason=missing_head detail=none phase=ai:done",
+	),
+	"head_advanced": (
+		# PR #419's 40-hex snapshot head differs from the fetched origin head.
+		lambda: _standalone_pr_ai_hold_run({}, review_dispatch_fail_for_prs=[419]),
+		"STALL_REVIEW_RETRIGGER_SKIP issue=504 pr=419 path=standalone reason=head_advanced detail=none phase=ai:done",
+	),
 	"pr_ai_hold": (
 		lambda: _standalone_pr_ai_hold_run({"draft": True}),
 		"STALL_REVIEW_RETRIGGER_SKIP issue=504 pr=419 path=standalone reason=pr_ai_hold detail=draft phase=ai:done",
@@ -376,6 +388,23 @@ EXECUTOR_CASES = {
 		{"review_dispatch_fail_for_prs": [91], "mock_git_checkout_fail": True},
 		{},
 		"STALL_REVIEW_RETRIGGER_SKIP issue=10 pr=91 path=executor reason=fallback_push_failed detail=checkout phase=ai:done",
+	),
+	"fallback_push_failed_fetch": (
+		{"review_dispatch_fail_for_prs": [91], "missing_git_branch_fetches": ["ai/issue-10"]},
+		{},
+		"STALL_REVIEW_RETRIGGER_SKIP issue=10 pr=91 path=executor reason=fallback_push_failed detail=fetch phase=ai:done",
+	),
+	"missing_head": (
+		# A numeric PR without a head ref reaches no dispatch.
+		{},
+		{"headRefName": "", "headRefFromApi": ""},
+		"STALL_REVIEW_RETRIGGER_SKIP issue=10 pr=91 path=executor reason=missing_head detail=none phase=ai:done",
+	),
+	"head_advanced": (
+		# A 40-hex snapshot head that differs from the fetched origin head.
+		{"review_dispatch_fail_for_prs": [91]},
+		{"headSha": "f" * 40},
+		"STALL_REVIEW_RETRIGGER_SKIP issue=10 pr=91 path=executor reason=head_advanced detail=none phase=ai:done",
 	),
 	"merge_conflict": (
 		{},
