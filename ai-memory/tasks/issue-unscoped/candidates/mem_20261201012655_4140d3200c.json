@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- TASK_GAP (reviewer states this is NOT a gap)\n  Requirement: \"Move its slowest steps ... into the CI job with the most headroom, unchanged, keeping job and step names\" (issue #10432).\n  Expected change site: .github/workflows/ci.yml (tests-promote-stall-and-review \u2192 tests-system-python) and tests/test_ci_poll_test_sharding.py contract tests.\n  Evidence of absence: not a gap \u2014 all 47 steps are present in tests-system-python (ci.yml 4845-5166) with names/bodies unchanged and only the one-leg `strategy.job-index` guard added; the sharded promote-cycle step remains in the source job; `timeout-minutes` stays 20 on both jobs; MovedPromote10432StepsContractTest pins the registry, ownership, guards, leg spread, and budgets (tests/test_ci_poll_test_sharding.py:6999-7412). No missing deliverable found.\n  ISSUE_CONFIDENCE: 5 (that the deliverables are present)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "a9f4054b344df934352c134214a92f54fb610328459908bc8468ba738e189615",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10434,
+    "run_id": "46549284570",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46549284570",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261201012655_4140d3200c",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10434,
+    "run_id": "46549284570"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 0 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-01T01:26:55Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
