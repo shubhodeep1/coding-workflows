@@ -5,13 +5,32 @@
   "entry_id": "processed_command_10461_7309126672_approved",
   "issue_number": 10461,
   "metadata": {
+    "branch": "ai/issue-10461",
+    "changed_files": [
+      ".claude/commands/implement-plan-ai.md",
+      ".github/workflows/orchestrate.yml",
+      "README.md",
+      "agents.d/10461-orchestrate-plan-reference.md",
+      "changelog.d/10461-orchestrate-plan-reference.md",
+      "docs/INVENTORY.md",
+      "prompts/_templates/mode-orchestrate.txt",
+      "prompts/mode-orchestrate.txt",
+      "scripts/orchestrate_plan_reference.py",
+      "tests/test_orchestrate_plan_reference.py",
+      "workflow-templates/.claude/commands/implement-plan-ai.md"
+    ],
+    "issue_number": 10461,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/10461",
+    "pr_number": 10486,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/10486",
+    "run_attempt": "1",
+    "run_id": "46632857962",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/46632857962"
   },
   "run_attempt": 1,
   "run_id": "46632857962",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-01T11:41:40Z",
+  "status": "completed",
+  "timestamp": "2026-12-01T12:35:11Z",
   "workflow": "implement"
 }
