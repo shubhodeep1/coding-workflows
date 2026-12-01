@@ -1,0 +1,21 @@
+{
+  "discovered_at": "2026-12-01T09:13:24Z",
+  "issue_number": null,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 003 as out-of-scope; anchor=(CI signal, no code site):1; cited_path=check run `copilot-pull-request-reviewer` (run 46593426464, job 142456597390); files_touched=.claude/docs/s23-github-access.md, .claude/hooks/gh_api_write_guard.py, CLAUDE.md, changelog.d/10455-gh-api-guard-routine-issue-create.md, tests/test_gh_api_write_guard.py, workflow-templates/.claude/docs/s23-github-access.md, workflow-templates/.claude/hooks/gh_api_write_guard.py.",
+  "phase": "review_autofix",
+  "pr_number": 10455,
+  "record_id": "lesson_20261201091324_c1fedcc077",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "check run `copilot-pull-request-reviewer` (run 46593426464, job 142456597390)",
+    "(CI signal, no code site)",
+    ".claude/docs/s23-github-access.md",
+    ".claude/hooks/gh_api_write_guard.py",
+    "CLAUDE.md",
+    "changelog.d/10455-gh-api-guard-routine-issue-create.md",
+    "tests/test_gh_api_write_guard.py",
+    "workflow-templates/.claude/docs/s23-github-access.md",
+    "workflow-templates/.claude/hooks/gh_api_write_guard.py"
+  ]
+}
