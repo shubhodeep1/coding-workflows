@@ -17,8 +17,9 @@ Three layers:
   and default branch first and returns rc 2), standalone pr_lookup_failed
   with detail=implementation (a mention-only rejection always outranks a PR
   fetch failure in _resolve_issue_implementation_pr), and the executor-arm
-  merge_train / capacity_wait / pr_ai_hold guards that the managed
-  pre-executor guards reach first.
+  merge_train / capacity_wait guards that the managed pre-executor guards
+  reach first. The executor-arm pr_ai_hold re-check is reached when the
+  linked-PR cache lacks the hold fields (graphql_omit_pr_hold_fields).
 """
 
 from __future__ import annotations
@@ -503,6 +504,14 @@ EXECUTOR_CASES = {
 		{"active_autofix_runs": FAILED_REVIEW_RUN, "mock_store_extra": {"pr_named_listing_fail": True}},
 		{},
 		"STALL_REVIEW_RETRIGGER_SKIP issue=10 pr=91 path=executor reason=dispatch_already_active detail=redispatch phase=ai:done",
+	),
+	"pr_ai_hold": (
+		# The linked-PR cache lacks isDraft/title, so the managed owner-hold
+		# guard fails open and the executor's REST re-check stops the draft PR
+		# (as in test_managed_retrigger_review_rechecks_hold_on_rest_payload).
+		{"mock_store_extra": {"graphql_omit_pr_hold_fields": True}},
+		{"draft": True},
+		"STALL_REVIEW_RETRIGGER_SKIP issue=10 pr=91 path=executor reason=pr_ai_hold detail=draft phase=ai:done",
 	),
 }
 
