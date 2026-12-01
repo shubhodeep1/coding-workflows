@@ -919,9 +919,32 @@ def test_activation_log_head_gate_post_failure_falls_back(tmp_path: Path) -> Non
 def test_activation_log_ci_final_failure_writes_no_output(tmp_path: Path) -> None:
 	result, calls, output = _activation(tmp_path, REVIEW_FINAL_CI_WORKFLOW="ci.yml", FAKE_FAIL="ci_final")
 	assert result.returncode == 2
-	assert len(_status_posts(calls, "ai-review/head-gate")) == 1
+	# The success is withdrawn (re-posted as pending) before the normal path.
+	gate = _status_posts(calls, "ai-review/head-gate")
+	assert [next(a for a in call["args"] if a.startswith("state=")) for call in gate] == ["state=success", "state=pending"]
 	assert _merge_calls(calls) == [] and output == ""
 	assert "outcome=skipped reason=final_ci_post_failed" in result.stdout
+
+
+def test_gate_main_takes_todays_path_after_a_ci_final_failure(tmp_path: Path) -> None:
+	# rc=2: the gate main falls through, so the deterministic skip posts its
+	# own success after the pending, exactly as without the fast path.
+	result, calls, output = _activation(tmp_path, main=True, REVIEW_FINAL_CI_WORKFLOW="ci.yml", FAKE_FAIL="ci_final",
+		DETERMINISTIC_SKIP="true", GATE_DET_SKIP_REASON="docs_only")
+	assert result.returncode == 0, result.stderr
+	gate = _status_posts(calls, "ai-review/head-gate")
+	assert [next(a for a in call["args"] if a.startswith("state=")) for call in gate] == ["state=success", "state=pending", "state=success"]
+	assert "description=deterministic skip: docs_only" in gate[-1]["args"]
+	assert _merge_calls(calls) == [] and output == ""
+
+
+def test_gate_main_leaves_the_head_pending_after_a_ci_final_failure_without_a_skip(tmp_path: Path) -> None:
+	# Security-pass hold / codex-agent path: head-gate stays pending.
+	result, calls, output = _activation(tmp_path, main=True, REVIEW_FINAL_CI_WORKFLOW="ci.yml", FAKE_FAIL="ci_final")
+	assert result.returncode == 0, result.stderr
+	gate = _status_posts(calls, "ai-review/head-gate")
+	assert [next(a for a in call["args"] if a.startswith("state=")) for call in gate] == ["state=success", "state=pending"]
+	assert output == ""
 
 
 def test_activation_log_auto_merge_failure_posts_success_once(tmp_path: Path) -> None:
@@ -972,7 +995,19 @@ def test_review_autofix_wires_the_activation_log_fast_path() -> None:
 
 def test_evaluate_gate_writes_the_fast_path_input_without_an_api_call() -> None:
 	text = (ROOT / "scripts" / "review_autofix_step_evaluate_gate.sh").read_text(encoding="utf-8")
-	assert "draft: (.draft // null)" in text
+	# The PR-read filter and the pr_draft_gate expression, run on real PR
+	# payloads: a ready PR (draft false) must read as not a draft.
+	read_filter = next(line.strip()[len("--jq '"):line.strip().rindex("' 2>")]
+		for line in text.splitlines() if line.strip().startswith("--jq '{state: (.state // \"\"), merged:"))
+	assert "draft: (.draft // null)" not in read_filter
+	draft_line = next(line for line in text.splitlines() if line.strip().startswith('pr_draft_gate="$(printf'))
+	draft_expr = draft_line[draft_line.index("jq -r '") + len("jq -r '"):draft_line.index("' 2>")]
+	if shutil.which("jq") is None:
+		pytest.skip("jq is required to evaluate the PR-read filter")
+	for pr, expected in (({"draft": False}, "false"), ({"draft": True}, "true"), ({}, "true"), ({"draft": None}, "true"), ({"draft": "false"}, "true")):
+		read = subprocess.run(["jq", "-c", read_filter], input=json.dumps(pr), capture_output=True, text=True, check=True).stdout
+		gate = subprocess.run(["jq", "-r", draft_expr], input=read, capture_output=True, text=True, check=True).stdout.strip()
+		assert gate == expected, (pr, read, gate)
 	start = text.index("# ----- Activation-log fast path input (#10489) -----")
 	block = text[start:text.index('echo "post_merge_dispatch=', start)]
 	assert "gh " not in block and "gate_fetch_pr_files" not in block

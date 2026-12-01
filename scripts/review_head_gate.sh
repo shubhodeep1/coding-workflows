@@ -203,8 +203,10 @@ review_head_gate_updater_exempt()
 # requires), and one `gh pr merge --squash --auto --match-head-commit`.
 # Fails closed: any missing, invalid or unreadable input logs outcome=skipped,
 # posts nothing and returns 1 (normal review path). Return 2: head-gate
-# success posted but the ci/final post failed (the normal path then runs its
-# final CI; the caller must not post head-gate success again). Return 0:
+# success posted but the ci/final post failed; head-gate is re-posted as
+# pending (so the premature success cannot stand while the normal path's
+# security pass or review runs) and the caller takes today's path, which
+# posts its own success where that path would. Return 0:
 # posted; activation_log_fast_path=true is written to GITHUB_OUTPUT even when
 # enabling auto-merge failed (reason=auto_merge_failed; the next gate run
 # retries). Logs exactly one
@@ -294,6 +296,10 @@ review_head_gate_activation_log_fast_path()
 			bash "$(dirname -- "${BASH_SOURCE[0]}")/ci_final_status.sh" 2>/dev/null || true)"
 		[ -n "${al_final_out}" ] && printf '%s\n' "${al_final_out}"
 		if [[ "${al_final_out}" != *"state=success outcome=posted"* ]]; then
+			# Withdraw the head-gate success posted above before handing the
+			# head back to the normal path (it holds head-gate pending until
+			# its own work clears). A failed re-post leaves a ::warning:: line.
+			review_head_gate_post_status "${al_repo}" "${al_sha}" pending "activation-log fast path: ci/final post failed; normal review"
 			al_log skipped final_ci_post_failed
 			return 2
 		fi
@@ -330,12 +336,13 @@ review_head_gate_main()
 		fi
 	fi
 	# #10489: the activation-log fast path. Only the late gate call passes
-	# the evaluate step's input file. rc 0/2: head-gate success is already
-	# posted, so neither branch below posts it again; rc 1: today's path.
+	# the evaluate step's input file. rc 0: head-gate success is posted, so
+	# neither branch below posts it again; rc 1 and rc 2 (ci/final post
+	# failed, head-gate re-posted as pending): today's path below.
 	if [ -n "${GATE_ACTIVATION_LOG_INPUT_FILE:-}" ] && [ -n "${GATE_HEAD_SHA:-}" ]; then
 		local al_rc=0
 		review_head_gate_activation_log_fast_path "${REPOSITORY:-}" "${PR_NUMBER:-}" "${GATE_HEAD_SHA}" "${GATE_ACTIVATION_LOG_INPUT_FILE}" || al_rc=$?
-		if [ "${al_rc}" -eq 0 ] || [ "${al_rc}" -eq 2 ]; then
+		if [ "${al_rc}" -eq 0 ]; then
 			return 0
 		fi
 	fi

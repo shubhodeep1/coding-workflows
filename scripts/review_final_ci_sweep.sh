@@ -521,6 +521,11 @@ review_final_ci_sweep_main()
 		# fast path): nothing to dispatch, no read, no cap spent.
 		if [ "${fci_known_ci_final:-unknown}" = "success" ]; then
 			echo "REVIEW_FINAL_CI pr=${number} head=${sha} outcome=exists reason=status_success"
+			# Still counted in gate_not_success when its head-gate is known
+			# and not success, so that summary field keeps its meaning.
+			if [ "${known_state:-unknown}" != "unknown" ] && [ "${known_state}" != "success" ]; then
+				skipped_gate=$((skipped_gate + 1))
+			fi
 			continue
 		fi
 		# Known from the snapshot and not success: no read, no cap spent.
@@ -555,6 +560,9 @@ review_final_ci_sweep_main()
 			read -r state fci_known_ci_final _ <<< "${state:-unknown unknown}"
 			if [ "${fci_known_ci_final:-}" = "success" ]; then
 				echo "REVIEW_FINAL_CI pr=${number} head=${sha} outcome=exists reason=status_success"
+				if [ "${state}" != "success" ]; then
+					skipped_gate=$((skipped_gate + 1))
+				fi
 				continue
 			fi
 		fi

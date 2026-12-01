@@ -2087,6 +2087,16 @@ def test_sweep_skips_a_head_whose_ci_final_is_already_success(fake_gh, tmp_path:
 	assert not any(f"head_sha={SHA}" in " ".join(call) for call in calls)
 
 
+def test_sweep_ci_final_success_still_counts_a_non_success_head_gate(fake_gh, tmp_path: Path) -> None:
+	# The skip keeps the summary's gate_not_success field accurate.
+	snapshot = [{"number": 1, "head_ref": "docs/activation", "head_sha": SHA, "head_gate_state": "pending", "ci_final_state": "success"}]
+	fixtures = {f"repos/{REPO}/actions/workflows/ci.yml/runs?per_page=100": {"body": {"workflow_runs": []}}}
+	result, calls = _sweep(fake_gh, tmp_path, snapshot, fixtures)
+	assert f"REVIEW_FINAL_CI pr=1 head={SHA} outcome=exists reason=status_success" in result.stdout, result.stdout + result.stderr
+	assert "candidates=1 checked=0 gate_not_success=1 ensured=0" in result.stdout, result.stdout
+	assert _dispatches(calls) == []
+
+
 def test_sweep_fallback_reads_ci_final_from_the_same_status_call(fake_gh, tmp_path: Path) -> None:
 	snapshot = [{"number": 1, "head_ref": "docs/activation", "head_sha": SHA}]
 	fixtures = {
