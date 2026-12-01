@@ -34,7 +34,7 @@ jobs:
       report_file: ${{ steps.phase2.outputs.report_file }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
           token: ${{ secrets.GH_PAT || github.token }}
@@ -269,7 +269,7 @@ jobs:
       tracking_issue: ${{ steps.phase3.outputs.tracking_issue }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           fetch-depth: 1
           token: ${{ secrets.GH_PAT || github.token }}

@@ -44,7 +44,7 @@ jobs:
       ALERT_MSG_LEVEL: ${{ inputs.alert_msg_level }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Install pinned OpenCode
         uses: ./.github/actions/install-opencode

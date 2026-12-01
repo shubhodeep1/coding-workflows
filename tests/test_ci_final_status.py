@@ -263,7 +263,7 @@ def test_status_steps_are_the_last_steps_of_lint() -> None:
 	checkout, status = steps[-2], steps[-1]
 	assert checkout["if"] == "always() && !cancelled()"
 	assert checkout["continue-on-error"] is True
-	assert checkout["uses"] == "actions/checkout@v5"
+	assert checkout["uses"] == "actions/checkout@v7"
 	assert checkout["with"]["ref"] == "${{ github.sha }}"
 	assert checkout["with"]["path"] == ".ci-final-status"
 	assert checkout["with"]["fetch-depth"] == 1
