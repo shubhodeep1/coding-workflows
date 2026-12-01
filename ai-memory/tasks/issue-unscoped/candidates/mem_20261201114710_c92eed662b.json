@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/ci.yml:5722-5725 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna]\n  PROBLEM: The `lint` aggregate check failed because the `tests-system-python (0)` shard was cancelled. This does not map to any hunk in the PR diff.\n  WHY: The aggregate treats any non-success result as a failure, so the shard needs a fresh CI run rather than a code change. Both reviewers rated it NIT, and z-ai_glm-5_3-flash and minimax_minimax-m3 noted it in prose without listing it as a finding. The reported line references are about 5724 and 5722-5724.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- .github/workflows/ci.yml:~5724 | severity=NIT | confidence=2\n  PROBLEM: The `lint` check on head f48cdc10af79 failed because the leg `tests-system-python (0)` was cancelled. `ci.yml` is not among the PR's changed files.\n  WHY: The aggregate counts any result other than success as a failure. The cancellation comes from the runner or the job timeout, so the fix is a fresh run of that shard.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/ci.yml:5722-5724 | severity=NIT | confidence=5\n  PROBLEM: The final CI check is failing because the system-Python test job (`tests-system-python (0)`) was cancelled. This does not map to a defect in the PR diff.\n  WHY: The aggregate treats the cancelled job as unsuccessful and exits with failure, so the check needs a successful rerun to confirm final CI status.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "36c7b119ebe9921c193114a138038f0113137f88be09d57ec67053ce2ccfddee",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10419,
+    "run_id": "46625600097",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46625600097",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261201114710_c92eed662b",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10419,
+    "run_id": "46625600097"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-01T11:47:10Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
