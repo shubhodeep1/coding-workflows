@@ -23610,8 +23610,10 @@ To resume, fix the blocker, then remove \`ai:needs-human\`.
 
 # Issue #10168: one STALL_REVIEW_RETRIGGER_SKIP line for every stall-recovery
 # retrigger_review pass that dispatches no review, from the executor arm below
-# (path=executor: the managed path and the stall judge) and the inline arm of
-# run_standalone_stall_recovery plus its pre-dispatch guards (path=standalone).
+# (path=executor: the managed path and the stall judge), the pre-executor
+# guards of recover_stalled_issue when the requested action is retrigger_review
+# (path=managed), and the inline arm of run_standalone_stall_recovery plus its
+# pre-dispatch guards (path=standalone).
 #   STALL_REVIEW_RETRIGGER_SKIP issue=<n> pr=<n|none> path=<path> reason=<token> detail=<token|none> phase=<phase>
 # Every value is reduced to [A-Za-z0-9:_.-] (no CR/LF, no `::`), so a PR or
 # label value cannot forge a second line or a workflow command. No API calls;
@@ -31680,6 +31682,9 @@ PY
 
     if issue_has_active_workflow "${issue_num}"; then
       echo "  [standalone-stall] Issue #${issue_num} has a recent active workflow run — skipping recovery."
+      if [ "${action}" = "retrigger_review" ]; then
+        _stall_retrigger_review_skip_log standalone "${issue_num}" "" active_workflow none "${phase}"
+      fi
       if [ -z "${state_comment_id}" ] || [ "${updated_state}" != "${state_json}" ]; then
         write_standalone_state_json "${issue_num}" "${updated_state}" "${state_comment_id}"
       fi
@@ -33419,6 +33424,9 @@ recover_stalled_issue() {
   # ---- Guard: skip recovery if a *fresh* workflow is actively processing this issue ----
   if issue_has_active_workflow "${issue_num}"; then
     echo "STALL_SKIP issue=${issue_num} reason=active_workflow phase=${phase} action=${action}"
+    if [ "${action}" = "retrigger_review" ]; then
+      _stall_retrigger_review_skip_log managed "${issue_num}" "" active_workflow none "${phase}"
+    fi
     return 1  # Signal: no action taken (caller should not increment counter)
   fi
 
@@ -33446,10 +33454,16 @@ recover_stalled_issue() {
   fi
   if [ "${phase}" = "ai:done" ] && _linked_pr_is_merge_queued "${_fresh_lpr_entry}"; then
     echo "STALL_SKIP issue=${issue_num} reason=merge_train_queued pr=$(printf '%s' "${_fresh_lpr_entry}" | jq -r '.number // "unknown"') phase=${phase} action=${action}"
+    if [ "${action}" = "retrigger_review" ]; then
+      _stall_retrigger_review_skip_log managed "${issue_num}" "$(printf '%s' "${_fresh_lpr_entry}" | jq -r '.number // empty' 2>/dev/null || true)" merge_train none "${phase}"
+    fi
     return 1  # Intentional train wait; do not consume stall budget or alert.
   fi
   if [ "${phase}" = "ai:done" ] && _linked_pr_is_capacity_waiting "${_fresh_lpr_entry}"; then
     echo "STALL_SKIP issue=${issue_num} reason=claude_capacity_wait pr=$(printf '%s' "${_fresh_lpr_entry}" | jq -r '.number // "unknown"') phase=${phase} action=${action}"
+    if [ "${action}" = "retrigger_review" ]; then
+      _stall_retrigger_review_skip_log managed "${issue_num}" "$(printf '%s' "${_fresh_lpr_entry}" | jq -r '.number // empty' 2>/dev/null || true)" capacity_wait none "${phase}"
+    fi
     return 1  # Intentional capacity wait (issue #7370); no stall budget or alert.
   fi
   if _check_merged_pr_guard "${issue_num}" "${_fresh_lpr_entry}"; then
@@ -33492,6 +33506,9 @@ recover_stalled_issue() {
     local _recover_hold_pr_num=""
     _recover_hold_pr_num="$(printf '%s' "${_recover_hold_pr_json}" | jq -r '.number // empty' 2>/dev/null || true)"
     echo "STALL_SKIP issue=${issue_num} reason=pr_ai_hold pr=${_recover_hold_pr_num} detail=${_recover_hold_reason} phase=${phase} action=none requested_action=${action}"
+    if [ "${action}" = "retrigger_review" ]; then
+      _stall_retrigger_review_skip_log managed "${issue_num}" "${_recover_hold_pr_num}" pr_ai_hold "${_recover_hold_reason}" "${phase}"
+    fi
     STALL_RECOVERY_EFFECTIVE_ACTION="${action}_skipped_pr_ai_hold"
     STALL_RECOVERY_SHOULD_INCREMENT="false"
     return 1
@@ -33625,6 +33642,9 @@ recover_stalled_issue() {
         _opr_hold_reason="$(_stall_pr_ai_hold_reason "${_opr_json}" "${stall_minutes}")"
         if [ -n "${_opr_hold_reason}" ]; then
           echo "STALL_SKIP issue=${issue_num} reason=pr_ai_hold pr=${_lpr_num} detail=${_opr_hold_reason} phase=${phase} action=none requested_action=${action}"
+          if [ "${action}" = "retrigger_review" ]; then
+            _stall_retrigger_review_skip_log managed "${issue_num}" "${_lpr_num}" pr_ai_hold "${_opr_hold_reason}" "${phase}"
+          fi
           STALL_RECOVERY_EFFECTIVE_ACTION="${action}_skipped_pr_ai_hold"
           STALL_RECOVERY_SHOULD_INCREMENT="false"
           return 1

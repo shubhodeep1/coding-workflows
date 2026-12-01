@@ -6,10 +6,11 @@ Three layers:
   (line format, sanitising, return code);
 - a static contract over both retrigger_review arms of
   scripts/orchestrate_poll_process.sh (every skip site logs, the reason set
-  per path is closed, the standalone arm has a single emit site);
+  per path is closed, the standalone arm has a single emit site) and over the
+  managed pre-executor guards of recover_stalled_issue (`path=managed`);
 - behavioural scenarios through the shared `_run_poller` harness for the
-  standalone arm (`path=standalone`) and the managed executor
-  (`path=executor`). Reasons with no working harness knob (missing_head,
+  standalone arm (`path=standalone`), the managed executor (`path=executor`)
+  and the managed pre-executor owner-hold guard (`path=managed`). Reasons with no working harness knob (missing_head,
   head_advanced, the fetch stage of fallback_push_failed, listing_incomplete
   on the direct check, inflight) are covered by the static contract only.
 """
@@ -22,6 +23,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.agents_doc import agents_text
 from tests.test_orchestrate_poll_process import (
 	_extract_latest_standalone_state,
 	_managed_held_pr_run,
@@ -33,7 +35,6 @@ from tests.test_orchestrate_poll_process import (
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = REPO_ROOT / "scripts" / "orchestrate_poll_process.sh"
-FRAGMENT = REPO_ROOT / "agents.d" / "10168-stall-retrigger-review-skip-log.md"
 PREFIX = "STALL_REVIEW_RETRIGGER_SKIP"
 
 EXECUTOR_REASONS = {
@@ -64,7 +65,8 @@ STANDALONE_ARM_REASONS = {
 	"fallback_push_failed",
 	"no_implementation_pr",
 }
-STANDALONE_GUARD_REASONS = {"merge_train", "capacity_wait", "merge_conflict", "pr_ai_hold"}
+STANDALONE_GUARD_REASONS = {"active_workflow", "merge_train", "capacity_wait", "merge_conflict", "pr_ai_hold"}
+MANAGED_GUARD_REASONS = {"active_workflow", "merge_train", "capacity_wait", "pr_ai_hold"}
 
 
 def _text() -> str:
@@ -98,6 +100,13 @@ def _standalone_arm() -> str:
 	start = fn.index("\n      retrigger_review)\n")
 	end = fn.index("\n      attempt_merge)\n", start)
 	return fn[start:end]
+
+
+def _recover_fn() -> str:
+	text = _text()
+	start = text.index("\nrecover_stalled_issue() {\n")
+	end = text.index("\n}\n", start)
+	return text[start:end]
 
 
 def _run_helper(*args: str) -> subprocess.CompletedProcess:
@@ -196,14 +205,27 @@ def test_standalone_pre_dispatch_guards_log():
 	pre = fn[:fn.index("\n      retrigger_review)\n")]
 	reasons = set(re.findall(r'_stall_retrigger_review_skip_log standalone "[^"]*" (?:"[^"]*"|"\$\(.*?\)") ([a-z_]+) ', pre))
 	assert reasons == STANDALONE_GUARD_REASONS
-	# The ai:done merge-train / capacity guards and the owner-hold guard fire
-	# for any action; they log only for retrigger_review.
-	assert pre.count('if [ "${action}" = "retrigger_review" ]; then\n        _stall_retrigger_review_skip_log standalone') == 3
+	# The active-workflow, ai:done merge-train / capacity and owner-hold
+	# guards fire for any action; they log only for retrigger_review.
+	assert pre.count('if [ "${action}" = "retrigger_review" ]; then\n        _stall_retrigger_review_skip_log standalone') == 4
 
 
-def test_prefix_registered_in_agents_fragment():
-	text = FRAGMENT.read_text(encoding="utf-8")
-	assert '<!-- agents: section="Stable log prefixes (contractual)" -->' in text
+def test_managed_pre_executor_guards_log_only_for_retrigger_review():
+	fn = _recover_fn()
+	calls = re.findall(r'_stall_retrigger_review_skip_log managed "[^"]*" (?:"[^"]*"|"\$\(.*?\)") ([a-z_]+) ', fn)
+	assert set(calls) == MANAGED_GUARD_REASONS
+	# Every managed call sits directly under an action == retrigger_review gate.
+	lines = fn.splitlines()
+	sites = [i for i, line in enumerate(lines) if "_stall_retrigger_review_skip_log managed" in line]
+	assert len(sites) == len(calls) == 5
+	for index in sites:
+		assert lines[index - 1].strip() == 'if [ "${action}" = "retrigger_review" ]; then', lines[index]
+
+
+def test_prefix_registered_in_agents_doc():
+	# Read through agents_doc so the check holds before and after the release
+	# fold deletes the agents.d fragment.
+	text = agents_text()
 	assert f"- `{PREFIX}`" in text
 	assert f"LOG_PREFIX.name={PREFIX}" in text
 
@@ -350,3 +372,14 @@ def test_executor_dispatch_writes_no_skip_line():
 	result = _managed_held_pr_run("ai:done", 0, {})
 	assert any(str(d.get("pr_number")) == "91" for d in result.get("review_dispatches", [])), result["stdout"]
 	assert _skip_lines(result["stdout"]) == []
+
+
+def test_managed_owner_hold_guard_logs_for_retrigger_review():
+	# The pre-executor owner-hold guard in recover_stalled_issue stops the
+	# ai:done retrigger_review before the executor arm runs.
+	result = _managed_held_pr_run("ai:done", 0, {"draft": True})
+	assert "Action: retrigger_review" in result["stdout"], result["stdout"]
+	assert _skip_lines(result["stdout"]) == [
+		"STALL_REVIEW_RETRIGGER_SKIP issue=10 pr=91 path=managed reason=pr_ai_hold detail=draft phase=ai:done",
+	], result["stdout"]
+	assert result.get("review_dispatches", []) == []
