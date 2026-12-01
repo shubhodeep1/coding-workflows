@@ -1,0 +1,20 @@
+{
+  "discovered_at": "2026-12-01T01:58:26Z",
+  "issue_number": 10168,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 004 as out-of-scope; anchor=.github/workflows (external check `copilot-pull-request-reviewer`):1; cited_path=external check copilot-pull-request-reviewer (no repository file); files_touched=agents.d/10168-stall-retrigger-review-skip-log.md, changelog.d/10168-stall-retrigger-review-skip-log.md, scripts/alert_self_fix_break_glass.sh, scripts/orchestrate_poll_process.sh, tests/test_alert_self_fix_break_glass.py, tests/test_stall_retrigger_review_skip_log.py.",
+  "phase": "review_autofix",
+  "pr_number": 10436,
+  "record_id": "lesson_20261201015826_94ab34767b",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "external check copilot-pull-request-reviewer (no repository file)",
+    ".github/workflows (external check `copilot-pull-request-reviewer`)",
+    "agents.d/10168-stall-retrigger-review-skip-log.md",
+    "changelog.d/10168-stall-retrigger-review-skip-log.md",
+    "scripts/alert_self_fix_break_glass.sh",
+    "scripts/orchestrate_poll_process.sh",
+    "tests/test_alert_self_fix_break_glass.py",
+    "tests/test_stall_retrigger_review_skip_log.py"
+  ]
+}
