@@ -1,5 +1,5 @@
 <!-- changelog: changed -->
-- **ChatGPT account reviewer switched on, on `gpt-6.2-astra`.** `.github/ai/chatgpt_pool.json` now ships `reviewer_slot_enabled: true` with model `gpt-6.2-astra`, so the review panel's `openai/gpt-6-luna` seat is served by `chatgpt/gpt-6.2-astra` on the ChatGPT account instead of OpenRouter.
+- **ChatGPT account reviewer switched on with `gpt-6.2-astra`.** `.github/ai/chatgpt_pool.json` now ships `reviewer_slot_enabled: true` with model `gpt-6.2-astra`, so the review panel's `openai/gpt-6-luna` seat is served by `chatgpt/gpt-6.2-astra` on the ChatGPT account instead of OpenRouter.
 
 Every repository that runs `review_autofix.yml` picks this up: coding-workflows from `promote-candidate` once this merges, consumer repos on the first `@stable` release that carries it. Lite-tier reviews now run the two account reviewers (Sonnet and ChatGPT), standard-tier reviews run those two plus two seeded OpenRouter draws, and full-tier reviews keep all five seats with ChatGPT in luna's place. When the account cannot be used the seat is skipped (`skipped_pool`), with no OpenRouter fallback; a lite review whose account reviewers both fail still runs one seeded OpenRouter reviewer. Each run's `reviewer-findings-<run_id>-<run_attempt>` artifact records which reviewer flagged each issue for the trial comparison.
 

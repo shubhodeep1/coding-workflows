@@ -4,8 +4,9 @@
 The review panel's GPT slot can run the Codex CLI on a ChatGPT account
 (.github/actions/chatgpt-pool-token) in a read-only review sandbox behind
 scripts/chatgpt_codex_relay.py. The whole path is gated on
-reviewer_slot_enabled in .github/ai/chatgpt_pool.json (shipped false): off,
-the panel, the tiers and the log are unchanged. The harness extracts the real
+reviewer_slot_enabled in .github/ai/chatgpt_pool.json (shipped true since the
+go-live step; false before it): off, the panel, the tiers and the log are
+unchanged. The harness extracts the real
 functions from scripts/review_run_reviewers.sh and fakes the sandbox helper.
 """
 
