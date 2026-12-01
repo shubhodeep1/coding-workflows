@@ -965,11 +965,13 @@ def test_author_note_summary_disarms_urls(tmp_path: Path) -> None:
 	(runtime / "review_no_change_site_notes.tsv").write_text(
 		"iss_a\t.github/workflows/ci.yml\t3\tNAMING / BACKWARD COMPATIBILITY\thigh\tSee https://evil.example/x and www.evil.example for details.\n"
 		# Interleaved characters the filter strips must not rebuild a URL.
-		"iss_b\t.github/workflows/ci.yml\t4\tNAMING / BACKWARD COMPATIBILITY\thigh\tAlso https:?//evil2.example and ww!w.evil3.example here.\n",
+		"iss_b\t.github/workflows/ci.yml\t4\tNAMING / BACKWARD COMPATIBILITY\thigh\tAlso https:?//evil2.example and ww!w.evil3.example here.\n"
+		# A word character before www. (no \b boundary) must still be disarmed.
+		"iss_c\t.github/workflows/ci.yml\t5\tNAMING / BACKWARD COMPATIBILITY\thigh\tThen _www.evil4.example too.\n",
 		encoding="utf-8",
 	)
 	sync = _run_sync(tmp_path)
-	assert "author_notes=2" in sync.stdout
+	assert "author_notes=3" in sync.stdout
 	assert _gh_calls(tmp_path) == []
 	summary = (tmp_path / "runtime" / "review_unreachable_summary.md").read_text(encoding="utf-8")
 	assert "Author-side notes" in summary
@@ -977,3 +979,4 @@ def test_author_note_summary_disarms_urls(tmp_path: Path) -> None:
 	assert "www." not in summary
 	assert "evil.example/x" in summary
 	assert "evil2.example" in summary and "evil3.example" in summary
+	assert "evil4.example" in summary
