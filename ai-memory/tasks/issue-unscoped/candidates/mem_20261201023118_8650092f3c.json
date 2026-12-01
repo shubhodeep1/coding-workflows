@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/ci_budget_watch.py:286-318 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, minimax_minimax-m3, z-ai_glm-5_3-flash]\n  PROBLEM: The `_headroom_rows` docstring still reads \"Other jobs of the run with a timeout, most headroom first.\", but lines 309-318 now return green rows first (most headroom first, cut to `limit - keep`), followed by up to `NON_GREEN_HEADROOM_ROWS` non-green rows chosen by least headroom.\n  WHY: Nothing fails at runtime, but the stale docstring will mislead the next reader about the row order and about which rows survive the cap. All four reviewers rated it NIT, mapped here to low. Minimax filed it under NAMING / BACKWARD COMPATIBILITY; the other three filed it under CORRECTNESS & LOGIC or as an additional finding.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \u201cFor every other job of the same run that has a `timeout-minutes` and ran at least one step,\u201d show up to 12 rows \u201csorted by headroom, largest first.\u201d\n  expected_change_site: `scripts/ci_budget_watch.py`, `_headroom_rows`\n  confidence=5\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: Lines 309-318 sort green jobs before non-green jobs, then select non-green rows by least headroom first, so the returned rows are not globally sorted by descending headroom. When the cap applies, the selected rows also favour low-headroom non-green jobs over higher-headroom ones. The reviewer rated this NIT.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/ci_budget_watch.py:line 286, the `_headroom_rows` docstring \"Other jobs of the run with a timeout, most headroom first. Matrix legs use the base job's timeout.\", compared with lines 309-318 | severity=NIT | confidence=4\n  PROBLEM: The docstring still says \"most headroom first\", but the function now returns green rows first (most headroom first, cut to `limit - keep`), then up to `NON_GREEN_HEADROOM_ROWS` non-green rows picked by least headroom and listed by most headroom. The table heading at line 361 and the agents.d fragment describe the real order.\n  WHY: It does not fail at runtime. The stale docstring would mislead the next maintainer. The reviewer checked the selection arithmetic (15/7 gives 8+4, 3/20 gives 3+9, 0 green gives up to 12, no non-green is unchanged) and found it correct.\n  HARDENING: Rewrite the line 286 docstring to describe the green-first order and the non-green slots (estimated 2 lines). HARDENING_RISK_SCORE: 0.\n- TASK COMPLETENESS / INTENT GAPS: NONE. The reviewer matched every requirement of issue #10433 to the diff.\n- Note: the failed `copilot-pull-request-reviewer` check (run 46558698667) failed with HTTP 422 `custom_instructions_too_large`. It involves no file in this PR and was not raised as a finding.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- scripts/ci_budget_watch.py:286 | severity=NIT | confidence=4\n  PROBLEM: The docstring for `_headroom_rows` is outdated. It says \"most headroom first\", but the function now returns green rows first, then up to `NON_GREEN_HEADROOM_ROWS` non-green rows picked by least headroom (lines 309-318).\n  WHY: It does not affect runtime, but it misleads readers about the function's return order and content.\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- scripts/ci_budget_watch.py:line 286, the docstring of `_headroom_rows` | severity=NIT | confidence=5\n  PROBLEM: The docstring reads \"Other jobs of the run with a timeout, most headroom first.\", but the function returns green rows first (most headroom), then up to `NON_GREEN_HEADROOM_ROWS` non-green rows picked by least headroom, with green rows cut to `limit - keep`. The new order is documented in the inline comment at lines 312-315, the agents.d fragment and the table heading.\n  WHY: No runtime failure; the docstring is stale. The function and `test_headroom_cap_keeps_non_green_rows_when_many_jobs_are_green` at tests/test_ci_budget_watch.py:595-613 are correct.\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \u201cFor every other job of the same run that has a `timeout-minutes` and ran at least one step,\u201d show up to 12 rows \u201csorted by headroom, largest first.\u201d\n  Expected change site: `scripts/ci_budget_watch.py`, `_headroom_rows`.\n  Evidence of absence: Lines 309-318 sort green jobs before non-green jobs, then select non-green rows by least headroom first. The returned rows are therefore not globally sorted by descending headroom as required; when the cap applies, the selected rows also prioritize low-headroom non-green jobs over higher-headroom ones.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/ci_budget_watch.py:line 286 (`_headroom_rows` docstring), contrasted with lines 309-318 | severity=NIT | confidence=4\n  PROBLEM: The docstring still reads \"Other jobs of the run with a timeout, most headroom first.\", but the function returns green (`success`) rows first, then up to `NON_GREEN_HEADROOM_ROWS` (4) non-green rows picked by least headroom, with green rows cut to `limit - keep`. The table heading (line 361) and the agents.d fragment describe the real order.\n  WHY: Nothing fails at runtime; the outdated docstring misleads the next reader about the returned order and the cap behaviour.\n  HARDENING: Rewrite the line 286 docstring to describe the green-first order and the non-green cap (estimated 1 line). HARDENING_RISK_SCORE: 0.\n- Note: the reviewer verified the cap at scripts/ci_budget_watch.py:316-318 against edge cases and found it correct. The `_planning_figures_text` note and the \"headroom present, slowest_steps absent\" guard are also correct, so no gap.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "85253a172ed852c26af4bce20ccb3687e1ae60e86d0f1dd9b39cae994e8ef728",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10435,
+    "run_id": "46558685426",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46558685426",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261201023118_8650092f3c",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10435,
+    "run_id": "46558685426"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-01T02:31:18Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
