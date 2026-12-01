@@ -567,11 +567,12 @@ RUNNER_LOST_COMPANION_MESSAGE = "The operation was canceled."
 RUNNER_LOST_CHECK_RUN_URL_RE = re.compile(r"/check-runs/([1-9][0-9]*)\Z")
 # Issue #10495: a lost runner (self-hosted or GitHub-hosted) named in the
 # downloaded job log, anchored to the start of a log line (after the runner
-# timestamp and an optional ##[error]) so wording a model echoes mid-line does
-# not match. Kept apart from RUNNER_LOST_ANNOTATION_RE, which drives the
-# do-runner skip path and is not changed here.
+# timestamp) and requiring the ##[error] marker the runner writes, so wording a
+# step or a model prints (mid-line or at the start of its own line) does not
+# match. Kept apart from RUNNER_LOST_ANNOTATION_RE, which drives the do-runner
+# skip path and is not changed here.
 HOSTED_RUNNER_LOST_LOG_RE = re.compile(
-	r"^(?:\S+ )?(?:##\[error\])?(?:The self-hosted runner: .* lost communication with the server"
+	r"^(?:\S+ )?##\[error\](?:The self-hosted runner: .* lost communication with the server"
 	r"|The runner has received a shutdown signal|The hosted runner lost communication with the server)"
 )
 # The RUNNER_RESOURCE_SNAPSHOT line scripts/codex_heartbeat.sh and
@@ -10819,6 +10820,11 @@ def runner_resource_snapshot_from_log(path: str) -> str | None:
 				line = raw.rstrip("\n").rstrip("\r")
 				if not runner_lost and HOSTED_RUNNER_LOST_LOG_RE.match(line):
 					runner_lost = True
+				# Cheap skip before the prefix strip and grammar check: a valid
+				# line is at most RUNNER_RESOURCE_SNAPSHOT_MAX_CHARS after a
+				# short runner timestamp.
+				if len(line) > RUNNER_RESOURCE_SNAPSHOT_MAX_CHARS + 64 or "RUNNER_RESOURCE_SNAPSHOT: " not in line:
+					continue
 				candidate = valid_runner_resource_snapshot(RUNNER_RESOURCE_SNAPSHOT_TS_PREFIX_RE.sub("", line, count=1))
 				if candidate is not None:
 					last_snapshot = candidate

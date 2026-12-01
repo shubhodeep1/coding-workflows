@@ -686,8 +686,10 @@ def test_codex_stall_guard_sigterm_emits_one_signal_snapshot() -> None:
 					break
 			assert any(line.startswith("CODEX_HEARTBEAT:") for line in seen), "".join(seen)
 			proc.send_signal(signal.SIGTERM)
-			stderr = "".join(seen) + proc.stderr.read()
-			returncode = proc.wait(timeout=15)
+			# communicate() bounds the read too, so a hung wrapper fails the test.
+			_out, rest = proc.communicate(timeout=15)
+			stderr = "".join(seen) + rest
+			returncode = proc.returncode
 		finally:
 			if proc.poll() is None:
 				proc.kill()

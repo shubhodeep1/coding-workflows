@@ -329,7 +329,10 @@ def _runner_resource_snapshot_line(extra: str = "") -> str:
 def _emit_runner_resource_snapshot(extra: str = "") -> None:
 	try:
 		line = _runner_resource_snapshot_line(extra)
-		if line:
+		# Once the reason=signal line is out, a periodic line (including one
+		# whose /proc scan the signal interrupted) is dropped so the signal
+		# reading stays the last snapshot in the log.
+		if line and not (extra == "" and _resource_snapshot_signal_emitted):
 			os.write(2, line.encode("ascii", errors="replace"))
 	except Exception:
 		return

@@ -15399,6 +15399,11 @@ def test_runner_resource_snapshot_from_log() -> None:
 	# Lost-runner wording echoed mid-line by a model does not count.
 	echoed = _lost_runner_log("model said: The runner has received a shutdown signal", _SNAPSHOT_LINE)
 	assert _snapshot_from_text(echoed) is None
+	# The same wording printed by a step at the start of its own line (no
+	# ##[error] marker from the runner) does not count either.
+	for wording in _RUNNER_LOST_WORDINGS:
+		line_start_echo = _lost_runner_log(wording.replace("##[error]", "", 1) + " while testing", _SNAPSHOT_LINE)
+		assert _snapshot_from_text(line_start_echo) is None, wording
 	# An unreadable log prints nothing.
 	assert heal.runner_resource_snapshot_from_log("/nonexistent/heal-snapshot.raw") is None
 	assert heal.valid_runner_resource_snapshot(_SNAPSHOT_LINE) == _SNAPSHOT_LINE

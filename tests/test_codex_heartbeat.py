@@ -395,8 +395,9 @@ def _run_wrapper_with_sigterm(script: Path, phase: str, tmp: Path, extra_env: di
 				break
 		assert any(line.startswith("CODEX_HEARTBEAT:") for line in seen), "".join(seen)
 		proc.send_signal(signal.SIGTERM)
-		rest = proc.stderr.read()
-		returncode = proc.wait(timeout=15)
+		# communicate() bounds the read too, so a hung wrapper fails the test.
+		_out, rest = proc.communicate(timeout=15)
+		returncode = proc.returncode
 		return returncode, "".join(seen) + rest
 	finally:
 		if proc.poll() is None:
@@ -461,6 +462,7 @@ def test_codex_heartbeat_disabled_emits_no_snapshot_on_signal() -> None:
 		proc = subprocess.Popen(
 			["bash", str(HEARTBEAT_SCRIPT), "--phase", "snapshot_off", "--", "python3", "-c", "import time; time.sleep(20)"],
 			env=env,
+			cwd=str(tmp),
 			stdout=subprocess.DEVNULL,
 			stderr=subprocess.PIPE,
 			text=True,
