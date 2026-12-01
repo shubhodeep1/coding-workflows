@@ -61,7 +61,7 @@ GH_TIMEOUT_SECS = 30
 
 REFERENCE_LINE_RE = re.compile(r"^\s*(?:[-*]\s+)?(path|branch|pr)\s*:\s*(.+?)\s*$", re.IGNORECASE)
 PLAN_PATH_RE = re.compile(r"^docs/[A-Za-z0-9._/-]+\.md$")
-REF_RE = re.compile(r"^[A-Za-z0-9._/-]{1,255}$")
+REF_RE = re.compile(r"^[A-Za-z0-9._/+-]{1,255}$")
 PR_URL_RE = re.compile(r"^https://github\.com/([A-Za-z0-9-]+)/([A-Za-z0-9._-]+)/pull/([0-9]+)/?$")
 REPO_RE = re.compile(r"^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$")
 SWITCH_SANITIZE_RE = re.compile(r"[^A-Za-z0-9_-]")
@@ -264,9 +264,13 @@ def process_group(client: GhClient, group: dict, repo: str, checkout: str) -> tu
 		return path, "default", outcome, text
 	branch = group["branch"]
 	pr = group["pr"]
-	if branch:
-		if not valid_ref(branch):
+	# An invalid Branch: falls through to the same group's PR: line (like a
+	# placeholder branch does); invalid_ref only when there is no PR fallback.
+	if branch and not valid_ref(branch):
+		if not pr:
 			return path, "<invalid>", "invalid_ref", None
+		branch = ""
+	if branch:
 		if not REPO_RE.match(repo):
 			return path, branch, "read_failed", None
 		text, outcome = fetch_branch_copy(client, repo, path, branch)

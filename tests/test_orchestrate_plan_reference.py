@@ -234,6 +234,27 @@ def test_branch_placeholder_does_not_hide_the_pr_fallback(tmp_path: Path) -> Non
 		assert out.read_text(encoding="utf-8") == "--- plan: docs/c.md (ref feature/plan) ---\nC\n"
 
 
+def test_invalid_branch_falls_back_to_the_pr(tmp_path: Path) -> None:
+	fixtures = {
+		f"repos/{REPO}/pulls/5": _pr("feature/plan", REPO),
+		_contents_endpoint("docs/c.md", "feature/plan"): _contents("C\n"),
+	}
+	description = f"- Path: docs/c.md\n- Branch: a..b\n- PR: https://github.com/{REPO}/pull/5\n"
+	proc, out, calls = _run(tmp_path, description, fixtures)
+	assert calls == [["api", f"repos/{REPO}/pulls/5"], ["api", _contents_endpoint("docs/c.md", "feature/plan")]]
+	assert f"{PREFIX} path=docs/c.md ref=feature/plan outcome=inlined" in _lines(proc)
+	assert out.read_text(encoding="utf-8") == "--- plan: docs/c.md (ref feature/plan) ---\nC\n"
+
+
+def test_branch_with_plus_is_read(tmp_path: Path) -> None:
+	endpoint = _contents_endpoint("docs/c.md", "feature/plan+docs")
+	assert "ref=feature%2Fplan%2Bdocs" in endpoint
+	proc, out, calls = _run(tmp_path, "- Path: docs/c.md\n- Branch: feature/plan+docs\n", {endpoint: _contents("C\n")})
+	assert calls == [["api", endpoint]]
+	assert f"{PREFIX} path=docs/c.md ref=feature/plan+docs outcome=inlined" in _lines(proc)
+	assert out.exists()
+
+
 def test_unreadable_bundle_member_has_no_section(tmp_path: Path) -> None:
 	fixtures = {_contents_endpoint("docs/p1.md", "br"): _contents("plan 1\n")}
 	proc, out, _calls = _run(tmp_path, "- Path: docs/p1.md\n- Branch: br\n- Path: docs/p2.md\n- Branch: br\n", fixtures)
