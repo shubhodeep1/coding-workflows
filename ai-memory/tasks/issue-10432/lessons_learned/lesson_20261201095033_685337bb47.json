@@ -1,0 +1,17 @@
+{
+  "discovered_at": "2026-12-01T09:50:33Z",
+  "issue_number": 10432,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 007 as out-of-scope; anchor=agents.md:1; cited_path=agents.md (assembled Copilot custom instructions; external check-run copilot-pull-request-reviewer); files_touched=.github/workflows/ci.yml, changelog.d/10432-promote-job-budget-move.md, tests/test_ci_poll_test_sharding.py.",
+  "phase": "review_autofix",
+  "pr_number": 10434,
+  "record_id": "lesson_20261201095033_685337bb47",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "agents.md (assembled Copilot custom instructions; external check-run copilot-pull-request-reviewer)",
+    "agents.md",
+    ".github/workflows/ci.yml",
+    "changelog.d/10432-promote-job-budget-move.md",
+    "tests/test_ci_poll_test_sharding.py"
+  ]
+}
