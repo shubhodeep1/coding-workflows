@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- TASK_GAP-shaped completeness confirmations (3 related items); the reviewer marked each \"Present\" and concluded \"No findings.\"\n  Requirement: \"Stop runner-image drift\" (Phase 1 of stuck-backlog plan, Refs #9421)\n  Expected change site: hosted workflows' `runs-on:` lines; `ci.yml` runner_image input; `nightly-validation-selftest.yml` runner-image-canary job; `tests/test_runner_image_pin_contract.py`; `agents.d/stuck-backlog-phase1-runner-pin.md`; `changelog.d/stuck-backlog-phase1-runner-image-pin.md`\n  Evidence of absence: Present (the PR diff includes the actionlint label, the ubuntu-latest to ubuntu-26.04 swaps, the canary job and the fragments).\n  SEVERITY: NIT | ISSUE_CONFIDENCE: 5\n  Requirement: \"Stop red-main cascades\" (Phase 2 of stuck-backlog plan, Refs #9421)\n  Expected change site: `scripts/plan_base_ci_gate.sh`; `scripts/orchestrate_poll_process.sh` `_plan_red_base_gate`/`_plan_auto_approval_gate`; `plan.yml` Auto-approve clear plan integration; `orchestrate_poll.yml` staging; `tests/test_plan_base_ci_gate.py`; `agents.d/stuck-backlog-phase2-red-base-hold.md` + `stuck-backlog-phase2b-poller-red-base-gate.md`; `changelog.d/stuck-backlog-phase2-red-base-hold.md` + `stuck-backlog-phase2b-poller-red-base-gate.md`\n  Evidence of absence: Present (the helper, the poller gate integration, plan.yml step, staging with `PLAN_BASE_CI_GATE_STAGED`, the 704-line test file and both fragment pairs).\n  SEVERITY: NIT | ISSUE_CONFIDENCE: 5\n  Requirement: \"Stop queue-driven re-dispatch from jamming the pipeline\" (Phase 3 of stuck-backlog plan, Refs #9421)\n  Expected change site: `[issue:N]` run-name on `internal-clarify/plan/implement.yml` and consumer templates; `build_active_issue_set` tagged-run parsing in `scripts/orchestrate_poll_process.sh`; `queue_backpressure_holds_dispatch` hysteresis; `queue_linkage_truncated_holds_stall_action`; `persist_budget.py` decide queue-pause subtraction + record-pause subcommand; `tests/test_queue_backpressure.py` + `tests/test_poll_issue_run_linkage.py`; `agents.d/stuck-backlog-phase3-*.md` \u00d7 3; `changelog.d/stuck-backlog-phase3-*.md` \u00d7 3\n  Evidence of absence: Present (the six wrapper run-name blocks, build_active_issue_set combine, backpressure and linkage-truncated holds, persist_budget.py `--paused-intervals-file`/`record-pause` with `PAUSE_INTERVALS_CAP=200`, the repo variables `PERSIST_QUEUE_PAUSE_ENABLED`/`PERSIST_INHERITED_ROUNDS_EXEMPT`, the cache pair, both test files and all three fragment pairs).\n  SEVERITY: NIT | ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "c219e3dd633bb158c08b84062df6f37409c79a0bc1b30b2c3e48486c9c3b8f14",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 9442,
+    "run_id": "46570474884",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46570474884",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261201040838_f965a6657d",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 9442,
+    "run_id": "46570474884"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 0 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-01T04:08:38Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
