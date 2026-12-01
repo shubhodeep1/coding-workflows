@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/ci.yml:4494-5725 | severity=low | confidence=5\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The `lint` aggregate check on head f48cdc10af79 failed only because leg 0 of `tests-system-python` was cancelled. No failing test, file, or line traces back to this PR.\n  WHY: The aggregate counts any prerequisite result other than success (or an allowlisted skip) as failure. A re-run of the cancelled shard resolves it, and no code change is needed. The reviewer rated it NIT.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/ci.yml:4494-5725 | severity=NIT | confidence=5\n  PROBLEM: The `lint` aggregate check on head f48cdc10af79 failed only because leg 0 of `tests-system-python` was cancelled. No failing test, file, or line traces back to this PR, and ci.yml is not among the PR's changed files.\n  WHY: The aggregate counts any prerequisite result other than success (or an allowlisted skip) as failure. A re-run of the cancelled shard, not a code change, resolves it.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "11dd6efa2289ce97a1336aa66edd5c99824158b91a0b37baabc2c5b4f6c089b3",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10419,
+    "run_id": "46696765204",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46696765204",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261201182922_11dbbe37f9",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10419,
+    "run_id": "46696765204"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-01T18:29:22Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
