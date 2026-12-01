@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/ci.yml:4920-4952 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, minimax_minimax-m3, openai_gpt-6-luna]\n  PROBLEM: The rationale comment (ci.yml:4931-4934, repeated in tests/test_ci_poll_test_sharding.py and changelog.d/10413-validation-selftest-to-poll-group-1.md) claims poll groups 1-4 all pass 30 minutes with the ~7.5-minute step. Group 2's recorded runs give 29.2, 29.1 and 26.5 minutes, so it stays under 30.\n  WHY: There is no runtime impact, but the comment states a false capacity limit for group 2 that could mislead later CI rebalancing. All reviewers rated it NIT.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- .github/workflows/ci.yml:4931-4934 | severity=NIT | confidence=5\n  PROBLEM: The comment's own numbers contradict its claim for group 2. Group 2's slowest run is 21.7 minutes, and 21.7 + 7.5 = 29.2, which is under 30. The same claim appears at tests/test_ci_poll_test_sharding.py:6972-6976 and in changelog.d/10413-validation-selftest-to-poll-group-1.md.\n  WHY: Nothing in CI breaks, but the contractual comments and changelog state a false capacity limit for group 2. The accurate statement is that group 2 would reach about 29.2 of 30 minutes, so the conclusion stands and only the wording is wrong.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- .github/workflows/ci.yml:4920-4952 | severity=NIT | confidence=5\n  PROBLEM: The rationale says all orchestrate-poll groups (1-4) exceed the 30-minute timeout, but group 2 recorded 21.7, 21.6 and 19.0 minutes, well within the limit.\n  WHY: There is no runtime failure, but the code comments give incorrect capacity information that will mislead future CI rebalancing.\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- .github/workflows/ci.yml:4929-4934 | severity=NIT | confidence=5\n  PROBLEM: The comment claims groups 1-4 pass 30 minutes in at least one run. Group 2 would reach 29.2, 29.1 and 26.5 minutes with the step, all under 30. The false claim also appears in changelog.d/10413-validation-selftest-to-poll-group-1.md:2 and tests/test_ci_poll_test_sharding.py:6972-6997.\n  WHY: Runtime behavior is unchanged, but future engineers will get a wrong capacity limit for group 2, which has about 0.8-3.5 minutes of headroom.\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/ci.yml:4931-4934; tests/test_ci_poll_test_sharding.py:6918-6919; changelog.d/10413-validation-selftest-to-poll-group-1.md:2 | severity=NIT | confidence=5\n  PROBLEM: The rationale says poll groups 1-4 each exceed 30 minutes in at least one run after adding the ~7.5-minute step. For group 2, the recorded 21.7, 21.6 and 19.0 minutes become about 29.2, 29.1 and 26.5, so the rationale wrongly excludes it.\n  WHY: There is no runtime failure, but the false capacity constraint in the workflow, test comment and changelog may lead future CI rebalancing to rule out a destination that stayed under its timeout.\n=== END FINDINGS FROM openai_gpt-6-luna ===",
+  "fingerprint": "c4922463a7899f0023c8b3028275ee9a6afa8cc11f9aa0b8afb5237419f5f6cf",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10420,
+    "run_id": "46537686237",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46537686237",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261201002952_f66fd7ad1e",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10420,
+    "run_id": "46537686237"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-01T00:29:52Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
