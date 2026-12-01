@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.86,
+  "details": "Merged changes frequently pair script or workflow edits with narrowly scoped tests for routing, retry behavior, head synchronization, test gates, or CI job and sharding contracts. When changing one of these paths, inspect and extend its contract tests rather than relying only on broad integration coverage.",
+  "fingerprint": "da0705f695b1c5552d3f66a1a99233164e502f4b368fb52a9cd5504d29ea85b8",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "46565389452",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46565389452",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10165",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10350",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10385",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10400",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10423",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10360",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10394",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10404",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10406",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10426"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261201031650_ab8ba5fa7a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Treat workflow and CI behavior as explicit contracts, and update focused tests when changing them.",
+  "timestamps": {
+    "created_at": "2026-12-01T03:16:50Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
