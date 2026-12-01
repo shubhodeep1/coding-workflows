@@ -192,7 +192,9 @@ def load_settings(env: dict[str, str] | None = None) -> dict[str, Any]:
 	elif tracker_raw.lower() == "none":
 		tracker_labels = ()
 	else:
-		tracker_labels = tuple(part for part in re.split(r"[,\s]+", tracker_raw) if part)
+		# A separator-only value (",", ", ,") names no label: treat it as empty
+		# (the built-in list), so only the explicit "none" turns exclusion off.
+		tracker_labels = tuple(part for part in re.split(r"[,\s]+", tracker_raw) if part) or TRACKER_PARKING_LABELS
 	exclude = env.get("ISSUE_PR_AUDIT_EXCLUDE_REPOS") or ""
 	return {
 		"initial_lookback_hours": _env_int(env, "ISSUE_PR_AUDIT_INITIAL_LOOKBACK_HOURS", 24, 1, 24 * 90),

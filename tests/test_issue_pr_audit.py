@@ -322,7 +322,10 @@ def test_blocked_new_versus_known_by_fingerprint_and_dropped_when_clear() -> Non
 @pytest.mark.parametrize("label", list(ipa.TRACKER_PARKING_LABELS))
 def test_tracker_labels_never_latch(label: str) -> None:
 	settings = _settings()
-	assert len(ipa.TRACKER_PARKING_LABELS) == 8
+	assert set(ipa.TRACKER_PARKING_LABELS) >= {
+		"ai:operator-step", "ai:retro", "ai:security-audit", "ai:auto-heal-source",
+		"ai:consumer-health", "ai:provider-outage", "ai:heal-intake-queue", "ai:scheduled-validation-failed",
+	}
 	assert ipa.blocked_latch(_item(labels=[label, "ai:needs-human"]), None, NOW, settings) == ""
 	assert ipa.blocked_latch(_item(labels=[label], updated_at=_iso(300)), None, NOW, settings) == ""
 	assert ipa.blocked_latch(_item(labels=["ai:needs-human"]), None, NOW, settings) == "label:ai:needs-human"
@@ -338,6 +341,8 @@ def test_tracker_labels_none_restores_previous_latch() -> None:
 	assert ipa.load_settings({})["tracker_labels"] == ipa.TRACKER_PARKING_LABELS
 	assert ipa.load_settings({"ISSUE_PR_AUDIT_TRACKER_LABELS": " NONE "})["tracker_labels"] == ()
 	assert ipa.load_settings({"ISSUE_PR_AUDIT_TRACKER_LABELS": "ai:a, ai:b ai:c"})["tracker_labels"] == ("ai:a", "ai:b", "ai:c")
+	assert ipa.load_settings({"ISSUE_PR_AUDIT_TRACKER_LABELS": ","})["tracker_labels"] == ipa.TRACKER_PARKING_LABELS
+	assert ipa.load_settings({"ISSUE_PR_AUDIT_TRACKER_LABELS": ", ,"})["tracker_labels"] == ipa.TRACKER_PARKING_LABELS
 	custom = ipa.load_settings({"ISSUE_PR_AUDIT_TRACKER_LABELS": "ai:a"})
 	assert ipa.blocked_latch(_item(labels=["ai:a", "ai:needs-human"]), None, NOW, custom) == ""
 	assert ipa.blocked_latch(_item(labels=["ai:retro", "ai:needs-human"]), None, NOW, custom) == "label:ai:needs-human"
