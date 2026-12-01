@@ -3,8 +3,10 @@
 Alert triage plan, Phase 1 (docs/plans/alert-triage-auto-heal-plan.md):
 `tg_send_msg` captures alerts through scripts/alert_inbox_capture.sh when the
 switches in the trusted `.github/ai/alert_inbox.json` say so. The shipped
-switches are off, and with them off `tg_send_msg` must behave exactly as
-before (one Telegram call with the same argv, the same stdout and stderr).
+config is capture-only (capture on, routing off; project #9394 activation).
+With both switches off (the off-switch tests pin an explicit off config)
+`tg_send_msg` must behave exactly as before (one Telegram call with the same
+argv, the same stdout and stderr).
 
 The harness puts a fake `curl` on PATH that logs each call (argv, the
 --data-binary body file, whether the -H @file held the bearer token) and
