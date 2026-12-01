@@ -6899,7 +6899,8 @@ $(printf '%s\n' "${unique_notes}" | sed 's/^/- /')"
 # between ticks). CHECK_TRIAGE_RESOLVED_GATE_ENABLED=false turns it off.
 # On ticks with no tracking issue the full poller does not run, so the
 # STANDALONE_RECOVERY_SWEEP_ONLY branch calls `close_merged_issues_sweep
-# triage_only`: only the ai:check-triage list call is made (no ai:merged /
+# triage_only`: only the ai:check-triage list call (plus the reissued_ai_closed
+# list, issue #10381) is made (no ai:merged /
 # ai:ready-to-merge lists) and only issues in this tick's gate window are
 # processed (timeline read, merged-candidate rules, then the gate pass). That
 # mode returns before any call (reason=triage_only_disabled) when
@@ -6915,10 +6916,21 @@ $(printf '%s\n' "${unique_notes}" | sed 's/^/- /')"
 #       (label contract) before closing; a label failure warns
 #       backfill_ai_merged_failed and still closes.
 #
+# Fourth origin class (issue #10381):
+#   - reissued_ai_closed: open issue carrying ai:closed whose review-blocked
+#       close_and_reissue replacement exists (_close_sweep_reissued_ai_closed);
+#       closed as "not planned". Runs in both modes (after the triage_only
+#       kill-switch return) while CLOSE_SWEEP_REISSUED_AI_CLOSED_ENABLED is not
+#       false, so triage_only mode also makes its one ai:closed list call. On
+#       idle ticks the triage_only_disabled return (gate off or a zero per-tick
+#       cap) also skips it; full ticks still run it.
+#
 # Gated by ENABLE_CLOSE_MERGED_ISSUES (default true).
 #
 # API hygiene (CLAUDE.md §15): up to 3 `gh issue list` calls per sweep
-# (one per label class) regardless of N issues. Per-issue cost is the
+# (one per label class) regardless of N issues, plus one ai:closed list for
+# the reissued_ai_closed origin (budget documented on
+# _close_sweep_reissued_ai_closed). Per-issue cost is the
 # existing single _issue_timeline_with_cross_refs_json call (GraphQL-first
 # with fail-open REST fallback) plus, in the ready_label-origin merged-PR
 # case, one `gh issue edit` to backfill ai:merged before close. For an
@@ -6951,6 +6963,11 @@ close_merged_issues_sweep() {
   echo "========================================"
   echo "Close merged issues sweep"
   echo "========================================"
+
+  # Issue #10381: stale review-blocked reissue sources (open + ai:closed).
+  # Runs in both modes, before the candidate lists, so it is not skipped by
+  # the `count -eq 0` return below.
+  _close_sweep_reissued_ai_closed || true
 
   local merged_json='[]' ready_json='[]'
   if [ "${_sweep_mode}" != "triage_only" ]; then
@@ -23591,6 +23608,40 @@ To resume, fix the blocker, then remove \`ai:needs-human\`.
   return 0
 }
 
+# Issue #10168: one STALL_REVIEW_RETRIGGER_SKIP line for every stall-recovery
+# retrigger_review pass that dispatches no review, from the executor arm below
+# (path=executor: the managed path and the stall judge), the pre-executor
+# guards of recover_stalled_issue when the requested action is retrigger_review
+# (path=managed), and the inline arm of run_standalone_stall_recovery plus its
+# pre-dispatch guards (path=standalone).
+#   STALL_REVIEW_RETRIGGER_SKIP issue=<n> pr=<n|none> path=<path> reason=<token> detail=<token|none> phase=<phase>
+# Every value is reduced to [A-Za-z0-9:_.-] (no CR/LF, no `::`), so a PR or
+# label value cannot forge a second line or a workflow command. No API calls;
+# always returns 0 (safe under set -e). Logging only: callers keep their
+# existing STALL_SKIP lines, return codes and budget handling.
+_stall_retrigger_review_skip_log()
+{
+	local _srrsl_path="${1:-}" _srrsl_issue="${2:-}" _srrsl_pr="${3:-}" _srrsl_reason="${4:-}" _srrsl_detail="${5:-}" _srrsl_phase="${6:-}"
+	local _srrsl_name="" _srrsl_value=""
+	[[ "${_srrsl_issue}" =~ ^[0-9]{1,12}$ ]] || _srrsl_issue="unknown"
+	[[ "${_srrsl_pr}" =~ ^[0-9]{1,12}$ ]] || _srrsl_pr="none"
+	for _srrsl_name in _srrsl_path _srrsl_reason _srrsl_detail _srrsl_phase; do
+		_srrsl_value="$(printf '%s' "${!_srrsl_name}" | LC_ALL=C tr -cd 'A-Za-z0-9:_.-' 2>/dev/null || true)"
+		while [[ "${_srrsl_value}" == *::* ]]; do
+			_srrsl_value="${_srrsl_value//::/:}"
+		done
+		_srrsl_value="${_srrsl_value:0:64}"
+		printf -v "${_srrsl_name}" '%s' "${_srrsl_value}"
+	done
+	[ -n "${_srrsl_path}" ] || _srrsl_path="unknown"
+	[ -n "${_srrsl_reason}" ] || _srrsl_reason="unknown"
+	[ -n "${_srrsl_detail}" ] || _srrsl_detail="none"
+	[ -n "${_srrsl_phase}" ] || _srrsl_phase="none"
+	printf 'STALL_REVIEW_RETRIGGER_SKIP issue=%s pr=%s path=%s reason=%s detail=%s phase=%s\n' \
+		"${_srrsl_issue}" "${_srrsl_pr}" "${_srrsl_path}" "${_srrsl_reason}" "${_srrsl_detail}" "${_srrsl_phase}" || true
+	return 0
+}
+
 execute_stall_recovery_action() {
   local issue_num="$1"
   local phase="$2"
@@ -23864,6 +23915,7 @@ STALL_EOF
       else
         if [ "${STALL_IMPL_PR_FAILURE_REASON}" = "pr_fetch_failed" ]; then
           echo "  Issue #${issue_num} implementation PR lookup was inconclusive; retrying next poll without re-triggering implementation."
+          _stall_retrigger_review_skip_log executor "${issue_num}" "" pr_lookup_failed implementation "${phase}"
           STALL_RECOVERY_EFFECTIVE_ACTION="retrigger_review_skipped_pr_lookup_failed"
           return 1
         fi
@@ -23888,11 +23940,13 @@ STALL_EOF
         fi
         if _linked_pr_is_merge_queued "${_rtr_pr_json}"; then
           echo "STALL_SKIP issue=${issue_num} reason=merge_train_queued pr=${pr_num} phase=${phase} action=retrigger_review"
+          _stall_retrigger_review_skip_log executor "${issue_num}" "${pr_num}" merge_train none "${phase}"
           STALL_RECOVERY_EFFECTIVE_ACTION="retrigger_review_skipped_merge_train"
           return 1
         fi
         if _linked_pr_is_capacity_waiting "${_rtr_pr_json}"; then
           echo "STALL_SKIP issue=${issue_num} reason=claude_capacity_wait pr=${pr_num} phase=${phase} action=retrigger_review"
+          _stall_retrigger_review_skip_log executor "${issue_num}" "${pr_num}" capacity_wait none "${phase}"
           STALL_RECOVERY_EFFECTIVE_ACTION="retrigger_review_skipped_capacity_wait"
           return 1
         fi
@@ -23904,6 +23958,7 @@ STALL_EOF
         _rtr_ai_hold_reason="$(_stall_pr_ai_hold_reason "${_rtr_pr_json}" "${stall_minutes}")"
         if [ -n "${_rtr_ai_hold_reason}" ]; then
           echo "STALL_SKIP issue=${issue_num} reason=pr_ai_hold pr=${pr_num} detail=${_rtr_ai_hold_reason} phase=${phase} action=none"
+          _stall_retrigger_review_skip_log executor "${issue_num}" "${pr_num}" pr_ai_hold "${_rtr_ai_hold_reason}" "${phase}"
           STALL_RECOVERY_EFFECTIVE_ACTION="retrigger_review_skipped_pr_ai_hold"
           STALL_RECOVERY_SHOULD_INCREMENT="false"
           return 1
@@ -23915,6 +23970,7 @@ STALL_EOF
         if [ -n "${head_ref}" ] && [ "${head_ref}" != "null" ] && \
            { [ "${_rtr_mergeable}" = "false" ] || [ "${_rtr_merge_state}" = "dirty" ]; }; then
           echo "  Issue #${issue_num} PR #${pr_num} has merge conflicts (mergeable=${_rtr_mergeable:-unknown}, mergeable_state=${_rtr_merge_state:-unknown}) — routing to resolve_merge_conflict instead of pushing an empty commit."
+          _stall_retrigger_review_skip_log executor "${issue_num}" "${pr_num}" merge_conflict resolve_merge_conflict "${phase}"
           STALL_JUDGE_TARGET_PR="${pr_num}"
           STALL_JUDGE_HEAD_REF="${head_ref}"
           local _rtr_rc=0
@@ -24035,6 +24091,7 @@ STALL_EOF
             _rtr_pr_named_json="$(_pr_named_review_dispatch_runs "${pr_num}" "${_rtr_pr_named_lookback_min}")" || _rtr_pr_named_rc=$?
             if [ "${_rtr_pr_named_rc}" -ne 0 ]; then
               echo "  Issue #${issue_num} PR #${pr_num} review dispatch run listing incomplete (PR-named lookup); skipping redispatch and empty-commit push this cycle, the next poll cycle retries."
+              _stall_retrigger_review_skip_log executor "${issue_num}" "${pr_num}" listing_incomplete pr_named "${phase}"
               STALL_RECOVERY_EFFECTIVE_ACTION="retrigger_review_skipped_inflight"
               return 1
             fi
@@ -24067,6 +24124,7 @@ STALL_EOF
             fi
             if [ "${_rtr_dispatch_rc}" -eq 2 ]; then
               echo "  Issue #${issue_num} PR #${pr_num} dispatch helper skipped (already active or already dispatched this cycle); not incrementing stall recovery."
+              _stall_retrigger_review_skip_log executor "${issue_num}" "${pr_num}" dispatch_already_active redispatch "${phase}"
               STALL_RECOVERY_EFFECTIVE_ACTION="redispatch_review_autofix"
               return 0
             fi
@@ -24138,6 +24196,7 @@ STALL_EOF
           local _rtr_review_default_branch=""
           if ! _rtr_review_default_branch="$(_review_run_default_branch)"; then
             echo "  Issue #${issue_num} PR #${pr_num}: default branch unavailable; cannot verify review dispatch runs, skipping empty-commit push. The next poll cycle retries."
+            _stall_retrigger_review_skip_log executor "${issue_num}" "${pr_num}" default_branch_unavailable none "${phase}"
             STALL_RECOVERY_EFFECTIVE_ACTION="retrigger_review_skipped_inflight"
             return 1
           fi
@@ -24183,6 +24242,7 @@ STALL_EOF
           fi
           if [ -n "${_rtr_inflight_id}" ]; then
             echo "  Issue #${issue_num} PR #${pr_num} has in-flight review run #${_rtr_inflight_id} on ${head_ref} (fresh, <${REVIEW_RUN_MAX_RUNTIME_MINUTES}m); skipping empty-commit push to avoid invalidating its stale-base gate."
+            _stall_retrigger_review_skip_log executor "${issue_num}" "${pr_num}" inflight cached "${phase}"
             STALL_RECOVERY_EFFECTIVE_ACTION="retrigger_review_skipped_inflight"
             return 1
           fi
@@ -24195,11 +24255,13 @@ STALL_EOF
           _rtr_direct_inflight_id="$(_direct_inflight_review_run_on_branch "${head_ref}" "${pr_num}")"
           if [ "${_rtr_direct_inflight_id}" = "listing-incomplete" ]; then
             echo "  Issue #${issue_num} PR #${pr_num} review dispatch run listing incomplete (direct check); cannot rule out an in-flight review run on ${head_ref}, skipping empty-commit push. The next poll cycle retries."
+            _stall_retrigger_review_skip_log executor "${issue_num}" "${pr_num}" listing_incomplete direct "${phase}"
             STALL_RECOVERY_EFFECTIVE_ACTION="retrigger_review_skipped_inflight"
             return 1
           fi
           if [ -n "${_rtr_direct_inflight_id}" ]; then
             echo "  Issue #${issue_num} PR #${pr_num} has in-flight review run #${_rtr_direct_inflight_id} on ${head_ref} (direct check — cached scan missed it); skipping empty-commit push to avoid invalidating its stale-base gate."
+            _stall_retrigger_review_skip_log executor "${issue_num}" "${pr_num}" inflight direct "${phase}"
             STALL_RECOVERY_EFFECTIVE_ACTION="retrigger_review_skipped_inflight"
             return 1
           fi
@@ -24227,19 +24289,24 @@ STALL_EOF
             fi
             if [ "${_rtr_first_dispatch_rc}" -eq 2 ]; then
               echo "  Issue #${issue_num} PR #${pr_num} dispatch helper skipped (already active or already dispatched this cycle); not incrementing stall recovery."
+              _stall_retrigger_review_skip_log executor "${issue_num}" "${pr_num}" dispatch_already_active dispatch_first "${phase}"
               STALL_RECOVERY_EFFECTIVE_ACTION="redispatch_review_autofix"
               return 0
             fi
             echo "  Issue #${issue_num} PR #${pr_num} dispatch helper returned rc=${_rtr_first_dispatch_rc}; falling back to empty-commit push."
           fi
+          # Stage the empty-commit fallback stopped at, for the skip line.
+          local _rtr_push_fail_stage="fetch"
           if git fetch origin "+refs/heads/${head_ref}:refs/remotes/origin/${head_ref}" 2>/dev/null; then
             _rtr_origin_head_sha="$(git rev-parse --verify "refs/remotes/origin/${head_ref}" 2>/dev/null || echo "")"
             if [[ "${_rtr_head_sha}" =~ ^[0-9a-f]{40}$ ]] && [[ "${_rtr_origin_head_sha}" =~ ^[0-9a-f]{40}$ ]] && \
                [ "${_rtr_origin_head_sha}" != "${_rtr_head_sha}" ]; then
               echo "  Issue #${issue_num} PR #${pr_num} head advanced from ${_rtr_head_sha} to ${_rtr_origin_head_sha} after the PR-state snapshot; skipping empty-commit push to avoid racing newer review work."
+              _stall_retrigger_review_skip_log executor "${issue_num}" "${pr_num}" head_advanced none "${phase}"
               return 1
             fi
             if git checkout "origin/${head_ref}" 2>/dev/null; then
+              _rtr_push_fail_stage="push"
               git config user.name "codex-bot"
               git config user.email "codex-bot@users.noreply.invalid"
               git commit --allow-empty -m "[orchestrator] stall recovery: re-trigger review for issue #${issue_num}" 2>/dev/null || true
@@ -24253,14 +24320,22 @@ STALL_EOF
               git checkout --detach HEAD 2>/dev/null || true
             else
               echo "  Issue #${issue_num} PR #${pr_num} checkout origin/${head_ref} failed after fetch; skipping empty-commit push."
+              _rtr_push_fail_stage="checkout"
             fi
           fi
           if [ "${_rtr_push_succeeded}" != "true" ]; then
             echo "  Issue #${issue_num} PR #${pr_num} empty-commit retrigger did not reach a successful push; skipping recovery increment."
+            _stall_retrigger_review_skip_log executor "${issue_num}" "${pr_num}" fallback_push_failed "${_rtr_push_fail_stage}" "${phase}"
             return 1
           fi
         fi
+        # A numeric PR without a head ref reaches no dispatch; the attempt
+        # is still counted below, as before.
+        if [ -z "${head_ref}" ] || [ "${head_ref}" = "null" ]; then
+          _stall_retrigger_review_skip_log executor "${issue_num}" "${pr_num}" missing_head none "${phase}"
+        fi
       else
+        _stall_retrigger_review_skip_log executor "${issue_num}" "" no_implementation_pr retrigger_implement "${phase}"
         gh_retry gh api "repos/${GITHUB_REPOSITORY}/issues/${issue_num}/comments" \
           -f body="$(cat <<'STALL_EOF'
 /approved
@@ -28782,6 +28857,179 @@ The PR this issue was filed for, #${_CT_GATE_PR}, was closed without merging, so
   return 1
 }
 
+# _close_sweep_reissued_ai_closed (issue #10381)
+#
+# Backstop for the review workflow's close_and_reissue decision
+# (scripts/review_rb_judge.sh closes a standalone source issue itself after
+# its replacement exists; this pass catches a close that failed or was never
+# attempted). An open issue carrying ai:closed is closed as "not planned"
+# when all of these hold:
+#   - it carries no ai:merged (reason=merged_label; the merged sweep owns it),
+#     ai:orchestrator-managed / ai:orchestrator-tracking (reason=wave_issue;
+#     wave accounting and successor adoption stay with the poller), and no
+#     in-flight phase label ai:planning / ai:implementing / ai:clarification
+#     (reason=phase_active);
+#   - no pipeline run for it is active (issue_has_active_workflow over this
+#     tick's ACTIVE_WORKFLOW_ISSUES, reason=run_active), and the run list is
+#     verified (STALL_ACTIVE_SET_UNVERIFIABLE is not true and the actions-runs
+#     blob source is not "fallback"; otherwise reason=run_unverifiable);
+#   - its timeline shows no open cross-referenced PR (reason=open_linked_pr);
+#   - its timeline shows a cross-referenced replacement issue in this repo,
+#     numbered above it, authored by OWNER / MEMBER / COLLABORATOR, whose body
+#     has the exact line `- Type: review-blocked-reissue` and a line that is
+#     `- Replaces: #<n>` alone or followed by a space (reason=no_replacement
+#     otherwise). The body is untrusted text, so the author check gates it.
+# Each decision logs one `CLOSE_MERGED_SWEEP issue=<n>
+# origin=reissued_ai_closed` line; a closing summary line follows.
+# Switch: CLOSE_SWEEP_REISSUED_AI_CLOSED_ENABLED (default true; only "false",
+# any case, turns it off -> reason=disabled, no API call).
+# API calls: one `gh issue list --label ai:closed` per tick (at most 50
+# issues), plus for each issue that passes the label and active-run checks
+# one paginated issues/<n>/timeline read and, to close, one `gh issue close`
+# (with its comment). The first issue that passes the label checks may also
+# run _ensure_actions_runs_blob_has_self_run, at most once per tick
+# (_ACTIONS_RUNS_SELF_CHECK_DONE): 0 extra calls when the memoised blob is
+# live or holds the poller's own run, otherwise one forced live refetch
+# (3 REST reads, 1 on failure); on idle triage_only ticks nothing else may
+# have paid that cost. A failed list or timeline read fails open (skip,
+# retry next tick). Always returns 0.
+_close_sweep_reissued_ai_closed() {
+  local _rac_enabled _rac_list_json _rac_nums _rac_num _rac_labels _rac_reason
+  local _rac_timeline_file _rac_derived _rac_open_pr _rac_replacement _rac_comment
+  local _rac_selfcheck_ran
+  local _rac_closed=0 _rac_skipped=0
+  _rac_enabled="$(printf '%s' "${CLOSE_SWEEP_REISSUED_AI_CLOSED_ENABLED:-true}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+  if [ "${_rac_enabled}" = "false" ]; then
+    echo "CLOSE_MERGED_SWEEP origin=reissued_ai_closed outcome=skip reason=disabled"
+    return 0
+  fi
+  # §14 audit: the sweep's existing lists (ai:merged, ai:ready-to-merge,
+  # ai:check-triage) never return an issue whose only terminal label is
+  # ai:closed, and the triage_only idle-tick mode makes only the
+  # ai:check-triage list, so one ai:closed list per tick is needed.
+  if ! _rac_list_json="$(gh_retry gh issue list \
+      --repo "${GITHUB_REPOSITORY}" \
+      --state open \
+      --label "ai:closed" \
+      --json number,labels \
+      --limit 50 2>/dev/null </dev/null)" \
+      || ! printf '%s' "${_rac_list_json}" | jq -e 'type == "array"' >/dev/null 2>&1; then
+    echo "CLOSE_MERGED_SWEEP origin=reissued_ai_closed outcome=skip reason=list_failed"
+    return 0
+  fi
+  _rac_nums="$(printf '%s' "${_rac_list_json}" | jq -r '.[] | select(type == "object") | .number | select(type == "number") | tostring' 2>/dev/null || true)"
+  for _rac_num in ${_rac_nums}; do
+    [[ "${_rac_num}" =~ ^[0-9]+$ ]] || continue
+    _rac_labels="$(printf '%s' "${_rac_list_json}" | jq -c --argjson n "${_rac_num}" '
+        [.[] | select(type == "object" and .number == $n) | (.labels // [])[]
+          | if type == "object" then (.name // "") else . end | select(type == "string")]' 2>/dev/null || echo '[]')"
+    _rac_reason=""
+    _rac_open_pr=""
+    _rac_replacement=""
+    if printf '%s' "${_rac_labels}" | jq -e 'index("ai:merged") != null' >/dev/null 2>&1; then
+      _rac_reason="merged_label"
+    elif printf '%s' "${_rac_labels}" | jq -e 'index("ai:orchestrator-managed") != null or index("ai:orchestrator-tracking") != null' >/dev/null 2>&1; then
+      _rac_reason="wave_issue"
+    elif printf '%s' "${_rac_labels}" | jq -e 'index("ai:planning") != null or index("ai:implementing") != null or index("ai:clarification") != null' >/dev/null 2>&1; then
+      _rac_reason="phase_active"
+    else
+      # Same active-run source as _close_sweep_check_triage_gate.
+      # Prime the actions-runs blob in this (parent) shell first, as
+      # run_standalone_stall_recovery does: the build below runs in `$(...)`,
+      # so only a parent-shell load keeps _ACTIONS_RUNS_BLOB_SOURCE and
+      # STALL_ACTIVE_SET_UNVERIFIABLE visible to the run_unverifiable hold.
+      # Run it even when ACTIVE_WORKFLOW_ISSUES is already set: the
+      # PERSIST_BUDGET path builds that set from a cached (ttl_hit/etag_304)
+      # blob without this check. Memoized per tick, so no extra API call once
+      # it has run; when it runs here first, rebuild the set from the checked
+      # (memoized) blob.
+      _rac_selfcheck_ran="false"
+      if [ "${_ACTIONS_RUNS_SELF_CHECK_DONE:-false}" != "true" ] \
+          && declare -F _ensure_actions_runs_blob_has_self_run >/dev/null 2>&1; then
+        _ensure_actions_runs_blob_has_self_run || true
+        _rac_selfcheck_ran="true"
+      fi
+      if { [ -z "${ACTIVE_WORKFLOW_ISSUES+x}" ] || [ "${_rac_selfcheck_ran}" = "true" ]; } \
+          && declare -F build_active_issue_set >/dev/null 2>&1; then
+        ACTIVE_WORKFLOW_ISSUES="$(build_active_issue_set 2>/dev/null || true)"
+      fi
+      if [ -n "${ACTIVE_WORKFLOW_ISSUES+x}" ] && declare -F issue_has_active_workflow >/dev/null 2>&1 \
+          && issue_has_active_workflow "${_rac_num}"; then
+        _rac_reason="run_active"
+      elif [ "${STALL_ACTIVE_SET_UNVERIFIABLE:-false}" = "true" ] || [ "${_ACTIONS_RUNS_BLOB_SOURCE:-}" = "fallback" ]; then
+        # The run list was not confirmed live this tick, so an empty or stale
+        # ACTIVE_WORKFLOW_ISSUES cannot prove "no active run": hold the close
+        # until a tick with a verified run list.
+        _rac_reason="run_unverifiable"
+      fi
+    fi
+    if [ -z "${_rac_reason}" ]; then
+      _rac_timeline_file="${RUNTIME_DIR:-/tmp}/close_sweep_reissued_timeline_${_rac_num}.json"
+      rm -f "${_rac_timeline_file}"
+      # gh-loop-ok: per-issue timeline read, only for label/run-cleared ai:closed issues (list capped at 50)
+      if ! gh_retry_to_file "${_rac_timeline_file}" gh api --paginate \
+          "repos/${GITHUB_REPOSITORY}/issues/${_rac_num}/timeline?per_page=100" </dev/null \
+          || [ ! -s "${_rac_timeline_file}" ] \
+          || ! _rac_derived="$(jq -sc \
+            --arg type_marker "- Type: review-blocked-reissue" \
+            --arg replaces_prefix "- Replaces: #${_rac_num}" \
+            --arg repo_suffix "/repos/${GITHUB_REPOSITORY}" \
+            --argjson closed_issue "${_rac_num}" '
+              def body_lines: (.body // "") | split("\n") | map(rtrimstr("\r"));
+              if length == 0 or (all(.[]; type == "array") | not) then
+                error("timeline pagination output must contain JSON arrays")
+              else
+                [.[][] | select(type == "object" and .event == "cross-referenced") | .source.issue | select(type == "object")] as $src
+                | {
+                    open_pr: ([$src[]
+                      | select(.pull_request != null)
+                      | select(((.state // "") | ascii_downcase) == "open")
+                      | .number | select(type == "number")] | min),
+                    replacement: ([$src[]
+                      | select(.pull_request == null)
+                      | select((.number | type) == "number" and .number > $closed_issue)
+                      | select(((.repository_url // "") | ascii_downcase | endswith($repo_suffix | ascii_downcase)))
+                      | select(((.author_association // "") | ascii_upcase) as $a | ["OWNER", "MEMBER", "COLLABORATOR"] | index($a) != null)
+                      | . as $issue
+                      | ($issue | body_lines) as $lines
+                      | select(($lines | index($type_marker)) != null)
+                      | select(any($lines[]; . == $replaces_prefix or startswith($replaces_prefix + " ")))
+                      | $issue.number] | max)
+                  }
+              end
+            ' "${_rac_timeline_file}" 2>/dev/null)"; then
+        _rac_reason="timeline_unreadable"
+      else
+        _rac_open_pr="$(printf '%s' "${_rac_derived}" | jq -r '.open_pr // empty' 2>/dev/null || echo "")"
+        _rac_replacement="$(printf '%s' "${_rac_derived}" | jq -r '.replacement // empty' 2>/dev/null || echo "")"
+        if [ -n "${_rac_open_pr}" ]; then
+          _rac_reason="open_linked_pr pr=${_rac_open_pr}"
+        elif ! [[ "${_rac_replacement}" =~ ^[0-9]+$ ]]; then
+          _rac_reason="no_replacement"
+        fi
+      fi
+      rm -f "${_rac_timeline_file}"
+    fi
+    if [ -n "${_rac_reason}" ]; then
+      echo "CLOSE_MERGED_SWEEP issue=${_rac_num} origin=reissued_ai_closed status=skip reason=${_rac_reason}"
+      _rac_skipped=$((_rac_skipped + 1))
+      continue
+    fi
+    # No auto-close keyword before any issue reference (unattended §21).
+    _rac_comment="Replacement issue #${_rac_replacement} carries the remaining work (Refs #${_rac_replacement}). Marked not planned automatically by the orchestrator poller (close_merged_issues_sweep)."
+    # gh-loop-ok: write; one close per verified stale issue, no batch endpoint exists
+    if gh_retry gh issue close "${_rac_num}" --repo "${GITHUB_REPOSITORY}" --reason "not planned" --comment "${_rac_comment}" >/dev/null 2>&1 </dev/null; then
+      echo "CLOSE_MERGED_SWEEP issue=${_rac_num} origin=reissued_ai_closed replacement=${_rac_replacement} status=closed reason=reissued_replacement"
+      _rac_closed=$((_rac_closed + 1))
+    else
+      echo "::warning::CLOSE_MERGED_SWEEP issue=${_rac_num} origin=reissued_ai_closed replacement=${_rac_replacement} status=skip reason=close_failed"
+      _rac_skipped=$((_rac_skipped + 1))
+    fi
+  done
+  echo "CLOSE_MERGED_SWEEP origin=reissued_ai_closed closed=${_rac_closed} skipped=${_rac_skipped}"
+  return 0
+}
+
 # ---------------------------------------------------------------
 # Unblock judge (docs/plans/replace-claude-sessions-with-cli-engine-plan.md,
 # Phase 7): the once-per-tick scan and the per-project hooks.
@@ -31434,6 +31682,9 @@ PY
 
     if issue_has_active_workflow "${issue_num}"; then
       echo "  [standalone-stall] Issue #${issue_num} has a recent active workflow run — skipping recovery."
+      if [ "${action}" = "retrigger_review" ]; then
+        _stall_retrigger_review_skip_log standalone "${issue_num}" "" active_workflow none "${phase}"
+      fi
       if [ -z "${state_comment_id}" ] || [ "${updated_state}" != "${state_json}" ]; then
         write_standalone_state_json "${issue_num}" "${updated_state}" "${state_comment_id}"
       fi
@@ -31483,6 +31734,9 @@ PY
     fi
     if [ "${phase}" = "ai:done" ] && _linked_pr_is_merge_queued "${_std_linked_json}"; then
       echo "STALL_SKIP issue=${issue_num} reason=merge_train_queued pr=$(printf '%s' "${_std_linked_json}" | jq -r '.number // "unknown"') phase=${phase} action=${action}"
+      if [ "${action}" = "retrigger_review" ]; then
+        _stall_retrigger_review_skip_log standalone "${issue_num}" "$(printf '%s' "${_std_linked_json}" | jq -r '.number // empty' 2>/dev/null || true)" merge_train none "${phase}"
+      fi
       if [ -z "${state_comment_id}" ] || [ "${updated_state}" != "${state_json}" ]; then
         write_standalone_state_json "${issue_num}" "${updated_state}" "${state_comment_id}"
       fi
@@ -31490,6 +31744,9 @@ PY
     fi
     if [ "${phase}" = "ai:done" ] && _linked_pr_is_capacity_waiting "${_std_linked_json}"; then
       echo "STALL_SKIP issue=${issue_num} reason=claude_capacity_wait pr=$(printf '%s' "${_std_linked_json}" | jq -r '.number // "unknown"') phase=${phase} action=${action}"
+      if [ "${action}" = "retrigger_review" ]; then
+        _stall_retrigger_review_skip_log standalone "${issue_num}" "$(printf '%s' "${_std_linked_json}" | jq -r '.number // empty' 2>/dev/null || true)" capacity_wait none "${phase}"
+      fi
       if [ -z "${state_comment_id}" ] || [ "${updated_state}" != "${state_json}" ]; then
         write_standalone_state_json "${issue_num}" "${updated_state}" "${state_comment_id}"
       fi
@@ -31522,6 +31779,9 @@ PY
     _std_ai_hold_reason="$(_stall_pr_ai_hold_reason "${_std_linked_json}" "${elapsed_minutes}")"
     if [ -n "${_std_ai_hold_reason}" ]; then
       echo "STALL_SKIP issue=${issue_num} reason=pr_ai_hold pr=$(printf '%s' "${_std_linked_json}" | jq -r '.number // "unknown"' 2>/dev/null || echo unknown) detail=${_std_ai_hold_reason} phase=${phase} action=none requested_action=${action}"
+      if [ "${action}" = "retrigger_review" ]; then
+        _stall_retrigger_review_skip_log standalone "${issue_num}" "$(printf '%s' "${_std_linked_json}" | jq -r '.number // empty' 2>/dev/null || true)" pr_ai_hold "${_std_ai_hold_reason}" "${phase}"
+      fi
       if [ -z "${state_comment_id}" ] || [ "${updated_state}" != "${state_json}" ]; then
         write_standalone_state_json "${issue_num}" "${updated_state}" "${state_comment_id}"
       fi
@@ -31713,6 +31973,7 @@ PY
 
       if _linked_pr_is_merge_queued "${_std_conflict_linked}"; then
         echo "STALL_SKIP issue=${issue_num} reason=merge_train_queued pr=$(printf '%s' "${_std_conflict_linked}" | jq -r '.number // "unknown"') phase=${phase} action=${action}"
+        _stall_retrigger_review_skip_log standalone "${issue_num}" "$(printf '%s' "${_std_conflict_linked}" | jq -r '.number // empty' 2>/dev/null || true)" merge_train none "${phase}"
         if [ -z "${state_comment_id}" ] || [ "${updated_state}" != "${state_json}" ]; then
           write_standalone_state_json "${issue_num}" "${updated_state}" "${state_comment_id}"
         fi
@@ -31733,8 +31994,10 @@ PY
         # to the standalone close_and_reissue case below instead of
         # dispatching the resolver.
         echo "STALL_RECOVERY issue=${issue_num} reason=open_pr_retired_host_only_conflict pr=${STALL_CONFLICT_PR_NUM} phase=${phase} action=close_and_reissue override_from=${action}"
+        _stall_retrigger_review_skip_log standalone "${issue_num}" "${STALL_CONFLICT_PR_NUM}" merge_conflict close_and_reissue "${phase}"
         action="close_and_reissue"
       elif _check_open_pr_conflict_guard "${issue_num}" "${_std_conflict_linked}"; then
+        _stall_retrigger_review_skip_log standalone "${issue_num}" "${STALL_CONFLICT_PR_NUM}" merge_conflict dispatch_conflict_resolver "${phase}"
         local _std_conflict_head_sha=""
         local _std_override_count="0"
         local _std_next_count="0"
@@ -32067,6 +32330,15 @@ STALL_EOF
         # Return code of the dispatch-first review dispatch (cut-ci-runner-time
         # Phase 3); -1 means it was not tried.
         local _std_rtr_dispatch_rc=-1
+        # Issue #10168: the skip reason for the one STALL_REVIEW_RETRIGGER_SKIP
+        # line this pass writes at the end of the arm when no review is
+        # dispatched (a single emit site, so at most one line per pass).
+        # Assigned explicitly: this arm runs once per issue inside the loop.
+        local _std_rtr_skip_reason="" _std_rtr_skip_detail="" _std_rtr_default_branch_missing="false" _std_rtr_push_fail_stage="fetch"
+        _std_rtr_skip_reason=""
+        _std_rtr_skip_detail=""
+        _std_rtr_default_branch_missing="false"
+        _std_rtr_push_fail_stage="fetch"
         if [[ "${_STD_ITER_PR_NUM_CACHED:-}" =~ ^[0-9]+$ ]]; then
           pr_num="${_STD_ITER_PR_NUM_CACHED}"
           pr_lookup_ok="true"
@@ -32118,6 +32390,7 @@ STALL_EOF
               head_ref=""
               if [ "${STALL_IMPL_PR_FAILURE_REASON}" = "not_implementation_pr" ]; then
                 echo "  [standalone-stall] Issue #${issue_num}: linked PR #${pr_num} is not the issue's implementation PR and none could be resolved; skipping empty-commit retrigger."
+                _std_rtr_skip_reason="wrong_pr"
                 STALL_RECOVERY_EFFECTIVE_ACTION="retrigger_review_skipped_wrong_pr"
                 # Count this skip as recovery progress; otherwise standalone
                 # issues with only mention-only PRs reselect retrigger_review forever.
@@ -32126,6 +32399,8 @@ STALL_EOF
                 took_action="true"
               else
                 echo "  [standalone-stall] Issue #${issue_num}: implementation PR lookup was inconclusive (${STALL_IMPL_PR_FAILURE_REASON:-unknown}); retrying next poll without consuming recovery budget."
+                _std_rtr_skip_reason="pr_lookup_failed"
+                _std_rtr_skip_detail="implementation"
                 STALL_RECOVERY_EFFECTIVE_ACTION="retrigger_review_skipped_pr_lookup_failed"
               fi
             fi
@@ -32139,6 +32414,8 @@ STALL_EOF
             _std_rtr_ai_hold_reason="$(_stall_pr_ai_hold_reason "${pr_json}" "${elapsed_minutes}")"
             if [ -n "${_std_rtr_ai_hold_reason}" ]; then
               echo "STALL_SKIP issue=${issue_num} reason=pr_ai_hold pr=${pr_num} detail=${_std_rtr_ai_hold_reason} phase=${phase} action=none"
+              _std_rtr_skip_reason="pr_ai_hold"
+              _std_rtr_skip_detail="${_std_rtr_ai_hold_reason}"
               STALL_RECOVERY_EFFECTIVE_ACTION="retrigger_review_skipped_pr_ai_hold"
               head_ref=""
             fi
@@ -32213,18 +32490,29 @@ STALL_EOF
             if [ -z "${_std_rtr_inflight_id}" ] && [ -z "${_std_rtr_review_default_branch}" ]; then
               # Default branch unavailable (issue #6629): PR-named runs cannot
               # be verified, so treat the listing as incomplete (no push).
+              _std_rtr_default_branch_missing="true"
               _std_rtr_direct_inflight_id="listing-incomplete"
             elif [ -z "${_std_rtr_inflight_id}" ]; then
               _std_rtr_direct_inflight_id="$(_direct_inflight_review_run_on_branch "${head_ref}" "${pr_num}")"
             fi
 			if [ -n "${_std_rtr_inflight_id}" ]; then
 			  echo "  [standalone-stall] Issue #${issue_num} PR #${pr_num} has in-flight review run #${_std_rtr_inflight_id} on ${head_ref} (fresh, <${REVIEW_RUN_MAX_RUNTIME_MINUTES}m); skipping empty-commit push to avoid invalidating its stale-base gate."
+			  _std_rtr_skip_reason="inflight"
+			  _std_rtr_skip_detail="cached"
 			  STALL_RECOVERY_EFFECTIVE_ACTION="retrigger_review_skipped_inflight"
 			elif [ "${_std_rtr_direct_inflight_id}" = "listing-incomplete" ]; then
               echo "  [standalone-stall] Issue #${issue_num} PR #${pr_num} review dispatch run listing incomplete (direct check); cannot rule out an in-flight review run on ${head_ref}, skipping empty-commit push. The next poll cycle retries."
+              if [ "${_std_rtr_default_branch_missing}" = "true" ]; then
+                _std_rtr_skip_reason="default_branch_unavailable"
+              else
+                _std_rtr_skip_reason="listing_incomplete"
+                _std_rtr_skip_detail="direct"
+              fi
               STALL_RECOVERY_EFFECTIVE_ACTION="retrigger_review_skipped_inflight"
 			elif [ -n "${_std_rtr_direct_inflight_id}" ]; then
               echo "  [standalone-stall] Issue #${issue_num} PR #${pr_num} has in-flight review run #${_std_rtr_direct_inflight_id} on ${head_ref} (direct check — cached scan missed it); skipping empty-commit push to avoid invalidating its stale-base gate."
+              _std_rtr_skip_reason="inflight"
+              _std_rtr_skip_detail="direct"
               STALL_RECOVERY_EFFECTIVE_ACTION="retrigger_review_skipped_inflight"
             else
               # Dispatch first (cut-ci-runner-time Phase 3, plan D3): re-trigger
@@ -32242,6 +32530,8 @@ STALL_EOF
                 STALL_RECOVERY_EFFECTIVE_ACTION="redispatch_review_autofix"
               elif [ "${_std_rtr_dispatch_rc}" -eq 2 ]; then
                 echo "  [standalone-stall] Issue #${issue_num} PR #${pr_num} dispatch helper skipped (already active or already dispatched this cycle); not incrementing stall recovery."
+                _std_rtr_skip_reason="dispatch_already_active"
+                _std_rtr_skip_detail="dispatch_first"
                 STALL_RECOVERY_EFFECTIVE_ACTION="redispatch_review_autofix"
               else
                 echo "  [standalone-stall] Issue #${issue_num} PR #${pr_num} dispatch helper returned rc=${_std_rtr_dispatch_rc}; falling back to empty-commit push."
@@ -32252,7 +32542,9 @@ STALL_EOF
                 if [[ "${head_sha}" =~ ^[0-9a-f]{40}$ ]] && [[ "${_std_rtr_origin_head_sha}" =~ ^[0-9a-f]{40}$ ]] && \
                    [ "${_std_rtr_origin_head_sha}" != "${head_sha}" ]; then
                   echo "  [standalone-stall] Issue #${issue_num} PR #${pr_num} head advanced from ${head_sha} to ${_std_rtr_origin_head_sha} after the PR-state snapshot; skipping empty-commit push to avoid racing newer review work."
+                  _std_rtr_skip_reason="head_advanced"
                 elif git checkout "origin/${head_ref}" 2>/dev/null; then
+                  _std_rtr_push_fail_stage="push"
                   git config user.name "codex-bot"
                   git config user.email "codex-bot@users.noreply.invalid"
                   git commit --allow-empty -m "[standalone] stall recovery: re-trigger review for issue #${issue_num}" 2>/dev/null || true
@@ -32265,8 +32557,17 @@ STALL_EOF
                   git checkout --detach HEAD 2>/dev/null || true
                 else
                   echo "  [standalone-stall] Issue #${issue_num} PR #${pr_num} checkout origin/${head_ref} failed after fetch; skipping empty-commit push."
+                  _std_rtr_push_fail_stage="checkout"
                 fi
               fi
+            fi
+          fi
+          if [ -z "${_std_rtr_skip_reason}" ]; then
+            if [ -z "${head_ref}" ] || [ "${head_ref}" = "null" ]; then
+              _std_rtr_skip_reason="missing_head"
+            elif [ "${_std_rtr_dispatch_rc}" -ne 0 ] && [ "${_std_rtr_dispatch_rc}" -ne 2 ] && [ "${_std_rtr_push_succeeded}" != "true" ]; then
+              _std_rtr_skip_reason="fallback_push_failed"
+              _std_rtr_skip_detail="${_std_rtr_push_fail_stage}"
             fi
           fi
           if [ "${_std_rtr_dispatch_rc}" -eq 0 ]; then
@@ -32288,6 +32589,8 @@ STALL_EOF
             echo "  [standalone-stall] Issue #${issue_num} PR #${pr_num} empty-commit retrigger did not reach a successful push; skipping recovery increment."
           fi
         elif [ "${pr_lookup_ok}" = "true" ]; then
+          _std_rtr_skip_reason="no_implementation_pr"
+          _std_rtr_skip_detail="retrigger_implement"
           gh_retry gh api "repos/${GITHUB_REPOSITORY}/issues/${issue_num}/comments" -f body="$(cat <<'STALL_EOF'
 /approved
 
@@ -32297,6 +32600,13 @@ STALL_EOF
           tg_notify_issue "${issue_num}" "Standalone stall recovery: re-triggered implementation (ai:done but no linked PR; stuck ${elapsed_minutes}m, attempt $((recovery_count + 1)))." "DEBUG"
           STALL_RECOVERY_SHOULD_INCREMENT="true"
           took_action="true"
+        else
+          # The cross-ref PR lookup failed: nothing is dispatched or counted.
+          _std_rtr_skip_reason="pr_lookup_failed"
+          _std_rtr_skip_detail="cross_ref"
+        fi
+        if [ -n "${_std_rtr_skip_reason}" ]; then
+          _stall_retrigger_review_skip_log standalone "${issue_num}" "${pr_num:-}" "${_std_rtr_skip_reason}" "${_std_rtr_skip_detail}" "${phase}"
         fi
         ;;
       attempt_merge)
@@ -32413,6 +32723,17 @@ STALL_EOF
           echo "  [standalone-stall] Issue #${issue_num}: PR #${merge_pr} waits for the merge lease (PR #${MERGE_LEASE_BLOCKER:-?}); not counting a recovery attempt."
           echo "STANDALONE_STALL_MERGE issue=${issue_num} pr=${merge_pr} head=${_std_merge_log_head} outcome=lease_wait reason=merge_lease_wait"
           STALL_RECOVERY_EFFECTIVE_ACTION="attempt_merge_skipped_merge_lease_wait"
+        elif [ "${PR_BASE_FRESHNESS_OUTCOME:-}" = "release_gate_hold" ]; then
+          # Issue #10344: a release-mode gate for the base is in flight and
+          # _pr_base_fresh_for_merge holds the merge by design (bounded by
+          # RELEASE_GATE_MERGE_HOLD_MAX_MINUTES); a later poll retries, so
+          # the recovery budget is not spent and no refusal is notified.
+          if [ "${merge_required_checks_on}" = "true" ]; then
+            echo "STALL_MERGE_REFUSAL issue=${issue_num} pr=${merge_pr} head=${merge_head_sha:-unknown} reason=${STALL_MERGE_REFUSAL_REASON:-base_not_fresh}"
+          fi
+          echo "  [standalone-stall] Issue #${issue_num}: PR #${merge_pr} waits for the release gate on its base; not counting a recovery attempt."
+          echo "STANDALONE_STALL_MERGE issue=${issue_num} pr=${merge_pr} head=${_std_merge_log_head} outcome=release_gate_hold reason=release_gate_active"
+          STALL_RECOVERY_EFFECTIVE_ACTION="attempt_merge_skipped_release_gate_hold"
         elif [ "${merge_required_checks_on}" = "true" ] && [ -n "${STALL_MERGE_REFUSAL_REASON:-}" ]; then
           # Issue #9732: record the first refusal. A wait that timed out
           # because final CI is in flight is not a failed merge (the next
@@ -33114,6 +33435,9 @@ recover_stalled_issue() {
   # ---- Guard: skip recovery if a *fresh* workflow is actively processing this issue ----
   if issue_has_active_workflow "${issue_num}"; then
     echo "STALL_SKIP issue=${issue_num} reason=active_workflow phase=${phase} action=${action}"
+    if [ "${action}" = "retrigger_review" ]; then
+      _stall_retrigger_review_skip_log managed "${issue_num}" "" active_workflow none "${phase}"
+    fi
     return 1  # Signal: no action taken (caller should not increment counter)
   fi
 
@@ -33141,10 +33465,16 @@ recover_stalled_issue() {
   fi
   if [ "${phase}" = "ai:done" ] && _linked_pr_is_merge_queued "${_fresh_lpr_entry}"; then
     echo "STALL_SKIP issue=${issue_num} reason=merge_train_queued pr=$(printf '%s' "${_fresh_lpr_entry}" | jq -r '.number // "unknown"') phase=${phase} action=${action}"
+    if [ "${action}" = "retrigger_review" ]; then
+      _stall_retrigger_review_skip_log managed "${issue_num}" "$(printf '%s' "${_fresh_lpr_entry}" | jq -r '.number // empty' 2>/dev/null || true)" merge_train none "${phase}"
+    fi
     return 1  # Intentional train wait; do not consume stall budget or alert.
   fi
   if [ "${phase}" = "ai:done" ] && _linked_pr_is_capacity_waiting "${_fresh_lpr_entry}"; then
     echo "STALL_SKIP issue=${issue_num} reason=claude_capacity_wait pr=$(printf '%s' "${_fresh_lpr_entry}" | jq -r '.number // "unknown"') phase=${phase} action=${action}"
+    if [ "${action}" = "retrigger_review" ]; then
+      _stall_retrigger_review_skip_log managed "${issue_num}" "$(printf '%s' "${_fresh_lpr_entry}" | jq -r '.number // empty' 2>/dev/null || true)" capacity_wait none "${phase}"
+    fi
     return 1  # Intentional capacity wait (issue #7370); no stall budget or alert.
   fi
   if _check_merged_pr_guard "${issue_num}" "${_fresh_lpr_entry}"; then
@@ -33187,6 +33517,9 @@ recover_stalled_issue() {
     local _recover_hold_pr_num=""
     _recover_hold_pr_num="$(printf '%s' "${_recover_hold_pr_json}" | jq -r '.number // empty' 2>/dev/null || true)"
     echo "STALL_SKIP issue=${issue_num} reason=pr_ai_hold pr=${_recover_hold_pr_num} detail=${_recover_hold_reason} phase=${phase} action=none requested_action=${action}"
+    if [ "${action}" = "retrigger_review" ]; then
+      _stall_retrigger_review_skip_log managed "${issue_num}" "${_recover_hold_pr_num}" pr_ai_hold "${_recover_hold_reason}" "${phase}"
+    fi
     STALL_RECOVERY_EFFECTIVE_ACTION="${action}_skipped_pr_ai_hold"
     STALL_RECOVERY_SHOULD_INCREMENT="false"
     return 1

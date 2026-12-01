@@ -99,11 +99,20 @@ OPTIONAL_BOOTSTRAP_SCRIPTS="${OPTIONAL_BOOTSTRAP_SCRIPTS} ci_docs_only_paths.sh"
 # ci_sync_quick.sh: the sync-quick CI helper (from the default branch),
 # appended the same way.
 OPTIONAL_BOOTSTRAP_SCRIPTS="${OPTIONAL_BOOTSTRAP_SCRIPTS} ci_sync_quick.sh"
+# alert_inbox_capture.sh + truncate_to_utf8_byte_cap.py: alert inbox capture,
+# sourced by tg_helpers.sh from its own directory (alert triage Phase 1).
+# Optional: without them tg_helpers.sh keeps every alert on Telegram.
+OPTIONAL_BOOTSTRAP_SCRIPTS="${OPTIONAL_BOOTSTRAP_SCRIPTS} alert_inbox_capture.sh truncate_to_utf8_byte_cap.py"
 # review_freshness_ci_failed.sh: the review dispatch helper that
 # review_rb_judge.sh sources for the final-CI repair request (#10063,
 # #10240). Optional so a support ref without it still bootstraps; the
 # judge then logs RB_JUDGE_RED_CHECK outcome=dispatch_failed as today.
 OPTIONAL_BOOTSTRAP_SCRIPTS="${OPTIONAL_BOOTSTRAP_SCRIPTS} review_freshness_ci_failed.sh"
+# sync_claude_live_copies.py: review_commit_changes.sh runs its review-guard
+# subcommand to withhold template edits whose live .claude/ twin the review
+# sandbox cannot follow (#10386). Optional: without it the commit step logs
+# REVIEW_CLAUDE_TWIN_PARITY outcome=skipped reason=helper_absent and pushes as before.
+OPTIONAL_BOOTSTRAP_SCRIPTS="${OPTIONAL_BOOTSTRAP_SCRIPTS} sync_claude_live_copies.py"
 for f in ${REQUIRED_BOOTSTRAP_SCRIPTS}; do
   src=".codex-workflow-src/scripts/${f}"
   if [ ! -f "${src}" ]; then

@@ -9,8 +9,9 @@ runs 46216140636, 46262388456 and 46262798404 were cancelled inside it, so
 
 The job now checks out `main` at depth 1 without tags and fetches the full
 history of `main` and `stable` only, inside the existing bounded retry, with
-a 15-minute limit. lint-plan-archival.yml's two-dot diff needs only the two
-commits, so it drops `fetch-depth: 0` too.
+a 15-minute limit. The plan-archival lint (a step group of pr-checks.yml since
+PR #9709; lint-plan-archival.yml is gone) diffs the PR merge commit against its
+first parent, so its checkout never needs full history either.
 
 The behaviour tests run the real step bodies against a local origin.
 """
@@ -33,6 +34,8 @@ except ImportError:  # pragma: no cover - exercised in containers without PyYAML
 REPO_ROOT = Path(__file__).resolve().parent.parent
 FORWARD_MERGE = REPO_ROOT / ".github" / "workflows" / "forward-merge-stable-to-main.yml"
 PLAN_ARCHIVAL = REPO_ROOT / ".github" / "workflows" / "lint-plan-archival.yml"
+PR_CHECKS = REPO_ROOT / ".github" / "workflows" / "pr-checks.yml"
+PR_CHECKS_JOB = "pr-body-lint"
 CHECK_STEP = "Check whether forward-merge is needed"
 DIRECT_STEP = "Attempt direct merge into main"
 VERIFY_STEP = "Verify forward-merge landed on main"
@@ -309,31 +312,14 @@ def test_check_step_fails_when_the_fetch_keeps_failing() -> None:
 
 
 def test_plan_archival_lint_drops_full_history() -> None:
-	checkout = _checkout(PLAN_ARCHIVAL, "lint")
-	assert str(checkout.get("with", {}).get("fetch-depth", 1)) != "0"
-	assert int(_workflow(PLAN_ARCHIVAL)["jobs"]["lint"]["timeout-minutes"]) == 5
-	body = _step(PLAN_ARCHIVAL, "lint", ENUMERATE_STEP)["run"]
+	# The plan-archival lint is a step group of pr-checks.yml since PR #9709
+	# (lint-plan-archival.yml is gone). Its enumerate step diffs the PR merge
+	# commit against its first parent, so the job's checkout stays shallow.
+	assert not PLAN_ARCHIVAL.exists()
+	checkouts = [s for s in _steps(PR_CHECKS, PR_CHECKS_JOB) if str(s.get("uses", "")).startswith("actions/checkout@")]
+	assert checkouts, PR_CHECKS.name
+	for checkout in checkouts:
+		assert str(checkout.get("with", {}).get("fetch-depth", 1)) != "0", checkout.get("name")
+	body = _step(PR_CHECKS, PR_CHECKS_JOB, ENUMERATE_STEP)["run"]
 	assert "${{" not in body
-	assert "^[0-9a-f]{40}$" in body
-	assert 'git fetch --no-tags --depth=1 origin "${BASE_SHA}" "${HEAD_SHA}"' in body
-	assert 'while [ "$fetch_attempt" -le 3 ]' in body
-
-
-def test_plan_archival_enumerate_step_lists_added_files_from_a_shallow_checkout() -> None:
-	with tempfile.TemporaryDirectory() as raw:
-		tmp = Path(raw)
-		origin = _origin(tmp)
-		clone = _shallow_checkout(tmp, origin)
-		out_dir = tmp / "lint"
-		out_dir.mkdir()
-		body = _step(PLAN_ARCHIVAL, "lint", ENUMERATE_STEP)["run"].replace("/tmp/plan-archival-lint", str(out_dir))
-		env = _env()
-		env["BASE_SHA"] = _git(Path(origin), "rev-parse", "refs/heads/main")
-		env["HEAD_SHA"] = _git(Path(origin), "rev-parse", "refs/heads/stable")
-		proc = subprocess.run(["bash", "-c", body], cwd=clone, env=env, text=True, capture_output=True, timeout=120)
-		assert proc.returncode == 0, proc.stdout + proc.stderr
-		assert (out_dir / "added.txt").read_text(encoding="utf-8").split() == ["fix"]
-		env["HEAD_SHA"] = "--upload-pack=touch /tmp/x"
-		bad = subprocess.run(["bash", "-c", body], cwd=clone, env=env, text=True, capture_output=True, timeout=120)
-	assert bad.returncode != 0
-	assert "not a 40-hex commit id" in bad.stdout
+	assert "'HEAD^1' HEAD" in body

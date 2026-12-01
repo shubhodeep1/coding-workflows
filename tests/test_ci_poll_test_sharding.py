@@ -65,6 +65,9 @@ POLL_JOB_ID = "orchestrate-poll"
 # #9916: the repository owner raised the poll job's limit from 20 to 30
 # minutes after shards were cancelled at the 20-minute cap on 2026-11-21.
 POLL_JOB_TIMEOUT_MINUTES = 30
+# #10400: the repository owner raised tests-heal-plan-and-validation's limit
+# from 20 to 30 minutes after it took 18m08s of 20 (run 46343350862).
+HEAL_JOB_TIMEOUT_MINUTES_10400 = 30
 SINGLE_FILE_MODULES_STEP = "Orchestrate poll single-file module tests"
 SINGLE_FILE_MODULES = (
 	"tests/test_orchestrate_poll_noop_suspicious_recovery.py",
@@ -1173,7 +1176,10 @@ GROUP_PINNED_STEPS = {
 	# then group 0 after orchestrate-poll (4) was cancelled in final CI run
 	# 46222327593. It left the matrix again for tests-system-python leg 0 in
 	# #10375 after orchestrate-poll (0) took 27m27s of its 30 minutes; see
-	# MovedPollGroupZero10375StepsContractTest.
+	# MovedPollGroupZero10375StepsContractTest. #10413 moved it on to
+	# tests-system-python leg 7 after tests-system-python (0) took 18m15s of
+	# its 20 minutes (run 46418093416), so it is not pinned here; see
+	# MovedSystemPythonLegZero10413StepsContractTest.
 	# Moved from tests-release-and-log-analysis in #8759.
 	"Review autofix review-pipeline plumbing contract test": 1,
 	# "Review synthesize-smoke contract test" (group 0 since #8759) and
@@ -1978,6 +1984,7 @@ MOVED_HOOKS_JOB_STEPS = {
 			"tests/test_clarify_respond_standalone.py",
 			"tests/test_clarify_github_facts.py",
 			"tests/test_clarify_sandbox_base_image_preseed.py",
+			"tests/test_clarify_alert_triage_recommended_only.py",
 		),
 	),
 }
@@ -3460,7 +3467,9 @@ MOVED_POLL_GROUP_THREE_8472_STEPS = {
 	# VALIDATION_SELFTEST_STEP ran in static-checks from #8472 until it moved
 	# on to orchestrate-poll (0) in #10301 (MOVED_STATIC_10301_STEPS), and on
 	# to tests-system-python leg 0 in #10375
-	# (MovedPollGroupZero10375StepsContractTest).
+	# (MovedPollGroupZero10375StepsContractTest), and on to
+	# tests-system-python leg 7 in #10413
+	# (MovedSystemPythonLegZero10413StepsContractTest).
 	# Empty on purpose: the class below keeps its per-step methods for
 	# history, and they check nothing while this is empty.
 	# MovedStatic10301StepsContractTest pins the step's location, including
@@ -5304,7 +5313,8 @@ class MovedPollGroupZero9214StepsContractTest(unittest.TestCase):
 		# Since #10261 group 0 pins no step besides the fast-fail subset; any
 		# new group-0 step must update this test on purpose. #10301 pinned the
 		# validation self-test step to group 0, after the fast-fail step, and
-		# #10375 moved it on to tests-system-python leg 0.
+		# #10375 moved it on to tests-system-python leg 0 (leg 7 since
+		# #10413).
 		self.assertEqual(group_zero_guarded, [POLL_GROUP_ZERO_9214_FAST_FAIL_STEP])
 		self.assertEqual({name for name, group in GROUP_PINNED_STEPS.items() if group == 0}, set())
 
@@ -5496,7 +5506,8 @@ class MovedHeal9420StepsContractTest(unittest.TestCase):
 
 	def test_source_and_target_timeouts_are_unchanged(self) -> None:
 		jobs = self.jobs()
-		self.assertEqual(jobs[HEAL_9420_SOURCE_JOB_ID].get("timeout-minutes"), HEAL_9420_TIMEOUT_MINUTES)
+		# #10400 raised the source job to 30 minutes.
+		self.assertEqual(jobs[HEAL_9420_SOURCE_JOB_ID].get("timeout-minutes"), HEAL_JOB_TIMEOUT_MINUTES_10400)
 		self.assertEqual(jobs[HEAL_9420_TARGET_JOB_ID].get("timeout-minutes"), HEAL_9420_TIMEOUT_MINUTES)
 
 
@@ -5510,7 +5521,8 @@ class MovedHeal9420StepsContractTest(unittest.TestCase):
 # original relative order in the heal job.
 HEAL_10200_SOURCE_JOB_ID = "tests-heal-plan-and-validation"
 HEAL_10200_SETUP_STEP = "Install Python CI dependencies"
-HEAL_10200_TIMEOUT_MINUTES = 20
+# #10400 raised the source job to 30 minutes.
+HEAL_10200_TIMEOUT_MINUTES = HEAL_JOB_TIMEOUT_MINUTES_10400
 MOVED_HEAL_10200_STEPS = {
 	"Tracking issue comment cap tests": (
 		2,
@@ -5619,7 +5631,8 @@ class MovedHeal10200StepsContractTest(unittest.TestCase):
 HEAL_9045_JOB_ID = "tests-heal-plan-and-validation"
 HEAL_9045_STEP_NAME = "Workflow failure heal contract and driver tests"
 HEAL_9045_SHARDS = 4
-HEAL_9045_TIMEOUT_MINUTES = 20
+# #10400 raised the source job to 30 minutes.
+HEAL_9045_TIMEOUT_MINUTES = HEAL_JOB_TIMEOUT_MINUTES_10400
 HEAL_9045_MAIN_MODULE = "tests/test_workflow_failure_heal.py"
 HEAL_9045_MODULES = (
 	HEAL_9045_MAIN_MODULE,
@@ -6349,11 +6362,20 @@ sys.exit({rc})
 """
 
 
-# Since #10375 the validation self-test step runs in tests-system-python leg 0
-# (orchestrate-poll (0) from #10301, static-checks before that).
+# From #10375 until #10413 the validation self-test step ran in
+# tests-system-python leg 0 (orchestrate-poll (0) from #10301, static-checks
+# before that). Since #10413 it runs in tests-system-python leg 7; the
+# SYSTEM_PYTHON_10375_* names stay for the history tests. #10413 tried
+# orchestrate-poll (1) first, which was cancelled at its 30-minute timeout with
+# it (final CI run 46495389189), then group 3, which measured up to 24.7 of
+# its 30 minutes without it; poll groups 1-4 are rejected, and group 0 since
+# #10375.
 SYSTEM_PYTHON_10375_TARGET_JOB_ID = "tests-system-python"
-SYSTEM_PYTHON_10375_GUARD_INDEX = 0
 SYSTEM_PYTHON_10375_SHARD_STEP = "System-Python test shard"
+VALIDATION_SELFTEST_10413_TARGET_LEG = 7
+VALIDATION_SELFTEST_10413_REJECTED_POLL_GROUPS = (1, 2, 3, 4)
+SYSTEM_PYTHON_10413_SOURCE_JOB_ID = "tests-system-python"
+SYSTEM_PYTHON_10413_SOURCE_LEG = 0
 
 
 def validation_selftest_step() -> dict:
@@ -6433,8 +6455,9 @@ class ValidationSelftestConcurrencyContractTest(unittest.TestCase):
 	lanes 1-3. Every lane is reaped before any command is judged, a failing
 	command or a missing or non-numeric rc fails the step, and
 	CI_SUBTEST_START/END/HEARTBEAT lines time the commands. From #10301 the
-	step ran in orchestrate-poll (0), not static-checks; since #10375 it runs
-	in tests-system-python leg 0.
+	step ran in orchestrate-poll (0), not static-checks; from #10375 it ran
+	in tests-system-python leg 0, and since #10413 it runs in
+	tests-system-python leg 7.
 	"""
 
 	def setUp(self) -> None:
@@ -6448,10 +6471,10 @@ class ValidationSelftestConcurrencyContractTest(unittest.TestCase):
 		}
 
 	def test_step_keeps_name_no_guard_and_runs_after_setup(self) -> None:
-		# Name kept for history: since #10375 the step runs in
-		# tests-system-python leg 0, so its only guard is the leg-0 job-index
+		# Name kept for history: since #10413 the step runs in
+		# tests-system-python leg 7, so its only guard is the leg-7 job-index
 		# guard, and it follows the install and shard steps there.
-		self.assertEqual(self.step["if"], f"strategy.job-index == {SYSTEM_PYTHON_10375_GUARD_INDEX}")
+		self.assertEqual(self.step["if"], f"strategy.job-index == {VALIDATION_SELFTEST_10413_TARGET_LEG}")
 		names = [step.get("name") for step in ci_workflow_job_steps(SYSTEM_PYTHON_10375_TARGET_JOB_ID)]
 		self.assertIn("Install Python CI dependencies", names)
 		self.assertLess(names.index("Install Python CI dependencies"), names.index(VALIDATION_SELFTEST_STEP))
@@ -6708,7 +6731,8 @@ class MovedPollGroupZero10261StepsContractTest(unittest.TestCase):
 	def test_group_zero_guards_only_the_fast_fail_step(self) -> None:
 		# From #10301 until #10375 group 0 also pinned the validation
 		# self-test step (MOVED_STATIC_10301_STEPS), after the fast-fail step;
-		# it now runs in tests-system-python leg 0. None of the three steps
+		# it ran in tests-system-python leg 0 until #10413 and now runs in
+		# tests-system-python leg 7. None of the three steps
 		# moved out here may return.
 		source_guard = f"strategy.job-index == {POLL_GROUP_ZERO_10261_SOURCE_GROUP}"
 		group_zero_guarded = [
@@ -6740,8 +6764,9 @@ class MovedStatic10301StepsContractTest(unittest.TestCase):
 	"""The validation self-test step left static-checks (#10301).
 
 	It ran in orchestrate-poll (0) until #10375 moved it on to
-	tests-system-python leg 0; MovedPollGroupZero10375StepsContractTest pins
-	its live location, so the owner and guard checks here are history checks.
+	tests-system-python leg 0, and #10413 moved it to tests-system-python leg 7;
+	MovedSystemPythonLegZero10413StepsContractTest pins its live location, so
+	the owner and guard checks here are history checks.
 	"""
 
 	def jobs(self) -> dict:
@@ -6757,8 +6782,8 @@ class MovedStatic10301StepsContractTest(unittest.TestCase):
 
 	def test_each_step_is_owned_only_by_the_poll_job(self) -> None:
 		# Name kept for history: since #10375 the owner is tests-system-python
-		# (MovedPollGroupZero10375StepsContractTest); here, only that it never
-		# returns to static-checks.
+		# (MovedSystemPythonLegZero10413StepsContractTest); here, only that it
+		# never returns to static-checks.
 		for name in MOVED_STATIC_10301_STEPS:
 			with self.subTest(step=name):
 				owners = [owner for owner, _step in self.owning_steps(name)]
@@ -6821,7 +6846,12 @@ SYSTEM_PYTHON_10375_MIN_SHARDS = 32
 
 
 class MovedPollGroupZero10375StepsContractTest(unittest.TestCase):
-	"""The validation self-test step runs once, in tests-system-python (0) (#10375)."""
+	"""The validation self-test step left orchestrate-poll (0) for tests-system-python (#10375).
+
+	It ran on leg 0 until #10413 moved it on to leg 7;
+	MovedSystemPythonLegZero10413StepsContractTest pins its live leg, so the
+	guard check here is a history check.
+	"""
 
 	def jobs(self) -> dict:
 		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
@@ -6839,10 +6869,13 @@ class MovedPollGroupZero10375StepsContractTest(unittest.TestCase):
 		self.assertEqual(owners, [SYSTEM_PYTHON_10375_TARGET_JOB_ID])
 
 	def test_step_is_guarded_to_one_leg_the_matrix_runs(self) -> None:
+		# Name kept for history: since #10413 the guard names leg 7, not leg 0
+		# (tests-system-python (0) took 18m15s of its 20 minutes with it).
 		shards = self.jobs()[SYSTEM_PYTHON_10375_TARGET_JOB_ID]["strategy"]["matrix"]["system-python-shard"]
-		self.assertLess(SYSTEM_PYTHON_10375_GUARD_INDEX, len(shards), "guard names a leg the matrix does not run")
+		self.assertLess(VALIDATION_SELFTEST_10413_TARGET_LEG, len(shards), "guard names a leg the matrix does not run")
 		for _owner, step in self.owning_steps(VALIDATION_SELFTEST_STEP):
-			self.assertEqual(step.get("if"), f"strategy.job-index == {SYSTEM_PYTHON_10375_GUARD_INDEX}")
+			self.assertEqual(step.get("if"), f"strategy.job-index == {VALIDATION_SELFTEST_10413_TARGET_LEG}")
+			self.assertNotEqual(step.get("if"), f"strategy.job-index == {SYSTEM_PYTHON_10413_SOURCE_LEG}")
 
 	def test_step_left_the_poll_job(self) -> None:
 		poll_steps = self.jobs()[POLL_JOB_ID]["steps"]
@@ -6879,6 +6912,93 @@ class MovedPollGroupZero10375StepsContractTest(unittest.TestCase):
 
 	def test_system_python_job_keeps_its_budget_and_shards(self) -> None:
 		job = self.jobs()[SYSTEM_PYTHON_10375_TARGET_JOB_ID]
+		self.assertEqual(job.get("timeout-minutes"), SYSTEM_PYTHON_10375_TIMEOUT_MINUTES)
+		self.assertGreaterEqual(len(job["strategy"]["matrix"]["system-python-shard"]), SYSTEM_PYTHON_10375_MIN_SHARDS)
+
+
+# Step moved off tests-system-python leg 0, which took 18m15s of its 20
+# minutes (run 46418093416, budget-watch issue #10413), to leg 7 of the same
+# job. The step costs about 7.5 minutes (final CI run 46495389189). #10413
+# tried orchestrate-poll (1) first, which was cancelled at its 30-minute
+# timeout in that run, then group 3. Job totals from three green final CI runs
+# on main (46489120832, 46457788476, 46462259048), as reported in the PR
+# discussion, put poll groups 1, 3 and 4 past 30 minutes with the step in at
+# least one run, group 2 at about 29.2 (under a minute to spare) and group 0
+# at about 27.4 (it took 27m27s with it, #10375); leg 7
+# (8.7, 7.9 and 7.2 minutes of 20) reaches about 16.2. Name and body
+# unchanged; only the job-index guard changed.
+class MovedSystemPythonLegZero10413StepsContractTest(unittest.TestCase):
+	"""The validation self-test step runs once, in tests-system-python leg 7 (#10413)."""
+
+	def jobs(self) -> dict:
+		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+
+	def owning_steps(self, name: str) -> list[tuple[str, dict]]:
+		return [
+			(job_id, step)
+			for job_id, job in self.jobs().items()
+			for step in job.get("steps", [])
+			if step.get("name") == name
+		]
+
+	def test_step_is_owned_only_by_the_system_python_job_on_its_leg(self) -> None:
+		steps = self.owning_steps(VALIDATION_SELFTEST_STEP)
+		self.assertEqual([owner for owner, _step in steps], [SYSTEM_PYTHON_10375_TARGET_JOB_ID])
+		self.assertEqual(steps[0][1].get("if"), f"strategy.job-index == {VALIDATION_SELFTEST_10413_TARGET_LEG}")
+		self.assertLess(
+			VALIDATION_SELFTEST_10413_TARGET_LEG,
+			len(self.jobs()[SYSTEM_PYTHON_10375_TARGET_JOB_ID]["strategy"]["matrix"]["system-python-shard"]),
+			"guard names a leg the matrix does not run",
+		)
+
+	def test_step_left_leg_zero(self) -> None:
+		for _owner, step in self.owning_steps(VALIDATION_SELFTEST_STEP):
+			self.assertNotEqual(step.get("if"), f"strategy.job-index == {SYSTEM_PYTHON_10413_SOURCE_LEG}")
+
+	def test_step_is_the_last_step_after_setup_and_the_shard(self) -> None:
+		names = [step.get("name") for step in self.jobs()[SYSTEM_PYTHON_10375_TARGET_JOB_ID]["steps"]]
+		self.assertEqual(names[-1], VALIDATION_SELFTEST_STEP)
+		self.assertLess(names.index("Install Python CI dependencies"), names.index(VALIDATION_SELFTEST_STEP))
+		self.assertLess(names.index(SYSTEM_PYTHON_10375_SHARD_STEP), names.index(VALIDATION_SELFTEST_STEP))
+
+	def test_step_body_moved_verbatim(self) -> None:
+		steps = self.owning_steps(VALIDATION_SELFTEST_STEP)
+		self.assertEqual(len(steps), 1, VALIDATION_SELFTEST_STEP)
+		run = steps[0][1]["run"]
+		self.assertEqual(len(VALIDATION_SELFTEST_COMMANDS), 25)
+		for _kind, module in VALIDATION_SELFTEST_COMMANDS:
+			with self.subTest(command=module):
+				self.assertTrue((REPO_ROOT / module).is_file(), module)
+				self.assertIn(module, run)
+		self.assertIn(VALIDATION_SELFTEST_STEP_LANE0_LINE + "\n", run)
+
+	def test_step_uses_nothing_and_has_no_env(self) -> None:
+		for _owner, step in self.owning_steps(VALIDATION_SELFTEST_STEP):
+			self.assertNotIn("uses", step)
+			self.assertNotIn("env", step)
+
+	def test_step_never_returns_to_the_poll_matrix(self) -> None:
+		# Group 0 took 27m27s of its 30 minutes with it (#10375); group 1 was
+		# cancelled at its 30-minute timeout with it (final CI run
+		# 46495389189); groups 3 and 4 measured up to 24.7 and 23.4 minutes
+		# without it, so its about 7.5 minutes would pass 30 there too, and
+		# group 2 (up to 21.7) would reach about 29.2, under a minute to spare.
+		self.assertNotIn(VALIDATION_SELFTEST_STEP, GROUP_PINNED_STEPS)
+		self.assertNotIn(VALIDATION_SELFTEST_STEP, LAST_GROUP_PINNED_STEPS)
+		poll_names = [step.get("name") for step in self.jobs()[POLL_JOB_ID]["steps"]]
+		self.assertNotIn(VALIDATION_SELFTEST_STEP, poll_names)
+		self.assertEqual(VALIDATION_SELFTEST_10413_REJECTED_POLL_GROUPS, (1, 2, 3, 4))
+		for group in VALIDATION_SELFTEST_10413_REJECTED_POLL_GROUPS:
+			with self.subTest(group=group):
+				self.assertNotEqual(GROUP_PINNED_STEPS.get(VALIDATION_SELFTEST_STEP), group)
+
+	def test_poll_job_keeps_its_budget_and_matrix(self) -> None:
+		job = self.jobs()[POLL_JOB_ID]
+		self.assertEqual(job.get("timeout-minutes"), 30)
+		self.assertEqual(job["strategy"]["matrix"]["poll-group"], [0, 1, 2, 3, 4])
+
+	def test_system_python_job_keeps_its_budget_and_shards(self) -> None:
+		job = self.jobs()[SYSTEM_PYTHON_10413_SOURCE_JOB_ID]
 		self.assertEqual(job.get("timeout-minutes"), SYSTEM_PYTHON_10375_TIMEOUT_MINUTES)
 		self.assertGreaterEqual(len(job["strategy"]["matrix"]["system-python-shard"]), SYSTEM_PYTHON_10375_MIN_SHARDS)
 
