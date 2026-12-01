@@ -1,0 +1,18 @@
+{
+  "discovered_at": "2026-12-01T01:56:10Z",
+  "issue_number": 10433,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 006 as out-of-scope; anchor=scripts/ci_budget_watch.py:1; cited_path=External check `copilot-pull-request-reviewer` (run 46553105064, job 142321287493; no repository file); files_touched=README.md, agents.d/10433-ci-budget-issue-step-timings.md, changelog.d/10433-ci-budget-issue-step-timings.md, scripts/ci_budget_watch.py, tests/test_ci_budget_watch.py.",
+  "phase": "review_autofix",
+  "pr_number": 10435,
+  "record_id": "lesson_20261201015610_93bf62d08f",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "External check `copilot-pull-request-reviewer` (run 46553105064, job 142321287493; no repository file)",
+    "scripts/ci_budget_watch.py",
+    "README.md",
+    "agents.d/10433-ci-budget-issue-step-timings.md",
+    "changelog.d/10433-ci-budget-issue-step-timings.md",
+    "tests/test_ci_budget_watch.py"
+  ]
+}
