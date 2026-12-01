@@ -4930,8 +4930,10 @@ jobs:
       # (46489120832, 46457788476, 46462259048), as reported in the PR
       # discussion, ruled out every poll group: groups 0-4 took 16.1-19.9,
       # 27.4-27.8, 19.0-21.7, 16.2-24.7 and 18.5-23.4 minutes of 30, so with
-      # the step groups 1-4 pass 30 minutes in at least one run and group 0
-      # reaches about 27.4, as in #10375 (27m27s, run 46301720001). Leg 7
+      # the step groups 1, 3 and 4 pass 30 minutes in at least one run
+      # (35.3, 32.2 and 30.9), group 2 reaches about 29.2 (under a minute
+      # to spare) and group 0 about 27.4, as in #10375 (27m27s, run
+      # 46301720001); both are too tight to use. Leg 7
       # was the quietest system-python leg in those runs (8.7, 7.9 and 7.2
       # minutes of 20), so with the step it reaches about 16.2 minutes: it
       # may cross budget-watch's 15-minute warn line, but not its timeout.

@@ -6915,8 +6915,9 @@ class MovedPollGroupZero10375StepsContractTest(unittest.TestCase):
 # tried orchestrate-poll (1) first, which was cancelled at its 30-minute
 # timeout in that run, then group 3. Job totals from three green final CI runs
 # on main (46489120832, 46457788476, 46462259048), as reported in the PR
-# discussion, put poll groups 1-4 past 30 minutes with the step in at least
-# one run and group 0 at about 27.4 (it took 27m27s with it, #10375); leg 7
+# discussion, put poll groups 1, 3 and 4 past 30 minutes with the step in at
+# least one run, group 2 at about 29.2 (under a minute to spare) and group 0
+# at about 27.4 (it took 27m27s with it, #10375); leg 7
 # (8.7, 7.9 and 7.2 minutes of 20) reaches about 16.2. Name and body
 # unchanged; only the job-index guard changed.
 class MovedSystemPythonLegZero10413StepsContractTest(unittest.TestCase):
@@ -6972,8 +6973,9 @@ class MovedSystemPythonLegZero10413StepsContractTest(unittest.TestCase):
 	def test_step_never_returns_to_the_poll_matrix(self) -> None:
 		# Group 0 took 27m27s of its 30 minutes with it (#10375); group 1 was
 		# cancelled at its 30-minute timeout with it (final CI run
-		# 46495389189); groups 2-4 measured up to 21.7, 24.7 and 23.4 minutes
-		# without it, so its about 7.5 minutes would pass 30 there too.
+		# 46495389189); groups 3 and 4 measured up to 24.7 and 23.4 minutes
+		# without it, so its about 7.5 minutes would pass 30 there too, and
+		# group 2 (up to 21.7) would reach about 29.2, under a minute to spare.
 		self.assertNotIn(VALIDATION_SELFTEST_STEP, GROUP_PINNED_STEPS)
 		self.assertNotIn(VALIDATION_SELFTEST_STEP, LAST_GROUP_PINNED_STEPS)
 		poll_names = [step.get("name") for step in self.jobs()[POLL_JOB_ID]["steps"]]
