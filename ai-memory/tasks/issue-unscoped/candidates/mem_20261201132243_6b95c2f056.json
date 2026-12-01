@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Move its slowest steps (see the run's step timings) into the CI job with the most headroom, unchanged, keeping job and step names.\"\n  expected_change_site: .github/workflows/ci.yml (selection and placement of steps moved out of orchestrate-poll group 1)\n  confidence=[5]\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, openai_gpt-6-luna]\n  EVIDENCE: No hunk shows the step timings for run 46550415136, the workflow comments, changelog and test comments say the timings were unreadable and the steps were chosen by test and subprocess counts, the diff moves \"Regression tests wired by the CI wiring guard (part 1)\" to tests-heal-plan-and-validation and \"Review autofix review-pipeline plumbing contract test\" to orchestrate-poll (0) without establishing they were the slowest steps or that the destinations had the most headroom. Severity disagreement: NIT (anthropic_claude-sonnet-5_5, confidence 2, says it cannot be closed from inside this PR and earlier rounds deferred it) vs MAJOR (google_gemini-3_1-flash-lite, openai_gpt-6-luna).\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- TASK_GAP\n  Requirement: \"Move its slowest steps (see the run's step timings) into the CI job with the most headroom, unchanged, keeping job and step names.\"\n  Expected change site: `.github/workflows/ci.yml` (steps moved out of `orchestrate-poll` group 1) and the comments and changelog that justify the pick.\n  Evidence of absence: No hunk shows the step timings for run 46550415136. The workflow comments, the changelog and the test comments all say the timings could not be read and that the moved steps were chosen by test and subprocess counts. The names, bodies, `timeout-minutes` and required job names are unchanged, as the issue demands. The issue's timing evidence can't be produced from inside this PR, so no code change can close this. The earlier editor rounds already weighed it and deferred it.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 2\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- TASK_GAP\n  Requirement: Move the slowest steps (see the run's step timings) of the CI job orchestrate-poll (1) into the job with the most headroom, unchanged, keeping job and step names.\n  Expected change site: .github/workflows/ci.yml (selection of steps moved from orchestrate-poll group 1)\n  Evidence of absence: The PR moved \"Regression tests wired by the CI wiring guard (part 1)\" to tests-heal-plan-and-validation and \"Review autofix review-pipeline plumbing contract test\" to orchestrate-poll (0). As noted in both the PR description and the review comments, step timings for the failing run 46550415136 could not be read, so the steps were selected based on estimates derived from test and subprocess counts, not the specified step timings.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \"Move its slowest steps (see the run's step timings) into the CI job with the most headroom.\"\n  Expected change site: `.github/workflows/ci.yml`, selection and placement of steps moved from `orchestrate-poll` group 1.\n  Evidence of absence: The workflow comments state that run 46550415136's step timings were unreadable and that the steps were selected by test and subprocess counts instead. The diff moves them to `orchestrate-poll` group 0 and `tests-heal-plan-and-validation`, but does not establish that they were the slowest steps or that either destination was the job with the most headroom.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "0553fb2887df746568a86d089421f94669f4cb0288308eb0406fea6fc32696ce",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10447,
+    "run_id": "46639848541",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46639848541",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261201132243_6b95c2f056",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10447,
+    "run_id": "46639848541"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-01T13:22:43Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
