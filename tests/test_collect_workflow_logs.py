@@ -4205,6 +4205,110 @@ def test_main_ai_memory_telemetry_on_trusted_run_only():
 	assert "ai_memory" not in report["runs"][0]
 
 
+def _runner_wait_run(family: str = "ci", conclusion: str = "failure") -> dict:
+	return {
+		"id": 4242,
+		"name": "CI",
+		"path": ".github/workflows/ci.yml",
+		"_workflow_family": family,
+		"status": "completed",
+		"conclusion": conclusion,
+		"event": "push",
+		"run_attempt": 1,
+		"head_repository": {"full_name": "owner/repo"},
+		"created_at": "2026-11-28T10:00:00Z",
+		"run_started_at": "2026-11-28T10:00:00Z",
+		"updated_at": "2026-11-28T10:10:00Z",
+	}
+
+
+def _runner_wait_job(created_at, started_at, name: str = "job") -> dict:
+	job = {"name": name, "conclusion": "success", "steps": []}
+	if created_at is not None:
+		job["created_at"] = created_at
+	if started_at is not None:
+		job["started_at"] = started_at
+	return job
+
+
+def test_runner_wait_two_jobs_max_and_sum() -> None:
+	jobs = [
+		_runner_wait_job("2026-11-28T10:00:00Z", "2026-11-28T10:00:30Z", "a"),
+		_runner_wait_job("2026-11-28T10:01:00Z", "2026-11-28T10:04:37Z", "b"),
+	]
+	row = collector.compute_run_metrics("owner/repo", _runner_wait_run(), jobs=jobs)
+	assert row["runner_wait_seconds_max"] == 217
+	assert row["runner_wait_seconds_sum"] == 247
+	assert isinstance(row["runner_wait_seconds_max"], int)
+	assert isinstance(row["runner_wait_seconds_sum"], int)
+	assert row["duration_seconds"] == 600
+
+
+def test_runner_wait_ignores_missing_started_at() -> None:
+	jobs = [
+		_runner_wait_job("2026-11-28T10:00:00Z", None, "queued"),
+		_runner_wait_job("2026-11-28T10:00:00Z", "not-a-timestamp", "garbled"),
+		_runner_wait_job(None, "2026-11-28T10:00:05Z", "no-created"),
+		_runner_wait_job("2026-11-28T10:00:00Z", "2026-11-28T10:00:12Z", "valid"),
+	]
+	row = collector.compute_run_metrics("owner/repo", _runner_wait_run(), jobs=jobs)
+	assert row["runner_wait_seconds_max"] == 12
+	assert row["runner_wait_seconds_sum"] == 12
+
+	assert collector._runner_wait_from_jobs(["not-a-dict", *jobs]) == {
+		"runner_wait_seconds_max": 12,
+		"runner_wait_seconds_sum": 12,
+	}
+
+	invalid_only = jobs[:3]
+	row_invalid = collector.compute_run_metrics("owner/repo", _runner_wait_run(), jobs=invalid_only)
+	assert "runner_wait_seconds_max" not in row_invalid
+	assert "runner_wait_seconds_sum" not in row_invalid
+
+
+def test_runner_wait_clamps_negative_to_zero() -> None:
+	jobs = [_runner_wait_job("2026-11-28T10:00:30Z", "2026-11-28T10:00:00Z")]
+	row = collector.compute_run_metrics("owner/repo", _runner_wait_run(), jobs=jobs)
+	assert row["runner_wait_seconds_max"] == 0
+	assert row["runner_wait_seconds_sum"] == 0
+
+
+def test_runner_wait_omitted_without_jobs_payload() -> None:
+	run = _runner_wait_run(conclusion="success")
+	row = collector.compute_run_metrics("owner/repo", run, jobs=[])
+	assert "runner_wait_seconds_max" not in row
+	assert "runner_wait_seconds_sum" not in row
+	assert row["duration_seconds"] == 600
+
+
+def test_runner_wait_family_aggregate() -> None:
+	runs = [
+		{"workflow_family": "ci", "conclusion": "failure", "duration_seconds": 10, "runner_wait_seconds_max": 10, "runner_wait_seconds_sum": 10},
+		{"workflow_family": "ci", "conclusion": "failure", "duration_seconds": 10, "runner_wait_seconds_max": 20, "runner_wait_seconds_sum": 30},
+		{"workflow_family": "ci", "conclusion": "failure", "duration_seconds": 10, "runner_wait_seconds_max": 217, "runner_wait_seconds_sum": 217},
+		{"workflow_family": "review", "conclusion": "cancelled", "duration_seconds": 10, "runner_wait_seconds_max": 5, "runner_wait_seconds_sum": 5},
+		{"workflow_family": "review", "conclusion": "success", "duration_seconds": 10},
+		{"workflow_family": "plan", "conclusion": "success", "duration_seconds": 10},
+		{"workflow_family": "plan", "conclusion": "failure", "duration_seconds": 10, "runner_wait_seconds_max": True},
+	]
+	report = collector.build_report(["owner/repo"], runs, [])
+	by_family = report["summary"]["runner_wait_by_family"]
+	assert set(by_family) == {"ci", "review"}
+	assert by_family["ci"] == {
+		"runs": 3,
+		"p50_runner_wait_seconds": 20.0,
+		"p95_runner_wait_seconds": 217.0,
+	}
+	assert by_family["review"] == {
+		"runs": 1,
+		"p50_runner_wait_seconds": 5.0,
+		"p95_runner_wait_seconds": 5.0,
+	}
+	assert report["summary"]["p50_duration_seconds"] == 10.0
+	empty = collector.build_report(["owner/repo"], [], [])
+	assert empty["summary"]["runner_wait_by_family"] == {}
+
+
 def main() -> int:
 	test_funcs = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
 	passed = 0
