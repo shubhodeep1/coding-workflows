@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: How should consumer backfill reports get an identity the intake can verify?\nChoices:\nA. Move the consumer backfill job's work into a reusable `workflow_call` job hosted in coding-workflows. `workflow-templates/ai-review.yml` calls that job in place of its local `non-retryable-backfill` job, so the token's `job_workflow_ref` points to `shubhodeep1/coding-workflows/.github/workflows/<file>@...` and verifies under the existing rule. The schedule, gates and env defaults stay the same, the runner-job count stays the same, and the planner picks the host file within the \u00a724 size guard. Consumers keep sending `report_auth=absent` until they sync the wrapper from `@stable`. (RECOMMENDED)\nB. Relax `verify_report_identity` for `autofix_failure` only, so it also accepts `<source_repo>/.github/workflows/ai-review.yml@` (a path under the consumer's own repo). This keeps the job local but trusts a workflow file the consumer controls, which weakens the identity binding.\nC. Drop the consumer side from this issue. Only this repo's `review_autofix_sweep.yml` backfill gets an identity, and the acceptance criterion is narrowed to that. Consumer backfill reports stay `report_auth=absent`, so they would still be dropped if `WORKFLOW_HEAL_REQUIRE_REPORT_AUTH=true` were set later. **Note:** this blocks the operator flip that is this issue's goal until a follow-up issue is done.",
+  "fingerprint": "85521c10a10ec6e9127959a807a97ddd4726bafea48a20071f03162ac058f8d7",
+  "lineage": {
+    "issue_number": 10476,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "46634315848",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46634315848",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261201115126_038f983d4d",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10476,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "46634315848"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #10476 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-01T11:51:26Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
