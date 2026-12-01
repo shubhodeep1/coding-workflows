@@ -6,7 +6,10 @@
   tables after the existing paragraphs. Durations are measured like the check
   (first started step to `completed_at`; skipped jobs, jobs that ran no step,
   jobs with unusable times and jobs without `timeout-minutes` are left out;
-  matrix legs use the base job's timeout). Cells go through `_md_table_cell`
+  matrix legs use the base job's timeout). The headroom table keeps only jobs
+  whose conclusion is `success`, because a failed or cancelled leg stopped early
+  and would show false headroom. Gate findings get the figures only when the gate
+  jobs list carries `steps`; otherwise the gate issue text is unchanged. Cells go through `_md_table_cell`
   (line breaks, `|`, backticks, brackets, `&<>` and `@` escaped; 120-char cap).
   No extra API read; any error prints a `::notice::` and leaves the issue text
   as before. Marker and title are unchanged.

@@ -60,8 +60,8 @@ closed-issue listing opens the issue as before.
 
 Planning figures (#10433): a job-duration issue also lists the slow job's
 SLOWEST_STEPS_ROWS slowest steps and the headroom (limit minus duration) of up
-to HEADROOM_ROWS other jobs of the same run that have a `timeout-minutes`,
-measured like the check itself, taken from the jobs list already read (no
+to HEADROOM_ROWS other jobs of the same run that have a `timeout-minutes` and
+concluded `success`, measured like the check itself, taken from the jobs list already read (no
 extra API call). Names are escaped for markdown tables. Any error leaves the
 issue text as it was before.
 """
@@ -290,6 +290,11 @@ def _headroom_rows(jobs: list[Any], timeouts: dict[str, int], reported_name: str
 		minutes = timeouts.get(name) or timeouts.get(name.split(" (", 1)[0])
 		if not minutes:
 			continue
+		# Only a job that finished green was measured over its whole work: a
+		# failed or cancelled leg stopped early, so its short duration would
+		# show as large headroom and sort first as the best target (#10433).
+		if job.get("conclusion") != "success":
+			continue
 		took = _measured_seconds(job)
 		if took is None:
 			continue
@@ -408,8 +413,11 @@ def gate_job_findings(repo: str, root: Path, ratio: float) -> list[dict[str, Any
 		stale_jobs = sum(1 for job in gate_jobs if job.get("name") in matrix_keys and job.get("conclusion") != "skipped")
 		gate_job_timeouts = job_timeouts(gate_path)
 		found = job_duration_findings(measured_jobs, gate_job_timeouts, ratio, workflow=GATE_WORKFLOW)
-		# Never raises, so it cannot turn a good read into read_failed (#10433).
-		_attach_planning_figures(found, measured_jobs, gate_job_timeouts)
+		# Only when the gate job data in hand contains steps; otherwise gate
+		# issues stay unchanged (#10433). Never raises, so it cannot turn a
+		# good read into read_failed.
+		if any(isinstance(job.get("steps"), list) and job.get("steps") for job in measured_jobs):
+			_attach_planning_figures(found, measured_jobs, gate_job_timeouts)
 		gate_run_url = f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/{repo}/actions/runs/{gate_run_id}"
 		for gate_finding in found:
 			gate_finding["run_id"] = gate_run_id

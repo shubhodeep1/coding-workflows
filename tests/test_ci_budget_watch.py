@@ -561,6 +561,8 @@ def test_job_duration_body_headroom_table_sorted_and_filtered() -> None:
 		{**_job_with_steps("orchestrate-poll (3)", _serial_steps([("Run", 1)])), "steps": []},
 		{**_job_with_steps("orchestrate-poll (4)", _serial_steps([("Run", 1)])), "completed_at": "not-a-time"},
 		_job_with_steps("no-timeout-job", _serial_steps([("Run", 1)])),
+		_job_with_steps("orchestrate-poll (5)", _serial_steps([("Run", 3)]), conclusion="failure"),
+		_job_with_steps("orchestrate-poll (6)", _serial_steps([("Run", 2)]), conclusion="cancelled"),
 		"not a job"]
 	findings = cbw.job_duration_findings([reported], timeouts, 0.75)
 	cbw._attach_planning_figures(findings, jobs, timeouts)
@@ -571,7 +573,7 @@ def test_job_duration_body_headroom_table_sorted_and_filtered() -> None:
 		"| static | 5m00s | 15 min | 10m00s |",
 		"| orchestrate-poll (1) | 28m00s | 30 min | 2m00s |",
 	]
-	for absent in ("orchestrate-poll (2)", "orchestrate-poll (3)", "orchestrate-poll (4)", "no-timeout-job"):
+	for absent in ("orchestrate-poll (2)", "orchestrate-poll (3)", "orchestrate-poll (4)", "no-timeout-job", "orchestrate-poll (5)", "orchestrate-poll (6)"):
 		assert absent not in body
 	assert "The steps you move must fit inside the target job's headroom with a margin; these figures come from one run (https://github.com/o/r/actions/runs/9) and vary from run to run." in body
 	# Capped at HEADROOM_ROWS rows; a job over its limit shows 0 headroom.
@@ -721,3 +723,19 @@ def test_attach_planning_figures_fails_open(monkeypatch, capsys) -> None:
 	odd = dict(before)
 	cbw._attach_planning_figures([odd], [{**jobs[0], "steps": "nope"}], {"tests-a": 20})
 	assert "slowest_steps" not in odd
+
+
+def test_gate_issue_text_unchanged_when_gate_jobs_have_no_steps(tmp_path: Path) -> None:
+	gate_jobs = [_job("validate-scripts", 0), _job("e2e-smoke-test", 0)]
+	gate_jobs[0]["completed_at"] = "2026-10-09T12:05:00Z"
+	gate_jobs[1]["completed_at"] = "2026-10-09T12:30:00Z"
+	root = _tree(tmp_path, {}, CI, gate=GATE)
+	env = _fake_gh(tmp_path, [], [], gate_runs=[{"id": GATE_RUN_ID}], gate_jobs=gate_jobs)
+	result = _run(root, env)
+	assert result.returncode == 0, result.stderr
+	created = _created(env)
+	assert len(created) == 1
+	body = json.loads(created[0]["stdin"])["body"]
+	# No `steps` in the gate data: the body ends where it did before #10433.
+	assert body.endswith(f"Measured run: https://github.com/o/r/actions/runs/{GATE_RUN_ID} (see its step timings).\n")
+	assert "Headroom in this run" not in body and "Slowest steps" not in body and "must fit inside" not in body
