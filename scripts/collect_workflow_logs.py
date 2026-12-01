@@ -967,6 +967,39 @@ def _normalize_job_conclusions(jobs: list[dict[str, Any]]) -> list[str]:
     return sorted(conclusions)
 
 
+def _runner_wait_from_jobs(jobs: list[dict[str, Any]]) -> dict[str, int] | None:
+    """Runner queue wait per job (started_at - created_at), from the jobs payload.
+
+    Additive (workflow-optimization-2026-11-28-2, F1): reads only the jobs
+    payload the collector already fetched, so no new GitHub API call. Each
+    job's wait is clamped at 0; a job with a missing or unparsable timestamp
+    is skipped. Returns None when no job yields a wait, so the caller omits
+    the fields (fail open). Log-line refinement ("Waiting for a runner...")
+    is intentionally not used: no verified fixture of that format exists.
+    """
+    waits: list[int] = []
+    for job in jobs or []:
+        if not isinstance(job, dict):
+            continue
+        raw_created = job.get("created_at")
+        raw_started = job.get("started_at")
+        if not isinstance(raw_created, str) or not raw_created.strip():
+            continue
+        if not isinstance(raw_started, str) or not raw_started.strip():
+            continue
+        created = _parse_iso8601(raw_created)
+        started = _parse_iso8601(raw_started)
+        if created is None or started is None:
+            continue
+        waits.append(max(0, int((started - created).total_seconds())))
+    if not waits:
+        return None
+    return {
+        "runner_wait_seconds_max": max(waits),
+        "runner_wait_seconds_sum": sum(waits),
+    }
+
+
 def _ensure_run_diagnostics(run: dict[str, Any]) -> dict[str, Any]:
     normalized_conclusion = str(run.get("conclusion") or "").lower()
     if run.get("jobs_fetch_status") not in {"success", "failure", "not_required", "cached"}:
@@ -1326,6 +1359,11 @@ def compute_run_metrics(
         "observed_job_conclusions": _normalize_job_conclusions(jobs),
         "workflow_validation_annotations_status": WORKFLOW_VALIDATION_ANNOTATIONS_STATUS,
     }
+    # Additive: runner queue wait from the already-fetched jobs payload;
+    # omitted entirely when no job carries usable timestamps.
+    runner_wait = _runner_wait_from_jobs(jobs)
+    if runner_wait is not None:
+        row.update(runner_wait)
     if diagnostic_failure_reason is not None:
         _set_diagnostic_failure_reason(row, "jobs", diagnostic_failure_reason)
     row["event"] = run.get("event")
@@ -1359,6 +1397,29 @@ def _percentile(values: list[int], percentile: int) -> float:
     rank = int(math.ceil((percentile / 100.0) * len(sorted_values)))
     index = max(0, min(len(sorted_values) - 1, rank - 1))
     return float(sorted_values[index])
+
+
+def _runner_wait_family_stats(runs: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Per-family p50/p95 of runner_wait_seconds_max over runs that carry it.
+
+    Rows without the field (no jobs payload, or cached before the field
+    existed) are left out; families with no qualifying run are omitted.
+    """
+    by_family: dict[str, list[int]] = {}
+    for item in runs:
+        value = item.get("runner_wait_seconds_max")
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            continue
+        family = str(item.get("workflow_family") or "other")
+        by_family.setdefault(family, []).append(value)
+    return {
+        family: {
+            "runs": len(values),
+            "p50_runner_wait_seconds": _percentile(values, 50),
+            "p95_runner_wait_seconds": _percentile(values, 95),
+        }
+        for family, values in sorted(by_family.items())
+    }
 
 
 def build_report(
@@ -1404,6 +1465,8 @@ def build_report(
             "p95_duration_seconds": _percentile(durations, 95),
             "sampled_success_runs": sampled_success_count,
             "cost_telemetry": aggregate_run_cost_telemetry(runs),
+            # Additive: per-family runner queue wait (see _runner_wait_family_stats).
+            "runner_wait_by_family": _runner_wait_family_stats(runs),
         },
         "errors": errors,
     }
