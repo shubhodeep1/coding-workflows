@@ -287,6 +287,15 @@ jobs:
           REVIEW_INFRA_FAILURE_EXCLUDED_ENABLED: ${{ vars.REVIEW_INFRA_FAILURE_EXCLUDED_ENABLED || 'true' }}
           SWEEP_REVIEW_MAX_ROUNDS: ${{ vars.SWEEP_REVIEW_MAX_ROUNDS || '10' }}
           SWEEP_REVIEW_ROUND_WINDOW_HOURS: ${{ vars.SWEEP_REVIEW_ROUND_WINDOW_HOURS || '48' }}
+          # PR head desync (issue #10385, scripts/review_sweep_round_cap.sh):
+          # before a capped PR is escalated, one branch-tip read plus, only
+          # when the tip differs from the snapshot head, a live pulls/<n> read
+          # (up to 2); a PR whose recorded head is behind its branch gets one
+          # "update branch" resync (PR_HEAD_DESYNC_RESYNC_ENABLED), else
+          # ai:needs-human with a desync comment and one alert instead of the
+          # round-cap text. 'false' off.
+          PR_HEAD_DESYNC_GUARD_ENABLED: ${{ vars.PR_HEAD_DESYNC_GUARD_ENABLED || 'true' }}
+          PR_HEAD_DESYNC_RESYNC_ENABLED: ${{ vars.PR_HEAD_DESYNC_RESYNC_ENABLED || 'true' }}
           # Priority lane (issue #10048; scripts/pr_checks_lib.sh): a PR whose
           # verified linked issue carries a priority label is dispatched first,
           # and while its run waits in `queued` other dispatches are held back
@@ -326,6 +335,7 @@ jobs:
               number,
               head_ref: .head.ref,
               head_sha: .head.sha,
+              head_repo: (.head.repo.full_name // ""),
               base_ref: (.base.ref // ""),
               title: (.title // ""),
               body: (.body // ""),
@@ -911,6 +921,38 @@ jobs:
               if [[ "${round_cap_rounds}" =~ ^[0-9]+$ ]] && [ "${round_cap_rounds}" -ge "${round_cap_max}" ]; then
                 round_cap_label_note=""
                 if [ "${round_cap_may_label}" = "true" ]; then
+                  # PR head desync (issue #10385): rounds counted on a recorded
+                  # head that is behind its branch tip (GitHub missed a head
+                  # update) say nothing about the PR. One branch-tip read, plus a
+                  # live pulls/<n> read only when the tip differs from the
+                  # snapshot head, only for an unlabelled PR, so a parked PR
+                  # still costs nothing per tick. A failed read of either kind,
+                  # a live head already at the tip, or a fork PR falls through
+                  # to the cap; a live head that moved during the tick but is
+                  # still not the tip (`snapshot_stale`) skips the PR for this
+                  # tick, and the next tick re-checks with a fresh snapshot.
+                  head_desync_tip=""
+                  head_desync_sha="$(printf '%s' "${row}" | jq -r '.head_sha // ""' 2>/dev/null || true)"
+                  if type review_sweep_head_desync_check >/dev/null 2>&1 \
+                    && ! printf '%s' "${row}" | jq -e '(.labels // []) | index("ai:needs-human") != null' >/dev/null 2>&1; then
+                    head_desync_tip="$(GH_TOKEN="${READ_TOKEN}" review_sweep_head_desync_check "${REPOSITORY}" "${pr_number}" "${head_ref}" "${head_desync_sha}" \
+                      "$(printf '%s' "${row}" | jq -r '.head_repo // ""' 2>/dev/null || true)" || true)"
+                  fi
+                  if [ "${head_desync_tip}" = "snapshot_stale" ]; then
+                    echo "AUTOFIX_SWEEP_SKIP pr=#${pr_number} reason=head_desync_recheck pr_head=${head_desync_sha} head_ref=${head_ref}"
+                    skipped_round_cap=$((skipped_round_cap + 1))
+                    continue
+                  fi
+                  if [ -n "${head_desync_tip}" ]; then
+                    head_desync_note=""
+                    if [ "$(review_sweep_head_desync_escalate "${REPOSITORY}" "${pr_number}" "${head_desync_sha}" "${head_desync_tip}" \
+                      "$(printf '%s' "${row}" | jq -c '.labels // []' 2>/dev/null || echo '[]')" "${DRY_RUN:-false}" || true)" = "resynced" ]; then
+                      head_desync_note=" resync=requested"
+                    fi
+                    echo "AUTOFIX_SWEEP_SKIP pr=#${pr_number} reason=head_desync pr_head=${head_desync_sha} branch_tip=${head_desync_tip} head_ref=${head_ref}${head_desync_note}"
+                    skipped_round_cap=$((skipped_round_cap + 1))
+                    continue
+                  fi
                   review_sweep_round_cap_escalate "${REPOSITORY}" "${pr_number}" "${round_cap_rounds}" "${round_cap_max}" "${round_cap_window_hours}" \
                     "$(printf '%s' "${row}" | jq -c '.labels // []' 2>/dev/null || echo '[]')" "${DRY_RUN:-false}" \
                     "$(printf '%s' "${row}" | jq -r '.head_sha // ""' 2>/dev/null || true)" || true

@@ -277,7 +277,8 @@ DIRECT_MERGE_EXEMPT: dict[str, tuple[int, str]] = {
 		3,
 		"text: the smoke's deny-list assert, its prompt and its tool-call filter; no merge runs",
 	),
-	".github/workflows/review_autofix.yml": (1, "text: a Telegram alert message; no merge runs"),
+	# Issue #10166 moved the step body (and this alert text) out of review_autofix.yml.
+	"scripts/review_autofix_step_telegram_rb_judge_decision.sh": (1, "text: a Telegram alert message; no merge runs"),
 	"scripts/review_autofix_step_post_review_blocked_comment.sh": (2, "text: the review-blocked PR comment body"),
 	".github/workflows/update_workflows.yml": (
 		1,

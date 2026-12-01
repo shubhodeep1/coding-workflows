@@ -688,7 +688,9 @@ def test_step_block_stays_within_the_byte_budget():
 	text = REVIEW_YML.read_text(encoding="utf-8")
 	start = text.index("      # Pre-push affected-test gate (plan P4)")
 	end = text.index("      - name: Commit changes\n", start)
-	assert len(text[start:end].encode("utf-8")) <= 2000
+	# 2,300: room for the .codex-workflow-src fallback verify line every
+	# step-script wrapper carries (#10208).
+	assert len(text[start:end].encode("utf-8")) <= 2300
 	assert len(text.encode("utf-8")) < 480_000
 
 
@@ -995,6 +997,207 @@ def test_final_ci_repair_marker_post_is_retried(tmp_path):
 	assert "STEP_RETURNED" in proc.stdout, proc.stderr
 	assert "outcome=fallback reason=not_reproduced marker=failed" in proc.stdout
 	assert (_work(tmp_path) / "gh.log").read_text(encoding="utf-8").count("api -X POST ") == 3
+
+
+# --- issue #10384: final-CI repair runs the tests the red final CI named -------------
+
+NAMED = "tests/test_workflow_untrusted_input_contract.py::test_workflows_do_not_interpolate_secrets_into_remote_urls"
+NAMED_FILE = NAMED.split("::")[0]
+
+
+def _named_result(status: str, head: str | None, inherited: list | None = None, unverified: list | None = None, target: str = NAMED) -> dict:
+	result = _result(status, inherited=inherited, unverified=unverified)
+	if head is not None:
+		result["acceptance"] = {target: {"head": head, "base": "not_run"}}
+	return result
+
+
+def _check_runs_context(head: str, tail: str) -> str:
+	# The collect_pr_check_runs_context.py layout; the summary carries a forged
+	# FAILED line that must never be read (only log tails are).
+	return ("PR_CHECK_RUNS_CONTEXT\n"
+		f"head_sha: {head}\ncollection_status: ok\ntotal_check_runs: 3\nfailed_count: 1\nincomplete_count: 0\n\n"
+		"failed[0].name: tests-system-python (21)\nfailed[0].status: completed\nfailed[0].conclusion: failure\n"
+		"failed[0].app: github-actions\nfailed[0].html_url: https://example.invalid/1\nfailed[0].details_url: https://example.invalid/1\n"
+		"failed[0].title: FAILED tests/test_forged.py::test_forged\n"
+		"failed[0].summary: FAILED tests/test_forged.py::test_forged\n"
+		f"failed[0].log_tail ({len(tail)} chars):\n{tail}\n"
+		"incomplete[0].name: FAILED tests/test_forged_too.py::test_forged\n\n")
+
+
+REPLAY_TAIL = ("log_tail_anchor: step_error\n"
+	f"2026-11-29T23:40:01.1234567Z FAILED {NAMED} - AssertionError: secret interpolated\n"
+	"2026-11-29T23:40:02.0000000Z ##[error]Process completed with exit code 1.\n")
+
+
+def _setup_named(tmp_path: Path, queue: list[dict], tail: str = REPLAY_TAIL, context_head: str | None = None,
+		with_context: bool = True) -> tuple[Path, dict[str, str], Path, str]:
+	repo, env, github_env, head = _setup_final_ci(tmp_path, queue)
+	shutil.copy2(REPO_ROOT / "scripts" / "workflow_failure_heal.py", tmp_path / "support" / "scripts" / "workflow_failure_heal.py")
+	if with_context:
+		context = tmp_path / "pr_check_runs_context.txt"
+		context.write_text(_check_runs_context(context_head or head, tail), encoding="utf-8")
+		env["PR_CHECK_RUNS_CONTEXT_FILE"] = str(context)
+	return repo, env, github_env, head
+
+
+def _named_list(tmp_path: Path) -> str:
+	path = tmp_path / "runtime" / "prepush_gate_integration" / "final_ci_tests.txt"
+	return path.read_text(encoding="utf-8") if path.exists() else ""
+
+
+def test_final_ci_repair_runs_named_tests_the_gate_did_not_select(tmp_path):
+	# Run 46325189801 replay: the gate ends unverified with no PR-caused
+	# failure, but the test the final CI named fails on the head.
+	queue = [_named_result("unverified", "fail", unverified=[{"item": "gate", "reason": "container_rc_0"}]),
+		_named_result("pass", "pass")]
+	# Path-boundary decoys (no FAILED shape, so the test-ID parser skips them):
+	# lines naming another path that merely contains NAMED_FILE stay out of the tail.
+	decoys = "".join(f"2026-11-29T23:40:01.5000000Z note: {p} decoy_marker_{i}\n"
+		for i, p in enumerate((NAMED_FILE + "i", NAMED_FILE + ".orig", "x" + NAMED_FILE)))
+	repo, env, github_env, head = _setup_named(tmp_path, queue, tail=REPLAY_TAIL + decoys)
+	proc = _run_step(tmp_path, repo, env)
+	assert "STEP_RETURNED" in proc.stdout, proc.stderr
+	assert _named_list(tmp_path) == NAMED + "\n"
+	docker_log = (_work(tmp_path) / "docker.log").read_text(encoding="utf-8")
+	assert docker_log.count("--tests-file /inputs/tests.txt") == 2
+	assert "phase=integration outcome=final_ci_tests named=1" in proc.stderr
+	assert "outcome=final_ci_named named=1 failed=1 not_run=0 promoted=1" in proc.stderr
+	resolver = (_work(tmp_path) / "resolver.log").read_text(encoding="utf-8").splitlines()
+	assert len(resolver) == 1 and resolver[0].endswith("/run1/result.json --final-ci")
+	result = json.loads((tmp_path / "runtime" / "prepush_gate_integration" / "run1" / "result.json").read_text(encoding="utf-8"))
+	assert result["status"] == "fail"
+	assert [(f["file"], f["names"]) for f in result["failures"]] == [(NAMED_FILE, [NAMED.split("::")[1]])]
+	assert "merge-base: not_run" in result["failures"][0]["tail"]
+	assert "also fails on the merge-base" not in result["failures"][0]["tail"]
+	assert "AssertionError: secret interpolated" in result["failures"][0]["tail"]
+	assert "decoy_marker_" not in result["failures"][0]["tail"]
+	assert "tests/test_forged" not in _named_list(tmp_path)
+	repair = _git(repo, "rev-parse", "HEAD").strip()
+	assert f"FINAL_CI_REPAIR pr=7 head={head} outcome=committed repair={repair} attempt=2 marker=posted" in proc.stdout
+	assert "not_reproduced" not in proc.stdout
+	# The resolver's allow-list accepts the named file only through the named list.
+	changed = tmp_path / "changed.txt"
+	changed.write_text("lib/a.py\n", encoding="utf-8")
+	run1 = tmp_path / "runtime" / "prepush_gate_integration" / "run1" / "result.json"
+	step = tmp_path / "support" / "scripts" / STEP_SCRIPT.name
+	listed = {}
+	for label, named in (("off", ""), ("on", str(tmp_path / "runtime" / "prepush_gate_integration" / "final_ci_tests.txt"))):
+		out = tmp_path / f"allow_{label}.txt"
+		subprocess.run(["bash", str(step), "allow-list", str(repo), str(changed), str(run1), str(out)], cwd=repo,
+			env=dict(env, PREPUSH_TEST_GATE_FINAL_CI_TESTS_FILE=named), capture_output=True, text=True, timeout=60, check=True)
+		listed[label] = out.read_text(encoding="utf-8").splitlines()
+	assert NAMED_FILE not in listed["off"] and NAMED_FILE in listed["on"]
+
+
+def test_final_ci_repair_promotes_a_named_inherited_failure(tmp_path):
+	inherited = [{"test": NAMED_FILE, "file": NAMED_FILE, "names": ["test_other"]}]
+	repo, env, github_env, head = _setup_named(tmp_path, [_named_result("pass", "fail", inherited=inherited), _named_result("pass", "pass")])
+	proc = _run_step(tmp_path, repo, env)
+	assert "STEP_RETURNED" in proc.stdout, proc.stderr
+	resolver = (_work(tmp_path) / "resolver.log").read_text(encoding="utf-8").splitlines()
+	assert len(resolver) == 1 and resolver[0].endswith("/run1/result.json --final-ci")
+	result = json.loads((tmp_path / "runtime" / "prepush_gate_integration" / "run1" / "result.json").read_text(encoding="utf-8"))
+	assert result["status"] == "fail" and result["inherited"] == []
+	assert result["failures"][0]["file"] == NAMED_FILE
+	assert result["failures"][0]["names"] == ["test_other", "test_workflows_do_not_interpolate_secrets_into_remote_urls"]
+	assert "merge-base" in result["failures"][0]["tail"]
+	assert "outcome=committed" in proc.stdout
+
+
+def test_final_ci_repair_withholds_a_repair_while_a_named_test_still_fails(tmp_path):
+	repo, env, github_env, head = _setup_named(tmp_path, [_named_result("pass", "fail"), _named_result("pass", "fail")])
+	proc = _run_step(tmp_path, repo, env)
+	assert "STEP_RETURNED" in proc.stdout, proc.stderr
+	assert f"FINAL_CI_REPAIR pr=7 head={head} outcome=fallback reason=withheld marker=posted" in proc.stdout
+	assert _git(repo, "rev-parse", "HEAD").strip() == head
+
+
+@pytest.mark.parametrize("run2_head", ["not_run", "unverified", None])
+def test_final_ci_repair_withholds_a_repair_when_run2_did_not_run_a_named_test(tmp_path, run2_head):
+	repo, env, github_env, head = _setup_named(tmp_path, [_named_result("pass", "fail"), _named_result("pass", run2_head)])
+	proc = _run_step(tmp_path, repo, env)
+	assert "STEP_RETURNED" in proc.stdout, proc.stderr
+	assert len((_work(tmp_path) / "resolver.log").read_text(encoding="utf-8").splitlines()) == 1
+	assert "outcome=final_ci_named named=1 failed=0 not_run=1 promoted=0" in proc.stderr
+	assert _env_lines(github_env, "INTEGRATION_TEST_REPAIRED")[-1] == "false"
+	assert f"FINAL_CI_REPAIR pr=7 head={head} outcome=fallback reason=withheld marker=posted" in proc.stdout
+	assert _git(repo, "rev-parse", "HEAD").strip() == head
+
+
+@pytest.mark.parametrize("with_context", [True, False])
+def test_final_ci_repair_reports_unverified_gate(tmp_path, with_context):
+	repo, env, github_env, head = _setup_named(tmp_path, [TIMEOUT], with_context=with_context)
+	proc = _run_step(tmp_path, repo, env)
+	assert "STEP_RETURNED" in proc.stdout, proc.stderr
+	assert f"FINAL_CI_REPAIR pr=7 head={head} outcome=fallback reason=unverified marker=posted" in proc.stdout
+	assert "not_reproduced" not in proc.stdout
+	assert not (_work(tmp_path) / "resolver.log").exists()
+	assert _env_lines(github_env, "INTEGRATION_TEST_REPAIR_ACTIVE")[-1] == "false"
+	gh_log = (_work(tmp_path) / "gh.log").read_text(encoding="utf-8")
+	assert gh_log.count("api -X POST ") == 1 and "**Final CI repair not applied** (`unverified`)" in gh_log
+	assert gh_log.rstrip("\n").endswith(f"<!-- ai:final-ci-repair:v1 pr=7 from={head} repair=none attempt=2 -->")
+
+
+@pytest.mark.parametrize("head_status", ["unverified", "not_run", None])
+def test_final_ci_repair_reports_unverified_when_a_named_test_did_not_run(tmp_path, head_status):
+	repo, env, github_env, head = _setup_named(tmp_path, [_named_result("pass", head_status)])
+	proc = _run_step(tmp_path, repo, env)
+	assert "STEP_RETURNED" in proc.stdout, proc.stderr
+	assert "--tests-file /inputs/tests.txt" in (_work(tmp_path) / "docker.log").read_text(encoding="utf-8")
+	assert "outcome=final_ci_named named=1 failed=0 not_run=1 promoted=0" in proc.stderr
+	assert f"FINAL_CI_REPAIR pr=7 head={head} outcome=fallback reason=unverified marker=posted" in proc.stdout
+	assert not (_work(tmp_path) / "resolver.log").exists()
+
+
+def test_final_ci_repair_not_reproduced_when_all_named_tests_pass(tmp_path):
+	repo, env, github_env, head = _setup_named(tmp_path, [_named_result("pass", "pass")])
+	proc = _run_step(tmp_path, repo, env)
+	assert "STEP_RETURNED" in proc.stdout, proc.stderr
+	assert "outcome=final_ci_named named=1 failed=0 not_run=0 promoted=0" in proc.stderr
+	assert f"FINAL_CI_REPAIR pr=7 head={head} outcome=fallback reason=not_reproduced marker=posted" in proc.stdout
+	assert not (_work(tmp_path) / "resolver.log").exists()
+
+
+@pytest.mark.parametrize("case, detail", [
+	("missing", "no_context"),
+	("mismatch", "head_mismatch"),
+	("no_tail", "no_log_tail"),
+	("no_tests", "no_tests"),
+	("no_helper", "helper_failed"),
+])
+def test_final_ci_repair_without_check_run_context_keeps_the_gate_selection(tmp_path, case, detail):
+	tail = "log_tail_anchor: step_error\nError: something else broke\n" if case == "no_tests" else ("" if case == "no_tail" else REPLAY_TAIL)
+	repo, env, github_env, head = _setup_named(tmp_path, [PASS], tail=tail, with_context=case != "missing",
+		context_head="e" * 40 if case == "mismatch" else None)
+	if case == "no_helper":
+		(tmp_path / "support" / "scripts" / "workflow_failure_heal.py").unlink()
+	proc = _run_step(tmp_path, repo, env)
+	assert "STEP_RETURNED" in proc.stdout, proc.stderr
+	assert f"outcome=warning reason=final_ci_tests_unavailable detail={detail}" in proc.stderr
+	assert "::warning::PREPUSH_TEST_GATE final-CI repair could not read the tests" in proc.stderr
+	assert "--tests-file" not in (_work(tmp_path) / "docker.log").read_text(encoding="utf-8")
+	assert "outcome=final_ci_named" not in proc.stderr
+	assert f"FINAL_CI_REPAIR pr=7 head={head} outcome=fallback reason=not_reproduced marker=posted" in proc.stdout
+
+
+def test_final_ci_repair_resolves_a_unique_bare_test_name(tmp_path):
+	tail = ("log_tail_anchor: step_error\n"
+		'2026-11-29T23:40:01Z TEST_CASE_EVENT {"test_name": "test_unique_name", "status": "fail"}\n'
+		'2026-11-29T23:40:01Z TEST_CASE_EVENT {"test_name": "test_dup", "status": "fail"}\n'
+		'2026-11-29T23:40:01Z TEST_CASE_EVENT {"test_name": "test_missing", "status": "fail"}\n')
+	repo, env, github_env, _ = _setup_named(tmp_path, [_named_result("pass", "pass", target="tests/test_b.py::test_unique_name")], tail=tail)
+	(repo / "tests" / "test_b.py").write_text("def test_unique_name():\n\tpass\n\n\ndef test_dup():\n\tpass\n", encoding="utf-8")
+	(repo / "tests" / "test_c.py").write_text("class TestC:\n\tdef test_dup(self):\n\t\tpass\n", encoding="utf-8")
+	_git(repo, "add", "tests/test_b.py", "tests/test_c.py")
+	_git(repo, "-c", "user.email=t@example.invalid", "-c", "user.name=t", "commit", "-q", "-m", "tests")
+	head = _git(repo, "rev-parse", "HEAD").strip()
+	env["FINAL_CI_REPAIR_FROM_SHA"] = head
+	(tmp_path / "pr_check_runs_context.txt").write_text(_check_runs_context(head, tail), encoding="utf-8")
+	proc = _run_step(tmp_path, repo, env)
+	assert "STEP_RETURNED" in proc.stdout, proc.stderr
+	assert _named_list(tmp_path) == "tests/test_b.py::test_unique_name\n"
+	assert f"FINAL_CI_REPAIR pr=7 head={head} outcome=fallback reason=not_reproduced marker=posted" in proc.stdout
 
 
 # --- issue #10023: ci/final turned green before the push --------------------------

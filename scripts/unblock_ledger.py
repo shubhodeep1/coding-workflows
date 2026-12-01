@@ -81,10 +81,13 @@ verdict, 2 unreadable input):
   decide --item <n> --stop <id> --fingerprint <fp> --comments-file <path>
          [--project-comments-file <path>] --trusted-login <login>
          --now <iso8601> [--kind issue|pr|project] [--last-activity <iso8601>]
-         [--security-issue] [--wait-disabled]
+         [--security-issue] [--wait-disabled] [--host-terminal fixup_escalated]
       Rounds used, the verdicts still allowed, and whether the item is
       terminal (and why); `holds_used` and `holds_met` count the item's
-      trusted hold markers.
+      trusted hold markers. `--host-terminal` (issue #10383) is a terminal
+      fact the judge verified itself (HOST_TERMINAL_REASONS: the item's hold
+      waits on a fix-up that is blocked and escalated); it makes the item
+      terminal with that reason ahead of every other one.
   validate --verdict-file <path> --decision-file <path> --repo <owner/repo>
            [--sandbox-check] [--linked-pr-file <path>]
       Check a judge verdict against the `decide` output and the hard limits,
@@ -191,7 +194,12 @@ HOLD_STATES = ("done", "expired")
 MAX_HOLDS_PER_ITEM = 3
 # The deterministic conditions under which `decide` makes an item terminal;
 # `validate` accepts the terminal close only with one of these.
-TERMINAL_REASONS = ("item_cap", "project_cap", "still_blocked_24h", "menu_exhausted", "invalid_verdicts")
+_LEDGER_TERMINAL_REASONS = ("item_cap", "project_cap", "still_blocked_24h", "menu_exhausted", "invalid_verdicts")
+# Issue #10383: a terminal close the judge forces from a verified host fact,
+# never from the model: `fixup_escalated` is a hold on a fix-up that is
+# blocked and escalated to an operator (`decide --host-terminal`).
+HOST_TERMINAL_REASONS = ("fixup_escalated",)
+TERMINAL_REASONS = _LEDGER_TERMINAL_REASONS + HOST_TERMINAL_REASONS
 GUARD_STOPS = ("scope-blocked", "destructive-blocked")
 GUARD_FOR_STOP = {"scope-blocked": "scope", "destructive-blocked": "destructive"}
 OVERRIDABLE_DESTRUCTIVE_REASONS = ("bulk-delete",)
@@ -964,8 +972,13 @@ def decide(
 	max_rounds_per_item: int | None = None,
 	variable_step_placeholders: list[str] | None = None,
 	chain_title: str = "",
+	host_terminal: str = "",
 ) -> dict:
 	"""What the judge may still do for this item.
+
+	``host_terminal`` (issue #10383) is one of HOST_TERMINAL_REASONS when the
+	judge verified a terminal host fact; it is the terminal reason ahead of
+	every other one. Empty (the default) changes nothing.
 
 	``chain_title`` is the title the item's chain depth is read from (the
 	item's own title, or for a trusted PR the title of the issue it
@@ -1043,7 +1056,11 @@ def decide(
 	if last_times and last_activity is not None:
 		last_times.append(last_activity)
 	terminal_reason = ""
-	if item_rounds >= max_rounds_per_item:
+	if host_terminal and host_terminal not in HOST_TERMINAL_REASONS:
+		raise UsageError(f"unknown host terminal {host_terminal!r}; expected one of {list(HOST_TERMINAL_REASONS)}")
+	if host_terminal:
+		terminal_reason = host_terminal
+	elif item_rounds >= max_rounds_per_item:
 		terminal_reason = "item_cap"
 	elif project_rounds is not None and project_rounds >= MAX_ROUNDS_PER_PROJECT:
 		terminal_reason = "project_cap"
@@ -1384,6 +1401,8 @@ def build_parser() -> argparse.ArgumentParser:
 	decide_cmd.add_argument("--wait-disabled", action="store_true")
 	decide_cmd.add_argument("--pending-invalid-verdicts", type=int, default=0)
 	decide_cmd.add_argument("--chain-title", default="", help="title the chain depth is read from (see MAX_CHAIN_DEPTH)")
+	decide_cmd.add_argument("--host-terminal", default="", choices=("",) + HOST_TERMINAL_REASONS,
+		help="a terminal host fact the judge verified (issue #10383)")
 	validate_cmd = sub.add_parser("validate")
 	validate_cmd.add_argument("--verdict-file", required=True)
 	validate_cmd.add_argument("--decision-file", required=True)
@@ -1477,6 +1496,7 @@ def run(argv: list[str] | None = None) -> dict:
 			+ max(0, args.pending_invalid_verdicts),
 			variable_step_placeholders=variable_step_placeholders_from_comments(item_comments, args.trusted_login, item),
 			chain_title=args.chain_title,
+			host_terminal=args.host_terminal,
 		)
 	if args.command == "validate":
 		return validate(

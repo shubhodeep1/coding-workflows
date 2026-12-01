@@ -243,6 +243,8 @@ MEASURED_CASES = [
 	(".github/workflows/clarify.yml", "tests/test_workflow_failure_heal.py", {"path_text", "basename_text"}),
 	("scripts/gh_api_retry.py", "tests/test_gh_api_retry.py", {"naming"}),
 	("workflow-templates/.claude/hooks/gh_api_write_guard.py", "tests/test_claude_template_live_parity.py", {"registry:claude_live_parity"}),
+	# Issue #10386: a live-side change to a twin pair selects the parity test too.
+	(".claude/hooks/gh_api_write_guard.py", "tests/test_claude_template_live_parity.py", {"registry:claude_live_parity"}),
 	(".github/workflows/ci.yml", "tests/test_ci_wires_every_test_file.py", {"registry:ci_test_wiring"}),
 	("A\tscripts/claude_pool_health_alert.sh", "tests/inventory_parity.py", {"registry:inventory_parity"}),
 	(".github/workflows/ci.yml", "tests/test_ci_job_split_contract.py", {"guard_inverse"}),

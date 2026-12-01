@@ -1390,3 +1390,98 @@ def test_ci_delta_push_with_red_scheduled_run_stays_unresolved(tmp_path, monkeyp
 	result, rc, fake = _gate(tmp_path, monkeypatch, routes=routes)
 	assert rc == 0 and result["status"] == "unverified" and result["reason"] == "failed_jobs_not_resolved"
 	assert not any("runs/37000001006/jobs" in call[-1] for call in fake.calls)
+
+
+# --- issue #9618: a PR's final CI is a workflow_dispatch run of ci.yml ---
+
+FINAL_CI_RUN_NAME = f"CI [pr:{PR}]"
+FINAL_CI_RUN_PATH = ".github/workflows/ci.yml@refs/heads/ai/issue-6937"
+
+
+def _final_ci_issue(run_name=FINAL_CI_RUN_NAME, drop_head_sha=False):
+	body = _body().replace("- **Failing check:** `CI` ", f"- **Failing check:** `{run_name}` ")
+	assert run_name in body
+	if drop_head_sha:
+		body = "\n".join(line for line in body.splitlines() if not line.startswith("- **Head SHA:**"))
+	return _issue(body=body)
+
+
+def _final_ci_run(**overrides):
+	fields = {
+		"name": FINAL_CI_RUN_NAME, "event": "workflow_dispatch", "pull_requests": [],
+		"head_branch": PR_HEAD_BRANCH, "path": FINAL_CI_RUN_PATH,
+	}
+	fields.update(overrides)
+	return _run(**fields)
+
+
+def _final_ci_routes(run, pr=None):
+	return _ci_routes([_base_run()], **{
+		rf"repos/{REPO}/pulls/{PR}": _merged_pr_with_moved_head() if pr is None else pr,
+		rf"repos/{REPO}/actions/runs/{RUN_ID}": run,
+	})
+
+
+def test_final_ci_dispatch_run_binds_on_the_trusted_head_and_pr_branch(tmp_path, monkeypatch):
+	# Incident #9618: PR #9562's final CI (run name "CI [pr:9562]") failed, the
+	# PR was updated and merged, and the gate kept run_identity_mismatch
+	# because the run's event is workflow_dispatch.
+	result, rc, _ = _gate(tmp_path, monkeypatch, issue=_final_ci_issue(), routes=_final_ci_routes(_final_ci_run()))
+	assert rc == 0 and result["status"] == "resolved", result
+	assert result["path"] == "merged" and result["evidence_sha"] == EVIDENCE_SHA
+	assert result["check_name"] == FINAL_CI_RUN_NAME
+
+
+def test_final_ci_dispatch_run_binds_on_display_title_with_workflow_name(tmp_path, monkeypatch):
+	# GitHub's documented payload: `name` is the workflow name (`CI`, also the
+	# issue header's check name) and the run-name is `display_title`.
+	run = _final_ci_run(name="CI", display_title=FINAL_CI_RUN_NAME)
+	result, rc, _ = _gate(tmp_path, monkeypatch, issue=_issue(), routes=_final_ci_routes(run))
+	assert rc == 0 and result["status"] == "resolved", result
+	assert result["path"] == "merged" and result["evidence_sha"] == EVIDENCE_SHA
+
+
+@pytest.mark.parametrize("run, issue, pr", [
+	# Documented payload shape with a quick run or another PR number in display_title.
+	(_final_ci_run(name="CI", display_title=f"{FINAL_CI_RUN_NAME} [sync-quick]"), _issue(), None),
+	(_final_ci_run(name="CI", display_title=f"CI [pr:{PR + 1}]"), _issue(), None),
+	# Another workflow started by workflow_dispatch under the same run name.
+	(_final_ci_run(path=".github/workflows/other.yml@refs/heads/ai/issue-6937"), _final_ci_issue(), None),
+	# The run has no workflow path.
+	(_final_ci_run(path=None), _final_ci_issue(), None),
+	# The run name carries another PR number (the header names the same check).
+	(_final_ci_run(name=f"CI [pr:{PR + 1}]"), _final_ci_issue(run_name=f"CI [pr:{PR + 1}]"), None),
+	# A lease-time quick run is not the full final CI.
+	(_final_ci_run(name=f"{FINAL_CI_RUN_NAME} [sync-quick]"), _final_ci_issue(run_name=f"{FINAL_CI_RUN_NAME} [sync-quick]"), None),
+	# A plain manual dispatch of ci.yml keeps the workflow name.
+	(_final_ci_run(name="CI"), _issue(), None),
+	# The run is on another commit than the trusted header's Head SHA.
+	(_final_ci_run(head_sha="8" * 40), _final_ci_issue(), None),
+	# The run is on another branch than the PR's head branch.
+	(_final_ci_run(head_branch="other-branch"), _final_ci_issue(), None),
+	# The header has no Head SHA.
+	(_final_ci_run(), _final_ci_issue(drop_head_sha=True), None),
+	# The run lists the PR and sits on the PR's current head, but not on its head branch.
+	(_final_ci_run(pull_requests=[{"number": PR}], head_branch="main"), _final_ci_issue(), _pr()),
+	# Another event on the trusted head stays rejected.
+	(_final_ci_run(event="push"), _final_ci_issue(), None),
+	(_final_ci_run(event="schedule"), _final_ci_issue(), None),
+])
+def test_final_ci_dispatch_run_needs_ci_path_pr_name_and_trusted_head(tmp_path, monkeypatch, run, issue, pr):
+	result, _, _ = _gate(tmp_path, monkeypatch, issue=issue, routes=_final_ci_routes(run, pr=pr))
+	assert result["status"] == "unverified" and result["reason"] == "run_identity_mismatch", result
+	assert result["writes"] == []
+
+
+def test_final_ci_dispatch_run_on_an_open_pr_stays_unverified_and_posts_the_traceback(tmp_path, monkeypatch):
+	# The open-head paths still read pull_request runs only, so a moved head
+	# without one stays unverified; the bound run's traceback is posted once.
+	routes = _ci_routes([_base_run()], **{
+		rf"repos/{REPO}/pulls/{PR}": _open_pr(),
+		rf"repos/{REPO}/actions/runs/{RUN_ID}": _final_ci_run(),
+		OPEN_RUNS_KEY: {"workflow_runs": []},
+	})
+	result, rc, _ = _gate(tmp_path, monkeypatch, issue=_final_ci_issue(), routes=routes)
+	assert rc == 0 and result["status"] == "unverified" and result["reason"] == "open_head_run_missing", result
+	assert result["pr_state"] == "open" and result["traceback_posted"] == [FAILED_JOB_ID]
+	assert [write["path"] for write in result["writes"]] == [f"repos/{REPO}/issues/{ISSUE}/comments"]
