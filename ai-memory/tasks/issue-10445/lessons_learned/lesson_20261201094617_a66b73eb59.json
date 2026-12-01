@@ -1,0 +1,17 @@
+{
+  "discovered_at": "2026-12-01T09:46:17Z",
+  "issue_number": 10445,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 001 as out-of-scope; anchor=scripts/plan_base_ci_gate.sh:299; cited_path=scripts/plan_base_ci_gate.sh; files_touched=.github/workflows/plan.yml, agents.d/9421-plan-red-base-integration-branch.md, changelog.d/9421-plan-red-base-integration-branch.md, tests/test_plan_base_ci_gate.py.",
+  "phase": "review_autofix",
+  "pr_number": 10449,
+  "record_id": "lesson_20261201094617_a66b73eb59",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "scripts/plan_base_ci_gate.sh",
+    ".github/workflows/plan.yml",
+    "agents.d/9421-plan-red-base-integration-branch.md",
+    "changelog.d/9421-plan-red-base-integration-branch.md",
+    "tests/test_plan_base_ci_gate.py"
+  ]
+}
