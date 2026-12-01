@@ -1,0 +1,14 @@
+{
+  "discovered_at": "2026-12-01T23:55:15Z",
+  "issue_number": 9421,
+  "lesson_kind": "project_retrospective",
+  "lesson_text": "Orchestrator project \"Stop runner-image drift, red-main cascades and queue-driven re-dispatch from jamming the pipeline\" (#9421) completed only after 2 judge stall cycle(s). Similar projects may need smaller waves or more explicit issue specs.",
+  "phase": "orchestrator_completion",
+  "pr_number": 9442,
+  "record_id": "lesson-orchestrator-9421-summary-ec787f44601b4c79",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "source:summary",
+    "project:9421"
+  ]
+}

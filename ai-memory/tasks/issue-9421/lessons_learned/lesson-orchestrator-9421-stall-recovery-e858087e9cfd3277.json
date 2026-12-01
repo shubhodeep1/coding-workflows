@@ -1,0 +1,24 @@
+{
+  "discovered_at": "2026-12-01T23:55:15Z",
+  "issue_number": 9421,
+  "lesson_kind": "project_retrospective",
+  "lesson_text": "Orchestrator project \"Stop runner-image drift, red-main cascades and queue-driven re-dispatch from jamming the pipeline\" (#9421): issues stalled and needed automated recovery (14 time(s)). Causes: stuck in ai:done for 527m; recovery: retrigger_review (#9422); stuck in ai:review-blocked for 136m; recovery: dispatch_rb_judge (#9422); stuck in ai:review-blocked for 149m; recovery: dispatch_rb_judge (#9422); stuck in ai:review-blocked for 150m; recovery: run_stall_judge (#9422); stuck in ai:review-blocked for 126m; recovery: run_stall_judge (#9422); stuck in ai:review-blocked for 121m; recovery: dispatch_rb_judge (#9422); stuck in ai:review-blocked for 155m; recovery: skip (#9422); stuck in ai:review-blocked for 164m; recovery: skip (#9422); stuck in ai:review-blocked for 128m; recovery: skip (#9422); stuck in ai:review-blocked for 149m; recovery: skip (#9422); stuck in ai:ready-to-merge for 139m; recovery: attempt_merge (#9422); stuck in ai:ready-to-merge for 132m; recovery: attempt_merge (#9422); stuck in ai:done for 134m; recovery: retrigger_review (#9766); stuck in ai:done for 124m; recovery: retrigger_review (#10445). Similar work may need smaller, more explicit issues for these phases.",
+  "phase": "orchestrator_completion",
+  "pr_number": 9442,
+  "record_id": "lesson-orchestrator-9421-stall-recovery-e858087e9cfd3277",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "source:stall_recovery",
+    "project:9421",
+    "file:.github/workflows/workspace-cache-maintenance.yml",
+    "file:.github/workflows/workflow_integrity.yml",
+    "file:.github/workflows/workflow_failure_heal.yml",
+    "file:.github/workflows/workflow-log-analysis.yml",
+    "file:.github/workflows/workflow-failure-heal-intake.yml",
+    "file:.github/workflows/validation-refresh.yml",
+    "file:.github/workflows/validation-improvements-intake.yml",
+    "file:.github/workflows/validate.yml",
+    "file:.github/workflows/update_workflows.yml",
+    "file:.github/workflows/unblock_judge.yml"
+  ]
+}
