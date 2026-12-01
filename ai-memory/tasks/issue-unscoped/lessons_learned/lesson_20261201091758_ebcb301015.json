@@ -1,0 +1,17 @@
+{
+  "discovered_at": "2026-12-01T09:17:58Z",
+  "issue_number": null,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 003 as out-of-scope; anchor=(external check-run copilot-pull-request-reviewer; no repository file):n/a; cited_path=external GitHub check-run copilot-pull-request-reviewer (run 46604157336, job 142492568935); files_touched=.github/workflows/alert-inbox-intake.yml, .github/workflows/alert-self-fix.yml, .github/workflows/alert-triage.yml.",
+  "phase": "review_autofix",
+  "pr_number": 9442,
+  "record_id": "lesson_20261201091758_ebcb301015",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "external GitHub check-run copilot-pull-request-reviewer (run 46604157336, job 142492568935)",
+    "(external check-run copilot-pull-request-reviewer; no repository file)",
+    ".github/workflows/alert-inbox-intake.yml",
+    ".github/workflows/alert-self-fix.yml",
+    ".github/workflows/alert-triage.yml"
+  ]
+}
