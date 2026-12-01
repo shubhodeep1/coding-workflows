@@ -1,0 +1,22 @@
+{
+  "discovered_at": "2026-12-01T02:33:41Z",
+  "issue_number": 10438,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 002 as out-of-scope; anchor=scripts/review_autofix_step_partial_finalize.sh:1-1; cited_path=scripts/review_autofix_step_partial_finalize.sh; files_touched=README.md, agents.d/10438-review-no-change-site-notes.md, changelog.d/10438-review-no-change-site-notes.md, prompts/review-consolidator.txt, scripts/review_apply_fixes.sh, scripts/review_issue_ledger.sh, scripts/review_parse_consolidator.sh, tests/test_review_parse_consolidator.py, tests/test_review_unreachable_followup.py.",
+  "phase": "review_autofix",
+  "pr_number": 10441,
+  "record_id": "lesson_20261201023341_628b3edf26",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "scripts/review_autofix_step_partial_finalize.sh",
+    "README.md",
+    "agents.d/10438-review-no-change-site-notes.md",
+    "changelog.d/10438-review-no-change-site-notes.md",
+    "prompts/review-consolidator.txt",
+    "scripts/review_apply_fixes.sh",
+    "scripts/review_issue_ledger.sh",
+    "scripts/review_parse_consolidator.sh",
+    "tests/test_review_parse_consolidator.py",
+    "tests/test_review_unreachable_followup.py"
+  ]
+}
