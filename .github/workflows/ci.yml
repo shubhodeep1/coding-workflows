@@ -1878,8 +1878,9 @@ jobs:
       # group 1. The run's step timings were not readable; the pick is an
       # estimate from test and subprocess counts, not timings (one of the
       # release job's heavier steps; part 2 is recorded as larger and stays
-      # there). The 4 local shards run after the poll shard step, so
-      # they do not compete with it. Name and body unchanged; only the group
+      # there). In group 1 the 4 local shards ran after the poll shard step, so
+      # they did not compete with it (this job has no poll shard step; since
+      # #10443 they run after its serial steps). Name and body unchanged; only the group
       # guard is new. In the older text below, "this job" means the job named
       # at each move; the base-commit fetch it names is
       # tests-release-and-log-analysis's, not orchestrate-poll's (see the step
