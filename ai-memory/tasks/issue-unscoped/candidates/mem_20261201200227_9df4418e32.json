@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/ci.yml:5744-5747 | severity=critical | confidence=5\n  flagged_by: [google_gemini-3_1-flash-lite, openai_gpt-6-luna]\n  PROBLEM: The `lint` aggregate job fails with \"CI jobs that did not succeed: tests-system-python\" because that job was cancelled.\n  WHY: The cancelled job makes the aggregate CI check fail, which blocks merge. Severity differs by reviewer (BLOCKER vs MAJOR), so the highest is used. The openai_gpt-6-luna reviewer noted the evidence does not connect the failure to the setup-python changes.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- .github/workflows/ci.yml:5744-5747 | severity=critical | confidence=5\n  PROBLEM: The `lint` aggregate job fails with \"CI jobs that did not succeed: tests-system-python\".\n  WHY: The `tests-system-python` job was cancelled during the CI run, so the aggregate `lint` check fails and blocks the PR from merging. (Source severity: BLOCKER.)\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/ci.yml:4516, 5744-5747 | severity=high | confidence=5\n  PROBLEM: The check-run logs show `tests-system-python` was cancelled on the reviewed head, and the `lint` aggregate exits with status 1 when a needed job is not successful.\n  WHY: The cancelled job makes the aggregate CI check fail, so the reviewed head has no passing final CI result. The evidence does not connect the failure to the setup-python version changes. (Source severity: MAJOR.)\n=== END FINDINGS FROM openai_gpt-6-luna ===",
+  "fingerprint": "b659b5b33518897fc9c13edab7f9492370f14b0a13ecc457af7815774c62c6cf",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10416,
+    "run_id": "46717659286",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46717659286",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261201200227_9df4418e32",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10416,
+    "run_id": "46717659286"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-01T20:02:27Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
