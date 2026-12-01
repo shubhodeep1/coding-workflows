@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\n\nRATIONALE:\nQ1: Option B is unsafe. `verify_report_identity` (`scripts/workflow_failure_heal.py:3766-3768`) only accepts a token whose `job_workflow_ref` starts with `{self_repo}/.github/workflows/<file>@`. A job defined in the consumer's own `ai-review.yml` (`workflow-templates/ai-review.yml:83-106`, `non-retryable-backfill`) can never pass that check, so the job has to run as a reusable workflow hosted in coding-workflows. Every other consumer-reported kind already works this way: `synced_security_finding`, `synced_check_failure` and `validation_failure` each map to a reusable workflow hosted here (`REPORT_IDENTITY_WORKFLOW_BY_KIND`, lines 487-506). Accepting a workflow file the consumer controls would weaken the protection against spoofed heal reports that #6559 added. Option C would leave the issue's goal undelivered. Option A keeps the binding as strict as it is, adds no runner job, and fits the existing pattern.\n\nEXECUTION PLAN (required for any non-letter decision):\nQ1: Option A was picked, so no non-letter plan is needed. These are binding constraints for the planner:\n  - Host the backfill job in a reusable `workflow_call` workflow in coding-workflows. Either extend an existing reusable workflow, or add one workflow file whose single job replaces the consumer's local `non-retryable-backfill` job (no extra job at any trigger). Every workflow file must stay under the \u00a724 480,000-byte guard; check with `wc -c`.\n  - `workflow-templates/ai-review.yml` calls that reusable workflow `@stable` in place of the local job. Keep the schedule, the gates and the env defaults as they are. Grant `id-token: write` to the calling job; the top level already grants it (line 55). Update the \"the job has no id-token\" comment at line 82.\n  - Extend `REPORT_IDENTITY_WORKFLOW_BY_KIND[\"autofix_failure\"]` to include the hosting workflow file, and `review_autofix_sweep.yml` if this repo's backfill still runs from there. Keep `review_autofix.yml`, and keep the backfill's existing provenance run-binding unchanged.\n  - Until a consumer syncs the wrapper from `@stable`, its backfill keeps logging `report_auth=absent`. This matches the issue's out-of-scope note that `WORKFLOW_HEAL_REQUIRE_REPORT_AUTH` stays `false` until consumers have synced and a week of intake logs is clean.\n  - Tests: a token from the mapped hosting workflow for `autofix_failure` is accepted, and one with a consumer-repo `ai-review.yml` `job_workflow_ref` is rejected with `job_workflow_ref_mismatch`.\n  - Reversibility: if a human later disagrees, revert the wrapper to its local job and remove the new mapping entry. Reports then fall back to `report_auth=absent`, which is what happens today.",
+  "fingerprint": "8b35b31c8357d0b6b00e322a2749f174c3b570d3df3fb407f920f36f675db2c7",
+  "lineage": {
+    "issue_number": 10476,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "46640394325",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46640394325",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10476"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261201124153_11af31dd2b",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10476,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "46640394325"
+  },
+  "sensitive": true,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #10476",
+  "timestamps": {
+    "created_at": "2026-12-01T12:41:53Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
