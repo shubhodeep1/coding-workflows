@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/ci.yml:5744-5747 | severity=high | confidence=5\n  flagged_by: [openai_gpt-6-luna, anthropic_claude-sonnet-5_5]\n  PROBLEM: CI check-run `lint` on head 58fe548 failed because `tests-system-python` was cancelled, and `copilot-pull-request-reviewer` failed with `custom_instructions_too_large`, so the head has no passing CI result.\n  WHY: The aggregate gate rejects the cancelled job. The replacement run had not finished. Severity disagreement: openai_gpt-6-luna rated it MAJOR with confidence 5, and anthropic_claude-sonnet-5_5 rated it NIT with confidence 2 and called the cancellation a runner-queue event that no diff hunk caused. The anthropic review cited no file, only the CI check-run `lint`.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- none (CI check-run `lint`, run 46558403921, job 142374364385) | severity=NIT | confidence=2\n  PROBLEM: The final CI run on head 58fe548 failed only because `tests-system-python` was cancelled (gate output \"CI jobs that did not succeed: tests-system-python\"). A replacement run (46570590708) is pending.\n  WHY: The cancellation is a runner-queue event and not a logic path in the changed files, so no code edit is warranted. The `copilot-pull-request-reviewer` `custom_instructions_too_large` failure was noted as a third-party tool limit and not reported as a defect.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/ci.yml:5744-5747 | severity=MAJOR | confidence=5\n  PROBLEM: The check-run snapshot has no successful validation result for head 58fe548268a8689430ba665d670479ab96d1137a. `lint` failed because `tests-system-python` was cancelled, and `copilot-pull-request-reviewer` failed with `custom_instructions_too_large`.\n  WHY: The aggregate CI gate rejects the cancelled test job, so the head has no passing CI result. The failures are not attributable to the latest docstring edit, and the replacement CI run had not completed.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "04fbf4c9426c9917b10a53a20e84aac52c374ce998e4f2aea4ddf243c23f9b66",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10414,
+    "run_id": "46569204744",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "github-actions[bot]",
+    "run_attempt": 1,
+    "run_id": "46569204744",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261201041412_72f6a78a36",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10414,
+    "run_id": "46569204744"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-01T04:14:12Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
