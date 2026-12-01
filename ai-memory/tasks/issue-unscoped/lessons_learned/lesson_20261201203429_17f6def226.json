@@ -1,0 +1,17 @@
+{
+  "discovered_at": "2026-12-01T20:34:29Z",
+  "issue_number": null,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 003 as out-of-scope; anchor=N/A (external check-run copilot-pull-request-reviewer, run 46721730539):0-0; cited_path=external check-run copilot-pull-request-reviewer (no repository file); files_touched=scripts/plan_base_ci_gate.sh, tests/test_plan_base_ci_gate.py, agents.d/stuck-backlog-phase2-red-base-hold.md.",
+  "phase": "review_autofix",
+  "pr_number": 9442,
+  "record_id": "lesson_20261201203429_17f6def226",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "external check-run copilot-pull-request-reviewer (no repository file)",
+    "N/A (external check-run copilot-pull-request-reviewer, run 46721730539)",
+    "scripts/plan_base_ci_gate.sh",
+    "tests/test_plan_base_ci_gate.py",
+    "agents.d/stuck-backlog-phase2-red-base-hold.md"
+  ]
+}
