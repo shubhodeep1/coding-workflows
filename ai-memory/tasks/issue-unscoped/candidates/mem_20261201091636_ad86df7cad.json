@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- (external GitHub check-run, no repository file):`copilot-pull-request-reviewer`, run `46604157336`, job `142492568935` | severity=low | confidence=5\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The third-party Copilot reviewer check failed while creating its review request with HTTP 422 `custom_instructions_too_large`, so it produced no review of this PR.\n  WHY: Both reviewers trace the failure to the Copilot action's own prompt-size limit and not to any changed repository line; both rated it NIT (mapped here to low), and z-ai_glm-5_3-flash adds that no repo-owned required check has failed.\n- scripts/orchestrate_poll_process.sh:21217-21223 | severity=low | confidence=2\n  flagged_by: [google_gemini-3_1-flash-lite]\n  PROBLEM: When `ACTIONS_QUEUED_TOTAL` > 0 but the single-page `status=queued&per_page=50` read shows no queued rows, the guard `[ \"${qlt_visible}\" -gt 0 ] || return 1` in `queue_linkage_truncated_holds_stall_action` fails open and does not hold.\n  WHY: The guard is defensive and safe, but if the poller's view of the queue is empty for a moment (transient API error or an empty page in a deep queue), a re-dispatch could slip through; the reviewer rated it NIT (mapped here to low).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: The runner-image canary must equal the union of what the `ci.yml` jobs request, and `tests/test_runner_image_pin_contract.py` enforces this.\n  expected_change_site: `tests/test_runner_image_pin_contract.py` and `.github/workflows/nightly-validation-selftest.yml`\n  confidence=3\n  flagged_by: [google_gemini-3_1-flash-lite]\n  EVIDENCE: The last run report from `tests/test_runner_image_pin_contract.py` shows a failed or unverified state, which could come from a mismatch between the canary grant union in the agents fragment and in the YAML; the reviewer says the permissions union needs a manual audit to confirm it matches the agents.md instruction (reviewer severity MAJOR).\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- scripts/orchestrate_poll_process.sh:21217-21223 | severity=NIT | confidence=2\n  PROBLEM: The new guard `[ \"${qlt_visible}\" -gt 0 ] || return 1` in `queue_linkage_truncated_holds_stall_action` mishandles the case where the poller's single-page read (`status=queued&per_page=50`) shows no queued rows.\n  WHY: If the `status=queued` read returns no rows because of a transient API error or an empty page in a deep queue, the hold fails open, and the `qlt_inside` anchor check still runs; it is defensive and safe but could allow a re-dispatch.\n- TASK_GAP\n  Requirement: The runner-image canary must equal the union of what the `ci.yml` jobs request, and `tests/test_runner_image_pin_contract.py` enforces this.\n  Expected change site: `tests/test_runner_image_pin_contract.py` and `.github/workflows/nightly-validation-selftest.yml`\n  Evidence of absence: The last run report from `tests/test_runner_image_pin_contract.py` shows a failed or unverified state, possibly from a mismatch between the canary grant union in the agents fragment and in the YAML; a manual audit of the permissions union is needed to confirm it matches the agents.md instruction.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 3\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- External GitHub check-run; no repository file identified:`copilot-pull-request-reviewer`, run `46604157336`, job `142492568935` | severity=NIT | confidence=5\n  PROBLEM: The reviewer check failed while creating its review request with HTTP 422 `custom_instructions_too_large`.\n  WHY: Copilot could not produce a review for this PR; the log shows a prompt-size failure, not a defect in a changed repository file.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- (external check-run, not a repository file):check `copilot-pull-request-reviewer` on head 62aaad46164e88eefd800c5b286bb3f0efd6bed1, run 46604157336 job 142492568935 | severity=NIT | confidence=4\n  PROBLEM: The only failed check-run is the third-party Copilot review action, which aborts while assembling its own prompt for this ~90-file PR, before producing a review (\"Error creating PR review request: Error: Prompt too big after adding system message (statusCode 422, errorCode custom_instructions_too_large)\").\n  WHY: The failure comes from the Copilot action's prompt-size configuration, not from any line of this diff or any repository code site; the required repository checks are the real merge gate (6 CI shards were still in_progress at collection time, none had failed).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "3277abf6e6470bc10f2ab3f6f4ef44d5fbca036174c77a894278c94e6a603bab",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 9442,
+    "run_id": "46601370218",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46601370218",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261201091636_ad86df7cad",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 9442,
+    "run_id": "46601370218"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-01T09:16:36Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
