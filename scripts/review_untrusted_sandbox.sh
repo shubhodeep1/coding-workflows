@@ -768,8 +768,10 @@ if [ "${engine}" = claude ]; then
 		review_relay_args+=(--allow-web-search)
 	fi
 	_ai_engine_py "${settings_args[@]}" || { ai_engine_fallback "${claude_role}" policy_unavailable; exit "${AI_ENGINE_FALLBACK_EXIT}"; }
-	mapfile -t claude_accounts < <(ai_engine_accounts)
-	[ "${#claude_accounts[@]}" -gt 0 ] || { ai_engine_fallback "${claude_role}" "$(ai_engine_no_account_reason)"; exit "${AI_ENGINE_FALLBACK_EXIT}"; }
+	# The role's capacity tier (claude_engine.py ROLE_TIERS) picks its accounts.
+	claude_tier="$(ai_engine_role_tier "${claude_role}")"
+	mapfile -t claude_accounts < <(ai_engine_accounts "${claude_tier}")
+	[ "${#claude_accounts[@]}" -gt 0 ] || { ai_engine_fallback "${claude_role}" "$(ai_engine_no_account_reason "${claude_tier}")"; exit "${AI_ENGINE_FALLBACK_EXIT}"; }
 	claude_home="${root}/home"
 	claude_tools='Read,Grep,Glob,Bash,Edit,Write'
 	claude_permissions=bypassPermissions

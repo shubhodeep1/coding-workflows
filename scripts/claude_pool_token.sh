@@ -14,7 +14,14 @@
 #      expires soonest first (ties to the
 #      alphabetically first name), to $CLAUDE_ENGINE_POOL_DIR
 #      (default $RUNNER_TEMP/claude-pool): `order`, `tokens/<NAME>` (0600)
-#      and `token` (the first account), which scripts/ai_engine.sh reads.
+#      and `token` (the first account), which scripts/ai_engine.sh reads;
+#   6. capacity tiers (claude-pool-capacity-tiers plan, Phase 1): read
+#      `tier_gates` (`claude_engine.py tier-gates`) and run `choose` again
+#      over the same probes for the standard and utility gates (no extra
+#      probes). Each tier gets `order.<tier>` (0600; empty when its `choose`
+#      is not `selected`) and `${CLAUDE_POOL_REASON_FILE}.<tier>` with its
+#      outcome. The core list stays `order` with `gate_utilization`. With
+#      CLAUDE_POOL_PROBE=false every list is the broker order.
 #
 # Outputs (GITHUB_OUTPUT): available=true|false, reason, accounts, pool_dir.
 # Any failure is available=false with a reason and exit 0, so the job runs
@@ -29,7 +36,9 @@
 #   CLAUDE_POOL_PROBE        `false` skips the probes (order = broker order)
 #   CLAUDE_POOL_PROBE_TIMEOUT_SECS   per-probe limit (default 120)
 #   CLAUDE_POOL_REASON_FILE  the outcome token for ai_engine.sh
-#                            (default $RUNNER_TEMP/claude-pool-reason)
+#                            (default $RUNNER_TEMP/claude-pool-reason); the
+#                            tier outcomes go to <file>.standard and
+#                            <file>.utility
 #   CLAUDE_POOL_OIDC_RETRY_ENABLED   bounded retry of the OIDC token request
 #                            (default on; unset, empty or `true` in any case
 #                            is on, `false` is off, any other value is off
@@ -83,6 +92,12 @@ case "${pool_dir}" in
 		exit 0 ;;
 esac
 
+# The pool step's outcome file for scripts/ai_engine.sh; the capacity tiers
+# write <file>.standard and <file>.utility next to it.
+pool_reason_file="${CLAUDE_POOL_REASON_FILE:-${RUNNER_TEMP:-/tmp}/claude-pool-reason}"
+# Tiers whose reason file this run already wrote (finish writes the rest).
+pool_tier_reasons_written=" "
+
 engine_py()
 {
 	PYTHONDONTWRITEBYTECODE=1 python3 "${script_dir}/claude_engine.py" "$@"
@@ -112,13 +127,58 @@ finish()
 	# (ai_engine_no_account_reason): `all_gated` is the capacity reason that
 	# lets a role fall back to codex (plan item 3e, D1). Written on every
 	# outcome so a stale value never survives; a failed write is ignored.
-	local reason_file="${CLAUDE_POOL_REASON_FILE:-${RUNNER_TEMP:-/tmp}/claude-pool-reason}"
+	local reason_file="${pool_reason_file}" tier
 	(
 		umask 077
 		[ ! -L "${reason_file}" ] || rm -f -- "${reason_file}"
 		printf '%s\n' "${reason}" > "${reason_file}"
 	) 2>/dev/null || true
+	# A tier this run did not reach gets the core outcome, so no stale tier
+	# reason survives either.
+	for tier in standard utility; do
+		case "${pool_tier_reasons_written}" in
+			*" ${tier} "*) ;;
+			*) write_tier_reason "${tier}" "${reason}" ;;
+		esac
+	done
 	exit 0
+}
+
+write_tier_reason()
+{
+	local tier="$1" tier_reason="$2"
+	case "${tier}" in standard|utility) ;; *) return 1 ;; esac
+	(
+		umask 077
+		[ ! -L "${pool_reason_file}.${tier}" ] || rm -f -- "${pool_reason_file}.${tier}"
+		printf '%s\n' "${tier_reason}" > "${pool_reason_file}.${tier}"
+	) 2>/dev/null || true
+	pool_tier_reasons_written="${pool_tier_reasons_written}${tier} "
+}
+
+# write_tier_files <tier> <reason> [names...]: `order.<tier>` (empty without
+# names) and the tier's reason file. A failed list write removes the list, so
+# ai_engine.sh reads `order` as an older pool action would.
+write_tier_files()
+{
+	local tier="$1" tier_reason="$2" tier_order
+	shift 2
+	case "${tier}" in standard|utility) ;; *) return 1 ;; esac
+	tier_order="${pool_dir}/order.${tier}"
+	if ! (
+		umask 077
+		[ ! -L "${tier_order}" ] || rm -f -- "${tier_order}"
+		if [ "$#" -gt 0 ]; then
+			printf '%s\n' "$@" > "${tier_order}"
+		else
+			: > "${tier_order}"
+		fi
+		chmod 0600 "${tier_order}"
+	) 2>/dev/null; then
+		rm -f -- "${tier_order}"
+		echo "CLAUDE_POOL tier=${tier} write_failed=true"
+	fi
+	write_tier_reason "${tier}" "${tier_reason}"
 }
 
 [ ! -L "${pool_dir}" ] || finish false pool_dir_invalid
@@ -129,6 +189,18 @@ broker_url="$(engine_py config --config "${config}" --key broker_url 2>/dev/null
 audience="$(engine_py config --config "${config}" --key oidc_audience 2>/dev/null)" || finish false config_invalid
 probe_model="$(engine_py config --config "${config}" --key probe_model 2>/dev/null)" || finish false config_invalid
 gate="$(engine_py config --config "${config}" --key gate_utilization 2>/dev/null)" || finish false config_invalid
+# The standard and utility gates (core is gate_utilization). An unreadable
+# or malformed answer uses the core gate for both, today's behaviour.
+gate_standard="${gate}"
+gate_utility="${gate}"
+tier_gates_line="$(engine_py tier-gates --config "${config}" 2>/dev/null)" || tier_gates_line=""
+tier_gate_re='(0?\.[0-9]+|1(\.0+)?)'
+if [[ "${tier_gates_line}" =~ ^core=${tier_gate_re}\ standard=${tier_gate_re}\ utility=${tier_gate_re}$ ]]; then
+	gate_standard="${BASH_REMATCH[3]}"
+	gate_utility="${BASH_REMATCH[5]}"
+else
+	echo "CLAUDE_POOL tier_gates_unavailable fallback=core"
+fi
 [ -n "${broker_url}" ] || finish false broker_not_configured
 if [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] || [ -z "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ]; then
 	finish false oidc_unavailable
@@ -243,6 +315,9 @@ write_order()
 
 if [ "${probe_enabled}" = "false" ]; then
 	write_order "${accounts[@]}" || finish false pool_write_failed
+	# No readings: every tier gets the broker order.
+	write_tier_files standard probe_skipped "${accounts[@]}"
+	write_tier_files utility probe_skipped "${accounts[@]}"
 	finish true probe_skipped "${#accounts[@]}"
 fi
 command -v claude >/dev/null 2>&1 || finish false cli_missing
@@ -279,6 +354,28 @@ if [ "${outcome}" != "selected" ]; then
 	finish false "${outcome}"
 fi
 mapfile -t ordered < <(printf '%s' "${verdict}" | python3 -c 'import json,sys; print("\n".join(json.load(sys.stdin)["order"]))')
+# 6. The capacity tiers: the same probes under the standard and utility
+# gates. Each list is kept to names in the core list, so the token pruning
+# below never removes a token a tier needs.
+for tier in standard utility; do
+	tier_gate="${gate_standard}"
+	[ "${tier}" != utility ] || tier_gate="${gate_utility}"
+	tier_outcome="choose_failed"
+	tier_names=()
+	if tier_verdict="$(printf '%s' "${probes}" | engine_py choose --gate "${tier_gate}")"; then
+		tier_outcome="$(printf '%s' "${tier_verdict}" | python3 -c 'import json,re,sys; o=json.load(sys.stdin)["outcome"]; print(o if re.fullmatch(r"[a-z_]{1,40}", o) else "choose_failed")' 2>/dev/null)" || tier_outcome="choose_failed"
+		if [ "${tier_outcome}" = "selected" ]; then
+			while IFS= read -r name; do
+				case " ${ordered[*]} " in
+					*" ${name} "*) tier_names+=("${name}") ;;
+				esac
+			done < <(printf '%s' "${tier_verdict}" | python3 -c 'import json,sys; print("\n".join(json.load(sys.stdin)["order"]))')
+			[ "${#tier_names[@]}" -gt 0 ] || tier_outcome="all_gated"
+		fi
+	fi
+	write_tier_files "${tier}" "${tier_outcome}" "${tier_names[@]}"
+	echo "CLAUDE_POOL tier=${tier} gate=${tier_gate} outcome=${tier_outcome} accounts=${#tier_names[@]}"
+done
 for name in "${accounts[@]}"; do
 	case " ${ordered[*]} " in
 		*" ${name} "*) ;;
