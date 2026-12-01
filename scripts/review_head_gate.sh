@@ -313,7 +313,10 @@ review_head_gate_activation_log_fast_path()
 	fi
 	# Same method and head binding as review_enable_auto_merge.sh's tail;
 	# GH_TOKEN is GH_PAT so the merge still fires the post-merge events.
-	if gh_retry gh pr merge "${al_pr}" --repo "${al_repo}" --squash --auto --match-head-commit "${al_sha}" >/dev/null 2>&1; then
+	# stderr is kept: on failure gh_retry logs its escaped stderr excerpt
+	# (::warning::  stderr: ...), so a ruleset, scope or head-moved refusal
+	# is told apart from a transient error.
+	if gh_retry gh pr merge "${al_pr}" --repo "${al_repo}" --squash --auto --match-head-commit "${al_sha}" >/dev/null; then
 		al_log posted auto_merge_enabled
 	else
 		echo "::warning::REVIEW_HEAD_GATE activation-log fast path could not enable auto-merge on PR #${al_pr}; the next gate run retries."
