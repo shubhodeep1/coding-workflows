@@ -38,7 +38,8 @@ STEP_SCRIPTS = (
 	"scripts/stable_e2e_step_deep_verify.sh",
 	"scripts/stable_e2e_step_wait_plan.sh",
 	"scripts/stable_e2e_step_wait_review.sh",
-	# Phase 3b, 3c and 6 bodies moved out of the workflow (Refs #10410).
+	# Phase 3b and 6 bodies moved out of the workflow in Refs #10410;
+	# Phase 3c (inject_bait) had moved in #10344.
 	"scripts/stable_e2e_step_wait_implement.sh",
 	"scripts/stable_e2e_step_inject_bait.sh",
 	"scripts/stable_e2e_step_review_blocked_sim.sh",
