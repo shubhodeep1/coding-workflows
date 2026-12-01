@@ -1,0 +1,17 @@
+{
+  "discovered_at": "2026-12-01T22:05:07Z",
+  "issue_number": 10432,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 002 as out-of-scope; anchor=N/A (external GitHub check run; no repository file):N/A; cited_path=N/A (external GitHub check run `copilot-pull-request-reviewer`, run 46649916608); files_touched=.github/workflows/ci.yml, changelog.d/10432-promote-job-budget-move.md, tests/test_ci_poll_test_sharding.py.",
+  "phase": "review_autofix",
+  "pr_number": 10434,
+  "record_id": "lesson_20261201220507_c981398144",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "N/A (external GitHub check run `copilot-pull-request-reviewer`, run 46649916608)",
+    "N/A (external GitHub check run; no repository file)",
+    ".github/workflows/ci.yml",
+    "changelog.d/10432-promote-job-budget-move.md",
+    "tests/test_ci_poll_test_sharding.py"
+  ]
+}
