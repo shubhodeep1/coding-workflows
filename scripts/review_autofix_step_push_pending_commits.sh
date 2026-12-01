@@ -1,12 +1,10 @@
 #!/usr/bin/env bash
-# shellcheck shell=bash
 # Body of the "Push all pending commits" step in
 # .github/workflows/review_autofix.yml, moved out of the workflow to keep it
-# under the 430,000-byte contract guard and the 480,000-byte workflow size
-# guard (GitHub never starts runs for a workflow file over 512,000 bytes).
-# The step sources this file in its own shell, so the step's name:, if: and
-# env: stay in the workflow; edit those there. The body has no workflow
-# expressions: every value comes in through the step's env:.
+# well under the 430,000-byte contract-test ceiling and GitHub's 512,000-byte
+# workflow file limit (#10166). The step sources this file in its own shell,
+# so the step's if:, env: and continue-on-error: stay in the workflow; edit
+# those there.
 set -euo pipefail
 export LANG=C
 
@@ -193,3 +191,57 @@ while :; do
 done
 ( source "${SUPPORT_SCRIPTS_DIR:-}/gh_helpers.sh" && source "${SUPPORT_SCRIPTS_DIR:-}/pr_checks_lib.sh" && _pr_merge_resolve_marker_post "${PR_NUMBER:-}" "${LOCAL_HEAD_SHA:-}" ) || true
 ( source "${SUPPORT_SCRIPTS_DIR:-}/gh_helpers.sh" && gh_pr_cache_evict "${GITHUB_REPOSITORY}" "${PR_NUMBER:-}" ) >/dev/null 2>&1 || true
+
+# PR head check after the push (issue #10385). GitHub once never moved a pull
+# request's recorded head to the commit a review run had just pushed (PR
+# #10123: branch at b1553b8, pulls/<n> .head.sha still de9ce1e), and every
+# later step reviewed the old head until the round cap parked the PR. Read
+# pulls/<n> live (gh_pr_head_wait: at most 3 reads, 10 s apart by default)
+# until .head.sha equals the pushed commit, and log one line:
+#   AUTOFIX_PUSH_PR_HEAD pr=<n> pushed=<sha> pr_head=<sha|unknown> branch_tip=<sha|unknown|not_read> outcome=<synced|desync|superseded|read_failed>
+# desync = the pull request shows a head that is not the branch tip (git
+# ls-remote, no API call); superseded = someone pushed after us and the pull
+# request already shows that later commit.
+# Log only: this block never fails the step and writes nothing to GITHUB_ENV.
+# Switch: PR_HEAD_DESYNC_GUARD_ENABLED (default true; false/0/no/off, any
+# letter case, skips it). The default lives here so the PR-head copy of this
+# script also works under main's workflow YAML (CLAUDE.md §8).
+case "$(printf '%s' "${PR_HEAD_DESYNC_GUARD_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" in
+  false|0|no|off) ;;
+  *)
+    if [[ "${PR_NUMBER:-}" =~ ^[1-9][0-9]*$ ]]; then
+      pr_head_check_pushed="$(git rev-parse HEAD 2>/dev/null || true)"
+      pr_head_check_rc=0
+      pr_head_check_seen="$(
+        source "${SUPPORT_SCRIPTS_DIR:-}/gh_helpers.sh" >/dev/null 2>&1 || exit 2
+        type gh_pr_head_wait >/dev/null 2>&1 || exit 2
+        gh_pr_head_wait "${GITHUB_REPOSITORY:-}" "${PR_NUMBER}" equals "${pr_head_check_pushed}" 3
+      )" || pr_head_check_rc=$?
+      [[ "${pr_head_check_seen}" =~ ^[0-9a-f]{40}$ ]] || pr_head_check_seen="unknown"
+      [[ "${pr_head_check_pushed}" =~ ^[0-9a-f]{40}$ ]] || pr_head_check_pushed="unknown"
+      pr_head_check_tip="not_read"
+      case "${pr_head_check_rc}" in
+        0) pr_head_check_outcome="synced" ;;
+        1)
+          pr_head_check_outcome="desync"
+          pr_head_check_tip="unknown"
+          if pr_head_check_ls="$(timeout 60 git ls-remote origin "refs/heads/${TARGET_BRANCH}" 2>/dev/null)" \
+            && [[ "${pr_head_check_ls%%[[:space:]]*}" =~ ^[0-9a-f]{40}$ ]]; then
+            pr_head_check_tip="${pr_head_check_ls%%[[:space:]]*}"
+            # superseded only when the pull request followed the later push;
+            # a recorded head behind both commits is still a desync.
+            if [ "${pr_head_check_tip}" != "${pr_head_check_pushed}" ] \
+              && [ "${pr_head_check_seen}" = "${pr_head_check_tip}" ]; then
+              pr_head_check_outcome="superseded"
+            fi
+          fi
+          ;;
+        *) pr_head_check_outcome="read_failed" ;;
+      esac
+      echo "AUTOFIX_PUSH_PR_HEAD pr=${PR_NUMBER} pushed=${pr_head_check_pushed} pr_head=${pr_head_check_seen} branch_tip=${pr_head_check_tip} outcome=${pr_head_check_outcome}"
+      if [ "${pr_head_check_outcome}" = "desync" ]; then
+        echo "::warning::AUTOFIX_PUSH_PR_HEAD outcome=desync: the push to ${TARGET_BRANCH} landed (${pr_head_check_pushed}) but the pull request still records head ${pr_head_check_seen}; later reviews would run on the old head."
+      fi
+    fi
+    ;;
+esac

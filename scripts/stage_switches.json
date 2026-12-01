@@ -273,6 +273,11 @@
 			"stage": "Final-CI merge resume. When a merge path's AUTO_MERGE_CHECKS_WAIT_MINUTES wait times out, the head gets a pending ai-review/final-ci-merge-pending commit status from the pipeline token and the PR gets ai:final-ci-merg..."
 		},
 		{
+			"name": "FINAL_CI_NOW_GREEN_MERGE_ENABLED",
+			"default": "true",
+			"stage": "An approved head whose failed final CI turned green goes to the deterministic-skip merge path (base-freshness check, final CI, merge lease, auto-merge) instead of ending the review run (issue #10183, review_autofix.yml gate)."
+		},
+		{
 			"name": "FINAL_CI_REFUSED_BASE_UPDATE_ENABLED",
 			"default": "true",
 			"stage": "When an approved head's final-CI dispatch is refused because the branch's ci.yml has no workflow_dispatch trigger and the base's copy has it, and the freshness check found the head clean, update the branch from its ba..."
@@ -463,6 +468,11 @@
 			"name": "MERGE_LEASE_REVOKE_ENABLED",
 			"default": "true",
 			"stage": "Merge-lease Phase 2: the merge-train tick revokes the lease from a holder that can no longer merge (draft, [skip ai] title, pipeline ai-review/head-gate failure, failed final CI, or idle; reasons revoked_*), grants a..."
+		},
+		{
+			"name": "MERGE_LEASE_SOURCE_ISSUE_GUARD_ENABLED",
+			"default": "true",
+			"stage": "Merge-lease tick skips and unlabels a waiter whose ai/issue-<n> source issue is closed as not planned (reason=source_issue_not_planned; one batched read per base; issue #10241); only false turns it off."
 		},
 		{
 			"name": "MERGE_RESOLVE_DELTA_REVIEW_ENABLED",
@@ -878,6 +888,16 @@
 			"name": "UNBLOCK_EXISTING_PR_ROUTING_ENABLED",
 			"default": "true",
 			"stage": "Unblock judge reset and stall recovery dispatch review on an open implementation PR instead of posting /approved (unblock_judge.yml, orchestrate_poll.yml, issue #9809)."
+		},
+		{
+			"name": "UNBLOCK_REISSUE_OWN_PR_GUARD_ENABLED",
+			"default": "true",
+			"stage": "Unblock judge reads an issue's own open ai/issue-<n> PRs, refuses a reissue while one is green, lease-waiting or unreadable, and closes the others when a reissue goes ahead (unblock_judge.yml, orchestrate_poll.yml, issue #10241); only false turns it off."
+		},
+		{
+			"name": "UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED",
+			"default": "true",
+			"stage": "Unblock judge routes a trusted PR's fix-up to any open same-repository head except the default branch, stable, promote-candidate, orchestrator/project-<n> and protected branches, parks the PR instead of filing an unroutable fix-up, and parks an item whose hold waits on a blocked, escalated fix-up (unblock_judge.yml, issue #10383)."
 		},
 		{
 			"name": "UNBLOCK_FIXUP_DELIVERED_CLOSE_ENABLED",

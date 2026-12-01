@@ -10,7 +10,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -197,13 +196,17 @@ def test_retargeted_gate_never_skips_on_stale_mergeability_or_terminal_marker(tm
 	output_file = tmp_path / "output.txt"
 	output_file.write_text("", encoding="utf-8")
 	gate = _steps(REVIEW, "gate")["Evaluate review gate"]["run"]
+	# Run the expanded body from a file: as one `bash -c` argument it passes the
+	# 128 KiB per-argument limit (MAX_ARG_STRLEN) and execve fails with E2BIG.
+	gate_step_file = tmp_path / "gate_step.sh"
+	gate_step_file.write_text(gate, encoding="utf-8")
 	env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", FAKE_GH_FIXTURE=str(fixture_file),
 		FAKE_GH_LOG=str(log), GITHUB_OUTPUT=str(output_file), RUNNER_TEMP=str(tmp_path),
 		REPOSITORY="o/r", PR_NUMBER="42", PR_IS_DRAFT="false", PR_SKIP_AI="false",
 		PR_TITLE="Test", PR_BODY="", EVENT_NAME="workflow_dispatch", EVENT_ACTION="",
 		RETARGET_HELPER_VERIFIED="true", RETARGET_DEFAULT_BRANCH="main", RETARGET_MERGED_BASE_ENABLED="true",
 		FINGERPRINT_CAP_SUPPORT_VERIFIED="false", AUTOFIX_SKIP_DOC_ONLY="true")
-	result = subprocess.run(["bash", "-c", gate], env=env, cwd=work, capture_output=True, text=True, check=False)
+	result = subprocess.run(["bash", str(gate_step_file)], env=env, cwd=work, capture_output=True, text=True, check=False)
 	outputs = dict(line.split("=", 1) for line in output_file.read_text(encoding="utf-8").splitlines() if "=" in line)
 	assert result.returncode == 0, result.stderr
 	assert outputs["base_retargeted"] == "true" and outputs["retargeted_base_ref"] == "main"
@@ -220,14 +223,14 @@ def test_retargeted_gate_never_skips_on_stale_mergeability_or_terminal_marker(tm
 	gate_fixture["files"] = [{"filename": "scripts/helper.sh", "status": "modified"}]
 	fixture_file.write_text(json.dumps(gate_fixture), encoding="utf-8")
 	output_file.write_text("", encoding="utf-8")
-	result = subprocess.run(["bash", "-c", gate], env=env, cwd=work, capture_output=True, text=True, check=False)
+	result = subprocess.run(["bash", str(gate_step_file)], env=env, cwd=work, capture_output=True, text=True, check=False)
 	outputs = dict(line.split("=", 1) for line in output_file.read_text(encoding="utf-8").splitlines() if "=" in line)
 	assert result.returncode == 0, result.stderr
 	assert outputs["should_run"] == "true" and outputs["deterministic_skip"] == "false"
 	gate_fixture["pr"]["updated_at"] = "2026-09-22T08:02:00Z"
 	fixture_file.write_text(json.dumps(gate_fixture), encoding="utf-8")
 	output_file.write_text("", encoding="utf-8")
-	result = subprocess.run(["bash", "-c", gate], env=env, cwd=work, capture_output=True, text=True, check=False)
+	result = subprocess.run(["bash", str(gate_step_file)], env=env, cwd=work, capture_output=True, text=True, check=False)
 	outputs = dict(line.split("=", 1) for line in output_file.read_text(encoding="utf-8").splitlines() if "=" in line)
 	assert result.returncode == 0, result.stderr
 	assert outputs["base_retargeted"] == "false" and outputs["should_run"] == "true"
@@ -238,7 +241,7 @@ def test_retargeted_gate_never_skips_on_stale_mergeability_or_terminal_marker(tm
 	gate_fixture["pr"]["updated_at"] = "2026-09-22T08:03:00Z"
 	fixture_file.write_text(json.dumps(gate_fixture), encoding="utf-8")
 	output_file.write_text("", encoding="utf-8")
-	result = subprocess.run(["bash", "-c", gate], env=env, cwd=work, capture_output=True, text=True, check=False)
+	result = subprocess.run(["bash", str(gate_step_file)], env=env, cwd=work, capture_output=True, text=True, check=False)
 	outputs = dict(line.split("=", 1) for line in output_file.read_text(encoding="utf-8").splitlines() if "=" in line)
 	assert result.returncode == 0, result.stderr
 	assert outputs["skip_reason"] == "terminal_same_head"

@@ -358,7 +358,10 @@ def test_run_tests_includes_the_ci_structure_tests_from_the_tree(tmp_path: Path)
 
 def _dispatch(tmp_path: Path, *, overlap: str = "agents.md", head_repo: str = "owner/repo", head_ref: str = "ai/issue-7",
 		mergeable: str = "true", polls: list[dict] | None = None, green: bool = False, env: dict[str, str] | None = None,
-		pr_files: list[str] | None = None) -> tuple[subprocess.CompletedProcess, list[list[str]], list[str]]:
+		pr_files: list[str] | None = None, cwd: Path | None = None) -> tuple[subprocess.CompletedProcess, list[list[str]], list[str]]:
+	# cwd defaults to tmp_path, which is not a git work tree, so the
+	# dispatcher's pre-dispatch delta count (issue #10317) fails with
+	# no_repo_root and these verdicts do not depend on the real repository.
 	bin_dir, log = _fake_gh(tmp_path)
 	poll_file = tmp_path / "polls.json"
 	poll_file.write_text(json.dumps(polls or []), encoding="utf-8")
@@ -400,7 +403,8 @@ echo "rc=$?"
 	run_env.update(env or {})
 	for name in [key for key, value in run_env.items() if value == "__unset__"]:
 		run_env.pop(name)
-	result = subprocess.run(["bash", "-c", body], capture_output=True, text=True, env=run_env, check=False, timeout=60)
+	result = subprocess.run(["bash", "-c", body], capture_output=True, text=True, env=run_env, check=False, timeout=60,
+		cwd=str(cwd or tmp_path))
 	gh_calls = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines() if line]
 	return result, gh_calls, call_log.read_text(encoding="utf-8").splitlines()
 

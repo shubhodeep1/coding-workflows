@@ -41,6 +41,17 @@
 #       After verify, on the same checkout: runs the PR's changed
 #       tests/test_*.py files (pytest) and tests/test_*.sh files (bash) that
 #       exist in the tree, plus the CI-structure tests listed below.
+#   ci_sync_quick.sh delta-count
+#       Issue #10317: reads overlap paths on stdin (newline-separated) and
+#       counts the selector's picks for them in the current checkout with the
+#       same functions verify uses (ci_sync_quick_delta_select and
+#       ci_sync_quick_delta_cap). The current directory must be the top of a
+#       git work tree. Prints one line to stdout,
+#       `CI_SYNC_QUICK mode=delta_count outcome=ok selected=<n> cap=<c>`, and
+#       exits 0; or `CI_SYNC_QUICK mode=delta_count outcome=fail
+#       reason=no_repo_root|selector_failed` and exits 1. The dispatcher runs
+#       it before asking for a delta run and sends a selection above the cap
+#       straight to the full suite; any failure leaves the quick run as before.
 #   ci_sync_quick.sh delta-supported
 #       Prints `delta_supported` and exits 0: the capability probe the
 #       dispatcher (scripts/pr_checks_lib.sh _pr_base_sync_dispatch_final_ci)
@@ -73,6 +84,7 @@
 # tests/test_ci_sync_quick.py).
 #
 # Log: `CI_SYNC_QUICK mode=classify|full_ci_green|verify|run_tests outcome=<word> reason=<token>`
+# (delta-count prints `CI_SYNC_QUICK mode=delta_count outcome=ok selected=<n> cap=<c>` or outcome=fail reason=<token>; issue #10317)
 # (verify's delta pass logs outcome=ok reason=delta_overlap; see above).
 # (classify logs to stderr; stdout carries only the result line).
 
@@ -241,14 +253,21 @@ ci_sync_quick_overlap()
 	return 0
 }
 
-# The pre-push selector, resolved next to this script (the same file as
-# workflow-templates/... from the repository root in CI).
+# The pre-push selector, resolved next to this script: a staged copy in the
+# same directory (scripts/stage_workflow_support.sh installs one into the
+# review job's support bundle; issue #10317) when it is a regular file and not
+# a symlink, else workflow-templates/... relative to this script (the
+# repository layout, as in CI). Never taken from the current directory.
 ci_sync_quick_selector_path()
 {
 	local script_dir="."
 	case "${BASH_SOURCE[0]}" in
 		*/*) script_dir="${BASH_SOURCE[0]%/*}" ;;
 	esac
+	if [ -f "${script_dir}/prepush_affected_tests.py" ] && [ ! -L "${script_dir}/prepush_affected_tests.py" ]; then
+		printf '%s/prepush_affected_tests.py\n' "${script_dir}"
+		return 0
+	fi
 	printf '%s/../workflow-templates/.claude/hooks/prepush_affected_tests.py\n' "${script_dir}"
 }
 
@@ -325,6 +344,29 @@ ci_sync_quick_verify_delta()
 		return 1
 	fi
 	echo "CI_SYNC_QUICK mode=verify outcome=ok reason=delta_overlap head=${CI_SYNC_QUICK_UPDATE_HEAD} approved_head=${CI_SYNC_QUICK_APPROVED_HEAD} selected=${CI_SYNC_QUICK_DELTA_COUNT} cap=${delta_cap} overlap=$(printf '%s' "${CI_SYNC_QUICK_OVERLAP}" | tr '\n' ',')"
+	return 0
+}
+
+# delta-count (issue #10317): see the header. stdin is the overlap paths.
+ci_sync_quick_delta_count()
+{
+	local count_top="" count_here="" count_cap
+	count_top="$(git rev-parse --show-toplevel 2>/dev/null)" || count_top=""
+	count_here="$(pwd -P 2>/dev/null)" || count_here=""
+	if [ -n "${count_top}" ]; then
+		count_top="$(cd -- "${count_top}" 2>/dev/null && pwd -P)" || count_top=""
+	fi
+	if [ -z "${count_top}" ] || [ "${count_top}" != "${count_here}" ]; then
+		echo "CI_SYNC_QUICK mode=delta_count outcome=fail reason=no_repo_root"
+		return 1
+	fi
+	CI_SYNC_QUICK_OVERLAP="$(tr '\0' '\n' | sed '/^$/d' | LC_ALL=C sort -u)"
+	if ! ci_sync_quick_delta_select; then
+		echo "CI_SYNC_QUICK mode=delta_count outcome=fail reason=selector_failed"
+		return 1
+	fi
+	count_cap="$(ci_sync_quick_delta_cap)"
+	echo "CI_SYNC_QUICK mode=delta_count outcome=ok selected=${CI_SYNC_QUICK_DELTA_COUNT} cap=${count_cap}"
 	return 0
 }
 
@@ -429,12 +471,13 @@ ci_sync_quick_run_tests()
 if [ "${BASH_SOURCE[0]}" = "$0" ]; then
 	case "${1:-}" in
 		classify) ci_sync_quick_classify_stdin ;;
+		delta-count) ci_sync_quick_delta_count ;;
 		delta-supported) echo delta_supported ;;
 		full-ci-green) shift; ci_sync_quick_full_ci_green "$@" ;;
 		verify) ci_sync_quick_verify ;;
 		run-tests) ci_sync_quick_run_tests ;;
 		*)
-			echo "usage: ci_sync_quick.sh classify | full-ci-green <repo> <pr> <sha> | verify | run-tests | delta-supported" >&2
+			echo "usage: ci_sync_quick.sh classify | full-ci-green <repo> <pr> <sha> | verify | run-tests | delta-supported | delta-count" >&2
 			exit 2
 			;;
 	esac

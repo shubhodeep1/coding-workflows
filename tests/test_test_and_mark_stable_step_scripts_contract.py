@@ -29,7 +29,11 @@ from review_autofix_step_scripts import (  # noqa: E402
 )
 
 SCRIPTS_DIR = REPO_ROOT / "scripts"
-MAX_WORKFLOW_BYTES = 430_000
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+from ci_budget_watch import WORKFLOW_TEST_CEILING_BYTES  # noqa: E402
+
+# One shared ceiling with the size watcher, so the two cannot drift (#10166).
+MAX_WORKFLOW_BYTES = WORKFLOW_TEST_CEILING_BYTES
 WRAPPER_RE = re.compile(
 	r'STABLE_E2E_STEP_SCRIPT="\$\{RUNNER_TEMP\}/stable-e2e-step-scripts/(stable_e2e_step_[a-z0-9_]+\.sh)"'
 )
@@ -128,6 +132,12 @@ def test_moved_steps_keep_id_if_and_env() -> None:
 	assert "\n        if: steps.wait-implement.outputs.pr_number != ''\n" in cancel
 	for key in ("PR_NUMBER", "ISSUE_NUMBER"):
 		assert f"\n          {key}: ${{{{ " in cancel, key
+	# Issue #10344: Phase 3c moved out with its id, if and env kept.
+	bait = _step(steps, "Phase 3c: Inject editor bait commit on PR branch")["text"]
+	assert "\n        id: inject-bait\n" in bait
+	assert "\n        if: steps.wait-implement.outputs.pr_number != ''\n" in bait
+	for key in ("PR_NUMBER", "ISSUE_NUMBER"):
+		assert f"\n          {key}: ${{{{ " in bait, key
 
 
 def test_scripts_have_header_mode_and_no_expressions() -> None:
