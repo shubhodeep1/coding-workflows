@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Linked issue #10168 goal 1: \"Add a test that covers each skip reason\" for the stall-recovery `retrigger_review` arm.\n  expected_change_site: `tests/test_stall_retrigger_review_skip_log.py`, `EXECUTOR_CASES` (add a `pr_ai_hold` entry) and the module docstring at lines 14-21\n  confidence=[4]\n  flagged_by: [anthropic_claude-sonnet-5_5, minimax_minimax-m3, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: `EXECUTOR_CASES` has no `path=executor reason=pr_ai_hold` case, the module docstring at lines 19-21 lists the executor-arm `pr_ai_hold` guard as static-contract-only, the harness knob `mock_store_extra={\"graphql_omit_pr_hold_fields\": True}` (`tests/test_orchestrate_poll_process.py:2571`, used at 24752-24760) makes the pre-executor guard fail open so the executor REST re-check at `scripts/orchestrate_poll_process.sh:23957-23964` is reachable. Severity NIT (all reviewers).\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\nTASK_GAP:\nRequirement: Linked issue #10168 goal 1 says \"Add a test that covers each skip reason\" for the stall-recovery `retrigger_review` arm.\nExpected change site: `tests/test_stall_retrigger_review_skip_log.py`, in `EXECUTOR_CASES`. It needs a `path=executor reason=pr_ai_hold` case, and the module docstring needs correcting.\nEvidence of absence: `EXECUTOR_CASES` has no `pr_ai_hold` entry. The docstring lists the executor-arm `merge_train` / `capacity_wait` / `pr_ai_hold` guards as static-contract-only. The harness has `mock_store_extra={\"graphql_omit_pr_hold_fields\": True}` (read at `tests/test_orchestrate_poll_process.py:2571`), used by `test_managed_retrigger_review_rechecks_hold_on_rest_payload` (line 24752). Reviewer did not run a managed ai:done case with it, so `path=executor` is unconfirmed. Coverage nit, not a behavior defect.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 3\n(Other categories: NONE. The `copilot-pull-request-reviewer` 422 `custom_instructions_too_large` failure is external; the `shellcheck` failure names no rule or line and no matching defect was found.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\nTASK_GAP:\nRequirement: Linked issue #10168 goal 1: \"Add a test that covers each skip reason\" for the stall-recovery `retrigger_review` arm.\nExpected change site: `tests/test_stall_retrigger_review_skip_log.py`, `EXECUTOR_CASES` (around line 453-507) needs a `pr_ai_hold` entry, and the module docstring (lines 14-21) needs to drop `pr_ai_hold` from the static-only list.\nEvidence of absence: `EXECUTOR_CASES` at lines 453-507 shows ten keys (`dispatch_already_active`, `inflight`, `fallback_push_failed`, `fallback_push_failed_fetch`, `missing_head`, `head_advanced`, `merge_conflict`, `listing_incomplete`, `inflight_direct`, `dispatch_already_active_redispatch`) with no `pr_ai_hold`. Docstring lines 19-21 group executor-arm `pr_ai_hold` with `merge_train` and `capacity_wait`. `tests/test_orchestrate_poll_process.py:2571-2574` removes `isDraft` and `title` when `graphql_omit_pr_hold_fields` is set, letting `_stall_pr_ai_hold_reason` fail open at `recover_stalled_issue` line 33500-33504 so the executor re-check at `scripts/orchestrate_poll_process.sh:23958-23964` fires. The same knob is used at `tests/test_orchestrate_poll_process.py:24759`. One table row plus a docstring fix; no harness change needed.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 4\n(Other categories: NONE.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\nTASK_GAP:\nRequirement: \"Add a test that covers each skip reason\" for stall-recovery `retrigger_review`.\nExpected change site: `tests/test_stall_retrigger_review_skip_log.py`, `EXECUTOR_CASES`, for the executor-path `pr_ai_hold` skip.\nEvidence of absence: `EXECUTOR_CASES` at lines 453-507 has no executor-path `pr_ai_hold` behavioral case, and the module docstring at lines 19-21 classifies that guard as static-only. `tests/test_orchestrate_poll_process.py` lines 24752-24760 use `mock_store_extra={\"graphql_omit_pr_hold_fields\": True}` to reach the executor REST re-check at `scripts/orchestrate_poll_process.sh` lines 23957-23964.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 4\n(Other categories: NONE.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\nTASK_GAP:\nRequirement: Linked issue #10168 goal 1: \"Add a test that covers each skip reason\" for the stall-recovery `retrigger_review` arm.\nExpected change site: `tests/test_stall_retrigger_review_skip_log.py`, `EXECUTOR_CASES` (add a `pr_ai_hold` entry) and the module docstring at lines 14-21.\nEvidence of absence: `EXECUTOR_CASES` (lines ~495-525) contains no `pr_ai_hold` case, and the docstring at `tests/test_stall_retrigger_review_skip_log.py:19-21` lists the executor-arm `pr_ai_hold` guard as static-contract-only. `tests/test_orchestrate_poll_process.py:24752-24760` drives the managed guard fail-open via `mock_store_extra={\"graphql_omit_pr_hold_fields\": True}`, after which the executor re-check at `scripts/orchestrate_poll_process.sh:23957-23964` writes the `path=executor reason=pr_ai_hold` line (line 23961). Reusing those settings covers the reason with no harness changes.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 4\n(Other categories: NONE.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "ca37d04682f9c5ee4fdb60a01dabee9ac1f6683497cc9aba1697642943cbd914",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10436,
+    "run_id": "46583851822",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46583851822",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261201062752_4848ea03b4",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10436,
+    "run_id": "46583851822"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-01T06:27:52Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
