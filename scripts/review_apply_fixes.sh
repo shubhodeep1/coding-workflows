@@ -1419,7 +1419,10 @@ def safe(text, limit=120):
 
 def safe_summary(text, limit=200):
 	# Free text: disarm URL schemes and www. hosts so no link is autolinked.
-	return safe(re.sub(r"(?i)://|\bwww\.", " ", str(text)), limit)
+	# Filter characters first: removing them after the URL pass could rebuild
+	# a pattern (for example "https:?//x" -> "https://x").
+	filtered = re.sub(r"[^A-Za-z0-9 ._/&:,()+-]", "", str(text))
+	return re.sub(r"(?i)://|\bwww\.", " ", filtered)[:limit] or "unknown"
 
 
 rows = []

@@ -963,14 +963,17 @@ def test_author_note_summary_disarms_urls(tmp_path: Path) -> None:
 	runtime = tmp_path / "runtime"
 	runtime.mkdir(exist_ok=True)
 	(runtime / "review_no_change_site_notes.tsv").write_text(
-		"iss_a\t.github/workflows/ci.yml\t3\tNAMING / BACKWARD COMPATIBILITY\thigh\tSee https://evil.example/x and www.evil.example for details.\n",
+		"iss_a\t.github/workflows/ci.yml\t3\tNAMING / BACKWARD COMPATIBILITY\thigh\tSee https://evil.example/x and www.evil.example for details.\n"
+		# Interleaved characters the filter strips must not rebuild a URL.
+		"iss_b\t.github/workflows/ci.yml\t4\tNAMING / BACKWARD COMPATIBILITY\thigh\tAlso https:?//evil2.example and ww!w.evil3.example here.\n",
 		encoding="utf-8",
 	)
 	sync = _run_sync(tmp_path)
-	assert "author_notes=1" in sync.stdout
+	assert "author_notes=2" in sync.stdout
 	assert _gh_calls(tmp_path) == []
 	summary = (tmp_path / "runtime" / "review_unreachable_summary.md").read_text(encoding="utf-8")
 	assert "Author-side notes" in summary
 	assert "://" not in summary
 	assert "www." not in summary
 	assert "evil.example/x" in summary
+	assert "evil2.example" in summary and "evil3.example" in summary
