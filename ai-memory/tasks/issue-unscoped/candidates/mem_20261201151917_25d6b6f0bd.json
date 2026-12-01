@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/plan.yml:4143 | severity=low | confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The Telegram notice \"Automatic approval held: CI on the default branch is red\" names the default branch even when the hold checks a different tracked base branch (`PLAN_RED_BASE_BRANCH` / `red_base_hold_branch`, which can resolve to a CI-triage routed branch).\n  WHY: For a plan routed to a non-default base, the notice names the wrong branch and misleads the recipient about which CI failure is holding approval; the source severity was NIT, mapped here to low, and anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite and z-ai_glm-5_3-flash raised the same point only as hardening suggestions.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- HARDENING_SUGGESTION: .github/workflows/plan.yml:the \"Telegram plan notification\" step, the line `MSG+=\"Automatic approval held: CI on the default branch is red (stall recovery or a maintainer /approved releases it).\"`\n  PROBLEM: The hold now checks `red_base_hold_branch` (`PLAN_RED_BASE_BRANCH`, which can be an orchestrator integration branch or a CI-triage routed branch), but the notice still says \"default branch\". The wrong wording reaches only non-managed issues whose refctx ref is a routed branch.\n  WHY: Suggested minimal fix: change the text to \"CI on the tracked base branch is red\" (estimated lines changed: 1).\n- HARDENING_SUGGESTION: changelog.d/stuck-backlog-phase2-red-base-hold.md:the last paragraph, \"Not in this change: a red-base check on the poller's own stall-recovery approval ... Until that lands, stall recovery may approve a held plan before the base turns green.\"\n  PROBLEM: The same PR now delivers that check (`changelog.d/stuck-backlog-phase2b-poller-red-base-gate.md`), so the assembled changelog would state two contradicting things in one release.\n  WHY: Suggested minimal fix: drop the paragraph, or replace it with \"The poller-side check ships in the same release (see the stall-recovery red-base entry).\" (estimated lines changed: 1\u20132).\n- HARDENING_RISK_SCORE: 1\n- All checklist categories, including TASK COMPLETENESS / INTENT GAPS: NONE. The reviewer confirmed that the hold-comment wording change at `scripts/plan_base_ci_gate.sh` line 299 matches the code, and that the assertion at `tests/test_plan_base_ci_gate.py:202` agrees with line 352.\n- Notes (not findings): the `copilot-pull-request-reviewer` check-run failed with 422 `custom_instructions_too_large`, which no repository edit can fix. `lint` and `review / codex-agent` had not finished (timeout), so green required checks on head 3ef17b7 are not confirmed. Two residuals accepted earlier as won't-fix are untouched: in `recover_stalled_issue`, the early-phase merged-PR fallback still runs after the truncated-page hold, and the queue depth stamp on the 304 path is trusted for up to 3600 seconds.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- HARDENING_SUGGESTION: .github/workflows/plan.yml:\"Telegram plan notification\" step, line 4143\n  PROBLEM: The approval hold summary message uses the label \"default branch\" even when the held branch is a non-default integration branch (e.g., orchestrator/project-XXXX).\n  WHY: Suggested minimal fix: write \"CI on the tracked base branch is red\" instead of \"CI on the default branch is red\" (estimated lines changed: 1).\n- HARDENING_RISK_SCORE: 1\n- All checklist categories, including TASK COMPLETENESS / INTENT GAPS: NONE.\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/plan.yml:4143, \u201cAutomatic approval held: CI on the default branch is red\u201d | severity=NIT | confidence=4\n  PROBLEM: The message says the default branch is red even when the hold checks a different tracked base branch. `PLAN_RED_BASE_BRANCH` can resolve to a CI-triage routed branch, and the hold uses `red_base_hold_branch`.\n  WHY: For a plan routed to a non-default base, the Telegram notice identifies the wrong branch, misleading the recipient about which CI failure is holding approval.\n- HARDENING_SUGGESTIONS: NONE; HARDENING_RISK_SCORE: 0\n- All other checklist categories, including TASK COMPLETENESS / INTENT GAPS: NONE.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- HARDENING_SUGGESTION: .github/workflows/plan.yml:line 4143, \"Telegram plan notification\" step: `MSG+=\"Automatic approval held: CI on the default branch is red (stall recovery or a maintainer /approved releases it).\"`\n  PROBLEM: The hold now checks `red_base_hold_branch` (`PLAN_RED_BASE_BRANCH` = refctx ref, default branch as fallback), and agents.d/9421-plan-red-base-integration-branch.md:5 documents that refctx can return a CI-triage routed branch; for such a branch the notice names the wrong branch. The reviewer marked it informational only, with no control-flow impact.\n  WHY: Suggested minimal fix: change the wording to \"CI on the tracked base branch is red\" (optionally interpolate the branch from an output of the auto_approve step) (estimated lines changed: 1; HARDENING_RISK_SCORE: 1).\n- HARDENING_RISK_SCORE: 1\n- All checklist categories, including TASK COMPLETENESS / INTENT GAPS: NONE.\n- Informational notes (not findings): the wording fix at scripts/plan_base_ci_gate.sh:299 matches .github/workflows/plan.yml:4087 and tests/test_plan_base_ci_gate.py:202. The text at changelog.d/stuck-backlog-phase2-red-base-hold.md:21 is not reported as a defect because it follows the slice-supersede convention (agents.d/stuck-backlog-phase2b-poller-red-base-gate.md:2, agents.d/9421-plan-red-base-integration-branch.md:4). The copilot-pull-request-reviewer check failed with 422 custom_instructions_too_large, which no repository edit can fix. lint and review / codex-agent were incomplete (timeout), so green required checks on head 3ef17b7 are not confirmed.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "c4e8793e533990edf777269785b00381cc361aba6e62b0522690bfd72d2eb6e0",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 9442,
+    "run_id": "46648347175",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46648347175",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261201151917_25d6b6f0bd",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 9442,
+    "run_id": "46648347175"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-01T15:19:17Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
