@@ -1,0 +1,19 @@
+{
+  "discovered_at": "2026-12-01T02:37:38Z",
+  "issue_number": 10168,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 003 as out-of-scope; anchor=scripts/orchestrate_poll_process.sh:1; cited_path=AGENTS.md; files_touched=agents.d/10168-stall-retrigger-review-skip-log.md, changelog.d/10168-stall-retrigger-review-skip-log.md, scripts/alert_self_fix_break_glass.sh, scripts/orchestrate_poll_process.sh, tests/test_alert_self_fix_break_glass.py, tests/test_stall_retrigger_review_skip_log.py.",
+  "phase": "review_autofix",
+  "pr_number": 10436,
+  "record_id": "lesson_20261201023738_b9c5254eb9",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "AGENTS.md",
+    "scripts/orchestrate_poll_process.sh",
+    "agents.d/10168-stall-retrigger-review-skip-log.md",
+    "changelog.d/10168-stall-retrigger-review-skip-log.md",
+    "scripts/alert_self_fix_break_glass.sh",
+    "tests/test_alert_self_fix_break_glass.py",
+    "tests/test_stall_retrigger_review_skip_log.py"
+  ]
+}
