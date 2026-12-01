@@ -96,6 +96,9 @@ GATE_WORKFLOW = "test-and-mark-stable.yml"
 # Rows of the planning figures a job-duration issue carries (#10433).
 SLOWEST_STEPS_ROWS = 5
 HEADROOM_ROWS = 12
+# Rows of HEADROOM_ROWS kept for jobs that did not finish green, so a leg
+# cancelled at its timeout is not cut by the cap in a run with many green jobs.
+NON_GREEN_HEADROOM_ROWS = 4
 
 
 def marker(kind: str, subject: str) -> str:
@@ -304,7 +307,15 @@ def _headroom_rows(jobs: list[Any], timeouts: dict[str, int], reported_name: str
 			row["conclusion"] = str(job.get("conclusion") or "unknown")
 		rows.append(row)
 	rows.sort(key=lambda row: ("conclusion" in row, -row["headroom"], row["job"]))
-	return rows[:limit]
+	green = [row for row in rows if "conclusion" not in row]
+	not_green = [row for row in rows if "conclusion" in row]
+	# Cutting the sorted list would drop every non-green row once HEADROOM_ROWS
+	# green jobs exist (the normal ci.yml case). Keep up to NON_GREEN_HEADROOM_ROWS
+	# of them (more when green rows leave room), preferring the least headroom
+	# (a leg cancelled at its timeout), still listed after every green row.
+	keep = min(len(not_green), limit, max(limit - len(green), NON_GREEN_HEADROOM_ROWS))
+	kept_ids = {id(row) for row in sorted(not_green, key=lambda row: (row["headroom"], row["job"]))[:keep]}
+	return green[:limit - keep] + [row for row in not_green if id(row) in kept_ids]
 
 
 def _attach_planning_figures(findings: list[dict[str, Any]], jobs: list[Any], timeouts: dict[str, int]) -> None:
@@ -355,9 +366,11 @@ def _planning_figures_text(finding: dict[str, Any], figures_run: str) -> str:
 		]
 		parts.append("\n".join(lines))
 		if any(row.get("conclusion") for row in headroom):
+			# Name the green-first order only when a green row is listed.
+			order_note = "it is listed after the jobs that finished green." if any(not row.get("conclusion") for row in headroom) else "no listed job finished with `success`."
 			parts.append(
 				"A job that did not finish with `success` may have stopped early, so its headroom is not reliable; "
-				"it is listed after the jobs that finished green."
+				+ order_note
 			)
 		parts.append(
 			"The steps you move must fit inside the target job's headroom with a margin; "

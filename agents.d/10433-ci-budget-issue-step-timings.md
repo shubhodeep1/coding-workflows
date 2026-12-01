@@ -10,7 +10,10 @@
   conclusion is `success` first; any other job is labelled `(conclusion: <c>)`
   and listed after them with a note, because a failed or cancelled leg may have
   stopped early and show false headroom, while one cancelled at its timeout
-  shows no room. Gate findings get the figures only when the gate
+  shows no room. The 12-row cap keeps up to `NON_GREEN_HEADROOM_ROWS` (4) of
+  those rows (least headroom first) even when 12 or more jobs finished green,
+  and the note names the green-first order only when a green row is listed.
+  Gate findings get the figures only when the gate
   jobs list carries `steps`; otherwise the gate issue text is unchanged. Cells go through `_md_table_cell`
   (line breaks, `|`, backticks, brackets, `&<>` and `@` escaped; 120-char cap).
   No extra API read; any error prints a `::notice::` and leaves the issue text

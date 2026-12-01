@@ -592,6 +592,27 @@ def test_job_duration_body_headroom_table_sorted_and_filtered() -> None:
 	assert cbw._headroom_rows([many[-1]], timeouts, "tests-a")[0]["headroom"] == 0
 
 
+def test_headroom_cap_keeps_non_green_rows_when_many_jobs_are_green() -> None:
+	# A real ci.yml run has more than HEADROOM_ROWS green jobs; the leg cancelled
+	# at its timeout (the #10420 case) must still be listed, after the green rows.
+	timeouts = {"tests-a": 20, "orchestrate-poll": 30}
+	green = [_job_with_steps(f"orchestrate-poll ({i})", _serial_steps([("Run", i + 1)])) for i in range(15)]
+	timed_out = _job_with_steps("orchestrate-poll (99)", _serial_steps([("Run", 30)]), conclusion="cancelled")
+	early = [_job_with_steps(f"orchestrate-poll ({50 + i})", _serial_steps([("Run", 1)]), conclusion="failure") for i in range(6)]
+	rows = cbw._headroom_rows([*green, timed_out, *early], timeouts, "tests-a")
+	assert len(rows) == cbw.HEADROOM_ROWS
+	assert ["conclusion" in r for r in rows] == [False] * (cbw.HEADROOM_ROWS - cbw.NON_GREEN_HEADROOM_ROWS) + [True] * cbw.NON_GREEN_HEADROOM_ROWS
+	assert {"job": "orchestrate-poll (99)", "seconds": 1800, "limit": 1800, "headroom": 0, "conclusion": "cancelled"} in rows
+	# One non-green row takes one slot; the rest stay green, most headroom first.
+	rows = cbw._headroom_rows([*green, timed_out], timeouts, "tests-a")
+	assert len(rows) == cbw.HEADROOM_ROWS and rows[-1]["job"] == "orchestrate-poll (99)"
+	assert [r["headroom"] for r in rows[:-1]] == sorted((r["headroom"] for r in rows[:-1]), reverse=True)
+	# Only non-green rows listed: the note does not mention green jobs.
+	finding = {"kind": "job_duration", "subject": "tests-a", "value": 1176, "limit": 1200, "job": "tests-a", "headroom": cbw._headroom_rows([timed_out], timeouts, "tests-a")}
+	body = cbw.issue_body(finding, "u")
+	assert "no listed job finished with `success`." in body and "listed after the jobs that finished green" not in body
+
+
 def test_job_duration_body_marker_and_title_unchanged() -> None:
 	reported = _job_with_steps("tests-a", _serial_steps([("Run tests", 19.6)]))
 	other = _job_with_steps("static", _serial_steps([("Lint", 5)]))
