@@ -3518,6 +3518,9 @@ jobs:
           RED_BASE_APPROVAL_HOLD_ENABLED: ${{ vars.RED_BASE_APPROVAL_HOLD_ENABLED || 'true' }}
           RED_BASE_HOLD_WORKFLOWS: ${{ vars.RED_BASE_HOLD_WORKFLOWS || '.github/workflows/ci.yml' }}
           PLAN_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          # Red-base hold tracks the refctx-resolved base (integration branch for
+          # orchestrator-managed issues), default branch otherwise (Refs #9421, #10445).
+          PLAN_RED_BASE_BRANCH: ${{ steps.refctx.outputs.ref || github.event.repository.default_branch }}
           # Read as ${PLAN_STEP_REPO} so the run: body carries no expression
           # (tests/test_workflow_file_size_limit.py expression guard).
           PLAN_STEP_REPO: ${{ github.repository }}
@@ -4047,7 +4050,8 @@ jobs:
                 fi
               fi
               # Red-base approval hold (Phase 2 of the stuck-backlog plan, Refs #9421).
-              # While the default branch's newest decisive push CI run failed and a
+              # While the tracked base branch's (refctx integration branch, else default
+              # branch; Refs #10445) newest decisive push CI run failed and a
               # trusted open ai:workflow-heal issue tracks it, a PR started now would
               # inherit the red base, so the approval is held and the awaiting-approval
               # path runs. Every read fails open; a missing, symlinked or unsourceable
@@ -4059,17 +4063,30 @@ jobs:
                 && [ -f scripts/plan_base_ci_gate.sh ] && [ ! -L scripts/plan_base_ci_gate.sh ] \
                 && { source scripts/plan_base_ci_gate.sh >/dev/null 2>&1; } \
                 && type red_base_approval_hold_check >/dev/null 2>&1; then
+                red_base_hold_branch="${PLAN_RED_BASE_BRANCH:-${PLAN_DEFAULT_BRANCH:-}}"
                 red_base_labels_json="$(printf '%s' "${CURRENT_ISSUE_JSON}" | jq -c '[.labels[]?.name // empty]' 2>/dev/null)" || red_base_labels_json="[]"
                 [ -n "${red_base_labels_json}" ] || red_base_labels_json="[]"
-                if red_base_approval_hold_check "${PLAN_STEP_REPO}" "${PLAN_DEFAULT_BRANCH:-}" "${ISSUE_NUMBER}" "${red_base_labels_json}" "${heal_cf_route:-false}"; then
+                red_base_hold_held="false"
+                if red_base_approval_hold_check "${PLAN_STEP_REPO}" "${red_base_hold_branch}" "${ISSUE_NUMBER}" "${red_base_labels_json}" "${heal_cf_route:-false}"; then
+                  red_base_hold_held="true"
+                elif [ "${RED_BASE_HOLD_REASON:-}" = "input_invalid" ] && [ -n "${PLAN_DEFAULT_BRANCH:-}" ] \
+                  && [ "${red_base_hold_branch}" != "${PLAN_DEFAULT_BRANCH}" ]; then
+                  # An invalid refctx ref falls back to the default branch (#10445); the
+                  # helper's anchored check stays the only validation.
+                  red_base_hold_branch="${PLAN_DEFAULT_BRANCH}"
+                  if red_base_approval_hold_check "${PLAN_STEP_REPO}" "${red_base_hold_branch}" "${ISSUE_NUMBER}" "${red_base_labels_json}" "${heal_cf_route:-false}"; then
+                    red_base_hold_held="true"
+                  fi
+                fi
+                if [ "${red_base_hold_held}" = "true" ]; then
                   echo "AI_PHASE_GATE_V1 phase=plan gate=auto_approve reason=base_ci_red outcome=defer issue=${ISSUE_NUMBER}"
                   echo "auto_approve_hold_reason=base_ci_red" >> "$GITHUB_OUTPUT"
                   {
                     echo "### Automatic plan approval held (base CI red)"
                     echo ""
-                    echo "The newest \`${RED_BASE_HOLD_WORKFLOW:-none}\` push run on \`${PLAN_DEFAULT_BRANCH:-}\` failed (run \`${RED_BASE_HOLD_RUN_ID:-none}\`) and workflow-heal issue #${RED_BASE_HOLD_HEAL:-none} tracks it, so no automatic \`/approved\` was posted. Stall recovery may approve it later without re-checking base CI (that check is not in this phase); a maintainer can reply \`/approved\` to start now."
+                    echo "The newest \`${RED_BASE_HOLD_WORKFLOW:-none}\` push run on \`${red_base_hold_branch}\` failed (run \`${RED_BASE_HOLD_RUN_ID:-none}\`) and workflow-heal issue #${RED_BASE_HOLD_HEAL:-none} tracks it, so no automatic \`/approved\` was posted. Stall recovery re-checks base CI through \`_plan_red_base_gate\` (#9766) before it approves; a maintainer can reply \`/approved\` to start now."
                   } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
-                  red_base_approval_hold_comment "${PLAN_STEP_REPO}" "${ISSUE_NUMBER}" "${PLAN_DEFAULT_BRANCH:-}" || true
+                  red_base_approval_hold_comment "${PLAN_STEP_REPO}" "${ISSUE_NUMBER}" "${red_base_hold_branch}" || true
                   exit 0
                 fi
               fi
