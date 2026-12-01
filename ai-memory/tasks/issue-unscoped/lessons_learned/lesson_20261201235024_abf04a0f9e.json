@@ -1,0 +1,24 @@
+{
+  "discovered_at": "2026-12-01T23:50:24Z",
+  "issue_number": null,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 001 as out-of-scope; anchor=(external check-runs on head 50b4cf8d9a; no repo file):n/a; cited_path=external check-runs `review / codex-agent` (run 46739439510) and `copilot-pull-request-reviewer` (run 46739456655); neither is a repository file; files_touched=tests/test_plan_base_ci_gate.py (last run diff), scripts/orchestrate_poll_process.sh, scripts/persist_budget.py, scripts/plan_base_ci_gate.sh, scripts/unblock_judge.sh, scripts/verify_integration_fingerprints.py, scripts/workflow_failure_heal.py, extracted/poller_stall.sh, .github/workflows/*.yml (listed in PR metadata), workflow-templates/ai-*.yml (listed in PR metadata).",
+  "phase": "review_autofix",
+  "pr_number": 9442,
+  "record_id": "lesson_20261201235024_abf04a0f9e",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "external check-runs `review / codex-agent` (run 46739439510) and `copilot-pull-request-reviewer` (run 46739456655); neither is a repository file",
+    "(external check-runs on head 50b4cf8d9a; no repo file)",
+    "tests/test_plan_base_ci_gate.py (last run diff)",
+    "scripts/orchestrate_poll_process.sh",
+    "scripts/persist_budget.py",
+    "scripts/plan_base_ci_gate.sh",
+    "scripts/unblock_judge.sh",
+    "scripts/verify_integration_fingerprints.py",
+    "scripts/workflow_failure_heal.py",
+    "extracted/poller_stall.sh",
+    ".github/workflows/*.yml (listed in PR metadata)",
+    "workflow-templates/ai-*.yml (listed in PR metadata)"
+  ]
+}
