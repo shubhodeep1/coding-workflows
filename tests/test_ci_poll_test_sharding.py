@@ -4195,6 +4195,8 @@ class MovedPollGroupOne8805StepsContractTest(unittest.TestCase):
 		# #10443 moved the plumbing step on to group 0; the two steps must
 		# still run on different legs.
 		self.assertEqual(GROUP_PINNED_STEPS.get(POLL_GROUP_ONE_8805_KEPT_STEP_NAME), 0)
+		# A missing pin (None) would make the comparison below pass vacuously.
+		self.assertIsNotNone(GROUP_PINNED_STEPS.get(POLL_GROUP_ONE_8805_STEP_NAME))
 		self.assertNotEqual(
 			GROUP_PINNED_STEPS.get(POLL_GROUP_ONE_8805_KEPT_STEP_NAME),
 			GROUP_PINNED_STEPS.get(POLL_GROUP_ONE_8805_STEP_NAME),
