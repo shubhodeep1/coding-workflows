@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_review_autofix_sweep_zombie_reaper.py:167-184, 230-236 | severity=high | confidence=3\n  flagged_by: [anthropic_claude-sonnet-5_5]\n  PROBLEM: full_env in run_sweep() does not set GH_RATE_LIMIT_BREAKER_FILE, so with real_gh_helpers=True the test_409_leads_to_force_cancel_with_real_gh_helpers test reads the shared /tmp/.gh_rate_limit_circuit_breaker and the `--optional` cancel POSTs can be skipped (return 75), leaving posts.log empty.\n  WHY: Both final-CI runs (46718810657, 46739578047) fail deterministically in system-python shard 13 of 32 with `AssertionError: [] != ['cancel 334', 'force-cancel 334']`, which fails the `lint` aggregate and blocks the final-CI gate. The reviewer rated it MAJOR, mapped here to high. Fix: add `\"GH_RATE_LIMIT_BREAKER_FILE\": str(self.tmp / \"gh_rate_limit_breaker\")` to full_env.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tests/test_review_autofix_sweep_zombie_reaper.py:167-184, 230-236 | severity=MAJOR | confidence=3\n  PROBLEM: full_env sets HOME, TMPDIR and RUNNER_TEMP but not GH_RATE_LIMIT_BREAKER_FILE. With real_gh_helpers=True, scripts/gh_helpers.sh line 2258 falls back to the shared /tmp/.gh_rate_limit_circuit_breaker, and gh_api_retry --optional (scripts/review_autofix_sweep_reaper.sh lines 162 and 174; gh_helpers.sh lines 2975-2979, 2936-2940) skips the POSTs if a breaker line is present.\n  WHY: Both final-CI runs fail in system-python shard 13 of 32 with `AssertionError: [] != ['cancel 334', 'force-cancel 334']`, which blocks the final-CI gate. The reviewer could not confirm which earlier test writes the breaker line.\n- HARDENING_SUGGESTION: tests/test_review_autofix_stage_codex_logs.py:152-160 (test_allowlist_matches_resolver_report_default_basename)\n  PROBLEM: The test only checks that three source strings exist. It does not check that the `Resolver provenance:` lines are emitted before the terminal `::error::` line.\n  WHY: Optional fix: assert that the `\"Resolver provenance: \"*) printf` index is lower than the index of the provenance-failure `::error::` string (about 3 lines). HARDENING_RISK_SCORE: 1\n- TASK COMPLETENESS / INTENT GAPS: none reported. The two deliverables were already in the base, and the issue defers the resolver behavior changes.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===",
+  "fingerprint": "c4ed3714555b336bce6a745a0e2644fb670f00ef491d7b51c48f573f15719c4a",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10493,
+    "run_id": "46738500418",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "github-actions[bot]",
+    "run_attempt": 1,
+    "run_id": "46738500418",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261201225455_d3eac92f99",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10493,
+    "run_id": "46738500418"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-01T22:54:55Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
