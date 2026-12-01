@@ -2179,3 +2179,10 @@ def test_ci_workflow_passes_the_budget_timeout_switch() -> None:
 	job = text[text.index("\n  final-ci-failed:\n"):]
 	assert "CI_BUDGET_TIMEOUT_RERUN_ENABLED: ${{ vars.CI_BUDGET_TIMEOUT_RERUN_ENABLED || 'true' }}" in job
 	assert "      issues: write\n" in job
+
+
+def test_budget_timeout_unrecognised_switch_warns_without_the_value(fake_gh) -> None:
+	result, _ = _infra_failed(fake_gh, _budget_fixtures(), {**INFRA_ENV, "CI_BUDGET_TIMEOUT_RERUN_ENABLED": "maybe"})
+	assert "::warning::CI_BUDGET_TIMEOUT_RERUN_ENABLED has an unrecognised value" in result.stderr, result.stderr
+	assert "maybe" not in result.stdout + result.stderr
+	assert "outcome=redispatched" in result.stdout

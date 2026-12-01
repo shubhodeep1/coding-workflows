@@ -10,12 +10,12 @@ The CI budget watch opens an `ai:ci-budget` issue when a job runs close to its `
 - the head and base copies of `ci.yml` agree on that job's limit;
 - for each such job's base name, an open `ai:ci-budget` issue opened by a bot or a repository member carries `<!-- ai:ci-budget:v1 kind=job_duration subject=<job> -->`.
 
-`scripts/review_final_ci_failed.sh` treats that verdict like the existing infra verdicts: it logs `outcome=infra_rerun_deferred reason=budget_timeout`, posts no marker and dispatches no review. On its next tick, the review sweep's "Re-run cancelled CI failed jobs once" step re-runs the failed jobs once (`CI_CANCELLED_RERUN ... reason=budget_timeout final_ci=true`, under the same once-per-head cap). If attempt 2 times out again, the PR is handed back as before. The stale-workflow verdict (#10093) still takes precedence. A failed issues read, a missing marker, a failed step or any other red job keeps today's hand-back.
+`scripts/review_final_ci_failed.sh` treats that verdict like the existing infra verdicts: it logs `outcome=infra_rerun_deferred reason=budget_timeout`, posts no marker and dispatches no review. On its next tick, the review sweep's "Re-run cancelled CI failed jobs once" step re-runs the failed jobs once (`CI_CANCELLED_RERUN ... reason=budget_timeout final_ci=true`, under the same once-per-head cap). The deferral posts no marker, so if the budget issue is closed or the base limit changes before the sweep's tick, the sweep still re-runs the run once on the strength of the deferral notice on the `final-ci-failed` job, rather than leaving the PR with neither a re-run nor a hand-back. If attempt 2 times out again, the PR is handed back as before. The stale-workflow verdict (#10093) still takes precedence. A failed issues read, a missing marker, a failed step or any other red job keeps today's hand-back.
 
 | The numbers that matter | Value |
 | --- | --- |
 | Extra API calls per qualifying failed run (in the run) | 1 open-issues read (the 2 contents reads are the stale check's) |
-| Extra API calls in the sweep | at most 1 open-issues read per tick, plus 2 contents reads per fully matched candidate, within the 5 classifications per tick |
+| Extra API calls in the sweep | at most 1 open-issues read per tick, plus 2 contents reads per fully matched candidate, plus 1 annotations read of the `final-ci-failed` job when a final-CI candidate's own check fails, within the 5 classifications per tick |
 | Re-runs per head | at most 1 (existing cap) |
 | New repo variables | `CI_BUDGET_TIMEOUT_RERUN_ENABLED` (default `true`) |
 | New jobs or workflows | none; a qualifying run no longer queues a second full final suite |

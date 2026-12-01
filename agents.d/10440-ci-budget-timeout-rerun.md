@@ -10,6 +10,7 @@
   - It reads the snapshot's optional `base_ref` and passes `stale_workflow_check=False`, so it never runs the stale class itself.
   - It memoises the issues read per tick (`budget_issue_cache`).
   - It reads the contents pair only after every job matched an issue.
+  - The in-run deferral posts no marker. When the sweep's own check of a final-CI run answers `genuine` (the issue was closed, the base limits changed or a read failed since), `classify_runner_shutdown(..., budget_deferral_pr=<pr>)` reads the `final-ci-failed` job's annotations once (`budget_deferral_noticed`) and returns `budget_timeout` when its `::notice::` matches `BUDGET_DEFERRAL_NOTICE` for that PR, so a deferred head is always re-run once (log `issues=none`). Keep the notice text in `scripts/review_final_ci_failed.sh` in sync.
 - `classify_runner_shutdown` defaults `budget_timeout_enabled` to `False`, so other callers (`scripts/check_failure_triage.sh`) are unchanged.
 - `scripts/review_final_ci_failed.sh` passes the head and base whenever its budget deferral is possible: infra deferral on, a valid base ref, and `CI_BUDGET_TIMEOUT_RERUN_ENABLED` on. Otherwise it runs the classifier with that switch `false`. It handles the verdict like an infra verdict: `outcome=infra_rerun_deferred reason=budget_timeout`, no marker, no review dispatch.
 - No lease-specific hold is added, matching the existing infra verdicts.

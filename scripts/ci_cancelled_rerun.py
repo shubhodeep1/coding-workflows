@@ -71,7 +71,11 @@ issues GET (memoised per tick in the sweep) and the two contents GETs above
 contents read, or a missing marker, keeps today's `genuine`.
 CI_BUDGET_TIMEOUT_RERUN_ENABLED=false turns that class off. The sweep reads
 the snapshot's optional `base_ref`; without a valid one the class is off for
-that PR. Logs `CI_BUDGET_TIMEOUT_RERUN verdict=budget_timeout run=<id>
+that PR. The in-run deferral posts no marker, so when the sweep's own check
+answers `genuine` for a final-CI run (the issue closed, the base limits
+changed or a read failed since), the `final-ci-failed` job's deferral notice
+(one more annotations GET) still re-runs it (`issues=none`); without the
+notice the run was handed back in-run. Logs `CI_BUDGET_TIMEOUT_RERUN verdict=budget_timeout run=<id>
 jobs=<names> issues=<numbers> source=classify_run|sweep [action=...]`.
 Annotation, issue body and workflow file text are never logged.
 """
@@ -201,6 +205,14 @@ CI_BUDGET_LABEL = "ai:ci-budget"
 CI_BUDGET_JOB_SUBJECT_PATTERN = re.compile(r"[A-Za-z0-9_.-]+\Z")
 CI_BUDGET_JOB_MARKER = re.compile(r"<!-- ai:ci-budget:v1 kind=job_duration subject=([A-Za-z0-9_.-]+) -->")
 TRUSTED_BUDGET_ASSOCIATIONS = ("OWNER", "MEMBER", "COLLABORATOR")
+# The in-run deferral (scripts/review_final_ci_failed.sh) posts no marker; its
+# `::notice::` on the `final-ci-failed` job is the durable record the sweep
+# honours when the budget issue or the base limits changed since (keep the
+# text in sync with that script).
+FINAL_CI_FAILED_JOB_NAME = "final-ci-failed"
+BUDGET_DEFERRAL_NOTICE = ("The final CI run for PR #{number} failed only because jobs covered by an open "
+	"ai:ci-budget issue hit their time limit; the review sweep re-runs its failed jobs once instead of "
+	"sending the PR back to review.")
 MAX_FAILED_JOBS_CLASSIFIED = 10
 MAX_FAILURE_CLASSIFICATIONS_PER_TICK = 5
 # Job conclusions that are not, by themselves, evidence of a real failure.
@@ -692,6 +704,31 @@ def budget_timeout_verdict(repo: str, head_sha: str, base_ref: str, timeout_jobs
 	return BUDGET_TIMEOUT_VERDICT
 
 
+def budget_deferral_noticed(repo: str, check_run_id: int, pr_number: int) -> bool:
+	"""True when the `final-ci-failed` check run carries the budget deferral notice.
+
+	One annotations GET (issue #10440 review). Read and shape errors raise
+	ValueError like failure_annotations. Annotation text is never logged.
+	"""
+	result = subprocess.run(
+		["gh", "api", "-X", "GET", f"repos/{repo}/check-runs/{check_run_id}/annotations",
+			"-f", "per_page=100"],
+		capture_output=True, text=True, timeout=30, check=False,
+	)
+	if result.returncode != 0:
+		raise ValueError("annotations_unreadable")
+	try:
+		payload = json.loads(result.stdout)
+	except ValueError as exc:
+		raise ValueError("annotations_unreadable") from exc
+	if not isinstance(payload, list) or len(payload) >= 100 or any(
+			not isinstance(item, dict) or not isinstance(item.get("message"), str)
+			or not isinstance(item.get("annotation_level"), str) for item in payload):
+		raise ValueError("annotations_unreadable")
+	expected = BUDGET_DEFERRAL_NOTICE.format(number=pr_number)
+	return any(item["annotation_level"] == "notice" and item["message"].strip() == expected for item in payload)
+
+
 def budget_timeout_log_line(run_id: int, details: dict, source: str, action: str = "") -> str:
 	# Only validated base names and integers are printed (no issue text).
 	jobs = [name for name in details.get("budget_jobs", []) if isinstance(name, str)
@@ -708,7 +745,7 @@ def classify_runner_shutdown(repo: str, run_id: int, action_resolution_enabled: 
 		ignore_job_names: tuple[str, ...] = (), stale_workflow_head: str = "",
 		stale_workflow_base: str = "", *, stale_workflow_check: bool = True,
 		budget_timeout_enabled: bool = False, budget_issue_cache: dict | None = None,
-		details: dict | None = None) -> str:
+		details: dict | None = None, budget_deferral_pr: int = 0) -> str:
 	"""Return "shutdown", "action_resolution", "checkout_fetch", "abandoned",
 	"stale_workflow_timeout", "genuine", or "unverified".
 
@@ -748,6 +785,12 @@ def classify_runner_shutdown(repo: str, run_id: int, action_resolution_enabled: 
 	contents read in that class, or a missing marker, returns "genuine"
 	(today's result). ``details`` receives `budget_jobs` (base names) and
 	`budget_issues` (numbers) on "budget_timeout".
+	budget_deferral_pr (the sweep, final-CI runs only): when that class
+	answers "genuine" (the issue was closed, the base limits changed or a
+	read failed since), the `final-ci-failed` job's budget deferral notice
+	for that PR still gives "budget_timeout" (one annotations GET), so a
+	deferred run is never left without a re-run or a hand-back.
+	`budget_issues` is then empty.
 	"""
 	stale_enabled = bool(stale_workflow_head) and bool(stale_workflow_base) and stale_workflow_check
 	budget_mode = budget_timeout_enabled and bool(stale_workflow_head) and bool(stale_workflow_base)
@@ -851,8 +894,21 @@ def classify_runner_shutdown(repo: str, run_id: int, action_resolution_enabled: 
 					repo, stale_workflow_head, stale_workflow_base, timeout_jobs)
 				if stale_verdict == STALE_WORKFLOW_VERDICT or not budget_mode:
 					return stale_verdict
-			return budget_timeout_verdict(repo, stale_workflow_head, stale_workflow_base, timeout_jobs,
+			budget_verdict = budget_timeout_verdict(repo, stale_workflow_head, stale_workflow_base, timeout_jobs,
 				limits_agree, budget_issue_cache, details)
+			if budget_verdict == "genuine" and budget_mode and positive_number(budget_deferral_pr):
+				# The in-run classifier deferred this run with no marker: honour
+				# that decision rather than strand the head (issue #10440 review).
+				deferral_jobs = [job for job in jobs if job["name"] == FINAL_CI_FAILED_JOB_NAME
+					and job["conclusion"] == "success"]
+				if len(deferral_jobs) == 1 and budget_deferral_noticed(repo,
+						int(CHECK_RUN_URL_PATTERN.search(deferral_jobs[0]["check_run_url"])[1]), budget_deferral_pr):
+					if details is not None:
+						subjects = [job["name"].split(" (", 1)[0] for job in timeout_jobs]
+						details["budget_jobs"] = list(dict.fromkeys(subjects))
+						details["budget_issues"] = []
+					return BUDGET_TIMEOUT_VERDICT
+			return budget_verdict
 		if checkout_fetch_ids:
 			return "checkout_fetch"
 		return "action_resolution" if action_resolution_ids == shutdown_ids else "shutdown"
@@ -1076,7 +1132,8 @@ def process(prs: list, repo: str, enabled: bool, dry_run: bool, head_filter: str
 					and not base_ref.startswith("-"):
 				budget_kwargs = {"stale_workflow_head": sha, "stale_workflow_base": base_ref,
 					"stale_workflow_check": False, "budget_timeout_enabled": True,
-					"budget_issue_cache": budget_issue_cache, "details": budget_details}
+					"budget_issue_cache": budget_issue_cache, "details": budget_details,
+					"budget_deferral_pr": number if final_ci else 0}
 			verdict = classify_runner_shutdown(repo, run_id, action_resolution_enabled=action_resolution_enabled,
 				checkout_fetch_enabled=checkout_fetch_enabled, abandoned_job_enabled=abandoned_job_enabled,
 				**budget_kwargs)

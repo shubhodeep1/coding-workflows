@@ -183,6 +183,12 @@ review_final_ci_failed_infra_verdict()
 	# Budget-timeout deferral (issue #10440): an infra verdict, so it needs
 	# the infra deferral on, plus its own switch and a usable base ref.
 	final_ci_budget_switch="$(printf '%s' "${CI_BUDGET_TIMEOUT_RERUN_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')"
+	case "${final_ci_budget_switch}" in
+		''|true|false) ;;
+		*)
+			echo "::warning::CI_BUDGET_TIMEOUT_RERUN_ENABLED has an unrecognised value; budget-timeout failures are handed back to review. Use true or false." >&2
+			;;
+	esac
 	if [ "${final_ci_infra_ok}" = "true" ] && [[ "${final_ci_stale_base}" =~ ^[A-Za-z0-9._/-]+$ ]] \
 		&& [[ "${final_ci_stale_base}" != *..* ]] && [[ "${final_ci_stale_base}" != -* ]] \
 		&& { [ -z "${final_ci_budget_switch}" ] || [ "${final_ci_budget_switch}" = "true" ]; }; then
@@ -338,6 +344,8 @@ review_final_ci_failed_main()
 		final_ci_infra_reason=""
 	fi
 	if [ "${final_ci_infra_reason}" = "budget_timeout" ]; then
+		# This notice is the deferral's durable record: the sweep matches its
+		# exact text on this job (BUDGET_DEFERRAL_NOTICE in ci_cancelled_rerun.py).
 		echo "::notice::The final CI run for PR #${PR_NUMBER} failed only because jobs covered by an open ai:ci-budget issue hit their time limit; the review sweep re-runs its failed jobs once instead of sending the PR back to review."
 		review_final_ci_failed_log infra_rerun_deferred "reason=budget_timeout"
 		return 0

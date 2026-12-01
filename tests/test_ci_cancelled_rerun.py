@@ -1932,3 +1932,58 @@ def test_workflows_forward_the_budget_timeout_flag():
 	line = "CI_BUDGET_TIMEOUT_RERUN_ENABLED: ${{ vars.CI_BUDGET_TIMEOUT_RERUN_ENABLED || 'true' }}"
 	for path in (".github/workflows/review_autofix_sweep.yml", ".github/workflows/ci.yml"):
 		assert line in (ROOT / path).read_text(encoding="utf-8")
+
+
+# The in-run deferral posts no marker: when the sweep's own check flips
+# (issue closed, base limits changed, a read failed), the `final-ci-failed`
+# job's deferral notice still re-runs the run once (issue #10440 review).
+
+def budget_deferral_gh(notice_pr=10404, level="notice", **kwargs):
+	jobs = budget_jobs() + [job("final-ci-failed", 6, "success")]
+	annotations = {**budget_annotations(),
+		6: [annotation(HELPER.BUDGET_DEFERRAL_NOTICE.format(number=notice_pr), level)]}
+	return BudgetGh(jobs=jobs, annotations=annotations, **kwargs)
+
+
+@pytest.mark.parametrize("kwargs", [
+	{"issues": []}, {"issues": ValueError("unreadable")},
+	{"files": {SHA: (BUDGET_BLOB, BUDGET_CI),
+		"main": (BUDGET_OTHER_BLOB, BUDGET_CI.replace("timeout-minutes: 20", "timeout-minutes: 30"))}},
+])
+def test_budget_deferral_notice_reruns_when_the_sweep_check_flips(kwargs):
+	lines, gh = run_budget_sweep([pr(number=10404, base_ref="main")],
+		[final_run(number=10404, run_id=BUDGET_RUN_ID)], gh=budget_deferral_gh(**kwargs))
+	assert lines == [
+		f"CI_CANCELLED_RERUN pr=10404 head={SHA} run={BUDGET_RUN_ID} action=rerun reason=budget_timeout final_ci=true",
+		f"CI_BUDGET_TIMEOUT_RERUN verdict=budget_timeout run={BUDGET_RUN_ID} jobs=tests-system-python issues=none "
+		"source=sweep action=rerun",
+	]
+	assert gh.count("/rerun-failed-jobs") == 1
+	assert gh.count("/check-runs/1006/") == 1
+
+
+@pytest.mark.parametrize("notice_pr,level", [(999, "notice"), (10404, "warning")])
+def test_budget_deferral_notice_for_another_pr_or_level_is_ignored(notice_pr, level):
+	lines, gh = run_budget_sweep([pr(number=10404, base_ref="main")],
+		[final_run(number=10404, run_id=BUDGET_RUN_ID)], gh=budget_deferral_gh(notice_pr, level, issues=[]))
+	assert lines == [f"CI_CANCELLED_RERUN pr=10404 head={SHA} run={BUDGET_RUN_ID} action=skip reason=other_conclusion final_ci=true"]
+	assert gh.count("/rerun-failed-jobs") == 0
+
+
+def test_budget_deferral_notice_is_not_read_when_the_sweep_check_passes():
+	_, gh = run_budget_sweep([pr(number=10404, base_ref="main")],
+		[final_run(number=10404, run_id=BUDGET_RUN_ID)], gh=budget_deferral_gh())
+	assert gh.count("/check-runs/1006/") == 0
+	assert gh.count("/rerun-failed-jobs") == 1
+
+
+def test_budget_deferral_notice_is_never_read_by_classify_run():
+	gh = budget_deferral_gh(issues=[])
+	verdict, gh, _ = classify_budget(gh)
+	assert verdict == "genuine"
+	assert gh.count("/check-runs/1006/") == 0
+
+
+def test_budget_deferral_notice_matches_the_final_ci_failed_script():
+	text = (ROOT / "scripts/review_final_ci_failed.sh").read_text(encoding="utf-8")
+	assert 'echo "::notice::' + HELPER.BUDGET_DEFERRAL_NOTICE.format(number="${PR_NUMBER}") + '"' in text
