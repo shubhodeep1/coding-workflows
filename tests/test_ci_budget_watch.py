@@ -572,9 +572,16 @@ def test_job_duration_body_headroom_table_sorted_and_filtered() -> None:
 		"| orchestrate-poll (0) | 16m00s | 30 min | 14m00s |",
 		"| static | 5m00s | 15 min | 10m00s |",
 		"| orchestrate-poll (1) | 28m00s | 30 min | 2m00s |",
+		# Failed or cancelled legs may have stopped early: labelled, after every green row.
+		"| orchestrate-poll (6) (conclusion: cancelled) | 2m00s | 30 min | 28m00s |",
+		"| orchestrate-poll (5) (conclusion: failure) | 3m00s | 30 min | 27m00s |",
 	]
-	for absent in ("orchestrate-poll (2)", "orchestrate-poll (3)", "orchestrate-poll (4)", "no-timeout-job", "orchestrate-poll (5)", "orchestrate-poll (6)"):
+	for absent in ("orchestrate-poll (2)", "orchestrate-poll (3)", "orchestrate-poll (4)", "no-timeout-job"):
 		assert absent not in body
+	assert "A job that did not finish with `success` may have stopped early, so its headroom is not reliable; it is listed after the jobs that finished green." in body
+	# A leg cancelled at its timeout stays visible with no headroom.
+	at_limit = _job_with_steps("orchestrate-poll (7)", _serial_steps([("Run", 30)]), conclusion="cancelled")
+	assert cbw._headroom_rows([at_limit], timeouts, "tests-a") == [{"job": "orchestrate-poll (7)", "seconds": 1800, "limit": 1800, "headroom": 0, "conclusion": "cancelled"}]
 	assert "The steps you move must fit inside the target job's headroom with a margin; these figures come from one run (https://github.com/o/r/actions/runs/9) and vary from run to run." in body
 	# Capped at HEADROOM_ROWS rows; a job over its limit shows 0 headroom.
 	many = [_job_with_steps(f"orchestrate-poll ({i})", _serial_steps([("Run", i + 1)])) for i in range(20)]

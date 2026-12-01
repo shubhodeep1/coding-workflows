@@ -60,8 +60,9 @@ closed-issue listing opens the issue as before.
 
 Planning figures (#10433): a job-duration issue also lists the slow job's
 SLOWEST_STEPS_ROWS slowest steps and the headroom (limit minus duration) of up
-to HEADROOM_ROWS other jobs of the same run that have a `timeout-minutes` and
-concluded `success`, measured like the check itself, taken from the jobs list already read (no
+to HEADROOM_ROWS other jobs of the same run that have a `timeout-minutes`
+(jobs that did not conclude `success` are labelled and listed after the green
+ones), measured like the check itself, taken from the jobs list already read (no
 extra API call). Names are escaped for markdown tables. Any error leaves the
 issue text as it was before.
 """
@@ -290,16 +291,19 @@ def _headroom_rows(jobs: list[Any], timeouts: dict[str, int], reported_name: str
 		minutes = timeouts.get(name) or timeouts.get(name.split(" (", 1)[0])
 		if not minutes:
 			continue
-		# Only a job that finished green was measured over its whole work: a
-		# failed or cancelled leg stopped early, so its short duration would
-		# show as large headroom and sort first as the best target (#10433).
-		if job.get("conclusion") != "success":
-			continue
 		took = _measured_seconds(job)
 		if took is None:
 			continue
-		rows.append({"job": name, "seconds": took, "limit": minutes * 60, "headroom": max(0, minutes * 60 - took)})
-	rows.sort(key=lambda row: (-row["headroom"], row["job"]))
+		row = {"job": name, "seconds": took, "limit": minutes * 60, "headroom": max(0, minutes * 60 - took)}
+		# Only a job that finished green was measured over its whole work: a
+		# failed or cancelled leg may have stopped early, so its short duration
+		# would show as large headroom. It is still listed (a job cancelled at
+		# its timeout shows no room), labelled and after every green row, so it
+		# never ranks first as the best target (#10433).
+		if job.get("conclusion") != "success":
+			row["conclusion"] = str(job.get("conclusion") or "unknown")
+		rows.append(row)
+	rows.sort(key=lambda row: ("conclusion" in row, -row["headroom"], row["job"]))
 	return rows[:limit]
 
 
@@ -343,12 +347,18 @@ def _planning_figures_text(finding: dict[str, Any], figures_run: str) -> str:
 		lines += [f"| {_md_table_cell(row['name'])} | {_fmt_duration(int(row['seconds']))} |" for row in steps]
 		parts.append("\n".join(lines))
 	if headroom:
-		lines = ["Headroom in this run (other jobs with a `timeout-minutes`, most headroom first):", "", "| Job | Duration | Limit | Headroom |", "| --- | --- | --- | --- |"]
+		lines = ["Headroom in this run (other jobs with a `timeout-minutes`, green jobs first, most headroom first):", "", "| Job | Duration | Limit | Headroom |", "| --- | --- | --- | --- |"]
 		lines += [
-			f"| {_md_table_cell(row['job'])} | {_fmt_duration(int(row['seconds']))} | {int(row['limit']) // 60} min | {_fmt_duration(int(row['headroom']))} |"
+			f"| {_md_table_cell(row['job'])}{' (conclusion: ' + _md_table_cell(row['conclusion']) + ')' if row.get('conclusion') else ''} | "
+			f"{_fmt_duration(int(row['seconds']))} | {int(row['limit']) // 60} min | {_fmt_duration(int(row['headroom']))} |"
 			for row in headroom
 		]
 		parts.append("\n".join(lines))
+		if any(row.get("conclusion") for row in headroom):
+			parts.append(
+				"A job that did not finish with `success` may have stopped early, so its headroom is not reliable; "
+				"it is listed after the jobs that finished green."
+			)
 		parts.append(
 			"The steps you move must fit inside the target job's headroom with a margin; "
 			f"these figures come from one run ({figures_run}) and vary from run to run."
