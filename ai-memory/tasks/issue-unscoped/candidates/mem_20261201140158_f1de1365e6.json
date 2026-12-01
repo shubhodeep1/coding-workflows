@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Keep the \"(shipped false)\" wording consistent with the new switch value.\n  expected_change_site: .github/workflows/review_autofix.yml line 173\n  confidence=[4]\n  flagged_by: [anthropic_claude-sonnet-5_5]\n  EVIDENCE: .github/workflows/review_autofix.yml line 173 still reads \"(shipped false)\", and no diff hunk edits that comment. SEVERITY: NIT.\n- requirement: A daily scheduled check confirms the first reviews show the `chatgpt/gpt-6.2-astra` slot `ok`, and opens a revert PR if the account refuses the model before any release carries it.\n  expected_change_site: Scheduled go-live validation and rollback automation (outside this PR's diff)\n  confidence=[4]\n  flagged_by: [anthropic_claude-sonnet-5_5, openai_gpt-6-luna]\n  EVIDENCE: The diff adds no scheduled check or revert-PR automation, and the PR description states \"No workflow, job or trigger changes\". Severity disagreement: anthropic_claude-sonnet-5_5 says NIT (confidence 2) and treats it as deliberately deferred. openai_gpt-6-luna says MAJOR (confidence 4). Highest severity is MAJOR.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n\nTASK_GAP entries:\n- Requirement: Keep the \"(shipped false)\" wording consistent with the new switch value.\n  Expected change site: `.github/workflows/review_autofix.yml` line 173\n  Evidence of absence: The comment still reads \"(shipped false)\", and this PR does not touch that file. No diff hunk edits it. It is comment-only. A follow-up should fix it.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n- Requirement: The PR description says a daily scheduled check confirms the first reviews show the `chatgpt/gpt-6.2-astra` slot `ok`, and opens a revert PR if the account refuses the model.\n  Expected change site: Outside this PR's diff.\n  Evidence of absence: No workflow or script for it appears in the diff. The PR text defers it on purpose. Adding it here would add a scheduled job that the PR rules out under \u00a726.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 2\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n\nTASK_GAP entries:\n- Requirement: \"A daily scheduled check the owner asked for confirms the first reviews here show the `chatgpt/gpt-6.2-astra` slot `ok`, and opens a revert PR if the account refuses the model before any release carries it.\"\n  Expected change site: Scheduled go-live validation and rollback automation.\n  Evidence of absence: The PR diff adds no scheduled check or revert-PR automation. It changes configuration, defaults, documentation, and tests. The PR description states that no workflow, job, or trigger changes are included. The plan's one-time check-in about seven days after go-live covers trial analysis, not this daily validation and rollback check.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "1694d616b20189e0475d69e2989118fc9a7d1bec8e5cc47d6a43d35cdfad8e03",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10456,
+    "run_id": "46635194955",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46635194955",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261201140158_f1de1365e6",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10456,
+    "run_id": "46635194955"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-01T14:01:58Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
