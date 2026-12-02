@@ -2498,7 +2498,9 @@ class MovedPromote8466StepsContractTest(unittest.TestCase):
 # on to tests-release-and-log-analysis, so both ran in that job until issue
 # #9450 moved the triage step on to orchestrate-poll group 0. Issue #10182
 # moved "Orchestrate lib unit tests" on to orchestrate-poll group 3, so both
-# steps run in the poll matrix again, in different groups.
+# steps ran in the poll matrix again, in different groups, until #10523 moved
+# the triage step out of the matrix to tests-heal-plan-and-validation; only
+# "Orchestrate lib unit tests" still runs in the poll matrix.
 PROMOTE_8771_SOURCE_JOB_ID = "tests-promote-stall-and-review"
 PROMOTE_8771_SETUP_STEP = "Install Python CI dependencies"
 MOVED_PROMOTE_8771_STEPS = {
@@ -2550,9 +2552,10 @@ class MovedPromote8771StepsContractTest(unittest.TestCase):
 				self.assertEqual([owner for owner, _step in self.owning_steps(name)], [job_id])
 
 	def test_each_step_has_no_matrix_guard(self) -> None:
-		# Since #9450 the triage step, and since #10182 the orchestrate lib
-		# step, run in the orchestrate-poll matrix; without its group guard
-		# such a step would run once per group.
+		# Since #10182 the orchestrate lib step runs in the orchestrate-poll
+		# matrix; without its group guard it would run once per group. Since
+		# #10523 the triage step runs in tests-heal-plan-and-validation, which
+		# has no matrix, so it must carry no group guard.
 		for name in MOVED_PROMOTE_8771_STEPS:
 			with self.subTest(step=name):
 				for _owner, step in self.owning_steps(name):
