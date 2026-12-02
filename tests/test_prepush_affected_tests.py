@@ -698,7 +698,9 @@ def test_stamp_candidate_paths_cover_the_sandbox_roots(tmp_path, monkeypatch):
 	assert paths[0] == gate.stamp_path(root.resolve(), head)
 	tail = paths[0].relative_to(tmp_path / "user")
 	assert tmp_path / "sandbox" / tail in paths
-	assert Path(f"/tmp/claude-{os.getuid()}") / tail in paths
+	# Production adds the /tmp/claude-<uid> root only where os.getuid exists.
+	if hasattr(os, "getuid"):
+		assert Path(f"/tmp/claude-{os.getuid()}") / tail in paths
 	assert Path("/tmp") / tail in paths
 	assert len({os.path.realpath(p) for p in paths}) == len(paths)
 
