@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- external check-run copilot-pull-request-reviewer:log tail | severity=low | confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5]\n  PROBLEM: The external Copilot reviewer check fails on its own size limit (422 `custom_instructions_too_large`, \"Prompt too big after adding system message\"), not on any code in this PR.\n  WHY: It is not a defect in the changed code and cannot be fixed from this diff. The reviewer rated it NIT, so low is the closest level.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- external check-run copilot-pull-request-reviewer:log tail (`Prompt too big after adding system message`) | severity=NIT | confidence=5\n  PROBLEM: The external Copilot reviewer check fails on its own size limit, not on any code in this PR.\n  WHY: It is not a defect in the changed code and cannot be fixed from this diff.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "1dc3429b2aa0505219a0fdf5c9920c4a0457f2092394fd33ba83a525857f7d7b",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10519,
+    "run_id": "46851891694",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46851891694",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261202102411_61262fb338",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10519,
+    "run_id": "46851891694"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-02T10:24:11Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
