@@ -1136,7 +1136,7 @@ def _red_state(*, head=RED_HEAD, check_runs=None, run=None, **extra):
 	return state
 
 
-def _red_poll(tmp: Path, gh_state: dict, *, head=RED_HEAD, env=None, project_state=None, fresh_calls=True):
+def _red_poll(tmp: Path, gh_state: dict, *, head=RED_HEAD, env=None, project_state=None, fresh_calls=True, prelude=""):
 	"""One poll of the final-merge check gate plus the red-check handler.
 	Returns (result, gh calls of this poll, project state after the poll)."""
 	calls_path = tmp / "gh_calls.jsonl"
@@ -1150,7 +1150,7 @@ def _red_poll(tmp: Path, gh_state: dict, *, head=RED_HEAD, env=None, project_sta
 		"CI_CANCELLED_AUTO_RERUN_ENABLED": "true",
 	}
 	overrides.update(env or {})
-	body = (
+	body = prelude + (
 		'FINAL_MERGE_BUDGET_ELIGIBLE=1\n'
 		f'if ! _pr_checks_completed {RED_PR} "{head}" "main"; then\n'
 		'  FINAL_MERGE_BUDGET_ELIGIBLE="0"\n'
@@ -1312,6 +1312,22 @@ def test_red_check_verdict_infra_head_whose_rerun_fails_again_alerts_infra(tmp_p
 	assert after["final_pr_red_check"]["class"] == "infra"
 	assert after["final_pr_red_check"]["step"] == "alerted"
 	assert "BUDGET=1" in result.stdout
+
+
+def test_red_check_already_rerun_head_with_attempt1_infra_verdict_gets_the_repair(tmp_path):
+	# No record yet and the failing run is already on attempt 2 (the sweep or a
+	# person re-ran it). classify-run reads attempt 1 only (an infra verdict
+	# here), so the attempt-2 `failure` is relabelled `test` and repaired.
+	red_again = _red_state(run={"status": "completed", "conclusion": "failure", "run_attempt": 2, "head_sha": RED_HEAD})
+	result, calls, after = _red_poll(tmp_path, red_again, prelude="_final_pr_red_check_classify() { echo infra; }\n")
+	assert result.returncode == 0, result.stderr
+	assert _decision_lines(result) == [f"ORCH_FINAL_PR_RED_CHECK tracking=192 pr={RED_PR} head={RED_HEAD} check=CI class=test action=repair reason=rerun_failed"]
+	assert len(_dispatches(calls)) == 1
+	assert _posts(calls, "/rerun-failed-jobs") == []
+	assert after["final_pr_red_check"]["class"] == "test"
+	assert after["final_pr_red_check"]["class_source"] == "attempt1_verdict"
+	assert after["final_pr_red_check"]["step"] == "repair_dispatched"
+	assert "BUDGET=0" in result.stdout
 
 
 def test_red_check_transient_repair_failure_retries_then_alerts(tmp_path):

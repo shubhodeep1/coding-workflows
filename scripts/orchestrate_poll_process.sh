@@ -17043,6 +17043,10 @@ _final_pr_red_check_handle()
 			final_red_class_source="conclusion"
 			if printf '%s' "${final_red_entries}" | grep -q ':failure$'; then
 				final_red_class_source="verdict"
+				# Every failing run is already on attempt >= 2 (already_rerun):
+				# classify-run read attempt 1, not the `failure` seen now, so the
+				# relabel below must still be able to send it to the repair.
+				[ "${final_red_any_first}" = "true" ] || final_red_class_source="attempt1_verdict"
 			fi
 		else
 			final_red_class_source="$(jq -r '.class_source // ""' <<< "${final_red_record}" 2>/dev/null || true)"
@@ -17079,8 +17083,10 @@ _final_pr_red_check_handle()
 		# now fails with `failure` goes to the repair, not the infra alert. An
 		# infra class from a classify-run verdict already had `failure` entries
 		# (the `lint` aggregate fails with any job), so it stays infra and a
-		# failed re-run reaches `infra_rerun_failed`.
-		if [ "${final_red_class}" = "infra" ] && [ "${final_red_class_source}" = "conclusion" ] \
+		# failed re-run reaches `infra_rerun_failed`. `attempt1_verdict` (the
+		# verdict described attempt 1 while a later attempt fails) is relabelled.
+		if [ "${final_red_class}" = "infra" ] \
+			&& { [ "${final_red_class_source}" = "conclusion" ] || [ "${final_red_class_source}" = "attempt1_verdict" ]; } \
 			&& [ "${final_red_all_rerun}" = "true" ] \
 			&& printf '%s' "${final_red_entries}" | grep -q ':failure$'; then
 			final_red_class="test"
