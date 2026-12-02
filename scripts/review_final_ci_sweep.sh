@@ -124,6 +124,13 @@
 # `gate_not_success`. The two counters never count the same head in one tick.
 # Dispatch decisions are unaffected.
 #
+# Loop vital signs. After the base-sync pass, the tick prints one
+# `PIPELINE_LOOP_VITALS ...` line (scripts/pipeline_loop_vitals.py: pull
+# requests in flight against PIPELINE_WIP_CAP, issues waiting for a slot,
+# final CI and review runs and merges in the window). It reuses the runs
+# listing and the PR snapshot and adds three reads. It is skipped on a tick
+# that returned before the base-sync pass, and never changes the step result.
+#
 # Stale workflow file (issue #10093). scripts/review_final_ci_failed.sh posts
 # `<!-- ai:final-ci-stale-workflow:v1 pr=<n> head=<sha> -->` instead of a
 # hand-back when the head's final run was cut off at a job time limit while
@@ -155,12 +162,6 @@
 # head retries next tick unless the script already posted its
 # `ai:final-ci-failed:v1` marker (dispatch_failed), after which a push or
 # stall recovery re-runs review.
-# Loop vital signs. After the base-sync pass, the tick prints one
-# `PIPELINE_LOOP_VITALS ...` line (scripts/pipeline_loop_vitals.py: pull
-# requests in flight against PIPELINE_WIP_CAP, issues waiting for a slot,
-# final CI and review runs and merges in the window). It reuses the runs
-# listing and the PR snapshot and adds three reads. It is skipped on a tick
-# that returned before the base-sync pass, and never changes the step result.
 # Env: FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED (default true; `false` or any
 # other value hands a marked head back), plus what the hand-back script
 # reads (FINAL_CI_FAILED_REDISPATCH_ENABLED, ALLOW_WORKFLOW_EDITS).

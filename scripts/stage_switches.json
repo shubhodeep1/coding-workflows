@@ -1087,6 +1087,11 @@
 			"pending": true
 		},
 		{
+			"name": "PIPELINE_LOOP_VITALS_ENABLED",
+			"default": "true",
+			"stage": "Prints one PIPELINE_LOOP_VITALS log line per review sweep tick (scripts/pipeline_loop_vitals.py, called by scripts/review_final_ci_sweep.sh): pull requests in flight against PIPELINE_WIP_CAP, issues waiting, final CI and review runs and merges in the window. false prints nothing and makes no read."
+		},
+		{
 			"name": "RB_JUDGE_RED_CHECK_REPAIR_ENABLED",
 			"default": "true",
 			"stage": "Turns on rb judge red check repair (added by open pull request #10067; listed before the merge so the registry tests pass on the merged tree); false turns that stage off.",
@@ -1097,11 +1102,6 @@
 			"default": "true",
 			"stage": "Turns on red base approval hold (added by open pull request #9442; listed before the merge so the registry tests pass on the merged tree); false turns that stage off.",
 			"pending": true
-		},
-		{
-			"name": "PIPELINE_LOOP_VITALS_ENABLED",
-			"default": "true",
-			"stage": "Prints one PIPELINE_LOOP_VITALS log line per review sweep tick (scripts/pipeline_loop_vitals.py, called by scripts/review_final_ci_sweep.sh): pull requests in flight against PIPELINE_WIP_CAP, issues waiting, final CI and review runs and merges in the window. false prints nothing and makes no read."
 		},
 		{
 			"name": "REVIEW_CONVERGENCE_ENABLED",
