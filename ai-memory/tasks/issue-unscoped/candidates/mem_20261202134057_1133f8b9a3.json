@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.86,
+  "details": "When editing a command present in both locations, update both copies so the checked-in command and generated workflow template stay aligned. This duplication appears in more than one merged change, but verify the counterpart exists before assuming every command is mirrored.",
+  "fingerprint": "9da1d162571728fba0edc54b72aa84f0cf0135bc707c7f3c2c0f349a149ee54a",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "46892442738",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46892442738",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10410",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10432",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10459",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10461",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10484",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10414",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10434",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10462",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10486",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10490"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261202134057_1133f8b9a3",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Some Claude command files are maintained in both `.claude/commands/` and `workflow-templates/.claude/commands/`.",
+  "timestamps": {
+    "created_at": "2026-12-02T13:40:57Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
