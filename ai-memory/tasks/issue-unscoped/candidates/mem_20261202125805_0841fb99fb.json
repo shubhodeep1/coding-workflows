@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Issue #10440, Change item 3: \"While the re-run is pending: final-ci-failed does not send the PR back to review, the lease is not revoked for it, and no new CI [pr:<n>] run is dispatched for the same head.\" The lease clause is the part that is missing.\n  expected_change_site: scripts/pr_checks_lib.sh around _merge_lease_pr_eligible (which currently sets MERGE_LEASE_INELIGIBLE_REASON=\"final_ci_failed\" on a timed-out attempt 1) and scripts/review_merge_train.sh on the revoked_final_ci_failed / holder_runs_active path (whose hold currently covers only revoked_no_head_gate)\n  confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, minimax_minimax-m3]\n  EVIDENCE: Neither the PR diff nor the last-run diff has a hunk in scripts/pr_checks_lib.sh or scripts/review_merge_train.sh, the existing scripts still revoke the lease as before, agents.d/10440-ci-budget-timeout-rerun.md records this as \"Known gap (issue #10440 item 3, not yet met): the merge lease is not held while the deferred re-run is pending\", tests cover only the other two clauses (test_budget_timeout_defers_without_hand_back covers no hand-back and test_budget_timeout_replay_of_run_46509172239_reruns_once covers no second dispatch) and no test checks lease eligibility while the re-run is pending, both files are outside the plan grant's files_touched list, the existing infra verdicts have the same gap so there is no lease hold to copy, it is not a regression from the last run, and neither the PR body nor the fragment references a follow-up issue yet (z-ai_glm-5_3-flash saw the same gap but accepted it as a documented residual deferral rather than flagging it)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- TASK_GAP\n  Requirement: Issue #10440, Change item 3: \"While the re-run is pending: final-ci-failed does not send the PR back to review, the lease is not revoked for it, and no new CI [pr:<n>] run is dispatched for the same head.\" The missing part is the lease clause.\n  Expected change site: scripts/pr_checks_lib.sh (_merge_lease_pr_eligible, which sets MERGE_LEASE_INELIGIBLE_REASON=\"final_ci_failed\") and scripts/review_merge_train.sh (the revoked_final_ci_failed path, whose holder_runs_active hold covers only revoked_no_head_gate).\n  Evidence of absence: Neither the PR diff nor the last-run diff has a hunk in scripts/pr_checks_lib.sh or scripts/review_merge_train.sh. agents.d/10440-ci-budget-timeout-rerun.md records this as \"Known gap (issue #10440 item 3, not yet met)\". Tests cover only test_budget_timeout_defers_without_hand_back and test_budget_timeout_replay_of_run_46509172239_reruns_once, and no test checks lease eligibility while the re-run is pending. Both files are outside the plan grant's files_touched list, and the existing infra verdicts give no lease hold to copy. Not a regression from the last run. It needs a linked follow-up issue, and neither the PR body nor the fragment references one yet.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n- Note: all other categories are NONE. The reviewer verified that the merge-conflict cleanup in tests/test_review_final_ci.py is correct: no conflict markers remain, both blocks are retained, all helpers exist, and the ci.yml assertions hold at lines 5897, 5913 and 5950. It judged the pass-1 google_gemini-3_1-flash-lite entries (scripts/ci_cancelled_rerun.py:1047-1065 and 1139-1149) to be intended fail-closed behaviour, not defects. HARDENING_SUGGESTIONS: NONE. HARDENING_RISK_SCORE: 0.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- TASK_GAP\n  Requirement: While the re-run is pending: final-ci-failed does not send the PR back to review, the lease is not revoked for it, and no new CI [pr:<n>] run is dispatched for the same head.\n  Expected change site: scripts/pr_checks_lib.sh (_merge_lease_pr_eligible, which sets MERGE_LEASE_INELIGIBLE_REASON=\"final_ci_failed\") and scripts/review_merge_train.sh (the revoked_final_ci_failed / holder_runs_active path).\n  Evidence of absence: The merge lease is still revoked while the deferred re-run is pending. agents.d/10440-ci-budget-timeout-rerun.md records this as a \"Known gap\". The existing scripts in scripts/pr_checks_lib.sh and scripts/review_merge_train.sh continue to revoke the lease. The issue noted this was a follow-up deferral, but the requirement is still not met in the PR.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- TASK_GAP\n  Requirement: Issue #10440, Change item 3, second clause: \"While the re-run is pending: final-ci-failed does not send the PR back to review, the lease is not revoked for it, and no new CI [pr:<n>] run is dispatched for the same head.\"\n  Expected change site: scripts/pr_checks_lib.sh around _merge_lease_pr_eligible (which currently sets MERGE_LEASE_INELIGIBLE_REASON=\"final_ci_failed\" on a timed-out attempt 1) and scripts/review_merge_train.sh on the revoked_final_ci_failed / holder_runs_active path (whose hold currently covers only revoked_no_head_gate).\n  Evidence of absence: No diff hunk in the PR diff or the last-run diff touches either file. agents.d/10440-ci-budget-timeout-rerun.md records \"Known gap (issue #10440 item 3, not yet met): the merge lease is not held while the deferred re-run is pending\". test_budget_timeout_defers_without_hand_back and test_budget_timeout_replay_of_run_46509172239_reruns_once cover the other clauses, but no test covers merge-lease eligibility while the re-run is pending. The plan-grant files_touched list excludes both files, and no follow-up issue is referenced in the PR body or the fragment.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- Note: TASK COMPLETENESS is NONE. The reviewer accepted the unmet issue #10440 item 3 merge-lease hold (`scripts/pr_checks_lib.sh` / `scripts/review_merge_train.sh`) as residual for these reasons:\n  - It is documented as a \"Known gap \u2026 left to a follow-up\" in `agents.d/10440-ci-budget-timeout-rerun.md`.\n  - Both files are outside the plan grant's `files_touched` list.\n  - Six prior editor rounds converged on the same deferral.\n  - It says a follow-up issue still needs to be opened.\n  It also verified that the conflict cleanup in `tests/test_review_final_ci.py` leaves no markers and keeps both blocks intact.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "7a7499b328b4201bbab77021ea3c30263e2311a9ceb74b351529aa28916c3171",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10444,
+    "run_id": "46883928100",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46883928100",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261202125805_0841fb99fb",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10444,
+    "run_id": "46883928100"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-02T12:58:05Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
