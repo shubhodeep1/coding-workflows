@@ -196,6 +196,13 @@ jobs:
                   echo "AI_ENGINE_SELECTED role=MEMORY_LEARNINGS engine=codex reason=${POOL_REASON}"
                   SELECTED_LINE=""
                   ;;
+                "")
+                  # The credential step wrote no outputs (killed at its cap or failed
+                  # before writing them); the engine is unchanged.
+                  if [ -z "${POOL_AVAILABLE:-}" ]; then
+                    echo "::notice::Claude pool step wrote no outputs; claude_run will apply the capacity policy"
+                  fi
+                  ;;
               esac
             fi
           fi

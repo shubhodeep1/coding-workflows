@@ -409,7 +409,11 @@ def test_other_reasons_keep_the_selected_engine(
 	tmp_path: Path, selected: str, available: str, reason: str, expected: str
 ) -> None:
 	stdout, output = _resolve(tmp_path, selected, available, reason)
-	assert stdout == ""
+	notices = [line for line in stdout.splitlines() if line.startswith("::notice::")]
+	assert [line for line in stdout.splitlines() if not line.startswith("::notice::")] == []
+	# Only a claude selection whose pool step wrote no outputs gets the notice.
+	pool_step_silent = selected == "claude" and available == "" and reason == ""
+	assert notices == (["::notice::Claude pool step wrote no outputs; claude_run will apply the capacity policy"] if pool_step_silent else [])
 	assert output == f"engine={expected}\n"
 
 
