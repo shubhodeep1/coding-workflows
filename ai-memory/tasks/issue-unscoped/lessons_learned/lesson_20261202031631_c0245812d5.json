@@ -1,0 +1,16 @@
+{
+  "discovered_at": "2026-12-02T03:16:31Z",
+  "issue_number": null,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 002 as out-of-scope; anchor=tests/test_pytest_rate_limit_breaker_isolation.py:1-1; cited_path=external check-run `copilot-pull-request-reviewer`; files_touched=agents.d/10501-test-rate-limit-breaker-isolation.md, tests/conftest.py, tests/test_pytest_rate_limit_breaker_isolation.py.",
+  "phase": "review_autofix",
+  "pr_number": 10514,
+  "record_id": "lesson_20261202031631_c0245812d5",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "external check-run `copilot-pull-request-reviewer`",
+    "tests/test_pytest_rate_limit_breaker_isolation.py",
+    "agents.d/10501-test-rate-limit-breaker-isolation.md",
+    "tests/conftest.py"
+  ]
+}
