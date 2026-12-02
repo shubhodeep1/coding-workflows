@@ -2586,6 +2586,10 @@ def test_runner_lost_candidates_need_every_failed_job_on_do_runner() -> None:
 		({9001: [{"annotation_level": "failure", "message": RUNNER_LOST_MESSAGE}, {"annotation_level": "failure", "message": "Process completed with exit code 1."}]}, False),
 		# GitHub's companion annotation does not count as a real failure.
 		({9001: [{"annotation_level": "failure", "message": RUNNER_LOST_MESSAGE}, {"annotation_level": "failure", "message": "The operation was canceled."}]}, True),
+		# Issue #10458: GitHub's hosted-runner wording counts too, alone or named.
+		({9001: [{"annotation_level": "failure", "message": "The hosted runner lost communication with the server. Anything in your workflow that terminates the runner process, starves it for CPU/Memory, or blocks its network access can cause this error."}]}, True),
+		({9001: [{"annotation_level": "failure", "message": "The hosted runner: GitHub Actions 7 lost communication with the server."}]}, True),
+		({9001: [{"annotation_level": "failure", "message": "The hosted runner lost communication with the server."}, {"annotation_level": "failure", "message": "Process completed with exit code 1."}]}, False),
 		# Lost-runner wording at a non-failure level, or not at the start, is no evidence.
 		({9001: [{"annotation_level": "warning", "message": RUNNER_LOST_MESSAGE}]}, False),
 		({9001: [{"annotation_level": "failure", "message": "step said: " + RUNNER_LOST_MESSAGE}]}, False),

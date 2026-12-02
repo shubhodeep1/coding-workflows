@@ -569,9 +569,15 @@ FAILED_JOB_CONCLUSIONS = ("failure", "timed_out", "cancelled")
 # workflows' jobs on single-use droplets; a droplet that dies mid-job fails the
 # job with one of these GitHub annotations. That is an infrastructure failure the
 # runner scaler re-runs once, not a code defect, so the intake files no heal issue.
+# Issue #10458 adds GitHub's hosted-runner wording ("The hosted runner lost
+# communication with the server", also seen as "The hosted runner: <name> lost
+# ...") so this matches scripts/ci_cancelled_rerun.py runner_loss_message. The
+# path is still gated on the do-runner label (_runner_lost_job_on_do_runner),
+# so this only keeps the wording consistent.
 RUNNER_LOST_LABEL = "do-runner"
 RUNNER_LOST_ANNOTATION_RE = re.compile(
 	r"The self-hosted runner: .* lost communication with the server|The runner has received a shutdown signal"
+	r"|The hosted runner(?:: .*)? lost communication with the server"
 )
 RUNNER_LOST_MAX_JOBS = 10
 # GitHub adds this failure annotation next to a runner-shutdown one; it is the
