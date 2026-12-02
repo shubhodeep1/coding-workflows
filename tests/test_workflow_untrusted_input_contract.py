@@ -120,11 +120,15 @@ def test_dispatch_inputs_are_bound_through_step_environments() -> None:
 			"REVIEW_TIMEOUT_INPUT",
 		},
 		("validate.yml", "validate", "Initialize workspace metadata"): {"TRACKING_ISSUE_INPUT"},
+		# Issue #10461: the referenced-plan fetch reads project_description only through env.
+		("orchestrate.yml", "orchestrate", "Fetch referenced plan"): {"PROJECT_DESCRIPTION"},
 	}
 	for location, names in expected.items():
 		environment = _step(*location).get("env")
 		assert isinstance(environment, dict)
 		assert names <= environment.keys()
+	fetch_run = _step("orchestrate.yml", "orchestrate", "Fetch referenced plan").get("run")
+	assert isinstance(fetch_run, str) and not UNTRUSTED_EXPRESSION.search(fetch_run)
 
 
 def test_shell_metacharacters_remain_literal_at_validation_boundaries() -> None:

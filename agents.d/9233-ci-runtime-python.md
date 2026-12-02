@@ -6,4 +6,4 @@
   - Failure modes:
     - A new runner image brings a new Python and every shard turns red. The `Setup Python` log names the version. Fix the code; to unblock merges meanwhile, drop the job from `lint.needs`.
     - The GHCR pull and the local build both fail. The leg fails, with no silent skip; rerun once the mirror is back.
-    - A shard nears 20 minutes. `budget-watch` reports it; add entries to the matrix list.
+    - A shard nears the job's 30-minute limit (#10459; `budget-watch` warns at 22m30s). `budget-watch` reports it; add entries to the matrix list.

@@ -539,6 +539,7 @@ deployment fallback.
 | `TG_GH_RATELIMIT_ALERT_COOLDOWN_SECS` | No | `3600` | all (any workflow or script that sources `scripts/gh_helpers.sh`) | Minimum seconds between consecutive admin Telegram alerts when a GitHub API rate limit is hit. The alert (`🔍 DEBUG: GitHub API rate limit hit …`, filtered by the default `ALERT_MSG_LEVEL=WARNING`) is fired from inside the rate-limit branch of `gh_retry` / `gh_retry_to_file` / `gh_api_json_to_file` / `curl_gh_api`, and is throttled globally via a Telegram pinned message in the admin chat (marker `<!-- gh_rl_ts:EPOCH -->`). This deliberately avoids any GitHub API call for dedup state so the throttle keeps working while the GitHub API itself is the resource being limited. Fail-closed: on Telegram pin failure the sent message is rolled back so the "≤ 1 alert per window" invariant holds. Set to `0` has no suppression effect (any non-numeric or empty value is coerced to `3600`). No-op when `TG_BOT_SECRET` / `TG_ADMIN_CHAT_ID` are unset. |
 | `OPENROUTER_PROMPT_CACHE_DISABLED` | No | `false` | clarify, plan, implement, review_autofix, orchestrate, orchestrate_poll, orchestrate_clarify_respond, validate | Kill switch for OpenRouter prompt-cache instrumentation. `false` enables cache-friendly prompt ordering and cache telemetry logging; `true` disables explicit cache breakpoints and related instrumentation. (No longer consumed by `workflow-log-analysis`, which is Codex-only.) |
 | `WORKFLOW_ORCHESTRATE_MODEL` | No | (falls back to `WORKFLOW_EDITOR_MODEL`) | orchestrate, orchestrate_poll | Model override for orchestrator decomposer and judge |
+| `ORCHESTRATE_PLAN_REFERENCE_FETCH_ENABLED` | No | `true` | orchestrate | Step "Fetch referenced plan" reads each plan a reference-only `project_description` names with `- Path:` / `- Branch:` / `- PR:` lines (the `/implement-plan-ai` and `/implement-plan-claude` format) from this repository, with the job token, and the decomposer prompt gets its text under `=== REFERENCED PLAN ===`, so a plan whose PR has not merged is still read. At most 3 plans of 200 KiB each; logs `ORCHESTRATE_PLAN_REFERENCE`. `false` turns it off; any other value keeps it on with a warning. See [Project Orchestrator](#project-orchestrator). |
 | `ORCHESTRATE_POLL_INTERVAL` | No | `30` | orchestrate | Reserved poll interval setting (current poll cadence is controlled by the poller wrapper cron schedule) |
 | `ORCHESTRATE_SHORTCIRCUIT_MAX_CHARS` | No | `1200` | _(deprecated — no longer consumed)_ | Formerly controlled the pre-LLM short-circuit. Removed in #1163; every orchestrator run now goes through full decomposition. |
 | `ORCHESTRATE_POLL_CALLER_WORKFLOW` | No | `ai-orchestrate-poll.yml` | orchestrate_poll | **Deprecated no-op.** Previously the filename of the caller wrapper workflow the poller would self-dispatch at the end of each run. The self-retrigger path (and its associated cooldown sleep and rate-limit circuit breaker) was removed; polling is now driven exclusively by the wrapper workflow's cron schedule. The variable and the matching `caller_workflow` input on `orchestrate_poll.yml` are retained for backward compatibility with existing wrappers and are ignored at runtime. |
@@ -2914,7 +2915,10 @@ through `clarify → plan → implement → review`.
 The Telegram Bot API cannot read the bot's own messages back, so alerts are
 captured where they are sent. `tg_send_msg` in `scripts/tg_helpers.sh` reads
 two switches from `.github/ai/alert_inbox.json` (trusted support checkout
-only, both `false` by default) through `scripts/alert_inbox_capture.sh`:
+only; `capture_enabled` ships `true` and `route_warning_error_to_inbox` ships
+`false`, so WARNING, ERROR and CRITICAL alerts reach Telegram and are copied
+to the inbox, and DEBUG alerts go to Telegram only) through
+`scripts/alert_inbox_capture.sh`:
 
 | Switches | WARNING / ERROR | CRITICAL | DEBUG |
 |---|---|---|---|
@@ -3308,8 +3312,8 @@ only, both `false` by default) through `scripts/alert_inbox_capture.sh`:
 | `THINKING_LEVEL_WORKFLOW_HEAL` | `high` | coding-workflows only. Reasoning effort for the heal diagnosis call. |
 | `VERBOSITY_WORKFLOW_HEAL` | `low` | coding-workflows only. Codex verbosity for the heal diagnosis call. |
 | `PLAN_SUPERSEDED_MERGED_PR_CHECK_ENABLED` | `true` | Close a CI-repair issue before planning (#7216), or in implement once its CI-triage pull request is no longer open (#7540), when that pull request already merged with the failing check passing |
-| `capture_enabled` (`.github/ai/alert_inbox.json`) | `false` | coding-workflows config, not a repository variable. Alert inbox capture (alert triage Phase 1): when `true`, `tg_send_msg` sends WARNING, ERROR and CRITICAL alerts to the `alert-inbox` intake as well as Telegram. Read only from the trusted support checkout; a missing or invalid file means off. |
-| `route_warning_error_to_inbox` (`.github/ai/alert_inbox.json`) | `false` | coding-workflows config. With `capture_enabled`, WARNING and ERROR alerts go only to the inbox (Telegram when capture fails); CRITICAL still goes to Telegram. |
+| `capture_enabled` (`.github/ai/alert_inbox.json`) | `true` (shipped `false` until project #9394 was activated) | coding-workflows config, not a repository variable. Alert inbox capture (alert triage Phase 1): when `true`, `tg_send_msg` sends WARNING, ERROR and CRITICAL alerts to the `alert-inbox` intake as well as Telegram. Read only from the trusted support checkout; a missing or invalid file means off. |
+| `route_warning_error_to_inbox` (`.github/ai/alert_inbox.json`) | `false` | coding-workflows config. When `true` together with `capture_enabled`, WARNING and ERROR alerts go only to the inbox (Telegram when capture fails); CRITICAL still goes to Telegram. When `false`, capture alone keeps sending every alert to Telegram and copies WARNING, ERROR and CRITICAL alerts to the inbox (DEBUG is never captured). |
 | `SCOPE_GUARD_AUTO_ALLOW_PATHS` | `changelog.d/*.md,tests/fixtures/**` | Globs the general `files_touched` scope guard auto-allows outside the issue's list (automation and `.git` paths never); `none` turns it off. See main table above. |
 | `ALERT_TRIAGE_ENABLED` | `false` | Run the hourly alert triage (`.github/workflows/alert-triage.yml`, alert triage Phase 2, Refs #9394); the job is skipped unless `true` |
 | `ALERT_TRIAGE_DRY_RUN` | `true` | Alert triage logs its decisions (`ALERT_TRIAGE` prefix) and commits done markers and ledger occurrences, but dispatches nothing and sends no Telegram; `false` acts |
@@ -3829,6 +3833,8 @@ workflow_dispatch (project description)
         → in_progress: create fix-up issues (added to current wave for tracking), advance to next wave
         → failed: auto-recovery (revert + re-plan, retry once), then stop
 ```
+
+**Referenced plans.** `/implement-plan-ai` and `/implement-plan-claude` dispatch with a reference-only `project_description`: one group of `- Path: <docs/... .md>`, `- Branch: <branch>` and `- PR: <url>` lines per plan. The decomposer has no shell, so the step "Fetch referenced plan" (`scripts/orchestrate_plan_reference.py`, job token) reads each plan first: the default-branch checkout copy, else the named branch, else the head branch of the named PR when that PR's head is this repository. The text is appended to the decomposer prompt under `=== REFERENCED PLAN ===`. Limits: paths under `docs/` ending in `.md`, at most 3 plans of 200 KiB each, at most 6 API calls, no other repository or fork. Each plan logs `ORCHESTRATE_PLAN_REFERENCE path=<p> ref=<r> outcome=<o>`, then a `plans= inlined= bytes= ignored=` summary. Without reference lines, or when nothing can be read, the prompt is unchanged. Switch: `ORCHESTRATE_PLAN_REFERENCE_FETCH_ENABLED` (default `true`).
 
 ### Setup
 
