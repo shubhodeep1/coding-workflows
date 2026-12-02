@@ -17052,6 +17052,14 @@ _final_pr_red_check_handle()
 					first_failed: ($ff | gsub("[^A-Za-z0-9._()/:\n -]"; "") | .[0:500]), rerun_at: $now, reason: "already_rerun"}'
 			final_red_step="rerun_requested"
 		fi
+		# The re-run's own result decides the class: classify-run reads attempt 1
+		# only, so a head stored as infra whose re-run now fails with `failure`
+		# goes to the repair, not the infra alert (fails toward repair).
+		if [ "${final_red_class}" = "infra" ] && [ "${final_red_all_rerun}" = "true" ] \
+			&& printf '%s' "${final_red_entries}" | grep -q ':failure$'; then
+			final_red_class="test"
+			_final_pr_red_check_write '.final_pr_red_check.class = "test"'
+		fi
 		# rerun_requested, every run completed and the check still red.
 		if [ "${final_red_all_rerun}" != "true" ]; then
 			final_red_alert_reason="rerun_not_started"
@@ -17061,7 +17069,7 @@ _final_pr_red_check_handle()
 			local final_red_repair_outcome
 			final_red_repair_outcome="$(_final_pr_red_check_repair "${final_red_pr}" "${final_red_head}" "${final_red_repair_run}" "${final_red_repair_attempt}")"
 			case "${final_red_repair_outcome}" in
-				redispatched|already_reported)
+				redispatched|already_reported|full_suite_dispatched)
 					_final_pr_red_check_write --arg now "${final_red_now_iso}" \
 						'.final_pr_red_check.step = "repair_dispatched" | .final_pr_red_check.repair_at = $now | .final_pr_red_check.reason = "rerun_failed"'
 					echo "${final_red_log_prefix} class=${final_red_class} action=repair reason=rerun_failed"
@@ -17072,7 +17080,26 @@ _final_pr_red_check_handle()
 					echo "${final_red_log_prefix} class=${final_red_class} action=wait reason=head_moved"
 					return 0
 					;;
+				read_failed|marker_failed|unknown|deferred|infra_rerun_deferred|stale_workflow_sync_deferred)
+					# Transient or deferred: nothing was dispatched and no marker
+					# blocks a later call, so the next poll tries again, bounded by
+					# ORCH_FINAL_PR_RED_CHECK_REPAIR_WAIT_MINUTES after rerun_at.
+					local final_red_retry_wait final_red_rerun_epoch final_red_retry_now
+					final_red_retry_wait="${ORCH_FINAL_PR_RED_CHECK_REPAIR_WAIT_MINUTES:-180}"
+					[[ "${final_red_retry_wait}" =~ ^[0-9]{1,6}$ ]] || final_red_retry_wait=180
+					final_red_retry_now="$(date -u +%s)"
+					final_red_rerun_epoch="$(jq -r '.final_pr_red_check.rerun_at // "" | fromdateiso8601? // empty' "${STATE_FILE}" 2>/dev/null | tail -n1)"
+					# An unreadable rerun_at ends the window (alert, never retry forever).
+					[[ "${final_red_rerun_epoch}" =~ ^[0-9]+$ ]] || final_red_rerun_epoch=0
+					if [ $(( final_red_retry_now - final_red_rerun_epoch )) -lt $(( 10#${final_red_retry_wait} * 60 )) ]; then
+						echo "${final_red_log_prefix} class=${final_red_class} action=wait reason=repair_retry"
+						return 0
+					fi
+					final_red_alert_reason="repair_unavailable"
+					;;
 				*)
+					# disabled, dispatch_failed, invalid_input, missing_script,
+					# full_suite_dispatch_failed or an unrecognised token.
 					final_red_alert_reason="repair_unavailable"
 					;;
 			esac

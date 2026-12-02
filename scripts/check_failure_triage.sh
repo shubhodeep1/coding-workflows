@@ -1130,8 +1130,9 @@ triage_run_failed_job_names()
 # diagnosis names the failing test from the logs. Prints nothing unless
 # CHECK_TRIAGE_RUN_ATTEMPT is an integer >= 2 and CHECK_TRIAGE_WORKFLOW_RUN_ID
 # is a run id. API cost: one GET of attempt 1's jobs, plus the latest-attempt
-# read triage_run_failed_job_names makes. A failed read prints the URLs and
-# "attempt 1 job list unavailable". Never fails the caller.
+# read triage_run_failed_job_names makes. A failed or incomplete read of
+# either attempt prints the URLs and "could not be read in full". Never fails
+# the caller.
 triage_rerun_attempt_evidence()
 {
 	local rerun_ev_attempt="${CHECK_TRIAGE_RUN_ATTEMPT:-}" rerun_ev_run_id="${CHECK_TRIAGE_WORKFLOW_RUN_ID:-}"
@@ -1148,14 +1149,14 @@ triage_rerun_attempt_evidence()
 	echo "- **Attempt ${rerun_ev_attempt}:** ${rerun_ev_base}/attempts/${rerun_ev_attempt}"
 	if ! rerun_ev_listing="$(gh_retry gh api "repos/${REPO}/actions/runs/${rerun_ev_run_id}/attempts/1/jobs?per_page=100" 2>/dev/null)" ||
 		! rerun_ev_first="$(printf '%s' "${rerun_ev_listing}" | jq -r '
-			if type != "object" or (.jobs | type) != "array" then error("incomplete") else . end
+			if type != "object" or (.jobs | type) != "array" or (.total_count // 0) > (.jobs | length) then error("incomplete") else . end
 			| .jobs[]
 			| select((.conclusion // "") as $c | ["failure", "timed_out"] | index($c))
 			| (.name // "" | tostring)
 			| select(. != "")' 2>/dev/null)" ||
 		! rerun_ev_latest="$(triage_run_failed_job_names "${rerun_ev_run_id}")"; then
 		echo
-		echo "The attempt 1 job list unavailable; the failed jobs of the two attempts were not compared."
+		echo "The job lists of the two attempts could not be read in full; the failed jobs were not compared."
 		echo
 		return 0
 	fi

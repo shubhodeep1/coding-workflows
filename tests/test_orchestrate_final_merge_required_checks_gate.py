@@ -37,6 +37,7 @@ import os
 import re
 import subprocess
 import textwrap
+from datetime import datetime, timezone
 from pathlib import Path
 
 
@@ -1084,6 +1085,9 @@ if m:
 m = re.match(r"^repos/[^/]+/[^/]+/pulls/(\d+)$", path)
 if m:
     pr = state["pr"][m.group(1)]
+    if jq and jq.strip().startswith("if .state") and state.get("repair_pull_read_fail"):
+        sys.stderr.write("HTTP 502\n")
+        sys.exit(1)
     if jq and jq.strip().startswith("if .state"):
         sys.stdout.write("%s %s test-owner/test-repo %s\n" % (pr["head_sha"], pr.get("head_ref", "orchestrator/project-10290"), pr["base_ref"]))
     else:
@@ -1276,6 +1280,51 @@ def test_red_check_repair_cannot_dispatch_alerts_at_once(tmp_path):
 	assert _decision_lines(result)[0].endswith("class=test action=alert reason=repair_unavailable")
 	assert "BUDGET=1" in result.stdout
 	assert after2["final_pr_red_check"]["step"] == "alerted"
+
+
+def test_red_check_infra_head_whose_rerun_fails_a_test_gets_the_repair(tmp_path):
+	# Attempt 1 cancelled (infra); the re-run fails with `failure`: the re-run's
+	# result wins, so the repair runs instead of the infra alert.
+	_, _, after = _red_poll(tmp_path, _red_state(check_runs=[_red_check_run(conclusion="cancelled")]))
+	assert after["final_pr_red_check"]["class"] == "infra"
+	red_again = _red_state(run={"status": "completed", "conclusion": "failure", "run_attempt": 2, "head_sha": RED_HEAD})
+	result, calls, after2 = _red_poll(tmp_path, red_again, project_state=after)
+	assert result.returncode == 0, result.stderr
+	assert _decision_lines(result) == [f"ORCH_FINAL_PR_RED_CHECK tracking=192 pr={RED_PR} head={RED_HEAD} check=CI class=test action=repair reason=rerun_failed"]
+	assert len(_dispatches(calls)) == 1
+	assert after2["final_pr_red_check"]["class"] == "test"
+	assert after2["final_pr_red_check"]["step"] == "repair_dispatched"
+	assert "BUDGET=0" in result.stdout
+
+
+def test_red_check_transient_repair_failure_retries_then_alerts(tmp_path):
+	red_again = _red_state(run={"status": "completed", "conclusion": "failure", "run_attempt": 2, "head_sha": RED_HEAD}, repair_pull_read_fail=True)
+	recent = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+	project = {"final_pr_red_check": {"head_sha": RED_HEAD, "class": "test", "step": "rerun_requested",
+		"run_ids": [int(RED_RUN)], "rerun_at": recent, "reason": "first_failure"}}
+	result, calls, after = _red_poll(tmp_path, red_again, project_state=project)
+	assert _decision_lines(result)[0].endswith("class=test action=wait reason=repair_retry")
+	assert "BUDGET=0" in result.stdout
+	assert after["final_pr_red_check"]["step"] == "rerun_requested"
+	assert _dispatches(calls) == [] and _read_log(tmp_path / "tg_notify.log") == ""
+	# Past the wait window the transient failure alerts once.
+	project["final_pr_red_check"]["rerun_at"] = "2000-01-01T00:00:00Z"
+	result2, _, after2 = _red_poll(tmp_path, red_again, project_state=project)
+	assert _decision_lines(result2)[0].endswith("class=test action=alert reason=repair_unavailable")
+	assert "BUDGET=1" in result2.stdout
+	assert after2["final_pr_red_check"]["step"] == "alerted"
+
+
+def test_red_check_infra_verdicts_match_ci_cancelled_rerun():
+	text = POLLER_SCRIPT.read_text(encoding="utf-8")
+	start = text.index("_final_pr_red_check_classify()\n")
+	block = text[start:text.index("\n}\n", start)]
+	match = re.search(r"case \"\$\{final_red_verdict\}\" in\n\t+([a-z_|]+)\) ;;", block)
+	assert match, "verdict case not found"
+	python = (REPO_ROOT / "scripts" / "ci_cancelled_rerun.py").read_text(encoding="utf-8")
+	verdicts = re.search(r"^INFRA_VERDICTS = \(([^)]*)\)", python, re.M)
+	assert verdicts
+	assert set(match.group(1).split("|")) == set(re.findall(r'"([a-z_]+)"', verdicts.group(1)))
 
 
 def test_red_check_head_moved_resets_record(tmp_path):

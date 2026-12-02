@@ -387,7 +387,7 @@ class RerunAttemptEvidenceTests(unittest.TestCase):
 		proc, _ = run_evidence(None, [("tests (5)", "failure")])
 		self.assertEqual(proc.returncode, 0, proc.stderr)
 		self.assertIn(f"- **Workflow run:** {self.URL}", proc.stdout)
-		self.assertIn("attempt 1 job list unavailable", proc.stdout)
+		self.assertIn("The job lists of the two attempts could not be read in full", proc.stdout)
 		self.assertNotIn("Failed jobs in attempt", proc.stdout)
 
 	def test_first_attempt_or_invalid_input_prints_nothing(self) -> None:
