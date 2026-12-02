@@ -1419,6 +1419,11 @@ def _with_fake_gh(tmp_path: Path, env: dict[str, str], comments: list | None = N
 	for name in ("acceptance_check.py", "partial_delivery.py", "targeted_file_context.py", "attempt_journal.py", "gh_api_retry.py"):
 		shutil.copy2(REPO_ROOT / "scripts" / name, support / name)
 	env.update({"GITHUB_REPOSITORY": "o/r", "PR_NUMBER": "12", "HEAD_REF": "ai/issue-7", "GH_TOKEN": "x"})
+	# A per-test breaker file: the default /tmp/.gh_rate_limit_circuit_breaker is
+	# shared by the whole pytest process, and a core-bucket trip left there by an
+	# earlier test made the optional `gh api user` lookup skip, so acceptance_fetch
+	# wrote state none (final CI run 46788698933, tests-system-python (8)).
+	env["GH_RATE_LIMIT_BREAKER_FILE"] = str(work / "gh_rate_limit_breaker")
 	return work / "gh.log"
 
 
