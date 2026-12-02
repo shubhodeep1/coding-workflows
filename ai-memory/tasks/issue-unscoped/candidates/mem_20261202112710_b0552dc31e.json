@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_ci_poll_test_sharding.py:7288-7294 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite]\n  PROBLEM: MovedPollGroupOne10523StepsContractTest.test_step_has_no_group_guard (and MovedRelease9450StepsContractTest.test_each_step_runs_once_without_a_group_guard) uses assertNotIn(\"strategy\", job), which is stricter than the \"no matrix\" requirement.\n  WHY: It would fail spuriously if an unrelated strategy setting such as fail-fast or max-parallel were later added to the heal job. Sonnet rated it a NIT at confidence 2 and Gemini rated it a NIT at confidence 4. The consensus is low severity.\n- tests/test_ci_poll_test_sharding.py (jobs() method in multiple TestCase classes) | severity=low | confidence=3\n  flagged_by: [google_gemini-3_1-flash-lite]\n  PROBLEM: The jobs() method reads and parses the workflow YAML on every call, so the work is repeated across tests.\n  WHY: This adds redundant I/O and parsing time to the contract tests. Reported as a NIT.\n- tests/test_ci_poll_test_sharding.py (comments on historical step moves) | severity=low | confidence=3\n  flagged_by: [google_gemini-3_1-flash-lite]\n  PROBLEM: The comments on historical step moves are repetitive and overly detailed.\n  WHY: They clutter the test code and reduce readability. Reported as a NIT.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Move the slowest steps (plural) of orchestrate-poll group 1 into the job with the most headroom.\n  expected_change_site: orchestrate-poll group-1 (.github/workflows/ci.yml)\n  confidence=2\n  flagged_by: [google_gemini-3_1-flash-lite]\n  EVIDENCE: The step \"Judge Semble prefetch contract test\" (0m24s) remains in orchestrate-poll group 1. Severity NIT. Other reviewers judged this a deliberate, documented deferral and not a gap.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tests/test_ci_poll_test_sharding.py: MovedRelease9450StepsContractTest.test_each_step_runs_once_without_a_group_guard and MovedPollGroupOne10523StepsContractTest.test_step_has_no_group_guard | severity=NIT | confidence=2\n  PROBLEM: assertNotIn(\"strategy\", job) asserts more than the \"no matrix\" requirement.\n  WHY: The suggested minimal fix is `\"matrix\" not in job.get(\"strategy\", {})`, about 2 lines changed. Sonnet's hardening risk score was 1.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- tests/test_ci_poll_test_sharding.py:7288-7294 | severity=NIT | confidence=4\n  PROBLEM: MovedPollGroupOne10523StepsContractTest.test_step_has_no_group_guard checks that the \"strategy\" key is absent entirely, not just the matrix job-index guard.\n  WHY: It would fail spuriously if a strategy block (fail-fast, max-parallel) were added to the heal job for an unrelated reason.\n- tests/test_ci_poll_test_sharding.py (jobs() method in multiple TestCase classes) | severity=NIT | confidence=3\n  PROBLEM: jobs() reads and parses the workflow YAML on every call.\n  WHY: It adds redundant I/O and parsing overhead to the contract tests.\n- tests/test_ci_poll_test_sharding.py (comments on historical step moves) | severity=NIT | confidence=3\n  PROBLEM: The comments on the movement history are repetitive and overly detailed.\n  WHY: They clutter the test code and duplicate changelog information.\n- TASK_GAP: requirement: Move the slowest steps (plural) of orchestrate-poll group 1 into the job with the most headroom. | expected_change_site: orchestrate-poll group-1 | severity=NIT | confidence=2\n  EVIDENCE: The step \"Judge Semble prefetch contract test\" (0m24s) remains in orchestrate-poll group 1.\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "21d966d16ea75e3c224cc08c8d30e0668f51893895206c4f2185111749b7e634",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10533,
+    "run_id": "46867098420",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46867098420",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261202112710_b0552dc31e",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10533,
+    "run_id": "46867098420"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 4 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-02T11:27:10Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
