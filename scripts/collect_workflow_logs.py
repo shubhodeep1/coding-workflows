@@ -1424,6 +1424,45 @@ def _cached_row_needs_terminal_step_backfill(
     )
 
 
+def _carry_cached_log_fields_into_backfill_row(row: dict[str, Any], cached_row: dict[str, Any]) -> None:
+    """Copy a cached row's log-derived fields into a terminal-step backfill row.
+
+    The backfill only adds failure_point keys, so the cached log excerpts,
+    telemetry and log status survive (no log archive is downloaded again).
+    Cached values are re-validated the same way the cached-reuse branch does;
+    _stamp_run_origin still strips them afterwards for untrusted rows.
+    """
+    carried_excerpts = _cached_log_excerpts(cached_row)
+    carried_cost_telemetry = _cached_cost_telemetry(cached_row)
+    if carried_excerpts is not None:
+        row["log_excerpts"] = carried_excerpts
+    if carried_cost_telemetry is not None:
+        row["cost_telemetry"] = carried_cost_telemetry
+    carried_reviewer_findings = _cached_reviewer_findings(cached_row)
+    if carried_reviewer_findings:
+        row["reviewer_findings"] = carried_reviewer_findings
+    carried_resolver_terminal = _cached_resolver_terminal(cached_row)
+    if carried_resolver_terminal:
+        row["resolver_terminal"] = carried_resolver_terminal
+    carried_ai_memory = _cached_ai_memory(cached_row)
+    if carried_ai_memory is not None:
+        row["ai_memory"] = _copy_ai_memory(carried_ai_memory)
+    row["root_failure_class"] = _root_failure_class_from_value(cached_row.get("root_failure_class"))
+    if carried_excerpts is not None and carried_cost_telemetry is not None:
+        row["log_download_status"] = "cached"
+    elif cached_row.get("log_download_status") in {
+        "missing_archive", "transient_failure", "empty_archive", "failure"
+    }:
+        row["log_download_status"] = cached_row["log_download_status"]
+        cached_logs_reasons = [
+            part
+            for part in str(cached_row.get("diagnostic_failure_reason") or "").split("; ")
+            if part.startswith("logs: ")
+        ]
+        if cached_logs_reasons:
+            _set_diagnostic_failure_reason(row, "logs", cached_logs_reasons[0][len("logs: "):])
+
+
 def _symptom_step_from_failure_point(failure_point: Any) -> Any:
     """Mirror step_name; fall back to terminal_step only when step_name is None."""
     if not isinstance(failure_point, dict):
@@ -2887,6 +2926,11 @@ def main(argv: list[str] | None = None) -> int:
 
         collected_rows_for_repo: list[dict[str, Any]] = []
         runs_snapshot_for_repo: list[dict[str, Any]] = []
+        # True when a terminal-step backfill refetch failed in this repo; the
+        # version marker then stays unchanged so the next run retries only the
+        # rows still lacking terminal_step (the gate skips rows that have it).
+        # Retries are bounded: a row leaves rows_snapshot with its run window.
+        terminal_step_backfill_fetch_failed = False
 
         for run in runs:
             run_id = _to_int(run.get("id"), 0)
@@ -3016,6 +3060,10 @@ def main(argv: list[str] | None = None) -> int:
                 # still clears it for untrusted rows.
                 row["failure_point"] = dict(reused_row["failure_point"])
                 row["symptom_step"] = _symptom_step_from_failure_point(row["failure_point"])
+                # Hold the version marker so a later run retries this row.
+                terminal_step_backfill_fetch_failed = True
+            if needs_terminal_step_backfill and isinstance(reused_row, dict):
+                _carry_cached_log_fields_into_backfill_row(row, reused_row)
             _stamp_run_origin(row, run, repo)
             run_rows.append(row)
             collected_rows_for_repo.append(dict(row))
@@ -3049,6 +3097,13 @@ def main(argv: list[str] | None = None) -> int:
             "runs_snapshot": runs_snapshot_for_repo,
             "rows_snapshot": collected_rows_for_repo,
         }
+        if terminal_step_backfill_fetch_failed:
+            # Keep the previous marker (the schema requires >= 1, so omit it
+            # when none was stored) so the next run retries the failed rows.
+            if terminal_step_failure_point_version >= 1:
+                repo_cache_updated["terminal_step_failure_point_version"] = terminal_step_failure_point_version
+            else:
+                repo_cache_updated.pop("terminal_step_failure_point_version", None)
         cached_repositories[repo] = repo_cache_updated
 
     cache_payload["repositories"] = cached_repositories

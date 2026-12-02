@@ -4622,11 +4622,17 @@ def test_main_refetches_failure_row_for_terminal_step_backfill():
 	assert calls == {"jobs": 1}
 	assert report["runs"][0]["failure_point"] == {"job_name": "review / codex-agent", "step_name": None}
 	assert report["runs"][0]["jobs_fetch_status"] == "failure"
-	assert persisted_repo["terminal_step_failure_point_version"] == 1
+	# The marker is held back (omitted, as none was stored) so a later run retries.
+	assert "terminal_step_failure_point_version" not in persisted_repo
 	assert persisted_repo["rows_snapshot"][0]["failure_point"] == {
 		"job_name": "review / codex-agent",
 		"step_name": None,
 	}
+	assert collector._cached_row_needs_terminal_step_backfill(
+		cached_run,
+		persisted_repo["rows_snapshot"][0],
+		collector._to_int(persisted_repo.get("terminal_step_failure_point_version"), 0),
+	) is True
 
 	# An untrusted live run still ends with a cleared failure_point.
 	fork_run = _terminal_step_test_run(703, event="pull_request")
@@ -4635,6 +4641,37 @@ def test_main_refetches_failure_row_for_terminal_step_backfill():
 	)
 	assert report["runs"][0]["failure_point"] == {"job_name": None, "step_name": None}
 	assert report["runs"][0]["symptom_step"] is None
+
+
+def test_main_terminal_step_backfill_keeps_cached_log_fields():
+	cached_run = _terminal_step_test_run(705)
+	stale_row = collector.compute_run_metrics("owner/repo", cached_run, jobs=[])
+	stale_row["failure_point"] = {"job_name": "review / codex-agent", "step_name": None}
+	stale_row["symptom_step"] = None
+	stale_row["log_excerpts"] = [{"step_name": "Run codex", "excerpt": "boom"}]
+	stale_row["cost_telemetry"] = {"total_cost_usd": 0.5}
+	stale_row["reviewer_findings"] = [{"lens": "CORRECTNESS"}]
+	stale_row["log_download_status"] = "cached"
+
+	for jobs_result in (_TERMINAL_STEP_TEST_JOBS, RuntimeError("jobs api down")):
+		calls, report, persisted_repo = _run_main_with_cached_terminal_step_row(
+			stale_row, cached_run, {}, jobs_result
+		)
+		assert calls == {"jobs": 1}
+		for row in (report["runs"][0], persisted_repo["rows_snapshot"][0]):
+			assert row["log_excerpts"] == [{"step_name": "Run codex", "excerpt": "boom"}]
+			assert row["cost_telemetry"] == {"total_cost_usd": 0.5}
+			assert row["reviewer_findings"] == [{"lens": "CORRECTNESS"}]
+			assert row["log_download_status"] == "cached"
+
+	# Untrusted live runs still have the carried log data stripped.
+	fork_run = _terminal_step_test_run(705, event="pull_request")
+	_, report, _ = _run_main_with_cached_terminal_step_row(
+		stale_row, fork_run, {}, _TERMINAL_STEP_TEST_JOBS
+	)
+	assert "log_excerpts" not in report["runs"][0]
+	assert "cost_telemetry" not in report["runs"][0]
+	assert report["runs"][0]["log_download_status"] == "excluded_untrusted_origin"
 
 
 def test_main_reuses_failure_row_at_current_terminal_step_version():
