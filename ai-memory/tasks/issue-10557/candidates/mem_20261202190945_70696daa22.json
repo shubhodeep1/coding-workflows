@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: B\n\nRATIONALE:\nQ1: The heal scope cannot be widened. `run_heal_plan_scope_gate` in `scripts/files_touched_scope_guard.py` (lines 1523-1530, 1608+) only approves a heal plan when every path it lists is inside the verified `ai:workflow-heal-scope:v1` marker. The marker allows `.github/workflows/ci.yml,tests/**,changelog.d/*.md`, plus the issue's own `agents.d/<N>-*.md` fragment. `scripts/implement_heal_preflight.sh` (lines 42, 55-56, 141) refuses the issue if the body was edited or a change is out of scope. Option A would therefore be held at plan time or refused at implement time. Option C changes no code and leaves the gap that likely caused the failure: CI's fallback build pulls from Docker Hub, while production first pre-seeds the base image from a mirror. Option B fits inside the scope and closes that gap. Production already does this at `scripts/clarify_isolated_run.sh:78-79`, and `scripts/clarify_base_image_preseed.sh` always exits 0 (line 17). B does not raise `CI_SANDBOX_PYTHON_IMAGE_TIMEOUT_SECS` or any job timeout.\n\nEXECUTION PLAN (required for any non-letter decision):\nQ1:\n  strategy: derive_from_repo\n  inputs:\n    - .github/workflows/ci.yml, step \"Sandbox-image Python tests\": `image_limit` at line 5383, the `clarify)` case at lines 5432-5434, and the phase check `ci_sandbox_phase_done image_resolve ...` at line 5444\n    - scripts/clarify_isolated_run.sh:78-79, the reference call: `env -u OPENROUTER_API_KEY -u GH_TOKEN -u GITHUB_TOKEN bash .../clarify_base_image_preseed.sh .../clarify_sandbox/Dockerfile >&2 || true`\n    - scripts/clarify_base_image_preseed.sh: always exits 0, prints the image ID on stdout, logs with the `CLARIFY_BASE_IMAGE_PRESEED` prefix\n    - tests/test_sandbox_python_coverage.py, the existing regression test file\n  steps:\n    - Only in the `clarify)` case of the image phase in `ci.yml`, run `scripts/clarify_base_image_preseed.sh scripts/clarify_sandbox/Dockerfile` before `bash scripts/sandbox_image.sh build --family clarify`. Run it under `env -u OPENROUTER_API_KEY -u GH_TOKEN -u GITHUB_TOKEN`, send its stdout to stderr (`>&2`) so it cannot get into the captured `image_id`, and end it with `|| true`.\n    - Count the pre-seed's time against the existing `${image_limit}` budget. Either wrap the pre-seed and the build in one `timeout ... \"${image_limit}s\"`, or give the build only the seconds left after the pre-seed. The phase's total time, and the rc-124 handling at line 5444, must stay the same. Do not change `image_limit`, its default of 300, `timeout-minutes`, or the `review` and other cases.\n    - Add a test to `tests/test_sandbox_python_coverage.py`. It reads `ci.yml` and checks that the clarify image phase calls `clarify_base_image_preseed.sh` before `sandbox_image.sh build --family clarify`. It also checks that the call unsets `GH_TOKEN` and `GITHUB_TOKEN`, ends in `|| true`, and sits inside the image-phase timeout. If the plan adds a new test file instead, register it in the test-group lists of `ci.yml` the same way other tests are listed, for example `tests/test_clarify_sandbox_base_image_preseed.py` at lines 1979/3368/4122.\n    - Add a `changelog.d/*.md` entry. Its text says the change makes the failure less likely but does not explain the earlier one: GHCR pull errors are still discarded by `scripts/sandbox_image.sh`, which is outside this heal's scope. It also says the evidence may point to a passing problem with GHCR, Docker Hub or the network.\n    - Do not edit `scripts/sandbox_image.sh` or `tests/test_sandbox_image.py` for the pull-error `detail=` logging. That work is outside this heal's scope and is deferred.\n  replaces_acceptance_criterion: Fix steps 1 and 3b of the suggested fix: log the pull error as `detail=` and print the `outcome=built` line only after the build. Both need `scripts/sandbox_image.sh`, which is outside the verified heal scope.\n  equivalence_argument: The likely cause is a slow Docker Hub base-image pull during the fallback build. The pre-seed removes that pull from CI's fallback path, exactly as production does, and the regression test keeps it there. Diagnosability does not change; nothing else gets worse. The check is not weakened and no limit is raised.\n  reversibility: The change is a few lines in one `ci.yml` case plus one test. If a human later wants the `sandbox_image.sh` diagnostics, they can add them in a separate issue whose scope includes that file. Reverting this change only removes the pre-seed call and its test.",
+  "fingerprint": "aad5a33530d8bfef6fcd4ace00918d015d17220b5c023660ad5a9e1a4f11b92c",
+  "lineage": {
+    "issue_number": 10557,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "46944711516",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46944711516",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10557"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261202190945_70696daa22",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10557,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "46944711516"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #10557",
+  "timestamps": {
+    "created_at": "2026-12-02T19:09:45Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
