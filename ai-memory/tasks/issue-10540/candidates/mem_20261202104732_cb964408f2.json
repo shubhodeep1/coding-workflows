@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":10540,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/10540\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/10542\",\"pr_number\":10542,\"branch\":\"ai/issue-10540\",\"run_id\":\"46854623716\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/46854623716\",\"changed_files\":[\".github/ai/claude_engine.json\",\".github/workflows/ci.yml\",\".github/workflows/internal-memory-maintenance.yml\",\".github/workflows/memory_maintenance.yml\",\"README.md\",\"agents.d/memory-learnings-claude-pool.md\",\"changelog.d/memory-learnings-claude-pool.md\",\"scripts/claude_engine.py\",\"scripts/memory_maintenance_extract_learnings.py\",\"tests/test_claude_engine.py\",\"tests/test_claude_pool_tiers.py\",\"tests/test_memory_learnings_claude_engine.py\",\"tools/claude-pool-broker/src/index.ts\",\"workflow-templates/ai-memory-maintenance.yml\"]}",
+  "fingerprint": "d2baf8f9d35a94afdafba095dbe471dba39c6bd41c97649214e17f23abe49e1b",
+  "lineage": {
+    "issue_number": 10540,
+    "parent_ids": [],
+    "pr_number": 10542,
+    "run_id": "46854623716",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46854623716",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/10542"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261202104732_cb964408f2",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10540,
+    "level": "run",
+    "pr_number": 10542,
+    "run_id": "46854623716"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #10540: https://github.com/shubhodeep1/coding-workflows/pull/10542",
+  "timestamps": {
+    "created_at": "2026-12-02T10:47:32Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
