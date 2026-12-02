@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Done condition and rollback: as the plan lists them for Phase 2. Quote both in the PR body.\" (linked issue #10515, Scope section)\n  expected_change_site: PR description body of PR #10518 (PR for issue #10515), not a repository file\n  confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, minimax_minimax-m3, z-ai_glm-5_3-flash]\n  EVIDENCE: The inlined PR description has the \"Pre-push test gate\" section, an \"Acceptance\" table and a \"Post-merge\" line, but it does not quote the Phase 2 \"Done when\" text or the \"Rollback\" text (\"revert. Reports written meanwhile stay valid: the checker accepts the section as optional.\") from docs/plans/issue-pr-audit-act-and-operator-steps-plan.md lines 217-218; all Phase 2 code deliverables are present and tested on HEAD; earlier editor rounds deferred this gap as TASK_GAP_DEFERRED because the editor role can only change worktree files, not the PR body; all four reviewers rated it SEVERITY: NIT\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- TASK_GAP\n  Requirement: \"Done condition and rollback: as the plan lists them for Phase 2. Quote both in the PR body.\" (linked issue #10515, Scope section)\n  Expected change site: the PR description of this PR, not a repository file.\n  Evidence of absence: The PR description has the \"Pre-push test gate\" section, an \"Acceptance\" table and a \"Post-merge\" line. It does not quote the Phase 2 \"Done when\" text or the \"Rollback\" text from docs/plans/issue-pr-audit-act-and-operator-steps-plan.md lines 217-218. Earlier editor rounds deferred this gap because the editor cannot edit the PR body. All Phase 2 code deliverables are on HEAD.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n- Notes (not findings): all other categories NONE; the reviewer checked the marker_tail change in scripts/issue_pr_audit.py (parse_detail_node lines 699-714, item_actionable lines 360-366, _digest_item lines 1459-1463) and found it correct. Out-of-scope CI: the copilot-pull-request-reviewer check-run failed with HTTP 422 custom_instructions_too_large, which this diff does not cause; \"review / codex-agent\" shows as incomplete because it is this review job, still running. HARDENING_SUGGESTIONS: NONE. HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- TASK_GAP\n  Requirement: \"Done condition and rollback: as the plan lists them for Phase 2. Quote both in the PR body.\"\n  Expected change site: The PR description (body of PR for issue #10515).\n  Evidence of absence: The PR description does not quote the Phase 2 \"Done when\" text or the \"Rollback\" text that the issue requires. Earlier review rounds deferred this gap because the autofix editor can only modify worktree files. All Phase 2 code deliverables are complete.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- TASK_GAP\n  Requirement: \"Done condition and rollback: as the plan lists them for Phase 2. Quote both in the PR body.\" (linked issue #10515, Scope section; plan lines 217-218)\n  Expected change site: PR description body of PR #10518\n  Evidence of absence: The PR description contains only the pre-push test gate and an Acceptance test table. It quotes neither the Phase 2 \"Done when\" sentence nor the \"Rollback\" sentence. All in-scope Phase 2 deliverables are on HEAD. Earlier autofix rounds deferred this as TASK_GAP_DEFERRED.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n- Notes (not findings): all other categories NONE; the reviewer verified the marker_tail fix (scripts/issue_pr_audit.py:702-712, 362-367, 358, 1459-1463) and the test test_long_pipeline_comment_keeps_its_trailing_marker (tests/test_issue_pr_audit.py:1242-1259). HARDENING_SUGGESTIONS: NONE. HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- TASK_GAP\n  Requirement: \"Done condition and rollback: as the plan lists them for Phase 2. Quote both in the PR body.\" (linked issue #10515, Scope section)\n  Expected change site: the PR description (body of PR for issue #10515) \u2014 not a repository file\n  Evidence of absence: The PR description contains the pre-push test gate and an Acceptance table but quotes neither the Phase 2 \"Done when\" text nor the \"Rollback\" text from docs/plans/issue-pr-audit-act-and-operator-steps-plan.md lines 217-218. All Phase 2 code deliverables are present and tested on HEAD. Four earlier editor rounds recorded this as TASK_GAP_DEFERRED.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n- Notes (not findings): all other categories NONE; the reviewer verified the marker_tail handling (scripts/issue_pr_audit.py:702-713, 360-367; reopened_since at line 981; _digest_item at lines 1461-1486; _render_entry at 1532-1533) and found that marker detection stays fail-closed. HARDENING_SUGGESTIONS: NONE. HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "917bb406cacd69c1f94950379b5ce4b681a89d3267539d0aac8ff6537545406f",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10518,
+    "run_id": "46852547029",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46852547029",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261202102128_1903b70bcd",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10518,
+    "run_id": "46852547029"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-02T10:21:28Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
