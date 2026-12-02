@@ -68,6 +68,9 @@ POLL_JOB_TIMEOUT_MINUTES = 30
 # #10400: the repository owner raised tests-heal-plan-and-validation's limit
 # from 20 to 30 minutes after it took 18m08s of 20 (run 46343350862).
 HEAL_JOB_TIMEOUT_MINUTES_10400 = 30
+# #10459: the repository owner raised tests-system-python's limit from 20 to
+# 30 minutes after leg 7 was cancelled at 20 with no test failure (run 46597811875).
+SYSTEM_PYTHON_JOB_TIMEOUT_MINUTES_10459 = 30
 SINGLE_FILE_MODULES_STEP = "Orchestrate poll single-file module tests"
 SINGLE_FILE_MODULES = (
 	"tests/test_orchestrate_poll_noop_suspicious_recovery.py",
@@ -6879,7 +6882,8 @@ class MovedStatic10301StepsContractTest(unittest.TestCase):
 # subset. tests-system-python's slowest of 32 shards is documented at about
 # 11-12 of its 20 minutes. Name and body unchanged; only the guard's job is new.
 SYSTEM_PYTHON_10375_SOURCE_GROUP = 0
-SYSTEM_PYTHON_10375_TIMEOUT_MINUTES = 20
+# #10459 raised the job to 30 minutes.
+SYSTEM_PYTHON_10375_TIMEOUT_MINUTES = SYSTEM_PYTHON_JOB_TIMEOUT_MINUTES_10459
 SYSTEM_PYTHON_10375_MIN_SHARDS = 32
 
 
