@@ -31,7 +31,13 @@ name: Auto release stable
     # daily promote cycle (00:00): whichever of the two dispatched a gate
     # first is then visible to the other's in-flight check.
     - cron: "30 */6 * * *"
-  workflow_dispatch: {}
+  workflow_dispatch:
+    inputs:
+      stale_tip_run_id:
+        description: "Set by the release job of test-and-mark-stable.yml after RELEASE_STALE_TIP (stale-tip retry, issue #10344): that run id is left out of the in-flight check once its release job is verified failed. Leave empty for a manual run."
+        type: string
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -48,11 +54,11 @@ concurrency:
 
 jobs:
   release-check:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           fetch-depth: 1
 
@@ -80,6 +86,13 @@ jobs:
           # the oldest live queued run has waited this many minutes; 0 turns
           # it off. Bounded by AUTO_RELEASE_STABLE_QUEUE_BACKOFF_HOURS.
           RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES: ${{ vars.RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES || '30' }}
+          # Ready-PR check (issue #10344): skip with ready_pr_pending while an
+          # open pull request into stable has been ready for less than this
+          # many hours; 0 turns it off.
+          AUTO_RELEASE_STABLE_READY_PR_MAX_HOURS: ${{ vars.AUTO_RELEASE_STABLE_READY_PR_MAX_HOURS || '6' }}
+          # Stale-tip retry (issue #10344): validated by the script; reaches it
+          # only through env, never inline in run.
+          AUTO_RELEASE_STALE_TIP_RUN_ID: ${{ inputs.stale_tip_run_id || '' }}
           # Forward-merge retry (issue #10363): re-dispatch forward-merge-stable-to-main.yml when stable is not in main.
           AUTO_RELEASE_FORWARD_MERGE_RETRY_ENABLED: ${{ vars.AUTO_RELEASE_FORWARD_MERGE_RETRY_ENABLED || 'true' }}
         run: |

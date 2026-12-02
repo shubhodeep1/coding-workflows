@@ -22,5 +22,5 @@ LOG_PREFIX.name=ISSUE_PR_AUDIT_PURGE
 LOG_PREFIX.name=ISSUE_PR_AUDIT_TG
 - `ISSUE_PR_AUDIT_END` (`scripts/issue_pr_audit_run.sh telegram`, #10153): `outcome=<completed|degraded|failed>`.
 LOG_PREFIX.name=ISSUE_PR_AUDIT_END
-- `ISSUE_PR_AUDIT_SKIPPED` (`scripts/issue_pr_audit_run.sh`, #10153): `reason=<disabled|token_missing|collect_failed|no_digest|report_invalid|run_context_invalid> [stage=<sub>]`.
+- `ISSUE_PR_AUDIT_SKIPPED` (`scripts/issue_pr_audit_run.sh`, #10153): `reason=<disabled|token_missing|collect_failed|no_digest|report_invalid|run_context_invalid|credential_remaining> [stage=<sub>]`. `credential_remaining` (stage `scrub-credentials`) means a persisted checkout credential could not be ruled out, so `model-input.md` was deleted and the analyze step then logs `no_digest`.
 LOG_PREFIX.name=ISSUE_PR_AUDIT_SKIPPED
