@@ -112,6 +112,7 @@ jobs:
         run: |
           set -uo pipefail
           engine="codex"
+          selected_line=""
           extraction_enabled="false"
           case "$(printf '%s' "${MEMORY_LEARNINGS_EXTRACT_ENABLED}" | tr '[:upper:]' '[:lower:]')" in
             1|true|yes|on)
@@ -129,7 +130,15 @@ jobs:
             else
               # shellcheck source=/dev/null
               if source "${engine_helper}"; then
-                engine="$(ai_engine_for_role MEMORY_LEARNINGS || echo codex)"
+                # The helper's AI_ENGINE_SELECTED line is held back and the
+                # "Resolve MEMORY_LEARNINGS engine" step prints one final line,
+                # so a downgrade to codex does not also log engine=claude.
+                # Other helper stderr (warnings) still reaches the log.
+                engine_log="$(mktemp "${RUNNER_TEMP:-/tmp}/memory-learnings-engine-XXXXXX")"
+                engine="$(ai_engine_for_role MEMORY_LEARNINGS 2>"${engine_log}" || echo codex)"
+                selected_line="$(grep -m1 '^AI_ENGINE_SELECTED role=MEMORY_LEARNINGS ' "${engine_log}" || true)"
+                grep -v '^AI_ENGINE_SELECTED role=MEMORY_LEARNINGS ' "${engine_log}" >&2 || true
+                rm -f "${engine_log}"
               else
                 echo "::warning::Failed to source the trusted ai_engine.sh; repository learnings stay on codex." >&2
               fi
@@ -137,10 +146,15 @@ jobs:
           fi
           [ "${engine}" = "claude" ] || engine="codex"
           echo "engine=${engine}" >> "$GITHUB_OUTPUT"
+          echo "selected_line=${selected_line}" >> "$GITHUB_OUTPUT"
 
+      # Step caps keep a slow install or pool probe from using the 20-minute
+      # job budget before "Run memory compaction" (run 40752760153). Both
+      # steps are continue-on-error, so a timeout fails open.
       - name: Install Claude Code CLI
         if: steps.ai_engine.outputs.engine == 'claude'
         continue-on-error: true
+        timeout-minutes: 3
         uses: ./.codex-workflow-src/.github/actions/install-claude
         with:
           config_path: .codex-workflow-src/.github/ai/claude_engine.json
@@ -149,6 +163,7 @@ jobs:
         id: claude_pool
         if: steps.ai_engine.outputs.engine == 'claude'
         continue-on-error: true
+        timeout-minutes: 3
         uses: ./.codex-workflow-src/.github/actions/claude-pool-token
         with:
           config_path: .codex-workflow-src/.github/ai/claude_engine.json
@@ -161,6 +176,7 @@ jobs:
         id: memory_learnings_engine
         env:
           SELECTED_ENGINE: ${{ steps.ai_engine.outputs.engine }}
+          SELECTED_LINE: ${{ steps.ai_engine.outputs.selected_line }}
           POOL_AVAILABLE: ${{ steps.claude_pool.outputs.available }}
           POOL_REASON: ${{ steps.claude_pool.outputs.reason }}
         run: |
@@ -173,9 +189,13 @@ jobs:
                 oidc_unavailable|broker_not_configured)
                   engine="codex"
                   echo "AI_ENGINE_SELECTED role=MEMORY_LEARNINGS engine=codex reason=${POOL_REASON}"
+                  SELECTED_LINE=""
                   ;;
               esac
             fi
+          fi
+          if [ -n "${SELECTED_LINE:-}" ]; then
+            echo "${SELECTED_LINE}"
           fi
           echo "engine=${engine}" >> "$GITHUB_OUTPUT"
 
@@ -232,6 +252,9 @@ jobs:
           work_dir="$(mktemp -d)"
           cleanup() {
             rm -rf "${work_dir}"
+            # Claude is not needed after extraction; drop the pool's token
+            # files before compaction runs caller-checkout code.
+            rm -rf -- "${RUNNER_TEMP:-/tmp}/claude-pool/tokens" "${RUNNER_TEMP:-/tmp}/claude-pool/token"
           }
           trap cleanup EXIT
 

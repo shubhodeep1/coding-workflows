@@ -402,8 +402,13 @@ def request_extracted_learnings_claude(prompt: str, support_dir: str) -> list[di
 
 		exit_code = result.returncode
 		if exit_code == 0:
+			try:
+				learnings = normalize_model_output(output_path.read_text(encoding="utf-8"))
+			except (OSError, ValueError) as exc:
+				_print_claude_usage(CLAUDE_FAILED_REASON, "0")
+				raise ModelExtractionFailure(CLAUDE_FAILED_REASON) from exc
 			_print_claude_usage("ok", "0")
-			return normalize_model_output(output_path.read_text(encoding="utf-8"))
+			return learnings
 		if exit_code == CLAUDE_EXIT_FALLBACK:
 			_print_claude_usage("fallback", str(exit_code))
 			return request_extracted_learnings(prompt)

@@ -365,13 +365,14 @@ def test_extract_step_receives_engine_and_support_dir() -> None:
 	assert 'if [ "${AI_ENGINE_RESOLVED_MEMORY_LEARNINGS:-}" != "claude" ] && [ -z "${OPENROUTER_API_KEY:-}" ]; then' in run
 
 
-def _resolve(tmp_path: Path, selected: str, available: str, reason: str) -> tuple[str, str]:
+def _resolve(tmp_path: Path, selected: str, available: str, reason: str, selected_line: str = "") -> tuple[str, str]:
 	output = tmp_path / "github_output"
 	output.write_text("", encoding="utf-8")
 	env = {
 		"PATH": os.environ.get("PATH", "/usr/bin:/bin"),
 		"GITHUB_OUTPUT": str(output),
 		"SELECTED_ENGINE": selected,
+		"SELECTED_LINE": selected_line,
 		"POOL_AVAILABLE": available,
 		"POOL_REASON": reason,
 	}
@@ -426,3 +427,97 @@ def test_oidc_unavailable_run_calls_openrouter(
 	assert status == 0
 	assert len(calls) == 1
 	assert not fake_support["log"].exists()
+
+
+def test_exit_0_with_malformed_output_logs_claude_failed(
+	tmp_path: Path,
+	fake_support: dict[str, Path],
+	monkeypatch: pytest.MonkeyPatch,
+	capsys: pytest.CaptureFixture[str],
+) -> None:
+	monkeypatch.setenv("AI_ENGINE_RESOLVED_MEMORY_LEARNINGS", "claude")
+	monkeypatch.setenv("FAKE_CLAUDE_OUTPUT", "{\"not\": \"an array\"}")
+	calls = _openrouter_stub(monkeypatch)
+
+	status, _ = _run_main(tmp_path, monkeypatch, str(fake_support["support"]))
+
+	assert status == 12
+	assert calls == []
+	stderr = capsys.readouterr().err
+	assert "outcome=ok" not in stderr
+	assert "outcome=claude_failed exit=0" in stderr
+	assert "memory_maintenance_extract_learnings: claude_failed" in stderr
+
+
+SELECTED_HELPER_LINE = "AI_ENGINE_SELECTED role=MEMORY_LEARNINGS engine=claude model=claude-sonnet-5-5 effort= source=default"
+
+
+@pytest.mark.parametrize("reason", ["oidc_unavailable", "broker_not_configured"])
+def test_downgrade_drops_the_helper_line(tmp_path: Path, reason: str) -> None:
+	stdout, output = _resolve(tmp_path, "claude", "false", reason, SELECTED_HELPER_LINE)
+	assert stdout.splitlines() == [f"AI_ENGINE_SELECTED role=MEMORY_LEARNINGS engine=codex reason={reason}"]
+	assert output == "engine=codex\n"
+
+
+def test_kept_engine_prints_the_helper_line_once(tmp_path: Path) -> None:
+	stdout, output = _resolve(tmp_path, "claude", "true", "selected", SELECTED_HELPER_LINE)
+	assert stdout.splitlines() == [SELECTED_HELPER_LINE]
+	assert output == "engine=claude\n"
+
+
+def test_resolve_ai_engine_holds_back_the_helper_line(tmp_path: Path) -> None:
+	workspace = tmp_path / "workspace"
+	(workspace / "scripts").mkdir(parents=True)
+	(workspace / "scripts" / "memory_helpers.sh").write_text("", encoding="utf-8")
+	(workspace / "scripts" / "memory_maintenance_extract_learnings.py").write_text("", encoding="utf-8")
+	helper_dir = workspace / ".codex-workflow-src" / "scripts"
+	helper_dir.mkdir(parents=True)
+	(helper_dir / "ai_engine.sh").write_text(
+		"ai_engine_for_role()\n{\n"
+		"\techo '::warning::helper warning' >&2\n"
+		f"\techo '{SELECTED_HELPER_LINE}' >&2\n"
+		"\tprintf 'claude\\n'\n}\n",
+		encoding="utf-8",
+	)
+	runner_temp = tmp_path / "runner_temp"
+	runner_temp.mkdir()
+	output = tmp_path / "github_output"
+	output.write_text("", encoding="utf-8")
+	env = {
+		"PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+		"GITHUB_OUTPUT": str(output),
+		"GITHUB_WORKSPACE": str(workspace),
+		"RUNNER_TEMP": str(runner_temp),
+		"MEMORY_LEARNINGS_EXTRACT_ENABLED": "true",
+		"WORKFLOW_SRC_REF": "",
+	}
+	result = subprocess.run(
+		["bash", "-c", _step_run_text("Resolve AI engine")],
+		cwd=workspace,
+		env=env,
+		capture_output=True,
+		text=True,
+		check=True,
+	)
+	assert "AI_ENGINE_SELECTED" not in result.stdout + result.stderr
+	assert "::warning::helper warning" in result.stderr
+	assert output.read_text(encoding="utf-8").splitlines() == ["engine=claude", f"selected_line={SELECTED_HELPER_LINE}"]
+	assert list(runner_temp.iterdir()) == []
+
+
+def test_pool_steps_are_capped_inside_the_job_budget() -> None:
+	job = _workflow()["jobs"]["memory_maintenance"]
+	steps = {step.get("name"): step for step in job["steps"]}
+	capped = 0
+	for name in ("Install Claude Code CLI", "Resolve Claude credential", EXTRACT_STEP):
+		minutes = steps[name]["timeout-minutes"]
+		assert isinstance(minutes, int), name
+		capped += minutes
+	# Checkouts and "Run memory compaction" keep room inside the job cap.
+	assert job["timeout-minutes"] - capped >= 4
+
+
+def test_extract_cleanup_drops_pool_tokens() -> None:
+	steps = {step.get("name"): step for step in _workflow()["jobs"]["memory_maintenance"]["steps"]}
+	run = steps[EXTRACT_STEP]["run"]
+	assert 'rm -rf -- "${RUNNER_TEMP:-/tmp}/claude-pool/tokens" "${RUNNER_TEMP:-/tmp}/claude-pool/token"' in run
