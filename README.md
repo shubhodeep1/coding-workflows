@@ -5297,7 +5297,10 @@ merge-base: failures that also happen there are reported as inherited, not
 caused by the change. For `ruff` and ShellCheck it compares findings instead:
 only findings the merge-base copy of the file did not have count, so a file
 that already had lint errors does not fail. The result is written as a stamp for `HEAD` under
-`${TMPDIR:-/tmp}/claude-prepush-gate/`, outside the repository. Fix failures
+`${TMPDIR:-/tmp}/claude-prepush-gate/`, outside the repository. With the
+Claude Code Bash sandbox on, `stamp` writes under the sandbox temp dir
+(`/tmp/claude-<uid>`) while the push hook runs outside it; the hook looks there
+too, so the stamp does not need to be rerun outside the sandbox. Fix failures
 the change caused and stamp again; do not weaken an assertion unless the task
 names that behaviour change.
 
