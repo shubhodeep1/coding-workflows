@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import textwrap
 from datetime import datetime, timedelta, timezone
@@ -18,6 +19,11 @@ ORCHESTRATE_POLL_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "orchestrate_p
 POLLER_SCRIPT = REPO_ROOT / "scripts" / "orchestrate_poll_process.sh"
 GH_HELPERS_SCRIPT = REPO_ROOT / "scripts" / "gh_helpers.sh"
 THREAD_REUSE_HELPER = REPO_ROOT / "scripts" / "codex_thread_reuse.sh"
+
+# The editor step's run: body lives in scripts/implement_step_run_codex_implementation.sh
+# (#10409); read implement.yml with that body inlined again.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from review_autofix_step_scripts import expanded_implement_text  # noqa: E402
 
 
 def _run_bash(script: str, cwd: Path, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
@@ -160,7 +166,7 @@ def _active_issues_from_stdout(stdout: str) -> list[str]:
 
 
 def test_implement_workflow_delegates_stall_guard_launch_to_thread_reuse_helper() -> None:
-	text = IMPLEMENT_WORKFLOW.read_text(encoding="utf-8")
+	text = expanded_implement_text()
 	for snippet in [
 		"codex_stall_guard.sh",
 		"CODEX_STALL_GUARD_ENABLED:",
