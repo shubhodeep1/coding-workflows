@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/test-and-mark-stable.yml:N/A | severity=low | confidence=2\n  flagged_by: [anthropic_claude-sonnet-5_5]\n  PROBLEM: The check-run `copilot-pull-request-reviewer` on head 22c2ef5 failed with `custom_instructions_too_large` (HTTP 422, \"Prompt too big after adding system message\") inside the third-party Copilot action.\n  WHY: The failure comes from the size of the instruction bundle that action loads, not from any line in this PR, so no edit to the PR can clear it. The source rated it NIT, and the ledger maps NIT to low.\n- tests/test_test_and_mark_stable_step_scripts_contract.py:299-308 | severity=low | confidence=3\n  flagged_by: [minimax_minimax-m3]\n  PROBLEM: `test_capacity_edited_step_bodies_parse_as_bash` now uses `_all_steps(expanded_test_and_mark_stable_text())`, and the comment says this is needed for the Phase 3b body. The steps the test iterates are not in TEST_AND_MARK_STABLE_STEP_SCRIPTS, so the expanded and raw text are identical and the comment misstates the motivation.\n  WHY: The change is safe and fails no assertion. Only the explanatory comment is inaccurate. The source rated it NIT, and the ledger maps NIT to low.\n- tests/test_test_and_mark_stable_step_scripts_contract.py:148-156 | severity=low | confidence=1\n  flagged_by: [minimax_minimax-m3]\n  PROBLEM: The Phase 3c and Phase 6 `if: steps.wait-implement.outputs.pr_number != ''` assertions match the workflow, so this entry confirms no defect.\n  WHY: The reviewer verified it by grep and reported it as a confirmation. The source rated it NIT, and the ledger maps NIT to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- .github/workflows/test-and-mark-stable.yml:N/A | severity=NIT | confidence=2\n  PROBLEM: The check-run `copilot-pull-request-reviewer` on head 22c2ef5 failed with `custom_instructions_too_large` (HTTP 422) while the third-party Copilot action built its own prompt.\n  WHY: The check cannot pass whatever this diff contains. The failure comes from the instruction bundle size and is not caused by any line in this PR.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- tests/test_test_and_mark_stable_step_scripts_contract.py:299-308 | severity=NIT | confidence=3\n  PROBLEM: `test_capacity_edited_step_bodies_parse_as_bash` now uses `_all_steps(expanded_test_and_mark_stable_text())`. The steps it iterates are not in TEST_AND_MARK_STABLE_STEP_SCRIPTS, so the expanded and raw text are identical. The comment's stated motivation is therefore wrong.\n  WHY: This is a minor accuracy issue in the explanatory comment only. It does not fail at runtime.\n- tests/test_test_and_mark_stable_step_scripts_contract.py:148-156 | severity=NIT | confidence=1\n  PROBLEM: The Phase 3c and Phase 6 `if:` assertions are consistent with the workflow at lines 1331/1352 and 1725.\n  WHY: This confirms that the LAST RUN DIFF introduced no defect in this region.\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "df313727e53a417a2fe5727bf2401c8502accd1743f015460e34c24bb51daa5c",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10414,
+    "run_id": "46788665194",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46788665194",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261202015317_c3c499107c",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10414,
+    "run_id": "46788665194"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 3 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-02T01:53:17Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
