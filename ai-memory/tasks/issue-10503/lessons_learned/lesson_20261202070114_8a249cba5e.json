@@ -1,0 +1,22 @@
+{
+  "discovered_at": "2026-12-02T07:01:14Z",
+  "issue_number": 10503,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 002 as out-of-scope; anchor=.github/workflows/review_autofix.yml:1913; cited_path=.github/workflows/review_autofix.yml; files_touched=.github/workflows/orchestrate_poll.yml, README.md, agents.d/10503-stall-review-settling-guard.md, changelog.d/10503-stall-review-settling-guard.md, scripts/orchestrate_poll_process.sh, tests/test_orchestrate_poll_process.py, tests/test_retrigger_inflight_direct_fallback.py, tests/test_review_dispatch_default_branch.py, tests/test_stall_review_settling_guard.py.",
+  "phase": "review_autofix",
+  "pr_number": 10507,
+  "record_id": "lesson_20261202070114_8a249cba5e",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    ".github/workflows/review_autofix.yml",
+    ".github/workflows/orchestrate_poll.yml",
+    "README.md",
+    "agents.d/10503-stall-review-settling-guard.md",
+    "changelog.d/10503-stall-review-settling-guard.md",
+    "scripts/orchestrate_poll_process.sh",
+    "tests/test_orchestrate_poll_process.py",
+    "tests/test_retrigger_inflight_direct_fallback.py",
+    "tests/test_review_dispatch_default_branch.py",
+    "tests/test_stall_review_settling_guard.py"
+  ]
+}
