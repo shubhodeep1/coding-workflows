@@ -1590,8 +1590,9 @@ def test_acceptance_fetch_reads_the_newest_trusted_plan_comment(tmp_path):
 def test_acceptance_fetch_ignores_an_inherited_rate_limit_breaker(tmp_path, monkeypatch):
 	# Issue #10510: an active breaker line inherited from the environment must
 	# not skip the fetch's optional gh calls.
-	# The isolation comes from the GH_RATE_LIMIT_BREAKER_FILE pin in _setup,
-	# which replaces the inherited value; this test guards that pin.
+	# The isolation comes from the GH_RATE_LIMIT_BREAKER_FILE pins in _setup and
+	# _with_fake_gh (the later one wins), which replace the inherited value; the
+	# test fails only when both pins are gone.
 	inherited = tmp_path / "inherited_breaker"
 	inherited.write_text("core 9999999999\n", encoding="utf-8")
 	monkeypatch.setenv("GH_RATE_LIMIT_BREAKER_FILE", str(inherited))
