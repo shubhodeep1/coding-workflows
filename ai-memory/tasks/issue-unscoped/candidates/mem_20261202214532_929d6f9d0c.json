@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/collect_workflow_logs.py:2914-3076 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, minimax_minimax-m3, z-ai_glm-5_3-flash]\n  PROBLEM: When a cached failure row needs the terminal-step backfill, it is rebuilt from scratch via compute_run_metrics and written over rows_snapshot, dropping cached log_excerpts, cost_telemetry, reviewer_findings, resolver_terminal, ai_memory, root_failure_class and log_download_status.\n  WHY: This violates \"Existing fields keep their values\", and rows then re-download log archives or permanently lose their cached data; the new test uses jobs=[] and cannot detect it. Reviewers rated it MAJOR; the ledger maps that to high.\n- scripts/collect_workflow_logs.py:3008-3046 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, minimax_minimax-m3, z-ai_glm-5_3-flash]\n  PROBLEM: terminal_step_failure_point_version is advanced unconditionally, even when the jobs refetch for a backfill row failed, so _cached_row_needs_terminal_step_backfill returns False afterwards and the row is never retried.\n  WHY: A transient jobs-API error permanently loses terminal-step attribution for that row. Severity disagreement: gemini rated it MAJOR, the others NIT, so the highest is used.\n- scripts/collect_workflow_logs.py:3074-3078 | severity=low | confidence=3\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: Because the backfilled row no longer carries log_excerpts/cost_telemetry, the cache reuse at 3074-3078 finds nothing and previously downloaded log archives are fetched again.\n  WHY: Unnecessary log-archive downloads consume the log budget and bandwidth. The reviewer rated it NIT.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/collect_workflow_logs.py:2914-2920, 3001-3021, 3043-3050, 3074-3076 | severity=high (MAJOR) | confidence=4\n  PROBLEM: The backfill row is rebuilt with compute_run_metrics and replaces the cached row, so cached log_excerpts, cost_telemetry, reviewer_findings, resolver_terminal, ai_memory, root_failure_class and log_download_status are lost. Archives are re-downloaded for rows inside max-log-runs, and rows outside it lose the data permanently.\n  WHY: This contradicts \"Existing fields keep their values\" and the \"no new kind of gh call\" constraint, and the new test cannot detect it.\n- scripts/collect_workflow_logs.py:3043-3046, 1411-1412, 3008-3018 | severity=low (NIT) | confidence=3\n  PROBLEM: The version marker is written as 1 even when the jobs refetch failed.\n  WHY: A transient jobs-API error means the row is never attributed, because the gate is version-wide. This is consistent with the cancelled-failure-point pattern.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- scripts/collect_workflow_logs.py:3005-3021 | severity=high (MAJOR) | confidence=4\n  PROBLEM: The backfilled row is rebuilt by compute_run_metrics, discarding cached log_excerpts, cost_telemetry, reviewer_findings, resolver_terminal, ai_memory, root_failure_class and log_download_status.\n  WHY: Cached metadata is wiped, archives are re-downloaded and telemetry is re-processed, violating \"Existing fields keep their values\".\n- scripts/collect_workflow_logs.py:3043-3046 | severity=high (MAJOR) | confidence=4\n  PROBLEM: The version marker advances to 1 even if the one-shot jobs refetch fails.\n  WHY: The terminal-step attribution is never retried for that run.\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- scripts/collect_workflow_logs.py:3001-3007, 3032-3052 | severity=high (MAJOR) | confidence=4\n  PROBLEM: The backfill path builds a fresh row via compute_run_metrics, and rows_snapshot (line 3050) overwrites the cache. The cached log_excerpts, cost_telemetry, reviewer_findings, resolver_terminal, ai_memory, root_failure_class and log_download_status are not carried over.\n  WHY: This violates \"Existing fields keep their values\" and triggers redundant downloads. The cache lookup at line 3074 finds no cached log data, so the code falls into the re-download path at line 3116.\n- scripts/collect_workflow_logs.py:3008-3018, 3043-3046 | severity=low (NIT) | confidence=4\n  PROBLEM: The version is persisted unconditionally, even when the jobs API failed transiently for a row.\n  WHY: The row is never re-attempted and permanently lacks terminal_step. The test asserts this behavior, and there is no per-row retry.\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/collect_workflow_logs.py:2914-2920, 3001-3007, 3008-3018, 3043-3050 | severity=high (MAJOR) | confidence=4\n  PROBLEM: The backfill row is rebuilt from scratch and overwrites rows_snapshot, losing log_excerpts, cost_telemetry, reviewer_findings, resolver_terminal, ai_memory and root_failure_class. Only failure_point and symptom_step are restored on a failed refetch.\n  WHY: This silently erases cached data, re-triggers archive downloads and violates \"Existing fields keep their values\". The new test uses jobs=[] and cannot detect it.\n- scripts/collect_workflow_logs.py:3008-3018, 3043-3046 | severity=low (NIT) | confidence=3\n  PROBLEM: The version marker is advanced unconditionally even when the backfill refetch failed.\n  WHY: The row is never retried and permanently lacks terminal_step. The cancelled_failure_point_version has the same shape, but these rows are the primary log-analysis targets.\n- scripts/collect_workflow_logs.py:3074-3078, 3001-3021 | severity=low (NIT) | confidence=3\n  PROBLEM: The stripped row has no log_excerpts/cost_telemetry, so the cache reuse at 3074-3078 finds nothing and log archives are re-fetched.\n  WHY: This causes repeated unnecessary downloads that consume the log budget and bandwidth.\n- scripts/collect_workflow_logs.py:1331-1350; tests/test_collect_workflow_logs.py:204-225 | severity=low (NIT) | confidence=1\n  PROBLEM: None. The backward-compatibility audit found the change additive, and it is reported only to document the audit.\n  WHY: Not applicable. No action required.\n- scripts/collect_workflow_logs.py:1291-1320, 1434-1441, 1132-1158, 1398-1440 | severity=low (NIT) | confidence=1\n  PROBLEM: None found. The terminal-step path reuses the untrusted-origin gate.\n  WHY: Not applicable.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "77f4b02f3d021b73c12a4dd24e69ba7307b13d674ab3743b78ee5a1ae2001218",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10563,
+    "run_id": "46972923480",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46972923480",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261202214532_929d6f9d0c",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10563,
+    "run_id": "46972923480"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-02T21:45:32Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
