@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_review_prepush_test_gate.py:1581-1600 | severity=major\u2192high | confidence=4\n  flagged_by: [google_gemini-3_1-flash-lite]\n  PROBLEM: The regression test fails to isolate the test from the hardcoded breaker file path in _setup.\n  WHY: `_setup` hardcodes GH_RATE_LIMIT_BREAKER_FILE, overriding the monkeypatched value, so the test gives false assurance. Severity is MAJOR in the source. Other reviewers (anthropic_claude-sonnet-5_5, minimax_minimax-m3) traced the call order and found the test valid.\n- tests/test_review_prepush_test_gate.py:1581 | severity=low | confidence=4\n  flagged_by: [minimax_minimax-m3]\n  PROBLEM: The test name `test_acceptance_fetch_ignores_an_inherited_rate_limit_breaker` implies it pins production behavior, but it passes because `_setup` (line 141) overrides the breaker file.\n  WHY: The name misrepresents what is verified, and a name such as `test_setup_pins_its_own_breaker_file` would match the assertion.\n- tests/conftest.py:148-156 | severity=low | confidence=2\n  flagged_by: [minimax_minimax-m3, anthropic_claude-sonnet-5_5]\n  PROBLEM: The autouse fixture `_isolate_gh_rate_limit_breaker_file` only sets `os.environ`, so a test that builds a subprocess env from scratch still falls back to the shared `/tmp/.gh_rate_limit_circuit_breaker`.\n  WHY: The residual risk is real but acceptable for the issue's scope, and no test in the diff is shown to hit it. Anthropic rated it a NIT hardening suggestion (confidence 1).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tests/conftest.py:`_isolate_gh_rate_limit_breaker_file` | severity=NIT | confidence=1\n  PROBLEM: The fixture only sets `os.environ`. A test that builds a subprocess env from scratch still falls back to the shared `/tmp/.gh_rate_limit_circuit_breaker`.\n  WHY: No test is shown to write a breaker line there, and no fix is required. If one does, pin the variable in that test's env dict (hardening suggestion, risk score 1).\n- The pass-1 finding that `test_acceptance_fetch_ignores_an_inherited_rate_limit_breaker` is vacuous was checked and dropped as invalid. The test is red on base and green with the fix.\n- Every other checklist section: NONE. Task completeness: all deliverables present.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- tests/test_review_prepush_test_gate.py:1581-1600 | severity=MAJOR | confidence=4\n  PROBLEM: The regression test fails to isolate the test from the hardcoded breaker file path in _setup.\n  WHY: `_setup` returns an env dict that hardcodes \"GH_RATE_LIMIT_BREAKER_FILE\" to `str(tmp_path / \"breaker\")`. This overrides the test's monkeypatched value, so the test does not verify that an inherited breaker file is ignored.\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- tests/test_review_prepush_test_gate.py:1581 | severity=NIT | confidence=4\n  PROBLEM: The test name promises that production code ignores an inherited tripped breaker, but the test passes because `_setup` (line 141) overrides `GH_RATE_LIMIT_BREAKER_FILE`.\n  WHY: The name misrepresents what is verified, even though the test is a valid regression test for the `_setup` override.\n- tests/conftest.py:148-156 | severity=NIT | confidence=2\n  PROBLEM: The autouse fixture only mutates `os.environ` via `monkeypatch.setenv`. A test that builds its subprocess env without `GH_RATE_LIMIT_BREAKER_FILE` falls back to `DEFAULT_BREAKER_FILE` (`scripts/gh_api_retry.py:54`).\n  WHY: This is the same class of hazard the fixture was meant to remove, so calling it a full mitigation overstates it. It is not a bug introduced by this PR.\n- The Gemini finding at tests/test_review_prepush_test_gate.py:1581 was rejected in a cross-pollination note: the call order shows the test is a valid regression test for the line 141 override.\n- Task completeness: NONE. All deliverables are present.\n=== END FINDINGS FROM minimax_minimax-m3 ===",
+  "fingerprint": "9f43a2f6f5aff0dc708f3f2b4079130f4cdaedebdff49d679787e284315b3da3",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10512,
+    "run_id": "46796869441",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46796869441",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261202031747_14b94c7c64",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10512,
+    "run_id": "46796869441"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-02T03:17:47Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
