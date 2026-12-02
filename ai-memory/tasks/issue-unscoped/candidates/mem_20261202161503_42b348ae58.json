@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/gh_helpers.sh:2135-2136 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, minimax_minimax-m3, z-ai_glm-5_3-flash]\n  PROBLEM: `_is_gh_permanent_failure` holds two consecutive `grep` pipelines. Line 2135 is the stale `[A-Za-z_]+` pattern and line 2136 is the corrected `[A-Za-z_][A-Za-z0-9_]*` pattern. Only the last one's exit status is returned, so line 2135 is dead code.\n  WHY: Classification is correct today. The duplicate costs a second grep on every failed gh call and creates a drift hazard if only one line is edited. Severity disagreement: reviewers rated it NIT (anthropic_claude-sonnet-5_5, minimax_minimax-m3 under performance, z-ai_glm-5_3-flash) or MAJOR (google_gemini-3_1-flash-lite, minimax_minimax-m3 under correctness). The highest is used. MAJOR is mapped to high.\n- scripts/collect_workflow_logs.py:795-798 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, minimax_minimax-m3, z-ai_glm-5_3-flash]\n  PROBLEM: In `normalize_workflow_family()`, line 795 assigns `tier1_stem` and line 796 immediately overwrites it. Line 798 repeats the `ai-`/`internal-` prefix strip on an already-stripped value, which is a no-op.\n  WHY: Output is correct, but the leftover merge-resolve lines are misleading and invite a regression in a later edit. All three reviewers rated it NIT, mapped here to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/gh_helpers.sh:2135-2136 | severity=NIT | confidence=5\n  PROBLEM: `_is_gh_permanent_failure()` has two consecutive `grep` pipelines, one stale and one corrected, left over from the merge-resolve commit. Only the exit status of line 2136 is returned, so line 2135 does nothing.\n  WHY: Classification is correct today, but every failed `gh_retry` attempt runs the grep twice. A later edit to only one line would silently change the effective rule. The fix is to delete line 2135.\n- scripts/gh_helpers.sh:2135-2136 | severity=NIT | confidence=4\n  PROBLEM: Each call to `_is_gh_permanent_failure` runs the same grep twice (performance section).\n  WHY: This is a small constant-factor cost paid only on a failed `gh` call. It does not change behavior.\n- scripts/collect_workflow_logs.py:795-798 | severity=NIT | confidence=5\n  PROBLEM: In `normalize_workflow_family()`, line 795 assigns `tier1_stem` and line 796 overwrites it. Line 798 strips the prefix again from an already-stripped value.\n  WHY: Output is correct (`internal-tier1-ci-doctor.yml` gives `tier1_ci_doctor`). The leftover lines are misleading and could cause a regression in a later edit. The fix is to delete line 795 and return `tier1_stem.replace(\"-\", \"_\")`.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- scripts/gh_helpers.sh:2135-2136 | severity=MAJOR | confidence=5\n  PROBLEM: `_is_gh_permanent_failure` has two consecutive identical `grep` pipelines. The first uses the old `[A-Za-z_]+` pattern and the second uses the fixed `[A-Za-z_][A-Za-z0-9_]*` pattern.\n  WHY: This is a maintenance hazard and causes redundant execution on every call. Only the second pipeline's result is effectively used. The two should be consolidated into one correct definition.\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- scripts/gh_helpers.sh:2135-2136 | severity=MAJOR | confidence=5\n  PROBLEM: `_is_gh_permanent_failure()` has two consecutive `grep` pipelines, one with the old pattern and one with the fixed pattern. The function's exit status comes from the last command, so line 2135 is dead code that runs on every call.\n  WHY: It is functionally correct today because line 2136's pattern is a superset of line 2135's. It doubles per-call grep work on the `gh_retry` hot path and creates a silent drift hazard, with no test pinning both branches.\n- scripts/collect_workflow_logs.py:795-798 | severity=NIT | confidence=5\n  PROBLEM: In `normalize_workflow_family()`, line 795 is overwritten by line 796, and line 798 applies the prefix strip again to an already-stripped value.\n  WHY: Behavior is correct because the strips are idempotent. The merge-resolve leftover is misleading and invites a regression.\n- scripts/gh_helpers.sh:2135-2136 | severity=NIT | confidence=5\n  PROBLEM: The duplicate grep means `_is_gh_permanent_failure()` runs two greps on every failed call, and `gh_retry` / `gh_retry_to_file` invoke it once per attempt (performance section).\n  WHY: This is constant-factor CPU/IO cost on the `gh_retry` retry path, with no observable latency impact at single-call scale.\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/gh_helpers.sh:2135-2136 | severity=NIT | confidence=5\n  PROBLEM: `_is_gh_permanent_failure` has two consecutive `grep` pipelines, left by merge-resolve commit a9cd844. Line 2135 has the old pattern and line 2136 the corrected one. Only line 2136's exit status is returned.\n  WHY: There is no misclassification today, since the second pattern is a strict superset of the first. Every failed gh call pays a second grep, and an edit that touches only line 2135 has no effect, which matters because the function gates retry classification.\n- scripts/collect_workflow_logs.py:795-798 | severity=NIT | confidence=5\n  PROBLEM: In `normalize_workflow_family`, line 795 is dead because line 796 overwrites it. Line 798 repeats the `re.sub` on an already-stripped value, which is a no-op.\n  WHY: Behavior is correct and the tests cover it. The redundant structure misstates which transformation is authoritative, and a later edit could break prefixed-tier1 matching.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "bc37bbf5e2f2602f1e0c151249b291ebcb5db2f87a5547595ee35aaf64f3ef29",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10295,
+    "run_id": "46911376674",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46911376674",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261202161503_42b348ae58",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10295,
+    "run_id": "46911376674"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-02T16:15:03Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
