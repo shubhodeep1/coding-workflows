@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/dispatch_and_watch_workflow_run.sh:286-301 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, minimax_minimax-m3, z-ai_glm-5_3-flash]\n  PROBLEM: The header comment of dispatch_watch_stop_release_gate still says it never hides a real failure, but a failed gate job named in DISPATCH_WATCH_STOP_IGNORE_JOBS is now left out of stop_real, so the gate can cancel.\n  WHY: The comment gives a wrong invariant, though nothing fails at runtime. The exception is documented only in the file header and at lines 307-312. All four reviewers rated it NIT.\n- scripts/dispatch_and_watch_workflow_run.sh:967-971 | severity=low | confidence=3\n  flagged_by: [anthropic_claude-sonnet-5_5, minimax_minimax-m3]\n  PROBLEM: The unconditional status echo after the final read prints an empty `status= conclusion=` line when the read fails or returns nothing.\n  WHY: It is log noise only, and the timeout diagnosis and last `::error::` line are unchanged. Both reviewers rated it NIT.\n- scripts/dispatch_and_watch_workflow_run.sh:322-329 | severity=low | confidence=3\n  flagged_by: [minimax_minimax-m3]\n  PROBLEM: The stop_real and stop_ignored_failed jq programs duplicate the same ignore-list logic and have to stay in lockstep.\n  WHY: A future edit to one filter that is not mirrored in the other would make the counts disagree. Rated NIT.\n- scripts/dispatch_and_watch_workflow_run.sh:121-128 | severity=low | confidence=3\n  flagged_by: [minimax_minimax-m3]\n  PROBLEM: dispatch_watch_read_watched_jobs reads DISPATCH_WATCH_FINAL_READ_STATE directly instead of calling dispatch_watch_final_read_enabled, so a caller that skips resolution silently reads on the PAT.\n  WHY: No current caller fails, but a later caller could break the opt-in contract for the runner-wait read. Rated NIT.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/dispatch_and_watch_workflow_run.sh:967-971 | severity=NIT | confidence=3\n  PROBLEM: The unconditional status echo after the final read prints an empty `status= conclusion=` line when the read fails or returns nothing.\n  WHY: It does not fail at runtime. It adds log noise, and the timeout diagnosis and last `::error::` line still come out as before.\n- scripts/dispatch_and_watch_workflow_run.sh:293-297 | severity=NIT | confidence=4\n  PROBLEM: The header comment of dispatch_watch_stop_release_gate is stale. With the flag on, a failed gate job named in DISPATCH_WATCH_STOP_IGNORE_JOBS is left out of stop_real, so the gate can cancel.\n  WHY: It does not fail at runtime. A later reader gets the wrong invariant from the function's own doc.\n- HARDENING: scripts/dispatch_and_watch_workflow_run.sh:123 (dispatch_watch_read_watched_jobs) reads DISPATCH_WATCH_FINAL_READ_STATE directly. Suggested fix: call dispatch_watch_final_read_enabled || true at the top, or add a comment.\n- HARDENING: scripts/dispatch_and_watch_workflow_run.sh:322,329 duplicate the ignore-list jq logic. No fix needed now.\n- HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- scripts/dispatch_and_watch_workflow_run.sh:(function header of dispatch_watch_stop_release_gate) | severity=NIT | confidence=4\n  PROBLEM: The function header comment is stale. It says real failures are never hidden, but the ignore-list logic now hides failures for jobs named in DISPATCH_WATCH_STOP_IGNORE_JOBS.\n  WHY: It is not a runtime failure. The documentation misleads future maintainers.\n- HARDENING: Factor the shared jq prefix at lines 322 and 329 into one call that prints both numbers.\n- HARDENING: Have dispatch_watch_read_watched_jobs call dispatch_watch_final_read_enabled itself.\n- HARDENING_RISK_SCORE: 2\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- scripts/dispatch_and_watch_workflow_run.sh:286-301 | severity=NIT | confidence=4\n  PROBLEM: The header still asserts \"It never hides a real failure ... it does not cancel (outcome=real_failure_present)\", but the DISPATCH_WATCH_STOP_IGNORE_JOBS path (lines 310-312) leaves failed gate jobs whose exact name matches out of stop_real.\n  WHY: A later reader gets a wrong invariant. There is no runtime failure today.\n- scripts/dispatch_and_watch_workflow_run.sh:322 and 329 | severity=NIT | confidence=3\n  PROBLEM: Both jq programs inline the same ignore-list logic and must stay in lockstep, or stop_real and stop_ignored_failed will diverge.\n  WHY: A future edit to one filter that is not mirrored in the other would make the counts disagree. There is no failure today.\n- scripts/dispatch_and_watch_workflow_run.sh:121-128 | severity=NIT | confidence=3\n  PROBLEM: dispatch_watch_read_watched_jobs reads DISPATCH_WATCH_FINAL_READ_STATE directly, so the call site at lines 1018-1019 must pre-resolve the state or the read silently falls back to the PAT.\n  WHY: No current caller fails. A new caller that skips resolution would break the opt-in contract for the runner-wait read.\n- scripts/dispatch_and_watch_workflow_run.sh:967-971 | severity=NIT | confidence=3\n  PROBLEM: When the final read fails (WATCH_FINAL_RUN_JSON empty), the code still prints an empty `  status= conclusion=` line.\n  WHY: It is benign noise in the timeout path. The timeout line still comes last, and no real failure results.\n- HARDENING: scripts/dispatch_and_watch_workflow_run.sh:322 and 329. Extract a single jq call that emits both numbers (about 10 lines, risk 2).\n- HARDENING: scripts/dispatch_and_watch_workflow_run.sh:121-128. Have the helper call dispatch_watch_final_read_enabled itself (about 3 lines, risk 2).\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/dispatch_and_watch_workflow_run.sh:293-296 | severity=NIT | confidence=4\n  PROBLEM: The function header still states the invariant \"It never hides a real failure ... it does not cancel (outcome=real_failure_present)\". With this PR, a gate job named in DISPATCH_WATCH_STOP_IGNORE_JOBS is left out of stop_real (line 322), so the gate can cancel even though a gate job failed. The exception is documented only in the file header (lines 14-22) and at lines 307-312.\n  WHY: There is no runtime failure. The documented invariant contradicts the code, so a maintainer relying on it will make wrong assumptions.\n- HARDENING: NONE\n- HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "5b899d8d7131739b4a4410d7043f21b50b74d6cf8eecb7013007800f0180b72e",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10548,
+    "run_id": "46886021313",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46886021313",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261202132119_f95dc88351",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10548,
+    "run_id": "46886021313"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 4 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-02T13:21:19Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
