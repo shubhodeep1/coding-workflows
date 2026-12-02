@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_autofix_step_evaluate_gate.sh:1019-1034,1319-1323 | severity=high | confidence=4\n  flagged_by: [minimax_minimax-m3]\n  PROBLEM: The new `clean_same_head_security_pass_route` sends a clean-reviewed head to `deterministic-skip-merge`, and that job never posts a `<!-- review-autofix-clean:v1 -->` marker. Only `scripts/review_autofix_step_post_editor_summary.sh:659` posts one, after a full review with `not-edited`. The clean security-pass marker therefore stays newer than the clean review marker, so every later dispatch on that head that survives upstream filters (stall poller in `internal-orchestrate-poll.yml`, sweep cron, manual dispatch) re-fires the route.\n  WHY: Each re-run repeats the gate-mode pass, the head-gate status post, the base-freshness check, the merge lease acquisition (serialised with `MERGE_LEASE_MAX_HOLDERS=2`), the required-checks wait (up to `AUTO_MERGE_CHECKS_WAIT_MINUTES`, default 45) and `gh pr merge --auto` until the PR is no longer open. Before #10516, the second panel run posted a newer clean marker and the next dispatch ended at the plain `clean_same_head` skip. The source severity was MAJOR.\n- tests/test_review_autofix_clean_same_head_gate.py:613-624 | severity=low | confidence=3\n  flagged_by: [minimax_minimax-m3]\n  PROBLEM: The `test_gate_security_pass_clean_not_routed_when_blocked` parametrize covers nine `route_block` tokens but not the `claude_branch_review` branch of `gate_security_pass_clean_route_block()` (shell line 700 of `scripts/review_autofix_step_evaluate_gate.sh`).\n  WHY: The script branch is correct today, but a future refactor that drops the `elif [ \"${CLAUDE_BRANCH_REVIEW:-false}\" = \"true\" ]; then` branch would silently regress without a failing test. The source severity was NIT.\n- (not in the diff \u2014 runtime context):PR check-run `copilot-pull-request-reviewer` on head 930c0844 (run 46813983729) | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The failed check is `Error: Prompt too big after adding system message (custom_instructions_too_large, HTTP 422)` from the GitHub Copilot reviewer action. It is a reviewer-infrastructure failure, and no step in the PR diff is implicated.\n  WHY: It fails in a third-party reviewer job before any changed code executes. Re-running the job or reducing its custom instruction size is the only remedy, and no code change in this PR can fix it. The source severity was NIT.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Check how AUTOFIX_SKIP_RUNS_SECURITY_PASS and the cycle counter behave on this path and make the clean result terminal for that head.\"\n  expected_change_site: scripts/review_autofix_step_evaluate_gate.sh\n  confidence=4\n  flagged_by: [google_gemini-3_1-flash-lite]\n  EVIDENCE: The implementation sets `DET_SKIP_SECURITY_PASS_REQUIRED=\"true\"` when `clean_same_head_security_pass_route` is true, which forces the deterministic-skip-merge job to run the security pass again in gate mode. That pass will find the clean marker and return `hold=false` without starting a new audit, but it is still a re-check rather than treating the earlier clean audit as terminal for that head.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- TASK_GAP\n  Requirement: \"Check how AUTOFIX_SKIP_RUNS_SECURITY_PASS and the cycle counter behave on this path and make the clean result terminal for that head.\"\n  Expected change site: scripts/review_autofix_step_evaluate_gate.sh\n  Evidence of absence: The implemented logic sets `DET_SKIP_SECURITY_PASS_REQUIRED=\"true\"` when `clean_same_head_security_pass_route` is true, which makes the deterministic-skip-merge job run the security pass in gate mode. The pass will find the clean marker and return `hold=false`, so no new audit starts, but it still performs a re-check rather than treating the earlier clean audit as terminal for that head.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- scripts/review_autofix_step_evaluate_gate.sh:lines 1019-1034 (the `clean_same_head_security_pass_route` branch) and lines 1319-1323 (the application of `DETERMINISTIC_SKIP=true` / `DET_SKIP_SECURITY_PASS_REQUIRED=true`) | severity=MAJOR | confidence=4\n  PROBLEM: The deterministic-skip-merge job never posts a `<!-- review-autofix-clean:v1 -->` marker; only `scripts/review_autofix_step_post_editor_summary.sh:659` posts one. The clean security-pass marker therefore stays newer than the clean review marker, `gate_security_pass_clean_route_block` has no debounce, and every later surviving dispatch re-fires the route and re-runs the full deterministic-skip-merge pipeline.\n  WHY: Each re-run re-acquires the merge lease (`MERGE_LEASE_MAX_HOLDERS=2`) and re-runs the required-checks wait (up to `AUTO_MERGE_CHECKS_WAIT_MINUTES`, default 45). The loop only ends when the PR's `state` is no longer `open` (handled at lines 206-211). A PR with auto-merge active and CI still settling stays open, so several re-runs are normal.\n- tests/test_review_autofix_clean_same_head_gate.py:lines 613-624 (`test_gate_security_pass_clean_not_routed_when_blocked` parametrize) | severity=NIT | confidence=3\n  PROBLEM: The parametrize list covers nine `route_block` tokens but not the `claude_branch_review` branch of `gate_security_pass_clean_route_block()` (shell line 700 of `scripts/review_autofix_step_evaluate_gate.sh`).\n  WHY: A future refactor that drops the `elif [ \"${CLAUDE_BRANCH_REVIEW:-false}\" = \"true\" ]; then` branch would silently regress without a failing test.\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- (not in the diff \u2014 runtime context):PR check-run `copilot-pull-request-reviewer` on head 930c0844 (run 46813983729) | severity=NIT | confidence=4\n  PROBLEM: The failed check is `Error: Prompt too big after adding system message (custom_instructions_too_large, HTTP 422)` from the GitHub Copilot reviewer action. It is a reviewer-infrastructure failure with no step in the PR diff implicated.\n  WHY: It fails in a third-party reviewer job before any changed code executes. Re-running the job or reducing its custom instruction size is the only remedy, and no code change in this PR can fix it.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "10d0bb416cb3f3605713b9dd8aea5d7e93189099e8b0d8ce3a699d976e278017",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10521,
+    "run_id": "46813965966",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46813965966",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261202053619_af1ac3af3e",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10521,
+    "run_id": "46813965966"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 4 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-02T05:36:19Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
