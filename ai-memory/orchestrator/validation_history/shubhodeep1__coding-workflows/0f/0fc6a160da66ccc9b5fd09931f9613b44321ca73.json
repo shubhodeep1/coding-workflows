@@ -54,6 +54,18 @@
       "outcome": "passed",
       "raw_conclusion": "success",
       "raw_status": "pass",
+      "recorded_at": "2026-12-02T18:42:23Z",
+      "run_attempt": 1,
+      "run_id": 46939776768,
+      "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/46939776768",
+      "source": "orchestrate_poll.mark_validation_complete"
+    },
+    {
+      "context": "validation passed",
+      "cycle": 1,
+      "outcome": "passed",
+      "raw_conclusion": "success",
+      "raw_status": "pass",
       "recorded_at": "2026-12-02T18:43:57Z",
       "run_attempt": null,
       "run_id": null,
