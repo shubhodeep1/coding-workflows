@@ -1,0 +1,16 @@
+{
+  "discovered_at": "2026-12-02T09:26:08Z",
+  "issue_number": 10517,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 004 as out-of-scope; anchor=changelog.d/10517-test-breaker-file-isolation.md:1-1; cited_path=check-run \"copilot-pull-request-reviewer\" (run 46812536135, job 143226099371); files_touched=changelog.d/10517-test-breaker-file-isolation.md, tests/conftest.py, tests/test_review_prepush_test_gate.py.",
+  "phase": "review_autofix",
+  "pr_number": 10519,
+  "record_id": "lesson_20261202092608_ce73b6e1dc",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "check-run \"copilot-pull-request-reviewer\" (run 46812536135, job 143226099371)",
+    "changelog.d/10517-test-breaker-file-isolation.md",
+    "tests/conftest.py",
+    "tests/test_review_prepush_test_gate.py"
+  ]
+}
