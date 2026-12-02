@@ -164,6 +164,11 @@ jobs:
         if: steps.ai_engine.outputs.engine == 'claude'
         continue-on-error: true
         timeout-minutes: 3
+        # One hung probe at the script's 120 s default (plus the OIDC and
+        # broker calls) could pass the 3-minute cap before the step writes
+        # available/reason; 45 s keeps a single-account worst case near 2 min.
+        env:
+          CLAUDE_POOL_PROBE_TIMEOUT_SECS: '45'
         uses: ./.codex-workflow-src/.github/actions/claude-pool-token
         with:
           config_path: .codex-workflow-src/.github/ai/claude_engine.json

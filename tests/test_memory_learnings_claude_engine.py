@@ -515,6 +515,10 @@ def test_pool_steps_are_capped_inside_the_job_budget() -> None:
 		capped += minutes
 	# Checkouts and "Run memory compaction" keep room inside the job cap.
 	assert job["timeout-minutes"] - capped >= 4
+	# A hung probe at the script's 120 s default must not use up the
+	# credential step's cap before it writes available/reason.
+	probe_secs = int(steps["Resolve Claude credential"]["env"]["CLAUDE_POOL_PROBE_TIMEOUT_SECS"])
+	assert 0 < probe_secs and 30 + 30 + probe_secs + 10 < steps["Resolve Claude credential"]["timeout-minutes"] * 60
 
 
 def test_extract_cleanup_drops_pool_tokens() -> None:
