@@ -648,8 +648,11 @@ def test_sparse_fast_clone_failure_logs_sparse_fallback() -> None:
 		root = Path(td)
 		fixture = _init_upstream_with_sparse_memory_store(root)
 		original_run_git = ai_memory_lib._run_git
+		clone_calls: list[list[str]] = []
 
 		def rejecting_filter(cwd: Path, args: list[str], check: bool = True, **kwargs: object):
+			if args[:1] == ["clone"]:
+				clone_calls.append(list(args))
 			if args[:1] == ["clone"] and "--filter=blob:none" in args:
 				return subprocess.CompletedProcess(["git", *args], 129, "", "error: unknown option `filter=blob:none'\n")
 			return original_run_git(cwd, args, check, **kwargs)
@@ -667,6 +670,28 @@ def test_sparse_fast_clone_failure_logs_sparse_fallback() -> None:
 
 		fallback_lines = [line for line in stderr.getvalue().splitlines() if "sparse write checkout fell back" in line]
 		assert fallback_lines == ["ai-memory: sparse write checkout fell back to full checkout (reason=clone_failed)"]
+		# The retry is today's shallow single-branch clone, not the full-history clone.
+		assert len(clone_calls) == 2, clone_calls
+		assert "--single-branch" in clone_calls[1] and "--depth" in clone_calls[1], clone_calls
+		assert "--filter=blob:none" not in clone_calls[1] and "--no-checkout" not in clone_calls[1], clone_calls
+		assert result["did_push"] is True
+		assert result["sparse"] is False
+		assert _tip_name_status(Path(fixture["upstream"])) == [f"A\tai-memory/runs/{_SPARSE_RUN_ID}/ledger/events.jsonl"]
+
+
+def test_sparse_write_with_single_branch_clone_off_logs_fallback() -> None:
+	with tempfile.TemporaryDirectory(prefix="memory-sparse-") as td, _unset_env("SUPPORT_AI_MEMORY_DIR", "AI_MEMORY_SPARSE_WRITE_ENABLED"), _patched_env({"AI_MEMORY_SINGLE_BRANCH_CLONE_ENABLED": "false"}):
+		root = Path(td)
+		fixture = _init_upstream_with_sparse_memory_store(root)
+		stderr = io.StringIO()
+		with contextlib.redirect_stderr(stderr):
+			result = _persist_ledger_event(
+				Path(fixture["host"]),
+				sparse_paths=ai_memory_lib.run_event_sparse_paths(_SPARSE_RUN_ID),
+			)
+
+		fallback_lines = [line for line in stderr.getvalue().splitlines() if "sparse write checkout fell back" in line]
+		assert fallback_lines == ["ai-memory: sparse write checkout fell back to full checkout (reason=single_branch_off)"]
 		assert result["did_push"] is True
 		assert result["sparse"] is False
 		assert _tip_name_status(Path(fixture["upstream"])) == [f"A\tai-memory/runs/{_SPARSE_RUN_ID}/ledger/events.jsonl"]

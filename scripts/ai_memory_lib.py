@@ -3451,6 +3451,9 @@ def _clone_for_memory_branch(repo_root: Path, memory_branch: str, sparse_dirs: l
     if not _memory_single_branch_clone_enabled():
         # Off switch (#8295): skip the single-branch fast path below and run
         # the pre-#8287 full clone (clone, ls-remote, fetch/checkout).
+        if sparse_dirs:
+            # The sparse write needs the fast path (issue #10497); say so.
+            _log_memory_sparse_write_fallback("single_branch_off")
         try:
             return _full_repo_clone_for_memory_branch(temp_dir, origin_url, memory_branch)
         except MemoryGitError:
@@ -3539,9 +3542,18 @@ def _clone_for_memory_branch(repo_root: Path, memory_branch: str, sparse_dirs: l
             print(f"ai-memory: shallow memory-branch clone failed (exit {fast_clone.returncode}); falling back to full clone: {first_line}", file=sys.stderr)
         if sparse_dirs:
             # Always report it: the sparse write is not used (issue #10497).
+            # Retry today's single-branch --depth 1 clone without the
+            # sparse-only flags (an old git may reject --filter) instead of
+            # the full-history clone below, like the other sparse fallbacks.
             _log_memory_sparse_write_fallback("clone_failed")
+            shutil.rmtree(temp_dir, ignore_errors=True)
+            return _clone_for_memory_branch(repo_root, memory_branch)
         shutil.rmtree(temp_dir, ignore_errors=True)
         temp_dir = Path(tempfile.mkdtemp(prefix="ai-memory-branch-", dir=_memory_write_clone_parent_dir()))
+    elif sparse_dirs:
+        # Probe failed non-transiently or the branch does not exist yet: the
+        # full clone below is used without the sparse write (issue #10497).
+        _log_memory_sparse_write_fallback("probe_failed" if probe.returncode != 0 else "branch_absent")
 
     try:
         return _full_repo_clone_for_memory_branch(temp_dir, origin_url, memory_branch)
