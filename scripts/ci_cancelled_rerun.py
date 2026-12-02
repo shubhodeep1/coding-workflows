@@ -1018,13 +1018,18 @@ def classify_cancelled_run_cli(argv: list[str]) -> int:
 #   2. The run has between 1 and INHERITED_MAX_FAILED_JOBS failed jobs
 #      (aggregates such as `lint` are ignored) and no cancelled or timed-out
 #      job. Each failed job has exactly one failed step.
-#   3. The red base run has a failed job of the same name whose only failed
-#      step has the same name. Cancelled jobs of the base run are ignored.
+#   3. The red base run has at least one failed job of the same name whose
+#      only failed step has the same name. A matrix leg's suffix is ignored
+#      (`tests-system-python (8)` matches `tests-system-python (16)`): the
+#      same test lands in different shards when the shard count or the test
+#      list differs between the two runs (run 46788698933 against main's run
+#      46811650319). Cancelled jobs of the base run are ignored.
 #   4. Each failed job's log names at least one failing test and fewer than
 #      the parser's cap (a capped list may be incomplete), and every test it
-#      names is also named by the same job's log in the red base run.
-# API reads: one runs listing, two jobs GETs, and one log GET per failed job
-# on each side (at most 2 * INHERITED_MAX_FAILED_JOBS).
+#      names is also named by the log of one of those base jobs.
+# API reads: one runs listing, two jobs GETs, one log GET per failed job of
+# the run and one per matching failed base job (at most
+# 2 * INHERITED_MAX_FAILED_JOBS log reads; more base jobs answer `own`).
 INHERITED_MAX_FAILED_JOBS = 4
 INHERITED_MAX_LOG_BYTES = 64 * 1024 * 1024
 INHERITED_BASE_PATTERN = re.compile(r"(?:main|stable|orchestrator/project-[A-Za-z0-9._-]+)\Z")
@@ -1102,6 +1107,14 @@ def _single_failed_step(job: dict) -> str:
 	return failed[0]
 
 
+INHERITED_MATRIX_SUFFIX = re.compile(r"\s*\([^()]*\)\Z")
+
+
+def _job_family(name: str) -> str:
+	"""Job name without a trailing matrix suffix such as ` (8)`."""
+	return INHERITED_MATRIX_SUFFIX.sub("", name)
+
+
 def _failed_test_jobs(jobs: list[dict], strict: bool = True) -> dict[str, dict] | None:
 	"""Failed jobs by name (aggregates dropped).
 
@@ -1157,21 +1170,35 @@ def classify_inherited(repo: str, run_id: int, base: str, workflow: str, attempt
 		if not failed or len(failed) > INHERITED_MAX_FAILED_JOBS:
 			return "own reason=failed_job_count"
 		base_failed = _failed_test_jobs(_latest_attempt_jobs(repo, base_run), strict=False) or {}
+		# Base jobs that can vouch for each failed job: same family, same failed step.
+		matches: dict[str, list[dict]] = {}
+		base_job_ids: set[int] = set()
 		for name, job in failed.items():
 			step = _single_failed_step(job)
 			if not step:
 				return "own reason=failed_step_count"
-			if name not in base_failed or _single_failed_step(base_failed[name]) != step:
+			matches[name] = [base_job for base_name, base_job in base_failed.items()
+				if _job_family(base_name) == _job_family(name) and _single_failed_step(base_job) == step]
+			if not matches[name]:
 				return "own reason=job_green_on_base"
+			base_job_ids.update(int(base_job["id"]) for base_job in matches[name])
+		if len(base_job_ids) > INHERITED_MAX_FAILED_JOBS:
+			return "own reason=failed_job_count"
 		heal = _heal_lib()
 		if heal is None:
 			return "own reason=parser_unavailable"
+		base_tests_by_job: dict[int, set[str]] = {}
 		total = 0
 		for name, job in failed.items():
 			tests, complete = job_failing_tests(repo, int(job["id"]), heal)
 			if not tests or not complete:
 				return "own reason=tests_unknown"
-			base_tests, _base_complete = job_failing_tests(repo, int(base_failed[name]["id"]), heal)
+			base_tests: set[str] = set()
+			for base_job in matches[name]:
+				base_id = int(base_job["id"])
+				if base_id not in base_tests_by_job:
+					base_tests_by_job[base_id] = job_failing_tests(repo, base_id, heal)[0]
+				base_tests |= base_tests_by_job[base_id]
 			if not tests <= base_tests:
 				return "own reason=test_green_on_base"
 			# A pytest line yields a name and a file::name pair for one test; count it once.

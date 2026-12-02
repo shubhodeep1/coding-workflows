@@ -1,7 +1,7 @@
 <!-- changelog: changed -->
 - **A pull request is no longer sent back to review for a test that is already failing on its base branch.** Its final CI result is marked as inherited, and the pull request is re-tested once the base is green.
 
-On 2026-12-01 at 23:54 UTC one polluted test turned `CI` on `main` red. Every pull request whose final CI ran after that failed on the same test, was sent to review for a "repair" it could not make, got a new head, and queued another full CI run of 46 to 48 jobs. Now `scripts/review_final_ci_failed.sh` compares a failed final CI run with the base branch's newest finished push or scheduled run. When that run is red and every failing test of the pull request's run fails there too, in the same job and step, the script posts an `ai:final-ci-inherited:v1` comment and dispatches no review. The review sweep waits while the base is red and updates the branch once it is green, which gives the new head its own final CI run.
+On 2026-12-01 at 23:54 UTC one polluted test turned `CI` on `main` red. Every pull request whose final CI ran after that failed on the same test, was sent to review for a "repair" it could not make, got a new head, and queued another full CI run of 46 to 48 jobs. Now `scripts/review_final_ci_failed.sh` compares a failed final CI run with the base branch's newest finished push or scheduled run. When that run is red and every failing test of the pull request's run fails there too, in the same job (any shard of it) and step, the script posts an `ai:final-ci-inherited:v1` comment and dispatches no review. The review sweep waits while the base is red and updates the branch once it is green, which gives the new head its own final CI run.
 
 | The numbers that matter | Value |
 | --- | --- |

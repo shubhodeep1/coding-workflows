@@ -2140,6 +2140,25 @@ def test_cancelled_jobs_in_the_red_base_run_do_not_block_the_comparison(fake_gh)
 	assert _dispatches(calls) == []
 
 
+def test_the_same_test_in_another_shard_of_the_base_run_is_inherited(fake_gh) -> None:
+	# Run 46788698933 failed in `tests-system-python (8)`; main's red run 46811650319 in `(16)`.
+	pr_jobs = [_test_job("tests-system-python (8)", 11, "failure", ("System-Python test shard",)),
+		_test_job("lint", 13, "failure", ("Require every CI job to succeed",)), _job("final-ci-failed", 14, None, "in_progress")]
+	base_jobs = [_test_job("tests-system-python (3)", 20, "failure", ("System-Python test shard",)),
+		_test_job("tests-system-python (16)", 21, "failure", ("System-Python test shard",)),
+		_test_job("tests-sandbox-python (8)", 22, "failure", ("System-Python test shard",))]
+	fixtures = _inherited_fixtures(pr_jobs=pr_jobs, base_jobs=base_jobs)
+	fixtures[f"repos/{INFRA_REPO}/actions/jobs/20/logs"] = {"raw": _pytest_log("tests/test_other.py::test_two")}
+	result, calls = _inherited_failed(fake_gh, fixtures)
+	assert f"outcome=inherited_deferred reason=base_red base_run={BASE_RUN} tests=1" in result.stdout, result.stdout + result.stderr
+	# The other job family's log is never read.
+	assert not any("actions/jobs/22/logs" in arg for call in calls for arg in call)
+	# The same shard number in another job family does not vouch for it.
+	other = _inherited_fixtures(pr_jobs=pr_jobs, base_jobs=[_test_job("tests-sandbox-python (8)", 21, "failure", ("System-Python test shard",))])
+	result, _calls = _inherited_failed(fake_gh, other)
+	assert "outcome=redispatched" in result.stdout and "inherited_deferred" not in result.stdout
+
+
 def test_inherited_marker_is_posted_once_per_head(fake_gh) -> None:
 	marker = {"user": {"login": "github-actions[bot]", "type": "Bot"}, "author_association": "NONE",
 		"body": f"x\n\n<!-- ai:final-ci-inherited:v1 pr=7 head={SHA} base_run=1 -->"}
