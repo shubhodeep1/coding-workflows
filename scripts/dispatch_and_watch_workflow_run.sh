@@ -117,7 +117,9 @@ dispatch_watch_final_read_enabled()
 # dispatch_watch_read_watched_jobs <repo> <run_id> (issue #10541)
 # Prints the watched run's jobs. With the fixes on (the cached state above),
 # the read tries the job token first and falls back to the PAT; off, it reads
-# on the PAT as before. Returns the read's status.
+# on the PAT as before. Returns the read's status. Callers must resolve the
+# state first with dispatch_watch_final_read_enabled in the parent shell (not
+# inside $( ), where the cache would be lost); unresolved, it reads on the PAT.
 dispatch_watch_read_watched_jobs()
 {
 	if [ "${DISPATCH_WATCH_FINAL_READ_STATE}" = "on" ]; then
@@ -295,6 +297,10 @@ dispatch_workflow()
 # already has a failed step (its always()/failure() steps still run), it does
 # not cancel (outcome=real_failure_present). A job of the gate that fails in the few
 # seconds between that read and the cancel landing may show as cancelled.
+# Exception (issue #10541): with DISPATCH_WATCH_FINAL_READ_ENABLED on, failed
+# gate jobs whose exact name is listed in DISPATCH_WATCH_STOP_IGNORE_JOBS
+# (default `workflow-log-analysis-test`) are left out of that failure count,
+# so the gate can still cancel; a plain line reports how many were left out.
 # Log lines (stable prefix, matched by the heal intake):
 #   RELEASE_GATE_RUNNER_WAIT outcome=cancel_requested|real_failure_present|stop_failed ...
 # API calls: 1 gate-jobs read, 1 cancel. Returns 1 when the gate is not
