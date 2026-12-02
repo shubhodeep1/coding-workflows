@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- workflow-templates/.claude/hooks/prepush_affected_tests.py:1277 | severity=critical | confidence=4\n  flagged_by: [google_gemini-3_1-flash-lite]\n  PROBLEM: The owner UID check in _load_stamp is skipped for the primary stamp_path (index 0).\n  WHY: When TMPDIR is unset or /tmp, a stamp planted by another local user is accepted without owner validation, which could suppress the pre-push test gate. The reviewer rated it BLOCKER. Other reviewers (anthropic_claude-sonnet-5_5, minimax_minimax-m3, z-ai_glm-5_3-flash) noted this gap but did not re-report it, because the unblock judge deferred it to a follow-up with verdict accept_with_followup.\n- workflow-templates/.claude/hooks/prepush_affected_tests.py:1275 | severity=high | confidence=4\n  flagged_by: [google_gemini-3_1-flash-lite]\n  PROBLEM: The S_ISREG check on os.lstat(path) now rejects symlinks at stamp_path, which the previous path.is_file() check accepted when they pointed to regular files.\n  WHY: Workflows that use symlinked stamps will no longer find the stamp and must re-run it, which disrupts the documented pre-push workflow. The reviewer rated it MAJOR.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Add `## \u00a731. Pre-Push Affected Tests (MANDATORY)` to `CLAUDE.md` and `workflow-templates/CLAUDE.md`\"\n  expected_change_site: CLAUDE.md, workflow-templates/CLAUDE.md\n  confidence=5\n  flagged_by: [google_gemini-3_1-flash-lite]\n  EVIDENCE: No diff hunk modifies CLAUDE.md or workflow-templates/CLAUDE.md to add the mandatory \u00a731 section planned in docs/plans/prepush-affected-test-gate-plan.md.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- workflow-templates/.claude/hooks/prepush_affected_tests.py:1277 | severity=BLOCKER | confidence=4\n  PROBLEM: The owner UID check in _load_stamp is explicitly skipped for the primary stamp_path (index 0).\n  WHY: When TMPDIR is unset or set to /tmp, a stamp planted by another local user is accepted without owner validation, potentially suppressing the pre-push test gate or overriding a valid stamp.\n- workflow-templates/.claude/hooks/prepush_affected_tests.py:1275 | severity=MAJOR | confidence=4\n  PROBLEM: The S_ISREG check on os.lstat(path) now rejects symlinks at stamp_path, which the previous path.is_file() check followed and accepted if they pointed to regular files.\n  WHY: Workflows relying on symlinked stamps will now fail to identify the stamp, prompting an unnecessary re-run and disrupting the documented pre-push workflow.\n- TASK_GAP: Requirement: \"Add `## \u00a731. Pre-Push Affected Tests (MANDATORY)` to `CLAUDE.md` and `workflow-templates/CLAUDE.md`\"\n  Expected change site: CLAUDE.md, workflow-templates/CLAUDE.md\n  Evidence of absence: No diff hunk modifies CLAUDE.md or workflow-templates/CLAUDE.md to include the mandatory \u00a731 section as planned in docs/plans/prepush-affected-test-gate-plan.md.\n  severity=MAJOR | confidence=5\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "a6f88a448b0a9fe0d3b8f3ff9f57ca655de84e5b2d59852a18dbb9d10f830c0f",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10522,
+    "run_id": "46893008940",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46893008940",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261202135056_35ca1f003c",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10522,
+    "run_id": "46893008940"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 3 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-02T13:50:56Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
