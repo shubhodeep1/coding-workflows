@@ -31554,6 +31554,76 @@ _security_audit_tracker_stall_guard() {
   return 0
 }
 
+# ---------------------------------------------------------------
+# Review runs that lost their runner (issue #10458)
+# ---------------------------------------------------------------
+# A review run (ai-review.yml / internal-review.yml) whose GitHub-hosted
+# runner was lost fails with only GitHub's "lost communication with the
+# server" annotation, and before this pass nothing re-ran it until the
+# 120-minute ai:done stall ladder fired. Once per poller process, after
+# standalone stall recovery (a review that retrigger_review just started is
+# skipped through the dispatch tracker), scripts/ci_cancelled_rerun.py
+# review-runner-lost re-runs the failed jobs of a PR's newest review run once
+# when every failed job carries only runner-loss annotations. It prints one
+# REVIEW_RUNNER_LOST_RERUN line per decision.
+#
+# §14 audit: the existing data is not enough. The shared
+# _load_actions_runs_cached blob keeps only 20 completed runs repo-wide
+# (status=completed&per_page=20), so a failed review run is usually gone from
+# it; _pr_named_review_runs reads only workflow_dispatch runs; and the
+# head-branch `gh run list` lookups are per PR. The helper instead makes one
+# runs GET per 100 runs per review wrapper per tick, at most 3 (runs created
+# in the last 6 hours; a 404 for a wrapper the repository lacks counts as
+# empty), plus one repository GET for the default branch only when a
+# PR-named dispatched run is listed and the branch is not memoized here, and
+# no per-item call when no PR's newest review run failed. Per candidate (at
+# most 5 per tick): one PR GET, one git commit GET for a dispatched run (or
+# for a pull_request run with an already re-run dispatched sibling), one
+# jobs GET, at most 10 annotation GETs and one
+# rerun-failed-jobs POST.
+#
+# Fail-open: a missing helper, an error or a timeout logs a skipped line and
+# returns 0, so the tick goes on and the stall ladder still recovers.
+# REVIEW_RUNNER_LOST_RERUN_ENABLED other than `true` (any case) turns it off
+# with no API call.
+_REVIEW_RUNNER_LOST_RERUN_DONE="false"
+run_review_runner_lost_rerun() {
+  if [ "${_REVIEW_RUNNER_LOST_RERUN_DONE}" = "true" ]; then
+    return 0
+  fi
+  _REVIEW_RUNNER_LOST_RERUN_DONE="true"
+  # Same rule as the helper: only `true` (any case) keeps the pass on.
+  local _rrl_switch="${REVIEW_RUNNER_LOST_RERUN_ENABLED:-true}"
+  _rrl_switch="$(printf '%s' "${_rrl_switch}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+  if [ "${_rrl_switch}" != "true" ]; then
+    echo "REVIEW_RUNNER_LOST_RERUN pr=none head=none run=none outcome=skipped reason=disabled"
+    return 0
+  fi
+  if [ ! -f scripts/ci_cancelled_rerun.py ]; then
+    echo "REVIEW_RUNNER_LOST_RERUN pr=none head=none run=none outcome=skipped reason=helper_missing"
+    return 0
+  fi
+  # The cycle-local dispatch tracker lists PRs a review was dispatched for
+  # this tick (retrigger_review / _dispatch_review_for_conflicts); such a run
+  # may not be visible in the listing yet, so the helper skips those PRs
+  # (reason=dispatched_this_tick). The default branch is passed only when
+  # already memoized (no extra call here); otherwise the helper reads it
+  # once, and only when the listing holds a PR-named dispatched run.
+  local _rrl_default_branch=""
+  if [ "${_REVIEW_RUN_DEFAULT_BRANCH_STATE:-}" = "ok" ]; then
+    _rrl_default_branch="${_REVIEW_RUN_DEFAULT_BRANCH:-}"
+  fi
+  local _rrl_rc=0
+  REVIEW_RUNNER_LOST_RERUN_ENABLED="${_rrl_switch}" PYTHONDONTWRITEBYTECODE=1 \
+    REVIEW_RUNNER_LOST_SKIP_PRS_FILE="${_CONFLICT_DISPATCH_TRACKER:-}" \
+    REVIEW_RUNNER_LOST_DEFAULT_BRANCH="${_rrl_default_branch}" \
+    timeout 300 python3 scripts/ci_cancelled_rerun.py review-runner-lost --repo "${GITHUB_REPOSITORY}" || _rrl_rc=$?
+  if [ "${_rrl_rc}" -ne 0 ]; then
+    echo "REVIEW_RUNNER_LOST_RERUN pr=none head=none run=none outcome=skipped reason=error rc=${_rrl_rc}"
+  fi
+  return 0
+}
+
 run_standalone_stall_recovery() {
   # Per-tick queue backpressure state for the idle-tick sweep, which primes the
   # loader just before this call (the call block there is pinned by tests).
@@ -35399,6 +35469,8 @@ if _is_truthy "${STANDALONE_RECOVERY_SWEEP_ONLY:-false}"; then
   # Queue-pause interval for the persistence budget (stuck-backlog Phase 3c).
   queue_backpressure_record_pause_interval || true
   run_standalone_stall_recovery
+  # Issue #10458: after recovery, re-run review runs that lost their runner.
+  run_review_runner_lost_rerun || true
   # Issue #9481: gate stuck ai:check-triage issues (any phase) on idle ticks
   # too; this step forwards the full poller's env, so the kill switches apply.
   close_merged_issues_sweep triage_only || echo "CLOSE_MERGED_SWEEP outcome=skip reason=error mode=triage_only rc=$?"
@@ -42618,6 +42690,8 @@ _orch_poll_cycle_project_flush || true
 if [ "${STANDALONE_PR_SWEEP_ONLY_ACTIVE}" != "true" ]; then
   run_standalone_stall_recovery
   run_persist_postmerge_verify || echo "PERSIST postmerge outcome=error reason=rc_$?"
+  # Issue #10458: after recovery, re-run review runs that lost their runner.
+  run_review_runner_lost_rerun || true
 
   release_staged_support_needs_human_latches
   release_head_bound_needs_human_latches || echo "NEEDS_HUMAN_HEAD_LATCH outcome=skip reason=error rc=$?"

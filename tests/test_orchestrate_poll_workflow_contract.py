@@ -481,6 +481,9 @@ def test_standalone_recovery_sweep_runs_without_tracking_issues() -> None:
 		+ "\n  # Queue-pause interval for the persistence budget (stuck-backlog Phase 3c)."
 		+ "\n  queue_backpressure_record_pause_interval || true"
 		+ "\n  run_standalone_stall_recovery"
+		# Issue #10458: the review runner-lost re-run pass runs right after recovery.
+		+ "\n  # Issue #10458: after recovery, re-run review runs that lost their runner."
+		+ "\n  run_review_runner_lost_rerun || true"
 		# Issue #9481: the triage-only close sweep gates stuck ai:check-triage issues.
 		+ "\n  # Issue #9481: gate stuck ai:check-triage issues (any phase) on idle ticks"
 		+ "\n  # too; this step forwards the full poller's env, so the kill switches apply."
