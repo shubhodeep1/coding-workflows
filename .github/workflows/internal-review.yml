@@ -36,6 +36,9 @@ permissions:
   issues: write
   # Claude engine: the job's OIDC token for claude-pool-broker (plan Phase 4).
   id-token: write
+  # #10489: the gate's activation-log fast path posts ci/final with the job
+  # token (the ruleset requires that status from the GitHub Actions app).
+  statuses: write
 
 # De-duplicate review runs on the same branch. claude/** branches use the
 # same full autofix loop as every other PR, so do not cancel in-progress PR
