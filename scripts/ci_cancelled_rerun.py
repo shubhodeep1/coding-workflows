@@ -36,10 +36,12 @@ runs once per approved head as a `workflow_dispatch` run named
 associated `pull_request` run (the same listings, guards and once-per-head
 cap; a `CI [pr:<n>] [sync-quick]` or manual dispatch on the head is never a
 candidate, blocks while active, and as the head's newest run skips with
-`not_final_ci`). A failed one is re-run only for the four infra
-verdicts above; its decision line ends in `final_ci=true`.
+`not_final_ci`). A failed one is re-run only for the infra verdicts
+(the four above and `budget_timeout` below); its decision line ends in
+`final_ci=true`.
 `classify-run --repo <o/r> --run-id <id> [--ignore-job <name>]` prints one
-run's verdict (one word) and exits 0; scripts/review_final_ci_failed.sh uses
+run's verdict (one word) as its last line and exits 0 (on `budget_timeout`
+one CI_BUDGET_TIMEOUT_RERUN line comes first); scripts/review_final_ci_failed.sh uses
 it from inside the run, ignoring its own in-progress `final-ci-failed` job.
 `classify-cancelled-run --repo <o/r> --run-id <id> [--attempt <n>]
 [--ignore-job <name>]` prints `run_cancelled`, `not_cancelled` or
@@ -58,7 +60,26 @@ succeed" and every job it names was cancelled at its `timeout-minutes` limit
 base's limit for that job is higher, when both limits parse). That costs two
 contents GETs, only on this path. The verdict is not an infra verdict: the
 sweep never re-runs it (the branch's old limit would apply again).
-Annotation and workflow file text are never logged.
+Budget timeout (issue #10440): on the same lint-only path, when every job
+`lint` names was cut off at its `timeout-minutes` limit (no failed step,
+nothing else red), the head and base copies of ci.yml agree on each such
+job's limit (equal blobs, or both limits parse and are equal), and an open
+`ai:ci-budget` issue by a Bot or OWNER/MEMBER/COLLABORATOR carries
+`<!-- ai:ci-budget:v1 kind=job_duration subject=<job base name> -->` for
+each, the verdict is `budget_timeout`, an infra verdict: the sweep re-runs
+the failed jobs once under the same once-per-head cap. It costs one open
+issues GET (memoised per tick in the sweep) and the two contents GETs above
+(in the sweep only after every job matched an issue). A failed issues or
+contents read, or a missing marker, keeps today's `genuine`.
+CI_BUDGET_TIMEOUT_RERUN_ENABLED=false turns that class off. The sweep reads
+the snapshot's optional `base_ref`; without a valid one the class is off for
+that PR. The in-run deferral posts no marker, so when the sweep's own check
+answers `genuine` for a final-CI run (the issue closed, the base limits
+changed or a read failed since), the `final-ci-failed` job's deferral notice
+(one more annotations GET) still re-runs it (`issues=none`); without the
+notice the run was handed back in-run. Logs `CI_BUDGET_TIMEOUT_RERUN verdict=budget_timeout run=<id>
+jobs=<names> issues=<numbers> source=classify_run|sweep [action=...]`.
+Annotation, issue body and workflow file text are never logged.
 Runner-loss text (issue #10458): besides the runner-shutdown annotation,
 GitHub's "The hosted runner lost communication with the server" and
 "The self-hosted runner: <name> lost communication with the server"
@@ -207,6 +228,22 @@ STALE_WORKFLOW_PATH = ".github/workflows/ci.yml"
 # branch's old workflow file again.
 STALE_WORKFLOW_VERDICT = "stale_workflow_timeout"
 STALE_WORKFLOW_REF_PATTERN = re.compile(r"[A-Za-z0-9._/-]+\Z")
+# Budget timeout (issue #10440): a time-limit cut-off of a job an open
+# `ai:ci-budget` job-duration issue covers (marker of scripts/ci_budget_watch.py).
+BUDGET_TIMEOUT_VERDICT = "budget_timeout"
+INFRA_VERDICTS = INFRA_VERDICTS + (BUDGET_TIMEOUT_VERDICT,)
+CI_BUDGET_LABEL = "ai:ci-budget"
+CI_BUDGET_JOB_SUBJECT_PATTERN = re.compile(r"[A-Za-z0-9_.-]+\Z")
+CI_BUDGET_JOB_MARKER = re.compile(r"<!-- ai:ci-budget:v1 kind=job_duration subject=([A-Za-z0-9_.-]+) -->")
+TRUSTED_BUDGET_ASSOCIATIONS = ("OWNER", "MEMBER", "COLLABORATOR")
+# The in-run deferral (scripts/review_final_ci_failed.sh) posts no marker; its
+# `::notice::` on the `final-ci-failed` job is the durable record the sweep
+# honours when the budget issue or the base limits changed since (keep the
+# text in sync with that script).
+FINAL_CI_FAILED_JOB_NAME = "final-ci-failed"
+BUDGET_DEFERRAL_NOTICE = ("The final CI run for PR #{number} failed only because jobs covered by an open "
+	"ai:ci-budget issue hit their time limit; the review sweep re-runs its failed jobs once instead of "
+	"sending the PR back to review.")
 MAX_FAILED_JOBS_CLASSIFIED = 10
 MAX_FAILURE_CLASSIFICATIONS_PER_TICK = 5
 # Job conclusions that are not, by themselves, evidence of a real failure.
@@ -260,6 +297,59 @@ def runner_loss_message(message: str) -> bool:
 	text = message.strip()
 	return text.startswith(RUNNER_SHUTDOWN_PREFIX) or text.startswith(RUNNER_LOST_HOSTED_PREFIX) \
 		or bool(RUNNER_LOST_SELF_HOSTED_PATTERN.match(text)) or bool(RUNNER_LOST_HOSTED_NAMED_PATTERN.match(text))
+
+
+def budget_timeout_rerun_enabled(raw: str | None) -> bool:
+	# Off switch for the budget-timeout class only (issue #10440), parsed like
+	# CI_ABANDONED_JOB_RERUN_ENABLED. The raw value is never echoed.
+	value = (raw or "").lower()
+	if value in ("", "true"):
+		return True
+	if value != "false":
+		print("::warning::CI_BUDGET_TIMEOUT_RERUN_ENABLED is not true or false; "
+			"budget-timeout CI re-runs are off", file=sys.stderr)
+	return False
+
+
+def open_budget_issue_numbers(repo: str) -> dict[str, int]:
+	"""Return {job subject: lowest open issue number} (issue #10440).
+
+	One GET of the open `ai:ci-budget` issues (one page, the listing
+	scripts/ci_budget_watch.py uses). Only issues opened by a Bot or an
+	OWNER/MEMBER/COLLABORATOR count, and only the exact job-duration marker
+	is matched. Raises ValueError("budget_issues_unreadable") on any read or
+	shape error. Issue text is never logged.
+	"""
+	try:
+		result = subprocess.run(
+			["gh", "api", "-X", "GET", f"repos/{repo}/issues", "-f", "state=open",
+				"-f", f"labels={CI_BUDGET_LABEL}", "-f", "per_page=100"],
+			capture_output=True, text=True, timeout=30, check=False,
+		)
+	except (OSError, subprocess.TimeoutExpired) as exc:
+		raise ValueError("budget_issues_unreadable") from exc
+	if result.returncode != 0:
+		raise ValueError("budget_issues_unreadable")
+	try:
+		payload = json.loads(result.stdout)
+	except ValueError as exc:
+		raise ValueError("budget_issues_unreadable") from exc
+	if not isinstance(payload, list) or any(not isinstance(item, dict) for item in payload):
+		raise ValueError("budget_issues_unreadable")
+	subjects: dict[str, int] = {}
+	for item in payload:
+		if "pull_request" in item or item.get("state", "open") != "open" \
+				or not positive_number(item.get("number")) or not isinstance(item.get("body"), str):
+			continue
+		user = item.get("user")
+		if not (isinstance(user, dict) and user.get("type") == "Bot") \
+				and item.get("author_association") not in TRUSTED_BUDGET_ASSOCIATIONS:
+			continue
+		for match in CI_BUDGET_JOB_MARKER.finditer(item["body"]):
+			subject = match[1]
+			if subject not in subjects or item["number"] < subjects[subject]:
+				subjects[subject] = item["number"]
+	return subjects
 
 
 def shutdown_only_annotations(annotations: list[dict]) -> bool:
@@ -371,20 +461,34 @@ def job_timeout_minutes(text: str, job_key: str) -> int | None:
 	return int(limit[1]) if limit else None
 
 
-def stale_workflow_verdict(repo: str, head_sha: str, base_ref: str, timeout_jobs: list[dict]) -> str:
-	# Two contents GETs (head, then base). A read error raises ValueError,
-	# which the caller turns into "unverified".
+def workflow_pair_verdict(repo: str, head_sha: str, base_ref: str, timeout_jobs: list[dict]) -> tuple[str, bool]:
+	"""Return (stale verdict, limits agree) from two contents GETs (head, then base).
+
+	The stale verdict is stale_workflow_verdict's result. "Limits agree"
+	(issue #10440) is true when the blobs are equal, or when every timeout
+	job's limit parses in both copies and is the same. A read error raises
+	ValueError.
+	"""
 	head_blob, head_text = workflow_file_at_ref(repo, head_sha)
 	base_blob, base_text = workflow_file_at_ref(repo, base_ref)
 	if head_blob == base_blob:
-		return "genuine"
+		return "genuine", True
+	verdict, limits_agree = STALE_WORKFLOW_VERDICT, True
 	for job in timeout_jobs:
 		key = job["name"].split(" (", 1)[0]
 		head_limit = job_timeout_minutes(head_text, key)
 		base_limit = job_timeout_minutes(base_text, key)
+		if head_limit is None or base_limit is None or head_limit != base_limit:
+			limits_agree = False
 		if head_limit is not None and base_limit is not None and base_limit <= head_limit:
-			return "genuine"
-	return STALE_WORKFLOW_VERDICT
+			verdict = "genuine"
+	return verdict, limits_agree
+
+
+def stale_workflow_verdict(repo: str, head_sha: str, base_ref: str, timeout_jobs: list[dict]) -> str:
+	# Two contents GETs (head, then base). A read error raises ValueError,
+	# which the caller turns into "unverified".
+	return workflow_pair_verdict(repo, head_sha, base_ref, timeout_jobs)[0]
 
 
 def job_ran_no_steps(job: dict) -> bool:
@@ -600,10 +704,88 @@ def failure_annotations(repo: str, check_run_id: int) -> list[dict]:
 	return [item for item in payload if item["annotation_level"] == "failure"]
 
 
+def budget_timeout_verdict(repo: str, head_sha: str, base_ref: str, timeout_jobs: list[dict],
+		limits_agree: bool | None, budget_issue_cache: dict | None, details: dict | None) -> str:
+	"""Return "budget_timeout" or "genuine" for time-limit cut-offs (issue #10440).
+
+	Fail closed to "genuine" (today's result on this path): a job base name
+	outside CI_BUDGET_JOB_SUBJECT_PATTERN, an unreadable issues listing, a
+	job without a matching open trusted issue, an unreadable workflow pair
+	or limits that do not agree. ``limits_agree`` None means the pair has
+	not been read yet; it is read only after every job matched an issue.
+	"""
+	subjects: list[str] = []
+	for job in timeout_jobs:
+		subject = job["name"].split(" (", 1)[0]
+		if not CI_BUDGET_JOB_SUBJECT_PATTERN.fullmatch(subject):
+			return "genuine"
+		if subject not in subjects:
+			subjects.append(subject)
+	cache = budget_issue_cache if budget_issue_cache is not None else {}
+	if repo not in cache:
+		try:
+			cache[repo] = open_budget_issue_numbers(repo)
+		except ValueError:
+			# Remembered so a sweep tick makes at most one issues read.
+			cache[repo] = None
+	issues = cache[repo]
+	if not isinstance(issues, dict) or any(subject not in issues for subject in subjects):
+		return "genuine"
+	if limits_agree is None:
+		try:
+			limits_agree = workflow_pair_verdict(repo, head_sha, base_ref, timeout_jobs)[1]
+		except (ValueError, OSError, subprocess.TimeoutExpired):
+			return "genuine"
+	if not limits_agree:
+		return "genuine"
+	if details is not None:
+		details["budget_jobs"] = list(subjects)
+		details["budget_issues"] = [issues[subject] for subject in subjects]
+	return BUDGET_TIMEOUT_VERDICT
+
+
+def budget_deferral_noticed(repo: str, check_run_id: int, pr_number: int) -> bool:
+	"""True when the `final-ci-failed` check run carries the budget deferral notice.
+
+	One annotations GET (issue #10440 review). Read and shape errors raise
+	ValueError like failure_annotations. Annotation text is never logged.
+	"""
+	result = subprocess.run(
+		["gh", "api", "-X", "GET", f"repos/{repo}/check-runs/{check_run_id}/annotations",
+			"-f", "per_page=100"],
+		capture_output=True, text=True, timeout=30, check=False,
+	)
+	if result.returncode != 0:
+		raise ValueError("annotations_unreadable")
+	try:
+		payload = json.loads(result.stdout)
+	except ValueError as exc:
+		raise ValueError("annotations_unreadable") from exc
+	if not isinstance(payload, list) or len(payload) >= 100 or any(
+			not isinstance(item, dict) or not isinstance(item.get("message"), str)
+			or not isinstance(item.get("annotation_level"), str) for item in payload):
+		raise ValueError("annotations_unreadable")
+	expected = BUDGET_DEFERRAL_NOTICE.format(number=pr_number)
+	return any(item["annotation_level"] == "notice" and item["message"].strip() == expected for item in payload)
+
+
+def budget_timeout_log_line(run_id: int, details: dict, source: str, action: str = "") -> str:
+	# Only validated base names and integers are printed (no issue text).
+	jobs = [name for name in details.get("budget_jobs", []) if isinstance(name, str)
+		and CI_BUDGET_JOB_SUBJECT_PATTERN.fullmatch(name)]
+	issues = [str(number) for number in details.get("budget_issues", []) if positive_number(number)]
+	run_text = str(run_id) if positive_number(run_id) else "none"
+	suffix = f" action={action}" if action else ""
+	return (f"CI_BUDGET_TIMEOUT_RERUN verdict={BUDGET_TIMEOUT_VERDICT} run={run_text} "
+		f"jobs={','.join(jobs) or 'none'} issues={','.join(issues) or 'none'} source={source}{suffix}")
+
+
 def classify_runner_shutdown(repo: str, run_id: int, action_resolution_enabled: bool = True,
 		checkout_fetch_enabled: bool = True, abandoned_job_enabled: bool = True,
 		ignore_job_names: tuple[str, ...] = (), stale_workflow_head: str = "",
-		stale_workflow_base: str = "") -> str:
+		stale_workflow_base: str = "", *, stale_workflow_check: bool = True,
+		budget_timeout_enabled: bool = False, budget_issue_cache: dict | None = None,
+		details: dict | None = None, budget_deferral_pr: int = 0) -> str:
 	"""Return "shutdown", "action_resolution", "checkout_fetch", "abandoned",
 	"stale_workflow_timeout", "genuine", or "unverified".
 
@@ -630,9 +812,35 @@ def classify_runner_shutdown(repo: str, run_id: int, action_resolution_enabled: 
 	no abandoned job is mixed in, every other non-green job is one of them
 	and `lint` failed only at its require step, the result comes from
 	stale_workflow_verdict (two contents GETs). Workflow file text is never
-	logged either.
+	logged either. stale_workflow_check=False (the sweep) keeps the head and
+	base for the budget class only and never returns that verdict.
+	With budget_timeout_enabled and both head and base (issue #10440), the
+	same time-limit cut-offs return "budget_timeout" when the stale verdict
+	does not apply (stale still wins), the head and base limits agree
+	(workflow_pair_verdict) and an open trusted `ai:ci-budget` issue carries
+	the job-duration marker for every cut-off job's base name
+	(open_budget_issue_numbers, memoised in budget_issue_cache[repo]). The
+	stale read comes first when stale checking is on; otherwise the contents
+	are read only after every job matched an issue. A failed issues or
+	contents read in that class, or a missing marker, returns "genuine"
+	(today's result). ``details`` receives `budget_jobs` (base names) and
+	`budget_issues` (numbers) on "budget_timeout".
+	budget_deferral_pr (the sweep, final-CI runs only): when that class
+	answers "genuine" (the issue was closed, the base limits changed or a
+	read failed since), the `final-ci-failed` job's budget deferral notice
+	for that PR still gives "budget_timeout" (one annotations GET), so a
+	deferred run is never left without a re-run or a hand-back.
+	`budget_issues` is then empty. That check also runs when the budget
+	class itself is off for the sweep (switch now `false`, or no usable
+	base ref): the in-run deferral already happened, so it is honoured;
+	no issues or contents read is made then.
 	"""
-	stale_enabled = bool(stale_workflow_head) and bool(stale_workflow_base)
+	stale_enabled = bool(stale_workflow_head) and bool(stale_workflow_base) and stale_workflow_check
+	budget_mode = budget_timeout_enabled and bool(stale_workflow_head) and bool(stale_workflow_base)
+	# A final-CI run deferred in-run is recognised by its notice even when
+	# the budget class is off for the sweep now (issue #10440 review).
+	deferral_mode = positive_number(budget_deferral_pr)
+	timeout_mode = stale_enabled or budget_mode or deferral_mode
 	try:
 		jobs = list_run_jobs(repo, run_id, ignore_job_names)
 		if any(job["conclusion"] not in BENIGN_JOB_CONCLUSIONS for job in jobs):
@@ -701,7 +909,7 @@ def classify_runner_shutdown(repo: str, run_id: int, action_resolution_enabled: 
 		if not shutdown_ids:
 			# Every failed job is the `lint` aggregate: any other failed job
 			# already returned "genuine" or joined shutdown_ids.
-			if not aggregate_cancelled or (not abandoned_job_enabled and not stale_enabled):
+			if not aggregate_cancelled or (not abandoned_job_enabled and not timeout_mode):
 				return "unverified"
 			if len(failed) + len(aggregate_cancelled) > MAX_FAILED_JOBS_CLASSIFIED:
 				return "unverified"
@@ -712,7 +920,7 @@ def classify_runner_shutdown(repo: str, run_id: int, action_resolution_enabled: 
 				annotations = failure_annotations(repo, check_run_id)
 				if shutdown_only_annotations(annotations):
 					abandoned_count += 1
-				elif stale_enabled and job_cut_off_at_timeout(job, annotations):
+				elif timeout_mode and job_cut_off_at_timeout(job, annotations):
 					timeout_jobs.append(job)
 				else:
 					return "genuine"
@@ -726,7 +934,27 @@ def classify_runner_shutdown(repo: str, run_id: int, action_resolution_enabled: 
 						and job["conclusion"] not in ("success", "skipped") for job in jobs) \
 					or any(not aggregate_failed_only_at_require_step(job) for job in failed):
 				return "genuine"
-			return stale_workflow_verdict(repo, stale_workflow_head, stale_workflow_base, timeout_jobs)
+			limits_agree: bool | None = None
+			if stale_enabled:
+				stale_verdict, limits_agree = workflow_pair_verdict(
+					repo, stale_workflow_head, stale_workflow_base, timeout_jobs)
+				if stale_verdict == STALE_WORKFLOW_VERDICT or not budget_mode:
+					return stale_verdict
+			budget_verdict = budget_timeout_verdict(repo, stale_workflow_head, stale_workflow_base, timeout_jobs,
+				limits_agree, budget_issue_cache, details) if budget_mode else "genuine"
+			if budget_verdict == "genuine" and deferral_mode:
+				# The in-run classifier deferred this run with no marker: honour
+				# that decision rather than strand the head (issue #10440 review).
+				deferral_jobs = [job for job in jobs if job["name"] == FINAL_CI_FAILED_JOB_NAME
+					and job["conclusion"] == "success"]
+				if len(deferral_jobs) == 1 and budget_deferral_noticed(repo,
+						int(CHECK_RUN_URL_PATTERN.search(deferral_jobs[0]["check_run_url"])[1]), budget_deferral_pr):
+					if details is not None:
+						subjects = [job["name"].split(" (", 1)[0] for job in timeout_jobs]
+						details["budget_jobs"] = list(dict.fromkeys(subjects))
+						details["budget_issues"] = []
+					return BUDGET_TIMEOUT_VERDICT
+			return budget_verdict
 		if checkout_fetch_ids:
 			return "checkout_fetch"
 		return "action_resolution" if action_resolution_ids == shutdown_ids else "shutdown"
@@ -817,7 +1045,7 @@ def classify_cancelled_run(repo: str, run_id: int, ignore_job_names: tuple[str, 
 
 def process(prs: list, repo: str, enabled: bool, dry_run: bool, head_filter: str,
 		action_resolution_enabled: bool = True, checkout_fetch_enabled: bool = True,
-		abandoned_job_enabled: bool = True) -> None:
+		abandoned_job_enabled: bool = True, budget_timeout_enabled: bool = True) -> None:
 	# One malformed item makes the enumerated set incomplete: do not infer
 	# that the remaining entries are the only open PRs on a shared head.
 	if any(not isinstance(pr, dict) or not positive_number(pr.get("number"))
@@ -868,6 +1096,8 @@ def process(prs: list, repo: str, enabled: bool, dry_run: bool, head_filter: str
 
 	processed_heads: set[str] = set()
 	classified = 0
+	# One open `ai:ci-budget` issues read per tick at most (issue #10440).
+	budget_issue_cache: dict = {}
 	for pr in eligible:
 		number, sha = pr["number"], pr["head_sha"]
 		if not dry_run and current_heads.get(number) != sha:
@@ -937,18 +1167,42 @@ def process(prs: list, repo: str, enabled: bool, dry_run: bool, head_filter: str
 				decision(number, sha, run_id, "skip", "runner_shutdown_unverified", final_ci=final_ci)
 				continue
 			classified += 1
+			# Budget-timeout class (issue #10440): needs the PR's base ref
+			# (optional snapshot field). The sweep never checks the stale
+			# workflow class itself (stale_workflow_check=False).
+			base_ref = pr.get("base_ref")
+			budget_kwargs: dict = {}
+			budget_details: dict = {}
+			if budget_timeout_enabled and isinstance(base_ref, str) \
+					and STALE_WORKFLOW_REF_PATTERN.fullmatch(base_ref) and ".." not in base_ref \
+					and not base_ref.startswith("-"):
+				budget_kwargs = {"stale_workflow_head": sha, "stale_workflow_base": base_ref,
+					"stale_workflow_check": False, "budget_timeout_enabled": True,
+					"budget_issue_cache": budget_issue_cache, "details": budget_details,
+					"budget_deferral_pr": number if final_ci else 0}
+			elif final_ci:
+				# Budget class off for this PR (switch false or no usable
+				# base_ref): still honour an in-run deferral notice, which
+				# posted no hand-back marker (issue #10440 review).
+				budget_kwargs = {"details": budget_details, "budget_deferral_pr": number}
 			verdict = classify_runner_shutdown(repo, run_id, action_resolution_enabled=action_resolution_enabled,
-				checkout_fetch_enabled=checkout_fetch_enabled, abandoned_job_enabled=abandoned_job_enabled)
+				checkout_fetch_enabled=checkout_fetch_enabled, abandoned_job_enabled=abandoned_job_enabled,
+				**budget_kwargs)
 			if verdict == "genuine":
 				decision(number, sha, run_id, "skip", "other_conclusion", final_ci=final_ci)
 			elif verdict not in INFRA_VERDICTS:
 				decision(number, sha, run_id, "skip", "runner_shutdown_unverified", final_ci=final_ci)
 			elif rerun_failed_jobs(repo, run_id):
 				decision(number, sha, run_id, "rerun",
-					verdict if verdict in ("action_resolution", "checkout_fetch", "abandoned") else "runner_shutdown",
+					verdict if verdict in ("action_resolution", "checkout_fetch", "abandoned", BUDGET_TIMEOUT_VERDICT)
+					else "runner_shutdown",
 					final_ci=final_ci)
+				if verdict == BUDGET_TIMEOUT_VERDICT:
+					print(budget_timeout_log_line(run_id, budget_details, "sweep", "rerun"))
 			else:
 				decision(number, sha, run_id, "skip", "rerun_refused", final_ci=final_ci)
+				if verdict == BUDGET_TIMEOUT_VERDICT:
+					print(budget_timeout_log_line(run_id, budget_details, "sweep", "rerun_refused"))
 		elif rerun_failed_jobs(repo, run_id):
 			decision(number, sha, run_id, "rerun", "cancelled_ci", final_ci=final_ci)
 		else:
@@ -997,23 +1251,34 @@ def classify_run_cli(argv: list[str]) -> int:
 	"""`classify-run --repo <o/r> --run-id <id> [--ignore-job <name>]...
 	[--stale-workflow-head <sha> --stale-workflow-base <ref>]`.
 
-	Prints one word, the classify_runner_shutdown verdict for attempt 1 of
-	the run, and returns 0. Bad arguments print `unverified`. The per-cause
+	Prints the classify_runner_shutdown verdict for attempt 1 of the run as
+	its last line (one word), and returns 0; on `budget_timeout` one
+	CI_BUDGET_TIMEOUT_RERUN line comes first. Bad arguments print
+	`unverified`. The per-cause
 	switches are read from the same env vars as the sweep. API reads: one
 	jobs GET plus the annotation GETs classify_runner_shutdown makes, plus
 	two contents GETs on the stale-workflow path (issue #10093) when both
-	--stale-workflow-* values are given.
+	--stale-workflow-* values are given, and one open `ai:ci-budget` issues
+	GET on the budget-timeout path (issue #10440, CI_BUDGET_TIMEOUT_RERUN_ENABLED),
+	which prints one CI_BUDGET_TIMEOUT_RERUN line before the verdict word.
 	"""
 	parsed = _parse_classify_cli_args(argv, allow_stale=True)
 	if parsed is None:
 		print("unverified")
 		return 0
 	repo, run_id, ignore, stale_head, stale_base = parsed
-	print(classify_runner_shutdown(repo, run_id,
+	details: dict = {}
+	verdict = classify_runner_shutdown(repo, run_id,
 		action_resolution_enabled=action_resolution_rerun_enabled(os.environ.get("CI_ACTION_RESOLUTION_RERUN_ENABLED")),
 		checkout_fetch_enabled=checkout_fetch_rerun_enabled(os.environ.get("CI_CHECKOUT_FETCH_RERUN_ENABLED")),
 		abandoned_job_enabled=abandoned_job_rerun_enabled(os.environ.get("CI_ABANDONED_JOB_RERUN_ENABLED")),
-		ignore_job_names=tuple(ignore), stale_workflow_head=stale_head, stale_workflow_base=stale_base))
+		ignore_job_names=tuple(ignore), stale_workflow_head=stale_head, stale_workflow_base=stale_base,
+		budget_timeout_enabled=budget_timeout_rerun_enabled(os.environ.get("CI_BUDGET_TIMEOUT_RERUN_ENABLED")),
+		details=details)
+	if verdict == BUDGET_TIMEOUT_VERDICT:
+		# Issue #10440: one log line before the verdict word, which stays last.
+		print(budget_timeout_log_line(run_id, details, "classify_run"))
+	print(verdict)
 	return 0
 
 
@@ -1555,6 +1820,8 @@ def main() -> None:
 			os.environ.get("CI_CHECKOUT_FETCH_RERUN_ENABLED")),
 		abandoned_job_enabled=abandoned_job_rerun_enabled(
 			os.environ.get("CI_ABANDONED_JOB_RERUN_ENABLED")),
+		budget_timeout_enabled=budget_timeout_rerun_enabled(
+			os.environ.get("CI_BUDGET_TIMEOUT_RERUN_ENABLED")),
 	)
 
 

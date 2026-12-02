@@ -59,11 +59,24 @@ editor had already produced a complete change set. The stall poller retried
 and re-issued the same failing run four times. The variables are stripped
 here for the same reason as the git ones: a helper under test must only see
 the runtime paths the test itself sets.
+
+Rate-limit breaker isolation
+----------------------------
+``scripts/gh_api_retry.py`` and ``scripts/gh_helpers.sh`` keep the GitHub
+rate-limit circuit breaker in ``GH_RATE_LIMIT_BREAKER_FILE``, which defaults
+to the shared ``/tmp/.gh_rate_limit_circuit_breaker``. A test that trips the
+breaker without setting its own path leaves a future entry there, and every
+later ``optional`` read in the same runner is then skipped. That is how
+``test_acceptance_fetch_reads_the_newest_trusted_plan_comment`` failed in
+shard 8/32 of nightly run 46795432538 (issue #10517). When the caller has not
+set the variable, the session fixture below points it at a private file.
 """
 
 from __future__ import annotations
 
 import os
+import shutil
+import tempfile
 
 import pytest
 
@@ -130,3 +143,31 @@ def _isolate_repo_pinning_git_environment():
 	finally:
 		for variable_name, variable_value in saved_values.items():
 			os.environ[variable_name] = variable_value
+
+
+# Rate-limit circuit breaker file read by scripts/gh_api_retry.py and
+# scripts/gh_helpers.sh (default /tmp/.gh_rate_limit_circuit_breaker).
+GH_RATE_LIMIT_BREAKER_ENV_VAR = "GH_RATE_LIMIT_BREAKER_FILE"
+
+
+@pytest.fixture(autouse=True, scope="session")
+def _isolate_gh_rate_limit_breaker_file():
+	"""Give the test session a private rate-limit breaker file.
+
+	A caller-provided value is kept unchanged (issue #10517).
+	"""
+	original_breaker_value = os.environ.get(GH_RATE_LIMIT_BREAKER_ENV_VAR)
+	if original_breaker_value:
+		yield
+		return
+	breaker_dir = tempfile.mkdtemp(prefix="pytest-gh-breaker-")
+	os.environ[GH_RATE_LIMIT_BREAKER_ENV_VAR] = os.path.join(breaker_dir, "gh_rate_limit_circuit_breaker")
+	try:
+		yield
+	finally:
+		# Restore the environment exactly as found: an empty value stays empty.
+		if original_breaker_value is None:
+			os.environ.pop(GH_RATE_LIMIT_BREAKER_ENV_VAR, None)
+		else:
+			os.environ[GH_RATE_LIMIT_BREAKER_ENV_VAR] = original_breaker_value
+		shutil.rmtree(breaker_dir, ignore_errors=True)
