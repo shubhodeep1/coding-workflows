@@ -38,7 +38,7 @@ concurrency:
 
 jobs:
   forward-merge:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     # Issue #10363: the old full-history checkout of every branch and tag
     # took 4 min 43 s in run 46241815417 against a 5-minute limit, and runs
     # 46216140636, 46262388456 and 46262798404 were cancelled inside it.
@@ -48,7 +48,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - name: Checkout main
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: main
           # Issue #10363: a depth-1 checkout without tags. The repository
