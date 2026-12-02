@@ -6326,7 +6326,9 @@ def non_retryable_backfill_candidates(
 ) -> dict[str, Any]:
 	"""Run the selector over GraphQL open-PR nodes (``number``, ``isCrossRepository``,
 	``headRefOid``, ``comments.nodes``). Each candidate carries its comments in
-	the REST shape the autofix reporter reads."""
+	the REST shape the autofix reporter reads. A skipped row built from a
+	selector decision also carries that decision's ``failure_reason`` (issue
+	#10294), so the driver can log which failure class was skipped."""
 	candidates: list[dict[str, Any]] = []
 	skipped: list[dict[str, Any]] = []
 	for node in pr_nodes:
@@ -6349,7 +6351,7 @@ def non_retryable_backfill_candidates(
 			comments, pr_number=pr, head_sha=head, author_login=author_login, now=now, min_age_minutes=min_age_minutes,
 		)
 		if not decision["eligible"]:
-			skipped.append({"pr": pr, "reason": decision["reason"]})
+			skipped.append({"pr": pr, "reason": decision["reason"], "failure_reason": decision.get("failure_reason", "")})
 			continue
 		candidates.append(
 			{
