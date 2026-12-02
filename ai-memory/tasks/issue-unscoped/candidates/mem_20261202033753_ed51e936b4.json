@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_pytest_rate_limit_breaker_isolation.py:69-90 | severity=major | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, z-ai_glm-5_3-flash]\n  PROBLEM: test_acceptance_fetch_passes_while_the_default_breaker_window_is_open never exercises gh_api_retry.DEFAULT_BREAKER_FILE. It writes the open window to a tmp_path file and points GH_RATE_LIMIT_BREAKER_FILE at it, so its name and comment (\"HOME-independent default breaker file\") are misleading.\n  WHY: Severity disagreement: Sonnet and GLM rated it NIT, and Gemini rated it MAJOR, so the highest is used. Sonnet and GLM say the test still guards the regression, because removing the conftest fixture makes it fail. Gemini says the nested run's autouse fixture overrides the env var, so the test passes only because it is shielded from every breaker file.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tests/test_pytest_rate_limit_breaker_isolation.py:69-90 | severity=NIT | confidence=4\n  PROBLEM: The test name and comment describe the machine-wide default file, but the test only sets GH_RATE_LIMIT_BREAKER_FILE to a tmp_path file. scripts/gh_api_retry.py:341 reads that variable before falling back to the default.\n  WHY: Nothing breaks, and the test still guards the real regression. The defect is a naming and comment inaccuracy.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- tests/test_pytest_rate_limit_breaker_isolation.py:test_acceptance_fetch_passes_while_the_default_breaker_window_is_open | severity=MAJOR | confidence=4\n  PROBLEM: The test does not exercise the machine-wide default-file isolation scenario. The nested pytest run's autouse `_isolate_gh_rate_limit_breaker_file` fixture overrides the env var with a new unique isolated file path.\n  WHY: The nested run is shielded from both the default file and the test's open_window_file. The test therefore passes because no breaker file reaches it, not because it handles the default-file scenario.\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_pytest_rate_limit_breaker_isolation.py:69-76 | severity=NIT | confidence=4\n  PROBLEM: The test never exercises gh_api_retry.DEFAULT_BREAKER_FILE (scripts/gh_api_retry.py:54). It sets GH_RATE_LIMIT_BREAKER_FILE to tmp_path / \"machine_wide_breaker\", so only the env-var branch is covered. The default-path branch (`_breaker_path` falling through to DEFAULT_BREAKER_FILE) is not pinned.\n  WHY: No runtime failure. The misleading name and docstring could make a future reader believe the default-path incident branch is covered.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "10bd8049159343b62a7daaa4702e64f6cd998c0693df23ce24973e4804b8b022",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10514,
+    "run_id": "46802229470",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46802229470",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261202033753_ed51e936b4",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10514,
+    "run_id": "46802229470"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-02T03:37:53Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
