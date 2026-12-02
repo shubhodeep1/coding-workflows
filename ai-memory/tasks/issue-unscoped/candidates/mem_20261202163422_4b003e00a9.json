@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- .github/workflows/memory_maintenance.yml:\"Resolve MEMORY_LEARNINGS engine\" step, the branch where `SELECTED_ENGINE` is `claude` and both `POOL_AVAILABLE` and `POOL_REASON` are empty | HARDENING_SUGGESTION (not a finding) | HARDENING_RISK_SCORE: 1\n  PROBLEM: When the credential step hits its 3-minute cap before writing outputs (for example, several accounts with slow probes), the role stays on claude. `claude_run` then exits 75 and the extractor calls OpenRouter, but no log line says the pool step wrote no outputs.\n  WHY: Suggested minimal fix: in that branch, print one `::notice::Claude pool step wrote no outputs; claude_run will apply the capacity policy` line and leave the engine as it is (estimated lines changed: 3).\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- .github/workflows/memory_maintenance.yml:\"Resolve MEMORY_LEARNINGS engine\" step, the branch where `SELECTED_ENGINE` is claude but the pool step wrote no outputs (step killed at its cap by several slow probes) | HARDENING_SUGGESTION (not a finding) | HARDENING_RISK_SCORE: 1\n  PROBLEM: empty `POOL_AVAILABLE`/`POOL_REASON` keeps `engine=claude` and prints the helper's engine=claude line, while the actual run falls back to OpenRouter via `claude_run` exit 75; the log then misreports the engine\n  WHY: Suggested minimal fix: when `SELECTED_ENGINE` is claude and both pool outputs are empty, print one `::notice::` that the pool step wrote no outputs (engine unchanged); ~3 lines (estimated lines changed: 3).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "7d9c327b08d9c0af1a0a61cf220863cc53524d1e0f9865db8fad3fdf5228218c",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10542,
+    "run_id": "46921390149",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46921390149",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261202163422_4b003e00a9",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10542,
+    "run_id": "46921390149"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 0 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-02T16:34:22Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
