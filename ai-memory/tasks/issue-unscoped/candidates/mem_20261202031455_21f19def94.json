@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_pytest_rate_limit_breaker_isolation.py:45-56 | severity=low | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The assertion `str(breaker_path) not in _breaker_paths_seen` in `test_each_test_gets_its_own_breaker_file` can never fail, so the test does not pin per-test breaker-file uniqueness.\n  WHY: `_breaker_paths_seen` is filled only by the sibling test, so it is empty when this test runs alone. When both run, the paths are unique by construction (`itertools.count` in tests/conftest.py). Both reviewers rated it NIT, which is mapped to low here. The isolation contract is covered by the other tests in the file.\n- external check-run `copilot-pull-request-reviewer` (no file) | severity=low | confidence=1\n  flagged_by: [anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The third-party check-run `copilot-pull-request-reviewer` failed with `Prompt too big after adding system message` (`custom_instructions_too_large`, 422).\n  WHY: It is a third-party reviewer limit and no file in this diff causes it, so no code change is warranted. Both reviewers rated it NIT, mapped to low here.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tests/test_pytest_rate_limit_breaker_isolation.py:~45-54 | severity=low | confidence=4\n  PROBLEM: The assertion `str(breaker_path) not in _breaker_paths_seen` in `test_each_test_gets_its_own_breaker_file` cannot fail in practice.\n  WHY: `_breaker_paths_seen` is filled only by the sibling test, and the paths are unique by construction. The test therefore does not pin the uniqueness it names. The contract is covered by the other tests in the file. The reviewer rated it NIT.\n- external check-run `copilot-pull-request-reviewer` (no file) | severity=low | confidence=1\n  PROBLEM: The check-run failed with `Prompt too big after adding system message` (`custom_instructions_too_large`, 422).\n  WHY: It is a third-party reviewer limit, and no file in this diff causes it. The reviewer rated it NIT.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_pytest_rate_limit_breaker_isolation.py:45-56 | severity=low | confidence=4\n  PROBLEM: The per-test-uniqueness assertion is vacuous. `_breaker_paths_seen` is appended to only by the first test, so the list is empty when `test_each_test_gets_its_own_breaker_file` runs alone.\n  WHY: When both tests run in one process, the fixture guarantees uniqueness by construction (`itertools.count(1)` in tests/conftest.py:136,182). A session-wide shared file would still pass, and protection depends on execution order. The reviewer rated it NIT.\n- external check-run `copilot-pull-request-reviewer` (run 46797714879/job/143175828330) (no file) | severity=low | confidence=1\n  PROBLEM: The third-party reviewer action fails with its own prompt-size error before reviewing.\n  WHY: No file in this PR causes it, and the repo has no `.github/copilot-instructions.md` to trim. The reviewer rated it NIT.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "0826008787aed4a76f93ed71f156634b561e053bc0f2e916fb23d0bbc5714429",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10514,
+    "run_id": "46797696257",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46797696257",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261202031455_21f19def94",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10514,
+    "run_id": "46797696257"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-02T03:14:55Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
