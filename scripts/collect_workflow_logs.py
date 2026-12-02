@@ -94,6 +94,9 @@ RETRY_MARKERS = (
 WORKFLOW_LOG_CACHE_SCHEMA_VERSION = "v1"
 WORKFLOW_LOG_CACHE_SEEN_SET_LIMIT = 500
 WORKFLOW_LOG_CACHE_CANCELLED_FAILURE_POINT_VERSION = 1
+# Version marker for the one-time backfill that adds failure_point.terminal_step
+# to cached failure rows whose job failed without any step concluding failure.
+WORKFLOW_LOG_CACHE_TERMINAL_STEP_FAILURE_POINT_VERSION = 1
 STRUCTURED_COST_TELEMETRY_PATTERNS = (
     OPENROUTER_RE,
     BREAK_GLASS_RE,
@@ -1285,6 +1288,38 @@ def _job_never_ran_a_step(job: dict[str, Any]) -> bool:
     return True
 
 
+def _terminal_step_of_job(job: dict[str, Any]) -> tuple[str | None, str | None]:
+    """Return (name, lower-cased conclusion) of the step that ended the job.
+
+    Picks the last step whose conclusion is neither skipped nor success (for
+    example cancelled or timed_out). Falls back to the last step that ran (a
+    non-empty conclusion other than skipped). A null or empty conclusion means
+    the step never ran, so it is never picked. Returns (None, None) when no
+    step matches.
+    """
+    steps = job.get("steps")
+    if not isinstance(steps, list):
+        return None, None
+    terminal: tuple[str | None, str | None] | None = None
+    last_ran: tuple[str | None, str | None] | None = None
+    for step in steps:
+        if not isinstance(step, dict):
+            continue
+        conclusion = str(step.get("conclusion") or "").lower()
+        if not conclusion or conclusion == "skipped":
+            continue
+        name = step.get("name")
+        picked = (name if isinstance(name, str) else None, conclusion)
+        last_ran = picked
+        if conclusion != "success":
+            terminal = picked
+    if terminal is not None:
+        return terminal
+    if last_ran is not None:
+        return last_ran
+    return None, None
+
+
 def extract_failure_point(jobs: list[dict[str, Any]]) -> dict[str, str | None]:
     for job in jobs:
         for step in job.get("steps") or []:
@@ -1296,9 +1331,20 @@ def extract_failure_point(jobs: list[dict[str, Any]]) -> dict[str, str | None]:
 
     for job in jobs:
         if (job.get("conclusion") or "").lower() == "failure":
+            if _job_never_ran_a_step(job):
+                return {
+                    "job_name": job.get("name"),
+                    "step_name": PRE_RUNNER_FAILURE_STEP_NAME,
+                }
+            # Additive: the job ran steps but none concluded failure (the last
+            # one was cancelled or timed out, for example). step_name stays None
+            # for existing readers; terminal_step names the step that ended it.
+            terminal_step, terminal_step_conclusion = _terminal_step_of_job(job)
             return {
                 "job_name": job.get("name"),
-                "step_name": PRE_RUNNER_FAILURE_STEP_NAME if _job_never_ran_a_step(job) else None,
+                "step_name": None,
+                "terminal_step": terminal_step,
+                "terminal_step_conclusion": terminal_step_conclusion,
             }
 
     return {
@@ -1352,6 +1398,43 @@ def _cached_row_needs_cancelled_failure_point_backfill(
     return not has_failure_point
 
 
+def _cached_row_needs_terminal_step_backfill(
+    run: dict[str, Any],
+    cached_row: dict[str, Any] | None,
+    terminal_step_failure_point_version: int,
+) -> bool:
+    """True when a cached failure row predates failure_point.terminal_step.
+
+    Only trusted-shaped rows with a job_name, step_name None and no
+    terminal_step key qualify: pre-runner and real failed-step rows carry a
+    step_name, and untrusted rows have job_name None.
+    """
+    if terminal_step_failure_point_version >= WORKFLOW_LOG_CACHE_TERMINAL_STEP_FAILURE_POINT_VERSION:
+        return False
+    run_id = _to_int(run.get("id"), 0)
+    if run_id <= 0 or (run.get("conclusion") or "").lower() != "failure" or not isinstance(cached_row, dict):
+        return False
+    failure_point = cached_row.get("failure_point")
+    if not isinstance(failure_point, dict):
+        return False
+    return (
+        bool(failure_point.get("job_name"))
+        and failure_point.get("step_name") is None
+        and "terminal_step" not in failure_point
+    )
+
+
+def _symptom_step_from_failure_point(failure_point: Any) -> Any:
+    """Mirror step_name; fall back to terminal_step only when step_name is None."""
+    if not isinstance(failure_point, dict):
+        return None
+    step_name = failure_point.get("step_name")
+    if step_name is not None:
+        return step_name
+    terminal_step = failure_point.get("terminal_step")
+    return terminal_step if isinstance(terminal_step, str) else None
+
+
 def compute_run_metrics(
     repository: str,
     run: dict[str, Any],
@@ -1396,9 +1479,10 @@ def compute_run_metrics(
         "failure_point": failure_point,
         # Additive: the structured root cause comes from the run's own logs
         # (_apply_root_failure_class_from_full_logs); symptom_step mirrors
-        # failure_point.step_name, which stays unchanged.
+        # failure_point.step_name, which stays unchanged, and falls back to
+        # failure_point.terminal_step only when step_name is None.
         "root_failure_class": None,
-        "symptom_step": failure_point.get("step_name"),
+        "symptom_step": _symptom_step_from_failure_point(failure_point),
         "jobs_fetch_status": jobs_fetch_status
         or ("success" if normalized_conclusion in {"failure", "cancelled"} else "not_required"),
         "log_download_status": "not_selected",
@@ -1994,7 +2078,7 @@ def _root_failure_class_from_full_logs(full_logs: Any) -> str | None:
 def _symptom_step_from_row(row: dict[str, Any]) -> Any:
     failure_point = row.get("failure_point")
     if isinstance(failure_point, dict):
-        return failure_point.get("step_name")
+        return _symptom_step_from_failure_point(failure_point)
     return None
 
 
@@ -2678,6 +2762,7 @@ def main(argv: list[str] | None = None) -> int:
         jobs_seen_set = _normalize_seen_set(repo_cache.get("jobs_seen_set"))
         cancelled_jobs_seen_set = _normalize_seen_set(repo_cache.get("cancelled_jobs_seen_set"))
         cancelled_failure_point_version = _to_int(repo_cache.get("cancelled_failure_point_version"), 0)
+        terminal_step_failure_point_version = _to_int(repo_cache.get("terminal_step_failure_point_version"), 0)
         logs_seen_set = _normalize_seen_set(repo_cache.get("logs_seen_set"))
         jobs_seen_lookup = set(jobs_seen_set)
         cancelled_jobs_seen_lookup = set(cancelled_jobs_seen_set)
@@ -2817,7 +2902,22 @@ def main(argv: list[str] | None = None) -> int:
                 cancelled_jobs_seen_lookup,
                 cancelled_failure_point_version,
             )
-            if run_id > 0 and run_id in jobs_seen_lookup and isinstance(reused_row, dict) and not needs_cancelled_backfill:
+            # One-time cost: at most one jobs call (the same list_jobs_for_run
+            # endpoint below, no new kind of gh call) per cached failure row
+            # with step_name None, bounded by rows_snapshot. Once the version
+            # marker is stored, only new rows are attributed.
+            needs_terminal_step_backfill = _cached_row_needs_terminal_step_backfill(
+                run,
+                reused_row,
+                terminal_step_failure_point_version,
+            )
+            if (
+                run_id > 0
+                and run_id in jobs_seen_lookup
+                and isinstance(reused_row, dict)
+                and not needs_cancelled_backfill
+                and not needs_terminal_step_backfill
+            ):
                 row_copy = _ensure_run_diagnostics(dict(reused_row))
                 if (run.get("conclusion") or "").lower() in {"failure", "cancelled"}:
                     row_copy["jobs_fetch_status"] = "cached"
@@ -2905,6 +3005,17 @@ def main(argv: list[str] | None = None) -> int:
                 jobs_fetch_status=jobs_fetch_status,
                 diagnostic_failure_reason=jobs_failure_reason,
             )
+            if (
+                needs_terminal_step_backfill
+                and jobs_fetch_status == "failure"
+                and isinstance(reused_row, dict)
+                and isinstance(reused_row.get("failure_point"), dict)
+            ):
+                # The backfill refetch failed: keep the cached failure_point
+                # rather than wiping its job_name. _stamp_run_origin below
+                # still clears it for untrusted rows.
+                row["failure_point"] = dict(reused_row["failure_point"])
+                row["symptom_step"] = _symptom_step_from_failure_point(row["failure_point"])
             _stamp_run_origin(row, run, repo)
             run_rows.append(row)
             collected_rows_for_repo.append(dict(row))
@@ -2928,6 +3039,10 @@ def main(argv: list[str] | None = None) -> int:
             "cancelled_failure_point_version": max(
                 cancelled_failure_point_version,
                 WORKFLOW_LOG_CACHE_CANCELLED_FAILURE_POINT_VERSION,
+            ),
+            "terminal_step_failure_point_version": max(
+                terminal_step_failure_point_version,
+                WORKFLOW_LOG_CACHE_TERMINAL_STEP_FAILURE_POINT_VERSION,
             ),
             "logs_seen_set": logs_seen_set,
             "last_updated": _format_iso8601(datetime.now(timezone.utc)),
