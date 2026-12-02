@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: No captured provenance report is available. What should this restarted issue deliver for the remaining scope?\nChoices:\n- A: Nothing more. Close this issue as delivered. The report is now kept in the failure-log artifact by `scripts/review_autofix_step_stage_codex_logs.sh` (lines 52-78), and the #10350 non-retryable routing already stops repeat runs and asks for a manual merge with `ai:needs-human`. Open a new ordinary issue that cites the captured report once a provenance failure produces one. PR #10361 still needs `main` merged into `ai/issue-10355` by hand, which the pipeline cannot do. (RECOMMENDED)\n- B: Wait for evidence. Your `/answer` gives the run ID, or pastes the text, of a later failed run whose `codex-review-autofix-failure-logs-<run>-<attempt>` artifact contains `runtime/resolver_provenance_report.txt`. Planning then picks the matching fix: escalation if the check rejected a correct merge, prompt feedback if the model invented content.\n- C: Change it now without evidence: tighten the provenance retry feedback in `prompts/conflict-resolver.txt` and in the feedback built in `scripts/review_conflict_resolve.sh` (around line 2725), so the model copies lines verbatim from one side. **Note:** both files are outside this issue's heal scope, so the work would go through an ordinary fix-up issue, the way #10425 did.\n- D: Change it now without evidence: add the rejected hunk excerpts (capped) to the existing non-retryable PR comment for `conflict_resolver_provenance_foreign_hunks` (`render_non_retryable_comment`, `scripts/workflow_failure_heal.py:6359`), so the person doing the manual merge sees them. **Note:** this is also outside the heal scope and needs an ordinary fix-up issue. The heal intake reads failure comments, not the artifact, so the excerpts first have to reach the failure comment.",
+  "fingerprint": "a0f67848ce1b3f210cf018590faec17967aa0c4c7077fe2df3c2a9593e5eb33a",
+  "lineage": {
+    "issue_number": 10412,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "46904831567",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46904831567",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261202145527_a4b5b393ad",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10412,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "46904831567"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #10412 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-02T14:55:27Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
