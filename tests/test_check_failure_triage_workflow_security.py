@@ -1021,7 +1021,19 @@ esac
 				"CHECK_TRIAGE_HISTORICAL_REPRO_DIR",
 				# Issue #9812: the final-CI run's display title (dispatch runs only).
 				"CHECK_TRIAGE_RUN_TITLE",
+				# Issue #10501: the failing run's attempt and id for the
+				# "Re-run evidence" block (workflow_run only, no secret).
+				"CHECK_TRIAGE_RUN_ATTEMPT",
+				"CHECK_TRIAGE_WORKFLOW_RUN_ID",
 			},
+		)
+		self.assertEqual(
+			run_env["CHECK_TRIAGE_RUN_ATTEMPT"],
+			"${{ github.event_name == 'workflow_run' && github.event.workflow_run.run_attempt || '' }}",
+		)
+		self.assertEqual(
+			run_env["CHECK_TRIAGE_WORKFLOW_RUN_ID"],
+			"${{ github.event_name == 'workflow_run' && github.event.workflow_run.id || '' }}",
 		)
 		self.assertEqual(
 			run_env["CHECK_TRIAGE_RUN_TITLE"],
