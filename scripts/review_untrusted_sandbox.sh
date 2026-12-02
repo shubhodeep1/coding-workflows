@@ -915,7 +915,21 @@ if [ "${engine}" = claude ]; then
 	done
 	if [ "${rc}" -eq "${_AI_ENGINE_EXIT_FALLBACK}" ]; then
 		# Every account at its usage limit is the capacity reason (D1).
-		if [ "${all_usage_limit}" = true ]; then
+		# A standard or utility list used up while the core list still has an
+		# account outside it: only that tier is out of capacity, so no wait
+		# record opens the pool-wide tracker (as claude_run in ai_engine.sh).
+		claude_core_outside=false
+		if [ "${all_usage_limit}" = true ] && [ "${claude_tier}" != core ]; then
+			while IFS= read -r claude_core_name; do
+				case " ${claude_accounts[*]} " in
+					*" ${claude_core_name} "*) ;;
+					*) claude_core_outside=true ;;
+				esac
+			done < <(ai_engine_accounts core 2>/dev/null)
+		fi
+		if [ "${all_usage_limit}" = true ] && [ "${claude_core_outside}" = true ]; then
+			CLAUDE_POOL_CAPACITY_WAIT_ENABLED=false ai_engine_fallback "${claude_role}" all_usage_limit
+		elif [ "${all_usage_limit}" = true ]; then
 			ai_engine_fallback "${claude_role}" all_usage_limit
 		else
 			ai_engine_fallback "${claude_role}" all_accounts_failed

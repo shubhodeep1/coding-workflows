@@ -379,9 +379,15 @@ for tier in standard utility; do
 	tier_outcome="choose_failed"
 	tier_names=()
 	tier_choose_args=(choose --gate "${tier_gate}" --known-only)
-	if python3 -c 'import sys; sys.exit(0 if float(sys.argv[1]) == float(sys.argv[2]) else 1)' "${tier_gate}" "${gate}" 2>/dev/null; then
-		tier_choose_args=(choose --gate "${tier_gate}")
-	fi
+	# 0 equal, 3 unequal; any other status (python3 missing, a crash or a
+	# value that is not a number) keeps --known-only and is logged.
+	tier_gate_cmp=0
+	python3 -c 'import sys; sys.exit(0 if float(sys.argv[1]) == float(sys.argv[2]) else 3)' "${tier_gate}" "${gate}" 2>/dev/null || tier_gate_cmp=$?
+	case "${tier_gate_cmp}" in
+		0) tier_choose_args=(choose --gate "${tier_gate}") ;;
+		3) ;;
+		*) echo "CLAUDE_POOL tier=${tier} gate_compare_failed=true" ;;
+	esac
 	if tier_verdict="$(printf '%s' "${probes}" | engine_py "${tier_choose_args[@]}")"; then
 		tier_outcome="$(printf '%s' "${tier_verdict}" | python3 -c 'import json,re,sys; o=json.load(sys.stdin)["outcome"]; print(o if re.fullmatch(r"[a-z_]{1,40}", o) else "choose_failed")' 2>/dev/null)" || tier_outcome="choose_failed"
 		if [ "${tier_outcome}" = "selected" ]; then

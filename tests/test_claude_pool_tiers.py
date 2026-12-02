@@ -561,3 +561,39 @@ def test_pool_script_fails_closed_on_a_tier_reason_write_failure() -> None:
 	text = (REPO_ROOT / "scripts" / "claude_pool_token.sh").read_text(encoding="utf-8")
 	assert ') 2>/dev/null || return 1\n\tpool_tier_reasons_written=' in text
 	assert 'if ! write_tier_reason "${tier}" "${tier_reason}"; then' in text
+
+
+def _sandbox_used_up_block() -> str:
+	"""The review sandbox's real exit-75 fallback block, run as-is below."""
+	text = SANDBOX_SCRIPT.read_text(encoding="utf-8")
+	start = text.index('\tif [ "${rc}" -eq "${_AI_ENGINE_EXIT_FALLBACK}" ]; then\n\t\t# Every account at its usage limit')
+	end = text.index('\t\trc="${AI_ENGINE_FALLBACK_EXIT}"\n\tfi\n', start) + len('\t\trc="${AI_ENGINE_FALLBACK_EXIT}"\n\tfi\n')
+	return text[start:end]
+
+
+@pytest.mark.parametrize(
+	("tier", "tier_accounts", "expected_rc", "waits"),
+	[
+		("utility", "A", 75, False),  # core still has B outside the tier list
+		("utility", "A B", 80, True),  # the tier list is the whole core list
+		("core", "A", 80, True),  # a core role keeps the pool-wide wait
+	],
+)
+def test_review_sandbox_used_up_tier_waits_only_without_a_core_account_left(sandbox: dict, tier: str, tier_accounts: str, expected_rc: int, waits: bool) -> None:
+	_accounts(sandbox, A="TOK_A", B="TOK_B")
+	script = (
+		f"claude_role=PANEL_REVIEWER; claude_tier={tier}; claude_accounts=({tier_accounts}); "
+		'rc="${_AI_ENGINE_EXIT_FALLBACK}"; all_usage_limit=true\n'
+		+ _sandbox_used_up_block()
+		+ 'echo "RC=${rc}"'
+	)
+	result = _bash(sandbox, script, CLAUDE_POOL_CAPACITY_WAIT_ENABLED="true")
+	assert f"RC={expected_rc}" in result.stdout, result.stdout + result.stderr
+	assert "AI_ENGINE_FALLBACK role=PANEL_REVIEWER reason=all_usage_limit" in result.stderr
+	assert ("AI_ENGINE_CAPACITY_WAIT" in result.stderr) is waits
+
+
+def test_pool_script_logs_a_failed_gate_comparison() -> None:
+	text = (REPO_ROOT / "scripts" / "claude_pool_token.sh").read_text(encoding="utf-8")
+	assert 'echo "CLAUDE_POOL tier=${tier} gate_compare_failed=true"' in text
+	assert "else 3)'" in text
