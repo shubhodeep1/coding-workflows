@@ -16,6 +16,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -1579,10 +1580,38 @@ def test_acceptance_fetch_reads_the_newest_trusted_plan_comment(tmp_path):
 	proc = _run_step(tmp_path, repo, dict(env, PREPUSH_TEST_GATE_STEP_MODE="acceptance_fetch"))
 	assert "STEP_RETURNED" in proc.stdout, proc.stderr
 	data = json.loads((tmp_path / "runtime" / "prepush_gate" / "acceptance.json").read_text(encoding="utf-8"))
-	assert data["state"] == "valid" and data["tests"][0]["path"] == "tests/test_a.py"
+	assert data["state"] == "valid" and data["tests"][0]["path"] == "tests/test_a.py", proc.stderr
 	calls = _gh_calls(log)
 	assert len(calls) <= 2 and sum("comments" in c for c in calls) == 1
 	assert _docker_runs(tmp_path) == 0
+
+
+DEFAULT_BREAKER_FILE = "/tmp/.gh_rate_limit_circuit_breaker"
+
+
+def test_setup_isolates_the_rate_limit_breaker_file(tmp_path):
+	# Issue #10517: the shared /tmp breaker file let another test skip the
+	# optional identity read of the done-check fetch.
+	repo, env = _setup(tmp_path, [PASS])
+	assert env["GH_RATE_LIMIT_BREAKER_FILE"].startswith(str(tmp_path))
+	assert env["GH_RATE_LIMIT_BREAKER_FILE"] != DEFAULT_BREAKER_FILE
+	session_value = os.environ.get("GH_RATE_LIMIT_BREAKER_FILE")
+	assert session_value and session_value != DEFAULT_BREAKER_FILE
+
+
+def test_acceptance_fetch_fails_open_when_the_breaker_skips_the_identity_read(tmp_path):
+	repo, env = _setup(tmp_path, [PASS])
+	comments = [{"user": {"login": "pipeline-bot"}, "created_at": "2026-10-02T00:00:00Z", "body": _marker_body()}]
+	log = _with_fake_gh(tmp_path, env, comments)
+	env["PERSIST_REPAIR_LOOP_ENABLED"] = "true"
+	Path(env["GH_RATE_LIMIT_BREAKER_FILE"]).write_text(f"core {int(time.time()) + 3600}\n", encoding="utf-8")
+	proc = _run_step(tmp_path, repo, dict(env, PREPUSH_TEST_GATE_STEP_MODE="acceptance_fetch"))
+	assert "STEP_RETURNED" in proc.stdout, proc.stderr
+	data = json.loads((tmp_path / "runtime" / "prepush_gate" / "acceptance.json").read_text(encoding="utf-8"))
+	assert data["state"] == "none", proc.stderr
+	assert "GH_API_RETRY outcome=skipped kind=breaker bucket=core" in proc.stderr
+	assert "PERSIST acceptance outcome=none reason=identity_unavailable" in proc.stderr
+	assert not any(call.split()[-1:] == ["user"] for call in _gh_calls(log))
 
 
 def _label_env(tmp_path: Path, env: dict[str, str], state: str, labels: list[str] | None) -> Path:
