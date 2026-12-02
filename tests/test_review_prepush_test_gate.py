@@ -136,6 +136,11 @@ def _setup(tmp_path: Path, queue: list[dict], with_module: bool = True, with_mar
 		"GITHUB_WORKSPACE": str(repo),
 		"WORKSPACE_PATH": str(repo),
 		"EDITOR_SUMMARY_FILE": str(editor_summary),
+		# Per-test rate-limit breaker: the default /tmp file is shared by every
+		# test on the runner, and a core entry another test left there made
+		# gh_api_retry skip the `gh api user` lookup (final CI run 46787103059,
+		# tests-system-python (18): acceptance state none, not valid).
+		"GH_RATE_LIMIT_BREAKER_FILE": str(tmp_path / "gh_rate_limit_breaker"),
 	})
 	return repo, env
 
