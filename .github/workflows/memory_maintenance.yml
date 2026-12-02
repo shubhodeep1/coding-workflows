@@ -48,7 +48,7 @@ jobs:
             if [[ "${promote_candidate_sha:-}" =~ ^[0-9a-f]{40}$ ]]; then
               workflow_src_ref="${promote_candidate_sha}"
             else
-              workflow_src_ref="${GITHUB_SHA}"
+              workflow_src_ref="${GITHUB_SHA:-}"
             fi
           elif [[ "${promote_candidate_workflow_ref}" =~ ^shubhodeep1/coding-workflows/\.github/workflows/memory_maintenance\.yml@([0-9a-f]{40})$ ]]; then
             workflow_src_ref="${BASH_REMATCH[1]}"
