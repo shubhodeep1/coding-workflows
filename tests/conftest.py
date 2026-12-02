@@ -60,18 +60,17 @@ and re-issued the same failing run four times. The variables are stripped
 here for the same reason as the git ones: a helper under test must only see
 the runtime paths the test itself sets.
 
-GitHub rate-limit breaker isolation
------------------------------------
-``scripts/gh_api_retry.py`` and ``scripts/gh_helpers.sh`` record rate-limit
-resets in ``GH_RATE_LIMIT_BREAKER_FILE``, which defaults to the fixed path
-``/tmp/.gh_rate_limit_circuit_breaker``. A test that fakes a rate-limited
-``gh`` response without pinning that variable writes a future reset line
-there, and every later test that makes an optional ``gh`` call then has the
-call skipped. That is how
-``test_acceptance_fetch_reads_the_newest_trusted_plan_comment`` got
-``state: none`` in CI run 46774150593, shard 8/32 (issue #10510). The
-function-scoped fixture at the end of this file gives each test its own
-breaker file.
+Rate-limit breaker isolation
+----------------------------
+``scripts/gh_api_retry.py`` and ``scripts/gh_helpers.sh`` keep the GitHub
+rate-limit circuit breaker in ``GH_RATE_LIMIT_BREAKER_FILE``, which defaults
+to the shared ``/tmp/.gh_rate_limit_circuit_breaker``. A test that trips the
+breaker without setting its own path leaves a future entry there, and every
+later ``optional`` read in the same runner is then skipped. That is how
+``test_acceptance_fetch_reads_the_newest_trusted_plan_comment`` failed in
+shard 8/32 of nightly run 46795432538 (issue #10517). The function-scoped
+fixture at the end of this file points the variable at a private per-test
+file (issue #10510), so a breaker line never outlives its test.
 """
 
 from __future__ import annotations
@@ -145,12 +144,19 @@ def _isolate_repo_pinning_git_environment():
 			os.environ[variable_name] = variable_value
 
 
+# Rate-limit circuit breaker file read by scripts/gh_api_retry.py and
+# scripts/gh_helpers.sh (default /tmp/.gh_rate_limit_circuit_breaker).
+GH_RATE_LIMIT_BREAKER_ENV_VAR = "GH_RATE_LIMIT_BREAKER_FILE"
+
+
 @pytest.fixture(autouse=True)
 def _isolate_gh_rate_limit_breaker_file(monkeypatch, tmp_path_factory):
-	"""Point GH_RATE_LIMIT_BREAKER_FILE at a per-test file (issue #10510).
+	"""Point GH_RATE_LIMIT_BREAKER_FILE at a per-test file (issues #10510, #10517).
 
 	The file lives in its own numbered directory, so the test's tmp_path is
-	untouched. A test that sets the variable itself overrides this value.
+	untouched, and a breaker line one test writes never reaches a later test.
+	A test that sets the variable itself overrides this value. An inherited
+	caller value is replaced for the test and restored by monkeypatch after it.
 	"""
 	breaker_dir = tmp_path_factory.mktemp("gh_breaker")
-	monkeypatch.setenv("GH_RATE_LIMIT_BREAKER_FILE", str(breaker_dir / ".gh_rate_limit_breaker"))
+	monkeypatch.setenv(GH_RATE_LIMIT_BREAKER_ENV_VAR, str(breaker_dir / ".gh_rate_limit_breaker"))
