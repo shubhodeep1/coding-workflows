@@ -159,10 +159,13 @@ def test_role_tier_table() -> None:
 			assert ce.role_tier(config, role) == tier, role
 	assert len(ce.ROLE_TIERS) == sum(len(roles) for roles in EXPECTED_TIERS.values())
 	# Later-phase roles are inert strings in the table, not engine roles yet.
-	for role in ("SOFT_ERROR_ANALYZER", "JUDGE_INTERIM"):
+	for role in ("JUDGE_INTERIM",):
 		assert role not in ce.ROLES
 	# Phase 2 made the memory learnings extractor a read-profile engine role.
 	assert "MEMORY_LEARNINGS" in ce.ROLES and "MEMORY_LEARNINGS" in ce.READ_ROLES
+	# Phase 3 made the release-gate soft-error analyser a read-profile engine role.
+	assert "SOFT_ERROR_ANALYZER" in ce.ROLES and "SOFT_ERROR_ANALYZER" in ce.READ_ROLES
+	assert ce.role_tier(config, "SOFT_ERROR_ANALYZER") == "utility"
 
 
 @pytest.mark.parametrize("role", ["CS_INVESTIGATE", "ALERT_TRIAGE", "PLAN_AUDIT", "ISSUE_PR_AUDIT", "SOME_NEW_ROLE"])

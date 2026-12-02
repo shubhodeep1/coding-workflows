@@ -8,6 +8,9 @@ description: >-
   unsolvable-test, e2e-alt-model-test) immediately after each phase's
   run id becomes available, so each phase gets its own per-run report
   instead of the single end-of-job sweep that races completion.
+  With `engine: claude` (and `support_dir` naming the trusted scripts
+  directory) the analyser runs the SOFT_ERROR_ANALYZER role on the Claude
+  pool instead, falling back to OpenRouter when Claude is unavailable.
 
 inputs:
   phase_runs:
@@ -50,13 +53,26 @@ inputs:
   gh_token:
     description: GitHub token used for `gh run view --log` and run-status polling.
     required: true
+  engine:
+    description: >-
+      `claude` runs the SOFT_ERROR_ANALYZER role on the Claude pool
+      (Refs #10483); anything else keeps OpenRouter.
+    required: false
+    default: codex
+  support_dir:
+    description: >-
+      Directory holding the trusted ai_engine.sh for the Claude path;
+      relative paths resolve against GITHUB_WORKSPACE. Empty makes the
+      Claude path fail closed (`call_failed`).
+    required: false
+    default: ""
 
 outputs:
   report_path:
     description: Absolute path to the generated markdown report on the runner.
     value: ${{ steps.run-analyser.outputs.report_path }}
   status_code:
-    description: Parsed status code from the report header (`ok` / `call_failed` / etc).
+    description: Parsed status code from the report header (`ok` / `call_failed` / `claude_refused` / etc).
     value: ${{ steps.run-analyser.outputs.status_code }}
 
 runs:
@@ -121,8 +137,21 @@ runs:
         ARTIFACT_NAME: ${{ inputs.artifact_name }}
         LOG_ANALYZER_MODEL: ${{ inputs.model }}
         LOG_ANALYZER_REASONING: ${{ inputs.reasoning }}
+        AI_ENGINE_RESOLVED_SOFT_ERROR_ANALYZER: ${{ inputs.engine }}
+        SOFT_ERROR_SUPPORT_DIR_INPUT: ${{ inputs.support_dir }}
       run: |
         set -euo pipefail
+        # Claude path support dir: empty stays empty (fail closed), an
+        # absolute path is used as-is, a relative one resolves against
+        # GITHUB_WORKSPACE.
+        SOFT_ERROR_ANALYZER_SUPPORT_DIR=""
+        if [ -n "${SOFT_ERROR_SUPPORT_DIR_INPUT}" ]; then
+          case "${SOFT_ERROR_SUPPORT_DIR_INPUT}" in
+            /*) SOFT_ERROR_ANALYZER_SUPPORT_DIR="${SOFT_ERROR_SUPPORT_DIR_INPUT}" ;;
+            *) SOFT_ERROR_ANALYZER_SUPPORT_DIR="${GITHUB_WORKSPACE}/${SOFT_ERROR_SUPPORT_DIR_INPUT}" ;;
+          esac
+        fi
+        export AI_ENGINE_RESOLVED_SOFT_ERROR_ANALYZER SOFT_ERROR_ANALYZER_SUPPORT_DIR
         REPORT="/tmp/${ARTIFACT_NAME}.md"
         ARGS=(--repo "${REPO}" --output "${REPORT}" --model "${LOG_ANALYZER_MODEL}" --reasoning "${LOG_ANALYZER_REASONING}")
         ADDED=0
