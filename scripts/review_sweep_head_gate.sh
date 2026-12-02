@@ -27,7 +27,11 @@
 #           An annotated row also gains `head_committed_at`, the head commit's
 #           committer date normalised to UTC (`YYYY-MM-DDTHH:MM:SSZ`), when
 #           GitHub returned a parseable one; the same query field, so no extra
-#           call. scripts/review_sweep_round_cap.sh counts a PR's review rounds
+#           call. An annotated row also gains `ci_final_state` (issue #10489), the
+#           lowercase state of the head's `ci/final` commit status (`absent`
+#           when there is none), from a `ciFinal` alias in the same query;
+#           scripts/review_final_ci_sweep.sh skips a head whose `ci/final` is
+#           already success (the review gate's activation-log fast path). scripts/review_sweep_round_cap.sh counts a PR's review rounds
 #           from that time, so dispatches of an earlier head do not count
 #           against a new push.
 #   API:    one GraphQL query per 100 open PRs (`gh api graphql --paginate`),
@@ -182,6 +186,7 @@ REVIEW_SWEEP_HEAD_GATE_QUERY='query($owner: String!, $name: String!, $endCursor:
           context(name: "ai-review/head-gate") { state createdAt }
           judgeMergePending: context(name: "ai-review/judge-merge-pending") { state createdAt }
           verdictWaitAlert: context(name: "ai-review/verdict-wait-alert") { state }
+          ciFinal: context(name: "ci/final") { state }
         } } } }
       }
     }
@@ -206,6 +211,7 @@ REVIEW_SWEEP_HEAD_GATE_PRIORITY_QUERY='query($owner: String!, $name: String!, $e
           context(name: "ai-review/head-gate") { state createdAt }
           judgeMergePending: context(name: "ai-review/judge-merge-pending") { state createdAt }
           verdictWaitAlert: context(name: "ai-review/verdict-wait-alert") { state }
+          ciFinal: context(name: "ci/final") { state }
         } } } }
       }
     }
@@ -272,6 +278,7 @@ review_sweep_annotate_head_gate()
 			| select(($c.oid // "") == (.headRefOid // "") and ($c.oid // "") != "")
 			| {key: (.number | tostring),
 				value: {sha: $c.oid, state: (($c.status.context.state // "absent") | ascii_downcase), committed_at: ($c.committedDate | gate_utc_ts),
+					ci_final: (if ($c.status.ciFinal.state | type) == "string" then ($c.status.ciFinal.state | ascii_downcase) else "absent" end),
 					vw: {head_gate_created_at: ($c.status.context.createdAt | gate_utc_ts),
 						judge_merge_pending_state: (if ($c.status.judgeMergePending.state | type) == "string" then ($c.status.judgeMergePending.state | ascii_downcase) else null end),
 						judge_merge_pending_created_at: ($c.status.judgeMergePending.createdAt | gate_utc_ts),
@@ -285,7 +292,7 @@ review_sweep_annotate_head_gate()
 			| from_entries) as $gate
 		| map(if type == "object" and ($gate[(.number | tostring)] // null) != null
 				and $gate[(.number | tostring)].sha == (.head_sha // "")
-			then . + {head_gate_state: $gate[(.number | tostring)].state}
+			then . + {head_gate_state: $gate[(.number | tostring)].state, ci_final_state: $gate[(.number | tostring)].ci_final}
 				+ (if ($gate[(.number | tostring)].committed_at | type) == "string"
 					then {head_committed_at: $gate[(.number | tostring)].committed_at} else {} end)
 				# Verdict-wait fields (issue #9991): same query, no extra call.
