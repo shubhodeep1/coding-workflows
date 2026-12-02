@@ -62,6 +62,7 @@ ALLOWLIST_EXCEPTIONS = {
 	"auto-release-stable.yml": "Scheduled stable-branch release check operates on repo refs (stable branch vs stable tag), not tracking-issue metadata.",
 	"rollback-stable.yml": "Dispatch-only stable rollback operates on repo refs (stable / vN tags) and the stable hold branch, not tracking-issue metadata.",
 	"workflow_failure_heal.yml": "Escalation reporter checks out the repo only to read consumer wrapper release pins and dispatches upstream; it executes no orchestrator issue phase.",
+	"workflow_failure_heal_non_retryable_backfill.yml": "Reusable non-retryable backfill (workflow_call from the consumer ai-review.yml schedule, #10476) checks out trusted coding-workflows support at the pinned or stable ref; it reads no tracking-issue metadata and runs no orchestrator issue phase.",
 	"workflow-failure-heal-intake.yml": "Heal intake is repository_dispatch / workflow_run issue-filing automation on the default branch, not an orchestrator issue-phase checkout path.",
 	"internal-cancel-on-pr-close.yml": "Heal PR reconcile checks out main on pull_request close to merge or close heal PRs of the closed PR; it executes no orchestrator issue phase.",
 	"opencode-live-smoke.yml": "Dispatch-only OpenCode live model smoke checks out the dispatched ref to exercise its own install action; it executes no orchestrator issue phase.",
