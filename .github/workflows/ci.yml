@@ -71,6 +71,13 @@ name: CI
   # `static-checks` with mode `quick`; every other job is skipped by `if:`.
   # The caller's check-runs are named `<caller job> / <job>`, so a quick run
   # never creates a check named `lint`.
+  # Nightly runner-image canary (Q12: A, stuck-backlog plan Phase 1): the
+  # runner-image-canary job in nightly-validation-selftest.yml calls this
+  # workflow with runner_image: ubuntu-latest, so a GitHub runner image change
+  # shows up before the ubuntu-26.04 pin moves. Push and pull_request runs
+  # have no inputs and stay on the pin. Steps guarded on github.event_name
+  # (budget-watch, the PR-only checks) do not run under the caller's
+  # schedule / workflow_dispatch event.
   workflow_call:
     inputs:
       mode:
@@ -78,6 +85,11 @@ name: CI
         required: false
         default: full
         type: string
+      runner_image:
+        description: "Runner label for every job; empty means the pinned ubuntu-26.04 (used by the nightly runner-image canary)."
+        type: string
+        required: false
+        default: ""
 
 # Dispatch runs carry their PR in the run name, like the review wrappers'
 # `[pr:N]` runs; every other event keeps GitHub's default name.
@@ -100,10 +112,14 @@ run-name: "${{ github.event_name == 'workflow_dispatch' && format('CI [pr:{0}]{1
 # cancels the PR's older final run; a quick run called with mode `quick`
 # (its event is the caller's pull_request) gets a group of its own here,
 # because its caller workflow cancels replaced quick runs itself.
+# The `inputs.pr_number &&` terms here and in the checkout refs keep the
+# nightly runner-image canary (a workflow_call with no pr_number) off the
+# final-CI arms when Nightly is dispatched by hand: it gets `ci-<run id>` and
+# the default ref instead of `ci-final-pr-` and `refs/pull//merge`.
 # A scheduled full run on main (issue #10156) shares `ci-schedule-<ref>`
 # without cancel-in-progress: a late timer run waits for the running one.
 concurrency:
-  group: ${{ inputs.mode == 'quick' && format('ci-quick-{0}', github.run_id) || github.event_name == 'workflow_dispatch' && format('ci-final-pr-{0}', inputs.pr_number) || github.event_name == 'pull_request' && format('ci-pr-{0}', github.event.pull_request.number) || github.event_name == 'push' && format('ci-push-{0}', github.ref) || github.event_name == 'schedule' && format('ci-schedule-{0}', github.ref) || format('ci-{0}', github.run_id) }}
+  group: ${{ inputs.mode == 'quick' && format('ci-quick-{0}', github.run_id) || github.event_name == 'workflow_dispatch' && inputs.pr_number && format('ci-final-pr-{0}', inputs.pr_number) || github.event_name == 'pull_request' && format('ci-pr-{0}', github.event.pull_request.number) || github.event_name == 'push' && format('ci-push-{0}', github.ref) || github.event_name == 'schedule' && format('ci-schedule-{0}', github.ref) || format('ci-{0}', github.run_id) }}
   cancel-in-progress: ${{ inputs.mode != 'quick' && (github.event_name == 'workflow_dispatch' || github.event_name == 'pull_request') }}
 
 env:
@@ -155,7 +171,7 @@ jobs:
     # quick no longer runs it; full and final CI still do.
     # Since #10375 it runs in tests-system-python leg 0 instead, and since
     # #10413 in tests-system-python leg 7 (see that step).
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
     timeout-minutes: 15
     # Explicit since #9939: ci_pr_quick.yml grants `statuses: write` for
     # `lint` (the `ci/final` status), and without a block this job, which
@@ -177,11 +193,11 @@ jobs:
       ACTIONLINT_CACHE_DIR: /tmp/actionlint-cache
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           # Final-CI dispatch runs test the PR's merge ref (Phase 4); every
           # other event keeps the default ref.
-          ref: "${{ github.event_name == 'workflow_dispatch' && format('refs/pull/{0}/merge', inputs.pr_number) || '' }}"
+          ref: "${{ github.event_name == 'workflow_dispatch' && inputs.pr_number && format('refs/pull/{0}/merge', inputs.pr_number) || '' }}"
 
       # The merge ref must merge into the run's base (the base tip when the
       # run was dispatched, the same in every job): GitHub refreshes
@@ -363,6 +379,18 @@ jobs:
             fi
           done
 
+      # Runner-image canary only (empty input on push / pull_request skips it):
+      # runs the image's own system python3, before setup-python replaces it,
+      # because clarify/plan/review/judge call scripts/render_prompt.py on the
+      # system interpreter and that is what broke on the 26.04 image (#9200).
+      - name: Runner-image canary system python smoke
+        if: inputs.runner_image != ''
+        run: |
+          set -euo pipefail
+          command -v python3
+          python3 --version
+          python3 scripts/render_prompt.py --help >/dev/null
+
       - name: Setup Python
         uses: actions/setup-python@v6
         with:
@@ -440,11 +468,13 @@ jobs:
       # (auto/forward-merge-stable-*) is skipped too: it carries the release
       # fold's generated agents.md text. Both skips apply only to a
       # same-repository head targeting the default branch, so a branch name
-      # alone does not exempt an ordinary PR.
+      # alone does not exempt an ordinary PR. `!inputs.runner_image` keeps it
+      # out of the nightly runner-image canary, whose call sees
+      # workflow_dispatch (with no PR) when Nightly is run by hand.
       - name: agents.md direct-edit check (CLAUDE.md §30)
         if: >-
           (github.event_name == 'pull_request' && !(github.event.pull_request.head.repo.full_name == github.repository && github.base_ref == github.event.repository.default_branch && (startsWith(github.head_ref, 'orchestrator/project-') || startsWith(github.head_ref, 'auto/forward-merge-stable-')))) ||
-          github.event_name == 'workflow_dispatch'
+          (github.event_name == 'workflow_dispatch' && !inputs.runner_image)
         env:
           FINAL_CI_PR_NUMBER: ${{ github.event_name == 'workflow_dispatch' && inputs.pr_number || '' }}
           GH_TOKEN: ${{ github.token }}
@@ -719,15 +749,15 @@ jobs:
     # holds; runs when that job asks for the full suite (full_required).
     needs: tests-main-delta
     if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (github.event_name != 'push' || github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false' || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
     timeout-minutes: 20
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           # Final-CI dispatch runs test the PR's merge ref (Phase 4); every
           # other event keeps the default ref.
-          ref: "${{ github.event_name == 'workflow_dispatch' && format('refs/pull/{0}/merge', inputs.pr_number) || '' }}"
+          ref: "${{ github.event_name == 'workflow_dispatch' && inputs.pr_number && format('refs/pull/{0}/merge', inputs.pr_number) || '' }}"
           # Shallow: the next step fetches the base commit and the history
           # window that the parity/drift `base...HEAD` diff and the Prepare
           # step's sync need, and fails the job if it cannot.
@@ -1588,7 +1618,7 @@ jobs:
     # holds; runs when that job asks for the full suite (full_required).
     needs: tests-main-delta
     if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (github.event_name != 'push' || github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false' || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
     timeout-minutes: 30
     steps:
       # Budget-watch issue #9697 (run 44214045174, 15m24s of 20 minutes) was
@@ -1597,11 +1627,11 @@ jobs:
       # no further steps were moved. If budget-watch flags this job again, the
       # next fix must read that run's step timings before moving anything.
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           # Final-CI dispatch runs test the PR's merge ref (Phase 4); every
           # other event keeps the default ref.
-          ref: "${{ github.event_name == 'workflow_dispatch' && format('refs/pull/{0}/merge', inputs.pr_number) || '' }}"
+          ref: "${{ github.event_name == 'workflow_dispatch' && inputs.pr_number && format('refs/pull/{0}/merge', inputs.pr_number) || '' }}"
 
       # The merge ref must merge into the run's base (the base tip when the
       # run was dispatched, the same in every job): GitHub refreshes
@@ -1879,15 +1909,15 @@ jobs:
     # holds; runs when that job asks for the full suite (full_required).
     needs: tests-main-delta
     if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (github.event_name != 'push' || github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false' || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
     timeout-minutes: 20
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           # Final-CI dispatch runs test the PR's merge ref (Phase 4); every
           # other event keeps the default ref.
-          ref: "${{ github.event_name == 'workflow_dispatch' && format('refs/pull/{0}/merge', inputs.pr_number) || '' }}"
+          ref: "${{ github.event_name == 'workflow_dispatch' && inputs.pr_number && format('refs/pull/{0}/merge', inputs.pr_number) || '' }}"
 
       # The merge ref must merge into the run's base (the base tip when the
       # run was dispatched, the same in every job): GitHub refreshes
@@ -2298,15 +2328,15 @@ jobs:
     # holds; runs when that job asks for the full suite (full_required).
     needs: tests-main-delta
     if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (github.event_name != 'push' || github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false' || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
     timeout-minutes: 20
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           # Final-CI dispatch runs test the PR's merge ref (Phase 4); every
           # other event keeps the default ref.
-          ref: "${{ github.event_name == 'workflow_dispatch' && format('refs/pull/{0}/merge', inputs.pr_number) || '' }}"
+          ref: "${{ github.event_name == 'workflow_dispatch' && inputs.pr_number && format('refs/pull/{0}/merge', inputs.pr_number) || '' }}"
           # Shallow: tests/claude_template_drift.py diffs against the PR base
           # SHA, so the next step fetches that commit and the history window
           # its `base...HEAD` diff needs, and fails the job if it cannot.
@@ -3081,7 +3111,7 @@ jobs:
     # holds; runs when that job asks for the full suite (full_required).
     needs: tests-main-delta
     if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (github.event_name != 'push' || github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false' || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
     strategy:
       # Every group reports on its own; `lint` fails if any of them fails.
       fail-fast: false
@@ -3090,11 +3120,11 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           # Final-CI dispatch runs test the PR's merge ref (Phase 4); every
           # other event keeps the default ref.
-          ref: "${{ github.event_name == 'workflow_dispatch' && format('refs/pull/{0}/merge', inputs.pr_number) || '' }}"
+          ref: "${{ github.event_name == 'workflow_dispatch' && inputs.pr_number && format('refs/pull/{0}/merge', inputs.pr_number) || '' }}"
 
       # The merge ref must merge into the run's base (the base tip when the
       # run was dispatched, the same in every job): GitHub refreshes
@@ -4305,6 +4335,7 @@ jobs:
           PYTHONDONTWRITEBYTECODE=1 python3 tests/test_workflow_file_size_limit.py
           PYTHONDONTWRITEBYTECODE=1 python3 tests/test_implement_step_scripts_contract.py
           PYTHONDONTWRITEBYTECODE=1 python3 tests/test_test_and_mark_stable_step_scripts_contract.py
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_runner_image_pin_contract.py
 
       - name: Review autofix retired Claude-fixer hand-off and validate target_ref contract tests
         if: strategy.job-index == 3
@@ -4535,7 +4566,7 @@ jobs:
     # holds; runs when that job asks for the full suite (full_required).
     needs: tests-main-delta
     if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (github.event_name != 'push' || github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false' || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -4553,11 +4584,11 @@ jobs:
       CLAUDE_PARITY_PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           # Final-CI dispatch runs test the PR's merge ref (Phase 4); every
           # other event keeps the default ref.
-          ref: "${{ github.event_name == 'workflow_dispatch' && format('refs/pull/{0}/merge', inputs.pr_number) || '' }}"
+          ref: "${{ github.event_name == 'workflow_dispatch' && inputs.pr_number && format('refs/pull/{0}/merge', inputs.pr_number) || '' }}"
           # Shallow: the next step fetches the base commit and the history
           # window that the parity/drift `base...HEAD` diff and the Prepare
           # step's sync need, and fails the job if it cannot.
@@ -5142,7 +5173,7 @@ jobs:
     # holds; runs when that job asks for the full suite (full_required).
     needs: tests-main-delta
     if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (github.event_name != 'push' || github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false' || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -5152,11 +5183,11 @@ jobs:
       contents: read
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           # Final-CI dispatch runs test the PR's merge ref (Phase 4); every
           # other event keeps the default ref.
-          ref: "${{ github.event_name == 'workflow_dispatch' && format('refs/pull/{0}/merge', inputs.pr_number) || '' }}"
+          ref: "${{ github.event_name == 'workflow_dispatch' && inputs.pr_number && format('refs/pull/{0}/merge', inputs.pr_number) || '' }}"
           fetch-depth: 1
           persist-credentials: false
 
@@ -5363,7 +5394,7 @@ jobs:
     # most MERGE_BASE_SYNC_DELTA_MAX_TEST_FILES tests for it; run-tests then
     # adds those tests. The full suite still runs on main after the merge.
     if: inputs.mode != 'quick' && github.event_name == 'workflow_dispatch' && inputs.sync_quick == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
     timeout-minutes: 30
     permissions:
       contents: read
@@ -5373,9 +5404,9 @@ jobs:
       # The merged tree, depth 3 (the merge, the update head and its two
       # parents), for the sync-quick check.
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
-          ref: "${{ github.event_name == 'workflow_dispatch' && format('refs/pull/{0}/merge', inputs.pr_number) || '' }}"
+          ref: "${{ github.event_name == 'workflow_dispatch' && inputs.pr_number && format('refs/pull/{0}/merge', inputs.pr_number) || '' }}"
           fetch-depth: 3
           persist-credentials: false
 
@@ -5443,7 +5474,7 @@ jobs:
     # the full history. Skipped in every other run (`lint` accepts that skip),
     # and with MAIN_PUSH_DELTA_CI_ENABLED=false.
     if: inputs.mode != 'quick' && github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.MAIN_PUSH_DELTA_CI_ENABLED != 'false'
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
     timeout-minutes: 20
     permissions:
       contents: read
@@ -5461,9 +5492,9 @@ jobs:
       # Full history: the range runs from the last green base to this push.
       # The ref expression is empty here (push only); every worker job carries it.
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
-          ref: "${{ github.event_name == 'workflow_dispatch' && format('refs/pull/{0}/merge', inputs.pr_number) || '' }}"
+          ref: "${{ github.event_name == 'workflow_dispatch' && inputs.pr_number && format('refs/pull/{0}/merge', inputs.pr_number) || '' }}"
           fetch-depth: 0
           persist-credentials: false
 
@@ -5525,7 +5556,7 @@ jobs:
     # accepts its skip otherwise. Skipped in every run tests-main-delta skips.
     needs: tests-main-delta
     if: "inputs.mode != 'quick' && needs.tests-main-delta.outputs.full_required == 'false' && needs.tests-main-delta.outputs.shard_count != '0' && needs.tests-main-delta.outputs.shard_count != ''"
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -5538,9 +5569,9 @@ jobs:
     steps:
       # The ref expression is empty here (push only); every worker job carries it.
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
-          ref: "${{ github.event_name == 'workflow_dispatch' && format('refs/pull/{0}/merge', inputs.pr_number) || '' }}"
+          ref: "${{ github.event_name == 'workflow_dispatch' && inputs.pr_number && format('refs/pull/{0}/merge', inputs.pr_number) || '' }}"
           fetch-depth: 1
           persist-credentials: false
 
@@ -5595,7 +5626,7 @@ jobs:
       - tests-sync-quick
       - tests-main-delta
       - tests-main-delta-shards
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
     timeout-minutes: 5
     permissions:
       contents: read
@@ -5603,7 +5634,7 @@ jobs:
       issues: write
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
 
       - name: Check workflow sizes and CI job durations against their budgets
         env:
@@ -5643,7 +5674,7 @@ jobs:
     # and the quick caller's checks are named `<caller job> / ...`, never
     # `lint`.
     if: always() && inputs.mode != 'quick'
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
     timeout-minutes: 5
     # Explicit since #9939 (the `ci/final` status needs statuses: write). A
     # job-level block replaces the default token grant, so it lists what every
@@ -5665,7 +5696,7 @@ jobs:
       # merge's base and head parents.
       - name: Checkout the merged tree for the docs-only check
         if: inputs.docs_only == 'true'
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: "${{ format('refs/pull/{0}/merge', inputs.pr_number) }}"
           fetch-depth: 2
@@ -5792,10 +5823,14 @@ jobs:
       # scripts/ci_final_status.sh. A run cancelled as a whole posts nothing
       # (#10131: `lint` still runs after an early cancel and its aggregate
       # fails); a job cut off by its own timeout-minutes still posts failure.
+      # `!inputs.runner_image` keeps both steps out of the nightly runner-image
+      # canary (Refs #9421): its call runs this workflow on the floating image
+      # at main's head, and a status posted from there would mark main's
+      # commit red or green for a run that is not main's CI.
       - name: Checkout the final CI status script
-        if: always() && !cancelled()
+        if: always() && !cancelled() && !inputs.runner_image
         continue-on-error: true
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
           path: .ci-final-status
@@ -5808,7 +5843,7 @@ jobs:
             scripts/ci_cancelled_rerun.py
 
       - name: Report the final CI result as a commit status
-        if: always() && !cancelled()
+        if: always() && !cancelled() && !inputs.runner_image
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
@@ -5832,9 +5867,11 @@ jobs:
     # dispatches the PR's review workflow, which collects the failing
     # check-runs so the autofix can fix them. It is not in `lint.needs` and
     # gates nothing. Script and log contract: scripts/review_final_ci_failed.sh.
+    # `!inputs.runner_image` keeps it out of the nightly runner-image canary,
+    # whose call also sees workflow_dispatch when Nightly is run by hand.
     needs: lint
-    if: failure() && !cancelled() && github.event_name == 'workflow_dispatch' && needs.lint.result == 'failure'
-    runs-on: ubuntu-latest
+    if: failure() && !cancelled() && github.event_name == 'workflow_dispatch' && !inputs.runner_image && needs.lint.result == 'failure'
+    runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
     timeout-minutes: 5
     permissions:
       contents: read
@@ -5845,7 +5882,7 @@ jobs:
       checks: read
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           # Trusted script from the default branch, not the PR head this run
           # tested; this job holds a write token.
