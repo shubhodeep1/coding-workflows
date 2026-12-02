@@ -155,6 +155,12 @@
 # head retries next tick unless the script already posted its
 # `ai:final-ci-failed:v1` marker (dispatch_failed), after which a push or
 # stall recovery re-runs review.
+# Loop vital signs. After the base-sync pass, the tick prints one
+# `PIPELINE_LOOP_VITALS ...` line (scripts/pipeline_loop_vitals.py: pull
+# requests in flight against PIPELINE_WIP_CAP, issues waiting for a slot,
+# final CI and review runs and merges in the window). It reuses the runs
+# listing and the PR snapshot and adds three reads. It is skipped on a tick
+# that returned before the base-sync pass, and never changes the step result.
 # Env: FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED (default true; `false` or any
 # other value hands a marked head back), plus what the hand-back script
 # reads (FINAL_CI_FAILED_REDISPATCH_ENABLED, ALLOW_WORKFLOW_EDITS).
@@ -637,6 +643,13 @@ review_final_ci_sweep_main()
 		review_final_ci_sweep_base_sync "${number}" "${sha}" "${ref}" "${failed_at}"
 		[ "$?" -eq 2 ] || base_sync_checked=$((base_sync_checked + 1))
 	done < <(printf '%s' "${fci_lane_sorted}" | grep .)
+	# Loop vital signs: one PIPELINE_LOOP_VITALS line per tick from the listing
+	# and snapshot this tick already holds (scripts/pipeline_loop_vitals.py;
+	# three reads of its own, never fails the step, PIPELINE_LOOP_VITALS_ENABLED).
+	if [ -f "${helpers_dir}/pipeline_loop_vitals.py" ] && [ ! -L "${helpers_dir}/pipeline_loop_vitals.py" ]; then
+		PYTHONDONTWRITEBYTECODE=1 timeout 120 python3 "${helpers_dir}/pipeline_loop_vitals.py" --repo "${REPOSITORY}" \
+			--listing-file "${FINAL_CI_SWEEP_LISTING_FILE}" --snapshot-file "${FINAL_CI_SWEEP_PR_SNAPSHOT}" 2>/dev/null || true
+	fi
 	rm -f "${FINAL_CI_SWEEP_LISTING_FILE}"
 	echo "REVIEW_FINAL_CI_SWEEP_BASE_SYNC outcome=done candidates=$(printf '%s' "${base_sync_queue}" | grep -c .) checked=${base_sync_checked} cap=${max} deferred_priority_lane=${fci_lane_deferred}"
 	return 0
