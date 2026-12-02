@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":10566,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/10566\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/10570\",\"pr_number\":10570,\"branch\":\"ai/issue-10566\",\"run_id\":\"46986255939\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/46986255939\",\"changed_files\":[\".github/actions/run-soft-error-analyzer/action.yml\",\".github/ai/claude_engine.json\",\".github/workflows/ci.yml\",\".github/workflows/test-and-mark-stable.yml\",\"README.md\",\"agents.d/soft-error-analyzer-claude-pool.md\",\"changelog.d/soft-error-analyzer-claude-pool.md\",\"scripts/analyze_soft_errors.py\",\"scripts/claude_engine.py\",\"scripts/consolidate_soft_error_reports.py\",\"tests/test_claude_engine.py\",\"tests/test_claude_pool_tiers.py\",\"tests/test_consolidate_soft_error_reports.py\",\"tests/test_soft_error_analyzer_claude_engine.py\",\"tools/claude-pool-broker/src/index.ts\"]}",
+  "fingerprint": "3e64eb4a3495c8c2b188d9f73703c7a07f4dd9b34dae38066d05f6c917f55dcc",
+  "lineage": {
+    "issue_number": 10566,
+    "parent_ids": [],
+    "pr_number": 10570,
+    "run_id": "46986255939",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46986255939",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/10570"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261202231510_ec03a43281",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10566,
+    "level": "run",
+    "pr_number": 10570,
+    "run_id": "46986255939"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #10566: https://github.com/shubhodeep1/coding-workflows/pull/10570",
+  "timestamps": {
+    "created_at": "2026-12-02T23:15:10Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
