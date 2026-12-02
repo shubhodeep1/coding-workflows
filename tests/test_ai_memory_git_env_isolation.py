@@ -643,6 +643,35 @@ def test_sparse_setup_failure_falls_back_to_full_checkout() -> None:
 		assert _tip_name_status(Path(fixture["upstream"])) == [f"A\t{ledger_path}"]
 
 
+def test_sparse_fast_clone_failure_logs_sparse_fallback() -> None:
+	with tempfile.TemporaryDirectory(prefix="memory-sparse-") as td, _unset_env("SUPPORT_AI_MEMORY_DIR", "AI_MEMORY_SPARSE_WRITE_ENABLED", "AI_MEMORY_CLONE_DIAGNOSTICS"):
+		root = Path(td)
+		fixture = _init_upstream_with_sparse_memory_store(root)
+		original_run_git = ai_memory_lib._run_git
+
+		def rejecting_filter(cwd: Path, args: list[str], check: bool = True, **kwargs: object):
+			if args[:1] == ["clone"] and "--filter=blob:none" in args:
+				return subprocess.CompletedProcess(["git", *args], 129, "", "error: unknown option `filter=blob:none'\n")
+			return original_run_git(cwd, args, check, **kwargs)
+
+		stderr = io.StringIO()
+		ai_memory_lib._run_git = rejecting_filter
+		try:
+			with contextlib.redirect_stderr(stderr):
+				result = _persist_ledger_event(
+					Path(fixture["host"]),
+					sparse_paths=ai_memory_lib.run_event_sparse_paths(_SPARSE_RUN_ID),
+				)
+		finally:
+			ai_memory_lib._run_git = original_run_git
+
+		fallback_lines = [line for line in stderr.getvalue().splitlines() if "sparse write checkout fell back" in line]
+		assert fallback_lines == ["ai-memory: sparse write checkout fell back to full checkout (reason=clone_failed)"]
+		assert result["did_push"] is True
+		assert result["sparse"] is False
+		assert _tip_name_status(Path(fixture["upstream"])) == [f"A\tai-memory/runs/{_SPARSE_RUN_ID}/ledger/events.jsonl"]
+
+
 def test_sparse_write_rebases_after_concurrent_push() -> None:
 	with tempfile.TemporaryDirectory(prefix="memory-sparse-") as td, _unset_env("SUPPORT_AI_MEMORY_DIR", "AI_MEMORY_SPARSE_WRITE_ENABLED"):
 		root = Path(td)

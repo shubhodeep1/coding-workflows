@@ -3537,6 +3537,9 @@ def _clone_for_memory_branch(repo_root: Path, memory_branch: str, sparse_dirs: l
         if clone_diagnostics_on:
             first_line = (_redact_memory_push_stderr(fast_clone.stderr or "").splitlines() or [""])[0][:200]
             print(f"ai-memory: shallow memory-branch clone failed (exit {fast_clone.returncode}); falling back to full clone: {first_line}", file=sys.stderr)
+        if sparse_dirs:
+            # Always report it: the sparse write is not used (issue #10497).
+            _log_memory_sparse_write_fallback("clone_failed")
         shutil.rmtree(temp_dir, ignore_errors=True)
         temp_dir = Path(tempfile.mkdtemp(prefix="ai-memory-branch-", dir=_memory_write_clone_parent_dir()))
 
