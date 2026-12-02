@@ -50,4 +50,7 @@ def test_tripping_the_breaker_writes_only_the_pinned_file():
 
 
 def test_a_later_test_does_not_see_an_earlier_breaker_line():
+	# Checks only this test's own breaker file: the autouse fixture gives it a
+	# fresh one with no active line. Run in file order after the test above,
+	# which trips the breaker, it also shows that line does not carry over.
 	assert not _gh_api_retry().breaker_active("core")
