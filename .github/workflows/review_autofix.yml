@@ -573,7 +573,7 @@ jobs:
         # skip (#6743), which has its own kill switch.
         if: ${{ vars.REVIEW_FAILURE_FINGERPRINT_CAP_ENABLED != 'false' || inputs.force_rb_judge || github.event.inputs.force_rb_judge == 'true' }}
         continue-on-error: true
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: shubhodeep1/coding-workflows
           ref: ${{ steps.resolve_support.outputs.review_support_sha }}
@@ -617,7 +617,7 @@ jobs:
         id: checkout_retarget_helper
         if: ${{ vars.RETARGET_MERGED_BASE_ENABLED != 'false' }}
         continue-on-error: true
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: shubhodeep1/coding-workflows
           ref: ${{ steps.resolve_support.outputs.review_support_sha }}
@@ -651,7 +651,7 @@ jobs:
       - name: Checkout head-gate helper
         id: checkout_head_gate_helper
         continue-on-error: true
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: shubhodeep1/coding-workflows
           ref: ${{ steps.resolve_support.outputs.review_support_sha }}
@@ -905,7 +905,7 @@ jobs:
           echo "GH_PAT_BUDGET phase=start workflow=review_autofix job=post-merge-validate-dispatch remaining=${remaining} reset=${reset} used_in_job=unknown"
 
       - name: Checkout workflow support source
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: shubhodeep1/coding-workflows
           ref: ${{ needs.gate.outputs.review_support_sha }}
@@ -1001,7 +1001,7 @@ jobs:
           echo "GH_PAT_BUDGET phase=start workflow=review_autofix job=post-merge-force-poll remaining=${remaining} reset=${reset} used_in_job=unknown"
 
       - name: Checkout workflow support source
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: shubhodeep1/coding-workflows
           ref: ${{ needs.gate.outputs.review_support_sha }}
@@ -1138,6 +1138,8 @@ jobs:
       MERGE_LEASE_READY_GRANT_ENABLED: ${{ vars.MERGE_LEASE_READY_GRANT_ENABLED || 'true' }}
       MERGE_LEASE_CONFLICT_RELEASE_ENABLED: ${{ vars.MERGE_LEASE_CONFLICT_RELEASE_ENABLED || 'true' }}
       MERGE_LEASE_CONFLICT_RELEASED_LABEL: ${{ vars.MERGE_LEASE_CONFLICT_RELEASED_LABEL || 'ai:merge-lease-conflict-released' }}
+      # Issue #10401: same cap as ci.yml tests-sync-quick; the script defaults to 60.
+      MERGE_BASE_SYNC_DELTA_MAX_TEST_FILES: ${{ vars.MERGE_BASE_SYNC_DELTA_MAX_TEST_FILES || '60' }}
       # Inline update-and-merge (merge-lease plan Phase 4, scripts/pr_checks_lib.sh
       # _pr_base_sync_inline_merge). `false` restores update-and-return.
       MERGE_LEASE_INLINE_SYNC_ENABLED: ${{ vars.MERGE_LEASE_INLINE_SYNC_ENABLED || 'true' }}
@@ -1150,7 +1152,7 @@ jobs:
       - name: Checkout merge-base freshness helper
         id: checkout_freshness_helper
         continue-on-error: true
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: shubhodeep1/coding-workflows
           ref: ${{ needs.gate.outputs.review_support_sha }}
@@ -1168,6 +1170,7 @@ jobs:
             scripts/review_autofix_step_deterministic_skip_security_pass.sh
             scripts/review_autofix_step_det_skip_followup_guard.sh
             scripts/review_head_gate.sh
+            workflow-templates/.claude/hooks/prepush_affected_tests.py
           sparse-checkout-cone-mode: false
 
       - name: Record GH_PAT budget at deterministic-skip-merge start
@@ -1206,12 +1209,32 @@ jobs:
         # Same-repo heads only (the gate refuses fork heads), pinned to the
         # gate-observed SHA.
         if: ${{ needs.gate.outputs.det_skip_security_pass == 'true' }}
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: ${{ github.repository }}
           ref: ${{ needs.gate.outputs.head_sha }}
           token: ${{ secrets.GH_PAT || github.token }}
           path: .codex-skip-pr-head
+          fetch-depth: 1
+
+      - name: Checkout PR head for delta count
+        # Issue #10401: the merge-lease delta count (scripts/pr_checks_lib.sh
+        # _pr_base_sync_dispatch_final_ci) needs a git work-tree root of the PR,
+        # and with the security pass off no .codex-skip-pr-head exists. This
+        # copy is data only: the job token, no persisted credentials, pinned to
+        # the gate-observed SHA, and no PR code runs (the selector comes from the
+        # verified support checkout and only reads files and runs git with hooks
+        # off). The dispatcher counts only same-repository heads. A failed
+        # checkout keeps the quick run (count logs reason=no_repo_root).
+        if: ${{ needs.gate.outputs.det_skip_security_pass != 'true' && env.REVIEW_FINAL_CI_WORKFLOW != '' }}
+        continue-on-error: true
+        uses: actions/checkout@v5
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ needs.gate.outputs.head_sha }}
+          token: ${{ github.token }}
+          persist-credentials: false
+          path: .codex-skip-count-head
           fetch-depth: 1
 
       - name: Single-issue security pass (deterministic skip)
@@ -1811,7 +1834,7 @@ jobs:
           echo "GH_PAT_BUDGET phase=start workflow=review_autofix job=fingerprint-cap-block remaining=${remaining} reset=${reset} used_in_job=unknown"
 
       - name: Checkout workflow support source
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: shubhodeep1/coding-workflows
           ref: ${{ needs.gate.outputs.review_support_sha }}
@@ -2108,7 +2131,7 @@ jobs:
           df -B1 --output=avail,size / || true
 
       - name: Checkout repo
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           # Use the PR head SHA instead of the default merge ref
           # (refs/pull/<number>/merge). When the PR has merge conflicts,
@@ -2201,7 +2224,7 @@ jobs:
 
       - name: Checkout workflow support source
         id: checkout_support_source
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: shubhodeep1/coding-workflows
           ref: ${{ env.SCRIPT_REF }}
@@ -4238,6 +4261,8 @@ jobs:
           RESOLVER_NON_RETRYABLE_ESCALATE_ENABLED: ${{ vars.RESOLVER_NON_RETRYABLE_ESCALATE_ENABLED || 'true' }}
           # Provenance check: resolved regions must come from ours or theirs (#9842).
           RESOLVER_PROVENANCE_CHECK_ENABLED: ${{ vars.RESOLVER_PROVENANCE_CHECK_ENABLED || 'true' }}
+          # Reject resolutions that leave two top-level definitions of one name (#10422).
+          RESOLVER_DUPLICATE_DEFINITION_CHECK_ENABLED: ${{ vars.RESOLVER_DUPLICATE_DEFINITION_CHECK_ENABLED || 'true' }}
           # Modify/delete stage context and the in-loop unmerged-path check (#9886).
           CONFLICT_MODIFY_DELETE_TAKE_BASE_ENABLED: ${{ vars.CONFLICT_MODIFY_DELETE_TAKE_BASE_ENABLED || 'true' }}
           # Decoupled from EDITOR_REASONING_EFFORT: the smoke-test override
@@ -4538,6 +4563,7 @@ jobs:
           MERGE_LEASE_READY_GRANT_ENABLED: ${{ vars.MERGE_LEASE_READY_GRANT_ENABLED || 'true' }}
           MERGE_LEASE_CONFLICT_RELEASE_ENABLED: ${{ vars.MERGE_LEASE_CONFLICT_RELEASE_ENABLED || 'true' }}
           MERGE_LEASE_CONFLICT_RELEASED_LABEL: ${{ vars.MERGE_LEASE_CONFLICT_RELEASED_LABEL || 'ai:merge-lease-conflict-released' }}
+          MERGE_BASE_SYNC_DELTA_MAX_TEST_FILES: ${{ vars.MERGE_BASE_SYNC_DELTA_MAX_TEST_FILES || '60' }}
           # Inline update-and-merge (merge-lease plan Phase 4, scripts/pr_checks_lib.sh
           # _pr_base_sync_inline_merge). `false` restores update-and-return.
           MERGE_LEASE_INLINE_SYNC_ENABLED: ${{ vars.MERGE_LEASE_INLINE_SYNC_ENABLED || 'true' }}
@@ -4675,6 +4701,7 @@ jobs:
           MERGE_LEASE_READY_GRANT_ENABLED: ${{ vars.MERGE_LEASE_READY_GRANT_ENABLED || 'true' }}
           MERGE_LEASE_CONFLICT_RELEASE_ENABLED: ${{ vars.MERGE_LEASE_CONFLICT_RELEASE_ENABLED || 'true' }}
           MERGE_LEASE_CONFLICT_RELEASED_LABEL: ${{ vars.MERGE_LEASE_CONFLICT_RELEASED_LABEL || 'ai:merge-lease-conflict-released' }}
+          MERGE_BASE_SYNC_DELTA_MAX_TEST_FILES: ${{ vars.MERGE_BASE_SYNC_DELTA_MAX_TEST_FILES || '60' }}
           # Inline update-and-merge (merge-lease plan Phase 4, scripts/pr_checks_lib.sh
           # _pr_base_sync_inline_merge). `false` restores update-and-return.
           MERGE_LEASE_INLINE_SYNC_ENABLED: ${{ vars.MERGE_LEASE_INLINE_SYNC_ENABLED || 'true' }}
@@ -4685,6 +4712,9 @@ jobs:
           # A red required check on a judge merge goes to the final-CI repair or a
           # hand-over (issue #10063); false keeps the checks_failed page.
           RB_JUDGE_RED_CHECK_REPAIR_ENABLED: ${{ vars.RB_JUDGE_RED_CHECK_REPAIR_ENABLED || 'true' }}
+          # A merge_with_followup refused on settled failed required checks names
+          # them and reruns a cancelled/timed-out run once (issue #10137/#10368).
+          RB_JUDGE_SETTLED_CHECK_DIAGNOSTICS_ENABLED: ${{ vars.RB_JUDGE_SETTLED_CHECK_DIAGNOSTICS_ENABLED || 'true' }}
           FINAL_CI_REPAIR_ENABLED: ${{ vars.FINAL_CI_REPAIR_ENABLED || 'true' }}
           REVIEW_AUTOFIX_CALLER_WORKFLOW_REF: ${{ github.workflow_ref }}
           PR_SYNC_MERGE_BLOCKED_GUARD_ENABLED: ${{ vars.PR_SYNC_MERGE_BLOCKED_GUARD_ENABLED || 'true' }}
@@ -4877,6 +4907,8 @@ jobs:
           AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           MAX_AUTOFIX_ITERATIONS: ${{ vars.MAX_AUTOFIX_ITERATIONS || '5' }}
           JUDGE_SKIP_REASON: ${{ steps.rb_judge.outputs.judge_skip_reason }}
+          JUDGE_BLOCKING_CHECKS_SETTLED: ${{ steps.rb_judge.outputs.judge_blocking_checks_settled }}
+          JUDGE_BLOCKING_CHECK_NAMES: ${{ steps.rb_judge.outputs.judge_blocking_check_names }}
           RB_JUDGE_STATUS: ${{ steps.rb_judge.outputs.rb_judge_status }}
           RB_JUDGE_PROVIDER_UNAVAILABLE: ${{ steps.rb_judge.outputs.rb_judge_provider_unavailable }}
           JUDGE_MERGE_LEASE_BLOCKER: ${{ steps.rb_judge.outputs.judge_merge_lease_blocker }}
