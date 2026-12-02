@@ -156,7 +156,8 @@ def _isolate_gh_rate_limit_breaker_file():
 
 	A caller-provided value is kept unchanged (issue #10517).
 	"""
-	if os.environ.get(GH_RATE_LIMIT_BREAKER_ENV_VAR):
+	original_breaker_value = os.environ.get(GH_RATE_LIMIT_BREAKER_ENV_VAR)
+	if original_breaker_value:
 		yield
 		return
 	breaker_dir = tempfile.mkdtemp(prefix="pytest-gh-breaker-")
@@ -164,5 +165,9 @@ def _isolate_gh_rate_limit_breaker_file():
 	try:
 		yield
 	finally:
-		os.environ.pop(GH_RATE_LIMIT_BREAKER_ENV_VAR, None)
+		# Restore the environment exactly as found: an empty value stays empty.
+		if original_breaker_value is None:
+			os.environ.pop(GH_RATE_LIMIT_BREAKER_ENV_VAR, None)
+		else:
+			os.environ[GH_RATE_LIMIT_BREAKER_ENV_VAR] = original_breaker_value
 		shutil.rmtree(breaker_dir, ignore_errors=True)
