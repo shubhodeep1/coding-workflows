@@ -1,0 +1,27 @@
+{
+  "discovered_at": "2026-12-02T01:13:35Z",
+  "issue_number": 10249,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 003 as out-of-scope; anchor=CLAUDE.md:1-1; cited_path=CLAUDE.md, AGENTS.md (copilot-pull-request-reviewer instruction bundle); files_touched=.claude/hooks/prepush_affected_tests.py, README.md, agents.d/10249-prepush-gate-name-level-baseline.md, changelog.d/10249-prepush-gate-name-level-baseline.md, scripts/codex_isolated_exec.sh, scripts/implement_step_prepush_test_gate.sh, scripts/prepush_test_gate_run.sh, scripts/review_autofix_step_prepush_test_gate.sh, scripts/review_sandbox/Dockerfile, tests/test_implement_prepush_test_gate.py, tests/test_prepush_affected_tests.py, tests/test_review_prepush_test_gate.py, workflow-templates/.claude/hooks/prepush_affected_tests.py.",
+  "phase": "review_autofix",
+  "pr_number": 10252,
+  "record_id": "lesson_20261202011335_03dcf92349",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "CLAUDE.md, AGENTS.md (copilot-pull-request-reviewer instruction bundle)",
+    "CLAUDE.md",
+    ".claude/hooks/prepush_affected_tests.py",
+    "README.md",
+    "agents.d/10249-prepush-gate-name-level-baseline.md",
+    "changelog.d/10249-prepush-gate-name-level-baseline.md",
+    "scripts/codex_isolated_exec.sh",
+    "scripts/implement_step_prepush_test_gate.sh",
+    "scripts/prepush_test_gate_run.sh",
+    "scripts/review_autofix_step_prepush_test_gate.sh",
+    "scripts/review_sandbox/Dockerfile",
+    "tests/test_implement_prepush_test_gate.py",
+    "tests/test_prepush_affected_tests.py",
+    "tests/test_review_prepush_test_gate.py",
+    "workflow-templates/.claude/hooks/prepush_affected_tests.py"
+  ]
+}
