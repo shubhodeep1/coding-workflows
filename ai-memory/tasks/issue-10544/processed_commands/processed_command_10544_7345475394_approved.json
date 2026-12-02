@@ -5,13 +5,25 @@
   "entry_id": "processed_command_10544_7345475394_approved",
   "issue_number": 10544,
   "metadata": {
+    "branch": "ai/issue-10544",
+    "changed_files": [
+      "changelog.d/10541-dispatch-watch-final-read.md",
+      "scripts/dispatch_and_watch_workflow_run.sh",
+      "tests/test_dispatch_and_watch_cancel_on_timeout.py",
+      "tests/test_gh_read.py"
+    ],
+    "issue_number": 10544,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/10544",
+    "pr_number": 10548,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/10548",
+    "run_attempt": "1",
+    "run_id": "46882017511",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/46882017511"
   },
   "run_attempt": 1,
   "run_id": "46882017511",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-02T12:36:05Z",
+  "status": "completed",
+  "timestamp": "2026-12-02T12:56:35Z",
   "workflow": "implement"
 }
