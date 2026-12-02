@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/ledger_emit_substate.sh:427-429 | severity=low | confidence=2\n  flagged_by: [anthropic_claude-sonnet-5_5]\n  PROBLEM: When `record-run-event` times out, the helper prints `emit_failed:timeout:record-run-event exceeded {emit_timeout}s` and drops the `emit_stderr` it captured before the kill. As a result, neither the `AI_MEMORY_TELEMETRY` line (`sparse`, `checkout_files`, `clone_ms`) nor a sparse-fallback line reaches the job log.\n  WHY: The failed check-run `review / codex-agent` (run 46798184684, head f1a95ca9) still logged the 120 s ledger timeout three times and opened the circuit breaker. Because the stderr is dropped, the run cannot show whether the issue's main goal was met, or whether the time went to the clone or to the shared `_file_lock` wait (scripts/ai_memory_lib.py:3944). Nothing crashes, because the fail-open result and the circuit breaker work as designed. The source severity was NIT, mapped here to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Issue #10497, Change item 2: \"List in the PR body which commands were switched and which were left.\"\n  expected_change_site: the description (body) of this pull request\n  confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, minimax_minimax-m3, z-ai_glm-5_3-flash]\n  EVIDENCE: The PR description contains only the pre-push test gate and the Acceptance table, with no list of the switched commands (record-run-event, record-candidate) or of the commands left on the full checkout (promote, finalize-task, compact, prune, the *-cache-put / *-audit-put / *-append commands, processed-command-claim / processed-command-complete, and the fingerprint quarantine writer), the lists exist only in agents.d/10497-ai-memory-sparse-write.md, the issue does not defer this item, four autofix rounds recorded it as TASK_GAP_DEFERRED because the worktree editor cannot edit the PR body, and someone with access to the PR description has to add it.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/ledger_emit_substate.sh:lines 427-429 | severity=NIT | confidence=2\n  PROBLEM: On timeout (`if emit_timed_out: print(f\"emit_failed:timeout:record-run-event exceeded {emit_timeout}s\")`), the helper drops the `emit_stderr` captured before the kill, so neither the `AI_MEMORY_TELEMETRY` line nor a sparse-fallback line reaches the job log. The related lock is `with _file_lock(f\"ai-memory-{repo_root}-{memory_branch}\")` at scripts/ai_memory_lib.py:3944.\n  WHY: Check-run `review / codex-agent` (run 46798184684, head f1a95ca9) logged `ledger_emit_substate record-run-event failed (timeout:record-run-event exceeded 120.0s)` three times and opened the circuit breaker. The run cannot show that the goal was met, or whether the time went to the clone or to the `_file_lock` wait, where four or five writers queue behind one lock. Exit 143 is a runner-infrastructure failure. Changing the 120 s limit or the circuit breaker is out of scope. This was recorded earlier as not blocking because only one reviewer raised it.\n- TASK_GAP\n  Requirement: Issue #10497, Change item 2: \"List in the PR body which commands were switched and which were left.\"\n  Expected change site: the description (body) of this pull request.\n  Evidence of absence: The PR description has only the pre-push test gate and the Acceptance table, with no switched list (record-run-event, record-candidate) and no list of commands left on the full checkout (promote, finalize-task, compact, prune, *-cache-put / *-audit-put / *-append, processed-command-claim / processed-command-complete, fingerprint quarantine writer). The lists exist only in agents.d/10497-ai-memory-sparse-write.md. The issue does not defer this item. It was recorded as TASK_GAP_DEFERRED in four autofix rounds, so someone with PR-description access has to add it.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- TASK_GAP\n  Requirement: List in the PR body which commands were switched and which were left (issue #10497, Change item 2).\n  Expected change site: PR description (body).\n  Evidence of absence: The PR description lacks the switched list (record-run-event, record-candidate) and the list of commands left on the full checkout (promote, finalize-task, compact, prune, *-cache-put / *-audit-put / *-append, processed-command-claim / processed-command-complete, fingerprint quarantine writer). The list is documented only in agents.d/10497-ai-memory-sparse-write.md and needs a manual update by someone with description access.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- TASK_GAP\n  Requirement: \"List in the PR body which commands were switched and which were left.\" (issue #10497, Change item 2)\n  Expected change site: the PR description (body) of this pull request\n  Evidence of absence: The PR description has the pre-push test gate and the Acceptance table but no list of switched commands (record-run-event, record-candidate) or of commands left on the full checkout. The lists exist only in agents.d/10497-ai-memory-sparse-write.md. It was recorded earlier as TASK_GAP_DEFERRED, but it is still unmet on the current head and needs a PR-body update by someone with description access.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- TASK_GAP\n  Requirement: \"List in the PR body which commands were switched and which were left.\" (issue #10497, Change item 2)\n  Expected change site: the pull request description (body) of this PR\n  Evidence of absence: The PR description contains the pre-push test gate and the Acceptance table but no switched/unswitched command list. The lists exist only in agents.d/10497-ai-memory-sparse-write.md (switched: record-run-event, record-candidate; left on full checkout: promote, finalize-task, compact, prune, *-cache-put / *-audit-put / *-append, processed-command-claim / processed-command-complete, fingerprint quarantine writer). Four consecutive autofix rounds recorded it as TASK_GAP_DEFERRED, and the issue defers nothing here, so it is still unmet on the current head and needs a PR-body update by someone with description access.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "60bb6a5f219f29dba9385247a0d67aa86c43d4575d5521ee839f95733d7661d1",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10500,
+    "run_id": "46814014566",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46814014566",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261202053210_8133f55c81",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10500,
+    "run_id": "46814014566"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-02T05:32:10Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
