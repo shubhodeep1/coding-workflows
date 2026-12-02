@@ -3552,6 +3552,7 @@ attempts of that role in the same job.
 | `scripts/claude_anthropic_relay.py` | Host relay for the sandboxed roles (clarify, review editor): the container gets `ANTHROPIC_BASE_URL=http://127.0.0.1:8765` and a placeholder token; the host side swaps in the real OAuth token and forwards only `POST /v1/messages` to `api.anthropic.com`. Incomplete POST bodies time out after 60 seconds with HTTP 400; rejected requests with a valid bounded `Content-Length` drain the body for at most one second before returning 400. The synchronous relay then accepts the next request. Peer disconnects while sending the rejection are ignored rather than logged as server errors. |
 | `.github/actions/install-claude` | Installs and verifies the pinned `@anthropic-ai/claude-code` on Node 22. A relative `config_path` is read from `GITHUB_WORKSPACE`, not the step's cwd, so the CLI still installs after implement's `BASH_ENV` moves bash steps into `WORKSPACE_PATH`. |
 | `.github/workflows/claude-engine-smoke.yml` | Dispatch-only self-test per tool profile: offline checks, then the context gate, P5 denials and relay gate when a credential is available, or the codex fallback when it is not. |
+| Capacity tiers (`tier_gates` in `claude_engine.json`) | Each role uses only the pool accounts below its tier's gate: `core` 0.95 (always equal to `gate_utilization`), `standard` 0.85, `utility` 0.75. The pool step writes `order.standard` / `order.utility` and `claude-pool-reason.standard` / `claude-pool-reason.utility` next to `order` and `claude-pool-reason`; `claude_run` reads its tier's files and falls back to `order` when they are missing (an older pool action). Rollback: set all three gates to 0.95. |
 
 For a POST rejected during initial request or forwarded-header validation,
 the relay waits at most one second to drain a declared body with a short decimal `Content-Length`
@@ -3638,6 +3639,38 @@ predated `--engine` (issues #6413, #6373 and #6392 crashed every Claude
 planning attempt with `unknown option: --engine`). Every success prints the
 stream-json `result` usage line that `scripts/cost_audit.py` totals under
 "Claude engine usage".
+
+**Capacity tiers (Phase 1 of `docs/plans/claude-pool-capacity-tiers-remaining-callers-plan.md`).**
+The pool step probes each account once, then runs `claude_engine.py choose`
+once per tier gate (`claude_engine.py tier-gates` prints
+`core=<g> standard=<g> utility=<g>`). An account at or above a tier's gate is
+left out of that tier's list, so lower-priority roles stop using an account
+before the core roles must; so is an account whose probe gave no usage reading
+(`choose --known-only`, only for a tier whose gate is below the core gate),
+which the core list keeps. An empty tier list gives the reason `all_gated`; a
+tier list whose accounts all hit their usage limit gives `all_usage_limit` and,
+while the core list has an account outside the tier list, also takes the codex
+fallback without a capacity wait; only a failed tier `choose` gives `choose_failed`, which
+is `no_credential` (exit 76 under the `capacity` policy). While the core list still has accounts this is the
+codex fallback (exit 75) even with the capacity wait on, so one tier never
+opens the pool-wide capacity tracker that pauses the core roles; with the core
+list empty too it is the usual capacity fallback (exit 75, or 80 while the
+capacity wait is on). A failed write of a tier list fails the whole pool step
+(`pool_write_failed`) rather than leaving the tier on the wider `order`.
+`claude_run` logs `AI_ENGINE_TIER role= tier= gate= accounts=` once per role;
+`CLAUDE_POOL tier_list_missing tier= fallback=order` marks a tier read from
+`order` because an older pool action wrote no tier list.
+A tier gate outside (0, 1], or a `tier_gates` that breaks core >= standard >=
+utility, is ignored with a warning and the defaults are used; a lower tier is
+never above the tier above it. A role's `role_defaults` entry may set
+`"tier"` to override the table below; a role in neither is `core`. The tier is
+separate from `utility_roles`, which only picks the Sonnet model.
+
+| Tier | Gate | Roles |
+|---|---|---|
+| `core` | 0.95 | `CLARIFY`, `CLARIFY_RESPOND`, `PLAN`, `IMPLEMENT`, `IMPLEMENT_REPAIR`, `IMPLEMENT_DIAGNOSE`, `ORCHESTRATE`, `REVIEW_EDITOR`, `REVIEW_CONSOLIDATOR`, `CONFLICT_RESOLVER`, `RB_JUDGE`, `WAVE_JUDGE`, `STALL_JUDGE`, `INTEGRATION_JUDGE`, `SECURITY_JUDGE`, `SECURITY_AUDIT`, and every role not listed here |
+| `standard` | 0.85 | `VALIDATE`, `VALIDATE_SELF_HEAL`, `VALIDATION_REFRESH`, `CHECK_TRIAGE`, `WORKFLOW_HEAL`, `ACTIVATION_VERIFY`, `UNBLOCK_JUDGE`, `LOG_ANALYSIS`, `LOG_AUDIT` |
+| `utility` | 0.75 | `LOG_SUMMARY`, `RETRO`, `MATERIALITY`, `SUMMARISER`, `BEHAVIOURAL_SMOKE`, `PANEL_REVIEWER`, `MEMORY_LEARNINGS`, `SOFT_ERROR_ANALYZER`, `JUDGE_INTERIM` |
 
 **Capacity wait (issues #7251, #7370; on by default).** With
 `CLAUDE_POOL_CAPACITY_WAIT_ENABLED` on, a capacity fallback (`all_gated`,
