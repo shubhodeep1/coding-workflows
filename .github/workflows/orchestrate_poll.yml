@@ -76,6 +76,13 @@ env:
   UNATTENDED_TRANSCRIPT_ARCHIVE_ENABLED: ${{ vars.UNATTENDED_TRANSCRIPT_ARCHIVE_ENABLED || 'false' }}
   ORCH_WORKTREE_REGISTRY_ENABLED: ${{ vars.ORCH_WORKTREE_REGISTRY_ENABLED || 'false' }}
   ORCH_WORKTREE_TTL_SECS: ${{ vars.ORCH_WORKTREE_TTL_SECS || '3600' }}
+  # Issue #10501: a final PR whose required check failed (not pending) gets one
+  # re-run of the failed jobs, then the final-CI repair, then one alert and the
+  # final-merge budget. false restores the plain wait. FINAL_CI_FAILED_REDISPATCH_ENABLED
+  # is forwarded so the repair keeps the operator's existing switch.
+  ORCH_FINAL_PR_RED_CHECK_ENABLED: ${{ vars.ORCH_FINAL_PR_RED_CHECK_ENABLED || 'true' }}
+  ORCH_FINAL_PR_RED_CHECK_REPAIR_WAIT_MINUTES: ${{ vars.ORCH_FINAL_PR_RED_CHECK_REPAIR_WAIT_MINUTES || '180' }}
+  FINAL_CI_FAILED_REDISPATCH_ENABLED: ${{ vars.FINAL_CI_FAILED_REDISPATCH_ENABLED || 'true' }}
   MODEL_EDITOR: ${{ vars.WORKFLOW_ORCHESTRATE_MODEL || vars.WORKFLOW_EDITOR_MODEL || 'openai/gpt-6-sol' }}
   # Defaults to high to match the repo-wide gpt-6-sol reasoning-level
   # policy. Override per-repo via vars.THINKING_LEVEL_JUDGE.
@@ -884,6 +891,23 @@ jobs:
             fi
             if [ ! -f "${src}" ]; then
               echo "::notice::Optional support script ${f} is unavailable on ${SCRIPT_REF}; retired-conflict re-issue stays off."
+              continue
+            fi
+            install -m 0755 "${src}" "scripts/${f}"
+            _fetched_scripts+=("${f}")
+          done
+
+          # Issue #10501: final-PR red-check helpers (classifier and the
+          # standalone final-CI repair). Optional: without them a failed
+          # required check is classified `test` and an undispatchable repair
+          # goes straight to the alert.
+          for f in ci_cancelled_rerun.py review_final_ci_failed.sh review_freshness_ci_failed.sh; do
+            src=".codex-workflow-src/scripts/${f}"
+            if [ ! -f "${src}" ] && [ -f ".codex-workflow-src-main/scripts/${f}" ]; then
+              src=".codex-workflow-src-main/scripts/${f}"
+            fi
+            if [ ! -f "${src}" ]; then
+              echo "::notice::Optional support script ${f} is unavailable on ${SCRIPT_REF}; the final-PR red-check repair falls back to the alert."
               continue
             fi
             install -m 0755 "${src}" "scripts/${f}"
