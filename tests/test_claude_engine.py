@@ -69,6 +69,7 @@ CUTOVER_ROLES |= {"ALERT_TRIAGE"}  # hourly alert triage (#9394 phase 2), read p
 CUTOVER_ROLES |= {"ALERT_BREAK_GLASS_REVIEWER"}  # alert self-fix break-glass reviewer (#9394 phase 3), read profile, codex fallback
 CUTOVER_ROLES |= {"PLAN_AUDIT"}  # plan autopilot audit (#10091), write profile, codex fallback
 CUTOVER_ROLES |= {"ISSUE_PR_AUDIT"}  # daily issue/PR audit (#10153), read profile, codex fallback
+CUTOVER_ROLES |= {"MEMORY_LEARNINGS"}  # memory learnings extractor (Phase 2, Refs #10483), read profile, OpenRouter fallback
 
 
 def test_checked_in_config_is_valid_and_inert() -> None:
@@ -123,7 +124,7 @@ def test_utility_roles_use_sonnet_and_the_rest_opus() -> None:
 	assert set(config["utility_roles"]) == {"LOG_SUMMARY", "RETRO", "MATERIALITY", "SUMMARISER", "BEHAVIOURAL_SMOKE"}
 	# The review-panel slot and the review consolidator run on Sonnet but are
 	# not utility roles.
-	assert ce.SONNET_DEFAULT_ROLES == ("PANEL_REVIEWER", "REVIEW_CONSOLIDATOR")
+	assert ce.SONNET_DEFAULT_ROLES == ("PANEL_REVIEWER", "REVIEW_CONSOLIDATOR", "MEMORY_LEARNINGS")
 	assert config["role_defaults"]["REVIEW_CONSOLIDATOR"]["claude_model"] == "claude-sonnet-5-5"
 	assert "PANEL_REVIEWER" in ce.READ_ROLES
 	assert config["role_defaults"]["PANEL_REVIEWER"]["profile"] == "read"

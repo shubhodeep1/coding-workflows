@@ -115,12 +115,15 @@ ROLES: tuple[str, ...] = (
 	# Unattended /audit-plans run by the plan autopilot (#10091); write profile.
 	"PLAN_AUDIT",
 	"ISSUE_PR_AUDIT",
+	# Monthly repository-learnings extractor (Phase 2, claude-pool-capacity-tiers plan); read profile, OpenRouter fallback.
+	"MEMORY_LEARNINGS",
 )
 UTILITY_ROLES: tuple[str, ...] = ("LOG_SUMMARY", "RETRO", "MATERIALITY", "SUMMARISER", "BEHAVIOURAL_SMOKE")
 # Roles whose codex call runs `--sandbox read-only` today keep a read-only
 # tool set on Claude; every other role edits its checkout.
 READ_ROLES: tuple[str, ...] = ("CLARIFY", "CLARIFY_RESPOND", "SECURITY_JUDGE", "SECURITY_AUDIT", "WORKFLOW_HEAL", "UNBLOCK_JUDGE", "PANEL_REVIEWER", "CS_INVESTIGATE", "ALERT_TRIAGE", "ALERT_BREAK_GLASS_REVIEWER")
 READ_ROLES += ("ISSUE_PR_AUDIT",)
+READ_ROLES += ("MEMORY_LEARNINGS",)
 
 # Capacity tiers (docs/plans/claude-pool-capacity-tiers-remaining-callers-plan.md,
 # Phase 1). Each role uses the pool accounts below its tier's gate; core keeps
@@ -166,7 +169,8 @@ AUDIENCE_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 # fallback when no hint is passed. The review consolidator merges and ranks
 # the panel's findings on Sonnet 5.5 too; its OpenCode model hint
 # (REVIEW_CONSOLIDATOR_MODEL) is not a claude- slug, so this default applies.
-SONNET_DEFAULT_ROLES: tuple[str, ...] = ("PANEL_REVIEWER", "REVIEW_CONSOLIDATOR")
+# The memory learnings extractor (MEMORY_LEARNINGS, utility tier) runs on Sonnet 5.5 as well.
+SONNET_DEFAULT_ROLES: tuple[str, ...] = ("PANEL_REVIEWER", "REVIEW_CONSOLIDATOR", "MEMORY_LEARNINGS")
 
 
 def _role_default(role: str) -> dict[str, str]:

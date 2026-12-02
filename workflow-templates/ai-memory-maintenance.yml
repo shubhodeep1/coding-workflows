@@ -6,6 +6,7 @@ on:
     - cron: '0 3 1 * *'
 permissions:
   contents: write
+  id-token: write
 jobs:
   maintenance:
     uses: shubhodeep1/coding-workflows/.github/workflows/memory_maintenance.yml@stable
