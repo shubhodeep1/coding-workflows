@@ -133,6 +133,9 @@ jobs:
       # The CI recovery step's runner-shutdown classifier (issue #7109) reads
       # the failed jobs' check-run annotations with github.token.
       checks: read
+      # Used only by the non-retryable backfill step: its heal reports carry
+      # an OIDC report identity bound to this run (#10476).
+      id-token: write
     steps:
       - name: Check out budget helper
         uses: actions/checkout@v7
@@ -1091,8 +1094,9 @@ jobs:
       # failure whose trusted current-head marker names a non-retryable reason
       # (NON_RETRYABLE_FAILURE_REASONS) that the heal intake never diagnosed,
       # so the intake posts its diagnosis and ai:needs-human. The helper runs
-      # from the trusted default-branch checkout, never from a PR head; the job
-      # has no id-token, so no report identity is attached. Fail-open.
+      # from the trusted default-branch checkout, never from a PR head. The
+      # job's id-token: write lets the reporter attach an OIDC report identity
+      # bound to this run (#10476); run_refs keep the failed run. Fail-open.
       - name: Backfill non-retryable autofix failure reports
         continue-on-error: true
         # !cancelled(): this pass is independent of the enumerate step, so a
