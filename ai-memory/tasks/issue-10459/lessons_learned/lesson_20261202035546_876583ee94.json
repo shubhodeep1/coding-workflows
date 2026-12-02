@@ -1,0 +1,19 @@
+{
+  "discovered_at": "2026-12-02T03:55:46Z",
+  "issue_number": 10459,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 003 as out-of-scope; anchor=(none: third-party check-run copilot-pull-request-reviewer):n/a; cited_path=copilot-pull-request-reviewer (external GitHub Copilot action, run 46777318661; no repository file); files_touched=.github/workflows/ci.yml, agents.d/9233-ci-runtime-python.md, changelog.d/10459-system-python-timeout-30.md, tests/test_ci_job_split_contract.py, tests/test_ci_poll_test_sharding.py.",
+  "phase": "review_autofix",
+  "pr_number": 10462,
+  "record_id": "lesson_20261202035546_876583ee94",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "copilot-pull-request-reviewer (external GitHub Copilot action, run 46777318661; no repository file)",
+    "(none: third-party check-run copilot-pull-request-reviewer)",
+    ".github/workflows/ci.yml",
+    "agents.d/9233-ci-runtime-python.md",
+    "changelog.d/10459-system-python-timeout-30.md",
+    "tests/test_ci_job_split_contract.py",
+    "tests/test_ci_poll_test_sharding.py"
+  ]
+}
