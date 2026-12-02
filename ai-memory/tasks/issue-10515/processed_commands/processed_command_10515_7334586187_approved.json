@@ -5,13 +5,31 @@
   "entry_id": "processed_command_10515_7334586187_approved",
   "issue_number": 10515,
   "metadata": {
+    "branch": "ai/issue-10515",
+    "changed_files": [
+      "README.md",
+      "agents.d/10515-issue-pr-audit-actions-contract.md",
+      "changelog.d/10515-issue-pr-audit-actions-contract.md",
+      "prompts/_templates/mode-issue-pr-audit.txt",
+      "prompts/mode-issue-pr-audit.txt",
+      "scripts/check_issue_pr_audit_report.py",
+      "scripts/issue_pr_audit.py",
+      "scripts/issue_pr_audit_run.sh",
+      "tests/test_check_issue_pr_audit_report.py",
+      "tests/test_issue_pr_audit.py"
+    ],
+    "issue_number": 10515,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/10515",
+    "pr_number": 10518,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/10518",
+    "run_attempt": "1",
+    "run_id": "46807604153",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/46807604153"
   },
   "run_attempt": 1,
   "run_id": "46807604153",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-02T04:10:36Z",
+  "status": "completed",
+  "timestamp": "2026-12-02T04:45:11Z",
   "workflow": "implement"
 }
