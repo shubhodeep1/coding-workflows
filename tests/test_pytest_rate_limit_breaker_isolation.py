@@ -14,7 +14,11 @@ with ``assert 'none' == 'valid'`` (CI runs 46626326329 and 46788698933).
 ``tests/conftest.py`` now gives every test its own breaker file. These tests
 pin that: the variable is set to a per-test path, a window opened through
 the default lookup lands in that file only, and the acceptance fetch that
-failed in CI passes while the machine-wide default file holds an open window.
+failed in CI passes while an inherited breaker file holds an open window.
+The last test stands in for the machine-wide default with a temporary file
+named through the inherited variable; writing to the real default file would
+be unsafe on shared runners, so the ``DEFAULT_BREAKER_FILE`` fallback itself
+is not exercised here.
 """
 
 from __future__ import annotations
@@ -66,10 +70,13 @@ def test_a_tripped_breaker_lands_in_the_isolated_file_only() -> None:
 	assert default_after == default_before
 
 
-def test_acceptance_fetch_passes_while_the_default_breaker_window_is_open(tmp_path: Path) -> None:
-	# A nested pytest run whose HOME-independent default breaker file holds an
-	# open window: without the conftest fixture this is the CI failure.
-	open_window_file = tmp_path / "machine_wide_breaker"
+def test_acceptance_fetch_passes_while_the_inherited_breaker_window_is_open(tmp_path: Path) -> None:
+	# A nested pytest run inherits GH_RATE_LIMIT_BREAKER_FILE pointing at a
+	# file that holds an open window. This temporary file stands in for the
+	# shared machine-wide default (which is not touched, to keep shared runners
+	# safe): without the conftest fixture the nested test reads the window and
+	# fails exactly like the CI incident.
+	open_window_file = tmp_path / "inherited_breaker"
 	open_window_file.write_text(f"core {int(time.time()) + 600}\n", encoding="utf-8")
 	nested_env = dict(os.environ)
 	# The nested session's conftest must replace this value for its tests.
