@@ -1239,6 +1239,26 @@ def test_actionable_rules() -> None:
 	assert carried["carried_over"] is True and carried["act_scope"] is True and carried["actionable"] is False
 
 
+def test_long_pipeline_comment_keeps_its_trailing_marker() -> None:
+	# The marker is the last line of a comment longer than COMMENT_MAX: the
+	# body cut drops it, marker_tail keeps it, so the item stays unactionable.
+	def node(body: str) -> dict:
+		return {"__typename": "Issue", "comments": {"nodes": [{"author": {"login": PIPELINE_LOGIN}, "authorAssociation": "OWNER", "createdAt": _iso(2), "body": body}]}}
+
+	long_text = "verdict text\n" + "x" * (ipa.COMMENT_MAX + 500) + "\n"
+	unblock = ipa.parse_detail_node(node(long_text + "<!-- ai:unblock:v1 verdict=wait -->\n"))
+	assert "ai:unblock:v1" not in unblock["comments"][0]["body"]
+	assert unblock["comments"][0]["marker_tail"] == "<!-- ai:unblock:v1 verdict=wait -->"
+	item = _item(labels=["ai:plan-failed"])
+	assert ipa.item_actionable(item, unblock, PIPELINE_LOGIN, NOW) is False
+	hold = ipa.parse_detail_node(node(long_text + "<!-- ai:audit-hold:v1 item=9 fix=owner/host#3 cycle=1 -->"))
+	assert ipa.item_actionable(_item(labels=["ai:needs-human"]), hold, PIPELINE_LOGIN, NOW) is False
+	# A trailing line that is not a pipeline marker changes nothing; short bodies carry no tail.
+	plain = ipa.parse_detail_node(node(long_text + "just text"))
+	assert ipa.item_actionable(item, plain, PIPELINE_LOGIN, NOW) is True
+	assert ipa.parse_detail_node(node("short <!-- ai:unblock:v1 x -->"))["comments"][0]["marker_tail"] == ""
+
+
 def test_render_model_input_actionable_section_order() -> None:
 	raw = _blocked_raw(["ai:needs-human"])
 	raw["pipeline_login"] = PIPELINE_LOGIN

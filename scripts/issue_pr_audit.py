@@ -355,7 +355,15 @@ def item_actionable(item: dict[str, Any], detail: dict[str, Any] | None, pipelin
 		return False
 	trusted = [
 		comment for comment in (detail or {}).get("comments") or []
-		if isinstance(comment, dict) and pipeline_login and comment.get("author") == pipeline_login and isinstance(comment.get("body"), str)
+		if isinstance(comment, dict) and comment.get("author") == pipeline_login and isinstance(comment.get("body"), str)
+	]
+	# A long comment keeps its trailing marker line in ``marker_tail``
+	# (parse_detail_node); check it together with the cut body (#10515).
+	trusted = [
+		dict(comment, body=comment["body"] + "\n" + comment["marker_tail"])
+		if isinstance(comment.get("marker_tail"), str) and comment["marker_tail"].startswith("<!-- ai:") and comment["marker_tail"] not in comment["body"]
+		else comment
+		for comment in trusted
 	]
 	trusted.sort(key=lambda comment: parse_time(comment.get("at")) or dt.datetime.min.replace(tzinfo=dt.timezone.utc))
 	if "ai:needs-human" not in (item.get("labels") or []):
@@ -691,11 +699,17 @@ def parse_detail_node(node: Any) -> dict[str, Any] | None:
 	for comment in ((node.get("comments") or {}).get("nodes") or []):
 		if not isinstance(comment, dict):
 			continue
+		full_comment_body = comment.get("body") or ""
+		# #10515: pipeline markers sit on the comment's last non-empty line
+		# (scripts/unblock_scan.py), which the COMMENT_MAX cut drops on long
+		# bodies; item_actionable reads the kept line from ``marker_tail``.
+		full_comment_lines = [line.strip() for line in full_comment_body.splitlines() if line.strip()] if len(full_comment_body) > COMMENT_MAX else []
 		comments.append({
 			"author": ((comment.get("author") or {}).get("login") or ""),
 			"association": comment.get("authorAssociation") or "NONE",
 			"at": comment.get("createdAt") or "",
-			"body": (comment.get("body") or "")[:COMMENT_MAX],
+			"body": full_comment_body[:COMMENT_MAX],
+			"marker_tail": full_comment_lines[-1][:COMMENT_MAX] if full_comment_lines else "",
 		})
 	detail["comments"] = comments
 	return detail
