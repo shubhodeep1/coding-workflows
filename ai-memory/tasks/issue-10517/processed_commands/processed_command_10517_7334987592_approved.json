@@ -5,13 +5,24 @@
   "entry_id": "processed_command_10517_7334987592_approved",
   "issue_number": 10517,
   "metadata": {
+    "branch": "ai/issue-10517",
+    "changed_files": [
+      "changelog.d/10517-test-breaker-file-isolation.md",
+      "tests/conftest.py",
+      "tests/test_review_prepush_test_gate.py"
+    ],
+    "issue_number": 10517,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/10517",
+    "pr_number": 10519,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/10519",
+    "run_attempt": "1",
+    "run_id": "46810430163",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/46810430163"
   },
   "run_attempt": 1,
   "run_id": "46810430163",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-02T04:34:05Z",
+  "status": "completed",
+  "timestamp": "2026-12-02T04:50:05Z",
   "workflow": "implement"
 }
