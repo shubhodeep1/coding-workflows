@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/issue_pr_audit.py:181-197 | severity=low | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The load_settings docstring (lines 181-186) says \"``none`` means no tracker labels, anything else replaces the list\". The fallback at line 197 does not do that: a separator-only value such as \",\" or \", ,\" falls back to TRACKER_PARKING_LABELS instead of replacing the list.\n  WHY: Nothing fails at runtime, but a reader who trusts the docstring would set ISSUE_PR_AUDIT_TRACKER_LABELS=\",\" to turn the exclusion off and would get the built-in list (on) instead. The code comment at lines 195-196 gives the correct behaviour. The reviewer rated this NIT, mapped here to low.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Done condition and rollback: as the plan lists them for Phase 1. Quote both in the PR body.\" (linked issue #10454, Scope section)\n  expected_change_site: PR description body (not a repository file). The Phase 1 source text is in docs/plans/issue-pr-audit-act-and-operator-steps-plan.md (fallback: PR https://github.com/shubhodeep1/coding-workflows/pull/10452).\n  confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, minimax_minimax-m3, z-ai_glm-5_3-flash]\n  EVIDENCE: The PR description has only a \"Pre-push test gate\" section, an \"## Acceptance\" table with four tests/test_issue_pr_audit.py rows and a \"Post-merge: none\" line, with no quoted Phase 1 done condition and no rollback statement. The rollback text (revert, or set ISSUE_PR_AUDIT_TRACKER_LABELS=none) is only in changelog.d/10454-issue-pr-audit-tracker-labels.md, agents.d/10454-issue-pr-audit-tracker-labels.md and the README variable row. The plan file is not in this checkout. The earlier autofix editor rounds (comments 7328471631 and 7329748816) logged this as TASK_GAP_DEFERRED because the editor cannot edit the PR body. Only a PR-body update can close the gap. Severity disagreement: anthropic_claude-sonnet-5_5 and z-ai_glm-5_3-flash rated it NIT, minimax_minimax-m3 rated it MAJOR.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- TASK_GAP\n  Requirement: Linked issue #10454, Scope section: \"Done condition and rollback: as the plan lists them for Phase 1. Quote both in the PR body.\"\n  Expected change site: the PR description body. This is not a repository file. The source text is the Phase 1 section of docs/plans/issue-pr-audit-act-and-operator-steps-plan.md, or PR #10452 if that file is unavailable.\n  Evidence of absence: The PR description has a \"Pre-push test gate\" section, an \"Acceptance\" table with four tests/test_issue_pr_audit.py rows and a \"Post-merge: none\" line, but no quoted Phase 1 done condition and no rollback statement. The rollback (revert, or set ISSUE_PR_AUDIT_TRACKER_LABELS=none) is only in changelog.d/10454-issue-pr-audit-tracker-labels.md, agents.d/10454-issue-pr-audit-tracker-labels.md and the README variable row. The plan file is not in this checkout. The two earlier editor rounds logged this as TASK_GAP_DEFERRED. Only a PR-body update can close the gap.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n- No other findings. The reviewer checked scripts/issue_pr_audit.py lines 190-197 (load_settings fallback), the `re` import at line 83, and tests/test_issue_pr_audit.py `_settings()` (line 44) and test_tracker_labels_never_latch, and found them correct. HARDENING_RISK_SCORE: 0.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- TASK_GAP\n  Requirement: From linked issue #10454 Scope section, verbatim: \"Done condition and rollback: as the plan lists them for Phase 1. Quote both in the PR body.\"\n  Expected change site: PR description body of this pull request (not a repository file). The Phase 1 source text lives in `docs/plans/issue-pr-audit-act-and-operator-steps-plan.md` (or fallback PR https://github.com/shubhodeep1/coding-workflows/pull/10452).\n  Evidence of absence: The PR description body has only an \"## Acceptance\" table (four `tests/test_issue_pr_audit.py` rows), a \"## Pre-push test gate\" section and a \"Post-merge: none\" line. It has no Done condition section and no Rollback section. Rollback language exists in `changelog.d/10454-issue-pr-audit-tracker-labels.md`, `agents.d/10454-issue-pr-audit-tracker-labels.md` and the README variable row. The previous editor rounds (PR_ALL_COMMENTS_CONTEXT entries [1] and [6]) logged this as TASK_GAP_DEFERRED. Suggested PR-body wording: \"Rollback: revert this PR, or set the repository variable `ISSUE_PR_AUDIT_TRACKER_LABELS` to `none`, which restores the previous blocked classification.\"\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/issue_pr_audit.py:load_settings docstring, lines 181-186, versus the fallback at line 197 | severity=NIT | confidence=4\n  PROBLEM: The docstring says \"``none`` means no tracker labels, anything else replaces the list\". A separator-only value (\",\", \", ,\") instead falls back to TRACKER_PARKING_LABELS. The code comment at lines 195-196 is correct and the docstring contradicts it.\n  WHY: Nothing fails at runtime, but a reader who sets ISSUE_PR_AUDIT_TRACKER_LABELS=\",\" expecting the list to be replaced by an empty one (off) gets the built-in list (on). This is the confusion Copilot entry[2] flagged.\n- TASK_GAP\n  Requirement: The linked issue #10454 states, verbatim: \"Done condition and rollback: as the plan lists them for Phase 1. Quote both in the PR body.\"\n  Expected change site: The PR description body (not a repository file). The Phase 1 text comes from `docs/plans/issue-pr-audit-act-and-operator-steps-plan.md`, which is not in this checkout (fallback source: PR https://github.com/shubhodeep1/coding-workflows/pull/10452).\n  Evidence of absence: The PR description has only a \"Pre-push test gate\" section, an \"## Acceptance\" table (four `tests/test_issue_pr_audit.py` rows) and a \"Post-merge: none\" line, with no quoted Phase 1 done condition and no rollback statement. Rollback text exists only in `changelog.d/10454-issue-pr-audit-tracker-labels.md`, `agents.d/10454-issue-pr-audit-tracker-labels.md` and the README variable row. Both editor rounds (comments 7328471631 and 7329748816) logged it as TASK_GAP_DEFERRED. Only a PR-body update can close it.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n- HARDENING_SUGGESTIONS: NONE. The Copilot allocation suggestion on `is_tracker_item` at scripts/issue_pr_audit.py:797-800 was already resolved as won't-fix. HARDENING_RISK_SCORE: 0.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "4e4b30e4dc0866c3fe1546e23f8ba11649525a46f805d33521d583b0560ec720",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10496,
+    "run_id": "46772881768",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46772881768",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261202001516_c1805430e9",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10496,
+    "run_id": "46772881768"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-02T00:15:16Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
