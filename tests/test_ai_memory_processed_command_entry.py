@@ -337,7 +337,7 @@ def _stub_ai_memory_cli_branch():
 		shutil.copytree(store_root / memory_root_relative, snapshot_root / memory_root_relative, dirs_exist_ok=True)
 		return snapshot_root
 
-	def _fake_persist_memory_operation(_repo_root, *, memory_branch, memory_root_relative, push_retries, commit_message, operation):
+	def _fake_persist_memory_operation(_repo_root, *, memory_branch, memory_root_relative, push_retries, commit_message, operation, sparse_paths=None):
 		assert memory_branch == "ai-memory"
 		assert memory_root_relative == "ai-memory"
 		assert push_retries >= 1

@@ -170,9 +170,11 @@ env:
   REVIEWER_POOL_FALLBACK_MODEL: ${{ vars.REVIEWER_POOL_FALLBACK_MODEL || 'claude-haiku-5-5' }}
   # ChatGPT account reviewer slot (trial plan Phase 2, Refs #8969). Off unless
   # the trusted .github/ai/chatgpt_pool.json has reviewer_slot_enabled: true
-  # (shipped false). REVIEWER_CHATGPT_SLOT_ENABLED=true|false overrides the
-  # file; empty reads it. REVIEWER_CHATGPT_MODEL / REVIEWER_CHATGPT_REPLACES
-  # override the file's model and the panel slug it replaces.
+  # (shipped true since #10456; REVIEWER_CHATGPT_SLOT_ENABLED=false turns it
+  # off for one repository). REVIEWER_CHATGPT_SLOT_ENABLED=true|false
+  # overrides the file; empty reads it. REVIEWER_CHATGPT_MODEL /
+  # REVIEWER_CHATGPT_REPLACES override the file's model and the panel slug it
+  # replaces.
   REVIEWER_CHATGPT_SLOT_ENABLED: ${{ vars.REVIEWER_CHATGPT_SLOT_ENABLED || '' }}
   REVIEWER_CHATGPT_MODEL: ${{ vars.REVIEWER_CHATGPT_MODEL || '' }}
   REVIEWER_CHATGPT_REPLACES: ${{ vars.REVIEWER_CHATGPT_REPLACES || '' }}
