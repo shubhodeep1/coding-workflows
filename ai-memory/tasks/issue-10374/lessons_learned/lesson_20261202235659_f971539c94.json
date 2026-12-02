@@ -1,0 +1,16 @@
+{
+  "discovered_at": "2026-12-02T23:56:59Z",
+  "issue_number": 10374,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 001 as out-of-scope; anchor=PR_DESCRIPTION:1; cited_path=PR description; files_touched=.claude/hooks/prepush_affected_tests.py, tests/test_prepush_affected_tests.py.",
+  "phase": "review_autofix",
+  "pr_number": 10376,
+  "record_id": "lesson_20261202235659_f971539c94",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "PR description",
+    "PR_DESCRIPTION",
+    ".claude/hooks/prepush_affected_tests.py",
+    "tests/test_prepush_affected_tests.py"
+  ]
+}
