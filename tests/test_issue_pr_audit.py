@@ -1241,6 +1241,7 @@ def test_actionable_rules() -> None:
 
 def test_render_model_input_actionable_section_order() -> None:
 	raw = _blocked_raw(["ai:needs-human"])
+	raw["pipeline_login"] = PIPELINE_LOGIN
 	_, first_state = ipa.classify(raw, {}, _settings(), now=NOW, log=lambda _line: None)
 	digest, _ = ipa.classify(raw, first_state, _settings(), now=NOW, log=lambda _line: None)
 	known = digest["blocked"][0]
@@ -1255,6 +1256,18 @@ def test_render_model_input_actionable_section_order() -> None:
 	assert "Item 9" in actionable_part and "body text" in actionable_part
 	known_part = text[text.index("## Known blocked items"):]
 	assert quiet["display"] in known_part and "act: actionable" not in known_part
+
+
+def test_window_items_are_never_actionable_and_empty_login_fails_closed() -> None:
+	transport = FakeTransport({"user/repos": [], f"repos/{HOST}/issues?state=all": [_issue(1, labels=["ai:needs-human"], created_at=_iso(2))]})
+	raw, _ = _collect(transport)
+	raw["pipeline_login"] = PIPELINE_LOGIN
+	digest, _ = ipa.classify(raw, {}, _settings(clean_sample=10), now=NOW, log=lambda _line: None)
+	assert digest["items"] and all(entry["actionable"] is False for entry in digest["items"])
+	assert "act: actionable" not in ipa.render_model_input(digest)
+	# No pipeline login: markers cannot be trusted, so nothing is actionable.
+	item = _item(labels=["ai:needs-human"])
+	assert ipa._digest_item(item, {"comments": []}, False, _act_raw(pipeline_login=""), _settings(), now=NOW)["actionable"] is False
 
 
 ACT_A = f"https://github.com/{HOST}/issues/1"

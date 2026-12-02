@@ -233,6 +233,8 @@ ipa_analyze()
 		: > "${IPA_WORKDIR}/report.valid"
 		ipa_output report_valid true
 	else
+		# A rejected report's actions must not outlive it (#10515).
+		rm -f "${IPA_WORKDIR}/actions.json"
 		ipa_output report_valid false
 	fi
 	if [ -s "${report}" ]; then

@@ -349,6 +349,10 @@ def item_actionable(item: dict[str, Any], detail: dict[str, Any] | None, pipelin
 	"""
 	if item.get("state") != "open":
 		return False
+	# Fail closed: without the pipeline login no unblock or hold marker can be
+	# trusted, so the item's handling state is unknown.
+	if not pipeline_login:
+		return False
 	trusted = [
 		comment for comment in (detail or {}).get("comments") or []
 		if isinstance(comment, dict) and pipeline_login and comment.get("author") == pipeline_login and isinstance(comment.get("body"), str)
@@ -1310,6 +1314,9 @@ def classify(raw: dict[str, Any], state: dict[str, Any], settings: dict[str, Any
 				continue
 			signals = waste_signals(item, detail, peers, settings)
 			entry = _digest_item(item, detail, redacted, raw, settings, now=now)
+			# Window items are not blocked entries: validate_actions accepts only
+			# digest["blocked"], so they never carry the actionable marker (#10515).
+			entry["actionable"] = False
 			entry["signals"] = signals
 			cov["items"] += 1
 			if signals:
