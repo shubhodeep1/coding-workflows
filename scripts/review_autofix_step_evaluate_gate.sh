@@ -695,8 +695,12 @@ esac
 # skip job must be able to re-run the pass, or the head keeps the review.
 gate_security_pass_clean_route_block()
 {
-  if printf '%s' "${PR_TITLE:-}" | grep -Fq "[force-review]" || [[ ",${pr_labels:-}," == *,force-review,* ]]; then
+  # pr_title_cached, not raw PR_TITLE: the clean security pass dispatches
+  # with only pr_number, so PR_TITLE is empty on this path (line 465 alike).
+  if printf '%s' "${pr_title_cached:-}" | grep -Fq "[force-review]" || [[ ",${pr_labels:-}," == *,force-review,* ]]; then
     echo "force_review"
+  # claude_branch_review and conflict mirror gate_final_ci_now_green_merge_route;
+  # defensive only, the clean same-head check needs a PR number and mergeable=true.
   elif [ "${CLAUDE_BRANCH_REVIEW:-false}" = "true" ]; then
     echo "claude_branch_review"
   elif [ "${pr_mergeable:-}" = "false" ] || [ "${pr_mergeable_state:-}" = "dirty" ]; then

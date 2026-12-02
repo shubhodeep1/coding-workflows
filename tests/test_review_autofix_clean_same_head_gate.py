@@ -612,7 +612,8 @@ def test_gate_security_pass_clean_keeps_the_other_invalidators(tmp_path: Path) -
 
 @pytest.mark.parametrize(("fixture_kwargs", "env", "block"), [
 	({"pr": {"labels": [{"name": "force-review"}]}}, {}, "force_review"),
-	({}, {"PR_TITLE": "Test [force-review]"}, "force_review"),
+	# The clean pass dispatches with only pr_number: PR_TITLE is empty and the title comes from the PR read.
+	({"pr": {"title": "Test [force-review]"}}, {"PR_TITLE": ""}, "force_review"),
 	({"pr": {"mergeable_state": "dirty"}}, {}, "conflict"),
 	({"pr": {"head": {"ref": "ai-sync/stable", "sha": HEAD, "repo": {"full_name": "o/r"}}}}, {}, "workflow_sync_head"),
 	({}, {"SINGLE_ISSUE_SECURITY_PASS_ENABLED": "false"}, "security_pass_not_eligible"),
