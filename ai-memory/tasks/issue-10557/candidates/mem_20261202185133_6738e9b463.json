@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: Fix step 1 (log the pull error and stop the `outcome=built` line appearing before the build finishes) edits `scripts/sandbox_image.sh`, which the heal scope marker does not allow. What should the scope be?\nChoices:\nA: Widen the scope to add `scripts/sandbox_image.sh`. Ship all three fix steps: log the pull error as `detail=`, fix when the build-outcome line prints, add the clarify pre-seed in `ci.yml`, and add regression tests in `tests/test_sandbox_python_coverage.py` and `tests/test_sandbox_image.py`. (RECOMMENDED)\nB: Stay inside the current scope. Only add the clarify pre-seed inside the existing 300s image phase in `ci.yml`, plus the regression test in `tests/test_sandbox_python_coverage.py`. Leave `scripts/sandbox_image.sh` unchanged, so pull failures still give no error text.\nC: Change no code. Treat the failure as a one-off GHCR or Docker Hub problem: re-run CI on `main`, or dispatch `publish-sandbox-images.yml` with `force=true` if the clarify tag is missing from GHCR.",
+  "fingerprint": "a6dce83971d927046695feae9f1384030be2cf1e35e8bed5c9a6269fa97ff07d",
+  "lineage": {
+    "issue_number": 10557,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "46942627243",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46942627243",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261202185133_6738e9b463",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10557,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "46942627243"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #10557 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-02T18:51:33Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
