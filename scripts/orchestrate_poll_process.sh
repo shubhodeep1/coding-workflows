@@ -17032,9 +17032,20 @@ _final_pr_red_check_handle()
 			fi
 			return 0
 		fi
+		# class_source: `conclusion` when the class came from the blocking
+		# conclusions alone (no `failure` entry), `verdict` when a `failure` run
+		# was read with classify-run. Only a conclusion-only infra head is
+		# reclassified `test` when its re-run fails (see below).
+		local final_red_class_source=""
 		if [ -z "${final_red_class}" ]; then
 			final_red_class="$(_final_pr_red_check_classify "${final_red_entries}")"
 			case "${final_red_class}" in infra|test) ;; *) final_red_class="test" ;; esac
+			final_red_class_source="conclusion"
+			if printf '%s' "${final_red_entries}" | grep -q ':failure$'; then
+				final_red_class_source="verdict"
+			fi
+		else
+			final_red_class_source="$(jq -r '.class_source // ""' <<< "${final_red_record}" 2>/dev/null || true)"
 		fi
 		local final_red_run_ids_json final_red_first_failed
 		final_red_run_ids_json="$(printf '%s\n' "${final_red_run_ids[@]}" | jq -R 'tonumber? // empty' | jq -sc '.' 2>/dev/null || echo '[]')"
@@ -17048,7 +17059,8 @@ _final_pr_red_check_handle()
 			done
 			_final_pr_red_check_write --arg head "${final_red_head}" --arg cls "${final_red_class}" \
 				--argjson runs "${final_red_run_ids_json}" --arg ff "${final_red_first_failed}" --arg now "${final_red_now_iso}" \
-				'.final_pr_red_check = {head_sha: $head, class: $cls, step: "rerun_requested", run_ids: $runs,
+				--arg csrc "${final_red_class_source}" \
+				'.final_pr_red_check = {head_sha: $head, class: $cls, class_source: $csrc, step: "rerun_requested", run_ids: $runs,
 					first_failed: ($ff | gsub("[^A-Za-z0-9._()/:\n -]"; "") | .[0:500]), rerun_at: $now, reason: "first_failure"}'
 			echo "${final_red_log_prefix} class=${final_red_class} action=rerun reason=first_failure"
 			return 0
@@ -17057,14 +17069,19 @@ _final_pr_red_check_handle()
 			# Already re-run (sweep or a person): evaluate as rerun_requested.
 			_final_pr_red_check_write --arg head "${final_red_head}" --arg cls "${final_red_class}" \
 				--argjson runs "${final_red_run_ids_json}" --arg ff "${final_red_first_failed}" --arg now "${final_red_now_iso}" \
-				'.final_pr_red_check = {head_sha: $head, class: $cls, step: "rerun_requested", run_ids: $runs,
+				--arg csrc "${final_red_class_source}" \
+				'.final_pr_red_check = {head_sha: $head, class: $cls, class_source: $csrc, step: "rerun_requested", run_ids: $runs,
 					first_failed: ($ff | gsub("[^A-Za-z0-9._()/:\n -]"; "") | .[0:500]), rerun_at: $now, reason: "already_rerun"}'
 			final_red_step="rerun_requested"
 		fi
-		# The re-run's own result decides the class: classify-run reads attempt 1
-		# only, so a head stored as infra whose re-run now fails with `failure`
-		# goes to the repair, not the infra alert (fails toward repair).
-		if [ "${final_red_class}" = "infra" ] && [ "${final_red_all_rerun}" = "true" ] \
+		# The re-run's own result decides the class: a head stored as infra from
+		# its conclusions alone (cancelled/timed_out/startup_failure) whose re-run
+		# now fails with `failure` goes to the repair, not the infra alert. An
+		# infra class from a classify-run verdict already had `failure` entries
+		# (the `lint` aggregate fails with any job), so it stays infra and a
+		# failed re-run reaches `infra_rerun_failed`.
+		if [ "${final_red_class}" = "infra" ] && [ "${final_red_class_source}" = "conclusion" ] \
+			&& [ "${final_red_all_rerun}" = "true" ] \
 			&& printf '%s' "${final_red_entries}" | grep -q ':failure$'; then
 			final_red_class="test"
 			_final_pr_red_check_write '.final_pr_red_check.class = "test"'

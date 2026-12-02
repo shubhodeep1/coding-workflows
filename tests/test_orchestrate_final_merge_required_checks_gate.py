@@ -1287,6 +1287,7 @@ def test_red_check_infra_head_whose_rerun_fails_a_test_gets_the_repair(tmp_path)
 	# result wins, so the repair runs instead of the infra alert.
 	_, _, after = _red_poll(tmp_path, _red_state(check_runs=[_red_check_run(conclusion="cancelled")]))
 	assert after["final_pr_red_check"]["class"] == "infra"
+	assert after["final_pr_red_check"]["class_source"] == "conclusion"
 	red_again = _red_state(run={"status": "completed", "conclusion": "failure", "run_attempt": 2, "head_sha": RED_HEAD})
 	result, calls, after2 = _red_poll(tmp_path, red_again, project_state=after)
 	assert result.returncode == 0, result.stderr
@@ -1295,6 +1296,22 @@ def test_red_check_infra_head_whose_rerun_fails_a_test_gets_the_repair(tmp_path)
 	assert after2["final_pr_red_check"]["class"] == "test"
 	assert after2["final_pr_red_check"]["step"] == "repair_dispatched"
 	assert "BUDGET=0" in result.stdout
+
+
+def test_red_check_verdict_infra_head_whose_rerun_fails_again_alerts_infra(tmp_path):
+	# Attempt 1 concluded `failure` and classify-run called it infra (e.g. a
+	# runner shutdown; the `lint` aggregate fails with it). A re-run that fails
+	# the same way keeps the infra class: the infra alert, no repair dispatch.
+	project = {"final_pr_red_check": {"head_sha": RED_HEAD, "class": "infra", "class_source": "verdict",
+		"step": "rerun_requested", "run_ids": [int(RED_RUN)], "rerun_at": "2026-12-01T10:00:00Z", "reason": "first_failure"}}
+	red_again = _red_state(run={"status": "completed", "conclusion": "failure", "run_attempt": 2, "head_sha": RED_HEAD})
+	result, calls, after = _red_poll(tmp_path, red_again, project_state=project)
+	assert result.returncode == 0, result.stderr
+	assert _decision_lines(result) == [f"ORCH_FINAL_PR_RED_CHECK tracking=192 pr={RED_PR} head={RED_HEAD} check=CI class=infra action=alert reason=infra_rerun_failed"]
+	assert _dispatches(calls) == []
+	assert after["final_pr_red_check"]["class"] == "infra"
+	assert after["final_pr_red_check"]["step"] == "alerted"
+	assert "BUDGET=1" in result.stdout
 
 
 def test_red_check_transient_repair_failure_retries_then_alerts(tmp_path):
