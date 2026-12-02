@@ -2132,7 +2132,6 @@ _gh_final_stderr_excerpt()
 # ---------------------------------------------------------------
 _is_gh_permanent_failure()
 {
-	printf '%s' "$1" | grep -qiE "['\"][^'\"]+['\"] not found|gh: Not Found|HTTP 404|404 Not Found|status code 404|HTTP 400|HTTP 401|HTTP 422|Bad credentials|Requires authentication|Resource not accessible by (integration|personal access token)|Commenting is disabled on issues with more than [0-9]+ comments|Field must have selections|is declared by anonymous query but not used|Parse error on \".*\" \(|Field '[A-Za-z_]+' doesn't exist on type"
 	printf '%s' "$1" | grep -qiE "['\"][^'\"]+['\"] not found|gh: Not Found|HTTP 404|404 Not Found|status code 404|HTTP 400|HTTP 401|HTTP 422|Bad credentials|Requires authentication|Resource not accessible by (integration|personal access token)|Commenting is disabled on issues with more than [0-9]+ comments|Field must have selections|is declared by anonymous query but not used|Parse error on \".*\" \(|Field '[A-Za-z_][A-Za-z0-9_]*' doesn't exist on type"
 }
 

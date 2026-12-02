@@ -792,10 +792,9 @@ def normalize_workflow_family(workflow_name: str | None, workflow_path: str | No
     # workflow-optimization-2026-11-28-2 R3: consumer tier1-* workflows are not CI; classify by stem before the "ci" substring fallback.
     # The ai-/internal- prefix is stripped first so prefixed tier1 files match too.
     if workflow_path:
-        tier1_stem = Path(workflow_path).stem.lower()
         tier1_stem = re.sub(r"^(ai-|internal-)", "", Path(workflow_path).stem.lower())
         if tier1_stem.startswith("tier1-"):
-            return re.sub(r"^(ai-|internal-)", "", tier1_stem).replace("-", "_")
+            return tier1_stem.replace("-", "_")
 
     if "ci" in normalized:
         return "ci"
