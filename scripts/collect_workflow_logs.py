@@ -2946,15 +2946,25 @@ def main(argv: list[str] | None = None) -> int:
                 cancelled_jobs_seen_lookup,
                 cancelled_failure_point_version,
             )
-            # One-time cost: at most one jobs call (the same list_jobs_for_run
-            # endpoint below, no new kind of gh call) per cached failure row
-            # with step_name None, bounded by rows_snapshot. Once the version
-            # marker is stored, only new rows are attributed.
+            # Cost: one jobs call (the same list_jobs_for_run endpoint below,
+            # no new kind of gh call) per cached failure row with step_name
+            # None, bounded by rows_snapshot. Cached rows are backfilled rather
+            # than attributing new rows only because those stale rows are the
+            # unattributed failures this change targets, and the extra calls
+            # are a bounded one-pass cost. Once the version marker is stored,
+            # only new rows are attributed. If a refetch fails, the marker is
+            # held back and the rows still lacking terminal_step are retried
+            # on later runs until they succeed or leave the lookback window.
             needs_terminal_step_backfill = _cached_row_needs_terminal_step_backfill(
                 run,
                 reused_row,
                 terminal_step_failure_point_version,
             )
+            if needs_terminal_step_backfill and terminal_step_backfill_fetch_failed:
+                # Per-repo breaker: after one failed backfill refetch in this
+                # run, reuse the remaining stale rows as cached (no more jobs
+                # calls). The held-back marker retries them on a later run.
+                needs_terminal_step_backfill = False
             if (
                 run_id > 0
                 and run_id in jobs_seen_lookup
@@ -3098,12 +3108,11 @@ def main(argv: list[str] | None = None) -> int:
             "rows_snapshot": collected_rows_for_repo,
         }
         if terminal_step_backfill_fetch_failed:
-            # Keep the previous marker (the schema requires >= 1, so omit it
-            # when none was stored) so the next run retries the failed rows.
-            if terminal_step_failure_point_version >= 1:
-                repo_cache_updated["terminal_step_failure_point_version"] = terminal_step_failure_point_version
-            else:
-                repo_cache_updated.pop("terminal_step_failure_point_version", None)
+            # Hold the marker back so the next run retries the failed rows. The
+            # flag is only set when the backfill gate fired, which requires the
+            # stored version to be below the constant (no valid marker stored),
+            # and the schema requires >= 1, so the key is omitted.
+            repo_cache_updated.pop("terminal_step_failure_point_version", None)
         cached_repositories[repo] = repo_cache_updated
 
     cache_payload["repositories"] = cached_repositories

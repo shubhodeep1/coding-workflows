@@ -4674,6 +4674,42 @@ def test_main_terminal_step_backfill_keeps_cached_log_fields():
 	assert report["runs"][0]["log_download_status"] == "excluded_untrusted_origin"
 
 
+def test_main_terminal_step_backfill_breaker_stops_after_first_failed_refetch():
+	runs = [_terminal_step_test_run(706), _terminal_step_test_run(707)]
+	rows = []
+	for run in runs:
+		row = collector.compute_run_metrics("owner/repo", run, jobs=[])
+		row["failure_point"] = {"job_name": "review / codex-agent", "step_name": None}
+		row["symptom_step"] = None
+		rows.append(row)
+
+	calls, report, persisted_repo = _run_main_with_cached_terminal_step_row(
+		rows[0],
+		runs[0],
+		{"jobs_seen_set": [706, 707], "runs_snapshot": runs, "rows_snapshot": rows},
+		RuntimeError("jobs api down"),
+	)
+	# Only the first stale row is refetched; the second is reused as cached.
+	assert calls == {"jobs": 1}
+	assert len(report["runs"]) == 2
+	for run_row in report["runs"]:
+		assert run_row["failure_point"] == {"job_name": "review / codex-agent", "step_name": None}
+	assert "terminal_step_failure_point_version" not in persisted_repo
+	for cached_row in persisted_repo["rows_snapshot"]:
+		assert "terminal_step" not in cached_row["failure_point"]
+
+	# With a healthy jobs endpoint every stale row is backfilled in one run.
+	calls, report, persisted_repo = _run_main_with_cached_terminal_step_row(
+		rows[0],
+		runs[0],
+		{"jobs_seen_set": [706, 707], "runs_snapshot": runs, "rows_snapshot": rows},
+		_TERMINAL_STEP_TEST_JOBS,
+	)
+	assert calls == {"jobs": 2}
+	assert all(r["failure_point"].get("terminal_step") == "Run codex" for r in report["runs"])
+	assert persisted_repo["terminal_step_failure_point_version"] == 1
+
+
 def test_main_reuses_failure_row_at_current_terminal_step_version():
 	cached_run = _terminal_step_test_run(704)
 	cached_row = collector.compute_run_metrics("owner/repo", cached_run, jobs=[])
