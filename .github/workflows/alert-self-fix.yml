@@ -88,7 +88,7 @@ env:
 jobs:
   self-fix:
     if: github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 120
     permissions:
       contents: write
@@ -257,7 +257,7 @@ jobs:
 
   break-glass:
     if: github.event_name == 'schedule' && vars.ALERT_TRIAGE_BREAK_GLASS_ENABLED == 'true'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 150
     permissions:
       contents: write

@@ -129,7 +129,7 @@ jobs:
           fi
 
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           # ALLOWLIST(checkout-integration-ref-audit): orchestrate bootstrap
           # has no tracking-issue integration metadata before checkout.
@@ -258,7 +258,7 @@ jobs:
       - name: Checkout workflow support source for run-start
         id: checkout_support_source_run_start
         continue-on-error: true
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: shubhodeep1/coding-workflows
           ref: ${{ env.SCRIPT_REF }}
@@ -269,7 +269,7 @@ jobs:
       - name: Checkout workflow support source fallback for run-start
         if: ${{ steps.checkout_support_source_run_start.outcome == 'failure' && env.SCRIPT_REF == 'stable' }}
         continue-on-error: true
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: shubhodeep1/coding-workflows
           ref: main
@@ -280,7 +280,7 @@ jobs:
       - name: Checkout workflow support source main snapshot for run-start
         if: ${{ env.SCRIPT_REF == 'stable' }}
         continue-on-error: true
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: shubhodeep1/coding-workflows
           ref: main
@@ -436,7 +436,7 @@ jobs:
       - name: Checkout workflow support source
         id: checkout_support_source
         continue-on-error: true
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: shubhodeep1/coding-workflows
           ref: ${{ env.SCRIPT_REF }}
@@ -446,7 +446,7 @@ jobs:
 
       - name: Checkout workflow support source fallback
         if: ${{ steps.checkout_support_source.outcome == 'failure' && env.SCRIPT_REF == 'stable' }}
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: shubhodeep1/coding-workflows
           ref: main
@@ -471,7 +471,7 @@ jobs:
       - name: Checkout workflow support source main snapshot
         if: ${{ env.SCRIPT_REF == 'stable' }}
         continue-on-error: true
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: shubhodeep1/coding-workflows
           ref: main
@@ -513,6 +513,21 @@ jobs:
             fi
             if [ ! -f "${src}" ]; then
               echo "::notice::Optional render_prompt.py backend unavailable on ${SCRIPT_REF}; render_prompt.sh shim (if present) resolves it elsewhere or the bundled bash renderer is used."
+              continue
+            fi
+            install -m 0755 "${src}" "scripts/${f}"
+            _fetched_scripts+=("${f}")
+          done
+
+          # Referenced-plan helper (issue #10461): optional, so a support ref
+          # without it never fails decomposition; "Fetch referenced plan" skips.
+          for f in orchestrate_plan_reference.py; do
+            src=".codex-workflow-src/scripts/${f}"
+            if [ ! -f "${src}" ] && [ -f ".codex-workflow-src-main/scripts/${f}" ]; then
+              src=".codex-workflow-src-main/scripts/${f}"
+            fi
+            if [ ! -f "${src}" ]; then
+              echo "::notice::Optional plan-reference helper ${f} unavailable on ${SCRIPT_REF}; the decomposer prompt carries no referenced plan."
               continue
             fi
             install -m 0755 "${src}" "scripts/${f}"
@@ -849,6 +864,21 @@ jobs:
           fi
           exit 0
 
+      - name: Fetch referenced plan
+        # Referenced plan (issue #10461): the decomposer has no shell, so the
+        # plan a reference-only description names (- Path:/- Branch:/- PR:) is
+        # read here with the job token, from this repository only. Fail open:
+        # no file means "Build Codex prompt" is unchanged. Logs ORCHESTRATE_PLAN_REFERENCE,
+        # including a step-level line when the helper is killed (timeout) or not staged.
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ORCHESTRATE_PLAN_REFERENCE_FETCH_ENABLED: ${{ vars.ORCHESTRATE_PLAN_REFERENCE_FETCH_ENABLED || 'true' }}
+          PYTHONDONTWRITEBYTECODE: "1"
+          PROJECT_DESCRIPTION: ${{ inputs.project_description }}
+        run: |
+          if [ -f scripts/orchestrate_plan_reference.py ]; then printf '%s\n' "${PROJECT_DESCRIPTION}" > "${RUNTIME_DIR}/referenced_plan_description.txt" && timeout 240 python3 -B scripts/orchestrate_plan_reference.py --description-file "${RUNTIME_DIR}/referenced_plan_description.txt" --repo "${GITHUB_REPOSITORY}" --checkout . --out "${RUNTIME_DIR}/referenced_plan.txt" || echo "ORCHESTRATE_PLAN_REFERENCE outcome=read_failed reason=step_exit rc=$?"; else echo "ORCHESTRATE_PLAN_REFERENCE outcome=skipped reason=helper_unavailable"; fi
+
       - name: Build Codex prompt
         env:
           TOOL_CALL_BUDGET: ${{ vars.TOOL_CALL_BUDGET_ORCHESTRATE || '40' }}
@@ -880,6 +910,8 @@ jobs:
             echo "=== PROJECT DESCRIPTION ==="
             echo
             printf '%s\n' "${PROJECT_DESCRIPTION}"
+            # Referenced plan (issue #10461): written by "Fetch referenced plan".
+            if [ -s "${RUNTIME_DIR}/referenced_plan.txt" ]; then echo; echo "=== REFERENCED PLAN ==="; echo; cat "${RUNTIME_DIR}/referenced_plan.txt"; fi
             # Orchestrator context (issue #8427, P7): written by "Build persistence
             # context (P7)"; nothing is appended with the switch off.
             if [ "${PERSIST_ORCH_CONTEXT_ENABLED:-false}" = "true" ]; then
