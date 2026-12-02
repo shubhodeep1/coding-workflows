@@ -62,8 +62,8 @@ def _section(start_marker: str, end_marker: str) -> str:
 def test_dispatched_review_checkout_uses_gate_head_sha():
     """Dispatches must materialize the gate-verified PR head for file readers."""
     wf = _workflow()
-    assert "uses: actions/checkout@v5" in wf, (
-        "Expected review_autofix workflow to use actions/checkout@v5"
+    assert "uses: actions/checkout@v7" in wf, (
+        "Expected review_autofix workflow to use actions/checkout@v7"
     )
     assert "ref: ${{ needs.gate.outputs.review_checkout_sha || github.sha }}" in wf, (
         "Expected every PR checkout to use the authenticated gate head"

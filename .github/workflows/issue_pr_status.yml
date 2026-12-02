@@ -36,7 +36,7 @@ jobs:
       linked_issue: ${{ steps.linked_issue.outputs.number }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           token: ${{ secrets.GH_PAT }}
 
@@ -1347,7 +1347,7 @@ jobs:
           echo "support_sha=${support_sha}" >> "$GITHUB_OUTPUT"
 
       - name: Checkout trusted activation support
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: shubhodeep1/coding-workflows
           ref: ${{ steps.resolve_support.outputs.support_sha }}
@@ -1369,7 +1369,7 @@ jobs:
           fi
 
       - name: Checkout merged code
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.merge_commit_sha }}
           token: ${{ secrets.GH_PAT }}

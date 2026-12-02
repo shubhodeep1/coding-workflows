@@ -2063,3 +2063,61 @@ def test_runs_unread_is_logged_only_for_a_full_suite_dispatch(fake_gh) -> None:
 	result, calls = _ensure(fake_gh, no_run, env={**unread, "RELEASE_GATE_FINAL_CI_HOLD_MAX_MINUTES": "0"})
 	assert "RELEASE_GATE_FINAL_CI_HOLD" not in result.stdout, result.stdout
 	assert len(_dispatches(calls)) == 1
+
+
+# ---------------------------------------------------------------------------
+# ci/final already success (issue #10489, activation-log fast path)
+
+
+def test_sweep_skips_a_head_whose_ci_final_is_already_success(fake_gh, tmp_path: Path) -> None:
+	snapshot = [
+		{"number": 1, "head_ref": "docs/activation", "head_sha": SHA, "head_gate_state": "success", "ci_final_state": "success"},
+		{"number": 2, "head_ref": "ai/issue-2", "head_sha": OTHER_SHA, "head_gate_state": "success", "ci_final_state": "absent"},
+	]
+	fixtures = {
+		f"repos/{REPO}/actions/workflows/ci.yml/runs?per_page=100": {"body": {"workflow_runs": []}},
+		"/actions/workflows/ci.yml/runs?head_sha=": {"body": {"workflow_runs": []}},
+	}
+	result, calls = _sweep(fake_gh, tmp_path, snapshot, fixtures, {"FINAL_CI_SWEEP_MAX_PER_TICK": "1"})
+	assert f"REVIEW_FINAL_CI pr=1 head={SHA} outcome=exists reason=status_success" in result.stdout, result.stdout + result.stderr
+	# The skipped head spent no slot: the cap of one still reached PR 2.
+	assert "candidates=2 checked=1 gate_not_success=0 ensured=1 cap=1" in result.stdout, result.stdout
+	dispatches = _dispatches(calls)
+	assert len(dispatches) == 1 and "pr_number=2" in dispatches[0]
+	assert not any(f"head_sha={SHA}" in " ".join(call) for call in calls)
+
+
+def test_sweep_ci_final_success_still_counts_a_non_success_head_gate(fake_gh, tmp_path: Path) -> None:
+	# The skip keeps the summary's gate_not_success field accurate.
+	snapshot = [{"number": 1, "head_ref": "docs/activation", "head_sha": SHA, "head_gate_state": "pending", "ci_final_state": "success"}]
+	fixtures = {f"repos/{REPO}/actions/workflows/ci.yml/runs?per_page=100": {"body": {"workflow_runs": []}}}
+	result, calls = _sweep(fake_gh, tmp_path, snapshot, fixtures)
+	assert f"REVIEW_FINAL_CI pr=1 head={SHA} outcome=exists reason=status_success" in result.stdout, result.stdout + result.stderr
+	assert "candidates=1 checked=0 gate_not_success=1 ensured=0" in result.stdout, result.stdout
+	assert _dispatches(calls) == []
+
+
+def test_sweep_fallback_reads_ci_final_from_the_same_status_call(fake_gh, tmp_path: Path) -> None:
+	snapshot = [{"number": 1, "head_ref": "docs/activation", "head_sha": SHA}]
+	fixtures = {
+		f"repos/{REPO}/actions/workflows/ci.yml/runs?per_page=100": {"body": {"workflow_runs": []}},
+		f"repos/{REPO}/commits/{SHA}/status": {"body": {"statuses": [
+			{"context": "ai-review/head-gate", "state": "success"}, {"context": "ci/final", "state": "success"}]}},
+	}
+	result, calls = _sweep(fake_gh, tmp_path, snapshot, fixtures)
+	assert f"REVIEW_FINAL_CI pr=1 head={SHA} outcome=exists reason=status_success" in result.stdout, result.stdout + result.stderr
+	assert _dispatches(calls) == []
+	assert len([call for call in calls if any(arg.endswith(f"commits/{SHA}/status") for arg in call)]) == 1
+
+
+def test_annotate_adds_the_ci_final_state(fake_gh) -> None:
+	snapshot = [{"number": 1, "head_sha": SHA}, {"number": 2, "head_sha": OTHER_SHA}]
+	page = _gate_page((1, SHA, SHA, "SUCCESS"), (2, OTHER_SHA, OTHER_SHA, "PENDING"))
+	page["data"]["repository"]["pullRequests"]["nodes"][0]["commits"]["nodes"][0]["commit"]["status"]["ciFinal"] = {"state": "SUCCESS"}
+	script = HELPER_PRELUDE + f"printf '%s' {json.dumps(json.dumps(snapshot))} | review_sweep_annotate_head_gate {REPO}"
+	result, calls = fake_gh(script, {"graphql": {"body": page}})
+	rows = {row["number"]: row for row in json.loads(result.stdout)}
+	assert rows[1]["ci_final_state"] == "success"
+	assert rows[2]["ci_final_state"] == "absent"
+	assert len(calls) == 1
+	assert 'ciFinal: context(name: "ci/final") { state }' in " ".join(calls[0])

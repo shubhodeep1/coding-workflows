@@ -41,7 +41,7 @@ env:
 
 jobs:
   store:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
       - name: Checkout repository

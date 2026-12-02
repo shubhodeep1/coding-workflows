@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Audit actions/checkout@v5 workflows for integration-ref safety contracts."""
+"""Audit actions/checkout workflows (any version) for integration-ref safety contracts."""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ REQUIRED_RESOLVER_WORKFLOWS = {
 	"validate.yml",
 }
 
-# Explicit allow-list exceptions for checkout@v5 workflows that are not
+# Explicit allow-list exceptions for actions/checkout workflows that are not
 # orchestrator-managed issue execution paths.
 ALLOWLIST_EXCEPTIONS = {
 	"alert-inbox-intake.yml": "Alert inbox intake is repository_dispatch record storage on the default branch, not an orchestrator issue-phase checkout path.",
@@ -64,6 +64,7 @@ ALLOWLIST_EXCEPTIONS = {
 	"workflow_failure_heal.yml": "Escalation reporter checks out the repo only to read consumer wrapper release pins and dispatches upstream; it executes no orchestrator issue phase.",
 	"workflow-failure-heal-intake.yml": "Heal intake is repository_dispatch / workflow_run issue-filing automation on the default branch, not an orchestrator issue-phase checkout path.",
 	"internal-cancel-on-pr-close.yml": "Heal PR reconcile checks out main on pull_request close to merge or close heal PRs of the closed PR; it executes no orchestrator issue phase.",
+	"opencode-live-smoke.yml": "Dispatch-only OpenCode live model smoke checks out the dispatched ref to exercise its own install action; it executes no orchestrator issue phase.",
 	"claude-engine-smoke.yml": "Dispatch-only Claude engine self-test checks out the dispatched ref to exercise its own scripts; it executes no orchestrator issue phase.",
 	"publish-sandbox-images.yml": "Push-to-main/stable and weekly maintenance builds and pushes the sandbox images from a fixed branch ref; it reads no tracking-issue metadata.",
 	"propagate-consumer-secrets.yml": "Push-to-main / dispatch maintenance copies the library's Actions secrets into registered consumers; it reads the consumer registry on main and no tracking-issue metadata.",
@@ -77,7 +78,8 @@ def _workflow_text(filename: str) -> str:
 def _checkout_workflow_files() -> set[str]:
 	files: set[str] = set()
 	for path in WORKFLOWS_DIR.glob("*.yml"):
-		if "uses: actions/checkout@v5" in path.read_text(encoding="utf-8"):
+		# Version-agnostic, so the next checkout major bump cannot blind the guard.
+		if "uses: actions/checkout@" in path.read_text(encoding="utf-8"):
 			files.add(path.name)
 	return files
 
@@ -87,8 +89,8 @@ def test_checkout_workflows_are_all_classified() -> None:
 	classified = REQUIRED_RESOLVER_WORKFLOWS | set(ALLOWLIST_EXCEPTIONS.keys())
 	missing = sorted(checkout_files - classified)
 	extra = sorted(classified - checkout_files)
-	assert not missing, f"Unclassified checkout@v5 workflows: {missing}"
-	assert not extra, f"Classified workflows without checkout@v5: {extra}"
+	assert not missing, f"Unclassified actions/checkout workflows: {missing}"
+	assert not extra, f"Classified workflows without actions/checkout: {extra}"
 
 
 def test_allowlist_entries_have_rationale() -> None:
