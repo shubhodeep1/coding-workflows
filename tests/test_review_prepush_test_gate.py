@@ -137,11 +137,13 @@ def _setup(tmp_path: Path, queue: list[dict], with_module: bool = True, with_mar
 		"GITHUB_WORKSPACE": str(repo),
 		"WORKSPACE_PATH": str(repo),
 		"EDITOR_SUMMARY_FILE": str(editor_summary),
+		# Issue #10510: a breaker line another test left in /tmp turned the
+		# optional gh calls into skips; each test gets its own breaker file.
 		# Per-test rate-limit breaker: the default /tmp file is shared by every
 		# test on the runner, and a core entry another test left there made
 		# gh_api_retry skip the `gh api user` lookup (final CI run 46787103059,
 		# tests-system-python (18): acceptance state none, not valid).
-		"GH_RATE_LIMIT_BREAKER_FILE": str(tmp_path / "gh_rate_limit_breaker"),
+		"GH_RATE_LIMIT_BREAKER_FILE": str(tmp_path / "breaker"),
 	})
 	return repo, env
 
@@ -1584,6 +1586,28 @@ def test_acceptance_fetch_reads_the_newest_trusted_plan_comment(tmp_path):
 	calls = _gh_calls(log)
 	assert len(calls) <= 2 and sum("comments" in c for c in calls) == 1
 	assert _docker_runs(tmp_path) == 0
+
+
+def test_acceptance_fetch_ignores_an_inherited_rate_limit_breaker(tmp_path, monkeypatch):
+	# Issue #10510: an active breaker line inherited from the environment must
+	# not skip the fetch's optional gh calls.
+	# The isolation comes from the GH_RATE_LIMIT_BREAKER_FILE pins in _setup and
+	# _with_fake_gh (the later one wins), which replace the inherited value; the
+	# test fails only when both pins are gone.
+	inherited = tmp_path / "inherited_breaker"
+	inherited.write_text("core 9999999999\n", encoding="utf-8")
+	monkeypatch.setenv("GH_RATE_LIMIT_BREAKER_FILE", str(inherited))
+	repo, env = _setup(tmp_path, [PASS])
+	comments = [{"user": {"login": "pipeline-bot"}, "created_at": "2026-10-02T00:00:00Z", "body": _marker_body()}]
+	log = _with_fake_gh(tmp_path, env, comments)
+	env["PERSIST_REPAIR_LOOP_ENABLED"] = "true"
+	proc = _run_step(tmp_path, repo, dict(env, PREPUSH_TEST_GATE_STEP_MODE="acceptance_fetch"))
+	assert "STEP_RETURNED" in proc.stdout, proc.stderr
+	data = json.loads((tmp_path / "runtime" / "prepush_gate" / "acceptance.json").read_text(encoding="utf-8"))
+	assert data["state"] == "valid" and data["tests"][0]["path"] == "tests/test_a.py", proc.stderr
+	assert "kind=breaker" not in proc.stderr
+	assert sum("comments" in c for c in _gh_calls(log)) == 1
+	assert inherited.read_text(encoding="utf-8") == "core 9999999999\n"
 
 
 DEFAULT_BREAKER_FILE = "/tmp/.gh_rate_limit_circuit_breaker"
