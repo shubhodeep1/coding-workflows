@@ -1289,6 +1289,7 @@ def test_report_attaches_report_identity_when_oidc_available(tmp_path: Path) -> 
 		)
 	finally:
 		server.shutdown()
+		server.server_close()
 	assert result.returncode == 0, result.stderr
 	bodies = _report_bodies(log)
 	assert len(bodies) == 2
@@ -1326,6 +1327,7 @@ def test_report_requests_no_identity_off_the_dispatch_path(tmp_path: Path, extra
 		)
 	finally:
 		server.shutdown()
+		server.server_close()
 	assert result.returncode == 0, result.stderr
 	assert "identity=" not in result.stdout
 	assert seen == []

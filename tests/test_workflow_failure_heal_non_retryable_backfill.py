@@ -356,6 +356,7 @@ def test_driver_attaches_report_identity_bound_to_own_run() -> None:
 			result = _run_driver(tmp, env)
 		finally:
 			server.shutdown()
+			server.server_close()
 		assert result.returncode == 0, result.stdout + result.stderr
 		state = json.loads(state_file.read_text())
 		assert len(state["dispatches"]) == 1, result.stdout
@@ -385,6 +386,7 @@ def test_driver_without_valid_own_run_requests_no_identity(own_run: str) -> None
 			result = _run_driver(tmp, env)
 		finally:
 			server.shutdown()
+			server.server_close()
 		assert result.returncode == 0, result.stdout + result.stderr
 		state = json.loads(state_file.read_text())
 		assert len(state["dispatches"]) == 1, result.stdout
