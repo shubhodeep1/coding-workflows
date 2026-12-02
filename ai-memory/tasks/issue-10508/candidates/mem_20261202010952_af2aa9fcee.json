@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: What should this follow-up issue deliver?\nChoices:\n- A: No code change. Treat the stale acceptance table as an edit to PR #10376's description, made by a person on that PR or left alone because merging makes it moot. Close this issue without an implementation PR. (RECOMMENDED)\n- B: Verification only. Run `tests/test_claude_template_live_parity.py::test_live_copies_match_their_templates`, lint and the tests-hooks-and-orchestrator suite against PR #10376's head. Open an implementation PR only for checks that really fail, limited to `.claude/hooks/prepush_affected_tests.py`, its template copy and `tests/test_prepush_affected_tests.py`. Note: PR CI already lets template drift wait for the post-merge sync PR (the `CLAUDE_PARITY_PR_BASE_SHA` branch at `tests/test_claude_template_live_parity.py:41-44`), so an `unmet` parity row may not be a real failure. Open PR #10252 also touches these two files and may conflict.\n- C: New automation. Change the review loop so it refreshes a PR description's acceptance table itself after later rounds. This adds a feature well beyond the one finding, so it should be its own separately scoped issue rather than this follow-up.",
+  "fingerprint": "59fa97fe95b11802641c935dea92058e1922c96d86d0486ae1f79864365ce747",
+  "lineage": {
+    "issue_number": 10508,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "46784030247",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46784030247",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261202010952_af2aa9fcee",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10508,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "46784030247"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #10508 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-02T01:09:52Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
