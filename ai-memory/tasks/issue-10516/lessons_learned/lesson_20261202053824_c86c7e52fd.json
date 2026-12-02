@@ -1,0 +1,19 @@
+{
+  "discovered_at": "2026-12-02T05:38:24Z",
+  "issue_number": 10516,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 004 as out-of-scope; anchor=.github/workflows/review_autofix.yml:1-1; cited_path=PR check-run copilot-pull-request-reviewer (third-party reviewer job, no repository file); files_touched=.github/workflows/review_autofix.yml, README.md, agents.d/10516-security-pass-clean-skip-panel.md, changelog.d/10516-security-pass-clean-skip-panel.md, scripts/review_autofix_step_evaluate_gate.sh, tests/test_review_autofix_clean_same_head_gate.py.",
+  "phase": "review_autofix",
+  "pr_number": 10521,
+  "record_id": "lesson_20261202053824_c86c7e52fd",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "PR check-run copilot-pull-request-reviewer (third-party reviewer job, no repository file)",
+    ".github/workflows/review_autofix.yml",
+    "README.md",
+    "agents.d/10516-security-pass-clean-skip-panel.md",
+    "changelog.d/10516-security-pass-clean-skip-panel.md",
+    "scripts/review_autofix_step_evaluate_gate.sh",
+    "tests/test_review_autofix_clean_same_head_gate.py"
+  ]
+}
