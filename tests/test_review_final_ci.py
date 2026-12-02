@@ -2163,6 +2163,18 @@ def test_vitals_full_listing_page_shrinks_the_window(fake_gh, tmp_path: Path) ->
 	assert "window_minutes=120 " in result.stdout and " full_ci_runs=100 " in result.stdout and " review_runs=1 " in result.stdout, result.stdout
 
 
+def test_vitals_full_review_page_inside_the_window_is_a_lower_bound(fake_gh, tmp_path: Path) -> None:
+	fixtures = _vitals_fixtures()
+	key = f"repos/{VITALS_REPO}/actions/workflows/internal-review.yml/runs"
+	fixtures[key] = {"body": {"workflow_runs": [{"created_at": "2026-12-02T05:00:00Z"}] * 100}}
+	result, _calls = _vitals(fake_gh, tmp_path, fixtures)
+	assert " review_runs=100+ merged=2 " in result.stdout and result.stdout.strip().endswith("review_runs_per_merged=50.0+"), result.stdout
+	# One run outside the window: the page reaches past it, so the count is exact.
+	fixtures[key]["body"]["workflow_runs"] = [{"created_at": "2026-12-02T05:00:00Z"}] * 99 + [{"created_at": "2026-12-01T05:00:00Z"}]
+	result, _calls = _vitals(fake_gh, tmp_path, fixtures)
+	assert " review_runs=99 merged=2 " in result.stdout and result.stdout.strip().endswith("review_runs_per_merged=49.5"), result.stdout
+
+
 def test_vitals_switch_off_and_bad_input_print_nothing(fake_gh, tmp_path: Path) -> None:
 	for value in ("false", "0", "off", "No"):
 		result, calls = _vitals(fake_gh, tmp_path, _vitals_fixtures(), {"PIPELINE_LOOP_VITALS_ENABLED": value})

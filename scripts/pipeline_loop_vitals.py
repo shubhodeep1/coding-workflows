@@ -14,8 +14,8 @@ Line (stable prefix PIPELINE_LOOP_VITALS, fixed keys in this order):
 
     PIPELINE_LOOP_VITALS window_minutes=<n> in_flight=<n> cap=<n> waiting=<n|unknown>
       oldest_wait_minutes=<n|na|unknown> full_ci_runs=<n> quick_ci_runs=<n>
-      final_ci_failed=<n> review_runs=<n|unknown> merged=<n|unknown>
-      full_ci_per_merged=<x.y|na|unknown> review_runs_per_merged=<x.y|na|unknown>
+      final_ci_failed=<n> review_runs=<n|n+|unknown> merged=<n|unknown>
+      full_ci_per_merged=<x.y|na|unknown> review_runs_per_merged=<x.y|x.y+|na|unknown>
 
   window_minutes          how far back the counts reach: PIPELINE_LOOP_VITALS_WINDOW_HOURS
                           (default 6, 1-48), or less when the newest 100 runs
@@ -31,6 +31,9 @@ Line (stable prefix PIPELINE_LOOP_VITALS, fixed keys in this order):
                           `[sync-quick]` ones; final_ci_failed those of
                           either kind that finished with conclusion failure.
   review_runs             runs of the review workflow created in the window.
+                          `100+` (and a `+` on its ratio) means the newest 100
+                          runs all fall inside the window, so the real count
+                          is at least that.
   merged                  pipeline pull requests merged in the window.
   *_per_merged            the two run counts divided by `merged` (one decimal;
                           `na` when nothing merged).
@@ -174,9 +177,14 @@ def vitals(repo: str, listing: object, snapshot: object, now: int, hours: int, c
 			oldest_wait = str(max(0, (now - min(stamps)) // 60))
 
 	review_runs: int | None = None
+	review_more = ""
 	reviews = gh_json(f"repos/{repo}/actions/workflows/{review_workflow}/runs", ["per_page=100"])
 	if isinstance(reviews, dict) and isinstance(reviews.get("workflow_runs"), list):
-		review_runs = sum(1 for run in reviews["workflow_runs"] if isinstance(run, dict) and in_window(run.get("created_at")))
+		page = [run for run in reviews["workflow_runs"] if isinstance(run, dict)]
+		review_runs = sum(1 for run in page if in_window(run.get("created_at")))
+		# A full page that lies wholly inside the window is a lower bound.
+		if len(page) >= 100 and review_runs == len(page):
+			review_more = "+"
 
 	merged: int | None = None
 	closed = gh_json(f"repos/{repo}/pulls", ["state=closed", "sort=updated", "direction=desc", "per_page=100"])
@@ -188,10 +196,10 @@ def vitals(repo: str, listing: object, snapshot: object, now: int, hours: int, c
 	return (f"{PREFIX} window_minutes={window // 60} in_flight={in_flight} cap={cap}"
 		f" waiting={'unknown' if waiting is None else waiting} oldest_wait_minutes={oldest_wait}"
 		f" full_ci_runs={full_ci} quick_ci_runs={quick_ci} final_ci_failed={failed}"
-		f" review_runs={'unknown' if review_runs is None else review_runs}"
+		f" review_runs={'unknown' if review_runs is None else str(review_runs) + review_more}"
 		f" merged={'unknown' if merged is None else merged}"
 		f" full_ci_per_merged={ratio(full_ci, merged)}"
-		f" review_runs_per_merged={'unknown' if review_runs is None else ratio(review_runs, merged)}")
+		f" review_runs_per_merged={'unknown' if review_runs is None else ratio(review_runs, merged) + (review_more if merged else '')}")
 
 
 def main(argv: list[str]) -> int:
