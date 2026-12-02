@@ -13,6 +13,7 @@ tells the implementer to assert the shape instead.
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -23,6 +24,11 @@ IMPLEMENT_PROMPTS = (
 # The prompt implement.yml actually sends is its inline
 # `mode-implement-inline.txt` heredoc, not prompts/mode-implement.txt.
 IMPLEMENT_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "implement.yml"
+
+# The editor step's run: body lives in scripts/implement_step_run_codex_implementation.sh
+# (#10409); read implement.yml with that body inlined again.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from review_autofix_step_scripts import expanded_implement_text  # noqa: E402
 PINNED_SHA_RULE_PARTS = (
 	"Pinned-SHA test discipline: never write a test that asserts a specific",
 	"upstream commit SHA in a file the workflow sync manages",
@@ -53,7 +59,7 @@ def _collapsed(text: str) -> str:
 
 
 def _inline_implement_prompt() -> str:
-	workflow = IMPLEMENT_WORKFLOW.read_text(encoding="utf-8")
+	workflow = expanded_implement_text()
 	parts = workflow.split('cat > "${PROMPT_TEMPLATE_FILE}" <<\'EOF\'', 1)[1].split("\n          EOF\n", 1)
 	assert len(parts) == 2, "inline implement prompt heredoc terminator not found"
 	return parts[0]

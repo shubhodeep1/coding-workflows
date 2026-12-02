@@ -132,6 +132,12 @@ def test_moved_steps_keep_id_if_and_env() -> None:
 	assert "\n        if: steps.wait-implement.outputs.pr_number != ''\n" in cancel
 	for key in ("PR_NUMBER", "ISSUE_NUMBER"):
 		assert f"\n          {key}: ${{{{ " in cancel, key
+	# Issue #10344: Phase 3c moved out with its id, if and env kept.
+	bait = _step(steps, "Phase 3c: Inject editor bait commit on PR branch")["text"]
+	assert "\n        id: inject-bait\n" in bait
+	assert "\n        if: steps.wait-implement.outputs.pr_number != ''\n" in bait
+	for key in ("PR_NUMBER", "ISSUE_NUMBER"):
+		assert f"\n          {key}: ${{{{ " in bait, key
 
 
 def test_scripts_have_header_mode_and_no_expressions() -> None:
@@ -150,7 +156,7 @@ def test_scripts_have_header_mode_and_no_expressions() -> None:
 def test_sparse_checkout_is_pinned_and_lists_the_registry() -> None:
 	steps = _e2e_steps(_raw())
 	checkout = _step(steps, "Checkout release-gate step scripts")["text"]
-	assert "\n        uses: actions/checkout@v5\n" in checkout
+	assert "\n        uses: actions/checkout@v7\n" in checkout
 	assert "\n          ref: ${{ github.sha }}\n" in checkout
 	assert "\n          path: .stable-e2e-step-src\n" in checkout
 	assert "\n          persist-credentials: false\n" in checkout

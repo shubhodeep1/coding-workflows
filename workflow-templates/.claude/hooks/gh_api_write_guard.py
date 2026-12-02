@@ -31,7 +31,8 @@ otherwise) and classifies the call:
              elsewhere, the command changes no directory and sets no `GH_*`
              or `GIT_*` variable, and neither the session environment nor
              `CLAUDE_ENV_FILE` sets `GH_REPO` or another `GH_HOST`; issue
-             #7555): create a PR, edit a PR's
+             #7555): create a PR, open an issue (title, body and labels
+             only), edit a PR's
              or issue's title/body, add or edit an issue/PR comment, reply to a
              review thread, add or remove a label, request reviewers, and
              dispatch one of the workflows `settings.json` already allows as
@@ -340,6 +341,9 @@ _ROUTINE_ENDPOINTS = (
 	("POST", re.compile(r"^pulls$"), frozenset({"title", "body", "head", "base", "draft", "maintainer_can_modify", "head_repo", "issue"})),
 	("PATCH", re.compile(rf"^pulls/{_NUM}$"), frozenset({"title", "body"})),
 	("PATCH", re.compile(rf"^issues/{_NUM}$"), frozenset({"title", "body"})),
+	# Open an issue in this repository (CLAUDE.md §23.B): title, body and labels
+	# only, so assignees, milestones and the like still prompt.
+	("POST", re.compile(r"^issues$"), frozenset({"title", "body", "labels"})),
 	("POST", re.compile(rf"^issues/{_NUM}/comments$"), frozenset({"body"})),
 	("PATCH", re.compile(rf"^issues/comments/{_NUM}$"), frozenset({"body"})),
 	("POST", re.compile(rf"^pulls/{_NUM}/comments/{_NUM}/replies$"), frozenset({"body"})),
