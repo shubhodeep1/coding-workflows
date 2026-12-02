@@ -23681,8 +23681,11 @@ _stall_retrigger_review_skip_log()
 #      marker on the PR (parsed into linked_pr.security_pass_markers by
 #      _fetch_candidate_issue_details_graphql) is status=pending for this head,
 #      and either a live `Security Audit (PR #<n>)` run (workflow_dispatch of
-#      .github/workflows/security-audit.yml from the default branch or a null
-#      branch, not wedged-queued) is in the cached actions-runs blob
+#      .github/workflows/security-audit.yml; in consumer repos
+#      `AI Security Audit (PR #<n>)` of .github/workflows/ai-security-audit.yml,
+#      as single_pass_audit_workflow in review_single_issue_security_pass.sh
+#      dispatches; from the default branch or a null branch, not
+#      wedged-queued) is in the cached actions-runs blob
 #      (detail=audit_run), or the marker is younger than
 #      STALL_SECURITY_PASS_WAIT_MAX_MINUTES (default 180; detail=marker_fresh).
 #      Past the bound with no live audit run the guard does not fire, so a lost
@@ -23789,8 +23792,10 @@ _stall_review_settling_reason()
 		                 ((.status // "") == "queued" or (.status // "") == "in_progress" or (.status // "") == "pending")
 		                 and (is_wedged_queued($zq_cutoff) | not)
 		                 and ((.event // "") == "workflow_dispatch")
-		                 and (pr_named_review_path($repo) == ".github/workflows/security-audit.yml")
-		                 and ((.display_title // "") == ("Security Audit (PR #" + $pr + ")"))
+		                 and ((pr_named_review_path($repo) == ".github/workflows/security-audit.yml"
+		                       and (.display_title // "") == ("Security Audit (PR #" + $pr + ")"))
+		                      or (pr_named_review_path($repo) == ".github/workflows/ai-security-audit.yml"
+		                       and (.display_title // "") == ("AI Security Audit (PR #" + $pr + ")")))
 		                 and (.head_branch == null or .head_branch == "" or ($db != "" and .head_branch == $db)))
 		            then "security_pass_pending audit_run"
 		            elif (srs_epoch($mk.created_at) as $c | $c != null and ($now - $c) < ($wait_max * 60))

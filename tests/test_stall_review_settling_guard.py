@@ -260,6 +260,24 @@ def test_pending_marker_with_in_progress_audit_run_and_null_branch_skips():
 	assert out == "security_pass_pending audit_run"
 
 
+def test_consumer_audit_run_skips_past_marker_bound():
+	# Consumer repos dispatch ai-security-audit.yml titled "AI Security Audit (PR #<n>)".
+	run = _audit_run("queued", path=".github/workflows/ai-security-audit.yml", title=f"AI Security Audit (PR #{PR})")
+	out, _err, calls = _reason(_linked([_marker(minutes_ago=400)]), [run])
+	assert out == "security_pass_pending audit_run"
+	assert calls == []
+
+
+def test_mismatched_audit_path_and_title_pair_does_not_count():
+	marker = [_marker(minutes_ago=400)]
+	for run in (
+		_audit_run("queued", path=".github/workflows/ai-security-audit.yml"),
+		_audit_run("queued", title=f"AI Security Audit (PR #{PR})"),
+	):
+		out, _err, _calls = _reason(_linked(marker), [run])
+		assert out == "", f"run must not count: {run}"
+
+
 def test_fresh_pending_marker_without_run_skips_as_marker_fresh():
 	out, _err, _calls = _reason(_linked([_marker(minutes_ago=30)]), [])
 	assert out == "security_pass_pending marker_fresh"
