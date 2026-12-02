@@ -16785,8 +16785,8 @@ security_pass_sync_final_pr_if_unmergeable() {
 # no pending check-run) used to wait forever on the "Required checks not
 # complete" line, like a check that is still running. _final_pr_red_check_handle
 # acts on that state once per head SHA and step, recorded in the project state
-# under `.final_pr_red_check` (head_sha, class, step, run_ids, first_failed,
-# rerun_at, repair_at, reason):
+# under `.final_pr_red_check` (head_sha, class, class_source, step, run_ids,
+# first_failed, rerun_at, repair_at, reason):
 #   1. re-run the failed jobs of the failing Actions run(s) once
 #      (rerun-failed-jobs, only while the run is on attempt 1, the same
 #      once-per-run guard scripts/ci_cancelled_rerun.py's sweep uses);
@@ -17034,19 +17034,24 @@ _final_pr_red_check_handle()
 		fi
 		# class_source: `conclusion` when the class came from the blocking
 		# conclusions alone (no `failure` entry), `verdict` when a `failure` run
-		# was read with classify-run. Only a conclusion-only infra head is
-		# reclassified `test` when its re-run fails (see below).
+		# was read with classify-run on the failing attempt, `attempt1_verdict`
+		# when every failing run is already on attempt >= 2 (already_rerun).
+		# A `conclusion` or `attempt1_verdict` infra head is reclassified `test`
+		# when its re-run fails with `failure` (see below).
 		local final_red_class_source=""
-		if [ -z "${final_red_class}" ]; then
+		if [ -z "${final_red_class}" ] && [ "${final_red_any_first}" != "true" ] \
+			&& printf '%s' "${final_red_entries}" | grep -q ':failure$'; then
+			# already_rerun with a `failure` entry: classify-run reads attempt 1
+			# only, and the relabel below turns any infra verdict into `test`, so
+			# skip the classify-run children and their reads (same outcome).
+			final_red_class="test"
+			final_red_class_source="attempt1_verdict"
+		elif [ -z "${final_red_class}" ]; then
 			final_red_class="$(_final_pr_red_check_classify "${final_red_entries}")"
 			case "${final_red_class}" in infra|test) ;; *) final_red_class="test" ;; esac
 			final_red_class_source="conclusion"
 			if printf '%s' "${final_red_entries}" | grep -q ':failure$'; then
 				final_red_class_source="verdict"
-				# Every failing run is already on attempt >= 2 (already_rerun):
-				# classify-run read attempt 1, not the `failure` seen now, so the
-				# relabel below must still be able to send it to the repair.
-				[ "${final_red_any_first}" = "true" ] || final_red_class_source="attempt1_verdict"
 			fi
 		else
 			final_red_class_source="$(jq -r '.class_source // ""' <<< "${final_red_record}" 2>/dev/null || true)"

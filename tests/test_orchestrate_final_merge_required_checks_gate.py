@@ -58,9 +58,9 @@ def _make_gh_stub(tmp: Path, *, gh_state: dict) -> Path:
 		{
 			"pr": {<pr_num>: {"head_sha": str, "base_ref": str}},
 			"protection": {<branch>: {"required_status_checks_contexts": [str]}
-			               | "404"},
+						| "404"},
 			"check_runs": {<head_sha>: [
-			    {"name": str, "status": str, "conclusion": str|null}
+				{"name": str, "status": str, "conclusion": str|null}
 			]},
 		}
 	"""
@@ -259,18 +259,18 @@ def _run_shell(
 		# without needing real GitHub / Telegram. Stubs are redefined AFTER
 		# sourcing the poller (which would otherwise install the real versions).
 		_install_test_stubs() {{
-		    tg_notify() {{
-		        printf '%s\\n---\\n' "$1" >> "${{TG_NOTIFY_OUT}}"
-		    }}
-		    tg_send_msg() {{ :; }}
-		    tg_send_tracked() {{ :; }}
-		    tg_cleanup_msgs() {{ :; }}
-		    post_tracking_comment() {{
-		        printf '%s\\n---\\n' "$1" >> "${{POST_TRACKING_OUT}}"
-		    }}
-		    post_state_comment() {{ :; }}
-		    mark_integration_branch_missing_failed() {{ :; }}
-		    _gh_url() {{ echo "https://github.com/test-owner/test-repo/$1"; }}
+			tg_notify() {{
+				printf '%s\\n---\\n' "$1" >> "${{TG_NOTIFY_OUT}}"
+			}}
+			tg_send_msg() {{ :; }}
+			tg_send_tracked() {{ :; }}
+			tg_cleanup_msgs() {{ :; }}
+			post_tracking_comment() {{
+				printf '%s\\n---\\n' "$1" >> "${{POST_TRACKING_OUT}}"
+			}}
+			post_state_comment() {{ :; }}
+			mark_integration_branch_missing_failed() {{ :; }}
+			_gh_url() {{ echo "https://github.com/test-owner/test-repo/$1"; }}
 		}}
 		# Pre-source stubs so the poller's top-level code doesn't try to
 		# reach Telegram.
@@ -403,7 +403,7 @@ def test_gate_ignores_failing_advisory_check_not_in_required_set(tmp_path):
 			{"name": "CI", "status": "completed", "conclusion": "success"},
 			{"name": "review / gate", "status": "completed", "conclusion": "success"},
 			{"name": "Running Copilot Code Review", "status": "completed",
-			 "conclusion": "failure"},
+			"conclusion": "failure"},
 		]},
 	})
 	result = _run_shell(
@@ -464,7 +464,7 @@ def test_gate_branch_protection_contexts_win_over_env_var(tmp_path):
 		"check_runs": {"deadbeefcafe": [
 			{"name": "CI", "status": "completed", "conclusion": "success"},
 			{"name": "Running Copilot Code Review", "status": "completed",
-			 "conclusion": "failure"},
+			"conclusion": "failure"},
 		]},
 	})
 	result = _run_shell(
@@ -486,7 +486,7 @@ def test_gate_star_sentinel_restores_legacy_fail_closed_behavior(tmp_path):
 		"check_runs": {"deadbeefcafe": [
 			{"name": "CI", "status": "completed", "conclusion": "success"},
 			{"name": "Running Copilot Code Review", "status": "completed",
-			 "conclusion": "failure"},
+			"conclusion": "failure"},
 		]},
 	})
 	result = _run_shell(
@@ -595,7 +595,7 @@ def test_gate_whitespace_in_csv_is_trimmed(tmp_path):
 		"protection": {"main": "404"},
 		"check_runs": {"deadbeefcafe": [
 			{"name": "Running Copilot Code Review", "status": "completed",
-			 "conclusion": "failure"},
+			"conclusion": "failure"},
 		]},
 	})
 	result = _run_shell(
@@ -619,7 +619,7 @@ def test_gate_without_base_ref_keeps_legacy_all_checks_behavior(tmp_path):
 		"check_runs": {"deadbeefcafe": [
 			{"name": "CI", "status": "completed", "conclusion": "success"},
 			{"name": "Running Copilot Code Review", "status": "completed",
-			 "conclusion": "failure"},
+			"conclusion": "failure"},
 		]},
 	})
 	result = _run_shell(
@@ -1316,11 +1316,13 @@ def test_red_check_verdict_infra_head_whose_rerun_fails_again_alerts_infra(tmp_p
 
 def test_red_check_already_rerun_head_with_attempt1_infra_verdict_gets_the_repair(tmp_path):
 	# No record yet and the failing run is already on attempt 2 (the sweep or a
-	# person re-ran it). classify-run reads attempt 1 only (an infra verdict
-	# here), so the attempt-2 `failure` is relabelled `test` and repaired.
+	# person re-ran it). classify-run reads attempt 1 only, so it is not run
+	# at all (an infra verdict would be relabelled anyway): the attempt-2
+	# `failure` is classed `test` and repaired.
 	red_again = _red_state(run={"status": "completed", "conclusion": "failure", "run_attempt": 2, "head_sha": RED_HEAD})
-	result, calls, after = _red_poll(tmp_path, red_again, prelude="_final_pr_red_check_classify() { echo infra; }\n")
+	result, calls, after = _red_poll(tmp_path, red_again, prelude="_final_pr_red_check_classify() { echo CLASSIFY_CALLED >&2; echo infra; }\n")
 	assert result.returncode == 0, result.stderr
+	assert "CLASSIFY_CALLED" not in result.stderr
 	assert _decision_lines(result) == [f"ORCH_FINAL_PR_RED_CHECK tracking=192 pr={RED_PR} head={RED_HEAD} check=CI class=test action=repair reason=rerun_failed"]
 	assert len(_dispatches(calls)) == 1
 	assert _posts(calls, "/rerun-failed-jobs") == []
