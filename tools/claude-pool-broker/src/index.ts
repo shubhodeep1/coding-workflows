@@ -144,6 +144,7 @@ export const ALLOWED_WORKFLOW_FILES: readonly string[] = Object.freeze([
 	"cs_investigate.yml",
 	"implement.yml",
 	"issue_pr_status.yml",
+	"memory_maintenance.yml",
 	"orchestrate.yml",
 	"orchestrate_clarify_respond.yml",
 	"orchestrate_poll.yml",
