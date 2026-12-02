@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"List in the PR body which commands were switched and which were left.\" (issue #10497, change item 2)\n  expected_change_site: PR body / PR description (the auto-generated description shown in the prompt)\n  confidence=5\n  flagged_by: [minimax_minimax-m3]\n  EVIDENCE: PR description text (AI implementation for issue #10497 / Automated implementation. Closes ... / ## Pre-push test gate / ## Acceptance table / Post-merge: ...) contains no \"switched vs left\" list, the list exists only in `agents.d/10497-ai-memory-sparse-write.md`, LAST RUN DIFF and ORIGINAL PR DIFF contain no hunk adding the list to the PR body; reviewer marked SEVERITY: MAJOR and rejects the prior TASK_GAP_DEFERRED reasoning (anthropic_claude-sonnet-5_5 and z-ai_glm-5_3-flash explicitly chose not to re-raise it, citing the earlier TASK_GAP_DEFERRED / CONSOLIDATOR_OVERRIDDEN decisions and the editor's inability to change the PR description)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/ai_memory_lib.py:`_clone_for_memory_branch`, where the sparse fast clone fails (`fast_clone.returncode != 0` while `sparse_dirs` is set)\n  PROBLEM: (HARDENING_SUGGESTION, not a finding) If a runner's git rejects `--filter=blob:none`, the failure is logged as the generic \"shallow memory-branch clone failed\" line, not the sparse fallback line, so the sparse-fallback log count misses it.\n  WHY: The write still succeeds through the existing full-clone fallback. Suggested minimal fix: when `sparse_dirs` is set and `fast_clone.returncode != 0`, also call `_log_memory_sparse_write_fallback(\"clone_failed\")` before the existing fallback (estimated lines changed: 2). HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- TASK_GAP\n  Requirement: \"List in the PR body which commands were switched and which were left.\" (issue #10497, change item 2 \u2014 explicit tail of item 2: \"Commands that read across the store (`retrieve`, `compact`, anything using the `rglob` helpers) keep the full checkout. **List in the PR body which commands were switched and which were left.**\")\n  Expected change site: PR body / PR description (the auto-generated description shown in the prompt)\n  Evidence of absence: The PR description has no \"switched vs left\" list. The list exists only in `agents.d/10497-ai-memory-sparse-write.md`: switched = record-run-event, record-candidate; left on full checkout = promote, finalize-task, compact, prune, the *-cache-put / *-audit-put / *-append commands, processed-command-claim / processed-command-complete, fingerprint quarantine writer. No hunk in the LAST RUN DIFF or ORIGINAL PR DIFF adds the list to the PR body. Earlier passes deferred this as TASK_GAP_DEFERRED because the worktree editor cannot change the PR body. This reviewer disagrees: the requirement comes from the linked issue, not from the agents.d fragment.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "b9b9eca4196ff15ff8faaaba89d43c47fc6b2cdb77e8556aa57547857216a839",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10500,
+    "run_id": "46781683624",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46781683624",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261202012541_c71e87619a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10500,
+    "run_id": "46781683624"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-02T01:25:41Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
