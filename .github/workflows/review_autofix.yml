@@ -170,9 +170,11 @@ env:
   REVIEWER_POOL_FALLBACK_MODEL: ${{ vars.REVIEWER_POOL_FALLBACK_MODEL || 'claude-haiku-5-5' }}
   # ChatGPT account reviewer slot (trial plan Phase 2, Refs #8969). Off unless
   # the trusted .github/ai/chatgpt_pool.json has reviewer_slot_enabled: true
-  # (shipped false). REVIEWER_CHATGPT_SLOT_ENABLED=true|false overrides the
-  # file; empty reads it. REVIEWER_CHATGPT_MODEL / REVIEWER_CHATGPT_REPLACES
-  # override the file's model and the panel slug it replaces.
+  # (shipped true since #10456; REVIEWER_CHATGPT_SLOT_ENABLED=false turns it
+  # off for one repository). REVIEWER_CHATGPT_SLOT_ENABLED=true|false
+  # overrides the file; empty reads it. REVIEWER_CHATGPT_MODEL /
+  # REVIEWER_CHATGPT_REPLACES override the file's model and the panel slug it
+  # replaces.
   REVIEWER_CHATGPT_SLOT_ENABLED: ${{ vars.REVIEWER_CHATGPT_SLOT_ENABLED || '' }}
   REVIEWER_CHATGPT_MODEL: ${{ vars.REVIEWER_CHATGPT_MODEL || '' }}
   REVIEWER_CHATGPT_REPLACES: ${{ vars.REVIEWER_CHATGPT_REPLACES || '' }}
@@ -393,6 +395,9 @@ jobs:
       fingerprint_cap_non_retryable: ${{ steps.evaluate.outputs.fingerprint_cap_non_retryable }}
       fingerprint_cap_marker_author_login: ${{ steps.evaluate.outputs.fingerprint_cap_marker_author_login }}
       force_rb_judge_conflict_skip: ${{ steps.evaluate.outputs.force_rb_judge_conflict_skip }}
+      # #10489: an activation-log-only PR got head-gate (and ci/final) success
+      # and auto-merge from the gate; no reviewer, security pass or final CI.
+      activation_log_fast_path: ${{ steps.head_gate.outputs.activation_log_fast_path }}
     steps:
       - name: Bootstrap GitHub API retry helper
         continue-on-error: true
@@ -665,6 +670,7 @@ jobs:
             scripts/build_sync_manifest.py
             workflow-templates/
             scripts/review_autofix_step_evaluate_gate.sh
+            scripts/ci_final_status.sh
           sparse-checkout-cone-mode: false
 
       - name: Verify head-gate helper identity
@@ -805,6 +811,8 @@ jobs:
           REVIEW_FAILURE_FINGERPRINT_MAX_IDENTICAL_REVIEWERS_FAILED: ${{ vars.REVIEW_FAILURE_FINGERPRINT_MAX_IDENTICAL_REVIEWERS_FAILED || '2' }}
           # #6625: markers from other support versions are not counted.
           REVIEW_SUPPORT_SHA: ${{ steps.resolve_support.outputs.review_support_sha }}
+          # #10489: write the activation-log fast path input file.
+          REVIEW_ACTIVATION_LOG_FAST_PATH_ENABLED: ${{ vars.REVIEW_ACTIVATION_LOG_FAST_PATH_ENABLED || 'true' }}
         run: |
           REVIEW_AUTOFIX_STEP_SCRIPT="${GITHUB_WORKSPACE}/.codex-head-gate-src/scripts/review_autofix_step_evaluate_gate.sh"
           if [ "${HEAD_GATE_HELPER_VERIFIED:-false}" != "true" ] || [ ! -f "${REVIEW_AUTOFIX_STEP_SCRIPT}" ]; then
@@ -834,6 +842,10 @@ jobs:
           DETERMINISTIC_SKIP: ${{ steps.evaluate.outputs.det_skip_security_pass != 'true' && steps.evaluate.outputs.deterministic_skip || 'false' }}
           # #10151: the skip success names the reason ("deterministic skip: <reason>").
           GATE_DET_SKIP_REASON: ${{ steps.evaluate.outputs.det_skip_reason }}
+          # #10489: activation-log fast path (head-gate + ci/final + auto-merge).
+          GATE_ACTIVATION_LOG_INPUT_FILE: ${{ steps.evaluate.outputs.activation_log_input_file }}
+          REVIEW_ACTIVATION_LOG_FAST_PATH_ENABLED: ${{ vars.REVIEW_ACTIVATION_LOG_FAST_PATH_ENABLED || 'true' }}
+          REVIEW_ACTIVATION_LOG_JOB_TOKEN: ${{ github.token }}
           REVIEW_HEAD_GATE_STATUS_ENABLED: ${{ vars.REVIEW_HEAD_GATE_STATUS_ENABLED || 'true' }}
           REVIEW_STALE_AUTO_MERGE_WITHDRAW_ENABLED: ${{ vars.REVIEW_STALE_AUTO_MERGE_WITHDRAW_ENABLED || 'true' }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -1090,7 +1102,7 @@ jobs:
   deterministic-skip-merge:
     needs: gate
     runs-on: ${{ vars.PIPELINE_RUNS_ON == 'do-runner' && 'do-runner' || 'ubuntu-latest' }}
-    if: ${{ needs.gate.outputs.deterministic_skip == 'true' }}
+    if: ${{ needs.gate.outputs.deterministic_skip == 'true' && needs.gate.outputs.activation_log_fast_path != 'true' }}
     env:
       GH_TOKEN: ${{ secrets.GH_PAT }}
       GH_READ_TOKEN: ${{ vars.GH_READ_TOKEN_ENABLED != 'false' && github.token || '' }}
@@ -1957,7 +1969,7 @@ jobs:
       # the group stable across commits to the same claude/** branch.
       group: pr-autofix-${{ github.event.pull_request.number || inputs.pr_number || inputs.head_ref_override || github.run_id }}
       cancel-in-progress: ${{ needs.gate.outputs.claude_branch_review == 'true' }}
-    if: ${{ needs.gate.outputs.should_run == 'true' }}
+    if: ${{ needs.gate.outputs.should_run == 'true' && needs.gate.outputs.activation_log_fast_path != 'true' }}
 
     env:
       OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}

@@ -24,9 +24,14 @@
 #      for each candidate (at most WORKFLOW_HEAL_NON_RETRYABLE_BACKFILL_MAX_PER_TICK),
 #      with the marker's run as GITHUB_RUN_ID, so the report's run_refs name
 #      the historical failed run and the intake's provenance gate checks it.
-#      No OIDC report identity is attached (the job has no id-token), so the
-#      intake checks the report through claim binding and provenance only; an
-#      intake with WORKFLOW_HEAL_REQUIRE_REPORT_AUTH=true skips these reports.
+#      When the job grants `id-token: write` (the sweep job here, and the
+#      reusable workflow_failure_heal_non_retryable_backfill.yml consumers
+#      call; #10476), the reporter requests an OIDC report identity and the
+#      report's reporter_run_url names this backfill run, so the intake binds
+#      the token to it; run_refs still name the historical failed run, which
+#      the provenance gate checks as before. Without the OIDC request env
+#      (older consumer wrappers) no identity is attached, as before, and an
+#      intake with WORKFLOW_HEAL_REQUIRE_REPORT_AUTH=true skips the report.
 #   5. After a confirmed dispatch it posts one PR comment ending in the
 #      backfill marker, so a report the intake rejects is not sent again.
 #
@@ -64,6 +69,10 @@
 #   DRY_RUN                                             true: log candidates only
 #   HEAD_REF_FILTER                                     non-empty: only PRs whose head branch contains it
 #   GITHUB_RUN_NUMBER                                   set by Actions; selects the rotated PR window
+#   GITHUB_RUN_ID                                       set by Actions; this backfill run, named as the
+#                                                       report's reporter_run_url when an identity is requested
+#   ACTIONS_ID_TOKEN_REQUEST_URL, ACTIONS_ID_TOKEN_REQUEST_TOKEN  set by Actions with id-token: write;
+#                                                       both present (and a valid GITHUB_RUN_ID) attach an identity
 #   WORKFLOW_HEAL_UPSTREAM_REPO                         passed to the reporter
 #   WORKFLOW_HEAL_PY, WORKFLOW_HEAL_AUTOFIX_REPORT_SH   helper paths (default: this directory)
 
@@ -78,6 +87,9 @@ script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 HEAL_PY="${WORKFLOW_HEAL_PY:-${script_dir}/workflow_failure_heal.py}"
 REPORT_SH="${WORKFLOW_HEAL_AUTOFIX_REPORT_SH:-${script_dir}/workflow_failure_heal_autofix_report.sh}"
 REPO="${REPOSITORY:-}"
+# This backfill run, captured before each candidate's reporter call overrides
+# GITHUB_RUN_ID with the historical failed run (#10476).
+BACKFILL_OWN_RUN_ID="${GITHUB_RUN_ID:-}"
 export PYTHONDONTWRITEBYTECODE=1
 
 # bounded_int <value> <default> <min> <max> <name>
@@ -292,7 +304,8 @@ if ! python3 -I -B "${HEAL_PY}" non-retryable-backfill-candidates --prs-json "${
 	log "outcome=skip reason=selector_failed"
 	exit 0
 fi
-# First line: the candidate count. Then "skip<TAB>pr<TAB>reason" rows and
+# First line: the candidate count. Then "skip<TAB>pr<TAB>reason<TAB>failure" rows
+# (failure: the selector's failure class, or "none"; issue #10294) and
 # "candidate<TAB>pr<TAB>head<TAB>failure<TAB>fp<TAB>run<TAB>support" rows; each
 # candidate's comments go to <WORK_ROOT>/pr-<n>/comments.json. Every field is
 # re-checked against a fixed pattern before it reaches a log line or command.
@@ -309,7 +322,7 @@ def tok(value, pattern):
 print(len(data["candidates"]))
 for row in data["skipped"]:
 	if isinstance(row, dict) and tok(row.get("pr"), r"[1-9][0-9]{0,9}"):
-		print("skip", tok(row.get("pr"), r"[1-9][0-9]{0,9}"), tok(row.get("reason"), r"[a-z_]{1,40}") or "unknown", sep="\t")
+		print("skip", tok(row.get("pr"), r"[1-9][0-9]{0,9}"), tok(row.get("reason"), r"[a-z_]{1,40}") or "unknown", tok(row.get("failure_reason"), r"[a-z][a-z0-9_]{0,79}") or "none", sep="\t")
 for item in data["candidates"]:
 	if not isinstance(item, dict):
 		continue
@@ -340,8 +353,9 @@ attempted=0
 while IFS=$'\t' read -r kind pr head failure fp run support; do
 	case "${kind}" in
 		skip)
-			# For a skip row the third column is the reason.
-			log "pr=${pr} outcome=skip reason=${head}"
+			# For a skip row the third column is the reason and the fourth the
+			# failure class (or "none").
+			log "pr=${pr} outcome=skip reason=${head} failure=${failure:-none}"
 			continue
 			;;
 		invalid)
@@ -387,11 +401,19 @@ print(head.lower() if isinstance(head, str) else "")
 		log "${fields} outcome=skip reason=head_moved"
 		continue
 	fi
-	# The unchanged reporter, with the historical run as GITHUB_RUN_ID so the
-	# report's run_refs name it, the head-checked PR snapshot as its PR
-	# payload, no run flags, and no OIDC request variables.
+	# The reporter, with the historical run as GITHUB_RUN_ID so the report's
+	# run_refs name it, the head-checked PR snapshot as its PR payload and no
+	# run flags. With the OIDC request variables and a valid own run id
+	# (#10476) it requests a report identity and names this backfill run as
+	# reporter_run_url, the run the token is bound to; otherwise the OIDC
+	# variables are removed, so a token is never requested without that URL.
+	identity_env=(-u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u REPORT_REPORTER_RUN_URL)
+	if [ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] && [ -n "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ] \
+		&& [[ "${BACKFILL_OWN_RUN_ID}" =~ ^[1-9][0-9]{0,19}$ ]]; then
+		identity_env=(REPORT_REPORTER_RUN_URL="${GITHUB_SERVER_URL:-https://github.com}/${REPO}/actions/runs/${BACKFILL_OWN_RUN_ID}")
+	fi
 	env -u PR_CHANGED_FILES_FILE -u FINGERPRINT_CAP_REASON -u REPORT_SUMMARY_LINE_FILE \
-		-u AUTOFIX_FAILURE_FIRST_ERROR -u ACTIONS_ID_TOKEN_REQUEST_URL -u ACTIONS_ID_TOKEN_REQUEST_TOKEN \
+		-u AUTOFIX_FAILURE_FIRST_ERROR "${identity_env[@]}" \
 		GITHUB_REPOSITORY="${REPO}" \
 		PR_NUMBER="${pr}" \
 		PR_PAYLOAD_FILE="${pr_json}" \
