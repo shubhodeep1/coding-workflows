@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_review_prepush_test_gate.py:1560-1572 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: test_acceptance_fetch_reads_the_newest_trusted_plan_comment fails in CI (tests-system-python shard 8) with `'none' == 'valid'` at line 1572, and neither the test nor the code it exercises is in this PR's changed files.\n  WHY: The `lint` aggregator fails only because of this job. Severity disagreement: sonnet rated it NIT (confidence 2) and glm rated it MAJOR (confidence 4). The highest is used. The cause is not shown and is likely inherited from the merge base or environmental.\n- .github/workflows/ci.yml (lint check-run) | severity=low | confidence=5\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The lint check-run failure only aggregates the tests-system-python failure and maps to no independent defect in this PR's diff.\n  WHY: The aggregate gate fails closed on any non-success needed job.\n- .github/copilot (third-party check) | severity=low | confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: The copilot-pull-request-reviewer action failed with `custom_instructions_too_large` (HTTP 422) while building its own prompt.\n  WHY: This is an external action failure, and no file in this PR maps to it.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- tests/test_review_prepush_test_gate.py:1572 | severity=low | confidence=2\n  PROBLEM: CI job tests-system-python (8) failed with `'none' == 'valid'` in test_acceptance_fetch_reads_the_newest_trusted_plan_comment. Neither the test nor the code it exercises is in the PR changed files, so the failure is not a defect in this PR's diff.\n  WHY: The acceptance fetch returned state `none`. The cause is not shown. A freshness window is one unverified possibility.\n- (no file) | severity=low\n  PROBLEM: The copilot-pull-request-reviewer failure (`custom_instructions_too_large`, HTTP 422) is an external action failing while it built its own prompt.\n  WHY: No file in this PR maps to it.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_review_prepush_test_gate.py:1560-1572 | severity=high | confidence=4\n  PROBLEM: CI run 46791153581 (tests-system-python shard 8/32) failed this test with `AssertionError: assert ('none' == 'valid')` at line 1572. None of its dependencies are touched by this PR, so the failure has no code site in the PR's own changes.\n  WHY: CI gates the merge on `lint`, which fails while tests-system-python fails. No edit inside this PR's changed files can clear it.\n- .github/workflows/ci.yml (lint check-run) | severity=low | confidence=5\n  PROBLEM: The lint check-run failure is a pure aggregation of the tests-system-python failure, with no independent defect in this PR's diff.\n  WHY: The aggregate gate fails closed on any non-success needed job.\n- .github/copilot (third-party check) | severity=low | confidence=5\n  PROBLEM: The copilot-pull-request-reviewer check-run failed with `custom_instructions_too_large` (HTTP 422) at the action's own prompt-build step.\n  WHY: No file in pr_changed_files.txt maps to this failure.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "d80a8d946069d70610c404d74bddb3ff60f444177163dcc819fc0c46c1b35d5e",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10414,
+    "run_id": "46801064895",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "github-actions[bot]",
+    "run_attempt": 1,
+    "run_id": "46801064895",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261202035536_787faac4eb",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10414,
+    "run_id": "46801064895"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-02T03:55:36Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
