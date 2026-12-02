@@ -38,6 +38,13 @@
 # checked=10 gate_not_success=10 ensured=0). Rows without the field (the
 # GraphQL read failed) are read one by one after the known-success heads, as
 # before.
+# ci/final already success (issue #10489, the review gate's activation-log
+# fast path posts it with no CI run): a row whose `ci_final_state` (same
+# GraphQL read) is `success` logs `REVIEW_FINAL_CI pr=<n> head=<sha>
+# outcome=exists reason=status_success` and is skipped before the cap is
+# spent. A row without the field takes the ci/final state from the same
+# per-head `commits/<sha>/status` response as its head-gate state (no second
+# call) and is skipped the same way.
 # Fail-open: a failed listing or status read skips that PR this tick.
 # Logs: one `REVIEW_FINAL_CI_SWEEP outcome=... ` summary line, plus the
 # helper's `REVIEW_FINAL_CI` lines.
@@ -417,7 +424,7 @@ review_final_ci_sweep_base_sync()
 
 review_final_ci_sweep_main()
 {
-	local helpers_dir wf max listing candidates count checked=0 ensured=0 skipped_gate=0 number sha ref state known_state
+	local helpers_dir wf max listing candidates count checked=0 ensured=0 skipped_gate=0 number sha ref state known_state fci_known_ci_final
 	local base_sync_switch base_sync_queue="" failed_candidates base_sync_checked=0 failed_at
 	# Priority lane (issue #10048; header).
 	local fci_lane_on=false fci_lane_hold=false fci_lane_deferred=0 fci_lane_rows="" fci_lane_n fci_lane_p fci_lane_u
@@ -492,7 +499,8 @@ review_final_ci_sweep_main()
 			| select(((.head_ref // "") | startswith("orchestrator/project-")) | not)
 			| select($filter == "" or ((.head_ref // "") | contains($filter)))
 			| select(.head_sha as $s | ($covered | index($s)) == null)
-			| . + {known_gate: (.head_gate_state // "unknown" | if type == "string" and test("^[a-z]{1,16}$") then . else "unknown" end)}]
+			| . + {known_gate: (.head_gate_state // "unknown" | if type == "string" and test("^[a-z]{1,16}$") then . else "unknown" end),
+				known_ci_final: (.ci_final_state // "unknown" | if type == "string" and test("^[a-z]{1,16}$") then . else "unknown" end)}]
 		| if $lane_on then
 			# Priority heads whose gate still needs a read come before other
 			# heads too (issue #10048), so a non-priority head cannot take the
@@ -504,11 +512,22 @@ review_final_ci_sweep_main()
 		else
 			(map(select(.known_gate == "success")) + map(select(.known_gate != "success")))
 		end
-		| .[] | "\(.number) \(.head_sha) \(.known_gate) \(.head_ref // "")"' "${FINAL_CI_SWEEP_PR_SNAPSHOT}" 2>/dev/null || true)"
+		| .[] | "\(.number) \(.head_sha) \(.known_gate) \(.known_ci_final) \(.head_ref // "")"' "${FINAL_CI_SWEEP_PR_SNAPSHOT}" 2>/dev/null || true)"
 	count=0
 	[ -n "${candidates}" ] && count="$(printf '%s\n' "${candidates}" | grep -c .)"
-	while read -r number sha known_state ref; do
+	while read -r number sha known_state fci_known_ci_final ref; do
 		[ -n "${number:-}" ] || continue
+		# Issue #10489: ci/final already success on this head (activation-log
+		# fast path): nothing to dispatch, no read, no cap spent.
+		if [ "${fci_known_ci_final:-unknown}" = "success" ]; then
+			echo "REVIEW_FINAL_CI pr=${number} head=${sha} outcome=exists reason=status_success"
+			# Still counted in gate_not_success when its head-gate is known
+			# and not success, so that summary field keeps its meaning.
+			if [ "${known_state:-unknown}" != "unknown" ] && [ "${known_state}" != "success" ]; then
+				skipped_gate=$((skipped_gate + 1))
+			fi
+			continue
+		fi
 		# Known from the snapshot and not success: no read, no cap spent.
 		if [ "${known_state:-unknown}" != "unknown" ] && [ "${known_state}" != "success" ]; then
 			skipped_gate=$((skipped_gate + 1))
@@ -535,8 +554,17 @@ review_final_ci_sweep_main()
 		if [ "${known_state}" = "success" ]; then
 			state="success"
 		else
+			# One read gives both the head-gate and the ci/final state (#10489).
 			state="$(gh_retry _safe_gh_jq "repos/${REPOSITORY}/commits/${sha}/status" \
-				--jq '[.statuses[]? | select(.context == "ai-review/head-gate") | .state] | first // "absent"' 2>/dev/null || echo "unknown")"
+				--jq '([.statuses[]? | select(.context == "ai-review/head-gate") | .state] | first // "absent") + " " + ([.statuses[]? | select(.context == "ci/final") | .state] | first // "absent")' 2>/dev/null || echo "unknown unknown")"
+			read -r state fci_known_ci_final _ <<< "${state:-unknown unknown}"
+			if [ "${fci_known_ci_final:-}" = "success" ]; then
+				echo "REVIEW_FINAL_CI pr=${number} head=${sha} outcome=exists reason=status_success"
+				if [ "${state}" != "success" ]; then
+					skipped_gate=$((skipped_gate + 1))
+				fi
+				continue
+			fi
 		fi
 		if [ "${state}" != "success" ]; then
 			skipped_gate=$((skipped_gate + 1))

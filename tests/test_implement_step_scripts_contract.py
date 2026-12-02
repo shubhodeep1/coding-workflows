@@ -10,6 +10,12 @@ the trusted pre-editor copy in IMPLEMENT_STAGED_SUPPORT_RUN_DIR and fails
 closed when that copy is missing or a symlink. Both steps run after the
 isolated editor's writes are copied back, so a workspace copy must never run.
 These checks pin that shape.
+
+implement.yml then reached 404,795 bytes against the 430,000-byte contract
+ceiling, so the run body of the editor step "Run Codex implementation" moved to
+scripts/implement_step_run_codex_implementation.sh with the same wrapper
+(#10409). The editor step sources its body from the trusted copy before the
+editor writes anything, so the "runs after the editor step" check skips it.
 """
 
 from __future__ import annotations
@@ -64,6 +70,31 @@ STEP_METADATA: dict[str, dict] = {
 		"env": {
 			"OPENROUTER_API_KEY": "${{ secrets.OPENROUTER_API_KEY }}",
 			"DEPENDENCY_PROXY_ALLOWED_HOSTS": "${{ vars.DEPENDENCY_PROXY_ALLOWED_HOSTS || '' }}",
+		},
+	},
+	"Run Codex implementation": {
+		"id": "implement_run",
+		"if": "env.SKIP_IMPLEMENT != 'true'",
+		"continue-on-error": None,
+		"env": {
+			"OPENROUTER_API_KEY": "${{ secrets.OPENROUTER_API_KEY }}",
+			"DEPENDENCY_PROXY_ALLOWED_HOSTS": "${{ vars.DEPENDENCY_PROXY_ALLOWED_HOSTS || '' }}",
+			"TOOL_CALL_BUDGET": "${{ vars.TOOL_CALL_BUDGET_IMPLEMENT || '50' }}",
+			"EDITOR_IDLE_TIMEOUT": "${{ vars.EDITOR_IDLE_TIMEOUT || '1200' }}",
+			"EDITOR_MAX_WALL": "${{ vars.EDITOR_MAX_WALL || '7800' }}",
+			"HEAL_ISOLATED_EDITOR_WALL_SECS": "${{ vars.HEAL_ISOLATED_EDITOR_WALL_SECS || '' }}",
+			"WORKFLOW_HEAL_REPRODUCE_ENABLED": "${{ vars.WORKFLOW_HEAL_REPRODUCE_ENABLED || 'false' }}",
+			"CODEX_HEARTBEAT_ENABLED": "${{ vars.CODEX_HEARTBEAT_ENABLED || '1' }}",
+			"CODEX_HEARTBEAT_INTERVAL_SECS": "${{ vars.CODEX_HEARTBEAT_INTERVAL_SECS || '30' }}",
+			"CODEX_STALL_GUARD_ENABLED": "${{ vars.CODEX_STALL_GUARD_ENABLED || 'false' }}",
+			"CODEX_STALL_TIMEOUT_SECONDS": "${{ vars.CODEX_STALL_TIMEOUT_SECONDS || vars.EDITOR_IDLE_TIMEOUT || '600' }}",
+			"CODEX_STALL_KILL_GRACE_SECONDS": "${{ vars.CODEX_STALL_KILL_GRACE_SECONDS || '30' }}",
+			"TARGETED_FILE_CONTEXT_MAX_BYTES": "${{ vars.TARGETED_FILE_CONTEXT_MAX_BYTES || '102400' }}",
+			"IMPLEMENT_PROMPT_CODEX_STDIN_CAP_CHARS": "${{ vars.IMPLEMENT_PROMPT_CODEX_STDIN_CAP_CHARS || '1048576' }}",
+			"IMPLEMENT_ISOLATED_BASE_BRANCH": "${{ github.event.repository.default_branch }}",
+			"GH_TOKEN": "${{ secrets.GH_PAT }}",
+			"AI_COMMENT_SIGNING_SECRET": "${{ secrets.AI_COMMENT_SIGNING_SECRET }}",
+			"AI_COMMENT_JOB_TOKEN": "${{ github.token }}",
 		},
 	},
 }
@@ -218,7 +249,9 @@ def test_moved_steps_run_after_the_editor_step() -> None:
 	names = [step["name"] for step in _steps(_raw())]
 	editor = names.index(EDITOR_STEP)
 	for name in IMPLEMENT_STEP_SCRIPTS:
-		assert names.index(name) > editor, name
+		# The editor step sources its own body before the editor writes (#10409).
+		if name != EDITOR_STEP:
+			assert names.index(name) > editor, name
 
 
 def test_expanded_text_inlines_the_bodies() -> None:
