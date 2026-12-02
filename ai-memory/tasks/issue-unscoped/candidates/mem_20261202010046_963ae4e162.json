@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: The change description must state that the live hook was synced to the template, not dropped, and link Refs #10249, Refs #10312 and Refs #10374 with no auto-close keywords.\n  expected_change_site: The PR description / body (not a repository file)\n  confidence=[4]\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite]\n  EVIDENCE: The PR description still opens with \"Closes .../issues/10374\" and has no sync note. The editor cannot edit the PR body, and the round-2 judge deferred this wording to the follow-up on `ai/issue-10249`. Both reviewers rated it NIT. minimax_minimax-m3 reported NONE because it treated the item as an explicit deferral.\n- requirement: Refresh the acceptance table.\n  expected_change_site: The PR description / body acceptance table\n  confidence=[4]\n  flagged_by: [google_gemini-3_1-flash-lite]\n  EVIDENCE: The acceptance table still lists `tests/test_claude_template_live_parity.py::test_live_copies_match_their_templates` as `unmet`, and lint / tests-hooks-and-orchestrator as `not run`. Severity NIT.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\nRequirement: The round-2 unblock judge said the change description must state that the live hook was synced to the template, not dropped. It must link Refs #10249, Refs #10312 and Refs #10374 with no auto-close keywords. Issue #10374 asked for the same note.\nExpected change site: The PR description (a PR-body edit, not a repository file).\nEvidence of absence: The PR description still opens with \"Closes .../issues/10374\". It has no sync note, and the acceptance table still shows the parity test as unmet. The editor cannot edit the PR description, and the round-2 judge assigned this wording to the follow-up on `ai/issue-10249`. That follow-up is a deferral, so I rate this a NIT and not a blocker.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 3\n\nAll other checklist sections: NONE. The reviewer checked `test_run_units_baseline_early_return_drops_change_names` in `tests/test_prepush_affected_tests.py` against `run_units` and `_run_one`. It did not run the test and found no problems.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\nRequirement: \"Record in the PR body that the live copy was dropped in favour of the template copy (Refs #10249, Refs #10312), and use Refs #10374 with no auto-close keywords.\"\nExpected change site: Pull Request Description / Body\nEvidence of absence: The PR description (accessed via context) still contains the auto-close keyword \"Closes https://github.com/shubhodeep1/coding-workflows/issues/10374\", and does not contain the required note regarding the live hook being synced to the template.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 4\n\nRequirement: \"Refresh the acceptance table.\"\nExpected change site: Pull Request Description / Body\nEvidence of absence: The PR description acceptance table still lists `tests/test_claude_template_live_parity.py::test_live_copies_match_their_templates` as `unmet`, and lint / tests-hooks-and-orchestrator as `not run`.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\nTask completeness: NONE. The round-2 unblock judge (issue comment entry[23]) moved the PR-body work to the follow-up on ai/issue-10249 after PR #10376 merges. The autofix editor cannot edit the PR body, so under the explicit-deferral rule this is not a qualifying gap for this PR.\n=== END FINDINGS FROM minimax_minimax-m3 ===",
+  "fingerprint": "ffcab7abaf6ba33a604d0b54fd437a7a4a3afa2ab5fe3c5635f6fbfe93ec4d9f",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10376,
+    "run_id": "46777630005",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46777630005",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261202010046_963ae4e162",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10376,
+    "run_id": "46777630005"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-02T01:00:46Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
