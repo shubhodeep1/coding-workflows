@@ -28,7 +28,9 @@ name: AI Non-Retryable Backfill (Reusable)
 
 jobs:
   non-retryable-backfill:
-    runs-on: ubuntu-latest
+    # The #9442 runner pin of the former local consumer job lives here now:
+    # a `uses:` caller job cannot set runs-on.
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
       id-token: write
