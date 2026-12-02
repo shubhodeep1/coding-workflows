@@ -315,6 +315,55 @@ def test_blocked_new_versus_known_by_fingerprint_and_dropped_when_clear() -> Non
 	assert digest["blocked"] == [] and state4["blocked"] == {}
 
 
+
+# --- tracker parking labels (#10454) --------------------------------------------
+
+
+@pytest.mark.parametrize("label", list(ipa.TRACKER_PARKING_LABELS))
+def test_tracker_labels_never_latch(label: str) -> None:
+	settings = _settings()
+	assert set(ipa.TRACKER_PARKING_LABELS) >= {
+		"ai:operator-step", "ai:retro", "ai:security-audit", "ai:auto-heal-source",
+		"ai:consumer-health", "ai:provider-outage", "ai:heal-intake-queue", "ai:scheduled-validation-failed",
+	}
+	assert ipa.blocked_latch(_item(labels=[label, "ai:needs-human"]), None, NOW, settings) == ""
+	assert ipa.blocked_latch(_item(labels=[label], updated_at=_iso(300)), None, NOW, settings) == ""
+	assert ipa.blocked_latch(_item(labels=["ai:needs-human"]), None, NOW, settings) == "label:ai:needs-human"
+
+
+def test_tracker_labels_none_restores_previous_latch() -> None:
+	settings = ipa.load_settings({"ISSUE_PR_AUDIT_TRACKER_LABELS": "none"})
+	assert settings["tracker_labels"] == ()
+	assert ipa.blocked_latch(_item(labels=["ai:security-audit", "ai:needs-human"]), None, NOW, settings) == "label:ai:needs-human"
+	assert ipa.blocked_latch(_item(labels=["ai:operator-step"], updated_at=_iso(300)), None, NOW, settings) == "stalled_pipeline:ai:operator-step"
+	assert ipa.load_settings({"ISSUE_PR_AUDIT_TRACKER_LABELS": ""})["tracker_labels"] == ipa.TRACKER_PARKING_LABELS
+	assert ipa.load_settings({"ISSUE_PR_AUDIT_TRACKER_LABELS": "  "})["tracker_labels"] == ipa.TRACKER_PARKING_LABELS
+	assert ipa.load_settings({})["tracker_labels"] == ipa.TRACKER_PARKING_LABELS
+	assert ipa.load_settings({"ISSUE_PR_AUDIT_TRACKER_LABELS": " NONE "})["tracker_labels"] == ()
+	assert ipa.load_settings({"ISSUE_PR_AUDIT_TRACKER_LABELS": "ai:a, ai:b ai:c"})["tracker_labels"] == ("ai:a", "ai:b", "ai:c")
+	assert ipa.load_settings({"ISSUE_PR_AUDIT_TRACKER_LABELS": ","})["tracker_labels"] == ipa.TRACKER_PARKING_LABELS
+	assert ipa.load_settings({"ISSUE_PR_AUDIT_TRACKER_LABELS": ", ,"})["tracker_labels"] == ipa.TRACKER_PARKING_LABELS
+	custom = ipa.load_settings({"ISSUE_PR_AUDIT_TRACKER_LABELS": "ai:a"})
+	assert ipa.blocked_latch(_item(labels=["ai:a", "ai:needs-human"]), None, NOW, custom) == ""
+	assert ipa.blocked_latch(_item(labels=["ai:retro", "ai:needs-human"]), None, NOW, custom) == "label:ai:needs-human"
+
+
+def test_known_tracker_dropped_from_next_state_and_counted() -> None:
+	digest, state = ipa.classify(_blocked_raw(["ai:needs-human"]), {}, _settings(), now=NOW, log=lambda _line: None)
+	assert f"{HOST}#9" in state["blocked"]
+	logs: list[str] = []
+	raw = _blocked_raw(["ai:needs-human", "ai:operator-step"])
+	digest, next_state = ipa.classify(raw, state, _settings(), now=NOW, log=logs.append)
+	assert digest["blocked"] == [] and next_state["blocked"] == {}
+	repo_lines = [line for line in logs if line.startswith("ISSUE_PR_AUDIT_REPO ")]
+	assert any(line.endswith("outcome=ok trackers=1") for line in repo_lines)
+	# Waiting on a dependency is not counted as a tracker.
+	logs.clear()
+	raw = _blocked_raw(["ai:operator-step", "ai:waiting-on-dependency"])
+	ipa.classify(raw, {}, _settings(), now=NOW, log=logs.append)
+	assert any(line.startswith("ISSUE_PR_AUDIT_REPO ") and line.endswith("outcome=ok trackers=0") for line in logs)
+
+
 def test_new_blocked_item_gets_a_log_tail_from_a_trusted_comment() -> None:
 	node = {"__typename": "Issue", "timelineItems": {"nodes": []}, "comments": {"nodes": [
 		{"authorAssociation": "NONE", "author": {"login": "mallory"}, "body": f"https://github.com/{HOST}/actions/runs/111", "createdAt": _iso(3)},

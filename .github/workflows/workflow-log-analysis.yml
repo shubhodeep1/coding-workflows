@@ -622,6 +622,7 @@ jobs:
           ISSUE_PR_AUDIT_COMMITS_FLAG: ${{ vars.ISSUE_PR_AUDIT_COMMITS_FLAG || '8' }}
           ISSUE_PR_AUDIT_STALL_HOURS: ${{ vars.ISSUE_PR_AUDIT_STALL_HOURS || '24' }}
           ISSUE_PR_AUDIT_BLOCKED_LABELS: ${{ vars.ISSUE_PR_AUDIT_BLOCKED_LABELS || '' }}
+          ISSUE_PR_AUDIT_TRACKER_LABELS: ${{ vars.ISSUE_PR_AUDIT_TRACKER_LABELS || '' }}
           ISSUE_PR_AUDIT_MAX_BLOCKED_LOGS: ${{ vars.ISSUE_PR_AUDIT_MAX_BLOCKED_LOGS || '10' }}
           ISSUE_PR_AUDIT_REDACT_PRIVATE_IN_PUBLIC: ${{ vars.ISSUE_PR_AUDIT_REDACT_PRIVATE_IN_PUBLIC || 'true' }}
         run: bash scripts/issue_pr_audit_run.sh collect
