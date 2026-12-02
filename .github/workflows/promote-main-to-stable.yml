@@ -141,7 +141,7 @@ jobs:
     # A poller retry (cycle_retry=true, issue #10037) runs the same guarded
     # cycle; it never reaches the promote job below.
     if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.cycle_retry == true)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     # The smoke gate alone can take ~2-3h. The default 30m idle wait plus 5h
     # smoke wait leaves 10m for setup and cleanup under this job cap.
     timeout-minutes: 340
@@ -215,7 +215,7 @@ jobs:
 
   promote:
     if: github.event_name == 'workflow_dispatch' && inputs.cycle_retry != true
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     concurrency:
       group: promote-main-to-stable
