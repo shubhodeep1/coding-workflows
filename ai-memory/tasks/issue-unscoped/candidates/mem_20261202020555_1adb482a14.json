@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Issue #10458 Gap 1: \"nothing does the same for `ai-review.yml` / `internal-review.yml` / `review_autofix.yml` runs.\" Suggested fix: \"when the newest review-family run on an open AI PR's current head failed ... POST `rerun-failed-jobs` once per run/head.\"\n  expected_change_site: scripts/ci_cancelled_rerun.py `REVIEW_RUNNER_LOST_WRAPPERS` (line ~1042) and `list_review_runs` listing loop; possibly .github/workflows/review_autofix.yml to add a `[pr:N]` `run-name`\n  confidence=3\n  flagged_by: [anthropic_claude-sonnet-5_5, minimax_minimax-m3]\n  EVIDENCE: `REVIEW_RUNNER_LOST_WRAPPERS = (\"ai-review.yml\", \"internal-review.yml\")` does not include `review_autofix.yml`, so the poller's last-resort direct `review_autofix.yml` dispatch (`_dispatch_review_for_conflicts`) has no [pr:N] run-name, is not listed, and recovers only through the `ai:done` stall ladder; wrapper-called review_autofix.yml runs are covered because their jobs are the wrapper run's jobs; the PR documents the exclusion (scripts/ci_cancelled_rerun.py:1048-1052, README, changelog, agents.d/10458-review-runner-lost-rerun.md \"Not covered\" bullet); the fix needs a run-name on review_autofix.yml, which is outside the plan's files_touched grant; binding it would weaken `trusted_pr_named` (#6629); earlier rounds accepted it as a residual; both reviewers rate it SEVERITY: NIT and say it should not block\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- TASK_GAP\n  Requirement: Issue #10458, Gap 1: \"nothing does the same for `ai-review.yml` / `internal-review.yml` / `review_autofix.yml` runs\". Suggested fix: \"when the newest review-family run on an open AI PR's current head failed ... POST `rerun-failed-jobs` once per run/head.\"\n  Expected change site: scripts/ci_cancelled_rerun.py, REVIEW_RUNNER_LOST_WRAPPERS / list_review_runs.\n  Evidence of absence: REVIEW_RUNNER_LOST_WRAPPERS = (\"ai-review.yml\", \"internal-review.yml\") does not list review_autofix.yml. Wrapper-called review_autofix.yml runs are covered. The poller's last-resort direct review_autofix.yml dispatch is not covered: it has no [pr:N] run-name and recovers only through the ai:done stall ladder. The exclusion is documented (scripts/ci_cancelled_rerun.py:1048-1052, README, changelog, agents fragment), but the issue itself does not defer it. Earlier rounds accepted it as a residual, because a safe binding needs a run-name on review_autofix.yml, which is outside files_touched. Recorded again only because the issue names review_autofix.yml explicitly. Should not block.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 2\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- TASK_GAP\n  Requirement: Issue #10458 Gap 1: \"nothing does the same for `ai-review.yml` / `internal-review.yml` / `review_autofix.yml` runs.\" The Suggested fix covers \"the newest review-family run on an open AI PR's current head\" without excluding any wrapper.\n  Expected change site: scripts/ci_cancelled_rerun.py `REVIEW_RUNNER_LOST_WRAPPERS` (line ~1042) and `list_review_runs` listing loop; possibly .github/workflows/review_autofix.yml to add a `[pr:N]` `run-name` so direct dispatches can be bound to a PR.\n  Evidence of absence: `REVIEW_RUNNER_LOST_WRAPPERS = (\"ai-review.yml\", \"internal-review.yml\")` does not include `review_autofix.yml`, so a direct dispatch of `review_autofix.yml` (the poller's `_dispatch_review_for_conflicts` last-resort fallback) is not listed and can only recover through the `ai:done` stall ladder. The PR documents this as an in-scope deferral (scripts/ci_cancelled_rerun.py:1048-1052, README row, changelog fragment, agents.d/10458-review-runner-lost-rerun.md \"Not covered\" bullet). Such a run has no PR run-name and no `pull_request` trigger, and binding it to a PR would weaken `trusted_pr_named` (#6629). The fix needs a run-name outside the `files_touched` grant. Recovery still works via the stall ladder, so the runtime impact is bounded.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 3\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "c84520ed7137c2eaf4e3e8a43ce3194db30ffe0b9f55cc08d2b252829a2a3b10",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10460,
+    "run_id": "46790294700",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46790294700",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261202020555_1adb482a14",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10460,
+    "run_id": "46790294700"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-02T02:05:55Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
