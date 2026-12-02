@@ -37,8 +37,8 @@ resolves only that checkout and requires its HEAD to equal
 ``WORKFLOW_SUPPORT_REF`` (#10166).
 
 ``.github/workflows/test-and-mark-stable.yml`` uses the same approach for its
-largest ``e2e-smoke-test`` step bodies (#7991): ``scripts/stable_e2e_step_*.sh``
-are read from a ``github.sha``-pinned sparse checkout, copied to
+largest ``e2e-smoke-test`` step bodies (#7991; Phase 3c joined them in #10344,
+Phase 3b and 6 in #10410): ``scripts/stable_e2e_step_*.sh`` are read from a ``github.sha``-pinned sparse checkout, copied to
 ``RUNNER_TEMP`` and ``source``d once ``STABLE_E2E_STEP_SCRIPTS_VERIFIED=true``.
 :func:`expanded_test_and_mark_stable_text` inlines them again for tests.
 
@@ -147,8 +147,12 @@ TEST_AND_MARK_STABLE_STEP_SCRIPTS: dict[str, str] = {
 	"Phase 4b: Verify editor restored canary (pytest + retry)": "stable_e2e_step_verify_bait_removed.sh",
 	"Deep verify: inspect all workflow run steps": "stable_e2e_step_deep_verify.sh",
 	"Phase 7: Close PR and verify cancel_on_pr_close fires": "stable_e2e_step_verify_cancel_on_close.sh",
+	# #10410: moved to keep the workflow 50,000+ bytes under the 430,000-byte ceiling.
+	"Phase 3b: Wait for PR creation (implement phase)": "stable_e2e_step_wait_implement.sh",
 	# Issue #10344: moved to keep the workflow under the 430,000-byte headroom check.
 	"Phase 3c: Inject editor bait commit on PR branch": "stable_e2e_step_inject_bait.sh",
+	# #10410: moved with Phase 3b.
+	"Phase 6: Simulate review-blocked and verify poller handles it": "stable_e2e_step_review_blocked_sim.sh",
 }
 
 # implement.yml step name -> script under scripts/ (#9678; the editor step
