@@ -136,6 +136,9 @@ def _setup(tmp_path: Path, queue: list[dict], with_module: bool = True, with_mar
 		"GITHUB_WORKSPACE": str(repo),
 		"WORKSPACE_PATH": str(repo),
 		"EDITOR_SUMMARY_FILE": str(editor_summary),
+		# Issue #10510: a breaker line another test left in /tmp turned the
+		# optional gh calls into skips; each test gets its own breaker file.
+		"GH_RATE_LIMIT_BREAKER_FILE": str(tmp_path / "breaker"),
 	})
 	return repo, env
 
@@ -1569,10 +1572,29 @@ def test_acceptance_fetch_reads_the_newest_trusted_plan_comment(tmp_path):
 	proc = _run_step(tmp_path, repo, dict(env, PREPUSH_TEST_GATE_STEP_MODE="acceptance_fetch"))
 	assert "STEP_RETURNED" in proc.stdout, proc.stderr
 	data = json.loads((tmp_path / "runtime" / "prepush_gate" / "acceptance.json").read_text(encoding="utf-8"))
-	assert data["state"] == "valid" and data["tests"][0]["path"] == "tests/test_a.py"
+	assert data["state"] == "valid" and data["tests"][0]["path"] == "tests/test_a.py", proc.stderr
 	calls = _gh_calls(log)
 	assert len(calls) <= 2 and sum("comments" in c for c in calls) == 1
 	assert _docker_runs(tmp_path) == 0
+
+
+def test_acceptance_fetch_ignores_an_inherited_rate_limit_breaker(tmp_path, monkeypatch):
+	# Issue #10510: an active breaker line inherited from the environment must
+	# not skip the fetch's optional gh calls.
+	inherited = tmp_path / "inherited_breaker"
+	inherited.write_text("core 9999999999\n", encoding="utf-8")
+	monkeypatch.setenv("GH_RATE_LIMIT_BREAKER_FILE", str(inherited))
+	repo, env = _setup(tmp_path, [PASS])
+	comments = [{"user": {"login": "pipeline-bot"}, "created_at": "2026-10-02T00:00:00Z", "body": _marker_body()}]
+	log = _with_fake_gh(tmp_path, env, comments)
+	env["PERSIST_REPAIR_LOOP_ENABLED"] = "true"
+	proc = _run_step(tmp_path, repo, dict(env, PREPUSH_TEST_GATE_STEP_MODE="acceptance_fetch"))
+	assert "STEP_RETURNED" in proc.stdout, proc.stderr
+	data = json.loads((tmp_path / "runtime" / "prepush_gate" / "acceptance.json").read_text(encoding="utf-8"))
+	assert data["state"] == "valid" and data["tests"][0]["path"] == "tests/test_a.py", proc.stderr
+	assert "kind=breaker" not in proc.stderr
+	assert sum("comments" in c for c in _gh_calls(log)) == 1
+	assert inherited.read_text(encoding="utf-8") == "core 9999999999\n"
 
 
 def _label_env(tmp_path: Path, env: dict[str, str], state: str, labels: list[str] | None) -> Path:
