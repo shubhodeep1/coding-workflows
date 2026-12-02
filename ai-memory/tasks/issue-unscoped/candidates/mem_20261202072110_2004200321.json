@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Move 47 slow/small test steps from `tests-promote-stall-and-review` to `tests-system-python` legs (avoiding leg 7).\n  expected_change_site: .github/workflows/ci.yml\n  confidence=5\n  flagged_by: [google_gemini-3_1-flash-lite]\n  EVIDENCE: The PR diff (LAST RUN DIFF) correctly identifies all 47 steps in `tests-promote-stall-and-review` (verified via source order). They are placed in `tests-system-python` with `if: strategy.job-index == N` guards, which confirms the move. The leg 7 exclusion and the 20-minute `timeout-minutes` constraint are respected. (Reviewer marked this SEVERITY: BLOCKER, but its own evidence text says the deliverable is present. The other three reviewers reported no task gaps and say the 47 steps were moved with one-leg `strategy.job-index` guards that skip leg 7.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- TASK_GAP\n  Requirement: Move 47 slow/small test steps from `tests-promote-stall-and-review` to `tests-system-python` legs (avoiding leg 7).\n  Expected change site: .github/workflows/ci.yml\n  Evidence of absence: The PR diff (LAST RUN DIFF) correctly identifies all 47 steps in `tests-promote-stall-and-review` (verified via source order). They are placed in `tests-system-python` with `if: strategy.job-index == N` guards, which confirms the move. The leg 7 exclusion and the 20-minute `timeout-minutes` constraint are respected.\n  SEVERITY: BLOCKER\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "6d30c48fcdeccde03e7817d2b7618d906faf5e7a01920958d41717c2d96ca1f8",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10434,
+    "run_id": "46824030690",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46824030690",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261202072110_2004200321",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10434,
+    "run_id": "46824030690"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-02T07:21:10Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
