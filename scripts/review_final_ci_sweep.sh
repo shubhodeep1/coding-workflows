@@ -618,7 +618,7 @@ review_final_ci_sweep_main()
 			| select(($mine | length) > 0)
 			| select(all($mine[]; (.status // "") == "completed"))
 			| select(any($mine[]; (.conclusion // "") == "success") | not)
-			| ([$mine[] | select((.conclusion // "") == "failure" and (((.display_title // "") | endswith(" [sync-quick]")) | not)) | (.updated_at // "")]
+			| ([$mine[] | select((.conclusion // "") == "failure" and (((.display_title // "") | (endswith(" [sync-quick]") or endswith(" [delta]"))) | not)) | (.updated_at // "")]
 				| map(select(test("^[0-9]{4}-"))) | max) as $failed_at
 			| select($failed_at != null)
 			| "\(.number) \(.head_sha) \(.head_ref // "-") \($failed_at)"]
