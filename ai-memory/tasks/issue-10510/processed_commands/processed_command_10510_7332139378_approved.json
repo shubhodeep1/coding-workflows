@@ -5,13 +5,25 @@
   "entry_id": "processed_command_10510_7332139378_approved",
   "issue_number": 10510,
   "metadata": {
+    "branch": "ai/issue-10510",
+    "changed_files": [
+      "changelog.d/10510-isolate-gh-rate-limit-breaker-in-tests.md",
+      "tests/conftest.py",
+      "tests/test_conftest_rate_limit_breaker_isolation.py",
+      "tests/test_review_prepush_test_gate.py"
+    ],
+    "issue_number": 10510,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/10510",
+    "pr_number": 10512,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/10512",
+    "run_attempt": "1",
+    "run_id": "46790205724",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/46790205724"
   },
   "run_attempt": 1,
   "run_id": "46790205724",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-02T01:51:47Z",
+  "status": "completed",
+  "timestamp": "2026-12-02T02:09:11Z",
   "workflow": "implement"
 }
