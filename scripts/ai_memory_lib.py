@@ -3289,7 +3289,15 @@ class _MemorySparseWriteFallback(Exception):
         self.reason = reason
 
 
+# Count of sparse-fallback lines printed in this process. persist_memory_operation
+# compares it across write-clone retry attempts so a retry after a logged
+# fallback skips the sparse path and the line prints once per write.
+_memory_sparse_write_fallback_count = 0
+
+
 def _log_memory_sparse_write_fallback(reason: str) -> None:
+    global _memory_sparse_write_fallback_count
+    _memory_sparse_write_fallback_count += 1
     print(
         f"ai-memory: sparse write checkout fell back to full checkout (reason={reason})",
         file=sys.stderr,
@@ -3904,10 +3912,17 @@ def persist_memory_operation(
         # sparse_dirs is passed only when non-empty, so a two-argument
         # _clone_for_memory_branch (test fakes) keeps working.
         if clone_sparse_dirs:
-            return _run_memory_read_with_retry(
-                lambda: _clone_for_memory_branch(repo_root, memory_branch, sparse_dirs=clone_sparse_dirs),
-                target="write-clone",
-            )
+            fallback_count_at_start = _memory_sparse_write_fallback_count
+
+            def _sparse_write_clone_attempt() -> Path:
+                # Once an attempt has logged a sparse fallback, a transient
+                # retry uses the plain clone: the fallback line prints once
+                # and the failing sparse setup is not repeated (issue #10497).
+                if _memory_sparse_write_fallback_count != fallback_count_at_start:
+                    return _clone_for_memory_branch(repo_root, memory_branch)
+                return _clone_for_memory_branch(repo_root, memory_branch, sparse_dirs=clone_sparse_dirs)
+
+            return _run_memory_read_with_retry(_sparse_write_clone_attempt, target="write-clone")
         return _run_memory_read_with_retry(
             lambda: _clone_for_memory_branch(repo_root, memory_branch),
             target="write-clone",

@@ -697,6 +697,44 @@ def test_sparse_write_with_single_branch_clone_off_logs_fallback() -> None:
 		assert _tip_name_status(Path(fixture["upstream"])) == [f"A\tai-memory/runs/{_SPARSE_RUN_ID}/ledger/events.jsonl"]
 
 
+def test_sparse_fallback_logs_once_across_transient_clone_retry() -> None:
+	# A transient failure of the clone after a logged fallback makes the
+	# write-clone retry wrapper call again; the retry must take the plain
+	# clone, so the fallback line still prints exactly once.
+	with tempfile.TemporaryDirectory(prefix="memory-sparse-") as td, _unset_env("SUPPORT_AI_MEMORY_DIR", "AI_MEMORY_SPARSE_WRITE_ENABLED"), _patched_env({"AI_MEMORY_SINGLE_BRANCH_CLONE_ENABLED": "false"}):
+		root = Path(td)
+		fixture = _init_upstream_with_sparse_memory_store(root)
+		original_full_clone = ai_memory_lib._full_repo_clone_for_memory_branch
+		original_backoff = ai_memory_lib._push_retry_backoff_seconds
+		full_clone_calls: list[int] = []
+
+		def flaky_full_clone(*args: object, **kwargs: object) -> Path:
+			full_clone_calls.append(1)
+			if len(full_clone_calls) == 1:
+				raise ai_memory_lib.MemoryGitError("git clone failed with exit 128\nstderr:\nfatal: unable to access: The requested URL returned error: 403\n")
+			return original_full_clone(*args, **kwargs)
+
+		stderr = io.StringIO()
+		ai_memory_lib._full_repo_clone_for_memory_branch = flaky_full_clone
+		ai_memory_lib._push_retry_backoff_seconds = lambda *_args, **_kwargs: 0.0
+		try:
+			with contextlib.redirect_stderr(stderr):
+				result = _persist_ledger_event(
+					Path(fixture["host"]),
+					sparse_paths=ai_memory_lib.run_event_sparse_paths(_SPARSE_RUN_ID),
+				)
+		finally:
+			ai_memory_lib._full_repo_clone_for_memory_branch = original_full_clone
+			ai_memory_lib._push_retry_backoff_seconds = original_backoff
+
+		fallback_lines = [line for line in stderr.getvalue().splitlines() if "sparse write checkout fell back" in line]
+		assert fallback_lines == ["ai-memory: sparse write checkout fell back to full checkout (reason=single_branch_off)"]
+		assert len(full_clone_calls) == 2, full_clone_calls
+		assert result["did_push"] is True
+		assert result["sparse"] is False
+		assert _tip_name_status(Path(fixture["upstream"])) == [f"A\tai-memory/runs/{_SPARSE_RUN_ID}/ledger/events.jsonl"]
+
+
 def test_sparse_write_rebases_after_concurrent_push() -> None:
 	with tempfile.TemporaryDirectory(prefix="memory-sparse-") as td, _unset_env("SUPPORT_AI_MEMORY_DIR", "AI_MEMORY_SPARSE_WRITE_ENABLED"):
 		root = Path(td)
