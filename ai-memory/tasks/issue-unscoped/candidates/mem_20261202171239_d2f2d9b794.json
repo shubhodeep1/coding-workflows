@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/gh_helpers.sh:2132-2136 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, z-ai_glm-5_3-flash]\n  PROBLEM: `_is_gh_permanent_failure` has two consecutive greps; the stale first one (old `Field '[A-Za-z_]+' doesn't exist on type` pattern) is dead, and only the corrected second grep sets the return status.\n  WHY: A later edit to only one line could silently change retry classification; the merge-resolve commit reintroduced a line the previous autofix had removed. Reviewers rated this NIT, mapped to low. Google Gemini described it as a duplicate function definition and cited lines 2132-2136.\n- scripts/collect_workflow_logs.py:794-798 | severity=low | confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, z-ai_glm-5_3-flash]\n  PROBLEM: In `normalize_workflow_family`, line 795 `tier1_stem = Path(workflow_path).stem.lower()` is a dead assignment overwritten on line 796, and the return on line 798 strips the `ai-`/`internal-` prefix a second time (a no-op).\n  WHY: Output is unchanged, but the code misleads readers, and the merge restored cleanup that the previous autofix had already done. Reviewers rated this NIT, mapped to low.\n- scripts/collect_workflow_logs.py:2236 | severity=low | confidence=4\n  flagged_by: [google_gemini-3_1-flash-lite]\n  PROBLEM: `_ai_memory_from_full_logs` short-circuits the inner line loop but does not stop processing later steps in the outer loop after the `AI_MEMORY_TELEMETRY_MAX_LINES_PER_RUN` cap is reached.\n  WHY: This causes unnecessary `splitlines()` and processing on large logs. The reviewer rated it NIT, mapped to low. Two other reviewers said the step-loop cap is already present at lines 2222 and 2242.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Fix for R4 in `analysis/workflow-optimization-2026-11-28-2.md`: \"Make `REVIEWER_FINDINGS \u2026 reason=flagged_by_missing` say why the counts are unavailable\"; validate/default the count values to 0 explicitly instead of casting with `int(...)`.\n  expected_change_site: scripts/review_findings_record.py:800 (`emit_reviewer_findings_lines`)\n  confidence=4\n  flagged_by: [google_gemini-3_1-flash-lite]\n  EVIDENCE: scripts/review_findings_record.py casts `missing_counts['issues']` etc. directly to `int()`, so a non-castable value would crash log emission. Rated MAJOR by the reviewer. Two other reviewers said this was already fixed with `.get()` and a `type(value) is int and value >= 0` gate.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/gh_helpers.sh:2135-2136 | severity=NIT | confidence=5\n  PROBLEM: `_is_gh_permanent_failure` has two consecutive greps; line 2135 uses the old pattern `Field '[A-Za-z_]+' doesn't exist on type` and is dead, while line 2136 uses the corrected pattern.\n  WHY: A later edit to only one line would either have no effect or silently change retry classification; merge commit 2551c889 reintroduced it.\n- scripts/collect_workflow_logs.py:795-798 | severity=NIT | confidence=5\n  PROBLEM: In `normalize_workflow_family`, line 795 is a dead assignment overwritten on line 796, and line 798 strips the `ai-`/`internal-` prefix a second time.\n  WHY: Output is unchanged, so the only effect is on maintainability.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- scripts/gh_helpers.sh:2132-2136 | severity=NIT | confidence=5\n  PROBLEM: The file has a duplicate `_is_gh_permanent_failure` definition, with the stale version at line 2132 alongside the updated version at line 2136.\n  WHY: The second grep executes and sets the final exit status, but the duplicated logic is confusing and prone to regressions.\n- scripts/collect_workflow_logs.py:794-798 | severity=NIT | confidence=5\n  PROBLEM: `normalize_workflow_family` has a dead assignment immediately overwritten, and the return uses a redundant `re.sub`.\n  WHY: There is no runtime failure, but it regresses the previous autofix cleanup.\n- scripts/collect_workflow_logs.py:2236 | severity=NIT | confidence=4\n  PROBLEM: `_ai_memory_from_full_logs` does not stop processing subsequent steps in the outer loop after the `AI_MEMORY_TELEMETRY_MAX_LINES_PER_RUN` cap is reached.\n  WHY: This is an efficiency issue that adds unnecessary `splitlines()` and processing on large logs.\n- TASK_GAP: Requirement: Fix for R4 in `analysis/workflow-optimization-2026-11-28-2.md` (\"Make `REVIEWER_FINDINGS \u2026 reason=flagged_by_missing` say why the counts are unavailable\"); validate/default count values to 0 explicitly.\n  Expected change site: scripts/review_findings_record.py:800 (`emit_reviewer_findings_lines`)\n  Evidence of absence: The code casts `missing_counts['issues']` etc. directly to `int()`, so a non-castable value would crash log emission.\n  severity=MAJOR | confidence=4\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/gh_helpers.sh:2135-2136 | severity=NIT | confidence=5\n  PROBLEM: `_is_gh_permanent_failure` runs two consecutive greps; line 2135 is the stale pre-fix line with the old pattern, and line 2136 carries the corrected pattern. Both are present at HEAD 2551c889.\n  WHY: Classification is correct only because the second grep's exit status wins; the first grep is dead and a later edit to only line 2135 could silently re-break the `field2`-style permanent classification.\n- scripts/collect_workflow_logs.py:795-798 | severity=NIT | confidence=5\n  PROBLEM: The merge-resolve commit reintroduced a dead `tier1_stem` assignment on line 795, overwritten by line 796, and the return on line 798 strips the prefix a second time.\n  WHY: Output is unchanged, but the dead assignment and double strip misrepresent the transformation and could diverge from the R3 classification contract in changelog.d/wfopt-2026-11-28-2-tier1-family.md.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "44b55c73f97341cb5aae424391b04dbd61f8ffa478bea7bc8adf50acffa684c3",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10295,
+    "run_id": "46927741548",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46927741548",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261202171239_d2f2d9b794",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10295,
+    "run_id": "46927741548"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 4 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-02T17:12:39Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
