@@ -1,0 +1,24 @@
+{
+  "discovered_at": "2026-12-02T06:30:07Z",
+  "issue_number": 10484,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 002 as out-of-scope; anchor=(none; CI check-run `lint`, run 46810913274):0-0; cited_path=(none; CI check-run `lint`, run 46810913274, head 4eedd1fbab57); files_touched=.github/ai/claude_engine.json, .github/workflows/ci.yml, README.md, agents.d/claude-pool-capacity-tiers.md, changelog.d/claude-pool-capacity-tiers.md, scripts/ai_engine.sh, scripts/claude_engine.py, scripts/claude_pool_token.sh, scripts/review_untrusted_sandbox.sh, tests/test_claude_pool_tiers.py.",
+  "phase": "review_autofix",
+  "pr_number": 10490,
+  "record_id": "lesson_20261202063007_24ed8a1352",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "(none; CI check-run `lint`, run 46810913274, head 4eedd1fbab57)",
+    "(none; CI check-run `lint`, run 46810913274)",
+    ".github/ai/claude_engine.json",
+    ".github/workflows/ci.yml",
+    "README.md",
+    "agents.d/claude-pool-capacity-tiers.md",
+    "changelog.d/claude-pool-capacity-tiers.md",
+    "scripts/ai_engine.sh",
+    "scripts/claude_engine.py",
+    "scripts/claude_pool_token.sh",
+    "scripts/review_untrusted_sandbox.sh",
+    "tests/test_claude_pool_tiers.py"
+  ]
+}
