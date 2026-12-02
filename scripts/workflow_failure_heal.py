@@ -489,9 +489,25 @@ REPORT_IDENTITY_WORKFLOW_BY_KIND = {
 	# docs/plans/validation-failure-harness-routing-plan.md), issue-kind only.
 	"issue": ("workflow_failure_heal.yml", "unblock_judge.yml"),
 	"pull_request": ("workflow_failure_heal.yml",),
-	"autofix_failure": ("review_autofix.yml",),
+	# review_autofix_sweep.yml and workflow_failure_heal_non_retryable_backfill.yml
+	# run the non-retryable backfill (#7291): this repository's sweep and the
+	# consumers' reusable backfill job; their reports bind the token to the
+	# backfill's own run while run_refs keep the historical failed run (#10476).
+	"autofix_failure": ("review_autofix.yml", "review_autofix_sweep.yml", "workflow_failure_heal_non_retryable_backfill.yml"),
 	# The heal-report job of the clarify / plan / implement reusable workflows.
 	"phase_failure": ("clarify.yml", "plan.yml", "implement.yml"),
+	# The "Report refused AI engine fallbacks" step of the phase jobs
+	# (scripts/ai_engine_fallback_report.sh, #10476).
+	"engine_fallback": (
+		"clarify.yml",
+		"plan.yml",
+		"implement.yml",
+		"orchestrate.yml",
+		"orchestrate_clarify_respond.yml",
+		"orchestrate_poll.yml",
+		"security-audit.yml",
+		"validate.yml",
+	),
 	# The consumer's security audit run (reusable security-audit.yml).
 	"synced_security_finding": ("security-audit.yml",),
 	# The consumer's check-failure triage run (reusable check_failure_triage.yml, #8265).

@@ -102,15 +102,15 @@ Copy this block when adding a new entry:
   - `PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_workflow_failure_heal.py` passes after `tests/test_workflow_failure_heal_queue.py` and the `heal-queue` subcommand are removed.
 - **Owner:** @shubhodeep1
 
-### `scripts/workflow_failure_heal_non_retryable_backfill.sh` + the "Backfill non-retryable autofix failure reports" step of `.github/workflows/review_autofix_sweep.yml` + the `non-retryable-backfill` job of `workflow-templates/ai-review.yml`
+### `scripts/workflow_failure_heal_non_retryable_backfill.sh` + the "Backfill non-retryable autofix failure reports" step of `.github/workflows/review_autofix_sweep.yml` + the `non-retryable-backfill` job of `workflow-templates/ai-review.yml` + the reusable `.github/workflows/workflow_failure_heal_non_retryable_backfill.yml` that job calls
 
-- **Introduced in:** the PR for #7291 (2026-10-14)
+- **Introduced in:** the PR for #7291 (2026-10-14); the consumer job moved into the reusable workflow in the PR for #10476 (2026-12-01)
 - **Type:** long-running
 - **Removal trigger:** permanent — review annually (or together with the review/autofix reporter and heal intake in the entry above)
 - **Removal preflight checks:**
   - The last 10 runs of `review_autofix_sweep.yml` log `WORKFLOW_HEAL_NON_RETRYABLE_BACKFILL outcome=complete ... dispatched=0` and no `pr=<n> outcome=skip reason=tick_cap` line (`gh run view <id> --log | grep WORKFLOW_HEAL_NON_RETRYABLE_BACKFILL`), so no undiagnosed non-retryable failure is still waiting on the backfill.
   - The same runs log no `outcome=warn reason=listing_truncated` line, or every rotated window has been covered with `dispatched=0`.
-  - `rg -n 'workflow_failure_heal_non_retryable_backfill\.sh' .github/workflows workflow-templates` shows the sweep step and the consumer job removed first, and consumers have synced an `ai-review.yml` without the job.
+  - `rg -n 'workflow_failure_heal_non_retryable_backfill' .github/workflows workflow-templates` shows the sweep step, the consumer job and the reusable `workflow_failure_heal_non_retryable_backfill.yml` removed first (the reusable workflow only after consumers have synced an `ai-review.yml` without the job that calls it), and `workflow_failure_heal_non_retryable_backfill.yml` is dropped from `REPORT_IDENTITY_WORKFLOW_BY_KIND["autofix_failure"]` in `scripts/workflow_failure_heal.py`.
   - `PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_workflow_failure_heal.py` passes after the backfill selector and `tests/test_workflow_failure_heal_non_retryable_backfill.py` are removed.
 - **Owner:** @shubhodeep1
 

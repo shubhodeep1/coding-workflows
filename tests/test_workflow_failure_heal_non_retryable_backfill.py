@@ -8,6 +8,8 @@ review_autofix_sweep.yml and the consumer ai-review.yml template.
 
 from __future__ import annotations
 
+import base64
+import http.server
 import importlib.util
 import json
 import os
@@ -15,6 +17,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -27,6 +30,7 @@ REPORT_SH = SCRIPTS_DIR / "workflow_failure_heal_autofix_report.sh"
 BACKFILL_SH = SCRIPTS_DIR / "workflow_failure_heal_non_retryable_backfill.sh"
 SWEEP_YML = ROOT / ".github" / "workflows" / "review_autofix_sweep.yml"
 AI_REVIEW_TEMPLATE = ROOT / "workflow-templates" / "ai-review.yml"
+BACKFILL_YML = ROOT / ".github" / "workflows" / "workflow_failure_heal_non_retryable_backfill.yml"
 
 _spec = importlib.util.spec_from_file_location("workflow_failure_heal_backfill_under_test", HEAL_PY)
 heal = importlib.util.module_from_spec(_spec)
@@ -305,6 +309,94 @@ def test_driver_dispatches_marker_run_once_and_posts_marker() -> None:
 		assert "pr=20 head=" in result.stdout and "outcome=dispatched marker=posted" in result.stdout
 
 
+def _b64u(raw: bytes) -> str:
+	return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+
+# A well-formed (unsigned) token: the driver and reporter only forward it; the
+# intake's verification is covered in tests/test_workflow_failure_heal.py.
+FAKE_IDENTITY = ".".join(_b64u(json.dumps(part).encode()) for part in ({"alg": "RS256", "kid": "k"}, {"run_id": "424242"})) + "." + _b64u(b"signature-bytes")
+
+
+class _OidcStub(http.server.BaseHTTPRequestHandler):
+	seen: list[str] = []
+
+	def do_GET(self) -> None:  # noqa: N802
+		type(self).seen.append(self.path)
+		body = json.dumps({"value": FAKE_IDENTITY}).encode()
+		self.send_response(200)
+		self.send_header("Content-Type", "application/json")
+		self.send_header("Content-Length", str(len(body)))
+		self.end_headers()
+		self.wfile.write(body)
+
+	def log_message(self, *args) -> None:  # noqa: D401 - silence the stub
+		return
+
+
+def _with_oidc_stub(env: dict[str, str]) -> http.server.HTTPServer:
+	_OidcStub.seen = []
+	server = http.server.HTTPServer(("127.0.0.1", 0), _OidcStub)
+	threading.Thread(target=server.serve_forever, daemon=True).start()
+	env["ACTIONS_ID_TOKEN_REQUEST_URL"] = f"http://127.0.0.1:{server.server_address[1]}/token?api-version=2.0"
+	env["ACTIONS_ID_TOKEN_REQUEST_TOKEN"] = "request-bearer"
+	return server
+
+
+def test_driver_attaches_report_identity_bound_to_own_run() -> None:
+	# Issue #10476: with id-token: write the reporter requests an OIDC identity
+	# and names this backfill run as reporter_run_url (the run the token is
+	# bound to); run_refs keep the historical failed run for provenance.
+	with tempfile.TemporaryDirectory() as name:
+		tmp = Path(name)
+		env, state_file = _stage(tmp, _old_nodes(1))
+		env["GITHUB_RUN_ID"] = "777"
+		server = _with_oidc_stub(env)
+		try:
+			result = _run_driver(tmp, env)
+		finally:
+			server.shutdown()
+			server.server_close()
+		assert result.returncode == 0, result.stdout + result.stderr
+		state = json.loads(state_file.read_text())
+		assert len(state["dispatches"]) == 1, result.stdout
+		client_payload = state["dispatches"][0]["client_payload"]
+		assert client_payload["report_identity"] == FAKE_IDENTITY
+		report = client_payload["report"]
+		assert report["reporter_run_url"] == f"https://github.com/{REPO}/actions/runs/777"
+		assert str(report["run_refs"][0]["run_id"]) == "5000"
+		assert report["run_refs"][0]["url"].endswith("/actions/runs/5000")
+		assert any("audience=coding-workflows-heal-report" in path for path in _OidcStub.seen)
+		assert "WORKFLOW_HEAL_AUTOFIX_REPORT identity=attached pr=20" in result.stdout
+		assert FAKE_IDENTITY not in result.stdout + result.stderr
+		assert len(state["comments_posted"]) == 1
+		assert "outcome=dispatched marker=posted" in result.stdout
+
+
+@pytest.mark.parametrize("own_run", ["", "0", "12ab", "0123"])
+def test_driver_without_valid_own_run_requests_no_identity(own_run: str) -> None:
+	# The OIDC env is present but the backfill's own run cannot be named, so
+	# no token is requested and the reporter URL stays the historical run.
+	with tempfile.TemporaryDirectory() as name:
+		tmp = Path(name)
+		env, state_file = _stage(tmp, _old_nodes(1))
+		env["GITHUB_RUN_ID"] = own_run
+		server = _with_oidc_stub(env)
+		try:
+			result = _run_driver(tmp, env)
+		finally:
+			server.shutdown()
+			server.server_close()
+		assert result.returncode == 0, result.stdout + result.stderr
+		state = json.loads(state_file.read_text())
+		assert len(state["dispatches"]) == 1, result.stdout
+		client_payload = state["dispatches"][0]["client_payload"]
+		assert "report_identity" not in client_payload
+		assert client_payload["report"]["reporter_run_url"] == f"https://github.com/{REPO}/actions/runs/5000"
+		assert _OidcStub.seen == []
+		assert "identity=absent reason=oidc_unavailable" in result.stdout
+
+
 def test_driver_skips_untrusted_and_diagnosed_prs() -> None:
 	old = (datetime.now(timezone.utc) - timedelta(hours=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
 	untrusted = _pr_node(30, [_failure_comment(author="mallory", created=old)])
@@ -516,21 +608,59 @@ def test_sweep_step_wiring() -> None:
 	assert step["run"].strip() == "bash .ci-rerun-support/scripts/workflow_failure_heal_non_retryable_backfill.sh"
 	for key, value in _expected_env().items():
 		assert step["env"][key] == value
-	assert "id-token" not in job["permissions"]
+	# Issue #10476: the backfill's heal reports carry an OIDC report identity.
+	assert job["permissions"]["id-token"] == "write"
+
+
+CONSUMER_IF = "${{ github.event_name == 'schedule' && vars.WORKFLOW_HEAL_NON_RETRYABLE_BACKFILL_ENABLED != 'false' && vars.WORKFLOW_HEAL_ENABLED != 'false' }}"
 
 
 def test_consumer_job_wiring() -> None:
 	yaml = pytest.importorskip("yaml")
 	job = yaml.safe_load(AI_REVIEW_TEMPLATE.read_text(encoding="utf-8"))["jobs"]["non-retryable-backfill"]
-	assert job["permissions"] == {"contents": "read"}
-	assert "github.event_name == 'schedule'" in job["if"]
-	checkout = job["steps"][0]["with"]
-	assert checkout["ref"] == "stable" and checkout["persist-credentials"] is False
-	assert checkout["repository"] == "shubhodeep1/coding-workflows"
-	step = job["steps"][1]
+	# Issue #10476: the consumer calls the reusable workflow hosted here, so the
+	# token's job_workflow_ref names coding-workflows; same gate as before.
+	assert job["uses"] == "shubhodeep1/coding-workflows/.github/workflows/workflow_failure_heal_non_retryable_backfill.yml@stable"
+	assert job["permissions"] == {"contents": "read", "id-token": "write"}
+	assert job["if"] == CONSUMER_IF
+	assert job["secrets"] == {"GH_PAT": "${{ secrets.GH_PAT }}"}
+	assert "steps" not in job and "runs-on" not in job
+
+
+def test_backfill_workflows_grant_id_token() -> None:
+	yaml = pytest.importorskip("yaml")
+	doc = yaml.safe_load(BACKFILL_YML.read_text(encoding="utf-8"))
+	triggers = doc.get("on", doc.get(True))
+	assert set(triggers) == {"workflow_call"}
+	assert set(triggers["workflow_call"]["secrets"]) == {"GH_PAT"}
+	assert triggers["workflow_call"]["secrets"]["GH_PAT"]["required"] is True
+	assert list(doc["jobs"]) == ["non-retryable-backfill"]
+	job = doc["jobs"]["non-retryable-backfill"]
+	assert job["permissions"] == {"contents": "read", "id-token": "write"}
+	steps = {step["name"]: step for step in job["steps"]}
+	checkout = steps["Check out trusted non-retryable backfill support"]
+	assert checkout["uses"].startswith("actions/checkout@")
+	assert checkout["with"]["repository"] == "shubhodeep1/coding-workflows"
+	assert checkout["with"]["ref"] == "${{ env.SCRIPT_REF }}"
+	assert checkout["with"]["path"] == ".non-retryable-backfill-support"
+	assert checkout["with"]["persist-credentials"] is False
+	resolve = steps["Resolve workflow support ref"]["run"]
+	assert "workflow_failure_heal_non_retryable_backfill\\.yml@[0-9a-f]{40}$" in resolve
+	assert 'support_ref_pin="stable"' in resolve
+	assert "rev-parse HEAD" in steps["Verify pinned support checkout"]["run"]
+	step = steps["Backfill non-retryable autofix failure reports"]
+	assert step["continue-on-error"] is True
 	assert step["run"].strip() == "bash .non-retryable-backfill-support/scripts/workflow_failure_heal_non_retryable_backfill.sh"
 	for key, value in _expected_env().items():
 		assert step["env"][key] == value
+	assert step["env"]["REPOSITORY"] == "${{ github.repository }}"
+	assert step["env"]["WORKFLOW_HEAL_ENABLED"] == "${{ vars.WORKFLOW_HEAL_ENABLED || 'true' }}"
+	# Both callers grant the token: the sweep job here and the consumer job.
+	assert yaml.safe_load(SWEEP_YML.read_text(encoding="utf-8"))["jobs"]["sweep"]["permissions"]["id-token"] == "write"
+	consumer = yaml.safe_load(AI_REVIEW_TEMPLATE.read_text(encoding="utf-8"))["jobs"]["non-retryable-backfill"]
+	assert consumer["permissions"]["id-token"] == "write"
+	# The intake accepts tokens from exactly these backfill hosts.
+	assert {"review_autofix_sweep.yml", "workflow_failure_heal_non_retryable_backfill.yml"} <= set(heal.REPORT_IDENTITY_WORKFLOW_BY_KIND["autofix_failure"])
 
 
 def test_wiring_text_without_yaml() -> None:
@@ -538,4 +668,5 @@ def test_wiring_text_without_yaml() -> None:
 	template = AI_REVIEW_TEMPLATE.read_text(encoding="utf-8")
 	assert "scripts/workflow_failure_heal_non_retryable_backfill.sh" in sweep
 	assert "  non-retryable-backfill:\n" in template
+	assert "scripts/workflow_failure_heal_non_retryable_backfill.sh" in BACKFILL_YML.read_text(encoding="utf-8")
 	assert os.access(BACKFILL_SH, os.X_OK)
