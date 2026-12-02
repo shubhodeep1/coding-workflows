@@ -1,0 +1,23 @@
+{
+  "discovered_at": "2026-12-02T11:01:16Z",
+  "issue_number": 10440,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 003 as out-of-scope; anchor=(check-run) review / codex-agent:n/a; cited_path=(check-run) review / codex-agent, run 46835207533, job 143315579013; files_touched=.github/workflows/ci.yml, .github/workflows/review_autofix_sweep.yml, README.md, agents.d/10440-ci-budget-timeout-rerun.md, changelog.d/10440-ci-budget-timeout-rerun.md, scripts/ci_cancelled_rerun.py, scripts/review_final_ci_failed.sh, tests/test_ci_cancelled_rerun.py, tests/test_review_final_ci.py.",
+  "phase": "review_autofix",
+  "pr_number": 10444,
+  "record_id": "lesson_20261202110116_d59e9ed5f4",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "(check-run) review / codex-agent, run 46835207533, job 143315579013",
+    "(check-run) review / codex-agent",
+    ".github/workflows/ci.yml",
+    ".github/workflows/review_autofix_sweep.yml",
+    "README.md",
+    "agents.d/10440-ci-budget-timeout-rerun.md",
+    "changelog.d/10440-ci-budget-timeout-rerun.md",
+    "scripts/ci_cancelled_rerun.py",
+    "scripts/review_final_ci_failed.sh",
+    "tests/test_ci_cancelled_rerun.py",
+    "tests/test_review_final_ci.py"
+  ]
+}
