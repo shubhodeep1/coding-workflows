@@ -1019,7 +1019,7 @@ def classify_cancelled_run_cli(argv: list[str]) -> int:
 #      (aggregates such as `lint` are ignored) and no cancelled or timed-out
 #      job. Each failed job has exactly one failed step.
 #   3. The red base run has a failed job of the same name whose only failed
-#      step has the same name.
+#      step has the same name. Cancelled jobs of the base run are ignored.
 #   4. Each failed job's log names at least one failing test and fewer than
 #      the parser's cap (a capped list may be incomplete), and every test it
 #      names is also named by the same job's log in the red base run.
@@ -1102,8 +1102,14 @@ def _single_failed_step(job: dict) -> str:
 	return failed[0]
 
 
-def _failed_test_jobs(jobs: list[dict]) -> dict[str, dict] | None:
-	"""Failed jobs by name (aggregates dropped); None when the run is not a plain test failure."""
+def _failed_test_jobs(jobs: list[dict], strict: bool = True) -> dict[str, dict] | None:
+	"""Failed jobs by name (aggregates dropped).
+
+	With strict (the pull request's run), None when any other job was
+	cancelled or timed out, or two failed jobs share a name: the run is not a
+	plain test failure. Without it (the base run), such jobs are left out: a
+	red base run often has cancelled jobs, and only its failed ones are compared.
+	"""
 	failed: dict[str, dict] = {}
 	for job in jobs:
 		if job["name"] in INHERITED_AGGREGATE_JOBS:
@@ -1111,7 +1117,9 @@ def _failed_test_jobs(jobs: list[dict]) -> dict[str, dict] | None:
 		if job["conclusion"] in ("success", "skipped", "neutral"):
 			continue
 		if job["conclusion"] != "failure" or job["name"] in failed:
-			return None
+			if strict:
+				return None
+			continue
 		failed[job["name"]] = job
 	return failed
 
@@ -1148,7 +1156,7 @@ def classify_inherited(repo: str, run_id: int, base: str, workflow: str, attempt
 			return "own reason=non_test_failure"
 		if not failed or len(failed) > INHERITED_MAX_FAILED_JOBS:
 			return "own reason=failed_job_count"
-		base_failed = _failed_test_jobs(_latest_attempt_jobs(repo, base_run)) or {}
+		base_failed = _failed_test_jobs(_latest_attempt_jobs(repo, base_run), strict=False) or {}
 		for name, job in failed.items():
 			step = _single_failed_step(job)
 			if not step:

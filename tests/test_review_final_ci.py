@@ -2132,6 +2132,14 @@ def test_failure_inherited_from_a_red_base_is_not_sent_back_to_review(fake_gh) -
 	assert "ai:final-ci-failed:v1" not in bodies[0] and f"/actions/runs/{BASE_RUN}" in bodies[0]
 
 
+def test_cancelled_jobs_in_the_red_base_run_do_not_block_the_comparison(fake_gh) -> None:
+	base_jobs = [_test_job("tests-promote-stall-and-review", 21), _test_job("orchestrate-poll (2)", 22, "cancelled", ()),
+		_test_job("lint", 23, "failure", ("Require every CI job to succeed",))]
+	result, calls = _inherited_failed(fake_gh, _inherited_fixtures(base_jobs=base_jobs))
+	assert "outcome=inherited_deferred reason=base_red" in result.stdout, result.stdout + result.stderr
+	assert _dispatches(calls) == []
+
+
 def test_inherited_marker_is_posted_once_per_head(fake_gh) -> None:
 	marker = {"user": {"login": "github-actions[bot]", "type": "Bot"}, "author_association": "NONE",
 		"body": f"x\n\n<!-- ai:final-ci-inherited:v1 pr=7 head={SHA} base_run=1 -->"}
