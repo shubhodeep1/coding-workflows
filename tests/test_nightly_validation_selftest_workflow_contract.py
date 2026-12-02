@@ -135,7 +135,7 @@ def test_status_commit_runs_in_separate_job_from_generated_tests() -> None:
 	assert 'needs: validation-selftest' in commit_job
 	assert "if: always() && github.ref_type == 'branch'" in commit_job
 	assert 'contents: read' in commit_job
-	assert 'uses: actions/checkout@v5' in commit_job
+	assert 'uses: actions/checkout@v7' in commit_job
 	assert 'uses: actions/download-artifact@v8' in commit_job
 	assert 'name: validation-selftest-summary-${{ github.run_id }}-${{ github.run_attempt }}' in commit_job
 	assert 'validation_selftest_matrix.py' not in commit_job
@@ -420,7 +420,7 @@ def test_status_commit_job_checks_out_the_branch_tip() -> None:
 	# A run queued behind the concurrency group must see a status PR that
 	# merged while it waited, so the checkout takes the branch tip (#8229).
 	commit_job = _workflow_text().split('  commit-selftest-status:', 1)[1]
-	checkout = commit_job.split('uses: actions/checkout@v5', 1)[1].split('- name:', 1)[0]
+	checkout = commit_job.split('uses: actions/checkout@v7', 1)[1].split('- name:', 1)[0]
 	assert 'ref: ${{ github.ref }}' in checkout
 	assert 'persist-credentials: false' in checkout
 

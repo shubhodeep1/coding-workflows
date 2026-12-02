@@ -57,7 +57,7 @@ def test_smoke_is_dispatch_only_and_read_only() -> None:
 	for forbidden in ("push:", "pull_request:", "schedule:", "workflow_call:"):
 		assert forbidden not in on_block
 	assert re.search(r"(?m)^permissions:\n  contents: read$", smoke)
-	assert "actions/checkout@v4" in smoke
+	assert "actions/checkout@v7" in smoke
 
 
 def test_smoke_roster_and_editor_defaults_match_production() -> None:

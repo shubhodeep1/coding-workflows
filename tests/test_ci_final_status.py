@@ -261,9 +261,10 @@ def test_status_steps_are_the_last_steps_of_lint() -> None:
 	assert aggregate["id"] == "ci_require_all_jobs"
 
 	checkout, status = steps[-2], steps[-1]
-	assert checkout["if"] == "always() && !cancelled()"
+	# `!inputs.runner_image`: the nightly runner-image canary never posts a status (Refs #9421).
+	assert checkout["if"] == "always() && !cancelled() && !inputs.runner_image"
 	assert checkout["continue-on-error"] is True
-	assert checkout["uses"] == "actions/checkout@v5"
+	assert checkout["uses"] == "actions/checkout@v7"
 	assert checkout["with"]["ref"] == "${{ github.sha }}"
 	assert checkout["with"]["path"] == ".ci-final-status"
 	assert checkout["with"]["fetch-depth"] == 1
@@ -273,7 +274,7 @@ def test_status_steps_are_the_last_steps_of_lint() -> None:
 		"scripts/ci_final_status.sh", "scripts/gh_helpers.sh", "scripts/ci_cancelled_rerun.py",
 	]
 
-	assert status["if"] == "always() && !cancelled()"
+	assert status["if"] == "always() && !cancelled() && !inputs.runner_image"
 	assert status["continue-on-error"] is True
 	assert status["run"] == "bash .ci-final-status/scripts/ci_final_status.sh"
 	assert status["env"] == {
