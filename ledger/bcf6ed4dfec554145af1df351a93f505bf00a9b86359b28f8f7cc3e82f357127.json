@@ -3,7 +3,7 @@
  "fingerprint": "bcf6ed4dfec554145af1df351a93f505bf00a9b86359b28f8f7cc3e82f357127",
  "first_seen": "2026-12-02T15:52:10Z",
  "last_escalated_at": null,
- "last_seen": "2026-12-02T15:52:10Z",
- "occurrences": 1,
+ "last_seen": "2026-12-02T16:41:36Z",
+ "occurrences": 2,
  "schema": "alert_triage_ledger.v1"
 }
