@@ -14,7 +14,7 @@ keeps that split honest:
      skipped, and GitHub counts a skipped required check as passing;
   3. no test step runs in more than one job, and every job has a budget
      that keeps CI well under 20 minutes, except the pinned exceptions in
-     `JOB_TIMEOUT_EXCEPTIONS_MINUTES` (#9916, #10400).
+     `JOB_TIMEOUT_EXCEPTIONS_MINUTES` (#9916, #10400, #10459).
 
 The aggregate step's shell is run for real against simulated `needs`
 results, so the tests cover what it does, not only what it says.
@@ -50,7 +50,11 @@ MAX_JOB_TIMEOUT_MINUTES = 20
 # #10400: the repository owner raised `tests-heal-plan-and-validation` to 30
 # minutes after it took 18m08s of 20 (run 46343350862); its heal step cannot
 # move whole (#7387).
-JOB_TIMEOUT_EXCEPTIONS_MINUTES = {"orchestrate-poll": 30, "tests-sync-quick": 30, "tests-heal-plan-and-validation": 30}
+# #10459: the repository owner raised `tests-system-python` to 30 minutes
+# after leg 7 was cancelled at 20 with no test failure (final CI run
+# 46597811875: shard step 16m51s, then the ~7.5-minute validation self-test
+# step). 3-7 of 32 shards go past 12.5 minutes per run, a different one each time.
+JOB_TIMEOUT_EXCEPTIONS_MINUTES = {"orchestrate-poll": 30, "tests-sync-quick": 30, "tests-heal-plan-and-validation": 30, "tests-system-python": 30}
 # The single `lint` job's budget before the #4707 split; no exception may
 # reach it.
 OLD_SINGLE_JOB_BUDGET_MINUTES = 45
@@ -89,7 +93,7 @@ MAIN_DELTA_GATED_JOBS = frozenset({
 # failed `lint` in a workflow_dispatch run and gates nothing, so it is neither
 # a worker job nor in `lint.needs`. Pinned in FinalCiFailedJobTest below.
 FINAL_CI_JOB_IDS = frozenset({"final-ci-failed"})
-FINAL_CI_JOB_IF = "failure() && !cancelled() && github.event_name == 'workflow_dispatch' && needs.lint.result == 'failure'"
+FINAL_CI_JOB_IF = "failure() && !cancelled() && github.event_name == 'workflow_dispatch' && !inputs.runner_image && needs.lint.result == 'failure'"
 # `lint` runs even when a needed job fails, except in quick mode, where its
 # needed test jobs are skipped (Phase 4).
 AGGREGATE_JOB_IF = "always() && inputs.mode != 'quick'"
@@ -254,7 +258,9 @@ class SystemPythonJobTest(unittest.TestCase):
 		install = steps["Install Python CI dependencies"]["run"]
 		self.assertIn("sys.base_prefix", install)
 		self.assertIn('!= "/usr"', install)
-		self.assertEqual(jobs[self.SYSTEM_PYTHON_JOB_ID]["runs-on"], "ubuntu-latest")
+		# Pinned like every other ci.yml job; the nightly runner-image canary
+		# passes runner_image: ubuntu-latest (tests/test_runner_image_pin_contract.py).
+		self.assertEqual(jobs[self.SYSTEM_PYTHON_JOB_ID]["runs-on"], "${{ inputs.runner_image || 'ubuntu-26.04' }}")
 
 	def test_system_python_shards_come_from_the_matrix(self) -> None:
 		job = _ci_jobs()[self.SYSTEM_PYTHON_JOB_ID]
