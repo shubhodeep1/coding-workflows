@@ -1,0 +1,24 @@
+{
+  "discovered_at": "2026-12-02T00:27:23Z",
+  "issue_number": 10497,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 002 as out-of-scope; anchor=N/A (external check run copilot-pull-request-reviewer, run 46774524851):N/A; cited_path=external GitHub check run copilot-pull-request-reviewer (run 46774524851, job 143096425716); files_touched=README.md, agents.d/10497-ai-memory-sparse-write.md, changelog.d/10497-ai-memory-sparse-write.md, scripts/ai_memory.py, scripts/ai_memory_lib.py, scripts/ledger_emit_substate.sh, tests/test_ai_memory_cli.py, tests/test_ai_memory_git_env_isolation.py, tests/test_ai_memory_processed_command_entry.py, tests/test_run_substate_ledger.py.",
+  "phase": "review_autofix",
+  "pr_number": 10500,
+  "record_id": "lesson_20261202002723_f5d9d4e673",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "external GitHub check run copilot-pull-request-reviewer (run 46774524851, job 143096425716)",
+    "N/A (external check run copilot-pull-request-reviewer, run 46774524851)",
+    "README.md",
+    "agents.d/10497-ai-memory-sparse-write.md",
+    "changelog.d/10497-ai-memory-sparse-write.md",
+    "scripts/ai_memory.py",
+    "scripts/ai_memory_lib.py",
+    "scripts/ledger_emit_substate.sh",
+    "tests/test_ai_memory_cli.py",
+    "tests/test_ai_memory_git_env_isolation.py",
+    "tests/test_ai_memory_processed_command_entry.py",
+    "tests/test_run_substate_ledger.py"
+  ]
+}
