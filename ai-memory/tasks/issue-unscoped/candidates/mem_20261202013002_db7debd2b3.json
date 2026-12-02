@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- Requirement: Add a changelog fragment for this PR (goal 6 of implementation steps).\n  Expected change site: changelog.d/10461-orchestrate-plan-reference.md\n  Evidence of absence: The fragment exists in the PR diff and was correctly populated during the autofix pass. However, reviewing the task intent, this was already implemented as requested. No gap.\n- Requirement: Add an agents.d fragment for the log prefix (goal 6 of implementation steps).\n  Expected change site: agents.d/10461-orchestrate-plan-reference.md\n  Evidence of absence: The fragment exists in the PR diff and was correctly populated during the autofix pass. No gap.\n- Requirement: A dispatch whose description references a plan on an unmerged branch logs `ORCHESTRATE_PLAN_REFERENCE ... outcome=inlined`, and the decomposer prompt contains the plan text.\n  Expected change site: scripts/orchestrate_plan_reference.py, .github/workflows/orchestrate.yml, prompts/mode-orchestrate.txt\n  Evidence of absence: The implementation steps in the plan were followed and validated by the included tests (`tests/test_orchestrate_plan_reference.py`), demonstrating that the plan is read and correctly appended to the prompt. No gap.\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "a373bd52c977d64258fb2acb2e46f2be0b49a09649fd771fc33bbf03518cf8b5",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10486,
+    "run_id": "46781683085",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46781683085",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261202013002_db7debd2b3",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10486,
+    "run_id": "46781683085"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 0 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-02T01:30:02Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
