@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: The fix belongs in `scripts/dispatch_and_watch_workflow_run.sh`, which is outside the frozen heal scope. The scope only lists `test-and-mark-stable.yml`, `internal-validate.yml`, `validate.yml`, `scripts/validate_process.sh`, `update_workflows.yml`, `internal-memory-maintenance.yml`, `memory_maintenance.yml`, `tests/**` and `changelog.d/*.md`. How should this be handled?\nChoices:\nA) Approve adding `scripts/dispatch_and_watch_workflow_run.sh` to this heal's edit scope. The operator re-files the issue, or re-issues a verified scope marker, so the change and its tests in `tests/test_dispatch_and_watch_cancel_on_timeout.py` can land as one fix. (RECOMMENDED)\nB) Keep the frozen scope. Limit the change to in-scope files: tests and an env var on the gate steps in `test-and-mark-stable.yml`. Treat the watcher defects as a separate follow-up issue.\nC) Close this as environmental (runner-queue depth and `GH_PAT` exhaustion) and make no code change.\nQ2: Fix 3 should leave non-blocking gate jobs out of the `real_failure_present` count. The issue asks for it only after confirming the third failed job in run 46828234419, and the pipeline cannot read that run's jobs. Should fix 3 be included?\nChoices:\nA) Include it now. Add `DISPATCH_WATCH_STOP_IGNORE_JOBS`, empty by default so current behaviour is kept, and set it to `workflow-log-analysis-test` on the gate's dispatch steps. That job is non-blocking by design, so the change is correct whichever job turns out to be the third. Every other failed job still blocks the self-cancel. (RECOMMENDED)\nB) Leave fix 3 out. Ship only fixes 1 and 2 with regression tests (a) and (b).\nC) Include fix 3, but derive the ignore list automatically from every `continue-on-error` job in `test-and-mark-stable.yml` instead of naming jobs in a hard-coded env var.\n**Note:** if you choose Q1:B, the script part of A and C cannot land, because the script is out of scope. Only the env var on the gate steps could be added.",
+  "fingerprint": "c255fee98a9d1b694df46655fd83aad9d9949983e4ce7713f4422333c16b291b",
+  "lineage": {
+    "issue_number": 10541,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "46852298615",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "46852298615",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261202094058_75abae7827",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10541,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "46852298615"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #10541 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-02T09:40:58Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
