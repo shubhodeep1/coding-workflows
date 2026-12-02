@@ -59,10 +59,37 @@ editor had already produced a complete change set. The stall poller retried
 and re-issued the same failing run four times. The variables are stripped
 here for the same reason as the git ones: a helper under test must only see
 the runtime paths the test itself sets.
+
+Rate-limit breaker file isolation
+---------------------------------
+``scripts/gh_api_retry.py`` and ``scripts/gh_helpers.sh`` keep the GitHub
+rate-limit circuit breaker in one file, ``GH_RATE_LIMIT_BREAKER_FILE``, which
+defaults to ``/tmp/.gh_rate_limit_circuit_breaker`` for the whole machine.
+While that file holds a future reset for a bucket, every *optional* API call
+is skipped. A test that simulates a rate limit without naming its own
+breaker file therefore switches off the optional calls of every later test
+in the same CI job, until the simulated reset passes.
+
+That is how ``tests/test_review_prepush_test_gate.py::
+test_acceptance_fetch_reads_the_newest_trusted_plan_comment`` failed with
+``assert 'none' == 'valid'`` in CI run 46626326329 (``tests-system-python
+(5)``, 2026-12-01) and again in run 46788698933 (``tests-system-python (8)``,
+2026-12-02) while passing 18 of 18 times alone: its plan fetch goes through
+``gh_api_retry.call(..., optional=True)``, and with a breaker window open the
+fetch is skipped and the step writes ``state: none``. Writing
+``core <future epoch>`` to the breaker file reproduces the failure exactly.
+The first failure left project #10290's final PR (#10295) red with nothing
+re-running it (issue #10501).
+
+The fixture below gives every test its own breaker file, so a window one
+test opens cannot reach another. A test that sets the variable itself, in
+``os.environ`` or in the environment it builds for a subprocess, keeps its
+own value.
 """
 
 from __future__ import annotations
 
+import itertools
 import os
 
 import pytest
@@ -103,6 +130,11 @@ COMMENT_SIGNING_ENV_VARS = (
 	"AI_COMMENT_SIG_SHIM_DIR",
 )
 
+# The rate-limit circuit breaker file (scripts/gh_api_retry.py,
+# scripts/gh_helpers.sh). Unset, both fall back to one machine-wide file.
+GH_RATE_LIMIT_BREAKER_ENV_VAR = "GH_RATE_LIMIT_BREAKER_FILE"
+_gh_rate_limit_breaker_sequence = itertools.count(1)
+
 # Every workflow-runtime variable the session fixture strips.
 WORKFLOW_RUNTIME_ENV_VARS = REPO_PINNING_GIT_ENV_VARS + STAGED_SUPPORT_RUNTIME_ENV_VARS + COMMENT_SIGNING_ENV_VARS
 
@@ -130,3 +162,29 @@ def _isolate_repo_pinning_git_environment():
 	finally:
 		for variable_name, variable_value in saved_values.items():
 			os.environ[variable_name] = variable_value
+
+
+@pytest.fixture(scope="session")
+def _gh_rate_limit_breaker_directory(tmp_path_factory):
+	"""One directory per session that holds the per-test breaker files."""
+	return tmp_path_factory.mktemp("gh_rate_limit_breaker")
+
+
+@pytest.fixture(autouse=True)
+def _isolate_gh_rate_limit_breaker_file(_gh_rate_limit_breaker_directory):
+	"""Point the rate-limit breaker at a file only this test uses.
+
+	The file is not created here: a path that does not exist reads as "no
+	breaker window". The previous value is restored after the test, so a
+	caller that launched pytest with the variable set gets it back.
+	"""
+	breaker_previous_value = os.environ.get(GH_RATE_LIMIT_BREAKER_ENV_VAR)
+	breaker_file_for_test = _gh_rate_limit_breaker_directory / f"breaker_{next(_gh_rate_limit_breaker_sequence)}"
+	os.environ[GH_RATE_LIMIT_BREAKER_ENV_VAR] = str(breaker_file_for_test)
+	try:
+		yield
+	finally:
+		if breaker_previous_value is None:
+			os.environ.pop(GH_RATE_LIMIT_BREAKER_ENV_VAR, None)
+		else:
+			os.environ[GH_RATE_LIMIT_BREAKER_ENV_VAR] = breaker_previous_value
