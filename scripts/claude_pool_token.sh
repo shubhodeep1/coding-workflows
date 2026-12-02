@@ -33,7 +33,7 @@
 #   CLAUDE_POOL_PROBE_PARALLEL       probes run at once (default 4; 1-16; any
 #                            other value is 4 with a `CLAUDE_POOL
 #                            probe_parallel_invalid fallback=4` line; 1 is the
-#                            serial probe of #9393 and the rollback). With more
+#                            serial probe (spike S8) and the rollback). With more
 #                            than 1, each probe gets its own 0700 HOME and
 #                            CLAUDE_CONFIG_DIR under the pool's work directory.
 #   CLAUDE_POOL_REASON_FILE  the outcome token for ai_engine.sh
@@ -279,7 +279,8 @@ _claude_pool_probe_one()
 	local name="$1"
 	cd "${work}/probe-cwd" || exit 1
 	unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_BASE_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL GH_TOKEN GITHUB_TOKEN
-	CLAUDE_CODE_OAUTH_TOKEN="$(cat -- "${pool_dir}/tokens/${name}")"
+	# A token file that cannot be read fails the probe (probe_failed) at once.
+	CLAUDE_CODE_OAUTH_TOKEN="$(cat -- "${pool_dir}/tokens/${name}")" || exit 1
 	export CLAUDE_CODE_OAUTH_TOKEN
 	export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 DISABLE_AUTOUPDATER=1
 	if [ "${probe_isolated_home}" = true ]; then

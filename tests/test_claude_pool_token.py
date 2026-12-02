@@ -303,7 +303,9 @@ def _expected_choice(probes: list[dict]) -> list[str]:
 
 
 def test_parallel_probes_keep_broker_order_when_finishing_in_reverse(env: dict) -> None:
-	extra = _six_accounts(env, [0.6, 0.5, 0.4, 0.3, 0.2, 0.1])
+	# 0.4 s gaps between the first wave's sleeps keep the reverse finish order
+	# stable against interpreter start-up jitter on a loaded runner.
+	extra = _six_accounts(env, [1.6, 1.2, 0.8, 0.4, 0.2, 0.1])
 	result, outputs = _run(env, **extra)
 	assert result.returncode == 0, result.stderr
 	assert (outputs["available"], outputs["reason"]) == ("true", "selected")
