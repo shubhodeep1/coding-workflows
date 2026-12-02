@@ -9,7 +9,9 @@
 #   3. POST it to the broker; mask every returned token the moment it is
 #      parsed (spike S3: whitespace stripped first);
 #   4. run the Haiku probe per account (spike S8) in an empty directory and
-#      read the five_hour / seven_day utilisation (S7);
+#      read the five_hour / seven_day utilisation (S7); up to
+#      CLAUDE_POOL_PROBE_PARALLEL probes run at once, and the records are
+#      parsed and logged in broker order once every probe has finished;
 #   5. write the accounts under the gate, the one whose spare 7-day quota
 #      expires soonest first (ties to the
 #      alphabetically first name), to $CLAUDE_ENGINE_POOL_DIR
@@ -28,6 +30,12 @@
 #   CLAUDE_ENGINE_POOL_DIR   pool directory (default $RUNNER_TEMP/claude-pool)
 #   CLAUDE_POOL_PROBE        `false` skips the probes (order = broker order)
 #   CLAUDE_POOL_PROBE_TIMEOUT_SECS   per-probe limit (default 120)
+#   CLAUDE_POOL_PROBE_PARALLEL       probes run at once (default 4; 1-16; any
+#                            other value is 4 with a `CLAUDE_POOL
+#                            probe_parallel_invalid fallback=4` line; 1 is the
+#                            serial probe of #9393 and the rollback). With more
+#                            than 1, each probe gets its own 0700 HOME and
+#                            CLAUDE_CONFIG_DIR under the pool's work directory.
 #   CLAUDE_POOL_REASON_FILE  the outcome token for ai_engine.sh
 #                            (default $RUNNER_TEMP/claude-pool-reason)
 #   CLAUDE_POOL_OIDC_RETRY_ENABLED   bounded retry of the OIDC token request
@@ -248,24 +256,76 @@ fi
 command -v claude >/dev/null 2>&1 || finish false cli_missing
 
 # 4. One Haiku probe per account, in an empty directory with no settings.
+# Up to CLAUDE_POOL_PROBE_PARALLEL probes run at once (default 4, 1-16). The
+# raw value is never echoed, so it cannot inject a workflow command. With 1
+# the probes run one after another in today's environment (the rollback).
+probe_parallel_raw="${CLAUDE_POOL_PROBE_PARALLEL:-4}"
+if [[ "${probe_parallel_raw}" =~ ^[1-9][0-9]?$ ]] && [ "${probe_parallel_raw}" -le 16 ]; then
+	probe_parallel="${probe_parallel_raw}"
+else
+	probe_parallel=4
+	echo "CLAUDE_POOL probe_parallel_invalid fallback=4"
+fi
+# Concurrent CLIs must not share ~/.claude state, so with more than one probe
+# at once each gets its own HOME and CLAUDE_CONFIG_DIR (0700) under ${work}.
+probe_isolated_home=false
+[ "${probe_parallel}" -le 1 ] || probe_isolated_home=true
 mkdir -m 0700 "${work}/probe-cwd"
+
+# One probe, run in its own background subshell. The token is read inside
+# the subshell and reaches the CLI through its environment, never argv.
+_claude_pool_probe_one()
+{
+	local name="$1"
+	cd "${work}/probe-cwd" || exit 1
+	unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_BASE_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL GH_TOKEN GITHUB_TOKEN
+	CLAUDE_CODE_OAUTH_TOKEN="$(cat -- "${pool_dir}/tokens/${name}")"
+	export CLAUDE_CODE_OAUTH_TOKEN
+	export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 DISABLE_AUTOUPDATER=1
+	if [ "${probe_isolated_home}" = true ]; then
+		export HOME="${work}/probe-home-${name}" CLAUDE_CONFIG_DIR="${work}/probe-home-${name}/.claude"
+	fi
+	timeout --kill-after=10s "${probe_timeout}s" claude -p --model "${probe_model}" \
+		--output-format stream-json --verbose --strict-mcp-config --setting-sources "" \
+		"Reply OK" < /dev/null > "${work}/probe-${name}.jsonl" 2> /dev/null
+}
+
+# Launch in broker order with at most probe_parallel running. `wait -n`
+# returns when any job ends (or at once with none left), so the counter can
+# over-count running jobs but never under-count them.
+probe_running=0
+for name in "${accounts[@]}"; do
+	if [ "${probe_running}" -ge "${probe_parallel}" ]; then
+		wait -n
+		probe_running=$((probe_running - 1))
+	fi
+	rm -f -- "${work}/probe-${name}.jsonl" "${work}/probe-rc-${name}"
+	if [ "${probe_isolated_home}" = true ]; then
+		rm -rf -- "${work}/probe-home-${name}"
+		if ! mkdir -m 0700 "${work}/probe-home-${name}" "${work}/probe-home-${name}/.claude"; then
+			printf '1\n' > "${work}/probe-rc-${name}"
+			continue
+		fi
+	fi
+	(
+		probe_one_rc=0
+		( _claude_pool_probe_one "${name}" ) || probe_one_rc=$?
+		printf '%s\n' "${probe_one_rc}" > "${work}/probe-rc-${name}"
+	) &
+	probe_running=$((probe_running + 1))
+done
+wait
+
+# Parse and log in broker order, so `probes` and the log keep their order.
 probes="["
 separator=""
 for name in "${accounts[@]}"; do
 	transcript="${work}/probe-${name}.jsonl"
-	probe_rc=0
-	(
-		cd "${work}/probe-cwd" || exit 1
-		unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN ANTHROPIC_BASE_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL GH_TOKEN GITHUB_TOKEN
-		CLAUDE_CODE_OAUTH_TOKEN="$(cat -- "${pool_dir}/tokens/${name}")"
-		export CLAUDE_CODE_OAUTH_TOKEN
-		export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 DISABLE_AUTOUPDATER=1
-		timeout --kill-after=10s "${probe_timeout}s" claude -p --model "${probe_model}" \
-			--output-format stream-json --verbose --strict-mcp-config --setting-sources "" \
-			"Reply OK" < /dev/null > "${transcript}" 2> /dev/null
-	) || probe_rc=$?
+	probe_rc="$(cat -- "${work}/probe-rc-${name}" 2>/dev/null)"
+	[[ "${probe_rc}" =~ ^[0-9]+$ ]] || probe_rc=1
 	record="$(engine_py probe-parse --account "${name}" --exit-code "${probe_rc}" < "${transcript}")" || record="{\"account\": \"${name}\", \"error\": \"probe_failed\"}"
-	rm -f -- "${transcript}"
+	rm -f -- "${transcript}" "${work}/probe-rc-${name}"
+	rm -rf -- "${work}/probe-home-${name}"
 	echo "CLAUDE_POOL probe $(printf '%s' "${record}" | python3 -c 'import json,sys; r=json.load(sys.stdin); print(" ".join(f"{k}={r.get(k)}" for k in ("account","five_hour","seven_day","status","error")))')"
 	probes="${probes}${separator}${record}"
 	separator=","

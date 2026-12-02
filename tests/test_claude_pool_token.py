@@ -38,8 +38,34 @@ assert "ACTIONS_ID_TOKEN_REQUEST_TOKEN" not in os.environ
 assert "ACTIONS_ID_TOKEN_REQUEST_URL" not in os.environ
 assert "GH_TOKEN" not in os.environ
 assert "GITHUB_TOKEN" not in os.environ
+import time
 table = json.loads(os.environ["FAKE_PROBE_TABLE"])
-entry = table.get(os.environ.get("CLAUDE_CODE_OAUTH_TOKEN", ""), {"auth": True})
+oauth_token = os.environ.get("CLAUDE_CODE_OAUTH_TOKEN", "")
+entry = table.get(oauth_token, {"auth": True})
+started = time.time()
+def record_run():
+	log = os.environ.get("FAKE_PROBE_LOG")
+	if not log:
+		return
+	home = os.environ.get("HOME")
+	config_dir = os.environ.get("CLAUDE_CONFIG_DIR")
+	def mode(path):
+		return oct(os.stat(path).st_mode & 0o777) if path and os.path.isdir(path) else None
+	line = json.dumps({
+		"name": entry.get("name"), "start": started, "end": time.time(),
+		"home": home, "config_dir": config_dir, "home_mode": mode(home), "config_dir_mode": mode(config_dir),
+		"argv_has_token": bool(oauth_token) and any(oauth_token in arg for arg in sys.argv),
+	}) + "\n"
+	fd = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+	try:
+		os.write(fd, line.encode())
+	finally:
+		os.close(fd)
+if entry.get("sleep"):
+	time.sleep(float(entry["sleep"]))
+record_run()
+if "exit" in entry:
+	sys.exit(int(entry["exit"]))
 def emit(event):
 	print(json.dumps(event))
 if entry.get("auth"):
@@ -225,6 +251,149 @@ def test_probe_false_keeps_the_broker_order(env: dict) -> None:
 	result, outputs = _run(env, CLAUDE_POOL_PROBE="false")
 	assert (outputs["available"], outputs["reason"]) == ("true", "probe_skipped")
 	assert (env["pool"] / "order").read_text(encoding="utf-8") == "ALPHA\nBETA\n"
+
+
+# Parallel probes (CLAUDE_POOL_PROBE_PARALLEL, wfopt-2026-12-02-2 Speed 1).
+SIX = [f"A{i}" for i in range(1, 7)]
+
+
+def _six_accounts(env: dict, sleeps: list[float], extra: dict[str, dict] | None = None) -> dict[str, str]:
+	"""Six broker accounts A1..A6; returns the env overrides with a probe log."""
+	_Stub.broker_body["accounts"] = [{"name": name, "token": f"tok-{name.lower()}"} for name in SIX]
+	table = {}
+	for index, name in enumerate(SIX):
+		entry = {"five": round(0.1 + 0.05 * index, 2), "seven": round(0.6 - 0.05 * index, 2), "name": name, "sleep": sleeps[index]}
+		entry.update((extra or {}).get(name, {}))
+		table[f"tok-{name.lower()}"] = entry
+	return {"FAKE_PROBE_TABLE": json.dumps(table), "FAKE_PROBE_LOG": str(env["tmp"] / "probe-log.jsonl")}
+
+
+def _probe_log(env: dict) -> list[dict]:
+	path = env["tmp"] / "probe-log.jsonl"
+	if not path.exists():
+		return []
+	return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+def _max_overlap(runs: list[dict]) -> int:
+	events = sorted([(run["start"], 1) for run in runs] + [(run["end"], -1) for run in runs], key=lambda item: (item[0], item[1]))
+	current = peak = 0
+	for _, delta in events:
+		current += delta
+		peak = max(peak, current)
+	return peak
+
+
+def _probe_line_accounts(stdout: str) -> list[str]:
+	return [m.group(1) for m in re.finditer(r"^CLAUDE_POOL probe account=(\S+) ", stdout, re.M)]
+
+
+def _assert_no_token_leak(result: subprocess.CompletedProcess, runs: list[dict]) -> None:
+	assert runs and not any(run["argv_has_token"] for run in runs)
+	rest = _without_masks(result.stdout + result.stderr)
+	assert "tok-" not in rest
+
+
+def _expected_choice(probes: list[dict]) -> list[str]:
+	chosen = subprocess.run(
+		["python3", str(REPO_ROOT / "scripts" / "claude_engine.py"), "choose", "--gate", "0.9"],
+		input=json.dumps(probes), capture_output=True, text=True, check=True, env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"),
+	)
+	return json.loads(chosen.stdout)["order"]
+
+
+def test_parallel_probes_keep_broker_order_when_finishing_in_reverse(env: dict) -> None:
+	extra = _six_accounts(env, [0.6, 0.5, 0.4, 0.3, 0.2, 0.1])
+	result, outputs = _run(env, **extra)
+	assert result.returncode == 0, result.stderr
+	assert (outputs["available"], outputs["reason"]) == ("true", "selected")
+	probes = json.loads(outputs["probes"])
+	assert [p["account"] for p in probes] == SIX
+	assert all(p["error"] is None for p in probes)
+	assert _probe_line_accounts(result.stdout) == SIX
+	runs = _probe_log(env)
+	# The first wave finishes in reverse broker order, yet the output keeps broker order.
+	first_wave = sorted((run for run in runs if run["name"] in SIX[:4]), key=lambda run: run["end"])
+	assert [run["name"] for run in first_wave] == list(reversed(SIX[:4]))
+	order = _expected_choice(probes)
+	assert (env["pool"] / "order").read_text(encoding="utf-8") == "".join(f"{name}\n" for name in order)
+	assert (env["pool"] / "token").read_text(encoding="utf-8") == f"tok-{order[0].lower()}"
+	_assert_no_token_leak(result, runs)
+
+
+def test_probe_parallel_one_is_serial(env: dict) -> None:
+	extra = _six_accounts(env, [0.05] * 6)
+	result, outputs = _run(env, CLAUDE_POOL_PROBE_PARALLEL="1", **extra)
+	assert (outputs["available"], outputs["reason"]) == ("true", "selected")
+	assert [p["account"] for p in json.loads(outputs["probes"])] == SIX
+	assert _probe_line_accounts(result.stdout) == SIX
+	assert "probe_parallel_invalid" not in result.stdout
+	runs = sorted(_probe_log(env), key=lambda run: run["start"])
+	assert [run["name"] for run in runs] == SIX
+	for before, after in zip(runs, runs[1:]):
+		assert after["start"] >= before["end"]
+	# The serial rollback keeps today's environment: the inherited HOME and no CLAUDE_CONFIG_DIR.
+	assert {run["home"] for run in runs} == {env["env"].get("HOME")}
+	assert {run["config_dir"] for run in runs} == {None}
+	assert not list((env["pool"] / "work").glob("probe-home-*"))
+
+
+@pytest.mark.parametrize("value", ["0", "17", "abc", "-1", "04", "2;echo INJECTED_MARKER", " 4"])
+def test_probe_parallel_invalid_falls_back_to_four(env: dict, value: str) -> None:
+	extra = _six_accounts(env, [0.3] * 6)
+	result, outputs = _run(env, CLAUDE_POOL_PROBE_PARALLEL=value, **extra)
+	assert (outputs["available"], outputs["reason"]) == ("true", "selected")
+	output = result.stdout + result.stderr
+	# The fallback line is fixed text: the raw value is never echoed.
+	assert [line for line in output.splitlines() if "probe_parallel" in line] == ["CLAUDE_POOL probe_parallel_invalid fallback=4"]
+	assert "INJECTED_MARKER" not in output
+	assert 2 <= _max_overlap(_probe_log(env)) <= 4
+
+
+@pytest.mark.parametrize("value, cap", [("2", 2), (None, 4)])
+def test_probe_concurrency_never_exceeds_cap(env: dict, value: str | None, cap: int) -> None:
+	extra = _six_accounts(env, [0.3] * 6)
+	result, outputs = _run(env, CLAUDE_POOL_PROBE_PARALLEL=value, **extra)
+	assert (outputs["available"], outputs["reason"]) == ("true", "selected")
+	assert "probe_parallel_invalid" not in result.stdout
+	runs = _probe_log(env)
+	assert len(runs) == 6
+	assert 1 < _max_overlap(runs) <= cap
+	_assert_no_token_leak(result, runs)
+
+
+def test_parallel_probes_get_distinct_home_and_config_dir(env: dict) -> None:
+	extra = _six_accounts(env, [0.1] * 6)
+	result, outputs = _run(env, **extra)
+	assert (outputs["available"], outputs["reason"]) == ("true", "selected")
+	runs = _probe_log(env)
+	assert len(runs) == 6
+	work = env["pool"] / "work"
+	homes = [run["home"] for run in runs]
+	config_dirs = [run["config_dir"] for run in runs]
+	assert len(set(homes)) == 6 and len(set(config_dirs)) == 6
+	for run in runs:
+		assert run["home"] == str(work / f"probe-home-{run['name']}")
+		assert run["config_dir"] == str(work / f"probe-home-{run['name']}" / ".claude")
+		assert run["home_mode"] == oct(0o700) and run["config_dir_mode"] == oct(0o700)
+	for pattern in ("probe-home-*", "probe-rc-*", "probe-*.jsonl"):
+		assert not list(work.glob(pattern)), pattern
+
+
+def test_failed_or_timed_out_probe_is_probe_failed_and_order_kept(env: dict) -> None:
+	extra = _six_accounts(env, [0.05] * 6, {"A2": {"exit": 3}, "A4": {"sleep": 5}})
+	result, outputs = _run(env, CLAUDE_POOL_PROBE_TIMEOUT_SECS="1", **extra)
+	assert (outputs["available"], outputs["reason"]) == ("true", "selected")
+	probes = json.loads(outputs["probes"])
+	assert [p["account"] for p in probes] == SIX
+	assert _probe_line_accounts(result.stdout) == SIX
+	by_name = {p["account"]: p for p in probes}
+	assert by_name["A2"]["error"] == "probe_failed" and by_name["A4"]["error"] == "probe_failed"
+	for name in ("A1", "A3", "A5", "A6"):
+		assert by_name[name]["error"] is None and by_name[name]["five_hour"] is not None
+	order = (env["pool"] / "order").read_text(encoding="utf-8").split()
+	assert "A2" not in order and "A4" not in order
+	assert not list((env["pool"] / "work").glob("probe-*.jsonl"))
 
 
 @pytest.mark.parametrize(
