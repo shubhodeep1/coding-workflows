@@ -1162,11 +1162,52 @@ def test_listing_accepts_dispatch_runs_only_with_a_title():
 	with mock.patch.object(HELPER.subprocess, "run", return_value=mock.Mock(returncode=0, stdout=json.dumps(good))):
 		assert len(HELPER.list_runs(HELPER.SOURCE_REPO, "completed")) == 2
 	bad = {"total_count": 1, "workflow_runs": [{k: v for k, v in final_run().items() if k != "display_title"}]}
-	other_event = {"total_count": 1, "workflow_runs": [final_run(event="schedule")]}
+	# An unknown event still fails the whole listing closed (issue #10559).
+	other_event = {"total_count": 1, "workflow_runs": [final_run(event="repository_dispatch")]}
 	for payload in (bad, other_event):
 		with mock.patch.object(HELPER.subprocess, "run", return_value=mock.Mock(returncode=0, stdout=json.dumps(payload))):
 			with pytest.raises(ValueError, match="invalid_listing"):
 				HELPER.list_runs(HELPER.SOURCE_REPO, "completed")
+
+
+# --- Scheduled ci.yml runs (issue #10559; ci.yml `schedule:` from #10156) ----
+
+def scheduled_run(**extra):
+	return run(**{"run_id": 900, "event": "schedule", "head_sha": "d" * 40, "head_branch": "main",
+		"pull_requests": [], "conclusion": "success", "created_at": "2026-10-03T07:00:00Z", **extra})
+
+
+def test_listing_with_scheduled_run_is_accepted():
+	response = {"total_count": 2, "workflow_runs": [run(), scheduled_run()]}
+	with mock.patch.object(HELPER.subprocess, "run", return_value=mock.Mock(returncode=0, stdout=json.dumps(response))):
+		listed = HELPER.list_runs(HELPER.SOURCE_REPO, "completed")
+	assert len(listed) == 2
+	lines, _, post = exercise(completed=listed)
+	assert lines == [f"CI_CANCELLED_RERUN pr=11 head={SHA} run=123 action=rerun reason=cancelled_ci"]
+	post.assert_called_once_with(HELPER.SOURCE_REPO, 123)
+	queued = {k: v for k, v in scheduled_run(status="queued").items() if k != "conclusion"}
+	active = {"total_count": 1, "workflow_runs": [queued]}
+	with mock.patch.object(HELPER.subprocess, "run", return_value=mock.Mock(returncode=0, stdout=json.dumps(active))):
+		assert len(HELPER.list_runs(HELPER.SOURCE_REPO, "queued")) == 1
+
+
+def test_scheduled_run_is_never_newest_retry_or_active():
+	# Hardest case: a scheduled run on the PR's own head and head_ref.
+	on_head = {"head_sha": SHA, "head_branch": "topic"}
+	expected = [f"CI_CANCELLED_RERUN pr=11 head={SHA} run=123 action=rerun reason=cancelled_ci"]
+	# (a) A later, successful scheduled run does not become newest.
+	lines, _, post = exercise(completed=[run(), scheduled_run(**on_head)])
+	assert lines == expected
+	post.assert_called_once_with(HELPER.SOURCE_REPO, 123)
+	# (b) A re-attempted scheduled run does not use up the head's re-run.
+	lines, _, post = exercise(completed=[run(), scheduled_run(attempt=2, **on_head)])
+	assert lines == expected
+	post.assert_called_once_with(HELPER.SOURCE_REPO, 123)
+	# (c) An in-progress scheduled run does not block as active_run.
+	active = scheduled_run(status="in_progress", conclusion=None, **on_head)
+	lines, _, post = exercise(completed=[run()], active=[active])
+	assert lines == expected
+	post.assert_called_once_with(HELPER.SOURCE_REPO, 123)
 
 
 def test_list_run_jobs_can_ignore_the_callers_running_job():
