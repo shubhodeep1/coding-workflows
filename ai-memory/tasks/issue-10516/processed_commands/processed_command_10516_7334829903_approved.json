@@ -5,13 +5,27 @@
   "entry_id": "processed_command_10516_7334829903_approved",
   "issue_number": 10516,
   "metadata": {
+    "branch": "ai/issue-10516",
+    "changed_files": [
+      ".github/workflows/review_autofix.yml",
+      "README.md",
+      "agents.d/10516-security-pass-clean-skip-panel.md",
+      "changelog.d/10516-security-pass-clean-skip-panel.md",
+      "scripts/review_autofix_step_evaluate_gate.sh",
+      "tests/test_review_autofix_clean_same_head_gate.py"
+    ],
+    "issue_number": 10516,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/10516",
+    "pr_number": 10521,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/10521",
+    "run_attempt": "1",
+    "run_id": "46809308698",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/46809308698"
   },
   "run_attempt": 1,
   "run_id": "46809308698",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-02T04:26:18Z",
+  "status": "completed",
+  "timestamp": "2026-12-02T05:01:56Z",
   "workflow": "implement"
 }
