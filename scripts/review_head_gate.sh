@@ -313,6 +313,19 @@ review_head_gate_activation_log_fast_path()
 	fi
 	# Same method and head binding as review_enable_auto_merge.sh's tail;
 	# GH_TOKEN is GH_PAT so the merge still fires the post-merge events.
+	# Only that merge call is shared, on purpose: that script's guards are
+	# not run here. Its open-PR guard, required-checks wait, base-freshness /
+	# merge-lease check and security follow-up guard each add API reads,
+	# which this path's budget rules out (§14; the issue's "no new API call").
+	# For these PRs they add nothing:
+	#   - the PR state and head come from the gate's read seconds ago, and
+	#     --match-head-commit binds the head;
+	#   - the follow-up guard allows a default-branch base with no call;
+	#   - every changed file is under docs/deploy-activation/, which no CI
+	#     builds, and a known conflict already fails closed above.
+	# The base's required checks (pr-body-lint here) still gate the merge.
+	# Where the base requires none, `--auto` merges at once; that is the
+	# intended "merges as soon as it is ready" outcome.
 	# stderr is kept: on failure gh_retry logs its escaped stderr excerpt
 	# (::warning::  stderr: ...), so a ruleset, scope or head-moved refusal
 	# is told apart from a transient error.
