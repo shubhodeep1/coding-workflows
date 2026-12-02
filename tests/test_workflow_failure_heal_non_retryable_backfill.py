@@ -535,6 +535,47 @@ def test_driver_dry_run_sends_nothing() -> None:
 		assert state["dispatches"] == [] and state["comments_posted"] == []
 
 
+def test_candidates_skipped_rows_carry_failure_reason() -> None:
+	# Issue #10294: decision-based skipped rows carry the failure class; rows
+	# without a decision (cross-repository) stay unchanged.
+	nodes = [_pr_node(12, [_failure_comment()]), _pr_node(15, [_failure_comment(reason="timeout")]), _pr_node(16, [_failure_comment()], cross=True)]
+	result = heal.non_retryable_backfill_candidates(nodes, author_login=LOGIN, now=NOW)
+	assert [c["pr"] for c in result["candidates"]] == ["12"]
+	assert result["candidates"][0]["failure_reason"] == REASON
+	skipped = {s["pr"]: s for s in result["skipped"]}
+	assert skipped["15"] == {"pr": "15", "reason": "retryable", "failure_reason": "timeout"}
+	assert skipped["16"] == {"pr": "16", "reason": "cross_repository"}
+
+
+def test_driver_retryable_skip_logs_failure_class() -> None:
+	old = (datetime.now(timezone.utc) - timedelta(hours=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
+	with tempfile.TemporaryDirectory() as name:
+		tmp = Path(name)
+		env, state_file = _stage(tmp, [_pr_node(40, [_failure_comment(reason="timeout", created=old)])])
+		result = _run_driver(tmp, env)
+		assert result.returncode == 0
+		assert "WORKFLOW_HEAL_NON_RETRYABLE_BACKFILL pr=40 outcome=skip reason=retryable failure=timeout\n" in result.stdout
+		assert json.loads(state_file.read_text())["dispatches"] == []
+
+
+def test_driver_skip_without_valid_failure_logs_none() -> None:
+	old = (datetime.now(timezone.utc) - timedelta(hours=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
+	nodes = [
+		_pr_node(41, [_failure_comment(reason="Timeout9", created=old)]),
+		_pr_node(42, [_failure_comment(created=old)], cross=True),
+		_pr_node(43, [_comment("hello", created=old)]),
+	]
+	with tempfile.TemporaryDirectory() as name:
+		tmp = Path(name)
+		env, state_file = _stage(tmp, nodes)
+		result = _run_driver(tmp, env)
+		assert result.returncode == 0
+		assert "pr=41 outcome=skip reason=retryable failure=none\n" in result.stdout
+		assert "pr=42 outcome=skip reason=cross_repository failure=none\n" in result.stdout
+		assert "pr=43 outcome=skip reason=no_current_head_marker failure=none\n" in result.stdout
+		assert json.loads(state_file.read_text())["dispatches"] == []
+
+
 # --- Workflow wiring -------------------------------------------------------------
 
 

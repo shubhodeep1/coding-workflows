@@ -304,7 +304,8 @@ if ! python3 -I -B "${HEAL_PY}" non-retryable-backfill-candidates --prs-json "${
 	log "outcome=skip reason=selector_failed"
 	exit 0
 fi
-# First line: the candidate count. Then "skip<TAB>pr<TAB>reason" rows and
+# First line: the candidate count. Then "skip<TAB>pr<TAB>reason<TAB>failure" rows
+# (failure: the selector's failure class, or "none"; issue #10294) and
 # "candidate<TAB>pr<TAB>head<TAB>failure<TAB>fp<TAB>run<TAB>support" rows; each
 # candidate's comments go to <WORK_ROOT>/pr-<n>/comments.json. Every field is
 # re-checked against a fixed pattern before it reaches a log line or command.
@@ -321,7 +322,7 @@ def tok(value, pattern):
 print(len(data["candidates"]))
 for row in data["skipped"]:
 	if isinstance(row, dict) and tok(row.get("pr"), r"[1-9][0-9]{0,9}"):
-		print("skip", tok(row.get("pr"), r"[1-9][0-9]{0,9}"), tok(row.get("reason"), r"[a-z_]{1,40}") or "unknown", sep="\t")
+		print("skip", tok(row.get("pr"), r"[1-9][0-9]{0,9}"), tok(row.get("reason"), r"[a-z_]{1,40}") or "unknown", tok(row.get("failure_reason"), r"[a-z][a-z0-9_]{0,79}") or "none", sep="\t")
 for item in data["candidates"]:
 	if not isinstance(item, dict):
 		continue
@@ -352,8 +353,9 @@ attempted=0
 while IFS=$'\t' read -r kind pr head failure fp run support; do
 	case "${kind}" in
 		skip)
-			# For a skip row the third column is the reason.
-			log "pr=${pr} outcome=skip reason=${head}"
+			# For a skip row the third column is the reason and the fourth the
+			# failure class (or "none").
+			log "pr=${pr} outcome=skip reason=${head} failure=${failure:-none}"
 			continue
 			;;
 		invalid)
