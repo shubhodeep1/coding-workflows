@@ -824,15 +824,13 @@ def test_workflow_wiring_defaults_off() -> None:
 		assert f"{name}: ${{{{ {expr} || '' }}}}" in reviewers
 
 
-def test_workflow_slot_comment_says_shipped_on() -> None:
+def test_workflow_slot_comment_says_shipped_off() -> None:
 	# The env comment above REVIEWER_CHATGPT_SLOT_ENABLED must agree with the
-	# shipped switch value (on since go-live, #10456; Refs #10502).
+	# shipped switch value. The go-live (#10456) was reverted because the
+	# ChatGPT account login was revoked, so both say off (Refs #8969, #10502).
 	text = WORKFLOW.read_text(encoding="utf-8")
-	assert "(shipped false)" not in text
-	assert "shipped true since #10456" in text
-	# The go-live was reverted (Refs #8969, #10456: ChatGPT account login
-	# revoked), so the trusted config ships the switch off again, as the README
-	# and agents.d/chatgpt-reviewer-slot.md document ("shipped false").
+	assert "(shipped false)" in text
+	assert "shipped true since" not in text
 	assert json.loads(_shipped_config_text())["reviewer_slot_enabled"] is False
 
 
