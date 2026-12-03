@@ -98,7 +98,8 @@ jobs:
     # for engine setup and about 10 for delivery and Telegram, plus headroom.
     # The audit runs as steps of this job, the only job the 06:00 event runs,
     # so the event still takes one runner (§26).
-    timeout-minutes: 100
+    # 100 -> 130 for the act stage (#10602 / plan docs/plans/issue-pr-audit-act-and-operator-steps-plan.md): about 10 for the act steps, at most 15 for the private pass, 5 headroom.
+    timeout-minutes: 130
     permissions:
       contents: read
       actions: read
@@ -644,6 +645,22 @@ jobs:
           ISSUE_PR_AUDIT_TIMEOUT_MINUTES: ${{ vars.ISSUE_PR_AUDIT_TIMEOUT_MINUTES || '35' }}
           PYTHONDONTWRITEBYTECODE: "1"
         run: bash scripts/issue_pr_audit_run.sh analyze
+
+      # #10602: one ai:audit-fix issue per untracked fix plan (at most
+      # ISSUE_PR_AUDIT_ACT_MAX_ISSUES a run), before delivery so the state
+      # update records the reports whose plans are all filed.
+      - name: File issue and PR audit fix issues
+        id: issue_pr_audit_act_issues
+        if: ${{ !cancelled() && (github.event.schedule == '0 6 * * *' || github.event.inputs.issue_pr_audit == 'true') && (vars.ISSUE_PR_AUDIT_ENABLED || 'true') == 'true' && steps.issue_pr_audit_analyze.outputs.report_valid == 'true' }}
+        timeout-minutes: 10
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          ISSUE_PR_AUDIT_ENABLED: ${{ vars.ISSUE_PR_AUDIT_ENABLED || 'true' }}
+          ISSUE_PR_AUDIT_ACT_ENABLED: ${{ vars.ISSUE_PR_AUDIT_ACT_ENABLED || 'true' }}
+          ISSUE_PR_AUDIT_ACT_MAX_ISSUES: ${{ vars.ISSUE_PR_AUDIT_ACT_MAX_ISSUES || '10' }}
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: bash scripts/issue_pr_audit_run.sh act-issues
 
       - name: Deliver issue and PR audit report
         id: issue_pr_audit_deliver

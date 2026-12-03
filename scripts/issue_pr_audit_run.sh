@@ -2,7 +2,7 @@
 # Daily issue/PR audit: step bodies for the collect-logs job of
 # .github/workflows/workflow-log-analysis.yml (issue #10153).
 #
-# Usage: bash scripts/issue_pr_audit_run.sh <collect|scrub-credentials|analyze|deliver|telegram>
+# Usage: bash scripts/issue_pr_audit_run.sh <collect|scrub-credentials|analyze|act-issues|deliver|telegram>
 #
 # Each subcommand is one workflow step, so every step holds only the secrets
 # it needs:
@@ -16,6 +16,10 @@
 #                      report gets the trusted marker and Metrics Appendix and
 #                      is checked (scripts/check_issue_pr_audit_report.py),
 #                      with one retry.
+#   act-issues         GH_TOKEN (GH_PAT): file one ai:audit-fix issue per
+#                      untracked fix plan of the audit reports
+#                      (scripts/issue_pr_audit_act.py, #10602); writes
+#                      act-issues.json in the workdir for the state update.
 #   deliver            GH_TOKEN / REPORT_PUSH_TOKEN (GH_PAT): state update,
 #                      purge of processed old reports, the run branch
 #                      auto/issue-pr-audit-report-<run>-<attempt>, and the PR
@@ -35,6 +39,8 @@
 #   WORKFLOW_EDITOR_MODEL (openai/gpt-6-sol) codex fallback model
 #   WORKFLOW_LOG_ANALYSIS_REPORT_RETENTION_DAYS (30) purge window
 #   APPLY_ANALYSIS_REPORT_PATH (analysis/recommendation-processing-report.md)
+#   ISSUE_PR_AUDIT_ACT_ENABLED (true)      act-issues kill switch; false makes no API call
+#   ISSUE_PR_AUDIT_ACT_MAX_ISSUES (10)     issues filed per run at most (0-50)
 #   ISSUE_PR_AUDIT_* knobs read by scripts/issue_pr_audit.py
 #
 # Log lines (stable prefixes): ISSUE_PR_AUDIT_START, ISSUE_PR_AUDIT_SKIPPED
@@ -42,6 +48,7 @@
 # ISSUE_PR_AUDIT_TG outcome=sent|skipped reason=, ISSUE_PR_AUDIT_END outcome=,
 # ISSUE_PR_AUDIT_ACTIONS outcome=valid|partial|missing count= dropped= (finalize,
 # #10515; actions.json stays in the workdir and is never uploaded or committed),
+# ISSUE_PR_AUDIT_ACT op=file_issue|file_issues (act-issues, #10602),
 # plus the ISSUE_PR_AUDIT_* lines of the Python helpers.
 set -euo pipefail
 
@@ -243,6 +250,45 @@ ipa_analyze()
 	return 0
 }
 
+# Today's report path, the same loop as ipa_deliver (#10602; a test checks
+# that the two agree). Runs in a command substitution, so the cd stays local.
+ipa_next_report_rel()
+{
+	local today report_rel suffix
+	cd "${REPO_ROOT}"
+	today="$(date -u +%Y-%m-%d)"
+	report_rel="analysis/issue-pr-audit-${today}.md"
+	suffix=2
+	while [ -e "${report_rel}" ]; do
+		report_rel="analysis/issue-pr-audit-${today}-${suffix}.md"
+		suffix=$((suffix + 1))
+	done
+	printf '%s\n' "${report_rel}"
+}
+
+ipa_act_issues()
+{
+	rm -f "${IPA_WORKDIR}/act-issues.json"
+	if [ ! -f "${IPA_WORKDIR}/report.valid" ] || [ ! -s "${IPA_WORKDIR}/report.md" ]; then
+		echo "ISSUE_PR_AUDIT_SKIPPED reason=report_invalid stage=act-issues"
+		return 0
+	fi
+	if [ -z "${GH_TOKEN:-}" ]; then
+		echo "ISSUE_PR_AUDIT_SKIPPED reason=token_missing stage=act-issues"
+		return 0
+	fi
+	local today_rel run_url
+	today_rel="$(ipa_next_report_rel)"
+	run_url="${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY:-}/actions/runs/${GITHUB_RUN_ID:-0}"
+	cd "${REPO_ROOT}"
+	if ! python3 -B "${SCRIPT_DIR}/issue_pr_audit_act.py" file-issues --workdir "${IPA_WORKDIR}" --checkout "${REPO_ROOT}" \
+		--host "${GITHUB_REPOSITORY:-}" --run-url "${run_url}" --today-report "${today_rel}"; then
+		echo "::warning::Issue/PR audit fix-issue filing failed."
+		rm -f "${IPA_WORKDIR}/act-issues.json"
+	fi
+	return 0
+}
+
 ipa_deliver()
 {
 	if [ ! -f "${IPA_WORKDIR}/report.valid" ] || [ ! -s "${IPA_WORKDIR}/report.md" ]; then
@@ -283,7 +329,7 @@ ipa_deliver()
 	fi
 	while IFS= read -r purged_doc; do
 		[[ "${purged_doc}" =~ ^analysis/issue-pr-audit-[0-9]{4}-[0-9]{2}-[0-9]{2}(-[0-9]+)?\.md$ ]] && purged+=("${purged_doc}")
-	done < <("${IPA_PY[@]}" purge --checkout "${REPO_ROOT}" --in-flight-file "${in_flight_file}" --retention-days "${retention}" \
+	done < <("${IPA_PY[@]}" purge --checkout "${REPO_ROOT}" --in-flight-file "${in_flight_file}" --retention-days "${retention}" --state "${work}/state.json" \
 		--processing-report "${APPLY_ANALYSIS_REPORT_PATH:-analysis/recommendation-processing-report.md}" --today "${today}" || true)
 
 	if ! git worktree add --detach "${wt}" HEAD > "${work}/worktree.log" 2>&1; then
@@ -389,9 +435,9 @@ ipa_telegram()
 
 command="${1:-}"
 case "${command}" in
-	collect|scrub-credentials|analyze|deliver|telegram) ;;
+	collect|scrub-credentials|analyze|act-issues|deliver|telegram) ;;
 	*)
-		echo "usage: $0 <collect|scrub-credentials|analyze|deliver|telegram>" >&2
+		echo "usage: $0 <collect|scrub-credentials|analyze|act-issues|deliver|telegram>" >&2
 		exit 2
 		;;
 esac
@@ -403,6 +449,7 @@ case "${command}" in
 	collect) ipa_collect ;;
 	scrub-credentials) ipa_scrub_credentials ;;
 	analyze) ipa_analyze ;;
+	act-issues) ipa_act_issues ;;
 	deliver) ipa_deliver ;;
 	telegram) ipa_telegram ;;
 esac

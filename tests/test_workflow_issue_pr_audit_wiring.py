@@ -24,6 +24,7 @@ AUDIT_STEPS = (
 	"Collect issue and PR audit data",
 	"Remove persisted checkout credential",
 	"Run issue and PR audit model pass",
+	"File issue and PR audit fix issues",
 	"Deliver issue and PR audit report",
 	"Upload issue and PR audit report",
 	"Look up today's issue/PR audit Telegram report",
@@ -60,6 +61,8 @@ def test_audit_steps_run_after_the_daily_reports() -> None:
 	assert names.index("Remove persisted checkout credential") < names.index("Run issue and PR audit model pass")
 	assert names.index("Collect issue and PR audit data") < names.index("Remove persisted checkout credential")
 	assert names.index("Run issue and PR audit model pass") < names.index("Deliver issue and PR audit report") < names.index("Send issue and PR audit Telegram report")
+	# #10602: the act step files issues after the model pass and before delivery.
+	assert names.index("Run issue and PR audit model pass") < names.index("File issue and PR audit fix issues") < names.index("Deliver issue and PR audit report")
 
 
 def test_secrets_are_step_scoped() -> None:
@@ -72,14 +75,30 @@ def test_secrets_are_step_scoped() -> None:
 	telegram = steps["Send issue and PR audit Telegram report"]["env"]
 	assert "GH_TOKEN" not in telegram and not any("GH_PAT" in str(value) for value in telegram.values())
 	assert telegram["TG_BOT_SECRET"] == "${{ secrets.TG_BOT_SECRET }}"
-	for name in ("Collect issue and PR audit data", "Deliver issue and PR audit report"):
+	for name in ("Collect issue and PR audit data", "Deliver issue and PR audit report", "File issue and PR audit fix issues"):
 		assert "TG_BOT_SECRET" not in steps[name]["env"], name
+
+
+def test_act_issues_step_contract() -> None:
+	"""#10602: gate, defaults, continue-on-error and GH_PAT only in its own env."""
+	step = _steps()["File issue and PR audit fix issues"]
+	assert step["id"] == "issue_pr_audit_act_issues"
+	assert step["if"] == "${{ " + GATE + " && steps.issue_pr_audit_analyze.outputs.report_valid == 'true' }}"
+	assert step["timeout-minutes"] == 10
+	assert step["continue-on-error"] is True
+	env = step["env"]
+	assert env["GH_TOKEN"] == "${{ secrets.GH_PAT }}"
+	assert env["ISSUE_PR_AUDIT_ENABLED"] == "${{ vars.ISSUE_PR_AUDIT_ENABLED || 'true' }}"
+	assert env["ISSUE_PR_AUDIT_ACT_ENABLED"] == "${{ vars.ISSUE_PR_AUDIT_ACT_ENABLED || 'true' }}"
+	assert env["ISSUE_PR_AUDIT_ACT_MAX_ISSUES"] == "${{ vars.ISSUE_PR_AUDIT_ACT_MAX_ISSUES || '10' }}"
+	assert "REPORT_PUSH_TOKEN" not in env and "AI_COMMENT_SIGNING_SECRET" not in env
+	assert "GH_PAT" not in json.dumps(_steps()["Run issue and PR audit model pass"])
 
 
 def test_job_limits_permissions_and_dispatch_input() -> None:
 	data = _workflow()
 	job = data["jobs"]["collect-logs"]
-	assert job["timeout-minutes"] == 100 and job["timeout-minutes"] <= 360
+	assert job["timeout-minutes"] == 130 and job["timeout-minutes"] <= 360
 	assert job["permissions"]["id-token"] == "write"
 	assert job["permissions"]["contents"] == "read"
 	assert job["env"]["AI_ENGINE_ISSUE_PR_AUDIT"] == "${{ vars.AI_ENGINE_ISSUE_PR_AUDIT || '' }}"
@@ -98,6 +117,7 @@ def test_runs_are_one_line_script_calls_and_inputs_never_reach_run() -> None:
 		("Collect issue and PR audit data", "collect"),
 		("Remove persisted checkout credential", "scrub-credentials"),
 		("Run issue and PR audit model pass", "analyze"),
+		("File issue and PR audit fix issues", "act-issues"),
 		("Deliver issue and PR audit report", "deliver"),
 		("Send issue and PR audit Telegram report", "telegram"),
 	):

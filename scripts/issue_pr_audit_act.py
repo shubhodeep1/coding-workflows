@@ -1,0 +1,458 @@
+#!/usr/bin/env python3
+"""Daily issue/PR audit: file one ``ai:audit-fix`` issue per fix plan (#10602).
+
+Run by ``scripts/issue_pr_audit_run.sh act-issues`` from the ``collect-logs``
+job of ``.github/workflows/workflow-log-analysis.yml`` (step "File issue and
+PR audit fix issues"), after the model pass and before delivery. Phase 3 of
+docs/plans/issue-pr-audit-act-and-operator-steps-plan.md.
+
+Input
+-----
+* ``<workdir>/digest.json``: ``audit_fix_markers`` (``{fp: {number, url}}``)
+  and ``audit_fix_listing_ok`` from ``scripts/issue_pr_audit.py classify``.
+* ``<workdir>/raw.json``: ``pipeline_login`` (the PAT's login).
+* ``<checkout>/analysis/issue-pr-audit-*.md`` plus today's finalized
+  ``<workdir>/report.md`` under the name ``--today-report``, oldest report
+  date first (then the same-day ``-N`` suffix). Reports in the state's
+  ``filed_reports`` are skipped. Plans of a report that
+  ``analysis/recommendation-processing-report.md`` lists count as tracked:
+  the orchestrator already took that report through the old queue.
+
+Output
+------
+``<workdir>/act-issues.json``:
+``{"issues": {"<report name>|<AUD>": {"number", "url", "fp", "outcome"}},
+"complete_reports": [<report name>, ...]}``. A report is complete when every
+plan in it is ``filed``, ``exists`` or ``tracked`` (a report with no plans
+is complete too). ``state-update`` adds ``complete_reports`` to the state's
+``filed_reports``. The file stays in the workdir; it is never uploaded or
+committed.
+
+Issue
+-----
+Title ``Audit fix: <plan title>`` (cleaned, at most 200 characters). Body:
+the first line ``<!-- ai:audit-fix:v1 fp=<12 hex> report=<YYYY-MM-DD>
+aud=<AUD-###> -->`` built from script values only, a fixed re-validate
+sentence, the run URL, the plan inside a fence under a fixed heading, and up
+to 10 ``Refs <url>`` lines for the issue and PR URLs named in **Evidence**.
+``fp`` is the 12-hex hash of the normalized plan title, so two plans with the
+same normalized title file one issue. Labels: ``ai:audit-fix`` and
+``ai:engine-claude``. The model text is untrusted: control characters, HTML
+comment delimiters, a leading ``/`` and backtick fences are removed, and
+auto-close keywords before an issue reference become ``Refs`` (CLAUDE.md
+§19). The JSON payload goes to ``gh api`` on stdin, never as an argument.
+
+GitHub API budget (CLAUDE.md §14), per run
+------------------------------------------
+* Dedupe markers: 0 calls when the digest copy is there
+  (``audit_fix_listing_ok``); otherwise 1 listing of ``ai:audit-fix`` issues
+  (``state=all``), at most ``AUDIT_FIX_LIST_MAX_PAGES`` = 3 pages.
+* Label: 1 GET, plus 1 POST when it is missing; only when a plan is filed.
+* Creates: at most ``ISSUE_PR_AUDIT_ACT_MAX_ISSUES`` (default 10, 0-50), one
+  attempt each, never retried.
+* After the first failed create of a run: 1 re-read of the listing (at most
+  3 pages), once.
+
+Failure handling: every path exits 0, so the daily job keeps its result.
+Filing fails closed on dedupe uncertainty: when the marker listing, the
+processing report read or the label check fails, nothing is filed and no
+``act-issues.json`` is written.
+
+Env: ``ISSUE_PR_AUDIT_ACT_ENABLED`` (default true; false makes no API call),
+``ISSUE_PR_AUDIT_ACT_MAX_ISSUES`` (default 10, 0-50, invalid -> 10).
+
+Log lines (stable prefix ``ISSUE_PR_AUDIT_ACT``, never a title or body):
+``ISSUE_PR_AUDIT_ACT outcome=skipped reason=<reason>``,
+``ISSUE_PR_AUDIT_ACT op=file_issue report=<name> aud=<AUD> fp=<fp> outcome=filed|exists|tracked|capped|failed``,
+``ISSUE_PR_AUDIT_ACT op=file_issues filed= exists= tracked= capped= failed=``.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import urllib.parse
+from pathlib import Path
+from typing import Any, Callable
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import issue_pr_audit as ipa  # noqa: E402
+
+LABELS = (ipa.AUDIT_FIX_LABEL, "ai:engine-claude")
+# Mirrors .github/ai/label_contract.v1.json (tests/test_issue_pr_audit_act.py checks it).
+LABEL_COLOR = "0e8a16"
+LABEL_DESCRIPTION = "Fix issue filed by the daily issue/PR audit"
+MAX_ISSUES_DEFAULT = 10
+MAX_ISSUES_HIGH = 50
+TITLE_PREFIX = "Audit fix: "
+ISSUE_TITLE_MAX = 200
+ISSUE_BODY_MAX = 60_000
+REFS_MAX = 10
+PROCESSING_REPORT = "analysis/recommendation-processing-report.md"
+FIX_PLANS_HEADING_RE = re.compile(r"^## +Fix Plans\s*$")
+PLAN_HEADING_RE = re.compile(r"^### +(AUD-[0-9]{3}):[ \t]*(.*?)\s*$")
+FIELD_RE = re.compile(r"^(?:[-*][ \t]+)?\*\*([A-Za-z][A-Za-z /-]{0,40}?)(?::\*\*|\*\*:)[ \t]*(.*)$")
+GITHUB_ITEM_URL_RE = re.compile(r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/(?:issues|pull)/[0-9]{1,9}(?![0-9])")
+RUN_URL_RE = re.compile(r"^https://[A-Za-z0-9.-]+/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/actions/runs/[0-9]{1,20}$")
+AUTO_CLOSE_RE = re.compile(
+	r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b[ \t]*:?[ \t]*"
+	r"((?:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)?#[0-9]+|https?://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/(?:issues|pull)/[0-9]+)",
+	re.IGNORECASE,
+)
+OUTCOMES = ("filed", "exists", "tracked", "capped", "failed")
+
+
+class ActTransport(ipa.GhTransport):
+	"""``GhTransport`` plus a single-attempt POST whose JSON goes on stdin."""
+
+	def post(self, endpoint: str, payload: dict[str, Any]) -> Any:
+		# One attempt: a create is never retried (a retry could file twice).
+		self.counts["rest"] += 1
+		try:
+			proc = subprocess.run(
+				["gh", "api", "-X", "POST", endpoint, "--input", "-", "-H", "Accept: application/vnd.github+json"],
+				input=json.dumps(payload), capture_output=True, text=True, timeout=120,
+			)
+		except (OSError, subprocess.TimeoutExpired) as exc:
+			self.counts["failed"] += 1
+			raise ipa.ApiError(f"gh_api_failed status={type(exc).__name__}") from exc
+		if proc.returncode != 0:
+			self.counts["failed"] += 1
+			status = re.search(r"\bHTTP ([0-9]{3})\b", (proc.stderr or proc.stdout or ""))
+			raise ipa.ApiError(f"gh_api_failed status={status.group(1) if status else 'unknown'}")
+		try:
+			return json.loads(proc.stdout) if proc.stdout.strip() else None
+		except ValueError as exc:
+			self.counts["failed"] += 1
+			raise ipa.ApiError("gh_api_failed status=invalid_json") from exc
+
+
+# --- parsing ---------------------------------------------------------------------
+
+
+def parse_plans(text: str) -> list[dict[str, Any]]:
+	"""Every ``### AUD-###: <title>`` section under ``## Fix Plans``.
+
+	Returns ``[{aud, title, text, fields}]`` in report order; ``fields`` maps
+	each lower-cased bold label (``**Root cause:**``, ``- **Evidence:**``,
+	...) to its text, continuation lines included. A repeated AUD id keeps
+	its first section.
+	"""
+	lines = (text or "").replace("\r\n", "\n").split("\n")
+	start = next((index for index, line in enumerate(lines) if FIX_PLANS_HEADING_RE.match(line)), None)
+	if start is None:
+		return []
+	end = next((index for index in range(start + 1, len(lines)) if lines[index].startswith("## ")), len(lines))
+	plans: list[dict[str, Any]] = []
+	seen: set[str] = set()
+	current: dict[str, Any] | None = None
+	field = ""
+	for line in lines[start + 1:end]:
+		heading = PLAN_HEADING_RE.match(line)
+		if heading:
+			current = None
+			if heading.group(1) in seen:
+				continue
+			seen.add(heading.group(1))
+			current = {"aud": heading.group(1), "title": heading.group(2), "lines": [], "fields": {}}
+			plans.append(current)
+			field = ""
+			continue
+		if current is None:
+			continue
+		current["lines"].append(line)
+		match = FIELD_RE.match(line)
+		if match:
+			field = match.group(1).strip().lower()
+			current["fields"][field] = match.group(2)
+		elif field:
+			current["fields"][field] += "\n" + line
+	for plan in plans:
+		plan["text"] = "\n".join(plan.pop("lines")).strip()
+		plan["fields"] = {key: value.strip() for key, value in plan["fields"].items()}
+	return plans
+
+
+def plan_tracking_url(plan: dict[str, Any]) -> str:
+	"""The first issue or PR URL under **Existing tracking**, or ``""``."""
+	match = GITHUB_ITEM_URL_RE.search((plan.get("fields") or {}).get("existing tracking") or "")
+	return match.group(0) if match else ""
+
+
+def plan_fp(plan: dict[str, Any]) -> str:
+	return ipa.title_hash(ipa.normalize_title(plan.get("title") or ""))
+
+
+# --- text safety -------------------------------------------------------------------
+
+
+def rewrite_auto_close(text: str) -> str:
+	"""``Fixes #12`` / ``closes o/r#3`` / ``resolved <issue URL>`` -> ``Refs <ref>`` (§19/§21)."""
+	return AUTO_CLOSE_RE.sub(lambda match: f"Refs {match.group(1)}", text or "")
+
+
+def clean_model_text(text: str, multiline: bool = True) -> str:
+	"""Model text: no control characters (newlines and tabs kept when multiline),
+	no HTML comment delimiters, no leading ``/`` on any line, no run of three
+	or more backticks (it could close the fence)."""
+	value = (text or "").replace("\r\n", "\n")
+	if not multiline:
+		value = re.sub(r"[\n\t]+", " ", value)
+	value = ipa.CONTROL_RE.sub("", value)
+	previous = None
+	while previous != value:
+		previous = value
+		value = value.replace("<!--", "").replace("-->", "")
+		value = re.sub(r"`{3,}", lambda match: " ".join("`" * len(match.group(0))), value)
+	value = "\n".join(re.sub(r"^([ \t]*)(?:/+[ \t]*)+", r"\1", line) for line in value.split("\n"))
+	return value.strip()
+
+
+def evidence_refs(plan: dict[str, Any]) -> list[str]:
+	urls = GITHUB_ITEM_URL_RE.findall((plan.get("fields") or {}).get("evidence") or "")
+	return list(dict.fromkeys(urls))[:REFS_MAX]
+
+
+def build_issue(plan: dict[str, Any], report_name: str, fp: str, run_url: str, host: str) -> tuple[str, str]:
+	"""``(title, body)`` of the issue for one plan; see the module docstring."""
+	match = ipa.REPORT_NAME_RE.match(report_name)
+	report_date = match.group(1) if match else "0000-00-00"
+	aud = plan["aud"] if ipa.ACTION_AUD_RE.match(plan.get("aud") or "") else "AUD-000"
+	title_text = clean_model_text(rewrite_auto_close(plan.get("title") or ""), multiline=False) or aud
+	title = (TITLE_PREFIX + title_text)[:ISSUE_TITLE_MAX].rstrip()
+	head = [
+		f"<!-- ai:audit-fix:v1 fp={fp} report={report_date} aud={aud} -->",
+		f"This issue was filed by the daily issue/PR audit from fix plan {aud} of `analysis/{report_name}` in {host}. "
+		"It is a recommendation, not an approved spec: the plan below was written by a model, so re-validate every claim "
+		"against the current repository before planning or implementing it.",
+		"",
+	]
+	if RUN_URL_RE.match(run_url or ""):
+		head += [f"Audit run: {run_url}", ""]
+	head += ["### Fix plan (model-written, untrusted)", "", "```text"]
+	tail = ["```"]
+	refs = evidence_refs(plan)
+	if refs:
+		tail += [""] + [f"Refs {url}" for url in refs]
+	plan_text = clean_model_text(rewrite_auto_close(f"{aud}: {plan.get('title') or ''}\n\n{plan.get('text') or ''}"))
+	room = ISSUE_BODY_MAX - len("\n".join(head + tail)) - 2
+	if len(plan_text) > room:
+		plan_text = plan_text[:max(room - 20, 0)].rstrip() + "\n[truncated]"
+	return title, "\n".join(head + [plan_text] + tail) + "\n"
+
+
+# --- sources and markers -------------------------------------------------------------
+
+
+def report_sources(workdir: Path, checkout: Path, today_name: str, state: dict[str, Any], processing_report: Path) -> list[dict[str, Any]] | None:
+	"""``[{name, path, processed}]`` oldest first; None when the processing report is unreadable."""
+	filed = set(ipa.filed_reports_of(state))
+	try:
+		listing = processing_report.read_text(encoding="utf-8", errors="replace")
+	except FileNotFoundError:
+		listing = ""
+	except OSError:
+		return None
+	sources: dict[str, Path] = {}
+	for path in sorted((checkout / "analysis").glob(ipa.REPORT_GLOB)):
+		if ipa.REPORT_NAME_RE.match(path.name) and not path.is_symlink() and path.is_file():
+			sources[path.name] = path
+	today_base = os.path.basename(today_name or "")
+	today_path = workdir / "report.md"
+	if ipa.REPORT_NAME_RE.match(today_base) and today_path.is_file() and not today_path.is_symlink():
+		sources[today_base] = today_path
+	ordered = sorted((name for name in sources if name not in filed), key=ipa._report_sort_key)
+	return [{"name": name, "path": sources[name], "processed": name in listing} for name in ordered]
+
+
+def _markers_from_digest(digest: dict[str, Any]) -> dict[str, dict[str, Any]] | None:
+	markers = digest.get("audit_fix_markers")
+	if digest.get("audit_fix_listing_ok") is not True or not isinstance(markers, dict):
+		return None
+	return {fp: value for fp, value in markers.items() if isinstance(fp, str) and re.fullmatch(r"[0-9a-f]{12}", fp) and isinstance(value, dict)}
+
+
+def list_markers(transport: Any, host: str, login: str) -> dict[str, dict[str, Any]]:
+	"""One ``ai:audit-fix`` listing (state=all, at most 3 pages) -> trusted markers. Raises ApiError."""
+	rows, _ = ipa.paginate(transport, f"repos/{host}/issues?labels={ipa.AUDIT_FIX_LABEL}&state=all&per_page=100", ipa.AUDIT_FIX_LIST_MAX_PAGES)
+	return {entry["fp"]: {"number": entry["number"], "url": entry["url"]} for entry in ipa.audit_fix_entries(rows, login) if entry["fp"]}
+
+
+def load_markers(digest: dict[str, Any], transport: Any, host: str, login: str) -> dict[str, dict[str, Any]] | None:
+	"""The digest's trusted markers, or one listing when that copy is missing or failed; None on failure."""
+	markers = _markers_from_digest(digest)
+	if markers is not None:
+		return markers
+	try:
+		return list_markers(transport, host, login)
+	except ipa.ApiError:
+		return None
+
+
+def ensure_label(transport: Any, host: str) -> bool:
+	"""1 GET; on 404 1 POST with the contract's colour and description."""
+	try:
+		transport.rest(f"repos/{host}/labels/{urllib.parse.quote(ipa.AUDIT_FIX_LABEL, safe='')}")
+		return True
+	except ipa.ApiError as exc:
+		if "status=404" not in str(exc):
+			return False
+	try:
+		transport.post(f"repos/{host}/labels", {"name": ipa.AUDIT_FIX_LABEL, "color": LABEL_COLOR, "description": LABEL_DESCRIPTION})
+		return True
+	except ipa.ApiError as exc:
+		# 422: created concurrently, it exists now.
+		return "status=422" in str(exc)
+
+
+# --- filing ------------------------------------------------------------------------
+
+
+def file_issues(
+	transport: Any,
+	sources: list[dict[str, Any]],
+	digest: dict[str, Any],
+	*,
+	host: str,
+	login: str,
+	run_url: str,
+	cap: int,
+	log: Callable[[str], None] = print,
+) -> dict[str, Any] | None:
+	"""Walk the plans oldest report first; see the module docstring. None when nothing may be filed."""
+	reports: list[tuple[str, list[dict[str, Any]], bool]] = []
+	for source in sources:
+		try:
+			text = Path(source["path"]).read_text(encoding="utf-8", errors="replace")
+		except OSError:
+			continue
+		reports.append((source["name"], parse_plans(text), bool(source.get("processed"))))
+	pending = [plan for _, plans, processed in reports if not processed for plan in plans if not plan_tracking_url(plan)]
+	markers: dict[str, dict[str, Any]] = {}
+	if pending:
+		loaded = load_markers(digest, transport, host, login)
+		if loaded is None:
+			log("ISSUE_PR_AUDIT_ACT outcome=skipped reason=listing_failed")
+			return None
+		markers = dict(loaded)
+		if cap > 0 and any(plan_fp(plan) not in markers for plan in pending):
+			if not ensure_label(transport, host):
+				log("ISSUE_PR_AUDIT_ACT outcome=skipped reason=label_unavailable")
+				return None
+	counts = {outcome: 0 for outcome in OUTCOMES}
+	issues: dict[str, dict[str, Any]] = {}
+	complete: list[str] = []
+	creates = 0
+	reread = False
+	for name, plans, processed in reports:
+		report_complete = True
+		for plan in plans:
+			fp = plan_fp(plan)
+			entry: dict[str, Any] = {"number": None, "url": "", "fp": fp, "outcome": ""}
+			tracking = plan_tracking_url(plan)
+			if processed or tracking:
+				entry.update(outcome="tracked", url=tracking)
+			elif fp in markers:
+				entry.update(outcome="exists", number=markers[fp].get("number"), url=markers[fp].get("url") or "")
+			elif creates >= cap:
+				entry["outcome"] = "capped"
+			else:
+				creates += 1
+				title, body = build_issue(plan, name, fp, run_url, host)
+				try:
+					created = transport.post(f"repos/{host}/issues", {"title": title, "body": body, "labels": list(LABELS)})
+					if not isinstance(created, dict) or not isinstance(created.get("number"), int):
+						raise ipa.ApiError("gh_api_failed status=invalid_json")
+					entry.update(outcome="filed", number=created["number"], url=created.get("html_url") or "")
+					markers[fp] = {"number": created["number"], "url": entry["url"]}
+				except ipa.ApiError:
+					entry["outcome"] = "failed"
+					if not reread:
+						# One re-read per run: a create that landed despite the error shows up here.
+						reread = True
+						try:
+							markers.update(list_markers(transport, host, login))
+						except ipa.ApiError:
+							pass
+						if fp in markers:
+							entry.update(outcome="exists", number=markers[fp].get("number"), url=markers[fp].get("url") or "")
+			counts[entry["outcome"]] += 1
+			if entry["outcome"] not in ("filed", "exists", "tracked"):
+				report_complete = False
+			issues[f"{name}|{plan['aud']}"] = entry
+			log(f"ISSUE_PR_AUDIT_ACT op=file_issue report={name} aud={plan['aud']} fp={fp} outcome={entry['outcome']}")
+		if report_complete:
+			complete.append(name)
+	log("ISSUE_PR_AUDIT_ACT op=file_issues " + " ".join(f"{outcome}={counts[outcome]}" for outcome in OUTCOMES))
+	return {"issues": issues, "complete_reports": complete, "counts": counts}
+
+
+def _read_json_file(path: Path) -> Any:
+	try:
+		return json.loads(path.read_text(encoding="utf-8"))
+	except (OSError, ValueError):
+		return None
+
+
+def cmd_file_issues(args: argparse.Namespace, env: dict[str, str] | None = None, transport: Any = None, log: Callable[[str], None] = print) -> int:
+	env = dict(os.environ if env is None else env)
+	if not ipa._env_bool(env, "ISSUE_PR_AUDIT_ACT_ENABLED", True):
+		log("ISSUE_PR_AUDIT_ACT outcome=skipped reason=disabled")
+		return 0
+	work = Path(args.workdir)
+	out = work / "act-issues.json"
+	out.unlink(missing_ok=True)
+	digest = _read_json_file(work / "digest.json")
+	if not isinstance(digest, dict):
+		log("ISSUE_PR_AUDIT_ACT outcome=skipped reason=no_digest")
+		return 0
+	raw = _read_json_file(work / "raw.json")
+	login = raw.get("pipeline_login") if isinstance(raw, dict) and isinstance(raw.get("pipeline_login"), str) else ""
+	if not login:
+		log("ISSUE_PR_AUDIT_ACT outcome=skipped reason=login_unknown")
+		return 0
+	host = args.host or ""
+	if not ipa.REPO_RE.match(host):
+		log("ISSUE_PR_AUDIT_ACT outcome=skipped reason=host_invalid")
+		return 0
+	cap = ipa._env_int(env, "ISSUE_PR_AUDIT_ACT_MAX_ISSUES", MAX_ISSUES_DEFAULT, 0, MAX_ISSUES_HIGH)
+	checkout = Path(args.checkout)
+	state = ipa.load_state(checkout / ipa.STATE_PATH)
+	sources = report_sources(work, checkout, args.today_report or "", state, checkout / PROCESSING_REPORT)
+	if sources is None:
+		log("ISSUE_PR_AUDIT_ACT outcome=skipped reason=processing_report_unavailable")
+		return 0
+	try:
+		result = file_issues(transport or ActTransport(), sources, digest, host=host, login=login, run_url=args.run_url or "", cap=cap, log=log)
+	except Exception as exc:  # noqa: BLE001 - fail open: the daily job keeps its result
+		log(f"ISSUE_PR_AUDIT_ACT outcome=skipped reason=error type={type(exc).__name__}")
+		return 0
+	if result is not None:
+		ipa._write_json(out, {"issues": result["issues"], "complete_reports": result["complete_reports"]})
+	return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+	parser = argparse.ArgumentParser(description="Daily issue/PR audit: file ai:audit-fix issues (#10602).")
+	sub = parser.add_subparsers(dest="command", required=True)
+	p = sub.add_parser("file-issues")
+	p.add_argument("--workdir", default=os.path.join(os.environ.get("RUNNER_TEMP") or "/tmp", "issue-pr-audit"))
+	p.add_argument("--checkout", default=".")
+	p.add_argument("--host", default=os.environ.get("GITHUB_REPOSITORY", ""))
+	p.add_argument("--run-url", default="")
+	p.add_argument("--today-report", default="")
+	p.set_defaults(func=cmd_file_issues)
+	return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+	args = build_parser().parse_args(argv)
+	return args.func(args)
+
+
+if __name__ == "__main__":
+	sys.exit(main())
