@@ -5,13 +5,25 @@
   "entry_id": "processed_command_10554_7363570406_approved",
   "issue_number": 10554,
   "metadata": {
+    "branch": "ai/issue-10554",
+    "changed_files": [
+      "agents.d/10522-prepush-stamp-sandbox-tmpdir.md",
+      "changelog.d/10522-prepush-stamp-sandbox-tmpdir.md",
+      "tests/test_prepush_affected_tests.py",
+      "workflow-templates/.claude/hooks/prepush_affected_tests.py"
+    ],
+    "issue_number": 10554,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/10554",
+    "pr_number": 10575,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/10575",
+    "run_attempt": "1",
+    "run_id": "47006010798",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/47006010798"
   },
   "run_attempt": 1,
   "run_id": "47006010798",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-03T01:00:11Z",
+  "status": "completed",
+  "timestamp": "2026-12-03T01:08:07Z",
   "workflow": "implement"
 }
