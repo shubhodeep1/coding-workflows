@@ -107,7 +107,9 @@ def test_review_utility_roles_never_start_host_opencode() -> None:
 	for required_role in required_read_only_roles:
 		assert required_role in read_only_roles, required_role
 	assert '"SUMMARISER", "BEHAVIOURAL_SMOKE", "JUDGE_INTERIM"}' in sandbox
-	assert 'if [ "${claude_role}" = JUDGE_INTERIM ] && [ "${engine}" != codex ]; then' in sandbox
+	# Phase 4 (Refs #10483): the interim judge runs on Claude read-only, never write or chatgpt.
+	assert 'if [ "${claude_role}" = JUDGE_INTERIM ] && { [ "${engine}" = chatgpt ] || { [ "${engine}" = claude ] && [ "${claude_access}" != read ]; }; }; then' in sandbox
+	assert 'if [ "${claude_role}" = JUDGE_INTERIM ] && [ "${engine}" != codex ]; then' not in sandbox
 
 
 def test_summariser_resolves_support_from_its_own_directory() -> None:
