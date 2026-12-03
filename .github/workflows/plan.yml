@@ -512,7 +512,7 @@ jobs:
         # deferral (#9599) skips the same steps: otherwise the empty ref would
         # check out the default branch and later reads would hit the limit.
         if: steps.refctx.outputs.label_missing_hold != 'true' && steps.refctx.outputs.rate_limited_defer != 'true'
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: ${{ steps.refctx.outputs.ref || github.event.repository.default_branch }}
           # Planning is read-only — shallow clone is sufficient and faster.
@@ -598,7 +598,7 @@ jobs:
         id: checkout_support_source
         if: steps.refctx.outputs.label_missing_hold != 'true' && steps.refctx.outputs.rate_limited_defer != 'true'
         continue-on-error: true
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: shubhodeep1/coding-workflows
           ref: ${{ env.SCRIPT_REF }}
@@ -608,7 +608,7 @@ jobs:
 
       - name: Checkout workflow support source fallback
         if: ${{ steps.refctx.outputs.label_missing_hold != 'true' && steps.refctx.outputs.rate_limited_defer != 'true' && steps.checkout_support_source.outcome == 'failure' && env.SCRIPT_REF == 'stable' }}
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: shubhodeep1/coding-workflows
           ref: main
@@ -634,7 +634,7 @@ jobs:
       - name: Checkout workflow support source main snapshot
         if: ${{ steps.refctx.outputs.label_missing_hold != 'true' && steps.refctx.outputs.rate_limited_defer != 'true' && env.SCRIPT_REF == 'stable' }}
         continue-on-error: true
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: shubhodeep1/coding-workflows
           ref: main
@@ -789,6 +789,30 @@ jobs:
             fi
             install -m 0755 "${src}" "scripts/${f}"
             _fetched_scripts+=("${f}")
+          done
+
+          # Red-base approval hold helper (Refs #9421): optional, so a support ref
+          # without it never fails planning; the auto_approve step then skips the
+          # hold. The pipeline copy always replaces a checkout file of that name,
+          # and when none is staged the checkout copy is removed so the
+          # secret-bearing auto_approve step never sources a caller's file.
+          for f in plan_base_ci_gate.sh; do
+            src=".codex-workflow-src/scripts/${f}"
+            if [ ! -f "${src}" ] && [ -f ".codex-workflow-src-main/scripts/${f}" ]; then
+              src=".codex-workflow-src-main/scripts/${f}"
+            fi
+            if [ ! -f "${src}" ]; then
+              echo "::notice::Optional red-base approval hold helper ${f} unavailable on ${SCRIPT_REF}; plan auto-approval is not held on a red base."
+              rm -f "scripts/${f}"
+              echo "PLAN_BASE_CI_GATE_STAGED=false" >> "$GITHUB_ENV"
+              continue
+            fi
+            install -m 0755 "${src}" "scripts/${f}"
+            _fetched_scripts+=("${f}")
+            # auto_approve sources the helper only when this flag is true, so a
+            # copy a later checkout restores (the merged-PR reroute's forced
+            # checkout of a base branch that tracks the path) is never sourced.
+            echo "PLAN_BASE_CI_GATE_STAGED=true" >> "$GITHUB_ENV"
           done
 
           # Planning scope-block router (issue #9534): optional, so a support ref
@@ -3490,6 +3514,13 @@ jobs:
           # Read by partial_delivery.py heal-regression (run-time trend regression rule, Refs #8434).
           WORKFLOW_HEAL_TREND_ENABLED: ${{ vars.WORKFLOW_HEAL_TREND_ENABLED || 'false' }}
           HEAL_TEST_ONLY_AUTO_APPROVE_ENABLED: ${{ vars.HEAL_TEST_ONLY_AUTO_APPROVE_ENABLED || 'true' }}
+          # Red-base approval hold (scripts/plan_base_ci_gate.sh, Refs #9421).
+          RED_BASE_APPROVAL_HOLD_ENABLED: ${{ vars.RED_BASE_APPROVAL_HOLD_ENABLED || 'true' }}
+          RED_BASE_HOLD_WORKFLOWS: ${{ vars.RED_BASE_HOLD_WORKFLOWS || '.github/workflows/ci.yml' }}
+          PLAN_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          # Red-base hold tracks the refctx-resolved base (integration branch for
+          # orchestrator-managed issues), default branch otherwise (Refs #9421, #10445).
+          PLAN_RED_BASE_BRANCH: ${{ steps.refctx.outputs.ref || github.event.repository.default_branch }}
           # Read as ${PLAN_STEP_REPO} so the run: body carries no expression
           # (tests/test_workflow_file_size_limit.py expression guard).
           PLAN_STEP_REPO: ${{ github.repository }}
@@ -4018,6 +4049,47 @@ jobs:
                   exit 0
                 fi
               fi
+              # Red-base approval hold (Phase 2 of the stuck-backlog plan, Refs #9421).
+              # While the tracked base branch's (refctx integration branch, else default
+              # branch; Refs #10445) newest decisive push CI run failed and a
+              # trusted open ai:workflow-heal issue tracks it, a PR started now would
+              # inherit the red base, so the approval is held and the awaiting-approval
+              # path runs. Every read fails open; a missing, symlinked or unsourceable
+              # helper skips the check (legacy behaviour). Heal issues are exempt.
+              # RED_BASE_APPROVAL_HOLD_ENABLED=false turns it off. The helper is
+              # sourced only when "Stage workflow support files" installed the
+              # pipeline copy (PLAN_BASE_CI_GATE_STAGED=true), never a checkout copy.
+              if [ "${PLAN_BASE_CI_GATE_STAGED:-false}" = "true" ] \
+                && [ -f scripts/plan_base_ci_gate.sh ] && [ ! -L scripts/plan_base_ci_gate.sh ] \
+                && { source scripts/plan_base_ci_gate.sh >/dev/null 2>&1; } \
+                && type red_base_approval_hold_check >/dev/null 2>&1; then
+                red_base_hold_branch="${PLAN_RED_BASE_BRANCH:-${PLAN_DEFAULT_BRANCH:-}}"
+                red_base_labels_json="$(printf '%s' "${CURRENT_ISSUE_JSON}" | jq -c '[.labels[]?.name // empty]' 2>/dev/null)" || red_base_labels_json="[]"
+                [ -n "${red_base_labels_json}" ] || red_base_labels_json="[]"
+                red_base_hold_held="false"
+                if red_base_approval_hold_check "${PLAN_STEP_REPO}" "${red_base_hold_branch}" "${ISSUE_NUMBER}" "${red_base_labels_json}" "${heal_cf_route:-false}"; then
+                  red_base_hold_held="true"
+                elif [ "${RED_BASE_HOLD_REASON:-}" = "input_invalid" ] && [ -n "${PLAN_DEFAULT_BRANCH:-}" ] \
+                  && [ "${red_base_hold_branch}" != "${PLAN_DEFAULT_BRANCH}" ]; then
+                  # An invalid refctx ref falls back to the default branch (#10445); the
+                  # helper's anchored check stays the only validation.
+                  red_base_hold_branch="${PLAN_DEFAULT_BRANCH}"
+                  if red_base_approval_hold_check "${PLAN_STEP_REPO}" "${red_base_hold_branch}" "${ISSUE_NUMBER}" "${red_base_labels_json}" "${heal_cf_route:-false}"; then
+                    red_base_hold_held="true"
+                  fi
+                fi
+                if [ "${red_base_hold_held}" = "true" ]; then
+                  echo "AI_PHASE_GATE_V1 phase=plan gate=auto_approve reason=base_ci_red outcome=defer issue=${ISSUE_NUMBER}"
+                  echo "auto_approve_hold_reason=base_ci_red" >> "$GITHUB_OUTPUT"
+                  {
+                    echo "### Automatic plan approval held (base CI red)"
+                    echo ""
+                    echo "The newest \`${RED_BASE_HOLD_WORKFLOW:-none}\` push run on \`${red_base_hold_branch}\` failed (run \`${RED_BASE_HOLD_RUN_ID:-none}\`) and workflow-heal issue #${RED_BASE_HOLD_HEAL:-none} tracks it, so no automatic \`/approved\` was posted. Stall recovery re-checks base CI through \`_plan_red_base_gate\` (#9766) before it approves; a maintainer can reply \`/approved\` to start now."
+                  } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+                  red_base_approval_hold_comment "${PLAN_STEP_REPO}" "${ISSUE_NUMBER}" "${red_base_hold_branch}" || true
+                  exit 0
+                fi
+              fi
               # Brief pause so the plan comment is fully indexed by GitHub before
               # the auto-approval comment triggers the implement workflow. Without
               # this, the implement workflow may see stale comment state.
@@ -4043,6 +4115,7 @@ jobs:
           AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
           AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           ALERT_MSG_LEVEL: ${{ env.ALERT_MSG_LEVEL || vars.ALERT_MSG_LEVEL || 'WARNING' }}
+          PLAN_AUTO_APPROVE_HOLD_REASON: ${{ steps.auto_approve.outputs.auto_approve_hold_reason || '' }}
         run: |
           set -euo pipefail
           source "${SUPPORT_SCRIPTS_DIR:-scripts}/tg_helpers.sh"
@@ -4063,6 +4136,12 @@ jobs:
 
           if printf '%s' "${ISSUE_BODY}" | grep -qF 'Managed by: AI Orchestrator'; then
             tg_send_tracked "${ISSUE_NUMBER}" "${MSG}" "DEBUG"
+          elif [ "${PLAN_AUTO_APPROVE_HOLD_REASON:-}" = "base_ci_red" ]; then
+            # Red-base approval hold (Refs #9421): stall recovery releases it, so
+            # no human is needed and the notice is DEBUG.
+            MSG+=$'\n'
+            MSG+="Automatic approval held: CI on the tracked base branch is red (stall recovery or a maintainer /approved releases it)."
+            tg_send_phase_tracked "${ISSUE_NUMBER}" "plan" "${MSG}" "DEBUG"
           else
             tg_send_phase_tracked "${ISSUE_NUMBER}" "plan" "${MSG}" "CRITICAL"
           fi
@@ -4435,7 +4514,7 @@ jobs:
 
       - name: Checkout workflow support source
         continue-on-error: true
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: shubhodeep1/coding-workflows
           ref: ${{ env.SCRIPT_REF }}

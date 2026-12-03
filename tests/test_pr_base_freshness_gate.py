@@ -67,6 +67,7 @@ _safe_gh_jq() {{
     *"/update-branch"*) return "${{UPDATE_RC}}" ;;
     *"/compare/"*) [ -n "${{COMPARE_JSON}}" ] || return 1; printf '%s' "${{COMPARE_JSON}}" ;;
     *"/files"*) printf '%s' "${{PR_FILES_JSON}}" ;;
+    *"/actions/workflows/test-and-mark-stable.yml/runs"*) [ -n "${{GATE_RUNS_JSON}}" ] || return 1; printf '%s' "${{GATE_RUNS_JSON}}" ;;
     *"/pulls/"*) printf '%s' "${{PR_JSON}}" ;;
     *) printf '%s' '{{}}' ;;
   esac
@@ -85,6 +86,8 @@ source {str(LIB)!r}
 		"PR_JSON": pr_json,
 		"UPDATE_RC": str(update_rc),
 		"CALL_LOG": str(call_log),
+		# Release-gate merge hold (issue #10344): no gate run by default.
+		"GATE_RUNS_JSON": json.dumps({"workflow_runs": []}),
 		# Keep the post-update head poll to one short read in tests.
 		"MERGE_BASE_SYNC_HEAD_POLL_ATTEMPTS": "1",
 		"MERGE_BASE_SYNC_HEAD_POLL_SECONDS": "1",
@@ -1391,6 +1394,152 @@ done"""
 		rc, out, _ = _gate(compare_json=_compare(2, ["docs/x.md"]), pr_files_json=_pr_files(["scripts/mine.sh"]))
 		self.assertEqual(rc, 0)
 		self.assertIn("reason=no_shared_paths behind_by=2 action=proceed soft_overlap=-", out)
+
+
+
+# --- Release-gate merge hold (issue #10344, Refs #10303) ---
+# 2026-11-29: PR #10311 merged into `stable` 93 minutes into release gate run
+# 46234788999, whose release job then refused to publish (RELEASE_STALE_TIP).
+
+STABLE_ARGS = f"7 {HEAD} stable"
+GATE_PATH = ".github/workflows/test-and-mark-stable.yml"
+
+
+def _gate_run(run_id: int, status: str, minutes_ago: float, *, title: str = "Test & Mark Stable Release",
+		branch: str = "stable") -> dict:
+	from datetime import datetime, timedelta, timezone
+	created = (datetime.now(timezone.utc) - timedelta(minutes=minutes_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
+	return {"id": run_id, "status": status, "conclusion": None, "head_branch": branch, "display_title": title,
+		"path": GATE_PATH, "created_at": created}
+
+
+def _hold_gate(runs: list[dict] | None = None, *, args: str = STABLE_ARGS, env: dict[str, str] | None = None,
+		gate_runs_json: str | None = None) -> tuple[int, str, list[str]]:
+	full_env = {"GATE_RUNS_JSON": gate_runs_json if gate_runs_json is not None else json.dumps({"workflow_runs": runs or []})}
+	if env:
+		full_env.update(env)
+	return _gate(args=args, compare_json=_compare(0, []), pr_files_json=_pr_files(["a.py"]), env=full_env)
+
+
+def _gate_reads(calls: list[str]) -> list[str]:
+	return [c for c in calls if "/actions/workflows/test-and-mark-stable.yml/runs" in c]
+
+
+class ReleaseGateMergeHold(unittest.TestCase):
+	def test_stable_merge_deferred_while_release_gate_in_flight(self) -> None:
+		rc, out, calls = _hold_gate([_gate_run(46234788999, "in_progress", 87)])
+		self.assertEqual(rc, 1, out)
+		self.assertIn(f"RELEASE_GATE_MERGE_HOLD outcome=deferred pr=7 head={HEAD} base=stable gate_run=46234788999 gate_age_min=87 max=300", out)
+		self.assertIn("outcome=release_gate_hold reason=release_gate_active action=defer", out)
+		reads = _gate_reads(calls)
+		self.assertEqual(len(reads), 1)
+		self.assertIn("branch=stable", reads[0])
+		# The hold acts before any branch update or lease call.
+		self.assertEqual(calls[-1], reads[0])
+		self.assertFalse(any("/update-branch" in c for c in calls))
+		self.assertNotIn("[merge-lease]", out)
+
+	def test_side_channel_reports_the_hold(self) -> None:
+		body = (f'_pr_base_fresh_for_merge {STABLE_ARGS}; rc=$?; '
+			'printf "rc=%s outcome=%s reason=%s\\n" "${rc}" "${PR_BASE_FRESHNESS_OUTCOME}" "${PR_BASE_FRESHNESS_LAST_REASON}"')
+		res = _run(body, compare_json=_compare(0, []), pr_files_json=_pr_files(["a.py"]),
+			env={"GATE_RUNS_JSON": json.dumps({"workflow_runs": [_gate_run(1, "queued", 5)]})})
+		self.assertEqual(res.returncode, 0, res.stderr)
+		self.assertIn("rc=1 outcome=release_gate_hold reason=release_gate_active", res.stdout)
+
+	def test_finished_gate_does_not_hold(self) -> None:
+		run = _gate_run(5, "completed", 87)
+		run["conclusion"] = "failure"
+		rc, out, _ = _hold_gate([run])
+		self.assertEqual(rc, 0, out)
+		self.assertIn("RELEASE_GATE_MERGE_HOLD outcome=clear pr=7 base=stable", out)
+		self.assertIn("outcome=fresh", out)
+
+	def test_gate_past_the_bound_does_not_hold(self) -> None:
+		rc, out, _ = _hold_gate([_gate_run(6, "in_progress", 301)])
+		self.assertEqual(rc, 0, out)
+		self.assertIn("RELEASE_GATE_MERGE_HOLD outcome=bound_reached pr=7", out)
+		self.assertIn("gate_run=6 gate_age_min=301 max=300", out)
+		rc, out, _ = _hold_gate([_gate_run(6, "in_progress", 50)], env={"RELEASE_GATE_MERGE_HOLD_MAX_MINUTES": "45"})
+		self.assertEqual(rc, 0, out)
+		self.assertIn("outcome=bound_reached", out)
+
+	def test_gate_only_and_dry_run_gates_do_not_hold_stable_merge(self) -> None:
+		for title in ("Test & Mark Stable Release [cycle:1]", "Test & Mark Stable Release [gate_only]",
+				"Test & Mark Stable Release [dry_run]"):
+			rc, out, _ = _hold_gate([_gate_run(8, "in_progress", 30, title=title)])
+			self.assertEqual(rc, 0, (title, out))
+			self.assertIn("RELEASE_GATE_MERGE_HOLD outcome=clear", out, title)
+		# A gate on another branch (the promote cycle's gate on main) does not hold either.
+		rc, out, _ = _hold_gate([_gate_run(9, "in_progress", 30, branch="main")])
+		self.assertEqual(rc, 0, out)
+		self.assertIn("RELEASE_GATE_MERGE_HOLD outcome=clear", out)
+
+	def test_main_base_is_never_held_and_reads_no_gate_runs(self) -> None:
+		rc, out, calls = _hold_gate([_gate_run(10, "in_progress", 30, branch="main")], args=f"7 {HEAD} main")
+		self.assertEqual(rc, 0, out)
+		self.assertNotIn("RELEASE_GATE_MERGE_HOLD", out)
+		self.assertEqual(_gate_reads(calls), [])
+		rc, out, calls = _hold_gate([_gate_run(10, "in_progress", 30)], args=f"7 {HEAD} main")
+		self.assertEqual(rc, 0, out)
+		self.assertEqual(_gate_reads(calls), [])
+
+	def test_unreadable_listing_fails_open(self) -> None:
+		for listing in ("", "not json", json.dumps({"message": "Not Found"})):
+			rc, out, _ = _hold_gate(gate_runs_json=listing)
+			self.assertEqual(rc, 0, (listing, out))
+			self.assertIn("::warning::RELEASE_GATE_MERGE_HOLD outcome=runs_unreadable pr=7 base=stable", out)
+
+	def test_zero_disables_and_invalid_uses_the_default(self) -> None:
+		rc, out, calls = _hold_gate([_gate_run(11, "in_progress", 30)], env={"RELEASE_GATE_MERGE_HOLD_MAX_MINUTES": "0"})
+		self.assertEqual(rc, 0, out)
+		self.assertIn("RELEASE_GATE_MERGE_HOLD outcome=disabled pr=7 base=stable", out)
+		self.assertEqual(_gate_reads(calls), [])
+		rc, out, _ = _hold_gate([_gate_run(11, "in_progress", 30)], env={"RELEASE_GATE_MERGE_HOLD_MAX_MINUTES": "abc"})
+		self.assertEqual(rc, 1, out)
+		self.assertIn("RELEASE_GATE_MERGE_HOLD_MAX_MINUTES must be an integer from 0 to 99999; using 300.", out)
+		self.assertIn("max=300", out)
+
+	def test_hold_branch_is_configurable_and_validated(self) -> None:
+		rc, out, calls = _hold_gate([_gate_run(12, "in_progress", 30, branch="release")], args=f"7 {HEAD} release",
+			env={"RELEASE_GATE_MERGE_HOLD_BRANCH": "release"})
+		self.assertEqual(rc, 1, out)
+		self.assertIn("base=release gate_run=12", out)
+		rc, out, _ = _hold_gate([_gate_run(13, "in_progress", 30)], env={"RELEASE_GATE_MERGE_HOLD_BRANCH": "../x"})
+		self.assertEqual(rc, 1, out)
+		self.assertIn("RELEASE_GATE_MERGE_HOLD_BRANCH must match", out)
+
+	def test_merge_train_cache_is_reused_without_a_read(self) -> None:
+		# §14: the merge-train tick's in-flight listing (_MT_LEASE_RUNS_JSON,
+		# repository-wide, every run carries its own path) answers the hold.
+		other = _gate_run(20, "in_progress", 10)
+		other["path"] = ".github/workflows/ci.yml"
+		cache = json.dumps([other, _gate_run(21, "queued", 12)])
+		rc, out, calls = _hold_gate(gate_runs_json="", env={"_MT_LEASE_RUNS_STATE": "ok", "_MT_LEASE_RUNS_JSON": cache})
+		self.assertEqual(rc, 1, out)
+		self.assertIn("RELEASE_GATE_MERGE_HOLD outcome=deferred pr=7", out)
+		self.assertIn("gate_run=21 gate_age_min=12", out)
+		self.assertEqual(_gate_reads(calls), [])
+		# A cached run of another workflow, or one without a path, does not hold.
+		pathless = _gate_run(22, "in_progress", 10)
+		del pathless["path"]
+		rc, out, calls = _hold_gate(gate_runs_json="", env={"_MT_LEASE_RUNS_STATE": "ok",
+			"_MT_LEASE_RUNS_JSON": json.dumps([other, pathless])})
+		self.assertEqual(rc, 0, out)
+		self.assertIn("RELEASE_GATE_MERGE_HOLD outcome=clear pr=7 base=stable", out)
+		self.assertEqual(_gate_reads(calls), [])
+		# An unfilled cache falls back to the one workflow-scoped read.
+		rc, out, calls = _hold_gate([_gate_run(23, "in_progress", 10)], env={"_MT_LEASE_RUNS_STATE": "failed", "_MT_LEASE_RUNS_JSON": cache})
+		self.assertEqual(rc, 1, out)
+		self.assertIn("gate_run=23", out)
+		self.assertEqual(len(_gate_reads(calls)), 1)
+
+	def test_enable_auto_merge_maps_the_hold_to_its_own_reason(self) -> None:
+		text = ENABLE_AUTO_MERGE.read_text(encoding="utf-8")
+		start = text.index("base_freshness_defer_reason()")
+		fn = text[start:text.index("\n}\n", start)]
+		self.assertIn('= "release_gate_hold" ]; then', fn)
+		self.assertIn('echo "release_gate_hold"', fn)
 
 
 if __name__ == "__main__":

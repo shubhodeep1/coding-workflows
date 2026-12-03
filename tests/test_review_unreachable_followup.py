@@ -199,9 +199,12 @@ def test_workflow_file_finding_recorded_once_and_followup_created(tmp_path: Path
 
 	sync = _run_sync(tmp_path)
 	calls = _gh_calls(tmp_path)
-	assert len(calls) == 1
-	assert calls[0].startswith("issue create")
-	assert "--label ai:clarification" in calls[0]
+	# Issue #10564: no recorded number, so one lookup runs before the create.
+	assert len(calls) == 2
+	assert calls[0].startswith("issue list")
+	assert "ai:clarification" not in calls[0]
+	assert calls[1].startswith("issue create")
+	assert "--label ai:clarification" in calls[1]
 	assert "REVIEW_UNREACHABLE pr=4242 round=1 findings=1 followup=777 outcome=recorded" in sync.stdout
 	body = (tmp_path / "gh_bodies.log").read_text(encoding="utf-8")
 	assert "Refs #4242" in body
@@ -221,7 +224,7 @@ def test_next_round_same_finding_no_second_issue_no_fix_round(tmp_path: Path) ->
 	block = _issue_block("001", ".github/workflows/ci.yml", "CORRECTNESS & LOGIC")
 	_run_ledger(tmp_path, block, 1)
 	_run_sync(tmp_path)
-	assert len(_gh_calls(tmp_path)) == 1
+	assert len(_gh_calls(tmp_path)) == 2
 	first_persist = _entry_fields(tmp_path)["PERSIST_COUNT"]
 
 	_run_ledger(tmp_path, block, 2)
@@ -236,7 +239,7 @@ def test_next_round_same_finding_no_second_issue_no_fix_round(tmp_path: Path) ->
 	assert "=== ISSUE 001 ===" not in issues
 	assert "FOLLOWUP: #777" in issues
 	sync = _run_sync(tmp_path)
-	assert len(_gh_calls(tmp_path)) == 1
+	assert len(_gh_calls(tmp_path)) == 2
 	assert "findings=0 followup=777 outcome=skipped" in sync.stdout
 
 
@@ -249,8 +252,9 @@ def test_new_finding_appends_to_existing_followup(tmp_path: Path) -> None:
 	_run_ledger(tmp_path, second, 2)
 	sync = _run_sync(tmp_path)
 	calls = _gh_calls(tmp_path)
-	assert len(calls) == 2
-	assert calls[1].startswith("issue comment 777")
+	# A recorded number means no lookup: only the comment is added.
+	assert len(calls) == 3
+	assert calls[2].startswith("issue comment 777")
 	assert "findings=1 followup=777 outcome=recorded" in sync.stdout
 	assert "dot_directory" in _ledger_text(tmp_path)
 
@@ -267,7 +271,7 @@ def test_security_finding_on_unreachable_file_stays_blocking(tmp_path: Path) -> 
 
 	sync = _run_sync(tmp_path)
 	assert "outcome=recorded" in sync.stdout
-	assert _gh_calls(tmp_path)[0].startswith("issue create")
+	assert any(call.startswith("issue create") for call in _gh_calls(tmp_path))
 	body = (tmp_path / "gh_bodies.log").read_text(encoding="utf-8")
 	assert "keeps the PR blocked" in body
 
@@ -619,10 +623,13 @@ def test_orphan_create_recovers_number_without_second_issue(tmp_path: Path) -> N
 	_run_ledger(tmp_path, _issue_block("001", "prompts/mode-x.txt", "CORRECTNESS & LOGIC"), 1, IS_WORKFLOW_SOURCE_REPO="false")
 	bin_dir = _fake_gh(tmp_path)
 	gh = bin_dir / "gh"
+	# The issue is listed only once the create has run: the pre-create lookup
+	# (issue #10564) finds nothing, the recovery lookup finds 778.
+	created_flag = tmp_path / "created.flag"
 	gh.write_text(
 		gh.read_text(encoding="utf-8").replace(
 			'echo "https://github.com/octo/repo/issues/777"; fi',
-			'echo "created"; fi\nif [ "$1 $2" = "issue list" ]; then echo 778; fi',
+			f'touch "{created_flag}"; echo "created"; fi\nif [ "$1 $2" = "issue list" ] && [ -f "{created_flag}" ]; then echo 778; fi',
 		),
 		encoding="utf-8",
 	)
@@ -641,7 +648,7 @@ def test_orphan_create_recovers_number_without_second_issue(tmp_path: Path) -> N
 	assert "followup=778 outcome=recorded" in sync.stdout
 	assert "UNREACHABLE_FOLLOWUP_ISSUE: 778" in _ledger_text(tmp_path)
 	calls = _gh_calls(tmp_path)
-	assert [call.split()[:2] for call in calls] == [["issue", "create"], ["issue", "list"]]
+	assert [call.split()[:2] for call in calls] == [["issue", "list"], ["issue", "create"], ["issue", "list"]]
 
 
 def test_resumed_rows_keep_reviewer_text(tmp_path: Path) -> None:
@@ -1016,3 +1023,61 @@ def test_author_note_summary_counts_rows_past_the_cap(tmp_path: Path) -> None:
 	summary = (tmp_path / "runtime" / "review_unreachable_summary.md").read_text(encoding="utf-8")
 	assert summary.count("(anchor `www.example/x.yml` lines") == 20
 	assert "- 3 more author-side note(s) not listed here" in summary
+
+
+def _simulate_ledger_cache_miss(root: Path, block: str, iteration: int) -> None:
+	# The ledger survives between runs only through actions/cache; a cache
+	# miss starts the next run with no ledger, so no recorded number.
+	(root / LEDGER_REL).unlink()
+	_run_ledger(root, block, iteration)
+	assert "UNREACHABLE_FOLLOWUP_ISSUE" not in _ledger_text(root)
+	log = root / "gh_calls.log"
+	if log.exists():
+		log.unlink()
+
+
+def test_missing_ledger_number_comments_on_existing_followup(tmp_path: Path) -> None:
+	# Issue #10564: a lost ledger must not open a second follow-up issue.
+	_seed_repo(tmp_path)
+	block = _issue_block("001", ".github/workflows/ci.yml", "CORRECTNESS & LOGIC")
+	_run_ledger(tmp_path, block, 1)
+	_run_sync(tmp_path)
+	assert "UNREACHABLE_FOLLOWUP_ISSUE: 777" in _ledger_text(tmp_path)
+
+	_simulate_ledger_cache_miss(tmp_path, block, 2)
+	sync = _run_sync_with(tmp_path, _write_gh(tmp_path, "created", "echo 777"), 2)
+	calls = _gh_calls(tmp_path)
+	assert [call.split()[:2] for call in calls] == [["issue", "list"], ["issue", "comment"]]
+	assert calls[1].startswith("issue comment 777")
+	assert not any(call.startswith("issue create") for call in calls)
+	assert "followup=777 outcome=recorded" in sync.stdout
+	assert "UNREACHABLE_FOLLOWUP_ISSUE: 777" in _ledger_text(tmp_path)
+
+
+def test_missing_ledger_number_no_match_creates_after_lookup(tmp_path: Path) -> None:
+	_seed_repo(tmp_path)
+	block = _issue_block("001", ".github/workflows/ci.yml", "CORRECTNESS & LOGIC")
+	_run_ledger(tmp_path, block, 1)
+	sync = _run_sync_with(tmp_path, _write_gh(tmp_path, "https://github.com/octo/repo/issues/777", "true"), 1)
+	calls = _gh_calls(tmp_path)
+	assert [call.split()[:2] for call in calls] == [["issue", "list"], ["issue", "create"]]
+	assert "followup=777 outcome=recorded" in sync.stdout
+	assert "lookup_failed" not in sync.stdout
+	assert "UNREACHABLE_FOLLOWUP_ISSUE: 777" in _ledger_text(tmp_path)
+
+
+def test_plain_path_lookup_failure_still_creates(tmp_path: Path) -> None:
+	# Without the orphan sentinel a failed lookup falls back to the create,
+	# so a lookup outage never holds findings back.
+	_seed_repo(tmp_path)
+	block = _issue_block("001", ".github/workflows/ci.yml", "CORRECTNESS & LOGIC")
+	_run_ledger(tmp_path, block, 1)
+	sync = _run_sync_with(tmp_path, _write_gh(tmp_path, "https://github.com/octo/repo/issues/777", "exit 1"), 1)
+	calls = _gh_calls(tmp_path)
+	assert [call.split()[:2] for call in calls] == [["issue", "list"], ["issue", "create"]]
+	assert "lookup_failed=1" in sync.stdout
+	assert "orphan_lookup_failed" not in sync.stdout
+	assert "followup=777 outcome=recorded" in sync.stdout
+	ledger = _ledger_text(tmp_path)
+	assert "UNREACHABLE_FOLLOWUP_ISSUE: 777" in ledger
+	assert "orphan" not in ledger

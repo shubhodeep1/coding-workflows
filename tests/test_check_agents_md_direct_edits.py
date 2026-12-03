@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import subprocess
+import sys
 
 import yaml
 
@@ -176,7 +177,7 @@ def test_ci_runs_the_check_on_pull_requests_except_project_final_prs() -> None:
 		"(github.event_name == 'pull_request' && !(github.event.pull_request.head.repo.full_name == github.repository"
 		" && github.base_ref == github.event.repository.default_branch"
 		" && (startsWith(github.head_ref, 'orchestrator/project-') || startsWith(github.head_ref, 'auto/forward-merge-stable-'))))"
-		" || github.event_name == 'workflow_dispatch'"
+		" || (github.event_name == 'workflow_dispatch' && !inputs.runner_image)"
 	)
 	# pull_request runs compare GitHub's merge commit (GITHUB_SHA) with its
 	# first parent; a final-CI dispatch run (cut-ci-runner-time Phase 4)
@@ -201,7 +202,10 @@ def test_prompts_the_pipeline_sends_name_the_fragment_rule() -> None:
 	"""The implement prompt `implement.yml` actually sends is the inline
 	`mode-implement-inline.txt` heredoc, which never mentioned agents.d/;
 	`prompts/mode-implement.txt` did, but is not what the workflow sends."""
-	workflow = (ROOT / ".github" / "workflows" / "implement.yml").read_text(encoding="utf-8")
+	# The inline prompt lives in scripts/implement_step_run_codex_implementation.sh (#10409).
+	sys.path.insert(0, str(Path(__file__).resolve().parent))
+	from review_autofix_step_scripts import expanded_implement_text
+	workflow = expanded_implement_text()
 	inline_parts = workflow.split('cat > "${PROMPT_TEMPLATE_FILE}" <<\'EOF\'', 1)[1].split("\n          EOF\n", 1)
 	assert len(inline_parts) == 2, "inline implement prompt heredoc terminator not found"
 	inline_prompt = inline_parts[0]

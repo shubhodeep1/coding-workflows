@@ -1342,7 +1342,8 @@ Non-retryable failure backfill (issue #7291, activation gap of PR #7065):
 "Backfill non-retryable autofix failure reports" step of
 `review_autofix_sweep.yml` (from the trusted `.ci-rerun-support` checkout) and
 as the `non-retryable-backfill` job of the consumer `ai-review.yml` schedule
-(`contents: read`, no `id-token`). It trusts only comments by the `GH_PAT`
+(a call to the reusable `workflow_failure_heal_non_retryable_backfill.yml`,
+`contents: read` and `id-token: write`, #10476). It trusts only comments by the `GH_PAT`
 login (`gh api user`, once per tick) and lists open PRs, least recently
 updated first, with their last 100 comments in one paginated GraphQL query
 (10 PRs per call, `WORKFLOW_HEAL_NON_RETRYABLE_BACKFILL_MAX_PRS`, default 50;
@@ -1368,9 +1369,10 @@ marker's run as `GITHUB_RUN_ID` and a PR snapshot read just before and
 checked against the selected head (`reason=head_moved` / `head_unreadable` /
 `pr_read_failed` otherwise) as `PR_PAYLOAD_FILE`, so the intake's provenance gate checks that
 run and its non-retryable routing posts the diagnosis; no heal issue is filed.
-After a confirmed dispatch the backfill marker is posted. No OIDC report
-identity is attached, so an intake with `WORKFLOW_HEAL_REQUIRE_REPORT_AUTH=true`
-skips these reports. Kill switch `WORKFLOW_HEAL_NON_RETRYABLE_BACKFILL_ENABLED`
+After a confirmed dispatch the backfill marker is posted. With the OIDC request
+env (both jobs grant `id-token: write`) the report carries an identity bound to
+the backfill run (`REPORT_REPORTER_RUN_URL`); without it (an unsynced consumer)
+none is attached and `WORKFLOW_HEAL_REQUIRE_REPORT_AUTH=true` skips the report. Kill switch `WORKFLOW_HEAL_NON_RETRYABLE_BACKFILL_ENABLED`
 (default `true`; `false` off, any other value off with a warning); every path
 exits 0.
 
@@ -2080,7 +2082,7 @@ Stall recovery honours an owner hold on the linked PR. A PR is held when it is o
 
 A hold logs `STALL_SKIP issue=<n> reason=pr_ai_hold pr=<m> detail=draft|skip_ai_title phase=<phase> action=none requested_action=<action>` (any phase since #9733), dispatches nothing, pushes no empty commit, counts no recovery attempt and does not reset the stall clock, so the issue is checked again on the next tick and recovery resumes on its own once the hold is lifted. A payload without the fields, or a closed or merged PR, is not held (fail open). `_dispatch_review_for_conflicts` and the review gate are unchanged, so a manual `workflow_dispatch` of `internal-review.yml` still overrides `[skip ai]`. Tests: `tests/test_orchestrate_poll_process.py` (`pr_ai_hold` cases).
 
-Compressed state chains (`ORCH_STATE_COMPRESS`, default `false`). `scripts/orchestrate_state_v2.py pack` zlib-compresses the state (level 9) when `--compress` is passed or `ORCH_STATE_COMPRESS` is true, and base64-encodes `zlib:` + the compressed bytes instead of the raw JSON. The opener `<!-- ORCHESTRATOR_STATE_V2 part=N/M manifest=<64hex> -->`, the closer and the manifest (sha256 of the raw, uncompressed state) are byte-for-byte as before, so the poller's jq filters, `prune-plan` and `_ORCHESTRATOR_STATE_V2_COMMENT_RE` in `scripts/workflow_failure_heal.py` match either form. `extract` and `prune-plan` inflate a payload that starts with `zlib:` with at most 8 MiB of output (`MAX_DECOMPRESSED_STATE_BYTES`); a corrupt, truncated, oversized or trailing-data stream is dropped like a hash mismatch and the walk continues to older chains. Readers always accept both forms; the variable only gates the writer (`post_state_comment` in `scripts/orchestrate_poll_process.sh` and the initial post in `orchestrate.yml`). It must stay `false` until every consumer pin in `.github/ai/consumer_repos.json` carries this reader: a reader that cannot parse a newer chain falls back to an older one or to none, and no valid state makes the poller run `rebuild_tracking_state`. `post_state_comment`'s unchanged-content skip hashes the state JSON, not the payload, so it works in both modes. Measured on tracking #8291 (472 KB compact state, 442 KB of it `merged_issue_fingerprints`): 84 KB compressed, 112 KB base64, 2 parts instead of 12.
+Compressed state chains (`ORCH_STATE_COMPRESS`, default `true`). `scripts/orchestrate_state_v2.py pack` zlib-compresses the state (level 9) when `--compress` is passed or `ORCH_STATE_COMPRESS` is true, and base64-encodes `zlib:` + the compressed bytes instead of the raw JSON. The opener `<!-- ORCHESTRATOR_STATE_V2 part=N/M manifest=<64hex> -->`, the closer and the manifest (sha256 of the raw, uncompressed state) are byte-for-byte as before, so the poller's jq filters, `prune-plan` and `_ORCHESTRATOR_STATE_V2_COMMENT_RE` in `scripts/workflow_failure_heal.py` match either form. `extract` and `prune-plan` inflate a payload that starts with `zlib:` with at most 8 MiB of output (`MAX_DECOMPRESSED_STATE_BYTES`); a corrupt, truncated, oversized or trailing-data stream is dropped like a hash mismatch and the walk continues to older chains. Readers always accept both forms; the variable only gates the writer (`post_state_comment` in `scripts/orchestrate_poll_process.sh` and the initial post in `orchestrate.yml`). The workflows default it to `true` (`orchestrate.yml` and both poller steps of `orchestrate_poll.yml`) because every consumer pin in `.github/ai/consumer_repos.json` has carried this reader since v1.47.7; set the variable to `false` in a repository pinned to an older release. A reader that cannot parse a newer chain falls back to an older one or to none, and no valid state makes the poller run `rebuild_tracking_state`. `post_state_comment`'s unchanged-content skip hashes the state JSON, not the payload, so it works in both modes. Measured on tracking #8291 (472 KB compact state, 442 KB of it `merged_issue_fingerprints`): 84 KB compressed, 112 KB base64, 2 parts instead of 12.
 
 ## Plan Decisions advisory lint
 
@@ -5802,6 +5804,7 @@ Active workflow files (regenerate with `make generate`):
 .github/workflows/workflow-failure-heal-intake.yml
 .github/workflows/workflow-log-analysis.yml
 .github/workflows/workflow_failure_heal.yml
+.github/workflows/workflow_failure_heal_non_retryable_backfill.yml
 .github/workflows/workflow_integrity.yml
 .github/workflows/workspace-cache-maintenance.yml
 ```

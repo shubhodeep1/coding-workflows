@@ -1094,10 +1094,16 @@ fi
 # - input: ${RUNTIME_DIR}/review_unreachable_new.tsv (issue_id, file, lines,
 #   lens, security, reason, block_id) and review_unreachable_all.tsv, both
 #   written by review_issue_ledger.sh; the follow-up number is read from the
-#   ledger header key UNREACHABLE_FOLLOWUP_ISSUE (no search call, §14).
-# - GitHub calls: at most one per round, `gh issue create` when the ledger
-#   has no number yet, else `gh issue comment` on it (plus the existing
-#   ensure_label_exists check on create).
+#   ledger header key UNREACHABLE_FOLLOWUP_ISSUE.
+# - GitHub calls: a round with a recorded number makes one call,
+#   `gh issue comment` on it (no list call). Issue #10564: a round with new
+#   findings and no recorded number (first round, a lost ledger cache, or
+#   the "orphan" sentinel) first makes one `gh issue list` to find an open
+#   issue by title plus body marker (ru_find_jq), then comments on a hit or
+#   runs `gh issue create` (plus the existing ensure_label_exists check and
+#   the recovery list on the rare unparsed-create path). A failed lookup
+#   skips the create on the orphan path; on the plain path it warns
+#   (lookup_failed=1) and creates, so a lookup outage never loses findings.
 # - output: the number written back into the ledger header and entries,
 #   review_issues.txt stubs updated, review_unreachable_summary.md for the PR
 #   comment, and one REVIEW_UNREACHABLE log line.
@@ -1145,19 +1151,26 @@ review_unreachable_followup_sync() {
   if [ -s "${ru_new_file}" ]; then
     ru_findings="$(grep -c . "${ru_new_file}" || true)"
   fi
-  if [ "${ru_findings:-0}" -gt 0 ] && [ -n "${ru_pr}" ] && [ -n "${ru_repo}" ] && [ -n "${ru_orphan_mark}" ]; then
-    # One list call, only on the orphan path. A failed lookup skips the
-    # create this round (the sentinel stays), so no second issue is opened;
-    # an empty result means the issue is gone and a new one is created.
+  if [ "${ru_findings:-0}" -gt 0 ] && [ -n "${ru_pr}" ] && [ -n "${ru_repo}" ] && [ -z "${ru_followup}" ]; then
+    # One list call, only when the ledger has no recorded number (issue
+    # #10564: the ledger survives between runs only through actions/cache,
+    # so a cache miss used to open a duplicate issue). It runs before the
+    # body is rendered so a hit gets the comment form. On the orphan path a
+    # failed lookup skips the create this round (the sentinel stays), so no
+    # second issue is opened; on the plain path a failed lookup warns and
+    # falls through to the create, so findings are never held back. An
+    # empty result means no open issue exists and a new one is created.
     # No label filter: the pipeline swaps the follow-up issue's phase label
     # (ai:clarification) as it advances, and the title plus body marker in
     # ru_find_jq already identify the issue exactly.
     if ru_gh_out="$(gh_retry gh issue list --repo "${ru_repo}" --state open --limit 100 --json number,title,body --jq "${ru_find_jq}" 2>/dev/null)"; then
       ru_followup="$(printf '%s\n' "${ru_gh_out}" | grep -E '^[1-9][0-9]{0,9}$' | head -n 1 || true)"
-    else
+    elif [ -n "${ru_orphan_mark}" ]; then
       ru_skip_create=1
       ru_outcome="orphan"
       echo "::warning::review_unreachable_followup orphan_lookup_failed=1 pr=${ru_pr}"
+    else
+      echo "::warning::review_unreachable_followup lookup_failed=1 pr=${ru_pr}"
     fi
   fi
   if [ "${ru_findings:-0}" -gt 0 ] && [ -n "${ru_pr}" ] && [ -n "${ru_repo}" ] && [ -z "${ru_skip_create}" ]; then

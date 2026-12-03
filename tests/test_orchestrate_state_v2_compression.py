@@ -136,6 +136,23 @@ def test_default_off_chains_are_byte_identical_to_uncompressed(tmp_path: Path, v
 	assert base64.b64decode(encoded) == raw
 
 
+# The writer's default lives in the workflows, not in the script: unset means
+# off for `pack`, and the workflows pass `true` unless the repo variable says
+# otherwise (default flipped once every consumer pin carried the reader).
+WORKFLOW_COMPRESS_DEFAULT_SITES = (
+	(".github/workflows/orchestrate.yml", 1),
+	(".github/workflows/orchestrate_poll.yml", 2),
+)
+
+
+def test_workflows_default_the_writer_to_compressed() -> None:
+	on_line = "ORCH_STATE_COMPRESS: ${{ vars.ORCH_STATE_COMPRESS || 'true' }}"
+	for workflow_path, expected_sites in WORKFLOW_COMPRESS_DEFAULT_SITES:
+		text = (REPO_ROOT / workflow_path).read_text(encoding="utf-8")
+		assert text.count(on_line) == expected_sites, workflow_path
+		assert "vars.ORCH_STATE_COMPRESS || 'false'" not in text, workflow_path
+
+
 def test_no_compress_flag_overrides_the_variable(tmp_path: Path) -> None:
 	manifest, _ = _pack(tmp_path, {"status": "in_progress"}, "s", "--no-compress", ORCH_STATE_COMPRESS="true")
 	assert manifest["compressed"] is False

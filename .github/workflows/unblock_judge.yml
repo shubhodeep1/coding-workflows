@@ -108,7 +108,7 @@ jobs:
           echo "support_sha=${support_sha}" >> "$GITHUB_OUTPUT"
 
       - name: Checkout trusted unblock support
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: shubhodeep1/coding-workflows
           ref: ${{ steps.resolve_support.outputs.support_sha }}
@@ -130,7 +130,7 @@ jobs:
           fi
 
       - name: Checkout default branch for the judge to read
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           token: ${{ secrets.GH_PAT }}
           path: target
@@ -196,6 +196,8 @@ jobs:
           # #9809: an issue reset (and stall recovery) with an open implementation PR
           # reviews that PR instead of posting /approved; `false` restores /approved.
           UNBLOCK_EXISTING_PR_ROUTING_ENABLED: ${{ vars.UNBLOCK_EXISTING_PR_ROUTING_ENABLED || 'true' }}
+          # #10383/#10427: fix-up head routing for trusted PR fix-ups; `false` restores ai/issue-<n>-only routing.
+          UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED: ${{ vars.UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED || 'true' }}
           UNBLOCK_REISSUE_OWN_PR_GUARD_ENABLED: ${{ vars.UNBLOCK_REISSUE_OWN_PR_GUARD_ENABLED || 'true' }}
           # Refuse verdict instructions the network-less implementer cannot run, and re-ask once.
           UNBLOCK_INSTRUCTION_SANDBOX_CHECK_ENABLED: ${{ vars.UNBLOCK_INSTRUCTION_SANDBOX_CHECK_ENABLED || 'true' }}

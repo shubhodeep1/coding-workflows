@@ -29,7 +29,7 @@ import os
 import re
 import subprocess
 import tempfile
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from types import ModuleType
 
@@ -543,7 +543,7 @@ def _load_verifier_in(repo: Path, monkeypatch: pytest.MonkeyPatch) -> ModuleType
 
 def _main_commit_iso(repo: Path, offset_secs: int = 0) -> str:
 	ct = int(_git(repo, "log", "-1", "--format=%ct", "main").stdout.strip())
-	return datetime.fromtimestamp(ct + offset_secs, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+	return datetime.fromtimestamp(ct + offset_secs, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def test_superseding_commit_control_case_returns_deletion(monkeypatch: pytest.MonkeyPatch) -> None:

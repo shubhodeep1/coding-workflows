@@ -7,6 +7,12 @@ bodies of the e2e-smoke-test job moved to scripts/stable_e2e_step_*.sh. Each
 step keeps its name, id, if and env in the workflow; its run: block checks
 STABLE_E2E_STEP_SCRIPTS_VERIFIED and sources a copy taken from a sparse
 checkout pinned to github.sha. These checks pin that shape.
+
+Issue #10410: the workflow reached 429,650 bytes, so the Phase 3b and Phase 6
+bodies moved to scripts/stable_e2e_step_wait_implement.sh and
+stable_e2e_step_review_blocked_sim.sh the same way (Phase 3c had already moved
+to stable_e2e_step_inject_bait.sh in #10344), leaving the workflow 50,000+
+bytes under the 430,000-byte ceiling.
 """
 
 from __future__ import annotations
@@ -132,6 +138,22 @@ def test_moved_steps_keep_id_if_and_env() -> None:
 	assert "\n        if: steps.wait-implement.outputs.pr_number != ''\n" in cancel
 	for key in ("PR_NUMBER", "ISSUE_NUMBER"):
 		assert f"\n          {key}: ${{{{ " in cancel, key
+	# Issue #10410 moved the Phase 3b and 6 bodies to scripts/ (Phase 3c moved in
+	# #10344). Phase 3b has no if: in the workflow (it always runs once the
+	# issue exists), so only its id and env are checked.
+	implement = _step(steps, "Phase 3b: Wait for PR creation (implement phase)")["text"]
+	assert "\n        id: wait-implement\n" in implement
+	for key in ("ISSUE_NUMBER", "ISSUE_TITLE", "IMPL_CREATED_AFTER_INPUT"):
+		assert f"\n          {key}: ${{{{ " in implement, key
+	for name, step_id in (
+		("Phase 3c: Inject editor bait commit on PR branch", "inject-bait"),
+		("Phase 6: Simulate review-blocked and verify poller handles it", "review-blocked-sim"),
+	):
+		text = _step(steps, name)["text"]
+		assert f"\n        id: {step_id}\n" in text, name
+		assert "\n        if: steps.wait-implement.outputs.pr_number != ''\n" in text, name
+		for key in ("PR_NUMBER", "ISSUE_NUMBER"):
+			assert f"\n          {key}: ${{{{ " in text, (name, key)
 
 
 def test_scripts_have_header_mode_and_no_expressions() -> None:
@@ -150,7 +172,7 @@ def test_scripts_have_header_mode_and_no_expressions() -> None:
 def test_sparse_checkout_is_pinned_and_lists_the_registry() -> None:
 	steps = _e2e_steps(_raw())
 	checkout = _step(steps, "Checkout release-gate step scripts")["text"]
-	assert "\n        uses: actions/checkout@v5\n" in checkout
+	assert "\n        uses: actions/checkout@v7\n" in checkout
 	assert "\n          ref: ${{ github.sha }}\n" in checkout
 	assert "\n          path: .stable-e2e-step-src\n" in checkout
 	assert "\n          persist-credentials: false\n" in checkout
@@ -278,7 +300,8 @@ def test_capacity_edited_step_bodies_parse_as_bash() -> None:
 	bash = shutil.which("bash")
 	if bash is None:
 		raise unittest.SkipTest("bash is not installed")
-	steps = _all_steps(_raw())
+	# Expanded: the Phase 3b body lives in scripts/stable_e2e_step_wait_implement.sh (#10410).
+	steps = _all_steps(expanded_test_and_mark_stable_text())
 	for name in (CLARIFY_STEP, PLAN_STEP, IMPLEMENT_STEP, ALT_MODEL_STEP, ORCHESTRATE_STEP):
 		run = _step(steps, name)["run"]
 		result = subprocess.run([bash, "-n"], input=run, capture_output=True, text=True, check=False)

@@ -993,7 +993,10 @@ def test_security_money_lens_renders_in_plan_and_implement_prompts() -> None:
 
 	plan_runner_text = (REPO_ROOT / "scripts" / "run_plan_codex.sh").read_text(encoding="utf-8")
 	plan_workflow_text = (REPO_ROOT / ".github" / "workflows" / "plan.yml").read_text(encoding="utf-8")
-	implement_workflow_text = (REPO_ROOT / ".github" / "workflows" / "implement.yml").read_text(encoding="utf-8")
+	# The editor step body lives in scripts/implement_step_run_codex_implementation.sh (#10409).
+	sys.path.insert(0, str(Path(__file__).resolve().parent))
+	from review_autofix_step_scripts import expanded_implement_text
+	implement_workflow_text = expanded_implement_text()
 	assert "4b. `## Security considerations`" in plan_runner_text
 	assert "## Pre-commit security checklist" in implement_workflow_text
 	for production_prompt_text in (plan_runner_text, implement_workflow_text):

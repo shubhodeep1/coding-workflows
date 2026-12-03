@@ -77,8 +77,10 @@ matches the framing elsewhere (the poller's jq filters,
 workflow_failure_heal.py) keeps working.  A large state (tracking #8291:
 472 KB, mostly regex lists in merged_issue_fingerprints) packs into 2 parts
 instead of 12.  Readers accept both forms whatever the variable says; the
-variable gates only the writer, so it must stay off until every reader on
-every consumer pin can inflate.
+variable gates only the writer.  The script default stays off; the
+workflows (orchestrate.yml, orchestrate_poll.yml) pass `true` unless the
+repository variable says otherwise, because every consumer pin has carried
+the inflating reader since v1.47.7.
 
 Backward compatibility
 ----------------------
