@@ -5,13 +5,32 @@
   "entry_id": "processed_command_10571_7363628253_approved",
   "issue_number": 10571,
   "metadata": {
+    "branch": "ai/issue-10571",
+    "changed_files": [
+      ".github/workflows/cancel_on_pr_close.yml",
+      ".github/workflows/orchestrate_poll.yml",
+      ".github/workflows/review_autofix.yml",
+      "README.md",
+      "agents.d/10571-lease-holder-redispatch.md",
+      "changelog.d/10571-lease-holder-redispatch.md",
+      "scripts/pr_checks_lib.sh",
+      "scripts/review_merge_train.sh",
+      "tests/test_merge_lease.py",
+      "tests/test_merge_lease_env_contract.py",
+      "tests/test_review_merge_train.py"
+    ],
+    "issue_number": 10571,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/10571",
+    "pr_number": 10577,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/10577",
+    "run_attempt": "1",
+    "run_id": "47006414772",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/47006414772"
   },
   "run_attempt": 1,
   "run_id": "47006414772",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-03T01:01:02Z",
+  "status": "completed",
+  "timestamp": "2026-12-03T02:17:59Z",
   "workflow": "implement"
 }
