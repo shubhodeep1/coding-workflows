@@ -354,7 +354,11 @@ if [ "${AI_ENGINE_RESOLVED_JUDGE_INTERIM:-}" = "claude" ]; then
 			else
 				judge_interim_no_account_rc=$?
 			fi
-		else
+		fi
+		# Exit 2 above means a regular ai_engine.sh failed to source; report it
+		# like a missing or symlinked helper (ai_engine_tier_fallback only
+		# exits 75/76/80), so both unusable-helper cases leave a record.
+		if [ ! -f "${judge_interim_engine_sh}" ] || [ -L "${judge_interim_engine_sh}" ] || [ "${judge_interim_no_account_rc}" -eq 2 ]; then
 			# Unsourced helper: mirror sandbox_refuse_unsourced (record, policy
 			# `always` starts OpenCode, otherwise the REFUSED follower line).
 			echo "AI_ENGINE_FALLBACK role=JUDGE_INTERIM reason=support_missing" >&2
