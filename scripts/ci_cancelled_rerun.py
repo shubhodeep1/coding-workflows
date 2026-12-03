@@ -917,90 +917,6 @@ def process(prs: list, repo: str, enabled: bool, dry_run: bool, head_filter: str
 			decision(number, sha, run_id, "skip", "rerun_refused", final_ci=final_ci)
 
 
-def _parse_classify_cli_args(argv: list[str], allow_stale: bool = False) \
-		-> tuple[str, int, list[str], str, str] | None:
-	"""Parse `--repo <o/r> --run-id <id> [--ignore-job <name>]...`; None when invalid.
-
-	With allow_stale (classify-run only), also accepts
-	`--stale-workflow-head <sha> --stale-workflow-base <ref>` (issue #10093).
-	Returns (repo, run_id, ignore, stale_head, stale_base).
-	"""
-	repo, run_id, ignore = "", "", []
-	stale_head, stale_base = "", ""
-	stale_flags = ("--stale-workflow-head", "--stale-workflow-base") if allow_stale else ()
-	args = list(argv)
-	while args:
-		flag = args.pop(0)
-		if flag in ("--repo", "--run-id", "--ignore-job") + stale_flags and args:
-			value = args.pop(0)
-			if flag == "--repo":
-				repo = value
-			elif flag == "--run-id":
-				run_id = value
-			elif flag == "--stale-workflow-head":
-				stale_head = value
-			elif flag == "--stale-workflow-base":
-				stale_base = value
-			else:
-				ignore.append(value)
-		else:
-			return None
-	if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo) or ".." in repo \
-			or not re.fullmatch(r"[1-9][0-9]*", run_id) \
-			or any(not re.fullmatch(r"[A-Za-z0-9_. ()/-]+", name) for name in ignore) \
-			or (stale_head and not re.fullmatch(r"[0-9a-f]{40}", stale_head)) \
-			or (stale_base and (not STALE_WORKFLOW_REF_PATTERN.match(stale_base) or ".." in stale_base
-				or stale_base.startswith("-"))):
-		return None
-	return repo, int(run_id), ignore, stale_head, stale_base
-
-
-def classify_run_cli(argv: list[str]) -> int:
-	"""`classify-run --repo <o/r> --run-id <id> [--ignore-job <name>]...
-	[--stale-workflow-head <sha> --stale-workflow-base <ref>]`.
-
-	Prints one word, the classify_runner_shutdown verdict for attempt 1 of
-	the run, and returns 0. Bad arguments print `unverified`. The per-cause
-	switches are read from the same env vars as the sweep. API reads: one
-	jobs GET plus the annotation GETs classify_runner_shutdown makes, plus
-	two contents GETs on the stale-workflow path (issue #10093) when both
-	--stale-workflow-* values are given.
-	"""
-	parsed = _parse_classify_cli_args(argv, allow_stale=True)
-	if parsed is None:
-		print("unverified")
-		return 0
-	repo, run_id, ignore, stale_head, stale_base = parsed
-	print(classify_runner_shutdown(repo, run_id,
-		action_resolution_enabled=action_resolution_rerun_enabled(os.environ.get("CI_ACTION_RESOLUTION_RERUN_ENABLED")),
-		checkout_fetch_enabled=checkout_fetch_rerun_enabled(os.environ.get("CI_CHECKOUT_FETCH_RERUN_ENABLED")),
-		abandoned_job_enabled=abandoned_job_rerun_enabled(os.environ.get("CI_ABANDONED_JOB_RERUN_ENABLED")),
-		ignore_job_names=tuple(ignore), stale_workflow_head=stale_head, stale_workflow_base=stale_base))
-	return 0
-
-
-def classify_cancelled_run_cli(argv: list[str]) -> int:
-	"""`classify-cancelled-run --repo <o/r> --run-id <id> [--attempt <n>] [--ignore-job <name>]...`.
-
-	Prints one word, the classify_cancelled_run verdict for that attempt of
-	the run (default 1), and returns 0. Bad arguments print `unverified`.
-	API reads: one jobs GET (two when the first fails) plus at most
-	MAX_FAILED_JOBS_CLASSIFIED annotation GETs.
-	"""
-	args, attempt = list(argv), "1"
-	if "--attempt" in args:
-		index = args.index("--attempt")
-		attempt = args[index + 1] if index + 1 < len(args) else ""
-		del args[index:index + 2]
-	parsed = _parse_classify_cli_args(args)
-	if parsed is None or not re.fullmatch(r"[1-9][0-9]{0,3}", attempt):
-		print("unverified")
-		return 0
-	repo, run_id, ignore, _stale_head, _stale_base = parsed
-	print(classify_cancelled_run(repo, run_id, ignore_job_names=tuple(ignore), attempt=int(attempt)))
-	return 0
-
-
 # --- failures inherited from a red base -------------------------------------
 #
 # `classify-inherited` answers one question for scripts/review_final_ci_failed.sh:
@@ -1254,13 +1170,97 @@ def classify_inherited_cli(argv: list[str]) -> int:
 	return 0
 
 
+def _parse_classify_cli_args(argv: list[str], allow_stale: bool = False) \
+		-> tuple[str, int, list[str], str, str] | None:
+	"""Parse `--repo <o/r> --run-id <id> [--ignore-job <name>]...`; None when invalid.
+
+	With allow_stale (classify-run only), also accepts
+	`--stale-workflow-head <sha> --stale-workflow-base <ref>` (issue #10093).
+	Returns (repo, run_id, ignore, stale_head, stale_base).
+	"""
+	repo, run_id, ignore = "", "", []
+	stale_head, stale_base = "", ""
+	stale_flags = ("--stale-workflow-head", "--stale-workflow-base") if allow_stale else ()
+	args = list(argv)
+	while args:
+		flag = args.pop(0)
+		if flag in ("--repo", "--run-id", "--ignore-job") + stale_flags and args:
+			value = args.pop(0)
+			if flag == "--repo":
+				repo = value
+			elif flag == "--run-id":
+				run_id = value
+			elif flag == "--stale-workflow-head":
+				stale_head = value
+			elif flag == "--stale-workflow-base":
+				stale_base = value
+			else:
+				ignore.append(value)
+		else:
+			return None
+	if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo) or ".." in repo \
+			or not re.fullmatch(r"[1-9][0-9]*", run_id) \
+			or any(not re.fullmatch(r"[A-Za-z0-9_. ()/-]+", name) for name in ignore) \
+			or (stale_head and not re.fullmatch(r"[0-9a-f]{40}", stale_head)) \
+			or (stale_base and (not STALE_WORKFLOW_REF_PATTERN.match(stale_base) or ".." in stale_base
+				or stale_base.startswith("-"))):
+		return None
+	return repo, int(run_id), ignore, stale_head, stale_base
+
+
+def classify_run_cli(argv: list[str]) -> int:
+	"""`classify-run --repo <o/r> --run-id <id> [--ignore-job <name>]...
+	[--stale-workflow-head <sha> --stale-workflow-base <ref>]`.
+
+	Prints one word, the classify_runner_shutdown verdict for attempt 1 of
+	the run, and returns 0. Bad arguments print `unverified`. The per-cause
+	switches are read from the same env vars as the sweep. API reads: one
+	jobs GET plus the annotation GETs classify_runner_shutdown makes, plus
+	two contents GETs on the stale-workflow path (issue #10093) when both
+	--stale-workflow-* values are given.
+	"""
+	parsed = _parse_classify_cli_args(argv, allow_stale=True)
+	if parsed is None:
+		print("unverified")
+		return 0
+	repo, run_id, ignore, stale_head, stale_base = parsed
+	print(classify_runner_shutdown(repo, run_id,
+		action_resolution_enabled=action_resolution_rerun_enabled(os.environ.get("CI_ACTION_RESOLUTION_RERUN_ENABLED")),
+		checkout_fetch_enabled=checkout_fetch_rerun_enabled(os.environ.get("CI_CHECKOUT_FETCH_RERUN_ENABLED")),
+		abandoned_job_enabled=abandoned_job_rerun_enabled(os.environ.get("CI_ABANDONED_JOB_RERUN_ENABLED")),
+		ignore_job_names=tuple(ignore), stale_workflow_head=stale_head, stale_workflow_base=stale_base))
+	return 0
+
+
+def classify_cancelled_run_cli(argv: list[str]) -> int:
+	"""`classify-cancelled-run --repo <o/r> --run-id <id> [--attempt <n>] [--ignore-job <name>]...`.
+
+	Prints one word, the classify_cancelled_run verdict for that attempt of
+	the run (default 1), and returns 0. Bad arguments print `unverified`.
+	API reads: one jobs GET (two when the first fails) plus at most
+	MAX_FAILED_JOBS_CLASSIFIED annotation GETs.
+	"""
+	args, attempt = list(argv), "1"
+	if "--attempt" in args:
+		index = args.index("--attempt")
+		attempt = args[index + 1] if index + 1 < len(args) else ""
+		del args[index:index + 2]
+	parsed = _parse_classify_cli_args(args)
+	if parsed is None or not re.fullmatch(r"[1-9][0-9]{0,3}", attempt):
+		print("unverified")
+		return 0
+	repo, run_id, ignore, _stale_head, _stale_base = parsed
+	print(classify_cancelled_run(repo, run_id, ignore_job_names=tuple(ignore), attempt=int(attempt)))
+	return 0
+
+
 def main() -> None:
 	if sys.argv[1:2] == ["classify-run"]:
 		raise SystemExit(classify_run_cli(sys.argv[2:]))
-	if sys.argv[1:2] == ["classify-inherited"]:
-		raise SystemExit(classify_inherited_cli(sys.argv[2:]))
 	if sys.argv[1:2] == ["classify-cancelled-run"]:
 		raise SystemExit(classify_cancelled_run_cli(sys.argv[2:]))
+	if sys.argv[1:2] == ["classify-inherited"]:
+		raise SystemExit(classify_inherited_cli(sys.argv[2:]))
 	path = os.environ.get("CI_CANCELLED_PR_SNAPSHOT", "")
 	try:
 		prs = json.loads(Path(path).read_text(encoding="utf-8"))

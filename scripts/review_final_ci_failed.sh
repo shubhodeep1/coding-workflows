@@ -35,6 +35,30 @@
 # same `GET pulls/<n>` read, and posts no marker. That full run is named
 # `CI [pr:<n>]` without the suffix, so if it fails too the PR goes back to
 # review as usual and the hand-off cannot loop.
+# Failure inherited from a red base. Before the hand-back, the run is
+# compared with the base branch's own CI
+# (`scripts/ci_cancelled_rerun.py classify-inherited`): when the base's newest
+# finished push or scheduled run is red and every failing test of this run is
+# failing there too, in the same job and step, the failure says nothing about
+# the pull request. This then posts no failed marker and dispatches nothing.
+# It posts
+#   <!-- ai:final-ci-inherited:v1 pr=<n> head=<40-hex sha> base_run=<id> -->
+# once per head and logs `outcome=inherited_deferred reason=base_red
+# base_run=<id> tests=<n>`. The review sweep's base-sync pass
+# (scripts/review_final_ci_sweep.sh) waits while the base is red and, once it
+# is green and the head is behind, updates the branch so the new head gets its
+# own final run; a marked head it cannot sync is handed back to review by
+# running this script with the switch off. Deferred only where that pass
+# visits the head: shubhodeep1/coding-workflows, a same-repository head, a
+# base with push CI (main, stable, orchestrator/project-*), with
+# FINAL_CI_SWEEP_BASE_SYNC_ENABLED on and FINAL_CI_SWEEP_BASE_SYNC_MAX not 0.
+# Any doubt (unreadable run, job or log; a cancelled job; a failing test the
+# base run does not name; a classifier timeout of 100 s) keeps the hand-back.
+# Switch: FINAL_CI_INHERITED_FAILURE_ENABLED (unset, empty or `true` = on;
+# `false` = off; anything else = off with a warning). Extra API budget, only
+# on a run that reached the hand-back: one base runs listing, two jobs GETs
+# and one log GET per failed job on each side (at most 8).
+
 # Infra failures (docs/plans/final-ci-failure-ci-fix-plan.md Phase 1): before
 # the marker POST, attempt 1 of the run (FINAL_CI_FAILED_RUN_ID,
 # FINAL_CI_FAILED_RUN_ATTEMPT) is classified with
@@ -87,29 +111,6 @@
 # stale-marker POST falls back to the hand-back.
 # `outcome=stale_workflow_sync_deferred reason=stale_workflow_timeout` is the
 # new outcome of the Logs: line above.
-# Failure inherited from a red base. Before the hand-back, the run is
-# compared with the base branch's own CI
-# (`scripts/ci_cancelled_rerun.py classify-inherited`): when the base's newest
-# finished push or scheduled run is red and every failing test of this run is
-# failing there too, in the same job and step, the failure says nothing about
-# the pull request. This then posts no failed marker and dispatches nothing.
-# It posts
-#   <!-- ai:final-ci-inherited:v1 pr=<n> head=<40-hex sha> base_run=<id> -->
-# once per head and logs `outcome=inherited_deferred reason=base_red
-# base_run=<id> tests=<n>`. The review sweep's base-sync pass
-# (scripts/review_final_ci_sweep.sh) waits while the base is red and, once it
-# is green and the head is behind, updates the branch so the new head gets its
-# own final run; a marked head it cannot sync is handed back to review by
-# running this script with the switch off. Deferred only where that pass
-# visits the head: shubhodeep1/coding-workflows, a same-repository head, a
-# base with push CI (main, stable, orchestrator/project-*), with
-# FINAL_CI_SWEEP_BASE_SYNC_ENABLED on and FINAL_CI_SWEEP_BASE_SYNC_MAX not 0.
-# Any doubt (unreadable run, job or log; a cancelled job; a failing test the
-# base run does not name; a classifier timeout of 100 s) keeps the hand-back.
-# Switch: FINAL_CI_INHERITED_FAILURE_ENABLED (unset, empty or `true` = on;
-# `false` = off; anything else = off with a warning). Extra API budget, only
-# on a run that reached the hand-back: one base runs listing, two jobs GETs
-# and one log GET per failed job on each side (at most 8).
 
 set -uo pipefail
 # Signed job-token comments (run-volume plan item 15): route this script's
