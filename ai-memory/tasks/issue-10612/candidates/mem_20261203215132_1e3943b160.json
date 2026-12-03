@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: Which `.claude` drift should count toward the pre-merge hold? `pending_template_paths` returns two kinds of path. The first is a path this PR changed in the template. The second is a path that was already drifted on the PR's base, for example a held sync PR such as #10593 that no one has merged yet.\nChoices:\nA) Only paths whose `workflow-templates/.claude/<path>` this PR changed (`base...HEAD`) and whose live copy still differs on the PR head. Drift that came from the base does not hold the PR; that stays the job of the held sync PR and its alert. (RECOMMENDED)\nB) Every path `pending_template_paths` returns, including drift that came from the base. While `main` is drifted, every pipeline PR is held and gets an operator-step entry.\nC) Paths this PR changed hold the PR. Drift from the base is only logged (`outcome=clear` plus an `inherited=<n>` field) and does not hold.\nQ2: Once the live copies match on the PR branch, how should the `ai:needs-human` label that this hold added come off, so the lease and merge path can resume on its own (step 3)?\nChoices:\nA) The hold writes a trusted latch comment for each head, e.g. `<!-- ai:claude-live-copy-premerge-hold:v1 pr=<n> head=<sha> -->`, before it adds the label. When a later poll finds no drift left, it removes `ai:needs-human` only if the newest `ai:needs-human` label event is bound to that comment and no other human-gated latch exists. It follows the same safety rules as `release_head_bound_needs_human_latches`, and it ticks or resolves the PR's operator-step entry. (RECOMMENDED)\nB) Leave `ai:needs-human` alone. A person removes it by hand after pushing the copy, and only the hold logic clears automatically.\nC) Do not add `ai:needs-human`. Hold with a dedicated label plus the operator-step entry, and remove that label automatically when the drift clears.\n**Note:** C goes against the issue's plan step 2, which says \"add `ai:needs-human`\". Pick C only if you accept that change.",
+  "fingerprint": "a82ecac5e1e7fec6fc5d6e3128ac6f7e7e912a01961f1b2de5ab9802de5c9534",
+  "lineage": {
+    "issue_number": 10612,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "47209457983",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47209457983",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261203215132_1e3943b160",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10612,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "47209457983"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #10612 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-03T21:51:32Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
