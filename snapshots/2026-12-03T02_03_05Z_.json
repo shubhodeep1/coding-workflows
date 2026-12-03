@@ -1,0 +1,81 @@
+{
+  "deferred": [],
+  "running": [],
+  "schema_version": "state_snapshot.v1",
+  "tick_at": "2026-12-03T02:03:05Z",
+  "totals": {
+    "deferred": 0,
+    "running": 0,
+    "tokens": {
+      "input": 0,
+      "output": 0,
+      "total": 0
+    },
+    "tracking_issues": 3
+  },
+  "tracking_issues": [
+    {
+      "current_wave": 2,
+      "integration_ahead_by": "2",
+      "issue_counts": {
+        "closed": 0,
+        "done": 0,
+        "implementation_failed": 0,
+        "in_progress": 1,
+        "merged": 0,
+        "not_created": 0,
+        "ready_to_merge": 0,
+        "review_blocked": 0,
+        "skipped": 0
+      },
+      "number": 10453,
+      "project_complete": false,
+      "status": "in-progress",
+      "title": "[Orchestrator] Daily issue/PR audit: act on blocked items, and make human steps operator steps by default (plan phases 1, 2, 3, 4, 5a, 5b, 5c, 6, 7)",
+      "total_waves": 9,
+      "wave_complete": false
+    },
+    {
+      "current_wave": 3,
+      "integration_ahead_by": "5",
+      "issue_counts": {
+        "closed": 0,
+        "done": 1,
+        "implementation_failed": 0,
+        "in_progress": 0,
+        "merged": 0,
+        "not_created": 0,
+        "ready_to_merge": 0,
+        "review_blocked": 0,
+        "skipped": 0
+      },
+      "number": 10483,
+      "project_complete": false,
+      "status": "in-progress",
+      "title": "[Orchestrator] Claude pool capacity tiers and the remaining OpenRouter callers (memory learnings, soft-error analyzer, interim judge)",
+      "total_waves": 4,
+      "wave_complete": false
+    },
+    {
+      "current_wave": 1,
+      "integration_ahead_by": "2",
+      "issue_counts": {
+        "closed": 0,
+        "done": 1,
+        "implementation_failed": 0,
+        "in_progress": 0,
+        "merged": 2,
+        "not_created": 0,
+        "ready_to_merge": 0,
+        "review_blocked": 0,
+        "skipped": 0
+      },
+      "number": 10558,
+      "project_complete": false,
+      "status": "in-progress",
+      "title": "[Orchestrator] Apply analysis recommendations from workflow-optimization-2026-12-02-2.md",
+      "total_waves": 2,
+      "wave_complete": false
+    }
+  ]
+}
