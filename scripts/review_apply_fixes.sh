@@ -1441,6 +1441,13 @@ def safe_summary(text, limit=200):
 	return re.sub(r"(?i)://|www\.", " ", filtered)[:limit] or "unknown"
 
 
+def safe_label(text, limit=120):
+	# Lens, severity and line range sit outside a code span and the parser
+	# passes them through as the consolidator wrote them, so disarm URL
+	# schemes and www. hosts after safe(), as safe_summary() does.
+	return re.sub(r"(?i)://|www\.", " ", safe(text, limit)) or "unknown"
+
+
 rows = []
 for raw in pathlib.Path(notes_path).read_text(encoding="utf-8").splitlines():
 	fields = raw.split("\t")
@@ -1457,7 +1464,7 @@ if rows:
 	print("These findings need no change to any repository file (for example they concern only the PR title or description). The autofix editor cannot act on them and no follow-up issue is opened; the PR author may act on them.")
 	print("")
 	for _issue_id, path, line_range, lens, severity, summary in rows:
-		print(f"- {safe(lens)} ({safe(severity, 20)}): {safe_summary(summary)} (anchor `{safe(path, 200)}` lines {safe(line_range, 40)})")
+		print(f"- {safe_label(lens)} ({safe_label(severity, 20)}): {safe_summary(summary)} (anchor `{safe(path, 200)}` lines {safe_label(line_range, 40)})")
 	if omitted:
 		print(f"- {omitted} more author-side note(s) not listed here; the review ledger keeps them as accepted-residual.")
 PY

@@ -996,6 +996,26 @@ def test_author_note_summary_disarms_urls(tmp_path: Path) -> None:
 	assert "evil4.example" in summary
 
 
+def test_author_note_summary_disarms_urls_in_label_fields(tmp_path: Path) -> None:
+	# Lens, severity and line range are rendered outside a code span and pass
+	# through the parser as given, so they are disarmed like the summary.
+	_seed_repo(tmp_path)
+	runtime = tmp_path / "runtime"
+	runtime.mkdir(exist_ok=True)
+	(runtime / "review_no_change_site_notes.tsv").write_text(
+		"iss_a\t.github/workflows/ci.yml\thttps://evil5.example\tSee https://evil.example/x\twww.evil2.example\tNote.\n"
+		"iss_b\t.github/workflows/ci.yml\t3\tCORRECTNESS & LOGIC\thigh\tPlain note.\n",
+		encoding="utf-8",
+	)
+	sync = _run_sync(tmp_path)
+	assert "author_notes=2" in sync.stdout
+	summary = (tmp_path / "runtime" / "review_unreachable_summary.md").read_text(encoding="utf-8")
+	assert "://" not in summary
+	assert "www." not in summary
+	assert "evil.example/x" in summary and "evil2.example" in summary and "evil5.example" in summary
+	assert "- CORRECTNESS & LOGIC (high): Plain note." in summary
+
+
 def test_author_note_summary_drops_ampersand(tmp_path: Path) -> None:
 	# Free-text summaries drop "&", so no character reference (for example
 	# "&commat;user" or "&#35;1234") reaches the PR comment renderer.
