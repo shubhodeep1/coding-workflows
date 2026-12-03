@@ -34738,7 +34738,7 @@ JQ_DEF
 #            any listing call; _review_run_default_branch makes at most one
 #            extra `GET repos/<repo>` per poller process.
 # Memo (issue #10567): a complete listing (the runs before the PR filter)
-#            is written to ${TMPDIR:-/tmp}/pnr_memo.<pid>.<window>.json
+#            is written to ${TMPDIR:-/tmp}/pnr_memo.<pid>.<run_id>.<window>.json
 #            ({epoch, window, default_branch, runs}; mktemp then mv). It is
 #            read back only when the caller sets _PNR_MEMO_SCOPE=stall_inflight
 #            (_direct_inflight_review_run_on_branch), the default branch and
@@ -34768,7 +34768,7 @@ _pr_named_review_dispatch_runs()
 	local _pnr_wrapper="" _pnr_page=0 _pnr_page_json="" _pnr_page_rc=0 _pnr_page_len=0
 	local _pnr_total=0 _pnr_read=0 _pnr_wrapper_runs='[]' _pnr_runs='[]' _pnr_matches=""
 	local _pnr_default_branch=""
-	local _pnr_memo_file="" _pnr_memo_ttl="" _pnr_memo_hit="false" _pnr_memo_json="" _pnr_memo_age="" _pnr_memo_tmp=""
+	local _pnr_memo_file="" _pnr_memo_ttl="" _pnr_memo_hit="false" _pnr_memo_json="" _pnr_memo_age="" _pnr_memo_tmp="" _pnr_memo_run=""
 	if ! [[ "${pr_number}" =~ ^[1-9][0-9]*$ ]]; then
 		printf '[]\n'
 		return 0
@@ -34795,7 +34795,12 @@ _pr_named_review_dispatch_runs()
 	_pnr_memo_ttl="${STALL_INFLIGHT_PR_NAMED_MEMO_SECS:-120}"
 	[[ "${_pnr_memo_ttl}" =~ ^[0-9]{1,6}$ ]] || _pnr_memo_ttl=120
 	_pnr_memo_ttl=$(( 10#${_pnr_memo_ttl} ))
-	_pnr_memo_file="${TMPDIR:-/tmp}/pnr_memo.$$.${_pnr_window_min}.json"
+	# The run id keeps a reused PID on a long-lived runner sharing TMPDIR from
+	# reading another job's memo; _pnr_memo_invalidate's pnr_memo.<pid>.* glob
+	# still covers this name.
+	_pnr_memo_run="${GITHUB_RUN_ID:-0}"
+	[[ "${_pnr_memo_run}" =~ ^[0-9]{1,20}$ ]] || _pnr_memo_run=0
+	_pnr_memo_file="${TMPDIR:-/tmp}/pnr_memo.$$.${_pnr_memo_run}.${_pnr_window_min}.json"
 	if [ "${_PNR_MEMO_SCOPE:-}" = "stall_inflight" ] && [ "${_pnr_memo_ttl}" -gt 0 ] \
 		&& [ -f "${_pnr_memo_file}" ] && [ ! -L "${_pnr_memo_file}" ]; then
 		_pnr_memo_json="$(jq -c --arg db "${_pnr_default_branch}" --argjson now "${_pnr_now}" \
