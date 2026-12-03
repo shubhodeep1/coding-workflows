@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/review_apply_fixes.sh:1433-1441 | severity=low | confidence=2\n  flagged_by: [google_gemini-3_1-flash-lite]\n  PROBLEM: `safe_summary` filters characters before removing URL patterns (`://|www\\.`), so the filter could rebuild a link pattern after the removal step.\n  WHY: The reviewer says the order of operations should be reversed so filtered characters cannot reconstitute an autofix link pattern. Source severity was NIT.\n- scripts/review_apply_fixes.sh:1455-1486 | severity=low | confidence=2\n  flagged_by: [google_gemini-3_1-flash-lite]\n  PROBLEM: `_review_unreachable_editor_scope_note` deduplicates paths within each `awk` call, not across the two lists, so the same path can appear in both the unreachable-tracked and author-note anchor lists.\n  WHY: Duplicate instructions in the generated prompt could confuse the editor. Source severity was NIT.\n- scripts/review_apply_fixes.sh:1460 | severity=low | confidence=2\n  flagged_by: [google_gemini-3_1-flash-lite]\n  PROBLEM: `lens` and `severity` are rendered outside a code span using `safe()`, which permits `:` and `/`, so they could form GFM autolinks.\n  WHY: This section is meant to avoid autolinking, and URL-like anchor text could still become clickable links. Source severity was NIT.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"On a same-head partial resume, scripts/review_autofix_step_partial_finalize.sh does not snapshot review_no_change_site_notes.tsv.\"\n  expected_change_site: scripts/review_autofix_step_partial_finalize.sh\n  confidence=5\n  flagged_by: [google_gemini-3_1-flash-lite]\n  EVIDENCE: The PR diff and last-run diff do not change scripts/review_autofix_step_partial_finalize.sh to snapshot the new `review_no_change_site_notes.tsv`, and agents.d/10438-review-no-change-site-notes.md lists this partial-resume gap as a remaining issue. Source severity was MAJOR.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- scripts/review_apply_fixes.sh:1433-1441 | severity=NIT | confidence=2\n  PROBLEM: `safe_summary` filters characters with `[^A-Za-z0-9 ._/:,()+-]` and then runs `re.sub(r\"(?i)://|www\\.\", \" \", filtered)`, so the filter could rebuild a forbidden pattern after URL removal.\n  WHY: The character filter runs before the regex removal. The reviewer says the order should be reversed so filtered characters cannot reconstitute a link pattern. The regex also does not cover bare domains or email autolinks.\n- scripts/review_apply_fixes.sh:1455-1486 | severity=NIT | confidence=2\n  PROBLEM: `_review_unreachable_editor_scope_note` deduplicates within each `awk` invocation, not across the unreachable-path list and the note-anchor list.\n  WHY: The same path could appear in both exception lists in the generated prompt, giving duplicative instructions.\n- scripts/review_apply_fixes.sh:1460 | severity=NIT | confidence=2\n  PROBLEM: `lens` and `severity` are rendered outside a code span using `safe()`, which permits `:` and `/`.\n  WHY: Anchor text that looks like a URL could become a clickable GFM autolink, which this section is meant to avoid.\n- TASK_GAP: Requirement: \"On a same-head partial resume, scripts/review_autofix_step_partial_finalize.sh does not snapshot review_no_change_site_notes.tsv.\"\n  Expected change site: scripts/review_autofix_step_partial_finalize.sh\n  Evidence of absence: The PR diff and last-run diff do not change scripts/review_autofix_step_partial_finalize.sh to snapshot `review_no_change_site_notes.tsv`. agents.d/10438-review-no-change-site-notes.md documents the gap as remaining.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "fe4812bc0b5009749bad4e6d70dc3a76865e77f4c81ad66583903c0a533098d0",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10441,
+    "run_id": "47085507386",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47085507386",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261203104803_a146ee7729",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10441,
+    "run_id": "47085507386"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 4 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-03T10:48:03Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
