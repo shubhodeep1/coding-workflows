@@ -489,9 +489,25 @@ REPORT_IDENTITY_WORKFLOW_BY_KIND = {
 	# docs/plans/validation-failure-harness-routing-plan.md), issue-kind only.
 	"issue": ("workflow_failure_heal.yml", "unblock_judge.yml"),
 	"pull_request": ("workflow_failure_heal.yml",),
-	"autofix_failure": ("review_autofix.yml",),
+	# review_autofix_sweep.yml and workflow_failure_heal_non_retryable_backfill.yml
+	# run the non-retryable backfill (#7291): this repository's sweep and the
+	# consumers' reusable backfill job; their reports bind the token to the
+	# backfill's own run while run_refs keep the historical failed run (#10476).
+	"autofix_failure": ("review_autofix.yml", "review_autofix_sweep.yml", "workflow_failure_heal_non_retryable_backfill.yml"),
 	# The heal-report job of the clarify / plan / implement reusable workflows.
 	"phase_failure": ("clarify.yml", "plan.yml", "implement.yml"),
+	# The "Report refused AI engine fallbacks" step of the phase jobs
+	# (scripts/ai_engine_fallback_report.sh, #10476).
+	"engine_fallback": (
+		"clarify.yml",
+		"plan.yml",
+		"implement.yml",
+		"orchestrate.yml",
+		"orchestrate_clarify_respond.yml",
+		"orchestrate_poll.yml",
+		"security-audit.yml",
+		"validate.yml",
+	),
 	# The consumer's security audit run (reusable security-audit.yml).
 	"synced_security_finding": ("security-audit.yml",),
 	# The consumer's check-failure triage run (reusable check_failure_triage.yml, #8265).
@@ -553,9 +569,15 @@ FAILED_JOB_CONCLUSIONS = ("failure", "timed_out", "cancelled")
 # workflows' jobs on single-use droplets; a droplet that dies mid-job fails the
 # job with one of these GitHub annotations. That is an infrastructure failure the
 # runner scaler re-runs once, not a code defect, so the intake files no heal issue.
+# Issue #10458 adds GitHub's hosted-runner wording ("The hosted runner lost
+# communication with the server", also seen as "The hosted runner: <name> lost
+# ...") so this matches scripts/ci_cancelled_rerun.py runner_loss_message. The
+# path is still gated on the do-runner label (_runner_lost_job_on_do_runner),
+# so this only keeps the wording consistent.
 RUNNER_LOST_LABEL = "do-runner"
 RUNNER_LOST_ANNOTATION_RE = re.compile(
 	r"The self-hosted runner: .* lost communication with the server|The runner has received a shutdown signal"
+	r"|The hosted runner(?:: .*)? lost communication with the server"
 )
 RUNNER_LOST_MAX_JOBS = 10
 # GitHub adds this failure annotation next to a runner-shutdown one; it is the
@@ -6304,7 +6326,9 @@ def non_retryable_backfill_candidates(
 ) -> dict[str, Any]:
 	"""Run the selector over GraphQL open-PR nodes (``number``, ``isCrossRepository``,
 	``headRefOid``, ``comments.nodes``). Each candidate carries its comments in
-	the REST shape the autofix reporter reads."""
+	the REST shape the autofix reporter reads. A skipped row built from a
+	selector decision also carries that decision's ``failure_reason`` (issue
+	#10294), so the driver can log which failure class was skipped."""
 	candidates: list[dict[str, Any]] = []
 	skipped: list[dict[str, Any]] = []
 	for node in pr_nodes:
@@ -6327,7 +6351,7 @@ def non_retryable_backfill_candidates(
 			comments, pr_number=pr, head_sha=head, author_login=author_login, now=now, min_age_minutes=min_age_minutes,
 		)
 		if not decision["eligible"]:
-			skipped.append({"pr": pr, "reason": decision["reason"]})
+			skipped.append({"pr": pr, "reason": decision["reason"], "failure_reason": decision.get("failure_reason", "")})
 			continue
 		candidates.append(
 			{

@@ -224,6 +224,9 @@ jobs:
           # state fields. Each group of at most 50 PRs costs one
           # aliased GraphQL call. A failed or malformed batch is omitted so
           # callers fail open by preserving every run that depends on it.
+          # An input with no numeric line, or a batch whose lines are all
+          # non-numeric, makes no GraphQL call (GitHub rejects an empty
+          # repository{} selection).
           _cpr_fetch_pr_state_batches()
           {
             local numbers_file="$1"
@@ -236,6 +239,10 @@ jobs:
             local merged_file="${cleanup_tmp_dir}/pr-state-merged.json"
             local batch_index=0
             printf '{}\n' > "${output_file}"
+            if ! grep -Eq '^[0-9]+$' "${numbers_file}" 2>/dev/null; then
+              echo "Scheduled close cleanup: no PR-linked active runs; skipping PR-state lookup."
+              return 0
+            fi
 
             split -l 50 -d -a 4 "${numbers_file}" "${batch_file}."
             for batch_file_part in "${batch_file}."*; do
@@ -243,13 +250,16 @@ jobs:
               batch_index=$((batch_index + 1))
               local query='query($owner:String!,$name:String!){repository(owner:$owner,name:$name){'
               local pr_number
-              while IFS= read -r pr_number; do
+              local alias_count=0
+              while IFS= read -r pr_number || [ -n "${pr_number}" ]; do
                 case "${pr_number}" in
                   ''|*[!0-9]*) continue ;;
                 esac
                 query+="pr_${pr_number}:pullRequest(number:${pr_number}){number state}"
+                alias_count=$((alias_count + 1))
               done < "${batch_file_part}"
               query+='}}'
+              [ "${alias_count}" -gt 0 ] || continue
 
               if ! gh_retry gh api graphql \
                 -f query="${query}" \
@@ -468,6 +478,8 @@ jobs:
           MERGE_LEASE_CONFLICT_RELEASE_ENABLED: ${{ vars.MERGE_LEASE_CONFLICT_RELEASE_ENABLED || 'true' }}
           MERGE_LEASE_CONFLICT_RELEASED_LABEL: ${{ vars.MERGE_LEASE_CONFLICT_RELEASED_LABEL || 'ai:merge-lease-conflict-released' }}
           REVIEW_FINAL_CI_WORKFLOW: ${{ vars.REVIEW_FINAL_CI_WORKFLOW || (github.repository == 'shubhodeep1/coding-workflows' && 'ci.yml' || '') }}
+          # Delta final CI (Q12 A); empty = on in coding-workflows only, false = full suite.
+          FINAL_CI_DELTA_ENABLED: ${{ vars.FINAL_CI_DELTA_ENABLED || '' }}
           MERGE_LEASE_HOLD_LABELS: ${{ vars.MERGE_LEASE_HOLD_LABELS || 'ai:needs-human,ai:security-pass-failed,ai:review-blocked,ai:scope-blocked' }}
           MERGE_LEASE_PRIORITY_HEAD_PREFIXES: ${{ vars.MERGE_LEASE_PRIORITY_HEAD_PREFIXES || 'auto/forward-merge-stable-' }}
           MERGE_LEASE_SOFT_PATHS: ${{ vars.MERGE_LEASE_SOFT_PATHS || 'README.md,agents.md,AGENTS.md,docs/INVENTORY.md,CHANGELOG.md,agents.d/,changelog.d/' }}
