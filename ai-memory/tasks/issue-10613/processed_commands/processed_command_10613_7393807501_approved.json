@@ -5,13 +5,34 @@
   "entry_id": "processed_command_10613_7393807501_approved",
   "issue_number": 10613,
   "metadata": {
+    "branch": "ai/issue-10613",
+    "changed_files": [
+      ".github/workflows/workflow-log-analysis.yml",
+      "README.md",
+      "agents.d/10613-issue-pr-audit-holds-resume.md",
+      "changelog.d/10613-issue-pr-audit-holds-resume.md",
+      "scripts/issue_pr_audit_items.py",
+      "scripts/issue_pr_audit_run.sh",
+      "scripts/unblock_ledger.py",
+      "scripts/unblock_scan.py",
+      "tests/inventory_exemptions.txt",
+      "tests/test_issue_pr_audit_items.py",
+      "tests/test_unblock_judge.py",
+      "tests/test_unblock_scan.py",
+      "tests/test_workflow_issue_pr_audit_wiring.py"
+    ],
+    "issue_number": 10613,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/10613",
+    "pr_number": 10614,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/10614",
+    "run_attempt": "1",
+    "run_id": "47214287976",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/47214287976"
   },
   "run_attempt": 1,
   "run_id": "47214287976",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-03T22:11:20Z",
+  "status": "completed",
+  "timestamp": "2026-12-03T23:07:37Z",
   "workflow": "implement"
 }
