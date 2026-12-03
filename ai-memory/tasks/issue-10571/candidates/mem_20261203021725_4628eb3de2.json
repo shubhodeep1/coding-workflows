@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":10571,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/10571\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/10577\",\"pr_number\":10577,\"branch\":\"ai/issue-10571\",\"run_id\":\"47006414772\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/47006414772\",\"changed_files\":[\".github/workflows/cancel_on_pr_close.yml\",\".github/workflows/orchestrate_poll.yml\",\".github/workflows/review_autofix.yml\",\"README.md\",\"agents.d/10571-lease-holder-redispatch.md\",\"changelog.d/10571-lease-holder-redispatch.md\",\"scripts/pr_checks_lib.sh\",\"scripts/review_merge_train.sh\",\"tests/test_merge_lease.py\",\"tests/test_merge_lease_env_contract.py\",\"tests/test_review_merge_train.py\"]}",
+  "fingerprint": "123c1ab05a68e77fa059a785eb92a1a4f97f6668702d2af66b3e608700f1a9a0",
+  "lineage": {
+    "issue_number": 10571,
+    "parent_ids": [],
+    "pr_number": 10577,
+    "run_id": "47006414772",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47006414772",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/10577"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261203021725_4628eb3de2",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10571,
+    "level": "run",
+    "pr_number": 10577,
+    "run_id": "47006414772"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #10571: https://github.com/shubhodeep1/coding-workflows/pull/10577",
+  "timestamps": {
+    "created_at": "2026-12-03T02:17:25Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
