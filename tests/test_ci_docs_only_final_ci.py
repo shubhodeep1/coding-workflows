@@ -38,7 +38,7 @@ GATED_JOBS = (
 	"tests-sandbox-python",
 )
 # Issue #10156 added the push-to-main delta gate (tests-main-delta).
-GATED_IF = "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (github.event_name != 'push' || github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false' || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
+GATED_IF = "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
 AGGREGATE_STEP_NAME = "Require every CI job to succeed"
 
 
@@ -259,7 +259,9 @@ def test_dispatch_input_defaults_to_the_full_suite() -> None:
 def test_exactly_the_test_jobs_are_gated() -> None:
 	jobs = _jobs()
 	gated = sorted(job_id for job_id, job in jobs.items() if "inputs.docs_only" in str(job.get("if", "")))
-	assert gated == sorted(GATED_JOBS)
+	# tests-main-delta's PR delta arm (owner decision Q12 A) also skips in a
+	# docs-only run, so a docs-only dispatch never runs the delta selection.
+	assert gated == sorted([*GATED_JOBS, "tests-main-delta"])
 	for job_id in GATED_JOBS:
 		assert jobs[job_id]["if"] == GATED_IF, job_id
 	assert "if" not in jobs["static-checks"]
