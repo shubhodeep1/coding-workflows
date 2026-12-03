@@ -533,9 +533,14 @@ def list_runs(repo: str, status: str) -> list[dict]:
 	if len(runs) > 100 or count < len(runs) or (status != "completed" and (count != len(runs) or len(runs) == 100)) \
 			or (status == "completed" and len(runs) < 100 and count != len(runs)):
 		raise ValueError("listing_truncated")
+	# ci.yml has a `schedule:` trigger (#10156). Scheduled runs are accepted
+	# only so they do not make the whole listing invalid: associated(),
+	# final_ci_associated(), dispatch_on_head() and the push and pull_request
+	# checks in process() each compare run["event"] to a named event, so a
+	# scheduled run is never a PR's run, its newest run, a retry or an active run.
 	for run in runs:
 		if not isinstance(run, dict) or not positive_number(run.get("id")) \
-				or run.get("status") != status or run.get("event") not in ("pull_request", "push", "workflow_dispatch") \
+				or run.get("status") != status or run.get("event") not in ("pull_request", "push", "workflow_dispatch", "schedule") \
 				or (run["event"] == "workflow_dispatch" and not isinstance(run.get("display_title"), str)) \
 				or not isinstance(run.get("head_sha"), str) or not SHA_PATTERN.fullmatch(run["head_sha"]) \
 				or not isinstance(run.get("pull_requests"), list) \

@@ -2,7 +2,7 @@
 
 Grounding note: this report folds the prior recommendation triage into one final artifact. "Actioned" is based on current repository state on this ref, not on historical intent or external GitHub issue state.
 
-## Processed source docs (140)
+## Processed source docs (141)
 The filenames below are retained for provenance. The source docs listed below are no longer present under `analysis/` on this ref because their triage now lives here.
 
 - `analysis/workflow-optimization-2026-04-21.md`
@@ -145,6 +145,7 @@ The filenames below are retained for provenance. The source docs listed below ar
 - `analysis/workflow-optimization-2026-10-07-4.md`
 - `analysis/workflow-optimization-2026-10-08.md`
 - `analysis/workflow-optimization-2026-11-28-2.md`
+- `analysis/workflow-optimization-2026-12-02-2.md`
 
 ## Downstream local issue ID recheck (repo-state only)
 | Local ID | Recommendation | Files checked | Result | Current repo evidence |
@@ -2313,3 +2314,23 @@ Source commit: `f9b3ff877842fa8effe2e4c4eec3fc061b2efd5d`
 | "Loop-lint warnings (PR #9902)" | rejected | Out of scope; they belong to that PR's review. |
 | Doc-dropped "close-cleanup unlinked-run listing" | already-implemented | The `unlinked_active_run_count` / `unlinked_run_listing_jq` block in `.github/workflows/cancel_on_pr_close.yml`. |
 | Doc-dropped "Resolve trusted review support commit cause lines" | already-implemented | Per the prior verdict the doc cites. |
+
+### `analysis/workflow-optimization-2026-12-02-2.md`
+Source doc: `analysis/workflow-optimization-2026-12-02-2.md`
+Processed: 2026-12-03
+Source commit: `f9d9ad4f3f3cf2caeb0991cbc6645b991c6db31c`
+
+| Recommendation | Verdict | Evidence / reason |
+|---|---|---|
+| Speed 1 (parallel Claude pool probes) | applied | `CLAUDE_POOL_PROBE_PARALLEL` (default 4, range 1-16) in `scripts/claude_pool_token.sh`. Changelog `changelog.d/wfopt-2026-12-02-2-claude-pool-parallel-probes.md`, fragment `agents.d/wfopt-2026-12-02-2-claude-pool-parallel-probes.md`. Merged as PR 10565. |
+| Speed 2 (actions/cache for the Semble index) | rejected | Same pickle-index restore rejected as S1 of 11-28-2: unsafe deserialization into secret-holding jobs that also run untrusted agents (§6). |
+| Cost 1 (`claude_*` in per-run cost telemetry) | already-implemented | `claude_*` fields in `RUN_COST_TELEMETRY_FIELDS` (`scripts/cost_audit.py`), 11-28-2 C1 step 1. |
+| Semble/Serena assessment | rejected | The doc proposes no change. |
+| Reliability 1 (empty PR-state batch guard) | already-implemented | `_cpr_fetch_pr_state_batches` in `.github/workflows/cancel_on_pr_close.yml` (11-28-2 R2). The doc's evidence predates that merge. |
+| Reliability 2 (accept `schedule` in `ci_cancelled_rerun.list_runs`) | applied | `"schedule"` in the accepted events in `list_runs` (`scripts/ci_cancelled_rerun.py`). Changelog `changelog.d/wfopt-2026-12-02-2-ci-rerun-schedule-event.md`. Merged as PR 10562. |
+| Reliability 3 (terminal-step attribution) | applied | `failure_point.terminal_step` via `_terminal_step_of_job` / `extract_failure_point` (`scripts/collect_workflow_logs.py`). Changelog `changelog.d/wfopt-2026-12-02-2-collector-terminal-step.md`. Merged as PR 10563. |
+| Reliability 4 (fun-token-multi-chain dependency audit) | rejected | Outside this repository. |
+| AI Memory 1 (parse `AI_MEMORY_TELEMETRY` into run rows) | already-implemented | `runs[].ai_memory` / `_copy_ai_memory` in `scripts/collect_workflow_logs.py` (11-28-2 M1). |
+| GH API 1 (GraphQL validation errors are permanent) | already-implemented | `_is_gh_permanent_failure` in `scripts/gh_helpers.sh` (11-28-2 G1). |
+| GH API "other volumes", Prompt Cache & Memory, Orchestrator Health, CI shard-16 note | rejected | The doc proposes no change. |
+| Doc-dropped items (Copilot pre_runner_failure, CI first-failing-test/re-shard, runner queue-time fields, prompt-cache logging) | rejected | Decided earlier; see the report lines the doc cites. |
