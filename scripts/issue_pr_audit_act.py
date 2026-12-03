@@ -48,18 +48,24 @@ GitHub API budget (CLAUDE.md §14), per run
 ------------------------------------------
 * Dedupe markers: 0 calls when the digest copy is there
   (``audit_fix_listing_ok``); otherwise 1 listing of ``ai:audit-fix`` issues
-  (``state=all``), at most ``AUDIT_FIX_LIST_MAX_PAGES`` = 3 pages.
+  (``state=all``), at most ``AUDIT_FIX_LIST_MAX_PAGES`` = 10 pages.
 * Label: 1 GET, plus 1 POST when it is missing; only when a plan is filed.
 * Creates: at most ``ISSUE_PR_AUDIT_ACT_MAX_ISSUES`` (default 10, 0-50), one
   attempt each, never retried.
 * After the first failed create of a run: 1 re-read of the listing (at most
-  3 pages), once.
+  10 pages), once.
+* Wrapper (``ipa_act_issues``), while the act switch is on: 1 in-flight
+  listing (``APPLY_ANALYSIS_IN_FLIGHT_DOCS=true apply_analysis_on_main.sh``:
+  the comment pages of each open tracking issue plus 1 orchestrate-runs
+  listing), the same listing ``ipa_deliver`` runs for the purge. It is not
+  reused across the two steps: the purge needs a listing taken right before
+  it.
 
 Failure handling: every path exits 0, so the daily job keeps its result.
 Filing fails closed on dedupe uncertainty: when the marker listing, the
 processing report read, the in-flight list or the label check fails, or the
-marker listing is cut at its page cap, nothing is filed and no
-``act-issues.json`` is written.
+marker listing is cut at its page cap (``reason=listing_truncated`` plus a
+``::warning::``), nothing is filed and no ``act-issues.json`` is written.
 
 Env: ``ISSUE_PR_AUDIT_ACT_ENABLED`` (default true; false makes no API call),
 ``ISSUE_PR_AUDIT_ACT_MAX_ISSUES`` (default 10, 0-50, invalid -> 10).
@@ -287,7 +293,7 @@ def _markers_from_digest(digest: dict[str, Any]) -> dict[str, dict[str, Any]] | 
 
 
 def list_markers(transport: Any, host: str, login: str) -> dict[str, dict[str, Any]]:
-	"""One ``ai:audit-fix`` listing (state=all, at most 3 pages) -> trusted markers. Raises ApiError.
+	"""One ``ai:audit-fix`` listing (state=all, at most ``AUDIT_FIX_LIST_MAX_PAGES`` pages) -> trusted markers. Raises ApiError.
 
 	A listing cut at the page cap is a dedupe failure, not a complete marker
 	set: older markers would be missing and their plans filed again, so it
@@ -307,7 +313,10 @@ def load_markers(digest: dict[str, Any], transport: Any, host: str, login: str) 
 		return markers
 	try:
 		return list_markers(transport, host, login)
-	except ipa.ApiError:
+	except ipa.ApiError as exc:
+		# A truncated listing is not transient: the caller reports it apart.
+		if "status=listing_truncated" in str(exc):
+			raise
 		return None
 
 
@@ -352,7 +361,14 @@ def file_issues(
 	pending = [plan for _, plans, processed in reports if not processed for plan in plans if not plan_tracking_url(plan)]
 	markers: dict[str, dict[str, Any]] = {}
 	if pending:
-		loaded = load_markers(digest, transport, host, login)
+		try:
+			loaded = load_markers(digest, transport, host, login)
+		except ipa.ApiError:
+			# The label holds more issues than AUDIT_FIX_LIST_MAX_PAGES reads:
+			# filing stays off until the cap is raised, so say so loudly.
+			log("ISSUE_PR_AUDIT_ACT outcome=skipped reason=listing_truncated")
+			log(f"::warning::Issue/PR audit fix-issue filing is off: the ai:audit-fix listing exceeds {ipa.AUDIT_FIX_LIST_MAX_PAGES} pages; raise AUDIT_FIX_LIST_MAX_PAGES in scripts/issue_pr_audit.py.")
+			return None
 		if loaded is None:
 			log("ISSUE_PR_AUDIT_ACT outcome=skipped reason=listing_failed")
 			return None

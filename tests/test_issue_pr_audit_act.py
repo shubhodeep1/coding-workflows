@@ -599,8 +599,11 @@ def test_truncated_listing_files_nothing(tmp_path: Path) -> None:
 	transport = _FullPageTransport()
 	logs: list[str] = []
 	assert _file(transport, sources, digest={"audit_fix_listing_ok": False}, logs=logs) is None
-	assert "ISSUE_PR_AUDIT_ACT outcome=skipped reason=listing_failed" in logs
+	assert "ISSUE_PR_AUDIT_ACT outcome=skipped reason=listing_truncated" in logs
+	assert any(line.startswith("::warning::") and "AUDIT_FIX_LIST_MAX_PAGES" in line for line in logs)
+	assert "ISSUE_PR_AUDIT_ACT outcome=skipped reason=listing_failed" not in logs
 	assert not any(method == "POST" for method, _ in transport.calls)
+	assert sum(1 for method, endpoint in transport.calls if method == "GET" and "/issues?" in endpoint) == ipa.AUDIT_FIX_LIST_MAX_PAGES
 	with pytest.raises(ApiError):
 		act.list_markers(_FullPageTransport(), HOST, LOGIN)
 
@@ -627,6 +630,15 @@ def test_cli_in_flight_file_and_report_path(tmp_path: Path) -> None:
 	proc = subprocess.run(base + ["--in-flight-file", str(tmp_path / "absent.txt")], env=env, capture_output=True, text=True, timeout=120)
 	assert "ISSUE_PR_AUDIT_ACT outcome=skipped reason=in_flight_unavailable" in proc.stdout
 	assert _calls(tmp_path) == [] and not (work / "act-issues.json").exists()
+
+
+def test_audit_fix_listing_cap_reads_ten_pages() -> None:
+	assert ipa.AUDIT_FIX_LIST_MAX_PAGES == 10
+
+
+def test_wrapper_surfaces_the_in_flight_failure_reason() -> None:
+	body = _function_body(RUN_SCRIPT.read_text(encoding="utf-8"), "ipa_act_issues")
+	assert "grep -E '^APPLY_ANALYSIS_IN_FLIGHT_DOCS ' \"${IPA_WORKDIR}/act-in-flight.err\"" in body
 
 
 def test_collect_marks_a_truncated_audit_fix_listing_not_ok() -> None:

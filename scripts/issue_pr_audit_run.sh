@@ -289,6 +289,9 @@ ipa_act_issues()
 	if [ "${act_switch:-true}" = "true" ]; then
 		in_flight_args=(--in-flight-file "${IPA_WORKDIR}/act-in-flight.txt")
 		if ! APPLY_ANALYSIS_IN_FLIGHT_DOCS=true bash "${SCRIPT_DIR}/apply_analysis_on_main.sh" > "${IPA_WORKDIR}/act-in-flight.txt" 2>"${IPA_WORKDIR}/act-in-flight.err"; then
+			# Show why (orchestrate_run_in_flight, orchestrate_runs_unreadable or a
+			# docs-listing failure); the script writes only fixed reason tokens there.
+			grep -E '^APPLY_ANALYSIS_IN_FLIGHT_DOCS ' "${IPA_WORKDIR}/act-in-flight.err" 2>/dev/null | tail -n 1 || true
 			rm -f "${IPA_WORKDIR}/act-in-flight.txt"
 		fi
 	fi

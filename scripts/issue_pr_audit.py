@@ -71,7 +71,7 @@ Log lines (stable prefixes): ``ISSUE_PR_AUDIT_REPOS``, ``ISSUE_PR_AUDIT_CURSOR``
 ``ISSUE_PR_AUDIT_ACTIONS`` (#10515, counts only).
 
 Audit fix issues (#10602): ``collect`` also lists ``ai:audit-fix`` issues of
-the host (``state=all``, at most ``AUDIT_FIX_LIST_MAX_PAGES`` = 3 pages, 1
+the host (``state=all``, at most ``AUDIT_FIX_LIST_MAX_PAGES`` = 10 pages, 1
 call usually). ``classify`` copies the open ones and the trusted
 ``ai:audit-fix:v1`` markers (first body line, pipeline author only) into the
 digest for ``scripts/issue_pr_audit_act.py``. A failed listing sets
@@ -191,7 +191,10 @@ ACTIONS_HEADING_RE = re.compile(r"^## +Actions\s*$")
 # Audit fix issues (#10602): scripts/issue_pr_audit_act.py files them.
 AUDIT_FIX_LABEL = "ai:audit-fix"
 AUDIT_FIX_MARKER_RE = re.compile(r"^<!-- ai:audit-fix:v1 fp=([0-9a-f]{12}) report=([0-9]{4}-[0-9]{2}-[0-9]{2}) aud=(AUD-[0-9]{3}) -->$")
-AUDIT_FIX_LIST_MAX_PAGES = 3
+# 10 pages = 1000 issues: the state=all listing only grows (closed issues keep
+# the label), and a listing cut at this cap files nothing (act step logs
+# reason=listing_truncated with a ::warning::).
+AUDIT_FIX_LIST_MAX_PAGES = 10
 FILED_REPORTS_MAX = 120
 ACTIONS_FENCE_RE = re.compile(r"^[ \t]*```[ \t]*json[ \t]*\n(.*?)^[ \t]*```[ \t]*$", re.M | re.S | re.I)
 
