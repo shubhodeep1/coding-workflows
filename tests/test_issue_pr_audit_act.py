@@ -1,0 +1,658 @@
+#!/usr/bin/env python3
+"""Tests for scripts/issue_pr_audit_act.py: file ai:audit-fix issues (#10602).
+
+No network: module tests use a fake transport; the CLI and the shell wrapper
+run against a fake `gh` on PATH that logs its calls and keeps created issues
+in a JSON file.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import importlib.util
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+ACT_SCRIPT = REPO_ROOT / "scripts" / "issue_pr_audit_act.py"
+RUN_SCRIPT = REPO_ROOT / "scripts" / "issue_pr_audit_run.sh"
+HOST = "owner/host"
+LOGIN = "pipeline-bot"
+RUN_URL = "https://github.com/owner/host/actions/runs/123"
+
+
+def _load():
+	spec = importlib.util.spec_from_file_location("issue_pr_audit_act_under_test", ACT_SCRIPT)
+	assert spec is not None and spec.loader is not None
+	module = importlib.util.module_from_spec(spec)
+	sys.modules[spec.name] = module
+	spec.loader.exec_module(module)
+	return module
+
+
+act = _load()
+ipa = act.ipa
+ApiError = ipa.ApiError
+
+
+def _report(titles: list[str], tracking: dict[int, str] | None = None, evidence: str = "none") -> str:
+	lines = ["<!-- issue-pr-audit: window_start=x -->", "# Issue/PR audit", "", "## Summary", "none", "", "## Fix Plans"]
+	for index, title in enumerate(titles, 1):
+		lines += [
+			f"### AUD-{index:03d}: {title}",
+			"- **Root cause:** a cause",
+			f"- **Evidence:** {evidence}",
+			"  - nested evidence line",
+			"- **Change:** a change",
+			f"**Existing tracking:** {(tracking or {}).get(index, 'none')}",
+			"",
+		]
+	lines += ["## Observations", "none", ""]
+	return "\n".join(lines)
+
+
+def _row(number: int, title: str, fp: str = "", author: str = LOGIN, state: str = "open") -> dict:
+	body = f"<!-- ai:audit-fix:v1 fp={fp} report=2026-11-29 aud=AUD-001 -->\nbody" if fp else "body"
+	return {"number": number, "html_url": f"https://github.com/{HOST}/issues/{number}", "title": title, "body": body, "state": state, "user": {"login": author}}
+
+
+class FakeTransport:
+	def __init__(self, rows: list[dict] | None = None, fail_list: bool = False, label_status: str = "", fail_posts: tuple[int, ...] = (), land_on_fail: bool = False) -> None:
+		self.rows = list(rows or [])
+		self.fail_list = fail_list
+		self.label_status = label_status
+		self.fail_posts = fail_posts
+		self.land_on_fail = land_on_fail
+		self.calls: list[tuple[str, str]] = []
+		self.created: list[dict] = []
+		self.counts = {"rest": 0, "graphql": 0, "failed": 0}
+
+	def rest(self, endpoint: str):
+		self.calls.append(("GET", endpoint))
+		if "/labels/" in endpoint:
+			if self.label_status:
+				raise ApiError(f"gh_api_failed status={self.label_status}")
+			return {"name": "ai:audit-fix"}
+		if "/issues?" in endpoint:
+			if self.fail_list:
+				raise ApiError("gh_api_failed status=502")
+			return list(reversed(self.rows)) if endpoint.endswith("page=1") else []
+		raise ApiError("gh_api_failed status=404")
+
+	def _store(self, payload: dict) -> dict:
+		number = 1000 + len(self.rows)
+		fp = re.match(r"<!-- ai:audit-fix:v1 fp=([0-9a-f]{12}) ", payload["body"]).group(1)
+		row = _row(number, payload["title"], fp)
+		row["body"] = payload["body"]
+		self.rows.append(row)
+		self.created.append(payload)
+		return row
+
+	def post(self, endpoint: str, payload: dict):
+		self.calls.append(("POST", endpoint))
+		if endpoint.endswith("/labels"):
+			return {"name": payload["name"]}
+		attempt = sum(1 for call in self.calls if call == ("POST", endpoint))
+		if attempt in self.fail_posts:
+			if self.land_on_fail:
+				self._store(payload)
+			raise ApiError("gh_api_failed status=502")
+		return self._store(payload)
+
+
+def _sources(tmp_path: Path, reports: dict[str, str], processed: set[str] | None = None) -> list[dict]:
+	(tmp_path / "analysis").mkdir(exist_ok=True)
+	out = []
+	for name, text in reports.items():
+		path = tmp_path / "analysis" / name
+		path.write_text(text, encoding="utf-8")
+		out.append({"name": name, "path": path, "processed": name in (processed or set())})
+	return out
+
+
+def _file(transport, sources, digest=None, cap=10, logs=None):
+	return act.file_issues(transport, sources, digest if digest is not None else {"audit_fix_listing_ok": True, "audit_fix_markers": {}}, host=HOST, login=LOGIN, run_url=RUN_URL, cap=cap, log=(logs.append if logs is not None else (lambda line: None)))
+
+
+# --- parsing -------------------------------------------------------------------------
+
+
+def test_parse_plans_reads_both_field_shapes_and_only_fix_plans() -> None:
+	text = _report(["First plan", "Second plan"], tracking={2: "https://github.com/o/r/issues/7 (open)"})
+	text = "### AUD-900: not under Fix Plans\n" + text + "\n## Fix Plans extra\n"
+	plans = act.parse_plans(text)
+	assert [plan["aud"] for plan in plans] == ["AUD-001", "AUD-002"]
+	assert plans[0]["title"] == "First plan"
+	assert plans[0]["fields"]["root cause"] == "a cause"
+	assert "nested evidence line" in plans[0]["fields"]["evidence"]
+	assert act.plan_tracking_url(plans[0]) == ""
+	assert act.plan_tracking_url(plans[1]) == "https://github.com/o/r/issues/7"
+
+
+def test_parse_plans_keeps_the_first_of_a_repeated_aud() -> None:
+	text = "## Fix Plans\n### AUD-001: one\n**Change:** a\n### AUD-001: two\n**Change:** b\n"
+	plans = act.parse_plans(text)
+	assert len(plans) == 1 and plans[0]["title"] == "one"
+
+
+def test_existing_report_files_parse() -> None:
+	reports = sorted((REPO_ROOT / "analysis").glob("issue-pr-audit-*.md"))
+	if not reports:
+		pytest.skip("no committed audit report")
+	for path in reports:
+		plans = act.parse_plans(path.read_text(encoding="utf-8"))
+		assert plans, path.name
+		assert all(plan["aud"].startswith("AUD-") and plan["fields"] for plan in plans), path.name
+
+
+# --- filing ----------------------------------------------------------------------------
+
+
+def test_twelve_plans_file_ten_then_two_oldest_report_first(tmp_path: Path) -> None:
+	old = [f"old plan {index}" for index in range(7)]
+	new = [f"new plan {index}" for index in range(5)]
+	sources = _sources(tmp_path, {"issue-pr-audit-2026-11-29.md": _report(old), "issue-pr-audit-2026-11-30.md": _report(new)})
+	transport = FakeTransport()
+	first = _file(transport, sources, digest={"audit_fix_listing_ok": False})
+	assert first["counts"]["filed"] == 10 and first["counts"]["capped"] == 2
+	assert [payload["title"] for payload in transport.created] == [f"Audit fix: {title}" for title in old + new[:3]]
+	assert first["complete_reports"] == ["issue-pr-audit-2026-11-29.md"]
+	for payload in transport.created:
+		assert payload["labels"] == ["ai:audit-fix", "ai:engine-claude"]
+	# Next run: the filed report is in filed_reports (state), the listing has the issues.
+	state = ipa.state_update({"version": 1, "repos": {}, "blocked": {}, "last_tg_date": ""}, {}, "2026-12-03", act_result=first)
+	assert state["filed_reports"] == ["issue-pr-audit-2026-11-29.md"]
+	remaining = [source for source in sources if source["name"] not in state["filed_reports"]]
+	second = _file(transport, remaining, digest={"audit_fix_listing_ok": False})
+	assert second["counts"] == {"filed": 2, "exists": 3, "tracked": 0, "capped": 0, "failed": 0}
+	assert second["complete_reports"] == ["issue-pr-audit-2026-11-30.md"]
+	third = _file(transport, sources, digest={"audit_fix_listing_ok": False})
+	assert third["counts"]["filed"] == 0 and third["counts"]["exists"] == 12
+	assert len(transport.created) == 12
+
+
+def test_tracking_url_and_processed_report_count_as_tracked(tmp_path: Path) -> None:
+	sources = _sources(tmp_path, {
+		"issue-pr-audit-2026-11-29.md": _report(["queued plan"]),
+		"issue-pr-audit-2026-11-30.md": _report(["tracked plan", "new plan"], tracking={1: "https://github.com/owner/host/pull/55"}),
+	}, processed={"issue-pr-audit-2026-11-29.md"})
+	transport = FakeTransport()
+	logs: list[str] = []
+	result = _file(transport, sources, logs=logs)
+	assert result["counts"]["tracked"] == 2 and result["counts"]["filed"] == 1
+	assert result["issues"]["issue-pr-audit-2026-11-30.md|AUD-001"]["url"] == "https://github.com/owner/host/pull/55"
+	assert [payload["title"] for payload in transport.created] == ["Audit fix: new plan"]
+	assert set(result["complete_reports"]) == {"issue-pr-audit-2026-11-29.md", "issue-pr-audit-2026-11-30.md"}
+	assert any("op=file_issue report=issue-pr-audit-2026-11-30.md aud=AUD-001" in line and "outcome=tracked" in line for line in logs)
+	assert all("tracked plan" not in line and "new plan" not in line for line in logs)
+
+
+def test_all_tracked_makes_no_api_call(tmp_path: Path) -> None:
+	sources = _sources(tmp_path, {"issue-pr-audit-2026-11-29.md": _report(["a", "b"])}, processed={"issue-pr-audit-2026-11-29.md"})
+	transport = FakeTransport()
+	result = _file(transport, sources, digest={"audit_fix_listing_ok": False})
+	assert result["counts"]["tracked"] == 2 and transport.calls == []
+
+
+def test_digest_markers_dedupe_open_and_closed_issues(tmp_path: Path) -> None:
+	sources = _sources(tmp_path, {"issue-pr-audit-2026-11-29.md": _report(["Open one", "Closed one", "Fresh one"])})
+	markers = {
+		act.ipa.title_hash(ipa.normalize_title("Open one")): {"number": 1, "url": "u1"},
+		act.ipa.title_hash(ipa.normalize_title("closed  ONE!")): {"number": 2, "url": "u2"},
+	}
+	transport = FakeTransport()
+	result = _file(transport, sources, digest={"audit_fix_listing_ok": True, "audit_fix_markers": markers})
+	assert result["counts"]["exists"] == 2 and result["counts"]["filed"] == 1
+	# The digest copy served the dedupe: no listing call.
+	assert not any("/issues?" in endpoint for _, endpoint in transport.calls)
+
+
+def test_listing_markers_trust_only_the_pipeline_author(tmp_path: Path) -> None:
+	fp_open = act.plan_fp({"title": "Open one"})
+	fp_closed = act.plan_fp({"title": "Closed one"})
+	fp_forged = act.plan_fp({"title": "Forged one"})
+	rows = [_row(1, "x", fp_open), _row(2, "y", fp_closed, state="closed"), _row(3, "z", fp_forged, author="mallory")]
+	sources = _sources(tmp_path, {"issue-pr-audit-2026-11-29.md": _report(["Open one", "Closed one", "Forged one"])})
+	transport = FakeTransport(rows=rows)
+	result = _file(transport, sources, digest={"audit_fix_listing_ok": False})
+	assert result["issues"]["issue-pr-audit-2026-11-29.md|AUD-001"]["outcome"] == "exists"
+	assert result["issues"]["issue-pr-audit-2026-11-29.md|AUD-002"]["outcome"] == "exists"
+	assert result["issues"]["issue-pr-audit-2026-11-29.md|AUD-003"]["outcome"] == "filed"
+
+
+def test_same_title_twice_files_one_issue(tmp_path: Path) -> None:
+	sources = _sources(tmp_path, {"issue-pr-audit-2026-11-29.md": _report(["Same title"]), "issue-pr-audit-2026-11-30.md": _report(["same   TITLE"])})
+	transport = FakeTransport()
+	result = _file(transport, sources)
+	assert result["counts"]["filed"] == 1 and result["counts"]["exists"] == 1
+
+
+def test_failed_create_is_not_retried_and_rereads_the_listing_once(tmp_path: Path) -> None:
+	sources = _sources(tmp_path, {"issue-pr-audit-2026-11-29.md": _report(["landed", "lost", "fine"])})
+	transport = FakeTransport(fail_posts=(1, 2), land_on_fail=True)
+	result = _file(transport, sources)
+	outcomes = [result["issues"][f"issue-pr-audit-2026-11-29.md|AUD-00{index}"]["outcome"] for index in (1, 2, 3)]
+	# AUD-001 landed despite the error and the re-read found it; AUD-002 fails without a second re-read.
+	assert outcomes == ["exists", "failed", "filed"]
+	posts = [endpoint for method, endpoint in transport.calls if method == "POST" and endpoint.endswith("/issues")]
+	assert len(posts) == 3
+	assert sum(1 for method, endpoint in transport.calls if method == "GET" and "/issues?" in endpoint) == 1
+	assert result["complete_reports"] == []
+
+
+def test_failed_create_without_landing_is_failed(tmp_path: Path) -> None:
+	sources = _sources(tmp_path, {"issue-pr-audit-2026-11-29.md": _report(["lost"])})
+	transport = FakeTransport(fail_posts=(1,))
+	result = _file(transport, sources)
+	assert result["counts"]["failed"] == 1 and result["complete_reports"] == []
+
+
+def test_listing_failure_files_nothing(tmp_path: Path) -> None:
+	sources = _sources(tmp_path, {"issue-pr-audit-2026-11-29.md": _report(["a"])})
+	transport = FakeTransport(fail_list=True)
+	logs: list[str] = []
+	assert _file(transport, sources, digest={"audit_fix_listing_ok": False}, logs=logs) is None
+	assert not any(method == "POST" for method, _ in transport.calls)
+	assert "ISSUE_PR_AUDIT_ACT outcome=skipped reason=listing_failed" in logs
+
+
+def test_label_failure_files_nothing_and_missing_label_is_created(tmp_path: Path) -> None:
+	sources = _sources(tmp_path, {"issue-pr-audit-2026-11-29.md": _report(["a"])})
+	transport = FakeTransport(label_status="500")
+	logs: list[str] = []
+	assert _file(transport, sources, logs=logs) is None
+	assert not any(method == "POST" for method, _ in transport.calls)
+	assert "ISSUE_PR_AUDIT_ACT outcome=skipped reason=label_unavailable" in logs
+	transport = FakeTransport(label_status="404")
+	result = _file(transport, sources)
+	assert ("POST", f"repos/{HOST}/labels") in transport.calls
+	assert result["counts"]["filed"] == 1
+
+
+def test_cap_zero_makes_no_label_or_create_call(tmp_path: Path) -> None:
+	sources = _sources(tmp_path, {"issue-pr-audit-2026-11-29.md": _report(["a", "b"])})
+	transport = FakeTransport()
+	result = _file(transport, sources, cap=0)
+	assert result["counts"]["capped"] == 2 and transport.calls == []
+
+
+def test_cap_env_range() -> None:
+	assert ipa._env_int({}, "ISSUE_PR_AUDIT_ACT_MAX_ISSUES", act.MAX_ISSUES_DEFAULT, 0, act.MAX_ISSUES_HIGH) == 10
+	for raw, expected in (("0", 0), ("50", 50), ("51", 10), ("abc", 10), ("-1", 10)):
+		assert ipa._env_int({"ISSUE_PR_AUDIT_ACT_MAX_ISSUES": raw}, "ISSUE_PR_AUDIT_ACT_MAX_ISSUES", act.MAX_ISSUES_DEFAULT, 0, act.MAX_ISSUES_HIGH) == expected
+
+
+# --- text safety -----------------------------------------------------------------------
+
+
+def test_rewrite_auto_close() -> None:
+	text = "Fixes #10453, closes: owner/repo#7 and RESOLVED https://github.com/o/r/pull/9; fixing #3 stays"
+	assert act.rewrite_auto_close(text) == "Refs #10453, Refs owner/repo#7 and Refs https://github.com/o/r/pull/9; fixing #3 stays"
+
+
+def test_clean_model_text_strips_markers_commands_and_fences() -> None:
+	text = "/approved now\n  //reclarify\n<!-- ai:audit-fix:v1 fp=aaaaaaaaaaaa -->\n````\nend```x\x07"
+	cleaned = act.clean_model_text(text)
+	assert "<!--" not in cleaned and "-->" not in cleaned
+	assert "```" not in cleaned
+	assert not any(line.lstrip().startswith("/") for line in cleaned.split("\n"))
+	assert "\x07" not in cleaned
+
+
+def test_build_issue_marker_fence_refs_and_limits() -> None:
+	evidence = " ".join(f"https://github.com/o/r/issues/{n}" for n in range(15)) + " https://github.com/o/r/issues/1"
+	plan = {
+		"aud": "AUD-004",
+		"title": "Fixes #10453 " + "x" * 300,
+		"text": "- **Change:** ```\n/approved\n<!-- ai:audit-fix:v1 fp=000000000000 report=2026-01-01 aud=AUD-001 -->\n" + "y" * 70_000,
+		"fields": {"evidence": evidence},
+	}
+	fp = act.plan_fp(plan)
+	title, body = act.build_issue(plan, "issue-pr-audit-2026-11-30-2.md", fp, RUN_URL, HOST)
+	assert len(title) <= 200 and title.startswith("Audit fix: Refs #10453")
+	lines = body.split("\n")
+	assert lines[0] == f"<!-- ai:audit-fix:v1 fp={fp} report=2026-11-30 aud=AUD-004 -->"
+	assert ipa.AUDIT_FIX_MARKER_RE.match(lines[0])
+	assert body.count("<!--") == 1
+	assert body.count("```") == 2
+	assert "### Fix plan (model-written, untrusted)" in body
+	assert f"Audit run: {RUN_URL}" in body
+	refs = [line for line in lines if line.startswith("Refs ")]
+	assert len(refs) == 10 and len(set(refs)) == 10
+	assert len(body) <= act.ISSUE_BODY_MAX
+	assert not re.search(r"(?i)\bfixes #", body)
+
+
+def test_build_issue_drops_an_invalid_run_url() -> None:
+	plan = {"aud": "AUD-001", "title": "t", "text": "", "fields": {}}
+	_, body = act.build_issue(plan, "issue-pr-audit-2026-11-30.md", "a" * 12, "https://evil.example/x", HOST)
+	assert "Audit run:" not in body
+
+
+def test_label_constants_match_the_contract() -> None:
+	contract = json.loads((REPO_ROOT / ".github" / "ai" / "label_contract.v1.json").read_text(encoding="utf-8"))
+	assert contract["labels"]["ai:audit-fix"] == {"color": act.LABEL_COLOR, "description": act.LABEL_DESCRIPTION}
+
+
+# --- sources, state and purge ----------------------------------------------------------
+
+
+def test_report_sources_order_filed_skip_and_today(tmp_path: Path) -> None:
+	checkout = tmp_path / "checkout"
+	work = tmp_path / "work"
+	(checkout / "analysis").mkdir(parents=True)
+	work.mkdir()
+	for name in ("issue-pr-audit-2026-11-30.md", "issue-pr-audit-2026-11-29-2.md", "issue-pr-audit-2026-11-29.md", "issue-pr-audit-2026-11-28.md", "other.md"):
+		(checkout / "analysis" / name).write_text("x", encoding="utf-8")
+	(work / "report.md").write_text("today", encoding="utf-8")
+	processing = checkout / "analysis" / "recommendation-processing-report.md"
+	processing.write_text("- analysis/issue-pr-audit-2026-11-29.md: applied\n", encoding="utf-8")
+	state = {"filed_reports": ["issue-pr-audit-2026-11-28.md", "bogus"]}
+	sources = act.report_sources(work, checkout, "analysis/issue-pr-audit-2026-12-03.md", state, processing)
+	assert [source["name"] for source in sources] == ["issue-pr-audit-2026-11-29.md", "issue-pr-audit-2026-11-29-2.md", "issue-pr-audit-2026-11-30.md", "issue-pr-audit-2026-12-03.md"]
+	assert [source["processed"] for source in sources] == [True, False, False, False]
+	assert sources[-1]["path"] == work / "report.md"
+	assert act.report_sources(work, checkout, "", state, checkout / "missing.md")[0]["processed"] is False
+
+
+def test_state_update_merges_filed_reports_with_cap() -> None:
+	base = {"version": 1, "repos": {}, "blocked": {}, "last_tg_date": "", "filed_reports": ["issue-pr-audit-2020-01-01.md"]}
+	day = dt.date(2021, 1, 1)
+	names = [f"issue-pr-audit-{(day + dt.timedelta(days=offset)).isoformat()}.md" for offset in range(130)]
+	final = ipa.state_update(base, {}, "2026-12-03", act_result={"complete_reports": names + ["../evil.md", 5]})
+	assert len(final["filed_reports"]) == ipa.FILED_REPORTS_MAX
+	assert final["filed_reports"] == sorted(names)[-120:]
+	assert ipa.state_update({"version": 1, "repos": {}, "blocked": {}, "last_tg_date": ""}, {}, "2026-12-03").get("filed_reports") is None
+
+
+def test_classify_carries_filed_reports_and_copies_audit_fix() -> None:
+	fp = "abcdefabcdef"
+	raw = {
+		"run_id": 1,
+		"listing_start": "2026-12-03T06:00:00Z",
+		"host": HOST,
+		"repos": [],
+		"audit_fix": ipa.audit_fix_entries([_row(5, "open fix", fp), _row(6, "closed fix", "", state="closed"), {"number": 7, "pull_request": {}}], LOGIN),
+		"audit_fix_listing_ok": True,
+	}
+	state = {"version": 1, "repos": {}, "blocked": {}, "last_tg_date": "", "filed_reports": ["issue-pr-audit-2026-11-29.md", "x.md"]}
+	digest, next_state = ipa.classify(raw, state, ipa.load_settings({}), log=lambda line: None)
+	assert next_state["filed_reports"] == ["issue-pr-audit-2026-11-29.md"]
+	assert digest["audit_fix_listing_ok"] is True
+	assert digest["audit_fix_markers"] == {fp: {"number": 5, "url": f"https://github.com/{HOST}/issues/5"}}
+	assert [entry["number"] for entry in digest["audit_fix_issues"]] == [5]
+	rendered = ipa.render_model_input(digest)
+	assert "### Open audit fix issues (cite instead of planning again)" in rendered
+	assert "<untrusted_external_data" in rendered.split("### Open audit fix issues", 1)[1]
+
+
+def test_validate_actions_accepts_an_open_audit_fix_issue() -> None:
+	url = f"https://github.com/{HOST}/issues/5"
+	digest = {"blocked": [{"display": "https://github.com/o/r/issues/1", "actionable": True}], "audit_fix_issues": [{"number": 5, "title": "t", "url": url}]}
+	action = {"item": "https://github.com/o/r/issues/1", "kind": "fix_issue", "category": "pipeline_defect", "cause": url, "reason": "known defect"}
+	valid, dropped = ipa.validate_actions([action], digest, "")
+	assert dropped == 0 and valid[0]["cause"] == url
+
+
+def test_purge_counts_filed_reports_as_processed(tmp_path: Path) -> None:
+	(tmp_path / "analysis").mkdir()
+	for name in ("issue-pr-audit-2026-10-01.md", "issue-pr-audit-2026-10-02.md", "issue-pr-audit-2026-10-03.md"):
+		(tmp_path / "analysis" / name).write_text("x", encoding="utf-8")
+	processing = tmp_path / "analysis" / "recommendation-processing-report.md"
+	processing.write_text("- issue-pr-audit-2026-10-01.md\n", encoding="utf-8")
+	kwargs = {"today": dt.date(2026, 12, 3), "retention_days": 30, "in_flight": set(), "log": lambda line: None}
+	purged = ipa.purge_candidates(tmp_path, processing_report=processing, filed_reports={"issue-pr-audit-2026-10-02.md"}, **kwargs)
+	assert purged == ["analysis/issue-pr-audit-2026-10-01.md", "analysis/issue-pr-audit-2026-10-02.md"]
+	missing = tmp_path / "missing.md"
+	assert ipa.purge_candidates(tmp_path, processing_report=missing, **kwargs) == []
+	assert ipa.purge_candidates(tmp_path, processing_report=missing, filed_reports={"issue-pr-audit-2026-10-03.md"}, **kwargs) == ["analysis/issue-pr-audit-2026-10-03.md"]
+	assert ipa.purge_candidates(tmp_path, today=dt.date(2026, 12, 3), retention_days=30, processing_report=processing, in_flight=None, log=lambda line: None, filed_reports={"issue-pr-audit-2026-10-02.md"}) == []
+
+
+# --- CLI and wrapper against a fake gh ---------------------------------------------------
+
+
+FAKE_GH = r'''#!/usr/bin/env python3
+import json, os, sys
+base = os.environ["FAKE_GH_DIR"]
+args = sys.argv[1:]
+stdin = sys.stdin.read() if "--input" in args else ""
+with open(os.path.join(base, "calls.log"), "a", encoding="utf-8") as handle:
+	handle.write(json.dumps(args) + "\n")
+store = os.path.join(base, "issues.json")
+issues = json.load(open(store, encoding="utf-8")) if os.path.exists(store) else []
+if args[:3] == ["api", "-X", "POST"]:
+	payload = json.loads(stdin)
+	if args[3].endswith("/issues"):
+		number = 1000 + len(issues)
+		row = {"number": number, "html_url": "https://github.com/owner/host/issues/%d" % number, "title": payload["title"],
+			"body": payload["body"], "state": "open", "user": {"login": "pipeline-bot"}}
+		issues.append(row)
+		json.dump(issues, open(store, "w", encoding="utf-8"))
+		print(json.dumps(row))
+	else:
+		print("{}")
+	sys.exit(0)
+endpoint = args[1]
+if "/labels/" in endpoint:
+	print(json.dumps({"name": "ai:audit-fix"}))
+	sys.exit(0)
+if "/issues?" in endpoint:
+	page = int(endpoint.rsplit("page=", 1)[1])
+	print(json.dumps(list(reversed(issues)) if page == 1 else []))
+	sys.exit(0)
+sys.stderr.write("gh: Not Found (HTTP 404)\n")
+sys.exit(1)
+'''
+
+
+def _fake_env(tmp_path: Path, **extra: str) -> dict[str, str]:
+	bin_dir = tmp_path / "bin"
+	bin_dir.mkdir(exist_ok=True)
+	gh = bin_dir / "gh"
+	gh.write_text(FAKE_GH, encoding="utf-8")
+	gh.chmod(0o755)
+	env = {key: value for key, value in os.environ.items() if not key.startswith(("ISSUE_PR_AUDIT", "GITHUB_", "GH_"))}
+	env.update({"PATH": f"{bin_dir}{os.pathsep}{env.get('PATH', '')}", "FAKE_GH_DIR": str(tmp_path), "PYTHONDONTWRITEBYTECODE": "1"})
+	env.update(extra)
+	return env
+
+
+def _calls(tmp_path: Path) -> list[list[str]]:
+	log = tmp_path / "calls.log"
+	return [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()] if log.is_file() else []
+
+
+def _cli_setup(tmp_path: Path) -> tuple[Path, Path]:
+	checkout = tmp_path / "checkout"
+	work = tmp_path / "work"
+	(checkout / "analysis").mkdir(parents=True)
+	work.mkdir()
+	(checkout / "analysis" / "issue-pr-audit-2026-11-29.md").write_text(_report([f"old plan {index}" for index in range(7)]), encoding="utf-8")
+	(checkout / "analysis" / "issue-pr-audit-2026-11-30.md").write_text(_report([f"new plan {index}" for index in range(5)]), encoding="utf-8")
+	(work / "digest.json").write_text(json.dumps({"audit_fix_listing_ok": False}), encoding="utf-8")
+	(work / "raw.json").write_text(json.dumps({"pipeline_login": LOGIN}), encoding="utf-8")
+	return checkout, work
+
+
+def _cli(env: dict[str, str], checkout: Path, work: Path) -> subprocess.CompletedProcess:
+	return subprocess.run(
+		[sys.executable, "-B", str(ACT_SCRIPT), "file-issues", "--workdir", str(work), "--checkout", str(checkout), "--host", HOST, "--run-url", RUN_URL, "--today-report", ""],
+		env=env, capture_output=True, text=True, timeout=120,
+	)
+
+
+def test_cli_done_condition_ten_then_two_then_none(tmp_path: Path) -> None:
+	checkout, work = _cli_setup(tmp_path)
+	env = _fake_env(tmp_path)
+	proc = _cli(env, checkout, work)
+	assert proc.returncode == 0, proc.stderr
+	assert "ISSUE_PR_AUDIT_ACT op=file_issues filed=10 exists=0 tracked=0 capped=2 failed=0" in proc.stdout
+	first = json.loads((work / "act-issues.json").read_text(encoding="utf-8"))
+	assert first["complete_reports"] == ["issue-pr-audit-2026-11-29.md"]
+	created = json.loads((tmp_path / "issues.json").read_text(encoding="utf-8"))
+	assert [row["title"] for row in created[:7]] == [f"Audit fix: old plan {index}" for index in range(7)]
+	posts = [call for call in _calls(tmp_path) if call[:3] == ["api", "-X", "POST"]]
+	# The JSON body goes on stdin, never as an argument.
+	assert all("--input" in call and not any("Audit fix" in arg for arg in call) for call in posts)
+	state = ipa.state_update({"version": 1, "repos": {}, "blocked": {}, "last_tg_date": ""}, {}, "2026-12-03", act_result=first)
+	(checkout / "analysis" / "issue_pr_audit_state.json").write_text(json.dumps(state), encoding="utf-8")
+	proc = _cli(env, checkout, work)
+	assert "ISSUE_PR_AUDIT_ACT op=file_issues filed=2 exists=3 tracked=0 capped=0 failed=0" in proc.stdout
+	proc = _cli(env, checkout, work)
+	assert "ISSUE_PR_AUDIT_ACT op=file_issues filed=0 exists=5 tracked=0 capped=0 failed=0" in proc.stdout
+	assert len(json.loads((tmp_path / "issues.json").read_text(encoding="utf-8"))) == 12
+
+
+def test_cli_disabled_makes_no_api_call(tmp_path: Path) -> None:
+	checkout, work = _cli_setup(tmp_path)
+	env = _fake_env(tmp_path, ISSUE_PR_AUDIT_ACT_ENABLED="false")
+	proc = _cli(env, checkout, work)
+	assert proc.returncode == 0
+	assert "ISSUE_PR_AUDIT_ACT outcome=skipped reason=disabled" in proc.stdout
+	assert _calls(tmp_path) == []
+
+
+def test_cli_skips_without_login_or_digest(tmp_path: Path) -> None:
+	checkout, work = _cli_setup(tmp_path)
+	env = _fake_env(tmp_path)
+	(work / "raw.json").write_text("{}", encoding="utf-8")
+	assert "reason=login_unknown" in _cli(env, checkout, work).stdout
+	(work / "digest.json").unlink()
+	assert "reason=no_digest" in _cli(env, checkout, work).stdout
+	assert _calls(tmp_path) == [] and not (work / "act-issues.json").exists()
+
+
+def test_wrapper_act_issues_disabled_and_report_invalid(tmp_path: Path) -> None:
+	_, work = _cli_setup(tmp_path)
+	(work / "report.md").write_text(_report(["today plan"]), encoding="utf-8")
+	(work / "act-issues.json").write_text("{}", encoding="utf-8")
+	base = {"ISSUE_PR_AUDIT_WORKDIR": str(work), "GH_TOKEN": "x", "GITHUB_REPOSITORY": HOST, "GITHUB_RUN_ID": "1"}
+	proc = subprocess.run(["bash", str(RUN_SCRIPT), "act-issues"], env=_fake_env(tmp_path, **base), capture_output=True, text=True, timeout=120)
+	assert proc.returncode == 0
+	assert "ISSUE_PR_AUDIT_SKIPPED reason=report_invalid stage=act-issues" in proc.stdout
+	assert not (work / "act-issues.json").exists()
+	(work / "report.valid").write_text("", encoding="utf-8")
+	proc = subprocess.run(["bash", str(RUN_SCRIPT), "act-issues"], env=_fake_env(tmp_path, ISSUE_PR_AUDIT_ACT_ENABLED="false", **base), capture_output=True, text=True, timeout=120)
+	assert proc.returncode == 0, proc.stderr
+	assert "ISSUE_PR_AUDIT_ACT outcome=skipped reason=disabled" in proc.stdout
+	assert _calls(tmp_path) == []
+	proc = subprocess.run(["bash", str(RUN_SCRIPT), "act-issues"], env=_fake_env(tmp_path, ISSUE_PR_AUDIT_ENABLED="false", **base), capture_output=True, text=True, timeout=120)
+	assert "ISSUE_PR_AUDIT_SKIPPED reason=disabled stage=act-issues" in proc.stdout
+
+
+def _function_body(text: str, name: str) -> str:
+	match = re.search(rf"^{name}\(\)\n\{{\n.*?^\}}\n", text, re.M | re.S)
+	assert match, name
+	return match.group(0)
+
+
+def test_next_report_rel_agrees_with_deliver(tmp_path: Path) -> None:
+	text = RUN_SCRIPT.read_text(encoding="utf-8")
+	helper = _function_body(text, "ipa_next_report_rel")
+	deliver = _function_body(text, "ipa_deliver")
+	for line in (
+		'report_rel="analysis/issue-pr-audit-${today}.md"',
+		"suffix=2",
+		'while [ -e "${report_rel}" ]; do',
+		'report_rel="analysis/issue-pr-audit-${today}-${suffix}.md"',
+		"suffix=$((suffix + 1))",
+	):
+		assert line in helper and line in deliver, line
+	today = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
+	(tmp_path / "analysis").mkdir()
+	script = f'REPO_ROOT="{tmp_path}"\n{helper}\nipa_next_report_rel\n'
+	assert subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True).stdout.strip() == f"analysis/issue-pr-audit-{today}.md"
+	(tmp_path / "analysis" / f"issue-pr-audit-{today}.md").write_text("x", encoding="utf-8")
+	(tmp_path / "analysis" / f"issue-pr-audit-{today}-2.md").write_text("x", encoding="utf-8")
+	assert subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True).stdout.strip() == f"analysis/issue-pr-audit-{today}-3.md"
+	assert "--state \"${work}/state.json\"" in deliver
+
+
+# --- review fixes: kill switch, truncated listing, in-flight and report path ------------
+
+
+def test_cli_non_true_switch_values_make_no_api_call(tmp_path: Path) -> None:
+	checkout, work = _cli_setup(tmp_path)
+	for value in ("disabled", "skip", "fasle", "n"):
+		proc = _cli(_fake_env(tmp_path, ISSUE_PR_AUDIT_ACT_ENABLED=value), checkout, work)
+		assert "ISSUE_PR_AUDIT_ACT outcome=skipped reason=disabled" in proc.stdout, value
+	assert _calls(tmp_path) == []
+
+
+class _FullPageTransport(FakeTransport):
+	def rest(self, endpoint: str):
+		if "/issues?" in endpoint:
+			self.calls.append(("GET", endpoint))
+			return [_row(index, "t") for index in range(100)]
+		return super().rest(endpoint)
+
+
+def test_truncated_listing_files_nothing(tmp_path: Path) -> None:
+	sources = _sources(tmp_path, {"issue-pr-audit-2026-11-29.md": _report(["a"])})
+	transport = _FullPageTransport()
+	logs: list[str] = []
+	assert _file(transport, sources, digest={"audit_fix_listing_ok": False}, logs=logs) is None
+	assert "ISSUE_PR_AUDIT_ACT outcome=skipped reason=listing_truncated" in logs
+	assert any(line.startswith("::warning::") and "AUDIT_FIX_LIST_MAX_PAGES" in line for line in logs)
+	assert "ISSUE_PR_AUDIT_ACT outcome=skipped reason=listing_failed" not in logs
+	assert not any(method == "POST" for method, _ in transport.calls)
+	assert sum(1 for method, endpoint in transport.calls if method == "GET" and "/issues?" in endpoint) == ipa.AUDIT_FIX_LIST_MAX_PAGES
+	with pytest.raises(ApiError):
+		act.list_markers(_FullPageTransport(), HOST, LOGIN)
+
+
+def test_report_sources_counts_in_flight_reports_as_processed(tmp_path: Path) -> None:
+	checkout = tmp_path / "checkout"
+	(checkout / "analysis").mkdir(parents=True)
+	for name in ("issue-pr-audit-2026-11-29.md", "issue-pr-audit-2026-11-30.md"):
+		(checkout / "analysis" / name).write_text("x", encoding="utf-8")
+	sources = act.report_sources(tmp_path, checkout, "", {}, checkout / "missing.md", in_flight={"analysis/issue-pr-audit-2026-11-29.md"})
+	assert [(source["name"], source["processed"]) for source in sources] == [("issue-pr-audit-2026-11-29.md", True), ("issue-pr-audit-2026-11-30.md", False)]
+
+
+def test_cli_in_flight_file_and_report_path(tmp_path: Path) -> None:
+	checkout, work = _cli_setup(tmp_path)
+	custom = checkout / "custom-processing.md"
+	custom.write_text("- analysis/issue-pr-audit-2026-11-29.md: applied\n", encoding="utf-8")
+	in_flight = tmp_path / "in-flight.txt"
+	in_flight.write_text("analysis/issue-pr-audit-2026-11-30.md\n", encoding="utf-8")
+	env = _fake_env(tmp_path, APPLY_ANALYSIS_REPORT_PATH="custom-processing.md")
+	base = [sys.executable, "-B", str(ACT_SCRIPT), "file-issues", "--workdir", str(work), "--checkout", str(checkout), "--host", HOST, "--run-url", RUN_URL]
+	proc = subprocess.run(base + ["--in-flight-file", str(in_flight)], env=env, capture_output=True, text=True, timeout=120)
+	assert "ISSUE_PR_AUDIT_ACT op=file_issues filed=0 exists=0 tracked=12 capped=0 failed=0" in proc.stdout, proc.stdout + proc.stderr
+	proc = subprocess.run(base + ["--in-flight-file", str(tmp_path / "absent.txt")], env=env, capture_output=True, text=True, timeout=120)
+	assert "ISSUE_PR_AUDIT_ACT outcome=skipped reason=in_flight_unavailable" in proc.stdout
+	assert _calls(tmp_path) == [] and not (work / "act-issues.json").exists()
+
+
+def test_audit_fix_listing_cap_reads_ten_pages() -> None:
+	assert ipa.AUDIT_FIX_LIST_MAX_PAGES == 10
+
+
+def test_wrapper_surfaces_the_in_flight_failure_reason() -> None:
+	body = _function_body(RUN_SCRIPT.read_text(encoding="utf-8"), "ipa_act_issues")
+	assert "grep -E '^APPLY_ANALYSIS_IN_FLIGHT_DOCS ' \"${IPA_WORKDIR}/act-in-flight.err\"" in body
+
+
+def test_collect_marks_a_truncated_audit_fix_listing_not_ok() -> None:
+	text = (REPO_ROOT / "scripts" / "issue_pr_audit.py").read_text(encoding="utf-8")
+	assert "audit_fix_ok = not audit_fix_truncated" in text
+
+
+def test_render_caps_open_audit_fix_citations_but_keeps_the_full_digest() -> None:
+	"""Review fix: a large open backlog must not crowd blocked items out of the model input."""
+	rows = [_row(number, f"fix {number}", f"{number:012x}") for number in range(1, ipa.AUDIT_FIX_RENDER_MAX + 31)]
+	raw = {"run_id": 1, "listing_start": "2026-12-03T06:00:00Z", "host": HOST, "repos": [], "audit_fix": ipa.audit_fix_entries(rows, LOGIN), "audit_fix_listing_ok": True}
+	digest, _ = ipa.classify(raw, {"version": 1, "repos": {}, "blocked": {}, "last_tg_date": ""}, ipa.load_settings({}), log=lambda line: None)
+	assert len(digest["audit_fix_issues"]) == ipa.AUDIT_FIX_RENDER_MAX + 30
+	assert len(digest["audit_fix_markers"]) == ipa.AUDIT_FIX_RENDER_MAX + 30
+	section = ipa.render_model_input(digest).split("### Open audit fix issues", 1)[1].split("\n### ", 1)[0]
+	assert section.count(f"https://github.com/{HOST}/issues/") == ipa.AUDIT_FIX_RENDER_MAX
+	assert "- (30 more open audit fix issues not shown)" in section

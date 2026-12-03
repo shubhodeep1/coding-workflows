@@ -69,6 +69,15 @@ the listings here are arrays, so this module carries its own small wrapper.
 Log lines (stable prefixes): ``ISSUE_PR_AUDIT_REPOS``, ``ISSUE_PR_AUDIT_CURSOR``,
 ``ISSUE_PR_AUDIT_API``, ``ISSUE_PR_AUDIT_REPO``, ``ISSUE_PR_AUDIT_PURGE``,
 ``ISSUE_PR_AUDIT_ACTIONS`` (#10515, counts only).
+
+Audit fix issues (#10602): ``collect`` also lists ``ai:audit-fix`` issues of
+the host (``state=all``, at most ``AUDIT_FIX_LIST_MAX_PAGES`` = 10 pages, 1
+call usually). ``classify`` copies the open ones and the trusted
+``ai:audit-fix:v1`` markers (first body line, pipeline author only) into the
+digest for ``scripts/issue_pr_audit_act.py``. A failed listing sets
+``audit_fix_listing_ok`` false, and the act step lists again itself. The
+state keeps ``filed_reports``: reports whose every plan was filed, already
+had an issue or was tracked; ``purge`` treats them as processed.
 Private repository names are printed redacted when the host repository is
 public (D7), because the host's Actions logs are public too.
 """
@@ -179,6 +188,19 @@ ACTION_INSTRUCTIONS_MAX = 1000
 ACTION_PLACEHOLDER_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,43}_UNSET_OPERATOR_STEP$")
 ACTION_AUD_RE = re.compile(r"^AUD-[0-9]{3}$")
 ACTIONS_HEADING_RE = re.compile(r"^## +Actions\s*$")
+# Audit fix issues (#10602): scripts/issue_pr_audit_act.py files them.
+AUDIT_FIX_LABEL = "ai:audit-fix"
+AUDIT_FIX_MARKER_RE = re.compile(r"^<!-- ai:audit-fix:v1 fp=([0-9a-f]{12}) report=([0-9]{4}-[0-9]{2}-[0-9]{2}) aud=(AUD-[0-9]{3}) -->$")
+# 10 pages = 1000 issues: the state=all listing only grows (closed issues keep
+# the label), and a listing cut at this cap files nothing (act step logs
+# reason=listing_truncated with a ::warning::).
+AUDIT_FIX_LIST_MAX_PAGES = 10
+# Open audit fix issues written into the model input (newest first, the
+# listing order); the rest are counted on one line. The dedupe markers and
+# validate_actions keep the full set. Rendered before the budget loop, so
+# the cap keeps a large open backlog from crowding out blocked items.
+AUDIT_FIX_RENDER_MAX = 100
+FILED_REPORTS_MAX = 120
 ACTIONS_FENCE_RE = re.compile(r"^[ \t]*```[ \t]*json[ \t]*\n(.*?)^[ \t]*```[ \t]*$", re.M | re.S | re.I)
 
 
@@ -751,6 +773,31 @@ def is_trusted_author(login: str, association: str, pipeline_login: str) -> bool
 	return association in TRUSTED_ASSOCIATIONS or (bool(pipeline_login) and login == pipeline_login)
 
 
+def audit_fix_entries(rows: list[dict[str, Any]], pipeline_login: str) -> list[dict[str, Any]]:
+	"""``ai:audit-fix`` listing rows -> ``{number, url, title, state, fp}`` (#10602).
+
+	``fp`` is set only from a first body line matching ``AUDIT_FIX_MARKER_RE``
+	on an issue the pipeline login opened, so a marker someone else wrote
+	cannot suppress a filing. Pull requests are skipped.
+	"""
+	entries: list[dict[str, Any]] = []
+	for row in rows:
+		if not isinstance(row, dict) or "pull_request" in row or not isinstance(row.get("number"), int):
+			continue
+		author = (row.get("user") or {}).get("login") if isinstance(row.get("user"), dict) else ""
+		first_line = (row.get("body") or "").replace("\r\n", "\n").split("\n", 1)[0].strip() if isinstance(row.get("body"), str) else ""
+		match = AUDIT_FIX_MARKER_RE.match(first_line)
+		fp = match.group(1) if match and pipeline_login and author == pipeline_login else ""
+		entries.append({
+			"number": row["number"],
+			"url": row.get("html_url") if isinstance(row.get("html_url"), str) else "",
+			"title": (row.get("title") or "")[:TITLE_MAX] if isinstance(row.get("title"), str) else "",
+			"state": "open" if row.get("state") == "open" else "closed",
+			"fp": fp,
+		})
+	return entries
+
+
 def creating_automation(item: dict[str, Any], detail: dict[str, Any] | None) -> str:
 	"""Which automation created the item, inferred from branch, labels and markers; ``""`` for a person."""
 	head = (detail or {}).get("head_ref") or item.get("head_ref") or ""
@@ -1083,6 +1130,17 @@ def collect(transport: Any, *, host: str, run_id: int, state: dict[str, Any], se
 		heal = [{"number": row.get("number"), "title": (row.get("title") or "")[:TITLE_MAX], "url": row.get("html_url") or ""} for row in rows if isinstance(row.get("number"), int)]
 	except ApiError:
 		pass
+	# #10602: one listing serves the model input and the act step's dedupe.
+	audit_fix: list[dict[str, Any]] = []
+	audit_fix_ok = False
+	try:
+		rows, audit_fix_truncated = paginate(transport, f"repos/{host}/issues?labels={AUDIT_FIX_LABEL}&state=all&per_page=100", AUDIT_FIX_LIST_MAX_PAGES)
+		audit_fix = audit_fix_entries(rows, pipeline_login)
+		# A listing cut at the page cap is not a complete dedupe set; the act
+		# step then lists itself and fails closed the same way.
+		audit_fix_ok = not audit_fix_truncated
+	except ApiError:
+		audit_fix = []
 	earlier_raw = open_earlier_reports(transport, host, pipeline_login)
 	# Owners named by earlier report links, read before their redaction.
 	earlier_owners = _url_owners([ref for report in earlier_raw for ref in report.get("items") or []])
@@ -1105,6 +1163,8 @@ def collect(transport: Any, *, host: str, run_id: int, state: dict[str, Any], se
 		"details": details,
 		"logs": logs,
 		"heal_issues": heal,
+		"audit_fix": audit_fix,
+		"audit_fix_listing_ok": audit_fix_ok,
 		"prior_aud_titles": prior_titles,
 		"earlier_open_reports": earlier,
 		"api": counts,
@@ -1286,6 +1346,8 @@ def classify(raw: dict[str, Any], state: dict[str, Any], settings: dict[str, Any
 		"blocked": {},
 		"last_tg_date": state.get("last_tg_date") if isinstance(state.get("last_tg_date"), str) else "",
 	}
+	# #10602: classify rebuilds the state, so filed_reports is carried over here.
+	next_state["filed_reports"] = filed_reports_of(state)
 	items: list[dict[str, Any]] = []
 	blocked: list[dict[str, Any]] = []
 	coverage: list[dict[str, Any]] = []
@@ -1439,6 +1501,15 @@ def classify(raw: dict[str, Any], state: dict[str, Any], settings: dict[str, Any
 		"blocked": sorted(blocked, key=lambda entry: (entry["repo"], entry["number"])),
 		"clean_counts": dict(sorted(clean_counts.items())),
 		"heal_issues": raw.get("heal_issues") or [],
+		"audit_fix_issues": [
+			{"number": entry["number"], "title": entry.get("title") or "", "url": entry.get("url") or ""}
+			for entry in raw.get("audit_fix") or [] if isinstance(entry, dict) and entry.get("state") == "open" and isinstance(entry.get("number"), int)
+		],
+		"audit_fix_markers": {
+			entry["fp"]: {"number": entry["number"], "url": entry.get("url") or ""}
+			for entry in raw.get("audit_fix") or [] if isinstance(entry, dict) and entry.get("fp") and isinstance(entry.get("number"), int)
+		},
+		"audit_fix_listing_ok": bool(raw.get("audit_fix_listing_ok")),
 		"prior_aud_titles": raw.get("prior_aud_titles") or [],
 		"earlier_open_reports": raw.get("earlier_open_reports") or [],
 		"api": raw.get("api") or {},
@@ -1564,6 +1635,11 @@ def render_model_input(digest: dict[str, Any]) -> str:
 	lines += [f"- {category}: {count}" for category, count in digest["clean_counts"].items()] or ["- none"]
 	lines += ["", "### Open ai:workflow-heal issues (cite instead of planning again)"]
 	lines += [f"- {heal['url']} {wrap_untrusted(heal['title'], 'heal-title')}" for heal in digest["heal_issues"]] or ["- none"]
+	lines += ["", "### Open audit fix issues (cite instead of planning again)"]
+	audit_fixes = [fix for fix in digest.get("audit_fix_issues") or [] if isinstance(fix, dict)]
+	lines += [f"- {fix.get('url', '')} {wrap_untrusted(fix.get('title') or '', 'audit-fix-title')}" for fix in audit_fixes[:AUDIT_FIX_RENDER_MAX]] or ["- none"]
+	if len(audit_fixes) > AUDIT_FIX_RENDER_MAX:
+		lines.append(f"- ({len(audit_fixes) - AUDIT_FIX_RENDER_MAX} more open audit fix issues not shown)")
 	lines += ["", "### Fix plans in the previous audit report (cite instead of planning again)"]
 	lines += [f"- {wrap_untrusted(title, 'previous-plan-title')}" for title in digest["prior_aud_titles"]] or ["- none"]
 	earlier = [report for report in digest.get("earlier_open_reports") or [] if isinstance(report, dict)]
@@ -1696,6 +1772,8 @@ def validate_actions(actions: Any, digest: dict[str, Any], report_text: str) -> 
 	}
 	plans = set(re.findall(r"^### +(AUD-[0-9]{3}):", report_text or "", re.M))
 	heal_urls = {heal["url"] for heal in digest.get("heal_issues") or [] if isinstance(heal, dict) and isinstance(heal.get("url"), str) and heal["url"]}
+	# #10602: an open ai:audit-fix issue is a listed cause too.
+	heal_urls |= {fix["url"] for fix in digest.get("audit_fix_issues") or [] if isinstance(fix, dict) and isinstance(fix.get("url"), str) and fix["url"]}
 	valid: list[dict[str, Any]] = []
 	seen: set[str] = set()
 	dropped = 0
@@ -1836,9 +1914,40 @@ def load_state(path: Path) -> dict[str, Any]:
 	return data
 
 
-def state_update(next_state: dict[str, Any], digest: dict[str, Any], today: str) -> dict[str, Any]:
-	"""The state to commit: classify's next state, plus today's Telegram date when a report goes out."""
+def filed_reports_of(state: dict[str, Any]) -> list[str]:
+	"""``filed_reports`` of a state (#10602): report file names only; missing is empty."""
+	value = state.get("filed_reports") if isinstance(state, dict) else None
+	if not isinstance(value, list):
+		return []
+	return sorted({name for name in value if isinstance(name, str) and REPORT_NAME_RE.match(name)})
+
+
+def _merge_filed_reports(current: list[str], complete: Any) -> list[str]:
+	"""Sorted, deduplicated, the newest ``FILED_REPORTS_MAX`` kept (names sort by date)."""
+	names = set(current)
+	if isinstance(complete, list):
+		names |= {name for name in complete if isinstance(name, str) and REPORT_NAME_RE.match(name)}
+	ordered = sorted(names, key=_report_sort_key)
+	return sorted(ordered[-FILED_REPORTS_MAX:]) if ordered else []
+
+
+def _report_sort_key(name: str) -> tuple[str, int]:
+	match = REPORT_NAME_RE.match(name)
+	if not match:
+		return ("", 0)
+	return (match.group(1), int((match.group(2) or "-1")[1:]))
+
+
+def state_update(next_state: dict[str, Any], digest: dict[str, Any], today: str, *, act_result: dict[str, Any] | None = None) -> dict[str, Any]:
+	"""The state to commit: classify's next state, plus today's Telegram date when a report goes out.
+
+	#10602: ``act_result`` (``act-issues.json``) adds its ``complete_reports``
+	to ``filed_reports``.
+	"""
 	final = json.loads(json.dumps(next_state))
+	final["filed_reports"] = _merge_filed_reports(filed_reports_of(final), (act_result or {}).get("complete_reports") if isinstance(act_result, dict) else None)
+	if not final["filed_reports"]:
+		final.pop("filed_reports", None)
 	if digest.get("blocked"):
 		final["last_tg_date"] = today
 	# A new blocked item the model never saw (left out at the input size cap)
@@ -1875,20 +1984,26 @@ def state_update(next_state: dict[str, Any], digest: dict[str, Any], today: str)
 # --- purge ---------------------------------------------------------------------
 
 
-def purge_candidates(checkout: Path, *, today: dt.date, retention_days: int, processing_report: Path, in_flight: set[str] | None, log: Callable[[str], None] = print) -> list[str]:
+def purge_candidates(checkout: Path, *, today: dt.date, retention_days: int, processing_report: Path, in_flight: set[str] | None, log: Callable[[str], None] = print, filed_reports: set[str] | None = None) -> list[str]:
 	"""D1: old audit reports the purge may delete (processed, not in flight, past the window).
 
 	Fails closed: no processing report or no in-flight list (``None``) purges nothing.
 	The state file never matches the report name pattern.
+	#10602: a report in ``filed_reports`` (every plan filed as an issue) counts
+	as processed too; with such names an unreadable processing report no longer
+	blocks the purge of those reports.
 	"""
 	if in_flight is None:
 		log("ISSUE_PR_AUDIT_PURGE reason=in_flight_unavailable")
 		return []
+	filed = {name for name in (filed_reports or set()) if isinstance(name, str) and REPORT_NAME_RE.match(name)}
 	try:
 		listing = processing_report.read_text(encoding="utf-8", errors="replace")
 	except OSError:
-		log("ISSUE_PR_AUDIT_PURGE reason=processing_report_unavailable")
-		return []
+		if not filed:
+			log("ISSUE_PR_AUDIT_PURGE reason=processing_report_unavailable")
+			return []
+		listing = ""
 	cutoff = today - dt.timedelta(days=retention_days)
 	purged = []
 	for path in sorted((checkout / "analysis").glob(REPORT_GLOB)):
@@ -1905,7 +2020,7 @@ def purge_candidates(checkout: Path, *, today: dt.date, retention_days: int, pro
 		if rel in in_flight:
 			log(f"ISSUE_PR_AUDIT_PURGE doc={rel} reason=in_flight_project")
 			continue
-		if path.name not in listing:
+		if path.name not in listing and path.name not in filed:
 			log(f"ISSUE_PR_AUDIT_PURGE doc={rel} reason=unprocessed")
 			continue
 		purged.append(rel)
@@ -2078,7 +2193,14 @@ def cmd_finalize(args: argparse.Namespace) -> int:
 
 def cmd_state_update(args: argparse.Namespace) -> int:
 	work = _workdir(args)
-	final = state_update(_read_json(work / "state-next.json"), _read_json(work / "digest.json"), args.today or utc_now().strftime("%Y-%m-%d"))
+	act_path = work / "act-issues.json"
+	act_result = None
+	if act_path.is_file():
+		try:
+			act_result = _read_json(act_path)
+		except (OSError, ValueError):
+			act_result = None
+	final = state_update(_read_json(work / "state-next.json"), _read_json(work / "digest.json"), args.today or utc_now().strftime("%Y-%m-%d"), act_result=act_result if isinstance(act_result, dict) else None)
 	_write_json(Path(args.out), final)
 	return 0
 
@@ -2089,7 +2211,8 @@ def cmd_purge(args: argparse.Namespace) -> int:
 		in_flight = {line.strip() for line in Path(args.in_flight_file).read_text(encoding="utf-8").splitlines() if line.strip()}
 	today = dt.date.fromisoformat(args.today) if args.today else utc_now().date()
 	retention = args.retention_days if args.retention_days and args.retention_days > 0 else 30
-	for doc in purge_candidates(Path(args.checkout), today=today, retention_days=retention, processing_report=Path(args.processing_report), in_flight=in_flight, log=lambda line: print(line, file=sys.stderr)):
+	filed = set(filed_reports_of(load_state(Path(args.state)))) if args.state else set()
+	for doc in purge_candidates(Path(args.checkout), today=today, retention_days=retention, processing_report=Path(args.processing_report), in_flight=in_flight, log=lambda line: print(line, file=sys.stderr), filed_reports=filed):
 		print(doc)
 	return 0
 
@@ -2144,6 +2267,7 @@ def build_parser() -> argparse.ArgumentParser:
 	p.add_argument("--in-flight-file", default="")
 	p.add_argument("--retention-days", type=int, default=30)
 	p.add_argument("--today", default="")
+	p.add_argument("--state", default="")
 	p.set_defaults(func=cmd_purge)
 	p = sub.add_parser("telegram")
 	p.add_argument("--state", default=STATE_PATH)
