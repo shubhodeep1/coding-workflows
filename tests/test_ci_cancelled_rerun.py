@@ -451,6 +451,50 @@ def test_shutdown_classification_reruns_once_with_new_reason():
 	post.assert_called_once_with(HELPER.SOURCE_REPO, 123)
 
 
+# --- Hosted / self-hosted lost-runner wording (issue #10458) ---------------
+
+HOSTED_LOST = ("The hosted runner lost communication with the server. Anything in your workflow that terminates "
+	"the runner process, starves it for CPU/Memory, or blocks its network access can cause this error.")
+SELF_HOSTED_LOST = "The self-hosted runner: do-123 lost communication with the server."
+
+
+def test_hosted_runner_lost_annotation_is_classified_shutdown():
+	jobs = [job("static-checks", 1), job("lint", 3)]
+	verdict, _ = classify(jobs, {
+		1: [annotation(HOSTED_LOST)],
+		3: [annotation("CI jobs that did not succeed: static-checks"),
+			annotation("Process completed with exit code 1.")],
+	})
+	assert verdict == "shutdown"
+	# The named hosted form counts too.
+	verdict, _ = classify([job("static-checks", 1)], {
+		1: [annotation("The hosted runner: GitHub Actions 7 lost communication with the server.")]})
+	assert verdict == "shutdown"
+
+
+def test_self_hosted_runner_lost_annotation_is_classified_shutdown():
+	verdict, _ = classify([job("static-checks", 1)], {
+		1: [annotation(SELF_HOSTED_LOST), annotation("The operation was canceled.")]})
+	assert verdict == "shutdown"
+
+
+def test_hosted_runner_lost_mixed_with_real_failure_is_genuine():
+	verdict, _ = classify([job("static-checks", 1)], {
+		1: [annotation(HOSTED_LOST), annotation("Process completed with exit code 1.")]})
+	assert verdict == "genuine"
+	# The wording must start the message; a step quoting it is no evidence.
+	verdict, _ = classify([job("static-checks", 1)], {1: [annotation("step said: " + HOSTED_LOST)]})
+	assert verdict == "genuine"
+
+
+def test_shutdown_only_annotations_accepts_lost_runner_wording():
+	assert HELPER.shutdown_only_annotations([annotation(HOSTED_LOST)])
+	assert HELPER.shutdown_only_annotations([annotation(SELF_HOSTED_LOST), annotation("The operation was canceled.")])
+	assert not HELPER.shutdown_only_annotations([annotation(HOSTED_LOST), annotation("Process completed with exit code 1.")])
+	assert HELPER.runner_loss_message(SHUTDOWN)
+	assert not HELPER.runner_loss_message("The operation was canceled.")
+
+
 def test_failure_without_signal_is_other_conclusion():
 	verdict, _ = classify([job("static-checks", 1)], {1: [annotation("Process completed with exit code 1.")]})
 	assert verdict == "genuine"

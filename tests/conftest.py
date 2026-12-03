@@ -68,15 +68,14 @@ to the shared ``/tmp/.gh_rate_limit_circuit_breaker``. A test that trips the
 breaker without setting its own path leaves a future entry there, and every
 later ``optional`` read in the same runner is then skipped. That is how
 ``test_acceptance_fetch_reads_the_newest_trusted_plan_comment`` failed in
-shard 8/32 of nightly run 46795432538 (issue #10517). When the caller has not
-set the variable, the session fixture below points it at a private file.
+shard 8/32 of nightly run 46795432538 (issue #10517). The function-scoped
+fixture at the end of this file points the variable at a private per-test
+file (issue #10510), so a breaker line never outlives its test.
 """
 
 from __future__ import annotations
 
 import os
-import shutil
-import tempfile
 
 import pytest
 
@@ -150,24 +149,14 @@ def _isolate_repo_pinning_git_environment():
 GH_RATE_LIMIT_BREAKER_ENV_VAR = "GH_RATE_LIMIT_BREAKER_FILE"
 
 
-@pytest.fixture(autouse=True, scope="session")
-def _isolate_gh_rate_limit_breaker_file():
-	"""Give the test session a private rate-limit breaker file.
+@pytest.fixture(autouse=True)
+def _isolate_gh_rate_limit_breaker_file(monkeypatch, tmp_path_factory):
+	"""Point GH_RATE_LIMIT_BREAKER_FILE at a per-test file (issues #10510, #10517).
 
-	A caller-provided value is kept unchanged (issue #10517).
+	The file lives in its own numbered directory, so the test's tmp_path is
+	untouched, and a breaker line one test writes never reaches a later test.
+	A test that sets the variable itself overrides this value. An inherited
+	caller value is replaced for the test and restored by monkeypatch after it.
 	"""
-	original_breaker_value = os.environ.get(GH_RATE_LIMIT_BREAKER_ENV_VAR)
-	if original_breaker_value:
-		yield
-		return
-	breaker_dir = tempfile.mkdtemp(prefix="pytest-gh-breaker-")
-	os.environ[GH_RATE_LIMIT_BREAKER_ENV_VAR] = os.path.join(breaker_dir, "gh_rate_limit_circuit_breaker")
-	try:
-		yield
-	finally:
-		# Restore the environment exactly as found: an empty value stays empty.
-		if original_breaker_value is None:
-			os.environ.pop(GH_RATE_LIMIT_BREAKER_ENV_VAR, None)
-		else:
-			os.environ[GH_RATE_LIMIT_BREAKER_ENV_VAR] = original_breaker_value
-		shutil.rmtree(breaker_dir, ignore_errors=True)
+	breaker_dir = tmp_path_factory.mktemp("gh_breaker")
+	monkeypatch.setenv(GH_RATE_LIMIT_BREAKER_ENV_VAR, str(breaker_dir / ".gh_rate_limit_breaker"))

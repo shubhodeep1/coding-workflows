@@ -620,6 +620,91 @@ def test_hook_ignores_non_push_commands_and_other_tools(tmp_path):
 	assert _hook({**_push(root), "tool_name": "Edit"}, {"TMPDIR": str(tmp_path)}) == {}
 
 
+def test_hook_finds_a_stamp_written_under_the_sandbox_tmpdir(tmp_path, monkeypatch):
+	# The Bash sandbox runs `stamp` with TMPDIR=/tmp/claude-<uid> (exported as
+	# CLAUDE_CODE_TMPDIR); the hook runs outside it with the user temp dir.
+	root = _stamp_repo(tmp_path)
+	sandbox_tmp = tmp_path / "sandbox-tmp"
+	user_tmp = tmp_path / "user-tmp"
+	sandbox_tmp.mkdir()
+	user_tmp.mkdir()
+	monkeypatch.setenv("TMPDIR", str(sandbox_tmp))
+	assert gate.cmd_stamp(root) == 0
+	head = _git(root, "rev-parse", "HEAD")
+	assert gate._inside(gate.stamp_path(root.resolve(), head), sandbox_tmp)
+	out = _hook(_push(root), {"TMPDIR": str(user_tmp), "CLAUDE_CODE_TMPDIR": str(sandbox_tmp)})
+	assert out == {}
+	# A hook that runs with the sandbox TMPDIR still finds it at stamp_path.
+	assert _hook(_push(root), {"TMPDIR": str(sandbox_tmp), "CLAUDE_CODE_TMPDIR": str(user_tmp)}) == {}
+	# Without the sandbox root in view the stamp is still missing.
+	out = _hook(_push(root), {"TMPDIR": str(user_tmp), "CLAUDE_CODE_TMPDIR": "", "CLAUDE_TMPDIR": ""})
+	assert out["hookSpecificOutput"]["permissionDecision"] == "ask"
+
+
+def test_hook_sandbox_stamp_must_match_the_pushed_commit(tmp_path):
+	root = _repo(tmp_path, {"a.txt": ""})
+	sandbox_tmp = tmp_path / "sandbox-tmp"
+	user_tmp = tmp_path / "user-tmp"
+	_write(root, sandbox_tmp, "pass")
+	_commit(root, {"a.txt": "changed\n"})
+	out = _hook(_push(root), {"TMPDIR": str(user_tmp), "CLAUDE_CODE_TMPDIR": str(sandbox_tmp)})
+	assert out["hookSpecificOutput"]["permissionDecision"] == "ask"
+	# A file under the right name whose head field differs does not count.
+	head = _git(root, "rev-parse", "HEAD")
+	path = sandbox_tmp / gate.STAMP_DIR_NAME / gate.stamp_path(root.resolve(), head).parent.name / f"{head}.json"
+	path.write_text(json.dumps({"head": "0" * 40, "status": "pass"}), encoding="utf-8")
+	out = _hook(_push(root), {"TMPDIR": str(user_tmp), "CLAUDE_CODE_TMPDIR": str(sandbox_tmp)})
+	assert out["hookSpecificOutput"]["permissionDecision"] == "ask"
+
+
+def test_hook_uses_the_newest_stamp_across_tmpdirs(tmp_path):
+	root = _repo(tmp_path, {"a.txt": ""})
+	sandbox_tmp = tmp_path / "sandbox-tmp"
+	user_tmp = tmp_path / "user-tmp"
+	head = _git(root, "rev-parse", "HEAD")
+	digest = gate.stamp_path(root.resolve(), head).parent.name
+	_write(root, user_tmp, "fail", [{"test": "tests/test_old.py"}])
+	_write(root, sandbox_tmp, "pass")
+	old = time.time() - 60
+	os.utime(user_tmp / gate.STAMP_DIR_NAME / digest / f"{head}.json", (old, old))
+	env = {"TMPDIR": str(user_tmp), "CLAUDE_CODE_TMPDIR": str(sandbox_tmp)}
+	assert _hook(_push(root), env) == {}
+	os.utime(sandbox_tmp / gate.STAMP_DIR_NAME / digest / f"{head}.json", (old - 60, old - 60))
+	out = _hook(_push(root), env)
+	assert "tests/test_old.py" in out["hookSpecificOutput"]["additionalContext"]
+
+
+def test_hook_ignores_a_symlinked_stamp_outside_tmpdir(tmp_path):
+	root = _repo(tmp_path, {"a.txt": ""})
+	elsewhere = tmp_path / "elsewhere"
+	sandbox_tmp = tmp_path / "sandbox-tmp"
+	_write(root, elsewhere, "pass")
+	head = _git(root, "rev-parse", "HEAD")
+	digest = gate.stamp_path(root.resolve(), head).parent.name
+	link = sandbox_tmp / gate.STAMP_DIR_NAME / digest / f"{head}.json"
+	link.parent.mkdir(parents=True)
+	link.symlink_to(elsewhere / gate.STAMP_DIR_NAME / digest / f"{head}.json")
+	out = _hook(_push(root), {"TMPDIR": str(tmp_path / "user-tmp"), "CLAUDE_CODE_TMPDIR": str(sandbox_tmp)})
+	assert out["hookSpecificOutput"]["permissionDecision"] == "ask"
+
+
+def test_stamp_candidate_paths_cover_the_sandbox_roots(tmp_path, monkeypatch):
+	root = _repo(tmp_path, {"a.txt": ""})
+	head = _git(root, "rev-parse", "HEAD")
+	monkeypatch.setenv("TMPDIR", str(tmp_path / "user"))
+	monkeypatch.setenv("CLAUDE_CODE_TMPDIR", str(tmp_path / "sandbox"))
+	monkeypatch.setenv("CLAUDE_TMPDIR", str(tmp_path / "sandbox"))
+	paths = gate.stamp_candidate_paths(root.resolve(), head)
+	assert paths[0] == gate.stamp_path(root.resolve(), head)
+	tail = paths[0].relative_to(tmp_path / "user")
+	assert tmp_path / "sandbox" / tail in paths
+	# Production adds the /tmp/claude-<uid> root only where os.getuid exists.
+	if hasattr(os, "getuid"):
+		assert Path(f"/tmp/claude-{os.getuid()}") / tail in paths
+	assert Path("/tmp") / tail in paths
+	assert len({os.path.realpath(p) for p in paths}) == len(paths)
+
+
 def test_hook_off_switch_allows(tmp_path):
 	root = _repo(tmp_path, {"a.txt": ""})
 	assert _hook(_push(root), {"TMPDIR": str(tmp_path), "CLAUDE_PREPUSH_TEST_GATE": "off"}) == {}

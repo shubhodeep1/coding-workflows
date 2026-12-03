@@ -2243,3 +2243,80 @@ def test_annotate_adds_the_ci_final_state(fake_gh) -> None:
 	assert rows[2]["ci_final_state"] == "absent"
 	assert len(calls) == 1
 	assert 'ciFinal: context(name: "ci/final") { state }' in " ".join(calls[0])
+
+
+# --- delta final CI (owner decision Q12 A) ------------------------------------
+
+
+FULL_DISPATCH = ["workflow", "run", "ci.yml", "--repo", REPO, "--ref", "ai/issue-1", "-f", "pr_number=7", "-f", f"head_sha={SHA}"]
+DELTA_DISPATCH = [*FULL_DISPATCH, "-f", "pr_delta=true"]
+
+
+@pytest.mark.parametrize("value", ["true", "TRUE", "1", "yes", "on"])
+def test_delta_on_dispatches_the_delta_suite_first(fake_gh, value: str) -> None:
+	result, calls = _ensure(fake_gh, {RUNS_KEY: {"body": {"workflow_runs": []}}}, env={"FINAL_CI_DELTA_ENABLED": value})
+	assert "rc=0 outcome=dispatched" in result.stdout, result.stdout + result.stderr
+	assert f"REVIEW_FINAL_CI_DELTA pr=7 head={SHA} outcome=dispatched" in result.stdout
+	assert _dispatches(calls) == [DELTA_DISPATCH]
+
+
+@pytest.mark.parametrize("value", ["false", "0", "off", "", "maybe"])
+def test_delta_off_unset_elsewhere_or_invalid_dispatches_the_full_suite(fake_gh, value: str) -> None:
+	result, calls = _ensure(fake_gh, {RUNS_KEY: {"body": {"workflow_runs": []}}}, env={"FINAL_CI_DELTA_ENABLED": value})
+	assert _dispatches(calls) == [FULL_DISPATCH], result.stdout + result.stderr
+	assert "REVIEW_FINAL_CI_DELTA" not in result.stdout
+	assert ("FINAL_CI_DELTA_ENABLED has an unrecognised value" in result.stdout) == (value == "maybe")
+
+
+def test_delta_is_on_by_default_only_in_the_source_repository(fake_gh) -> None:
+	source = "shubhodeep1/coding-workflows"
+	script = LIB_PRELUDE + f'_pr_ensure_final_ci "{source}" 7 "{SHA}" ai/issue-1; echo "outcome=${{PR_FINAL_CI_OUTCOME}}"'
+	result, calls = fake_gh(script, {f"repos/{source}/actions/workflows/ci.yml/runs?head_sha={SHA}": {"body": {"workflow_runs": []}}},
+		{"REVIEW_FINAL_CI_WORKFLOW": "ci.yml", "GITHUB_REPOSITORY": source})
+	assert _dispatches(calls)[0][-2:] == ["-f", "pr_delta=true"], result.stdout + result.stderr
+
+
+def test_a_failed_delta_run_is_answered_with_the_full_suite(fake_gh) -> None:
+	runs = _runs({"status": "completed", "conclusion": "failure", "display_title": "CI [pr:7] [delta]"})
+	result, calls = _ensure(fake_gh, {RUNS_KEY: {"body": runs}}, env={"FINAL_CI_DELTA_ENABLED": "true"})
+	assert "outcome=dispatched reason=delta_failed" in result.stdout, result.stdout + result.stderr
+	assert _dispatches(calls) == [FULL_DISPATCH]
+
+
+@pytest.mark.parametrize("run,reason", [
+	({"status": "completed", "conclusion": "success", "display_title": "CI [pr:7] [delta]"}, "success"),
+	({"status": "in_progress", "conclusion": None, "display_title": "CI [pr:7] [delta]"}, "in_flight"),
+])
+def test_a_green_or_running_delta_run_is_the_heads_final_run(fake_gh, run: dict, reason: str) -> None:
+	result, calls = _ensure(fake_gh, {RUNS_KEY: {"body": _runs(run)}}, env={"FINAL_CI_DELTA_ENABLED": "true"})
+	assert f"outcome=exists reason={reason}" in result.stdout
+	assert _dispatches(calls) == []
+
+
+def test_a_failed_full_run_next_to_a_failed_delta_run_stays_final(fake_gh) -> None:
+	runs = _runs(
+		{"status": "completed", "conclusion": "failure", "display_title": "CI [pr:7] [delta]", "updated_at": "2026-12-02T10:00:00Z"},
+		{"status": "completed", "conclusion": "failure", "display_title": "CI [pr:7]", "updated_at": "2026-12-02T09:00:00Z"},
+	)
+	script = LIB_PRELUDE + f'_pr_ensure_final_ci "{REPO}" 7 "{SHA}" ai/issue-1; echo "failed_at=${{PR_FINAL_CI_FAILED_AT}}"'
+	result, calls = fake_gh(script, {RUNS_KEY: {"body": runs}}, {"REVIEW_FINAL_CI_WORKFLOW": "ci.yml", "FINAL_CI_DELTA_ENABLED": "true"})
+	assert "outcome=exists reason=failure" in result.stdout
+	# The failed full run's time, not the later delta run's.
+	assert "failed_at=2026-12-02T09:00:00Z" in result.stdout
+	assert _dispatches(calls) == []
+
+
+def test_a_refused_delta_dispatch_falls_back_to_the_full_suite(fake_gh, tmp_path: Path) -> None:
+	# A branch whose ci.yml predates the pr_delta input refuses it; the fake gh
+	# refuses every dispatch, so both attempts are logged and the second has no pr_delta.
+	result, calls = _ensure(fake_gh, {RUNS_KEY: {"body": {"workflow_runs": []}}},
+		env={"FINAL_CI_DELTA_ENABLED": "true", "FAKE_GH_DISPATCH_RC": "1"})
+	assert f"REVIEW_FINAL_CI_DELTA pr=7 head={SHA} outcome=dispatch_refused" in result.stdout + result.stderr
+	assert _dispatches(calls) == [DELTA_DISPATCH, FULL_DISPATCH]
+
+
+def test_sweep_does_not_treat_a_failed_delta_run_as_the_failed_final_run() -> None:
+	sweep = (SCRIPTS / "review_final_ci_sweep.sh").read_text(encoding="utf-8")
+	assert '(endswith(" [sync-quick]") or endswith(" [delta]"))' in sweep
+	lib = (SCRIPTS / "pr_checks_lib.sh").read_text(encoding="utf-8")
+	assert lib.count('(endswith(" [sync-quick]") or endswith(" [delta]"))') == 2
