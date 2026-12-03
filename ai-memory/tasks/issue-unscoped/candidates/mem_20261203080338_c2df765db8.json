@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: In both .claude/hooks/prepush_affected_tests.py and workflow-templates/.claude/hooks/prepush_affected_tests.py, edited together so they stay byte-identical: in _load_stamp, change 'if index and hasattr(os, \"getuid\") and info.st_uid != os.getuid():' to 'if hasattr(os, \"getuid\") and info.st_uid != os.getuid():'\n  expected_change_site: .claude/hooks/prepush_affected_tests.py, _load_stamp (~lines 1270/1277)\n  confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, z-ai_glm-5_3-flash]\n  EVIDENCE: The PR diff touches only workflow-templates/.claude/hooks/prepush_affected_tests.py, with no hunk for .claude/hooks/prepush_affected_tests.py. The live copy still reads `if index and hasattr(os, \"getuid\") and info.st_uid != os.getuid():` at :1277. Severity disagreement: gemini rated it BLOCKER, while sonnet and glm rated it NIT because pipeline editors cannot write .claude/** and the post-merge sync copies the template over the live file. Highest severity is BLOCKER.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\nTASK_GAP\nRequirement: Edit both `.claude/hooks/prepush_affected_tests.py` and `workflow-templates/.claude/hooks/prepush_affected_tests.py` together so they stay byte-identical. The `if index and hasattr(os, \"getuid\") ...` guard becomes `if hasattr(os, \"getuid\") ...` in both.\nExpected change site: `.claude/hooks/prepush_affected_tests.py`, `_load_stamp`\nEvidence of absence: The PR diff touches only the `workflow-templates/` copy. A glob of `.claude/hooks/*.py` finds only `gh_api_write_guard.py`. The ledger cites agents.md and tests/test_claude_template_live_parity.py as saying pipeline editors cannot write `.claude/**` and that the post-merge sync PR copies the template over the live file. The reviewer did not open either file. The template is correct, so this is a delivery limit of the pipeline, not a defect in the diff.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 3\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\nTASK_GAP\nRequirement: \"In both .claude/hooks/prepush_affected_tests.py and workflow-templates/.claude/hooks/prepush_affected_tests.py, edited together so they stay byte-identical: in _load_stamp, change 'if index and hasattr(os, \"getuid\") and info.st_uid != os.getuid():' to 'if hasattr(os, \"getuid\") and info.st_uid != os.getuid():'\"\nExpected change site: .claude/hooks/prepush_affected_tests.py\nEvidence of absence: The PR diff only contains modifications to `workflow-templates/.claude/hooks/prepush_affected_tests.py`. There is no diff hunk for `.claude/hooks/prepush_affected_tests.py`, leaving the two files out of sync.\nSEVERITY: BLOCKER\nISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\nTASK_GAP\nRequirement: \"In both .claude/hooks/prepush_affected_tests.py and workflow-templates/.claude/hooks/prepush_affected_tests.py, edited together so they stay byte-identical: in _load_stamp, change 'if index and hasattr(os, \"getuid\") and info.st_uid != os.getuid():' to 'if hasattr(os, \"getuid\") and info.st_uid != os.getuid():'\"\nExpected change site: .claude/hooks/prepush_affected_tests.py, _load_stamp (~lines 1270/1277)\nEvidence of absence: The live copy .claude/hooks/prepush_affected_tests.py:1270 still reads `for index, path in enumerate(stamp_candidate_paths(toplevel, head)):` and :1277 still reads `if index and hasattr(os, \"getuid\") and info.st_uid != os.getuid():`, while the template copy (workflow-templates/.claude/hooks/prepush_affected_tests.py:1272, :1279) carries the new unconditional owner check. The PR diff has no hunk for the live copy. Mitigated: tests/test_claude_template_live_parity.py:1-7 documents that pipeline editors cannot edit .claude/**, the parity test tolerates PR-caused drift, and the post-merge sync-claude-live-copies automation restores byte-identity.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 3\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "6551167957f15d3c0d203713a2a0665d3e514a8ee2ad71b302aeea03bd7a1177",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10575,
+    "run_id": "47055219777",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47055219777",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261203080338_c2df765db8",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10575,
+    "run_id": "47055219777"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-03T08:03:38Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
