@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Issue #10580 requirement 4: \"Measure before and after with the existing logs, with no new API reads: poll job wait, created to started; QUEUE-style suite-job wait; time from ci/final success to merge for ai:final-ci-merge-pending PRs. Put the numbers in the PR body.\" Acceptance: \"The PR body gives the before/after numbers from requirement 4.\"\n  expected_change_site: The PR description, in a measurements section next to \"Auto-decisions\" and \"Acceptance\"\n  confidence=3\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite]\n  EVIDENCE: The PR description has \"Auto-decisions\", \"Pre-push test gate\" and \"Acceptance\" sections but no poll-wait, suite-queue-wait, or ci/final-to-merge numbers, AD-1 explains that after-numbers cannot be collected during implement, but the before-numbers already in the issue's evidence table (7 poll runs with waits of 1, 16, 2, 6, 10, 7 and 46+ minutes; 103 suite jobs queued at 03:21, oldest waiting 70 minutes) are not carried over, issue-summary comment 7369159350 says the PR body gives before-change poll-wait numbers but they do not appear, the ci.yml comment (lines 4384-4388) and the changelog fragment cite only poll run 47020959685; severity NIT (documentation-only); note: z-ai_glm-5_3-flash explicitly disputed this gap as not confirmed (PR description in context truncated; issue-summary comment states body gives before-numbers)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- TASK_GAP\n  Requirement: Issue #10580 requirement 4 says: \"Measure before and after with the existing logs, with no new API reads: poll job wait, created to started; QUEUE-style suite-job wait; time from ci/final success to merge for ai:final-ci-merge-pending PRs. Put the numbers in the PR body.\" The Acceptance section adds: \"The PR body gives the before/after numbers from requirement 4.\"\n  Expected change site: The PR description, in a measurements section next to \"Auto-decisions\" and \"Acceptance\".\n  Evidence of absence: The PR description has \"Auto-decisions\", \"Pre-push test gate\" and \"Acceptance\" sections, but no numbers for poll wait, suite queue wait, or time from ci/final to merge. The truncation marker falls inside the test-gate list and \"Acceptance\" is visible after it, so the body is otherwise complete. AD-1 explains why after-numbers cannot be collected during implement; the before-numbers are already in the issue's evidence table (7 poll runs with waits of 1, 16, 2, 6, 10, 7 and 46+ minutes; 103 suite jobs queued at 03:21, oldest waiting 70 minutes) but are not carried over. Issue-summary comment 7369159350 says the PR body gives before-change poll-wait numbers, but they do not appear. The ci.yml comment (lines 4384-4388) and the changelog fragment cite only poll run 47020959685. Documentation-only; no runtime impact.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 3\n- All other categories: NONE (checked .github/workflows/ci.yml line 4395 max-parallel expression, fail-fast at line 4379, 32-leg matrix at line 4403, strategy.job-total split; scripts/ci_budget_watch.py lines 150-165 job-start measurement; fromJSON failure documented in README.md; name uniqueness; tests/test_ci_main_delta.py line 796 and tests/test_release_validate_scripts_legs.py line 181 unaffected)\n- HARDENING_SUGGESTIONS: NONE; HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- TASK_GAP\n  Requirement: \"Measure before and after with the existing logs ... poll job wait, created to started; QUEUE-style suite-job wait; time from ci/final success to merge for ai:final-ci-merge-pending PRs. Put the numbers in the PR body.\"\n  Expected change site: PR description (a measurements section next to \"Auto-decisions\" / \"Acceptance\").\n  Evidence of absence: The PR description lacks a measurement section containing the required poll-wait, suite-queue-wait, or ci/final-to-merge numbers. AD-1 explains after-numbers cannot be obtained during implement, but the before-numbers from the issue's evidence table should still have been included.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 2\n- All other categories: NONE\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- Verified: max-parallel at `.github/workflows/ci.yml:4395` inside `strategy:` with `fail-fast: false` (line 4379), 32 legs (line 4403); shard step reads `strategy.job-index` / `strategy.job-total` (ci.yml:4633-4634); test helpers `_ci_jobs` line 104, `_steps` line 249, `SYSTEM_PYTHON_JOB_ID` line 246; step name \"System-Python test shard\" (ci.yml:4631); agents fragment targets `## Workflow architecture` (agents.md:39); variable name unique; workflow-size guard not plausibly crossed (~1.5 KB addition).\n- TASK COMPLETENESS: NONE. Verified requirements 1 (ci.yml:4395), 2 (ci.yml:4380-4394), 3 (ci.yml:4377/4403), 5 (tests/test_ci_job_split_contract.py:279-298, docstring lines 18-19), docs in README.md:240, agents.d/10580-ci-shard-max-parallel.md, changelog.d/10580-ci-shard-max-parallel.md. Explicitly disputes the PR-body before/after numbers TASK_GAP as not confirmed: PR description in context is truncated, AD-1 resolved the measurement handling, and issue-summary comment (entry[0]) states the body gives before-numbers and defers after-numbers to post-merge.\n- HARDENING_SUGGESTIONS: NONE; HARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "1b8ca566c605a052777db917a9ad76203b2feda469633316f3632abf8d6ec03c",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10583,
+    "run_id": "47045069297",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47045069297",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261203064613_d971102111",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10583,
+    "run_id": "47045069297"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-03T06:46:13Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
