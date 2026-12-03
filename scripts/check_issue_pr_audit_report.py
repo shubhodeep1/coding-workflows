@@ -13,9 +13,13 @@ text and never echoes it. It prints exactly one line to stdout:
 * line 1 is the trusted marker
   ``<!-- issue-pr-audit: window_start=<ISO> window_end=<ISO> run=<n> repos=<n> -->``;
 * the nine ``## `` headings appear, in order (REPORT_HEADINGS);
+* the optional ``## Actions`` heading (OPTIONAL_HEADINGS, #10515), when
+  present, appears once, after ``## Clean Items`` and before
+  ``## Metrics Appendix`` (otherwise ``order_ok=false``); a report without it
+  stays valid, and ``actions_missing`` only adds a retry note;
 * every deep-reviewed flagged item and every new blocked item of
   ``--digest`` (its URL, or its ``private:<hash>#<n>`` label) is mentioned
-  outside the Metrics Appendix (entries marked ``omitted`` at the model input
+  before the Actions section and the Metrics Appendix (entries marked ``omitted`` at the model input
   size cap are not required); a URL must not be followed by another digit;
 * every ``AUD-###`` named on an item line (``- `` lines of the Unnecessary,
   Incorrectly Resolved and Blocked sections) has a ``### AUD-###:`` heading
@@ -48,6 +52,9 @@ REPORT_HEADINGS = (
 	"Clean Items",
 	"Metrics Appendix",
 )
+# Optional headings (#10515): accepted, never required.
+OPTIONAL_HEADINGS = ("Actions",)
+ACTIONS_CUT_RE = re.compile(r"\n## +Actions[ \t]*(?=\n|$)")
 ITEM_SECTIONS = ("Unnecessary Items", "Incorrectly Resolved Items", "Blocked Items")
 MARKER_RE = re.compile(
 	r"^<!-- issue-pr-audit: window_start=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z "
@@ -87,8 +94,19 @@ def check(text: str, digest: dict, min_bytes: int = DEFAULT_MIN_BYTES) -> dict:
 	missing = [heading for heading in REPORT_HEADINGS if heading not in found]
 	positions = [found.index(heading) for heading in REPORT_HEADINGS if heading in found]
 	order_ok = not missing and positions == sorted(positions) and len(found) == len(REPORT_HEADINGS)
+	heading_lines = [(index, match.group(1)) for index, match in ((index, HEADING_RE.match(line)) for index, line in enumerate(lines)) if match]
+	action_lines = [index for index, name in heading_lines if name in OPTIONAL_HEADINGS]
+	if action_lines:
+		clean_line = next((index for index, name in heading_lines if name == "Clean Items"), None)
+		metrics_line = next((index for index, name in heading_lines if name == "Metrics Appendix"), None)
+		if len(action_lines) > 1 or clean_line is None or metrics_line is None or not clean_line < action_lines[0] < metrics_line:
+			order_ok = False
+	actions_missing = not action_lines and any(
+		isinstance(entry, dict) and entry.get("actionable") and not entry.get("omitted") for entry in digest.get("blocked") or []
+	)
 	sections = split_sections(text)
-	body = text.split("\n## Metrics Appendix", 1)[0]
+	# The script-written Actions lines do not count as mentions (#10515).
+	body = ACTIONS_CUT_RE.split(text.split("\n## Metrics Appendix", 1)[0], 1)[0]
 	missing_refs = [ref for ref in required_refs(digest) if not re.search(re.escape(ref) + r"(?![0-9])", body)]
 	plans = set(PLAN_RE.findall(sections.get("Fix Plans", "")))
 	referenced: set[str] = set()
@@ -109,6 +127,7 @@ def check(text: str, digest: dict, min_bytes: int = DEFAULT_MIN_BYTES) -> dict:
 		"dangling_aud": dangling,
 		"bytes": size,
 		"too_small": too_small,
+		"actions_missing": actions_missing,
 	}
 
 
@@ -125,13 +144,15 @@ def retry_notes(result: dict) -> str:
 	"""Feedback for the retry prompt: fixed headings, digest refs and AUD ids only."""
 	notes = ["The previous report failed the structure check:"]
 	if result["missing_headings"] or not result["order_ok"]:
-		notes.append("- Use exactly these `## ` headings, in this order: " + ", ".join(REPORT_HEADINGS[:-1]) + ".")
+		notes.append("- Use exactly these `## ` headings, in this order: " + ", ".join(REPORT_HEADINGS[:-1]) + ", then the optional `## Actions`.")
 	for ref in result["missing_refs"][:100]:
 		notes.append(f"- Not mentioned in any section: {ref}")
 	for aud in result["dangling_aud"][:50]:
 		notes.append(f"- {aud} is referenced on an item line but has no `### {aud}:` heading under Fix Plans.")
 	if result["too_small"]:
 		notes.append("- The report is too short; give every item its evidence.")
+	if result.get("actions_missing"):
+		notes.append("- Add the `## Actions` section after `## Clean Items`: one fenced json array, one object per item marked `act: actionable`.")
 	return "\n".join(notes) + "\n"
 
 

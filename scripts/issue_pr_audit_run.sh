@@ -40,6 +40,8 @@
 # Log lines (stable prefixes): ISSUE_PR_AUDIT_START, ISSUE_PR_AUDIT_SKIPPED
 # reason=, ISSUE_PR_AUDIT_REPORT outcome=valid|retried|invalid,
 # ISSUE_PR_AUDIT_TG outcome=sent|skipped reason=, ISSUE_PR_AUDIT_END outcome=,
+# ISSUE_PR_AUDIT_ACTIONS outcome=valid|partial|missing count= dropped= (finalize,
+# #10515; actions.json stays in the workdir and is never uploaded or committed),
 # plus the ISSUE_PR_AUDIT_* lines of the Python helpers.
 set -euo pipefail
 
@@ -181,7 +183,7 @@ ipa_analyze()
 	local prompt="${IPA_WORKDIR}/prompt.md" model_out="${IPA_WORKDIR}/model-output.md" report="${IPA_WORKDIR}/report.md"
 	local notes="${IPA_WORKDIR}/check-notes.md" attempt=0 rc=0 check_rc=1 started remaining outcome="invalid"
 	local prompt_template="${REPO_ROOT}/prompts/mode-issue-pr-audit.txt"
-	rm -f "${notes}" "${report}" "${IPA_WORKDIR}/report.valid"
+	rm -f "${notes}" "${report}" "${IPA_WORKDIR}/report.valid" "${IPA_WORKDIR}/actions.json"
 	while [ "${attempt}" -lt 2 ]; do
 		attempt=$((attempt + 1))
 		remaining=$(( deadline - $(date +%s) ))
@@ -215,7 +217,7 @@ ipa_analyze()
 		fi
 		# Neither engine path hands token usage back to this script, so the
 		# appendix states the gap instead of leaving the lines out.
-		"${IPA_PY[@]}" finalize --model-output "${model_out}" --out "${report}" \
+		"${IPA_PY[@]}" finalize --model-output "${model_out}" --out "${report}" --actions-out "${IPA_WORKDIR}/actions.json" \
 			--metric "model_attempt=${attempt}" --metric "model_seconds=$(( $(date +%s) - started ))" --metric "engine_rc=${rc}" \
 			--metric "model_tokens=unavailable" --metric "model_cost=unavailable"
 		check_rc=0
@@ -231,6 +233,8 @@ ipa_analyze()
 		: > "${IPA_WORKDIR}/report.valid"
 		ipa_output report_valid true
 	else
+		# A rejected report's actions must not outlive it (#10515).
+		rm -f "${IPA_WORKDIR}/actions.json"
 		ipa_output report_valid false
 	fi
 	if [ -s "${report}" ]; then
