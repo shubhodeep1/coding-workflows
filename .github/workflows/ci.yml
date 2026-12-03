@@ -4377,6 +4377,22 @@ jobs:
     timeout-minutes: 30
     strategy:
       fail-fast: false
+      # #10580 (§26 "Bound fan-out"; CLAUDE.md §33): GitHub has no job
+      # priority, and about 40 jobs run at once on the account. One full run
+      # (these 32 legs plus about 20 other jobs) can take the whole pool and
+      # leave no runner for the orchestrate poll (merge-lease tick,
+      # FINAL_CI_MERGE_RESUME) or the review and merge jobs. Evidence: poll
+      # run 47020959685 was created at 02:35:41 on 2026-12-03 and had not
+      # started at 03:22 (46+ minutes); at 03:21, 103 suite jobs were queued,
+      # the oldest for 70 minutes, and PR #10569 stayed unmerged after its
+      # ci/final went green at 02:12. At 16 legs and a median shard of about
+      # 10 minutes (slowest 17.0, #10459) the job runs in about 2 waves,
+      # roughly 20-27 minutes; timeout-minutes is per leg, so it is
+      # unaffected. strategy.job-index / job-total still cover all 32 legs,
+      # so the NR % total == index sharding is unchanged. The variable must
+      # be a whole number from 1 to 32; `32` restores the uncapped behaviour.
+      # tests/test_ci_job_split_contract.py pins the expression.
+      max-parallel: ${{ fromJSON(vars.CI_SYSTEM_PYTHON_MAX_PARALLEL || '16') }}
       matrix:
         # 12 shards ran ~970 functions each and hit the 20-minute timeout on
         # 3.14 (run 43053071771), so the count went to 24. At 24 shards,

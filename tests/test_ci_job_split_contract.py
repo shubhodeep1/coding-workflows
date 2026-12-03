@@ -14,7 +14,9 @@ keeps that split honest:
      skipped, and GitHub counts a skipped required check as passing;
   3. no test step runs in more than one job, and every job has a budget
      that keeps CI well under 20 minutes, except the pinned exceptions in
-     `JOB_TIMEOUT_EXCEPTIONS_MINUTES` (#9916, #10400, #10459).
+     `JOB_TIMEOUT_EXCEPTIONS_MINUTES` (#9916, #10400, #10459);
+  4. `tests-system-python` caps how many of its legs run at once through
+     `CI_SYSTEM_PYTHON_MAX_PARALLEL` (default 16, #10580).
 
 The aggregate step's shell is run for real against simulated `needs`
 results, so the tests cover what it does, not only what it says.
@@ -273,6 +275,26 @@ class SystemPythonJobTest(unittest.TestCase):
 		self.assertIn("pytest --collect-only -q -p no:cacheprovider tests", shard_step["run"])
 		self.assertIn("'NR % total == n'", shard_step["run"])
 		self.assertIn('-v n="${shard_index}" -v total="${shard_total}"', shard_step["run"])
+
+	def test_system_python_max_parallel_reads_repo_variable(self) -> None:
+		"""#10580: cap how many legs run at once so one run leaves runner slots.
+
+		The cap reads `CI_SYSTEM_PYTHON_MAX_PARALLEL` with a default of 16, so
+		the orchestrate poll and the merge jobs still find a runner while a
+		full CI run is going. Sharding is unchanged: the shard step still reads
+		`strategy.job-total`, which counts every leg, not only the running ones.
+		"""
+		job = _ci_jobs()[self.SYSTEM_PYTHON_JOB_ID]
+		strategy = job["strategy"]
+		self.assertEqual(
+			strategy.get("max-parallel"),
+			"${{ fromJSON(vars.CI_SYSTEM_PYTHON_MAX_PARALLEL || '16') }}",
+		)
+		self.assertIs(strategy["fail-fast"], False)
+		default_cap = 16
+		self.assertLess(default_cap, len(strategy["matrix"]["system-python-shard"]))
+		shard_step = self._steps()["System-Python test shard"]
+		self.assertEqual(shard_step["env"]["CI_SYSTEM_PYTHON_SHARD_TOTAL"], "${{ strategy.job-total }}")
 
 	def test_system_python_shard_count_covers_budget(self) -> None:
 		# 24 shards let shard 11 take 15m16s of 20 minutes (run 43412753795, #9469).
