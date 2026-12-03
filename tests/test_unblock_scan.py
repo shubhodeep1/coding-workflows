@@ -1077,3 +1077,55 @@ def test_security_audit_tracker_skip_honours_kill_switch(monkeypatch: pytest.Mon
 	monkeypatch.setenv("SECURITY_AUDIT_TRACKER_PIPELINE_EXCLUDE_ENABLED", "")
 	on = _select([_item(3576, ["ai:blocked", "ai:security-audit"])], {"3576": _details("ai:blocked", 10)})
 	assert on["skipped"]["security_audit_tracker"] == 1
+
+
+# --- Issue #10613: daily issue/PR audit holds ---------------------------------
+
+
+def _audit_hold(item: int, hours_ago: float, state: str = "", login: str = BOT, cycle: int = 1) -> dict:
+	suffix = f" state={state}" if state else ""
+	return {"login": login, "created_at": _iso(hours_ago),
+		"body": f"Audit text\n<!-- ai:audit-hold:v1 item={item} fix=owner/host#55 cycle={cycle}{suffix} -->"}
+
+
+def test_open_audit_hold_is_skipped_as_audit_hold() -> None:
+	search = [_item(1, ["ai:blocked"])]
+	result = _select(search, {"1": _details("ai:blocked", 10, [_audit_hold(1, 9)])})
+	assert result["dispatch"] == [] and result["skipped"] == {"audit_hold": 1}
+	# An ended hold, a hold for another item and a forged one do not hold the item.
+	for comment in (_audit_hold(1, 9, "expired"), _audit_hold(2, 9), _audit_hold(1, 9, login="mallory")):
+		assert _select(search, {"1": _details("ai:blocked", 10, [comment])})["dispatch"] == [{"item": 1, "kind": "issue"}], comment
+	# The newest trusted marker decides: a later done marker ends the hold.
+	done = _select(search, {"1": _details("ai:blocked", 10, [_audit_hold(1, 9), _audit_hold(1, 8, "done")])})
+	assert done["dispatch"] == [{"item": 1, "kind": "issue"}]
+
+
+def test_parked_item_reopened_by_the_audit_is_selected() -> None:
+	search = [_item(1, ["ai:blocked", "ai:needs-human"])]
+	reopened = _select(search, {"1": _details("ai:needs-human", 10, [_verdict_comment("close", 8), _audit_hold(1, 7, "done")])})
+	assert reopened["dispatch"] == [{"item": 1, "kind": "issue"}]
+	# Without a marker, with only an expired one, or with a forged one it stays parked.
+	for extra in ([], [_audit_hold(1, 7, "expired")], [_audit_hold(1, 7, "done", login="mallory")]):
+		result = _select(search, {"1": _details("ai:needs-human", 10, [_verdict_comment("close", 8)] + extra)})
+		assert result["skipped"] == {"parked": 1}, extra
+	# A close verdict newer than the done marker parks it again.
+	again = _select(search, {"1": _details("ai:needs-human", 10, [_audit_hold(1, 9, "done"), _verdict_comment("close", 8)])})
+	assert again["skipped"] == {"parked": 1}
+
+
+def test_audit_reopen_counts_only_the_first_reopens() -> None:
+	search = [_item(1, ["ai:blocked", "ai:needs-human"])]
+	comments = [
+		_audit_hold(1, 30, "done", cycle=1), _verdict_comment("close", 29),
+		_audit_hold(1, 20, "done", cycle=2), _verdict_comment("close", 19),
+		_audit_hold(1, 10, "done", cycle=3),
+	]
+	assert scan.unblock_ledger.MAX_AUDIT_REOPENS == 2
+	assert _select(search, {"1": _details("ai:needs-human", 40, comments)})["skipped"] == {"parked": 1}
+
+
+def test_reopened_item_skips_the_terminal_unchanged_check() -> None:
+	search, details = _dropped_park_case()
+	assert _select(search, details)["skipped"] == {"terminal_unchanged": 1}
+	details["639"]["comments"].append(_audit_hold(639, 5, "done"))
+	assert _select(search, details)["dispatch"] == [{"item": 639, "kind": "issue"}]

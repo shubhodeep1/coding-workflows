@@ -8074,3 +8074,113 @@ def test_ledger_host_terminal_forces_a_valid_close() -> None:
 	with pytest.raises(ledger.UsageError):
 		ledger.decide(7, "blocked", FP, [], None, NOW, host_terminal="item_cap")
 	assert "fixup_escalated" in ledger.TERMINAL_REASONS and ledger.HOST_TERMINAL_REASONS == ("fixup_escalated",)
+
+
+# --- Issue #10613: audit reset of the per-item rounds -------------------------
+
+
+def _audit_done(item: int = 7, created_at: str = "2026-10-04T09:00:00Z", login: str = BOT, cycle: int = 1, state: str = "done") -> dict:
+	return _comment(f"Fix merged.\n<!-- ai:audit-hold:v1 item={item} fix=owner/host#55 cycle={cycle} state={state} -->", login, created_at)
+
+
+def _rounds_before_reset() -> list[dict]:
+	return [
+		_comment(_marker(verdict="descope", fp="ffffffffffff", round_number=1), created_at="2026-10-04T06:00:00Z"),
+		_comment(_marker(verdict="reissue", fp="eeeeeeeeeeee", round_number=2), created_at="2026-10-04T07:00:00Z"),
+		_comment(_marker(verdict="retry_budget", round_number=3), created_at="2026-10-04T08:00:00Z"),
+	]
+
+
+def test_audit_hold_regex_matches_the_marker_shapes() -> None:
+	for line in (
+		"<!-- ai:audit-hold:v1 item=7 fix=owner/host#55 cycle=1 -->",
+		"<!-- ai:audit-hold:v1 item=7 fix=owner/host#55 cycle=2 state=done -->",
+		"<!-- ai:audit-hold:v1 item=7 fix=operator-step cycle=1 state=done -->",
+		"<!-- ai:audit-hold:v1 item=7 fix=o.r-g/re_po#1 cycle=1 state=expired -->",
+	):
+		assert ledger.AUDIT_HOLD_RE.match(line), line
+	for line in (
+		"<!-- ai:audit-hold:v1 item=7 fix=owner/host#0 cycle=1 -->",
+		"<!-- ai:audit-hold:v1 item=7 fix=owner/host#5 cycle=1 state=open -->",
+		"<!-- ai:audit-hold:v1 item=7 fix=anything cycle=1 -->",
+	):
+		assert not ledger.AUDIT_HOLD_RE.match(line), line
+
+
+def test_counters_restart_after_a_trusted_audit_done_marker() -> None:
+	comments = _rounds_before_reset()
+	entries = ledger.parse_markers(comments, BOT)
+	assert ledger.decide(7, "blocked", FP, entries, None, NOW)["terminal_reason"] == "item_cap"
+	reset = ledger.audit_reset_time(comments + [_audit_done()], BOT, 7)
+	assert reset == dt.datetime(2026, 10, 4, 9, 0, tzinfo=dt.timezone.utc)
+	decision = ledger.decide(7, "blocked", FP, entries, None, NOW, audit_reset_at=reset)
+	assert not decision["terminal"] and decision["item_rounds"] == 0
+	assert decision["used"] == [] and "retry_budget" in decision["allowed"]
+	# Round numbers keep counting up, so a new marker never repeats an old one.
+	assert decision["next_round"] == 4
+	assert decision["audit_reset_at"] == reset.isoformat()
+	# A round after the reset counts again; an entry without a time keeps counting.
+	later = entries + ledger.parse_markers([_comment(_marker(verdict="descope", round_number=4), created_at="2026-10-04T10:00:00Z")], BOT)
+	assert ledger.decide(7, "blocked", FP, later, None, NOW, audit_reset_at=reset)["item_rounds"] == 1
+	untimed = [dict(entry, created_at="") for entry in entries]
+	assert ledger.decide(7, "blocked", FP, untimed, None, NOW, audit_reset_at=reset)["terminal_reason"] == "item_cap"
+
+
+def test_audit_reset_leaves_the_project_cap_alone() -> None:
+	project = ledger.parse_markers(
+		[_comment(_marker(item=100 + n, fp=f"{n:012x}"), created_at="2026-10-04T06:00:00Z") for n in range(ledger.MAX_ROUNDS_PER_PROJECT - 1)]
+		+ [_comment(_marker(item=7, round_number=1), created_at="2026-10-04T06:00:00Z")],
+		BOT,
+	)
+	reset = dt.datetime(2026, 10, 4, 9, 0, tzinfo=dt.timezone.utc)
+	decision = ledger.decide(7, "blocked", FP, [], project, NOW, audit_reset_at=reset)
+	assert decision["project_rounds"] == ledger.MAX_ROUNDS_PER_PROJECT and decision["terminal_reason"] == "project_cap"
+
+
+def test_audit_reset_drops_old_holds_and_refused_answers() -> None:
+	reset = dt.datetime(2026, 10, 4, 9, 0, tzinfo=dt.timezone.utc)
+	holds = [{"kind": "item_closed", "ref": str(n), "state": "expired", "created_at": "2026-10-04T08:00:00Z"} for n in range(20, 23)]
+	assert "wait" not in _decide(holds=holds)["allowed"]
+	decision = _decide(holds=holds, audit_reset_at=reset)
+	assert "wait" in decision["allowed"] and decision["holds_used"] == 0
+	refused = f"<!-- ai:unblock-wait:v1 item=7 reason=invalid_verdict stop=blocked fingerprint={FP} -->"
+	comments = [_comment(refused, created_at="2026-10-04T07:00:00Z"), _comment(refused, created_at="2026-10-04T08:00:00Z")]
+	assert ledger.invalid_verdict_streak(comments, BOT, 7, "blocked", FP) == 2
+	assert ledger.invalid_verdict_streak(comments, BOT, 7, "blocked", FP, since=reset) == 0
+
+
+def test_a_third_audit_done_marker_changes_nothing() -> None:
+	markers = [
+		_audit_done(created_at="2026-10-04T05:00:00Z", cycle=1),
+		_audit_done(created_at="2026-10-04T06:00:00Z", cycle=2),
+		_audit_done(created_at="2026-10-04T09:00:00Z", cycle=3),
+	]
+	assert ledger.MAX_AUDIT_REOPENS == 2
+	assert ledger.audit_reset_time(markers, BOT, 7) == dt.datetime(2026, 10, 4, 6, 0, tzinfo=dt.timezone.utc)
+
+
+def test_untrusted_expired_or_other_item_markers_never_reset() -> None:
+	for comment in (
+		_audit_done(login="mallory"),
+		_audit_done(login="github-actions[bot]"),
+		_audit_done(state="expired"),
+		_audit_done(item=8),
+		_comment("<!-- ai:audit-hold:v1 item=7 fix=owner/host#55 cycle=1 state=done -->\nquoted"),
+	):
+		assert ledger.audit_reset_time([comment], BOT, 7) is None, comment
+	assert ledger.decide(7, "blocked", FP, [], None, NOW)["audit_reset_at"] == ""
+
+
+def test_decide_cli_applies_the_audit_reset(tmp_path: Path) -> None:
+	comments = tmp_path / "comments.json"
+	comments.write_text(json.dumps(_rounds_before_reset() + [_audit_done()]), encoding="utf-8")
+	env = {key: value for key, value in os.environ.items() if key != ledger.UNBLOCK_MAX_ROUNDS_ENV}
+	result = subprocess.run(
+		[sys.executable, str(SCRIPT), "decide", "--item", "7", "--stop", "blocked", "--fingerprint", FP,
+			"--comments-file", str(comments), "--trusted-login", BOT, "--now", NOW.isoformat()],
+		capture_output=True, text=True, env=dict(env, PYTHONDONTWRITEBYTECODE="1"), check=False,
+	)
+	assert result.returncode == 0, result.stderr
+	decision = json.loads(result.stdout)
+	assert decision["audit_reset_at"] == "2026-10-04T09:00:00+00:00"
+	assert decision["terminal"] is False and decision["item_rounds"] == 0 and decision["next_round"] == 4
