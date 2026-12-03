@@ -303,8 +303,9 @@ def _expected_choice(probes: list[dict]) -> list[str]:
 
 
 def test_parallel_probes_keep_broker_order_when_finishing_in_reverse(env: dict) -> None:
-	# 0.4 s gaps between the first wave's sleeps keep the reverse finish order
-	# stable against interpreter start-up jitter on a loaded runner.
+	# The first wave sleeps 1.6/1.2/0.8/0.4 s. Only A1 (1.6 s) and A4 (0.4 s),
+	# 1.2 s apart, are compared, so start-up jitter on a loaded runner cannot
+	# flip the check.
 	extra = _six_accounts(env, [1.6, 1.2, 0.8, 0.4, 0.2, 0.1])
 	result, outputs = _run(env, **extra)
 	assert result.returncode == 0, result.stderr
@@ -314,9 +315,9 @@ def test_parallel_probes_keep_broker_order_when_finishing_in_reverse(env: dict) 
 	assert all(p["error"] is None for p in probes)
 	assert _probe_line_accounts(result.stdout) == SIX
 	runs = _probe_log(env)
-	# The first wave finishes in reverse broker order, yet the output keeps broker order.
-	first_wave = sorted((run for run in runs if run["name"] in SIX[:4]), key=lambda run: run["end"])
-	assert [run["name"] for run in first_wave] == list(reversed(SIX[:4]))
+	# A4 finishes before A1, yet the output keeps broker order.
+	ends = {run["name"]: run["end"] for run in runs}
+	assert ends["A4"] < ends["A1"]
 	order = _expected_choice(probes)
 	assert (env["pool"] / "order").read_text(encoding="utf-8") == "".join(f"{name}\n" for name in order)
 	assert (env["pool"] / "token").read_text(encoding="utf-8") == f"tok-{order[0].lower()}"

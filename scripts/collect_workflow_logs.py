@@ -3070,6 +3070,15 @@ def main(argv: list[str] | None = None) -> int:
                 # still clears it for untrusted rows.
                 row["failure_point"] = dict(reused_row["failure_point"])
                 row["symptom_step"] = _symptom_step_from_failure_point(row["failure_point"])
+                # The failed refetch built the row from no jobs; keep the
+                # cached job-derived fields (kept for untrusted rows too).
+                cached_job_conclusions = reused_row.get("observed_job_conclusions")
+                if isinstance(cached_job_conclusions, list):
+                    row["observed_job_conclusions"] = [v for v in cached_job_conclusions if isinstance(v, str)]
+                for runner_wait_key in ("runner_wait_seconds_max", "runner_wait_seconds_sum"):
+                    cached_wait = reused_row.get(runner_wait_key)
+                    if isinstance(cached_wait, int) and not isinstance(cached_wait, bool) and cached_wait >= 0:
+                        row[runner_wait_key] = cached_wait
                 # Hold the version marker so a later run retries this row.
                 terminal_step_backfill_fetch_failed = True
             if needs_terminal_step_backfill and isinstance(reused_row, dict):

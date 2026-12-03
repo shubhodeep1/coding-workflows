@@ -4652,6 +4652,9 @@ def test_main_terminal_step_backfill_keeps_cached_log_fields():
 	stale_row["cost_telemetry"] = {"total_cost_usd": 0.5}
 	stale_row["reviewer_findings"] = [{"lens": "CORRECTNESS"}]
 	stale_row["log_download_status"] = "cached"
+	stale_row["observed_job_conclusions"] = ["cancelled", "failure"]
+	stale_row["runner_wait_seconds_max"] = 7
+	stale_row["runner_wait_seconds_sum"] = 9
 
 	for jobs_result in (_TERMINAL_STEP_TEST_JOBS, RuntimeError("jobs api down")):
 		calls, report, persisted_repo = _run_main_with_cached_terminal_step_row(
@@ -4663,6 +4666,11 @@ def test_main_terminal_step_backfill_keeps_cached_log_fields():
 			assert row["cost_telemetry"] == {"total_cost_usd": 0.5}
 			assert row["reviewer_findings"] == [{"lens": "CORRECTNESS"}]
 			assert row["log_download_status"] == "cached"
+			if isinstance(jobs_result, Exception):
+				# A failed refetch keeps the cached job-derived fields.
+				assert row["observed_job_conclusions"] == ["cancelled", "failure"]
+				assert row["runner_wait_seconds_max"] == 7
+				assert row["runner_wait_seconds_sum"] == 9
 
 	# Untrusted live runs still have the carried log data stripped.
 	fork_run = _terminal_step_test_run(705, event="pull_request")
