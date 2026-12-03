@@ -64,6 +64,9 @@ FAKE_GH = textwrap.dedent(
 		entry = fixtures[key]
 		if entry.get("rc", 0) != 0:
 			sys.exit(entry["rc"])
+		if "raw" in entry:
+			sys.stdout.write(entry["raw"])
+			sys.exit(0)
 		body = json.dumps(entry.get("body", {}))
 		if jq is not None:
 			out = subprocess.run(["jq", "-r", jq], input=body, capture_output=True, text=True)
@@ -629,6 +632,152 @@ def test_sweep_listing_failure_skips_the_tick(fake_gh, tmp_path: Path) -> None:
 	result, calls = _sweep(fake_gh, tmp_path, [{"number": 1, "head_ref": "a", "head_sha": SHA}], {})
 	assert "REVIEW_FINAL_CI_SWEEP outcome=skip reason=listing_failed" in result.stdout
 	assert _dispatches(calls) == []
+
+
+# --- loop vital signs (scripts/pipeline_loop_vitals.py) -----------------------
+
+
+VITALS_NOW = 1796191200  # 2026-12-02T06:00:00Z
+VITALS_REPO = "shubhodeep1/coding-workflows"
+
+
+def _ci_run(title: str, created: str, conclusion: str | None = "success", event: str = "workflow_dispatch") -> dict:
+	return {"display_title": title, "event": event, "created_at": created,
+		"status": "completed" if conclusion else "in_progress", "conclusion": conclusion}
+
+
+VITALS_LISTING = {"workflow_runs": [
+	_ci_run("CI [pr:1]", "2026-12-02T05:00:00Z", "failure"),
+	_ci_run("CI [pr:2]", "2026-12-02T04:00:00Z"),
+	_ci_run("CI [pr:2] [sync-quick]", "2026-12-02T03:00:00Z", "failure"),
+	_ci_run("CI [pr:3]", "2026-12-02T02:00:00Z", None),
+	_ci_run("CI [pr:4]", "2026-12-01T20:00:00Z"),            # outside the 6-hour window
+	_ci_run("Merge pull request #9", "2026-12-02T05:30:00Z", event="push"),
+	_ci_run("CI [pr:5] extra", "2026-12-02T05:30:00Z"),
+]}
+VITALS_SNAPSHOT = [
+	{"number": 11, "head_ref": "ai/issue-1", "head_repo": VITALS_REPO},
+	{"number": 12, "head_ref": "ai/issue-2", "head_repo": "Shubhodeep1/Coding-Workflows"},
+	{"number": 13, "head_ref": "ai/issue-3", "head_repo": "fork/coding-workflows"},
+	{"number": 14, "head_ref": "claude/work", "head_repo": VITALS_REPO},
+	{"number": 15, "head_ref": "auto/forward-merge-stable-1", "head_repo": VITALS_REPO},
+]
+
+
+def _vitals_fixtures(repo: str = VITALS_REPO) -> dict:
+	return {
+		f"repos/{repo}/issues": {"body": [
+			{"number": 21, "updated_at": "2026-12-02T03:30:00Z"},
+			{"number": 22, "updated_at": "2026-12-02T05:00:00Z"},
+			{"number": 23, "updated_at": "2026-12-01T00:00:00Z", "pull_request": {}}]},
+		f"repos/{repo}/actions/workflows/internal-review.yml/runs": {"body": {"workflow_runs": [
+			{"created_at": "2026-12-02T05:00:00Z"}, {"created_at": "2026-12-02T01:00:00Z"}, {"created_at": "2026-12-01T10:00:00Z"}]}},
+		f"repos/{repo}/pulls": {"body": [
+			{"merged_at": "2026-12-02T04:00:00Z", "head": {"ref": "ai/issue-7"}},
+			{"merged_at": "2026-12-02T05:00:00Z", "head": {"ref": "ai/issue-8"}},
+			{"merged_at": "2026-12-02T05:00:00Z", "head": {"ref": "claude/work"}},
+			{"merged_at": None, "head": {"ref": "ai/issue-9"}},
+			{"merged_at": "2026-12-01T05:00:00Z", "head": {"ref": "ai/issue-10"}}]},
+	}
+
+
+def _vitals(fake_gh, tmp_path: Path, fixtures: dict, env: dict | None = None, listing: dict | None = None,
+		snapshot: object = None, repo: str = VITALS_REPO):
+	listing_file = tmp_path / "listing.json"
+	listing_file.write_text(json.dumps(VITALS_LISTING if listing is None else listing), encoding="utf-8")
+	snapshot_file = tmp_path / "vitals-snapshot.json"
+	snapshot_file.write_text(json.dumps(VITALS_SNAPSHOT if snapshot is None else snapshot), encoding="utf-8")
+	script = (f'python3 "{SCRIPTS}/pipeline_loop_vitals.py" --repo {repo} --listing-file "{listing_file}" '
+		f'--snapshot-file "{snapshot_file}" --now {VITALS_NOW}')
+	return fake_gh(script, fixtures, {"PIPELINE_WIP_CAP": "", **(env or {})})
+
+
+def test_vitals_line_counts_the_loop(fake_gh, tmp_path: Path) -> None:
+	result, calls = _vitals(fake_gh, tmp_path, _vitals_fixtures())
+	assert result.returncode == 0, result.stderr
+	assert result.stdout.strip() == (
+		"PIPELINE_LOOP_VITALS window_minutes=360 in_flight=2 cap=5 waiting=2 oldest_wait_minutes=150"
+		" full_ci_runs=3 quick_ci_runs=1 final_ci_failed=2 review_runs=2 merged=2"
+		" full_ci_per_merged=1.5 review_runs_per_merged=1.0"), result.stdout
+	assert len(calls) == 3
+	assert all(call[:3] == ["api", "-X", "GET"] for call in calls)
+
+
+def test_vitals_read_failures_print_unknown_and_never_fail(fake_gh, tmp_path: Path) -> None:
+	result, _calls = _vitals(fake_gh, tmp_path, {})
+	assert result.returncode == 0
+	assert result.stdout.strip() == (
+		"PIPELINE_LOOP_VITALS window_minutes=360 in_flight=2 cap=5 waiting=unknown oldest_wait_minutes=unknown"
+		" full_ci_runs=3 quick_ci_runs=1 final_ci_failed=2 review_runs=unknown merged=unknown"
+		" full_ci_per_merged=unknown review_runs_per_merged=unknown")
+
+
+def test_vitals_cap_window_and_empty_states(fake_gh, tmp_path: Path) -> None:
+	fixtures = _vitals_fixtures()
+	fixtures[f"repos/{VITALS_REPO}/issues"] = {"body": []}
+	fixtures[f"repos/{VITALS_REPO}/pulls"] = {"body": []}
+	result, _calls = _vitals(fake_gh, tmp_path, fixtures, {"PIPELINE_WIP_CAP": "8", "PIPELINE_LOOP_VITALS_WINDOW_HOURS": "2"})
+	# The window is inclusive: the 04:00 run is exactly two hours old.
+	assert ("window_minutes=120 in_flight=2 cap=8 waiting=0 oldest_wait_minutes=na full_ci_runs=2 quick_ci_runs=0"
+		" final_ci_failed=1 review_runs=1 merged=0 full_ci_per_merged=na review_runs_per_merged=na") in result.stdout, result.stdout
+	other, _calls = _vitals(fake_gh, tmp_path, _vitals_fixtures("o/r"), repo="o/r", snapshot=[])
+	assert " in_flight=0 cap=0 " in other.stdout
+	invalid, _calls = _vitals(fake_gh, tmp_path, fixtures, {"PIPELINE_WIP_CAP": "many", "PIPELINE_LOOP_VITALS_WINDOW_HOURS": "0"})
+	assert "window_minutes=360" in invalid.stdout and " cap=0 " in invalid.stdout
+
+
+def test_vitals_full_listing_page_shrinks_the_window(fake_gh, tmp_path: Path) -> None:
+	runs = [_ci_run(f"CI [pr:{n}]", "2026-12-02T05:00:00Z") for n in range(1, 100)] + [_ci_run("CI [pr:100]", "2026-12-02T04:00:00Z")]
+	result, _calls = _vitals(fake_gh, tmp_path, _vitals_fixtures(), listing={"workflow_runs": runs})
+	assert "window_minutes=120 " in result.stdout and " full_ci_runs=100 " in result.stdout and " review_runs=1 " in result.stdout, result.stdout
+
+
+def test_vitals_full_review_page_inside_the_window_is_a_lower_bound(fake_gh, tmp_path: Path) -> None:
+	fixtures = _vitals_fixtures()
+	key = f"repos/{VITALS_REPO}/actions/workflows/internal-review.yml/runs"
+	fixtures[key] = {"body": {"workflow_runs": [{"created_at": "2026-12-02T05:00:00Z"}] * 100}}
+	result, _calls = _vitals(fake_gh, tmp_path, fixtures)
+	assert " review_runs=100+ merged=2 " in result.stdout and result.stdout.strip().endswith("review_runs_per_merged=50.0+"), result.stdout
+	# One run outside the window: the page reaches past it, so the count is exact.
+	fixtures[key]["body"]["workflow_runs"] = [{"created_at": "2026-12-02T05:00:00Z"}] * 99 + [{"created_at": "2026-12-01T05:00:00Z"}]
+	result, _calls = _vitals(fake_gh, tmp_path, fixtures)
+	assert " review_runs=99 merged=2 " in result.stdout and result.stdout.strip().endswith("review_runs_per_merged=49.5"), result.stdout
+
+
+def test_vitals_switch_off_and_bad_input_print_nothing(fake_gh, tmp_path: Path) -> None:
+	for value in ("false", "0", "off", "No"):
+		result, calls = _vitals(fake_gh, tmp_path, _vitals_fixtures(), {"PIPELINE_LOOP_VITALS_ENABLED": value})
+		assert result.returncode == 0 and result.stdout == "" and calls == [], value
+	for listing, snapshot in (({"message": "bad"}, None), (None, {"not": "a list"})):
+		result, calls = _vitals(fake_gh, tmp_path, _vitals_fixtures(), listing=listing, snapshot=snapshot)
+		assert result.returncode == 0 and result.stdout == "" and calls == []
+	result, calls = _vitals(fake_gh, tmp_path, _vitals_fixtures(), repo="bad..repo/x")
+	assert result.returncode == 0 and result.stdout == "" and calls == []
+
+
+def test_sweep_prints_the_vitals_line_after_the_base_sync_pass(fake_gh, tmp_path: Path) -> None:
+	fixtures = {f"repos/{REPO}/actions/workflows/ci.yml/runs?per_page=100": {"body": {"workflow_runs": []}}, "/status": {"body": {"statuses": []}}}
+	result, _calls = _sweep(fake_gh, tmp_path, [{"number": 1, "head_ref": "ai/issue-1", "head_sha": SHA, "head_repo": REPO}], fixtures)
+	lines = result.stdout.splitlines()
+	vitals = [n for n, line in enumerate(lines) if line.startswith("PIPELINE_LOOP_VITALS ")]
+	done = [n for n, line in enumerate(lines) if line.startswith("REVIEW_FINAL_CI_SWEEP_BASE_SYNC outcome=done")]
+	assert len(vitals) == 1 and len(done) == 1 and vitals[0] < done[0], result.stdout + result.stderr
+	assert " in_flight=1 cap=0 " in lines[vitals[0]]
+	off, _calls = _sweep(fake_gh, tmp_path, [{"number": 1, "head_ref": "ai/issue-1", "head_sha": SHA}], fixtures,
+		{"PIPELINE_LOOP_VITALS_ENABLED": "false"})
+	assert "PIPELINE_LOOP_VITALS" not in off.stdout and "REVIEW_FINAL_CI_SWEEP_BASE_SYNC outcome=done" in off.stdout
+
+
+def test_sweep_workflow_passes_the_vitals_switches() -> None:
+	sweep = (REPO_ROOT / ".github/workflows/review_autofix_sweep.yml").read_text(encoding="utf-8")
+	step = sweep[sweep.index("- name: Ensure the final CI run on reviewed PR heads"):]
+	step = step[:step.index("\n      - name:")]
+	for line in (
+		"PIPELINE_LOOP_VITALS_ENABLED: ${{ vars.PIPELINE_LOOP_VITALS_ENABLED || 'true' }}",
+		"PIPELINE_LOOP_VITALS_WINDOW_HOURS: ${{ vars.PIPELINE_LOOP_VITALS_WINDOW_HOURS || '6' }}",
+		"PIPELINE_WIP_CAP: ${{ vars.PIPELINE_WIP_CAP || '' }}",
+	):
+		assert line in step, line
 
 
 # ---------------------------------------------------------------------------
@@ -1948,6 +2097,242 @@ def test_sweep_unmarked_head_is_not_handed_back_when_syncing_is_off(fake_gh, tmp
 		assert f"REVIEW_FINAL_CI_BASE_SYNC pr=1 head={SHA} outcome=skipped reason={reason}" in result.stdout, result.stdout + result.stderr
 		assert "stale_workflow=" not in result.stdout and "REVIEW_FINAL_CI_FAILED" not in result.stdout
 		assert _puts(calls) == [] and _dispatches(calls) == [] and _posted_bodies(calls) == []
+
+
+# --- failures inherited from a red base ---------------------------------------
+
+
+BASE_RUN = 900
+INHERITED_PR = {"state": "open", "head": {"sha": SHA, "ref": "ai/issue-7", "repo": {"full_name": INFRA_REPO}}, "base": {"ref": "main"}}
+RED_BASE_RUNS = [
+	{"id": 800, "event": "push", "head_branch": "main", "conclusion": "success", "created_at": "2026-12-01T20:00:00Z",
+		"run_started_at": "2026-12-01T20:00:00Z", "updated_at": "2026-12-01T20:30:00Z"},
+	{"id": BASE_RUN, "event": "push", "head_branch": "main", "conclusion": "failure", "created_at": "2026-12-01T23:00:00Z",
+		"run_started_at": "2026-12-01T23:00:00Z", "updated_at": "2026-12-01T23:54:00Z"},
+	{"id": 950, "event": "workflow_dispatch", "head_branch": "main", "conclusion": "success", "created_at": "2026-12-02T01:00:00Z",
+		"run_started_at": "2026-12-02T01:00:00Z", "updated_at": "2026-12-02T01:30:00Z"},
+]
+POLLUTED = "tests/test_review_prepush_test_gate.py::test_acceptance_fetch_reads_the_newest_trusted_plan_comment"
+
+
+def _test_job(name: str, job_id: int, conclusion: str = "failure", failed_steps: tuple[str, ...] = ("Run tests",)) -> dict:
+	steps = [{"name": "Checkout", "conclusion": "success"}]
+	steps += [{"name": step, "conclusion": "failure"} for step in failed_steps]
+	return {**_job(name, job_id, conclusion), "steps": steps}
+
+
+def _pytest_log(*failed: str) -> str:
+	lines = ["2026-12-02T00:00:01.0000000Z collected 4000 items", "2026-12-02T00:00:02.0000000Z FAILING is a word in prose"]
+	lines += [f"2026-12-02T00:00:03.0000000Z FAILED {test} - AssertionError: boom" for test in failed]
+	return "\n".join(lines) + "\n"
+
+
+def _inherited_fixtures(*, pr_tests: tuple[str, ...] = (POLLUTED,), base_tests: tuple[str, ...] = (POLLUTED,),
+		base_runs: list | None = None, pr_jobs: list | None = None, base_jobs: list | None = None, comments: list | None = None) -> dict:
+	repo = f"repos/{INFRA_REPO}"
+	pr_jobs = pr_jobs if pr_jobs is not None else [
+		_test_job("tests-promote-stall-and-review", 11), _test_job("static-checks", 12, "success", ()),
+		_test_job("lint", 13, "failure", ("Require every CI job to succeed",)), _job("final-ci-failed", 14, None, "in_progress")]
+	base_jobs = base_jobs if base_jobs is not None else [
+		_test_job("tests-promote-stall-and-review", 21), _test_job("lint", 23, "failure", ("Require every CI job to succeed",))]
+	return {
+		f"{repo}/pulls/7": {"body": INHERITED_PR},
+		f"{repo}/issues/7/comments": {"body": comments or []},
+		f"{repo}/{JOBS_KEY}": {"body": {"total_count": len(pr_jobs), "jobs": pr_jobs}},
+		f"{repo}/check-runs/": {"body": [{"message": "Process completed with exit code 1.", "annotation_level": "failure"}]},
+		f"{repo}/actions/workflows/ci.yml/runs": {"body": {"workflow_runs": base_runs if base_runs is not None else RED_BASE_RUNS}},
+		f"{repo}/actions/runs/{BASE_RUN}/jobs": {"body": {"total_count": len(base_jobs), "jobs": base_jobs}},
+		f"{repo}/actions/jobs/11/logs": {"raw": _pytest_log(*pr_tests)},
+		f"{repo}/actions/jobs/21/logs": {"raw": _pytest_log(*base_tests)},
+	}
+
+
+def _inherited_failed(fake_gh, fixtures: dict, env: dict | None = None):
+	return _failed(fake_gh, fixtures, {**INFRA_ENV, **(env or {})})
+
+
+def test_failure_inherited_from_a_red_base_is_not_sent_back_to_review(fake_gh) -> None:
+	result, calls = _inherited_failed(fake_gh, _inherited_fixtures(base_tests=(POLLUTED, "tests/test_other.py::test_two")))
+	out = result.stdout + result.stderr
+	assert (f"REVIEW_FINAL_CI_FAILED pr=7 head={SHA} outcome=inherited_deferred reason=base_red "
+		f"base_run={BASE_RUN} tests=1") in result.stdout, out
+	assert _dispatches(calls) == []
+	bodies = _posted_bodies(calls)
+	assert len(bodies) == 1, out
+	assert bodies[0].endswith(f"<!-- ai:final-ci-inherited:v1 pr=7 head={SHA} base_run={BASE_RUN} -->")
+	assert "ai:final-ci-failed:v1" not in bodies[0] and f"/actions/runs/{BASE_RUN}" in bodies[0]
+
+
+def test_cancelled_jobs_in_the_red_base_run_do_not_block_the_comparison(fake_gh) -> None:
+	base_jobs = [_test_job("tests-promote-stall-and-review", 21), _test_job("orchestrate-poll (2)", 22, "cancelled", ()),
+		_test_job("lint", 23, "failure", ("Require every CI job to succeed",))]
+	result, calls = _inherited_failed(fake_gh, _inherited_fixtures(base_jobs=base_jobs))
+	assert "outcome=inherited_deferred reason=base_red" in result.stdout, result.stdout + result.stderr
+	assert _dispatches(calls) == []
+
+
+def test_the_same_test_in_another_shard_of_the_base_run_is_inherited(fake_gh) -> None:
+	# Run 46788698933 failed in `tests-system-python (8)`; main's red run 46811650319 in `(16)`.
+	pr_jobs = [_test_job("tests-system-python (8)", 11, "failure", ("System-Python test shard",)),
+		_test_job("lint", 13, "failure", ("Require every CI job to succeed",)), _job("final-ci-failed", 14, None, "in_progress")]
+	base_jobs = [_test_job("tests-system-python (3)", 20, "failure", ("System-Python test shard",)),
+		_test_job("tests-system-python (16)", 21, "failure", ("System-Python test shard",)),
+		_test_job("tests-sandbox-python (8)", 22, "failure", ("System-Python test shard",))]
+	fixtures = _inherited_fixtures(pr_jobs=pr_jobs, base_jobs=base_jobs)
+	fixtures[f"repos/{INFRA_REPO}/actions/jobs/20/logs"] = {"raw": _pytest_log("tests/test_other.py::test_two")}
+	result, calls = _inherited_failed(fake_gh, fixtures)
+	assert f"outcome=inherited_deferred reason=base_red base_run={BASE_RUN} tests=1" in result.stdout, result.stdout + result.stderr
+	# The other job family's log is never read.
+	assert not any("actions/jobs/22/logs" in arg for call in calls for arg in call)
+	# The same shard number in another job family does not vouch for it.
+	other = _inherited_fixtures(pr_jobs=pr_jobs, base_jobs=[_test_job("tests-sandbox-python (8)", 21, "failure", ("System-Python test shard",))])
+	result, _calls = _inherited_failed(fake_gh, other)
+	assert "outcome=redispatched" in result.stdout and "inherited_deferred" not in result.stdout
+
+
+def test_inherited_marker_is_posted_once_per_head(fake_gh) -> None:
+	marker = {"user": {"login": "github-actions[bot]", "type": "Bot"}, "author_association": "NONE",
+		"body": f"x\n\n<!-- ai:final-ci-inherited:v1 pr=7 head={SHA} base_run=1 -->"}
+	result, calls = _inherited_failed(fake_gh, _inherited_fixtures(comments=[marker]))
+	assert "outcome=inherited_deferred" in result.stdout, result.stdout + result.stderr
+	assert _posted_bodies(calls) == [] and _dispatches(calls) == []
+
+
+@pytest.mark.parametrize(("case", "overrides", "env"), [
+	("own test also fails", {"pr_tests": (POLLUTED, "tests/test_mine.py::test_new")}, {}),
+	("no test named", {"pr_tests": ()}, {}),
+	("capped test list", {"pr_tests": tuple(f"tests/test_a.py::test_{n}" for n in range(20)),
+		"base_tests": tuple(f"tests/test_a.py::test_{n}" for n in range(20))}, {}),
+	("base green again", {"base_runs": RED_BASE_RUNS + [{"id": 990, "event": "schedule", "head_branch": "main",
+		"conclusion": "success", "created_at": "2026-12-02T04:30:00Z", "run_started_at": "2026-12-02T04:30:00Z",
+		"updated_at": "2026-12-02T05:00:00Z"}]}, {}),
+	("base never red", {"base_runs": RED_BASE_RUNS[:1]}, {}),
+	("job green on base", {"base_jobs": [_test_job("tests-system-python", 21)]}, {}),
+	("another step failed on base", {"base_jobs": [_test_job("tests-promote-stall-and-review", 21, "failure", ("Install",))]}, {}),
+	("two failed steps", {"pr_jobs": [_test_job("tests-promote-stall-and-review", 11, "failure", ("Run tests", "Upload"))]}, {}),
+	("a cancelled job", {"pr_jobs": [_test_job("tests-promote-stall-and-review", 11), _test_job("orchestrate-poll (1)", 15, "cancelled", ())]}, {}),
+	("switch off", {}, {"FINAL_CI_INHERITED_FAILURE_ENABLED": "false"}),
+	("switch invalid", {}, {"FINAL_CI_INHERITED_FAILURE_ENABLED": "maybe"}),
+	("sweep sync off", {}, {"FINAL_CI_SWEEP_BASE_SYNC_ENABLED": "false"}),
+	("sweep sync cap zero", {}, {"FINAL_CI_SWEEP_BASE_SYNC_MAX": "0"}),
+	("no run id", {}, {"FINAL_CI_FAILED_RUN_ID": ""}),
+])
+def test_anything_but_a_clean_inherited_failure_keeps_the_hand_back(fake_gh, case: str, overrides: dict, env: dict) -> None:
+	result, calls = _inherited_failed(fake_gh, _inherited_fixtures(**overrides), env)
+	out = result.stdout + result.stderr
+	assert "outcome=redispatched" in result.stdout, f"{case}: {out}"
+	assert "inherited_deferred" not in result.stdout, case
+	bodies = _posted_bodies(calls)
+	assert len(bodies) == 1 and f"<!-- ai:final-ci-failed:v1 pr=7 head={SHA} -->" in bodies[0], case
+
+
+@pytest.mark.parametrize("broken", ["actions/workflows/ci.yml/runs", f"actions/runs/{BASE_RUN}/jobs", "actions/jobs/11/logs", "actions/jobs/21/logs"])
+def test_inherited_check_read_failure_keeps_the_hand_back(fake_gh, broken: str) -> None:
+	fixtures = _inherited_fixtures()
+	fixtures[f"repos/{INFRA_REPO}/{broken}"] = {"rc": 1}
+	result, _calls = _inherited_failed(fake_gh, fixtures)
+	assert "outcome=redispatched" in result.stdout and "inherited_deferred" not in result.stdout, result.stdout + result.stderr
+
+
+def test_inherited_deferral_only_where_the_sweep_can_pick_it_up(fake_gh) -> None:
+	for pull in ({**INHERITED_PR, "base": {"ref": "ai/issue-3"}},
+			{**INHERITED_PR, "head": {**INHERITED_PR["head"], "repo": {"full_name": "fork/coding-workflows"}}}):
+		fixtures = _inherited_fixtures()
+		fixtures[f"repos/{INFRA_REPO}/pulls/7"] = {"body": pull}
+		result, calls = _inherited_failed(fake_gh, fixtures)
+		assert "outcome=redispatched" in result.stdout, result.stdout + result.stderr
+		assert not any("classify-inherited" in arg or "/logs" in arg for call in calls for arg in call)
+	other = {key.replace(INFRA_REPO, "other/repo"): value for key, value in _inherited_fixtures().items()}
+	result, _calls = _failed(fake_gh, other, {**INFRA_ENV, "REPOSITORY": "other/repo"})
+	assert "outcome=redispatched" in result.stdout and "inherited_deferred" not in result.stdout
+
+
+def test_inherited_check_runs_after_the_infra_check_and_before_the_failed_marker() -> None:
+	script = (SCRIPTS / "review_final_ci_failed.sh").read_text(encoding="utf-8")
+	main = script[script.index("review_final_ci_failed_main()\n{"):]
+	infra = main.index('review_final_ci_failed_log infra_rerun_deferred')
+	inherited = main.index('review_final_ci_failed_inherited_verdict "${final_ci_failed_base_ref}"')
+	failed_marker = main.index("body=\"$(printf '**The final CI run failed on head")
+	assert infra < inherited < failed_marker
+	# A marker that cannot be posted falls through to the hand-back.
+	assert main.index("Could not post the inherited-failure marker") < failed_marker
+
+
+def test_a_later_attempt_is_classified_on_its_own_jobs(fake_gh) -> None:
+	fixtures = _inherited_fixtures()
+	jobs = fixtures.pop(f"repos/{INFRA_REPO}/{JOBS_KEY}")
+	fixtures[f"repos/{INFRA_REPO}/actions/runs/555/attempts/2/jobs"] = jobs
+	result, calls = _inherited_failed(fake_gh, fixtures, {"FINAL_CI_FAILED_RUN_ATTEMPT": "2"})
+	assert "outcome=inherited_deferred reason=base_red" in result.stdout, result.stdout + result.stderr
+	assert _dispatches(calls) == []
+
+
+def test_ci_workflow_passes_the_inherited_failure_switch() -> None:
+	text = (REPO_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+	job = text[text.index("\n  final-ci-failed:\n"):]
+	assert "FINAL_CI_INHERITED_FAILURE_ENABLED: ${{ vars.FINAL_CI_INHERITED_FAILURE_ENABLED || 'true' }}" in job
+	assert "      actions: write\n" in job
+	sweep = (SCRIPTS / "review_final_ci_sweep.sh").read_text(encoding="utf-8")
+	assert "FINAL_CI_INHERITED_FAILURE_ENABLED=false \\\n" in sweep
+
+
+def _inherited_marker_comment(head: str = SHA) -> dict:
+	return {"user": {"login": "github-actions[bot]", "type": "Bot"}, "author_association": "NONE",
+		"body": f"inherited\n\n<!-- ai:final-ci-inherited:v1 pr=1 head={head} base_run={BASE_RUN} -->"}
+
+
+RED_MAIN_PUSH = {"head_sha": "9" * 40, "head_branch": "main", "event": "push", "status": "completed", "conclusion": "failure",
+	"path": ".github/workflows/ci.yml", "created_at": "2026-11-17T08:00:00Z"}
+
+
+def test_sweep_waits_for_an_inherited_head_that_already_carries_the_red_base(fake_gh, tmp_path: Path) -> None:
+	fixtures = _stale_sync_fixtures([_inherited_marker_comment()], base="main", ahead_by=0)
+	fixtures[LISTING_KEY]["body"]["workflow_runs"].append(RED_MAIN_PUSH)
+	result, calls = _sweep_one(fake_gh, tmp_path, fixtures)
+	out = result.stdout + result.stderr
+	assert f"REVIEW_FINAL_CI_BASE_SYNC pr=1 head={SHA} outcome=skipped reason=base_red base=main behind_by=0 inherited=waiting" in result.stdout, out
+	assert "REVIEW_FINAL_CI_FAILED" not in result.stdout
+	assert _posted_bodies(calls) == [] and _dispatches(calls) == [] and _puts(calls) == []
+
+
+def test_sweep_syncs_an_inherited_head_once_the_base_is_green(fake_gh, tmp_path: Path) -> None:
+	fixtures = _stale_sync_fixtures([_inherited_marker_comment()], base="main")
+	fixtures[f"repos/{REPO}/pulls/1"]["body"]["head"]["sha"] = MERGE_SHA
+	result, calls = _sweep_one(fake_gh, tmp_path, fixtures)
+	out = result.stdout + result.stderr
+	assert f"REVIEW_FINAL_CI_BASE_SYNC pr=1 head={SHA} outcome=synced" in result.stdout, out
+	assert len(_puts(calls)) == 1
+	assert "REVIEW_FINAL_CI_FAILED" not in result.stdout
+
+
+@pytest.mark.parametrize(("case", "reason"), [
+	("up_to_date_green_base", "outcome=skipped reason=up_to_date stale_workflow=handed_back"),
+	("max_syncs", "outcome=skipped reason=max_syncs syncs=3 max=3 stale_workflow=handed_back"),
+	("cap_zero", "outcome=skipped reason=cap_zero stale_workflow=handed_back"),
+])
+def test_sweep_hands_an_inherited_head_back_when_it_cannot_sync(fake_gh, tmp_path: Path, case: str, reason: str) -> None:
+	env = {}
+	if case == "up_to_date_green_base":
+		fixtures = _stale_sync_fixtures([_inherited_marker_comment()], base="main", ahead_by=0)
+	elif case == "max_syncs":
+		fixtures = _stale_sync_fixtures(SYNC_MARKERS + [_inherited_marker_comment()])
+	else:
+		fixtures = _stale_sync_fixtures([_inherited_marker_comment()])
+		env["FINAL_CI_SWEEP_BASE_SYNC_MAX"] = "0"
+	result, calls = _sweep_one(fake_gh, tmp_path, fixtures, env)
+	out = result.stdout + result.stderr
+	assert f"REVIEW_FINAL_CI_BASE_SYNC pr=1 head={SHA} {reason}" in result.stdout, out
+	assert f"REVIEW_FINAL_CI_FAILED pr=1 head={SHA} outcome=redispatched workflow=internal-review.yml" in result.stdout, out
+	bodies = _posted_bodies(calls)
+	assert len(bodies) == 1 and f"<!-- ai:final-ci-failed:v1 pr=1 head={SHA} -->" in bodies[0]
+
+
+def test_stale_switch_off_does_not_hand_an_inherited_head_back(fake_gh, tmp_path: Path) -> None:
+	fixtures = _stale_sync_fixtures([_inherited_marker_comment()], base="main", ahead_by=0)
+	fixtures[LISTING_KEY]["body"]["workflow_runs"].append(RED_MAIN_PUSH)
+	result, calls = _sweep_one(fake_gh, tmp_path, fixtures, {"FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED": "false"})
+	assert "inherited=waiting" in result.stdout and "stale_workflow_sync_disabled" not in result.stdout, result.stdout + result.stderr
+	assert _posted_bodies(calls) == []
 
 
 # --- Release-gate hold of a full final CI (issue #10266) ---

@@ -817,6 +817,16 @@ rewrite_review_issues_without_residuals()
 # The reviewer count comes from the reviewer bundle's per-file sections, never
 # from the consolidator's FLAGGED_BY claim alone. REVIEW_CONVERGENCE_ENABLED=false
 # skips every step below (no file, no log line).
+# Documentation findings (REVIEW_CONVERGENCE_DOCS_ENABLED, default true): the
+# same rule applies from round 1 to a finding whose FILE is a documentation
+# path (changelog.d/, agents.d/, docs/, or README.md). A wording fix there
+# that only one reviewer asked for moved the head, and with it a reviewer
+# panel, a security audit and a full CI run (PR #10462, rounds 1 and 2). Code,
+# workflow, prompt and instruction files keep REVIEW_CONVERGENCE_FROM_ROUND;
+# the security-lens, floor-tag and two-reviewer exemptions apply unchanged.
+# When it demotes a finding in a round below REVIEW_CONVERGENCE_FROM_ROUND, the
+# log line reports applied=0 reason=docs_only; otherwise that round still
+# reports reason=disabled_round.
 review_convergence_load_config()
 {
 	local enabled_raw from_raw min_raw count_raw
@@ -827,6 +837,16 @@ review_convergence_load_config()
 			;;
 		*)
 			REVIEW_CONVERGENCE_ON=1
+			;;
+	esac
+	local docs_raw
+	docs_raw="$(printf '%s' "${REVIEW_CONVERGENCE_DOCS_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')"
+	case "${docs_raw}" in
+		0|false|no|off)
+			REVIEW_CONVERGENCE_DOCS_ON=0
+			;;
+		*)
+			REVIEW_CONVERGENCE_DOCS_ON=1
 			;;
 	esac
 	from_raw="${REVIEW_CONVERGENCE_FROM_ROUND:-3}"
@@ -896,6 +916,7 @@ review_convergence_classify()
 	fi
 	if ! gawk -v apply_round="${REVIEW_CONVERGENCE_ROUND}" -v from_round="${REVIEW_CONVERGENCE_FROM}" \
 		-v min_reviewers="${REVIEW_CONVERGENCE_MIN}" -v tolerance=3 -v force_reason="${force_reason}" \
+		-v docs_on="${REVIEW_CONVERGENCE_DOCS_ON}" \
 		-v adv_out="${conv_tmp_dir}/advisory.tsv" -v stats_out="${conv_tmp_dir}/stats.txt" '
 		function trim(s) {
 			sub(/^[[:space:]]+/, "", s)
@@ -1096,16 +1117,27 @@ review_convergence_classify()
 				}
 			}
 			applied = 0
+			# Documentation paths only, in a round below from_round.
+			docs_applied = 0
 			if (force_reason != "") {
 				reason = force_reason
 			} else if (apply_round + 0 < from_round + 0) {
 				reason = "disabled_round"
+				if (docs_on + 0 == 1 && panel >= min_reviewers + 1) {
+					docs_applied = 1
+				}
 			} else if (panel < min_reviewers + 1) {
 				reason = "panel_too_small"
 			} else {
 				applied = 1
 				reason = "applied"
 			}
+		}
+		# Documentation paths the round-1 rule covers. Instruction and prompt
+		# files (CLAUDE.md, agents.md, codex.md, prompts/) change behaviour and
+		# are not in this list.
+		function is_doc_path(f) {
+			return (f ~ /^(changelog\.d|agents\.d|docs)\// || f == "README.md")
 		}
 		function emit_plain(    i) {
 			for (i = 1; i <= nb; i++) {
@@ -1207,7 +1239,8 @@ review_convergence_classify()
 			cnt = 0
 			reviewers = ""
 			exempt = 0
-			if (applied) {
+			rule_on = (applied || (docs_applied && is_doc_path(file)))
+			if (rule_on) {
 				for (s = 1; s <= nsec; s++) {
 					sup[s] = 0
 					if (!live_section(s)) {
@@ -1259,8 +1292,11 @@ review_convergence_classify()
 			if (reviewers == "") {
 				reviewers = "none"
 			}
-			if (applied && cnt < min_reviewers + 0 && !exempt) {
+			if (rule_on && cnt < min_reviewers + 0 && !exempt) {
 				advisory++
+				if (!applied) {
+					docs_demoted++
+				}
 				if (eff == "") {
 					eff = "unclassified"
 				}
@@ -1374,6 +1410,11 @@ review_convergence_classify()
 			prepare()
 			if (in_block) {
 				emit_plain()
+			}
+			# A round below from_round keeps reason=disabled_round unless the
+			# documentation rule demoted a finding.
+			if (docs_demoted > 0) {
+				reason = "docs_only"
 			}
 			printf "blocking=%d advisory=%d applied=%d reason=%s panel=%d\n", blocking, advisory, applied, reason, panel > stats_out
 		}
