@@ -13,6 +13,7 @@ import ast
 import importlib.util
 import json
 import os
+import signal
 import stat
 import subprocess
 import sys
@@ -686,6 +687,79 @@ def test_hook_ignores_a_symlinked_stamp_outside_tmpdir(tmp_path):
 	link.symlink_to(elsewhere / gate.STAMP_DIR_NAME / digest / f"{head}.json")
 	out = _hook(_push(root), {"TMPDIR": str(tmp_path / "user-tmp"), "CLAUDE_CODE_TMPDIR": str(sandbox_tmp)})
 	assert out["hookSpecificOutput"]["permissionDecision"] == "ask"
+
+
+def _secondary_stamp_candidates(tmp_path: Path, root: Path, head: str) -> tuple[Path, Path]:
+	"""(missing primary stamp path, secondary sandbox stamp path) for one HEAD."""
+	digest = gate.stamp_path(root.resolve(), head).parent.name
+	primary = tmp_path / "user-tmp" / gate.STAMP_DIR_NAME / digest / f"{head}.json"
+	secondary = tmp_path / "sandbox-tmp" / gate.STAMP_DIR_NAME / digest / f"{head}.json"
+	secondary.parent.mkdir(parents=True)
+	return primary, secondary
+
+
+def test_load_stamp_rejects_a_stamp_swapped_for_a_symlink_after_lstat(tmp_path, monkeypatch):
+	# Issue #10543: the checked file is swapped for a symlink to a planted
+	# `pass` stamp between the lstat check and the read.
+	root = _repo(tmp_path, {"a.txt": ""})
+	head = _git(root, "rev-parse", "HEAD")
+	primary, secondary = _secondary_stamp_candidates(tmp_path, root, head)
+	secondary.write_text(json.dumps({"head": "0" * 40, "status": "fail"}), encoding="utf-8")
+	planted = tmp_path / "elsewhere" / "planted.json"
+	planted.parent.mkdir()
+	planted.write_text(json.dumps({"head": head, "status": "pass"}), encoding="utf-8")
+	probe = tmp_path / "probe-link"
+	try:
+		probe.symlink_to(planted)
+	except (OSError, NotImplementedError):
+		pytest.skip("symlinks are unavailable")
+	# Stubbed so os.path.realpath (which calls lstat) does not trigger the swap early.
+	monkeypatch.setattr(gate, "stamp_candidate_paths", lambda _toplevel, _head: [primary, secondary])
+	real_lstat = os.lstat
+	swapped: list[bool] = []
+
+	def lstat_then_swap(path, *args, **kwargs):
+		info = real_lstat(path, *args, **kwargs)
+		if not swapped and os.fspath(path) == os.fspath(secondary):
+			swapped.append(True)
+			secondary.unlink()
+			secondary.symlink_to(planted)
+		return info
+
+	monkeypatch.setattr(gate.os, "lstat", lstat_then_swap)
+	assert gate._load_stamp(root.resolve(), head) is None
+	assert swapped == [True]
+
+
+def test_load_stamp_skips_a_fifo_without_blocking(tmp_path, monkeypatch):
+	if not hasattr(os, "mkfifo"):
+		pytest.skip("os.mkfifo is unavailable")
+	root = _repo(tmp_path, {"a.txt": ""})
+	head = _git(root, "rev-parse", "HEAD")
+	primary, secondary = _secondary_stamp_candidates(tmp_path, root, head)
+	os.mkfifo(secondary)
+	monkeypatch.setattr(gate, "stamp_candidate_paths", lambda _toplevel, _head: [primary, secondary])
+	assert gate._load_stamp(root.resolve(), head) is None
+	# Also when the FIFO passes the lstat check (a swap after it): the
+	# non-blocking open plus the fstat check skip it without hanging.
+	real_lstat = os.lstat
+	regular = tmp_path / "regular.json"
+	regular.write_text("{}", encoding="utf-8")
+	monkeypatch.setattr(gate.os, "lstat", lambda path, *a, **k: real_lstat(regular) if os.fspath(path) == os.fspath(secondary) else real_lstat(path, *a, **k))
+	if not hasattr(signal, "SIGALRM"):
+		pytest.skip("SIGALRM is unavailable to bound a blocking open")
+
+	def _blocked(_signum, _frame):
+		# Not an OSError, so _load_stamp's read-error skip cannot swallow it.
+		raise RuntimeError("_load_stamp blocked on a FIFO")
+
+	previous = signal.signal(signal.SIGALRM, _blocked)
+	signal.alarm(10)
+	try:
+		assert gate._load_stamp(root.resolve(), head) is None
+	finally:
+		signal.alarm(0)
+		signal.signal(signal.SIGALRM, previous)
 
 
 def test_stamp_candidate_paths_cover_the_sandbox_roots(tmp_path, monkeypatch):
