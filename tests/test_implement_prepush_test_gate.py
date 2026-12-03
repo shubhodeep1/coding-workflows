@@ -15,6 +15,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -529,7 +530,10 @@ def test_pr_body_appends_the_summary_before_the_auto_close_lint():
 
 def test_prompts_carry_the_expected_files_sentence():
 	sentence = "Update the tests and registries listed under Expected files together"
-	assert sentence in IMPLEMENT_YML.read_text(encoding="utf-8")
+	# The inline prompt lives in scripts/implement_step_run_codex_implementation.sh (#10409).
+	sys.path.insert(0, str(Path(__file__).resolve().parent))
+	from review_autofix_step_scripts import expanded_implement_text
+	assert sentence in expanded_implement_text()
 	for path in (REPO_ROOT / "prompts" / "mode-implement.txt", REPO_ROOT / "prompts" / "_templates" / "mode-implement.txt"):
 		assert sentence in path.read_text(encoding="utf-8")
 

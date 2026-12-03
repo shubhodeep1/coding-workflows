@@ -89,7 +89,8 @@ def test_exactly_one_job_with_the_verdict_name() -> None:
 	assert list(workflow["jobs"]) == [FOLDED_JOB_ID]
 	job = workflow["jobs"][FOLDED_JOB_ID]
 	assert "name" not in job, "a job-level name: would change the check-run name"
-	assert job["runs-on"] == "ubuntu-latest"
+	# Pinned with every other hosted job (Refs #9421, tests/test_runner_image_pin_contract.py).
+	assert job["runs-on"] == "ubuntu-26.04"
 	assert job["timeout-minutes"] == 10
 
 

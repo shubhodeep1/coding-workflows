@@ -3,14 +3,21 @@
 # Body of the "Phase 3c: Inject editor bait commit on PR branch" step of the e2e-smoke-test job in
 # .github/workflows/test-and-mark-stable.yml, moved here verbatim (issue #10344)
 # to keep that workflow at or under the 430,000-byte headroom ceiling
-# (tests/test_test_and_mark_stable_step_scripts_contract.py). Only change:
-# `set -euo pipefail` now comes before the guarded gh_helpers.sh source line,
-# as in stable_e2e_step_deep_verify.sh. The step keeps
+# (tests/test_test_and_mark_stable_step_scripts_contract.py). The step keeps
 # its name, id, if and env in the workflow; its run: block checks
 # STABLE_E2E_STEP_SCRIPTS_VERIFIED and sources a github.sha-pinned copy
 # of this file from RUNNER_TEMP, so exit/GITHUB_OUTPUT act on the step.
+# The one edit: the inline body's first line sourced scripts/gh_helpers.sh
+# before set -euo pipefail; here set -euo pipefail comes first and the
+# helper is sourced right after it, as in stable_e2e_step_deep_verify.sh.
 set -euo pipefail
-declare -F gh_api_retry >/dev/null || source scripts/gh_helpers.sh  # #10225: rate-limit-aware reads
+
+# Issue #10225: reads below go through gh_api_retry (scripts/gh_helpers.sh),
+# which waits for a rate-limit reset instead of failing. A missing helper
+# fails the step (fail closed).
+if ! declare -F gh_api_retry >/dev/null 2>&1; then
+  source scripts/gh_helpers.sh
+fi
 BRANCH="ai/issue-${ISSUE_NUMBER}"
 BAIT_MARKER="E2E_EDITOR_BAIT_${GITHUB_RUN_ID}"
 CANARY_PATH="tests/e2e_smoke_canary.txt"

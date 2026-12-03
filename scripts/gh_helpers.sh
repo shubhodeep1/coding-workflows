@@ -2115,6 +2115,12 @@ _gh_final_stderr_excerpt()
 #   * "Resource not accessible by personal access token" (PAT scope)
 #   * "Commenting is disabled on issues with more than 2500 comments"
 #     (GitHub's per-issue comment cap; it stays until comments are deleted)
+#   * GraphQL schema/parse errors gh api graphql prints without an HTTP
+#     status ("Field must have selections", "Variable $x is declared by
+#     anonymous query but not used", "Parse error on \"}\" (RCURLY)",
+#     "Field 'x' doesn't exist on type 'Y'"), finding G1 of
+#     analysis/workflow-optimization-2026-11-28-2.md, Refs #10290.
+#     Transient "GraphQL: Something went wrong ..." errors still retry.
 #
 # Generic HTTP 403 is deliberately NOT matched: gh_retry and
 # gh_retry_to_file check permanent failures before rate limits, and
@@ -2126,7 +2132,7 @@ _gh_final_stderr_excerpt()
 # ---------------------------------------------------------------
 _is_gh_permanent_failure()
 {
-	printf '%s' "$1" | grep -qiE "['\"][^'\"]+['\"] not found|gh: Not Found|HTTP 404|404 Not Found|status code 404|HTTP 400|HTTP 401|HTTP 422|Bad credentials|Requires authentication|Resource not accessible by (integration|personal access token)|Commenting is disabled on issues with more than [0-9]+ comments"
+	printf '%s' "$1" | grep -qiE "['\"][^'\"]+['\"] not found|gh: Not Found|HTTP 404|404 Not Found|status code 404|HTTP 400|HTTP 401|HTTP 422|Bad credentials|Requires authentication|Resource not accessible by (integration|personal access token)|Commenting is disabled on issues with more than [0-9]+ comments|Field must have selections|is declared by anonymous query but not used|Parse error on \".*\" \(|Field '[A-Za-z_][A-Za-z0-9_]*' doesn't exist on type"
 }
 
 # ---------------------------------------------------------------
