@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Snapshot review_no_change_site_notes.tsv on a same-head partial resume.\n  expected_change_site: scripts/review_autofix_step_partial_finalize.sh\n  confidence=[5]\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite]\n  EVIDENCE: file is not in the PR diff, not in the snapshot list in scripts/review_autofix_step_partial_finalize.sh, documented as deferred in agents.d/10438-review-no-change-site-notes.md and outside the plan grant's files_touched (severity disagreement: NIT vs MAJOR; highest MAJOR used)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\nTASK_GAP:\nRequirement: snapshot `review_no_change_site_notes.tsv` on a same-head partial resume.\nExpected change site: `scripts/review_autofix_step_partial_finalize.sh`.\nEvidence of absence: the file is not in the PR diff, and the gap is documented in `agents.d/10438-review-no-change-site-notes.md`. The plan grant's `files_touched` also excludes the file, and the issue's own acceptance criteria do not name it. The effect is limited to one resumed round, with ledger state staying correct and no follow-up issue opened. Not reported again as a blocking gap.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\nTASK_GAP:\nRequirement: Snapshot review_no_change_site_notes.tsv on a same-head partial resume.\nExpected change site: scripts/review_autofix_step_partial_finalize.sh\nEvidence of absence: The file is not included in the snapshot list in scripts/review_autofix_step_partial_finalize.sh. (Deferred as outside the plan grant and documented in agents.d/10438-review-no-change-site-notes.md).\nSEVERITY: MAJOR\nISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "a4e656068d4916bd3e1e2e32073326c3eecf38fee45a8b353cb4552f7b588d40",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10441,
+    "run_id": "47114372861",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47114372861",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261203134323_9c43ce5d3e",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10441,
+    "run_id": "47114372861"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-03T13:43:23Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
