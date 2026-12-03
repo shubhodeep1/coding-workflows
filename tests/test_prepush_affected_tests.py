@@ -356,8 +356,9 @@ def test_run_units_baseline_early_return_drops_change_names(tmp_path):
 		({"id": "spent", "file": None, "argv": [sys.executable, "-c", "pass"], "kind": "test", **change_lists}, -1, "timeout", []),
 		# Command cannot start: the command_unavailable early return.
 		({"id": "missing", "file": None, "argv": [str(tmp_path / "no-such-binary")], "kind": "test", **change_lists}, 60, "error", []),
-		# Killed at the deadline: the timeout return keeps only the tail.
-		({"id": "killed", "file": None, "argv": [sys.executable, "-c", sleeper], "kind": "test", **change_lists}, 1.5, "timeout", ["test_tail"]),
+		# Killed at the deadline: the timeout return keeps only the tail. The 3 s
+		# budget leaves a loaded runner time to start the child and flush its line.
+		({"id": "killed", "file": None, "argv": [sys.executable, "-c", sleeper], "kind": "test", **change_lists}, 3.0, "timeout", ["test_tail"]),
 	]
 	for unit, budget, status, tail_names in cases:
 		result = gate.run_units([unit], tmp_path, time.monotonic() + budget, 1)[0]
