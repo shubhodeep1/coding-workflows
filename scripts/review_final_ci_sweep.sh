@@ -169,6 +169,16 @@
 # head retries next tick unless the script already posted its
 # `ai:final-ci-failed:v1` marker (dispatch_failed), after which a push or
 # stall recovery re-runs review.
+# Failure inherited from a red base. scripts/review_final_ci_failed.sh posts
+# `<!-- ai:final-ci-inherited:v1 pr=<n> head=<sha> base_run=<id> -->` instead
+# of a hand-back when the head's final run failed only on tests the base's
+# own red CI run fails too. The same comments read finds it
+# (PR_BASE_SYNC_INHERITED_MARKED). Such a head follows the stale-workflow
+# rules above (synced when behind a green base; handed back on a terminal
+# skip, with FINAL_CI_INHERITED_FAILURE_ENABLED=false passed to the script so
+# it cannot defer again), with one difference: `up_to_date` while the base is
+# still red is not terminal. It logs `skipped base_red ... inherited=waiting`
+# and retries, because the commit that fixes the base will move it.
 # Env: FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED (default true; `false` or any
 # other value hands a marked head back), plus what the hand-back script
 # reads (FINAL_CI_FAILED_REDISPATCH_ENABLED, ALLOW_WORKFLOW_EDITS).
@@ -282,6 +292,7 @@ review_final_ci_sweep_stale_hand_back()
 	fi
 	local hand_back_out
 	hand_back_out="$(PR_NUMBER="$1" PR_HEAD_SHA="$2" FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED=false \
+		FINAL_CI_INHERITED_FAILURE_ENABLED=false \
 		FINAL_CI_FAILED_INFRA_RERUN_ENABLED=false FINAL_CI_FAILED_SYNC_QUICK=false \
 		timeout 120 bash "${hand_back_dir}/review_final_ci_failed.sh")" || true
 	[ -z "${hand_back_out}" ] || printf '%s\n' "${hand_back_out}"
@@ -342,10 +353,11 @@ review_final_ci_sweep_base_sync()
 	fi
 	# Issue #10093: a head whose final run was cut off under an old ci.yml.
 	stale_marked="${PR_BASE_SYNC_STALE_WORKFLOW_MARKED:-false}"
+	local inherited_marked="${PR_BASE_SYNC_INHERITED_MARKED:-false}"
 	if [ -n "${sync_off}" ]; then
 		# Syncing is off (cap 0 or base sync disabled): never sync, but hand a
 		# stale-workflow-marked head back to review.
-		[ "${stale_marked}" = "true" ] && review_final_ci_sweep_stale_hand_back "${number}" "${sha}"
+		{ [ "${stale_marked}" = "true" ] || [ "${inherited_marked}" = "true" ]; } && review_final_ci_sweep_stale_hand_back "${number}" "${sha}"
 		review_final_ci_sweep_base_sync_log "${number}" "${sha}" skipped "${sync_off}" "${FINAL_CI_SWEEP_STALE_NOTE# }"
 		return 0
 	fi
@@ -354,6 +366,11 @@ review_final_ci_sweep_base_sync()
 		review_final_ci_sweep_base_sync_log "${number}" "${sha}" skipped stale_workflow_sync_disabled "${FINAL_CI_SWEEP_STALE_NOTE# }"
 		return 0
 	fi
+	# From here on, a head whose final run failed only on tests the base's red
+	# CI fails too is handed back on the same terminal skips as a
+	# stale-workflow head, so it is never stranded; while the base is still
+	# red it waits instead (the `fresh` branch below).
+	[ "${inherited_marked}" = "true" ] && stale_marked="true"
 	if [ "${PR_BASE_SYNC_FINAL_CI_COUNT}" -ge "${sync_cap}" ]; then
 		[ "${stale_marked}" = "true" ] && review_final_ci_sweep_stale_hand_back "${number}" "${sha}"
 		review_final_ci_sweep_base_sync_log "${number}" "${sha}" skipped max_syncs "syncs=${PR_BASE_SYNC_FINAL_CI_COUNT} max=${sync_cap}${FINAL_CI_SWEEP_STALE_NOTE}"
@@ -385,6 +402,13 @@ review_final_ci_sweep_base_sync()
 	case "${PR_BASE_FRESHNESS_OUTCOME:-unknown}" in
 		clean|overlap) ;;
 		fresh)
+			# An inherited failure on a head that already carries the base tip
+			# waits for the base's fix: the fix moves the base, the head falls
+			# behind, and the sync below runs once the base is green.
+			if [ "${inherited_marked}" = "true" ] && review_final_ci_sweep_base_ci_red "${PR_BASE_FRESHNESS_BASE_REF:-}"; then
+				review_final_ci_sweep_base_sync_log "${number}" "${sha}" skipped base_red "base=${PR_BASE_FRESHNESS_BASE_REF:-} behind_by=0 inherited=waiting"
+				return 0
+			fi
 			[ "${stale_marked}" = "true" ] && review_final_ci_sweep_stale_hand_back "${number}" "${sha}"
 			review_final_ci_sweep_base_sync_log "${number}" "${sha}" skipped up_to_date "${FINAL_CI_SWEEP_STALE_NOTE# }"
 			return 0
