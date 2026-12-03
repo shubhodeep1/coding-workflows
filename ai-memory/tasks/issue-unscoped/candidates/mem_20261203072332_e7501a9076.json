@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding) scripts/orchestrate_poll_process.sh:_pr_named_review_dispatch_runs, the memo write branch (mktemp of pnr_memo.XXXXXX, then jq and mv -f) | HARDENING_RISK_SCORE=1\n  PROBLEM: the mktemp staging file does not match the pnr_memo.<pid>.*.json cleanup glob, so if the process is killed between mktemp and mv, the file stays in TMPDIR.\n  WHY: the else branch already removes the file when jq or mv fails, and the file holds only run metadata, not secrets; suggested fix is \"none needed\", or optionally name the staging file pnr_memo.$$.tmp.XXXXXX (estimated lines changed: 1).\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding) scripts/orchestrate_poll_process.sh:_pr_named_review_dispatch_runs write path | HARDENING_RISK_SCORE=1\n  PROBLEM: the temporary file from `mktemp` (`pnr_memo.XXXXXX`) has no cleanup trap, so if the `jq > tmp && mv -f` sequence fails part-way (for example, disk full), the file stays in TMPDIR.\n  WHY: suggested fix is `trap 'rm -f \"${_pnr_memo_tmp}\"' RETURN` right after mktemp succeeds (estimated lines changed: 1).\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding) scripts/orchestrate_poll_process.sh:_pr_named_review_dispatch_runs memo write path (~lines 34925-34935, the mktemp branch) | HARDENING_RISK_SCORE=1\n  PROBLEM: the mktemp temp file (`pnr_memo.XXXXXX`, no .json suffix) is not matched by the cleanup glob `pnr_memo.\"$$\".*.json`, so a crash between mktemp and the jq write could leave it in TMPDIR with run-memo content.\n  WHY: the existing `else rm -f \"${_pnr_memo_tmp}\"` already covers the jq/mv failure path; suggested fix is `trap 'rm -f \"${_pnr_memo_tmp:-}\"' RETURN` after mktemp (~3 lines); the reviewer calls this acceptable to defer.\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- HARDENING_SUGGESTION (not a finding) scripts/orchestrate_poll_process.sh:_pr_named_review_dispatch_runs, memo write path (mktemp at line 34929 through mv at line 34934) | HARDENING_RISK_SCORE=1\n  PROBLEM: if the process dies between mktemp and mv, a `pnr_memo.XXXXXX` temp file can stay in TMPDIR until runner cleanup.\n  WHY: the file is not matched by the invalidation glob and holds no secrets, so the impact is cosmetic; suggested fix is a subshell-local `trap 'rm -f \"${_pnr_memo_tmp}\"' RETURN`, or leave it as is (estimated lines changed: 3).\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "044dc3114a3d464bf66b057dc0943fa122539593f81c6a55233781e792aa8b26",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10572,
+    "run_id": "47036239606",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47036239606",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261203072332_e7501a9076",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10572,
+    "run_id": "47036239606"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 0 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-03T07:23:32Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
