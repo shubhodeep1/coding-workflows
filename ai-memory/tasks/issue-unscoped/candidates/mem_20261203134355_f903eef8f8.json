@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.86,
+  "details": "For changes to scripts, workflows, or CI behavior, merged PRs commonly include targeted tests alongside a `changelog.d/` entry. When planning similar work, account for both validation and the changelog update; workflow changes may also need contract tests for triggers, security, or job configuration.",
+  "fingerprint": "8908d0438c506c120488000f873d41555890cf384f8983bd0f5e0da7f26116ff",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "47116893524",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47116893524",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10515",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10543",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10544",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10580",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10584",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10518",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10548",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10574",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10583",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10588"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261203134355_f903eef8f8",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Behavioral changes are typically paired with focused regression tests and a changelog fragment.",
+  "timestamps": {
+    "created_at": "2026-12-03T13:43:55Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
