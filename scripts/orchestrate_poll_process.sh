@@ -24527,13 +24527,6 @@ _stall_route_open_impl_pr() {
   esac
 }
 
-# Issue #9821: once an escalate_human is confirmed (ai:needs-human read back),
-# post one comment on the stalled issue saying why and how to resume.
-# STALL_ESCALATE_HUMAN_JUSTIFICATION is set only by the stall-judge dispatch
-# arm of invoke_stall_judge (source=stall_judge, even when empty); unset means
-# the recovery ladder escalated (source=stall_recovery). Fail-open: logs one
-# STALL_ESCALATE_HUMAN_COMMENT line and always returns 0, so a failed write
-# never changes the recovery result.
 # Issue #10594: prints one line naming the head's red final CI run, from
 # STALL_ESCALATE_HUMAN_FINAL_CI ("<failure|cancelled> <run_id>", set only by
 # the stall-judge dispatch arm). Prints nothing unless the state is one of the
@@ -24548,6 +24541,13 @@ _stall_escalate_human_final_ci_line() {
   return 0
 }
 
+# Issue #9821: once an escalate_human is confirmed (ai:needs-human read back),
+# post one comment on the stalled issue saying why and how to resume.
+# STALL_ESCALATE_HUMAN_JUSTIFICATION is set only by the stall-judge dispatch
+# arm of invoke_stall_judge (source=stall_judge, even when empty); unset means
+# the recovery ladder escalated (source=stall_recovery). Fail-open: logs one
+# STALL_ESCALATE_HUMAN_COMMENT line and always returns 0, so a failed write
+# never changes the recovery result.
 _post_stall_escalate_human_comment() {
   local issue="$1"
   local phase="$2"
@@ -27295,7 +27295,9 @@ invoke_stall_judge() {
         # passing for one. Only runs on the current head count; newest wins.
         # Fails open: any jq failure leaves final_ci absent (no hold, no key
         # change).
-        if [ -n "${_OPP_STALL_MERGE_FINAL_CI_WORKFLOW:-}" ] && [[ "${target_pr}" =~ ^[0-9]+$ ]]; then
+        # An unknown head SHA leaves final_ci absent rather than claiming
+        # "no final CI on the head" (state none).
+        if [ -n "${_OPP_STALL_MERGE_FINAL_CI_WORKFLOW:-}" ] && [[ "${target_pr}" =~ ^[0-9]+$ ]] && [ -n "${head_sha:-}" ]; then
           local _sj_final_ci_fields=""
           if _sj_final_ci_json="$(printf '%s' "${_sj_live_runs_json}" | jq -c \
             --arg head_sha "${head_sha}" --arg pr "${target_pr}" \
