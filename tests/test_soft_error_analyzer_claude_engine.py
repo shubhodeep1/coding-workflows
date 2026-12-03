@@ -149,6 +149,18 @@ def test_exit_75_runs_openrouter_unchanged(fake_support, monkeypatch, tmp_path):
 	assert len(calls) == 1 and calls[0]["model"] == "openai/gpt-6-luna"
 
 
+def test_exit_75_openrouter_payload_is_not_claude_truncated(fake_support, monkeypatch, tmp_path):
+	monkeypatch.setenv("FAKE_EXIT", "75")
+	monkeypatch.setenv("SOFT_ERROR_CLAUDE_CHAR_BUDGET", "400")
+	_, calls = _run_main(monkeypatch, tmp_path)
+	claude_prompt = (fake_support["record"] / "prompt.md").read_text(encoding="utf-8")
+	assert "[truncated for context window]" in claude_prompt
+	assert len(calls) == 1
+	user_text = calls[0]["messages"][1]["content"]
+	assert "[truncated for context window]" not in user_text
+	assert "step 39 failed" in user_text and "step 0 failed" in user_text and "step 20 failed" in user_text
+
+
 def test_exit_75_without_key_is_api_skipped(fake_support, monkeypatch, tmp_path):
 	monkeypatch.setenv("FAKE_EXIT", "75")
 	monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
@@ -236,6 +248,17 @@ def test_symlinked_engine_script_fails_closed(fake_support, monkeypatch, tmp_pat
 	report, _ = _run_main(monkeypatch, tmp_path)
 	assert _header(report).group("status") == "call_failed"
 	assert not (fake_support["record"] / "role").exists()
+
+
+def test_symlinked_support_dir_fails_closed(fake_support, monkeypatch, tmp_path):
+	linked = tmp_path / "support-link"
+	linked.symlink_to(fake_support["support"], target_is_directory=True)
+	monkeypatch.setenv("SOFT_ERROR_ANALYZER_SUPPORT_DIR", str(linked))
+	report, calls = _run_main(monkeypatch, tmp_path)
+	assert _header(report).group("status") == "call_failed"
+	assert "support_missing" in report
+	assert not (fake_support["record"] / "role").exists()
+	assert calls == []
 
 
 @pytest.mark.parametrize("value", ["", "CODEX", "openrouter", " codex "])

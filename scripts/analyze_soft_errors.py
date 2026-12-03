@@ -455,8 +455,9 @@ def call_claude(
 	``("fallback", "75")`` when Claude is unavailable (the caller runs the
 	OpenRouter call); ``("claude_refused", "76")``; ``("call_failed",
 	<exit>|timeout|spawn_failed|support_missing|output_unreadable)``
-	otherwise. A support dir that is not absolute, or whose ``ai_engine.sh``
-	is a symlink or not a regular file, fails closed without running it.
+	otherwise. A support dir that is not absolute or is a symlink, or whose
+	``ai_engine.sh`` is a symlink or not a regular file, fails closed without
+	running it.
 	"""
 	if timeout is None:
 		timeout = CLAUDE_RUN_TIMEOUT_SECONDS
@@ -465,6 +466,7 @@ def call_claude(
 	if (
 		support_path is None
 		or not support_path.is_absolute()
+		or support_path.is_symlink()
 		or engine_script is None
 		or engine_script.is_symlink()
 		or not engine_script.is_file()
@@ -592,6 +594,10 @@ def main() -> int:
 		run_budget = _claude_char_budget(valid_count)
 
 	runs: list[dict] = []
+	# Raw logs kept only on the Claude path so the exit-75 OpenRouter
+	# fallback can re-filter with PER_RUN_CHAR_BUDGET (untruncated, as
+	# before) without fetching the logs again.
+	claude_raw_logs: list[str] = []
 	for spec in args.run:
 		if "=" not in spec:
 			print(f"::warning::skipping malformed --run spec {spec!r}", file=sys.stderr)
@@ -605,6 +611,8 @@ def main() -> int:
 		raw = fetch_run_logs(args.repo, run_id)
 		filtered = filter_soft_error_lines(raw, run_budget)
 		runs.append({"phase": phase, "run_id": run_id, "filtered": filtered})
+		if engine == "claude":
+			claude_raw_logs.append(raw)
 
 	# Status header is parseable: "## Soft-error analyzer (status: <code>, ...)".
 	# Codes:
@@ -679,7 +687,13 @@ def main() -> int:
 				**claude_labels,
 			)
 			return 0
-		# Exit 75: Claude unavailable; run today's OpenRouter call unchanged.
+		# Exit 75: Claude unavailable; run today's OpenRouter call unchanged,
+		# so drop the Claude-only truncation and re-filter with the
+		# OpenRouter budget (PER_RUN_CHAR_BUDGET).
+		runs = [
+			{**run, "filtered": filter_soft_error_lines(raw, PER_RUN_CHAR_BUDGET)}
+			for run, raw in zip(runs, claude_raw_logs)
+		]
 
 	api_key = os.environ.get("OPENROUTER_API_KEY")
 	if not api_key:
