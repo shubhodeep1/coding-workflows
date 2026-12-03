@@ -529,7 +529,7 @@ def call_claude(
 			try:
 				text = output_path.read_text(encoding="utf-8", errors="replace")
 			except OSError:
-				_print_claude_usage("call_failed", "0")
+				_print_claude_usage("call_failed", "output_unreadable")
 				return "call_failed", "output_unreadable"
 			_print_claude_usage("ok", "0")
 			return "ok", text
