@@ -258,6 +258,11 @@
 			"on_values": ["1", "yes", "on"]
 		},
 		{
+			"name": "FINAL_CI_DELTA_ENABLED",
+			"default": "true",
+			"stage": "A PR head's first final CI runs the delta suite its changes select (ci.yml input pr_delta, scripts/ci_main_delta.sh PR mode), with the full suite on any doubt and after a failed delta run (owner decision Q12 A). Empty means on in coding-workflows and off elsewhere; false dispatches the full suite."
+		},
+		{
 			"name": "FINAL_CI_FAILED_INFRA_RERUN_ENABLED",
 			"default": "true",
 			"stage": "When a final-CI run (CI [pr:<n>], attempt 1) fails only for an infrastructure reason (the runner-shutdown, action-resolution, checkout-fetch or abandoned-job classes of scripts/ci_cancelled_rerun.py, read by its class..."
