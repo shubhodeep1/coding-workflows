@@ -481,9 +481,19 @@ def test_managed_stall_check_reads_the_cache_before_the_direct_listing() -> None
 def test_standalone_stall_check_reads_the_cache_before_the_direct_listing() -> None:
 	text = POLLER.read_text()
 	scan = text.index('_std_rtr_inflight_id="$(printf')
-	direct = text.index('_std_rtr_direct_inflight_id="$(_direct_inflight_review_run_on_branch "${head_ref}" "${pr_num}")"')
-	assert scan < direct
-	assert 'elif [ -z "${_std_rtr_inflight_id}" ]; then' in text[direct - 200:direct]
+	# The call may carry env prefixes (e.g. the #10503 _STALL_DI_RUNS_STASH_FILE
+	# stash) between "$(" and the function name; match both ends on one line.
+	call = re.search(
+		r'_std_rtr_direct_inflight_id="\$\([^\n]*?_direct_inflight_review_run_on_branch "\$\{head_ref\}" "\$\{pr_num\}"\)"',
+		text,
+	)
+	assert call is not None
+	direct = call.start()
+	elif_guard = text.index('elif [ -z "${_std_rtr_inflight_id}" ]; then', scan)
+	assert scan < elif_guard < direct
+	# No other branch opens between the cache-miss guard and the direct call.
+	assert "\n" + " " * 12 + "elif " not in text[elif_guard + 1:direct]
+	assert "\n" + " " * 12 + "else" not in text[elif_guard + 1:direct]
 
 
 def test_direct_check_scopes_the_listing_memo() -> None:
