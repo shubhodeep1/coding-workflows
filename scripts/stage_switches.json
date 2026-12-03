@@ -1044,6 +1044,11 @@
 			"stage": "Enable the write-guard policy from .github/ai/write_guards.v1.json at the plan post-Codex workspace boundary, implement commit boundary, review-editor commit boundary, and validate fix/harness boundary."
 		},
 		{
+			"name": "FINAL_CI_INHERITED_FAILURE_ENABLED",
+			"default": "true",
+			"stage": "Keeps a pull request whose final CI run failed only on tests the base branch's own red CI run fails too out of review (ci.yml final-ci-failed job, scripts/review_final_ci_failed.sh); the review sweep's base sync re-tests it once the base is green. false sends such a failure back to review."
+		},
+		{
 			"name": "FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED",
 			"default": "true",
 			"stage": "Turns on final ci stale workflow sync (added by open pull request #10103; listed before the merge so the registry tests pass on the merged tree); false turns that stage off."
