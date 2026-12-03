@@ -1,0 +1,9 @@
+{
+ "attempts": [],
+ "fingerprint": "810127a6ab1b31eb74282e5c2eb4988f359478ea6bd4fbeb3d52615b2deb8e15",
+ "first_seen": "2026-12-03T13:42:03Z",
+ "last_escalated_at": null,
+ "last_seen": "2026-12-03T13:42:03Z",
+ "occurrences": 1,
+ "schema": "alert_triage_ledger.v1"
+}
