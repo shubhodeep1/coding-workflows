@@ -1260,21 +1260,23 @@ def stamp_candidate_paths(toplevel: Path, head: str) -> list[Path]:
 def _load_stamp(toplevel: Path, head: str) -> dict | None:
 	"""The newest stamp for ``head`` among ``stamp_candidate_paths``, or None.
 
-	A stamp counts only when its ``head`` field equals ``head``. A stamp found
-	outside ``stamp_path`` (a shared root such as ``/tmp``) must also be a
-	regular file, not a symlink, owned by the current user, so another account
-	cannot plant one. When several roots hold a stamp, the most recently
-	written one wins, so a re-run replaces an older result in another root.
+	A stamp counts only when its ``head`` field equals ``head``. Every
+	candidate, ``stamp_path`` included (it sits under the shared ``/tmp`` when
+	``TMPDIR`` is unset), must also be a regular file (checked with ``lstat``,
+	so a symlink does not count) owned by the current user, so another account
+	cannot plant or swap one. When several roots hold a stamp, the most
+	recently written one wins, so a re-run replaces an older result in another
+	root.
 	"""
 	best: tuple[float, dict] | None = None
-	for index, path in enumerate(stamp_candidate_paths(toplevel, head)):
+	for path in stamp_candidate_paths(toplevel, head):
 		try:
 			info = os.lstat(path)
 		except OSError:
 			continue
 		if not stat.S_ISREG(info.st_mode):
 			continue
-		if index and hasattr(os, "getuid") and info.st_uid != os.getuid():
+		if hasattr(os, "getuid") and info.st_uid != os.getuid():
 			continue
 		try:
 			stamp = json.loads(path.read_text(encoding="utf-8"))

@@ -688,6 +688,29 @@ def test_hook_ignores_a_symlinked_stamp_outside_tmpdir(tmp_path):
 	assert out["hookSpecificOutput"]["permissionDecision"] == "ask"
 
 
+def test_hook_ignores_a_primary_stamp_owned_by_another_uid(tmp_path, monkeypatch):
+	# The owner check covers stamp_path too (#10554): with TMPDIR unset it sits
+	# under the shared /tmp, where another account could plant a stamp. Runs
+	# in-process, because a patched os.getuid does not reach the _hook subprocess.
+	if not hasattr(os, "getuid"):
+		pytest.skip("os.getuid is unavailable on this platform")
+	root = _repo(tmp_path, {"a.txt": ""})
+	user_tmp = tmp_path / "user-tmp"
+	monkeypatch.setenv("TMPDIR", str(user_tmp))
+	monkeypatch.delenv("CLAUDE_CODE_TMPDIR", raising=False)
+	monkeypatch.delenv("CLAUDE_TMPDIR", raising=False)
+	monkeypatch.delenv("CLAUDE_PREPUSH_TEST_GATE", raising=False)
+	_write(root, user_tmp, "pass")
+	head = _git(root, "rev-parse", "HEAD")
+	assert gate._inside(gate.stamp_path(root.resolve(), head), user_tmp)
+	# Control: owned by the current uid, the stamp at stamp_path lets the push through.
+	assert gate.hook_decision(_push(root))[0] == ""
+	real = os.getuid()
+	monkeypatch.setattr(gate.os, "getuid", lambda: real + 1)
+	assert gate._load_stamp(root.resolve(), head) is None
+	assert gate.hook_decision(_push(root))[0] == "ask"
+
+
 def test_stamp_candidate_paths_cover_the_sandbox_roots(tmp_path, monkeypatch):
 	root = _repo(tmp_path, {"a.txt": ""})
 	head = _git(root, "rev-parse", "HEAD")
