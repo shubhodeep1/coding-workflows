@@ -830,7 +830,10 @@ def test_workflow_slot_comment_says_shipped_on() -> None:
 	text = WORKFLOW.read_text(encoding="utf-8")
 	assert "(shipped false)" not in text
 	assert "shipped true since #10456" in text
-	assert json.loads(_shipped_config_text())["reviewer_slot_enabled"] is True
+	# The go-live was reverted (Refs #8969, #10456: ChatGPT account login
+	# revoked), so the trusted config ships the switch off again, as the README
+	# and agents.d/chatgpt-reviewer-slot.md document ("shipped false").
+	assert json.loads(_shipped_config_text())["reviewer_slot_enabled"] is False
 
 
 def _resolve_step_body() -> str:
