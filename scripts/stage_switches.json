@@ -258,6 +258,11 @@
 			"on_values": ["1", "yes", "on"]
 		},
 		{
+			"name": "FINAL_CI_DELTA_ENABLED",
+			"default": "true",
+			"stage": "A PR head's first final CI runs the delta suite its changes select (ci.yml input pr_delta, scripts/ci_main_delta.sh PR mode), with the full suite on any doubt and after a failed delta run (owner decision Q12 A). Empty means on in coding-workflows and off elsewhere; false dispatches the full suite."
+		},
+		{
 			"name": "FINAL_CI_FAILED_INFRA_RERUN_ENABLED",
 			"default": "true",
 			"stage": "When a final-CI run (CI [pr:<n>], attempt 1) fails only for an infrastructure reason (the runner-shutdown, action-resolution, checkout-fetch or abandoned-job classes of scripts/ci_cancelled_rerun.py, read by its class..."
@@ -1087,6 +1092,11 @@
 			"pending": true
 		},
 		{
+			"name": "PIPELINE_LOOP_VITALS_ENABLED",
+			"default": "true",
+			"stage": "Prints one PIPELINE_LOOP_VITALS log line per review sweep tick (scripts/pipeline_loop_vitals.py, called by scripts/review_final_ci_sweep.sh): pull requests in flight against PIPELINE_WIP_CAP, issues waiting, final CI and review runs and merges in the window. false prints nothing and makes no read."
+		},
+		{
 			"name": "RB_JUDGE_RED_CHECK_REPAIR_ENABLED",
 			"default": "true",
 			"stage": "Turns on rb judge red check repair (added by open pull request #10067; listed before the merge so the registry tests pass on the merged tree); false turns that stage off.",
@@ -1097,6 +1107,11 @@
 			"default": "true",
 			"stage": "Turns on red base approval hold (added by open pull request #9442; listed before the merge so the registry tests pass on the merged tree); false turns that stage off.",
 			"pending": true
+		},
+		{
+			"name": "REVIEW_CONVERGENCE_DOCS_ENABLED",
+			"default": "true",
+			"stage": "Applies the review convergence rule from round 1 to documentation-path findings (changelog.d/, agents.d/, docs/, README.md) in scripts/review_issue_ledger.sh, so a wording fix only one reviewer asked for does not move the head; false restores the earlier rounds."
 		},
 		{
 			"name": "REVIEW_CONVERGENCE_ENABLED",

@@ -631,6 +631,152 @@ def test_sweep_listing_failure_skips_the_tick(fake_gh, tmp_path: Path) -> None:
 	assert _dispatches(calls) == []
 
 
+# --- loop vital signs (scripts/pipeline_loop_vitals.py) -----------------------
+
+
+VITALS_NOW = 1796191200  # 2026-12-02T06:00:00Z
+VITALS_REPO = "shubhodeep1/coding-workflows"
+
+
+def _ci_run(title: str, created: str, conclusion: str | None = "success", event: str = "workflow_dispatch") -> dict:
+	return {"display_title": title, "event": event, "created_at": created,
+		"status": "completed" if conclusion else "in_progress", "conclusion": conclusion}
+
+
+VITALS_LISTING = {"workflow_runs": [
+	_ci_run("CI [pr:1]", "2026-12-02T05:00:00Z", "failure"),
+	_ci_run("CI [pr:2]", "2026-12-02T04:00:00Z"),
+	_ci_run("CI [pr:2] [sync-quick]", "2026-12-02T03:00:00Z", "failure"),
+	_ci_run("CI [pr:3]", "2026-12-02T02:00:00Z", None),
+	_ci_run("CI [pr:4]", "2026-12-01T20:00:00Z"),            # outside the 6-hour window
+	_ci_run("Merge pull request #9", "2026-12-02T05:30:00Z", event="push"),
+	_ci_run("CI [pr:5] extra", "2026-12-02T05:30:00Z"),
+]}
+VITALS_SNAPSHOT = [
+	{"number": 11, "head_ref": "ai/issue-1", "head_repo": VITALS_REPO},
+	{"number": 12, "head_ref": "ai/issue-2", "head_repo": "Shubhodeep1/Coding-Workflows"},
+	{"number": 13, "head_ref": "ai/issue-3", "head_repo": "fork/coding-workflows"},
+	{"number": 14, "head_ref": "claude/work", "head_repo": VITALS_REPO},
+	{"number": 15, "head_ref": "auto/forward-merge-stable-1", "head_repo": VITALS_REPO},
+]
+
+
+def _vitals_fixtures(repo: str = VITALS_REPO) -> dict:
+	return {
+		f"repos/{repo}/issues": {"body": [
+			{"number": 21, "updated_at": "2026-12-02T03:30:00Z"},
+			{"number": 22, "updated_at": "2026-12-02T05:00:00Z"},
+			{"number": 23, "updated_at": "2026-12-01T00:00:00Z", "pull_request": {}}]},
+		f"repos/{repo}/actions/workflows/internal-review.yml/runs": {"body": {"workflow_runs": [
+			{"created_at": "2026-12-02T05:00:00Z"}, {"created_at": "2026-12-02T01:00:00Z"}, {"created_at": "2026-12-01T10:00:00Z"}]}},
+		f"repos/{repo}/pulls": {"body": [
+			{"merged_at": "2026-12-02T04:00:00Z", "head": {"ref": "ai/issue-7"}},
+			{"merged_at": "2026-12-02T05:00:00Z", "head": {"ref": "ai/issue-8"}},
+			{"merged_at": "2026-12-02T05:00:00Z", "head": {"ref": "claude/work"}},
+			{"merged_at": None, "head": {"ref": "ai/issue-9"}},
+			{"merged_at": "2026-12-01T05:00:00Z", "head": {"ref": "ai/issue-10"}}]},
+	}
+
+
+def _vitals(fake_gh, tmp_path: Path, fixtures: dict, env: dict | None = None, listing: dict | None = None,
+		snapshot: object = None, repo: str = VITALS_REPO):
+	listing_file = tmp_path / "listing.json"
+	listing_file.write_text(json.dumps(VITALS_LISTING if listing is None else listing), encoding="utf-8")
+	snapshot_file = tmp_path / "vitals-snapshot.json"
+	snapshot_file.write_text(json.dumps(VITALS_SNAPSHOT if snapshot is None else snapshot), encoding="utf-8")
+	script = (f'python3 "{SCRIPTS}/pipeline_loop_vitals.py" --repo {repo} --listing-file "{listing_file}" '
+		f'--snapshot-file "{snapshot_file}" --now {VITALS_NOW}')
+	return fake_gh(script, fixtures, {"PIPELINE_WIP_CAP": "", **(env or {})})
+
+
+def test_vitals_line_counts_the_loop(fake_gh, tmp_path: Path) -> None:
+	result, calls = _vitals(fake_gh, tmp_path, _vitals_fixtures())
+	assert result.returncode == 0, result.stderr
+	assert result.stdout.strip() == (
+		"PIPELINE_LOOP_VITALS window_minutes=360 in_flight=2 cap=5 waiting=2 oldest_wait_minutes=150"
+		" full_ci_runs=3 quick_ci_runs=1 final_ci_failed=2 review_runs=2 merged=2"
+		" full_ci_per_merged=1.5 review_runs_per_merged=1.0"), result.stdout
+	assert len(calls) == 3
+	assert all(call[:3] == ["api", "-X", "GET"] for call in calls)
+
+
+def test_vitals_read_failures_print_unknown_and_never_fail(fake_gh, tmp_path: Path) -> None:
+	result, _calls = _vitals(fake_gh, tmp_path, {})
+	assert result.returncode == 0
+	assert result.stdout.strip() == (
+		"PIPELINE_LOOP_VITALS window_minutes=360 in_flight=2 cap=5 waiting=unknown oldest_wait_minutes=unknown"
+		" full_ci_runs=3 quick_ci_runs=1 final_ci_failed=2 review_runs=unknown merged=unknown"
+		" full_ci_per_merged=unknown review_runs_per_merged=unknown")
+
+
+def test_vitals_cap_window_and_empty_states(fake_gh, tmp_path: Path) -> None:
+	fixtures = _vitals_fixtures()
+	fixtures[f"repos/{VITALS_REPO}/issues"] = {"body": []}
+	fixtures[f"repos/{VITALS_REPO}/pulls"] = {"body": []}
+	result, _calls = _vitals(fake_gh, tmp_path, fixtures, {"PIPELINE_WIP_CAP": "8", "PIPELINE_LOOP_VITALS_WINDOW_HOURS": "2"})
+	# The window is inclusive: the 04:00 run is exactly two hours old.
+	assert ("window_minutes=120 in_flight=2 cap=8 waiting=0 oldest_wait_minutes=na full_ci_runs=2 quick_ci_runs=0"
+		" final_ci_failed=1 review_runs=1 merged=0 full_ci_per_merged=na review_runs_per_merged=na") in result.stdout, result.stdout
+	other, _calls = _vitals(fake_gh, tmp_path, _vitals_fixtures("o/r"), repo="o/r", snapshot=[])
+	assert " in_flight=0 cap=0 " in other.stdout
+	invalid, _calls = _vitals(fake_gh, tmp_path, fixtures, {"PIPELINE_WIP_CAP": "many", "PIPELINE_LOOP_VITALS_WINDOW_HOURS": "0"})
+	assert "window_minutes=360" in invalid.stdout and " cap=0 " in invalid.stdout
+
+
+def test_vitals_full_listing_page_shrinks_the_window(fake_gh, tmp_path: Path) -> None:
+	runs = [_ci_run(f"CI [pr:{n}]", "2026-12-02T05:00:00Z") for n in range(1, 100)] + [_ci_run("CI [pr:100]", "2026-12-02T04:00:00Z")]
+	result, _calls = _vitals(fake_gh, tmp_path, _vitals_fixtures(), listing={"workflow_runs": runs})
+	assert "window_minutes=120 " in result.stdout and " full_ci_runs=100 " in result.stdout and " review_runs=1 " in result.stdout, result.stdout
+
+
+def test_vitals_full_review_page_inside_the_window_is_a_lower_bound(fake_gh, tmp_path: Path) -> None:
+	fixtures = _vitals_fixtures()
+	key = f"repos/{VITALS_REPO}/actions/workflows/internal-review.yml/runs"
+	fixtures[key] = {"body": {"workflow_runs": [{"created_at": "2026-12-02T05:00:00Z"}] * 100}}
+	result, _calls = _vitals(fake_gh, tmp_path, fixtures)
+	assert " review_runs=100+ merged=2 " in result.stdout and result.stdout.strip().endswith("review_runs_per_merged=50.0+"), result.stdout
+	# One run outside the window: the page reaches past it, so the count is exact.
+	fixtures[key]["body"]["workflow_runs"] = [{"created_at": "2026-12-02T05:00:00Z"}] * 99 + [{"created_at": "2026-12-01T05:00:00Z"}]
+	result, _calls = _vitals(fake_gh, tmp_path, fixtures)
+	assert " review_runs=99 merged=2 " in result.stdout and result.stdout.strip().endswith("review_runs_per_merged=49.5"), result.stdout
+
+
+def test_vitals_switch_off_and_bad_input_print_nothing(fake_gh, tmp_path: Path) -> None:
+	for value in ("false", "0", "off", "No"):
+		result, calls = _vitals(fake_gh, tmp_path, _vitals_fixtures(), {"PIPELINE_LOOP_VITALS_ENABLED": value})
+		assert result.returncode == 0 and result.stdout == "" and calls == [], value
+	for listing, snapshot in (({"message": "bad"}, None), (None, {"not": "a list"})):
+		result, calls = _vitals(fake_gh, tmp_path, _vitals_fixtures(), listing=listing, snapshot=snapshot)
+		assert result.returncode == 0 and result.stdout == "" and calls == []
+	result, calls = _vitals(fake_gh, tmp_path, _vitals_fixtures(), repo="bad..repo/x")
+	assert result.returncode == 0 and result.stdout == "" and calls == []
+
+
+def test_sweep_prints_the_vitals_line_after_the_base_sync_pass(fake_gh, tmp_path: Path) -> None:
+	fixtures = {f"repos/{REPO}/actions/workflows/ci.yml/runs?per_page=100": {"body": {"workflow_runs": []}}, "/status": {"body": {"statuses": []}}}
+	result, _calls = _sweep(fake_gh, tmp_path, [{"number": 1, "head_ref": "ai/issue-1", "head_sha": SHA, "head_repo": REPO}], fixtures)
+	lines = result.stdout.splitlines()
+	vitals = [n for n, line in enumerate(lines) if line.startswith("PIPELINE_LOOP_VITALS ")]
+	done = [n for n, line in enumerate(lines) if line.startswith("REVIEW_FINAL_CI_SWEEP_BASE_SYNC outcome=done")]
+	assert len(vitals) == 1 and len(done) == 1 and vitals[0] < done[0], result.stdout + result.stderr
+	assert " in_flight=1 cap=0 " in lines[vitals[0]]
+	off, _calls = _sweep(fake_gh, tmp_path, [{"number": 1, "head_ref": "ai/issue-1", "head_sha": SHA}], fixtures,
+		{"PIPELINE_LOOP_VITALS_ENABLED": "false"})
+	assert "PIPELINE_LOOP_VITALS" not in off.stdout and "REVIEW_FINAL_CI_SWEEP_BASE_SYNC outcome=done" in off.stdout
+
+
+def test_sweep_workflow_passes_the_vitals_switches() -> None:
+	sweep = (REPO_ROOT / ".github/workflows/review_autofix_sweep.yml").read_text(encoding="utf-8")
+	step = sweep[sweep.index("- name: Ensure the final CI run on reviewed PR heads"):]
+	step = step[:step.index("\n      - name:")]
+	for line in (
+		"PIPELINE_LOOP_VITALS_ENABLED: ${{ vars.PIPELINE_LOOP_VITALS_ENABLED || 'true' }}",
+		"PIPELINE_LOOP_VITALS_WINDOW_HOURS: ${{ vars.PIPELINE_LOOP_VITALS_WINDOW_HOURS || '6' }}",
+		"PIPELINE_WIP_CAP: ${{ vars.PIPELINE_WIP_CAP || '' }}",
+	):
+		assert line in step, line
+
+
 # ---------------------------------------------------------------------------
 # Sweep: base sync after a failed final CI run
 
@@ -2243,3 +2389,80 @@ def test_annotate_adds_the_ci_final_state(fake_gh) -> None:
 	assert rows[2]["ci_final_state"] == "absent"
 	assert len(calls) == 1
 	assert 'ciFinal: context(name: "ci/final") { state }' in " ".join(calls[0])
+
+
+# --- delta final CI (owner decision Q12 A) ------------------------------------
+
+
+FULL_DISPATCH = ["workflow", "run", "ci.yml", "--repo", REPO, "--ref", "ai/issue-1", "-f", "pr_number=7", "-f", f"head_sha={SHA}"]
+DELTA_DISPATCH = [*FULL_DISPATCH, "-f", "pr_delta=true"]
+
+
+@pytest.mark.parametrize("value", ["true", "TRUE", "1", "yes", "on"])
+def test_delta_on_dispatches_the_delta_suite_first(fake_gh, value: str) -> None:
+	result, calls = _ensure(fake_gh, {RUNS_KEY: {"body": {"workflow_runs": []}}}, env={"FINAL_CI_DELTA_ENABLED": value})
+	assert "rc=0 outcome=dispatched" in result.stdout, result.stdout + result.stderr
+	assert f"REVIEW_FINAL_CI_DELTA pr=7 head={SHA} outcome=dispatched" in result.stdout
+	assert _dispatches(calls) == [DELTA_DISPATCH]
+
+
+@pytest.mark.parametrize("value", ["false", "0", "off", "", "maybe"])
+def test_delta_off_unset_elsewhere_or_invalid_dispatches_the_full_suite(fake_gh, value: str) -> None:
+	result, calls = _ensure(fake_gh, {RUNS_KEY: {"body": {"workflow_runs": []}}}, env={"FINAL_CI_DELTA_ENABLED": value})
+	assert _dispatches(calls) == [FULL_DISPATCH], result.stdout + result.stderr
+	assert "REVIEW_FINAL_CI_DELTA" not in result.stdout
+	assert ("FINAL_CI_DELTA_ENABLED has an unrecognised value" in result.stdout) == (value == "maybe")
+
+
+def test_delta_is_on_by_default_only_in_the_source_repository(fake_gh) -> None:
+	source = "shubhodeep1/coding-workflows"
+	script = LIB_PRELUDE + f'_pr_ensure_final_ci "{source}" 7 "{SHA}" ai/issue-1; echo "outcome=${{PR_FINAL_CI_OUTCOME}}"'
+	result, calls = fake_gh(script, {f"repos/{source}/actions/workflows/ci.yml/runs?head_sha={SHA}": {"body": {"workflow_runs": []}}},
+		{"REVIEW_FINAL_CI_WORKFLOW": "ci.yml", "GITHUB_REPOSITORY": source})
+	assert _dispatches(calls)[0][-2:] == ["-f", "pr_delta=true"], result.stdout + result.stderr
+
+
+def test_a_failed_delta_run_is_answered_with_the_full_suite(fake_gh) -> None:
+	runs = _runs({"status": "completed", "conclusion": "failure", "display_title": "CI [pr:7] [delta]"})
+	result, calls = _ensure(fake_gh, {RUNS_KEY: {"body": runs}}, env={"FINAL_CI_DELTA_ENABLED": "true"})
+	assert "outcome=dispatched reason=delta_failed" in result.stdout, result.stdout + result.stderr
+	assert _dispatches(calls) == [FULL_DISPATCH]
+
+
+@pytest.mark.parametrize("run,reason", [
+	({"status": "completed", "conclusion": "success", "display_title": "CI [pr:7] [delta]"}, "success"),
+	({"status": "in_progress", "conclusion": None, "display_title": "CI [pr:7] [delta]"}, "in_flight"),
+])
+def test_a_green_or_running_delta_run_is_the_heads_final_run(fake_gh, run: dict, reason: str) -> None:
+	result, calls = _ensure(fake_gh, {RUNS_KEY: {"body": _runs(run)}}, env={"FINAL_CI_DELTA_ENABLED": "true"})
+	assert f"outcome=exists reason={reason}" in result.stdout
+	assert _dispatches(calls) == []
+
+
+def test_a_failed_full_run_next_to_a_failed_delta_run_stays_final(fake_gh) -> None:
+	runs = _runs(
+		{"status": "completed", "conclusion": "failure", "display_title": "CI [pr:7] [delta]", "updated_at": "2026-12-02T10:00:00Z"},
+		{"status": "completed", "conclusion": "failure", "display_title": "CI [pr:7]", "updated_at": "2026-12-02T09:00:00Z"},
+	)
+	script = LIB_PRELUDE + f'_pr_ensure_final_ci "{REPO}" 7 "{SHA}" ai/issue-1; echo "failed_at=${{PR_FINAL_CI_FAILED_AT}}"'
+	result, calls = fake_gh(script, {RUNS_KEY: {"body": runs}}, {"REVIEW_FINAL_CI_WORKFLOW": "ci.yml", "FINAL_CI_DELTA_ENABLED": "true"})
+	assert "outcome=exists reason=failure" in result.stdout
+	# The failed full run's time, not the later delta run's.
+	assert "failed_at=2026-12-02T09:00:00Z" in result.stdout
+	assert _dispatches(calls) == []
+
+
+def test_a_refused_delta_dispatch_falls_back_to_the_full_suite(fake_gh, tmp_path: Path) -> None:
+	# A branch whose ci.yml predates the pr_delta input refuses it; the fake gh
+	# refuses every dispatch, so both attempts are logged and the second has no pr_delta.
+	result, calls = _ensure(fake_gh, {RUNS_KEY: {"body": {"workflow_runs": []}}},
+		env={"FINAL_CI_DELTA_ENABLED": "true", "FAKE_GH_DISPATCH_RC": "1"})
+	assert f"REVIEW_FINAL_CI_DELTA pr=7 head={SHA} outcome=dispatch_refused" in result.stdout + result.stderr
+	assert _dispatches(calls) == [DELTA_DISPATCH, FULL_DISPATCH]
+
+
+def test_sweep_does_not_treat_a_failed_delta_run_as_the_failed_final_run() -> None:
+	sweep = (SCRIPTS / "review_final_ci_sweep.sh").read_text(encoding="utf-8")
+	assert '(endswith(" [sync-quick]") or endswith(" [delta]"))' in sweep
+	lib = (SCRIPTS / "pr_checks_lib.sh").read_text(encoding="utf-8")
+	assert lib.count('(endswith(" [sync-quick]") or endswith(" [delta]"))') == 2
