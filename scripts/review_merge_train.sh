@@ -2647,13 +2647,13 @@ _mt_merge_lease_holder_redispatch_on()
 }
 
 # _mt_merge_lease_holder_redispatch <base> <live rows> <gate_ok> <ci_active>
-# <heads> <read rows> <released> [<ci_idle>] (issue #10571). A merge-lease holder that
+# <heads> <read rows> <released> (issue #10571). A merge-lease holder that
 # waited on an earlier holder (`MERGE_LEASE ... mode=merge outcome=wait
 # reason=holder_shares_paths`) gets no wait label (_merge_lease_gate_multi),
 # so nothing re-dispatched it once that holder left but the 30-minute review
 # sweep, while it kept its slot. Called by _mt_merge_lease_tick_multi after
 # its release pass. <live rows> are the kept rows in record order;
-# <gate_ok>, <ci_active>, <released> and <ci_idle> are space-padded PR lists, <heads>
+# <gate_ok>, <ci_active> and <released> are space-padded PR lists, <heads>
 # one `pr listed_head head_ref` line per holder the release pass checked, and
 # <read rows> the rows as read (for the blocker= field). For each live
 # holder H in record order the first check that fails decides:
@@ -2670,13 +2670,15 @@ _mt_merge_lease_holder_redispatch_on()
 #                          never fills that listing (#10266/#10339: a
 #                          healthy-holder tick makes no listing), so when
 #                          nothing in this tick filled it (no merge-queued PR,
-#                          no G1/G3 read) the release pass's head-runs answer
-#                          decides: idle only when <ci_idle> lists H
-#                          (MERGE_LEASE_CI_ACTIVE=false, the head runs read
-#                          this tick with none live) and this release pass did
-#                          not dispatch H's review; otherwise unknown and the
-#                          sweep retries (checked before the files read, so a
-#                          running holder costs no files read);
+#                          no G1/G3 read) the answer is unknown and the sweep
+#                          retries. The release pass's head-runs read
+#                          (MERGE_LEASE_CI_ACTIVE=false) is not used as
+#                          "idle": it reads only AUTO_MERGE_WAIT_WORKFLOWS runs
+#                          on the head and cannot see a `[pr:<n>]` review or
+#                          final CI dispatched on the default branch (such as
+#                          the sweep's), so it would dispatch a second review
+#                          (checked before the files read, so a running holder
+#                          costs no files read);
 #   still_blocked          one live files read of H shares paths with an
 #                          earlier holder (a PR that grew onto its paths
 #                          after it joined), or that read fails or is empty
@@ -2701,7 +2703,6 @@ _mt_merge_lease_holder_redispatch_on()
 _mt_merge_lease_holder_redispatch()
 {
 	local rd_base="$1" rd_rows="$2" rd_gate_ok="${3:- }" rd_ci_active="${4:- }" rd_heads="${5:-}" rd_read_rows="${6:-}" rd_released="${7:- }"
-	local rd_ci_idle="${8:- }"
 	local rd_line rd_h rd_row_head rd_listed rd_ref rd_reason rd_blocker rd_own rd_live rd_earlier rd_e rd_e_head rd_runs_rc rd_rc
 	local rd_r rd_log_head
 	local -a rd_row_arr=() rd_before=()
@@ -2745,20 +2746,12 @@ _mt_merge_lease_holder_redispatch()
 		fi
 		if [ -z "${rd_reason}" ]; then
 			# Cache-neutral (#10266/#10339): never fill the listing here. When
-			# nothing in this tick filled it, the release pass's own head-runs
-			# answer decides (<ci_idle>: MERGE_LEASE_CI_ACTIVE=false, read this
-			# tick, no extra call); a review this release pass dispatched still
-			# counts as active; anything else is unknown, which counts as
-			# active below, and the sweep retries, as before.
+			# nothing in this tick filled it, the answer is unknown, which
+			# counts as active below; the sweep retries, as before. The head
+			# CI read (MERGE_LEASE_CI_ACTIVE) cannot see a review dispatched on
+			# the default branch, so it never stands in for the listing.
 			rd_runs_rc=2
-			if [ -n "${_MT_LEASE_RUNS_STATE:-}" ]; then
-				rd_runs_rc=0
-				_mt_lease_pr_runs_active "${rd_h}" "${rd_listed}" || rd_runs_rc=$?
-			elif [[ " ${_MT_LEASE_DISPATCHED_PRS:-} " == *" ${rd_h} "* ]]; then
-				rd_runs_rc=0
-			elif [[ "${rd_ci_idle}" == *" ${rd_h} "* ]]; then
-				rd_runs_rc=1
-			fi
+			[ -z "${_MT_LEASE_RUNS_STATE:-}" ] || { rd_runs_rc=0; _mt_lease_pr_runs_active "${rd_h}" "${rd_listed}" || rd_runs_rc=$?; }
 			# 0 active; 2 unknown counts as active (the #9983 G1 keep rule).
 			[ "${rd_runs_rc}" = 1 ] || rd_reason="runs_active"
 		fi
@@ -2860,8 +2853,8 @@ _mt_merge_lease_holder_redispatch()
 # blocks any more is re-dispatched (_mt_merge_lease_holder_redispatch).
 # API: none for a holder blocked by its recorded paths or already
 # dispatched; the tick's cached run listing, read only when this tick
-# already filled it (never filled here; without it the release pass's own
-# head-runs answer decides), before any files read; at most one
+# already filled it (never filled here; without it the holder is left to
+# the review sweep), before any files read; at most one
 # files read per idle holder whose recorded
 # paths share nothing with an earlier holder; per dispatch one
 # compare-and-swap write and one workflow dispatch.
@@ -2898,7 +2891,6 @@ _mt_merge_lease_tick_multi()
 	# Issue #10571: release-pass facts for the kept-holder re-dispatch
 	# (_mt_merge_lease_holder_redispatch); no extra call fills them.
 	local tm_rd_gate_ok=" " tm_rd_ci_active=" " tm_rd_heads="" tm_rd_read_rows="" tm_rd_released=" " tm_rd_head_ref=""
-	local tm_rd_ci_idle=" "
 	# The ready-waiter scan's answer for this base (0 found, 1 none, empty not
 	# run yet): computed once and reused for every conflicting holder.
 	local tm_rwe_result=""
@@ -2966,9 +2958,6 @@ _mt_merge_lease_tick_multi()
 				if [ "${MERGE_LEASE_CI_ACTIVE:-}" = "true" ] \
 					|| { [ "${MERGE_LEASE_CI_ACTIVE:-}" = "unknown" ] && [ "${MERGE_LEASE_HEAD_RUNS_READ:-false}" = "true" ]; }; then
 					tm_rd_ci_active="${tm_rd_ci_active}${tm_h} "
-				elif [ "${MERGE_LEASE_CI_ACTIVE:-}" = "false" ]; then
-					# The head runs were read this call and none is live.
-					tm_rd_ci_idle="${tm_rd_ci_idle}${tm_h} "
 				fi
 				tm_rd_head_ref="$(jq -r '.head // ""' <<< "${tm_listed_row}" 2>/dev/null)" || tm_rd_head_ref=""
 				[[ "${tm_rd_head_ref}" =~ ^[A-Za-z0-9._/-]+$ ]] || tm_rd_head_ref="-"
@@ -3086,7 +3075,7 @@ _mt_merge_lease_tick_multi()
 	# base, as every other failed write in this tick does.
 	if [ "${tm_count}" -gt 0 ] && _mt_merge_lease_holder_redispatch_on; then
 		_mt_merge_lease_holder_redispatch "${tm_base}" "${tm_rows}" "${tm_rd_gate_ok}" "${tm_rd_ci_active}${tm_runs_active_prs}" \
-			"${tm_rd_heads}" "${tm_rd_read_rows}" "${tm_rd_released}" "${tm_rd_ci_idle}" || return 0
+			"${tm_rd_heads}" "${tm_rd_read_rows}" "${tm_rd_released}" || return 0
 	fi
 	[ "${tm_count}" -lt "${tm_max}" ] || return 0
 	tm_base_prs="$(printf '%s\n' "${tm_prs_json}" | jq -sc --arg b "${tm_base}" '[ .[] | select(type == "object" and .base == $b) ]' 2>/dev/null || echo '[]')"
