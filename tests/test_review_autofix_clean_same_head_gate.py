@@ -1234,7 +1234,7 @@ def test_deterministic_skip_merge_job_accepts_final_ci_now_green() -> None:
 	text = WORKFLOW.read_text(encoding="utf-8")
 	job = _job_block(text, "deterministic-skip-merge")
 	job_if = re.search(r"^    if: (.+)$", job, re.M)
-	assert job_if and job_if.group(1).strip() == "${{ needs.gate.outputs.deterministic_skip == 'true' }}"
+	assert job_if and job_if.group(1).strip() == "${{ needs.gate.outputs.deterministic_skip == 'true' && needs.gate.outputs.activation_log_fast_path != 'true' }}"  # #10489
 	# No DET_SKIP_REASON allowlist: the only reason-specific branch is the
 	# freshness_sync failed-CI redispatch, so final_ci_now_green takes the
 	# generic freshness / lease / required-checks / merge path.

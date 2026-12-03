@@ -50,6 +50,11 @@ pr_mergeable=""
 pr_mergeable_state=""
 pr_head_sha_gate=""
 pr_head_repo_gate=""
+# Draft flag from the same PR read (#10489 activation-log fast path). Only
+# the JSON literal false counts as not a draft; anything else stays "true".
+# The PR-read filter keeps a boolean as is: jq's `//` would turn false into
+# null and mark every PR as a draft.
+pr_draft_gate="true"
 review_checkout_sha=""
 pr_base_ref_gate=""
 # Base commit SHA from the same PR read; feeds the clean same-head skip and
@@ -130,7 +135,7 @@ if [[ "${PR_NUMBER}" =~ ^[0-9]+$ ]]; then
   _pr_gate_rc=0
   _pr_gate_err="$(mktemp "${RUNNER_TEMP:-/tmp}/pr_gate_err.XXXXXX")"
   _pr_gate="$(gh_api_retry "repos/${REPOSITORY}/pulls/${PR_NUMBER}" \
-    --jq '{state: (.state // ""), merged: (.merged // false), head_ref: (.head.ref // ""), base_ref: (.base.ref // ""), base_sha: (.base.sha // ""), head_repo: (.head.repo.full_name // ""), head_sha: (.head.sha // ""), auto_merge_enabled: (if has("auto_merge") then (.auto_merge != null) else null end), updated_at: (.updated_at // ""), labels: ((.labels // []) | map(.name)), additions: (.additions // 0), deletions: (.deletions // 0), changed_files: .changed_files, mergeable: (if (.mergeable == null) then "" else (.mergeable | tostring) end), mergeable_state: (.mergeable_state // ""), title: (.title // ""), body: (.body // ""), author: (.user.login // "")}' 2>"${_pr_gate_err}")" || _pr_gate_rc=$?
+    --jq '{state: (.state // ""), merged: (.merged // false), head_ref: (.head.ref // ""), base_ref: (.base.ref // ""), base_sha: (.base.sha // ""), head_repo: (.head.repo.full_name // ""), draft: (.draft | if type == "boolean" then . else null end), head_sha: (.head.sha // ""), auto_merge_enabled: (if has("auto_merge") then (.auto_merge != null) else null end), updated_at: (.updated_at // ""), labels: ((.labels // []) | map(.name)), additions: (.additions // 0), deletions: (.deletions // 0), changed_files: .changed_files, mergeable: (if (.mergeable == null) then "" else (.mergeable | tostring) end), mergeable_state: (.mergeable_state // ""), title: (.title // ""), body: (.body // ""), author: (.user.login // "")}' 2>"${_pr_gate_err}")" || _pr_gate_rc=$?
   cat "${_pr_gate_err}" >&2 2>/dev/null || true
   _pr_gate_not_found=false
   if grep -q 'GH_API_RETRY outcome=permanent .*status=404 ' "${_pr_gate_err}" 2>/dev/null; then _pr_gate_not_found=true; fi
@@ -153,6 +158,7 @@ if [[ "${PR_NUMBER}" =~ ^[0-9]+$ ]]; then
     pr_head_sha_gate="$(printf '%s' "${_pr_gate}" | jq -r '.head_sha // ""' 2>/dev/null || echo "")"
     pr_auto_merge_enabled="$(printf '%s' "${_pr_gate}" | jq -r 'if .auto_merge_enabled == null then "" else (.auto_merge_enabled | tostring) end' 2>/dev/null || echo "")"
     pr_head_repo_gate="${pr_head_repo}"
+    pr_draft_gate="$(printf '%s' "${_pr_gate}" | jq -r 'if .draft == false then "false" else "true" end' 2>/dev/null || echo "true")"
     pr_base_ref_gate="$(printf '%s' "${_pr_gate}" | jq -r '.base_ref // ""' 2>/dev/null || echo "")"
     pr_base_sha_gate="$(printf '%s' "${_pr_gate}" | jq -r '.base_sha // ""' 2>/dev/null | tr 'A-F' 'a-f' || echo "")"
     [[ "${pr_base_sha_gate}" =~ ^[0-9a-f]{40}$ ]] || pr_base_sha_gate=""
@@ -2415,6 +2421,53 @@ if [ "${SHOULD_RUN}" = "true" ] && [ "${FINAL_CI_REPAIR}" != "true" ] && [ -z "$
 fi
 
 echo "should_run=${SHOULD_RUN}" >> "${GITHUB_OUTPUT}"
+# ----- Activation-log fast path input (#10489) -----
+# Hand the PR facts this script already holds (the PR read above and the
+# cached /files list) to review_head_gate.sh activation_log_fast_path through
+# a JSON file under RUNNER_TEMP; the helper makes every check and fails
+# closed. No API call here (CLAUDE.md §14): an uncached /files list is
+# written as null (reason=files_unavailable in the helper). Nothing is
+# written unless the verified helper runs, the PR is open, the switch
+# REVIEW_ACTIVATION_LOG_FAST_PATH_ENABLED (default true) is on, the
+# fingerprint cap did not fire, and the gate would review or skip the head.
+activation_log_input_path=""
+activation_log_switch="$(printf '%s' "${REVIEW_ACTIVATION_LOG_FAST_PATH_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')"
+if [ "${HEAD_GATE_HELPER_VERIFIED:-false}" = "true" ] && [[ "${PR_NUMBER:-}" =~ ^[1-9][0-9]*$ ]] \
+  && [ "${pr_state:-}" = "open" ] && [ "${activation_log_switch}" != "false" ] \
+  && [ "${FINGERPRINT_CAP:-}" != "true" ] \
+  && { [ "${SHOULD_RUN:-}" = "true" ] || [ "${DETERMINISTIC_SKIP:-}" = "true" ]; } \
+  && [ -n "${RUNNER_TEMP:-}" ] && [ -d "${RUNNER_TEMP}" ]; then
+  activation_log_files_arg="null"
+  if [ "${gate_pr_files_fetched:-}" = "true" ] && [ -n "${gate_pr_files_cache:-}" ] \
+    && printf '%s' "${gate_pr_files_cache:-}" | jq -e 'type == "array"' >/dev/null 2>&1; then
+    activation_log_files_arg="${gate_pr_files_cache:-}"
+  fi
+  activation_log_force_title="false"
+  if printf '%s' "${pr_title_cached:-}" | grep -Fq "[force-review]"; then
+    activation_log_force_title="true"
+  fi
+  activation_log_input_path="${RUNNER_TEMP}/review_gate_activation_log_${GITHUB_RUN_ID:-0}_${GITHUB_RUN_ATTEMPT:-0}.json"
+  if ! printf '%s' "${activation_log_files_arg}" | jq -c \
+    --arg pr "${PR_NUMBER:-}" --arg state "${pr_state:-}" --arg draft "${pr_draft_gate:-true}" \
+    --arg base_ref "${pr_base_ref:-}" --arg default_branch "${DEFAULT_BRANCH:-}" \
+    --arg base_retargeted "${pr_base_retargeted:-}" --arg head_repo "${pr_head_repo_gate:-}" \
+    --arg repo "${REPOSITORY:-}" --arg head_sha "${pr_head_sha_gate:-}" \
+    --arg changed_files "${pr_changed_files:-}" --arg labels "${pr_labels:-}" \
+    --arg mergeable "${pr_mergeable:-}" --arg mergeable_state "${pr_mergeable_state:-}" \
+    --arg force_title "${activation_log_force_title}" '
+      {pr: ($pr | tonumber), state: $state, draft: ($draft != "false"),
+        base_ref: $base_ref, default_branch: $default_branch, base_retargeted: $base_retargeted,
+        head_repo: $head_repo, repo: $repo, head_sha: $head_sha,
+        changed_files: (if ($changed_files | test("^[0-9]+$")) then ($changed_files | tonumber) else null end),
+        labels: ($labels | split(",") | map(select(. != ""))),
+        mergeable: $mergeable, mergeable_state: $mergeable_state,
+        force_review_title: ($force_title == "true"), files: .}' \
+    > "${activation_log_input_path}" 2>/dev/null; then
+    rm -f -- "${activation_log_input_path}" 2>/dev/null || true
+    activation_log_input_path=""
+  fi
+fi
+echo "activation_log_input_file=${activation_log_input_path}" >> "${GITHUB_OUTPUT}"
 echo "post_merge_dispatch=${POST_MERGE_DISPATCH}" >> "${GITHUB_OUTPUT}"
 echo "skip_reason=${SKIP_REASON}" >> "${GITHUB_OUTPUT}"
 echo "deterministic_skip=${DETERMINISTIC_SKIP}" >> "${GITHUB_OUTPUT}"
