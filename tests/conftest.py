@@ -59,6 +59,18 @@ editor had already produced a complete change set. The stall poller retried
 and re-issued the same failing run four times. The variables are stripped
 here for the same reason as the git ones: a helper under test must only see
 the runtime paths the test itself sets.
+
+Rate-limit breaker isolation
+----------------------------
+``scripts/gh_api_retry.py`` and ``scripts/gh_helpers.sh`` keep the GitHub
+rate-limit circuit breaker in ``GH_RATE_LIMIT_BREAKER_FILE``, which defaults
+to the shared ``/tmp/.gh_rate_limit_circuit_breaker``. A test that trips the
+breaker without setting its own path leaves a future entry there, and every
+later ``optional`` read in the same runner is then skipped. That is how
+``test_acceptance_fetch_reads_the_newest_trusted_plan_comment`` failed in
+shard 8/32 of nightly run 46795432538 (issue #10517). The function-scoped
+fixture at the end of this file points the variable at a private per-test
+file (issue #10510), so a breaker line never outlives its test.
 """
 
 from __future__ import annotations
@@ -91,16 +103,28 @@ STAGED_SUPPORT_RUNTIME_ENV_VARS = (
 	"IMPLEMENT_STAGED_SUPPORT_RUN_DIR",
 )
 
+# Signed job-token comments (scripts/comment_signature.py): a workflow job
+# with AI_COMMENT_SIGNING_SECRET set routes `gh` through a shim that rewrites
+# comment calls, so a test that fakes `gh` and sources gh_helpers.sh would
+# see rewritten arguments. The shim dir itself is removed from PATH below.
+COMMENT_SIGNING_ENV_VARS = (
+	"AI_COMMENT_SIGNING_SECRET",
+	"AI_COMMENT_JOB_TOKEN",
+	"AI_COMMENT_SIG_REAL_GH",
+	"AI_COMMENT_SIG_PY",
+	"AI_COMMENT_SIG_SHIM_DIR",
+)
+
 # Every workflow-runtime variable the session fixture strips.
-WORKFLOW_RUNTIME_ENV_VARS = REPO_PINNING_GIT_ENV_VARS + STAGED_SUPPORT_RUNTIME_ENV_VARS
+WORKFLOW_RUNTIME_ENV_VARS = REPO_PINNING_GIT_ENV_VARS + STAGED_SUPPORT_RUNTIME_ENV_VARS + COMMENT_SIGNING_ENV_VARS
 
 
 @pytest.fixture(autouse=True, scope="session")
 def _isolate_repo_pinning_git_environment():
 	"""Strip workflow-runtime variables for the whole test session.
 
-	Covers the repo-pinning git variables and the staged-support ledger
-	paths. Runs once before the first test and restores the original values
+	Covers the repo-pinning git variables, the staged-support ledger
+	paths and the signed-comment shim (variables and its PATH entry). Runs once before the first test and restores the original values
 	after the last one, so a caller that launched pytest with the variables
 	set (the unattended workflows) gets its environment back unchanged.
 	"""
@@ -108,8 +132,31 @@ def _isolate_repo_pinning_git_environment():
 	for variable_name in WORKFLOW_RUNTIME_ENV_VARS:
 		if variable_name in os.environ:
 			saved_values[variable_name] = os.environ.pop(variable_name)
+	path_entries = os.environ.get("PATH", "").split(os.pathsep)
+	kept_entries = [entry for entry in path_entries if "/ai_comment_sig_shim." not in entry]
+	if kept_entries != path_entries:
+		saved_values["PATH"] = os.environ["PATH"]
+		os.environ["PATH"] = os.pathsep.join(kept_entries)
 	try:
 		yield
 	finally:
 		for variable_name, variable_value in saved_values.items():
 			os.environ[variable_name] = variable_value
+
+
+# Rate-limit circuit breaker file read by scripts/gh_api_retry.py and
+# scripts/gh_helpers.sh (default /tmp/.gh_rate_limit_circuit_breaker).
+GH_RATE_LIMIT_BREAKER_ENV_VAR = "GH_RATE_LIMIT_BREAKER_FILE"
+
+
+@pytest.fixture(autouse=True)
+def _isolate_gh_rate_limit_breaker_file(monkeypatch, tmp_path_factory):
+	"""Point GH_RATE_LIMIT_BREAKER_FILE at a per-test file (issues #10510, #10517).
+
+	The file lives in its own numbered directory, so the test's tmp_path is
+	untouched, and a breaker line one test writes never reaches a later test.
+	A test that sets the variable itself overrides this value. An inherited
+	caller value is replaced for the test and restored by monkeypatch after it.
+	"""
+	breaker_dir = tmp_path_factory.mktemp("gh_breaker")
+	monkeypatch.setenv(GH_RATE_LIMIT_BREAKER_ENV_VAR, str(breaker_dir / ".gh_rate_limit_breaker"))

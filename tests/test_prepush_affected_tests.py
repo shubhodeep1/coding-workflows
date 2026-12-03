@@ -13,6 +13,7 @@ import ast
 import importlib.util
 import json
 import os
+import signal
 import stat
 import subprocess
 import sys
@@ -243,6 +244,8 @@ MEASURED_CASES = [
 	(".github/workflows/clarify.yml", "tests/test_workflow_failure_heal.py", {"path_text", "basename_text"}),
 	("scripts/gh_api_retry.py", "tests/test_gh_api_retry.py", {"naming"}),
 	("workflow-templates/.claude/hooks/gh_api_write_guard.py", "tests/test_claude_template_live_parity.py", {"registry:claude_live_parity"}),
+	# Issue #10386: a live-side change to a twin pair selects the parity test too.
+	(".claude/hooks/gh_api_write_guard.py", "tests/test_claude_template_live_parity.py", {"registry:claude_live_parity"}),
 	(".github/workflows/ci.yml", "tests/test_ci_wires_every_test_file.py", {"registry:ci_test_wiring"}),
 	("A\tscripts/claude_pool_health_alert.sh", "tests/inventory_parity.py", {"registry:inventory_parity"}),
 	(".github/workflows/ci.yml", "tests/test_ci_job_split_contract.py", {"guard_inverse"}),
@@ -618,6 +621,164 @@ def test_hook_ignores_non_push_commands_and_other_tools(tmp_path):
 	assert _hook({**_push(root), "tool_name": "Edit"}, {"TMPDIR": str(tmp_path)}) == {}
 
 
+def test_hook_finds_a_stamp_written_under_the_sandbox_tmpdir(tmp_path, monkeypatch):
+	# The Bash sandbox runs `stamp` with TMPDIR=/tmp/claude-<uid> (exported as
+	# CLAUDE_CODE_TMPDIR); the hook runs outside it with the user temp dir.
+	root = _stamp_repo(tmp_path)
+	sandbox_tmp = tmp_path / "sandbox-tmp"
+	user_tmp = tmp_path / "user-tmp"
+	sandbox_tmp.mkdir()
+	user_tmp.mkdir()
+	monkeypatch.setenv("TMPDIR", str(sandbox_tmp))
+	assert gate.cmd_stamp(root) == 0
+	head = _git(root, "rev-parse", "HEAD")
+	assert gate._inside(gate.stamp_path(root.resolve(), head), sandbox_tmp)
+	out = _hook(_push(root), {"TMPDIR": str(user_tmp), "CLAUDE_CODE_TMPDIR": str(sandbox_tmp)})
+	assert out == {}
+	# A hook that runs with the sandbox TMPDIR still finds it at stamp_path.
+	assert _hook(_push(root), {"TMPDIR": str(sandbox_tmp), "CLAUDE_CODE_TMPDIR": str(user_tmp)}) == {}
+	# Without the sandbox root in view the stamp is still missing.
+	out = _hook(_push(root), {"TMPDIR": str(user_tmp), "CLAUDE_CODE_TMPDIR": "", "CLAUDE_TMPDIR": ""})
+	assert out["hookSpecificOutput"]["permissionDecision"] == "ask"
+
+
+def test_hook_sandbox_stamp_must_match_the_pushed_commit(tmp_path):
+	root = _repo(tmp_path, {"a.txt": ""})
+	sandbox_tmp = tmp_path / "sandbox-tmp"
+	user_tmp = tmp_path / "user-tmp"
+	_write(root, sandbox_tmp, "pass")
+	_commit(root, {"a.txt": "changed\n"})
+	out = _hook(_push(root), {"TMPDIR": str(user_tmp), "CLAUDE_CODE_TMPDIR": str(sandbox_tmp)})
+	assert out["hookSpecificOutput"]["permissionDecision"] == "ask"
+	# A file under the right name whose head field differs does not count.
+	head = _git(root, "rev-parse", "HEAD")
+	path = sandbox_tmp / gate.STAMP_DIR_NAME / gate.stamp_path(root.resolve(), head).parent.name / f"{head}.json"
+	path.write_text(json.dumps({"head": "0" * 40, "status": "pass"}), encoding="utf-8")
+	out = _hook(_push(root), {"TMPDIR": str(user_tmp), "CLAUDE_CODE_TMPDIR": str(sandbox_tmp)})
+	assert out["hookSpecificOutput"]["permissionDecision"] == "ask"
+
+
+def test_hook_uses_the_newest_stamp_across_tmpdirs(tmp_path):
+	root = _repo(tmp_path, {"a.txt": ""})
+	sandbox_tmp = tmp_path / "sandbox-tmp"
+	user_tmp = tmp_path / "user-tmp"
+	head = _git(root, "rev-parse", "HEAD")
+	digest = gate.stamp_path(root.resolve(), head).parent.name
+	_write(root, user_tmp, "fail", [{"test": "tests/test_old.py"}])
+	_write(root, sandbox_tmp, "pass")
+	old = time.time() - 60
+	os.utime(user_tmp / gate.STAMP_DIR_NAME / digest / f"{head}.json", (old, old))
+	env = {"TMPDIR": str(user_tmp), "CLAUDE_CODE_TMPDIR": str(sandbox_tmp)}
+	assert _hook(_push(root), env) == {}
+	os.utime(sandbox_tmp / gate.STAMP_DIR_NAME / digest / f"{head}.json", (old - 60, old - 60))
+	out = _hook(_push(root), env)
+	assert "tests/test_old.py" in out["hookSpecificOutput"]["additionalContext"]
+
+
+def test_hook_ignores_a_symlinked_stamp_outside_tmpdir(tmp_path):
+	root = _repo(tmp_path, {"a.txt": ""})
+	elsewhere = tmp_path / "elsewhere"
+	sandbox_tmp = tmp_path / "sandbox-tmp"
+	_write(root, elsewhere, "pass")
+	head = _git(root, "rev-parse", "HEAD")
+	digest = gate.stamp_path(root.resolve(), head).parent.name
+	link = sandbox_tmp / gate.STAMP_DIR_NAME / digest / f"{head}.json"
+	link.parent.mkdir(parents=True)
+	link.symlink_to(elsewhere / gate.STAMP_DIR_NAME / digest / f"{head}.json")
+	out = _hook(_push(root), {"TMPDIR": str(tmp_path / "user-tmp"), "CLAUDE_CODE_TMPDIR": str(sandbox_tmp)})
+	assert out["hookSpecificOutput"]["permissionDecision"] == "ask"
+
+
+def _secondary_stamp_candidates(tmp_path: Path, root: Path, head: str) -> tuple[Path, Path]:
+	"""(missing primary stamp path, secondary sandbox stamp path) for one HEAD."""
+	digest = gate.stamp_path(root.resolve(), head).parent.name
+	primary = tmp_path / "user-tmp" / gate.STAMP_DIR_NAME / digest / f"{head}.json"
+	secondary = tmp_path / "sandbox-tmp" / gate.STAMP_DIR_NAME / digest / f"{head}.json"
+	secondary.parent.mkdir(parents=True)
+	return primary, secondary
+
+
+def test_load_stamp_rejects_a_stamp_swapped_for_a_symlink_after_lstat(tmp_path, monkeypatch):
+	# Issue #10543: the checked file is swapped for a symlink to a planted
+	# `pass` stamp between the lstat check and the read.
+	root = _repo(tmp_path, {"a.txt": ""})
+	head = _git(root, "rev-parse", "HEAD")
+	primary, secondary = _secondary_stamp_candidates(tmp_path, root, head)
+	secondary.write_text(json.dumps({"head": "0" * 40, "status": "fail"}), encoding="utf-8")
+	planted = tmp_path / "elsewhere" / "planted.json"
+	planted.parent.mkdir()
+	planted.write_text(json.dumps({"head": head, "status": "pass"}), encoding="utf-8")
+	probe = tmp_path / "probe-link"
+	try:
+		probe.symlink_to(planted)
+	except (OSError, NotImplementedError):
+		pytest.skip("symlinks are unavailable")
+	# Stubbed so os.path.realpath (which calls lstat) does not trigger the swap early.
+	monkeypatch.setattr(gate, "stamp_candidate_paths", lambda _toplevel, _head: [primary, secondary])
+	real_lstat = os.lstat
+	swapped: list[bool] = []
+
+	def lstat_then_swap(path, *args, **kwargs):
+		info = real_lstat(path, *args, **kwargs)
+		if not swapped and os.fspath(path) == os.fspath(secondary):
+			swapped.append(True)
+			secondary.unlink()
+			secondary.symlink_to(planted)
+		return info
+
+	monkeypatch.setattr(gate.os, "lstat", lstat_then_swap)
+	assert gate._load_stamp(root.resolve(), head) is None
+	assert swapped == [True]
+
+
+def test_load_stamp_skips_a_fifo_without_blocking(tmp_path, monkeypatch):
+	if not hasattr(os, "mkfifo"):
+		pytest.skip("os.mkfifo is unavailable")
+	root = _repo(tmp_path, {"a.txt": ""})
+	head = _git(root, "rev-parse", "HEAD")
+	primary, secondary = _secondary_stamp_candidates(tmp_path, root, head)
+	os.mkfifo(secondary)
+	monkeypatch.setattr(gate, "stamp_candidate_paths", lambda _toplevel, _head: [primary, secondary])
+	assert gate._load_stamp(root.resolve(), head) is None
+	# Also when the FIFO passes the lstat check (a swap after it): the
+	# non-blocking open plus the fstat check skip it without hanging.
+	real_lstat = os.lstat
+	regular = tmp_path / "regular.json"
+	regular.write_text("{}", encoding="utf-8")
+	monkeypatch.setattr(gate.os, "lstat", lambda path, *a, **k: real_lstat(regular) if os.fspath(path) == os.fspath(secondary) else real_lstat(path, *a, **k))
+	if not hasattr(signal, "SIGALRM"):
+		pytest.skip("SIGALRM is unavailable to bound a blocking open")
+
+	def _blocked(_signum, _frame):
+		# Not an OSError, so _load_stamp's read-error skip cannot swallow it.
+		raise RuntimeError("_load_stamp blocked on a FIFO")
+
+	previous = signal.signal(signal.SIGALRM, _blocked)
+	signal.alarm(10)
+	try:
+		assert gate._load_stamp(root.resolve(), head) is None
+	finally:
+		signal.alarm(0)
+		signal.signal(signal.SIGALRM, previous)
+
+
+def test_stamp_candidate_paths_cover_the_sandbox_roots(tmp_path, monkeypatch):
+	root = _repo(tmp_path, {"a.txt": ""})
+	head = _git(root, "rev-parse", "HEAD")
+	monkeypatch.setenv("TMPDIR", str(tmp_path / "user"))
+	monkeypatch.setenv("CLAUDE_CODE_TMPDIR", str(tmp_path / "sandbox"))
+	monkeypatch.setenv("CLAUDE_TMPDIR", str(tmp_path / "sandbox"))
+	paths = gate.stamp_candidate_paths(root.resolve(), head)
+	assert paths[0] == gate.stamp_path(root.resolve(), head)
+	tail = paths[0].relative_to(tmp_path / "user")
+	assert tmp_path / "sandbox" / tail in paths
+	# Production adds the /tmp/claude-<uid> root only where os.getuid exists.
+	if hasattr(os, "getuid"):
+		assert Path(f"/tmp/claude-{os.getuid()}") / tail in paths
+	assert Path("/tmp") / tail in paths
+	assert len({os.path.realpath(p) for p in paths}) == len(paths)
+
+
 def test_hook_off_switch_allows(tmp_path):
 	root = _repo(tmp_path, {"a.txt": ""})
 	assert _hook(_push(root), {"TMPDIR": str(tmp_path), "CLAUDE_PREPUSH_TEST_GATE": "off"}) == {}
@@ -684,7 +845,17 @@ def test_module_makes_no_network_or_github_calls(tmp_path, monkeypatch):
 def test_ci_runs_this_suite_and_sets_the_parity_base_only_from_the_pr_event():
 	ci = (REPO_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
 	assert "tests/test_prepush_affected_tests.py" in ci
-	assert ci.count("CLAUDE_PARITY_PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}") == 5
+	# Final-CI dispatch runs (cut-ci-runner-time Phase 4) have no pull_request
+	# event, so the steps fall back to the base the fetch step exported.
+	pr_event_only = "CLAUDE_PARITY_PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}"
+	pr_event_or_final_ci = "CLAUDE_PARITY_PR_BASE_SHA: ${{ github.event.pull_request.base.sha || env.CI_FINAL_PR_BASE_SHA }}"
+	parity_assignments = [line.strip() for line in ci.splitlines() if line.strip().startswith("CLAUDE_PARITY_PR_BASE_SHA:")]
+	assert parity_assignments
+	assert set(parity_assignments) <= {pr_event_only, pr_event_or_final_ci}
+	assert ci.count(pr_event_or_final_ci) == 6
+	# 7 settings in total: the tests-system-python job env keeps the plain PR-event form.
+	assert len(parity_assignments) == 7
+	assert parity_assignments.count(pr_event_only) == 1
 	for gate_workflow in ("mark-stable.yml", "test-and-mark-stable.yml"):
 		assert "CLAUDE_PARITY_PR_BASE_SHA" not in (REPO_ROOT / ".github" / "workflows" / gate_workflow).read_text(encoding="utf-8")
 
@@ -753,12 +924,29 @@ def test_wrapper_runs_an_isolated_container_and_copies_back_only_results(tmp_pat
 	run_line = next(line for line in log.read_text(encoding="utf-8").splitlines() if line.startswith("run "))
 	for flag in ("--network none", "--read-only", "--cap-drop ALL", "--security-opt no-new-privileges", "--rm", "--init"):
 		assert flag in run_line
+	# Docker's --tmpfs defaults to noexec; tests that run a stub script from
+	# a temp dir need exec (PR #8371 loop).
+	assert "--tmpfs /tmp:rw,exec,nosuid,nodev,size=512m" in run_line
 	assert "--env" not in run_line and " -e " not in run_line
 	assert f"src={MODULE_PATH.resolve()},dst=/gate/prepush_affected_tests.py,readonly" in run_line
 	assert "dst=/baseline,readonly" in run_line
 	assert sorted(p.name for p in out.iterdir()) == ["result.json", "summary.md"]
 	assert json.loads((out / "result.json").read_text(encoding="utf-8"))["status"] == "pass"
 	assert "PREPUSH_TEST_GATE phase=wrapper outcome=pass" in proc.stderr
+
+
+@pytest.mark.parametrize("dockerfile_source", [
+	"scripts/codex_isolated_exec.sh",  # implement gate (generated Dockerfile)
+	"scripts/review_sandbox/Dockerfile",  # review and conflict-resolver gates
+	"scripts/clarify_sandbox/Dockerfile",  # heal gate
+])
+def test_gate_images_install_jq(dockerfile_source):
+	# Most repo scripts call jq; without it their tests fail on both trees in
+	# the gate container and the gate reports noise instead of results.
+	text = (REPO_ROOT / dockerfile_source).read_text(encoding="utf-8")
+	installs = [line for line in text.splitlines() if "apt-get install" in line]
+	assert installs, dockerfile_source
+	assert any("jq" in line.split() for line in installs), dockerfile_source
 
 
 def test_wrapper_refuses_a_module_inside_the_worktree(tmp_path):
@@ -1063,3 +1251,688 @@ def test_wrapper_mounts_node_modules_read_only_on_both_trees(tmp_path):
 	run_line = next(line for line in log.read_text(encoding="utf-8").splitlines() if line.startswith("run "))
 	assert f"src={node_modules.resolve()},dst=/source/node_modules,readonly" in run_line
 	assert f"src={node_modules.resolve()},dst=/baseline/node_modules,readonly" in run_line
+
+
+# --- PR tree built from git, like the baseline (PR #9666 reproduction) -------
+
+def _capture_source(tmp_path: Path) -> Path:
+	"""Make the fake docker copy the mounted /source tree to tmp_path/captured."""
+	capture = tmp_path / "captured"
+	fake = tmp_path / "bin" / "docker"
+	fake.write_text(fake.read_text(encoding="utf-8").replace(
+		'\tprintf \'{"schema"',
+		'\tcp -a "${results%/results}/source" "__CAP__"\n\tprintf \'{"schema"',
+	).replace("__CAP__", str(capture)), encoding="utf-8")
+	return capture
+
+
+def _git_state(root: Path) -> tuple[bytes, list[str]]:
+	git_dir = root / ".git"
+	return (git_dir / "index").read_bytes(), sorted(str(p.relative_to(git_dir)) for p in git_dir.rglob("*"))
+
+
+def test_wrapper_builds_the_pr_tree_from_git_with_tracked_dotfiles_and_filtered_untracked(tmp_path):
+	root = _repo(tmp_path, {
+		"lib/a.py": "X = 1\n", "tests/test_a.py": "# lib/a.py\n",
+		".gitattributes": "CHANGELOG.md merge=union\n", ".gitignore": "ignored.txt\ntests/test_tracked_ignored.py\n",
+		"tests/test_tracked_ignored.py": "# tracked although ignored\n",
+		".github/ai/label_contract.v1.json": "{}\n", ".github/ai/dropped.json": "{}\n",
+		".claude/settings.json": "{}\n", "scripts/propagate_consumer_secrets.sh": "true\n",
+		"changelog.d/.gitkeep": "", "gone.txt": "gone\n", "old.txt": "old\n",
+	}, name="worktree")
+	# Tracked although a .gitignore rule matches it (git add -f).
+	_git(root, "add", "-f", "tests/test_tracked_ignored.py")
+	_commit(root, {"lib/a.py": "X = 2\n"})
+	(root / "tests" / "test_a.py").write_text("# unstaged edit\n", encoding="utf-8")
+	(root / "old.txt").write_text("staged\n", encoding="utf-8")
+	_git(root, "add", "old.txt")
+	(root / "old.txt").write_text("staged then edited\n", encoding="utf-8")
+	_git(root, "rm", "-q", "gone.txt")
+	(root / "staged_new.py").write_text("NEW = 1\n", encoding="utf-8")
+	_git(root, "add", "staged_new.py")
+	# Untracked again (rm --cached): the credential filter decides, and drops it.
+	_git(root, "rm", "-q", "--cached", ".github/ai/dropped.json")
+	for name, text in {".env": "TOKEN=x\n", "credentials.json": "{}\n", "untracked_ok.py": "OK = 1\n", "ignored.txt": "x\n"}.items():
+		(root / name).write_text(text, encoding="utf-8")
+	before = _git_state(root)
+	env, _ = _wrapper_env(tmp_path)
+	capture = _capture_source(tmp_path)
+	proc, out = _run_wrapper(tmp_path, root, MODULE_PATH, env)
+	assert proc.returncode == 0, proc.stderr
+	assert json.loads((out / "result.json").read_text(encoding="utf-8"))["status"] == "pass", proc.stderr
+	for name in (".gitattributes", ".gitignore", ".github/ai/label_contract.v1.json", ".claude/settings.json",
+			"scripts/propagate_consumer_secrets.sh", "changelog.d/.gitkeep", "lib/a.py", "staged_new.py", "untracked_ok.py"):
+		assert (capture / name).is_file(), name
+	assert (capture / "tests" / "test_a.py").read_text(encoding="utf-8") == "# unstaged edit\n"
+	assert (capture / "old.txt").read_text(encoding="utf-8") == "staged then edited\n"
+	for name in ("gone.txt", ".env", "credentials.json", "ignored.txt", ".github/ai/dropped.json"):
+		assert not os.path.lexists(capture / name), name
+	# /source carries a fresh one-commit repository of its own files (as the old
+	# snapshot did), never the checkout's .git or its objects.
+	assert _git(capture, "rev-list", "--count", "HEAD") == "1"
+	assert not (capture / ".git" / "objects" / "info" / "alternates").exists()
+	synthetic_files = set(_git(capture, "ls-files").splitlines())
+	assert {".gitattributes", "staged_new.py", "untracked_ok.py"} <= synthetic_files
+	# A tracked file a .gitignore rule matches stays listed in the synthetic index.
+	assert "tests/test_tracked_ignored.py" in synthetic_files
+	assert not {".env", "credentials.json", "gone.txt"} & synthetic_files
+	# The real index and the checkout's .git are only read.
+	assert _git_state(root) == before
+
+
+def test_wrapper_fails_closed_when_the_source_git_repository_cannot_be_built(tmp_path):
+	# Without /source's one-commit repository, git-dependent tests would fail on
+	# both trees and be classified as inherited (a false pass), so the run must
+	# stop as unverified instead of carrying on without it.
+	root = _worktree(tmp_path)
+	env, log = _wrapper_env(tmp_path)
+	shim = tmp_path / "bin" / "git"
+	real_git = os.path.realpath(shim)
+	shim.unlink()
+	# Only the wrapper's commit at /source fails (the credential-filter snapshot
+	# commits from its own cwd, without -C); every other git call is real.
+	shim.write_text(f'#!/usr/bin/env bash\ncase " $* " in *" -C "*"/source "*" -qm snapshot "*) exit 1 ;; esac\nexec "{real_git}" "$@"\n', encoding="utf-8")
+	shim.chmod(0o755)
+	proc, out = _run_wrapper(tmp_path, root, MODULE_PATH, env)
+	assert proc.returncode == 0, proc.stderr
+	assert "outcome=error reason=source_git_init_failed" in proc.stderr
+	result = json.loads((out / "result.json").read_text(encoding="utf-8"))
+	assert result["status"] == "unverified"
+	assert result["reason"] == "snapshot_failed"
+	assert not log.exists() or not any(line.startswith("run ") for line in log.read_text(encoding="utf-8").splitlines())
+
+
+def test_wrapper_baseline_keeps_export_ignored_files(tmp_path):
+	# export-ignore already at the merge-base: git archive would drop tests/
+	# from /baseline only, so a failure there could never be classified as inherited.
+	root = _repo(tmp_path, {"lib/a.py": "X = 1\n", "tests/test_a.py": "# lib/a.py\n",
+		".gitattributes": "tests/** export-ignore\n"}, name="worktree")
+	_commit(root, {"lib/a.py": "X = 2\n"})
+	capture = tmp_path / "captured_baseline"
+	env, _ = _wrapper_env(tmp_path)
+	fake = tmp_path / "bin" / "docker"
+	fake.write_text(fake.read_text(encoding="utf-8").replace(
+		'\tprintf \'{"schema"',
+		f'\tcp -a "${{results%/results}}/baseline" "{capture}"\n\tprintf \'{{"schema"',
+	), encoding="utf-8")
+	proc, out = _run_wrapper(tmp_path, root, MODULE_PATH, env)
+	assert proc.returncode == 0, proc.stderr
+	assert json.loads((out / "result.json").read_text(encoding="utf-8"))["status"] == "pass", proc.stderr
+	assert (capture / "tests" / "test_a.py").read_text(encoding="utf-8") == "# lib/a.py\n"
+	assert (capture / "lib" / "a.py").read_text(encoding="utf-8") == "X = 1\n"
+	assert not os.path.lexists(capture / ".git")
+
+
+def test_wrapper_pr_tree_ignores_global_filters_and_export_ignore(tmp_path):
+	root = _repo(tmp_path, {"lib/a.py": "X = 1\n", "tests/test_a.py": "# lib/a.py\n"}, name="worktree")
+	# A clean filter would change the blob, a smudge filter leaves a marker.
+	# (The changed-file diff, unchanged here, may still run the clean filter.)
+	marker = tmp_path / "smudge_ran"
+	home = tmp_path / "home"
+	home.mkdir()
+	(home / ".gitconfig").write_text(
+		f'[filter "evil"]\n\tclean = "sed s/3/CLEANED/"\n\tsmudge = "touch {marker}; cat"\n', encoding="utf-8")
+	_commit(root, {".gitattributes": "*.py filter=evil\n*.bin filter=lfs\ntests/** export-ignore\n", "lib/a.py": "X = 2\n", "data.bin": "3\n"})
+	(root / "lib" / "a.py").write_text("X = 3\n", encoding="utf-8")
+	# A repository-local git-lfs driver (actions/checkout lfs: true) is switched off.
+	_git(root, "config", "filter.lfs.clean", "sed s/3/CLEANED/")
+	_git(root, "config", "filter.lfs.smudge", f"touch {tmp_path / 'lfs_smudge_ran'}; cat")
+	(root / "data.bin").write_text("3 edited\n", encoding="utf-8")
+	env, _ = _wrapper_env(tmp_path)
+	env["HOME"] = str(home)
+	capture = _capture_source(tmp_path)
+	proc, _ = _run_wrapper(tmp_path, root, MODULE_PATH, env)
+	assert proc.returncode == 0, proc.stderr
+	assert (capture / "lib" / "a.py").read_text(encoding="utf-8") == "X = 3\n"
+	assert (capture / "tests" / "test_a.py").is_file()
+	assert not marker.exists()
+	assert (capture / "data.bin").read_text(encoding="utf-8") == "3 edited\n"
+	assert not (tmp_path / "lfs_smudge_ran").exists()
+
+
+def test_wrapper_skips_a_tracked_node_modules_symlink_in_the_pr_tree(tmp_path):
+	root = _repo(tmp_path, {"lib/a.py": "X = 1\n", "tests/test_a.py": "# lib/a.py\n"}, name="worktree")
+	outside = tmp_path / "outside"
+	outside.mkdir()
+	(root / "node_modules").symlink_to(outside / "made")
+	_commit(root, {"lib/a.py": "X = 2\n"})
+	node_modules = tmp_path / "prep" / "node_modules"
+	node_modules.mkdir(parents=True)
+	env, log = _wrapper_env(tmp_path)
+	base = _git(root, "rev-parse", "HEAD~1")
+	proc = subprocess.run(["bash", str(WRAPPER), "--worktree", str(root), "--module", str(MODULE_PATH), "--image", "gate-image:test",
+		"--base", base, "--out-dir", str(tmp_path / "out"), "--node-modules", str(node_modules)], capture_output=True, text=True, env=env, timeout=120)
+	assert proc.returncode == 0, proc.stderr
+	assert "reason=node_modules_missing" in proc.stderr
+	assert "dst=/source/node_modules" not in log.read_text(encoding="utf-8")
+	assert not (outside / "made").exists()
+
+
+# --- run --tests-only (issue #8461) -----------------------------------------
+
+TF_PR_A = "def test_ok():\n\tpass\n\n\ndef test_new_break():\n\tassert False\n\n\ndef test_old_break():\n\tassert False\n"
+TF_BASE_A = "def test_ok():\n\tpass\n\n\ndef test_new_break():\n\tpass\n\n\ndef test_old_break():\n\tassert False\n"
+
+
+def _tests_file_run(tmp_path: Path, root: Path, lines: str | bytes, baseline: Path | None = None, changed: str = "M\ttests/test_a.py\n") -> dict:
+	changed_file = tmp_path / "changed.txt"
+	changed_file.write_text(changed, encoding="utf-8")
+	listing = tmp_path / "tests.txt"
+	if isinstance(lines, bytes):
+		listing.write_bytes(lines)
+	else:
+		listing.write_text(lines, encoding="utf-8")
+	out = tmp_path / "result.json"
+	argv = ["run", "--repo-root", str(root), "--changed-files-file", str(changed_file), "--tests-only", str(listing),
+		"--timeout-minutes", "2", "--shards", "2", "--out", str(out)]
+	if baseline is not None:
+		argv += ["--baseline-tree", str(baseline)]
+	assert gate.main(argv) == 0
+	return json.loads(out.read_text(encoding="utf-8"))
+
+
+def test_tests_file_runs_listed_files_and_names_on_both_trees(tmp_path):
+	root = _repo(tmp_path, {"tests/test_a.py": TF_PR_A, "tests/test_b.py": FAILING, "tests/test_c.py": FAILING})
+	baseline = _repo(tmp_path, {"tests/test_a.py": TF_BASE_A, "tests/test_b.py": FAILING}, name="baseline")
+	result = _tests_file_run(tmp_path, root, "tests/test_a.py::test_new_break\ntests/test_b.py\n", baseline)
+	# Only the listed files ran (test_c.py fails but was not listed).
+	assert sorted(result["ran"]) == ["tests/test_a.py", "tests/test_b.py"]
+	assert result["status"] == "fail"
+	assert [f["test"] for f in result["failures"]] == ["tests/test_a.py"]
+	names = result["failures"][0]["names"]
+	# Only the named function ran: test_old_break also fails on this tree.
+	assert any(n.endswith("test_new_break") for n in names) and not any("test_old_break" in n for n in names)
+	assert [i["test"] for i in result["inherited"]] == ["tests/test_b.py"]
+	assert result["unverified"] == []
+
+	inherited = _tests_file_run(tmp_path, root, "tests/test_a.py::test_old_break\n", baseline)
+	assert inherited["status"] == "pass"
+	assert inherited["failures"] == [] and [i["test"] for i in inherited["inherited"]] == ["tests/test_a.py"]
+
+
+def test_tests_file_merges_duplicate_and_whole_file_lines(tmp_path):
+	root = _repo(tmp_path, {"tests/test_a.py": TF_PR_A, "tests/test_b.py": ""})
+	affected, rejected = gate.parse_tests_file(root, "tests/test_b.py::test_y\ntests/test_b.py::test_x\ntests/test_b.py::test_y\n"
+		"tests/test_a.py::Case::test_m[p-1]\ntests/test_a.py\n")
+	assert rejected == []
+	assert affected == [
+		{"path": "tests/test_a.py", "reasons": ["tests_file"], "functions": []},
+		{"path": "tests/test_b.py", "reasons": ["tests_file"], "functions": ["test_y", "test_x"]},
+	]
+
+
+def test_tests_file_bypasses_select_tests(tmp_path, monkeypatch):
+	root = _repo(tmp_path, {"tests/test_ok.py": "", "lib/zz.py": "import os\n", "tests/test_ci_wires_every_test_file.py": ""})
+
+	def boom(*args, **kwargs):
+		raise AssertionError("select_tests must not run with --tests-only")
+
+	monkeypatch.setattr(gate, "select_tests", boom)
+	result = _tests_file_run(tmp_path, root, "tests/test_ok.py\n", changed="M\tlib/zz.py\nA\ttests/test_new.py\n")
+	assert result["ran"] == ["tests/test_ok.py"] and result["status"] == "pass"
+	selection = gate.tests_file_selection(root, str(tmp_path / "tests.txt"), ["lib/zz.py"])
+	assert selection["registry_checks"] == [] and selection["static_checks"] == [] and selection["companion_files"] == []
+	assert selection["changed_files"] == ["lib/zz.py"] and selection["tests_file_rejected"] == []
+
+
+@pytest.mark.parametrize("line,reason", [
+	("/abs/tests/test_zz.py", "tests_file_absolute_path"),
+	("C:/zz/test_zz.py", "tests_file_absolute_path"),
+	("tests\\test_zz.py", "tests_file_absolute_path"),
+	("tests/../tests/test_zz.py", "tests_file_parent_traversal"),
+	("-p/test_zz.py", "tests_file_invalid_path"),
+	("tests//test_zz.py", "tests_file_invalid_path"),
+	("./tests/test_zz.py", "tests_file_invalid_path"),
+	("tests/test_zz\x01.py", "tests_file_control_character"),
+	("tests/test_zz_missing.py", "tests_file_missing"),
+	("tests/test_zzlink.py", "tests_file_outside_repo"),
+	("lib/zz_helper.py", "tests_file_not_test_file"),
+	("tests/test_ok.py::zz bad", "tests_file_invalid_name"),
+	("tests/test_ok.py::--zz", "tests_file_invalid_name"),
+	("tests/test_ok.py::", "tests_file_invalid_name"),
+	("tests/test_zz.py::" + "a" * 1100, "tests_file_line_too_long"),
+	("tests/test_zz.py\x0c", "tests_file_control_character"),
+	("\ttests/test_zz.py", "tests_file_control_character"),
+])
+def test_tests_file_rejects_invalid_entries(tmp_path, line, reason):
+	root = _repo(tmp_path, {"tests/test_ok.py": "", "lib/zz_helper.py": ""})
+	outside = tmp_path / "outside" / "test_zz.py"
+	outside.parent.mkdir()
+	outside.write_text("", encoding="utf-8")
+	(root / "tests" / "test_zzlink.py").symlink_to(outside)
+	result = _tests_file_run(tmp_path, root, f"tests/test_ok.py\n{line}\n")
+	assert result["unverified"] == [{"item": "tests_file:line2", "reason": reason}]
+	assert result["ran"] == ["tests/test_ok.py"]
+	assert result["status"] == "unverified"
+	# Rejected text is never echoed back.
+	assert "zz" not in json.dumps(result) and "zz" not in gate.write_summary(result)
+
+
+def test_tests_file_caps_and_unreadable(tmp_path):
+	root = _repo(tmp_path, {"tests/test_ok.py": ""})
+	too_large = _tests_file_run(tmp_path, root, b"#" * (gate.MAX_TESTS_FILE_BYTES + 1))
+	assert too_large["status"] == "unverified" and too_large["ran"] == []
+	assert too_large["unverified"] == [{"item": "tests_file", "reason": "tests_file_too_large"}]
+	unreadable = _tests_file_run(tmp_path, root, b"\xff\xfe tests/test_ok.py\n")
+	assert unreadable["status"] == "unverified"
+	assert unreadable["unverified"] == [{"item": "tests_file", "reason": "tests_file_unreadable"}]
+	many = _tests_file_run(tmp_path, root, "tests/test_ok.py\n" * (gate.MAX_TESTS_FILE_ENTRIES + 5))
+	assert many["ran"] == ["tests/test_ok.py"]
+	assert many["unverified"] == [{"item": "tests_file", "reason": "tests_file_too_many_entries"}]
+	empty = _tests_file_run(tmp_path, root, "\n# a comment\n\n   \n")
+	assert empty["status"] == "skipped" and empty["ran"] == [] and empty["unverified"] == []
+	commented = _tests_file_run(tmp_path, root, "# comment\n\ntests/test_ok.py\n")
+	assert commented["status"] == "pass" and commented["ran"] == ["tests/test_ok.py"]
+
+
+def test_run_without_tests_file_is_unchanged(tmp_path):
+	root = _repo(tmp_path, {"lib/a.py": "X = 1\n", "tests/test_a.py": "# lib/a.py\n"})
+	changed = tmp_path / "changed.txt"
+	changed.write_text("M\tlib/a.py\n", encoding="utf-8")
+	out = tmp_path / "result.json"
+	assert gate.main(["run", "--repo-root", str(root), "--changed-files-file", str(changed), "--timeout-minutes", "2", "--out", str(out)]) == 0
+	result = json.loads(out.read_text(encoding="utf-8"))
+	selection = _select(root, "M\tlib/a.py")
+	expected = gate.run_gate(root, selection, timeout_minutes=2)
+	assert "tests_file_rejected" not in selection
+	assert sorted(result["ran"]) == sorted(expected["ran"]) and result["selected"] == expected["selected"]
+	assert "tests/test_a.py" in result["ran"]
+
+
+def _run_wrapper_with(tmp_path: Path, worktree: Path, env: dict[str, str], *extra: str) -> tuple[subprocess.CompletedProcess, Path]:
+	out = tmp_path / "out"
+	base = _git(worktree, "rev-parse", "HEAD~1")
+	proc = subprocess.run(["bash", str(WRAPPER), "--worktree", str(worktree), "--module", str(MODULE_PATH), "--image", "gate-image:test",
+		"--base", base, "--out-dir", str(out), "--timeout-minutes", "2", *extra], capture_output=True, text=True, env=env, timeout=120)
+	return proc, out
+
+
+def test_wrapper_passes_tests_file_read_only(tmp_path):
+	worktree = _worktree(tmp_path)
+	env, log = _wrapper_env(tmp_path)
+	fake = tmp_path / "bin" / "docker"
+	capture = tmp_path / "capture.tests"
+	fake.write_text(fake.read_text(encoding="utf-8").replace(
+		'\tprintf \'{"schema"',
+		'\tfor a in "$@"; do case "$a" in type=bind,src=*,dst=/gate/tests.txt,readonly) t="${a#type=bind,src=}"; t="${t%,dst=/gate/tests.txt,readonly}"; cp "$t" "__CAP__"; stat -c %a "$t" > "__CAP__.mode" ;; esac; done\n\tprintf \'{"schema"',
+	).replace("__CAP__", str(capture)), encoding="utf-8")
+	listing = tmp_path / "list, with comma.txt"
+	listing.write_text("tests/test_a.py::test_x\n", encoding="utf-8")
+	proc, out = _run_wrapper_with(tmp_path, worktree, env, "--tests-only", str(listing))
+	assert proc.returncode == 0, proc.stderr
+	run_line = next(line for line in log.read_text(encoding="utf-8").splitlines() if line.startswith("run "))
+	assert gate.re.search(r"type=bind,src=\S+/tests\.txt,dst=/gate/tests\.txt,readonly", run_line)
+	assert "--tests-only /gate/tests.txt" in run_line
+	assert "--changed-files-file /results/changed.txt" in run_line
+	assert "comma" not in run_line
+	for flag in ("--network none", "--read-only", "--cap-drop ALL", "--security-opt no-new-privileges"):
+		assert flag in run_line
+	assert "--env" not in run_line
+	assert capture.read_text(encoding="utf-8") == "tests/test_a.py::test_x\n"
+	assert (tmp_path / "capture.tests.mode").read_text(encoding="utf-8").strip() == "444"
+	assert json.loads((out / "result.json").read_text(encoding="utf-8"))["status"] == "pass"
+
+
+def test_wrapper_without_tests_file_adds_no_mount_or_flag(tmp_path):
+	worktree = _worktree(tmp_path)
+	env, log = _wrapper_env(tmp_path)
+	proc, _ = _run_wrapper(tmp_path, worktree, MODULE_PATH, env)
+	assert proc.returncode == 0, proc.stderr
+	run_line = next(line for line in log.read_text(encoding="utf-8").splitlines() if line.startswith("run "))
+	assert "/gate/tests.txt" not in run_line and "--tests-only" not in run_line
+
+
+@pytest.mark.parametrize("kind,reason", [
+	("missing", "tests_file_missing"),
+	("symlink", "tests_file_not_regular"),
+	("directory", "tests_file_not_regular"),
+	("oversize", "tests_file_too_large"),
+	("empty", "usage_error"),
+])
+def test_wrapper_rejects_bad_tests_file(tmp_path, kind, reason):
+	worktree = _worktree(tmp_path)
+	env, log = _wrapper_env(tmp_path)
+	real = tmp_path / "real.txt"
+	real.write_text("tests/test_a.py\n", encoding="utf-8")
+	if kind == "missing":
+		value = str(tmp_path / "nope.txt")
+	elif kind == "symlink":
+		value = str(tmp_path / "link.txt")
+		os.symlink(real, value)
+	elif kind == "directory":
+		value = str(tmp_path / "adir")
+		os.mkdir(value)
+	elif kind == "oversize":
+		value = str(tmp_path / "big.txt")
+		Path(value).write_bytes(b"#" * 262145)
+	else:
+		value = ""
+	proc, out = _run_wrapper_with(tmp_path, worktree, env, "--tests-only", value)
+	assert proc.returncode == 0
+	result = json.loads((out / "result.json").read_text(encoding="utf-8"))
+	assert result["status"] == "unverified" and result["reason"] == reason
+	assert f"reason={reason}" in proc.stderr
+	assert not log.exists()
+
+
+TF_PR_NEW = "def test_ok():\n\tpass\n\n\ndef test_added_break():\n\tassert False\n"
+TF_BASE_NEW = "def test_ok():\n\tpass\n"
+
+
+def test_tests_file_named_test_missing_on_baseline_is_caused_by_the_change(tmp_path):
+	root = _repo(tmp_path, {"tests/test_a.py": TF_PR_NEW})
+	baseline = _repo(tmp_path, {"tests/test_a.py": TF_BASE_NEW}, name="baseline")
+	result = _tests_file_run(tmp_path, root, "tests/test_a.py::test_added_break\n", baseline)
+	# pytest exits 4 on the baseline (node not found); that is not inherited.
+	assert result["status"] == "fail"
+	assert [f["test"] for f in result["failures"]] == ["tests/test_a.py"]
+	assert result["inherited"] == []
+
+
+def test_tests_file_rejects_names_on_non_python_tests(tmp_path):
+	root = _repo(tmp_path, {"tests/test_ok.py": "", "tests/test_run.sh": "true\n"})
+	affected, rejected = gate.parse_tests_file(root, "tests/test_ok.py\ntests/test_run.sh::case_x\ntests/test_run.sh\n")
+	assert rejected == [{"item": "tests_file:line2", "reason": "tests_file_name_unsupported"}]
+	assert [entry["path"] for entry in affected] == ["tests/test_ok.py", "tests/test_run.sh"]
+
+
+def test_tests_file_empty_value_never_falls_back_to_selection(tmp_path, monkeypatch):
+	root = _repo(tmp_path, {"tests/test_ok.py": ""})
+
+	def boom(*args, **kwargs):
+		raise AssertionError("an empty --tests-only must not run the selection")
+
+	monkeypatch.setattr(gate, "select_tests", boom)
+	changed = tmp_path / "changed.txt"
+	changed.write_text("M\ttests/test_ok.py\n", encoding="utf-8")
+	out = tmp_path / "result.json"
+	assert gate.main(["run", "--repo-root", str(root), "--changed-files-file", str(changed), "--tests-only", "", "--timeout-minutes", "2", "--out", str(out)]) == 0
+	result = json.loads(out.read_text(encoding="utf-8"))
+	assert result["ran"] == []
+	assert result["unverified"] == [{"item": "tests_file", "reason": "tests_file_unreadable"}]
+
+
+def test_tests_file_named_test_missing_on_both_trees_is_inherited(tmp_path):
+	root = _repo(tmp_path, {"tests/test_a.py": TF_BASE_NEW})
+	baseline = _repo(tmp_path, {"tests/test_a.py": TF_BASE_NEW}, name="baseline")
+	result = _tests_file_run(tmp_path, root, "tests/test_a.py::test_nowhere\n", baseline)
+	# pytest exits 4 on both trees: the change did not cause it.
+	assert result["failures"] == []
+	assert [i["test"] for i in result["inherited"]] == ["tests/test_a.py"]
+	# pytest's `ERROR: not found:` line is no node error, so a missing node never
+	# proves a failure to the heal reproduction mapping.
+	assert result["inherited"][0]["error_names"] == []
+
+
+def test_error_node_names_parses_only_summary_lines():
+	tail = (
+		"ERROR tests/test_a.py::test_early - printed before the summary\n"
+		"=========================== short test summary info ============================\n"
+		"ERROR tests/test_a.py::test_x - RuntimeError: boom\n"
+		"2026-11-01T00:00:00.0Z ERROR tests/test_a.py::test_p[1] - fixture\n"
+		"log: ERROR tests/test_a.py::test_mid - noise\n"
+		"ERROR: not found: tests/test_a.py::test_gone\n"
+		"FAILED tests/test_a.py::test_f - assert 0\n"
+	)
+	assert gate.error_node_names(tail) == ["tests/test_a.py::test_x", "tests/test_a.py::test_p[1]"]
+	# Without the summary banner nothing counts (fail closed).
+	assert gate.error_node_names("ERROR tests/test_a.py::test_x - boom\n") == []
+
+
+def test_tests_file_setup_error_on_both_trees_lists_error_names(tmp_path):
+	body = "import pytest\n\n@pytest.fixture\ndef boom():\n\traise RuntimeError('boom')\n\ndef test_x(boom):\n\tpass\n"
+	root = _repo(tmp_path, {"tests/test_a.py": body})
+	baseline = _repo(tmp_path, {"tests/test_a.py": body}, name="baseline")
+	result = _tests_file_run(tmp_path, root, "tests/test_a.py::test_x\n", baseline)
+	assert result["failures"] == []
+	assert [(i["test"], i["names"], i["error_names"]) for i in result["inherited"]] == [
+		("tests/test_a.py", [], ["tests/test_a.py::test_x"])]
+
+
+def test_tests_file_names_ignored_by_whole_file_runners_are_unverified(tmp_path):
+	script = _repo(tmp_path, {"tests/test_m.py": "def test_x():\n\tpass\n\nif __name__ == '__main__':\n\ttest_x()\n"}, name="script")
+	units, unverified = gate.plan_units(script, {"affected_tests": [{"path": "tests/test_m.py", "reasons": ["tests_file"], "functions": ["test_x"]}]})
+	assert units[0]["argv"] == ["python3", "tests/test_m.py"]
+	assert unverified == [{"item": "tests/test_m.py", "reason": "tests_file_names_ignored"}]
+	override = _repo(tmp_path, {".ai/validate.yml": "prepush_test_command: run {files}\n", "tests/test_a.py": ""}, name="override")
+	units, unverified = gate.plan_units(override, {"affected_tests": [{"path": "tests/test_a.py", "reasons": ["tests_file"], "functions": ["test_x"]}]})
+	assert [u["id"] for u in units] == ["prepush_test_command"]
+	assert unverified == [{"item": "tests/test_a.py", "reason": "tests_file_names_ignored"}]
+	# Without --tests-only the selection's functions keep the old behaviour.
+	assert gate.plan_units(script, {"affected_tests": [{"path": "tests/test_m.py", "reasons": [], "functions": ["test_x"]}]})[1] == []
+
+
+def test_wrapper_trailing_tests_file_without_value_is_a_usage_error(tmp_path):
+	worktree = _worktree(tmp_path)
+	env, log = _wrapper_env(tmp_path)
+	proc, out = _run_wrapper_with(tmp_path, worktree, env, "--tests-only")
+	assert proc.returncode == 0
+	assert json.loads((out / "result.json").read_text(encoding="utf-8"))["reason"] == "usage_error"
+	assert not log.exists()
+
+
+@pytest.mark.parametrize("flag", ["--tests-file", "--expect-baseline-fail-file"])
+def test_wrapper_trailing_done_check_option_without_value_is_a_usage_error(tmp_path, flag):
+	# A trailing option used to loop forever in the parser (shift 2 failed).
+	worktree = _worktree(tmp_path)
+	env, log = _wrapper_env(tmp_path)
+	proc, out = _run_wrapper_with(tmp_path, worktree, env, flag)
+	assert proc.returncode == 0
+	assert json.loads((out / "result.json").read_text(encoding="utf-8"))["reason"] == "usage_error"
+	assert not log.exists()
+
+
+def test_wrapper_empty_done_check_value_is_logged_as_rejected(tmp_path):
+	worktree = _worktree(tmp_path)
+	env, log = _wrapper_env(tmp_path)
+	proc, out = _run_wrapper_with(tmp_path, worktree, env, "--tests-file", "")
+	assert proc.returncode == 0, proc.stderr
+	assert "reason=tests_file_rejected" in proc.stderr + proc.stdout
+	run_line = next(line for line in log.read_text(encoding="utf-8").splitlines() if line.startswith("run "))
+	assert "--tests-file" not in run_line and "dst=/inputs" not in run_line
+
+
+TF_PR_MIXED = "def test_added():\n\tpass\n\n\ndef test_old_break():\n\tassert False\n"
+TF_BASE_MIXED = "def test_old_break():\n\tassert False\n"
+
+
+def test_tests_file_multi_name_unit_missing_node_on_baseline_is_unverified(tmp_path):
+	root = _repo(tmp_path, {"tests/test_a.py": TF_PR_MIXED})
+	baseline = _repo(tmp_path, {"tests/test_a.py": TF_BASE_MIXED}, name="baseline")
+	result = _tests_file_run(tmp_path, root, "tests/test_a.py::test_added\ntests/test_a.py::test_old_break\n", baseline)
+	# pytest exits 4 on the baseline (test_added missing) without running
+	# test_old_break, so the inherited failure cannot be told apart.
+	assert result["failures"] == [] and result["inherited"] == []
+	assert [(u["item"], u["reason"]) for u in result["unverified"]] == [("tests/test_a.py", "baseline_error")]
+	assert result["status"] == "unverified"
+
+
+def test_tests_file_named_test_missing_on_pr_tree_only_is_unverified(tmp_path):
+	root = _repo(tmp_path, {"tests/test_a.py": TF_BASE_NEW})
+	baseline = _repo(tmp_path, {"tests/test_a.py": TF_BASE_NEW + "\n\ndef test_gone():\n\tassert False\n"}, name="baseline")
+	result = _tests_file_run(tmp_path, root, "tests/test_a.py::test_gone\n", baseline)
+	# The requested test never ran on this change's tree: not inherited.
+	assert result["failures"] == [] and result["inherited"] == []
+	assert [(u["item"], u["reason"]) for u in result["unverified"]] == [("tests/test_a.py", "baseline_error")]
+
+
+def test_tests_file_multi_name_unit_missing_node_on_both_trees_is_unverified(tmp_path):
+	root = _repo(tmp_path, {"tests/test_a.py": "def test_x():\n\tassert False\n"})
+	baseline = _repo(tmp_path, {"tests/test_a.py": "def test_x():\n\tpass\n"}, name="baseline")
+	result = _tests_file_run(tmp_path, root, "tests/test_a.py::test_stale\ntests/test_a.py::test_x\n", baseline)
+	# test_stale is missing on both trees, so pytest exits 4 on both without
+	# running test_x: the change-caused test_x failure must not pass as inherited.
+	assert result["failures"] == [] and result["inherited"] == []
+	assert [(u["item"], u["reason"]) for u in result["unverified"]] == [("tests/test_a.py", "baseline_error")]
+	assert result["status"] == "unverified"
+
+
+# --- Explicit done-check targets (issue #8427, P3) ----------------------------
+
+
+def _plain_tree(root: Path, files: dict[str, str]) -> Path:
+	for rel, text in files.items():
+		path = root / rel
+		path.parent.mkdir(parents=True, exist_ok=True)
+		path.write_text(text, encoding="utf-8")
+	return root
+
+
+def test_explicit_targets_are_validated_and_capped(tmp_path):
+	repo = _plain_tree(tmp_path / "repo", {"tests/a.py": "", "outside.py": ""})
+	(repo / "tests" / "link.py").symlink_to(repo / "outside.py")
+	lines = ["# comment", "", "tests/a.py", "tests/a.py", "tests/a.py::test_x", "../etc/passwd", "/abs.py",
+		"tests/./a.py", "tests/a.py::bad name", "tests/nope.py", "tests/link.py"]
+	targets, unverified = gate._parse_targets(lines, repo, "tests_file")
+	assert [t[0] for t in targets] == ["tests/a.py", "tests/a.py::test_x"]
+	reasons = {u["item"]: u["reason"] for u in unverified}
+	assert reasons == {
+		"../etc/passwd": "tests_file_invalid", "/abs.py": "tests_file_invalid", "tests/./a.py": "tests_file_invalid",
+		"tests/a.py::bad name": "tests_file_invalid", "tests/nope.py": "tests_file_missing", "tests/link.py": "tests_file_invalid",
+	}
+	many = [f"tests/a.py::test_{n}" for n in range(60)]
+	targets, unverified = gate._parse_targets(many, repo, "tests_file")
+	assert len(targets) == gate.MAX_EXPLICIT_TARGETS
+	assert unverified == [{"item": "tests_file", "reason": "too_many_targets"}]
+
+
+def test_explicit_targets_merge_with_path_selection():
+	selection = {"affected_tests": [{"path": "tests/a.py", "reasons": ["naming"], "functions": ["test_1"]}, {"path": "tests/c.py", "reasons": ["naming"]}]}
+	gate._merge_explicit_tests(selection, [("tests/a.py::test_2", "tests/a.py", "test_2"), ("tests/b.py", "tests/b.py", ""),
+		("tests/c.py::test_9", "tests/c.py", "test_9")])
+	by_path = {e["path"]: e for e in selection["affected_tests"]}
+	assert by_path["tests/a.py"]["functions"] == ["test_1", "test_2"]
+	assert "functions" not in by_path["tests/b.py"] and by_path["tests/b.py"]["reasons"] == ["explicit"]
+	assert "functions" not in by_path["tests/c.py"]
+	gate._merge_explicit_tests(selection, [("tests/a.py", "tests/a.py", "")])
+	assert "functions" not in by_path["tests/a.py"]
+
+
+def test_explicit_targets_run_on_head_and_red_on_base_targets_on_the_baseline(tmp_path):
+	head = _plain_tree(tmp_path / "head", {
+		"tests/red_case.py": "import sys\nsys.exit(0)\n",
+		"tests/green_case.py": "import sys\nsys.exit(0)\n",
+		"tests/new_case.py": "import sys\nsys.exit(0)\n",
+		"tests/broken_case.py": "import sys\nsys.exit(3)\n",
+	})
+	base = _plain_tree(tmp_path / "base", {
+		"tests/red_case.py": "import sys\nsys.exit(1)\n",
+		"tests/green_case.py": "import sys\nsys.exit(0)\n",
+		"tests/broken_case.py": "import sys\nsys.exit(0)\n",
+	})
+	result = gate.run_gate(head, {"affected_tests": [], "changed_files": []}, base, 2, 2,
+		explicit_tests=["tests/red_case.py", "tests/green_case.py", "tests/new_case.py", "tests/broken_case.py"],
+		expect_baseline_fail=["tests/red_case.py", "tests/green_case.py", "tests/new_case.py"])
+	assert result["acceptance"] == {
+		"tests/red_case.py": {"head": "pass", "base": "fail"},
+		"tests/green_case.py": {"head": "pass", "base": "pass"},
+		"tests/new_case.py": {"head": "pass", "base": "not_run", "base_reason": "absent_on_base"},
+		"tests/broken_case.py": {"head": "fail", "base": "not_run"},
+	}
+	assert result["selected"] == 0
+	assert [f["test"] for f in result["failures"]] == ["tests/broken_case.py"]
+	assert result["status"] == "fail" and result["schema"] == gate.RESULT_SCHEMA
+
+
+def test_run_without_target_options_has_no_acceptance_key(tmp_path):
+	head = _plain_tree(tmp_path / "head", {"tests/red_case.py": "import sys\nsys.exit(0)\n"})
+	result = gate.run_gate(head, {"affected_tests": [{"path": "tests/red_case.py", "reasons": ["changed_test"]}], "changed_files": []}, None, 2, 2)
+	assert "acceptance" not in result and result["status"] == "pass" and result["selected"] == 1
+
+
+def test_run_cli_reads_the_target_files(tmp_path):
+	head = _plain_tree(tmp_path / "head", {"tests/red_case.py": "import sys\nsys.exit(0)\n"})
+	base = _plain_tree(tmp_path / "base", {"tests/red_case.py": "import sys\nsys.exit(1)\n"})
+	changed, targets, out = tmp_path / "changed.txt", tmp_path / "tests.txt", tmp_path / "result.json"
+	changed.write_text("", encoding="utf-8")
+	targets.write_text("tests/red_case.py\n", encoding="utf-8")
+	assert gate.main(["run", "--repo-root", str(head), "--changed-files-file", str(changed), "--baseline-tree", str(base),
+		"--tests-file", str(targets), "--expect-baseline-fail-file", str(targets), "--out", str(out)]) == 0
+	data = json.loads(out.read_text(encoding="utf-8"))
+	assert data["acceptance"] == {"tests/red_case.py": {"head": "pass", "base": "fail"}}
+	assert gate.main(["run", "--repo-root", str(head), "--changed-files-file", str(changed),
+		"--tests-file", str(tmp_path / "missing.txt"), "--out", str(out)]) == 0
+	data = json.loads(out.read_text(encoding="utf-8"))
+	assert data["acceptance"] == {} and {"item": "tests_file", "reason": "tests_file_unreadable"} in data["unverified"]
+	assert data["status"] == "unverified"
+
+
+def test_run_cli_tests_file_adds_done_check_targets_to_the_selection(tmp_path):
+	# `--tests-file` (issue #8427 P3) adds to the affected-test selection;
+	# only `--tests-only` replaces it. The #8436 merge had `--tests-file`
+	# replace it, so a done-check skipped the change's own affected tests.
+	root = _repo(tmp_path, {"tests/test_a.py": "def test_ok():\n\tpass\n", "tests/test_b.py": "def test_ok():\n\tpass\n"})
+	changed, targets, out = tmp_path / "changed.txt", tmp_path / "tests.txt", tmp_path / "result.json"
+	changed.write_text("M\ttests/test_a.py\n", encoding="utf-8")
+	targets.write_text("tests/test_b.py\n", encoding="utf-8")
+	assert gate.main(["run", "--repo-root", str(root), "--changed-files-file", str(changed), "--tests-file", str(targets),
+		"--timeout-minutes", "2", "--out", str(out)]) == 0
+	data = json.loads(out.read_text(encoding="utf-8"))
+	# The selected test and the done-check target both ran (plus static checks).
+	assert sorted(r for r in data["ran"] if r.startswith("tests/")) == ["tests/test_a.py", "tests/test_b.py"]
+	assert data["acceptance"] == {"tests/test_b.py": {"head": "pass", "base": "not_run"}}
+	assert gate.main(["run", "--repo-root", str(root), "--changed-files-file", str(changed), "--tests-only", str(targets),
+		"--timeout-minutes", "2", "--out", str(out)]) == 0
+	assert json.loads(out.read_text(encoding="utf-8"))["ran"] == ["tests/test_b.py"]
+
+
+def test_wrapper_tests_file_is_a_done_check_input_not_a_test_list(tmp_path):
+	worktree = _worktree(tmp_path)
+	env, log = _wrapper_env(tmp_path)
+	listing = tmp_path / "tests.txt"
+	listing.write_text("tests/test_a.py\n", encoding="utf-8")
+	proc, out = _run_wrapper_with(tmp_path, worktree, env, "--tests-file", str(listing))
+	assert proc.returncode == 0, proc.stderr
+	run_line = next(line for line in log.read_text(encoding="utf-8").splitlines() if line.startswith("run "))
+	assert "--tests-file /inputs/tests.txt" in run_line and "dst=/inputs,readonly" in run_line
+	assert "/gate/tests.txt" not in run_line and "--tests-only" not in run_line
+	# A bad done-check file is logged and the run goes ahead, unlike --tests-only.
+	second = tmp_path / "second"
+	second.mkdir()
+	proc, out = _run_wrapper_with(second, worktree, env, "--tests-file", str(tmp_path / "missing.txt"))
+	assert proc.returncode == 0, proc.stderr
+	assert "reason=tests_file_rejected" in proc.stderr + proc.stdout
+	assert json.loads((out / "result.json").read_text(encoding="utf-8"))["status"] == "pass"
+
+
+def test_done_check_baseline_rerun_gets_the_floored_deadline(tmp_path, monkeypatch):
+	# Head run uses the whole budget: the red-on-base re-run still gets the
+	# same floored deadline classify_baseline got (one BASELINE_MIN_SECS window).
+	head = _plain_tree(tmp_path / "head", {"tests/red_case.py": "import sys\nsys.exit(0)\n"})
+	base = _plain_tree(tmp_path / "base", {"tests/red_case.py": "import sys\nsys.exit(1)\n"})
+	seen = []
+	real = gate.run_units
+
+	def fake_run_units(units, cwd, deadline, shards):
+		seen.append((Path(cwd).resolve(), deadline))
+		if Path(cwd).resolve() == head.resolve():
+			return [{**u, "status": "pass", "rc": 0, "tail": ""} for u in units]
+		return real(units, cwd, deadline, shards)
+
+	monkeypatch.setattr(gate, "run_units", fake_run_units)
+	t0 = time.monotonic()
+	result = gate.run_gate(head, {"affected_tests": [], "changed_files": []}, base, 1, 2,
+		explicit_tests=["tests/red_case.py"], expect_baseline_fail=["tests/red_case.py"])
+	base_calls = [d for cwd, d in seen if cwd == base.resolve()]
+	assert base_calls and all(d >= t0 + gate.BASELINE_MIN_SECS for d in base_calls)
+	assert result["acceptance"]["tests/red_case.py"]["base"] != "unverified"
+
+
+def test_red_on_base_target_failing_on_head_is_not_rerun_on_base(tmp_path, monkeypatch):
+	# A head-failing target scores "unmet" whatever its base result, so its
+	# base re-run would only use up the shared baseline window.
+	head = _plain_tree(tmp_path / "head", {"tests/broken_case.py": "import sys\nsys.exit(3)\n", "tests/red_case.py": "import sys\nsys.exit(0)\n"})
+	base = _plain_tree(tmp_path / "base", {"tests/broken_case.py": "import sys\nsys.exit(1)\n", "tests/red_case.py": "import sys\nsys.exit(1)\n"})
+	reran = []
+	real = gate._baseline_target_statuses
+
+	def spy(repo, baseline, targets, deadline, shards):
+		reran.extend(t[0] for t in targets)
+		return real(repo, baseline, targets, deadline, shards)
+
+	monkeypatch.setattr(gate, "_baseline_target_statuses", spy)
+	result = gate.run_gate(head, {"affected_tests": [], "changed_files": []}, base, 2, 2,
+		explicit_tests=["tests/broken_case.py", "tests/red_case.py"], expect_baseline_fail=["tests/broken_case.py", "tests/red_case.py"])
+	assert reran == ["tests/red_case.py"]
+	assert result["acceptance"]["tests/broken_case.py"] == {"head": "fail", "base": "not_run"}
+	assert result["acceptance"]["tests/red_case.py"] == {"head": "pass", "base": "fail"}

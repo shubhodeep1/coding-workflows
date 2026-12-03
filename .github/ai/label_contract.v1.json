@@ -109,6 +109,10 @@
       "color": "b60205",
       "description": "Orchestrator auto-answer loop blocked pending human intervention"
     },
+    "ai:waiting-on-dependency": {
+      "color": "fbca04",
+      "description": "Waiting on a PR, issue or release dependency; the poller resumes it when the dependency lands"
+    },
     "ai:merged": {
       "color": "5319e7",
       "description": "Linked PR merged"
@@ -189,6 +193,14 @@
       "color": "c5def5",
       "description": "Review queued behind an older open PR that edits the same files (merge train)"
     },
+    "ai:merge-lease-wait": {
+      "color": "c5def5",
+      "description": "Approved; waits for the merge lease on its base before updating or merging (merge lease)"
+    },
+    "ai:final-ci-merge-pending": {
+      "color": "c5def5",
+      "description": "Approved; the poll tick enables auto-merge when this head's final CI run passes"
+    },
     "ai:security-audit": {
       "color": "5319e7",
       "description": "Stable tracker issue for periodic default-branch security audits"
@@ -196,6 +208,14 @@
     "ai:retro": {
       "color": "5319e7",
       "description": "Stable tracker issue for weekly workflow retrospectives"
+    },
+    "ai:plan-autopilot": {
+      "color": "5319e7",
+      "description": "Stable status issue for the plan autopilot"
+    },
+    "ai:plan-decision": {
+      "color": "fbca04",
+      "description": "Plan the autopilot cannot refresh without a decision"
     },
     "ai:security": {
       "color": "0e8a16",
@@ -225,6 +245,14 @@
       "color": "b60205",
       "description": "Workflow failure heal chain hit the lineage cap; needs human attention"
     },
+    "ai:alert-triage": {
+      "color": "c5def5",
+      "description": "Issue filed by hourly alert triage for a captured workflow alert"
+    },
+    "ai:alert-self-fix": {
+      "color": "5319e7",
+      "description": "Pull request opened by alert self-fix for a pipeline-blocking alert"
+    },
     "ai:operator-step": {
       "color": "fbca04",
       "description": "Steps only a person can take; the pipeline continues and gated work stays off until they are done"
@@ -235,7 +263,7 @@
     },
     "ai:scheduled-validation-failed": {
       "color": "b60205",
-      "description": "Weekly scheduled validation of the default branch is failing (automation); closes when a later scheduled run passes"
+      "description": "Weekly scheduled validation of the default branch is failing; closes when a later run passes"
     },
     "ai:unblock-closed": {
       "color": "5c5c5c",
@@ -248,6 +276,18 @@
     "ai:engine-claude": {
       "color": "d4c5f9",
       "description": "Run every model role of this work on Claude (Opus 5.5, high effort); ai:codex wins when both are set"
+    },
+    "ai:acceptance-unmet": {
+      "color": "fbca04",
+      "description": "The PR does not yet meet its plan's done-check"
+    },
+    "ai:verify-pending": {
+      "color": "c5def5",
+      "description": "Merged; waiting for the check after merge"
+    },
+    "ai:stable-hotfix": {
+      "color": "d93f0b",
+      "description": "Alert self-fix cherry-pick of a merged main fix onto stable (fleet outage)"
     }
   },
   "phase_groups": [
@@ -270,6 +310,7 @@
         "ai:done",
         "ai:ready-to-merge",
         "ai:needs-human",
+        "ai:waiting-on-dependency",
         "ai:blocked",
         "ai:review-blocked",
         "ai:implementation-failed",

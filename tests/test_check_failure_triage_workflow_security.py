@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -12,8 +13,6 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-
-import yaml
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -25,7 +24,19 @@ TRIAGE_SCRIPT_PATH = REPO_ROOT / "scripts" / "check_failure_triage.sh"
 ISOLATED_HELPER_PATH = REPO_ROOT / "scripts" / "clarify_isolated_run.sh"
 
 
+# Cases that simulate a failing commit other than the PR head to test another
+# path (routing sha_mismatch, supersede not_current_head, failing-SHA context
+# collection, #6918) turn the stale-head gate off; it is covered on its own in
+# tests/test_check_failure_triage_owned_failures.py.
+HEAD_ADVANCED_GATE_OFF = {"CHECK_TRIAGE_SKIP_HEAD_ADVANCED_ENABLED": "false"}
+
+
 def _workflow() -> dict:
+	# Imported here, not at module level (issue #9120): the pre-push gate's
+	# container has no PyYAML, and tests/test_check_failure_triage_release_download_rerun.py
+	# loads this module as its harness for the collect-stage cases, which never parse YAML.
+	import yaml
+
 	return yaml.safe_load(WORKFLOW_PATH.read_text(encoding="utf-8"))
 
 
@@ -289,10 +300,12 @@ esac
 			prompt = root / "prompt"
 			prompt.write_text("diagnose\n", encoding="utf-8")
 			env = os.environ.copy()
-			for name in ("BASH_ENV", "ENV", "CLARIFY_SNAPSHOT_OMIT_AGENT_INSTRUCTIONS"):
+			for name in ("BASH_ENV", "ENV", "CLARIFY_SNAPSHOT_OMIT_AGENT_INSTRUCTIONS", "CLARIFY_SNAPSHOT_ALL_TEXT_ENABLED"):
 				env.pop(name, None)
 			env.update({
 				"CLARIFY_SOURCE_ROOT": str(checkout),
+				# Legacy roots/suffix filter; the all-text variant is in tests/test_clarify_isolated_run.py.
+				"CLARIFY_SNAPSHOT_ALL_TEXT_ENABLED": "false",
 				"MODEL_EDITOR": "openai/gpt-6-sol", "MODEL_REASONING_EFFORT": "high",
 				"OPENROUTER_API_KEY": "test-key",
 				"PATH": f"{bin_dir}{os.pathsep}{env.get('PATH', '')}",
@@ -331,8 +344,9 @@ esac
 	def test_triage_checkouts_do_not_persist_credentials(self) -> None:
 		triage_job = _workflow()["jobs"]["triage"]
 		checkouts = [step for step in triage_job["steps"] if step.get("uses", "").startswith("actions/checkout@")]
-		# Three normal checkouts plus the historical-mode default-branch fallback.
-		self.assertEqual(len(checkouts), 4)
+		# Three normal checkouts, the historical-mode default-branch fallback and
+		# the target-files guard's default-branch checkout (#9823).
+		self.assertEqual(len(checkouts), 5)
 		for checkout in checkouts:
 			self.assertIn(checkout["with"]["persist-credentials"], (False, "false"))
 
@@ -388,17 +402,23 @@ esac
 		workflow = _workflow()
 		posting_secret = "secrets.CHECK_TRIAGE_ISSUES_TOKEN"
 		post_step_name = "Post check-failure triage issue"
-		post_steps_seen = 0
+		# The note step comments on the heal issue that tracks a base-branch
+		# failure the collect stage skipped; it holds the Issues token and nothing else.
+		note_step_name = "Note PR failure on its base-branch heal issue"
+		posting_steps_seen: list[str] = []
 		for job_name, job in workflow["jobs"].items():
 			self.assertNotIn(posting_secret, json.dumps(job.get("env", {})), job_name)
 			for step in job.get("steps", []):
 				step_text = json.dumps({key: step.get(key) for key in ("env", "with", "run")})
-				if job_name == "triage" and step.get("name") == post_step_name:
-					post_steps_seen += 1
+				if job_name == "triage" and step.get("name") in (post_step_name, note_step_name):
+					posting_steps_seen.append(step.get("name"))
 					self.assertEqual(step_text.count(posting_secret), 1)
 				else:
 					self.assertNotIn(posting_secret, step_text, f"{job_name}: {step.get('name')}")
-		self.assertEqual(post_steps_seen, 1)
+		self.assertEqual(sorted(posting_steps_seen), sorted([post_step_name, note_step_name]))
+		note = _step(workflow["jobs"]["triage"], name=note_step_name)
+		note_secret_names = set(re.findall(r"secrets\.([A-Za-z0-9_]+)", json.dumps(note)))
+		self.assertEqual(note_secret_names, {"CHECK_TRIAGE_ISSUES_TOKEN"})
 		post = _step(workflow["jobs"]["triage"], name=post_step_name)
 		post_secret_names = {
 			match
@@ -999,8 +1019,27 @@ esac
 				"CHECK_TRIAGE_HISTORICAL_RUN_ID",
 				"CHECK_TRIAGE_HISTORICAL_JOB_ID",
 				"CHECK_TRIAGE_HISTORICAL_REPRO_DIR",
+				# Issue #9812: the final-CI run's display title (dispatch runs only).
+				"CHECK_TRIAGE_RUN_TITLE",
+				# Issue #10501: the failing run's attempt and id for the
+				# "Re-run evidence" block (workflow_run only, no secret).
+				"CHECK_TRIAGE_RUN_ATTEMPT",
+				"CHECK_TRIAGE_WORKFLOW_RUN_ID",
 			},
 		)
+		self.assertEqual(
+			run_env["CHECK_TRIAGE_RUN_ATTEMPT"],
+			"${{ github.event_name == 'workflow_run' && github.event.workflow_run.run_attempt || '' }}",
+		)
+		self.assertEqual(
+			run_env["CHECK_TRIAGE_WORKFLOW_RUN_ID"],
+			"${{ github.event_name == 'workflow_run' && github.event.workflow_run.id || '' }}",
+		)
+		self.assertEqual(
+			run_env["CHECK_TRIAGE_RUN_TITLE"],
+			"${{ github.event_name == 'workflow_run' && github.event.workflow_run.event == 'workflow_dispatch' && github.event.workflow_run.display_title || '' }}",
+		)
+		self.assertNotIn("CHECK_TRIAGE_RUN_TITLE", _step(triage_job, name="Diagnose check failure")["env"])
 		self.assertNotIn("GH_TOKEN", triage_job.get("env", {}))
 		self.assertNotIn("OPENROUTER_API_KEY", triage_job.get("env", {}))
 		self.assertNotIn("TG_BOT_SECRET", triage_job.get("env", {}))
@@ -1010,12 +1049,19 @@ esac
 		self.assertEqual(diagnose["env"]["CHECK_TRIAGE_STAGE"], "diagnose")
 		self.assertEqual(diagnose["env"]["CHECK_TRIAGE_PREPARE_ONLY"], "true")
 		self.assertEqual(diagnose["env"]["CHECK_TRIAGE_CHECK_RUN_ID"], "${{ inputs.check_run_id }}")
-		self.assertEqual(diagnose["env"]["CLARIFY_CODEX_VERSION"], "${{ vars.CODEX_VERSION || 'v0.114.0' }}")
+		self.assertEqual(diagnose["env"]["CLARIFY_CODEX_VERSION"], "${{ vars.CODEX_VERSION || 'v0.171.0' }}")
 		self.assertEqual(diagnose["if"], "${{ steps.collect_triage.outputs.ready == 'true' }}")
 		post = _step(triage_job, name="Post check-failure triage issue")
 		self.assertLess(post["run"].index("triage_post_check_name="), post["run"].index("gh_retry gh issue create"))
-		self.assertIn('--title "CI failure: ${triage_post_check_name} on PR #${PR_NUMBER}"', post["run"])
+		# Issue #9674: the title is built in triage_post_title; the per-PR title
+		# stays the default and a base-keyed issue names its base branch.
+		self.assertIn('triage_post_title="CI failure: ${triage_post_check_name} on PR #${PR_NUMBER}"', post["run"])
+		self.assertIn('triage_post_title="CI failure: ${triage_post_check_name} on ${triage_post_base_ref} (first seen on PR #${PR_NUMBER})"', post["run"])
+		self.assertIn('--title "${triage_post_title}"', post["run"])
+		self.assertLess(post["run"].index("triage_post_check_name="), post["run"].index("triage_post_title="))
 		self.assertNotIn('--title "CI failure: ${CHECK_NAME}', post["run"])
+		self.assertNotIn("CHECK_NAME}", post["run"].split("triage_post_title=", 1)[1].split("--title", 1)[0])
+		self.assertEqual(triage_job["env"]["CHECK_FAILURE_TRIAGE_MAX_OPEN_ISSUES"], "${{ vars.CHECK_FAILURE_TRIAGE_MAX_OPEN_ISSUES || '5' }}")
 		self.assertEqual(post["if"], "${{ steps.diagnose_triage.outputs.ready == 'true' && steps.upstream_route.outputs.routed != 'true' }}")
 		self.assertEqual(post["env"]["GH_TOKEN"], "${{ secrets.CHECK_TRIAGE_ISSUES_TOKEN }}")
 		self.assertIn('cd "${CHECK_TRIAGE_TRUSTED_SUPPORT_DIR:?trusted support is required}"', post["run"])
@@ -1273,7 +1319,10 @@ def _run_collect_stage(
 			"html_url": "https://github.com/owner/repo/pull/17",
 			"body": "",
 			"head": {"ref": head_ref, "sha": pr_head_sha, **({"repo": {"full_name": head_repo}} if head_repo is not None else {})},
-			"base": {"repo": {"full_name": "owner/repo"}, **({"ref": base["ref"]} if base else {})},
+			"base": {
+				"repo": {"full_name": "owner/repo", **({"default_branch": base["default_branch"]} if base and "default_branch" in base else {})},
+				**({"ref": base["ref"]} if base else {}),
+			},
 		}
 	if pr_payload_overrides:
 		pr_payload = {**pr_payload, **pr_payload_overrides}
@@ -1295,12 +1344,32 @@ case "$*" in
     esac ;;
   "api repos/owner/repo/pulls/17") if [ -n "${MOCK_PR_FAIL:-}" ]; then exit 1; fi; printf '%s\\n' "${MOCK_PR_PAYLOAD}" ;;
   "api --paginate --slurp repos/owner/repo/commits/"*"/check-runs?per_page=100") printf '[{"check_runs": []}]\\n' ;;
-  "api repos/owner/repo/actions/runs/1 --jq .workflow_id "*)
+  "api repos/owner/repo/actions/runs/1 --jq [(.workflow_id "*)
     [ -n "${MOCK_BASE_WORKFLOW_ID:-}" ] || exit 1
-    printf '%s\\n' "${MOCK_BASE_WORKFLOW_ID}" ;;
+    printf '%s %s\\n' "${MOCK_BASE_WORKFLOW_ID}" "${MOCK_BASE_WORKFLOW_PATH:-}" ;;
+  "api -X GET repos/owner/repo/issues -f state=open -f labels=ai:workflow-heal -f sort=created -f direction=asc -F per_page=100")
+    if [ -n "${MOCK_HEAL_LIST_FAIL:-}" ]; then echo 'gh: Server Error (HTTP 502)' >&2; exit 1; fi
+    printf '%s\\n' "${MOCK_HEAL_ISSUES:-[]}" ;;
+  "api repos/owner/repo/actions/runs/1/jobs?filter=latest&per_page=100")
+    if [ -n "${MOCK_PR_JOBS_FAIL:-}" ]; then echo 'gh: Server Error (HTTP 502)' >&2; exit 1; fi
+    printf '%s\\n' "${MOCK_PR_JOBS:-}" ;;
+  "api repos/owner/repo/actions/runs/"*"/jobs?filter=latest&per_page=100")
+    if [ -n "${MOCK_BASE_JOBS_FAIL:-}" ]; then echo 'gh: Server Error (HTTP 502)' >&2; exit 1; fi
+    printf '%s\\n' "${MOCK_BASE_JOBS:-}" ;;
   "api repos/owner/repo/actions/workflows/"*"/runs?branch="*"&event=push&per_page=1 --jq "*)
     [ -n "${MOCK_BASE_CONCLUSION+set}" ] || exit 1
-    printf '%s\\n' "${MOCK_BASE_CONCLUSION}" ;;
+    printf '%s\\n' "${MOCK_BASE_CONCLUSION}${MOCK_BASE_RUN_ID:+ ${MOCK_BASE_RUN_ID}}" ;;
+  "api repos/owner/repo/actions/workflows/"*"/runs?branch="*"&per_page=10 --jq "*)
+    # ci.yml base gate (issue #10156): push and scheduled runs, filtered by
+    # the script's own --jq when a runs page is given.
+    if [ -n "${MOCK_BASE_RUNS_PAGE:-}" ]; then
+      base_jq=""; base_prev=""
+      for base_arg in "$@"; do [ "${base_prev}" = "--jq" ] && base_jq="${base_arg}"; base_prev="${base_arg}"; done
+      printf '%s' "${MOCK_BASE_RUNS_PAGE}" | jq -r "${base_jq}" || exit 1
+      exit 0
+    fi
+    [ -n "${MOCK_BASE_CONCLUSION+set}" ] || exit 1
+    printf '%s\\n' "${MOCK_BASE_CONCLUSION}${MOCK_BASE_RUN_ID:+ ${MOCK_BASE_RUN_ID}}" ;;
   "api -X GET repos/owner/repo/commits/"*"/check-runs -f check_name="*)
     [ -n "${MOCK_BASE_CHECK_CONCLUSION+set}" ] || exit 1
     printf '%s\\n' "${MOCK_BASE_CHECK_CONCLUSION}" ;;
@@ -1324,6 +1393,28 @@ case "$*" in
     [ -n "${MOCK_HIST_LOG_FILE:-}" ] || { echo 'gh: HTTP 410: Gone (HTTP 410)' >&2; exit 1; }
     cat "${MOCK_HIST_LOG_FILE}" ;;
   "label create "*) ;;
+  "api repos/owner/repo/actions/runs/1")
+    [ -n "${MOCK_RD_RUN:-}" ] || { echo 'gh: Not Found (HTTP 404)' >&2; exit 1; }
+    printf '%s\\n' "${MOCK_RD_RUN}" ;;
+  "api -X GET repos/owner/repo/actions/runs/1/attempts/1/jobs -f per_page=100")
+    [ -n "${MOCK_RD_JOBS:-}" ] || { echo 'gh: Not Found (HTTP 404)' >&2; exit 1; }
+    printf '%s\\n' "${MOCK_RD_JOBS}" ;;
+  "api -X GET repos/owner/repo/check-runs/"*"/annotations -f per_page=100")
+    rd_check_run_id="${4#repos/owner/repo/check-runs/}"
+    rd_check_run_id="${rd_check_run_id%/annotations}"
+    rd_annotation_file="${MOCK_RD_ANNOTATIONS_DIR:-/nonexistent}/${rd_check_run_id}.json"
+    [ -f "${rd_annotation_file}" ] || { echo 'gh: Not Found (HTTP 404)' >&2; exit 1; }
+    cat "${rd_annotation_file}" ;;
+  "api -i -X POST repos/owner/repo/actions/runs/1/rerun-failed-jobs")
+    rd_rerun_status="${MOCK_RD_RERUN_STATUS:-201}"
+    printf 'HTTP/2.0 %s Mock\\r\\n\\r\\n{"message":"rerun-secret-body"}\\n' "${rd_rerun_status}"
+    [ "${rd_rerun_status}" = 201 ] && exit 0
+    exit "${MOCK_RD_RERUN_EXIT:-1}" ;;
+  "api -i -X POST repos/owner/repo/actions/jobs/"*"/rerun")
+    rd_rerun_status="${MOCK_RD_RERUN_STATUS:-201}"
+    printf 'HTTP/2.0 %s Mock\\r\\n\\r\\n{"message":"rerun-secret-body"}\\n' "${rd_rerun_status}"
+    [ "${rd_rerun_status}" = 201 ] && exit 0
+    exit "${MOCK_RD_RERUN_EXIT:-1}" ;;
   *) printf 'unexpected gh call: %s\\n' "$*" >&2; exit 2 ;;
 esac
 """,
@@ -1340,6 +1431,11 @@ esac
 	env.update(
 		{
 			"CHECK_FAILURE_TRIAGE_ENABLED": "true",
+			# Issue #9120: the release-download re-run gate is off here so the
+			# existing call expectations hold; extra_env turns it on (see
+			# tests/test_check_failure_triage_release_download_rerun.py) and the
+			# MOCK_RD_* routes above serve its reads and re-run POST.
+			"CHECK_FAILURE_TRIAGE_RELEASE_DOWNLOAD_RERUN_ENABLED": "false",
 			"CHECK_RUNS_AUTOFIX_ENABLED": "true" if check_runs_enabled else "false",
 			"CHECK_RUNS_WAIT_TIMEOUT_SECS": "0",
 			"CHECK_TRIAGE_CHECK_CONCLUSION": "failure",
@@ -1364,8 +1460,12 @@ esac
 	if base:
 		if "workflow_id" in base:
 			env["MOCK_BASE_WORKFLOW_ID"] = base["workflow_id"]
+		if "workflow_path" in base:
+			env["MOCK_BASE_WORKFLOW_PATH"] = base["workflow_path"]
 		if "conclusion" in base:
 			env["MOCK_BASE_CONCLUSION"] = base["conclusion"]
+		if "base_run_id" in base:
+			env["MOCK_BASE_RUN_ID"] = base["base_run_id"]
 		if "check_conclusion" in base:
 			env["MOCK_BASE_CHECK_CONCLUSION"] = base["check_conclusion"]
 	env.update(extra_env or {})
@@ -1594,6 +1694,7 @@ class CheckFailureTriageFailingShaContextTests(unittest.TestCase):
 		capture: dict = {}
 		proc, outputs, _metadata = _run_collect_stage(
 			parent_body="", pr_head_sha="b" * 40, check_runs_enabled=True, capture=capture,
+			extra_env=HEAD_ADVANCED_GATE_OFF,
 		)
 		self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 		self.assertEqual(outputs.get("ready"), "true")
@@ -1861,9 +1962,145 @@ class CheckFailureTriageBaseGateTests(unittest.TestCase):
 		self.assertNotIn("ready", outputs)
 		self.assertEqual(metadata, {})
 		self.assertIn(
-			"api repos/owner/repo/actions/workflows/9/runs?branch=main&event=push&per_page=1 --jq .workflow_runs[0] | if . == null then \"\" elif .status == \"completed\" then (.conclusion // \"\") else \"pending\" end",
+			"api repos/owner/repo/actions/workflows/9/runs?branch=main&event=push&per_page=1 --jq .workflow_runs[0] | if . == null then \"\" elif .status == \"completed\" then ((.conclusion // \"\") + \" \" + (.id // \"\" | tostring)) else \"pending\" end",
 			calls,
 		)
+
+	def test_ci_base_gate_reads_push_and_scheduled_runs(self) -> None:
+		"""Issue #10156: for ci.yml, a red scheduled full run newer than a green
+		push (delta) run reads as a red base; other workflows keep the push read."""
+		page = json.dumps({"workflow_runs": [
+			{"id": 31, "event": "schedule", "status": "completed", "conclusion": "failure"},
+			{"id": 30, "event": "workflow_dispatch", "status": "completed", "conclusion": "success"},
+			{"id": 29, "event": "push", "status": "completed", "conclusion": "success"},
+		]})
+		calls: list[str] = []
+		proc, outputs, _metadata = _run_collect_stage(
+			parent_body=PLAIN_SOURCE,
+			base={"ref": "main", "workflow_id": "9", "workflow_path": ".github/workflows/ci.yml"},
+			extra_env={"MOCK_BASE_RUNS_PAGE": page}, calls_path=calls,
+		)
+		self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+		self.assertIn("CHECK_TRIAGE base_gate outcome=file base=main base_conclusion=failure pr=17", proc.stdout)
+		self.assertEqual(outputs.get("ready"), "true")
+		self.assertTrue(any("/runs?branch=main&per_page=10 --jq " in call for call in calls), calls)
+		self.assertFalse(any("&event=push&per_page=1" in call for call in calls), calls)
+
+		green = json.dumps({"workflow_runs": [
+			{"id": 41, "event": "workflow_dispatch", "status": "completed", "conclusion": "failure"},
+			{"id": 40, "event": "push", "status": "completed", "conclusion": "success"},
+		]})
+		proc, outputs, _metadata = _run_collect_stage(
+			parent_body=PLAIN_SOURCE,
+			base={"ref": "main", "workflow_id": "9", "workflow_path": ".github/workflows/ci.yml"},
+			extra_env={"MOCK_BASE_RUNS_PAGE": green},
+		)
+		self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+		self.assertIn("CHECK_TRIAGE skip reason=pr_specific_failure base=main base_conclusion=success pr=17 check=CI", proc.stdout)
+
+	def test_ci_base_gate_orders_completed_runs_by_completion(self) -> None:
+		"""A delta push created after a scheduled full run but finishing green
+		first does not hide the red scheduled run; an in-progress newest run
+		still reads as pending."""
+		page = json.dumps({"workflow_runs": [
+			{"id": 51, "event": "push", "status": "completed", "conclusion": "success",
+				"created_at": "2026-11-26T22:35:00Z", "updated_at": "2026-11-26T22:45:00Z"},
+			{"id": 50, "event": "schedule", "status": "completed", "conclusion": "failure",
+				"created_at": "2026-11-26T22:30:00Z", "updated_at": "2026-11-26T22:55:00Z"},
+		]})
+		proc, outputs, _metadata = _run_collect_stage(
+			parent_body=PLAIN_SOURCE,
+			base={"ref": "main", "workflow_id": "9", "workflow_path": ".github/workflows/ci.yml"},
+			extra_env={"MOCK_BASE_RUNS_PAGE": page},
+		)
+		self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+		self.assertIn("CHECK_TRIAGE base_gate outcome=file base=main base_conclusion=failure pr=17", proc.stdout)
+		self.assertEqual(outputs.get("ready"), "true")
+
+	def test_ci_base_gate_green_push_created_before_the_red_run_finished_stays_red(self) -> None:
+		"""A delta push created while the scheduled full run was running, and
+		finishing green after it failed, does not clear the red base; a green
+		run created after the red run finished does."""
+		red = {"id": 60, "event": "schedule", "status": "completed", "conclusion": "failure",
+			"created_at": "2026-11-26T22:30:00Z", "updated_at": "2026-11-26T22:40:00Z"}
+		early = {"id": 61, "event": "push", "status": "completed", "conclusion": "success",
+			"created_at": "2026-11-26T22:35:00Z", "updated_at": "2026-11-26T22:45:00Z"}
+		proc, outputs, _metadata = _run_collect_stage(
+			parent_body=PLAIN_SOURCE,
+			base={"ref": "main", "workflow_id": "9", "workflow_path": ".github/workflows/ci.yml"},
+			extra_env={"MOCK_BASE_RUNS_PAGE": json.dumps({"workflow_runs": [early, red]})},
+		)
+		self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+		self.assertIn("CHECK_TRIAGE base_gate outcome=file base=main base_conclusion=failure pr=17", proc.stdout)
+		self.assertEqual(outputs.get("ready"), "true")
+
+		late = {"id": 62, "event": "push", "status": "completed", "conclusion": "success",
+			"created_at": "2026-11-26T22:41:00Z", "updated_at": "2026-11-26T22:50:00Z"}
+		proc, outputs, _metadata = _run_collect_stage(
+			parent_body=PLAIN_SOURCE,
+			base={"ref": "main", "workflow_id": "9", "workflow_path": ".github/workflows/ci.yml"},
+			extra_env={"MOCK_BASE_RUNS_PAGE": json.dumps({"workflow_runs": [late, early, red]})},
+		)
+		self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+		self.assertIn("CHECK_TRIAGE skip reason=pr_specific_failure base=main base_conclusion=success pr=17 check=CI", proc.stdout)
+
+	def test_ci_base_gate_green_push_queued_behind_the_red_run_clears_it(self) -> None:
+		"""A push created before the red run finished but queued behind it in
+		ci-push-<ref> (run_started_at after the red run's updated_at) clears it."""
+		red = {"id": 70, "event": "push", "status": "completed", "conclusion": "failure",
+			"created_at": "2026-11-26T10:00:00Z", "run_started_at": "2026-11-26T10:00:05Z", "updated_at": "2026-11-26T10:30:00Z"}
+		queued = {"id": 71, "event": "push", "status": "completed", "conclusion": "success",
+			"created_at": "2026-11-26T10:15:00Z", "run_started_at": "2026-11-26T10:30:05Z", "updated_at": "2026-11-26T11:00:00Z"}
+		proc, _outputs, _metadata = _run_collect_stage(
+			parent_body=PLAIN_SOURCE,
+			base={"ref": "main", "workflow_id": "9", "workflow_path": ".github/workflows/ci.yml"},
+			extra_env={"MOCK_BASE_RUNS_PAGE": json.dumps({"workflow_runs": [queued, red]})},
+		)
+		self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+		self.assertIn("CHECK_TRIAGE skip reason=pr_specific_failure base=main base_conclusion=success pr=17 check=CI", proc.stdout)
+
+	def test_ci_base_gate_partial_rerun_of_a_delta_push_stays_red(self) -> None:
+		"""A re-run (run_attempt 2) starting after the red run finished counts
+		from created_at: it reuses the first attempt's delta selection."""
+		red = {"id": 72, "event": "schedule", "status": "completed", "conclusion": "failure",
+			"created_at": "2026-11-26T22:30:00Z", "updated_at": "2026-11-26T22:40:00Z"}
+		rerun = {"id": 73, "event": "push", "status": "completed", "conclusion": "success", "run_attempt": 2,
+			"created_at": "2026-11-26T22:35:00Z", "run_started_at": "2026-11-26T23:00:00Z", "updated_at": "2026-11-26T23:10:00Z"}
+		proc, outputs, _metadata = _run_collect_stage(
+			parent_body=PLAIN_SOURCE,
+			base={"ref": "main", "workflow_id": "9", "workflow_path": ".github/workflows/ci.yml"},
+			extra_env={"MOCK_BASE_RUNS_PAGE": json.dumps({"workflow_runs": [rerun, red]})},
+		)
+		self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+		self.assertIn("CHECK_TRIAGE base_gate outcome=file base=main base_conclusion=failure pr=17", proc.stdout)
+		self.assertEqual(outputs.get("ready"), "true")
+
+	def test_ci_base_gate_in_flight_scheduled_run_below_a_green_push_is_pending(self) -> None:
+		"""A scheduled full run still in progress (ci-schedule-<ref>) below a
+		later-created delta push that already finished green holds the gate."""
+		push = {"id": 81, "event": "push", "status": "completed", "conclusion": "success",
+			"created_at": "2026-11-26T22:35:00Z", "updated_at": "2026-11-26T22:45:00Z"}
+		scheduled = {"id": 80, "event": "schedule", "status": "in_progress", "conclusion": None,
+			"created_at": "2026-11-26T22:30:00Z", "updated_at": "2026-11-26T22:46:00Z"}
+		proc, outputs, metadata = _run_collect_stage(
+			parent_body=PLAIN_SOURCE,
+			base={"ref": "main", "workflow_id": "9", "workflow_path": ".github/workflows/ci.yml"},
+			extra_env={"MOCK_BASE_RUNS_PAGE": json.dumps({"workflow_runs": [push, scheduled]})},
+		)
+		self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+		self.assertIn("CHECK_TRIAGE skip reason=base_pending base=main pr=17", proc.stdout)
+		self.assertNotIn("ready", outputs)
+		self.assertEqual(metadata, {})
+
+	def test_non_ci_base_gate_keeps_the_push_read(self) -> None:
+		calls: list[str] = []
+		proc, _outputs, _metadata = _run_collect_stage(
+			parent_body=PLAIN_SOURCE,
+			base={"ref": "main", "workflow_id": "9", "workflow_path": ".github/workflows/other.yml", "conclusion": "success"},
+			calls_path=calls,
+		)
+		self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+		self.assertTrue(any("/runs?branch=main&event=push&per_page=1 --jq " in call for call in calls), calls)
 
 	def test_failing_or_unknown_base_still_files(self) -> None:
 		for base, expected in (
@@ -1966,7 +2203,7 @@ class CheckFailureTriageBaseGateTests(unittest.TestCase):
 		# pending newest run reads as "pending", which defers (#7140).
 		source = (REPO_ROOT / "scripts" / "check_failure_triage.sh").read_text(encoding="utf-8")
 		self.assertNotIn("&status=completed", source)
-		jq_filter = '.workflow_runs[0] | if . == null then "" elif .status == "completed" then (.conclusion // "") else "pending" end'
+		jq_filter = '.workflow_runs[0] | if . == null then "" elif .status == "completed" then ((.conclusion // "") + " " + (.id // "" | tostring)) else "pending" end'
 		self.assertIn(jq_filter, source)
 		for payload, expected in (
 			({"workflow_runs": [{"status": "in_progress", "conclusion": None}, {"status": "completed", "conclusion": "success"}]}, "pending"),
@@ -2089,6 +2326,397 @@ def _write_repro_group(root: Path, group: int, *, shard_logs: dict[int, str] | N
 		(group_dir / "out" / f"poll_shard_{shard}.log").write_text(log_text, encoding="utf-8")
 		(group_dir / "out" / f"poll_shard_{shard}.rc").write_text("1\n" if "  FAIL  " in log_text else "0\n", encoding="utf-8")
 	return group_dir
+
+
+def _heal_issue(number: int, *, workflow: str = ".github/workflows/ci.yml", branch: str = "main",
+		source: str = "owner/repo#run", association: str = "OWNER", is_pr: bool = False) -> dict:
+	"""An open ai:workflow-heal issue as scripts/workflow_failure_heal.py writes it."""
+	body = "\n".join([
+		"<!-- workflow-failure-heal:fp=" + "1" * 64 + " -->",
+		"<!-- workflow-failure-heal:gen=1 -->",
+		"<!-- workflow-failure-heal:root=" + "1" * 64 + " -->",
+		f"<!-- workflow-failure-heal:source={source} -->",
+		"<!-- workflow-failure-heal:classification=workflow-defect -->",
+		f"<!-- workflow-failure-heal:workflow={workflow} -->",
+		"",
+		f"- **Target branch:** `{branch}`",
+		"",
+		"## Automated workflow failure heal (generation 1 of max 3)",
+	])
+	issue = {"number": number, "body": body, "author_association": association}
+	if is_pr:
+		issue["pull_request"] = {"url": "https://api.github.com/repos/owner/repo/pulls/1"}
+	return issue
+
+
+TRACKED_BASE = {
+	"ref": "main", "default_branch": "main", "workflow_id": "9", "workflow_path": ".github/workflows/ci.yml",
+	"conclusion": "failure", "base_run_id": "2",
+}
+
+
+def _jobs(*jobs: tuple[str, str | None], total: int | None = None) -> str:
+	"""A GET actions/runs/<id>/jobs page holding (name, conclusion) pairs."""
+	return json.dumps({
+		"total_count": len(jobs) if total is None else total,
+		"jobs": [{"name": name, "conclusion": conclusion} for name, conclusion in jobs],
+	})
+
+
+PR_JOBS = _jobs(("lint", "success"), ("tests (ubuntu)", "failure"))
+BASE_JOBS = _jobs(("lint", "success"), ("tests (ubuntu)", "failure"), ("docs", "failure"))
+
+
+class CheckFailureTriageBaseTrackedTests(unittest.TestCase):
+	"""A failure the default branch already has, tracked by an open heal issue,
+	gets no per-PR triage issue (#9215 and the five issues filed beside it)."""
+
+	def _collect(self, base: dict, heal_issues: list[dict] | None, **env: str):
+		extra = {
+			"MOCK_HEAL_ISSUES": json.dumps(heal_issues if heal_issues is not None else []),
+			"MOCK_PR_JOBS": PR_JOBS,
+			"MOCK_BASE_JOBS": BASE_JOBS,
+		}
+		extra.update(env)
+		calls: list[str] = []
+		tracked: dict = {}
+
+		def inspect(runtime_dir: Path, _env: dict) -> None:
+			path = runtime_dir / "triage_base_tracked.json"
+			if path.exists():
+				tracked.update(json.loads(path.read_text(encoding="utf-8")))
+
+		proc, outputs, metadata = _run_collect_stage(
+			parent_body=PLAIN_SOURCE, base=base, extra_env=extra, calls_path=calls, inspect=inspect,
+		)
+		self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+		return proc, outputs, metadata, calls, tracked
+
+	def test_tracked_default_branch_failure_files_no_issue(self) -> None:
+		proc, outputs, metadata, calls, tracked = self._collect(TRACKED_BASE, [_heal_issue(9215)])
+		self.assertIn(
+			"CHECK_TRIAGE skip reason=base_failure_tracked heal_issue=9215 workflow=.github/workflows/ci.yml base=main pr=17 check=CI",
+			proc.stdout,
+		)
+		self.assertNotIn("ready", outputs)
+		self.assertEqual(outputs.get("base_failure_tracked"), "9215")
+		self.assertEqual(metadata, {})
+		self.assertEqual(tracked, {
+			"heal_issue": "9215", "pr_number": "17", "head_sha": "a" * 40, "run_id": "1",
+			"base_ref": "main", "workflow_path": ".github/workflows/ci.yml",
+		})
+		# One run read (workflow id and path together) and one heal listing.
+		self.assertEqual(sum(call.startswith("api repos/owner/repo/actions/runs/1 ") for call in calls), 1)
+		self.assertEqual(sum("labels=ai:workflow-heal" in call for call in calls), 1)
+		# One jobs read for the PR run and one for main's newest run (id 2).
+		self.assertIn("api repos/owner/repo/actions/runs/1/jobs?filter=latest&per_page=100", calls)
+		self.assertIn("api repos/owner/repo/actions/runs/2/jobs?filter=latest&per_page=100", calls)
+		self.assertEqual(sum("/jobs?" in call for call in calls), 2)
+
+	def test_pr_job_that_main_runs_green_still_files(self) -> None:
+		# The workflow fails on main, but this PR's failing job passes there: a
+		# PR-specific failure the heal issue does not cover.
+		for pr_jobs in (
+			_jobs(("lint", "failure"), ("tests (ubuntu)", "failure")),
+			_jobs(("lint", "failure")),
+			# No failed job on the PR side: nothing proves the failure is main's.
+			_jobs(("lint", "success")),
+		):
+			with self.subTest(pr_jobs=pr_jobs):
+				proc, outputs, metadata, _calls, tracked = self._collect(TRACKED_BASE, [_heal_issue(9215)], MOCK_PR_JOBS=pr_jobs)
+				self.assertIn(
+					"CHECK_TRIAGE base_tracked outcome=file reason=failed_jobs_differ heal_issue=9215 workflow=.github/workflows/ci.yml base=main pr=17",
+					proc.stdout,
+				)
+				self.assertNotIn("skip reason=base_failure_tracked", proc.stdout)
+				self.assertNotIn("metadata_write_failed", proc.stdout)
+				self.assertIn("CHECK_TRIAGE base_gate outcome=file base=main base_conclusion=failure", proc.stdout)
+				self.assertNotIn("base_failure_tracked", outputs)
+				self.assertEqual(outputs.get("ready"), "true")
+				self.assertEqual(metadata.get("generation"), "1")
+				self.assertEqual(tracked, {})
+
+	def test_cancelled_pr_job_does_not_make_the_jobs_differ(self) -> None:
+		# Issue #9812: a PR job cancelled by a newer push is not a failure, so
+		# the PR's real failure that main shares is still folded into the heal
+		# issue; a timed_out job keeps counting as failed on either side.
+		for pr_jobs, base_jobs in (
+			(_jobs(("lint", "success"), ("tests (ubuntu)", "failure"), ("e2e", "cancelled")), BASE_JOBS),
+			(_jobs(("tests (ubuntu)", "timed_out"), ("e2e", "cancelled")), _jobs(("tests (ubuntu)", "timed_out"))),
+			(_jobs(("tests (ubuntu)", "failure"), ("e2e", None), ("x", "action_required")), BASE_JOBS),
+		):
+			with self.subTest(pr_jobs=pr_jobs):
+				proc, outputs, _metadata, _calls, tracked = self._collect(
+					TRACKED_BASE, [_heal_issue(9215)], MOCK_PR_JOBS=pr_jobs, MOCK_BASE_JOBS=base_jobs,
+				)
+				self.assertIn("skip reason=base_failure_tracked heal_issue=9215", proc.stdout)
+				self.assertNotIn("failed_jobs_differ", proc.stdout)
+				self.assertEqual(outputs.get("base_failure_tracked"), "9215")
+				self.assertEqual(tracked.get("heal_issue"), "9215")
+
+	def test_timed_out_pr_job_that_main_does_not_fail_still_files(self) -> None:
+		for pr_jobs, base_jobs in (
+			(_jobs(("tests (ubuntu)", "failure"), ("e2e", "timed_out")), BASE_JOBS),
+			# A base job that was only cancelled does not cover a PR failure.
+			(_jobs(("tests (ubuntu)", "failure")), _jobs(("tests (ubuntu)", "cancelled"))),
+		):
+			with self.subTest(pr_jobs=pr_jobs, base_jobs=base_jobs):
+				proc, outputs, _metadata, _calls, tracked = self._collect(
+					TRACKED_BASE, [_heal_issue(9215)], MOCK_PR_JOBS=pr_jobs, MOCK_BASE_JOBS=base_jobs,
+				)
+				self.assertIn("base_tracked outcome=file reason=failed_jobs_differ heal_issue=9215", proc.stdout)
+				self.assertEqual(outputs.get("ready"), "true")
+				self.assertEqual(tracked, {})
+
+	def test_unreadable_jobs_file_as_before(self) -> None:
+		for env in (
+			{"MOCK_PR_JOBS_FAIL": "1"},
+			{"MOCK_BASE_JOBS_FAIL": "1"},
+			# A page that does not hold every PR job could hide a distinct failure.
+			{"MOCK_PR_JOBS": _jobs(("tests (ubuntu)", "failure"), total=101)},
+			{"MOCK_PR_JOBS": "not json"},
+		):
+			with self.subTest(env=env):
+				proc, outputs, _metadata, _calls, tracked = self._collect(TRACKED_BASE, [_heal_issue(9215)], **env)
+				self.assertIn("CHECK_TRIAGE base_tracked outcome=fail_open reason=jobs_lookup_failed heal_issue=9215 base=main pr=17", proc.stdout)
+				self.assertNotIn("skip reason=base_failure_tracked", proc.stdout)
+				self.assertEqual(outputs.get("ready"), "true")
+				self.assertEqual(tracked, {})
+		# Without main's run id (an older read shape) the jobs cannot be compared.
+		base = {k: v for k, v in TRACKED_BASE.items() if k != "base_run_id"}
+		proc, outputs, _metadata, _calls, _tracked = self._collect(base, [_heal_issue(9215)])
+		self.assertIn("reason=jobs_lookup_failed", proc.stdout)
+		self.assertEqual(outputs.get("ready"), "true")
+
+	def test_run_path_ref_suffix_is_stripped(self) -> None:
+		# A run's `.path` can end in "@<ref>"; the suffix must not disable the skip.
+		for suffix in ("@refs/heads/main", "@refs/pull/17/merge"):
+			with self.subTest(suffix=suffix):
+				base = {**TRACKED_BASE, "workflow_path": ".github/workflows/ci.yml" + suffix}
+				proc, outputs, _metadata, _calls, tracked = self._collect(base, [_heal_issue(9215)])
+				self.assertIn("skip reason=base_failure_tracked heal_issue=9215 workflow=.github/workflows/ci.yml base=main", proc.stdout)
+				self.assertEqual(outputs.get("base_failure_tracked"), "9215")
+				self.assertEqual(tracked.get("workflow_path"), ".github/workflows/ci.yml")
+
+	def test_at_sign_inside_the_file_name_is_not_truncated(self) -> None:
+		# Only a trailing "@refs/..." is stripped; "ci.yml@legacy.yml" must not
+		# become ".github/workflows/ci.yml" and match ci.yml's heal issue.
+		for path in (".github/workflows/ci.yml@legacy.yml", ".github/workflows/ci.yml@legacy.yml@refs/heads/main"):
+			with self.subTest(path=path):
+				proc, outputs, _metadata, calls, tracked = self._collect({**TRACKED_BASE, "workflow_path": path}, [_heal_issue(9215)])
+				self.assertNotIn("base_failure_tracked", proc.stdout)
+				self.assertNotIn("base_failure_tracked", outputs)
+				self.assertEqual(outputs.get("ready"), "true")
+				self.assertFalse(any("labels=ai:workflow-heal" in call for call in calls))
+				self.assertEqual(tracked, {})
+
+	def test_oldest_matching_heal_issue_wins(self) -> None:
+		proc, outputs, _metadata, _calls, _tracked = self._collect(TRACKED_BASE, [_heal_issue(9100), _heal_issue(9215)])
+		self.assertEqual(outputs.get("base_failure_tracked"), "9100")
+		self.assertIn("heal_issue=9100", proc.stdout)
+
+	def test_non_matching_heal_issues_still_file(self) -> None:
+		for issue in (
+			_heal_issue(9215, workflow=".github/workflows/plan.yml"),
+			_heal_issue(9215, branch="stable"),
+			_heal_issue(9215, source="owner/repo#42"),
+			_heal_issue(9215, source="other/repo#run"),
+			_heal_issue(9215, association="NONE"),
+			_heal_issue(9215, is_pr=True),
+		):
+			with self.subTest(issue=issue):
+				proc, outputs, metadata, _calls, tracked = self._collect(TRACKED_BASE, [issue])
+				self.assertIn("CHECK_TRIAGE base_tracked outcome=file reason=no_open_heal_issue workflow=.github/workflows/ci.yml base=main pr=17", proc.stdout)
+				self.assertIn("CHECK_TRIAGE base_gate outcome=file base=main base_conclusion=failure", proc.stdout)
+				self.assertEqual(outputs.get("ready"), "true")
+				self.assertNotIn("base_failure_tracked", outputs)
+				self.assertEqual(metadata.get("generation"), "1")
+				self.assertEqual(tracked, {})
+
+	def test_heal_lookup_failure_files_as_before(self) -> None:
+		proc, outputs, _metadata, _calls, tracked = self._collect(TRACKED_BASE, [_heal_issue(9215)], MOCK_HEAL_LIST_FAIL="1")
+		self.assertIn("CHECK_TRIAGE base_tracked outcome=fail_open reason=heal_lookup_failed base=main pr=17", proc.stdout)
+		self.assertNotIn("no_open_heal_issue", proc.stdout)
+		self.assertEqual(outputs.get("ready"), "true")
+		self.assertEqual(tracked, {})
+
+	def test_missing_note_metadata_files_as_before(self) -> None:
+		# An empty head SHA leaves the note step nothing to post, so the
+		# failure must be filed per PR rather than silently dropped.
+		proc, outputs, _metadata, _calls, tracked = self._collect(
+			TRACKED_BASE, [_heal_issue(9215)], CHECK_TRIAGE_HEAD_SHA="",
+		)
+		self.assertIn(
+			"CHECK_TRIAGE base_tracked outcome=fail_open reason=metadata_write_failed heal_issue=9215 base=main pr=17",
+			proc.stdout,
+		)
+		self.assertNotIn("skip reason=base_failure_tracked", proc.stdout)
+		self.assertNotIn("no_open_heal_issue", proc.stdout)
+		self.assertIn("CHECK_TRIAGE base_gate outcome=file base=main base_conclusion=failure", proc.stdout)
+		self.assertNotIn("base_failure_tracked", outputs)
+		self.assertEqual(outputs.get("ready"), "true")
+		self.assertEqual(tracked, {})
+
+	def test_gate_does_not_apply_outside_its_scope(self) -> None:
+		cases = (
+			# Not the default branch (an integration branch inherits main's failure).
+			({**TRACKED_BASE, "ref": "orchestrator/project-8969"}, {}),
+			# Default branch unknown.
+			({k: v for k, v in TRACKED_BASE.items() if k != "default_branch"}, {}),
+			# Base run cancelled, not failed.
+			({**TRACKED_BASE, "conclusion": "cancelled"}, {}),
+			# Run path missing or not a workflow file.
+			({k: v for k, v in TRACKED_BASE.items() if k != "workflow_path"}, {}),
+			({**TRACKED_BASE, "workflow_path": "dynamic/pages/pages-build-deployment"}, {}),
+			({**TRACKED_BASE, "workflow_path": ".github/workflows/../ci.yml"}, {}),
+			# Switched off.
+			(TRACKED_BASE, {"CHECK_TRIAGE_BASE_TRACKED_SKIP_ENABLED": "false"}),
+			(TRACKED_BASE, {"CHECK_TRIAGE_BASE_TRACKED_SKIP_ENABLED": "maybe"}),
+		)
+		for base, env in cases:
+			with self.subTest(base=base, env=env):
+				proc, outputs, _metadata, calls, _tracked = self._collect(base, [_heal_issue(9215)], **env)
+				self.assertNotIn("base_failure_tracked", proc.stdout)
+				self.assertNotIn("base_failure_tracked", outputs)
+				self.assertEqual(outputs.get("ready"), "true")
+				self.assertFalse(any("labels=ai:workflow-heal" in call for call in calls))
+		proc, _outputs, _metadata, _calls, _tracked = self._collect(
+			TRACKED_BASE, [_heal_issue(9215)], CHECK_TRIAGE_BASE_TRACKED_SKIP_ENABLED="maybe",
+		)
+		self.assertIn("::warning::CHECK_TRIAGE_BASE_TRACKED_SKIP_ENABLED is not true or false", proc.stdout + proc.stderr)
+
+	def test_green_base_still_skips_as_pr_specific(self) -> None:
+		proc, outputs, _metadata, calls, _tracked = self._collect({**TRACKED_BASE, "conclusion": "success"}, [_heal_issue(9215)])
+		self.assertIn("skip reason=pr_specific_failure base=main base_conclusion=success", proc.stdout)
+		self.assertFalse(any("labels=ai:workflow-heal" in call for call in calls))
+
+
+def _run_base_tracked_note(
+	tracked: dict | None, *, post_rc: int = 0, existing_first_lines: str = "", list_rc: int = 0,
+) -> tuple[subprocess.CompletedProcess[str], list[str], str]:
+	with tempfile.TemporaryDirectory(prefix="check-triage-note-") as temp:
+		temp_path = Path(temp)
+		bin_dir = temp_path / "bin"
+		bin_dir.mkdir()
+		runtime_dir = temp_path / "runtime"
+		runtime_dir.mkdir()
+		trusted = temp_path / "trusted"
+		(trusted / "prompts").mkdir(parents=True)
+		(trusted / "unattended_system_instructions.md").write_text("instructions\n", encoding="utf-8")
+		(trusted / "prompts" / "mode-check-failure-triage.txt").write_text("prompt\n", encoding="utf-8")
+		if tracked is not None:
+			(runtime_dir / "triage_base_tracked.json").write_text(json.dumps(tracked), encoding="utf-8")
+		calls_file = temp_path / "calls.txt"
+		body_file = temp_path / "body.txt"
+		_write_executable(
+			bin_dir / "gh",
+			"#!/usr/bin/env bash\n"
+			'printf \'%s\\n\' "$*" >> "${MOCK_GH_CALLS}"\n'
+			# The marker read (--paginate ... --jq first lines) prints the
+			# comments' first lines; the stub ignores --jq and prints them as given.
+			'if [ "$2" = "--paginate" ]; then printf \'%s\' "${MOCK_EXISTING}"; exit "${MOCK_LIST_RC}"; fi\n'
+			'for arg in "$@"; do case "${arg}" in body=*) printf \'%s\' "${arg#body=}" > "${MOCK_BODY}" ;; esac; done\n'
+			'exit "${MOCK_POST_RC}"\n',
+		)
+		_write_executable(bin_dir / "sleep", "#!/usr/bin/env bash\nexit 0\n")
+		env = os.environ.copy()
+		for name in ("GH_TOKEN", "GITHUB_TOKEN", "TG_BOT_SECRET", "BASH_ENV", "ENV"):
+			env.pop(name, None)
+		env.update({
+			"CHECK_TRIAGE_STAGE": "base-tracked-note",
+			"CHECK_TRIAGE_TRUSTED_SUPPORT_DIR": str(trusted),
+			"GH_RETRY_MAX_ATTEMPTS": "1",
+			"GITHUB_REPOSITORY": "owner/repo",
+			"GITHUB_SERVER_URL": "https://github.com",
+			"RUNTIME_DIR": str(runtime_dir),
+			"MOCK_GH_CALLS": str(calls_file),
+			"MOCK_BODY": str(body_file),
+			"MOCK_POST_RC": str(post_rc),
+			"MOCK_EXISTING": existing_first_lines,
+			"MOCK_LIST_RC": str(list_rc),
+			"PATH": f"{bin_dir}{os.pathsep}{env.get('PATH', '')}",
+		})
+		proc = subprocess.run(
+			["bash", "--noprofile", "--norc", str(TRIAGE_SCRIPT_PATH)],
+			cwd=REPO_ROOT, env=env, capture_output=True, text=True, encoding="utf-8",
+		)
+		calls = calls_file.read_text(encoding="utf-8").splitlines() if calls_file.exists() else []
+		body = body_file.read_text(encoding="utf-8") if body_file.exists() else ""
+		return proc, calls, body
+
+
+class CheckFailureTriageBaseTrackedNoteTests(unittest.TestCase):
+	TRACKED = {
+		"heal_issue": "9215", "pr_number": "9180", "head_sha": "b" * 40, "run_id": "42941636319",
+		"base_ref": "main", "workflow_path": ".github/workflows/ci.yml",
+	}
+
+	def test_posts_one_bookkeeping_comment_on_the_heal_issue(self) -> None:
+		proc, calls, body = _run_base_tracked_note(self.TRACKED)
+		self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+		self.assertIn("CHECK_TRIAGE op=base_tracked_note outcome=posted heal_issue=9215 pr=9180", proc.stdout)
+		# The marker read, then one post; the stub logs the two-line body as two lines.
+		self.assertEqual(sum(call.startswith("api ") for call in calls), 2)
+		self.assertTrue(calls[0].startswith("api --paginate repos/owner/repo/issues/9215/comments?per_page=100 --jq "))
+		self.assertTrue(calls[1].startswith("api repos/owner/repo/issues/9215/comments -f body="))
+		lines = body.splitlines()
+		self.assertEqual(lines[0], f"<!-- check-failure-triage:base-tracked pr=9180 head={'b' * 40} run=42941636319 -->")
+		self.assertIn("`.github/workflows/ci.yml` also failed on PR #9180 (head `bbbbbbbbbbbb`", body)
+		self.assertIn("https://github.com/owner/repo/actions/runs/42941636319", body)
+		self.assertIn("on `main` fails too", body)
+		# The poller's unrouted-reply check treats check-failure-triage markers as
+		# pipeline bookkeeping, so the owner-account comment is not a human reply.
+		lib = (REPO_ROOT / "scripts" / "orchestrate_lib.py").read_text(encoding="utf-8")
+		self.assertIn("|workflow-failure-heal:|check-failure-triage:|", lib)
+
+	def test_existing_note_for_the_same_head_and_run_is_not_posted_again(self) -> None:
+		marker = f"<!-- check-failure-triage:base-tracked pr=9180 head={'b' * 40} run=42941636319 -->"
+		proc, calls, body = _run_base_tracked_note(self.TRACKED, existing_first_lines=f"Some reply\n{marker}\n")
+		self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+		self.assertIn("CHECK_TRIAGE op=base_tracked_note outcome=skip reason=already_noted heal_issue=9215 pr=9180", proc.stdout)
+		self.assertEqual(len(calls), 1)
+		self.assertEqual(body, "")
+		# A note for another run of the same PR does not count.
+		other = marker.replace("run=42941636319", "run=42941636320")
+		proc, calls, _body = _run_base_tracked_note(self.TRACKED, existing_first_lines=other + "\n")
+		self.assertIn("outcome=posted", proc.stdout)
+
+	def test_failed_marker_read_posts_as_before(self) -> None:
+		proc, calls, _body = _run_base_tracked_note(self.TRACKED, list_rc=1)
+		self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+		self.assertIn("CHECK_TRIAGE op=base_tracked_note outcome=posted heal_issue=9215 pr=9180", proc.stdout)
+
+	def test_post_failure_is_logged_and_not_fatal(self) -> None:
+		proc, _calls, _body = _run_base_tracked_note(self.TRACKED, post_rc=1)
+		self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+		self.assertIn("CHECK_TRIAGE op=base_tracked_note outcome=failed heal_issue=9215 pr=9180", proc.stdout)
+
+	def test_missing_or_invalid_metadata_posts_nothing(self) -> None:
+		proc, calls, _body = _run_base_tracked_note(None)
+		self.assertIn("op=base_tracked_note outcome=skip reason=metadata_missing", proc.stdout)
+		self.assertEqual(calls, [])
+		for key, value in (
+			("heal_issue", "0"), ("heal_issue", "9215 x"), ("pr_number", ""), ("head_sha", "B" * 40),
+			("run_id", "abc"), ("base_ref", "main..x"), ("base_ref", "main`"),
+			("workflow_path", "ci.yml"), ("workflow_path", ".github/workflows/../x.yml"),
+		):
+			with self.subTest(key=key, value=value):
+				proc, calls, _body = _run_base_tracked_note({**self.TRACKED, key: value})
+				self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+				self.assertIn("op=base_tracked_note outcome=skip reason=metadata_invalid", proc.stdout)
+				self.assertEqual(calls, [])
+
+	def test_workflow_runs_the_note_with_the_issues_token_only_after_a_tracked_skip(self) -> None:
+		text = (REPO_ROOT / ".github" / "workflows" / "check_failure_triage.yml").read_text(encoding="utf-8")
+		step = text.split("- name: Note PR failure on its base-branch heal issue", 1)[1].split("- name: ", 1)[0]
+		self.assertIn("if: ${{ steps.collect_triage.outputs.base_failure_tracked != '' }}", step)
+		self.assertIn("continue-on-error: true", step)
+		self.assertIn("GH_TOKEN: ${{ secrets.CHECK_TRIAGE_ISSUES_TOKEN }}", step)
+		self.assertIn("CHECK_TRIAGE_STAGE: base-tracked-note", step)
+		self.assertNotIn("GH_PAT", step)
+		self.assertIn(
+			"CHECK_TRIAGE_BASE_TRACKED_SKIP_ENABLED: ${{ vars.CHECK_TRIAGE_BASE_TRACKED_SKIP_ENABLED || 'true' }}", text,
+		)
 
 
 class CheckFailureTriageHistoricalModeTests(unittest.TestCase):
@@ -2331,7 +2959,7 @@ class CheckFailureTriageHistoricalModeTests(unittest.TestCase):
 		checkout = _step(triage, step_id="checkout_pr_head")
 		self.assertEqual(checkout["continue-on-error"], "${{ inputs.historical_run_id != '' }}")
 		staging = _step(triage, name="Stage workflow support files")["run"]
-		self.assertIn("clarify_openrouter_broker.py workflow_failure_heal.py; do", staging)
+		self.assertIn("clarify_openrouter_broker.py workflow_failure_heal.py ci_cancelled_rerun.py; do", staging)
 		self.assertIn('"${trusted_dir}/scripts/workflow_failure_heal.py"', staging)
 
 
@@ -2442,7 +3070,7 @@ class CheckFailureTriagePrHeadRoutingTests(unittest.TestCase):
 		no_state = json.loads(json.dumps(base))
 		del no_state["state"]
 		cases = [
-			("sha_mismatch", base, {"CHECK_TRIAGE_HEAD_SHA": "c" * 40}),
+			("sha_mismatch", base, {"CHECK_TRIAGE_HEAD_SHA": "c" * 40, **HEAD_ADVANCED_GATE_OFF}),
 			("check_sha_missing", base, {"CHECK_TRIAGE_HEAD_SHA": ""}),
 			("pr_sha_missing", no_sha, {}),
 			("pr_not_open", no_state, {}),
@@ -2485,7 +3113,7 @@ class CheckFailureTriagePrHeadRoutingTests(unittest.TestCase):
 		proc, outputs, metadata = _run_collect_stage(
 			parent_body="plain issue\n",
 			base={"ref": "main", "workflow_id": "9", "conclusion": "success"},
-			extra_env={"CHECK_TRIAGE_PR_HEAD_ROUTING_ENABLED": "true", "CHECK_TRIAGE_HEAD_SHA": "c" * 40},
+			extra_env={"CHECK_TRIAGE_PR_HEAD_ROUTING_ENABLED": "true", "CHECK_TRIAGE_HEAD_SHA": "c" * 40, **HEAD_ADVANCED_GATE_OFF},
 		)
 		self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 		self.assertIn("CHECK_TRIAGE skip reason=pr_specific_failure", proc.stdout)
@@ -2497,7 +3125,7 @@ class CheckFailureTriagePrHeadRoutingTests(unittest.TestCase):
 	def test_collect_lineage_cap_reports_unverified_route(self) -> None:
 		proc, outputs, metadata = _run_collect_stage(
 			parent_body="<!-- check-failure-triage:gen=3 -->\n",
-			extra_env={"CHECK_TRIAGE_PR_HEAD_ROUTING_ENABLED": "true", "CHECK_TRIAGE_HEAD_SHA": "c" * 40},
+			extra_env={"CHECK_TRIAGE_PR_HEAD_ROUTING_ENABLED": "true", "CHECK_TRIAGE_HEAD_SHA": "c" * 40, **HEAD_ADVANCED_GATE_OFF},
 		)
 		self.assertIn("CHECK_TRIAGE escalate reason=lineage_cap", proc.stdout)
 		self.assertIn("CHECK_TRIAGE skip reason=routing_unverified detail=sha_mismatch pr=17", proc.stdout)
@@ -2509,7 +3137,7 @@ class CheckFailureTriagePrHeadRoutingTests(unittest.TestCase):
 		open_triage = json.dumps([{"number": 99, "body": f"<!-- check-failure-triage:fp={fp} -->"}])
 		proc, outputs, metadata = _run_collect_stage(
 			parent_body="plain issue\n",
-			extra_env={"CHECK_TRIAGE_PR_HEAD_ROUTING_ENABLED": "true", "CHECK_TRIAGE_HEAD_SHA": "c" * 40, "MOCK_OPEN_TRIAGE": open_triage},
+			extra_env={"CHECK_TRIAGE_PR_HEAD_ROUTING_ENABLED": "true", "CHECK_TRIAGE_HEAD_SHA": "c" * 40, **HEAD_ADVANCED_GATE_OFF, "MOCK_OPEN_TRIAGE": open_triage},
 		)
 		self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 		self.assertIn("CHECK_TRIAGE skip reason=duplicate_open_issue issue=99", proc.stdout)
@@ -2527,7 +3155,7 @@ class CheckFailureTriagePrHeadRoutingTests(unittest.TestCase):
 	def test_collect_flag_off_never_routes_or_blocks(self) -> None:
 		for flag_env in ({}, {"CHECK_TRIAGE_PR_HEAD_ROUTING_ENABLED": "false"}, {"CHECK_TRIAGE_PR_HEAD_ROUTING_ENABLED": "nope"}):
 			with self.subTest(env=flag_env):
-				env = {"CHECK_TRIAGE_HEAD_SHA": "c" * 40, **flag_env}
+				env = {"CHECK_TRIAGE_HEAD_SHA": "c" * 40, **HEAD_ADVANCED_GATE_OFF, **flag_env}
 				os_flag = os.environ.pop("CHECK_TRIAGE_PR_HEAD_ROUTING_ENABLED", None)
 				try:
 					proc, outputs, metadata = _run_collect_stage(parent_body="plain\n", extra_env=env)
@@ -2593,16 +3221,20 @@ class CheckFailureTriagePrHeadRoutingTests(unittest.TestCase):
 		# The routing gate itself must call the helper before its exit.
 		gate = script_text.split("--- PR-head routing gate", 1)[1].split("# --- Collect failing check-run context", 1)[0]
 		self.assertIn("triage_report_routing_unverified\n\t\texit 0", gate)
-		dedup = script_text.split("skip reason=duplicate_open_issue", 1)[1].split("exit 0", 1)[0]
+		dedup = script_text.split("skip reason=duplicate_open_issue issue=${EXISTING}", 1)[1].split("exit 0", 1)[0]
 		self.assertIn("triage_report_routing_unverified", dedup)
-		# Base-gate skips (success, pending and the #7283 routed-head base) also
-		# report an unverified route.
+		# Base-gate skips (success, pending, the #7283 routed-head base, a
+		# base failure an open heal issue tracks and, #9674, an open base-keyed
+		# triage issue) also report an unverified route.
 		base_gate = script_text.split("--- Base-branch gate (#7020)", 1)[1].split("--- Lineage cap / escalation", 1)[0]
-		self.assertEqual(base_gate.count("triage_report_routing_unverified"), 3)
+		self.assertEqual(base_gate.count("triage_report_routing_unverified"), 5)
 		lineage_cap = script_text.split("--- Lineage cap / escalation", 1)[1].split("--- PR-head routing gate", 1)[0]
 		self.assertEqual(lineage_cap.count("triage_report_routing_unverified"), 1)
-		self.assertIn('"${PR_NUMBER}" "${ROUTING_LINE}" "${ROUTING_TARGET_BRANCH}" <<\'PY\'', script_text)
+		self.assertIn('"${PR_NUMBER}" "${ROUTING_LINE}" "${ROUTING_TARGET_BRANCH}" "${BASE_KEYED_REF}" <<\'PY\'', script_text)
 		self.assertLess(script_text.index("# --- PR-head routing gate"), script_text.index("# --- Collect failing check-run context"))
+		# Issue #9674: the open-issue cap runs after the PR-head routing gate, so
+		# an unverified route is still reported when the cap files nothing.
+		self.assertLess(script_text.index("# --- PR-head routing gate"), script_text.index("# --- Open-issue cap (issue #9674)"))
 		triage_env = _workflow()["jobs"]["triage"]["env"]
 		self.assertEqual(
 			triage_env["CHECK_TRIAGE_PR_HEAD_ROUTING_ENABLED"],
@@ -2681,7 +3313,7 @@ def _run_target_branch_diagnose_stage(
 def _run_body_validator(body: str, expected_branch: str) -> str:
 	"""Run the script's final issue-body validator heredoc on ``body``."""
 	script_text = TRIAGE_SCRIPT_PATH.read_text(encoding="utf-8")
-	start_token = '"${ROUTING_TARGET_BRANCH}" <<\'PY\'\n'
+	start_token = '"${ROUTING_TARGET_BRANCH}" "${BASE_KEYED_REF}" <<\'PY\'\n'
 	validator = script_text.split(start_token, 1)[1].split("\nPY\n)\"; then", 1)[0]
 	with tempfile.TemporaryDirectory(prefix="check-triage-validator-") as temp_dir:
 		body_path = Path(temp_dir) / "body.md"
@@ -3241,6 +3873,365 @@ class CheckFailureTriageUpstreamRoutingTests(unittest.TestCase):
 		staging = _step(job, name="Stage workflow support files")["run"]
 		self.assertLess(staging.index("build_sync_manifest.py managed-digests"), staging.index("rm -rf .codex-workflow-src"))
 		self.assertIn("CHECK_TRIAGE_WRAPPER_SHA=${SCRIPT_REF}", staging)
+
+
+
+SUPERSEDE_FP = hashlib.sha256(b"owner/repo|pr=17|check=CI").hexdigest()
+
+
+def _stale_triage_issue(
+	*, number: int = 99, head: str = "b" * 40, labels: tuple[str, ...] = ("ai:check-triage", "ai:blocked"),
+	user_type: str = "User", association: str = "OWNER", login: str = "maintainer", first_line: str | None = None,
+	extra: str = "",
+) -> dict:
+	lines = [
+		first_line if first_line is not None else f"<!-- check-failure-triage:fp={SUPERSEDE_FP} -->",
+		"<!-- check-failure-triage:pr=17 -->",
+		"- **Failing check:** `CI` (conclusion: `failure`)",
+		f"- **Head SHA:** `{head}`",
+		"",
+		"---",
+		extra,
+	]
+	return {
+		"number": number, "body": "\n".join(lines), "labels": list(labels),
+		"user_login": login, "user_type": user_type, "author_association": association,
+	}
+
+
+class CheckFailureTriageSupersedeTests(unittest.TestCase):
+	"""Issue #8671: a blocked triage issue from an older PR head no longer hides a
+	new failure on the current head; it is closed after the new issue exists."""
+
+	def _collect(self, issues: list[dict], **env: str):
+		return _run_collect_stage(parent_body="", extra_env={"MOCK_OPEN_TRIAGE": json.dumps(issues), **env})
+
+	def test_blocked_trusted_older_head_issue_becomes_candidate(self) -> None:
+		proc, outputs, metadata = self._collect([_stale_triage_issue()])
+		self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+		self.assertIn("CHECK_TRIAGE op=supersede outcome=candidate old=99", proc.stdout)
+		self.assertNotIn("duplicate_open_issue", proc.stdout)
+		self.assertEqual(outputs.get("ready"), "true")
+		self.assertEqual(metadata["supersede_issue"], "99")
+		self.assertEqual(metadata["supersede_old_head_sha"], "b" * 40)
+		self.assertEqual(metadata["supersede_new_head_sha"], "a" * 40)
+		# Lineage is computed exactly as without a stale issue.
+		self.assertEqual(metadata["generation"], "1")
+
+	def test_bot_author_is_trusted(self) -> None:
+		proc, _, metadata = self._collect([_stale_triage_issue(user_type="Bot", association="NONE", login="github-actions[bot]")])
+		self.assertIn("outcome=candidate old=99", proc.stdout)
+		self.assertEqual(metadata["supersede_issue"], "99")
+
+	def test_listing_projection_carries_labels_and_author(self) -> None:
+		raw_page = json.dumps([{
+			"number": 99, "body": _stale_triage_issue()["body"], "labels": [{"name": "ai:check-triage"}, {"name": "ai:blocked"}],
+			"user": {"login": "maintainer", "type": "User"}, "author_association": "MEMBER",
+		}])
+		proc, _, metadata = _run_collect_stage(parent_body="", extra_env={"MOCK_TRIAGE_RAW_PAGE": raw_page})
+		self.assertIn("outcome=candidate old=99", proc.stdout + proc.stderr)
+		self.assertEqual(metadata["supersede_issue"], "99")
+
+	def test_non_candidates_keep_duplicate_skip(self) -> None:
+		cases = {
+			"not_blocked": ([_stale_triage_issue(labels=("ai:check-triage",))], {}),
+			"same_head": ([_stale_triage_issue(head="a" * 40)], {}),
+			"untrusted_author": ([_stale_triage_issue(association="CONTRIBUTOR")], {}),
+			"header_mismatch": ([_stale_triage_issue(first_line="<!-- check-failure-triage:gen=1 -->", extra=f"fp={SUPERSEDE_FP}")], {}),
+			"old_head_unreadable": ([_stale_triage_issue(extra="- **Head SHA:** `" + "c" * 40 + "`")], {}),
+			"multiple_open": ([_stale_triage_issue(), _stale_triage_issue(number=100)], {}),
+			"disabled": ([_stale_triage_issue()], {"CHECK_TRIAGE_SUPERSEDE_STALE_ENABLED": "false"}),
+			"not_current_head": ([_stale_triage_issue()], {"CHECK_TRIAGE_HEAD_SHA": "c" * 40, **HEAD_ADVANCED_GATE_OFF}),
+		}
+		for reason, (issues, env) in cases.items():
+			with self.subTest(reason=reason):
+				proc, outputs, metadata = self._collect(issues, **env)
+				self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+				self.assertIn(f"CHECK_TRIAGE op=supersede outcome=skip reason={reason} old=99", proc.stdout)
+				self.assertIn("CHECK_TRIAGE skip reason=duplicate_open_issue issue=99", proc.stdout)
+				self.assertNotIn("ready", outputs)
+				self.assertEqual(metadata, {})
+
+	def test_invalid_switch_is_off_with_warning(self) -> None:
+		proc, _, metadata = self._collect([_stale_triage_issue()], CHECK_TRIAGE_SUPERSEDE_STALE_ENABLED="maybe")
+		self.assertIn("::warning::CHECK_TRIAGE_SUPERSEDE_STALE_ENABLED is not true or false", proc.stdout)
+		self.assertNotIn("maybe", proc.stdout)
+		self.assertIn("reason=duplicate_open_issue issue=99", proc.stdout)
+		self.assertEqual(metadata, {})
+
+	def test_no_stale_issue_writes_empty_supersede_fields(self) -> None:
+		proc, outputs, metadata = _run_collect_stage(parent_body="")
+		self.assertEqual(outputs.get("ready"), "true", proc.stdout + proc.stderr)
+		self.assertEqual(
+			(metadata["supersede_issue"], metadata["supersede_old_head_sha"], metadata["supersede_new_head_sha"]), ("", "", ""),
+		)
+
+	OPEN_BLOCKED_ISSUE = json.dumps({
+		"state": "open", "user": {"login": "maintainer"}, "labels": [{"name": "ai:check-triage"}, {"name": "ai:blocked"}],
+	})
+
+	def _supersede_stage(
+		self, metadata: dict, url: str, fail: str = "", old_issue: str | None = None,
+		user_json: str = '{"login": "maintainer"}', stage: str = "supersede",
+	) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+		with tempfile.TemporaryDirectory(prefix="check-triage-supersede-") as temp_name:
+			temp_path = Path(temp_name)
+			bin_dir = temp_path / "bin"
+			bin_dir.mkdir()
+			trusted = temp_path / "trusted"
+			(trusted / "prompts").mkdir(parents=True)
+			(trusted / "unattended_system_instructions.md").write_text("instructions\n", encoding="utf-8")
+			(trusted / "prompts" / "mode-check-failure-triage.txt").write_text("prompt\n", encoding="utf-8")
+			runtime_dir = temp_path / "runtime"
+			runtime_dir.mkdir()
+			(runtime_dir / "triage_metadata.json").write_text(json.dumps(metadata), encoding="utf-8")
+			calls_file = temp_path / "calls.txt"
+			_write_executable(bin_dir / "gh", """#!/usr/bin/env bash
+gh_call_args="$*"
+printf '%s\\n' "${gh_call_args//$'\\n'/\\\\n}" >> "${MOCK_GH_CALLS}"
+case "$*" in
+  *"${MOCK_FAIL_MATCH:-__never__}"*) exit 1 ;;
+  *--method*) ;;
+  "api user") printf '%s' "${MOCK_USER_JSON}" ;;
+  *) printf '%s' "${MOCK_OLD_ISSUE_JSON}" ;;
+esac
+exit 0
+""")
+			env = {
+				key: value for key, value in os.environ.items()
+				if key not in ("BASH_ENV", "ENV", "GH_TOKEN", "GITHUB_TOKEN", "CHECK_TRIAGE_SUPERSEDE_STALE_ENABLED")
+			}
+			env.update({
+				"CHECK_TRIAGE_STAGE": stage, "CHECK_TRIAGE_SUPERSEDE_NEW_ISSUE_URL": url,
+				"CHECK_TRIAGE_TRUSTED_SUPPORT_DIR": str(trusted), "GITHUB_REPOSITORY": "owner/repo",
+				"GITHUB_SERVER_URL": "https://github.com", "RUNTIME_DIR": str(runtime_dir),
+				"MOCK_GH_CALLS": str(calls_file), "MOCK_FAIL_MATCH": fail or "__never__",
+				"MOCK_OLD_ISSUE_JSON": self.OPEN_BLOCKED_ISSUE if old_issue is None else old_issue,
+				"MOCK_USER_JSON": user_json,
+				"PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}",
+			})
+			proc = subprocess.run(
+				["bash", "--noprofile", "--norc", str(TRIAGE_SCRIPT_PATH)],
+				cwd=REPO_ROOT, env=env, capture_output=True, text=True, encoding="utf-8",
+			)
+			calls = calls_file.read_text(encoding="utf-8").splitlines() if calls_file.exists() else []
+		return proc, calls
+
+	SUPERSEDE_METADATA = {
+		"check_name": "CI", "fingerprint": SUPERSEDE_FP, "supersede_issue": "99",
+		"supersede_old_head_sha": "b" * 40, "supersede_new_head_sha": "a" * 40,
+	}
+
+	def test_supersede_stage_comments_labels_and_closes_in_order(self) -> None:
+		proc, calls = self._supersede_stage(self.SUPERSEDE_METADATA, "https://github.com/owner/repo/issues/120")
+		self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+		self.assertEqual(len(calls), 5, calls)
+		self.assertEqual(calls[0], "api user")
+		self.assertEqual(calls[1], "api repos/owner/repo/issues/99")
+		self.assertTrue(calls[2].startswith("api --method POST repos/owner/repo/issues/99/comments -f body=Superseded: check `CI`"))
+		self.assertIn("New triage: #120", calls[2])
+		self.assertIn("<!-- check-failure-triage:superseded-by=120 -->", calls[2])
+		# Close first: a failed close must not leave ai:closed on an open issue.
+		self.assertEqual(calls[3], "api --method PATCH repos/owner/repo/issues/99 -f state=closed -f state_reason=not_planned")
+		self.assertEqual(calls[4], "api --method POST repos/owner/repo/issues/99/labels -f labels[]=ai:closed")
+		self.assertIn("CHECK_TRIAGE op=supersede outcome=closed old=99 new=120", proc.stdout)
+
+	def test_supersede_stage_failed_close_warns_and_exits_zero(self) -> None:
+		proc, calls = self._supersede_stage(self.SUPERSEDE_METADATA, "https://github.com/owner/repo/issues/120", fail="--method PATCH")
+		self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+		self.assertEqual(len(calls), 4)
+		self.assertFalse(any("/labels" in call for call in calls), calls)
+		self.assertIn("CHECK_TRIAGE op=supersede outcome=warn reason=supersede_close_failed old=99 new=120", proc.stdout)
+
+	def test_supersede_stage_failed_label_after_close_reports_label_failure(self) -> None:
+		proc, calls = self._supersede_stage(self.SUPERSEDE_METADATA, "https://github.com/owner/repo/issues/120", fail="/labels")
+		self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+		self.assertEqual(len(calls), 5, calls)
+		self.assertIn("CHECK_TRIAGE op=supersede outcome=warn reason=supersede_label_failed old=99 new=120", proc.stdout)
+		self.assertNotIn("supersede_close_failed", proc.stdout)
+
+	def test_supersede_stage_skips_when_old_issue_changed_since_collect(self) -> None:
+		cases = {
+			"old_issue_stale": json.dumps({"state": "closed", "user": {"login": "maintainer"}, "labels": [{"name": "ai:blocked"}]}),
+			"old_issue_stale_unblocked": json.dumps({"state": "open", "user": {"login": "maintainer"}, "labels": [{"name": "ai:check-triage"}]}),
+			"old_issue_unreadable": "",
+		}
+		for label, payload in cases.items():
+			with self.subTest(case=label):
+				proc, calls = self._supersede_stage(self.SUPERSEDE_METADATA, "https://github.com/owner/repo/issues/120", old_issue=payload)
+				self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+				self.assertEqual(calls, ["api user", "api repos/owner/repo/issues/99"])
+				reason = "old_issue_unreadable" if label == "old_issue_unreadable" else "old_issue_stale"
+				self.assertIn(f"CHECK_TRIAGE op=supersede outcome=skip reason={reason} old=99 new=120", proc.stdout)
+
+	def test_supersede_stage_only_closes_an_issue_the_authenticated_account_opened(self) -> None:
+		# Issue #8671: only an issue opened by the account whose token created
+		# the new issue may be superseded; an unreadable identity fails closed.
+		foreign = json.dumps({
+			"state": "open", "user": {"login": "someone-else"}, "labels": [{"name": "ai:check-triage"}, {"name": "ai:blocked"}],
+		})
+		proc, calls = self._supersede_stage(self.SUPERSEDE_METADATA, "https://github.com/owner/repo/issues/120", old_issue=foreign)
+		self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+		self.assertEqual(calls, ["api user", "api repos/owner/repo/issues/99"])
+		self.assertIn("CHECK_TRIAGE op=supersede outcome=skip reason=not_own_issue old=99 new=120", proc.stdout)
+		for user_json in ("", "{}", '{"login": "bad login"}'):
+			with self.subTest(user_json=user_json):
+				proc, calls = self._supersede_stage(self.SUPERSEDE_METADATA, "https://github.com/owner/repo/issues/120", user_json=user_json)
+				self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+				self.assertEqual(calls, ["api user"])
+				self.assertIn("CHECK_TRIAGE op=supersede outcome=skip reason=identity_unavailable old=99 new=120", proc.stdout)
+
+	def test_historical_mode_never_supersedes(self) -> None:
+		# A stale blocked issue carrying the historical fingerprint stays a
+		# duplicate in historical mode; the supersede branch never runs.
+		hist_fp = hashlib.sha256(b"owner/repo|pr=17|check=CI|run=37922279826|job=113792812346").hexdigest()
+		issue = _stale_triage_issue()
+		issue["body"] = issue["body"].replace(SUPERSEDE_FP, hist_fp)
+		proc, outputs, metadata = self._collect(
+			[issue], CHECK_TRIAGE_HISTORICAL_RUN_ID="37922279826", CHECK_TRIAGE_HISTORICAL_JOB_ID="113792812346",
+		)
+		self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+		self.assertNotIn("op=supersede", proc.stdout + proc.stderr)
+		self.assertIn("CHECK_TRIAGE skip reason=duplicate_open_issue issue=99", proc.stdout)
+		self.assertNotIn("ready", outputs)
+		self.assertEqual(metadata, {})
+
+	def test_supersede_stage_rejects_invalid_inputs(self) -> None:
+		for url in ("", "https://github.com/other/repo/issues/120", "https://github.com/owner/repo/issues/12x", "https://github.com/owner/repo/pull/120"):
+			with self.subTest(url=url):
+				proc, calls = self._supersede_stage(self.SUPERSEDE_METADATA, url)
+				self.assertEqual(proc.returncode, 0)
+				self.assertIn("op=supersede outcome=skip reason=new_issue_invalid", proc.stdout)
+				self.assertEqual(calls, [])
+		bad = dict(self.SUPERSEDE_METADATA, supersede_old_head_sha="a" * 40)
+		proc, calls = self._supersede_stage(bad, "https://github.com/owner/repo/issues/120")
+		self.assertIn("op=supersede outcome=skip reason=metadata_invalid", proc.stdout)
+		self.assertEqual(calls, [])
+		proc, calls = self._supersede_stage(dict(self.SUPERSEDE_METADATA, supersede_issue=""), "https://github.com/owner/repo/issues/120")
+		self.assertEqual(proc.returncode, 0)
+		self.assertEqual(calls, [])
+
+	def test_supersede_check_stage_allows_create_for_own_open_blocked_issue(self) -> None:
+		proc, calls = self._supersede_stage(self.SUPERSEDE_METADATA, "", stage="supersede-check")
+		self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+		self.assertEqual(calls, ["api user", "api repos/owner/repo/issues/99"])
+		self.assertNotIn("duplicate_open_issue", proc.stdout)
+
+	def test_supersede_check_stage_keeps_duplicate_skip_when_not_supersedable(self) -> None:
+		# Issue #8671: an issue another account opened, an unreadable identity,
+		# or a changed or unreadable old issue blocks the create (exit 10).
+		foreign = json.dumps({
+			"state": "open", "user": {"login": "someone-else"}, "labels": [{"name": "ai:check-triage"}, {"name": "ai:blocked"}],
+		})
+		cases = {
+			"not_own_issue": {"old_issue": foreign},
+			"identity_unavailable": {"user_json": "{}"},
+			"old_issue_stale": {"old_issue": json.dumps({"state": "closed", "user": {"login": "maintainer"}, "labels": []})},
+			"old_issue_unreadable": {"old_issue": json.dumps({"message": "Not Found"})},
+		}
+		for reason, kwargs in cases.items():
+			with self.subTest(reason=reason):
+				proc, calls = self._supersede_stage(self.SUPERSEDE_METADATA, "", stage="supersede-check", **kwargs)
+				self.assertEqual(proc.returncode, 10, proc.stdout + proc.stderr)
+				self.assertIn(f"CHECK_TRIAGE op=supersede outcome=skip reason={reason} old=99 stage=pre_create", proc.stdout)
+				self.assertIn("CHECK_TRIAGE skip reason=duplicate_open_issue issue=99", proc.stdout)
+				self.assertFalse(any("--method" in call for call in calls), calls)
+
+	def test_supersede_check_stage_without_candidate_allows_create(self) -> None:
+		proc, calls = self._supersede_stage(dict(self.SUPERSEDE_METADATA, supersede_issue=""), "", stage="supersede-check")
+		self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+		self.assertEqual(calls, [])
+
+	def test_post_step_runs_supersede_after_issue_create(self) -> None:
+		job = _workflow()["jobs"]["triage"]
+		post = _step(job, name="Post check-failure triage issue")
+		self.assertEqual(post["env"]["GH_TOKEN"], "${{ secrets.CHECK_TRIAGE_ISSUES_TOKEN }}")
+		script = post["run"]
+		create_index = script.index("gh issue create")
+		supersede_index = script.index("CHECK_TRIAGE_STAGE=supersede ")
+		self.assertLess(create_index, supersede_index)
+		# Issue #8671: the account check gates the create; a non-zero exit
+		# keeps the duplicate skip and files nothing.
+		check_index = script.index("CHECK_TRIAGE_STAGE=supersede-check bash scripts/check_failure_triage.sh")
+		self.assertLess(check_index, create_index)
+		self.assertRegex(script[check_index:create_index], r'if \[ "\$\{triage_supersede_check_rc\}" -ne 0 \]; then[\s\S]*exit 0')
+		self.assertIn('CHECK_TRIAGE_SUPERSEDE_NEW_ISSUE_URL="${triage_issue_url}"', script)
+		self.assertRegex(script[supersede_index:], r"bash scripts/check_failure_triage\.sh \|\| true")
+		self.assertEqual(
+			job["env"]["CHECK_TRIAGE_SUPERSEDE_STALE_ENABLED"], "${{ vars.CHECK_TRIAGE_SUPERSEDE_STALE_ENABLED || 'true' }}",
+		)
+
+
+# Issue #9120: the release-download re-run cases live in
+# tests/test_check_failure_triage_release_download_rerun.py and are collected
+# here, since CI already runs this file and ci.yml was outside that issue's
+# file grant. That file loads this one as its harness under
+# "check_triage_release_download_harness", which skips this collection.
+def _collect_release_download_rerun_cases() -> None:
+	if __name__ == "check_triage_release_download_harness":
+		return
+	spec = importlib.util.spec_from_file_location(
+		"check_failure_triage_release_download_rerun_cases",
+		Path(__file__).resolve().parent / "test_check_failure_triage_release_download_rerun.py",
+	)
+	assert spec and spec.loader
+	cases = importlib.util.module_from_spec(spec)
+	spec.loader.exec_module(cases)
+	collected = 0
+	for case_name in dir(cases):
+		case = getattr(cases, case_name)
+		if isinstance(case, type) and issubclass(case, unittest.TestCase) and case is not unittest.TestCase:
+			assert case_name not in globals(), case_name
+			globals()[case_name] = case
+			collected += 1
+	# A renamed or emptied cases module must fail loudly, not collect nothing.
+	assert collected >= 2, f"only {collected} release-download re-run case classes collected"
+
+
+_collect_release_download_rerun_cases()
+
+
+# Issue #10501: the workflow_run intake also admits a failed re-run
+# (attempt >= 2) of the push CI on an orchestrator/project-* integration
+# branch, so the final PR's red check gets one CI-failure issue. Text checks:
+# both wrappers keep the pull_request path and the pull_requests[0] guard.
+def _job_if_block(text: str, job: str) -> str:
+	start = text.index(f"\n  {job}:\n")
+	block = text[start:text.index("\n    uses: ", start)]
+	return block[block.index("    if: >-\n"):]
+
+
+class CheckFailureTriageIntegrationPushRerunIntakeTests(unittest.TestCase):
+	WRAPPERS = (
+		REPO_ROOT / ".github" / "workflows" / "internal-check-failure-triage.yml",
+		REPO_ROOT / "workflow-templates" / "ai-check-failure-triage.yml",
+	)
+
+	def test_wrappers_admit_integration_push_reruns_only(self) -> None:
+		for wrapper in self.WRAPPERS:
+			condition = _job_if_block(wrapper.read_text(encoding="utf-8"), "triage-workflow-run")
+			with self.subTest(wrapper=wrapper.name):
+				self.assertIn(
+					"      (github.event.workflow_run.event == 'pull_request' ||\n"
+					"       (github.event.workflow_run.event == 'push' &&\n"
+					"        startsWith(github.event.workflow_run.head_branch, 'orchestrator/project-') &&\n"
+					"        github.event.workflow_run.run_attempt > 1)) &&\n"
+					"      github.event.workflow_run.pull_requests[0] != null", condition)
+				self.assertIn("github.event.workflow_run.conclusion == 'failure'", condition)
+				self.assertEqual(condition.count("github.event.workflow_run.event == 'push'"), 1)
+
+	def test_template_keeps_its_path_denylist(self) -> None:
+		condition = _job_if_block(self.WRAPPERS[1].read_text(encoding="utf-8"), "triage-workflow-run")
+		self.assertIn("github.event.workflow.path != null", condition)
+		self.assertIn('".github/workflows/ai-orchestrate-poll.yml"', condition)
+
+	def test_reusable_workflow_passes_attempt_and_run_id_to_collect(self) -> None:
+		text = WORKFLOW_PATH.read_text(encoding="utf-8")
+		start = text.index("      - name: Collect check-failure context\n")
+		collect = text[start:text.index("\n      - name: ", start + 1)]
+		self.assertIn("CHECK_TRIAGE_RUN_ATTEMPT: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.run_attempt || '' }}", collect)
+		self.assertIn("CHECK_TRIAGE_WORKFLOW_RUN_ID: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.id || '' }}", collect)
+		self.assertNotIn("secrets.", collect.split("CHECK_TRIAGE_RUN_ATTEMPT", 1)[1].split("\n", 2)[0])
 
 
 if __name__ == "__main__":

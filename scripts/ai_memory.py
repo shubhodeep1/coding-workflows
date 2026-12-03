@@ -27,6 +27,7 @@ from ai_memory_lib import (  # noqa: E402 - sibling path must be set first
     append_revalidate_event,
     append_validation_discovery_entry,
     append_validation_history_entry,
+    candidate_sparse_paths,
     claim_processed_command,
     compact_memory,
     compute_normalized_sha256,
@@ -56,6 +57,7 @@ from ai_memory_lib import (  # noqa: E402 - sibling path must be set first
     record_run_event,
     resolve_memory_root_dir,
     retrieve_memory_context,
+    run_event_sparse_paths,
     scan_candidate_text_for_injection,
     search_memory_records,
     summarize_candidate_for_event,
@@ -219,6 +221,7 @@ def cmd_retrieve(args: argparse.Namespace) -> int:
                 "ok": True,
                 "enabled": False,
                 "records_selected": 0,
+                "records_considered": 0,
                 "estimated_tokens": 0,
                 "token_budget": None,
                 "miss_reason": "disabled",
@@ -229,6 +232,7 @@ def cmd_retrieve(args: argparse.Namespace) -> int:
             ok=True,
             enabled=False,
             records_selected=0,
+            records_considered=0,
             token_budget=None,
             miss_reason="disabled",
         )
@@ -264,6 +268,7 @@ def cmd_retrieve(args: argparse.Namespace) -> int:
                     "ok": True,
                     "enabled": False,
                     "records_selected": 0,
+                    "records_considered": 0,
                     "estimated_tokens": 0,
                     "token_budget": None,
                     "miss_reason": "branch_unavailable" if is_missing_branch else "git_error",
@@ -275,6 +280,7 @@ def cmd_retrieve(args: argparse.Namespace) -> int:
                 ok=True,
                 enabled=False,
                 records_selected=0,
+                records_considered=0,
                 token_budget=None,
                 miss_reason="branch_unavailable" if is_missing_branch else "git_error",
                 warning="branch_unavailable" if is_missing_branch else "git_error",
@@ -325,6 +331,7 @@ def cmd_retrieve(args: argparse.Namespace) -> int:
                 "enabled": True,
                 "role": result.role,
                 "records_selected": len(result.selected_record_ids),
+                "records_considered": result.records_considered,
                 "record_ids": result.selected_record_ids,
                 "lessons_selected": len(result.selected_lesson_ids),
                 "lesson_ids": list(result.selected_lesson_ids),
@@ -340,6 +347,7 @@ def cmd_retrieve(args: argparse.Namespace) -> int:
             enabled=True,
             role=result.role,
             records_selected=len(result.selected_record_ids),
+            records_considered=result.records_considered,
             lessons_selected=len(result.selected_lesson_ids),
             estimated_tokens=result.estimated_tokens,
             token_budget=result.token_budget,
@@ -359,6 +367,9 @@ def cmd_record_run_event(args: argparse.Namespace) -> int:
         return 0
 
     repo_root = _resolve_repo_root(args.repo_root)
+    # Checked before the clone so the sparse path set (issue #10497) is built
+    # from a real run id; the error text is the one _op raises.
+    run_id = _require_nonempty(args.run_id, "run_id")
 
     def _op(clone_dir: Path) -> dict[str, Any]:
         memory_root = _resolve_memory_root(clone_dir, args.memory_root)
@@ -383,6 +394,7 @@ def cmd_record_run_event(args: argparse.Namespace) -> int:
         push_retries=int(args.push_retries),
         commit_message=f"ai-memory: record run event [{args.workflow}]",
         operation=_op,
+        sparse_paths=run_event_sparse_paths(run_id),
     )
     _print_json({"ok": True, **result})
     _emit_telemetry(
@@ -392,9 +404,12 @@ def cmd_record_run_event(args: argparse.Namespace) -> int:
         event_type=args.event_type,
         did_push=result.get("did_push", False),
         push_attempts=result.get("push_attempts", 0),
+        push_retry_reasons=result.get("push_retry_reasons", []),
         clone_ms=result.get("clone_ms", 0),
         write_ms=result.get("write_ms", 0),
         push_ms=result.get("push_ms", 0),
+        sparse=bool(result.get("sparse", False)),
+        checkout_files=int(result.get("checkout_files", -1)),
     )
     return 0
 
@@ -718,6 +733,7 @@ def cmd_record_candidate(args: argparse.Namespace) -> int:
         push_retries=int(args.push_retries),
         commit_message=f"ai-memory: record candidate [{args.category}]",
         operation=_op,
+        sparse_paths=candidate_sparse_paths(issue_number, args.run_id or "run-unknown"),
     )
     op_result = result.get("operation_result") or {}
     record = op_result.get("record") or {}
@@ -740,9 +756,12 @@ def cmd_record_candidate(args: argparse.Namespace) -> int:
         issue_number=issue_number,
         did_push=result.get("did_push", False),
         push_attempts=result.get("push_attempts", 0),
+        push_retry_reasons=result.get("push_retry_reasons", []),
         clone_ms=result.get("clone_ms", 0),
         write_ms=result.get("write_ms", 0),
         push_ms=result.get("push_ms", 0),
+        sparse=bool(result.get("sparse", False)),
+        checkout_files=int(result.get("checkout_files", -1)),
     )
     return 0
 
@@ -1028,6 +1047,7 @@ def cmd_prune(args: argparse.Namespace) -> int:
                 "did_push": False,
                 "commit_sha": None,
                 "push_attempts": 0,
+                "push_retry_reasons": [],
             }
         )
         _emit_telemetry("prune", ok=True, enabled=False, marked=0, already_marked=0, not_found=len(record_ids))
@@ -2219,6 +2239,7 @@ def cmd_processed_command_claim(args: argparse.Namespace) -> int:
                 "did_push": False,
                 "commit_sha": None,
                 "push_attempts": 0,
+                "push_retry_reasons": [],
                 "operation_result": {
                     "claimed": True,
                     "entry": None,
@@ -2292,6 +2313,9 @@ def cmd_processed_command_claim(args: argparse.Namespace) -> int:
                         "did_push": False,
                         "commit_sha": None,
                         "push_attempts": int(args.push_retries),
+                        # Per-attempt reasons are lost when the retry loop raises,
+                        # so this recovery path can only report an empty list.
+                        "push_retry_reasons": [],
                         "operation_result": {
                             "claimed": False,
                             "entry": entry,

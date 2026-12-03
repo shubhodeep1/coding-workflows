@@ -18,10 +18,12 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -65,6 +67,7 @@ _safe_gh_jq() {{
     *"/update-branch"*) return "${{UPDATE_RC}}" ;;
     *"/compare/"*) [ -n "${{COMPARE_JSON}}" ] || return 1; printf '%s' "${{COMPARE_JSON}}" ;;
     *"/files"*) printf '%s' "${{PR_FILES_JSON}}" ;;
+    *"/actions/workflows/test-and-mark-stable.yml/runs"*) [ -n "${{GATE_RUNS_JSON}}" ] || return 1; printf '%s' "${{GATE_RUNS_JSON}}" ;;
     *"/pulls/"*) printf '%s' "${{PR_JSON}}" ;;
     *) printf '%s' '{{}}' ;;
   esac
@@ -83,6 +86,8 @@ source {str(LIB)!r}
 		"PR_JSON": pr_json,
 		"UPDATE_RC": str(update_rc),
 		"CALL_LOG": str(call_log),
+		# Release-gate merge hold (issue #10344): no gate run by default.
+		"GATE_RUNS_JSON": json.dumps({"workflow_runs": []}),
 		# Keep the post-update head poll to one short read in tests.
 		"MERGE_BASE_SYNC_HEAD_POLL_ATTEMPTS": "1",
 		"MERGE_BASE_SYNC_HEAD_POLL_SECONDS": "1",
@@ -218,13 +223,38 @@ class Wiring(unittest.TestCase):
 
 	def test_review_rb_judge_gates_both_merge_sites(self) -> None:
 		text = RB_JUDGE.read_text(encoding="utf-8")
-		self.assertEqual(text.count('if ! PR_CHECKS_REPOSITORY="${REPOSITORY}" _pr_base_fresh_for_merge "${PR_NUMBER}" "${RB_JUDGED_HEAD_SHA}" "${PR_BASE_REF:-}"; then'), 2)
-		sites = text.split('"${RB_MERGE_METHOD_FLAG:---squash}" --auto --match-head-commit "${RB_JUDGED_HEAD_SHA}"')[:-1]
+		# Merge-lease Phase 4 (#10198): the gated call carries the inline caller
+		# flag and falls back to _pr_base_sync_inline_merge on the update head.
+		self.assertEqual(text.count('if ! { PR_CHECKS_REPOSITORY="${REPOSITORY}" PR_BASE_SYNC_INLINE_CALLER=true _pr_base_fresh_for_merge "${PR_NUMBER}" "${RB_JUDGED_HEAD_SHA}" "${PR_BASE_REF:-}" || { type _pr_base_sync_inline_merge >/dev/null 2>&1 && '), 2)
+		# The transient-retry helper (#8524) repeats the head-bound merge call
+		# before the case block; it only runs after a gated site failed, so
+		# count the merge sites in the case block only.
+		case_text = text[text.index("# END rb-judge merge error capture (#7659)") :]
+		sites = case_text.split('"${RB_MERGE_METHOD_FLAG:---squash}" --auto --match-head-commit "${RB_JUDGED_HEAD_SHA}"')[:-1]
 		self.assertEqual(len(sites), 2)
+		# 1600: the merge-lease `lease_wait` branch (2026-11-17) sits between
+		# the post-wait gate and the merge call. 2000: the #9939 blocked-merge
+		# guard comment and RB_SYNC_MERGE_DEFERRED reset sit there too. 2400:
+		# the open-PR guard branch (#10260) sits there as well.
 		for site in sites:
-			self.assertIn("_pr_base_fresh_for_merge", site[-1200:])
+			self.assertIn("_pr_base_fresh_for_merge", site[-2400:])
+		# Each call to the retry helper follows its site's gate.
+		retry_calls = list(re.finditer(r"\|\| rb_judge_merge_retry_transient (?:auto|direct) (?:merge|terminal|sync); then", case_text))
+		self.assertEqual(len(retry_calls), 3)
+		# 3400: the security follow-up guard branch (#9671) sits between the
+		# sync site's freshness gate and its merge call.
+		# The #9939 blocked-merge guard and its deferral branch sit there too
+		# (3756 chars with both); 4000 covers the two together.
+		# 4200: the #9987 `lease_wait` branch (judge-decision mark) sits there too.
+		# 4600: all three together (4357 chars).
+		# 5200: the merge-lease Phase 4 inline-merge fallback (#10198) lengthens
+		# the gated line itself by about 400 chars.
+		# 6400: the open-PR guard branch (#10260) sits between the sync
+		# site's freshness gate and its merge call (about 900 chars).
+		for call in retry_calls:
+			self.assertIn("_pr_base_fresh_for_merge", case_text[max(0, call.start() - 6400):call.start()])
 		# merge_with_followup's synchronous merge is gated too.
-		self.assertIn('_pr_base_fresh_for_merge "${PR_NUMBER}" "${RB_JUDGED_HEAD_SHA}" "${PR_BASE_REF}"; then', text)
+		self.assertIn('_pr_base_fresh_for_merge "${PR_NUMBER}" "${RB_JUDGED_HEAD_SHA}" "${PR_BASE_REF}" || { type _pr_base_sync_inline_merge', text)
 
 	def test_poller_gates_its_direct_merge_sites(self) -> None:
 		text = POLLER.read_text(encoding="utf-8")
@@ -243,7 +273,7 @@ class Wiring(unittest.TestCase):
 		self.assertIn("path: .codex-freshness-src", job)
 		self.assertIn("scripts/pr_checks_lib.sh", job)
 		self.assertIn('[ "$(git -C .codex-freshness-src rev-parse HEAD 2>/dev/null)" = "${REVIEW_SUPPORT_SHA:-}" ]', job)
-		self.assertEqual(job.count('if ! _pr_base_fresh_for_merge "${PR_NUMBER}" "${PR_HEAD_SHA}" ""; then'), 2)
+		self.assertEqual(job.count('if ! PR_BASE_SYNC_INLINE_CALLER=true _pr_base_fresh_for_merge "${PR_NUMBER}" "${PR_HEAD_SHA}" "" && ! { type _pr_base_sync_inline_merge >/dev/null 2>&1 && '), 2)
 		self.assertIn("MERGE_BASE_FRESHNESS_ENABLED: ${{ vars.MERGE_BASE_FRESHNESS_ENABLED || 'true' }}", job)
 
 	def test_codex_agent_auto_merge_step_passes_the_variable(self) -> None:
@@ -307,7 +337,10 @@ _pr_wait_for_required_checks 7 {HEAD} {shlex.quote(base)} {max_minutes}; rc=$?
 printf 'rc=%s outcome=%s\\n' "${{rc}}" "${{PR_CHECKS_WAIT_OUTCOME}}"
 """
 	full_env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "PR_CHECKS_REPOSITORY": "owner/repo",
-		"AUTO_MERGE_CHECKS_POLL_SECONDS": poll, "GITHUB_RUN_ID": "4242", "PYTHONDONTWRITEBYTECODE": "1"}
+		"AUTO_MERGE_CHECKS_POLL_SECONDS": poll, "GITHUB_RUN_ID": "4242", "PYTHONDONTWRITEBYTECODE": "1",
+		# Back-off off (cap = base): these fixtures pin per-poll timing;
+		# tests/test_pr_checks_lib_wait_backoff.py covers the back-off (#9926).
+		"AUTO_MERGE_CHECKS_POLL_MAX_SECONDS": poll}
 	full_env.update(env or {})
 	res = subprocess.run(["bash", "-c", preamble], env=full_env, capture_output=True, text=True, timeout=120)
 	assert res.returncode == 0, res.stderr
@@ -524,7 +557,8 @@ class RequiredCiCheckWait(unittest.TestCase):
 		self.assertIn("ci_state=success", out)
 
 	def test_same_named_check_from_another_workflow_does_not_count(self) -> None:
-		"""lint-pr-body-auto-close.yml's job is also named `lint`; only a CI run's `lint` counts."""
+		"""Another workflow can have a job named `lint` (the plan-archival and PR-body
+		lints did until they were folded into pr-checks.yml); only a CI run's `lint` counts."""
 		other = json.dumps([{"check_runs": [
 			{"name": "lint", "status": "completed", "conclusion": "success", "details_url": "https://github.com/o/r/actions/runs/555/job/1"},
 		]}])
@@ -569,6 +603,81 @@ class RequiredCiCheckWait(unittest.TestCase):
 		self.assertIn("ci_state=success", out)
 
 
+def _named_ci_runs(*entries: tuple) -> str:
+	"""actions/runs?head_sha= shape with events: run name, event, status, run id[, conclusion]."""
+	return json.dumps({"workflow_runs": [
+		{"name": e[0], "event": e[1], "status": e[2], "id": e[3], "conclusion": e[4] if len(e) > 4 else None} for e in entries
+	]})
+
+
+class FinalCiRunBinding(unittest.TestCase):
+	"""A final CI run is a workflow_dispatch run named `CI [pr:<n>]` (its
+	run name), never `CI`. Its `lint` must still bind, or the wait times out
+	with ci_state=absent on every head whose only CI run is the final one."""
+
+	def test_the_final_runs_lint_binds(self) -> None:
+		for name in ("CI [pr:7]", "CI [pr:7] [sync-quick]", "CI [pr:12345] [docs-only]"):
+			with self.subTest(name=name):
+				runs = _named_ci_runs((name, "workflow_dispatch", "completed", 999, "success"))
+				rc, out = _wait([GREEN], env=THIS_REPO, ci_runs_sequence=[runs])
+				self.assertEqual(rc, 0, out)
+				self.assertIn("ci_check=lint ci_state=success", out)
+
+	def test_the_real_9617_listing_binds_the_final_run(self) -> None:
+		"""PR #9617 (2026-11-17): a `CI quick` pull_request run and the final
+		run were the only runs; the wait timed out with ci_state=absent."""
+		runs = _named_ci_runs(
+			("CI [pr:9617]", "workflow_dispatch", "completed", 999, "success"),
+			("CI quick", "pull_request", "completed", 555, "success"),
+		)
+		rc, out = _wait([GREEN], env=THIS_REPO, ci_runs_sequence=[runs])
+		self.assertEqual(rc, 0, out)
+		self.assertIn("ci_state=success", out)
+
+	def test_names_that_only_look_like_a_final_run_do_not_bind(self) -> None:
+		for name, event in (
+			("CI [pr:7]", "pull_request"),
+			("CI [pr:7]", "push"),
+			("CI quick", "workflow_dispatch"),
+			("CI [pr:7] [sync quick]", "workflow_dispatch"),
+			("CI [pr:07]", "workflow_dispatch"),
+			("Build [pr:7]", "workflow_dispatch"),
+			("CI [pr:7] [a] [b]", "workflow_dispatch"),
+		):
+			with self.subTest(name=name, event=event):
+				runs = _named_ci_runs((name, event, "completed", 999, "success"))
+				rc, out = _wait([GREEN], max_minutes="0", env=THIS_REPO, ci_runs_sequence=[runs])
+				self.assertEqual(rc, 1, out)
+				self.assertIn("ci_state=absent", out)
+
+	def test_a_queued_final_run_is_waited_for(self) -> None:
+		runs = _named_ci_runs(("CI [pr:7]", "workflow_dispatch", "queued", 999))
+		rc, out = _wait([GREEN], max_minutes="0", env=THIS_REPO, ci_runs_sequence=[runs])
+		self.assertEqual(rc, 1, out)
+		self.assertIn("reason=ci_run_pending", out)
+
+	def test_a_cancelled_final_run_with_a_newer_full_run_is_not_unrun(self) -> None:
+		runs = _named_ci_runs(
+			("CI [pr:7] [sync-quick]", "workflow_dispatch", "completed", 998, "cancelled"),
+			("CI [pr:7]", "workflow_dispatch", "completed", 999, "success"),
+		)
+		rc, out = _wait([GREEN], env=THIS_REPO, ci_runs_sequence=[runs])
+		self.assertEqual(rc, 0, out)
+		self.assertNotIn("ci_run_cancelled", out)
+
+	def test_only_cancelled_final_runs_still_refuse(self) -> None:
+		runs = _named_ci_runs(("CI [pr:7]", "workflow_dispatch", "completed", 999, "cancelled"))
+		rc, out = _wait([GREEN], env=THIS_REPO, ci_runs_sequence=[runs])
+		self.assertEqual(rc, 1, out)
+		self.assertIn("reason=ci_run_cancelled", out)
+
+	def test_a_renamed_wait_workflow_binds_its_own_final_runs(self) -> None:
+		runs = _named_ci_runs(("Build [pr:7]", "workflow_dispatch", "completed", 999, "success"))
+		rc, out = _wait([GREEN], env={**THIS_REPO, "AUTO_MERGE_WAIT_WORKFLOWS": "Build"}, ci_runs_sequence=[runs])
+		self.assertEqual(rc, 0, out)
+		self.assertIn("ci_state=success", out)
+
+
 class RequiredChecksWiring(unittest.TestCase):
 	def test_required_ci_check_variable_reaches_every_auto_merge_path(self) -> None:
 		line = "AUTO_MERGE_REQUIRED_CI_CHECK: ${{ vars.AUTO_MERGE_REQUIRED_CI_CHECK || '' }}"
@@ -601,6 +710,10 @@ class RequiredChecksWiring(unittest.TestCase):
 		self.assertEqual(job.count('elif ! _pr_wait_for_required_checks "${PR_NUMBER}" "${PR_HEAD_SHA}" "${PR_BASE_REF:-}"; then'), 2)
 		self.assertIn("AUTO_MERGE_CHECKS_WAIT_MINUTES: ${{ vars.AUTO_MERGE_CHECKS_WAIT_MINUTES || '45' }}", job)
 		self.assertIn("AUTO_MERGE_WAIT_WORKFLOWS: ${{ vars.AUTO_MERGE_WAIT_WORKFLOWS || 'CI' }}", job)
+		# Back-off cap and per-poll read token (#9926).
+		self.assertIn("AUTO_MERGE_CHECKS_POLL_MAX_SECONDS: ${{ vars.AUTO_MERGE_CHECKS_POLL_MAX_SECONDS || '180' }}", job)
+		self.assertEqual(job.count("GH_READ_TOKEN: ${{ vars.GH_READ_TOKEN_ENABLED != 'false' && github.token || '' }}"), 1)
+		self.assertEqual(job.count("GH_READ_TOKEN:"), 1)
 
 	def test_codex_agent_auto_merge_step_passes_the_wait_variables(self) -> None:
 		text = WORKFLOW.read_text(encoding="utf-8")
@@ -608,6 +721,9 @@ class RequiredChecksWiring(unittest.TestCase):
 		self.assertIn("AUTO_MERGE_CHECKS_WAIT_MINUTES: ${{ vars.AUTO_MERGE_CHECKS_WAIT_MINUTES || '45' }}", step)
 		self.assertIn("AUTO_MERGE_CHECKS_POLL_SECONDS: ${{ vars.AUTO_MERGE_CHECKS_POLL_SECONDS || '60' }}", step)
 		self.assertIn("AUTO_MERGE_WAIT_WORKFLOWS: ${{ vars.AUTO_MERGE_WAIT_WORKFLOWS || 'CI' }}", step)
+		self.assertIn("AUTO_MERGE_CHECKS_POLL_MAX_SECONDS: ${{ vars.AUTO_MERGE_CHECKS_POLL_MAX_SECONDS || '180' }}", step)
+		self.assertEqual(step.count("GH_READ_TOKEN: ${{ vars.GH_READ_TOKEN_ENABLED != 'false' && github.token || '' }}"), 1)
+		self.assertEqual(step.count("GH_READ_TOKEN:"), 1)
 
 	def test_freshness_is_rechecked_after_a_wait_on_every_auto_merge_path(self) -> None:
 		job = WORKFLOW.read_text(encoding="utf-8").split("  deterministic-skip-merge:", 1)[1].split("\n  claude-fixer-auto-merge:", 1)[0]
@@ -621,10 +737,17 @@ class RequiredChecksWiring(unittest.TestCase):
 		self.assertIn("AUTO_MERGE_CHECKS_WAIT_MINUTES: ${{ vars.AUTO_MERGE_CHECKS_WAIT_MINUTES || '45' }}", step)
 		self.assertIn("AUTO_MERGE_CHECKS_POLL_SECONDS: ${{ vars.AUTO_MERGE_CHECKS_POLL_SECONDS || '60' }}", step)
 		self.assertIn("AUTO_MERGE_WAIT_WORKFLOWS: ${{ vars.AUTO_MERGE_WAIT_WORKFLOWS || 'CI' }}", step)
+		self.assertIn("AUTO_MERGE_CHECKS_POLL_MAX_SECONDS: ${{ vars.AUTO_MERGE_CHECKS_POLL_MAX_SECONDS || '180' }}", step)
+		judge_step = text.split("- name: Review-blocked judge decision", 1)[1].split("\n      - name: ", 1)[0]
+		self.assertEqual(judge_step.count("GH_READ_TOKEN: ${{ vars.GH_READ_TOKEN_ENABLED != 'false' && github.token || '' }}"), 1)
+		self.assertEqual(judge_step.count("GH_READ_TOKEN:"), 1)
 
 	def test_review_rb_judge_waits_before_both_auto_merge_calls(self) -> None:
 		text = RB_JUDGE.read_text(encoding="utf-8")
-		self.assertEqual(text.count('elif ! PR_CHECKS_REPOSITORY="${REPOSITORY}" _pr_wait_for_required_checks "${PR_NUMBER}" "${RB_JUDGED_HEAD_SHA}" "${PR_BASE_REF:-}"; then'), 2)
+		# FINAL_CI_MERGE_RESUME_ENABLED=false: the judge posts its head-gate
+		# success only after the wait, so a final-CI pending mark could never
+		# resume (tests/test_merge_lease.py).
+		self.assertEqual(text.count('elif ! PR_CHECKS_REPOSITORY="${REPOSITORY}" FINAL_CI_MERGE_RESUME_ENABLED=false _pr_wait_for_required_checks "${PR_NUMBER}" "${RB_JUDGED_HEAD_SHA}" "${PR_BASE_REF:-}"; then'), 2)
 
 	def test_missing_library_fails_the_wait_closed(self) -> None:
 		for path in (ENABLE_AUTO_MERGE, RB_JUDGE, WORKFLOW):
@@ -653,10 +776,15 @@ def _poller_function(name: str) -> str:
 	return text[start:end]
 
 
-def _merge_bound(args: str, *, auto_rc: int = 0, sync_rc: int = 0) -> tuple[int, str, list[str]]:
+def _merge_bound(args: str, *, auto_rc: int = 0, sync_rc: int = 0, guard_rc: int | None = 0) -> tuple[int, str, list[str]]:
 	log = Path(os.environ.get("TMPDIR", "/tmp")) / f"orch_merge_bound_{os.getpid()}.log"
 	if log.exists():
 		log.unlink()
+	# #9939 blocked-merge guard (scripts/pr_checks_lib.sh): stubbed with a
+	# fixed return code; guard_rc=None leaves it undefined (library missing).
+	guard_stub = ""
+	if guard_rc is not None:
+		guard_stub = f'_pr_sync_merge_blocked_guard() {{ printf "guard %s\\n" "$*" >> "${{CALL_LOG}}"; return {guard_rc}; }}'
 	script = f"""
 set -uo pipefail
 gh_retry() {{ "$@"; }}
@@ -667,6 +795,7 @@ gh() {{
     *) return "${{SYNC_RC}}" ;;
   esac
 }}
+{guard_stub}
 {_poller_function("_orch_squash_merge_bound")}
 _orch_squash_merge_bound {args}; rc=$?
 printf 'rc=%s outcome=%s\\n' "${{rc}}" "${{ORCH_MERGE_BOUND_OUTCOME}}"
@@ -693,11 +822,29 @@ class HeadBoundPollerMerge(unittest.TestCase):
 		rc, out, calls = _merge_bound(f"7 {HEAD} auto", auto_rc=1, sync_rc=0)
 		self.assertEqual(rc, 0)
 		self.assertIn("outcome=merged", out)
+		calls = [call for call in calls if not call.startswith("guard ")]
 		self.assertEqual(len(calls), 2)
 		for call in calls:
 			self.assertIn(f"--match-head-commit {HEAD}", call)
 		self.assertIn("--auto", calls[0])
 		self.assertNotIn("--auto", calls[1])
+
+	def test_blocked_guard_defers_the_direct_fallback(self) -> None:
+		# #9939: the admin GH_PAT must not merge a PR GitHub reports blocked.
+		for guard_rc in (1, None):
+			with self.subTest(guard_rc=guard_rc):
+				rc, out, calls = _merge_bound(f"7 {HEAD} auto", auto_rc=1, sync_rc=0, guard_rc=guard_rc)
+				self.assertEqual(rc, 1)
+				self.assertIn(f"ORCH_MERGE_HEAD_BOUND pr=7 head_sha={HEAD} mode=auto outcome=deferred", out)
+				self.assertIn("outcome=deferred", out.splitlines()[-1])
+				merges = [call for call in calls if not call.startswith("guard ")]
+				self.assertEqual(len(merges), 1)
+				self.assertIn("--auto", merges[0])
+				if guard_rc is not None:
+					self.assertIn("guard 7", calls)
+		rc, out, calls = _merge_bound(f"7 {HEAD} sync", guard_rc=1)
+		self.assertEqual(rc, 1)
+		self.assertEqual([call for call in calls if not call.startswith("guard ")], [])
 
 	def test_auto_mode_enabled_skips_direct_merge(self) -> None:
 		rc, out, calls = _merge_bound(f"7 {HEAD}")
@@ -707,10 +854,12 @@ class HeadBoundPollerMerge(unittest.TestCase):
 
 	def test_sync_mode_and_total_failure(self) -> None:
 		rc, _, calls = _merge_bound(f"7 {HEAD} sync")
+		calls = [call for call in calls if not call.startswith("guard ")]
 		self.assertEqual(rc, 0)
 		self.assertEqual(len(calls), 1)
 		self.assertNotIn("--auto", calls[0])
 		rc, out, calls = _merge_bound(f"7 {HEAD}", auto_rc=1, sync_rc=1)
+		calls = [call for call in calls if not call.startswith("guard ")]
 		self.assertEqual(rc, 1)
 		self.assertIn("outcome=failed", out)
 		self.assertEqual(len(calls), 2)
@@ -798,7 +947,9 @@ _safe_gh_jq() {{
 }}
 _pr_base_fresh_for_merge 7 {HEAD} main; rc=$?; printf "%s\\n" "rc=${{rc}}"
 '''
-	env = {"MERGE_BASE_SYNC_HEAD_POLL_ATTEMPTS": attempts}
+	# agents.md is in the Phase 4 soft class; pin it off so these tests keep
+	# the plain path rule and never start a merge-tree probe or fetch.
+	env = {"MERGE_BASE_SYNC_HEAD_POLL_ATTEMPTS": attempts, "MERGE_LEASE_SOFT_PATHS": "none"}
 	if max_syncs is not None:
 		env["MERGE_BASE_FRESHNESS_MAX_SYNCS"] = max_syncs
 	commits = compare_commits if compare_commits is not None else ["1" * 40, BASE_TIP]
@@ -969,8 +1120,9 @@ class FreshnessSyncWiring(unittest.TestCase):
 		block = text.split("gate_freshness_sync_fast_path()", 1)[1].split("# Size check uses", 1)[0]
 		self.assertIn('bash .codex-head-gate-src/scripts/review_head_gate.sh freshness-sync "${REPOSITORY}" "${PR_NUMBER}"', block)
 		self.assertIn('[ "${HEAD_GATE_HELPER_VERIFIED:-false}" = "true" ] || return 1', block)
-		# The skip job runs no conflict resolver and no single-issue security
-		# pass, so both suppressors apply before any API call.
+		# The skip job runs no conflict resolver, and it runs the single-issue
+		# security pass only with AUTOFIX_SKIP_RUNS_SECURITY_PASS=true (#8333),
+		# so both suppressors apply before any API call.
 		fast_path = block.split("if [ \"${FORCE_REVIEW}\" = \"true\" ]; then", 1)[0]
 		self.assertIn('reason=merge_conflict pr=${PR_NUMBER}', fast_path)
 		self.assertIn('reason=single_issue_security_pass pr=${PR_NUMBER} candidate=freshness_sync', fast_path)
@@ -985,11 +1137,409 @@ class FreshnessSyncWiring(unittest.TestCase):
 				'&& [[ ",${pr_labels}," != *,e2e-smoke-test,* ]]'):
 			self.assertIn(cond, fast_path)
 			self.assertIn(cond, skip_block)
+		# #8333: with AUTOFIX_SKIP_RUNS_SECURITY_PASS=true the skip job runs
+		# the pass; a PR labelled ai:security-pass-failed stays on codex-agent.
+		# Anything other than an exact `true` keeps today's suppression.
+		switch_off = 'if [ "${AUTOFIX_SKIP_RUNS_SECURITY_PASS:-false}" != "true" ]; then'
+		label_check = '[[ ",${pr_labels}," == *,ai:security-pass-failed,* ]]'
+		for path_text, candidate in ((fast_path, "freshness_sync"), (text.split('SECURITY_PASS_SKIP_SUPPRESSED="false"', 1)[1].split("FRESHNESS_CI_FAILED_SKIP_SUPPRESSED=", 1)[0], "${candidate_skip_reason}")):
+			self.assertLess(path_text.index(switch_off), path_text.index("reason=single_issue_security_pass"))
+			self.assertLess(path_text.index("reason=single_issue_security_pass"), path_text.index(label_check))
+			self.assertIn(f"reason=security_pass_failed pr=${{PR_NUMBER}} candidate={candidate}", path_text)
+			self.assertLess(path_text.index(label_check), path_text.index('DET_SKIP_SECURITY_PASS_REQUIRED="true"'))
+		self.assertIn("AUTOFIX_GATE_DET_SKIP_SECURITY_PASS pr=${PR_NUMBER} candidate=${DET_SKIP_REASON} route=skip_job", text)
 		branch = block.split("elif gate_freshness_sync_fast_path; then", 1)[1]
 		for line in ('DETERMINISTIC_SKIP="true"', 'DET_SKIP_REASON="freshness_sync"', 'SHOULD_RUN="false"'):
 			self.assertIn(line, branch)
 		# force-review still wins over the fast path.
 		self.assertLess(block.index('if [ "${FORCE_REVIEW}" = "true" ]; then'), block.index("elif gate_freshness_sync_fast_path; then"))
+
+
+# --- Soft path class (merge-lease Phase 4, Refs #9781) -----------------------
+# Paths in MERGE_LEASE_SOFT_PATHS do not force an update-branch on their own:
+# when every shared path is soft, a real `git merge-tree` probe of the head
+# against the compared base tip decides. Any shared hard path keeps
+# reason=shared_paths, and a probe that cannot decide keeps overlap.
+
+def _soft_git(cwd: Path, *args: str) -> str:
+	env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(cwd), "GIT_CONFIG_NOSYSTEM": "1",
+		"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com", "GIT_COMMITTER_NAME": "t",
+		"GIT_COMMITTER_EMAIL": "t@example.com"}
+	res = subprocess.run(["git", *args], cwd=cwd, env=env, capture_output=True, text=True, check=True)
+	return res.stdout.strip()
+
+
+def _soft_repo(conflict: bool) -> tuple[Path, str, str]:
+	"""A repo with a base commit, a PR head (README.md line 1) and a newer base
+	tip (README.md line 10, or line 1 again for a conflict). Returns
+	(repo, head_sha, base_tip_sha)."""
+	if shutil.which("git") is None:
+		raise unittest.SkipTest("git binary not available in test environment")
+	root = Path(tempfile.mkdtemp(prefix="pr_soft_paths_"))
+	repo = root / "work"
+	repo.mkdir()
+	_soft_git(repo, "init", "-q", "-b", "main")
+	(repo / "README.md").write_text("".join(f"line {i}\n" for i in range(1, 11)), encoding="utf-8")
+	_soft_git(repo, "add", "README.md")
+	_soft_git(repo, "commit", "-q", "-m", "base")
+	_soft_git(repo, "checkout", "-q", "-b", "pr")
+	lines = (repo / "README.md").read_text(encoding="utf-8").splitlines(keepends=True)
+	lines[0] = "pr line 1\n"
+	(repo / "README.md").write_text("".join(lines), encoding="utf-8")
+	_soft_git(repo, "commit", "-q", "-am", "pr")
+	head = _soft_git(repo, "rev-parse", "HEAD")
+	_soft_git(repo, "checkout", "-q", "main")
+	lines = (repo / "README.md").read_text(encoding="utf-8").splitlines(keepends=True)
+	if conflict:
+		lines[0] = "base line 1\n"
+	else:
+		lines[9] = "base line 10\n"
+	(repo / "README.md").write_text("".join(lines), encoding="utf-8")
+	_soft_git(repo, "commit", "-q", "-am", "base tip")
+	tip = _soft_git(repo, "rev-parse", "HEAD")
+	return repo, head, tip
+
+
+def _soft_gate(repo: Path | None, head: str, compare_json: str, pr_files: list[str],
+		env: dict[str, str] | None = None, prelude: str = "") -> tuple[int, str, list[str]]:
+	cd = f"cd {shlex.quote(str(repo))} || exit 9\n" if repo is not None else ""
+	body = f'{cd}{prelude}_pr_base_fresh_for_merge 7 {head} main; rc=$?; printf "%s\\n" "rc=${{rc}}"'
+	full_env = {"GIT_CONFIG_NOSYSTEM": "1"}
+	full_env.update(env or {})
+	res = _run(body, compare_json=compare_json, pr_files_json=_pr_files(pr_files), env=full_env)
+	assert res.returncode == 0, res.stderr
+	rc = int([line for line in res.stdout.splitlines() if line.startswith("rc=")][-1][3:])
+	return rc, res.stdout + res.stderr, res.calls  # type: ignore[attr-defined]
+
+
+class SoftPathFreshness(unittest.TestCase):
+	def test_soft_only_overlap_that_merges_cleanly_is_clean(self) -> None:
+		repo, head, tip = _soft_repo(conflict=False)
+		rc, out, calls = _soft_gate(repo, head, _compare(1, ["README.md"], [tip]), ["README.md"])
+		self.assertEqual(rc, 0, out)
+		self.assertIn("outcome=clean reason=soft_paths_merge_clean", out)
+		self.assertIn("action=proceed soft_overlap=README.md", out)
+		self.assertFalse(any("/update-branch" in c for c in calls))
+
+	def test_soft_only_overlap_with_a_conflict_updates_the_branch(self) -> None:
+		repo, head, tip = _soft_repo(conflict=True)
+		rc, out, calls = _soft_gate(repo, head, _compare(1, ["README.md"], [tip]), ["README.md"])
+		self.assertEqual(rc, 1, out)
+		self.assertIn("outcome=overlap reason=soft_paths_conflict", out)
+		self.assertIn("overlap=README.md soft_overlap=README.md", out)
+		self.assertEqual(len([c for c in calls if "/update-branch" in c]), 1)
+
+	def test_unknown_base_tip_keeps_overlap(self) -> None:
+		repo, head, tip = _soft_repo(conflict=False)
+		# Two commits gained but only one listed: the base tip is not trusted.
+		rc, out, calls = _soft_gate(repo, head, _compare(2, ["README.md"], [tip]), ["README.md"])
+		self.assertEqual(rc, 1, out)
+		self.assertIn("reason=soft_paths_probe_unknown", out)
+		self.assertEqual(len([c for c in calls if "/update-branch" in c]), 1)
+
+	def test_a_shared_hard_path_keeps_shared_paths_without_a_probe(self) -> None:
+		repo, head, tip = _soft_repo(conflict=False)
+		rc, out, _ = _soft_gate(repo, head, _compare(1, ["README.md", "scripts/x.sh"], [tip]), ["README.md", "scripts/x.sh"],
+			prelude="_pr_merge_tree_probe() { echo PROBE_CALLED >&2; }\n")
+		self.assertEqual(rc, 1, out)
+		self.assertIn("reason=shared_paths", out)
+		self.assertIn("overlap=README.md,scripts/x.sh soft_overlap=-", out)
+		self.assertNotIn("PROBE_CALLED", out)
+
+	def test_class_off_keeps_todays_rule(self) -> None:
+		repo, head, tip = _soft_repo(conflict=False)
+		for value in ("none", "OFF", ""):
+			with self.subTest(value=value):
+				rc, out, _ = _soft_gate(repo, head, _compare(1, ["README.md"], [tip]), ["README.md"],
+					env={"MERGE_LEASE_SOFT_PATHS": value})
+				self.assertEqual(rc, 1, out)
+				self.assertIn("reason=shared_paths", out)
+				self.assertIn("soft_overlap=-", out)
+
+	def test_prefix_entries_match_literally(self) -> None:
+		body = """for p in agents.d/x.md agents.dx agents.d changelog.d/a/b.md README.md docs/README.md AGENTS.md; do
+  if _merge_lease_soft_path "$p"; then echo "soft:$p"; else echo "hard:$p"; fi
+done"""
+		out = _run(body).stdout
+		for p in ("agents.d/x.md", "changelog.d/a/b.md", "README.md", "AGENTS.md"):
+			self.assertIn(f"soft:{p}", out)
+		for p in ("agents.dx", "agents.d", "docs/README.md"):
+			self.assertIn(f"hard:{p}", out)
+
+	def test_glob_absolute_and_dotdot_entries_are_ignored_with_a_warning(self) -> None:
+		res = _run("_merge_lease_soft_entries", env={"MERGE_LEASE_SOFT_PATHS": " docs/*.md , /etc/x, a/../b, README.md ,x?,[a]"})
+		self.assertEqual(res.stdout.split(), ["README.md"])
+		self.assertEqual(res.stderr.count("::warning::MERGE_LEASE_SOFT_PATHS entry"), 5)
+
+	def test_unset_uses_the_documented_default(self) -> None:
+		res = _run("_merge_lease_soft_entries")
+		self.assertEqual(res.stdout.split(), ["README.md", "agents.md", "AGENTS.md", "docs/INVENTORY.md", "CHANGELOG.md", "agents.d/", "changelog.d/"])
+
+	def _origin(self, repo: Path) -> Path:
+		server = repo.parent / "server"
+		bare = server / "owner" / "repo.git"
+		bare.parent.mkdir(parents=True)
+		_soft_git(repo.parent, "clone", "-q", "--bare", str(repo), str(bare))
+		_soft_git(bare, "config", "uploadpack.allowAnySHA1InWant", "true")
+		_soft_git(repo, "push", "-q", str(bare), "pr:refs/heads/pr")
+		return server
+
+	def test_outside_a_checkout_the_private_repository_fetches_and_cleans_up(self) -> None:
+		repo, head, tip = _soft_repo(conflict=False)
+		server = self._origin(repo)
+		outside = repo.parent / "outside"
+		outside.mkdir()
+		runner_temp = repo.parent / "runner_temp"
+		runner_temp.mkdir()
+		env = {"GITHUB_SERVER_URL": f"file://{server}", "RUNNER_TEMP": str(runner_temp),
+			"GIT_CEILING_DIRECTORIES": str(repo.parent)}
+		rc, out, _ = _soft_gate(outside, head, _compare(1, ["README.md"], [tip]), ["README.md"], env=env,
+			prelude="trap 'echo PRIOR_TRAP_RAN' EXIT\n")
+		self.assertEqual(rc, 0, out)
+		self.assertIn("PR_MERGE_TREE_PROBE_REPO outcome=created", out)
+		self.assertIn("reason=soft_paths_merge_clean", out)
+		self.assertIn("PRIOR_TRAP_RAN", out, "the caller's EXIT trap is chained, not replaced")
+		self.assertEqual(list(runner_temp.glob("pr-merge-tree-probe.*")), [])
+
+	def test_an_unreachable_origin_keeps_overlap(self) -> None:
+		repo, head, tip = _soft_repo(conflict=False)
+		outside = repo.parent / "outside"
+		outside.mkdir()
+		env = {"GITHUB_SERVER_URL": f"file://{repo.parent / 'missing'}", "RUNNER_TEMP": str(repo.parent),
+			"GIT_CEILING_DIRECTORIES": str(repo.parent)}
+		rc, out, _ = _soft_gate(outside, head, _compare(1, ["README.md"], [tip]), ["README.md"], env=env)
+		self.assertEqual(rc, 1, out)
+		self.assertIn("reason=soft_paths_probe_unknown", out)
+
+	def test_probe_repo_slug_with_dotdot_is_rejected(self) -> None:
+		runner_temp = tempfile.mkdtemp(prefix="pr_probe_slug_")
+		for slug, want in (("../foo", 1), ("a/b..c", 1), ("acme/consumer", 0)):
+			res = _run('_pr_probe_repo_init; echo "rc=$?"', env={"_PR_PROBE_REPO_SLUG": slug, "RUNNER_TEMP": runner_temp})
+			self.assertIn(f"rc={want}", res.stdout, (slug, res.stderr))
+			self.assertEqual("PR_MERGE_TREE_PROBE_REPO outcome=unavailable reason=invalid_repository" in res.stderr, want == 1, slug)
+		self.assertEqual(list(Path(runner_temp).glob("pr-merge-tree-probe.*")), [])
+
+	def _rename_repo(self, pr_renames: bool) -> tuple[Path, str, str]:
+		"""One side renames README.md to scripts/x.sh; the other edits README.md
+		line 10. merge-ort follows the rename and merges cleanly."""
+		if shutil.which("git") is None:
+			raise unittest.SkipTest("git binary not available in test environment")
+		repo = Path(tempfile.mkdtemp(prefix="pr_soft_rename_")) / "work"
+		repo.mkdir()
+		_soft_git(repo, "init", "-q", "-b", "main")
+		(repo / "README.md").write_text("".join(f"line {i}\n" for i in range(1, 11)), encoding="utf-8")
+		_soft_git(repo, "add", "README.md")
+		_soft_git(repo, "commit", "-q", "-m", "base")
+		shas = {}
+		for branch, renames in (("pr", pr_renames), ("tip", not pr_renames)):
+			_soft_git(repo, "checkout", "-q", "-b", branch, "main")
+			if renames:
+				(repo / "scripts").mkdir()
+				_soft_git(repo, "mv", "README.md", "scripts/x.sh")
+				_soft_git(repo, "commit", "-q", "-m", "rename")
+			else:
+				lines = (repo / "README.md").read_text(encoding="utf-8").splitlines(keepends=True)
+				lines[9] = "edited line 10\n"
+				(repo / "README.md").write_text("".join(lines), encoding="utf-8")
+				_soft_git(repo, "commit", "-q", "-am", "edit")
+			shas[branch] = _soft_git(repo, "rev-parse", "HEAD")
+		_soft_git(repo, "checkout", "-q", "main")
+		return repo, shas["pr"], shas["tip"]
+
+	def test_a_soft_path_renamed_to_a_hard_path_by_the_pr_keeps_overlap(self) -> None:
+		repo, head, tip = self._rename_repo(pr_renames=True)
+		pr_files = json.dumps([[{"filename": "scripts/x.sh", "previous_filename": "README.md"}]])
+		body = f'cd {shlex.quote(str(repo))} || exit 9\n_pr_base_fresh_for_merge 7 {head} main; rc=$?; printf "%s\\n" "rc=${{rc}}"'
+		res = _run(body, compare_json=_compare(1, ["README.md"], [tip]), pr_files_json=pr_files, env={"GIT_CONFIG_NOSYSTEM": "1"})
+		out = res.stdout + res.stderr
+		self.assertIn("rc=1", res.stdout, out)
+		self.assertIn("reason=soft_paths_probe_unknown", out)
+		self.assertNotIn("soft_paths_merge_clean", out)
+
+	def test_a_soft_path_renamed_to_a_hard_path_by_the_base_keeps_overlap(self) -> None:
+		repo, head, tip = self._rename_repo(pr_renames=False)
+		compare = json.dumps({"ahead_by": 1, "behind_by": 3, "commits": [{"sha": tip}],
+			"files": [{"filename": "scripts/x.sh", "previous_filename": "README.md"}]})
+		rc, out, _ = _soft_gate(repo, head, compare, ["README.md"])
+		self.assertEqual(rc, 1, out)
+		self.assertIn("reason=soft_paths_probe_unknown", out)
+		self.assertNotIn("soft_paths_merge_clean", out)
+
+	def test_a_shared_path_holding_a_comma_is_classified_whole(self) -> None:
+		path = "README.md,agents.d/x"
+		rc, out, _ = _soft_gate(None, HEAD, _compare(1, [path], ["c" * 40]), [path],
+			prelude='_pr_merge_tree_probe() { echo PROBE_CALLED >&2; _PR_PROBE_RESULT=none; }\n')
+		self.assertEqual(rc, 1, out)
+		self.assertIn("reason=shared_paths", out)
+		self.assertNotIn("PROBE_CALLED", out)
+
+	def test_a_non_string_file_name_fails_closed(self) -> None:
+		"""A files page holding a non-string name makes the cached PR path list
+		`*` (class on) and keeps a shared non-string name out of the soft split
+		("/unsafe-path" gives shared_paths with no probe). Class off: unchanged."""
+		body = (f'_pr_merge_tree_probe() {{ echo PROBE_CALLED >&2; _PR_PROBE_RESULT=none; }}\n'
+			f'_pr_base_freshness 7 {HEAD} main; printf "reason=%s\\n" "$PR_BASE_FRESHNESS_LAST_REASON"; '
+			'printf "PATHS<%s>\\n" "$PR_BASE_FRESHNESS_PR_PATHS"')
+		pr_files = json.dumps([[{"filename": 5}, {"filename": "README.md"}]])
+		compare = json.dumps({"ahead_by": 1, "behind_by": 3, "commits": [{"sha": "c" * 40}],
+			"files": [{"filename": 5}, {"filename": "README.md"}]})
+		on = _run(body, compare_json=compare, pr_files_json=pr_files)
+		self.assertIn("PATHS<*>", on.stdout, on.stdout + on.stderr)
+		self.assertIn("reason=shared_paths", on.stdout, on.stdout + on.stderr)
+		self.assertNotIn("PROBE_CALLED", on.stdout + on.stderr)
+		off = _run(body, compare_json=compare, pr_files_json=pr_files, env={"MERGE_LEASE_SOFT_PATHS": "none"})
+		self.assertIn("PATHS<5\nREADME.md>", off.stdout, off.stdout + off.stderr)
+
+	def test_non_soft_clean_lines_end_with_an_empty_soft_overlap(self) -> None:
+		rc, out, _ = _gate(compare_json=_compare(2, ["docs/x.md"]), pr_files_json=_pr_files(["scripts/mine.sh"]))
+		self.assertEqual(rc, 0)
+		self.assertIn("reason=no_shared_paths behind_by=2 action=proceed soft_overlap=-", out)
+
+
+
+# --- Release-gate merge hold (issue #10344, Refs #10303) ---
+# 2026-11-29: PR #10311 merged into `stable` 93 minutes into release gate run
+# 46234788999, whose release job then refused to publish (RELEASE_STALE_TIP).
+
+STABLE_ARGS = f"7 {HEAD} stable"
+GATE_PATH = ".github/workflows/test-and-mark-stable.yml"
+
+
+def _gate_run(run_id: int, status: str, minutes_ago: float, *, title: str = "Test & Mark Stable Release",
+		branch: str = "stable") -> dict:
+	from datetime import datetime, timedelta, timezone
+	created = (datetime.now(timezone.utc) - timedelta(minutes=minutes_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
+	return {"id": run_id, "status": status, "conclusion": None, "head_branch": branch, "display_title": title,
+		"path": GATE_PATH, "created_at": created}
+
+
+def _hold_gate(runs: list[dict] | None = None, *, args: str = STABLE_ARGS, env: dict[str, str] | None = None,
+		gate_runs_json: str | None = None) -> tuple[int, str, list[str]]:
+	full_env = {"GATE_RUNS_JSON": gate_runs_json if gate_runs_json is not None else json.dumps({"workflow_runs": runs or []})}
+	if env:
+		full_env.update(env)
+	return _gate(args=args, compare_json=_compare(0, []), pr_files_json=_pr_files(["a.py"]), env=full_env)
+
+
+def _gate_reads(calls: list[str]) -> list[str]:
+	return [c for c in calls if "/actions/workflows/test-and-mark-stable.yml/runs" in c]
+
+
+class ReleaseGateMergeHold(unittest.TestCase):
+	def test_stable_merge_deferred_while_release_gate_in_flight(self) -> None:
+		rc, out, calls = _hold_gate([_gate_run(46234788999, "in_progress", 87)])
+		self.assertEqual(rc, 1, out)
+		self.assertIn(f"RELEASE_GATE_MERGE_HOLD outcome=deferred pr=7 head={HEAD} base=stable gate_run=46234788999 gate_age_min=87 max=300", out)
+		self.assertIn("outcome=release_gate_hold reason=release_gate_active action=defer", out)
+		reads = _gate_reads(calls)
+		self.assertEqual(len(reads), 1)
+		self.assertIn("branch=stable", reads[0])
+		# The hold acts before any branch update or lease call.
+		self.assertEqual(calls[-1], reads[0])
+		self.assertFalse(any("/update-branch" in c for c in calls))
+		self.assertNotIn("[merge-lease]", out)
+
+	def test_side_channel_reports_the_hold(self) -> None:
+		body = (f'_pr_base_fresh_for_merge {STABLE_ARGS}; rc=$?; '
+			'printf "rc=%s outcome=%s reason=%s\\n" "${rc}" "${PR_BASE_FRESHNESS_OUTCOME}" "${PR_BASE_FRESHNESS_LAST_REASON}"')
+		res = _run(body, compare_json=_compare(0, []), pr_files_json=_pr_files(["a.py"]),
+			env={"GATE_RUNS_JSON": json.dumps({"workflow_runs": [_gate_run(1, "queued", 5)]})})
+		self.assertEqual(res.returncode, 0, res.stderr)
+		self.assertIn("rc=1 outcome=release_gate_hold reason=release_gate_active", res.stdout)
+
+	def test_finished_gate_does_not_hold(self) -> None:
+		run = _gate_run(5, "completed", 87)
+		run["conclusion"] = "failure"
+		rc, out, _ = _hold_gate([run])
+		self.assertEqual(rc, 0, out)
+		self.assertIn("RELEASE_GATE_MERGE_HOLD outcome=clear pr=7 base=stable", out)
+		self.assertIn("outcome=fresh", out)
+
+	def test_gate_past_the_bound_does_not_hold(self) -> None:
+		rc, out, _ = _hold_gate([_gate_run(6, "in_progress", 301)])
+		self.assertEqual(rc, 0, out)
+		self.assertIn("RELEASE_GATE_MERGE_HOLD outcome=bound_reached pr=7", out)
+		self.assertIn("gate_run=6 gate_age_min=301 max=300", out)
+		rc, out, _ = _hold_gate([_gate_run(6, "in_progress", 50)], env={"RELEASE_GATE_MERGE_HOLD_MAX_MINUTES": "45"})
+		self.assertEqual(rc, 0, out)
+		self.assertIn("outcome=bound_reached", out)
+
+	def test_gate_only_and_dry_run_gates_do_not_hold_stable_merge(self) -> None:
+		for title in ("Test & Mark Stable Release [cycle:1]", "Test & Mark Stable Release [gate_only]",
+				"Test & Mark Stable Release [dry_run]"):
+			rc, out, _ = _hold_gate([_gate_run(8, "in_progress", 30, title=title)])
+			self.assertEqual(rc, 0, (title, out))
+			self.assertIn("RELEASE_GATE_MERGE_HOLD outcome=clear", out, title)
+		# A gate on another branch (the promote cycle's gate on main) does not hold either.
+		rc, out, _ = _hold_gate([_gate_run(9, "in_progress", 30, branch="main")])
+		self.assertEqual(rc, 0, out)
+		self.assertIn("RELEASE_GATE_MERGE_HOLD outcome=clear", out)
+
+	def test_main_base_is_never_held_and_reads_no_gate_runs(self) -> None:
+		rc, out, calls = _hold_gate([_gate_run(10, "in_progress", 30, branch="main")], args=f"7 {HEAD} main")
+		self.assertEqual(rc, 0, out)
+		self.assertNotIn("RELEASE_GATE_MERGE_HOLD", out)
+		self.assertEqual(_gate_reads(calls), [])
+		rc, out, calls = _hold_gate([_gate_run(10, "in_progress", 30)], args=f"7 {HEAD} main")
+		self.assertEqual(rc, 0, out)
+		self.assertEqual(_gate_reads(calls), [])
+
+	def test_unreadable_listing_fails_open(self) -> None:
+		for listing in ("", "not json", json.dumps({"message": "Not Found"})):
+			rc, out, _ = _hold_gate(gate_runs_json=listing)
+			self.assertEqual(rc, 0, (listing, out))
+			self.assertIn("::warning::RELEASE_GATE_MERGE_HOLD outcome=runs_unreadable pr=7 base=stable", out)
+
+	def test_zero_disables_and_invalid_uses_the_default(self) -> None:
+		rc, out, calls = _hold_gate([_gate_run(11, "in_progress", 30)], env={"RELEASE_GATE_MERGE_HOLD_MAX_MINUTES": "0"})
+		self.assertEqual(rc, 0, out)
+		self.assertIn("RELEASE_GATE_MERGE_HOLD outcome=disabled pr=7 base=stable", out)
+		self.assertEqual(_gate_reads(calls), [])
+		rc, out, _ = _hold_gate([_gate_run(11, "in_progress", 30)], env={"RELEASE_GATE_MERGE_HOLD_MAX_MINUTES": "abc"})
+		self.assertEqual(rc, 1, out)
+		self.assertIn("RELEASE_GATE_MERGE_HOLD_MAX_MINUTES must be an integer from 0 to 99999; using 300.", out)
+		self.assertIn("max=300", out)
+
+	def test_hold_branch_is_configurable_and_validated(self) -> None:
+		rc, out, calls = _hold_gate([_gate_run(12, "in_progress", 30, branch="release")], args=f"7 {HEAD} release",
+			env={"RELEASE_GATE_MERGE_HOLD_BRANCH": "release"})
+		self.assertEqual(rc, 1, out)
+		self.assertIn("base=release gate_run=12", out)
+		rc, out, _ = _hold_gate([_gate_run(13, "in_progress", 30)], env={"RELEASE_GATE_MERGE_HOLD_BRANCH": "../x"})
+		self.assertEqual(rc, 1, out)
+		self.assertIn("RELEASE_GATE_MERGE_HOLD_BRANCH must match", out)
+
+	def test_merge_train_cache_is_reused_without_a_read(self) -> None:
+		# §14: the merge-train tick's in-flight listing (_MT_LEASE_RUNS_JSON,
+		# repository-wide, every run carries its own path) answers the hold.
+		other = _gate_run(20, "in_progress", 10)
+		other["path"] = ".github/workflows/ci.yml"
+		cache = json.dumps([other, _gate_run(21, "queued", 12)])
+		rc, out, calls = _hold_gate(gate_runs_json="", env={"_MT_LEASE_RUNS_STATE": "ok", "_MT_LEASE_RUNS_JSON": cache})
+		self.assertEqual(rc, 1, out)
+		self.assertIn("RELEASE_GATE_MERGE_HOLD outcome=deferred pr=7", out)
+		self.assertIn("gate_run=21 gate_age_min=12", out)
+		self.assertEqual(_gate_reads(calls), [])
+		# A cached run of another workflow, or one without a path, does not hold.
+		pathless = _gate_run(22, "in_progress", 10)
+		del pathless["path"]
+		rc, out, calls = _hold_gate(gate_runs_json="", env={"_MT_LEASE_RUNS_STATE": "ok",
+			"_MT_LEASE_RUNS_JSON": json.dumps([other, pathless])})
+		self.assertEqual(rc, 0, out)
+		self.assertIn("RELEASE_GATE_MERGE_HOLD outcome=clear pr=7 base=stable", out)
+		self.assertEqual(_gate_reads(calls), [])
+		# An unfilled cache falls back to the one workflow-scoped read.
+		rc, out, calls = _hold_gate([_gate_run(23, "in_progress", 10)], env={"_MT_LEASE_RUNS_STATE": "failed", "_MT_LEASE_RUNS_JSON": cache})
+		self.assertEqual(rc, 1, out)
+		self.assertIn("gate_run=23", out)
+		self.assertEqual(len(_gate_reads(calls)), 1)
+
+	def test_enable_auto_merge_maps_the_hold_to_its_own_reason(self) -> None:
+		text = ENABLE_AUTO_MERGE.read_text(encoding="utf-8")
+		start = text.index("base_freshness_defer_reason()")
+		fn = text[start:text.index("\n}\n", start)]
+		self.assertIn('= "release_gate_hold" ]; then', fn)
+		self.assertIn('echo "release_gate_hold"', fn)
 
 
 if __name__ == "__main__":

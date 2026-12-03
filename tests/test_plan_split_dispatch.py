@@ -70,9 +70,11 @@ def _run(issue: dict | None = None, *, plan: str = PLAN, internal: str = "active
 			"PLAN_FILE": str(plan_file), "PLAN_PATH_COUNT": "51", "RUN_URL": "https://github.com/owner/repo/actions/runs/9",
 		})
 		env.update(extra_env or {})
-		# The script sources scripts/*.sh relative to its cwd; none exist here,
-		# so its fallbacks (plain gh, no Telegram) are exercised.
-		result = subprocess.run(["bash", str(SCRIPT)], cwd=tmp, env=env, text=True, capture_output=True)
+		# The script sources its helpers from its own directory; a copy in tmp
+		# has none beside it, so its fallbacks (plain gh, no Telegram) are exercised.
+		script_copy = tmp / SCRIPT.name
+		script_copy.write_bytes(SCRIPT.read_bytes())
+		result = subprocess.run(["bash", str(script_copy)], cwd=tmp, env=env, text=True, capture_output=True)
 		raw = log.read_text(encoding="utf-8") if log.exists() else ""
 		calls = [line.rstrip("\0").split("\0") for line in raw.split("\0\n") if line.strip("\0\n")]
 		return result.returncode, result.stdout + result.stderr, calls
@@ -258,7 +260,10 @@ def test_failed_marker_post_that_landed_is_released_not_deduplicated() -> None:
 # --- poller: close the source issue when the project completes (Q152) -------
 
 POLLER = (REPO_ROOT / "scripts" / "orchestrate_poll_process.sh").read_text(encoding="utf-8")
-_CLOSE_FN = re.search(r"^close_plan_split_source_if_needed\(\) \{\n.*?^\}\n", POLLER, re.S | re.M).group(0)
+# The trusted-marker lookup is shared with close_completed_tracking_issue_if_ready
+# (issue #8685), so the harness carries the helper too.
+_CLOSE_FN = (re.search(r"^_plan_split_source_issue_from_comments\(\) \{\n.*?^\}\n", POLLER, re.S | re.M).group(0)
+	+ re.search(r"^close_plan_split_source_if_needed\(\) \{\n.*?^\}\n", POLLER, re.S | re.M).group(0))
 _MARKER = "<!-- ai:plan-split-source:v1 issue=123 -->\n## Split from #123\n"
 _POLL_HARNESS = r'''
 set -uo pipefail

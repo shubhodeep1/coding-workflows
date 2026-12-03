@@ -12,13 +12,17 @@ name: AI Orchestrate Clarify Respond (Reusable)
 #          owner/member/collaborator). The "Check orchestrator metadata" step
 #          then picks the mode:
 #          - orchestrator: the issue body contains the "Managed by: AI
-#            Orchestrator" metadata marker;
+#            Orchestrator" metadata marker and the comment is clarify.yml's
+#            questions comment (first line <!-- ai:clarification-questions -->);
+#            any other comment is skipped (gate=orchestrator_questions);
 #          - standalone: the comment is clarify.yml's questions comment
 #            (first line <!-- ai:clarification-questions -->), the issue is
 #            open and not ai:orchestrator-managed, no human asked to answer
 #            (<!-- ai:clarification-human-answer -->, posted after
 #            /reclarify), and neither STANDALONE_AUTO_DECIDE_ENABLED nor
-#            STANDALONE_CLARIFY_RESPOND_ENABLED is false.
+#            STANDALONE_CLARIFY_RESPOND_ENABLED is false. An ai:alert-triage
+#            issue is skipped (reason=alert_triage_recommended_only):
+#            clarify.yml answers it with the RECOMMENDED picks (Q10).
 #          Every later step runs only when steps.check_orchestrator.outputs.
 #          respond is true.
 
@@ -31,6 +35,9 @@ name: AI Orchestrate Clarify Respond (Reusable)
         required: true
       TG_BOT_SECRET:
         required: false
+      # Signed job-token comments (run-volume plan item 15): optional; see scripts/comment_signature.py.
+      AI_COMMENT_SIGNING_SECRET:
+        required: false
 
 env:
   # Claude capacity wait (issue #7370): a capacity fallback waits for the
@@ -39,6 +46,12 @@ env:
   # waiting work; repo variable CLAUDE_POOL_CAPACITY_WAIT_ENABLED=false rolls back.
   CLAUDE_POOL_CAPACITY_WAIT_ENABLED: ${{ vars.CLAUDE_POOL_CAPACITY_WAIT_ENABLED || (vars.WORKFLOW_PROFILE == 'core' && 'false') || 'true' }}
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  # Signed job-token comments (run-volume plan item 15, D16; see
+  # scripts/comment_signature.py). The opt-in secret and the job token sit
+  # next to each step's GH_PAT, never here, so a step without the PAT never
+  # sees them. Rollback switch: repo variable AI_COMMENT_SIGNING_POST=false
+  # posts with GH_PAT again while signed comments already posted still verify.
+  AI_COMMENT_SIGNING_POST: ${{ vars.AI_COMMENT_SIGNING_POST || 'true' }}
 
 jobs:
   respond:
@@ -59,7 +72,7 @@ jobs:
         )
       ) &&
       contains(github.event.comment.body, 'Clarification required')
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.PIPELINE_RUNS_ON == 'do-runner' && 'do-runner' || 'ubuntu-latest' }}
     timeout-minutes: 30
     concurrency:
       group: ai-orchestrate-clarify-respond-${{ github.event.issue.number }}
@@ -90,6 +103,8 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GH_PAT || github.token }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           SUPPORT_REF_WORKFLOW_JOB_JSON: ${{ toJSON(job) }}
         run: |
           # Trusted pre-support copy of scripts/gh_helpers.sh for gh_api_retry
@@ -140,6 +155,8 @@ jobs:
         id: check_orchestrator
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           CLARIFY_RESPOND_COMMENT_BODY: ${{ github.event.comment.body }}
           STANDALONE_AUTO_DECIDE_ENABLED: ${{ vars.STANDALONE_AUTO_DECIDE_ENABLED || 'true' }}
           STANDALONE_CLARIFY_RESPOND_ENABLED: ${{ vars.STANDALONE_CLARIFY_RESPOND_ENABLED || 'true' }}
@@ -161,8 +178,23 @@ jobs:
           ISSUE_TITLE="$(printf '%s' "${ISSUE_PAYLOAD}" | jq -r '.title // ""')"
           if printf '%s' "${ISSUE_BODY}" | grep -qF 'Managed by: AI Orchestrator'; then
             echo "is_orchestrator=true" >> "$GITHUB_OUTPUT"
-            echo "mode=orchestrator" >> "$GITHUB_OUTPUT"
-            echo "respond=true" >> "$GITHUB_OUTPUT"
+            # Answer only clarify.yml's questions comment (first line
+            # <!-- ai:clarification-questions -->; capacity replays keep it).
+            # The job filter is a case-insensitive substring match, so a plan
+            # or an earlier auto-answer that merely quotes "clarification
+            # required" (e.g. the ai:clarification label description) would
+            # otherwise be answered again and loop until the loop breaker
+            # escalates (issue #8650).
+            ORCHESTRATOR_FIRST_LINE="$(printf '%s\n' "${CLARIFY_RESPOND_COMMENT_BODY}" | head -n1 | tr -d '\r' | sed -e 's/[[:space:]]*$//')"
+            if [ "${ORCHESTRATOR_FIRST_LINE}" != "<!-- ai:clarification-questions -->" ]; then
+              echo "AI_PHASE_GATE_V1 phase=orchestrate_clarify_respond gate=orchestrator_questions reason=not_clarify_questions outcome=skip issue=${ISSUE_NUMBER}"
+              echo "mode=skip" >> "$GITHUB_OUTPUT"
+              echo "respond=false" >> "$GITHUB_OUTPUT"
+            else
+              echo "AI_PHASE_GATE_V1 phase=orchestrate_clarify_respond gate=orchestrator_questions reason=clarify_questions outcome=run issue=${ISSUE_NUMBER}"
+              echo "mode=orchestrator" >> "$GITHUB_OUTPUT"
+              echo "respond=true" >> "$GITHUB_OUTPUT"
+            fi
           else
             echo "Issue #${ISSUE_NUMBER} is not orchestrator-managed."
             echo "AI_PHASE_GATE_V1 phase=orchestrate_clarify_respond gate=orchestrator_metadata reason=not_orchestrator_managed outcome=skip issue=${ISSUE_NUMBER}"
@@ -181,6 +213,10 @@ jobs:
               STANDALONE_SKIP_REASON="issue_closed"
             elif printf '%s' "${ISSUE_PAYLOAD}" | jq -e '[(.labels // [])[]?.name] | index("ai:orchestrator-managed") != null' >/dev/null; then
               STANDALONE_SKIP_REASON="orchestrator_label_without_metadata"
+            elif printf '%s' "${ISSUE_PAYLOAD}" | jq -e '[(.labels // [])[]?.name] | index("ai:alert-triage") != null' >/dev/null; then
+              # Q10 (docs/plans/alert-triage-auto-heal-plan.md): clarify.yml
+              # answers these with the RECOMMENDED picks and never pages.
+              STANDALONE_SKIP_REASON="alert_triage_recommended_only"
             fi
             if [ -n "${STANDALONE_SKIP_REASON}" ]; then
               echo "AI_PHASE_GATE_V1 phase=orchestrate_clarify_respond gate=standalone reason=${STANDALONE_SKIP_REASON} outcome=skip issue=${ISSUE_NUMBER}"
@@ -225,7 +261,10 @@ jobs:
         env:
           SUPPORT_REF_WORKFLOW_JOB_JSON: ${{ toJSON(job) }}
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           CI_TRIAGE_PR_BRANCH_ROUTING_ENABLED: ${{ vars.CI_TRIAGE_PR_BRANCH_ROUTING_ENABLED || 'true' }}
+          CI_TRIAGE_REISSUE_BASE_BRANCH_ROUTING_ENABLED: ${{ vars.CI_TRIAGE_REISSUE_BASE_BRANCH_ROUTING_ENABLED || 'true' }}
         run: |
           set -euo pipefail
           issue_number="${ISSUE_NUMBER:-}"
@@ -330,6 +369,7 @@ jobs:
             ISSUE="${issue_number}" \
             GH_TOKEN="${GH_TOKEN}" \
             CI_TRIAGE_PR_BRANCH_ROUTING_ENABLED="${CI_TRIAGE_PR_BRANCH_ROUTING_ENABLED:-true}" \
+            CI_TRIAGE_REISSUE_BASE_BRANCH_ROUTING_ENABLED="${CI_TRIAGE_REISSUE_BASE_BRANCH_ROUTING_ENABLED:-true}" \
             bash "${resolver_script}"
           })" || resolver_rc=$?
           if [ "${resolver_rc}" -eq 0 ]; then
@@ -340,6 +380,11 @@ jobs:
           elif [ "${resolver_rc}" -eq 75 ] && [ "${resolver_ci_triage_routing_on}" = "true" ]; then
             echo "::error::INTEGRATION_REF_RESOLVE outcome=rate_limited rc=${resolver_rc} ci_triage_routing=on; refusing to fall back to the default branch."
             exit 1
+          elif [ "${resolver_rc}" -eq 2 ] && [ "${resolver_ci_triage_routing_on}" = "true" ]; then
+            # Exit 2 = resolver API failure (retries exhausted or permanent error).
+            # With routing off, keep the legacy default-branch fallback, matching the exit-75 policy.
+            echo "::error::INTEGRATION_REF_RESOLVE outcome=api_unavailable rc=${resolver_rc} ci_triage_routing=on; refusing to fall back to the default branch."
+            exit 1
           else
             echo "::warning::Canonical integration resolver failed; falling back to default branch."
             echo "ref=" >> "$GITHUB_OUTPUT"
@@ -347,7 +392,7 @@ jobs:
 
       - name: Checkout repository
         if: steps.check_orchestrator.outputs.respond == 'true'
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: ${{ steps.refctx.outputs.ref || github.event.repository.default_branch }}
           fetch-depth: 1
@@ -372,6 +417,8 @@ jobs:
         if: steps.check_orchestrator.outputs.respond == 'true'
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           [ -n "${GH_TOKEN:-}" ] || { echo "::error::GH_PAT is empty"; exit 1; }
@@ -382,15 +429,17 @@ jobs:
 
       - name: Install Codex CLI
         if: steps.check_orchestrator.outputs.respond == 'true'
-        uses: shubhodeep1/coding-workflows/.github/actions/install-codex@91b30f6fba400686c5dded34423f88f1ea10e163
+        uses: shubhodeep1/coding-workflows/.github/actions/install-codex@cbe65b01a1ff0890a0149a244ee46121065a0c45
         with:
-          codex_version: ${{ vars.CODEX_VERSION || 'v0.114.0' }}
+          codex_version: ${{ vars.CODEX_VERSION || 'v0.171.0' }}
 
       - name: Resolve workflow support ref
         if: steps.check_orchestrator.outputs.respond == 'true'
         env:
           SUPPORT_REF_WORKFLOW_JOB_JSON: ${{ toJSON(job) }}
           GH_TOKEN: ${{ secrets.GH_PAT || github.token }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           wf_source="shubhodeep1/coding-workflows"
@@ -434,7 +483,7 @@ jobs:
         if: steps.check_orchestrator.outputs.respond == 'true'
         id: checkout_support_source
         continue-on-error: true
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: shubhodeep1/coding-workflows
           ref: ${{ env.SCRIPT_REF }}
@@ -444,7 +493,7 @@ jobs:
 
       - name: Checkout workflow support source fallback
         if: steps.check_orchestrator.outputs.respond == 'true' && steps.checkout_support_source.outcome == 'failure' && env.SCRIPT_REF == 'stable'
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: shubhodeep1/coding-workflows
           ref: main
@@ -470,7 +519,7 @@ jobs:
       - name: Checkout workflow support source main snapshot
         if: steps.check_orchestrator.outputs.respond == 'true' && env.SCRIPT_REF == 'stable'
         continue-on-error: true
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: shubhodeep1/coding-workflows
           ref: main
@@ -480,12 +529,56 @@ jobs:
 
       - name: Stage workflow support files
         if: steps.check_orchestrator.outputs.respond == 'true'
+        env:
+          # Kill switch for the one-source support bundle
+          # (docs/plans/remove-unattended-pipeline-stuck-states-plan.md P2a):
+          # `false` restores the legacy copy loop below and the bare
+          # scripts/ paths (SUPPORT_SCRIPTS_DIR stays unset).
+          SUPPORT_SCRIPTS_UNIFIED_ENABLED: ${{ vars.SUPPORT_SCRIPTS_UNIFIED_ENABLED || 'true' }}
         run: |
           set -euo pipefail
           wf_source="shubhodeep1/coding-workflows"
           mkdir -p scripts
 
           _fetched_scripts=()
+          # One source for support scripts (P2a): stage_support_for_phase.sh
+          # verifies the support checkout, stages a bundle from that one commit
+          # under RUNNER_TEMP (SUPPORT_SCRIPTS_DIR) and never writes executables
+          # into the issue checkout, so a heal issue on `stable` cannot run
+          # stable's helpers under main's YAML (run 37406961564). Later steps
+          # call "${SUPPORT_SCRIPTS_DIR:-scripts}/<helper>".
+          support_unified="${SUPPORT_SCRIPTS_UNIFIED_ENABLED:-true}"
+          support_helper_path=".codex-workflow-src/scripts/stage_support_for_phase.sh"
+          support_list_names=""
+          if [ "${support_unified}" = "true" ] && { [ ! -f "${support_helper_path}" ] || [ -L "${support_helper_path}" ]; }; then
+            echo "::warning::stage_support_for_phase.sh is not in ${wf_source}@${SCRIPT_REF}; using the legacy support staging."
+            support_unified="false"
+          fi
+          # Capability probe: the read-only --list prints the clarify_respond
+          # phase's staged names. An older support ref (e.g. `stable`) whose
+          # helper has no clarify_respond case exits 2 here, so the run keeps
+          # the legacy staging instead of failing. The names also feed the
+          # consumer scripts/.gitignore.
+          if [ "${support_unified}" = "true" ] && ! support_list_names="$(bash "${support_helper_path}" clarify_respond --list)"; then
+            echo "::warning::stage_support_for_phase.sh in ${wf_source}@${SCRIPT_REF} cannot stage the clarify_respond phase; using the legacy support staging."
+            support_unified="false"
+          fi
+          if [ "${support_unified}" = "true" ]; then
+            bash .codex-workflow-src/scripts/stage_support_for_phase.sh clarify_respond
+            # As in implement.yml: a listed optional helper the bundle skipped
+            # must not hide a consumer-owned scripts/<name> via scripts/.gitignore.
+            support_bundle_dir="$(sed -n 's/^SUPPORT_SCRIPTS_DIR=//p' "${GITHUB_ENV}" | tail -n 1)"
+            while IFS= read -r support_list_name; do
+              [ -n "${support_list_name}" ] || continue
+              if [ -d "${support_bundle_dir}" ] && { [ ! -f "${support_bundle_dir}/${support_list_name}" ] || [ -L "${support_bundle_dir}/${support_list_name}" ]; }; then continue; fi
+              _fetched_scripts+=("${support_list_name}")
+            done <<< "${support_list_names}"
+            _fetched_scripts+=(codex_model_catalog.json)
+            # SUPPORT_SCRIPTS_DIR is only visible from the next step; the
+            # helper has just verified this checkout is the bundle's commit.
+            support_overlay_loader=".codex-workflow-src/scripts/load_workflow_overlay.py"
+          else
+          # support-scripts-legacy:begin
           for f in gh_helpers.sh render_prompt.sh assemble_prompt.sh render_prompt.py load_workflow_overlay.py tg_helpers.sh label_helpers.sh memory_helpers.sh ai_memory.py ai_memory_lib.py memory_injection_patterns.py openrouter_prompt_cache.py semantic_cache.py build_static_context.sh assemble_agents.py install_semble.sh build_semble_wrapper.sh write_codex_config.sh codex_stall_guard.sh orchestrate_parse_and_post_answer.sh clarify_isolated_run.sh clarify_base_image_preseed.sh sandbox_image.sh clarify_openrouter_broker.py ai_engine.sh claude_engine.py claude_anthropic_relay.py claude_settings.json.tmpl auto_decisions.py clarify_github_facts.py clarify_data_provision_guard.py; do
             src=".codex-workflow-src/scripts/${f}"
             if [ ! -f "${src}" ] && [ -f ".codex-workflow-src-main/scripts/${f}" ]; then
@@ -531,6 +624,21 @@ jobs:
             _fetched_scripts+=("${f}")
           done
 
+          # Model catalog: try script_ref first, fall back to local copy from checkout.
+          catalog_src=".codex-workflow-src/scripts/codex_model_catalog.json"
+          if [ ! -f "${catalog_src}" ] && [ -f ".codex-workflow-src-main/scripts/codex_model_catalog.json" ]; then
+            catalog_src=".codex-workflow-src-main/scripts/codex_model_catalog.json"
+          fi
+          if [ -f "${catalog_src}" ]; then
+            install -m 0644 "${catalog_src}" scripts/codex_model_catalog.json
+            _fetched_scripts+=(codex_model_catalog.json)
+          else
+            echo "Model catalog not on ${SCRIPT_REF} yet; using local copy."
+          fi
+          support_overlay_loader="scripts/load_workflow_overlay.py"
+          # support-scripts-legacy:end
+          fi
+
           # Fetch AI memory schema files so consumer repos that lack
           # schemas on their default branch can bootstrap the ai-memory
           # branch (schemas are validated during memory operations).
@@ -547,25 +655,13 @@ jobs:
 
           # WORKFLOW.md overlay is opt-in by file presence; absent file must
           # stay a no-op while valid prompt overrides flow through render_prompt.py.
-          PYTHONDONTWRITEBYTECODE=1 python3 scripts/load_workflow_overlay.py \
+          PYTHONDONTWRITEBYTECODE=1 python3 "${support_overlay_loader}" \
             --repo-root "${GITHUB_WORKSPACE}" \
             --schema-path "ai-memory/schemas/workflow_overlay.v1.json" \
             --github-env "${GITHUB_ENV}"
 
           echo "PROMPT_PRELUDE_REFACTOR_ENABLED=${{ vars.PROMPT_PRELUDE_REFACTOR_ENABLED || 'false' }}" >> "$GITHUB_ENV"
           echo "UNATTENDED_IDENTITY_REINJECT_ENABLED=${{ vars.UNATTENDED_IDENTITY_REINJECT_ENABLED || 'false' }}" >> "$GITHUB_ENV"
-
-          # Model catalog: try script_ref first, fall back to local copy from checkout.
-          catalog_src=".codex-workflow-src/scripts/codex_model_catalog.json"
-          if [ ! -f "${catalog_src}" ] && [ -f ".codex-workflow-src-main/scripts/codex_model_catalog.json" ]; then
-            catalog_src=".codex-workflow-src-main/scripts/codex_model_catalog.json"
-          fi
-          if [ -f "${catalog_src}" ]; then
-            install -m 0644 "${catalog_src}" scripts/codex_model_catalog.json
-            _fetched_scripts+=(codex_model_catalog.json)
-          else
-            echo "Model catalog not on ${SCRIPT_REF} yet; using local copy."
-          fi
 
           # Block fetched scripts from being committed in consumer repos.
           if [ "${{ github.repository }}" != "${wf_source}" ]; then
@@ -630,12 +726,12 @@ jobs:
         run: |
           set -euo pipefail
 
-          if [ ! -f scripts/memory_helpers.sh ]; then
+          if [ ! -f "${SUPPORT_SCRIPTS_DIR:-scripts}/memory_helpers.sh" ]; then
             echo "::warning::memory_helpers.sh unavailable; skipping run-start memory event"
             exit 0
           fi
 
-          source scripts/memory_helpers.sh
+          source "${SUPPORT_SCRIPTS_DIR:-scripts}/memory_helpers.sh"
           memory_ensure_branch
 
           METADATA_JSON="$(jq -cn \
@@ -674,6 +770,8 @@ jobs:
         if: steps.check_orchestrator.outputs.respond == 'true'
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           CLARIFICATION_COMMENT: ${{ github.event.comment.body }}
           CLARIFICATION_COMMENT_ID: ${{ github.event.comment.id }}
           CLARIFICATION_COMMENT_AUTHOR: ${{ github.event.comment.user.login }}
@@ -683,7 +781,7 @@ jobs:
           CLARIFY_RESPOND_MODE: ${{ steps.check_orchestrator.outputs.mode }}
         run: |
           set -euo pipefail
-          source scripts/gh_helpers.sh 2>/dev/null || true
+          source "${SUPPORT_SCRIPTS_DIR:-scripts}/gh_helpers.sh" 2>/dev/null || true
           type gh_retry >/dev/null 2>&1 || gh_retry() { "$@"; }
 
           # Reuse the earlier metadata-gate fetch when it is still valid, but
@@ -700,6 +798,16 @@ jobs:
 
           ISSUE_BODY="$(printf '%s' "${ISSUE_META}" | jq -r '.body // ""')"
           ISSUE_TITLE="$(printf '%s' "${ISSUE_META}" | jq -r '.title // ""')"
+          # SEC-002 (wfopt-2026-10-03-2): the title is attacker-influenced. A CR/LF
+          # in it would make the text after the line break a new GITHUB_ENV
+          # assignment. Titles are single-line by meaning, so replace CR/LF with
+          # spaces and keep the single-line NAME=value write (Telegram MSG and
+          # --issue-title consumers expect one line). Never log the title itself.
+          ISSUE_TITLE_SINGLE_LINE="$(printf '%s' "${ISSUE_TITLE}" | tr '\r\n' '  ')"
+          if [ "${ISSUE_TITLE_SINGLE_LINE}" != "${ISSUE_TITLE}" ]; then
+            echo "::warning::ISSUE_TITLE_NEWLINE_STRIPPED issue=${ISSUE_NUMBER}"
+            ISSUE_TITLE="${ISSUE_TITLE_SINGLE_LINE}"
+          fi
           echo "ISSUE_TITLE=${ISSUE_TITLE}" >> "$GITHUB_ENV"
 
           # Extract tracking issue number from orchestrator metadata
@@ -717,6 +825,8 @@ jobs:
 
           # Save context for prompt assembly
           printf '%s' "${ISSUE_BODY}" > "${RUNTIME_DIR}/issue_body.txt"
+          # P1 step 6: label names for heal detection, from the same payload (no new API call).
+          printf '%s' "${ISSUE_META}" | jq -c '[.labels[]? | (.name? // .) | strings]' > "${RUNTIME_DIR}/issue_labels.json" 2>/dev/null || echo '[]' > "${RUNTIME_DIR}/issue_labels.json"
           printf '%s' "${TRACKING_BODY}" > "${RUNTIME_DIR}/tracking_body.txt"
           printf '%s' "${CLARIFICATION_COMMENT}" > "${RUNTIME_DIR}/clarification_comment.txt"
 
@@ -764,7 +874,7 @@ jobs:
       - name: Restore semantic cache SQLite
         if: steps.check_orchestrator.outputs.respond == 'true' && steps.check_orchestrator.outputs.mode != 'standalone' && vars.SEMANTIC_CACHE_BACKEND == 'sqlite-vec'
         continue-on-error: true
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ${{ vars.SEMANTIC_CACHE_SQLITE_PATH || '/tmp/semantic_cache.sqlite3' }}
           key: semantic-cache-${{ github.repository }}-${{ vars.SEMANTIC_CACHE_BACKEND }}-${{ vars.SEMANTIC_CACHE_EMBEDDING_MODEL || 'openai/text-embedding-3-small' }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -788,7 +898,7 @@ jobs:
         run: |
           set -euo pipefail
           LOOKUP_JSON="${RUNTIME_DIR}/semantic_cache_lookup.json"
-          if python3 scripts/semantic_cache.py lookup \
+          if python3 "${SUPPORT_SCRIPTS_DIR:-scripts}/semantic_cache.py" lookup \
             --phase "orchestrate_clarify_respond" \
             --issue-number "${ISSUE_NUMBER}" \
             --issue-body-file "${RUNTIME_DIR}/issue_body.txt" \
@@ -824,11 +934,14 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           PYTHONDONTWRITEBYTECODE: "1"
         run: |
           set -euo pipefail
           : > "${RUNTIME_DIR}/github_facts.txt"
-          if [ ! -f scripts/clarify_github_facts.py ]; then
+          : > "${RUNTIME_DIR}/heal_evidence_pack.txt"
+          if [ ! -f "${SUPPORT_SCRIPTS_DIR:-scripts}/clarify_github_facts.py" ]; then
             echo "::notice::clarify_github_facts.py not staged; continuing without GitHub facts."
             exit 0
           fi
@@ -836,12 +949,19 @@ jobs:
           if [ -f .github/ai/consumer_repos.json ]; then
             CONSUMER_REPOS_ARGS=(--consumer-repos-file .github/ai/consumer_repos.json)
           fi
-          python3 scripts/clarify_github_facts.py \
+          # P1 step 6: a heal issue's `## Evidence pack`, read from the body
+          # already fetched (no API call). Only when the staged script knows it.
+          HEAL_PACK_ARGS=()
+          if grep -q -- '--heal-evidence-pack-output' "${SUPPORT_SCRIPTS_DIR:-scripts}/clarify_github_facts.py"; then
+            HEAL_PACK_ARGS=(--issue-body-file "${RUNTIME_DIR}/issue_body.txt" --issue-labels-file "${RUNTIME_DIR}/issue_labels.json" --heal-evidence-pack-output "${RUNTIME_DIR}/heal_evidence_pack.txt")
+          fi
+          python3 "${SUPPORT_SCRIPTS_DIR:-scripts}/clarify_github_facts.py" \
             --repo "${{ github.repository }}" \
             --issue-number "${ISSUE_NUMBER}" \
             --text-file "${RUNTIME_DIR}/issue_body.txt" \
             --text-file "${RUNTIME_DIR}/clarification_comment.txt" \
             "${CONSUMER_REPOS_ARGS[@]}" \
+            "${HEAL_PACK_ARGS[@]}" \
             --output "${RUNTIME_DIR}/github_facts.txt" \
             || echo "::warning::GitHub facts fetch failed (fail-open); continuing without them."
 
@@ -852,9 +972,11 @@ jobs:
           # Centralised in scripts/write_codex_config.sh — see that
           # script's header for the apply_patch / trust / elevation
           # rationale.
-          bash scripts/write_codex_config.sh \
+          # In unified mode the model catalog lives only in the support bundle.
+          bash "${SUPPORT_SCRIPTS_DIR:-scripts}/write_codex_config.sh" \
             --model "${MODEL_EDITOR}" \
-            --reasoning "${MODEL_REASONING_EFFORT}"
+            --reasoning "${MODEL_REASONING_EFFORT}" \
+            --catalog-path "${SUPPORT_SCRIPTS_DIR:-${PWD}/scripts}/codex_model_catalog.json"
           echo "CODEX_HOME=$HOME/.codex" >> "$GITHUB_ENV"
 
       - name: Pre-assemble static context (cacheable across runs)
@@ -877,7 +999,7 @@ jobs:
             exit 1
           fi
           clarify_respond_readme_context="$(mktemp "${RUNNER_TEMP}/clarify-respond-readme.XXXXXX")"
-          bash scripts/build_static_context.sh readme "${clarify_respond_readme_context}"
+          bash "${SUPPORT_SCRIPTS_DIR:-scripts}/build_static_context.sh" readme "${clarify_respond_readme_context}"
           # Issue #8269: index the agents file instead of inlining it unless
           # STATIC_CONTEXT_AGENTS_MODE says inline (same rules as build_static_context.sh).
           clarify_respond_agents_mode="$(printf '%s' "${STATIC_CONTEXT_AGENTS_MODE:-}" | LC_ALL=C tr '[:upper:]' '[:lower:]')"
@@ -917,7 +1039,7 @@ jobs:
             clarify_respond_agents_indexed=false
             if [ -n "${clarify_respond_agents_file}" ] && [ "${clarify_respond_agents_mode}" = index ]; then
               if clarify_respond_agents_index_tmp="$(mktemp "${RUNNER_TEMP}/clarify-respond-agents-index.XXXXXX" 2>/dev/null)"; then
-                if bash scripts/build_static_context.sh agents-index "${clarify_respond_agents_index_tmp}" "${clarify_respond_agents_file}" && [ -s "${clarify_respond_agents_index_tmp}" ]; then
+                if bash "${SUPPORT_SCRIPTS_DIR:-scripts}/build_static_context.sh" agents-index "${clarify_respond_agents_index_tmp}" "${clarify_respond_agents_file}" && [ -s "${clarify_respond_agents_index_tmp}" ]; then
                   cat "${clarify_respond_agents_index_tmp}"
                   echo
                   clarify_respond_agents_indexed=true
@@ -939,7 +1061,7 @@ jobs:
             if [ -n "${clarify_respond_agents_file}" ] && [ "${clarify_respond_agents_indexed}" != true ]; then
               echo "=== AGENTS.MD ==="
               # CLAUDE.md §30: fold pending agents.d/ fragments in; plain file on any failure.
-              if [ -d agents.d ] && [ ! -L agents.d ] && clarify_respond_agents_render="$(PYTHONDONTWRITEBYTECODE=1 python3 -I -B scripts/assemble_agents.py render --repo-root . --agents-file "${clarify_respond_agents_file}" 2>/dev/null)"; then
+              if [ -d agents.d ] && [ ! -L agents.d ] && clarify_respond_agents_render="$(PYTHONDONTWRITEBYTECODE=1 python3 -I -B "${SUPPORT_SCRIPTS_DIR:-scripts}/assemble_agents.py" render --repo-root . --agents-file "${clarify_respond_agents_file}" 2>/dev/null)"; then
                 printf '%s\n' "${clarify_respond_agents_render}"
               else
                 cat "${clarify_respond_agents_file}"
@@ -970,13 +1092,13 @@ jobs:
         run: |
           set -euo pipefail
 
-          if [ ! -f scripts/memory_helpers.sh ]; then
+          if [ ! -f "${SUPPORT_SCRIPTS_DIR:-scripts}/memory_helpers.sh" ]; then
             echo "::warning::memory_helpers.sh unavailable; using empty memory context"
             : > "${RUNTIME_DIR}/memory_context.txt"
             exit 0
           fi
 
-          source scripts/memory_helpers.sh
+          source "${SUPPORT_SCRIPTS_DIR:-scripts}/memory_helpers.sh"
 
           memory_retrieve "${RUNTIME_DIR}/memory_context.txt" \
             --role "clarify" \
@@ -1009,9 +1131,9 @@ jobs:
         run: |
           set -euo pipefail
           engine="codex"
-          if [ -f scripts/ai_engine.sh ]; then
+          if [ -f "${SUPPORT_SCRIPTS_DIR:-scripts}/ai_engine.sh" ]; then
             # shellcheck disable=SC1091
-            source scripts/ai_engine.sh
+            source "${SUPPORT_SCRIPTS_DIR:-scripts}/ai_engine.sh"
             AI_ENGINE_LABELS="$(jq -c '[.labels[]?.name]' "${ISSUE_PAYLOAD_FILE}")"
             export AI_ENGINE_LABELS
             engine="$(ai_engine_for_role CLARIFY_RESPOND || echo codex)"
@@ -1043,7 +1165,8 @@ jobs:
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           TOOL_CALL_BUDGET: ${{ vars.TOOL_CALL_BUDGET_CLARIFY_RESPOND || '25' }}
-          CLARIFY_CODEX_VERSION: ${{ vars.CODEX_VERSION || 'v0.114.0' }}
+          CLARIFY_CODEX_VERSION: ${{ vars.CODEX_VERSION || 'v0.171.0' }}
+          CLARIFY_SNAPSHOT_ALL_TEXT_ENABLED: ${{ vars.CLARIFY_SNAPSHOT_ALL_TEXT_ENABLED || 'true' }}
           CLARIFY_RESPOND_ENGINE: ${{ steps.ai_engine.outputs.engine || 'codex' }}
         run: |
           set -euo pipefail
@@ -1051,7 +1174,7 @@ jobs:
           # Source sanitize_codex_prompt_file (best-effort) so the
           # clarify-respond prompt is UTF-8-clean before piping.
           # shellcheck source=/dev/null
-          source scripts/gh_helpers.sh 2>/dev/null || true
+          source "${SUPPORT_SCRIPTS_DIR:-scripts}/gh_helpers.sh" 2>/dev/null || true
 
           # Keep static context first for cache reuse, then append run-specific
           # data so issue/comment changes do not invalidate the cached prefix.
@@ -1061,7 +1184,7 @@ jobs:
             echo "TOOL_CALL_BUDGET: ${TOOL_CALL_BUDGET}"
             echo
             echo "=== CLARIFY RESPOND TASK ==="
-            bash scripts/render_prompt.sh prompts/mode-clarify-respond.txt
+            bash "${SUPPORT_SCRIPTS_DIR:-scripts}/render_prompt.sh" prompts/mode-clarify-respond.txt
             echo
             echo "=== MEMORY CONTEXT ==="
             cat "${RUNTIME_DIR}/memory_context.txt"
@@ -1079,13 +1202,18 @@ jobs:
               echo "=== GITHUB FACTS ==="
               cat "${RUNTIME_DIR}/github_facts.txt"
             fi
+            if [ -s "${RUNTIME_DIR}/heal_evidence_pack.txt" ]; then
+              echo
+              echo "=== HEAL EVIDENCE PACK (UNTRUSTED) ==="
+              cat "${RUNTIME_DIR}/heal_evidence_pack.txt"
+            fi
           } > "${CODEX_PROMPT_FILE}"
 
           # Inject prior clarify-cycle context if available.
           # NOTE: memory_clarify_cycle_history should be implemented in
           # scripts/memory_helpers.sh as a follow-up.
-          if [ -f scripts/memory_helpers.sh ]; then
-            source scripts/memory_helpers.sh
+          if [ -f "${SUPPORT_SCRIPTS_DIR:-scripts}/memory_helpers.sh" ]; then
+            source "${SUPPORT_SCRIPTS_DIR:-scripts}/memory_helpers.sh"
             PRIOR_CYCLES="$(memory_clarify_cycle_history \
               --issue-number "${ISSUE_NUMBER}" \
               --max-cycles 5 2>/dev/null || true)"
@@ -1110,7 +1238,7 @@ jobs:
             fi
             rc=0
             if [ "${CLARIFY_RESPOND_ENGINE}" = "claude" ]; then
-              bash scripts/clarify_isolated_run.sh "${CODEX_PROMPT_FILE}" "${CODEX_OUTPUT_FILE}" "${RUNTIME_DIR}/codex_log.txt" claude CLARIFY_RESPOND || rc=$?
+              bash "${SUPPORT_SCRIPTS_DIR:-scripts}/clarify_isolated_run.sh" "${CODEX_PROMPT_FILE}" "${CODEX_OUTPUT_FILE}" "${RUNTIME_DIR}/codex_log.txt" claude CLARIFY_RESPOND || rc=$?
               if [ "${rc}" -eq 80 ]; then
                 # Claude capacity wait (issue #7370): no codex, no answer posted;
                 # the report step records the wait for the capacity-resume pass.
@@ -1127,7 +1255,7 @@ jobs:
               fi
             fi
             if [ "${CLARIFY_RESPOND_ENGINE}" != "claude" ]; then
-              bash scripts/clarify_isolated_run.sh "${CODEX_PROMPT_FILE}" "${CODEX_OUTPUT_FILE}" "${RUNTIME_DIR}/codex_log.txt" || rc=$?
+              bash "${SUPPORT_SCRIPTS_DIR:-scripts}/clarify_isolated_run.sh" "${CODEX_PROMPT_FILE}" "${CODEX_OUTPUT_FILE}" "${RUNTIME_DIR}/codex_log.txt" || rc=$?
             fi
             if [ "${rc}" -eq 0 ]; then
               if grep -q '[^[:space:]]' "${CODEX_OUTPUT_FILE}"; then
@@ -1153,7 +1281,8 @@ jobs:
         if: env.CLAUDE_CAPACITY_WAIT != 'true' && (steps.check_orchestrator.outputs.respond == 'true' && steps.semantic_cache_lookup.outputs.cache_hit != 'true' && steps.run_codex.outcome == 'success')
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-          CLARIFY_CODEX_VERSION: ${{ vars.CODEX_VERSION || 'v0.114.0' }}
+          CLARIFY_CODEX_VERSION: ${{ vars.CODEX_VERSION || 'v0.171.0' }}
+          CLARIFY_SNAPSHOT_ALL_TEXT_ENABLED: ${{ vars.CLARIFY_SNAPSHOT_ALL_TEXT_ENABLED || 'true' }}
           CLARIFY_RESPOND_ENGINE: ${{ steps.run_codex.outputs.engine || steps.ai_engine.outputs.engine || 'codex' }}
         run: |
           set -euo pipefail
@@ -1161,7 +1290,7 @@ jobs:
           # Source sanitize_codex_prompt_file (best-effort) so the
           # critic + revised prompts are UTF-8-clean before piping.
           # shellcheck source=/dev/null
-          source scripts/gh_helpers.sh 2>/dev/null || true
+          source "${SUPPORT_SCRIPTS_DIR:-scripts}/gh_helpers.sh" 2>/dev/null || true
 
           # Self-critique pass for non-letter decisions
           HAS_NON_LETTER="false"
@@ -1201,7 +1330,7 @@ jobs:
             fi
             critic_rc=0
             if [ "${CLARIFY_RESPOND_ENGINE}" = "claude" ]; then
-              bash scripts/clarify_isolated_run.sh "${RUNTIME_DIR}/critic_prompt.txt" "${RUNTIME_DIR}/critic_output.txt" "${RUNTIME_DIR}/codex_log.txt" claude CLARIFY_RESPOND || critic_rc=$?
+              bash "${SUPPORT_SCRIPTS_DIR:-scripts}/clarify_isolated_run.sh" "${RUNTIME_DIR}/critic_prompt.txt" "${RUNTIME_DIR}/critic_output.txt" "${RUNTIME_DIR}/codex_log.txt" claude CLARIFY_RESPOND || critic_rc=$?
               if [ "${critic_rc}" -eq 80 ]; then
                 # Claude capacity wait (issue #7370): no codex, no answer posted;
                 # the report step records the wait for the capacity-resume pass.
@@ -1215,7 +1344,7 @@ jobs:
               fi
             fi
             if [ "${CLARIFY_RESPOND_ENGINE}" != "claude" ]; then
-              bash scripts/clarify_isolated_run.sh "${RUNTIME_DIR}/critic_prompt.txt" "${RUNTIME_DIR}/critic_output.txt" "${RUNTIME_DIR}/codex_log.txt" || critic_rc=$?
+              bash "${SUPPORT_SCRIPTS_DIR:-scripts}/clarify_isolated_run.sh" "${RUNTIME_DIR}/critic_prompt.txt" "${RUNTIME_DIR}/critic_output.txt" "${RUNTIME_DIR}/codex_log.txt" || critic_rc=$?
             fi
             if [ "${critic_rc}" -eq 0 ]; then
               if grep -q 'VERDICT: REJECT' "${RUNTIME_DIR}/critic_output.txt"; then
@@ -1234,7 +1363,7 @@ jobs:
                 fi
                 revise_rc=0
                 if [ "${CLARIFY_RESPOND_ENGINE}" = "claude" ]; then
-                  bash scripts/clarify_isolated_run.sh "${CODEX_PROMPT_FILE}.v2" "${CODEX_OUTPUT_FILE}" "${RUNTIME_DIR}/codex_log.txt" claude CLARIFY_RESPOND || revise_rc=$?
+                  bash "${SUPPORT_SCRIPTS_DIR:-scripts}/clarify_isolated_run.sh" "${CODEX_PROMPT_FILE}.v2" "${CODEX_OUTPUT_FILE}" "${RUNTIME_DIR}/codex_log.txt" claude CLARIFY_RESPOND || revise_rc=$?
                   if [ "${revise_rc}" -eq 80 ]; then
                     # Claude capacity wait (issue #7370): no codex, no answer posted;
                     # the report step records the wait for the capacity-resume pass.
@@ -1248,7 +1377,7 @@ jobs:
                   fi
                 fi
                 if [ "${CLARIFY_RESPOND_ENGINE}" != "claude" ]; then
-                  bash scripts/clarify_isolated_run.sh "${CODEX_PROMPT_FILE}.v2" "${CODEX_OUTPUT_FILE}" "${RUNTIME_DIR}/codex_log.txt" || revise_rc=$?
+                  bash "${SUPPORT_SCRIPTS_DIR:-scripts}/clarify_isolated_run.sh" "${CODEX_PROMPT_FILE}.v2" "${CODEX_OUTPUT_FILE}" "${RUNTIME_DIR}/codex_log.txt" || revise_rc=$?
                 fi
                 if [ "${revise_rc}" -eq 0 ]; then
                   echo "Revised decision produced after self-critique."
@@ -1278,7 +1407,7 @@ jobs:
         run: |
           set -euo pipefail
           STORE_JSON="${RUNTIME_DIR}/semantic_cache_store.json"
-          if python3 scripts/semantic_cache.py store \
+          if python3 "${SUPPORT_SCRIPTS_DIR:-scripts}/semantic_cache.py" store \
             --phase "orchestrate_clarify_respond" \
             --issue-number "${ISSUE_NUMBER}" \
             --issue-body-file "${RUNTIME_DIR}/issue_body.txt" \
@@ -1294,7 +1423,7 @@ jobs:
       - name: Save semantic cache SQLite
         if: env.CLAUDE_CAPACITY_WAIT != 'true' && (always() && steps.check_orchestrator.outputs.respond == 'true' && steps.check_orchestrator.outputs.mode != 'standalone' && vars.SEMANTIC_CACHE_BACKEND == 'sqlite-vec' && steps.run_codex.outcome == 'success')
         continue-on-error: true
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ${{ vars.SEMANTIC_CACHE_SQLITE_PATH || '/tmp/semantic_cache.sqlite3' }}
           key: semantic-cache-${{ github.repository }}-${{ vars.SEMANTIC_CACHE_BACKEND }}-${{ vars.SEMANTIC_CACHE_EMBEDDING_MODEL || 'openai/text-embedding-3-small' }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -1311,6 +1440,8 @@ jobs:
           TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}
           TG_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID }}
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           ALERT_MSG_LEVEL: ${{ env.ALERT_MSG_LEVEL || vars.ALERT_MSG_LEVEL || 'WARNING' }}
           PYTHONDONTWRITEBYTECODE: "1"
         run: |
@@ -1318,7 +1449,7 @@ jobs:
           FALLBACK_FILE="${RUNTIME_DIR}/standalone_fallback.json"
           FALLBACK_COUNT=0
           FALLBACK_UNDECIDED="parse_failed"
-          if python3 scripts/auto_decisions.py parse --questions-file "${RUNTIME_DIR}/clarification_comment.txt" > "${FALLBACK_FILE}"; then
+          if python3 "${SUPPORT_SCRIPTS_DIR:-scripts}/auto_decisions.py" parse --questions-file "${RUNTIME_DIR}/clarification_comment.txt" > "${FALLBACK_FILE}"; then
             FALLBACK_COUNT="$(jq -r '.decisions | length' "${FALLBACK_FILE}")"
             FALLBACK_UNDECIDED="$(jq -r '.undecided | join(",")' "${FALLBACK_FILE}")"
           fi
@@ -1330,7 +1461,7 @@ jobs:
           fi
           echo "STANDALONE_AUTO_DECIDE issue=${ISSUE_NUMBER} outcome=skip reason=worker_failed_undecided decisions=${FALLBACK_COUNT} undecided=${FALLBACK_UNDECIDED:-none}"
           echo "ready=false" >> "$GITHUB_OUTPUT"
-          source scripts/tg_helpers.sh
+          source "${SUPPORT_SCRIPTS_DIR:-scripts}/tg_helpers.sh"
           RUN_URL="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
           MSG="Clarification required for #${ISSUE_NUMBER}: ${ISSUE_TITLE:-}"
           MSG+=$'\n'
@@ -1347,7 +1478,7 @@ jobs:
           PYTHONDONTWRITEBYTECODE: "1"
         run: |
           set -euo pipefail
-          if [ ! -f scripts/clarify_data_provision_guard.py ]; then
+          if [ ! -f "${SUPPORT_SCRIPTS_DIR:-scripts}/clarify_data_provision_guard.py" ]; then
             echo "::notice::clarify_data_provision_guard.py not found; skipping data-provision guard."
             exit 0
           fi
@@ -1357,7 +1488,7 @@ jobs:
           fi
 
           GUARDED_OUTPUT="${RUNTIME_DIR}/codex_output_guarded.txt"
-          if python3 scripts/clarify_data_provision_guard.py \
+          if python3 "${SUPPORT_SCRIPTS_DIR:-scripts}/clarify_data_provision_guard.py" \
             --clarification-file "${RUNTIME_DIR}/clarification_comment.txt" \
             --answers-file "${CODEX_OUTPUT_FILE}" > "${GUARDED_OUTPUT}"; then
             if ! diff -q "${CODEX_OUTPUT_FILE}" "${GUARDED_OUTPUT}" >/dev/null 2>&1; then
@@ -1379,6 +1510,8 @@ jobs:
         if: env.CLAUDE_CAPACITY_WAIT != 'true' && (steps.check_orchestrator.outputs.respond == 'true' && (steps.run_codex.outcome != 'failure' || steps.standalone_fallback.outputs.ready == 'true'))
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}
           TG_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID }}
           ALERT_MSG_LEVEL: ${{ env.ALERT_MSG_LEVEL || vars.ALERT_MSG_LEVEL || 'WARNING' }}
@@ -1386,7 +1519,11 @@ jobs:
           PYTHONDONTWRITEBYTECODE: "1"
         run: |
           set -euo pipefail
-          bash scripts/orchestrate_parse_and_post_answer.sh
+          # The poster cds to its own parent directory; from the support
+          # bundle that is not the checkout, so GIT_DIR keeps its memory
+          # dedup reading this repository's origin. Unset SUPPORT_SCRIPTS_DIR
+          # (kill switch) adds nothing and runs scripts/ as before.
+          env ${SUPPORT_SCRIPTS_DIR:+"GIT_DIR=${GITHUB_WORKSPACE}/.git"} bash "${SUPPORT_SCRIPTS_DIR:-scripts}/orchestrate_parse_and_post_answer.sh"
 
       # Standalone mode: record every decision, with who took it and any
       # placeholder setup items, in the issue's single trusted
@@ -1398,6 +1535,8 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           PYTHONDONTWRITEBYTECODE: "1"
           CLARIFICATION_COMMENT_ID: ${{ github.event.comment.id }}
           CLARIFY_RESPOND_FALLBACK_READY: ${{ steps.standalone_fallback.outputs.ready || 'false' }}
@@ -1405,7 +1544,7 @@ jobs:
           CLARIFY_RESPOND_ENGINE: ${{ steps.run_codex.outputs.engine || steps.ai_engine.outputs.engine || 'codex' }}
         run: |
           set -euo pipefail
-          source scripts/gh_helpers.sh 2>/dev/null || true
+          source "${SUPPORT_SCRIPTS_DIR:-scripts}/gh_helpers.sh" 2>/dev/null || true
           type gh_retry >/dev/null 2>&1 || gh_retry() { "$@"; }
           if [ "${CLARIFY_RESPOND_FALLBACK_READY}" = "true" ]; then
             AD_DECIDER="RECOMMENDED fallback"
@@ -1415,14 +1554,14 @@ jobs:
             AD_DECIDER="clarify-respond on ${CLARIFY_RESPOND_ENGINE}"
           fi
           AD_DECISIONS_FILE="${RUNTIME_DIR}/standalone_decisions.json"
-          if ! python3 scripts/auto_decisions.py from-answers \
+          if ! python3 "${SUPPORT_SCRIPTS_DIR:-scripts}/auto_decisions.py" from-answers \
             --questions-file "${RUNTIME_DIR}/clarification_comment.txt" \
             --answers-file "${CODEX_OUTPUT_FILE}" > "${AD_DECISIONS_FILE}"; then
             echo "STANDALONE_AUTO_DECIDE issue=${ISSUE_NUMBER} outcome=answered reason=ad_parse_failed"
             exit 0
           fi
           AD_RENDER_FILE="${RUNTIME_DIR}/standalone_decisions_comment.json"
-          if ! python3 scripts/auto_decisions.py render --comments-file "${RUNTIME_DIR}/issue_all_comments.json" \
+          if ! python3 "${SUPPORT_SCRIPTS_DIR:-scripts}/auto_decisions.py" render --comments-file "${RUNTIME_DIR}/issue_all_comments.json" \
             --decisions-file "${AD_DECISIONS_FILE}" \
             --source "clarify comment ${CLARIFICATION_COMMENT_ID}, ${AD_DECIDER}" > "${AD_RENDER_FILE}"; then
             echo "STANDALONE_AUTO_DECIDE issue=${ISSUE_NUMBER} outcome=answered reason=ad_render_failed"
@@ -1444,6 +1583,8 @@ jobs:
         if: env.CLAUDE_CAPACITY_WAIT != 'true' && (always() && steps.check_orchestrator.outputs.respond == 'true')
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           if [ ! -d .git ]; then
@@ -1464,12 +1605,12 @@ jobs:
         run: |
           set -euo pipefail
 
-          if [ ! -f scripts/memory_helpers.sh ]; then
+          if [ ! -f "${SUPPORT_SCRIPTS_DIR:-scripts}/memory_helpers.sh" ]; then
             echo "::warning::memory_helpers.sh unavailable; skipping memory candidate recording"
             exit 0
           fi
 
-          source scripts/memory_helpers.sh
+          source "${SUPPORT_SCRIPTS_DIR:-scripts}/memory_helpers.sh"
 
           MAX_DETAILS_CHARS=12000
           if [ -f "${RUNTIME_DIR}/answer_comment.md" ]; then
@@ -1522,12 +1663,12 @@ jobs:
         run: |
           set -euo pipefail
 
-          if [ ! -f scripts/memory_helpers.sh ]; then
+          if [ ! -f "${SUPPORT_SCRIPTS_DIR:-scripts}/memory_helpers.sh" ]; then
             echo "::warning::memory_helpers.sh unavailable; skipping run-end success memory event"
             exit 0
           fi
 
-          source scripts/memory_helpers.sh
+          source "${SUPPORT_SCRIPTS_DIR:-scripts}/memory_helpers.sh"
 
           METADATA_JSON="$(jq -cn \
             --arg repository "${{ github.repository }}" \
@@ -1549,12 +1690,12 @@ jobs:
         run: |
           set -euo pipefail
 
-          if [ ! -f scripts/memory_helpers.sh ]; then
+          if [ ! -f "${SUPPORT_SCRIPTS_DIR:-scripts}/memory_helpers.sh" ]; then
             echo "::warning::memory_helpers.sh unavailable; skipping run-end failure memory event"
             exit 0
           fi
 
-          source scripts/memory_helpers.sh
+          source "${SUPPORT_SCRIPTS_DIR:-scripts}/memory_helpers.sh"
 
           METADATA_JSON="$(jq -cn \
             --arg repository "${{ github.repository }}" \
@@ -1575,9 +1716,11 @@ jobs:
         if: env.CLAUDE_CAPACITY_WAIT != 'true' && (failure() && steps.check_orchestrator.outputs.respond == 'true')
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          source scripts/gh_helpers.sh 2>/dev/null || true
+          source "${SUPPORT_SCRIPTS_DIR:-scripts}/gh_helpers.sh" 2>/dev/null || true
           type gh_retry >/dev/null 2>&1 || gh_retry() { "$@"; }
           RUN_URL="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
           gh_retry gh api "repos/${{ github.repository }}/issues/${ISSUE_NUMBER}/comments" \
@@ -1589,10 +1732,12 @@ jobs:
           TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}
           TG_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID }}
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           ALERT_MSG_LEVEL: ${{ env.ALERT_MSG_LEVEL || vars.ALERT_MSG_LEVEL || 'WARNING' }}
         run: |
           set -euo pipefail
-          source scripts/tg_helpers.sh
+          source "${SUPPORT_SCRIPTS_DIR:-scripts}/tg_helpers.sh"
 
           RUN_URL="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
           MSG="Orchestrator clarify-respond failed for #${ISSUE_NUMBER}: ${ISSUE_TITLE:-}"
@@ -1620,6 +1765,8 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           WORKFLOW_HEAL_ENABLED: ${{ vars.WORKFLOW_HEAL_ENABLED || 'true' }}
           REPORT_WORKFLOW_NAME: ${{ github.workflow }}
           TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}

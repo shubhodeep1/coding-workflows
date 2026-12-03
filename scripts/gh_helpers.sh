@@ -26,12 +26,1182 @@ if [ "${_GH_HELPERS_LOADED:-}" = "1" ]; then
 fi
 _GH_HELPERS_LOADED=1
 
+# ---------------------------------------------------------------
+# Signed job-token comments (run-volume plan item 15, decision D16).
+#
+# Opt-in by the repository secret AI_COMMENT_SIGNING_SECRET (env of the
+# same name, unset = no change at all). When set, a `gh` shim goes first on
+# PATH for this process and every child: comment creates that cannot start
+# an `issue_comment` wrapper are signed and posted with AI_COMMENT_JOB_TOKEN,
+# and comment reads return verified signed comments as if the PAT wrote
+# them. See scripts/comment_signature.py. Every other `gh` call execs the
+# real binary directly.
+#
+# The shim and the signer are written from this file into a temp dir under
+# RUNNER_TEMP, so they travel wherever gh_helpers.sh is staged (the embedded
+# signer is kept byte-identical to scripts/comment_signature.py by
+# tests/test_comment_signature.py). Inside Actions the first activation in a
+# job also appends the shim dir (and nothing else) to GITHUB_PATH, so every
+# later step of the job (Python scripts run straight from a workflow step
+# included) goes through the shim. The hardened check-failure triage job
+# never gets the secret, so it never activates there.
+# ---------------------------------------------------------------
+_ai_comment_sig_activate()
+{
+	[ -n "${AI_COMMENT_SIGNING_SECRET:-}" ] || return 0
+	if [ -n "${AI_COMMENT_SIG_SHIM_DIR:-}" ] && [ -x "${AI_COMMENT_SIG_SHIM_DIR}/gh" ]; then
+		case ":${PATH}:" in
+			*":${AI_COMMENT_SIG_SHIM_DIR}:"*) return 0 ;;
+		esac
+	fi
+	local _acs_real _acs_dir _acs_prev _acs_prev_oldifs="${IFS}"
+	# A later step of the job: an earlier step's shim dir is already on PATH
+	# (through GITHUB_PATH). Reuse it rather than writing another one.
+	IFS=":"
+	for _acs_prev in ${PATH}; do
+		case "${_acs_prev}" in
+			*/ai_comment_sig_shim.*)
+				if [ -x "${_acs_prev}/gh" ] && [ -f "${_acs_prev}/comment_signature.py" ]; then
+					IFS="${_acs_prev_oldifs}"
+					export AI_COMMENT_SIG_SHIM_DIR="${_acs_prev}"
+					export AI_COMMENT_SIG_PY="${_acs_prev}/comment_signature.py"
+					return 0
+				fi
+				;;
+		esac
+	done
+	IFS="${_acs_prev_oldifs}"
+	if ! command -v python3 >/dev/null 2>&1 || ! command -v jq >/dev/null 2>&1; then
+		echo "::warning::AI_COMMENT_SIG outcome=inactive reason=python3_or_jq_missing" >&2
+		return 0
+	fi
+	# Resolve the real gh, never a shim from an outer activation (that would
+	# make the shim exec itself).
+	_acs_real=""
+	local _acs_entry _acs_oldifs="${IFS}"
+	IFS=":"
+	for _acs_entry in ${PATH}; do
+		case "${_acs_entry}" in
+			*/ai_comment_sig_shim.*|*/gh_call_counter.*) continue ;;
+		esac
+		if [ -n "${_acs_entry}" ] && [ -x "${_acs_entry}/gh" ] && [ ! -d "${_acs_entry}/gh" ]; then
+			_acs_real="${_acs_entry}/gh"
+			break
+		fi
+	done
+	IFS="${_acs_oldifs}"
+	if [ -z "${_acs_real}" ]; then
+		return 0
+	fi
+	if ! _acs_dir="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/ai_comment_sig_shim.XXXXXX" 2>/dev/null)"; then
+		echo "::warning::AI_COMMENT_SIG outcome=inactive reason=mktemp_failed" >&2
+		return 0
+	fi
+	if ! cat > "${_acs_dir}/gh" 2>/dev/null <<'AI_COMMENT_SIG_SHIM'
+#!/usr/bin/env bash
+# gh shim written by scripts/gh_helpers.sh (_ai_comment_sig_activate).
+if [ -z "${AI_COMMENT_SIG_REAL_GH:-}" ] || [ ! -x "${AI_COMMENT_SIG_REAL_GH}" ]; then
+	# Environment stripped (e.g. `env -i PATH=...`): find the next gh on PATH.
+	_shim_self_dir="$(cd "$(dirname "$0")" && pwd)"
+	AI_COMMENT_SIG_REAL_GH=""
+	_shim_oldifs="${IFS}"
+	IFS=":"
+	for _shim_entry in ${PATH}; do
+		case "${_shim_entry}" in
+			"${_shim_self_dir}"|*/ai_comment_sig_shim.*|*/gh_call_counter.*) continue ;;
+		esac
+		if [ -n "${_shim_entry}" ] && [ -x "${_shim_entry}/gh" ]; then
+			AI_COMMENT_SIG_REAL_GH="${_shim_entry}/gh"
+			break
+		fi
+	done
+	IFS="${_shim_oldifs}"
+	[ -n "${AI_COMMENT_SIG_REAL_GH}" ] || { echo "gh: not found (AI_COMMENT_SIG shim)" >&2; exit 127; }
+	export AI_COMMENT_SIG_REAL_GH
+fi
+case "${1:-}" in
+	api)
+		case " $* " in
+			*comments*|*" graphql "*) ;;
+			*) exec "${AI_COMMENT_SIG_REAL_GH}" "$@" ;;
+		esac
+		;;
+	issue|pr)
+		[ "${2:-}" = "comment" ] || exec "${AI_COMMENT_SIG_REAL_GH}" "$@"
+		;;
+	*) exec "${AI_COMMENT_SIG_REAL_GH}" "$@" ;;
+esac
+if [ ! -f "${AI_COMMENT_SIG_PY:-}" ]; then
+	# Later step of the job (reached through GITHUB_PATH): the signer sits next to the shim.
+	AI_COMMENT_SIG_PY="$(cd "$(dirname "$0")" && pwd)/comment_signature.py"
+	export AI_COMMENT_SIG_PY
+fi
+if [ -z "${AI_COMMENT_SIGNING_SECRET:-}" ] || [ ! -f "${AI_COMMENT_SIG_PY}" ]; then
+	exec "${AI_COMMENT_SIG_REAL_GH}" "$@"
+fi
+exec python3 -I -B "${AI_COMMENT_SIG_PY}" gh-shim -- "$@"
+AI_COMMENT_SIG_SHIM
+	then
+		echo "::warning::AI_COMMENT_SIG outcome=inactive reason=shim_write_failed" >&2
+		return 0
+	fi
+	chmod 0755 "${_acs_dir}/gh" || return 0
+	_ai_comment_sig_write_signer "${_acs_dir}/comment_signature.py" || {
+		echo "::warning::AI_COMMENT_SIG outcome=inactive reason=signer_write_failed" >&2
+		return 0
+	}
+	export AI_COMMENT_SIG_REAL_GH="${_acs_real}"
+	export AI_COMMENT_SIG_PY="${_acs_dir}/comment_signature.py"
+	export AI_COMMENT_SIG_SHIM_DIR="${_acs_dir}"
+	export PATH="${_acs_dir}:${PATH}"
+	hash -r 2>/dev/null || true
+	# Only the shim dir is persisted (no variables, no credentials): the shim
+	# finds the real gh and its signer itself, and passes every call through
+	# in a later step that does not hold AI_COMMENT_SIGNING_SECRET.
+	if [ -n "${GITHUB_PATH:-}" ] && [ -w "${GITHUB_PATH}" ]; then
+		printf '%s\n' "${_acs_dir}" >> "${GITHUB_PATH}" || true
+	fi
+	# Issue #9887: a gh call counter installed earlier must stay first on PATH
+	# (it execs the next gh, this shim, so signing is never bypassed).
+	if declare -F _gh_call_counter_refront >/dev/null 2>&1; then
+		_gh_call_counter_refront
+	fi
+	echo "AI_COMMENT_SIG outcome=active shim=${_acs_dir}" >&2
+}
+# Embedded copy of scripts/comment_signature.py (kept identical by
+# tests/test_comment_signature.py; edit the .py file, then re-embed).
+_ai_comment_sig_write_signer()
+{
+	cat > "$1" <<'AI_COMMENT_SIGNER_PY'
+#!/usr/bin/env python3
+"""Signed job-token comments (run-volume plan item 15, decision D16).
+
+A comment posted with `GH_PAT` starts the four `issue_comment` wrappers
+(`internal-implement.yml`, `internal-clarify.yml`, `internal-plan.yml`,
+`internal-orchestrate-clarify-respond.yml`, or the consumer `ai-*` copies);
+one posted with the job's `GITHUB_TOKEN` (`github-actions[bot]`) starts none.
+Most pipeline comments are trusted by author: readers keep only comments
+written by the PAT login. This module lets those comments move to the job
+token without weakening that check.
+
+Opt-in: everything here is inert unless the repository secret
+`AI_COMMENT_SIGNING_SECRET` is set (env of the same name). Rollback without
+losing trust in comments already signed: set the repository variable
+`AI_COMMENT_SIGNING_POST=false` (env of the same name, default `true`); new
+comments then go out with the caller's token again, unsigned, while reads keep
+verifying. Deleting the secret instead makes every signed comment read as an
+untrusted `github-actions[bot]` comment. With the secret set:
+
+* **Post.** A new issue/PR comment that cannot start a wrapper is signed
+  (HMAC-SHA256 over repository, issue number, PAT login, PAT account type,
+  PAT user id and the body) and posted with `AI_COMMENT_JOB_TOKEN`. The
+  signature is one hidden line appended to the body:
+  `<!-- ai-comment-sig:v1 repo=<owner/repo> issue=<n> as=<login> type=<User|Bot> uid=<id> sig=<64 hex> -->`.
+  A body that could start a wrapper (`/approved`, `/answer`, `/reclarify`,
+  `Clarification required`) or that the hardened plan-approval readers match
+  (`Implementation Plan`) is posted unchanged with the caller's token.
+* **Edit.** A body edit of a comment that `github-actions[bot]` wrote is
+  re-signed, so an in-place refresh keeps the comment trusted.
+* **Read.** Every `issues/.../comments` read and every `gh api graphql`
+  response is normalized: a comment by `github-actions[bot]` whose signature
+  verifies is returned as the PAT would have written it (`user.login` = the
+  signed login, `user.type` = the signed type, `user.id` = the signed id,
+  `author_association` = `OWNER` for the repository owner, else
+  `COLLABORATOR`), with the signature line removed from `body`. The signed
+  repository and issue must match the comment's own `issue_url` / `url`
+  when it carries one; a GraphQL node that selects neither is not
+  location-checked. An
+  unsigned or badly signed bot comment is returned unchanged, so it stays
+  untrusted. Readers need no change.
+
+Entry points
+------------
+gh-shim -- <gh args...>
+    Run by the `gh` shim that `scripts/gh_helpers.sh` puts first on `PATH`
+    when the secret is set. Calls the real `gh` (`AI_COMMENT_SIG_REAL_GH`)
+    and returns its exit status. Anything that is not a comment create, a
+    comment body edit or a comments read is passed through untouched.
+sign --repo R --issue N --as LOGIN [--type User|Bot]
+    Read a body on stdin, print the signed body (tests and diagnostics).
+normalize
+    Read a JSON stream (one value or `--paginate` pages) on stdin, print it
+    normalized, one compact value per input value.
+
+API calls (§15)
+---------------
+* One `GET /user` per job for the PAT identity (login, type, id), cached in
+  `${RUNNER_TEMP:-${TMPDIR:-/tmp}}/ai_comment_sig_identity_<token hash>.json`.
+* Create: the one POST, with the job token. When GitHub refuses the job
+  token (401/403, `Resource not accessible by integration`), the original
+  command is re-run once with the caller's token, unsigned, and the refusal
+  is cached for the job so later posts skip the job token. Any other failure
+  is returned as is and never resent: a timeout may already have created the
+  comment (gh_retry sends a POST once, issue #6634).
+* Edit: one extra `GET issues/comments/<id>` to learn the author and issue.
+* Read: no extra call.
+
+Fail-open: any parse error, a missing identity, a `{owner}/{repo}`
+placeholder endpoint, an unsupported flag (`--template`, nested `-f key[]=`
+fields) or a body over 65,536 characters falls back to running the original
+command unchanged.
+
+Log prefix: `AI_COMMENT_SIG` (`outcome=`), on stderr.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import hmac
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from typing import Any
+
+SIG_VERSION = "v1"
+BOT_LOGIN = "github-actions[bot]"
+MAX_BODY_CHARS = 65_536
+SECRET_ENV = "AI_COMMENT_SIGNING_SECRET"
+JOB_TOKEN_ENV = "AI_COMMENT_JOB_TOKEN"
+POST_SWITCH_ENV = "AI_COMMENT_SIGNING_POST"
+REAL_GH_ENV = "AI_COMMENT_SIG_REAL_GH"
+LOG_PREFIX = "AI_COMMENT_SIG"
+
+_LOGIN = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:\[bot\])?"
+_REPO = r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"
+# The line names the repository and issue it is bound to, so a reader that
+# has no issue context of its own (a GraphQL node) can still verify it.
+SIG_LINE_RE = re.compile(
+	r"\n<!-- ai-comment-sig:v1 repo=(?P<repo>" + _REPO + r") issue=(?P<issue>[0-9]+) as=(?P<login>" + _LOGIN
+	+ r") type=(?P<type>User|Bot)(?: uid=(?P<uid>[0-9]+))? sig=(?P<sig>[0-9a-f]{64}) -->\Z"
+)
+_ISSUE_URL_RE = re.compile(r"/repos/(?P<repo>[^/]+/[^/]+)/issues/(?P<num>[0-9]+)/?$")
+_HTML_URL_RE = re.compile(r"^https://github\.com/(?P<repo>[^/]+/[^/]+)/(?:issues|pull)/(?P<num>[0-9]+)(?:[#/?].*)?$")
+_CREATE_RE = re.compile(r"^repos/(?P<repo>[^/{}]+/[^/{}]+)/issues/(?P<num>[0-9]+)/comments$")
+_EDIT_RE = re.compile(r"^repos/(?P<repo>[^/{}]+/[^/{}]+)/issues/comments/(?P<id>[0-9]+)$")
+_READ_RE = re.compile(r"^repos/[^/]+/[^/]+/issues/(?:[0-9]+/comments|comments(?:/[0-9]+)?)$")
+# GraphQL reports the Actions bot as `github-actions` (type Bot).
+_GRAPHQL_BOT_LOGINS = ("github-actions", BOT_LOGIN)
+
+# Bodies that must keep the caller's (PAT) author. The first four are what the
+# `issue_comment` wrappers start on; the plan heading is what the hardened
+# plan-approval jobs in workflow-templates/ai-implement.yml and ai-plan.yml
+# read by the approver login. Matched anywhere in the body and ignoring case
+# (the wrappers' contains/startsWith ignore case), so a body that could match
+# a wrapper predicate is never moved.
+_KEEP_SUBSTRINGS = ("/approved", "/answer", "/reclarify", "clarification required")
+_KEEP_PLAN_RE = re.compile(r"(?im)^\s*implementation\s+plan\b")
+
+_REFUSED_RE = re.compile(
+	r"HTTP 40[13]|Resource not accessible by integration|Bad credentials|Requires authentication",
+	re.IGNORECASE,
+)
+_RATE_LIMITED_RE = re.compile(r"rate limit", re.IGNORECASE)
+# Issue #10176: the HTTP status of a failed job-token post, for the log only.
+_HTTP_STATUS_RE = re.compile(r"HTTP ([0-9]{3})\b")
+
+# `gh api` flags that take a value (short and long forms).
+_API_VALUE_FLAGS = {
+	"-X": "method", "--method": "method",
+	"-H": "header", "--header": "header",
+	"-f": "raw", "--raw-field": "raw",
+	"-F": "typed", "--field": "typed",
+	"--input": "input",
+	"-q": "jq", "--jq": "jq",
+	"-t": "template", "--template": "template",
+	"--hostname": "other", "--cache": "other", "-p": "other", "--preview": "other",
+}
+_API_BOOL_FLAGS = {"-i", "--include", "--paginate", "--slurp", "--silent", "--verbose"}
+
+
+def log(outcome: str, **fields: object) -> None:
+	extra = " ".join(f"{k}={v}" for k, v in fields.items())
+	print(f"{LOG_PREFIX} outcome={outcome} {extra}".rstrip(), file=sys.stderr)
+
+
+# ---------------------------------------------------------------------------
+# Signing and verification
+# ---------------------------------------------------------------------------
+
+def canonical(repo: str, issue: int, login: str, account_type: str, body: str, uid: int | None = None) -> bytes:
+	digest = hashlib.sha256(body.encode("utf-8")).hexdigest()
+	return (
+		f"ai-comment-sig:{SIG_VERSION}\nrepo={repo.lower()}\nissue={int(issue)}"
+		f"\nas={login}\ntype={account_type}\nuid={'' if uid is None else int(uid)}\nbody_sha256={digest}"
+	).encode("utf-8")
+
+
+def signature(secret: str, repo: str, issue: int, login: str, account_type: str, body: str, uid: int | None = None) -> str:
+	return hmac.new(secret.encode("utf-8"), canonical(repo, issue, login, account_type, body, uid), hashlib.sha256).hexdigest()
+
+
+def strip_signature(body: str) -> str:
+	"""Remove a trailing signature line, if any (used before re-signing)."""
+	match = SIG_LINE_RE.search(body)
+	return body[: match.start()] if match else body
+
+
+def sign_body(secret: str, repo: str, issue: int, login: str, account_type: str, body: str, uid: int | None = None) -> str:
+	body = strip_signature(body)
+	sig = signature(secret, repo, issue, login, account_type, body, uid)
+	uid_field = "" if uid is None else f" uid={int(uid)}"
+	return (
+		f"{body}\n<!-- ai-comment-sig:{SIG_VERSION} repo={repo.lower()} issue={int(issue)} "
+		f"as={login} type={account_type}{uid_field} sig={sig} -->"
+	)
+
+
+def keep_caller_author(body: str) -> bool:
+	"""True when the body could start a wrapper or is a plan comment."""
+	lowered = body.lower()
+	return any(token in lowered for token in _KEEP_SUBSTRINGS) or bool(_KEEP_PLAN_RE.search(body))
+
+
+def _comment_location(comment: dict) -> tuple[str, int] | None:
+	"""Repository and issue a comment object itself says it belongs to."""
+	match = _ISSUE_URL_RE.search(str(comment.get("issue_url") or ""))
+	if match:
+		return match.group("repo"), int(match.group("num"))
+	for key in ("url", "html_url"):
+		match = _HTML_URL_RE.match(str(comment.get(key) or ""))
+		if match:
+			return match.group("repo"), int(match.group("num"))
+	return None
+
+
+def verify_body(body: str, secret: str, location: tuple[str, int] | None, comment_id: object = None):
+	"""Return (original_body, login, account_type, repo, uid) when the signature holds.
+
+	The signed repository and issue must match the comment's own location
+	when the object carries one (REST `issue_url`, GraphQL `url`).
+	"""
+	match = SIG_LINE_RE.search(body)
+	if not match:
+		return None
+	repo, issue = match.group("repo"), int(match.group("issue"))
+	if location is not None and (location[0].lower() != repo.lower() or location[1] != issue):
+		log("invalid", comment_id=comment_id, reason="location_mismatch")
+		return None
+	original = body[: match.start()]
+	uid = int(match.group("uid")) if match.group("uid") else None
+	expected = signature(secret, repo, issue, match.group("login"), match.group("type"), original, uid)
+	if not hmac.compare_digest(expected, match.group("sig")):
+		log("invalid", comment_id=comment_id)
+		return None
+	return original, match.group("login"), match.group("type"), repo, uid
+
+
+def _association(login: str, repo: str) -> str:
+	return "OWNER" if login.lower() == repo.split("/", 1)[0].lower() else "COLLABORATOR"
+
+
+def normalize_comment(comment: Any, secret: str) -> Any:
+	"""Rewrite a validly signed bot comment (REST or GraphQL shape)."""
+	if not isinstance(comment, dict) or not isinstance(comment.get("body"), str):
+		return comment
+	user = comment.get("user")
+	author = comment.get("author")
+	if isinstance(user, dict) and user.get("login") == BOT_LOGIN:
+		verified = verify_body(comment["body"], secret, _comment_location(comment), comment.get("id"))
+		if verified is None:
+			return comment
+		original, login, account_type, repo, uid = verified
+		normalized = dict(comment)
+		normalized["body"] = original
+		normalized["user"] = dict(user, login=login, type=account_type)
+		if uid is not None:
+			# Readers that trust the PAT by numeric id (`.user.id == $actor`).
+			normalized["user"]["id"] = uid
+		normalized["author_association"] = _association(login, repo)
+		normalized["ai_comment_sig"] = {"poster": BOT_LOGIN}
+		return normalized
+	if isinstance(author, dict) and author.get("login") in _GRAPHQL_BOT_LOGINS:
+		verified = verify_body(comment["body"], secret, _comment_location(comment), comment.get("id") or comment.get("databaseId"))
+		if verified is None:
+			return comment
+		original, login, account_type, repo, uid = verified
+		normalized = dict(comment)
+		normalized["body"] = original
+		normalized_author = dict(author, login=login)
+		if "__typename" in normalized_author:
+			normalized_author["__typename"] = account_type
+		if uid is not None and "databaseId" in normalized_author:
+			normalized_author["databaseId"] = uid
+		normalized["author"] = normalized_author
+		if "authorAssociation" in normalized:
+			normalized["authorAssociation"] = _association(login, repo)
+		return normalized
+	return comment
+
+
+def normalize_value(value: Any, secret: str) -> Any:
+	"""Normalize every comment object anywhere in a REST or GraphQL response."""
+	if isinstance(value, list):
+		return [normalize_value(item, secret) for item in value]
+	if isinstance(value, dict):
+		value = normalize_comment(value, secret)
+		return {key: normalize_value(item, secret) if isinstance(item, (dict, list)) else item for key, item in value.items()}
+	return value
+
+
+def iter_json_stream(text: str):
+	decoder = json.JSONDecoder()
+	index = 0
+	length = len(text)
+	while True:
+		while index < length and text[index].isspace():
+			index += 1
+		if index >= length:
+			return
+		value, index = decoder.raw_decode(text, index)
+		yield value
+
+
+# ---------------------------------------------------------------------------
+# gh command parsing
+# ---------------------------------------------------------------------------
+
+class Unsupported(Exception):
+	pass
+
+
+_STDIN_CONSUMED = False
+
+
+def _read_source(source: str) -> str:
+	"""Read `-` (stdin) or a file; remember stdin so the original command is not re-run."""
+	global _STDIN_CONSUMED
+	if source == "-":
+		_STDIN_CONSUMED = True
+		return sys.stdin.read()
+	with open(source, encoding="utf-8") as handle:
+		return handle.read()
+
+
+def parse_api_args(args: list[str]) -> dict:
+	"""Parse `gh api` arguments (without the leading `api`)."""
+	parsed: dict[str, Any] = {"endpoint": None, "method": None, "fields": [], "input": None,
+		"jq": None, "template": None, "flags": [], "include": False}
+	index = 0
+	while index < len(args):
+		arg = args[index]
+		name, value = arg, None
+		if arg.startswith("--") and "=" in arg:
+			name, value = arg.split("=", 1)
+		elif len(arg) > 2 and arg[:2] in _API_VALUE_FLAGS and not arg.startswith("--"):
+			name, value = arg[:2], arg[2:]
+		kind = _API_VALUE_FLAGS.get(name)
+		if kind:
+			if value is None:
+				index += 1
+				if index >= len(args):
+					raise Unsupported(f"{name} without a value")
+				value = args[index]
+			if kind == "method":
+				parsed["method"] = value.upper()
+			elif kind in ("raw", "typed"):
+				parsed["fields"].append((kind, value))
+			elif kind == "input":
+				parsed["input"] = value
+			elif kind == "jq":
+				parsed["jq"] = value
+			elif kind == "template":
+				parsed["template"] = value
+			else:
+				parsed["flags"] += [name, value]
+		elif arg in _API_BOOL_FLAGS:
+			if arg in ("-i", "--include"):
+				parsed["include"] = True
+			parsed["flags"].append(arg)
+		elif arg.startswith("-") and arg != "-":
+			raise Unsupported(f"unknown flag {arg}")
+		elif parsed["endpoint"] is None:
+			parsed["endpoint"] = arg
+		else:
+			raise Unsupported("second positional argument")
+		index += 1
+	if parsed["endpoint"] is None:
+		raise Unsupported("no endpoint")
+	if parsed["method"] is None:
+		parsed["method"] = "POST" if (parsed["fields"] or parsed["input"]) else "GET"
+	return parsed
+
+
+def endpoint_path(endpoint: str) -> str:
+	path = endpoint.split("?", 1)[0]
+	if path.startswith("https://api.github.com/"):
+		path = path[len("https://api.github.com/"):]
+	return path.lstrip("/")
+
+
+def _typed_value(raw: str) -> Any:
+	if raw == "true":
+		return True
+	if raw == "false":
+		return False
+	if raw == "null":
+		return None
+	if re.fullmatch(r"-?[0-9]+", raw):
+		return int(raw)
+	if raw.startswith("@"):
+		return _read_source(raw[1:])
+	return raw
+
+
+def build_payload(parsed: dict) -> dict:
+	"""The JSON body gh would send. Raises Unsupported for shapes we do not rebuild."""
+	if parsed["input"] is not None:
+		if parsed["fields"]:
+			raise Unsupported("--input with fields")
+		source = parsed["input"]
+		text = _read_source(source)
+		payload = json.loads(text)
+		if not isinstance(payload, dict):
+			raise Unsupported("--input is not an object")
+		return payload
+	payload: dict[str, Any] = {}
+	for kind, item in parsed["fields"]:
+		if "=" not in item:
+			raise Unsupported("field without =")
+		key, raw = item.split("=", 1)
+		if "[" in key or key in payload:
+			raise Unsupported("nested or repeated field")
+		payload[key] = raw if kind == "raw" else _typed_value(raw)
+	return payload
+
+
+def parse_comment_cli(args: list[str]) -> dict:
+	"""Parse `gh issue|pr comment <n|url> ...` into an api-shaped request."""
+	kind, rest = args[0], args[1:]
+	target = None
+	body = None
+	repo = os.environ.get("GH_REPO") or None
+	index = 0
+	while index < len(rest):
+		arg = rest[index]
+		if arg in ("-b", "--body", "-F", "--body-file", "-R", "--repo"):
+			index += 1
+			if index >= len(rest):
+				raise Unsupported(f"{arg} without a value")
+			value = rest[index]
+			if arg in ("-b", "--body"):
+				body = value
+			elif arg in ("-F", "--body-file"):
+				body = _read_source(value)
+			else:
+				repo = value
+		elif arg.startswith(("--body=", "--body-file=", "--repo=")):
+			name, value = arg.split("=", 1)
+			if name == "--body":
+				body = value
+			elif name == "--body-file":
+				body = _read_source(value)
+			else:
+				repo = value
+		elif arg.startswith("-"):
+			raise Unsupported(f"unsupported {kind} comment flag {arg}")
+		elif target is None:
+			target = arg
+		else:
+			raise Unsupported("second positional argument")
+		index += 1
+	if target is None or body is None:
+		raise Unsupported("missing target or body")
+	url = re.fullmatch(r"https://github\.com/([^/]+/[^/]+)/(?:issues|pull)/([0-9]+)/?", target)
+	if url:
+		repo, number = url.group(1), url.group(2)
+	elif re.fullmatch(r"#?[0-9]+", target):
+		number = target.lstrip("#")
+	else:
+		raise Unsupported("unrecognised target")
+	if not repo:
+		raise Unsupported("repository unknown")
+	return {"repo": repo, "issue": int(number), "body": body}
+
+
+# ---------------------------------------------------------------------------
+# Running gh
+# ---------------------------------------------------------------------------
+
+def real_gh() -> str:
+	path = os.environ.get(REAL_GH_ENV, "")
+	if not path or not os.access(path, os.X_OK):
+		raise SystemExit(f"{LOG_PREFIX} outcome=error reason=real_gh_unknown")
+	return path
+
+
+def run_gh(args: list[str], env: dict | None = None, stdin_data: str | None = None) -> subprocess.CompletedProcess:
+	return subprocess.run(
+		[real_gh(), *args], capture_output=True, text=True, check=False,
+		env=env if env is not None else os.environ.copy(), input=stdin_data,
+	)
+
+
+def passthrough(args: list[str]) -> int:
+	os.execv(real_gh(), [real_gh(), *args])
+	return 127  # pragma: no cover
+
+
+def emit(proc: subprocess.CompletedProcess) -> int:
+	sys.stdout.write(proc.stdout)
+	sys.stderr.write(proc.stderr)
+	return proc.returncode
+
+
+def _state_dir() -> str:
+	return os.environ.get("RUNNER_TEMP") or os.environ.get("TMPDIR") or "/tmp"
+
+
+def _token_key(token: str) -> str:
+	return hashlib.sha256(token.encode("utf-8")).hexdigest()[:16]
+
+
+def caller_identity() -> tuple[str, str, int] | None:
+	"""(login, type, id) of the caller's token, cached per job (one GET /user)."""
+	token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN") or ""
+	if not token:
+		return None
+	cache = os.path.join(_state_dir(), f"ai_comment_sig_identity_{_token_key(token)}.json")
+	try:
+		with open(cache, encoding="utf-8") as handle:
+			cached = json.load(handle)
+		if (re.fullmatch(_LOGIN, cached.get("login", "")) and cached.get("type") in ("User", "Bot")
+				and isinstance(cached.get("id"), int) and not isinstance(cached.get("id"), bool)):
+			return cached["login"], cached["type"], cached["id"]
+	except (OSError, ValueError, AttributeError):
+		pass
+	proc = run_gh(["api", "user", "--jq", "{login: .login, type: .type, id: .id}"])
+	if proc.returncode != 0:
+		return None
+	try:
+		identity = json.loads(proc.stdout)
+	except ValueError:
+		return None
+	if not isinstance(identity, dict):
+		return None
+	login, account_type, uid = identity.get("login", ""), identity.get("type", ""), identity.get("id")
+	if login == BOT_LOGIN or not re.fullmatch(_LOGIN, str(login)) or account_type not in ("User", "Bot"):
+		return None
+	if not isinstance(uid, int) or isinstance(uid, bool):
+		return None
+	try:
+		with open(cache, "w", encoding="utf-8") as handle:
+			json.dump({"login": login, "type": account_type, "id": uid}, handle)
+	except OSError:
+		pass
+	return login, account_type, uid
+
+
+def _refusal_flag() -> str:
+	return os.path.join(_state_dir(), f"ai_comment_sig_job_token_refused_{_token_key(os.environ.get(JOB_TOKEN_ENV, ''))}")
+
+
+def _output_args(parsed: dict) -> list[str]:
+	out = list(parsed["flags"])
+	if parsed["jq"] is not None:
+		out += ["--jq", parsed["jq"]]
+	if parsed["template"] is not None:
+		out += ["--template", parsed["template"]]
+	return out
+
+
+def send_plain(original: list[str], endpoint: str, method: str, payload: dict, output_args: list[str]) -> int:
+	"""Run the request unchanged with the caller's token.
+
+	Re-executes the original command unless its body came from stdin, which
+	this process has already read; then the rebuilt payload is sent instead.
+	"""
+	if not _STDIN_CONSUMED:
+		return passthrough(original)
+	with tempfile.NamedTemporaryFile("w", suffix=".json", dir=_state_dir(), delete=False, encoding="utf-8") as handle:
+		json.dump(payload, handle)
+		payload_path = handle.name
+	try:
+		return emit(run_gh(["api", endpoint, "--method", method, "--input", payload_path, *output_args]))
+	finally:
+		os.unlink(payload_path)
+
+
+def post_signed(original: list[str], repo: str, issue: int, payload: dict, output_args: list[str], secret: str) -> int:
+	endpoint = f"repos/{repo}/issues/{issue}/comments"
+
+	def plain() -> int:
+		return send_plain(original, endpoint, "POST", payload, output_args)
+
+	body = payload.get("body")
+	if not isinstance(body, str) or keep_caller_author(body):
+		return plain()
+	current = os.environ.get("GITHUB_REPOSITORY", "")
+	job_token = os.environ.get(JOB_TOKEN_ENV, "")
+	# Issue #10176: every fallback to the caller's token is logged with its
+	# reason (never a token value).
+	if os.environ.get(POST_SWITCH_ENV, "true").strip().lower() == "false":
+		log("fallback", reason="post_switch_off", issue=issue)
+		return plain()
+	if not job_token:
+		log("fallback", reason="job_token_missing", issue=issue)
+		return plain()
+	if repo.lower() != current.lower():
+		log("fallback", reason="repo_mismatch", issue=issue)
+		return plain()
+	if os.path.exists(_refusal_flag()):
+		log("fallback", reason="job_token_refused_cached", issue=issue)
+		return plain()
+	identity = caller_identity()
+	if identity is None:
+		log("skip", reason="identity_unknown", issue=issue)
+		return plain()
+	signed = sign_body(secret, repo, issue, identity[0], identity[1], body, identity[2])
+	if len(signed) > MAX_BODY_CHARS:
+		log("skip", reason="body_too_long", issue=issue)
+		return plain()
+	with tempfile.NamedTemporaryFile("w", suffix=".json", dir=_state_dir(), delete=False, encoding="utf-8") as handle:
+		json.dump(dict(payload, body=signed), handle)
+		payload_path = handle.name
+	env = os.environ.copy()
+	env["GH_TOKEN"] = job_token
+	env["GITHUB_TOKEN"] = job_token
+	try:
+		proc = run_gh(["api", endpoint, "--method", "POST", "--input", payload_path, *_strip_jq(output_args)], env=env)
+	finally:
+		os.unlink(payload_path)
+	if proc.returncode == 0:
+		log("posted", issue=issue, token="job")
+		sys.stderr.write(proc.stderr)
+		jq_filter = None
+		if "--jq" in output_args:
+			jq_filter = output_args[output_args.index("--jq") + 1]
+		head, text = "", proc.stdout
+		if "-i" in output_args or "--include" in output_args:
+			parts = _split_include(text)
+			if parts is not None:
+				head, text = parts
+		return write_normalized(text, head, jq_filter, secret)
+	status_match = _HTTP_STATUS_RE.search(proc.stderr or "")
+	status_field = {"status": status_match.group(1)} if status_match else {}
+	if _REFUSED_RE.search(proc.stderr or ""):
+		if _RATE_LIMITED_RE.search(proc.stderr or ""):
+			# A rate-limit 403 created nothing and says nothing about the
+			# token's permissions: fall back for this comment only.
+			log("fallback", reason="job_token_rate_limited", issue=issue, **status_field)
+			return plain()
+		log("fallback", reason="job_token_refused", issue=issue, **status_field)
+		try:
+			open(_refusal_flag(), "w").close()
+		except OSError:
+			pass
+		return plain()
+	# Ambiguous failure: the comment may exist already. Never resend.
+	log("failed", issue=issue, rc=proc.returncode, **status_field)
+	return emit(proc)
+
+
+def edit_signed(original: list[str], parsed: dict, repo: str, comment_id: str, secret: str) -> int:
+	payload = build_payload(parsed)
+	endpoint = f"repos/{repo}/issues/comments/{comment_id}"
+
+	def plain() -> int:
+		return send_plain(original, endpoint, "PATCH", payload, _output_args(parsed))
+
+	body = payload.get("body")
+	if not isinstance(body, str):
+		return plain()
+	proc = run_gh(["api", endpoint])
+	try:
+		current = json.loads(proc.stdout) if proc.returncode == 0 else None
+	except ValueError:
+		current = None
+	if not isinstance(current, dict) or (current.get("user") or {}).get("login") != BOT_LOGIN:
+		return plain()
+	location = _comment_location(current)
+	verified = verify_body(str(current.get("body") or ""), secret, location, comment_id) if location else None
+	if verified is None:
+		# Never sign an edit of a comment that was not validly signed: that
+		# would turn an untrusted bot comment into a trusted one.
+		return plain()
+	# Re-sign for the same issue and account as the original, so an edit
+	# cannot change where or whose comment it is.
+	_, login, account_type, _, uid = verified
+	signed = sign_body(secret, location[0], location[1], login, account_type, body, uid)
+	if len(signed) > MAX_BODY_CHARS:
+		return plain()
+	with tempfile.NamedTemporaryFile("w", suffix=".json", dir=_state_dir(), delete=False, encoding="utf-8") as handle:
+		json.dump(dict(payload, body=signed), handle)
+		payload_path = handle.name
+	try:
+		proc = run_gh(["api", endpoint, "--method", "PATCH", "--input", payload_path, *_output_args(parsed)])
+	finally:
+		os.unlink(payload_path)
+	log("edited" if proc.returncode == 0 else "edit_failed", comment_id=comment_id)
+	return emit(proc)
+
+
+def _apply_jq(stream: str, jq_filter: str) -> int:
+	"""Run a --jq filter the way gh does: per input value, raw strings, exit 1 on error."""
+	filtered = subprocess.run(["jq", "-rcS", jq_filter], input=stream, capture_output=True, text=True, check=False)
+	sys.stdout.write(filtered.stdout)
+	sys.stderr.write(filtered.stderr)
+	return 0 if filtered.returncode == 0 else 1
+
+
+def write_normalized(text: str, head: str, jq_filter: str | None, secret: str) -> int:
+	"""Print a response body normalized, then filtered by --jq when given."""
+	try:
+		values = [normalize_value(value, secret) for value in iter_json_stream(text)]
+	except ValueError:
+		# Not JSON: nothing to normalize. gh would hand the same text to jq.
+		sys.stdout.write(head)
+		if jq_filter is None:
+			sys.stdout.write(text)
+			return 0
+		return _apply_jq(text, jq_filter)
+	sys.stdout.write(head)
+	if jq_filter is None:
+		sys.stdout.write("".join(json.dumps(value, ensure_ascii=False, separators=(",", ":")) for value in values))
+		return 0
+	return _apply_jq("\n".join(json.dumps(value, ensure_ascii=False) for value in values), jq_filter)
+
+
+def _split_include(text: str) -> tuple[str, str] | None:
+	split = re.search(r"\r?\n\r?\n", text)
+	if split is None:
+		return None
+	return text[: split.end()], text[split.end():]
+
+
+def read_normalized(args: list[str], parsed: dict, secret: str) -> int:
+	if parsed["template"] is not None:
+		return passthrough(args)
+	proc = run_gh(["api", *_strip_jq(args[1:])])
+	if proc.returncode != 0:
+		# gh prints the error body and exits non-zero without running --jq.
+		return emit(proc)
+	text = proc.stdout
+	head = ""
+	if parsed["include"]:
+		parts = _split_include(text)
+		if parts is None:
+			# Unexpected shape: re-run the original command so --jq still applies.
+			return passthrough(args)
+		head, text = parts
+	sys.stderr.write(proc.stderr)
+	return write_normalized(text, head, parsed["jq"], secret)
+
+
+def _strip_jq(args: list[str]) -> list[str]:
+	out = []
+	index = 0
+	while index < len(args):
+		arg = args[index]
+		if arg in ("-q", "--jq"):
+			index += 2
+			continue
+		if arg.startswith("--jq=") or (arg.startswith("-q") and len(arg) > 2):
+			index += 1
+			continue
+		out.append(arg)
+		index += 1
+	return out
+
+
+def gh_shim(args: list[str]) -> int:
+	secret = os.environ.get(SECRET_ENV, "")
+	if not secret or not args:
+		return passthrough(args)
+	try:
+		if args[0] in ("issue", "pr") and len(args) > 1 and args[1] == "comment":
+			request = parse_comment_cli([args[0], *args[2:]])
+			return post_signed(args, request["repo"], request["issue"], {"body": request["body"]}, ["--jq", ".html_url"], secret)
+		if args[0] != "api":
+			return passthrough(args)
+		parsed = parse_api_args(args[1:])
+		path = endpoint_path(parsed["endpoint"])
+		create = _CREATE_RE.match(path)
+		if create and parsed["method"] == "POST":
+			if parsed["template"] is not None:
+				return passthrough(args)
+			payload = build_payload(parsed)
+			return post_signed(args, create.group("repo"), int(create.group("num")), payload, _output_args(parsed), secret)
+		edit = _EDIT_RE.match(path)
+		if edit and parsed["method"] == "PATCH":
+			return edit_signed(args, parsed, edit.group("repo"), edit.group("id"), secret)
+		if _READ_RE.match(path) and parsed["method"] == "GET":
+			return read_normalized(args, parsed, secret)
+		if path == "graphql":
+			return read_normalized(args, parsed, secret)
+	except (Unsupported, OSError, ValueError, UnicodeDecodeError) as exc:
+		if _STDIN_CONSUMED:
+			# The body was read from stdin, so the original command cannot be
+			# re-run with it. Fail loudly rather than post an empty comment.
+			log("error", reason=type(exc).__name__, stdin="consumed")
+			print(f"gh: comment request could not be parsed ({exc})", file=sys.stderr)
+			return 1
+		log("passthrough", reason=type(exc).__name__)
+	return passthrough(args)
+
+
+def main(argv: list[str]) -> int:
+	if argv and argv[0] == "gh-shim":
+		rest = argv[1:]
+		if rest and rest[0] == "--":
+			rest = rest[1:]
+		return gh_shim(rest)
+	parser = argparse.ArgumentParser(description=__doc__.split("\n\n", 1)[0])
+	sub = parser.add_subparsers(dest="cmd", required=True)
+	p_sign = sub.add_parser("sign")
+	p_sign.add_argument("--repo", required=True)
+	p_sign.add_argument("--issue", required=True, type=int)
+	p_sign.add_argument("--as", dest="login", required=True)
+	p_sign.add_argument("--type", default="User", choices=("User", "Bot"))
+	sub.add_parser("normalize")
+	args = parser.parse_args(argv)
+	secret = os.environ.get(SECRET_ENV, "")
+	if not secret:
+		print(f"{SECRET_ENV} is not set", file=sys.stderr)
+		return 2
+	if args.cmd == "sign":
+		sys.stdout.write(sign_body(secret, args.repo, args.issue, args.login, args.type, sys.stdin.read()))
+		return 0
+	for value in iter_json_stream(sys.stdin.read()):
+		print(json.dumps(normalize_value(value, secret), ensure_ascii=False, separators=(",", ":")))
+	return 0
+
+
+if __name__ == "__main__":
+	sys.exit(main(sys.argv[1:]))
+AI_COMMENT_SIGNER_PY
+}
+# ---------------------------------------------------------------
+# Per-job gh call counter (issue #9887, GH_PAT budget part A).
+#
+# gh_call_counter_install writes a tiny `gh` shim and its summary command
+# into ${RUNNER_TEMP}/gh_call_counter.XXXXXX, puts that dir first on PATH and
+# appends only the dir to GITHUB_PATH, so every later step of the job goes
+# through it. The shim logs one line per invocation (allowlisted subcommand,
+# --paginate bit, token kind by variable name; never an argument or value)
+# to ${GH_CALL_COUNTER_LOG:-${RUNNER_TEMP}/gh_call_counter.log} and execs the
+# next gh on PATH. gh_pat_budget end appends the summary keys
+#   calls_in_job=<n> paginated_in_job=<n> calls_by_token=pat:<n>,github_token:<n>,other:<n>
+# after used_in_job=. Canonical copies of the embedded scripts live in
+# scripts/gh_call_counter/ (kept byte-identical by tests/test_gh_call_counter.py).
+# Kill switch: GH_CALL_COUNTER_ENABLED=false (default true). No API calls.
+# Defined above the activate-only early return so _ai_comment_sig_activate
+# can keep the counter outermost.
+# ---------------------------------------------------------------
+_gh_call_counter_write_shim()
+{
+	cat > "$1" 2>/dev/null <<'GH_CALL_COUNTER_SHIM'
+#!/usr/bin/env bash
+# gh call counter shim (issue #9887). Canonical copy of the shim that
+# scripts/gh_helpers.sh (gh_call_counter_install) writes into a
+# ${RUNNER_TEMP}/gh_call_counter.XXXXXX dir put first on PATH; the two are
+# kept byte-identical by tests/test_gh_call_counter.py.
+#
+# One line per invocation goes to the job's counter log: the first
+# subcommand when it is a known gh command (else `other`), whether
+# --paginate was given, and which token variable is in effect. The token is
+# classified by variable name only; no argument, token or other value is
+# ever written. Then the next gh on PATH is exec'd (the comment-signing shim
+# or the real binary), so exit code, stdout, stderr and stdin pass through.
+# The target is found on every call and skips counter dirs, so the shim can
+# never exec itself and never bypasses the comment-signing shim.
+_gcc_self_dir="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
+_gcc_target=""
+_gcc_oldifs="${IFS}"
+IFS=":"
+for _gcc_entry in ${PATH}; do
+	case "${_gcc_entry}" in
+		""|"${_gcc_self_dir}"|*/gh_call_counter.*) continue ;;
+	esac
+	if [ -f "${_gcc_entry}/gh" ] && [ -x "${_gcc_entry}/gh" ]; then
+		_gcc_target="${_gcc_entry}/gh"
+		break
+	fi
+done
+IFS="${_gcc_oldifs}"
+if [ -z "${_gcc_target}" ]; then
+	echo "gh: not found (GH_CALL_COUNTER shim)" >&2
+	exit 127
+fi
+if [ "${GH_CALL_COUNTER_ENABLED:-true}" = "false" ]; then
+	exec "${_gcc_target}" "$@"
+fi
+case "${1:-}" in
+	api|pr|issue|run|workflow|release|label|repo|search|gist|secret|variable|cache|project|ruleset|auth|status|browse|extension|alias|config|codespace|attestation|org|ssh-key|gpg-key|completion|help|version)
+		_gcc_cmd="$1" ;;
+	*) _gcc_cmd="other" ;;
+esac
+_gcc_paginate=0
+for _gcc_arg in "$@"; do
+	if [ "${_gcc_arg}" = "--paginate" ]; then
+		_gcc_paginate=1
+		break
+	fi
+done
+case "${GH_CALL_COUNTER_TOKEN_KIND:-}" in
+	pat|github_token|other) _gcc_token="${GH_CALL_COUNTER_TOKEN_KIND}" ;;
+	*)
+		if [ -n "${GH_TOKEN:-}" ]; then
+			_gcc_token="pat"
+		elif [ -n "${GITHUB_TOKEN:-}" ]; then
+			_gcc_token="github_token"
+		else
+			_gcc_token="other"
+		fi
+		;;
+esac
+{ printf 'v1 cmd=%s paginate=%s token=%s\n' "${_gcc_cmd}" "${_gcc_paginate}" "${_gcc_token}" \
+	>> "${GH_CALL_COUNTER_LOG:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/gh_call_counter.log}"; } 2>/dev/null || true
+exec "${_gcc_target}" "$@"
+GH_CALL_COUNTER_SHIM
+}
+_gh_call_counter_write_summary()
+{
+	cat > "$1" 2>/dev/null <<'GH_CALL_COUNTER_SUMMARY'
+#!/usr/bin/env bash
+# gh call counter summary (issue #9887). Canonical copy of the command that
+# scripts/gh_helpers.sh (gh_call_counter_install) writes next to the gh
+# shim; kept byte-identical by tests/test_gh_call_counter.py.
+# Prints one line of GH_PAT_BUDGET end-line keys from the job's counter log:
+#   calls_in_job=<n> paginated_in_job=<n> calls_by_token=pat:<n>,github_token:<n>,other:<n>
+# Lines that do not match the shim's exact format are skipped. A missing or
+# unreadable log prints the three keys as `unknown`. Always exits 0.
+_gcc_unknown='calls_in_job=unknown paginated_in_job=unknown calls_by_token=unknown'
+_gcc_log="${GH_CALL_COUNTER_LOG:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/gh_call_counter.log}"
+if [ ! -f "${_gcc_log}" ] || [ ! -r "${_gcc_log}" ]; then
+	printf '%s\n' "${_gcc_unknown}"
+	exit 0
+fi
+_gcc_out="$(awk '
+	/^v1 cmd=[a-z-]+ paginate=[01] token=(pat|github_token|other)$/ {
+		calls++
+		if ($3 == "paginate=1") paginated++
+		sub(/^token=/, "", $4)
+		tokens[$4]++
+	}
+	END {
+		printf "calls_in_job=%d paginated_in_job=%d calls_by_token=pat:%d,github_token:%d,other:%d\n", \
+			calls, paginated, tokens["pat"], tokens["github_token"], tokens["other"]
+	}' "${_gcc_log}" 2>/dev/null)" || _gcc_out=""
+case "${_gcc_out}" in
+	calls_in_job=[0-9]*) printf '%s\n' "${_gcc_out}" ;;
+	*) printf '%s\n' "${_gcc_unknown}" ;;
+esac
+exit 0
+GH_CALL_COUNTER_SUMMARY
+}
+# Move a counter dir already on PATH to the front (and re-persist it through
+# GITHUB_PATH) when something else was prepended after it. No-op otherwise.
+_gh_call_counter_refront()
+{
+	local _gcr_entry _gcr_dir="" _gcr_oldifs="${IFS}"
+	IFS=":"
+	for _gcr_entry in ${PATH}; do
+		case "${_gcr_entry}" in
+			*/gh_call_counter.*)
+				if [ -x "${_gcr_entry}/gh" ]; then
+					_gcr_dir="${_gcr_entry}"
+					break
+				fi
+				;;
+		esac
+	done
+	IFS="${_gcr_oldifs}"
+	[ -n "${_gcr_dir}" ] || return 0
+	[ "${PATH%%:*}" = "${_gcr_dir}" ] && return 0
+	export PATH="${_gcr_dir}:${PATH}"
+	hash -r 2>/dev/null || true
+	if [ -n "${GITHUB_PATH:-}" ] && [ -w "${GITHUB_PATH}" ]; then
+		printf '%s\n' "${_gcr_dir}" >> "${GITHUB_PATH}" || true
+	fi
+	return 0
+}
+gh_call_counter_install()
+{
+	if [ "${GH_CALL_COUNTER_ENABLED:-true}" = "false" ]; then
+		echo "GH_CALL_COUNTER outcome=disabled" >&2
+		return 0
+	fi
+	local _gci_entry _gci_dir="" _gci_oldifs="${IFS}" _gci_log
+	# A later step (or a second source) of the job: reuse the dir already on
+	# PATH, so the log is truncated only by the first install of the job.
+	IFS=":"
+	for _gci_entry in ${PATH}; do
+		case "${_gci_entry}" in
+			*/gh_call_counter.*)
+				if [ -x "${_gci_entry}/gh" ] && [ -x "${_gci_entry}/gh-call-counter-summary" ]; then
+					_gci_dir="${_gci_entry}"
+					break
+				fi
+				;;
+		esac
+	done
+	IFS="${_gci_oldifs}"
+	if [ -n "${_gci_dir}" ]; then
+		_gh_call_counter_refront
+		echo "GH_CALL_COUNTER outcome=active dir=${_gci_dir}" >&2
+		return 0
+	fi
+	if ! _gci_dir="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/gh_call_counter.XXXXXX" 2>/dev/null)" || [ -z "${_gci_dir}" ]; then
+		echo "::warning::GH_CALL_COUNTER outcome=inactive reason=mktemp_failed" >&2
+		return 0
+	fi
+	if ! _gh_call_counter_write_shim "${_gci_dir}/gh" \
+		|| ! _gh_call_counter_write_summary "${_gci_dir}/gh-call-counter-summary" \
+		|| ! chmod 0755 "${_gci_dir}/gh" "${_gci_dir}/gh-call-counter-summary" 2>/dev/null; then
+		echo "::warning::GH_CALL_COUNTER outcome=inactive reason=write_failed" >&2
+		rm -rf "${_gci_dir}" 2>/dev/null || true
+		return 0
+	fi
+	_gci_log="${GH_CALL_COUNTER_LOG:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/gh_call_counter.log}"
+	{ : > "${_gci_log}"; } 2>/dev/null || true
+	export PATH="${_gci_dir}:${PATH}"
+	hash -r 2>/dev/null || true
+	# Only the dir is persisted (no variables, no credentials).
+	if [ -n "${GITHUB_PATH:-}" ] && [ -w "${GITHUB_PATH}" ]; then
+		printf '%s\n' "${_gci_dir}" >> "${GITHUB_PATH}" || true
+	fi
+	echo "GH_CALL_COUNTER outcome=active dir=${_gci_dir}" >&2
+	return 0
+}
+# Print the counter keys for a GH_PAT_BUDGET end line (always one line).
+gh_call_counter_summary()
+{
+	local _gcs_out=""
+	if command -v gh-call-counter-summary >/dev/null 2>&1; then
+		_gcs_out="$(gh-call-counter-summary 2>/dev/null)" || _gcs_out=""
+	fi
+	if [[ "${_gcs_out}" =~ ^calls_in_job=[0-9a-z]+\ paginated_in_job=[0-9a-z]+\ calls_by_token=[a-z_:0-9,]+$ ]]; then
+		printf '%s\n' "${_gcs_out}"
+	else
+		printf '%s\n' 'calls_in_job=unknown paginated_in_job=unknown calls_by_token=unknown'
+	fi
+	return 0
+}
+_ai_comment_sig_activate
+# Activate-only mode: a script that posts comments but does not otherwise use
+# these helpers runs `AI_COMMENT_SIG_ACTIVATE_ONLY=1 source .../gh_helpers.sh`
+# to put the shim on PATH without defining the rest of the library (so none of
+# its own functions are overridden). A later full source still loads it.
+if [ "${AI_COMMENT_SIG_ACTIVATE_ONLY:-}" = "1" ]; then
+	unset _GH_HELPERS_LOADED AI_COMMENT_SIG_ACTIVATE_ONLY
+	return 0 2>/dev/null || true
+fi
+
 # Shared PAT counters are only an estimate of job usage: other jobs may run
 # concurrently. /rate_limit does not debit the primary REST allowance.
 gh_pat_budget()
 {
-	local phase="$1" workflow="$2" job="$3" snapshot_file="$4" response payload header_resource header_remaining header_reset remaining reset used="unknown" previous_remaining previous_reset
+	local phase="$1" workflow="$2" job="$3" snapshot_file="$4" response payload header_resource header_remaining header_reset remaining reset used="unknown" previous_remaining previous_reset counter_keys=""
 	case "${phase}" in start|end) ;; *) return 1 ;; esac
+	# Issue #9887: read the job's own gh call count before the rate_limit
+	# read below, so the budget read itself is not counted.
+	if [ "${phase}" = "end" ]; then
+		counter_keys="$(gh_call_counter_summary)"
+	fi
 	remaining="unknown"
 	reset="unknown"
 	if response="$(gh api -i rate_limit 2>/dev/null)"; then
@@ -71,6 +1241,11 @@ gh_pat_budget()
 			used=$((previous_remaining - remaining))
 		fi
 	fi
+	if [ "${phase}" = "end" ]; then
+		printf 'GH_PAT_BUDGET phase=%s workflow=%s job=%s remaining=%s reset=%s used_in_job=%s %s\n' \
+			"${phase}" "${workflow}" "${job}" "${remaining}" "${reset}" "${used}" "${counter_keys}"
+		return 0
+	fi
 	printf 'GH_PAT_BUDGET phase=%s workflow=%s job=%s remaining=%s reset=%s used_in_job=%s\n' \
 		"${phase}" "${workflow}" "${job}" "${remaining}" "${reset}" "${used}"
 	return 0
@@ -88,7 +1263,9 @@ gh_review_pr_state()
 		return 0
 	fi
 	if [ -z "${root}" ] || ! command -v flock >/dev/null 2>&1; then
-		gh_retry gh api "repos/${repo}/pulls/${number}" --jq .state 2>/dev/null | grep -xE 'open|closed|merged' || echo open
+		# Only the contractual GH_READ_FALLBACK line (issue #9888) survives
+		# the stderr filter; other gh/gh_retry noise stays dropped.
+		gh_retry gh_read --same-repo-only api "repos/${repo}/pulls/${number}" --jq .state 2> >(grep -a '^GH_READ_FALLBACK ' >&2 || true) | grep -xE 'open|closed|merged' || echo open
 		return 0
 	fi
 	cache_file="${root}/review_pr_state_${GITHUB_RUN_ID:-local}_${GITHUB_RUN_ATTEMPT:-1}_${repo//\//_}_${number}"
@@ -104,7 +1281,7 @@ gh_review_pr_state()
 				exit 0
 			fi
 		fi
-		state="$(gh_retry gh api "repos/${repo}/pulls/${number}" --jq .state 2>/dev/null)" || state=""
+		state="$(gh_retry gh_read --same-repo-only api "repos/${repo}/pulls/${number}" --jq .state 2> >(grep -a '^GH_READ_FALLBACK ' >&2 || true))" || state=""
 		if [[ "${state}" =~ ^(open|closed|merged)$ ]]; then
 			if [ "${state}" = "open" ]; then
 				printf '%s %s %s %s\n' "${repo}" "${number}" "${state}" "$((now + 120))" > "${cache_file}.tmp" &&
@@ -115,6 +1292,728 @@ gh_review_pr_state()
 			printf 'open\n'
 		fi
 	) 9>"${cache_file}.lock"
+}
+
+# ---------------------------------------------------------------
+# gh_read [--same-repo-only] <gh args…> (issue #9888)
+#
+# Runs a read-only gh command with the job's GITHUB_TOKEN
+# (GH_READ_TOKEN) instead of the GH_PAT in GH_TOKEN, so polling loops
+# spend the job token's separate per-repository budget. Writes stay on
+# the PAT: a write made with GITHUB_TOKEN does not start other
+# workflows, so any command that is not a read is refused (rc 2, no gh
+# call), even when the feature is off.
+#
+# - Plain `gh "$@"` (today's behaviour) when GH_READ_TOKEN is unset or
+#   empty, GH_READ_TOKEN_ENABLED (default true) is false/0/no/off, or
+#   this job already latched the job token off.
+# - --same-repo-only: a target repo other than GITHUB_REPOSITORY (or
+#   none found) goes straight to the PAT, with no extra call and no log
+#   line; GITHUB_TOKEN cannot read the private consumer repos.
+# - On HTTP 401/403/404 or a rate limit from the job token, the output
+#   is dropped, `GH_READ_FALLBACK reason=<401|403|404|rate_limit>
+#   caller=<script>` is logged to stderr, and gh runs once with the PAT.
+#   A 401 or a non-rate-limit 403 (missing scope) writes a per-job
+#   latch file so later calls go straight to the PAT.
+# - Any other job-token failure (a 5xx, a network or other non-HTTP
+#   error) also drops the output, logs `GH_READ_FALLBACK reason=error
+#   caller=<script>` and runs gh once with the PAT, without latching, so
+#   a failing job token can never stop a polling read that the PAT would
+#   have answered (follow-up to #9888). When the PAT fails too, the
+#   job token's stderr and rc are returned instead of the PAT's, so the
+#   caller's own retry wrapper (gh_retry) treats the attempt as
+#   transient rather than as a PAT rate limit; a permanent PAT failure
+#   (not a rate limit) returns the PAT's stderr and rc so gh_retry fails
+#   fast. `pr checks`, which exits
+#   non-zero with a valid answer, returns the job-token result unchanged.
+# The token value is never printed: xtrace is off while it is in use.
+# ---------------------------------------------------------------
+_gh_read_args_are_read()
+{
+	local sub="${1:-}" sub2="${2:-}"
+	case "${sub}" in
+		api)
+			;;
+		run|pr|issue|workflow)
+			case "${sub} ${sub2}" in
+				"run view"|"run list"|"pr view"|"pr list"|"pr checks"|"issue view"|"issue list"|"workflow view"|"workflow list")
+					return 0
+					;;
+			esac
+			return 1
+			;;
+		*)
+			return 1
+			;;
+	esac
+	shift
+	local arg="" method="" endpoint="" expect_method=0 skip_value=0 has_fields=0
+	for arg in "$@"; do
+		if [ "${skip_value}" = "1" ]; then
+			skip_value=0
+			continue
+		fi
+		if [ "${expect_method}" = "1" ]; then
+			expect_method=0
+			method="${arg^^}"
+			continue
+		fi
+		case "${arg}" in
+			-X|--method)
+				expect_method=1
+				;;
+			--method=*)
+				method="${arg#--method=}"
+				method="${method^^}"
+				;;
+			-X?*)
+				method="${arg#-X}"
+				method="${method^^}"
+				;;
+			--input|--input=*)
+				return 1
+				;;
+			-f|-F|--field|--raw-field)
+				has_fields=1
+				skip_value=1
+				;;
+			-f?*|-F?*|--field=*|--raw-field=*)
+				has_fields=1
+				;;
+			-q|--jq|-t|--template|-H|--header|-p|--preview|--hostname|--cache)
+				skip_value=1
+				;;
+			-*)
+				;;
+			*)
+				[ -n "${endpoint}" ] || endpoint="${arg}"
+				;;
+		esac
+	done
+	# A trailing -X/--method with no value is treated as a write.
+	[ "${expect_method}" = "0" ] || return 1
+	case "${method}" in
+		""|GET|HEAD) ;;
+		*) return 1 ;;
+	esac
+	# Without an explicit method, gh sends field flags as a POST.
+	if [ "${has_fields}" = "1" ] && [ -z "${method}" ]; then
+		return 1
+	fi
+	endpoint="${endpoint#/}"
+	case "${endpoint}" in
+		graphql|graphql\?*) return 1 ;;
+	esac
+	return 0
+}
+
+# Prints the owner/repo a gh command targets, or nothing.
+_gh_read_target_repo()
+{
+	local sub="${1:-}" arg="" next_is_repo=0 skip_value=0
+	shift || true
+	for arg in "$@"; do
+		if [ "${next_is_repo}" = "1" ]; then
+			printf '%s' "${arg}"
+			return 0
+		fi
+		if [ "${skip_value}" = "1" ]; then
+			skip_value=0
+			continue
+		fi
+		if [ "${sub}" = "api" ]; then
+			case "${arg}" in
+				-X|--method|-f|-F|--field|--raw-field|-q|--jq|-t|--template|-H|--header|-p|--preview|--hostname|--cache)
+					skip_value=1
+					;;
+				-*)
+					;;
+				*)
+					if [[ "${arg}" =~ ^/?repos/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)([/?#]|$) ]]; then
+						printf '%s/%s' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
+					fi
+					return 0
+					;;
+			esac
+		else
+			case "${arg}" in
+				-R|--repo)
+					next_is_repo=1
+					;;
+				--repo=*)
+					printf '%s' "${arg#--repo=}"
+					return 0
+					;;
+			esac
+		fi
+	done
+	return 0
+}
+
+# Per-job latch: the job token was refused (401 / permission 403).
+_gh_read_latch_file()
+{
+	local run_key="${GITHUB_RUN_ID:-local}_${GITHUB_RUN_ATTEMPT:-1}_${GITHUB_JOB:-job}"
+	run_key="${run_key//[^A-Za-z0-9_.-]/_}"
+	printf '%s/gh_read_refused_%s' "${RUNNER_TEMP:-${TMPDIR:-/tmp}}" "${run_key}"
+}
+
+# The first script on the call stack that is not this helper file.
+_gh_read_caller()
+{
+	local idx=1 name=""
+	while [ "${idx}" -lt "${#BASH_SOURCE[@]}" ]; do
+		name="$(basename -- "${BASH_SOURCE[${idx}]:-}" 2>/dev/null || true)"
+		if [ -n "${name}" ] && [ "${name}" != "gh_helpers.sh" ]; then
+			break
+		fi
+		name=""
+		idx=$(( idx + 1 ))
+	done
+	name="${name//[^A-Za-z0-9_.-]/}"
+	printf '%s' "${name:-unknown}"
+}
+
+# xtrace is switched off before anything reads GH_READ_TOKEN, so `set -x`
+# in a caller never prints the token; it is restored on return.
+gh_read()
+{
+	local gh_read_xtrace=0 gh_read_rc=0
+	case "$-" in
+		*x*) gh_read_xtrace=1 ;;
+	esac
+	{ set +x; } 2>/dev/null
+	_gh_read_run "$@" || gh_read_rc=$?
+	if [ "${gh_read_xtrace}" = "1" ]; then
+		set -x
+	fi
+	return "${gh_read_rc}"
+}
+
+_gh_read_run()
+{
+	local same_repo_only=0
+	if [ "${1:-}" = "--same-repo-only" ]; then
+		same_repo_only=1
+		shift
+	fi
+	if ! _gh_read_args_are_read "$@"; then
+		echo "gh_read: refused non-read command $(_gh_cmd_log_summary gh "$@")" >&2
+		return 2
+	fi
+	local enabled="${GH_READ_TOKEN_ENABLED:-true}"
+	case "${enabled,,}" in
+		false|0|no|off)
+			gh "$@"
+			return $?
+			;;
+	esac
+	if [ -z "${GH_READ_TOKEN:-}" ] || [ -e "$(_gh_read_latch_file)" ]; then
+		gh "$@"
+		return $?
+	fi
+	if [ "${same_repo_only}" = "1" ]; then
+		local target_repo
+		target_repo="$(_gh_read_target_repo "$@")"
+		if [ -z "${target_repo}" ] || [ -z "${GITHUB_REPOSITORY:-}" ] || [ "${target_repo,,}" != "${GITHUB_REPOSITORY,,}" ]; then
+			gh "$@"
+			return $?
+		fi
+	fi
+	local out_file err_file rc=0 xtrace_was_on=0 reason="" err_text=""
+	if ! out_file="$(mktemp "${TMPDIR:-/tmp}/gh_read_out.XXXXXX" 2>/dev/null)"; then
+		gh "$@"
+		return $?
+	fi
+	if ! err_file="$(mktemp "${TMPDIR:-/tmp}/gh_read_err.XXXXXX" 2>/dev/null)"; then
+		rm -f "${out_file}"
+		gh "$@"
+		return $?
+	fi
+	case "$-" in
+		*x*) xtrace_was_on=1 ;;
+	esac
+	{ set +x; } 2>/dev/null
+	GH_TOKEN="${GH_READ_TOKEN}" GITHUB_TOKEN="${GH_READ_TOKEN}" gh "$@" >"${out_file}" 2>"${err_file}" || rc=$?
+	if [ "${xtrace_was_on}" = "1" ]; then
+		set -x
+	fi
+	if [ "${rc}" -eq 0 ]; then
+		local replay_rc=0
+		( cat "${out_file}" ) || replay_rc=$?
+		cat "${err_file}" >&2 2>/dev/null || true
+		rm -f "${out_file}" "${err_file}"
+		return "${replay_rc}"
+	fi
+	err_text="$(cat "${err_file}" 2>/dev/null || true)"
+	if _is_gh_rate_limit "${err_text}"; then
+		reason="rate_limit"
+	elif printf '%s' "${err_text}" | grep -q 'HTTP 401'; then
+		reason="401"
+	elif printf '%s' "${err_text}" | grep -q 'HTTP 403'; then
+		reason="403"
+	elif printf '%s' "${err_text}" | grep -q 'HTTP 404'; then
+		reason="404"
+	fi
+	# Any other failure (5xx, network, non-HTTP error) also falls back once
+	# to the PAT: before #9888 these reads used the PAT alone, so a job-token
+	# problem must never fail a read the PAT can answer. The job-token output
+	# is dropped; when the PAT succeeds its result is returned, and when it
+	# fails too the job token's transient error is returned unless the PAT's
+	# error is permanent (see below). No latch: the next call tries the job
+	# token again.
+	if [ -z "${reason}" ]; then
+		# `gh pr checks` exits non-zero with a valid answer for pending (8) or
+		# failed (1, with the check table on stdout) checks, so that result is
+		# returned unchanged. A `pr checks` failure with rc 1 and no output
+		# (5xx, network) takes the reason=error PAT fallback below.
+		if [ "${1:-} ${2:-}" = "pr checks" ] && { [ "${rc}" -eq 8 ] || { [ "${rc}" -eq 1 ] && [ -s "${out_file}" ]; }; }; then
+			cat "${out_file}" 2>/dev/null || true
+			cat "${err_file}" >&2 2>/dev/null || true
+			rm -f "${out_file}" "${err_file}"
+			return "${rc}"
+		fi
+		reason="error"
+	fi
+	if [ "${reason}" = "401" ] || [ "${reason}" = "403" ]; then
+		: > "$(_gh_read_latch_file)" 2>/dev/null || true
+	fi
+	echo "GH_READ_FALLBACK reason=${reason} caller=$(_gh_read_caller)" >&2
+	if [ "${reason}" != "error" ]; then
+		rm -f "${out_file}" "${err_file}"
+		gh "$@"
+		return $?
+	fi
+	# reason=error: when the PAT fails too, return the job token's transient
+	# error, not the PAT's, so a wrapping gh_retry backs off and retries the
+	# job token instead of treating an exhausted PAT as a rate limit (alert,
+	# breaker trip, wait for the PAT reset). Each attempt then costs one
+	# job-token call plus one PAT call. A permanent PAT failure (revoked PAT,
+	# 404, 422; never a rate limit) returns the PAT's stderr and rc instead,
+	# so gh_retry fails fast and reports the real cause.
+	local pat_rc=0
+	gh "$@" >"${out_file}" 2>"${err_file}" || pat_rc=$?
+	# A PAT `pr checks` answer (rc 8 pending, or rc 1 with the check table)
+	# is valid too, so it is returned with its own rc like a success.
+	if [ "${pat_rc}" -eq 0 ] || { [ "${1:-} ${2:-}" = "pr checks" ] && { [ "${pat_rc}" -eq 8 ] || { [ "${pat_rc}" -eq 1 ] && [ -s "${out_file}" ]; }; }; }; then
+		local pat_replay_rc="${pat_rc}"
+		( cat "${out_file}" ) || pat_replay_rc=$?
+		cat "${err_file}" >&2 2>/dev/null || true
+		rm -f "${out_file}" "${err_file}"
+		return "${pat_replay_rc}"
+	fi
+	local pat_err_text=""
+	pat_err_text="$(cat "${err_file}" 2>/dev/null || true)"
+	rm -f "${out_file}" "${err_file}"
+	if ! _is_gh_rate_limit "${pat_err_text}" && _is_gh_permanent_failure "${pat_err_text}"; then
+		printf '%s\n' "${pat_err_text}" >&2
+		return "${pat_rc}"
+	fi
+	[ -z "${err_text}" ] || printf '%s\n' "${err_text}" >&2
+	return "${rc}"
+}
+
+# ---------------------------------------------------------------
+# Run-local PR read cache (issue #9928, GH_PAT budget part E).
+#
+# gh_pr_cached_read <kind> <repo> <number> [<head_sha>]
+#   kind: pull | issue_comments | reviews | review_comments | files | check_runs
+#   Prints the JSON for the PR resource (an object for pull and check_runs,
+#   one flat array for the paginated list kinds) and returns 0; returns 1 with
+#   no stdout on invalid input or when the live read fails.
+#   One fetch per kind, PR, head SHA and job: entries live under
+#   ${RUNNER_TEMP}/gh_pr_read_cache (mode 700) and are keyed
+#   <run_id>_<attempt>_<job>_<repo>_<number>_<kind>_<sha|na>. Each entry has a
+#   sidecar .meta line "<repo> <number> <kind> <sha|na> <fetched_epoch>" and a
+#   .lock file (holding the same identity) that one flock covers check, fetch
+#   and write with, so concurrent reviewer subshells make a single call.
+#   Freshness: pull, check_runs and every entry with no head SHA (na) expire
+#   after 120 s; SHA-keyed list kinds stay valid until evicted. A pull payload
+#   whose state is not "open" is never stored (as in gh_review_pr_state), and a
+#   pull entry whose head differs from the requested SHA is a miss.
+#   Fail-open: with REVIEW_RUN_READ_CACHE_ENABLED=false|0|no|off (any case),
+#   no RUNNER_TEMP, no flock, or an unusable cache directory or lock, the read
+#   is a plain live call; a cache write failure still prints the live result.
+#   Each cached read appends "hit <kind>" or "miss <kind>" to
+#   ${RUNNER_TEMP}/gh_pr_read_cache/<run_id>_<attempt>.stats, which the
+#   codex-agent end step summarises as GH_PR_READ_CACHE hits=<n> misses=<n>.
+#   Never a merge authorisation: merge paths keep their live head read.
+#
+# gh_pr_cache_evict <repo> <number> [kind…]
+#   Removes this run's entries for the PR (all kinds when none are given),
+#   under each entry's lock so an in-flight fetch cannot store stale data
+#   after the eviction. Always returns 0.
+#
+# _gh_pr_cache_evict_for_cmd <command…>
+#   Called by gh_retry, gh_retry_to_file and gh_api_retry after every attempt
+#   of their command, so a PR write made through them (label add/remove,
+#   comment post, update-branch, edit, merge) evicts that PR's entries. Returns
+#   at once when the cache directory does not exist (every job that never
+#   called gh_pr_cached_read). Never writes to stdout.
+# ---------------------------------------------------------------
+_gh_pr_cache_enabled()
+{
+	case "$(printf '%s' "${REVIEW_RUN_READ_CACHE_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" in
+		false|0|no|off) return 1 ;;
+	esac
+	return 0
+}
+
+_gh_pr_cache_dir()
+{
+	[ -n "${RUNNER_TEMP:-}" ] || return 1
+	printf '%s/gh_pr_read_cache\n' "${RUNNER_TEMP}"
+}
+
+_gh_pr_cache_run_prefix()
+{
+	local run_id="${GITHUB_RUN_ID:-local}" attempt="${GITHUB_RUN_ATTEMPT:-1}"
+	[[ "${run_id}" =~ ^[A-Za-z0-9_-]+$ ]] || run_id="local"
+	[[ "${attempt}" =~ ^[0-9]+$ ]] || attempt="1"
+	printf '%s_%s\n' "${run_id}" "${attempt}"
+}
+
+# _gh_pr_cache_fetch <kind> <repo> <number> <sha> <outfile> — live read,
+# normalised to compact JSON of the expected type in <outfile>.
+_gh_pr_cache_fetch()
+{
+	local kind="$1" repo="$2" number="$3" sha="$4" outfile="$5" raw rc=0 filter
+	raw="$(mktemp "${TMPDIR:-/tmp}/gh_pr_cache_fetch.XXXXXX" 2>/dev/null)" || return 1
+	case "${kind}" in
+		pull) gh_retry_to_file "${raw}" gh api "repos/${repo}/pulls/${number}" || rc=$? ;;
+		issue_comments) gh_retry_to_file "${raw}" gh api --paginate "repos/${repo}/issues/${number}/comments?per_page=100" || rc=$? ;;
+		reviews) gh_retry_to_file "${raw}" gh api --paginate "repos/${repo}/pulls/${number}/reviews?per_page=100" || rc=$? ;;
+		review_comments) gh_retry_to_file "${raw}" gh api --paginate "repos/${repo}/pulls/${number}/comments?per_page=100" || rc=$? ;;
+		files) gh_retry_to_file "${raw}" gh api --paginate "repos/${repo}/pulls/${number}/files?per_page=100" || rc=$? ;;
+		check_runs) gh_retry_to_file "${raw}" gh api --paginate "repos/${repo}/commits/${sha}/check-runs?per_page=100" || rc=$? ;;
+		*) rc=1 ;;
+	esac
+	if [ "${rc}" -ne 0 ]; then
+		rm -f "${raw}"
+		return 1
+	fi
+	case "${kind}" in
+		pull) filter='if length == 1 and (.[0] | type) == "object" then .[0] else error("not one object") end' ;;
+		check_runs) filter='if length > 0 and all(.[]; type == "object") then {total_count: (.[0].total_count // 0), check_runs: (map(.check_runs // []) | add // [])} else error("not check-run pages") end' ;;
+		*) filter='if all(.[]; type == "array") then (add // []) else error("not array pages") end' ;;
+	esac
+	jq -c -s "${filter}" "${raw}" > "${outfile}" 2>/dev/null || rc=1
+	rm -f "${raw}"
+	return "${rc}"
+}
+
+# _gh_pr_cache_live <kind> <repo> <number> <sha> — uncached read to stdout.
+_gh_pr_cache_live()
+{
+	local out rc=0
+	out="$(mktemp "${TMPDIR:-/tmp}/gh_pr_cache_live.XXXXXX" 2>/dev/null)" || return 1
+	if _gh_pr_cache_fetch "$1" "$2" "$3" "$4" "${out}"; then
+		cat "${out}" || rc=$?
+	else
+		rc=1
+	fi
+	rm -f "${out}"
+	return "${rc}"
+}
+
+# _gh_pr_cache_entry_fresh <entry> <repo> <number> <kind> <sha|na> <now>
+_gh_pr_cache_entry_fresh()
+{
+	local entry="$1" repo="$2" number="$3" kind="$4" sha_key="$5" now="$6"
+	local m_repo="" m_number="" m_kind="" m_sha="" m_epoch="" age type_filter
+	[ -r "${entry}" ] && [ -r "${entry}.meta" ] || return 1
+	read -r m_repo m_number m_kind m_sha m_epoch < "${entry}.meta" 2>/dev/null || return 1
+	[ "${m_repo}" = "${repo}" ] && [ "${m_number}" = "${number}" ] && [ "${m_kind}" = "${kind}" ] && [ "${m_sha}" = "${sha_key}" ] || return 1
+	[[ "${m_epoch}" =~ ^[0-9]+$ ]] || return 1
+	if [ "${kind}" = "pull" ] || [ "${kind}" = "check_runs" ] || [ "${sha_key}" = "na" ]; then
+		age=$(( now - m_epoch ))
+		[ "${age}" -ge 0 ] && [ "${age}" -lt 120 ] || return 1
+	fi
+	case "${kind}" in
+		pull) type_filter='type == "object" and .state == "open" and ($sha == "na" or .head.sha == $sha)' ;;
+		check_runs) type_filter='type == "object" and (.check_runs | type) == "array"' ;;
+		*) type_filter='type == "array"' ;;
+	esac
+	jq -e --arg sha "${sha_key}" "${type_filter}" "${entry}" >/dev/null 2>&1
+}
+
+# Issue #10176: when GH_PR_CACHED_READ_SOURCE_FILE names a file (default
+# unset: nothing is written), gh_pr_cached_read records there which path served
+# the read: `<cache_hit|cache_miss|fallback> <epoch the data was fetched>`.
+# fallback = a live read because the cache was unavailable. Fail-open.
+_gh_pr_cache_note_source()
+{
+	[ -n "${GH_PR_CACHED_READ_SOURCE_FILE:-}" ] || return 0
+	{ printf '%s %s\n' "$1" "${2:-$(date +%s)}" > "${GH_PR_CACHED_READ_SOURCE_FILE}"; } 2>/dev/null || true
+}
+
+gh_pr_cached_read()
+{
+	local kind="${1:-}" repo="${2:-}" number="${3:-}" sha="${4:-}"
+	local dir="" job sha_key entry stats
+	case "${kind}" in
+		pull|issue_comments|reviews|review_comments|files|check_runs) ;;
+		*) return 1 ;;
+	esac
+	if [[ ! "${repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || [[ ! "${number}" =~ ^[1-9][0-9]*$ ]] \
+		|| [[ "${repo}" =~ (^|/)\.\.?(/|$) ]]; then
+		return 1
+	fi
+	[[ "${sha}" =~ ^[0-9a-f]{40}$ ]] || sha=""
+	if [ "${kind}" = "check_runs" ] && [ -z "${sha}" ]; then
+		return 1
+	fi
+	sha_key="${sha:-na}"
+	if ! _gh_pr_cache_enabled || ! command -v flock >/dev/null 2>&1 \
+		|| ! dir="$(_gh_pr_cache_dir)" || ! { [ -d "${dir}" ] || mkdir -m 700 "${dir}" 2>/dev/null || [ -d "${dir}" ]; } \
+		|| [ ! -d "${dir}" ] || [ ! -w "${dir}" ]; then
+		_gh_pr_cache_note_source fallback
+		_gh_pr_cache_live "${kind}" "${repo}" "${number}" "${sha}"
+		return $?
+	fi
+	job="$(printf '%s' "${GH_PR_READ_CACHE_JOB:-${GITHUB_JOB:-job}}" | tr -cd 'A-Za-z0-9_-')"
+	[ -n "${job}" ] || job="job"
+	entry="${dir}/$(_gh_pr_cache_run_prefix)_${job}_${repo//\//_}_${number}_${kind}_${sha_key}.json"
+	stats="${dir}/$(_gh_pr_cache_run_prefix).stats"
+	# The lock file carries the entry identity so eviction can find entries
+	# whose first fetch is still in flight.
+	if ! { [ -s "${entry}.lock" ] || printf '%s %s %s %s\n' "${repo}" "${number}" "${kind}" "${sha_key}" >> "${entry}.lock"; } 2>/dev/null; then
+		_gh_pr_cache_note_source fallback
+		_gh_pr_cache_live "${kind}" "${repo}" "${number}" "${sha}"
+		return $?
+	fi
+	(
+		if ! flock -x -w 300 9; then
+			_gh_pr_cache_note_source fallback
+			_gh_pr_cache_live "${kind}" "${repo}" "${number}" "${sha}"
+			exit $?
+		fi
+		now="$(date +%s)"
+		if _gh_pr_cache_entry_fresh "${entry}" "${repo}" "${number}" "${kind}" "${sha_key}" "${now}"; then
+			printf 'hit %s\n' "${kind}" >> "${stats}" 2>/dev/null || true
+			hit_epoch=""
+			{ read -r _ _ _ _ hit_epoch < "${entry}.meta"; } 2>/dev/null || true
+			[[ "${hit_epoch}" =~ ^[0-9]{1,12}$ ]] || hit_epoch=""
+			_gh_pr_cache_note_source cache_hit "${hit_epoch}"
+			cat "${entry}"
+			exit $?
+		fi
+		printf 'miss %s\n' "${kind}" >> "${stats}" 2>/dev/null || true
+		_gh_pr_cache_note_source cache_miss "${now}"
+		fetched="$(mktemp "${entry}.tmp.XXXXXX" 2>/dev/null)" || fetched=""
+		if [ -z "${fetched}" ]; then
+			_gh_pr_cache_note_source fallback
+			_gh_pr_cache_live "${kind}" "${repo}" "${number}" "${sha}"
+			exit $?
+		fi
+		if ! _gh_pr_cache_fetch "${kind}" "${repo}" "${number}" "${sha}" "${fetched}"; then
+			rm -f "${fetched}"
+			exit 1
+		fi
+		store=1
+		if [ "${kind}" = "pull" ] && ! jq -e --arg sha "${sha_key}" '.state == "open" and ($sha == "na" or .head.sha == $sha)' "${fetched}" >/dev/null 2>&1; then
+			store=0
+		fi
+		out="${fetched}"
+		if [ "${store}" = "1" ] && mv -f "${fetched}" "${entry}" 2>/dev/null; then
+			out="${entry}"
+			meta_tmp="$(mktemp "${entry}.meta.tmp.XXXXXX" 2>/dev/null)" || meta_tmp=""
+			if [ -z "${meta_tmp}" ] \
+				|| ! printf '%s %s %s %s %s\n' "${repo}" "${number}" "${kind}" "${sha_key}" "${now}" > "${meta_tmp}" 2>/dev/null \
+				|| ! mv -f "${meta_tmp}" "${entry}.meta" 2>/dev/null; then
+				rm -f "${entry}.meta" ${meta_tmp:+"${meta_tmp}"} 2>/dev/null || true
+			fi
+		fi
+		rc=0
+		cat "${out}" || rc=$?
+		[ "${out}" = "${entry}" ] || rm -f "${out}"
+		exit "${rc}"
+	) 9>>"${entry}.lock"
+}
+
+# _gh_pr_cache_evict_match <repo|""> <number|""> [kind…] — evict this run's
+# entries matching the repo and number (empty = any).
+_gh_pr_cache_evict_match()
+{
+	local want_repo="${1:-}" want_number="${2:-}" dir prefix lock entry l_repo l_number l_kind k matched
+	shift 2 2>/dev/null || set --
+	dir="$(_gh_pr_cache_dir)" || return 0
+	[ -d "${dir}" ] || return 0
+	prefix="$(_gh_pr_cache_run_prefix)_"
+	for lock in "${dir}/${prefix}"*.json.lock; do
+		[ -f "${lock}" ] || continue
+		l_repo=""; l_number=""; l_kind=""
+		read -r l_repo l_number l_kind _ < "${lock}" 2>/dev/null || true
+		[ -n "${l_repo}" ] || continue
+		[ -z "${want_repo}" ] || [ "${l_repo}" = "${want_repo}" ] || continue
+		[ -z "${want_number}" ] || [ "${l_number}" = "${want_number}" ] || continue
+		if [ "$#" -gt 0 ]; then
+			matched=0
+			for k in "$@"; do
+				[ "${k}" = "${l_kind}" ] && matched=1
+			done
+			[ "${matched}" = "1" ] || continue
+		fi
+		entry="${lock%.lock}"
+		if command -v flock >/dev/null 2>&1; then
+			# Wait for an in-flight fetch of this entry; remove it regardless
+			# after 60 s so a hung read cannot keep a stale entry alive.
+			( flock -x -w 60 9 || true; rm -f "${entry}" "${entry}.meta" ) 9>>"${lock}" 2>/dev/null \
+				|| rm -f "${entry}" "${entry}.meta" 2>/dev/null || true
+		else
+			rm -f "${entry}" "${entry}.meta" 2>/dev/null || true
+		fi
+	done
+	return 0
+}
+
+gh_pr_cache_evict()
+{
+	local repo="${1:-}" number="${2:-}"
+	if [[ ! "${repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || [[ ! "${number}" =~ ^[1-9][0-9]*$ ]]; then
+		return 0
+	fi
+	shift 2
+	_gh_pr_cache_evict_match "${repo}" "${number}" "$@" || true
+	return 0
+}
+
+# ---------------------------------------------------------------
+# gh_pr_head_wait <repo> <pr> <mode> <sha> [<reads>] [<interval>] (issue #10385)
+#   Waits a bounded time for a pull request's recorded head
+#   (`pulls/<pr>` `.head.sha`) to reach a state:
+#     equals      — `.head.sha` equals <sha> (the commit just pushed);
+#     moved_from  — `.head.sha` is a 40-hex SHA that differs from <sha>.
+#   Reads: a live `gh api repos/<repo>/pulls/<pr> --jq .head.sha`, never
+#   gh_pr_cached_read (its 120 s entries would serve the old head). The first
+#   read is immediate; it stops at the first match; at most <reads> reads
+#   (default 3, capped at 10), <interval> seconds apart (default
+#   PR_HEAD_DESYNC_READ_INTERVAL_SECONDS, itself default 10; clamped to 0-30).
+#   So at most <reads> REST calls and (<reads> - 1) * <interval> seconds.
+#   stdout: the last valid head it saw, or nothing.
+#   Returns 0 on a match, 1 when every read answered and none matched, 2 when
+#   every read failed or the input was invalid (fail open: callers treat 2 as
+#   "unknown"). Never exits the caller.
+# ---------------------------------------------------------------
+gh_pr_head_wait()
+{
+	local phw_repo="${1:-}" phw_pr="${2:-}" phw_mode="${3:-}" phw_sha="${4:-}" phw_reads="${5:-3}"
+	local phw_interval="${6:-${PR_HEAD_DESYNC_READ_INTERVAL_SECONDS:-10}}"
+	local phw_i=0 phw_head="" phw_last=""
+	if ! [[ "${phw_repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || [[ "${phw_repo}" == *..* ]] \
+		|| ! [[ "${phw_pr}" =~ ^[1-9][0-9]*$ ]] || ! [[ "${phw_sha}" =~ ^[0-9a-f]{40}$ ]]; then
+		return 2
+	fi
+	case "${phw_mode}" in
+		equals|moved_from) ;;
+		*) return 2 ;;
+	esac
+	[[ "${phw_reads}" =~ ^[1-9][0-9]{0,2}$ ]] || phw_reads=3
+	[ "${phw_reads}" -le 10 ] || phw_reads=10
+	[[ "${phw_interval}" =~ ^[0-9]{1,4}$ ]] || phw_interval=10
+	phw_interval=$((10#${phw_interval}))
+	[ "${phw_interval}" -le 30 ] || phw_interval=30
+	while [ "${phw_i}" -lt "${phw_reads}" ]; do
+		if [ "${phw_i}" -gt 0 ] && [ "${phw_interval}" -gt 0 ]; then
+			sleep "${phw_interval}"
+		fi
+		phw_i=$((phw_i + 1))
+		# gh-loop-ok: bounded head re-read, at most <reads> (max 10) calls
+		phw_head="$(gh api "repos/${phw_repo}/pulls/${phw_pr}" --jq '.head.sha // ""' 2>/dev/null || true)"
+		phw_head="$(printf '%s' "${phw_head}" | tr -d '[:space:]')"
+		[[ "${phw_head}" =~ ^[0-9a-f]{40}$ ]] || continue
+		phw_last="${phw_head}"
+		if { [ "${phw_mode}" = "equals" ] && [ "${phw_head}" = "${phw_sha}" ]; } \
+			|| { [ "${phw_mode}" = "moved_from" ] && [ "${phw_head}" != "${phw_sha}" ]; }; then
+			printf '%s\n' "${phw_head}"
+			return 0
+		fi
+	done
+	if [ -n "${phw_last}" ]; then
+		printf '%s\n' "${phw_last}"
+		return 1
+	fi
+	return 2
+}
+
+_gh_pr_cache_evict_for_cmd()
+{
+	[ -n "${RUNNER_TEMP:-}" ] && [ -d "${RUNNER_TEMP}/gh_pr_read_cache" ] || return 0
+	local -a gpce_args=()
+	local gpce_a gpce_next="" gpce_method="" gpce_fields=0 gpce_ep gpce_repo="" gpce_num
+	local -a gpce_nums=()
+	local gpce_repo_re='^repos/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/(issues|pulls)/([1-9][0-9]*)(/|$)'
+	local gpce_url_re='^https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/(pull|issues)/([1-9][0-9]*)'
+	case "${1:-} ${2:-}" in
+		"_safe_gh_jq "*) gpce_args=("${@:2}") ;;
+		"gh api") gpce_args=("${@:3}") ;;
+		"gh pr"|"gh issue")
+			case "${3:-}" in
+				edit|comment|close|reopen|merge|ready|review|lock|unlock) ;;
+				*) return 0 ;;
+			esac
+			# Over-eviction only costs a re-read, so every numeric or PR-URL
+			# positional counts.
+			for gpce_a in "${@:4}"; do
+				if [ "${gpce_next}" = "repo" ]; then
+					gpce_repo="${gpce_a}"
+					gpce_next=""
+					continue
+				fi
+				case "${gpce_a}" in
+					-R|--repo) gpce_next="repo" ;;
+					--repo=*) gpce_repo="${gpce_a#--repo=}" ;;
+					-*) ;;
+					*)
+						if [[ "${gpce_a}" =~ ^#?([1-9][0-9]*)$ ]]; then
+							gpce_nums+=("${BASH_REMATCH[1]}")
+						elif [[ "${gpce_a}" =~ ${gpce_url_re} ]]; then
+							_gh_pr_cache_evict_match "${BASH_REMATCH[1]}" "${BASH_REMATCH[3]}" || true
+						fi
+						;;
+				esac
+			done
+			[[ "${gpce_repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || gpce_repo=""
+			for gpce_num in ${gpce_nums[@]+"${gpce_nums[@]}"}; do
+				_gh_pr_cache_evict_match "${gpce_repo}" "${gpce_num}" || true
+			done
+			return 0
+			;;
+		*) return 0 ;;
+	esac
+	for gpce_a in ${gpce_args[@]+"${gpce_args[@]}"}; do
+		case "${gpce_next}" in
+			method) gpce_method="${gpce_a}"; gpce_next=""; continue ;;
+			value) gpce_next=""; continue ;;
+		esac
+		case "${gpce_a}" in
+			-X|--method) gpce_next="method" ;;
+			--method=*) gpce_method="${gpce_a#--method=}" ;;
+			-X*) gpce_method="${gpce_a#-X}" ;;
+			-f|-F|--field|--raw-field|--input) gpce_fields=1; gpce_next="value" ;;
+			--field=*|--raw-field=*|--input=*|-f?*|-F?*) gpce_fields=1 ;;
+			*) if _gh_api_flag_takes_value "${gpce_a}"; then gpce_next="value"; fi ;;
+		esac
+	done
+	gpce_method="$(printf '%s' "${gpce_method}" | tr '[:lower:]' '[:upper:]')"
+	if [ "${gpce_method}" = "GET" ] || { [ -z "${gpce_method}" ] && [ "${gpce_fields}" != "1" ]; }; then
+		return 0
+	fi
+	gpce_ep="$(_gh_api_endpoint ${gpce_args[@]+"${gpce_args[@]}"})"
+	gpce_ep="${gpce_ep#/}"
+	gpce_ep="${gpce_ep%%\?*}"
+	if [ "${gpce_ep}" = "graphql" ]; then
+		if _gh_api_args_unsafe_post ${gpce_args[@]+"${gpce_args[@]}"}; then
+			_gh_pr_cache_evict_match "" "" || true
+		fi
+	elif [[ "${gpce_ep}" =~ ${gpce_repo_re} ]]; then
+		_gh_pr_cache_evict_match "${BASH_REMATCH[1]}" "${BASH_REMATCH[3]}" || true
+	elif [[ "${gpce_ep}" =~ ^repos/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/(issues|pulls)/comments/ ]]; then
+		_gh_pr_cache_evict_match "${BASH_REMATCH[1]}" "" issue_comments review_comments || true
+	elif [[ "${gpce_ep}" =~ ^repos/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/(check-runs|statuses/) ]]; then
+		_gh_pr_cache_evict_match "${BASH_REMATCH[1]}" "" check_runs || true
+	fi
+	return 0
 }
 
 _GH_HELPERS_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || echo "scripts")"
@@ -164,6 +2063,42 @@ _gh_actions_escape()
 }
 
 # ---------------------------------------------------------------
+# _gh_final_stderr_excerpt — print a bounded excerpt of a stderr
+# capture file for every `::warning::  stderr: ...` line of
+# gh_retry, gh_retry_to_file and gh_api_json_to_file (the
+# per-attempt warnings and the final-failure line) and for the
+# permanent and transient give-up paths of gh_api_retry (SEC-001,
+# follow-up to issue #8095).
+#
+# The final-failure paths used to `cat` the raw stderr after their
+# `failed after N attempts` annotation: unbounded, and a line
+# starting with `::` was read as a workflow command. Callers wrap
+# this helper's output in _gh_actions_escape and print it as a
+# single `::warning::  stderr: ...` line, so the cap below applies
+# to every caller, not only the final-failure lines.
+#
+#   * at most the first 2048 bytes are printed;
+#   * NUL bytes are stripped so the caller's $(...) does not make
+#     bash print an unescaped "ignored null byte" warning;
+#   * the fixed suffix " [truncated]" is appended when cut.
+#
+# Logging only: always returns 0 (fail-open). The cap is a local
+# literal on purpose, not an env var or global.
+# ---------------------------------------------------------------
+_gh_final_stderr_excerpt()
+{
+	local _gfse_file="$1"
+	local _gfse_cap=2048
+	local _gfse_bytes
+	_gfse_bytes="$({ wc -c < "${_gfse_file}"; } 2>/dev/null | tr -d '[:space:]' || true)"
+	head -c "${_gfse_cap}" "${_gfse_file}" 2>/dev/null | tr -d '\000' || true
+	if [[ "${_gfse_bytes}" =~ ^[0-9]+$ ]] && [ "${_gfse_bytes}" -gt "${_gfse_cap}" ]; then
+		printf '%s' ' [truncated]'
+	fi
+	return 0
+}
+
+# ---------------------------------------------------------------
 # _is_gh_permanent_failure — detect deterministic, non-retryable
 # failures that no amount of retrying will fix.
 #
@@ -180,6 +2115,12 @@ _gh_actions_escape()
 #   * "Resource not accessible by personal access token" (PAT scope)
 #   * "Commenting is disabled on issues with more than 2500 comments"
 #     (GitHub's per-issue comment cap; it stays until comments are deleted)
+#   * GraphQL schema/parse errors gh api graphql prints without an HTTP
+#     status ("Field must have selections", "Variable $x is declared by
+#     anonymous query but not used", "Parse error on \"}\" (RCURLY)",
+#     "Field 'x' doesn't exist on type 'Y'"), finding G1 of
+#     analysis/workflow-optimization-2026-11-28-2.md, Refs #10290.
+#     Transient "GraphQL: Something went wrong ..." errors still retry.
 #
 # Generic HTTP 403 is deliberately NOT matched: gh_retry and
 # gh_retry_to_file check permanent failures before rate limits, and
@@ -191,7 +2132,7 @@ _gh_actions_escape()
 # ---------------------------------------------------------------
 _is_gh_permanent_failure()
 {
-	printf '%s' "$1" | grep -qiE "['\"][^'\"]+['\"] not found|gh: Not Found|HTTP 404|404 Not Found|status code 404|HTTP 400|HTTP 401|HTTP 422|Bad credentials|Requires authentication|Resource not accessible by (integration|personal access token)|Commenting is disabled on issues with more than [0-9]+ comments"
+	printf '%s' "$1" | grep -qiE "['\"][^'\"]+['\"] not found|gh: Not Found|HTTP 404|404 Not Found|status code 404|HTTP 400|HTTP 401|HTTP 422|Bad credentials|Requires authentication|Resource not accessible by (integration|personal access token)|Commenting is disabled on issues with more than [0-9]+ comments|Field must have selections|is declared by anonymous query but not used|Parse error on \".*\" \(|Field '[A-Za-z_][A-Za-z0-9_]*' doesn't exist on type"
 }
 
 # ---------------------------------------------------------------
@@ -1064,6 +3005,8 @@ gh_api_retry()
 				cp "${_dir}/raw" "${_dir}/body"
 			fi
 		fi
+		# Issue #9928: a PR write evicts the run-local read cache.
+		_gh_pr_cache_evict_for_cmd gh api "$@" || true
 		_status="$(sed -n '1s/^HTTP\/[0-9.]* \([0-9][0-9][0-9]\).*/\1/p' "${_dir}/headers" 2>/dev/null || true)"
 		GH_API_RETRY_LAST_STATUS="${_status}"
 		if [ "${_rc}" -eq 0 ]; then
@@ -1091,7 +3034,9 @@ gh_api_retry()
 		case "${_kind}" in
 			permanent)
 				_gh_api_retry_log permanent permanent "${_eff_bucket}" "${GH_API_RETRY_LAST_STATUS}" "${_attempt}" "${_max}" 0 "${_endpoint}"
-				cat "${_dir}/err" >&2 2>/dev/null || true
+				if [ -s "${_dir}/err" ]; then
+					echo "::warning::  stderr: $(_gh_actions_escape "$(_gh_final_stderr_excerpt "${_dir}/err")")" >&2
+				fi
 				rm -rf "${_dir}"
 				return 2
 				;;
@@ -1122,7 +3067,9 @@ gh_api_retry()
 					if [ "${_max}" = "1" ] && [ "${_idem}" != "1" ]; then
 						echo "::notice::gh_api_retry: single attempt for non-idempotent create: $(_gh_actions_escape "${_endpoint}")" >&2
 					fi
-					cat "${_dir}/err" >&2 2>/dev/null || true
+					if [ -s "${_dir}/err" ]; then
+						echo "::warning::  stderr: $(_gh_actions_escape "$(_gh_final_stderr_excerpt "${_dir}/err")")" >&2
+					fi
 					rm -rf "${_dir}"
 					return 1
 				fi
@@ -1156,17 +3103,32 @@ gh_api_retry()
 # succeeds writes nothing to stdout and returns 1. If the successful
 # attempt's output cannot be delivered (the reader closed the pipe),
 # the copy's non-zero status is returned and the command is not re-run.
+# The copy uses bash's builtin printf in a subshell (141 on SIGPIPE, 1 on
+# EPIPE when SIGPIPE is ignored), not cat, so a closed reader gives a
+# non-zero status whichever cat is installed: on ubuntu-26.04 runners Rust
+# coreutils' cat exited 0 there (issues #9225, #9227).
 #
 # Usage:
 #   gh_retry gh api repos/owner/repo/issues
 #   gh_retry gh issue edit 42 --add-label bug
+#
+# Optional call hook (issue #9927): when GH_RETRY_AFTER_CALL_HOOK names a
+# defined shell function, gh_retry runs it once per call with the command's
+# argv, before the first attempt, with its output discarded and its status
+# ignored. It cannot change gh_retry's result. Default: empty (no hook).
+# GH_RETRY_AFTER_CALL_HOOK_SUPPORTED=1 tells callers this copy runs the hook.
 # ---------------------------------------------------------------
+# shellcheck disable=SC2034  # read by scripts/orchestrate_poll_process.sh
+GH_RETRY_AFTER_CALL_HOOK_SUPPORTED=1
 gh_retry()
 {
 	# Q2=A (issue #6634): a POST create makes one attempt unless a leading
 	# --idempotent or GH_RETRY_IDEMPOTENT=true marks it safe to repeat.
 	local _ghr_idem="${GH_RETRY_IDEMPOTENT:-false}"
 	if [ "${1:-}" = "--idempotent" ]; then _ghr_idem=true; shift; fi
+	if [ -n "${GH_RETRY_AFTER_CALL_HOOK:-}" ] && declare -F "${GH_RETRY_AFTER_CALL_HOOK}" >/dev/null 2>&1; then
+		"${GH_RETRY_AFTER_CALL_HOOK}" "$@" >/dev/null 2>&1 || true
+	fi
 	local max_attempts="${GH_RETRY_MAX_ATTEMPTS:-5}"
 	if [ "${_ghr_idem}" != "true" ] && _gh_cmd_is_unsafe_post "$@"; then
 		max_attempts=1
@@ -1184,9 +3146,32 @@ gh_retry()
 	fi
 
 	while [ "${attempt}" -le "${max_attempts}" ]; do
-		if "$@" >"${stdout_file}" 2>"${stderr_file}"; then
+		local _gh_retry_cmd_rc=0
+		"$@" >"${stdout_file}" 2>"${stderr_file}" || _gh_retry_cmd_rc=$?
+		# Issue #9928: a PR write evicts the run-local read cache, whatever
+		# its status (a failed attempt may still have been applied).
+		_gh_pr_cache_evict_for_cmd "$@" || true
+		if [ "${_gh_retry_cmd_rc}" -eq 0 ]; then
 			local _gh_retry_replay_rc=0
-			cat "${stdout_file}" || _gh_retry_replay_rc=$?
+			# Replay with builtin printf, not cat (issues #9225, #9227): the
+			# ubuntu-26.04 runner's cat exited 0 after the reader closed the
+			# pipe. The subshell takes the SIGPIPE (141) or EPIPE (1), so the
+			# caller's shell survives, both temp files are removed and the
+			# command is not re-run. Chunks split at NUL keep the output
+			# byte-exact (NULs, backslashes, trailing newlines).
+			(
+				_gh_retry_replay_chunk=""
+				while IFS= read -r -d '' _gh_retry_replay_chunk; do
+					builtin printf '%s\0' "${_gh_retry_replay_chunk}" || exit "$?"
+				done
+				if [ -n "${_gh_retry_replay_chunk}" ]; then
+					builtin printf '%s' "${_gh_retry_replay_chunk}" || exit "$?"
+				fi
+				exit 0
+			) < "${stdout_file}" || _gh_retry_replay_rc=$?
+			# A successful attempt's stderr is dropped, except the
+			# `GH_READ_FALLBACK` line gh_read logs (issue #9888).
+			grep -a '^GH_READ_FALLBACK ' "${stderr_file}" >&2 2>/dev/null || true
 			rm -f "${stderr_file}" "${stdout_file}"
 			return "${_gh_retry_replay_rc}"
 		fi
@@ -1199,11 +3184,16 @@ gh_retry()
 
 		local stderr_content
 		stderr_content=$(cat "${stderr_file}" 2>/dev/null || true)
+		# A failed attempt's `GH_READ_FALLBACK` line (issue #9888) is replayed
+		# on its own line too, before the next attempt overwrites stderr_file;
+		# the excerpts below escape it, so callers filtering on
+		# `^GH_READ_FALLBACK ` would otherwise lose it when the PAT also fails.
+		grep -a '^GH_READ_FALLBACK ' "${stderr_file}" >&2 2>/dev/null || true
 
 		if _is_gh_permanent_failure "${stderr_content}"; then
 			echo "::warning::gh command failed with non-retryable error (attempt ${attempt}/${max_attempts}); not retrying: $(_gh_cmd_log_summary "$@")" >&2
 			if [ -n "${stderr_content}" ]; then
-				echo "::warning::  stderr: $(_gh_actions_escape "${stderr_content}")" >&2
+				echo "::warning::  stderr: $(_gh_actions_escape "$(_gh_final_stderr_excerpt "${stderr_file}")")" >&2
 			fi
 			rm -f "${stderr_file}" "${stdout_file}"
 			return 1
@@ -1220,7 +3210,7 @@ gh_retry()
 			local wait_secs=$(( 2 ** (attempt - 1) ))
 			echo "::warning::gh command failed (attempt ${attempt}/${max_attempts}), retrying in ${wait_secs}s…" >&2
 			if [ -n "${stderr_content}" ]; then
-				echo "::warning::  stderr: $(_gh_actions_escape "${stderr_content}")" >&2
+				echo "::warning::  stderr: $(_gh_actions_escape "$(_gh_final_stderr_excerpt "${stderr_file}")")" >&2
 			fi
 			if [ "${attempt}" -lt "${max_attempts}" ]; then
 				sleep "${wait_secs}"
@@ -1235,7 +3225,7 @@ gh_retry()
 	fi
 	echo "::error::gh command failed after ${max_attempts} attempts: $(_gh_cmd_log_summary "$@")" >&2
 	if [ -s "${stderr_file}" ]; then
-		cat "${stderr_file}" >&2
+		echo "::warning::  stderr: $(_gh_actions_escape "$(_gh_final_stderr_excerpt "${stderr_file}")")" >&2
 	fi
 	rm -f "${stderr_file}" "${stdout_file}"
 	return 1
@@ -1275,7 +3265,11 @@ gh_retry_to_file()
 	fi
 
 	while [ "${attempt}" -le "${max_attempts}" ]; do
-		if "$@" > "${attempt_file}" 2>"${stderr_file}"; then
+		local _ghr_cmd_rc=0
+		"$@" > "${attempt_file}" 2>"${stderr_file}" || _ghr_cmd_rc=$?
+		# Issue #9928: a PR write evicts the run-local read cache.
+		_gh_pr_cache_evict_for_cmd "$@" || true
+		if [ "${_ghr_cmd_rc}" -eq 0 ]; then
 			local _ghr_copy_rc=0
 			cat "${attempt_file}" > "${outfile}" || _ghr_copy_rc=$?
 			rm -f "${stderr_file}" "${attempt_file}"
@@ -1288,7 +3282,7 @@ gh_retry_to_file()
 		if _is_gh_permanent_failure "${stderr_content}"; then
 			echo "::warning::gh command failed with non-retryable error (attempt ${attempt}/${max_attempts}); not retrying: $(_gh_cmd_log_summary "$@")" >&2
 			if [ -n "${stderr_content}" ]; then
-				echo "::warning::  stderr: $(_gh_actions_escape "${stderr_content}")" >&2
+				echo "::warning::  stderr: $(_gh_actions_escape "$(_gh_final_stderr_excerpt "${stderr_file}")")" >&2
 			fi
 			rm -f "${stderr_file}" "${attempt_file}"
 			: > "${outfile}" 2>/dev/null || true
@@ -1306,7 +3300,7 @@ gh_retry_to_file()
 			local wait_secs=$(( 2 ** (attempt - 1) ))
 			echo "::warning::gh command failed (attempt ${attempt}/${max_attempts}), retrying in ${wait_secs}s…" >&2
 			if [ -n "${stderr_content}" ]; then
-				echo "::warning::  stderr: $(_gh_actions_escape "${stderr_content}")" >&2
+				echo "::warning::  stderr: $(_gh_actions_escape "$(_gh_final_stderr_excerpt "${stderr_file}")")" >&2
 			fi
 			if [ "${attempt}" -lt "${max_attempts}" ]; then
 				sleep "${wait_secs}"
@@ -1318,7 +3312,7 @@ gh_retry_to_file()
 
 	echo "::error::gh command failed after ${max_attempts} attempts: $(_gh_cmd_log_summary "$@")" >&2
 	if [ -s "${stderr_file}" ]; then
-		cat "${stderr_file}" >&2
+		echo "::warning::  stderr: $(_gh_actions_escape "$(_gh_final_stderr_excerpt "${stderr_file}")")" >&2
 	fi
 	rm -f "${stderr_file}" "${attempt_file}"
 	: > "${outfile}" 2>/dev/null || true
@@ -1428,7 +3422,7 @@ gh_api_json_to_file()
 				local wait_secs=$(( 2 ** (attempt - 1) ))
 				echo "::warning::gh command failed (attempt ${attempt}/${max_attempts}), retrying in ${wait_secs}s…" >&2
 				if [ -n "${stderr_content}" ]; then
-					echo "::warning::  stderr: $(_gh_actions_escape "${stderr_content}")" >&2
+					echo "::warning::  stderr: $(_gh_actions_escape "$(_gh_final_stderr_excerpt "${stderr_file}")")" >&2
 				fi
 				if [ "${attempt}" -lt "${max_attempts}" ]; then
 					sleep "${wait_secs}"
@@ -1441,7 +3435,7 @@ gh_api_json_to_file()
 
 	echo "::error::gh api failed to return valid JSON after ${max_attempts} attempts: $(_gh_cmd_log_summary "$@")" >&2
 	if [ -s "${stderr_file}" ]; then
-		cat "${stderr_file}" >&2
+		echo "::warning::  stderr: $(_gh_actions_escape "$(_gh_final_stderr_excerpt "${stderr_file}")")" >&2
 	fi
 	rm -f "${stderr_file}"
 	: > "${outfile}"
@@ -1526,6 +3520,23 @@ curl_gh_api()
 #   "review_comments": [{"author", "path", "line", "body"}]
 # }
 #
+# Incomplete-context signal (BUG-002): when the PR metadata read (not
+# preloaded), the issue-comments read or the review-comments read fails
+# (gh_retry exits non-zero, or its jq transform fails), the value still
+# falls back to {} / [] so the shape is unchanged, and two additive
+# top-level keys are appended after "review_comments":
+#   "comments_incomplete": true,
+#   "incomplete_reasons": [subset of "pr_meta_read_failed",
+#     "issue_comments_read_failed", "review_comments_read_failed", in that
+#     order]
+# plus one stderr line:
+#   ::warning::PR_COMMENTS_CONTEXT_INCOMPLETE helper=gh_pr_with_all_comments
+#     owner=<o> repo=<r> pr=<n> reasons=<csv>
+# Both keys are absent (never false) when every read succeeded, so the
+# complete output stays byte-identical to the H4 parity fixtures. A read
+# that succeeds with empty stdout is not flagged. Response bodies and gh
+# stderr are never logged.
+#
 # Manual fixture capture (H4 parity):
 #   source scripts/gh_helpers.sh
 #   _gh_pr_with_all_comments_rest OWNER REPO PR_NUMBER \
@@ -1542,6 +3553,13 @@ _gh_pr_with_all_comments_rest()
 	local repo_path="${owner}/${repo}"
 
 	local meta_json comments_json review_comments_json
+	# BUG-002: capture each gh_retry status on its own instead of through the
+	# `gh_retry ... | jq -s 'add // []' || echo '[]'` pipeline. Without
+	# pipefail a failed read printed nothing, jq turned the empty stdin into
+	# [] with exit 0, and the failure looked like a PR with no comments. The
+	# `x="$(...)" || rc=$?` / `if ...; then` forms keep callers under set -e
+	# alive; printf is a builtin, so large bodies never reach argv (#7658).
+	local _prc_raw="" _prc_rc=0 _prc_reasons=""
 	if [ -n "${preloaded_meta_json}" ] && echo "${preloaded_meta_json}" | jq -e 'type == "object"' >/dev/null 2>&1; then
 		meta_json="$(echo "${preloaded_meta_json}" | jq -c '{
 			title: (.title // ""),
@@ -1551,28 +3569,57 @@ _gh_pr_with_all_comments_rest()
 			head_sha: (.head_sha // .head.sha // .headSha // "")
 		}' 2>/dev/null || echo '{}')"
 	else
-		meta_json="$(gh_retry gh api "repos/${repo_path}/pulls/${pr_number}" 2>/dev/null \
-			| jq -c '{title: .title, body: .body, head_ref: .head.ref, base_ref: .base.ref, head_sha: .head.sha}' 2>/dev/null \
-			|| echo '{}')"
+		_prc_rc=0
+		_prc_raw="$(gh_retry gh api "repos/${repo_path}/pulls/${pr_number}" 2>/dev/null)" || _prc_rc=$?
+		if [ "${_prc_rc}" -eq 0 ] && meta_json="$(printf '%s' "${_prc_raw}" \
+			| jq -c '{title: .title, body: .body, head_ref: .head.ref, base_ref: .base.ref, head_sha: .head.sha}' 2>/dev/null)"; then
+			:
+		else
+			meta_json='{}'
+			_prc_reasons="${_prc_reasons:+${_prc_reasons},}pr_meta_read_failed"
+		fi
+		_prc_raw=""
 	fi
-	comments_json="$(gh_retry gh api --paginate "repos/${repo_path}/issues/${pr_number}/comments" 2>/dev/null \
-		| jq -c -s 'add // [] | [.[] | {author: .user.login, body: .body, created_at: .created_at}] | sort_by((.created_at // ""), (.author // ""), (.body // ""))' 2>/dev/null \
-		|| echo '[]')"
-	review_comments_json="$(gh_retry gh api --paginate "repos/${repo_path}/pulls/${pr_number}/comments" 2>/dev/null \
-		| jq -c -s 'add // [] | [.[] | {author: .user.login, path: .path, line: .line, body: .body}] | sort_by((.path // ""), (.line // 0), (.author // ""), (.body // ""))' 2>/dev/null \
-		|| echo '[]')"
+	_prc_rc=0
+	_prc_raw="$(gh_retry gh api --paginate "repos/${repo_path}/issues/${pr_number}/comments" 2>/dev/null)" || _prc_rc=$?
+	if [ "${_prc_rc}" -eq 0 ] && comments_json="$(printf '%s' "${_prc_raw}" \
+		| jq -c -s 'add // [] | [.[] | {author: .user.login, body: .body, created_at: .created_at}] | sort_by((.created_at // ""), (.author // ""), (.body // ""))' 2>/dev/null)"; then
+		:
+	else
+		comments_json='[]'
+		_prc_reasons="${_prc_reasons:+${_prc_reasons},}issue_comments_read_failed"
+	fi
+	_prc_raw=""
+	_prc_rc=0
+	_prc_raw="$(gh_retry gh api --paginate "repos/${repo_path}/pulls/${pr_number}/comments" 2>/dev/null)" || _prc_rc=$?
+	if [ "${_prc_rc}" -eq 0 ] && review_comments_json="$(printf '%s' "${_prc_raw}" \
+		| jq -c -s 'add // [] | [.[] | {author: .user.login, path: .path, line: .line, body: .body}] | sort_by((.path // ""), (.line // 0), (.author // ""), (.body // ""))' 2>/dev/null)"; then
+		:
+	else
+		review_comments_json='[]'
+		_prc_reasons="${_prc_reasons:+${_prc_reasons},}review_comments_read_failed"
+	fi
+	_prc_raw=""
+
+	if [ -n "${_prc_reasons}" ]; then
+		echo "::warning::PR_COMMENTS_CONTEXT_INCOMPLETE helper=gh_pr_with_all_comments owner=${owner} repo=${repo} pr=${pr_number} reasons=${_prc_reasons}" >&2
+	fi
 
 	# Pass the JSON through process substitution, never through argv: Linux
 	# caps a single argument at 131,072 bytes (MAX_ARG_STRLEN), and a PR's
 	# issue comments can serialize past that, so `--argjson` made jq exit 126
 	# ("Argument list too long") with no output (issue #7658;
 	# tele-funtoken-msg-scoring PR #3933, run 39131897079). An empty input
-	# degrades to {} / [].
+	# degrades to {} / []. The reason CSV holds only fixed tokens (< 100
+	# bytes), so --arg is safe; jq object `+` keeps key order, so the output
+	# is byte-identical to the pre-BUG-002 shape when nothing failed.
 	jq -cn \
 		--slurpfile meta <(printf '%s' "${meta_json}") \
 		--slurpfile comments <(printf '%s' "${comments_json}") \
 		--slurpfile review_comments <(printf '%s' "${review_comments_json}") \
-		'{meta: ($meta[0] // {}), comments: ($comments[0] // []), review_comments: ($review_comments[0] // [])}'
+		--arg incomplete_reasons_csv "${_prc_reasons}" \
+		'{meta: ($meta[0] // {}), comments: ($comments[0] // []), review_comments: ($review_comments[0] // [])}
+		+ (if $incomplete_reasons_csv == "" then {} else {comments_incomplete: true, incomplete_reasons: ($incomplete_reasons_csv | split(","))} end)'
 }
 
 # ---------------------------------------------------------------
@@ -1601,6 +3648,12 @@ _gh_pr_with_all_comments_rest()
 #
 # All fallback paths emit:
 #   ::warning::rate_limit_audit_fallback helper=gh_pr_with_all_comments ...
+#
+# On the REST fallback only, a failed metadata / issue-comments /
+# review-comments read appends "comments_incomplete": true and
+# "incomplete_reasons": [...] and logs PR_COMMENTS_CONTEXT_INCOMPLETE (see
+# _gh_pr_with_all_comments_rest). The keys are absent, never false, when
+# the context is complete; the GraphQL success path never emits them.
 # ---------------------------------------------------------------
 gh_pr_with_all_comments()
 {
@@ -2288,11 +4341,22 @@ autofix_retrigger_has_inflight_peer()
 	# running one of the review/autofix workflow files. Match by
 	# workflow file path so renamed jobs in consumer repos still count
 	# as peers. The first matched run in API order is surfaced in logs.
-	local peer_info
-	if ! peer_info=$(printf '%s' "${response}" | jq -r --arg current "${current_run_id}" '
+	local peer_info peer_zq_cutoff peer_zq_def
+	# Issue #9473: a queued run older than ZOMBIE_RUN_MAX_QUEUED_HOURS is
+	# wedged (zero jobs, cannot be cancelled) and is not a peer.
+	peer_zq_cutoff="$(zombie_queued_cutoff_epoch 2>/dev/null || echo 0)"
+	[[ "${peer_zq_cutoff}" =~ ^[0-9]+$ ]] || peer_zq_cutoff=0
+	peer_zq_def="$(zombie_queued_jq_def 2>/dev/null || printf '%s' 'def is_wedged_queued($cutoff): false;')"
+	if declare -F zombie_queued_log_ignored >/dev/null 2>&1; then
+		# Log only runs this guard would otherwise count: review-family
+		# workflow paths, never the current run.
+		zombie_queued_log_ignored autofix_inflight_peer "${peer_zq_cutoff}" <<< "$(printf '%s' "${response}" | jq -c --arg current "${current_run_id}" '[.workflow_runs[]? | select(type == "object" and ((.id | tostring) != $current) and ((.path // "") | tostring | test("(^|/)(review_autofix|internal-review|ai-review)\\.ya?ml$")))]' 2>/dev/null || echo '[]')"
+	fi
+	if ! peer_info=$(printf '%s' "${response}" | jq -r --arg current "${current_run_id}" --argjson zq_cutoff "${peer_zq_cutoff}" "${peer_zq_def}"'
 		[
 			.workflow_runs[]?
 			| select(.status == "queued" or .status == "pending" or .status == "in_progress")
+			| select(is_wedged_queued($zq_cutoff) | not)
 			| select((.id | tostring) != $current)
 			| select(.path | test("(^|/)(review_autofix|internal-review|ai-review)\\.ya?ml$"))
 		]
@@ -2313,10 +4377,12 @@ autofix_retrigger_has_inflight_peer()
 		local pr_named_runs pr_named_info
 		declare -F _autofix_review_default_branch_prime >/dev/null && _autofix_review_default_branch_prime
 		if pr_named_runs=$(_autofix_pr_named_review_runs "${pr_number}") \
-			&& pr_named_info=$(printf '%s' "${pr_named_runs}" | jq -r --arg current "${current_run_id}" '
+			&& { ! declare -F zombie_queued_log_ignored >/dev/null 2>&1 || zombie_queued_log_ignored autofix_inflight_peer "${peer_zq_cutoff}" <<< "${pr_named_runs}"; } \
+			&& pr_named_info=$(printf '%s' "${pr_named_runs}" | jq -r --arg current "${current_run_id}" --argjson zq_cutoff "${peer_zq_cutoff}" "${peer_zq_def}"'
 				[
 					.[]
 					| select(.status == "queued" or .status == "in_progress" or .status == "pending" or .status == "waiting" or .status == "requested")
+					| select(is_wedged_queued($zq_cutoff) | not)
 					| select((.id | tostring) != $current)
 				]
 				| {count: length, first_id: (.[0].id // "-"), first_path: (.[0].path // "-")}
@@ -2658,6 +4724,76 @@ _cleanup_prompt_budget()
 	rm -f "${_state}" 2>/dev/null || true
 }
 
+# _embed_utf8_safe_cut <path> <n>
+#
+# Print <n> reduced (by at most 3 bytes) so that `head -c <n> <path>`
+# never ends inside a multi-byte UTF-8 sequence.  A byte cut mid-character
+# leaves invalid UTF-8 in the prompt, which the Codex CLI's strict stdin
+# reader rejects (#9261).  Only the up-to-4 bytes before offset <n> are
+# inspected with `od`; ASCII or a complete sequence returns <n> unchanged.
+# Fails open: any `od` failure or unexpected output returns <n> unchanged
+# (the pre-#9261 behaviour); `sanitize_codex_prompt_file` remains the
+# last line of defence downstream.
+_embed_utf8_safe_cut()
+{
+	local _cut_path="${1:-}"
+	local _cut_n="${2:-0}"
+	if ! [[ "${_cut_n}" =~ ^[0-9]+$ ]] || [ "${_cut_n}" -le 0 ] || [ -z "${_cut_path}" ]; then
+		printf '%s\n' "${_cut_n}"
+		return 0
+	fi
+	local _cut_window=4
+	if [ "${_cut_n}" -lt 4 ]; then
+		_cut_window="${_cut_n}"
+	fi
+	local _cut_raw
+	if ! _cut_raw="$(od -An -tu1 -j "$(( _cut_n - _cut_window ))" -N "${_cut_window}" -- "${_cut_path}" 2>/dev/null)"; then
+		printf '%s\n' "${_cut_n}"
+		return 0
+	fi
+	local -a _cut_bytes=()
+	read -r -a _cut_bytes <<< "$(printf '%s' "${_cut_raw}" | tr '\n' ' ')" || true
+	if [ "${#_cut_bytes[@]}" -ne "${_cut_window}" ]; then
+		printf '%s\n' "${_cut_n}"
+		return 0
+	fi
+	local _cut_byte
+	for _cut_byte in "${_cut_bytes[@]}"; do
+		if ! [[ "${_cut_byte}" =~ ^[0-9]+$ ]]; then
+			printf '%s\n' "${_cut_n}"
+			return 0
+		fi
+	done
+	# Step back over trailing continuation bytes (0x80..0xBF), at most 3.
+	local _cut_idx=$(( ${#_cut_bytes[@]} - 1 ))
+	local _cut_cont=0
+	while [ "${_cut_idx}" -ge 0 ] && [ "${_cut_cont}" -lt 3 ] \
+		&& [ "${_cut_bytes[${_cut_idx}]}" -ge 128 ] && [ "${_cut_bytes[${_cut_idx}]}" -le 191 ]; do
+		_cut_cont=$(( _cut_cont + 1 ))
+		_cut_idx=$(( _cut_idx - 1 ))
+	done
+	if [ "${_cut_idx}" -lt 0 ]; then
+		printf '%s\n' "${_cut_n}"
+		return 0
+	fi
+	local _cut_lead="${_cut_bytes[${_cut_idx}]}"
+	local _cut_seq_len=0
+	if [ "${_cut_lead}" -ge 192 ] && [ "${_cut_lead}" -le 223 ]; then
+		_cut_seq_len=2
+	elif [ "${_cut_lead}" -ge 224 ] && [ "${_cut_lead}" -le 239 ]; then
+		_cut_seq_len=3
+	elif [ "${_cut_lead}" -ge 240 ] && [ "${_cut_lead}" -le 247 ]; then
+		_cut_seq_len=4
+	fi
+	# Lead byte plus its continuation bytes before <n> do not complete the
+	# sequence: cut before the lead byte instead.
+	if [ "${_cut_seq_len}" -gt 0 ] && [ "${_cut_seq_len}" -gt $(( _cut_cont + 1 )) ]; then
+		printf '%s\n' "$(( _cut_n - _cut_cont - 1 ))"
+		return 0
+	fi
+	printf '%s\n' "${_cut_n}"
+}
+
 # _embed_input_file <path> [byte_cap] [truncate_mode]
 #
 #   byte_cap        — defaults to 100000.  Caller can pass a larger
@@ -2718,7 +4854,7 @@ _embed_input_file()
 		# command substitution `$(...)` strips trailing newlines and the
 		# enclosing heredoc places its own \n after the substitution, so
 		# the closing fence always lands on its own line.
-		cat "${_path}"
+		cat -- "${_path}"
 		_emit_bytes="${_size}"
 	else
 		# File would overflow the effective cap.  In `diff` mode, walk
@@ -2734,14 +4870,18 @@ _embed_input_file()
 			# skip offset 0 because truncating before the first hunk would
 			# emit nothing (head mode handles that case correctly).
 			local _boundary
-			_boundary="$(grep -bE '^diff --git ' "${_path}" 2>/dev/null \
+			_boundary="$(grep -bE -- '^diff --git ' "${_path}" 2>/dev/null \
 				| awk -F: -v cap="${_effective_cap}" \
 					'($1+0) > 0 && ($1+0) <= cap { last=$1+0 } END { print last+0 }')"
 			if [ -n "${_boundary}" ] && [ "${_boundary}" -gt 0 ]; then
 				_head_bytes="${_boundary}"
 			fi
 		fi
-		head -c "${_head_bytes}" "${_path}"
+		# Never end the shown head inside a multi-byte UTF-8 character
+		# (#9261).  The marker and budget accounting below use the trimmed
+		# count.  A `diff`-mode boundary is a line start, so it is unchanged.
+		_head_bytes="$(_embed_utf8_safe_cut "${_path}" "${_head_bytes}")"
+		head -c "${_head_bytes}" -- "${_path}"
 		printf '\n[... TRUNCATED — file is %s bytes; first %s bytes shown above (mode=%s, per-file cap=%s, budget remaining was %s) ...]\n' \
 			"${_size}" "${_head_bytes}" "${_mode}" "${_cap}" "${_budget_remaining}"
 		_emit_bytes="${_head_bytes}"
@@ -2872,4 +5012,388 @@ extract_repo_scoped_issue_refs_from_text()
 		| grep -oiE "((^|[^[:alnum:]_])github\\.com/${_repository_escaped}/issues/[0-9]+([^[:alnum:]_#?]|$)|(^|[^[:alnum:]_])${_repository_escaped}/issues/[0-9]+([^[:alnum:]_#?]|$)|(^|[^[:alnum:]_/-])(close|closes|closed|fix|fixes|fixed|resolve|resolves|resolved)[[:space:]]+#[[:space:]]*[0-9]+([^[:alnum:]_]|$))" \
 		| sed -nE 's/.*[^0-9]([0-9]+)[^0-9]*$/\1/p' \
 		| sort -un || true
+}
+
+# ---------------------------------------------------------------
+# Wedged queued workflow runs (issue #9473)
+#
+# GitHub can leave a workflow run in status=queued with zero jobs.
+# The API refuses to clear it (run 43095142301: cancel 409,
+# force-cancel 409, DELETE 403), so every "is a run already active?"
+# guard would treat it as active forever. These helpers generalise the
+# sweep's `is_stale_queued` rule (review_autofix_sweep.yml) into one
+# shared age-based filter:
+#
+#   a run is wedged when status == "queued" and
+#   created_at <= now - ZOMBIE_RUN_MAX_QUEUED_HOURS hours.
+#
+# ZOMBIE_RUN_MAX_QUEUED_HOURS: default 24 (the same knob the P11b
+# reaper reads); 0 or any value that is not a whole number disables
+# the filter. Only `queued` ages out: in_progress, pending, waiting
+# and requested never do. A missing or unparseable created_at keeps
+# the run active (fail-safe). Callers filter the JSON they already
+# fetched, so the helpers add no API calls (CLAUDE.md §14).
+#
+# zombie_queued_cutoff_epoch: prints the cutoff epoch, or 0 when the
+#   filter is disabled (invalid value, 0, or unreadable clock).
+# zombie_queued_jq_def: prints jq definitions for embedding at the
+#   front of a caller's program; `is_wedged_queued($cutoff)` takes the
+#   cutoff as a number (pass it with --argjson).
+# zombie_queued_log_ignored <guard> <cutoff>: reads one JSON document
+#   on stdin (an array of runs or {workflow_runs:[...]}) and prints,
+#   on stderr, one line per wedged run:
+#     ZOMBIE_RUN_IGNORED run=<id> workflow=<path> age_h=<n> guard=<guard>
+#   at most once per run per guard per shell process. Always returns 0.
+# ---------------------------------------------------------------
+zombie_queued_cutoff_epoch()
+{
+	local _zq_hours="${ZOMBIE_RUN_MAX_QUEUED_HOURS:-24}" _zq_now=""
+	if ! [[ "${_zq_hours}" =~ ^[0-9]{1,5}$ ]]; then
+		echo "::warning::ZOMBIE_RUN_MAX_QUEUED_HOURS is not a whole number of hours; wedged-queued filter disabled" >&2
+		printf '0'
+		return 0
+	fi
+	_zq_hours=$((10#${_zq_hours}))
+	if [ "${_zq_hours}" -le 0 ]; then
+		printf '0'
+		return 0
+	fi
+	_zq_now="$(date -u +%s 2>/dev/null || true)"
+	if ! [[ "${_zq_now}" =~ ^[0-9]+$ ]] || [ "${_zq_now}" -le $((_zq_hours * 3600)) ]; then
+		printf '0'
+		return 0
+	fi
+	printf '%s' "$((_zq_now - _zq_hours * 3600))"
+}
+
+zombie_queued_jq_def()
+{
+	cat <<'JQ_DEF'
+def zq_created_epoch:
+  ((.created_at // .createdAt) as $zq_ts
+   | if ($zq_ts | type) == "string" and ($zq_ts | length) > 0
+     then (try ($zq_ts | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) catch null)
+     else null end);
+def zq_run_id: (.id // .databaseId // "-");
+def zq_workflow: (.path // .workflowName // .name // "-");
+def is_wedged_queued($cutoff):
+  type == "object"
+  and ($cutoff | type) == "number" and $cutoff > 0
+  and ((.status // "") | if type == "string" then ascii_downcase else "" end) == "queued"
+  and (zq_created_epoch as $zq_c | $zq_c != null and $zq_c <= $cutoff);
+JQ_DEF
+}
+
+zombie_queued_log_ignored()
+{
+	local _zq_guard="${1:-unknown}" _zq_cutoff="${2:-0}" _zq_now="" _zq_rows="" _zq_id _zq_wf _zq_age
+	_zq_guard="$(printf '%s' "${_zq_guard}" | tr -c 'A-Za-z0-9_.-' '_')"
+	if ! [[ "${_zq_cutoff}" =~ ^[0-9]+$ ]] || [ "${_zq_cutoff}" -le 0 ]; then
+		cat >/dev/null 2>&1 || true
+		return 0
+	fi
+	_zq_now="$(date -u +%s 2>/dev/null || true)"
+	[[ "${_zq_now}" =~ ^[0-9]+$ ]] || _zq_now=0
+	_zq_rows="$(jq -r --argjson zq_cutoff "${_zq_cutoff}" --argjson zq_now "${_zq_now}" "$(zombie_queued_jq_def)"'
+		(if type == "array" then .[] elif type == "object" then ((.workflow_runs // []) | if type == "array" then .[] else empty end) else empty end)
+		| select(is_wedged_queued($zq_cutoff))
+		| [(zq_run_id | tostring | gsub("[^A-Za-z0-9_.-]"; "_")),
+		   (zq_workflow | tostring | gsub("[^A-Za-z0-9_./@-]"; "_")),
+		   (if $zq_now > 0 then (((($zq_now - zq_created_epoch) / 3600) | floor) | tostring) else "-" end)]
+		| @tsv' 2>/dev/null || true)"
+	[ -n "${_zq_rows}" ] || return 0
+	if ! declare -p _ZOMBIE_RUN_IGNORED_SEEN >/dev/null 2>&1; then
+		declare -gA _ZOMBIE_RUN_IGNORED_SEEN=()
+	fi
+	while IFS=$'\t' read -r _zq_id _zq_wf _zq_age; do
+		[ -n "${_zq_id}" ] || continue
+		[ -z "${_ZOMBIE_RUN_IGNORED_SEEN["${_zq_guard}:${_zq_id}"]+x}" ] || continue
+		_ZOMBIE_RUN_IGNORED_SEEN["${_zq_guard}:${_zq_id}"]=1
+		echo "ZOMBIE_RUN_IGNORED run=${_zq_id} workflow=${_zq_wf} age_h=${_zq_age} guard=${_zq_guard}" >&2
+	done <<< "${_zq_rows}"
+	return 0
+}
+
+# ---------------------------------------------------------------
+# Release-gate runner wait (issue #10037; job-based since issue #10181)
+#
+# release_gate_oldest_queued_wait <repo> <limit_minutes> <zq_cutoff_epoch>
+#
+# Measures how long the oldest queued JOB of <repo> has waited for a runner,
+# for the release scripts' runner_wait_long skip
+# (scripts/auto_release_stable.sh, scripts/promote_main_cycle.sh).
+# A run's own age is not the wait: GitHub also reports `queued` for a run held
+# by a `concurrency:` group (no jobs yet) and for a long run whose newest job
+# (an aggregate `needs:` job) was created seconds ago. Issue #10181: a held CI
+# push run 70 minutes old skipped the promote cycle while the oldest job
+# waiting for a runner had waited 28 minutes.
+#
+# Candidates are live queued runs created between the wedged-queued cutoff
+# (zombie_queued_cutoff_epoch, 0 = no lower bound) and now - <limit_minutes>
+# (a job cannot be older than its run, so a younger run cannot hold a job
+# that has waited the limit). The oldest _rgw_max_job_reads (3) candidates by
+# run created_at are read; a run with no jobs (concurrency hold) and a run
+# with no `queued` job are ignored. The answer is the oldest queued job's
+# created_at across the runs read: long when it has waited the limit or
+# longer, else short.
+#
+# Output: exactly one line on stdout, always exit 0 (fail open):
+#   outcome=<long|short|read_failed> oldest_queued_min=<n|-> queued_in_window=<n|-> calls=<0..6>[ runs_unread=<n>]
+#   oldest_queued_min  the oldest queued job's wait in minutes (also on
+#                      short), `-` when no queued job was found
+#   queued_in_window   total_count of the run listing (queued runs in range)
+#   runs_unread        only on short, when more than 3 candidates exist: the
+#                      candidates whose jobs were not read (bounded check);
+#                      past 100 runs it adds total_count minus the runs on
+#                      the fetched page(s) (pages never read)
+#
+# API calls (§14): no existing call in the callers returns queued runs'
+# created_at or job created_at values (they list workflow-scoped runs or a
+# queued count), so:
+#   call 1  GET repos/<repo>/actions/runs?status=queued&created=<lower>..<upper>&per_page=100
+#   call 2  only when total_count > 100: the last page (newest first, so the
+#           oldest runs are there), capped at page 10 (the API's 1,000-result
+#           limit).
+#   call 3  only when that last page holds fewer than 3 runs and is page 3 or
+#           later: the page before it, merged in so up to 3 candidates are
+#           read (for page 2 the first page already held is merged, no call).
+#   +0..3   GET repos/<repo>/actions/runs/<id>/jobs?per_page=100&filter=latest
+#           for at most 3 candidate runs; none when there is no candidate.
+#           Only the first 100 jobs of the latest attempt are read.
+# Any failed or unparseable read prints outcome=read_failed.
+# ---------------------------------------------------------------
+release_gate_oldest_queued_wait()
+{
+	local _rgw_repo="${1:-}" _rgw_limit="${2:-}" _rgw_cutoff="${3:-0}"
+	local _rgw_now="" _rgw_upper_epoch="" _rgw_upper="" _rgw_lower="" _rgw_json="" _rgw_total="" _rgw_page="" _rgw_calls=0 _rgw_oldest=""
+	local _rgw_jq_def=""
+	local _rgw_max_job_reads=3 _rgw_candidates="" _rgw_candidate_count="" _rgw_run_id="" _rgw_jobs_json="" _rgw_job_oldest=""
+	local _rgw_wait_min="" _rgw_outcome="" _rgw_unread_suffix="" _rgw_unread_extra=0 _rgw_unread_count=0
+	local _rgw_first_json="" _rgw_prev_json="" _rgw_page_len=""
+	local -a _rgw_run_ids=()
+	if ! [[ "${_rgw_repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || ! [[ "${_rgw_limit}" =~ ^[0-9]{1,6}$ ]]; then
+		echo "outcome=read_failed oldest_queued_min=- queued_in_window=- calls=0"
+		return 0
+	fi
+	[[ "${_rgw_cutoff}" =~ ^[0-9]+$ ]] || _rgw_cutoff=0
+	_rgw_now="$(date -u +%s 2>/dev/null || true)"
+	if ! [[ "${_rgw_now}" =~ ^[0-9]+$ ]]; then
+		echo "outcome=read_failed oldest_queued_min=- queued_in_window=- calls=0"
+		return 0
+	fi
+	_rgw_upper_epoch=$(( _rgw_now - 10#${_rgw_limit} * 60 ))
+	# A limit at or beyond the wedged-queued cutoff leaves an empty (inverted)
+	# created range: every run queued that long is wedged, so no live run can
+	# reach the limit. Answer short without a read instead of a 422.
+	if [ "${_rgw_cutoff}" -gt 0 ] && [ "${_rgw_upper_epoch}" -le "${_rgw_cutoff}" ]; then
+		echo "outcome=short oldest_queued_min=- queued_in_window=0 calls=0"
+		return 0
+	fi
+	_rgw_upper="$(date -u -d "@${_rgw_upper_epoch}" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || true)"
+	if [ "${_rgw_cutoff}" -gt 0 ]; then
+		_rgw_lower="$(date -u -d "@$(( _rgw_cutoff + 1 ))" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || true)"
+	else
+		_rgw_lower="1970-01-01T00:00:00Z"
+	fi
+	if [ -z "${_rgw_upper}" ] || [ -z "${_rgw_lower}" ]; then
+		echo "outcome=read_failed oldest_queued_min=- queued_in_window=- calls=0"
+		return 0
+	fi
+	if declare -F zombie_queued_jq_def >/dev/null 2>&1; then
+		_rgw_jq_def="$(zombie_queued_jq_def 2>/dev/null || true)"
+	fi
+	[ -n "${_rgw_jq_def}" ] || _rgw_jq_def='def is_wedged_queued($cutoff): false;'
+	_rgw_calls=1
+	if ! _rgw_json="$(gh_retry gh api -X GET "repos/${_rgw_repo}/actions/runs" -f status=queued -f "created=${_rgw_lower}..${_rgw_upper}" -f per_page=100 2>/dev/null)"; then
+		echo "outcome=read_failed oldest_queued_min=- queued_in_window=- calls=${_rgw_calls}"
+		return 0
+	fi
+	_rgw_total="$(printf '%s' "${_rgw_json}" | jq -r 'if (.total_count | type) == "number" and (.workflow_runs | type) == "array" then .total_count else empty end' 2>/dev/null || true)"
+	if ! [[ "${_rgw_total}" =~ ^[0-9]+$ ]]; then
+		echo "outcome=read_failed oldest_queued_min=- queued_in_window=- calls=${_rgw_calls}"
+		return 0
+	fi
+	if [ "${_rgw_total}" -gt 100 ]; then
+		_rgw_first_json="${_rgw_json}"
+		_rgw_page=$(( (_rgw_total + 99) / 100 ))
+		[ "${_rgw_page}" -le 10 ] || _rgw_page=10
+		_rgw_calls=2
+		if ! _rgw_json="$(gh_retry gh api -X GET "repos/${_rgw_repo}/actions/runs" -f status=queued -f "created=${_rgw_lower}..${_rgw_upper}" -f per_page=100 -f "page=${_rgw_page}" 2>/dev/null)" \
+			|| ! printf '%s' "${_rgw_json}" | jq -e '(.workflow_runs | type) == "array"' >/dev/null 2>&1; then
+			echo "outcome=read_failed oldest_queued_min=- queued_in_window=- calls=${_rgw_calls}"
+			return 0
+		fi
+		# A last page shorter than the read bound (101, 201 ... runs) would
+		# leave job reads unused while older candidates sit on the page before
+		# it: merge that page in (page 1 is already held, so no extra call).
+		_rgw_page_len="$(printf '%s' "${_rgw_json}" | jq -r '.workflow_runs | length' 2>/dev/null || true)"
+		if [[ "${_rgw_page_len}" =~ ^[0-9]+$ ]] && [ "${_rgw_page_len}" -lt "${_rgw_max_job_reads}" ] && [ "${_rgw_page}" -gt 1 ]; then
+			_rgw_prev_json="${_rgw_first_json}"
+			if [ "${_rgw_page}" -gt 2 ]; then
+				_rgw_calls=3
+				if ! _rgw_prev_json="$(gh_retry gh api -X GET "repos/${_rgw_repo}/actions/runs" -f status=queued -f "created=${_rgw_lower}..${_rgw_upper}" -f per_page=100 -f "page=$(( _rgw_page - 1 ))" 2>/dev/null)"; then
+					echo "outcome=read_failed oldest_queued_min=- queued_in_window=- calls=${_rgw_calls}"
+					return 0
+				fi
+			fi
+			if ! _rgw_json="$(printf '%s\n%s\n' "${_rgw_json}" "${_rgw_prev_json}" | jq -c -s 'if (.[1].workflow_runs | type) == "array" then {workflow_runs: (.[0].workflow_runs + .[1].workflow_runs)} else error("no workflow_runs") end' 2>/dev/null)" || [ -z "${_rgw_json}" ]; then
+				echo "outcome=read_failed oldest_queued_min=- queued_in_window=- calls=${_rgw_calls}"
+				return 0
+			fi
+		fi
+		# Runs on the pages not fetched (newer pages, and pages past 10) are
+		# candidates whose jobs are never read: count them in runs_unread.
+		# Distinct ids, on the same basis as the unique_by(.id) candidate
+		# count below: a run on both overlapping merged pages is one run.
+		_rgw_unread_extra="$(printf '%s' "${_rgw_json}" | jq -r '[.workflow_runs[]? | select(type == "object") | ((.id // "") | tostring)] | unique | length' 2>/dev/null || true)"
+		if [[ "${_rgw_unread_extra}" =~ ^[0-9]+$ ]] && [ "${_rgw_total}" -gt "${_rgw_unread_extra}" ]; then
+			_rgw_unread_extra=$(( _rgw_total - _rgw_unread_extra ))
+		else
+			_rgw_unread_extra=0
+		fi
+	fi
+	# Live queued runs at or before the upper bound (the server-side range is
+	# re-checked here): the count on the first line, then the ids of the
+	# oldest _rgw_max_job_reads by run created_at. unique_by(.id): two pages
+	# read seconds apart can overlap while the queue shifts, and a duplicate
+	# would take a second job-read slot from another candidate.
+	if ! _rgw_candidates="$(printf '%s' "${_rgw_json}" | jq -r --argjson zq_cutoff "${_rgw_cutoff}" --argjson upper "${_rgw_upper_epoch}" --argjson max_reads "${_rgw_max_job_reads}" "${_rgw_jq_def}"'
+		[.workflow_runs[]? | select(type == "object")
+			| select(((.status // "") | tostring | ascii_downcase) == "queued")
+			| select(is_wedged_queued($zq_cutoff) | not)
+			| ((.created_at // "") | tostring | sub("\\.[0-9]+Z$"; "Z") | (try fromdateiso8601 catch null)) as $c
+			| select($c != null and $c <= $upper) | {c: $c, id: ((.id // "") | tostring)}]
+		| unique_by(.id) | sort_by(.c) | (length | tostring), (.[:$max_reads][] | .id)' 2>/dev/null)"; then
+		echo "outcome=read_failed oldest_queued_min=- queued_in_window=- calls=${_rgw_calls}"
+		return 0
+	fi
+	_rgw_candidate_count="$(printf '%s\n' "${_rgw_candidates}" | head -n 1)"
+	if ! [[ "${_rgw_candidate_count}" =~ ^[0-9]+$ ]]; then
+		echo "outcome=read_failed oldest_queued_min=- queued_in_window=- calls=${_rgw_calls}"
+		return 0
+	fi
+	if [ "${_rgw_candidate_count}" -eq 0 ]; then
+		echo "outcome=short oldest_queued_min=- queued_in_window=${_rgw_total} calls=${_rgw_calls}"
+		return 0
+	fi
+	while IFS= read -r _rgw_run_id; do
+		# An id goes into a request path: anything but digits fails closed
+		# into the fail-open read_failed answer.
+		if ! [[ "${_rgw_run_id}" =~ ^[0-9]{1,20}$ ]]; then
+			echo "outcome=read_failed oldest_queued_min=- queued_in_window=- calls=${_rgw_calls}"
+			return 0
+		fi
+		_rgw_run_ids+=("${_rgw_run_id}")
+	done < <(printf '%s\n' "${_rgw_candidates}" | tail -n +2)
+	for _rgw_run_id in "${_rgw_run_ids[@]}"; do
+		_rgw_calls=$(( _rgw_calls + 1 ))
+		# gh-loop-ok: at most _rgw_max_job_reads (3) runs per check, issue #10181
+		if ! _rgw_jobs_json="$(gh_retry gh api "repos/${_rgw_repo}/actions/runs/${_rgw_run_id}/jobs?per_page=100&filter=latest" 2>/dev/null)"; then
+			echo "outcome=read_failed oldest_queued_min=- queued_in_window=- calls=${_rgw_calls}"
+			return 0
+		fi
+		# Oldest created_at among the run's queued jobs, or `none` for a run
+		# with no jobs (concurrency hold) or no queued job.
+		_rgw_job_oldest="$(printf '%s' "${_rgw_jobs_json}" | jq -r '
+			if (.jobs | type) != "array" then error("no jobs array") else . end
+			| [.jobs[] | select(type == "object")
+				| select(((.status // "") | tostring | ascii_downcase) == "queued")
+				# A queued job whose created_at cannot be parsed fails jq, so
+				# the read answers read_failed instead of counting as `none`.
+				| ((.created_at // "") | tostring | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601)] | min // "none"' 2>/dev/null || true)"
+		if [ "${_rgw_job_oldest}" = "none" ]; then
+			continue
+		fi
+		if ! [[ "${_rgw_job_oldest}" =~ ^[0-9]+$ ]]; then
+			echo "outcome=read_failed oldest_queued_min=- queued_in_window=- calls=${_rgw_calls}"
+			return 0
+		fi
+		if [ -z "${_rgw_oldest}" ] || [ "${_rgw_job_oldest}" -lt "${_rgw_oldest}" ]; then
+			_rgw_oldest="${_rgw_job_oldest}"
+		fi
+	done
+	_rgw_outcome="short"
+	_rgw_wait_min="-"
+	if [ -n "${_rgw_oldest}" ]; then
+		_rgw_wait_min=$(( (_rgw_now - _rgw_oldest) / 60 ))
+		[ "${_rgw_wait_min}" -ge 0 ] || _rgw_wait_min=0
+		if [ "${_rgw_wait_min}" -ge "$((10#${_rgw_limit}))" ]; then
+			_rgw_outcome="long"
+		fi
+	fi
+	_rgw_unread_count=$(( _rgw_candidate_count + _rgw_unread_extra - ${#_rgw_run_ids[@]} ))
+	if [ "${_rgw_outcome}" = "short" ] && [ "${_rgw_unread_count}" -gt 0 ]; then
+		_rgw_unread_suffix=" runs_unread=${_rgw_unread_count}"
+	fi
+	echo "outcome=${_rgw_outcome} oldest_queued_min=${_rgw_wait_min} queued_in_window=${_rgw_total} calls=${_rgw_calls}${_rgw_unread_suffix}"
+	return 0
+}
+
+# ---------------------------------------------------------------
+# zombie_queued_live_count <repo> <limit> [cutoff_epoch]  (issue #10032)
+#
+# Queue depth with wedged queued runs left out: the number of this
+# repository's `queued` runs minus those created at or before the
+# wedged cutoff (the same `created_at <= cutoff` rule as
+# is_wedged_queued). A caller that needs queue depth uses this instead
+# of reading the raw `actions/runs?status=queued` total.
+#
+# Batching contract (CLAUDE.md §15):
+#   input   repo (owner/name), limit (non-negative integer), optional
+#           cutoff epoch (the caller's zombie_queued_cutoff_epoch value;
+#           computed here when missing or not numeric).
+#   calls   read 1, always: actions/runs?status=queued&per_page=1
+#           (.total_count). Read 2, only when limit > 0, total >= limit
+#           and cutoff > 0: the same with &created=<=<ISO cutoff>.
+#           Both are per_page=1; nothing is paginated. At most 2 calls.
+#   output  "<live>\t<wedged>" on stdout, exit 0. wedged is clamped to
+#           [0, total], so live never goes negative. When read 2 is
+#           skipped the output is "<total>\t0".
+#   exit    1: bad repo or read 1 unreadable (nothing on stdout).
+#           2: read 2 unreadable (nothing on stdout).
+#           Fail-open handling is left to the caller.
+# ---------------------------------------------------------------
+zombie_queued_live_count()
+{
+	local _zq_repo="${1:-}" _zq_limit="${2:-0}" _zq_cutoff="${3:-}"
+	local _zq_total="" _zq_wedged="" _zq_iso="" _zq_json=""
+	if ! [[ "${_zq_repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+		return 1
+	fi
+	[[ "${_zq_limit}" =~ ^[0-9]{1,9}$ ]] || _zq_limit=0
+	_zq_limit=$((10#${_zq_limit}))
+	if ! [[ "${_zq_cutoff}" =~ ^[0-9]{1,12}$ ]]; then
+		_zq_cutoff="$(zombie_queued_cutoff_epoch || echo 0)"
+		[[ "${_zq_cutoff}" =~ ^[0-9]{1,12}$ ]] || _zq_cutoff=0
+	fi
+	_zq_cutoff=$((10#${_zq_cutoff}))
+	_zq_json="$(gh_retry gh api "repos/${_zq_repo}/actions/runs?status=queued&per_page=1" 2>/dev/null || true)"
+	_zq_total="$(printf '%s' "${_zq_json}" | jq -r 'if (.total_count | type) == "number" then .total_count else empty end' 2>/dev/null || true)"
+	if ! [[ "${_zq_total}" =~ ^[0-9]{1,12}$ ]]; then
+		return 1
+	fi
+	_zq_total=$((10#${_zq_total}))
+	if [ "${_zq_limit}" -le 0 ] || [ "${_zq_total}" -lt "${_zq_limit}" ] || [ "${_zq_cutoff}" -le 0 ]; then
+		printf '%s\t0\n' "${_zq_total}"
+		return 0
+	fi
+	_zq_iso="$(jq -nr --argjson c "${_zq_cutoff}" '$c | todate' 2>/dev/null || true)"
+	if ! [[ "${_zq_iso}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]; then
+		# Cannot express the cutoff: compare the raw count, as before #10032.
+		echo "::warning::zombie_queued_live_count could not format the wedged cutoff; using the raw queued count" >&2
+		printf '%s\t0\n' "${_zq_total}"
+		return 0
+	fi
+	_zq_json="$(gh_retry gh api "repos/${_zq_repo}/actions/runs?status=queued&per_page=1&created=%3C%3D${_zq_iso}" 2>/dev/null || true)"
+	_zq_wedged="$(printf '%s' "${_zq_json}" | jq -r 'if (.total_count | type) == "number" then .total_count else empty end' 2>/dev/null || true)"
+	if ! [[ "${_zq_wedged}" =~ ^[0-9]{1,12}$ ]]; then
+		return 2
+	fi
+	_zq_wedged=$((10#${_zq_wedged}))
+	# The two reads are not atomic: clamp so live stays in [0, total].
+	if [ "${_zq_wedged}" -gt "${_zq_total}" ]; then
+		_zq_wedged="${_zq_total}"
+	fi
+	printf '%s\t%s\n' "$((_zq_total - _zq_wedged))" "${_zq_wedged}"
+	return 0
 }

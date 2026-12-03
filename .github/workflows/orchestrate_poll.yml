@@ -25,6 +25,9 @@ name: AI Orchestrate Poller (Reusable)
         required: true
       TG_BOT_SECRET:
         required: false
+      # Signed job-token comments (run-volume plan item 15): optional; see scripts/comment_signature.py.
+      AI_COMMENT_SIGNING_SECRET:
+        required: false
 
 env:
   # Claude capacity wait (issue #7370): a capacity fallback waits for the
@@ -32,18 +35,60 @@ env:
   # `core` install profile, which has no orchestrate-poll wrapper to resume
   # waiting work; repo variable CLAUDE_POOL_CAPACITY_WAIT_ENABLED=false rolls back.
   CLAUDE_POOL_CAPACITY_WAIT_ENABLED: ${{ vars.CLAUDE_POOL_CAPACITY_WAIT_ENABLED || (vars.WORKFLOW_PROFILE == 'core' && 'false') || 'true' }}
+  # Attempt journal (issue #8428, P1): default off; see scripts/attempt_journal.py.
+  PERSIST_JOURNAL_ENABLED: ${{ vars.PERSIST_JOURNAL_ENABLED || 'false' }}
+  # Check after merge (issue #8427, P5): default off; see scripts/persist_postmerge_verify.py.
+  # PERSIST_MAX_APPROACHES / PERSIST_BUDGET_ENABLED (P6) and WORKFLOW_HEAL_VERIFY_ENABLED
+  # (#8409 P7) are read here with their defaults.
+  # Budget and progress governor (issue #8427, P6): default off; see
+  # scripts/persist_budget.py. PERSIST_MAX_ROUNDS / PERSIST_MAX_HOURS /
+  # PERSIST_REPLAN_AFTER_FAILED_ROUNDS are its caps (also defaulted there).
+  PERSIST_POSTMERGE_VERIFY_ENABLED: ${{ vars.PERSIST_POSTMERGE_VERIFY_ENABLED || 'false' }}
+  PERSIST_POSTMERGE_WINDOW_HOURS: ${{ vars.PERSIST_POSTMERGE_WINDOW_HOURS || '24' }}
+  PERSIST_POSTMERGE_MAX_PER_TICK: ${{ vars.PERSIST_POSTMERGE_MAX_PER_TICK || '3' }}
+  PERSIST_MAX_APPROACHES: ${{ vars.PERSIST_MAX_APPROACHES || '3' }}
+  PERSIST_BUDGET_ENABLED: ${{ vars.PERSIST_BUDGET_ENABLED || 'false' }}
+  PERSIST_MAX_ROUNDS: ${{ vars.PERSIST_MAX_ROUNDS || '5' }}
+  PERSIST_MAX_HOURS: ${{ vars.PERSIST_MAX_HOURS || '48' }}
+  PERSIST_REPLAN_AFTER_FAILED_ROUNDS: ${{ vars.PERSIST_REPLAN_AFTER_FAILED_ROUNDS || '3' }}
+  # Persistence budget queue pause and inherited-round exemption (stuck-backlog
+  # Phase 3c): default on, also defaulted in scripts/persist_budget.py and
+  # scripts/orchestrate_poll_process.sh. 'false' restores the earlier
+  # max_hours / max_rounds behaviour.
+  PERSIST_QUEUE_PAUSE_ENABLED: ${{ vars.PERSIST_QUEUE_PAUSE_ENABLED || 'true' }}
+  PERSIST_INHERITED_ROUNDS_EXEMPT: ${{ vars.PERSIST_INHERITED_ROUNDS_EXEMPT || 'true' }}
+  # Orchestrator context (issue #8427, P7): default off; see scripts/persist_orchestrator.py.
+  PERSIST_ORCH_CONTEXT_ENABLED: ${{ vars.PERSIST_ORCH_CONTEXT_ENABLED || 'false' }}
+  # Grouping repeated failures (issue #8427, P8): default off; see scripts/persist_orchestrator.py.
+  PERSIST_ORCH_FAILURE_GROUPING_ENABLED: ${{ vars.PERSIST_ORCH_FAILURE_GROUPING_ENABLED || 'false' }}
+  PERSIST_ORCH_GROUP_WINDOW_HOURS: ${{ vars.PERSIST_ORCH_GROUP_WINDOW_HOURS || '24' }}
+  PERSIST_ORCH_GROUP_MAX_HOURS: ${{ vars.PERSIST_ORCH_GROUP_MAX_HOURS || '12' }}
+  # Check between waves (issue #8427, P9): default off; see scripts/persist_orchestrator.py.
+  PERSIST_ORCH_WAVE_CHECK_ENABLED: ${{ vars.PERSIST_ORCH_WAVE_CHECK_ENABLED || 'false' }}
+  PERSIST_ORCH_WAVE_CHECK_MAX_WAIT_MINUTES: ${{ vars.PERSIST_ORCH_WAVE_CHECK_MAX_WAIT_MINUTES || '90' }}
+  # Re-decompose remaining waves (issue #8427, P10): default off; see scripts/persist_orchestrator.py.
+  PERSIST_ORCH_REDECOMPOSE_ENABLED: ${{ vars.PERSIST_ORCH_REDECOMPOSE_ENABLED || 'false' }}
+  PERSIST_ORCH_MAX_REDECOMPOSE: ${{ vars.PERSIST_ORCH_MAX_REDECOMPOSE || '2' }}
+  WORKFLOW_HEAL_VERIFY_ENABLED: ${{ vars.WORKFLOW_HEAL_VERIFY_ENABLED || 'false' }}
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
   UNATTENDED_PHASE: orchestrate_poll
   EVENTS_JSONL_ENABLED: ${{ vars.EVENTS_JSONL_ENABLED || 'false' }}
   UNATTENDED_TRANSCRIPT_ARCHIVE_ENABLED: ${{ vars.UNATTENDED_TRANSCRIPT_ARCHIVE_ENABLED || 'false' }}
   ORCH_WORKTREE_REGISTRY_ENABLED: ${{ vars.ORCH_WORKTREE_REGISTRY_ENABLED || 'false' }}
   ORCH_WORKTREE_TTL_SECS: ${{ vars.ORCH_WORKTREE_TTL_SECS || '3600' }}
+  # Issue #10501: a final PR whose required check failed (not pending) gets one
+  # re-run of the failed jobs, then the final-CI repair, then one alert and the
+  # final-merge budget. false restores the plain wait. FINAL_CI_FAILED_REDISPATCH_ENABLED
+  # is forwarded so the repair keeps the operator's existing switch.
+  ORCH_FINAL_PR_RED_CHECK_ENABLED: ${{ vars.ORCH_FINAL_PR_RED_CHECK_ENABLED || 'true' }}
+  ORCH_FINAL_PR_RED_CHECK_REPAIR_WAIT_MINUTES: ${{ vars.ORCH_FINAL_PR_RED_CHECK_REPAIR_WAIT_MINUTES || '180' }}
+  FINAL_CI_FAILED_REDISPATCH_ENABLED: ${{ vars.FINAL_CI_FAILED_REDISPATCH_ENABLED || 'true' }}
   MODEL_EDITOR: ${{ vars.WORKFLOW_ORCHESTRATE_MODEL || vars.WORKFLOW_EDITOR_MODEL || 'openai/gpt-6-sol' }}
   # Defaults to high to match the repo-wide gpt-6-sol reasoning-level
   # policy. Override per-repo via vars.THINKING_LEVEL_JUDGE.
   MODEL_REASONING_EFFORT_JUDGE: ${{ vars.THINKING_LEVEL_JUDGE || 'high' }}
   # Codex version baked into the isolated judge image (scripts/codex_isolated_exec.sh).
-  CODEX_VERSION: ${{ vars.CODEX_VERSION || 'v0.114.0' }}
+  CODEX_VERSION: ${{ vars.CODEX_VERSION || 'v0.171.0' }}
   MODEL_VERBOSITY_JUDGE: ${{ vars.VERBOSITY_JUDGE || 'low' }}
   SEMBLE_ENABLED: ${{ vars.SEMBLE_ENABLED || 'true' }}
   SEMBLE_BOOTSTRAP_MODE: ${{ vars.SEMBLE_BOOTSTRAP_MODE || 'lazy' }}
@@ -61,10 +106,18 @@ env:
   STATE_SNAPSHOT_BRANCH_ENABLED: ${{ vars.STATE_SNAPSHOT_BRANCH_ENABLED || 'true' }}
   STATE_SNAPSHOT_HISTORY_DEPTH: ${{ vars.STATE_SNAPSHOT_HISTORY_DEPTH || '100' }}
   STATE_SNAPSHOT_BRANCH_NAME: ${{ vars.STATE_SNAPSHOT_BRANCH_NAME || 'state-snapshot' }}
+  # Wedged-queued run filter (issue #9473); 0 disables it.
+  ZOMBIE_RUN_MAX_QUEUED_HOURS: ${{ vars.ZOMBIE_RUN_MAX_QUEUED_HOURS || '24' }}
+  # Signed job-token comments (run-volume plan item 15, D16; see
+  # scripts/comment_signature.py). The opt-in secret and the job token sit
+  # next to each step's GH_PAT, never here, so a step without the PAT never
+  # sees them. Rollback switch: repo variable AI_COMMENT_SIGNING_POST=false
+  # posts with GH_PAT again while signed comments already posted still verify.
+  AI_COMMENT_SIGNING_POST: ${{ vars.AI_COMMENT_SIGNING_POST || 'true' }}
 
 jobs:
   poll:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.PIPELINE_RUNS_ON == 'do-runner' && 'do-runner' || 'ubuntu-latest' }}
     concurrency:
       # Only one poller per repo at a time; newer runs queue instead of
       # killing the active run (which may be mid-way through conflict
@@ -76,6 +129,13 @@ jobs:
       # this tick is in the slot and the day's cache marker was not found.
       claude_pool_daily_due: ${{ steps.pool_daily_seen.outcome == 'success' && steps.pool_daily_seen.outputs.cache-hit != 'true' && 'true' || 'false' }}
       claude_pool_daily_date: ${{ steps.pool_daily_slot.outputs.date }}
+      # Plan autopilot (plan_autopilot job, issue #10091): due when
+      # PLAN_AUTOPILOT_ENABLED is 'true', find_tracking saw no open project
+      # and the (default-branch SHA, UTC day) cache marker was not found. No
+      # API call: the gate reuses find_tracking's listing.
+      plan_autopilot_due: ${{ steps.plan_autopilot_seen.outcome == 'success' && steps.plan_autopilot_seen.outputs.cache-hit != 'true' && 'true' || 'false' }}
+      plan_autopilot_key: ${{ steps.plan_autopilot_slot.outputs.key }}
+      plan_autopilot_support_ref: ${{ steps.plan_autopilot_slot.outputs.support_ref }}
 
     env:
       AI_ENGINE_FALLBACK_POLICY: ${{ vars.AI_ENGINE_FALLBACK_POLICY || 'capacity' }}
@@ -97,11 +157,18 @@ jobs:
             echo "SEMBLE_BIN="
             echo "SEMBLE_INDEX_AVAILABLE=false"
             echo "SEMBLE_INDEX_PATH=${RUNTIME_DIR}/.semble-index"
+            # Queue backpressure marker (stuck-backlog Phase 3c), outside the
+            # checkout so it is never committed. Must equal the per-step
+            # QUEUE_BACKPRESSURE_STATE_FILE env of the poller steps; the Phase 3b
+            # "Restore/Save queue backpressure state" steps carry it between ticks.
+            echo "QUEUE_BACKPRESSURE_STATE_FILE=${RUNNER_TEMP}/queue-backpressure-state/state.json"
           } >> "$GITHUB_ENV"
 
       - name: Record GH_PAT budget at poll start
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           GH_PAT_BUDGET_FILE: ${{ runner.temp }}/gh_pat_budget_${{ github.run_id }}_${{ github.run_attempt }}_poll
         run: |
           # The support helper is not staged yet; snapshot before the first
@@ -119,6 +186,8 @@ jobs:
         env:
           SUPPORT_REF_WORKFLOW_JOB_JSON: ${{ toJSON(job) }}
           GH_TOKEN: ${{ secrets.GH_PAT || github.token }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           wf_source="shubhodeep1/coding-workflows"
@@ -161,7 +230,7 @@ jobs:
       - name: Checkout workflow support source for gh retry
         id: checkout_pre_support_source
         continue-on-error: true
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: shubhodeep1/coding-workflows
           ref: ${{ env.SCRIPT_REF }}
@@ -172,7 +241,7 @@ jobs:
       - name: Checkout workflow support source fallback for gh retry
         if: ${{ steps.checkout_pre_support_source.outcome == 'failure' && env.SCRIPT_REF == 'stable' }}
         continue-on-error: true
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: shubhodeep1/coding-workflows
           ref: main
@@ -197,7 +266,7 @@ jobs:
       - name: Checkout workflow support source main snapshot for gh retry
         if: ${{ env.SCRIPT_REF == 'stable' }}
         continue-on-error: true
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: shubhodeep1/coding-workflows
           ref: main
@@ -224,7 +293,7 @@ jobs:
           # Merge-train release helper (scripts/review_merge_train.sh) and the
           # label catalog it uses; both best-effort so an older SCRIPT_REF
           # without them still polls normally.
-          for helper in review_merge_train.sh label_helpers.sh; do
+          for helper in review_merge_train.sh label_helpers.sh pr_checks_lib.sh; do
             src=".codex-workflow-src/scripts/${helper}"
             if [ ! -f "${src}" ] && [ -f ".codex-workflow-src-main/scripts/${helper}" ]; then
               src=".codex-workflow-src-main/scripts/${helper}"
@@ -236,6 +305,19 @@ jobs:
             fi
           done
 
+      - name: Install gh call counter
+        # Issue #9887: count this job's own gh calls for the GH_PAT_BUDGET end
+        # line. Sources only this job's trusted support copy; no token here.
+        continue-on-error: true
+        env:
+          GH_CALL_COUNTER_ENABLED: ${{ vars.GH_CALL_COUNTER_ENABLED || 'true' }}
+          GH_CALL_COUNTER_HELPERS: scripts/gh_helpers.sh
+        run: |
+          if [ -f "${GH_CALL_COUNTER_HELPERS}" ] && grep -q '^gh_call_counter_install()' "${GH_CALL_COUNTER_HELPERS}"; then
+            { source "${GH_CALL_COUNTER_HELPERS}" && gh_call_counter_install; } || true
+          fi
+          exit 0
+
       - name: Release merge-queued PRs (merge train backstop)
         # Runs on EVERY tick, before the tracking-issue gate below exits early
         # for repos with no active orchestrator project, because the merge
@@ -245,31 +327,134 @@ jobs:
         # backstop for missed events. Fail-open: never fails the poll.
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           MERGE_TRAIN_ENABLED: ${{ vars.MERGE_TRAIN_ENABLED || 'true' }}
+          MERGE_LEASE_ENABLED: ${{ vars.MERGE_LEASE_ENABLED || 'true' }}
+          MERGE_LEASE_TTL_MINUTES: ${{ vars.MERGE_LEASE_TTL_MINUTES || '480' }}
+          MERGE_LEASE_WAIT_LABEL: ${{ vars.MERGE_LEASE_WAIT_LABEL || 'ai:merge-lease-wait' }}
+          MERGE_LEASE_REVOKE_ENABLED: ${{ vars.MERGE_LEASE_REVOKE_ENABLED || 'true' }}
+          MERGE_LEASE_SOURCE_ISSUE_GUARD_ENABLED: ${{ vars.MERGE_LEASE_SOURCE_ISSUE_GUARD_ENABLED || 'true' }}
+          MERGE_LEASE_IDLE_MINUTES: ${{ vars.MERGE_LEASE_IDLE_MINUTES || '180' }}
+          MERGE_LEASE_READY_GRANT_ENABLED: ${{ vars.MERGE_LEASE_READY_GRANT_ENABLED || 'true' }}
+          MERGE_LEASE_CONFLICT_RELEASE_ENABLED: ${{ vars.MERGE_LEASE_CONFLICT_RELEASE_ENABLED || 'true' }}
+          MERGE_LEASE_CONFLICT_RELEASED_LABEL: ${{ vars.MERGE_LEASE_CONFLICT_RELEASED_LABEL || 'ai:merge-lease-conflict-released' }}
+          # Issue #10401: same cap as ci.yml tests-sync-quick; the script defaults to 60.
+          MERGE_BASE_SYNC_DELTA_MAX_TEST_FILES: ${{ vars.MERGE_BASE_SYNC_DELTA_MAX_TEST_FILES || '60' }}
+          REVIEW_FINAL_CI_WORKFLOW: ${{ vars.REVIEW_FINAL_CI_WORKFLOW || (github.repository == 'shubhodeep1/coding-workflows' && 'ci.yml' || '') }}
+          # Delta final CI (Q12 A); empty = on in coding-workflows only, false = full suite.
+          FINAL_CI_DELTA_ENABLED: ${{ vars.FINAL_CI_DELTA_ENABLED || '' }}
+          MERGE_LEASE_HOLD_LABELS: ${{ vars.MERGE_LEASE_HOLD_LABELS || 'ai:needs-human,ai:security-pass-failed,ai:review-blocked,ai:scope-blocked' }}
+          MERGE_LEASE_PRIORITY_HEAD_PREFIXES: ${{ vars.MERGE_LEASE_PRIORITY_HEAD_PREFIXES || 'auto/forward-merge-stable-' }}
+          MERGE_LEASE_SOFT_PATHS: ${{ vars.MERGE_LEASE_SOFT_PATHS || 'README.md,agents.md,AGENTS.md,docs/INVENTORY.md,CHANGELOG.md,agents.d/,changelog.d/' }}
+          MERGE_LEASE_MAX_HOLDERS: ${{ vars.MERGE_LEASE_MAX_HOLDERS || '2' }}
+          FINAL_CI_MERGE_RESUME_ENABLED: ${{ vars.FINAL_CI_MERGE_RESUME_ENABLED || 'true' }}
+          PR_SYNC_MERGE_BLOCKED_GUARD_ENABLED: ${{ vars.PR_SYNC_MERGE_BLOCKED_GUARD_ENABLED || 'true' }}
+          AUTO_MERGE_WAIT_WORKFLOWS: ${{ vars.AUTO_MERGE_WAIT_WORKFLOWS || 'CI' }}
+          ENABLE_AUTO_MERGE: ${{ vars.ENABLE_AUTO_MERGE || 'true' }}
+          FORWARD_MERGE_FALLBACK_AUTO_MERGE: ${{ vars.FORWARD_MERGE_FALLBACK_AUTO_MERGE || 'true' }}
+          AUTO_MERGE_REQUIRED_CI_CHECK: ${{ vars.AUTO_MERGE_REQUIRED_CI_CHECK || '' }}
+          MERGE_BASE_FRESHNESS_ENABLED: ${{ vars.MERGE_BASE_FRESHNESS_ENABLED || 'true' }}
+          MERGE_BASE_FRESHNESS_MAX_SYNCS: ${{ vars.MERGE_BASE_FRESHNESS_MAX_SYNCS || '2' }}
+          ORCH_INTEGRATION_BRANCH_PATTERN: ${{ vars.ORCH_INTEGRATION_BRANCH_PATTERN || '^orchestrator/project-' }}
           MERGE_TRAIN_MAX_OLDER_PRS: ${{ vars.MERGE_TRAIN_MAX_OLDER_PRS || '20' }}
           MERGE_TRAIN_CONFLICT_CHECK_ENABLED: ${{ vars.MERGE_TRAIN_CONFLICT_CHECK_ENABLED || 'true' }}
           MERGE_TRAIN_HEAD_MAX_AGE_HOURS: ${{ vars.MERGE_TRAIN_HEAD_MAX_AGE_HOURS || '6' }}
-          MERGE_TRAIN_PRIORITY_LABELS: ${{ vars.MERGE_TRAIN_PRIORITY_LABELS || 'ai:workflow-heal,ai:security' }}
+          MERGE_TRAIN_PRIORITY_LABELS: ${{ vars.MERGE_TRAIN_PRIORITY_LABELS || 'ai:workflow-heal,ai:security,ai:priority' }}
+          # Priority lane at the lease grant (issue #10048; scripts/pr_checks_lib.sh).
+          PRIORITY_LANE_ENABLED: ${{ vars.PRIORITY_LANE_ENABLED || 'true' }}
+          PRIORITY_LANE_WAIT_MINUTES: ${{ vars.PRIORITY_LANE_WAIT_MINUTES || '15' }}
+          PRIORITY_LANE_MAX_DEFER_MINUTES: ${{ vars.PRIORITY_LANE_MAX_DEFER_MINUTES || '120' }}
           MERGE_TRAIN_IGNORE_PATHS: ${{ vars.MERGE_TRAIN_IGNORE_PATHS || '.ai/.workspace_source_manifest.txt' }}
           MERGE_TRAIN_ALLOW_WORKFLOW_EDITS: ${{ vars.ALLOW_WORKFLOW_EDITS || 'true' }}
+          # Daily queue-age note (review_merge_train.sh _mt_release_stall_alert).
+          TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}
+          TG_ADMIN_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID || '' }}
+          ALERT_MSG_LEVEL: ${{ env.ALERT_MSG_LEVEL || vars.ALERT_MSG_LEVEL || 'WARNING' }}
         run: |
           set -euo pipefail
           if [ ! -f scripts/review_merge_train.sh ]; then
             echo "merge-train release skipped: scripts/review_merge_train.sh not staged."
             exit 0
           fi
+          # The Telegram helper is read from the trusted support checkout,
+          # never from the repository's own scripts/ directory.
+          _mt_tg_helpers="$(pwd)/.codex-workflow-src/scripts/tg_helpers.sh"
+          if [ ! -f "${_mt_tg_helpers}" ]; then
+            _mt_tg_helpers="$(pwd)/.codex-workflow-src-main/scripts/tg_helpers.sh"
+          fi
           _mt_rc=0
-          SUPPORT_SCRIPTS_DIR="$(pwd)/scripts" bash scripts/review_merge_train.sh release || _mt_rc=$?
+          MERGE_TRAIN_TG_HELPERS="${_mt_tg_helpers}" SUPPORT_SCRIPTS_DIR="$(pwd)/scripts" bash scripts/review_merge_train.sh release || _mt_rc=$?
           if [ "${_mt_rc}" -ne 0 ]; then
             echo "::warning::review_merge_train.sh release exited ${_mt_rc}; continuing the poll (fail-open)."
           fi
+
+      - name: Resume dependency waits
+        # Stuck-states P8b (Refs #8291): runs on EVERY tick, before the
+        # tracking-issue gate below exits early, because standalone issues
+        # parked in ai:waiting-on-dependency must resume without an active
+        # project. One GraphQL call when nothing waits; fail-open (the helper
+        # always exits 0 and this step never fails the poll).
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          DEPENDENCY_WAIT_RESUME_ENABLED: ${{ vars.DEPENDENCY_WAIT_RESUME_ENABLED || 'true' }}
+          DEPENDENCY_WAIT_ESCALATE_DAYS: ${{ vars.DEPENDENCY_WAIT_ESCALATE_DAYS || '7' }}
+        run: |
+          set -uo pipefail
+          helper=".codex-workflow-src/scripts/dependency_wait_resume.py"
+          if [ ! -f "${helper}" ] || [ -L "${helper}" ]; then
+            echo "::notice::DEPENDENCY_WAIT_RESUME op=scan outcome=skip reason=helper_missing"
+            exit 0
+          fi
+          PYTHONDONTWRITEBYTECODE=1 python3 -I -B "${helper}" scan --repo "${GITHUB_REPOSITORY}" \
+            || echo "::warning::DEPENDENCY_WAIT_RESUME op=scan outcome=error reason=helper_exit; continuing the poll (fail-open)."
+
+      - name: Resolve released operator steps
+        # Stuck-states P10 (Refs #8291): runs on EVERY tick, before the
+        # tracking-issue gate below exits early. Ticks ai:operator-step entries
+        # whose only steps wait for the next @stable release once `stable`
+        # contains their merge commit, and closes the tracker when no unticked
+        # step is left. CLAUDE.md §14 audit: "Find active tracking issues"
+        # lists only ai:orchestrator-tracking issues and the dependency-wait
+        # GraphQL lists only waiting/blocked issues; neither returns the
+        # ai:operator-step tracker or its comments, so this step makes its own
+        # single listing (nothing else when no tracker is open). Fail-open.
+        # The step timeout (issue #9393): a hung gh call would otherwise hold
+        # the poll job until GitHub's 360-minute job limit and fail it;
+        # continue-on-error turns the step timeout into a warning.
+        # The signing secret lets the helper verify signed github-actions[bot]
+        # entry comments (PR #9643); without it this step read none of them and
+        # closed tracker #9647 with 7 open entries (2026-11-23). The helper
+        # keeps the tracker open when signed entries cannot be verified.
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          OPERATOR_STEP_AUTO_RESOLVE_ENABLED: ${{ vars.OPERATOR_STEP_AUTO_RESOLVE_ENABLED || 'true' }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+          helper=".codex-workflow-src/scripts/operator_step_issue.py"
+          if [ ! -f "${helper}" ] || [ -L "${helper}" ] || ! grep -q 'OPERATOR_STEP_RESOLVE' "${helper}"; then
+            echo "::notice::OPERATOR_STEP_RESOLVE op=resolve outcome=skip reason=helper_missing"
+            exit 0
+          fi
+          PYTHONDONTWRITEBYTECODE=1 python3 -I -B "${helper}" resolve --repo "${GITHUB_REPOSITORY}" \
+            || echo "::warning::OPERATOR_STEP_RESOLVE op=resolve outcome=error reason=helper_exit; continuing the poll (fail-open)."
 
       - name: Find active tracking issues
         id: find_tracking
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           ENABLE_STANDALONE_STALL_RECOVERY: ${{ vars.ENABLE_STANDALONE_STALL_RECOVERY || 'true' }}
+          ORCHESTRATE_TRACKING_ISSUE_LIST_LIMIT: ${{ vars.ORCHESTRATE_TRACKING_ISSUE_LIST_LIMIT || '100' }}
         run: |
           set -euo pipefail
           source scripts/gh_helpers.sh 2>/dev/null || true
@@ -297,16 +482,35 @@ jobs:
           echo "capacity_wait=${capacity_wait}" >> "$GITHUB_OUTPUT"
           echo "CLAUDE_CAPACITY_WAIT_TRACKER capacity_wait=${capacity_wait}"
 
+          # Tracking-issue list limit (workflow-optimization 2026-09-29
+          # BUG-003). A hard-coded limit of 20 silently dropped the oldest open
+          # projects from tracking_issues.json once more than 20 were open, so
+          # their waves stopped dispatching (the failure in
+          # docs/postmortems/2026-05-18-project-2734-stall.md). The value must
+          # be an integer 1-1000; anything else falls back to 100 with a
+          # warning that shows only a sanitized, bounded form of the value.
+          tracking_issue_list_limit="${ORCHESTRATE_TRACKING_ISSUE_LIST_LIMIT:-100}"
+          if ! [[ "${tracking_issue_list_limit}" =~ ^[1-9][0-9]*$ ]] \
+            || [ "${#tracking_issue_list_limit}" -gt 4 ] \
+            || [ "${tracking_issue_list_limit}" -gt 1000 ]; then
+            tracking_issue_list_limit_shown="$(printf '%s' "${tracking_issue_list_limit}" | tr -cd 'A-Za-z0-9_-' | cut -c1-32)"
+            echo "::warning::ORCHESTRATE_TRACKING_ISSUE_LIST_LIMIT is invalid (configured='${tracking_issue_list_limit_shown}'; must be an integer 1-1000); using 100."
+            tracking_issue_list_limit=100
+          fi
+
           # Find all open issues with the orchestrator tracking label
           TRACKING_ISSUES="$(gh_retry gh issue list \
             --repo "${{ github.repository }}" \
             --label "ai:orchestrator-tracking" \
             --state open \
             --json number,title,labels \
-            --limit 20)"
+            --limit "${tracking_issue_list_limit}")"
 
           COUNT="$(echo "${TRACKING_ISSUES}" | jq 'length')"
           echo "Found ${COUNT} active tracking issue(s)"
+          if [ "${COUNT}" -ge "${tracking_issue_list_limit}" ]; then
+            echo "::warning::ORCH_TRACKING_ISSUE_LIST_TRUNCATED limit=${tracking_issue_list_limit} count=${COUNT}"
+          fi
 
           echo "${TRACKING_ISSUES}" > "${RUNTIME_DIR}/tracking_issues.json"
 
@@ -416,8 +620,31 @@ jobs:
             echo "ALERT_MSG_LEVEL=SILENT" >> "$GITHUB_ENV"
           fi
 
+      # Plan autopilot (issue #10091): runs on the idle path too, because
+      # find_tracking's early exit only ends that step. Off unless the repo
+      # variable PLAN_AUTOPILOT_ENABLED is exactly 'true'.
+      - name: Check plan autopilot slot
+        id: plan_autopilot_slot
+        if: vars.PLAN_AUTOPILOT_ENABLED == 'true' && steps.find_tracking.outcome == 'success' && steps.find_tracking.outputs.has_tracking == 'false'
+        continue-on-error: true
+        env:
+          PLAN_AUTOPILOT_SHA: ${{ github.sha }}
+        run: |
+          echo "key=plan-autopilot-v1-${PLAN_AUTOPILOT_SHA}-$(date -u +%Y%m%d)" >> "$GITHUB_OUTPUT"
+          echo "support_ref=${SCRIPT_REF}" >> "$GITHUB_OUTPUT"
+
+      - name: Look up plan autopilot marker
+        id: plan_autopilot_seen
+        if: steps.plan_autopilot_slot.outcome == 'success' && steps.plan_autopilot_slot.outputs.key != ''
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: .plan-autopilot-marker/done
+          key: ${{ steps.plan_autopilot_slot.outputs.key }}
+          lookup-only: true
+
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
           token: ${{ secrets.GH_PAT }}
@@ -425,6 +652,8 @@ jobs:
       - name: Configure git auth for memory helper clones
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           [ -n "${GH_TOKEN:-}" ] || { echo "::error::GH_PAT is empty"; exit 1; }
@@ -435,7 +664,7 @@ jobs:
 
       - name: Setup Node.js
         if: (steps.find_tracking.outputs.has_work == 'true' || steps.find_tracking.outputs.standalone_recovery == 'true')
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@v7
         with:
           node-version: "22"
 
@@ -449,9 +678,9 @@ jobs:
         if: (steps.find_tracking.outputs.has_work == 'true' || steps.find_tracking.outputs.standalone_recovery == 'true')
         # Pinned by commit (tele-funtoken-msg-scoring#4566); bump it in the PR
         # that changes the action.
-        uses: shubhodeep1/coding-workflows/.github/actions/install-codex@91b30f6fba400686c5dded34423f88f1ea10e163
+        uses: shubhodeep1/coding-workflows/.github/actions/install-codex@cbe65b01a1ff0890a0149a244ee46121065a0c45
         with:
-          codex_version: ${{ vars.CODEX_VERSION || 'v0.114.0' }}
+          codex_version: ${{ vars.CODEX_VERSION || 'v0.171.0' }}
 
       # Idle ticks also install it while standalone stall recovery and its
       # stall judge are on, because that judge can run on OpenCode (#7174).
@@ -496,6 +725,14 @@ jobs:
 
           echo "PYTHONDONTWRITEBYTECODE=1" >> "$GITHUB_ENV"
 
+          # Stuck-states P12: scripts/sync_contract_list_union.py needs PyYAML,
+          # which setup-python 3.12 does not ship. Pinned and never fatal: when
+          # the install fails the contract-list union pre-resolver fails open
+          # (reason=pyyaml_missing) and the LLM conflict resolver runs as before.
+          python3 -c 'import yaml' 2>/dev/null \
+            || python3 -m pip install --quiet 'pyyaml==6.0.2' \
+            || echo "::warning::PyYAML install failed; contract-list union pre-resolver will fail open"
+
       - name: Validate required environment variables
         id: validate_env
         if: (steps.find_tracking.outputs.has_work == 'true' || steps.find_tracking.outputs.standalone_recovery == 'true')
@@ -515,6 +752,8 @@ jobs:
         env:
           SUPPORT_REF_WORKFLOW_JOB_JSON: ${{ toJSON(job) }}
           GH_TOKEN: ${{ secrets.GH_PAT || github.token }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           wf_source="shubhodeep1/coding-workflows"
@@ -557,7 +796,7 @@ jobs:
       - name: Checkout workflow support source
         continue-on-error: true
         id: checkout_support_source
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: shubhodeep1/coding-workflows
           ref: ${{ env.SCRIPT_REF }}
@@ -568,7 +807,7 @@ jobs:
       - name: Checkout workflow support source fallback
         if: ${{ steps.checkout_support_source.outcome == 'failure' && env.SCRIPT_REF == 'stable' }}
         continue-on-error: true
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: shubhodeep1/coding-workflows
           ref: main
@@ -594,7 +833,7 @@ jobs:
       - name: Checkout workflow support source main snapshot
         if: ${{ env.SCRIPT_REF == 'stable' }}
         continue-on-error: true
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: shubhodeep1/coding-workflows
           ref: main
@@ -611,7 +850,7 @@ jobs:
           mkdir -p scripts prompts .github/ai
 
           _fetched_scripts=()
-          for f in gh_helpers.sh pr_dependency.py partial_delivery.py pr_checks_lib.sh git_ref_health_check.sh ai_labels.py blocker_check.py build_state_snapshot.py check_integration_pr_readiness.py orchestrate_lib.py orchestrate_poll_process.sh orchestrate_state_v2.py task_state.py render_prompt.sh assemble_prompt.sh nag_reminder.sh render_prompt.py load_workflow_overlay.py tg_helpers.sh memory_helpers.sh ai_memory.py ai_memory_lib.py openrouter_prompt_cache.py build_static_context.sh assemble_agents.py targeted_file_context.py write_codex_config.sh codex_heartbeat.sh security_audit.sh worktree_registry.sh worktree_gc.sh security_dependency.py ai_engine.sh claude_engine.py claude_settings.json.tmpl codex_stall_guard.sh codex_isolated_exec.sh sandbox_image.sh codex_isolated_workspace.py clarify_openrouter_broker.py claude_anthropic_relay.py workflow_failure_heal.py files_touched_scope_guard.py; do
+          for f in gh_helpers.sh pr_dependency.py partial_delivery.py pr_checks_lib.sh attempt_journal.py gh_api_retry.py persist_postmerge_verify.py acceptance_check.py persist_budget.py persist_orchestrator.py git_ref_health_check.sh ai_labels.py blocker_check.py build_state_snapshot.py check_integration_pr_readiness.py orchestrate_lib.py ci_cancelled_rerun.py orchestrate_poll_process.sh orchestrate_state_v2.py task_state.py render_prompt.sh assemble_prompt.sh nag_reminder.sh render_prompt.py load_workflow_overlay.py tg_helpers.sh memory_helpers.sh ai_memory.py ai_memory_lib.py openrouter_prompt_cache.py build_static_context.sh assemble_agents.py targeted_file_context.py write_codex_config.sh codex_heartbeat.sh security_audit.sh worktree_registry.sh worktree_gc.sh security_dependency.py ai_engine.sh claude_engine.py claude_settings.json.tmpl codex_stall_guard.sh codex_isolated_exec.sh sandbox_image.sh codex_isolated_workspace.py clarify_openrouter_broker.py claude_anthropic_relay.py workflow_failure_heal.py files_touched_scope_guard.py; do
             src=".codex-workflow-src/scripts/${f}"
             if [ ! -f "${src}" ] && [ -f ".codex-workflow-src-main/scripts/${f}" ]; then
               src=".codex-workflow-src-main/scripts/${f}"
@@ -654,6 +893,60 @@ jobs:
             fi
             if [ ! -f "${src}" ]; then
               echo "::notice::Optional support script ${f} is unavailable on ${SCRIPT_REF}; retired-conflict re-issue stays off."
+              continue
+            fi
+            install -m 0755 "${src}" "scripts/${f}"
+            _fetched_scripts+=("${f}")
+          done
+
+          # Issue #10501: final-PR red-check helpers (classifier and the
+          # standalone final-CI repair). Optional: without them a failed
+          # required check is classified `test` and an undispatchable repair
+          # goes straight to the alert.
+          for f in ci_cancelled_rerun.py review_final_ci_failed.sh review_freshness_ci_failed.sh; do
+            src=".codex-workflow-src/scripts/${f}"
+            if [ ! -f "${src}" ] && [ -f ".codex-workflow-src-main/scripts/${f}" ]; then
+              src=".codex-workflow-src-main/scripts/${f}"
+            fi
+            if [ ! -f "${src}" ]; then
+              echo "::notice::Optional support script ${f} is unavailable on ${SCRIPT_REF}; the final-PR red-check repair falls back to the alert."
+              continue
+            fi
+            install -m 0755 "${src}" "scripts/${f}"
+            _fetched_scripts+=("${f}")
+          done
+
+          # Issue #9766: red-base approval hold helper sourced by the poller's
+          # stall-recovery plan gate. Optional: when absent, the checkout copy is
+          # removed (a consumer file is never sourced into this secret-bearing
+          # job) and the gate keeps the legacy behaviour (no hold).
+          for f in plan_base_ci_gate.sh; do
+            src=".codex-workflow-src/scripts/${f}"
+            if [ ! -f "${src}" ] && [ -f ".codex-workflow-src-main/scripts/${f}" ]; then
+              src=".codex-workflow-src-main/scripts/${f}"
+            fi
+            if [ ! -f "${src}" ]; then
+              echo "::notice::Optional red-base approval hold helper ${f} unavailable on ${SCRIPT_REF}; poller plan auto-approval is not held on a red base."
+              rm -f "scripts/${f}"
+              echo "PLAN_BASE_CI_GATE_STAGED=false" >> "$GITHUB_ENV"
+              continue
+            fi
+            install -m 0755 "${src}" "scripts/${f}"
+            _fetched_scripts+=("${f}")
+            # The poller sources the helper only when this flag is true.
+            echo "PLAN_BASE_CI_GATE_STAGED=true" >> "$GITHUB_ENV"
+          done
+
+          # Smoke-fixture project backstop sourced by the poller. Optional:
+          # when absent, the poller's stub leaves smoke fixture projects on the
+          # normal path (SMOKE_FIXTURE_REAP reason=helper_unavailable).
+          for f in orchestrate_poll_smoke_fixture_reap.sh; do
+            src=".codex-workflow-src/scripts/${f}"
+            if [ ! -f "${src}" ] && [ -f ".codex-workflow-src-main/scripts/${f}" ]; then
+              src=".codex-workflow-src-main/scripts/${f}"
+            fi
+            if [ ! -f "${src}" ]; then
+              echo "::notice::Optional support script ${f} is unavailable on ${SCRIPT_REF}; the smoke-fixture project backstop stays off."
               continue
             fi
             install -m 0755 "${src}" "scripts/${f}"
@@ -763,6 +1056,19 @@ jobs:
               exit 1
             fi
             install -m 0644 "${src}" "prompts/${pf}"
+          done
+
+          # Re-decompose remaining waves (issue #8427, P10). Optional: the
+          # poller checks each file with [ -f ] and skips the revise when one
+          # is missing, so a missing file never fails the poll.
+          for revise_asset in prompts/mode-judge-revise-option.txt prompts/_templates/mode-judge-revise-option.txt prompts/mode-orchestrate-revise.txt prompts/_templates/mode-orchestrate-revise.txt; do
+            asset_src=".codex-workflow-src/${revise_asset}"
+            if [ ! -f "${asset_src}" ] && [ -f ".codex-workflow-src-main/${revise_asset}" ]; then
+              asset_src=".codex-workflow-src-main/${revise_asset}"
+            fi
+            [ -f "${asset_src}" ] || continue
+            mkdir -p "$(dirname -- "${revise_asset}")"
+            install -m 0644 "${asset_src}" "${revise_asset}"
           done
 
           for security_prompt in mode-security-audit.txt mode-judge-security-pass-exhaustion.txt; do
@@ -900,6 +1206,12 @@ jobs:
       - name: Replay failed trusted reclarify commands
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          # Issue #10149: the stall judge lists the linked PR's review runs once and
+          # holds escalate_human/close_and_reissue while one waits for a runner.
+          STALL_JUDGE_LIVE_REVIEW_RUNS_ENABLED: ${{ vars.STALL_JUDGE_LIVE_REVIEW_RUNS_ENABLED || 'true' }}
+          SECURITY_AUDIT_TRACKER_PIPELINE_EXCLUDE_ENABLED: ${{ vars.SECURITY_AUDIT_TRACKER_PIPELINE_EXCLUDE_ENABLED || 'true' }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           STATIC_CONTEXT_AGENTS_MODE: ${{ vars.STATIC_CONTEXT_AGENTS_MODE || 'index' }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           RECLARIFY_REQUEUE_SWEEP_ONLY: "true"
@@ -912,10 +1224,22 @@ jobs:
           RECLARIFY_UNROUTED_GRACE_MINUTES: ${{ vars.RECLARIFY_UNROUTED_GRACE_MINUTES || '15' }}
           RECLARIFY_UNROUTED_MAX_AGE_HOURS: ${{ vars.RECLARIFY_UNROUTED_MAX_AGE_HOURS || '168' }}
           AUTOMATION_PATH_PLAN_AUTO_APPROVAL_ENABLED: ${{ vars.AUTOMATION_PATH_PLAN_AUTO_APPROVAL_ENABLED || 'true' }}
+          RED_BASE_APPROVAL_HOLD_ENABLED: ${{ vars.RED_BASE_APPROVAL_HOLD_ENABLED || 'true' }}
+          PIPELINE_WIP_CAP: ${{ vars.PIPELINE_WIP_CAP || '' }}
+          PIPELINE_WIP_CAP_EXEMPT_LABELS: ${{ vars.PIPELINE_WIP_CAP_EXEMPT_LABELS || 'ai:comprehensive-test-pending' }}
+          RED_BASE_HOLD_WORKFLOWS: ${{ vars.RED_BASE_HOLD_WORKFLOWS || '.github/workflows/ci.yml' }}
           HEAL_COUNTERFACTUAL_GATE_ENABLED: ${{ vars.HEAL_COUNTERFACTUAL_GATE_ENABLED || 'true' }}
+          HEAL_COUNTERFACTUAL_HOLD_EXPIRY_ENABLED: ${{ vars.HEAL_COUNTERFACTUAL_HOLD_EXPIRY_ENABLED || 'true' }}
+          HEAL_COUNTERFACTUAL_HOLD_MAX_DAYS: ${{ vars.HEAL_COUNTERFACTUAL_HOLD_MAX_DAYS || '3' }}
+          STALL_PR_RESOLVE_IMPLEMENTATION_FIRST_ENABLED: ${{ vars.STALL_PR_RESOLVE_IMPLEMENTATION_FIRST_ENABLED || 'true' }}
+          HEAL_STALE_AUTO_CLOSE_ENABLED: ${{ vars.HEAL_STALE_AUTO_CLOSE_ENABLED || 'true' }}
+          HEAL_STALE_GREEN_RUNS: ${{ vars.HEAL_STALE_GREEN_RUNS || '5' }}
+          HEAL_STALE_MIN_AGE_HOURS: ${{ vars.HEAL_STALE_MIN_AGE_HOURS || '24' }}
+          HEAL_TEST_ONLY_AUTO_APPROVE_ENABLED: ${{ vars.HEAL_TEST_ONLY_AUTO_APPROVE_ENABLED || 'true' }}
           ENFORCE_FILES_TOUCHED: ${{ vars.ENFORCE_FILES_TOUCHED || 'true' }}
           ALLOW_OUT_OF_SCOPE_FILES: ${{ vars.ALLOW_OUT_OF_SCOPE_FILES || 'false' }}
           PLAN_FILES_TOUCHED_GATE_ENABLED: ${{ vars.PLAN_FILES_TOUCHED_GATE_ENABLED || 'true' }}
+          SCOPE_GUARD_AUTO_ALLOW_PATHS: ${{ vars.SCOPE_GUARD_AUTO_ALLOW_PATHS || 'changelog.d/*.md,tests/fixtures/**' }}
         run: |
           set -euo pipefail
           # Consumers pinned to older support commits may not have this
@@ -994,6 +1318,8 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           if [ ! -f scripts/memory_helpers.sh ]; then
@@ -1039,6 +1365,8 @@ jobs:
           CLAUDE_FIXER_ENABLED: ${{ vars.CLAUDE_FIXER_ENABLED || 'true' }}
           AI_ENGINE_LABELS: ""
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           ENABLE_STANDALONE_STALL_RECOVERY: ${{ vars.ENABLE_STANDALONE_STALL_RECOVERY || 'true' }}
           ENABLE_STALL_JUDGE: ${{ vars.ENABLE_STALL_JUDGE || 'true' }}
         run: |
@@ -1179,6 +1507,8 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
           CLAUDE_POOL_AVAILABLE: ${{ steps.claude_pool.outputs.available || 'false' }}
           PROVIDER_OUTAGE_REVIEW_WORKFLOW: ${{ endsWith(github.repository, '/coding-workflows') && 'internal-review.yml' || 'ai-review.yml' }}
@@ -1210,6 +1540,18 @@ jobs:
           fi
           rm -f -- "${alert_file}" "${items_file}"
 
+      # ChatGPT account pool status for the alert below (ChatGPT trial plan
+      # Phase 4, Refs #8969): GET /v1/chatgpt/status, metadata only, never a
+      # token. Skipped when CHATGPT_POOL_HEALTH_ALERT_ENABLED is 'false'.
+      - name: Read ChatGPT pool status
+        id: chatgpt_pool_status
+        if: (((steps.ai_engine.outputs.any_claude == 'true' && steps.find_tracking.outputs.capacity_wait != 'true') || (steps.find_tracking.outputs.capacity_wait == 'true' && steps.pool_window.outputs.in_window == 'true'))) && vars.CHATGPT_POOL_HEALTH_ALERT_ENABLED != 'false'
+        continue-on-error: true
+        uses: ./.codex-workflow-src/.github/actions/chatgpt-pool-token
+        with:
+          mode: status
+          config_path: .codex-workflow-src/.github/ai/claude_engine.json
+
       - name: Alert on Claude pool accounts at the usage gate
         if: (steps.ai_engine.outputs.any_claude == 'true' && steps.find_tracking.outputs.capacity_wait != 'true') || (steps.find_tracking.outputs.capacity_wait == 'true' && steps.pool_window.outputs.in_window == 'true')
         continue-on-error: true
@@ -1222,6 +1564,9 @@ jobs:
           TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}
           TG_ADMIN_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID || '' }}
           ALERT_MSG_LEVEL: ${{ env.ALERT_MSG_LEVEL || vars.ALERT_MSG_LEVEL || 'WARNING' }}
+          CHATGPT_POOL_STATUS: ${{ steps.chatgpt_pool_status.outputs.status || '' }}
+          CHATGPT_POOL_HEALTH_ALERT_ENABLED: ${{ vars.CHATGPT_POOL_HEALTH_ALERT_ENABLED || 'true' }}
+          CHATGPT_POOL_ALERT_STALE_HOURS: ${{ vars.CHATGPT_POOL_ALERT_STALE_HOURS || '12' }}
         run: bash .codex-workflow-src/scripts/claude_pool_health_alert.sh
 
       # Daily Claude pool usage report: decides whether the
@@ -1245,16 +1590,34 @@ jobs:
         id: pool_daily_seen
         if: steps.pool_daily_slot.outputs.in_slot == 'true'
         continue-on-error: true
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: .claude-pool-daily-usage/sent
           key: claude-pool-daily-usage-v1-${{ steps.pool_daily_slot.outputs.date }}
           lookup-only: true
 
+      # Queue backpressure hysteresis marker (stuck-backlog Phase 3b). Cache
+      # keys cannot be overwritten, so each run saves under its own key and the
+      # next run restores the newest one by prefix. A miss reads as inactive.
+      - name: Restore queue backpressure state
+        id: queue_backpressure_restore
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/queue-backpressure-state
+          key: queue-backpressure-state-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: queue-backpressure-state-v1-
+
       - name: Process each tracking issue
         if: steps.find_tracking.outputs.has_work == 'true'
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          # Issue #10149: the stall judge lists the linked PR's review runs once and
+          # holds escalate_human/close_and_reissue while one waits for a runner.
+          STALL_JUDGE_LIVE_REVIEW_RUNS_ENABLED: ${{ vars.STALL_JUDGE_LIVE_REVIEW_RUNS_ENABLED || 'true' }}
+          SECURITY_AUDIT_TRACKER_PIPELINE_EXCLUDE_ENABLED: ${{ vars.SECURITY_AUDIT_TRACKER_PIPELINE_EXCLUDE_ENABLED || 'true' }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           STATIC_CONTEXT_AGENTS_MODE: ${{ vars.STATIC_CONTEXT_AGENTS_MODE || 'index' }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}
@@ -1277,6 +1640,7 @@ jobs:
           # Audit a clean worktree of the audited head (scripts/orchestrate_poll_process.sh
           # security_pass_prepare_audit_worktree); false audits the poller checkout in place.
           SECURITY_PASS_AUDIT_CLEAN_WORKTREE_ENABLED: ${{ vars.SECURITY_PASS_AUDIT_CLEAN_WORKTREE_ENABLED || 'true' }}
+          SECURITY_PASS_REBIND_ENABLED: ${{ vars.SECURITY_PASS_REBIND_ENABLED || 'true' }}
           # Claude engine (plan Phase 5c): the judges' engine, per tracking
           # issue (scripts/ai_engine.sh; CLAUDE_FIXER_ENABLED=false keeps
           # RB_JUDGE on codex).
@@ -1296,6 +1660,9 @@ jobs:
           ORCH_IMPLEMENTS_MARKER_ENABLED: ${{ vars.ORCH_IMPLEMENTS_MARKER_ENABLED || 'true' }}
           PREPUSH_TEST_GATE_MODE: ${{ vars.PREPUSH_TEST_GATE_MODE || 'repair' }}
           NEEDS_HUMAN_DIGEST_ENABLED: ${{ vars.NEEDS_HUMAN_DIGEST_ENABLED || 'true' }}
+          # PR #9839: release a PR's head-bound ai:needs-human latch once its head moved; false turns it off.
+          NEEDS_HUMAN_HEAD_LATCH_AUTO_RELEASE_ENABLED: ${{ vars.NEEDS_HUMAN_HEAD_LATCH_AUTO_RELEASE_ENABLED || 'true' }}
+          UNBLOCK_MAX_ROUNDS_PER_ITEM: ${{ vars.UNBLOCK_MAX_ROUNDS_PER_ITEM || '3' }}
           # Closes open unblock fix-ups whose source issue is closed (scripts/orphan_fixup_close.py); false turns it off.
           ORPHAN_FIXUP_CLOSE_ENABLED: ${{ vars.ORPHAN_FIXUP_CLOSE_ENABLED || 'true' }}
           ORPHAN_FIXUP_CLOSE_DRY_RUN: ${{ vars.ORPHAN_FIXUP_CLOSE_DRY_RUN || 'false' }}
@@ -1310,22 +1677,49 @@ jobs:
           MAX_SECURITY_PASS_KEEP_FIXING_ROUNDS: ${{ vars.MAX_SECURITY_PASS_KEEP_FIXING_ROUNDS || '2' }}
           SECURITY_PASS_ADVISORY_DEFER_UNTIL_MERGED: ${{ vars.SECURITY_PASS_ADVISORY_DEFER_UNTIL_MERGED || 'true' }}
           SECURITY_PASS_AUTO_RESET_ON_ENGINE_CHANGE: ${{ vars.SECURITY_PASS_AUTO_RESET_ON_ENGINE_CHANGE || 'true' }}
+          FINAL_MERGE_AUTO_RESUME_ENABLED: ${{ vars.FINAL_MERGE_AUTO_RESUME_ENABLED || 'true' }}
           # One-shot re-dispatch of projects parked by a stale integration-branch
           # validation wrapper pin (issue #7138).
           VALIDATION_STALE_PIN_AUTO_RECOVER_ENABLED: ${{ vars.VALIDATION_STALE_PIN_AUTO_RECOVER_ENABLED || 'true' }}
           VALIDATION_HARNESS_HEAL_ENABLED: ${{ vars.VALIDATION_HARNESS_HEAL_ENABLED || 'true' }}
           VALIDATION_HARNESS_HOLD_MAX_DAYS: ${{ vars.VALIDATION_HARNESS_HOLD_MAX_DAYS || '14' }}
+          DEPENDENCY_WAIT_RESUME_ENABLED: ${{ vars.DEPENDENCY_WAIT_RESUME_ENABLED || 'true' }}
+          DEPENDENCY_WAIT_ESCALATE_DAYS: ${{ vars.DEPENDENCY_WAIT_ESCALATE_DAYS || '7' }}
           VALIDATION_HARNESS_MAX_RESUMES_PER_FP: ${{ vars.VALIDATION_HARNESS_MAX_RESUMES_PER_FP || '2' }}
           VALIDATION_HARNESS_MAX_RESUMES: ${{ vars.VALIDATION_HARNESS_MAX_RESUMES || '4' }}
           VALIDATION_HARNESS_ROUTE_LOGIN: ${{ vars.VALIDATION_HARNESS_ROUTE_LOGIN || '' }}
+          HARNESS_HEAL_AUTO_REVALIDATE_ENABLED: ${{ vars.HARNESS_HEAL_AUTO_REVALIDATE_ENABLED || 'true' }}
           STAGED_SUPPORT_LATCH_AUTO_RELEASE_ENABLED: ${{ vars.STAGED_SUPPORT_LATCH_AUTO_RELEASE_ENABLED || 'true' }}
           # Issue #7657: the close sweep leaves a bound partial-delivery PR's issue open.
           PARTIAL_DELIVERY_TRACKING_ENABLED: ${{ vars.PARTIAL_DELIVERY_TRACKING_ENABLED || 'true' }}
           AUTOMATION_PATH_PLAN_AUTO_APPROVAL_ENABLED: ${{ vars.AUTOMATION_PATH_PLAN_AUTO_APPROVAL_ENABLED || 'true' }}
+          RED_BASE_APPROVAL_HOLD_ENABLED: ${{ vars.RED_BASE_APPROVAL_HOLD_ENABLED || 'true' }}
+          PIPELINE_WIP_CAP: ${{ vars.PIPELINE_WIP_CAP || '' }}
+          PIPELINE_WIP_CAP_EXEMPT_LABELS: ${{ vars.PIPELINE_WIP_CAP_EXEMPT_LABELS || 'ai:comprehensive-test-pending' }}
+          RED_BASE_HOLD_WORKFLOWS: ${{ vars.RED_BASE_HOLD_WORKFLOWS || '.github/workflows/ci.yml' }}
           HEAL_COUNTERFACTUAL_GATE_ENABLED: ${{ vars.HEAL_COUNTERFACTUAL_GATE_ENABLED || 'true' }}
+          HEAL_COUNTERFACTUAL_HOLD_EXPIRY_ENABLED: ${{ vars.HEAL_COUNTERFACTUAL_HOLD_EXPIRY_ENABLED || 'true' }}
+          HEAL_COUNTERFACTUAL_HOLD_MAX_DAYS: ${{ vars.HEAL_COUNTERFACTUAL_HOLD_MAX_DAYS || '3' }}
+          STALL_PR_RESOLVE_IMPLEMENTATION_FIRST_ENABLED: ${{ vars.STALL_PR_RESOLVE_IMPLEMENTATION_FIRST_ENABLED || 'true' }}
+          HEAL_STALE_AUTO_CLOSE_ENABLED: ${{ vars.HEAL_STALE_AUTO_CLOSE_ENABLED || 'true' }}
+          HEAL_STALE_GREEN_RUNS: ${{ vars.HEAL_STALE_GREEN_RUNS || '5' }}
+          HEAL_STALE_MIN_AGE_HOURS: ${{ vars.HEAL_STALE_MIN_AGE_HOURS || '24' }}
+          # Issue #9732: standalone attempt_merge waits on the review auto-merge rule;
+          # self-repo ci.yml has no pull_request trigger, so the wait dispatches final CI (same value as the sweep).
+          STALL_MERGE_REQUIRED_CHECKS_ENABLED: ${{ vars.STALL_MERGE_REQUIRED_CHECKS_ENABLED || 'true' }}
+          REVIEW_FINAL_CI_WORKFLOW: ${{ github.repository == 'shubhodeep1/coding-workflows' && 'ci.yml' || '' }}
+          # Delta final CI (Q12 A); empty = on in coding-workflows only, false = full suite.
+          FINAL_CI_DELTA_ENABLED: ${{ vars.FINAL_CI_DELTA_ENABLED || '' }}
+          # Same required-check resolution as the review auto-merge path (review_autofix.yml).
+          AUTO_MERGE_REQUIRED_CI_CHECK: ${{ vars.AUTO_MERGE_REQUIRED_CI_CHECK || '' }}
+          AUTO_MERGE_WAIT_WORKFLOWS: ${{ vars.AUTO_MERGE_WAIT_WORKFLOWS || 'CI' }}
+          # Gap cap between main -> integration syncs (run-volume plan item 3); 0 syncs every tick.
+          INTEGRATION_SYNC_MIN_INTERVAL_SECS: ${{ vars.INTEGRATION_SYNC_MIN_INTERVAL_SECS || '86400' }}
+          HEAL_TEST_ONLY_AUTO_APPROVE_ENABLED: ${{ vars.HEAL_TEST_ONLY_AUTO_APPROVE_ENABLED || 'true' }}
           ENFORCE_FILES_TOUCHED: ${{ vars.ENFORCE_FILES_TOUCHED || 'true' }}
           ALLOW_OUT_OF_SCOPE_FILES: ${{ vars.ALLOW_OUT_OF_SCOPE_FILES || 'false' }}
           PLAN_FILES_TOUCHED_GATE_ENABLED: ${{ vars.PLAN_FILES_TOUCHED_GATE_ENABLED || 'true' }}
+          SCOPE_GUARD_AUTO_ALLOW_PATHS: ${{ vars.SCOPE_GUARD_AUTO_ALLOW_PATHS || 'changelog.d/*.md,tests/fixtures/**' }}
           MAX_VALIDATE_CYCLES: ${{ vars.MAX_VALIDATE_CYCLES || '3' }}
           VALIDATE_WORKFLOW_NAME: ${{ vars.VALIDATE_WORKFLOW_NAME || 'ai-validate.yml' }}
           APPLY_ANALYSIS_ON_MAIN_ENABLED: ${{ vars.APPLY_ANALYSIS_ON_MAIN_ENABLED || 'true' }}
@@ -1336,6 +1730,9 @@ jobs:
           COMPREHENSIVE_CYCLE_BOT_LOGINS: ${{ vars.COMPREHENSIVE_CYCLE_BOT_LOGINS || 'github-actions[bot]' }}
           COMPREHENSIVE_CYCLE_MARKER_TRUSTED_ASSOCIATIONS: ${{ vars.COMPREHENSIVE_CYCLE_MARKER_TRUSTED_ASSOCIATIONS || 'OWNER,MEMBER,COLLABORATOR' }}
           COMPREHENSIVE_VERIFICATION_RETRY_MAX: ${{ vars.COMPREHENSIVE_VERIFICATION_RETRY_MAX || '24' }}
+          # Release-blocker heal reports from the promote cycle (Refs #8291).
+          RELEASE_BLOCKER_HEAL_ENABLED: ${{ vars.RELEASE_BLOCKER_HEAL_ENABLED || 'true' }}
+          RELEASE_BLOCKER_HEAL_PY: scripts/workflow_failure_heal.py
           MAX_JUDGE_CYCLES: ${{ vars.MAX_JUDGE_CYCLES || '25' }}
           # Master switch for the orchestrator-aware PR autofix flow.  Read
           # by the final-PR-phase MAX_JUDGE_CYCLES cap bypass in
@@ -1347,13 +1744,42 @@ jobs:
           ORCH_TASK_FILES_ENABLED: ${{ vars.ORCH_TASK_FILES_ENABLED || 'false' }}
           ORCH_STATE_PRUNE_ENABLED: ${{ vars.ORCH_STATE_PRUNE_ENABLED || 'true' }}
           ORCH_STATE_PRUNE_MAX_DELETES: ${{ vars.ORCH_STATE_PRUNE_MAX_DELETES || '50' }}
+          ORCH_STATE_SKIP_UNCHANGED: ${{ vars.ORCH_STATE_SKIP_UNCHANGED || 'true' }}
+          # zlib-compress new ORCHESTRATOR_STATE_V2 chains (readers accept both
+          # forms). On by default: every consumer pin has carried the reader
+          # since v1.47.7. Set the variable to 'false' for uncompressed chains.
+          ORCH_STATE_COMPRESS: ${{ vars.ORCH_STATE_COMPRESS || 'true' }}
           ENABLE_CLEAN_WAVE_JUDGE_SKIP: ${{ vars.ENABLE_CLEAN_WAVE_JUDGE_SKIP || 'true' }}
           MAX_REVIEW_BLOCKED_RETRIES: ${{ vars.MAX_REVIEW_BLOCKED_RETRIES || '2' }}
           RB_JUDGE_ISOLATION_MAX_FAILURES: ${{ vars.RB_JUDGE_ISOLATION_MAX_FAILURES || '3' }}
           JUDGE_ISOLATION_MAX_FAILURES: ${{ vars.JUDGE_ISOLATION_MAX_FAILURES || '3' }}
           STALL_THRESHOLD_MINUTES: ${{ vars.STALL_THRESHOLD_MINUTES || '120' }}
+          # Issue #10458: re-run a review run that lost its runner once; 'false' turns it off.
+          REVIEW_RUNNER_LOST_RERUN_ENABLED: ${{ vars.REVIEW_RUNNER_LOST_RERUN_ENABLED || 'true' }}
+          # Queue backpressure with hysteresis (scripts/orchestrate_poll_process.sh
+          # queue_backpressure_holds_dispatch): on at depth >= HIGH, off below
+          # LOW, held in between from the cached marker. HIGH=-1 turns it off.
+          ACTIONS_QUEUE_BACKPRESSURE_HIGH: ${{ vars.ACTIONS_QUEUE_BACKPRESSURE_HIGH || '150' }}
+          ACTIONS_QUEUE_BACKPRESSURE_LOW: ${{ vars.ACTIONS_QUEUE_BACKPRESSURE_LOW || '50' }}
+          QUEUED_RUN_ZOMBIE_MINUTES: ${{ vars.QUEUED_RUN_ZOMBIE_MINUTES || '1440' }}
+          QUEUE_BACKPRESSURE_STATE_FILE: ${{ runner.temp }}/queue-backpressure-state/state.json
           # Merge-base freshness gate (scripts/pr_checks_lib.sh, Q35: A).
           MERGE_BASE_FRESHNESS_ENABLED: ${{ vars.MERGE_BASE_FRESHNESS_ENABLED || 'true' }}
+          MERGE_LEASE_ENABLED: ${{ vars.MERGE_LEASE_ENABLED || 'true' }}
+          MERGE_LEASE_TTL_MINUTES: ${{ vars.MERGE_LEASE_TTL_MINUTES || '480' }}
+          MERGE_LEASE_WAIT_LABEL: ${{ vars.MERGE_LEASE_WAIT_LABEL || 'ai:merge-lease-wait' }}
+          # Verdict-wait skip for the stall judge dispatch (issue #9991); 'false' restores it.
+          VERDICT_WAIT_DISPATCH_SKIP_ENABLED: ${{ vars.VERDICT_WAIT_DISPATCH_SKIP_ENABLED || 'true' }}
+          MERGE_LEASE_REVOKE_ENABLED: ${{ vars.MERGE_LEASE_REVOKE_ENABLED || 'true' }}
+          MERGE_LEASE_SOURCE_ISSUE_GUARD_ENABLED: ${{ vars.MERGE_LEASE_SOURCE_ISSUE_GUARD_ENABLED || 'true' }}
+          MERGE_LEASE_IDLE_MINUTES: ${{ vars.MERGE_LEASE_IDLE_MINUTES || '180' }}
+          MERGE_LEASE_READY_GRANT_ENABLED: ${{ vars.MERGE_LEASE_READY_GRANT_ENABLED || 'true' }}
+          MERGE_LEASE_CONFLICT_RELEASE_ENABLED: ${{ vars.MERGE_LEASE_CONFLICT_RELEASE_ENABLED || 'true' }}
+          MERGE_LEASE_CONFLICT_RELEASED_LABEL: ${{ vars.MERGE_LEASE_CONFLICT_RELEASED_LABEL || 'ai:merge-lease-conflict-released' }}
+          MERGE_BASE_SYNC_DELTA_MAX_TEST_FILES: ${{ vars.MERGE_BASE_SYNC_DELTA_MAX_TEST_FILES || '60' }}
+          MERGE_LEASE_PRIORITY_HEAD_PREFIXES: ${{ vars.MERGE_LEASE_PRIORITY_HEAD_PREFIXES || 'auto/forward-merge-stable-' }}
+          MERGE_LEASE_SOFT_PATHS: ${{ vars.MERGE_LEASE_SOFT_PATHS || 'README.md,agents.md,AGENTS.md,docs/INVENTORY.md,CHANGELOG.md,agents.d/,changelog.d/' }}
+          MERGE_LEASE_MAX_HOLDERS: ${{ vars.MERGE_LEASE_MAX_HOLDERS || '2' }}
           MERGE_BASE_FRESHNESS_MAX_SYNCS: ${{ vars.MERGE_BASE_FRESHNESS_MAX_SYNCS || '2' }}
           # Freshness window (minutes) the in-flight / zombie guards use for
           # review-family runs (AI Review / Internal Review / Review Autofix),
@@ -1368,11 +1794,23 @@ jobs:
           STALL_THRESHOLD_AWAITING_APPROVAL_MINUTES: ${{ vars.STALL_THRESHOLD_AWAITING_APPROVAL_MINUTES || '' }}
           STALL_THRESHOLD_IMPLEMENTING_MINUTES: ${{ vars.STALL_THRESHOLD_IMPLEMENTING_MINUTES || '' }}
           STALL_THRESHOLD_DONE_MINUTES: ${{ vars.STALL_THRESHOLD_DONE_MINUTES || '' }}
+          # Issue #9892: merge-lease hold lapse, close_and_reissue green-PR guard
+          # kill switch, and the lease-wait label the hold reads (script defaults:
+          # 1440, true, ai:merge-lease-wait).
+          STALL_MERGE_LEASE_WAIT_MAX_MINUTES: ${{ vars.STALL_MERGE_LEASE_WAIT_MAX_MINUTES || '' }}
+          STALL_REISSUE_GREEN_PR_GUARD_ENABLED: ${{ vars.STALL_REISSUE_GREEN_PR_GUARD_ENABLED || '' }}
           STALL_THRESHOLD_READY_TO_MERGE_MINUTES: ${{ vars.STALL_THRESHOLD_READY_TO_MERGE_MINUTES || '' }}
           MAX_STALL_RECOVERIES_PER_ISSUE: ${{ vars.MAX_STALL_RECOVERIES_PER_ISSUE || '5' }}
+          STALL_FINGERPRINT_BREAKER_ENABLED: ${{ vars.STALL_FINGERPRINT_BREAKER_ENABLED || 'true' }}
+          STALL_FINGERPRINT_REPEAT_MAX: ${{ vars.STALL_FINGERPRINT_REPEAT_MAX || '2' }}
           # Standalone conflict sweep: page once per PR head after this many
           # automatic resolution attempts (0 disables the alert).
           STANDALONE_CONFLICT_STUCK_ALERT_ATTEMPTS: ${{ vars.STANDALONE_CONFLICT_STUCK_ALERT_ATTEMPTS || '3' }}
+          JUDGE_FILES_TOUCHED_COMPANIONS_ENABLED: ${{ vars.JUDGE_FILES_TOUCHED_COMPANIONS_ENABLED || 'true' }}
+          # Issue-less review retry pass (issue #9487): re-dispatches per cycle at
+          # most this many failed reviews of PRs with no linked issue (0 logs only).
+          ISSUELESS_REVIEW_RETRY_MAX_PER_CYCLE: ${{ vars.ISSUELESS_REVIEW_RETRY_MAX_PER_CYCLE || '5' }}
+          ISSUELESS_REVIEW_RETRY_MAX_AGE_DAYS: ${{ vars.ISSUELESS_REVIEW_RETRY_MAX_AGE_DAYS || '7' }}
           # Standalone conflict / no-op sweeps page for real standalone PRs even
           # when every tracking issue is a smoke fixture (find_tracking's SILENT
           # override, issue #7177), so read vars, not env.
@@ -1391,7 +1829,11 @@ jobs:
           ENABLE_STALL_JUDGE: ${{ vars.ENABLE_STALL_JUDGE || 'true' }}
           ENABLE_STALL_HUMAN_TERMINALIZATION: ${{ vars.ENABLE_STALL_HUMAN_TERMINALIZATION || 'false' }}
           ENABLE_STANDALONE_STALL_RECOVERY: ${{ vars.ENABLE_STANDALONE_STALL_RECOVERY || 'true' }}
+          # Issue #8685: close a complete project's tracking issue once its follow-ups settle.
+          ORCHESTRATOR_CLOSE_COMPLETED_TRACKING: ${{ vars.ORCHESTRATOR_CLOSE_COMPLETED_TRACKING || 'true' }}
           ENABLE_STALL_MERGED_PR_GUARD: ${{ vars.ENABLE_STALL_MERGED_PR_GUARD || 'true' }}
+          UNBLOCK_EXISTING_PR_ROUTING_ENABLED: ${{ vars.UNBLOCK_EXISTING_PR_ROUTING_ENABLED || 'true' }}
+          UNBLOCK_REISSUE_OWN_PR_GUARD_ENABLED: ${{ vars.UNBLOCK_REISSUE_OWN_PR_GUARD_ENABLED || 'true' }}
           # Issue #6680 kill switch for closing and re-issuing a PR whose only
           # host-only conflicts are retired files the base no longer has.
           STALL_RETIRED_CONFLICT_REISSUE_ENABLED: ${{ vars.STALL_RETIRED_CONFLICT_REISSUE_ENABLED || 'true' }}
@@ -1419,6 +1861,9 @@ jobs:
           MAX_VALIDATION_FIX_BATCH_CYCLES: ${{ vars.MAX_VALIDATION_FIX_BATCH_CYCLES || '30' }}
           BRANCH_REBUILD_ENABLED: ${{ vars.BRANCH_REBUILD_ENABLED || 'false' }}
           INTEGRATION_CONFLICT_PARK_ENABLED: ${{ vars.INTEGRATION_CONFLICT_PARK_ENABLED || 'true' }}
+          # Stuck-states P12: resolve db/contracts entrypoint-list append
+          # conflicts in the integration sync without the LLM resolver.
+          ORCH_SYNC_CONTRACT_LIST_UNION_ENABLED: ${{ vars.ORCH_SYNC_CONTRACT_LIST_UNION_ENABLED || 'true' }}
           INTEGRATION_CONFLICT_PARK_GATE_CAP: ${{ vars.INTEGRATION_CONFLICT_PARK_GATE_CAP || vars.REVIEW_FAILURE_FINGERPRINT_MAX_IDENTICAL || '3' }}
           BRANCH_REBUILD_THRESHOLD_HOURS: ${{ vars.BRANCH_REBUILD_THRESHOLD_HOURS || '24' }}
           BRANCH_REBUILD_COOLDOWN_HOURS: ${{ vars.BRANCH_REBUILD_COOLDOWN_HOURS || '48' }}
@@ -1479,6 +1924,12 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          # Issue #10149: the stall judge lists the linked PR's review runs once and
+          # holds escalate_human/close_and_reissue while one waits for a runner.
+          STALL_JUDGE_LIVE_REVIEW_RUNS_ENABLED: ${{ vars.STALL_JUDGE_LIVE_REVIEW_RUNS_ENABLED || 'true' }}
+          SECURITY_AUDIT_TRACKER_PIPELINE_EXCLUDE_ENABLED: ${{ vars.SECURITY_AUDIT_TRACKER_PIPELINE_EXCLUDE_ENABLED || 'true' }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           STATIC_CONTEXT_AGENTS_MODE: ${{ vars.STATIC_CONTEXT_AGENTS_MODE || 'index' }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}
@@ -1498,6 +1949,7 @@ jobs:
           SECURITY_AUDIT_LINE_OWNERSHIP_HUNK_WINDOW: ${{ vars.SECURITY_AUDIT_LINE_OWNERSHIP_HUNK_WINDOW || '40' }}
           SECURITY_PASS_EXHAUSTION_JUDGE_ENABLED: ${{ vars.SECURITY_PASS_EXHAUSTION_JUDGE_ENABLED || 'true' }}
           SECURITY_PASS_AUDIT_CLEAN_WORKTREE_ENABLED: ${{ vars.SECURITY_PASS_AUDIT_CLEAN_WORKTREE_ENABLED || 'true' }}
+          SECURITY_PASS_REBIND_ENABLED: ${{ vars.SECURITY_PASS_REBIND_ENABLED || 'true' }}
           AI_ENGINE: ${{ vars.AI_ENGINE || '' }}
           AI_ENGINE_WAVE_JUDGE: ${{ vars.AI_ENGINE_WAVE_JUDGE || '' }}
           AI_ENGINE_STALL_JUDGE: ${{ vars.AI_ENGINE_STALL_JUDGE || '' }}
@@ -1514,6 +1966,9 @@ jobs:
           ORCH_IMPLEMENTS_MARKER_ENABLED: ${{ vars.ORCH_IMPLEMENTS_MARKER_ENABLED || 'true' }}
           PREPUSH_TEST_GATE_MODE: ${{ vars.PREPUSH_TEST_GATE_MODE || 'repair' }}
           NEEDS_HUMAN_DIGEST_ENABLED: ${{ vars.NEEDS_HUMAN_DIGEST_ENABLED || 'true' }}
+          # PR #9839: release a PR's head-bound ai:needs-human latch once its head moved; false turns it off.
+          NEEDS_HUMAN_HEAD_LATCH_AUTO_RELEASE_ENABLED: ${{ vars.NEEDS_HUMAN_HEAD_LATCH_AUTO_RELEASE_ENABLED || 'true' }}
+          UNBLOCK_MAX_ROUNDS_PER_ITEM: ${{ vars.UNBLOCK_MAX_ROUNDS_PER_ITEM || '3' }}
           # Closes open unblock fix-ups whose source issue is closed (scripts/orphan_fixup_close.py); false turns it off.
           ORPHAN_FIXUP_CLOSE_ENABLED: ${{ vars.ORPHAN_FIXUP_CLOSE_ENABLED || 'true' }}
           ORPHAN_FIXUP_CLOSE_DRY_RUN: ${{ vars.ORPHAN_FIXUP_CLOSE_DRY_RUN || 'false' }}
@@ -1528,20 +1983,47 @@ jobs:
           MAX_SECURITY_PASS_KEEP_FIXING_ROUNDS: ${{ vars.MAX_SECURITY_PASS_KEEP_FIXING_ROUNDS || '2' }}
           SECURITY_PASS_ADVISORY_DEFER_UNTIL_MERGED: ${{ vars.SECURITY_PASS_ADVISORY_DEFER_UNTIL_MERGED || 'true' }}
           SECURITY_PASS_AUTO_RESET_ON_ENGINE_CHANGE: ${{ vars.SECURITY_PASS_AUTO_RESET_ON_ENGINE_CHANGE || 'true' }}
+          FINAL_MERGE_AUTO_RESUME_ENABLED: ${{ vars.FINAL_MERGE_AUTO_RESUME_ENABLED || 'true' }}
           VALIDATION_STALE_PIN_AUTO_RECOVER_ENABLED: ${{ vars.VALIDATION_STALE_PIN_AUTO_RECOVER_ENABLED || 'true' }}
           VALIDATION_HARNESS_HEAL_ENABLED: ${{ vars.VALIDATION_HARNESS_HEAL_ENABLED || 'true' }}
           VALIDATION_HARNESS_HOLD_MAX_DAYS: ${{ vars.VALIDATION_HARNESS_HOLD_MAX_DAYS || '14' }}
+          DEPENDENCY_WAIT_RESUME_ENABLED: ${{ vars.DEPENDENCY_WAIT_RESUME_ENABLED || 'true' }}
+          DEPENDENCY_WAIT_ESCALATE_DAYS: ${{ vars.DEPENDENCY_WAIT_ESCALATE_DAYS || '7' }}
           VALIDATION_HARNESS_MAX_RESUMES_PER_FP: ${{ vars.VALIDATION_HARNESS_MAX_RESUMES_PER_FP || '2' }}
           VALIDATION_HARNESS_MAX_RESUMES: ${{ vars.VALIDATION_HARNESS_MAX_RESUMES || '4' }}
           VALIDATION_HARNESS_ROUTE_LOGIN: ${{ vars.VALIDATION_HARNESS_ROUTE_LOGIN || '' }}
+          HARNESS_HEAL_AUTO_REVALIDATE_ENABLED: ${{ vars.HARNESS_HEAL_AUTO_REVALIDATE_ENABLED || 'true' }}
           STAGED_SUPPORT_LATCH_AUTO_RELEASE_ENABLED: ${{ vars.STAGED_SUPPORT_LATCH_AUTO_RELEASE_ENABLED || 'true' }}
           # Issue #7657: the close sweep leaves a bound partial-delivery PR's issue open.
           PARTIAL_DELIVERY_TRACKING_ENABLED: ${{ vars.PARTIAL_DELIVERY_TRACKING_ENABLED || 'true' }}
           AUTOMATION_PATH_PLAN_AUTO_APPROVAL_ENABLED: ${{ vars.AUTOMATION_PATH_PLAN_AUTO_APPROVAL_ENABLED || 'true' }}
+          RED_BASE_APPROVAL_HOLD_ENABLED: ${{ vars.RED_BASE_APPROVAL_HOLD_ENABLED || 'true' }}
+          PIPELINE_WIP_CAP: ${{ vars.PIPELINE_WIP_CAP || '' }}
+          PIPELINE_WIP_CAP_EXEMPT_LABELS: ${{ vars.PIPELINE_WIP_CAP_EXEMPT_LABELS || 'ai:comprehensive-test-pending' }}
+          RED_BASE_HOLD_WORKFLOWS: ${{ vars.RED_BASE_HOLD_WORKFLOWS || '.github/workflows/ci.yml' }}
           HEAL_COUNTERFACTUAL_GATE_ENABLED: ${{ vars.HEAL_COUNTERFACTUAL_GATE_ENABLED || 'true' }}
+          HEAL_COUNTERFACTUAL_HOLD_EXPIRY_ENABLED: ${{ vars.HEAL_COUNTERFACTUAL_HOLD_EXPIRY_ENABLED || 'true' }}
+          HEAL_COUNTERFACTUAL_HOLD_MAX_DAYS: ${{ vars.HEAL_COUNTERFACTUAL_HOLD_MAX_DAYS || '3' }}
+          STALL_PR_RESOLVE_IMPLEMENTATION_FIRST_ENABLED: ${{ vars.STALL_PR_RESOLVE_IMPLEMENTATION_FIRST_ENABLED || 'true' }}
+          HEAL_STALE_AUTO_CLOSE_ENABLED: ${{ vars.HEAL_STALE_AUTO_CLOSE_ENABLED || 'true' }}
+          HEAL_STALE_GREEN_RUNS: ${{ vars.HEAL_STALE_GREEN_RUNS || '5' }}
+          HEAL_STALE_MIN_AGE_HOURS: ${{ vars.HEAL_STALE_MIN_AGE_HOURS || '24' }}
+          # Issue #9732: standalone attempt_merge waits on the review auto-merge rule;
+          # self-repo ci.yml has no pull_request trigger, so the wait dispatches final CI (same value as the sweep).
+          STALL_MERGE_REQUIRED_CHECKS_ENABLED: ${{ vars.STALL_MERGE_REQUIRED_CHECKS_ENABLED || 'true' }}
+          REVIEW_FINAL_CI_WORKFLOW: ${{ github.repository == 'shubhodeep1/coding-workflows' && 'ci.yml' || '' }}
+          # Delta final CI (Q12 A); empty = on in coding-workflows only, false = full suite.
+          FINAL_CI_DELTA_ENABLED: ${{ vars.FINAL_CI_DELTA_ENABLED || '' }}
+          # Same required-check resolution as the review auto-merge path (review_autofix.yml).
+          AUTO_MERGE_REQUIRED_CI_CHECK: ${{ vars.AUTO_MERGE_REQUIRED_CI_CHECK || '' }}
+          AUTO_MERGE_WAIT_WORKFLOWS: ${{ vars.AUTO_MERGE_WAIT_WORKFLOWS || 'CI' }}
+          # Gap cap between main -> integration syncs (run-volume plan item 3); 0 syncs every tick.
+          INTEGRATION_SYNC_MIN_INTERVAL_SECS: ${{ vars.INTEGRATION_SYNC_MIN_INTERVAL_SECS || '86400' }}
+          HEAL_TEST_ONLY_AUTO_APPROVE_ENABLED: ${{ vars.HEAL_TEST_ONLY_AUTO_APPROVE_ENABLED || 'true' }}
           ENFORCE_FILES_TOUCHED: ${{ vars.ENFORCE_FILES_TOUCHED || 'true' }}
           ALLOW_OUT_OF_SCOPE_FILES: ${{ vars.ALLOW_OUT_OF_SCOPE_FILES || 'false' }}
           PLAN_FILES_TOUCHED_GATE_ENABLED: ${{ vars.PLAN_FILES_TOUCHED_GATE_ENABLED || 'true' }}
+          SCOPE_GUARD_AUTO_ALLOW_PATHS: ${{ vars.SCOPE_GUARD_AUTO_ALLOW_PATHS || 'changelog.d/*.md,tests/fixtures/**' }}
           MAX_VALIDATE_CYCLES: ${{ vars.MAX_VALIDATE_CYCLES || '3' }}
           VALIDATE_WORKFLOW_NAME: ${{ vars.VALIDATE_WORKFLOW_NAME || 'ai-validate.yml' }}
           APPLY_ANALYSIS_ON_MAIN_ENABLED: ${{ vars.APPLY_ANALYSIS_ON_MAIN_ENABLED || 'true' }}
@@ -1552,17 +2034,49 @@ jobs:
           COMPREHENSIVE_CYCLE_BOT_LOGINS: ${{ vars.COMPREHENSIVE_CYCLE_BOT_LOGINS || 'github-actions[bot]' }}
           COMPREHENSIVE_CYCLE_MARKER_TRUSTED_ASSOCIATIONS: ${{ vars.COMPREHENSIVE_CYCLE_MARKER_TRUSTED_ASSOCIATIONS || 'OWNER,MEMBER,COLLABORATOR' }}
           COMPREHENSIVE_VERIFICATION_RETRY_MAX: ${{ vars.COMPREHENSIVE_VERIFICATION_RETRY_MAX || '24' }}
+          # Release-blocker heal reports from the promote cycle (Refs #8291).
+          RELEASE_BLOCKER_HEAL_ENABLED: ${{ vars.RELEASE_BLOCKER_HEAL_ENABLED || 'true' }}
+          RELEASE_BLOCKER_HEAL_PY: scripts/workflow_failure_heal.py
           MAX_JUDGE_CYCLES: ${{ vars.MAX_JUDGE_CYCLES || '25' }}
           ORCH_PR_AUTOFIX_FLOW_ENABLED: ${{ vars.ORCH_PR_AUTOFIX_FLOW_ENABLED || 'true' }}
           ORCH_TASK_FILES_ENABLED: ${{ vars.ORCH_TASK_FILES_ENABLED || 'false' }}
           ORCH_STATE_PRUNE_ENABLED: ${{ vars.ORCH_STATE_PRUNE_ENABLED || 'true' }}
           ORCH_STATE_PRUNE_MAX_DELETES: ${{ vars.ORCH_STATE_PRUNE_MAX_DELETES || '50' }}
+          ORCH_STATE_SKIP_UNCHANGED: ${{ vars.ORCH_STATE_SKIP_UNCHANGED || 'true' }}
+          # zlib-compress new ORCHESTRATOR_STATE_V2 chains (readers accept both
+          # forms). On by default: every consumer pin has carried the reader
+          # since v1.47.7. Set the variable to 'false' for uncompressed chains.
+          ORCH_STATE_COMPRESS: ${{ vars.ORCH_STATE_COMPRESS || 'true' }}
           ENABLE_CLEAN_WAVE_JUDGE_SKIP: ${{ vars.ENABLE_CLEAN_WAVE_JUDGE_SKIP || 'true' }}
           MAX_REVIEW_BLOCKED_RETRIES: ${{ vars.MAX_REVIEW_BLOCKED_RETRIES || '2' }}
           RB_JUDGE_ISOLATION_MAX_FAILURES: ${{ vars.RB_JUDGE_ISOLATION_MAX_FAILURES || '3' }}
           JUDGE_ISOLATION_MAX_FAILURES: ${{ vars.JUDGE_ISOLATION_MAX_FAILURES || '3' }}
           STALL_THRESHOLD_MINUTES: ${{ vars.STALL_THRESHOLD_MINUTES || '120' }}
+          # Issue #10458: re-run a review run that lost its runner once; 'false' turns it off.
+          REVIEW_RUNNER_LOST_RERUN_ENABLED: ${{ vars.REVIEW_RUNNER_LOST_RERUN_ENABLED || 'true' }}
+          # Queue backpressure with hysteresis (scripts/orchestrate_poll_process.sh
+          # queue_backpressure_holds_dispatch): on at depth >= HIGH, off below
+          # LOW, held in between from the cached marker. HIGH=-1 turns it off.
+          ACTIONS_QUEUE_BACKPRESSURE_HIGH: ${{ vars.ACTIONS_QUEUE_BACKPRESSURE_HIGH || '150' }}
+          ACTIONS_QUEUE_BACKPRESSURE_LOW: ${{ vars.ACTIONS_QUEUE_BACKPRESSURE_LOW || '50' }}
+          QUEUED_RUN_ZOMBIE_MINUTES: ${{ vars.QUEUED_RUN_ZOMBIE_MINUTES || '1440' }}
+          QUEUE_BACKPRESSURE_STATE_FILE: ${{ runner.temp }}/queue-backpressure-state/state.json
           MERGE_BASE_FRESHNESS_ENABLED: ${{ vars.MERGE_BASE_FRESHNESS_ENABLED || 'true' }}
+          MERGE_LEASE_ENABLED: ${{ vars.MERGE_LEASE_ENABLED || 'true' }}
+          MERGE_LEASE_TTL_MINUTES: ${{ vars.MERGE_LEASE_TTL_MINUTES || '480' }}
+          MERGE_LEASE_WAIT_LABEL: ${{ vars.MERGE_LEASE_WAIT_LABEL || 'ai:merge-lease-wait' }}
+          # Verdict-wait skip for the stall judge dispatch (issue #9991); 'false' restores it.
+          VERDICT_WAIT_DISPATCH_SKIP_ENABLED: ${{ vars.VERDICT_WAIT_DISPATCH_SKIP_ENABLED || 'true' }}
+          MERGE_LEASE_REVOKE_ENABLED: ${{ vars.MERGE_LEASE_REVOKE_ENABLED || 'true' }}
+          MERGE_LEASE_SOURCE_ISSUE_GUARD_ENABLED: ${{ vars.MERGE_LEASE_SOURCE_ISSUE_GUARD_ENABLED || 'true' }}
+          MERGE_LEASE_IDLE_MINUTES: ${{ vars.MERGE_LEASE_IDLE_MINUTES || '180' }}
+          MERGE_LEASE_READY_GRANT_ENABLED: ${{ vars.MERGE_LEASE_READY_GRANT_ENABLED || 'true' }}
+          MERGE_LEASE_CONFLICT_RELEASE_ENABLED: ${{ vars.MERGE_LEASE_CONFLICT_RELEASE_ENABLED || 'true' }}
+          MERGE_LEASE_CONFLICT_RELEASED_LABEL: ${{ vars.MERGE_LEASE_CONFLICT_RELEASED_LABEL || 'ai:merge-lease-conflict-released' }}
+          MERGE_BASE_SYNC_DELTA_MAX_TEST_FILES: ${{ vars.MERGE_BASE_SYNC_DELTA_MAX_TEST_FILES || '60' }}
+          MERGE_LEASE_PRIORITY_HEAD_PREFIXES: ${{ vars.MERGE_LEASE_PRIORITY_HEAD_PREFIXES || 'auto/forward-merge-stable-' }}
+          MERGE_LEASE_SOFT_PATHS: ${{ vars.MERGE_LEASE_SOFT_PATHS || 'README.md,agents.md,AGENTS.md,docs/INVENTORY.md,CHANGELOG.md,agents.d/,changelog.d/' }}
+          MERGE_LEASE_MAX_HOLDERS: ${{ vars.MERGE_LEASE_MAX_HOLDERS || '2' }}
           MERGE_BASE_FRESHNESS_MAX_SYNCS: ${{ vars.MERGE_BASE_FRESHNESS_MAX_SYNCS || '2' }}
           REVIEW_RUN_MAX_RUNTIME_MINUTES: ${{ vars.REVIEW_RUN_MAX_RUNTIME_MINUTES || '250' }}
           STALL_THRESHOLD_NO_LABELS_MINUTES: ${{ vars.STALL_THRESHOLD_NO_LABELS_MINUTES || '' }}
@@ -1571,16 +2085,30 @@ jobs:
           STALL_THRESHOLD_AWAITING_APPROVAL_MINUTES: ${{ vars.STALL_THRESHOLD_AWAITING_APPROVAL_MINUTES || '' }}
           STALL_THRESHOLD_IMPLEMENTING_MINUTES: ${{ vars.STALL_THRESHOLD_IMPLEMENTING_MINUTES || '' }}
           STALL_THRESHOLD_DONE_MINUTES: ${{ vars.STALL_THRESHOLD_DONE_MINUTES || '' }}
+          # Issue #9892: merge-lease hold lapse, close_and_reissue green-PR guard
+          # kill switch, and the lease-wait label the hold reads (script defaults:
+          # 1440, true, ai:merge-lease-wait).
+          STALL_MERGE_LEASE_WAIT_MAX_MINUTES: ${{ vars.STALL_MERGE_LEASE_WAIT_MAX_MINUTES || '' }}
+          STALL_REISSUE_GREEN_PR_GUARD_ENABLED: ${{ vars.STALL_REISSUE_GREEN_PR_GUARD_ENABLED || '' }}
           STALL_THRESHOLD_READY_TO_MERGE_MINUTES: ${{ vars.STALL_THRESHOLD_READY_TO_MERGE_MINUTES || '' }}
           MAX_STALL_RECOVERIES_PER_ISSUE: ${{ vars.MAX_STALL_RECOVERIES_PER_ISSUE || '5' }}
+          STALL_FINGERPRINT_BREAKER_ENABLED: ${{ vars.STALL_FINGERPRINT_BREAKER_ENABLED || 'true' }}
+          STALL_FINGERPRINT_REPEAT_MAX: ${{ vars.STALL_FINGERPRINT_REPEAT_MAX || '2' }}
           STANDALONE_CONFLICT_STUCK_ALERT_ATTEMPTS: ${{ vars.STANDALONE_CONFLICT_STUCK_ALERT_ATTEMPTS || '3' }}
+          JUDGE_FILES_TOUCHED_COMPANIONS_ENABLED: ${{ vars.JUDGE_FILES_TOUCHED_COMPANIONS_ENABLED || 'true' }}
+          ISSUELESS_REVIEW_RETRY_MAX_PER_CYCLE: ${{ vars.ISSUELESS_REVIEW_RETRY_MAX_PER_CYCLE || '5' }}
+          ISSUELESS_REVIEW_RETRY_MAX_AGE_DAYS: ${{ vars.ISSUELESS_REVIEW_RETRY_MAX_AGE_DAYS || '7' }}
           STANDALONE_SWEEP_ALERT_MSG_LEVEL: ${{ vars.ALERT_MSG_LEVEL || 'WARNING' }}
           MAX_STALL_RECOVERIES_DONE: ${{ vars.MAX_STALL_RECOVERIES_DONE || '99' }}
           STALL_JUDGE_TRIGGER_COUNT: ${{ vars.STALL_JUDGE_TRIGGER_COUNT || '2' }}
           ENABLE_STALL_JUDGE: ${{ vars.ENABLE_STALL_JUDGE || 'true' }}
           ENABLE_STALL_HUMAN_TERMINALIZATION: ${{ vars.ENABLE_STALL_HUMAN_TERMINALIZATION || 'false' }}
           ENABLE_STANDALONE_STALL_RECOVERY: ${{ vars.ENABLE_STANDALONE_STALL_RECOVERY || 'true' }}
+          # Issue #8685: close a complete project's tracking issue once its follow-ups settle.
+          ORCHESTRATOR_CLOSE_COMPLETED_TRACKING: ${{ vars.ORCHESTRATOR_CLOSE_COMPLETED_TRACKING || 'true' }}
           ENABLE_STALL_MERGED_PR_GUARD: ${{ vars.ENABLE_STALL_MERGED_PR_GUARD || 'true' }}
+          UNBLOCK_EXISTING_PR_ROUTING_ENABLED: ${{ vars.UNBLOCK_EXISTING_PR_ROUTING_ENABLED || 'true' }}
+          UNBLOCK_REISSUE_OWN_PR_GUARD_ENABLED: ${{ vars.UNBLOCK_REISSUE_OWN_PR_GUARD_ENABLED || 'true' }}
           STALL_RETIRED_CONFLICT_REISSUE_ENABLED: ${{ vars.STALL_RETIRED_CONFLICT_REISSUE_ENABLED || 'true' }}
           # PR #7709: stall recovery's check-triage resolution gate; false turns it off.
           CHECK_TRIAGE_RESOLVED_GATE_ENABLED: ${{ vars.CHECK_TRIAGE_RESOLVED_GATE_ENABLED || 'true' }}
@@ -1598,6 +2126,9 @@ jobs:
           MAX_VALIDATION_FIX_BATCH_CYCLES: ${{ vars.MAX_VALIDATION_FIX_BATCH_CYCLES || '30' }}
           BRANCH_REBUILD_ENABLED: ${{ vars.BRANCH_REBUILD_ENABLED || 'false' }}
           INTEGRATION_CONFLICT_PARK_ENABLED: ${{ vars.INTEGRATION_CONFLICT_PARK_ENABLED || 'true' }}
+          # Stuck-states P12: resolve db/contracts entrypoint-list append
+          # conflicts in the integration sync without the LLM resolver.
+          ORCH_SYNC_CONTRACT_LIST_UNION_ENABLED: ${{ vars.ORCH_SYNC_CONTRACT_LIST_UNION_ENABLED || 'true' }}
           INTEGRATION_CONFLICT_PARK_GATE_CAP: ${{ vars.INTEGRATION_CONFLICT_PARK_GATE_CAP || vars.REVIEW_FAILURE_FINGERPRINT_MAX_IDENTICAL || '3' }}
           BRANCH_REBUILD_THRESHOLD_HOURS: ${{ vars.BRANCH_REBUILD_THRESHOLD_HOURS || '24' }}
           BRANCH_REBUILD_COOLDOWN_HOURS: ${{ vars.BRANCH_REBUILD_COOLDOWN_HOURS || '48' }}
@@ -1623,6 +2154,11 @@ jobs:
         if: ${{ !cancelled() && steps.find_tracking.outcome == 'success' && steps.find_tracking.outputs.has_work != 'true' && github.repository == 'shubhodeep1/coding-workflows' }}
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          # Issue #10149: the stall judge lists the linked PR's review runs once and
+          # holds escalate_human/close_and_reissue while one waits for a runner.
+          STALL_JUDGE_LIVE_REVIEW_RUNS_ENABLED: ${{ vars.STALL_JUDGE_LIVE_REVIEW_RUNS_ENABLED || 'true' }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           STATIC_CONTEXT_AGENTS_MODE: ${{ vars.STATIC_CONTEXT_AGENTS_MODE || 'index' }}
           TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}
           TG_ADMIN_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID || '' }}
@@ -1632,22 +2168,43 @@ jobs:
           PARTIAL_DELIVERY_TRACKING_ENABLED: ${{ vars.PARTIAL_DELIVERY_TRACKING_ENABLED || 'true' }}
           STAGED_SUPPORT_LATCH_SWEEP_ONLY: "true"
           AUTOMATION_PATH_PLAN_AUTO_APPROVAL_ENABLED: ${{ vars.AUTOMATION_PATH_PLAN_AUTO_APPROVAL_ENABLED || 'true' }}
+          RED_BASE_APPROVAL_HOLD_ENABLED: ${{ vars.RED_BASE_APPROVAL_HOLD_ENABLED || 'true' }}
+          PIPELINE_WIP_CAP: ${{ vars.PIPELINE_WIP_CAP || '' }}
+          PIPELINE_WIP_CAP_EXEMPT_LABELS: ${{ vars.PIPELINE_WIP_CAP_EXEMPT_LABELS || 'ai:comprehensive-test-pending' }}
+          RED_BASE_HOLD_WORKFLOWS: ${{ vars.RED_BASE_HOLD_WORKFLOWS || '.github/workflows/ci.yml' }}
           HEAL_COUNTERFACTUAL_GATE_ENABLED: ${{ vars.HEAL_COUNTERFACTUAL_GATE_ENABLED || 'true' }}
+          HEAL_COUNTERFACTUAL_HOLD_EXPIRY_ENABLED: ${{ vars.HEAL_COUNTERFACTUAL_HOLD_EXPIRY_ENABLED || 'true' }}
+          HEAL_COUNTERFACTUAL_HOLD_MAX_DAYS: ${{ vars.HEAL_COUNTERFACTUAL_HOLD_MAX_DAYS || '3' }}
+          STALL_PR_RESOLVE_IMPLEMENTATION_FIRST_ENABLED: ${{ vars.STALL_PR_RESOLVE_IMPLEMENTATION_FIRST_ENABLED || 'true' }}
+          HEAL_STALE_AUTO_CLOSE_ENABLED: ${{ vars.HEAL_STALE_AUTO_CLOSE_ENABLED || 'true' }}
+          HEAL_STALE_GREEN_RUNS: ${{ vars.HEAL_STALE_GREEN_RUNS || '5' }}
+          HEAL_STALE_MIN_AGE_HOURS: ${{ vars.HEAL_STALE_MIN_AGE_HOURS || '24' }}
+          HEAL_TEST_ONLY_AUTO_APPROVE_ENABLED: ${{ vars.HEAL_TEST_ONLY_AUTO_APPROVE_ENABLED || 'true' }}
           ENFORCE_FILES_TOUCHED: ${{ vars.ENFORCE_FILES_TOUCHED || 'true' }}
           ALLOW_OUT_OF_SCOPE_FILES: ${{ vars.ALLOW_OUT_OF_SCOPE_FILES || 'false' }}
           PLAN_FILES_TOUCHED_GATE_ENABLED: ${{ vars.PLAN_FILES_TOUCHED_GATE_ENABLED || 'true' }}
+          SCOPE_GUARD_AUTO_ALLOW_PATHS: ${{ vars.SCOPE_GUARD_AUTO_ALLOW_PATHS || 'changelog.d/*.md,tests/fixtures/**' }}
         run: ALERT_MSG_LEVEL="${ALERT_MSG_LEVEL:-${STAGED_SUPPORT_LATCH_ALERT_MSG_LEVEL}}" bash scripts/orchestrate_poll_process.sh
 
       - name: Run unblock scan without active projects
         if: ${{ !cancelled() && steps.find_tracking.outcome == 'success' && steps.find_tracking.outputs.has_work != 'true' }}
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          # Issue #10149: the stall judge lists the linked PR's review runs once and
+          # holds escalate_human/close_and_reissue while one waits for a runner.
+          STALL_JUDGE_LIVE_REVIEW_RUNS_ENABLED: ${{ vars.STALL_JUDGE_LIVE_REVIEW_RUNS_ENABLED || 'true' }}
+          SECURITY_AUDIT_TRACKER_PIPELINE_EXCLUDE_ENABLED: ${{ vars.SECURITY_AUDIT_TRACKER_PIPELINE_EXCLUDE_ENABLED || 'true' }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           STATIC_CONTEXT_AGENTS_MODE: ${{ vars.STATIC_CONTEXT_AGENTS_MODE || 'index' }}
           TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}
           TG_ADMIN_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID || '' }}
           ALERT_MSG_LEVEL: ${{ env.ALERT_MSG_LEVEL || vars.ALERT_MSG_LEVEL || 'WARNING' }}
           UNBLOCK_JUDGE_ENABLED: ${{ vars.UNBLOCK_JUDGE_ENABLED || 'true' }}
           NEEDS_HUMAN_DIGEST_ENABLED: ${{ vars.NEEDS_HUMAN_DIGEST_ENABLED || 'true' }}
+          # PR #9839: release a PR's head-bound ai:needs-human latch once its head moved; false turns it off.
+          NEEDS_HUMAN_HEAD_LATCH_AUTO_RELEASE_ENABLED: ${{ vars.NEEDS_HUMAN_HEAD_LATCH_AUTO_RELEASE_ENABLED || 'true' }}
+          UNBLOCK_MAX_ROUNDS_PER_ITEM: ${{ vars.UNBLOCK_MAX_ROUNDS_PER_ITEM || '3' }}
           # Closes open unblock fix-ups whose source issue is closed (scripts/orphan_fixup_close.py); false turns it off.
           ORPHAN_FIXUP_CLOSE_ENABLED: ${{ vars.ORPHAN_FIXUP_CLOSE_ENABLED || 'true' }}
           ORPHAN_FIXUP_CLOSE_DRY_RUN: ${{ vars.ORPHAN_FIXUP_CLOSE_DRY_RUN || 'false' }}
@@ -1659,11 +2216,30 @@ jobs:
           UNBLOCK_JUDGE_INFLIGHT_MINUTES: ${{ vars.UNBLOCK_JUDGE_INFLIGHT_MINUTES || '60' }}
           UNBLOCK_JUDGE_ESCALATED_RECHECK_HOURS: ${{ vars.UNBLOCK_JUDGE_ESCALATED_RECHECK_HOURS || '24' }}
           UNBLOCK_SCAN_SWEEP_ONLY: "true"
+          # The idle-tick check after merge (#8427 P5) primes the phase caps here.
+          STALL_THRESHOLD_MINUTES: ${{ vars.STALL_THRESHOLD_MINUTES || '120' }}
+          # Its post-merge re-plans reach the queue backpressure hold too.
+          ACTIONS_QUEUE_BACKPRESSURE_HIGH: ${{ vars.ACTIONS_QUEUE_BACKPRESSURE_HIGH || '150' }}
+          ACTIONS_QUEUE_BACKPRESSURE_LOW: ${{ vars.ACTIONS_QUEUE_BACKPRESSURE_LOW || '50' }}
+          QUEUE_BACKPRESSURE_STATE_FILE: ${{ runner.temp }}/queue-backpressure-state/state.json
+          STALL_THRESHOLD_IMPLEMENTING_MINUTES: ${{ vars.STALL_THRESHOLD_IMPLEMENTING_MINUTES || '' }}
           AUTOMATION_PATH_PLAN_AUTO_APPROVAL_ENABLED: ${{ vars.AUTOMATION_PATH_PLAN_AUTO_APPROVAL_ENABLED || 'true' }}
+          RED_BASE_APPROVAL_HOLD_ENABLED: ${{ vars.RED_BASE_APPROVAL_HOLD_ENABLED || 'true' }}
+          PIPELINE_WIP_CAP: ${{ vars.PIPELINE_WIP_CAP || '' }}
+          PIPELINE_WIP_CAP_EXEMPT_LABELS: ${{ vars.PIPELINE_WIP_CAP_EXEMPT_LABELS || 'ai:comprehensive-test-pending' }}
+          RED_BASE_HOLD_WORKFLOWS: ${{ vars.RED_BASE_HOLD_WORKFLOWS || '.github/workflows/ci.yml' }}
           HEAL_COUNTERFACTUAL_GATE_ENABLED: ${{ vars.HEAL_COUNTERFACTUAL_GATE_ENABLED || 'true' }}
+          HEAL_COUNTERFACTUAL_HOLD_EXPIRY_ENABLED: ${{ vars.HEAL_COUNTERFACTUAL_HOLD_EXPIRY_ENABLED || 'true' }}
+          HEAL_COUNTERFACTUAL_HOLD_MAX_DAYS: ${{ vars.HEAL_COUNTERFACTUAL_HOLD_MAX_DAYS || '3' }}
+          STALL_PR_RESOLVE_IMPLEMENTATION_FIRST_ENABLED: ${{ vars.STALL_PR_RESOLVE_IMPLEMENTATION_FIRST_ENABLED || 'true' }}
+          HEAL_STALE_AUTO_CLOSE_ENABLED: ${{ vars.HEAL_STALE_AUTO_CLOSE_ENABLED || 'true' }}
+          HEAL_STALE_GREEN_RUNS: ${{ vars.HEAL_STALE_GREEN_RUNS || '5' }}
+          HEAL_STALE_MIN_AGE_HOURS: ${{ vars.HEAL_STALE_MIN_AGE_HOURS || '24' }}
+          HEAL_TEST_ONLY_AUTO_APPROVE_ENABLED: ${{ vars.HEAL_TEST_ONLY_AUTO_APPROVE_ENABLED || 'true' }}
           ENFORCE_FILES_TOUCHED: ${{ vars.ENFORCE_FILES_TOUCHED || 'true' }}
           ALLOW_OUT_OF_SCOPE_FILES: ${{ vars.ALLOW_OUT_OF_SCOPE_FILES || 'false' }}
           PLAN_FILES_TOUCHED_GATE_ENABLED: ${{ vars.PLAN_FILES_TOUCHED_GATE_ENABLED || 'true' }}
+          SCOPE_GUARD_AUTO_ALLOW_PATHS: ${{ vars.SCOPE_GUARD_AUTO_ALLOW_PATHS || 'changelog.d/*.md,tests/fixtures/**' }}
           PYTHONDONTWRITEBYTECODE: "1"
         run: bash scripts/orchestrate_poll_process.sh
 
@@ -1677,6 +2253,11 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          # Issue #10149: the stall judge lists the linked PR's review runs once and
+          # holds escalate_human/close_and_reissue while one waits for a runner.
+          STALL_JUDGE_LIVE_REVIEW_RUNS_ENABLED: ${{ vars.STALL_JUDGE_LIVE_REVIEW_RUNS_ENABLED || 'true' }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           STATIC_CONTEXT_AGENTS_MODE: ${{ vars.STATIC_CONTEXT_AGENTS_MODE || 'index' }}
           TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}
           TG_ADMIN_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID || '' }}
@@ -1684,9 +2265,28 @@ jobs:
           STANDALONE_SWEEP_ALERT_MSG_LEVEL: ${{ vars.ALERT_MSG_LEVEL || 'WARNING' }}
           STANDALONE_PR_SWEEP_ONLY: "true"
           STANDALONE_CONFLICT_STUCK_ALERT_ATTEMPTS: ${{ vars.STANDALONE_CONFLICT_STUCK_ALERT_ATTEMPTS || '3' }}
+          JUDGE_FILES_TOUCHED_COMPANIONS_ENABLED: ${{ vars.JUDGE_FILES_TOUCHED_COMPANIONS_ENABLED || 'true' }}
+          ISSUELESS_REVIEW_RETRY_MAX_PER_CYCLE: ${{ vars.ISSUELESS_REVIEW_RETRY_MAX_PER_CYCLE || '5' }}
+          ISSUELESS_REVIEW_RETRY_MAX_AGE_DAYS: ${{ vars.ISSUELESS_REVIEW_RETRY_MAX_AGE_DAYS || '7' }}
           STALL_THRESHOLD_MINUTES: ${{ vars.STALL_THRESHOLD_MINUTES || '120' }}
           REVIEW_RUN_MAX_RUNTIME_MINUTES: ${{ vars.REVIEW_RUN_MAX_RUNTIME_MINUTES || '250' }}
           MERGE_BASE_FRESHNESS_ENABLED: ${{ vars.MERGE_BASE_FRESHNESS_ENABLED || 'true' }}
+          MERGE_LEASE_ENABLED: ${{ vars.MERGE_LEASE_ENABLED || 'true' }}
+          MERGE_LEASE_TTL_MINUTES: ${{ vars.MERGE_LEASE_TTL_MINUTES || '480' }}
+          MERGE_LEASE_WAIT_LABEL: ${{ vars.MERGE_LEASE_WAIT_LABEL || 'ai:merge-lease-wait' }}
+          MERGE_LEASE_REVOKE_ENABLED: ${{ vars.MERGE_LEASE_REVOKE_ENABLED || 'true' }}
+          MERGE_LEASE_SOURCE_ISSUE_GUARD_ENABLED: ${{ vars.MERGE_LEASE_SOURCE_ISSUE_GUARD_ENABLED || 'true' }}
+          MERGE_LEASE_IDLE_MINUTES: ${{ vars.MERGE_LEASE_IDLE_MINUTES || '180' }}
+          MERGE_LEASE_READY_GRANT_ENABLED: ${{ vars.MERGE_LEASE_READY_GRANT_ENABLED || 'true' }}
+          MERGE_LEASE_CONFLICT_RELEASE_ENABLED: ${{ vars.MERGE_LEASE_CONFLICT_RELEASE_ENABLED || 'true' }}
+          MERGE_LEASE_CONFLICT_RELEASED_LABEL: ${{ vars.MERGE_LEASE_CONFLICT_RELEASED_LABEL || 'ai:merge-lease-conflict-released' }}
+          MERGE_BASE_SYNC_DELTA_MAX_TEST_FILES: ${{ vars.MERGE_BASE_SYNC_DELTA_MAX_TEST_FILES || '60' }}
+          REVIEW_FINAL_CI_WORKFLOW: ${{ vars.REVIEW_FINAL_CI_WORKFLOW || '' }}
+          # Delta final CI (Q12 A); empty = on in coding-workflows only, false = full suite.
+          FINAL_CI_DELTA_ENABLED: ${{ vars.FINAL_CI_DELTA_ENABLED || '' }}
+          MERGE_LEASE_PRIORITY_HEAD_PREFIXES: ${{ vars.MERGE_LEASE_PRIORITY_HEAD_PREFIXES || 'auto/forward-merge-stable-' }}
+          MERGE_LEASE_SOFT_PATHS: ${{ vars.MERGE_LEASE_SOFT_PATHS || 'README.md,agents.md,AGENTS.md,docs/INVENTORY.md,CHANGELOG.md,agents.d/,changelog.d/' }}
+          MERGE_LEASE_MAX_HOLDERS: ${{ vars.MERGE_LEASE_MAX_HOLDERS || '2' }}
           MERGE_BASE_FRESHNESS_MAX_SYNCS: ${{ vars.MERGE_BASE_FRESHNESS_MAX_SYNCS || '2' }}
           ORCH_PR_AUTOFIX_FLOW_ENABLED: ${{ vars.ORCH_PR_AUTOFIX_FLOW_ENABLED || 'true' }}
           # Conflict dispatches forward this to review; keep a repository's
@@ -1708,6 +2308,47 @@ jobs:
       - name: Run worktree registry GC
         run: bash scripts/worktree_gc.sh
 
+      # Saves the marker the poller wrote this tick. When no step wrote it the
+      # save only warns about the missing path, which continue-on-error absorbs.
+      - name: Save queue backpressure state
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/queue-backpressure-state
+          key: queue-backpressure-state-v1-${{ github.run_id }}-${{ github.run_attempt }}
+
+      # Same-day retry of a promote cycle skipped with runner_wait_long
+      # (issue #10037, G2): scripts/promote_main_cycle.sh in check-only mode
+      # dispatches promote-main-to-stable.yml with cycle_retry=true at most
+      # once an hour. A step in this existing job, not a new job or cron (§26);
+      # this repository only. Issue #10266: it also retries a cycle whose smoke
+      # gate cancelled itself for a long runner wait (reason=
+      # gate_runner_wait_cancel) until PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX
+      # [cycle-retry] runs were created in the last 24 hours on any main tip,
+      # or ran on the newest cycle run's tip at any age (within the script's
+      # one per_page=100 runs listing). The step name is kept (§10).
+      - name: Retry a promote cycle skipped for a long runner wait
+        if: ${{ !cancelled() && github.repository == 'shubhodeep1/coding-workflows' }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          PROMOTE_CYCLE_RETRY_CHECK_ONLY: "true"
+          PROMOTE_CYCLE_ENABLED: ${{ vars.PROMOTE_CYCLE_ENABLED || 'true' }}
+          RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES: ${{ vars.RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES || '30' }}
+          PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX: ${{ vars.PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX || '3' }}
+          ZOMBIE_RUN_MAX_QUEUED_HOURS: ${{ vars.ZOMBIE_RUN_MAX_QUEUED_HOURS || '24' }}
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          set -euo pipefail
+          src=".codex-workflow-src/scripts/promote_main_cycle.sh"
+          if [ ! -f "${src}" ] || ! grep -q 'PROMOTE_CYCLE_RETRY_CHECK_ONLY' "${src}"; then
+            echo "::warning::Promote cycle retry support is not yet staged; the retry check is skipped."
+            exit 0
+          fi
+          install -m 0755 "${src}" scripts/promote_main_cycle.sh
+          bash scripts/promote_main_cycle.sh
+
       # Daily consumer health check (scripts/consumer_health_check.sh), this
       # repository only. The cache entry keyed on the UTC date records that
       # today's check succeeded, so later ticks skip it without an API call;
@@ -1727,7 +2368,7 @@ jobs:
         id: consumer_health_day
         if: github.repository == 'shubhodeep1/coding-workflows' && steps.consumer_health_date.outputs.day != ''
         continue-on-error: true
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/consumer-health-day
           key: consumer-health-check-${{ steps.consumer_health_date.outputs.day }}
@@ -1740,7 +2381,7 @@ jobs:
         id: consumer_health_alerted
         if: github.repository == 'shubhodeep1/coding-workflows' && steps.consumer_health_date.outputs.day != '' && steps.consumer_health_day.outputs.cache-hit != 'true'
         continue-on-error: true
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/consumer-health-day
           key: consumer-health-alert-${{ steps.consumer_health_date.outputs.day }}
@@ -1752,6 +2393,8 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}
           TG_ADMIN_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID || '' }}
           ALERT_MSG_LEVEL: ${{ env.ALERT_MSG_LEVEL || vars.ALERT_MSG_LEVEL || 'WARNING' }}
@@ -1781,7 +2424,7 @@ jobs:
       - name: Record today's consumer health check
         if: github.repository == 'shubhodeep1/coding-workflows' && steps.consumer_health_date.outputs.day != '' && steps.consumer_health.outcome == 'success'
         continue-on-error: true
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ${{ runner.temp }}/consumer-health-day
           key: consumer-health-check-${{ steps.consumer_health_date.outputs.day }}
@@ -1789,25 +2432,28 @@ jobs:
       - name: Record today's consumer health failure alert
         if: github.repository == 'shubhodeep1/coding-workflows' && steps.consumer_health_date.outputs.day != '' && steps.consumer_health.outputs.failure_alerted == 'true'
         continue-on-error: true
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: ${{ runner.temp }}/consumer-health-day
           key: consumer-health-alert-${{ steps.consumer_health_date.outputs.day }}
 
-      # Q99: GitHub runs the */5 cron every 25-60 minutes, so a project that
+      # Q99: GitHub runs the poller cron (*/15 since the 2026-11 run-volume cut;
+      # */5 before, which GitHub ran every 25-60 minutes) late, so a project that
       # could take its next step now (a merged wave, a new phase) waited for
       # the next cron run. When this tick moved a project forward
       # (scripts/orchestrate_poll_process.sh record_poll_progress_if_advanced),
       # dispatch the caller workflow once more. The poll job's concurrency
       # group keeps at most one pending run, so this queues one run behind
       # this one. The 300-second force-tick cooldown per tracking issue stops
-      # a chain from polling faster than the cron's nominal */5 cadence.
+      # a chain from polling a project more than once every 5 minutes.
       - name: Queue a follow-up poll after progress
         if: success() && steps.find_tracking.outputs.has_work == 'true'
         # Best effort: the tick's work is already persisted, and cron remains the fallback.
         continue-on-error: true
         env:
           GH_PAT: ${{ secrets.GH_PAT }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           GH_TOKEN: ${{ secrets.GH_PAT }}
           # Honour the memory kill switch inside the force-tick helper's cooldown ledger.
           AI_MEMORY_ENABLED: ${{ vars.AI_MEMORY_ENABLED || 'true' }}
@@ -1901,7 +2547,7 @@ jobs:
         # `if-no-files-found: error` is kept so a genuinely missing snapshot,
         # which is a real defect, still surfaces as a failed-step annotation.
         continue-on-error: true
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: state-snapshot
           path: ${{ env.RUNTIME_DIR }}/state-snapshot/state.json
@@ -2036,6 +2682,8 @@ jobs:
           TG_ADMIN_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID || '' }}
           ALERT_MSG_LEVEL: ${{ env.ALERT_MSG_LEVEL || vars.ALERT_MSG_LEVEL || 'WARNING' }}
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           # Fire-and-forget Telegram alert on job-level failure. Inline
@@ -2081,18 +2729,6 @@ jobs:
 
           tg_send_msg "${msg}" "ERROR" >/dev/null || true
 
-      - name: Record GH_PAT budget at poll end
-        if: always()
-        env:
-          GH_TOKEN: ${{ secrets.GH_PAT }}
-          GH_PAT_BUDGET_FILE: ${{ runner.temp }}/gh_pat_budget_${{ github.run_id }}_${{ github.run_attempt }}_poll
-        run: |
-          if [ -f scripts/gh_helpers.sh ] && grep -q '^gh_pat_budget()' scripts/gh_helpers.sh; then
-            source scripts/gh_helpers.sh
-            gh_pat_budget end orchestrate_poll poll "${GH_PAT_BUDGET_FILE}"
-          else
-            echo 'GH_PAT_BUDGET phase=end workflow=orchestrate_poll job=poll remaining=unknown reset=unknown used_in_job=unknown'
-          fi
       # Plan item 3e (D1): report every refused (non-capacity) Claude fallback
       # recorded by scripts/ai_engine.sh in this job's RUNNER_TEMP as a
       # workflow-failure-heal dispatch plus one Telegram WARNING. Runs only
@@ -2102,6 +2738,8 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           WORKFLOW_HEAL_ENABLED: ${{ vars.WORKFLOW_HEAL_ENABLED || 'true' }}
           REPORT_WORKFLOW_NAME: ${{ github.workflow }}
           TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}
@@ -2116,6 +2754,22 @@ jobs:
             echo "::warning::AI_ENGINE_FALLBACK_REPORT skip reason=support_missing"
           fi
 
+      - name: Record GH_PAT budget at poll end
+        if: always()
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
+          GH_PAT_BUDGET_FILE: ${{ runner.temp }}/gh_pat_budget_${{ github.run_id }}_${{ github.run_attempt }}_poll
+        run: |
+          if [ -f scripts/gh_helpers.sh ] && grep -q '^gh_pat_budget()' scripts/gh_helpers.sh; then
+            source scripts/gh_helpers.sh
+            gh_pat_budget end orchestrate_poll poll "${GH_PAT_BUDGET_FILE}"
+          else
+            counter_keys="$(gh-call-counter-summary 2>/dev/null || printf '%s' 'calls_in_job=unknown paginated_in_job=unknown calls_by_token=unknown')"
+            echo "GH_PAT_BUDGET phase=end workflow=orchestrate_poll job=poll remaining=unknown reset=unknown used_in_job=unknown ${counter_keys}"
+          fi
+
   # Daily Claude pool usage report: one Telegram message with every pool
   # account's 5-hour and 7-day usage. Runs in shubhodeep1/coding-workflows only,
   # on the first poll tick at or after CLAUDE_POOL_DAILY_USAGE_HOUR_UTC whose
@@ -2126,7 +2780,7 @@ jobs:
   claude_pool_daily_usage:
     needs: poll
     if: ${{ !cancelled() && needs.poll.outputs.claude_pool_daily_due == 'true' }}
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.PIPELINE_RUNS_ON == 'do-runner' && 'do-runner' || 'ubuntu-latest' }}
     timeout-minutes: 15
     concurrency:
       # A queued poll run can finish before this job saves the day's marker;
@@ -2135,14 +2789,14 @@ jobs:
       cancel-in-progress: false
     steps:
       - name: Checkout coding-workflows
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 
       - name: Re-check today's Claude pool daily usage marker
         id: pool_daily_recheck
         continue-on-error: true
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: .claude-pool-daily-usage/sent
           key: claude-pool-daily-usage-v1-${{ needs.poll.outputs.claude_pool_daily_date }}
@@ -2163,6 +2817,17 @@ jobs:
         with:
           config_path: .github/ai/claude_engine.json
 
+      # ChatGPT account pool status for the report's "ChatGPT accounts"
+      # section (ChatGPT trial plan Phase 4, Refs #8969); never a token.
+      - name: Read ChatGPT pool status
+        id: chatgpt_pool_status
+        if: steps.pool_daily_recheck.outcome == 'success' && steps.pool_daily_recheck.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: ./.github/actions/chatgpt-pool-token
+        with:
+          mode: status
+          config_path: .github/ai/claude_engine.json
+
       - name: Send Claude pool daily usage report
         id: pool_daily_send
         if: steps.pool_daily_recheck.outcome == 'success' && steps.pool_daily_recheck.outputs.cache-hit != 'true'
@@ -2174,6 +2839,11 @@ jobs:
           TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}
           TG_ADMIN_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID || '' }}
           ALERT_MSG_LEVEL: ${{ env.ALERT_MSG_LEVEL || vars.ALERT_MSG_LEVEL || 'WARNING' }}
+          CHATGPT_POOL_STATUS: ${{ steps.chatgpt_pool_status.outputs.status || '' }}
+          CHATGPT_POOL_STATUS_REASON: ${{ steps.chatgpt_pool_status.outputs.reason || 'not_read' }}
+          CHATGPT_POOL_ALERT_STALE_HOURS: ${{ vars.CHATGPT_POOL_ALERT_STALE_HOURS || '12' }}
+          CLAUDE_POOL_DAILY_USAGE_HOUR_UTC: ${{ vars.CLAUDE_POOL_DAILY_USAGE_HOUR_UTC || '0' }}
+          CLAUDE_POOL_DAILY_USAGE_RETRY_HOURS: ${{ vars.CLAUDE_POOL_DAILY_USAGE_RETRY_HOURS || '2' }}
         run: bash scripts/claude_pool_daily_usage.sh send
 
       - name: Write today's Claude pool daily usage marker
@@ -2186,7 +2856,174 @@ jobs:
       - name: Save today's Claude pool daily usage marker
         if: steps.pool_daily_send.outputs.sent == 'true'
         continue-on-error: true
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: .claude-pool-daily-usage/sent
           key: claude-pool-daily-usage-v1-${{ needs.poll.outputs.claude_pool_daily_date }}
+
+  # Plan autopilot (issue #10091): while no orchestrator project is open, run
+  # the /audit-plans procedure unattended (role PLAN_AUDIT, isolated container,
+  # no GitHub token), land plan fixes in an ai/plan-autopilot-* maintenance PR
+  # and start the recommended plan as a Claude-engine orchestrator project.
+  # Off unless the repo variable PLAN_AUTOPILOT_ENABLED is 'true'.
+  # Its own job (§26), not poll steps: the audit is a long AI run (up to 90
+  # minutes against the poll's short ticks), it must not hold the
+  # ai-orchestrate-poll-* concurrency group every tick queues on, and its
+  # failure must not fail the poll. Jobs per poll tick: before, 1 (+1
+  # claude_pool_daily_usage when due); after, the same, +1 plan_autopilot at
+  # most once per (default-branch SHA, UTC day) while idle and enabled. A
+  # false job-level if: takes no runner.
+  plan_autopilot:
+    needs: poll
+    if: ${{ !cancelled() && needs.poll.outputs.plan_autopilot_due == 'true' }}
+    runs-on: ${{ vars.PIPELINE_RUNS_ON == 'do-runner' && 'do-runner' || 'ubuntu-latest' }}
+    timeout-minutes: 90
+    concurrency:
+      # It writes state (status issue, maintenance PR, dispatch): one run at a
+      # time, never cancelled; each run re-checks the marker below.
+      group: plan-autopilot-${{ github.repository }}
+      cancel-in-progress: false
+    env:
+      AI_ENGINE_FALLBACK_POLICY: ${{ vars.AI_ENGINE_FALLBACK_POLICY || 'capacity' }}
+      PLAN_AUTOPILOT_DEFAULT_BRANCH: ${{ github.event.repository.default_branch || 'main' }}
+      PLAN_AUTOPILOT_MAINTENANCE_PR_STALE_HOURS: ${{ vars.PLAN_AUTOPILOT_MAINTENANCE_PR_STALE_HOURS || '24' }}
+      # Codex fallback model; empty means the script default (openai/gpt-6-sol).
+      PLAN_AUTOPILOT_CODEX_MODEL: ${{ vars.PLAN_AUTOPILOT_CODEX_MODEL || '' }}
+    steps:
+      - name: Checkout repository for the plan audit
+        uses: actions/checkout@v7
+        with:
+          path: repo
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Checkout plan autopilot support
+        uses: actions/checkout@v7
+        with:
+          repository: shubhodeep1/coding-workflows
+          ref: ${{ needs.poll.outputs.plan_autopilot_support_ref }}
+          token: ${{ secrets.GH_PAT }}
+          path: .codex-workflow-src
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Verify plan autopilot support commit
+        env:
+          PLAN_AUTOPILOT_SUPPORT_REF: ${{ needs.poll.outputs.plan_autopilot_support_ref }}
+        run: |
+          set -euo pipefail
+          # A pinned support ref must be exactly the commit the poll resolved.
+          if [[ "${PLAN_AUTOPILOT_SUPPORT_REF}" =~ ^[0-9a-f]{40}$ ]] && [ "$(git -C .codex-workflow-src rev-parse HEAD)" != "${PLAN_AUTOPILOT_SUPPORT_REF}" ]; then
+            echo "::error::Plan autopilot support checkout does not match the pinned commit; refusing to run."
+            exit 1
+          fi
+          [ -f .codex-workflow-src/scripts/plan_autopilot.py ] || { echo "::notice::PLAN_AUTOPILOT outcome=skip reason=support_missing"; exit 1; }
+
+      - name: Re-check plan autopilot marker
+        id: plan_autopilot_recheck
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: .plan-autopilot-marker/done
+          key: ${{ needs.poll.outputs.plan_autopilot_key }}
+          lookup-only: true
+
+      - name: Plan autopilot gate
+        id: gate
+        if: steps.plan_autopilot_recheck.outcome == 'success' && steps.plan_autopilot_recheck.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+        run: python3 -I -B .codex-workflow-src/scripts/plan_autopilot.py gate --repo "${GITHUB_REPOSITORY}" --workdir repo
+
+      - name: Collect plan audit input
+        id: collect
+        if: steps.gate.outputs.proceed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+        run: python3 -I -B .codex-workflow-src/scripts/plan_autopilot.py collect --repo "${GITHUB_REPOSITORY}" --workdir repo
+
+      - name: Install Codex CLI
+        if: steps.collect.outcome == 'success'
+        uses: ./.codex-workflow-src/.github/actions/install-codex
+
+      # Claude engine: PLAN_AUDIT (.github/ai/claude_engine.json) runs on
+      # Claude unless AI_ENGINE_PLAN_AUDIT or AI_ENGINE says codex; any Claude
+      # failure falls back to codex under AI_ENGINE_FALLBACK_POLICY.
+      - name: Resolve plan audit engine
+        id: engine
+        if: steps.collect.outcome == 'success'
+        env:
+          AI_ENGINE: ${{ vars.AI_ENGINE || '' }}
+          AI_ENGINE_PLAN_AUDIT: ${{ vars.AI_ENGINE_PLAN_AUDIT || '' }}
+        run: python3 -I -B .codex-workflow-src/scripts/plan_autopilot.py engine --repo "${GITHUB_REPOSITORY}" --support .codex-workflow-src
+
+      - name: Install Claude Code CLI
+        if: steps.engine.outputs.engine == 'claude'
+        continue-on-error: true
+        uses: ./.codex-workflow-src/.github/actions/install-claude
+        with:
+          config_path: .codex-workflow-src/.github/ai/claude_engine.json
+
+      - name: Resolve Claude credential
+        id: claude_pool
+        if: steps.engine.outputs.engine == 'claude'
+        continue-on-error: true
+        uses: ./.codex-workflow-src/.github/actions/claude-pool-token
+        with:
+          config_path: .codex-workflow-src/.github/ai/claude_engine.json
+
+      # No GitHub token in this step: the agent reads untrusted plan and
+      # comment text and edits a disposable copy of the checkout.
+      - name: Run plan audit
+        id: audit
+        if: steps.engine.outcome == 'success'
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          CODEX_VERSION: ${{ vars.CODEX_VERSION || 'v0.114.0' }}
+          AI_ENGINE: ${{ vars.AI_ENGINE || '' }}
+          AI_ENGINE_PLAN_AUDIT: ${{ steps.engine.outputs.engine || 'codex' }}
+          CLAUDE_POOL_REASON: ${{ steps.claude_pool.outputs.reason || '' }}
+        run: python3 -I -B .codex-workflow-src/scripts/plan_autopilot.py audit --repo "${GITHUB_REPOSITORY}" --workdir repo --support .codex-workflow-src
+
+      - name: Apply plan audit changes
+        id: apply
+        if: steps.audit.outputs.completed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+        run: python3 -I -B .codex-workflow-src/scripts/plan_autopilot.py apply --repo "${GITHUB_REPOSITORY}" --workdir repo --support .codex-workflow-src
+
+      - name: Upsert plan decision issues
+        id: decisions
+        if: steps.apply.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+        run: python3 -I -B .codex-workflow-src/scripts/plan_autopilot.py decisions --repo "${GITHUB_REPOSITORY}" --workdir repo
+
+      - name: Start the recommended plan
+        id: dispatch
+        if: steps.decisions.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+        run: python3 -I -B .codex-workflow-src/scripts/plan_autopilot.py dispatch --repo "${GITHUB_REPOSITORY}" --workdir repo
+
+      - name: Report plan autopilot status
+        id: report
+        if: always() && steps.gate.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+        run: python3 -I -B .codex-workflow-src/scripts/plan_autopilot.py report --repo "${GITHUB_REPOSITORY}" --workdir repo
+
+      # Saved for a deterministic gate skip or a finished audit; never on a
+      # read failure, an error or a Claude capacity wait (exit 80), so a
+      # later tick retries.
+      - name: Write plan autopilot marker
+        if: always() && steps.report.outputs.save_marker == 'true'
+        run: mkdir -p .plan-autopilot-marker && date -u +%Y-%m-%dT%H:%M:%SZ > .plan-autopilot-marker/done
+
+      - name: Save plan autopilot marker
+        if: always() && steps.report.outputs.save_marker == 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: .plan-autopilot-marker/done
+          key: ${{ needs.poll.outputs.plan_autopilot_key }}

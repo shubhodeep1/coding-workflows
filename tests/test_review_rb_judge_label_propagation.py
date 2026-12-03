@@ -305,6 +305,13 @@ if args[:2] == ["issue", "create"]:
 	print(f"https://github.com/{repo}/issues/{next_num}")
 	sys.exit(0)
 
+if args[:2] == ["issue", "close"]:
+	# Issue #10381: the close_and_reissue arm closes a standalone source
+	# issue after its replacement exists.
+	state.setdefault("issue_close_args", []).append(args)
+	save()
+	sys.exit(1 if state.get("issue_close_should_fail", False) else 0)
+
 if args[:2] == ["pr", "close"]:
 	state.setdefault("pr_close_args", []).append(args)
 	save()
@@ -395,17 +402,22 @@ def _build_harness(
 	github_output: Path,
 	*,
 	enable_xpg_echo: bool = False,
+	safe_gh_jq_passthrough: bool = False,
 ) -> str:
 	"""Wrap the extracted close_and_reissue branch in a self-contained
-	bash harness with stubs for the helpers it depends on."""
+	bash harness with stubs for the helpers it depends on.
+
+	``safe_gh_jq_passthrough`` routes ``_safe_gh_jq`` to the mock gh
+	(issue #10381 source-issue read); by default it prints nothing."""
 	xpg_echo_line = "shopt -s xpg_echo\n\n" if enable_xpg_echo else ""
+	safe_gh_jq_body = 'gh api "$@"' if safe_gh_jq_passthrough else ":"
 	return f"""#!/usr/bin/env bash
 set -euo pipefail
 
 {xpg_echo_line}gh_retry() {{ "$@"; }}
 ensure_label_exists() {{ printf '%s\\n' "$1" >> "${{ENSURE_LABELS_FILE}}"; }}
 _resilient_phase_swap() {{ :; }}
-_safe_gh_jq() {{ :; }}
+_safe_gh_jq() {{ {safe_gh_jq_body}; }}
 flag_enabled() {{ case "${{1,,}}" in 1|true|yes|on) return 0 ;; *) return 1 ;; esac; }}
 
 GITHUB_OUTPUT="{github_output}"
@@ -432,6 +444,8 @@ def _run_close_and_reissue(
 	extra_env: dict[str, str] | None = None,
 	api_responses: dict[str, object] | None = None,
 	path_prefix: str | None = None,
+	safe_gh_jq_passthrough: bool = False,
+	issue_close_should_fail: bool = False,
 ) -> dict:
 	"""Run the close_and_reissue branch with FIRST_ISSUE_LABELS_JSON
 	pre-seeded to ``parent_label_set`` and return the captured gh
@@ -461,6 +475,8 @@ def _run_close_and_reissue(
 		mock_state: dict[str, object] = {}
 		if issue_create_should_fail:
 			mock_state["issue_create_should_fail"] = True
+		if issue_close_should_fail:
+			mock_state["issue_close_should_fail"] = True
 		run_cwd = tmp_path
 		resolved_judged_head = ""
 		repo_head_before = ""
@@ -498,6 +514,7 @@ def _run_close_and_reissue(
 				runtime_dir,
 				github_output,
 				enable_xpg_echo=enable_xpg_echo,
+				safe_gh_jq_passthrough=safe_gh_jq_passthrough,
 			),
 			encoding="utf-8",
 		)
@@ -639,6 +656,122 @@ def test_close_and_reissue_create_failure_reports_missing_replacement() -> None:
 	]
 
 
+_AUTO_CLOSE_REF_RE = re.compile(r"(?i)\b(close[sd]?|fix(e[sd])?|resolve[sd]?)\s*:?\s*#\d+")
+
+
+def _source_issue(labels: list[str], *, state: str = "open") -> dict[str, object]:
+	return {"repos/owner/repo/issues/41": {"number": 41, "state": state, "labels": [{"name": n} for n in labels]}}
+
+
+def _call_index(state: dict, prefix: list[str]) -> int:
+	for idx, call in enumerate(state.get("calls", [])):
+		if call[: len(prefix)] == prefix:
+			return idx
+	raise AssertionError(f"no call starting with {prefix}: {state.get('calls')}")
+
+
+def test_close_and_reissue_closes_standalone_source_after_replacement() -> None:
+	"""Issue #10381: a standalone linked issue carrying ai:closed is closed,
+	as not planned, only after the replacement issue exists."""
+	state = _run_close_and_reissue(
+		["bug"],
+		safe_gh_jq_passthrough=True,
+		api_responses=_source_issue(["ai:closed", "bug"]),
+	)
+	closes = state.get("issue_close_args", [])
+	assert len(closes) == 1, closes
+	args = closes[0]
+	assert args[:3] == ["issue", "close", "41"]
+	assert args[args.index("--repo") + 1] == "owner/repo"
+	assert args[args.index("--reason") + 1] == "not planned"
+	comment = args[args.index("--comment") + 1]
+	assert "PR #42" in comment
+	assert "Refs #4301" in comment
+	assert not _AUTO_CLOSE_REF_RE.search(comment), comment
+	assert _call_index(state, ["issue", "create"]) < _call_index(state, ["issue", "close"])
+	assert "RB_REISSUE_SOURCE_CLOSE issue=41 pr=42 replacement=4301 outcome=closed reason=replacement_created" in state["_stdout"]
+	assert "judge_reissue_created=true" in state["_github_output"]
+
+
+def test_close_and_reissue_keeps_source_open_when_replacement_fails() -> None:
+	state = _run_close_and_reissue(
+		["bug"],
+		issue_create_should_fail=True,
+		safe_gh_jq_passthrough=True,
+		api_responses=_source_issue(["ai:closed"]),
+	)
+	assert state.get("issue_close_args", []) == []
+	assert "Failed to create replacement issue for closed PR #42" in state["_stdout"]
+	assert "RB_REISSUE_SOURCE_CLOSE pr=42 replacement=none outcome=skipped reason=replacement_not_created" in state["_stdout"]
+	assert not any("issues/41" in " ".join(c) for c in state.get("api_calls", []))
+
+
+def test_close_and_reissue_leaves_wave_issue_to_poller() -> None:
+	"""A wave issue stays open so the poller keeps owning wave accounting and
+	review-blocked successor adoption; its replacement still carries
+	ai:orchestrator-managed so adoption can find it."""
+	state = _run_close_and_reissue(
+		["ai:orchestrator-managed"],
+		safe_gh_jq_passthrough=True,
+		api_responses=_source_issue(["ai:closed", "ai:orchestrator-managed"]),
+	)
+	assert state.get("issue_close_args", []) == []
+	creates = state.get("issue_create_args", [])
+	assert len(creates) == 1
+	assert creates[0][creates[0].index("--label") + 1] == "ai:orchestrator-managed"
+	assert "RB_REISSUE_SOURCE_CLOSE issue=41 pr=42 replacement=4301 outcome=skipped reason=wave_issue" in state["_stdout"]
+
+
+def test_close_and_reissue_skips_merged_closed_or_unswapped_source() -> None:
+	cases = [
+		(_source_issue(["ai:closed", "ai:merged"]), "merged"),
+		(_source_issue(["ai:closed"], state="closed"), "already_closed"),
+		(_source_issue(["ai:review-blocked"]), "no_ai_closed"),
+		(None, "issue_unreadable"),
+	]
+	for responses, reason in cases:
+		state = _run_close_and_reissue(["bug"], safe_gh_jq_passthrough=True, api_responses=responses)
+		assert state.get("issue_close_args", []) == [], reason
+		assert f"outcome=skipped reason={reason}" in state["_stdout"], state["_stdout"]
+
+
+def test_close_and_reissue_source_close_failure_only_warns() -> None:
+	state = _run_close_and_reissue(
+		["bug"],
+		safe_gh_jq_passthrough=True,
+		issue_close_should_fail=True,
+		api_responses=_source_issue(["ai:closed"]),
+	)
+	assert len(state.get("issue_close_args", [])) == 1
+	assert "RB_REISSUE_SOURCE_CLOSE issue=41 pr=42 replacement=4301 outcome=failed reason=close_failed" in state["_stdout"]
+	assert "::warning::Could not close issue #41" in state["_stdout"]
+	# FIRST_ISSUE is the one the replacement's "- Replaces:" line names, so
+	# only its warning promises a sweep retry.
+	assert "the poller's close sweep will retry." in state["_stdout"]
+	assert "needs a manual close" not in state["_stdout"]
+	assert "judge_handled=true" in state["_github_output"]
+
+
+def test_close_and_reissue_non_first_source_close_failure_warns_manual_close() -> None:
+	state = _run_close_and_reissue(
+		["bug"],
+		safe_gh_jq_passthrough=True,
+		issue_close_should_fail=True,
+		api_responses=_source_issue(["ai:closed"]),
+		extra_env={"FIRST_ISSUE": "40"},
+	)
+	assert len(state.get("issue_close_args", [])) == 1
+	assert "RB_REISSUE_SOURCE_CLOSE issue=41 pr=42 replacement=4301 outcome=failed reason=close_failed" in state["_stdout"]
+	assert "no sweep retries it and it needs a manual close." in state["_stdout"]
+	assert "the poller's close sweep will retry" not in state["_stdout"]
+
+
+def test_rb_reissue_source_close_log_prefix_is_registered() -> None:
+	agents_text = _agents_text_with_fragments()
+	assert "- `RB_REISSUE_SOURCE_CLOSE`" in agents_text
+	assert "LOG_PREFIX.name=RB_REISSUE_SOURCE_CLOSE" in agents_text
+
+
 def test_review_blocked_prompt_includes_phase_e_schema_fields() -> None:
 	prompt = _rb_judge_prompt_text()
 
@@ -715,16 +848,15 @@ def test_close_and_reissue_spot_fix_preserves_baseline_branch_and_keeps_caller_c
 	assert match, f"expected prior_pr_baseline_branch metadata in body:\n{body}"
 	baseline_branch = match.group(1).strip()
 	assert baseline_branch.startswith("ai/reissue-baseline/pr-42-"), baseline_branch
-	expected_footer = textwrap.dedent(
-		f"""\
-		---
-		**Review-blocked reissue metadata**
-		- Replaces: #41 (PR #42 closed — approach rework)
-		- Type: review-blocked-reissue
-		- prior_pr_baseline_branch: {baseline_branch}
-		- files_touched:
-		  - src/app.py
-		  - README.md"""
+	expected_footer = (
+		"---\n"
+		"**Review-blocked reissue metadata**\n"
+		"- Replaces: #41 (PR #42 closed — approach rework)\n"
+		"- Type: review-blocked-reissue\n"
+		f"- prior_pr_baseline_branch: {baseline_branch}\n"
+		"- files_touched:\n"
+		"  - src/app.py\n"
+		"  - README.md"
 	)
 	assert body.rstrip().endswith(expected_footer.rstrip()), (
 		"spot-fix reissue body must emit the canonical footer-scoped baseline metadata contract"
@@ -809,6 +941,69 @@ def test_close_and_reissue_carries_parent_orchestrator_metadata_before_reissue_f
 	assert orch_idx < footer_idx
 	assert body.rstrip().endswith("- Type: review-blocked-reissue")
 	assert "REISSUE_ORCHESTRATOR_METADATA_CARRIED parent=41 lines=5" in state["_stdout"]
+
+
+def test_close_and_reissue_carries_wave_issue_metadata_with_bare_integration_branch() -> None:
+	"""Regression for project #8969 (2026-11-07).
+
+	Wave issues write ``- Integration branch: orchestrator/project-N`` with no
+	backticks.  The parser only accepted the backticked form, so reissue #8994
+	of wave issue #8970 dropped ``Local ID``, ``Priority`` and ``Managed by``
+	and carried only the two base-derived lines."""
+	parent_body = textwrap.dedent(
+		"""\
+		Phase 1 work.
+
+		---
+		**Orchestrator metadata** (do not edit)
+		- Tracking issue: #8969
+		- Integration branch: orchestrator/project-8969
+		- Local ID: `phase1-broker-chatgpt-store-token-action`
+		- Priority: 1
+		- Managed by: AI Orchestrator
+		"""
+	)
+	state = _run_close_and_reissue(
+		["ai:orchestrator-managed"],
+		extra_env={
+			"FIRST_ISSUE_LINEAGE_BODY": parent_body,
+			"PR_BASE_REF": "orchestrator/project-8969",
+		},
+	)
+	body = state["issue_create_args"][0][state["issue_create_args"][0].index("--body") + 1]
+	lines = body.split("\n")
+	for marker in (
+		"- Tracking issue: #8969",
+		"- Integration branch: `orchestrator/project-8969`",
+		"- Local ID: `phase1-broker-chatgpt-store-token-action`",
+		"- Priority: 1",
+		"- Managed by: AI Orchestrator",
+	):
+		assert lines.count(marker) == 1, f"expected exactly one {marker!r} line in:\n{body}"
+	assert "REISSUE_ORCHESTRATOR_METADATA_CARRIED parent=41 lines=5" in state["_stdout"]
+	assert "Ignoring parent issue orchestrator metadata" not in state["_stdout"] + state["_stderr"]
+
+
+def test_close_and_reissue_rejects_half_backticked_integration_branch() -> None:
+	parent_body = textwrap.dedent(
+		"""\
+		---
+		**Orchestrator metadata** (do not edit)
+		- Tracking issue: #8969
+		- Integration branch: `orchestrator/project-8969
+		- Local ID: `phase1`
+		"""
+	)
+	state = _run_close_and_reissue(
+		["ai:orchestrator-managed"],
+		extra_env={
+			"FIRST_ISSUE_LINEAGE_BODY": parent_body,
+			"PR_BASE_REF": "orchestrator/project-8969",
+		},
+	)
+	body = state["issue_create_args"][0][state["issue_create_args"][0].index("--body") + 1]
+	assert "- Local ID: `phase1`" not in body
+	assert "REISSUE_ORCHESTRATOR_METADATA_CARRIED parent=41 lines=2" in state["_stdout"]
 
 
 def test_close_and_reissue_rejects_parent_metadata_inconsistent_with_pr_base() -> None:
@@ -949,12 +1144,11 @@ def test_close_and_reissue_spot_fix_unions_closed_pr_files_into_files_touched() 
 	assert len(creates) == 1, f"expected one reissue create call, got: {creates}"
 	body = creates[0][creates[0].index("--body") + 1]
 	footer = body[body.index("- files_touched:"):]
-	assert footer.rstrip() == textwrap.dedent(
-		"""\
-		- files_touched:
-		  - src/app.py
-		  - db/contracts/example.yml
-		  - tests/test_app.py"""
+	assert footer.rstrip() == (
+		"- files_touched:\n"
+		"  - src/app.py\n"
+		"  - db/contracts/example.yml\n"
+		"  - tests/test_app.py"
 	).rstrip(), footer
 	assert "removed_by_pr.py" not in body
 	assert "outside.py" not in body
@@ -1037,13 +1231,12 @@ def test_close_and_reissue_spot_fix_adds_declared_new_output_paths_to_files_touc
 	assert len(creates) == 1, f"expected one reissue create call, got: {creates}"
 	body = creates[0][creates[0].index("--body") + 1]
 	footer = body[body.index("- files_touched:"):]
-	assert footer.rstrip() == textwrap.dedent(
-		"""\
-		- files_touched:
-		  - src/app.py
-		  - tests/test_app.py
-		  - tests/fixtures/integration_ref_resolver/mixed_fence_tilde_footer.json
-		  - changelog.d/4605-security-issue-base-binding.md"""
+	assert footer.rstrip() == (
+		"- files_touched:\n"
+		"  - src/app.py\n"
+		"  - tests/test_app.py\n"
+		"  - tests/fixtures/integration_ref_resolver/mixed_fence_tilde_footer.json\n"
+		"  - changelog.d/4605-security-issue-base-binding.md"
 	).rstrip(), footer
 	assert "REISSUE_FILES_TOUCHED_UNION pr=42 judge_files=1 pr_files_added=1 pr_files_skipped=0 total=2" in state["_stdout"]
 	assert "REISSUE_FILES_TOUCHED_NEW_OUTPUTS pr=42 declared=2 added=2 skipped=0 total=4" in state["_stdout"]
@@ -1245,10 +1438,21 @@ def test_close_and_reissue_spot_fix_new_output_paths_reject_directory_shaped_pat
 	)
 	scope_guard = importlib.util.module_from_spec(guard_spec)
 	guard_spec.loader.exec_module(scope_guard)
-	status, _allow, oos = scope_guard.evaluate(body, ["tests/fixtures/new_suite/undeclared.json"])
-	assert status == scope_guard.STATUS_OUT_OF_SCOPE, oos
-	status, _allow, oos = scope_guard.evaluate(body, ["src/app.py", ".env.example", "tests/fixtures/new_suite.json"])
-	assert status == scope_guard.STATUS_IN_SCOPE, oos
+	# The tests/fixtures/** auto-allow (SCOPE_GUARD_AUTO_ALLOW_PATHS, #8751) is
+	# switched off so this still checks that a directory-shaped declaration
+	# grants no subtree.
+	saved_auto_allow = os.environ.get("SCOPE_GUARD_AUTO_ALLOW_PATHS")
+	os.environ["SCOPE_GUARD_AUTO_ALLOW_PATHS"] = "none"
+	try:
+		status, _allow, oos = scope_guard.evaluate(body, ["tests/fixtures/new_suite/undeclared.json"])
+		assert status == scope_guard.STATUS_OUT_OF_SCOPE, oos
+		status, _allow, oos = scope_guard.evaluate(body, ["src/app.py", ".env.example", "tests/fixtures/new_suite.json"])
+		assert status == scope_guard.STATUS_IN_SCOPE, oos
+	finally:
+		if saved_auto_allow is None:
+			os.environ.pop("SCOPE_GUARD_AUTO_ALLOW_PATHS", None)
+		else:
+			os.environ["SCOPE_GUARD_AUTO_ALLOW_PATHS"] = saved_auto_allow
 
 
 def test_close_and_reissue_spot_fix_new_output_path_lookup_failure_fails_closed() -> None:
@@ -2122,12 +2326,12 @@ def _build_merge_with_followup_harness(
 	bash harness with stubs for the helpers it depends on.
 
 	Differences from `_build_harness` (close_and_reissue):
-	  - `_safe_gh_jq` forwards to `gh api` so the mergeability-poll loop
-	    sees real (mocked) PR JSON rather than no-op'ing into empty
-	    output.  Without this the MERGE_CONFIRMED gate can never flip
-	    true and every test would skip the issue-create path.
-	  - `sleep` is no-op'd so the mergeability-poll backoff (which the
-	    real script measures in seconds) doesn't slow tests.
+	- `_safe_gh_jq` forwards to `gh api` so the mergeability-poll loop
+		sees real (mocked) PR JSON rather than no-op'ing into empty
+		output.  Without this the MERGE_CONFIRMED gate can never flip
+		true and every test would skip the issue-create path.
+	- `sleep` is no-op'd so the mergeability-poll backoff (which the
+		real script measures in seconds) doesn't slow tests.
 	"""
 	xpg_echo_line = "shopt -s xpg_echo\n\n" if enable_xpg_echo else ""
 	# The check-runs gate now delegates to the shared _pr_checks_completed
@@ -2149,6 +2353,9 @@ _resilient_phase_swap() {{ :; }}
 _safe_gh_jq() {{ gh api "$@"; }}
 sleep() {{ :; }}
 review_head_gate_post_status() {{ :; }}
+# The security follow-up guard (#9671) has its own tests in
+# test_review_rb_judge_head_binding.py; these cases cover the follow-up issue.
+rb_judge_followup_merge_guard() {{ return 0; }}
 source "{pr_checks_lib_path}"
 {merge_err_helpers}
 GITHUB_OUTPUT="{github_output}"
@@ -2179,6 +2386,9 @@ def _run_merge_with_followup(
 	# defers a merge whose base it cannot resolve (#6988).
 	pr_base_ref: str = "main",
 	orch_integration_branch_pattern: str = "^orchestrator/project-",
+	# GitHub's mergeable_state; the #9939 blocked-merge guard defers the
+	# sync merge on blocked / unknown / missing. None omits the field.
+	pr_mergeable_state: str | None = "clean",
 ) -> dict:
 	"""Run the merge_with_followup branch with a mocked PR mergeability
 	state and judge JSON.  Returns the captured gh-mock state plus the
@@ -2221,6 +2431,8 @@ def _run_merge_with_followup(
 		# `mergeable: null` is meaningful (mergeability still computing);
 		# emit it explicitly so jq's `// ""` defaults fire.
 		pr_response["mergeable"] = pr_mergeable  # type: ignore[assignment]
+		if pr_mergeable_state is not None:
+			pr_response["mergeable_state"] = pr_mergeable_state
 
 		# Check-runs response — the new check-runs gate in
 		# merge_with_followup (round 12) fetches
@@ -2505,6 +2717,27 @@ def test_merge_with_followup_skips_creation_when_auto_merge_disabled() -> None:
 	assert "judge_handled=true" not in state["_github_output"]
 
 
+def test_merge_with_followup_defers_sync_merge_when_github_reports_blocked() -> None:
+	"""#9939: the judge merges with the owner's admin GH_PAT, so a sync
+	merge of a PR GitHub reports blocked (or not yet computed) would bypass
+	the ruleset. The guard defers it: no merge, no follow-up, the existing
+	mergeability_pending skip reason, and stall recovery re-fires the judge.
+	Loops over the states instead of pytest parametrization: CI runs this
+	file directly and main() calls every test with no arguments."""
+	for mergeable_state in ("blocked", "unknown", None):
+		state = _run_merge_with_followup(
+			parent_label_set=["ai:orchestrator-managed"],
+			pr_mergeable=True,
+			pr_mergeable_state=mergeable_state,
+		)
+		merges = [call for call in state.get("calls", []) if call[:2] == ["pr", "merge"]]
+		assert merges == [], (mergeable_state, merges)
+		assert state.get("issue_create_args", []) == [], mergeable_state
+		assert "judge_skip_reason=mergeability_pending" in state["_github_output"], mergeable_state
+		assert "judge_skip_reason=sync_merge_failed" not in state["_github_output"], mergeable_state
+		assert "judge_handled=true" not in state["_github_output"], mergeable_state
+
+
 def test_merge_with_followup_refuses_when_check_runs_pending() -> None:
 	"""PR is mergeable=true but a check-run is still in_progress →
 	the new check-runs gate must refuse the merge, leaving the issue
@@ -2649,7 +2882,7 @@ RB_REMAINING="$(printf '%s\\n' "${JUDGE_JSON}" | jq -r '.remaining_issues_summar
 def test_review_blocked_pr_metadata_parsing_uses_printf_under_xpg_echo() -> None:
 	src = _rb_judge_text()
 
-	assert '_rps_new="$(printf \'%s\\n\' "${_rps_cur}" | jq -c --argjson p "${_rps_phases}" --arg t "${_rps_target}"' in src
+	assert '_rps_merged_seen="$(printf \'%s\\n\' "${_rps_cur}" | jq -r \'index("ai:merged") != null\'' in src
 	assert '_pr_state="$(printf \'%s\\n\' "${_pr_meta}" | jq -r \'.state // ""\')"' in src
 	assert '_pr_merged="$(printf \'%s\\n\' "${_pr_meta}" | jq -r \'(.merged_at != null) or (.merged == true)\')"' in src
 	assert '_guard_pr_merged="$(printf \'%s\\n\' "${_guard_pr_meta}" | jq -r \'(.merged_at != null) or (.merged == true)\')"' in src
@@ -3086,7 +3319,57 @@ def test_resilient_phase_swap_allows_terminal_to_terminal() -> None:
 	"""close_and_reissue moves issues to ai:closed; a terminal target is
 	never blocked by the guard."""
 	state = _run_resilient_phase_swap(["ai:merged"], "ai:closed")
-	assert len(_put_label_calls(state)) == 1, state.get("api_calls")
+	assert _put_label_calls(state) == [], state.get("api_calls")
+	assert _post_label_calls(state, "ai:closed"), state.get("api_calls")
+	deletes = _delete_label_calls(state)
+	# The initial GET saw ai:merged, so terminal-to-terminal replacement is
+	# still allowed and the merge-wins reconciliation does not fire.
+	assert any("ai%3Amerged" in arg for call in deletes for arg in call), deletes
+	assert not any("ai%3Aclosed" in arg for call in deletes for arg in call), deletes
+
+
+def _post_label_calls(state: dict, label: str) -> list[list[str]]:
+	return [
+		call for call in state.get("api_calls", [])
+		if "POST" in call and f"labels[]={label}" in call
+	]
+
+
+def test_resilient_phase_swap_closed_target_yields_to_concurrent_merged_and_keeps_unrelated_labels() -> None:
+	"""Terminal ai:closed swap is additive: a concurrent ai:merged and an
+	unrelated label added between the initial GET and the reconciliation
+	GET are never removed, and merge evidence wins over ai:closed."""
+	state = _run_resilient_phase_swap(
+		["ai:review-blocked", "ai:orchestrator-managed"],
+		"ai:closed",
+		labels_after_mutation=["ai:merged", "ai:closed", "ai:orchestrator-managed", "ai:followup"],
+	)
+	assert _put_label_calls(state) == [], state.get("api_calls")
+	assert _post_label_calls(state, "ai:closed"), state.get("api_calls")
+	deletes = _delete_label_calls(state)
+	assert any("ai%3Areview-blocked" in arg for call in deletes for arg in call), deletes
+	assert any("ai%3Aclosed" in arg for call in deletes for arg in call), deletes
+	for kept in ("ai%3Amerged", "ai%3Aorchestrator-managed", "ai%3Afollowup"):
+		assert not any(kept in arg for call in deletes for arg in call), (kept, deletes)
+	assert (
+		"terminal label ai:merged appeared while swapping #41; removed terminal target ai:closed"
+		in state["_stdout"]
+	)
+
+
+def test_resilient_phase_swap_closed_target_replaces_review_blocked_without_put() -> None:
+	state = _run_resilient_phase_swap(
+		["ai:review-blocked", "ai:orchestrator-managed"],
+		"ai:closed",
+		labels_after_mutation=["ai:closed", "ai:orchestrator-managed"],
+	)
+	assert _put_label_calls(state) == [], state.get("api_calls")
+	assert _post_label_calls(state, "ai:closed"), state.get("api_calls")
+	deletes = _delete_label_calls(state)
+	assert any("ai%3Areview-blocked" in arg for call in deletes for arg in call), deletes
+	assert not any("ai%3Aclosed" in arg for call in deletes for arg in call), deletes
+	assert not any("ai%3Aorchestrator-managed" in arg for call in deletes for arg in call), deletes
+	assert "appeared while swapping" not in state["_stdout"]
 
 
 if __name__ == "__main__":

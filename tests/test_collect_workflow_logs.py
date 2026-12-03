@@ -770,6 +770,118 @@ def test_list_runs_for_repo_uses_etag_and_returns_not_modified() -> None:
 	assert capped is False
 	assert meta["not_modified"] is True
 	assert meta["etag"] == "W/\"cached\""
+	assert meta["duplicate_runs_skipped"] == 0
+
+
+def _list_runs_with_pages(pages: dict[int, list[dict]], *, max_runs: int = 0):
+	orig = collector.gh_api_json
+	calls = []
+
+	def fake_gh_api_json(
+		endpoint: str,
+		*,
+		token: str,
+		retries: int = 3,
+		backoff_seconds: float = 1.0,
+		request_headers: dict[str, str] | None = None,
+		include_response_meta: bool = False,
+	):
+		calls.append(endpoint)
+		page = int(parse_qs(urlparse("https://x/" + endpoint).query).get("page", ["1"])[0])
+		meta = {"status_code": 200, "headers": {"etag": "W/\"abc\""}}
+		payload = {"workflow_runs": [dict(item) for item in pages.get(page, [])]}
+		return (payload, meta) if include_response_meta else payload
+
+	collector.gh_api_json = fake_gh_api_json
+	try:
+		runs, capped, meta = collector.list_runs_for_repo(
+			"owner/repo",
+			since_utc=datetime(2026, 4, 1, tzinfo=timezone.utc),
+			per_page=100,
+			max_pages=3,
+			max_runs=max_runs,
+			token="x",
+		)
+	finally:
+		collector.gh_api_json = orig
+	return runs, capped, meta, calls
+
+
+def test_list_runs_for_repo_drops_cross_page_duplicate_run() -> None:
+	runs, capped, meta, _calls = _list_runs_with_pages(
+		{
+			1: [
+				{"id": 1, "run_attempt": 1, "name": "AI Plan", "path": ".github/workflows/plan.yml"},
+				# No run_attempt: defaults to attempt 1, same key as the page-2 copy.
+				{"id": 2, "name": "AI Validate", "path": ".github/workflows/validate.yml"},
+			],
+			2: [
+				{"id": 2, "run_attempt": 1, "name": "AI Validate", "path": ".github/workflows/validate.yml"},
+				{"id": 3, "run_attempt": 1, "name": "AI Implement", "path": ".github/workflows/implement.yml"},
+			],
+		}
+	)
+
+	assert [r["id"] for r in runs] == [1, 2, 3]
+	assert "run_attempt" not in runs[1]  # first occurrence kept
+	assert capped is False
+	assert meta["duplicate_runs_skipped"] == 1
+
+
+def test_list_runs_for_repo_keeps_same_id_with_different_attempts() -> None:
+	runs, capped, meta, _calls = _list_runs_with_pages(
+		{
+			1: [{"id": 5, "run_attempt": 1, "name": "AI Plan", "path": ".github/workflows/plan.yml"}],
+			2: [{"id": 5, "run_attempt": 2, "name": "AI Plan", "path": ".github/workflows/plan.yml"}],
+		}
+	)
+
+	assert [(r["id"], r["run_attempt"]) for r in runs] == [(5, 1), (5, 2)]
+	assert capped is False
+	assert meta["duplicate_runs_skipped"] == 0
+
+
+def test_list_runs_for_repo_max_runs_counts_unique_runs_only() -> None:
+	runs, capped, meta, _calls = _list_runs_with_pages(
+		{
+			1: [
+				{"id": 1, "name": "AI Plan", "path": ".github/workflows/plan.yml"},
+				{"id": 2, "name": "AI Validate", "path": ".github/workflows/validate.yml"},
+			],
+			2: [
+				{"id": 2, "name": "AI Validate", "path": ".github/workflows/validate.yml"},
+				{"id": 3, "name": "AI Implement", "path": ".github/workflows/implement.yml"},
+			],
+		},
+		max_runs=3,
+	)
+
+	assert [r["id"] for r in runs] == [1, 2, 3]
+	assert capped is True
+	assert meta["duplicate_runs_skipped"] == 1
+
+
+def test_list_runs_for_repo_no_duplicates_reports_zero() -> None:
+	runs, capped, meta, calls = _list_runs_with_pages(
+		{
+			1: [
+				{"id": 1, "name": "AI Plan", "path": ".github/workflows/plan.yml"},
+				{"id": 2, "name": "AI Validate", "path": ".github/workflows/validate.yml"},
+			],
+			2: [
+				{"id": 3, "name": "AI Implement", "path": ".github/workflows/implement.yml"},
+				{"id": 4, "name": "Release CI", "path": ".github/workflows/ci.yml"},
+			],
+		}
+	)
+
+	assert capped is False
+	assert [r["id"] for r in runs] == [1, 2, 3, 4]
+	assert [r["_workflow_family"] for r in runs] == ["plan", "validate", "implement", "ci"]
+	assert meta["not_modified"] is False
+	assert meta["etag"] == "W/\"abc\""
+	assert meta["duplicate_runs_skipped"] == 0
+	assert len(calls) == 3
 
 
 def test_main_reuses_cached_snapshot_on_304_and_skips_jobs_and_logs() -> None:
@@ -1714,6 +1826,154 @@ def test_dedupe_structured_cost_telemetry_full_logs_handles_malformed_inputs():
 	assert deduped[0] == {"step_name": "review", "content": ""}
 	assert deduped[1] == {"step_name": "review/pass1", "content": duplicate_query_line + "\n"}
 	assert collector._dedupe_structured_cost_telemetry_full_logs(None) == []
+
+
+_TIMESTAMP_SKEW_OPENROUTER_PAYLOAD = (
+	"INFO: openrouter usage phase=review call=pass1 model=openai/gpt-5.4 "
+	"cache_enabled=true cache_breakpoint_enabled=false cache_breakpoint_fallback_retry=false "
+	"prompt_tokens=100 completion_tokens=25 total_tokens=125 "
+	"cache_creation_input_tokens=30 cache_read_input_tokens=40"
+)
+_TIMESTAMP_SKEW_QUERY_PAYLOAD = "SEMBLE_QUERY target=reviewer-context chunks=4 bytes=88 ms=3"
+
+
+def test_apply_cost_telemetry_from_full_logs_dedupes_parent_child_timestamp_skew():
+	parent_openrouter = "2026-09-22T00:00:00.0000000Z " + _TIMESTAMP_SKEW_OPENROUTER_PAYLOAD
+	parent_query = "2026-09-22T00:00:00.0000000Z " + _TIMESTAMP_SKEW_QUERY_PAYLOAD
+	child_openrouter = "2026-09-22T00:00:00.0000137Z " + _TIMESTAMP_SKEW_OPENROUTER_PAYLOAD
+	child_query = "2026-09-22T00:00:00.0000137Z " + _TIMESTAMP_SKEW_QUERY_PAYLOAD
+	run = {
+		"repository": "owner/repo",
+		"run_id": 415,
+		"conclusion": "failure",
+		"duration_seconds": 12,
+		"workflow_family": "review_autofix",
+	}
+	full_logs = [
+		{
+			"step_name": "review",
+			"content": "\n".join([parent_openrouter, parent_query, "wrapper detail"]) + "\n",
+		},
+		{
+			"step_name": "review/pass1",
+			"content": "\n".join([child_openrouter, child_query, "pass1 detail"]) + "\n",
+		},
+	]
+
+	deduped_full_logs = collector._dedupe_structured_cost_telemetry_full_logs(full_logs)
+	assert parent_openrouter not in deduped_full_logs[0]["content"]
+	assert parent_query not in deduped_full_logs[0]["content"]
+	assert "wrapper detail" in deduped_full_logs[0]["content"]
+	assert child_openrouter + "\n" in deduped_full_logs[1]["content"]
+	assert child_query + "\n" in deduped_full_logs[1]["content"]
+
+	collector._apply_cost_telemetry_from_full_logs(run, full_logs)
+	telemetry = run["cost_telemetry"]
+	assert telemetry["or_calls"] == 1
+	assert telemetry["or_prompt_tokens"] == 100
+	assert telemetry["or_completion_tokens"] == 25
+	assert telemetry["or_total_tokens"] == 125
+	assert telemetry["semble_query_calls"] == 1
+	assert telemetry["semble_query_bytes"] == 88
+
+
+def test_apply_cost_telemetry_from_full_logs_keeps_sibling_duplicates_with_timestamp_skew():
+	run = {
+		"repository": "owner/repo",
+		"run_id": 416,
+		"conclusion": "failure",
+		"duration_seconds": 12,
+		"workflow_family": "review_autofix",
+	}
+	full_logs = [
+		{
+			"step_name": "review/pass1",
+			"content": "\n".join(
+				[
+					"2026-09-22T00:00:00.0000000Z " + _TIMESTAMP_SKEW_OPENROUTER_PAYLOAD,
+					"2026-09-22T00:00:00.0000000Z " + _TIMESTAMP_SKEW_QUERY_PAYLOAD,
+				]
+			) + "\n",
+		},
+		{
+			"step_name": "review/pass2",
+			"content": "\n".join(
+				[
+					"2026-09-22T00:00:00.0000137Z " + _TIMESTAMP_SKEW_OPENROUTER_PAYLOAD,
+					"2026-09-22T00:00:00.0000137Z " + _TIMESTAMP_SKEW_QUERY_PAYLOAD,
+				]
+			) + "\n",
+		},
+	]
+
+	collector._apply_cost_telemetry_from_full_logs(run, full_logs)
+	telemetry = run["cost_telemetry"]
+	assert telemetry["or_calls"] == 2
+	assert telemetry["or_total_tokens"] == 250
+	assert telemetry["semble_query_calls"] == 2
+	assert telemetry["semble_query_bytes"] == 176
+
+
+def test_apply_cost_telemetry_from_full_logs_dedupes_parent_child_codex_usage_timestamp_skew():
+	parent_header = "2026-09-22T00:00:00.0000000Z tokens used"
+	parent_number = "2026-09-22T00:00:00.0000001Z 12,345"
+	child_header = "2026-09-22T00:00:00.0000050Z tokens used"
+	child_number = "2026-09-22T00:00:00.0000051Z 12,345"
+	run = {
+		"repository": "owner/repo",
+		"run_id": 417,
+		"conclusion": "failure",
+		"duration_seconds": 12,
+		"workflow_family": "implement",
+	}
+	full_logs = [
+		{"step_name": "review", "content": "\n".join([parent_header, parent_number, "wrapper detail"]) + "\n"},
+		{"step_name": "review/pass1", "content": "\n".join([child_header, child_number, "pass1 detail"]) + "\n"},
+	]
+
+	deduped_full_logs = collector._dedupe_structured_cost_telemetry_full_logs(full_logs)
+	assert parent_header not in deduped_full_logs[0]["content"]
+	assert child_header in deduped_full_logs[1]["content"]
+
+	collector._apply_cost_telemetry_from_full_logs(run, full_logs)
+	assert run["cost_telemetry"]["codex_tokens_used"] == 12345
+	assert run["cost_telemetry"]["codex_calls"] == 1
+
+
+def test_structured_cost_telemetry_line_key_only_strips_leading_timestamp():
+	assert (
+		collector._structured_cost_telemetry_line_key(
+			"2026-09-22T00:00:00.1234567Z " + _TIMESTAMP_SKEW_QUERY_PAYLOAD
+		)
+		== _TIMESTAMP_SKEW_QUERY_PAYLOAD
+	)
+	mid_line = "seen=2026-09-22T00:00:00.0000000Z " + _TIMESTAMP_SKEW_OPENROUTER_PAYLOAD
+	assert collector._structured_cost_telemetry_line_key(mid_line + "  \n") == mid_line
+	assert (
+		collector._strip_structured_cost_telemetry_key_timestamp("INFO: seen 2026-09-22T00:00:00Z later")
+		== "INFO: seen 2026-09-22T00:00:00Z later"
+	)
+
+	parent_line = "seen=2026-09-22T00:00:00.0000000Z " + _TIMESTAMP_SKEW_OPENROUTER_PAYLOAD
+	child_line = "seen=2026-09-22T00:00:00.0000137Z " + _TIMESTAMP_SKEW_OPENROUTER_PAYLOAD
+	run = {
+		"repository": "owner/repo",
+		"run_id": 418,
+		"conclusion": "failure",
+		"duration_seconds": 12,
+		"workflow_family": "review_autofix",
+	}
+	full_logs = [
+		{"step_name": "review", "content": parent_line + "\n"},
+		{"step_name": "review/pass1", "content": child_line + "\n"},
+	]
+	deduped_full_logs = collector._dedupe_structured_cost_telemetry_full_logs(full_logs)
+	assert deduped_full_logs[0]["content"] == parent_line + "\n"
+	assert deduped_full_logs[1]["content"] == child_line + "\n"
+
+	collector._apply_cost_telemetry_from_full_logs(run, full_logs)
+	assert run["cost_telemetry"]["or_calls"] == 2
+	assert run["cost_telemetry"]["or_total_tokens"] == 250
 
 
 def test_fetch_run_log_archive_retries_transient_then_succeeds():
@@ -2692,6 +2952,68 @@ def test_pat_budget_daily_ranking_is_hourly_deduped_and_discloses_gaps():
 	assert "No measured job-end deltas" in missing_report
 
 
+def test_pat_budget_line_parses_call_counter_keys():
+	"""Issue #9887: old and new GH_PAT_BUDGET end lines parse; jobs rank by calls_in_job."""
+	old = "GH_PAT_BUDGET phase=end workflow=clarify job=clarify remaining=10 reset=500 used_in_job=4"
+	new = (old + " calls_in_job=12 paginated_in_job=2 calls_by_token=pat:10,github_token:1,other:1")
+	unknown = (old + " calls_in_job=unknown paginated_in_job=unknown calls_by_token=unknown")
+	old_match = collector.PAT_BUDGET_LINE.fullmatch(old)
+	assert old_match is not None and old_match.group(4) == "4" and old_match.group(5) is None
+	new_match = collector.PAT_BUDGET_LINE.fullmatch(new)
+	assert new_match is not None
+	assert new_match.group(2, 3, 4) == ("clarify", "clarify", "4")
+	assert new_match.group(5, 6, 7) == ("12", "2", "pat:10,github_token:1,other:1")
+	assert collector.PAT_BUDGET_LINE.fullmatch(unknown).group(5) == "unknown"
+	release = ("2026-10-05T10:00:00Z GH_PAT_BUDGET phase=end workflow=test-and-mark-stable job=e2e-smoke-test "
+		"remaining=unknown reset=unknown used_in_job=unknown calls_in_job=3 paginated_in_job=0 "
+		"calls_by_token=pat:3,github_token:0,other:0")
+	assert collector.PAT_BUDGET_LINE.fullmatch(release).group(3) == "e2e-smoke-test"
+	assert collector.PAT_BUDGET_WORKFLOWS["test-and-mark-stable.yml"] == "test-and-mark-stable"
+	# Injected text after the keys never matches.
+	assert collector.PAT_BUDGET_LINE.fullmatch(new + " extra=1") is None
+	assert collector.PAT_BUDGET_LINE.fullmatch(old + " calls_in_job=1 paginated_in_job=0 calls_by_token=Pat:1") is None
+
+	day = datetime(2026, 10, 5, tzinfo=timezone.utc)
+	texts = {
+		1: "2026-10-05T10:20:00Z " + new + "\n",
+		2: ("2026-10-05T11:20:00Z GH_PAT_BUDGET phase=end workflow=clarify job=clarify remaining=9 reset=500 "
+			"used_in_job=unknown calls_in_job=5 paginated_in_job=1 calls_by_token=pat:4,github_token:0,other:1\n"),
+		3: ("2026-10-05T10:30:00Z GH_PAT_BUDGET phase=end workflow=review_autofix job=gate remaining=4 reset=500 "
+			"used_in_job=12 calls_in_job=30 paginated_in_job=0 calls_by_token=pat:20,github_token:10,other:0\n"),
+		4: "2026-10-05T10:40:00Z GH_PAT_BUDGET phase=end workflow=review_autofix job=gate remaining=2 reset=500 used_in_job=2\n",
+		5: release + "\n",
+	}
+	paths = {1: "internal-clarify.yml", 2: "internal-clarify.yml", 3: "internal-review.yml",
+		4: "internal-review.yml", 5: "test-and-mark-stable.yml"}
+	runs = [
+		{"repository": "owner/repo", "run_id": run_id, "run_attempt": 1,
+			"workflow_path": f".github/workflows/{paths[run_id]}",
+			"created_at": "2026-10-05T09:00:00Z", "updated_at": "2026-10-05T11:49:00Z"}
+		for run_id in texts
+	]
+
+	def archive_for(run_id: int) -> bytes:
+		buffer = io.BytesIO()
+		with zipfile.ZipFile(buffer, mode="w") as zipped:
+			zipped.writestr("job/step.log", texts[run_id])
+		return buffer.getvalue()
+
+	with patch.object(collector, "_fetch_run_log_archive", side_effect=lambda repo, run_id, **kwargs: archive_for(run_id)):
+		report = collector.build_pat_budget_report(runs, day, "test-token", None)
+	# The hourly used_in_job table keeps its shape (runs 3 and 4 share the hour).
+	assert "| 2026-10-05 10:00 | 1 | review_autofix / gate | 14 | 2 |" in report
+	assert "### Top consumers by calls_in_job (UTC 2026-10-05)" in report
+	assert "Coverage: 1 job-end lines without calls_in_job." in report
+	assert "| 1 | review_autofix / gate | 30 | 0 | 20 | 10 | 0 | 1 |" in report
+	assert "| 2 | clarify / clarify | 17 | 3 | 14 | 1 | 2 | 2 |" in report
+	assert "| 3 | test-and-mark-stable / e2e-smoke-test | 3 | 0 | 3 | 0 | 0 | 1 |" in report
+	assert report.index("| 1 | review_autofix / gate | 30 |") < report.index("| 2 | clarify / clarify | 17 |")
+
+	with patch.object(collector, "_fetch_run_log_archive", side_effect=lambda repo, run_id, **kwargs: archive_for(4)):
+		legacy_only = collector.build_pat_budget_report(runs[3:4], day, "test-token", None)
+	assert "| No jobs reported calls_in_job | | | | | | | |" in legacy_only
+
+
 def test_pat_budget_workflow_listing_marks_api_ceiling_incomplete():
 	day = datetime(2026, 10, 5, tzinfo=timezone.utc)
 	with patch.object(collector, "gh_api_json", return_value=(
@@ -3068,9 +3390,943 @@ def test_root_failure_class_ignores_echoed_summary_and_untrusted_rows():
 	assert collector._root_failure_class_from_value("editor_changes_lost") == "editor_changes_lost"
 
 
+def _success_reserve_runs(failed_count: int, success_count: int) -> list[dict]:
+	# Failures are slower than every success, so the slow bucket holds only
+	# failures and every success sits outside the notable buckets.
+	failed = [
+		{
+			"repository": "owner/repo",
+			"run_id": 1000 + i,
+			"conclusion": "failure",
+			"retries": 0,
+			"duration_seconds": 600,
+			"created_at": f"2026-04-10T12:{i:02d}:00Z",
+		}
+		for i in range(failed_count)
+	]
+	successes = [
+		{
+			"repository": "owner/repo",
+			"run_id": 2000 + i,
+			"conclusion": "success",
+			"retries": 0,
+			"duration_seconds": 10,
+			"created_at": f"2026-04-10T10:{i:02d}:00Z",
+		}
+		for i in range(success_count)
+	]
+	return failed + successes
+
+
+def test_select_notable_runs_reserves_success_slot_when_failures_fill_cap():
+	runs = _success_reserve_runs(15, 25)
+	selected = collector.select_notable_runs_for_logs(runs, max_log_runs=15, success_sample_rate=0.07)
+	sampled = [item for item in selected if item.get("_success_sampled")]
+	# reserve = min(ceil(25 * 0.07) = 2, max(1, floor(15 * 0.1) = 1)) = 1
+	assert len(selected) == 15
+	assert len(sampled) == 1
+	assert all(item["conclusion"] == "success" for item in sampled)
+	assert all(item["conclusion"] == "failure" for item in selected[:14])
+	assert not any(item.get("_success_sampled") for item in selected[:14])
+	# Failures still lead, newest first.
+	assert [item["run_id"] for item in selected[:14]] == [1000 + i for i in range(14, 0, -1)]
+
+
+def test_select_notable_runs_reserve_disabled_when_rate_zero():
+	runs = _success_reserve_runs(15, 25)
+	selected = collector.select_notable_runs_for_logs(runs, max_log_runs=15, success_sample_rate=0.0)
+	assert len(selected) == 15
+	assert not any(item.get("_success_sampled") for item in selected)
+	assert all(item["conclusion"] == "failure" for item in selected)
+
+
+def test_select_notable_runs_reserve_skipped_for_single_slot():
+	runs = _success_reserve_runs(5, 25)
+	selected = collector.select_notable_runs_for_logs(runs, max_log_runs=1, success_sample_rate=0.07)
+	assert [item["run_id"] for item in selected] == [1004]
+	assert not selected[0].get("_success_sampled")
+
+
+def test_select_notable_runs_unused_reserve_returns_to_notable():
+	runs = _success_reserve_runs(25, 1)
+	# reserve = min(ceil(1 * 3.0) = 3, max(1, floor(20 * 0.1) = 2)) = 2, but the
+	# pool holds 1 success, so the unused reserve slot goes back to a failure.
+	selected = collector.select_notable_runs_for_logs(runs, max_log_runs=20, success_sample_rate=3.0)
+	sampled = [item for item in selected if item.get("_success_sampled")]
+	notable = [item for item in selected if not item.get("_success_sampled")]
+	assert len(selected) == 20
+	assert [item["run_id"] for item in sampled] == [2000]
+	assert len(notable) == 19
+	assert all(item["conclusion"] == "failure" for item in notable)
+	assert [item["run_id"] for item in notable] == [1000 + i for i in range(24, 5, -1)]
+	assert selected[-1]["run_id"] == 2000
+
+
+def test_select_notable_runs_reserve_is_deterministic():
+	import copy
+
+	runs = _success_reserve_runs(15, 25)
+	first = collector.select_notable_runs_for_logs(copy.deepcopy(runs), max_log_runs=15, success_sample_rate=0.07)
+	second = collector.select_notable_runs_for_logs(copy.deepcopy(runs), max_log_runs=15, success_sample_rate=0.07)
+	assert [item["run_id"] for item in first] == [item["run_id"] for item in second]
+	assert any(item.get("_success_sampled") for item in first)
+	assert [item["run_id"] for item in first if item.get("_success_sampled")] == [
+		item["run_id"] for item in second if item.get("_success_sampled")
+	]
+
+
 # ---------------------------------------------------------------------------
 # Runner
 # ---------------------------------------------------------------------------
+
+
+def _coverage_run(run_id: int) -> dict:
+	return {
+		"id": run_id,
+		"name": "AI Validate",
+		"path": ".github/workflows/validate.yml",
+		"status": "completed",
+		"conclusion": "success",
+		"event": "push",
+		"run_attempt": 1,
+		"created_at": "2026-04-10T12:00:00Z",
+		"run_started_at": "2026-04-10T12:00:30Z",
+		"updated_at": "2026-04-10T12:05:30Z",
+		"_workflow_family": "validate",
+	}
+
+
+def _run_collector_main_for_coverage(argv: list[str], listing) -> tuple[int, dict]:
+	with tempfile.TemporaryDirectory(prefix="collector-coverage-test-") as td:
+		report_file = Path(td) / "report.json"
+		with patch.object(collector, "_cache_read_context", return_value=({"repositories": {}}, None, None)), \
+			patch.object(collector, "_cache_write_context", return_value=True), \
+			patch.object(collector, "list_runs_for_repo", side_effect=listing), \
+			patch.object(collector, "list_jobs_for_run", return_value=[]), \
+			patch.object(collector, "_fetch_run_log_archive", side_effect=RuntimeError("no archive")):
+			rc = collector.main(argv + ["--output", str(report_file), "--max-log-runs", "0"])
+		return rc, json.loads(report_file.read_text(encoding="utf-8"))
+
+
+def test_main_reports_coverage_for_failed_and_truncated_repos() -> None:
+	raw_error = "HTTP 403 Forbidden\nsecret=abc " + ("x" * 600)
+
+	def listing(repo: str, **kwargs):
+		if repo == "owner/denied":
+			raise RuntimeError(raw_error)
+		if repo == "owner/capped":
+			return [_coverage_run(1)], True, {"not_modified": False, "etag": None}
+		if repo == "owner/paged":
+			return [_coverage_run(2)], False, {"not_modified": False, "etag": None, "page_limit_reached": True}
+		return [_coverage_run(3)], False, {"not_modified": False, "etag": None}
+
+	argv = ["--since", "2026-04-01T00:00:00Z", "--max-runs", "1"]
+	for repo in ("owner/denied", "owner/capped", "owner/paged", "owner/ok", "owner/capped"):
+		argv += ["--repo", repo]
+	rc, report = _run_collector_main_for_coverage(argv, listing)
+
+	assert rc == 0
+	coverage = report["coverage"]
+	assert coverage["repositories_requested"] == ["owner/denied", "owner/capped", "owner/paged", "owner/ok"]
+	assert [item["repository"] for item in coverage["repositories_failed"]] == ["owner/denied"]
+	message = coverage["repositories_failed"][0]["message"]
+	assert "\n" not in message and "=" not in message
+	assert len(message) <= collector.COVERAGE_MESSAGE_MAX_CHARS
+	assert message.startswith("HTTP 403 Forbidden secret:abc")
+	assert coverage["repositories_truncated"] == ["owner/capped", "owner/paged"]
+	assert coverage["page_limit_reached"] is True
+	# Existing errors[] entries keep the raw message and their scope.
+	run_errors = [item for item in report["errors"] if item.get("scope") == "runs"]
+	assert {"repository": "owner/denied", "scope": "runs", "message": raw_error} in run_errors
+	assert any(
+		item["repository"] == "owner/capped" and "max-runs=1" in item["message"] for item in run_errors
+	)
+	assert report["schema_version"] == collector.SCHEMA_VERSION
+
+
+def test_main_coverage_all_repos_failed_still_exits_1() -> None:
+	def listing(repo: str, **kwargs):
+		raise RuntimeError("HTTP 500")
+
+	rc, report = _run_collector_main_for_coverage(
+		["--since", "2026-04-01T00:00:00Z", "--repo", "owner/a", "--repo", "owner/b"], listing
+	)
+	assert rc == 1
+	assert report["coverage"] == {
+		"repositories_requested": ["owner/a", "owner/b"],
+		"repositories_failed": [
+			{"repository": "owner/a", "message": "HTTP 500"},
+			{"repository": "owner/b", "message": "HTTP 500"},
+		],
+		"repositories_truncated": [],
+		"page_limit_reached": False,
+	}
+
+
+def test_main_coverage_pat_budget_partial_listing_is_truncated_not_failed() -> None:
+	with tempfile.TemporaryDirectory() as td:
+		budget_output = Path(td) / "daily.md"
+		first_file = next(iter(collector.PAT_BUDGET_WORKFLOWS))
+
+		def listing(repo: str, **kwargs):
+			if kwargs.get("workflow_file") == first_file:
+				raise RuntimeError("HTTP 502")
+			return [], False, {}
+
+		rc, report = _run_collector_main_for_coverage(
+			["--repo", "owner/repo", "--since", "2026-10-04T00:00:00Z",
+				"--pat-budget-day", "2026-10-05", "--pat-budget-output", str(budget_output)],
+			listing,
+		)
+	assert rc == 0
+	assert report["coverage"]["repositories_failed"] == []
+	assert report["coverage"]["repositories_truncated"] == ["owner/repo"]
+	assert report["coverage"]["page_limit_reached"] is False
+
+
+def test_main_does_not_cache_etag_of_truncated_listing() -> None:
+	"""A 304 must never restore a truncated snapshot as a complete listing."""
+	written: list[dict] = []
+
+	def capture_write(**kwargs):
+		written.append(kwargs["payload"])
+		return True
+
+	def listing(repo: str, **kwargs):
+		meta = {"not_modified": False, "etag": f'W/"etag-{repo}"'}
+		if repo == "owner/capped":
+			return [_coverage_run(1)], True, meta
+		if repo == "owner/paged":
+			return [_coverage_run(2)], False, dict(meta, page_limit_reached=True)
+		return [_coverage_run(3)], False, meta
+
+	argv = ["--since", "2026-04-01T00:00:00Z", "--max-runs", "1", "--max-log-runs", "0"]
+	for repo in ("owner/capped", "owner/paged", "owner/ok"):
+		argv += ["--repo", repo]
+	with tempfile.TemporaryDirectory(prefix="collector-coverage-etag-") as td:
+		argv += ["--output", str(Path(td) / "report.json")]
+		with patch.object(collector, "_cache_read_context", return_value=({"repositories": {}}, None, None)), \
+			patch.object(collector, "_cache_write_context", side_effect=capture_write), \
+			patch.object(collector, "list_runs_for_repo", side_effect=listing), \
+			patch.object(collector, "list_jobs_for_run", return_value=[]), \
+			patch.object(collector, "_fetch_run_log_archive", side_effect=RuntimeError("no archive")):
+			rc = collector.main(argv)
+	assert rc == 0
+	assert written, "cache payload was not written"
+	repos = written[-1]["repositories"]
+	assert repos["owner/capped"]["runs_etag"] is None
+	assert repos["owner/paged"]["runs_etag"] is None
+	assert repos["owner/ok"]["runs_etag"] == 'W/"etag-owner/ok"'
+
+
+def test_main_refetches_legacy_partial_snapshot_on_304() -> None:
+	"""A cached snapshot at the run cap is refetched, not reused after a 304."""
+	snapshot = [collector._run_snapshot_for_cache(dict(_coverage_run(1), event="push"))]
+	cache = {"repositories": {"owner/legacy": {"runs_etag": 'W/"legacy"', "runs_snapshot": snapshot}}}
+	calls: list = []
+
+	def listing(repo: str, **kwargs):
+		calls.append(kwargs.get("etag"))
+		if kwargs.get("etag"):
+			return [], False, {"not_modified": True, "etag": 'W/"legacy"'}
+		return [_coverage_run(1)], True, {"not_modified": False, "etag": 'W/"fresh"'}
+
+	written: list[dict] = []
+	with tempfile.TemporaryDirectory(prefix="collector-coverage-legacy-") as td:
+		report_file = Path(td) / "report.json"
+		with patch.object(collector, "_cache_read_context", return_value=(cache, None, None)), \
+			patch.object(collector, "_cache_write_context", side_effect=lambda **kw: written.append(kw["payload"]) or True), \
+			patch.object(collector, "list_runs_for_repo", side_effect=listing), \
+			patch.object(collector, "list_jobs_for_run", return_value=[]), \
+			patch.object(collector, "_fetch_run_log_archive", side_effect=RuntimeError("no archive")):
+			rc = collector.main([
+				"--since", "2026-04-01T00:00:00Z", "--max-runs", "1", "--max-log-runs", "0",
+				"--repo", "owner/legacy", "--output", str(report_file),
+			])
+		report = json.loads(report_file.read_text(encoding="utf-8"))
+	assert rc == 0
+	assert calls == ['W/"legacy"', None]
+	assert report["coverage"]["repositories_truncated"] == ["owner/legacy"]
+	assert written[-1]["repositories"]["owner/legacy"]["runs_etag"] is None
+
+
+def test_main_refetches_snapshot_within_a_page_of_page_cap_on_304() -> None:
+	"""Drift duplicates can leave a page-limited snapshot just below the cap."""
+	snapshot = [
+		collector._run_snapshot_for_cache(dict(_coverage_run(run_id), event="push"))
+		for run_id in (1, 2, 3)
+	]
+	cache = {"repositories": {"owner/drift": {"runs_etag": 'W/"drift"', "runs_snapshot": snapshot}}}
+	calls: list = []
+
+	def listing(repo: str, **kwargs):
+		calls.append(kwargs.get("etag"))
+		if kwargs.get("etag"):
+			return [], False, {"not_modified": True, "etag": 'W/"drift"'}
+		runs = [_coverage_run(run_id) for run_id in (1, 2, 3)]
+		return runs, False, {"not_modified": False, "etag": 'W/"fresh"', "page_limit_reached": True}
+
+	with tempfile.TemporaryDirectory(prefix="collector-coverage-drift-") as td:
+		report_file = Path(td) / "report.json"
+		with patch.object(collector, "_cache_read_context", return_value=(cache, None, None)), \
+			patch.object(collector, "_cache_write_context", return_value=True), \
+			patch.object(collector, "list_runs_for_repo", side_effect=listing), \
+			patch.object(collector, "list_jobs_for_run", return_value=[]), \
+			patch.object(collector, "_fetch_run_log_archive", side_effect=RuntimeError("no archive")):
+			rc = collector.main([
+				"--since", "2026-04-01T00:00:00Z", "--per-page", "2", "--max-pages", "2",
+				"--max-log-runs", "0", "--repo", "owner/drift", "--output", str(report_file),
+			])
+		report = json.loads(report_file.read_text(encoding="utf-8"))
+	assert rc == 0
+	assert calls == ['W/"drift"', None]
+	assert report["coverage"]["repositories_truncated"] == ["owner/drift"]
+
+
+def test_main_does_not_cache_etag_of_complete_listing_in_refetch_band() -> None:
+	"""A complete listing a later 304 would refetch anyway keeps no ETag."""
+	written: list[dict] = []
+
+	def listing(repo: str, **kwargs):
+		runs = [_coverage_run(run_id) for run_id in (1, 2, 3)]
+		return runs, False, {"not_modified": False, "etag": 'W/"band"'}
+
+	with tempfile.TemporaryDirectory(prefix="collector-coverage-band-") as td:
+		report_file = Path(td) / "report.json"
+		with patch.object(collector, "_cache_read_context", return_value=({"repositories": {}}, None, None)), \
+			patch.object(collector, "_cache_write_context", side_effect=lambda **kw: written.append(kw["payload"]) or True), \
+			patch.object(collector, "list_runs_for_repo", side_effect=listing), \
+			patch.object(collector, "list_jobs_for_run", return_value=[]), \
+			patch.object(collector, "_fetch_run_log_archive", side_effect=RuntimeError("no archive")):
+			rc = collector.main([
+				"--since", "2026-04-01T00:00:00Z", "--per-page", "2", "--max-pages", "2",
+				"--max-log-runs", "0", "--repo", "owner/band", "--output", str(report_file),
+			])
+		report = json.loads(report_file.read_text(encoding="utf-8"))
+	assert rc == 0
+	assert report["coverage"]["repositories_truncated"] == []
+	assert written[-1]["repositories"]["owner/band"]["runs_etag"] is None
+
+
+def test_main_reuses_snapshot_on_304_with_single_page() -> None:
+	"""With --max-pages 1 there is no drift margin, so a small snapshot is reused."""
+	snapshot = [
+		collector._run_snapshot_for_cache(dict(_coverage_run(run_id), event="push"))
+		for run_id in (1, 2)
+	]
+	cache = {"repositories": {"owner/one": {"runs_etag": 'W/"one"', "runs_snapshot": snapshot}}}
+	calls: list = []
+
+	def listing(repo: str, **kwargs):
+		calls.append(kwargs.get("etag"))
+		return [], False, {"not_modified": True, "etag": 'W/"one"'}
+
+	with tempfile.TemporaryDirectory(prefix="collector-coverage-onepage-") as td:
+		report_file = Path(td) / "report.json"
+		with patch.object(collector, "_cache_read_context", return_value=(cache, None, None)), \
+			patch.object(collector, "_cache_write_context", return_value=True), \
+			patch.object(collector, "list_runs_for_repo", side_effect=listing), \
+			patch.object(collector, "list_jobs_for_run", return_value=[]), \
+			patch.object(collector, "_fetch_run_log_archive", side_effect=RuntimeError("no archive")):
+			rc = collector.main([
+				"--since", "2026-04-01T00:00:00Z", "--per-page", "5", "--max-pages", "1",
+				"--max-log-runs", "0", "--repo", "owner/one", "--output", str(report_file),
+			])
+		report = json.loads(report_file.read_text(encoding="utf-8"))
+	assert rc == 0
+	assert calls == ['W/"one"']
+	assert report["coverage"]["repositories_truncated"] == []
+	assert len(report["runs"]) == 2
+
+
+def test_main_pat_budget_run_does_not_keep_cached_etag() -> None:
+	"""A PAT-budget subset snapshot must never be stored next to a full-listing ETag."""
+	cache = {"repositories": {"owner/repo": {"runs_etag": 'W/"full"', "runs_snapshot": []}}}
+	written: list[dict] = []
+
+	def listing(repo: str, **kwargs):
+		return [], False, {}
+
+	with tempfile.TemporaryDirectory(prefix="collector-coverage-budget-etag-") as td:
+		with patch.object(collector, "_cache_read_context", return_value=(cache, None, None)), \
+			patch.object(collector, "_cache_write_context", side_effect=lambda **kw: written.append(kw["payload"]) or True), \
+			patch.object(collector, "list_runs_for_repo", side_effect=listing), \
+			patch.object(collector, "list_jobs_for_run", return_value=[]), \
+			patch.object(collector, "_fetch_run_log_archive", side_effect=RuntimeError("no archive")):
+			rc = collector.main([
+				"--repo", "owner/repo", "--since", "2026-10-04T00:00:00Z",
+				"--pat-budget-day", "2026-10-05", "--pat-budget-output", str(Path(td) / "daily.md"),
+				"--max-log-runs", "0", "--output", str(Path(td) / "report.json"),
+			])
+	assert rc == 0
+	assert written, "cache payload was not written"
+	assert written[-1]["repositories"]["owner/repo"]["runs_etag"] is None
+
+
+def test_build_report_omits_coverage_when_not_supplied() -> None:
+	report = collector.build_report(["owner/repo"], [], [])
+	assert "coverage" not in report
+	supplied = {
+		"repositories_requested": ["owner/repo"],
+		"repositories_failed": [],
+		"repositories_truncated": [],
+		"page_limit_reached": False,
+	}
+	with_coverage = collector.build_report(["owner/repo"], [], [], coverage=supplied)
+	assert with_coverage["coverage"] == supplied
+	assert set(with_coverage) - set(report) == {"coverage"}
+
+
+# --- REVIEWER_FINDINGS lines (Refs #10058) ---
+
+_RF_COUNTED = "REVIEWER_FINDINGS pr=42 round=3 reviewer=google/gemini-4-pro raised=2 lone=1 lone_rejected=1 lone_accepted=0 shared=1"
+_RF_UNAVAILABLE = "REVIEWER_FINDINGS pr=unknown round=unknown reviewer=x-ai_grok-5 outcome=unavailable reason=flagged_by_missing"
+
+
+def test_reviewer_findings_parsed_from_full_logs():
+	full_logs = [
+		{"step_name": "job", "content": f"2026-04-10T12:00:00.1234567Z {_RF_COUNTED}\n{_RF_UNAVAILABLE}\n"},
+		# Step-level copy of the same line (different timestamp) counts once.
+		{"step_name": "step", "content": f"2026-04-10T12:00:00.9999999Z {_RF_COUNTED}\n"},
+		{"step_name": "noise", "content": "\n".join([
+			"echo 'REVIEWER_FINDINGS pr=1 round=1 reviewer=a raised=1 lone=1 lone_rejected=0 lone_accepted=0 shared=0'",
+			"::warning::REVIEWER_FINDINGS outcome=failed reason=RuntimeError",
+			"REVIEWER_FINDINGS pr=1 round=1 reviewer=bad|name raised=1 lone=1 lone_rejected=0 lone_accepted=0 shared=0",
+			"REVIEWER_FINDINGS pr=1 round=1 reviewer=a raised=12345678 lone=1 lone_rejected=0 lone_accepted=0 shared=0",
+			"REVIEWER_FINDINGS pr=1 round=1 reviewer=a outcome=unavailable reason=Bad",
+			"REVIEWER_FINDINGS pr=12345678901 round=1 reviewer=a raised=1 lone=1 lone_rejected=0 lone_accepted=0 shared=0",
+		])},
+	]
+	entries = collector._reviewer_findings_from_full_logs(full_logs)
+	assert entries == [
+		{"pr": 42, "round": "3", "reviewer": "google/gemini-4-pro", "outcome": "counted", "raised": 2, "lone": 1, "lone_rejected": 1, "lone_accepted": 0, "shared": 1},
+		{"pr": None, "round": "unknown", "reviewer": "x-ai_grok-5", "outcome": "unavailable", "reason": "flagged_by_missing"},
+	]
+	assert collector._reviewer_findings_from_full_logs(None) == []
+	many = [{"step_name": "s", "content": "\n".join(
+		f"REVIEWER_FINDINGS pr=1 round={n} reviewer=a raised=1 lone=1 lone_rejected=0 lone_accepted=0 shared=0" for n in range(100)
+	)}]
+	assert len(collector._reviewer_findings_from_full_logs(many)) == collector.REVIEWER_FINDINGS_MAX_PER_RUN
+
+	trusted = {"origin_trust": "trusted"}
+	collector._apply_reviewer_findings_from_full_logs(trusted, full_logs)
+	assert trusted["reviewer_findings"] == entries
+	fork = {"origin_trust": "fork", "reviewer_findings": [{"stale": True}]}
+	collector._apply_reviewer_findings_from_full_logs(fork, full_logs)
+	assert "reviewer_findings" not in fork
+	quiet = {"origin_trust": "trusted"}
+	collector._apply_reviewer_findings_from_full_logs(quiet, [{"step_name": "s", "content": "nothing\n"}])
+	assert "reviewer_findings" not in quiet
+	row = {"origin_trust": "fork", "reviewer_findings": entries}
+	assert collector._apply_untrusted_origin_exclusion(row) is True
+	assert "reviewer_findings" not in row
+	assert collector._cached_reviewer_findings({"reviewer_findings": entries}) == entries
+	assert collector._cached_reviewer_findings({"reviewer_findings": "x"}) is None
+	assert collector._cached_reviewer_findings(None) is None
+
+
+def test_main_reviewer_findings_on_trusted_run_only():
+	log_text = f"2026-04-10T12:00:00.0000000Z {_RF_COUNTED}\n"
+	rc, report, _fetched, _stderr = _run_main_with_runs(
+		[_api_run(3, "pull_request", "owner/repo")], log_text_by_run={3: log_text},
+	)
+	assert rc == 0
+	assert report["runs"][0]["reviewer_findings"][0]["reviewer"] == "google/gemini-4-pro"
+	rc, report, fetched, _stderr = _run_main_with_runs(
+		[_api_run(1, "pull_request", "attacker/repo")], log_text_by_run={1: log_text},
+	)
+	assert rc == 0
+	assert fetched == []
+	assert "reviewer_findings" not in report["runs"][0]
+	rc, report, _fetched, _stderr = _run_main_with_runs([_api_run(3, "pull_request", "owner/repo")])
+	assert rc == 0
+	assert "reviewer_findings" not in report["runs"][0]
+
+
+def test_normalize_workflow_family_tier1_stem_not_ci():
+	# workflow-optimization-2026-11-28-2 R3: tier1-* consumer workflows keep their stem family.
+	assert collector.normalize_workflow_family("Tier1 CI Doctor", ".github/workflows/tier1-ci-doctor.yml") == "tier1_ci_doctor"
+	assert collector.normalize_workflow_family("Tier1 CI Coach", ".github/workflows/tier1-ci-coach.yml") == "tier1_ci_coach"
+	assert collector.normalize_workflow_family("CI", ".github/workflows/ci.yml") == "ci"
+	assert collector.normalize_workflow_family("CI", None) == "ci"
+	assert collector.normalize_workflow_family("Tier1 CI Doctor", ".github/workflows/internal-tier1-ci-doctor.yml") == "tier1_ci_doctor"
+	assert collector.normalize_workflow_family("Tier1 CI Coach", ".github/workflows/ai-tier1-ci-coach.yml") == "tier1_ci_coach"
+	assert collector.normalize_workflow_family("AI Review Autofix", ".github/workflows/ai-review-autofix.yml") == "review_autofix"
+
+
+# --- RESOLVER_TERMINAL lines (Refs #10290) ---
+
+_RT_FULL = (
+	"RESOLVER_TERMINAL run_id=123456 run_attempt=2 pr=42 attempts=3 attempt_ms=1200,3400,5600 "
+	"exit_class=fingerprint rc=1 fp_violations=7 markers=0 fp_tier=strict integration_sync=false"
+)
+_RT_EMPTY_MS = (
+	"RESOLVER_TERMINAL run_id=none run_attempt=none pr=none attempts=0 attempt_ms= "
+	"exit_class=scope rc=1 fp_violations=0 markers=unknown"
+)
+_RT_NONE_MS = (
+	"RESOLVER_TERMINAL run_id=99 run_attempt=1 pr=7 attempts=0 attempt_ms=none "
+	"exit_class=other rc=2 fp_violations=0 markers=unknown foo=bar fp_tier=ratio fp_tier=strict"
+)
+
+
+def test_resolver_terminal_parsed_from_full_logs():
+	full_logs = [
+		{"step_name": "job", "content": f"2026-04-10T12:00:00.1234567Z {_RT_FULL}\n{_RT_EMPTY_MS}\n{_RT_NONE_MS}\n"},
+		# Step-level copy of the same line (different timestamp) counts once.
+		{"step_name": "step", "content": f"2026-04-10T12:00:00.9999999Z {_RT_FULL}\n"},
+		{"step_name": "noise", "content": "\n".join([
+			f"echo '{_RT_FULL}'",
+			"::warning::RESOLVER_TERMINAL exit_class=timeout",
+			"RESOLVER_TERMINAL run_id=1 run_attempt=1 pr=1 attempts=1234 attempt_ms=1 exit_class=timeout rc=1 fp_violations=0 markers=0",
+			"RESOLVER_TERMINAL run_id=1 run_attempt=1 pr=1 attempts=1 attempt_ms=1 exit_class=Bad rc=1 fp_violations=0 markers=0",
+			"RESOLVER_TERMINAL run_id=1 run_attempt=1 pr=1 attempts=1 attempt_ms=1 exit_class=timeout fp_violations=0 markers=0",
+			"RESOLVER_TERMINAL run_id=1 run_attempt=1 pr=1 attempts=1 attempt_ms=1 exit_class=timeout rc=1 fp_violations=0 markers=0 trailing junk!",
+			# exit_class outside the emitter's set is dropped.
+			"RESOLVER_TERMINAL run_id=1 run_attempt=1 pr=1 attempts=1 attempt_ms=1 exit_class=bogus rc=1 fp_violations=0 markers=0",
+		])},
+		# Tail values outside their allowlist are not stored.
+		{"step_name": "tail", "content": "RESOLVER_TERMINAL run_id=5 run_attempt=1 pr=5 attempts=1 attempt_ms=1 exit_class=ok rc=0 fp_violations=0 markers=0 fp_tier=bogus integration_sync=yes\n"},
+	]
+	entries = collector._resolver_terminal_from_full_logs(full_logs)
+	assert entries == [
+		{"pr": 42, "attempts": 3, "exit_class": "fingerprint", "rc": 1, "fp_violations": 7, "markers": 0, "fp_tier": "strict", "integration_sync": "false"},
+		{"pr": None, "attempts": 0, "exit_class": "scope", "rc": 1, "fp_violations": 0, "markers": None},
+		{"pr": 7, "attempts": 0, "exit_class": "other", "rc": 2, "fp_violations": 0, "markers": None, "fp_tier": "ratio"},
+		{"pr": 5, "attempts": 1, "exit_class": "ok", "rc": 0, "fp_violations": 0, "markers": 0},
+	]
+	assert collector._resolver_terminal_from_full_logs(None) == []
+	many = [{"step_name": "s", "content": "\n".join(
+		f"RESOLVER_TERMINAL run_id={n} run_attempt=1 pr=1 attempts=1 attempt_ms=10 exit_class=timeout rc=1 fp_violations=0 markers=0"
+		for n in range(40)
+	)}]
+	assert len(collector._resolver_terminal_from_full_logs(many)) == collector.RESOLVER_TERMINAL_MAX_PER_RUN
+
+
+def test_apply_resolver_terminal_trust_and_cache():
+	full_logs = [{"step_name": "job", "content": f"2026-04-10T12:00:00.0000000Z {_RT_FULL}\n"}]
+	entries = collector._resolver_terminal_from_full_logs(full_logs)
+	assert entries and entries[0]["exit_class"] == "fingerprint"
+	trusted = {"origin_trust": "trusted"}
+	collector._apply_resolver_terminal_from_full_logs(trusted, full_logs)
+	assert trusted["resolver_terminal"] == entries
+	fork = {"origin_trust": "fork", "resolver_terminal": [{"stale": True}]}
+	collector._apply_resolver_terminal_from_full_logs(fork, full_logs)
+	assert "resolver_terminal" not in fork
+	excluded = {"origin_trust": "trusted", "log_download_status": "excluded_untrusted_origin"}
+	collector._apply_resolver_terminal_from_full_logs(excluded, full_logs)
+	assert "resolver_terminal" not in excluded
+	quiet = {"origin_trust": "trusted"}
+	collector._apply_resolver_terminal_from_full_logs(quiet, [{"step_name": "s", "content": "nothing\n"}])
+	assert "resolver_terminal" not in quiet
+	row = {"origin_trust": "fork", "resolver_terminal": entries}
+	assert collector._apply_untrusted_origin_exclusion(row) is True
+	assert "resolver_terminal" not in row
+	assert collector._cached_resolver_terminal({"resolver_terminal": entries}) == entries
+	assert collector._cached_resolver_terminal({"resolver_terminal": "x"}) is None
+	# Cached entries are re-validated: bad tokens, types or bounds drop the entry
+	# (or just a bad tail value), and unknown keys are not carried.
+	poisoned = [
+		dict(entries[0], extra="x" * 500),
+		dict(entries[0], exit_class="bogus"),
+		dict(entries[0], rc="1"),
+		dict(entries[0], attempts=-1),
+		dict(entries[0], fp_violations=True),
+		dict(entries[0], fp_tier="bogus", integration_sync="yes"),
+		"not-a-dict",
+	]
+	base = {key: entries[0][key] for key in ("pr", "attempts", "exit_class", "rc", "fp_violations", "markers")}
+	assert collector._cached_resolver_terminal({"resolver_terminal": poisoned}) == [entries[0], base]
+	assert collector._cached_resolver_terminal(None) is None
+
+
+def test_main_resolver_terminal_on_trusted_run_only():
+	log_text = f"2026-04-10T12:00:00.0000000Z {_RT_FULL}\n"
+	rc, report, _fetched, _stderr = _run_main_with_runs(
+		[_api_run(3, "pull_request", "owner/repo")], log_text_by_run={3: log_text},
+	)
+	assert rc == 0
+	assert report["runs"][0]["resolver_terminal"][0]["exit_class"] == "fingerprint"
+	rc, report, fetched, _stderr = _run_main_with_runs(
+		[_api_run(1, "pull_request", "attacker/repo")], log_text_by_run={1: log_text},
+	)
+	assert rc == 0
+	assert fetched == []
+	assert "resolver_terminal" not in report["runs"][0]
+	rc, report, _fetched, _stderr = _run_main_with_runs([_api_run(3, "pull_request", "owner/repo")])
+	assert rc == 0
+	assert "resolver_terminal" not in report["runs"][0]
+
+
+def test_reviewer_findings_flagged_by_missing_counts_parsed():
+	# Refs #10378: optional issues/empty/unmatched counts on the unavailable form.
+	new_line = (
+		"REVIEWER_FINDINGS pr=42 round=3 reviewer=x-ai/grok-5 outcome=unavailable "
+		"reason=flagged_by_missing issues=3 empty=1 unmatched=2"
+	)
+	expected = {
+		"pr": 42, "round": "3", "reviewer": "x-ai/grok-5", "outcome": "unavailable",
+		"reason": "flagged_by_missing", "issues": 3, "empty": 1, "unmatched": 2,
+	}
+	# Old-format line: no count keys.
+	old_entries = collector._reviewer_findings_from_full_logs([{"step_name": "s", "content": f"{_RF_UNAVAILABLE}\n"}])
+	assert old_entries == [{"pr": None, "round": "unknown", "reviewer": "x-ai_grok-5", "outcome": "unavailable", "reason": "flagged_by_missing"}]
+	for key in ("issues", "empty", "unmatched"):
+		assert key not in old_entries[0]
+	# New-format line, with and without an Actions timestamp.
+	for content in (f"{new_line}\n", f"2026-04-10T12:00:00.1234567Z {new_line}\n"):
+		assert collector._reviewer_findings_from_full_logs([{"step_name": "s", "content": content}]) == [expected]
+	# Bad counts make the whole line fail to match.
+	prefix = "REVIEWER_FINDINGS pr=42 round=3 reviewer=x-ai/grok-5 outcome=unavailable reason=flagged_by_missing"
+	for tail in (
+		" issues=abc empty=1 unmatched=2",
+		" issues=123456 empty=1 unmatched=2",
+		" issues=1 empty=2",
+		" empty=1 issues=3 unmatched=2",
+		" issues=-1 empty=1 unmatched=2",
+		" issues=3 empty=1 unmatched=2 extra=1",
+		" issues=3 empty=1 unmatched=",
+	):
+		assert collector._reviewer_findings_from_full_logs([{"step_name": "s", "content": prefix + tail + "\n"}]) == [], tail
+	# Cached rows keep the new keys.
+	assert collector._cached_reviewer_findings({"reviewer_findings": [expected]}) == [expected]
+
+
+# AI_MEMORY_TELEMETRY per-run summary (issue #10396, Refs #10290).
+_AM_HIT = 'AI_MEMORY_TELEMETRY: {"estimated_tokens": 500, "keyword_method": "llm", "ok": true, "op": "retrieve", "records_selected": 3}'
+_AM_MISS = 'AI_MEMORY_TELEMETRY: {"estimated_tokens": 0, "keyword_method": "plain", "ok": true, "op": "retrieve", "records_selected": 0}'
+_AM_DISABLED = 'AI_MEMORY_TELEMETRY: {"enabled":false,"fail_open":false,"op":"retrieve","records_selected":0}'
+_AM_FAIL_OPEN = 'AI_MEMORY_TELEMETRY: {"fail_open":true,"ok":false,"op":"record-run-event"}'
+_AM_PUSH = 'AI_MEMORY_TELEMETRY: {"did_push": true, "ok": true, "op": "record-run-event", "push_attempts": 4}'
+_AM_NONE = 'AI_MEMORY_TELEMETRY: {"keyword_method": "none", "ok": true, "op": "retrieve", "records_selected": 0}'
+
+
+def test_ai_memory_telemetry_parsed_from_full_logs():
+	full_logs = [
+		# Job-level copies (different timestamps) of descendant step lines count once.
+		{"step_name": "job", "content": f"2026-04-10T12:00:00.1111111Z {_AM_HIT}\n2026-04-10T12:00:01.1111111Z {_AM_DISABLED}\n"},
+		{"step_name": "job/step", "content": f"2026-04-10T12:00:00.9999999Z {_AM_HIT}\n"},
+		# Two identical real events in sibling steps both count.
+		{"step_name": "job/a", "content": f"{_AM_DISABLED}\n"},
+		{"step_name": "job/b", "content": f"{_AM_DISABLED}\n"},
+		{"step_name": "other", "content": "\n".join(["noise", _AM_MISS, _AM_FAIL_OPEN, _AM_PUSH, _AM_NONE]) + "\n"},
+	]
+	assert collector._ai_memory_from_full_logs(full_logs) == {
+		"ops": 7,
+		"retrieve": 5,
+		"retrieve_hits": 1,
+		"retrieve_tokens_sum": 500,
+		"retrieve_unavailable": 0,
+		"unavailable": 0,
+		"fail_open": 1,
+		"disabled": 2,
+		"keyword_method": {"llm": 1, "plain": 1, "none": 1},
+		"push_retries_max": 3,
+	}
+	assert collector._ai_memory_from_full_logs(None) is None
+	assert collector._ai_memory_from_full_logs([]) is None
+	assert collector._ai_memory_from_full_logs([{"step_name": "s", "content": "nothing here\n"}]) is None
+
+
+def test_ai_memory_telemetry_rejects_malformed_and_oversized():
+	oversized = 'AI_MEMORY_TELEMETRY: {"op": "retrieve", "records_selected": 1, "pad": "' + ("x" * 5000) + '"}'
+	assert len(oversized.encode("utf-8")) > collector.AI_MEMORY_TELEMETRY_MAX_LINE_BYTES
+	bad_lines = [
+		'AI_MEMORY_TELEMETRY: {"op": "retrieve", "records_selected": 1',
+		'AI_MEMORY_TELEMETRY: {not json}',
+		'AI_MEMORY_TELEMETRY: ["op", "retrieve"]',
+		'AI_MEMORY_TELEMETRY: {"records_selected": 1}',
+		'AI_MEMORY_TELEMETRY: {"op": "Op!", "records_selected": 1}',
+		'AI_MEMORY_TELEMETRY: {"op": 7}',
+		f"::warning::{_AM_HIT}",
+		f"echo '{_AM_HIT}'",
+		f"+ echo {_AM_HIT}",
+		oversized,
+	]
+	for line in bad_lines:
+		assert collector._ai_memory_telemetry_payload(line) is None, line[:80]
+	bad_run = [{"step_name": "s", "content": "\n".join(bad_lines) + "\n"}]
+	assert collector._ai_memory_from_full_logs(bad_run) is None
+	# Bad field values are dropped, but a valid op still counts toward ops.
+	typed_lines = [
+		'AI_MEMORY_TELEMETRY: {"op": "retrieve", "records_selected": true, "estimated_tokens": 1.5}',
+		'AI_MEMORY_TELEMETRY: {"op": "retrieve", "records_selected": 1.5, "estimated_tokens": -4}',
+		'AI_MEMORY_TELEMETRY: {"op": "promote", "keyword_method": "regex", "fail_open": "true", "enabled": 0, "push_attempts": 99999999999}',
+	]
+	summary = collector._ai_memory_from_full_logs(
+		[{"step_name": "s", "content": "\n".join(bad_lines + typed_lines) + "\n"}]
+	)
+	assert summary == {
+		"ops": 3,
+		"retrieve": 2,
+		"retrieve_hits": 0,
+		"retrieve_tokens_sum": 0,
+		"retrieve_unavailable": 0,
+		"unavailable": 0,
+		"fail_open": 0,
+		"disabled": 0,
+		"keyword_method": {"llm": 0, "plain": 0, "none": 0},
+		"push_retries_max": 0,
+	}
+	assert collector._ai_memory_telemetry_payload(typed_lines[2]) == {"op": "promote"}
+	assert collector._ai_memory_telemetry_payload(None) is None
+	# Trailing whitespace padding cannot evade the byte cap; a line terminator is not counted.
+	short_line = 'AI_MEMORY_TELEMETRY: {"op": "retrieve"}'
+	assert collector._ai_memory_telemetry_payload(short_line + " " * 5000) is None
+	assert collector._ai_memory_telemetry_payload(short_line + "\r\n") == {"op": "retrieve"}
+
+
+def test_ai_memory_telemetry_separates_read_outages_from_kill_switch():
+	# scripts/ai_memory.py emits enabled=false for the kill switch and for read outages.
+	lines = [
+		'AI_MEMORY_TELEMETRY: {"enabled": false, "miss_reason": "disabled", "ok": true, "op": "retrieve", "records_selected": 0}',
+		'AI_MEMORY_TELEMETRY: {"enabled": false, "miss_reason": "branch_unavailable", "ok": true, "op": "retrieve", "records_selected": 0}',
+		'AI_MEMORY_TELEMETRY: {"enabled": false, "miss_reason": "git_error", "ok": true, "op": "retrieve", "records_selected": 0}',
+		'AI_MEMORY_TELEMETRY: {"enabled": false, "miss_reason": "bogus", "ok": true, "op": "retrieve"}',
+		'AI_MEMORY_TELEMETRY: {"enabled": true, "miss_reason": "no_eligible_records", "ok": true, "op": "retrieve", "records_selected": 0}',
+	]
+	summary = collector._ai_memory_from_full_logs([{"step_name": "s", "content": "\n".join(lines) + "\n"}])
+	assert summary is not None
+	assert summary["ops"] == 5
+	assert summary["retrieve"] == 5
+	# Kill switch plus the unknown reason (treated like a reason-less older emitter).
+	assert summary["disabled"] == 2
+	assert summary["retrieve_unavailable"] == 2
+	assert summary["unavailable"] == 2
+	assert collector._ai_memory_telemetry_payload(lines[3]) == {"ok": True, "enabled": False, "op": "retrieve"}
+
+
+def test_ai_memory_telemetry_warning_outages_are_not_disabled():
+	# scripts/ai_memory.py review/search/export report a read outage as enabled=false plus warning.
+	lines = [
+		'AI_MEMORY_TELEMETRY: {"enabled": false, "ok": true, "op": "review", "stale_count": 0, "warning": "branch_unavailable"}',
+		'AI_MEMORY_TELEMETRY: {"enabled": false, "ok": true, "op": "search", "result_count": 0, "warning": "git_error"}',
+		'AI_MEMORY_TELEMETRY: {"enabled": false, "ok": true, "op": "export", "record_count": 0}',
+		'AI_MEMORY_TELEMETRY: {"enabled": false, "ok": true, "op": "prune", "warning": "prune_write_failed"}',
+		'AI_MEMORY_TELEMETRY: {"enabled": true, "ok": true, "op": "search", "warning": "branch_unavailable"}',
+	]
+	summary = collector._ai_memory_from_full_logs([{"step_name": "s", "content": "\n".join(lines) + "\n"}])
+	assert summary is not None
+	assert summary["ops"] == 5
+	assert summary["unavailable"] == 2
+	assert summary["retrieve_unavailable"] == 0
+	# Kill switch (no warning) and an unknown warning token still count as disabled.
+	assert summary["disabled"] == 2
+	assert collector._ai_memory_telemetry_payload(lines[3]) == {"ok": True, "enabled": False, "op": "prune"}
+	assert collector._ai_memory_telemetry_payload(lines[0])["warning"] == "branch_unavailable"
+
+
+def test_ai_memory_telemetry_enabled_git_error_outages_count_as_unavailable():
+	# processed-command-check/-list and clarify-loop-guard report a git read failure
+	# as enabled=true, ok=false, warning=git_error (scripts/ai_memory.py).
+	lines = [
+		'AI_MEMORY_TELEMETRY: {"enabled": true, "error": "git_error", "exists": false, "ok": false, "op": "processed-command-check", "warning": "git_error"}',
+		'AI_MEMORY_TELEMETRY: {"count": 0, "enabled": true, "error": "git_error", "ok": false, "op": "processed-command-list", "warning": "git_error"}',
+		'AI_MEMORY_TELEMETRY: {"enabled": true, "error": "git_error", "ok": false, "op": "clarify-loop-guard", "warning": "git_error"}',
+		# ok=true with an outage token, and ok=false with an unknown token, do not count.
+		'AI_MEMORY_TELEMETRY: {"enabled": true, "ok": true, "op": "search", "warning": "branch_unavailable"}',
+		'AI_MEMORY_TELEMETRY: {"enabled": true, "ok": false, "op": "search", "warning": "prune_write_failed"}',
+	]
+	summary = collector._ai_memory_from_full_logs([{"step_name": "s", "content": "\n".join(lines) + "\n"}])
+	assert summary is not None
+	assert summary["ops"] == 5
+	assert summary["unavailable"] == 3
+	assert summary["retrieve_unavailable"] == 0
+	assert summary["disabled"] == 0
+
+
+def test_ai_memory_telemetry_read_failed_warnings_count_as_unavailable():
+	# review/search/export report a non-missing-branch read failure as
+	# enabled=true, ok=true, warning=<op>_read_failed (scripts/ai_memory.py).
+	lines = [
+		'AI_MEMORY_TELEMETRY: {"enabled": true, "ok": true, "op": "review", "since": "7d", "stale_count": 0, "warning": "review_read_failed"}',
+		'AI_MEMORY_TELEMETRY: {"enabled": true, "method": "keyword", "ok": true, "op": "search", "result_count": 0, "warning": "search_read_failed"}',
+		'AI_MEMORY_TELEMETRY: {"enabled": true, "ok": true, "op": "export", "record_count": 0, "warning": "export_read_failed"}',
+		'AI_MEMORY_TELEMETRY: {"enabled": true, "ok": true, "op": "history", "warning": "history_read_failed"}',
+	]
+	summary = collector._ai_memory_from_full_logs([{"step_name": "s", "content": "\n".join(lines) + "\n"}])
+	assert summary is not None
+	assert summary["ops"] == 4
+	assert summary["unavailable"] == 3
+	assert summary["retrieve_unavailable"] == 0
+	assert summary["disabled"] == 0
+	assert collector._ai_memory_telemetry_payload(lines[0])["warning"] == "review_read_failed"
+	assert "warning" not in collector._ai_memory_telemetry_payload(lines[3])
+
+
+def test_apply_ai_memory_telemetry_trust_and_cache():
+	full_logs = [{"step_name": "job", "content": f"2026-04-10T12:00:00.0000000Z {_AM_HIT}\n"}]
+	summary = collector._ai_memory_from_full_logs(full_logs)
+	assert summary is not None and summary["retrieve_hits"] == 1
+	trusted = {"origin_trust": "trusted"}
+	collector._apply_ai_memory_from_full_logs(trusted, full_logs)
+	assert trusted["ai_memory"] == summary
+	fork = {"origin_trust": "fork", "ai_memory": {"ops": 9}}
+	collector._apply_ai_memory_from_full_logs(fork, full_logs)
+	assert "ai_memory" not in fork
+	excluded = {"origin_trust": "trusted", "log_download_status": "excluded_untrusted_origin"}
+	collector._apply_ai_memory_from_full_logs(excluded, full_logs)
+	assert "ai_memory" not in excluded
+	quiet = {"origin_trust": "trusted", "ai_memory": {"ops": 1}}
+	collector._apply_ai_memory_from_full_logs(quiet, [{"step_name": "s", "content": "nothing\n"}])
+	assert "ai_memory" not in quiet
+	row = {"origin_trust": "fork", "ai_memory": summary}
+	assert collector._apply_untrusted_origin_exclusion(row) is True
+	assert "ai_memory" not in row
+	assert collector._cached_ai_memory({"ai_memory": summary}) == summary
+	poisoned = {
+		"ops": 2, "retrieve": -1, "fail_open": True, "disabled": "3", "extra": 5,
+		"keyword_method": {"llm": 1, "regex": 9, "plain": "3"},
+	}
+	assert collector._cached_ai_memory({"ai_memory": poisoned}) == {
+		"ops": 2,
+		"retrieve": 0,
+		"retrieve_hits": 0,
+		"retrieve_tokens_sum": 0,
+		"retrieve_unavailable": 0,
+		"unavailable": 0,
+		"fail_open": 0,
+		"disabled": 0,
+		"push_retries_max": 0,
+		"keyword_method": {"llm": 1, "plain": 0, "none": 0},
+	}
+	# Cached counters above the summed per-run bound are rejected, not clamped.
+	oversized_cache = {"ops": 3, "retrieve_tokens_sum": collector.AI_MEMORY_SUMMARY_MAX_INT + 1}
+	assert collector._cached_ai_memory({"ai_memory": oversized_cache})["retrieve_tokens_sum"] == 0
+	assert collector._cached_ai_memory({"ai_memory": {"ops": 10**100}}) is None
+	assert collector._cached_ai_memory({"ai_memory": {"ops": 0}}) is None
+	assert collector._cached_ai_memory({"ai_memory": "x"}) is None
+	assert collector._cached_ai_memory({}) is None
+	assert collector._cached_ai_memory(None) is None
+	copied = collector._copy_ai_memory(summary)
+	copied["keyword_method"]["llm"] = 99
+	assert summary["keyword_method"]["llm"] == 1
+
+
+def test_main_ai_memory_telemetry_on_trusted_run_only():
+	log_text = f"2026-04-10T12:00:00.0000000Z {_AM_HIT}\n2026-04-10T12:00:01.0000000Z {_AM_MISS}\n"
+	rc, report, _fetched, _stderr = _run_main_with_runs(
+		[_api_run(3, "pull_request", "owner/repo")], log_text_by_run={3: log_text},
+	)
+	assert rc == 0
+	ai_memory = report["runs"][0]["ai_memory"]
+	assert ai_memory["ops"] == 2
+	assert ai_memory["retrieve"] == 2
+	assert ai_memory["retrieve_hits"] == 1
+	assert ai_memory["keyword_method"] == {"llm": 1, "plain": 1, "none": 0}
+	rc, report, fetched, _stderr = _run_main_with_runs(
+		[_api_run(1, "pull_request", "attacker/repo")], log_text_by_run={1: log_text},
+	)
+	assert rc == 0
+	assert fetched == []
+	assert "ai_memory" not in report["runs"][0]
+	rc, report, _fetched, _stderr = _run_main_with_runs([_api_run(3, "pull_request", "owner/repo")])
+	assert rc == 0
+	assert "ai_memory" not in report["runs"][0]
+
+
+def _runner_wait_run(family: str = "ci", conclusion: str = "failure") -> dict:
+	return {
+		"id": 4242,
+		"name": "CI",
+		"path": ".github/workflows/ci.yml",
+		"_workflow_family": family,
+		"status": "completed",
+		"conclusion": conclusion,
+		"event": "push",
+		"run_attempt": 1,
+		"head_repository": {"full_name": "owner/repo"},
+		"created_at": "2026-11-28T10:00:00Z",
+		"run_started_at": "2026-11-28T10:00:00Z",
+		"updated_at": "2026-11-28T10:10:00Z",
+	}
+
+
+def _runner_wait_job(created_at, started_at, name: str = "job") -> dict:
+	job = {"name": name, "conclusion": "success", "steps": []}
+	if created_at is not None:
+		job["created_at"] = created_at
+	if started_at is not None:
+		job["started_at"] = started_at
+	return job
+
+
+def test_runner_wait_two_jobs_max_and_sum() -> None:
+	jobs = [
+		_runner_wait_job("2026-11-28T10:00:00Z", "2026-11-28T10:00:30Z", "a"),
+		_runner_wait_job("2026-11-28T10:01:00Z", "2026-11-28T10:04:37Z", "b"),
+	]
+	row = collector.compute_run_metrics("owner/repo", _runner_wait_run(), jobs=jobs)
+	assert row["runner_wait_seconds_max"] == 217
+	assert row["runner_wait_seconds_sum"] == 247
+	assert isinstance(row["runner_wait_seconds_max"], int)
+	assert isinstance(row["runner_wait_seconds_sum"], int)
+	assert row["duration_seconds"] == 600
+
+
+def test_runner_wait_ignores_missing_started_at() -> None:
+	jobs = [
+		_runner_wait_job("2026-11-28T10:00:00Z", None, "queued"),
+		_runner_wait_job("2026-11-28T10:00:00Z", "not-a-timestamp", "garbled"),
+		_runner_wait_job(None, "2026-11-28T10:00:05Z", "no-created"),
+		_runner_wait_job("2026-11-28T10:00:00Z", "2026-11-28T10:00:12Z", "valid"),
+	]
+	row = collector.compute_run_metrics("owner/repo", _runner_wait_run(), jobs=jobs)
+	assert row["runner_wait_seconds_max"] == 12
+	assert row["runner_wait_seconds_sum"] == 12
+
+	assert collector._runner_wait_from_jobs(["not-a-dict", *jobs]) == {
+		"runner_wait_seconds_max": 12,
+		"runner_wait_seconds_sum": 12,
+	}
+
+	invalid_only = jobs[:3]
+	row_invalid = collector.compute_run_metrics("owner/repo", _runner_wait_run(), jobs=invalid_only)
+	assert "runner_wait_seconds_max" not in row_invalid
+	assert "runner_wait_seconds_sum" not in row_invalid
+
+
+def test_runner_wait_clamps_negative_to_zero() -> None:
+	jobs = [_runner_wait_job("2026-11-28T10:00:30Z", "2026-11-28T10:00:00Z")]
+	row = collector.compute_run_metrics("owner/repo", _runner_wait_run(), jobs=jobs)
+	assert row["runner_wait_seconds_max"] == 0
+	assert row["runner_wait_seconds_sum"] == 0
+
+
+def test_runner_wait_omitted_without_jobs_payload() -> None:
+	run = _runner_wait_run(conclusion="success")
+	row = collector.compute_run_metrics("owner/repo", run, jobs=[])
+	assert "runner_wait_seconds_max" not in row
+	assert "runner_wait_seconds_sum" not in row
+	assert row["duration_seconds"] == 600
+
+
+def test_runner_wait_family_aggregate() -> None:
+	runs = [
+		{"workflow_family": "ci", "conclusion": "failure", "duration_seconds": 10, "runner_wait_seconds_max": 10, "runner_wait_seconds_sum": 10},
+		{"workflow_family": "ci", "conclusion": "failure", "duration_seconds": 10, "runner_wait_seconds_max": 20, "runner_wait_seconds_sum": 30},
+		{"workflow_family": "ci", "conclusion": "failure", "duration_seconds": 10, "runner_wait_seconds_max": 217, "runner_wait_seconds_sum": 217},
+		{"workflow_family": "review", "conclusion": "cancelled", "duration_seconds": 10, "runner_wait_seconds_max": 5, "runner_wait_seconds_sum": 5},
+		{"workflow_family": "review", "conclusion": "success", "duration_seconds": 10},
+		{"workflow_family": "plan", "conclusion": "success", "duration_seconds": 10},
+		{"workflow_family": "plan", "conclusion": "failure", "duration_seconds": 10, "runner_wait_seconds_max": True},
+	]
+	report = collector.build_report(["owner/repo"], runs, [])
+	by_family = report["summary"]["runner_wait_by_family"]
+	assert set(by_family) == {"ci", "review"}
+	assert by_family["ci"] == {
+		"runs": 3,
+		"p50_runner_wait_seconds": 20.0,
+		"p95_runner_wait_seconds": 217.0,
+	}
+	assert by_family["review"] == {
+		"runs": 1,
+		"p50_runner_wait_seconds": 5.0,
+		"p95_runner_wait_seconds": 5.0,
+	}
+	assert report["summary"]["p50_duration_seconds"] == 10.0
+	empty = collector.build_report(["owner/repo"], [], [])
+	assert empty["summary"]["runner_wait_by_family"] == {}
 
 
 def main() -> int:

@@ -322,6 +322,393 @@ Claude's web search runs at Anthropic through the host relay. The sandbox contai
 
 What this means for operators: Claude can look up current documentation during clarify, plan, implement and review, and implement runs in repositories with a Worker or app in a subfolder now start with that project's dependencies installed. Set `web_search` to `false` in `.github/ai/claude_engine.json` to turn Claude's search off everywhere. Codex is unchanged.
 
+- **Review: every OpenCode reviewer attempt now logs one `REVIEWER_ATTEMPT_RESULT` line with its failure class (#8097).** Reviewer slot failures used to look alike in the logs: an attempt whose OpenCode output had no text events and a provider that rejected the request both showed only an exit code. The new line names the pass, slot, attempt, model, exit code, duration, watchdog reason and stall state, and one class: `ok`, `empty_structured_output`, `max_steps`, `stall_guard`, `timeout`, `tool_repeat`, `rate_limit`, `server_error`, `provider_request_invalid` or `exit_nonzero`. It prints no stderr, output or prompt text, and an unsafe model name prints as `unknown`. Retry, failback, the circuit breaker, exit codes and slot outcomes are unchanged, and the Claude pool reviewer slot prints no line, nor does an attempt skipped or stopped because the PR closed. Operators have nothing to do.
+
+- **Memory writes report how long each part took.** `persist_memory_operation` in `scripts/ai_memory_lib.py` now returns `clone_ms` (cloning the memory branch), `write_ms` (running the operation, `git add` and the commit) and `push_ms` (every push attempt, including backoff sleeps and the fetch and rebase between them). All three are whole milliseconds, never negative, and `push_ms` is `0` when nothing changed and nothing was pushed.
+
+The values appear in the JSON that `scripts/ai_memory.py` prints and in the `AI_MEMORY_TELEMETRY` lines for `record-run-event` and `record-candidate`, which show `0` when the result has no timing. This splits up memory events such as the poller's `poll_started` and `poll_completed`, which took about 55 seconds each in poll run 36203394070. Nothing else changes: retries, backoff, errors and the existing fields are as before. Refs #8125.
+
+- **Orchestrator issues now list the tests their change affects.** When the orchestrator splits a project into issues, it adds each issue's affected tests and registry files to the issue's planned file list and shows them in an advisory "Expected files" section of the issue body.
+
+The pre-push affected-test gate module (P1, #7137) selects tests for a set of changed files. Phase P2 of `docs/plans/prepush-affected-test-gate-plan.md` runs it on each issue's planned `files_touched` before the partition guard, so two sibling issues that would edit the same test file are put in order instead of running in parallel and conflicting. The implementer also sees which tests to update in the same change. Nothing is enforced: the section is advisory and the scope guard reads it as no allowlist.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Most entries per issue's file list | 50 (extra tests are dropped and logged) |
+| New GitHub API calls | 0 |
+| Run time per issue | under 60 s (timeout), about 1 s in this repository |
+
+What this means for operators: set the repository variable `PREPUSH_TEST_GATE_MODE=off` to turn the augmentation off. When the support ref has no gate module, nothing changes. Log lines start with `PREPUSH_TEST_GATE phase=augment`.
+
+- **AI implement runs now test their change before they push, and fix test failures they caused in one extra editor turn.** A stale test or a missing registry entry is caught and repaired before review instead of failing CI on the PR.
+
+Until now nothing ran tests between the implement editor and the push, so the first test run on an AI change was PR CI, and every failure there cost a full review and autofix round. A new `Pre-push affected-test gate` step in `implement.yml` runs the tests and registries the change affects, using the gate shipped in #7137, in a container with no network and no credentials. Failures the change caused, as opposed to ones that also fail on the base commit, get exactly one isolated editor turn with a prompt that forbids deleting, skipping or weakening tests. The gate then runs once more. The PR body gets a `## Pre-push test gate` section with the result (test names and paths only). The push is never blocked: an unavailable gate, a timeout or a failed repair still pushes, and the summary says so.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Repair turns per run | at most 1 |
+| Failure text sent to the editor | at most 16 KiB |
+| Default time budget per gate run | 15 minutes |
+| New GitHub API calls | 0 |
+
+What this means for operators: nothing to set up. To turn the gate off, set the repository variable `PREPUSH_TEST_GATE_MODE=off`; `report` keeps the PR-body section without the repair turn. `PREPUSH_TEST_GATE_TIMEOUT_MINUTES`, `PREPUSH_TEST_GATE_SHARDS` and `PREPUSH_TEST_GATE_LARGE_FILE_TESTS` tune the run.
+
+- **Review autofix, the conflict resolver and the workflow-heal editor now test their change before they push, and fix test failures they caused in one extra editor turn.** Until now only AI implement runs did this, so a review fix or merge resolution that broke a test was first caught by PR CI on the next round.
+
+The `Pre-push affected-test gate` from implement (#8190) now also runs in three more places. It runs the tests and registries the change affects in a container with no network and no credentials.
+
+- In `review_autofix.yml`, a new step of that name runs after the editor and before "Commit changes". Its result is appended to the editor summary comment as a `## Pre-push test gate` section.
+- The conflict resolver runs it on the finished merge resolution, just before its `[ai-merge-resolve]` commit.
+- The workflow-heal editor runs it after its syntax check and before its edits reach the checkout.
+
+Each path handles failures the change caused, as opposed to ones that also fail on the base commit, in the same way. They get exactly one repair turn through that path's own sandboxed editor, and edits outside the affected tests and files are rolled back. The repair is reverted if it breaks syntax, or, for the resolver, if it fails the resolver's own checks. The push is never blocked: an unavailable gate, a timeout or a failed repair still commits and pushes.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Repair turns per run | at most 1 |
+| Growth of `review_autofix.yml` | 1,603 bytes |
+| New GitHub API calls | 0 |
+
+What this means for operators: nothing to set up. The `PREPUSH_TEST_GATE_MODE` variable controls implement, the review step and the conflict resolver: `off` turns the gate off, and `report` keeps the result without the repair turn. The workflow-heal editor does not receive it yet, because `implement.yml`'s "Run Codex implementation" step does not pass it on, so heal always runs in `repair` mode until that step forwards it. The review sandbox image now carries `shellcheck` and `ruff`.
+
+- **Orchestrator integration branches now get their tests checked, and repaired once, after a clean sync of the default branch or a sibling merge.** Until now a clean sync or a sub-issue squash-merge into `orchestrator/project-*` could leave a test failing that the default branch does not have, and nothing repaired it short of a new implement loop, because the conflict resolver only starts on conflict markers.
+
+After a clean `main` sync, a cleared integration conflict, or a sibling squash-merge, the orchestrator poller dispatches the project's final PR review once for each new integration head, with the new `post_sync_test_repair` input. In that run:
+
+- the reviewers and the editor are skipped, and the run neither runs the single-issue security pass or the review-blocked judge, nor enables auto-merge, nor marks linked issues ready to merge, nor labels the PR review-blocked or sends review notifications;
+- the pre-push affected-test gate runs on the integration head against its merge-base with the default branch;
+- failures the head caused get one repair turn from the conflict resolver's sandbox (`review_conflict_resolve.sh --test-repair`) with the new `prompts/integration-sync-test-repair.txt`;
+- the repair is kept only if it passes `check_resolver_diff.sh` and the integration fingerprint check, read from the project's current state. It is committed as `[ai-merge-resolve] repair post-sync test failures`, the gate runs again, and the commit is pushed unless failures the head caused remain.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Review dispatches per new integration head | at most 1 |
+| Repair turns per dispatch | at most 1 |
+| New GitHub API reads in the poller | 0 |
+| GitHub API reads per repair turn | 3: tracking issue, `/user`, tracking comments (one call per 100 comments) |
+| Growth of `review_autofix.yml` | 3,468 bytes |
+
+Repair dispatches are counted in their own state field, `integration_test_repair_dispatches`, and stop at `INTEGRATION_CONFLICT_LIFETIME_MAX`. They do not use up the conflict resolver's budget, so routine syncs cannot leave the next real conflict without a resolver attempt.
+
+What this means for operators: nothing to set up. `PREPUSH_TEST_GATE_MODE=off` stops both the dispatch and the repair, and `report` runs the gate without the repair turn. Consumers get the input through their next `ai-review.yml` sync; until then the poller skips them. In this repository the poller dispatches `review_autofix.yml` directly, because `internal-review.yml` cannot forward the input before it is on `main`.
+
+- **Workflow-heal plans are auto-approved only when they show the fix would have made the failing run pass.** A plan for an `ai:workflow-heal` issue now ends a `## Counterfactual check` with one `HEAL_COUNTERFACTUAL:` line (`PASS`, `PARTIAL: <jobs>`, `FAIL: ...` or `UNVERIFIED: ...`). Plan auto-approval and the four stall-recovery approval paths approve it only on `PASS`, or on `PARTIAL` when every listed job appears in a `## Deferred scope` bullet. Every other result, a missing line or a second line keeps the issue in `ai:awaiting-approval` with one hold comment and a WARNING; a human `/approved` still works.
+
+The heal plan for #8241 said under risks that a stuck step would still time out, yet ended `STATUS: CLEAR` and was approved four minutes later; the change (PR #8243) would not have fixed the release run. The planner now gets a heal-only prompt block (`prompts/mode-plan-heal-counterfactual.txt`) that asks it to walk the recorded failure for each failing job, and the heal intake writes a `## Would the suggested fix have passed?` subsection the planner starts from. `scripts/partial_delivery.py heal-counterfactual` is the one parser `plan.yml` and the poller share; it ignores fenced text. The check runs before the automation-path gate, so a held heal plan never gets a pipeline grant written into its issue body. Each decision logs `AI_PHASE_GATE_V1 phase=plan|stall_recovery gate=heal_counterfactual outcome=approve|hold result=<...> reason=<...> issue=<n>`. Set `HEAL_COUNTERFACTUAL_GATE_ENABLED=false` to turn the gate off; any other value but `true` is treated as `true` with a warning. Non-heal plans are unchanged. Refs #8241, #8244, #8248.
+
+- **`build_static_context.sh` can write a short index of agents.md instead of the whole file.** The new `agents-index` phase (`scripts/build_static_context.sh agents-index <output-file>`) writes `=== AGENTS.MD INDEX ===`, a line telling the model to read only the sections it needs from the working tree, and one `- L<line>: <heading>` line per `## ` heading of the local `agents.md` (or `AGENTS.md`), with line numbers in the file on disk. It also lists each pending `agents.d/*.md` fragment with the sections it will be added to at release time.
+
+Headings inside code blocks are left out. Control characters are removed, lines are cut to 200 characters, a line starting with `::` or `##[` is prefixed so it cannot act as a workflow command, and the index stops at 300 entries or 32 KiB with a `... (N more headings)` line (or `... (N more headings, M more agents.d/ fragments)` when fragments are cut too). The fragments note is printed only when at least one fragment fits under it. A symlinked agents file or `agents.d/` is not followed. With no agents file the output is empty. Fragment text is only read, never run. A fragment that cannot be read, or that `scripts/assemble_agents.py` would refuse to fold (no marker, text before the first marker, a malformed marker, a `## ` heading in a block, an unclosed fence, an empty block, a generated section, or a section that is neither a heading of the agents file nor added by an earlier ` new` block), leaves the whole fragment list out.
+
+The script also reads a new setting, `STATIC_CONTEXT_AGENTS_MODE` (`index` by default, `inline` for the full file, anything else means `inline` with a warning), through one shared function. Nothing uses the index or the setting yet: clarify, plan and implement still inline the full agents.md, and their output is unchanged. Refs #8253.
+
+- **Refused AI engine fallback heal reports now say why the Claude pool step had no account.** `scripts/ai_engine_fallback_report.sh` reads the pool step's reason, from `CLAUDE_POOL_REASON` first and otherwise from the reason file `scripts/claude_pool_token.sh` writes (`CLAUDE_POOL_REASON_FILE`, default `${RUNNER_TEMP}/claude-pool-reason`; regular files only, first 64 bytes). It passes that reason to `workflow_failure_heal.py build-engine-fallback-payload --pool-reason`, which adds the evidence line `Claude pool step reason: <token>` to the `engine_fallback` payload.
+
+A token that does not match `^[a-z0-9_]{1,60}$` is written as `unavailable`. The intake's payload validation keeps at most one valid pool reason line and drops invalid or duplicate ones. When neither the env value nor the file exists (for example, the pool step never ran), the argument is left out and the payload is byte-identical to before. The `no_credential` reason, the fallback record format and the heal fingerprint (role + reason) are unchanged. The existing `AI_ENGINE_FALLBACK_REPORT dispatched` log line gains `pool_reason_source=env|file|none`; the token itself is not logged. Refs #8406.
+
+- **Validation failures caused by the harness are reported to workflow failure heal.** Refs #7913.
+
+When a runtime validation run failed because of the validation harness coding-workflows ships, such as a failed canary or a broken harness template, the project got fix-up issues it could not act on, and the project stalled. `validate.yml` now has a `heal-report` job that sends such a failure to the workflow failure heal intake as one `validation_failure` report, so the harness is fixed upstream. It runs only after a failed validate job whose failure is harness-owned, for a tracking issue other than `0`. Projects whose failures are their own keep getting fix-up issues as before.
+
+What this means for operators: a project no longer waits on fix-up issues for a harness defect it cannot repair. Set `VALIDATION_HARNESS_HEAL_ENABLED=false` (default `true`) to turn the report off and keep the old behaviour.
+
+- **The sweep's CI re-run now also covers jobs that failed because an action could not be resolved.** In run 41054179361 (PR #8436) the job `tests-hooks-and-orchestrator` failed before any step ran with GitHub's "Unable to resolve action" error, although the same tags resolved in the run's other jobs. `scripts/ci_cancelled_rerun.py` now treats a failed job as transient when it ran no steps and every failure annotation is that error, and re-runs the run's failed jobs once with log reason `action_resolution`. A run that mixes such jobs with runner-shutdown jobs still re-runs as `runner_shutdown`. Any other annotation keeps the run genuine. The once-per-head cap and the per-tick caps are unchanged, and no extra API reads are made. Set `CI_ACTION_RESOLUTION_RERUN_ENABLED=false` in the helper's environment to turn only this class off; any value other than unset, empty, `true` or `false` also turns it off and logs a warning. The review sweep workflow forwards the repository variable of the same name to the helper (default `true`). Refs #8470.
+
+- **Review autofix logs free disk space before and after cleanup (#8725).** The `codex-agent` job of `.github/workflows/review_autofix.yml` gains a `Show disk usage (pre free-disk-space)` step right before `Free disk space`, and both it and the existing post step log exact byte counts with `df -B1 --output=avail,size /`. The headroom the cleanup reclaims can now be computed from the job log before anyone considers skipping it. The cleanup's duration is the `Free disk space` step's own Actions step timing. Logging only: the pre step never fails the job, and the cleanup step, its pinned action and its settings are unchanged. `tests/test_review_autofix_disk_headroom_contract.py` pins the step order and commands.
+
+- **Memory write telemetry now says why a push was retried.**
+
+`persist_memory_operation` in `scripts/ai_memory_lib.py` returns a new `push_retry_reasons` list next to `push_attempts`: one class per push attempt that was retried, in order, at most 10 entries. Each entry is one of `non_fast_forward` (rejected push, fetch first, ref-lock contention), `auth`, `network`, `rate_limited` (only when the git output says so) or `other`. `record-run-event` and `record-candidate` copy it into their `AI_MEMORY_TELEMETRY` lines, and every result that reports `push_attempts` defaults it to an empty list. The git output is only matched and then discarded, so no stderr, URL or token appears in the field. Retries, backoff and errors are unchanged. Refs #8726.
+
+- **Test-only workflow-heal plans are auto-approved, and implement is locked to their files.** A heal plan whose `HEAL_COUNTERFACTUAL` line is `UNVERIFIED` (which a plan for a flake always says) is no longer held when its `## Files likely to change` section lists only exact `tests/` files and `changelog.d/*.md` fragments inside the issue's verified heal scope. `scripts/files_touched_scope_guard.py --heal-test-only-check` decides, in plan.yml's "Auto-approve clear plan" step and in the poller's stall recovery, and logs `AI_PHASE_GATE_V1 phase=plan|stall_recovery gate=heal_test_only outcome=approve|hold reason=<token>`. Before `/approved` the pipeline posts `<!-- ai:heal-test-only-approval:v1 issue=<n> plan_comment=<id> paths=<list> -->`; a failed post holds. The implement heal preflight reads the newest trusted marker for the latest plan, narrows the heal scope to its paths and sets `HEAL_TEST_ONLY_LOCK_FILE`, and the isolated heal editor refuses (before any host write) an edit that deletes a file, has fewer test functions or asserts, adds a skip, xfail, `pytest.exit`, process exit (`sys.exit`, `os._exit`, `SystemExit`, also through `__import__`, `getattr`, `exec` or a star import), internal `_pytest.*` skip alias, hook or collection control, or adds or changes a pytest config file. It also refuses a runtime `add_marker`/`applymarker`, a `pytestmark` or `pytest.mark.__getattr__` mark, an empty `pytest.mark.parametrize`, a module-namespace lookup (`os.__dict__`, `vars(os)`) and a renamed `test_*` method of any `unittest.TestCase` subclass. Each kind of control is counted separately and per test, so removing an old skip does not allow a new exit and moving a skip onto the failing test is refused. A plan listing a pytest config file is held, because the lock would refuse it. `FAIL`, missing lines and unknown routes still hold. The poller's batched issue query now also reads `lastEditedAt`. Set `HEAL_TEST_ONLY_AUTO_APPROVE_ENABLED=false` to turn the approval off (default `true`). Refs #8352. Refs #8808.
+
+- **Memory retrieve telemetry now says how many records were eligible.**
+
+`retrieve` in `scripts/ai_memory.py` adds `records_considered` to its JSON output and its `AI_MEMORY_TELEMETRY` line. It counts the eligible records after the existing status, prune, schema, category, scope and dedupe filters, before the token-budget and `--max` selection, so comparing it with `records_selected` shows whether the budget is cutting relevant records. The disabled, branch-unavailable and git-error paths report `0`. The field is additive: no key is renamed or removed, the injected context text is unchanged, and only a count is emitted. Refs #8845.
+
+- **Re-decompose remaining waves, behind `PERSIST_ORCH_REDECOMPOSE_ENABLED` (default off).** With the repo variable on, the wave judge may add `revise_remaining: true` and a short `revise_reason` to an `in_progress` verdict when what has merged makes the plan for the later waves wrong. Before advancing the wave, the poller then makes one sandboxed model call that re-plans only the issues of later waves that have not been created yet, from fenced untrusted context (the project spec, the pending definitions, what merged, journal steps and the judge's reason). The result is used only if it passes strict checks: schema bounds, a required size estimate of at most 60 minutes per item, no reuse of existing ids, edges only between new items, no forged pipeline markers, no cycles, and the same file-partition guard the decomposer uses. On success the remaining waves and pending definitions are replaced, the previous definitions and layout are kept in the state, and one tracking comment lists removed and added items. Revises are capped per project by `PERSIST_ORCH_MAX_REDECOMPOSE` (default 2). Created issues and the current wave never change, and any failure leaves the plan as it was. With the variable off nothing changes. Phase P10 of the persistent unattended workflows plan; Refs #8427.
+
+- **Evidence broker for the plan stage, behind `PERSIST_EVIDENCE_BROKER_ENABLED` (default off).** With the repo variable on, the planner may end a `STATUS: NOT_CLEAR` plan with `PLAN_SELF_CHECK: BLOCKER: evidence needed` and at most 10 `EVIDENCE_REQUEST:` lines from a fixed menu (default-branch `git log`/`git show`/diffstat, a run's steps or job log tail, a pull request's files or diff, an issue). The new host-side `scripts/evidence_broker.py` refuses other repositories, unsafe or credential paths, malformed ids and lines past the cap one by one, answers the rest with at most 10 read-only GitHub API calls as fenced, scrubbed, redacted and byte-capped results (`PERSIST_EVIDENCE_BROKER_MAX_REQUESTS`, `PERSIST_EVIDENCE_BROKER_MAX_BYTES`), and `scripts/run_plan_codex.sh` re-runs the planner once with them. The attempt journal records the results' sha256 as `evidence_hash`. A plan without requests runs exactly once, and with the variable off nothing changes. Phase P11 of the persistent unattended workflows plan; Refs #8427.
+
+- **Done-check for approved plans, behind `PERSIST_ACCEPTANCE_ENABLED` (default off).** With the repo variable on, the planner names the tests, CI checks and post-merge workflow that show the change is delivered, as `ACCEPTANCE:` lines. plan.yml validates them against the repository with the new `scripts/acceptance_check.py`, stores a valid done-check as an `AI_ACCEPTANCE_V1` marker in the plan comment and records an invalid one in the attempt journal. Implement adds an `## Acceptance` section (status `not run`) to the PR body. An invalid done-check never holds a plan. With the variable off nothing changes. Phase P2 of the persistent unattended workflows plan; Refs #8427.
+
+- **Repair loop before the PR, behind `PERSIST_REPAIR_LOOP_ENABLED` (default off).** With the repo variable on, the implement and review pre-push test gates run the approved plan's done-check tests on every run (red-on-base tests also on the merge-base), and repeat the repair turn while the count of failures this change caused plus unmet done-check targets keeps dropping, up to `PERSIST_REPAIR_MAX_TURNS` (default 3, at most 5) and the step's time budget. The PR body's `## Acceptance` section shows the gate's statuses, and an unmet done-check adds the advisory `ai:acceptance-unmet` label (review removes it once met). With the variable off nothing changes. Phase P3 of the persistent unattended workflows plan; Refs #8427.
+
+- **The conflict resolver joins the repair loop behind `PERSIST_REPAIR_LOOP_ENABLED` (default off).** With the repo variable on, the resolver's pre-push test gate repeats its repair attempt while the failures the merge caused plus unmet done-check targets keep dropping, up to `PERSIST_REPAIR_MAX_TURNS` and the step's time budget, and runs the approved plan's done-check tests on every run. The review round's attempt journal now records the newest gate run (up to the sixth) instead of only the second. With the variable off nothing changes. Refs #8427.
+
+- **Evidence packs for clarify, plan and implement prompts, behind `PERSIST_EVIDENCE_PACK_ENABLED` (default off).** With the repo variable on, the new host-side `scripts/evidence_pack.py` builds a fenced, scrubbed, byte-capped block (`PERSIST_EVIDENCE_PACK_MAX_BYTES`, default 12000) listing trusted same-repo open pull requests that touch the paths in play, the recent default-branch commit subjects for those paths and the latest completed default-branch runs, using at most four read-only GitHub API calls. Each prompt appends it after its dynamic context. The helper fails open, and with the variable off nothing changes. Phase P4 of the persistent unattended workflows plan; Refs #8427.
+
+- **Check after merge, behind `PERSIST_POSTMERGE_VERIFY_ENABLED` (default off).** With the repo variable on, a standalone issue whose PR merges into the default branch and whose approved plan names a post-merge workflow gets an `ai:verify-pending` label and a pending marker. Each poller tick, the new `scripts/persist_postmerge_verify.py` grades the first completed run of that workflow that contains the merge (at most `PERSIST_POSTMERGE_MAX_PER_TICK` issues, default 3). A green run removes the label. A failed run reopens the issue in `ai:planning` and re-triggers planning, or escalates to `ai:needs-human` after `PERSIST_MAX_APPROACHES` re-plans. No run within `PERSIST_POSTMERGE_WINDOW_HOURS` (default 24) marks the check unverified. With the variable off nothing is armed, and leftover labels are removed once their window passes. Phase P5 of the persistent unattended workflows plan; Refs #8427.
+
+- **Budget and progress governor, behind `PERSIST_BUDGET_ENABLED` (default off).** With the repo variable on, the poller runs the new `scripts/persist_budget.py` over each open standalone issue and each open issue in the current orchestrator wave, using the issue's attempt journal. After `PERSIST_REPLAN_AFTER_FAILED_ROUNDS` failed rounds (default 3), two failed rounds with no progress, `PERSIST_MAX_ROUNDS` rounds on one approach (default 5; not while the pull request waits to merge) or a failed check after merge, it re-triggers planning with a new approach. An issue whose pull request is still open is escalated instead, because planning skips it. Once `PERSIST_MAX_APPROACHES` approaches have been tried (default 3), or the work has run longer than `PERSIST_MAX_HOURS` (default 48, counted again from the first step after a person resumes an escalated issue, as are the rounds), it escalates the issue to `ai:needs-human` with a comment instead. Security items, issues already waiting for a person and orchestrator issues owned by another handler (blocked, validating, capacity wait and similar) are left alone, an issue the governor acted on gets no stall recovery in the same tick, and at most 5 decisions act per tick. With the variable off nothing changes. Phase P6 of the persistent unattended workflows plan; Refs #8427.
+
+- **Orchestrator context, behind `PERSIST_ORCH_CONTEXT_ENABLED` (default off).** With the repo variable on, the poller records the merged pull request of each merged orchestrator item in the project state (when its pull request number is already known in that tick), and each issue of a later wave gets a `## Since this plan was decomposed` section listing earlier waves' merged items with their pull requests and files, items the wave judge added, and the newest attempt-journal step, at no extra API cost and at most 4 KiB. The decomposer prompt also lists up to 20 other open orchestrator projects (one API read) and, when the evidence pack is on, an evidence pack for the paths of the plan file the description names. With the variable off nothing changes. Phase P7 of the persistent unattended workflows plan; Refs #8427.
+
+- **Grouping repeated failures, behind `PERSIST_ORCH_FAILURE_GROUPING_ENABLED` (default off).** With the repo variable on, open items of the current orchestrator wave whose newest attempt-journal failure has the same failure key (within `PERSIST_ORCH_GROUP_WINDOW_HOURS`, default 24) are grouped under the item that failed first: the others are paused (stall recovery and budget re-triggers skip them), each gets one explanatory comment, and the owner's stall-judge diagnostics list them. The pause ends when the owner's failure changes, its pull request merges, the item's own failure changes, or `PERSIST_ORCH_GROUP_MAX_HOURS` (default 12) pass. No extra API reads. With the variable off nothing changes, apart from removing leftover grouping fields. Phase P8 of the persistent unattended workflows plan; Refs #8427.
+
+- **Check between waves, behind `PERSIST_ORCH_WAVE_CHECK_ENABLED` (default off).** With the repo variable on, a cleanly completed orchestrator wave no longer advances straight away: the poller holds the boundary for one tick (the head it read predates that tick's merges), then reads the check runs on the integration PR's head (one call, no extra PR read). Only failures of the checks the final merge requires (`ORCH_FINAL_MERGE_REQUIRED_CHECKS`) count, a newer run of the same name hides only a cancelled one (for the CI check, only a re-run in the same Actions run), and a check-runs page cut off by the page limit counts as pending. The wait is bounded per wave boundary, also when the integration PR's head moves. Passing checks advance the wave as before; pending checks hold the wave (recorded once in `wave_check_wait_since`) for up to `PERSIST_ORCH_WAVE_CHECK_MAX_WAIT_MINUTES` (default 90); failing checks, or checks still pending after the wait, send the wave to the existing wave judge with a fenced `UNTRUSTED WAVE CHECK` block (failing checks, one log tail of at most 8 KiB, unmet done-checks), at most once per head and result per wait period. A missing final PR, an unknown head or unreadable checks fall back to today's behaviour. At most two API reads per tick. With the variable off nothing changes, apart from removing a leftover wait field. Phase P9 of the persistent unattended workflows plan; Refs #8427.
+
+- **Attempt journal behind `PERSIST_JOURNAL_ENABLED` (default off).** New `scripts/attempt_journal.py` keeps one `AI_ATTEMPT_JOURNAL_V1` comment per issue that clarify, plan, implement, the review editor and the conflict resolver append to at each stage end. Plan, implement and the review editor read the fenced journal at the end of their prompts; both pre-push gate repair prompts add an `EDITOR DELETIONS THIS ROUND` section and the new `prompts/mode-persist-journal-rules.txt` (the #8371 fix: update a test to match a deliberate deletion instead of restoring it); the stall judge and the unblock judge get an `attempt_journal` context field. Only comments by the pipeline login are trusted, every path is fail-open, and with the variable unset every prompt and judge context is byte-identical. Refs #8428.
+
+- **A regression test now locks the conflict resolver's pairing of the pre-push gate hook with its template.** When an integration-sync merge leaves both `.claude/hooks/prepush_affected_tests.py` and its `workflow-templates/` twin unmerged with identical index stages, the test checks that the resolver's paired-live report sends only the template to the model, so the runner can copy the resolved template byte for byte onto the live hook, which stays outside the sandbox.
+
+`PAIRED_LIVE_COPIES` in `scripts/review_untrusted_workspace.py` now lists this hook next to `pr_merge_status_guard.py`, and `test_prepush_hook_pair_is_listed_in_paired_live_report` (`tests/test_review_conflict_resolve_sandbox_only.py`) is an ordinary regression test that fails if the pair is dropped or remapped. The guard tests still check that the live hook is never admitted to the sandbox and never taken from the base branch on `orchestrator/project-*` or with `IS_INTEGRATION_SYNC=true`. The host-only template merge in `scripts/review_conflict_prepare.sh` (`_conflict_prepare_guard_hook_template_merge`) still handles only `pr_merge_status_guard.py`, and is out of scope for this heal issue. The strict xfail `test_prepush_hook_integration_sync_conflict_is_resolved_from_template` (`tests/test_conflict_guard_hook_template_merge.py`) marks that gap; once the merge is generalised, strict mode fails CI until the marker is removed. Until then, on an integration-sync PR (an `orchestrator/project-*` head or `IS_INTEGRATION_SYNC=true`, where the host-only take-base fallback is off), a conflict on only the live pre-push hook, with a template that merged cleanly, needs a manual merge, and PR #8436 is not shown to be unblocked by this change. Refs #8973.
+
+- **Heal issues can now group reports by root cause.** Behind `WORKFLOW_HEAL_CAUSE_GROUPING_ENABLED` (off by default) the heal intake gives each workflow-run or phase failure a cause key built from the workflow name, the failing step and the error class (stall, timeout, test failure, crash, API error or other). A new heal issue records that key in a sixth hidden header line. A later report whose error lines differ slightly (so its fingerprint differs) but whose cause matches an open heal issue filed in the last `WORKFLOW_HEAL_CAUSE_GROUPING_DAYS` days (default 3) is recorded as an occurrence on that issue, with its run link, its error signature and, when the evidence pack is on, its `## Evidence pack`, instead of opening a second heal issue for the same problem.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Default | off (`WORKFLOW_HEAL_CAUSE_GROUPING_ENABLED=false`) |
+| Match window | `3` days (`WORKFLOW_HEAL_CAUSE_GROUPING_DAYS`, 1 to 30) |
+| Extra GitHub API calls | none |
+| Log line | `WORKFLOW_HEAL duplicate reason=cause_match ...` |
+
+What this means for operators: nothing changes until the switch is on; then near-identical failures stop filing separate heal issues, and fingerprint, source and re-issue matches and the lineage cap still take precedence.
+
+- **Heal issues can now target the branch the failing code actually ran from.** Behind `WORKFLOW_HEAL_CODE_REF_ROUTING_ENABLED` (off by default) the heal intake looks at the child run the failed release or promotion run was watching, such as the implement run in the 2026-10-27 release-gate incident that ran code from `main` while the release run itself was on `stable`. When that child failed or stalled on another branch and its workflow is in the heal issue's frozen scope, the heal issue targets the child's branch instead, and its body says `Code ran from: <branch>@<sha>`.
+
+The child comes from the runs the failed logs link to, or from the evidence pack's issue-linked runs. Fork runs, orchestrator integration branches, heal fix branches and the `promote-candidate` mirror are never used. The new target must still pass the issue-body routing check and must exist; otherwise the heal keeps the target it would have had before.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Default | off (`WORKFLOW_HEAL_CODE_REF_ROUTING_ENABLED=false`) |
+| Extra GitHub API calls | 0 with evidence-pack data; otherwise at most 3 run reads per report |
+| Log line | `WORKFLOW_HEAL code_ref outcome=<ok|skipped|partial> reason=<token>` |
+
+What this means for operators: nothing changes until the switch is on, and heal issues already filed keep their target branch.
+
+- **Heal plans backed by a reproduced failure can now be approved automatically with `[repro-required]`.** A plan may end its counterfactual check with `HEAL_COUNTERFACTUAL: REPRODUCIBLE: <test ids>` when the heal issue's `## Reproduction` section says `status: reproduced`; behind `WORKFLOW_HEAL_REPRODUCE_ENABLED` (off by default) the plan workflow approves it and tags the approval so the heal editor re-runs those tests before the PR opens.
+
+With the switch off, a `REPRODUCIBLE` plan is held for a human with the reason `reproduction_disabled`, the same way an `UNVERIFIED` plan is held. A missing or invalid test list is held as `reproducible_test_list_invalid`. `PASS`, `PARTIAL`, `FAIL` and `UNVERIFIED` behave as before, and every other auto-approval comment is unchanged. Turning the whole counterfactual gate off (`HEAL_COUNTERFACTUAL_GATE_ENABLED=false`) still approves without the tag.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Default | off (`WORKFLOW_HEAL_REPRODUCE_ENABLED=false`) |
+| New decision | `approve_pending_repro`, posted as `/approved [auto-approved-by-plan] [repro-required]` |
+| Test ids per line | 1-50 pytest node ids (`tests/<path>.py[::name]`) |
+| Extra GitHub API calls | 0 |
+
+What this means for operators: nothing changes until the switch is on and a heal issue carries a reproduced `## Reproduction` section.
+
+- **Heal plan, clarify, implement and clarify-respond runs now read a heal issue's `## Evidence pack` (#8462).** The heal evidence bundle (`scripts/workflow_failure_heal_evidence.sh`) puts the pack from the scope-verified issue body first, inside the existing 24,000-byte budget, and shrinks the per-job log tails to fit; when no job log can be read, the pack is still written. Clarify-respond passes a heal issue's pack to the model under `=== HEAL EVIDENCE PACK (UNTRUSTED) ===`, read by `scripts/clarify_github_facts.py` from the issue body it already has, with no new GitHub API call. The heal diagnosis and counterfactual prompts tell the model to check the pack before calling evidence missing or answering `HEAL_COUNTERFACTUAL: UNVERIFIED`, and to treat it as untrusted evidence. Issues without a pack, which is every issue while `WORKFLOW_HEAL_EVIDENCE_PACK_ENABLED` is off, see byte-identical output.
+
+- **The heal evidence pack now lists the runs started for the issues a failed job names, and the commits on `main` that are not on `stable`.** Both come with the existing `WORKFLOW_HEAL_EVIDENCE_PACK_ENABLED=true` switch; it is still off by default.
+
+During the 2026-10-27..29 release-gate incident, the working implement run had been started for the smoke-test issue the failed release job named, and one heal plan said `main`'s source was unreadable in the planning workspace. With the switch on, a `workflow_run` heal issue's `## Evidence pack` now adds a `Runs started for issue #N` subsection for up to two issues named in the failed jobs' logs: every run created during the failed job's time window whose title matches the issue's, with its status, timestamps, `head_sha` and `head_branch`. For this repository, when the heal issue targets a branch other than the default branch (for example a release run on `stable`), it also adds a `Branch divergence` subsection from one compare of that branch with the default branch, such as `stable...main`: the changed files that are valid scope paths and the newest commits with their PR numbers. The compare does not say which commit touched which file, so the two lists are kept separate. Titles, branch names, commit subjects and file names are escaped and labelled untrusted, and the whole body is still checked by the routing validator before the issue is filed.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Default | off (`WORKFLOW_HEAL_EVIDENCE_PACK_ENABLED=false`) |
+| Extra GitHub API calls per heal report (switch on) | at most 5: 2 issue reads, 2 runs-list pages, 1 compare |
+| Issues followed per report | 2 |
+| Rendered per subsection | 10 runs per issue; 20 files and 10 commits for the divergence |
+| New `evidence_pack` reason tokens | `issue_unreadable`, `runs_unreadable`, `runs_truncated`, `compare_unreadable`, `compare_malformed`, `job_window_unavailable`, `requests_failed` |
+
+What this means for operators: with the switch off, heal issues are byte-identical to before and no call is made. With it on, a failed read never blocks the heal issue; it shows up as `WORKFLOW_HEAL evidence_pack outcome=partial reason=<token>`.
+
+- **Heal issues can carry an evidence pack: the failed run's own step timeline and the linked runs' head commit and branch.** Turn it on with the repo variable `WORKFLOW_HEAL_EVIDENCE_PACK_ENABLED=true`; it is off by default.
+
+During the 2026-10-27..29 release-gate incident, heal plans ended `HEAL_COUNTERFACTUAL: UNVERIFIED` because the issue named the failing step but showed neither how long each step of the failed run took nor which commit and branch the linked runs ran on. With the switch on, the heal intake adds an `## Evidence pack` section to the issue body. It holds the failed run's step timeline, with `[LONG]` marks, and the linked runs' timelines, each with a `head_sha` / `head_branch` line. The pack is built from run and job data the intake already downloaded, after the heal scope is frozen, so it adds no GitHub API calls and never changes the scope marker. Job, step, run and branch names are escaped and labelled untrusted, and the whole body is still checked by the routing validator before the issue is filed.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Default | off (`WORKFLOW_HEAL_EVIDENCE_PACK_ENABLED=false`) |
+| Pack size cap | 12000 bytes by default (`WORKFLOW_HEAL_EVIDENCE_PACK_MAX_BYTES`, clamped to 1024-20000) |
+| Extra GitHub API calls | 0 |
+| Log line | `WORKFLOW_HEAL evidence_pack outcome=ok\|partial\|skipped bytes=<n> [reason=<token>] [truncated=true]` |
+
+What this means for operators: with the switch off, heal issues are byte-identical to before. With it on, a heal plan can read step durations and head refs straight from the issue. A pack that hits the cap is cut, closed cleanly and logged as `outcome=partial reason=truncated`.
+
+- **New pure helper `classify_failure_shape()` in `scripts/workflow_failure_heal.py` sorts a heal failure's error signature into one of six classes.** Nothing calls it yet.
+
+It takes the `error_signature()` output, the failed job's conclusion and whether failing tests were found, and returns the first match in this order: `stall`, `timeout` (a `timed_out` conclusion or the signature), `test_failure` (failing tests found or the signature), `crash`, `api_error`, otherwise `other`. Matching is case-insensitive because `error_signature()` lowercases every line it keeps.
+
+`error_signature()` also replaces every number with `<n>`, so the `exit code 13[4-9]` (crash) and `HTTP [45][0-9][0-9]` (api_error) patterns cannot match a signature. An optional `raw_error_text` input, the failed job's error lines before normalisation, is checked against just those two patterns. Without it, an exit-code crash or a bare HTTP status error is classed `other`.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Classes | 6 |
+| Extra GitHub API calls | 0 |
+| Default behaviour | unchanged (no caller yet) |
+
+What this means for operators: nothing changes until the heal trends (P3) and root-cause grouping (P5) phases wire it in.
+
+- **Heals approved with `[repro-required]` now open a PR only when their tests really fail at the failing commit and pass after the fix.** The heal editor runs the check behind `WORKFLOW_HEAL_REPRODUCE_ENABLED` (off by default); with the switch on, the heal pre-push gate also gets a dependency venv, so pytest files are checked instead of coming back `unverified`.
+
+When the approving comment carries `[repro-required]`, the heal editor reads the test ids from the approved plan's `HEAL_COUNTERFACTUAL: REPRODUCIBLE:` line and the failing commit from the heal issue's `Head SHA` line. It runs `scripts/heal_reproduce.sh` on the edited tree and, when every test passes there, once more at the failing commit. Any test that still fails, passes at the failing commit or cannot be checked holds the heal: nothing reaches the checkout, the issue gets a comment with the per-test result and the `ai:needs-human` label. A `[repro-required]` approval with the switch off is held too, never skipped.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Default | off (`WORKFLOW_HEAL_REPRODUCE_ENABLED=false`) |
+| New exit code | 43, mapped to the refusal reason `repro_not_fixed` |
+| Reproduction runs | at most 2, each capped at half the remaining gate budget (max 1 hour) |
+| Extra GitHub API calls | 0 |
+| Log line | `HEAL_ISOLATED_EDITOR phase=repro_check outcome=<fixed|not_fixed|unverified> reason=<reason> tests=<n>` |
+
+What this means for operators: nothing changes until the switch is on and a plan asks for reproduction. Test code only ever runs in the network-less, credential-free gate container.
+
+- **The heal intake can now check whether a CI failure's failing tests really reproduce, and shows the answer in the heal issue.** Behind `WORKFLOW_HEAL_REPRODUCE_ENABLED` (off by default), a self-repo `workflow_run` report whose job logs name failing test files runs them through `scripts/heal_reproduce.sh` at the failing commit against the last green run of the same workflow on the same branch.
+
+The heal issue gets a `## Reproduction` section, marked as untrusted evidence, with `status:`, `reason:`, `failing_at:`, `passing_at:` and one line per test. Only `reproduced` changes anything: a diagnosis that called the failure `transient` is filed as `inconclusive` instead, and the `status: reproduced` line lets the planner pick `HEAL_COUNTERFACTUAL: REPRODUCIBLE`. `pre_existing`, `passes_at_failing_sha` and `unverified` (with its reason, for example `no_baseline` or `timeout`) are shown and change nothing. The last-green lookup is a reusable `last_green_run` helper in `scripts/workflow_failure_heal.py`.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Default | off (`WORKFLOW_HEAL_REPRODUCE_ENABLED=false`) |
+| Extra GitHub API calls | at most 1 per report (the last-green lookup), none when no failing tests were extracted |
+| Wall time | 10 minutes (`WORKFLOW_HEAL_REPRODUCE_TIMEOUT_MINUTES`, clamped 1-20 by the intake) |
+| Intake job timeout | 156 minutes (was 130), to cover the reproduction wall |
+| Log line | `WORKFLOW_HEAL reproduction outcome=<status> reason=<reason> tests=<n> [baseline=<reason>]` |
+
+What this means for operators: with the switch off the heal issue body and the API calls are byte-identical to before. Test code only runs in the network-less, credential-free gate container.
+
+- **A heal merged into `stable` now gets a follow-up heal issue on `main` when the same patch still applies there.** Behind `WORKFLOW_HEAL_CODE_REF_ROUTING_ENABLED` (off by default), when a heal PR (a same-repository `ai/issue-<N>` branch whose issue is a heal) merges into `stable`, the PR-close workflow checks the merged patch against the default branch with `git apply --check`. If it applies and no port issue exists yet, it files one heal issue targeting the default branch with the patch summary and `Refs #<N>`. The heal pipeline itself still never opens PRs on two branches. This runs only in coding-workflows; consumer repositories are unaffected.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Default | off (`WORKFLOW_HEAL_CODE_REF_ROUTING_ENABLED=false`) |
+| Extra GitHub API calls | 0 for non-heal or non-`stable` PRs; otherwise 1 GraphQL read and at most 1 issue create |
+| Log line | `WORKFLOW_HEAL port outcome=<filed|not_needed|not_applicable>` |
+
+What this means for operators: nothing changes until the switch is on; with it on, each heal fixed on `stable` is carried over to `main` through the normal heal pipeline.
+
+- **Heal plans that only raise a timeout while runs got slower are no longer auto-approved.** Behind `WORKFLOW_HEAL_TREND_ENABLED` (off by default), when a stall or timeout heal issue's `## Run-time trend` says `regression=true`, the plan must name the file or commit that made the runs slower in a `HEAL_REGRESSION: <file or commit>` line, or explain it in a `HEAL_REGRESSION: not a regression: <reason>` line. A plan without that line is held (`regression_line_missing`), and so is a plan that only changes `timeout-minutes`, `*_TIMEOUT*`, `PHASE_TIMEOUT` or `*_BUDGET*` in the failing workflow (`budget_only_plan`), whatever its line says.
+
+The check runs in the plan workflow's automatic approval step, right after the heal counterfactual gate, and posts the same kind of hold comment. The heal intake and heal planner prompts now ask for the line.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Default | off (`WORKFLOW_HEAL_TREND_ENABLED=false`) |
+| Hold reasons | `regression_line_missing`, `budget_only_plan`, `heal_regression_check_unavailable` |
+| Extra GitHub API calls | none |
+| Log line | `AI_PHASE_GATE_V1 phase=plan gate=heal_regression ...` |
+
+What this means for operators: nothing changes until the switch is on; then a held heal plan still goes ahead with a human `/approved`. The orchestrator poller's stall recovery does not apply this check yet.
+
+- **New helper `scripts/heal_reproduce.sh` checks whether a heal's failing tests really fail at the failing commit and pass at the last green one.** Nothing calls it yet; the heal intake and the heal editor will call it behind `WORKFLOW_HEAL_REPRODUCE_ENABLED` (off by default).
+
+The helper takes the failing-test list, the commit to test (or an existing worktree) and the last green commit. It fetches what a shallow checkout is missing, adds a temporary worktree and runs the list in the existing credential-free pre-push gate container, which re-runs every failure on the merge-base. It writes a `heal_repro.v1` result: `reproduced` only when every listed test fails at the failing commit and passes at the last green one, `not_reproduced` with `pre_existing` or `passes_at_failing_sha`, and `unverified` with the gate's reason (`timeout`, `no_merge_base`, ...) when it cannot tell. The worktree and temp files are removed on success, failure and timeout.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Default | off (the callers gate on `WORKFLOW_HEAL_REPRODUCE_ENABLED=false`) |
+| Wall time | 10 minutes (`WORKFLOW_HEAL_REPRODUCE_TIMEOUT_MINUTES`, 1-60), then `unverified` / `timeout` |
+| Fetch depth ladder | 50, 200, 1000 commits, then `no_merge_base` |
+| Extra GitHub API calls | 0 |
+| Log line | `HEAL_REPRODUCE outcome=<status> reason=<reason> tests=<n>` |
+
+What this means for operators: nothing changes until a caller is wired and the switch is turned on. Test code only ever runs in the network-less, credential-free gate container.
+
+- **Stall and timeout heal issues can now show a run-time trend.** Behind `WORKFLOW_HEAL_TREND_ENABLED` (off by default) the heal intake adds a `## Run-time trend` section to heal issues whose failure is a stall or a timeout: per UTC day, the number, median and p90 duration of the last 7 days of successful runs of the failing workflow and of the workflows of its linked runs. One line, `- regression=<true|false> first_slow_day=<YYYY-MM-DD|none> history=<complete|truncated>`, says whether the latest day is markedly slower than before and on which day the slowdown started, so a heal plan can look for the change that made runs slower instead of only raising a timeout.
+
+A table whose history could not be read completely is marked `history=truncated` and never reports a regression. Other failure shapes get no section and no extra API call, and with the switch off the heal issue is unchanged.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Default | off (`WORKFLOW_HEAL_TREND_ENABLED=false`) |
+| Regression ratio | `1.5` (`WORKFLOW_HEAL_TREND_REGRESSION_RATIO`) |
+| Workflows per report | at most 3 |
+| Extra GitHub API calls | at most 6 per stall / timeout report (2 pages per workflow) |
+| Log line | `WORKFLOW_HEAL trend outcome=<ok|partial|skipped> ...` |
+
+What this means for operators: nothing changes until the switch is on; then stall and timeout heal issues carry the trend, and the trend never blocks an issue from being filed.
+
+- **Stall and timeout heal issues can now list suspect commits.** Behind `WORKFLOW_HEAL_TREND_ENABLED` (off by default) the heal intake adds a `## Suspect commits` section after the run-time trend: the commits merged since the failing workflow last passed (short SHA, subject and the PR number of a squash merge), the pipeline files that changed in that range (`scripts/`, `.github/workflows/`, `workflow-templates/`, `prompts/`), and, when the trend reports a regression, the default-branch commits merged on the first slow day. A heal plan can then start from the change that most likely made runs slower.
+
+Commit subjects and file names are shown as untrusted data and escaped. For a consumer report the first-slow-day list comes from that repository's own default branch. The intake reuses the last-green lookup the reproduction step already made, other failure shapes get no section and no extra API call, a failed read never blocks the issue, and with the switch off the heal issue is unchanged.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Default | off (`WORKFLOW_HEAL_TREND_ENABLED=false`) |
+| Commits shown | newest 15 of the range (the caption says when GitHub listed only the oldest part of a long range), plus up to 15 from the first slow day |
+| Pipeline files shown | at most 20 (aggregate for the range) |
+| Extra GitHub API calls | at most 3 per stall / timeout report; at most 9 with the trend |
+| Log line | `WORKFLOW_HEAL suspect_commits outcome=<ok|partial|skipped> ...` |
+
+What this means for operators: nothing changes until the switch is on; then stall and timeout heal issues name their likely culprits, without extra calls for other failures.
+
+- **Heal issues can now let the fix touch the files that changed since the workflow last passed.** Behind `WORKFLOW_HEAL_SUSPECT_SCOPE_ENABLED` (off by default) the heal intake adds up to 8 pipeline files changed between the failing workflow's last green run and the failing commit to the heal issue's frozen scope, so a regression in a script the failing workflow only calls (as in release run 40876853022, `scripts/implement_step_prepush_test_gate.sh` and `workflow-templates/.claude/hooks/prepush_affected_tests.py`) is no longer held by the plan's out-of-scope gate.
+
+The files come from GitHub's compare data, never from logs or the diagnosis. Removed files, a renamed file's old name, anything outside `scripts/`, `.github/workflows/`, `workflow-templates/` and `prompts/`, anything under a top-level `.claude/` or `.github/ai/`, and files missing at the scope commit are left out. The largest changes come first, and the scope's 20-path cap is unchanged. Only reports of this repository from a same-repository run qualify. When the run-time trend is also on, the suspect-commits step reuses this lookup instead of repeating it.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Default | off (`WORKFLOW_HEAL_SUSPECT_SCOPE_ENABLED=false`) |
+| Files added to the scope | at most 8, ranked by lines changed |
+| Extra GitHub API calls | 2 per report (0 when suspect-commit data already exists); at most 9 with the trend when the compare succeeds |
+| Log line | `WORKFLOW_HEAL suspect_scope outcome=<added|none|partial|skipped> ...` |
+
+What this means for operators: nothing changes until the switch is on, and heal issues already filed keep their scope.
+
+- **Merged workflow heals are now checked after the merge.** Behind `WORKFLOW_HEAL_VERIFY_ENABLED` (off by default) a new `heal-verify` job on the heal intake's hourly schedule looks at heal issues closed in the last 7 days by a merged pull request. It waits for the first decisive run of the failed workflow on the target branch at or after the merge commit. A pass leaves a `held` marker; a failure at the same step reopens the heal with a `## Fix did not hold` comment, or links the newer heal when the intake already filed one in the same lineage; a failure at another step is recorded as inconclusive. A heal whose fix fails a second time also gets `ai:workflow-heal-escalated` and a CRITICAL alert.
+
+Only this repository's release, CI and scheduled-check heals are verified; consumer and pull-request heals are skipped. Markers count only when the pipeline account wrote them, fork and pull-request runs are ignored, and a failed GitHub call never writes anything: the next hourly run retries.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Default | off (`WORKFLOW_HEAL_VERIFY_ENABLED=false`) |
+| Heals checked per hour | 3 (`WORKFLOW_HEAL_VERIFY_MAX_PER_TICK`, 1-10) |
+| Window | heals closed in the last 7 days |
+| GitHub API calls | 1 list query per hour, then at most 3 reads per heal |
+| Log line | `WORKFLOW_HEAL_VERIFY outcome=<held|recurred|recurred_lineage|inconclusive|pending|skip|error> ...` |
+
+What this means for operators: nothing changes until the switch is on; then a heal whose fix did not hold comes back on its own instead of waiting for the same failure to be reported again.
+
+- **Pre-push test gate: `--tests-file` runs an explicit list of tests (#8461).** `prepush_affected_tests.py run` and `scripts/prepush_test_gate_run.sh` accept `--tests-file FILE`, one `path[::name]` per line (for example `tests/test_x.py::test_y`). The listed tests replace the affected-test selection, and failures are still re-run on the merge-base to separate those the change caused from inherited ones. A single listed test that does not exist on the merge-base (for example one the change added) counts as caused by the change, not inherited; when several tests of one file are listed and pytest cannot find one of them on either tree, or a listed test is missing only on the change's tree, the file is reported as `unverified` (`baseline_error`) instead. Lines that are absolute, contain `..`, start a segment with `-`, point outside the repository or at a file that is not a test, name an invalid test, or name a test in a file other than `.py` are skipped and reported in `unverified` by line number, never with their text. The wrapper copies the file into its private run root and mounts it read-only at `/gate/tests.txt`; a missing, symlinked or oversized file (over 256 KiB) gives a synthetic `unverified` result instead of running the normal selection.
+
+  This is for the heal reproduction runner, which will run the failing tests of a CI run in the credential-free gate container. Existing callers and consumer repos see no change unless they pass the flag, and the container hardening is unchanged.
+
+- **The workflow log analyzer now tells a missing log archive or an unknown duration apart from a genuine 0s run.** `scripts/analyze_workflow_logs.py` copies the collector's `log_download_status`, `jobs_fetch_status` and `diagnostic_failure_reason` into each run in `analysis_context.json` (non-empty strings only, capped at `RUN_DIAGNOSTIC_FIELD_MAX_CHARS` = 512 characters), adds `duration_known` (false when `run_started_at` or `updated_at` is missing, empty or unparseable; left out for legacy rows that carry neither key), and adds an `unknown_duration_count` to the top-level summary and to every `per_repo` and `per_workflow_family` entry (`null` for an entry that comes only from `summary_stats` and has no run rows to check). Additive only: `duration_seconds`, the average and p50/p95 durations, list ordering and every collector output are unchanged. Refs #8975.
+
+- **The conflict resolver now logs why it exited.** `scripts/review_conflict_resolve.sh` prints one `RESOLVER_TERMINAL` line from its EXIT trap with the run id, run attempt, PR number, the number of resolver attempts started, per-attempt wall-clock milliseconds, an exit class (`ok`, `timeout`, `no_progress`, `markers`, `fingerprint`, `scope`, `commit` or `other`), the exit code, the fingerprint-violation count and the residual-marker count. Every value is an integer or an enum token. The record is fail-open: it runs in a subshell, never changes the exit code and never skips the integration-judge dispatch. No new environment variables or GitHub API calls. Refs #9033.
+
+- **The check-failure triage post step now says why it stopped.** The `Post check-failure triage issue` step of `.github/workflows/check_failure_triage.yml` prints exactly one `CHECK_TRIAGE op=post stage=<code> pr=<n>` line on every exit path. The codes are `body_missing`, `marker_invalid`, `metadata_invalid`, `token_missing` (the issues token is empty; only its emptiness is tested), `create_failed`, `url_missing` and `created`. `create_failed` adds `http_class=<4xx|5xx|unknown>` (from the first `HTTP NNN` token in gh's stderr, which is captured to a run-local file and never printed) and `attempts=1` (issue creates are single-attempt). Failures still fail the step, no GitHub API call is added, and the existing `CHECK_TRIAGE created issue=...` and `CHECK_TRIAGE op=supersede outcome=skip_create` lines are unchanged. Refs #9033.
+
+- **Opt-in signed job-token comments: pipeline comments that cannot start work stop creating four comment-wrapper runs each.** Set the repository secret `AI_COMMENT_SIGNING_SECRET` to turn it on; with it unset nothing changes.
+
+Every comment posted with `GH_PAT` starts `internal-implement.yml`, `internal-clarify.yml`, `internal-plan.yml` and `internal-orchestrate-clarify-respond.yml` (the `ai-*` copies in consumers), and almost all of those runs skip within seconds. Readers trust most pipeline comments only when the `GH_PAT` login wrote them, so they could not simply move to the job token. With the secret set, `scripts/gh_helpers.sh` routes `gh` through a shim (`scripts/comment_signature.py`). The shim signs each comment that cannot start a wrapper, posts it as `github-actions[bot]` (which starts nothing), and on every comments read turns a validly signed comment back into exactly what the `GH_PAT` would have written. Readers need no change. Comments that start work (`/approved`, `/answer`, `/reclarify`, `Clarification required`) and plan comments stay on `GH_PAT`. An unsigned or forged bot comment stays untrusted.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Comments in coding-workflows, 2026-11-15 23:47 to 2026-11-16 23:47 UTC | 687, of which 622 posted with `GH_PAT` |
+| `issue_comment` runs in that window | 2,500, of which 59 did work |
+| `GH_PAT` comments that start work and stay on the PAT | about 55 a day (plus plan comments) |
+| Runs this removes in coding-workflows at that volume | up to about 2,270 a day (91%) |
+| Extra API calls | one `GET /user` per job; one `GET issues/comments/<id>` per edit of a signed comment |
+
+What this means for operators: create `AI_COMMENT_SIGNING_SECRET` in coding-workflows. The weekly `Propagate consumer secrets` run (or a dispatch of it) copies the same value to every consumer, and the consumers pick up the new template lines on their next `@stable` sync. To roll back, set the repository variable `AI_COMMENT_SIGNING_POST=false`: new comments go out with `GH_PAT` again, and comments already signed keep verifying. Do not delete the secret to roll back, because every signed comment, orchestrator state included, would then read as untrusted.
+
+- **Check-failure triage re-runs a check that failed on a GitHub release-download 5xx instead of filing an issue.** On 2026-11-08 GitHub's release-download servers returned HTTP 504 for two hours; Foundry setup, Slither and the CodeQL bundle download failed before running any PR code, and one consumer PR got 7 `ai:check-triage` issues and 3 CRITICAL "human input required" pages. The collect stage of `scripts/check_failure_triage.sh` now re-runs the failed jobs of a first-attempt workflow run once (`POST rerun-failed-jobs`) when the annotations of every failed job (at most 3) show a `github.com` release download that returned 502/503/504, and files no issue. A failure that comes back on attempt 2 is triaged as before, and any read or re-run failure falls back to filing. The base-branch gate reuses the gate's run read. Log prefix `RELEASE_DOWNLOAD_RERUN`; repository variable `CHECK_FAILURE_TRIAGE_RELEASE_DOWNLOAD_RERUN_ENABLED` (default `true`, `false` turns it off). Refs #9120.
+- **A blocked `ai:check-triage` issue alerts at WARNING, not CRITICAL.** `plan.yml`'s `Handle blocked planning output` step reads the label from the issue metadata it already has, sends the Telegram alert at `WARNING` with "(CI triage; the unblock judge will re-check)" in its first line, and adds a paragraph to the blocked comment saying the unblock judge closes the issue once the check passes. The comment's first line and `Reason:` line are unchanged, and every other blocked issue keeps CRITICAL. Refs #9120.
+
+- **Workflow-heal issues held by the counterfactual gate now close themselves once the failing workflow is green again.** A run-sourced heal issue at `ai:awaiting-approval` closes as completed when its workflow has passed on each of the newest completed push runs on the target branch since the issue was last reported (one page of `HEAL_STALE_GREEN_RUNS`+10 runs is read, so on a busy branch older runs since that report are not checked). It needs at least `HEAL_STALE_GREEN_RUNS` (default 5) such runs, and the last report must be at least `HEAL_STALE_MIN_AGE_HOURS` (default 24) old. It also needs no open fix PR.
+
+Until now such an issue waited for a human forever, because a counterfactual hold counts no recovery attempt. If the failure comes back, the heal intake files the next generation as before. New run-sourced heal issues record their workflow file in a body marker, so the check costs one cached runs read per workflow per poller tick. Set the `HEAL_STALE_AUTO_CLOSE_ENABLED` repository variable to `false` to turn it off.
+
+Refs #8808.
+
+- **Orchestrator state readers accept zlib-compressed state chains, and a new `ORCH_STATE_COMPRESS` variable lets the writer compress them.** The writer stays off by default in this release.
+
+A large project's state is split across many tracking-issue comments: tracking issue #8291 writes a 472 KB state as 12 `ORCHESTRATOR_STATE_V2` parts, 442 KB of it the regex lists in `merged_issue_fingerprints`. `scripts/orchestrate_state_v2.py` can now compress the state before base64, which packs the same state into 2 parts. `extract` and `prune-plan` read compressed and uncompressed chains, with an 8 MiB limit on inflated output. The comment header, closer and manifest hash are unchanged.
+
+| The numbers that matter | Value |
+| --- | --- |
+| #8291 state, uncompressed | 472 KB, 12 comment parts per write |
+| #8291 state, compressed | 84 KB zlib, 112 KB base64, 2 comment parts per write |
+| New repository variable | `ORCH_STATE_COMPRESS`, default `false` |
+| Inflated-output limit | 8 MiB |
+
+What this means for operators: nothing changes until `ORCH_STATE_COMPRESS` is `true`. Do not set it before every consumer repository has synced a `stable` release with this reader, because an older reader that meets a compressed chain finds no valid state and rebuilds the tracking state. A later release turns it on by default once that has happened.
+
+### For contributors
+
+The signer is embedded in `scripts/gh_helpers.sh` and written to `RUNNER_TEMP` on activation, so it travels wherever the helpers are staged. `tests/test_comment_signature.py` fails when the embedded copy and `scripts/comment_signature.py` differ. Inside Actions the first activation adds the shim to `GITHUB_PATH`, so later steps and Python scripts run from a step go through it. `tests/conftest.py` strips the signing variables for the test session. Comment calls made with `curl` and steps before the first `gh_helpers.sh` source in a job keep the PAT.
+
+### For contributors
+
+- New `workflow_call` outputs: `failure_owner` (`harness`, `project`, `mixed` or `none`), `harness_report`, `harness_stage`, `harness_reason` and `harness_fp`. The existing outputs are unchanged.
+- The `heal-report` job takes its support scripts from the commit the caller pinned, like `implement.yml`'s `heal-report` job, and is granted only `id-token: write`. The error signature reaches it as a base64 job output of at most 1024 bytes.
+- The validate job logs `VALIDATE_SUPPORT_SHA sha=<commit>`, the commit its support scripts came from.
+
 ### For contributors
 
 The relay flag is `claude_anthropic_relay.py broker <socket> <token_file> <models> --allow-web-search`; without it nothing changes. A newer search tool version than `web_search_20250305` stays refused until the CLI pin and `WEB_SEARCH_TOOL_TYPE` move together. Nested projects need a lockfile; a `package.json` alone below the root is ignored.
@@ -1579,6 +1966,758 @@ The two largest step bodies in the `e2e-smoke-test` job now live in `scripts/`. 
 The workflow is now 361,147 bytes. Each step keeps its name, id, `if:` and `env:`. Its `run:` block sources the script from a copy taken from a sparse checkout pinned to the run's own commit (`github.sha`), never from the `main` checkout. A new step checks that checkout's commit and refuses symlinks before it copies the scripts to `RUNNER_TEMP`. If the scripts are missing or unverified, the step fails. No inputs, outputs or GitHub API calls change.
 
 What this means for consumer repos: nothing. This workflow runs only in coding-workflows.
+
+- **CI: the unblock judge tests now run in `orchestrate-poll (1)` instead of `orchestrate-poll (3)` (#8072).** Group 3 took 15m08s of its 20-minute `timeout-minutes` on `main` (run 40112590944). A job that reaches its timeout is cancelled and turns CI red with no code fault. Group 1 is the only poll group that carries no steps moved in from other jobs since #7766, so one step moved there:
+
+  | Step | Old group | New group |
+  |---|---|---|
+  | `Unblock judge, scan and orphan fix-up close tests (replace-claude-sessions Phase 7)` | 3 | 1 |
+
+  The run's step timings could not be read, and the three extra group-3 steps could not be timed in the implement sandbox either, because PyYAML was missing there and two of them failed at collection. So only the unblock step (378 tests, the heaviest by earlier timing) moved; `Orchestrator judges on the Claude engine tests (Phase 5c)` and `Validation harness sandbox tests` stay in group 3. The step's name and body are unchanged. No job was added or renamed, no `timeout-minutes` changed, and `CI / lint` is unchanged. A failure in these tests now shows under `orchestrate-poll (1)`. Operators have nothing to do.
+
+- **CI: the three single-file orchestrate-poll test modules now run in `orchestrate-poll (1)` instead of `orchestrate-poll (0)` (#8080).** Group 0 took 15m09s of its 20-minute `timeout-minutes` on `main` (run 40122910216). A job that reaches its timeout is cancelled and turns CI red with no code fault. Group 0 keeps the fast-fail subset, and the modules moved into a step of their own in group 1, which until now carried only its slice and the unblock step (#8072):
+
+  | Step | Old group | New group |
+  |---|---|---|
+  | `Orchestrate poll single-file module tests` (`test_orchestrate_poll_noop_suspicious_recovery.py`, `test_state_snapshot.py`, `test_run_substate_ledger.py`) | 0 (inside `Orchestrate poll process unit tests`) | 1 |
+
+  The commands and their order are unchanged, and the modules still run once per CI run. No job was added or renamed, no `timeout-minutes` changed, and `CI / lint` is unchanged. A failure in these modules now shows under `orchestrate-poll (1)`. Operators have nothing to do.
+
+- **CI: the unblock judge, scan and orphan fix-up close tests now run in `orchestrate-poll (0)` instead of `orchestrate-poll (1)` (#8091).** Group 1 took 16m09s of its 20-minute `timeout-minutes` on `main` (run 40150026157). A job that reaches its timeout is cancelled and turns CI red with no code fault. Group 1 keeps the single-file module step (#8080):
+
+  | Step | Old group | New group |
+  |---|---|---|
+  | `Unblock judge, scan and orphan fix-up close tests (replace-claude-sessions Phase 7)` | 1 | 0 |
+
+  The run's step timings were not readable, so the step and the group were chosen from recorded group totals (group 1 at 16m09s with this step and the single-file modules, group 0 at 15m09s with the fast-fail subset and the single-file modules in #8080). That is an estimate, not a measurement. The step's name and body are unchanged, and it still runs once per CI run. No job was added or renamed, no `timeout-minutes` changed, and `CI / lint` is unchanged. A failure in these tests now shows under `orchestrate-poll (0)`. Operators have nothing to do.
+
+- **`/deploy-activate` no longer opens with Mac setup steps.** The runbook now assumes the operator's Mac already has Homebrew, git and `gh` installed and `gh` signed in.
+
+Before, every runbook started with a "Prereqs: Homebrew, git, gh, auth, clone + checkout" step written for a fresh Mac. Now an install or sign-in step comes back only when pasted output shows one is needed, such as `command not found: gh` or an HTTP 401 from `gh`, and it covers only the missing piece. A clone or update step for the repo shows up only right before the first step that needs up-to-date repo files locally. It runs `git fetch`, checks out the project branch and runs `git pull --ff-only`, and clones the repo first if the output shows there is no clone. Steps that only run `gh … -R <repo>` need no local copy. Both `.claude/commands/deploy-activate.md` and the consumer template `workflow-templates/.claude/commands/deploy-activate.md` change.
+
+What this means for operators: runbooks start at the first real activation gate. Existing activation logs under `docs/deploy-activation/` keep their already-done Prereqs steps and resume as before.
+
+- **CI: the `orchestrate-poll` matrix now has 5 groups instead of 4 (#8113).** `orchestrate-poll (0)` took 16m45s of its 20-minute `timeout-minutes` on `main` (run 40165437476). A job that reaches its timeout is cancelled and turns CI red with no code fault, and the last three fixes (#8072, #8080, #8091) only moved steps from one near-full job to another. Each group now runs about one fifth of `tests/test_orchestrate_poll_process.py` instead of a quarter, so every group's slice shrinks. The new `orchestrate-poll (4)` runs only its slice; every group-pinned step keeps its group. No `timeout-minutes` changed, and the required check is still `CI / lint`, which needs the whole `orchestrate-poll` job. CI uses one more runner per run. Operators have nothing to do.
+
+- **The consumer updater's header now says plainly how to hold wrapper updates.** A consumer security audit (finding `updater-security-hold-reverted-default-on`, #8117) read the default-on gate of `ai-update-workflows.yml` as a reverted security hold. That finding is a false positive: the gate is unchanged and still runs the job unless `AI_WORKFLOW_AUTO_UPDATE_ENABLED` is `false`.
+
+Update integrity does not depend on that gate. The updater verifies the release's signed sync manifest before any fetched code runs, delivers changes as an `auto/update-workflows-*` pull request, and enables auto-merge only after the `verify` job has checked every changed file against the attested manifest. The header comment now says the job runs by default and that setting `AI_WORKFLOW_AUTO_UPDATE_ENABLED=false` (any letter case) holds updates, and a contract test pins both the comment and the gate. Consumers need to do nothing unless they want a hold.
+
+- **CI: the unblock judge, scan and orphan fix-up close tests now run in `orchestrate-poll (4)` instead of `orchestrate-poll (0)` (#8118).** Group 0 took 17m01s of its 20-minute `timeout-minutes` on `main` (run 40175309052). A job that reaches its timeout is cancelled and turns CI red with no code fault. Group 0 keeps the fast-fail subset, and group 4 ran only its slice until now (#8113):
+
+  | Step | Old group | New group |
+  |---|---|---|
+  | `Unblock judge, scan and orphan fix-up close tests (replace-claude-sessions Phase 7)` | 0 | 4 |
+
+  The run's step timings were not readable, so the step and the group were chosen from recorded group totals. That is an estimate, not a measurement. The step's name and body are unchanged, and it still runs once per CI run. No job was added or renamed, no `timeout-minutes` changed, and `CI / lint` is unchanged. A failure in these tests now shows under `orchestrate-poll (4)`. Operators have nothing to do.
+
+- **`ensure_label_exists` now creates each label at most once per repository in a shell process.** A step that labels several issues no longer sends one `gh label create` call per issue for the same label.
+
+Steps that label many issues with one label now make one label-create call instead of one per issue, which saves GitHub API quota. `scripts/label_helpers.sh` keeps a process-local cache keyed by repository and label (`_AI_LABEL_ENSURED_CACHE`) and records a label only after GitHub confirmed it, by creating it or by answering that it already exists; a later call for the same pair returns 0 without an API call and logs a `::debug::` line. A failed create is never cached, so the next call tries again and still logs the same `::warning::` and returns 1. Sourcing the file again keeps the cache, but subshells do not share it, so a caller inside `$(...)` or a pipeline may still repeat one create. `set_issue_phase_label_resilient` uses the cache through its existing `ensure_label_exists` call; its outcome values are unchanged.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Label-create calls for one label across N issues | N+1 before, 1 now |
+| Outcomes cached | 2 (created, already exists) |
+| Failures cached | 0 |
+
+What this means for operators: nothing to set or change. Runs that label many issues spend less GitHub API quota on label creation, and a label that fails to create is still retried and still logs its `::warning::` on every call.
+
+- **The unblock judge, scan and orphan fix-up close tests now run in 4 parallel processes inside `orchestrate-poll (4)`.** The CI step keeps its name, its group and its three test modules; only its run time drops.
+
+`orchestrate-poll (4)` took 15m13s of its 20-minute `timeout-minutes` on main (run 40198222187). Its only extra work beside its slice of `tests/test_orchestrate_poll_process.py` is the step "Unblock judge, scan and orphan fix-up close tests (replace-claude-sessions Phase 7)". That step now splits the test functions of `tests/test_unblock_judge.py`, `tests/test_unblock_scan.py` and `tests/test_orphan_fixup_close.py` across 4 pytest processes, and every test still runs once. A shard that fails or records no exit code, a collection error, or no tests collected fails the step.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Recorded cost of the step before (one failing run, 40065164413) | 860s |
+| Local shards | 4 |
+| `timeout-minutes`, job names, step names, `CI / lint` | unchanged |
+
+What this means for operators: nothing to do. If `orchestrate-poll (4)` still runs near 15 minutes, the next budget-watch issue will carry its step timings.
+
+- **The three test steps moved out of the CI job `static-checks`.** That job took 11m17s of its 15-minute timeout on `main` (run 40954844196, budget-watch issue #8394). A job that reaches its timeout turns CI red even when the code is fine. The steps run unchanged and keep their names, once per CI run:
+
+  | Step | New job |
+  |---|---|
+  | `Implement post-Codex recovery unit tests` | `tests-hooks-and-orchestrator` |
+  | `Validation self-test unit tests` | `orchestrate-poll`, group 3 only (`if: strategy.job-index == 3`) |
+  | `Validation bootstrap and family direct-run tests` | `tests-promote-stall-and-review` |
+
+  The pick is an estimate, not a measurement: the run's step timings could not be read from the implement sandbox, which has no network. These three were the only test steps in `static-checks` (moved there in #7250 and #7334); the job measured about 2 minutes before those moves, and it again runs only its static checks plus the small contract tests for its own guards. The steps are spread over three jobs so that no single destination takes all of them. The self-test step, the largest by test and subprocess count, goes to `orchestrate-poll` group 3, whose only other pinned steps are two single-module steps and whose slice shrank from 1/4 to 1/5 in #8113. The bootstrap step goes to `tests-promote-stall-and-review`, the job with the most recorded room (#8278). The small post-Codex step goes to `tests-hooks-and-orchestrator`, which shed several steps in #8281. None of the steps needs git history or Node. If a destination job comes near its timeout, the next `budget-watch` run on `main` opens an issue for it that links the run, whose step timings show what to move.
+
+  `tests/test_ci_poll_test_sharding.py` now checks that each moved step runs once, in its new job, after that job installs its Python dependencies, that it still names all its test modules, and that the `orchestrate-poll` step is pinned to group 3. No job was added or renamed, no `timeout-minutes` changed, and the `CI / lint` check works as before. A failure in one of these tests now shows up under the new job's check-run (`orchestrate-poll (3)` for the self-test step; the other groups show it as skipped). Operators have nothing to do.
+
+- **CI: the three single-file orchestrate-poll test modules now run in `orchestrate-poll (3)` instead of `orchestrate-poll (1)` (#8396).** Group 1 took 20m12s of its 20-minute `timeout-minutes` on `main` (run 40954844196). A job that reaches its timeout is cancelled and turns CI red with no code fault. This step was group 1's only pinned step besides its slice, so it moved to group 3, which has not been named by budget-watch since its unblock step left (#8072) and its slice shrank to a fifth (#8113). Group 3 also took `Validation self-test unit tests` from `static-checks` in #8394, so it now pins four steps besides its slice:
+
+  | Step | Old group | New group |
+  |---|---|---|
+  | `Orchestrate poll single-file module tests` (`test_orchestrate_poll_noop_suspicious_recovery.py`, `test_state_snapshot.py`, `test_run_substate_ledger.py`) | 1 | 3 |
+
+  The run's step timings were not readable when this was planned, so the choice of step and destination is an estimate from recorded group totals. The commands and their order are unchanged, and the modules still run once per CI run. No job was added or renamed, no `timeout-minutes` changed, and `CI / lint` is unchanged. A failure in these modules now shows under `orchestrate-poll (3)`. Operators have nothing to do.
+
+- **Tests: the cancel-on-PR-close sweep test now also asserts that the job's concurrency group is not the repository-wide group (#8411).** The test already parsed the workflow and checked the per-PR key; the new assertion fails directly if the group reverts to the repository-wide key.
+
+- **Three test steps moved out of the CI job `tests-promote-stall-and-review`.** That job took 15m33s of its 20-minute timeout on `main` (run 41042353484, budget-watch issue #8466). A job that reaches its timeout turns CI red even when the code is fine. The steps run unchanged and keep their names, once per CI run, at the end of the release job:
+
+  | Step | New job |
+  |---|---|
+  | `Validation bootstrap and family direct-run tests` | `tests-release-and-log-analysis` |
+  | `Review/judge/conflict strict-render contract test` | `tests-release-and-log-analysis` |
+  | `Review synthesize-smoke contract test` | `tests-release-and-log-analysis` |
+
+  `tests-release-and-log-analysis` has had no budget-watch issue of its own since #8278, which moved its largest step out, and #8268 cut its collector coverage gate from about 5 minutes to seconds. The other test jobs had more recent issues (#8281, #8394, #8395). The bootstrap step arrived in `tests-promote-stall-and-review` from `static-checks` in #8394 and now moves on again. The run's step timings could not be read, so the steps were picked by estimated cost (test and subprocess counts), not measured, and the release job's remaining headroom is likewise an estimate. If either job comes near its timeout, the next `budget-watch` run on `main` opens an issue for it that links the run's step timings. `tests/test_ci_poll_test_sharding.py` now checks that each moved step runs once, in its new job.
+
+  No job was added or renamed, no `timeout-minutes` changed, and the `CI / lint` check works as before. A failure in one of these tests now shows up under the check-run `tests-release-and-log-analysis`. Operators have nothing to do.
+
+- **CI: the `Validation self-test unit tests` step moved from `orchestrate-poll (3)` back to `static-checks` (#8472).** Group 3 took 19m30s of its 20-minute `timeout-minutes` on `main` (run 41071474282). A job that reaches its timeout is cancelled and turns CI red with no code fault. Group 3 had stayed under budget-watch's warning line until it gained this step (#8394) and `Orchestrate poll single-file module tests` (#8396) together, and this step is the slower of the two.
+
+  | Step | Old location | New location |
+  |---|---|---|
+  | `Validation self-test unit tests` | `orchestrate-poll`, group 3 | `static-checks` |
+  | `Orchestrate poll single-file module tests` | `orchestrate-poll`, group 3 | unchanged (group 3) |
+
+  This step was first moved to `tests-promote-stall-and-review`, which was cancelled at its 20-minute timeout on the pull request's own CI run (41097621008) while the step still had twelve modules to finish. Every 20-minute job already sits near budget-watch's warning line. `static-checks` is the only job with a measured bound: it took 11m17s with this step and two other test steps (run 40954844196), so with this step alone it stays under its 15-minute timeout, though it may cross budget-watch's 11m15s warning line. The step name and commands are unchanged; only the `strategy.job-index == 3` guard was dropped, because `static-checks` has no matrix. No job was added or renamed, no `timeout-minutes` changed, and `CI / lint` is unchanged. A failure in these tests now shows under `static-checks` instead of `orchestrate-poll (3)`. Operators have nothing to do.
+
+- **The Claude pool token step now retries a failed OIDC token request.** `scripts/claude_pool_token.sh` makes at most 3 attempts at the runner's OIDC endpoint, sleeping 2s and then 5s, with the same 30s limit per attempt. It retries only when there was no response (`000`), on `429`, or on a `5xx`; `401`, `403` and every other code still fail at once. Each retry logs `CLAUDE_POOL oidc_retry attempt=<n> code=<code>` with no token and no URL. The final reason stays `oidc_request_failed_<code>`, and the broker request is still made once. Set `CLAUDE_POOL_OIDC_RETRY_ENABLED=false` to keep the single attempt; unset, empty or `true` keeps the retry on, and any other value turns it off and logs a warning. `CLAUDE_POOL_OIDC_RETRY_SLEEPS` (default `2 5`) sets the two sleeps. The engine-fallback heal scope now includes `scripts/claude_pool_token.sh`. Refs #8481.
+
+- **A failed clarify attempt now prints why it failed on a line the workflow failure heal keeps.** Before, the heal report for a clarify failure could not name the cause, so the diagnosis came back inconclusive.
+
+On shubhodeep1/btc_sweeper#248 clarify failed three times with `Claude clarify failed after 3 attempts.`, and the heal intake classified it `inconclusive`. The intake's log filter drops the attempt loop's `##[warning]` lines and the Claude runner's `CLAUDE_POOL run … outcome= reason=` line, which carry the cause. The "Run Codex" step of `clarify.yml` now copies the Claude runner's stderr to a runtime file (the job log still shows it live). After each failed or empty attempt it prints one `CLARIFY_ENGINE_ATTEMPT_FAILED engine= attempt= max_attempts= kind=nonzero_exit|empty_output exit_code= pool_role= pool_account= pool_outcome= pool_reason= pool_exit_code=` line. The pool fields come from the last `CLAUDE_POOL run` line of that attempt: only those five keys are kept, each value is limited to letters, digits, `_`, `.` and `-` (64 characters at most), and a field with no value reads `unknown`, as do all of them after a fallback to Codex. The heal filter already keeps `*_FAILED` lines, so the next heal report names the reason.
+
+Exit codes, retries, sleeps and the existing warning and error lines are unchanged. The heal filter itself (`scripts/workflow_failure_heal.py`) is not changed here.
+
+- **Interactive sessions no longer stall when a ruleset refuses the force-push after a merged-PR reset.** New CLAUDE.md §21.F tells the session to push the work to `<branch>-resend` and open the PR from there, without asking.
+
+Before, a session whose PR merged mid-session reset its branch per §21.A, hit a ruleset that bans force-pushes (for example on `ccr-*` branches, `GH013` / `Cannot force-push to this branch`), and then stopped to ask the user how to proceed. §21.F makes the new-branch option the default: create `<branch>-resend` (or the first free `-resend-2`, `-resend-3`, ...), push that same branch with a plain `git push -u origin <branch>-resend` (or `git push -u origin <branch>-resend-2` and so on, matching the name picked), open the PR from it and keep working there. Deleting the old branch, changing repository rules and retrying the force-push in another form stay ask-first under §23.C, and a refused `-resend` push is reported and asked about.
+
+What this means for consumer repos: CLAUDE.md and `.claude/docs/s21-merged-pr-commit-guard.md` arrive with the next `@stable` sync, and interactive sessions there follow the same fallback. No guard, setting or workflow changes.
+
+- **Claude pool messages now show hours until each window resets, for every account.** The hourly near-cap alert also lists every probed account, not only the gated ones.
+
+The `📊 Claude pool daily usage` report (`claude_engine.py pool-usage`) and the hourly near-cap alert (`scripts/claude_pool_health_alert.sh`, `claude_engine.py pool-health`) now print `resets in Xh` next to each window with a known reset time, for example `TEAM1: 5h 93% (resets in 1.7h), 7d 71% (resets in 5.8h)`. Windows at or above `gate_utilization` keep the UTC reset time as well, for example `(resets in 0.8h, 2026-11-01 01:00 UTC)`. A reset time that has already passed reads `resets now`. The capacity-wait line now reads `earliest reset <UTC time> (in Xh)`.
+
+What this means for operators: one message tells you when each account frees up, with no time-zone math. The hourly alert gets longer by one line per usable account. When it is sent and its level are unchanged.
+
+- **The security-pass create-race test failure on `28f87cb` is treated as a likely flake.** It was not reproduced, so no poller change shipped. If it happens again, the workflow failure heal intake files it with the test's new failure diagnostics attached. Refs #8352.
+
+- **Finished orchestrator projects now close their tracking issue, and check-triage issues for PRs merged into a project branch can close too.**
+
+Every successful project ended with "Issue kept open for manual review." and nothing ever closed it: on 2026-11-02, 7 of the 10 open `ai:orchestrator-tracking` issues were finished and were closed by hand. The poller now closes a `complete` project's tracking issue on a later tick, once its activation verdict is final, its release callback is handled, its plan-split source is settled and no `ai:integration-backpressure` label is left. The closing comment links the verdict and, for DORMANT, the repository's `ai:operator-step` issue. Separately, `scripts/check_triage_resolution.py` closed a triage issue only when the default branch contained the triaged PR's own merge commit, which never happens for a PR merged into `orchestrator/project-<N>` (#8592, #8570, #8565, #8562 and #8501 were stuck on `compare=diverged`). The gate now verifies such a fix on the project's integration PR head, or on the default branch after the integration PR merged.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Writes per closed project | 1 comment, 1 close, 1 state comment, once |
+| New kill switch | `ORCHESTRATOR_CLOSE_COMPLETED_TRACKING` (default `true`; repository variable, forwarded by `orchestrate_poll.yml`) |
+| Existing kill switch for the triage change | `CHECK_TRIAGE_RESOLVED_GATE_ENABLED` |
+
+What this means for operators: consumer repositories get this on by default on the next `@stable` sync, and any already-open finished projects close on the first poller tick after that. Reopen an auto-closed tracking issue to keep it open for good (unless the poller logged `state_persist=failed` when it closed it), or set `ORCHESTRATOR_CLOSE_COMPLETED_TRACKING=false` to keep every finished project open. Failed and validation-failed projects stay open as before.
+
+- **The Claude account pool now uses the account whose spare weekly quota expires soonest first.** Accounts that just started a new week are saved for later, so the pool stops draining fresh accounts to the gate days before they reset.
+
+Before each job, `.github/actions/claude-pool-token` probes every account and `choose_account` in `scripts/claude_engine.py` orders them. It used to pick the lowest weekly %, which ignores that every account's 7-day window resets at a different time. An account that had just reset took nearly every job: on 2026-11-05 PERSONAL1 had used 58% of its week in 17 hours, while TEAM3 sat at 60% with 35% of its quota due to be lost at its reset 19.8 hours later. Accounts are now ranked by their 7-day headroom under `gate_utilization` divided by the hours until their 7-day reset, highest first. The 5-hour window still only gates an account, and the 95% gate is unchanged. Accounts whose probe has no 7-day reset time follow, lowest `max(5h, 7d)` first, and accounts with no 7-day reading still go last.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Gate (`gate_utilization` in `.github/ai/claude_engine.json`) | `0.95`, unchanged |
+| Rank key | `(0.95 - 7d use) / hours until the 7-day reset`, floored at 0.1 hours |
+| First pick in the 2026-11-05 report | TEAM3 (1.77% spare per hour); the lowest-% rule picked PERSONAL1 |
+| Unserved work in a 6-week, 10-account simulation above pool capacity | 609 → 159 (% of one account's weekly quota) |
+
+What this means for operators: weekly use should track each account's reset schedule, so less quota is thrown away at resets and the pool is fully gated less often. The daily usage report and the hourly near-cap alert are unchanged; only the order jobs try accounts in changes.
+
+- **The review gate no longer re-reviews a head that already had a clean review.** A full review whose editor changed nothing now ends its "AI autofix editor summary" comment with a hidden `review-autofix-clean:v1` marker for the head, base and review-support SHA. Later runs on the same head (sweep cron, poller dispatches, manual dispatches) skip at the gate with `skip_reason=clean_same_head` and make no model call.
+
+A Claude pool audit for 2026-11-05 to 2026-11-07 found seven e2e smoke PRs re-reviewed 68-113 times each on unchanged heads, about $3,891 (83.5% of pool spend). Each round ended with `Change status: not-edited`.
+
+| What re-arms a review | |
+| --- | --- |
+| A new head, a moved base, or a new review-support SHA | the marker no longer matches |
+| A newer comment or submitted review from anyone other than the pipeline account or a bot | `reason=newer_human_comment` / `newer_review` |
+| A newer pipeline failure, partial-finalize or no-op comment, a newer single-issue security-pass result, or a freshness CI-failure marker for the head | `reason=newer_failure_marker` / `newer_security_pass_result` / `freshness_ci_failed` |
+| A conflicted or not-yet-computed PR, a `force_rb_judge` or `post_sync_test_repair` dispatch, a retargeted base, a reopened PR | checked before the marker |
+
+The `force-review` label and `[force-review]` title marker still force one full review per head, but no longer re-review a head that already has a clean marker. Any lookup failure runs the review. Set the repository variable `AUTOFIX_SKIP_CLEAN_SAME_HEAD=false` to turn the skip off.
+
+Refs #8952.
+
+- **Auto-heal remediation plans that add an index are no longer held for a person.** A pipeline-authored auto-heal remediation issue may now change `db/contracts/<name>.yml` and top-level `tests/test_<name>.py` files even when its `files_touched` list does not name them.
+
+The remediation issue's `files_touched` list is built when the monitor files it, before any plan exists, so it cannot name the index contract and index test that a plan adding an index must also change. On 2026-11-06 the consumer's remediation issue for a `POST /api/bet` SlowRoute was held with `plan_files_outside_files_touched` for exactly `db/contracts/streak_claim_ledger.yml` and `tests/test_streaks_quest_contracts_indexes.py`, and stall recovery skips such holds by design.
+
+`scripts/files_touched_scope_guard.py` now treats those two path shapes as in scope when the issue was authored by the pipeline login and its body carries the `<!-- auto-heal-remediation:v1 ` marker. The plan auto-approval gate and the implement-time files_touched guards (preflight, commit and the pre-push allow-list narrowing) use the same check, so they agree. A person who copies the marker into an issue gets nothing, nested paths (`tests/sub/test_x.py`, `db/contracts/sub/x.yml`), `tests/conftest.py` and other paths stay out of scope, and `ai:scope:` label scopes, heal scopes and automation-path grants are unchanged.
+
+- CI: the step `Regression tests wired by the CI wiring guard (part 2)` now splits its test functions across 4 local pytest processes in `orchestrate-poll` group 0, which took 15m15s of its 20 minutes on main (run 42426489708). Each collected test function runs exactly once, a listed module that collects nothing fails the step, and a shard without exit code 0 fails it. The step name, its `if: strategy.job-index == 0` guard, its 53-module set, the job, `timeout-minutes` and the matrix are unchanged. The step timings of that run could not be read, so the choice is an estimate from test counts, not a measurement. Refs #9021.
+
+- **Claude engine judges and validation harness sandbox steps moved from `orchestrate-poll` group 3 to group 4.** `orchestrate-poll (3)` took 15m16s of its 20-minute timeout on main (run 42436104717). The steps `Orchestrator judges on the Claude engine tests (Phase 5c)` and `Validation harness sandbox tests` now run in group 4 only, once per CI run; their names, bodies, job, `timeout-minutes` and the matrix are unchanged, and group 3 keeps its slice and the single-file module step. Refs #9037.
+
+- CI: the step `Workflow failure heal contract and driver tests` in `tests-heal-plan-and-validation`, which took 17m00s of its 20 minutes on main (run 42445170048), no longer runs 14 of its modules in two serial pytest commands after its local shards. Those modules now join `tests/test_workflow_failure_heal.py` in the step's existing 4 local pytest processes, split by test function. Each collected test function runs exactly once, a listed module that collects nothing fails the step, and a shard without exit code 0 fails it. The job, the step name, `timeout-minutes` and the 15-module set are unchanged, and operators have nothing to do. The step timings of that run could not be read, so the saving is an estimate from test and subprocess counts, not a measurement. Refs #9045.
+- CI: the `Install actionlint` step in `static-checks` now runs the actionlint download up to 4 times, with a 20-second pause between runs, and each run keeps curl's own retries (up to 5, backing off 1 to 16 seconds). curl's retries alone stop about 31 seconds after the first failure, so HTTP 504 responses failed the step on runs 42465084748 and 42469096786; the step now rides out about 3 minutes of 504s and fails with an `::error::` line naming the curl exit code if every run fails. The sha256 check is unchanged. Refs #9045.
+
+- **Two test steps moved out of the CI job `orchestrate-poll (0)`.** That matrix group took 15m34s of its 20-minute timeout on `main` (run 42445170048, budget-watch issue #9046). A job that reaches its timeout turns CI red even when the code is fine. `Review synthesize-smoke contract test` and `Clarify loop guard unit tests` now run at the end of `tests-hooks-and-orchestrator`, the 20-minute job with the fewest subprocess call sites. Each step runs unchanged, under the same name, once per CI run; only its group-0 guard is gone. The run's step timings could not be read, so the pick is an estimate from the planning sandbox and from test and subprocess counts, not a measurement. No job was added or renamed, no `timeout-minutes` changed, the matrix is unchanged, and `CI / lint` is unchanged; operators have nothing to do. If any job comes near its timeout, the next `budget-watch` run on `main` opens an issue for it. `tests/test_ci_poll_test_sharding.py` now checks that each moved step runs once, unguarded, in its new job, after that job's setup, and still names every module.
+
+Refs #9046.
+
+- **The actionlint download in the CI job `static-checks` now rides out longer GitHub outages.** CI run 35615284953 failed on an HTTP 504 from the release download, and CI run 42465389350 (PR #9038) hit the same 504 again: the old `--retry 3 --retry-delay 0` used up curl's 1s/2s/4s exponential backoff in about 7 seconds. The `Install actionlint` step now runs curl with `--retry 5 --retry-all-errors --retry-delay 15 --retry-max-time 300`, so it makes up to 5 retries (6 attempts) a fixed 15 seconds apart, which rides out about 75 seconds of fast-failing 504s; the 300-second window only caps the total retry time. `--connect-timeout 20 --max-time 120` still bound each attempt. actionlint still runs, the pinned version and URL are unchanged, and the sha256 check still verifies the tarball after the download; operators have nothing to do. `tests/test_ci_actionlint_install_retry.py` now also checks that the retry delay is a fixed 10 to 60 seconds and that the retry window is bounded and long enough for every retry when attempts fail fast.
+
+Refs #9053.
+
+- **Fewer idle Actions runs: the poller runs every 15 minutes, the closed-PR sweep hourly, and consumer check-failure triage ignores default-branch runs.** Together these remove several thousand runs a day that did no work but crowded a shared, jammed runner pool.
+
+The orchestrator poller (`ai-orchestrate-poll.yml`, `internal-orchestrate-poll.yml`) now runs every 15 minutes instead of every 5, and the closed-PR sweep (`ai-cancel-on-pr-close.yml`, `internal-cancel-on-pr-close.yml`) runs hourly at minute 23. `workflow-templates/ai-check-failure-triage.yml` adds `branches-ignore: [main, master]` to its `workflow_run` trigger. It only ever triaged `pull_request` runs, which run on the PR head branch, so crons, comment wrappers and pushes no longer each create a skipped triage run. On 2026-11-14 an idle consumer such as `digital_pa` created 624 runs, and 583 of them did no work: 312 skipped triage runs and 271 poller and sweep runs cancelled while they waited for a runner.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Poller cron | `*/5 * * * *` → `*/15 * * * *` |
+| Closed-PR sweep cron | `*/5 * * * *` → `23 * * * *` |
+| Triage `workflow_run` filter | `branches-ignore: [main, master]` |
+| Idle consumer runs that did no work (`digital_pa`, 2026-11-14) | 583 of 624 |
+
+What this means for operators and consumer repos: a project that makes progress still gets its next poll at once (the follow-up poll after progress is unchanged), and merge-train releases still run on every poll tick and every PR close. A closed PR with merge conflicts can keep orphaned runs for up to an hour instead of five minutes. The Claude pool-health Telegram note, which only a poll in the first minutes of the hour sends, now arrives in fewer hours. A PR whose head branch is itself named `main` or `master` is no longer triaged. Consumers receive all of this on their next `@stable` sync.
+
+- **CI triage no longer opens one issue per pull request for a failure `main` already has and a heal issue already tracks, and a planning block that only waits on another open PR now pages at WARNING.**
+
+When the `ubuntu-latest` runners moved to Ubuntu 26.04, CI on `main` broke and heal issue #9215 was filed for it. Check-failure triage then filed a separate issue for each open PR whose CI failed the same way (#9224, #9228, #9230, #9231, #9232). Each one reached planning, found that PR #9246 already delivers the fix, and sent a CRITICAL "Planning blocked: human input required" page. Now `scripts/check_failure_triage.sh` checks for an open `ai:workflow-heal` issue first. If the newest CI run on the default branch failed, such an issue tracks that same workflow file on that branch, and every job that failed on the PR also failed in that run, triage files no issue (`CHECK_TRIAGE skip reason=base_failure_tracked`) and the new "Note PR failure on its base-branch heal issue" step adds one comment to the heal issue naming the PR, once per PR head and run. Separately, `plan.yml` now treats the planner's `work is delivered by open PR #<N>; resume once it is merged` block as a wait while the unblock judge and its wait verdict are enabled (`UNBLOCK_JUDGE_ENABLED` and `UNBLOCK_JUDGE_WAIT_ENABLED`, both default `true`): the issue comment says the unblock judge resumes it after that PR merges, and the Telegram page is WARNING instead of CRITICAL. Every other block reason keeps the old comment and the CRITICAL page.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Per-PR triage issues filed for the #9215 breakage | 5 |
+| CRITICAL pages they produced on 2026-11-11 | 5 |
+| Extra API reads per triage run | 1 when the default branch failed the same workflow, plus 2 jobs reads (PR run and main's run) when a heal issue matches, plus one read of the heal issue's comments before the note is posted |
+| Kill switch | `CHECK_TRIAGE_BASE_TRACKED_SKIP_ENABLED` (default `true`; repository variable, forwarded by `check_failure_triage.yml`) |
+
+What this means for operators: a red `main` produces one heal issue and comments on it, not an issue and a CRITICAL page for every open PR. A planning block that is only waiting for another PR to merge no longer asks you for input. When this shipped on the `stable` line (v1.47.5), heal issues there did not carry the `<!-- workflow-failure-heal:workflow=<path> -->` header yet, so the per-PR skip found no matching heal issue and triage filed as before until #8812 reached `stable` (see the #8812 entry); the planning-block change applied at once.
+
+- **On the `stable` line, check-failure triage now skips a per-PR issue when a heal issue already tracks the same default-branch failure.** The skip shipped in v1.47.5 (#9272) but could not fire, because heal issues did not carry the `<!-- workflow-failure-heal:workflow=<path> -->` header it matches on.
+
+With #8812 backported, `scripts/workflow_failure_heal.py` writes that header on every new run-sourced heal issue. A PR whose failed jobs all also fail on the default branch's newest run of that workflow gets no per-PR triage issue (`CHECK_TRIAGE skip reason=base_failure_tracked`); its heal issue gets one comment naming the PR instead. Heal issues filed before this release have no header, so triage keeps filing per-PR issues for the failures they track.
+
+What this means for operators: a red default branch produces one heal issue and comments on it, not one triage issue per open PR. Set the `CHECK_TRIAGE_BASE_TRACKED_SKIP_ENABLED` repository variable to `false` to keep filing per-PR issues.
+
+Refs #8812, Refs #9272.
+
+- **Repeat heal reports update one comment instead of adding a new one each time, and a heal issue's own failed run no longer opens another heal issue.** Release-gate fixtures titled `[E2E Orchestrate Smoke ...]` are skipped by the heal intake as well.
+
+Heal issue #9200 collected 271 `<!-- workflow-failure-heal:occurrence -->` comments in two days, and each comment posted with the pipeline account started four `issue_comment` wrapper runs. The Workflow Failure Heal Intake now keeps one occurrence comment per heal issue and edits it: a count, the first and latest report times, and the newest 10 reports. An edit starts no wrapper run. The intake also stops filing heal issues for heal issues (#9200 for #9190, #9192 for #9189, #9238 for #9234): when a heal issue's own clarify, plan or implement run fails, the report is recorded on that issue and no new issue is opened. The same defect still gets a heal issue from any report whose source is not a heal issue. Reports from `[E2E Orchestrate Smoke ...]` and `[E2E Clarify Negative Test ...]` fixtures are skipped like `[E2E Smoke Test ...]` ones (#9236 was filed for the fixture #9210).
+
+| The numbers that matter | Value |
+| --- | --- |
+| Occurrence comments per heal issue | 1, edited in place (was 1 per report) |
+| Reports kept in the comment | newest 10, at most 60,000 characters |
+| Extra API calls per repeat report | 1 paginated comments read, then 1 `PATCH` in place of the `POST` |
+| Counter posted again as a new comment | when 15 or more newer comments follow it |
+| New switches (repository variables, default `true`) | `HEAL_OCCURRENCE_IN_PLACE_ENABLED`, `HEAL_SOURCE_DEDUPE_ENABLED` |
+
+What this means for operators: a heal issue's thread stays short, and the count of repeats is in one place. Set either variable to `false` to return to the earlier behaviour. Heal issues that already hold single-report occurrence comments keep them; the first new repeat starts the counter at their number plus one.
+
+### For contributors
+
+The comment's first line is unchanged, so readers that match it by prefix are unaffected. `_recovery_occurrence_runs` reads the entries one by one, and the stale auto-close anchor (`heal_stale_decision`) also uses the count line's `last=` time, because an edited comment keeps its original `created_at`. The poller reads only an issue's newest 20 comments for the stale auto-close, which is why a counter buried under 15 newer comments is posted again and the old one deleted. Two intakes that handle the same issue at the same moment can lose one report's entry and one count. The heal-of-heal check compares the report's issue number with the GitHub list of `ai:workflow-heal` issues, not with the labels in the report; such a report is recorded without a diagnosis and without escalation, and only a run that fails with the heal issue's own fingerprint (or cause) is escalated, as before.
+
+- **The unblock judge stops splitting an item that is already two re-issues or fix-ups away from the original, and hands it to a person instead.**
+
+`Re-issue of`, `Follow-up to`, `Unblock descope for` and `Unblock operator step for` issues each restart clarify, plan and implement, and such an issue, or its PR, could block and be split again without limit: #9190 led to #9261, its PR #9283, then #9398 and #9670, and 24 issues of these kinds were opened in one week. The judge (`scripts/unblock_judge.sh`, `scripts/unblock_ledger.py`) now counts how many of those prefixes an item's title starts with. At two, the verdicts `reissue`, `accept_with_followup`, `descope` and `operator_step` are no longer offered: the judge can only keep working on the item itself (`retry_budget`, `auto_answer`, `override_guard`, `wait`), and when nothing is left the item gets `ai:needs-human` and an entry in the "Items waiting for a person" digest, as any exhausted item does. For a PR on an `ai/issue-<n>` branch the judge reads the title of issue `<n>`, and an issue filed from that PR carries that title, so the count is not lost when the chain passes through a PR.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Chain depth at which no further issue is opened | 2 (`MAX_CHAIN_DEPTH` in `scripts/unblock_ledger.py`) |
+| Extra API calls | 1 issue read per judged trusted PR on an `ai/issue-<n>` branch |
+| Alert when the item is finally parked | CRITICAL, once (the existing needs-human park, reason `menu_exhausted`) |
+
+What this means for operators: a block that two rounds of re-issues or fix-ups did not clear now reaches you as one `ai:needs-human` item instead of more issues. Consumer repositories get this on their next `@stable` sync. Issues filed from a PR whose issue is itself a re-issue or fix-up get a longer title that keeps the earlier prefixes.
+
+### For contributors
+
+The depth comes from the title only, so it works for issues that already exist and needs no new marker. Titles are editable, which makes the cap a brake on the pipeline's own chains and not a trust boundary. The cap is a Python constant next to the other judge limits, not a repository variable.
+
+- **The release-gate dispatcher closes the previous cycle's fixtures and waits for the runner queue before it retries.** A gate that failed while the Actions queue was deep is no longer re-dispatched into the same queue every 6 hours.
+
+`scripts/auto_release_stable.sh`, run every 6 hours by `.github/workflows/auto-release-stable.yml`, now does two things before it dispatches `test-and-mark-stable.yml`. It closes the open `[E2E ...]` fixture issues and PRs left behind by gate runs that finished without success (`AUTO_RELEASE_FIXTURE_CLEANUP`); orchestrator fixture projects stay with the poller's `SMOKE_FIXTURE_REAP`. Then, if the newest completed gate run on `stable` failed less than 24 hours ago, it reads the repository's queued-run count and skips with `AUTO_RELEASE_SKIPPED reason=runner_queue_deep` while 100 or more runs are queued. The skipped tick spends none of the `AUTO_RELEASE_STABLE_MAX_ATTEMPTS` budget. After 24 hours one cycle is dispatched whatever the queue, so a release is delayed, never held for good. Both steps fail open: an unreadable queue count or search dispatches as before.
+
+| The numbers that matter | Value |
+| --- | --- |
+| `Test & Mark Stable Release` runs, 2026-11-10 to 2026-11-17 | 16 (2 passed, 9 failed, 5 cancelled) |
+| Fixtures filed by those cycles | 79 issues, 29 PRs |
+| `AUTO_RELEASE_STABLE_MAX_QUEUED_RUNS` | `100` (`0` disables the back-off) |
+| `AUTO_RELEASE_STABLE_QUEUE_BACKOFF_HOURS` | `24` |
+| `AUTO_RELEASE_STABLE_FIXTURE_CLEANUP_ENABLED` / `AUTO_RELEASE_STABLE_FIXTURE_CLEANUP_MAX` | `true` / `30` |
+| Gate cycles per day into a deep queue | at most 1 (was up to 4) |
+| Extra API calls per tick | 0 when no gate run in the listing failed; otherwise 1 `user` read and 2 searches for the cleanup, 1 queue count for the back-off |
+
+What this means for operators: while 100 or more runs are queued after a failed gate, the 6-hour tick logs `runner_queue_deep` and releases nothing, for up to 24 hours. To release sooner, dispatch `test-and-mark-stable.yml` by hand or set the repo variable `AUTO_RELEASE_STABLE_MAX_QUEUED_RUNS=0`. Fixtures are closed without a comment; the dispatcher's log names each one.
+
+### For contributors
+
+The daily promote cycle (`scripts/promote_main_cycle.sh`) dispatches its own `gate_only` run and has no back-off. `tests/test_auto_release_stable.py` covers the back-off window, its fail-open paths, the cleanup's selection rules and the workflow's env wiring.
+
+### For contributors
+
+The skip applies only to a `workflow_run` triage (not a `check_run` event), only when the PR's base is the repository's default branch, and only when the base run's conclusion is `failure` and every job that failed in the PR's run also failed in that base run (a PR job main runs green, or an unreadable jobs list, files the per-PR issue as before). A heal issue matches when its author is OWNER/MEMBER/COLLABORATOR, its fourth line is `<!-- workflow-failure-heal:source=<repo>#run -->`, one of its first seven lines is `<!-- workflow-failure-heal:workflow=<path> -->`, and it has the exact line ``- **Target branch:** `<base>` ``. A PR whose base is an orchestrator integration branch is still triaged per PR. The existing run read now returns the workflow id and `.path` together, and the existing base-run read also returns main's run id, so the new calls are the heal-issue listing and, when a heal issue matches, the two jobs listings.
+
+- **The orchestrator poller no longer re-posts a state that has not changed.** A write whose content matches the state already on the tracking issue now posts nothing.
+
+A large project's state is several comments, and every state write posted all of them. On 2026-11-17 tracking issue #8291, a 567 KB state split into 12 parts, received a full 12-part write whose content was identical to the previous one, and other runs wrote all 12 parts several times an hour. `post_state_comment` in `scripts/orchestrate_poll_process.sh` now compares the state's content hash with the chain it read for the tracking issue and the last chain it wrote, and skips the write when they match. Readers see the same newest chain either way. Deciding costs no API call.
+
+| The numbers that matter | Value |
+| --- | --- |
+| #8291 state size | 567 KB, 12 comment parts per write |
+| Comments saved per skipped #8291 write | 12 |
+| New repository variable | `ORCH_STATE_SKIP_UNCHANGED`, default `true` |
+| New log line | `STATE_WRITE tracking_issue=<n> outcome=skip reason=unchanged` |
+
+What this means for operators: nothing to configure. Set `ORCH_STATE_SKIP_UNCHANGED=false` to post every write again. Writes that change the state, including writes of a single field, still post the full chain.
+
+### For contributors
+
+The plan is `docs/plans/reduce-actions-run-volume-plan.md`. The triage template stays byte-identical across consumers, so release-manifest attestation is unaffected. `tests/test_ci_failure_workflow_run_triggers.py` and `tests/test_review_merge_train.py` pin the new trigger and crons.
+
+The release gate's Phase 7 (`test-and-mark-stable.yml`) now relies on its unconflict step: with an hourly sweep, a scheduled cancel run inside `PHASE7_WAIT_BUDGET_MINUTES` is unlikely, so a suppressed close event reports `no_run`.
+
+- **Three kinds of purely informational bot comments now post with the job's own token, so they no longer start the four `issue_comment` wrapper workflows.** These are the AI Materiality Advisory, the review-blocked judge's decision and hold notices, and the security-audit tracker report.
+
+Every comment the pipeline posts with `GH_PAT` starts `internal-implement.yml`, `internal-clarify.yml`, `internal-plan.yml` and `internal-orchestrate-clarify-respond.yml` (or the consumer `ai-*` wrappers), and almost all of those runs skip themselves. On 2026-11-14 coding-workflows got about 60 such comments of these three kinds. A comment posted with the job's `GITHUB_TOKEN` starts no workflows, and none of these three is ever read back by author. Single-issue security-pass comments stay on `GH_PAT`, because the next pass trusts its own earlier markers only when the PAT login wrote them.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Comments moved per day in coding-workflows (2026-11-14 sample) | about 60: 33 tracker reports, 16 judge notices, 11 advisories |
+| Skipped wrapper runs avoided per day here | about 240 |
+| Comment kinds kept on `GH_PAT` | security-pass results, attempt journal, autofix editor summary, orchestrator state, merge-base sync, phase markers |
+
+What this means for operators and consumer repos: these comments now show `github-actions[bot]` as their author instead of the PAT user. When GitHub refuses the job token (401/403, for example a read-only fork token), the post falls back to `GH_PAT` as before; any other failure is not resent, so a comment is never posted twice. An existing materiality advisory is still refreshed in place with `GH_PAT`, so a PR that already has one keeps a single advisory comment. Consumers get the change on their next `@stable` sync.
+
+### For contributors
+
+The posting sites are:
+- the `Post AI Materiality Advisory comment` step in `review_autofix.yml` (`MATERIALITY_COMMENT_TOKEN`);
+- `rb_judge_post_issue_comment` in `scripts/review_rb_judge.sh` (`RB_JUDGE_COMMENT_TOKEN`), which carries every comment that script posts (the security-pass markers in `review_rb_judge_security_pass.sh` stay on `GH_PAT`);
+- the tracker comment in `scripts/security_audit.sh` (`SECURITY_AUDIT_COMMENT_TOKEN`, set by `security-audit.yml`; poller-driven project audits keep `GH_PAT`).
+
+The model sandboxes start from `env -i`, so the job token never reaches a model. Tests are in `tests/test_review_rb_judge_head_binding.py` and `tests/test_security_audit_workflow_contract.py`.
+
+- **Integration branches sync from `main` only when needed, the review sweep stops replacing reviews that are only waiting for a runner, and the one-off historical triage workflow is gone.** These cut full CI runs and duplicate review runs while the runner pool is backed up.
+
+The orchestrator poller used to merge `main` into every open `orchestrator/project-*` branch on every tick. Each push started two full CI runs, so on 2026-11-12 project 8969 alone synced 13 times. A tick now syncs only when one of these holds:
+
+- the last sync is older than `INTEGRATION_SYNC_MIN_INTERVAL_SECS` (default 24 hours);
+- it was not clean;
+- the integration PR reports a conflict.
+
+In addition, one sync is forced right before the next wave is dispatched and right before a finished project starts its security pass, once per boundary.
+
+The poller logs `INTEGRATION_SYNC_THROTTLE` lines. `review_autofix_sweep.yml` still treats a review run queued past `SWEEP_STALE_QUEUED_MINUTES` as wedged, but now only when GitHub created no jobs for it (`SWEEP_STALE_QUEUED_REQUIRE_NO_JOBS`, default `true`). Before, it replaced about 86 waiting reviews a day with pending duplicates. `.github/workflows/check-failure-triage-historical.yml`, which ran on every push to `main` and always skipped after its issue #7300 closed, is removed with its test, registry entry and docs.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Pushes to `orchestrator/project-8969` on 2026-11-12, all `chore: sync main` | 13 |
+| `INTEGRATION_SYNC_MIN_INTERVAL_SECS` default | `86400` (`0` = sync every tick) |
+| Sweep dispatches replaced while pending (2026-11-12) | 86 |
+| Extra API reads | 1 per stale queued review run (sweep); 1 final-PR read per would-be skip with a final PR (poller) |
+
+What this means for operators and consumer repos: integration branches pick up `main` at least daily, before every new wave and before the final security pass, and a conflict on the integration PR still triggers a sync at once. Set `INTEGRATION_SYNC_MIN_INTERVAL_SECS=0` to go back to syncing every tick. No review is lost: a waiting review run reviews the PR's current head when it starts. Consumers receive the poller and sweep changes on their next `@stable` sync.
+
+### For contributors
+
+The throttle is `_integration_sync_throttle_reason` in `scripts/orchestrate_poll_process.sh`. The security-pass caller passes `force`. Tests are in `tests/test_security_pass_final_pr_sync.py` and `tests/test_review_autofix_sweep_stale_queued.py`.
+
+### For contributors
+
+`path_in_scope`, `evaluate_allowlist` and `evaluate` take `allow_auto_heal_companions` (default `False`), computed only by `auto_heal_companions_allowed`. The issue-body CLI mode reads the existing `--issue-meta-file` and `--pipeline-login` flags; `implement.yml` exports the login it already reads as `IMPLEMENT_SCOPE_PIPELINE_LOGIN` after a shape check. A plan-gate run without a pipeline login holds with `identity_unavailable` in this case, so `plan.yml` reads the login once and re-runs. An approving record carries `auto_heal_companions: true` when the rule applied.
+
+- **CI wiring guard part 2 step moved from `orchestrate-poll` group 4 to group 0.** `orchestrate-poll (4)` took 15m15s of its 20-minute timeout on main (run 42359183844). The step `Regression tests wired by the CI wiring guard (part 2)` now runs in group 0 only, once per CI run; its name, body, job, `timeout-minutes` and the matrix are unchanged, and group 4 keeps the unblock judge step. Refs #8980.
+
+- **Three test steps moved out of the CI job `tests-heal-plan-and-validation`.** That job took 16m08s of its 20-minute timeout on `main` (run 42373283876, budget-watch issue #8993). A job that reaches its timeout turns CI red even when the code is fine. `Orchestrate lib unit tests` now runs at the end of `tests-release-and-log-analysis`, the 20-minute job with the fewest test functions, and `Merge-base freshness gate (pr_checks_lib) tests` and `Conflict-dispatch active-run visibility contract tests` run at the end of `tests-hooks-and-orchestrator`, the one with the fewest subprocess call sites. Each step runs unchanged, under the same name, once per CI run, and they go to two jobs so that no single job takes all of them. The run's step timings could not be read, so the pick is an estimate from the planning sandbox and from test and subprocess counts, not a measurement. No job was added or renamed, no `timeout-minutes` changed, and `CI / lint` is unchanged; operators have nothing to do. If any job comes near its timeout, the next `budget-watch` run on `main` opens an issue for it. `tests/test_ci_poll_test_sharding.py` now checks that each moved step runs once, in its new job, after that job's setup.
+
+Refs #8993.
+
+- **The wiring-guard part 1 step and the Node test pair moved out of the CI job `tests-heal-plan-and-validation`.** That job took 17m59s of its 20-minute timeout on `main` (run 42413379208, budget-watch issue #9018). A job that reaches its timeout turns CI red even when the code is fine. `Regression tests wired by the CI wiring guard (part 1)` now runs at the end of `tests-promote-stall-and-review`, which checks out the same way as the heal job (depth 1, no `.claude/` live-copy preparation). `Set up Node 22 for the claude-pool-broker Worker tests` and `claude-pool-broker Worker tests (vitest)` now run, in that order, at the end of `tests-release-and-log-analysis`. Each step runs unchanged, under the same name, once per CI run, and the moves go to two jobs so that no single job takes both. The run's step timings could not be read, so the pick is an estimate from test and subprocess counts and the Node pair's install cost, not a measurement. No job was added or renamed, no `timeout-minutes` changed, and `CI / lint` is unchanged; operators have nothing to do. If any job comes near its timeout, the next `budget-watch` run on `main` opens an issue for it. `tests/test_ci_poll_test_sharding.py` now checks that each moved step runs once, in its new job, after that job's setup.
+
+Refs #9018.
+
+### For contributors
+
+`choose_account` takes an optional `now` (epoch seconds, default the current time) so tests can pin the reference time. The verdict's `utilization` is now `max(5h, 7d)` of the first account in `order`, which is no longer always the least used one.
+
+- **A failed PR comment read is no longer reported as a PR with no comments.** When the REST fallback of `gh_pr_with_all_comments` in `scripts/gh_helpers.sh` fails to read the PR metadata, the issue comments or the review comments, it still returns `{}` / `[]` for that value, but the JSON now also carries `"comments_incomplete": true` and `"incomplete_reasons"` (`pr_meta_read_failed`, `issue_comments_read_failed`, `review_comments_read_failed`), and one `PR_COMMENTS_CONTEXT_INCOMPLETE` warning is logged without any response body. When every read succeeds the output is unchanged and the new fields are absent. The GraphQL path, the exit code and the callers are unchanged. Refs #8895.
+
+- **Merge-train release summary now says why queued PRs stayed queued.** The `MERGE_TRAIN_RELEASE_SUMMARY` line from `scripts/review_merge_train.sh release` keeps its prefix and its `examined=`, `released=` and `base_filter=` fields, and now appends per-reason counts: `overlap`, `active_review`, `runs_incomplete`, `files_unavailable`, `blockers_unavailable`, `marker_unavailable`, `claim_skipped` and `dispatch_failed`, plus `oldest_queued_age_secs` (UTC seconds since the oldest examined queued PR was created, or `none`). The age comes from the `created_at` the open-PR listing already returns, so no GitHub API call is added, and release order, overlap checks and fail-open behaviour are unchanged. Refs #8895.
+
+- **The poller's review-blocked judge no longer merges on incomplete comment context.** When `gh_pr_with_all_comments` reports `comments_incomplete: true`, or one of the inline legacy paginated comment reads in `scripts/orchestrate_poll_process.sh` fails, the poller logs `RB_JUDGE_CONTEXT_INCOMPLETE pr=<n> reasons=<csv> action=defer_merge source=poller`, tells the judge the comment context is incomplete, and withholds every merge-enabling outcome for that tick (`merge`, `merge_with_followup`, a final-retry `fix`, and the no-change "treat as merge" path). `merge`, `merge_with_followup` and a final-retry `fix` are withheld before the judge comment, relabelling or a review-blocked retry. A non-final `fix` that changes no file still posts its judge comment, but neither merges an open PR nor removes `ai:review-blocked` from an already-merged one, and it does not use a retry. A transform failure after a successful read is reported as `issue_comments_parse_failed` or `review_comments_parse_failed`. Non-merge outcomes and complete contexts behave as before, and no GitHub API call was added. Refs #8895.
+
+- **The standalone PR conflict sweep logs what it actually did with each conflicted PR.** Poller run 36947018303 reported PR #5360 as "fixed" after `update-branch` returned HTTP 422 and the review it dispatched did nothing, because the sweep's `Fixed: N` count adds both update-branch successes and review dispatches. `scripts/orchestrate_poll_process.sh` now prints one `STANDALONE_CONFLICT_DISPATCH_OUTCOME` line per conflicted PR (update-branch result, dispatch result, prior attempts on the same head from the already-loaded attempt markers, and whether the PR is still unresolved on that head) and one `STANDALONE_CONFLICT_SWEEP_SUMMARY` line per sweep with listed, prefiltered, skipped, REST-fetched, updated and dispatched counts plus a `list_truncated` flag at the 3000-PR list limit and a `list_failed` flag when the open-PR list read failed (so `listed=0` from an API failure no longer looks like an empty repository). Logging only: no new API calls, and every update-branch, dispatch, alert and gate decision is unchanged. `Fixed: N` keeps its legacy meaning and still counts dispatches. Refs #8845.
+
+- **Reviewer attempts with malformed OpenCode output now log their own failure class.** `REVIEWER_ATTEMPT_RESULT` in `scripts/review_run_reviewers.sh` used to report an attempt whose structured output could not be parsed as the generic `failure_class=exit_nonzero`. It now reports `failure_class=malformed_structured_output` when the `OpenCode structured reviewer output was malformed.` marker is present and no more specific cause (watchdog, stall, timeout, rate limit, server or request error) matched first; the no-text marker still reports `empty_structured_output`. The line also ends with a new `output_bytes=<int>` field holding the raw structured output's byte count (`0` before launch or when unreadable), so an empty output can be told apart from a large unparseable one without logging any model text. The existing fields keep their order, and retry and failback decisions are unchanged. Refs #8845.
+
+- **Reviewer prompts now log their size per component.** `scripts/review_run_reviewers.sh` used to log only the total assembled reviewer prompt size. Each assembled prompt (`default`, and `pass1` / `pass2` in two-pass mode) now also prints a `REVIEWER_PROMPT_COMPONENTS` line with the byte counts of the static context, trimmed README, memory context, prompt body, Semble context and extra context, the assembled total, and `static_prefix_sha256`, the first 12 hex of the static context's sha256 (or `unavailable`), so it shows which component dominates and whether the static prefix stays stable across runs. The line is log-only and fail-open, never prints file content, and leaves the prompt bytes, order, budgets and the existing size line unchanged. Refs #8845.
+
+- **The review-blocked judge no longer merges a PR whose comments it could not fully read.** When the PR comment context in `scripts/review_rb_judge.sh` is incomplete (the comments helper reports `"comments_incomplete": true`, or a paginated comments read in the inline legacy branch fails), the judge logs `RB_JUDGE_CONTEXT_INCOMPLETE`, tells the judge prompt that comments may be missing, posts an approval as a plain comment review, and withholds every merge-enabling outcome for that run: auto-merge, direct merge, the `ai:ready-to-merge` label and the head-gate success status. It writes `judge_action=skip` / `judge_skip_reason=comments_context_incomplete` and leaves the PR for the next judge cycle. Non-merge actions and runs with a complete context are unchanged. Refs #8895.
+
+### For contributors
+
+Logs: `TRACKING_AUTO_CLOSE tracking_issue=<N> outcome=closed|deferred reason=...` and a trailing `evidence_ref=default|integration_pr:<n>` on `CHECK_TRIAGE_RESOLVED`. The close reads only the comments, labels and state the tick already holds; its outcome is kept in `.tracking_auto_close` and its comment ends with `<!-- ai:tracking-auto-close:v1 issue=<N> -->`.
+
+- **A test step moved out of the CI job `tests-hooks-and-orchestrator`.** That job took 15m07s of its 20-minute timeout on `main` (run 41570422282, budget-watch issue #8730). A job that reaches its timeout turns CI red even when the code is fine. The step `Review autofix review-pipeline plumbing contract test` now runs unchanged, under the same name, once per CI run, at the end of `tests-release-and-log-analysis`. It was the hooks job's largest step not split into parallel processes (9 modules, about 367 test functions) and arrived there in #8395. `tests-release-and-log-analysis` was picked because it has had no budget-watch issue of its own since #8278, the same basis #8466 used, and it already has the checkout, Python 3.12 and pip install the step needs. The run's step timings could not be read, so the step was picked by estimated cost (test and subprocess counts), not measured, and the release job's remaining headroom is likewise an estimate. No job was added or renamed, no `timeout-minutes` changed, and `CI / lint` is unchanged; operators have nothing to do. If either job comes near its timeout, the next `budget-watch` run on `main` opens an issue for it that links the run's step timings. `tests/test_ci_poll_test_sharding.py` now checks that the moved step runs once, unguarded, in its new job.
+
+Refs #8730.
+
+- **Full and scoped reviewer prompts now share one copy of their untrusted-input sections.** In `scripts/review_run_reviewers.sh`, the PR comments (cap 150000), check-runs (cap 80000) and slop-scan findings (cap 40000) `UNTRUSTED` sections are emitted by a new `emit_reviewer_common_context_sections()` helper. `emit_full_reviewer_prompt_context_sections()` and `emit_scoped_reviewer_prompt_context_sections()` both call it, so the trust-boundary wording can no longer drift between full and scoped review. The rendered prompt text is byte-identical, and the new `tests/test_review_reviewer_common_context_sections.py` pins both builders' output and checks that each header exists only once in the script. Refs #8723.
+
+- **Resolver scope-guard failures name their cause (#8745).** When the conflict resolver's scope guard or attempt-state guard in `scripts/review_conflict_resolve.sh` fails closed, it now prints one `RESOLVER_SCOPE_CHECK guard=<scope|attempt_state> action= reason= exc= attempt= allowed_paths= changed_paths= merge_state_changed=` line to stderr before the unchanged `::error::` line. `reason` is a fixed code such as `conflicted_paths_missing`, `merge_state_changed` or `unknown_action`, so two failures that both showed only `ValueError` can now be told apart. The line carries counts only, never paths or exception text, and building it never changes the exit code (still 2).
+
+- **The AI label sync checks descriptions before calling GitHub and reads the repo's labels with one listing.** `scripts/ai_labels.py sync-labels` now rejects a contract description over GitHub's 100-character limit as an `action=validate` error before any API read. It also replaces the per-label `GET repos/{repo}/labels/{name}` with one paginated `GET repos/{repo}/labels?per_page=100` listing (at most 20 pages), matching names case-insensitively the way GitHub does. If the listing fails, is malformed or hits the page cap, the sync prints one `ai_labels: label list prefetch unavailable` line to stderr and falls back to the per-label reads. The output JSON shape, exit codes and the existing `LABEL_SYNC_*` lines are unchanged. The CI `AI label sync dry-run smoke` step now fails when the dry-run reports a `validate` or 100-character-limit error; transport and HTTP errors stay non-fatal. Refs #8744.
+
+- **Two test steps moved out of the CI job `tests-release-and-log-analysis`.** That job took 15m11s of its 20-minute timeout on `main` (run 41670184870, budget-watch issue #8759). A job that reaches its timeout turns CI red even when the code is fine. `Review autofix review-pipeline plumbing contract test` now runs in `orchestrate-poll (1)`, which carried only its slice of the poll tests since #8396, and `Review synthesize-smoke contract test` runs in `orchestrate-poll (0)`, which carries only its slice and the small fast-fail subset. Each step runs unchanged, under the same name, once per CI run. They were the release job's two most expensive steps by estimated cost (about 27% of its tests and about half of its subprocess call sites) and go to different groups so that no single leg takes both. The run's step timings could not be read, so the pick is an estimate from test and subprocess counts, not a measurement. No job was added or renamed, no `timeout-minutes` changed, and `CI / lint` is unchanged; operators have nothing to do. If any job or poll group comes near its timeout, the next `budget-watch` run on `main` opens an issue for it. `tests/test_ci_poll_test_sharding.py` now checks that each moved step runs once, guarded to its poll group.
+
+Refs #8759.
+
+- **Two test steps moved out of the CI job `tests-promote-stall-and-review`.** That job took 16m02s of its 20-minute timeout on `main` (run 41704793081, budget-watch issue #8771). A job that reaches its timeout turns CI red even when the code is fine. `Orchestrate lib unit tests` now runs at the end of `tests-heal-plan-and-validation`, whose last budget-watch issue (#8395) moved a step out of it, and `Check-failure triage workflow security tests` runs at the end of `tests-release-and-log-analysis`, which lost its two most expensive steps in #8759. Each step runs unchanged, under the same name, once per CI run, and they go to different jobs so that no single job takes both. The run's step timings could not be read, so the pick is an estimate from test and subprocess counts, not a measurement. No job was added or renamed, no `timeout-minutes` changed, and `CI / lint` is unchanged; operators have nothing to do. If any job comes near its timeout, the next `budget-watch` run on `main` opens an issue for it. `tests/test_ci_poll_test_sharding.py` now checks that each moved step runs once, in its new job, after that job's setup.
+
+Refs #8771.
+
+- **The CI wiring guard part 2 test step moved from `orchestrate-poll (2)` to `orchestrate-poll (4)`.** Group 2 took 15m18s of its 20-minute timeout on `main` (run 41704793081, budget-watch issue #8772). A job that reaches its timeout turns CI red even when the code is fine. `Regression tests wired by the CI wiring guard (part 2)` now runs in group 4, which has not been named by budget-watch since #8150 and whose only other pinned step (unblock) runs across 4 local processes. The step runs unchanged, under the same name, once per CI run; only its group guard changed. It was group 2's heaviest pinned step by estimated cost (52 modules, about 568 tests, against about 213 in the group's other three pinned steps). The run's step timings could not be read, so the pick is an estimate from test and subprocess counts, not a measurement. No job was added or renamed, no `timeout-minutes` changed, and `CI / lint` is unchanged; operators have nothing to do. If any poll group comes near its timeout, the next `budget-watch` run on `main` opens an issue for it. `tests/test_ci_poll_test_sharding.py` now checks that the moved step runs once, guarded to group 4, with its body unchanged.
+
+Refs #8772.
+
+- **Two more test steps moved out of the CI job `tests-release-and-log-analysis`.** That job took 15m36s of its 20-minute timeout on `main` (run 41726718996, budget-watch issue #8777). A job that reaches its timeout turns CI red even when the code is fine. `Clarify loop guard unit tests` now runs in `orchestrate-poll (0)` and `Validation bootstrap and family direct-run tests` runs in `orchestrate-poll (1)`. Each step runs unchanged, under the same name, once per CI run. They were the release job's two most expensive steps by estimated cost (about 32% of its test functions, 557 of 1,758, and about 35% of its subprocess call sites, 110 of 310) and go to different groups so that no single leg takes both; neither goes to the last group. The run's step timings could not be read, so the pick is an estimate from test and subprocess counts, not a measurement. No job was added or renamed, no `timeout-minutes` changed, and `CI / lint` is unchanged; operators have nothing to do. If any job or poll group comes near its timeout, the next `budget-watch` run on `main` opens an issue for it. `tests/test_ci_poll_test_sharding.py` now checks that each moved step runs once, guarded to its poll group.
+
+Refs #8777.
+
+- **The validation bootstrap test step moved from `orchestrate-poll (1)` to `orchestrate-poll (2)`.** Group 1 took 16m44s of its 20-minute timeout on `main` (run 41765731285, budget-watch issue #8805). A job that reaches its timeout turns CI red even when the code is fine. `Validation bootstrap and family direct-run tests` now runs in group 2, which had the lightest pinned load since #8772 moved its heaviest step out; group 1 keeps its slice and the review-pipeline plumbing step. The run's step timings could not be read, so the pick is an estimate from test and subprocess counts, not a measurement. The step runs unchanged, under the same name, once per CI run; only its group guard changed. No job was added or renamed, no `timeout-minutes` changed, and `CI / lint` is unchanged; operators have nothing to do. If any poll group comes near its timeout, the next `budget-watch` run on `main` opens an issue for it. `tests/test_ci_poll_test_sharding.py` now checks that the moved step runs once, guarded to group 2, with its body unchanged, and that the plumbing step stays in group 1.
+
+Refs #8805.
+
+- **The review step's check-run wait now names the checks it is waiting for.** While `scripts/collect_pr_check_runs_context.py` waits for in-flight check-runs, each poll prints one `CHECK_RUNS_WAIT_PENDING` line with the poll number, the in-flight count, how many were dropped as the review's own job (`self_excluded`), and up to 20 `name|app_slug|status|elapsed_s` entries (`truncated=<k>` for the rest). When the wait ends it prints one `CHECK_RUNS_WAIT_EXIT` line with `status=ready|timeout|api_error`, the poll count, seconds waited and the last in-flight count. Check names and app slugs are sanitised so they cannot inject workflow commands, and URLs and summaries are never logged. Wait timeout, poll and backoff intervals, the self-run exclusion and the snapshot file are unchanged, and the existing `Waiting for` and `CHECK_RUNS_WAIT_TIMEOUT` lines are byte-identical. Refs #8724.
+
+- **The integration-staleness check reads the clock with a checked status (SHELL-001, ShellCheck SC2155).** `check_integration_branch_staleness` in `scripts/orchestrate_poll_process.sh` used to read the clock in `local now_epoch="$(date +%s)"`, which hid `date`'s exit status. A failed or non-numeric `date` read now logs one `::warning::` line and skips the check for that poll cycle, instead of passing an empty epoch into shell arithmetic and the `jq` state write. With `ORCH_INTEGRATION_STALE_ALERT_HOURS=0` the check is still a no-op that never reads the clock. No state fields, env vars or log prefixes change. Refs #8796.
+
+### For contributors
+
+`pool-health` JSON gains `next_usable_in` (`in 0.8h`, `now` once that time has passed, or empty) next to the unchanged `next_usable_at`. `pool_health` and `pool_usage_report` take an optional `now` (epoch seconds) so tests can pin the reference time.
+
+- **The validate job no longer produces misleading follow-on errors when authorization or runtime setup fails.** In `.github/workflows/validate.yml`, `Run validation process` now also requires `authorized_target`, `runtime` and `support_staging` to succeed. `Record validation candidate` and `Record validation run end` require runtime and support-staging success, and the force-tick step requires authorization and support-staging success, because in consumer repos the scripts these steps run are staged by `Fetch workflow support files`. `Collect validation status` writes no file when the runtime directory is missing (it used to write `/validation_status.json`) or support staging failed, and reports `status=error` with `raw_status=not_initialized`. `Upload validation artifacts` needs a runtime directory, and an empty workspace path turns its workspace entry into the exclude pattern `!/validation/`, so `/` and `/validation/` can no longer be uploaded (run 36378523375 scanned `/boot/efi`). `Run workspace before_remove hook` is skipped when support staging never exported `VALIDATE_HOOK_HELPER`. Authorization stays fail-closed and `Enforce validation outcome` still fails the job. To roll back, remove the added `if:` clauses, the early-exit branch in `Collect validation status` and the `!` guard on the upload path. Workflow-optimization Reliability 2 (2026-09-28-2).
+
+- **CI group 3 now runs its three single-file test modules at the same time.** The `orchestrate-poll` step "Orchestrate poll single-file module tests" in `.github/workflows/ci.yml` used to run `tests/test_orchestrate_poll_noop_suspicious_recovery.py`, `tests/test_state_snapshot.py` and `tests/test_run_substate_ledger.py` one after another. The ledger module alone takes about 139s, because one of its tests waits for the 120s default emit bound. The modules now start as separate background processes and the step fails closed, the same way the unblock step does: every process is reaped before any result is judged, a missing or non-numeric exit code counts as a failure, each module's grouped log and the repeated tail of each failing log carry a `| ` prefix, so test output cannot act as a workflow command. The step prints `CI_SUBTEST_START`, `CI_SUBTEST_END` (`elapsed_ms=`, `rc=`) and `CI_SUBTEST_HEARTBEAT` lines. The saving is an estimate (up to about 2 minutes) until a timed CI run measures it. To roll back, restore the sequential three-line body. Workflow-optimization recommendation Speed 1 / Reliability 1 / Cost 1 (2026-09-28).
+
+### For contributors
+
+The step had already moved three times (#8072, #8091, #8118), and every group it landed in then neared the timeout, because no CI job has room for a step recorded at 860s in a failing run (40065164413). Group totals cannot isolate its cost, so it is not measured. It is split the way the merge-train step was split (#7579). A failing shard's last 40 log lines are printed with a `| ` prefix outside the collapsed log groups.
+
+- **Three test steps moved out of the CI job `tests-hooks-and-orchestrator`.** That job took 15m01s of its 20-minute timeout on `main` (run 40264887710, budget-watch issue #8179). A job that reaches its timeout turns CI red even when the code is fine. The steps run unchanged and keep their names, once per CI run:
+
+  | Step | New job |
+  |---|---|
+  | `Orchestrate lib unit tests` | `tests-promote-stall-and-review` |
+  | `Judge Semble prefetch contract test` | `tests-promote-stall-and-review` |
+  | `Standalone clarify auto-decide tests (port P3)` | `tests-promote-stall-and-review` |
+
+  `tests-promote-stall-and-review` was chosen because it has the most room: its last budget-watch issue was #7677, and six steps have moved out of it since. The steps were picked by test and subprocess counts, because the run's step timings could not be read. None of them needs git history or the `.claude/` live copies that only `tests-hooks-and-orchestrator` prepares. These durations are estimates, not measurements; the next `budget-watch` run on `main` checks every job.
+
+  No job was added or renamed, no `timeout-minutes` changed, and the `CI / lint` check works as before. A failure in one of these tests now shows up under the check-run `tests-promote-stall-and-review`. Operators have nothing to do.
+
+- **Auto-mode sessions no longer stop on prompts about a command's shape.** The pre-push test gate, the merged-PR guard and the `gh api` guard now refuse those commands with instructions to rewrite them instead of asking a person.
+
+On 2026-10-26 the activation sessions opened by the daily routine stopped on more than a dozen prompts. The cases were a branch created and pushed in one command, `gh api` loops with `$id` paths and `> $D/file` redirects, and a `python3` heredoc whose text mentioned `gh api`. In Auto mode a hook prompt still waits for a human. These cases now get a deny that runs nothing and tells the session what to do: commit first, push with a plain `git push -u origin <branch>`, make one `gh api` call per ID, and use the Edit or Write tool for text. Classified `gh api` writes, branch deletions, default-branch pushes, bulk pushes and pushes to other repositories still prompt. Outside Auto mode nothing changes.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Hooks changed | `.claude/hooks/prepush_affected_tests.py`, `.claude/hooks/pr_merge_status_guard.py`, `.claude/hooks/gh_api_write_guard.py` |
+| Docs updated | CLAUDE.md §21.E, §23.D, §23.H |
+
+What this means for operators: unattended Auto-mode sessions fix these commands themselves instead of waiting for you. Consumer repos get the change on the next `@stable` sync.
+
+### For contributors
+
+coding-workflows' own `.claude/settings.json` now also allows `mcp__claude-code-remote__create_session`, so the operator's daily activation routine can open sessions without the Auto-mode check. The template copy does not, and `.github/ai/claude_template_divergence.json` lists `settings.json`. Any other settings change must be made in both copies by hand. `settings_match_template()` in `tests/claude_template_drift.py` allows exactly that one extra rule, and `tests/test_no_session_automation.py` exempts exactly that one line.
+
+- **Review: reviewer prompts no longer inline the workflow repo's `agents.md`, and `qwen/qwen3.7-plus` leaves the reviewer panel (#8194).** Together these should cut reviewer-panel OpenRouter spend by more than half.
+
+Every reviewer prompt on every repo started with coding-workflows' own `agents.md`, about 658 KB of static prefix, even for a 50-line game-code PR in a consumer repo. Reviewers now get the unattended system instructions plus one line telling them to read the checkout's own `agents.md` / `AGENTS.md` when a diff needs it. The editor, consolidator and judges keep the full prefix. With the static prefix gone, the reviewer embed budget rises to its 800 KB ceiling, so very large PRs embed more of their diff than before. `qwen/qwen3.7-plus` cost the most per finding no other reviewer raised, so the panel drops from six models to five (`minimax/minimax-m3`, `anthropic/claude-sonnet-5.5`, `z-ai/glm-5.3-flash`, `google/gemini-3.1-flash-lite`, `openai/gpt-6-luna`); its failback chain stays for operator overrides.
+
+| The numbers that matter (2026-10-19 to 2026-10-25, coding-workflows + tele-funtoken-msg-scoring) | Value |
+| --- | --- |
+| OpenRouter spend, all models | $954.53 |
+| Reviewer-panel share | about $800 |
+| Median reviewer prompt, 50-line diff | about 220k tokens |
+| Input share of each reviewer model's cost | 91–96% |
+| `qwen/qwen3.7-plus` spend | $245.12 |
+| High/critical findings only qwen raised and no other reviewer disputed | 3 |
+
+What this means for operators: nothing to configure, unless a repo pins `qwen/qwen3.7-plus` in `REVIEW_TIER_LITE_REVIEWER_SLUG` or `REVIEW_TIER_STANDARD_REVIEWER_SLUGS`. An unknown slug there fails open to the full panel with a warning, so update or clear that pin. Full-tier reviews now run five reviewers and standard-tier reviews pick four of those five. Logs show `REVIEW_STATIC_CONTEXT_SPLIT shared_bytes=… reviewer_bytes=…` in the static-context step and `REVIEWER_STATIC_CONTEXT source=reviewer` in the reviewer step; `source=shared` means the reviewer copy was missing and reviewers fell back to the full prefix.
+
+- **A failed security audit in a private repository keeps the refused Claude reply for 3 days (Refs #8204).** When the audit rejected Claude's reply as `malformed_output` or `schema_mismatch`, the weekly and dispatched runs of `security-audit.yml` logged only a short redacted excerpt, so nobody could see what the model actually returned. The `Run security audit` step now sets `SECURITY_AUDIT_CLAUDE_REJECTED_OUT` to a file under the runner's temp directory, and a new `Upload rejected Claude audit reply` step uploads that file as an artifact when the job fails. It uploads only for private repositories, keeps the artifact for 3 days, and skips quietly when no reply was kept. The `Resolve audit target` step takes visibility from the event payload's repository object; only if the payload does not report it does it read the repository once, and a failed read counts as public. Public repositories get no artifact and keep the log excerpt. How the audit checks and refuses replies is unchanged.
+
+  The audit prompt (`prompts/mode-security-audit.txt` and its template) now also says that the final message must be only the JSON array, that a clean audit is exactly `[]`, and that each finding uses the key `finding_id`.
+
+- **Four test steps moved out of the CI job `tests-release-and-log-analysis`.** That job took 15m01s of its 20-minute timeout on `main` (run 40368173231, budget-watch issue #8208). A job that reaches its timeout turns CI red even when the code is fine. The steps run unchanged and keep their names, once per CI run:
+
+  | Step | New job |
+  |---|---|
+  | `Mark-stable release-tag refspec contract test` | `tests-heal-plan-and-validation` |
+  | `Release CI gate tests (stubbed gh; both release workflows)` | `tests-heal-plan-and-validation` |
+  | `Cancelled CI sweep recovery tests` | `tests-heal-plan-and-validation` |
+  | `Conflict-dispatch active-run visibility contract tests` | `tests-heal-plan-and-validation` |
+
+  `tests-heal-plan-and-validation` was chosen because it has the most room: its last budget-watch issue was #7690, and no step has moved into it since. The steps were picked by test and subprocess counts, because the run's step timings could not be read. None of them needs git history or Node, which only the release job sets up for its other steps. These durations are estimates, not measurements; the next `budget-watch` run on `main` checks every job. `tests/test_ci_poll_test_sharding.py` now checks that each moved step runs once, in its new job.
+
+  No job was added or renamed, no `timeout-minutes` changed, and the `CI / lint` check works as before. A failure in one of these tests now shows up under the check-run `tests-heal-plan-and-validation`. Operators have nothing to do.
+
+- **Four more test steps moved out of the CI job `tests-release-and-log-analysis`.** That job took 15m10s of its 20-minute timeout on `main` (run 40625105162, budget-watch issue #8245). A job that reaches its timeout turns CI red even when the code is fine. The steps run unchanged and keep their names, once per CI run:
+
+  | Step | New job |
+  |---|---|
+  | `Test-and-mark-stable plan polling guard regression tests` | `tests-promote-stall-and-review` |
+  | `Release smoke gate run-lookup regression tests` | `tests-promote-stall-and-review` |
+  | `Consumer secrets propagation contract tests` | `tests-promote-stall-and-review` |
+  | `Review autofix sweep stale-queued guard tests` | `tests-promote-stall-and-review` |
+
+  `tests-promote-stall-and-review` was chosen because it has the most room: its last budget-watch issue was #7677, and more steps have moved out of it since than into it. The steps were picked by test and subprocess counts, because the run's step timings could not be read. None of them needs git history or Node, which the new job does not set up. These durations are estimates, not measurements; the next `budget-watch` run on `main` checks every job. `tests/test_ci_poll_test_sharding.py` now checks that each moved step runs once, in its new job.
+
+  No job was added or renamed, no `timeout-minutes` changed, and the `CI / lint` check works as before. A failure in one of these tests now shows up under the check-run `tests-promote-stall-and-review`. Operators have nothing to do.
+
+- **CI's wiring-guard part 1 tests now run in 4 parallel processes inside `tests-heal-plan-and-validation`.** The step keeps its name, its job and its 40 test modules. Only its run time drops.
+
+`tests-heal-plan-and-validation` took 15m06s of its 20-minute `timeout-minutes` on main (run 40626853481). The step "Regression tests wired by the CI wiring guard (part 1)" used to run its 40 modules in one serial pytest process. It now splits their test functions across 4 pytest processes, and every test still runs once. The step fails on a collection error, on a listed module that collects no tests, or on a shard that fails or records no exit code.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Sandbox run of the modules that could run there, serial | 29.5s |
+| Same modules, sharded (same 52 failed / 380 passed / 30 skipped) | 13.0s |
+| Local shards | 4 |
+| `timeout-minutes`, job names, step names, `CI / lint` | unchanged |
+
+What this means for operators: nothing to do. If the job still runs near 15 minutes, the next budget-watch issue will carry its step timings.
+
+### For contributors
+
+The run's step timings could not be read, so the step was picked by timing step bodies in the implement sandbox. These timings are relative weights only and vary between sandbox runs (the ci.yml comment records a separate serial run of the 33 modules at about 31s). The sandbox has no PyYAML, so most of the job's other steps stopped early there, and 7 of the 40 modules could not run (the ci.yml comment above the step lists them). The step was split in place, not moved. Earlier moves (#8072, #8091, #8118, #8208) each pushed another job toward its timeout. The split follows #7387 and #8150. The heal step's unsharded tail measured about 16s and stays serial. Every shard log line is printed with a `| ` prefix, inside the collapsed log groups and in the repeated last 40 lines of a failing shard. `tests/test_ci_poll_test_sharding.py` pins the module list, the partition and the failure handling.
+
+- **The workflow failure heal now sees the runs a failed job dispatched or polled.** The diagnosis runs without network access, so it only had the failed jobs' own logs. When a release gate timed out waiting for an Implement run, the cause sat inside that run and the diagnosis could only say it was "not in the evidence" (heal #8241 of release run 40608957733).
+
+After the heal scope is frozen, `scripts/workflow_failure_heal_intake.sh` now follows the `actions/runs/<id>` links of the same repository found in those logs, at most `WORKFLOW_HEAL_MAX_LINKED_RUNS` (default 4, `0` turns it off), newest mention last and skipping the runs already reported. For each it checks that the run belongs to the reporting repository, then adds its step timeline per job (steps of 10 minutes or more, or longer than a stall window the failing log names, are marked `[LONG]`) and the redacted, filtered log of its longest step (`WORKFLOW_HEAL_LINKED_RUN_LOG_BYTES`, default 30000) to a new `=== LINKED RUN TIMELINES (UNTRUSTED) ===` prompt section before the failed run logs. This costs at most three REST reads per linked run and none when the logs link no run. Linked runs are evidence only: they never change the heal scope, the ownership facts or the fingerprint. A failed, malformed or foreign read logs `WORKFLOW_HEAL warn linked_run_skipped run=<id> reason=<token>` and the diagnosis runs as before. The diagnosis prompt tells the model to check these timelines before blaming the polling run, and to name a run that is still missing instead of writing "not in the evidence".
+
+The release gate's Implement and Review waits in `test-and-mark-stable.yml` now print each watched run's URL the first time they see it and append the watched run URLs to their stall and timeout errors, using run ids they already read. Refs #8241, #8243, #8244.
+
+- **Interactive Claude sessions now plan non-trivial tasks and hand them to the pipeline, and `CLAUDE.md` is about a third smaller.** New `CLAUDE.md` §31 limits in-session implementation to small fixes. Anything larger is clarified and planned in the session, shown to the user, and then opened as `ai:engine-claude` issues (one per repo) or, for multi-PR work, handed to the orchestrator with `/write-plan` and `/implement-plan-claude`.
+
+`CLAUDE.md` is loaded into every interactive session in coding-workflows and in every consumer repo, so its size is paid on every turn. The full text of §21, §22, §23, §24, §25.D and §29 now lives in `.claude/docs/`, and `CLAUDE.md` keeps a shorter version of each with a pointer (the rest of §25 stays in full in `CLAUDE.md`). Every section number and subsection letter is unchanged (§6). The moved text is copied verbatim, plus one new sentence in §23.C saying the user's go on a §31 plan approves the hand-off, so no rule was dropped. The unattended pipelines never load `CLAUDE.md`, so they are not affected.
+
+| The numbers that matter | Value |
+| --- | --- |
+| `CLAUDE.md` size | 97,531 → about 65,900 bytes |
+| New reference files | 6, under `.claude/docs/` |
+| "Small fix" limit (§31.A) | at most 2 files, not counting a test for the fix or the §20/§30 fragments |
+
+What this means for consumer repos: the next `@stable` sync brings the new `CLAUDE.md` and the `.claude/docs/` files together through the existing `.claude/` asset step. Interactive sessions there will open issues for larger tasks instead of implementing them, after the user approves the plan.
+
+### For contributors
+
+`workflow-templates/.claude/docs/` and `.claude/docs/` must stay byte-identical (`tests/test_claude_template_live_parity.py`). `tests/test_pr_watch_guard.py` and `tests/test_pr_merge_status_guard.py` now check the guard details in the reference files.
+
+- **Clarify and plan prompts list agents.md sections instead of inlining the whole file.** By default, `scripts/build_static_context.sh clarify|plan` now writes the `=== AGENTS.MD INDEX ===` block (each `##` heading with its line number, plus pending `agents.d/` fragments) in place of the full `agents.md`. The model reads the sections it needs from its read-only snapshot, which already holds `agents.md` and `agents.d/`. The clarify and plan prompts now tell it to do so and no longer forbid reading agents.md.
+
+Set the repository variable `STATIC_CONTEXT_AGENTS_MODE=inline` to inline the full file again; that output is byte for byte the same as before. Unset, empty or `index` (any letter case) selects the index, and any other value inlines with one warning. `clarify.yml` and `plan.yml` pass the variable with an `index` fallback, and the script has the same default when the variable is not passed. If the index cannot be built, the script inlines the full file and warns. Each clarify or plan run logs `STATIC_CONTEXT_SIZE phase=<clarify|plan> mode=<index|inline> bytes=<size>`, with ` fallback=inline reason=index_unavailable|tmp_unavailable` after a fallback and ` agents=absent` when the repository has no agents file. The implement phase is unchanged. Refs #8253.
+
+- **Implement prompts list agents.md sections instead of inlining the whole file.** By default, `scripts/build_static_context.sh implement` now writes the `=== AGENTS.MD INDEX ===` block for the repository's own `agents.md` (each `##` heading with its line number, plus pending `agents.d/` fragments) in place of the full file. The implementer reads the sections it needs from its workspace copy, which already holds `agents.md` and `agents.d/`.
+
+In consumer repositories, the canonical coding-workflows `agents.md` (`agents_canonical.md`) is also indexed, under `=== CANONICAL AGENTS.MD INDEX (coding-workflows) ===`. The index points the model at `/support/static-context/agents_canonical.md`. `scripts/codex_isolated_exec.sh run` copies the file there for every Codex and Claude run in the job, inside the read-only `/support` mount, never into the working copy. It does so when `implement.yml` sets the new host-side variable `CODEX_ISOLATED_STATIC_CONTEXT_FILES`, which it does only when the staged helper advertises the `# supports: CODEX_ISOLATED_STATIC_CONTEXT_FILES` marker. A helper without the marker, a heal-route run (its editor has no `/support` mount) or an index that cannot be built keeps that file inlined, as before. Each implement run logs `STATIC_CONTEXT_SIZE phase=implement mode=<index|inline> canonical=<index|inline|absent> bytes=<size>`, with ` canonical_reason=<reason>` when the canonical file stayed inline and ` fallback=inline reason=<reason>` when the local index could not be built. Check-failure triage keeps its inline copy of the canonical file.
+
+Set the repository variable `STATIC_CONTEXT_AGENTS_MODE=inline` to inline both files again; that output is byte for byte the same as before. Refs #8253.
+
+The index still lists `##` headings only, the granularity of the shared phase-1 emitter that clarify and plan already use. Plan decision D3 (`##`/`###` headings plus bullet-level entries for the largest sections) is not implemented in this change, because it would change the clarify and plan prompts too; it is left for a follow-up to the phase-1 emitter.
+
+- **Check-failure triage sends failures in unmodified synced files upstream instead of filing a consumer issue (#8265).** Since the managed-wrapper integrity check (#8066), a consumer cannot change a workflow file the `@stable` sync manages. Triage still filed consumer issues for those failures, and the pipeline then opened PRs that could never merge. In shubhodeep1/fun-token-multi-chain, three PRs (#692, #698 and #701) each re-pinned the same lines of `.github/workflows/ai-review.yml`, stayed blocked by `integrity / integrity` for two days, and were re-reviewed every few hours. The real fix was upstream (#8176).
+
+  The triage diagnosis now ends its "Affected files" section with a fixed `AFFECTED_FILES_BEGIN` … `AFFECTED_FILES_END` block that lists the files the fix must change. Triage checks each listed file against the release's managed-file digests, which the security audit also uses. It routes the failure upstream when every listed file is an unmodified synced file, or when the block names an unmodified workflow file as the cause. In that case it files no consumer issue and sends one pointer-only report (`synced_check_failure`) to this repository's workflow failure heal intake. The report carries the consumer repository, PR, check name, run links, wrapper pin and paths, and no log text. The intake opens one heal issue per set of files, and further reports become occurrence comments.
+
+  A file the consumer has modified still gets a consumer issue. So do a missing or malformed block, an unreadable manifest, a wrapper not pinned to a release SHA, and a failed report: in each case triage files the issue as before.
+
+  What this means for operators: nothing to do. To turn the routing off, set the repository variable `CHECK_FAILURE_TRIAGE_UPSTREAM_ROUTING_ENABLED` to `false`. Routed failures log `CHECK_TRIAGE skip reason=upstream_managed` and `CHECK_TRIAGE upstream_route outcome=routed heal_fp=<fingerprint>`.
+
+- **Four more test steps moved out of the CI job `tests-release-and-log-analysis`.** That job took 15m13s of its 20-minute timeout on `main` (run 40716905879, budget-watch issue #8268). A job that reaches its timeout turns CI red even when the code is fine. The steps run unchanged and keep their names, once per CI run:
+
+  | Step | New job |
+  |---|---|
+  | `Set up Node 22 for the claude-pool-broker Worker tests` | `tests-heal-plan-and-validation` |
+  | `claude-pool-broker Worker tests (vitest)` | `tests-heal-plan-and-validation` |
+  | `Workflow log analysis contract tests` | `tests-heal-plan-and-validation` |
+  | `Semantic cache unit tests` | `tests-heal-plan-and-validation` |
+
+  No job is known to have room. `tests-heal-plan-and-validation` took 15m06s of its 20 minutes on `main` (run 40626853481, before #8246 split its largest step into 4 parallel processes). `tests-hooks-and-orchestrator` gave up the Node pair in #7798 and three steps in #8179 because it was full, and `tests-promote-stall-and-review` took steps in #8179 and #8245. The run's step timings could not be read, so the steps and the destination were picked by estimated cost, not measured. If the destination job comes near its timeout, the next `budget-watch` run on `main` opens an issue for it (unless one is already open) that links the run, whose step timings show what to move. The Node setup and the vitest step move together, in that order, and none of the four needs git history. `tests/test_ci_poll_test_sharding.py` now checks that each moved step runs once, in its new job.
+
+  On this PR's first CI run, `tests-release-and-log-analysis` still reached its timeout. Its `Workflow log collector coverage gate` step took about 5 minutes for unit tests that finish in about a second. The cause was `test_main_log_output_dir_writes_categorized_full_logs_and_dedupes_downloads` in `tests/test_collect_workflow_logs.py`. It ran the collector without `AI_MEMORY_ENABLED=false`, so in CI the collector cloned the real `ai-memory` branch from GitHub and tried to push a cache to it with the job's read-only token. The test now turns memory off, as the other collector test that runs the script already did. It no longer touches GitHub or the shared branch, and the step should drop to seconds.
+
+  No job was added or renamed, no `timeout-minutes` changed, and the `CI / lint` check works as before. A failure in one of these tests now shows up under the check-run `tests-heal-plan-and-validation`. Operators have nothing to do.
+
+- **The orchestrate decomposer, clarify-respond, the poller judges and validation now get an index of the agents file instead of the whole file.** These four prompts build their own static prefix and still pasted all of `agents.md`, which is most of every prompt. With `STATIC_CONTEXT_AGENTS_MODE` unset or `index` (the default), they list the file's sections with line numbers and the model reads the parts it needs from its own read-only copy of the checkout. Set the repository variable `STATIC_CONTEXT_AGENTS_MODE=inline` to get the full file back.
+
+Each site keeps the file it read before: the decomposer reads `agents.md` first, the other three read `AGENTS.md` first. `scripts/build_static_context.sh agents-index` takes an optional third argument, `agents.md` or `AGENTS.md`, for that. The review-blocked, integration-conflict and security-pass exhaustion judges always inline the file, because their sandboxes hold a PR head, a merge worktree or the audit worktree whose agents file is not the one the index lists; the review-blocked judge now has its own `judge_static_rb.txt` and the security-pass judge its own `judge_static_sec.txt`. The poller judges and validation now skip a symlinked agents file instead of reading through it. When the index cannot be built, the site inlines the file and warns. Each site logs `STATIC_CONTEXT_SIZE phase=orchestrate|clarify_respond|judge|validate mode=<index|inline> bytes=<n>`. Refs #8253.
+
+- **Two more test steps moved out of the CI job `tests-release-and-log-analysis`.** That job took 15m14s of its 20-minute timeout on `main` (run 40750326439, budget-watch issue #8278). A job that reaches its timeout turns CI red even when the code is fine. The steps run unchanged and keep their names, once per CI run:
+
+  | Step | New job |
+  |---|---|
+  | `Promote cycle and blocked-verdict unit tests` | `tests-promote-stall-and-review` |
+  | `Workflow scenario trace renderer coverage gate` | `tests-hooks-and-orchestrator` |
+
+  The pick is an estimate, not a measurement. The plan was to time every step in the implement sandbox, but only 11 of the job's 25 test steps could run there: the sandbox has no network and no `pyyaml`, `coverage` or `jq`, so the other 14 failed at import or setup and none was timed. No step hung on the network. The fallback list also named the `Workflow log collector coverage gate` and `Workflow log analyzer coverage gate` steps, but they stay: `tests/test_ci_inventory_parity_order_contract.py` requires them to run in the same job as `Inventory parity`, which must not move. The promote-cycle step is the job's largest (326 seconds in run 36382913289), so it goes alone to `tests-promote-stall-and-review`, keeping its earlier history comment. That job was chosen because it has the most recorded room: its last budget-watch issue was #7677 (16m06s), and the earlier moves into it (#8179, #8245) made the same call. `static-checks` took 15m18s of its 15-minute budget, `tests-heal-plan-and-validation` has its own open budget-watch issue (#8279), and every `orchestrate-poll` group already carries steps of its own. The small renderer coverage gate goes to `tests-hooks-and-orchestrator` so the two steps do not land on one job. Neither step needs git history or Node. If a destination job comes near its timeout, the next `budget-watch` run on `main` opens an issue for it that links the run, whose step timings show what to move.
+
+  `tests/test_ci_poll_test_sharding.py` now checks that each moved step runs once, in its new job, after that job installs its Python dependencies, and its promote-cycle checks read the step from `tests-promote-stall-and-review`. No job was added or renamed, no `timeout-minutes` changed, and the `CI / lint` check works as before. A failure in one of these tests now shows up under the new job's check-run. Operators have nothing to do.
+
+- **Four test steps moved out of the CI job `tests-heal-plan-and-validation`.** That job took 15m06s of its 20-minute timeout on `main` (run 40750326439, budget-watch issue #8279). A job that reaches its timeout turns CI red even when the code is fine. The steps run unchanged and keep their names, once per CI run:
+
+  | Step | New job |
+  |---|---|
+  | `Validate process cross-cycle escalation unit tests` | `tests-release-and-log-analysis` |
+  | `Activation verification tests (port P4)` | `tests-release-and-log-analysis` |
+  | `Clarify loop guard unit tests` | `tests-release-and-log-analysis` |
+  | `Implement files_touched scope guard unit tests` | `tests-release-and-log-analysis` |
+
+  `tests-release-and-log-analysis` was chosen because it has the most room: budget-watch issues #8208, #8245 and #8268 each moved four steps out of it (#8268 was its last issue), and #8268 fixed the collector test whose step took about 5 minutes there, so that step now runs in seconds. The steps were picked by test and subprocess counts, because the run's step timings could not be read. None of them needs Node or the prepared `.claude/` live copies. These durations are estimates, not measurements; the next `budget-watch` run on `main` checks every job. `tests/test_ci_poll_test_sharding.py` now checks that each moved step runs once, in its new job.
+
+  No job was added or renamed, no `timeout-minutes` changed, and the `CI / lint` check works as before. A failure in one of these tests now shows up under the check-run `tests-release-and-log-analysis`. Operators have nothing to do.
+
+- **Four test steps moved out of the CI job `tests-hooks-and-orchestrator`.** That job took 15m27s of its 20-minute timeout on `main` (run 40752698170, budget-watch issue #8281). A job that reaches its timeout turns CI red even when the code is fine. The steps run unchanged and keep their names, once per CI run, before the release job's coverage gates:
+
+  | Step | New job |
+  |---|---|
+  | `Claude engine selection and claude_run tests` | `tests-release-and-log-analysis` |
+  | `Single-issue security pass tests (port P1)` | `tests-release-and-log-analysis` |
+  | `Review sandbox Claude role tests (Phase 5c)` | `tests-release-and-log-analysis` |
+  | `Session automation retirement guard and retired labels/files tests` | `tests-release-and-log-analysis` |
+
+  `tests-release-and-log-analysis` gave up fourteen steps in #8208, #8245, #8268 and #8278, and #8268 also fixed the collector test that made its collector coverage gate take about 5 minutes. It took four steps from `tests-heal-plan-and-validation` in #8279, so with this change it has received eight. The other test jobs took steps in #8179, #8208, #8245, #8268 and #8278; `tests-hooks-and-orchestrator` itself took one step in #8278. The guard-hook, live-copy parity and pre-push gate steps stay in `tests-hooks-and-orchestrator`, because they need the `.claude/` live copies only that job prepares. The run's step timings could not be read, so the steps were picked by estimated cost (test and subprocess counts), not measured, and the release job's remaining headroom after both moves is likewise an estimate. If either job comes near its timeout, the next `budget-watch` run on `main` opens an issue for it that links the run's step timings. `tests/test_ci_poll_test_sharding.py` now checks that each moved step runs once, in its new job.
+
+  No job was added or renamed, no `timeout-minutes` changed, and the `CI / lint` check works as before. A failure in one of these tests now shows up under the check-run `tests-release-and-log-analysis`. Operators have nothing to do.
+
+- **The orchestrator now logs why each child issue misses Wave 1, and stops at once when a Wave 1 issue cannot be created (#8314, refs #8241).** Before this change, the `Create Wave 1 issues only` step in `.github/workflows/orchestrate.yml` only logged `Deferring <id> (not in Wave 1)`. The stable gate's `orchestrate-decompose-test` failure on run 40608957733 therefore did not show whether the second child was held back by a model `dependency_edges` entry or by an edge that auto-serialize added. The line now reads `Deferring <id> (not in Wave 1): wave=<n> deferral_reasons=[...]`. Each reason names the earlier issue and its source: `model`, or `auto_serialize` with the `overlap_type` (`pair`, `hot_file` or `unknown_scope`) and the shared files. The old text is still the start of the line, so existing log searches match. If this extra logging itself fails, the step logs a warning and Wave 1 is chosen exactly as before.
+
+  When `gh issue create` exits non-zero or prints no `/issues/<n>` URL, the step now fails with `::error::Wave 1 child issue creation for local id <id> returned no issue number ...`. Before, the step stopped with no annotation, or could take the wrong number from unusual output. Wave selection, auto-serialize and the gate's `>= 2` child check are unchanged.
+
+- **The cancel-on-close concurrency test now parses the job's group (#8327).** `test_scheduled_cancel_sweep_batches_live_pr_state_and_fails_safe` in `tests/test_review_merge_train.py` used a substring check that also matched the old repository-wide group. It now reads `jobs.cancel-active-runs.concurrency.group` from `cancel_on_pr_close.yml` and requires the pull-request runs to be keyed by `github.event.pull_request.number`.
+
+- **PR #8330 waits for an operator to merge its host-only `.claude/` paths (Refs #8330).** Review/autofix cannot clear the pull request's conflicts: `main` already carries the same safe-fetch feature from #8323, every file the pull request touches conflicts with it, and the conflict resolver refuses host-executed `.claude/` paths by design. The remaining manual merge on branch `claude/great-ride-4jmlxv` is recorded as a pending operator step in `agents.d/8330-superseded-host-merge-operator-step.md` (`PR8330_SUPERSEDED_HOST_MERGE_UNSET_OPERATOR_STEP`). Nothing reads the placeholder, so no setting changes, and the helper, commands, CI and tests are untouched.
+
+- **Docs-only, small-diff and base-update PRs keep the review skip and still get their security audit.** With the single-issue security pass on, an eligible PR into the default branch used to lose the deterministic skip and run the full review loop only so the audit ran before auto-merge. PR #8290 (one new docs file) went through 6 review runs and 5 `[ai-autofix]` commits that way.
+
+The gate now keeps the skip, and the `deterministic-skip-merge` job runs the same pass (`scripts/review_single_issue_security_pass.sh gate`) for the gate-observed head before it labels the PR or enables auto-merge. Only `hold=false` lets the merge step run, and only then does the PR get its `ai-review/head-gate` success status. While the audit is pending or has findings, the job holds and the audit's report re-runs review. When the pass is exhausted (`ai:security-pass-failed`), the job re-dispatches review once and the gate keeps that run on `codex-agent`, where the review-blocked judge runs in security-exhaustion mode as before. Logs: `AUTOFIX_GATE_DET_SKIP_SECURITY_PASS` and `AUTOFIX_DET_SKIP_SECURITY_PASS`; a labelled PR logs `AUTOFIX_GATE_DET_SKIP_SUPPRESSED reason=security_pass_failed`. Set the repository variable `AUTOFIX_SKIP_RUNS_SECURITY_PASS=false` to keep such PRs on the full review path as before. Refs #8290.
+
+- **The security-pass create-race test now says why it failed.** When `test_security_pass_deleted_branch_repair_accepts_only_exact_sha_create_race` fails, its message names the case (final PR and race SHA), whether the audit ran, the state fields, the fake GitHub calls, the poller's `SECURITY_PASS_*` lines and the last 60 lines of its output, instead of a bare `KeyError: 'branch_create_calls'`. The expected values are unchanged. Refs #8352.
+
+- **A release heal may now edit the workflow its gate step was waiting on.** Release-gate steps often only dispatch or poll another workflow, and the defect sits in that workflow. The heal scope held only the failing release workflow, `tests/**` and `changelog.d/*.md`, so heals #8287, #8241 and #8327 diagnosed and planned the right fix and were then refused (`heal_scope_plan_out_of_scope`, then an implement `BLOCKED`).
+
+For a `workflow_run` report of a release or promotion workflow of this repository, `scripts/workflow_failure_heal_intake.sh` now reads the linked runs (the same-repository runs the failed logs name, #8248) before it freezes the heal scope, and the new `heal-scope linked-workflow-paths` operation of `scripts/workflow_failure_heal.py` adds three kinds of path for each: the run's own workflow file (its API `.path`), the reusable workflows of this repository that file calls in a `jobs.<id>.uses:` line (one hop), and the script paths in the `run:` body of its first failed step, or its longest step when none failed. Every path is read from the tree at the scope commit, must pass the usual heal path rules and exist there. The paths count toward the existing 20-path marker cap, but at most 12 are added, fewer when the release workflow and other paths already take some of those 12 slots, so 8 slots stay free for the files the failing tests cover; the diagnosis still adds none. The intake logs `WORKFLOW_HEAL scope_linked outcome=<added|none|disabled|skipped> paths=<n> runs=<n>`. No new GitHub API call is made: the run and jobs reads only move ahead of the freeze. Files reached only through imports or `source` lines are still out of scope. Set the repository variable `WORKFLOW_HEAL_SCOPE_LINKED_WORKFLOWS_ENABLED=false` to restore the previous scope. Refs #8287, #8241, #8327.
+
+- **When the release gate's implement phase stalls, it now logs which implement run was waiting and what the runs around it were doing.** The 30-minute inactivity limit and the `timeout` result are unchanged.
+
+In release gate run 40876853022 the e2e-smoke-test step "Phase 3b: Wait for PR creation (implement phase)" failed with "Implement phase stalled — no activity for 30 minutes". The only implement run it tracked for the smoke issue stayed `pending` the whole time, while the issue already carried `ai:implementing`. The log could not show why. One possibility is that another implement run for the same issue was doing the work in the issue's concurrency group, which the default branch's newer tracker already follows and `stable` does not yet. The other is that GitHub never started the run. The cause is not verified and may be environmental.
+
+On that stall exit only, the `wait-implement` step in `.github/workflows/test-and-mark-stable.yml` now prints `stall-diag` lines before it exits:
+
+- the tracked run's id, status, conclusion, `created_at`, `run_started_at`, `updated_at` and attempt;
+- each of that run's jobs, with its status, start time, runner and running step;
+- other unfinished implement runs created in the phase's window, with whether their title matches the smoke issue;
+- implement runs in progress anywhere in the test repository, which shows a run started before the window that holds the issue's concurrency group.
+
+Each run list shows at most 20 runs and ends with a `truncated, <n> more` line when there are more. The window's runs come from one page of the newest 100 runs, and a `note:` line says so when that page is full.
+
+A warning names the run when the issue carries `ai:implementing` but the tracked run is still `pending`, `queued`, `waiting` or `requested`.
+
+What this means for operators: the next stall shows whether a different run was doing the work or nothing started at all. The job still fails the same way.
+
+### For contributors
+
+The four reads (`actions/runs/<id>`, its jobs, the window's runs and the repository's in-progress runs) run once, only on the stall exit, with a 30-second timeout each and no retries. A failed read prints `unavailable`, and the diagnostics run in a subshell after `status=timeout` is written, so they cannot change the step's result. Text from the API is printed as JSON strings on lines that start with `stall-diag`, so a run title cannot inject a workflow command. Tests: `tests/test_test_and_mark_stable_plan_polling_guard.py` runs the step against a fake `gh` (pending run with a concurrency holder, unreadable and malformed payloads, no stall diagnostics on the PR and `implement_failed` paths, hostile run titles, a fresh run status that differs from the cached one, truncated run lists, a full window page, and the step's `env:` mapping).
+
+- **One test step moved out of the CI job `tests-heal-plan-and-validation`.** That job took 15m10s of its 20-minute timeout on `main` (run 40954844196, budget-watch issue #8395). A job that reaches its timeout turns CI red even when the code is fine. The step runs unchanged and keeps its name, once per CI run:
+
+  | Step | New job |
+  |---|---|
+  | `Review autofix review-pipeline plumbing contract test` | `tests-hooks-and-orchestrator` |
+
+  This step was picked because it is the job's largest step that is not already split into parallel processes: its nine modules hold about 360 tests, and its first module alone makes 126 subprocess calls. `tests-hooks-and-orchestrator` was chosen because it has the most room: #8281 moved four steps out of it, and since then it has only taken the small renderer coverage gate (#8278). The run's step timings could not be read, so the pick and the destination's headroom are estimates, not measurements; the next `budget-watch` run on `main` checks every job. The step needs only checkout, Python 3.12 and the shared pip install, and runs after the hooks job's `Install Python CI dependencies` step.
+
+  The heal job keeps its two parallel-sharded steps (`Workflow failure heal contract and driver tests` and `Regression tests wired by the CI wiring guard (part 1)`) and the steps that earlier moves (#8208, #8268) pinned to it. `tests/test_ci_poll_test_sharding.py` now checks that the moved step runs once, in `tests-hooks-and-orchestrator`, after its setup step.
+
+  No job was added or renamed, no `timeout-minutes` changed, and the `CI / lint` check works as before. A failure in one of these tests now shows up under the check-run `tests-hooks-and-orchestrator`. Operators have nothing to do.
+
+- **PR #8430's `tests-hooks-and-orchestrator` CI job is waiting for an operator to run it again (Refs #8433).** CI on PR #8430 (head `fd967e4fd1670d91794f890e492ecebcd6702ec3`) failed in the `tests-hooks-and-orchestrator` job because of a transient timeout while cloning the repository at job start. The checkout timed out on all three tries, so no test ran. The other four test jobs and `orchestrate-poll` checked out the same commit in the same run and passed, so neither the code nor the workflow file is at fault. The operator step `CI_RERUN_PR_8430_UNSET_OPERATOR_STEP` covers running that job again on that head. Nothing reads the placeholder and no code path is gated: releases, tagging, dispatches, merges, checkout settings, and the parity preparation and tests are unchanged.
+
+What this means for operators: rerun the failed `tests-hooks-and-orchestrator` job on PR #8430, then end the hold on #8433 by posting that item's resume command, or by setting `CI_RERUN_PR_8430_UNSET_OPERATOR_STEP` as a repository variable. The unblock judge counts the step as done only when such a variable or secret exists or a person resumes the item.
+
+- **Auto-mode sessions no longer stop at a permission prompt for an unstamped push or a `gh api` read with an unusual shell shape.** Two repo hooks used to ask a person even in Auto mode, which left sessions waiting minutes for a click.
+
+When a Claude Code session runs in Auto mode, the pre-push test gate (`.claude/hooks/prepush_affected_tests.py`) now blocks a push that has no test stamp and tells the session to run `python3 .claude/hooks/prepush_affected_tests.py stamp` and push again, instead of prompting. The `gh api` guard (`.claude/hooks/gh_api_write_guard.py`, CLAUDE.md §23.H) now leaves commands it cannot read safely, such as a `for` loop with an unquoted `$i`, `$'\t'` quoting, or `gh api` inside `python3`, to Auto mode's own safety check instead of prompting. This applies only when no allow rule could match the command: Auto mode approves a command that matches an allow rule without running its safety check, so commands containing `gh api repos/` or `gh api user`, and commands any other `Bash(...)` allow rule in the project or user settings could match (such as `Bash(test *)` around a hidden `$(gh api -X DELETE ...)`, also behind a wrapper like `timeout 60`), are refused with steps to rewrite them instead (see the entry for #8180). The guard reads allow rules from the project, user, `CLAUDE_CONFIG_DIR` and managed settings files, and it also refuses, with the same steps, a command where brace or `$'...'` quoting sits next to an `@`, which could turn into a field that uploads a local file. Prompts stay where a person has to decide: a stamp that records test failures, bulk and tag pushes, and any `gh api` call the guard reads as a write (closing, merging, DELETE, another repository, a file-backed field). Every other permission mode behaves exactly as before.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Hooks changed | 2 (`prepush_affected_tests.py`, `gh_api_write_guard.py`) |
+| Modes affected | Auto only (`permission_mode` == `auto`) |
+| Headless pipeline modes | unchanged: `dontAsk`, `bypassPermissions` |
+
+What this means for operators: in Auto mode, expect pushes to wait while the session runs the affected tests, and expect far fewer prompts. Consumer repos pick this up on the next `.claude/` sync.
+
+- **The daily Claude pool usage report now goes out at 08:00 Singapore time instead of 12:00.** The default of `CLAUDE_POOL_DAILY_USAGE_HOUR_UTC` moved from `4` to `0`.
+
+`orchestrate_poll.yml` sends the `📊 Claude pool daily usage` Telegram message on the first poll tick at or after `CLAUDE_POOL_DAILY_USAGE_HOUR_UTC`, once per UTC day. With the new default of `0` the slot opens at 00:00 UTC, which is 08:00 SGT, so the report arrives at the start of the Singapore working day. An invalid value now falls back to `0` as well. A repository variable `CLAUDE_POOL_DAILY_USAGE_HOUR_UTC` still overrides the default.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Old default | `4` (12:00 SGT) |
+| New default | `0` (08:00 SGT) |
+| Sends per UTC day | 1 |
+
+What this means for operators: expect the report shortly after 08:00 SGT every day. If the repository variable is set, it wins over the new default; delete it or set it to `0` to get the 08:00 slot.
+
+- **AI commits now name the engine that wrote them.** A commit made by the Claude engine is authored by `claude-bot`, and every other pipeline commit by `codex-bot`. Neither email links to a GitHub account anymore.
+
+Until now every pipeline commit was authored by `codex-bot <codex@users.noreply.github.com>`, even when Claude wrote the change, so PRs labelled `ai:engine-claude` showed Codex as the author of every `[ai-autofix] apply PR fixes` commit. The review autofix editor, implement (main and repair), the conflict resolver and the review-blocked judge (in `review_autofix.yml` and in the poller) now commit as `claude-bot <claude-bot@users.noreply.invalid>` when their role ran on Claude and did not fall back. When the role ran on Codex or OpenCode, they commit as `codex-bot <codex-bot@users.noreply.invalid>`. Mechanical commits (merges, memory records, stall-recovery commits) stay `codex-bot`. The old email linked every pipeline commit to the GitHub account `codex`, which this project does not own. Both new emails use the reserved `.invalid` domain, so GitHub shows a plain name with no linked account.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Writers that pick the identity by engine | 5 (`review_commit_changes.sh`, `implement_commit_changes.sh`, `review_conflict_resolve.sh`, `review_rb_judge.sh`, the poller's combined review-blocked judge) |
+| Identities the pipeline still recognises as its own | 3 (legacy `codex-bot <codex@users.noreply.github.com>`, `codex-bot <codex-bot@users.noreply.invalid>`, `claude-bot <claude-bot@users.noreply.invalid>`) |
+| New log prefix | `AI_COMMIT_IDENTITY` |
+
+What this means for operators: the commit list on a PR now shows which engine did the work. The review-blocked unstick check and the noop force-merge gate accept all three identities, so older commits keep counting. New pipeline commits carry no GitHub login. If you set `AUTOFIX_SKIP_SELF_TRIGGERED=true`, the self-triggered skip (which matches `AUTOFIX_BOT_LOGIN`) no longer matches them, and the verification review runs instead of being skipped. `scripts/check_external_branch_advance.sh` reports `ADVANCE=unknown` instead of `self_only` for them; the caller continues either way.
+
+### For contributors
+
+`NOOP_PRODUCTIVE_COMMIT_NAME` / `NOOP_PRODUCTIVE_COMMIT_EMAIL` keep their legacy values. The new `NOOP_PRODUCTIVE_COMMIT_IDENTITIES_JSON` list holds all three pairs. `REVIEW_EDITOR_ENGINE_FELL_BACK` (written to `GITHUB_ENV` by `scripts/review_apply_fixes.sh`) and `${RUNTIME_DIR}/rb_judge_last_engine` (written by `poller_judge_isolated`) carry the engine that actually ran to the commit step. `tests/test_review_autofix_claude_fixer_mode.py` covers each writer's choice, and fails if any writer goes back to the GitHub-linked email.
+
+- **`/deploy-activate` now ticks each step it finishes in the repository's "Operator steps waiting" issue.** Until now a deploy session marked progress only in its own `docs/deploy-activation/<ref-slug>.md` log, so the `ai:operator-step` issue kept showing steps that were already done.
+
+While planning, the command finds the entries for its reference (`pr-<N>`, `project-<N>`, or the keys a batch lists) and maps each unticked step to a runbook step. After a runbook step is confirmed, it re-reads that entry's newest pipeline-authored comment and changes only the matching `- [ ] **<step title>**` line to `- [x]` with `mcp__github__update_issue_comment`, the same edit as clicking the checkbox. It never ticks an unverified step or a step outside its runbook, and never adds, removes or rewords entries. A failed edit is noted in the log and retried later; it does not block the runbook. Resumed runs tick any already-done step that is still open.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Copies changed | `.claude/commands/deploy-activate.md`, `workflow-templates/.claude/commands/deploy-activate.md` |
+| GitHub writes added | 1 comment edit per ticked entry, only after a confirmed step |
+
+What this means for operators: the "Operator steps waiting" issue in each repo now shrinks as `/deploy-activate` sessions finish steps, so it lists only what is still left. Consumer repos get the change on the next `@stable` sync.
+
+- **The pre-push test gate no longer stops a session to ask "confirm to push anyway", and no longer blames a change for lint errors the file already had.** Together these caused about two thirds of the permission prompts found in a scan of 25 recent sessions.
+
+The gate (`.claude/hooks/prepush_affected_tests.py`) lints every changed Python file with `ruff` and every changed shell file with ShellCheck. It used to count every error in those files as caused by the change, and 60 of the 523 Python files in coding-workflows already fail its `ruff` rules on `main` (mostly `E101` mixed tabs and spaces). Touching any of them produced a failing stamp and a prompt, in every permission mode. The gate now runs the same lint with JSON output on the merge-base copy of each file and counts only findings the change added; line numbers are left out, so moved code still matches. A file that is new in the change counts in full. Separately, a stamp that records failures no longer holds the push in any permission mode: the hook gives no permission decision, passes the failures to the session as context and shows them to the user. CI still runs the full suite. A missing stamp, a bulk or tag push, and a push the hook cannot read keep their current behaviour.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Prompts traced to the gate in the scan | 10 of 15 (6 from pre-existing `ruff` errors) |
+| Python files failing the gate's `ruff` rules on `main` | 60 of 523 |
+| Permission modes where a failing stamp prompted | all; now none |
+
+What this means for operators: sessions that touch an older file no longer wait for a click, and a push with failing tests goes through with a warning for the session to act on. The AI pipelines that run the gate through `scripts/prepush_test_gate_run.sh` get the same lint comparison, so pre-existing lint errors no longer count as failures there either. Consumer repos pick this up on the next `@stable` sync.
+
+- **A project held for a harness fix now pages a person after 14 days, and the unblock judge can ask for a hold.** Refs #7913.
+
+A project whose runtime validation failed because of the validation harness waits for a harness fix instead of paging a person. Until now nothing ended that wait if no fix shipped. The poller now ends a hold older than `VALIDATION_HARNESS_HOLD_MAX_DAYS` (default 14): it parks the project in the needs-human digest and sends one CRITICAL alert. A hold with a missing or invalid start time ends the same way. A bounce from the heal intake on the same tick still wins. The limit also applies while `ENABLE_VALIDATION` is off. In coding-workflows itself, whose validation wrapper is pinned to a branch rather than a commit, a harness error is parked as before instead of held.
+
+The poller also honours a hold request from the unblock judge: a `<!-- ai:unblock-harness-hold-request:v1 item=<N> ... fingerprint=<12 hex> ... -->` comment on a failed tracking issue that carries `ai:validation-failed`, from the pipeline login only. The project is held under `fp=judge:<12 hex>` with the same resume caps and time limit, and each request comment is used once. Nothing posts this comment yet; the judge side comes in a later phase.
+
+What this means for operators: a held project never waits more than 14 days without a page. `/revalidate` still resumes a held project at once and keeps the resume counters. Set `VALIDATION_HARNESS_HOLD_MAX_DAYS` (1-365) to change the limit, or `VALIDATION_HARNESS_HEAL_ENABLED=false` to turn the hold off.
+
+### For contributors
+
+- Log `VALIDATION_HARNESS_HOLD` gains `outcome=expired` (`reason=since_invalid` for a bad start time) and `outcome=skip reason=hold_active|not_validation_failure|identity_unavailable`.
+- New state field `validation_harness_hold_requests_used`: the last 50 consumed request comment ids.
+- The time limit and the request read only the state file and the comments the tick already fetched; they add no GitHub API call.
 
 ### For contributors
 
@@ -2930,6 +4069,18 @@ The poller handler `run_issue_7251_dependency_wait`, the `issue_7251_*` helpers 
 
 What this means for operators: nothing to do. If `ISSUE_7251_DEPENDENCY_WAIT_ENABLED` is set as a repo variable it is now unused and can be deleted. Consumer repositories never ran the wait.
 
+- **Removed the one-time `PR 6576 orchestrate-poll shard follow-up` workflow (#7072).** Its job is done, so pushes to `main` no longer start it.
+
+The workflow posted its single result comment on #7072 on 2026-10-26 (run 40280336599): the PR #6576 failure did not reproduce on `main` in two attempts, so it filed no defect issue. Since then every push to `main` still queued its `self-test` job only to skip. This removes `.github/workflows/pr6576-shard-followup.yml`, `scripts/pr6576_shard_followup.py`, `tests/test_pr6576_shard_followup.py`, their `docs/INVENTORY.md` lines, the generated workflow list entry in `agents.md`, the checkout-audit exemption and the `docs/scripts-pending-removal.md` entry. All three removal preflight checks in that entry passed before removal.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Result comment on #7072 | posted 2026-10-26 by the pipeline account, run 40280336599 |
+| Open `ai:pr6576-shard-followup-defect` issues | 0 |
+| In-progress runs at removal | 0 |
+
+What this means for operators: one fewer workflow run per push to `main`, and nothing else changes. No consumer repo ever ran this workflow.
+
 ### For contributors
 
 `tests/test_no_session_automation.py` fails CI if `send_later`, `create_session`, `create_trigger`, `claude-issue-queue`, `check_in_status`, `claude_fix_claim`, `stale_routines` or `claude_session_janitor` reappear under `.github/`, `scripts/`, `.claude/` or `workflow-templates/`. `security_pass_skip.py` moved from `.claude/scripts/` to `scripts/` for the single-issue security pass of a later phase. The security dependency hold of #4934 (a generated `ai:security` follow-up waits for the issue named on its `Depends on: #N` line) moved unchanged from the retired Claude issue router to `scripts/security_dependency.py`, with the same `security-dependency` command line; clarify, implement and the stall poller call it. The `claude-fixer-auto-merge` job id is kept but never runs, in case a required check names it.
@@ -3426,6 +4577,1029 @@ An issue that carries the check-failure-triage markers but not the `ai:check-tri
 | Other CI-triage refusal reasons | still fail the run, as before |
 
 What this means for operators: fix such an issue as the hold comment says (restore `ai:check-triage` and remove `ai:orchestrator-managed`, or add the tracking line), then comment `/reclarify`. The unblock judge can still resume the issue with `/answer`, which now ends in the same quiet hold.
+
+- **`PR 6576 orchestrate-poll shard follow-up` now runs its evidence pass instead of skipping on every push (#7072).** The one-time guard counted any GH_PAT comment on #7072 that contained `<!-- ai:pr6576-shard-followup:v1 -->` as the finished result. The pipeline's own clarify `/answer` comment and `Implementation Plan` comment on #7072 quote that marker and were posted before the workflow existed, so every push run since logged `PR6576_FOLLOWUP outcome=skip reason=marker_present issue=7072` (for example runs 38311346154 and 40264887806) and the `rerun`, `rerun-old` and `report` jobs never ran. No result comment was posted before this fix.
+
+  The guard in `scripts/pr6576_shard_followup.py` now counts a comment only when its first line is the marker and its second line is the `` ## PR #6576 `orchestrate-poll` follow-up result `` header that the `report` job writes. Comments that only quote the marker are ignored. The first preflight check for this workflow in `docs/scripts-pending-removal.md` checks the same marker-then-header start (byte-exact, which matches the LF bodies the `report` job writes), so the registry no longer reads as satisfied before the result exists.
+
+  What this means for operators: after this fix the follow-up ran once (run 40280336599, 2026-10-26) and posted its result on #7072. The failure did not reproduce on `main`, so it filed no defect issue. The workflow has since been removed (see the removed entry for #7072), so nothing needs to be run.
+
+- **A check-failure triage issue that stall recovery re-issues can now be clarified again.** The replacement keeps `ai:check-triage` and gets `ai:orchestrator-managed` only when it belongs to an orchestrator project.
+
+When standalone stall recovery asked the stall judge and the judge chose `close_and_reissue`, the replacement was created by the orchestrator's re-issue code in `scripts/orchestrate_poll_process.sh` (`execute_stall_recovery_action`). That code always added `ai:orchestrator-managed` and dropped `ai:check-triage`. A re-issued triage issue then kept its check-failure-triage header but had no triage label, no project and no tracking line, so `scripts/resolve_integration_ref.sh` refused every clarify run with `reason=label_missing`. `btc_sweeper#223` (re-issued from #209) sat blocked that way until the unblock judge spent its rounds and parked it as `ai:needs-human`. #7511 and #7515 had the same labels, and #7516 left this writer to a follow-up. The standalone re-issue path had the same gap for `ai:check-triage`.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Re-issue paths fixed | 2 (orchestrator and standalone `close_and_reissue`) |
+| Extra GitHub API calls | 0 (labels come from the source-issue read each path already makes) |
+
+What this means for consumer repos: after the next `@stable` sync, a stalled CI-triage issue that gets re-issued routes to the failing PR's head branch like the original did, and the triage filer's dedup still sees it, so no duplicate triage issue is filed for the same failure. A standalone issue re-issued through the stall judge stays standalone. Wave items and other project issues, such as security-pass fix issues, keep `ai:orchestrator-managed` as before. Issues already re-issued with the wrong labels, such as `btc_sweeper#223`, still need their labels fixed by hand or need to be closed.
+
+- **The review sweep now forwards the `CI_ACTION_RESOLUTION_RERUN_ENABLED` off switch to the CI re-run helper.** The `Re-run cancelled CI failed jobs once` step in `.github/workflows/review_autofix_sweep.yml` passes the repository variable `CI_ACTION_RESOLUTION_RERUN_ENABLED` (default `true`) to `scripts/ci_cancelled_rerun.py`, so setting it to `false` turns off `action_resolution` re-runs without a code change. Behaviour while the variable is unset is unchanged. Refs #8480, Refs #8471.
+
+- **Deferred security-pass advisories no longer claim removed code is on the default branch.** When the cited lines did not survive the final merge, the issue body now says so and asks for a check of the current code instead.
+
+The orchestrator files accepted security-pass findings as `ai:security` follow-ups once the integration branch merges. Until now every such body said "the cited location refers to code that is already on the default branch", even when the code had been removed between the audit and the merge. In shubhodeep1/fun-token-multi-chain#710 the cited coinflip recovery code at `services/session-server/src/repository.ts:3015` had been reverted by #667 before PR #596 merged, so planning stopped with "nothing to implement" and needed an unblock-judge reissue. The poller now compares the cited line and its neighbours at the audited head with the merged default branch before filing.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Lines compared | cited line ± 2, whitespace-trimmed, blank lines dropped |
+| Minimum window text | 12 non-blank characters (below that: `unknown`) |
+| Extra GitHub API calls | 0 (up to three local `git fetch` calls per filing tick: default branch, integration branch, final PR head) |
+| New log line | `SECURITY_PASS_ADVISORY_CITED_CODE ... status=present\|absent\|unknown` |
+
+What this means for consumer repos: advisories whose cited code was removed before the merge now arrive with a plan the pipeline can carry out (find out whether the vulnerable behaviour still exists, fix it if so, add a regression test), instead of blocking at planning. Findings are still filed every time. `present` and `unknown` keep the old wording.
+
+- **Stall recovery re-plans once when a plan is held only by a directory or glob token (#8339).** A plan whose "Files likely to change" section mentioned a placeholder such as `scripts/<helper>` was read as the bare directory `scripts/`, which can never be granted exactly, so the plan auto-approval gate held it with `path_not_granted` on every tick and the issue stayed in `ai:awaiting-approval`. `scripts/files_touched_scope_guard.py --plan-auto-approval-gate` now adds `replannable: true` to a `path_not_granted` hold when every denied path ends in `/` or holds a glob character, the issue is not on the heal route, and the rest of the plan would be approved (checked in memory; no grant body is written and the decision, denied list and grants are unchanged). For such a hold in `ai:awaiting-approval`, `_plan_auto_approval_gate` in `scripts/orchestrate_poll_process.sh` moves the label to `ai:planning` and posts one `/answer` comment carrying `<!-- ai:automation-path-replan:v1 issue=<N> -->`. The re-plan waits for the `ai:planning` concurrency cap, and a failed comment moves the label back so the next tick retries with the marker, unless one re-read of the recent comments shows the comment did land. Once a trusted comment carries that marker, a later hold gets today's hold notice for a maintainer. API cost: at most one label edit and one comment per issue on the eligible path, plus one comment read and one label edit only when that comment post fails; no new call anywhere else.
+
+- **The unblock judge no longer resumes an issue that planning found nothing to implement in, and a failed heal issue create now logs why.**
+
+Issue #8470 was a CI-triage issue whose only fix was a CI re-run. Planning stopped with `work is already on the planning ref; nothing to implement`. The unblock judge filed fix-up #8471, and once it merged posted `/answer`, so planning stopped again with the same reason and paged as CRITICAL. Now, when a fix-up is done and the newest pipeline "Planning blocked" comment on a standalone issue gives that reason, `scripts/unblock_judge.sh` closes the issue as completed with `ai:closed` and an evidence comment instead of resuming it. Separately, `scripts/workflow_failure_heal_intake.sh` used to drop the stderr of `gh issue create`: run 41071146143 logged `issue_create_failed` for shubhodeep1/binance-blessings#459 with no reason. The line now carries GitHub's error text and the title and body sizes.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Planning runs #8470 spent on the same block | 2 |
+| New kill switch | `UNBLOCK_NOTHING_TO_IMPLEMENT_CLOSE_ENABLED` (default `true`; repository variable, forwarded by `unblock_judge.yml`) |
+| Error text kept on a failed heal issue create | last 300 bytes, one line |
+
+What this means for operators: a nothing-to-implement issue closes itself once its fix-up lands, instead of coming back as "Planning blocked: human input required". The next `issue_create_failed` page comes with a reason you can act on. Orchestrator items still resume as before.
+
+- **The standalone PR conflict sweep no longer pages "resolve by hand" for PRs waiting for Claude capacity.** A conflicted PR labelled `ai:claude-capacity-wait` is now left to the capacity-resume pass.
+
+On 2026-11-02 every Claude pool account hit its usage gate. Five conflicted PRs (#8239, #8346, #8348, #8373, #8389) carried `ai:claude-capacity-wait`, yet the conflict sweep in `scripts/orchestrate_poll_process.sh` dispatched a review for each of them every tick. Every one of those reviews deferred for capacity without running the resolver, and the sweep counted each deferral as a resolution attempt, so it sent the WARNING "still in merge conflict after 3 automatic resolution attempt(s)" for all five. When capacity returned, the resume pass removed the label at 23:08 UTC and re-dispatched them, and all five had resolved by 23:19 UTC. The sweep now skips such a PR before update-branch, dispatch and counting, and logs `STANDALONE_CONFLICT_STUCK pr=<N> outcome=skip reason=claude_capacity_wait`.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Deferred dispatches counted per PR | 9 (21:25 to 22:50 UTC) |
+| PRs falsely paged | 5 |
+| Extra API calls | 0 (the label comes from the PR read the sweep already makes) |
+
+What this means for operators: a "resolve the conflicts by hand" WARNING now means the resolver really ran and failed, not that the Claude pool was full.
+
+- **A CI job that failed only because `actions/checkout` could not fetch is now re-run once by the review sweep.** CI run 40999073395 on PR #8430 failed in its checkout step with `RPC failed; HTTP 408`, `expected 'packfile'` and git exit code 128, and no test ran. `scripts/ci_cancelled_rerun.py` now treats such a job as transient (log reason `checkout_fetch`) when the checkout step is the first failed step, nothing ran after it and every failure annotation is a fetch error. The run's failed jobs get the existing single re-run, under the same once-per-head cap and read caps, with no extra API reads. `CI_CHECKOUT_FETCH_RERUN_ENABLED=false` turns this class off. Refs #8430, Refs #8433.
+- **A check-triage issue whose failure a later push fixed now closes while its pull request is still open.** The already-resolved gate (`scripts/check_triage_resolution.py`) only resolved after the PR merged, so an issue filed against an orchestrator integration PR stayed open until the project ended. It now also resolves when the PR is open, its head has moved past the issue's `Head SHA`, and the newest run on the current head passed every job that failed (`path=open_head`). A pending or missing run stays unverified. Refs #8427, Refs #8433.
+- **A new failure on a newer head of the same PR and check is triaged instead of being skipped behind a stale blocked issue.** Before filing, `scripts/check_failure_triage.sh` checks that the old `ai:blocked` issue was opened by the account that posts triage issues and is still open and blocked; otherwise it keeps skipping the failure as a duplicate. It then files the new issue, checks the old one again, comments on it, closes it as `not_planned` and labels it `ai:closed` (marker `<!-- check-failure-triage:superseded-by=<n> -->`). Lineage and the generation cap are unchanged. `CHECK_TRIAGE_SUPERSEDE_STALE_ENABLED=false` turns this off.
+- **The unblock judge no longer turns "re-run a check" into an operator step.** Both judge prompts gain a rule against it and a new `wait` condition, `pr_check_green`, which holds an `ai:check-triage` item until the check passes on its pull request's current head. The judge reads that condition from the check-triage gate it already runs, so it makes no extra API calls.
+- **The `CI_RERUN_PR_8430_UNSET_OPERATOR_STEP` operator step is withdrawn; no operator action is needed.** An earlier note (fix-up #8439) recorded a re-run of CI on PR #8430 as a step for a person. The failure was a one-off checkout timeout on `fd967e4`, later CI on PR #8430 passed, and nothing ever read the placeholder. This correction does not change any behaviour. Refs #8430, Refs #8433.
+
+- **Review runs that already retried lost editor changes no longer trigger a "heal rejected run provenance" WARNING.** The heal reporter now skips them, because the retry is already recovering the PR.
+
+When the editor's changes are lost, `review_autofix.yml` dispatches a fresh review and the run ends green without a failure comment. The heal reporter, `scripts/workflow_failure_heal_autofix_report.sh`, still sent an `editor_changes_lost` report for that run. The intake only accepts a reporting run while it is still running or after it failed, so it rejected the report as `not_failed` and paged "Workflow failure heal rejected run provenance … reason no_verified_runs" (PR #8718, run 41564230342, 2026-11-03). The reporter now logs `WORKFLOW_HEAL_AUTOFIX_REPORT skip reason=changes_lost_retrying` when `CHANGES_LOST_REDISPATCHED` is `true` or `skipped_peer_inflight`. When no retry was possible, the run still reports as before, because a person has to act; that report can still be rejected as `not_failed` if the intake reads it after the run has finished.
+
+What this means for operators: one fewer false WARNING. Consumer repos pick the change up on their next `@stable` sync, because the reporter is a staged support script and no wrapper change is needed.
+
+- **The review autofix pre-push gate no longer throws away the editor's whole change over lint findings.** A repair turn that undid every edit to clear new `ruff` or `shellcheck` findings now has that undo reverted, so the editor's change is committed and the findings show in the gate summary.
+
+The "Pre-push affected-test gate" step of `review_autofix.yml` checks the editor's change against the PR head. When a reviewer asked the editor to restore code the PR base already had, and that code carried a lint finding (PR #8747: three continuation lines with mixed tabs and spaces, ruff `E101`), the gate counted the finding as caused by the change. The one repair turn then put the file back to the PR head, so the commit step found nothing to commit. Every run on the PR ended in "Editor changes lost", and after the one re-dispatch per head the run posted "Editor changes lost (retry unavailable)" and blocked auto-merge. Now, when every failure caused by the change is a lint unit and the repair leaves no change at all, the gate restores the pre-repair tree, logs `PREPUSH_TEST_GATE phase=review outcome=repair_reverted reason=lint_only_change_erased`, and reports `Repair turn: reverted (it removed the whole change for lint findings only)` with the original `fail` result.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Runs on PR #8747 that lost the editor's change this way | 3 (41632525262, 41636480237, 41640587443) |
+| Lint units that qualify | `ruff`, `shellcheck` |
+| Gate re-runs after a reverted repair | 0 (the first result is reported) |
+
+What this means for operators: a PR stuck in an "Editor changes lost" loop on whitespace or lint-only reviewer requests now converges. A repair that fixes lint findings and keeps some of the change is unchanged, and so is a repair that undoes the change for a failing test.
+
+- **A plan's `Scope-mode` justification no longer counts as files the plan changes.** A plan for consumer `tele-funtoken-msg-scoring` #5101 put its `Scope-mode:`, `Reuse-audit:` and `Scope-mode justification:` lines right under the `## Files likely to change` bullets, with no heading in between. The justification named three files the plan had chosen not to change, and the plan approval gate held it with `plan_files_outside_files_touched`, so the issue waited for a maintainer's `/approved`.
+
+  `extract_plan_file_paths` in `scripts/files_touched_scope_guard.py` now skips each `Scope-mode:`, `Scope-mode justification:`, `Reuse-audit:` or `Implementation-time estimate:` line (bold or not, as a plain line or a list item at any indent, in any letter case) together with its prose continuation, and resumes at the next blank line or file bullet. Files listed before or after these lines are still compared with `files_touched`, the pipeline plan grant and the heal scope; only the paths named in the metadata prose are left out. The protected-path scan (`.github/`, `.claude/`, `scripts/`, `prompts/`, `workflow-templates/`) still reads the whole section, so a protected token in the justification still holds the plan. The plan prompt (`prompts/_templates/mode-plan.txt`, `prompts/mode-plan.txt` and the inline fallback in `scripts/run_plan_codex.sh`) now tells the planner to put those lines after Testing considerations.
+
+  What this means for operators: plans that explain rejected out-of-scope fixes in their Scope-mode block are auto-approved again when their file list fits `files_touched`. The implement-time `files_touched` guard is unchanged and still refuses any commit outside the list.
+
+- **The heal plan gate checks a file bullet nested under a Scope-mode line.** `extract_plan_file_paths` skips a bullet indented deeper than a `Scope-mode:` / `Reuse-audit:` line as part of its prose. In `run_heal_plan_scope_gate` (`scripts/files_touched_scope_guard.py`) such a bullet was then checked by neither pass, so a heal plan could be approved while it listed a file outside the verified heal scope. The gate now also checks a nested bullet that starts with an exact file (backticked or not), together with any other backticked file on a bullet that starts with a file or a path such as `docs/guide`, and holds the plan when that file is out of scope. Files named only in the metadata prose are still left out, as for the other plan checks.
+
+- **A failed Telegram tracking-comment write is now reported instead of being dropped.** `tg_store_msg_id` and `tg_store_phase_msg_id` in `scripts/tg_helpers.sh` used to treat an HTTP 4xx/5xx from GitHub as success, so the Telegram message ID was never recorded and cleanup could never delete that message. Each write now checks the HTTP status, is bounded by a 30-second timeout, and on a non-2xx status or a curl failure prints `::warning::TG_TRACKING_WRITE_FAILED issue=<n> op=<append|create> phase=<phase|none> msg_id=<id> http=<code>` (`http=000` for a transport failure or timeout). The append PATCH is retried once after 2 seconds; the create POST is never retried, because a timed-out POST may already have created the comment. The helpers still return 0, and marker formats, trusted-author checks and the comment cap are unchanged. Refs #8895.
+
+- **Write-guard config errors name the right file when the repository path contains `*`, `?` or `[`.** The `config=` path in `WRITE_GUARD_CONFIG_ERROR` is now repo-relative only for a config file that is really under the repository root.
+
+`write_guard_check()` in `scripts/write_guard.sh` stripped the repository root from the logged config path with an unquoted pattern, so glob characters in the root were treated as wildcards. A root such as `root[ab]*?` could fail to strip its own path, or strip a sibling directory's path that only matched as a glob. The root is now quoted inside both expansions and matched literally. Test: `tests/test_write_guard_root_pattern_chars.py`. Refs #8924.
+
+- **The conflict resolver now handles conflicts on the live pre-push gate hook instead of parking the PR.** When `.claude/hooks/prepush_affected_tests.py` and its `workflow-templates/.claude/hooks/prepush_affected_tests.py` twin conflict with identical index stages, the model resolves only the template and the runner copies it byte-for-byte over the live hook, the same #6595 pairing path `.claude/hooks/pr_merge_status_guard.py` already used.
+
+Before this fix the live copy was refused as a dot-directory path, so the whole conflict set failed closed with `sandbox_path_host_only` and no model ran. Integration-sync PRs escalate that reason at once, which is how project #8434's PR #8436 was parked in run 42360075171 on a merge with main that also touched five ordinary files. The pair is now listed in `PAIRED_LIVE_COPIES` in `scripts/review_untrusted_workspace.py`. A live copy whose template conflicts differently still fails closed.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Paired live hooks | 2 (`pr_merge_status_guard.py`, `prepush_affected_tests.py`) |
+| Failing run | 42360075171 (PR #8436, `.claude/hooks/prepush_affected_tests.py`) |
+
+What this means for operators: a merge that changes the pre-push gate hook on both sides no longer needs a manual merge. A PR already parked on this conflict still needs a resolved head pushed to resume, and the fix reaches the resolver once it is on the workflow support ref the review workflow runs from.
+
+- **The review-blocked judge's close-and-reissue `ai:closed` swap no longer replaces the whole label set.** `_resilient_phase_swap` in `scripts/review_rb_judge.sh` used to build a full label list from its first GET and send it with a PUT for terminal targets (`ai:merged` / `ai:closed`), so any label added in between was erased, including a concurrent `ai:merged` from `issue_pr_status.yml` and non-phase labels such as `ai:orchestrator-managed`. Terminal targets now use the same additive pattern as non-terminal ones: POST the target, DELETE only the phase labels the first GET saw, then run a reconciliation GET. If `ai:merged` appeared during an `ai:closed` swap, merge evidence wins and `ai:closed` is removed again. The PUT and its POST fallback are gone; a failed POST now warns and returns 1 (the only terminal caller uses `|| true`). Refs #8941.
+
+- **The unblock judge no longer reports a failed run-log download as attached.** `unblock_select_run_log` in `scripts/unblock_judge.sh` used to pipe `gh run view --log-failed` through `tail ... || true` and always log `op=run_log outcome=attached run=<id>`, even when the download failed or was empty, so the judge prompt silently lost its log evidence. The download now goes to a temp file under `RUNTIME_DIR`; only when `gh` exits 0 and the output is non-empty is the existing 400-line / 120000-byte tail written and `outcome=attached` logged. Otherwise the tail file is reset to empty and the next bound candidate is tried (the 3-candidate cap is unchanged). When at least one candidate was bound but no download produced output, the `outcome=omitted` line now carries the new additive `reason=log_unavailable`, which takes precedence over `run_unreadable` and `run_unbound`. Log contents are never printed. Refs #8941.
+
+- **The consumer drift audit no longer warns about drift that an open sync pull request already fixes.** It warns again if that pull request stays open for 3 days.
+
+The daily `audit_consumer_drift.yml` run sent a Telegram WARNING whenever a consumer drifted from the `stable` release, even when the consumer had an open `auto/update-workflows-*` or `ai-sync/stable` pull request that restores every wrapper. That drift is now reported at `DEBUG` with a "nothing to do" message naming each pull request, which the default `ALERT_MSG_LEVEL=WARNING` hides. A sync pull request open for 3 days or longer, one whose open date cannot be read, or one built for an older release than the audited one counts as stuck and raises a WARNING that names it. Fetch errors, failed repairs, new or refreshed restore pull requests, and drift with no sync pull request still warn as before.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Stuck after | 3 days (`SYNC_PR_STALE_AFTER_SECONDS`) |
+| Extra GitHub API calls | 0 (open date comes from the existing pull request listing) |
+| New `DRIFT_REPAIR` field | `stale=true\|false` on `reason=sync_pull_request_open` |
+
+What this means for operators: a drift WARNING now always needs action, either a stuck sync pull request to merge or close, or a problem the audit could not fix itself.
+
+### For contributors
+
+The summary JSON's `repairs` entries gain `pr_created_at`, `pr_stale` and `pr_for_release` (false when the sync pull request was built for another release; its note then says to close it or wait for one for the current release instead of "merge or close it"). The report step treats a missing `pr_stale` (older summaries) as stale.
+
+- **The orchestrator now tracks a wave issue's review-blocked reissue instead of opening a duplicate.** When the review pipeline's review-blocked judge closed a wave PR and reissued its issue, the poller never mapped the new issue into the project, so the wave judge saw "closed without merge" and opened a second redo of the same work.
+
+On project #8969, wave issue #8970 was reissued as #8994 by `scripts/review_rb_judge.sh`, and eight minutes later the wave judge opened #8995 for the same Phase 1. Both PRs built it; #9003 merged and #9005 was left conflicting, and the project raised the CRITICAL "wave PR(s) closed without merge" alert. The poller (`scripts/orchestrate_poll_process.sh`) now finds such a reissue from the closed issue's timeline and re-points the wave entry at it before wave status or the judge run. The reissue must carry `ai:orchestrator-managed` and the `Tracking issue`, `Replaces` and `review-blocked-reissue` lines. `scripts/review_rb_judge.sh` also stops dropping a wave parent's `Local ID`, `Priority` and `Managed by` lines, which it discarded because wave issues write the integration branch without backticks.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Extra API calls | 1 REST timeline read per closed-without-merge wave issue per tick, until it is adopted or leaves the wave |
+| New log prefix | `RB_REISSUE_ADOPTION` |
+| Incident | project #8969: #8970 → #8994, duplicate #8995 |
+
+What this means for operators: a review-blocked reissue now counts toward the original wave item, so the project stops reporting it as closed without merge and dependent waves unblock when the reissue merges.
+
+- **The poller no longer loses an implementation-failed task when its replacement issue cannot be created.** The implementation-failed re-issue loop in `scripts/orchestrate_poll_process.sh` used to relabel and close the source issue before running `gh issue create`, so a failed issue read (empty title) or a failed create left the source closed while the state still pointed at it, and nothing retried. The loop now creates the replacement first and, only once it returns a numeric issue number, rewrites the state, bumps the no-op counter (no-op mode), then relabels and closes the source with a comment naming the replacement. An unreadable source (`IMPL_FAILED_REISSUE ... reason=source_unreadable`) or a failed create (`IMPL_FAILED_REISSUE ... reason=create_failed`) defers with no label, close, counter or state change, so the next poll cycle retries and a failed create no longer spends the `MAX_IMPL_NOOP_REISSUES` budget. The existing `::warning::Could not create replacement issue for #N.` line is unchanged. Refs #9033.
+
+- **The inactivity-watchdog tests in the stable release gate workflow now quote their operands.** The three remaining `if [ $IDLE -ge $INACTIVITY_LIMIT ]` checks in `.github/workflows/test-and-mark-stable.yml` (Phase 1 clarify wait, Phase 2 plan wait and the review-blocked simulation wait) now read `if [ "$IDLE" -ge "$INACTIVITY_LIMIT" ]`, matching the other sites, so an empty or multi-word value can no longer word-split into a misparsed `test` call (SHELL-002, workflow-optimization-2026-10-07-3). The Phase 4 review wait, whose body lives in `scripts/stable_e2e_step_wait_review.sh`, is unchanged and still uses the unquoted form; both of its values are integers the script computes itself. Refs #9058.
+
+- **The consumer retro fan-out no longer sends an incomplete or unsanitized prompt to the model.** `run_consumer_retro` in `scripts/workflow_retro_fanout.sh` runs with `errexit` suppressed, so a failed prompt write, a failed `sanitize_codex_prompt_file`, or a failed tracker-body or retro-comment write used to be ignored. Each of those steps is now checked, and because the shared sanitizer returns success even when it could not rewrite the file, the prompt is also checked for valid UTF-8 after sanitization: the repository gets a `::warning::retro-fanout: ...` line, skips the model call (or the tracker/comment write), and is marked `status=failed`, while the remaining repositories still run. Addresses SHELL-001 from analysis/workflow-optimization-2026-10-07-3.md. Refs #9058.
+
+- **The unblock judge now retries transient GitHub errors on its read-only lookups (CONSIST-001).** `scripts/unblock_judge.sh` sources `scripts/gh_helpers.sh` from the verified support checkout (with the same pass-through `gh_retry` fallback as `scripts/check_failure_triage.sh`) and wraps five reads in `gh_retry`: the paginated issue-comments read, the identity read, the item-metadata read, the item re-check read and the cited-run read. A 5xx or connection reset no longer skips the item or drops evidence on the first failure; `gh_retry` buffers stdout, so a failed attempt never feeds partial pages into the `jq -s` merge. Permanent errors (for example HTTP 404) still make one attempt, and a read that fails after every retry takes the same skip path and log line as before. Writes (comment POSTs, label changes, PATCH, issue creation, dispatches) stay single-attempt. Refs #9058.
+
+- **The orchestrator no longer marks an integration branch "superseded by main" from stale branch refs.** A project whose last wave PR merged just as a poll run started could be closed without its integration branch ever reaching the default branch.
+
+`evaluate_sync_superseded_by_main` in `scripts/orchestrate_poll_process.sh` reads child-PR state live from the GitHub API, then diffs the child PRs' paths between the default and integration branches using the poll job's local refs. Those refs come from the checkout's fetch at job start. When a wave PR merged after that fetch, the API counted it as terminal while the local integration ref still matched the default branch. The diff came back empty, the branch was marked `superseded-by-main`, and the final integration merge was skipped for good. The function now refetches both branches right before the diff. If that fetch fails, it reports itself not confident and never marks the branch superseded.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Affected project | `shubhodeep1/fun-token-multi-chain` #739 (wave PR #741) |
+| Gap between job-start fetch and the PR merge | 55 seconds (fetch 11:53:39Z, merge 11:54:34Z on 2026-11-08) |
+| Extra cost per superseded check | 1 `git fetch` of two branches, no GitHub API calls |
+
+What this means for operators: a project that reports "Integration branch superseded by main" now has its child PRs' changes on the default branch. A project hit by the old bug shows that comment while the compare API still reports the integration branch ahead of the default branch. Its work has to reach the default branch another way, for example the activation-fix issue the pipeline opens when activation grades the project DORMANT.
+
+- **Clarify, plan, AI Review and the review-blocked judge run again in consumer repos on ubuntu-26.04 runners.** This hotfix brings the `scripts/render_prompt.py` fix from #9240 to the `stable` line.
+
+GitHub's `ubuntu-latest` runners moved to the `ubuntu-26.04` image (Python 3.14) on 2026-11-10. Python 3.14 argparse checks every help string with `%` formatting as each argument is added, and the `--skip-syntax-validation` help text held a bare `{%...%}`. Every `render_prompt.py` call then failed with `ValueError: badly formed help string` before any model call, in every release from v1.45.0 to v1.47.1. Rolling back to an older release would not have helped. The help text now escapes the `%` signs, and `python3 scripts/render_prompt.py --help` is covered by a regression test.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Releases carrying the crash | v1.45.0 to v1.47.1 |
+| Consumer repos affected | all 13 in `.github/ai/consumer_repos.json` |
+| Lines changed in `scripts/render_prompt.py` | 1 |
+
+What this means for consumer repos: after the next `@stable` sync, clarify, plan, review and judge runs work on Python 3.14 runners again. Issues and PRs that stalled or were closed during the outage need a retry, since nothing re-runs them automatically.
+
+- Plan failures now say what crashed. When the "Run Codex planning" step of `plan.yml` fails, it prints one line, `::error::RUN_PLAN_CODEX_FAILED rc=<exit code> exception=<last exception line|none>`, taken from the runner's stderr (control characters removed, `%` encoded, at most 300 characters). The heal intake keeps that line even when it filters out the traceback, so the next heal can name the failing helper. The step keeps the runner's exit code and passes its stdout and stderr through unchanged, adding only this line to stderr on failure, and a run that cannot create its temporary stderr copy runs exactly as before. This does not fix the plan crash on tele-funtoken-msg-scoring#5216 itself; its cause is still unknown. Refs #9266.
+
+- The release gate's E2E cleanup now cancels the Phase 3c review run it dispatched. In run 43283656910 that `workflow_dispatch` review run stayed queued 48 minutes after cleanup closed the smoke PR, because closing a PR cancels its `pull_request` runs but not dispatched ones. The "Cleanup test artifacts" step of `test-and-mark-stable.yml` now lists active `workflow_dispatch` runs of the review workflow on the smoke issue branch (one API call) and cancels each one before deleting the branch; every call only warns on failure. This does not fix that run's Phase 4 timeout, which was most likely a temporary shortage of runners, so the release gate should pass when re-run. The run and job list printed when Phase 4 times out ships separately as the "Phase 4d: Review-timeout run inventory" step. Refs #9418.
+
+- When the release gate's Phase 4 review wait times out, the new step "Phase 4d: Review-timeout run inventory" lists the review runs on the smoke branch and the jobs of each unfinished run. A job that is `queued` with `runner=none` means no runner picked it up; a run with no jobs means a workflow-level concurrency group held it. The step only reads and never changes the job result. Release run 43283656910 most likely failed for a transient reason (runner starvation or a wedged queued job), so re-run the release gate. Refs #9418
+
+- When the release gate gives up waiting for a child run it dispatched, it now cancels that run. In release run 43590943288 the `validation-refresh`, `validate` and `orchestrate` children stayed queued for 3 to 4.7 hours with no runner, the watches timed out, and the children ran hours later anyway: the orchestrate child then created a smoke tracking issue and Wave 1 issues that the gate's cleanup could not see. Every dispatch step of `test-and-mark-stable.yml` that waits for its child to complete ("Dispatch & watch — validation-refresh", "Dispatch internal-orchestrate.yml with multi-issue project", "Dispatch internal-validate.yml standalone", "Dispatch & watch — update_workflows (allow_workflow_edits=false)", "Dispatch & watch — internal-memory-maintenance") now reads the timed-out child's jobs once, prints a `::warning::` with the number of jobs and how many are queued with no runner (`unknown` when the jobs read fails or returns no jobs list), and cancels the child. Both calls only warn when they fail, and the step still fails with the watcher's exit code. Set the `DISPATCH_WATCH_CANCEL_ON_TIMEOUT` repository variable to `false` to skip the cancel (the three jobs that own these steps map it into their environment, defaulting to `true`). Unset, empty or `true` (any letter case) cancels; any value other than `true` or `false` also skips the cancel and logs a `::warning::` that does not print the value, following the repository's boolean-variable convention. The cause of that run was most likely runner starvation, so re-run the release gate once the runner queue clears. Refs #9532.
+
+- **Approved PRs now take turns updating from their base branch.** Before this, an approved PR could be updated from its base up to six times without merging, because every other merge made its CI run stale.
+
+Each base branch now has one merge lease. Only the PR holding it may update its branch from the base and run CI on the combined tree. Other approved PRs that need an update wait under `ai:merge-lease-wait` instead of each starting a CI run that the next merge makes stale. A PR that needs no update still merges at once, unless it changes a file the lease holder changes. The merge-train release step, on every poll tick and every PR close, frees a lease whose holder closed or expired and hands it to the next waiter. Priority labels come first, then the lowest PR number.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Most updates seen on one approved PR before this change | 6 (#9367) |
+| Lease expiry without renewal (`MERGE_LEASE_TTL_MINUTES`) | 240 minutes |
+| Longest total hold (`MERGE_LEASE_MAX_HOLD_MINUTES`) | 720 minutes |
+| Release step cadence | every poll tick (15 min) and every PR close |
+| New jobs or workflows | 0 |
+
+What this means for operators: expect fewer `Branch updated from main before merging` comments and fewer CI runs per merged PR. Waiting PRs show `ai:merge-lease-wait`. `MERGE_LEASE_ENABLED=false` turns the lease off. A lease read or write failure logs `MERGE_LEASE ... outcome=unavailable`, and the merge then behaves as it did before.
+
+- **Check-failure triage no longer files fix issues for failures another path already handles.** A failure on a commit that is no longer the PR head, and a failed final CI run while the final-CI hand-back is on, are now skipped.
+
+Six triage issues from 2026-11-16 and 11-17 became fix PRs on other PRs' branches (#9597, #9598, #9601, #9603, #9614, #9621). Five came from two cases. Issues #9580, #9581 and #9582 were filed against failing commits that the PR had already moved past, as three near-duplicates within three minutes. Issues #9608, #9618 and #9662 came from failed `CI [pr:<n>]` final runs, which this repository's final-CI hand-back on `main` already sends back to review and autofix; the `stable` line creates no such runs, so for consumers only the stale-head skip applies. `scripts/check_failure_triage.sh` now skips both before any base, run or issue read and before diagnosis, logging `CHECK_TRIAGE skip reason=head_advanced` or `reason=final_ci_repair_owns`.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Fix PRs from the six measured issues these rules would have prevented | 5 of 6 (plus open issue #9662) |
+| Extra API calls | 0 |
+| Switches (repo variables) | `CHECK_TRIAGE_SKIP_HEAD_ADVANCED_ENABLED`, `CHECK_TRIAGE_SKIP_FINAL_CI_ENABLED` (both default `true`) |
+
+What this means for operators: fewer `ai:check-triage` issues and fix PRs racing a PR's own review loop. A failing PR head that is still current is triaged as before. Turning the final-CI hand-back off (`FINAL_CI_FAILED_REDISPATCH_ENABLED=false`) brings final CI runs back to triage. Consumers get it on the next `@stable` sync.
+
+- **`ai:check-triage` issues now close when their fix PR merges into the failing PR's head branch.** A check-triage fix PR merges into the head branch of the PR whose check failed, not into the default branch, so `issue_pr_status.yml` and `close_merged_issues_sweep` left these issues open (logged as "not a target merge" / `rejected=non_target_base`). Both paths now accept that merge with the new reason `check_triage_pr_branch` when the issue carries `ai:check-triage`, was written by the pipeline (`GH_PAT`) login, has exactly one `<!-- check-failure-triage:pr=<N> -->` marker, and PR `<N>` has a same-repository head whose `head.ref` (read from the API) equals the merged PR's base. The issue is labelled `ai:merged` and closed. The sweep also lists open `ai:check-triage` issues (for example `ai:done`) as a third candidate list with `origin=check_triage`; one with no merged PR yet is a silent pending skip. Other issues keep the existing target-branch rule, and standalone stall recovery is unchanged. Refs #8955.
+
+- **The security audit no longer files a finding again under a new id while its follow-up is still open, and the CI budget watch no longer re-files a job's issue right after the previous one closed.**
+
+The weekly and per-branch security audit (`.github/workflows/security-audit.yml`) deduplicated follow-up issues only by the `finding_id` the model writes, and the model words that id differently on each run. One finding at `scripts/render_prompt.sh:326` on one branch was filed as #9399, #9431 and #9465 within a day, each while the earlier issues were still open. A finding that names the same file and the same category within 25 lines of an open follow-up of the same audit scope now reuses that follow-up's id, so nothing new is filed and the tracker report names the issue it repeats. A finding that comes back under a new id after its issue closed is still filed again; a finding reported under the exact id of any earlier follow-up, open or closed, is skipped as before. Separately, the `budget-watch` job in `ci.yml` opened a new `ai:ci-budget` issue for `orchestrate-poll` three times in one week, each a few hours after the last one closed, for a job sitting just over the warning ratio. It now waits 7 days after an issue for the same job closes, unless the job reaches 90% of its timeout.
+
+| The numbers that matter | Value |
+| --- | --- |
+| `SECURITY_AUDIT_SIMILAR_FINDING_LINE_WINDOW` | `25` lines (`0` turns the check off) |
+| `CI_BUDGET_REFILE_COOLDOWN_DAYS` | `7` days (`0` turns the cooldown off) |
+| `CI_BUDGET_REFILE_URGENT_RATIO` | `0.9` of the limit, filed even inside the cooldown |
+| Extra API calls | security audit: none; budget watch: one closed-issue listing, only when a finding below 90% has no open issue |
+
+What this means for operators: one open security follow-up per defect and branch, in place of a new issue on each audit cycle. Consumer repositories get the security-audit change on their next `@stable` sync. A CI job that hovers around 75% of its timeout produces one issue per week at most, and a job that is really about to time out still gets one at once.
+
+- **The release gate's alt-model job now says why it timed out.** In release gate run 45567683554 the alt-model wait in `.github/workflows/test-and-mark-stable.yml` ran out with the smoke issue still awaiting approval, and the capture step reported every phase run as "not found". That step listed the reusable `clarify.yml`, `plan.yml` and `implement.yml`, which have no runs of their own in this repository (the work runs under `internal-*.yml`). When that lookup misses, the capture step now reads the repository's run list once (at most 3 pages of 100, newer than the smoke issue, and only when the issue's creation time is known) and picks the clarify, plan and implement runs whose title is this run's smoke issue. A timed-out wait now logs the state of each implement run for the issue (queued, skipped, or none found) before the same error and exit code. When a later page of the run list cannot be read, both steps say the read was partial and how many runs it covered. The orphan-workflows job's child that sat queued with no runner is treated as runner starvation: no watch window was lengthened (#9532). Refs #10303.
+
+  For contributors: the diagnosis, the run-list read and the title match live in `scripts/test_and_mark_stable_alt_model_runs.sh`, which the wait and capture steps source from the job's checkout (a missing file skips them), so the workflow stays under its 430,000-byte ceiling. `tests/test_test_and_mark_stable_alt_model_phase_diagnostics.py` runs the three steps against fakes and pins the unchanged deadline and watch timeouts.
+
+- **The `stable` release gate no longer runs out of time in its unit tests.** Release gate run 45567683554 was cancelled at exactly 90 minutes while `validate-scripts` was still running "Unit tests", and three such failures left `stable` unreleasable. On `stable`, `.github/workflows/test-and-mark-stable.yml` now gives `validate-scripts` 135 minutes (was 90), the three orphan-workflows dispatch steps 119, 37 and 67 minutes (were 95, 18 and 45) with their job at 240 minutes (was 165), and `e2e-alt-model-test` 110 minutes (was 90). The in-step watch windows are unchanged. Refs #10303.
+
+  For contributors: `tests/test_ci_poll_test_sharding.py` now requires at least 135 minutes for the `test-and-mark-stable` `validate-scripts` job, and `tests/test_validation_refresh_workflow_contract.py` pins the new step and job values.
+
+- **Implement runs stay inside an issue's `files_touched` list.** The implement prompt the workflow sends used to tell the editor to update every test listed under the advisory "Expected files" section, and it said nothing about the issue's `files_touched` list. An editor that followed it could change a test outside that list, and the commit-time scope guard then refused the commit and marked the issue `ai:scope-blocked`. The prompt now says to stay inside `files_touched` plus the issue's own `changelog.d/` and `agents.d/` fragments, to update only the listed tests inside that scope, and to report an out-of-scope test in the summary instead of editing it. On a workflow heal issue it names the verified `ai:workflow-heal-scope:v1` marker's `paths=` list as the scope, which is the list the heal-route scope guard checks. The scope guard is unchanged.
+
+  For contributors: `tests/test_implement_inline_prompt_files_touched_scope.py` pins the new wording in the inline prompt in `.github/workflows/implement.yml`.
+
+- **Implement now waits out a GitHub rate limit when it reads the issue comments.** The `Fetch issue comments` step of `implement.yml` reads the comments through the `gh_api_retry` helper, which waits for the rate-limit reset GitHub reports (up to `GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS`, 600 s by default). Before, the step retried five times with short fixed sleeps, about 30 seconds in total, and failed the whole implement run when the shared `GH_PAT` quota was exhausted for longer (consumer run 44848177993 failed with a reset 553 s away).
+
+The step's own five attempts are kept, because the approval comment can take a moment to appear. The retry helper's `GH_API_RETRY` lines now reach the job log instead of being discarded. When no read succeeded, the step first prints `::error::Unable to read issue comments (GitHub API unavailable or rate-limited).`, so a failed read is no longer reported only as a missing approval comment; the existing `Unable to fetch triggering approval comment from issue comments.` line is unchanged.
+
+Refs #9858.
+
+### For contributors
+
+The category key is the OWASP code (`A01` to `A10`) when the category has one, otherwise the category's letters and digits in lower case. Closed follow-ups are left out on purpose: suppressing on them would hide a regression and would leave the single-issue security pass waiting for a follow-up that is never filed. Queue wait was already left out of the job duration by #9559, and one open `ai:ci-budget` issue per job was already enforced by its marker; the cooldown covers the closed-issue case. The tracker report comment stays one comment per run: it is posted with the job token and starts no workflow.
+
+- **`ai:check-triage` issues no longer stay open after their failure is fixed.** In `shubhodeep1/fun-token-multi-chain`, nine triage issues stayed open for 4 to 12 days after their source PR merged and the check went green on `main`, and five of them looped through stall recovery. Four changes in the orchestrator poller and the check-triage gate:
+  - The close sweep now accepts a fix PR merged into the marker PR's `orchestrator/project-<N>` base, once the marker PR merged there and issue `<N>` carries `ai:orchestrator-tracking` (`reason=check_triage_marker_pr_base`).
+  - Each rejected triage rule now logs why (`triage_rule=skip reason=...`), and the head repository compares case-insensitively.
+  - The sweep runs `check_triage_resolution.py gate` on open triage issues in any phase, up to `CHECK_TRIAGE_GATE_SWEEP_MAX_PER_TICK` (default 10) per tick. It closes resolved issues, and closes as "not planned" an issue whose source PR closed without merging, unless an open fix PR exists, a pipeline run for the issue (including a clarify run) is active, or the issue carries `ai:planning` / `ai:implementing`. On ticks with no active orchestrator project, the same pass runs after standalone stall recovery.
+  - When a project reached the default branch without an integration PR, the gate falls back to checking that the default branch is green and holds the PR's content (`CHECK_TRIAGE_INTEGRATION_FALLBACK_ENABLED`, default `true`).
+
+  The stall judge's `escalate_human` also stays in effect when the linked PR closed without merging or merged into a branch that does not count, instead of becoming `attempt_merge`. Consumer repos pick this up on the next `@stable` sync, with no configuration change.
+
+- **A `.gitleaksignore` merge conflict no longer stalls a project.** The conflict resolver now merges `.gitleaksignore` itself, the autofix editor suggests the fingerprint lines it may not write, and the unblock judge stops re-planning check-triage issues whose fix is already on the planning ref.
+
+One gitleaks false positive stalled an orchestrator project three ways (shubhodeep1/binance-blessings #585, #615, #618, #629). The resolver sandbox may not edit root dotfiles, so a `.gitleaksignore` conflict failed closed with `sandbox_path_host_only` even when both sides had added the same fingerprint. Now `scripts/review_conflict_prepare.sh` keeps the base branch's `.gitleaksignore` byte for byte and appends the fingerprint lines the PR side added, on PR conflicts and on `orchestrator/project-*` integration sync. Deletions, malformed lines, symlinks and other unsafe shapes still fail closed. When a review finding needs `.gitleaksignore`, the editor summary comment now carries the validated gitleaks fingerprint lines as a ready-to-paste block for a human to decide on. A standalone `ai:check-triage` issue blocked with "nothing to implement" gets one note and waits for its check to pass instead of a resume that only blocks planning again.
+
+| The numbers that matter | Value |
+| --- | --- |
+| New switches (default `true`) | 2 (`CONFLICT_GITLEAKSIGNORE_UNION_ENABLED`, `UNBLOCK_TRIAGE_NOTHING_TO_IMPLEMENT_GATE_ENABLED`) |
+| New log keys | `CONFLICT_RESOLVER_GITLEAKSIGNORE_UNION`, `REVIEW_EDITOR_GITLEAKS_SUGGESTION`, `UNBLOCK_JUDGE op=triage_superseded` |
+| Extra GitHub API calls | at most 1 note comment per check-triage issue, re-written once per held judge run (at most once per `--marker-hours` window, since the note's last line is a throttle marker); once the note outlives `UNBLOCK_JUDGE_WAIT_MAX_DAYS`, 1 `close` marker comment plus the needs-human park's label and digest calls |
+
+What this means for consumer repos: after the next `@stable` sync, a `.gitleaksignore` conflict resolves without a model run. Set the repository variable `UNBLOCK_TRIAGE_NOTHING_TO_IMPLEMENT_GATE_ENABLED=false` to restore the previous unblock judging; `CONFLICT_GITLEAKSIGNORE_UNION_ENABLED=false` in the review job environment turns the union off.
+
+- **The consumer updater can now refresh a stale sync pull request in repositories that forbid force-pushes.** When a refresh of `auto/update-workflows-<sha12>` is refused, the updater moves the sync to a new `-r2` .. `-r5` branch and closes the old pull request.
+
+Some consumer rulesets put `non_fast_forward` on every branch (`~ALL`). There, the updater's daily refresh of a conflicted or stale sync pull request failed with `GH013 ... Cannot force-push to this branch`, and the pull request stayed stuck until the next release (fun-token-multi-chain #889, run 44234623225). Now, when the refresh push is refused for that reason and the open pull request is conflicting, the "Commit and push updates" step of `.github/workflows/update_workflows.yml` pushes the rebuilt sync to the first free `<branch>-r2` .. `-r5`. It opens the sync pull request from that branch with the same title and body, and the `verify` job handles auto-merge as usual. It then closes the old pull request, if the `GH_PAT` account opened it, with one comment linking the new one. A pull request that still merges cleanly keeps its head, and the `verify` job checks it again, because under such a ruleset every daily refresh is refused. Any other push failure, such as a lease mismatch, a network error or an auth error, still fails the run with `reason=lease_mismatch_or_push_rejected`.
+
+| The numbers that matter | Value |
+| --- | --- |
+| New branches per run | at most 1 |
+| Highest suffix | `-r5` (then `reason=resend_cap_reached`) |
+| Branches deleted | none |
+| Extra GitHub API calls on a refused refresh | at most 2 (`gh pr view` when `mergeable` is `UNKNOWN` or missing, `gh pr close` on a resend) |
+| New log prefix | `UPDATER_PR_RESEND` |
+
+What this means for consumer repos: after the next `@stable` sync, a stuck sync pull request in a repository with a no-force-push ruleset is replaced by a fresh one on the next daily run, with no ruleset change and no human step. Old sync branches stay in place, because these rulesets also block deletion.
+
+### For contributors
+
+Later runs for the same release continue on the highest `-rN` branch on the remote, found with one `git ls-remote`. The review pipeline's updater-branch guards and the drift audit's release check accept the `-r2` .. `-r5` suffix, so a resend pull request is never edited, pushed to or merged by review. Tests: `tests/test_update_workflows_resend_branch.py`.
+
+- **The pre-push test gate no longer blames a change for tests that read tracked dotfiles or `.github/ai/*.json`.** `scripts/prepush_test_gate_run.sh` now builds the PR tree from git, the same way it builds the merge-base tree.
+
+Before, the PR side of the gate (`/source`) was the review sandbox's credential-filtered copy, which leaves out tracked files such as `.gitattributes`, `.gitignore`, `changelog.d/.gitkeep`, most of `.github/ai/`, `.claude/settings.json` and any secret-named path. Tests that read those files failed only on the PR side, so the gate listed them as "caused by this change" even though they passed outside its container. Now `/source` holds every tracked file with its worktree content (staged and unstaged edits and deletions included), and untracked files still enter only when the credential filter admits them. The container keeps `--network none`, `--read-only`, `--cap-drop ALL` and no runner environment, and `.git` is never copied in; `/source` still gets the fresh one-commit Git repository the old copy had, so tests that run git there keep passing.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Files in `/source` on PR #9666 (head `5faaa57`) | 1,523 before, 1,651 after (all tracked files) |
+| Gate-listed tests on that head, run on `/source` | 14 failed before, 0 after (915 passed) |
+| New wrapper failure token | `source_export_failed` |
+
+What this means for operators and consumer repos: after the next `@stable` sync, the implement, review-autofix, conflict-resolver, heal and integration-repair gates stop reporting false "caused by this change" failures for tests that read tracked config files. Gate results are published in the PR body by implement, and in the autofix editor-summary comment ("Pre-push test gate results") by review rounds, which do not refresh the PR body.
+
+### For contributors
+
+The tracked tree is staged through a temporary index and object directory in the wrapper's private run root and written with `git checkout-index`, so the checkout's real index and `.git` are only read, and a PR's `export-ignore` cannot hide a file. The merge-base tree (`/baseline`) is now written the same way instead of with `git archive`, so a file marked `export-ignore` at the merge-base is no longer missing from `/baseline` only, where its failures could never be classified as inherited. Those Git calls leave out global and system config, so a filter driver configured there (git-lfs, for example) is never chosen by a PR's `.gitattributes`. A tracked `node_modules` symlink in the PR tree is no longer used as a mount point.
+
+- **Stall recovery and the standalone conflict sweep no longer re-run AI review on PRs the owner has put on hold.** A PR that is a draft, or whose title contains `[skip ai]`, now stops stall recovery for its `ai:done` issue and is skipped by the merge-conflict sweep: no review dispatch, no update-branch or empty-commit push, no stall-judge call, and no attempt counted.
+
+Before this fix, standalone stall recovery in `scripts/orchestrate_poll_process.sh` dispatched `Internal: AI Review & Autofix` on held drafts about every 150 to 160 minutes per issue. Poller run 44412748957 dispatched five such runs between 22:58 and 23:14 UTC on 2026-11-18, for #9510, #9538, #9637, #9628 and #9737. Managed orchestrator-project recovery did the same: poller run 44436886020 dispatched a review on draft #9744 at 01:36 UTC on 2026-11-19, with standalone recovery switched off. The standalone merge-conflict sweep did it too: poller run 44450042608 dispatched conflict recovery on held drafts #9573, #9502 and #9497 at 03:16 UTC. The review gate could not stop them, because a `workflow_dispatch` of `internal-review.yml` is the documented manual override for `[skip ai]`. That override is unchanged: a review you dispatch by hand still runs. The poller now logs `STALL_SKIP issue=<n> reason=pr_ai_hold pr=<m> detail=draft|skip_ai_title phase=ai:done action=none` and checks the issue again on the next tick, so recovery resumes on its own once the PR is marked ready or the marker is removed from the title.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Extra GitHub API calls per stalled candidate | 0 (`isDraft` and `title` ride on the existing batched linked-PR GraphQL query) |
+| Review runs dispatched on held PRs in run 44412748957 | 5 |
+| Recovery attempts counted while held | 0 |
+
+What this means for operators: the stopgap repository variable `ENABLE_STANDALONE_STALL_RECOVERY=false` can be set back to `true` once this change is promoted to `promote-candidate`, which the `internal-review.yml` and `orchestrate_poll.yml` callers pin.
+
+### For contributors
+
+The check is `_stall_pr_ai_hold_reason <pr_json>`. It runs in six places: in the standalone merge-conflict sweep, for conflicted PRs, before update-branch and the conflict dispatch (logged as `STANDALONE_CONFLICT_STUCK pr=<n> outcome=skip reason=pr_ai_hold`, no attempt marker), in `recover_stalled_issue` for managed orchestrator-project issues in `ai:done` (before the stall judge, from the stalled-issue linked-PR cache or its REST fallback, then the wave's batched linked-PR cache), in `run_standalone_stall_recovery` for every non-`skip` action on an `ai:done` issue (before the stall judge, the conflict dispatch and `retrigger_review`), in the inline standalone `retrigger_review` arm on the resolved implementation-PR payload, in `execute_stall_recovery_action retrigger_review`, which the managed path and the stall judge reach, and in `execute_stall_recovery_action resolve_merge_conflict` before update-branch and the conflict dispatch, with no `retrigger_review` fallback for a held PR. Only an open, unmerged PR can be held. A payload without the fields fails open to the old behaviour. The title match is the review gate's substring match. The description-line marker is not checked.
+
+- **The orchestrate-poll review-blocked tests now show the reason when they fail.** When the review-blocked judge was skipped, the poller still exited 0, so 33 tests failed with empty assert messages. Their stdout assertions now include the tail of the poller's stdout. A new test checks that the poller test sandbox copies `agents.md` through the existing 524,288-byte bound from #9753. That bound keeps the inline judge prompt under codex's 1048576-character stdin cap. Runtime behaviour is unchanged.
+
+Refs #9776.
+
+- **The release gate no longer fails a job when one GitHub API read hits a transient error.** Every `$(gh api … 2>/dev/null || echo <fallback>)` capture in `.github/workflows/test-and-mark-stable.yml` now assigns its fallback outside the substitution.
+
+On an HTTP error, `gh api` prints the error body to stdout and exits non-zero. The old shape appended the fallback to that body, so the captured value held multi-line JSON followed by the fallback. In release gate run 44490333814 a momentary "API rate limit exceeded" on the clarify-run lookup put that value into `$GITHUB_OUTPUT`, and the runner killed the `clarify-rejects-unsolvable-test` job with "Invalid format". The captures now read `V=$(gh api …) || V=<fallback>`, and the run ids written to `$GITHUB_OUTPUT` by the clarify-negative and alt-model `create` and capture steps are also checked to be numeric before they are written.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Captures rewritten in `test-and-mark-stable.yml` | 29 |
+| Run-id outputs with a numeric shape check | 4 |
+| Failing run | 44490333814 (`clarify-rejects-unsolvable-test`, 2026-11-19) |
+
+What this means for operators: a single rate-limited or failed read inside the release gate now falls back to the default its step was designed for, such as run id `0`, instead of failing the job and blocking the `@stable` release.
+
+### For contributors
+
+`tests/test_test_and_mark_stable_gh_api_error_body_capture.py` runs the real `create` steps against a stub `gh` that prints a JSON error body to stdout and exits 1, and fails if any `$(gh api …)` capture in the workflow puts `|| echo` inside the substitution again. The same pattern in `scripts/review_sweep_head_gate.sh`, `scripts/unblock_judge.sh` and `scripts/workflow_retro_fanout.sh` was left as it is: in each of them the leaked body already resolves to the intended fallback.
+
+- **Release gate Phase 7 no longer fails while the cancel-on-close run waits for a runner.** The 10-minute `PHASE7_WAIT_BUDGET_MINUTES` now starts when the run leaves the queue, and a run that never starts gets its own `queued_timeout` verdict.
+
+In release gate run 44490333814, the `e2e-smoke-test` job failed at "Phase 7: Close PR and verify cancel_on_pr_close fires" with `Cancel-PR .. FAILED (timeout; pre-close unconflict=not_needed)`. The cancel_on_pr_close run 44527274737 was still `queued` with no runner when the budget ran out, so runner starvation failed the gate although nothing was broken. Phase 7 now counts the budget from the first poll that sees the run out of `queued`/`pending`/`waiting`/`requested`. A run that stays queued is waited on for at most the new job env `PHASE7_QUEUE_WAIT_CAP_MINUTES`, then reported as `queued_timeout`. Every Phase 7 deadline also stops `E2E_FINALIZATION_RESERVE_MINUTES` before the job timeout.
+
+| The numbers that matter | Value |
+| --- | --- |
+| In-progress budget (`PHASE7_WAIT_BUDGET_MINUTES`) | 10 minutes, unchanged |
+| Longest queued wait (`PHASE7_QUEUE_WAIT_CAP_MINUTES`, new) | 60 minutes |
+| New Phase 7 `status` value | `queued_timeout` |
+| `test-and-mark-stable.yml` size | 429,964 → 405,454 bytes |
+
+What this means for operators: a busy runner pool no longer fails the stable release gate in Phase 7. If the cancel run never gets a runner, the results table says `queued_timeout` instead of `timeout`, which points at runner capacity rather than at the cancel workflow.
+
+### For contributors
+
+The Phase 7 run body moved verbatim into `scripts/stable_e2e_step_verify_cancel_on_close.sh` and is sourced the same way as the Phase 4 and 4b step scripts (sparse checkout pinned to `github.sha`, `STABLE_E2E_STEP_SCRIPTS_VERIFIED`). That frees about 24 KB under the 430,000-byte headroom check in `tests/test_test_and_mark_stable_step_scripts_contract.py`. Tests that read the Phase 7 body use the expanded workflow text, and `tests/test_test_and_mark_stable_phase7_queue_wait.py` runs both wait loops with a fake clock.
+
+- **The release gate's clarify negative test no longer fails when a GitHub API read is rate-limited.** Its run-id step outputs now hold only digits.
+
+Release gate run 44490333814 failed in "Create unsolvable issue" after the issue had been created. A failed `gh api` request prints its JSON error body to stdout, so the step's `|| echo "0"` fallback did not replace it, and the multi-line body was written to `GITHUB_OUTPUT` as `pre_clarify_run_id`. The runner rejected the file as `Invalid format`. Now, in the `clarify-rejects-unsolvable-test` job of `.github/workflows/test-and-mark-stable.yml`:
+
+- "Create unsolvable issue" writes `pre_clarify_run_id=0` with a warning when the read fails or is not a number, adds `pre_clarify_run_id_read_failed=1`, and stops with an `::error::` instead of writing a malformed `issue_number`.
+- "Capture clarify run id (negative test)" treats a non-numeric poll read as no run yet and keeps polling within its 90-second limit. When the baseline read failed, or `PRE` is not a number, it skips the poll with a warning. The soft-error analyser is then skipped instead of analysing an older, unrelated clarify run.
+
+The same guards now cover the `e2e-alt-model-test` job. "Create alt-model smoke issue" leaves `pre_<phase>_run_id` empty when a read fails (including a failure with empty stdout), and stops with an `::error::` when `issue_number` is not a number. "Capture alt-model phase run ids" ignores non-numeric run ids. It skips clarify and plan when their baseline is empty: both are queried with `branch=main`, which does not tell this issue's runs apart from other runs, so only the baseline id can.
+
+The captured text is never echoed. No GitHub API calls are added.
+
+The same run's Phase 7 failure (the cancel-on-close run stayed queued for the whole 10-minute wait while the runner pool was full) is environmental and is not changed here.
+
+### For contributors
+
+Tests: `tests/test_test_and_mark_stable_clarify_negative_outputs.py` runs the step bodies of both jobs against a fake `gh` that returns a rate-limit body.
+
+### For contributors
+
+The lease record is a commit on `refs/merge-lease/<base>`, changed only by fast-forward PATCH, so two writers that read the same record cannot both win. Code: `_merge_lease_gate` in `scripts/pr_checks_lib.sh` and `_mt_merge_lease_tick` in `scripts/review_merge_train.sh`. Tests: `tests/test_merge_lease.py`. On `main`, #9660 also shipped a final-CI merge resume; it depends on this repository's final CI and is not part of the stable line.
+
+- **Signed job-token comments now cover orchestrator state and the review pipeline's comments.** With `AI_COMMENT_SIGNING_SECRET` set, most new pipeline comments were still posted with `GH_PAT` and kept starting the four `issue_comment` wrappers.
+
+Part of it was temporary: runs queued before the secret existed run with it empty. Two gaps were bugs. Full orchestrator state parts were packed so close to GitHub's 65,536-character comment cap that the signature line pushed them over, so only the last part of each state was signed; `scripts/orchestrate_state_v2.py` now leaves room for it. Scripts that post comments in a step where no earlier step had loaded the `gh` shim, such as the single-issue security pass in review_autofix's `deterministic-skip-merge` job, called the real `gh`; every comment-posting script now installs the shim itself.
+
+| The numbers that matter | Value |
+| --- | --- |
+| New comments that should have been signed but went out with `GH_PAT`, 10:30 to 12:47 UTC on 2026-11-17 (backlog runs included) | 96 of 128 |
+| Orchestrator state parts kept on the PAT for size | 59 |
+| State framing headroom | 256 → 768 bytes |
+| Scripts that now install the shim themselves | 17 bash, 5 Python (stable line; `main` also has 2 bash scripts that stable does not) |
+
+What this means for operators: nothing to configure. Comment-driven wrapper runs drop further once this reaches `promote-candidate` (this repository) and the next `@stable` release (consumers). Large orchestrator states can take one more comment part than before.
+
+### For contributors
+
+Only the `render_prompt.py` part of #9240 is on `stable`. The CI-only test fixes and the poller `EPOCHREALTIME` clock change reach `stable` with the next `main` → `stable` promotion.
+
+### For contributors
+
+`tests/test_orchestrate_integration_ahead_by_gate.py` adds three cases that drive the extracted function against a local bare `origin`: a stale clone after the child PR lands on the integration branch (not superseded), a real supersede where the default branch already has the change (still superseded), and an unreachable `origin` (not confident).
+
+`scripts/orchestrate_poll_process.sh` also adds `|| true` to the `blocker_stderr` cleanup pipeline in `_runtime_blocker_dispatch_eligible`. That line only builds the text of a fail-open warning, so under `set -euo pipefail` a failing `tr | sed | cut` can no longer abort the poller there. Behaviour is otherwise unchanged.
+
+- **The poller's deterministic validation-failure short-circuit no longer depends on SIGPIPE-prone pipelines.** `mark_validation_failed()` in `scripts/orchestrate_poll_process.sh` now matches the `AI_VALIDATION_FAILURE_CLASS:deterministic_*` marker with one Bash regex match and reads the class from `BASH_REMATCH[1]`, instead of a `printf | grep -q` test and a `grep -o | head` extraction. Under `set -euo pipefail` those pipelines could return 141 (SIGPIPE) on a long failure comment, which skipped the short-circuit and spent the recovery budget on a failure that retrying cannot fix. The first marker still wins, the class charset is still `[a-z_]+`, and the log message, labels, comments and state updates are unchanged. Refs #8975.
+
+- **The merge train no longer glob-expands `MERGE_TRAIN_DISPATCH_WORKFLOWS` items.** `_mt_dispatch_review` in `scripts/review_merge_train.sh` expanded the list unquoted, so an item such as `*.yml` was replaced by matching file names in the working directory before `gh workflow run`. The list is now read into an array with `read -a` (default IFS: spaces, tabs and newlines), which never does pathname expansion. The default list, split rules, dispatch order, stop at the first successful dispatch, the `MERGE_TRAIN_DISPATCHED` log line and the return codes are unchanged. Refs #8975.
+
+### For contributors
+
+The check is the `lint_only RESULT` mode of the step script's embedded helper in `scripts/review_autofix_step_prepush_test_gate.sh`, called from `review_prepush_test_gate_repair` after the syntax check. `result.json` comes from the container, so a forged lint-only result can at most keep the editor's own pre-repair tree, which is what the gate pushes when it skips the repair. Tests: `tests/test_review_prepush_test_gate.py` (`test_lint_only_repair_that_erases_the_change_keeps_the_editor_edit` and two neighbours).
+
+- **Check-failure triage and review autofix now see the failing step in a job log, not the post-job teardown output after it.** In `shubhodeep1/fun-token-multi-chain`, three triage issues were filed for one CI failure (a contract over the EIP-170 size limit) and none showed the error. The 16 KiB `failed[i].log_tail` held only the Postgres service container's teardown dump, and the triage traceback comment started at the first Postgres `ERROR:` line, which came from tests that expect the database to reject a write. `scripts/collect_pr_check_runs_context.py` now scans up to 256 KiB from the end of the log, with the same three requests, and ends the window at the first `##[error]` line when there is one. `scripts/check_triage_resolution.py` now picks its excerpt in this order: a test-failure line, then the step `##[error]` line with the lines before it, then a Python traceback, then the old patterns. It also names the chosen tier in an `Excerpt anchor` line. Both cut lines over 2,000 characters, so one huge line cannot crowd out the cause line. The triage gate redacts secrets before it cuts any line. Logs without a `##[error]` line get the same tail as before, plus a `log_tail_anchor: end_of_log` line. Refs #8799.
+
+- **The review sweep fails closed when its active-run snapshot cannot be parsed (BUG-001).** In `.github/workflows/review_autofix_sweep.yml`, a failed `jq` reduce in `snapshot_active_review_runs` (for example a truncated or malformed run listing that still exited 0) used to leave the snapshot as `{}` and treat the workflow as having no active runs, so the sweep could dispatch a duplicate review that replaced a pending one. It now marks the snapshot incomplete, logs one `::warning::AUTOFIX_SWEEP_SNAPSHOT_INCOMPLETE workflow=<workflow> status=parse rc=<n>` line (no API content), and skips every candidate PR that tick with `reason=active_snapshot_incomplete`. The 404 handling is unchanged. No env vars, log prefixes or identifiers change. Refs #8814.
+
+- **Integration-ref API failures no longer fall back to the default branch.** With CI-triage routing on (the default), the `Resolve integration ref` step in clarify, plan and orchestrate-clarify-respond now stops with `::error::INTEGRATION_REF_RESOLVE outcome=api_unavailable` when the canonical resolver exits 2 (retries exhausted or a permanent API error), instead of checking out the default branch. Exit 1 (declared branch missing) keeps the legacy fallback, and so does exit 2 with routing off. implement.yml already refused exit 2 whatever the routing setting, and is unchanged.
+
+### For contributors
+
+The close runs only where the judge would post the resume command, after the protected-path handoff and the operator-step hold. It writes three times to the issue (comment, label, close), then marks the fix-up wait `done`, and reads nothing new. A trusted implementation plan posted after the block keeps the resume. A failed comment, label or close write keeps the fix-up wait open, and the trusted marker `<!-- ai:unblock-nothing-to-implement:v1 item=<n> fixup=<f> -->` stops the comment from being posted twice. Log: `UNBLOCK_JUDGE ... op=nothing_to_implement outcome=closed|skip`.
+
+- **The review-blocked judge now retries a merge that failed on a GitHub server error.** Before, an HTTP 5xx or GraphQL "Something went wrong" on both `gh pr merge` attempts left an approved PR open with `merge_failed`, and nothing retried it.
+
+On shubhodeep1/tele-funtoken-msg-scoring#5025 the judge chose merge at 2026-10-30 14:23 UTC, both attempts hit GitHub's GraphQL error, and the PR stayed open until it was merged by hand. `scripts/review_rb_judge.sh` now retries those failures on the `merge`, final-round `fix` and `merge_with_followup` paths, still bound to the judged head with `--match-head-commit`. Before each retry it reads the PR once over REST: a merge or auto-merge that landed anyway counts as success, and a closed PR or moved head stops the retry. Draft, permission, conflict and other 4xx errors fail at once, as before. Each retry logs `RB_JUDGE_MERGE_RETRY`.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Retries | at most 3 |
+| Waits | 10s, 20s, 40s |
+| Extra API calls | 1 REST read per retry, none when the error is not a server error |
+
+What this means for operators: a "Review-blocked judge approved PR as-is, but the merge did not go through" alert now means GitHub kept failing for about 70 seconds, or the error was not a server error. Check the `RB_JUDGE_MERGE_ERROR` line for the reason.
+
+- **The unblock judge no longer re-plans a heal issue whose fix-up already shipped its whole fix on the default branch.**
+
+Heal issue #8481 targeted `stable`. The unblock judge filed fix-up #8484, which merged into `main` as pull request #8486 and held the whole fix. The judge then posted `/answer`, and planning ran on `stable`, which did not have #8486 yet, and proposed the same retry again. Now, when a fix-up merges into the default branch and its pull request changed every file a pipeline-authored `ai:workflow-heal` issue lists under Affected files, and the issue targets another branch, `scripts/unblock_judge.sh` closes the issue as completed with `ai:closed` and an evidence comment instead of resuming it.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Extra API reads, only after every local check passes | 2 (the merged fix-up pull request, its file list) |
+| Writes on a close | 3 (comment, label, close), plus the wait update |
+| New kill switch | `UNBLOCK_FIXUP_DELIVERED_CLOSE_ENABLED` (default `true`; script environment only, not forwarded by `unblock_judge.yml`) |
+
+What this means for operators: a heal issue whose fix landed on `main` closes itself and says the fix reaches `stable` with the next release, instead of coming back with a duplicate plan. Reopen it and reply `/reclarify` if work is still missing. Orchestrator items, issues that target the default branch, and issues whose Affected files list cannot be read in full resume as before.
+
+### For contributors
+
+The check runs after the #8470 nothing-to-implement close. `scripts/unblock_actions.py fixup-delivered-body` does the body parsing without the network. Any read failure resumes; a failed write keeps the fix-up wait open, and the marker `<!-- ai:unblock-fixup-delivered:v1 item=<n> fixup=<f> pr=<pr> -->` stops the comment from being posted twice. Log: `UNBLOCK_JUDGE ... op=fixup_delivered outcome=closed|resume|skip`, plus `outcome=warn reason=wait_update_failed` when the issue closed but the wait comment could not be marked done.
+
+- **Telegram tracking comments are now trusted by author and exact body, not by text alone.** Anyone who could comment on a tracked issue could post a body that looked like a `<!-- tg_cleanup:... -->` marker. A multi-line body could inject a record that made `tg_cleanup_msgs` / `tg_cleanup_phase_msgs` in `scripts/tg_helpers.sh` DELETE any comment in the repository with the pipeline token and delete Telegram messages it named, and `tg_store_msg_id` / `tg_store_phase_msg_id` could be made to PATCH someone else's comment. All four functions now act only on comments written by the identity behind `GH_TOKEN` (resolved once per process from `GET /user`, compared case-insensitively) whose whole body is exactly one marker. When `/user` cannot be resolved (for example with an installation `GITHUB_TOKEN`), one `::warning::Telegram tracking: could not resolve the GH_TOKEN identity; only github-actions[bot] tracking comments are trusted` is printed and only `github-actions[bot]` comments with user type `Bot` are trusted. Cleanup records now carry only the comment id and the message-ID list, never the comment body, and both are re-checked before any delete. An invalid phase name is rejected with a warning and no API call. Markers written by a previous token owner, or with any extra text, are no longer cleaned up or appended to; a fresh marker is created instead. Refs #8598.
+
+- **The merge train now counts a renamed file's old path, so a queued PR that edits it waits behind the PR that renamed it.**
+
+`scripts/review_merge_train.sh` read only the new path (`filename`) of a renamed file from `pulls/<n>/files`. When an older PR renamed `a.sh` to `b.sh` and a younger PR edited `a.sh`, the gate saw no overlap and let the younger PR through. It now also reads `previous_filename` when that is a non-empty string, the same as the diff-based path already did. It still makes one paginated call per PR per run.
+
+What this means for operators: a PR may now show `ai:merge-queued` behind an older PR that renamed a file it edits. Before, the two raced and the second one usually hit a merge conflict.
+
+- **Telegram cleanup no longer skips tracking comments on busy issues or loses message IDs when Telegram fails.** `tg_cleanup_msgs` and `tg_cleanup_phase_msgs` in `scripts/tg_helpers.sh` used to delete tracking comments while paging through the issue's comments. On an issue with more than 100 comments, later comments moved up a page and were skipped, so their Telegram messages stayed. Both functions now read every page first and delete nothing if any page read fails or returns something that is not a comment list; they log the same `aborting cleanup` warning as before. A tracking comment is now kept when deleting one of its Telegram messages fails transiently (transport error, HTTP 401 or 403 from a bad bot token or chat permission, HTTP 429 or 5xx, or an unreadable response), so the next cleanup retries it. One `::warning::` per cleanup call gives the number of kept comments and failed message IDs, and how many IDs were not tried after the stop below. Messages that are already gone or cannot be deleted ("message to delete not found", HTTP 400, other `ok: false` replies) count as done. Each Telegram delete call and each tracking-comment delete now times out after 10 seconds, each comment-page read attempt after 30 seconds (`curl_gh_api` still makes up to `GH_RETRY_MAX_ATTEMPTS` attempts in total before the cleanup aborts and deletes nothing), and after 3 transient failures in a row a cleanup call stops calling Telegram and keeps the remaining comments. `tg_delete_msg` keeps its signature and still always returns 0. Refs #8598.
+
+- **Heal log filter keeps runtime signal lines and drops unstyled echoed step scripts.** `filter_log` in `scripts/workflow_failure_heal.py` now keeps the runner's `##[warning]` / `##[error]` lines, `CLAUDE_POOL run` lines whose outcome is not `success`, `AI_ENGINE_FALLBACK` lines and `exited with code` lines even when they fall outside the tail. `_drop_step_script_lines` also drops a step script the runner echoed without ANSI colour: inside a `##[group]Run` header, the unstyled lines before the first `shell:` / `with:` / `env:` section key are dropped once a section key confirms the header, and kept if the header closes or never closes without one. The header line, the `env:` block (still redacted) and all output after `##[endgroup]` are kept, and the fingerprint and signature code is unchanged. Refs #8602.
+
+- **The merge train now skips malformed entries in a PR's file list instead of losing the whole list.**
+
+`scripts/review_merge_train.sh` read each PR's files from `pulls/<n>/files`. One entry that was not an object made the whole lookup fail, and the gate then let the PR through without checking overlaps. An entry whose `filename` was null or empty added a literal `null` path. Now such entries add no path and the rest of the list is still used. Renamed files still count under both their old and new paths, and there is still one paginated call per PR per run.
+
+- **The Claude account pool now ranks an account with no 5-hour reading by its 7-day use.** Before, such an account was tried after every other usable account, so the pool used up some accounts and left others idle.
+
+Before each job, `.github/actions/claude-pool-token` probes every account, and `choose_account` in `scripts/claude_engine.py` orders them, lowest `max(5h, 7d)` use first. Many accounts no longer report a 5-hour window, and a probe without one (`5h ?` in the `📊 Claude pool daily usage` report) used to put the account in the "unknown" group at the end of the order. On 2026-11-02 that left PERSONAL1 and PERSONAL2 at 74% and 76% weekly use while the other six accounts were at or above the 95% gate. A missing 5-hour reading now means the account has no 5-hour limit, so it ranks by its 7-day use. It is gated only when that 7-day reading reaches `gate_utilization` or the probe was `rejected`. An account with no 7-day reading still goes last.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Gate (`gate_utilization` in `.github/ai/claude_engine.json`) | `0.95`, unchanged |
+| Accounts in the pool on 2026-11-02 | 8 |
+| Accounts reporting `5h ?` that day | 3 (FUNTOKEN1, PERSONAL1, PERSONAL2) |
+
+What this means for operators: weekly use should even out across the pool, so fewer accounts sit at the gate while others still have room. The daily usage report and the hourly near-cap alert look the same; only the order jobs try accounts in changes.
+
+- **The orchestrator clarify-respond worker now answers only clarify's questions comment.** Before, a plan or an earlier auto-answer on an orchestrator-managed issue that happened to contain the words "clarification required" started another answer run, and the runs fed each other until the loop breaker escalated the issue.
+
+The `orchestrate_clarify_respond.yml` job filter is `contains(github.event.comment.body, 'Clarification required')`, and GitHub's `contains()` ignores case. On issue #8650 the task was about the `ai:clarification` label, whose description is "AI clarification required before planning", so the plan comment and each of the three `/answer [auto-answered-by-orchestrator]` comments matched. Each run posted a new auto-answer, which started the next run, until run 41377181254 escalated the issue to `ai:blocked`. The "Check orchestrator metadata" step now also requires the comment's first line to be `<!-- ai:clarification-questions -->`, the marker clarify.yml puts on its questions comment and the capacity-wait replay keeps. Standalone mode already had this rule. Other comments are skipped with `AI_PHASE_GATE_V1 phase=orchestrate_clarify_respond gate=orchestrator_questions reason=not_clarify_questions outcome=skip`.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Extra answer runs on #8650 | 3 (02:05, 02:09, 02:15 UTC on 2026-11-02), then escalation |
+| Wrapper `if:` change for consumers | none |
+| Extra API calls | 0 |
+
+What this means for operators: a plan, an auto-answer or a human comment that mentions "clarification required" no longer starts a clarify-respond run on an orchestrator-managed issue. Real questions comments are answered as before. Consumer repos get the fix on the next `@stable` sync with no change to their wrapper.
+
+- **An issue written by a person that only mentions `check-failure-triage` markers in prose is no longer held as `label_missing`.**
+
+Refs #8671. `scripts/resolve_integration_ref.sh` searched the whole issue body for a `check-failure-triage` marker. Issue #8671 is a feature request with no `ai:check-triage` label that discusses the fingerprint and markers in its text, so the resolver refused it with `reason=label_missing` and clarify held it. Now a label-less issue whose body does not open with a `check-failure-triage` marker is treated as an ordinary issue. Issues filed by `scripts/check_failure_triage.sh` always open with the `fp=` header, so a real triage issue that lost its label keeps that header and is still refused as `label_missing`. Labelled issues are unchanged.
+
+The new `CI_TRIAGE_PROSE_MARKER_SKIP_ENABLED` switch defaults to `true`. `false` restores the old refusal; any other value also turns the skip off and logs a `::warning::`. The resolver reads it from its own environment; no workflow forwards a repository variable for it yet. No log prefix, refusal reason or identifier changed.
+
+- **A failed PATCH of the weekly retro tracker comment no longer posts a duplicate.** GitHub can apply a PATCH and lose the response; the source-repo `Upsert weekly retro tracker comment` step and the consumer fan-out in `scripts/workflow_retro_fanout.sh` used to POST a second marker comment in that case. Both now re-read the comment by ID after a failed PATCH: a matching body counts as refreshed, a stale body fails the step (or marks that consumer failed) without a POST, because the week-scoped marker means no later run refreshes it, any other read failure posts nothing, and a new comment is posted only when GitHub returns 404. Refs #8504.
+
+- **The workflow-log collector no longer double-counts cost telemetry when a parent and child step log carry the same event with different timestamps.** `scripts/collect_workflow_logs.py` now ignores GitHub's leading log timestamp when it matches a parent step's copy of a child step's cost/MCP telemetry line, so parent and step copies that differ by microseconds (review run 36237495547: 96 vs 82 OpenRouter calls, 10,157,867 duplicated tokens) are counted once. Only an anchored leading timestamp is ignored, retained lines keep their original text, and identical events in sibling steps are still all counted. Refs #8531.
+
+- **The release smoke gate's decomposition check no longer ends on the first empty child-issue poll.** In `test-and-mark-stable.yml`, the `orchestrate-decompose-test` dispatch step counted children with a bare `grep -c .`, which exits 1 on an empty poll and ended the step under `set -euo pipefail`. The count now comes from the fetched JSON with `jq` (0 on an empty, malformed or non-array result, numeric-guarded), so the 90s polling loop and its `last gh api stderr during child-issue polling` diagnostic run as intended. Refs #8531.
+
+- **The review-blocked judge's last-resort label fallback now creates labels with contract metadata.** When `scripts/review_rb_judge.sh` can neither source nor fetch `label_helpers.sh`, its inline `ensure_label_exists` now creates `ai:clarification`, `ai:orchestrator-managed` and `ai:workflow-heal` with the color and description from `.github/ai/label_contract.v1.json`, instead of the generic `1d76db` / `AI workflow label`. Labels without an explicit arm are still created with the generic metadata, but now emit a `::warning::`. The new `test_review_rb_judge_fallback_label_metadata_matches_label_contract` test fails when a literal `ensure_label_exists "ai:..."` call has no fallback arm or an arm drifts from the contract. To roll back, revert the whole change: remove the three arms, the warning line and the new test together, because the test requires the arms and the warning. Workflow-optimization CONSIST-001 (2026-09-28-3).
+
+- **The workflow-log collector no longer counts a run twice when the runs list shifts between page requests.** `scripts/collect_workflow_logs.py` now drops a run that `list_runs_for_repo` already returned earlier in the same listing, keyed on run ID plus attempt, so a run created between two offset-paginated page requests can no longer push an earlier run onto the next page and duplicate it (one collected window held 1,000 run rows but only 999 unique keys; run 36457861680 appeared twice). Different attempts of the same run are still kept, only unique runs count toward `--max-runs`, and the number dropped is reported as `duplicate_runs_skipped` in the listing metadata; duplicates are expected pagination drift and are not recorded as errors. Refs #8663.
+
+- **The orchestrator poller now polls up to 100 open projects per tick, not 20, and warns when it hits the limit.**
+
+The `find_tracking` step in `.github/workflows/orchestrate_poll.yml` listed open `ai:orchestrator-tracking` issues with a fixed `--limit 20`, so with more than 20 open projects the oldest were left out of every tick and their waves stopped dispatching. The step now lists up to `ORCHESTRATE_TRACKING_ISSUE_LIST_LIMIT` (default 100, integer 1-1000) issues per tick. An invalid value falls back to 100 with a warning, and a listing that reaches the limit emits `ORCH_TRACKING_ISSUE_LIST_TRUNCATED limit=<n> count=<n>`. Refs #8663.
+
+### For contributors
+
+The orchestrator re-issue adds `ai:orchestrator-managed` when the stall has a `local_id` or the source issue already carried the label, and adds `ai:check-triage` when the source carried it. The standalone re-issue adds `ai:check-triage` from the same read or from its `labels_json`. `tests/test_stall_reissue_lineage_labels.py` runs both case blocks with stubbed `gh` and passes the replacement's labels and body through the resolver's own `CI_TRIAGE_PARSE_PY`.
+
+- **Planning no longer loops on a CI-triage issue whose pull request was closed without merging.** Plan now hands such an issue to the unblock judge (`ai:blocked`) instead of leaving it at `ai:planning`.
+
+A check-failure triage issue names a pull request. When that pull request is closed or merged and the superseded check in `.github/workflows/plan.yml` cannot settle the issue, plan skips the model run, which is correct, but it left the `ai:planning` label in place. Stall recovery then re-posted `/answer` about once an hour and every planning run skipped again, each time sending a Telegram WARNING. Issue #7995 (PR #7988, closed by the E2E smoke cleanup) went round this loop for about 40 hours. Plan now moves the issue from `ai:planning` to `ai:blocked` and posts one comment with an `ai:plan-pr-not-open:v1` marker, which is what implement already does for the same case (#7540).
+
+| The numbers that matter | Value |
+| --- | --- |
+| Stall-recovery `/answer` re-posts on #7995 (2026-10-23 18:12 to 2026-10-25 09:40 UTC) | 33 |
+| Hand-off comments per issue | 1, posted only after the label change lands |
+| Telegram level after a successful hand-off | `DEBUG` (`WARNING` only if the label change fails) |
+
+What this means for operators: a triage issue for an abandoned pull request now stops at `ai:blocked` after one planning run, and the unblock judge closes or re-issues it. No more hourly "Planning skipped" warnings for the same issue.
+
+- **Workflow-heal issues can ship their own `agents.d/` fragment, and an out-of-scope heal hold no longer points maintainers at `/approved`.** A heal plan that adds the documentation fragment CLAUDE.md §30 requires is now auto-approved and implemented instead of being held and then refused.
+
+The heal scope marker only ever carried `tests/**` and `changelog.d/*.md`, so every heal whose plan added `agents.d/<issue>-<slug>.md` was held with `heal_scope_plan_out_of_scope`, and implement would still refuse the file after `/approved` (#8064). The heal plan gate, the isolated editor's copy-back and the commit-time scope guard now also accept `agents.d/<N>-*.md` for the issue's own number N. The marker format is unchanged, so issues already filed benefit. Separately, the hold comment for `heal_scope_plan_out_of_scope` used to say a maintainer can reply `/approved`; implement enforces the frozen marker regardless, so it now says `/approved` alone does not help and names `/reclarify` or a fix outside the heal pipeline instead.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Extra heal scope entry | `agents.d/<N>-*.md`, issue N only, top level only |
+| Checks that honour it | 3 (plan gate, isolated copy-back, commit guard) |
+| Hold reasons with new wording | 1 (`heal_scope_plan_out_of_scope`) |
+
+What this means for operators: a heal issue that only adds its own agents fragment beyond the marker runs end to end without a human. A heal that needs code outside its marker still holds, and the comment now says what will actually unblock it.
+
+- **Self-repo validation tests the branch's own support scripts again.** The validation sandbox now stages the committed version of the support files instead of the trusted copies the host wrote over them, so a project that changes one of them, together with its tests, no longer fails validation with `harness_error`.
+
+Self-repo validation (tracking issue #7913, run 40083109127) failed because support staging copies trusted versions of `scripts/validate_process.sh`, `scripts/validation_harness_sandbox.sh`, `scripts/codex_isolated_workspace.py`, `scripts/templates/slot_manifest.schema.json`, `scripts/render_validation_templates.py` and the `workflow-templates/validation-harness/` templates over the validation checkout, and the sandbox's screened copy read the working tree. The branch's `tests/test_validate_process_template_mode.py` then ran against `main`'s older `validate_process.sh`. `STAGE_PY` in `scripts/validation_harness_sandbox.sh` now takes those files from their `HEAD` blobs. The host still executes only trusted copies (#6865), and `scripts/validate_driver.sh` stays the trusted overlay because the sandbox runs it.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Support files staged from `HEAD` | 5, plus every tracked file under `workflow-templates/validation-harness/` |
+| Still the trusted overlay | `scripts/validate_driver.sh` |
+| Log reasons | `VALIDATION_HARNESS_SANDBOX phase=stage outcome=ok reason=support_from_head path=<path>` (shared with #8065); new: `outcome=skip reason=support_from_head_git_failed` (git failed, working-tree copy staged); `outcome=skip reason=support_from_head_too_large` (`HEAD` blob over 8 MiB, working-tree copy staged) |
+
+`VALIDATION_SANDBOX_SUPPORT_FROM_HEAD_ENABLED=false` (from #8065) turns off this list too, so every support file is staged from the working tree again.
+
+What this means for operators: after this lands on `main`, post `/revalidate` on #7913; the project's files need no change. A branch that changes `scripts/validate_driver.sh` together with tests that read it still sees the trusted driver.
+
+- **The orchestrator no longer merges a ready PR when it could not list that PR's siblings.** A failed or malformed `gh pr list` used to look like "no open sibling PRs", so the pre-merge conflict probe passed and the PR was squash-merged even when a sibling would conflict.
+
+`_merge_probe_refresh` in `scripts/orchestrate_poll_process.sh` now records whether the sibling lookup for each integration branch worked (`known`) or not (`unknown`: the command failed, or returned empty or non-array output). `probe_sibling_merge_conflicts` returns a new exit code 2 for `unknown` and logs that it cannot probe the PR this tick. The ready-to-merge loop then skips that PR until the next tick. It does not count the skip toward `MAX_MERGE_DEFERRALS`, sends no alert and writes no state. Exit codes 0 (no conflict) and 1 (conflict) and the other fail-open cases (missing inputs, no git, no `merge-tree`, candidate ref missing) are unchanged.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Sibling lookups per integration branch per tick | 1 (unchanged) |
+| New probe exit code | 2 (lookup unavailable) |
+| Deferrals counted for an unavailable lookup | 0 |
+
+What this means for operators: during a GitHub API outage, ready PRs wait instead of merging unchecked, and they merge on the first tick after the lookup works again. `MERGE_PROBE_SIBLING_LOOKUP_FAIL_CLOSED_ENABLED=false` restores the old behaviour; any value other than unset, empty, `true` or `false` also restores it, with one warning. The variable is read only from the script's environment: `orchestrate_poll.yml` does not forward it, so a repository variable alone does not reach it.
+
+- **Poller tests no longer send real requests to `api.github.com`.** Two promote-cycle tests hung past the 180-second test limit when the network was slow (CI run 40182895760).
+
+At project completion the poller cleans up its Telegram messages, and that cleanup reads the tracking issue's comments with `curl` and no time limit. The test harness did not replace `curl`, so every poller test that completed a project made a live HTTPS request. The harness now puts a `curl` stand-in first on the sandbox `PATH`: it records each call with `Authorization` values hidden and fails at once, as on a runner without network. The two promote-cycle tests now check that their cleanup request reached the stand-in.
+
+What this means for operators: nothing changes in production. `curl_gh_api` in `scripts/gh_helpers.sh` still runs `curl` with no time limit, so a stalled connection can still hold a scheduled poller job until its timeout; that fix is tracked separately.
+
+- **Check-failure triage no longer files a possible duplicate when it cannot read the existing triage issues (#8126).** Before, a failed listing of `ai:check-triage` issues counted as "no duplicate", so a GitHub API error could open a second issue for the same PR and check. Now a failed listing, or one that is not valid JSON or not a list, ends the run with `CHECK_TRIAGE error reason=dedup_list_failed` and files nothing; re-run the job once the API answers again. A listing that works and is empty still files the issue as before, and historical mode gets the same check.
+
+- **Merge train: a failed queued or released comment write now logs a warning instead of passing as a success (#8127).** `_mt_upsert_comment` in `scripts/review_merge_train.sh` ignored the result of its PATCH and POST, so the release step's "could not upsert the released comment" warning could never fire. It now returns the write's exit status, and the gate's queued-comment write logs `merge-train gate: could not upsert the queued comment for PR #<n>; continuing.` when it fails. The queue and release decisions, markers, labels and exit codes are unchanged, and each write is still one attempt. Operators have nothing to do.
+
+- **A pull request in another repository can no longer pose as an issue's linked PR in the poller.** The poller's issue-details batch (`_fetch_candidate_issue_details_graphql` in `scripts/orchestrate_poll_process.sh`) now counts only closing pull requests from this repository when it picks an issue's linked PR, as the stall-recovery linked-PR batch already did.
+
+Before, a PR elsewhere whose body said `Fixes <this repository>#N` was picked when it was the newest closing reference. Its merged state could make the merged-PR stall guard skip recovery, an open one with a fresh push could hold recovery off, and its refs and merge state reached validation dispatch. Now such a PR, or a PR node with no repository, gives no linked PR, so recovery and dispatch go on as for an issue with no linked PR. The query reads one more field on the existing call, so no API call was added and the cached fields are unchanged. Operators have nothing to do. Refs #8125.
+
+- **PRs with criss-cross merge history no longer stay conflicted forever, and a release no longer opens two forward-merge PRs.** The review pipeline now commits the clean merge when git and GitHub disagree about conflicts, and `forward-merge-stable-to-main.yml` reuses an open fallback PR for the same `stable` commit.
+
+Forward-merge PR #8170 sat open with "merge" judge decisions it could never carry out. A release pushes to `stable`, which starts `forward-merge-stable-to-main.yml`, and the release's `sync-to-main` job dispatches it again for the same commit, so two PRs (#8169 and #8170) were opened and each resolved the same conflict separately. Once #8169 merged, #8170 and `main` had two merge bases: git merged them cleanly, so "Detect merge conflicts" pushed nothing, while GitHub merged from one base and kept reporting the PR as conflicting. Now the detect step tests each merge base on its own when there is more than one, and when GitHub would see a conflict the conflict-prepare step commits git's clean merge without a model run. The forward-merge workflow checks for an open `auto/forward-merge-stable-*` PR that already contains the `stable` tip before opening a new one, and the review-blocked judge merges those PRs with a merge commit instead of a squash.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Forward-merge runs per release for one `stable` commit | 2 (push + `sync-to-main` dispatch) |
+| Fallback PRs opened for one `stable` commit, before / after | up to 2 / 1 |
+| Extra GitHub API calls | 1 paginated REST list (one call per 100 open PRs), only on the forward-merge fallback path |
+| New env var | `MERGE_CRISS_CROSS_CLEAN` (step-to-step, defaults `false`) |
+
+What this means for operators: a PR that GitHub marks conflicting while the pipeline's own merge is clean now gets an `[ai-merge-resolve]` merge commit on its next review run instead of looping until the conflict-attempt cap. Forward-merge PRs that the judge merges land as merge commits, so `promote-main-to-stable.yml`'s ancestry pre-flight keeps passing.
+
+### For contributors
+
+New log prefixes: `AUTOFIX_MERGE_CRISS_CROSS`, `RB_JUDGE_MERGE_METHOD`, `FORWARD_MERGE_FALLBACK`. The single-base probe needs `git merge-tree --merge-base` (git 2.40+); on older git the probe fails open to the previous behaviour. Tests: `tests/test_review_merge_criss_cross.py` builds the #8170 history and runs the real detect and prepare scripts; `tests/test_forward_merge_fallback_dedupe.py` runs the fallback step body against a local origin.
+
+- **The `ai:scheduled-validation-failed` label can now be created by the label sync.** Its description was 115 characters, and GitHub rejects label descriptions over 100, so the label could never be created with its contract color and description.
+
+  The description added in #8178 is now 92 characters: "Weekly scheduled validation of the default branch is failing; closes when a later run passes". Before this fix, `sync_ai_labels.yml` logged `LABEL_SYNC_ERROR: ... label=ai:scheduled-validation-failed action=create ... detail=description exceeds GitHub's 100-character limit (115)` on every run, including the dry run in CI. `ensure_label_exists` in `scripts/label_helpers.sh`, which the scheduled validation sink (`scripts/validate_scheduled_sink.sh`) calls before it opens its issue, failed the same way. The label name is unchanged. The text is updated in both `.github/ai/label_contract.v1.json` and the shell catalog in `scripts/label_helpers.sh`.
+
+  | The numbers that matter | Value |
+  | --- | --- |
+  | GitHub label description limit | 100 characters |
+  | Old description length | 115 characters |
+  | New description length | 92 characters |
+
+  What this means for consumer repos: the next `@stable` sync of `ai-sync-labels.yml` creates or updates the label with its contract color and description. Nothing needs to be run by hand.
+
+  ### For contributors
+
+  `tests/test_ai_labels.py::test_label_descriptions_fit_github_description_limit` now fails when any description in the contract or in `scripts/label_helpers.sh` is over 100 characters.
+
+- **Runtime validation no longer loses the project when a consumer has a restrictive root `.dockerignore`.** Every validation harness family now renders `validation/Dockerfile.app.dockerignore`, so the test image always contains the whole screened copy of the repository.
+
+The harness builds `validation/Dockerfile.app` from the repository root with `COPY . /workspace`. Docker applied the consumer's root `.dockerignore` to that build as well. fun-token-multi-chain's integration branch carries one for its session-server image: `**` plus a few `!services/session-server/...` lines. With it, `/workspace` held only those files, and `30_hardhat_test.sh` failed with `npm error enoent ... /workspace/package.json`. The run was reported as `raw_status=harness_error`, which parks the project until someone runs `/revalidate`. BuildKit reads `<Dockerfile>.dockerignore` instead of the root file, so the rendered file, which excludes nothing, restores the full build context. The consumer's own image builds still use its root `.dockerignore`.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Harness families covered | 5 (`node-hardhat-solidity`, `node-runtime`, `python-mongo-flask`, `python-mongo-repo-checks`, `python-repo-checks`) |
+| Patterns in the rendered ignore file | 0 (comments only) |
+| Failing run | fun-token-multi-chain Actions run 40264847133 (tracking issue 579) |
+
+What this means for consumer repos: after the next `@stable` sync, a root `.dockerignore` written for production images no longer breaks runtime validation. A consumer that relied on its root `.dockerignore` to shrink the harness build context loses that trimming. The sandbox's screened copy already leaves out git-ignored files.
+
+- **The Hardhat validation harness now names a missing project tree instead of failing with npm ENOENT.** When `package.json` does not reach the `node-hardhat-solidity` app image, the build stops with a `harness_error` line, and the test step reports it before running the suite.
+
+In fun-token-multi-chain tracking issue 579, the consumer's root `.dockerignore` stripped `package.json` from the harness image. `Dockerfile.app` skipped `npm install` without an error, and the failure showed up later as `npm error enoent ... /workspace/package.json` in `hardhat_test.log`, which a diagnosis then misread. #8181 stopped the root `.dockerignore` from applying. This change makes the same class of problem fail loudly: the install step in `workflow-templates/validation-harness/node-hardhat-solidity/Dockerfile.app.j2` exits 1 with `harness_error: package.json missing from build context /workspace (check the repository .dockerignore)`, and `tests/30_hardhat_test.sh` prints `not ok 1 - hardhat test suite` with `# harness_error: project tree not staged at /workspace` when the file is absent in the running container. The validation sandbox also logs one `VALIDATION_HARNESS_SANDBOX phase=stage outcome=ok reason=staged_count staged=<n>` line per run, a member count with no file names.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Harness families changed | 1 (`node-hardhat-solidity`) |
+| New log lines per validation run | 1 (`reason=staged_count`) |
+| Precheck exit code that means "file missing" | 3 (any other precheck failure runs the suite as before) |
+
+What this means for consumer repos: a Hardhat project with `package.json` at the repository root sees no change. A repository whose `node-hardhat-solidity` manifest points at a project without a root `package.json` now fails the image build at startup; before, it built with no dependencies installed.
+
+- **Implement in coding-workflows no longer sends `agents.md` twice, and the heal intake no longer diagnoses engine-fallback reports it can never file.** Both changes cut Claude pool usage without changing what the pipelines produce.
+
+In coding-workflows, `implement.yml` staged the support checkout's `agents.md` as `agents_canonical.md`, and `scripts/build_static_context.sh` then added it next to the checkout's own copy. Every self-repo implement prompt carried the ~620 KB file twice. The canonical copy is now staged only in consumer repos, which still get it ahead of their own agents file. In the workflow-failure heal intake (`scripts/workflow_failure_heal_intake.sh`), an `engine_fallback` report whose reporting run is missing or does not bind can never get a heal scope. With `HEAL_INTAKE_SCOPE_GUARD_ENABLED` on (the default), the intake now skips it before the `WORKFLOW_HEAL` diagnosis instead of after, and logs `WORKFLOW_HEAL skip reason=scope_unavailable_no_runs stage=pre_diagnosis`.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Self-repo implement prompt size, 2026-10-19..26 | 1.19–1.34 MB in 21/21 logged runs |
+| Duplicate cache-write tokens per self-repo implement run | ~255K |
+| Run-less engine_fallback heal diagnoses, 2026-10-21/22 | 104 |
+| Heal runs that diagnosed one SECURITY_AUDIT fallback fingerprint that week | 73 |
+
+What this means for operators: self-repo implement prompts drop back under codex's 1 MiB stdin cap, and a burst of unbound fallback reports no longer runs one Opus diagnosis per report. The DEBUG Telegram note for an `already-fixed` verdict on such reports no longer arrives; the reporting job's own `AI_ENGINE_FALLBACK_REFUSED` error and fallback alert are unchanged. With the creation gate off, the intake's compose-only path still diagnoses these reports.
+
+- **A fix-up the implement phase closes as already implemented now ends the unblock judge's wait, instead of spending a judge round.** Together with the dropped `ai:check-triage` label (fixed earlier), this sent btc_sweeper #223 to the needs-human digest even though its fix had already shipped.
+
+When stall recovery re-issued the CI-triage issue btc_sweeper #209 as #223, it dropped `ai:check-triage` but copied the check-failure-triage markers, so `scripts/resolve_integration_ref.sh` refused every clarify and plan run with `reason=label_missing`. An earlier change already carries the label over in both `close_and_reissue` paths of `scripts/orchestrate_poll_process.sh`; this change only makes those paths create the label first when it is missing, as they do for `ai:workflow-heal`. Separately, a verification-only operator-step fix-up (btc_sweeper #229) closes through implement's success-no-op guard with `ai:closed`, and `scripts/unblock_judge.sh` read that as "did not merge in time" and spent a judge round. The success-no-op close comment in `.github/workflows/implement.yml` now ends with `<!-- ai:implement-success-noop:v1 issue=<n> -->`, and the fix-up wait treats a completed `ai:closed` fix-up carrying that marker from the pipeline login like a merged one.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Re-issue paths that now create `ai:check-triage` before using it | 2 (managed and standalone `close_and_reissue`) |
+| Extra API calls for the fix-up check | 1 paginated comments read, only for a fix-up closed `completed` with `ai:closed` and no `ai:merged` |
+| New log lines | `op=fixup_done via=success_noop`, `outcome=skip reason=fixup_comments_unavailable` |
+
+What this means for operators: a fix-up that needed no change resumes or holds its item instead of using up a round and reaching `item_cap`. If the fix-up's comments cannot be read, the wait stays open and the next run checks again.
+
+- **Review runs consolidate findings again.** The consolidator, parser, issue ledger and floor-rule stages of `review_autofix.yml` had been skipped on every run. They now run, the consolidator runs on Sonnet 5.5 on the Claude engine, and the review editor's Claude usage reaches the job log.
+
+None of `scripts/review_floor_rules.sh`, `scripts/review_consolidate.sh`, `scripts/review_parse_consolidator.sh` or `scripts/review_issue_ledger.sh` was in `REQUIRED_BOOTSTRAP_SCRIPTS`, so `scripts/review_apply_fixes.sh` logged `review_consolidate.sh not found; skipping consolidator stage` and skipped all four stages, including the "≥2-reviewer floor rule is non-overridable" guarantee documented in `agents.md`. The four scripts, and the editor's `ledger_emit_substate.sh` (run-substate telemetry) and `codex_thread_reuse.sh`, which it finds the same way, are now staged with the rest of the support bundle, and staging fails if one is missing. The editor's `stage=editor` log replay now includes the usage line `claude_engine.py extract` prints, so editor calls report `num_turns`, tokens and `total_cost_usd` like the panel reviewer does.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Runs that skipped consolidation, 2026-10-19 to 10-26 | 827 of 827 that reached the editor (coding-workflows and tele-funtoken-msg-scoring) |
+| Successful editor calls with a usage line, same week | 11 of 845 |
+| Consolidator model on the Claude engine | `claude-sonnet-5-5` (was `claude-opus-5-5`); `ai:engine-claude` still forces Opus |
+| New smoke input | `cache_layout_probe` on `claude-engine-smoke.yml`, default `false` |
+
+What this means for operators and consumer repos: after the next `@stable` sync, each review run that reaches the editor makes one more Claude call (the consolidator, on Sonnet), and the floor-rule, parser and ledger stages run before the editor again. Editor cost now shows in `stage=editor {"duration_ms": ...}` log lines. `CLAUDE_FIXER_ENABLED=false` still moves the consolidator back to OpenCode.
+
+### For contributors
+
+`claude-engine-smoke.yml` gains an opt-in prompt-cache layout probe (read leg only, about $3.50 of Sonnet usage). It compares `cache_read` and `cache_write` for the review static context placed at the top of the user message versus in the system prompt (`SUPPORT_INSTRUCTIONS_FILE`), and logs `CACHE_LAYOUT_PROBE` lines. It measures only; no reviewer prompt layout changes in this PR.
+
+- **The security audit prompt now says that a clean audit's final message is exactly `[]`, with no summary after it.** A weekly Security Audit that found nothing failed because Claude replied `[]` and then a paragraph listing what it had checked.
+
+Security Audit run 40333816067 (#8204) was rejected as `malformed_output`. `scripts/security_audit.sh` reads an empty array as a clean audit only when nothing but a closing fence follows it, so a reply such as "no findings yet, still checking" is never mistaken for a pass. That rule is unchanged. Under the default `AI_ENGINE_FALLBACK_POLICY=capacity`, `malformed_output` does not rerun on codex, so the audit failed. The "Output contract" in `prompts/mode-security-audit.txt` and its `prompts/_templates/` source now adds two rules: the final message is the array alone, with nothing before or after it apart from one optional `json` fence around it, and a clean audit replies exactly `[]` without explaining itself.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Rejected reply | `[]` followed by 1,221 characters of prose |
+| Prompt files changed | 2 (rendered prompt and its template) |
+| Extractor or fallback changes | none |
+
+What this means for operators: a clean weekly or project-pass security audit should stop failing on a trailing summary. The parser stays strict, so a reply that still adds text after `[]` keeps failing, and the log's `SECURITY_AUDIT_CLAUDE_REJECTED` line still shows its start and end.
+
+- **The final integration merge now waits on failing ruleset-required checks instead of burning its merge attempts.** When a merge is still refused, the tracking issue records why.
+
+Before this change, the final-merge gate read required checks only from classic branch protection, and it judged only check-runs. A required commit status from a repository ruleset was invisible to it. In shubhodeep1/fun-token-multi-chain#579, that status was `coding-workflows/workflow-integrity`. The poller tried the merge three times, GitHub refused each one, and the project parked with "Last recorded error: ... (state=open, mergeable=true)".
+
+Now, when GitHub reports the final PR as `mergeable_state=blocked`, the poller reads the base branch's ruleset-required checks. If one is failing, pending or missing, it holds the merge without spending the attempt budget and logs `[final-merge] PR #N is blocked by ruleset-required check(s): ...`. The `ORCH_FINAL_MERGE_INELIGIBLE_ALERT_HOURS` alert (default 6h) lists those blockers as `ruleset: <context> (<state>)`. If a merge is still refused, `final_merge_error` and the "Final merge blocked" comment include the `mergeable_state` and GitHub's refusal text.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Extra API calls on an unblocked final PR | 0 |
+| Extra API calls on a `blocked` final PR, per poll | 2, or 3 when a required context has no commit status |
+| Refusal text kept | first 600 characters, one line |
+
+What this means for operators: a project whose final PR is held by a ruleset check stays in progress and raises the stuck-merge alert naming the check. It no longer parks with `final_merge_exhausted` and a misleading "mergeable=true". If the ruleset lookup fails, the poller warns and tries the merge as before.
+
+- **The stable release gate now fails fast with `claude_capacity` when the Claude pool is at capacity (#8217).** Since #7370, a clarify, plan or implement run whose Claude accounts are all gated pauses and labels its item `ai:claude-capacity-wait` instead of falling back to codex; an orchestrate decomposer run pauses without a label, logs `AI_ENGINE_CAPACITY_WAIT role=ORCHESTRATE outcome=deferred` and creates no tracking issue. The live E2E jobs in `test-and-mark-stable.yml` did not know that state, so each one waited until its own timeout and then reported a stall, a timeout before review, or "Could not locate tracking issue" (run 40427433026).
+
+  Now the clarify, plan and implement waits of the `e2e-smoke-test` job, and the alt-model wait, stop as soon as the smoke issue carries `ai:claude-capacity-wait`. They log `<Phase> paused — Claude pool at capacity` and set `status=claude_capacity`. For the clarify, plan and implement waits the results table shows this as `FAILED (claude_capacity)`; the alt-model job has no row there and fails through its job result. The alt-model wait no longer posts `/approved` on a paused issue. When the orchestrate smoke run finds no tracking issue, the step first looks in the dispatched run's job logs for `AI_ENGINE_CAPACITY_WAIT role=ORCHESTRATE outcome=deferred`, then for an open `ai:provider-outage` capacity tracker by an OWNER, MEMBER or COLLABORATOR. If it finds either, it reports `claude_capacity` with the evidence kind in its error annotation and fails its job; the orchestrate job has no row in the results table either. Otherwise it gives the old error. A failed job listing or log read prints a warning.
+
+  What this means for operators: a release blocked this way fails within one poll of the clarify, plan, implement or alt-model wait instead of after 30 to 75 minutes. The orchestrate step still fails after its 90-second tracking-issue search, as before, but now names `claude_capacity` instead of "Could not locate tracking issue". Re-run the gate once the capacity tracker closes or `CLAUDE_POOL_HEALTH` reports usable accounts. The capacity wait itself and every timeout are unchanged. The Phase 4 review wait still times out with its generic error when a review pauses on capacity.
+
+- **Workflow-failure heal issues for a failed release run on `promote-candidate` now target `main`.** Before, they targeted `promote-candidate` itself, and the resulting PR could never merge.
+
+A release gate run on the pipeline-only `promote-candidate` mirror failed, and `scripts/workflow_failure_heal_intake.sh` filed heal issue #8217 with `Target branch: promote-candidate`. Implement opened PR #8221 against that branch. The "promote-candidate pipeline-only" ruleset blocks every update that does not come from the pipeline, so each review-blocked judge "merge" decision ended in `merge_failed` (auto-merge: "Branch does not have required protected branch rules"; direct merge: "the base branch policy prohibits the merge"), and a CRITICAL alert fired every 30 minutes. The intake now routes these issues to the repository's default branch, which `promote-candidate-follow.yml` fast-forwards the mirror to.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Judge `merge` decisions that failed on PR #8221 | 5 (18:48 to 20:41 UTC, 2026-10-27) |
+| New log line | `target_branch_retarget from=promote-candidate to=<default> reason=pipeline_mirror_branch` |
+| New `target_branch_source` value | `pipeline_mirror_branch` |
+
+What this means for operators: a failed release gate on `promote-candidate` now gets a heal PR against `main` that can merge normally. Heal issues already filed against `promote-candidate` (#8217) keep their old target and need their PR retargeted by hand.
+
+- **A Claude security audit that adds text around its JSON gets one chance to reply again.** When the reply check rejects a Claude reply as `malformed_output`, `scripts/security_audit.sh` now resumes the same Claude session once and asks for the JSON array alone, instead of failing the audit straight away.
+
+Security Audit run 40333816067 audited 15 files, found nothing, and replied `[]` followed by a summary of what it checked. The reply check rejects that by design, because a `[]` followed by prose is never read as a clean audit, so under `AI_ENGINE_FALLBACK_POLICY=capacity` the run failed and sent a `refused Claude fallback (non-capacity)` warning. The repair turn answers from the audit the session already did, and its reply goes through the same strict check, so the rule against prose around `[]` is unchanged. The repair runs only when the audit's session is in the job's session store, so it never starts a new session that audited nothing. A repair that is rejected, fails or cannot run falls back as `malformed_output`, exactly as before. The one exception is a repair whose own Claude call falls back (exit 75, 76 or 80, for example a capacity wait): the audit then records that reason instead, so a capacity wait during the repair still exits 80. The repair prompt also tells the model not to answer `[]` for an audit that did not finish, so an unfinished audit still fails.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Repair turns per audit | at most 1, only after `malformed_output` |
+| New log line | `SECURITY_AUDIT_CLAUDE_REPAIR outcome=accepted\|rejected\|failed\|skipped reason=` |
+| Run that triggered the fix | Security Audit run 40333816067 (PR #8183) |
+
+What this means for operators: a Claude audit that slips on the output format now finishes on its own in the same run, at the cost of one short resumed call, instead of failing and waiting for the next dispatch. `SECURITY_AUDIT_CLAUDE_REPAIR` in the job log shows when that happened.
+
+### For contributors
+
+The reply check moved unchanged into `security_audit_check_claude_reply <reply_file>`, and the repair is `security_audit_repair_claude_reply`. `missing_output` and `schema_mismatch` get no repair. Tests: `test_security_audit_claude_repair_*` in `tests/test_security_audit_workflow_contract.py`.
+
+- **The nightly validation self-test status commit now pushes with `GH_PAT`, and a refused push names the ruleset as the cause.**
+
+The `commit-selftest-status` job of `nightly-validation-selftest.yml` pushed `analysis/validation-selftest-status.json` to `main` with `github.token`. Run 40439152665 was refused with `GH013: Repository rule violations found for refs/heads/main` ("2 of 2 required status checks are expected"), even though the self-test itself passed. The step now pushes with `secrets.GH_PAT || github.token`, the same identity as the other bot pushes to `main`. The PAT reaches only this job, which runs on a fresh runner and receives just the summary JSON (#6568). The self-test job keeps its read-only token.
+
+When the push still fails, the step prints one `::error::VALIDATION_SELFTEST_STATUS outcome=failed` line: `reason=push_rejected_by_ruleset` for a repository-rule or protected-branch refusal, otherwise `reason=push_failed rc=<n>`. Both lines name the token source (`token=gh_pat` or `token=github_token`), and the step still fails. A successful push logs `VALIDATION_SELFTEST_STATUS outcome=pushed`.
+
+What this means for operators: if the nightly run still fails with `reason=push_rejected_by_ruleset token=gh_pat`, the `GH_PAT` account is not a bypass actor on the `main` ruleset either, and the status has to be delivered through a pull request instead. Status pushes made with `GH_PAT` start push CI on `main`, as the workflow-log-analysis pushes already do.
+
+- **The validation refresh runner now closes validation discovery PRs that newer ones have replaced, so a stale seed PR no longer conflicts on `.ai/validate.yml` and blocks review/autofix.** Each time a consumer's default branch moved, the runner opened a new `automation/validate-discovery/<sha>/<type>` PR and left the older ones open. When one of them merged, the rest hit an add/add conflict on `.ai/validate.yml`. The conflict resolver refuses that host-only path, so the PR stopped with `conflict_resolver_sandbox_path_host_only` and `ai:needs-human` (shubhodeep1/btc_sweeper#196, after #235 merged).
+
+  Each cycle, before the dedup and budget gates, the runner in `scripts/validation_refresh_runner.py` now lists the consumer's open discovery PRs once. It closes seed PRs once `.ai/validate.yml` is on the default branch, and type-change PRs whose proposed `type` is already committed. After it opens or reuses a discovery PR, it also closes every older one: a PR whose branch SHA is this run's consumer HEAD or an ancestor of it. It closes with a comment and keeps the branch. It does not close a PR that has a commit not authored by `codex-bot`, and it reads the commits again right before each close. In dry-run mode it only logs.
+
+  | The numbers that matter | Value |
+  | --- | --- |
+  | Extra GitHub calls per consumer per cycle | 1 `gh pr list`, plus 1 `gh pr view` and 1 `gh pr close` per closed PR |
+  | New env var | `VALIDATION_DISCOVERY_CLOSE_SUPERSEDED` (default `true`) |
+  | New log prefix | `VALIDATION_DISCOVERY_SUPERSEDED repository= pr= branch= reason= outcome=` |
+
+  What this means for operators: you no longer close superseded discovery PRs by hand. A PR someone has edited stays open (`outcome=kept_human_commits`). Set the repo variable `VALIDATION_DISCOVERY_CLOSE_SUPERSEDED=false` to turn the cleanup off.
+
+- **The nightly validation self-test status now reaches `main` through a pull request instead of a direct push.**
+
+The `main` ruleset requires the `lint` and `ai-review/head-gate` checks and has no bypass actors, so the direct push from #8225 was still refused with `GH013`, even with `GH_PAT`. The `commit-selftest-status` job of `nightly-validation-selftest.yml` now pushes the status commit to a new `auto/validation-selftest-status-<run_id>-<run_attempt>` branch and opens a pull request into the branch it ran on. The PR body is checked with `scripts/lint_pr_body_auto_close.py` before anything is pushed. CI and the review workflow run on the PR and merge it; the job itself never merges and never uses `--admin`. The job's `github.token` is now read-only.
+
+While a status PR is still open, `main` holds the streak from before it. The job therefore reads the previous status from the newest open status PR that the `GH_PAT` account opened (same-repository branch, matching name), and `scripts/validation_selftest_status.py` takes it through a new optional `--previous-status-path` argument. With no such PR, or when its copy cannot be read, the streak comes from `main` as before. Older open status PRs are closed as superseded once the new PR exists; their branches stay, because the repository rules block branch deletion. A rerun whose status matches the open PR's copy opens no new PR.
+
+What this means for operators: the `main` ruleset no longer refuses the nightly status, because it now arrives as a pull request; a refused push of the status branch itself still fails the step (`reason=push_rejected_by_ruleset`). The step needs the `GH_PAT` secret. Without it the step fails with `VALIDATION_SELFTEST_STATUS outcome=failed reason=gh_pat_missing`, because a pull request opened with `github.token` starts no workflows and could never merge. A status PR that stays open is replaced by the next night's PR.
+
+- **The review-blocked judge no longer merges or closes orchestrator integration PRs (#8232).** When an integration PR (head `orchestrator/project-<N>`) hit the review round cap, the judge's `merge`, `merge_with_followup` and final-attempt `fix` actions merged it directly, and `close_and_reissue` could close it. That skipped the orchestrator's final-merge gate, which merges only a head that passed runtime validation. In tele-funtoken-msg-scoring, integration PR #4867 was merged two autofix commits after the last validated head.
+
+  `scripts/review_rb_judge.sh` now holds those four actions when the PR head matches `ORCH_INTEGRATION_BRANCH_PATTERN` (default `^orchestrator/project-`; an empty or invalid pattern falls back to `^orchestrator/project-([0-9]+)$`, as in `review_enable_auto_merge.sh`). It posts one PR comment naming the chosen action, logs `AUTOFIX_AUTO_MERGE_HEAD_BOUND ... action=skip reason=orchestrator_integration_pr judge_action=<action>`, and for merge-type actions marks the judged head `success` on `ai-review/head-gate` once the security merge gate passes, so a required status does not hold up the orchestrator's merge. No linked issue moves to `ai:ready-to-merge`. A non-final `fix` still pushes its fix commit. The Telegram notice for the hold is `DEBUG`, because the orchestrator finishes the merge without a person.
+
+  When someone merges an integration PR by hand before validation, the project still completes, but the "merged externally" completion comment and Telegram message now say that the merged head has no successful runtime validation and name the last validated integration SHA (or "none recorded"). If the validation history cannot be read, they say the status could not be confirmed. A validated head gets the same text as before, and nothing is added when runtime validation is turned off (`ENABLE_VALIDATION=false`). A project validated before this change has no recorded last validated SHA, so it shows "none recorded".
+
+- **A workflow-heal plan that changes no file is now approved automatically instead of waiting for a human (#8241).** After PR #8243 delivered the in-scope part of heal issue #8241, the re-plan found nothing left to change and wrote `Files likely to change: None.` The heal plan gate in `scripts/files_touched_scope_guard.py` treated that as unreadable, held it with `heal_scope_plan_paths_missing`, and sent a CRITICAL "plan awaiting approval" alert. The issue then sat until stall recovery posted `/approved` an hour later, and implement closed it as already implemented. The gate now approves such a plan with reason `heal_scope_plan_no_changes`, but only when the Files section explicitly says `None` and names no path, bullet or filename. An empty or prose-only Files section still holds as before.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Hold that triggered this | `heal_scope_plan_paths_missing` on #8241, 2026-10-28 06:40 UTC |
+| Delay before stall recovery approved it | about 68 minutes |
+| New approval reason | `heal_scope_plan_no_changes` |
+
+What this means for operators: a heal issue whose fix already merged now closes on its own, with no CRITICAL alert and no `/approved` needed, as long as the plan's `HEAL_COUNTERFACTUAL` line passes. That line is checked by the separate heal counterfactual gate (#8249), which runs first and is unchanged. A plan that names files keeps the existing scope check.
+
+- **The stable release gate's implement wait now watches the Implement run that is actually working (#8241).** In run 40608957733 a second Implement run for the smoke issue sat `pending` behind the `ai-implement-<repo>-<issue>` concurrency group. Phase 3b (`wait-implement` in `test-and-mark-stable.yml`) read step names only from the newest run, which had no jobs, so the first run's progress stopped counting as activity and the gate reported `Implement phase stalled` after 30 minutes while that run was still in progress. The step now reads step names from the newest `in_progress` Implement run (when the first page with a matching run is full and holds only a queued or pending one, it also checks later pages, up to the existing 10-page cap; it falls back to the newest run when none is in progress), and a change of that run also counts as activity. The 30-minute timeout, the stall check and the per-poll log line are unchanged.
+
+- **The pre-push affected-test gate no longer fails the stable release gate (#8244).** Release v1.40.3 (run 40608957733) failed in two places because of the gate added in #8192.
+
+  Phase 3b of `test-and-mark-stable.yml` reported `Implement phase stalled` while Implement run 40610855593 was still working. Its "Pre-push affected-test gate" step ran 31 minutes, longer than the 30-minute inactivity limit, and nothing Phase 3b watches changes during one step. While the watched Implement run's current step is exactly `Pre-push affected-test gate`, Phase 3b now waits `PREPUSH_GATE_STEP_STALL_MINUTES` (default 35) instead; every other step keeps the normal limit. The poll line and the stall error name the limit that applied. The default is 35 rather than the step's own 60 so the release job keeps its 300-minute limit: the serial budget check now counts the extra minutes and comes to exactly 300/300. To give the gate more time, raise this value and the job limit together.
+
+  The orchestrator smoke test failed because the decomposer's 2 independent issues (0 edges) ended up in two waves. The gate had added the same test file to both issues' `files_touched`, and the partition guard serialized them over it. A shared path now counts as an overlap only when at least one of the two issues planned it; paths listed for both issues in the `prepush_augmented_paths` marker are ignored, and a malformed marker counts as before. A marker already in the decomposer's output is dropped before augmentation, so only one the gate wrote in that run can hide an overlap. The added tests stay in `files_touched` and in each child issue's "Expected files" section. `check-partition` reports the ignored pairs as `augmented_only_overlaps_ignored`.
+
+  The orchestrate step's per-wave overlap log line failed with `jq: 1 compile error`; it now prints `a <-> b on <files>`.
+
+- **Workflow failure heal now accepts a self-dispatched `review_autofix.yml` run that the pipeline's own failure marker binds to the PR head.** Before this, the intake dropped the run as a head mismatch and paged as an intake defect.
+
+`review_autofix.yml` re-dispatches itself on the default branch with no `run-name`, so the run's title has no `[pr:N]` and its `head_sha` is the branch tip, not the pull request head that an `autofix_failure` report carries. The provenance gate already linked such a run to the PR through the trusted `review-autofix-failure:v1` marker the pipeline posts on the PR. The evidence check in `scripts/workflow_failure_heal_intake.sh` still required the run head to equal the PR head (the #7425 fix only covered `[pr:N]` titles), so it dropped the only run, the scope marker could not be rendered, and the intake raised two CRITICAL alerts instead of filing a heal issue. `verify-run-provenance` now lists, in `marker_head_run_ids`, every run that a trusted failure or cap marker names together with the report's PR head, and `verify-run --marker-head-bound` accepts a `workflow_dispatch` run on that list. A marker for an older head, or one written by anyone but the pipeline account, binds nothing, and every other head mismatch is still rejected.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Report that hit this | `coding-workflows` PR 8285, review run 40811558217, intake run 40814586379 (2026-10-29) |
+| CRITICAL alerts per affected report | 2 |
+
+What this means for operators: a failed self-dispatched review now becomes a heal issue rather than an intake-defect page.
+
+- **Memory writes now clone only the `ai-memory` branch tip, so memory maintenance finishes inside its 20-minute limit again.** Release v1.40.3 failed because the `internal-memory-maintenance` run that the release gate's `orphan-workflows-test` job dispatches (run 40752760153) hit its job timeout and was cancelled.
+
+Every memory write (`record-candidate`, `promote`, compaction and the other `persist_memory_operation` callers in `scripts/ai_memory.py`) used to run a full `git clone` of the repository: more than 4,000 branches plus the whole `ai-memory` history of over 260,000 commits. Each clone took 135 to 209 seconds in CI, and the "Extract repository learnings (fail-open)" step makes two writes per learning, so three learnings used up the job. `_clone_for_memory_branch` in `scripts/ai_memory_lib.py` now clones only the memory branch tip (`--single-branch --depth 1 --branch ai-memory`), the same way the memory read path and the `memory_helpers.sh` force-tick helpers already do. When the branch does not exist yet, or the shallow clone fails, it falls back to the previous full clone unchanged. The push-retry fetch and rebase keep working from the shallow clone. The fallback is silent by default, because in-process callers such as the integration fingerprint verifier expect an empty stderr; set `AI_MEMORY_CLONE_DIAGNOSTICS=1` to print one redacted line when the branch probe or the shallow clone fails.
+
+The extraction step in `.github/workflows/memory_maintenance.yml` also gets `timeout-minutes: 10`. Before, a slow extraction ran into the job timeout, so `continue-on-error` never applied and "Run memory compaction" never started. Now a slow extraction fails only its own step and compaction still runs.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Clone time per memory write, before (run 40752760153) | 135 to 209 s |
+| Shallow `ai-memory` clone, measured against this repository | about 25 s |
+| Extraction step cap | 10 min, inside the unchanged 20-minute job limit |
+
+What this means for operators: memory maintenance and the release gate's `orphan-workflows-test` stop timing out on memory clones, and every other workflow that writes memory (clarify, plan, implement, review) spends less time cloning. Refs #8287.
+
+- **The unblock judge no longer counts an operator step as done just because its placeholder is missing from code.** A docs-only operator step now stays held until a person acts, instead of resuming the item at once.
+
+After an `operator_step` fix-up whose placeholder ends in `_UNSET_OPERATOR_STEP` merges, `scripts/unblock_judge.sh` holds the item until that step is done. It used to call the step done when `git grep` found the name nowhere outside `CHANGELOG.md` and `changelog.d/`. A docs-only step (a label repair, for example) names its placeholder only in `changelog.d/` from the start, so the check passed on the first look. On bitsafe.io#603 this happened twice: the judge posted `/answer`, planning refused again with `reason=label_missing` because the labels were never fixed, and the poller paged an unrouted reply. A step now counts as done only when a repository Actions variable or secret with that name exists. Otherwise the hold waits until a person resumes the item or `UNBLOCK_JUDGE_WAIT_MAX_DAYS` (default 14) ends it, and the judge then decides again.
+
+What this means for operators: a held item no longer resumes into the same block a minute after its fix-up merges. Do the recorded step, then post the item's resume command yourself (for a clarify block, a comment whose first line is `/reclarify`), or set the placeholder as a repository variable or secret when the step is a value. The hold comment now says this too. Your resume command ends the hold, so if the item is blocked again later the judge decides afresh instead of waiting out the old hold.
+
+### For contributors
+
+`unblock_hold_resumed_since` ends an open hold (`outcome=expired reason=resumed`) when a trusted comment newer than the hold opens with a slash command, and `unblock_hold_condition` no longer runs `git grep` for `placeholder_retired`. A placeholder that really was removed from code also waits now, because the judge's `fetch-depth: 1` checkout cannot tell "removed" from "never present". `tests/test_unblock_judge.py::test_judge_waits_until_an_operator_placeholder_is_retired` covers both the held docs-only case and the variable-set case.
+
+- **The blocked-issue "unrouted reply" check no longer flags status notes posted by Claude Code sessions.** A comment with the Claude Code attribution footer is not treated as a human answer unless it opens with a slash command or has a later `/reclarify` line that clarify routes.
+
+Every poll tick, `detect_unrouted_blocked_comments` in `scripts/orchestrate_poll_process.sh` looks for an `ai:blocked` issue whose newest trusted human reply never resumed the pipeline, then posts an advisory comment and a Telegram WARNING. Interactive Claude Code sessions post under the owner's account, so their status notes passed as human replies. On issue #8287 a note saying the fix had moved to stable patch #8309 was flagged 20 minutes later, and the advisory told the operator to post `/reclarify`, which would only re-run the heal pipeline the note had said to leave alone. The classifier in `scripts/orchestrate_lib.py` now skips comments that carry the footer (`Generated by [Claude Code](https://claude.ai/code)` or `Generated with [Claude Code](https://claude.com/claude-code)`). A footer comment that starts with a slash command, such as a session's own `/reclarify`, or that has `/reclarify` on a later line that clarify routes, is still checked, and an earlier human reply is still flagged.
+
+What this means for operators: fewer false "Blocked issue has an unrouted reply" warnings on issues where a Claude Code session left a status note. Real unanswered replies are reported as before.
+
+- **The integration-sync conflict resolver now sees which sub-issues have merged, and its fingerprint check runs again.** `scripts/review_conflict_prepare.sh` reads the orchestrator's current `ORCHESTRATOR_STATE_V2` state instead of only the legacy V1 comment. A new switch, `CONFLICT_INTEGRATION_V2_STATE_ENABLED` (default `true`), turns this off.
+
+When an `orchestrator/project-*` integration branch hits a merge conflict, the prepare step puts the project's merged sub-issues and their `merged_issue_fingerprints` into the resolver prompt and into the file the resolver's fingerprint check reads. It read only `ORCHESTRATOR_STATE_V1` comments, but the poller writes only the chunked V2 format. So the newest V1 comment was the initial snapshot that `orchestrate.yml` posted before anything merged: the resolver got an empty merged list and a `{}` fingerprints file, and `scripts/review_conflict_resolve.sh` skips its fingerprint check for a file that small. Tracking issues created after `orchestrate.yml` moved its first post to V2 (refs #8291) have no V1 comment at all. The script now reads the newest complete V2 chain by the pipeline login, the same way `review_conflict_resolve.sh` already does, and falls back to V1 only when there is no V2 state.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Fingerprints file size below which the resolver skips its check | 2 bytes (`{}`) |
+| `CONFLICT_INTEGRATION_V2_STATE_ENABLED` default | `true` |
+| Workflow that forwards the switch | `.github/workflows/review_autofix.yml` (merge-conflict prepare step) |
+
+What this means for operators: integration-sync conflict resolution on orchestrator projects now gets the real list of merged work, and a resolution that breaks a merged sub-issue's fingerprint is caught and retried instead of passing unchecked. If that check starts blocking integration syncs you need to land, set the repository variable `CONFLICT_INTEGRATION_V2_STATE_ENABLED` to `false` to go back to the old V1-only read. Comments by other users are still ignored, an unavailable pipeline login still stops the run, and missing state still fails open as before.
+
+### For contributors
+
+The helper lookup matches `_resolver_test_repair_context`: `${SUPPORT_SCRIPTS_DIR}/orchestrate_state_v2.py`, then `${GITHUB_WORKSPACE}/.codex-workflow-src/scripts/orchestrate_state_v2.py`, absolute paths only, no symlinks, run with `python3 -I -B`. Both conflict scripts run in the `codex-agent` job of `review_autofix.yml`, which checks out `.codex-workflow-src`. `tests/test_review_conflict_prepare_state_author.py` covers V2-only, multi-chunk, stale V1 plus V2, forged V2, missing helper, symlinked helper, relative path and switch values.
+
+- **Big orchestrator projects no longer fail while posting their first state.** The "Build and post initial state" step in `.github/workflows/orchestrate.yml` now writes the state as an `ORCHESTRATOR_STATE_V2` chain of comments, the format the poller already writes.
+
+The step used to post one `ORCHESTRATOR_STATE_V1` comment and passed its whole body to `jq` as a command-line argument. Linux limits one argument to 128 KiB, so a big project's state failed with `jq: Argument list too long`, `gh api` then sent an empty body, and GitHub answered HTTP 422. A V1 body that size is also over GitHub's 65,536-byte comment limit. Tracking issue #8291 (31 issues in 20 waves, about 200 KB of state) failed this way in run 40789524145, after its Wave 1 issues were created. Wave 1 was not dispatched and the run was reported as failed. The poller later rebuilt the state on its own. The step now packs the state with `scripts/orchestrate_state_v2.py pack`, posts each chunk from a file, and logs `parts=<n> raw_bytes=<n>`. If the packer's file count does not match its declared total, the step fails rather than post an incomplete chain.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Linux per-argument limit that `jq --arg` hit | 128 KiB |
+| GitHub comment body limit | 65,536 bytes |
+| State size of tracking issue #8291 | about 200 KB, 31 issues in 20 waves |
+
+What this means for operators: decomposing a large plan no longer leaves a tracking issue without state and a failed orchestrate run. New tracking issues carry only V2 state comments. The poller already writes only V2, and its state reader tries V2 first.
+
+### For contributors
+
+`orchestrate_state_v2.py` is now in the required staging loop of the "Stage workflow support files" step in `orchestrate.yml`. `tests/test_orchestrate_initial_state_v2.py` runs the step's post block against a 200 KB state with a stubbed `gh_retry` and checks that `orchestrate_state_v2.py extract` returns the same state.
+
+- **The single-branch memory clone can now be switched off with `AI_MEMORY_SINGLE_BRANCH_CLONE_ENABLED=false`.** By default memory writes still clone only the memory branch tip.
+
+Memory writes in `scripts/ai_memory_lib.py` (`_clone_for_memory_branch`) clone only the memory branch tip (depth 1, single branch, no tags) since #8287, and fall back to a full clone when the branch does not exist yet or the shallow clone fails. `AI_MEMORY_SINGLE_BRANCH_CLONE_ENABLED` is an off switch for that fast path: unset, empty or `true` keeps it on, `false` runs the full clone directly, and any other value also runs the full clone and prints a warning. The extraction and compaction steps of `.github/workflows/memory_maintenance.yml` pass the repository variable of the same name to the helper. The "Extract repository learnings (fail-open)" step in `.github/workflows/memory_maintenance.yml` keeps its 10-minute step timeout and `continue-on-error: true` inside the 20-minute job cap.
+
+- **The review editor can now edit twinned `.claude/docs/` reference files, and a run that declines a fix only because its path is outside the sandbox now stops the head.** Refs #8250, where the editor diagnosed a CI failure in a `.claude/docs/` file correctly on every run but could not reach it, and the review sweep dispatched a full review 29 times on unchanged heads.
+
+`scripts/review_untrusted_workspace.py` admits `.claude/docs/<name>.md` (one level deep, not dot-prefixed) only when its twin `workflow-templates/.claude/docs/<name>.md` exists in both the verified workflow-support checkout and the PR, and the live copy already exists. This is the same rule `.claude/commands/*.md` uses, and the names are frozen in the same snapshot inventory. New `.claude/docs/` files, nested paths, `.claude/hooks/*` (other than `gh_api_write_guard.py`) and `.claude/settings*.json` stay excluded. The editor prompt tells it to edit both copies together.
+
+When the editor's summary reports `Change status: not-edited`, the commit step recorded no committed file, and at least one "Ignored suggestions" bullet ends with the reason `sandbox-excluded path`, the posted editor-summary comment ends with a `review-autofix-failure:v1` marker for the new non-retryable reason `review_editor_sandbox_path_excluded`. On the next dispatch the gate's identical-failure cap labels the head `ai:review-blocked` once, and heal intake posts one diagnosis comment and adds `ai:needs-human`. A new push resets the cap, and a new verified support commit re-arms it as before. The step logs `AUTOFIX_SANDBOX_EXCLUDED_ESCALATION pr=<n> head=<sha|unknown> findings=<count> outcome=marker|marker_unavailable`, with `reason=helper_missing|no_marker` after `marker_unavailable`. Heal intake's WARNING for this reason says to make the change by hand, not to merge a conflict. No new GitHub API call is made, and `REVIEW_FAILURE_FINGERPRINT_CAP_ENABLED=false` still turns the cap off.
+
+- **A PR-close cleanup run can no longer be dropped because another PR closed a minute later.** Each `pull_request.closed` run of `AI Cancel Runs on PR Close` now waits in its own concurrency group instead of one group shared by the whole repository.
+
+GitHub keeps only one waiting run per concurrency group and cancels the older one when a newer run joins. With one shared group, closing two PRs close together cancelled the first PR's cleanup run before it started. Its branch runs were left to the next 5-minute scheduled sweep, which waited behind the same queue. Release gate run 40794181365 failed this way: the smoke PR's close run 40814653574 was cancelled after 51 seconds when the close run for `ai/issue-8306` joined, and Phase 7 ran out of its 10-minute budget. Scheduled sweeps still share the original group `cancel-on-pr-close-<repo>`, so they keep running one at a time.
+
+| The numbers that matter | Value |
+| --- | --- |
+| PR-close run group | `cancel-on-pr-close-<repo>-pr-<N>` |
+| Scheduled sweep group | `cancel-on-pr-close-<repo>` (unchanged) |
+| Workflow | `.github/workflows/cancel_on_pr_close.yml`, job `cancel-active-runs` |
+
+What this means for consumer repos: on the next `@stable` sync, a closed PR's queued and running pipeline runs are cancelled by that PR's own close run, even when several PRs close at once. Nothing needs to change in the wrapper `ai-cancel-on-pr-close.yml`.
+
+### For contributors
+
+Close runs for different PRs and a scheduled sweep can now overlap. That is safe: a cancel request for a run that has already finished or been cancelled fails softly and is logged. `scripts/review_merge_train.sh release` claims each queued PR by deleting its label, so only one caller can release it. The orchestrate poller already ran `release` outside this group. `tests/test_review_merge_train.py::test_cancel_on_close_event_runs_get_their_own_concurrency_group` pins the group expression.
+
+- **Planners now keep `## Deferred scope` to bullets only, and the heal hold comment says why a visible section was rejected (#8327).** The parser behind partial delivery and the heal counterfactual gate (`scripts/partial_delivery.py`) treats any prose line inside `## Deferred scope` as malformed, but the plan prompt never said so. The plan for heal issue #8327 ended that section with a one-sentence note after three valid bullets, so its `HEAL_COUNTERFACTUAL: PARTIAL: e2e-smoke-test` line was held with `deferred_scope_missing` even though every bullet named the job (plan run 40820071344).
+
+  Rule 12 of the plan prompt and the heal counterfactual prompt now state that the section holds only `- ` bullets and that any note goes in another section. The `deferred_scope_missing` hold comment, posted by `plan.yml` and by the poller, now adds that the section must appear once and hold only `- ` bullets, because a prose line or note inside it makes it unreadable. The parser and the gate's decisions are unchanged.
+
+  What this means for maintainers: a heal plan with a correctly deferred `PARTIAL` result is no longer held over a stray note, and a partially delivered issue no longer closes at merge for the same reason. When a hold does say `deferred_scope_missing`, look for a non-bullet line inside the section.
+
+- **The release gate no longer reports a cancel-on-close run that never finished as SKIPPED (#8327).** When Phase 7 of `test-and-mark-stable.yml` found the PR-close run of `internal-cancel-on-pr-close` but the run was still `pending` or `queued` when `PHASE7_WAIT_BUDGET_MINUTES` ran out, the step wrote an empty `status=`, and the results table printed `SKIPPED (no PR to close)` and "ALL PHASES PASSED" (run 40794181365). The step now logs `::error::cancel-on-close run #<id> did not complete within <n>m (status=<status>)`, writes `status=timeout` and `cancel_run_id`, and fails, the same way the already-closed path does. The results table also reports `FAILED (no status)` instead of SKIPPED when a smoke PR exists but Phase 7 wrote no status.
+
+  For operators: a run that waits behind the cancel-on-close job's shared concurrency group now shows as a Phase 7 timeout. The concurrency-group fix comes in a separate change.
+
+- **The `@stable` sync no longer wipes a consumer's npm audit allowlist or breaks ESM repos.** `security/dependency-audit-allowlist.json` is now seed-only, and the vendored `check-npm-audit.js` runs under both CommonJS and `"type": "module"`.
+
+`.github/workflows/update_workflows.yml` used to overwrite both audit-gate files on every sync. It reset the consumer's allowlist to `[]` and put back a CommonJS script that crashes in ESM packages, so the consumer's npm Audit Gate failed after each release. In `shubhodeep1/multi-user-ai-agent` this happened about 9 times, each time followed by an AI fix that the next sync undid, until shubhodeep1/multi-user-ai-agent#316 blocked. The allowlist is now created only when missing and is never overwritten. The script loads core modules with `process.getBuiltinModule()` and keeps syncing as before.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Sync-and-restore cycles in multi-user-ai-agent | about 9 (2026-09 to 2026-10) |
+| Minimum Node.js for `check-npm-audit.js` in an ESM package | 20.16 or 22.3 (CommonJS packages keep older Node.js) |
+| New contract field | `managed_files[].seed_only` (boolean, default `false`) |
+
+What this means for consumer repos: advisory entries you add to `security/dependency-audit-allowlist.json` survive every sync, and the audit gate runs in ESM packages. A repo whose allowlist was already reset still has to restore its entries once.
+
+### For contributors
+
+`scripts/build_sync_manifest.py` keeps seed-only targets in `allowed-paths` but drops them from `managed-paths` and `managed-digests`, so the security audit, heal intake and validation-owner classifiers treat the allowlist as consumer-owned.
+
+- **Activation verification no longer opens fix issues for work an open pull request already delivers, and plans no longer wait on another pull request.**
+
+When a merge left a code gap that an open pull request was already fixing, `scripts/activation_verify.sh` still opened an `ai:activation-fix:v1` issue for it. The pipeline then planned "wait for that pull request", and implement, which can only change files, ended the run as `BLOCKED` (tele-funtoken-msg-scoring#4992, run 40815203511). The verifier now sees the repository's open pull requests and can mark such a gap as in progress in one of them. The verdict comment still lists the gap, but no fix issue is opened for it. The plan prompt now reports a `PLAN_SELF_CHECK: BLOCKER` naming the open pull request, so the issue waits on the blocked path instead of spending an implement run, and the clarify-respond prompt no longer writes steps that post comments or wait on other pull requests.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Open pull requests passed to the verifier | Same-repository PRs by trusted authors, among the 50 most recently updated |
+| Extra GitHub API calls per verification | 1 (`GET pulls?state=open`) |
+| Body text kept per pull request | 1500 characters |
+
+What this means for operators: activation verdicts may now show `(fix in progress in open PR #N)` next to a code gap, and no fix issue appears for that gap. If that pull request is closed without merging, the gap is recorded only in the verdict comment.
+
+- **The planner is told to keep prose and placeholder paths out of a plan's `## Files likely to change` section (#8339).** A plan for #8339 put a paragraph under its file list that mentioned "a bare `scripts/<helper>` string". The plan approval gate in `scripts/files_touched_scope_guard.py` scans every protected token in that section, reads `scripts/<helper>` as the directory `scripts/`, and holds the plan with `path_not_granted`. A directory can never be an exact grant, so the plan waited for a maintainer's `/approved`.
+
+  The plan prompt (`prompts/_templates/mode-plan.txt`, its rendered copy `prompts/mode-plan.txt`, and the inline fallback in `scripts/run_plan_codex.sh`) now says the section holds only the path bullets, with no prose paragraphs and no placeholder path such as `scripts/<helper>`. The gate itself is unchanged: it still fails closed on any directory, glob or placeholder it finds in the section, because a placeholder there can stand for a new protected file the plan did not name.
+
+  What this means for operators: fewer plans should stop at `ai:awaiting-approval` because of explanatory text in the file list. A plan that still has such a token is held as before, and replying `/approved` after reading it continues the run.
+
+- **The release gate no longer fails validation-refresh runs that waited for a runner.** Its validation-refresh watch now allows 30 minutes of runner queueing on top of the refresh job's own 60 minutes, and the alt-model check posts `/approved` once instead of on every poll.
+
+The gate's validation-refresh watch counts from the moment it dispatches the run, so time spent waiting for a runner used up the same budget as the run itself. In release gate run 40831286935 the run waited 20m22s for a runner, ran for 41m45s and finished with `success`, but the gate had given up 5 seconds earlier and blocked the release. The `orphan-workflows-test` job in `.github/workflows/test-and-mark-stable.yml` now waits up to 5520 seconds for the run, and its step and job time limits were raised to fit. In the same run the `e2e-alt-model-test` wait loop posted about 67 `/approved` comments while the canary issue waited for approval. Each comment starts every workflow triggered by issue comments, and the extra implement runs queued behind each other. The loop now posts once each time the issue enters `ai:awaiting-approval`, retries when posting fails, and posts once more if the issue is still waiting 10 minutes after a post (implement can skip before it changes the label).
+
+| The numbers that matter | Before | Now |
+| --- | --- | --- |
+| validation-refresh watch window | 3720 s | 5520 s |
+| validation-refresh step time limit | 65 minutes | 95 minutes |
+| `orphan-workflows-test` job time limit | 135 minutes | 165 minutes |
+| `/approved` posts while awaiting approval | one per 20 s poll | one per arrival, plus one per 10 minutes still waiting |
+
+What this means for operators: a release no longer fails because validation-refresh waited in the runner queue for up to about 30 minutes. A run that really hangs is reported after up to 92 minutes instead of 62.
+
+### For contributors
+
+`scripts/dispatch_and_watch_workflow_run.sh` and its other callers are unchanged. Tests: `tests/test_validation_refresh_workflow_contract.py` (the watch window includes the queue allowance) and `tests/test_test_and_mark_stable_alt_model_cleanup_pr_selector.py` (runs the alt-model wait loop against a fake `gh`: one post per arrival, a new post after a re-plan, one retry after a failed post). Not changed yet, because the evidence does not show the cause: the e2e-smoke-test Phase 3b implement-run tracker, the alt-model 4500-second deadline, and a separate "still queued" error in the dispatch helper.
+
+- **The stable release gate now follows the Implement run that is doing the work, and gives the pre-push test gate step its own wait limit.** This backports two `main` fixes (#8243, #8259) to `stable`'s `.github/workflows/test-and-mark-stable.yml`.
+
+Release run 40876853022 failed in Phase 3b ("Wait for PR creation") with `Implement phase stalled — no activity for 30 minutes`, nine minutes before the smoke PR existed. Two things went wrong. First, Phase 3b read its step-progress signal from the newest matching Implement run, which was a duplicate held `pending` by the per-issue concurrency group, so it never saw the working run's steps change. Phase 3b now watches the newest `in_progress` matching run (`IMPL_RUN_ID_WORKING`), looks for it on later pages when a full first page holds only a pending duplicate, and falls back to the newest run when none is in progress. Second, the working run's "Pre-push affected-test gate" step ran 30m28s, longer than the 30-minute inactivity limit on its own. While the watched run is in that step, Phase 3b now uses `PREPUSH_GATE_STEP_STALL_MINUTES` instead; every other step keeps the 30-minute limit, and a value at or below it never shortens it. A non-numeric value falls back to the normal limit. The release gate's serial budget check counts the extra minutes, so the default still fits the 300-minute job timeout.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Normal Phase 3b inactivity limit (unchanged) | 30 minutes |
+| `PREPUSH_GATE_STEP_STALL_MINUTES` default (same as `main`) | 35 minutes |
+| Pre-push gate step in run 40876853022 | 30m28s |
+| Conservative serial budget / job timeout | 300 / 300 minutes |
+
+What this means for operators: a release gate whose smoke implement run spends up to 35 minutes in the pre-push gate step, or that has a queued duplicate Implement run beside the working one, no longer fails Phase 3b. The stall error, `status=timeout` / `status=implement_failed` and the `stall-diag` diagnostics from #8379 are unchanged; when the gate step's limit is the one that fires, the error names it ("(pre-push gate step: limit 35m)"). An Implement run created before the gate's own `/approved` (for example by plan auto-approval) is still outside the watched window; widening that window is separate work.
+
+### For contributors
+
+The identifiers and the default match `main`, so the next `main` to `stable` promotion merges cleanly. Tests: `tests/test_test_and_mark_stable_plan_polling_guard.py` (working-run selection, later-page lookup, the gate step's own limit, the normal limit for other steps, non-numeric values, and a replay of this incident) and `tests/test_test_and_mark_stable_review_blocked_budget.py` (budget validation and the 300-minute serial budget).
+
+- **A refused Claude fallback with reason `no_credential` now says why the pool had no account.** The engine fallback report adds the Claude pool step's own reason (for example `crashed`, `cli_missing` or `broker_refused_workflow_sha_unverifiable`) as `pool_reason=<token>` to its log line, its Telegram alert and the step summary.
+
+`no_credential` covers many different pool step outcomes: an install failure of the Claude CLI, a broker refusal or outage, failed account probes, or a missing OIDC token. Until now the report named none of them, so a heal issue such as the one for binance-blessings run 40951784257 could not tell which one happened. `scripts/ai_engine_fallback_report.sh` now shows the token the heal payload gets: a non-empty `CLAUDE_POOL_REASON`, else the reason file the pool step writes (`${RUNNER_TEMP}/claude-pool-reason`, or `CLAUDE_POOL_REASON_FILE`), read with the same rules as `ai_engine_no_account_reason`: no symlinks, at most 64 bytes, and only a token matching `[a-z0-9_]{1,60}` is shown. A missing, symlinked or malformed file shows `pool_reason=unavailable`. The key is added only to `no_credential` pairs, before `detail=` on the `skip_dispatch` lines so `detail` stays last.
+
+What this means for operators: open the run named in a `no_credential` heal issue and read the `AI_ENGINE_FALLBACK_REPORT` line, the alert or the step summary to see the pool outcome. Routing does not change: `no_credential`, the fallback record format and the heal fingerprint are the same as before. The heal payload's `Claude pool step reason: <token>` evidence line comes from the separate #8406 change, not from this one.
+
+### For contributors
+
+Tests in `tests/test_ai_engine.py`: `test_report_names_the_pool_reason_for_no_credential` (fails without the fix; also checks the dispatched payload differs only by the #8406 evidence line with and without the reason file), `test_report_pool_reason_unavailable_when_unreadable`, `test_report_pool_reason_only_labels_no_credential`, `test_report_pool_reason_keeps_detail_last_on_a_denied_dispatch`, `test_no_account_reason_output_is_unchanged_by_the_pool_reason` and `test_report_pool_reason_suffix_uses_the_env_without_a_file`. The `agents.d/8392-engine-fallback-pool-reason.md` fragment adds `pool_reason=` to the `AI_ENGINE_FALLBACK_REPORT` key list.
+
+- **A PR that edits both copies of a `.claude/` file differently no longer leaves `main`'s CI red (#8405).** #8316 changed `workflow-templates/.claude/hooks/prepush_affected_tests.py` and its live `.claude/` copy in one commit, and the two ended up different. PR CI tolerated the drift because the PR changed the template, and the post-merge sync skipped the path because the live copy changed in the same push (`CLAUDE_LIVE_SYNC nothing_to_sync`), so strict push CI failed on every later push to `main`. PR-mode parity (`tests/claude_template_drift.py` `pending_template_paths()`) now refuses to tolerate a drifted path when the PR changed both its template and its live copy. The real sync in `scripts/sync_claude_live_copies.py` now copies the template over the live file when a push (or, for a skipped or failed earlier run, the same last commit) changed both copies and they still differ, logging `CLAUDE_LIVE_SYNC both_changed path=... action=template_wins`. Those paths still go through the existing provenance routing unchanged; when the both-changed commit is the last commit in the push that touched the template, there are no later template commits to authorize, so the path lands on the held draft PR (`reason=no_template_commits`) for a human to merge; a later template-only commit in the same push goes through the normal provenance check. `sync --dry-run` (CI parity prep) does not apply this recovery and logs `action=left_for_parity`, so PR CI stays strict. A push that changed only the live copy is still left alone, and allowlisted divergent paths are unaffected. Refs #8405.
+
+- **A malformed `seed_only` flag in the audit-gate contract now stops the sync manifest build instead of being read as `false`.** This extends the seed-only allowlist fix described in `changelog.d/8334-audit-gate-seed-only-allowlist.md` (Refs shubhodeep1/multi-user-ai-agent#322).
+
+`scripts/build_sync_manifest.py` (`allowed-paths`, `managed-paths` and `managed-digests`) now fails when a `managed_files` entry has a `seed_only` value that is not a boolean, as `scripts/apply_audit_gate_assets.py` already did. Before, a value such as the string `"true"` would have made the npm audit allowlist a managed file again, so the sync would overwrite it. `scripts/workflow_failure_heal.py` no longer maps an upstream source to a seed-only target, so a security finding on a consumer's allowlist is not filed as a coding-workflows fix. When the existing seed-only target is a symlink or a directory, the "Apply canonical audit-gate assets" step now prints a warning and still leaves it untouched.
+
+What this means for consumer repos: nothing changes for a correct contract. The allowlist stays consumer-owned once it exists.
+
+- **The pre-push test gate no longer blames a change for a test whose baseline re-run ran out of time.** Such a test is now reported as unverified, so implement skips the repair turn and the second gate run it used to trigger.
+
+The gate re-runs failing tests on the merge-base to tell failures the change caused from ones it inherited. When a slow test file used most of the 15-minute budget, its baseline re-run got only the time left, was stopped, and the gate counted the test as caused by the change. Implement then ran a repair turn and a second full gate run, about 30 minutes of gate time for a one-line edit. That pushed the E2E smoke test's implement phase past its 30-minute inactivity limit, which failed the release gate on 2026-10-28 (run 40608957733) and twice on 2026-10-29 (runs 40831286935 and 40876853022, release v1.40.3). The gate now reports these tests as `unverified` with reason `baseline_timeout` (or `baseline_error` when the re-run could not start).
+
+| The numbers that matter | Value |
+| --- | --- |
+| Gate time on the smoke canary edit, before | about 30 minutes (two 15-minute runs plus a repair turn) |
+| Gate time on the smoke canary edit, after | one run, at most 15 minutes |
+| Slow test file behind it | `tests/test_implement_post_codex_recovery.py`, about 13 minutes in the gate sandbox, failing on both trees |
+| New `unverified` reasons | `baseline_timeout`, `baseline_error` |
+
+What this means for operators: a gate summary may now list a test as unverified with `baseline_timeout` where it used to list it under "Failures caused by this change". The implement and review-side gate steps start a repair only for failures caused by the change, so neither starts one for it. Like any unverified result, it does not hold the push either: CI on the pushed commit still runs the test in full.
+
+- **The pre-push test gate's sandbox can now run the repository's shell-script tests.** Its `/tmp` allows executables, and all three images it runs in now install `jq`.
+
+The gate runs selected tests in a credential-free container. That container mounted `/tmp` with Docker's default `noexec`, so tests that write a stub script to a temp dir and run it failed or hung. The images also lacked `jq`, which most `scripts/*.sh` call. Both broke tests on the change and on the merge-base alike, so the gate reported noise. Its repair turn then "fixed" tests the change never touched. On PR #8371 the review editor and the gate's repair turn kept adding and removing the same fixture in `tests/test_promote_main_cycle.py`, until the review stopped with "editor changes lost".
+
+| `tests/test_promote_main_cycle.py` in the gate sandbox | Result |
+| --- | --- |
+| Before (no `jq`, `/tmp` noexec) | 63 of 68 failed, 741 s |
+| `/tmp` exec only | 63 of 68 failed (`jq: command not found`) |
+| `jq` only | 63 of 68 failed, 741 s |
+| After (both) | 68 of 68 passed, 286 s |
+
+| Image | Gate it serves |
+| --- | --- |
+| codex-isolated, generated in `scripts/codex_isolated_exec.sh` | implement |
+| `scripts/review_sandbox/Dockerfile` | review autofix and conflict resolver |
+| `scripts/clarify_sandbox/Dockerfile` | heal |
+
+What this means for operators: gate summaries should list far fewer "inherited" failures, and repair turns stop editing unrelated test files. The changed Dockerfiles produce new image tags. `publish-sandbox-images.yml` publishes them on the push to `main`, and until then runners build them locally.
+
+- **The unblock judge now sends the harness heal report it plans, instead of dropping it.** Refs #7913.
+
+When the unblock judge decided that a blocked item's fix belongs in the shared workflow harness, it filed no fix-up but also sent nothing, because the step that should send the report was missing. The item said a report was on its way, and nothing arrived.
+
+The judge now sends one workflow failure heal report to coding-workflows for such an item, with the item's escalation label, the repository's recent failed runs and the run's identity. For a project's item it then asks the poller to hold the project until the harness fix ships. If the report cannot be sent, no hold is requested and a WARNING is sent.
+
+What this means for operators: harness problems found by the unblock judge now reach coding-workflows as heal issues. Each judged verdict logs one `UNBLOCK_TARGET_REPO_GUARD` line saying where its work went. Set `UNBLOCK_JUDGE_TARGET_REPO_GUARD_ENABLED=false` to restore the old behaviour, or `WORKFLOW_HEAL_ENABLED=false` to skip the report; you then get a WARNING telling you to file the harness change yourself.
+
+- **Validation now knows which cycle it is on, so the cross-cycle escalation can fire.** When `VALIDATION_CYCLE` is not set, `scripts/validate_process.sh` takes the cycle from the newest "Runtime validation dispatched" comment on the tracking issue.
+
+Neither `validate.yml` nor the consumer `ai-validate.yml` wrapper passes `VALIDATION_CYCLE`, so every run counted as cycle 1 and the escalation from repeated `needs_fixes` to `harness_error`, which needs cycle 3, never ran. The script now reads the `- Cycle: <N>` line of the newest dispatch comment written by the pipeline account. Comments by anyone else are ignored, and a missing or malformed line, a failed read or a run without a tracking issue keeps cycle 1. An explicit `VALIDATION_CYCLE` still wins. Each run logs `VALIDATION_CYCLE_SOURCE source=env|dispatch_comment|default cycle=<N>`. Refs #7913.
+
+The escalation also needed the failure markers from both earlier cycles, but the prior-comment read kept only the last three "Runtime validation" comments, and each cycle posts at least two, so the cycle N-2 marker was always cut off. The same read now also keeps every `validation-failure-fingerprint` marker for the escalation check, while the model context still gets the last three comments. When a `/revalidate` reset causes an older dispatch comment to be edited in place, the most recently updated dispatch comment decides the cycle, and a derived cycle is passed on to a self-heal re-run.
+
+The escalation counts only markers in comments by the pipeline account that were posted after the newest cycle-1 dispatch comment. A marker from another commenter, or one from before a `/revalidate` reset, cannot make a `needs_fixes` result escalate. When the pipeline account cannot be read, no marker counts and the run logs a warning.
 
 ### For contributors
 
@@ -7890,6 +10064,65 @@ Every install profile now ships `.github/workflows/ai-workflow-integrity.yml`. I
 | New repo variable (this repo) | `CONSUMER_DRIFT_REPAIR_ENABLED` (default on) |
 
 What this means for consumer repos: merge the sync pull request that adds `ai-workflow-integrity.yml`, remove any `allow_workflow_edits: false` from `ai-update-workflows.yml`, and move wrapper changes upstream. Once the default branch has the check, a branch ruleset requires it; repository admins can still bypass.
+
+- **The gh retry helpers no longer print command arguments or API responses in failure logs (#8095).** `gh_retry`, `gh_retry_to_file`, `_safe_gh_jq` and `gh_api_json_to_file` in `scripts/gh_helpers.sh` used to print every argument of a failed call, including comment bodies passed as `-f body=...`, titles and field values. `gh_api_json_to_file` also printed the first 50 lines of an invalid-JSON response. These messages now name the gh subcommand, the `gh api` endpoint without its query, or a plain issue/PR number, plus the flag names that were passed, at most 200 characters. An invalid JSON response is logged as one line: `gh api response summary (attempt N/M): bytes=<n> sha256=<12 hex> category=empty|invalid_json`. Only the command part of each message changed; the rest of the wording, the levels, exit codes and retries are unchanged. Logs no longer show flag values, so to find the failing call, use the endpoint and flag names. The inline fallback copies of these helpers in `plan.yml`, `orchestrate.yml` and `review_autofix.yml` still print their arguments; they are left for a follow-up.
+
+- **In Auto mode, the `gh api` permission guard now refuses a call whose argument holds an unquoted `$VAR` or backtick, instead of leaving it to Auto mode's classifier.** A command like `EP="-XDELETE repos/o/r/git/refs/heads/x"; gh api $EP` could delete a branch with no fixed check in front of it.
+
+The guard reads `$EP` as one GET endpoint, so it treated the call as a read, and in Auto mode it gave no decision (#8198). Bash splits the variable into `-XDELETE repos/...`, so the delete ran on the classifier's judgement alone. In Auto mode such a call is now denied, and the reason tells the session how to rewrite it: one plain `gh api` call per ID, or a `for ID in 1 2 3; do gh api .../$ID; done` loop over literal IDs, which is still allowed. In every other mode these calls still ask, as before.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Auto-mode outcome for an unquoted `gh api` argument | deny (was no decision) |
+| Commands still allowed | the validated literal-ID read loop |
+| Other permission modes | unchanged (ask) |
+
+What this means for operators: an Auto-mode session that ran a `gh api` loop with a file redirect, a `grep`, or a later `python3` step over `$i` is now refused once and retries with plain calls. No prompt waits for a person.
+
+- **`/investigate-issue`, `/analyze-log` and `/apply-url` now download external URLs through a safe fetch helper instead of raw `curl`.** The helper refuses plain HTTP and any host that resolves to a private or internal address, including redirect targets.
+
+The three synced commands used `curl --fail-with-body -sSL -o <path> <url>` for raw log, artifact and PDF URLs, which followed redirects anywhere, including into internal networks. They now run `(cd .claude && python scripts/safe_fetch_url.py --url <url> --output <absolute path>)`. The helper ships with the existing `.claude/` sync in `update_workflows.yml`, so every consumer gets `.claude/scripts/safe_fetch_url.py` on its next sync with nothing to install. It checks every DNS answer and every redirect hop, pins the connection to the address it checked, prints the final HTTP status, and exits 1 without keeping the error page on any failure or non-2xx status. The `/apply-url` `Bash` permission now names the helper instead of `curl`, and the PDF flow still runs `pdftotext` on the downloaded file.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Command files converted (template and live copy) | 3 + 3 |
+| Allowed scheme | `https://` only |
+| Redirects followed | 5 by default, 20 at most |
+| Cap per request (each redirect hop is one request) | 100 MiB and 120 s by default |
+
+What this means for consumer repos: after the next `@stable` sync, a fetch of an `http://` URL or of a host on a private network fails on purpose instead of downloading. Fetch GitHub Actions logs through the MCP tools or `gh run view` as before. shubhodeep1/radateeree-resort.com can turn on its `SAFE_FETCH_COMMAND_GRANT_UNSET_OPERATOR_STEP` check once the converted files reach its `main`.
+
+- **The gh retry helpers no longer dump raw stderr after a final failure.** After their `failed after N attempts` error line, `gh_retry`, `gh_retry_to_file` and `gh_api_json_to_file` in `scripts/gh_helpers.sh`, and `gh_api_retry` after its `GH_API_RETRY outcome=permanent` or `outcome=gave_up kind=transient` line, used to print the last attempt's stderr unescaped and without a size limit, so an API error body line starting with `::` could be read as a workflow command. They now print it as one escaped `::warning::  stderr:` line, the same shape the per-attempt warnings use, capped at the first 2048 bytes with NUL bytes removed and a ` [truncated]` suffix when cut. The per-attempt `::warning::  stderr:` lines of `gh_retry`, `gh_retry_to_file` and `gh_api_json_to_file`, which were already escaped, now use the same 2048-byte cap. The error line, return codes, stdout handling and temp-file cleanup are unchanged. The poller's final-merge refusal text (`final_merge_error` and the "Final merge blocked" comment) drops the `stderr: ` prefix and decodes the escaping, so it still shows GitHub's message as before. Refs #8504.
+
+- **An issue title with a line break can no longer add environment variables to the clarify workflows.** Line breaks in the title are now replaced with spaces before the title is saved for later steps.
+
+`.github/workflows/clarify.yml` ("Fetch issue metadata") and `.github/workflows/orchestrate_clarify_respond.yml` ("Fetch issue and tracking context") write the issue title from the GitHub API to `$GITHUB_ENV` as one `ISSUE_TITLE=<title>` line. A CR or LF in the title would have made the text after it a new assignment for every later step. Both steps now replace CR and LF with spaces before that write and log `::warning::ISSUE_TITLE_NEWLINE_STRIPPED issue=<number>`, without the title text, when they do. The job still runs, and `ISSUE_TITLE` keeps its name and single-line form. Refs #8895.
+
+- **Removing the `ai:orchestrator-tracking` label no longer turns an integration PR's readiness check green.** The readiness status now fails closed when the tracking label is missing, unless the PR carries the override label.
+
+`scripts/check_integration_pr_readiness.py` used to post a neutral `success` on the `orchestrator/integration-pr-not-ready` context when an `orchestrator/project-<N>` head pointed at an issue without `ai:orchestrator-tracking`, without checking the task list. It now posts `failure`, logs `::error::[integration-pr-readiness] issue #N is not labeled ai:orchestrator-tracking; ...`, and names `ai:override-incomplete-merge` as the escape valve. With that override label on the PR, it posts `success` with a description that records the missing tracking label. When the labels come from `--tracking-labels-file` (the poller's cached snapshot) and lack the tracking label, the script re-reads the issue's labels once before failing closed, so a stale snapshot does not post a false failure; if that read fails, the snapshot is used. Exit codes are unchanged: 0 after a posted status, 1 when the status POST fails. Refs #8924.
+
+- **The poller no longer prints raw tracking-issue comments to the Actions log when their JSON fails validation.** `scripts/orchestrate_poll_process.sh` used to dump the first 50 lines of the comments response, which holds user-controlled comment bodies and orchestrator state; a line starting with `::` was read as a workflow command. It now logs one `::warning::Comments response summary for issue #<n>: bytes=<n> sha256=<12-hex|unavailable> category=<empty|invalid_json|non_array>` line, the same shape `gh_api_json_to_file` uses since #8095. The poller still proceeds with an empty comment list. Refs #8941.
+
+- **The consumer workflow updater no longer puts `GH_PAT` in the upstream clone URL or its `.git/config`.** The clone of `coding-workflows@stable` and the later release-tag lookups now authenticate through a one-shot credential helper.
+
+`.github/workflows/update_workflows.yml` ("Fetch latest workflow templates from coding-workflows@stable") cloned the template repository from `https://x-access-token:<token>@github.com/...`. The token showed up in the clone's process arguments and was saved as `remote.origin.url` in the clone, which later steps keep on disk and run upstream scripts next to. The step now clones from `https://github.com/shubhodeep1/coding-workflows.git` and runs the clone, fetch, checkout and sparse-checkout through a step-local `upstream_git` helper that hands the token to git only through `credential.helper`, the pattern the release-verify step already uses. The tag lookups (`ls-remote`) in "Verify signed sync manifest", "Verify attested release manifest" and "Commit and push updates" use the same helper, so they still authenticate now that the remote URL carries no token. Step names, ids, outputs and reason codes are unchanged. Refs #8941.
+
+### For contributors
+
+The helper is a port of shubhodeep1/radateeree-resort.com `scripts/safe_fetch_url.py`; the commands keep the literal `python scripts/safe_fetch_url.py`, which that repo's test looks for. `tests/test_safe_fetch_url.py` covers the helper, the six command files and the documented invocation, and runs in `ci.yml` and both release gates.
+
+- **The `ai-review.yml` consumer wrapper now pins `actions/checkout` to a full commit SHA.** Its three scheduled support jobs used the movable `actions/checkout@v5` tag while holding `GH_PAT`, `OPENROUTER_API_KEY` and `TG_BOT_SECRET`.
+
+`workflow-templates/ai-review.yml` now uses `actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0` in the non-retryable backfill, security-hold sweep and provider-outage resume jobs. That SHA is the commit both the `v5` and `v5.1.0` tags point to today, so the checkout code that runs does not change. The sync renderer (`scripts/workflow_wrapper_refs.py`) already leaves action refs as written, so consumers get the pinned lines unchanged. A new guard test fails if any template adds a third-party `uses:` that is not pinned to a 40-hex SHA.
+
+| The numbers that matter | Value |
+| --- | --- |
+| Lines changed in `workflow-templates/ai-review.yml` | 83, 121, 161 |
+| Unpinned third-party `uses:` left in `workflow-templates/` | 0 |
+| Consumer finding cleared | fun-token-multi-chain#640, `review-mutable-checkout-tag-with-secrets` (2026-10-25 audit) |
+
+What this means for consumer repos: after the next `@stable` sync, `ai-review.yml` passes the R1 rule of a consumer's own workflow-ref pinning gate (for example fun-token-multi-chain's `Workflow Ref Pinning Gate`), so that gate can be made a required check on `main` without blocking every PR.
 
 ### For contributors
 

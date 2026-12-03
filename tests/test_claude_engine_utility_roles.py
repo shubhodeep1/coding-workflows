@@ -334,7 +334,13 @@ def test_heal_intake_routes_through_the_selector_from_its_own_directory() -> Non
 	):
 		assert needle in text
 	assert "source scripts/ai_engine.sh" not in text
-	assert text.count("env -u GH_TOKEN -u GITHUB_TOKEN -u TG_BOT_SECRET -u TG_ADMIN_CHAT_ID -u TG_CHAT_ID") == 2
+	# Exactly the two model launches (claude_run_selected and the codex fallback).
+	model_scrub = "env -u GH_TOKEN -u GITHUB_TOKEN -u TG_BOT_SECRET -u TG_ADMIN_CHAT_ID -u TG_CHAT_ID \\\n"
+	assert text.count(model_scrub) == 2
+	# The reproduction runner scrubs the model key as well.
+	assert "env -u GH_TOKEN -u GITHUB_TOKEN -u TG_BOT_SECRET -u TG_ADMIN_CHAT_ID -u TG_CHAT_ID -u OPENROUTER_API_KEY \\\n" in text
+	# Two diagnosis launchers plus the reproduction runner (_heal_run_reproduction, #8490).
+	assert text.count("env -u GH_TOKEN -u GITHUB_TOKEN -u TG_BOT_SECRET -u TG_ADMIN_CHAT_ID -u TG_CHAT_ID") == 3
 
 
 def test_activation_verify_routes_through_the_trusted_selector() -> None:
@@ -512,6 +518,8 @@ LOG_ANALYSIS_JOBS = {
 	"analyze-commit-notify": ("LOG_SUMMARY", "LOG_ANALYSIS"),
 	"deep-audit": ("LOG_AUDIT",),
 	"api-redundancy": ("LOG_ANALYSIS",),
+	# Daily issue/PR audit (#10153), gated to the 06:00 run and its dispatch.
+	"collect-logs": ("ISSUE_PR_AUDIT",),
 }
 
 
@@ -532,7 +540,10 @@ def test_log_analysis_jobs_gate_claude_steps_on_the_engine(job: str) -> None:
 	assert 'ai_engine_stage_support "${GITHUB_WORKSPACE}" "${CLAUDE_ENGINE_SUPPORT_DEST}"' in run
 	for name, action in (("Install Claude Code CLI", "install-claude"), ("Resolve Claude credential", "claude-pool-token")):
 		step = steps[names.index(name)]
-		assert step["if"] == "steps.ai_engine.outputs.any_claude == 'true'"
+		# collect-logs runs the audit after earlier steps that may fail, so its
+		# setup steps also run then (`!cancelled()`), like the audit steps.
+		expected = "${{ !cancelled() && steps.ai_engine.outputs.any_claude == 'true' }}" if job == "collect-logs" else "steps.ai_engine.outputs.any_claude == 'true'"
+		assert step["if"] == expected
 		assert step["continue-on-error"] is True
 		assert step["uses"] == f"./.github/actions/{action}"
 	assert job_data["env"]["AI_ENGINE"] == "${{ vars.AI_ENGINE || '' }}"

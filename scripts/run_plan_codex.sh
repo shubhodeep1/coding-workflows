@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
-source scripts/gh_helpers.sh 2>/dev/null || true
+# Sibling helpers come from this script's own directory: the verified support
+# bundle (SUPPORT_SCRIPTS_DIR) in unified mode, the checkout's scripts/ under
+# the kill switch (docs/plans/remove-unattended-pipeline-stuck-states-plan.md
+# P2a). Prompt templates stay relative to the checkout working directory.
+RUN_PLAN_CODEX_SUPPORT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "${RUN_PLAN_CODEX_SUPPORT_DIR}/gh_helpers.sh" 2>/dev/null || true
 type gh_retry >/dev/null 2>&1 || gh_retry() { "$@"; }
 TOOL_CALL_BUDGET="${TOOL_CALL_BUDGET:-40}"
 
@@ -77,7 +82,7 @@ Create a structured implementation plan that includes:
    or a directory such as `scripts/`: the plan approval gate reads every `.github/`,
    `.claude/`, `scripts/`, `prompts/` and `workflow-templates/` token in this section, and a
    bare directory holds the plan for a human. Explain why a file changes in a later section.
-   Keep the section to those bullets: no prose paragraphs, and no placeholder path such as `scripts/<helper>`, which the gate reads as the bare directory `scripts/`.
+   Keep the section to those bullets: no prose paragraphs, and no placeholder path such as `scripts/<helper>`, which the gate reads as the bare directory `scripts/`. When the issue body has a `files_touched:` list, the gate also holds a plan that names a file off that list, so name one only when the plan cannot work without it, and never list a file you only might change. A new fragment the list does not name goes in `changelog.d/<this issue number>-<slug>.md` or `agents.d/<this issue number>-<slug>.md`, which are always in scope.
 2. Functions or modules to implement
 3. Data structures affected
 4. API or interface changes
@@ -99,9 +104,9 @@ Create a structured implementation plan that includes:
    necessary, emit `Reuse-audit: net-new (Layer 3) — <justification>` instead.
 10. Scope-mode justification requirement gate (current render: `PLAN_SCOPE_MODE_REQUIRED={{PLAN_SCOPE_MODE_REQUIRED}}`): emit
    a one-paragraph `Scope-mode justification:` block when the current render is
-   `true`. Place it immediately after the `Reuse-audit:` line when that line is
-   present; otherwise place it immediately after the `Scope-mode:` line. When the
-   current render is `false`, include the block whenever `Scope-mode:` is present.
+   `true`, right after `Reuse-audit:` (else `Scope-mode:`); when `false`, include it
+   whenever `Scope-mode:` is present. Put these three lines after Testing considerations,
+   never inside `## Files likely to change`: the plan approval gate reads a file named there as changed.
 11. Diagrams/failure-modes requirement gate (current render: `PLAN_DIAGRAMS_OPTIONAL={{PLAN_DIAGRAMS_OPTIONAL}}`):
    when the current render is `true`, plans may include the following sections
    between `API/interface changes.` and `Risks and edge cases.` only when they
@@ -185,6 +190,8 @@ Rules:
   on the current ref are NOT external inputs — they are codebase state the
   plan can address; note them under "Risks and edge cases" as a conflict (per
   the CONFLICT DETECTION rule above) and continue planning.
+- Sequencing wait: when the only blocker is another pull request that has not merged, an upstream change not yet in the `shubhodeep1/coding-workflows` `@stable` release, or another issue in this repository that must be finished first, emit exactly one line `WAITING: pr=<owner>/<repo>#<N>`, `WAITING: release=shubhodeep1/coding-workflows@stable contains=shubhodeep1/coding-workflows#<N>` or `WAITING: issue=<owner>/<repo>#<N>` instead of `BLOCKED:`. `pr` names this repository or `shubhodeep1/coding-workflows`; `issue` names this repository and never this issue. Emit no plan with it, and end with `STATUS: NOT_CLEAR`. When an open pull request already delivers this issue's work itself, follow the open-pull-request rule below instead.
+- Missing scope: when the issue body has a `files_touched:` list and the only blocker is that files the plan needs are outside it, emit the `BLOCKED: <short reason>` line and then one `SCOPE_MISSING: <repo-relative path>` line per missing file, at most 20, outside any code fence. Each names one exact file path as plain text, with no backticks or quotes: never a directory, a glob, a leading `/` or `..`. The unblock judge reviews these paths and may widen the scope, so emit no plan with them. Use `SCOPE_MISSING:` for nothing else; any other blocker takes the plain `BLOCKED:` line.
 - Implement only writes repository files and opens one pull request; it
   cannot post comments, close issues, or check or wait for another pull
   request, so never plan such steps. When another open, unmerged pull
@@ -288,16 +295,37 @@ EOF
   # Inject the configurable tool call budget before the static heredoc
   echo "TOOL_CALL_BUDGET: ${TOOL_CALL_BUDGET}"
   echo
-  bash scripts/render_prompt.sh "${PROMPT_TEMPLATE_FILE}"
+  bash "${RUN_PLAN_CODEX_SUPPORT_DIR}/render_prompt.sh" "${PROMPT_TEMPLATE_FILE}"
   echo
-  REPO_LEARNINGS="$(cat "${RUNTIME_DIR}/repo_learnings.txt")" bash scripts/render_prompt.sh prompts/header.txt
+  REPO_LEARNINGS="$(cat "${RUNTIME_DIR}/repo_learnings.txt")" bash "${RUN_PLAN_CODEX_SUPPORT_DIR}/render_prompt.sh" prompts/header.txt
   echo
   echo "=== AI MEMORY CONTEXT ==="
   cat "${RUNTIME_DIR}/memory_context.txt"
   echo
   echo "=== PLANNING CONTEXT ==="
+  # Issues #9519 / #9520: item 1 tells the planner to name new fragments
+  # `changelog.d/<this issue number>-<slug>.md`, and the scope guard exempts
+  # only the exact number, so the planner must see it. Host-set, digits only;
+  # unset or malformed leaves the context unchanged.
+  if [[ "${ISSUE_NUMBER:-}" =~ ^[1-9][0-9]*$ ]]; then
+    printf 'Issue number: %s\n\n' "${ISSUE_NUMBER}"
+  fi
   cat "${PLANNING_CONTEXT_FILE}"
 } > "${CODEX_PROMPT_FILE}"
+
+# Attempt journal (issue #8428, P1): only with PERSIST_JOURNAL_ENABLED=true
+# (default false), append the issue's fenced journal after the dynamic
+# planning context. Off, or no journal yet: the prompt is unchanged.
+if [ "${PERSIST_JOURNAL_ENABLED:-false}" = "true" ] && [ -f "${RUN_PLAN_CODEX_SUPPORT_DIR}/attempt_journal.py" ] && [[ "${ISSUE_NUMBER:-}" =~ ^[0-9]+$ ]]; then
+  PYTHONDONTWRITEBYTECODE=1 python3 -B "${RUN_PLAN_CODEX_SUPPORT_DIR}/attempt_journal.py" render --repo "${GITHUB_REPOSITORY:-}" \
+    --issue "${ISSUE_NUMBER}" --out "${RUNTIME_DIR}/attempt_journal.txt" || true
+  if [ -s "${RUNTIME_DIR}/attempt_journal.txt" ]; then
+    {
+      echo
+      cat "${RUNTIME_DIR}/attempt_journal.txt"
+    } >> "${CODEX_PROMPT_FILE}"
+  fi
+fi
 
 if [ "${HEAL_ROUTE:-false}" = true ]; then
 	[ -s "${HEAL_EVIDENCE_FILE:-${RUNTIME_DIR}/heal_evidence.md}" ] || { echo '::error::Heal evidence bundle missing' >&2; exit 1; }
@@ -309,13 +337,108 @@ if [ "${HEAL_ROUTE:-false}" = true ]; then
 	heal_cf_prompt="prompts/mode-plan-heal-counterfactual.txt"
 	heal_cf_rendered=""
 	if [ -f "${heal_cf_prompt}" ] && [ ! -L "${heal_cf_prompt}" ] \
-		&& heal_cf_rendered="$(bash scripts/render_prompt.sh "${heal_cf_prompt}")" && [ -n "${heal_cf_rendered}" ]; then
+		&& heal_cf_rendered="$(bash "${RUN_PLAN_CODEX_SUPPORT_DIR}/render_prompt.sh" "${heal_cf_prompt}")" && [ -n "${heal_cf_rendered}" ]; then
 		{
 			echo
 			printf '%s\n' "${heal_cf_rendered}"
 		} >> "${CODEX_PROMPT_FILE}"
 	else
 		echo "::warning::HEAL_COUNTERFACTUAL prompt unavailable; the plan auto-approval gate will hold this heal plan"
+	fi
+fi
+
+# Done-check (issue #8427, P2): only with PERSIST_ACCEPTANCE_ENABLED=true
+# (default false, defaulted here per section 8), ask the planner for
+# `ACCEPTANCE:` lines. Off, or no fragment: the prompt is unchanged.
+if [ "${PERSIST_ACCEPTANCE_ENABLED:-false}" = "true" ]; then
+	acceptance_prompt="prompts/mode-plan-acceptance.txt"
+	acceptance_rendered=""
+	if [ -f "${acceptance_prompt}" ] && [ ! -L "${acceptance_prompt}" ] \
+		&& acceptance_rendered="$(bash "${RUN_PLAN_CODEX_SUPPORT_DIR}/render_prompt.sh" "${acceptance_prompt}")" && [ -n "${acceptance_rendered}" ]; then
+		{
+			echo
+			printf '%s\n' "${acceptance_rendered}"
+		} >> "${CODEX_PROMPT_FILE}"
+	else
+		echo "PERSIST acceptance outcome=skipped reason=prompt_absent"
+	fi
+fi
+
+# Evidence pack (issue #8427, P4): only with PERSIST_EVIDENCE_PACK_ENABLED=true
+# (default false, defaulted here per section 8), build the fenced pack on the
+# host (GH_TOKEN never reaches the model) and append it after the dynamic
+# context. Off, missing helper or empty pack: the prompt is unchanged.
+if [ "${PERSIST_EVIDENCE_PACK_ENABLED:-false}" = "true" ]; then
+	if [ -f "${RUN_PLAN_CODEX_SUPPORT_DIR}/evidence_pack.py" ] && [ ! -L "${RUN_PLAN_CODEX_SUPPORT_DIR}/evidence_pack.py" ]; then
+		# Re-planning: the newest earlier plan comment (last line
+		# <!-- ai:plan-proposal:v1 -->) by github-actions[bot] or an
+		# OWNER/MEMBER/COLLABORATOR, read from the comments plan.yml already
+		# fetched (no API call), goes in as the trusted --plan-file so files it
+		# plans to create reach the open-PR overlap check. None found: no flag.
+		evidence_plan_args=()
+		evidence_prev_plan="${RUNTIME_DIR}/evidence_previous_plan.md"
+		rm -f -- "${evidence_prev_plan}"
+		if [ -f "${ISSUE_COMMENTS_FILE:-}" ] && [ ! -L "${ISSUE_COMMENTS_FILE:-}" ] \
+			&& python3 -I -B -c '
+import json, sys
+text = open(sys.argv[1], encoding="utf-8", errors="replace").read()
+decoder, pos, comments = json.JSONDecoder(), 0, []
+while True:
+	while pos < len(text) and text[pos].isspace():
+		pos += 1
+	if pos >= len(text):
+		break
+	page, pos = decoder.raw_decode(text, pos)
+	comments.extend(page if isinstance(page, list) else [])
+marker = "<!-- ai:plan-proposal:v1 -->"
+best = None
+for c in comments:
+	if not isinstance(c, dict):
+		continue
+	user = c.get("user") if isinstance(c.get("user"), dict) else {}
+	if user.get("login") != "github-actions[bot]" and c.get("author_association") not in ("OWNER", "MEMBER", "COLLABORATOR"):
+		continue
+	body = c.get("body") if isinstance(c.get("body"), str) else ""
+	lines = [line.strip() for line in body.splitlines() if line.strip()]
+	if not lines or lines[-1] != marker:
+		continue
+	key = str(c.get("created_at") or "")
+	if best is None or key >= best[0]:
+		best = (key, body)
+if best is None:
+	sys.exit(1)
+open(sys.argv[2], "w", encoding="utf-8").write(best[1])
+' "${ISSUE_COMMENTS_FILE}" "${evidence_prev_plan}" 2>/dev/null && [ -s "${evidence_prev_plan}" ]; then
+			evidence_plan_args=(--plan-file "${evidence_prev_plan}")
+		fi
+		PYTHONDONTWRITEBYTECODE=1 timeout 300 python3 -B "${RUN_PLAN_CODEX_SUPPORT_DIR}/evidence_pack.py" build --repo "${GITHUB_REPOSITORY:-}" \
+			${evidence_plan_args[@]+"${evidence_plan_args[@]}"} \
+			--text-file "${PLANNING_CONTEXT_FILE}" --repo-root . --out "${RUNTIME_DIR}/evidence_pack.txt" || true
+		if [ -s "${RUNTIME_DIR}/evidence_pack.txt" ]; then
+			{ echo; cat "${RUNTIME_DIR}/evidence_pack.txt"; } >> "${CODEX_PROMPT_FILE}"
+		fi
+	else
+		echo "PERSIST evidence_pack outcome=skipped reason=helper_absent"
+	fi
+fi
+
+# Evidence broker (issue #8427, P11): only with PERSIST_EVIDENCE_BROKER_ENABLED=true
+# (default false, defaulted here per section 8), tell the planner how to ask
+# for evidence it cannot see. Off, or no fragment: the prompt is unchanged and
+# plan_evidence_broker_round (end of file) never re-runs the planner.
+evidence_broker_prompt_appended=false
+if [ "${PERSIST_EVIDENCE_BROKER_ENABLED:-false}" = "true" ]; then
+	evidence_broker_prompt="prompts/mode-plan-evidence-request.txt"
+	evidence_broker_rendered=""
+	if [ -f "${evidence_broker_prompt}" ] && [ ! -L "${evidence_broker_prompt}" ] \
+		&& evidence_broker_rendered="$(bash "${RUN_PLAN_CODEX_SUPPORT_DIR}/render_prompt.sh" "${evidence_broker_prompt}")" && [ -n "${evidence_broker_rendered}" ]; then
+		{
+			echo
+			printf '%s\n' "${evidence_broker_rendered}"
+		} >> "${CODEX_PROMPT_FILE}"
+		evidence_broker_prompt_appended=true
+	else
+		echo "PERSIST broker outcome=skipped reason=prompt_absent"
 	fi
 fi
 
@@ -337,7 +460,7 @@ fi
 # holds GH_TOKEN, the OpenRouter key or the checkout's .git. Model traffic,
 # including the provider-hosted web_search tool, goes through the host-side
 # broker. Isolation failures fail the attempt; Codex never runs on the host.
-CODEX_ISOLATED_EXEC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/codex_isolated_exec.sh"
+CODEX_ISOLATED_EXEC="${RUN_PLAN_CODEX_SUPPORT_DIR}/codex_isolated_exec.sh"
 
 # Claude engine (replace-claude-sessions plan Phase 5a). PLAN_ENGINE comes
 # from the workflow's "Resolve AI engine" step; anything but `claude` runs the
@@ -345,9 +468,9 @@ CODEX_ISOLATED_EXEC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/codex_isolate
 # as AI_ENGINE_FALLBACK) the attempt and the rest run codex (plan D1).
 PLAN_ENGINE="${PLAN_ENGINE:-codex}"
 if [ "${PLAN_ENGINE}" = "claude" ]; then
-  if [ -f scripts/ai_engine.sh ]; then
+  if [ -f "${RUN_PLAN_CODEX_SUPPORT_DIR}/ai_engine.sh" ]; then
     # shellcheck source=ai_engine.sh
-    source scripts/ai_engine.sh
+    source "${RUN_PLAN_CODEX_SUPPORT_DIR}/ai_engine.sh"
   else
     echo "AI_ENGINE_FALLBACK role=PLAN reason=support_missing" >&2
     PLAN_ENGINE="codex"
@@ -431,11 +554,11 @@ for attempt in $(seq 1 "${max_attempts}"); do
   fi
   plan_rc=0
   if [ "${HEAL_ROUTE:-false}" = true ]; then
-    MODEL_EDITOR="${attempt_model}" bash scripts/clarify_isolated_run.sh "${CODEX_PROMPT_FILE}" "${CODEX_OUTPUT_FILE}" "${RUNTIME_DIR}/codex_log.txt" "${PLAN_ENGINE}" PLAN || plan_rc=$?
+    MODEL_EDITOR="${attempt_model}" bash "${RUN_PLAN_CODEX_SUPPORT_DIR}/clarify_isolated_run.sh" "${CODEX_PROMPT_FILE}" "${CODEX_OUTPUT_FILE}" "${RUNTIME_DIR}/codex_log.txt" "${PLAN_ENGINE}" PLAN || plan_rc=$?
     if [ "${plan_rc}" -eq 75 ]; then
       PLAN_ENGINE=codex
       plan_engine_name="Codex"
-      MODEL_EDITOR="${attempt_model}" bash scripts/clarify_isolated_run.sh "${CODEX_PROMPT_FILE}" "${CODEX_OUTPUT_FILE}" "${RUNTIME_DIR}/codex_log.txt" codex PLAN || plan_rc=$?
+      MODEL_EDITOR="${attempt_model}" bash "${RUN_PLAN_CODEX_SUPPORT_DIR}/clarify_isolated_run.sh" "${CODEX_PROMPT_FILE}" "${CODEX_OUTPUT_FILE}" "${RUNTIME_DIR}/codex_log.txt" codex PLAN || plan_rc=$?
     fi
   elif [ "${PLAN_ENGINE}" = "claude" ]; then
     AI_ENGINE_MODEL_HINT="${MODEL_EDITOR}" AI_ENGINE_EFFORT_HINT="${MODEL_REASONING_EFFORT:-}" \
@@ -499,3 +622,89 @@ for attempt in $(seq 1 "${max_attempts}"); do
     exit 1
   fi
 done
+
+# BEGIN plan evidence broker (#8427 P11)
+# One evidence round (PERSIST_EVIDENCE_BROKER_MAX_ROUNDS, fixed at 1 in this
+# phase). Only with PERSIST_EVIDENCE_BROKER_ENABLED=true and the request
+# fragment appended above: when the planner output ends `STATUS: NOT_CLEAR`
+# with `PLAN_SELF_CHECK: BLOCKER: evidence needed` and valid
+# `EVIDENCE_REQUEST:` lines, the host (holding GH_TOKEN; the model never does)
+# fulfils them, appends the fenced results to the prompt and runs the planner
+# once more on the engine and model the attempt loop ended with. The second
+# output replaces the first only when it is non-empty; otherwise the first
+# output is kept and plan.yml blocks it as before. A plan without requests
+# runs exactly once.
+plan_evidence_broker_round()
+{
+  local requests_file="${RUNTIME_DIR}/evidence_requests.json"
+  local results_file="${RUNTIME_DIR}/evidence_broker_results.txt"
+  local hash_file="${RUNTIME_DIR}/evidence_broker_hash.txt"
+  local rerun_output="${RUNTIME_DIR}/plan_output_broker.txt"
+  local request_count="" rerun_rc=0
+  [ "${PERSIST_EVIDENCE_BROKER_ENABLED:-false}" = "true" ] || return 0
+  [ "${evidence_broker_prompt_appended:-false}" = "true" ] || return 0
+  if [ ! -f "${RUN_PLAN_CODEX_SUPPORT_DIR}/evidence_broker.py" ] || [ -L "${RUN_PLAN_CODEX_SUPPORT_DIR}/evidence_broker.py" ]; then
+    echo "PERSIST broker outcome=skipped reason=helper_absent"
+    return 0
+  fi
+  rm -f -- "${requests_file}" "${results_file}" "${hash_file}" "${rerun_output}"
+  request_count="$(PYTHONDONTWRITEBYTECODE=1 timeout 60 python3 -B "${RUN_PLAN_CODEX_SUPPORT_DIR}/evidence_broker.py" validate \
+    --output-file "${CODEX_OUTPUT_FILE}" --repo "${GITHUB_REPOSITORY:-}" --out "${requests_file}")" || request_count=""
+  [[ "${request_count}" =~ ^[1-9][0-9]*$ ]] || return 0
+  PYTHONDONTWRITEBYTECODE=1 timeout 300 python3 -B "${RUN_PLAN_CODEX_SUPPORT_DIR}/evidence_broker.py" fulfil \
+    --requests "${requests_file}" --repo "${GITHUB_REPOSITORY:-}" --repo-root . \
+    --default-branch "${PLAN_ISOLATED_BASE_BRANCH:-}" \
+    --out "${results_file}" --hash-out "${hash_file}" || true
+  if [ ! -s "${results_file}" ]; then
+    rm -f -- "${hash_file}"
+    echo "PERSIST broker outcome=skipped reason=no_results"
+    return 0
+  fi
+  { echo; cat "${results_file}"; } >> "${CODEX_PROMPT_FILE}"
+  if command -v sanitize_codex_prompt_file >/dev/null 2>&1; then
+    sanitize_codex_prompt_file "${CODEX_PROMPT_FILE}"
+  fi
+  echo "${plan_engine_name:-Codex} planning evidence round: re-running the planner once with broker results."
+  # Same dispatch as one attempt of the loop above.
+  if [ "${HEAL_ROUTE:-false}" = true ]; then
+    MODEL_EDITOR="${attempt_model}" bash "${RUN_PLAN_CODEX_SUPPORT_DIR}/clarify_isolated_run.sh" "${CODEX_PROMPT_FILE}" "${rerun_output}" "${RUNTIME_DIR}/codex_log.txt" "${PLAN_ENGINE}" PLAN || rerun_rc=$?
+    if [ "${rerun_rc}" -eq 75 ]; then
+      PLAN_ENGINE=codex
+      rerun_rc=0
+      MODEL_EDITOR="${attempt_model}" bash "${RUN_PLAN_CODEX_SUPPORT_DIR}/clarify_isolated_run.sh" "${CODEX_PROMPT_FILE}" "${rerun_output}" "${RUNTIME_DIR}/codex_log.txt" codex PLAN || rerun_rc=$?
+    fi
+  elif [ "${PLAN_ENGINE}" = "claude" ]; then
+    AI_ENGINE_MODEL_HINT="${MODEL_EDITOR}" AI_ENGINE_EFFORT_HINT="${MODEL_REASONING_EFFORT:-}" \
+      claude_run PLAN "${CODEX_PROMPT_FILE}" "${rerun_output}" "${PWD}" 2> >(tee -a "${RUNTIME_DIR}/codex_log.txt" >&2) || rerun_rc=$?
+    if [ "${rerun_rc}" -eq 75 ]; then
+      PLAN_ENGINE="codex"
+      rerun_rc=0
+    fi
+  fi
+  if [ "${rerun_rc}" -eq 80 ]; then
+    # Claude capacity wait (issue #7370), as in the attempt loop: defer, never
+    # keep the first evidence-request output as the plan.
+    rm -f -- "${hash_file}"
+    echo "AI_ENGINE_CAPACITY_WAIT role=PLAN outcome=deferred stage=plan"
+    if [ -n "${GITHUB_ENV:-}" ]; then
+      { echo "SKIP_PLAN=true"; echo "CLAUDE_CAPACITY_WAIT=true"; } >> "${GITHUB_ENV}"
+    fi
+    exit 0
+  fi
+  if [ "${HEAL_ROUTE:-false}" != true ] && [ "${PLAN_ENGINE}" != "claude" ]; then
+    bash "${CODEX_ISOLATED_EXEC}" run --mode read-only -- --ask-for-approval never -c model_verbosity=low -c include_apply_patch_tool=true exec --skip-git-repo-check --model "${attempt_model}" --sandbox danger-full-access < "${CODEX_PROMPT_FILE}" > "${rerun_output}" 2> >(tee -a "${RUNTIME_DIR}/codex_log.txt" >&2) || rerun_rc=$?
+  fi
+  if [ "${rerun_rc}" -eq 0 ] && [ -f "${rerun_output}" ] && grep -q '[^[:space:]]' "${rerun_output}"; then
+    # Overwriting runtime files only: the first output is kept beside it.
+    cp -f -- "${CODEX_OUTPUT_FILE}" "${RUNTIME_DIR}/plan_output_first.txt"
+    cp -f -- "${rerun_output}" "${CODEX_OUTPUT_FILE}"
+    echo "PERSIST broker outcome=rerun_ok rounds=1"
+  else
+    # The final output never saw the results, so the journal records no hash.
+    rm -f -- "${hash_file}"
+    echo "PERSIST broker outcome=rerun_failed rc=${rerun_rc}"
+  fi
+  return 0
+}
+# END plan evidence broker (#8427 P11)
+plan_evidence_broker_round

@@ -337,7 +337,12 @@ def test_compute_waves_parallel_deps():
 # Tests: check-wave-status
 # ---------------------------------------------------------------------------
 
-def _run_check_wave_status(state: dict, labels: dict[str, list[str]]) -> dict:
+def _run_check_wave_status(
+	state: dict,
+	labels: dict[str, list[str]],
+	issue_states: dict[str, str] | None = None,
+	issue_state_reasons: dict[str, object] | None = None,
+) -> dict:
 	"""Run check-wave-status via the CLI and return parsed JSON."""
 	with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as f:
 		json.dump(state, f)
@@ -346,11 +351,17 @@ def _run_check_wave_status(state: dict, labels: dict[str, list[str]]) -> dict:
 	import io
 	from contextlib import redirect_stdout
 
+	args_attrs: dict[str, object] = {"state_file": state_path, "labels_json": json.dumps(labels)}
+	if issue_states is not None:
+		args_attrs["issue_states_json"] = json.dumps(issue_states)
+	if issue_state_reasons is not None:
+		args_attrs["issue_state_reasons_json"] = json.dumps(issue_state_reasons)
+
 	try:
 		buf = io.StringIO()
 		with redirect_stdout(buf):
 			orchestrate_lib.cmd_check_wave_status(
-				type("Args", (), {"state_file": state_path, "labels_json": json.dumps(labels)})()
+				type("Args", (), args_attrs)()
 			)
 		return json.loads(buf.getvalue())
 	finally:
@@ -489,6 +500,85 @@ def test_check_wave_status_closed_counts_as_failed():
 	assert result["any_failed"] is True
 	issues_by_gh = {i["github_issue"]: i for i in result["issues"]}
 	assert issues_by_gh[10]["status"] == "closed"
+
+
+def test_check_wave_status_closed_as_delivered_is_not_blocking():
+	"""Issue #10059: closed as completed + ai:closed + no blocking failure
+	label is "closed as already delivered". any_failed and every gate it
+	feeds stay as today; only any_failed_blocking is false."""
+	state = _make_state()
+	labels = {"10": ["ai:closed"], "11": ["ai:merged"]}
+	baseline = _run_check_wave_status(state, labels, issue_states={"10": "closed", "11": "closed"})
+	result = _run_check_wave_status(
+		state,
+		labels,
+		issue_states={"10": "closed", "11": "closed"},
+		issue_state_reasons={"10": "COMPLETED", "11": "completed"},
+	)
+	assert result["any_failed"] is True
+	assert result["any_failed_blocking"] is False
+	issues_by_gh = {i["github_issue"]: i for i in result["issues"]}
+	assert issues_by_gh[10]["status"] == "closed"
+	assert issues_by_gh[10]["closed_as_delivered"] is True
+	assert issues_by_gh[11]["closed_as_delivered"] is False
+	for key in ("wave_complete", "any_failed", "validation_dispatch_safe_despite_failures", "project_complete"):
+		assert result[key] == baseline[key], key
+	for got, base in zip(result["issues"], baseline["issues"]):
+		assert got["status"] == base["status"]
+		assert got["decision_source"] == base["decision_source"]
+	# Without reasons the item fails closed (blocking), same as today.
+	assert baseline["any_failed_blocking"] is True
+
+
+def test_check_wave_status_closed_not_delivered_stays_blocking():
+	# Plain loop rather than pytest.mark.parametrize: CI also runs this file
+	# through its own main(), which calls each test with no arguments.
+	cases: list[tuple[list[str], dict[str, object] | None]] = [
+		(["ai:closed"], {"10": "not_planned"}),
+		(["ai:closed"], {}),
+		(["ai:closed"], None),
+		(["ai:closed"], {"10": 1}),
+		([], {"10": "completed"}),
+		(["ai:closed", "ai:plan-failed"], {"10": "completed"}),
+	]
+	for labels_10, reasons in cases:
+		state = _make_state()
+		labels = {"10": labels_10, "11": ["ai:merged"]}
+		result = _run_check_wave_status(
+			state,
+			labels,
+			issue_states={"10": "closed", "11": "closed"},
+			issue_state_reasons=reasons,
+		)
+		issues_by_gh = {i["github_issue"]: i for i in result["issues"]}
+		case = (labels_10, reasons)
+		assert issues_by_gh[10]["status"] in ("closed", "implementation-failed"), case
+		assert result["any_failed"] is True, case
+		assert result["any_failed_blocking"] is True, case
+		assert issues_by_gh[10]["closed_as_delivered"] is False, case
+
+
+def test_check_wave_status_mixed_closed_kinds_stays_blocking():
+	state = _make_state()
+	labels = {"10": ["ai:closed"], "11": ["ai:closed"]}
+	result = _run_check_wave_status(
+		state,
+		labels,
+		issue_states={"10": "closed", "11": "closed"},
+		issue_state_reasons={"10": "completed", "11": "not_planned"},
+	)
+	issues_by_gh = {i["github_issue"]: i for i in result["issues"]}
+	assert issues_by_gh[10]["closed_as_delivered"] is True
+	assert issues_by_gh[11]["closed_as_delivered"] is False
+	assert result["any_failed"] is True
+	assert result["any_failed_blocking"] is True
+
+
+def test_check_wave_status_issue_state_reasons_must_be_object():
+	state = _make_state()
+	result = _run_check_wave_status(state, {"10": ["ai:closed"]}, issue_state_reasons=["completed"])  # type: ignore[arg-type]
+	assert result["ok"] is False
+	assert "issue_state_reasons_json" in result["error"]
 
 
 def test_check_wave_status_final_wave_one_closed_rest_merged_is_complete_but_failed():
@@ -1400,6 +1490,27 @@ def _assert_detect_stalls_skips_latch_label(latch_label: str) -> None:
 	assert stalls[0]["recovery_action"] == "auto_approve"
 
 
+def test_detect_stalls_skips_workflow_heal_escalated_latch():
+	"""Issue #9248: a heal issue the workflow-failure heal intake escalated
+	(ai:workflow-heal-escalated) must not be retried or auto-answered by
+	stall recovery; the poller reports it as a human-gated latch instead.
+	"""
+	_assert_detect_stalls_skips_latch_label("ai:workflow-heal-escalated")
+
+	state = _make_state()
+	state["waves"][0]["issues"][0]["status"] = "in_progress"
+	labels = {"10": ["ai:awaiting-approval", "ai:workflow-heal-escalated"]}
+	latched = orchestrate_lib.detect_stall_latched_issues(state, labels)
+	assert latched == [
+		{
+			"id": "issue-1",
+			"github_issue": 10,
+			"phase": "ai:awaiting-approval",
+			"latch_label": "ai:workflow-heal-escalated",
+		}
+	]
+
+
 def test_stall_recovery_latch_label_helper():
 	assert orchestrate_lib.stall_recovery_latch_label(["ai:awaiting-approval"]) is None
 	assert orchestrate_lib.stall_recovery_latch_label([]) is None
@@ -1412,6 +1523,15 @@ def test_stall_recovery_latch_label_helper():
 	assert (
 		orchestrate_lib.stall_recovery_latch_label(["ai:scope-blocked", "ai:implementing"])
 		== "ai:scope-blocked"
+	)
+	assert (
+		orchestrate_lib.stall_recovery_latch_label(["ai:awaiting-approval", "ai:workflow-heal-escalated"])
+		== "ai:workflow-heal-escalated"
+	)
+	# Appended last: first-match order for the older latch labels holds.
+	assert (
+		orchestrate_lib.stall_recovery_latch_label(["ai:workflow-heal-escalated", "ai:destructive-blocked"])
+		== "ai:destructive-blocked"
 	)
 	# Every latch label is a plain marker, never a phase label, so the
 	# phase machine keeps reporting the underlying pipeline phase.
@@ -2339,6 +2459,41 @@ def test_split_to_project_label_is_a_dedicated_phase():
 	assert '[ "${phase}" = "ai:split-to-project" ]' in skip
 
 
+def test_waiting_on_dependency_label_priority_and_dedicated_handler():
+	# Stuck-states P8 / confine plan Phase 4a: the dependency-wait label sits
+	# right after ai:blocked, so human latches still win but it outranks every
+	# failure and stage label. The resume scan owns it, so stall recovery
+	# (managed and standalone) leaves it alone.
+	assert orchestrate_lib.determine_phase(["ai:planning", "ai:waiting-on-dependency"]) == "ai:waiting-on-dependency"
+	assert orchestrate_lib.determine_phase(["ai:plan-failed", "ai:waiting-on-dependency"]) == "ai:waiting-on-dependency"
+	assert orchestrate_lib.determine_phase(["ai:waiting-on-dependency", "ai:blocked"]) == "ai:blocked"
+	assert orchestrate_lib.determine_phase(["ai:waiting-on-dependency", "ai:needs-human"]) == "ai:needs-human"
+	priority = orchestrate_lib.PHASE_LABELS_PRIORITY
+	assert priority.index("ai:waiting-on-dependency") == priority.index("ai:blocked") + 1
+	assert "ai:waiting-on-dependency" in orchestrate_lib.DEDICATED_HANDLER_PHASES
+	assert "ai:waiting-on-dependency" not in orchestrate_lib.TERMINAL_PHASES
+	text = (Path(__file__).resolve().parent.parent / "scripts" / "orchestrate_poll_process.sh").read_text(encoding="utf-8")
+	skip = next(line for line in text.splitlines() if '[ "${phase}" = "ai:needs-human" ] || ' in line and "ai:validation-fixing" in line)
+	assert '[ "${phase}" = "ai:waiting-on-dependency" ]' in skip
+
+
+def test_detect_stalls_skips_waiting_on_dependency_phase():
+	state = _make_state()
+	issue = state["waves"][0]["issues"][0]
+	issue["status"] = "in_progress"
+	issue["status_since_ts"] = 1
+	issue["last_seen_phase"] = "ai:waiting-on-dependency"
+
+	stalls = orchestrate_lib.detect_stalls(
+		state=state,
+		issue_labels={"10": ["ai:planning", "ai:waiting-on-dependency"], "11": []},
+		threshold_minutes=1,
+		now_ts=10_000,
+	)
+
+	assert stalls == []
+
+
 def test_detect_stalls_skips_capacity_wait_phase():
 	state = _make_state()
 	issue = state["waves"][0]["issues"][0]
@@ -2496,7 +2651,7 @@ def test_validate_decomposition_rejects_empty_path_in_files_touched():
 def test_validate_decomposition_caps_files_touched_length():
 	data = _make_decomposition(issues=[
 		{"id": "a", "title": "T", "body": "b", "priority": 1,
-		 "files_touched": [f"f{i}.py" for i in range(51)]},
+			"files_touched": [f"f{i}.py" for i in range(51)]},
 	])
 	try:
 		orchestrate_lib.validate_decomposition(data)
@@ -3256,6 +3411,73 @@ def test_unrouted_ignores_pipeline_bookkeeping_comments():
 		assert _unrouted(_unrouted_issue([_unrouted_comment(4, body, 30)])) == [], body
 
 
+def test_unrouted_ignores_claude_code_status_notes():
+	# Issue #8287: an interactive session's status note (owner account,
+	# Claude Code footer) was flagged as an unrouted reply.
+	note = ("The plan above is implemented outside the heal pipeline in stable patch #8309."
+		" Once #8309 merges, this issue can be closed as completed.\n\n---\n_Generated by [Claude Code](https://claude.ai/code)_")
+	assert _unrouted(_unrouted_issue([_unrouted_comment(2, note, 20)])) == []
+	pr_style = "Status update.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)"
+	assert _unrouted(_unrouted_issue([_unrouted_comment(3, pr_style, 20)])) == []
+	# A footer note does not hide an earlier human reply.
+	answer = _unrouted_comment(4, "Pick option B.", 40)
+	assert _unrouted(_unrouted_issue([answer, _unrouted_comment(5, note, 20)])) == [
+		{"issue": 7, "comment_id": 4, "reason": "no_command", "age_minutes": 40}]
+	# A session's own slash command that did not route is still flagged.
+	command = "/reclarify\n\n---\n_Generated by [Claude Code](https://claude.ai/code)_"
+	assert _unrouted(_unrouted_issue([_unrouted_comment(6, command, 20)])) == [
+		{"issue": 7, "comment_id": 6, "reason": "command_unrouted", "age_minutes": 20}]
+	# A later-line /reclarify (which clarify routes) is still checked too.
+	later = "Re-running clarification.\n/reclarify\n\n---\n_Generated by [Claude Code](https://claude.ai/code)_"
+	assert _unrouted(_unrouted_issue([_unrouted_comment(8, later, 20)])) == [
+		{"issue": 7, "comment_id": 8, "reason": "command_unrouted", "age_minutes": 20}]
+	# Mentioning Claude Code without the footer link is still a human reply.
+	plain = _unrouted_comment(7, "I generated this with Claude Code; answer is B.", 20)
+	assert _unrouted(_unrouted_issue([plain]))[0]["comment_id"] == 7
+
+
+def test_unrouted_ignores_unblock_judge_status_notes():
+	# fun-token-multi-chain#821: the judge's unmarked "belongs in the harness"
+	# note, posted a second after its verdict comment, was flagged twice.
+	import unblock_actions
+	# Every opening must still appear in the note text unblock_actions posts,
+	# so a reworded note fails here instead of paging the operator again.
+	source = Path(unblock_actions.__file__).read_text(encoding="utf-8").lower()
+	for prefix in orchestrate_lib._UNROUTED_PIPELINE_PREFIXES:
+		assert prefix in source, prefix
+	verdict = _unrouted_comment(2, "## Unblock judge: `operator_step` (round 1)\n\n<!-- ai:unblock:v1 item=7 -->", 20)
+	for index, call in enumerate((
+		lambda: unblock_actions._harness_ops(
+			{"item": 7, "stop": "blocked", "labels": ["ai:blocked"], "kind": "issue", "tracking": 0},
+			{"instructions": "Change the implement workflow.", "reason": "Wrong checkout.", "fingerprint": ""},
+			{"reason": "target_repo", "harness_paths": [], "project_paths": []}),
+		lambda: unblock_actions._untrusted_pr_ops({"item": 7}, "reissue"),
+	)):
+		bodies = [op["body"] for op in call() if op.get("op") == "comment"]
+		assert bodies, index
+		for body in bodies:
+			assert _unrouted(_unrouted_issue([verdict, _unrouted_comment(3, body, 19.98)], [("ai:blocked", 120)])) == [], body
+	for body in (
+		"The unblock judge has no verdicts left for this security finding. It stays open until a linked fix is merged.\n\nWhy: x",
+		"Next attempt, per the unblock judge: retry with the cache cleared",
+		"This security finding stays open: its finding marker could not be carried.",
+		"This pull request stays open: its linked issue's security finding marker could not be carried.",
+		"Superseded: owning PR #5 merged with its required checks passing at head `abc`. No re-issue was created.",
+	):
+		assert _unrouted(_unrouted_issue([_unrouted_comment(3, body, 20)])) == [], body
+	# A judge note after a human reply does not hide that reply.
+	answer = _unrouted_comment(4, "Pick option B.", 40)
+	note = _unrouted_comment(5, "The unblock judge found this work belongs in `o/r` (the shared workflow harness).", 30)
+	assert _unrouted(_unrouted_issue([answer, note])) == [
+		{"issue": 7, "comment_id": 4, "reason": "no_command", "age_minutes": 40}]
+	# A human reply that opens with the bare "stays open" words still counts.
+	for index, body in enumerate(("This security finding stays open until B lands.", "This pull request stays open; use B.")):
+		assert _unrouted(_unrouted_issue([_unrouted_comment(8 + index, body, 20)]))[0]["comment_id"] == 8 + index
+	# A human who merely mentions the judge is still a human reply.
+	plain = _unrouted_comment(6, "I think the unblock judge found this work belongs in the harness; use B.", 20)
+	assert _unrouted(_unrouted_issue([plain]))[0]["comment_id"] == 6
+
+
 def test_unrouted_bookkeeping_after_a_reply_does_not_hide_it():
 	answer = _unrouted_comment(2, "Pick option B.", 40)
 	cleanup = _unrouted_comment(3, "<!-- tg_cleanup:1 -->", 30)
@@ -3313,6 +3535,84 @@ def test_extract_integration_branch_cli_reads_body_from_stdin() -> None:
 		assert proc.stdout.strip() == expected, (body, proc.stdout)
 		if not expected:
 			assert proc.stdout == ""
+
+
+# ---------------------------------------------------------------------------
+# Issue #8955: check_triage_target_branch / check-triage-target-pr.
+# ---------------------------------------------------------------------------
+
+_TRIAGE_BODY = "<!-- check-failure-triage:pr=5038 -->\nCheck failed.\n\n---\n\nDiagnosis.\n"
+
+
+def test_check_triage_target_branch_accepts_trusted_issue() -> None:
+	fn = orchestrate_lib.check_triage_target_branch
+	assert fn(_TRIAGE_BODY, ["ai:check-triage"], "pipeline-bot", "pipeline-bot") == 5038
+	assert fn(_TRIAGE_BODY, [{"name": "ai:check-triage"}, {"name": "ai:done"}], "Pipeline-Bot", "pipeline-bot") == 5038
+	assert fn("   <!-- check-failure-triage:pr=7 -->  \r\nx", ["ai:check-triage"], "bot", "bot") == 7
+
+
+def test_check_triage_target_branch_rejects_untrusted_or_malformed() -> None:
+	fn = orchestrate_lib.check_triage_target_branch
+	assert fn(_TRIAGE_BODY, ["ai:done"], "bot", "bot") is None
+	assert fn(_TRIAGE_BODY, [], "bot", "bot") is None
+	assert fn(_TRIAGE_BODY, "ai:check-triage", "bot", "bot") is None
+	assert fn(_TRIAGE_BODY, [42, None], "bot", "bot") is None
+	assert fn(_TRIAGE_BODY, ["ai:check-triage"], "someone", "bot") is None
+	assert fn(_TRIAGE_BODY, ["ai:check-triage"], "", "") is None
+	assert fn(_TRIAGE_BODY, ["ai:check-triage"], "bot", "") is None
+	assert fn("No marker\n", ["ai:check-triage"], "bot", "bot") is None
+	assert fn("", ["ai:check-triage"], "bot", "bot") is None
+	assert fn(None, ["ai:check-triage"], "bot", "bot") is None
+	assert fn(_TRIAGE_BODY + "<!-- check-failure-triage:pr=5038 -->\n", ["ai:check-triage"], "bot", "bot") is None
+	assert fn(_TRIAGE_BODY + "<!-- check-failure-triage:pr=99 -->\n", ["ai:check-triage"], "bot", "bot") is None
+	assert fn("<!-- check-failure-triage:pr=abc -->\n", ["ai:check-triage"], "bot", "bot") is None
+	assert fn("<!-- check-failure-triage:pr=0 -->\n", ["ai:check-triage"], "bot", "bot") is None
+	assert fn("<!-- check-failure-triage:pr=012 -->\n", ["ai:check-triage"], "bot", "bot") is None
+	assert fn("    <!-- check-failure-triage:pr=12 -->\n", ["ai:check-triage"], "bot", "bot") is None
+	assert fn("text <!-- check-failure-triage:pr=12 -->\n", ["ai:check-triage"], "bot", "bot") is None
+
+
+def test_check_triage_marker_pattern_matches_resolution_gate() -> None:
+	import check_triage_resolution
+
+	assert orchestrate_lib.CHECK_TRIAGE_PR_MARKER_RE.pattern == check_triage_resolution.PR_MARKER_RE.pattern
+
+
+def test_check_triage_target_branch_ignores_fenced_marker_copies() -> None:
+	import check_triage_resolution
+
+	fn = orchestrate_lib.check_triage_target_branch
+	body = _TRIAGE_BODY + "```\n<!-- check-failure-triage:pr=5038 -->\n```\n~~~~\n<!-- check-failure-triage:pr=9 -->\n~~~~\n"
+	assert fn(body, ["ai:check-triage"], "bot", "bot") == 5038
+	for sample in (body, _TRIAGE_BODY, "a\n```\nb\n~~~\nc\n```\nd\n", "```\nunclosed\n"):
+		assert orchestrate_lib._check_triage_lines_outside_fences(sample) == check_triage_resolution._lines_outside_fences(sample)
+
+
+def _run_check_triage_target_pr_cli(body: str, *extra: str) -> subprocess.CompletedProcess:
+	env = os.environ.copy()
+	env["PYTHONDONTWRITEBYTECODE"] = "1"
+	return subprocess.run(
+		["python3", str(REPO_ROOT / "scripts" / "orchestrate_lib.py"), "check-triage-target-pr", *extra],
+		input=body, check=False, capture_output=True, text=True, env=env, cwd=str(REPO_ROOT),
+	)
+
+
+def test_check_triage_target_pr_cli_prints_number_or_nothing() -> None:
+	ok = _run_check_triage_target_pr_cli(
+		_TRIAGE_BODY, "--labels-json", '["ai:check-triage"]', "--author", "Bot", "--pipeline-login", "bot",
+	)
+	assert ok.returncode == 0, ok.stderr
+	assert ok.stdout == "5038\n"
+	for extra in (
+		("--labels-json", "not json", "--author", "bot", "--pipeline-login", "bot"),
+		("--labels-json", '["ai:done"]', "--author", "bot", "--pipeline-login", "bot"),
+		("--labels-json", '["ai:check-triage"]', "--author", "other", "--pipeline-login", "bot"),
+		("--labels-json", '{"name": "ai:check-triage"}', "--author", "bot", "--pipeline-login", "bot"),
+		(),
+	):
+		proc = _run_check_triage_target_pr_cli(_TRIAGE_BODY, *extra)
+		assert proc.returncode == 0, (extra, proc.stderr)
+		assert proc.stdout == "", (extra, proc.stdout)
 
 
 # ---------------------------------------------------------------------------
@@ -3650,7 +3950,7 @@ def test_render_expected_files_section_has_no_allowlist():
 		staged_file.write_text("scripts/a.py\n", encoding="utf-8")
 		guard = subprocess.run(
 			[sys.executable, str(REPO_ROOT / "scripts" / "files_touched_scope_guard.py"),
-			 "--issue-body-file", str(body_file), "--staged-file", str(staged_file)],
+				"--issue-body-file", str(body_file), "--staged-file", str(staged_file)],
 			capture_output=True, text=True, check=False,
 		)
 		assert guard.returncode == 10, (guard.returncode, guard.stdout, guard.stderr)
@@ -4055,6 +4355,334 @@ def main() -> int:
 
 	print(f"\n{passed} passed, {failed} failed, {passed + failed} total")
 	return 1 if failed > 0 else 0
+
+
+def _zq_iso_hours_ago(now_epoch, hours):
+	from datetime import datetime, timezone
+	return datetime.fromtimestamp(now_epoch - int(hours * 3600), tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def test_zombie_run_max_queued_hours_parsing():
+	import contextlib
+	import io
+	assert orchestrate_lib.zombie_run_max_queued_hours({}) == 24
+	assert orchestrate_lib.zombie_run_max_queued_hours({"ZOMBIE_RUN_MAX_QUEUED_HOURS": ""}) == 24
+	assert orchestrate_lib.zombie_run_max_queued_hours({"ZOMBIE_RUN_MAX_QUEUED_HOURS": "0"}) == 0
+	assert orchestrate_lib.zombie_run_max_queued_hours({"ZOMBIE_RUN_MAX_QUEUED_HOURS": "48"}) == 48
+	for bad in ("abc", "-1", "1.5", "123456"):
+		err = io.StringIO()
+		with contextlib.redirect_stderr(err):
+			assert orchestrate_lib.zombie_run_max_queued_hours({"ZOMBIE_RUN_MAX_QUEUED_HOURS": bad}) == 0
+		assert "ZOMBIE_RUN_MAX_QUEUED_HOURS is not a whole number of hours" in err.getvalue()
+
+
+def test_is_wedged_queued_run_matrix():
+	now = 1794650000
+	wedged = orchestrate_lib.is_wedged_queued_run
+	assert wedged({"status": "queued", "created_at": _zq_iso_hours_ago(now, 25)}, now, 24) is True
+	assert wedged({"status": "queued", "created_at": _zq_iso_hours_ago(now, 23)}, now, 24) is False
+	assert wedged({"status": "QUEUED", "createdAt": _zq_iso_hours_ago(now, 30)}, now, 24) is True
+	for status in ("in_progress", "pending", "waiting", "requested"):
+		assert wedged({"status": status, "created_at": _zq_iso_hours_ago(now, 100)}, now, 24) is False
+	for created in (None, "", "garbage", 12345):
+		run = {"status": "queued"}
+		if created is not None:
+			run["created_at"] = created
+		assert wedged(run, now, 24) is False
+	assert wedged({"status": "queued", "created_at": _zq_iso_hours_ago(now, 500)}, now, 0) is False
+	assert wedged({"status": "queued", "created_at": _zq_iso_hours_ago(now, 500)}, 0, 24) is False
+	assert wedged("not-a-run", now, 24) is False
+
+
+def test_log_zombie_run_ignored_dedupes_per_guard():
+	import io
+	now = 1794650000
+	stream = io.StringIO()
+	run = {"id": 43095142301, "status": "queued", "created_at": _zq_iso_hours_ago(now, 25),
+		"path": ".github/workflows/implement.yml"}
+	orchestrate_lib._ZOMBIE_RUN_IGNORED_SEEN.discard(("lib_test_guard", "43095142301"))
+	orchestrate_lib._ZOMBIE_RUN_IGNORED_SEEN.discard(("lib_test_guard_b", "43095142301"))
+	orchestrate_lib.log_zombie_run_ignored(run, "lib_test_guard", now, stream=stream)
+	orchestrate_lib.log_zombie_run_ignored(run, "lib_test_guard", now, stream=stream)
+	orchestrate_lib.log_zombie_run_ignored(run, "lib_test_guard_b", now, stream=stream)
+	assert stream.getvalue().splitlines() == [
+		"ZOMBIE_RUN_IGNORED run=43095142301 workflow=.github/workflows/implement.yml age_h=25 guard=lib_test_guard",
+		"ZOMBIE_RUN_IGNORED run=43095142301 workflow=.github/workflows/implement.yml age_h=25 guard=lib_test_guard_b",
+	]
+
+
+def test_wedged_queued_run_needs_a_z_suffixed_created_at():
+	now = 1794650000
+	stamp = _zq_iso_hours_ago(now, 30)
+	assert orchestrate_lib.is_wedged_queued_run({"status": "queued", "created_at": stamp}, now, 24) is True
+	for other in (stamp[:-1] + "+00:00", stamp[:-1]):
+		assert orchestrate_lib.is_wedged_queued_run({"status": "queued", "created_at": other}, now, 24) is False
+
+
+def test_concurrency_snapshot_skips_wedged_queued_runs_under_a_long_threshold():
+	now = 1794650000
+	# This file runs under its own main() (no pytest fixtures), so the env
+	# override is saved and restored by hand.
+	previous_hours = os.environ.pop("ZOMBIE_RUN_MAX_QUEUED_HOURS", None)
+	try:
+		_check_concurrency_snapshot_skips_wedged_queued_runs(now)
+	finally:
+		if previous_hours is None:
+			os.environ.pop("ZOMBIE_RUN_MAX_QUEUED_HOURS", None)
+		else:
+			os.environ["ZOMBIE_RUN_MAX_QUEUED_HOURS"] = previous_hours
+
+
+def _check_concurrency_snapshot_skips_wedged_queued_runs(now):
+	import contextlib
+	import io
+	runs = {"workflow_runs": [
+		{"id": 71, "status": "queued", "name": "Internal: AI Implement", "path": ".github/workflows/internal-implement.yml",
+			"created_at": _zq_iso_hours_ago(now, 25)},
+		{"id": 72, "status": "queued", "name": "Internal: AI Implement", "path": ".github/workflows/internal-implement.yml",
+			"created_at": _zq_iso_hours_ago(now, 23)},
+		{"id": 73, "status": "in_progress", "name": "Internal: AI Implement", "path": ".github/workflows/internal-implement.yml",
+			"created_at": _zq_iso_hours_ago(now, 30), "run_started_at": _zq_iso_hours_ago(now, 30)},
+	]}
+	err = io.StringIO()
+	with contextlib.redirect_stderr(err):
+		snapshot = orchestrate_lib.build_concurrency_snapshot(runs, caps={}, threshold_minutes=3000, now_ts=now)
+	assert snapshot["running_by_state"]["ai:implementing"] == 2
+	assert "ZOMBIE_RUN_IGNORED run=71 " in err.getvalue() and "guard=concurrency_snapshot" in err.getvalue()
+	os.environ["ZOMBIE_RUN_MAX_QUEUED_HOURS"] = "0"
+	snapshot = orchestrate_lib.build_concurrency_snapshot(runs, caps={}, threshold_minutes=3000, now_ts=now)
+	assert snapshot["running_by_state"]["ai:implementing"] == 3
+
+
+# ---------------------------------------------------------------
+# Stuck-states P3b: failure-signature breaker evaluator
+# ---------------------------------------------------------------
+_FFB_LOGIN = "github-actions[bot]"
+_FP_A = "0123456789ab"
+_FP_B = "ba9876543210"
+
+
+def _ffb_marker(phase: str, fp: str, run: int) -> str:
+	return f"Plan failed.\n<!-- AI_FAILURE_FINGERPRINT_V1 phase={phase} fp={fp} run={run} -->"
+
+
+def _ffb_comment(cid: int, body: str, login: str = _FFB_LOGIN) -> dict:
+	return {"id": cid, "body": body, "created_at": f"2026-10-29T08:{cid:02d}:00Z", "user": {"login": login}}
+
+
+def test_ffb_two_identical_trusted_markers_trip_with_plan_label():
+	comments = [_ffb_comment(1, _ffb_marker("plan", _FP_A, 101)), _ffb_comment(2, _ffb_marker("plan", _FP_A, 102))]
+	result = orchestrate_lib.evaluate_failure_fingerprint_breaker(comments, _FFB_LOGIN, 2, True)
+	assert result["decision"] == "trip"
+	assert result["label"] == "ai:plan-failed"
+	assert result["phase"] == "plan"
+	assert result["fp"] == _FP_A
+	assert result["runs"] == ["101", "102"]
+	assert result["tail_comment_id"] == 2
+	assert [m["run"] for m in result["recent"]] == ["101", "102"]
+
+
+def test_ffb_trips_across_phase_flip_with_unrelated_comments_between():
+	comments = [
+		_ffb_comment(1, _ffb_marker("plan", _FP_A, 101)),
+		_ffb_comment(2, "/answer auto"),
+		_ffb_comment(3, "Some human note", login="octocat"),
+		_ffb_comment(4, "## Clarification questions"),
+		_ffb_comment(5, _ffb_marker("plan", _FP_A, 102)),
+	]
+	assert orchestrate_lib.evaluate_failure_fingerprint_breaker(comments, _FFB_LOGIN, 2, True)["decision"] == "trip"
+
+
+def test_ffb_different_fingerprints_do_not_trip():
+	comments = [_ffb_comment(1, _ffb_marker("plan", _FP_A, 101)), _ffb_comment(2, _ffb_marker("plan", _FP_B, 102))]
+	result = orchestrate_lib.evaluate_failure_fingerprint_breaker(comments, _FFB_LOGIN, 2, True)
+	assert result["decision"] == "none"
+	assert result["streak"] == 1
+
+
+def test_ffb_untrusted_login_markers_are_ignored():
+	comments = [
+		_ffb_comment(1, _ffb_marker("plan", _FP_A, 101), login="mallory"),
+		_ffb_comment(2, _ffb_marker("plan", _FP_A, 102), login="mallory"),
+	]
+	result = orchestrate_lib.evaluate_failure_fingerprint_breaker(comments, _FFB_LOGIN, 2, True)
+	assert result == {"decision": "none", "streak": 0, "recent": []}
+
+
+def test_ffb_malformed_marker_is_skipped():
+	comments = [
+		_ffb_comment(1, _ffb_marker("plan", _FP_A, 101)),
+		_ffb_comment(2, "<!-- AI_FAILURE_FINGERPRINT_V1 phase=plan fp=XYZ run=102 -->"),
+		_ffb_comment(3, "<!-- AI_FAILURE_FINGERPRINT_V1 phase=plan fp=0123456789ab run=0 -->"),
+	]
+	result = orchestrate_lib.evaluate_failure_fingerprint_breaker(comments, _FFB_LOGIN, 2, True)
+	assert result["decision"] == "none"
+	assert result["streak"] == 1
+
+
+def test_ffb_comment_with_two_markers_is_skipped():
+	two = _ffb_marker("plan", _FP_A, 101) + "\n" + _ffb_marker("plan", _FP_A, 102)
+	comments = [_ffb_comment(1, two), _ffb_comment(2, _ffb_marker("plan", _FP_A, 103))]
+	result = orchestrate_lib.evaluate_failure_fingerprint_breaker(comments, _FFB_LOGIN, 2, True)
+	assert result["decision"] == "none"
+	assert [m["run"] for m in result["recent"]] == ["103"]
+
+
+def test_ffb_duplicate_run_id_counts_once():
+	comments = [_ffb_comment(1, _ffb_marker("plan", _FP_A, 101)), _ffb_comment(2, _ffb_marker("plan", _FP_A, 101))]
+	result = orchestrate_lib.evaluate_failure_fingerprint_breaker(comments, _FFB_LOGIN, 2, True)
+	assert result["decision"] == "none"
+	assert result["streak"] == 1
+
+
+def test_ffb_trusted_breaker_comment_is_consumption_point():
+	breaker = f"<!-- AI_FAILURE_FINGERPRINT_BREAKER_V1 phase=plan fp={_FP_A} runs=101,102 -->\n## stopped"
+	comments = [
+		_ffb_comment(1, _ffb_marker("plan", _FP_A, 101)),
+		_ffb_comment(2, _ffb_marker("plan", _FP_A, 102)),
+		_ffb_comment(3, breaker),
+		_ffb_comment(4, _ffb_marker("plan", _FP_A, 103)),
+	]
+	result = orchestrate_lib.evaluate_failure_fingerprint_breaker(comments, _FFB_LOGIN, 2, True)
+	assert result["decision"] == "none"
+	assert result["streak"] == 1
+	comments.append(_ffb_comment(5, _ffb_marker("plan", _FP_A, 104)))
+	result = orchestrate_lib.evaluate_failure_fingerprint_breaker(comments, _FFB_LOGIN, 2, True)
+	assert result["decision"] == "trip"
+	assert result["runs"] == ["103", "104"]
+
+
+def test_ffb_forged_breaker_comment_is_ignored():
+	breaker = f"<!-- AI_FAILURE_FINGERPRINT_BREAKER_V1 phase=plan fp={_FP_A} runs=1,2 -->"
+	comments = [
+		_ffb_comment(1, _ffb_marker("plan", _FP_A, 101)),
+		_ffb_comment(2, breaker, login="mallory"),
+		_ffb_comment(3, _ffb_marker("plan", _FP_A, 102)),
+	]
+	assert orchestrate_lib.evaluate_failure_fingerprint_breaker(comments, _FFB_LOGIN, 2, True)["decision"] == "trip"
+
+
+def test_ffb_incomplete_window_with_streak_at_start_needs_full_history():
+	comments = [_ffb_comment(1, "noise"), _ffb_comment(2, _ffb_marker("clarify", _FP_A, 101))]
+	result = orchestrate_lib.evaluate_failure_fingerprint_breaker(comments, _FFB_LOGIN, 2, False)
+	assert result["decision"] == "needs_full_history"
+	# Complete history: a lone marker is simply no trip.
+	assert orchestrate_lib.evaluate_failure_fingerprint_breaker(comments, _FFB_LOGIN, 2, True)["decision"] == "none"
+	# A different older fingerprint inside the window bounds the streak.
+	older = _ffb_comment(3, _ffb_marker("clarify", _FP_B, 99))
+	older["created_at"] = "2026-10-29T07:00:00Z"
+	assert orchestrate_lib.evaluate_failure_fingerprint_breaker([older, *comments], _FFB_LOGIN, 2, False)["decision"] == "none"
+
+
+def test_ffb_repeat_max_three():
+	comments = [_ffb_comment(1, _ffb_marker("plan", _FP_A, 101)), _ffb_comment(2, _ffb_marker("plan", _FP_A, 102))]
+	assert orchestrate_lib.evaluate_failure_fingerprint_breaker(comments, _FFB_LOGIN, 3, True)["decision"] == "none"
+	comments.append(_ffb_comment(3, _ffb_marker("plan", _FP_A, 103)))
+	result = orchestrate_lib.evaluate_failure_fingerprint_breaker(comments, _FFB_LOGIN, 3, True)
+	assert result["decision"] == "trip"
+	assert result["runs"] == ["101", "102", "103"]
+
+
+def test_ffb_empty_login_is_identity_unavailable():
+	comments = [_ffb_comment(1, _ffb_marker("plan", _FP_A, 101))]
+	assert orchestrate_lib.evaluate_failure_fingerprint_breaker(comments, "", 2, True) == {"decision": "identity_unavailable"}
+
+
+def test_ffb_repeat_max_below_two_is_rejected():
+	try:
+		orchestrate_lib.evaluate_failure_fingerprint_breaker([], _FFB_LOGIN, 1, True)
+	except ValueError:
+		return
+	raise AssertionError("repeat_max=1 must be rejected")
+
+
+def test_ffb_phase_label_mapping():
+	assert orchestrate_lib.failure_fingerprint_label_for_phase("plan") == "ai:plan-failed"
+	assert orchestrate_lib.failure_fingerprint_label_for_phase("clarify") == "ai:clarify-failed"
+	assert orchestrate_lib.failure_fingerprint_label_for_phase("implement") == "ai:needs-human"
+	comments = [_ffb_comment(1, _ffb_marker("review-autofix", _FP_A, 1)), _ffb_comment(2, _ffb_marker("review-autofix", _FP_A, 2))]
+	assert orchestrate_lib.evaluate_failure_fingerprint_breaker(comments, _FFB_LOGIN, 2, True)["label"] == "ai:needs-human"
+
+
+def test_ffb_recent_is_capped_at_five():
+	comments = [_ffb_comment(i, _ffb_marker("plan", _FP_A if i % 2 else _FP_B, 100 + i)) for i in range(1, 9)]
+	result = orchestrate_lib.evaluate_failure_fingerprint_breaker(comments, _FFB_LOGIN, 2, True)
+	assert len(result["recent"]) == 5
+	assert result["recent"][-1]["run"] == "108"
+
+
+def _ffb_run_cli(argv: list[str]) -> tuple[int, dict]:
+	import contextlib
+	import io
+	buffer = io.StringIO()
+	with contextlib.redirect_stdout(buffer):
+		rc = orchestrate_lib.main(["failure-fingerprint-breaker", *argv])
+	return rc, json.loads(buffer.getvalue().strip())
+
+
+def test_ffb_cli_valid_and_invalid_input():
+	with tempfile.TemporaryDirectory() as tmp_dir:
+		tmp_path = Path(tmp_dir)
+		comments_file = tmp_path / "comments.json"
+		comments_file.write_text(json.dumps([
+			_ffb_comment(1, _ffb_marker("clarify", _FP_A, 101)),
+			_ffb_comment(2, _ffb_marker("clarify", _FP_A, 102)),
+		]), encoding="utf-8")
+		rc, payload = _ffb_run_cli([
+			"--comments-file", str(comments_file),
+			"--trusted-login", _FFB_LOGIN, "--repeat-max", "2", "--comments-complete", "true",
+		])
+		assert rc == 0
+		assert payload["decision"] == "trip"
+		assert payload["label"] == "ai:clarify-failed"
+
+		bad_file = tmp_path / "bad.json"
+		bad_file.write_text("{not json", encoding="utf-8")
+		for argv in (
+			["--comments-file", str(bad_file), "--trusted-login", _FFB_LOGIN],
+			["--comments-file", str(tmp_path / "missing.json"), "--trusted-login", _FFB_LOGIN],
+			["--comments-file", str(comments_file), "--trusted-login", _FFB_LOGIN, "--repeat-max", "1"],
+			["--comments-file", str(comments_file), "--trusted-login", _FFB_LOGIN, "--comments-complete", "maybe"],
+		):
+			rc, payload = _ffb_run_cli(argv)
+			assert rc == 0
+			assert payload == {"decision": "unavailable"}
+
+
+def test_linked_pr_evidence_ignores_merge_into_non_target_base():
+	"""Issue #9481 (binance-blessings #507 shape): a linked PR merged into an
+	unrelated branch must not imply attempt_merge once the default branch is known."""
+	evidence = orchestrate_lib._linked_pr_evidence
+	merged_other = {"merged": True, "state": "closed", "base_ref": "claude/busy-babbage-grn9nj"}
+	assert evidence(merged_other, default_branch="main") is None
+	assert evidence({"merged": True, "baseRefName": "claude/x"}, default_branch="main") is None
+	assert evidence({"merged": True, "base": {"ref": "claude/x"}}, default_branch="main") is None
+	# Target bases still imply attempt_merge.
+	assert evidence({"merged": True, "base_ref": "main"}, default_branch="main")["action"] == "attempt_merge"
+	assert evidence(
+		{"merged": True, "base_ref": "orchestrator/project-5"}, default_branch="main", declared_branch="orchestrator/project-5",
+	)["action"] == "attempt_merge"
+	assert evidence(
+		{"merged": True, "base_ref": "orchestrator/project-5"}, default_branch="main", is_managed=True,
+	)["action"] == "attempt_merge"
+	assert evidence({"merged": True, "base_ref": "orchestrator/project-5"}, default_branch="main") is None
+	assert evidence(
+		{"merged": True, "base_ref": "orchestrator/project-5"}, default_branch="main",
+		declared_branch="orchestrator/project-6", is_managed=True,
+	) is None
+	# Legacy: base missing, or no default branch passed.
+	assert evidence({"merged": True}, default_branch="main")["action"] == "attempt_merge"
+	assert evidence(merged_other)["action"] == "attempt_merge"
+	# Closed and unmerged stays None; open stays retrigger_review.
+	assert evidence({"merged": False, "state": "closed", "base_ref": "main"}, default_branch="main") is None
+	assert evidence({"merged": False, "state": "OPEN"}, default_branch="main")["action"] == "retrigger_review"
+	# The keyword arguments reach the resolver through the public entry points.
+	resolved = orchestrate_lib.resolve_label_repair_evidence(
+		labels=["ai:ready-to-merge"], comments=[], linked_pr=merged_other, default_branch="main",
+	)
+	assert "linked_pr_state" not in json.dumps(resolved)
+	legacy = orchestrate_lib.resolve_label_repair_evidence(labels=["ai:ready-to-merge"], comments=[], linked_pr=merged_other)
+	assert "linked_pr_state" in json.dumps(legacy)
 
 
 if __name__ == "__main__":

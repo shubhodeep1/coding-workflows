@@ -16,24 +16,193 @@ and at most MAX_FAILURE_CLASSIFICATIONS_PER_TICK classified runs per tick
 Eligible runs get one rerun-failed-jobs POST, with no retry or full-rerun
 fallback. The bounded completed window cannot establish an absolute
 once-per-head cap if an older, distinct run ID has fallen out of view.
+A failed job that ran no steps and whose only failure annotations are
+GitHub's "Unable to resolve action ..." text (issue #8471) is also re-run
+once (reason `action_resolution`), using the same reads and no extra API
+calls; CI_ACTION_RESOLUTION_RERUN_ENABLED=false turns that class off.
+A failed job whose checkout step could not fetch (HTTP 408 / RPC failure,
+issue #8671) and that ran nothing after checkout is re-run once too (reason
+`checkout_fetch`), again with no extra API calls;
+CI_CHECKOUT_FETCH_RERUN_ENABLED=false turns that class off.
+A run whose only failed job is the `lint` aggregate, naming only jobs GitHub
+abandoned (reported `cancelled`, with no failure annotation other than the
+runner-shutdown text or "The operation was canceled.", issue #9146), is
+re-run once too (reason `abandoned`). Its annotation reads for those named
+jobs count against MAX_FAILED_JOBS_CLASSIFIED, so the worst cases above are
+unchanged; CI_ABANDONED_JOB_RERUN_ENABLED=false turns that class off.
+Final-CI runs (docs/plans/final-ci-failure-ci-fix-plan.md Phase 1): ci.yml
+runs once per approved head as a `workflow_dispatch` run named
+`CI [pr:<n>]`. Such a run on PR <n>'s current head is a candidate like an
+associated `pull_request` run (the same listings, guards and once-per-head
+cap; a `CI [pr:<n>] [sync-quick]` or manual dispatch on the head is never a
+candidate, blocks while active, and as the head's newest run skips with
+`not_final_ci`). A failed one is re-run only for the infra verdicts
+(the four above and `budget_timeout` below); its decision line ends in
+`final_ci=true`.
+`classify-run --repo <o/r> --run-id <id> [--ignore-job <name>]` prints one
+run's verdict (one word) as its last line and exits 0 (on `budget_timeout`
+one CI_BUDGET_TIMEOUT_RERUN line comes first); scripts/review_final_ci_failed.sh uses
+it from inside the run, ignoring its own in-progress `final-ci-failed` job.
+`classify-cancelled-run --repo <o/r> --run-id <id> [--attempt <n>]
+[--ignore-job <name>]` prints `run_cancelled`, `not_cancelled` or
+`unverified` for one attempt of a run (default 1; issue #10131).
+scripts/ci_final_status.sh uses it from the `lint` job, passing its own
+GITHUB_RUN_ATTEMPT, to skip a `ci/final=failure` post for a run cancelled
+as a whole. It makes one jobs GET for that attempt (a second one only when
+the first read fails) plus at most MAX_FAILED_JOBS_CLASSIFIED check-run
+annotation GETs, and none of those when a cancelled job never started.
+Stale workflow file (issue #10093): with `--stale-workflow-head <sha>
+--stale-workflow-base <ref>`, classify-run also returns
+`stale_workflow_timeout` when `lint` failed only at "Require every CI job to
+succeed" and every job it names was cancelled at its `timeout-minutes` limit
+(the timeout annotation, no step concluded `failure`) while
+`.github/workflows/ci.yml` on the head differs from the base's copy (and the
+base's limit for that job is higher, when both limits parse). That costs two
+contents GETs, only on this path. The verdict is not an infra verdict: the
+sweep never re-runs it (the branch's old limit would apply again).
+Budget timeout (issue #10440): on the same lint-only path, when every job
+`lint` names was cut off at its `timeout-minutes` limit (no failed step,
+nothing else red), the head and base copies of ci.yml agree on each such
+job's limit (equal blobs, or both limits parse and are equal), and an open
+`ai:ci-budget` issue by a Bot or OWNER/MEMBER/COLLABORATOR carries
+`<!-- ai:ci-budget:v1 kind=job_duration subject=<job base name> -->` for
+each, the verdict is `budget_timeout`, an infra verdict: the sweep re-runs
+the failed jobs once under the same once-per-head cap. It costs one open
+issues GET (memoised per tick in the sweep) and the two contents GETs above
+(in the sweep only after every job matched an issue). A failed issues or
+contents read, or a missing marker, keeps today's `genuine`.
+CI_BUDGET_TIMEOUT_RERUN_ENABLED=false turns that class off. The sweep reads
+the snapshot's optional `base_ref`; without a valid one the class is off for
+that PR. The in-run deferral posts no marker, so when the sweep's own check
+answers `genuine` for a final-CI run (the issue closed, the base limits
+changed or a read failed since), the `final-ci-failed` job's deferral notice
+(one more annotations GET) still re-runs it (`issues=none`); without the
+notice the run was handed back in-run. Logs `CI_BUDGET_TIMEOUT_RERUN verdict=budget_timeout run=<id>
+jobs=<names> issues=<numbers> source=classify_run|sweep [action=...]`.
+Annotation, issue body and workflow file text are never logged.
+Runner-loss text (issue #10458): besides the runner-shutdown annotation,
+GitHub's "The hosted runner lost communication with the server" and
+"The self-hosted runner: <name> lost communication with the server"
+annotations count wherever the shutdown text does (runner_loss_message).
+`review-runner-lost --repo <o/r>` (issue #10458) is the poller's fast path for
+review runs (ai-review.yml / internal-review.yml) that lost their runner: one
+runs GET per 100 runs per wrapper, at most REVIEW_RUNNER_LOST_MAX_PAGES (runs
+created in the last REVIEW_RUNNER_LOST_LOOKBACK_MINUTES, a 404 counts as no
+runs), one repository GET for the default branch only when a PR-named
+dispatched run is listed and REVIEW_RUNNER_LOST_DEFAULT_BRANCH is empty, and
+nothing else when no PR's newest review run failed; per candidate that passes
+the cheap guards, one PR GET, one git commit GET for a dispatched run (or for
+a pull_request run with an already re-run dispatched sibling), one
+attempt-1 jobs GET, at most MAX_FAILED_JOBS_CLASSIFIED annotation GETs and one
+rerun-failed-jobs POST, for at most MAX_FAILURE_CLASSIFICATIONS_PER_TICK
+candidates. It prints one REVIEW_RUNNER_LOST_RERUN line per decision;
+REVIEW_RUNNER_LOST_RERUN_ENABLED (default true; anything else is off) turns
+it off.
 """
 
 from __future__ import annotations
 
+import base64
+import importlib.util
 import json
 import os
 import re
 import subprocess
-from datetime import datetime
+import sys
+import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 
 SOURCE_REPO = "shubhodeep1/coding-workflows"
 SHA_PATTERN = re.compile(r"[a-fA-F0-9]{40}\Z")
 ACTIVE_STATUSES = ("queued", "in_progress", "pending")
+
+
+# Issue #9473: wedged-queued run filter. A queued run older than
+# ZOMBIE_RUN_MAX_QUEUED_HOURS (default 24; 0 or invalid disables) has zero
+# jobs and cannot be cancelled, so it must not count as active. The shared
+# predicate lives in orchestrate_lib.py, loaded from this script's own
+# directory only (never the cwd or a PR checkout). If it cannot be loaded,
+# every queued run stays active (pre-#9473 behaviour).
+_ZOMBIE_LIB_STATE: dict = {"loaded": False, "lib": None, "hours": 0}
+
+
+def _zombie_lib() -> object:
+	if not _ZOMBIE_LIB_STATE["loaded"]:
+		_ZOMBIE_LIB_STATE["loaded"] = True
+		name = "_ci_cancelled_rerun_orchestrate_lib"
+		try:
+			spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name("orchestrate_lib.py"))
+			if spec is None or spec.loader is None:
+				return None
+			module = importlib.util.module_from_spec(spec)
+			sys.modules[name] = module
+			spec.loader.exec_module(module)
+			if callable(getattr(module, "is_wedged_queued_run", None)) and callable(getattr(module, "log_zombie_run_ignored", None)):
+				_ZOMBIE_LIB_STATE["lib"] = module
+				_ZOMBIE_LIB_STATE["hours"] = int(module.zombie_run_max_queued_hours())
+		except Exception:
+			sys.modules.pop(name, None)
+			_ZOMBIE_LIB_STATE["lib"] = None
+	return _ZOMBIE_LIB_STATE["lib"]
+
+
+def _is_wedged_queued(run: object, now_epoch: int, guard: str) -> bool:
+	"""True (and logs ZOMBIE_RUN_IGNORED once) when ``run`` is wedged."""
+	lib = _zombie_lib()
+	if lib is None:
+		return False
+	try:
+		if not lib.is_wedged_queued_run(run, int(now_epoch), _ZOMBIE_LIB_STATE["hours"]):
+			return False
+		lib.log_zombie_run_ignored(run, guard, int(now_epoch))
+		return True
+	except Exception:
+		return False
 # Runner-shutdown classification (issue #7109). The runner writes this text as
 # an `##[error]` line, which GitHub records as a failure annotation on the job.
 RUNNER_SHUTDOWN_PREFIX = "The runner has received a shutdown signal"
+# Lost-runner wording (issue #10458, consumer AI Review run 46582705844): a
+# GitHub-hosted job whose runner stopped answering is failed by GitHub with
+# only this annotation (the shutdown text, if any, stays in the log), and a
+# self-hosted one with the second form (the same wording as
+# scripts/workflow_failure_heal.py RUNNER_LOST_ANNOTATION_RE). Both count as
+# runner-loss text wherever RUNNER_SHUTDOWN_PREFIX does (runner_loss_message).
+RUNNER_LOST_HOSTED_PREFIX = "The hosted runner lost communication with the server"
+# GitHub also names the runner in the hosted form ("The hosted runner: <name>
+# lost communication ..."); accept that variant alongside the self-hosted one.
+RUNNER_LOST_SELF_HOSTED_PATTERN = re.compile(r"The self-hosted runner: .* lost communication with the server")
+RUNNER_LOST_HOSTED_NAMED_PATTERN = re.compile(r"The hosted runner: .* lost communication with the server")
+# Action-resolution classification (issues #8470 / #8471, run 41054179361):
+# a job that failed before any step ran because GitHub could not resolve an
+# action tag that resolved in the run's other jobs. Used with .fullmatch()
+# on the stripped message, which gives the issue's ^...$ anchoring.
+ACTION_RESOLUTION_MESSAGE = re.compile(
+	r"Unable to resolve action `[^`]+`, unable to find version `[^`]+`"
+	r"(\. Unable to resolve action `[^`]+`, unable to find version `[^`]+`)*\.?"
+)
+# Checkout-fetch classification (issue #8671, run 40999073395): a job whose
+# `actions/checkout` step could not fetch from GitHub (HTTP 408 / RPC
+# failure) before any PR step ran. Each pattern is used with .fullmatch()
+# on the stripped annotation message.
+CHECKOUT_FETCH_MESSAGES = (
+	re.compile(r"RPC failed; HTTP (408|429|5\d\d) curl \d+ .*"),
+	re.compile(r"expected 'packfile'"),
+	re.compile(r"The process '/usr/bin/git' failed with exit code 128"),
+	re.compile(r"fetch-pack: unexpected disconnect while reading sideband packet"),
+	re.compile(r"early EOF"),
+	re.compile(r"the remote end hung up unexpectedly"),
+)
+# At least one annotation must name the fetch failure itself; a bare git
+# exit code 128 (or `early EOF`) alone does not qualify.
+CHECKOUT_FETCH_STRONG = (
+	CHECKOUT_FETCH_MESSAGES[0],
+	CHECKOUT_FETCH_MESSAGES[3],
+	CHECKOUT_FETCH_MESSAGES[5],
+)
+CHECKOUT_STEP_NAME = "Checkout repository"
+CHECKOUT_STEP_PREFIX = "Run actions/checkout"
 # ci.yml's aggregate job keeps the id `lint` (CLAUDE.md §6) and fails with
 # `::error::CI jobs that did not succeed: <key>, <key>` when a needed job fails.
 CI_AGGREGATE_JOB_NAME = "lint"
@@ -42,6 +211,39 @@ GENERIC_STEP_FAILURE = "Process completed with exit code 1."
 # The only other failure annotation a real runner shutdown leaves on the job.
 SHUTDOWN_COMPANION_MESSAGE = "The operation was canceled."
 CHECK_RUN_URL_PATTERN = re.compile(r"/check-runs/([1-9][0-9]*)\Z")
+# ci.yml's run-name for a full (or docs-only) final-CI dispatch; a sync-quick
+# run carries a ` [sync-quick]` suffix and does not match.
+FINAL_CI_RUN_TITLE = re.compile(r"CI \[pr:([1-9][0-9]*)\]\Z")
+INFRA_VERDICTS = ("shutdown", "action_resolution", "checkout_fetch", "abandoned")
+# Stale workflow file (issue #10093). The runner's timeout annotation, in both
+# wordings seen ("The job has exceeded ..." and "The job running on runner
+# <name> has exceeded ..."); used with .match() on the stripped message.
+STALE_WORKFLOW_TIMEOUT_MESSAGE = re.compile(
+	r"The job (?:running on runner .+ )?has exceeded the maximum execution time of "
+)
+# The aggregate step of ci.yml's `lint` job.
+CI_AGGREGATE_STEP_NAME = "Require every CI job to succeed"
+STALE_WORKFLOW_PATH = ".github/workflows/ci.yml"
+# Deliberately not in INFRA_VERDICTS: a failed-jobs re-run would use the
+# branch's old workflow file again.
+STALE_WORKFLOW_VERDICT = "stale_workflow_timeout"
+STALE_WORKFLOW_REF_PATTERN = re.compile(r"[A-Za-z0-9._/-]+\Z")
+# Budget timeout (issue #10440): a time-limit cut-off of a job an open
+# `ai:ci-budget` job-duration issue covers (marker of scripts/ci_budget_watch.py).
+BUDGET_TIMEOUT_VERDICT = "budget_timeout"
+INFRA_VERDICTS = INFRA_VERDICTS + (BUDGET_TIMEOUT_VERDICT,)
+CI_BUDGET_LABEL = "ai:ci-budget"
+CI_BUDGET_JOB_SUBJECT_PATTERN = re.compile(r"[A-Za-z0-9_.-]+\Z")
+CI_BUDGET_JOB_MARKER = re.compile(r"<!-- ai:ci-budget:v1 kind=job_duration subject=([A-Za-z0-9_.-]+) -->")
+TRUSTED_BUDGET_ASSOCIATIONS = ("OWNER", "MEMBER", "COLLABORATOR")
+# The in-run deferral (scripts/review_final_ci_failed.sh) posts no marker; its
+# `::notice::` on the `final-ci-failed` job is the durable record the sweep
+# honours when the budget issue or the base limits changed since (keep the
+# text in sync with that script).
+FINAL_CI_FAILED_JOB_NAME = "final-ci-failed"
+BUDGET_DEFERRAL_NOTICE = ("The final CI run for PR #{number} failed only because jobs covered by an open "
+	"ai:ci-budget issue hit their time limit; the review sweep re-runs its failed jobs once instead of "
+	"sending the PR back to review.")
 MAX_FAILED_JOBS_CLASSIFIED = 10
 MAX_FAILURE_CLASSIFICATIONS_PER_TICK = 5
 # Job conclusions that are not, by themselves, evidence of a real failure.
@@ -52,12 +254,259 @@ def positive_number(value: object) -> bool:
 	return type(value) is int and value > 0
 
 
-def decision(pr: object, head: object, run: object, action: str, reason: str) -> None:
+def action_resolution_rerun_enabled(raw: str | None) -> bool:
+	# Off switch for the action-resolution class only (issue #8471). Unset,
+	# empty or any-case `true` keeps it on; `false` turns it off; any other
+	# value turns it off and warns. The raw value is never echoed.
+	value = (raw or "").lower()
+	if value in ("", "true"):
+		return True
+	if value != "false":
+		print("::warning::CI_ACTION_RESOLUTION_RERUN_ENABLED is not true or false; "
+			"action-resolution CI re-runs are off", file=sys.stderr)
+	return False
+
+
+def checkout_fetch_rerun_enabled(raw: str | None) -> bool:
+	# Off switch for the checkout-fetch class only (issue #8671), parsed like
+	# CI_ACTION_RESOLUTION_RERUN_ENABLED. The raw value is never echoed.
+	value = (raw or "").lower()
+	if value in ("", "true"):
+		return True
+	if value != "false":
+		print("::warning::CI_CHECKOUT_FETCH_RERUN_ENABLED is not true or false; "
+			"checkout-fetch CI re-runs are off", file=sys.stderr)
+	return False
+
+
+def abandoned_job_rerun_enabled(raw: str | None) -> bool:
+	# Off switch for the abandoned-job class only (issue #9146), parsed like
+	# CI_CHECKOUT_FETCH_RERUN_ENABLED. The raw value is never echoed.
+	value = (raw or "").lower()
+	if value in ("", "true"):
+		return True
+	if value != "false":
+		print("::warning::CI_ABANDONED_JOB_RERUN_ENABLED is not true or false; "
+			"abandoned-job CI re-runs are off", file=sys.stderr)
+	return False
+
+
+def runner_loss_message(message: str) -> bool:
+	# Issue #10458: the runner-shutdown text, or GitHub's hosted or
+	# self-hosted "lost communication with the server" text.
+	text = message.strip()
+	return text.startswith(RUNNER_SHUTDOWN_PREFIX) or text.startswith(RUNNER_LOST_HOSTED_PREFIX) \
+		or bool(RUNNER_LOST_SELF_HOSTED_PATTERN.match(text)) or bool(RUNNER_LOST_HOSTED_NAMED_PATTERN.match(text))
+
+
+def budget_timeout_rerun_enabled(raw: str | None) -> bool:
+	# Off switch for the budget-timeout class only (issue #10440), parsed like
+	# CI_ABANDONED_JOB_RERUN_ENABLED. The raw value is never echoed.
+	value = (raw or "").lower()
+	if value in ("", "true"):
+		return True
+	if value != "false":
+		print("::warning::CI_BUDGET_TIMEOUT_RERUN_ENABLED is not true or false; "
+			"budget-timeout CI re-runs are off", file=sys.stderr)
+	return False
+
+
+def open_budget_issue_numbers(repo: str) -> dict[str, int]:
+	"""Return {job subject: lowest open issue number} (issue #10440).
+
+	One GET of the open `ai:ci-budget` issues (one page, the listing
+	scripts/ci_budget_watch.py uses). Only issues opened by a Bot or an
+	OWNER/MEMBER/COLLABORATOR count, and only the exact job-duration marker
+	is matched. Raises ValueError("budget_issues_unreadable") on any read or
+	shape error. Issue text is never logged.
+	"""
+	try:
+		result = subprocess.run(
+			["gh", "api", "-X", "GET", f"repos/{repo}/issues", "-f", "state=open",
+				"-f", f"labels={CI_BUDGET_LABEL}", "-f", "per_page=100"],
+			capture_output=True, text=True, timeout=30, check=False,
+		)
+	except (OSError, subprocess.TimeoutExpired) as exc:
+		raise ValueError("budget_issues_unreadable") from exc
+	if result.returncode != 0:
+		raise ValueError("budget_issues_unreadable")
+	try:
+		payload = json.loads(result.stdout)
+	except ValueError as exc:
+		raise ValueError("budget_issues_unreadable") from exc
+	if not isinstance(payload, list) or any(not isinstance(item, dict) for item in payload):
+		raise ValueError("budget_issues_unreadable")
+	subjects: dict[str, int] = {}
+	for item in payload:
+		if "pull_request" in item or item.get("state", "open") != "open" \
+				or not positive_number(item.get("number")) or not isinstance(item.get("body"), str):
+			continue
+		user = item.get("user")
+		if not (isinstance(user, dict) and user.get("type") == "Bot") \
+				and item.get("author_association") not in TRUSTED_BUDGET_ASSOCIATIONS:
+			continue
+		for match in CI_BUDGET_JOB_MARKER.finditer(item["body"]):
+			subject = match[1]
+			if subject not in subjects or item["number"] < subjects[subject]:
+				subjects[subject] = item["number"]
+	return subjects
+
+
+def shutdown_only_annotations(annotations: list[dict]) -> bool:
+	# Q2 "medium" rule (issue #9146): every failure annotation is runner-loss
+	# text (runner_loss_message, issue #10458) or the exact cancel companion;
+	# none at all also counts. A timeout-minutes cancellation leaves its own
+	# annotation and fails this.
+	return all(runner_loss_message(item["message"])
+		or item["message"].strip() == SHUTDOWN_COMPANION_MESSAGE for item in annotations)
+
+
+def job_failed_at_checkout(job: dict) -> bool:
+	# Fail closed on a missing or malformed `steps` list. True only when the
+	# first failed step is the checkout step, only `Set up job` ran (and
+	# succeeded) before it, and everything after it was skipped apart from
+	# cleanup steps. The step is matched by display name only, and a
+	# pull_request run uses the PR's own workflow file, so a PR could name a
+	# step like this and print matching errors; the once-per-head rerun cap
+	# bounds that to one extra rerun of the PR's own CI.
+	steps = job.get("steps")
+	if not isinstance(steps, list) or not steps \
+			or any(not isinstance(step, dict) or not isinstance(step.get("name"), str) for step in steps):
+		return False
+	failed_index = next((index for index, step in enumerate(steps) if step.get("conclusion") == "failure"), None)
+	if failed_index is None:
+		return False
+	name = steps[failed_index]["name"]
+	if name != CHECKOUT_STEP_NAME and not name.startswith(CHECKOUT_STEP_PREFIX):
+		return False
+	if any(step["name"] != "Set up job" or step.get("conclusion") != "success" for step in steps[:failed_index]):
+		return False
+	return all(step.get("conclusion") == "skipped" or step["name"].startswith("Post ")
+		or step["name"] == "Complete job" for step in steps[failed_index + 1:])
+
+
+def checkout_fetch_annotations(annotations: list[dict]) -> bool:
+	messages = [item["message"].strip() for item in annotations]
+	return bool(messages) \
+		and all(any(pattern.fullmatch(message) for pattern in CHECKOUT_FETCH_MESSAGES) for message in messages) \
+		and any(any(pattern.fullmatch(message) for pattern in CHECKOUT_FETCH_STRONG) for message in messages)
+
+
+def _well_formed_steps(job: dict) -> list | None:
+	steps = job.get("steps")
+	if not isinstance(steps, list) or not steps \
+			or any(not isinstance(step, dict) or not isinstance(step.get("name"), str) for step in steps):
+		return None
+	return steps
+
+
+def job_cut_off_at_timeout(job: dict, annotations: list[dict]) -> bool:
+	# Issue #10093: a cancelled job with no failed step that carries the
+	# runner's timeout annotation. Other failure annotations are ignored:
+	# passing tests print `##[error]` lines; step conclusions decide.
+	if job.get("conclusion") != "cancelled":
+		return False
+	steps = _well_formed_steps(job)
+	if steps is None or any(step.get("conclusion") == "failure" for step in steps):
+		return False
+	return any(STALE_WORKFLOW_TIMEOUT_MESSAGE.match(item["message"].strip()) for item in annotations)
+
+
+def aggregate_failed_only_at_require_step(job: dict) -> bool:
+	# The `lint` aggregate failed at its require step and nowhere else.
+	steps = _well_formed_steps(job)
+	if steps is None:
+		return False
+	failed = [step for step in steps if step.get("conclusion") == "failure"]
+	return len(failed) == 1 and failed[0]["name"] == CI_AGGREGATE_STEP_NAME
+
+
+def workflow_file_at_ref(repo: str, ref: str) -> tuple[str, str]:
+	"""Return (blob sha, decoded text) of ci.yml at ``ref``; one contents GET.
+
+	The text is "" when the payload is not base64. Raises
+	ValueError("workflow_unreadable") on any read or shape error.
+	"""
+	result = subprocess.run(
+		["gh", "api", "-X", "GET", f"repos/{repo}/contents/{STALE_WORKFLOW_PATH}?ref={ref}"],
+		capture_output=True, text=True, timeout=30, check=False,
+	)
+	if result.returncode != 0:
+		raise ValueError("workflow_unreadable")
+	try:
+		payload = json.loads(result.stdout)
+	except ValueError as exc:
+		raise ValueError("workflow_unreadable") from exc
+	if not isinstance(payload, dict) or not isinstance(payload.get("sha"), str) \
+			or not SHA_PATTERN.fullmatch(payload["sha"]):
+		raise ValueError("workflow_unreadable")
+	text = ""
+	if payload.get("encoding") == "base64" and isinstance(payload.get("content"), str):
+		try:
+			text = base64.b64decode(payload["content"]).decode("utf-8")
+		except (ValueError, UnicodeDecodeError):
+			text = ""
+	return payload["sha"], text
+
+
+def job_timeout_minutes(text: str, job_key: str) -> int | None:
+	# Regex-only scan of a job's own `timeout-minutes` (no YAML dependency).
+	start = re.search(r"(?m)^  " + re.escape(job_key) + r":[ \t]*$", text)
+	if not start:
+		return None
+	rest = text[start.end():]
+	end = re.search(r"(?m)^  \S", rest)
+	block = rest[:end.start()] if end else rest
+	limit = re.search(r"(?m)^    timeout-minutes:[ \t]*([0-9]{1,3})[ \t]*$", block)
+	return int(limit[1]) if limit else None
+
+
+def workflow_pair_verdict(repo: str, head_sha: str, base_ref: str, timeout_jobs: list[dict]) -> tuple[str, bool]:
+	"""Return (stale verdict, limits agree) from two contents GETs (head, then base).
+
+	The stale verdict is stale_workflow_verdict's result. "Limits agree"
+	(issue #10440) is true when the blobs are equal, or when every timeout
+	job's limit parses in both copies and is the same. A read error raises
+	ValueError.
+	"""
+	head_blob, head_text = workflow_file_at_ref(repo, head_sha)
+	base_blob, base_text = workflow_file_at_ref(repo, base_ref)
+	if head_blob == base_blob:
+		return "genuine", True
+	verdict, limits_agree = STALE_WORKFLOW_VERDICT, True
+	for job in timeout_jobs:
+		key = job["name"].split(" (", 1)[0]
+		head_limit = job_timeout_minutes(head_text, key)
+		base_limit = job_timeout_minutes(base_text, key)
+		if head_limit is None or base_limit is None or head_limit != base_limit:
+			limits_agree = False
+		if head_limit is not None and base_limit is not None and base_limit <= head_limit:
+			verdict = "genuine"
+	return verdict, limits_agree
+
+
+def stale_workflow_verdict(repo: str, head_sha: str, base_ref: str, timeout_jobs: list[dict]) -> str:
+	# Two contents GETs (head, then base). A read error raises ValueError,
+	# which the caller turns into "unverified".
+	return workflow_pair_verdict(repo, head_sha, base_ref, timeout_jobs)[0]
+
+
+def job_ran_no_steps(job: dict) -> bool:
+	# Fail closed: a missing or malformed `steps` value is not evidence
+	# that the job ran no steps, so today's `genuine` result stands.
+	steps = job.get("steps")
+	if not isinstance(steps, list) or any(not isinstance(step, dict) for step in steps):
+		return False
+	return not any(step.get("conclusion") in ("success", "failure") for step in steps)
+
+
+def decision(pr: object, head: object, run: object, action: str, reason: str, final_ci: bool = False) -> None:
 	# Never echo untrusted snapshot or API fields without validation.
 	pr_text = str(pr) if positive_number(pr) else "none"
 	head_text = head if isinstance(head, str) and SHA_PATTERN.fullmatch(head) else "none"
 	run_text = str(run) if positive_number(run) else "none"
-	print(f"CI_CANCELLED_RERUN pr={pr_text} head={head_text} run={run_text} action={action} reason={reason}")
+	suffix = " final_ci=true" if final_ci else ""
+	print(f"CI_CANCELLED_RERUN pr={pr_text} head={head_text} run={run_text} action={action} reason={reason}{suffix}")
 
 
 def list_runs(repo: str, status: str) -> list[dict]:
@@ -86,7 +535,8 @@ def list_runs(repo: str, status: str) -> list[dict]:
 		raise ValueError("listing_truncated")
 	for run in runs:
 		if not isinstance(run, dict) or not positive_number(run.get("id")) \
-				or run.get("status") != status or run.get("event") not in ("pull_request", "push") \
+				or run.get("status") != status or run.get("event") not in ("pull_request", "push", "workflow_dispatch") \
+				or (run["event"] == "workflow_dispatch" and not isinstance(run.get("display_title"), str)) \
 				or not isinstance(run.get("head_sha"), str) or not SHA_PATTERN.fullmatch(run["head_sha"]) \
 				or not isinstance(run.get("pull_requests"), list) \
 				or not isinstance(run.get("path"), str) \
@@ -112,6 +562,23 @@ def associated(run: dict, pr_number: int, sha: str) -> bool:
 		and item["head"].get("sha") == sha
 		for item in run["pull_requests"]
 	)
+
+
+def final_ci_associated(run: dict, pr_number: int, sha: str) -> bool:
+	# A full final-CI dispatch for this PR on its current head (never a
+	# ` [sync-quick]` run): the run name binds the PR, head_sha the head.
+	if run["event"] != "workflow_dispatch" or run["head_sha"] != sha:
+		return False
+	match = FINAL_CI_RUN_TITLE.fullmatch(run.get("display_title") or "")
+	return bool(match) and int(match[1]) == pr_number
+
+
+def dispatch_on_head(run: dict, sha: str) -> bool:
+	# Any ci.yml dispatch on the head (final, sync-quick or manual) blocks a
+	# re-run while active. Only this PR's own final run counts as a retry:
+	# scripts/review_final_ci_failed.sh has deferred to this re-run, so an
+	# unrelated re-attempted dispatch must not block it.
+	return run["event"] == "workflow_dispatch" and run["head_sha"] == sha
 
 
 def current_pr_heads(repo: str) -> dict[int, str]:
@@ -162,6 +629,8 @@ def skip_ai_body(body: str) -> bool:
 	return False
 
 
+# Mirrored by triage_release_download_rerun_gate in scripts/check_failure_triage.sh
+# (issue #9812); keep the bounds and checks of both copies in sync.
 def rerun_failed_jobs(repo: str, run_id: int) -> bool:
 	try:
 		result = subprocess.run(
@@ -176,10 +645,17 @@ def rerun_failed_jobs(repo: str, run_id: int) -> bool:
 
 
 
-def list_run_jobs(repo: str, run_id: int) -> list[dict]:
-	# Attempt-scoped: `already_retried` has ruled out any attempt >= 2.
+# Mirrored by triage_release_download_rerun_gate in scripts/check_failure_triage.sh
+# (issue #9812); keep the bounds and checks of both copies in sync.
+def list_run_jobs(repo: str, run_id: int, ignore_job_names: tuple[str, ...] = (), attempt: int = 1) -> list[dict]:
+	# Attempt-scoped: `already_retried` has ruled out any attempt >= 2 for the
+	# sweep and classify-run, which keep the default; only
+	# classify_cancelled_run passes its own run's attempt (issue #10131).
+	# Issue #10131 names `runs/<id>/jobs?filter=latest`; this attempt-scoped
+	# read gives the same current-attempt jobs while the default (attempt 1)
+	# keeps the sweep and classify-run unchanged.
 	result = subprocess.run(
-		["gh", "api", "-X", "GET", f"repos/{repo}/actions/runs/{run_id}/attempts/1/jobs",
+		["gh", "api", "-X", "GET", f"repos/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs",
 			"-f", "per_page=100"],
 		capture_output=True, text=True, timeout=30, check=False,
 	)
@@ -195,6 +671,8 @@ def list_run_jobs(repo: str, run_id: int) -> list[dict]:
 	count = payload.get("total_count")
 	if not isinstance(jobs, list) or type(count) is not int or count != len(jobs) or len(jobs) >= 100:
 		raise ValueError("jobs_unreadable")
+	# classify-run reads its own run: the caller's job is still running.
+	jobs = [job for job in jobs if not (isinstance(job, dict) and job.get("name") in ignore_job_names)]
 	for job in jobs:
 		if not isinstance(job, dict) or not positive_number(job.get("id")) \
 				or not isinstance(job.get("name"), str) or job.get("status") != "completed" \
@@ -205,6 +683,8 @@ def list_run_jobs(repo: str, run_id: int) -> list[dict]:
 	return jobs
 
 
+# Mirrored by triage_release_download_rerun_gate in scripts/check_failure_triage.sh
+# (issue #9812); keep the bounds and checks of both copies in sync.
 def failure_annotations(repo: str, check_run_id: int) -> list[dict]:
 	result = subprocess.run(
 		["gh", "api", "-X", "GET", f"repos/{repo}/check-runs/{check_run_id}/annotations",
@@ -224,33 +704,182 @@ def failure_annotations(repo: str, check_run_id: int) -> list[dict]:
 	return [item for item in payload if item["annotation_level"] == "failure"]
 
 
-def classify_runner_shutdown(repo: str, run_id: int) -> str:
-	"""Return "shutdown", "genuine", or "unverified" for a failed CI run.
+def budget_timeout_verdict(repo: str, head_sha: str, base_ref: str, timeout_jobs: list[dict],
+		limits_agree: bool | None, budget_issue_cache: dict | None, details: dict | None) -> str:
+	"""Return "budget_timeout" or "genuine" for time-limit cut-offs (issue #10440).
+
+	Fail closed to "genuine" (today's result on this path): a job base name
+	outside CI_BUDGET_JOB_SUBJECT_PATTERN, an unreadable issues listing, a
+	job without a matching open trusted issue, an unreadable workflow pair
+	or limits that do not agree. ``limits_agree`` None means the pair has
+	not been read yet; it is read only after every job matched an issue.
+	"""
+	subjects: list[str] = []
+	for job in timeout_jobs:
+		subject = job["name"].split(" (", 1)[0]
+		if not CI_BUDGET_JOB_SUBJECT_PATTERN.fullmatch(subject):
+			return "genuine"
+		if subject not in subjects:
+			subjects.append(subject)
+	cache = budget_issue_cache if budget_issue_cache is not None else {}
+	if repo not in cache:
+		try:
+			cache[repo] = open_budget_issue_numbers(repo)
+		except ValueError:
+			# Remembered so a sweep tick makes at most one issues read.
+			cache[repo] = None
+	issues = cache[repo]
+	if not isinstance(issues, dict) or any(subject not in issues for subject in subjects):
+		return "genuine"
+	if limits_agree is None:
+		try:
+			limits_agree = workflow_pair_verdict(repo, head_sha, base_ref, timeout_jobs)[1]
+		except (ValueError, OSError, subprocess.TimeoutExpired):
+			return "genuine"
+	if not limits_agree:
+		return "genuine"
+	if details is not None:
+		details["budget_jobs"] = list(subjects)
+		details["budget_issues"] = [issues[subject] for subject in subjects]
+	return BUDGET_TIMEOUT_VERDICT
+
+
+def budget_deferral_noticed(repo: str, check_run_id: int, pr_number: int) -> bool:
+	"""True when the `final-ci-failed` check run carries the budget deferral notice.
+
+	One annotations GET (issue #10440 review). Read and shape errors raise
+	ValueError like failure_annotations. Annotation text is never logged.
+	"""
+	result = subprocess.run(
+		["gh", "api", "-X", "GET", f"repos/{repo}/check-runs/{check_run_id}/annotations",
+			"-f", "per_page=100"],
+		capture_output=True, text=True, timeout=30, check=False,
+	)
+	if result.returncode != 0:
+		raise ValueError("annotations_unreadable")
+	try:
+		payload = json.loads(result.stdout)
+	except ValueError as exc:
+		raise ValueError("annotations_unreadable") from exc
+	if not isinstance(payload, list) or len(payload) >= 100 or any(
+			not isinstance(item, dict) or not isinstance(item.get("message"), str)
+			or not isinstance(item.get("annotation_level"), str) for item in payload):
+		raise ValueError("annotations_unreadable")
+	expected = BUDGET_DEFERRAL_NOTICE.format(number=pr_number)
+	return any(item["annotation_level"] == "notice" and item["message"].strip() == expected for item in payload)
+
+
+def budget_timeout_log_line(run_id: int, details: dict, source: str, action: str = "") -> str:
+	# Only validated base names and integers are printed (no issue text).
+	jobs = [name for name in details.get("budget_jobs", []) if isinstance(name, str)
+		and CI_BUDGET_JOB_SUBJECT_PATTERN.fullmatch(name)]
+	issues = [str(number) for number in details.get("budget_issues", []) if positive_number(number)]
+	run_text = str(run_id) if positive_number(run_id) else "none"
+	suffix = f" action={action}" if action else ""
+	return (f"CI_BUDGET_TIMEOUT_RERUN verdict={BUDGET_TIMEOUT_VERDICT} run={run_text} "
+		f"jobs={','.join(jobs) or 'none'} issues={','.join(issues) or 'none'} source={source}{suffix}")
+
+
+def classify_runner_shutdown(repo: str, run_id: int, action_resolution_enabled: bool = True,
+		checkout_fetch_enabled: bool = True, abandoned_job_enabled: bool = True,
+		ignore_job_names: tuple[str, ...] = (), stale_workflow_head: str = "",
+		stale_workflow_base: str = "", *, stale_workflow_check: bool = True,
+		budget_timeout_enabled: bool = False, budget_issue_cache: dict | None = None,
+		details: dict | None = None, budget_deferral_pr: int = 0) -> str:
+	"""Return "shutdown", "action_resolution", "checkout_fetch", "abandoned",
+	"stale_workflow_timeout", "genuine", or "unverified".
 
 	Fail closed: only a run whose every failed job was killed by a runner
-	shutdown (or is the `lint` aggregate reporting only such jobs) counts.
-	Annotation text is never logged; it can be written by a PR's own steps.
+	shutdown or, when enabled, failed before any step ran with only
+	"Unable to resolve action" annotations (or is the `lint` aggregate
+	reporting only such jobs) counts. "action_resolution" means every
+	non-lint failed job is in that class; a mix with shutdown jobs is
+	"shutdown". When enabled, a job whose checkout step failed to fetch
+	(nothing ran after it, only fetch-error annotations, issue #8671) also
+	counts; any run with such a job, mixed only with the other classes, is
+	"checkout_fetch". Those classes make no extra API reads. When enabled
+	and the `lint` aggregate is the only failed job, every non-success job
+	it names is `cancelled` (GitHub reports an abandoned job that way,
+	issue #9146) and each has only shutdown or "The operation was
+	canceled." failure annotations (or none), the run is "abandoned". That
+	class reads annotations for at most MAX_FAILED_JOBS_CLASSIFIED -
+	len(failed) named cancelled jobs, checked before any extra read, so the
+	per-run and per-tick worst cases are unchanged. Annotation text is never
+	logged; it can be written by a PR's own steps.
+	Only when both stale_workflow_head and stale_workflow_base are given
+	(the classify-run CLI, issue #10093): on the same lint-only path, when
+	every named job was cut off at its time limit (job_cut_off_at_timeout),
+	no abandoned job is mixed in, every other non-green job is one of them
+	and `lint` failed only at its require step, the result comes from
+	stale_workflow_verdict (two contents GETs). Workflow file text is never
+	logged either. stale_workflow_check=False (the sweep) keeps the head and
+	base for the budget class only and never returns that verdict.
+	With budget_timeout_enabled and both head and base (issue #10440), the
+	same time-limit cut-offs return "budget_timeout" when the stale verdict
+	does not apply (stale still wins), the head and base limits agree
+	(workflow_pair_verdict) and an open trusted `ai:ci-budget` issue carries
+	the job-duration marker for every cut-off job's base name
+	(open_budget_issue_numbers, memoised in budget_issue_cache[repo]). The
+	stale read comes first when stale checking is on; otherwise the contents
+	are read only after every job matched an issue. A failed issues or
+	contents read in that class, or a missing marker, returns "genuine"
+	(today's result). ``details`` receives `budget_jobs` (base names) and
+	`budget_issues` (numbers) on "budget_timeout".
+	budget_deferral_pr (the sweep, final-CI runs only): when that class
+	answers "genuine" (the issue was closed, the base limits changed or a
+	read failed since), the `final-ci-failed` job's budget deferral notice
+	for that PR still gives "budget_timeout" (one annotations GET), so a
+	deferred run is never left without a re-run or a hand-back.
+	`budget_issues` is then empty. That check also runs when the budget
+	class itself is off for the sweep (switch now `false`, or no usable
+	base ref): the in-run deferral already happened, so it is honoured;
+	no issues or contents read is made then.
 	"""
+	stale_enabled = bool(stale_workflow_head) and bool(stale_workflow_base) and stale_workflow_check
+	budget_mode = budget_timeout_enabled and bool(stale_workflow_head) and bool(stale_workflow_base)
+	# A final-CI run deferred in-run is recognised by its notice even when
+	# the budget class is off for the sweep now (issue #10440 review).
+	deferral_mode = positive_number(budget_deferral_pr)
+	timeout_mode = stale_enabled or budget_mode or deferral_mode
 	try:
-		jobs = list_run_jobs(repo, run_id)
+		jobs = list_run_jobs(repo, run_id, ignore_job_names)
 		if any(job["conclusion"] not in BENIGN_JOB_CONCLUSIONS for job in jobs):
 			return "genuine"
 		failed = [job for job in jobs if job["conclusion"] == "failure"]
 		if not failed or len(failed) > MAX_FAILED_JOBS_CLASSIFIED:
 			return "unverified"
 		shutdown_ids: set[int] = set()
+		action_resolution_ids: set[int] = set()
+		checkout_fetch_ids: set[int] = set()
 		aggregate_annotations: list[list[dict]] = []
+		# Named cancelled jobs, keyed by id so matrix keys matching the same
+		# job twice are read once (issue #9146). Collected only; the
+		# non-empty shutdown_ids paths below ignore it.
+		aggregate_cancelled: dict[int, dict] = {}
 		for job in failed:
 			check_run_id = int(CHECK_RUN_URL_PATTERN.search(job["check_run_url"])[1])
 			annotations = failure_annotations(repo, check_run_id)
 			if job["name"] == CI_AGGREGATE_JOB_NAME:
 				aggregate_annotations.append(annotations)
-			elif any(item["message"].startswith(RUNNER_SHUTDOWN_PREFIX) for item in annotations) \
-					and all(item["message"].startswith(RUNNER_SHUTDOWN_PREFIX)
+			elif any(runner_loss_message(item["message"]) for item in annotations) \
+					and all(runner_loss_message(item["message"])
 						or item["message"].strip() == SHUTDOWN_COMPANION_MESSAGE for item in annotations):
 				# Any other failure annotation (a failed step's exit code, a
 				# test error) means the job also failed for real.
 				shutdown_ids.add(job["id"])
+			elif action_resolution_enabled and job_ran_no_steps(job) and annotations \
+					and all(ACTION_RESOLUTION_MESSAGE.fullmatch(item["message"].strip())
+						for item in annotations):
+				# Transient action resolution (issue #8471): no step ran, so no
+				# PR-controlled step could have written these annotations.
+				shutdown_ids.add(job["id"])
+				action_resolution_ids.add(job["id"])
+			elif checkout_fetch_enabled and job_failed_at_checkout(job) \
+					and checkout_fetch_annotations(annotations):
+				# Checkout fetch timeout (issue #8671): nothing ran after the
+				# checkout step; bounded by the once-per-head rerun cap.
+				shutdown_ids.add(job["id"])
+				checkout_fetch_ids.add(job["id"])
 			else:
 				return "genuine"
 		for annotations in aggregate_annotations:
@@ -274,11 +903,149 @@ def classify_runner_shutdown(repo: str, run_id: int) -> str:
 				if not named or any(job["id"] not in shutdown_ids and job["conclusion"] != "cancelled"
 						for job in named):
 					return "genuine"
-		return "shutdown" if shutdown_ids else "unverified"
+				for job in named:
+					if job["conclusion"] == "cancelled" and job["id"] not in shutdown_ids:
+						aggregate_cancelled[job["id"]] = job
+		if not shutdown_ids:
+			# Every failed job is the `lint` aggregate: any other failed job
+			# already returned "genuine" or joined shutdown_ids.
+			if not aggregate_cancelled or (not abandoned_job_enabled and not timeout_mode):
+				return "unverified"
+			if len(failed) + len(aggregate_cancelled) > MAX_FAILED_JOBS_CLASSIFIED:
+				return "unverified"
+			abandoned_count = 0
+			timeout_jobs: list[dict] = []
+			for job in aggregate_cancelled.values():
+				check_run_id = int(CHECK_RUN_URL_PATTERN.search(job["check_run_url"])[1])
+				annotations = failure_annotations(repo, check_run_id)
+				if shutdown_only_annotations(annotations):
+					abandoned_count += 1
+				elif timeout_mode and job_cut_off_at_timeout(job, annotations):
+					timeout_jobs.append(job)
+				else:
+					return "genuine"
+			if not timeout_jobs:
+				return "abandoned" if abandoned_job_enabled else "unverified"
+			# Issue #10093: only a run whose failures are all time-limit
+			# cut-offs qualifies; anything mixed in keeps today's "genuine".
+			timeout_ids = {job["id"] for job in timeout_jobs}
+			if abandoned_count \
+					or any(job["name"] != CI_AGGREGATE_JOB_NAME and job["id"] not in timeout_ids
+						and job["conclusion"] not in ("success", "skipped") for job in jobs) \
+					or any(not aggregate_failed_only_at_require_step(job) for job in failed):
+				return "genuine"
+			limits_agree: bool | None = None
+			if stale_enabled:
+				stale_verdict, limits_agree = workflow_pair_verdict(
+					repo, stale_workflow_head, stale_workflow_base, timeout_jobs)
+				if stale_verdict == STALE_WORKFLOW_VERDICT or not budget_mode:
+					return stale_verdict
+			budget_verdict = budget_timeout_verdict(repo, stale_workflow_head, stale_workflow_base, timeout_jobs,
+				limits_agree, budget_issue_cache, details) if budget_mode else "genuine"
+			if budget_verdict == "genuine" and deferral_mode:
+				# The in-run classifier deferred this run with no marker: honour
+				# that decision rather than strand the head (issue #10440 review).
+				deferral_jobs = [job for job in jobs if job["name"] == FINAL_CI_FAILED_JOB_NAME
+					and job["conclusion"] == "success"]
+				if len(deferral_jobs) == 1 and budget_deferral_noticed(repo,
+						int(CHECK_RUN_URL_PATTERN.search(deferral_jobs[0]["check_run_url"])[1]), budget_deferral_pr):
+					if details is not None:
+						subjects = [job["name"].split(" (", 1)[0] for job in timeout_jobs]
+						details["budget_jobs"] = list(dict.fromkeys(subjects))
+						details["budget_issues"] = []
+					return BUDGET_TIMEOUT_VERDICT
+			return budget_verdict
+		if checkout_fetch_ids:
+			return "checkout_fetch"
+		return "action_resolution" if action_resolution_ids == shutdown_ids else "shutdown"
 	except (ValueError, OSError, subprocess.TimeoutExpired):
 		return "unverified"
 
-def process(prs: list, repo: str, enabled: bool, dry_run: bool, head_filter: str) -> None:
+# Run-level cancel annotations (issue #10131): a hand cancel and a
+# `ci-final-pr-<n>` concurrency replacement (`cancel-in-progress: true` for
+# workflow_dispatch in ci.yml) cancel the whole run, never one job, so
+# classify_cancelled_run treats them like the cancel companion text. A
+# `timeout-minutes` annotation still matches none of them.
+RUN_CANCELLED_MESSAGES = (
+	re.compile(r"The run was canceled by @[A-Za-z0-9][A-Za-z0-9-]*(\[bot\])?\."),
+	re.compile(r"Canceling since a higher priority waiting request for '[^'\n]+' exists"),
+)
+
+
+# classify_cancelled_run starts no annotation read later than this many
+# seconds after it began: each read may take its 30 s subprocess timeout, so
+# the classifier answers "unverified" before scripts/ci_final_status.sh's
+# `timeout 90` kills it (issue #10131).
+CLASSIFY_CANCELLED_READ_START_LIMIT_SECONDS = 55
+
+
+def run_cancel_only_annotations(annotations: list[dict]) -> bool:
+	# shutdown_only_annotations, plus the run-level cancel texts above.
+	return shutdown_only_annotations([item for item in annotations
+		if not any(pattern.fullmatch(item["message"].strip()) for pattern in RUN_CANCELLED_MESSAGES)])
+
+
+def classify_cancelled_run(repo: str, run_id: int, ignore_job_names: tuple[str, ...] = (), attempt: int = 1) -> str:
+	"""Return "run_cancelled", "not_cancelled" or "unverified" (issue #10131).
+
+	Answers whether one attempt of a run (default 1) was cancelled as a
+	whole rather than cut off by a job's own `timeout-minutes`. Fail
+	closed: anything unclear is "unverified", and the caller then posts
+	`ci/final=failure` as before.
+	- Any job with conclusion `failure` (or one outside
+		BENIGN_JOB_CONCLUSIONS): "not_cancelled".
+	- No `cancelled` job: "unverified".
+	- A `cancelled` job that never started (no step ran and no runner was
+		assigned): "run_cancelled". A job timeout cannot produce that: every
+		matrix in ci.yml sets `fail-fast: false`, so a job's own timeout never
+		cancels a sibling, and a job that needs a timed-out job ends `skipped`,
+		not `cancelled`. No annotation is read on this path.
+	- Otherwise, at most MAX_FAILED_JOBS_CLASSIFIED cancelled jobs (more is
+		"unverified") have their failure annotations read once each; the first
+		one with anything other than the runner-shutdown text, "The operation
+		was canceled." or a run-level cancel text (RUN_CANCELLED_MESSAGES; a
+		`timeout-minutes` cancellation leaves its own annotation) gives
+		"not_cancelled"; if none does, "run_cancelled".
+	The jobs read is tried twice (one retry after 2 s) before "unverified".
+	Reuses list_run_jobs, failure_annotations and shutdown_only_annotations
+	unchanged. Annotation text is never logged. No annotation read starts
+	after CLASSIFY_CANCELLED_READ_START_LIMIT_SECONDS ("unverified" instead).
+	"""
+	started_at = time.monotonic()
+	try:
+		try:
+			jobs = list_run_jobs(repo, run_id, ignore_job_names, attempt=attempt)
+		except (ValueError, OSError, subprocess.TimeoutExpired):
+			# Issue #10131 asks for the jobs read "through gh_retry". gh_retry
+			# is a bash helper this Python classifier cannot call, and its
+			# rate-limit wait (GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS, default 600 s)
+			# cannot fit the `timeout 90` in scripts/ci_final_status.sh, so the
+			# read gets one bounded retry here and then fails closed.
+			time.sleep(2)
+			jobs = list_run_jobs(repo, run_id, ignore_job_names, attempt=attempt)
+		if any(job["conclusion"] == "failure" or job["conclusion"] not in BENIGN_JOB_CONCLUSIONS for job in jobs):
+			return "not_cancelled"
+		cancelled = [job for job in jobs if job["conclusion"] == "cancelled"]
+		if not cancelled:
+			return "unverified"
+		if any(job_ran_no_steps(job) and not positive_number(job.get("runner_id")) for job in cancelled):
+			return "run_cancelled"
+		if len(cancelled) > MAX_FAILED_JOBS_CLASSIFIED:
+			return "unverified"
+		for job in cancelled:
+			if time.monotonic() - started_at > CLASSIFY_CANCELLED_READ_START_LIMIT_SECONDS:
+				return "unverified"
+			check_run_id = int(CHECK_RUN_URL_PATTERN.search(job["check_run_url"])[1])
+			if not run_cancel_only_annotations(failure_annotations(repo, check_run_id)):
+				return "not_cancelled"
+		return "run_cancelled"
+	except (ValueError, OSError, subprocess.TimeoutExpired):
+		return "unverified"
+
+
+def process(prs: list, repo: str, enabled: bool, dry_run: bool, head_filter: str,
+		action_resolution_enabled: bool = True, checkout_fetch_enabled: bool = True,
+		abandoned_job_enabled: bool = True, budget_timeout_enabled: bool = True) -> None:
 	# One malformed item makes the enumerated set incomplete: do not infer
 	# that the remaining entries are the only open PRs on a shared head.
 	if any(not isinstance(pr, dict) or not positive_number(pr.get("number"))
@@ -313,7 +1080,13 @@ def process(prs: list, repo: str, enabled: bool, dry_run: bool, head_filter: str
 	try:
 		# No CI listing is shared with the review-family active-run cache.
 		completed = list_runs(repo, "completed")
-		active = [run for status in ACTIVE_STATUSES for run in list_runs(repo, status)]
+		active_now_epoch = int(datetime.now().timestamp())
+		active = [
+			run
+			for status in ACTIVE_STATUSES
+			for run in list_runs(repo, status)
+			if not _is_wedged_queued(run, active_now_epoch, "ci_cancelled_rerun")
+		]
 		current_heads = {} if dry_run else current_pr_heads(repo)
 	except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
 		reason = str(exc) if isinstance(exc, ValueError) else "api_unavailable"
@@ -323,6 +1096,8 @@ def process(prs: list, repo: str, enabled: bool, dry_run: bool, head_filter: str
 
 	processed_heads: set[str] = set()
 	classified = 0
+	# One open `ai:ci-budget` issues read per tick at most (issue #10440).
+	budget_issue_cache: dict = {}
 	for pr in eligible:
 		number, sha = pr["number"], pr["head_sha"]
 		if not dry_run and current_heads.get(number) != sha:
@@ -338,7 +1113,7 @@ def process(prs: list, repo: str, enabled: bool, dry_run: bool, head_filter: str
 		if sha in processed_heads:
 			decision(number, sha, None, "skip", "shared_head")
 			continue
-		matches = [run for run in completed if associated(run, number, sha)]
+		matches = [run for run in completed if associated(run, number, sha) or final_ci_associated(run, number, sha)]
 		if not matches:
 			decision(number, sha, None, "skip", "no_attributable_run")
 			continue
@@ -346,22 +1121,28 @@ def process(prs: list, repo: str, enabled: bool, dry_run: bool, head_filter: str
 		# created_at orders distinct run IDs; run_attempt belongs to an ID,
 		# not the head. A visible retry on *any* ID blocks another POST.
 		newest = max((run for run in completed if associated(run, number, sha)
+			or dispatch_on_head(run, sha)
 			or (run["event"] == "push" and run["head_sha"] == sha
 				and run.get("head_branch") == pr["head_ref"])), key=lambda run: (
 			datetime.fromisoformat(run["created_at"].replace("Z", "+00:00")).timestamp(), run["id"]
 		))
 		run_id = newest["id"]
-		if any(run["run_attempt"] > 1 and (run["event"] == "push" and run["head_sha"] == sha
+		final_ci = final_ci_associated(newest, number, sha)
+		if any(run["run_attempt"] > 1 and (final_ci_associated(run, number, sha) or run["event"] == "push" and run["head_sha"] == sha
 				and run.get("head_branch") == pr["head_ref"]
 				or run["event"] == "pull_request" and any(isinstance(item, dict) and isinstance(item.get("head"), dict)
 					and item["head"].get("sha") == sha for item in run["pull_requests"]))
 				for run in completed):
-			decision(number, sha, run_id, "skip", "already_retried")
+			decision(number, sha, run_id, "skip", "already_retried", final_ci=final_ci)
 		elif newest["event"] == "push" and newest.get("head_branch") != pr["head_ref"]:
-			decision(number, sha, run_id, "skip", "push_run")
+			decision(number, sha, run_id, "skip", "push_run", final_ci=final_ci)
+		elif newest["event"] == "workflow_dispatch" and not final_ci:
+			# The head's newest run is a sync-quick, manual or other PR's
+			# dispatch: an older full final run is not what CI reports now.
+			decision(number, sha, run_id, "skip", "not_final_ci")
 		elif newest["conclusion"] not in ("cancelled", "startup_failure", "failure"):
-			decision(number, sha, run_id, "skip", "other_conclusion")
-		elif any(associated(run, number, sha)
+			decision(number, sha, run_id, "skip", "other_conclusion", final_ci=final_ci)
+		elif any(associated(run, number, sha) or dispatch_on_head(run, sha)
 				or (run["event"] == "push" and run["head_sha"] == sha
 					and run.get("head_branch") == pr["head_ref"])
 				or (run["event"] == "pull_request" and any(
@@ -373,9 +1154,9 @@ def process(prs: list, repo: str, enabled: bool, dry_run: bool, head_filter: str
 				or (run["event"] == "pull_request" and not run["pull_requests"]
 					and run.get("head_branch") == pr["head_ref"])
 				for run in active):
-			decision(number, sha, run_id, "skip", "active_run")
+			decision(number, sha, run_id, "skip", "active_run", final_ci=final_ci)
 		elif dry_run:
-			decision(number, sha, run_id, "skip", "dry_run")
+			decision(number, sha, run_id, "skip", "dry_run", final_ci=final_ci)
 		elif newest["conclusion"] == "failure":
 			# Runner-shutdown recovery (issue #7109). The completed-run,
 			# active-run and open-PR listings above, and the sweep's
@@ -383,25 +1164,898 @@ def process(prs: list, repo: str, enabled: bool, dry_run: bool, head_filter: str
 			# needs its own reads. They run only for a `failure` candidate
 			# that passed every other guard, capped per run and per tick.
 			if classified >= MAX_FAILURE_CLASSIFICATIONS_PER_TICK:
-				decision(number, sha, run_id, "skip", "runner_shutdown_unverified")
+				decision(number, sha, run_id, "skip", "runner_shutdown_unverified", final_ci=final_ci)
 				continue
 			classified += 1
-			verdict = classify_runner_shutdown(repo, run_id)
+			# Budget-timeout class (issue #10440): needs the PR's base ref
+			# (optional snapshot field). The sweep never checks the stale
+			# workflow class itself (stale_workflow_check=False).
+			base_ref = pr.get("base_ref")
+			budget_kwargs: dict = {}
+			budget_details: dict = {}
+			if budget_timeout_enabled and isinstance(base_ref, str) \
+					and STALE_WORKFLOW_REF_PATTERN.fullmatch(base_ref) and ".." not in base_ref \
+					and not base_ref.startswith("-"):
+				budget_kwargs = {"stale_workflow_head": sha, "stale_workflow_base": base_ref,
+					"stale_workflow_check": False, "budget_timeout_enabled": True,
+					"budget_issue_cache": budget_issue_cache, "details": budget_details,
+					"budget_deferral_pr": number if final_ci else 0}
+			elif final_ci:
+				# Budget class off for this PR (switch false or no usable
+				# base_ref): still honour an in-run deferral notice, which
+				# posted no hand-back marker (issue #10440 review).
+				budget_kwargs = {"details": budget_details, "budget_deferral_pr": number}
+			verdict = classify_runner_shutdown(repo, run_id, action_resolution_enabled=action_resolution_enabled,
+				checkout_fetch_enabled=checkout_fetch_enabled, abandoned_job_enabled=abandoned_job_enabled,
+				**budget_kwargs)
 			if verdict == "genuine":
-				decision(number, sha, run_id, "skip", "other_conclusion")
-			elif verdict != "shutdown":
-				decision(number, sha, run_id, "skip", "runner_shutdown_unverified")
+				decision(number, sha, run_id, "skip", "other_conclusion", final_ci=final_ci)
+			elif verdict not in INFRA_VERDICTS:
+				decision(number, sha, run_id, "skip", "runner_shutdown_unverified", final_ci=final_ci)
 			elif rerun_failed_jobs(repo, run_id):
-				decision(number, sha, run_id, "rerun", "runner_shutdown")
+				decision(number, sha, run_id, "rerun",
+					verdict if verdict in ("action_resolution", "checkout_fetch", "abandoned", BUDGET_TIMEOUT_VERDICT)
+					else "runner_shutdown",
+					final_ci=final_ci)
+				if verdict == BUDGET_TIMEOUT_VERDICT:
+					print(budget_timeout_log_line(run_id, budget_details, "sweep", "rerun"))
 			else:
-				decision(number, sha, run_id, "skip", "rerun_refused")
+				decision(number, sha, run_id, "skip", "rerun_refused", final_ci=final_ci)
+				if verdict == BUDGET_TIMEOUT_VERDICT:
+					print(budget_timeout_log_line(run_id, budget_details, "sweep", "rerun_refused"))
 		elif rerun_failed_jobs(repo, run_id):
-			decision(number, sha, run_id, "rerun", "cancelled_ci")
+			decision(number, sha, run_id, "rerun", "cancelled_ci", final_ci=final_ci)
 		else:
-			decision(number, sha, run_id, "skip", "rerun_refused")
+			decision(number, sha, run_id, "skip", "rerun_refused", final_ci=final_ci)
+
+
+# --- failures inherited from a red base -------------------------------------
+#
+# `classify-inherited` answers one question for scripts/review_final_ci_failed.sh:
+# did this final CI run fail only on tests that the base branch's own CI is
+# already failing on? Such a failure says nothing about the pull request, so
+# the caller does not send the head back to review; the review sweep's base
+# sync gives it a new final run once the base is green again.
+#
+# The answer is `inherited` only when every check below holds; anything
+# unknown, unreadable or ambiguous answers `own`, which keeps the hand-back.
+#   1. The base branch has push CI (main, stable, orchestrator/project-*) and
+#      its newest finished push or scheduled run of the workflow is red, by
+#      the rule the sweep uses (review_final_ci_sweep_base_ci_red): a red run
+#      stays the result until a green run that started after it finished.
+#   2. The run has between 1 and INHERITED_MAX_FAILED_JOBS failed jobs
+#      (aggregates such as `lint` are ignored) and no cancelled or timed-out
+#      job. Each failed job has exactly one failed step.
+#   3. The red base run has at least one failed job of the same name whose
+#      only failed step has the same name. A matrix leg's suffix is ignored
+#      (`tests-system-python (8)` matches `tests-system-python (16)`): the
+#      same test lands in different shards when the shard count or the test
+#      list differs between the two runs (run 46788698933 against main's run
+#      46811650319). Cancelled jobs of the base run are ignored.
+#   4. Each failed job's log names at least one failing test and fewer than
+#      the parser's cap (a capped list may be incomplete), and every test it
+#      names is also named by the log of one of those base jobs.
+# API reads: one runs listing, two jobs GETs, one log GET per failed job of
+# the run and one per matching failed base job (at most
+# 2 * INHERITED_MAX_FAILED_JOBS log reads; more base jobs answer `own`).
+INHERITED_MAX_FAILED_JOBS = 4
+INHERITED_MAX_LOG_BYTES = 64 * 1024 * 1024
+INHERITED_BASE_PATTERN = re.compile(r"(?:main|stable|orchestrator/project-[A-Za-z0-9._-]+)\Z")
+INHERITED_WORKFLOW_PATTERN = re.compile(r"[A-Za-z0-9._-]+\.ya?ml\Z")
+INHERITED_AGGREGATE_JOBS = ("lint", "final-ci-failed", "budget-watch")
+# Only lines that can carry a failing-test shape are handed to the parser.
+INHERITED_LOG_LINE_HINTS = ("FAIL", "ERROR: test_", 'File "', '"status"')
+
+
+def _heal_lib() -> object:
+	"""scripts/workflow_failure_heal.py from this script's own directory, or None."""
+	name = "_ci_cancelled_rerun_workflow_failure_heal"
+	if name in sys.modules:
+		return sys.modules[name]
+	try:
+		spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name("workflow_failure_heal.py"))
+		if spec is None or spec.loader is None:
+			return None
+		module = importlib.util.module_from_spec(spec)
+		sys.modules[name] = module
+		spec.loader.exec_module(module)
+	except Exception:
+		sys.modules.pop(name, None)
+		return None
+	if not callable(getattr(module, "extract_failing_tests", None)) or type(getattr(module, "FAILING_TEST_LIMIT", None)) is not int:
+		sys.modules.pop(name, None)
+		return None
+	return module
+
+
+def red_base_run_id(repo: str, workflow: str, base: str) -> int | None:
+	"""Id of the red run that currently decides the base's CI state, else None.
+
+	Raises ValueError when the listing cannot be read.
+	"""
+	result = subprocess.run(
+		["gh", "api", "-X", "GET", f"repos/{repo}/actions/workflows/{workflow}/runs",
+			"-f", f"branch={base}", "-f", "status=completed", "-f", "per_page=30"],
+		capture_output=True, text=True, timeout=30, check=False,
+	)
+	if result.returncode != 0:
+		raise ValueError("base_runs_unreadable")
+	try:
+		runs = json.loads(result.stdout).get("workflow_runs")
+	except (ValueError, AttributeError) as exc:
+		raise ValueError("base_runs_unreadable") from exc
+	if not isinstance(runs, list):
+		raise ValueError("base_runs_unreadable")
+	done = [run for run in runs if isinstance(run, dict) and run.get("event") in ("push", "schedule")
+		and run.get("head_branch") == base
+		and run.get("conclusion") not in ("cancelled", "skipped", "neutral", "", None)]
+	done.sort(key=lambda run: (str(run.get("updated_at") or run.get("created_at") or ""), str(run.get("created_at") or "")))
+	red = next((run for run in reversed(done) if run.get("conclusion") != "success"), None)
+	if red is None or not positive_number(red.get("id")):
+		return None
+	red_done = str(red.get("updated_at") or "")
+	for run in done:
+		if run.get("conclusion") != "success":
+			continue
+		first_attempt = type(run.get("run_attempt", 1)) is int and run.get("run_attempt", 1) <= 1
+		started = str((run.get("run_started_at") or run.get("created_at") or "") if first_attempt else (run.get("created_at") or ""))
+		if red_done and started >= red_done:
+			return None
+	return int(red["id"])
+
+
+def _single_failed_step(job: dict) -> str:
+	"""Name of the job's only failed step, or "" when it has none or several."""
+	steps = _well_formed_steps(job)
+	if steps is None:
+		return ""
+	failed = [step.get("name") for step in steps if step.get("conclusion") == "failure"]
+	if len(failed) != 1 or not isinstance(failed[0], str):
+		return ""
+	return failed[0]
+
+
+INHERITED_MATRIX_SUFFIX = re.compile(r"\s*\([^()]*\)\Z")
+
+
+def _job_family(name: str) -> str:
+	"""Job name without a trailing matrix suffix such as ` (8)`."""
+	return INHERITED_MATRIX_SUFFIX.sub("", name)
+
+
+def _failed_test_jobs(jobs: list[dict], strict: bool = True) -> dict[str, dict] | None:
+	"""Failed jobs by name (aggregates dropped).
+
+	With strict (the pull request's run), None when any other job was
+	cancelled or timed out, or two failed jobs share a name: the run is not a
+	plain test failure. Without it (the base run), such jobs are left out: a
+	red base run often has cancelled jobs, and only its failed ones are compared.
+	"""
+	failed: dict[str, dict] = {}
+	for job in jobs:
+		if job["name"] in INHERITED_AGGREGATE_JOBS:
+			continue
+		if job["conclusion"] in ("success", "skipped", "neutral"):
+			continue
+		if job["conclusion"] != "failure" or job["name"] in failed:
+			if strict:
+				return None
+			continue
+		failed[job["name"]] = job
+	return failed
+
+
+def job_failing_tests(repo: str, job_id: int, heal: object) -> tuple[set[str], bool]:
+	"""(failing test ids the job log names, list complete). Raises ValueError when unreadable."""
+	result = subprocess.run(
+		["gh", "api", f"repos/{repo}/actions/jobs/{job_id}/logs"],
+		capture_output=True, timeout=60, check=False,
+	)
+	if result.returncode != 0 or len(result.stdout) > INHERITED_MAX_LOG_BYTES:
+		raise ValueError("log_unreadable")
+	text = result.stdout.decode("utf-8", errors="replace")
+	kept = "\n".join(line for line in text.split("\n") if any(hint in line for hint in INHERITED_LOG_LINE_HINTS))
+	found = heal.extract_failing_tests(kept)
+	names, pairs = list(found.get("names") or []), list(found.get("pairs") or [])
+	complete = len(names) < heal.FAILING_TEST_LIMIT and len(pairs) < heal.FAILING_TEST_LIMIT
+	return set(names) | set(pairs), complete
+
+
+def classify_inherited(repo: str, run_id: int, base: str, workflow: str, attempt: int = 1) -> str:
+	"""`inherited base_run=<id> tests=<n>` or `own reason=<token>` (see the block comment above)."""
+	if not INHERITED_BASE_PATTERN.match(base) or ".." in base:
+		return "own reason=base_without_push_ci"
+	try:
+		base_run = red_base_run_id(repo, workflow, base)
+		if base_run is None:
+			return "own reason=base_not_red"
+		if base_run == run_id:
+			return "own reason=same_run"
+		# The caller's own job is still running; list_run_jobs rejects an unfinished job.
+		failed = _failed_test_jobs(list_run_jobs(repo, run_id, ignore_job_names=("final-ci-failed",), attempt=attempt))
+		if failed is None:
+			return "own reason=non_test_failure"
+		if not failed or len(failed) > INHERITED_MAX_FAILED_JOBS:
+			return "own reason=failed_job_count"
+		base_failed = _failed_test_jobs(_latest_attempt_jobs(repo, base_run), strict=False) or {}
+		# Base jobs that can vouch for each failed job: same family, same failed step.
+		matches: dict[str, list[dict]] = {}
+		base_job_ids: set[int] = set()
+		for name, job in failed.items():
+			step = _single_failed_step(job)
+			if not step:
+				return "own reason=failed_step_count"
+			matches[name] = [base_job for base_name, base_job in base_failed.items()
+				if _job_family(base_name) == _job_family(name) and _single_failed_step(base_job) == step]
+			if not matches[name]:
+				return "own reason=job_green_on_base"
+			base_job_ids.update(int(base_job["id"]) for base_job in matches[name])
+		if len(base_job_ids) > INHERITED_MAX_FAILED_JOBS:
+			return "own reason=failed_job_count"
+		heal = _heal_lib()
+		if heal is None:
+			return "own reason=parser_unavailable"
+		base_tests_by_job: dict[int, set[str]] = {}
+		total = 0
+		for name, job in failed.items():
+			tests, complete = job_failing_tests(repo, int(job["id"]), heal)
+			if not tests or not complete:
+				return "own reason=tests_unknown"
+			base_tests: set[str] = set()
+			for base_job in matches[name]:
+				base_id = int(base_job["id"])
+				if base_id not in base_tests_by_job:
+					base_tests_by_job[base_id] = job_failing_tests(repo, base_id, heal)[0]
+				base_tests |= base_tests_by_job[base_id]
+			if not tests <= base_tests:
+				return "own reason=test_green_on_base"
+			# A pytest line yields a name and a file::name pair for one test; count it once.
+			total += len({test for test in tests if "::" in test}) or len(tests)
+	except (ValueError, OSError, subprocess.TimeoutExpired):
+		return "own reason=read_failed"
+	return f"inherited base_run={base_run} tests={total}"
+
+
+def _latest_attempt_jobs(repo: str, run_id: int) -> list[dict]:
+	"""Jobs of the run's latest attempt (`filter=latest`), validated like list_run_jobs."""
+	result = subprocess.run(
+		["gh", "api", "-X", "GET", f"repos/{repo}/actions/runs/{run_id}/jobs", "-f", "filter=latest", "-f", "per_page=100"],
+		capture_output=True, text=True, timeout=30, check=False,
+	)
+	if result.returncode != 0:
+		raise ValueError("jobs_unreadable")
+	try:
+		jobs = json.loads(result.stdout).get("jobs")
+	except (ValueError, AttributeError) as exc:
+		raise ValueError("jobs_unreadable") from exc
+	if not isinstance(jobs, list) or len(jobs) >= 100:
+		raise ValueError("jobs_unreadable")
+	for job in jobs:
+		if not isinstance(job, dict) or not positive_number(job.get("id")) or not isinstance(job.get("name"), str) \
+				or not isinstance(job.get("conclusion"), str):
+			raise ValueError("jobs_unreadable")
+	return jobs
+
+
+def classify_inherited_cli(argv: list[str]) -> int:
+	"""`classify-inherited --repo <o/r> --run-id <id> --base <ref> [--workflow <file>] [--attempt <n>]`.
+
+	Prints one line, the classify_inherited verdict, and returns 0. Bad
+	arguments print `own reason=invalid_input`.
+	"""
+	values = {"--repo": "", "--run-id": "", "--base": "", "--workflow": "ci.yml", "--attempt": "1"}
+	args = list(argv)
+	while args:
+		flag = args.pop(0)
+		if flag not in values or not args:
+			print("own reason=invalid_input")
+			return 0
+		values[flag] = args.pop(0)
+	if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", values["--repo"]) or ".." in values["--repo"] \
+			or not re.fullmatch(r"[1-9][0-9]*", values["--run-id"]) \
+			or not re.fullmatch(r"[1-9][0-9]{0,3}", values["--attempt"]) \
+			or not INHERITED_WORKFLOW_PATTERN.match(values["--workflow"]) or ".." in values["--workflow"]:
+		print("own reason=invalid_input")
+		return 0
+	print(classify_inherited(values["--repo"], int(values["--run-id"]), values["--base"], values["--workflow"],
+		attempt=int(values["--attempt"])))
+	return 0
+
+
+def _parse_classify_cli_args(argv: list[str], allow_stale: bool = False) \
+		-> tuple[str, int, list[str], str, str] | None:
+	"""Parse `--repo <o/r> --run-id <id> [--ignore-job <name>]...`; None when invalid.
+
+	With allow_stale (classify-run only), also accepts
+	`--stale-workflow-head <sha> --stale-workflow-base <ref>` (issue #10093).
+	Returns (repo, run_id, ignore, stale_head, stale_base).
+	"""
+	repo, run_id, ignore = "", "", []
+	stale_head, stale_base = "", ""
+	stale_flags = ("--stale-workflow-head", "--stale-workflow-base") if allow_stale else ()
+	args = list(argv)
+	while args:
+		flag = args.pop(0)
+		if flag in ("--repo", "--run-id", "--ignore-job") + stale_flags and args:
+			value = args.pop(0)
+			if flag == "--repo":
+				repo = value
+			elif flag == "--run-id":
+				run_id = value
+			elif flag == "--stale-workflow-head":
+				stale_head = value
+			elif flag == "--stale-workflow-base":
+				stale_base = value
+			else:
+				ignore.append(value)
+		else:
+			return None
+	if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo) or ".." in repo \
+			or not re.fullmatch(r"[1-9][0-9]*", run_id) \
+			or any(not re.fullmatch(r"[A-Za-z0-9_. ()/-]+", name) for name in ignore) \
+			or (stale_head and not re.fullmatch(r"[0-9a-f]{40}", stale_head)) \
+			or (stale_base and (not STALE_WORKFLOW_REF_PATTERN.match(stale_base) or ".." in stale_base
+				or stale_base.startswith("-"))):
+		return None
+	return repo, int(run_id), ignore, stale_head, stale_base
+
+
+def classify_run_cli(argv: list[str]) -> int:
+	"""`classify-run --repo <o/r> --run-id <id> [--ignore-job <name>]...
+	[--stale-workflow-head <sha> --stale-workflow-base <ref>]`.
+
+	Prints the classify_runner_shutdown verdict for attempt 1 of the run as
+	its last line (one word), and returns 0; on `budget_timeout` one
+	CI_BUDGET_TIMEOUT_RERUN line comes first. Bad arguments print
+	`unverified`. The per-cause
+	switches are read from the same env vars as the sweep. API reads: one
+	jobs GET plus the annotation GETs classify_runner_shutdown makes, plus
+	two contents GETs on the stale-workflow path (issue #10093) when both
+	--stale-workflow-* values are given, and one open `ai:ci-budget` issues
+	GET on the budget-timeout path (issue #10440, CI_BUDGET_TIMEOUT_RERUN_ENABLED),
+	which prints one CI_BUDGET_TIMEOUT_RERUN line before the verdict word.
+	"""
+	parsed = _parse_classify_cli_args(argv, allow_stale=True)
+	if parsed is None:
+		print("unverified")
+		return 0
+	repo, run_id, ignore, stale_head, stale_base = parsed
+	details: dict = {}
+	verdict = classify_runner_shutdown(repo, run_id,
+		action_resolution_enabled=action_resolution_rerun_enabled(os.environ.get("CI_ACTION_RESOLUTION_RERUN_ENABLED")),
+		checkout_fetch_enabled=checkout_fetch_rerun_enabled(os.environ.get("CI_CHECKOUT_FETCH_RERUN_ENABLED")),
+		abandoned_job_enabled=abandoned_job_rerun_enabled(os.environ.get("CI_ABANDONED_JOB_RERUN_ENABLED")),
+		ignore_job_names=tuple(ignore), stale_workflow_head=stale_head, stale_workflow_base=stale_base,
+		budget_timeout_enabled=budget_timeout_rerun_enabled(os.environ.get("CI_BUDGET_TIMEOUT_RERUN_ENABLED")),
+		details=details)
+	if verdict == BUDGET_TIMEOUT_VERDICT:
+		# Issue #10440: one log line before the verdict word, which stays last.
+		print(budget_timeout_log_line(run_id, details, "classify_run"))
+	print(verdict)
+	return 0
+
+
+def classify_cancelled_run_cli(argv: list[str]) -> int:
+	"""`classify-cancelled-run --repo <o/r> --run-id <id> [--attempt <n>] [--ignore-job <name>]...`.
+
+	Prints one word, the classify_cancelled_run verdict for that attempt of
+	the run (default 1), and returns 0. Bad arguments print `unverified`.
+	API reads: one jobs GET (two when the first fails) plus at most
+	MAX_FAILED_JOBS_CLASSIFIED annotation GETs.
+	"""
+	args, attempt = list(argv), "1"
+	if "--attempt" in args:
+		index = args.index("--attempt")
+		attempt = args[index + 1] if index + 1 < len(args) else ""
+		del args[index:index + 2]
+	parsed = _parse_classify_cli_args(args)
+	if parsed is None or not re.fullmatch(r"[1-9][0-9]{0,3}", attempt):
+		print("unverified")
+		return 0
+	repo, run_id, ignore, _stale_head, _stale_base = parsed
+	print(classify_cancelled_run(repo, run_id, ignore_job_names=tuple(ignore), attempt=int(attempt)))
+	return 0
+
+
+# --- Review runs that lost their runner (issue #10458) ---------------------
+# The poller (scripts/orchestrate_poll_process.sh run_review_runner_lost_rerun)
+# calls `review-runner-lost` once per tick, in consumer and source
+# repositories alike, so unlike process() there is no SOURCE_REPO check.
+# A missing wrapper answers 404 and counts as no runs (consumers have no
+# internal-review.yml; coding-workflows has no ai-review.yml).
+# review_autofix.yml is deliberately not listed: when a wrapper calls it, its
+# jobs are jobs of the wrapper run (covered here); a direct dispatch of it
+# (the poller's last-resort fallback in _dispatch_review_for_conflicts) has no
+# PR run-name and no pull_request trigger, so it cannot be bound to a PR
+# safely and is still recovered by the ai:done stall ladder.
+REVIEW_RUNNER_LOST_WRAPPERS = ("ai-review.yml", "internal-review.yml")
+# The exact dispatch run-name of each wrapper, paired with its own wrapper as
+# trusted_pr_named in scripts/orchestrate_poll_process.sh pairs them (issue
+# #6629); review_run_pr adds that rule's head_branch check.
+REVIEW_RUNNER_LOST_RUN_TITLES = {
+	"ai-review.yml": re.compile(r"AI Review \[pr:([1-9][0-9]*)\]\Z"),
+	"internal-review.yml": re.compile(r"Internal: AI Review & Autofix \[pr:([1-9][0-9]*)\]\Z"),
+}
+REVIEW_RUNNER_LOST_LOOKBACK_MINUTES = 360
+# Pages of 100 runs read per wrapper (newest first). A longer listing logs
+# reason=listing_truncated; its older runs are left to the stall ladder.
+REVIEW_RUNNER_LOST_MAX_PAGES = 3
+# The poller kills the helper at `timeout 300`. No candidate starts and no
+# POST is made after this many seconds (reason=tick_cap), so every POST has
+# time to print its decision line.
+REVIEW_RUNNER_LOST_DEADLINE_SECONDS = 240
+REVIEW_RUNNER_LOST_REASON_PATTERN = re.compile(r"[a-z_]+\Z")
+REVIEW_RUNNER_LOST_BRANCH_PATTERN = re.compile(r"[A-Za-z0-9._/-]+\Z")
+# Key list_review_runs adds to each run: the wrapper whose listing returned it.
+REVIEW_RUNNER_LOST_LISTED_KEY = "_review_runner_lost_wrapper"
+
+
+def review_runner_lost_decision(pr: object, head: object, run: object, outcome: str, reason: str,
+		wrapper: str = "") -> None:
+	# Same field validation as decision(); `wrapper` is only ever a
+	# REVIEW_RUNNER_LOST_WRAPPERS constant.
+	pr_text = str(pr) if positive_number(pr) else "none"
+	head_text = head if isinstance(head, str) and SHA_PATTERN.fullmatch(head) else "none"
+	run_text = str(run) if positive_number(run) else "none"
+	reason_text = reason if REVIEW_RUNNER_LOST_REASON_PATTERN.fullmatch(reason) else "invalid"
+	suffix = f" wrapper={wrapper}" if wrapper in REVIEW_RUNNER_LOST_WRAPPERS else ""
+	print(f"REVIEW_RUNNER_LOST_RERUN pr={pr_text} head={head_text} run={run_text} "
+		f"outcome={outcome} reason={reason_text}{suffix}", flush=True)
+
+
+def list_review_runs(repo: str, wrapper: str, cutoff_iso: str) -> list[dict]:
+	"""Runs GETs for ``wrapper`` (runs created at or after ``cutoff_iso``).
+
+	Reads at most REVIEW_RUNNER_LOST_MAX_PAGES pages of 100 and stops at the
+	first short page or once total_count runs are read; a longer listing logs
+	one listing_truncated line and keeps the newest runs. GitHub lists runs
+	newest first, so a run visible here has every newer run of the same
+	workflow visible too; the newest-run rule is applied locally by
+	(created_at, id). Returns [] on a 404 (the repository has no such
+	wrapper). Raises ValueError on any other failure or a malformed payload.
+	Each run returned carries REVIEW_RUNNER_LOST_LISTED_KEY = ``wrapper``.
+	"""
+	runs: list[dict] = []
+	seen: set[int] = set()
+	total = 0
+	for page in range(1, REVIEW_RUNNER_LOST_MAX_PAGES + 1):
+		result = subprocess.run(
+			["gh", "api", "-X", "GET", f"repos/{repo}/actions/workflows/{wrapper}/runs",
+				"-f", f"created=>={cutoff_iso}", "-f", "per_page=100", "-f", f"page={page}"],
+			capture_output=True, text=True, timeout=30, check=False,
+		)
+		if result.returncode != 0:
+			if page == 1 and "HTTP 404" in (result.stderr or ""):
+				return []
+			raise ValueError("listing_unavailable")
+		try:
+			payload = json.loads(result.stdout)
+		except ValueError as exc:
+			raise ValueError("invalid_listing") from exc
+		if not isinstance(payload, dict) or not isinstance(payload.get("workflow_runs"), list) \
+				or len(payload["workflow_runs"]) > 100 \
+				or type(payload.get("total_count")) is not int or payload["total_count"] < 0:
+			raise ValueError("invalid_listing")
+		page_runs = payload["workflow_runs"]
+		total = payload["total_count"]
+		for run in page_runs:
+			if not isinstance(run, dict) or not positive_number(run.get("id")) \
+					or not isinstance(run.get("status"), str) \
+					or not (run.get("conclusion") is None or isinstance(run.get("conclusion"), str)) \
+					or not isinstance(run.get("event"), str) \
+					or not isinstance(run.get("head_sha"), str) or not SHA_PATTERN.fullmatch(run["head_sha"]) \
+					or not (run.get("head_branch") is None or isinstance(run.get("head_branch"), str)) \
+					or not isinstance(run.get("pull_requests"), list) \
+					or not (run.get("display_title") is None or isinstance(run.get("display_title"), str)) \
+					or not positive_number(run.get("run_attempt")) \
+					or not isinstance(run.get("created_at"), str):
+				raise ValueError("invalid_listing")
+			try:
+				created_at = datetime.fromisoformat(run["created_at"].replace("Z", "+00:00"))
+			except ValueError as exc:
+				raise ValueError("invalid_listing") from exc
+			if created_at.tzinfo is None:
+				raise ValueError("invalid_listing")
+			# A run created between two page reads shifts the pages by one;
+			# the repeated run is read once.
+			if run["id"] in seen:
+				continue
+			seen.add(run["id"])
+			run[REVIEW_RUNNER_LOST_LISTED_KEY] = wrapper
+			runs.append(run)
+		if len(page_runs) < 100 or len(runs) >= total:
+			return runs
+	if total > len(runs):
+		review_runner_lost_decision(None, None, None, "skipped", "listing_truncated", wrapper=wrapper)
+	return runs
+
+
+def review_run_dispatch_title(run: dict) -> re.Match | None:
+	# The `[pr:<N>]` run-name match of a dispatched run, against the title of
+	# the wrapper whose listing returned it; None for anything else.
+	if run.get("event") != "workflow_dispatch":
+		return None
+	title = REVIEW_RUNNER_LOST_RUN_TITLES.get(run.get(REVIEW_RUNNER_LOST_LISTED_KEY) or "")
+	return title.fullmatch(run.get("display_title") or "") if title is not None else None
+
+
+def review_run_pr(run: dict, default_branch: str = "") -> int | None:
+	"""The PR a review run belongs to, or None.
+
+	A `pull_request` run: its single associated PR (fork PRs list none and are
+	never candidates). A `workflow_dispatch` run: the number in the exact
+	`[pr:<N>]` run-name of the wrapper whose listing returned it, only when
+	its head_branch is null, empty or ``default_branch`` (trusted_pr_named,
+	issue #6629: a branch copy of a wrapper can be dispatched under any
+	run-name). An empty ``default_branch`` trusts no dispatched run.
+	Anything else (a scheduled sweep, say): None.
+	"""
+	if run.get("event") == "pull_request":
+		items = run.get("pull_requests")
+		if isinstance(items, list) and len(items) == 1 and isinstance(items[0], dict) \
+				and positive_number(items[0].get("number")):
+			return items[0]["number"]
+		return None
+	match = review_run_dispatch_title(run)
+	if match is None or not default_branch or run.get("head_branch") not in (None, "", default_branch):
+		return None
+	return int(match[1])
+
+
+def review_run_head(run: dict) -> str | None:
+	# The PR head a `pull_request` review run reviewed; None for a dispatched
+	# run (its head_sha is the default branch's commit).
+	if run.get("event") != "pull_request":
+		return None
+	items = run.get("pull_requests")
+	if isinstance(items, list) and len(items) == 1 and isinstance(items[0], dict) \
+			and isinstance(items[0].get("head"), dict) and isinstance(items[0]["head"].get("sha"), str) \
+			and SHA_PATTERN.fullmatch(items[0]["head"]["sha"]):
+		return items[0]["head"]["sha"]
+	return None
+
+
+def review_runner_lost_default_branch(repo: str) -> str:
+	"""The default branch dispatched runs must come from, or "" (trust none).
+
+	REVIEW_RUNNER_LOST_DEFAULT_BRANCH (default empty; the poller passes its
+	memoized _review_run_default_branch when it has one), else one repository
+	GET. Called only when the listing holds a PR-named dispatched run.
+	"""
+	value = os.environ.get("REVIEW_RUNNER_LOST_DEFAULT_BRANCH", "").strip()
+	if not value:
+		try:
+			result = subprocess.run(
+				["gh", "api", "-X", "GET", f"repos/{repo}", "--jq", ".default_branch"],
+				capture_output=True, text=True, timeout=30, check=False,
+			)
+		except (OSError, subprocess.TimeoutExpired):
+			return ""
+		if result.returncode != 0:
+			return ""
+		value = result.stdout.strip()
+	return value if REVIEW_RUNNER_LOST_BRANCH_PATTERN.fullmatch(value) and value != "null" else ""
+
+
+def review_runner_lost_skip_prs() -> set[int]:
+	"""PRs the poller dispatched a review for this tick, or an empty set.
+
+	REVIEW_RUNNER_LOST_SKIP_PRS_FILE (default empty = none) is the poller's
+	cycle-local _CONFLICT_DISPATCH_TRACKER: one PR number per line (other
+	lines, such as `rb-judge:<N>`, are ignored). A run dispatched this tick
+	may not be visible in the listing yet, so the PR's old failed run would
+	look newest. Raises OSError when the file is set but unreadable.
+	"""
+	path = os.environ.get("REVIEW_RUNNER_LOST_SKIP_PRS_FILE", "").strip()
+	if not path:
+		return set()
+	text = Path(path).read_text(encoding="utf-8", errors="replace")
+	return {int(line.strip()) for line in text.splitlines() if re.fullmatch(r"[1-9][0-9]{0,9}", line.strip())}
+
+
+def review_head_committed_at(repo: str, sha: str) -> datetime:
+	"""One git commit GET: the committer date of ``sha``; ValueError when unreadable."""
+	result = subprocess.run(
+		["gh", "api", "-X", "GET", f"repos/{repo}/git/commits/{sha}", "--jq", ".committer.date"],
+		capture_output=True, text=True, timeout=30, check=False,
+	)
+	if result.returncode != 0:
+		raise ValueError("commit_unreadable")
+	try:
+		value = datetime.fromisoformat(result.stdout.strip().replace("Z", "+00:00"))
+	except ValueError as exc:
+		raise ValueError("commit_unreadable") from exc
+	if value.tzinfo is None:
+		raise ValueError("commit_unreadable")
+	return value
+
+
+def review_dispatch_head_guard(repo: str, run: dict, pr_head: str, siblings: list[dict]) -> str | None:
+	"""Head guard for a dispatched candidate: a skip reason, or None.
+
+	rerun-failed-jobs does not re-run the succeeded gate job, and codex-agent
+	checks out gate's attempt-1 review_checkout_sha (review_autofix.yml), so
+	a re-run reviews the head the gate saw at dispatch time. The PR head
+	counts as unmoved only when its commit's committer date is not after the
+	run's created_at (one git commit GET): a later date is head_moved, an
+	unreadable one head_unproven. Residual risk: a commit dated before the
+	dispatch but pushed after the gate read the head is not seen as a move.
+	Once per head across event types: a same-head pull_request review run of
+	the PR that was already re-run makes it already_retried (no API call),
+	and so does another dispatched review run of the PR that was already
+	re-run and was created at or after the head commit's committer date
+	(it ran on this unmoved head; the stall ladder re-dispatches on the
+	same head).
+	"""
+	if any(other["run_attempt"] > 1 and review_run_head(other) == pr_head for other in siblings):
+		return "already_retried"
+	try:
+		committed_at = review_head_committed_at(repo, pr_head)
+	except (ValueError, OSError, subprocess.TimeoutExpired):
+		return "head_unproven"
+	created_at = datetime.fromisoformat(run["created_at"].replace("Z", "+00:00"))
+	if committed_at > created_at:
+		return "head_moved"
+	if review_dispatched_sibling_retried(run, pr_head, committed_at, siblings):
+		return "already_retried"
+	return None
+
+
+def review_dispatched_sibling_retried(run: dict, head: str, committed_at: datetime, siblings: list[dict]) -> bool:
+	"""True when another dispatched review run of the PR was already re-run on ``head``.
+
+	A dispatched sibling with run_attempt > 1 counts when it was created at or
+	after ``head``'s committer date, unless a pull_request review run of the
+	PR on another head was created between it and ``run``: that run shows the
+	head changed after the sibling ran, so its re-run was for an older head
+	(no API call; the committer date alone cannot show when ``head`` was
+	pushed). Used for both dispatched and pull_request candidates, so the
+	once-per-head cap holds across event types (issue #10458).
+	"""
+	run_created = datetime.fromisoformat(run["created_at"].replace("Z", "+00:00"))
+	for other in siblings:
+		if other is run or other.get("event") != "workflow_dispatch" or other["run_attempt"] < 2:
+			continue
+		other_created = datetime.fromisoformat(other["created_at"].replace("Z", "+00:00"))
+		if other_created < committed_at:
+			continue
+		if any(between.get("event") == "pull_request" and review_run_head(between) not in (None, head)
+				and other_created < datetime.fromisoformat(between["created_at"].replace("Z", "+00:00")) < run_created
+				for between in siblings):
+			continue
+		return True
+	return False
+
+
+def classify_review_runner_lost(repo: str, run_id: int) -> str:
+	"""Return "runner_lost", "genuine" or "unverified" for attempt 1 of a review run.
+
+	Fail closed: every failed job needs at least one runner-loss annotation
+	(runner_loss_message) and no failure annotation other than runner-loss
+	text or SHUTDOWN_COMPANION_MESSAGE. A failing step always adds its own
+	"Process completed with exit code N." annotation, so a real failure is
+	"genuine". One jobs GET plus at most MAX_FAILED_JOBS_CLASSIFIED
+	annotation GETs. Annotation text is never logged.
+	"""
+	try:
+		jobs = list_run_jobs(repo, run_id)
+		if any(job["conclusion"] not in BENIGN_JOB_CONCLUSIONS for job in jobs):
+			return "genuine"
+		failed = [job for job in jobs if job["conclusion"] == "failure"]
+		if not failed or len(failed) > MAX_FAILED_JOBS_CLASSIFIED:
+			return "unverified"
+		for job in failed:
+			check_run_id = int(CHECK_RUN_URL_PATTERN.search(job["check_run_url"])[1])
+			annotations = failure_annotations(repo, check_run_id)
+			if not any(runner_loss_message(item["message"]) for item in annotations) \
+					or not all(runner_loss_message(item["message"])
+						or item["message"].strip() == SHUTDOWN_COMPANION_MESSAGE for item in annotations):
+				return "genuine"
+		return "runner_lost"
+	except (ValueError, OSError, subprocess.TimeoutExpired):
+		return "unverified"
+
+
+def fetch_pr(repo: str, number: int) -> dict:
+	"""One PR GET; raises ValueError("pr_unavailable") on any error or bad shape."""
+	result = subprocess.run(
+		["gh", "api", "-X", "GET", f"repos/{repo}/pulls/{number}"],
+		capture_output=True, text=True, timeout=30, check=False,
+	)
+	if result.returncode != 0:
+		raise ValueError("pr_unavailable")
+	try:
+		payload = json.loads(result.stdout)
+	except ValueError as exc:
+		raise ValueError("pr_unavailable") from exc
+	if not isinstance(payload, dict) or payload.get("state") not in ("open", "closed") \
+			or type(payload.get("draft")) is not bool \
+			or not isinstance(payload.get("head"), dict) or not isinstance(payload["head"].get("sha"), str) \
+			or not SHA_PATTERN.fullmatch(payload["head"]["sha"]) \
+			or not isinstance(payload.get("title"), str) \
+			or not (payload.get("body") is None or isinstance(payload.get("body"), str)):
+		raise ValueError("pr_unavailable")
+	return payload
+
+
+def _review_run_order(run: dict) -> tuple[float, int]:
+	return (datetime.fromisoformat(run["created_at"].replace("Z", "+00:00")).timestamp(), run["id"])
+
+
+def review_runner_lost_process(repo: str, enabled: bool, dry_run: bool, now: datetime | None = None) -> None:
+	"""Re-run the failed jobs of a PR's newest review run once when it lost its runner."""
+	if not enabled:
+		review_runner_lost_decision(None, None, None, "skipped", "disabled")
+		return
+	started = time.monotonic()
+	cutoff = (now or datetime.now(timezone.utc)) - timedelta(minutes=REVIEW_RUNNER_LOST_LOOKBACK_MINUTES)
+	cutoff_iso = cutoff.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+	runs: list[dict] = []
+	listing_failed = False
+	for wrapper in REVIEW_RUNNER_LOST_WRAPPERS:
+		try:
+			runs.extend(list_review_runs(repo, wrapper, cutoff_iso))
+		except (ValueError, OSError, subprocess.TimeoutExpired):
+			listing_failed = True
+			review_runner_lost_decision(None, None, None, "skipped", "listing_unavailable", wrapper=wrapper)
+	if listing_failed:
+		# Without every listing a PR's newest review run cannot be proven, so
+		# nothing is re-run this tick; the stall ladder still recovers.
+		return
+	# No failed run, no candidate: stop before the default-branch read so an
+	# idle tick costs only the listings.
+	if not any(run["status"] == "completed" and run.get("conclusion") == "failure" for run in runs):
+		review_runner_lost_decision(None, None, None, "none", "no_failed_review_run")
+		return
+	default_branch = ""
+	if any(review_run_dispatch_title(run) is not None for run in runs):
+		default_branch = review_runner_lost_default_branch(repo)
+		if not default_branch:
+			# A PR-named dispatched run that cannot be verified may be a PR's
+			# newest run; fail closed rather than re-run an older one.
+			review_runner_lost_decision(None, None, None, "skipped", "default_branch_unavailable")
+			return
+	newest: dict[int, dict] = {}
+	by_pr: dict[int, list[dict]] = {}
+	for run in runs:
+		number = review_run_pr(run, default_branch)
+		if number is None:
+			continue
+		by_pr.setdefault(number, []).append(run)
+		if number not in newest or _review_run_order(run) > _review_run_order(newest[number]):
+			newest[number] = run
+	candidates = sorted((run for number_runs in by_pr.values() for run in number_runs
+		if run["status"] == "completed" and run.get("conclusion") == "failure"),
+		key=_review_run_order, reverse=True)
+	if not candidates:
+		review_runner_lost_decision(None, None, None, "none", "no_failed_review_run")
+		return
+	try:
+		dispatched_now = review_runner_lost_skip_prs()
+	except OSError:
+		review_runner_lost_decision(None, None, None, "skipped", "skip_list_unavailable")
+		return
+	classified = 0
+	for run in candidates:
+		number = review_run_pr(run, default_branch)
+		head = review_run_head(run)
+		run_id = run["id"]
+		if newest[number] is not run:
+			review_runner_lost_decision(number, head, run_id, "skipped", "newer_review_run")
+			continue
+		if number in dispatched_now:
+			# retrigger_review dispatched a review this tick that the listing
+			# may not show yet; re-running the old run would double it up.
+			review_runner_lost_decision(number, head, run_id, "skipped", "dispatched_this_tick")
+			continue
+		# Once per run (its own attempt) and once per head: a visible
+		# pull_request review run of this PR on the same head that was
+		# already re-run blocks another POST (a dispatched candidate is
+		# checked against the PR head in review_dispatch_head_guard).
+		# The cap only sees runs in the REVIEW_RUNNER_LOST_LOOKBACK_MINUTES
+		# listing (no durable per-head marker): a re-run older than that
+		# window no longer blocks. A dispatched sibling's head is inferred
+		# from committer dates (review_dispatched_sibling_retried), so a
+		# commit pushed well after its committer date can be skipped as
+		# already_retried; both fail safe to the ai:done stall ladder.
+		if run["run_attempt"] > 1 or (head is not None and any(
+				other["run_attempt"] > 1 and review_run_head(other) == head for other in by_pr[number])):
+			review_runner_lost_decision(number, head, run_id, "skipped", "already_retried")
+			continue
+		if classified >= MAX_FAILURE_CLASSIFICATIONS_PER_TICK \
+				or time.monotonic() - started > REVIEW_RUNNER_LOST_DEADLINE_SECONDS:
+			review_runner_lost_decision(number, head, run_id, "skipped", "tick_cap")
+			continue
+		classified += 1
+		try:
+			pr_payload = fetch_pr(repo, number)
+		except (ValueError, OSError, subprocess.TimeoutExpired):
+			review_runner_lost_decision(number, head, run_id, "skipped", "pr_unavailable")
+			continue
+		pr_head = pr_payload["head"]["sha"]
+		log_head: str | None = pr_head
+		reason: str | None = None
+		if pr_payload["state"] != "open":
+			reason = "pr_closed"
+		elif pr_payload["draft"]:
+			reason = "draft"
+		elif "[skip ai]" in pr_payload["title"] or skip_ai_body(pr_payload.get("body") or ""):
+			reason = "skip_ai"
+		elif run["event"] == "pull_request":
+			# A pull_request run is bound to the head it reviewed (a push
+			# makes a newer run); without a readable head nothing is proven.
+			if head is None:
+				reason, log_head = "head_unbound", None
+			elif head != pr_head:
+				reason, log_head = "head_moved", head
+			elif any(other.get("event") == "workflow_dispatch" and other["run_attempt"] > 1
+					for other in by_pr[number]):
+				# Once per head across event types: a dispatched review run of
+				# this PR already re-run on this head (review_run_head is None
+				# for it) blocks the POST. One git commit GET, made only when
+				# such a re-run dispatched sibling is listed; unreadable fails
+				# safe as head_unproven.
+				try:
+					committed_at = review_head_committed_at(repo, head)
+				except (ValueError, OSError, subprocess.TimeoutExpired):
+					reason = "head_unproven"
+				else:
+					if review_dispatched_sibling_retried(run, head, committed_at, by_pr[number]):
+						reason = "already_retried"
+		else:
+			reason = review_dispatch_head_guard(repo, run, pr_head, by_pr[number])
+		if reason is None and dry_run:
+			reason = "dry_run"
+		if reason is None:
+			verdict = classify_review_runner_lost(repo, run_id)
+			if verdict == "genuine":
+				reason = "not_runner_lost"
+			elif verdict != "runner_lost":
+				reason = "unverified"
+			elif time.monotonic() - started > REVIEW_RUNNER_LOST_DEADLINE_SECONDS:
+				reason = "tick_cap"
+		if reason is not None:
+			review_runner_lost_decision(number, log_head, run_id, "skipped", reason)
+		elif rerun_failed_jobs(repo, run_id):
+			review_runner_lost_decision(number, pr_head, run_id, "rerun", "runner_lost")
+		else:
+			review_runner_lost_decision(number, pr_head, run_id, "skipped", "rerun_refused")
+
+
+def review_runner_lost_cli(argv: list[str]) -> int:
+	"""`review-runner-lost --repo <o/r>`; always returns 0.
+
+	REVIEW_RUNNER_LOST_RERUN_ENABLED (default `true`; only `true`, any case,
+	keeps it on), DRY_RUN (default `false`), REVIEW_RUNNER_LOST_SKIP_PRS_FILE
+	(default empty: no PR dispatched this tick) and
+	REVIEW_RUNNER_LOST_DEFAULT_BRANCH (default empty: read once when needed)
+	come from the environment.
+	"""
+	if len(argv) != 2 or argv[0] != "--repo" or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", argv[1]) \
+			or ".." in argv[1]:
+		review_runner_lost_decision(None, None, None, "skipped", "invalid_args")
+		return 0
+	enabled = os.environ.get("REVIEW_RUNNER_LOST_RERUN_ENABLED", "true").strip().lower() == "true"
+	dry_run = os.environ.get("DRY_RUN", "false").strip().lower() == "true"
+	try:
+		review_runner_lost_process(argv[1], enabled, dry_run)
+	except Exception as exc:  # noqa: BLE001 - fail open toward no re-run; the stall ladder still recovers
+		review_runner_lost_decision(None, None, None, "skipped", "error")
+		# Class name only (never the message, which may carry API text), so a
+		# regression is visible in the job log without changing the exit code.
+		print(f"::warning::review-runner-lost unexpected {type(exc).__name__}", file=sys.stderr)
+	return 0
 
 
 def main() -> None:
+	if sys.argv[1:2] == ["classify-run"]:
+		raise SystemExit(classify_run_cli(sys.argv[2:]))
+	if sys.argv[1:2] == ["review-runner-lost"]:
+		raise SystemExit(review_runner_lost_cli(sys.argv[2:]))
+	if sys.argv[1:2] == ["classify-cancelled-run"]:
+		raise SystemExit(classify_cancelled_run_cli(sys.argv[2:]))
+	if sys.argv[1:2] == ["classify-inherited"]:
+		raise SystemExit(classify_inherited_cli(sys.argv[2:]))
 	path = os.environ.get("CI_CANCELLED_PR_SNAPSHOT", "")
 	try:
 		prs = json.loads(Path(path).read_text(encoding="utf-8"))
@@ -415,6 +2069,14 @@ def main() -> None:
 		os.environ.get("CI_CANCELLED_AUTO_RERUN_ENABLED", "true").lower() == "true",
 		os.environ.get("DRY_RUN", "false").lower() == "true",
 		os.environ.get("HEAD_REF_FILTER", ""),
+		action_resolution_enabled=action_resolution_rerun_enabled(
+			os.environ.get("CI_ACTION_RESOLUTION_RERUN_ENABLED")),
+		checkout_fetch_enabled=checkout_fetch_rerun_enabled(
+			os.environ.get("CI_CHECKOUT_FETCH_RERUN_ENABLED")),
+		abandoned_job_enabled=abandoned_job_rerun_enabled(
+			os.environ.get("CI_ABANDONED_JOB_RERUN_ENABLED")),
+		budget_timeout_enabled=budget_timeout_rerun_enabled(
+			os.environ.get("CI_BUDGET_TIMEOUT_RERUN_ENABLED")),
 	)
 
 

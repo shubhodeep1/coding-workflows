@@ -1,5 +1,9 @@
 ---
 name: Promote main to stable
+# A poller retry of the daily cycle (issue #10037) carries its own title so the
+# cycle's attempt budget and the poller can tell it from a promotion; schedule
+# and target_sha runs keep the workflow name as their title.
+run-name: ${{ inputs.cycle_retry && 'Promote main to stable [cycle-retry]' || 'Promote main to stable' }}
 
 # Use this workflow when `main` is ready to become the new stable
 # baseline (typically a minor or major version bump). It does two
@@ -28,7 +32,8 @@ name: Promote main to stable
 #   1. detect a code change on `main` since the `stable` tag (non-code paths
 #      such as analysis/, docs/ and most *.md do not count), hold while a
 #      cycle is in flight, already ran for this tip, or already failed on it
-#      PROMOTE_CYCLE_MAX_ATTEMPTS times;
+#      PROMOTE_CYCLE_MAX_ATTEMPTS times (a tracking issue parked on a human
+#      latch label for PROMOTE_CYCLE_HOLD_MAX_HOURS no longer holds);
 #   2. run test-and-mark-stable.yml in gate_only mode on `main` (the smoke
 #      gate) and wait for it;
 #   3. dispatch the PROVING apply-analysis run (one analysis doc) with the
@@ -39,11 +44,26 @@ name: Promote main to stable
 # is ready to merge it dispatches THIS workflow with `target_sha` (the
 # proving merge) and holds the verifying merge until the release finishes.
 #
+# Release-blocker reporters (stuck-states P4 / release-blocker Phase 2b,
+# Refs #8291): when a tick skips, the cycle job may send one `release_blocker`
+# heal report (cycle_gate_unavailable, cycle_held_untrusted_marker or
+# cycle_stale) to workflow-failure-heal through repository_dispatch, signed
+# with the job's OIDC identity (hence `id-token: write`). It never changes
+# the tick's outcome; RELEASE_BLOCKER_HEAL_ENABLED=false turns it off.
+#
 "on":
   schedule:
     - cron: "0 0 * * *"
   workflow_dispatch:
     inputs:
+      cycle_retry:
+        description: >
+          Poller-only: re-run the daily cycle after a runner_wait_long skip
+          (issue #10037); never promotes. Routes the run to the `cycle` job
+          instead of the `promote` job.
+        required: false
+        type: boolean
+        default: false
       target_sha:
         description: >
           Optional commit on `main` to fast-forward `stable` to instead of
@@ -118,8 +138,10 @@ permissions:
 
 jobs:
   cycle:
-    if: github.event_name == 'schedule'
-    runs-on: ubuntu-latest
+    # A poller retry (cycle_retry=true, issue #10037) runs the same guarded
+    # cycle; it never reaches the promote job below.
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.cycle_retry == true)
+    runs-on: ubuntu-26.04
     # The smoke gate alone can take ~2-3h. The default 30m idle wait plus 5h
     # smoke wait leaves 10m for setup and cleanup under this job cap.
     timeout-minutes: 340
@@ -127,9 +149,11 @@ jobs:
       contents: read
       issues: write
       actions: write
+      # OIDC identity for the release-blocker heal reports (Refs #8291).
+      id-token: write
     steps:
       - name: Checkout main
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: main
           fetch-depth: 1
@@ -137,31 +161,68 @@ jobs:
       - name: Run the promote cycle
         id: cycle
         env:
+          GH_READ_TOKEN: ${{ vars.GH_READ_TOKEN_ENABLED != 'false' && github.token || '' }}
           GH_TOKEN: ${{ secrets.GH_PAT || github.token }}
           PROMOTE_CYCLE_ENABLED: ${{ vars.PROMOTE_CYCLE_ENABLED || 'true' }}
           PROMOTE_CYCLE_MIN_DOCS: ${{ vars.PROMOTE_CYCLE_MIN_DOCS || '2' }}
           PROMOTE_CYCLE_MAX_ATTEMPTS: ${{ vars.PROMOTE_CYCLE_MAX_ATTEMPTS || '3' }}
           PROMOTE_CYCLE_PIN_ENABLED: ${{ vars.PROMOTE_CYCLE_PIN_ENABLED || 'true' }}
           PROMOTE_CYCLE_FREEZE_MAX_SECS: ${{ vars.PROMOTE_CYCLE_FREEZE_MAX_SECS || '172800' }}
+          PROMOTE_CYCLE_HOLD_RELEASE_ENABLED: ${{ vars.PROMOTE_CYCLE_HOLD_RELEASE_ENABLED || 'true' }}
+          PROMOTE_CYCLE_HOLD_MAX_HOURS: ${{ vars.PROMOTE_CYCLE_HOLD_MAX_HOURS || '24' }}
+          # WARNING alert when a human-latched tracking issue stops holding
+          # the cycle (same rows as promote-candidate-follow.yml).
+          TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}
+          TG_ADMIN_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID || '' }}
+          TG_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID || '' }}
+          ALERT_MSG_LEVEL: ${{ vars.ALERT_MSG_LEVEL || 'WARNING' }}
+          # Release-blocker reporters (stuck-states P4 / Phase 2b).
+          RELEASE_BLOCKER_HEAL_ENABLED: ${{ vars.RELEASE_BLOCKER_HEAL_ENABLED || 'true' }}
+          RELEASE_BLOCKER_CYCLE_SKIP_STREAK: ${{ vars.RELEASE_BLOCKER_CYCLE_SKIP_STREAK || '3' }}
+          RELEASE_BLOCKER_UNTRUSTED_HOLD_SECS: ${{ vars.RELEASE_BLOCKER_UNTRUSTED_HOLD_SECS || '86400' }}
+          RELEASE_BLOCKER_CYCLE_STALE_SECS: ${{ vars.RELEASE_BLOCKER_CYCLE_STALE_SECS || '259200' }}
           PROMOTE_CYCLE_GATE_WAIT_SECS: ${{ vars.PROMOTE_CYCLE_GATE_WAIT_SECS || '18000' }}
           PROMOTE_CYCLE_GATE_IDLE_WAIT_SECS: ${{ vars.PROMOTE_CYCLE_GATE_IDLE_WAIT_SECS || '1800' }}
           PROMOTE_CYCLE_GATE_POLL_SECS: ${{ vars.PROMOTE_CYCLE_GATE_POLL_SECS || '60' }}
           APPLY_ANALYSIS_ON_MAIN_ENABLED: ${{ vars.APPLY_ANALYSIS_ON_MAIN_ENABLED || 'true' }}
           COMPREHENSIVE_CYCLE_MARKER_TRUSTED_ASSOCIATIONS: ${{ vars.COMPREHENSIVE_CYCLE_MARKER_TRUSTED_ASSOCIATIONS || 'OWNER,MEMBER,COLLABORATOR' }}
+          ZOMBIE_RUN_MAX_QUEUED_HOURS: ${{ vars.ZOMBIE_RUN_MAX_QUEUED_HOURS || '24' }}
+          # Runner-wait check before the smoke gate (issue #10037); 0 turns it
+          # off. The bound reuses the auto-release back-off window.
+          RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES: ${{ vars.RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES || '30' }}
+          AUTO_RELEASE_STABLE_QUEUE_BACKOFF_HOURS: ${{ vars.AUTO_RELEASE_STABLE_QUEUE_BACKOFF_HOURS || '24' }}
         run: |
           set -euo pipefail
           bash scripts/promote_main_cycle.sh
 
+      # Marker the orchestrator poller reads (one jobs read) to retry a cycle
+      # skipped with runner_wait_long later the same day (issue #10037). The
+      # step name is a contract with scripts/promote_main_cycle.sh.
+      - name: Record runner-wait skip for the poller retry
+        if: steps.cycle.outputs.outcome == 'skipped:runner_wait_long'
+        run: echo "PROMOTE_CYCLE_RETRY_MARKER run=${GITHUB_RUN_ID}"
+
+      # Same contract for a smoke gate that cancelled itself for a long runner
+      # wait (issue #10266): the poller retries it within the hour until
+      # PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX [cycle-retry] runs were created in
+      # the last 24 hours on any main tip (runner_wait_long retries count), or ran
+      # on the newest cycle run's tip at any age (within the poller's one
+      # per_page=100 runs listing). A gate cancelled by a person or another run
+      # gets cause=other and no marker.
+      - name: Record runner-wait gate cancel for the poller retry
+        if: steps.cycle.outputs.outcome == 'skipped:smoke_gate_cancelled' && steps.cycle.outputs.gate_cancel_cause == 'runner_wait'
+        run: echo "PROMOTE_CYCLE_RETRY_MARKER cause=gate_runner_wait_cancel run=${GITHUB_RUN_ID}"
+
   promote:
-    if: github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
+    if: github.event_name == 'workflow_dispatch' && inputs.cycle_retry != true
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     concurrency:
       group: promote-main-to-stable
       cancel-in-progress: false
     steps:
       - name: Checkout stable (full history)
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: stable
           fetch-depth: 0
@@ -205,10 +266,73 @@ jobs:
             exit 1
           fi
 
+      # Stable rollback hold (issue #10076, follow-up to #9342): a promote run
+      # (manual, or poller-dispatched with target_sha) must not move `stable`
+      # while rollback-stable.yml holds it. `active <v>` and `unknown` skip
+      # with exit 0 (fail closed) and the later steps are skipped through
+      # `skip=true`. The reader is staged from origin/main, not from this
+      # `stable` checkout: `stable` may not carry scripts/stable_hold.sh yet,
+      # and a missing reader would read as `unknown` and skip every promotion
+      # (the reader could then never reach `stable`). It also matches the
+      # reader the `cycle` job runs from its `main` checkout.
+      # PROMOTE_STABLE_HOLD_GATE_ENABLED=false (any letter case) restores the
+      # ungated behaviour; any other value keeps the gate on.
+      - name: Check stable rollback hold
+        id: stable_hold_gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROMOTE_STABLE_HOLD_GATE_ENABLED: ${{ vars.PROMOTE_STABLE_HOLD_GATE_ENABLED || 'true' }}
+        run: |
+          set -euo pipefail
+          hold_gate_enabled="${PROMOTE_STABLE_HOLD_GATE_ENABLED:-true}"
+          if [ "${hold_gate_enabled,,}" = "false" ]; then
+            echo "stable rollback hold gate disabled; promoting without reading the hold"
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          hold_reader_dir="$(mktemp -d)"
+          trap 'rm -rf "${hold_reader_dir}"' EXIT
+          hold_line="unknown"
+          if git show "origin/main:scripts/stable_hold.sh" >"${hold_reader_dir}/stable_hold.sh" 2>/dev/null; then
+            # Optional helpers: stable_hold.sh falls back without gh_helpers.sh,
+            # and gh_helpers.sh sources emit_event.sh only when it exists.
+            for hold_helper in gh_helpers.sh emit_event.sh; do
+              git show "origin/main:scripts/${hold_helper}" >"${hold_reader_dir}/${hold_helper}" 2>/dev/null \
+                || rm -f "${hold_reader_dir}/${hold_helper}"
+            done
+            hold_line="$(bash "${hold_reader_dir}/stable_hold.sh" read || true)"
+          else
+            echo "::warning::scripts/stable_hold.sh could not be read from origin/main; treating the stable rollback hold as unknown."
+          fi
+          hold_summary="${GITHUB_STEP_SUMMARY:-/dev/null}"
+          case "${hold_line}" in
+            inactive)
+              echo "skip=false" >> "$GITHUB_OUTPUT"
+              exit 0
+              ;;
+            "active "*)
+              hold_to="${hold_line#active }"
+              if [[ "${hold_to}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+                echo "::warning::A stable rollback hold is active (stable rolled back to ${hold_to}); stable is left untouched. A deliberate release clears it."
+                echo "PROMOTE_SKIPPED reason=stable_hold_active to=${hold_to}"
+                echo "skip=true" >> "$GITHUB_OUTPUT"
+                echo "Promotion skipped: a stable rollback hold is active (stable rolled back to ${hold_to}); stable was not moved." >> "${hold_summary}"
+                exit 0
+              fi
+              ;;
+          esac
+          echo "::warning::The stable rollback hold could not be read; stable is left untouched (fail closed). Re-dispatch once the hold can be read."
+          echo "PROMOTE_SKIPPED reason=stable_hold_unknown"
+          echo "skip=true" >> "$GITHUB_OUTPUT"
+          echo "Promotion skipped: the stable rollback hold could not be read (fail closed); stable was not moved." >> "${hold_summary}"
+          exit 0
+
       - name: Fast-forward stable to main
         id: ff
+        if: steps.stable_hold_gate.outputs.skip != 'true'
         env:
           TARGET_SHA_INPUT: ${{ inputs.target_sha }}
+          PROMOTE_STABLE_PUSH_TRANSIENT_RETRY_ENABLED: ${{ vars.PROMOTE_STABLE_PUSH_TRANSIENT_RETRY_ENABLED || 'true' }}
         run: |
           set -euo pipefail
           # Pre-check: `stable` MUST exist on origin as a branch. A naked
@@ -274,7 +398,87 @@ jobs:
           # HEAD resolves to the local `stable` tag (if present) and
           # no-ops; the explicit `HEAD:refs/heads/stable` always
           # targets the branch.
-          git push origin "HEAD:refs/heads/stable"
+          #
+          # Transient push retry (issue #8822): run 41819783609 lost a
+          # pinned promotion to a single HTTP 500 on this push. The loop
+          # follows the review_autofix.yml "Push all pending commits"
+          # pattern (#7974): a protected-branch / repository-rule or a
+          # non-fast-forward rejection fails at once; a transient failure
+          # gets at most 2 retries (5 s, then 10 s), and before each retry
+          # (and once more before giving up) an ls-remote read treats a
+          # push that landed anyway as done. Each decision is logged as a
+          # registered PROMOTE_STABLE_PUSH_RETRY line. Never --force,
+          # --force-with-lease or a rebase. Only
+          # PROMOTE_STABLE_PUSH_TRANSIENT_RETRY_ENABLED=false (any letter
+          # case) turns the retry off.
+          promote_push_retry_enabled="${PROMOTE_STABLE_PUSH_TRANSIENT_RETRY_ENABLED:-true}"
+          promote_push_retry_max=2
+          promote_push_retry=0
+          promote_push_out="$(mktemp)"
+          trap 'rm -f "${promote_push_out}"' EXIT
+          while true; do
+            promote_push_exit=0
+            git push origin "HEAD:refs/heads/stable" >"${promote_push_out}" 2>&1 || promote_push_exit=$?
+            # Echo the push output with URL userinfo redacted.
+            sed -E 's#(https?://)[^/@[:space:]]+@#\1***@#g' "${promote_push_out}" >&2 || true
+            if [ "${promote_push_exit}" -eq 0 ]; then
+              break
+            fi
+            if grep -qiE 'GH006|GH013|protected branch|push declined|repository rule' "${promote_push_out}"; then
+              echo "::error::git push to refs/heads/stable was rejected by a protected-branch or repository rule; not retrying."
+              exit "${promote_push_exit}"
+            fi
+            if grep -qE '\[rejected\].*\((fetch first|non-fast-forward)\)' "${promote_push_out}"; then
+              echo "::error::stable moved on origin during the promotion (non-fast-forward); refusing to move stable sideways. Not retrying."
+              exit "${promote_push_exit}"
+            fi
+            promote_push_class=""
+            if [ "${promote_push_retry_enabled,,}" != "false" ]; then
+              if grep -qiE 'Internal Server Error|The requested URL returned error: 5[0-9][0-9]|HTTP 5[0-9][0-9]' "${promote_push_out}"; then
+                promote_push_class="server_error"
+              elif grep -qiE 'remote rejected.*\(failed\)' "${promote_push_out}"; then
+                promote_push_class="remote_rejected_failed"
+              elif grep -qiE 'RPC failed|unexpected disconnect|early EOF|Connection reset|Could not resolve host|Operation timed out' "${promote_push_out}"; then
+                promote_push_class="network"
+              fi
+            fi
+            if [ -z "${promote_push_class}" ]; then
+              echo "::error::git push to refs/heads/stable failed (exit ${promote_push_exit}); not retrying."
+              exit "${promote_push_exit}"
+            fi
+            if [ "${promote_push_retry}" -lt "${promote_push_retry_max}" ]; then
+              promote_push_retry=$((promote_push_retry + 1))
+              sleep "$((5 * promote_push_retry))"
+              promote_remote_tip=""
+              if promote_ls_out="$(timeout 60 git ls-remote origin refs/heads/stable 2>/dev/null)"; then
+                promote_remote_tip="${promote_ls_out%%[[:space:]]*}"
+              else
+                echo "::warning::git ls-remote origin refs/heads/stable failed (exit $?) before the retry decision; treating the push as not landed."
+              fi
+              if [ -n "${promote_remote_tip}" ] && [ "${promote_remote_tip}" = "${TARGET}" ]; then
+                echo "::warning::PROMOTE_STABLE_PUSH_RETRY attempt=${promote_push_retry}/${promote_push_retry_max} class=${promote_push_class} outcome=landed"
+                break
+              fi
+              echo "::warning::PROMOTE_STABLE_PUSH_RETRY attempt=${promote_push_retry}/${promote_push_retry_max} class=${promote_push_class} outcome=retry"
+              : >"${promote_push_out}"
+              continue
+            fi
+            promote_remote_tip=""
+            if promote_ls_out="$(timeout 60 git ls-remote origin refs/heads/stable 2>/dev/null)"; then
+              promote_remote_tip="${promote_ls_out%%[[:space:]]*}"
+            else
+              echo "::warning::git ls-remote origin refs/heads/stable failed (exit $?) before giving up; treating the push as not landed."
+            fi
+            if [ -n "${promote_remote_tip}" ] && [ "${promote_remote_tip}" = "${TARGET}" ]; then
+              echo "::warning::PROMOTE_STABLE_PUSH_RETRY attempt=${promote_push_retry}/${promote_push_retry_max} class=${promote_push_class} outcome=landed"
+              break
+            fi
+            echo "::warning::PROMOTE_STABLE_PUSH_RETRY attempt=${promote_push_retry}/${promote_push_retry_max} class=${promote_push_class} outcome=gave_up"
+            echo "::error::git push to refs/heads/stable failed with a transient error after ${promote_push_retry_max} retries; giving up."
+            exit "${promote_push_exit}"
+          done
+          rm -f "${promote_push_out}"
+          trap - EXIT
 
           # Post-verify: confirm origin's stable branch actually moved
           # to TARGET. Catches any path where the push appeared to
@@ -319,6 +523,7 @@ jobs:
 
       - name: Resolve version (compute next minor if not provided)
         id: resolve_version
+        if: steps.stable_hold_gate.outputs.skip != 'true'
         env:
           INPUT_VERSION: ${{ inputs.version_tag }}
         run: |
@@ -401,6 +606,7 @@ jobs:
           echo "version=${NEXT}" >> "$GITHUB_OUTPUT"
 
       - name: Dispatch test-and-mark-stable on stable
+        if: steps.stable_hold_gate.outputs.skip != 'true'
         env:
           GH_TOKEN: ${{ secrets.GH_PAT || github.token }}
           RESOLVED_VERSION: ${{ steps.resolve_version.outputs.version }}
@@ -446,6 +652,7 @@ jobs:
           echo "View runs: https://github.com/${GITHUB_REPOSITORY}/actions/workflows/test-and-mark-stable.yml"
 
       - name: Summary
+        if: steps.stable_hold_gate.outputs.skip != 'true'
         run: |
           set -euo pipefail
           echo "Promotion summary:"

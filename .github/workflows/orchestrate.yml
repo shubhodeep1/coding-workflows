@@ -45,6 +45,9 @@ name: AI Orchestrate (Reusable)
         required: true
       TG_BOT_SECRET:
         required: false
+      # Signed job-token comments (run-volume plan item 15): optional; see scripts/comment_signature.py.
+      AI_COMMENT_SIGNING_SECRET:
+        required: false
 
 env:
   # Claude capacity wait (issue #7370): a capacity fallback waits for the
@@ -58,7 +61,7 @@ env:
   # policy. Override per-repo via vars.THINKING_LEVEL_ORCHESTRATE.
   MODEL_REASONING_EFFORT: ${{ vars.THINKING_LEVEL_ORCHESTRATE || 'high' }}
   # Codex version baked into the isolated agent image (scripts/codex_isolated_exec.sh).
-  CODEX_VERSION: ${{ vars.CODEX_VERSION || 'v0.114.0' }}
+  CODEX_VERSION: ${{ vars.CODEX_VERSION || 'v0.171.0' }}
   # gpt-6-sol paths default to low verbosity per agents.md model table.
   # Output is structured JSON (`orchestrate_decomposition.v1` schema), which
   # is not verbosity-sensitive — the schema controls shape regardless. Low
@@ -69,10 +72,21 @@ env:
   MEMORY_INJECTION_SCAN_ENABLED: ${{ vars.MEMORY_INJECTION_SCAN_ENABLED || 'true' }}
   SEMBLE_ENABLED: ${{ vars.SEMBLE_ENABLED || 'true' }}
   ORCHESTRATE_DECOMPOSER_PER_ATTEMPT_TIMEOUT_SECS: ${{ vars.ORCHESTRATE_DECOMPOSER_PER_ATTEMPT_TIMEOUT_SECS || '' }}
+  # Orchestrator context (issue #8427, P7): default off; see scripts/persist_orchestrator.py.
+  PERSIST_ORCH_CONTEXT_ENABLED: ${{ vars.PERSIST_ORCH_CONTEXT_ENABLED || 'false' }}
+  # Evidence pack (issue #8427, P4) for the decomposer prompt; P4's own switch.
+  PERSIST_EVIDENCE_PACK_ENABLED: ${{ vars.PERSIST_EVIDENCE_PACK_ENABLED || 'false' }}
+  PERSIST_EVIDENCE_PACK_MAX_BYTES: ${{ vars.PERSIST_EVIDENCE_PACK_MAX_BYTES || '12000' }}
+  # Signed job-token comments (run-volume plan item 15, D16; see
+  # scripts/comment_signature.py). The opt-in secret and the job token sit
+  # next to each step's GH_PAT, never here, so a step without the PAT never
+  # sees them. Rollback switch: repo variable AI_COMMENT_SIGNING_POST=false
+  # posts with GH_PAT again while signed comments already posted still verify.
+  AI_COMMENT_SIGNING_POST: ${{ vars.AI_COMMENT_SIGNING_POST || 'true' }}
 
 jobs:
   orchestrate:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.PIPELINE_RUNS_ON == 'do-runner' && 'do-runner' || 'ubuntu-latest' }}
     # Raised from 60 → 240 min after run 25742821278 was SIGKILLed at
     # the 60-min cap while still inside attempt 1/3 of the decomposer
     # codex call, making the 3-attempt retry loop structurally
@@ -115,7 +129,7 @@ jobs:
           fi
 
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           # ALLOWLIST(checkout-integration-ref-audit): orchestrate bootstrap
           # has no tracking-issue integration metadata before checkout.
@@ -125,6 +139,8 @@ jobs:
       - name: Configure git auth for memory helper clones
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           [ -n "${GH_TOKEN:-}" ] || { echo "::error::GH_PAT is empty"; exit 1; }
@@ -134,7 +150,7 @@ jobs:
           git remote set-url origin "https://x-access-token:${GH_TOKEN}@${SERVER_HOST}/${GITHUB_REPOSITORY}"
 
       - name: Setup Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@v7
         with:
           node-version: "22"
 
@@ -146,9 +162,9 @@ jobs:
       - name: Install Codex CLI
         # Pinned by commit (tele-funtoken-msg-scoring#4566); bump it in the PR
         # that changes the action.
-        uses: shubhodeep1/coding-workflows/.github/actions/install-codex@91b30f6fba400686c5dded34423f88f1ea10e163
+        uses: shubhodeep1/coding-workflows/.github/actions/install-codex@cbe65b01a1ff0890a0149a244ee46121065a0c45
         with:
-          codex_version: ${{ vars.CODEX_VERSION || 'v0.114.0' }}
+          codex_version: ${{ vars.CODEX_VERSION || 'v0.171.0' }}
 
       - name: Install OS-level core tools
         shell: bash
@@ -198,6 +214,8 @@ jobs:
         env:
           SUPPORT_REF_WORKFLOW_JOB_JSON: ${{ toJSON(job) }}
           GH_TOKEN: ${{ secrets.GH_PAT || github.token }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           wf_source="shubhodeep1/coding-workflows"
@@ -240,7 +258,7 @@ jobs:
       - name: Checkout workflow support source for run-start
         id: checkout_support_source_run_start
         continue-on-error: true
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: shubhodeep1/coding-workflows
           ref: ${{ env.SCRIPT_REF }}
@@ -251,7 +269,7 @@ jobs:
       - name: Checkout workflow support source fallback for run-start
         if: ${{ steps.checkout_support_source_run_start.outcome == 'failure' && env.SCRIPT_REF == 'stable' }}
         continue-on-error: true
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: shubhodeep1/coding-workflows
           ref: main
@@ -262,7 +280,7 @@ jobs:
       - name: Checkout workflow support source main snapshot for run-start
         if: ${{ env.SCRIPT_REF == 'stable' }}
         continue-on-error: true
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: shubhodeep1/coding-workflows
           ref: main
@@ -327,6 +345,8 @@ jobs:
       - name: Record orchestration run start
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           PYTHONDONTWRITEBYTECODE: "1"
         run: |
           set -euo pipefail
@@ -372,6 +392,8 @@ jobs:
         env:
           SUPPORT_REF_WORKFLOW_JOB_JSON: ${{ toJSON(job) }}
           GH_TOKEN: ${{ secrets.GH_PAT || github.token }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           wf_source="shubhodeep1/coding-workflows"
@@ -414,7 +436,7 @@ jobs:
       - name: Checkout workflow support source
         id: checkout_support_source
         continue-on-error: true
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: shubhodeep1/coding-workflows
           ref: ${{ env.SCRIPT_REF }}
@@ -424,7 +446,7 @@ jobs:
 
       - name: Checkout workflow support source fallback
         if: ${{ steps.checkout_support_source.outcome == 'failure' && env.SCRIPT_REF == 'stable' }}
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: shubhodeep1/coding-workflows
           ref: main
@@ -449,7 +471,7 @@ jobs:
       - name: Checkout workflow support source main snapshot
         if: ${{ env.SCRIPT_REF == 'stable' }}
         continue-on-error: true
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: shubhodeep1/coding-workflows
           ref: main
@@ -496,6 +518,39 @@ jobs:
             install -m 0755 "${src}" "scripts/${f}"
             _fetched_scripts+=("${f}")
           done
+
+          # Referenced-plan helper (issue #10461): optional, so a support ref
+          # without it never fails decomposition; "Fetch referenced plan" skips.
+          for f in orchestrate_plan_reference.py; do
+            src=".codex-workflow-src/scripts/${f}"
+            if [ ! -f "${src}" ] && [ -f ".codex-workflow-src-main/scripts/${f}" ]; then
+              src=".codex-workflow-src-main/scripts/${f}"
+            fi
+            if [ ! -f "${src}" ]; then
+              echo "::notice::Optional plan-reference helper ${f} unavailable on ${SCRIPT_REF}; the decomposer prompt carries no referenced plan."
+              continue
+            fi
+            install -m 0755 "${src}" "scripts/${f}"
+            _fetched_scripts+=("${f}")
+          done
+
+          # Orchestrator-context helpers (issue #8427, P7): optional, so a support
+          # ref without them never fails decomposition; staged only with
+          # PERSIST_ORCH_CONTEXT_ENABLED on, so the workspace is unchanged while it is off.
+          if [ "${PERSIST_ORCH_CONTEXT_ENABLED:-false}" = "true" ]; then
+            for f in persist_orchestrator.py evidence_pack.py attempt_journal.py targeted_file_context.py gh_api_retry.py; do
+              src=".codex-workflow-src/scripts/${f}"
+              if [ ! -f "${src}" ] && [ -f ".codex-workflow-src-main/scripts/${f}" ]; then
+                src=".codex-workflow-src-main/scripts/${f}"
+              fi
+              if [ ! -f "${src}" ]; then
+                echo "::notice::Optional orchestrator-context helper ${f} unavailable on ${SCRIPT_REF}; the decomposer prompt carries no persistence context from it."
+                continue
+              fi
+              install -m 0755 "${src}" "scripts/${f}"
+              _fetched_scripts+=("${f}")
+            done
+          fi
 
           mkdir -p ai-memory/schemas
           for sf in memory_record.v1.json processed_command_entry.v1.json run_ledger_entry.v1.json task_lineage.v1.json actions_runs_cache.v1.json workflow_log_analysis_cache.v1.json validation_history.v1.json operator_bypass_audit.v1.json revalidate_events.v1.json validation_discovery.v1.json workflow_overlay.v1.json; do
@@ -750,6 +805,8 @@ jobs:
       - name: Retrieve memory context
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           PYTHONDONTWRITEBYTECODE: "1"
           PROJECT_DESCRIPTION: ${{ inputs.project_description }}
@@ -774,6 +831,53 @@ jobs:
             --role "planning" \
             --issue-title "${ISSUE_TITLE}" \
             --issue-body-file "${PROJECT_CONTEXT_FILE}"
+
+      # Orchestrator context (issue #8427, P7). The token stays in this step;
+      # "Build Codex prompt" only appends the files it writes. Fail open.
+      - name: Build persistence context (P7)
+        if: ${{ env.PERSIST_ORCH_CONTEXT_ENABLED == 'true' }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
+          PROJECT_DESCRIPTION: ${{ inputs.project_description }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          set -uo pipefail
+          persist_desc="${RUNTIME_DIR}/persist_description.txt"
+          printf '%s\n' "${PROJECT_DESCRIPTION}" > "${persist_desc}" || true
+          if [ -f scripts/persist_orchestrator.py ]; then
+            timeout 120 python3 -B scripts/persist_orchestrator.py open-projects --repo "${GITHUB_REPOSITORY}" \
+              --out "${RUNTIME_DIR}/persist_open_projects.txt" || true
+          fi
+          if [ -f scripts/evidence_pack.py ]; then
+            persist_plan=""
+            if [ -f scripts/persist_orchestrator.py ]; then
+              persist_plan="$(timeout 30 python3 -B scripts/persist_orchestrator.py plan-path --description-file "${persist_desc}" --repo-root . 2>/dev/null)" || persist_plan=""
+            fi
+            persist_pack_args=(build --repo "${GITHUB_REPOSITORY}" --default-branch "${DEFAULT_BRANCH:-}" --text-file "${persist_desc}")
+            [ -n "${persist_plan}" ] && persist_pack_args+=(--plan-file "${persist_plan}")
+            persist_pack_args+=(--repo-root . --out "${RUNTIME_DIR}/persist_decomposer_evidence.txt")
+            timeout 300 python3 -B scripts/evidence_pack.py "${persist_pack_args[@]}" || true
+          fi
+          exit 0
+
+      - name: Fetch referenced plan
+        # Referenced plan (issue #10461): the decomposer has no shell, so the
+        # plan a reference-only description names (- Path:/- Branch:/- PR:) is
+        # read here with the job token, from this repository only. Fail open:
+        # no file means "Build Codex prompt" is unchanged. Logs ORCHESTRATE_PLAN_REFERENCE,
+        # including a step-level line when the helper is killed (timeout) or not staged.
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ORCHESTRATE_PLAN_REFERENCE_FETCH_ENABLED: ${{ vars.ORCHESTRATE_PLAN_REFERENCE_FETCH_ENABLED || 'true' }}
+          PYTHONDONTWRITEBYTECODE: "1"
+          PROJECT_DESCRIPTION: ${{ inputs.project_description }}
+        run: |
+          if [ -f scripts/orchestrate_plan_reference.py ]; then printf '%s\n' "${PROJECT_DESCRIPTION}" > "${RUNTIME_DIR}/referenced_plan_description.txt" && timeout 240 python3 -B scripts/orchestrate_plan_reference.py --description-file "${RUNTIME_DIR}/referenced_plan_description.txt" --repo "${GITHUB_REPOSITORY}" --checkout . --out "${RUNTIME_DIR}/referenced_plan.txt" || echo "ORCHESTRATE_PLAN_REFERENCE outcome=read_failed reason=step_exit rc=$?"; else echo "ORCHESTRATE_PLAN_REFERENCE outcome=skipped reason=helper_unavailable"; fi
 
       - name: Build Codex prompt
         env:
@@ -806,6 +910,18 @@ jobs:
             echo "=== PROJECT DESCRIPTION ==="
             echo
             printf '%s\n' "${PROJECT_DESCRIPTION}"
+            # Referenced plan (issue #10461): written by "Fetch referenced plan".
+            if [ -s "${RUNTIME_DIR}/referenced_plan.txt" ]; then echo; echo "=== REFERENCED PLAN ==="; echo; cat "${RUNTIME_DIR}/referenced_plan.txt"; fi
+            # Orchestrator context (issue #8427, P7): written by "Build persistence
+            # context (P7)"; nothing is appended with the switch off.
+            if [ "${PERSIST_ORCH_CONTEXT_ENABLED:-false}" = "true" ]; then
+              for persist_ctx in "${RUNTIME_DIR}/persist_open_projects.txt" "${RUNTIME_DIR}/persist_decomposer_evidence.txt"; do
+                if [ -s "${persist_ctx}" ]; then
+                  echo
+                  cat "${persist_ctx}"
+                fi
+              done
+            fi
           } > "${CODEX_PROMPT_FILE}"
 
           echo "Prompt built: $(wc -l < "${CODEX_PROMPT_FILE}") lines, $(wc -c < "${CODEX_PROMPT_FILE}") bytes"
@@ -1254,6 +1370,8 @@ jobs:
         if: env.CLAUDE_CAPACITY_WAIT != 'true'
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           ENGINE_INPUT: ${{ inputs.engine }}
         run: |
           set -euo pipefail
@@ -1284,6 +1402,8 @@ jobs:
         id: tracking_issue
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           TRACKING_LABELS_INPUT: ${{ inputs.tracking_labels }}
           TRACKING_COMMENT_INPUT: ${{ inputs.tracking_comment }}
         run: |
@@ -1385,6 +1505,8 @@ jobs:
         id: integration_branch
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           TRACKING_ISSUE_NUMBER: ${{ steps.tracking_issue.outputs.tracking_issue_number }}
         run: |
           set -euo pipefail
@@ -1439,6 +1561,8 @@ jobs:
         id: create_issues
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           TRACKING_ISSUE_NUMBER: ${{ steps.tracking_issue.outputs.tracking_issue_number }}
           INTEGRATION_BRANCH: ${{ steps.integration_branch.outputs.integration_branch }}
         run: |
@@ -1602,8 +1726,12 @@ jobs:
         if: env.CLAUDE_CAPACITY_WAIT != 'true'
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           TRACKING_ISSUE_NUMBER: ${{ steps.tracking_issue.outputs.tracking_issue_number }}
           INTEGRATION_BRANCH: ${{ steps.integration_branch.outputs.integration_branch }}
+          # Read by orchestrate_state_v2.py pack; see orchestrate_poll.yml.
+          ORCH_STATE_COMPRESS: ${{ vars.ORCH_STATE_COMPRESS || 'true' }}
         run: |
           set -euo pipefail
           source scripts/gh_helpers.sh 2>/dev/null || true
@@ -1666,12 +1794,14 @@ jobs:
               exit 1
             fi
           done
-          echo "Posted initial state to tracking issue #${TRACKING_ISSUE_NUMBER} (ORCHESTRATOR_STATE_V2 parts=${STATE_PACK_PART} raw_bytes=${STATE_PACK_RAW_BYTES})"
+          echo "Posted initial state to tracking issue #${TRACKING_ISSUE_NUMBER} (ORCHESTRATOR_STATE_V2 parts=${STATE_PACK_PART} raw_bytes=${STATE_PACK_RAW_BYTES} compressed=$(jq -r '.compressed // false' <<< "${STATE_PACK_MANIFEST}"))"
 
       - name: Record decomposition candidate
         if: env.CLAUDE_CAPACITY_WAIT != 'true'
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           PYTHONDONTWRITEBYTECODE: "1"
           TRACKING_ISSUE_NUMBER: ${{ steps.tracking_issue.outputs.tracking_issue_number }}
         run: |
@@ -1703,6 +1833,8 @@ jobs:
         if: env.CLAUDE_CAPACITY_WAIT != 'true'
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           TRACKING_ISSUE_NUMBER: ${{ steps.tracking_issue.outputs.tracking_issue_number }}
         run: |
           set -euo pipefail
@@ -1776,6 +1908,8 @@ jobs:
         if: env.CLAUDE_CAPACITY_WAIT != 'true' && (always())
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           PYTHONDONTWRITEBYTECODE: "1"
           TRACKING_ISSUE_NUMBER: ${{ steps.tracking_issue.outputs.tracking_issue_number }}
         run: |
@@ -1823,6 +1957,8 @@ jobs:
           TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}
           TG_ADMIN_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID || '' }}
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           TRACKING_ISSUE_NUMBER: ${{ steps.tracking_issue.outputs.tracking_issue_number }}
           ALERT_MSG_LEVEL: ${{ env.ALERT_MSG_LEVEL || vars.ALERT_MSG_LEVEL || 'WARNING' }}
         run: |
@@ -1869,6 +2005,8 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           TRACKING_COMMENT_INPUT: ${{ inputs.tracking_comment }}
         run: |
           set -uo pipefail
@@ -1910,6 +2048,8 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           WORKFLOW_HEAL_ENABLED: ${{ vars.WORKFLOW_HEAL_ENABLED || 'true' }}
           REPORT_WORKFLOW_NAME: ${{ github.workflow }}
           TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}

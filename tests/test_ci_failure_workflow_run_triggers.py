@@ -56,13 +56,17 @@ def _evaluate(expression: str, event_name: str, event: dict, variables: dict | N
 	python = re.sub(r"contains\(fromJson\('(\[[^\]]*\])'\), ([\w.\[\]]+)\)", lambda m: f"contains_ci({m.group(1)}, lookup('{m.group(2)}'))", python)
 	python = re.sub(r"!startsWith\(([\w.\[\]]+), '([^']*)'\)", lambda m: f"(not str(lookup('{m.group(1)}') or '').startswith('{m.group(2)}'))", python)
 	python = re.sub(r"!contains\(([\w.\[\]]+), '([^']*)'\)", lambda m: f"(not ('{m.group(2)}' in str(lookup('{m.group(1)}') or '')))", python)
+	# Issue #10501: positive startsWith (after the negated form above).
+	python = re.sub(r"startsWith\(([\w.\[\]]+), '([^']*)'\)", lambda m: f"str(lookup('{m.group(1)}') or '').startswith('{m.group(2)}')", python)
 	python = re.sub(r"(?<!lookup\(')\b(github\.[\w.\[\]]+)", lambda m: f"lookup('{m.group(1)}')", python)
+	# Issue #10501: numeric `>` against a missing field is false, as in GitHub.
+	python = re.sub(r"(lookup\('[^']+'\)) > (\d+)", lambda m: f"(int({m.group(1)} or 0) > {m.group(2)})", python)
 	python = python.replace("&&", " and ").replace("||", " or ").replace("!= null", "is not None")
 	python = python.replace("'false'", "'false'")
 	return bool(eval(python, {"lookup": lookup, "contains_ci": contains_ci}))  # noqa: S307 - test-only evaluator over checked-in YAML
 
 
-def _run_event(name: str, *, conclusion: str = "failure", event: str = "pull_request", prs: int = 1, branch: str = "feature", path: str = ".github/workflows/test.yml") -> dict:
+def _run_event(name: str, *, conclusion: str = "failure", event: str = "pull_request", prs: int = 1, branch: str = "feature", path: str = ".github/workflows/test.yml", attempt: int = 1) -> dict:
 	return {
 		"workflow": {"path": path.split("@", 1)[0]},
 		"workflow_run": {
@@ -71,6 +75,7 @@ def _run_event(name: str, *, conclusion: str = "failure", event: str = "pull_req
 			"conclusion": conclusion,
 			"event": event,
 			"head_branch": branch,
+			"run_attempt": attempt,
 			"head_sha": "a" * 40,
 			"html_url": "https://github.com/o/r/actions/runs/1",
 			"pull_requests": [{"number": 42}] * prs,
@@ -110,6 +115,18 @@ def test_workflow_run_job_triages_one_failed_pull_request_run(path: Path, ref: s
 	assert not _evaluate(condition, "workflow_run", _run_event("CI", conclusion="success"))
 	assert not _evaluate(condition, "workflow_run", _run_event("CI", event="push"))
 	assert not _evaluate(condition, "workflow_run", _run_event("CI", prs=0))
+	# Issue #10501: a failed re-run (attempt >= 2) of the push CI on an
+	# orchestrator/project-* integration branch with an open PR is triaged;
+	# its first attempt, other branches and a PR-less run are not.
+	integration = "orchestrator/project-10290"
+	assert _evaluate(condition, "workflow_run", _run_event("CI", event="push", branch=integration, attempt=2))
+	assert _evaluate(condition, "workflow_run", _run_event("CI", event="push", branch=integration, attempt=3, conclusion="timed_out"))
+	assert not _evaluate(condition, "workflow_run", _run_event("CI", event="push", branch=integration, attempt=1))
+	assert not _evaluate(condition, "workflow_run", _run_event("CI", event="push", branch="feature", attempt=2))
+	assert not _evaluate(condition, "workflow_run", _run_event("CI", event="push", branch=integration, attempt=2, prs=0))
+	assert not _evaluate(condition, "workflow_run", _run_event("CI", event="push", branch=integration, attempt=2, conclusion="success"))
+	assert not _evaluate(condition, "workflow_run", _run_event("CI", event="schedule", branch=integration, attempt=2))
+	assert _evaluate(condition, "workflow_run", _run_event("CI", attempt=2))
 	assert not _evaluate(condition, "workflow_run", _run_event("CI"), {"CHECK_FAILURE_TRIAGE_ENABLED": "false"})
 	assert not _evaluate(condition, "check_run", {"check_run": {}})
 
@@ -120,9 +137,26 @@ def test_workflow_run_dedup_reuses_open_issue_per_pr_and_workflow() -> None:
 	assert 'log "skip reason=duplicate_open_issue' in script
 
 
+def test_consumer_wrapper_ignores_default_branch_runs_it_never_triages() -> None:
+	"""Default-branch runs (crons, comment wrappers, pushes) must not start a run.
+
+	The workflow_run job triages only `pull_request` runs, which run on the PR
+	head branch, so the trigger drops the default branch at the event filter
+	instead of creating one skipped triage run per consumer run.
+	"""
+	data = _load(CONSUMER)
+	trigger = _on(data)["workflow_run"]
+	assert trigger.get("branches-ignore") == ["main", "master"], trigger
+	assert "branches" not in trigger, trigger
+	condition = data["jobs"]["triage-workflow-run"]["if"]
+	assert "github.event.workflow_run.event == 'pull_request'" in condition
+	assert not _evaluate(condition, "workflow_run", _run_event("Tests", event="schedule"))
+	assert not _evaluate(condition, "workflow_run", _run_event("Tests", event="push"))
+
+
 def test_consumer_wrapper_listens_to_every_workflow_but_its_own() -> None:
 	data = _load(CONSUMER)
-	assert _on(data)["workflow_run"] == {"workflows": ["*"], "types": ["completed"]}
+	assert _on(data)["workflow_run"] == {"workflows": ["*"], "types": ["completed"], "branches-ignore": ["main", "master"]}
 	condition = data["jobs"]["triage-workflow-run"]["if"]
 	assert _evaluate(condition, "workflow_run", _run_event("Tests"))
 	assert _evaluate(condition, "workflow_run", _run_event("AI Integration Tests"))
@@ -160,12 +194,17 @@ def test_heal_intake_takes_ci_only_for_pushes_to_the_default_branch() -> None:
 
 
 def test_ci_runs_on_orchestrator_integration_prs_and_pushes() -> None:
-	"""Q45 / issue #7283: pull-request CI runs for every base, so sub-issue
-	PRs into `orchestrator/project-*` and fix PRs routed to a failing PR's
-	head branch get CI before they merge. Pushes to main, stable and the
-	integration branches give triage's base gate a result."""
+	"""Q45 / issue #7283: every PR, for every base, gets CI before it merges,
+	so sub-issue PRs into `orchestrator/project-*` and fix PRs routed to a
+	failing PR's head branch are covered. Since cut-ci-runner-time Phase 4
+	that is `CI quick` (ci_pr_quick.yml, every base) on each push plus one
+	full ci.yml run per reviewed head (workflow_dispatch). Pushes to main,
+	stable and the integration branches give triage's base gate a result."""
 	on = _on(_load(CI))
-	assert on["pull_request"]["branches"] == ["**"], on["pull_request"]
+	assert "pull_request" not in on, on
+	assert "workflow_dispatch" in on, on
+	quick_on = _on(_load(CI.parent / "ci_pr_quick.yml"))
+	assert quick_on["pull_request"]["branches"] == ["**"], quick_on["pull_request"]
 	assert on["push"]["branches"] == ["main", "stable", "orchestrator/project-*"], on["push"]
 	# The base gate reads the newest completed CI push run on the PR's base.
 	script = TRIAGE_SCRIPT.read_text(encoding="utf-8")

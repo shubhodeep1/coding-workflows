@@ -120,7 +120,7 @@ fi
 # Consumer-updater PRs (update_workflows.yml pull-request delivery, #7004):
 # only the updater writes their branch and only its verify job may merge them.
 # An editor commit would land an unverified head under that job's auto-merge.
-if [[ "${TARGET_BRANCH:-}" =~ ^auto/update-workflows-[0-9a-f]{12}$ ]]; then
+if [[ "${TARGET_BRANCH:-}" =~ ^auto/update-workflows-[0-9a-f]{12}(-r[2-5])?$ ]]; then
   echo "AUTOFIX_COMMIT_SKIPPED pr=${PR_NUMBER:-unknown} reason=updater_pr_verify_job_owns_branch"
   # Discard the withheld edits and tell the editor-changes-lost detector they
   # were withheld on purpose (otherwise every run is reported as lost edits).
@@ -153,6 +153,118 @@ if [ "${AUTOFIX_PARTIAL_FINALIZE_REQUESTED:-false}" = "true" ] && [ "${AUTOFIX_P
 fi
 
 rm -f "${COMMITTED_FILES_FILE}"
+
+# --- Claude twin parity guard (issue #10386) begin ---
+# The review editor may edit workflow-templates/.claude/<rel> but never its
+# live twin .claude/<rel> (the sandbox excludes .claude/**). On PR #10252 the
+# editor's first-round template edit left the pair different, the parity test
+# went red in the final CI, and no later round could fix it. Before staging,
+# restore to the reviewed head (HEAD) every template whose pair was identical
+# there, whose live twin the PR changed, and which the edit now leaves
+# different (sync_claude_live_copies.py review-guard). The editor's other
+# edits are kept; the post-summary step reports the withheld paths through the
+# review_editor_sandbox_path_excluded marker. A missing helper, base or any
+# helper error pushes as before. REVIEW_CLAUDE_TWIN_PARITY_GUARD_ENABLED=false
+# (default true) restores today's behaviour.
+REVIEW_CLAUDE_TWIN_WITHHELD_COUNT=0
+review_twin_withheld_file="${RUNTIME_DIR:-${TMPDIR:-/tmp}}/review_claude_twin_withheld.txt"
+review_twin_pr="${PR_NUMBER:-}"
+[[ "${review_twin_pr}" =~ ^[0-9]+$ ]] || review_twin_pr="unknown"
+review_twin_outcome="skipped"
+review_twin_reason="none"
+rm -f -- "${review_twin_withheld_file}" 2>/dev/null || true
+review_twin_switch="${REVIEW_CLAUDE_TWIN_PARITY_GUARD_ENABLED:-true}"
+if [ "${review_twin_switch,,}" = "false" ]; then
+  review_twin_reason="switch_off"
+else
+  review_twin_base="$(printf '%s' "${REVIEW_TWIN_PARITY_BASE_SHA:-}" | tr -d '[:space:]' | tr 'A-F' 'a-f')"
+  if ! [[ "${review_twin_base}" =~ ^[0-9a-f]{40}$ ]]; then
+    review_twin_base=""
+    if [ -n "${GITHUB_BASE_REF:-}" ] && git check-ref-format --branch "${GITHUB_BASE_REF}" >/dev/null 2>&1; then
+      review_twin_base="$(git merge-base HEAD "origin/${GITHUB_BASE_REF}" 2>/dev/null || true)"
+      [[ "${review_twin_base}" =~ ^[0-9a-f]{40}$ ]] || review_twin_base=""
+    fi
+  fi
+  review_twin_head="$(git rev-parse --verify -q HEAD 2>/dev/null || true)"
+  # Only the trusted support copy, never the PR worktree's scripts/.
+  review_twin_helper=""
+  for review_twin_candidate in "${_review_commit_script_dir}/sync_claude_live_copies.py" \
+    "${GITHUB_WORKSPACE:-}/.codex-workflow-src/scripts/sync_claude_live_copies.py"; do
+    if [[ "${review_twin_candidate}" == /* ]] && [ -f "${review_twin_candidate}" ] && [ ! -L "${review_twin_candidate}" ]; then
+      review_twin_helper="${review_twin_candidate}"
+      break
+    fi
+  done
+  if [ -z "${review_twin_base}" ] || ! [[ "${review_twin_head}" =~ ^[0-9a-f]{40}$ ]]; then
+    review_twin_reason="base_unavailable"
+  elif [ -z "${review_twin_helper}" ]; then
+    review_twin_reason="helper_absent"
+  else
+    review_twin_out_file="$(mktemp "${TMPDIR:-/tmp}/review-claude-twin.XXXXXX" 2>/dev/null || true)"
+    review_twin_restore_failed=0
+    if [ -z "${review_twin_out_file}" ]; then
+      review_twin_outcome="error"
+      review_twin_reason="tmpfile_error"
+    elif PYTHONDONTWRITEBYTECODE=1 PYTHONSAFEPATH=1 python3 -I -B "${review_twin_helper}" --root "$(pwd -P)" review-guard \
+      --reviewed-head "${review_twin_head}" --base "${review_twin_base}" > "${review_twin_out_file}"; then
+      review_twin_outcome="clean"
+      # review_twin_reason is sticky on purpose: the final line reports any
+      # per-path problem even when other paths were withheld.
+      while IFS= read -r review_twin_path; do
+        [ -n "${review_twin_path}" ] || continue
+        review_twin_path_ok="true"
+        case "${review_twin_path}" in
+          workflow-templates/.claude/?*) ;;
+          *) review_twin_path_ok="false" ;;
+        esac
+        # `..` only as a path component, matching _review_guard_valid_path in
+        # sync_claude_live_copies.py (a name such as a..b.md is valid). A
+        # backslash is printable ASCII the helper accepts, and the literal
+        # pathspec restores it, so it is not rejected here either: a listed
+        # path the shell skipped would be committed with a withheld count of 0.
+        case "${review_twin_path}" in
+          ..|../*|*/../*|*/..|/*) review_twin_path_ok="false" ;;
+        esac
+        if printf '%s' "${review_twin_path}" | LC_ALL=C grep -q '[^[:print:]]'; then
+          review_twin_path_ok="false"
+        fi
+        if [ "${review_twin_path_ok}" != "true" ]; then
+          review_twin_reason="invalid_path"
+          echo "REVIEW_CLAUDE_TWIN_PARITY phase=commit pr=${review_twin_pr} outcome=invalid_path path=$(printf '%q' "${review_twin_path}")"
+          continue
+        fi
+        if GIT_LITERAL_PATHSPECS=1 git restore --source=HEAD --staged --worktree -- "${review_twin_path}" >/dev/null 2>&1; then
+          printf '%s\n' "${review_twin_path}" >> "${review_twin_withheld_file}"
+          REVIEW_CLAUDE_TWIN_WITHHELD_COUNT=$((REVIEW_CLAUDE_TWIN_WITHHELD_COUNT + 1))
+          echo "REVIEW_CLAUDE_TWIN_PARITY phase=commit pr=${review_twin_pr} outcome=withheld_path path=${review_twin_path}"
+        else
+          review_twin_reason="restore_failed"
+          review_twin_restore_failed=$((review_twin_restore_failed + 1))
+          echo "REVIEW_CLAUDE_TWIN_PARITY phase=commit pr=${review_twin_pr} outcome=restore_failed path=${review_twin_path}"
+        fi
+      done < "${review_twin_out_file}"
+      if [ "${REVIEW_CLAUDE_TWIN_WITHHELD_COUNT}" -gt 0 ]; then
+        review_twin_outcome="withheld"
+      elif [ "${review_twin_reason}" != "none" ]; then
+        review_twin_outcome="error"
+      fi
+    else
+      review_twin_outcome="error"
+      review_twin_reason="helper_error"
+    fi
+    [ -z "${review_twin_out_file}" ] || rm -f "${review_twin_out_file}"
+  fi
+fi
+echo "REVIEW_CLAUDE_TWIN_PARITY phase=commit pr=${review_twin_pr} outcome=${review_twin_outcome} withheld=${REVIEW_CLAUDE_TWIN_WITHHELD_COUNT} reason=${review_twin_reason}"
+echo "REVIEW_CLAUDE_TWIN_WITHHELD_COUNT=${REVIEW_CLAUDE_TWIN_WITHHELD_COUNT}" >> "$GITHUB_ENV"
+# The helper decided these edits must not be pushed, but they could not be
+# restored: fail closed rather than stage and push the drift (git restore of a
+# path present at HEAD should never fail, so this is not a fail-open case).
+if [ "${review_twin_restore_failed:-0}" -gt 0 ]; then
+  echo "::error::Claude twin parity guard could not restore ${review_twin_restore_failed} template edit(s) that would leave a twin pair different; not committing."
+  exit 1
+fi
+# --- Claude twin parity guard (issue #10386) end ---
 
 # Drop unchanged bootstrap-owned Serena runtime state before any
 # untracked-file cleanup or staging. If the repo already owned the
@@ -267,6 +379,31 @@ if [ -s "${NEW_FILES_BEFORE_COMMIT_FILE}" ]; then
         .ai|.ai/*|.github/ai|.github/ai/*|.github/prompts|.github/prompts/*|.github/scripts|.github/scripts/*|ai-memory|ai-memory/*|.codex-workflow-src|.codex-workflow-src/*|.codex-workflow-src-main|.codex-workflow-src-main/*|node_modules|node_modules/*|*/node_modules|*/node_modules/*|pre_assembled_static.txt|unattended_system_instructions.md|ai_pipeline.md|agents.md)
           removal_reason="pipeline artifact" ;;
       esac
+      # Issue #9920 (plan Phase 5 / R3): a `.github/ai/<file>` the PR's linked
+      # issue grants exactly through its trusted files_touched list
+      # (review_untrusted_sandbox.sh wrote REVIEW_GITHUB_AI_GRANT_PATHS_FILE
+      # under runner temp) is not a pipeline artifact. It still goes through
+      # the pre-editor untracked check below. Switch
+      # GITHUB_AI_PLAN_GRANT_WRITE_ENABLED (unset/empty/true = on).
+      if [ "${removal_reason}" = "pipeline artifact" ]; then
+        case "${created_file}" in
+          .github/ai/*/*) ;;
+          .github/ai/?*)
+            review_github_ai_grant_switch="${GITHUB_AI_PLAN_GRANT_WRITE_ENABLED-}"
+            case "${review_github_ai_grant_switch,,}" in
+              ''|true)
+                if [ -n "${REVIEW_GITHUB_AI_GRANT_PATHS_FILE:-}" ] && [ -f "${REVIEW_GITHUB_AI_GRANT_PATHS_FILE}" ] \
+                  && [ ! -L "${REVIEW_GITHUB_AI_GRANT_PATHS_FILE}" ] \
+                  && [ -f "${created_file}" ] && [ ! -L "${created_file}" ] \
+                  && jq -r '.[]? | strings' "${REVIEW_GITHUB_AI_GRANT_PATHS_FILE}" 2>/dev/null | grep -Fxq -- "${created_file}"; then
+                  echo "REVIEW_GITHUB_AI_GRANT phase=commit outcome=kept path=$(printf '%s' "${created_file}" | tr -cd '[:print:]' | cut -c1-200)"
+                  removal_reason=""
+                fi
+                ;;
+            esac
+            ;;
+        esac
+      fi
       if [ -z "${removal_reason}" ]; then
         if [ "${pre_editor_untracked_available}" = true ]; then
           if grep -zqxF -- "${created_file}" "${PRE_EDITOR_UNTRACKED_FILE}"; then
@@ -488,6 +625,26 @@ else
   fi
   git add -u -- ':!node_modules' "${_ra_script_excludes[@]}" ':!prompts' ':!ai-memory' ':!.codex-workflow-src' ':!.codex-workflow-src-main' ':!.github/prompts' ':!.github/scripts' ':!.ai/.workspace_source_manifest.txt'
   git ls-files --others --exclude-standard -z -- ':!node_modules' "${_ra_script_excludes[@]}" ':!prompts' ':!ai-memory' ':!.serena' ':!.serena/**' ':!.codex-workflow-src' ':!.codex-workflow-src-main' ':!.github/ai' ':!.github/prompts' ':!.github/scripts' ':!.ai/.workspace_source_manifest.txt' | xargs -0 -r git add --
+  # Issue #9920: the pass above keeps ':!.github/ai'; stage only the exact
+  # plan-granted `.github/ai/<file>` paths (regular files, no symlinks).
+  review_github_ai_grant_switch="${GITHUB_AI_PLAN_GRANT_WRITE_ENABLED-}"
+  case "${review_github_ai_grant_switch,,}" in
+    ''|true)
+      if [ -n "${REVIEW_GITHUB_AI_GRANT_PATHS_FILE:-}" ] && [ -f "${REVIEW_GITHUB_AI_GRANT_PATHS_FILE}" ] && [ ! -L "${REVIEW_GITHUB_AI_GRANT_PATHS_FILE}" ]; then
+        while IFS= read -r review_github_ai_grant_path; do
+          case "${review_github_ai_grant_path}" in
+            .github/ai/*/*|*'*'*|*'?'*|*'['*|*..*|*/|*'\'*|*$'\r'*) continue ;;
+            .github/ai/?*) ;;
+            *) continue ;;
+          esac
+          [ -f "${review_github_ai_grant_path}" ] && [ ! -L "${review_github_ai_grant_path}" ] || continue
+          [ -n "$(git ls-files --others --exclude-standard -- "${review_github_ai_grant_path}" 2>/dev/null)" ] || continue
+          git add -- "${review_github_ai_grant_path}"
+          echo "REVIEW_GITHUB_AI_GRANT phase=commit outcome=staged path=$(printf '%s' "${review_github_ai_grant_path}" | tr -cd '[:print:]' | cut -c1-200)"
+        done < <(jq -r '.[]? | strings | select(test("[\\r\\n]") | not)' "${REVIEW_GITHUB_AI_GRANT_PATHS_FILE}" 2>/dev/null || true)
+      fi
+      ;;
+  esac
 fi
 
 echo "Staged files before commit:"
@@ -526,7 +683,12 @@ rm -f "${REVIEW_WRITE_GUARD_STAGED_FILE}"
 
 if git diff --cached --quiet; then
   echo "No repository changes to commit."
-  echo "- none" > "${COMMITTED_FILES_FILE}"
+  if [ "${REVIEW_CLAUDE_TWIN_WITHHELD_COUNT:-0}" -gt 0 ]; then
+    # Issue #10386: only twin-parity-withheld template edits were left.
+    echo "- none (edits withheld for safety: claude_twin_parity)" > "${COMMITTED_FILES_FILE}"
+  else
+    echo "- none" > "${COMMITTED_FILES_FILE}"
+  fi
 else
   OVERLAP_REPORT_FILE="$(mktemp)"
   OVERLAP_VALIDATION_STDERR_FILE="$(mktemp)"
@@ -662,6 +824,10 @@ PY
   rm -f "${OVERLAP_REPORT_FILE}" "${OVERLAP_VALIDATION_STDERR_FILE}"
 
   git commit -m "[ai-autofix] apply PR fixes"
+  if [ "${REVIEW_CLAUDE_TWIN_WITHHELD_COUNT:-0}" -gt 0 ]; then
+    # Issue #10386: the post-summary marker names the head this push lands.
+    echo "REVIEW_CLAUDE_TWIN_COMMITTED_HEAD=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+  fi
   {
     git diff-tree --no-commit-id --name-only -r -z HEAD \
       | while IFS= read -r -d '' changed_file; do
@@ -676,6 +842,41 @@ PY
   # that kills all subsequent steps.
   echo "DID_COMMIT=true" >> "$GITHUB_ENV"
   echo "did_commit=true" >> "$GITHUB_OUTPUT"
+
+  # Attempt journal (issue #8428, P1): only with PERSIST_JOURNAL_ENABLED=true
+  # (default false), record this review round after the editor commit, with
+  # the committed files and deletions and the pre-push gate's final result.
+  # The helper comes only from the trusted support copy, never from the PR
+  # checkout. Fail-open: never affects the commit.
+  if [ "${PERSIST_JOURNAL_ENABLED:-false}" = "true" ]; then
+    _review_journal_helper=""
+    for _review_journal_candidate in "${SUPPORT_SCRIPTS_DIR:-}/attempt_journal.py" \
+      "${GITHUB_WORKSPACE:-.}/.codex-workflow-src/scripts/attempt_journal.py"; do
+      if [[ "${_review_journal_candidate}" == /* ]] && [ -f "${_review_journal_candidate}" ] && [ ! -L "${_review_journal_candidate}" ]; then
+        _review_journal_helper="${_review_journal_candidate}"
+        break
+      fi
+    done
+    _review_journal_gate=""
+    # The newest run wins: the repair loop (issue #8427, P3) can leave its
+    # final result in run3..run6 (same order as implement.yml's journal step).
+    for _review_journal_candidate in "${RUNTIME_DIR:-}"/prepush_gate/run{6,5,4,3,2,1}/result.json; do
+      if [ -n "${RUNTIME_DIR:-}" ] && [ -f "${_review_journal_candidate}" ]; then
+        _review_journal_gate="${_review_journal_candidate}"
+        break
+      fi
+    done
+    if [ -n "${_review_journal_helper}" ] && [ -n "${RUNTIME_DIR:-}" ]; then
+      git diff --name-only HEAD~1 HEAD > "${RUNTIME_DIR}/attempt_journal_review_files.txt" 2>/dev/null || true
+      GH_TOKEN="${GH_TOKEN:-${GH_PAT:-}}" PYTHONDONTWRITEBYTECODE=1 python3 -B "${_review_journal_helper}" append \
+        --repo "${GITHUB_REPOSITORY}" --pr "${PR_NUMBER:-}" --head-ref "${HEAD_REF:-${PR_HEAD_REF:-${TARGET_BRANCH:-${GITHUB_HEAD_REF:-}}}}" \
+        --stage review --outcome ok --approach inherit --deletions-from-commit \
+        --files-file "${RUNTIME_DIR}/attempt_journal_review_files.txt" \
+        ${_review_journal_gate:+--gate-result "${_review_journal_gate}"} || true
+    else
+      echo "PERSIST journal outcome=skipped reason=helper_absent stage=review" >&2
+    fi
+  fi
 
   # Detect ledger-only commits: the autofix bookkeeping ledger
   # (REVIEW_LEDGER_PATH, default .ai/review_issue_ledger/pr-<PR_NUMBER>.txt)

@@ -102,15 +102,15 @@ Copy this block when adding a new entry:
   - `PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_workflow_failure_heal.py` passes after `tests/test_workflow_failure_heal_queue.py` and the `heal-queue` subcommand are removed.
 - **Owner:** @shubhodeep1
 
-### `scripts/workflow_failure_heal_non_retryable_backfill.sh` + the "Backfill non-retryable autofix failure reports" step of `.github/workflows/review_autofix_sweep.yml` + the `non-retryable-backfill` job of `workflow-templates/ai-review.yml`
+### `scripts/workflow_failure_heal_non_retryable_backfill.sh` + the "Backfill non-retryable autofix failure reports" step of `.github/workflows/review_autofix_sweep.yml` + the `non-retryable-backfill` job of `workflow-templates/ai-review.yml` + the reusable `.github/workflows/workflow_failure_heal_non_retryable_backfill.yml` that job calls
 
-- **Introduced in:** the PR for #7291 (2026-10-14)
+- **Introduced in:** the PR for #7291 (2026-10-14); the consumer job moved into the reusable workflow in the PR for #10476 (2026-12-01)
 - **Type:** long-running
 - **Removal trigger:** permanent — review annually (or together with the review/autofix reporter and heal intake in the entry above)
 - **Removal preflight checks:**
   - The last 10 runs of `review_autofix_sweep.yml` log `WORKFLOW_HEAL_NON_RETRYABLE_BACKFILL outcome=complete ... dispatched=0` and no `pr=<n> outcome=skip reason=tick_cap` line (`gh run view <id> --log | grep WORKFLOW_HEAL_NON_RETRYABLE_BACKFILL`), so no undiagnosed non-retryable failure is still waiting on the backfill.
   - The same runs log no `outcome=warn reason=listing_truncated` line, or every rotated window has been covered with `dispatched=0`.
-  - `rg -n 'workflow_failure_heal_non_retryable_backfill\.sh' .github/workflows workflow-templates` shows the sweep step and the consumer job removed first, and consumers have synced an `ai-review.yml` without the job.
+  - `rg -n 'workflow_failure_heal_non_retryable_backfill' .github/workflows workflow-templates` shows the sweep step, the consumer job and the reusable `workflow_failure_heal_non_retryable_backfill.yml` removed first (the reusable workflow only after consumers have synced an `ai-review.yml` without the job that calls it), and `workflow_failure_heal_non_retryable_backfill.yml` is dropped from `REPORT_IDENTITY_WORKFLOW_BY_KIND["autofix_failure"]` in `scripts/workflow_failure_heal.py`.
   - `PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_workflow_failure_heal.py` passes after the backfill selector and `tests/test_workflow_failure_heal_non_retryable_backfill.py` are removed.
 - **Owner:** @shubhodeep1
 
@@ -123,7 +123,9 @@ Copy this block when adding a new entry:
   - `gh workflow view promote-main-to-stable.yml -R shubhodeep1/coding-workflows` confirms the daily schedule still exists and the `cycle` job still runs `scripts/promote_main_cycle.sh`.
   - `gh api "repos/shubhodeep1/coding-workflows/issues?state=open&labels=ai:orchestrator-tracking,ai:comprehensive-test-pending"` returns `[]` (no proving or verifying run in flight).
   - `git ls-remote origin refs/heads/main 'refs/tags/stable^{}'` shows no code change on `main` since the tag, or a replacement promotion path is live.
+  - `GITHUB_REPOSITORY=shubhodeep1/coding-workflows GH_TOKEN=<token> bash scripts/stable_hold.sh read` prints `inactive` (no stable rollback hold is pausing the cycle, #9342).
   - `PYTHONDONTWRITEBYTECODE=1 python3 -m pytest tests/test_promote_main_cycle.py tests/test_apply_analysis_on_main.py tests/test_orchestrate_poll_promote_cycle.py` returns exit code 0.
+  - `gh issue list -R shubhodeep1/coding-workflows --label ai:workflow-heal --state open --search 'in:title "Release blocker: cycle_"' --json number,title` returns no issue whose title starts with `Release blocker: cycle_` (no cycle release-blocker report from `promote_main_cycle.sh` is still open).
 - **Owner:** @shubhodeep1
 
 ### `scripts/auto_release_stable.sh` + `.github/workflows/auto-release-stable.yml`
@@ -135,6 +137,8 @@ Copy this block when adding a new entry:
   - `gh workflow view auto-release-stable.yml -R shubhodeep1/coding-workflows` confirms the 6-hourly schedule still exists and still runs `scripts/auto_release_stable.sh`.
   - `git ls-remote origin refs/heads/stable 'refs/tags/stable^{}'` prints the same commit for both refs (nothing on the `stable` branch is waiting for a release).
   - `gh api "repos/shubhodeep1/coding-workflows/actions/workflows/test-and-mark-stable.yml/runs?per_page=1"` shows the latest run was not dispatched by the schedule, i.e. a replacement release path is live.
+  - `GITHUB_REPOSITORY=shubhodeep1/coding-workflows GH_TOKEN=<token> bash scripts/stable_hold.sh read` prints `inactive`. While a stable rollback hold is active (#9342) the `stable` branch is ahead of the tag by design, so the same-commit check above does not apply until a release clears the hold.
+  - `gh issue list -R shubhodeep1/coding-workflows --label ai:workflow-heal --state open --search "Release blocker in:title"` returns no issue titled `Release blocker: last_gate_failed on stable`, `Release blocker: release_in_flight on stable` or `Release blocker: stable_release_stale on stable` (no release-blocker report from this script is still being healed).
   - `PYTHONDONTWRITEBYTECODE=1 python3 -m pytest tests/test_auto_release_stable.py` returns exit code 0.
 - **Owner:** @shubhodeep1
 
@@ -196,6 +200,17 @@ Copy this block when adding a new entry:
   - `PYTHONDONTWRITEBYTECODE=1 python3 scripts/check_workflow_script_refs.py` returns `All workflow script references resolve to existing files.`
 - **Owner:** @shubhodeep1
 
+### `scripts/stage_support_for_phase.sh`
+
+- **Introduced in:** ai/issue-8292 (2026-10-29)
+- **Type:** long-running
+- **Removal trigger:** permanent — review annually
+- **Removal preflight checks:**
+  - `rg -n 'stage_support_for_phase\.sh' .github/workflows` returns no live caller matches.
+  - `PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_support_script_single_source.py` passes after its fixtures are removed with the helper.
+  - `PYTHONDONTWRITEBYTECODE=1 python3 scripts/check_workflow_script_refs.py` returns `All workflow script references resolve to existing files.`
+- **Owner:** @shubhodeep1
+
 ### `scripts/review_collect_pr_metadata.sh`
 
 - **Introduced in:** ai/issue-3203 (2026-06-07)
@@ -218,17 +233,6 @@ Copy this block when adding a new entry:
   - `PYTHONDONTWRITEBYTECODE=1 pytest -q tests/test_check_failure_triage_workflow_security.py` confirms trusted prompt staging, credential-free diagnosis, and fine-grained-token issue posting remain separated.
   - `PYTHONDONTWRITEBYTECODE=1 python3 scripts/check_workflow_script_refs.py` returns `All workflow script references resolve to existing files.`
   - The feature is on by default, so removal requires confirming no consumer still wants it: for every consumer in `.github/ai/consumer_repos.json`, `gh variable list --repo <consumer>` shows `CHECK_FAILURE_TRIAGE_ENABLED` is explicitly `false` (the repo has opted out) before removing it.
-- **Owner:** @shubhodeep1
-
-### `.github/workflows/check-failure-triage-historical.yml`
-
-- **Introduced in:** #7093 (2026-10-10)
-- **Type:** single-use
-- **Removal trigger:** the `ai:check-triage` issue for PR #6611's CI run 37922279826 (job 113792812346) is closed. The workflow already skips itself on every push once that issue exists; removing it also lets the historical inputs of `check_failure_triage.yml` stay unused until another historical follow-up needs them.
-- **Removal preflight checks:**
-  - `gh issue list --label ai:check-triage --search 37922279826 --state all -R shubhodeep1/coding-workflows` shows a closed issue whose body links run 37922279826.
-  - `gh run list --workflow check-failure-triage-historical.yml --limit 5 -R shubhodeep1/coding-workflows` shows the latest runs ending in the guard job with `HISTORICAL_TRIAGE skip reason=already_filed` (no `repro` or `triage` job ran).
-  - `rg -n 'check-failure-triage-historical' .github/ docs/ agents.md tests/` lists only this workflow, its inventory line, the generated TREE block, its entry in `tests/test_workflow_checkout_integration_ref_audit.py` and `tests/test_check_failure_triage_historical.py` (plus that test's line in `ci.yml`), which are removed together.
 - **Owner:** @shubhodeep1
 
 ### `.github/workflows/workspace-cache-maintenance.yml`
@@ -359,4 +363,105 @@ Copy this block when adding a new entry:
   - `gh api 'repos/shubhodeep1/coding-workflows/issues?state=open&labels=ai%3Aconsumer-health&per_page=100' --jq length` returns `0` (no consumer problem is still being tracked), or a replacement check owns those issues.
   - `rg -n 'consumer_health_check' .github/workflows scripts --glob '!scripts/consumer_health_check.*'` lists only the four `orchestrate_poll.yml` steps, so they are removed together with the scripts.
   - A replacement that watches the same four signals (inactivity-disabled wrappers, manually disabled wrappers, silent pollers, tracking issues near the comment cap) is wired into the scheduler and has run green for 7 days.
+- **Owner:** @shubhodeep1
+
+### `scripts/heal_reproduce.sh`
+
+- **Introduced in:** PR for #8474 (2026-10-30), Refs #8434
+- **Type:** long-running
+- **Removal trigger:** permanent — review annually. It is the shared helper that runs a heal's failing tests at the failing SHA and the last green SHA in the pre-push gate container (plan P2); the heal intake and the heal editor call it behind `WORKFLOW_HEAL_REPRODUCE_ENABLED`.
+- **Removal preflight checks:**
+  - `grep -rn heal_reproduce .github/workflows scripts` returns no callers other than this file.
+  - `tests/test_heal_reproduce.py` (and `tests/test_heal_reproduce_docker_e2e.py`, with their `ci.yml` entries) is removed in the same PR.
+- **Owner:** @shubhodeep1
+
+### `scripts/workflow_failure_heal_verify.sh`
+
+- **Introduced in:** PR #8589 (2026-11-01), for #8583, Refs #8434
+- **Type:** long-running
+- **Removal trigger:** permanent — review annually. It is the post-merge check (plan P7) that reopens a heal issue whose fix did not hold; the `heal-verify` job of `.github/workflows/workflow-failure-heal-intake.yml` runs it hourly behind `WORKFLOW_HEAL_VERIFY_ENABLED`.
+- **Removal preflight checks:**
+  - The `heal-verify` job is removed from `.github/workflows/workflow-failure-heal-intake.yml` in the same PR.
+  - `grep -rn workflow_failure_heal_verify .github/workflows scripts` returns no callers other than this file.
+  - `tests/test_workflow_failure_heal_verify.py` (and its `ci.yml` entry), the `docs/INVENTORY.md` line and the `heal-verify` entry in `tests/test_review_autofix_sweep_zero_candidate_fast_exit.py` are removed in the same PR.
+- **Owner:** @shubhodeep1
+
+### `scripts/heal_port_to_default.sh`
+
+- **Introduced in:** PR #8636 (2026-11-01), for #8635, Refs #8434
+- **Type:** long-running
+- **Removal trigger:** permanent — review annually. It is the post-merge port check (plan P6 step 2, decision D4) that files a heal issue on the default branch when a heal merged into `stable` still applies there; the "Open heal port issue on the default branch" step of `.github/workflows/issue_pr_status.yml` runs it, in this repository only, behind `WORKFLOW_HEAL_CODE_REF_ROUTING_ENABLED`.
+- **Removal preflight checks:**
+  - `grep -rn heal_port_to_default .github/workflows scripts` returns no callers other than this file (remove the `issue_pr_status.yml` step and its fetch block first).
+  - No open issue carries its port marker: `gh issue list -R shubhodeep1/coding-workflows -l ai:workflow-heal -s open --search 'in:body "Ported from heal:"' --json number --jq length` prints `0`.
+  - `tests/test_heal_port_to_default.py` (and its `ci.yml` entry) and the `heal-port` subcommand of `scripts/workflow_failure_heal.py` are removed in the same PR.
+- **Owner:** @shubhodeep1
+
+### `.github/workflows/nightly-validation-selftest.yml` (`runner-image-canary` job)
+
+- **Introduced in:** PR for #9422 (2026-11-13), Refs #9421
+- **Type:** long-running
+- **Removal trigger:** permanent — review annually. It is the nightly job that calls `.github/workflows/ci.yml` (its `workflow_call` trigger) with `runner_image: ubuntu-latest`, so a GitHub runner image change fails one Nightly run (and files one heal issue through `.github/workflows/workflow-failure-heal-intake.yml`) before the `ubuntu-26.04` pin moves. Remove it only if hosted jobs stop pinning a runner label. `RUNNER_IMAGE_CANARY_ENABLED=false` turns it off without removal.
+- **Removal preflight checks:**
+  - `grep -rn "ubuntu-26.04" .github/workflows workflow-templates` returns no `runs-on` line, neither the literal `runs-on: ubuntu-26.04` nor the `ci.yml` fallback `runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}` (nothing is pinned any more, so there is no pin for the canary to protect).
+  - The `runner-image-canary` job, the `workflow_call` trigger and `runner_image` input of `.github/workflows/ci.yml`, and its "Runner-image canary system python smoke" step are removed in the same PR.
+  - `tests/test_runner_image_pin_contract.py` (and its `ci.yml` entry) and `.github/actionlint.yaml` are removed or updated in the same PR.
+- **Owner:** @shubhodeep1
+
+### `scripts/chatgpt_codex_relay.py` + the `chatgpt/` review-panel slot (`run_chatgpt_reviewer` in `scripts/review_run_reviewers.sh`, the `chatgpt` engine of `scripts/review_untrusted_sandbox.sh`, the "ChatGPT pool token" step of `.github/workflows/review_autofix.yml`)
+
+- **Introduced in:** PR for #9044 (2026-11-08), Refs #8969
+- **Type:** long-running
+- **Removal trigger:** when the review panel no longer has a `chatgpt/` slot (the ChatGPT account reviewer trial ends or the slot is retired).
+- **Removal preflight checks:**
+  - `REVIEWER_MODELS` in `.github/workflows/review_autofix.yml` and `.github/ai/chatgpt_pool.json` on `main` and `stable` reference no `chatgpt/` slot, and `gh variable get REVIEWER_CHATGPT_SLOT_ENABLED -R shubhodeep1/coding-workflows` is unset or `false`.
+  - The broker's `GET /v1/chatgpt/status` (`.github/actions/chatgpt-pool-token` with `mode: status`) shows no account read in the last 7 days.
+  - `grep -rn "chatgpt_codex_relay\|run_chatgpt_reviewer\|chatgpt-slot" .github/workflows scripts` returns no callers other than the files removed in the same PR, and `tests/test_review_chatgpt_reviewer_slot.py` (and its `ci.yml` entry) go with them.
+- **Owner:** @shubhodeep1
+
+### `scripts/cs_bridge_query.sh`
+
+- **Introduced in:** PR for #9440 (2026-11-13), Refs shubhodeep1/tele-funtoken-msg-scoring#5238
+- **Type:** long-running
+- **Removal trigger:** permanent — review annually. It is the only path from the CS ticket investigation (`.github/workflows/cs_investigate.yml`, run by `scripts/cs_investigate.sh`) to the agent DB bridge: it fetches the `agent-db-bridge` OIDC token on the runner and sends one request to the fixed bridge host.
+- **Removal preflight checks:**
+  - `rg -n "cs_bridge_query" .github scripts` returns only the lines being removed in the same PR (the `cs_investigate.sh` caller and its `source` line).
+  - `gh run list -R shubhodeep1/tele-funtoken-msg-scoring --workflow ai-cs-investigate.yml --created ">=$(date -u -d '30 days ago' +%F)" --json databaseId --jq length` prints `0` (no `cs_investigate.yml` run in the last 30 days), for every caller repo.
+  - `tests/test_cs_bridge_query.py` (and its `ci.yml` entry) is removed in the same PR.
+- **Owner:** @shubhodeep1
+
+### `scripts/plan_scope_block_route.sh` + the "Route planning scope block" step of `.github/workflows/plan.yml`
+
+- **Introduced in:** PR for #9534 (2026-11-23), Refs #9503
+- **Type:** long-running
+- **Removal trigger:** permanent — review annually. It runs as a step of the existing planning workflow on every blocked plan, never by hand, and is the only path that turns a missing-scope planning block into an `override_guard` offer.
+- **Removal preflight checks:**
+  - `rg -n "plan_scope_block_route" .github scripts` returns only the lines being removed in the same PR.
+  - No `PLAN_SCOPE_BLOCK outcome=routed` log line in plan runs from the last 30 days (`gh run list --workflow plan.yml --created ">=$(date -u -d '30 days ago' +%F)"` and grep each run's log).
+  - `tests/test_plan_scope_block_route.py` (and its `ci.yml` entry) is removed in the same PR.
+- **Owner:** @shubhodeep1
+
+### `tools/runner_scaler/` (the `runner_scaler` service, `tools/runner_scaler/app.yaml`, `tools/runner_scaler/bootstrap/runner-boot.sh`)
+
+- **Introduced in:** PR for Phase 2 of `docs/plans/digitalocean-runners-for-consumer-pipelines-plan.md` (2026-11-18), Refs #9722
+- **Type:** supervisor
+- **Removal trigger:** when no repository has set `PIPELINE_RUNS_ON=do-runner` for 30 days; otherwise permanent — review annually.
+- **Removal preflight checks:**
+  - For every repository in the app's `RUNNER_SCALER_REPOS`, `gh api repos/<repo>/actions/variables/PIPELINE_RUNS_ON` returns HTTP 404 (variable unset).
+  - `curl -sS -H "Authorization: Bearer ${DIGITALOCEAN_ACCESS_TOKEN}" "https://api.digitalocean.com/v2/droplets?tag_name=gh-runner&per_page=1"` reports `meta.total` `0`.
+  - The Actions jobs of those repositories over the last 30 days include no job with the label `do-runner` (jobs API, `labels` field).
+  - The App Platform app and the Uptime check recorded in the agents file's `## DigitalOcean resources` table are deleted in the same change (ask-first, CLAUDE.md §22.B), and their rows are removed.
+  - `tests/test_runner_scaler_*.py` and `tests/runner_scaler_fakes.py` are removed in the same PR.
+- **Owner:** @shubhodeep1
+
+### `scripts/plan_autopilot.py` (the `plan_autopilot` job of `.github/workflows/orchestrate_poll.yml`)
+
+- **Introduced in:** PR for #10091 (2026-11-25)
+- **Type:** long-running
+- **Removal trigger:** permanent — review annually. It is the only unattended path from `/audit-plans` to a started orchestrator project; the poller runs it behind `PLAN_AUTOPILOT_ENABLED` (default `false`).
+- **Removal preflight checks:**
+  - `grep -rn plan_autopilot .github/workflows` returns no caller (remove the `plan_autopilot` job and the poll job's `plan_autopilot_*` outputs and steps first).
+  - For every repository in `.github/ai/consumer_repos.json` and this one, `gh api repos/<repo>/actions/variables/PLAN_AUTOPILOT_ENABLED` returns HTTP 404 or a value other than `true`.
+  - `gh api 'repos/shubhodeep1/coding-workflows/pulls?state=open&per_page=100' --jq '[.[] | select((.head.ref | startswith("ai/plan-autopilot-")) and .head.repo.full_name == "shubhodeep1/coding-workflows")] | length'` prints `0` (no maintenance PR is still open).
+  - `tests/test_plan_autopilot.py`, `tests/test_plan_autopilot_workflow_contract.py`, `tests/test_plan_audit_prompt_contract.py` (and their `ci.yml` step), `prompts/mode-plan-audit.txt`, its template and render contract, and the `PLAN_AUDIT` role are removed in the same PR.
 - **Owner:** @shubhodeep1

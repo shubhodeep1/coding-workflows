@@ -10,6 +10,9 @@ name: AI Issue PR Status Sync
         required: false
       OPENROUTER_API_KEY:
         required: false
+      # Signed job-token comments (run-volume plan item 15): optional; see scripts/comment_signature.py.
+      AI_COMMENT_SIGNING_SECRET:
+        required: false
 
 env:
   # Claude capacity wait (issue #7370): a capacity fallback waits for the
@@ -18,22 +21,30 @@ env:
   # waiting work; repo variable CLAUDE_POOL_CAPACITY_WAIT_ENABLED=false rolls back.
   CLAUDE_POOL_CAPACITY_WAIT_ENABLED: ${{ vars.CLAUDE_POOL_CAPACITY_WAIT_ENABLED || (vars.WORKFLOW_PROFILE == 'core' && 'false') || 'true' }}
   FINAL_LABEL: ${{ github.event.pull_request.merged && 'ai:merged' || 'ai:closed' }}
+  # Signed job-token comments (run-volume plan item 15, D16; see
+  # scripts/comment_signature.py). The opt-in secret and the job token sit
+  # next to each step's GH_PAT, never here, so a step without the PAT never
+  # sees them. Rollback switch: repo variable AI_COMMENT_SIGNING_POST=false
+  # posts with GH_PAT again while signed comments already posted still verify.
+  AI_COMMENT_SIGNING_POST: ${{ vars.AI_COMMENT_SIGNING_POST || 'true' }}
 
 jobs:
   sync-issue-status:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.PIPELINE_RUNS_ON == 'do-runner' && 'do-runner' || 'ubuntu-latest' }}
     timeout-minutes: 5
     outputs:
       linked_issue: ${{ steps.linked_issue.outputs.number }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           token: ${{ secrets.GH_PAT }}
 
       - name: Configure git auth for memory helper clones
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           [ -n "${GH_TOKEN:-}" ] || { echo "::error::GH_PAT is empty"; exit 1; }
@@ -50,6 +61,9 @@ jobs:
       - name: Fetch memory helper scripts
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
+          PERSIST_POSTMERGE_VERIFY_ENABLED: ${{ vars.PERSIST_POSTMERGE_VERIFY_ENABLED || 'false' }}
         run: |
           set -euo pipefail
 
@@ -163,6 +177,32 @@ jobs:
             echo "::warning::scripts/partial_delivery.py unavailable; partial-delivery PRs will leave their issues open without the remaining-items comment."
           fi
           _fetched_scripts+=("partial_delivery.py")
+          # Heal port (P6 step 2, Refs #8434): this repository only. Fetched
+          # without the main fallback so the script and its helper come from
+          # one ref, and kept out of _fetched_scripts so the consumer
+          # .gitignore is unchanged. A miss skips the heal port step.
+          if [ "${{ github.repository }}" = "${wf_source}" ]; then
+            HEAL_PORT_READY=1
+            for heal_port_file in heal_port_to_default.sh workflow_failure_heal.py; do
+              if ! fetch_from_ref_or_local "scripts/${heal_port_file}" "scripts/${heal_port_file}" "false"; then
+                echo "::warning::scripts/${heal_port_file} unavailable; the heal port step will skip."
+                HEAL_PORT_READY=0
+              fi
+            done
+            echo "HEAL_PORT_READY=${HEAL_PORT_READY}" >> "$GITHUB_ENV"
+          fi
+          # Issue #8427 P5: helpers of the "Arm check after merge" step, fetched
+          # only when PERSIST_POSTMERGE_VERIFY_ENABLED is true. Optional: a miss
+          # leaves that step to log reason=helper_absent (or a fail-open error).
+          # targeted_file_context.py is imported by acceptance_check.py.
+          if [ "${PERSIST_POSTMERGE_VERIFY_ENABLED:-false}" = "true" ]; then
+            for _ppv_f in persist_postmerge_verify.py acceptance_check.py attempt_journal.py gh_api_retry.py targeted_file_context.py; do
+              if ! fetch_from_ref_or_local "scripts/${_ppv_f}" "scripts/${_ppv_f}" "false"; then
+                echo "::warning::scripts/${_ppv_f} unavailable; the check after merge may not arm."
+              fi
+              _fetched_scripts+=("${_ppv_f}")
+            done
+          fi
           # Block fetched scripts from being committed in consumer repos.
           if [ "${{ github.repository }}" != "${wf_source}" ]; then
             {
@@ -203,6 +243,8 @@ jobs:
       - name: Update linked issue labels when PR closes
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
@@ -407,6 +449,26 @@ jobs:
             fi
           }
 
+          # Issue #8955: labels and author of each linked issue, from the same
+          # GraphQL/REST lookups that fill ISSUE_BODIES_JSON (no extra API call).
+          # Shape: {"<number>": {"labels": [names], "author": login}}.
+          ISSUE_TRIAGE_META_JSON='{}'
+
+          add_issue_triage_meta_from_json() {
+            local entries_json="$1"
+            local merged_meta
+            merged_meta="$(jq -c -n --argjson cur "${ISSUE_TRIAGE_META_JSON}" --argjson add "${entries_json:-[]}" '
+              $cur + ([$add[]? | select(type == "object" and (.number | type == "number"))
+                | {key: (.number | tostring), value: {
+                    labels: [(.labels // [])[]? | if type == "string" then . elif type == "object" then (.name // empty) else empty end | select(type == "string")],
+                    author: (if (.author | type) == "string" then .author else "" end)
+                  }}] | from_entries)
+            ' 2>/dev/null || echo '')"
+            if [ -n "${merged_meta}" ]; then
+              ISSUE_TRIAGE_META_JSON="${merged_meta}"
+            fi
+          }
+
           declared_branch_for_issue() {
             local issue_num="$1"
             [ -f scripts/orchestrate_lib.py ] || return 0
@@ -495,11 +557,12 @@ jobs:
             -f owner="${REPOSITORY%/*}" \
             -f name="${REPOSITORY#*/}" \
             -F number="${PR_NUMBER}" \
-            -f query='query($owner:String!, $name:String!, $number:Int!) { repository(owner:$owner, name:$name) { pullRequest(number:$number) { closingIssuesReferences(first: 50) { nodes { number body labels(first: 50) { nodes { name } } } } } } }' \
+            -f query='query($owner:String!, $name:String!, $number:Int!) { repository(owner:$owner, name:$name) { pullRequest(number:$number) { closingIssuesReferences(first: 50) { nodes { number body author { login } labels(first: 50) { nodes { name } } } } } } }' \
             2>/dev/null || true)"
 
           CLOSING_ISSUE_NUMBERS="$(printf '%s' "${CLOSING_ISSUES_RESP}" | jq -r '.data.repository.pullRequest.closingIssuesReferences.nodes[]?.number' 2>/dev/null || true)"
           add_issue_bodies_from_json "$(printf '%s' "${CLOSING_ISSUES_RESP}" | jq -c '[.data.repository.pullRequest.closingIssuesReferences.nodes[]? | select(. != null) | {number, body}]' 2>/dev/null || echo '[]')"
+          add_issue_triage_meta_from_json "$(printf '%s' "${CLOSING_ISSUES_RESP}" | jq -c '[.data.repository.pullRequest.closingIssuesReferences.nodes[]? | select(. != null) | {number, labels: [(.labels.nodes // [])[]? | .name], author: (.author.login? // "")}]' 2>/dev/null || echo '[]')"
           ISSUE_NUMBERS="${CLOSING_ISSUE_NUMBERS}"
 
           if [ -n "${CLOSING_ISSUE_NUMBERS}" ]; then
@@ -609,7 +672,7 @@ jobs:
           while IFS= read -r _orch_num; do
             [ -n "${_orch_num}" ] || continue
             [[ "${_orch_num}" =~ ^[0-9]+$ ]] || continue
-            ORCH_ALIAS_FRAGMENT+=" i${ORCH_IDX}: issue(number: ${_orch_num}) { number labels(first: 50) { nodes { name } } body }"
+            ORCH_ALIAS_FRAGMENT+=" i${ORCH_IDX}: issue(number: ${_orch_num}) { number labels(first: 50) { nodes { name } } body author { login } }"
             ORCH_IDX=$((ORCH_IDX + 1))
           done <<< "${LOOKUP_ISSUE_NUMBERS}"
 
@@ -644,6 +707,7 @@ jobs:
               TRACKING_ISSUES="$(merge_issue_number_list "${TRACKING_ISSUES}" "${_tracking_issues}")"
               MANAGED_ISSUES="$(merge_issue_number_list "${MANAGED_ISSUES}" "${_managed_issues}")"
               add_issue_bodies_from_json "$(printf '%s' "${ORCH_RESP}" | jq -c '[.data.repository | to_entries[] | .value | select(. != null) | {number, body}]' 2>/dev/null || echo '[]')"
+              add_issue_triage_meta_from_json "$(printf '%s' "${ORCH_RESP}" | jq -c '[.data.repository | to_entries[] | .value | select(. != null) | {number, labels: [(.labels.nodes // [])[]? | .name], author: (.author.login? // "")}]' 2>/dev/null || echo '[]')"
               ORCH_BATCH_FAILED=false
             fi
             if [ "${ORCH_BATCH_FAILED}" = true ]; then
@@ -654,7 +718,7 @@ jobs:
               while IFS= read -r _orch_num; do
                 [ -n "${_orch_num}" ] || continue
                 [[ "${_orch_num}" =~ ^[0-9]+$ ]] || continue
-                _orch_meta="$(gh_retry gh api "repos/${REPOSITORY}/issues/${_orch_num}" --jq '{labels:[.labels[].name], body:(.body // "")}' 2>/dev/null || echo '')"
+                _orch_meta="$(gh_retry gh api "repos/${REPOSITORY}/issues/${_orch_num}" --jq '{labels:[.labels[].name], body:(.body // ""), author:(.user.login // "")}' 2>/dev/null || echo '')"
                 if [ -z "${_orch_meta}" ]; then
                   # Conservative fail-open: treat as tracking so we skip
                   # the label/close mutation. Mis-classifying a managed
@@ -667,6 +731,7 @@ jobs:
                   continue
                 fi
                 add_issue_bodies_from_json "$(printf '%s' "${_orch_meta}" | jq -c --argjson n "${_orch_num}" '[{number: $n, body: (.body // "")}]' 2>/dev/null || echo '[]')"
+                add_issue_triage_meta_from_json "$(printf '%s' "${_orch_meta}" | jq -c --argjson n "${_orch_num}" '[{number: $n, labels: (.labels // []), author: (.author // "")}]' 2>/dev/null || echo '[]')"
                 if printf '%s' "${_orch_meta}" | jq -e '((.labels // []) | index("ai:orchestrator-tracking")) != null' >/dev/null 2>&1; then
                   TRACKING_ISSUES+="${_orch_num}"$'\n'
                 elif printf '%s' "${_orch_meta}" | jq -e '
@@ -750,6 +815,60 @@ jobs:
               fi
             fi
 
+            # Issue #8955: an ai:check-triage issue's fix PR merges into the head
+            # branch of the PR whose check failed (marker
+            # `<!-- check-failure-triage:pr=<N> -->`). Count that merge as
+            # completion only when the PR is merged, same-repository and bound
+            # to this issue (head ai/issue-<n>), the issue carries
+            # ai:check-triage, was written by the pipeline login and has exactly
+            # one marker, and the marker PR's API head (same repository) equals
+            # this PR's base. Any failure leaves the reason empty (fail closed).
+            if [ -z "${target_merge_reason}" ] && [ "${PR_MERGED}" = "true" ] \
+              && [ -n "${PR_HEAD_REPO:-}" ] && [ "${PR_HEAD_REPO}" = "${REPOSITORY}" ] \
+              && [ -n "${BRANCH_ISSUE_NUMBER}" ] && [ "${BRANCH_ISSUE_NUMBER}" = "${issue_number}" ] \
+              && printf '%s' "${ISSUE_TRIAGE_META_JSON}" | jq -e --arg n "${issue_number}" '(.[$n].labels // []) | index("ai:check-triage") != null' >/dev/null 2>&1; then
+              _triage_skip_reason=""
+              _triage_marker_pr=""
+              _triage_head_ref=""
+              if [ ! -f scripts/orchestrate_lib.py ]; then
+                _triage_skip_reason="helper_missing"
+              elif ! resolve_unmerged_close_login; then
+                _triage_skip_reason="identity_unavailable"
+              else
+                _triage_labels_json="$(printf '%s' "${ISSUE_TRIAGE_META_JSON}" | jq -c --arg n "${issue_number}" '.[$n].labels // []' 2>/dev/null || echo '[]')"
+                _triage_author="$(printf '%s' "${ISSUE_TRIAGE_META_JSON}" | jq -r --arg n "${issue_number}" '.[$n].author // ""' 2>/dev/null || echo '')"
+                _triage_marker_pr="$(printf '%s' "${ISSUE_BODIES_JSON}" | jq -r --arg n "${issue_number}" '.[$n] // ""' 2>/dev/null \
+                  | PYTHONDONTWRITEBYTECODE=1 python3 scripts/orchestrate_lib.py check-triage-target-pr \
+                    --labels-json "${_triage_labels_json}" --author "${_triage_author}" --pipeline-login "${UNMERGED_CLOSE_LOGIN}" 2>/dev/null \
+                  | head -n 1 || true)"
+                if [[ ! "${_triage_marker_pr}" =~ ^[1-9][0-9]{0,9}$ ]] || [ "${_triage_marker_pr}" = "${PR_NUMBER}" ]; then
+                  _triage_skip_reason="no_trusted_marker"
+                else
+                  # GitHub API audit (CLAUDE.md §14): the event payload carries
+                  # only this PR, and the closing-refs / classification GraphQL
+                  # calls above return issue data, not another PR's head. One
+                  # pulls/<N> read, only for a bound ai:check-triage issue whose
+                  # merge every existing rule already rejected.
+                  _triage_pull_meta="$(gh_retry gh api "repos/${REPOSITORY}/pulls/${_triage_marker_pr}" \
+                    --jq '{head_ref: (.head.ref // ""), head_repo: (.head.repo.full_name // "")}' 2>/dev/null || echo '')"
+                  _triage_head_ref="$(printf '%s' "${_triage_pull_meta}" | jq -r '.head_ref // ""' 2>/dev/null || echo '')"
+                  _triage_head_repo="$(printf '%s' "${_triage_pull_meta}" | jq -r '.head_repo // ""' 2>/dev/null || echo '')"
+                  if [ -z "${_triage_pull_meta}" ] || [ -z "${_triage_head_repo}" ]; then
+                    _triage_skip_reason="pull_read_failed"
+                  elif [ "${_triage_head_repo}" != "${REPOSITORY}" ]; then
+                    _triage_skip_reason="foreign_marker_head"
+                  elif [ -z "${_triage_head_ref}" ] || [ "${_triage_head_ref}" != "${PR_BASE_REF}" ]; then
+                    _triage_skip_reason="ref_mismatch"
+                  else
+                    target_merge_reason="check_triage_pr_branch"
+                  fi
+                fi
+              fi
+              if [ -n "${_triage_skip_reason}" ]; then
+                echo "Check-triage completion not applied to issue #${issue_number} (reason=${_triage_skip_reason}; marker_pr=$(sanitize_ref_for_log "${_triage_marker_pr}"); base=$(sanitize_ref_for_log "${PR_BASE_REF}"); marker_head=$(sanitize_ref_for_log "${_triage_head_ref}"))."
+              fi
+            fi
+
             if [ -z "${target_merge_reason}" ]; then
               echo "PR #${PR_NUMBER} merged into $(sanitize_ref_for_log "${PR_BASE_REF}") (default branch: $(sanitize_ref_for_log "${REPO_DEFAULT_BRANCH}")); issue #${issue_number} labels, state and lineage left unchanged (not a target merge; declared=$(sanitize_ref_for_log "${declared_branch}"))."
               continue
@@ -757,7 +876,7 @@ jobs:
             # Issue #7657: a merged PR that delivered only part of a standalone
             # issue keeps it open and restarts clarify for the deferred items.
             if [ "${PR_MERGED}" = "true" ] && [ "${is_managed_child}" != "true" ] \
-              && { [ "${target_merge_reason}" = "default_branch" ] || [ "${target_merge_reason}" = "declared_integration_branch" ]; } \
+              && { [ "${target_merge_reason}" = "default_branch" ] || [ "${target_merge_reason}" = "declared_integration_branch" ] || [ "${target_merge_reason}" = "check_triage_pr_branch" ]; } \
               && handle_partial_delivery_merge "${issue_number}"; then
               continue
             fi
@@ -787,6 +906,87 @@ jobs:
           # downstream lineage, alerting, and cleanup steps.
           export_orchestrator_issue_classification
 
+      - name: Open heal port issue on the default branch
+        # P6 step 2 (decision D4) of docs/plans/heal-evidence-reproduction-and-trends-plan.md,
+        # Refs #8434: after a heal PR merges into stable, file one heal issue on
+        # the default branch when the same patch still applies there
+        # (scripts/heal_port_to_default.sh; WORKFLOW_HEAL port log key). Runs
+        # only in this repository, so consumer callers are unaffected; the
+        # script defaults its switch to false and always exits 0.
+        if: ${{ !cancelled() && github.event.pull_request.merged == true && github.repository == 'shubhodeep1/coding-workflows' }}
+        continue-on-error: true
+        timeout-minutes: 3
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name || '' }}
+          PR_MERGE_COMMIT_SHA: ${{ github.event.pull_request.merge_commit_sha || '' }}
+          PR_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          WORKFLOW_HEAL_CODE_REF_ROUTING_ENABLED: ${{ vars.WORKFLOW_HEAL_CODE_REF_ROUTING_ENABLED || 'false' }}
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          set -uo pipefail
+          if [ "${HEAL_PORT_READY:-0}" != "1" ] || [ ! -f scripts/heal_port_to_default.sh ]; then
+            echo "::warning::scripts/heal_port_to_default.sh is not staged; skipping the heal port check."
+            exit 0
+          fi
+          bash scripts/heal_port_to_default.sh
+
+      - name: Arm check after merge
+        # Issue #8427 P5 (scripts/persist_postmerge_verify.py arm): when the
+        # approved plan's done-check names a post-merge workflow, post the
+        # pending marker and add ai:verify-pending; the poller grades it later.
+        # Only standalone issues this default-branch merge completed
+        # (LINEAGE_FINALIZE_ISSUE_NUMBERS minus MANAGED_ISSUES) are armed, and
+        # nothing is armed when the classification above is incomplete.
+        if: github.event.pull_request.merged == true && vars.PERSIST_POSTMERGE_VERIFY_ENABLED == 'true'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+          PR_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          PR_MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha || '' }}
+          PR_MERGED_AT: ${{ github.event.pull_request.merged_at || '' }}
+          PR_LABELS_JSON: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          PERSIST_POSTMERGE_VERIFY_ENABLED: ${{ vars.PERSIST_POSTMERGE_VERIFY_ENABLED || 'false' }}
+          PERSIST_POSTMERGE_WINDOW_HOURS: ${{ vars.PERSIST_POSTMERGE_WINDOW_HOURS || '24' }}
+          PERSIST_JOURNAL_ENABLED: ${{ vars.PERSIST_JOURNAL_ENABLED || 'false' }}
+          WORKFLOW_HEAL_VERIFY_ENABLED: ${{ vars.WORKFLOW_HEAL_VERIFY_ENABLED || 'false' }}
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          set -uo pipefail
+          if [ ! -f scripts/persist_postmerge_verify.py ] || [ -L scripts/persist_postmerge_verify.py ]; then
+            echo "PERSIST postmerge outcome=skipped reason=helper_absent"
+            exit 0
+          fi
+          if [ -z "${PR_BASE_REF:-}" ] || [ "${PR_BASE_REF}" != "${PR_DEFAULT_BRANCH:-}" ]; then
+            echo "PERSIST postmerge outcome=skipped reason=not_default_branch"
+            exit 0
+          fi
+          if [ "${ORCHESTRATOR_CLASSIFICATION_COMPLETE:-false}" != "true" ]; then
+            echo "PERSIST postmerge outcome=skipped reason=classification_incomplete"
+            exit 0
+          fi
+          while IFS= read -r ppv_issue; do
+            [[ "${ppv_issue}" =~ ^[1-9][0-9]*$ ]] || continue
+            if [ -n "${MANAGED_ISSUES:-}" ] && printf '%s\n' "${MANAGED_ISSUES}" | grep -qxF "${ppv_issue}"; then
+              echo "PERSIST postmerge outcome=skipped reason=orchestrator_managed issue=${ppv_issue}"
+              continue
+            fi
+            python3 -I -B scripts/persist_postmerge_verify.py arm --repo "${REPOSITORY}" --issue "${ppv_issue}" \
+              --pr "${PR_NUMBER}" --merge-sha "${PR_MERGE_SHA}" --merged-at "${PR_MERGED_AT}" \
+              --base "${PR_BASE_REF}" --pr-labels-json "${PR_LABELS_JSON}" || true
+          done <<< "${LINEAGE_FINALIZE_ISSUE_NUMBERS:-}"
+
       - name: Expose the first linked issue
         # For the activation-verify job (port P4); LINKED_ISSUE_NUMBERS comes
         # from the step above, so this costs no API call.
@@ -799,6 +999,8 @@ jobs:
       - name: Finalize linked issue lineage state
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           AI_MEMORY_ENABLED: ${{ vars.AI_MEMORY_ENABLED || 'true' }}
           REPOSITORY: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
@@ -872,6 +1074,8 @@ jobs:
         if: github.event.pull_request.merged == true
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}
           TG_ADMIN_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID || '' }}
           ALERT_MSG_LEVEL: SILENT
@@ -976,6 +1180,8 @@ jobs:
         if: always() && github.event.pull_request.merged == true
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}
           TG_ADMIN_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID || '' }}
           REPOSITORY: ${{ github.repository }}
@@ -1056,11 +1262,12 @@ jobs:
     # wrappers (the script repeats the check as ACTIVATION_VERIFY ...
     # reason=workflow_sync_pr). A PR labelled ai:skip-activation-verify is
     # skipped as well (reason=skip_label); a PR whose every changed file
-    # matches ACTIVATION_VERIFY_EXEMPT_GLOBS (plans, raw design drops) is
-    # skipped by the script (reason=exempt_paths). Never fails the workflow.
+    # matches ACTIVATION_VERIFY_EXEMPT_GLOBS (plans, raw design drops,
+    # /deploy-activate activation logs) is skipped by the script
+    # (reason=exempt_paths). Never fails the workflow.
     needs: sync-issue-status
     if: always() && github.event.pull_request.merged == true && github.event.pull_request.base.ref == github.event.repository.default_branch && !startsWith(github.event.pull_request.head.ref, 'orchestrator/project-') && !(github.event.pull_request.head.repo.full_name == github.repository && (startsWith(github.event.pull_request.head.ref, 'auto/update-workflows-') || github.event.pull_request.head.ref == 'ai-sync/stable')) && !contains(github.event.pull_request.labels.*.name, 'ai:skip-activation-verify') && vars.ACTIVATION_VERIFY_ENABLED != 'false'
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.PIPELINE_RUNS_ON == 'do-runner' && 'do-runner' || 'ubuntu-latest' }}
     timeout-minutes: 40
     continue-on-error: true
     steps:
@@ -1070,6 +1277,8 @@ jobs:
           WORKFLOW_JOB_JSON: ${{ toJSON(job) }}
           CALLER_REPOSITORY: ${{ github.repository }}
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           support_workflow_repository="$(jq -r '.workflow_repository // ""' <<< "${WORKFLOW_JOB_JSON}")"
@@ -1138,7 +1347,7 @@ jobs:
           echo "support_sha=${support_sha}" >> "$GITHUB_OUTPUT"
 
       - name: Checkout trusted activation support
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: shubhodeep1/coding-workflows
           ref: ${{ steps.resolve_support.outputs.support_sha }}
@@ -1160,7 +1369,7 @@ jobs:
           fi
 
       - name: Checkout merged code
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.event.pull_request.merge_commit_sha }}
           token: ${{ secrets.GH_PAT }}
@@ -1169,9 +1378,9 @@ jobs:
           fetch-depth: 2
 
       - name: Install Codex CLI
-        uses: shubhodeep1/coding-workflows/.github/actions/install-codex@91b30f6fba400686c5dded34423f88f1ea10e163
+        uses: shubhodeep1/coding-workflows/.github/actions/install-codex@cbe65b01a1ff0890a0149a244ee46121065a0c45
         with:
-          codex_version: ${{ vars.CODEX_VERSION || 'v0.114.0' }}
+          codex_version: ${{ vars.CODEX_VERSION || 'v0.171.0' }}
 
       # The ACTIVATION_VERIFY role runs on Claude unless AI_ENGINE_ACTIVATION_VERIFY
       # or AI_ENGINE say codex (scripts/ai_engine.sh, from the trusted support
@@ -1219,6 +1428,8 @@ jobs:
       - name: Verify activation
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}
           TG_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID }}
@@ -1236,12 +1447,12 @@ jobs:
           PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
           # Merges whose every changed file matches are not verified (plans, raw
           # design drops); a mixed PR is verified on its other files only.
-          ACTIVATION_VERIFY_EXEMPT_GLOBS: ${{ vars.ACTIVATION_VERIFY_EXEMPT_GLOBS || 'docs/plans/**' }}
+          ACTIVATION_VERIFY_EXEMPT_GLOBS: ${{ vars.ACTIVATION_VERIFY_EXEMPT_GLOBS || 'docs/plans/**,docs/deploy-activation/**' }}
           LINKED_ISSUE: ${{ needs.sync-issue-status.outputs.linked_issue }}
           ACTIVATION_VERIFY_MODEL: ${{ vars.ACTIVATION_VERIFY_MODEL || vars.WORKFLOW_EDITOR_MODEL || 'openai/gpt-6-sol' }}
           ACTIVATION_VERIFY_REASONING: ${{ vars.THINKING_LEVEL_ACTIVATION_VERIFY || 'high' }}
           # Codex version baked into the isolated verifier image (scripts/codex_isolated_exec.sh).
-          CODEX_VERSION: ${{ vars.CODEX_VERSION || 'v0.114.0' }}
+          CODEX_VERSION: ${{ vars.CODEX_VERSION || 'v0.171.0' }}
           AI_ENGINE: ${{ vars.AI_ENGINE || '' }}
           # A caller without id-token: write (the consumer wrapper before its sync)
           # gets no pool credential (oidc_unavailable); the documented behaviour is

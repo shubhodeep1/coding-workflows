@@ -23,11 +23,29 @@ the network; the shell only executes.
        judge never sends them) carry that issue's security finding marker,
        `Integration branch` and `Depends on` lines onto a PR re-issue; optional
        `pr_base_branch` (same caller) is the Integration branch when the
-       linked issue declares none. Trusted PR-derived issue bodies
+       linked issue declares none. Optional `pr_head_ref` (the trusted
+       PR's same-repository head ref, sent by the unblock judge, #9938): a
+       standalone `descope` / `operator_step` fix-up for a PR whose head is
+       `ai/issue-<n>` carries `- Integration branch: <head>` so it is
+       planned on the PR head. Optional `pr_state` (`open` | `closed`),
+       `pr_default_branch` and `pr_head_protected` (bool) (#10383, trusted PR
+       only, from the judge's pulls read and one branches read): with them
+       and UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED on (unset, empty or `true`;
+       `false` off; any other value off with a warning) any open
+       same-repository head gets the line except the default branch, `stable`,
+       `promote-candidate`, `orchestrator/project-<n>` and a protected branch
+       (fixup_head_route). A refused head files no fix-up: with the
+       needs-human digest on, `plan` parks the PR (`needs_human`, reason
+       `fixup_head_unroutable`). Without the facts the `ai/issue-<n>` rule
+       holds. Trusted PR-derived issue bodies
        carry an audit-only `ai:unblock-provenance:v1` marker.
        `accept_with_followup` on an `ai:security` issue is refused here too: it
        yields only a keep-open comment and a WARNING, never a follow-up issue
        or a resume command, so the finding stays blocked (#6541).
+       Optional `chain_title` (unblock_judge.sh, a trusted PR only): the title
+       of the issue the PR implements (its `ai/issue-<n>` head branch). It
+       carries the chain prefixes a PR title does not have; see "Chain
+       lineage in titles" below.
        Optional `protected_rejection` (`{"guard": "automation-path", "run",
        "paths", "truncated"}`, issues only; the judge sets it only with
        UNBLOCK_PROTECTED_HANDOFF_ENABLED=true, #7060): the newest trusted
@@ -47,6 +65,25 @@ the network; the shell only executes.
       the verified PR head ref), `verified` (the marker only) or `unverified`.
       A missing or malformed object keeps today's re-issue unchanged. Only
       standalone, non-security issues use it.
+      Optional `implementation_pr` (issues only, #9809): the issue's own open
+      implementation PR (`impl-pr` below). For the stops in
+      EXISTING_PR_ROUTED_STOPS, reset_ops then posts the judge's note on that
+      PR, dispatches its review and clears the stop label instead of posting
+      `/approved` (implement.yml refuses it with `existing_pr`). Switch
+      UNBLOCK_EXISTING_PR_ROUTING_ENABLED (unset, empty or `true` on; `false`
+      off; any other value off with a warning). A malformed value is dropped.
+      Optional `own_prs` (issues only, #10241): `{"status": "ok"|"unknown",
+      "prs": [{"number", "head_sha", "mergeable_state", "head_gate",
+      "ci_final", "lease_wait"}]}`, the issue's own open pull requests (`own-prs`
+      below). For a standalone issue a `reissue` verdict is refused (one
+      comment ending in `<!-- ai:unblock-wait:v1 item=<n> reason=own_pr_green|
+      own_pr_lease_wait|own_pr_unknown pr=<m|unknown> -->`, nothing created or
+      closed) while one of them has an `ai-review/head-gate` success, carries
+      the merge-lease wait label, has an `unknown` head-gate, or the read was
+      `unknown`; a re-issue that
+      goes ahead comments "Superseded by #<new>" on each other own PR and
+      closes it. Switch UNBLOCK_REISSUE_OWN_PR_GUARD_ENABLED (only `false`
+      turns it off). A malformed value is `unknown`.
   followup --context-file PATH --fixup N [--done-text TEXT]
       The reset to run once the fix-up issue N of a `descope` or
       `operator_step` verdict has merged (Q11).
@@ -58,13 +95,57 @@ the network; the shell only executes.
       (the item is still held by an automation-path rejection that the
       verdict followed, #7287): the operator handoff ops with
       `handoff_retry: true` on the WARNING, so a failed write is retried.
+  fixup-route --verdict-file PATH --context-file PATH
+      Prints `{"route": "legacy"|"none"|"refuse"|"check_protection"|"head",
+      "reason": s, "verdict": {...}}` for a standalone trusted PR (#10383).
+      `check_protection` asks the judge for one branches read
+      (`pr_head_protected`). On `refuse` a `descope` / `operator_step` verdict
+      is rewritten, when the needs-human digest is on, to `close` with
+      `terminal_reason: "fixup_head_unroutable"`, so the judge records a close
+      and parks the PR instead of filing a fix-up that cannot be planned; any
+      other verdict comes back unchanged. A harness-routed verdict is `none`;
+      a mixed one becomes the same parking close (so the scanner sees it as
+      parked) with `parked_verdict`, `instructions` and `target_repo` kept, so
+      `plan` parks the PR and still files the heal report for the
+      harness-owned half once. A rewritten answer carries `"action": "park"`.
   ci-owner --item-file PATH --repo R
       Reads the already-fetched item JSON and prints
       `{"pr": n|null, "reason": s, "declared_branch": s|null}`: the pull
       request that owns a CI-failure issue (label `ai:check-triage` /
       `ai:check-triage-escalated`, or the `check-failure-triage:pr=` marker),
       and the issue's single line-anchored integration branch. Conflicting PR
-      numbers or a URL into another repository give `pr: null`.
+      numbers or a URL into another repository give `pr: null`. A triage
+      issue keyed on a failing default branch (a valid
+      `<!-- check-failure-triage:base=<ref> -->` on line 5, after the
+      fp/gen/root/pr header lines, #9674) also gives `pr: null`, with
+      `reason: "base_keyed"`: its PR is only an example, so a re-issue keeps
+      the default branch (#10040).
+  impl-pr --graphql-file PATH --item N --repo R --pipeline-login L
+      Reads the already-fetched GraphQL response (open `ai/issue-<N>` head PRs
+      and the issue's cross-referencing PRs) and prints `{"pr": n|null,
+      "reason": "head_branch"|"closes"|"none"|"ambiguous"|"unreadable"}`: a
+      same-repository `ai/issue-<N>` head PR, else exactly one open
+      same-repository PR by the pipeline login or a repository member whose
+      body closes the issue (#9809).
+  own-prs --graphql-file PATH --item N --repo R --pipeline-login L
+      Reads the impl-pr GraphQL response (#10241; its `pullRequests` nodes
+      carry head SHA, merge state, author, labels and the head commit's
+      `ai-review/head-gate` / `ci/final` statuses) and prints `{"status":
+      "ok"|"unknown", "prs": [...]}`: the open same-repository `ai/issue-<N>`
+      PRs by the pipeline login. A status counts only when the pipeline login
+      posted it. An unreadable shape, a further page or an empty login with a
+      candidate is `unknown`, never an empty list.
+  own-pr-guard --context-file PATH [--require-facts]
+      Prints `{"outcome": "proceed"|"refused"|"disabled", "reason", "pr",
+      "body"}`: the #10241 refusal of a `reissue` verdict (see `own_prs`).
+      `--require-facts` treats a standalone issue context without `own_prs` as
+      `unknown`.
+  fixup-delivered-body --item-file PATH --repo R --pipeline-login L
+      Reads the already-fetched item JSON and prints `{"status": "ok"|"skip",
+      "reason": s, "target_branch": s|null, "paths": [s]}` for the unblock
+      judge's fix-up-delivered close (#8530): a pipeline-authored
+      `ai:workflow-heal` issue's single `Target branch:` and the paths under
+      `## Affected files`. Any unparsed line there is a skip.
   regrant --context-file PATH --rejection-file PATH
       For a scope-blocked issue whose newest automation-path rejection
       (`unblock_ledger.py automation-rejection`) the current guard now grants:
@@ -78,6 +159,10 @@ the network; the shell only executes.
 
 Output: one JSON line `{"ops": [...]}`. Operations:
   {"op": "comment", "issue": n, "body": s}
+      (optional `"created_ref": true`, #10241: the executor replaces the
+      literal `{created_issue}` in the body with the number of the issue an
+      earlier `create_issue` op of the same run created, and skips the
+      comment when none was created)
   {"op": "add_labels", "issue": n, "labels": [s]}
   {"op": "remove_label", "issue": n, "label": s}
   {"op": "create_issue", "title": s, "body": s, "labels": [s], "wait_on": n}
@@ -105,6 +190,15 @@ Output: one JSON line `{"ops": [...]}`. Operations:
       the needs-human digest, scripts/operator_step_issue.py needs-human park,
       instead of closing it; only when the context's `needs_human_digest` is
       true, which unblock_judge.sh sets from NEEDS_HUMAN_DIGEST_ENABLED)
+
+Chain lineage in titles. `reissue`, `accept_with_followup`, `descope` and
+`operator_step` each open a new issue whose title starts with a chain prefix
+(`Re-issue of #N: `, `Follow-up to #N: `, `Unblock descope for #N: `, `Unblock
+operator step for #N: `). `unblock_ledger.py decide` counts those prefixes and
+takes the four verdicts off the menu at MAX_CHAIN_DEPTH (see its "Chain depth
+cap"). A PR title carries no prefix, so for a trusted PR the new issue's title
+is built from `chain_title` when that has chain prefixes; the count then
+survives the PR hop (#9190 -> #9261 -> PR #9283 -> #9670).
 
 Harness routing (Phase 3 of docs/plans/validation-failure-harness-routing-plan.md,
 switch UNBLOCK_JUDGE_TARGET_REPO_GUARD_ENABLED, default on; `false` restores
@@ -143,6 +237,7 @@ import os
 import re
 import sys
 from pathlib import Path
+from urllib.parse import unquote
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from security_dependency import security_dependency_number
@@ -151,6 +246,10 @@ SOURCE_REPO = "shubhodeep1/coding-workflows"
 PROJECT_VALIDATION_STOPS = ("validation-failed", "validate-failed", "harness-broken")
 CLARIFY_STOPS = ("clarify-failed", "clarify-respond-failed", "plan-failed")
 GUARD_STOPS = ("scope-blocked", "destructive-blocked")
+# Issue stops whose reset posts `/approved` (or re-plans); with an open
+# implementation PR the reset goes to that PR instead (#9809).
+EXISTING_PR_ROUTED_STOPS = ("needs-human", "blocked", "implement-diagnose-failed") + GUARD_STOPS
+IMPL_PR_TRUSTED_ASSOCIATIONS = ("OWNER", "MEMBER", "COLLABORATOR")
 CLOSED_LABEL = "ai:unblock-closed"
 SECURITY_LABEL = "ai:security"
 SECURITY_FINDING_MARKER_PREFIX = "<!-- ai:security-finding:"
@@ -158,8 +257,25 @@ SECURITY_FINDING_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$")
 INTEGRATION_BRANCH_LINE_RE = re.compile(r"^\s*(?:-\s*)?(?:\*\*Integration branch:\*\*|Integration branch:)\s*`?\s*([^`\n]+?)\s*`?\s*$", re.MULTILINE)
 TARGET_BRANCH_LINE_RE = re.compile(r"^\s*(?:-\s*)?(?:\*\*Target branch:\*\*|Target branch:)\s*(?:`\s*([^`\n]+?)\s*`(?:\s.*)?|([^`\s]+))\s*$", re.MULTILINE)
 SECURITY_BRANCH_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$")
+# A PR head a fix-up issue may be routed to as its Integration branch (#9938).
+PR_FIXUP_HEAD_REF_RE = re.compile(r"^ai/issue-[0-9]+$")
+# #10383: heads a fix-up is never routed to, whatever the PR (release and
+# integration branches); the default branch and protected branches too.
+FIXUP_HEAD_REFUSED_REFS = ("stable", "promote-candidate")
+FIXUP_PROJECT_HEAD_RE = re.compile(r"^orchestrator/project-[1-9][0-9]*$")
+FIXUP_HEAD_UNROUTABLE_REASON = "fixup_head_unroutable"
+FIXUP_ROUTE_REASON_MAX = 600
 MAX_COMMAND_TEXT = 300
+# The issue's own open pull requests (#10241, G1-G3).
+OWN_PR_STATUS_STATES = ("success", "pending", "failure", "error", "absent", "unknown")
+OWN_PR_GUARD_REASONS = ("own_pr_unknown", "own_pr_green", "own_pr_lease_wait")
+OWN_PR_MAX = 20
+OWN_PR_MERGE_STATE_RE = re.compile(r"^[a-z_]{1,30}$")
+OWN_PR_CREATED_PLACEHOLDER = "{created_issue}"
 PROTECTED_HANDOFF_VERDICTS = ("descope", "operator_step")
+# Chain lineage in titles (see the module docstring); kept equal to
+# unblock_ledger.CHAIN_TITLE_PREFIX_PATTERN by tests/test_unblock_judge.py.
+_CHAIN_TITLE_PREFIX_RE = re.compile(r"(?:Re-issue of|Follow-up to|Unblock (?:descope|operator step|fix-up) for) #[1-9][0-9]*: ")
 PROTECTED_HANDOFF_MAX_PATHS = 100
 PROTECTED_HANDOFF_SHOWN_PATHS = 20
 PROTECTED_HANDOFF_PATH_MAX_LEN = 300
@@ -198,8 +314,28 @@ CHECK_TRIAGE_PR_LINE_RE = re.compile(
 	r"^\s*(?:-\s*)?\*\*Pull request:\*\*\s*https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/([0-9]{1,9})(?![0-9])",
 	re.MULTILINE,
 )
+# A triage issue keyed on a failing default branch (#9674): the first four
+# body lines are the fp/gen/root/pr header and line 5 names the base ref.
+# Mirrors CI_TRIAGE_PARSE_PY in scripts/resolve_integration_ref.sh (#10040).
+CHECK_TRIAGE_BASE_HEADER_RES = (
+	re.compile(r"<!-- check-failure-triage:fp=[0-9a-f]{64} -->"),
+	re.compile(r"<!-- check-failure-triage:gen=[0-9]+ -->"),
+	re.compile(r"<!-- check-failure-triage:root=[0-9a-f]{64} -->"),
+	re.compile(r"<!-- check-failure-triage:pr=[1-9][0-9]{0,9} -->"),
+)
+CHECK_TRIAGE_BASE_MARKER_RE = re.compile(r"<!-- check-failure-triage:base=([A-Za-z0-9._/-]{1,200}) -->")
 CI_OWNER_STATES = ("superseded", "open", "verified", "unverified")
 CI_OWNER_SHA_RE = re.compile(r"^[0-9a-f]{40}(?:[0-9a-f]{24})?$")
+# A fix-up that already delivered a heal issue's fix (#8530): the issue's
+# `## Affected files` entries, `- owner/repo: `path`` (the repository part may
+# be backticked, a note without backticks may follow the path) or
+# `- `owner/repo:path``. A second backticked token on the line does not parse.
+FIXUP_DELIVERED_HEAL_LABEL = "ai:workflow-heal"
+FIXUP_DELIVERED_AFFECTED_ENTRY_RE = re.compile(
+	r"^\s*[-*]\s+(?:`?([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)`?:\s+`([^`\n]+)`|`([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+):([^`\n]+)`)(?:\s[^`]*)?$"
+)
+FIXUP_DELIVERED_PATH_RE = re.compile(r"^[A-Za-z0-9._@+-][A-Za-z0-9._/@+-]{0,199}$")
+FIXUP_DELIVERED_MAX_PATHS = 50
 
 
 class UsageError(Exception):
@@ -233,12 +369,35 @@ def _safe_branch_ref(branch: str) -> bool:
 	)
 
 
+def _check_triage_base_keyed_ref(body: str) -> str | None:
+	"""The base ref of a base-keyed triage body (#9674), or None.
+
+	Same rule as CI_TRIAGE_PARSE_PY in scripts/resolve_integration_ref.sh
+	(#10040): CRLF is normalised, lines 1-4 must be the exact fp/gen/root/pr
+	header, line 5 the base marker, and the ref must not contain `..`. A base
+	marker anywhere else, or one that fails these checks, is not read.
+	"""
+	lines = (body if isinstance(body, str) else "").replace("\r\n", "\n").split("\n")
+	if len(lines) < 5:
+		return None
+	if not all(pattern.fullmatch(lines[index]) for index, pattern in enumerate(CHECK_TRIAGE_BASE_HEADER_RES)):
+		return None
+	match = CHECK_TRIAGE_BASE_MARKER_RE.fullmatch(lines[4])
+	if match is None or ".." in match.group(1):
+		return None
+	return match.group(1)
+
+
 def ci_owner_candidate(body: str, labels: list[str], repo: str) -> dict:
 	"""The PR that owns a CI-failure issue, from its body only (no network)."""
 	body = body if isinstance(body, str) else ""
 	markers = {int(match.group(1)) for match in CHECK_TRIAGE_PR_MARKER_RE.finditer(body)}
 	if not markers and not any(label in CHECK_TRIAGE_LABELS for label in labels):
 		return {"pr": None, "reason": "not_ci_failure"}
+	# #10040: a base-keyed issue's PR is only the example it was first seen
+	# on; no owner, so its fix work stays on the failing default branch.
+	if _check_triage_base_keyed_ref(body) is not None:
+		return {"pr": None, "reason": "base_keyed"}
 	numbers = set(markers)
 	foreign = False
 	for match in CHECK_TRIAGE_PR_LINE_RE.finditer(body):
@@ -283,6 +442,75 @@ def _ci_owner(raw: object) -> dict | None:
 	if state == "open" and head_ref is None:
 		return unverified
 	return {"number": number, "state": state, "head_sha": head_sha, "head_ref": head_ref}
+
+
+def _fixup_delivered_path_ok(path: str) -> bool:
+	return (
+		bool(FIXUP_DELIVERED_PATH_RE.fullmatch(path)) and "//" not in path
+		and not path.endswith("/") and ".." not in path.split("/") and "." not in path.split("/")
+	)
+
+
+def fixup_delivered_body(item: object, repo: str, pipeline_login: str) -> dict:
+	"""The local checks of the fix-up-delivered close (#8530), no network.
+
+	For a pipeline-authored `ai:workflow-heal` issue: its single `Target
+	branch:` value and the repo-relative paths it lists under `## Affected
+	files`. Every other shape is `skip` with a fixed reason, and any line in
+	that section that does not parse is `affected_files_unparsed`, so an
+	unread line never lets a partial fix close the issue.
+	"""
+	def skip(reason: str) -> dict:
+		return {"status": "skip", "reason": reason, "target_branch": None, "paths": []}
+
+	if not isinstance(item, dict) or "pull_request" in item:
+		return skip("not_applicable")
+	labels = [label.get("name") for label in item.get("labels") or [] if isinstance(label, dict)]
+	if FIXUP_DELIVERED_HEAL_LABEL not in labels:
+		return skip("not_heal")
+	user = item.get("user") if isinstance(item.get("user"), dict) else {}
+	author = user.get("login") if isinstance(user.get("login"), str) else ""
+	if not author or not pipeline_login or author != pipeline_login:
+		return skip("untrusted_body")
+	body = item.get("body") if isinstance(item.get("body"), str) else ""
+	lines = body.splitlines()
+	# One line at a time: on the whole body the pattern's trailing `\s.*` can
+	# run into the next line and hide a second `Target branch:` line.
+	branches = [
+		(match.group(1) or match.group(2) or "").strip()
+		for match in (TARGET_BRANCH_LINE_RE.match(line) for line in lines) if match
+	]
+	if len(branches) != 1 or not _safe_branch_ref(branches[0]):
+		return skip("no_target_branch")
+	headings = [index for index, line in enumerate(lines) if line.strip().lower() == "## affected files"]
+	if len(headings) != 1:
+		return skip("no_affected_files")
+	paths: list[str] = []
+	other_repo = False
+	for line in lines[headings[0] + 1:]:
+		stripped = line.strip()
+		if stripped.startswith(("## ", "---")):
+			break
+		if not stripped:
+			continue
+		match = FIXUP_DELIVERED_AFFECTED_ENTRY_RE.match(line)
+		if not match:
+			return skip("affected_files_unparsed")
+		entry_repo = match.group(1) or match.group(3)
+		path = (match.group(2) or match.group(4) or "").strip()
+		if not _fixup_delivered_path_ok(path):
+			return skip("affected_files_unparsed")
+		if entry_repo.lower() != repo.lower():
+			other_repo = True
+		if path not in paths:
+			paths.append(path)
+		if len(paths) > FIXUP_DELIVERED_MAX_PATHS:
+			return skip("affected_files_unparsed")
+	if not paths:
+		return skip("no_affected_files")
+	if other_repo:
+		return skip("other_repo_files")
+	return {"status": "ok", "reason": "ok", "target_branch": branches[0], "paths": paths}
 
 
 def _security_reissue_metadata(body: str, labels: list[str], item: int) -> tuple[int | None, str | None, bool]:
@@ -378,6 +606,26 @@ def _context(raw: object) -> dict:
 		and ".." not in base_branch and "//" not in base_branch and not base_branch.endswith(("/", ".", ".lock"))
 		else None
 	)
+	# Optional trusted-PR head ref (#9938): a standalone fix-up for a PR is
+	# planned and implemented on its head, where the PR's changes live. Any
+	# validated ref reaches the context; fixup_head_route decides whether a
+	# fix-up may be routed to it (#10383). Validated like pr_base_branch;
+	# invalid is absent.
+	head_ref_raw = raw.get("pr_head_ref")
+	pr_head_ref = (
+		head_ref_raw
+		if pr_trusted and isinstance(head_ref_raw, str) and SECURITY_BRANCH_REF_RE.fullmatch(head_ref_raw)
+		and ".." not in head_ref_raw and "//" not in head_ref_raw and not head_ref_raw.endswith(("/", ".", ".lock"))
+		else None
+	)
+	# #10383: the trusted PR's state, its repository's default branch and
+	# whether the head branch is protected; each is None when absent or invalid.
+	pr_state_raw = raw.get("pr_state")
+	pr_state = pr_state_raw if pr_trusted and pr_state_raw in ("open", "closed") else None
+	default_raw = raw.get("pr_default_branch")
+	pr_default_branch = default_raw if pr_trusted and isinstance(default_raw, str) and _safe_branch_ref(default_raw) else None
+	protected_raw = raw.get("pr_head_protected")
+	pr_head_protected = protected_raw if pr_trusted and isinstance(protected_raw, bool) else None
 	return {
 		"repo": str(raw.get("repo") or ""),
 		"kind": kind,
@@ -388,6 +636,7 @@ def _context(raw: object) -> dict:
 		"has_plan": raw.get("has_plan") is True,
 		"linked_issue": linked,
 		"title": _one_line(raw.get("title") or ""),
+		"chain_title": _one_line(raw["chain_title"])[:400] if pr_trusted and isinstance(raw.get("chain_title"), str) and raw["chain_title"].strip() else None,
 		"security_finding_id": finding_id,
 		"security_source_body": security_source_body,
 		"security_depends_on": security_depends_on,
@@ -406,7 +655,68 @@ def _context(raw: object) -> dict:
 		"pr_source_target_branch": pr_source_target_branch,
 		"pr_source_metadata_unsafe": pr_source_metadata_unsafe,
 		"pr_base_branch": pr_base_branch,
+		"implementation_pr": _implementation_pr(raw.get("implementation_pr"), kind, item),
+		"pr_head_ref": pr_head_ref,
+		"pr_state": pr_state,
+		"pr_default_branch": pr_default_branch,
+		"pr_head_protected": pr_head_protected,
+		"own_prs": _own_prs(raw.get("own_prs"), kind, item) if "own_prs" in raw else None,
 	}
+
+
+def _own_prs(raw: object, kind: str, item: int) -> dict | None:
+	"""The judge's own-PR facts (#10241); None off issues, anything malformed is `unknown`."""
+	if kind != "issue":
+		return None
+	unknown = {"status": "unknown", "prs": []}
+	if not isinstance(raw, dict) or raw.get("status") != "ok":
+		return unknown
+	prs = raw.get("prs")
+	if not isinstance(prs, list) or len(prs) > OWN_PR_MAX:
+		return unknown
+	clean: list[dict] = []
+	for pr in prs:
+		if not isinstance(pr, dict):
+			return unknown
+		number, head_sha = pr.get("number"), pr.get("head_sha")
+		mergeable, head_gate, ci_final, lease_wait = pr.get("mergeable_state"), pr.get("head_gate"), pr.get("ci_final"), pr.get("lease_wait")
+		if (
+			isinstance(number, bool) or not isinstance(number, int) or number < 1 or number == item
+			or not isinstance(head_sha, str) or not CI_OWNER_SHA_RE.fullmatch(head_sha)
+			or not isinstance(mergeable, str) or not OWN_PR_MERGE_STATE_RE.fullmatch(mergeable)
+			or head_gate not in OWN_PR_STATUS_STATES or ci_final not in OWN_PR_STATUS_STATES
+			or not isinstance(lease_wait, bool)
+		):
+			return unknown
+		clean.append({"number": number, "head_sha": head_sha, "mergeable_state": mergeable, "head_gate": head_gate, "ci_final": ci_final, "lease_wait": lease_wait})
+	return {"status": "ok", "prs": clean}
+
+
+def _implementation_pr(raw: object, kind: str, item: int) -> int | None:
+	"""The issue's open implementation PR from the judge (#9809); anything malformed is None."""
+	if kind != "issue" or isinstance(raw, bool) or not isinstance(raw, int) or raw < 1 or raw == item:
+		return None
+	return raw
+
+
+def chain_depth(title: object) -> int:
+	"""How many chain prefixes the title starts with (0 for an ordinary title)."""
+	text = title if isinstance(title, str) else ""
+	depth, position = 0, 0
+	while True:
+		prefix = _CHAIN_TITLE_PREFIX_RE.match(text, position)
+		if prefix is None:
+			return depth
+		depth += 1
+		position = prefix.end()
+
+
+def _lineage_title(ctx: dict) -> str:
+	"""The title a new chain issue carries on: the PR's issue title when that has chain prefixes."""
+	chain_title = ctx.get("chain_title")
+	if isinstance(chain_title, str) and chain_depth(chain_title) > 0:
+		return chain_title
+	return ctx["title"]
 
 
 def _protected_rejection(raw: object) -> dict | None:
@@ -474,6 +784,403 @@ def _target_repo_guard_enabled(env: object = None) -> bool:
 	if value.lower() != "false":
 		print("warning: UNBLOCK_JUDGE_TARGET_REPO_GUARD_ENABLED is not true or false; the target_repo guard is off", file=sys.stderr)
 	return False
+
+
+def _existing_pr_routing_enabled(env: object = None) -> bool:
+	"""UNBLOCK_EXISTING_PR_ROUTING_ENABLED: unset, empty or `true` is on, `false` off (#9809)."""
+	env = os.environ if env is None else env
+	value = str(env.get("UNBLOCK_EXISTING_PR_ROUTING_ENABLED", "") or "").strip()
+	if value == "" or value.lower() == "true":
+		return True
+	if value.lower() != "false":
+		print("warning: UNBLOCK_EXISTING_PR_ROUTING_ENABLED is not true or false; existing-PR routing is off", file=sys.stderr)
+	return False
+
+
+def _fixup_head_routing_enabled(env: object = None) -> bool:
+	"""UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED: unset, empty or `true` is on, `false` off (#10383)."""
+	env = os.environ if env is None else env
+	value = str(env.get("UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED", "") or "").strip()
+	if value == "" or value.lower() == "true":
+		return True
+	if value.lower() != "false":
+		print("warning: UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED is not true or false; fix-up head routing is off", file=sys.stderr)
+	return False
+
+
+def fixup_head_route(ctx: dict, env: object = None) -> dict:
+	"""Whether a standalone trusted PR's fix-up may target its head branch (#10383).
+
+	`none`: not a standalone trusted PR (no line; an untrusted PR keeps
+	_untrusted_pr_ops). `legacy`: the switch is off or the judge sent no
+	verified state / default branch, so only an `ai/issue-<n>` head gets the
+	line and nothing is refused. `refuse`: the head is invalid, the PR is not
+	open, or the head is the default branch, `stable`, `promote-candidate`, an
+	`orchestrator/project-<n>` branch or protected. `check_protection`: every
+	name rule passes but protection was not read. `head`: route to the head.
+	"""
+	def result(route: str, reason: str) -> dict:
+		return {"route": route, "reason": reason}
+
+	if ctx["kind"] != "pr" or ctx["tracking"] or not ctx["pr_trusted"]:
+		return result("none", "not_standalone_trusted_pr")
+	if not _fixup_head_routing_enabled(env):
+		return result("legacy", "disabled")
+	state, default = ctx.get("pr_state"), ctx.get("pr_default_branch")
+	if state is None or default is None:
+		return result("legacy", "facts_missing")
+	head = ctx.get("pr_head_ref")
+	if not isinstance(head, str) or not head:
+		return result("refuse", "head_ref_invalid")
+	if state != "open":
+		return result("refuse", "pr_not_open")
+	if head == default:
+		return result("refuse", "head_is_default_branch")
+	if head in FIXUP_HEAD_REFUSED_REFS:
+		# `stable` -> head_is_stable, `promote-candidate` -> head_is_promote_candidate.
+		return result("refuse", "head_is_" + head.replace("-", "_"))
+	if FIXUP_PROJECT_HEAD_RE.fullmatch(head):
+		return result("refuse", "head_is_project_branch")
+	protected = ctx.get("pr_head_protected")
+	if protected is True:
+		return result("refuse", "head_protected")
+	if protected is None:
+		return result("check_protection", "protection_unread")
+	return result("head", "writable_head")
+
+
+def _fixup_head_line_ref(ctx: dict) -> str | None:
+	"""The head a fix-up's `- Integration branch:` line names, or None (#9938, #10383)."""
+	route = fixup_head_route(ctx)["route"]
+	head = ctx.get("pr_head_ref")
+	if not isinstance(head, str):
+		return None
+	if route == "head":
+		return head
+	# Protection unread (or the old rule): only the `ai/issue-<n>` heads #9938 routes.
+	if route in ("legacy", "check_protection") and PR_FIXUP_HEAD_REF_RE.fullmatch(head):
+		return head
+	return None
+
+
+def fixup_route_result(verdict: dict, ctx: dict, env: object = None) -> dict:
+	"""The `fixup-route` answer: the head route and the verdict the judge records (#10383)."""
+	name = verdict.get("verdict")
+	route = fixup_head_route(ctx, env)
+	if name not in PROTECTED_HANDOFF_VERDICTS:
+		return {**route, "verdict": verdict}
+	# Harness-owned work files no fix-up here (a heal report instead), so the
+	# head does not matter and no protection read is asked for.
+	harness_mode = _harness_route(verdict, ctx, env)["mode"] if route["route"] in ("refuse", "check_protection", "head") else "off"
+	if harness_mode == "harness":
+		return {"route": "none", "reason": "harness", "verdict": verdict}
+	if route["route"] != "refuse" or not ctx["needs_human_digest"]:
+		return {**route, "verdict": verdict}
+	head = ctx.get("pr_head_ref") or "(invalid)"
+	original = " ".join(str(verdict.get("reason") or "").split())[:FIXUP_ROUTE_REASON_MAX]
+	reason = (
+		f"The `{name}` fix-up must change this pull request's head branch `{head}`, which a fix-up cannot be routed to"
+		f" (`{route['reason']}`), so the unblock judge parks this pull request for a person instead of filing a fix-up"
+		f" that cannot be planned. Judge's reason: {original}"
+	)
+	rewritten = {
+		"verdict": "close",
+		"terminal_reason": FIXUP_HEAD_UNROUTABLE_REASON,
+		"reason": reason,
+		"item": verdict.get("item"),
+		"stop": verdict.get("stop"),
+		"fingerprint": verdict.get("fingerprint"),
+		"round": verdict.get("round"),
+	}
+	# A mixed remedy is recorded as the same parking close (the scanner treats
+	# only a `close` marker as parked), but it keeps the original verdict name,
+	# instructions and target_repo, so plan() still files the heal report for
+	# the harness-owned half once.
+	if harness_mode == "mixed":
+		rewritten["parked_verdict"] = name
+		for field in ("instructions", "target_repo"):
+			if field in verdict:
+				rewritten[field] = verdict[field]
+	return {**route, "verdict": rewritten, "action": "park"}
+
+
+def _closing_keyword_re(item: int) -> re.Pattern:
+	"""implement.yml's closing_kw_re ("Safety check for existing PR") for issue `item`."""
+	return re.compile(
+		r"(^|[^A-Za-z0-9_-])(close[sd]?|fix(es|ed)?|resolve[sd]?)\s+"
+		rf"(#{item}|[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#{item}|https?://github[.]com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/issues/{item})"
+		r"([^A-Za-z0-9_-]|$)",
+		re.IGNORECASE,
+	)
+
+
+def implementation_pr_candidate(raw: object, item: int, repo: str, pipeline_login: str) -> dict:
+	"""The issue's own open implementation PR, from one GraphQL response (no network, #9809).
+
+	Rule 1: an open `ai/issue-<item>` head PR (checked again here, not only
+	in the query) whose head is in `repo`; the highest number wins. Rule 2:
+	exactly one open cross-referencing PR in `repo` (base `repository`, which
+	a missing value fails) with a same-repository head, by the
+	pipeline login or a repository member, whose body closes the issue. A
+	fork head or an outside author never qualifies; two closing PRs are
+	ambiguous. Every unreadable shape is `unreadable`.
+	"""
+	def result(pr: int | None, reason: str) -> dict:
+		return {"pr": pr, "reason": reason}
+
+	if not isinstance(item, int) or item < 1 or not repo:
+		return result(None, "unreadable")
+	try:
+		repository = raw["data"]["repository"]
+		head_nodes = repository["pullRequests"]["nodes"]
+		issue = repository.get("issue") or {}
+		timeline = ((issue.get("timelineItems") or {}).get("nodes")) or []
+		if not isinstance(head_nodes, list) or not isinstance(timeline, list):
+			return result(None, "unreadable")
+	except (KeyError, TypeError, AttributeError):
+		return result(None, "unreadable")
+
+	def same_repo(node: dict) -> bool:
+		head = node.get("headRepository")
+		owner = head.get("nameWithOwner") if isinstance(head, dict) else None
+		return isinstance(owner, str) and owner.lower() == repo.lower()
+
+	def number_of(node: dict) -> int | None:
+		number = node.get("number")
+		if isinstance(number, bool) or not isinstance(number, int) or number < 1 or number == item:
+			return None
+		return number
+
+	head_ref = f"ai/issue-{item}"
+	head_prs = [
+		number_of(node) for node in head_nodes
+		if isinstance(node, dict) and same_repo(node) and node.get("headRefName") == head_ref
+		and node.get("state", "OPEN") == "OPEN"
+	]
+	head_prs = [number for number in head_prs if number is not None]
+	if head_prs:
+		return result(max(head_prs), "head_branch")
+	closing = _closing_keyword_re(item)
+	closes: set[int] = set()
+	for event in timeline:
+		source = event.get("source") if isinstance(event, dict) else None
+		if not isinstance(source, dict) or source.get("state") != "OPEN" or not same_repo(source):
+			continue
+		# The PR's own (base) repository must be `repo` too: the timeline also
+		# lists PRs from other repositories, and their numbers mean nothing here.
+		base = source.get("repository")
+		base_owner = base.get("nameWithOwner") if isinstance(base, dict) else None
+		if not isinstance(base_owner, str) or base_owner.lower() != repo.lower():
+			continue
+		number = number_of(source)
+		author = source.get("author")
+		login = author.get("login") if isinstance(author, dict) else None
+		trusted = (isinstance(login, str) and bool(pipeline_login) and login == pipeline_login) or source.get("authorAssociation") in IMPL_PR_TRUSTED_ASSOCIATIONS
+		body = source.get("body")
+		if number is None or not trusted or not isinstance(body, str) or not closing.search(body):
+			continue
+		closes.add(number)
+	if len(closes) > 1:
+		return result(None, "ambiguous")
+	if closes:
+		return result(closes.pop(), "closes")
+	return result(None, "none")
+
+
+def _own_pr_status_state(context: object, pipeline_login: str) -> str:
+	"""One named commit status of an own PR: only the pipeline login's counts (#10241)."""
+	if context is None:
+		return "absent"
+	if not isinstance(context, dict):
+		return "unknown"
+	creator = context.get("creator")
+	login = creator.get("login") if isinstance(creator, dict) else None
+	if not isinstance(login, str) or not pipeline_login or login != pipeline_login:
+		return "absent"
+	state = str(context.get("state") or "").lower()
+	if state in ("success", "pending", "failure", "error"):
+		return state
+	return "pending" if state == "expected" else "unknown"
+
+
+def own_prs_from_graphql(raw: object, item: int, repo: str, pipeline_login: str, env: object = None) -> dict:
+	"""The issue's own open pull requests, from the impl-pr GraphQL response (no network, #10241).
+
+	Kept: an open `ai/issue-<item>` head PR whose head repository is `repo`
+	and whose author is the pipeline login; a fork or another author is
+	dropped. A failed or partial read is `unknown`, never an empty list: an
+	unreadable shape, `pageInfo.hasNextPage`, a kept PR without a valid head
+	SHA, or an empty pipeline login while a same-repository candidate exists.
+	"""
+	unknown = {"status": "unknown", "prs": []}
+	if isinstance(item, bool) or not isinstance(item, int) or item < 1 or not repo:
+		return unknown
+	env = os.environ if env is None else env
+	wait_label = str(env.get("MERGE_LEASE_WAIT_LABEL", "") or "").strip() or "ai:merge-lease-wait"
+	head_ref = f"ai/issue-{item}"
+	try:
+		# A reply with GraphQL `errors` may carry nulled `labels` / `status`
+		# fields that would read as "not waiting" / "absent": fail closed.
+		if isinstance(raw, dict) and raw.get("errors"):
+			return unknown
+		connection = raw["data"]["repository"]["pullRequests"]
+		nodes = connection["nodes"]
+		page = connection.get("pageInfo") or {}
+		if not isinstance(nodes, list) or not isinstance(page, dict) or len(nodes) > OWN_PR_MAX:
+			return unknown
+		if page.get("hasNextPage") is True:
+			return unknown
+		prs: list[dict] = []
+		for node in nodes:
+			if not isinstance(node, dict):
+				return unknown
+			head = node.get("headRepository")
+			owner = head.get("nameWithOwner") if isinstance(head, dict) else None
+			if node.get("headRefName") != head_ref or not isinstance(owner, str) or owner.lower() != repo.lower():
+				continue
+			if node.get("state") != "OPEN":
+				continue
+			if not pipeline_login:
+				return unknown
+			author = node.get("author")
+			if not isinstance(author, dict) or author.get("login") != pipeline_login:
+				continue
+			number, head_sha = node.get("number"), node.get("headRefOid")
+			if isinstance(number, bool) or not isinstance(number, int) or number < 1 or number == item:
+				return unknown
+			if not isinstance(head_sha, str) or not CI_OWNER_SHA_RE.fullmatch(head_sha):
+				return unknown
+			label_nodes = (node.get("labels") or {}).get("nodes") or []
+			names = [label.get("name") for label in label_nodes if isinstance(label, dict)]
+			commits = (node.get("commits") or {}).get("nodes") or []
+			commit = commits[-1].get("commit") if commits and isinstance(commits[-1], dict) else None
+			if not isinstance(commit, dict) or commit.get("oid") != head_sha:
+				head_gate = ci_final = "unknown"
+			elif commit.get("status") is None:
+				head_gate = ci_final = "absent"
+			elif not isinstance(commit.get("status"), dict):
+				head_gate = ci_final = "unknown"
+			else:
+				head_gate = _own_pr_status_state(commit["status"].get("headGate"), pipeline_login)
+				ci_final = _own_pr_status_state(commit["status"].get("ciFinal"), pipeline_login)
+			merge_state = node.get("mergeStateStatus")
+			mergeable = merge_state.lower() if isinstance(merge_state, str) and OWN_PR_MERGE_STATE_RE.fullmatch(merge_state.lower()) else "unknown"
+			prs.append({"number": number, "head_sha": head_sha, "mergeable_state": mergeable, "head_gate": head_gate, "ci_final": ci_final, "lease_wait": wait_label in names})
+	except (KeyError, TypeError, AttributeError):
+		return unknown
+	prs.sort(key=lambda pr: pr["number"])
+	return {"status": "ok", "prs": prs}
+
+
+def _reissue_own_pr_guard_enabled(env: object = None) -> bool:
+	"""UNBLOCK_REISSUE_OWN_PR_GUARD_ENABLED (#10241): only `false` (any case) turns the guard off."""
+	env = os.environ if env is None else env
+	return str(env.get("UNBLOCK_REISSUE_OWN_PR_GUARD_ENABLED", "") or "").strip().lower() != "false"
+
+
+def own_pr_guard(ctx: dict, env: object = None) -> dict | None:
+	"""Refuse a standalone issue's `reissue` while its own PR is the work (#10241, G2), else None.
+
+	First match wins: an `unknown` read, then a PR with an `ai-review/head-gate`
+	success, then one carrying the merge-lease wait label, then a PR whose
+	head-gate could not be read on its current head (`unknown`: it may be
+	green, so it is neither closed nor duplicated); within a rule the highest
+	number. The body is fixed text and ends with a no-round
+	`ai:unblock-wait:v1 ... reason=` marker.
+	"""
+	if not _reissue_own_pr_guard_enabled(env) or ctx["kind"] != "issue" or ctx["tracking"]:
+		return None
+	own = ctx.get("own_prs")
+	if own is None:
+		return None
+	item = ctx["item"]
+	reason, pr = "", None
+	if own.get("status") != "ok":
+		reason, pr = "own_pr_unknown", None
+	else:
+		green = [entry for entry in own["prs"] if entry["head_gate"] == "success"]
+		waiting = [entry for entry in own["prs"] if entry["lease_wait"]]
+		unreadable = [entry for entry in own["prs"] if entry["head_gate"] == "unknown"]
+		if green:
+			reason, pr = "own_pr_green", max(green, key=lambda entry: entry["number"])
+		elif waiting:
+			reason, pr = "own_pr_lease_wait", max(waiting, key=lambda entry: entry["number"])
+		elif unreadable:
+			reason, pr = "own_pr_unknown", max(unreadable, key=lambda entry: entry["number"])
+	if reason not in OWN_PR_GUARD_REASONS:
+		return None
+	if pr is None:
+		why = "its open pull requests could not be read, so a replacement could duplicate one of them"
+		pr_token = "unknown"
+	else:
+		pr_token = str(pr["number"])
+		if reason == "own_pr_green":
+			why = f"pull request #{pr['number']} has an `ai-review/head-gate` success on its current head `{pr['head_sha'][:12]}`"
+		elif reason == "own_pr_unknown":
+			why = f"the `ai-review/head-gate` state of pull request #{pr['number']} could not be read on its current head `{pr['head_sha'][:12]}`, so it may be green"
+		else:
+			why = f"pull request #{pr['number']} (head `{pr['head_sha'][:12]}`) is waiting for the merge lease"
+	body = "\n".join([
+		f"The unblock judge chose `reissue` for #{item}, but nothing was re-issued: {why}."
+		" That pull request is the work: review and the merge lease keep moving it, and this item keeps its block."
+		" The unblock judge decides again on a later run.",
+		"",
+		f"<!-- ai:unblock-wait:v1 item={item} reason={reason} pr={pr_token} -->",
+	])
+	return {"reason": reason, "pr": pr["number"] if pr is not None else None, "body": body}
+
+
+def _own_pr_retire_ops(ctx: dict, owner: dict | None) -> list[dict]:
+	"""G3 (#10241): close each other own PR of a re-issued standalone issue, naming the replacement."""
+	own = ctx.get("own_prs")
+	if not _reissue_own_pr_guard_enabled() or not isinstance(own, dict) or own.get("status") != "ok":
+		return []
+	# The replacement is routed onto the verified open CI-owner PR's head; keep it.
+	# Own PRs are `ai/issue-<item>` heads, while the CI owner is the PR a triage
+	# issue was filed for: check_failure_triage.sh writes its `pr=` marker only
+	# when it creates the issue, so that PR (head `ai/issue-<K>`) predates the
+	# issue and K != item. `keep` therefore matches an own PR only in a
+	# hand-edited, self-referential body (the test_open_ci_owner_pr_is_never_retired
+	# fixture); the G4 lease guard never sees the routed `ai/issue-<K>` head as
+	# an orphan of this item (#10241).
+	keep = owner["number"] if owner and owner.get("state") == "open" else None
+	item = ctx["item"]
+	ops: list[dict] = []
+	for pr in own["prs"]:
+		# The guard already refused green, lease-waiting and unreadable PRs; never close one here.
+		if pr["number"] == keep or pr["head_gate"] in ("success", "unknown") or pr["lease_wait"]:
+			continue
+		ops.append({
+			"op": "comment", "issue": pr["number"], "created_ref": True,
+			"body": f"Superseded by #{OWN_PR_CREATED_PLACEHOLDER}: the unblock judge re-issued #{item} as a new issue and closed #{item} as not planned,"
+			" so this pull request is closed. Its branch is kept.",
+		})
+		ops.append({"op": "close", "issue": pr["number"], "reason": "not_planned", "pr": True})
+	return ops
+
+
+def _existing_pr_route_ops(ctx: dict, text: str) -> list[dict]:
+	"""An issue reset sent to its open implementation PR (#9809), or [] for today's reset.
+
+	implement.yml stops at `existing_pr` while the issue has an open PR, so
+	`/approved` would do nothing: the note goes to the PR behind a fixed
+	prefix (never a slash command), the PR's review runs, and the stop label
+	comes off the issue.
+	"""
+	pr = ctx.get("implementation_pr")
+	if ctx["kind"] != "issue" or ctx["stop"] not in EXISTING_PR_ROUTED_STOPS or not pr:
+		return []
+	if not _existing_pr_routing_enabled():
+		return []
+	item = ctx["item"]
+	label = _stop_label(ctx["stop"])
+	ops: list[dict] = [
+		{"op": "comment", "issue": pr, "body": f"Unblock judge instructions for #{item} (stop `{ctx['stop']}`): {text}".rstrip()},
+		{"op": "dispatch_review", "pr": pr},
+	]
+	if label and label in ctx["labels"]:
+		ops.append({"op": "remove_label", "issue": item, "label": label})
+	return ops
 
 
 _OWNERSHIP_CACHE: dict = {}
@@ -731,11 +1438,23 @@ def reset_ops(ctx: dict, note: str) -> list[dict]:
 			ops.append({"op": "remove_label", "issue": item, "label": label})
 		return ops
 	present = label if label in ctx["labels"] else ""
+	routed = _existing_pr_route_ops(ctx, text)
+	if routed:
+		return routed
 	if stop in GUARD_STOPS or stop == "implement-diagnose-failed":
-		if ctx["has_plan"]:
+		# Issue #9534: a routed planning scope block (plan.yml) carries
+		# ai:blocked beside ai:scope-blocked. Every resume path (retry_budget,
+		# accept_with_followup, regrant, hold follow-ups) must re-plan rather
+		# than approve the older plan, and must drop ai:blocked too, or the
+		# next scan resumes the issue a second time as stop `blocked`.
+		reset_routed_planning_scope = stop == "scope-blocked" and "ai:blocked" in ctx["labels"]
+		if ctx["has_plan"] and not reset_routed_planning_scope:
 			return _approve(item, ctx["labels"], present)
 		ops = [{"op": "comment", "issue": item, "body": "/reclarify"}]
-		return ops + ([{"op": "remove_label", "issue": item, "label": present}] if present else [])
+		ops += [{"op": "remove_label", "issue": item, "label": present}] if present else []
+		if reset_routed_planning_scope:
+			ops.append({"op": "remove_label", "issue": item, "label": "ai:blocked"})
+		return ops
 	if stop == "blocked":
 		if ctx["has_plan"]:
 			return _approve(item, ctx["labels"], present)
@@ -794,6 +1513,13 @@ def _fixup_body(ctx: dict, verdict: dict, kind_word: str) -> str:
 			" dispatches, merges) keeps running unchanged.",
 		]
 	lines += ["", f"Why: {verdict['reason']}"]
+	# #9938 / #10383: a standalone fix-up for a trusted PR targets the PR's
+	# head branch: any writable head once the judge verified it
+	# (fixup_head_route `head`), else only an `ai/issue-<n>` head. Project
+	# fix-ups and refused heads keep no line.
+	fixup_head_ref = _fixup_head_line_ref(ctx)
+	if fixup_head_ref is not None:
+		lines += ["", f"- Integration branch: `{fixup_head_ref}`"]
 	if _provenance_line(ctx):
 		lines += ["", _provenance_line(ctx)]
 	return "\n".join(lines)
@@ -801,7 +1527,7 @@ def _fixup_body(ctx: dict, verdict: dict, kind_word: str) -> str:
 
 def _fixup_ops(ctx: dict, verdict: dict, kind_word: str) -> list[dict]:
 	body = _fixup_body(ctx, verdict, kind_word)
-	title = f"Unblock {kind_word} for #{ctx['item']}: {ctx['title']}"[:240]
+	title = f"Unblock {kind_word} for #{ctx['item']}: {_lineage_title(ctx)}"[:240]
 	if ctx["tracking"]:
 		# A project's state is the poller's: it files the fix-up into the
 		# current wave (adopt_unblock_fixup_requests) and posts the wait marker.
@@ -937,6 +1663,10 @@ def hold_description(kind: str, ref: str) -> str:
 		return f"#{ref} closed"
 	if kind == "placeholder_retired":
 		return f"operator step `{ref}` done"
+	if kind == "pr_check_green":
+		pr, _, check = ref.partition("@")
+		check_name = unquote(check).replace("`", "'")
+		return f"the `{check_name}` check passing on pull request #{pr}'s current head"
 	raise UsageError(f"unknown hold kind {kind!r}")
 
 
@@ -960,6 +1690,24 @@ def plan(verdict: dict, ctx: dict) -> list[dict]:
 		if route["mode"] == "mixed":
 			handoff += _mixed_heal_ops(ctx, verdict, route)
 		return handoff
+	# #10383: a fix-up for a head it cannot be routed to could never be
+	# planned, so the PR is parked instead (the judge normally rewrites the
+	# verdict to a close first, see fixup-route). With the digest off the
+	# fix-up is filed without the line, as before.
+	if name in PROTECTED_HANDOFF_VERDICTS and ctx["needs_human_digest"] and fixup_head_route(ctx)["route"] == "refuse":
+		parked = [{"op": "needs_human", "issue": item, "kind": ctx["kind"], "stop": ctx["stop"], "reason": FIXUP_HEAD_UNROUTABLE_REASON}]
+		return parked + (_mixed_heal_ops(ctx, verdict, route) if route["mode"] == "mixed" else [])
+	# #10383: the parking close fixup-route wrote for a refused mixed remedy
+	# still files the heal report for its harness-owned half. Only fixup-route
+	# writes this terminal reason (validate never accepts it from the model).
+	if (
+		name == "close" and verdict.get("terminal_reason") == FIXUP_HEAD_UNROUTABLE_REASON and ctx["needs_human_digest"]
+		and verdict.get("parked_verdict") in PROTECTED_HANDOFF_VERDICTS and fixup_head_route(ctx)["route"] == "refuse"
+	):
+		parked_original = {**verdict, "verdict": verdict["parked_verdict"]}
+		parked_route = _harness_route(parked_original, ctx)
+		parked = [{"op": "needs_human", "issue": item, "kind": ctx["kind"], "stop": ctx["stop"], "reason": FIXUP_HEAD_UNROUTABLE_REASON}]
+		return parked + (_mixed_heal_ops(ctx, parked_original, parked_route) if parked_route["mode"] == "mixed" else [])
 	if name == "retry_budget":
 		ops += [{"op": "comment", "issue": item, "body": f"Next attempt, per the unblock judge: {verdict['instructions']}"}]
 		ops += reset_ops(ctx, verdict["instructions"])
@@ -1004,9 +1752,17 @@ def plan(verdict: dict, ctx: dict) -> list[dict]:
 	elif name == "override_guard":
 		if ctx["stop"] == "scope-blocked":
 			ops.append({"op": "edit_files_touched", "issue": item, "paths": verdict["paths"]})
-		ops += _approve(item, ctx["labels"], _stop_label(ctx["stop"]) if _stop_label(ctx["stop"]) in ctx["labels"] else "")
+		# Issue #9534: resume through reset_ops, the one source of the guard-stop
+		# rule (an older plan is approved, except on a routed planning scope block,
+		# ai:blocked beside ai:scope-blocked, which re-plans with /reclarify and
+		# drops both labels). The ledger offers override_guard only on an issue's
+		# GUARD_STOPS; anything else keeps the old approve path.
+		if ctx["kind"] == "issue" and ctx["stop"] in GUARD_STOPS:
+			ops += reset_ops(ctx, verdict.get("reason", ""))
+		else:
+			ops += _approve(item, ctx["labels"], _stop_label(ctx["stop"]) if _stop_label(ctx["stop"]) in ctx["labels"] else "")
 	elif name == "reissue":
-		title = f"Re-issue of #{item}: {ctx['title']}"[:240]
+		title = f"Re-issue of #{item}: {_lineage_title(ctx)}"[:240]
 		body = "\n".join([f"Re-issued by the unblock judge from #{item}.", "", f"Specification: {verdict['instructions']}", "", f"Why: {verdict['reason']}"])
 		security_issue = _is_security_issue(ctx)
 		# A tracked security finding is split through the poller's fix-up
@@ -1019,6 +1775,12 @@ def plan(verdict: dict, ctx: dict) -> list[dict]:
 				{"op": "comment", "issue": item, "body": "This security finding stays open: its finding marker, dependency or target-branch metadata could not be carried to a replacement safely, so no re-issue was created."},
 				{"op": "telegram", "level": "WARNING", "text": f"Unblock judge could not safely re-issue security finding #{item}; its metadata needs correction."},
 			]
+		# #10241 (G2): the issue's own green or lease-waiting PR is the work, and
+		# an unknown read could duplicate it. Before the CI-owner superseded
+		# close, which would close the issue and drop that PR from the lease.
+		own_refusal = own_pr_guard(ctx)
+		if own_refusal is not None:
+			return [{"op": "comment", "issue": item, "body": own_refusal["body"]}]
 		if security_issue and ctx.get("security_finding_id"):
 			body = f"{SECURITY_FINDING_MARKER_PREFIX}{ctx['security_finding_id']} -->\n{body}"
 		if security_issue and not ctx["tracking"]:
@@ -1089,6 +1851,8 @@ def plan(verdict: dict, ctx: dict) -> list[dict]:
 			ops.append({"op": "create_issue", "title": title, "body": body, "labels": labels, "wait_on": None})
 			if not security_issue or ctx.get("security_finding_id"):
 				ops.append({"op": "close", "issue": item, "reason": "not_planned", "pr": False})
+				# #10241 (G3): retire the issue's other own open PRs.
+				ops += _own_pr_retire_ops(ctx, owner)
 		if security_issue and (ctx["tracking"] or not ctx.get("security_finding_id")):
 			location = f"the re-issue request recorded on tracking issue #{ctx['tracking']}" if ctx["tracking"] else "the newest issue that links this one"
 			ops.append({"op": "comment", "issue": item, "body": f"This security finding stays open; it is tracked here until a linked fix is merged. Re-issue: see {location}."})
@@ -1112,7 +1876,7 @@ def plan(verdict: dict, ctx: dict) -> list[dict]:
 		ops.append(
 			{
 				"op": "create_issue",
-				"title": f"Follow-up to #{item}: {ctx['title']}"[:240],
+				"title": f"Follow-up to #{item}: {_lineage_title(ctx)}"[:240],
 				"body": followup_body,
 				"labels": [],
 				"wait_on": None,
@@ -1224,9 +1988,33 @@ def build_parser() -> argparse.ArgumentParser:
 	# How the fix-up wait ended (#8191): "merged", or "closed as already
 	# implemented" for an implement success-no-op close.
 	followup_handoff_cmd.add_argument("--done-text", default="merged")
+	# #10383: the fix-up head route and the verdict the judge records.
+	route_cmd = sub.add_parser("fixup-route")
+	route_cmd.add_argument("--verdict-file", required=True)
+	route_cmd.add_argument("--context-file", required=True)
 	owner_cmd = sub.add_parser("ci-owner")
 	owner_cmd.add_argument("--item-file", required=True)
 	owner_cmd.add_argument("--repo", required=True)
+	# #9809: the issue's open implementation PR, from one fetched GraphQL response.
+	impl_pr_cmd = sub.add_parser("impl-pr")
+	impl_pr_cmd.add_argument("--graphql-file", required=True)
+	impl_pr_cmd.add_argument("--item", required=True, type=int)
+	impl_pr_cmd.add_argument("--repo", required=True)
+	impl_pr_cmd.add_argument("--pipeline-login", required=True)
+	# #10241: the issue's own open PRs and the reissue guard.
+	own_prs_cmd = sub.add_parser("own-prs")
+	own_prs_cmd.add_argument("--graphql-file", required=True)
+	own_prs_cmd.add_argument("--item", required=True, type=int)
+	own_prs_cmd.add_argument("--repo", required=True)
+	own_prs_cmd.add_argument("--pipeline-login", required=True)
+	own_guard_cmd = sub.add_parser("own-pr-guard")
+	own_guard_cmd.add_argument("--context-file", required=True)
+	own_guard_cmd.add_argument("--require-facts", action="store_true")
+	# #8530: read-only checks of the fix-up-delivered close.
+	delivered_cmd = sub.add_parser("fixup-delivered-body")
+	delivered_cmd.add_argument("--item-file", required=True)
+	delivered_cmd.add_argument("--repo", required=True)
+	delivered_cmd.add_argument("--pipeline-login", required=True)
 	regrant_cmd = sub.add_parser("regrant")
 	regrant_cmd.add_argument("--context-file", required=True)
 	regrant_cmd.add_argument("--rejection-file", required=True)
@@ -1247,6 +2035,20 @@ def run(argv: list[str] | None = None) -> dict:
 		result = ci_owner_candidate(body, labels, args.repo)
 		result["declared_branch"] = declared_integration_branch(body)
 		return result
+	if args.command == "impl-pr":
+		try:
+			raw = _read_json(args.graphql_file, "--graphql-file")
+		except InputError:
+			return implementation_pr_candidate(None, args.item, args.repo, args.pipeline_login)
+		return implementation_pr_candidate(raw, args.item, args.repo, args.pipeline_login)
+	if args.command == "own-prs":
+		try:
+			raw = _read_json(args.graphql_file, "--graphql-file")
+		except InputError:
+			return {"status": "unknown", "prs": []}
+		return own_prs_from_graphql(raw, args.item, args.repo, args.pipeline_login)
+	if args.command == "fixup-delivered-body":
+		return fixup_delivered_body(_read_json(args.item_file, "--item-file"), args.repo, args.pipeline_login)
 	ctx = _context(_read_json(args.context_file, "--context-file"))
 	if args.command == "followup":
 		if args.fixup < 1:
@@ -1265,6 +2067,20 @@ def run(argv: list[str] | None = None) -> dict:
 		return {"ops": regrant_ops(ctx, rejection.get("run", ""), rejection.get("paths") or [])}
 	if args.command == "fixup-escalate":
 		return {"ops": fixup_escalate_ops(ctx, args.origin)}
+	if args.command == "fixup-route":
+		route_verdict = _read_json(args.verdict_file, "--verdict-file")
+		if not isinstance(route_verdict, dict):
+			raise UsageError("--verdict-file must hold a JSON object")
+		return fixup_route_result(route_verdict, ctx)
+	if args.command == "own-pr-guard":
+		if not _reissue_own_pr_guard_enabled():
+			return {"outcome": "disabled", "reason": "", "pr": None, "body": ""}
+		if args.require_facts and ctx["kind"] == "issue" and not ctx["tracking"] and ctx.get("own_prs") is None:
+			ctx = dict(ctx, own_prs={"status": "unknown", "prs": []})
+		refusal = own_pr_guard(ctx)
+		if refusal is None:
+			return {"outcome": "proceed", "reason": "", "pr": None, "body": ""}
+		return {"outcome": "refused", **refusal}
 	verdict = _read_json(args.verdict_file, "--verdict-file")
 	if not isinstance(verdict, dict):
 		raise UsageError("--verdict-file must hold a JSON object")

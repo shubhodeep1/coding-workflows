@@ -13,13 +13,20 @@ single page when the pipeline is really stuck.
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import re
 import shutil
 import subprocess
 import tempfile
 import unittest
+import sys
 from pathlib import Path
+
+# Moved review_autofix.yml step bodies live in scripts/review_autofix_step_*.sh
+# (#10166); read the workflow with them inlined again.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from review_autofix_step_scripts import expanded_review_autofix_text  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 POLLER_SCRIPT = REPO_ROOT / "scripts" / "orchestrate_poll_process.sh"
@@ -164,16 +171,16 @@ def test_project_completion_alerts_stay_visible():
 def test_reported_auto_handled_alerts_are_debug():
 	"""The two alerts reported by the operator no longer page."""
 	script = POLLER_SCRIPT.read_text(encoding="utf-8")
-	line = next(l for l in script.splitlines() if "Standalone PR #${S_PR} has merge conflicts. Review workflow dispatched" in l)
+	line = next(script_line for script_line in script.splitlines() if "Standalone PR #${S_PR} has merge conflicts. Review workflow dispatched" in script_line)
 	assert line.rstrip().endswith('"DEBUG" >/dev/null 2>&1 || true'), line
-	stall = [l for l in script.splitlines() if 'tg_notify "Stall recovery:' in l or 'tg_notify_issue "${issue_num}" "Standalone stall recovery:' in l]
+	stall = [script_line for script_line in script.splitlines() if 'tg_notify "Stall recovery:' in script_line or 'tg_notify_issue "${issue_num}" "Standalone stall recovery:' in script_line]
 	assert stall
 	# Human-action stall notices stay WARNING: the standalone ancestor-chain
 	# no-op cap closes the issue with no judge behind it, and the plan
 	# auto-approval hold (sent once per hold marker) waits for a trusted
 	# files_touched grant or a human /approved.
 	human_action = ("ancestor-chain no-op cap", "plan auto-approval withheld")
-	paging = [l for l in stall if '"WARNING"' in l and not any(h in l for h in human_action)]
+	paging = [stall_line for stall_line in stall if '"WARNING"' in stall_line and not any(h in stall_line for h in human_action)]
 	assert not paging, paging
 
 
@@ -185,7 +192,7 @@ def test_reported_auto_handled_alerts_are_debug():
 def _conflict_harness(*, marker: str, threshold: str = "3", head: str = HEAD_A, loaded: bool | str = True, login: str = "bot", write_fails: bool = False, send_fails: bool = False, confirmation_fails: bool = False) -> tuple:
 	script = POLLER_SCRIPT.read_text(encoding="utf-8")
 	function = _extract_bash_function(script, "_standalone_conflict_count_attempt() {")
-	marker_constant = next(l for l in script.splitlines() if l.startswith("STANDALONE_CONFLICT_ATTEMPTS_MARKER="))
+	marker_constant = next(script_line for script_line in script.splitlines() if script_line.startswith("STANDALONE_CONFLICT_ATTEMPTS_MARKER="))
 	body = (
 		marker_constant + "\n"
 		f"STANDALONE_CONFLICT_STUCK_ALERT_ATTEMPTS={threshold}\n"
@@ -331,6 +338,103 @@ def test_conflict_sweep_reads_marker_from_existing_graphql_batch():
 	assert 'STANDALONE_CONFLICT_STUCK_ALERT_ATTEMPTS="${STANDALONE_CONFLICT_STUCK_ALERT_ATTEMPTS:-3}"' in script
 	workflow = (REPO_ROOT / ".github" / "workflows" / "orchestrate_poll.yml").read_text(encoding="utf-8")
 	assert "STANDALONE_CONFLICT_STUCK_ALERT_ATTEMPTS: ${{ vars.STANDALONE_CONFLICT_STUCK_ALERT_ATTEMPTS || '3' }}" in workflow
+
+
+def test_conflict_sweep_skips_claude_capacity_wait_prs():
+	"""2026-11-02: five conflicted PRs labelled ai:claude-capacity-wait got a
+	deferred review dispatch every tick, each counted as a resolution attempt,
+	so the sweep paged "resolve by hand" although no resolver ever ran. The
+	capacity-resume pass owns such a PR: the sweep neither dispatches nor counts."""
+	_require_jq()
+	script = POLLER_SCRIPT.read_text(encoding="utf-8")
+	start = script.index("for (( sidx=0; sidx<STANDALONE_COUNT; sidx++ )); do")
+	end = script.index('echo "Standalone conflict sweep complete.', start)
+	sweep_loop = script[start:end]
+	helpers = (
+		_extract_bash_function(script, "_linked_pr_is_merge_queued()\n{")
+		+ _extract_bash_function(script, "_linked_pr_is_capacity_waiting()\n{")
+		+ _extract_bash_function(script, "_stall_pr_ai_hold_reason()\n{")
+	)
+	prs = [
+		{"number": 7, "headRefName": "ai/issue-7", "headRefOid": HEAD_A, "baseRefName": "main", "isDraft": False},
+		{"number": 8, "headRefName": "ai/issue-8", "headRefOid": HEAD_B, "baseRefName": "main", "isDraft": False},
+	]
+	pr_json = {
+		"7": {"state": "open", "mergeable_state": "dirty", "head": {"ref": "ai/issue-7", "sha": HEAD_A}, "labels": [{"name": "ai:claude-capacity-wait"}]},
+		"8": {"state": "open", "mergeable_state": "dirty", "head": {"ref": "ai/issue-8", "sha": HEAD_B}, "labels": [{"name": "ai:done"}]},
+	}
+	body = (
+		"declare -A _STANDALONE_CLEAN_PRS=()\n"
+		f"STANDALONE_PRS={json.dumps(json.dumps(prs))}\n"
+		"STANDALONE_COUNT=2\n"
+		"CONFLICT_SWEEP_FIXED=0\n"
+		f"PR7={json.dumps(json.dumps(pr_json['7']))}\n"
+		f"PR8={json.dumps(json.dumps(pr_json['8']))}\n"
+		'_safe_gh_jq() { case "$1" in */pulls/7) printf \'%s\' "${PR7}" ;; */pulls/8) printf \'%s\' "${PR8}" ;; esac; }\n'
+		# update-branch on a dirty PR answers 422.
+		'gh() { printf \'%s\\n\' "$*" >> "${GH_LOG}"; return 1; }\n'
+		'_dispatch_review_for_conflicts() { echo "DISPATCH pr=$1"; return 0; }\n'
+		'_standalone_conflict_count_attempt() { echo "COUNT pr=$1 head=$2"; }\n'
+		+ helpers
+		+ sweep_loop
+	)
+	sends, calls, out = _run_harness(body)
+	assert "STANDALONE_CONFLICT_STUCK pr=7 outcome=skip reason=claude_capacity_wait" in out
+	assert "DISPATCH pr=7" not in out and "COUNT pr=7" not in out
+	assert not any("pulls/7/update-branch" in call for call in calls)
+	assert "DISPATCH pr=8" in out and f"COUNT pr=8 head={HEAD_B}" in out
+	assert [message for _, message in sends if "#7" in message] == []
+
+
+def test_conflict_sweep_skips_held_draft_and_skip_ai_prs():
+	"""2026-11-19: poller run 44450042608 dispatched conflict recovery on
+	held drafts #9573/#9502/#9497 (draft, `[skip ai]` title, dirty). A held
+	PR gets no update-branch, no dispatch and no attempt counted; a dirty PR
+	that is not held still dispatches (PR #9750)."""
+	_require_jq()
+	script = POLLER_SCRIPT.read_text(encoding="utf-8")
+	start = script.index("for (( sidx=0; sidx<STANDALONE_COUNT; sidx++ )); do")
+	end = script.index('echo "Standalone conflict sweep complete.', start)
+	sweep_loop = script[start:end]
+	helpers = (
+		_extract_bash_function(script, "_linked_pr_is_merge_queued()\n{")
+		+ _extract_bash_function(script, "_linked_pr_is_capacity_waiting()\n{")
+		+ _extract_bash_function(script, "_stall_pr_ai_hold_reason()\n{")
+	)
+	head_c = "c" * 40
+	prs = [
+		{"number": 7, "headRefName": "ai/issue-7", "headRefOid": HEAD_A, "baseRefName": "main", "isDraft": True},
+		{"number": 8, "headRefName": "ai/issue-8", "headRefOid": HEAD_B, "baseRefName": "main", "isDraft": False},
+		{"number": 9, "headRefName": "ai/issue-9", "headRefOid": head_c, "baseRefName": "main", "isDraft": False},
+	]
+	pr_json = {
+		"7": {"state": "open", "draft": True, "title": "Fix thing", "mergeable_state": "dirty", "head": {"ref": "ai/issue-7", "sha": HEAD_A}, "labels": []},
+		"8": {"state": "open", "draft": False, "title": "[skip ai] parked", "mergeable_state": "dirty", "head": {"ref": "ai/issue-8", "sha": HEAD_B}, "labels": []},
+		"9": {"state": "open", "draft": False, "title": "Fix other thing", "mergeable_state": "dirty", "head": {"ref": "ai/issue-9", "sha": head_c}, "labels": []},
+	}
+	body = (
+		"declare -A _STANDALONE_CLEAN_PRS=()\n"
+		f"STANDALONE_PRS={json.dumps(json.dumps(prs))}\n"
+		"STANDALONE_COUNT=3\n"
+		"CONFLICT_SWEEP_FIXED=0\n"
+		f"PR7={json.dumps(json.dumps(pr_json['7']))}\n"
+		f"PR8={json.dumps(json.dumps(pr_json['8']))}\n"
+		f"PR9={json.dumps(json.dumps(pr_json['9']))}\n"
+		'_safe_gh_jq() { case "$1" in */pulls/7) printf \'%s\' "${PR7}" ;; */pulls/8) printf \'%s\' "${PR8}" ;; */pulls/9) printf \'%s\' "${PR9}" ;; esac; }\n'
+		'gh() { printf \'%s\\n\' "$*" >> "${GH_LOG}"; return 1; }\n'
+		'_dispatch_review_for_conflicts() { echo "DISPATCH pr=$1"; return 0; }\n'
+		'_standalone_conflict_count_attempt() { echo "COUNT pr=$1 head=$2"; }\n'
+		+ helpers
+		+ sweep_loop
+	)
+	sends, calls, out = _run_harness(body)
+	assert "STANDALONE_CONFLICT_STUCK pr=7 outcome=skip reason=pr_ai_hold detail=draft" in out, out
+	assert "STANDALONE_CONFLICT_STUCK pr=8 outcome=skip reason=pr_ai_hold detail=skip_ai_title" in out, out
+	for held in (7, 8):
+		assert f"DISPATCH pr={held}" not in out and f"COUNT pr={held}" not in out
+		assert not any(f"pulls/{held}/update-branch" in call for call in calls)
+		assert [message for _, message in sends if f"#{held}" in message] == []
+	assert "DISPATCH pr=9" in out and f"COUNT pr=9 head={head_c}" in out
 
 
 def _sweep_alert_level_harness(env_lines: str) -> str:
@@ -499,7 +603,7 @@ def test_activation_dormant_pages_only_when_a_person_must_act():
 
 def test_review_blocked_judge_successes_are_debug():
 	"""Every finished judge outcome, merge_with_followup included, is DEBUG."""
-	workflow = (REPO_ROOT / ".github" / "workflows" / "review_autofix.yml").read_text(encoding="utf-8")
+	workflow = expanded_review_autofix_text()
 	for action in ("merge", "fix", "close_and_reissue", "merge_with_followup"):
 		start = workflow.index(f"              {action})\n", workflow.index('JUDGE_ALERT_LEVEL="CRITICAL"'))
 		arm = workflow[start:workflow.index(";;", start)]
@@ -509,7 +613,7 @@ def test_review_blocked_judge_successes_are_debug():
 def _judge_alert(env: dict[str, str]) -> list[tuple[str, str]]:
 	"""Run the "Telegram review-blocked judge decision" step body with the
 	given step outputs; return the (level, message) sent."""
-	workflow = (REPO_ROOT / ".github" / "workflows" / "review_autofix.yml").read_text(encoding="utf-8")
+	workflow = expanded_review_autofix_text()
 	start = workflow.index("      - name: Telegram review-blocked judge decision")
 	end = workflow.index("      - name: Check PR state before failure alerts", start)
 	step = workflow[start:end]
@@ -575,3 +679,115 @@ def test_review_rb_judge_emits_merge_and_reissue_status():
 	script = (REPO_ROOT / "scripts" / "review_rb_judge.sh").read_text(encoding="utf-8")
 	assert script.count('echo "judge_action=merge" >> "$GITHUB_OUTPUT"') == script.count('judge_merge_status=')
 	assert 'echo "judge_reissue_created=${RB_REISSUE_CREATED:-false}" >> "$GITHUB_OUTPUT"' in script
+
+
+# The standalone conflict sweep outcome telemetry cases live in
+# tests/test_orchestrate_poll_conflict_sweep_outcome.py and are collected here,
+# since CI already runs this file and ci.yml was outside that issue's file
+# grant. A name clash would hide a test, so it fails loudly.
+def _collect_conflict_sweep_outcome_cases() -> None:
+	spec = importlib.util.spec_from_file_location(
+		"orchestrate_poll_conflict_sweep_outcome_cases",
+		Path(__file__).resolve().parent / "test_orchestrate_poll_conflict_sweep_outcome.py",
+	)
+	cases = importlib.util.module_from_spec(spec)
+	spec.loader.exec_module(cases)
+	collected = 0
+	for case_name in dir(cases):
+		if case_name.startswith("test_") and callable(getattr(cases, case_name)):
+			assert case_name not in globals(), case_name
+			globals()[case_name] = getattr(cases, case_name)
+			collected += 1
+	# A renamed or emptied cases module must fail loudly, not collect nothing.
+	assert collected >= 6, f"only {collected} conflict sweep outcome cases collected"
+
+
+_collect_conflict_sweep_outcome_cases()
+
+
+# The mark_validation_failed() deterministic-marker cases (BUG-003) live in
+# tests/test_mark_validation_failed_deterministic_marker.py and are collected
+# here for the same reason: ci.yml was outside that issue's file grant.
+def _collect_mark_validation_failed_marker_cases() -> None:
+	spec = importlib.util.spec_from_file_location(
+		"mark_validation_failed_deterministic_marker_cases",
+		Path(__file__).resolve().parent / "test_mark_validation_failed_deterministic_marker.py",
+	)
+	cases = importlib.util.module_from_spec(spec)
+	spec.loader.exec_module(cases)
+	collected = 0
+	for case_name in dir(cases):
+		if case_name.startswith("test_") and callable(getattr(cases, case_name)):
+			assert case_name not in globals(), case_name
+			globals()[case_name] = getattr(cases, case_name)
+			collected += 1
+	assert collected >= 7, f"only {collected} mark_validation_failed marker cases collected"
+
+
+_collect_mark_validation_failed_marker_cases()
+
+
+# The implementation-failed re-issue order cases (BUG-002) live in
+# tests/test_poller_impl_failed_reissue_order.py and are collected here for
+# the same reason: ci.yml was outside that issue's file grant.
+def _collect_impl_failed_reissue_order_cases() -> None:
+	spec = importlib.util.spec_from_file_location(
+		"poller_impl_failed_reissue_order_cases",
+		Path(__file__).resolve().parent / "test_poller_impl_failed_reissue_order.py",
+	)
+	cases = importlib.util.module_from_spec(spec)
+	spec.loader.exec_module(cases)
+	collected = 0
+	for case_name in dir(cases):
+		if case_name.startswith("test_") and callable(getattr(cases, case_name)):
+			assert case_name not in globals(), case_name
+			globals()[case_name] = getattr(cases, case_name)
+			collected += 1
+	assert collected >= 8, f"only {collected} impl-failed re-issue order cases collected"
+
+
+_collect_impl_failed_reissue_order_cases()
+
+
+# The orchestrator poller cycle timing summary cases live in
+# tests/test_orchestrate_poll_cycle_summary.py and are collected here for the
+# same reason: ci.yml was outside that issue's file grant.
+def _collect_orchestrate_poll_cycle_summary_cases() -> None:
+	spec = importlib.util.spec_from_file_location(
+		"orchestrate_poll_cycle_summary_cases",
+		Path(__file__).resolve().parent / "test_orchestrate_poll_cycle_summary.py",
+	)
+	cases = importlib.util.module_from_spec(spec)
+	spec.loader.exec_module(cases)
+	collected = 0
+	for case_name in dir(cases):
+		if case_name.startswith("test_") and callable(getattr(cases, case_name)):
+			assert case_name not in globals(), case_name
+			globals()[case_name] = getattr(cases, case_name)
+			collected += 1
+	assert collected >= 6, f"only {collected} poller cycle summary cases collected"
+
+
+_collect_orchestrate_poll_cycle_summary_cases()
+
+
+# The issue-less review retry pass cases (#9487) live in
+# tests/test_orchestrate_issueless_review_retry.py and are collected here for
+# the same reason: ci.yml was outside that issue's file grant.
+def _collect_issueless_review_retry_cases() -> None:
+	spec = importlib.util.spec_from_file_location(
+		"orchestrate_issueless_review_retry_cases",
+		Path(__file__).resolve().parent / "test_orchestrate_issueless_review_retry.py",
+	)
+	cases = importlib.util.module_from_spec(spec)
+	spec.loader.exec_module(cases)
+	collected = 0
+	for case_name in dir(cases):
+		if case_name.startswith("test_") and callable(getattr(cases, case_name)):
+			assert case_name not in globals(), case_name
+			globals()[case_name] = getattr(cases, case_name)
+			collected += 1
+	assert collected >= 12, f"only {collected} issue-less review retry cases collected"
+
+
+_collect_issueless_review_retry_cases()

@@ -41,6 +41,9 @@ name: AI Validate (Reusable)
         required: true
       TG_BOT_SECRET:
         required: false
+      # Signed job-token comments (run-volume plan item 15): optional; see scripts/comment_signature.py.
+      AI_COMMENT_SIGNING_SECRET:
+        required: false
     outputs:
       status:
         description: "Validation status (pass|fail|error)"
@@ -95,7 +98,7 @@ env:
   MODEL_VERBOSITY: ${{ vars.VERBOSITY_VALIDATE || 'low' }}
   CODEX_THREAD_REUSE_ENABLED: ${{ vars.CODEX_THREAD_REUSE_ENABLED || 'false' }}
   # Codex version baked into the isolated agent image (scripts/codex_isolated_exec.sh).
-  CODEX_VERSION: ${{ vars.CODEX_VERSION || 'v0.114.0' }}
+  CODEX_VERSION: ${{ vars.CODEX_VERSION || 'v0.171.0' }}
   VALIDATION_INCLUDE_SYNTHESISED: ${{ vars.VALIDATION_INCLUDE_SYNTHESISED || 'true' }}
   OPENROUTER_PROMPT_CACHE_DISABLED: ${{ vars.OPENROUTER_PROMPT_CACHE_DISABLED || 'false' }}
   MEMORY_INJECTION_SCAN_ENABLED: ${{ vars.MEMORY_INJECTION_SCAN_ENABLED || 'true' }}
@@ -107,10 +110,16 @@ env:
   SERENA_ENABLED: ${{ vars.SERENA_ENABLED || 'false' }}
   WORKSPACE_HOOK_TIMEOUT_SECONDS: ${{ vars.WORKSPACE_HOOK_TIMEOUT_SECONDS || '600' }}
   WORKSPACE_REUSE_ENABLED: ${{ vars.WORKSPACE_REUSE_ENABLED || 'false' }}
+  # Signed job-token comments (run-volume plan item 15, D16; see
+  # scripts/comment_signature.py). The opt-in secret and the job token sit
+  # next to each step's GH_PAT, never here, so a step without the PAT never
+  # sees them. Rollback switch: repo variable AI_COMMENT_SIGNING_POST=false
+  # posts with GH_PAT again while signed comments already posted still verify.
+  AI_COMMENT_SIGNING_POST: ${{ vars.AI_COMMENT_SIGNING_POST || 'true' }}
 
 jobs:
   validate:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.PIPELINE_RUNS_ON == 'do-runner' && 'do-runner' || 'ubuntu-latest' }}
     timeout-minutes: 180
     outputs:
       status: ${{ steps.collect_status.outputs.status }}
@@ -144,6 +153,8 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GH_PAT || github.token }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           SUPPORT_REF_WORKFLOW_JOB_JSON: ${{ toJSON(job) }}
         run: |
           # Trusted pre-support copy of scripts/gh_helpers.sh for gh_api_retry
@@ -195,7 +206,10 @@ jobs:
         env:
           SUPPORT_REF_WORKFLOW_JOB_JSON: ${{ toJSON(job) }}
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           CI_TRIAGE_PR_BRANCH_ROUTING_ENABLED: ${{ vars.CI_TRIAGE_PR_BRANCH_ROUTING_ENABLED || 'true' }}
+          CI_TRIAGE_REISSUE_BASE_BRANCH_ROUTING_ENABLED: ${{ vars.CI_TRIAGE_REISSUE_BASE_BRANCH_ROUTING_ENABLED || 'true' }}
           TRACKING_ISSUE: ${{ inputs.tracking_issue }}
         run: |
           set -euo pipefail
@@ -324,6 +338,7 @@ jobs:
             ISSUE="${issue_number}" \
             GH_TOKEN="${GH_TOKEN}" \
             CI_TRIAGE_PR_BRANCH_ROUTING_ENABLED="${CI_TRIAGE_PR_BRANCH_ROUTING_ENABLED:-true}" \
+            CI_TRIAGE_REISSUE_BASE_BRANCH_ROUTING_ENABLED="${CI_TRIAGE_REISSUE_BASE_BRANCH_ROUTING_ENABLED:-true}" \
             bash "${resolver_script}"
           })" || resolver_rc=$?
           if [ "${resolver_rc}" -eq 0 ]; then
@@ -355,6 +370,8 @@ jobs:
         id: authorized_target
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           VALIDATE_TARGET_REF: ${{ inputs.target_ref }}
           VALIDATE_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
@@ -421,7 +438,7 @@ jobs:
           echo "sha=${authorized_sha}" >> "$GITHUB_OUTPUT"
 
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           ref: ${{ steps.authorized_target.outputs.sha || steps.refctx.outputs.ref || github.event.repository.default_branch }}
           fetch-depth: 1
@@ -464,6 +481,8 @@ jobs:
         id: support_staging
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           VALIDATE_AUTHORIZED_TARGET_SHA: ${{ steps.authorized_target.outputs.sha }}
           VALIDATE_WORKFLOW_JOB_JSON: ${{ toJSON(job) }}
           VALIDATE_PROMOTE_CANDIDATE_SHA: ${{ steps.refctx.outputs.promote_candidate_sha }}
@@ -760,6 +779,8 @@ jobs:
         id: ai_engine
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           TRACKING_ISSUE_INPUT: ${{ inputs.tracking_issue }}
           AI_ENGINE: ${{ vars.AI_ENGINE || '' }}
           AI_ENGINE_VALIDATE: ${{ vars.AI_ENGINE_VALIDATE || '' }}
@@ -886,7 +907,7 @@ jobs:
       - name: Restore reusable workspace cache
         if: steps.workspace_meta.outputs.workspace_reuse_enabled == 'true'
         id: workspace_cache
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: ${{ steps.workspace_meta.outputs.workspace_path }}
           key: ${{ steps.workspace_meta.outputs.workspace_cache_key }}
@@ -974,7 +995,7 @@ jobs:
         # repo fingerprint and bypass the "changes invalidate" guarantee.
         # See scripts/validate_process.sh Phase 0.
         id: validate_hints_cache
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           # The path participates in the cache version. Keep it independent
           # of the per-run workspace while retaining the fingerprint in the
@@ -1024,6 +1045,8 @@ jobs:
         if: steps.behavioural_smoke_gate.outputs.enabled == 'true'
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           INPUT_PR_NUMBER: ${{ inputs.pr_number || '0' }}
           TRACKING_ISSUE: ${{ inputs.tracking_issue }}
           PR_EVENT_NUMBER: ${{ github.event.pull_request.number || '' }}
@@ -1079,7 +1102,7 @@ jobs:
       - name: Restore behavioural smoke runtime cache
         if: steps.behavioural_smoke_gate.outputs.enabled == 'true' && steps.behavioural_smoke_pr.outputs.pr_number != ''
         continue-on-error: true
-        uses: actions/cache/restore@v5
+        uses: actions/cache/restore@v6
         with:
           # Must be byte-identical to the `Save review-issue ledger*` path
           # list in review_autofix.yml: actions/cache hashes the path list
@@ -1123,6 +1146,8 @@ jobs:
         env:
           TRACKING_ISSUE: ${{ inputs.tracking_issue }}
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
 
@@ -1351,11 +1376,13 @@ jobs:
 
       - name: Run validation process
         id: validate_run
-        if: always() && steps.workspace_after_create_hook.outcome != 'failure' && steps.workspace_before_run_hook.outcome != 'failure'
+        if: always() && steps.workspace_after_create_hook.outcome != 'failure' && steps.workspace_before_run_hook.outcome != 'failure' && steps.authorized_target.outcome == 'success' && steps.runtime.outcome == 'success' && steps.support_staging.outcome == 'success'
         continue-on-error: true
         env:
           RUNTIME_DIR: ${{ steps.runtime.outputs.runtime_dir }}
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           STATIC_CONTEXT_AGENTS_MODE: ${{ vars.STATIC_CONTEXT_AGENTS_MODE || 'index' }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           GITHUB_REPOSITORY: ${{ github.repository }}
@@ -1430,13 +1457,45 @@ jobs:
           fi
           echo "VALIDATE_HINTS_CACHE_STAGE_OUT staged_entries=${validate_hints_cache_staged_entries} staging_dir=${validate_hints_cache_staging_dir} workspace_dir=${validate_hints_cache_workspace_dir}"
 
+      # When authorization or runtime setup failed, RUNTIME_DIR is empty or
+      # missing. The step then writes no file (it used to write
+      # /validation_status.json) and reports status=error with
+      # raw_status=not_initialized. That value was chosen over a new
+      # setup_state output because no consumer checks raw_status against a
+      # fixed list: scripts/orchestrate_poll_process.sh and
+      # scripts/workflow_failure_heal.py only compare it with harness_error,
+      # scripts/ai_memory_lib.py only normalises the text, and nothing in
+      # scripts/, .github/workflows/ or workflow-templates/ reads
+      # codex_failure. Enforce validation outcome still exits 1.
       - name: Collect validation status
         id: collect_status
         if: env.CLAUDE_CAPACITY_WAIT != 'true' && (always())
         env:
           RUNTIME_DIR: ${{ steps.runtime.outputs.runtime_dir }}
+          SUPPORT_STAGING_OUTCOME: ${{ steps.support_staging.outcome }}
         run: |
           set -euo pipefail
+
+          # Also when support staging failed: Run validation process was
+          # skipped then, so a missing status file is not a codex failure.
+          if [ -z "${RUNTIME_DIR:-}" ] || [ ! -d "${RUNTIME_DIR}" ] || [ "${SUPPORT_STAGING_OUTCOME:-success}" != "success" ]; then
+            echo "::warning::Validation runtime directory or support files are unavailable; reporting status=error without writing status files."
+            {
+              echo "status=error"
+              echo "raw_status=not_initialized"
+              echo "summary=Validation did not start: authorization or runtime setup did not complete."
+              echo "failure_summary=Authorization, checkout or runtime setup failed before validation started. See the earlier step errors."
+              echo "status_file="
+              echo "metadata_file="
+              echo "failure_owner=none"
+              echo "harness_report=false"
+              echo "harness_stage="
+              echo "harness_reason="
+              echo "harness_fp="
+              echo "harness_signature_b64="
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
 
           STATUS_FILE_PATH="${RUNTIME_DIR}/validation_status.json"
           METADATA_FILE_PATH="${RUNTIME_DIR}/validation_metadata.json"
@@ -1558,10 +1617,12 @@ jobs:
           PYTHONDONTWRITEBYTECODE=1 python3 scripts/serena_stats_emit.py "${serena_stat_args[@]}"
 
       - name: Record validation candidate
-        if: env.CLAUDE_CAPACITY_WAIT != 'true' && (always())
+        if: env.CLAUDE_CAPACITY_WAIT != 'true' && (always()) && steps.runtime.outcome == 'success' && steps.support_staging.outcome == 'success'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           TRACKING_ISSUE: ${{ inputs.tracking_issue }}
           STATUS_FILE_PATH: ${{ steps.collect_status.outputs.status_file }}
           STATUS_VALUE: ${{ steps.collect_status.outputs.status }}
@@ -1636,16 +1697,19 @@ jobs:
             --actor "${{ github.actor }}" \
             --issue-number "${issue_number}"
 
+      # Never upload / or /validation/ (run 36378523375 scanned /boot/efi):
+      # the step needs a runtime directory, and an empty workspace_path turns
+      # the workspace line into the exclude pattern !/validation/.
       - name: Upload validation artifacts
-        if: env.CLAUDE_CAPACITY_WAIT != 'true' && (always())
-        uses: actions/upload-artifact@v6
+        if: env.CLAUDE_CAPACITY_WAIT != 'true' && (always()) && steps.runtime.outputs.runtime_dir != ''
+        uses: actions/upload-artifact@v7
         with:
           name: ai-validation-${{ github.run_id }}-${{ github.run_attempt }}
           if-no-files-found: warn
           retention-days: 14
           path: |
             ${{ steps.runtime.outputs.runtime_dir }}/
-            ${{ steps.workspace_state.outputs.workspace_path }}/validation/
+            ${{ steps.workspace_state.outputs.workspace_path == '' && '!' || '' }}${{ steps.workspace_state.outputs.workspace_path }}/validation/
 
       - name: Write run summary
         if: env.CLAUDE_CAPACITY_WAIT != 'true' && (always())
@@ -1679,10 +1743,12 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Record validation run end
-        if: env.CLAUDE_CAPACITY_WAIT != 'true' && (always())
+        if: env.CLAUDE_CAPACITY_WAIT != 'true' && (always()) && steps.runtime.outcome == 'success' && steps.support_staging.outcome == 'success'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           TRACKING_ISSUE: ${{ inputs.tracking_issue }}
           STATUS_FILE_PATH: ${{ steps.collect_status.outputs.status_file }}
           STATUS_VALUE: ${{ steps.collect_status.outputs.status }}
@@ -1750,6 +1816,8 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           SINK_STATUS: ${{ steps.collect_status.outputs.status }}
           SINK_RAW_STATUS: ${{ steps.collect_status.outputs.raw_status }}
           SINK_SUMMARY: ${{ steps.collect_status.outputs.summary }}
@@ -1772,10 +1840,15 @@ jobs:
           SINK_HEAD_SHA="$(env -u GIT_DIR -u GIT_WORK_TREE git -C "${GITHUB_WORKSPACE}" rev-parse HEAD 2>/dev/null || true)" \
             bash "${sink_script}" || true
 
+      # Gated on authorization and support staging: in consumer repos
+      # scripts/orchestrate_force_tick.sh exists only after Fetch workflow
+      # support files has staged it, and this step has no continue-on-error.
       - name: Force orchestrate poll after validation finalization
-        if: env.CLAUDE_CAPACITY_WAIT != 'true' && (always())
+        if: env.CLAUDE_CAPACITY_WAIT != 'true' && (always()) && steps.authorized_target.outcome == 'success' && steps.support_staging.outcome == 'success'
         env:
           GH_PAT: ${{ secrets.GH_PAT }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           GH_TOKEN: ${{ secrets.GH_PAT }}
           TRACKING_ISSUE: ${{ inputs.tracking_issue }}
         run: |
@@ -1795,7 +1868,7 @@ jobs:
             --run-id "${{ github.run_id }}"
 
       - name: Run workspace before_remove hook
-        if: always()
+        if: always() && env.VALIDATE_HOOK_HELPER != ''
         run: |
           set -euo pipefail
           : "${VALIDATE_HOOK_HELPER:?Trusted validation hook helper is unavailable}"
@@ -1829,6 +1902,8 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           WORKFLOW_HEAL_ENABLED: ${{ vars.WORKFLOW_HEAL_ENABLED || 'true' }}
           REPORT_WORKFLOW_NAME: ${{ github.workflow }}
           TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}
@@ -1868,12 +1943,14 @@ jobs:
       inputs.tracking_issue != '' && inputs.tracking_issue != '0' &&
       !contains(fromJson('["false"]'), vars.WORKFLOW_HEAL_ENABLED) &&
       !contains(fromJson('["false"]'), vars.VALIDATION_HARNESS_HEAL_ENABLED)
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.PIPELINE_RUNS_ON == 'do-runner' && 'do-runner' || 'ubuntu-latest' }}
     timeout-minutes: 10
     permissions:
       id-token: write
     env:
       GH_TOKEN: ${{ secrets.GH_PAT }}
+      AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+      AI_COMMENT_JOB_TOKEN: ${{ github.token }}
       WORKFLOW_HEAL_ENABLED: ${{ vars.WORKFLOW_HEAL_ENABLED || 'true' }}
       VALIDATION_HARNESS_HEAL_ENABLED: ${{ vars.VALIDATION_HARNESS_HEAL_ENABLED || 'true' }}
       WORKFLOW_HEAL_PHASE: validate
@@ -1888,6 +1965,8 @@ jobs:
         env:
           SUPPORT_REF_WORKFLOW_JOB_JSON: ${{ toJSON(job) }}
           GH_TOKEN: ${{ secrets.GH_PAT || github.token }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           # Expression values reach the script only through env (never run: source).
           SUPPORT_REF_REPOSITORY: ${{ github.repository }}
           SUPPORT_REF_HEAD_SHA: ${{ github.sha }}
@@ -1932,7 +2011,7 @@ jobs:
 
       - name: Checkout workflow support source
         continue-on-error: true
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: shubhodeep1/coding-workflows
           ref: ${{ env.SCRIPT_REF }}

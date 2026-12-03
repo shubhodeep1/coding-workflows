@@ -55,8 +55,12 @@ PLAN_RUNNER = REPO_ROOT / "scripts" / "run_plan_codex.sh"
 HEADER_PROMPT = REPO_ROOT / "prompts" / "header.txt"
 
 # The bare-path render invocation that requires prompts/header.txt on disk.
+# clarify.yml runs the support bundle copy, "${SUPPORT_SCRIPTS_DIR:-scripts}/
+# render_prompt.sh" (stuck-states plan P2a); the prompt path stays bare.
 HEADER_RENDER_RE = re.compile(
-	r"\bbash\s+scripts/render_prompt\.sh\s+prompts/header\.txt\b"
+	# run_plan_codex.sh resolves its sibling render_prompt.sh from its own
+	# directory (RUN_PLAN_CODEX_SUPPORT_DIR, stuck-states plan P2a).
+	r"\bbash\s+(?:scripts/|\"\$\{SUPPORT_SCRIPTS_DIR:-scripts\}/|\"\$\{RUN_PLAN_CODEX_SUPPORT_DIR\}/)render_prompt\.sh\"?\s+prompts/header\.txt\b"
 )
 
 
@@ -111,16 +115,16 @@ def test_clarify_respond_isolates_every_model_call() -> None:
 	assert "codex --ask-for-approval" not in respond
 	# Each of the three model calls has a Claude branch (Phase 5a) and the
 	# unchanged codex call it falls back to (exit 75, plan D1).
-	assert respond.count('bash scripts/clarify_isolated_run.sh ') == 6
+	assert respond.count('bash "${SUPPORT_SCRIPTS_DIR:-scripts}/clarify_isolated_run.sh" ') == 6
 	for args, rc in (
 		('"${CODEX_PROMPT_FILE}" "${CODEX_OUTPUT_FILE}" "${RUNTIME_DIR}/codex_log.txt"', "rc"),
 		('"${RUNTIME_DIR}/critic_prompt.txt" "${RUNTIME_DIR}/critic_output.txt" "${RUNTIME_DIR}/codex_log.txt"', "critic_rc"),
 		('"${CODEX_PROMPT_FILE}.v2" "${CODEX_OUTPUT_FILE}" "${RUNTIME_DIR}/codex_log.txt"', "revise_rc"),
 	):
-		assert f"bash scripts/clarify_isolated_run.sh {args} claude CLARIFY_RESPOND || {rc}=$?" in respond
-		assert f"bash scripts/clarify_isolated_run.sh {args} || {rc}=$?" in respond
+		assert f'bash "${{SUPPORT_SCRIPTS_DIR:-scripts}}/clarify_isolated_run.sh" {args} claude CLARIFY_RESPOND || {rc}=$?' in respond
+		assert f'bash "${{SUPPORT_SCRIPTS_DIR:-scripts}}/clarify_isolated_run.sh" {args} || {rc}=$?' in respond
 		assert f'if [ "${{{rc}}}" -eq 75 ]; then' in respond
-	assert respond.count("CLARIFY_CODEX_VERSION: ${{ vars.CODEX_VERSION || 'v0.114.0' }}") == 2
+	assert respond.count("CLARIFY_CODEX_VERSION: ${{ vars.CODEX_VERSION || 'v0.171.0' }}") == 2
 
 
 def test_clarify_respond_critique_uses_the_answer_step_fallback() -> None:
@@ -172,7 +176,7 @@ def test_isolated_runner_support_override_and_optional_in_container_timeout() ->
 def test_claude_image_build_failure_triggers_codex_fallback() -> None:
 	runner_text = (REPO_ROOT / "scripts" / "clarify_isolated_run.sh").read_text(encoding="utf-8")
 	claude_build = runner_text[runner_text.index('\tif ! image='):runner_text.index('\tfor account in "${claude_accounts[@]}"; do')]
-	build_script = 'set -euo pipefail\nenv() { return 1; }\nai_engine_fallback() { printf "AI_ENGINE_FALLBACK role=%s reason=%s\\n" "$1" "$2" >&2; AI_ENGINE_FALLBACK_EXIT=75; }\nengine_role=CLARIFY\nversion=v0.114.0\nclaude_version=1.0.0\nsupport=scripts\n' + claude_build
+	build_script = 'set -euo pipefail\nenv() { return 1; }\nai_engine_fallback() { printf "AI_ENGINE_FALLBACK role=%s reason=%s\\n" "$1" "$2" >&2; AI_ENGINE_FALLBACK_EXIT=75; }\nengine_role=CLARIFY\nversion=v0.171.0\nclaude_version=1.0.0\nsupport=scripts\n' + claude_build
 	build_result = subprocess.run(["bash", "-c", build_script], env={"PATH": "/usr/bin:/bin"}, capture_output=True, text=True, check=False)
 	assert build_result.returncode == 75, build_result.stderr
 	assert "AI_ENGINE_FALLBACK role=CLARIFY reason=image_build_failed" in build_result.stderr

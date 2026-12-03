@@ -8,7 +8,6 @@ import json
 import os
 import shutil
 import subprocess
-import sys
 import tempfile
 from pathlib import Path
 
@@ -65,6 +64,10 @@ def _first_difference_message(prompt_name: str, actual: str, expected: str) -> s
 
 	lines = [
 		f"{prompt_name}: assembled template differs from legacy prompt",
+		# Issue #10206: name the twin to edit so the review editor can fix the
+		# drift from the CI log alone. Leading spaces keep the line from
+		# starting a workflow command.
+		f"  fix: edit prompts/_templates/{prompt_name} (or a fragment it includes) to match prompts/{prompt_name}, or revert the edit to prompts/{prompt_name}",
 		f"  actual:   {_summary(actual)}",
 		f"  expected: {_summary(expected)}",
 	]
@@ -132,6 +135,9 @@ def test_first_difference_message_reports_offset_and_prompt_name() -> None:
 	assert repr(expected) in message, message
 	assert hashlib.sha256(actual.encode("utf-8")).hexdigest()[:12] in message, message
 	assert hashlib.sha256(expected.encode("utf-8")).hexdigest()[:12] in message, message
+	assert "edit prompts/_templates/mode-sample.txt" in message, message
+	assert "to match prompts/mode-sample.txt" in message, message
+	assert not any(line.startswith("::") for line in message.splitlines()), message
 
 	prefix_message = _first_difference_message("mode-sample.txt", "abc", "abcdef")
 	assert "mode-sample.txt" in prefix_message, prefix_message
@@ -425,6 +431,22 @@ def test_render_prompt_sh_input_already_assembled_keeps_include_line_literal() -
 	assert "Reviewer body. Overlay: X\n" in proc.stdout
 	# The untrusted include line survives as literal text (never expanded).
 	assert ' {% include "_partials/site_footer.html" %}\n' in proc.stdout
+
+
+
+def test_unblock_judge_prompt_and_template_offer_pr_check_green_not_operator_rerun() -> None:
+	# Issue #8671: a check re-run became an operator step (#8433). Both prompt
+	# copies carry the hard rule and offer the pr_check_green wait kind.
+	rule = (
+		"- Re-running a check or workflow is never an operator step. For an `ai:check-triage` item whose failure "
+		"is environmental (no code change needed), choose `wait` with `pr_check_green`."
+	)
+	for path in (PROMPTS_DIR / "mode-judge-unblock.txt", PROMPTS_DIR / "_templates" / "mode-judge-unblock.txt"):
+		text = path.read_text(encoding="utf-8")
+		assert rule in text, path
+		assert '{"kind": "pr_check_green", "pr": <number>, "check": "<check name>"}' in text, path
+		schema_lines = [line for line in text.splitlines() if line.strip().startswith('"wait_for":')]
+		assert len(schema_lines) == 1 and '"pr_check_green"' in schema_lines[0], path
 
 
 def main() -> int:

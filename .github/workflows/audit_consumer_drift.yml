@@ -5,9 +5,12 @@ name: Audit Consumer Drift
 # coding-workflows:restore-managed-workflows:v1), opened or refreshed with
 # GH_PAT. Repository variable CONSUMER_DRIFT_REPAIR_ENABLED=false keeps the
 # audit and alert but opens no pull requests (default: unset, repair on).
+# Every 6 hours since #9483: a drifted consumer whose first release newer than
+# its pin was tagged CONSUMER_PIN_MAX_AGE_SECONDS (default 86400) ago or more
+# raises the WARNING alert, even while an update pull request is open.
 on:
   schedule:
-    - cron: '0 8 * * *'
+    - cron: '0 */6 * * *'
   workflow_dispatch:
 
 env:
@@ -23,11 +26,11 @@ concurrency:
 jobs:
   audit-consumer-drift:
     if: github.repository == 'shubhodeep1/coding-workflows'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           fetch-depth: 1
 
@@ -42,6 +45,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GH_PAT }}
           PYTHONDONTWRITEBYTECODE: '1'
           CONSUMER_DRIFT_REPAIR_ENABLED: ${{ vars.CONSUMER_DRIFT_REPAIR_ENABLED || 'true' }}
+          CONSUMER_PIN_MAX_AGE_SECONDS: ${{ vars.CONSUMER_PIN_MAX_AGE_SECONDS || '86400' }}
         run: |
           set -euo pipefail
           if [ -z "${GH_TOKEN:-}" ]; then
@@ -71,6 +75,18 @@ jobs:
           mkdir -p "${STABLE_TREE}"
           git archive FETCH_HEAD workflow-templates scripts/workflow_wrapper_refs.py | tar -x -C "${STABLE_TREE}"
 
+          # Release tag times for the pin-age alarm (#9483). Fetched after the
+          # archive above, which reads FETCH_HEAD. Release tags are annotated,
+          # so creatordate is the tagger date. A failed fetch leaves an empty
+          # file: every behind consumer then fails closed (pin_unknown).
+          RELEASE_TAGS_TSV="${RUNTIME_DIR}/release_tags.tsv"
+          if git fetch --no-tags --depth=1 --filter=tree:0 origin '+refs/tags/v*:refs/tags/v*'; then
+            git for-each-ref --format='%(refname:strip=2)%09%(objectname)%09%(*objectname)%09%(creatordate:unix)' 'refs/tags/v*' > "${RELEASE_TAGS_TSV}"
+          else
+            echo "::warning::Could not fetch release tags; consumers behind stable are flagged as pin_unknown."
+            : > "${RELEASE_TAGS_TSV}"
+          fi
+
           REPAIR_ARGS=()
           if [ "${CONSUMER_DRIFT_REPAIR_ENABLED,,}" != "false" ]; then
             REPAIR_ARGS=(--repair)
@@ -85,6 +101,8 @@ jobs:
             --stable-sha "${STABLE_SHA,,}" \
             --output "${SUMMARY_JSON}" \
             --max-diff-lines 25 \
+            --release-tags-file "${RELEASE_TAGS_TSV}" \
+            --pin-max-age-seconds="${CONSUMER_PIN_MAX_AGE_SECONDS}" \
             "${REPAIR_ARGS[@]}"
 
       - name: Build report artifacts
@@ -93,6 +111,8 @@ jobs:
         env:
           SUMMARY_JSON: ${{ steps.audit.outputs.summary_json }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          # Same threshold the audit used; only names the report heading.
+          CONSUMER_PIN_MAX_AGE_SECONDS: ${{ vars.CONSUMER_PIN_MAX_AGE_SECONDS || '86400' }}
         run: |
           set -euo pipefail
           REPORT_DIR="${RUNNER_TEMP}/audit-consumer-drift-report-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
@@ -103,6 +123,7 @@ jobs:
 
           python3 - "${SUMMARY_JSON}" "${SUMMARY_MD}" "${TELEGRAM_BODY}" "${TELEGRAM_LEVEL_FILE}" "${RUN_URL}" <<'PY'
           import json
+          import os
           import sys
           from pathlib import Path
 
@@ -180,14 +201,73 @@ jobs:
           drift_results = [item for item in results if item.get("outcome") == "drift"]
           error_results = [item for item in results if item.get("outcome") == "error"]
           repairs = summary.get("repairs", [])
+          # An open sync pull request younger than the repair's stale limit
+          # (3 days) already fixes a consumer's drift, so that drift needs no
+          # one: it stays at DEBUG. A stale one (pr_stale true, or missing in an
+          # older summary) is stuck and raises the alert.
+          def covered_by_sync_pull_request(repair: dict) -> bool:
+              return (
+                  repair.get("outcome") == "skipped"
+                  and repair.get("reason") == "sync_pull_request_open"
+                  and repair.get("pr_stale") is False
+              )
+
+          covered_repairs = [repair for repair in repairs if covered_by_sync_pull_request(repair)]
+          covered_repositories = {repair.get("repository") for repair in covered_repairs}
+          alert_drift_results = [item for item in drift_results if item.get("repository") not in covered_repositories]
           # A repository the audit reports as "match" can still differ in exact
           # bytes (the integrity check compares bytes), so a restore pull request
           # or a failed repair for it must raise the level too.
           actionable_repairs = [
               repair for repair in repairs
-              if not (repair.get("outcome") == "skipped" and repair.get("reason") in ("sync_pull_request_open", "no_exact_drift"))
+              if not covered_by_sync_pull_request(repair)
+              and not (repair.get("outcome") == "skipped" and repair.get("reason") == "no_exact_drift")
           ]
-          level = "WARNING" if drift_results or error_results or actionable_repairs else "DEBUG"
+          # Pin-age alarm (#9483): a consumer behind stable for the threshold
+          # or longer, or whose pin or tag time is unknown, raises the alert
+          # even when an open update pull request covers its drift.
+          pin_stale_results = [
+              item for item in drift_results
+              if isinstance(item.get("pin_age"), dict) and item["pin_age"].get("stale") is True
+          ]
+          level = "WARNING" if alert_drift_results or error_results or actionable_repairs or pin_stale_results else "DEBUG"
+
+          def pin_age_note(result: dict) -> str:
+              pin_age = result.get("pin_age") or {}
+              pinned = pin_age.get("pinned_release") or "unknown pin"
+              newer = pin_age.get("first_newer_release") or "unknown release"
+              behind = pin_age.get("behind_seconds")
+              if isinstance(behind, int) and pin_age.get("reason") == "behind_stable":
+                  return f"pinned {pinned}, {newer} released {behind // 3600} hours ago"
+              return f"pinned {pinned}, first newer {newer} ({pin_age.get('reason', 'unknown')})"
+
+          def pin_threshold_label() -> str:
+              # Mirrors parse_pin_max_age_seconds: bad values mean 86400.
+              # Same int() parse, so "+3600" names 1 hour here as it does there.
+              try:
+                  seconds = int(os.environ.get("CONSUMER_PIN_MAX_AGE_SECONDS", "86400").strip())
+              except ValueError:
+                  seconds = 0
+              if seconds <= 0:
+                  seconds = 86400
+              if seconds % 3600 == 0:
+                  return f"{seconds // 3600} hours"
+              return f"{seconds} seconds"
+
+          # Only behind_stable was measured against the threshold; pin_unknown
+          # and tag_time_unknown fail closed and are listed on their own.
+          pin_measured_results = [item for item in pin_stale_results if item["pin_age"].get("reason") == "behind_stable"]
+          pin_unknown_results = [item for item in pin_stale_results if item["pin_age"].get("reason") != "behind_stable"]
+
+          def repair_pull_request_note(repair: dict) -> str:
+              if repair.get("reason") != "sync_pull_request_open":
+                  return ""
+              if repair.get("pr_stale") is False:
+                  return " update pull request open, fixes this drift when merged"
+              if repair.get("pr_for_release") is False:
+                  return " update pull request built for another release; close it or wait for one for the current release"
+              opened = repair.get("pr_created_at") or "unknown date"
+              return f" update pull request stuck, open since {opened}; merge or close it"
 
           lines = [
               "## Consumer Drift Audit",
@@ -218,6 +298,15 @@ jobs:
                       if diff_preview:
                           lines.extend(["", "```diff", diff_preview, "```"])
 
+          if pin_measured_results:
+              lines.extend(["", f"### Behind stable for {pin_threshold_label()} or more"])
+              for result in pin_measured_results:
+                  lines.append(f"- `{result.get('repository', 'unknown')}` — {pin_age_note(result)}")
+          if pin_unknown_results:
+              lines.extend(["", "### Behind stable, pin or release tag time unknown"])
+              for result in pin_unknown_results:
+                  lines.append(f"- `{result.get('repository', 'unknown')}` — {pin_age_note(result)}")
+
           if repairs:
               lines.extend(["", "### Restore pull requests"])
               for repair in repairs:
@@ -225,7 +314,7 @@ jobs:
                   files = ", ".join(repair.get("files") or []) or "-"
                   lines.append(
                       f"- `{repair.get('repository', 'unknown')}` — {repair.get('outcome', 'unknown')}"
-                      f" ({repair.get('reason', '')}){pr}: {files}"
+                      f" ({repair.get('reason', '')}){pr}: {files}{repair_pull_request_note(repair)}"
                   )
 
           if error_results:
@@ -238,7 +327,24 @@ jobs:
           summary_md_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
           telegram_lines = []
-          if level == "DEBUG":
+          if level == "DEBUG" and covered_repairs:
+              telegram_lines.extend(
+                  [
+                      "Consumer wrapper drift is covered by open update pull requests; nothing to do.",
+                      (
+                          f"Processed={totals.get('processed', 0)} "
+                          f"Match={totals.get('match', 0)} Drift={totals.get('drift', 0)} Error={totals.get('error', 0)}"
+                      ),
+                      "Registry: .github/ai/consumer_repos.json",
+                  ]
+                  + [
+                      f"- {repair.get('repository', 'unknown')}: update PR #{repair.get('pr_number')}"
+                      for repair in covered_repairs
+                  ]
+                  + [f"Run: {run_url}"]
+              )
+              telegram_body = "\n".join(telegram_lines)
+          elif level == "DEBUG":
               telegram_lines.extend(
                   [
                       "All consumer wrappers match the checked-out workflow templates.",
@@ -264,7 +370,13 @@ jobs:
                   ]
               )
               blocks = []
-              for result in drift_results:
+              for result in pin_measured_results:
+                  blocks.append(f"- behind stable: {result.get('repository', 'unknown')} — {pin_age_note(result)}")
+              for result in pin_unknown_results:
+                  blocks.append(f"- pin age unknown: {result.get('repository', 'unknown')} — {pin_age_note(result)}")
+              # Drift an open, fresh update pull request covers is left out:
+              # its repair line below says it is handled.
+              for result in alert_drift_results:
                   repo = result.get("repository", "unknown")
                   for item in result.get("drift_items", []):
                       block_lines = [
@@ -281,7 +393,7 @@ jobs:
                   blocks.append(f"- {repo}: {result.get('error', 'error')} ({detail})")
               for repair in repairs:
                   pr = f" PR #{repair.get('pr_number')}" if repair.get("pr_number") else ""
-                  blocks.append(f"- restore {repair.get('repository', 'unknown')}: {repair.get('outcome', 'unknown')} ({repair.get('reason', '')}){pr}")
+                  blocks.append(f"- restore {repair.get('repository', 'unknown')}: {repair.get('outcome', 'unknown')} ({repair.get('reason', '')}){pr}{repair_pull_request_note(repair)}")
               telegram_body = append_capped(blocks, telegram_lines + [f"Run: {run_url}"])
 
           telegram_body_path.write_text(telegram_body + "\n", encoding="utf-8")

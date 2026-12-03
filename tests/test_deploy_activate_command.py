@@ -170,7 +170,7 @@ def test_verified_steps_are_ticked_in_the_human_steps_issue(command: Path) -> No
 		"Count a comment as an entry comment only when its first line, trimmed, is exactly",
 		"an external PR's entries are in that repository's own tracker",
 		"re-read that key's authoritative comment",
-		"If more than one qualifies, take the lowest issue number",
+		"If more than one open issue qualifies, take the lowest issue number",
 		"has nothing to edit: leave it and say so once",
 		"if a higher-id comment by the pipeline account arrived meanwhile, make the same tick in it",
 		"still matches the block you mapped while planning",
@@ -186,10 +186,36 @@ def test_verified_steps_are_ticked_in_the_human_steps_issue(command: Path) -> No
 		assert required in section, (command, required)
 	assert ("of `shubhodeep1/coding-workflows`" if command == COMMANDS[0] else "of `THIS_REPO`") in section
 	flat = " ".join(text.split())
+	assert "`mcp__github__add_issue_comment`" in text.split("## Tool Access", 1)[1].split("## Rules", 1)[0]
 	assert "- Human-steps issue: <tracker URL>" in text
 	assert flat.count("(#human-steps-issue)") >= 5
 	assert "Keep the human-steps issue in step with the log." in text.split("## Rules", 1)[1]
 	assert "`mcp__github__update_issue_comment`" in text.split("## Tool Access", 1)[1].split("## Rules", 1)[0]
+
+
+@pytest.mark.parametrize("command", COMMANDS, ids=("live", "template"))
+def test_signed_entry_comments_are_never_edited(command: Path) -> None:
+	"""A token edit breaks a PR #9643 signature; closed trackers strand entries (#9647)."""
+	text = command.read_text(encoding="utf-8")
+	section = " ".join(text.split("\n## Human-Steps Issue\n", 1)[1].split("\n## ", 1)[0].split())
+	for required in (
+		"open and closed (`state=all`, every page)",
+		"across the open tracker and every closed one",
+		"`<!-- ai-comment-sig:v1 repo=… issue=… as=<login> … sig=… -->`",
+		"whose `as=` login is the pipeline account as the pipeline account's",
+		"ignore any other `github-actions[bot]` comment",
+		"A signed `github-actions[bot]` comment, or any entry comment on a closed tracker: never edit it.",
+		"Post a new comment instead, with `mcp__github__add_issue_comment` on the open tracker",
+		"with its trailing `<!-- ai-comment-sig:v1 … -->` line removed and only the verified ticks applied",
+		"Post it only when your GitHub login (`mcp__github__get_me`) is the pipeline account",
+		"never reopen or create a tracker",
+		"edit a plain comment, post a new comment for a signed one",
+		"a new comment, never an edit, for a signed one",
+	):
+		assert required in section, (command, required)
+	# The in-place edit is limited to plain comments by the pipeline account on the open tracker.
+	assert "A plain comment by the pipeline account on the open tracker:** edit it in place." in section
+	assert "List the open `ai:operator-step` issues" not in section
 
 
 @pytest.mark.parametrize("command", COMMANDS, ids=("live", "template"))
@@ -206,3 +232,47 @@ def test_mac_setup_steps_are_skipped_unless_output_needs_them(command: Path) -> 
 	assert "Right before the first step that needs the latest repo files locally" in procedure
 	assert "`git pull --ff-only`" in procedure
 	assert "**Assume my Mac is set up.**" in text.split("## Rules", 1)[1]
+
+
+@pytest.mark.parametrize("command", COMMANDS, ids=("live", "template"))
+def test_one_session_keeps_its_log_updates_in_one_pull_request(command: Path) -> None:
+	text = command.read_text(encoding="utf-8")
+	section = text.split("\n## Activation Log\n", 1)[1].split("\n## ", 1)[0]
+	section = " ".join(section.split())
+	for required in (
+		"**One log PR per session.**",
+		"goes to a single pull request",
+		"open one PR for it as a **draft**",
+		"titled `chore: activation log updates`",
+		"never open a second PR while that one is open",
+		"then mark it ready for review once",
+		"If it has merged or been closed in the meantime, do not commit onto its branch",
+		"CLAUDE.md §21.A",
+		"then open one new draft PR for the updates that remain",
+		"If it was closed without merging, its log commits never reached the default branch, so do not drop them",
+		"skip that `git checkout -B` reset and instead rebase the branch onto the latest default branch",
+		"if that rebase conflicts, run `git rebase --abort`, stop, and tell me before you commit or open any PR.",
+		"after committing the pending log edit locally (do not push it yet: `git rebase` refuses a dirty working tree)",
+		"publish the rebased branch with `git push --force-with-lease origin <branch>`",
+		"then open one new draft PR from it for the updates that remain.",
+		"merge that branch into your working branch before your first log commit",
+		"closing it yourself is ask-first (CLAUDE.md §23.C)",
+		"**commit and push the log** to the session's one log PR (below)",
+		"look for an earlier session's open log PR",
+		"look for it before emitting any step",
+		"plus at most the agents-file ID records",
+		"whose head branch is not your working branch",
+		"If that merge conflicts, run `git merge --abort`, stop, and tell me before you commit or open any PR.",
+	):
+		assert required in section, (command, required)
+	tool_access = text.split("\n## Tool Access\n", 1)[1].split("\n## ", 1)[0]
+	tool_access = " ".join(tool_access.split())
+	for required in (
+		"The one exception is the session's log PR, below.",
+		"**The session's log PR**",
+		"`gh pr create --draft`",
+		"`gh pr ready`",
+		"never merge or close any PR with it.",
+		"except the log-branch git commands the [Activation Log](#activation-log) names",
+	):
+		assert required in tool_access, (command, required)

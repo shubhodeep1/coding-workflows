@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -35,6 +36,23 @@ DEFAULT_INPUT_FILE = "workflow_log_report.json"
 # the model a per-run summary index.
 RUN_LIST_CAP = 100
 ERRORS_CAP = 250
+
+# Bound for the collector's per-run diagnostic status strings copied into each
+# normalized run view. Matches the collector's own
+# DIAGNOSTIC_FAILURE_REASON_MAX_CHARS (512) so values it already bounded pass
+# through unchanged; anything longer is truncated before it reaches the
+# Codex prompt context.
+RUN_DIAGNOSTIC_FIELD_MAX_CHARS = 512
+# Per-reviewer finding counts parsed by the collector from REVIEWER_FINDINGS
+# lines (Refs #10058). Names keep the collector's character set.
+REVIEWER_FINDINGS_NAME_RE = re.compile(r"^[A-Za-z0-9_./:-]{1,160}$")
+REVIEWER_FINDINGS_MAX_PER_RUN = 64
+REVIEWER_FINDINGS_COUNT_KEYS = ("raised", "lone", "lone_rejected", "lone_accepted", "shared")
+RUN_DIAGNOSTIC_STATUS_FIELDS = (
+	"log_download_status",
+	"jobs_fetch_status",
+	"diagnostic_failure_reason",
+)
 
 
 def _parse_iso8601(value: str | None) -> datetime | None:
@@ -57,6 +75,27 @@ def _to_int(value: Any, default: int = 0) -> int:
 		return int(value)
 	except (TypeError, ValueError):
 		return default
+
+
+def _run_duration_known(run: dict[str, Any]) -> bool | None:
+	"""Return whether a run row's duration is backed by real timestamps.
+
+	* None  -> the row carries neither `run_started_at` nor `updated_at`
+	(legacy run_metrics.json shape); callers omit `duration_known`.
+	* True  -> both are non-empty strings that parse as ISO-8601.
+	* False -> otherwise (missing, null, empty, non-string or unparseable).
+	The collector sets `duration_seconds = 0` whenever either timestamp
+	fails to parse, so an unparseable value counts as unknown too.
+	"""
+	if "run_started_at" not in run and "updated_at" not in run:
+		return None
+	for key in ("run_started_at", "updated_at"):
+		value = run.get(key)
+		if not isinstance(value, str) or not value.strip():
+			return False
+		if _parse_iso8601(value) is None:
+			return False
+	return True
 
 
 def _percentile(values: list[int], pct: int) -> float:
@@ -208,6 +247,20 @@ def _normalized_run_view(run: dict[str, Any]) -> dict[str, Any]:
 	cost_telemetry = run.get("cost_telemetry")
 	if isinstance(cost_telemetry, dict) and cost_telemetry:
 		view["cost_telemetry"] = dict(cost_telemetry)
+	reviewer_findings = run.get("reviewer_findings")
+	if isinstance(reviewer_findings, list) and reviewer_findings:
+		view["reviewer_findings"] = [
+			dict(entry) for entry in reviewer_findings[:REVIEWER_FINDINGS_MAX_PER_RUN] if isinstance(entry, dict)
+		]
+	# Additive diagnostic fields so the analysis can tell a missing/404 log
+	# archive or an unknown duration apart from a genuine 0s run.
+	for field_name in RUN_DIAGNOSTIC_STATUS_FIELDS:
+		field_value = run.get(field_name)
+		if isinstance(field_value, str) and field_value.strip():
+			view[field_name] = field_value[:RUN_DIAGNOSTIC_FIELD_MAX_CHARS]
+	duration_known = _run_duration_known(run)
+	if duration_known is not None:
+		view["duration_known"] = duration_known
 	return view
 
 
@@ -232,6 +285,7 @@ def _summarize_runs(runs: list[dict[str, Any]]) -> dict[str, Any]:
 		"p50_duration_seconds": _percentile(durations, 50),
 		"p95_duration_seconds": _percentile(durations, 95),
 		"cost_telemetry": aggregate_run_cost_telemetry(runs),
+		"unknown_duration_count": sum(1 for run in runs if _run_duration_known(run) is False),
 	}
 
 
@@ -247,6 +301,7 @@ def _aggregate_runs_by_key(runs: list[dict[str, Any]], key_name: str) -> dict[st
 				"failure_count": 0,
 				"cancelled_count": 0,
 				"other_count": 0,
+				"unknown_duration_count": 0,
 				"durations": [],
 				"rows": [],
 			},
@@ -261,6 +316,8 @@ def _aggregate_runs_by_key(runs: list[dict[str, Any]], key_name: str) -> dict[st
 			entry["cancelled_count"] += 1
 		else:
 			entry["other_count"] += 1
+		if _run_duration_known(run) is False:
+			entry["unknown_duration_count"] += 1
 		entry["durations"].append(_to_int(run.get("duration_seconds"), 0))
 		entry["rows"].append(run)
 
@@ -278,6 +335,103 @@ def _aggregate_runs_by_key(runs: list[dict[str, Any]], key_name: str) -> dict[st
 	return result
 
 
+def aggregate_reviewer_findings(runs: list[dict[str, Any]]) -> dict[str, Any]:
+	"""Sum the collector's per-run REVIEWER_FINDINGS entries per reviewer.
+
+	Output: review_runs (workflow_family review_autofix), runs_with_lines,
+	unavailable_runs, unavailable_lines and reviewers (sorted by name, each
+	{reviewer, runs, raised, lone, lone_rejected, lone_accepted, shared}).
+	Counts are clamped to >= 0; unavailable lines add no reviewer counts.
+	Only review_autofix runs contribute, so a matching line echoed by any
+	other trusted workflow cannot add to the totals.
+	"""
+	review_runs = 0
+	runs_with_lines = 0
+	unavailable_runs = 0
+	unavailable_lines = 0
+	per_reviewer: dict[str, dict[str, Any]] = {}
+	for run in runs:
+		if str(run.get("workflow_family") or "") != "review_autofix":
+			continue
+		review_runs += 1
+		entries = run.get("reviewer_findings")
+		if not isinstance(entries, list):
+			continue
+		valid = [
+			entry
+			for entry in entries[:REVIEWER_FINDINGS_MAX_PER_RUN]
+			if isinstance(entry, dict)
+			and isinstance(entry.get("reviewer"), str)
+			and REVIEWER_FINDINGS_NAME_RE.match(entry["reviewer"])
+			and entry.get("outcome") in ("counted", "unavailable")
+		]
+		if not valid:
+			continue
+		runs_with_lines += 1
+		run_unavailable = False
+		counted_in_run: set[str] = set()
+		for entry in valid:
+			if entry["outcome"] == "unavailable":
+				unavailable_lines += 1
+				run_unavailable = True
+				continue
+			name = entry["reviewer"]
+			totals = per_reviewer.setdefault(
+				name,
+				{"reviewer": name, "runs": 0, **dict.fromkeys(REVIEWER_FINDINGS_COUNT_KEYS, 0)},
+			)
+			if name not in counted_in_run:
+				counted_in_run.add(name)
+				totals["runs"] += 1
+			for key in REVIEWER_FINDINGS_COUNT_KEYS:
+				totals[key] += max(0, _to_int(entry.get(key), 0))
+		if run_unavailable:
+			unavailable_runs += 1
+	return {
+		"review_runs": review_runs,
+		"runs_with_lines": runs_with_lines,
+		"unavailable_runs": unavailable_runs,
+		"unavailable_lines": unavailable_lines,
+		"reviewers": [per_reviewer[name] for name in sorted(per_reviewer)],
+	}
+
+
+def _normalize_collector_coverage(raw: dict[str, Any]) -> dict[str, Any]:
+	"""Normalize the collector's optional `coverage` object (P3).
+
+	Lists keep only their non-empty string items (other items are dropped,
+	not converted); failed entries keep only string `repository` and
+	`message`; `page_limit_reached` is a bool.
+	"""
+	def _str_list(value: Any) -> list[str]:
+		if not isinstance(value, list):
+			return []
+		return [str(item) for item in value if isinstance(item, str) and item]
+
+	failed: list[dict[str, str]] = []
+	raw_failed = raw.get("repositories_failed")
+	if isinstance(raw_failed, list):
+		for item in raw_failed:
+			if not isinstance(item, dict):
+				continue
+			repository = item.get("repository")
+			if not isinstance(repository, str) or not repository:
+				continue
+			message = item.get("message")
+			failed.append(
+				{
+					"repository": repository,
+					"message": message if isinstance(message, str) else "",
+				}
+			)
+	return {
+		"repositories_requested": _str_list(raw.get("repositories_requested")),
+		"repositories_failed": failed,
+		"repositories_truncated": _str_list(raw.get("repositories_truncated")),
+		"page_limit_reached": raw.get("page_limit_reached") is True,
+	}
+
+
 def prepare_analysis_context(input_data: dict[str, Any]) -> dict[str, Any]:
 	collector_report = input_data.get("collector_report")
 	run_metrics = input_data.get("run_metrics")
@@ -287,8 +441,12 @@ def prepare_analysis_context(input_data: dict[str, Any]) -> dict[str, Any]:
 	scope: dict[str, Any] = {}
 	errors: list[dict[str, Any]] = []
 	summary: dict[str, Any] = {}
+	coverage: dict[str, Any] | None = None
 
 	if isinstance(collector_report, dict):
+		raw_coverage = collector_report.get("coverage")
+		if isinstance(raw_coverage, dict):
+			coverage = _normalize_collector_coverage(raw_coverage)
 		raw_runs = collector_report.get("runs")
 		if isinstance(raw_runs, list):
 			runs = [item for item in raw_runs if isinstance(item, dict)]
@@ -315,8 +473,19 @@ def prepare_analysis_context(input_data: dict[str, Any]) -> dict[str, Any]:
 			summary = overall
 		else:
 			summary = _summarize_runs(runs)
+			if not runs:
+				# _summarize_runs reports 0 for an empty list; with no run
+				# rows the count is unknown, as on the summary_stats path.
+				summary["unknown_duration_count"] = None
 	summary = dict(summary)
 	summary["cost_telemetry"] = aggregate_run_cost_telemetry(runs)
+	# Collector-supplied summaries never pass through _summarize_runs, so add
+	# the count here; setdefault never overwrites an existing value. With no
+	# run rows there is nothing to check, so the count is unknown (None).
+	summary.setdefault(
+		"unknown_duration_count",
+		sum(1 for run in runs if _run_duration_known(run) is False) if runs else None,
+	)
 
 	per_repo: dict[str, dict[str, Any]] = {}
 	per_workflow_family: dict[str, dict[str, Any]] = {}
@@ -344,6 +513,12 @@ def prepare_analysis_context(input_data: dict[str, Any]) -> dict[str, Any]:
 			entry = per_repo.setdefault(key, {})
 			if isinstance(entry, dict):
 				entry["cost_telemetry"] = value.get("cost_telemetry")
+				entry.setdefault("unknown_duration_count", value.get("unknown_duration_count", 0))
+		# summary_stats-only keys have no run rows to check, so their count is
+		# unknown (None -> JSON null), never a confirmed 0.
+		for entry in per_repo.values():
+			if isinstance(entry, dict):
+				entry.setdefault("unknown_duration_count", None)
 	if not per_workflow_family:
 		per_workflow_family = _aggregate_runs_by_key(runs, "workflow_family")
 	else:
@@ -352,6 +527,10 @@ def prepare_analysis_context(input_data: dict[str, Any]) -> dict[str, Any]:
 			entry = per_workflow_family.setdefault(key, {})
 			if isinstance(entry, dict):
 				entry["cost_telemetry"] = value.get("cost_telemetry")
+				entry.setdefault("unknown_duration_count", value.get("unknown_duration_count", 0))
+		for entry in per_workflow_family.values():
+			if isinstance(entry, dict):
+				entry.setdefault("unknown_duration_count", None)
 
 	normalized_runs = [_normalized_run_view(run) for run in runs]
 	failing_runs = [
@@ -375,7 +554,7 @@ def prepare_analysis_context(input_data: dict[str, Any]) -> dict[str, Any]:
 	# untruncated step logs are exported by the collector under
 	# `--log-output-dir` and shipped via the `workflow-log-output` artifact
 	# for Codex to read directly.
-	return {
+	context: dict[str, Any] = {
 		"source_files": input_data.get("source_files") or [],
 		"scope": scope,
 		"summary": summary,
@@ -385,6 +564,7 @@ def prepare_analysis_context(input_data: dict[str, Any]) -> dict[str, Any]:
 		"slow_runs": slow_runs[:RUN_LIST_CAP],
 		"recent_runs": recent_runs[:RUN_LIST_CAP],
 		"errors": errors[:ERRORS_CAP],
+		"reviewer_findings": aggregate_reviewer_findings(runs),
 		"insufficient_data": insufficient_data,
 		"analysis_guidance": (
 			"No workflow runs were available in the selected window. "
@@ -393,6 +573,11 @@ def prepare_analysis_context(input_data: dict[str, Any]) -> dict[str, Any]:
 			else ""
 		),
 	}
+	# Additive (P3): present only when the collector supplied coverage, so
+	# older reports and the run_metrics/summary_stats paths are unchanged.
+	if coverage is not None:
+		context["coverage"] = coverage
+	return context
 
 
 def resolve_dated_output_path(

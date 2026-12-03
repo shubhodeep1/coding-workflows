@@ -15,7 +15,10 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
+
+import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 STEP_SCRIPT = REPO_ROOT / "scripts" / "implement_step_prepush_test_gate.sh"
@@ -126,6 +129,10 @@ def _setup(tmp_path: Path, queue: list[dict], with_module: bool = True) -> tuple
 		"CODEX_ISOLATED_IMPLEMENT_ROOT": str(work / "sandbox"),
 		"GITHUB_WORKSPACE": str(repo),
 		"MODEL_EDITOR": "openai/test-model",
+		# Pin the scope-guard switches to their production defaults so an exported developer
+		# shell value cannot change the expected-files scope split (Refs #9775).
+		"ENFORCE_FILES_TOUCHED": "true",
+		"ALLOW_OUT_OF_SCOPE_FILES": "false",
 	})
 	return repo, env
 
@@ -430,6 +437,57 @@ def test_expected_files_is_silent_for_orchestrator_children_and_mode_off(tmp_pat
 	assert proc.returncode == 0 and proc.stdout == ""
 
 
+# --- expected-files scope split (Refs #9775) ----------------------------------------
+
+EXPECTED_TODAY = ("EXPECTED FILES (ADVISORY)\n"
+	"Tests and registries the pre-push gate expects this change to affect. This is not a scope.\n")
+OUT_OF_SCOPE_HEADING = "OUT-OF-SCOPE EXPECTED FILES (DO NOT EDIT)"
+
+
+def _expected_files(tmp_path: Path, env: dict[str, str], repo: Path, body_text: str) -> subprocess.CompletedProcess:
+	body = tmp_path / "body.txt"
+	body.write_text(body_text, encoding="utf-8")
+	return subprocess.run(["bash", str(STEP_SCRIPT), "expected-files", str(_plan(tmp_path)), str(body)], cwd=repo, env=env,
+		capture_output=True, text=True, timeout=60)
+
+
+def test_expected_files_moves_out_of_scope_paths_to_a_do_not_edit_section(tmp_path):
+	repo, env = _setup(tmp_path, [PASS])
+	proc = _expected_files(tmp_path, env, repo, "Fix.\n\nfiles_touched:\n  - lib/a.py\n")
+	assert proc.returncode == 0
+	assert OUT_OF_SCOPE_HEADING in proc.stdout, proc.stdout + proc.stderr
+	before, after = proc.stdout.split(OUT_OF_SCOPE_HEADING, 1)
+	assert "- tests/test_a.py" in after and "- tests/test_a.py" not in before
+	assert "do not edit them" in after and "in your summary" in after
+	assert "reason=expected_files_out_of_scope count=1" in proc.stderr
+	assert "reason=expected_files_out_of_scope" not in proc.stdout
+
+
+def test_expected_files_unchanged_without_a_files_touched_list(tmp_path):
+	repo, env = _setup(tmp_path, [PASS])
+	proc = _expected_files(tmp_path, env, repo, "Fix a thing.\n")
+	assert proc.returncode == 0
+	assert proc.stdout.startswith(EXPECTED_TODAY)
+	assert "- tests/test_a.py\n" in proc.stdout and proc.stdout.endswith("\n\n")
+	assert "OUT-OF-SCOPE" not in proc.stdout
+
+
+@pytest.mark.parametrize("case", ["guard_missing", "enforce_off", "allow_out_of_scope"])
+def test_expected_files_fails_open_when_the_scope_guard_is_missing_or_off(tmp_path, case):
+	repo, env = _setup(tmp_path, [PASS])
+	if case == "guard_missing":
+		(Path(env["IMPLEMENT_STAGED_SUPPORT_RUN_DIR"]) / "files_touched_scope_guard.py").unlink()
+	elif case == "enforce_off":
+		env["ENFORCE_FILES_TOUCHED"] = "false"
+	else:
+		env["ALLOW_OUT_OF_SCOPE_FILES"] = "true"
+	proc = _expected_files(tmp_path, env, repo, "Fix.\n\nfiles_touched:\n  - lib/a.py\n")
+	assert proc.returncode == 0
+	assert proc.stdout.startswith(EXPECTED_TODAY)
+	assert "- tests/test_a.py" in proc.stdout
+	assert "OUT-OF-SCOPE" not in proc.stdout
+
+
 # --- workflow wiring ------------------------------------------------------------
 
 def _steps(text: str) -> list[tuple[str, str]]:
@@ -472,7 +530,10 @@ def test_pr_body_appends_the_summary_before_the_auto_close_lint():
 
 def test_prompts_carry_the_expected_files_sentence():
 	sentence = "Update the tests and registries listed under Expected files together"
-	assert sentence in IMPLEMENT_YML.read_text(encoding="utf-8")
+	# The inline prompt lives in scripts/implement_step_run_codex_implementation.sh (#10409).
+	sys.path.insert(0, str(Path(__file__).resolve().parent))
+	from review_autofix_step_scripts import expanded_implement_text
+	assert sentence in expanded_implement_text()
 	for path in (REPO_ROOT / "prompts" / "mode-implement.txt", REPO_ROOT / "prompts" / "_templates" / "mode-implement.txt"):
 		assert sentence in path.read_text(encoding="utf-8")
 
@@ -485,3 +546,218 @@ def test_step_script_is_executable_ascii_and_defaults_its_variables():
 			'PREPUSH_TEST_GATE_LARGE_FILE_TESTS:-50', 'PREPUSH_TEST_GATE_SHARDS:-4'):
 		assert default in text
 	assert "api.github.com" not in text and "gh api" not in text
+
+
+# --- attempt journal (issue #8428, P1) ----------------------------------------------
+
+def _journal_prompt(tmp_path: Path, persist: str | None) -> str:
+	repo, env = _setup(tmp_path, [FAIL, PASS])
+	prompts = Path(env["IMPLEMENT_STAGED_SUPPORT_RUN_DIR"]).parent / "prompts"
+	shutil.copy2(REPO_ROOT / "prompts" / "mode-persist-journal-rules.txt", prompts / "mode-persist-journal-rules.txt")
+	(tmp_path / "runtime" / "attempt_journal.txt").write_text(
+		"=== BEGIN UNTRUSTED ATTEMPT JOURNAL (host-recorded; note fields are model text) ===\nrow\n=== END UNTRUSTED ATTEMPT JOURNAL ===\n",
+		encoding="utf-8")
+	env.pop("PERSIST_JOURNAL_ENABLED", None)
+	if persist is not None:
+		env["PERSIST_JOURNAL_ENABLED"] = persist
+	proc = _run_step(repo, env)
+	assert "STEP_RETURNED" in proc.stdout, proc.stderr
+	return (_work(tmp_path) / "editor_prompt.txt").read_text(encoding="utf-8")
+
+
+def test_journal_on_repair_prompt_shows_implement_deletions_and_rules(tmp_path):
+	prompt = _journal_prompt(tmp_path, "true")
+	block = prompt.split("\n=== EDITOR DELETIONS THIS ROUND ===\n", 1)[1].split("\n=== END EDITOR DELETIONS THIS ROUND ===\n", 1)[0]
+	assert "UNTRUSTED_DATA: (file) lib/a.py" in block and "UNTRUSTED_DATA: -X = 1" in block
+	assert "=== BEGIN UNTRUSTED ATTEMPT JOURNAL" in prompt
+	assert "=== ATTEMPT JOURNAL REPAIR RULES ===" in prompt
+
+
+def test_journal_off_repair_prompt_is_byte_identical(tmp_path):
+	unset = _journal_prompt(tmp_path / "a", None)
+	off = _journal_prompt(tmp_path / "b", "false")
+	assert unset == off
+	assert "EDITOR DELETIONS" not in unset and "ATTEMPT JOURNAL" not in unset
+
+
+def test_journal_rules_prompt_is_staged_and_the_helper_is_staged():
+	text = IMPLEMENT_YML.read_text(encoding="utf-8")
+	assert "prompts/mode-persist-journal-rules.txt:prompts" in text
+	assert "PERSIST_JOURNAL_ENABLED: ${{ vars.PERSIST_JOURNAL_ENABLED || 'false' }}" in text
+	steps = dict(_steps(text))
+	block = steps["Record attempt journal entry (implement)"]
+	assert "        continue-on-error: true\n" in block
+	assert "if: always() && env.PERSIST_JOURNAL_ENABLED == 'true'" in block
+	assert "--stage implement" in block and "prepush_gate/run2/result.json" in block
+	names = [name for name, _ in _steps(text)]
+	assert names.index("Record attempt journal entry (implement)") == names.index("Create Pull Request") + 1
+
+
+# --- Repair loop (issue #8427, P3) -------------------------------------------
+
+
+def _fail_n(count: int) -> dict:
+	return _result("fail", failures=[{"test": f"tests/test_a.py#{n}", "file": "tests/test_a.py", "names": ["test_x"],
+		"tail": "AssertionError\n"} for n in range(count)])
+
+
+def _loop_env(env: dict[str, str], **extra: str) -> dict[str, str]:
+	env = dict(env)
+	env["PERSIST_REPAIR_LOOP_ENABLED"] = "true"
+	env.update(extra)
+	return env
+
+
+def _loop_line(proc: subprocess.CompletedProcess) -> str:
+	lines = [line for line in proc.stderr.splitlines() if line.startswith("PERSIST repair_loop outcome=") and " turns=" in line]
+	assert len(lines) == 1, proc.stderr
+	return lines[0]
+
+
+def test_loop_repairs_while_the_failure_count_drops(tmp_path):
+	repo, env = _setup(tmp_path, [_fail_n(3), _fail_n(1), PASS])
+	proc = _run_step(repo, _loop_env(env))
+	assert "STEP_RETURNED" in proc.stdout, proc.stderr
+	assert _editor_calls(tmp_path) == 2
+	assert _docker_runs(tmp_path) == 3
+	assert all((tmp_path / "runtime" / "prepush_gate" / f"run{n}" / "result.json").is_file() for n in (1, 2, 3))
+	text = _summary(tmp_path).read_text(encoding="utf-8")
+	assert "Repair turn: ran x2" in text and "Status: **pass**" in text
+	assert _loop_line(proc) == "PERSIST repair_loop outcome=pass turns=2 stop=clean acceptance=none"
+
+
+def test_loop_stops_without_progress(tmp_path):
+	repo, env = _setup(tmp_path, [_fail_n(3), _fail_n(3)])
+	proc = _run_step(repo, _loop_env(env))
+	assert _editor_calls(tmp_path) == 1 and _docker_runs(tmp_path) == 2
+	assert "stop=no_progress" in _loop_line(proc)
+	assert "Repair turn: ran x1" in _summary(tmp_path).read_text(encoding="utf-8")
+
+
+def test_loop_honours_the_turn_cap(tmp_path):
+	repo, env = _setup(tmp_path, [_fail_n(5), _fail_n(4), _fail_n(3), _fail_n(2)])
+	proc = _run_step(repo, _loop_env(env, PERSIST_REPAIR_MAX_TURNS="2"))
+	assert _editor_calls(tmp_path) == 2 and _docker_runs(tmp_path) == 3
+	assert "turns=2 stop=max_turns" in _loop_line(proc)
+
+
+def test_loop_turn_cap_falls_back_to_three_for_bad_values(tmp_path):
+	repo, env = _setup(tmp_path, [_fail_n(5), _fail_n(4), _fail_n(3), _fail_n(2)])
+	proc = _run_step(repo, _loop_env(env, PERSIST_REPAIR_MAX_TURNS="many"))
+	assert _editor_calls(tmp_path) == 3 and _docker_runs(tmp_path) == 4
+	assert "turns=3 stop=max_turns" in _loop_line(proc)
+
+
+def test_loop_ends_on_a_reverted_repair(tmp_path):
+	repo, env = _setup(tmp_path, [_fail_n(3), PASS])
+	proc = _run_step(repo, _loop_env(env, FAKE_SYNTAX_RC="1"))
+	assert _editor_calls(tmp_path) == 1 and _docker_runs(tmp_path) == 1
+	assert "turns=0 stop=reverted" in _loop_line(proc)
+	assert "Repair turn: reverted (syntax)" in _summary(tmp_path).read_text(encoding="utf-8")
+
+
+def test_loop_stops_when_the_step_budget_cannot_fit_a_turn(tmp_path):
+	repo, env = _setup(tmp_path, [_fail_n(3), PASS])
+	proc = _run_step(repo, _loop_env(env, PREPUSH_TEST_GATE_TIMEOUT_MINUTES="53"))
+	assert _editor_calls(tmp_path) == 0 and _docker_runs(tmp_path) == 1
+	assert "turns=0 stop=budget" in _loop_line(proc)
+	assert "Repair turn: skipped (step time budget)" in _summary(tmp_path).read_text(encoding="utf-8")
+
+
+def _stage_acceptance(env: dict[str, str], tmp_path: Path, red_on_base: bool = True) -> None:
+	import sys
+	sys.path.insert(0, str(REPO_ROOT / "scripts"))
+	import acceptance_check
+	run_dir = Path(env["IMPLEMENT_STAGED_SUPPORT_RUN_DIR"])
+	for name in ("acceptance_check.py", "partial_delivery.py", "targeted_file_context.py"):
+		shutil.copy2(REPO_ROOT / "scripts" / name, run_dir / name)
+	obj = {"schema": "acceptance.v1", "state": "valid", "source": "plan", "errors": [], "checks": [],
+		"tests": [{"path": "tests/test_a.py", "name": "test_x", "red_on_base": red_on_base}],
+		"post_merge": None, "post_merge_none": "library change only"}
+	plan = tmp_path / "plan.txt"
+	plan.write_text("Implementation Plan\n\n" + acceptance_check.marker_line(obj) + "\n<!-- ai:plan-proposal:v1 -->\n", encoding="utf-8")
+	env["PLAN_FILE"] = str(plan)
+
+
+def test_red_on_base_target_passing_on_base_is_unmet_but_drives_no_repair(tmp_path):
+	# The merge-base result cannot change by editing head, so no repair turn.
+	unmet = dict(PASS, acceptance={"tests/test_a.py::test_x": {"head": "pass", "base": "pass"}})
+	repo, env = _setup(tmp_path, [unmet, PASS])
+	env = _loop_env(env)
+	_stage_acceptance(env, tmp_path)
+	proc = _run_step(repo, env)
+	assert "STEP_RETURNED" in proc.stdout, proc.stderr
+	assert _editor_calls(tmp_path) == 0 and _docker_runs(tmp_path) == 1
+	assert _loop_line(proc) == "PERSIST repair_loop outcome=pass turns=0 stop=clean acceptance=unmet"
+	scored = json.loads((tmp_path / "runtime" / "acceptance_result.json").read_text(encoding="utf-8"))
+	assert scored["state"] == "unmet" and scored["extra_unmet"] == 0
+
+
+def test_unmet_done_check_target_drives_a_repair(tmp_path):
+	unmet = dict(PASS, acceptance={"tests/test_a.py::test_x": {"head": "fail", "base": "not_run"}})
+	met = dict(PASS, acceptance={"tests/test_a.py::test_x": {"head": "pass", "base": "fail"}})
+	repo, env = _setup(tmp_path, [unmet, met])
+	env = _loop_env(env)
+	_stage_acceptance(env, tmp_path)
+	proc = _run_step(repo, env)
+	assert "STEP_RETURNED" in proc.stdout, proc.stderr
+	first_run = next(line for line in (_work(tmp_path) / "docker.log").read_text(encoding="utf-8").splitlines() if line.startswith("run "))
+	assert "dst=/inputs,readonly" in first_run
+	assert "--tests-file /inputs/tests.txt" in first_run and "--expect-baseline-fail-file /inputs/baseline_fail.txt" in first_run
+	assert _editor_calls(tmp_path) == 1 and _docker_runs(tmp_path) == 2
+	prompt = (_work(tmp_path) / "editor_prompt.txt").read_text(encoding="utf-8")
+	block = prompt.split("=== BEGIN UNTRUSTED DONE-CHECK STATUS (host-computed; targets are plan text) ===", 1)[1]
+	block = block.split("=== END UNTRUSTED DONE-CHECK STATUS ===", 1)[0]
+	assert block.strip() == "UNTRUSTED_DATA: tests/test_a.py::test_x: unmet"
+	assert "fix the change, not the test" in prompt
+	assert _loop_line(proc) == "PERSIST repair_loop outcome=pass turns=1 stop=met acceptance=met"
+	scored = json.loads((tmp_path / "runtime" / "acceptance_result.json").read_text(encoding="utf-8"))
+	assert scored["state"] == "met"
+
+
+def test_loop_off_keeps_the_docker_argv_and_writes_no_done_check_files(tmp_path):
+	repo, env = _setup(tmp_path, [_fail_n(3), _fail_n(1)])
+	_stage_acceptance(env, tmp_path)
+	proc = _run_step(repo, env)
+	assert "STEP_RETURNED" in proc.stdout, proc.stderr
+	assert "/inputs" not in (_work(tmp_path) / "docker.log").read_text(encoding="utf-8")
+	assert _editor_calls(tmp_path) == 1 and _docker_runs(tmp_path) == 2
+	assert "PERSIST repair_loop" not in proc.stderr
+	assert not (tmp_path / "runtime" / "acceptance_result.json").exists()
+	assert not (tmp_path / "runtime" / "prepush_gate" / "tests.txt").exists()
+	assert "Repair turn: ran\n" in _summary(tmp_path).read_text(encoding="utf-8")
+
+
+def test_workflows_default_the_repair_loop_switches_off():
+	for path in (IMPLEMENT_YML, REPO_ROOT / ".github" / "workflows" / "review_autofix.yml"):
+		text = path.read_text(encoding="utf-8")
+		assert "  PERSIST_REPAIR_LOOP_ENABLED: ${{ vars.PERSIST_REPAIR_LOOP_ENABLED || 'false' }}\n" in text
+		assert "  PERSIST_REPAIR_MAX_TURNS: ${{ vars.PERSIST_REPAIR_MAX_TURNS || '3' }}\n" in text
+	script = STEP_SCRIPT.read_text(encoding="utf-8")
+	assert '"${PERSIST_REPAIR_LOOP_ENABLED:-false}"' in script and '"${PERSIST_REPAIR_MAX_TURNS:-3}"' in script
+
+
+# #9775: the inline implement prompt files_touched-scope cases live in
+# tests/test_implement_inline_prompt_files_touched_scope.py and are collected
+# here, since CI already runs this file and ci.yml was outside that issue's
+# file grant. A name clash would hide a test, so it fails loudly.
+def _collect_inline_prompt_files_touched_scope_cases() -> None:
+	import importlib.util
+
+	spec = importlib.util.spec_from_file_location(
+		"implement_inline_prompt_files_touched_scope_cases",
+		Path(__file__).resolve().parent / "test_implement_inline_prompt_files_touched_scope.py",
+	)
+	cases = importlib.util.module_from_spec(spec)
+	spec.loader.exec_module(cases)
+	collected = 0
+	for case_name in dir(cases):
+		if case_name.startswith("test_") and callable(getattr(cases, case_name)):
+			assert case_name not in globals(), case_name
+			globals()[case_name] = getattr(cases, case_name)
+			collected += 1
+	# A renamed or emptied cases module must fail loudly, not collect nothing.
+	assert collected >= 5, f"only {collected} inline prompt files_touched scope cases collected"
+
+
+_collect_inline_prompt_files_touched_scope_cases()

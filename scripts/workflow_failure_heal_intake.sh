@@ -23,11 +23,33 @@
 #   2. Fetches the failed jobs + a filtered tail of their logs for the linked
 #      runs (bounded: WORKFLOW_HEAL_MAX_RUNS runs, WORKFLOW_HEAL_MAX_FAILED_JOBS
 #      jobs per run, WORKFLOW_HEAL_MAX_RUN_LOG_BYTES per job).
-#      Runs those logs link to (same repository only) are read later, after
-#      the heal-scope freeze, as evidence for the diagnosis only (#8248):
-#      WORKFLOW_HEAL_MAX_LINKED_RUNS runs (default 4, 0 turns it off), each
-#      with a step timeline and the log of its longest step
-#      (WORKFLOW_HEAL_LINKED_RUN_LOG_BYTES, default 30000).
+#      Runs those logs link to (same repository only, #8248) are read before
+#      the heal-scope freeze (the run and its jobs) and rendered after it as
+#      diagnosis evidence: WORKFLOW_HEAL_MAX_LINKED_RUNS runs (default 4, 0
+#      turns it off), each with a step timeline and the log of its longest
+#      step (WORKFLOW_HEAL_LINKED_RUN_LOG_BYTES, default 30000). For a release
+#      or promotion workflow_run report of this repository they also feed the
+#      frozen scope (#8360): each linked run's workflow file, the reusable
+#      workflows it calls (one hop) and the scripts its failed or longest step
+#      runs, read from the scope-commit tree, never from the diagnosis.
+#      WORKFLOW_HEAL_SCOPE_LINKED_WORKFLOWS_ENABLED=false (default true)
+#      turns that scope part off and leaves the frozen inputs as before.
+#      After the scope freeze, WORKFLOW_HEAL_EVIDENCE_PACK_ENABLED=true
+#      (default false) renders an `## Evidence pack` for the issue body: the
+#      failed runs' step timelines and the linked runs' timelines with their
+#      head refs, from JSON already saved (no API call), capped at
+#      WORKFLOW_HEAL_EVIDENCE_PACK_MAX_BYTES (default 12000). For a
+#      workflow_run report the same switch adds the runs started for up to 2
+#      issues the failed jobs' logs name, and (self repo only) the commits on
+#      the default branch that are not on the heal issue's target branch (the
+#      failed run's branch), at most 5 extra GitHub GETs (#8475).
+#      WORKFLOW_HEAL_CODE_REF_ROUTING_ENABLED=true (default false, P6 step 1,
+#      Refs #8434) routes a workflow-defect / inconclusive heal of this
+#      repository's workflow_run report to the branch the failing child run's
+#      code came from (a linked or issue-linked run on another branch whose
+#      workflow is in the frozen scope), writes `- **Code ran from:**
+#      <branch>@<sha>` in the body, and logs `code_ref outcome=... reason=...`;
+#      0 extra GETs with evidence-pack data, otherwise at most 3.
 #   3. Fingerprints the failure (workflow + failing step + normalised error
 #      signature) and applies the dedup / lineage / budget decision against the
 #      open + closed `ai:workflow-heal` issues (see workflow_failure_heal.py):
@@ -111,6 +133,43 @@
 #   WORKFLOW_HEAL_MAX_FAILED_JOBS         failed jobs inspected per run (default 3)
 #   WORKFLOW_HEAL_MAX_RUN_LOG_BYTES       filtered log bytes kept per job (default 60000)
 #   WORKFLOW_HEAL_LOG_TAIL_LINES          log tail lines kept per job (default 400)
+#   WORKFLOW_HEAL_SCOPE_LINKED_WORKFLOWS_ENABLED  default "true": a release or promotion
+#                                         workflow_run report's linked runs add their workflow,
+#                                         called workflows and step scripts to the frozen scope
+#                                         (#8360); "false" (any case) turns that off
+#   WORKFLOW_HEAL_OCCURRENCE_THROTTLE_SECS  default 86400: a release_blocker report that
+#                                         duplicates an open heal issue posts no occurrence
+#                                         comment and sends no alert when the pipeline account
+#                                         recorded one on that issue within this many seconds
+#                                         (other kinds are never throttled); a missing, zero or
+#                                         non-numeric value uses the default
+#   WORKFLOW_HEAL_EVIDENCE_PACK_ENABLED   default "false": only "true" adds the `## Evidence pack`
+#                                         (failed-run and linked-run step timelines) to the issue body
+#   WORKFLOW_HEAL_EVIDENCE_PACK_MAX_BYTES evidence pack byte cap (default 12000, clamped 1024-20000)
+#   WORKFLOW_HEAL_REPRODUCE_ENABLED       default "false": only "true" re-runs the extracted failing
+#                                         tests (scripts/heal_reproduce.sh) at the failing SHA against
+#                                         the workflow's last green SHA and adds `## Reproduction`
+#   WORKFLOW_HEAL_REPRODUCE_TIMEOUT_MINUTES reproduction wall time (default 10; the intake clamps 1-20)
+#   WORKFLOW_HEAL_REPRODUCE_SCRIPT        reproduction helper (default: heal_reproduce.sh next to this script; tests)
+#   WORKFLOW_HEAL_TREND_ENABLED           default "false": only "true" adds `## Run-time trend` (per-UTC-day
+#                                         n / median / p90 of the last 7 days of successful runs) to
+#                                         stall / timeout heal issues
+#                                         and `## Suspect commits` (commits since the workflow's last
+#                                         green run, their pipeline files, first-slow-day commits)
+#   WORKFLOW_HEAL_TREND_REGRESSION_RATIO  latest-day median / earlier median that counts as a
+#                                         regression (default 1.5; outside 1.0 < r <= 10 gives 1.5)
+#   WORKFLOW_HEAL_SUSPECT_SCOPE_ENABLED   default "false": only "true" adds the files changed since the
+#                                         failing workflow's last green run (GitHub compare files[], at
+#                                         most 8, pipeline roots only) to the frozen heal scope (P4)
+#   WORKFLOW_HEAL_CAUSE_GROUPING_ENABLED  default "false": only "true" adds the `cause=` header line
+#                                         (workflow, failing step, error class) to new heal issues and
+#                                         records a report with no fingerprint match but a cause match
+#                                         on a recent open heal issue as an occurrence there (P5 / D3)
+#   WORKFLOW_HEAL_CAUSE_GROUPING_DAYS     cause match window in days (default 3; the helper clamps 1-30)
+#   WORKFLOW_HEAL_RED_MAIN_GROUPING_ENABLED default "true": only "false" turns it off. A failed push CI
+#                                         run on the default branch records on the open heal issue whose
+#                                         `red-main-group=` header matches (workflow, failing job, branch)
+#                                         before any fingerprint match; new red-main heals carry it (#9823)
 #   WORKFLOW_HEAL_CONSUMER_REGISTRY       consumer registry (default .github/ai/consumer_repos.json)
 #   WORKFLOW_HEAL_PY                      path of workflow_failure_heal.py
 #   WORKFLOW_HEAL_PROMPT_FILE             diagnosis prompt (default prompts/mode-workflow-failure-heal.txt)
@@ -136,6 +195,10 @@
 #                                         carries an identity is always verified (issue #6559).
 #   WORKFLOW_HEAL_REPORT_MAX_AGE_SECONDS  max age of the identity's iat (default 3600), plus
 #                                         HEAL_INTAKE_QUEUE_WAITED_SECONDS (set by the queue step)
+#                                         or, when larger, the time since this run attempt
+#                                         started (runner wait included; one run read): for an
+#                                         engine_fallback report up front, for an identity only
+#                                         after it first failed as identity_stale
 #   WORKFLOW_HEAL_REPORT_ORIGIN           repository_dispatch | workflow_run | workflow_dispatch |
 #                                         recovery_scan (default GITHUB_EVENT_NAME, else
 #                                         repository_dispatch). recovery_scan is set only by
@@ -187,6 +250,23 @@ set -euo pipefail
 log()
 {
 	echo "WORKFLOW_HEAL $*"
+}
+
+# _heal_issue_create_detail <stderr_file> <title> <body_file>: the log fields
+# for a failed `gh issue create`, so the reason GitHub gave is visible (run
+# 41071146143 logged only issue_create_failed). Prints
+# `detail=<last 300 bytes of stderr, one line> title_bytes=<n> body_bytes=<n>`.
+# gh_retry writes its own notices first and gh's error last, hence the tail.
+# The sizes (bytes, never fewer than characters) show whether a title or body
+# could be over GitHub's limits without logging either.
+_heal_issue_create_detail()
+{
+	local err_file="$1" title="$2" body_file="$3" detail="" body_bytes="unknown"
+	if [ -s "${err_file}" ]; then
+		detail="$(tail -c 300 "${err_file}" | tr -d '\r' | tr '\n\t' '  ' | tr -cd '[:print:]' | sed -E -e 's/::[a-z]+:://g' -e 's/^ +//' -e 's/ +$//' -e 's/ +/ /g')"
+	fi
+	[ -f "${body_file}" ] && body_bytes="$(wc -c < "${body_file}" 2>/dev/null | tr -d '[:space:]')"
+	printf 'detail=%s title_bytes=%s body_bytes=%s' "${detail:-none}" "$(printf '%s' "${title}" | wc -c | tr -d '[:space:]')" "${body_bytes:-unknown}"
 }
 
 # --- Helpers (fail open if unavailable) ------------------------------------
@@ -253,6 +333,32 @@ case "${REISSUE_DEDUPE_SWITCH,,}" in
 		;;
 esac
 unset REISSUE_DEDUPE_SWITCH
+# Occurrence counter comment: on by default; "false" turns it off (every repeat
+# report is its own comment again) and any other value also turns it off with
+# a warning. See _heal_record_occurrence.
+OCCURRENCE_IN_PLACE_SWITCH="${HEAL_OCCURRENCE_IN_PLACE_ENABLED-}"
+case "${OCCURRENCE_IN_PLACE_SWITCH,,}" in
+	''|true) OCCURRENCE_IN_PLACE_ENABLED="true" ;;
+	false) OCCURRENCE_IN_PLACE_ENABLED="false" ;;
+	*)
+		OCCURRENCE_IN_PLACE_ENABLED="false"
+		echo "::warning::WORKFLOW_HEAL occurrence_update outcome=skip reason=invalid_switch" >&2
+		;;
+esac
+unset OCCURRENCE_IN_PLACE_SWITCH
+# Heal-of-heal dedupe: on by default; "false" turns it off (a heal issue's own
+# failed phase run continues the lineage as before) and any other value also
+# turns it off with a warning. See budget_decision(report_issue=...).
+HEAL_SOURCE_DEDUPE_SWITCH="${HEAL_SOURCE_DEDUPE_ENABLED-}"
+case "${HEAL_SOURCE_DEDUPE_SWITCH,,}" in
+	''|true) HEAL_SOURCE_DEDUPE_ON="true" ;;
+	false) HEAL_SOURCE_DEDUPE_ON="false" ;;
+	*)
+		HEAL_SOURCE_DEDUPE_ON="false"
+		echo "::warning::WORKFLOW_HEAL heal_source_dedupe outcome=skip reason=invalid_switch" >&2
+		;;
+esac
+unset HEAL_SOURCE_DEDUPE_SWITCH
 HEAL_LABEL="ai:workflow-heal"
 ESCALATED_LABEL="ai:workflow-heal-escalated"
 RUN_URL="${GITHUB_SERVER_URL:-https://github.com}/${SELF_REPO}/actions/runs/${GITHUB_RUN_ID:-0}"
@@ -271,12 +377,66 @@ MAX_OPEN="$(_positive_or_default "${WORKFLOW_HEAL_MAX_OPEN_ISSUES:-}" 10)"
 MAX_PER_DAY="$(_positive_or_default "${WORKFLOW_HEAL_MAX_ISSUES_PER_DAY:-}" 20)"
 MAX_RUNS="$(_positive_or_default "${WORKFLOW_HEAL_MAX_RUNS:-}" 3)"
 MAX_FAILED_JOBS="$(_positive_or_default "${WORKFLOW_HEAL_MAX_FAILED_JOBS:-}" 3)"
+# Release-gate runner wait (issue #10037): "<run_id>:<job_id>" of every read
+# job whose raw log carries a RELEASE_GATE_RUNNER_WAIT cancel_requested /
+# stop_failed line on one of the gate's watch steps.
+HEAL_RUNNER_WAIT_MATCHED=""
 MAX_LOG_BYTES="$(_positive_or_default "${WORKFLOW_HEAL_MAX_RUN_LOG_BYTES:-}" 60000)"
 LOG_TAIL_LINES="$(_positive_or_default "${WORKFLOW_HEAL_LOG_TAIL_LINES:-}" 400)"
 # Linked runs (#8248): runs the failed-job logs link to. 0 turns it off.
 MAX_LINKED_RUNS="$(_positive_or_default "${WORKFLOW_HEAL_MAX_LINKED_RUNS:-}" 4)"
 LINKED_RUN_LOG_BYTES="$(_positive_or_default "${WORKFLOW_HEAL_LINKED_RUN_LOG_BYTES:-}" 30000)"
+# Linked-run scope paths (#8360): only the literal 'false' turns them off.
+SCOPE_LINKED_WORKFLOWS_ENABLED="${WORKFLOW_HEAL_SCOPE_LINKED_WORKFLOWS_ENABLED:-true}"
+# Evidence pack (P1): only the literal 'true' turns it on.
+EVIDENCE_PACK_ENABLED="${WORKFLOW_HEAL_EVIDENCE_PACK_ENABLED:-false}"
+EVIDENCE_PACK_MAX_BYTES="$(_positive_or_default "${WORKFLOW_HEAL_EVIDENCE_PACK_MAX_BYTES:-}" 12000)"
+EVIDENCE_PACK_FILE=""
+# Reproduction (P2 step 4): only the literal 'true' turns it on.
+REPRODUCE_ENABLED="${WORKFLOW_HEAL_REPRODUCE_ENABLED:-false}"
+REPRODUCE_TIMEOUT_MINUTES="$(_positive_or_default "${WORKFLOW_HEAL_REPRODUCE_TIMEOUT_MINUTES:-}" 10)"
+REPRODUCTION_FILE=""
+REPRO_STATUS=""
+# Run-time trend (P3): only the literal 'true' turns it on.
+TREND_ENABLED="${WORKFLOW_HEAL_TREND_ENABLED:-false}"
+TREND_RATIO="${WORKFLOW_HEAL_TREND_REGRESSION_RATIO:-1.5}"
+TREND_FILE=""
+# Cause grouping (P5 / D3): only the literal 'true' turns it on.
+CAUSE_GROUPING_ENABLED="${WORKFLOW_HEAL_CAUSE_GROUPING_ENABLED:-false}"
+CAUSE_GROUPING_DAYS="$(_positive_or_default "${WORKFLOW_HEAL_CAUSE_GROUPING_DAYS:-}" 3)"
+CAUSE_KEY=""
+CAUSE_SHAPE=""
+# Red-main grouping (#9823): on by default; only "false" (any case) turns it off.
+RED_MAIN_GROUPING_ENABLED="${WORKFLOW_HEAL_RED_MAIN_GROUPING_ENABLED:-true}"
+if [ "${RED_MAIN_GROUPING_ENABLED,,}" = "false" ]; then
+	RED_MAIN_GROUPING_ENABLED="false"
+else
+	RED_MAIN_GROUPING_ENABLED="true"
+fi
+RED_MAIN_GROUP_KEY=""
+# Suspect commits (P3 steps 4 and 5): same switch. The compare files JSON is
+# the handoff for the later suspect-scope phase; the last-green cache lets the
+# suspect step reuse the reproduction step's lookup instead of a second call.
+SUSPECT_COMMITS_FILE=""
+SUSPECT_COMPARE_FILES_FILE=""
+HEAL_LAST_GREEN_CACHE_FILE="${RUNTIME_DIR}/last_green_run.json"
+# Suspect-commit scope (P4, Refs #8434): only the literal 'true' turns it on.
+# The handoff carries its last-green lookup and compare to the suspect step.
+SUSPECT_SCOPE_ENABLED="${WORKFLOW_HEAL_SUSPECT_SCOPE_ENABLED:-false}"
+SUSPECT_SCOPE_PATHS_JSON='[]'
+SUSPECT_SCOPE_HANDOFF_FILE="${RUNTIME_DIR}/suspect_scope/handoff.json"
+# Code-ref routing (P6 step 1, Refs #8434): only the literal 'true' turns it on.
+CODE_REF_ROUTING_ENABLED="${WORKFLOW_HEAL_CODE_REF_ROUTING_ENABLED:-false}"
+CODE_REF_LINE=""
+CODE_REF_OUTCOME="skipped"
+CODE_REF_REASON="disabled"
+CODE_REF_PRIOR_TARGET=""
+CODE_REF_PRIOR_SOURCE=""
 REPORT_MAX_AGE="$(_positive_or_default "${WORKFLOW_HEAL_REPORT_MAX_AGE_SECONDS:-}" 3600)"
+# Release-blocker occurrence throttle (stuck-states P4): seconds between two
+# recorded occurrences of one open release_blocker heal issue.
+OCCURRENCE_THROTTLE_SECS="$(_positive_or_default "${WORKFLOW_HEAL_OCCURRENCE_THROTTLE_SECS:-}" 86400)"
+[[ "${OCCURRENCE_THROTTLE_SECS}" =~ ^[1-9][0-9]{0,9}$ ]] || OCCURRENCE_THROTTLE_SECS=86400
 # Time this run spent in the heal intake queue (scripts/workflow_failure_heal_queue.sh)
 # does not count against the report: the age limit applies at arrival.
 QUEUE_WAITED_SECONDS="$(_positive_or_default "${HEAL_INTAKE_QUEUE_WAITED_SECONDS:-}" 0)"
@@ -335,6 +495,24 @@ if [ "${RAW_SOURCE_KIND}" = "synced_security_finding" ]; then
 	esac
 	unset SYNCED_SECURITY_SWITCH
 fi
+# Hourly alert triage reports (HEAL_ALERT_TRIAGE_KIND_ENABLED, #9394 phase 2):
+# same switch semantics as HEAL_SYNCED_SECURITY_FINDING_ENABLED above.
+if [ "${RAW_SOURCE_KIND}" = "alert_triage" ]; then
+	ALERT_TRIAGE_KIND_SWITCH="${HEAL_ALERT_TRIAGE_KIND_ENABLED:-true}"
+	case "${ALERT_TRIAGE_KIND_SWITCH,,}" in
+		true) ;;
+		false)
+			log "skip reason=alert_triage_disabled"
+			exit 0
+			;;
+		*)
+			log "warn invalid_switch name=HEAL_ALERT_TRIAGE_KIND_ENABLED"
+			log "skip reason=alert_triage_disabled"
+			exit 0
+			;;
+	esac
+	unset ALERT_TRIAGE_KIND_SWITCH
+fi
 
 PAYLOAD_FILE="${RUNTIME_DIR}/payload.json"
 if ! python3 "${HEAL_PY}" validate-payload --payload-json "${PAYLOAD_RAW_FILE}" > "${PAYLOAD_FILE}" 2> "${RUNTIME_DIR}/payload_error.txt"; then
@@ -373,6 +551,13 @@ _pf '.failure_evidence // ""' > "${FAILURE_EVIDENCE_FILE}"
 PAYLOAD_BASE_BRANCH="$(_pf '.base_branch // ""')"
 PAYLOAD_SCRIPT_REF="$(_pf '.script_ref // ""')"
 PAYLOAD_CRASH_FILE="$(_pf '.crash_file // ""')"
+# release_blocker fields (validated by validate-payload; empty for other kinds).
+BLOCKER_REASON="$(_pf '.blocker_reason // ""')"
+BLOCKER_AGE_SECS="$(_pf '.blocker_age_secs // ""')"
+BLOCKER_AGE_TEXT="an unknown time"
+if [[ "${BLOCKER_AGE_SECS}" =~ ^[0-9]{1,10}$ ]]; then
+	BLOCKER_AGE_TEXT="$(( 10#${BLOCKER_AGE_SECS} / 3600 ))h"
+fi
 
 # --- Report authentication (issue #6559) -------------------------------------
 #
@@ -393,6 +578,51 @@ _report_auth_reject()
 	tg_send_msg "Workflow failure heal intake rejected a report claiming to come from ${SOURCE_REPO} (reason ${reject_reason}); nothing was filed."$'\n'"Run: ${RUN_URL}" "WARNING" >/dev/null 2>&1 || true
 	exit 0
 }
+
+# Runner wait. The intake job can wait for a GitHub-hosted runner long after
+# the dispatch arrived: on 2026-11-13 runs 43439048054, 43496779526 and
+# 43498856864 started 1h54m to 3h25m after they were queued. The age limit
+# applies at arrival, so the credit is the time since this run attempt started
+# (GitHub's run_started_at, which covers the runner wait and the heal queue
+# wait) when that exceeds the queue wait already added above. A re-run attempt
+# starts its own clock, so a replayed report gains nothing.
+# Only an engine_fallback report reads it here, for the reporting-run age
+# check (verify-engine-reporter-run --max-age). A report that carries an
+# identity is credited by the identity_stale retry below (PR #9516), which
+# reads the run only when the first verification failed as stale; reading it
+# here as well cost a second GET of the same run (§15) and credited the same
+# wait twice.
+# CLAUDE.md §15 audit: no earlier call in this script or the workflow's earlier
+# steps reads this run, so this is one GET per engine_fallback
+# repository_dispatch report. A failed read or an unparseable time keeps the
+# queue-only credit; the result is clamped to GitHub's 24-hour queue limit.
+RUN_ATTEMPT_ELAPSED_SECONDS=""
+if [ "${REPORT_ORIGIN}" = "repository_dispatch" ] && [ "${SOURCE_KIND}" = "engine_fallback" ] \
+	&& [[ "${GITHUB_RUN_ID:-}" =~ ^[1-9][0-9]{0,19}$ ]]; then
+	run_attempt_number="${GITHUB_RUN_ATTEMPT:-1}"
+	[[ "${run_attempt_number}" =~ ^[1-9][0-9]{0,5}$ ]] || run_attempt_number=1
+	RUN_ATTEMPT_STARTED_AT="$(gh_retry gh api --method GET "repos/${SELF_REPO}/actions/runs/${GITHUB_RUN_ID}/attempts/${run_attempt_number}" --jq '.run_started_at // ""' 2>/dev/null | tr -d '[:space:]' || true)"
+	if [[ "${RUN_ATTEMPT_STARTED_AT}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]; then
+		run_attempt_started_epoch="$(date -u -d "${RUN_ATTEMPT_STARTED_AT}" +%s 2>/dev/null || true)"
+		if [[ "${run_attempt_started_epoch}" =~ ^[0-9]+$ ]]; then
+			RUN_ATTEMPT_ELAPSED_SECONDS=$(( $(date -u +%s) - run_attempt_started_epoch ))
+			[ "${RUN_ATTEMPT_ELAPSED_SECONDS}" -ge 0 ] || RUN_ATTEMPT_ELAPSED_SECONDS=0
+			[ "${RUN_ATTEMPT_ELAPSED_SECONDS}" -le 86400 ] || RUN_ATTEMPT_ELAPSED_SECONDS=86400
+		fi
+	fi
+	if [[ "${RUN_ATTEMPT_ELAPSED_SECONDS}" =~ ^[0-9]+$ ]]; then
+		# not_needed: the queue wait already credited covers this attempt's
+		# elapsed time, so max_age is unchanged (the label must not say applied).
+		run_attempt_credit_outcome="not_needed"
+		if [ "${RUN_ATTEMPT_ELAPSED_SECONDS}" -gt "$((10#${QUEUE_WAITED_SECONDS}))" ]; then
+			REPORT_MAX_AGE=$((REPORT_MAX_AGE + RUN_ATTEMPT_ELAPSED_SECONDS - 10#${QUEUE_WAITED_SECONDS}))
+			run_attempt_credit_outcome="applied"
+		fi
+		log "report_age_credit outcome=${run_attempt_credit_outcome} attempt_elapsed_seconds=${RUN_ATTEMPT_ELAPSED_SECONDS} queue_waited_seconds=$((10#${QUEUE_WAITED_SECONDS})) max_age=${REPORT_MAX_AGE}"
+	else
+		log "report_age_credit outcome=unavailable queue_waited_seconds=$((10#${QUEUE_WAITED_SECONDS})) max_age=${REPORT_MAX_AGE}"
+	fi
+fi
 
 REPORT_AUTH=""
 # recovery_scan (#7333): the hourly scan rebuilt this autofix_failure report
@@ -442,7 +672,52 @@ case "${REPORT_ORIGIN}" in
 				VERIFY_FILE="${RUNTIME_DIR}/report_identity_verify.json"
 				if ! python3 "${HEAL_PY}" verify-report-identity --token-file "${REPORT_IDENTITY_FILE}" --jwks-json "${JWKS_FILE}" \
 					--payload-json "${PAYLOAD_FILE}" --self-repo "${SELF_REPO}" --max-age "${REPORT_MAX_AGE}" > "${VERIFY_FILE}" 2>/dev/null; then
-					_report_auth_reject "$(jq -r '.reason // "verification_failed"' "${VERIFY_FILE}" 2>/dev/null | tr -cd 'a-z0-9_' | head -c 60 || echo verification_failed)"
+					IDENTITY_REJECT_REASON="$(jq -r '.reason // "verification_failed"' "${VERIFY_FILE}" 2>/dev/null | tr -cd 'a-z0-9_' | head -c 60 || echo verification_failed)"
+					# The age limit applies at arrival, and the heal-queue credit
+					# above covers only the queue. A job can also wait hours for a
+					# runner before its first step (about 3h50m for six reports
+					# on 2026-11-14, all rejected identity_stale). On a stale
+					# rejection, credit the wait since this attempt started
+					# (run_started_at, set by GitHub when the dispatch arrived;
+					# a re-run resets it, so an old report is not revived) and
+					# verify once more. CLAUDE.md §15 audit: no earlier call in
+					# this script or the queue step reads this run, and the read
+					# is made only on this path. Fails closed: when the read fails
+					# the rejection stands.
+					# Skipped when the report_age_credit block above already
+					# measured this attempt's elapsed time (an engine_fallback
+					# report that also carries an identity): REPORT_MAX_AGE then
+					# carries that wait, and adding the arrival wait again would
+					# credit the same runner wait twice and accept a report that
+					# was already stale on arrival.
+					if [ "${IDENTITY_REJECT_REASON}" = "identity_stale" ] && ! [[ "${RUN_ATTEMPT_ELAPSED_SECONDS}" =~ ^[0-9]+$ ]]; then
+						INTAKE_SELF_RUN_FILE="${RUNTIME_DIR}/intake_self_run.json"
+						INTAKE_ARRIVAL_WAITED_SECONDS=0
+						if [[ "${GITHUB_RUN_ID:-}" =~ ^[1-9][0-9]{0,19}$ ]] \
+							&& gh_api_json_to_file "${INTAKE_SELF_RUN_FILE}" gh api --method GET "repos/${SELF_REPO}/actions/runs/${GITHUB_RUN_ID}" 2>/dev/null; then
+							INTAKE_RUN_STARTED_AT="$(jq -r '.run_started_at // ""' "${INTAKE_SELF_RUN_FILE}" 2>/dev/null || true)"
+							INTAKE_RUN_STARTED_EPOCH="$(date -u -d "${INTAKE_RUN_STARTED_AT}" +%s 2>/dev/null || true)"
+							if [[ "${INTAKE_RUN_STARTED_AT}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z$ ]] && [[ "${INTAKE_RUN_STARTED_EPOCH}" =~ ^[0-9]+$ ]]; then
+								INTAKE_ARRIVAL_WAITED_SECONDS=$(( $(date -u +%s) - INTAKE_RUN_STARTED_EPOCH ))
+								[ "${INTAKE_ARRIVAL_WAITED_SECONDS}" -ge 0 ] || INTAKE_ARRIVAL_WAITED_SECONDS=0
+								[ "${INTAKE_ARRIVAL_WAITED_SECONDS}" -le 86400 ] || INTAKE_ARRIVAL_WAITED_SECONDS=86400
+							fi
+						fi
+						log "report_identity_age_credit arrival_waited_seconds=${INTAKE_ARRIVAL_WAITED_SECONDS} queue_waited_seconds=${QUEUE_WAITED_SECONDS} source=${SOURCE_REPO} kind=${SOURCE_KIND} issue=${ISSUE_NUMBER:-none}"
+						# The queue wait is part of the arrival wait, so the larger one is credited.
+						if [ "${INTAKE_ARRIVAL_WAITED_SECONDS}" -gt "$((10#${QUEUE_WAITED_SECONDS}))" ]; then
+							REPORT_MAX_AGE=$(( REPORT_MAX_AGE - 10#${QUEUE_WAITED_SECONDS} + INTAKE_ARRIVAL_WAITED_SECONDS ))
+							if python3 "${HEAL_PY}" verify-report-identity --token-file "${REPORT_IDENTITY_FILE}" --jwks-json "${JWKS_FILE}" \
+								--payload-json "${PAYLOAD_FILE}" --self-repo "${SELF_REPO}" --max-age "${REPORT_MAX_AGE}" > "${VERIFY_FILE}" 2>/dev/null; then
+								IDENTITY_REJECT_REASON=""
+							else
+								IDENTITY_REJECT_REASON="$(jq -r '.reason // "verification_failed"' "${VERIFY_FILE}" 2>/dev/null | tr -cd 'a-z0-9_' | head -c 60 || echo verification_failed)"
+							fi
+						fi
+					fi
+					if [ -n "${IDENTITY_REJECT_REASON}" ]; then
+						_report_auth_reject "${IDENTITY_REJECT_REASON}"
+					fi
 				fi
 				REPORT_AUTH="verified"
 				;;
@@ -471,6 +746,24 @@ if [ "${SOURCE_KIND}" = "synced_security_finding" ] || [ "${SOURCE_KIND}" = "syn
 		_report_auth_reject "release_mismatch"
 	fi
 fi
+# An alert_triage report (#9394 phase 2) comes only from this repository's own
+# alert-triage.yml run: the source must be this repository and the report must
+# carry a verified OIDC identity (verify-report-identity binds it to
+# <self>/.github/workflows/alert-triage.yml@ and the reporting run), whatever
+# WORKFLOW_HEAL_REQUIRE_REPORT_AUTH says. Manual, event and binding-only
+# acceptance are refused (WARNING, exit 0, nothing filed).
+ALERT_TRIAGE_REPORTER_RUN_ID=""
+if [ "${SOURCE_KIND}" = "alert_triage" ]; then
+	if [ "${SOURCE_REPO}" != "${SELF_REPO}" ]; then
+		log "skip reason=alert_triage_not_self source=${SOURCE_REPO}"
+		exit 0
+	fi
+	if [ "${REPORT_AUTH}" != "verified" ]; then
+		_report_auth_reject "alert_triage_identity_required"
+	fi
+	ALERT_TRIAGE_REPORTER_RUN_ID="$(jq -r '.claims.run_id // ""' "${VERIFY_FILE}" 2>/dev/null || echo "")"
+	[[ "${ALERT_TRIAGE_REPORTER_RUN_ID}" =~ ^[1-9][0-9]{0,19}$ ]] || _report_auth_reject "alert_triage_identity_required"
+fi
 rm -f "${REPORT_IDENTITY_FILE}" 2>/dev/null || true
 
 SKIP_REASON="$(python3 "${HEAL_PY}" skip-reason --payload-json "${PAYLOAD_FILE}" --registry-json "${REGISTRY_FILE}" --self-repo "${SELF_REPO}" 2>/dev/null || echo "")"
@@ -487,7 +780,37 @@ fi
 if [ -n "${SKIP_REASON}" ]; then
 	log "skip reason=${SKIP_REASON} source=${SOURCE_REPO} kind=${SOURCE_KIND} issue=${ISSUE_NUMBER:-none}"
 	if [ "${SKIP_REASON}" = "unregistered_source_repo" ]; then
-		tg_send_msg "Workflow failure heal intake ignored a report from unregistered repository ${SOURCE_REPO} (add it to .github/ai/consumer_repos.json to opt in)."$'\n'"Run: ${RUN_URL}" "WARNING" >/dev/null 2>&1 || true
+		# At most one WARNING per source repo per UTC day. The workflow looks up
+		# an actions/cache marker keyed by repo and day before this step and
+		# passes the hit as WORKFLOW_HEAL_UNREGISTERED_WARNED_TODAY; anything
+		# but "true" (miss, lookup failure, local run) sends the WARNING (fail
+		# open). After a WARNING the marker file and step output tell the
+		# workflow's save step to store the marker. No GitHub API call.
+		unregistered_alert_text="Workflow failure heal intake ignored a report from unregistered repository ${SOURCE_REPO} (add it to .github/ai/consumer_repos.json to opt in)."$'\n'"Run: ${RUN_URL}"
+		if [ "${WORKFLOW_HEAL_UNREGISTERED_WARNED_TODAY:-false}" = "true" ]; then
+			log "unregistered_source_repo_alert level=DEBUG reason=already_warned_today source=${SOURCE_REPO}"
+			tg_send_msg "${unregistered_alert_text}" "DEBUG" >/dev/null 2>&1 || true
+		else
+			log "unregistered_source_repo_alert level=WARNING source=${SOURCE_REPO}"
+			# tg_send_msg returns 0 even when nothing was delivered (curl failure,
+			# Telegram error, missing credentials, level filtered); the printed
+			# message_id is the only delivery signal. Mark today as warned only
+			# when Telegram accepted the WARNING, so a failed send is retried by
+			# the next report instead of downgrading the rest of the day to DEBUG.
+			unregistered_alert_msg_id="$(tg_send_msg "${unregistered_alert_text}" "WARNING" 2>/dev/null || true)"
+			if [ -n "${unregistered_alert_msg_id}" ]; then
+				# The cache path must be the same in every run (actions/cache versions
+				# entries by path), so it is not under the per-run RUNTIME_DIR.
+				unregistered_marker_path="${WORKFLOW_HEAL_UNREGISTERED_MARKER:-${RUNTIME_DIR}/heal_unregistered_warned}"
+				# Never follow a pre-existing file or symlink at the fixed path.
+				rm -f -- "${unregistered_marker_path}" 2>/dev/null || true
+				if printf '%s\n' "${SOURCE_REPO}" > "${unregistered_marker_path}" 2>/dev/null; then
+					echo "heal_unregistered_warned=true" >> "${GITHUB_OUTPUT:-/dev/null}" 2>/dev/null || true
+				fi
+			else
+				log "unregistered_source_repo_alert marker=skipped reason=not_delivered source=${SOURCE_REPO}"
+			fi
+		fi
 	fi
 	exit 0
 fi
@@ -556,11 +879,13 @@ if [ "${REPORT_AUTH}" != "event" ]; then
 		fi
 	fi
 	BIND_RUN_COUNT=0
-	# Only label-escalation reports bind their runs here; phase, autofix and
-	# workflow_run reports have their runs bound by the provenance gate below,
-	# which keeps the current run first and reads no earlier run it rejects.
+	# Only label-escalation and release_blocker reports bind their runs here;
+	# phase, autofix and workflow_run reports have their runs bound by the
+	# provenance gate below, which keeps the current run first and reads no
+	# earlier run it rejects. A release_blocker's claimed gate runs must belong
+	# to this repository and have failed (bind-report: no_bound_runs otherwise).
 	BIND_RUNS_HERE=false
-	if [ "${SOURCE_KIND}" = "issue" ] || [ "${SOURCE_KIND}" = "pull_request" ]; then
+	if [ "${SOURCE_KIND}" = "issue" ] || [ "${SOURCE_KIND}" = "pull_request" ] || [ "${SOURCE_KIND}" = "release_blocker" ]; then
 		BIND_RUNS_HERE=true
 	fi
 	while [ "${BIND_RUNS_HERE}" = "true" ] && IFS= read -r bind_run_id; do
@@ -625,6 +950,103 @@ _heal_fetch_issue_list()
 		| jq -s --arg repository "${list_repo}" 'map(. + {repository: $repository})' > "${list_out}" 2>/dev/null
 }
 
+# Login of the account this intake posts comments as (the GH_TOKEN account).
+# An earlier /user result of this run is reused (PROVENANCE_LOGIN,
+# PHASE_COMMENT_AUTHOR, HEAL_TRUSTED_AUTHOR); otherwise one /user read, kept
+# for the rest of the run. Sets HEAL_OCCURRENCE_LOGIN (empty when it cannot be
+# read); called directly, not in `$(...)`, so the value is kept.
+HEAL_OCCURRENCE_LOGIN=""
+_heal_occurrence_login()
+{
+	if [ -z "${HEAL_OCCURRENCE_LOGIN}" ]; then
+		HEAL_OCCURRENCE_LOGIN="${PROVENANCE_LOGIN:-${PHASE_COMMENT_AUTHOR:-${HEAL_TRUSTED_AUTHOR:-}}}"
+	fi
+	if [ -z "${HEAL_OCCURRENCE_LOGIN}" ]; then
+		HEAL_OCCURRENCE_LOGIN="$(gh_retry gh api --method GET user --jq '.login // empty' 2>/dev/null || true)"
+	fi
+	return 0
+}
+
+# Record one repeat report on an existing heal issue.
+#   _heal_record_occurrence <repo> <issue> <occurrence file> [<comments json>]
+# With HEAL_OCCURRENCE_IN_PLACE_ENABLED on (default) the issue keeps ONE
+# occurrence comment: the newest counter comment this account wrote is edited
+# to carry the new count and the newest reports (workflow_failure_heal.py
+# merge-occurrence); the first repeat posts that comment. An edit starts no
+# `issue_comment` wrapper run (they trigger on `created`), where every new
+# comment started four (#9200: 271 occurrence comments in two days).
+# The poller's stale auto-close reads only an issue's newest 20 comments, so a
+# counter with HEAL_OCCURRENCE_REPOST_AFTER (15) or more newer comments after
+# it is posted again as a new comment and the old one is deleted; the counter
+# then stays inside that window.
+# §15 audit: the heal issue list carries no comments. A caller that read
+# this issue's comments just before (projection `{id, author, created_at,
+# body}`) may pass that file as the 4th argument; no caller does today: the
+# heal-scope recovery read predates the diagnosis and lacks `created_at`, so
+# merging into it would widen the race below and lose `first=`. So this adds
+# one paginated comments GET per repeat report, then one PATCH (or the one
+# POST there was before, and one DELETE on a re-post). The account login reuses an earlier /user result.
+# Fail open: with the switch off, an unknown login, or a failed list or merge,
+# the report is posted as its own comment exactly as before; a failed edit
+# posts the merged body as a new comment, which the next repeat then edits.
+# Not locked: two intakes that handle the same issue at the same moment both
+# read count N, and the later write replaces the earlier one, so that report's
+# entry and one count are lost. Accepted: the reports are still in each
+# intake run's own log, and a lock would cost every repeat a second write.
+# Returns the POST / PATCH status; logs `occurrence_update outcome=...`.
+HEAL_OCCURRENCE_REPOST_AFTER=15
+_heal_record_occurrence()
+{
+	local occ_repo="$1" occ_issue="$2" occ_file="$3" occ_cached_comments="${4:-}"
+	local occ_comments="${occ_file}.comments.json" occ_merged="${occ_file}.merged.md" occ_meta="" occ_comment_id="" occ_count="" occ_newer="" occ_login=""
+	if [ "${OCCURRENCE_IN_PLACE_ENABLED}" = "true" ] && [[ "${occ_issue}" =~ ^[0-9]+$ ]]; then
+		_heal_occurrence_login
+		occ_login="${HEAL_OCCURRENCE_LOGIN}"
+	fi
+	if [ -z "${occ_login}" ]; then
+		[ "${OCCURRENCE_IN_PLACE_ENABLED}" != "true" ] || log "occurrence_update outcome=fallback reason=login_unavailable issue=${occ_issue} repo=${occ_repo}"
+		gh_retry gh api "repos/${occ_repo}/issues/${occ_issue}/comments" -F body=@"${occ_file}" >/dev/null 2>&1
+		return $?
+	fi
+	if [ -n "${occ_cached_comments}" ] && jq -e 'type == "array"' "${occ_cached_comments}" >/dev/null 2>&1; then
+		occ_comments="${occ_cached_comments}"
+	elif ! gh_retry gh api --method GET --paginate "repos/${occ_repo}/issues/${occ_issue}/comments" -F per_page=100 \
+		--jq '.[] | {id, author: (.user.login // ""), created_at, body: (.body // "")}' 2>/dev/null | jq -s '.' > "${occ_comments}" 2>/dev/null \
+		|| ! jq -e 'type == "array"' "${occ_comments}" >/dev/null 2>&1; then
+		occ_comments=""
+	fi
+	if [ -z "${occ_comments}" ] || ! occ_meta="$(python3 "${HEAL_PY}" merge-occurrence --comments-json "${occ_comments}" --occurrence-file "${occ_file}" \
+		--trusted-login "${occ_login}" --body-out "${occ_merged}" 2>/dev/null)"; then
+		log "occurrence_update outcome=fallback reason=merge_unavailable issue=${occ_issue} repo=${occ_repo}"
+		gh_retry gh api "repos/${occ_repo}/issues/${occ_issue}/comments" -F body=@"${occ_file}" >/dev/null 2>&1
+		return $?
+	fi
+	occ_comment_id="$(jq -r '.comment_id // empty' <<< "${occ_meta}" 2>/dev/null || true)"
+	occ_count="$(jq -r '.count // empty' <<< "${occ_meta}" 2>/dev/null || true)"
+	occ_newer="$(jq -r '.newer_comments // 0' <<< "${occ_meta}" 2>/dev/null || echo 0)"
+	[[ "${occ_newer}" =~ ^[0-9]+$ ]] || occ_newer=0
+	if [[ "${occ_comment_id}" =~ ^[0-9]+$ ]] && [ "${occ_newer}" -lt "${HEAL_OCCURRENCE_REPOST_AFTER}" ]; then
+		if gh_retry gh api --method PATCH "repos/${occ_repo}/issues/comments/${occ_comment_id}" -F body=@"${occ_merged}" >/dev/null 2>&1; then
+			log "occurrence_update outcome=edited issue=${occ_issue} repo=${occ_repo} comment=${occ_comment_id} count=${occ_count:-unknown}"
+			return 0
+		fi
+		log "occurrence_update outcome=fallback reason=edit_failed issue=${occ_issue} repo=${occ_repo} comment=${occ_comment_id}"
+		occ_comment_id=""
+	fi
+	if gh_retry gh api "repos/${occ_repo}/issues/${occ_issue}/comments" -F body=@"${occ_merged}" >/dev/null 2>&1; then
+		if [[ "${occ_comment_id}" =~ ^[0-9]+$ ]]; then
+			# Re-post: the buried counter is replaced by the one just posted.
+			gh_retry gh api --method DELETE "repos/${occ_repo}/issues/comments/${occ_comment_id}" >/dev/null 2>&1 \
+				|| log "warn occurrence_old_counter_delete_failed issue=${occ_issue} repo=${occ_repo} comment=${occ_comment_id}"
+			log "occurrence_update outcome=reposted issue=${occ_issue} repo=${occ_repo} replaced=${occ_comment_id} newer_comments=${occ_newer} count=${occ_count:-unknown}"
+		else
+			log "occurrence_update outcome=created issue=${occ_issue} repo=${occ_repo} count=${occ_count:-unknown}"
+		fi
+		return 0
+	fi
+	return 1
+}
+
 # HEAL_INTAKE_SCOPE_GUARD_ENABLED (#6871): on when unset, empty or "true"
 # (any letter case); any other value is off.
 _heal_intake_scope_guard_is_on()
@@ -663,12 +1085,15 @@ _git_fetch_diagnosis_ref()
 # verified reporter run, so an unverified scope there is a fault: it must not
 # exit the whole intake in the middle of its fingerprint-group loop. The same
 # holds for an engine_fallback report whose reporter_run verified
-# (ENGINE_REPORTER_RUN_REF, set before the scope inputs are frozen).
+# (ENGINE_REPORTER_RUN_REF, set before the scope inputs are frozen), and for a
+# release_blocker report whose reporter_run verified (RELEASE_BLOCKER_REPORTER_RUN_REF).
 _heal_report_claimed_no_runs()
 {
 	[ "${SOURCE_KIND:-}" != "synced_security_finding" ] \
 		&& [ "${SOURCE_KIND:-}" != "synced_check_failure" ] \
 		&& [ -z "${ENGINE_REPORTER_RUN_REF:-}" ] \
+		&& [ -z "${RELEASE_BLOCKER_REPORTER_RUN_REF:-}" ] \
+		&& [ -z "${ALERT_TRIAGE_SCOPE_PATH:-}" ] \
 		&& [ "${HEAL_SCOPE_RECOVERY_ACTIVE:-}" != "true" ] \
 		&& [ "$(jq -r '(.run_refs // []) | if type == "array" then length else -1 end' "${PAYLOAD_FILE}" 2>/dev/null || echo unknown)" = "0" ] \
 		&& [ "$(jq -r '(.run_refs // []) | if type == "array" then length else -1 end' "${PAYLOAD_RAW_FILE}" 2>/dev/null || echo unknown)" = "0" ]
@@ -871,8 +1296,7 @@ _synced_security_finding_intake()
 				python3 "${HEAL_PY}" compose-synced-security-occurrence --payload-json "${PAYLOAD_FILE}" --group-json "${ss_group}" \
 					--intake-run-url "${RUN_URL}" > "${ss_dir}/occurrence_${ss_index}.md" \
 					|| { log "error occurrence_compose_failed fp=${FP} source=${SOURCE_REPO}"; ss_skipped=$((ss_skipped + 1)); ss_failed=1; continue; }
-				if [[ "${ss_existing}" =~ ^[0-9]+$ ]] && gh_retry gh api "repos/${SELF_REPO}/issues/${ss_existing}/comments" \
-					-F body=@"${ss_dir}/occurrence_${ss_index}.md" >/dev/null 2>&1; then
+				if [[ "${ss_existing}" =~ ^[0-9]+$ ]] && _heal_record_occurrence "${SELF_REPO}" "${ss_existing}" "${ss_dir}/occurrence_${ss_index}.md"; then
 					log "duplicate fp=${FP} existing_issue=${ss_existing} occurrence=recorded source=${SOURCE_REPO}"
 					ss_occurrences=$((ss_occurrences + 1))
 					ss_links="${ss_links}"$'\n'"- occurrence on #${ss_existing}"
@@ -945,10 +1369,10 @@ _synced_security_finding_intake()
 					ss_failed=1
 					continue
 				fi
-				ss_url="$(gh_retry gh issue create --repo "${SELF_REPO}" --title "$(head -1 "${ss_title}")" --body-file "${ss_body}" --label "${HEAL_LABEL}" 2>/dev/null || echo '')"
+				ss_url="$(gh_retry gh issue create --repo "${SELF_REPO}" --title "$(head -1 "${ss_title}")" --body-file "${ss_body}" --label "${HEAL_LABEL}" 2>"${RUNTIME_DIR}/issue_create_error.txt" || echo '')"
 				ss_url="${ss_url%%[[:space:]]*}"
 				if [ -z "${ss_url}" ]; then
-					log "error issue_create_failed fp=${FP} source=${SOURCE_REPO}"
+					log "error issue_create_failed fp=${FP} source=${SOURCE_REPO} $(_heal_issue_create_detail "${RUNTIME_DIR}/issue_create_error.txt" "$(head -1 "${ss_title}")" "${ss_body}")"
 					ss_skipped=$((ss_skipped + 1))
 					ss_failed=1
 					continue
@@ -1068,8 +1492,7 @@ _synced_check_failure_intake()
 					log "error occurrence_compose_failed fp=${FP} source=${SOURCE_REPO}"
 					exit 1
 				fi
-				if [[ "${sc_existing}" =~ ^[0-9]+$ ]] && gh_retry gh api "repos/${SELF_REPO}/issues/${sc_existing}/comments" \
-					-F body=@"${sc_dir}/occurrence.md" >/dev/null 2>&1; then
+				if [[ "${sc_existing}" =~ ^[0-9]+$ ]] && _heal_record_occurrence "${SELF_REPO}" "${sc_existing}" "${sc_dir}/occurrence.md"; then
 					log "duplicate fp=${FP} existing_issue=${sc_existing} occurrence=recorded source=${SOURCE_REPO}"
 					sc_outcome="occurrence"
 					sc_link="occurrence on #${sc_existing}"
@@ -1131,10 +1554,10 @@ _synced_check_failure_intake()
 					if ! _heal_intake_scope_guard_permits_create "${SELF_REPO}" "${sc_body}" "${HEAL_LABEL}" ""; then
 						exit 1
 					fi
-					sc_url="$(gh_retry gh issue create --repo "${SELF_REPO}" --title "$(head -1 "${sc_title}")" --body-file "${sc_body}" --label "${HEAL_LABEL}" 2>/dev/null || echo '')"
+					sc_url="$(gh_retry gh issue create --repo "${SELF_REPO}" --title "$(head -1 "${sc_title}")" --body-file "${sc_body}" --label "${HEAL_LABEL}" 2>"${RUNTIME_DIR}/issue_create_error.txt" || echo '')"
 					sc_url="${sc_url%%[[:space:]]*}"
 					if [ -z "${sc_url}" ]; then
-						log "error issue_create_failed fp=${FP} source=${SOURCE_REPO}"
+						log "error issue_create_failed fp=${FP} source=${SOURCE_REPO} $(_heal_issue_create_detail "${RUNTIME_DIR}/issue_create_error.txt" "$(head -1 "${sc_title}")" "${sc_body}")"
 						exit 1
 					fi
 					log "opened issue=${sc_url} fp=${FP} gen=${sc_gen} source=${SOURCE_REPO}"
@@ -1228,7 +1651,19 @@ if [[ "${SOURCE_KIND}" == "phase_failure" || "${SOURCE_KIND}" == "autofix_failur
 	if [ "$(jq -r '.status' "${PROVENANCE_RESULT}")" != "ok" ]; then
 		PROVENANCE_REASON="$(jq -r '.reason // "verifier_error"' "${PROVENANCE_RESULT}")"
 		log "skip reason=provenance_rejected source=${SOURCE_REPO} kind=${SOURCE_KIND} issue=${ISSUE_NUMBER:-none} detail=${PROVENANCE_REASON}"
-		tg_send_msg "Workflow failure heal rejected run provenance for ${SOURCE_REPO} (${SOURCE_KIND}, issue ${ISSUE_NUMBER:-none}, reason ${PROVENANCE_REASON})."$'\n'"Run: ${RUN_URL}" "WARNING" >/dev/null 2>&1 || true
+		# Expected, correct rejections go out at DEBUG: a CI run that is not a
+		# default-branch push (a PR branch), and a cited run that finished
+		# without failing (current_run_rejected:not_failed, or no_verified_runs
+		# where every rejection is not_failed). Everything else stays WARNING.
+		PROVENANCE_ALERT_LEVEL="WARNING"
+		if jq -e '(.reason == "current_run_rejected:ci_not_default_branch_push")
+			or (.reason == "current_run_rejected:not_failed")
+			or (.reason == "no_verified_runs" and (.rejections | length) > 0 and all(.rejections[]; .reason == "not_failed"))' \
+			"${PROVENANCE_RESULT}" >/dev/null 2>&1; then
+			PROVENANCE_ALERT_LEVEL="DEBUG"
+		fi
+		log "provenance_rejected_alert level=${PROVENANCE_ALERT_LEVEL} source=${SOURCE_REPO} kind=${SOURCE_KIND} detail=${PROVENANCE_REASON}"
+		tg_send_msg "Workflow failure heal rejected run provenance for ${SOURCE_REPO} (${SOURCE_KIND}, issue ${ISSUE_NUMBER:-none}, reason ${PROVENANCE_REASON})."$'\n'"Run: ${RUN_URL}" "${PROVENANCE_ALERT_LEVEL}" >/dev/null 2>&1 || true
 		exit 0
 	fi
 	PENDING_CURRENT_RUN="$(jq -r '.pending_current_run // ""' "${PROVENANCE_RESULT}")"
@@ -1574,6 +2009,10 @@ LOG_FILES=()
 # Job logs actually fetched (placeholders for unreadable logs do not count).
 READ_JOB_LOG_COUNT=0
 RUN_COUNT=0
+# Runs whose every failed job lost its do-runner droplet (DigitalOcean runners
+# plan, goal G6); they are left out of the evidence below.
+RUNNER_LOST_RUN_COUNT=0
+RUNNER_LOST_DIR="${RUNTIME_DIR}/runner-lost"
 
 while IFS=$'\t' read -r run_id run_url; do
 	[ -n "${run_id}" ] || continue
@@ -1648,6 +2087,40 @@ while IFS=$'\t' read -r run_id run_url; do
 		log "skip reason=provenance_rejected source=${SOURCE_REPO} kind=${SOURCE_KIND} issue=${ISSUE_NUMBER:-none} detail=current_run_no_failed_job"
 		exit 0
 	fi
+	# Lost DigitalOcean runner (docs/plans/digitalocean-runners-for-consumer-pipelines-plan.md,
+	# goal G6): when every failed job of this run ran on a do-runner droplet and
+	# GitHub annotated it as a lost runner, the runner scaler re-runs the job, so
+	# this run is no code evidence. CLAUDE.md §15 audit: the jobs response above
+	# carries labels but no annotations, and no earlier intake call reads check-run
+	# annotations, so one annotations read per candidate job is added, at most
+	# RUNNER_LOST_MAX_JOBS (10) per run and only for runs whose every failed job
+	# ran on do-runner (none for a consumer that never set PIPELINE_RUNS_ON). Any
+	# read failure leaves that job without evidence, so the run is reported as
+	# before (fail-open towards filing).
+	# Only a first attempt is checked: the scaler re-runs a lost job once, so a
+	# re-run that lost its droplet again (a job that kills its runner) is reported.
+	runner_lost_job_ids=""
+	if [ "$(jq -r '.run_attempt // 1' "${RUN_INFO_FILE}" 2>/dev/null || echo 1)" = "1" ]; then
+		runner_lost_job_ids="$(python3 "${HEAL_PY}" runner-lost-candidates --jobs-json "${JOBS_FILE}" 2>/dev/null || true)"
+	fi
+	if [ -n "${runner_lost_job_ids}" ]; then
+		run_lost_dir="${RUNNER_LOST_DIR}/run-${run_id}"
+		mkdir -p "${run_lost_dir}"
+		while IFS= read -r lost_job_id; do
+			[[ "${lost_job_id}" =~ ^[0-9]+$ ]] || continue
+			# One attempt per read, so the bound above is a request count: a failed
+			# read already reports the run. An Actions job's check-run id is its job
+			# id; runner-lost-candidates drops a job whose check_run_url says otherwise.
+			GH_RETRY_MAX_ATTEMPTS=1 gh_api_json_to_file "${run_lost_dir}/${lost_job_id}.json" gh api --method GET "repos/${SOURCE_REPO}/check-runs/${lost_job_id}/annotations" -F per_page=100 2>/dev/null \
+				|| rm -f "${run_lost_dir}/${lost_job_id}.json"
+		done <<< "${runner_lost_job_ids}"
+		if [ "$(python3 "${HEAL_PY}" runner-lost --jobs-json "${JOBS_FILE}" --annotations-dir "${run_lost_dir}" 2>/dev/null || echo false)" = "true" ]; then
+			RUNNER_LOST_RUN_COUNT=$((RUNNER_LOST_RUN_COUNT + 1))
+			log "runner_lost outcome=skipped run=${run_id} source=${SOURCE_REPO}"
+			continue
+		fi
+		log "runner_lost outcome=not_runner_lost run=${run_id} source=${SOURCE_REPO}"
+	fi
 	SELECTED_JOBS_FILE="${LOG_DIR}/run-${run_id}-selected.json"
 	python3 "${HEAL_PY}" select-evidence-jobs --jobs-json "${JOBS_FILE}" --kind "${SOURCE_KIND}" --limit "${MAX_FAILED_JOBS}" > "${SELECTED_JOBS_FILE}"
 	JOB_COUNT=0
@@ -1675,6 +2148,25 @@ while IFS=$'\t' read -r run_id run_url; do
 				# A log whose filtering failed was emptied above and is not readable evidence.
 				READ_JOB_LOG_COUNT=$((READ_JOB_LOG_COUNT + 1))
 			fi
+			# Issue #10037: the marker must start a log line (after the runner
+			# timestamp) and the failing step must be a gate watch step (every
+			# step of test-and-mark-stable.yml that runs
+			# dispatch_and_watch_workflow_run.sh, plus Phase 4 and the alt-model
+			# wait (dispatch_and_watch_workflow_run.sh --alt-model-runner-wait); exact names), so
+			# text echoed from a model or an issue cannot suppress a report.
+			# The watch step must also be the job's only failed step (read from
+			# the run's jobs file already on disk): a real failure in a later
+			# always() step of the same job (soft-error analyser, cleanup) is
+			# filed as before. An unreadable jobs file never matches (fail closed).
+			if [ "${SOURCE_KIND}" = "workflow_run" ] \
+				&& grep -qE '^[^ ]+ RELEASE_GATE_RUNNER_WAIT outcome=(cancel_requested|stop_failed) ' "${RAW_LOG}" 2>/dev/null \
+				&& [ "$(jq -r --arg jid "${job_id}" --arg step "${failing_step}" '[.jobs[]? | select((.id | tostring) == $jid) | .steps[]? | select(.conclusion == "failure" or .conclusion == "timed_out") | (.name // "")] | if length == 1 and .[0] == $step then "only" else "other" end' "${JOBS_FILE}" 2>/dev/null || echo other)" = "only" ]; then
+				case "${failing_step}" in
+					"Phase 4: Wait for review & autofix to complete"|"Dispatch & watch — "*|"Dispatch internal-orchestrate.yml with multi-issue project"|"Dispatch internal-validate.yml standalone"|"Wait for clarify→plan→implement (alt-model)")
+						HEAL_RUNNER_WAIT_MATCHED="${HEAL_RUNNER_WAIT_MATCHED} ${run_id}:${job_id}"
+						;;
+				esac
+			fi
 			rm -f "${RAW_LOG}"
 			if [ "${SOURCE_KIND}" = "phase_failure" ] && [ "${RUN_COUNT}" -eq 1 ] && [ -s "${FILTERED_LOG}" ]; then
 				LOG_FILES+=("${FILTERED_LOG}")
@@ -1693,6 +2185,30 @@ while IFS=$'\t' read -r run_id run_url; do
 	done < <(jq -r '.[] | [(.id|tostring), (.name // ""), (.workflow_name // ""), ((.steps // []) | map(select((.conclusion // "") | IN("failure","timed_out","cancelled"))) | first | .name // ""), .selection]
 		| map(gsub("[\\t\\n\\r]"; " ")) | @tsv' "${SELECTED_JOBS_FILE}")
 done < <(jq -r '.run_refs[] | [.run_id, .url] | @tsv' "${PAYLOAD_FILE}")
+
+# Every examined run lost its do-runner droplet: an
+# infrastructure failure the runner scaler handles, not a heal case. A run
+# dropped for any other reason (unverified, jobs unreadable) keeps the report
+# on the normal path (fail-open towards filing). That includes a claimed run of
+# an issue / pull_request report dropped at binding because its jobs could not
+# be read (`run_not_in_source_repo`): it never reaches the loop, so it is added
+# to the counted total here. The total is deliberately not capped at MAX_RUNS:
+# a claimed run past that cap (dropped at binding as `run_not_in_source_repo`
+# because binding never read its jobs, or counted by the loop just before its
+# `break`) was never examined, so it must keep the total above the lost count
+# and the report on the normal path.
+RUNNER_LOST_BIND_DROPPED=0
+if [ -s "${BIND_RESULT_FILE:-}" ]; then
+	RUNNER_LOST_BIND_DROPPED="$(jq '[.dropped[]? | select(.reason == "run_not_in_source_repo")] | length' "${BIND_RESULT_FILE}" 2>/dev/null || echo 1)"
+	[[ "${RUNNER_LOST_BIND_DROPPED}" =~ ^[0-9]+$ ]] || RUNNER_LOST_BIND_DROPPED=1
+fi
+RUNNER_LOST_EXAMINED_RUNS=$((RUN_COUNT + RUNNER_LOST_BIND_DROPPED))
+if [ "${RUNNER_LOST_RUN_COUNT}" -gt 0 ] && [ "${RUNNER_LOST_RUN_COUNT}" -eq "${RUNNER_LOST_EXAMINED_RUNS}" ] \
+	&& [ "$(jq 'length' "${SUMMARIES_FILE}" 2>/dev/null || echo 0)" = "0" ]; then
+	VALIDATION_ROUTE_SKIP_REASON="runner_lost"
+	log "skip reason=runner_lost source=${SOURCE_REPO} kind=${SOURCE_KIND} issue=${ISSUE_NUMBER:-none} runs=${RUNNER_LOST_RUN_COUNT}"
+	exit 0
+fi
 
 if { [ "${SOURCE_KIND}" = "phase_failure" ] || [ "${SOURCE_KIND}" = "validation_failure" ]; } && [ -n "${PENDING_CURRENT_RUN}" ] \
 	&& ! jq -e --arg run_id "${PENDING_CURRENT_RUN}" 'any(.[]; .run_id == $run_id)' "${SUMMARIES_FILE}" >/dev/null 2>&1; then
@@ -1753,6 +2269,41 @@ if [ "${SOURCE_KIND}" = "workflow_run" ] && [ "${#LOG_FILES[@]}" -gt 0 ]; then
 	esac
 fi
 
+# A release gate run whose only failed jobs are watch steps that ended as a
+# runner wait (issue #10037, G4): the gate tried to stop itself because a
+# child run waited for a runner, not because a test failed. Every failed job
+# of the current run (same filter as the provenance check) must have been
+# read and carry the marker on a watch step; any other mix files as before.
+if [ "${SOURCE_KIND}" = "workflow_run" ] && [ -n "${HEAL_RUNNER_WAIT_MATCHED}" ]; then
+	case "${PAYLOAD_WORKFLOW_NAME}" in
+		"Test & Mark Stable Release"|"Test & Mark Stable Release "*)
+			HEAL_RUNNER_WAIT_RUN_ID="$(jq -r '.run_refs[0].run_id // "" | tostring' "${PAYLOAD_FILE}" 2>/dev/null || echo "")"
+			HEAL_RUNNER_WAIT_JOBS_FILE="${LOG_DIR}/run-${HEAL_RUNNER_WAIT_RUN_ID}-jobs.json"
+			HEAL_RUNNER_WAIT_FAILED_IDS=""
+			if [[ "${HEAL_RUNNER_WAIT_RUN_ID}" =~ ^[0-9]+$ ]] && [ -s "${HEAL_RUNNER_WAIT_JOBS_FILE}" ]; then
+				HEAL_RUNNER_WAIT_FAILED_IDS="$(jq -r '[.jobs[]? | select((.conclusion == "failure" or .conclusion == "timed_out")
+					and (.name | type == "string") and .name != "heal-report"
+					and (.name | endswith("/ heal-report") | not)) | (.id | tostring)] | join(" ")' "${HEAL_RUNNER_WAIT_JOBS_FILE}" 2>/dev/null || echo "")"
+			fi
+			if [ -n "${HEAL_RUNNER_WAIT_FAILED_IDS}" ]; then
+				HEAL_RUNNER_WAIT_ALL=true
+				HEAL_RUNNER_WAIT_COUNT=0
+				for heal_runner_wait_job in ${HEAL_RUNNER_WAIT_FAILED_IDS}; do
+					HEAL_RUNNER_WAIT_COUNT=$((HEAL_RUNNER_WAIT_COUNT + 1))
+					case " ${HEAL_RUNNER_WAIT_MATCHED} " in
+						*" ${HEAL_RUNNER_WAIT_RUN_ID}:${heal_runner_wait_job} "*) ;;
+						*) HEAL_RUNNER_WAIT_ALL=false ;;
+					esac
+				done
+				if [ "${HEAL_RUNNER_WAIT_ALL}" = true ] && [ "${HEAL_RUNNER_WAIT_COUNT}" -le "${MAX_FAILED_JOBS}" ]; then
+					log "skip reason=release_gate_runner_wait run=${HEAL_RUNNER_WAIT_RUN_ID} jobs=${HEAL_RUNNER_WAIT_COUNT}"
+					exit 0
+				fi
+			fi
+			;;
+	esac
+fi
+
 # A release / default-branch run of this repository that failed only because
 # the model provider was unavailable (evidence in its logs confirmed by a live
 # probe, scripts/provider_outage.py) is recorded on the repo-wide provider
@@ -1797,6 +2348,17 @@ if [ "${SOURCE_KIND}" = "engine_fallback" ]; then
 	FIRST_WORKFLOW_NAME="ai-engine-fallback"
 	FIRST_FAILING_STEP="${ENGINE_ROLE}"
 	SIGNATURE="${ENGINE_REASON}"
+elif [ "${SOURCE_KIND}" = "release_blocker" ] && [ "${READ_JOB_LOG_COUNT}" -eq 0 ]; then
+	# A release-health blocker without a readable failed gate log (D2 of the
+	# stuck-states P4 plan): key on the producer and the validated reason only.
+	# The evidence is producer text that changes between ticks (ages, run ids),
+	# so it never enters the fingerprint; the same reason on another SHA joins
+	# the same issue. A blocker whose bound gate runs gave readable logs takes
+	# the log-signature branch below and lands on the gate failure's own issue.
+	BLOCKER_REASON="$(_pf '.blocker_reason // ""')"
+	FIRST_WORKFLOW_NAME="${PAYLOAD_WORKFLOW_NAME}"
+	FIRST_FAILING_STEP="blocker:${BLOCKER_REASON}"
+	SIGNATURE="release-blocker:${BLOCKER_REASON}"
 elif [ "${SOURCE_KIND}" = "validation_failure" ]; then
 	# A harness-owned runtime validation failure: one heal issue per stage,
 	# reason and normalised error signature, across consumers (Q14). The
@@ -1809,6 +2371,14 @@ elif [ "${SOURCE_KIND}" = "validation_failure" ]; then
 	FIRST_WORKFLOW_NAME="validation-harness"
 	FIRST_FAILING_STEP="${VALIDATION_STAGE}:${VALIDATION_REASON}"
 	SIGNATURE="${VALIDATION_SIGNATURE}"
+elif [ "${SOURCE_KIND}" = "alert_triage" ]; then
+	# An hourly alert triage report (#9394 phase 2): one heal issue per alert
+	# group fingerprint (validated 64-hex). These three inputs give the same
+	# hash as heal_fp() in scripts/alert_triage.py, so its already_tracked
+	# check finds the issue this opens.
+	FIRST_WORKFLOW_NAME="${PAYLOAD_WORKFLOW_NAME}"
+	FIRST_FAILING_STEP="alert_triage"
+	SIGNATURE="alert-triage:${PAYLOAD_FAILURE_FINGERPRINT}"
 elif [ "${SOURCE_KIND}" = "autofix_failure" ]; then
 	# The review job's log ends the same way for every failure class
 	# ("Process completed with exit code 1"), so the reporter's own reason and
@@ -1867,6 +2437,119 @@ if [ "${REPORT_AUTH}" = "reconstructed" ] && [ "${FP}" != "${RECOVERY_SCAN_EXPEC
 	log "heal_scope_recovery outcome=skip reason=fingerprint_mismatch issue=${RECOVERY_SCAN_EXPECTED_ISSUE} fp=${FP} expected_fp=${RECOVERY_SCAN_EXPECTED_FP}"
 	exit 0
 fi
+
+# --- Cause grouping (P5 / D3) -----------------------------------------------
+# Behind WORKFLOW_HEAL_CAUSE_GROUPING_ENABLED (only the literal 'true'): a
+# secondary key over (workflow name, failing step, error class) so a report
+# whose signature differs by one error line joins a recent open heal issue of
+# the same cause (#8376 / #8391). Only workflow_run and phase_failure reports
+# whose signature came from real error lines are eligible. All inputs are
+# local files already saved (signature, the current run's jobs JSON, the job
+# logs): no API call. A helper failure leaves grouping off for this report.
+_heal_cause_key()
+{
+	[ "${CAUSE_GROUPING_ENABLED}" = true ] || return 0
+	local cause_dir="${RUNTIME_DIR}/cause" cause_json="" cause_conclusion="failure" cause_run_id="" cause_tests=""
+	if [ "${SOURCE_KIND}" != "workflow_run" ] && [ "${SOURCE_KIND}" != "phase_failure" ]; then
+		log "cause outcome=skipped reason=ineligible_kind"
+		return 0
+	fi
+	if [ "${REPORT_AUTH}" = "reconstructed" ]; then
+		log "cause outcome=skipped reason=reconstructed"
+		return 0
+	fi
+	if [ -z "${FIRST_FAILING_STEP:-}" ]; then
+		log "cause outcome=skipped reason=no_step"
+		return 0
+	fi
+	case "${SIGNATURE:-}" in
+		""|no-error-lines|phase:*|label:*)
+			log "cause outcome=skipped reason=no_signature"
+			return 0
+			;;
+	esac
+	rm -rf "${cause_dir}"
+	mkdir -p "${cause_dir}" || return 1
+	printf '%s' "${SIGNATURE}" > "${cause_dir}/signature.txt" || return 1
+	# Same conclusion rule as the run-time trend: the current run (run_refs[0]) only.
+	cause_run_id="$(jq -r '.run_refs[0].run_id // "" | tostring' "${PAYLOAD_FILE}" 2>/dev/null || true)"
+	if [[ "${cause_run_id}" =~ ^[0-9]+$ ]] && [ -s "${LOG_DIR}/run-${cause_run_id}-jobs.json" ] \
+		&& jq -e '[(if type == "object" then (.jobs // []) else . end)[]? | objects | .conclusion?] | any(. == "timed_out")' \
+			"${LOG_DIR}/run-${cause_run_id}-jobs.json" >/dev/null 2>&1; then
+		cause_conclusion="timed_out"
+	fi
+	# Same local extraction as FAILING_TESTS_JSON below (reads job logs only).
+	cause_tests="$(python3 "${HEAL_PY}" heal-scope failing-tests --log-files "${LOG_DIR}"/run-*-job-*.txt 2>/dev/null || echo '{"names":[],"files":[]}')"
+	printf '%s' "${cause_tests}" > "${cause_dir}/failing_tests.json" || return 1
+	if ! cause_json="$(python3 "${HEAL_PY}" cause-key --workflow-name "${FIRST_WORKFLOW_NAME}" --failing-step "${FIRST_FAILING_STEP}" \
+		--signature-file "${cause_dir}/signature.txt" --job-conclusion "${cause_conclusion}" \
+		--failing-tests-json "${cause_dir}/failing_tests.json" 2>/dev/null)" \
+		|| ! jq -e '(.cause | type == "string" and test("^[0-9a-f]{64}$")) and (.shape | type == "string" and test("^[a-z_]{1,20}$"))' <<< "${cause_json}" >/dev/null 2>&1; then
+		log "cause outcome=skipped reason=helper_failed"
+		return 0
+	fi
+	CAUSE_KEY="$(jq -r '.cause' <<< "${cause_json}")"
+	CAUSE_SHAPE="$(jq -r '.shape' <<< "${cause_json}")"
+	log "cause outcome=ok shape=${CAUSE_SHAPE} cause=${CAUSE_KEY}"
+	return 0
+}
+_heal_cause_key || { CAUSE_KEY=""; CAUSE_SHAPE=""; log "cause outcome=skipped reason=helper_failed"; }
+
+# --- Red-main grouping (#9823, plan Phase 2) ----------------------------------
+# Behind WORKFLOW_HEAL_RED_MAIN_GROUPING_ENABLED (default true): a failed push
+# CI run on the default branch gets a key over (workflow name, failing job,
+# branch), so every red-main run failing in the same job records on one open
+# heal issue whatever its error text. The run facts (event, head branch,
+# workflow path) come from the provenance-verified run object saved above and
+# the failing job from the jobs listing (SUMMARIES_FILE): local files only, no
+# API call. Any failure leaves grouping off for this report (fail open).
+_heal_red_main_group_key()
+{
+	local red_main_run_id="" red_main_run_json="" red_main_event="" red_main_branch="" red_main_path=""
+	local red_main_job="" red_main_workflow="" red_main_json="" red_main_reason=""
+	if [ "${RED_MAIN_GROUPING_ENABLED}" != "true" ]; then
+		log "red_main_group key= outcome=skipped reason=disabled"
+		return 0
+	fi
+	if [ "${SOURCE_KIND}" != "workflow_run" ]; then
+		log "red_main_group key= outcome=skipped reason=ineligible_kind"
+		return 0
+	fi
+	if [ "${REPORT_AUTH}" = "reconstructed" ]; then
+		log "red_main_group key= outcome=skipped reason=reconstructed"
+		return 0
+	fi
+	red_main_run_id="$(jq -r '.run_refs[0].run_id // "" | tostring' "${PAYLOAD_FILE}" 2>/dev/null || true)"
+	if ! [[ "${red_main_run_id}" =~ ^[0-9]+$ ]] || [ -z "${PROVENANCE_RUNS:-}" ] || [ ! -s "${PROVENANCE_RUNS}" ]; then
+		log "red_main_group key= outcome=skipped reason=no_verified_run"
+		return 0
+	fi
+	red_main_run_json="$(jq -c --arg id "${red_main_run_id}" '.[$id] // empty | objects' "${PROVENANCE_RUNS}" 2>/dev/null || true)"
+	if [ -z "${red_main_run_json}" ]; then
+		log "red_main_group key= outcome=skipped reason=no_verified_run"
+		return 0
+	fi
+	red_main_event="$(jq -r '.event // "" | tostring' <<< "${red_main_run_json}" 2>/dev/null || true)"
+	red_main_branch="$(jq -r '.head_branch // "" | tostring' <<< "${red_main_run_json}" 2>/dev/null || true)"
+	red_main_path="$(jq -r '.path // "" | tostring' <<< "${red_main_run_json}" 2>/dev/null || true)"
+	red_main_job="$(jq -r --arg id "${red_main_run_id}" 'map(select((.run_id | tostring) == $id and (.job_name // "") != "")) | first | .job_name // ""' "${SUMMARIES_FILE}" 2>/dev/null || true)"
+	red_main_workflow="$(jq -r --arg id "${red_main_run_id}" 'map(select((.run_id | tostring) == $id and (.workflow_name // "") != "")) | first | .workflow_name // ""' "${SUMMARIES_FILE}" 2>/dev/null || true)"
+	[ -n "${red_main_workflow}" ] || red_main_workflow="${FIRST_WORKFLOW_NAME:-}"
+	if ! red_main_json="$(python3 "${HEAL_PY}" red-main-group-key --workflow-name "${red_main_workflow}" --failing-job "${red_main_job}" \
+		--branch "${red_main_branch}" --default-branch "${PROVENANCE_DEFAULT_BRANCH:-}" --event "${red_main_event}" \
+		--workflow-path "${red_main_path}" 2>/dev/null)" \
+		|| ! jq -e '(.key | type == "string" and test("^([0-9a-f]{64})?$")) and (.reason | type == "string" and test("^[a-z_]{1,40}$"))' <<< "${red_main_json}" >/dev/null 2>&1; then
+		log "red_main_group key= outcome=skipped reason=helper_failed"
+		return 0
+	fi
+	red_main_reason="$(jq -r '.reason' <<< "${red_main_json}")"
+	RED_MAIN_GROUP_KEY="$(jq -r '.key' <<< "${red_main_json}")"
+	if [ -z "${RED_MAIN_GROUP_KEY}" ]; then
+		log "red_main_group key= outcome=skipped reason=${red_main_reason}"
+	fi
+	return 0
+}
+_heal_red_main_group_key || { RED_MAIN_GROUP_KEY=""; log "red_main_group key= outcome=skipped reason=helper_failed"; }
 
 # --- Dedup / lineage / budget ----------------------------------------------
 
@@ -1938,6 +2621,24 @@ fi
 if { [ "${SOURCE_KIND}" = "autofix_failure" ] || [ "${SOURCE_KIND}" = "phase_failure" ]; } && [[ "${ISSUE_NUMBER}" =~ ^[0-9]+$ ]]; then
 	BUDGET_ARGS+=(--source-key "${SOURCE_REPO}#${ISSUE_NUMBER}" --source-head-branch "${HEAD_BRANCH}")
 fi
+# Heal-of-heal dedupe: a heal issue's own failed clarify / plan / implement run
+# is recorded on that heal issue as an occurrence, never filed as a new heal
+# issue for the heal issue. It is not diagnosed and not escalated here: only a
+# run that fails with the issue's own fingerprint (or its own cause, inside the
+# cause-grouping window) is escalated (below), and
+# stall recovery's budgets bound the retries. The budget checks the number
+# against the GitHub heal-issue list, not against the report's labels.
+if [ "${HEAL_SOURCE_DEDUPE_ON}" = "true" ] && [ "${SOURCE_KIND}" = "phase_failure" ] && [[ "${ISSUE_NUMBER}" =~ ^[0-9]+$ ]]; then
+	BUDGET_ARGS+=(--report-issue "${SOURCE_REPO}#${ISSUE_NUMBER}")
+fi
+# Cause grouping (P5 / D3): set only with the switch on and an eligible report.
+if [ -n "${CAUSE_KEY}" ]; then
+	BUDGET_ARGS+=(--cause "${CAUSE_KEY}" --cause-window-days "${CAUSE_GROUPING_DAYS}")
+fi
+# Red-main grouping (#9823): set only with the switch on and a red-main run.
+if [ -n "${RED_MAIN_GROUP_KEY}" ]; then
+	BUDGET_ARGS+=(--red-main-group "${RED_MAIN_GROUP_KEY}")
+fi
 DECISION_FILE="${RUNTIME_DIR}/decision.json"
 python3 "${HEAL_PY}" budget "${BUDGET_ARGS[@]}" > "${DECISION_FILE}"
 
@@ -1959,7 +2660,9 @@ _heal_reissue_lookup()
 	if [ "${REPORT_AUTH}" = "reconstructed" ]; then
 		return 0
 	fi
-	[ "$(jq -r '.action // ""' "${DECISION_FILE}")" != "duplicate" ] || return 0
+	# A cause match (P5 / D3) ranks below a re-issue of this lineage, so the
+	# lookup still runs for it, exactly when it would run with the switch off.
+	[ "$(jq -r '.action // ""' "${DECISION_FILE}")" != "duplicate" ] || [ "$(jq -r '.match // ""' "${DECISION_FILE}")" = "cause" ] || return 0
 	[ "$(jq -r '.lineage_source // "none"' "${DECISION_FILE}")" != "none" ] || return 0
 	local reissues_file="${RUNTIME_DIR}/heal_reissues.json" reissue_decision="${RUNTIME_DIR}/decision_reissue.json"
 	local reissue_repo reissue_part reissue_index=0 reissue_repos=("${SELF_REPO}")
@@ -2042,6 +2745,14 @@ _heal_scope_recovery_evaluate()
 	[ "${ACTION}" = "duplicate" ] || return 0
 	# A re-issue is not a heal issue; it has no scope marker to recover (Q147).
 	[ "$(jq -r '.match // ""' "${DECISION_FILE}")" != "reissue" ] || return 0
+	# A cause match (P5 / D3) is another fingerprint's heal issue; this report
+	# never replaces or recovers it.
+	[ "$(jq -r '.match // ""' "${DECISION_FILE}")" != "cause" ] || return 0
+	# A heal issue's own failed run (heal-of-heal dedupe) is recorded, not replaced.
+	[ "$(jq -r '.match // ""' "${DECISION_FILE}")" != "heal_source" ] || return 0
+	# A red-main group match (#9823) may be another fingerprint's heal issue;
+	# this report never replaces or recovers it.
+	[ "$(jq -r '.match // ""' "${DECISION_FILE}")" != "red_main_group" ] || return 0
 	local recovery_issue recovery_repo recovery_url recovery_login
 	local recovery_record="${RUNTIME_DIR}/heal_scope_recovery_issue.json"
 	local recovery_comments="${RUNTIME_DIR}/heal_scope_recovery_comments.json"
@@ -2147,6 +2858,27 @@ _heal_scope_recovery_evaluate()
 			recovery_arg_index=$((recovery_arg_index + 2))
 			continue
 		fi
+		# Cause grouping (P5 / D3) is not one of the caps the re-run keeps: an
+		# unrelated same-cause heal issue must not block the replacement.
+		case "${BUDGET_ARGS[${recovery_arg_index}]}" in
+			--cause|--cause-window-days)
+				recovery_arg_index=$((recovery_arg_index + 2))
+				continue
+				;;
+			# Red-main grouping (#9823) is not a cap either: another open
+			# red-main heal issue must not block the replacement.
+			--red-main-group)
+				recovery_arg_index=$((recovery_arg_index + 2))
+				continue
+				;;
+			# Heal-of-heal dedupe is not a cap either: another open heal issue
+			# whose own run failed must not turn the replacement into a
+			# `match: heal_source` duplicate.
+			--report-issue)
+				recovery_arg_index=$((recovery_arg_index + 2))
+				continue
+				;;
+		esac
 		recovery_budget_args+=("${BUDGET_ARGS[${recovery_arg_index}]}")
 		recovery_arg_index=$((recovery_arg_index + 1))
 	done
@@ -2187,6 +2919,72 @@ if [ "${REPORT_AUTH}" = "reconstructed" ] && { [ "${HEAL_SCOPE_RECOVERY_ACTIVE}"
 	exit 0
 fi
 
+# Red-main grouping (#9823): log the final decision, after the re-issue lookup
+# and scope recovery could rewrite DECISION_FILE, so `outcome=` names what this
+# run does (a re-issue match is `action=duplicate`, logged as other_match).
+if [ -n "${RED_MAIN_GROUP_KEY}" ]; then
+	red_main_decision_match="$(jq -r '.match // ""' "${DECISION_FILE}" 2>/dev/null || true)"
+	red_main_decision_action="$(jq -r '.action // ""' "${DECISION_FILE}" 2>/dev/null || true)"
+	if [ "${red_main_decision_match}" = "red_main_group" ]; then
+		log "red_main_group key=${RED_MAIN_GROUP_KEY} outcome=duplicate reason=open_group_heal"
+	elif [ "${red_main_decision_match}" = "fingerprint" ]; then
+		# Same fingerprint: recorded by the fingerprint match (scope recovery applies).
+		log "red_main_group key=${RED_MAIN_GROUP_KEY} outcome=duplicate reason=fingerprint_match"
+	elif [ "${red_main_decision_action}" = "duplicate" ]; then
+		# Recorded on another heal issue (source, heal_source, reissue or cause match).
+		log "red_main_group key=${RED_MAIN_GROUP_KEY} outcome=duplicate reason=other_match"
+	elif [ "${red_main_decision_action}" = "open" ] && [ "${HEAL_SCOPE_RECOVERY_ACTIVE}" = "true" ]; then
+		# Scope recovery turned a duplicate into an open: a replacement issue.
+		log "red_main_group key=${RED_MAIN_GROUP_KEY} outcome=new reason=scope_recovery"
+	elif [ "${red_main_decision_action}" = "open" ]; then
+		log "red_main_group key=${RED_MAIN_GROUP_KEY} outcome=new reason=no_open_group_heal"
+	else
+		# escalate / budget_exhausted / unreadable decision: no new issue here.
+		log "red_main_group key=${RED_MAIN_GROUP_KEY} outcome=skipped reason=budget_decision"
+	fi
+fi
+
+# Cause-match occurrence inputs (P5 / D3): the signature, the error class and,
+# with the evidence pack on, a pack rendered from the failed-run JSON already
+# saved (--failed-run only: no linked runs, no _heal_fetch_evidence_pack_api,
+# no API call). Fills CAUSE_OCCURRENCE_ARGS; a failed render adds no pack.
+_heal_cause_occurrence_args()
+{
+	local cause_dir="${RUNTIME_DIR}/cause" cause_pack="${RUNTIME_DIR}/cause/evidence_pack.md" cause_run_id="" cause_seen_ids=" "
+	local -a cause_pack_args=() cause_parent_logs=()
+	CAUSE_OCCURRENCE_ARGS=()
+	mkdir -p "${cause_dir}" || return 1
+	printf '%s' "${SIGNATURE:-}" > "${cause_dir}/occurrence_signature.txt" || return 1
+	CAUSE_OCCURRENCE_ARGS=(--signature-file "${cause_dir}/occurrence_signature.txt" --cause-shape "${CAUSE_SHAPE}")
+	[ "${EVIDENCE_PACK_ENABLED}" = true ] || return 0
+	: > "${cause_pack}"
+	if [ -s "${SUMMARIES_FILE:-}" ]; then
+		while IFS= read -r cause_run_id; do
+			[[ "${cause_run_id}" =~ ^[0-9]+$ ]] || continue
+			case "${cause_seen_ids}" in *" ${cause_run_id} "*) continue ;; esac
+			cause_seen_ids="${cause_seen_ids}${cause_run_id} "
+			if [ -s "${LOG_DIR}/run-${cause_run_id}-info.json" ] && [ -s "${LOG_DIR}/run-${cause_run_id}-jobs.json" ]; then
+				cause_pack_args+=(--failed-run "${LOG_DIR}/run-${cause_run_id}-info.json" "${LOG_DIR}/run-${cause_run_id}-jobs.json")
+			fi
+		done < <(jq -r '.[] | (.run_id // empty) | tostring' "${SUMMARIES_FILE}" 2>/dev/null)
+		mapfile -t cause_parent_logs < <(jq -r '.[] | .log_file // empty' "${SUMMARIES_FILE}" 2>/dev/null)
+	fi
+	if [ "${#cause_pack_args[@]}" -eq 0 ]; then
+		log "evidence_pack outcome=skipped bytes=0 reason=no_data"
+		return 0
+	fi
+	if ! python3 "${HEAL_PY}" evidence-pack "${cause_pack_args[@]}" --repo "${SOURCE_REPO}" \
+		--max-bytes "${EVIDENCE_PACK_MAX_BYTES}" --out "${cause_pack}" --stall-hint-files "${cause_parent_logs[@]}" >/dev/null 2>&1; then
+		: > "${cause_pack}"
+		log "evidence_pack outcome=partial bytes=0 reason=helper_failed"
+		return 0
+	fi
+	if [ -s "${cause_pack}" ]; then
+		CAUSE_OCCURRENCE_ARGS+=(--evidence-pack-file "${cause_pack}")
+	fi
+	return 0
+}
+
 case "${ACTION}" in
 	duplicate)
 		EXISTING="$(jq -r '.existing_issue' "${DECISION_FILE}")"
@@ -2194,23 +2992,105 @@ case "${ACTION}" in
 		EXISTING_REPO="$(jq -r '.existing_repo // ""' "${DECISION_FILE}")"
 		[ -n "${EXISTING_REPO}" ] || EXISTING_REPO="${SELF_REPO}"
 		DUPLICATE_MATCH="$(jq -r '.match // "fingerprint"' "${DECISION_FILE}")"
+		if [ "${SOURCE_KIND}" = "release_blocker" ]; then
+			# Occurrence throttle (stuck-states P4, D3): a blocker re-reports
+			# every producer tick while it persists, so at most one occurrence
+			# comment (and one alert) per OCCURRENCE_THROTTLE_SECS. Only the
+			# pipeline account's occurrence_at markers count. §14 audit: no
+			# earlier call in this run read the duplicate issue's comments (the
+			# issue list carries bodies only); this is one `since`-bounded read
+			# per release_blocker duplicate. A failed read fails open (posts).
+			BLOCKER_THROTTLE_COMMENTS="${RUNTIME_DIR}/occurrence_throttle_comments.json"
+			BLOCKER_THROTTLE_RESULT="${RUNTIME_DIR}/occurrence_throttle.json"
+			BLOCKER_THROTTLE_LOGIN="${PROVENANCE_LOGIN:-}"
+			[ -n "${BLOCKER_THROTTLE_LOGIN}" ] || BLOCKER_THROTTLE_LOGIN="${HEAL_TRUSTED_AUTHOR:-}"
+			if [ -z "${BLOCKER_THROTTLE_LOGIN}" ]; then
+				BLOCKER_THROTTLE_LOGIN="$(gh_retry gh api --method GET user --jq '.login // empty' 2>/dev/null || true)"
+			fi
+			[ -n "${BLOCKER_THROTTLE_LOGIN}" ] || log "warn occurrence_throttle_login_unavailable existing_issue=${EXISTING} existing_repo=${EXISTING_REPO} fp=${FP}"
+			# The duplicate's list entry (already fetched for the budget): a
+			# release_blocker issue the pipeline filed opens the window itself.
+			BLOCKER_THROTTLE_ISSUE="${RUNTIME_DIR}/occurrence_throttle_issue.json"
+			jq --argjson n "${EXISTING:-0}" --arg r "${EXISTING_REPO}" \
+				'[.[] | select(.number == $n and (.repository // "") == $r)] | first // {}' "${ISSUES_FILE}" > "${BLOCKER_THROTTLE_ISSUE}" 2>/dev/null \
+				|| printf '{}\n' > "${BLOCKER_THROTTLE_ISSUE}" || true
+			BLOCKER_THROTTLE_SINCE="$(date -u -d "@$(( $(date -u +%s) - OCCURRENCE_THROTTLE_SECS ))" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || true)"
+			if [[ "${EXISTING}" =~ ^[1-9][0-9]*$ ]] && [ -n "${BLOCKER_THROTTLE_SINCE}" ] \
+				&& gh_retry gh api --method GET --paginate "repos/${EXISTING_REPO}/issues/${EXISTING}/comments" -F since="${BLOCKER_THROTTLE_SINCE}" -F per_page=100 \
+					--jq '.[] | {body: (.body // ""), user: (.user // {})}' 2>/dev/null \
+				| jq -s '.' > "${BLOCKER_THROTTLE_COMMENTS}" 2>/dev/null \
+				&& python3 "${HEAL_PY}" occurrence-throttle --comments-json "${BLOCKER_THROTTLE_COMMENTS}" \
+					--throttle-secs "${OCCURRENCE_THROTTLE_SECS}" --trusted-login "${BLOCKER_THROTTLE_LOGIN}" --issue-json "${BLOCKER_THROTTLE_ISSUE}" > "${BLOCKER_THROTTLE_RESULT}" 2>/dev/null \
+				&& jq -e '.throttled | type == "boolean"' "${BLOCKER_THROTTLE_RESULT}" >/dev/null 2>&1; then
+				if [ "$(jq -r '.throttled' "${BLOCKER_THROTTLE_RESULT}")" = "true" ]; then
+					log "duplicate_throttled existing_issue=${EXISTING} existing_repo=${EXISTING_REPO} fp=${FP} age=$(jq -r '.age_secs // ""' "${BLOCKER_THROTTLE_RESULT}" | tr -cd '0-9') throttle=${OCCURRENCE_THROTTLE_SECS} source=${SOURCE_LABEL}"
+					exit 0
+				fi
+			else
+				log "warn occurrence_throttle_unavailable existing_issue=${EXISTING} existing_repo=${EXISTING_REPO} fp=${FP}"
+				# The filed-issue window needs no comment read: check it alone.
+				if printf '[]\n' > "${BLOCKER_THROTTLE_COMMENTS}" 2>/dev/null \
+					&& python3 "${HEAL_PY}" occurrence-throttle --comments-json "${BLOCKER_THROTTLE_COMMENTS}" --throttle-secs "${OCCURRENCE_THROTTLE_SECS}" \
+						--trusted-login "${BLOCKER_THROTTLE_LOGIN}" --issue-json "${BLOCKER_THROTTLE_ISSUE}" > "${BLOCKER_THROTTLE_RESULT}" 2>/dev/null \
+					&& [ "$(jq -r '.throttled' "${BLOCKER_THROTTLE_RESULT}" 2>/dev/null)" = "true" ]; then
+					log "duplicate_throttled existing_issue=${EXISTING} existing_repo=${EXISTING_REPO} fp=${FP} age=$(jq -r '.age_secs // ""' "${BLOCKER_THROTTLE_RESULT}" | tr -cd '0-9') throttle=${OCCURRENCE_THROTTLE_SECS} source=${SOURCE_LABEL}"
+					exit 0
+				fi
+			fi
+		fi
 		OCCURRENCE_FILE="${RUNTIME_DIR}/occurrence.md"
-		python3 "${HEAL_PY}" compose-occurrence --payload-json "$(_compose_payload_file)" --intake-run-url "${RUN_URL}" > "${OCCURRENCE_FILE}"
-		if gh_retry gh api "repos/${EXISTING_REPO}/issues/${EXISTING}/comments" -F body=@"${OCCURRENCE_FILE}" >/dev/null 2>&1; then
+		CAUSE_OCCURRENCE_ARGS=()
+		if [ "${DUPLICATE_MATCH}" = "cause" ]; then
+			_heal_cause_occurrence_args || CAUSE_OCCURRENCE_ARGS=()
+		fi
+		python3 "${HEAL_PY}" compose-occurrence --payload-json "$(_compose_payload_file)" --intake-run-url "${RUN_URL}" "${CAUSE_OCCURRENCE_ARGS[@]}" > "${OCCURRENCE_FILE}"
+		if _heal_record_occurrence "${EXISTING_REPO}" "${EXISTING}" "${OCCURRENCE_FILE}"; then
 			DUPLICATE_OCCURRENCE_STATE="posted"
-			log "duplicate existing_issue=${EXISTING} existing_repo=${EXISTING_REPO} fp=${FP} source=${SOURCE_LABEL} match=${DUPLICATE_MATCH}"
+			if [ "${DUPLICATE_MATCH}" = "cause" ]; then
+				log "duplicate reason=cause_match existing_issue=${EXISTING} existing_repo=${EXISTING_REPO} fp=${FP} cause=${CAUSE_KEY} shape=${CAUSE_SHAPE} source=${SOURCE_LABEL}"
+			else
+				log "duplicate existing_issue=${EXISTING} existing_repo=${EXISTING_REPO} fp=${FP} source=${SOURCE_LABEL} match=${DUPLICATE_MATCH}"
+			fi
 		else
 			DUPLICATE_OCCURRENCE_STATE="failed"
 			log "warn duplicate_comment_failed existing_issue=${EXISTING} existing_repo=${EXISTING_REPO} fp=${FP}"
 		fi
-		if [ "${SOURCE_KIND}" = "phase_failure" ] && [ "${DUPLICATE_MATCH}" = "fingerprint" ] && [ "${EXISTING}" = "${ISSUE_NUMBER}" ] && [ "${EXISTING_REPO}" = "${SOURCE_REPO}" ]; then
+		if [ "${SOURCE_KIND}" = "phase_failure" ] && { [ "${DUPLICATE_MATCH}" = "fingerprint" ] || [ "${DUPLICATE_MATCH}" = "cause" ]; } && [ "${EXISTING}" = "${ISSUE_NUMBER}" ] && [ "${EXISTING_REPO}" = "${SOURCE_REPO}" ]; then
 			# The heal issue's own clarify / plan / implement run failed the way
 			# the issue was filed for: the pipeline cannot run the fix, and every
 			# retry would only add another occurrence here. Hand it to a human.
+			# The CRITICAL alert fires only on the first escalation (issue
+			# #9248; #9200 alerted four times): the validated report payload
+			# carries this issue's own labels, so when it already shows the
+			# escalated label the alert is replaced by a stable
+			# `escalate_repeat ... alert=suppressed` line. The check cannot tell
+			# which path set the label, and it is suppressed whenever the label
+			# is present. Post-merge verification
+			# (workflow_failure_heal_verify.sh) and the `escalate)` lineage-cap
+			# branch below each sent their own CRITICAL alert. The synced-file
+			# security and synced-check lineage caps (above) send only a
+			# WARNING summary, so a self-failure of an issue they escalated
+			# never gets a CRITICAL; that gap is accepted. A missing or unreadable label list
+			# fails open (alert sent). Two intakes racing on the same issue may
+			# both alert; that is accepted.
+			HEAL_SELF_ESCALATED="$(jq -r --arg l "${ESCALATED_LABEL}" '[.labels[]? | if type == "object" then .name else . end] | index($l) != null' "${PAYLOAD_FILE}" 2>/dev/null || echo false)"
+			# validate-payload iterates whatever `labels` holds, so a reported
+			# object such as {"ai:workflow-heal-escalated": true} would survive
+			# as its keys. Only a label array in the raw report counts as
+			# readable; any other shape fails open (alert sent).
+			HEAL_SELF_LABELS_SHAPE="$(jq -r 'if type == "object" then ((.labels | type) == "array") else false end' "${PAYLOAD_RAW_FILE}" 2>/dev/null || echo false)"
+			# Record when the shape check overturns a suppression, so the CRITICAL
+			# alert that follows can be told apart from a first escalation.
+			[ "${HEAL_SELF_LABELS_SHAPE}" = "true" ] || [ "${HEAL_SELF_ESCALATED}" != "true" ] || log "warn heal_self_labels_unreadable issue=${EXISTING} repo=${EXISTING_REPO}"
+			[ "${HEAL_SELF_LABELS_SHAPE}" = "true" ] || HEAL_SELF_ESCALATED=false
 			ensure_label_exists "${ESCALATED_LABEL}" "${EXISTING_REPO}" || true
 			gh_retry gh issue edit "${EXISTING}" --repo "${EXISTING_REPO}" --add-label "${ESCALATED_LABEL}" >/dev/null 2>&1 || log "warn escalation_label_failed issue=${EXISTING} repo=${EXISTING_REPO}"
 			log "escalate reason=heal_issue_failed_itself issue=${EXISTING} repo=${EXISTING_REPO} fp=${FP} failure=${FAILURE_REASON}"
-			tg_send_msg "Workflow failure heal: heal issue ${EXISTING_URL:-${EXISTING_REPO}#${EXISTING}} failed its own ${FAILURE_REASON%_failed} run with the failure it was filed for, so the pipeline cannot fix it; a human should look at this."$'\n'"Run: ${RUN_URL}" "CRITICAL" >/dev/null 2>&1 || true
+			if [ "${HEAL_SELF_ESCALATED}" != "true" ]; then
+				tg_send_msg "Workflow failure heal: heal issue ${EXISTING_URL:-${EXISTING_REPO}#${EXISTING}} failed its own ${FAILURE_REASON%_failed} run with the failure it was filed for, so the pipeline cannot fix it; a human should look at this."$'\n'"Run: ${RUN_URL}" "CRITICAL" >/dev/null 2>&1 || true
+			else
+				log "escalate_repeat reason=heal_issue_failed_itself issue=${EXISTING} repo=${EXISTING_REPO} fp=${FP} failure=${FAILURE_REASON} alert=suppressed"
+			fi
 			exit 0
 		fi
 		if [ "${SOURCE_KIND}" = "validation_failure" ]; then
@@ -2227,6 +3107,12 @@ case "${ACTION}" in
 				echo "Heal intake run: ${RUN_URL}"
 			} > "${RUNTIME_DIR}/validation_route_comment.md"
 			_validation_route_post "${RUNTIME_DIR}/validation_route_comment.md"
+		fi
+		if [ "${SOURCE_KIND}" = "release_blocker" ]; then
+			BLOCKER_OCCURRENCE_NOTE=""
+			[ "${DUPLICATE_OCCURRENCE_STATE}" = "posted" ] || BLOCKER_OCCURRENCE_NOTE=" (occurrence comment failed; not throttled)"
+			tg_send_msg "Release blocker still present after ${BLOCKER_AGE_TEXT}: ${BLOCKER_REASON:-unknown} (${EXISTING_URL:-${EXISTING_REPO}#${EXISTING}})${BLOCKER_OCCURRENCE_NOTE}"$'\n'"Run: ${RUN_URL}" "WARNING" >/dev/null 2>&1 || true
+			exit 0
 		fi
 		tg_send_msg "Workflow failure heal: ${SOURCE_LABEL} matches open heal issue ${EXISTING_URL:-#${EXISTING}} (recorded as another occurrence)." "DEBUG" >/dev/null 2>&1 || true
 		exit 0
@@ -2277,7 +3163,7 @@ if [ "${SOURCE_CHECKOUT,,}" != "false" ] && git rev-parse --is-inside-work-tree 
 	DIAG_REF="${DIAG_SHA}"
 	if [ -z "${DIAG_REF}" ]; then
 		DIAG_REF="${TARGET_BRANCH_DEFAULT}"
-		[ "${SOURCE_KIND}" != "workflow_run" ] || DIAG_REF="${HEAD_BRANCH:-${TARGET_BRANCH_DEFAULT}}"
+		[ "${SOURCE_KIND}" != "workflow_run" ] && [ "${SOURCE_KIND}" != "release_blocker" ] || DIAG_REF="${HEAD_BRANCH:-${TARGET_BRANCH_DEFAULT}}"
 	fi
 	if _git_fetch_diagnosis_ref "${DIAG_REF}" \
 		&& git worktree add --quiet --detach "${HEAL_SOURCE_DIR}" FETCH_HEAD >/dev/null 2>&1; then
@@ -2485,6 +3371,34 @@ if [ "${SOURCE_KIND}" = "engine_fallback" ]; then
 	fi
 fi
 
+# An alert_triage report (#9394 phase 2) names no failed run either. Its scope
+# is the host-resolved alert_workflow_path (validated by validate-payload and
+# present as a regular file in this checkout) plus the verified reporting run
+# of this repository's alert-triage.yml (from the OIDC claims). The triage
+# diagnosis never reaches these inputs. Without a resolvable path the report
+# stays run-less and is skipped before the diagnosis below.
+ALERT_TRIAGE_SCOPE_PATH=""
+ALERT_TRIAGE_SCOPE_PATHS_JSON='[]'
+ALERT_TRIAGE_SCOPE_RUNS_JSON='[]'
+if [ "${SOURCE_KIND}" = "alert_triage" ]; then
+	ALERT_TRIAGE_PATH_CANDIDATE="$(_pf '.alert_workflow_path // ""')"
+	if [[ "${ALERT_TRIAGE_PATH_CANDIDATE}" =~ ^\.github/workflows/[A-Za-z0-9._-]{1,100}\.ya?ml$ ]] \
+		&& [ -f "${ALERT_TRIAGE_PATH_CANDIDATE}" ] && [ ! -L "${ALERT_TRIAGE_PATH_CANDIDATE}" ] \
+		&& [[ "${ALERT_TRIAGE_REPORTER_RUN_ID}" =~ ^[1-9][0-9]{0,19}$ ]]; then
+		ALERT_TRIAGE_SCOPE_PATH="${ALERT_TRIAGE_PATH_CANDIDATE}"
+		ALERT_TRIAGE_SCOPE_PATHS_JSON="$(jq -cn --arg p "${ALERT_TRIAGE_SCOPE_PATH}" '[$p]')"
+		ALERT_TRIAGE_SCOPE_RUNS_JSON="$(jq -cn --arg r "${SOURCE_REPO}:${ALERT_TRIAGE_REPORTER_RUN_ID}" '[$r]')"
+		# The scope freeze below takes these through its engine_runs /
+		# engine_paths inputs, which stay [] for every kind but engine_fallback
+		# and alert_triage, so the freeze program is unchanged.
+		ENGINE_SCOPE_RUNS_JSON="${ALERT_TRIAGE_SCOPE_RUNS_JSON}"
+		ENGINE_SCOPE_PATHS_JSON="${ALERT_TRIAGE_SCOPE_PATHS_JSON}"
+		log "alert_triage_scope outcome=resolved path=${ALERT_TRIAGE_SCOPE_PATH} run=${SOURCE_REPO}:${ALERT_TRIAGE_REPORTER_RUN_ID} fp=${FP}"
+	else
+		log "alert_triage_scope outcome=unresolved fp=${FP}"
+	fi
+fi
+
 # An engine_fallback report whose reporting run is absent or did not bind
 # names no run, so it can never get a heal scope. With the creation gate on,
 # every classification then ends without an issue: the scope guards skip it
@@ -2497,11 +3411,67 @@ if [ "${SOURCE_KIND}" = "engine_fallback" ] && _heal_intake_scope_guard_is_on &&
 	CLASSIFICATION="none"
 	_heal_skip_scope_unavailable pre_diagnosis
 fi
+# Same pre-diagnosis skip for an alert_triage report without a resolvable
+# workflow path (#9394 phase 2): it can never get a heal scope either.
+if [ "${SOURCE_KIND}" = "alert_triage" ] && _heal_intake_scope_guard_is_on && _heal_report_claimed_no_runs; then
+	CLASSIFICATION="none"
+	_heal_skip_scope_unavailable pre_diagnosis
+fi
+
+# Release-blocker reporting run (stuck-states P4, D1): a release_blocker report
+# that claims no failed gate run names its producing run in reporter_run; the
+# intake binds it to GitHub's run object (repository, producer workflow path,
+# display name, attempt, freshness) and uses the producer's fixed paths
+# (RELEASE_BLOCKER_PRODUCER_SCOPE_PATHS) as the heal scope, as for
+# engine_fallback above. §14 audit: no earlier call read this run (the claim
+# binding reads only claimed gate runs' jobs), so this is one GET per
+# release_blocker report, and only on the `open` decision.
+RELEASE_BLOCKER_REPORTER_RUN_REF=""
+RELEASE_BLOCKER_SCOPE_RUNS_JSON='[]'
+RELEASE_BLOCKER_SCOPE_PATHS_JSON='[]'
+if [ "${SOURCE_KIND}" = "release_blocker" ]; then
+	RELEASE_BLOCKER_REPORTER_RUN_ID="$(_pf '.reporter_run.run_id // ""')"
+	if [[ "${RELEASE_BLOCKER_REPORTER_RUN_ID}" =~ ^[1-9][0-9]{0,19}$ ]]; then
+		RELEASE_BLOCKER_REPORTER_RUN_FILE="${RUNTIME_DIR}/release_blocker_reporter_run.json"
+		RELEASE_BLOCKER_REPORTER_RUN_RESULT="${RUNTIME_DIR}/release_blocker_reporter_run_result.json"
+		if ! gh_api_json_to_file "${RELEASE_BLOCKER_REPORTER_RUN_FILE}" gh api --method GET "repos/${SOURCE_REPO}/actions/runs/${RELEASE_BLOCKER_REPORTER_RUN_ID}" 2>/dev/null \
+			|| ! jq -e 'type == "object"' "${RELEASE_BLOCKER_REPORTER_RUN_FILE}" >/dev/null 2>&1; then
+			printf '{}\n' > "${RELEASE_BLOCKER_REPORTER_RUN_FILE}" || true
+		fi
+		if python3 "${HEAL_PY}" verify-release-blocker-reporter-run --payload-json "${PAYLOAD_FILE}" --run-json "${RELEASE_BLOCKER_REPORTER_RUN_FILE}" \
+			--max-age "${REPORT_MAX_AGE}" > "${RELEASE_BLOCKER_REPORTER_RUN_RESULT}" 2>/dev/null \
+			&& jq -e '.ok == true and (.run_ref | type == "string") and (.scope_paths | type == "array")' "${RELEASE_BLOCKER_REPORTER_RUN_RESULT}" >/dev/null 2>&1; then
+			RELEASE_BLOCKER_REPORTER_RUN_REF="$(jq -r '.run_ref' "${RELEASE_BLOCKER_REPORTER_RUN_RESULT}")"
+			RELEASE_BLOCKER_SCOPE_RUNS_JSON="$(jq -c '[.run_ref]' "${RELEASE_BLOCKER_REPORTER_RUN_RESULT}")"
+			RELEASE_BLOCKER_SCOPE_PATHS_JSON="$(jq -c '.scope_paths' "${RELEASE_BLOCKER_REPORTER_RUN_RESULT}")"
+			log "release_blocker_reporter_run outcome=verified run=${RELEASE_BLOCKER_REPORTER_RUN_REF} producer=$(jq -r '.producer // ""' "${RELEASE_BLOCKER_REPORTER_RUN_RESULT}" | tr -cd 'A-Za-z0-9._-') fp=${FP} source=${SOURCE_LABEL}"
+		else
+			RELEASE_BLOCKER_REPORTER_RUN_REJECT="$(jq -r '.reason // ""' "${RELEASE_BLOCKER_REPORTER_RUN_RESULT}" 2>/dev/null | tr -cd 'a-z0-9_' | head -c 40 || true)"
+			log "release_blocker_reporter_run outcome=rejected reason=${RELEASE_BLOCKER_REPORTER_RUN_REJECT:-verifier_error} run_id=${RELEASE_BLOCKER_REPORTER_RUN_ID} fp=${FP} source=${SOURCE_LABEL}"
+		fi
+	else
+		log "release_blocker_reporter_run outcome=absent fp=${FP} source=${SOURCE_LABEL}"
+	fi
+	if _heal_intake_scope_guard_is_on && _heal_report_claimed_no_runs; then
+		# Not silent: a blocker nobody hears about is the stuck state this
+		# report exists to remove. Nothing is filed; the next tick retries.
+		tg_send_msg "Release blocker report for ${BLOCKER_REASON:-unknown} could not be filed: no verifiable reporter run"$'\n'"Run: ${RUN_URL}" "WARNING" >/dev/null 2>&1 || true
+		CLASSIFICATION="none"
+		_heal_skip_scope_unavailable pre_diagnosis
+	fi
+fi
 
 # Freeze the heal-scope inputs before the diagnosis prompt assembles any
 # untrusted evidence (#6463): only validated report fields, authenticated run metadata
 # and the ownership facts computed above. _open_issue reads this snapshot,
 # never the diagnosis, so neither evidence nor a model verdict can widen it.
+# self_workflows has three authenticated inputs: the verified runs' own and
+# referenced workflow paths, the engine_fallback support paths, and (#8360,
+# release and promotion sources only) the linked runs' workflow and script
+# paths from API metadata and the scope-commit tree (_heal_scope_linked_paths
+# below). An empty linked list leaves the snapshot byte-identical. Suspect-commit
+# files (P4, _heal_scope_suspect_paths below) are a separate `suspect_files`
+# key, present only when non-empty, so the switch off leaves it byte-identical.
 SCOPE_INPUTS_FROZEN="${RUNTIME_DIR}/scope_inputs_frozen.json"
 # Failing tests reported by the verified runs' own job logs (Q37: A): the
 # render step resolves them to test files and the subjects they cover at the
@@ -2520,55 +3490,41 @@ _heal_slurp_verified_runs()
 	slurped_json="$(jq -s "${slurp_filter}" "${LOG_DIR}"/*.verified 2>/dev/null)" || slurped_json='[]'
 	printf '%s\n' "${slurped_json}"
 }
-jq -n --arg crash "${PAYLOAD_CRASH_FILE}" \
-	--argjson failing_tests "${FAILING_TESTS_JSON}" \
-	--argjson engine_runs "${ENGINE_SCOPE_RUNS_JSON:-[]}" \
-	--argjson engine_paths "${ENGINE_SCOPE_PATHS_JSON:-[]}" \
-	--argjson runs "$(_heal_slurp_verified_runs '[.[] | select(.run_id != null) | "'"${SOURCE_REPO}"'" + ":" + (.run_id | tostring)] | unique')" \
-	--argjson self_workflows "$(_heal_slurp_verified_runs '[.[] | .referenced_paths[]?] | unique')" \
-	--argjson consumer_workflows "$(_heal_slurp_verified_runs '[.[] | .path | select(type == "string" and . != "")] | unique')" \
-	--argjson changed "$(if [ "${CRASH_OWNERSHIP}" = pr ]; then jq '.changed_files // []' "${PAYLOAD_FILE}"; elif [ "${CRASH_OWNERSHIP}" = base ]; then jq -R -s 'split("\n") | map(select(. != ""))' "${BASE_CHANGED_FILES_FILE}"; else echo '[]'; fi)" \
-	'{crash_file: $crash, runs: (($runs + $engine_runs) | unique), self_workflows: ($self_workflows + $engine_paths), consumer_workflows: $consumer_workflows, changed_files: $changed, failing_tests: $failing_tests}' > "${SCOPE_INPUTS_FROZEN}" \
-	&& jq -e '(.runs | type == "array") and (.changed_files | type == "array") and (.self_workflows | type == "array") and (.consumer_workflows | type == "array")' "${SCOPE_INPUTS_FROZEN}" >/dev/null 2>&1 \
-	&& chmod 0444 "${SCOPE_INPUTS_FROZEN}" || { rm -f "${SCOPE_INPUTS_FROZEN}"; log "warn scope_inputs_freeze_failed"; }
+# --- Linked runs: fetch half (#8248, #8360) ---------------------------------
 
-# --- Linked runs (evidence only, #8248) --------------------------------------
-
-# _heal_collect_linked_runs
-#   Follows the same-repository `actions/runs/<id>` links found in the failed
+# _heal_fetch_linked_runs
+#   Selects the same-repository `actions/runs/<id>` links found in the failed
 #   jobs' filtered logs (runs already in run_refs excluded, at most
-#   MAX_LINKED_RUNS, newest mention last) and writes their step timelines plus
-#   the filtered log window of each run's longest step to
-#   ${RUNTIME_DIR}/linked_run_timelines.txt. Files live under
-#   ${RUNTIME_DIR}/linked_runs/, never ${LOG_DIR}, and this runs after the
-#   heal-scope freeze, so linked data never feeds the scope marker, the
-#   ownership inputs or the fingerprint.
-#   API budget (CLAUDE.md §15): at most 3 REST calls per linked run (the run,
-#   its jobs, one job log), so at most 3 x WORKFLOW_HEAL_MAX_LINKED_RUNS per
-#   intake, and none when no linked run is found. Each read makes a single
-#   attempt (GH_RETRY_MAX_ATTEMPTS=1, no retry), so the cap counts HTTP
-#   requests, not logical reads. No existing call returns
-#   these runs: run_refs and the provenance reads cover only reported runs.
+#   MAX_LINKED_RUNS, newest mention last), then reads each run, checks its
+#   identity and reads its jobs, before the heal-scope freeze. The files stay
+#   under ${RUNTIME_DIR}/linked_runs/ (never ${LOG_DIR}) and the ids that passed
+#   go to fetched_ids.txt, which _heal_scope_linked_paths and the render half
+#   (_heal_collect_linked_runs, after the freeze) reuse, so no read repeats.
+#   API budget (CLAUDE.md §15): the run and jobs reads are two of the 3 REST
+#   calls per linked run; each makes a single attempt (GH_RETRY_MAX_ATTEMPTS=1).
 #   Fails open: a failed, malformed or foreign read logs
 #   `warn linked_run_skipped run=<id> reason=<token>` and the run is skipped.
-_heal_collect_linked_runs()
+#   Defaults keep the freeze block runnable on its own (_run_scope_freeze in
+#   tests/test_workflow_failure_heal_scope_tests.py); the real intake sets every
+#   variable before this point, so production behaviour is unchanged (#8377).
+_heal_fetch_linked_runs()
 {
 	local linked_dir="${RUNTIME_DIR}/linked_runs"
-	local out_file="${RUNTIME_DIR}/linked_run_timelines.txt"
+	local fetched_ids_file="${RUNTIME_DIR}/linked_runs/fetched_ids.txt"
 	local exclude_ids="" linked_json="" linked_id="" linked_run_file="" linked_jobs_file=""
-	local timeline_json="" timeline_reason="" longest_job="" longest_start="" longest_end=""
-	local linked_raw="" linked_window="" linked_filtered=""
 	local -a parent_logs=()
-	: > "${out_file}"
-	[ "${MAX_LINKED_RUNS}" -gt 0 ] 2>/dev/null || return 0
-	[ -s "${SUMMARIES_FILE}" ] || return 0
-	mapfile -t parent_logs < <(jq -r '.[] | .log_file // empty' "${SUMMARIES_FILE}" 2>/dev/null)
+	# A stale id list from an earlier call must never be reused.
+	rm -f "${fetched_ids_file}"
+	[ "${MAX_LINKED_RUNS:-0}" -gt 0 ] 2>/dev/null || return 0
+	[ -s "${SUMMARIES_FILE:-}" ] || return 0
+	mapfile -t parent_logs < <(jq -r '.[] | .log_file // empty' "${SUMMARIES_FILE:-}" 2>/dev/null)
 	[ "${#parent_logs[@]}" -gt 0 ] || return 0
-	exclude_ids="$(jq -r '[.run_refs[]?.run_id | tostring] | join(",")' "${PAYLOAD_FILE}" 2>/dev/null || true)"
+	exclude_ids="$(jq -r '[.run_refs[]?.run_id | tostring] | join(",")' "${PAYLOAD_FILE:-}" 2>/dev/null || true)"
 	linked_json="$(python3 "${HEAL_PY}" linked-runs --log-files "${parent_logs[@]}" --repo "${SOURCE_REPO}" \
-		--exclude-run-ids "${exclude_ids}" --limit "${MAX_LINKED_RUNS}" 2>/dev/null)" || return 1
+		--exclude-run-ids "${exclude_ids}" --limit "${MAX_LINKED_RUNS:-0}" 2>/dev/null)" || return 1
 	jq -e 'type == "array" and length > 0' <<< "${linked_json}" >/dev/null 2>&1 || return 0
 	mkdir -p "${linked_dir}" || return 1
+	: > "${fetched_ids_file}" || return 1
 	while IFS= read -r linked_id; do
 		[[ "${linked_id}" =~ ^[0-9]+$ ]] || continue
 		linked_run_file="${linked_dir}/run-${linked_id}.json"
@@ -2590,6 +3546,273 @@ _heal_collect_linked_runs()
 			log "warn linked_run_skipped run=${linked_id} reason=jobs_unreadable"
 			continue
 		fi
+		printf '%s\n' "${linked_id}" >> "${fetched_ids_file}"
+	done < <(jq -r '.[].run_id' <<< "${linked_json}")
+	return 0
+}
+_heal_fetch_linked_runs || log "warn linked_runs_failed"
+
+# _heal_scope_linked_paths (#8360)
+#   Sets LINKED_SCOPE_PATHS_JSON, the scope paths the linked runs add, and logs
+#   exactly one `scope_linked outcome=<added|none|disabled|skipped> paths=<n>
+#   runs=<n>` line. Only a workflow_run report of this repository whose
+#   verified run is a release or promotion workflow (RELEASE_WORKFLOW_FILES)
+#   qualifies; `heal-scope linked-workflow-paths` takes each cached run's
+#   workflow file (API `.path`), the reusable workflows it calls (one hop) and
+#   the scripts its failed or longest step runs, from the tree at HEAD_SHA (the
+#   commit _open_issue renders the scope against), at most
+#   HEAL_SCOPE_LINKED_PATHS_MAX (12). The freeze below then keeps only as many
+#   as fit in the 12 explicit slots ahead of the 8-subject reserve that the
+#   source workflow, engine and crash paths leave free (#6907/#6916). No REST
+#   call: a missing HEAD_SHA commit gets the same git fetch _open_issue makes.
+#   Fails open: any failure leaves `[]`, today's scope.
+#   WORKFLOW_HEAL_SCOPE_LINKED_WORKFLOWS_ENABLED=false skips the helper.
+#   Defaults keep the freeze block runnable on its own (_run_scope_freeze); the
+#   real intake sets every variable it reads. An unset SOURCE_KIND or SELF_REPO
+#   only fails the eligibility check, so it never widens the scope (#8377).
+LINKED_SCOPE_PATHS_JSON='[]'
+_heal_scope_linked_paths()
+{
+	local linked_dir="${RUNTIME_DIR}/linked_runs"
+	local fetched_ids_file="${RUNTIME_DIR}/linked_runs/fetched_ids.txt"
+	local linked_id="" scope_linked_out="" scope_linked_outcome="skipped" scope_linked_paths='[]' scope_linked_runs=0
+	local scope_linked_sources='[]' scope_linked_count=0
+	local scope_linked_switch="${SCOPE_LINKED_WORKFLOWS_ENABLED:-true}" scope_linked_self_repo="${SELF_REPO:-}"
+	local scope_linked_source_kind="${SOURCE_KIND:-}"
+	local -a scope_linked_pairs=() scope_linked_source_paths=()
+	LINKED_SCOPE_PATHS_JSON='[]'
+	if [ -s "${fetched_ids_file}" ]; then
+		while IFS= read -r linked_id; do
+			[[ "${linked_id}" =~ ^[0-9]+$ ]] || continue
+			scope_linked_pairs+=(--run-json "${linked_dir}/run-${linked_id}.json" --jobs-json "${linked_dir}/run-${linked_id}-jobs.json")
+			scope_linked_runs=$((scope_linked_runs + 1))
+		done < "${fetched_ids_file}"
+	fi
+	if [ "${scope_linked_switch,,}" = "false" ]; then
+		scope_linked_outcome="disabled"
+	elif [ "${scope_linked_source_kind}" = workflow_run ] && [ -n "${scope_linked_self_repo}" ] && [ "${SOURCE_REPO,,}" = "${scope_linked_self_repo,,}" ] && [[ "${HEAD_SHA:-}" =~ ^[0-9a-f]{40}$ ]]; then
+		if ! git rev-parse --verify --quiet "${HEAD_SHA}^{commit}" >/dev/null 2>&1; then
+			_git_fetch_ownership_refs "${HEAD_SHA}" || true
+		fi
+		if git rev-parse --verify --quiet "${HEAD_SHA}^{commit}" >/dev/null 2>&1; then
+			scope_linked_sources="$(_heal_slurp_verified_runs '[.[] | .path | select(type == "string" and . != "")] | unique')"
+			mapfile -t scope_linked_source_paths < <(jq -r '.[]? | strings' <<< "${scope_linked_sources}" 2>/dev/null)
+			if scope_linked_out="$(python3 "${HEAL_PY}" heal-scope linked-workflow-paths --checkout . --ref "${HEAD_SHA}" \
+				--repo "${SOURCE_REPO}" --self-repo "${scope_linked_self_repo}" --source-kind "${scope_linked_source_kind}" --source-repo "${SOURCE_REPO}" \
+				--enabled "${scope_linked_switch}" --source-workflow-paths "${scope_linked_source_paths[@]}" "${scope_linked_pairs[@]}" 2>/dev/null)" \
+				&& jq -e '(.paths | type == "array") and all(.paths[]; type == "string") and (.outcome | type == "string")' <<< "${scope_linked_out}" >/dev/null 2>&1; then
+				scope_linked_outcome="$(jq -r '.outcome' <<< "${scope_linked_out}" | tr -cd 'a-z' | head -c 20)"
+				case "${scope_linked_outcome}" in
+					added|none|skipped|disabled) scope_linked_paths="$(jq -c '.paths' <<< "${scope_linked_out}")" ;;
+					*) scope_linked_outcome="skipped" ;;
+				esac
+			fi
+		fi
+	fi
+	scope_linked_count="$(jq 'length' <<< "${scope_linked_paths}" 2>/dev/null || echo 0)"
+	LINKED_SCOPE_PATHS_JSON="${scope_linked_paths}"
+	log "scope_linked outcome=${scope_linked_outcome} paths=${scope_linked_count} runs=${scope_linked_runs}"
+	return 0
+}
+_heal_scope_linked_paths || { LINKED_SCOPE_PATHS_JSON='[]'; log "scope_linked outcome=skipped paths=0 runs=0"; }
+jq -e 'type == "array" and all(.[]; type == "string")' <<< "${LINKED_SCOPE_PATHS_JSON}" >/dev/null 2>&1 || LINKED_SCOPE_PATHS_JSON='[]'
+
+# _heal_scope_suspect_paths (P4 of the heal evidence plan, Refs #8434)
+#   Behind WORKFLOW_HEAL_SUSPECT_SCOPE_ENABLED (only the literal 'true'), sets
+#   SUSPECT_SCOPE_PATHS_JSON to files changed between the failing workflow's
+#   last green run and HEAD_SHA, through `workflow_failure_heal.py
+#   suspect-scope`. They come from the GitHub compare files[] (authenticated
+#   API metadata, never logs or the diagnosis): only `filename` (never
+#   `previous_filename`), no `removed` row, _safe_heal_path, under scripts/,
+#   .github/workflows/, workflow-templates/ or prompts/, never under a
+#   top-level .github/ai/ or .claude/ (workflow-templates/.claude/... is under
+#   workflow-templates/ and allowed: the prefixes are anchored at the repo
+#   root), a regular file at HEAD_SHA, at most 8 ranked by `changes`. HEAD_SHA
+#   is the commit _open_issue renders a workflow_run scope against; other
+#   source kinds render at WRAPPER_SHA, the default branch or
+#   PAYLOAD_SCRIPT_REF, where render_heal_scope_marker drops a suspect path
+#   missing at that ref (the scope can only shrink, never widen). The freeze below stores them as
+#   the separate `suspect_files` key; render_heal_scope_marker ranks them after
+#   the 8-subject reserve and before changed_files, under the unchanged 20 cap.
+#   Only a report of this repository whose verified run at HEAD_SHA has a
+#   same-repository head qualifies: a fork's compare range must never pick the
+#   pipeline files a healer may edit.
+#   Batching contract (CLAUDE.md §14): 0 REST calls when P3's compare files
+#   (SUSPECT_COMPARE_FILES_FILE) are present; otherwise at most 2 single-attempt
+#   GETs inside the helper (the last-green lookup and one compare). P3's suspect
+#   step runs after the freeze, so today the helper makes the 2 calls and writes
+#   SUSPECT_SCOPE_HANDOFF_FILE, which _heal_build_suspect_commits reuses instead
+#   of repeating them. Logs exactly one
+#   `suspect_scope outcome=<added|none|partial|skipped> reason=<token> paths=<n> calls=<n> source=<p3|fetched|none>`
+#   line when switched on, and nothing (no call, no file, no line) when off.
+#   Fails open: any failure leaves `[]`, today's scope. Defaults keep the
+#   freeze block runnable on its own (_run_scope_freeze, #8377).
+SUSPECT_SCOPE_PATHS_JSON='[]'
+_heal_scope_suspect_skip()
+{
+	log "suspect_scope outcome=skipped reason=$1 paths=0 calls=0 source=none"
+}
+_heal_scope_suspect_paths()
+{
+	local suspect_scope_switch="${SUSPECT_SCOPE_ENABLED:-false}"
+	local suspect_scope_dir="${RUNTIME_DIR}/suspect_scope"
+	local suspect_scope_handoff="${SUSPECT_SCOPE_HANDOFF_FILE:-${RUNTIME_DIR}/suspect_scope/handoff.json}"
+	local suspect_scope_self_repo="${SELF_REPO:-}" suspect_scope_source_repo="${SOURCE_REPO:-}" suspect_scope_sha="${HEAD_SHA:-}"
+	local suspect_scope_run_id="" suspect_scope_info="" suspect_scope_workflow_id="" suspect_scope_before="" suspect_scope_branch=""
+	local suspect_scope_out="" suspect_scope_outcome="" suspect_scope_reason="" suspect_scope_calls="" suspect_scope_source=""
+	local suspect_scope_paths='[]' suspect_scope_count=0
+	local -a suspect_scope_args=()
+	SUSPECT_SCOPE_PATHS_JSON='[]'
+	[ "${suspect_scope_switch}" = true ] || return 0
+	rm -rf "${suspect_scope_dir}"
+	rm -f "${suspect_scope_handoff}"
+	if [ -z "${suspect_scope_self_repo}" ] || [ "${suspect_scope_source_repo,,}" != "${suspect_scope_self_repo,,}" ]; then
+		_heal_scope_suspect_skip consumer_report
+		return 0
+	fi
+	if ! [[ "${suspect_scope_sha}" =~ ^[0-9a-f]{40}$ ]]; then
+		_heal_scope_suspect_skip invalid_input
+		return 0
+	fi
+	# The verified run at HEAD_SHA (saved run JSON, no call), selected the same
+	# way as _heal_build_suspect_commits.
+	if [ -s "${SUMMARIES_FILE:-}" ]; then
+		while IFS= read -r suspect_scope_run_id; do
+			[[ "${suspect_scope_run_id}" =~ ^[0-9]+$ ]] || continue
+			[ -s "${LOG_DIR:-}/run-${suspect_scope_run_id}-info.json" ] || continue
+			if jq -e --arg sha "${suspect_scope_sha}" '.head_sha == $sha' "${LOG_DIR:-}/run-${suspect_scope_run_id}-info.json" >/dev/null 2>&1; then
+				suspect_scope_info="${LOG_DIR:-}/run-${suspect_scope_run_id}-info.json"
+				break
+			fi
+		done < <(jq -r '.[] | (.run_id // empty) | tostring' "${SUMMARIES_FILE}" 2>/dev/null)
+	fi
+	if [ -z "${suspect_scope_info}" ]; then
+		_heal_scope_suspect_skip run_unavailable
+		return 0
+	fi
+	if ! jq -e --arg repo "${suspect_scope_source_repo}" '((.head_repository.full_name // "") | ascii_downcase) == ($repo | ascii_downcase)' "${suspect_scope_info}" >/dev/null 2>&1; then
+		_heal_scope_suspect_skip foreign_head
+		return 0
+	fi
+	if ! git rev-parse --verify --quiet "${suspect_scope_sha}^{commit}" >/dev/null 2>&1 && declare -F _git_fetch_ownership_refs >/dev/null 2>&1; then
+		_git_fetch_ownership_refs "${suspect_scope_sha}" || true
+	fi
+	if ! git rev-parse --verify --quiet "${suspect_scope_sha}^{commit}" >/dev/null 2>&1; then
+		_heal_scope_suspect_skip scope_commit_unavailable
+		return 0
+	fi
+	suspect_scope_workflow_id="$(jq -r '(.workflow_id // "") | tostring' "${suspect_scope_info}" 2>/dev/null || true)"
+	suspect_scope_before="$(jq -r '.created_at // ""' "${suspect_scope_info}" 2>/dev/null || true)"
+	[[ "${suspect_scope_workflow_id}" =~ ^[1-9][0-9]{0,19}$ ]] || suspect_scope_workflow_id=""
+	[[ "${suspect_scope_before}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?Z$ ]] || suspect_scope_before=""
+	# Reject a branch name outside the accepted set instead of stripping it.
+	if [[ "${HEAD_BRANCH:-}" =~ ^[A-Za-z0-9._/-]{1,255}$ ]]; then
+		suspect_scope_branch="${HEAD_BRANCH}"
+	fi
+	if [ -n "${SUSPECT_COMPARE_FILES_FILE:-}" ] && [ -s "${SUSPECT_COMPARE_FILES_FILE}" ]; then
+		suspect_scope_args+=(--compare-files-json "${SUSPECT_COMPARE_FILES_FILE}")
+	fi
+	mkdir -p "${suspect_scope_dir}" "$(dirname "${suspect_scope_handoff}")" || return 1
+	if ! suspect_scope_out="$(GH_RETRY_MAX_ATTEMPTS=1 python3 "${HEAL_PY}" suspect-scope --repo "${suspect_scope_source_repo}" \
+		--failing-sha "${suspect_scope_sha}" --workflow-id "${suspect_scope_workflow_id}" --branch "${suspect_scope_branch}" \
+		--before "${suspect_scope_before}" --checkout . --ref "${suspect_scope_sha}" \
+		--paths-out "${suspect_scope_dir}/paths.json" --handoff-out "${suspect_scope_handoff}" "${suspect_scope_args[@]}" 2>/dev/null)" \
+		|| ! jq -e 'type == "object" and (.outcome | type == "string")' <<< "${suspect_scope_out}" >/dev/null 2>&1; then
+		rm -f "${suspect_scope_handoff}"
+		log "suspect_scope outcome=partial reason=helper_failed paths=0 calls=0 source=none"
+		return 0
+	fi
+	suspect_scope_outcome="$(jq -r '.outcome' <<< "${suspect_scope_out}" | tr -cd 'a-z' | head -c 20 || true)"
+	case "${suspect_scope_outcome}" in added|none|partial|skipped) ;; *) suspect_scope_outcome="partial" ;; esac
+	suspect_scope_reason="$(jq -r '.reason // ""' <<< "${suspect_scope_out}" | tr -cd 'a-z_' | head -c 40 || true)"
+	[ -n "${suspect_scope_reason}" ] || suspect_scope_reason="malformed"
+	suspect_scope_calls="$(jq -r '(.calls // 0) | tostring' <<< "${suspect_scope_out}" 2>/dev/null | tr -cd '0-9' | head -c 3 || true)"
+	if [ "${suspect_scope_reason}" = helper_failed ]; then
+		# Keep the helper's call count: GETs made before a failed output write still count.
+		rm -f "${suspect_scope_handoff}"
+		log "suspect_scope outcome=partial reason=helper_failed paths=0 calls=${suspect_scope_calls:-0} source=none"
+		return 0
+	fi
+	suspect_scope_source="$(jq -r '.source // ""' <<< "${suspect_scope_out}" 2>/dev/null | tr -cd 'a-z0-9' | head -c 10 || true)"
+	case "${suspect_scope_source}" in p3|fetched|none) ;; *) suspect_scope_source="none" ;; esac
+	if ! suspect_scope_paths="$(jq -c 'if type == "array" and length <= 8 and all(.[]; type == "string") then . else error("invalid") end' "${suspect_scope_dir}/paths.json" 2>/dev/null)" \
+		|| [ -z "${suspect_scope_paths}" ]; then
+		suspect_scope_paths='[]'
+		if [ "${suspect_scope_outcome}" = added ]; then
+			suspect_scope_outcome="partial"
+			suspect_scope_reason="malformed"
+		fi
+	fi
+	suspect_scope_count="$(jq 'length' <<< "${suspect_scope_paths}" 2>/dev/null || echo 0)"
+	SUSPECT_SCOPE_PATHS_JSON="${suspect_scope_paths}"
+	log "suspect_scope outcome=${suspect_scope_outcome} reason=${suspect_scope_reason} paths=${suspect_scope_count} calls=${suspect_scope_calls:-0} source=${suspect_scope_source}"
+	return 0
+}
+_heal_scope_suspect_paths || { SUSPECT_SCOPE_PATHS_JSON='[]'; log "suspect_scope outcome=partial reason=helper_failed paths=0 calls=0 source=none"; }
+jq -e 'type == "array" and length <= 8 and all(.[]; type == "string")' <<< "${SUSPECT_SCOPE_PATHS_JSON:-[]}" >/dev/null 2>&1 || SUSPECT_SCOPE_PATHS_JSON='[]'
+
+# In the freeze program below, 20 is the explicit-path cap of render_heal_scope_marker
+# and 8 is HEAL_SCOPE_SUBJECT_RESERVE (scripts/workflow_failure_heal.py); change them
+# together. The suspect_files `[:8]` (and the `length <= 8` checks above) is
+# HEAL_SUSPECT_SCOPE_MAX in the same file; change it with them. test_linked_paths_at_the_cap_leave_the_subject_reserve_in_the_marker pins it.
+jq -n --arg crash "${PAYLOAD_CRASH_FILE}" \
+	--argjson failing_tests "${FAILING_TESTS_JSON}" \
+	--argjson engine_runs "${ENGINE_SCOPE_RUNS_JSON:-[]}" \
+	--argjson engine_paths "${ENGINE_SCOPE_PATHS_JSON:-[]}" \
+	--argjson blocker_runs "${RELEASE_BLOCKER_SCOPE_RUNS_JSON:-[]}" \
+	--argjson blocker_paths "${RELEASE_BLOCKER_SCOPE_PATHS_JSON:-[]}" \
+	--argjson linked_paths "${LINKED_SCOPE_PATHS_JSON:-[]}" \
+	--argjson suspect_files "${SUSPECT_SCOPE_PATHS_JSON:-[]}" \
+	--argjson runs "$(_heal_slurp_verified_runs '[.[] | select(.run_id != null) | "'"${SOURCE_REPO}"'" + ":" + (.run_id | tostring)] | unique')" \
+	--argjson self_workflows "$(_heal_slurp_verified_runs '[.[] | .referenced_paths[]?] | unique')" \
+	--argjson consumer_workflows "$(_heal_slurp_verified_runs '[.[] | .path | select(type == "string" and . != "")] | unique')" \
+	--argjson changed "$(if [ "${CRASH_OWNERSHIP}" = pr ]; then jq '.changed_files // []' "${PAYLOAD_FILE}"; elif [ "${CRASH_OWNERSHIP}" = base ]; then jq -R -s 'split("\n") | map(select(. != ""))' "${BASE_CHANGED_FILES_FILE}"; else echo '[]'; fi)" \
+	'($self_workflows + $engine_paths + $blocker_paths) as $base
+	| ([20 - 8 - ($base | unique | length) - (if $crash != "" and ($base | any(. == $crash) | not) then 1 else 0 end), 0] | max) as $linked_room
+	| (($ARGS.named.suspect_files // [])[:8] as $sf | if ($sf | length) > 0 then {suspect_files: $sf} else {} end)
+	+ {crash_file: $crash, runs: (($runs + $engine_runs + $blocker_runs) | unique), self_workflows: ($base + (($linked_paths - $base)[:$linked_room])), consumer_workflows: $consumer_workflows, changed_files: $changed, failing_tests: $failing_tests}' > "${SCOPE_INPUTS_FROZEN}" \
+	&& jq -e '(.runs | type == "array") and (.changed_files | type == "array") and (.self_workflows | type == "array") and (.consumer_workflows | type == "array")' "${SCOPE_INPUTS_FROZEN}" >/dev/null 2>&1 \
+	&& chmod 0444 "${SCOPE_INPUTS_FROZEN}" || { rm -f "${SCOPE_INPUTS_FROZEN}"; log "warn scope_inputs_freeze_failed"; }
+
+# --- Linked runs: render half (evidence only, #8248) ------------------------
+
+# _heal_collect_linked_runs
+#   Renders the step timelines of the linked runs _heal_fetch_linked_runs read
+#   before the freeze (ids in ${RUNTIME_DIR}/linked_runs/fetched_ids.txt, run
+#   and jobs JSON cached beside them) plus the filtered log window of each
+#   run's longest step to ${RUNTIME_DIR}/linked_run_timelines.txt. Files live
+#   under ${RUNTIME_DIR}/linked_runs/, never ${LOG_DIR}. Nothing here feeds the
+#   scope marker, the ownership inputs or the fingerprint; only the pre-freeze
+#   _heal_scope_linked_paths adds linked paths to the scope (#8360).
+#   API budget (CLAUDE.md §15): unchanged at most 3 REST calls per linked run,
+#   split across the two halves (the run and its jobs before the freeze, one
+#   job log here), so at most 3 x WORKFLOW_HEAL_MAX_LINKED_RUNS per intake, and
+#   none when no linked run is found. Each read makes a single attempt
+#   (GH_RETRY_MAX_ATTEMPTS=1, no retry), so the cap counts HTTP requests, not
+#   logical reads. No existing call returns these runs: run_refs and the
+#   provenance reads cover only reported runs.
+#   Fails open: a failed timeline or log logs
+#   `warn linked_run_skipped run=<id> reason=<token>` and the run is skipped.
+_heal_collect_linked_runs()
+{
+	local linked_dir="${RUNTIME_DIR}/linked_runs"
+	local out_file="${RUNTIME_DIR}/linked_run_timelines.txt"
+	local fetched_ids_file="${RUNTIME_DIR}/linked_runs/fetched_ids.txt"
+	local linked_id="" linked_run_file="" linked_jobs_file=""
+	local timeline_json="" timeline_reason="" longest_job="" longest_start="" longest_end=""
+	local linked_raw="" linked_window="" linked_filtered=""
+	local -a parent_logs=()
+	: > "${out_file}"
+	[ "${MAX_LINKED_RUNS:-0}" -gt 0 ] 2>/dev/null || return 0
+	[ -s "${fetched_ids_file}" ] || return 0
+	[ -s "${SUMMARIES_FILE:-}" ] || return 0
+	# The parent logs again, for the stall-window hints of the timelines.
+	mapfile -t parent_logs < <(jq -r '.[] | .log_file // empty' "${SUMMARIES_FILE:-}" 2>/dev/null)
+	[ "${#parent_logs[@]}" -gt 0 ] || return 0
+	while IFS= read -r linked_id; do
+		[[ "${linked_id}" =~ ^[0-9]+$ ]] || continue
+		linked_run_file="${linked_dir}/run-${linked_id}.json"
+		linked_jobs_file="${linked_dir}/run-${linked_id}-jobs.json"
 		if ! timeline_json="$(python3 "${HEAL_PY}" linked-run-timeline --run-json "${linked_run_file}" --jobs-json "${linked_jobs_file}" \
 			--repo "${SOURCE_REPO}" --run-id "${linked_id}" --stall-hint-files "${parent_logs[@]}" 2>/dev/null)" \
 			|| ! jq -e 'type == "object" and (.ok | type == "boolean")' <<< "${timeline_json}" >/dev/null 2>&1; then
@@ -2626,10 +3849,712 @@ _heal_collect_linked_runs()
 			rm -f "${linked_raw}" "${linked_window}"
 		fi
 		echo >> "${out_file}"
-	done < <(jq -r '.[].run_id' <<< "${linked_json}")
+	done < "${fetched_ids_file}"
 	return 0
 }
 _heal_collect_linked_runs || log "warn linked_runs_failed"
+
+# --- Evidence pack (P1, evidence only) --------------------------------------
+
+# _heal_fetch_evidence_pack_api (#8475, P1 steps 2 and 3)
+#   Called only from _heal_build_evidence_pack, after its switch-off return, so
+#   with WORKFLOW_HEAL_EVIDENCE_PACK_ENABLED off it makes no call. Runs for a
+#   workflow_run report only. `workflow_failure_heal.py evidence-pack-requests`
+#   parses the failed jobs' filtered logs (same-repo `issues/<n>` URLs and
+#   `issue #<n>`, at most 2) and the saved jobs JSON (the failed jobs'
+#   started_at..completed_at window); the shell never parses log text. It then
+#   appends `evidence-pack` arguments to the caller's `pack_api_args` array.
+#   Batching contract (CLAUDE.md §14): at most 5 GitHub REST GETs per report,
+#   each a single attempt (GH_RETRY_MAX_ATTEMPTS=1) counted in GH_PAT_BUDGET:
+#     - repos/<source>/issues/<n> (title), at most 2;
+#     - repos/<source>/actions/runs?created=<window>&per_page=100&page=<p>,
+#       shared by every issue, page 2 only when page 1 is full and
+#       total_count > 100;
+#     - repos/<self>/compare/<target>...<PROVENANCE_DEFAULT_BRANCH>, where
+#       <target> is the heal issue's target (the failed run's HEAD_BRANCH, the
+#       promote-candidate mirror mapped to the default branch, else
+#       TARGET_BRANCH_DEFAULT); self-repo reports only, skipped quietly when
+#       either branch is empty or invalid, or the two are equal.
+#   Audited: none of the intake's earlier reads (run/jobs GETs, the linked-run
+#   reads, the failed-sha...branch compare of the branch-progress block)
+#   returns an issue title, a time-windowed runs list or a target...default
+#   compare. No issue is read when no failed-job window exists.
+#   Fails open: a failed read adds a `--pack-reason <token>` (issue_unreadable,
+#   runs_unreadable, compare_unreadable, job_window_unavailable,
+#   requests_failed) that the single `evidence_pack` log line reports; it
+#   never returns non-zero. The files stay under ${RUNTIME_DIR}/evidence_pack_api/
+#   and feed nothing but the pack.
+_heal_fetch_evidence_pack_api()
+{
+	local api_dir="${RUNTIME_DIR}/evidence_pack_api"
+	local requests_json="" requests_reason="" requests_window="" request_run_id="" issue_number="" issue_file=""
+	local runs_page="" runs_file="" divergence_file="" divergence_target="" divergence_default=""
+	local titles_read=0
+	local -a request_logs=() request_jobs_files=() request_issue_numbers=()
+	[ "${SOURCE_KIND:-}" = workflow_run ] || return 0
+	[ -s "${SUMMARIES_FILE:-}" ] || return 0
+	# Stale responses from an earlier call must never be reused; the directory
+	# is this function's own scratch space under RUNTIME_DIR.
+	rm -rf "${api_dir}"
+	mkdir -p "${api_dir}" || return 0
+	mapfile -t request_logs < <(jq -r '.[] | .log_file // empty' "${SUMMARIES_FILE}" 2>/dev/null)
+	while IFS= read -r request_run_id; do
+		[[ "${request_run_id}" =~ ^[0-9]+$ ]] || continue
+		if [ -s "${LOG_DIR}/run-${request_run_id}-jobs.json" ]; then
+			request_jobs_files+=("${LOG_DIR}/run-${request_run_id}-jobs.json")
+		fi
+	done < <(jq -r '.[] | (.run_id // empty) | tostring' "${SUMMARIES_FILE}" 2>/dev/null)
+	if ! requests_json="$(python3 "${HEAL_PY}" evidence-pack-requests --repo "${SOURCE_REPO}" \
+		--log-files "${request_logs[@]}" --jobs-json "${request_jobs_files[@]}" 2>/dev/null)" \
+		|| ! jq -e 'type == "object" and (.issues | type == "array")' <<< "${requests_json}" >/dev/null 2>&1; then
+		pack_api_args+=(--pack-reason requests_failed)
+		requests_json='{"issues":[],"created":"","reason":""}'
+	fi
+	requests_reason="$(jq -r '.reason // ""' <<< "${requests_json}" 2>/dev/null | tr -cd 'a-z_' | head -c 40 || true)"
+	[ -z "${requests_reason}" ] || pack_api_args+=(--pack-reason "${requests_reason}")
+	requests_window="$(jq -r '.created // ""' <<< "${requests_json}" 2>/dev/null || true)"
+	[[ "${requests_window}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\.\.[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || requests_window=""
+	mapfile -t request_issue_numbers < <(jq -r '.issues[]? | tostring' <<< "${requests_json}" 2>/dev/null | head -n 2)
+	if [ -n "${requests_window}" ]; then
+		for issue_number in "${request_issue_numbers[@]}"; do
+			[[ "${issue_number}" =~ ^[1-9][0-9]{0,9}$ ]] || continue
+			issue_file="${api_dir}/issue-${issue_number}.json"
+			if GH_RETRY_MAX_ATTEMPTS=1 gh_api_json_to_file "${issue_file}" gh api --method GET "repos/${SOURCE_REPO}/issues/${issue_number}" 2>/dev/null \
+				&& jq -e --argjson n "${issue_number}" 'type == "object" and .number == $n and (.title | type == "string")' "${issue_file}" >/dev/null 2>&1; then
+				pack_api_args+=(--issue-runs "${issue_number}" "${issue_file}")
+				titles_read=$((titles_read + 1))
+			else
+				pack_api_args+=(--pack-reason issue_unreadable)
+			fi
+		done
+	fi
+	if [ "${titles_read}" -gt 0 ]; then
+		for runs_page in 1 2; do
+			runs_file="${api_dir}/runs-page-${runs_page}.json"
+			if ! GH_RETRY_MAX_ATTEMPTS=1 gh_api_json_to_file "${runs_file}" gh api --method GET "repos/${SOURCE_REPO}/actions/runs" \
+				-f "created=${requests_window}" -F per_page=100 -F "page=${runs_page}" 2>/dev/null \
+				|| ! jq -e 'type == "object" and (.workflow_runs | type == "array")' "${runs_file}" >/dev/null 2>&1; then
+				pack_api_args+=(--pack-reason runs_unreadable)
+				break
+			fi
+			pack_api_args+=(--issue-runs-page "${runs_file}")
+			# Page 2 only when page 1 is full and the window holds more runs.
+			jq -e '(.total_count | type == "number") and .total_count > 100 and (.workflow_runs | length) >= 100' "${runs_file}" >/dev/null 2>&1 || break
+		done
+	fi
+	# The heal issue's own target, as the Route block below sets it for a
+	# workflow_run report: the failed run's branch, with the promote-candidate
+	# mirror retargeted to the default branch. A main-targeted heal skips the
+	# compare (target == default). The Route block's branch-exists fallback is
+	# not applied here: a run branch deleted since the run makes the compare
+	# 404, which fails open as reason=compare_unreadable.
+	divergence_target="${TARGET_BRANCH_DEFAULT:-}"
+	[ -z "${HEAD_BRANCH:-}" ] || divergence_target="${HEAD_BRANCH}"
+	[ "${divergence_target}" != "${HEAL_PIPELINE_MIRROR_BRANCH}" ] || divergence_target="${PROVENANCE_DEFAULT_BRANCH:-main}"
+	divergence_default="${PROVENANCE_DEFAULT_BRANCH:-}"
+	if [ "${SOURCE_REPO,,}" = "${SELF_REPO,,}" ] && [ -n "${divergence_target}" ] && [ -n "${divergence_default}" ] \
+		&& [[ "${divergence_target}" != *..* ]] && [[ "${divergence_default}" != *..* ]] \
+		&& [[ "${divergence_target}" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$ ]] && [[ "${divergence_default}" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$ ]] \
+		&& [ "${divergence_target}" != "${divergence_default}" ]; then
+		divergence_file="${api_dir}/divergence.json"
+		if GH_RETRY_MAX_ATTEMPTS=1 gh_api_json_to_file "${divergence_file}" gh api --method GET "repos/${SELF_REPO}/compare/${divergence_target}...${divergence_default}" 2>/dev/null; then
+			pack_api_args+=(--divergence-compare "${divergence_file}" --divergence-target "${divergence_target}" --divergence-default "${divergence_default}")
+		else
+			pack_api_args+=(--pack-reason compare_unreadable)
+		fi
+	fi
+	return 0
+}
+
+# _heal_build_evidence_pack
+#   Renders ${RUNTIME_DIR}/evidence_pack.md for the heal issue body through
+#   `workflow_failure_heal.py evidence-pack`: the step timeline of each
+#   reported run (${LOG_DIR}/run-<id>-info.json + run-<id>-jobs.json) and of
+#   each linked run (${RUNTIME_DIR}/linked_runs/run-<id>.json + -jobs.json)
+#   with head_sha / head_branch. Runs after SCOPE_INPUTS_FROZEN is written and
+#   read-only; nothing reads the pack into the scope, the marker or the
+#   fingerprint, and the diagnosis prompt does not see it.
+#   Batching contract (CLAUDE.md §14): 0 GitHub API calls. Input is the run and
+#   jobs JSON the reported-run loop and _heal_fetch_linked_runs already saved;
+#   a run without both files is left out. Since #8475 the builder also calls
+#   _heal_fetch_evidence_pack_api (switch on, workflow_run only), which makes
+#   at most 5 GitHub GETs (see its batching contract above); the timelines
+#   still make none. Output is the pack file plus one
+#   `evidence_pack outcome=ok|partial|skipped bytes=<n> [reason=<token>] [truncated=true]` line.
+#   Fails open: a helper failure empties the pack and the issue is composed
+#   exactly as with the switch off.
+_heal_build_evidence_pack()
+{
+	local linked_dir="${RUNTIME_DIR}/linked_runs"
+	local fetched_ids_file="${RUNTIME_DIR}/linked_runs/fetched_ids.txt"
+	local pack_json="" pack_outcome="" pack_reason="" pack_bytes="" pack_run_id="" pack_seen_ids=" " pack_truncated="" pack_neutralized=""
+	local -a pack_args=() pack_parent_logs=() pack_api_args=()
+	EVIDENCE_PACK_FILE="${RUNTIME_DIR}/evidence_pack.md"
+	: > "${EVIDENCE_PACK_FILE}"
+	if [ "${EVIDENCE_PACK_ENABLED}" != true ]; then
+		log "evidence_pack outcome=skipped bytes=0 reason=disabled"
+		return 0
+	fi
+	if [ -s "${SUMMARIES_FILE:-}" ]; then
+		while IFS= read -r pack_run_id; do
+			[[ "${pack_run_id}" =~ ^[0-9]+$ ]] || continue
+			case "${pack_seen_ids}" in *" ${pack_run_id} "*) continue ;; esac
+			pack_seen_ids="${pack_seen_ids}${pack_run_id} "
+			if [ -s "${LOG_DIR}/run-${pack_run_id}-info.json" ] && [ -s "${LOG_DIR}/run-${pack_run_id}-jobs.json" ]; then
+				pack_args+=(--failed-run "${LOG_DIR}/run-${pack_run_id}-info.json" "${LOG_DIR}/run-${pack_run_id}-jobs.json")
+			fi
+		done < <(jq -r '.[] | (.run_id // empty) | tostring' "${SUMMARIES_FILE}" 2>/dev/null)
+		# The parent logs, for the stall-window hints ([LONG] marks).
+		mapfile -t pack_parent_logs < <(jq -r '.[] | .log_file // empty' "${SUMMARIES_FILE}" 2>/dev/null)
+	fi
+	if [ -s "${fetched_ids_file}" ]; then
+		while IFS= read -r pack_run_id; do
+			[[ "${pack_run_id}" =~ ^[0-9]+$ ]] || continue
+			if [ -s "${linked_dir}/run-${pack_run_id}.json" ] && [ -s "${linked_dir}/run-${pack_run_id}-jobs.json" ]; then
+				pack_args+=(--linked-run "${linked_dir}/run-${pack_run_id}.json" "${linked_dir}/run-${pack_run_id}-jobs.json")
+			fi
+		done < "${fetched_ids_file}"
+	fi
+	# Issue-linked runs and branch divergence (#8475); fills pack_api_args and fails open.
+	_heal_fetch_evidence_pack_api || true
+	pack_args+=("${pack_api_args[@]}")
+	if [ "${#pack_args[@]}" -eq 0 ]; then
+		log "evidence_pack outcome=skipped bytes=0 reason=no_data"
+		return 0
+	fi
+	if ! pack_json="$(python3 "${HEAL_PY}" evidence-pack "${pack_args[@]}" --repo "${SOURCE_REPO}" \
+		--max-bytes "${EVIDENCE_PACK_MAX_BYTES}" --out "${EVIDENCE_PACK_FILE}" --stall-hint-files "${pack_parent_logs[@]}" 2>/dev/null)" \
+		|| ! jq -e 'type == "object" and (.outcome | type == "string")' <<< "${pack_json}" >/dev/null 2>&1; then
+		: > "${EVIDENCE_PACK_FILE}"
+		log "evidence_pack outcome=partial bytes=0 reason=helper_failed"
+		return 0
+	fi
+	pack_outcome="$(jq -r '.outcome' <<< "${pack_json}" | tr -cd 'a-z_' | head -c 40)"
+	case "${pack_outcome}" in ok|partial|skipped) ;; *) pack_outcome="partial" ;; esac
+	pack_reason="$(jq -r '.reason // ""' <<< "${pack_json}" | tr -cd 'a-z_' | head -c 40)"
+	pack_bytes="$(jq -r '(.bytes // 0) | tostring' <<< "${pack_json}" 2>/dev/null || true)"
+	[[ "${pack_bytes}" =~ ^[0-9]+$ ]] || pack_bytes=0
+	pack_truncated=""
+	if [ "${pack_reason}" != truncated ] && [ "$(jq -r '.truncated == true' <<< "${pack_json}" 2>/dev/null)" = true ]; then
+		pack_truncated=" truncated=true"
+	fi
+	log "evidence_pack outcome=${pack_outcome} bytes=${pack_bytes}${pack_reason:+ reason=${pack_reason}}${pack_truncated}"
+	pack_neutralized="$(jq -r '(.neutralized // 0) | tostring' <<< "${pack_json}" 2>/dev/null || true)"
+	if [[ "${pack_neutralized}" =~ ^[0-9]+$ ]] && [ "${pack_neutralized}" -gt 0 ]; then
+		log "neutralized count=${pack_neutralized} source=evidence_pack"
+	fi
+	return 0
+}
+_heal_build_evidence_pack || { : > "${RUNTIME_DIR}/evidence_pack.md"; log "evidence_pack outcome=partial bytes=0 reason=helper_failed"; }
+
+# --- Reproduction (P2 step 4, evidence only) --------------------------------
+
+# _heal_write_unverified_reproduction OUT TESTS_FILE REASON
+#   Writes a heal_repro.v1 result in which the run and every listed test are
+#   unverified/<REASON> (failing_at = HEAD_SHA), for the paths that never ran
+#   the helper or got no result from it.
+_heal_write_unverified_reproduction()
+{
+	local out="$1" tests_file="$2" reason="$3"
+	jq -n --arg reason "${reason}" --arg failing_at "${HEAD_SHA:-}" --rawfile tests "${tests_file}" \
+		'{schema: "heal_repro.v1", status: "unverified", reason: $reason, failing_at: $failing_at, passing_at: "",
+		  tests: ($tests | split("\n") | map(select(length > 0)) | map({test: ., status: "unverified", reason: $reason}))}' \
+		> "${out}"
+}
+
+# _heal_run_reproduction
+#   Behind WORKFLOW_HEAL_REPRODUCE_ENABLED (only the literal 'true'), re-runs
+#   the failing tests `heal-scope failing-tests` extracted (FAILING_TESTS_JSON)
+#   through scripts/heal_reproduce.sh at HEAD_SHA against the last green SHA of
+#   the same workflow on the same branch, and leaves a normalized heal_repro.v1
+#   result in REPRODUCTION_FILE and its status in REPRO_STATUS. Runs after the
+#   scope freeze; nothing here feeds the scope, the marker or the fingerprint.
+#   Applies to self-repo workflow_run reports with a 40-hex HEAD_SHA only (the
+#   checkout holds this repository's tests), and only when at least one
+#   file-qualified test (`tests/<path>.py[::name]`) was extracted.
+#   Batching contract (CLAUDE.md §14): at most 1 GitHub REST GET per report,
+#   `workflow_failure_heal.py last-green-run` (repos/<self>/actions/workflows/<id>/runs?
+#   status=success&branch=<b>&per_page=1, single attempt), counted in
+#   GH_PAT_BUDGET; none with the switch off, for other reports, or with no
+#   tests. The workflow id and the failing run's created_at come from the
+#   saved ${LOG_DIR}/run-<id>-info.json.
+#   Fails open: no baseline (`last-green-run` reason not ok) gives
+#   unverified/no_baseline; a missing helper, no result file or the outer
+#   timeout give unverified/helper_missing|helper_failed|timeout. One log line:
+#   `reproduction outcome=<status|skipped> reason=<token> tests=<n> [baseline=<reason>]`.
+#   The helper runs from this script's own directory (never from the failing
+#   SHA's tree), without the GitHub, Telegram or model credentials.
+_heal_run_reproduction()
+{
+	local repro_dir="${RUNTIME_DIR}/reproduction"
+	local repro_tests_file="${RUNTIME_DIR}/reproduction/tests.txt"
+	local repro_raw_file="${RUNTIME_DIR}/reproduction/result.json"
+	local repro_result_file="${RUNTIME_DIR}/reproduction/normalized.json"
+	local repro_count_json="" repro_count=0 repro_run_id="" repro_info_file="" repro_workflow_id="" repro_before=""
+	local repro_green_json="" repro_green_reason="" repro_green_sha="" repro_summary="" repro_reason="" repro_tests=0
+	local repro_wall=10 repro_rc=0 heal_script_dir_repro="" repro_helper=""
+	REPRODUCTION_FILE=""
+	REPRO_STATUS=""
+	if [ "${REPRODUCE_ENABLED}" != true ]; then
+		log "reproduction outcome=skipped reason=disabled tests=0"
+		return 0
+	fi
+	if [ "${SOURCE_KIND:-}" != workflow_run ] || [ "${SOURCE_REPO,,}" != "${SELF_REPO,,}" ] || [[ ! "${HEAD_SHA:-}" =~ ^[0-9a-f]{40}$ ]]; then
+		log "reproduction outcome=skipped reason=not_applicable tests=0"
+		return 0
+	fi
+	rm -rf "${repro_dir}"
+	mkdir -p "${repro_dir}" || return 1
+	printf '%s' "${FAILING_TESTS_JSON:-}" > "${repro_dir}/failing_tests.json" || return 1
+	repro_count_json="$(python3 "${HEAL_PY}" reproduction-tests --failing-tests-json "${repro_dir}/failing_tests.json" --out "${repro_tests_file}" 2>/dev/null)" || repro_count_json=""
+	repro_count="$(jq -r '(.count // 0) | tostring' <<< "${repro_count_json}" 2>/dev/null || true)"
+	[[ "${repro_count}" =~ ^[0-9]+$ ]] || repro_count=0
+	if [ "${repro_count}" -eq 0 ] || [ ! -s "${repro_tests_file}" ]; then
+		log "reproduction outcome=skipped reason=no_tests tests=0"
+		return 0
+	fi
+	# The reported run at HEAD_SHA: its workflow id and creation time (saved run JSON, no call).
+	if [ -s "${SUMMARIES_FILE:-}" ]; then
+		while IFS= read -r repro_run_id; do
+			[[ "${repro_run_id}" =~ ^[0-9]+$ ]] || continue
+			repro_info_file="${LOG_DIR}/run-${repro_run_id}-info.json"
+			[ -s "${repro_info_file}" ] || continue
+			if jq -e --arg sha "${HEAD_SHA}" '.head_sha == $sha' "${repro_info_file}" >/dev/null 2>&1; then
+				repro_workflow_id="$(jq -r '(.workflow_id // "") | tostring' "${repro_info_file}" 2>/dev/null || true)"
+				repro_before="$(jq -r '.created_at // ""' "${repro_info_file}" 2>/dev/null || true)"
+				break
+			fi
+		done < <(jq -r '.[] | (.run_id // empty) | tostring' "${SUMMARIES_FILE}" 2>/dev/null)
+	fi
+	[[ "${repro_workflow_id}" =~ ^[1-9][0-9]{0,19}$ ]] || repro_workflow_id=""
+	[[ "${repro_before}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?Z$ ]] || repro_before=""
+	# The handoff stores the branch validated as _heal_scope_suspect_paths does (empty otherwise).
+	local repro_handoff_branch=""
+	[[ "${HEAD_BRANCH:-}" =~ ^[A-Za-z0-9._/-]{1,255}$ ]] && repro_handoff_branch="${HEAD_BRANCH}"
+	if [ -n "${repro_workflow_id}" ] && [ -n "${repro_before}" ] && [ -s "${SUSPECT_SCOPE_HANDOFF_FILE:-}" ] \
+		&& jq -e --arg repo "${SELF_REPO,,}" --arg workflow_id "${repro_workflow_id}" --arg branch "${repro_handoff_branch}" --arg sha "${HEAD_SHA}" \
+			'((.repo // "") | ascii_downcase) == $repo and .workflow_id == $workflow_id and .branch == $branch and .failing_sha == $sha and (.last_green | type == "object")' \
+			"${SUSPECT_SCOPE_HANDOFF_FILE}" >/dev/null 2>&1; then
+		# Reuse the suspect-scope step's last-green lookup (P4 handoff, same keys): no call.
+		repro_green_json="$(jq -c '.last_green' "${SUSPECT_SCOPE_HANDOFF_FILE}" 2>/dev/null || true)"
+		repro_green_reason="$(jq -r '.reason // ""' <<< "${repro_green_json}" 2>/dev/null | tr -cd 'a-z_' | head -c 40 || true)"
+		repro_green_sha="$(jq -r '.head_sha // ""' <<< "${repro_green_json}" 2>/dev/null || true)"
+		[ -n "${repro_green_reason}" ] || repro_green_reason="request_failed"
+	elif [ -n "${repro_workflow_id}" ] && [ -n "${repro_before}" ]; then
+		repro_green_json="$(python3 "${HEAL_PY}" last-green-run --repo "${SELF_REPO}" --workflow-id "${repro_workflow_id}" \
+			--branch "${HEAD_BRANCH:-}" --failing-sha "${HEAD_SHA}" --before "${repro_before}" 2>/dev/null)" || repro_green_json=""
+		# The cache only serves the suspect-commits step, so it is written only behind its switch.
+		# It keys on the raw HEAD_BRANCH to match its reader in _heal_build_suspect_commits; only the P4 handoff keys on the validated branch.
+		if [ "${TREND_ENABLED}" = true ]; then
+			jq -n --arg repo "${SELF_REPO}" --arg workflow_id "${repro_workflow_id}" --arg branch "${HEAD_BRANCH:-}" --arg failing_sha "${HEAD_SHA}" --arg result "${repro_green_json}" \
+				'{repo: $repo, workflow_id: $workflow_id, branch: $branch, failing_sha: $failing_sha, result: (($result | fromjson?) // null)}' > "${HEAL_LAST_GREEN_CACHE_FILE}" 2>/dev/null || true
+		fi
+		repro_green_reason="$(jq -r '.reason // ""' <<< "${repro_green_json}" 2>/dev/null | tr -cd 'a-z_' | head -c 40 || true)"
+		repro_green_sha="$(jq -r '.head_sha // ""' <<< "${repro_green_json}" 2>/dev/null || true)"
+		[ -n "${repro_green_reason}" ] || repro_green_reason="request_failed"
+	else
+		repro_green_reason="run_unavailable"
+	fi
+	[[ "${repro_green_sha}" =~ ^[0-9a-f]{40}$ ]] || repro_green_sha=""
+	if [ "${repro_green_reason}" != ok ] || [ -z "${repro_green_sha}" ]; then
+		_heal_write_unverified_reproduction "${repro_raw_file}" "${repro_tests_file}" no_baseline || true
+	else
+		heal_script_dir_repro="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+		repro_helper="${WORKFLOW_HEAL_REPRODUCE_SCRIPT:-${heal_script_dir_repro}/heal_reproduce.sh}"
+		if [ ! -f "${repro_helper}" ] || [ -L "${repro_helper}" ]; then
+			_heal_write_unverified_reproduction "${repro_raw_file}" "${repro_tests_file}" helper_missing || true
+		else
+			# The intake caps the wall at 20 minutes (the helper allows 1-60) so the
+			# intake job's timeout covers it; the outer guard sits 5 minutes above
+			# it so the helper's cleanup normally runs first.
+			if [[ "${REPRODUCE_TIMEOUT_MINUTES}" =~ ^[0-9]{1,4}$ ]]; then
+				repro_wall=$((10#${REPRODUCE_TIMEOUT_MINUTES}))
+			else
+				repro_wall=20
+			fi
+			[ "${repro_wall}" -ge 1 ] || repro_wall=1
+			[ "${repro_wall}" -le 20 ] || repro_wall=20
+			rm -f "${repro_raw_file}"
+			repro_rc=0
+			timeout --kill-after=30s "$((repro_wall * 60 + 300))" \
+				env -u GH_TOKEN -u GITHUB_TOKEN -u TG_BOT_SECRET -u TG_ADMIN_CHAT_ID -u TG_CHAT_ID -u OPENROUTER_API_KEY \
+				-u WORKFLOW_HEAL_REPRODUCE_TIMEOUT_SECS \
+				GIT_TERMINAL_PROMPT=0 WORKFLOW_HEAL_REPRODUCE_TIMEOUT_MINUTES="${repro_wall}" \
+				bash "${repro_helper}" --tests-file "${repro_tests_file}" \
+				--sha "${HEAD_SHA}" --baseline "${repro_green_sha}" --out "${repro_raw_file}" < /dev/null 1>&2 || repro_rc=$?
+			if [ "${repro_rc}" -eq 124 ] || [ "${repro_rc}" -eq 137 ]; then
+				_heal_write_unverified_reproduction "${repro_raw_file}" "${repro_tests_file}" timeout || true
+			elif [ ! -s "${repro_raw_file}" ]; then
+				_heal_write_unverified_reproduction "${repro_raw_file}" "${repro_tests_file}" helper_failed || true
+			fi
+		fi
+	fi
+	repro_summary="$(python3 "${HEAL_PY}" reproduction-normalize --result-file "${repro_raw_file}" --tests-file "${repro_tests_file}" --out "${repro_result_file}" 2>/dev/null)" || repro_summary=""
+	[ -s "${repro_result_file}" ] || return 1
+	REPRODUCTION_FILE="${repro_result_file}"
+	REPRO_STATUS="$(jq -r '.status // ""' <<< "${repro_summary}" 2>/dev/null | tr -cd 'a-z_' | head -c 20 || true)"
+	case "${REPRO_STATUS}" in reproduced|not_reproduced|unverified) ;; *) REPRO_STATUS="unverified" ;; esac
+	repro_reason="$(jq -r '.reason // ""' <<< "${repro_summary}" 2>/dev/null | tr -cd 'a-z0-9_:.-' | head -c 64 || true)"
+	[ -n "${repro_reason}" ] || repro_reason="result_invalid"
+	repro_tests="$(jq -r '(.tests // 0) | tostring' <<< "${repro_summary}" 2>/dev/null || true)"
+	[[ "${repro_tests}" =~ ^[0-9]+$ ]] || repro_tests=0
+	log "reproduction outcome=${REPRO_STATUS} reason=${repro_reason} tests=${repro_tests} baseline=${repro_green_reason}"
+	return 0
+}
+_heal_run_reproduction || { REPRODUCTION_FILE=""; REPRO_STATUS=""; log "reproduction outcome=skipped reason=helper_failed tests=0"; }
+
+# --- Run-time trend (P3 steps 2, 3 and 5, evidence only) ---------------------
+
+# _heal_build_run_time_trend
+#   Behind WORKFLOW_HEAL_TREND_ENABLED (only the literal 'true'), renders the
+#   `## Run-time trend` section into TREND_FILE through
+#   `workflow_failure_heal.py run-time-trend`, which classifies the failure
+#   shape first (classify_failure_shape) and trends stall / timeout shapes
+#   only. Runs after the scope freeze; nothing here feeds the scope, the
+#   marker, the fingerprint or the diagnosis prompt. With the switch off it
+#   returns at once: no file, no call and no log line, so the run is
+#   byte-identical to one without the step.
+#   Inputs (all already saved, no call): SIGNATURE, the current run's (run_refs[0])
+#   jobs conclusions (`timed_out` when any of its jobs timed out), FAILING_TESTS_JSON, the
+#   reported runs' ${LOG_DIR}/run-<id>-info.json, the linked runs'
+#   ${RUNTIME_DIR}/linked_runs/run-<id>.json and, when the evidence pack ran,
+#   ${RUNTIME_DIR}/evidence_pack_api/issue-<n>.json + runs-page-<n>.json.
+#   Batching contract (CLAUDE.md §14): at most 6 single-attempt GitHub REST GETs
+#   per report, 2 pages for each of at most 3 workflows,
+#   repos/<repo>/actions/workflows/<file|id>/runs?status=success&branch=<b>&event=<e>&created=>=<now-7d>&per_page=100&page=<n>,
+#   counted in GH_PAT_BUDGET; none with the switch off or for other shapes.
+#   No existing intake read lists a workflow's successful runs over 7 days
+#   (last-green-run reads one run; the evidence-pack runs pages cover only the
+#   failed job's window).
+#   Fails open: one log line
+#   `trend outcome=<ok|partial|skipped> reason=<token> shape=<shape> workflows=<n> pages=<n> regression=<true|false> history=<complete|truncated>`;
+#   a helper failure logs `trend outcome=partial reason=helper_failed` and the
+#   issue is composed without the section.
+_heal_build_run_time_trend()
+{
+	local trend_dir="${RUNTIME_DIR}/trend"
+	local linked_dir="${RUNTIME_DIR}/linked_runs"
+	local fetched_ids_file="${RUNTIME_DIR}/linked_runs/fetched_ids.txt"
+	local trend_api_dir="${RUNTIME_DIR}/evidence_pack_api"
+	local trend_json="" trend_outcome="" trend_reason="" trend_shape="" trend_workflows="" trend_pages="" trend_regression="" trend_history=""
+	local trend_run_id="" trend_seen_ids=" " trend_conclusion="failure" trend_api_file="" trend_issue_number=""
+	local -a trend_args=()
+	local trend_current_run_id=""
+	TREND_FILE=""
+	[ "${TREND_ENABLED}" = true ] || return 0
+	# The shape follows the current failing run only (run_refs[0]); earlier
+	# streak runs are context and must not turn a test failure into a timeout.
+	trend_current_run_id="$(jq -r '.run_refs[0].run_id // "" | tostring' "${PAYLOAD_FILE}" 2>/dev/null || true)"
+	rm -rf "${trend_dir}"
+	mkdir -p "${trend_dir}" || return 1
+	printf '%s' "${SIGNATURE:-}" > "${trend_dir}/signature.txt" || return 1
+	printf '%s' "${FAILING_TESTS_JSON:-}" > "${trend_dir}/failing_tests.json" || return 1
+	if [ -s "${SUMMARIES_FILE:-}" ]; then
+		while IFS= read -r trend_run_id; do
+			[[ "${trend_run_id}" =~ ^[0-9]+$ ]] || continue
+			case "${trend_seen_ids}" in *" ${trend_run_id} "*) continue ;; esac
+			trend_seen_ids="${trend_seen_ids}${trend_run_id} "
+			if [ -s "${LOG_DIR}/run-${trend_run_id}-info.json" ]; then
+				trend_args+=(--failed-run "${LOG_DIR}/run-${trend_run_id}-info.json")
+			fi
+			if [ "${trend_run_id}" = "${trend_current_run_id}" ] && [ -s "${LOG_DIR}/run-${trend_run_id}-jobs.json" ] \
+				&& jq -e '[(if type == "object" then (.jobs // []) else . end)[]? | objects | .conclusion?] | any(. == "timed_out")' \
+					"${LOG_DIR}/run-${trend_run_id}-jobs.json" >/dev/null 2>&1; then
+				trend_conclusion="timed_out"
+			fi
+		done < <(jq -r '.[] | (.run_id // empty) | tostring' "${SUMMARIES_FILE}" 2>/dev/null)
+	fi
+	if [ -s "${fetched_ids_file}" ]; then
+		while IFS= read -r trend_run_id; do
+			[[ "${trend_run_id}" =~ ^[0-9]+$ ]] || continue
+			if [ -s "${linked_dir}/run-${trend_run_id}.json" ]; then
+				trend_args+=(--linked-run "${linked_dir}/run-${trend_run_id}.json")
+			fi
+		done < "${fetched_ids_file}"
+	fi
+	# Issue-linked runs exist only when this run's evidence pack fetched them.
+	if [ "${EVIDENCE_PACK_ENABLED:-false}" = true ] && [ -d "${trend_api_dir}" ]; then
+		for trend_api_file in "${trend_api_dir}"/issue-*.json; do
+			[ -s "${trend_api_file}" ] || continue
+			trend_issue_number="${trend_api_file##*/issue-}"
+			trend_issue_number="${trend_issue_number%.json}"
+			[[ "${trend_issue_number}" =~ ^[1-9][0-9]{0,9}$ ]] || continue
+			trend_args+=(--issue-runs "${trend_issue_number}" "${trend_api_file}")
+		done
+		for trend_api_file in "${trend_api_dir}/runs-page-1.json" "${trend_api_dir}/runs-page-2.json"; do
+			[ -s "${trend_api_file}" ] || continue
+			trend_args+=(--issue-runs-page "${trend_api_file}")
+		done
+	fi
+	if ! trend_json="$(GH_RETRY_MAX_ATTEMPTS=1 python3 "${HEAL_PY}" run-time-trend --repo "${SOURCE_REPO}" \
+		--signature-file "${trend_dir}/signature.txt" --job-conclusion "${trend_conclusion}" \
+		--failing-tests-json "${trend_dir}/failing_tests.json" --ratio "${TREND_RATIO}" \
+		--out "${trend_dir}/trend.md" "${trend_args[@]}" 2>/dev/null)" \
+		|| ! jq -e 'type == "object" and (.outcome | type == "string")' <<< "${trend_json}" >/dev/null 2>&1; then
+		log "trend outcome=partial reason=helper_failed"
+		return 0
+	fi
+	trend_outcome="$(jq -r '.outcome' <<< "${trend_json}" | tr -cd 'a-z_' | head -c 20)"
+	case "${trend_outcome}" in ok|partial|skipped) ;; *) trend_outcome="partial" ;; esac
+	trend_reason="$(jq -r '.reason // ""' <<< "${trend_json}" | tr -cd 'a-z_' | head -c 40)"
+	[ -n "${trend_reason}" ] || trend_reason="malformed"
+	trend_shape="$(jq -r '.shape // ""' <<< "${trend_json}" | tr -cd 'a-z_' | head -c 20)"
+	trend_workflows="$(jq -r '(.workflows // 0) | tostring' <<< "${trend_json}" 2>/dev/null || true)"
+	[[ "${trend_workflows}" =~ ^[0-9]{1,3}$ ]] || trend_workflows=0
+	trend_pages="$(jq -r '(.pages // 0) | tostring' <<< "${trend_json}" 2>/dev/null || true)"
+	[[ "${trend_pages}" =~ ^[0-9]{1,3}$ ]] || trend_pages=0
+	trend_regression="false"
+	[ "$(jq -r '.regression == true' <<< "${trend_json}" 2>/dev/null)" != true ] || trend_regression="true"
+	trend_history="complete"
+	[ "$(jq -r '.history == "truncated"' <<< "${trend_json}" 2>/dev/null)" != true ] || trend_history="truncated"
+	log "trend outcome=${trend_outcome} reason=${trend_reason} shape=${trend_shape:-unknown} workflows=${trend_workflows} pages=${trend_pages} regression=${trend_regression} history=${trend_history}"
+	printf '%s' "${trend_json}" > "${trend_dir}/summary.json" 2>/dev/null || true
+	if [ "${trend_outcome}" != skipped ] && [ -s "${trend_dir}/trend.md" ]; then
+		TREND_FILE="${trend_dir}/trend.md"
+	fi
+	return 0
+}
+_heal_build_run_time_trend || { TREND_FILE=""; log "trend outcome=partial reason=helper_failed"; }
+
+# --- Suspect commits (P3 steps 4 and 5, evidence only) ----------------------
+#
+# _heal_build_suspect_commits
+#   Behind WORKFLOW_HEAL_TREND_ENABLED (only the literal 'true'), renders the
+#   `## Suspect commits` section into SUSPECT_COMMITS_FILE through
+#   `workflow_failure_heal.py suspect-commits` for the shapes the trend step
+#   classified as stall / timeout (read from ${RUNTIME_DIR}/trend/summary.json,
+#   no recomputation). Evidence only: nothing here feeds the scope, the marker
+#   or the fingerprint. The parsed compare files[] land in
+#   SUSPECT_COMPARE_FILES_FILE for the later suspect-scope phase.
+#   Batching contract (CLAUDE.md §14): at most 3 single-attempt REST GETs per
+#   report, all inside the helper: the last-green lookup only when the
+#   reproduction step did not already make it for the same repo, workflow,
+#   branch and failing SHA (HEAL_LAST_GREEN_CACHE_FILE), one
+#   repos/<repo>/compare/<green>...<failing>, and one
+#   repos/<repo>/commits?sha=<default>&since=&until=&per_page=50 only when the
+#   trend line says regression=true. With the trend's at most 6 page reads,
+#   P3 makes at most 9 calls per report, counted in GH_PAT_BUDGET. None with
+#   the switch off or for other shapes.
+#   Fails open with one log line:
+#   `suspect_commits outcome=<ok|partial|skipped> reason=<token> commits=<n> files=<n> slow_day_commits=<n> calls=<n> last_green=<cached|fetched|none>`;
+#   a helper failure logs `suspect_commits outcome=partial reason=helper_failed`.
+_heal_build_suspect_commits()
+{
+	local suspect_dir="${RUNTIME_DIR}/suspect_commits"
+	local suspect_summary_file="${RUNTIME_DIR}/trend/summary.json"
+	local suspect_json="" suspect_shape="" suspect_run_id="" suspect_info_file="" suspect_workflow_id="" suspect_before=""
+	local suspect_branch="" suspect_default_branch="" suspect_trend_file="" suspect_outcome="" suspect_reason=""
+	local suspect_commits_n="" suspect_files_n="" suspect_slow_n="" suspect_calls="" suspect_last_green=""
+	local -a suspect_args=()
+	[ "${TREND_ENABLED}" = true ] || return 0
+	SUSPECT_COMMITS_FILE=""
+	SUSPECT_COMPARE_FILES_FILE=""
+	if [ -s "${suspect_summary_file}" ]; then
+		suspect_shape="$(jq -r '.shape // ""' "${suspect_summary_file}" 2>/dev/null | tr -cd 'a-z_' | head -c 20 || true)"
+	fi
+	[ -n "${suspect_shape}" ] || suspect_shape="unknown"
+	case "${suspect_shape}" in
+		stall|timeout) ;;
+		*)
+			log "suspect_commits outcome=skipped reason=shape_${suspect_shape} commits=0 files=0 slow_day_commits=0 calls=0 last_green=none"
+			return 0
+			;;
+	esac
+	rm -rf "${suspect_dir}"
+	mkdir -p "${suspect_dir}" || return 1
+	# The reported run at HEAD_SHA: its workflow id and creation time (saved run
+	# JSON, no call), selected the same way as _heal_run_reproduction.
+	if [ -s "${SUMMARIES_FILE:-}" ] && [[ "${HEAD_SHA:-}" =~ ^[0-9a-f]{40}$ ]]; then
+		while IFS= read -r suspect_run_id; do
+			[[ "${suspect_run_id}" =~ ^[0-9]+$ ]] || continue
+			suspect_info_file="${LOG_DIR}/run-${suspect_run_id}-info.json"
+			[ -s "${suspect_info_file}" ] || continue
+			if jq -e --arg sha "${HEAD_SHA}" '.head_sha == $sha' "${suspect_info_file}" >/dev/null 2>&1; then
+				suspect_workflow_id="$(jq -r '(.workflow_id // "") | tostring' "${suspect_info_file}" 2>/dev/null || true)"
+				suspect_before="$(jq -r '.created_at // ""' "${suspect_info_file}" 2>/dev/null || true)"
+				break
+			fi
+		done < <(jq -r '.[] | (.run_id // empty) | tostring' "${SUMMARIES_FILE}" 2>/dev/null)
+	fi
+	[[ "${suspect_workflow_id}" =~ ^[1-9][0-9]{0,19}$ ]] || suspect_workflow_id=""
+	[[ "${suspect_before}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?Z$ ]] || suspect_before=""
+	# Reject a branch name outside the accepted set instead of stripping it, so a
+	# changed name never selects another branch's last green run.
+	suspect_branch=""
+	if [[ "${HEAD_BRANCH:-}" =~ ^[A-Za-z0-9._/-]{1,255}$ ]]; then
+		suspect_branch="${HEAD_BRANCH}"
+	fi
+	# PROVENANCE_DEFAULT_BRANCH is this repository's default branch: pass it only
+	# when SOURCE_REPO is this repository (as the reproduction and divergence
+	# steps do); otherwise the helper leaves out `sha`, so GitHub lists the
+	# source repository's own default branch.
+	if [ "${SOURCE_REPO,,}" = "${SELF_REPO,,}" ]; then
+		suspect_default_branch="$(printf '%s' "${PROVENANCE_DEFAULT_BRANCH:-}" | tr -cd 'A-Za-z0-9._/-' | head -c 255)"
+	fi
+	# Reuse the reproduction step's last-green lookup only when every key matches.
+	if [ -n "${suspect_workflow_id}" ] && [ -s "${HEAL_LAST_GREEN_CACHE_FILE}" ] \
+		&& jq -e --arg repo "${SOURCE_REPO,,}" --arg workflow_id "${suspect_workflow_id}" --arg branch "${HEAD_BRANCH:-}" --arg sha "${HEAD_SHA:-}" \
+			'((.repo // "") | ascii_downcase) == $repo and .workflow_id == $workflow_id and .branch == $branch and .failing_sha == $sha and (.result | type == "object")' \
+			"${HEAL_LAST_GREEN_CACHE_FILE}" >/dev/null 2>&1 \
+		&& jq -c '.result' "${HEAL_LAST_GREEN_CACHE_FILE}" > "${suspect_dir}/last_green.json" 2>/dev/null; then
+		suspect_args+=(--last-green-json "${suspect_dir}/last_green.json")
+	fi
+	# Reuse the suspect-scope step's last-green lookup and compare (P4 handoff)
+	# only when every key matches; the helper uses the compare only when its
+	# green and failing SHAs match the baseline it resolves.
+	if [ -n "${suspect_workflow_id}" ] && [ -s "${SUSPECT_SCOPE_HANDOFF_FILE:-}" ] \
+		&& jq -e --arg repo "${SOURCE_REPO,,}" --arg workflow_id "${suspect_workflow_id}" --arg branch "${suspect_branch}" --arg sha "${HEAD_SHA:-}" \
+			'((.repo // "") | ascii_downcase) == $repo and .workflow_id == $workflow_id and .branch == $branch and .failing_sha == $sha and (.last_green | type == "object") and (.compare | type == "object")' \
+			"${SUSPECT_SCOPE_HANDOFF_FILE}" >/dev/null 2>&1; then
+		# The handoff's baseline replaces the reproduction cache's, so the baseline
+		# and the cached compare always come from the same lookup (a cached failed
+		# reproduction lookup would otherwise end P3 at no_last_green).
+		if jq -c '.last_green' "${SUSPECT_SCOPE_HANDOFF_FILE}" > "${suspect_dir}/last_green.json" 2>/dev/null \
+			&& [[ " ${suspect_args[*]} " != *" --last-green-json "* ]]; then
+			suspect_args+=(--last-green-json "${suspect_dir}/last_green.json")
+		fi
+		if jq -c '{green_sha, failing_sha, compare}' "${SUSPECT_SCOPE_HANDOFF_FILE}" > "${suspect_dir}/compare_cache.json" 2>/dev/null; then
+			suspect_args+=(--compare-json "${suspect_dir}/compare_cache.json")
+		fi
+	fi
+	suspect_trend_file="${RUNTIME_DIR}/trend/trend.md"
+	if [ -s "${suspect_trend_file}" ]; then
+		suspect_args+=(--trend-file "${suspect_trend_file}")
+	fi
+	if ! suspect_json="$(GH_RETRY_MAX_ATTEMPTS=1 python3 "${HEAL_PY}" suspect-commits --repo "${SOURCE_REPO}" \
+		--failing-sha "${HEAD_SHA:-}" --workflow-id "${suspect_workflow_id}" --branch "${suspect_branch}" \
+		--before "${suspect_before}" --default-branch "${suspect_default_branch}" \
+		--out "${suspect_dir}/section.md" --files-out "${suspect_dir}/compare_files.json" "${suspect_args[@]}" 2>/dev/null)" \
+		|| ! jq -e 'type == "object" and (.outcome | type == "string")' <<< "${suspect_json}" >/dev/null 2>&1; then
+		log "suspect_commits outcome=partial reason=helper_failed"
+		return 0
+	fi
+	suspect_outcome="$(jq -r '.outcome' <<< "${suspect_json}" | tr -cd 'a-z_' | head -c 20)"
+	case "${suspect_outcome}" in ok|partial|skipped) ;; *) suspect_outcome="partial" ;; esac
+	suspect_reason="$(jq -r '.reason // ""' <<< "${suspect_json}" | tr -cd 'a-z_' | head -c 40)"
+	[ -n "${suspect_reason}" ] || suspect_reason="malformed"
+	if [ "${suspect_reason}" = helper_failed ]; then
+		# The helper could not write its outputs: log the short form and attach nothing.
+		log "suspect_commits outcome=partial reason=helper_failed"
+		return 0
+	fi
+	suspect_commits_n="$(jq -r '(.commits // 0) | tostring' <<< "${suspect_json}" 2>/dev/null | tr -cd '0-9' | head -c 3 || true)"
+	suspect_files_n="$(jq -r '(.pipeline_files // 0) | tostring' <<< "${suspect_json}" 2>/dev/null | tr -cd '0-9' | head -c 3 || true)"
+	suspect_slow_n="$(jq -r '(.slow_day_commits // 0) | tostring' <<< "${suspect_json}" 2>/dev/null | tr -cd '0-9' | head -c 3 || true)"
+	suspect_calls="$(jq -r '(.calls // 0) | tostring' <<< "${suspect_json}" 2>/dev/null | tr -cd '0-9' | head -c 3 || true)"
+	suspect_last_green="$(jq -r '.last_green // ""' <<< "${suspect_json}" 2>/dev/null | tr -cd 'a-z' | head -c 10 || true)"
+	case "${suspect_last_green}" in cached|fetched|none) ;; *) suspect_last_green="none" ;; esac
+	log "suspect_commits outcome=${suspect_outcome} reason=${suspect_reason} commits=${suspect_commits_n:-0} files=${suspect_files_n:-0} slow_day_commits=${suspect_slow_n:-0} calls=${suspect_calls:-0} last_green=${suspect_last_green}"
+	if [ "${suspect_outcome}" != skipped ] && [ -s "${suspect_dir}/section.md" ]; then
+		SUSPECT_COMMITS_FILE="${suspect_dir}/section.md"
+	fi
+	if [ -s "${suspect_dir}/compare_files.json" ]; then
+		SUSPECT_COMPARE_FILES_FILE="${suspect_dir}/compare_files.json"
+	fi
+	return 0
+}
+_heal_build_suspect_commits || { SUSPECT_COMMITS_FILE=""; log "suspect_commits outcome=partial reason=helper_failed"; }
+
+# --- Code-ref routing (P6 step 1, Refs #8434) --------------------------------
+
+# _heal_code_ref_route
+#   With WORKFLOW_HEAL_CODE_REF_ROUTING_ENABLED=true, runs inside the Route
+#   block's workflow-defect / inconclusive arm after today's target is chosen
+#   and before _open_issue renders the routing header. `code-ref` (pure
+#   Python) picks the failing child run: the last eligible run the failed logs
+#   link to (${RUNTIME_DIR}/linked_runs/, already read by
+#   _heal_fetch_linked_runs), else the newest eligible issue-linked run of the
+#   evidence pack's reads (${RUNTIME_DIR}/evidence_pack_api/, P1). When its
+#   branch differs from the failed run's branch and the current target, its
+#   workflow is in the frozen `self_workflows` scope and the routing probe
+#   (validate_heal_issue_body_routing) accepts it, TARGET_BRANCH becomes that
+#   branch (TARGET_BRANCH_SOURCE=code_ref); the Route block's branch-exists
+#   check restores the prior target when it is missing. Sets CODE_REF_LINE
+#   (`<branch>@<sha>`, or the payload's script_ref when no child qualifies),
+#   CODE_REF_OUTCOME and CODE_REF_REASON. Only this repository's workflow_run
+#   reports (and, for the line only, autofix_failure reports with a
+#   script_ref) qualify. A helper failure keeps today's target.
+_heal_code_ref_route()
+{
+	local code_ref_dir="${RUNTIME_DIR}/code_ref"
+	local code_ref_json="" code_ref_requests_json="" code_ref_id="" code_ref_exclude_ids="" code_ref_api_dir=""
+	local code_ref_branch="" code_ref_retarget="" code_ref_outcome="" code_ref_reason=""
+	local -a code_ref_logs=() code_ref_extra_args=()
+	[ "${CODE_REF_ROUTING_ENABLED}" = true ] || return 0
+	CODE_REF_LINE=""
+	if [ "${SOURCE_REPO,,}" != "${SELF_REPO,,}" ] \
+		|| { [ "${SOURCE_KIND:-}" != workflow_run ] && { [ "${SOURCE_KIND:-}" != autofix_failure ] || [ -z "${PAYLOAD_SCRIPT_REF:-}" ]; }; }; then
+		CODE_REF_OUTCOME=skipped
+		CODE_REF_REASON=not_eligible
+		return 0
+	fi
+	# Stale responses from an earlier call must never be reused; the directory
+	# is this function's own scratch space under RUNTIME_DIR.
+	rm -rf "${code_ref_dir}"
+	if [ "${SOURCE_KIND}" = workflow_run ] && [ -s "${SUMMARIES_FILE:-}" ]; then
+		mapfile -t code_ref_logs < <(jq -r '.[] | .log_file // empty' "${SUMMARIES_FILE}" 2>/dev/null)
+		code_ref_exclude_ids="$(jq -r '[.run_refs[]?.run_id | tostring] | join(",")' "${PAYLOAD_FILE:-}" 2>/dev/null || true)"
+	fi
+	if [ "${EVIDENCE_PACK_ENABLED}" = true ]; then
+		# P1 data: issue-linked runs from the evidence pack's reads; no GET here.
+		code_ref_api_dir="${RUNTIME_DIR}/evidence_pack_api"
+	elif [ "${#code_ref_logs[@]}" -gt 0 ]; then
+		# API budget (CLAUDE.md §14): audited reads first. _heal_fetch_linked_runs
+		# already saved ${RUNTIME_DIR}/linked_runs/run-<id>.json for the linked
+		# runs it read, and `code-ref-requests` leaves those out; the P1 runs
+		# listing (_heal_fetch_evidence_pack_api) is not read with the pack off,
+		# and adding it would exceed this step's budget. What remains is one
+		# single-attempt `GET actions/runs/<id>` per uncached log-linked run, at
+		# most 3 (CODE_REF_MAX_LOOKUPS).
+		code_ref_requests_json="$(python3 "${HEAL_PY}" code-ref-requests --log-files "${code_ref_logs[@]}" --repo "${SOURCE_REPO}" \
+			--exclude-run-ids "${code_ref_exclude_ids}" --linked-dir "${RUNTIME_DIR}/linked_runs" 2>/dev/null)" || code_ref_requests_json='[]'
+		jq -e 'type == "array"' <<< "${code_ref_requests_json}" >/dev/null 2>&1 || code_ref_requests_json='[]'
+		mkdir -p "${code_ref_dir}" || { CODE_REF_OUTCOME=partial; CODE_REF_REASON=helper_failed; return 0; }
+		while IFS= read -r code_ref_id; do
+			[[ "${code_ref_id}" =~ ^[0-9]+$ ]] || continue
+			if ! GH_RETRY_MAX_ATTEMPTS=1 gh_api_json_to_file "${code_ref_dir}/run-${code_ref_id}.json" gh api --method GET "repos/${SOURCE_REPO}/actions/runs/${code_ref_id}" 2>/dev/null; then
+				rm -f "${code_ref_dir}/run-${code_ref_id}.json"
+				code_ref_extra_args=(--lookup-failed)
+				continue
+			fi
+			# Same identity and repository checks as _heal_fetch_linked_runs.
+			if ! jq -e --arg id "${code_ref_id}" --arg repo "${SOURCE_REPO}" \
+				'type == "object" and ((.id | tostring) == $id) and (.repository.full_name | type == "string") and ((.repository.full_name | ascii_downcase) == ($repo | ascii_downcase))' \
+				"${code_ref_dir}/run-${code_ref_id}.json" >/dev/null 2>&1; then
+				rm -f "${code_ref_dir}/run-${code_ref_id}.json"
+				code_ref_extra_args=(--lookup-failed)
+			fi
+		done < <(jq -r '.[:3][] | tostring' <<< "${code_ref_requests_json}" 2>/dev/null)
+	fi
+	if ! code_ref_json="$(python3 "${HEAL_PY}" code-ref --repo "${SOURCE_REPO}" \
+		--failed-head-branch "${HEAD_BRANCH:-}" --current-target "${TARGET_BRANCH:-}" --integration-branch "" \
+		--scope-json "${SCOPE_INPUTS_FROZEN:-}" --log-files "${code_ref_logs[@]}" --exclude-run-ids "${code_ref_exclude_ids}" \
+		--linked-dir "${RUNTIME_DIR}/linked_runs" --fetched-dir "${code_ref_dir}" --evidence-api-dir "${code_ref_api_dir}" \
+		--script-ref "${PAYLOAD_SCRIPT_REF:-}" --mirror-branch "${HEAL_PIPELINE_MIRROR_BRANCH}" "${code_ref_extra_args[@]}" 2>/dev/null)" \
+		|| ! jq -e 'type == "object" and (.outcome | type == "string") and (.reason | type == "string")' <<< "${code_ref_json}" >/dev/null 2>&1; then
+		CODE_REF_OUTCOME=partial
+		CODE_REF_REASON=helper_failed
+		return 0
+	fi
+	code_ref_outcome="$(jq -r '.outcome' <<< "${code_ref_json}" 2>/dev/null | tr -cd 'a-z_' | head -c 20 || true)"
+	code_ref_reason="$(jq -r '.reason' <<< "${code_ref_json}" 2>/dev/null | tr -cd 'a-z_' | head -c 40 || true)"
+	CODE_REF_OUTCOME="${code_ref_outcome:-partial}"
+	CODE_REF_REASON="${code_ref_reason:-helper_failed}"
+	# compose-issue validates the line again; the filter keeps it one token.
+	CODE_REF_LINE="$(jq -r '.line // ""' <<< "${code_ref_json}" 2>/dev/null | tr -cd 'A-Za-z0-9._/@-' | head -c 260 || true)"
+	code_ref_retarget="$(jq -r 'if .retarget == true then "true" else "false" end' <<< "${code_ref_json}" 2>/dev/null || echo false)"
+	if [ "${code_ref_retarget}" = true ] && [ "${SOURCE_KIND}" = workflow_run ]; then
+		code_ref_branch="$(jq -r '.branch // ""' <<< "${code_ref_json}" 2>/dev/null | tr -cd 'A-Za-z0-9._/-' | head -c 200 || true)"
+		if [[ "${code_ref_branch}" =~ ^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$ ]] && [[ "${code_ref_branch}" != *..* ]] && [ "${code_ref_branch}" != "${TARGET_BRANCH}" ]; then
+			CODE_REF_PRIOR_TARGET="${TARGET_BRANCH}"
+			CODE_REF_PRIOR_SOURCE="${TARGET_BRANCH_SOURCE}"
+			log "target_branch_retarget from=${TARGET_BRANCH:-default} to=${code_ref_branch} reason=code_ref"
+			TARGET_BRANCH="${code_ref_branch}"
+			TARGET_BRANCH_SOURCE=code_ref
+		fi
+	fi
+	return 0
+}
 
 # --- Run the diagnosis model -----------------------------------------------
 
@@ -2681,6 +4606,18 @@ DIAGNOSIS_FALLBACK_REASON="produced no output"
 		echo "Refused AI engine fallback: role $(_pf '.engine_role') reason $(_pf '.engine_reason') (Claude unavailable for a non-capacity reason; the role failed instead of running codex)"
 		echo "Workflow: ${PAYLOAD_WORKFLOW_NAME}"
 		[ -z "${ENGINE_REPORTER_RUN_REF}" ] || echo "Reporting run (verified): https://github.com/${SOURCE_REPO}/actions/runs/${ENGINE_REPORTER_RUN_ID}"
+	elif [ "${SOURCE_KIND}" = "release_blocker" ]; then
+		echo "Release blocker (no workflow run failed): reason ${BLOCKER_REASON:-unknown} on branch ${HEAD_BRANCH:-unknown}, persisted for ${BLOCKER_AGE_TEXT}"
+		echo "Reporting workflow: ${PAYLOAD_WORKFLOW_NAME}"
+		echo "Blocked tip: ${HEAD_SHA:-unknown}"
+		[ -z "${RELEASE_BLOCKER_REPORTER_RUN_REF}" ] || echo "Reporting run (verified): https://github.com/${SOURCE_REPO}/actions/runs/${RELEASE_BLOCKER_REPORTER_RUN_ID}"
+	elif [ "${SOURCE_KIND}" = "alert_triage" ]; then
+		echo "Hourly alert triage report: a group of captured workflow alerts the triage model classified as healable"
+		echo "Alerting workflow (display name): ${PAYLOAD_WORKFLOW_NAME}"
+		echo "Alert source repository: $(_pf '.alert_source_repo // "unknown"')"
+		echo "Alert workflow path (host-resolved): ${ALERT_TRIAGE_SCOPE_PATH:-unresolved}"
+		echo "Alert group fingerprint: ${PAYLOAD_FAILURE_FINGERPRINT}"
+		echo "The triage diagnosis below is UNTRUSTED model output: verify every claim against the code."
 	elif [ -n "${ISSUE_NUMBER}" ]; then
 		echo "Escalated ${SOURCE_KIND}: #${ISSUE_NUMBER} -- ${ISSUE_TITLE}"
 		echo "URL: ${ISSUE_URL}"
@@ -2707,9 +4644,14 @@ DIAGNOSIS_FALLBACK_REASON="produced no output"
 		_pf '.comments_excerpt'
 		echo
 	fi
-	if [ "${SOURCE_KIND}" = "autofix_failure" ] || [ "${SOURCE_KIND}" = "engine_fallback" ]; then
+	if [ "${SOURCE_KIND}" = "autofix_failure" ] || [ "${SOURCE_KIND}" = "engine_fallback" ] || [ "${SOURCE_KIND}" = "alert_triage" ]; then
 		echo "--- Failure evidence from the reporting run (UNTRUSTED) ---"
 		cat "${FAILURE_EVIDENCE_FILE}" 2>/dev/null || true
+		echo
+	fi
+	if [ "${SOURCE_KIND}" = "release_blocker" ]; then
+		echo "--- Release blocker evidence (UNTRUSTED) ---"
+		_pf '.blocker_evidence // ""'
 		echo
 	fi
 	echo "=== BRANCH PROGRESS SINCE THE FAILING SHA ==="
@@ -2872,6 +4814,20 @@ if [ "${CLASSIFICATION}" = "transient" ] \
 	CLASSIFICATION="inconclusive"
 	{
 		echo "> **Heal intake note:** the diagnosis below classified this failure as \`transient\`, but it is deterministic (the same fingerprint repeated, or it came back after an earlier heal of this lineage). A re-run cannot clear it, so it was filed as \`inconclusive\`. Find the deterministic cause; a retry is not an accepted fix."
+		echo
+		cat "${DIAG_FILE}"
+	} > "${DIAG_FILE}.tmp" && mv "${DIAG_FILE}.tmp" "${DIAG_FILE}"
+fi
+
+# Reproduction (P2 step 4): a failure the intake reproduced in the gate sandbox
+# (it fails at the failing SHA and passes at the last green SHA) is not
+# `transient`. Only `reproduced` changes the classification; every other
+# reproduction status is shown in the issue body and changes nothing.
+if [ "${CLASSIFICATION}" = "transient" ] && [ "${REPRODUCE_ENABLED:-false}" = true ] && [ "${REPRO_STATUS:-}" = "reproduced" ]; then
+	log "classification_remapped from=transient to=inconclusive reason=reproduced source=${SOURCE_LABEL} fp=${FP} gen=${GEN}"
+	CLASSIFICATION="inconclusive"
+	{
+		echo "> **Heal intake note:** the diagnosis below classified this failure as \`transient\`, but the heal intake reproduced it: the failing tests fail at the failing SHA and pass at the last green SHA (see \`## Reproduction\`). A re-run cannot clear it, so it was filed as \`inconclusive\`. Find the deterministic cause; a retry is not an accepted fix."
 		echo
 		cat "${DIAG_FILE}"
 	} > "${DIAG_FILE}.tmp" && mv "${DIAG_FILE}.tmp" "${DIAG_FILE}"
@@ -3068,7 +5024,9 @@ _open_issue()
 	fi
 	# A missing pre-diagnosis snapshot leaves the scope unresolved (fail closed).
 	if [ -n "${scope_ref}" ] && [ -s "${SCOPE_INPUTS_FROZEN:-}" ] && git -C "${scope_checkout}" rev-parse --verify "${scope_ref}^{commit}" >/dev/null 2>&1; then
-		jq --arg key "${scope_workflows_key}" '{crash_file: .crash_file, runs: .runs, workflow_paths: .[$key], changed_files: .changed_files, failing_tests: (.failing_tests // {names: [], files: []})}' \
+		# suspect_files (P4) feed a self-repo scope only; a consumer scope never gets them.
+		jq --arg key "${scope_workflows_key}" '{crash_file: .crash_file, runs: .runs, workflow_paths: .[$key], changed_files: .changed_files, failing_tests: (.failing_tests // {names: [], files: []})}
+			+ (if $key == "self_workflows" and ((.suspect_files // []) | length) > 0 then {suspect_files: .suspect_files} else {} end)' \
 			"${SCOPE_INPUTS_FROZEN}" > "${RUNTIME_DIR}/scope_inputs.json"
 		python3 "${HEAL_PY}" heal-scope render --input-json "${RUNTIME_DIR}/scope_inputs.json" --checkout "${scope_checkout}" --ref "${scope_ref}" > "${scope_marker_file}" || : > "${scope_marker_file}"
 	fi
@@ -3102,6 +5060,51 @@ _open_issue()
 	rm -f "${title_file}" "${body_file}"
 	local compose_payload_file
 	compose_payload_file="$(_compose_payload_file)" || compose_payload_file="${PAYLOAD_FILE}"
+	# Issue #8808: a run-sourced issue names its failing workflow file (the
+	# verified run's `.path`, no API call) for the poller's stale auto-close.
+	# compose-issue drops an invalid path; any error composes as before.
+	local heal_workflow_path=""
+	if [ "${SOURCE_KIND}" = "workflow_run" ]; then
+		heal_workflow_path="$(_heal_slurp_verified_runs '[.[] | .path | strings | select(. != "")] | first // ""' | jq -r '. // ""' 2>/dev/null)" || heal_workflow_path=""
+	fi
+	# Evidence pack (P1): passed only when it is on and has text, so a
+	# switch-off body is byte-identical. compose-issue validates it with the body.
+	local -a evidence_pack_args=()
+	if [ "${EVIDENCE_PACK_ENABLED}" = true ] && [ -s "${EVIDENCE_PACK_FILE:-}" ]; then
+		evidence_pack_args=(--evidence-pack-file "${EVIDENCE_PACK_FILE}")
+	fi
+	# Reproduction (P2 step 4): same rule, so a switch-off body is byte-identical.
+	local -a reproduction_args=()
+	if [ "${REPRODUCE_ENABLED}" = true ] && [ -s "${REPRODUCTION_FILE:-}" ]; then
+		reproduction_args=(--reproduction-file "${REPRODUCTION_FILE}" --reproduction-tests-file "${RUNTIME_DIR}/reproduction/tests.txt")
+	fi
+	# Run-time trend (P3): same rule, so a switch-off body is byte-identical.
+	local -a trend_args=()
+	if [ "${TREND_ENABLED}" = true ] && [ -s "${TREND_FILE:-}" ]; then
+		trend_args=(--trend-file "${TREND_FILE}")
+	fi
+	# Suspect commits (P3 steps 4 and 5): same rule, so a switch-off body is byte-identical.
+	local -a suspect_commits_args=()
+	if [ "${TREND_ENABLED}" = true ] && [ -s "${SUSPECT_COMMITS_FILE:-}" ]; then
+		suspect_commits_args=(--suspect-commits-file "${SUSPECT_COMMITS_FILE}")
+	fi
+	# Cause grouping (P5 / D3): the sixth header line, only with the switch on
+	# and a computed key, so a switch-off body is byte-identical.
+	local -a cause_args=()
+	if [ "${CAUSE_GROUPING_ENABLED}" = true ] && [ -n "${CAUSE_KEY}" ]; then
+		cause_args=(--cause "${CAUSE_KEY}")
+	fi
+	# Red-main grouping (#9823): the red-main-group header line, only with the
+	# switch on and a computed key, so a switch-off body is byte-identical.
+	if [ "${RED_MAIN_GROUPING_ENABLED}" = true ] && [ -n "${RED_MAIN_GROUP_KEY}" ]; then
+		cause_args+=(--red-main-group "${RED_MAIN_GROUP_KEY}")
+	fi
+	# Code-ref routing (P6 step 1): the `Code ran from` line, only with the
+	# switch on and a line, so a switch-off body is byte-identical.
+	local -a code_ref_args=()
+	if [ "${CODE_REF_ROUTING_ENABLED}" = true ] && [ -n "${CODE_REF_LINE}" ]; then
+		code_ref_args=(--code-ran-from "${CODE_REF_LINE}")
+	fi
 	if ! python3 "${HEAL_PY}" compose-issue \
 		--payload-json "${compose_payload_file}" \
 		--diagnosis-file "${DIAG_FILE}" \
@@ -3113,10 +5116,11 @@ _open_issue()
 		--target-branch "${target_branch}" \
 		--integration-branch "${integration_branch}" \
 		--scope-marker-file "${scope_marker_file}" \
+		--workflow-path "${heal_workflow_path}" \
 		--max-depth "${MAX_DEPTH}" \
 		--intake-run-url "${RUN_URL}" \
 		--title-out "${title_file}" \
-		--body-out "${body_file}"; then
+		--body-out "${body_file}" "${cause_args[@]}" "${code_ref_args[@]}" "${evidence_pack_args[@]}" "${reproduction_args[@]}" "${trend_args[@]}" "${suspect_commits_args[@]}"; then
 		log "error issue_compose_failed repo=${repo} fp=${FP} source=${SOURCE_LABEL}"
 		tg_send_msg "Workflow failure heal FAILED to compose a safe issue in ${repo} for ${SOURCE_LABEL} (workflow '${FIRST_WORKFLOW_NAME}')."$'\n'"Run: ${RUN_URL}" "CRITICAL" >/dev/null 2>&1 || true
 		return 1
@@ -3130,6 +5134,11 @@ _open_issue()
 		label_args+=(--label "ai:orchestrator-managed")
 		issue_label_names="${issue_label_names},ai:orchestrator-managed"
 	fi
+	if [ "${SOURCE_KIND}" = "alert_triage" ]; then
+		# Hourly alert triage (#9394 phase 2) finds its issues by this label.
+		label_args+=(--label "ai:alert-triage")
+		issue_label_names="${issue_label_names},ai:alert-triage"
+	fi
 	# Nothing below this gate may run unless it permits creation (#6871).
 	_heal_intake_scope_guard_permits_create "${repo}" "${body_file}" "${issue_label_names}" "${target_branch}" || return 1
 	if [ "${repo}" != "${SELF_REPO}" ]; then
@@ -3138,10 +5147,13 @@ _open_issue()
 	if [[ "${integration_branch}" =~ ^orchestrator/project-[0-9]+$ ]]; then
 		ensure_label_exists "ai:orchestrator-managed" "${repo}" || true
 	fi
-	local issue_url
-	issue_url="$(gh_retry gh issue create --repo "${repo}" --title "${title}" --body-file "${body_file}" "${label_args[@]}" 2>/dev/null || echo '')"
+	if [ "${SOURCE_KIND}" = "alert_triage" ]; then
+		ensure_label_exists "ai:alert-triage" "${repo}" || true
+	fi
+	local issue_url issue_create_err="${RUNTIME_DIR}/issue_create_error.txt"
+	issue_url="$(gh_retry gh issue create --repo "${repo}" --title "${title}" --body-file "${body_file}" "${label_args[@]}" 2>"${issue_create_err}" || echo '')"
 	if [ -z "${issue_url}" ]; then
-		log "error issue_create_failed repo=${repo} fp=${FP} source=${SOURCE_LABEL}"
+		log "error issue_create_failed repo=${repo} fp=${FP} source=${SOURCE_LABEL} $(_heal_issue_create_detail "${issue_create_err}" "${title}" "${body_file}")"
 		tg_send_msg "Workflow failure heal FAILED to open an issue in ${repo} for ${SOURCE_LABEL} (workflow '${FIRST_WORKFLOW_NAME}')."$'\n'"Run: ${RUN_URL}" "CRITICAL" >/dev/null 2>&1 || true
 		return 1
 	fi
@@ -3157,7 +5169,12 @@ case "${CLASSIFICATION}" in
 	workflow-defect|inconclusive)
 		TARGET_BRANCH="${TARGET_BRANCH_DEFAULT}"
 		TARGET_BRANCH_SOURCE="default"
-		if [ "${SOURCE_KIND}" = "workflow_run" ] && [ -n "${HEAD_BRANCH}" ]; then
+		if [ "${SOURCE_KIND}" = "release_blocker" ] && [ -n "${HEAD_BRANCH}" ]; then
+			# The held-back branch (validated: stable or main); the
+			# _branch_exists fallback below still applies.
+			TARGET_BRANCH="${HEAD_BRANCH}"
+			TARGET_BRANCH_SOURCE=release_blocker_branch
+		elif [ "${SOURCE_KIND}" = "workflow_run" ] && [ -n "${HEAD_BRANCH}" ]; then
 			TARGET_BRANCH="${HEAD_BRANCH}"
 			TARGET_BRANCH_SOURCE="failed_run_branch"
 			if [ "${HEAD_BRANCH}" = "${HEAL_PIPELINE_MIRROR_BRANCH}" ] && [ "${SOURCE_REPO}" = "${SELF_REPO}" ]; then
@@ -3225,6 +5242,8 @@ case "${CLASSIFICATION}" in
 					;;
 			esac
 		fi
+		# Code-ref routing (P6 step 1): a no-op unless the switch is on.
+		_heal_code_ref_route || { CODE_REF_OUTCOME=partial; CODE_REF_REASON=helper_failed; }
 		if [ -n "${TARGET_BRANCH}" ] && ! _branch_exists "${SELF_REPO}" "${TARGET_BRANCH}"; then
 			if [ "${TARGET_BRANCH_SOURCE}" = "source_pr_head" ]; then
 				log "warn source_pr_branch_missing branch=${TARGET_BRANCH}; falling back to ${TARGET_BRANCH_DEFAULT}"
@@ -3234,11 +5253,23 @@ case "${CLASSIFICATION}" in
 					log "warn target_branch_missing branch=${TARGET_BRANCH}; issue will target the default branch"
 					TARGET_BRANCH=""
 				fi
+			elif [ "${TARGET_BRANCH_SOURCE}" = "code_ref" ]; then
+				# Fail closed to the target chosen before code-ref routing.
+				log "warn code_ref_branch_missing branch=${TARGET_BRANCH}; falling back to ${CODE_REF_PRIOR_TARGET:-default}"
+				CODE_REF_OUTCOME=partial
+				CODE_REF_REASON=branch_missing
+				TARGET_BRANCH="${CODE_REF_PRIOR_TARGET}"
+				TARGET_BRANCH_SOURCE="${CODE_REF_PRIOR_SOURCE}"
+				if [ -n "${TARGET_BRANCH}" ] && ! _branch_exists "${SELF_REPO}" "${TARGET_BRANCH}"; then
+					log "warn target_branch_missing branch=${TARGET_BRANCH}; issue will target the default branch"
+					TARGET_BRANCH=""
+				fi
 			else
 				log "warn target_branch_missing branch=${TARGET_BRANCH}; issue will target the default branch"
 				TARGET_BRANCH=""
 			fi
 		fi
+		[ "${CODE_REF_ROUTING_ENABLED}" != true ] || log "code_ref outcome=${CODE_REF_OUTCOME} reason=${CODE_REF_REASON}"
 		_open_issue "${SELF_REPO}" "${TARGET_BRANCH}" || exit 1
 		log "created issue=${NEW_ISSUE_URL} repo=${SELF_REPO} classification=${CLASSIFICATION} target_branch=${TARGET_BRANCH:-default} fp=${FP} gen=${GEN} root=${ROOT} source=${SOURCE_LABEL} target_branch_source=${TARGET_BRANCH_SOURCE}"
 		HOTFIX_NOTE=""
@@ -3254,7 +5285,11 @@ case "${CLASSIFICATION}" in
 			echo "Workflow failure heal opened ${NEW_ISSUE_URL} in \`${SELF_REPO}\` (classification \`${CLASSIFICATION}\`, generation ${GEN}/${MAX_DEPTH}). The fix will ship through the normal pipeline${HOTFIX_NOTE}."
 		} > "${RUNTIME_DIR}/source_comment.md"
 		_comment_on_source "${RUNTIME_DIR}/source_comment.md"
-		tg_send_msg "Workflow failure heal opened ${NEW_ISSUE_URL} for ${SOURCE_LABEL} (workflow '${FIRST_WORKFLOW_NAME}', classification ${CLASSIFICATION}, generation ${GEN}/${MAX_DEPTH}). The pipeline will pick it up." "DEBUG" >/dev/null 2>&1 || true
+		if [ "${SOURCE_KIND}" = "release_blocker" ]; then
+			tg_send_msg "Release blocker filed: ${BLOCKER_REASON:-unknown} on ${HEAD_BRANCH:-unknown} (${NEW_ISSUE_URL})"$'\n'"Run: ${RUN_URL}" "WARNING" >/dev/null 2>&1 || true
+		else
+			tg_send_msg "Workflow failure heal opened ${NEW_ISSUE_URL} for ${SOURCE_LABEL} (workflow '${FIRST_WORKFLOW_NAME}', classification ${CLASSIFICATION}, generation ${GEN}/${MAX_DEPTH}). The pipeline will pick it up." "DEBUG" >/dev/null 2>&1 || true
+		fi
 		;;
 	consumer-app-defect)
 		if [ -z "${ISSUE_NUMBER}" ]; then
@@ -3282,7 +5317,11 @@ case "${CLASSIFICATION}" in
 			} > "${RUNTIME_DIR}/source_comment.md"
 			_comment_on_source "${RUNTIME_DIR}/source_comment.md"
 		fi
-		tg_send_msg "Workflow failure heal opened ${NEW_ISSUE_URL} (consumer-side defect) for ${SOURCE_LABEL} (workflow '${FIRST_WORKFLOW_NAME}')." "DEBUG" >/dev/null 2>&1 || true
+		if [ "${SOURCE_KIND}" = "release_blocker" ]; then
+			tg_send_msg "Release blocker filed: ${BLOCKER_REASON:-unknown} on ${HEAD_BRANCH:-unknown} (${NEW_ISSUE_URL})"$'\n'"Run: ${RUN_URL}" "WARNING" >/dev/null 2>&1 || true
+		else
+			tg_send_msg "Workflow failure heal opened ${NEW_ISSUE_URL} (consumer-side defect) for ${SOURCE_LABEL} (workflow '${FIRST_WORKFLOW_NAME}')." "DEBUG" >/dev/null 2>&1 || true
+		fi
 		;;
 	pr-self-inflicted)
 		# The crash is in a file this PR changed: the fix belongs in the PR
@@ -3335,7 +5374,10 @@ case "${CLASSIFICATION}" in
 		_comment_on_source "${RUNTIME_DIR}/source_comment.md"
 		SUMMARY_LINE="$(sed -n '/^## Summary/,/^## /p' "${DIAG_FILE}" | sed '1d;/^## /d' | tr '\n' ' ' | head -c 400)"
 		log "no_issue classification=${CLASSIFICATION} source=${SOURCE_LABEL} fp=${FP}"
-		if [ "${CLASSIFICATION}" = "consumer-config" ]; then
+		if [ "${SOURCE_KIND}" = "release_blocker" ]; then
+			# A blocker that files no issue still reaches a person (WARNING).
+			tg_send_msg "Release blocker ${BLOCKER_REASON:-unknown} on ${HEAD_BRANCH:-unknown} classified ${CLASSIFICATION}, no issue opened. ${SUMMARY_LINE}"$'\n'"Run: ${RUN_URL}" "WARNING" >/dev/null 2>&1 || true
+		elif [ "${CLASSIFICATION}" = "consumer-config" ]; then
 			tg_send_msg "Workflow failure heal: ${SOURCE_LABEL} needs an operator (repository configuration), no code fix applies. ${SUMMARY_LINE}"$'\n'"Source: ${ISSUE_URL:-${SOURCE_REPO}}"$'\n'"Run: ${RUN_URL}" "ERROR" >/dev/null 2>&1 || true
 		else
 			tg_send_msg "Workflow failure heal: ${SOURCE_LABEL} looks transient, no issue opened. ${SUMMARY_LINE}"$'\n'"Source: ${ISSUE_URL:-${SOURCE_REPO}}" "DEBUG" >/dev/null 2>&1 || true
@@ -3361,7 +5403,12 @@ case "${CLASSIFICATION}" in
 		_comment_on_source "${RUNTIME_DIR}/source_comment.md"
 		SUMMARY_LINE="$(sed -n '/^## Summary/,/^## /p' "${DIAG_FILE}" | sed '1d;/^## /d' | tr '\n' ' ' | head -c 400)"
 		log "no_issue classification=${CLASSIFICATION} fixed_by=${ALREADY_FIXED_COMMITS} branch=${PROGRESS_BRANCH} source=${SOURCE_LABEL} fp=${FP}"
-		tg_send_msg "Workflow failure heal: ${SOURCE_LABEL} (workflow '${FIRST_WORKFLOW_NAME}') is already fixed on ${PROGRESS_BRANCH} by ${ALREADY_FIXED_COMMITS}; no issue opened. ${SUMMARY_LINE}"$'\n'"Source: ${ISSUE_URL:-${SOURCE_REPO}}"$'\n'"Run: ${RUN_URL}" "DEBUG" >/dev/null 2>&1 || true
+		if [ "${SOURCE_KIND}" = "release_blocker" ]; then
+			# A blocker that files no issue still reaches a person (WARNING).
+			tg_send_msg "Release blocker ${BLOCKER_REASON:-unknown} on ${HEAD_BRANCH:-unknown} classified already-fixed on ${PROGRESS_BRANCH} by ${ALREADY_FIXED_COMMITS}, no issue opened. ${SUMMARY_LINE}"$'\n'"Run: ${RUN_URL}" "WARNING" >/dev/null 2>&1 || true
+		else
+			tg_send_msg "Workflow failure heal: ${SOURCE_LABEL} (workflow '${FIRST_WORKFLOW_NAME}') is already fixed on ${PROGRESS_BRANCH} by ${ALREADY_FIXED_COMMITS}; no issue opened. ${SUMMARY_LINE}"$'\n'"Source: ${ISSUE_URL:-${SOURCE_REPO}}"$'\n'"Run: ${RUN_URL}" "DEBUG" >/dev/null 2>&1 || true
+		fi
 		;;
 	*)
 		log "error unknown_classification value=${CLASSIFICATION}"
@@ -3378,7 +5425,9 @@ if [ "${HEAL_SCOPE_RECOVERY_ACTIVE}" = "true" ] && [ -z "${NEW_ISSUE_URL}" ]; th
 		# A scan replay is not a new occurrence (#7333).
 		RECOVERY_OCCURRENCE_STATE="skipped_reconstructed"
 	elif python3 "${HEAL_PY}" compose-occurrence --payload-json "$(_compose_payload_file)" --intake-run-url "${RUN_URL}" > "${RECOVERY_OCCURRENCE_FILE}" \
-		&& gh_retry gh api "repos/${HEAL_SCOPE_RECOVERY_REPO}/issues/${HEAL_SCOPE_RECOVERY_ISSUE}/comments" -F body=@"${RECOVERY_OCCURRENCE_FILE}" >/dev/null 2>&1; then
+		&& _heal_record_occurrence "${HEAL_SCOPE_RECOVERY_REPO}" "${HEAL_SCOPE_RECOVERY_ISSUE}" "${RECOVERY_OCCURRENCE_FILE}"; then
+		# No cached comments: the recovery read predates the diagnosis (minutes)
+		# and carries no `created_at`, so the counter merge reads them afresh.
 		RECOVERY_OCCURRENCE_STATE="posted"
 	fi
 	log "heal_scope_recovery outcome=no_replacement reason=classification_$(printf '%s' "${CLASSIFICATION}" | tr -cd 'a-z-' | tr '-' '_') issue=${HEAL_SCOPE_RECOVERY_ISSUE} repo=${HEAL_SCOPE_RECOVERY_REPO} occurrence=${RECOVERY_OCCURRENCE_STATE} fp=${FP}"

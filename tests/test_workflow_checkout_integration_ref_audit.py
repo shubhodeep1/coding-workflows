@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Audit actions/checkout@v5 workflows for integration-ref safety contracts."""
+"""Audit actions/checkout workflows (any version) for integration-ref safety contracts."""
 
 from __future__ import annotations
 
@@ -23,17 +23,20 @@ REQUIRED_RESOLVER_WORKFLOWS = {
 	"validate.yml",
 }
 
-# Explicit allow-list exceptions for checkout@v5 workflows that are not
+# Explicit allow-list exceptions for actions/checkout workflows that are not
 # orchestrator-managed issue execution paths.
 ALLOWLIST_EXCEPTIONS = {
+	"alert-inbox-intake.yml": "Alert inbox intake is repository_dispatch record storage on the default branch, not an orchestrator issue-phase checkout path.",
+	"alert-self-fix.yml": "Alert self-fix checks out the default branch at the pinned dispatch SHA, and the scheduled break-glass scan checks out the default branch; neither is an orchestrator issue-phase checkout path.",
+	"alert-triage.yml": "Hourly alert triage reads the alert inbox branch and the default branch; it is scheduled maintenance, not an orchestrator issue-phase checkout path.",
 	"audit_consumer_drift.yml": "Consumer-wrapper drift audit is scheduled/manual repository maintenance, not an orchestrator issue-phase checkout path.",
 	"cancel_on_pr_close.yml": "PR-close cleanup cancels branch runs and has no orchestrator issue-phase checkout.",
 	"ci.yml": "PR CI validation has no orchestrator issue metadata.",
+	"pr-checks.yml": "Folded per-PR checks (PR-body auto-close lint, plan-archival lint, integration-PR readiness status) run on pull_request refs and validate pull_request metadata, not orchestrator issue-phase checkout.",
 	"integration-pr-readiness.yml": "Integration-PR readiness check runs on pull_request refs and posts commit status metadata, not orchestrator issue-phase checkout.",
 	"issue_pr_status.yml": "Issue/PR status utility workflow does not execute orchestrator issue phases.",
+	"cs_investigate.yml": "CS ticket investigation checks out the caller's default branch read-only for one CS ticket (workflow_call from a repo-owned wrapper); it is not an orchestrator issue-phase path and reads no tracking-issue metadata.",
 	"unblock_judge.yml": "Unblock judge checks out the default branch read-only for the model; it acts through the API on one blocked item, not on an issue-phase integration ref.",
-	"lint-plan-archival.yml": "Plan-archival lint validates pull_request body/diff state rather than orchestrator issue-phase integration refs.",
-	"lint-pr-body-auto-close.yml": "PR-body auto-close lint validates pull_request metadata rather than orchestrator issue-phase checkout.",
 	"mark-stable.yml": "Release promotion workflow operates on repo refs, not tracking-issue metadata.",
 	"memory_maintenance.yml": "Maintenance workflow has no issue-comment or tracking-issue context.",
 	"orchestrate.yml": "Project bootstrap workflow has no integration-branch metadata at checkout time.",
@@ -46,7 +49,6 @@ ALLOWLIST_EXCEPTIONS = {
 	"comprehensive-test-and-release.yml": "Comprehensive release conductor dispatches downstream workflows and does not execute tracking-issue integration-ref checkout.",
 	"drift-audit.yml": "Scheduled maintenance workflow audits review-autofix logs and is not an orchestrator issue-phase checkout path.",
 	"check_failure_triage.yml": "Check-run triage operates on failing PR-check metadata and PR head refs, not orchestrator issue-phase integration refs.",
-	"check-failure-triage-historical.yml": "Single-use historical triage checks out one closed PR's failing head (or merge commit) by SHA in a credential-free reproduction job, not orchestrator issue-phase integration refs.",
 	"update_workflows.yml": "Workflow-template sync job is repository maintenance, not issue-phase execution.",
 	"validation-improvements-intake.yml": "Validation prompt intake workflow is repository_dispatch PR automation.",
 	"validation-refresh.yml": "Validation refresh workflow iterates consumer repos and is not an orchestrator issue-phase checkout path.",
@@ -58,9 +60,12 @@ ALLOWLIST_EXCEPTIONS = {
 	"promote-candidate-follow.yml": "Push-to-main/hourly maintenance fast-forwards the promote-candidate branch through the API from a main checkout; it reads no tracking-issue metadata.",
 	"promote-main-to-stable.yml": "Main→stable promotion workflow operates on repo refs (main, stable), not tracking-issue metadata.",
 	"auto-release-stable.yml": "Scheduled stable-branch release check operates on repo refs (stable branch vs stable tag), not tracking-issue metadata.",
+	"rollback-stable.yml": "Dispatch-only stable rollback operates on repo refs (stable / vN tags) and the stable hold branch, not tracking-issue metadata.",
 	"workflow_failure_heal.yml": "Escalation reporter checks out the repo only to read consumer wrapper release pins and dispatches upstream; it executes no orchestrator issue phase.",
+	"workflow_failure_heal_non_retryable_backfill.yml": "Reusable non-retryable backfill (workflow_call from the consumer ai-review.yml schedule, #10476) checks out trusted coding-workflows support at the pinned or stable ref; it reads no tracking-issue metadata and runs no orchestrator issue phase.",
 	"workflow-failure-heal-intake.yml": "Heal intake is repository_dispatch / workflow_run issue-filing automation on the default branch, not an orchestrator issue-phase checkout path.",
 	"internal-cancel-on-pr-close.yml": "Heal PR reconcile checks out main on pull_request close to merge or close heal PRs of the closed PR; it executes no orchestrator issue phase.",
+	"opencode-live-smoke.yml": "Dispatch-only OpenCode live model smoke checks out the dispatched ref to exercise its own install action; it executes no orchestrator issue phase.",
 	"claude-engine-smoke.yml": "Dispatch-only Claude engine self-test checks out the dispatched ref to exercise its own scripts; it executes no orchestrator issue phase.",
 	"publish-sandbox-images.yml": "Push-to-main/stable and weekly maintenance builds and pushes the sandbox images from a fixed branch ref; it reads no tracking-issue metadata.",
 	"propagate-consumer-secrets.yml": "Push-to-main / dispatch maintenance copies the library's Actions secrets into registered consumers; it reads the consumer registry on main and no tracking-issue metadata.",
@@ -74,7 +79,8 @@ def _workflow_text(filename: str) -> str:
 def _checkout_workflow_files() -> set[str]:
 	files: set[str] = set()
 	for path in WORKFLOWS_DIR.glob("*.yml"):
-		if "uses: actions/checkout@v5" in path.read_text(encoding="utf-8"):
+		# Version-agnostic, so the next checkout major bump cannot blind the guard.
+		if "uses: actions/checkout@" in path.read_text(encoding="utf-8"):
 			files.add(path.name)
 	return files
 
@@ -84,8 +90,8 @@ def test_checkout_workflows_are_all_classified() -> None:
 	classified = REQUIRED_RESOLVER_WORKFLOWS | set(ALLOWLIST_EXCEPTIONS.keys())
 	missing = sorted(checkout_files - classified)
 	extra = sorted(classified - checkout_files)
-	assert not missing, f"Unclassified checkout@v5 workflows: {missing}"
-	assert not extra, f"Classified workflows without checkout@v5: {extra}"
+	assert not missing, f"Unclassified actions/checkout workflows: {missing}"
+	assert not extra, f"Classified workflows without actions/checkout: {extra}"
 
 
 def test_allowlist_entries_have_rationale() -> None:
@@ -198,7 +204,16 @@ def test_required_workflows_fail_closed_on_ci_triage_routing_refusal() -> None:
 		assert "resolver_rc=0" in step and capture in step, f"{workflow_name} refctx missing resolver rc capture"
 		assert 'if [ "${resolver_rc}" -eq 0 ]; then' in step, f"{workflow_name} refctx missing rc 0 branch"
 		assert refused_branch in step, f"{workflow_name} refctx missing exit-3 branch"
-		refused = step[step.index(refused_branch):step.index(fallback)]
+		# Only the exit-3 branch body: plan's exit-75 deferral (#9599), which
+		# follows it, writes GITHUB_OUTPUT on purpose.
+		refused_start = step.index(refused_branch)
+		refused_ends = [
+			pos for pos in (
+				step.find("\n          elif ", refused_start + len(refused_branch)),
+				step.find("\n          else", refused_start + len(refused_branch)),
+			) if pos != -1
+		]
+		refused = step[refused_start:min(refused_ends)]
 		assert "exit 1" in refused, f"{workflow_name} exit-3 branch must fail the step"
 		assert "GITHUB_OUTPUT" not in refused, f"{workflow_name} exit-3 branch must not write a ref"
 		assert fallback in step, f"{workflow_name} non-3 failure lost its default-branch fallback"
@@ -412,7 +427,8 @@ def test_clarify_tolerates_pr_not_open_and_routing_fails_closed_on_rate_limit() 
 	whose superseded-PR step (#7216, #7477) closes the issue, plans on the
 	PR's base or skips planning; every other phase still refuses. With
 	routing on, a rate-limited resolver (exit 75) never falls back to the
-	default branch."""
+	default branch. Plan defers that case without failing the job (#9599);
+	every other phase still fails."""
 	pr_not_open = {
 		"FAKE_RESOLVER_RC": "3",
 		"FAKE_RESOLVER_STDERR": "::error::CI_TRIAGE_PR_BRANCH_ROUTING issue=5 pr=7 outcome=refused reason=pr_not_open",
@@ -445,11 +461,50 @@ def test_clarify_tolerates_pr_not_open_and_routing_fails_closed_on_rate_limit() 
 		assert rc != 0 and "ref=" not in gh_output, f"{workflow_name} other refusal\n{out}"
 		for routing in ("true", None):
 			rc, out, gh_output = _run_refctx(workflow_name, "ok", routing, rate_limited)
+			if workflow_name == "plan.yml":
+				assert rc == 0, f"{workflow_name} rate_limited routing={routing}\n{out}"
+				assert "rate_limited_defer=true\n" in gh_output, gh_output
+				assert "outcome=deferred reason=rate_limited" in out, out
+				continue
 			assert rc != 0 and "ref=" not in gh_output, f"{workflow_name} rate_limited routing={routing}\n{out}"
 			assert "INTEGRATION_REF_RESOLVE outcome=rate_limited" in out, out
 		if workflow_name in ("clarify.yml", "plan.yml", "orchestrate_clarify_respond.yml"):
 			rc, out, gh_output = _run_refctx(workflow_name, "ok", "false", rate_limited)
 			assert rc == 0 and "ref=\n" in gh_output, f"{workflow_name} rate_limited routing off\n{out}"
+
+
+def test_refctx_api_unavailable_fails_closed_when_routing_on() -> None:
+	"""BUG-001 (workflow-optimization-2026-10-01): with CI-triage routing on,
+	a resolver API failure (exit 2) never falls back to the default branch in
+	clarify, plan or clarify-respond; implement already failed closed. With
+	routing off, exit 2 keeps the legacy fallback, and exit 1 (declared branch
+	missing) still falls back. validate.yml is deliberately not covered."""
+	api_unavailable = {"FAKE_RESOLVER_RC": "2"}
+	branch_missing = {"FAKE_RESOLVER_RC": "1"}
+	for workflow_name in ("clarify.yml", "plan.yml", "orchestrate_clarify_respond.yml"):
+		for routing in ("true", None):
+			rc, out, gh_output = _run_refctx(workflow_name, "ok", routing, api_unavailable)
+			label = f"{workflow_name} api_unavailable routing={routing}"
+			assert rc != 0, f"{label}: expected failure\n{out}"
+			assert "ref=" not in gh_output, f"{label}: wrote a ref: {gh_output!r}"
+			assert "INTEGRATION_REF_RESOLVE outcome=api_unavailable" in out, f"{label}\n{out}"
+			assert "Canonical integration resolver failed" not in out, f"{label}\n{out}"
+		rc, out, gh_output = _run_refctx(workflow_name, "ok", "false", api_unavailable)
+		label = f"{workflow_name} api_unavailable routing off"
+		assert rc == 0 and "ref=\n" in gh_output, f"{label}\n{out}"
+		if workflow_name == "plan.yml":
+			assert "resolver_status=failed\n" in gh_output, f"{label}: {gh_output!r}"
+		rc, out, gh_output = _run_refctx(workflow_name, "ok", "true", branch_missing)
+		assert rc == 0 and "ref=\n" in gh_output, f"{workflow_name} branch_missing\n{out}"
+		if workflow_name == "plan.yml":
+			assert "resolver_status=failed\n" in gh_output, f"{workflow_name} branch_missing: {gh_output!r}"
+	# implement.yml refuses exit 2 whatever the routing setting.
+	for routing in ("true", "false", None):
+		rc, out, gh_output = _run_refctx("implement.yml", "ok", routing, api_unavailable)
+		label = f"implement.yml api_unavailable routing={routing}"
+		assert rc != 0, f"{label}: expected failure\n{out}"
+		assert "ref=" not in gh_output, f"{label}: wrote a ref: {gh_output!r}"
+		assert "INTEGRATION_REF_RESOLVE outcome=api_unavailable" in out, f"{label}\n{out}"
 
 
 def test_plan_pr_not_open_refusal_keeps_other_reasons_fatal() -> None:
@@ -589,7 +644,7 @@ def test_clarify_label_missing_refusal_holds_issue() -> None:
 		assert posts[0][posts[0].index("POST") + 1] == "repos/consumer/repo/issues/5/comments", posts
 		body = _post_body(posts[0])
 		assert body.rstrip().endswith(_LABEL_MISSING_MARKER), body
-		assert not any(l.lstrip().startswith("/reclarify") for l in body.splitlines()), body
+		assert not any(ln.lstrip().startswith("/reclarify") for ln in body.splitlines()), body
 		assert "ai:check-triage" in body and "`- Tracking issue: #N`" in body and "(untrusted)" not in body, body
 		assert posts[1][posts[1].index("POST") + 1] == "repos/consumer/repo/issues/5/labels", posts
 		assert "labels[]=ai:blocked" in posts[1], posts
@@ -652,6 +707,7 @@ _HOLD_GATE_FAILURE_STEPS = {
 	"Record clarification run failed",
 	"Comment on issue failure",
 	"Queue failed reclarify for poller",
+	"Queue rate-limited clarify for poller",
 	"Telegram failure notification",
 }
 _HOLD_GATE_SELF_GUARDED_STEPS = {
@@ -674,7 +730,7 @@ def test_clarify_steps_after_refctx_honour_label_missing_hold() -> None:
 	refctx = names.index("Resolve integration ref")
 	assert len(steps) - refctx > 20, names
 	for name, chunk in steps[refctx + 1:]:
-		ifs = [l for l in chunk.splitlines() if l.startswith("        if: ")]
+		ifs = [ln for ln in chunk.splitlines() if ln.startswith("        if: ")]
 		cond = ifs[0] if ifs else ""
 		if name in _HOLD_GATE_FAILURE_STEPS:
 			assert "failure()" in cond or "cancelled()" in cond, name
@@ -822,7 +878,7 @@ def test_plan_label_missing_refusal_holds_issue() -> None:
 		body = _post_body(posts[0])
 		assert body.rstrip().endswith(_LABEL_MISSING_MARKER), body
 		assert "Planning is on hold" in body and "_Posted by the plan workflow._" in body, body
-		assert not any(l.lstrip().startswith("/reclarify") for l in body.splitlines()), body
+		assert not any(ln.lstrip().startswith("/reclarify") for ln in body.splitlines()), body
 		assert "labels[]=ai:blocked" in posts[1], posts
 		deletes = _deletes(calls)
 		assert len(deletes) == 1, calls
@@ -923,7 +979,7 @@ def test_plan_steps_after_refctx_skip_on_skip_plan() -> None:
 		"Auto-approve clear plan",
 	):
 		step = _step_text(wf, name)
-		cond = next((l for l in step.splitlines() if l.startswith("        if: ")), "")
+		cond = next((ln for ln in step.splitlines() if ln.startswith("        if: ")), "")
 		assert "env.SKIP_PLAN != 'true'" in cond, f"{name}: {cond!r}"
 	# Setup steps between the hold and the planning steps (#8151 review):
 	# a failure there would still fail a held run and file plan_failed.
@@ -941,7 +997,7 @@ def test_plan_steps_after_refctx_skip_on_skip_plan() -> None:
 		"Fetch issue metadata",
 	):
 		step = _step_text(wf, name)
-		cond = next((l for l in step.splitlines() if l.startswith("        if: ")), "")
+		cond = next((ln for ln in step.splitlines() if ln.startswith("        if: ")), "")
 		assert "steps.refctx.outputs.label_missing_hold != 'true'" in cond, f"{name}: {cond!r}"
 
 
@@ -964,8 +1020,94 @@ def test_plan_setup_steps_skip_on_label_missing_hold() -> None:
 		"Fetch issue metadata",
 	):
 		step = _step_text(wf, name)
-		cond = next((l for l in step.splitlines() if l.startswith("        if: ")), "")
+		cond = next((ln for ln in step.splitlines() if ln.startswith("        if: ")), "")
 		assert "steps.refctx.outputs.label_missing_hold != 'true'" in cond, f"{name}: {cond!r}"
+
+
+_RATE_LIMITED_STDERR = "::error::INTEGRATION_REF_RESOLVE outcome=rate_limited what=issue-5"
+
+
+def test_plan_rate_limited_refusal_defers_without_failing() -> None:
+	"""Issue #9599 (heal of #9582, run 43885930759): a rate-limited resolver
+	(exit 75) with CI-triage routing on failed plan and filed plan_failed heal
+	reports. Plan now defers: no ref, no default-branch fallback, SKIP_PLAN,
+	exit 0 and no GitHub call. Exit 2, exit 3 and routing off are unchanged."""
+	rate_limited = {"FAKE_RESOLVER_RC": "75", "FAKE_RESOLVER_STDERR": _RATE_LIMITED_STDERR}
+	for routing in ("true", None):
+		rc, out, gh_output, env_text, calls = _run_refctx_core("plan.yml", "ok", routing, rate_limited)
+		label = f"routing={routing}"
+		assert rc == 0, f"{label}\n{out}"
+		for line in ("rate_limited_defer=true\n", "ref=\n", "resolver_status=failed\n"):
+			assert line in gh_output, f"{label}: {gh_output!r}"
+		assert "label_missing_hold" not in gh_output, f"{label}: {gh_output!r}"
+		assert "SKIP_PLAN=true" in env_text, f"{label}: {env_text!r}"
+		assert ("::warning::INTEGRATION_REF_RESOLVE outcome=deferred reason=rate_limited rc=75 "
+			"ci_triage_routing=on issue=5") in out, out
+		# The resolver's own line is replayed as a warning: the run is green.
+		assert "::warning::INTEGRATION_REF_RESOLVE outcome=rate_limited what=issue-5" in out, out
+		assert "::error::INTEGRATION_REF_RESOLVE outcome=rate_limited" not in out, out
+		assert calls == [], f"{label}: {calls!r}"
+	# The deferral leaves a run-summary trace ("Write run summary" skips on SKIP_PLAN).
+	with tempfile.TemporaryDirectory() as summary_tmp:
+		summary_path = Path(summary_tmp) / "step_summary"
+		rc, out, _gh_output, _env_text, _calls = _run_refctx_core(
+			"plan.yml", "ok", "true", {**rate_limited, "GITHUB_STEP_SUMMARY": str(summary_path)})
+		assert rc == 0, out
+		summary_text = summary_path.read_text(encoding="utf-8")
+		assert "Planning for issue #5 was deferred" in summary_text, summary_text
+		assert "post /answer again by hand" in summary_text, summary_text
+		# The label transition is skipped. Stall recovery covers ai:planning
+		# (retrigger_plan) and ai:clarification (auto_respond_clarify);
+		# ai:blocked has no stall-recovery action.
+		assert "If the issue is in ai:planning or ai:clarification, standalone stall recovery" in summary_text, summary_text
+		assert "if it is in ai:blocked, or stall recovery is off" in summary_text, summary_text
+		assert "The issue keeps ai:planning" not in summary_text, summary_text
+	# Routing off keeps the legacy default-branch fallback and the error replay.
+	rc, out, gh_output, env_text, _calls = _run_refctx_core("plan.yml", "ok", "false", rate_limited)
+	assert rc == 0 and "ref=\n" in gh_output, out
+	assert "::error::INTEGRATION_REF_RESOLVE outcome=rate_limited what=issue-5" in out, out
+	assert "rate_limited_defer" not in gh_output and "SKIP_PLAN" not in env_text, (gh_output, env_text)
+	# Exit 2 and exit 3 with routing on still fail the step.
+	for extra in (
+		{"FAKE_RESOLVER_RC": "2"},
+		{"FAKE_RESOLVER_RC": "3", "FAKE_RESOLVER_STDERR":
+			"::error::CI_TRIAGE_PR_BRANCH_ROUTING issue=5 pr=7 outcome=refused reason=branch_missing"},
+	):
+		rc, out, gh_output, env_text, _calls = _run_refctx_core("plan.yml", "ok", "true", extra)
+		assert rc != 0, f"{extra}\n{out}"
+		assert "ref=" not in gh_output and "rate_limited_defer" not in gh_output, f"{extra}: {gh_output!r}"
+		assert "SKIP_PLAN" not in env_text, f"{extra}: {env_text!r}"
+
+
+def test_plan_setup_steps_skip_on_rate_limited_defer() -> None:
+	"""Issue #9599: a deferred run must never reach Checkout, where the empty
+	ref resolves to the default branch, nor make more reads while rate-limited."""
+	wf = _workflow_text("plan.yml")
+	for name in (
+		"Checkout repository",
+		"Log checkout ref",
+		"Configure git auth for memory helper clones",
+		"Resolve workflow support ref",
+		"Checkout workflow support source",
+		"Checkout workflow support source fallback",
+		"Ensure workflow support source checkout",
+		"Checkout workflow support source main snapshot",
+		"Stage workflow support files",
+		"Create runtime workspace",
+		"Fetch issue metadata",
+	):
+		step = _step_text(wf, name)
+		cond = next((ln for ln in step.splitlines() if ln.startswith("        if: ")), "")
+		assert "steps.refctx.outputs.label_missing_hold != 'true'" in cond, f"{name}: {cond!r}"
+		assert "steps.refctx.outputs.rate_limited_defer != 'true'" in cond, f"{name}: {cond!r}"
+	for name in ("Write run summary", "Record attempt journal entry (plan)", "Record planning run completed"):
+		step = _step_text(wf, name)
+		cond = next((ln for ln in step.splitlines() if ln.startswith("        if: ")), "")
+		assert "env.SKIP_PLAN != 'true'" in cond, f"{name}: {cond!r}"
+	# Every step gated on the label_missing hold is gated on the deferral too.
+	for line in wf.splitlines():
+		if "steps.refctx.outputs.label_missing_hold != 'true'" in line and line.lstrip().startswith("if:"):
+			assert "steps.refctx.outputs.rate_limited_defer != 'true'" in line, line
 
 
 def main() -> int:
@@ -975,6 +1117,7 @@ def main() -> int:
 	test_required_workflows_fail_closed_on_ci_triage_routing_refusal()
 	test_required_workflows_fail_closed_when_resolver_staging_fails()
 	test_clarify_tolerates_pr_not_open_and_routing_fails_closed_on_rate_limit()
+	test_refctx_api_unavailable_fails_closed_when_routing_on()
 	test_plan_pr_not_open_refusal_keeps_other_reasons_fatal()
 	test_implement_pr_not_open_skips_without_a_ref()
 	test_implement_pr_not_open_fixtures_skip_without_a_ref()
@@ -994,6 +1137,8 @@ def main() -> int:
 	test_plan_label_missing_fixture_holds()
 	test_plan_steps_after_refctx_skip_on_skip_plan()
 	test_plan_setup_steps_skip_on_label_missing_hold()
+	test_plan_rate_limited_refusal_defers_without_failing()
+	test_plan_setup_steps_skip_on_rate_limited_defer()
 	return 0
 
 

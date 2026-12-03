@@ -9,15 +9,20 @@ import re
 import subprocess
 import tempfile
 import textwrap
+import sys
 from pathlib import Path
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "test-and-mark-stable.yml"
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from review_autofix_step_scripts import expanded_test_and_mark_stable_text  # noqa: E402
+
 
 def _read_workflow() -> str:
-	return WORKFLOW.read_text(encoding="utf-8")
+	return expanded_test_and_mark_stable_text()
 
 
 def _slice_between(text: str, start_marker: str, end_marker: str) -> str:
@@ -63,10 +68,13 @@ def _new_run_wait_loop(branch: str) -> str:
 def test_closed_pr_wait_loop_fetches_existing_run_once_per_iteration() -> None:
 	wf = _read_workflow()
 	loop = _existing_run_wait_loop(_closed_pr_existing_run_branch(wf))
-	fetch_fragment = 'gh api "repos/${TEST_REPO}/actions/runs/${EXISTING_RUN_ID}"'
+	# Issue #10225: the read goes through phase7_gh_api_read (gh_api_retry
+	# with a bounded rate-limit wait), still once per iteration.
+	fetch_fragment = 'phase7_gh_api_read "repos/${TEST_REPO}/actions/runs/${EXISTING_RUN_ID}"'
 
 	assert loop.count(fetch_fragment) == 1
-	assert 'EXISTING_RUN_JSON=$(gh api "repos/${TEST_REPO}/actions/runs/${EXISTING_RUN_ID}" 2>/dev/null || echo "")' in loop
+	assert 'EXISTING_RUN_JSON=$(phase7_gh_api_read "repos/${TEST_REPO}/actions/runs/${EXISTING_RUN_ID}" 2>/dev/null) || EXISTING_RUN_JSON=""' in loop
+	assert 'gh api "' not in loop
 	assert "--jq '.status // \"\"'" not in loop
 	assert "--jq '.conclusion // \"\"'" not in loop
 
@@ -74,7 +82,7 @@ def test_closed_pr_wait_loop_fetches_existing_run_once_per_iteration() -> None:
 def test_closed_pr_wait_loop_derives_status_and_conclusion_from_shared_payload() -> None:
 	wf = _read_workflow()
 	loop = _existing_run_wait_loop(_closed_pr_existing_run_branch(wf))
-	fetch_stmt = 'EXISTING_RUN_JSON=$(gh api "repos/${TEST_REPO}/actions/runs/${EXISTING_RUN_ID}" 2>/dev/null || echo "")'
+	fetch_stmt = 'EXISTING_RUN_JSON=$(phase7_gh_api_read "repos/${TEST_REPO}/actions/runs/${EXISTING_RUN_ID}" 2>/dev/null) || EXISTING_RUN_JSON=""'
 	status_stmt = "EXISTING_STATUS=$(printf '%s' \"${EXISTING_RUN_JSON}\" | jq -r '.status // \"\"' 2>/dev/null || echo \"\")"
 	conclusion_stmt = "EXISTING_CONCLUSION=$(printf '%s' \"${EXISTING_RUN_JSON}\" | jq -r '.conclusion // \"\"' 2>/dev/null || echo \"\")"
 
@@ -174,13 +182,22 @@ def test_no_run_diagnostic_makes_no_second_listing() -> None:
 	assert "phase7_list_cancel_runs" not in diag
 	assert "/runs?" not in diag
 	assert "${CANDIDATE_RUNS_JSON:-}" in diag
-	assert diag.count("gh api") == 1
-	state_read = 'gh api "repos/${TEST_REPO}/actions/workflows/internal-cancel-on-pr-close.yml" --jq \'.state // ""\''
+	assert diag.count("phase7_gh_api_read") == 1
+	assert "gh api " not in diag
+	state_read = 'phase7_gh_api_read "repos/${TEST_REPO}/actions/workflows/internal-cancel-on-pr-close.yml" --jq \'.state // ""\''
 	assert state_read in diag
 	assert diag.index("# \u00a715: the runs listing above carries no workflow state") < diag.index(state_read)
 	assert 'PHASE7_CANCEL_WORKFLOW_STATE="unknown"' in diag
 	assert "${{" not in diag
 
+
+
+def _deadline_helpers(wf: str) -> str:
+	"""The Phase 7 deadline helpers (#9794) both wait loops call."""
+	return textwrap.dedent(
+		"          "
+		+ _slice_between(wf, "# ── Phase 7 wait deadline helpers", "# ── end Phase 7 wait deadline helpers ──")
+	)
 
 
 def _wait_loop_and_no_run_block(wf: str) -> str:
@@ -219,10 +236,13 @@ def _run_phase7_wait(tmp: str, runs_json: str, state_reply: str | None) -> tuple
 			'sleep() { echo "$1" >> "$SLEEPS"; echo $(( $(cat "$CLOCK") + $1 )) > "$CLOCK"; }',
 			'phase7_list_cancel_runs() { PHASE7_CANCEL_RUNS_JSON="$(cat "$RUNS_FILE")"; return 0; }',
 			'gh() { if [ -n "${STATE_REPLY+x}" ]; then printf \'%s\\n\' "$STATE_REPLY"; return 0; fi; return 1; }',
+			'phase7_gh_api_read() { gh api "$@"; }',
 			"PR_NUMBER=42",
 			"PR_CLOSED_AT=2026-10-20T00:00:00Z",
 			"PRE_RUN_ID=100",
 			"TEST_REPO=o/r",
+			'PHASE7_RUN_STARTED_AT=""',
+			_deadline_helpers(_read_workflow()),
 			"",
 		]
 	)
@@ -307,6 +327,58 @@ def test_open_pr_no_run_diagnostic_reports_an_empty_listing() -> None:
 	lines = proc.stdout.splitlines()
 	assert "  runs: none" in lines, (proc.stdout, proc.stderr)
 	assert "  workflow_state=disabled_manually" in lines
+
+
+# The cleanup dispatch-review cancel cases (#9418) live in
+# tests/test_test_and_mark_stable_cleanup_cancels_dispatch_review.py and are
+# collected here, since CI already runs this file and ci.yml was outside that
+# issue's file grant. A name clash would hide a test, so it fails loudly.
+def _collect_cleanup_dispatch_review_cancel_cases() -> None:
+	import importlib.util
+
+	spec = importlib.util.spec_from_file_location(
+		"cleanup_dispatch_review_cancel_cases",
+		Path(__file__).resolve().parent / "test_test_and_mark_stable_cleanup_cancels_dispatch_review.py",
+	)
+	assert spec is not None and spec.loader is not None
+	cases = importlib.util.module_from_spec(spec)
+	spec.loader.exec_module(cases)
+	collected = 0
+	for case_name in dir(cases):
+		if case_name.startswith("test_") and callable(getattr(cases, case_name)):
+			assert case_name not in globals(), case_name
+			globals()[case_name] = getattr(cases, case_name)
+			collected += 1
+	assert collected, "no cleanup dispatch-review cancel cases collected"
+
+
+_collect_cleanup_dispatch_review_cancel_cases()
+
+
+# The dispatch-watch timeout cancel cases (#9532) live in
+# tests/test_test_and_mark_stable_dispatch_watch_timeout_cancel.py and are
+# collected here for the same reason as the #9418 cases above.
+def _collect_dispatch_watch_timeout_cancel_cases() -> None:
+	import importlib.util
+
+	spec = importlib.util.spec_from_file_location(
+		"dispatch_watch_timeout_cancel_cases",
+		Path(__file__).resolve().parent / "test_test_and_mark_stable_dispatch_watch_timeout_cancel.py",
+	)
+	assert spec is not None and spec.loader is not None
+	cases = importlib.util.module_from_spec(spec)
+	spec.loader.exec_module(cases)
+	collected = 0
+	for case_name in dir(cases):
+		if case_name.startswith("test_") and callable(getattr(cases, case_name)):
+			assert case_name not in globals(), case_name
+			globals()[case_name] = getattr(cases, case_name)
+			collected += 1
+	assert collected, "no dispatch-watch timeout cancel cases collected"
+
+
+_collect_dispatch_watch_timeout_cancel_cases()
+
 
 def main() -> int:
 	tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]

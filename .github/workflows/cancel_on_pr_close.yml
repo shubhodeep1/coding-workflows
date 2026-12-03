@@ -6,19 +6,48 @@ name: AI Cancel Runs on PR Close
     secrets:
       GH_PAT:
         required: false
+      # Signed job-token comments (run-volume plan item 15): optional; see scripts/comment_signature.py.
+      AI_COMMENT_SIGNING_SECRET:
+        required: false
+
+env:
+  # Signed job-token comments (run-volume plan item 15, D16; see
+  # scripts/comment_signature.py). The opt-in secret and the job token sit
+  # next to each step's GH_PAT, never here, so a step without the PAT never
+  # sees them. Rollback switch: repo variable AI_COMMENT_SIGNING_POST=false
+  # posts with GH_PAT again while signed comments already posted still verify.
+  AI_COMMENT_SIGNING_POST: ${{ vars.AI_COMMENT_SIGNING_POST || 'true' }}
 
 jobs:
   cancel-active-runs:
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.PIPELINE_RUNS_ON == 'do-runner' && 'do-runner' || 'ubuntu-latest' }}
     timeout-minutes: 5
     concurrency:
-      group: cancel-on-pr-close-${{ github.repository }}
+      # Each PR-close run gets its own group; scheduled sweeps keep the
+      # repository group. GitHub keeps one pending run per group and cancels
+      # the older one when another queues, so in a shared group a close event
+      # was dropped whenever another PR closed within a minute (release run
+      # 40794181365: run 40814653574 cancelled after 51 s, issue #8327).
+      # Overlapping runs are safe: cancel POSTs are idempotent and
+      # `review_merge_train.sh release` claims each PR by deleting its label.
+      group: cancel-on-pr-close-${{ github.repository }}${{ github.event_name == 'pull_request' && format('-pr-{0}', github.event.pull_request.number) || '' }}
       cancel-in-progress: false
     env:
       GH_TOKEN: ${{ secrets.GH_PAT || secrets.GITHUB_TOKEN }}
+      AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+      AI_COMMENT_JOB_TOKEN: ${{ github.token }}
       EVENT_NAME: ${{ github.event_name }}
       PR_NUMBER: ${{ github.event.pull_request.number }}
       PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+      # Issue #10260: GitHub empties a run's pull_requests list once the PR is
+      # closed, so runs of the closed PR are also matched by head repository
+      # and creation time. Both are empty on schedule. PR_CLOSED_AT bounds the
+      # match from above (runs the close itself starts are left alone) and
+      # PR_MERGED keeps merged closes on the linked-only match.
+      PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+      PR_CREATED_AT: ${{ github.event.pull_request.created_at }}
+      PR_CLOSED_AT: ${{ github.event.pull_request.closed_at }}
+      PR_MERGED: ${{ github.event.pull_request.merged }}
       REPOSITORY: ${{ github.repository }}
       CURRENT_RUN_ID: ${{ github.run_id }}
     steps:
@@ -27,6 +56,8 @@ jobs:
         env:
           SUPPORT_REF_WORKFLOW_JOB_JSON: ${{ toJSON(job) }}
           GH_TOKEN: ${{ secrets.GH_PAT || github.token }}
+          AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
+          AI_COMMENT_JOB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           wf_source="shubhodeep1/coding-workflows"
@@ -69,7 +100,7 @@ jobs:
       - name: Checkout workflow support source
         id: checkout_support_source
         continue-on-error: true
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: shubhodeep1/coding-workflows
           ref: ${{ env.SCRIPT_REF }}
@@ -80,7 +111,7 @@ jobs:
       - name: Checkout workflow support source fallback
         if: ${{ steps.checkout_support_source.outcome == 'failure' && env.SCRIPT_REF == 'stable' }}
         continue-on-error: true
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: shubhodeep1/coding-workflows
           ref: main
@@ -106,7 +137,7 @@ jobs:
       - name: Checkout workflow support source main snapshot
         if: ${{ env.SCRIPT_REF == 'stable' }}
         continue-on-error: true
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: shubhodeep1/coding-workflows
           ref: main
@@ -130,7 +161,7 @@ jobs:
 
           mkdir -p scripts
           install -m 0755 "${src}" scripts/gh_helpers.sh
-          for helper in review_merge_train.sh label_helpers.sh; do
+          for helper in review_merge_train.sh label_helpers.sh pr_checks_lib.sh; do
             src=".codex-workflow-src/scripts/${helper}"
             if [ ! -f "${src}" ] && [ -f ".codex-workflow-src-main/scripts/${helper}" ]; then
               src=".codex-workflow-src-main/scripts/${helper}"
@@ -193,6 +224,9 @@ jobs:
           # state fields. Each group of at most 50 PRs costs one
           # aliased GraphQL call. A failed or malformed batch is omitted so
           # callers fail open by preserving every run that depends on it.
+          # An input with no numeric line, or a batch whose lines are all
+          # non-numeric, makes no GraphQL call (GitHub rejects an empty
+          # repository{} selection).
           _cpr_fetch_pr_state_batches()
           {
             local numbers_file="$1"
@@ -205,6 +239,10 @@ jobs:
             local merged_file="${cleanup_tmp_dir}/pr-state-merged.json"
             local batch_index=0
             printf '{}\n' > "${output_file}"
+            if ! grep -Eq '^[0-9]+$' "${numbers_file}" 2>/dev/null; then
+              echo "Scheduled close cleanup: no PR-linked active runs; skipping PR-state lookup."
+              return 0
+            fi
 
             split -l 50 -d -a 4 "${numbers_file}" "${batch_file}."
             for batch_file_part in "${batch_file}."*; do
@@ -212,13 +250,16 @@ jobs:
               batch_index=$((batch_index + 1))
               local query='query($owner:String!,$name:String!){repository(owner:$owner,name:$name){'
               local pr_number
-              while IFS= read -r pr_number; do
+              local alias_count=0
+              while IFS= read -r pr_number || [ -n "${pr_number}" ]; do
                 case "${pr_number}" in
                   ''|*[!0-9]*) continue ;;
                 esac
                 query+="pr_${pr_number}:pullRequest(number:${pr_number}){number state}"
+                alias_count=$((alias_count + 1))
               done < "${batch_file_part}"
               query+='}}'
+              [ "${alias_count}" -gt 0 ] || continue
 
               if ! gh_retry gh api graphql \
                 -f query="${query}" \
@@ -323,15 +364,45 @@ jobs:
               "for ${REPOSITORY}" \
               "(head ref: ${PR_HEAD_REF})"
             _cpr_fetch_active_runs "${PR_HEAD_REF}" > "${active_runs_file}"
+            # Issue #10260: after the close GitHub returns these runs with an
+            # empty pull_requests list (PR #5800's review run kept going and
+            # merged the closed PR). An unlinked run also matches when it ran
+            # on this PR's head repository (no fork on a same-named branch)
+            # and started at or after the PR was opened and before it was
+            # closed, so the runs the close event itself starts (AI Issue PR
+            # Status, the post-merge AI Review) are left alone. On a merged
+            # close only linked runs match, so the run that merged the PR
+            # finishes its post-merge work. Without all three values, or with
+            # a malformed time, only linked runs match, as before.
+            cpr_unlinked_head_repo="${PR_HEAD_REPO:-}"
+            cpr_unlinked_created_at="${PR_CREATED_AT:-}"
+            cpr_unlinked_closed_at="${PR_CLOSED_AT:-}"
+            if [ -z "${cpr_unlinked_head_repo}" ] \
+              || [ "${PR_MERGED:-false}" = "true" ] \
+              || ! [[ "${cpr_unlinked_created_at}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] \
+              || ! [[ "${cpr_unlinked_closed_at}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]; then
+              cpr_unlinked_head_repo=""
+              cpr_unlinked_created_at=""
+              cpr_unlinked_closed_at=""
+            fi
             mapfile -t target_run_ids < <(
               jq -r \
                 --arg head_ref "${PR_HEAD_REF}" \
                 --arg pr_number "${PR_NUMBER}" \
                 --arg current_run_id "${CURRENT_RUN_ID}" \
+                --arg head_repo "${cpr_unlinked_head_repo}" \
+                --arg pr_created_at "${cpr_unlinked_created_at}" \
+                --arg pr_closed_at "${cpr_unlinked_closed_at}" \
                 '.workflow_runs[]
                 | select(.head_branch == $head_ref)
-                | select((.pull_requests // [])
-                  | any(.number == ($pr_number | tonumber)))
+                | select(
+                    ((.pull_requests // [])
+                      | any(.number == ($pr_number | tonumber)))
+                    or ($head_repo != "" and $pr_created_at != "" and $pr_closed_at != ""
+                      and ((.pull_requests // []) | length) == 0
+                      and ((.head_repository.full_name // "") == $head_repo)
+                      and ((.created_at // "") >= $pr_created_at)
+                      and ((.created_at // "") < $pr_closed_at)))
                 | select(.event == "pull_request")
                 | select((.id | tostring) != $current_run_id)
                 | select(
@@ -397,12 +468,43 @@ jobs:
           BASE_BRANCH: ${{ github.event.pull_request.base.ref }}
           EVENT_NAME: ${{ github.event_name }}
           MERGE_TRAIN_ENABLED: ${{ vars.MERGE_TRAIN_ENABLED || 'true' }}
+          MERGE_LEASE_ENABLED: ${{ vars.MERGE_LEASE_ENABLED || 'true' }}
+          MERGE_LEASE_TTL_MINUTES: ${{ vars.MERGE_LEASE_TTL_MINUTES || '480' }}
+          MERGE_LEASE_WAIT_LABEL: ${{ vars.MERGE_LEASE_WAIT_LABEL || 'ai:merge-lease-wait' }}
+          MERGE_LEASE_REVOKE_ENABLED: ${{ vars.MERGE_LEASE_REVOKE_ENABLED || 'true' }}
+          MERGE_LEASE_SOURCE_ISSUE_GUARD_ENABLED: ${{ vars.MERGE_LEASE_SOURCE_ISSUE_GUARD_ENABLED || 'true' }}
+          MERGE_LEASE_IDLE_MINUTES: ${{ vars.MERGE_LEASE_IDLE_MINUTES || '180' }}
+          MERGE_LEASE_READY_GRANT_ENABLED: ${{ vars.MERGE_LEASE_READY_GRANT_ENABLED || 'true' }}
+          MERGE_LEASE_CONFLICT_RELEASE_ENABLED: ${{ vars.MERGE_LEASE_CONFLICT_RELEASE_ENABLED || 'true' }}
+          MERGE_LEASE_CONFLICT_RELEASED_LABEL: ${{ vars.MERGE_LEASE_CONFLICT_RELEASED_LABEL || 'ai:merge-lease-conflict-released' }}
+          REVIEW_FINAL_CI_WORKFLOW: ${{ vars.REVIEW_FINAL_CI_WORKFLOW || (github.repository == 'shubhodeep1/coding-workflows' && 'ci.yml' || '') }}
+          # Delta final CI (Q12 A); empty = on in coding-workflows only, false = full suite.
+          FINAL_CI_DELTA_ENABLED: ${{ vars.FINAL_CI_DELTA_ENABLED || '' }}
+          MERGE_LEASE_HOLD_LABELS: ${{ vars.MERGE_LEASE_HOLD_LABELS || 'ai:needs-human,ai:security-pass-failed,ai:review-blocked,ai:scope-blocked' }}
+          MERGE_LEASE_PRIORITY_HEAD_PREFIXES: ${{ vars.MERGE_LEASE_PRIORITY_HEAD_PREFIXES || 'auto/forward-merge-stable-' }}
+          MERGE_LEASE_SOFT_PATHS: ${{ vars.MERGE_LEASE_SOFT_PATHS || 'README.md,agents.md,AGENTS.md,docs/INVENTORY.md,CHANGELOG.md,agents.d/,changelog.d/' }}
+          MERGE_LEASE_MAX_HOLDERS: ${{ vars.MERGE_LEASE_MAX_HOLDERS || '2' }}
+          FINAL_CI_MERGE_RESUME_ENABLED: ${{ vars.FINAL_CI_MERGE_RESUME_ENABLED || 'true' }}
+          AUTO_MERGE_WAIT_WORKFLOWS: ${{ vars.AUTO_MERGE_WAIT_WORKFLOWS || 'CI' }}
+          ENABLE_AUTO_MERGE: ${{ vars.ENABLE_AUTO_MERGE || 'true' }}
+          FORWARD_MERGE_FALLBACK_AUTO_MERGE: ${{ vars.FORWARD_MERGE_FALLBACK_AUTO_MERGE || 'true' }}
+          AUTO_MERGE_REQUIRED_CI_CHECK: ${{ vars.AUTO_MERGE_REQUIRED_CI_CHECK || '' }}
+          MERGE_BASE_FRESHNESS_ENABLED: ${{ vars.MERGE_BASE_FRESHNESS_ENABLED || 'true' }}
+          MERGE_BASE_FRESHNESS_MAX_SYNCS: ${{ vars.MERGE_BASE_FRESHNESS_MAX_SYNCS || '2' }}
+          ORCH_INTEGRATION_BRANCH_PATTERN: ${{ vars.ORCH_INTEGRATION_BRANCH_PATTERN || '^orchestrator/project-' }}
           MERGE_TRAIN_MAX_OLDER_PRS: ${{ vars.MERGE_TRAIN_MAX_OLDER_PRS || '20' }}
           MERGE_TRAIN_CONFLICT_CHECK_ENABLED: ${{ vars.MERGE_TRAIN_CONFLICT_CHECK_ENABLED || 'true' }}
           MERGE_TRAIN_HEAD_MAX_AGE_HOURS: ${{ vars.MERGE_TRAIN_HEAD_MAX_AGE_HOURS || '6' }}
-          MERGE_TRAIN_PRIORITY_LABELS: ${{ vars.MERGE_TRAIN_PRIORITY_LABELS || 'ai:workflow-heal,ai:security' }}
+          MERGE_TRAIN_PRIORITY_LABELS: ${{ vars.MERGE_TRAIN_PRIORITY_LABELS || 'ai:workflow-heal,ai:security,ai:priority' }}
+          # Priority lane at the lease grant (issue #10048; scripts/pr_checks_lib.sh).
+          PRIORITY_LANE_ENABLED: ${{ vars.PRIORITY_LANE_ENABLED || 'true' }}
+          PRIORITY_LANE_WAIT_MINUTES: ${{ vars.PRIORITY_LANE_WAIT_MINUTES || '15' }}
+          PRIORITY_LANE_MAX_DEFER_MINUTES: ${{ vars.PRIORITY_LANE_MAX_DEFER_MINUTES || '120' }}
           MERGE_TRAIN_IGNORE_PATHS: ${{ vars.MERGE_TRAIN_IGNORE_PATHS || '.ai/.workspace_source_manifest.txt' }}
           MERGE_TRAIN_ALLOW_WORKFLOW_EDITS: ${{ vars.ALLOW_WORKFLOW_EDITS || 'true' }}
+          # Wedged-queued run filter read by review_merge_train.sh release
+          # (issue #9473); 0 disables it. The cancel step above stays unfiltered.
+          ZOMBIE_RUN_MAX_QUEUED_HOURS: ${{ vars.ZOMBIE_RUN_MAX_QUEUED_HOURS || '24' }}
           GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
           set -euo pipefail

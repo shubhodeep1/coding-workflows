@@ -36,6 +36,9 @@ permissions:
   issues: write
   # Claude engine: the job's OIDC token for claude-pool-broker (plan Phase 4).
   id-token: write
+  # #10489: the gate's activation-log fast path posts ci/final with the job
+  # token (the ruleset requires that status from the GitHub Actions app).
+  statuses: write
 
 # De-duplicate review runs on the same branch. claude/** branches use the
 # same full autofix loop as every other PR, so do not cancel in-progress PR
@@ -65,4 +68,7 @@ jobs:
       pr_skip_ai: false
       allow_workflow_edits: ${{ (github.event_name == 'workflow_dispatch' && github.event.inputs.allow_workflow_edits == 'true') || (github.event_name != 'workflow_dispatch' && contains(' 1 true yes on ', format(' {0} ', vars.ALLOW_WORKFLOW_EDITS || 'true'))) }}
       force_rb_judge: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.force_rb_judge == 'true' }}
+      # The PR's one full CI run starts when review finishes with a head
+      # (cut-ci-runner-time Phase 4; ci.yml has no pull_request trigger).
+      final_ci_workflow: ci.yml
     secrets: inherit

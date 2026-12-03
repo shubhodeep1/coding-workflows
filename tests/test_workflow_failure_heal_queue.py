@@ -355,7 +355,7 @@ def test_workflow_uses_per_run_groups_and_queue_steps() -> None:
 	assert workflow["concurrency"]["cancel-in-progress"] is False
 	scan = workflow["jobs"]["recovery-scan"]
 	assert scan["concurrency"]["group"] == "${{ vars.HEAL_INTAKE_QUEUE_ENABLED != 'false' && format('workflow-failure-heal-recovery-scan-{0}', github.run_id) || 'workflow-failure-heal-intake' }}"
-	for job_name, run_step, job_token, timeout in (("intake", "Run workflow failure heal intake", "intake", 130), ("recovery-scan", "Run heal-scope recovery scan", "recovery-scan", 175)):
+	for job_name, run_step, job_token, timeout in (("intake", "Run workflow failure heal intake", "intake", 156), ("recovery-scan", "Run heal-scope recovery scan", "recovery-scan", 175)):
 		job = workflow["jobs"][job_name]
 		assert job["timeout-minutes"] == timeout
 		assert job["env"]["HEAL_INTAKE_QUEUE_ENABLED"] == "${{ vars.HEAL_INTAKE_QUEUE_ENABLED || 'true' }}"
@@ -369,7 +369,11 @@ def test_workflow_uses_per_run_groups_and_queue_steps() -> None:
 		# Queued before the Claude credential is resolved (it must not age while
 		# waiting) and released right after the work.
 		assert names.index("Checkout repository") < names.index("Wait for the heal intake queue") < names.index("Install Codex CLI") < names.index("Resolve Claude credential")
-		assert names.index(run_step) + 1 == names.index("Leave the heal intake queue")
+		# Only the intake's unregistered-repo warning marker save (a quick
+		# actions/cache/save) sits between the work and the release, so the
+		# next queued report sees today's marker.
+		between = names[names.index(run_step) + 1:names.index("Leave the heal intake queue")]
+		assert between == (["Save today's unregistered-repo warning marker"] if job_name == "intake" else [])
 	assert workflow["jobs"]["intake"]["steps"][[s.get("name") for s in workflow["jobs"]["intake"]["steps"]].index("Wait for the heal intake queue") - 1]["id"] == "payload"
 
 

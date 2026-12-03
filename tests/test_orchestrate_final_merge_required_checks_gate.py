@@ -37,6 +37,7 @@ import os
 import re
 import subprocess
 import textwrap
+from datetime import datetime, timezone
 from pathlib import Path
 
 
@@ -57,9 +58,9 @@ def _make_gh_stub(tmp: Path, *, gh_state: dict) -> Path:
 		{
 			"pr": {<pr_num>: {"head_sha": str, "base_ref": str}},
 			"protection": {<branch>: {"required_status_checks_contexts": [str]}
-			               | "404"},
+						| "404"},
 			"check_runs": {<head_sha>: [
-			    {"name": str, "status": str, "conclusion": str|null}
+				{"name": str, "status": str, "conclusion": str|null}
 			]},
 		}
 	"""
@@ -258,18 +259,18 @@ def _run_shell(
 		# without needing real GitHub / Telegram. Stubs are redefined AFTER
 		# sourcing the poller (which would otherwise install the real versions).
 		_install_test_stubs() {{
-		    tg_notify() {{
-		        printf '%s\\n---\\n' "$1" >> "${{TG_NOTIFY_OUT}}"
-		    }}
-		    tg_send_msg() {{ :; }}
-		    tg_send_tracked() {{ :; }}
-		    tg_cleanup_msgs() {{ :; }}
-		    post_tracking_comment() {{
-		        printf '%s\\n---\\n' "$1" >> "${{POST_TRACKING_OUT}}"
-		    }}
-		    post_state_comment() {{ :; }}
-		    mark_integration_branch_missing_failed() {{ :; }}
-		    _gh_url() {{ echo "https://github.com/test-owner/test-repo/$1"; }}
+			tg_notify() {{
+				printf '%s\\n---\\n' "$1" >> "${{TG_NOTIFY_OUT}}"
+			}}
+			tg_send_msg() {{ :; }}
+			tg_send_tracked() {{ :; }}
+			tg_cleanup_msgs() {{ :; }}
+			post_tracking_comment() {{
+				printf '%s\\n---\\n' "$1" >> "${{POST_TRACKING_OUT}}"
+			}}
+			post_state_comment() {{ :; }}
+			mark_integration_branch_missing_failed() {{ :; }}
+			_gh_url() {{ echo "https://github.com/test-owner/test-repo/$1"; }}
 		}}
 		# Pre-source stubs so the poller's top-level code doesn't try to
 		# reach Telegram.
@@ -348,6 +349,7 @@ def test_required_names_uses_built_in_default_when_var_unset(tmp_path):
 	expected_default = ("CI,lint,Integration PR readiness check,"
 		"Lint plan-archival completeness,"
 		"Lint PR body for auto-close keywords against orchestrator-tracking issues,"
+		"pr-body-lint,"
 		"review / gate")
 	assert result.stdout.strip() == expected_default
 
@@ -401,7 +403,7 @@ def test_gate_ignores_failing_advisory_check_not_in_required_set(tmp_path):
 			{"name": "CI", "status": "completed", "conclusion": "success"},
 			{"name": "review / gate", "status": "completed", "conclusion": "success"},
 			{"name": "Running Copilot Code Review", "status": "completed",
-			 "conclusion": "failure"},
+			"conclusion": "failure"},
 		]},
 	})
 	result = _run_shell(
@@ -462,7 +464,7 @@ def test_gate_branch_protection_contexts_win_over_env_var(tmp_path):
 		"check_runs": {"deadbeefcafe": [
 			{"name": "CI", "status": "completed", "conclusion": "success"},
 			{"name": "Running Copilot Code Review", "status": "completed",
-			 "conclusion": "failure"},
+			"conclusion": "failure"},
 		]},
 	})
 	result = _run_shell(
@@ -484,7 +486,7 @@ def test_gate_star_sentinel_restores_legacy_fail_closed_behavior(tmp_path):
 		"check_runs": {"deadbeefcafe": [
 			{"name": "CI", "status": "completed", "conclusion": "success"},
 			{"name": "Running Copilot Code Review", "status": "completed",
-			 "conclusion": "failure"},
+			"conclusion": "failure"},
 		]},
 	})
 	result = _run_shell(
@@ -593,7 +595,7 @@ def test_gate_whitespace_in_csv_is_trimmed(tmp_path):
 		"protection": {"main": "404"},
 		"check_runs": {"deadbeefcafe": [
 			{"name": "Running Copilot Code Review", "status": "completed",
-			 "conclusion": "failure"},
+			"conclusion": "failure"},
 		]},
 	})
 	result = _run_shell(
@@ -617,7 +619,7 @@ def test_gate_without_base_ref_keeps_legacy_all_checks_behavior(tmp_path):
 		"check_runs": {"deadbeefcafe": [
 			{"name": "CI", "status": "completed", "conclusion": "success"},
 			{"name": "Running Copilot Code Review", "status": "completed",
-			 "conclusion": "failure"},
+			"conclusion": "failure"},
 		]},
 	})
 	result = _run_shell(
@@ -1009,3 +1011,396 @@ def test_alert_names_ruleset_blocker_when_pr_blocked(tmp_path):
 	tracking_log = _read_log(tmp_path / "tracking_comments.log")
 	assert "ruleset: coding-workflows/workflow-integrity (failure)" in tracking_log
 	assert "ruleset: coding-workflows/workflow-integrity (failure)" in _read_log(tmp_path / "tg_notify.log")
+
+
+# ---------------------------------------------------------------------------
+# Issue #10501 — final PR with a settled red required check
+# (_final_pr_red_check_handle). A failed required check with nothing pending
+# gets one rerun-failed-jobs, then the final-CI repair, then one alert and the
+# final-merge budget. Pending or green checks keep today's wait with no extra
+# request.
+# ---------------------------------------------------------------------------
+
+RED_PR = "10295"
+RED_HEAD = "9" * 40
+RED_HEAD_2 = "8" * 40
+RED_RUN = "46626326329"
+
+_RED_STUB = r'''#!/usr/bin/env python3
+import json
+import re
+import sys
+from pathlib import Path
+
+state_path = Path(__STATE_PATH__)
+blob = json.loads(state_path.read_text(encoding="utf-8"))
+state = blob["gh"]
+args = sys.argv[1:]
+with Path(blob["calls_path"]).open("a", encoding="utf-8") as f:
+    f.write(json.dumps({"argv": args}) + "\n")
+
+if args[:2] == ["workflow", "run"]:
+    sys.exit(1 if state.get("workflow_run_fail") else 0)
+if not args or args[0] != "api":
+    sys.exit(99)
+path = None
+jq = None
+method = "GET"
+it = iter(args[1:])
+for tok in it:
+    if tok == "--jq":
+        jq = next(it, None)
+    elif tok in ("--paginate", "--slurp", "-i"):
+        continue
+    elif tok == "-X":
+        method = next(it, "GET")
+    elif tok.startswith("-"):
+        next(it, None)
+    elif path is None:
+        path = tok
+path = path or ""
+
+m = re.match(r"^repos/[^/]+/[^/]+/actions/runs/(\d+)/rerun-failed-jobs$", path)
+if m and method == "POST":
+    if state.get("rerun_post_fail"):
+        sys.stderr.write("HTTP 403: already running\n")
+        sys.exit(1)
+    sys.stdout.write("{}")
+    sys.exit(0)
+m = re.match(r"^repos/[^/]+/[^/]+/actions/runs/(\d+)$", path)
+if m:
+    run = state.get("runs", {}).get(m.group(1))
+    if run is None:
+        sys.stderr.write("HTTP 404\n")
+        sys.exit(1)
+    sys.stdout.write(json.dumps(run))
+    sys.exit(0)
+m = re.match(r"^repos/[^/]+/[^/]+/issues/(\d+)/comments(\?.*)?$", path)
+if m:
+    if method == "POST":
+        sys.stdout.write("{}")
+        sys.exit(0)
+    sys.stdout.write(json.dumps(state.get("comments", [])))
+    sys.exit(0)
+m = re.match(r"^repos/[^/]+/[^/]+/pulls/(\d+)$", path)
+if m:
+    pr = state["pr"][m.group(1)]
+    if jq and jq.strip().startswith("if .state") and state.get("repair_pull_read_fail"):
+        sys.stderr.write("HTTP 502\n")
+        sys.exit(1)
+    if jq and jq.strip().startswith("if .state"):
+        sys.stdout.write("%s %s test-owner/test-repo %s\n" % (pr["head_sha"], pr.get("head_ref", "orchestrator/project-10290"), pr["base_ref"]))
+    else:
+        sys.stdout.write(json.dumps({"number": int(m.group(1)), "state": "open", "head": {"sha": pr["head_sha"]}, "base": {"ref": pr["base_ref"]}}))
+    sys.exit(0)
+m = re.match(r"^repos/[^/]+/[^/]+/branches/(.+)/protection$", path)
+if m:
+    sys.stderr.write("HTTP 404: Branch not protected\n")
+    sys.exit(1)
+m = re.match(r"^repos/[^/]+/[^/]+/commits/([^/]+)/check-runs.*$", path)
+if m:
+    runs = state.get("check_runs", {}).get(m.group(1), [])
+    body = {"total_count": len(runs), "check_runs": runs}
+    sys.stdout.write(json.dumps([body] if "--paginate" in args else body))
+    sys.exit(0)
+if re.match(r"^repos/[^/]+/[^/]+$", path):
+    sys.stdout.write("main" if jq else json.dumps({"default_branch": "main"}))
+    sys.exit(0)
+sys.stderr.write("unhandled gh api path: %r\n" % (path,))
+sys.exit(99)
+'''
+
+
+def _make_red_stub(tmp: Path, gh_state: dict) -> None:
+	bin_dir = tmp / "bin"
+	bin_dir.mkdir(parents=True, exist_ok=True)
+	state_path = tmp / "gh_state.json"
+	state_path.write_text(json.dumps({"gh": gh_state, "calls_path": str(tmp / "gh_calls.jsonl")}), encoding="utf-8")
+	gh_path = bin_dir / "gh"
+	gh_path.write_text(_RED_STUB.replace("__STATE_PATH__", repr(str(state_path))), encoding="utf-8")
+	gh_path.chmod(0o755)
+
+
+def _red_check_run(name="CI", conclusion="failure", status="completed", run_id=RED_RUN, job=1):
+	return {"id": job, "name": name, "status": status, "conclusion": conclusion if status == "completed" else None,
+		"details_url": f"https://github.com/test-owner/test-repo/actions/runs/{run_id}/job/{job}"}
+
+
+def _red_state(*, head=RED_HEAD, check_runs=None, run=None, **extra):
+	state = {
+		"pr": {RED_PR: {"head_sha": head, "base_ref": "main"}},
+		"check_runs": {head: check_runs if check_runs is not None else [_red_check_run()]},
+		"runs": {RED_RUN: run if run is not None else {"status": "completed", "conclusion": "failure", "run_attempt": 1, "head_sha": head}},
+	}
+	state.update(extra)
+	return state
+
+
+def _red_poll(tmp: Path, gh_state: dict, *, head=RED_HEAD, env=None, project_state=None, fresh_calls=True, prelude=""):
+	"""One poll of the final-merge check gate plus the red-check handler.
+	Returns (result, gh calls of this poll, project state after the poll)."""
+	calls_path = tmp / "gh_calls.jsonl"
+	if fresh_calls and calls_path.exists():
+		calls_path.unlink()
+	_make_red_stub(tmp, gh_state)
+	overrides = {
+		"ORCH_FINAL_MERGE_REQUIRED_CHECKS": "CI",
+		"GITHUB_SERVER_URL": "https://github.com",
+		"FINAL_CI_FAILED_RETRY_SLEEP_SECS": "0",
+		"CI_CANCELLED_AUTO_RERUN_ENABLED": "true",
+	}
+	overrides.update(env or {})
+	body = prelude + (
+		'FINAL_MERGE_BUDGET_ELIGIBLE=1\n'
+		f'if ! _pr_checks_completed {RED_PR} "{head}" "main"; then\n'
+		'  FINAL_MERGE_BUDGET_ELIGIBLE="0"\n'
+		f'  _final_pr_red_check_handle 192 {RED_PR} "{head}"\n'
+		'fi\n'
+		'echo "BUDGET=${FINAL_MERGE_BUDGET_ELIGIBLE}"\n'
+	)
+	result = _run_shell(tmp, body, state_blob=project_state if project_state is not None else {}, env_overrides=overrides)
+	after = json.loads((tmp / "state.json").read_text(encoding="utf-8"))
+	return result, _read_gh_calls(tmp), after
+
+
+def _decision_lines(result):
+	return [line for line in result.stdout.splitlines() if line.startswith("ORCH_FINAL_PR_RED_CHECK ")]
+
+
+def _posts(calls, suffix):
+	return [c for c in calls if "POST" in c["argv"] and any(a.endswith(suffix) for a in c["argv"])]
+
+
+def _dispatches(calls):
+	return [c for c in calls if c["argv"][:2] == ["workflow", "run"]]
+
+
+def _api_paths_of(calls):
+	return [next((a for a in c["argv"] if a.startswith("repos/")), "") for c in calls]
+
+
+def test_red_check_pending_required_check_keeps_todays_wait(tmp_path):
+	state = _red_state(check_runs=[_red_check_run(status="in_progress")])
+	result, calls, after = _red_poll(tmp_path, state)
+	assert result.returncode == 0, result.stderr
+	assert "BUDGET=0" in result.stdout
+	assert _decision_lines(result) == []
+	assert "final_pr_red_check" not in after
+	assert not any("/actions/runs/" in p for p in _api_paths_of(calls))
+	_, off_calls, _ = _red_poll(tmp_path, state, env={"ORCH_FINAL_PR_RED_CHECK_ENABLED": "false"})
+	assert len(calls) == len(off_calls)
+
+
+def test_red_check_green_checks_make_no_extra_request(tmp_path):
+	state = _red_state(check_runs=[_red_check_run(conclusion="success")])
+	result, calls, after = _red_poll(tmp_path, state)
+	assert "BUDGET=1" in result.stdout
+	assert _decision_lines(result) == []
+	_, off_calls, _ = _red_poll(tmp_path, state, env={"ORCH_FINAL_PR_RED_CHECK_ENABLED": "false"})
+	assert len(calls) == len(off_calls)
+	assert not any("/actions/runs/" in p for p in _api_paths_of(calls))
+
+
+def test_red_check_terminal_infra_failure_reruns_once(tmp_path):
+	state = _red_state(check_runs=[_red_check_run(conclusion="cancelled")])
+	result, calls, after = _red_poll(tmp_path, state)
+	assert result.returncode == 0, result.stderr
+	lines = _decision_lines(result)
+	assert lines == [f"ORCH_FINAL_PR_RED_CHECK tracking=192 pr={RED_PR} head={RED_HEAD} check=CI class=infra action=rerun reason=first_failure"]
+	assert len(_posts(calls, f"/actions/runs/{RED_RUN}/rerun-failed-jobs")) == 1
+	record = after["final_pr_red_check"]
+	assert record["head_sha"] == RED_HEAD and record["step"] == "rerun_requested" and record["class"] == "infra"
+	assert record["run_ids"] == [int(RED_RUN)]
+	assert "BUDGET=0" in result.stdout
+	# Next poll on the same head: the re-run is queued (pending) -> no second POST.
+	queued = _red_state(check_runs=[_red_check_run(status="queued")], run={"status": "queued", "conclusion": None, "run_attempt": 2, "head_sha": RED_HEAD})
+	result2, calls2, after2 = _red_poll(tmp_path, queued, project_state=after)
+	assert _posts(calls2, "/rerun-failed-jobs") == []
+	assert _decision_lines(result2) == []
+	# Re-run finished red again with the record in place: no second POST either.
+	again = _red_state(check_runs=[_red_check_run(conclusion="cancelled")], run={"status": "completed", "conclusion": "cancelled", "run_attempt": 2, "head_sha": RED_HEAD})
+	result3, calls3, after3 = _red_poll(tmp_path, again, project_state=after2)
+	assert _posts(calls3, "/rerun-failed-jobs") == []
+	assert _decision_lines(result3)[0].endswith("class=infra action=alert reason=infra_rerun_failed")
+	assert "BUDGET=1" in result3.stdout
+
+
+def test_red_check_test_failure_with_passing_rerun(tmp_path):
+	result, calls, after = _red_poll(tmp_path, _red_state())
+	assert _decision_lines(result)[0].endswith("class=test action=rerun reason=first_failure")
+	assert len(_posts(calls, "/rerun-failed-jobs")) == 1
+	green = _red_state(check_runs=[_red_check_run(conclusion="success")], run={"status": "completed", "conclusion": "success", "run_attempt": 2, "head_sha": RED_HEAD})
+	result2, calls2, _ = _red_poll(tmp_path, green, project_state=after)
+	assert "BUDGET=1" in result2.stdout
+	assert _decision_lines(result2) == []
+	assert not any("/actions/runs/" in p for p in _api_paths_of(calls2))
+
+
+def test_red_check_failing_rerun_dispatches_one_repair(tmp_path):
+	_, _, after = _red_poll(tmp_path, _red_state())
+	red_again = _red_state(run={"status": "completed", "conclusion": "failure", "run_attempt": 2, "head_sha": RED_HEAD})
+	result, calls, after2 = _red_poll(tmp_path, red_again, project_state=after)
+	assert result.returncode == 0, result.stderr
+	assert _decision_lines(result) == [f"ORCH_FINAL_PR_RED_CHECK tracking=192 pr={RED_PR} head={RED_HEAD} check=CI class=test action=repair reason=rerun_failed"]
+	assert len(_posts(calls, f"/issues/{RED_PR}/comments")) == 1
+	assert len(_dispatches(calls)) == 1
+	assert _posts(calls, "/rerun-failed-jobs") == []
+	assert after2["final_pr_red_check"]["step"] == "repair_dispatched"
+	assert after2["final_pr_red_check"]["repair_at"]
+	assert "BUDGET=0" in result.stdout
+	# Next poll inside the wait window: no second dispatch and no API read.
+	result3, calls3, _ = _red_poll(tmp_path, red_again, project_state=after2)
+	assert _dispatches(calls3) == [] and _posts(calls3, "/comments") == []
+	assert not any("/actions/runs/" in p for p in _api_paths_of(calls3))
+	assert _decision_lines(result3)[0].endswith("action=wait reason=repair_in_progress")
+
+
+def test_red_check_repair_exhausted_alerts_once_and_counts_budget(tmp_path):
+	red_again = _red_state(run={"status": "completed", "conclusion": "failure", "run_attempt": 2, "head_sha": RED_HEAD})
+	project = {"final_pr_red_check": {"head_sha": RED_HEAD, "class": "test", "step": "repair_dispatched",
+		"run_ids": [int(RED_RUN)], "rerun_at": "2026-12-01T10:00:00Z", "repair_at": "2026-12-01T10:05:00Z", "reason": "rerun_failed"}}
+	result, calls, after = _red_poll(tmp_path, red_again, project_state=project)
+	assert _decision_lines(result)[0].endswith("class=test action=alert reason=repair_did_not_fix")
+	assert "BUDGET=1" in result.stdout
+	assert after["final_pr_red_check"]["step"] == "alerted"
+	tg = _read_log(tmp_path / "tg_notify.log")
+	assert tg.count("---") == 1 and "repair_did_not_fix" in tg
+	assert "Final PR required check stays red" in _read_log(tmp_path / "tracking_comments.log")
+	result2, calls2, _ = _red_poll(tmp_path, red_again, project_state=after)
+	assert _decision_lines(result2)[0].endswith("action=alert reason=budget_counted")
+	assert "BUDGET=1" in result2.stdout
+	assert _read_log(tmp_path / "tg_notify.log").count("---") == 1
+	assert not any("/actions/runs/" in p for p in _api_paths_of(calls2))
+
+
+def test_red_check_repair_cannot_dispatch_alerts_at_once(tmp_path):
+	_, _, after = _red_poll(tmp_path, _red_state())
+	red_again = _red_state(run={"status": "completed", "conclusion": "failure", "run_attempt": 2, "head_sha": RED_HEAD}, workflow_run_fail=True)
+	result, calls, after2 = _red_poll(tmp_path, red_again, project_state=after)
+	assert _decision_lines(result)[0].endswith("class=test action=alert reason=repair_unavailable")
+	assert "BUDGET=1" in result.stdout
+	assert after2["final_pr_red_check"]["step"] == "alerted"
+
+
+def test_red_check_infra_head_whose_rerun_fails_a_test_gets_the_repair(tmp_path):
+	# Attempt 1 cancelled (infra); the re-run fails with `failure`: the re-run's
+	# result wins, so the repair runs instead of the infra alert.
+	_, _, after = _red_poll(tmp_path, _red_state(check_runs=[_red_check_run(conclusion="cancelled")]))
+	assert after["final_pr_red_check"]["class"] == "infra"
+	assert after["final_pr_red_check"]["class_source"] == "conclusion"
+	red_again = _red_state(run={"status": "completed", "conclusion": "failure", "run_attempt": 2, "head_sha": RED_HEAD})
+	result, calls, after2 = _red_poll(tmp_path, red_again, project_state=after)
+	assert result.returncode == 0, result.stderr
+	assert _decision_lines(result) == [f"ORCH_FINAL_PR_RED_CHECK tracking=192 pr={RED_PR} head={RED_HEAD} check=CI class=test action=repair reason=rerun_failed"]
+	assert len(_dispatches(calls)) == 1
+	assert after2["final_pr_red_check"]["class"] == "test"
+	assert after2["final_pr_red_check"]["step"] == "repair_dispatched"
+	assert "BUDGET=0" in result.stdout
+
+
+def test_red_check_verdict_infra_head_whose_rerun_fails_again_alerts_infra(tmp_path):
+	# Attempt 1 concluded `failure` and classify-run called it infra (e.g. a
+	# runner shutdown; the `lint` aggregate fails with it). A re-run that fails
+	# the same way keeps the infra class: the infra alert, no repair dispatch.
+	project = {"final_pr_red_check": {"head_sha": RED_HEAD, "class": "infra", "class_source": "verdict",
+		"step": "rerun_requested", "run_ids": [int(RED_RUN)], "rerun_at": "2026-12-01T10:00:00Z", "reason": "first_failure"}}
+	red_again = _red_state(run={"status": "completed", "conclusion": "failure", "run_attempt": 2, "head_sha": RED_HEAD})
+	result, calls, after = _red_poll(tmp_path, red_again, project_state=project)
+	assert result.returncode == 0, result.stderr
+	assert _decision_lines(result) == [f"ORCH_FINAL_PR_RED_CHECK tracking=192 pr={RED_PR} head={RED_HEAD} check=CI class=infra action=alert reason=infra_rerun_failed"]
+	assert _dispatches(calls) == []
+	assert after["final_pr_red_check"]["class"] == "infra"
+	assert after["final_pr_red_check"]["step"] == "alerted"
+	assert "BUDGET=1" in result.stdout
+
+
+def test_red_check_already_rerun_head_with_attempt1_infra_verdict_gets_the_repair(tmp_path):
+	# No record yet and the failing run is already on attempt 2 (the sweep or a
+	# person re-ran it). classify-run reads attempt 1 only, so it is not run
+	# at all (an infra verdict would be relabelled anyway): the attempt-2
+	# `failure` is classed `test` and repaired.
+	red_again = _red_state(run={"status": "completed", "conclusion": "failure", "run_attempt": 2, "head_sha": RED_HEAD})
+	result, calls, after = _red_poll(tmp_path, red_again, prelude="_final_pr_red_check_classify() { echo CLASSIFY_CALLED >&2; echo infra; }\n")
+	assert result.returncode == 0, result.stderr
+	assert "CLASSIFY_CALLED" not in result.stderr
+	assert _decision_lines(result) == [f"ORCH_FINAL_PR_RED_CHECK tracking=192 pr={RED_PR} head={RED_HEAD} check=CI class=test action=repair reason=rerun_failed"]
+	assert len(_dispatches(calls)) == 1
+	assert _posts(calls, "/rerun-failed-jobs") == []
+	assert after["final_pr_red_check"]["class"] == "test"
+	assert after["final_pr_red_check"]["class_source"] == "attempt1_verdict"
+	assert after["final_pr_red_check"]["step"] == "repair_dispatched"
+	assert "BUDGET=0" in result.stdout
+
+
+def test_red_check_transient_repair_failure_retries_then_alerts(tmp_path):
+	red_again = _red_state(run={"status": "completed", "conclusion": "failure", "run_attempt": 2, "head_sha": RED_HEAD}, repair_pull_read_fail=True)
+	recent = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+	project = {"final_pr_red_check": {"head_sha": RED_HEAD, "class": "test", "step": "rerun_requested",
+		"run_ids": [int(RED_RUN)], "rerun_at": recent, "reason": "first_failure"}}
+	result, calls, after = _red_poll(tmp_path, red_again, project_state=project)
+	assert _decision_lines(result)[0].endswith("class=test action=wait reason=repair_retry")
+	assert "BUDGET=0" in result.stdout
+	assert after["final_pr_red_check"]["step"] == "rerun_requested"
+	assert _dispatches(calls) == [] and _read_log(tmp_path / "tg_notify.log") == ""
+	# Past the wait window the transient failure alerts once.
+	project["final_pr_red_check"]["rerun_at"] = "2000-01-01T00:00:00Z"
+	result2, _, after2 = _red_poll(tmp_path, red_again, project_state=project)
+	assert _decision_lines(result2)[0].endswith("class=test action=alert reason=repair_unavailable")
+	assert "BUDGET=1" in result2.stdout
+	assert after2["final_pr_red_check"]["step"] == "alerted"
+
+
+def test_red_check_infra_verdicts_match_ci_cancelled_rerun():
+	text = POLLER_SCRIPT.read_text(encoding="utf-8")
+	start = text.index("_final_pr_red_check_classify()\n")
+	block = text[start:text.index("\n}\n", start)]
+	match = re.search(r"case \"\$\{final_red_verdict\}\" in\n\t+([a-z_|]+)\) ;;", block)
+	assert match, "verdict case not found"
+	python = (REPO_ROOT / "scripts" / "ci_cancelled_rerun.py").read_text(encoding="utf-8")
+	verdicts = re.search(r"^INFRA_VERDICTS = \(([^)]*)\)", python, re.M)
+	assert verdicts
+	assert set(match.group(1).split("|")) == set(re.findall(r'"([a-z_]+)"', verdicts.group(1)))
+
+
+def test_red_check_head_moved_resets_record(tmp_path):
+	project = {"final_pr_red_check": {"head_sha": RED_HEAD, "class": "test", "step": "alerted", "run_ids": [int(RED_RUN)], "reason": "repair_did_not_fix"}}
+	moved = _red_state(head=RED_HEAD_2)
+	result, calls, after = _red_poll(tmp_path, moved, head=RED_HEAD_2, project_state=project)
+	assert _decision_lines(result)[0].endswith("action=rerun reason=first_failure")
+	assert len(_posts(calls, "/rerun-failed-jobs")) == 1
+	assert after["final_pr_red_check"]["head_sha"] == RED_HEAD_2
+	assert after["final_pr_red_check"]["step"] == "rerun_requested"
+	assert "BUDGET=0" in result.stdout
+
+
+def test_red_check_switch_off_restores_the_wait(tmp_path):
+	for value in ("false", "FALSE", "maybe"):
+		result, calls, after = _red_poll(tmp_path, _red_state(), env={"ORCH_FINAL_PR_RED_CHECK_ENABLED": value})
+		assert _decision_lines(result) == []
+		assert _posts(calls, "/rerun-failed-jobs") == [] and _dispatches(calls) == []
+		assert not any("/actions/runs/" in p for p in _api_paths_of(calls))
+		assert "final_pr_red_check" not in after
+		assert "BUDGET=0" in result.stdout
+		assert _read_log(tmp_path / "tg_notify.log") == ""
+	assert "::warning::ORCH_FINAL_PR_RED_CHECK_ENABLED is not true or false" in result.stdout
+	assert "maybe" not in result.stdout
+
+
+def test_red_check_non_actions_check_keeps_the_wait(tmp_path):
+	third_party = dict(_red_check_run(), details_url="https://ci.example.com/build/5")
+	result, calls, after = _red_poll(tmp_path, _red_state(check_runs=[third_party]))
+	assert _decision_lines(result) == [f"ORCH_FINAL_PR_RED_CHECK tracking=192 pr={RED_PR} head={RED_HEAD} check=CI class=test action=wait reason=non_actions_check"]
+	assert _posts(calls, "/rerun-failed-jobs") == []
+	assert "final_pr_red_check" not in after
+	assert "BUDGET=0" in result.stdout
+
+
+def test_red_check_is_wired_into_the_final_merge_branch():
+	text = POLLER_SCRIPT.read_text(encoding="utf-8")
+	block = text[text.index('Required checks not complete for PR #${final_pr}. Will retry next poll."'):]
+	block = block[:block.index("return 1")]
+	assert '_final_pr_red_check_handle "${TRACKING_NUM:-}" "${final_pr}" "${pr_head_sha}" || true' in block
+	workflow = (REPO_ROOT / ".github" / "workflows" / "orchestrate_poll.yml").read_text(encoding="utf-8")
+	assert "  ORCH_FINAL_PR_RED_CHECK_ENABLED: ${{ vars.ORCH_FINAL_PR_RED_CHECK_ENABLED || 'true' }}\n" in workflow
+	assert "  ORCH_FINAL_PR_RED_CHECK_REPAIR_WAIT_MINUTES: ${{ vars.ORCH_FINAL_PR_RED_CHECK_REPAIR_WAIT_MINUTES || '180' }}\n" in workflow
+	assert "for f in ci_cancelled_rerun.py review_final_ci_failed.sh review_freshness_ci_failed.sh; do" in workflow

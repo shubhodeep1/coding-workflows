@@ -224,13 +224,113 @@ def test_plan_picks_template_only_changes(tmp_path: Path) -> None:
 	# An allowlisted file never syncs.
 	before, after = _commit(root, "workflow-templates/.claude/hooks/own.py", "changed\n")
 	assert sync_mod.plan(root, before, after) == ["hooks/guard.py"]
-	# A push that changed the live copy too is left to the parity test.
+	# Issue #8405: a push that changed the live copy too, leaving the copies
+	# different, is recovered (the template wins) instead of left red.
 	before = _git(root, "rev-parse", "HEAD")
 	(root / ".claude" / "hooks" / "guard.py").write_text("v3\n", encoding="utf-8")
 	(root / "workflow-templates" / ".claude" / "hooks" / "guard.py").write_text("v4\n", encoding="utf-8")
 	_git(root, "add", "-A")
 	_git(root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "both")
-	assert sync_mod.plan(root, before, _git(root, "rev-parse", "HEAD")) == []
+	assert sync_mod.plan(root, before, _git(root, "rev-parse", "HEAD")) == ["hooks/guard.py"]
+	# A dry run leaves it for the parity test.
+	assert sync_mod.plan(root, before, _git(root, "rev-parse", "HEAD"), recover_both_changed=False) == []
+
+
+def _commit_both(root: Path, relative: str, template_text: str, live_text: str) -> tuple[str, str]:
+	before = _git(root, "rev-parse", "HEAD")
+	for prefix, text in (("workflow-templates/.claude", template_text), (".claude", live_text)):
+		path = root / prefix / relative
+		path.parent.mkdir(parents=True, exist_ok=True)
+		path.write_text(text, encoding="utf-8")
+	_git(root, "add", "-A")
+	_git(root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "both copies")
+	return before, _git(root, "rev-parse", "HEAD")
+
+
+def test_pending_drift_rejects_pr_that_changed_both_copies_differently(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	root = _scratch_repo(tmp_path)
+	base, _ = _commit_both(root, "hooks/guard.py", "v2\n", "v3\n")
+	monkeypatch.setenv("CLAUDE_PARITY_PR_BASE_SHA", base)
+	assert sync_mod.mismatched(root) == ["hooks/guard.py"]
+	assert claude_template_drift.pending_template_paths(root) == set()
+
+
+def test_pending_drift_rejects_both_copies_changed_over_inherited_drift(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	root = _scratch_repo(tmp_path)
+	_, base = _commit(root, "workflow-templates/.claude/hooks/guard.py", "v2\n")
+	_commit_both(root, "hooks/guard.py", "v3\n", "v4\n")
+	monkeypatch.setenv("CLAUDE_PARITY_PR_BASE_SHA", base)
+	assert sync_mod.mismatched(root) == ["hooks/guard.py"]
+	assert claude_template_drift.pending_template_paths(root) == set()
+
+
+def test_pending_drift_keeps_live_only_edit_over_inherited_drift(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+	root = _scratch_repo(tmp_path)
+	_, base = _commit(root, "workflow-templates/.claude/hooks/guard.py", "v2\n")
+	_commit(root, ".claude/hooks/guard.py", "live edit\n")
+	monkeypatch.setenv("CLAUDE_PARITY_PR_BASE_SHA", base)
+	assert claude_template_drift.pending_template_paths(root) == {"hooks/guard.py"}
+
+
+def test_plan_recovers_push_that_changed_both_copies(tmp_path: Path, capsys) -> None:
+	root = _scratch_repo(tmp_path)
+	before, after = _commit_both(root, "hooks/guard.py", "v2\n", "v3\n")
+	assert sync_mod.plan(root, before, after) == ["hooks/guard.py"]
+	assert "CLAUDE_LIVE_SYNC both_changed path=.claude/hooks/guard.py action=template_wins" in capsys.readouterr().err
+
+
+def test_plan_skips_live_only_push(tmp_path: Path, capsys) -> None:
+	root = _scratch_repo(tmp_path)
+	before, after = _commit(root, ".claude/hooks/guard.py", "live edit\n")
+	assert sync_mod.mismatched(root) == ["hooks/guard.py"]
+	assert sync_mod.plan(root, before, after) == []
+	assert "both_changed" not in capsys.readouterr().err
+
+
+def test_plan_both_changed_never_returns_allowlisted_path(tmp_path: Path) -> None:
+	root = _scratch_repo(tmp_path)
+	before, after = _commit_both(root, "hooks/own.py", "template\n", "live\n")
+	assert sync_mod.plan(root, before, after) == []
+
+
+def test_pr_dry_run_does_not_mask_both_changed_drift(tmp_path: Path, capsys) -> None:
+	root = _scratch_repo(tmp_path)
+	before, after = _commit_both(root, "commands/x.md", "template\n", "live\n")
+	assert sync_mod.sync(root, before, after, dry_run=True, keep_committed_security_paths=True) == 0
+	assert sync_mod.mismatched(root) == ["commands/x.md"]
+	assert (root / ".claude/commands/x.md").read_text(encoding="utf-8") == "live\n"
+	assert "both_changed path=.claude/commands/x.md action=left_for_parity" in capsys.readouterr().err
+
+
+def test_plan_catch_up_recovers_same_commit_both_changed(tmp_path: Path, capsys) -> None:
+	root = _scratch_repo(tmp_path)
+	(root / "workflow-templates/.claude/commands").mkdir()
+	_commit_both(root, "hooks/guard.py", "v2\n", "v3\n")
+	before, after = _commit(root, "workflow-templates/.claude/commands/other.md", "other\n")
+	assert sync_mod.plan(root, before, after) == ["commands/other.md", "hooks/guard.py"]
+	assert "both_changed path=.claude/hooks/guard.py action=template_wins" in capsys.readouterr().err
+	assert sync_mod.plan(root, before, after, recover_both_changed=False) == ["commands/other.md"]
+	assert "both_changed path=.claude/hooks/guard.py action=left_for_parity" in capsys.readouterr().err
+	# A later live-only edit is deliberate and stays untouched.
+	_commit(root, ".claude/hooks/guard.py", "custom\n")
+	before, after = _commit(root, "workflow-templates/.claude/commands/other.md", "other v2\n")
+	assert sync_mod.plan(root, before, after) == ["commands/other.md"]
+
+
+def test_both_changed_hook_without_provenance_goes_to_held_draft(tmp_path: Path, monkeypatch, capsys) -> None:
+	root, remote = _sync_repo(tmp_path, monkeypatch)
+	before, after = _commit_both(root, "hooks/guard.py", "v2\n", "v3\n")
+	monkeypatch.setattr(sync_mod, "_commit_pull_requests_graphql", lambda _repository, shas: {sha: [] for sha in shas})
+	monkeypatch.setattr(sync_mod, "_open_sync_prs_graphql", lambda *_args: [])
+	monkeypatch.setattr(sync_mod, "_gh_json", lambda *_args: {"number": 9})
+	assert sync_mod.sync(root, before, after, dry_run=False) == 0
+	assert _git(remote, "show", "ai/sync-claude-live-copies-held:.claude/hooks/guard.py") == "v2"
+	assert _git(remote, "branch", "--list", "ai/sync-claude-live-copies") == ""
+	output = capsys.readouterr().err
+	assert "both_changed path=.claude/hooks/guard.py action=template_wins" in output
+	# The commit that last touched the live copy is the both-changed commit, so
+	# the provenance range after it is empty and the path is held for a human.
+	assert "held path=.claude/hooks/guard.py reason=no_template_commits" in output
 
 
 def test_plan_fails_open_without_a_usable_before_commit(tmp_path: Path) -> None:
@@ -556,7 +656,7 @@ def test_sync_updates_exact_match_after_decoy(tmp_path: Path, monkeypatch, capsy
 
 def test_sync_pr_rejects_malformed_entries() -> None:
 	for pr in (None, [], {"number": 1}, {"head": {"repo": None}, "base": {"ref": "main"}},
-	           {"head": {"repo": {"full_name": "octo/repo"}, "ref": "ai/sync-claude-live-copies"}, "base": "main"}):
+		{"head": {"repo": {"full_name": "octo/repo"}, "ref": "ai/sync-claude-live-copies"}, "base": "main"}):
 		assert not sync_mod._is_sync_pr(pr, "octo/repo", "ai/sync-claude-live-copies", "main")
 	closed_pr = _sync_pr(1)
 	closed_pr["state"] = "closed"
@@ -1000,14 +1100,17 @@ def test_sync_workflow_runs_on_template_pushes_to_main() -> None:
 	]
 	assert prepare_jobs == ["tests-hooks-and-orchestrator"]
 	steps = ci_jobs["tests-hooks-and-orchestrator"]["steps"]
-	assert steps[0]["with"]["fetch-depth"] == 0
+	assert steps[0]["with"]["fetch-depth"] == 1
 	prepare = next(step for step in steps if step["name"] == "Prepare template-only PR live copies for parity tests")
 	prepare_if = " ".join(prepare["if"].split())
 	# Issue #7283: pull-request CI runs for every base, so every PR except one
 	# into stable (which checks the committed tree) is prepared.
 	assert "github.event_name == 'pull_request' && github.base_ref != 'stable'" in prepare_if
 	assert "github.event_name == 'push' && startsWith(github.ref, 'refs/heads/orchestrator/project-')" in prepare_if
-	assert prepare["env"]["PR_BASE_SHA"] == "${{ github.event.pull_request.base.sha }}"
+	# cut-ci-runner-time Phase 4: a final-CI dispatch run prepares too, with
+	# the base the shallow-fetch step exported from the PR's merge ref.
+	assert "github.event_name == 'workflow_dispatch' && env.CI_FINAL_PR_BASE_REF != 'stable'" in prepare_if
+	assert prepare["env"]["PR_BASE_SHA"] == "${{ github.event.pull_request.base.sha || env.CI_FINAL_PR_BASE_SHA }}"
 	assert prepare["env"]["PUSH_BEFORE_SHA"] == "${{ github.event.before }}"
 	assert 'before="${PR_BASE_SHA:-${PUSH_BEFORE_SHA}}"' in prepare["run"]
 	# A branch-creation or force push has no reachable before: fall back to
@@ -1030,3 +1133,79 @@ def test_release_gates_check_committed_tree_parity() -> None:
 		else:
 			assert "validate-scripts" in jobs["validate"]["needs"]
 			assert "needs.validate-scripts.result == 'success'" in jobs["validate"]["if"]
+
+
+# review-guard (issue #10386): the review commit step restores a template edit
+# that would leave a twin pair different, when the pair was identical at the
+# reviewed head and the PR changed the live twin.
+def _review_guard(root: Path, base: str, capsys) -> tuple[int, list[str]]:
+	capsys.readouterr()
+	head = _git(root, "rev-parse", "HEAD")
+	code = sync_mod.main(["--root", str(root), "review-guard", "--reviewed-head", head, "--base", base])
+	return code, capsys.readouterr().out.splitlines()
+
+
+GUARD_TEMPLATE = "workflow-templates/.claude/hooks/guard.py"
+
+
+def test_review_guard_lists_template_edit_whose_pr_changed_twin_cannot_follow(tmp_path: Path, capsys) -> None:
+	root = _scratch_repo(tmp_path)
+	base, _ = _commit_both(root, "hooks/guard.py", "v2\n", "v2\n")
+	(root / GUARD_TEMPLATE).write_text("v3 editor\n", encoding="utf-8")
+	assert _review_guard(root, base, capsys) == (0, [GUARD_TEMPLATE])
+
+
+def test_review_guard_skips_template_without_live_twin(tmp_path: Path, capsys) -> None:
+	root = _scratch_repo(tmp_path)
+	base, _ = _commit(root, "workflow-templates/.claude/hooks/solo.py", "v1\n")
+	(root / "workflow-templates/.claude/hooks/solo.py").write_text("v2 editor\n", encoding="utf-8")
+	assert _review_guard(root, base, capsys) == (0, [])
+
+
+def test_review_guard_skips_pair_that_already_differed_at_the_reviewed_head(tmp_path: Path, capsys) -> None:
+	root = _scratch_repo(tmp_path)
+	base, _ = _commit_both(root, "hooks/guard.py", "v2\n", "v2-live\n")
+	(root / GUARD_TEMPLATE).write_text("v3 editor\n", encoding="utf-8")
+	assert _review_guard(root, base, capsys) == (0, [])
+
+
+def test_review_guard_skips_pending_sync_case_8405(tmp_path: Path, capsys) -> None:
+	root = _scratch_repo(tmp_path)
+	base, _ = _commit(root, "notes.txt", "unrelated\n")
+	(root / GUARD_TEMPLATE).write_text("v2 editor\n", encoding="utf-8")
+	assert _review_guard(root, base, capsys) == (0, [])
+
+
+def test_review_guard_skips_allowlisted_pair(tmp_path: Path, capsys) -> None:
+	root = _scratch_repo(tmp_path)
+	base, _ = _commit_both(root, "hooks/guard.py", "v2\n", "v2\n")
+	(root / ".github/ai/claude_template_divergence.json").write_text(json.dumps({"divergent": {"hooks/guard.py": "repo-specific"}}), encoding="utf-8")
+	(root / GUARD_TEMPLATE).write_text("v3 editor\n", encoding="utf-8")
+	assert _review_guard(root, base, capsys) == (0, [])
+
+
+def test_review_guard_lists_exec_bit_only_and_deleted_templates(tmp_path: Path, capsys) -> None:
+	root = _scratch_repo(tmp_path)
+	base, _ = _commit_both(root, "hooks/guard.py", "v2\n", "v2\n")
+	_commit_both(root, "hooks/extra.py", "e1\n", "e1\n")
+	(root / GUARD_TEMPLATE).chmod(0o755)
+	(root / "workflow-templates/.claude/hooks/extra.py").unlink()
+	assert _review_guard(root, base, capsys) == (0, ["workflow-templates/.claude/hooks/extra.py", GUARD_TEMPLATE])
+
+
+def test_review_guard_skips_edit_that_leaves_the_pair_identical(tmp_path: Path, capsys) -> None:
+	root = _scratch_repo(tmp_path)
+	base, _ = _commit_both(root, "hooks/guard.py", "v2\n", "v2\n")
+	(root / GUARD_TEMPLATE).write_text("v3\n", encoding="utf-8")
+	(root / GUARD_TEMPLATE).write_text("v2\n", encoding="utf-8")
+	assert _review_guard(root, base, capsys) == (0, [])
+
+
+def test_review_guard_fails_on_symlink_and_git_error(tmp_path: Path, capsys) -> None:
+	root = _scratch_repo(tmp_path)
+	base, _ = _commit_both(root, "hooks/guard.py", "v2\n", "v2\n")
+	assert _review_guard(root, "0" * 40, capsys) == (2, [])
+	assert _review_guard(root, "not-a-sha", capsys) == (2, [])
+	(root / GUARD_TEMPLATE).unlink()
+	(root / GUARD_TEMPLATE).symlink_to(root / ".claude/hooks/guard.py")
+	assert _review_guard(root, base, capsys) == (2, [])

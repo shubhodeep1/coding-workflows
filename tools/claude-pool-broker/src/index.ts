@@ -22,7 +22,10 @@
  *     feature branch or refs/heads/stable given as a branch, is refused.
  *     A verification call that fails, times out or is rate limited is
  *     refused too (403 workflow_sha_unverifiable); nothing is granted on
- *     uncertainty (issue #6636).
+ *     uncertainty (issue #6636). An unavailable compare against one branch
+ *     no longer stops the check against the other; trust still needs a
+ *     positive answer, and BROKER_SHA_CHECK_ALL_BRANCHES_ENABLED=false
+ *     restores the old stop-at-first-unavailable behaviour (issue #10172).
  *   - or, for shubhodeep1/coding-workflows only, name refs/heads/promote-candidate
  *     (the branch its internal-*.yml wrappers call), with a signed 40-hex
  *     job_workflow_sha that passes the same main/stable ancestry check. The
@@ -36,6 +39,31 @@
  * The pool is the CLAUDE_POOL_TOKENS secret (a JSON array of {name, token}),
  * written only by claude-workers' key-sync workflow. Nothing here logs a
  * token or the OIDC JWT; log lines carry reason codes and the repository.
+ *
+ * ChatGPT account store (docs/plans/chatgpt-account-reviewer-trial-plan.md,
+ * Phase 1): one ChatgptAccount Durable Object per account name, listed in the
+ * "chatgpt-registry" instance of the same class.
+ *   - POST /v1/chatgpt (the /v1/pool OIDC check, unchanged): the usable
+ *     account with the lowest weekly usage, `{account, auth_json}` with
+ *     tokens.refresh_token removed; 503 chatgpt_pool_empty when none.
+ *   - GET /v1/chatgpt/status (same check): per-account metadata, no token.
+ *   - GET / PUT /v1/chatgpt/refresh/<NAME> (writer OIDC token only: audience
+ *     WRITER_AUDIENCE, CHATGPT_WRITER_REPOSITORY, CHATGPT_WRITER_WORKFLOW at
+ *     refs/heads/main): the single writer, claude-workers'
+ *     chatgpt-pool-refresh.yml, reads the full file and writes it back with a
+ *     compare-and-swap on `generation`. The broker never refreshes a token.
+ * Every refusal on these routes is 403 (400 for a malformed writer body, 404
+ * for an unknown route or account), broker-side trouble is 503, never 500.
+ * Log lines carry reason codes and account names only.
+ *
+ * Durable SHA cache (issue #9990): a SHA the GitHub compare API reported as
+ * behind or identical to main or stable is also kept for
+ * DURABLE_VERIFIED_SHA_TTL_MS in the WORKFLOW_SHA_CACHE_OBJECT instance of
+ * the same Durable Object class (storage key "verified_shas", at most
+ * VERIFIED_SHA_MAX entries), so it survives redeploys and new isolates.
+ * Positive-only: untrusted and unavailable verdicts are never stored, and a
+ * read failure is a miss that falls through to the API. Every compare call
+ * logs `workflow_sha_compare` with its HTTP status and x-ratelimit-remaining.
  */
 
 export interface Env {
@@ -44,6 +72,43 @@ export interface Env {
 	GATE?: string;
 	/** Optional read-only token for the GitHub compare calls; unauthenticated reads when unset. Never logged. */
 	BROKER_GITHUB_READ_TOKEN?: string;
+	/**
+	 * Off switch for asking every ANCESTOR_BRANCHES branch after an unavailable
+	 * compare (issue #10172). Unset, empty or `true` (any case) keeps it on;
+	 * `false` (any case) restores the old stop-at-first-unavailable loop. A
+	 * boolean `true`/`false` (wrangler.toml [vars]) is honoured silently. Any
+	 * other value (an unrecognised string or another non-string type) also
+	 * turns it off and logs a warning.
+	 */
+	BROKER_SHA_CHECK_ALL_BRANCHES_ENABLED?: string;
+	/** ChatGPT usage gate in (0, 1]; DEFAULT_CHATGPT_GATE when unset or invalid. */
+	CHATGPT_GATE?: string;
+	/** The only repository whose workflow may write the ChatGPT store; an invalid value fails closed (503). */
+	CHATGPT_WRITER_REPOSITORY?: string;
+	/** The writer's workflow file name; an invalid value fails closed (503). */
+	CHATGPT_WRITER_WORKFLOW?: string;
+	/** Durable Object namespace of ChatgptAccount; missing means 503 chatgpt_store_unavailable. */
+	CHATGPT_ACCOUNTS?: ChatgptNamespace;
+}
+
+/** The part of a Durable Object stub the broker uses. */
+export interface ChatgptStub {
+	fetch: (input: string, init?: RequestInit) => Promise<Response>;
+}
+
+/** The part of a Durable Object namespace the broker uses (no workers-types dependency). */
+export interface ChatgptNamespace {
+	idFromName: (name: string) => unknown;
+	get: (id: unknown) => ChatgptStub;
+}
+
+/** The part of DurableObjectState that ChatgptAccount uses. */
+export interface ChatgptStateLike {
+	storage: {
+		get: (key: string) => Promise<unknown>;
+		put: (key: string, value: unknown) => Promise<void>;
+	};
+	blockConcurrencyWhile: <T>(callback: () => Promise<T>) => Promise<T>;
 }
 
 export interface Deps {
@@ -71,9 +136,12 @@ const JWKS_REFRESH_FLOOR_MS = 60 * 1000;
  * tests/test_claude_pool_token.py keeps this list equal to that set.
  */
 export const ALLOWED_WORKFLOW_FILES: readonly string[] = Object.freeze([
+	"alert-self-fix.yml",
+	"alert-triage.yml",
 	"check_failure_triage.yml",
 	"clarify.yml",
 	"claude-engine-smoke.yml",
+	"cs_investigate.yml",
 	"implement.yml",
 	"issue_pr_status.yml",
 	"orchestrate.yml",
@@ -107,10 +175,38 @@ export const VERIFY_TIMEOUT_MS = 5000;
 export const VERIFIED_SHA_TTL_MS = 6 * 60 * 60 * 1000;
 export const VERIFIED_SHA_MAX = 256;
 export const SHA_RE = /^[0-9a-f]{40}$/;
+/**
+ * Durable Object instance (class ChatgptAccount, namespace CHATGPT_ACCOUNTS)
+ * that holds verified workflow SHAs. Lowercase with hyphens, so it never
+ * equals a ChatGPT account name (^[A-Z0-9_]+$).
+ */
+export const WORKFLOW_SHA_CACHE_OBJECT = "workflow-sha-cache";
+export const DURABLE_VERIFIED_SHA_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+/** Internal Durable Object path of the SHA cache; no public route forwards to it. */
+export const WORKFLOW_SHA_CACHE_PATH = "/verified-shas";
+const RATELIMIT_REMAINING_RE = /^[0-9]{1,6}$/;
+/** Audience of the writer's OIDC token; reads keep AUDIENCE. */
+export const WRITER_AUDIENCE = "coding-workflows-chatgpt-pool-writer";
+export const DEFAULT_CHATGPT_WRITER_REPOSITORY = "shubhodeep1/claude-workers";
+export const DEFAULT_CHATGPT_WRITER_WORKFLOW = "chatgpt-pool-refresh.yml";
+export const DEFAULT_CHATGPT_GATE = 0.9;
+/** An account whose auth.json was not written for this long drops out of /v1/chatgpt. */
+export const CHATGPT_STALE_MS = 7 * 24 * 3600 * 1000;
+export const CHATGPT_MAX_BODY_BYTES = 65536;
+export const CHATGPT_MAX_ACCOUNTS = 32;
+/** Lowercase, so it never equals an account name (^[A-Z0-9_]+$). */
+export const CHATGPT_REGISTRY_OBJECT = "chatgpt-registry";
+export const CHATGPT_OUTCOMES: readonly string[] = Object.freeze(["ok", "timeout", "auth_failed", "quota_exhausted", "run_failed"]);
+const CHATGPT_WRITER_WORKFLOW_RE = /^[A-Za-z0-9_.-]{1,100}\.ya?ml$/;
+const CHATGPT_CHECKED_AT_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|\+00:00)$/;
+const SEED_SHA256_RE = /^[0-9a-f]{64}$/;
+const CHATGPT_STORE_ORIGIN = "https://chatgpt-account.internal";
 const DEFAULT_PROBE_MODEL = "claude-haiku-4-5-20251001";
 const DEFAULT_GATE = 0.9;
 const MAX_JWT_LENGTH = 8192;
 const ACCOUNT_NAME_RE = /^[A-Z0-9_]{1,64}$/;
+/** ChatGPT account names: the plan's wire contract `^[A-Z0-9_]+$`, no length cap (/v1/pool keeps ACCOUNT_NAME_RE). */
+const CHATGPT_ACCOUNT_NAME_RE = /^[A-Z0-9_]+$/;
 const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const MODEL_RE = /^[a-z0-9][a-z0-9.-]{0,79}$/;
 
@@ -239,6 +335,439 @@ export function parseWorkflowRef(value: unknown): { file: string; ref: string } 
 	return { file, ref };
 }
 
+export type ChatgptOutcome = "ok" | "timeout" | "auth_failed" | "quota_exhausted" | "run_failed";
+type ChatgptReset = number | string | null;
+
+export interface ChatgptUsage {
+	five_hour: number | null;
+	weekly: number | null;
+	resets: { five_hour: ChatgptReset; weekly: ChatgptReset };
+}
+
+/** One account's stored record (Durable Object key "record"). */
+export interface ChatgptRecord {
+	auth_json: Record<string, unknown>;
+	seed_sha256: string;
+	generation: number;
+	last_refresh: string | null;
+	last_outcome: ChatgptOutcome;
+	forced_refresh: boolean;
+	checked_at: string;
+	usage: ChatgptUsage;
+}
+
+interface ChatgptWindow {
+	used_percent: number | null;
+	reset: ChatgptReset;
+}
+
+/** A validated PUT /v1/chatgpt/refresh/<NAME> body. */
+export interface ChatgptWrite {
+	seed_sha256: string;
+	base_generation: number;
+	reseed: boolean;
+	outcome: ChatgptOutcome;
+	forced_refresh: boolean;
+	usage: { primary: ChatgptWindow | null; secondary: ChatgptWindow | null };
+	checked_at: string;
+	auth_json: Record<string, unknown> | null;
+}
+
+export interface ChatgptWriteResult {
+	status: number;
+	body: Record<string, unknown>;
+	record?: ChatgptRecord;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown>
+{
+	return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
+function invalidBody(): never
+{
+	throw new Refusal(400, "invalid_body");
+}
+
+function parseReset(value: unknown): ChatgptReset
+{
+	if (value === undefined || value === null) {
+		return null;
+	}
+	if (isNumber(value)) {
+		return value;
+	}
+	if (typeof value === "string" && value.length <= 64) {
+		return value;
+	}
+	return invalidBody();
+}
+
+function parseWindow(value: unknown): ChatgptWindow | null
+{
+	if (value === undefined || value === null) {
+		return null;
+	}
+	if (!isPlainObject(value)) {
+		return invalidBody();
+	}
+	let usedPercent: number | null = null;
+	if (value.used_percent !== undefined && value.used_percent !== null) {
+		if (!isNumber(value.used_percent) || value.used_percent < 0) {
+			return invalidBody();
+		}
+		// Assumption: a reading above 100 is an exhausted window, not a reason
+		// to drop the write (dropping it would lose a rotated auth.json).
+		usedPercent = Math.min(value.used_percent, 100);
+	}
+	if (value.window_minutes !== undefined && value.window_minutes !== null && !isNumber(value.window_minutes)) {
+		return invalidBody();
+	}
+	const resetsAt = parseReset(value.resets_at);
+	const resetsIn = parseReset(value.resets_in_seconds);
+	return { used_percent: usedPercent, reset: resetsAt ?? resetsIn };
+}
+
+/** Validate a writer PUT body (plan Phase 1 wire contract); throws 400 invalid_body. */
+export function parseChatgptWrite(raw: unknown): ChatgptWrite
+{
+	if (!isPlainObject(raw)) {
+		return invalidBody();
+	}
+	const { seed_sha256, base_generation, reseed, outcome, forced_refresh, usage, checked_at, auth_json } = raw;
+	if (typeof seed_sha256 !== "string" || !SEED_SHA256_RE.test(seed_sha256)) {
+		return invalidBody();
+	}
+	if (typeof base_generation !== "number" || !Number.isSafeInteger(base_generation) || base_generation < 0) {
+		return invalidBody();
+	}
+	if (typeof reseed !== "boolean" || typeof forced_refresh !== "boolean") {
+		return invalidBody();
+	}
+	if (typeof outcome !== "string" || !CHATGPT_OUTCOMES.includes(outcome)) {
+		return invalidBody();
+	}
+	if (usage !== null && usage !== undefined && !isPlainObject(usage)) {
+		return invalidBody();
+	}
+	const usageObject = isPlainObject(usage) ? usage : {};
+	if (typeof checked_at !== "string" || checked_at.length > 40 || !CHATGPT_CHECKED_AT_RE.test(checked_at)) {
+		return invalidBody();
+	}
+	let authJson: Record<string, unknown> | null = null;
+	if (auth_json !== undefined && auth_json !== null) {
+		if (!isPlainObject(auth_json) || !isPlainObject(auth_json.tokens)) {
+			return invalidBody();
+		}
+		authJson = auth_json;
+	}
+	if (reseed && authJson === null) {
+		return invalidBody();
+	}
+	return {
+		seed_sha256,
+		base_generation,
+		reseed,
+		outcome: outcome as ChatgptOutcome,
+		forced_refresh,
+		usage: { primary: parseWindow(usageObject.primary), secondary: parseWindow(usageObject.secondary) },
+		checked_at,
+		auth_json: authJson,
+	};
+}
+
+/**
+ * The compare-and-swap of one writer PUT. A reseed replaces the record and its
+ * seed_sha256 but still checks base_generation (0 for a new account); any
+ * other write needs an existing record and keeps its seed_sha256 and, when
+ * auth_json is absent, the stored file. last_refresh is the broker's clock at
+ * the last write that stored an auth_json.
+ */
+export function applyChatgptWrite(stored: ChatgptRecord | null, write: ChatgptWrite, nowIso: string): ChatgptWriteResult
+{
+	if (!stored && !write.reseed) {
+		return { status: 404, body: { error: "not_seeded" } };
+	}
+	const current = stored ? stored.generation : 0;
+	if (write.base_generation !== current) {
+		return { status: 409, body: { error: "generation_conflict" } };
+	}
+	// A window the write does not report keeps its stored reading, so a run
+	// that timed out cannot clear a known value at or above the gate. A reseed
+	// replaces the record, so it never inherits the previous login's usage.
+	const prior = !write.reseed && stored && isPlainObject(stored.usage) ? stored.usage : null;
+	const primary = write.usage.primary?.used_percent == null ? null : write.usage.primary;
+	const secondary = write.usage.secondary?.used_percent == null ? null : write.usage.secondary;
+	const priorFive: unknown = prior ? prior.five_hour : null;
+	const priorWeekly: unknown = prior ? prior.weekly : null;
+	const priorResets = prior && isPlainObject(prior.resets) ? prior.resets : null;
+	const priorReset = (value: unknown): ChatgptReset => (isNumber(value) || typeof value === "string" ? value : null);
+	const usage: ChatgptUsage = {
+		five_hour: primary ? (primary.used_percent as number) / 100 : isNumber(priorFive) ? priorFive : null,
+		weekly: secondary ? (secondary.used_percent as number) / 100 : isNumber(priorWeekly) ? priorWeekly : null,
+		resets: {
+			five_hour: primary ? primary.reset : priorReset(priorResets?.five_hour),
+			weekly: secondary ? secondary.reset : priorReset(priorResets?.weekly),
+		},
+	};
+	const generation = current + 1;
+	let record: ChatgptRecord;
+	if (write.reseed || !stored) {
+		record = {
+			auth_json: write.auth_json as Record<string, unknown>,
+			seed_sha256: write.seed_sha256,
+			generation,
+			last_refresh: nowIso,
+			last_outcome: write.outcome,
+			forced_refresh: write.forced_refresh,
+			checked_at: write.checked_at,
+			usage,
+		};
+	} else {
+		record = {
+			auth_json: write.auth_json ?? stored.auth_json,
+			seed_sha256: stored.seed_sha256,
+			generation,
+			last_refresh: write.auth_json ? nowIso : stored.last_refresh,
+			last_outcome: write.outcome,
+			forced_refresh: write.forced_refresh,
+			checked_at: write.checked_at,
+			usage,
+		};
+	}
+	return { status: 200, body: { generation }, record };
+}
+
+/**
+ * Why an account cannot serve /v1/chatgpt, or null when it can: not_seeded,
+ * auth_rejected (last outcome auth_failed), quota_exhausted, stale (no
+ * auth.json written for CHATGPT_STALE_MS) or gated (a known window at or above
+ * the gate).
+ */
+export function chatgptUsable(record: ChatgptRecord | null, gate: number, nowMs: number): string | null
+{
+	if (!record || !isPlainObject(record.auth_json)) {
+		return "not_seeded";
+	}
+	if (record.last_outcome === "auth_failed") {
+		return "auth_rejected";
+	}
+	if (record.last_outcome === "quota_exhausted") {
+		return "quota_exhausted";
+	}
+	const refreshed = typeof record.last_refresh === "string" ? Date.parse(record.last_refresh) : Number.NaN;
+	if (!Number.isFinite(refreshed) || nowMs - refreshed >= CHATGPT_STALE_MS) {
+		return "stale";
+	}
+	const usage = record.usage;
+	for (const value of [usage?.five_hour, usage?.weekly]) {
+		if (isNumber(value) && value >= gate) {
+			return "gated";
+		}
+	}
+	return null;
+}
+
+/** A deep copy of auth_json without tokens.refresh_token. */
+export function stripRefreshToken(authJson: Record<string, unknown>): Record<string, unknown>
+{
+	const copy = JSON.parse(JSON.stringify(authJson)) as Record<string, unknown>;
+	if (isPlainObject(copy.tokens)) {
+		delete copy.tokens.refresh_token;
+	}
+	return copy;
+}
+
+/** The stored verified-SHA map with only well-formed entries; any other shape is {}. */
+function verifiedShaMap(stored: unknown): Record<string, number>
+{
+	const map: Record<string, number> = {};
+	if (!isPlainObject(stored)) {
+		return map;
+	}
+	for (const [sha, at] of Object.entries(stored)) {
+		if (SHA_RE.test(sha) && isNumber(at)) {
+			map[sha] = at;
+		}
+	}
+	return map;
+}
+
+/**
+ * One ChatGPT account (or, as the CHATGPT_REGISTRY_OBJECT instance, the list
+ * of account names). A plain class with fetch(), so the vitest suite runs in
+ * Node without cloudflare:workers. Reached only through the Worker's own
+ * stub calls; its paths are not public routes. The WORKFLOW_SHA_CACHE_OBJECT
+ * instance serves WORKFLOW_SHA_CACHE_PATH (the durable verified-SHA cache).
+ */
+export class ChatgptAccount
+{
+	constructor(
+		private readonly state: ChatgptStateLike,
+		_env?: unknown,
+	) {}
+
+	async fetch(request: Request): Promise<Response>
+	{
+		const url = new URL(request.url);
+		const path = url.pathname;
+		if (path === WORKFLOW_SHA_CACHE_PATH) {
+			if (request.method === "GET") {
+				const sha = url.searchParams.get("sha");
+				if (typeof sha !== "string" || !SHA_RE.test(sha)) {
+					return json(400, { error: "invalid_body" });
+				}
+				const map = verifiedShaMap(await this.state.storage.get("verified_shas"));
+				return json(200, { verified_at: Object.prototype.hasOwnProperty.call(map, sha) ? map[sha] : null });
+			}
+			if (request.method === "POST") {
+				let sha: unknown;
+				let now: unknown;
+				try {
+					const body = (await request.json()) as { sha?: unknown; now?: unknown };
+					sha = body.sha;
+					now = body.now;
+				} catch {
+					return json(400, { error: "invalid_body" });
+				}
+				if (typeof sha !== "string" || !SHA_RE.test(sha) || !isNumber(now)) {
+					return json(400, { error: "invalid_body" });
+				}
+				const verifiedSha = sha;
+				const verifiedAt = now;
+				return this.state.blockConcurrencyWhile(async () => {
+					const map = verifiedShaMap(await this.state.storage.get("verified_shas"));
+					map[verifiedSha] = verifiedAt;
+					for (const [key, at] of Object.entries(map)) {
+						if (verifiedAt - at >= DURABLE_VERIFIED_SHA_TTL_MS) {
+							delete map[key];
+						}
+					}
+					let keys = Object.keys(map);
+					while (keys.length > VERIFIED_SHA_MAX) {
+						let oldest = keys[0];
+						for (const key of keys) {
+							if (map[key] < map[oldest]) {
+								oldest = key;
+							}
+						}
+						delete map[oldest];
+						keys = Object.keys(map);
+					}
+					await this.state.storage.put("verified_shas", map);
+					return json(200, {});
+				});
+			}
+			return json(405, { error: "method_not_allowed" });
+		}
+		if (path === "/record") {
+			if (request.method === "GET") {
+				const stored = await this.state.storage.get("record");
+				return isPlainObject(stored) ? json(200, stored) : json(404, { error: "not_seeded" });
+			}
+			if (request.method === "PUT") {
+				let write: ChatgptWrite;
+				let now: unknown;
+				try {
+					const body = (await request.json()) as { write?: unknown; now?: unknown };
+					write = parseChatgptWrite(body.write);
+					now = body.now;
+				} catch {
+					return json(400, { error: "invalid_body" });
+				}
+				if (typeof now !== "string") {
+					return json(400, { error: "invalid_body" });
+				}
+				const result = await this.state.blockConcurrencyWhile(async () => {
+					const stored = await this.state.storage.get("record");
+					const outcome = applyChatgptWrite(isPlainObject(stored) ? (stored as unknown as ChatgptRecord) : null, write, now as string);
+					if (outcome.status === 200 && outcome.record) {
+						await this.state.storage.put("record", outcome.record);
+					}
+					return outcome;
+				});
+				return json(result.status, result.body);
+			}
+			return json(405, { error: "method_not_allowed" });
+		}
+		if (path === "/names") {
+			if (request.method === "GET") {
+				const names = await this.state.storage.get("names");
+				return json(200, { names: Array.isArray(names) ? names : [] });
+			}
+			if (request.method === "POST") {
+				let name: unknown;
+				try {
+					name = ((await request.json()) as { name?: unknown }).name;
+				} catch {
+					return json(400, { error: "invalid_body" });
+				}
+				if (typeof name !== "string" || !CHATGPT_ACCOUNT_NAME_RE.test(name)) {
+					return json(400, { error: "invalid_body" });
+				}
+				return this.state.blockConcurrencyWhile(async () => {
+					const stored = await this.state.storage.get("names");
+					const names = Array.isArray(stored) ? (stored as string[]).slice() : [];
+					if (names.includes(name as string)) {
+						return json(200, { names });
+					}
+					if (names.length >= CHATGPT_MAX_ACCOUNTS) {
+						return json(507, { error: "chatgpt_registry_full" });
+					}
+					names.push(name as string);
+					names.sort();
+					await this.state.storage.put("names", names);
+					return json(200, { names });
+				});
+			}
+			return json(405, { error: "method_not_allowed" });
+		}
+		return json(404, { error: "not_found" });
+	}
+}
+
+/**
+ * Whether verifyTrustedSha asks every ANCESTOR_BRANCHES branch after an
+ * unavailable compare. Unset (undefined/null), empty or `true` (any case,
+ * string or boolean): on. `false` (any case, string or boolean): off,
+ * silently. Anything else, including other non-string values such as a
+ * number from wrangler.toml [vars]: off, with one fixed-shape warning that
+ * never echoes the raw value.
+ */
+export function shaCheckAllBranchesEnabled(raw: unknown, log: (line: string) => void): boolean
+{
+	if (raw === undefined || raw === null) {
+		return true;
+	}
+	if (typeof raw === "boolean") {
+		return raw;
+	}
+	if (typeof raw !== "string") {
+		log("CLAUDE_POOL broker workflow_sha_check_all_branches flag=invalid fallback=off");
+		return false;
+	}
+	const value = raw.trim().toLowerCase();
+	if (value === "" || value === "true") {
+		return true;
+	}
+	if (value === "false") {
+		return false;
+	}
+	log("CLAUDE_POOL broker workflow_sha_check_all_branches flag=invalid fallback=off");
+	return false;
+}
+
+/** The bearer JWT of a request; 403 missing_token otherwise. */
+function bearerToken(request: Request): string
+{
+	const authorization = request.headers.get("authorization") || "";
+	const match = /^Bearer[ \t]+([A-Za-z0-9_.-]+)$/i.exec(authorization);
+	if (!match) {
+		throw new Refusal(403, "missing_token");
+	}
+	return match[1];
+}
+
 type ShaVerdict = "trusted" | "untrusted" | "unavailable";
 
 export function createHandler(deps: Deps)
@@ -259,6 +788,10 @@ export function createHandler(deps: Deps)
 		if (typeof readToken === "string" && readToken.trim() !== "") {
 			headers.authorization = `Bearer ${readToken.trim()}`;
 		}
+		// One line per compare call; never the token, URL or body (issue #9990).
+		const logCompare = (http: string, remaining: string, cause: string): void => {
+			deps.log(`CLAUDE_POOL broker workflow_sha_compare branch=${branch} sha=${sha.slice(0, 12)} http=${http} ratelimit_remaining=${remaining} cause=${cause}`);
+		};
 		let response: Response;
 		try {
 			response = await deps.fetch(`${GITHUB_API}/compare/${branch}...${sha}?per_page=1`, {
@@ -266,33 +799,127 @@ export function createHandler(deps: Deps)
 				signal: AbortSignal.timeout(VERIFY_TIMEOUT_MS),
 			});
 		} catch {
+			logCompare("000", "unknown", "network");
 			return "unavailable";
 		}
+		const http = String(response.status);
+		let remaining = "unknown";
+		try {
+			const header = response.headers.get("x-ratelimit-remaining");
+			if (typeof header === "string" && RATELIMIT_REMAINING_RE.test(header)) {
+				remaining = header;
+			}
+		} catch {
+			remaining = "unknown";
+		}
 		if (response.status === 404 || response.status === 422) {
+			logCompare(http, remaining, "not_found");
 			return "no";
 		}
 		if (response.status !== 200) {
+			logCompare(http, remaining, "http_error");
 			return "unavailable";
 		}
 		let body: unknown;
 		try {
 			body = await response.json();
 		} catch {
+			logCompare(http, remaining, "bad_json");
 			return "unavailable";
 		}
 		const status = body && typeof body === "object" ? (body as { status?: unknown }).status : undefined;
 		if (status === "behind" || status === "identical") {
+			logCompare(http, remaining, "ok");
 			return "yes";
 		}
 		if (status === "ahead" || status === "diverged") {
+			logCompare(http, remaining, "ok");
 			return "no";
 		}
+		logCompare(http, remaining, "unexpected_status");
 		return "unavailable";
+	}
+
+	function shaCacheStub(env: Env): ChatgptStub | null
+	{
+		const namespace = env.CHATGPT_ACCOUNTS;
+		if (!namespace || typeof namespace.idFromName !== "function" || typeof namespace.get !== "function") {
+			return null;
+		}
+		return namespace.get(namespace.idFromName(WORKFLOW_SHA_CACHE_OBJECT));
+	}
+
+	/**
+	 * When the durable cache last verified `sha`, or null: no binding (silent),
+	 * a missing, stale or future entry (silent), or a read failure (logged).
+	 * Never throws and never grants on its own; the caller treats null as a miss.
+	 */
+	async function durableShaVerifiedAt(env: Env, sha: string, now: number): Promise<number | null>
+	{
+		let verifiedAt: unknown;
+		try {
+			const stub = shaCacheStub(env);
+			if (!stub) {
+				return null;
+			}
+			const response = await stub.fetch(`${CHATGPT_STORE_ORIGIN}${WORKFLOW_SHA_CACHE_PATH}?sha=${sha}`, { method: "GET" });
+			if (response.status !== 200) {
+				throw new Error("status");
+			}
+			const body: unknown = await response.json();
+			if (!isPlainObject(body)) {
+				throw new Error("body");
+			}
+			verifiedAt = body.verified_at;
+			if (verifiedAt !== null && !isNumber(verifiedAt)) {
+				throw new Error("verified_at");
+			}
+		} catch {
+			deps.log(`CLAUDE_POOL broker workflow_sha_cache_read sha=${sha.slice(0, 12)} result=failed`);
+			return null;
+		}
+		if (!isNumber(verifiedAt)) {
+			return null;
+		}
+		const age = now - verifiedAt;
+		if (age < 0 || age >= DURABLE_VERIFIED_SHA_TTL_MS) {
+			return null;
+		}
+		return verifiedAt;
+	}
+
+	/** Store an API-verified SHA in the durable cache; true only on a 200. Never throws. */
+	async function durableShaRecord(env: Env, sha: string, now: number): Promise<boolean>
+	{
+		try {
+			const stub = shaCacheStub(env);
+			if (!stub) {
+				return false;
+			}
+			const response = await stub.fetch(`${CHATGPT_STORE_ORIGIN}${WORKFLOW_SHA_CACHE_PATH}`, {
+				method: "POST",
+				body: JSON.stringify({ sha, now }),
+				headers: { "content-type": "application/json" },
+			});
+			return response.status === 200;
+		} catch {
+			return false;
+		}
 	}
 
 	async function verifyTrustedSha(sha: string, env: Env): Promise<ShaVerdict>
 	{
 		const now = deps.now();
+		const rememberVerifiedSha = (verified: string, at: number): void => {
+			verifiedShas.set(verified, at);
+			while (verifiedShas.size > VERIFIED_SHA_MAX) {
+				const oldest = verifiedShas.keys().next().value;
+				if (oldest === undefined) {
+					break;
+				}
+				verifiedShas.delete(oldest);
+			}
+		};
 		const cachedAt = verifiedShas.get(sha);
 		if (cachedAt !== undefined) {
 			if (now - cachedAt < VERIFIED_SHA_TTL_MS) {
@@ -301,26 +928,52 @@ export function createHandler(deps: Deps)
 			}
 			verifiedShas.delete(sha);
 		}
+		// Durable cache (issue #9990): survives redeploys; a hit makes no GitHub call.
+		const durableAt = await durableShaVerifiedAt(env, sha, now);
+		if (durableAt !== null) {
+			// The memory entry must expire no later than the durable one, so the
+			// total trust window stays within DURABLE_VERIFIED_SHA_TTL_MS.
+			rememberVerifiedSha(sha, Math.min(now, durableAt + DURABLE_VERIFIED_SHA_TTL_MS - VERIFIED_SHA_TTL_MS));
+			deps.log(`CLAUDE_POOL broker workflow_sha_check sha=${sha.slice(0, 12)} result=trusted source=durable`);
+			return "trusted";
+		}
 		let verdict: ShaVerdict = "untrusted";
-		for (const branch of ANCESTOR_BRANCHES) {
-			const result = await compareStatus(branch, sha, env);
-			if (result === "unavailable") {
-				verdict = "unavailable";
-				break;
+		if (shaCheckAllBranchesEnabled(env.BROKER_SHA_CHECK_ALL_BRANCHES_ENABLED, deps.log)) {
+			// Issue #10172: an unavailable compare moves on to the next branch;
+			// only a "yes" (HTTP 200 behind/identical) grants trust.
+			let sawUnavailable = false;
+			for (const branch of ANCESTOR_BRANCHES) {
+				const result = await compareStatus(branch, sha, env);
+				if (result === "yes") {
+					verdict = "trusted";
+					break;
+				}
+				if (result === "unavailable") {
+					sawUnavailable = true;
+				}
 			}
-			if (result === "yes") {
-				verdict = "trusted";
-				break;
+			if (verdict !== "trusted" && sawUnavailable) {
+				verdict = "unavailable";
+			}
+		} else {
+			for (const branch of ANCESTOR_BRANCHES) {
+				const result = await compareStatus(branch, sha, env);
+				if (result === "unavailable") {
+					verdict = "unavailable";
+					break;
+				}
+				if (result === "yes") {
+					verdict = "trusted";
+					break;
+				}
 			}
 		}
 		if (verdict === "trusted") {
-			verifiedShas.set(sha, now);
-			while (verifiedShas.size > VERIFIED_SHA_MAX) {
-				const oldest = verifiedShas.keys().next().value;
-				if (oldest === undefined) {
-					break;
-				}
-				verifiedShas.delete(oldest);
+			rememberVerifiedSha(sha, now);
+			// Positive-only: only an API `trusted` verdict is written; a failed
+			// write is logged and never changes the verdict.
+			if (env.CHATGPT_ACCOUNTS && !(await durableShaRecord(env, sha, now))) {
+				deps.log(`CLAUDE_POOL broker workflow_sha_cache_write sha=${sha.slice(0, 12)} result=failed`);
 			}
 		}
 		deps.log(`CLAUDE_POOL broker workflow_sha_check sha=${sha.slice(0, 12)} result=${verdict} source=api`);
@@ -387,7 +1040,7 @@ export function createHandler(deps: Deps)
 		}
 	}
 
-	async function verify(jwt: string): Promise<Record<string, unknown>>
+	async function verify(jwt: string, audienceRequired: string = AUDIENCE): Promise<Record<string, unknown>>
 	{
 		if (jwt.length > MAX_JWT_LENGTH) {
 			throw new Refusal(403, "malformed_token");
@@ -435,7 +1088,7 @@ export function createHandler(deps: Deps)
 			throw new Refusal(403, "bad_issuer");
 		}
 		const audience = claims.aud;
-		if (!(audience === AUDIENCE || (Array.isArray(audience) && audience.includes(AUDIENCE)))) {
+		if (!(audience === audienceRequired || (Array.isArray(audience) && audience.includes(audienceRequired)))) {
 			throw new Refusal(403, "bad_audience");
 		}
 		if (!isNumber(claims.exp) || claims.exp <= now - CLOCK_SKEW_SECONDS) {
@@ -506,9 +1159,277 @@ export function createHandler(deps: Deps)
 		throw new Refusal(403, "workflow_ref_not_allowed");
 	}
 
+	function writerConfig(env: Env): { repository: string; workflow: string }
+	{
+		const repository = env.CHATGPT_WRITER_REPOSITORY ?? DEFAULT_CHATGPT_WRITER_REPOSITORY;
+		const workflow = env.CHATGPT_WRITER_WORKFLOW ?? DEFAULT_CHATGPT_WRITER_WORKFLOW;
+		if (typeof repository !== "string" || !REPO_RE.test(repository)) {
+			throw new Refusal(503, "writer_config_invalid");
+		}
+		if (typeof workflow !== "string" || !CHATGPT_WRITER_WORKFLOW_RE.test(workflow)) {
+			throw new Refusal(503, "writer_config_invalid");
+		}
+		return { repository, workflow };
+	}
+
+	function checkWriterWorkflowRef(value: unknown, config: { repository: string; workflow: string }): void
+	{
+		if (typeof value !== "string") {
+			throw new Refusal(403, "workflow_not_allowed");
+		}
+		const parts = value.split("@");
+		if (parts.length !== 2) {
+			throw new Refusal(403, "workflow_not_allowed");
+		}
+		const [path, ref] = parts;
+		const prefix = `${config.repository}/.github/workflows/`.toLowerCase();
+		if (path.length <= prefix.length || path.slice(0, prefix.length).toLowerCase() !== prefix) {
+			throw new Refusal(403, "workflow_not_allowed");
+		}
+		if (path.slice(prefix.length) !== config.workflow) {
+			throw new Refusal(403, "workflow_not_allowed");
+		}
+		if (ref !== TRUSTED_BRANCH_REF) {
+			throw new Refusal(403, "workflow_ref_not_allowed");
+		}
+	}
+
+	/**
+	 * The ChatGPT writer: CHATGPT_WRITER_REPOSITORY's CHATGPT_WRITER_WORKFLOW
+	 * on refs/heads/main, as a top-level workflow (workflow_ref and
+	 * job_workflow_ref both name it), so the token is never handed to a
+	 * reusable workflow elsewhere. No registry fetch, no compare call.
+	 */
+	function authorizeWriter(claims: Record<string, unknown>, env: Env): string
+	{
+		const config = writerConfig(env);
+		const repository = claims.repository;
+		if (typeof repository !== "string" || repository.toLowerCase() !== config.repository.toLowerCase()) {
+			throw new Refusal(403, "repo_not_allowed");
+		}
+		checkWriterWorkflowRef(claims.workflow_ref, config);
+		checkWriterWorkflowRef(claims.job_workflow_ref, config);
+		if (claims.ref !== TRUSTED_BRANCH_REF) {
+			throw new Refusal(403, "workflow_ref_not_allowed");
+		}
+		return repository;
+	}
+
+	function chatgptGate(env: Env): number
+	{
+		const gate = Number(env.CHATGPT_GATE ?? DEFAULT_CHATGPT_GATE);
+		return Number.isFinite(gate) && gate > 0 && gate <= 1 ? gate : DEFAULT_CHATGPT_GATE;
+	}
+
+	async function storeCall(env: Env, objectName: string, method: string, path: string, body?: unknown): Promise<{ status: number; body: Record<string, unknown> }>
+	{
+		const namespace = env.CHATGPT_ACCOUNTS;
+		if (!namespace || typeof namespace.idFromName !== "function" || typeof namespace.get !== "function") {
+			throw new Refusal(503, "chatgpt_store_unavailable");
+		}
+		let response: Response;
+		try {
+			const stub = namespace.get(namespace.idFromName(objectName));
+			const init: RequestInit = { method };
+			if (body !== undefined) {
+				init.body = JSON.stringify(body);
+				init.headers = { "content-type": "application/json" };
+			}
+			response = await stub.fetch(`${CHATGPT_STORE_ORIGIN}${path}`, init);
+		} catch {
+			throw new Refusal(503, "chatgpt_store_unavailable");
+		}
+		let parsed: unknown;
+		try {
+			parsed = await response.json();
+		} catch {
+			throw new Refusal(503, "chatgpt_store_unavailable");
+		}
+		if (!isPlainObject(parsed)) {
+			throw new Refusal(503, "chatgpt_store_unavailable");
+		}
+		return { status: response.status, body: parsed };
+	}
+
+	async function loadChatgptAccounts(env: Env): Promise<{ name: string; record: ChatgptRecord | null }[]>
+	{
+		const listed = await storeCall(env, CHATGPT_REGISTRY_OBJECT, "GET", "/names");
+		const names = listed.body.names;
+		if (listed.status !== 200 || !Array.isArray(names)) {
+			throw new Refusal(503, "chatgpt_store_unavailable");
+		}
+		const valid = [...new Set(names.filter((name): name is string => typeof name === "string" && CHATGPT_ACCOUNT_NAME_RE.test(name)))].sort();
+		return Promise.all(
+			valid.map(async (name) => {
+				const stored = await storeCall(env, name, "GET", "/record");
+				if (stored.status === 404) {
+					return { name, record: null };
+				}
+				if (stored.status !== 200) {
+					throw new Refusal(503, "chatgpt_store_unavailable");
+				}
+				return { name, record: stored.body as unknown as ChatgptRecord };
+			}),
+		);
+	}
+
+	function statusUsage(record: ChatgptRecord | null): ChatgptUsage
+	{
+		const usage = record && isPlainObject(record.usage) ? record.usage : null;
+		const resets = usage && isPlainObject(usage.resets) ? usage.resets : null;
+		const reset = (value: unknown): ChatgptReset => (isNumber(value) || typeof value === "string" ? value : null);
+		return {
+			five_hour: usage && isNumber(usage.five_hour) ? usage.five_hour : null,
+			weekly: usage && isNumber(usage.weekly) ? usage.weekly : null,
+			resets: { five_hour: reset(resets?.five_hour), weekly: reset(resets?.weekly) },
+		};
+	}
+
+	async function readBody(request: Request): Promise<unknown>
+	{
+		const declared = Number(request.headers.get("content-length") ?? "0");
+		if (Number.isFinite(declared) && declared > CHATGPT_MAX_BODY_BYTES) {
+			throw new Refusal(400, "invalid_body");
+		}
+		let text: string;
+		try {
+			text = await request.text();
+		} catch {
+			throw new Refusal(400, "invalid_body");
+		}
+		if (new TextEncoder().encode(text).length > CHATGPT_MAX_BODY_BYTES) {
+			throw new Refusal(400, "invalid_body");
+		}
+		try {
+			return JSON.parse(text);
+		} catch {
+			throw new Refusal(400, "invalid_body");
+		}
+	}
+
+	async function handleChatgpt(request: Request, env: Env, url: URL): Promise<Response>
+	{
+		const path = url.pathname;
+		let route: "read" | "status" | "writer";
+		let writerName = "";
+		if (path === "/v1/chatgpt") {
+			route = "read";
+			if (request.method !== "POST") {
+				return json(405, { error: "method_not_allowed" });
+			}
+		} else if (path === "/v1/chatgpt/status") {
+			route = "status";
+			if (request.method !== "GET") {
+				return json(405, { error: "method_not_allowed" });
+			}
+		} else if (path.startsWith("/v1/chatgpt/refresh/")) {
+			route = "writer";
+			writerName = path.slice("/v1/chatgpt/refresh/".length);
+			if (request.method !== "GET" && request.method !== "PUT") {
+				return json(405, { error: "method_not_allowed" });
+			}
+		} else {
+			return json(404, { error: "not_found" });
+		}
+		try {
+			const jwt = bearerToken(request);
+			if (route === "writer") {
+				authorizeWriter(await verify(jwt, WRITER_AUDIENCE), env);
+				if (!CHATGPT_ACCOUNT_NAME_RE.test(writerName)) {
+					throw new Refusal(404, "not_found");
+				}
+				if (request.method === "GET") {
+					const stored = await storeCall(env, writerName, "GET", "/record");
+					if (stored.status === 404) {
+						deps.log(`CHATGPT_POOL broker refresh_read account=${writerName} result=not_seeded`);
+						return json(404, { error: "not_seeded" });
+					}
+					const record = stored.body as unknown as ChatgptRecord;
+					if (stored.status !== 200 || !isPlainObject(record.auth_json) || !Number.isSafeInteger(record.generation) || typeof record.seed_sha256 !== "string") {
+						throw new Refusal(503, "chatgpt_store_unavailable");
+					}
+					deps.log(`CHATGPT_POOL broker refresh_read account=${writerName} result=found generation=${record.generation}`);
+					return json(200, { auth_json: record.auth_json, generation: record.generation, seed_sha256: record.seed_sha256 });
+				}
+				// The account object re-validates the raw body itself.
+				const rawWrite = await readBody(request);
+				const write = parseChatgptWrite(rawWrite);
+				if (write.reseed) {
+					// Idempotent; a failed account write below leaves a listed but
+					// unseeded name, which the read routes skip.
+					const added = await storeCall(env, CHATGPT_REGISTRY_OBJECT, "POST", "/names", { name: writerName });
+					if (added.status === 507) {
+						throw new Refusal(503, "chatgpt_registry_full");
+					}
+					if (added.status !== 200) {
+						throw new Refusal(503, "chatgpt_store_unavailable");
+					}
+				}
+				const result = await storeCall(env, writerName, "PUT", "/record", { write: rawWrite, now: new Date(deps.now()).toISOString() });
+				if (result.status === 200 && Number.isSafeInteger(result.body.generation)) {
+					deps.log(`CHATGPT_POOL broker refresh account=${writerName} outcome=${write.outcome} generation=${result.body.generation} reseed=${write.reseed}`);
+					return json(200, { generation: result.body.generation });
+				}
+				if (result.status === 404 || result.status === 409) {
+					const reason = result.status === 404 ? "not_seeded" : "generation_conflict";
+					deps.log(`CHATGPT_POOL broker refused route=writer reason=${reason} status=${result.status} account=${writerName}`);
+					return json(result.status, { error: reason });
+				}
+				throw new Refusal(503, "chatgpt_store_unavailable");
+			}
+			const repository = await authorize(await verify(jwt), env);
+			const gate = chatgptGate(env);
+			const nowMs = deps.now();
+			const accounts = await loadChatgptAccounts(env);
+			if (route === "status") {
+				deps.log(`CHATGPT_POOL broker status accounts=${accounts.length}`);
+				return json(200, {
+					accounts: accounts.map(({ name, record }) => {
+						const reason = chatgptUsable(record, gate, nowMs);
+						return {
+							account: name,
+							generation: record && Number.isSafeInteger(record.generation) ? record.generation : 0,
+							last_refresh: record && typeof record.last_refresh === "string" ? record.last_refresh : null,
+							last_outcome: record && typeof record.last_outcome === "string" ? record.last_outcome : null,
+							usage: statusUsage(record),
+							usable: reason === null,
+							reason,
+						};
+					}),
+					gate,
+				});
+			}
+			const usable = accounts.filter(({ record }) => chatgptUsable(record, gate, nowMs) === null);
+			usable.sort((a, b) => {
+				const wa = isNumber(a.record?.usage?.weekly) ? (a.record?.usage?.weekly as number) : Number.POSITIVE_INFINITY;
+				const wb = isNumber(b.record?.usage?.weekly) ? (b.record?.usage?.weekly as number) : Number.POSITIVE_INFINITY;
+				if (wa !== wb) {
+					return wa < wb ? -1 : 1;
+				}
+				return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
+			});
+			const chosen = usable[0];
+			if (!chosen || !chosen.record) {
+				throw new Refusal(503, "chatgpt_pool_empty");
+			}
+			deps.log(`CHATGPT_POOL broker granted repository=${repository} account=${chosen.name}`);
+			return json(200, { account: chosen.name, auth_json: stripRefreshToken(chosen.record.auth_json) });
+		} catch (error) {
+			if (error instanceof Refusal) {
+				deps.log(`CHATGPT_POOL broker refused route=${route} reason=${error.reason} status=${error.status}`);
+				return json(error.status, { error: error.reason });
+			}
+			deps.log(`CHATGPT_POOL broker error route=${route} reason=internal`);
+			return json(503, { error: "chatgpt_store_unavailable" });
+		}
+	}
+
 	return async function handle(request: Request, env: Env): Promise<Response>
 	{
 		const url = new URL(request.url);
+		if (url.pathname === "/v1/chatgpt" || url.pathname.startsWith("/v1/chatgpt/")) {
+			return handleChatgpt(request, env, url);
+		}
 		if (url.pathname !== "/v1/pool") {
 			return json(404, { error: "not_found" });
 		}
@@ -517,12 +1438,7 @@ export function createHandler(deps: Deps)
 		}
 		let repository = "";
 		try {
-			const authorization = request.headers.get("authorization") || "";
-			const match = /^Bearer[ \t]+([A-Za-z0-9_.-]+)$/i.exec(authorization);
-			if (!match) {
-				throw new Refusal(403, "missing_token");
-			}
-			repository = await authorize(await verify(match[1]), env);
+			repository = await authorize(await verify(bearerToken(request)), env);
 			const accounts = parsePool(env.CLAUDE_POOL_TOKENS);
 			if (accounts.length === 0) {
 				throw new Refusal(503, "pool_empty");

@@ -23,11 +23,36 @@ are listed in :data:`REVIEW_AUTOFIX_GATE_JOB_STEP_SCRIPTS`; their wrapper
 resolves only the SHA-verified ``.codex-head-gate-src`` sparse checkout and
 requires ``HEAD_GATE_HELPER_VERIFIED=true``.
 
+Steps in the ``deterministic-skip-merge`` job also run without support
+staging. Their scripts are listed in
+:data:`REVIEW_AUTOFIX_SKIP_MERGE_JOB_STEP_SCRIPTS`; their wrapper resolves only
+the ``.codex-freshness-src`` sparse checkout and requires its HEAD to equal
+``REVIEW_SUPPORT_SHA`` (#8333).
+
+Steps in the ``post-merge-validate-dispatch`` and ``fingerprint-cap-block``
+jobs have no support bundle either, but those jobs check out and verify their
+own ``.codex-workflow-src``. Their scripts are listed in
+:data:`REVIEW_AUTOFIX_SUPPORT_CHECKOUT_JOB_STEP_SCRIPTS`; their wrapper
+resolves only that checkout and requires its HEAD to equal
+``WORKFLOW_SUPPORT_REF`` (#10166).
+
 ``.github/workflows/test-and-mark-stable.yml`` uses the same approach for its
-largest ``e2e-smoke-test`` step bodies (#7991): ``scripts/stable_e2e_step_*.sh``
-are read from a ``github.sha``-pinned sparse checkout, copied to
+largest ``e2e-smoke-test`` step bodies (#7991; Phase 3c joined them in #10344,
+Phase 3b and 6 in #10410): ``scripts/stable_e2e_step_*.sh`` are read from a ``github.sha``-pinned sparse checkout, copied to
 ``RUNNER_TEMP`` and ``source``d once ``STABLE_E2E_STEP_SCRIPTS_VERIFIED=true``.
 :func:`expanded_test_and_mark_stable_text` inlines them again for tests.
+
+``.github/workflows/implement.yml`` moves the "Preflight destructive-commit
+guard" and "Attempt post-Codex syntax repair" step bodies into
+``scripts/implement_step_*.sh`` (#9678). Both steps run after the isolated
+editor's writes are copied back into the workspace, so their wrapper sources
+the script only from the trusted pre-editor copy in
+``IMPLEMENT_STAGED_SUPPORT_RUN_DIR`` and fails closed when it is missing; it
+never falls back to ``scripts/`` or ``.codex-workflow-src``. The steps are
+listed in :data:`IMPLEMENT_STEP_SCRIPTS` and
+:func:`expanded_implement_text` inlines them again for tests. The editor step
+"Run Codex implementation" uses the same wrapper (#10409); it sources its body
+from the trusted copy before the editor writes anything.
 """
 
 from __future__ import annotations
@@ -40,6 +65,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 REVIEW_AUTOFIX_WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "review_autofix.yml"
 REVIEW_AUTOFIX_STEP_SCRIPTS_DIR = REPO_ROOT / "scripts"
 TEST_AND_MARK_STABLE_WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "test-and-mark-stable.yml"
+IMPLEMENT_WORKFLOW_PATH = REPO_ROOT / ".github" / "workflows" / "implement.yml"
 
 # Step name -> script under scripts/, and whether a missing script fails the
 # step ("error") or skips it ("warning"). The always() steps fail open
@@ -56,6 +82,7 @@ REVIEW_AUTOFIX_STEP_SCRIPTS: dict[str, tuple[str, str]] = {
 	"Assemble failure evidence": ("review_autofix_step_assemble_failure_evidence.sh", "warning"),
 	"Record model-provider outage": ("review_autofix_step_provider_outage_record.sh", "warning"),
 	"Mark linked issues review-blocked (workflow failure)": ("review_autofix_step_mark_review_blocked_workflow_failure.sh", "error"),
+	"Mark linked issues review-blocked (autofix exhaustion)": ("review_autofix_step_mark_review_blocked_exhaustion.sh", "error"),
 	"Post review-blocked comment on PR (workflow failure)": ("review_autofix_step_failure_comment.sh", "error"),
 	"Record Claude pool capacity": ("review_autofix_step_claude_pool_capacity.sh", "warning"),
 	"Defer review on Claude capacity": ("review_autofix_step_claude_capacity_wait.sh", "error"),
@@ -66,6 +93,7 @@ REVIEW_AUTOFIX_STEP_SCRIPTS: dict[str, tuple[str, str]] = {
 	"Preflight: Verify required files before reviewer invocation": ("review_autofix_step_preflight_required_files.sh", "error"),
 	"Decide partial-finalize validation/push safety": ("review_autofix_step_partial_finalize_safety.sh", "error"),
 	"Validate editor no-op disposition": ("review_autofix_step_editor_noop_disposition.sh", "error"),
+	"Telegram editor-noop-suspicious warning": ("review_autofix_step_editor_noop_suspicious_warning.sh", "error"),
 	"Stage codex logs for upload (failure or empty-editor)": ("review_autofix_step_stage_codex_logs.sh", "warning"),
 	"Initialize runtime workspace": ("review_autofix_step_init_runtime_workspace.sh", "error"),
 	"Post review-blocked comment on PR (autofix exhaustion)": ("review_autofix_step_post_review_blocked_comment.sh", "error"),
@@ -75,6 +103,14 @@ REVIEW_AUTOFIX_STEP_SCRIPTS: dict[str, tuple[str, str]] = {
 	"Evaluate review gate": ("review_autofix_step_evaluate_gate.sh", "error"),
 	"Pre-push affected-test gate": ("review_autofix_step_prepush_test_gate.sh", "error"),
 	"Integration post-sync test repair": ("review_autofix_step_prepush_test_gate.sh", "error"),
+	"Single-issue security pass (deterministic skip)": ("review_autofix_step_deterministic_skip_security_pass.sh", "error"),
+	"Checkout PR head branch": ("review_autofix_step_checkout_pr_head_branch.sh", "error"),
+	"Telegram review-blocked judge decision": ("review_autofix_step_telegram_rb_judge_decision.sh", "error"),
+	"Push all pending commits": ("review_autofix_step_push_pending_commits.sh", "error"),
+	"Pre-assemble static context (cacheable across runs)": ("review_autofix_step_static_context.sh", "error"),
+	"Resolve AI engine": ("review_autofix_step_resolve_ai_engine.sh", "error"),
+	"Dispatch standalone validate for orchestrator short-circuit issues": ("review_autofix_step_post_merge_validate_dispatch.sh", "error"),
+	"Apply identical-failure cap outcome": ("review_autofix_step_fingerprint_cap_block.sh", "error"),
 }
 
 # Gate-job step scripts -> the verified checkout directory their wrapper reads.
@@ -85,21 +121,62 @@ REVIEW_AUTOFIX_GATE_JOB_STEP_SCRIPTS: dict[str, str] = {
 	"review_autofix_step_evaluate_gate.sh": ".codex-head-gate-src",
 }
 
+# deterministic-skip-merge step scripts -> the verified checkout directory
+# their wrapper reads (#8333). That job runs no support staging, so these are
+# loaded only from the SHA-pinned .codex-freshness-src sparse checkout, never
+# from SUPPORT_SCRIPTS_DIR or the PR-head checkout.
+REVIEW_AUTOFIX_SKIP_MERGE_JOB_STEP_SCRIPTS: dict[str, str] = {
+	"review_autofix_step_deterministic_skip_security_pass.sh": ".codex-freshness-src",
+}
+
+# Step scripts of jobs that run without the staged support bundle but check
+# out and verify their own .codex-workflow-src at review_support_sha
+# ("Verify workflow support source" exports WORKFLOW_SUPPORT_REF) -> job id
+# (#10166). The wrapper reads only that checkout, re-checks its HEAD against
+# WORKFLOW_SUPPORT_REF and fails closed; it has no SUPPORT_SCRIPTS_DIR path.
+REVIEW_AUTOFIX_SUPPORT_CHECKOUT_JOB_STEP_SCRIPTS: dict[str, str] = {
+	"review_autofix_step_post_merge_validate_dispatch.sh": "post-merge-validate-dispatch",
+	"review_autofix_step_fingerprint_cap_block.sh": "fingerprint-cap-block",
+}
+
 # test-and-mark-stable.yml step name -> script under scripts/. A missing or
 # unverified script always fails the step.
 TEST_AND_MARK_STABLE_STEP_SCRIPTS: dict[str, str] = {
+	"Phase 2: Wait for plan to complete": "stable_e2e_step_wait_plan.sh",
 	"Phase 4: Wait for review & autofix to complete": "stable_e2e_step_wait_review.sh",
 	"Phase 4b: Verify editor restored canary (pytest + retry)": "stable_e2e_step_verify_bait_removed.sh",
+	"Deep verify: inspect all workflow run steps": "stable_e2e_step_deep_verify.sh",
+	"Phase 7: Close PR and verify cancel_on_pr_close fires": "stable_e2e_step_verify_cancel_on_close.sh",
+	# #10410: moved to keep the workflow 50,000+ bytes under the 430,000-byte ceiling.
+	"Phase 3b: Wait for PR creation (implement phase)": "stable_e2e_step_wait_implement.sh",
+	# Issue #10344: moved to keep the workflow under the 430,000-byte headroom check.
+	"Phase 3c: Inject editor bait commit on PR branch": "stable_e2e_step_inject_bait.sh",
+	# #10410: moved with Phase 3b.
+	"Phase 6: Simulate review-blocked and verify poller handles it": "stable_e2e_step_review_blocked_sim.sh",
+}
+
+# implement.yml step name -> script under scripts/ (#9678; the editor step
+# "Run Codex implementation" since #10409). The wrapper reads only the trusted
+# IMPLEMENT_STAGED_SUPPORT_RUN_DIR copy; a missing or symlinked script always
+# fails the step.
+IMPLEMENT_STEP_SCRIPTS: dict[str, str] = {
+	"Preflight destructive-commit guard": "implement_step_preflight_destructive_guard.sh",
+	"Attempt post-Codex syntax repair": "implement_step_post_codex_syntax_repair.sh",
+	"Run Codex implementation": "implement_step_run_codex_implementation.sh",
 }
 
 _WRAPPER_START_RE = re.compile(
-	r'^(?P<indent> *)REVIEW_AUTOFIX_STEP_SCRIPT="(?:\$\{SUPPORT_SCRIPTS_DIR:-\}|\$\{GITHUB_WORKSPACE\}/\.codex-head-gate-src/scripts)/(?P<script>review_autofix_step_[a-z0-9_]+\.sh)"$'
+	r'^(?P<indent> *)REVIEW_AUTOFIX_STEP_SCRIPT="(?:\$\{SUPPORT_SCRIPTS_DIR:-\}|\$\{GITHUB_WORKSPACE\}/\.codex-head-gate-src/scripts|\$\{GITHUB_WORKSPACE\}/\.codex-freshness-src/scripts|\$\{GITHUB_WORKSPACE\}/\.codex-workflow-src/scripts)/(?P<script>review_autofix_step_[a-z0-9_]+\.sh)"$'
 )
 _WRAPPER_END = 'source "${REVIEW_AUTOFIX_STEP_SCRIPT}"'
 _STABLE_E2E_WRAPPER_START_RE = re.compile(
 	r'^(?P<indent> *)STABLE_E2E_STEP_SCRIPT="\$\{RUNNER_TEMP\}/stable-e2e-step-scripts/(?P<script>stable_e2e_step_[a-z0-9_]+\.sh)"$'
 )
 _STABLE_E2E_WRAPPER_END = 'source "${STABLE_E2E_STEP_SCRIPT}"'
+_IMPLEMENT_WRAPPER_START_RE = re.compile(
+	r'^(?P<indent> *)IMPLEMENT_STEP_SCRIPT="\$\{IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-\}/(?P<script>implement_step_[a-z0-9_]+\.sh)"$'
+)
+_IMPLEMENT_WRAPPER_END = 'source "${IMPLEMENT_STEP_SCRIPT}"'
 
 
 def _step_script_body(path: Path) -> str:
@@ -162,3 +239,13 @@ def expand_test_and_mark_stable_step_scripts(workflow_text: str) -> str:
 def expanded_test_and_mark_stable_text() -> str:
 	"""test-and-mark-stable.yml with each moved step body inlined again."""
 	return expand_test_and_mark_stable_step_scripts(TEST_AND_MARK_STABLE_WORKFLOW_PATH.read_text(encoding="utf-8"))
+
+
+def expand_implement_step_scripts(workflow_text: str) -> str:
+	"""Replace every implement_step wrapper in *workflow_text* with its body."""
+	return _expand_step_scripts(workflow_text, _IMPLEMENT_WRAPPER_START_RE, _IMPLEMENT_WRAPPER_END)
+
+
+def expanded_implement_text() -> str:
+	"""implement.yml with each moved step body inlined again."""
+	return expand_implement_step_scripts(IMPLEMENT_WORKFLOW_PATH.read_text(encoding="utf-8"))

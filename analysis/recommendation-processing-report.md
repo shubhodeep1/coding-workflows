@@ -2,7 +2,7 @@
 
 Grounding note: this report folds the prior recommendation triage into one final artifact. "Actioned" is based on current repository state on this ref, not on historical intent or external GitHub issue state.
 
-## Processed source docs (128)
+## Processed source docs (140)
 The filenames below are retained for provenance. The source docs listed below are no longer present under `analysis/` on this ref because their triage now lives here.
 
 - `analysis/workflow-optimization-2026-04-21.md`
@@ -134,6 +134,17 @@ The filenames below are retained for provenance. The source docs listed below ar
 - `analysis/workflow-optimization-2026-09-22-3.md`
 - `analysis/workflow-optimization-2026-09-23.md`
 - `analysis/workflow-optimization-2026-09-26.md`
+- `analysis/workflow-optimization-2026-10-02.md`
+- `analysis/workflow-optimization-2026-10-03.md`
+- `analysis/workflow-optimization-2026-10-03-2.md`
+- `analysis/workflow-optimization-2026-10-06.md`
+- `analysis/workflow-optimization-2026-10-06-2.md`
+- `analysis/workflow-optimization-2026-10-07.md`
+- `analysis/workflow-optimization-2026-10-07-2.md`
+- `analysis/workflow-optimization-2026-10-07-3.md`
+- `analysis/workflow-optimization-2026-10-07-4.md`
+- `analysis/workflow-optimization-2026-10-08.md`
+- `analysis/workflow-optimization-2026-11-28-2.md`
 
 ## Downstream local issue ID recheck (repo-state only)
 | Local ID | Recommendation | Files checked | Result | Current repo evidence |
@@ -1612,3 +1623,693 @@ Processed: 2026-10-25
 - SHELL-001: rejected — style only; SC2043 is not enforced at CI's error severity.
 - DEBT-001: already-implemented — the 480,000-byte CI guard exists, and `ci_budget_watch` opens `ai:ci-budget` at 440,000 bytes.
 - MERGE-001 and MERGE-002: rejected — tagged RISKY_SKIP by the doc itself.
+
+### `analysis/workflow-optimization-2026-09-26-2.md`
+Source doc: `analysis/workflow-optimization-2026-09-26-2.md`
+Processed: 2026-10-31
+Source commit: `19a95097a14b558e52d1de31a1374f23daba2b74`
+- Inventory parity reconcile + run early (Exec summary 1, Speed 1, Reliability 1): already-implemented — the cited `claude-issue-intake.yml`, `claude_issue_handoff.sh`, `claude_issue_intake.sh` and `claude_issue_route.py` no longer exist, `Inventory parity` runs in `ci.yml`, and `tests/test_ci_inventory_parity_order_contract.py` pins where it runs. The machine-readable parity summary is rejected because nothing consumes it.
+- Resolver scope failures (Speed 2, Reliability 2): already-implemented — the root cause is addressed by the resolver private model index (`docs/completed/issue-5627-resolver-private-model-index-plan.md`). The `reason_code` diagnostic is rejected because `Resolver scope check failed closed (ValueError).` is pinned by `tests/test_workflow_failure_heal.py` and `tests/test_review_conflict_resolve_retry_prelude_render.py`.
+- Logical outcome / editor_changes_lost (Exec 3, Cost 1, Reliability 3): rejected — `AUTOFIX_FAILURE_REASON` and `AUTOFIX_FINGERPRINT_CAP_TRIPPED` already report the terminal reason, the existing caps stop repeats, and a new `logical_outcome` signal would have no consumer.
+- Measurement-only proposals (Speed 3 CI shard timing; Cost 2–5 per-phase usage, prefix identity, Semble selected/included bytes, rerun correlation; Reliability 4 MCP classification; GH API endpoint summary; prompt-cache logging; orchestrator/poller dwell-time logging; queue timestamps): rejected — instrumentation with no defect shown and no defined consumer.
+- AI Memory Health: already-implemented — `AI_MEMORY_TELEMETRY` in `scripts/ai_memory.py` already emits op, records_selected, estimated_tokens, keyword_method, fail_open and did_push.
+- BUG-001: already-implemented — the `active_snapshot_incomplete` gate and `AUTOFIX_SWEEP_SKIP ... reason=active_snapshot_incomplete` are in `review_autofix_sweep.yml`.
+- BUG-002: rejected — obsolete; there is no fork-specific dispatch path in `review_autofix_sweep.yml` or `scripts/*sweep*`.
+- BUG-003: already-implemented — `set_issue_phase_label_resilient` in `scripts/label_helpers.sh` POSTs the target, DELETEs stale phase labels and never PUTs the full set.
+- BUG-004: already-implemented — `gh_retry` makes a single attempt for unsafe POSTs, including the implicit POST from `-f` (`_gh_cmd_is_unsafe_post`, issue #6634).
+- BUG-005: applied — retro tracker and fan-out PATCH reconfirm (comment reconfirm in `scripts/workflow_retro_fanout.sh`).
+- SEC-001: already-implemented / applied — argument logging was already bounded by `_gh_cmd_log_summary` (#8095); the raw final stderr dump is applied (`tests/test_gh_retry_final_stderr_redaction.py`).
+- API-001, API-002, API-003, BATCH-001, BATCH-002, MERGE-001, MERGE-002: rejected — tagged RISKY_SKIP by the doc itself; for API-003 the sleep after the final attempt is already gone.
+- BATCH-003: rejected — tagged NEEDS_VERIFICATION by the doc, and `scripts/promote_main_cycle.sh` is the promote-cycle dispatcher whose trusted-author filter needs a manual check before any GraphQL substitution.
+- DUP-001, DUP-002, DUP-003: rejected — duplication removal across trusted-staging boundaries with no defect shown; DUP-003 itself says not to remove the fallbacks until cleanup-path tests exist.
+- EXPR-001: already-implemented — the "Stage workflow support files" step in `implement.yml` passes values through `STAGE_*` env and keeps `${{ }}` out of its run body.
+- DEAD-001: already-implemented — `BRANCH_REBUILD_SKIP_REASON` and `BRANCH_REBUILD_LAST_REBUILD_AT` are read by the `BRANCH_REBUILD_THRESHOLD_DECISION` log line in `scripts/orchestrate_poll_process.sh`.
+- SHELL-001: applied — `CDPATH=''` on the script-dir resolution in `scripts/review_enable_auto_merge.sh`.
+- SHELL-002: already-implemented — `test-and-mark-stable.yml` reads the consumer list line by line (`while IFS= read -r REPO`), validates each entry against a strict `owner/repo` regex, rejects `.`/`..` segments, and logs only the position of a rejected entry.
+- DEBT-001: already-implemented — `tests/test_workflow_file_size_limit.py` enforces the 480,000-byte guard; nothing else is needed until the next large addition.
+
+### `analysis/workflow-optimization-2026-09-26-3.md`
+Source doc: `analysis/workflow-optimization-2026-09-26-3.md`
+Processed: 2026-10-31
+Source commit: `d588d53b1e524dc6ca669b01e6375ee3306dd6a7`
+- BUG-001 (child-issue count aborts under pipefail): applied — `CHILD_COUNT` in `test-and-mark-stable.yml` is now counted with `jq` (`unique | length`, numeric-guarded) instead of a bare `grep -c .` (`changelog.d/wfopt-2026-09-26-3-smoke-child-count.md`).
+- Metrics appendix / Exec summary 2 / per-repo action 2 (timestamp-tolerant parent/step telemetry dedup): applied — `_structured_cost_telemetry_line_key` in `scripts/collect_workflow_logs.py` strips the anchored leading timestamp (`_STRUCTURED_COST_TELEMETRY_KEY_TIMESTAMP_RE`) before comparing parent/step copies (`changelog.d/wfopt-2026-09-26-3-collector-timestamp-dedup.md`).
+- Exec 1 / Speed 1 / Reliability 1 (inventory parity early, regenerate docs): already-implemented in part, otherwise rejected — `Inventory parity` runs in `ci.yml`. Since #4707 split CI into parallel jobs, it runs in `tests-release-and-log-analysis` at the same time as the other jobs, not after the old sequential test list. `tests/test_ci_inventory_parity_order_contract.py` pins only that it shares a job with the two workflow-log coverage gates and runs before them, so moving it to `static-checks` beside `Drift check (generated docs)` would break that contract and is rejected. The `CI_CHECK_RESULT` summary is rejected because nothing consumes it. The Fixes-to-Refs sub-point is already-implemented by `scripts/lint_pr_body_auto_close.py`.
+- Exec 3 / Reliability 2 (resolver scope ValueError diagnostics): already-implemented / rejected — following the 2026-09-26-2 precedent, the resolver private model index addresses the root cause, and the fail-closed message is pinned by tests.
+- Exec 4 / Cost 1 / Orchestrator health (editor_changes_lost outcome signal, per-attempt results): already-implemented — `EDITOR_ATTEMPT_RESULT`, the editor-changes-lost detector, `AUTOFIX_FAILURE_REASON` and the fingerprint caps cover it; a new outcome signal would have no consumer.
+- Exec 5 / Speed 3 / GH API audit (404 endpoint counters, `GH_API_SUMMARY`, negative cache): rejected — measurement-only; `GH_API_RETRY` already logs retried calls, and changing Phase 3b polling is unattributed.
+- Speed 2 (reviewer stall per-slot logging): already-implemented in part — `REVIEWER_ATTEMPT_RESULT`. Short-circuiting the retry is rejected because the doc itself says it is not demonstrated.
+- Speed 4 (Semble latency): rejected — the doc says not to optimize it.
+- Cost 2 / Prompt cache section (prefix hashes, component sizes): rejected — diagnostics only, with no consumer.
+- Cost 3 (MCP value measurement): rejected — diagnostics only.
+- Cost 4 (model downgrades): rejected — the doc defers it and there is no spend baseline.
+- Reliability 3 (validation `Prompt file not found:` with an empty path): rejected — the empty path cannot be traced to a caller: every `render_prompt.sh` call in `scripts/validate_process.sh` passes a literal path or is guarded by `-n`, the logs are not re-fetchable, and the fail-closed validation outcome is preserved.
+- Reliability 4 (canary dispatch receipts): rejected — measurement-only; the canary gate stays strict.
+- Reliability 5 (event origin / stable event ID): rejected — a broad new log contract; the collector dedup applied above addresses duplicate copies.
+- AI Memory Health (claim policy / failure stage, selected-vs-used): already-implemented in part — `AI_MEMORY_TELEMETRY` with `stderr_category`, `fail_open` and `records_selected`. The rest is rejected as measurement-only.
+- Orchestrator health / Pipeline flow (transition records, queue timestamps): rejected — `POLL_PROGRESS` and `AI_PHASE_GATE_V1` already record progression and skip reasons.
+- BUG-002: already-implemented — the `active_snapshot_incomplete` gate in `review_autofix_sweep.yml`.
+- BUG-003 and CONSIST-001: rejected — obsolete; `scripts/claude_issue_route.py`, `scripts/claude_issue_intake.sh` and `scripts/claude_issue_queue_watchdog.sh` no longer exist.
+- BUG-004: already-implemented — sweep dedup checks the `pr:<N>` key alongside `head_ref`.
+- BUG-005: rejected — tagged NEEDS VERIFICATION by the doc; no run has been shown to have more than 100 jobs, and a missed failed job leads to a `provenance_rejected` skip, not an unsafe action.
+- SEC-001 and SEC-002: already-implemented — issue #8095 made `gh_api_json_to_file` log bytes/sha256/category only, and command logging goes through `_gh_cmd_log_summary`.
+- BATCH-001: rejected — tagged NEEDS_VERIFICATION by the doc.
+- BATCH-002, BATCH-003, API-001, API-002: rejected — tagged RISKY_SKIP by the doc's own cross-references.
+- DUP-001, DUP-002, DUP-003: rejected — refactor-only, across trusted support-staging boundaries.
+- EXPR-001: already-implemented — the "Stage workflow support files" run body in `implement.yml` passes values through env and contains no `${{ }}`.
+- DEAD-001: rejected — naming immutability; earlier `read_standalone_state_json` precedent.
+- SHELL-001 (`local now_epoch="$(date +%s)"` SC2155 in `scripts/orchestrate_poll_process.sh`): rejected — style-level, in the poller hot file, with no realistic failure.
+- MERGE-001, REUSE-001, REUSE-002: rejected — tagged RISKY_SKIP by the doc.
+
+### `analysis/workflow-optimization-2026-09-28.md`
+Source doc: `analysis/workflow-optimization-2026-09-28.md`
+Processed: 2026-11-01
+Source commit: `981afbb0b0b4a6ed56c6fb0f3cd14873d4975504`
+- Exec 1 / Speed 1 / Cost 1 / Reliability 1 / per-repo action 1 (overlap the 120 s ledger contract test, CI_SUBTEST timing and heartbeat): applied — the `ci.yml` step `Orchestrate poll single-file module tests` (orchestrate-poll group 3, `if: strategy.job-index == 3`) now runs `tests/test_orchestrate_poll_noop_suspicious_recovery.py`, `tests/test_state_snapshot.py` and `tests/test_run_substate_ledger.py` concurrently and emits `CI_SUBTEST_START`, `CI_SUBTEST_HEARTBEAT` and `CI_SUBTEST_END ... rc=`; a missing or non-numeric rc counts as a failure, so the step fails closed (`changelog.d/wfopt-2026-09-28-ci-single-file-overlap.md`, `agents.d/wfopt-2026-09-28-ci-subtest-timing.md`). The 45-minute single-job layout the doc measured no longer exists: CI is split into parallel jobs, and this job keeps its 20-minute timeout, so the doc's "do not raise the timeout" advice was honoured. Narrower than the doc's wording: the ledger module now overlaps the other two single-file modules, not the poll shards, which run in the step before it in the same group-3 job; moving it into the shard step would mean restructuring the shard runner and its partition contract tests, and the saving stays an estimate until a timed CI run measures it.
+- Exec 3 / Speed 2 / Reliability 2 (run the prompt budget gate early, `PROMPT_BUDGET_CHECK`): already-implemented — `Prompt tier budget` runs `tests/prompt_size_budget.py` in the `static-checks` job (15-minute timeout), in parallel with the test jobs rather than after them. FAIL lines already print the path, tier, line count and limit without prompt contents; a per-file line on green runs would have no consumer.
+- Cost 2 / Reliability 2 (266/267-line DEFAULT violations in `prompts/mode-judge-review-blocked.txt`): already-implemented — the file is 250 lines against the DEFAULT limit of 250; the tier is unchanged and the gate is intact.
+- Reliability 2 (missing `tmp_path` direct-run defect, run 36363171261): rejected — unidentifiable or already fixed: the doc does not name the test, the log cannot be fetched again, and a deterministic failure would fail every CI run on main.
+- Exec 2 / Cost 3 / Prompt cache section (per-call model, token and cache usage): already-implemented — `scripts/cost_audit.py` aggregates `or_calls`, `or_cache_read_tokens`/`or_cache_write_tokens` and `or_usage_unavailable_calls`, and `scripts/review_run_reviewers.sh` aggregates cache read tokens. The prefix-fingerprint and cache-ordering work is rejected: it is conditional on measurement and has no consumer (same as the 2026-09-26-3 Cost 2 verdict). Model and MCP selection changes are rejected because the doc defers them.
+- Exec 5 / MCP note (separate contract-test and runtime Semble events): already-implemented — the events carry `context=contract-test`, and fail-open behaviour is unchanged.
+- Speed 3 (integration-readiness and review-sweep step timing): rejected — measurement-only, and the doc says not to optimize these runs.
+- Cost 4 / Orchestrator health (gate/dispatch summary, `claude_fixer_awaiting_session` hand-off age): rejected — obsolete; the Claude-fixer hand-off is retired, and the reason string survives only in `tests/test_review_autofix_claude_fixer_mode.py` and `tests/test_review_autofix_sweep_zero_candidate_fast_exit.py`.
+- Reliability 3 (validation-dispatch observability for merged PRs): already-implemented — the step `Dispatch standalone validate for orchestrator short-circuit issues` in `review_autofix.yml` logs the eligibility decision for each linked issue, emits `::notice::` when no linked issue required validation, and emits `::error::` plus `exit 1` when validation was required but could not be dispatched (the `ai:orchestrator-validate-required` label is kept). The remaining warnings cover only the unknown-state cases (labels or linked issues could not be read), leave validation state unchanged and are not treated as success evidence.
+- Reliability 4 (cancellation initiator, reason and active step): rejected — measurement-only, and the doc itself says the cancellation does not show a wedged step.
+- AI Memory Health: already-implemented — `AI_MEMORY_TELEMETRY` carries `op`, `ok`, `records_selected`, `estimated_tokens`, `keyword_method`, `fail_open` and `did_push`, and never retrieved text.
+- GH API audit (`GH_API_CALL` per-call counter): rejected — `GH_API_RETRY` and the `Record GH_PAT budget at ...` steps already measure retries and consumption, and per-call stderr lines from `gh_retry` would reach callers that capture its stderr (for example `_del_err="$(...)"` in `scripts/label_helpers.sh`). Review-sweep batching: already-implemented and kept, as the doc says not to change it. Claude catch-all fanout: rejected — obsolete; `scripts/claude_pr_sweep.py` no longer exists.
+- Prompt cache section (`CONTEXT_BUDGET_WARN` plus rendered-token measurements): rejected — measurement-only, with no consumer.
+- Orchestrator health (bounded counts per poll tick): already-implemented — the per-tick `state-snapshot` artifact (`scripts/build_state_snapshot.py`) and `POLL_PROGRESS`.
+- Pipeline flow (`queue_ms`/`compute_ms`/`retry_wait_ms`/`cancel_reason` splits): rejected — measurement-only; job queue and start timestamps are already available from the Actions jobs API.
+
+### `analysis/workflow-optimization-2026-09-28-2.md`
+Source doc: `analysis/workflow-optimization-2026-09-28-2.md`
+Processed: 2026-11-01
+Source commit: `86e24a3370e41ee62abc619595a0425cdd269423`
+- Exec 1 / Speed 1 / Cost 1 / Reliability 1 / per-repo action 1 (CI poll-shard heartbeat, per-test timing, remaining-budget warning, keep the timeout): already-implemented — CI is split into parallel jobs with `timeout-minutes: 20` in `.github/workflows/ci.yml`; the orchestrate-poll single-file group emits `CI_SUBTEST_START`, `CI_SUBTEST_HEARTBEAT` and `CI_SUBTEST_END`; and the step `Check workflow sizes and CI job durations against their budgets` flags jobs near their timeout. The 45-minute single job the doc measured no longer exists.
+- Speed 2 (per-test timing for `Promote cycle and blocked-verdict unit tests`, controllable test clocks): rejected — measurement-only with conditional savings and no slow test identified; the step already runs in its own 20-minute job, `tests-promote-stall-and-review`.
+- Speed 3 / Pipeline flow / Orchestrator health (queue, setup, model and retry spans; skip reasons; correlation IDs; wait ages; ledger push-retry cause): rejected — measurement-only with no consumer. The per-tick `state-snapshot` artifact (`scripts/build_state_snapshot.py`) and `POLL_PROGRESS` already cover counts per state. The `claude_fixer_awaiting_session` items are obsolete because the Claude-fixer hand-off is retired.
+- Exec 3 / Reliability 2 / Validate pipeline row / per-repo action 2 (validate pre-setup reporting): applied — in `.github/workflows/validate.yml`, `Run validation process` and the record, force-tick, collect and upload steps now require authorization, runtime and support staging to have succeeded; `Collect validation status` reports `raw_status=not_initialized` instead of writing to an empty runtime path, and the upload can no longer scan `/` (`changelog.d/wfopt-2026-09-28-2-validate-presetup.md`). Authorization stays fail-closed.
+- Exec 4 / Cost 2 / Prompt cache section (per-invocation model, token and cache usage): already-implemented for per-call usage — `scripts/cost_audit.py` aggregates `or_calls`, `or_cache_read_tokens`/`or_cache_write_tokens` and `or_usage_unavailable_calls`. Prefix/version identifiers and `CONTEXT_BUDGET_WARN` ratios are rejected (no consumer). Model step-down is rejected because the doc defers it.
+- Cost 3 (Semble/Serena query telemetry) and the Cost paragraph on release-redispatch parent/dispatched-run IDs: rejected — measurement-only.
+- Exec 5 / Reliability 3 (Semble contract-test fallback classification): already-implemented — the events carry `context=contract-test` (`scripts/cost_audit.py`, `tests/test_targeted_file_context.py`), and fail-open behaviour is unchanged.
+- AI Memory Health: already-implemented — `AI_MEMORY_TELEMETRY` (`scripts/ai_memory.py`, `scripts/memory_helpers.sh`) carries `op`, `ok`, `records_selected`, `estimated_tokens`, `keyword_method`, `fail_open` and `did_push`.
+- GH API audit (validation PR-list page telemetry, poller per-PR mergeability N-read logging, batch hit/miss logging): rejected — measurement-only, and the doc did not observe N; `scripts/orchestrate_poll_process.sh` is a hot file; and the validation authorization binding must not be cached.
+- BUG-001: already-implemented — the `active_snapshot_incomplete` gate in `.github/workflows/review_autofix_sweep.yml`.
+- BUG-002: applied — the `pulls/<n>/files` query in `scripts/review_merge_train.sh` now also reads `previous_filename` when it is a non-empty string, so an edit to a renamed PR's old path is caught by the overlap gate (issue #8599, `changelog.d/8599-merge-train-rename-previous-filename.md`).
+- SEC-001: already-implemented — `_gh_cmd_log_summary` in `scripts/gh_helpers.sh` (issue #8095) never prints flag values such as `-f body=`.
+- BUG-003 and BUG-006: applied — Telegram tracking cleanup in `scripts/tg_helpers.sh` reads every page of comments before deleting any, and a failed Telegram delete keeps its tracking comment so the delete can be retried (issue #8600, `changelog.d/8600-tg-cleanup-snapshot-retain.md`).
+- BUG-004 and BATCH-003: rejected — obsolete; `scripts/claude_issue_intake.sh`, `scripts/claude_pr_sweep.py`, `scripts/claude_issue_queue_watchdog.sh` and `scripts/claude_issue_route.py` no longer exist.
+- BUG-005: already-implemented — `_mt_inflight_review_branches` in `scripts/review_merge_train.sh` lists every active status with created-bound follow-up queries, and release leaves PRs queued (`MERGE_TRAIN_RELEASE_RUNS_INCOMPLETE ... action=leave_queued`) when the listing is incomplete.
+- API-001, BATCH-001, MERGE-001, REUSE-001: rejected — tagged RISKY_SKIP by the doc.
+- API-002, BATCH-002: rejected — tagged NEEDS_VERIFICATION by the doc and not verified.
+- DUP-001, DUP-002, DUP-003: rejected — refactor-only, across trusted support-staging boundaries.
+- EXPR-001: already-implemented — the `Stage workflow support files` step in `.github/workflows/implement.yml` passes values through `env:`, and its `run:` body contains no `${{ }}`.
+- CONSIST-001: rejected — routing the tracking-comment POST through `curl_gh_api` would retry a non-idempotent create on non-2xx responses and create duplicate tracking comments, and `scripts/tg_helpers.sh` must keep working with its plain-curl fallback when `scripts/gh_helpers.sh` is absent.
+- DEAD-001 and SHELL-001: rejected — consistent with earlier verdicts: naming immutability, and a style-level change in the hot poller file.
+- DEBT-001: rejected — raising ShellCheck to warning severity is a repo-wide lint policy change that needs every warning triaged first. Current invocation: `ci.yml` runs `"${sc}" --severity=error "$f"` with ShellCheck pinned through `shellcheck-py==0.10.0.1`, falling back to the system `shellcheck` with a warning.
+
+### `analysis/workflow-optimization-2026-09-28-3.md`
+Source doc: `analysis/workflow-optimization-2026-09-28-3.md`
+Processed: 2026-11-02
+Source commit: `cec39fdb5f94ab267130b2f79c6604870cfce49c`
+- Exec 1 / Speed 4 / Reliability 1 / per-repo action 1 (run the prompt-budget gate early): already-implemented — `Prompt tier budget` in `.github/workflows/ci.yml` runs `tests/prompt_size_budget.py` in the parallel `static-checks` job, and its FAIL lines already print the path, tier, line count and limit. `prompts/mode-judge-review-blocked.txt` is 250 lines against the unchanged DEFAULT limit of 250.
+- Exec 2 / Speed 1 / Reliability 2 / Cost 2 / per-repo action 3 (bounded five-minute second-attempt reviewer stall cap, per-slot attempt telemetry): rejected — the evidence is a single run (36416865588); the doc rates review-quality risk as medium and requires a findings and quorum comparison before keeping the cap, and no such harness exists. The stall budget is `CODEX_STALL_TIMEOUT_SECONDS` (default 600) in `scripts/codex_stall_guard.sh`, and lowering it per attempt changes slot outcomes and quorum in `scripts/review_run_reviewers.sh`. The existing `REVIEWER_SLOT_RETRYABLE_FAILURE_LIMIT` and `REVIEWER_SLOT_BACKOFF_*` knobs and the fallback and quorum rules are kept.
+- Exec 3 / Cost 1 / per-repo action 2 (combined/split log dedup): already-implemented — `_dedupe_structured_cost_telemetry_full_logs` in `scripts/collect_workflow_logs.py` dedups on `_structured_cost_telemetry_line_key`, which strips timestamps via `_strip_structured_cost_telemetry_key_timestamp`. The cited run's logs cannot be fetched again to confirm whether any gap remains.
+- Exec 4 / Reliability 4 / Cost 4 (Semble contract-test fallbacks counted as outages): already-implemented — the events carry `context=contract-test` (`scripts/cost_audit.py`), and fail-open behaviour is unchanged. The Serena and skipped-run notes are rejected as measurement-only.
+- Exec 5 / GH API audit / Speed 5 (endpoint-template call counters, sweep timing): rejected — measurement-only, same as the 2026-09-28 verdict: `GH_API_RETRY` and the `Record GH_PAT budget at ...` steps already exist, and per-call stderr lines from `gh_retry` would reach callers that capture its stderr.
+- Speed 2 (shard timings and rebalancing): already-implemented for timing — `CI_SUBTEST_START`, `CI_SUBTEST_HEARTBEAT` and `CI_SUBTEST_END`, plus the step `Check workflow sizes and CI job durations against their budgets` in `.github/workflows/ci.yml`. Rebalancing is rejected because the doc says shard imbalance is unverified.
+- Speed 3 / AI Memory Health (merge candidate and completion memory writes, push-duration fields): rejected — the two writes are independent fail-open operations, and merging them changes failure semantics; duration fields are measurement-only. `AI_MEMORY_TELEMETRY` already carries `op`, `ok`, `records_selected`, `estimated_tokens`, `keyword_method`, `fail_open` and `did_push`.
+- Cost 3 / Prompt cache section (prompt component sizes, prefix hashes): rejected — measurement-only with no consumer; per-call usage is already aggregated by `scripts/cost_audit.py`.
+- Reliability 3 (cancellation provenance): rejected — measurement-only (2026-09-28 precedent).
+- Reliability 5 (release retry cause logging): rejected — logging-only, with no consumer and no failure identified.
+- Orchestrator health / Pipeline flow (per-tick transition records, queue splits): already-implemented — the per-tick `state-snapshot` artifact (`scripts/build_state_snapshot.py`) and `POLL_PROGRESS`. The remaining splits are rejected as measurement-only, and the `claude_fixer_awaiting_session` hand-off is obsolete.
+- BUG-001: already-implemented — the `active_snapshot_incomplete` gate in `.github/workflows/review_autofix_sweep.yml`.
+- BUG-002 and BUG-003: rejected — obsolete; `scripts/claude_issue_route.py`, `scripts/claude_issue_intake.sh`, `scripts/claude_pr_sweep.py` and `scripts/claude_issue_queue_watchdog.sh` no longer exist.
+- BUG-004 and BUG-005: already-implemented — issue #8600 (`changelog.d/8600-tg-cleanup-snapshot-retain.md`): cleanup in `scripts/tg_helpers.sh` snapshots every comment page before deleting any, and a failed Telegram delete keeps its tracking comment.
+- API-001, API-002, BATCH-001, BATCH-002, BATCH-003, MERGE-001, REUSE-001: rejected — tagged RISKY_SKIP by the doc.
+- DUP-001 through DUP-005: rejected — refactor-only with no behaviour change, across trusted support-staging boundaries.
+- EXPR-001 and EXPR-002: already-implemented — the `Stage workflow support files` and `Preflight destructive-commit guard` run bodies in `.github/workflows/implement.yml` pass values through `env:` and contain no `${{ }}`.
+- CONSIST-001: applied by the sibling PR — the inline `ensure_label_exists` fallback in `scripts/review_rb_judge.sh` now has contract-exact arms for `ai:clarification`, `ai:orchestrator-managed` and `ai:workflow-heal`, pinned by `test_review_rb_judge_fallback_label_metadata_matches_label_contract` in `tests/test_ai_label_precreation_contract.py` (`changelog.d/wfopt-2026-09-28-3-rb-judge-label-fallback.md`; the PR number is not recoverable from this branch's squashed history). Recorded deviation: unknown labels still get the generic metadata plus a `::warning::`, instead of being refused.
+- DEAD-001: rejected — naming immutability (precedent).
+- SHELL-001: rejected — style-only (SC2043 precedent).
+- DEBT-001: rejected — conditional; `tests/test_workflow_file_size_limit.py` already enforces the 480,000-byte guard, and the fix is deferred to the next substantial expansion of `review_autofix.yml`.
+
+### `analysis/workflow-optimization-2026-09-29.md`
+Source doc: `analysis/workflow-optimization-2026-09-29.md`
+Processed: 2026-11-02
+Source commit: `00b33ac5b49ac9640d4e596dd773371b0dccc10d`
+- Exec 1 / Speed 1 / CI pipeline row / per-repo action 2 (move the poll tests to a parallel job): already-implemented — `.github/workflows/ci.yml` has a separate `orchestrate-poll` job with no `needs:`. It writes `/tmp/orchestrate_poll_remaining_tests.txt` and runs `Orchestrate poll process unit tests` in parallel with `static-checks` and the `tests-*` jobs, and the required `lint` job remains.
+- Exec 2 / Speed 2 / Cost 1 / per-repo action 3 (45-minute absolute reviewer-slot cap, reconcile the 662,879,782-token `grok-4.20` record): rejected — the evidence is a single run (36483245451); the doc rates the risk as medium and requires a failback-quality check first; and the 2026-09-28-3 verdict rejected a reviewer stall cap. Reconciling with provider billing happens outside the repo, and `scripts/cost_audit.py` already aggregates per-call usage.
+- Exec 3 / Reliability 1 / Validate pipeline row (`validation_dispatch_status` for merged PR #4842): already-implemented, per the 2026-09-28 verdict — the step `Dispatch standalone validate for orchestrator short-circuit issues` in `.github/workflows/review_autofix.yml` fails with `::error::` when validation was required but could not be dispatched, and keeps `ai:orchestrator-validate-required`.
+- Exec 4 / Reliability 2 / per-repo action 1 (collector dedup): already-implemented for event lines — `_structured_cost_telemetry_line_key` in `scripts/collect_workflow_logs.py` strips timestamps. The run-row part (keyed on run ID plus attempt, reported as `duplicate_runs_skipped`) is applied by the sibling collector change (`changelog.d/wfopt-2026-09-29-collector-run-row-dedup.md`; the PR number is not recoverable from this branch's squashed history). The per-slot, API and tick diagnostics in per-repo action 1 are rejected as measurement-only.
+- Exec 5 / GH API audit (endpoint-template counters in `gh_retry`) and the review-sweep batching bullet: rejected — measurement-only. `GH_API_RETRY` and the `Record GH_PAT budget at ...` steps already exist, and per-call stderr lines from `gh_retry` would reach callers that capture its stderr (2026-09-28 precedent).
+- GH API audit, duplicate final-PR `.state`/`.merged_at` fetch: already-implemented — the snapshot-miss fallback in `scripts/orchestrate_poll_process.sh` (`existing_pr_fallback_json`) reads `pulls/<final_pr>` once with `--jq '.'` and takes both fields from that payload.
+- Speed 3, Speed 4, Cost 2, Cost 3, Cost 4, Reliability 3, Prompt Cache & Memory System, Pipeline Flow Bottlenecks: rejected — measurement-only with no consumer. The Cost 4 Claude-fixer hand-off is obsolete because the hand-off is retired.
+- Reliability 4 (Semble contract-test fallbacks counted as outages): already-implemented — the events carry `context=contract-test` (`scripts/cost_audit.py`), and fail-open behaviour is unchanged.
+- AI Memory Health: already-implemented in part — `AI_MEMORY_TELEMETRY` carries `op`, `ok`, `records_selected`, `estimated_tokens`, `keyword_method`, `fail_open` and `did_push`. The relevance and record-ID digest is rejected as measurement-only.
+- Orchestrator Health (`ORCH_TICK_SUMMARY`): already-implemented in part — the per-tick `state-snapshot` artifact (`scripts/build_state_snapshot.py`) and `POLL_PROGRESS`. The rest is rejected as measurement-only.
+- BUG-001: already-implemented — `set_issue_phase_label_resilient` in `scripts/label_helpers.sh` POSTs the target label, DELETEs stale phase labels, and never PUTs the full set.
+- BUG-002: rejected — obsolete; `scripts/claude_issue_queue_watchdog.sh` and `scripts/claude_issue_route.py` no longer exist.
+- BUG-003: partially applied (mitigation, not the recommended fix) by the sibling change — `find_tracking` in `.github/workflows/orchestrate_poll.yml` lists up to `ORCHESTRATE_TRACKING_ISSUE_LIST_LIMIT` (default 100, integer 1-1000) issues and emits `ORCH_TRACKING_ISSUE_LIST_TRUNCATED limit=<n> count=<n>` when the listing reaches the limit (`changelog.d/wfopt-2026-09-29-tracking-issue-list-limit.md`; the PR number is not recoverable from this branch's squashed history). Neither recommended remedy is implemented: there is no full pagination past the limit and no rotating per-tick cursor, so projects beyond the limit are still skipped on every tick until fewer are open. The warning makes that visible, and a single `--limit N` listing cannot tell exactly N open issues from more than N, so the warning also fires at an exact match. A rotating cursor needs state carried across ticks and stays open for a separate change.
+- BUG-004: already-implemented — on PATCH failure, both `scripts/workflow_retro_fanout.sh` and the `Upsert weekly retro tracker comment` step in `.github/workflows/workflow-log-analysis.yml` re-read the comment before posting.
+- BUG-005: rejected — the doc tags it NEEDS VERIFICATION; the source read is bounded by `since=${RETRO_WINDOW_SINCE}` (a one-week window) on a tracker that gets one marker comment per week, and no week with more than 100 comments has been shown.
+- SEC-001: already-implemented for run-body interpolation — no `${{ secrets.GH_PAT }}` is interpolated into remote URLs in run bodies. Moving the token out of the remote URL is rejected, per the 2026-09-22 precedent: it is a dedicated change across about 14 sites in several workflows.
+- API-001, API-002, API-003: rejected — the doc's own cross-references tag them RISKY_SKIP.
+- DUP-001, DUP-002: rejected — refactor-only across trusted staging boundaries, with no defect. The BUG-001 rationale for DUP-002 no longer holds, because the helper no longer PUTs the full label set.
+- EXPR-001: already-implemented — the `Stage workflow support files` run body in `.github/workflows/implement.yml` passes values through `env:` and contains no `${{ }}`.
+- DEAD-001: rejected — naming immutability (precedent). SHELL-001: rejected — style-only change in the hot poller file (precedent).
+- MERGE-001: rejected — tagged NEEDS_VERIFICATION and not verified. MERGE-002, REUSE-001, REUSE-002: rejected — tagged RISKY_SKIP.
+- DEAD-API: no findings.
+
+### `analysis/workflow-optimization-2026-09-30.md`
+Source doc: `analysis/workflow-optimization-2026-09-30.md`
+Processed: 2026-11-03
+Source commit: `fcb44ee4855705d0d63231dd1c6a66ba51b293e4`
+
+| Recommendation | Verdict | Evidence / reason |
+|---|---|---|
+| Speed 1 / Reliability 3 / GH API audit row 1 (pending check identities and wait exit reason) | applied | Each poll in `scripts/collect_pr_check_runs_context.py` emits `CHECK_RUNS_WAIT_PENDING`, and the wait ends with `CHECK_RUNS_WAIT_EXIT` (`status=ready\|timeout\|api_error`). Pinned by `tests/test_collect_pr_check_runs_pending_identity.py`; changelog `changelog.d/wfopt-2026-09-30-check-run-pending-identity.md` (Refs #8724). |
+| Speed 2, logging half (disk headroom before cleanup) | applied | The `codex-agent` job in `.github/workflows/review_autofix.yml` runs a `Show disk usage (pre free-disk-space)` step before `Free disk space`; the pre and post steps both log `df -B1 --output=avail,size /`. Pinned by `tests/test_review_autofix_disk_headroom_contract.py`; changelog `changelog.d/8725-review-disk-headroom-logging.md`. |
+| AI Memory Health (push retry-reason telemetry) | applied | `persist_memory_operation` in `scripts/ai_memory_lib.py` records bounded `push_retry_reasons` (`_classify_memory_push_retry_reason`, `_MEMORY_PUSH_RETRY_REASONS_MAX`), and `scripts/ai_memory.py` forwards them into its telemetry. Pinned by `tests/test_ai_memory_push_retry_reasons.py`; changelog `changelog.d/8726-memory-push-retry-reasons.md`. |
+| DUP-002 (shared reviewer context sections) | applied | `emit_reviewer_common_context_sections()` in `scripts/review_run_reviewers.sh` is called by both the full and the scoped reviewer prompt builders. Pinned by `tests/test_review_reviewer_common_context_sections.py`; changelog `changelog.d/8738-reviewer-common-context-sections.md`. |
+| CONSIST-001 (`gh_retry` override) | applied | The local `gh_retry()` wrapper is gone from `scripts/review_collect_pr_metadata.sh`; its callers use `gh_retry_to_file <file> gh ...` directly. No changelog fragment exists, and the PR number is not recoverable from this branch's squashed history. |
+| Cost 1 / Reliability 1 (collector parent/child dedup) | already-implemented | `_strip_structured_cost_telemetry_key_timestamp` and `_dedupe_structured_cost_telemetry_full_logs` in `scripts/collect_workflow_logs.py`. |
+| SEC-001 (triage checkout credentials) | already-implemented | All four `actions/checkout` steps in `.github/workflows/check_failure_triage.yml` set `persist-credentials: false`. |
+| SEC-002 (unredacted retry diagnostics) | already-implemented | `scripts/gh_helpers.sh` logs through `_gh_cmd_log_summary` plus the escaped `_gh_final_stderr_excerpt`. |
+| BUG-001 (merge without head pin) | already-implemented | Every executable `gh pr merge` in `scripts/orchestrate_poll_process.sh` passes `--match-head-commit`, one of them through `_rb_mwf_match_arg`. |
+| BUG-002 (triage PR metadata fallback) | already-implemented | `scripts/check_failure_triage.sh` requires `state=open` and an exact head-repository match before creating a triage issue. |
+| API-003 (HTTP 401 retries) | already-implemented | HTTP 401 / `Bad credentials` is classified as permanent in `_is_gh_permanent_failure` (`scripts/gh_helpers.sh`). |
+| API-004 (non-idempotent create retries) | already-implemented | `gh_retry` makes a single attempt for a non-idempotent create. |
+| EXPR-001 (implement.yml staging body size) | already-implemented | The `Stage workflow support files` step in `.github/workflows/implement.yml` passes values through `STAGE_*` `env:` variables. |
+| Speed 4 / Cost 5 (pre-submission parity) | already-implemented | The pre-push affected-test gate exists (agents.md, "Pre-push affected-test gate"). |
+| GH API request-count telemetry | already-implemented | `GH_API_RETRY` lines in `scripts/gh_helpers.sh`. |
+| Reliability 2 (inventory entry for `scripts/guard_differential.py`) | rejected | Obsolete: the file does not exist on main; the failure was branch-local. |
+| Speed 1 overlap of polling with cleanup; Speed 2 conditional cleanup skip | rejected | Need the new measurements first; risk to the merge gate and to disk. |
+| Speed 3 / Cost 3 (reviewer pass or reasoning changes, per-slot profiling) | rejected | High quality risk and no defined spec. |
+| Cost 2 (prompt-prefix fingerprint and trimming) / Cost 4 (Semble value measurement) | rejected | Open-ended, with no verified duplication. |
+| Reliability 4 (validation-dispatch outcome for PR #5321) / Orchestrator Health cycle and skip summaries / Pipeline Flow timestamps / collection-coverage split | rejected | Open-ended instrumentation without concrete evidence or spec. |
+| Memory retrieve truncation logging | rejected | Only conditional on enlarging the retrieval budget, which is not planned. |
+| API-001, API-002, BATCH-001, BATCH-002, API-005, MERGE-001 | rejected | Tagged RISKY_SKIP by the doc itself. |
+| DUP-001 (label helper consolidation) | rejected | Label contract parity is already covered by tests (e.g. `tests/test_ai_label_precreation_contract.py`), and the change would touch the hot poller. |
+| DUP-003 (`_safe_gh_jq` inline fallbacks) | rejected | `tests/test_workflow_gh_retry_fallback_contract.py` intentionally requires the local fallbacks for older support refs. |
+| DEAD-001 (`RB_FOLLOWUP_REFUSED`) | rejected | A no-op cleanup in the hot poller; not worth the conflict risk. |
+| SHELL-001 (SC2043 single-item loops) | rejected | Style-only (§9). |
+| DEBT-001 (`review_autofix.yml` size headroom) | rejected | The 480,000-byte guard is enforced by `tests/test_workflow_file_size_limit.py`; extraction is required only when that guard is reached (§24). |
+| REUSE / DEAD-API | informational | No findings in the doc's "API Call Consolidation & Dead-Call Analysis" section. |
+| Prompt Cache & Memory System (static-prefix fingerprint) | informational | Covered by the Cost 2 rejection. |
+| Per-Repo Breakdown top three actions | informational | Covered by the rows above (Cost 1, Speed 1/2, Reliability 2). |
+
+### `analysis/workflow-optimization-2026-09-30-2.md`
+Source doc: `analysis/workflow-optimization-2026-09-30-2.md`
+Processed: 2026-11-03
+Source commit: `8a0fe2f3febf6dbd5fca5b2448cc8f9d091dc97c`
+
+| Recommendation | Verdict | Evidence / reason |
+|---|---|---|
+| Exec 2 / Reliability 1 (resolver scope reason code) | applied | `scripts/review_conflict_resolve.sh` now emits `RESOLVER_SCOPE_CHECK guard=… action=… reason=…` with enumerated reason codes and counts only (optional `RESOLVER_SCOPE_CHECK_ATTEMPT`). The existing `::error::Resolver scope <action> failed closed (<ExcClass>).` and `::error::Resolver attempt state unavailable or unsafe: ...` lines and the fail-closed exit are unchanged. The doc's "agent exit class" field is not included: `exc=` is the guard's Python exception class, because the guard heredocs do not see the resolver agent's exit code. Changelog `changelog.d/8745-resolver-scope-check-reason.md`; agents fragment `agents.d/8744-resolver-scope-check-reason.md`. |
+| Exec 5 / Reliability 2 / GH API audit row 1 (label sync) | applied | `cmd_sync_labels` in `scripts/ai_labels.py` checks descriptions locally (`action=validate`) before any API read, then prefetches the labels once with a paginated listing and falls back to per-label reads when that fails (`ai_labels: label list prefetch unavailable`). The `AI label sync dry-run smoke` step in `.github/workflows/ci.yml` fails on `action == "validate"` / 100-character-limit errors; GET, HTTP and transport errors stay non-fatal, so it does not assert a fully empty errors array. The three over-limit descriptions were already corrected in `.github/ai/label_contract.v1.json` (longest is now 100 characters). Changelog `changelog.d/8746-label-sync-validate-prefetch.md`. |
+| Exec 1 / Cost 1 / Reliability 3 (collector mirrored-line attribution) | already-implemented | `_STRUCTURED_COST_TELEMETRY_KEY_TIMESTAMP_RE` and `_dedupe_structured_cost_telemetry_full_logs` in `scripts/collect_workflow_logs.py` keep the child copy and keep parent-only lines; tests in `tests/test_collect_workflow_logs.py`. |
+| Exec 3 / Speed 2 / GH API audit row 2 (check-run wait identity) | already-implemented | `CHECK_RUNS_WAIT_PENDING` and `CHECK_RUNS_WAIT_EXIT` in `scripts/collect_pr_check_runs_context.py` (`agents.d/wfopt-2026-09-30-check-run-pending-identity.md`). |
+| Exec 4 / Speed 1 / Cost 3, timing part (per-model reviewer timing) | already-implemented | `REVIEWER_ATTEMPT_RESULT pass= slot= attempt= model= exit_code= duration_secs= wd_reason= stall_state= failure_class=` in `scripts/review_run_reviewers.sh` (#8097). The line also carries `wd_reason` and `stall_state`, which the doc does not mention. |
+| AI Memory Health (push duration and retry telemetry) | already-implemented | `push_attempts` and `push_ms` in `scripts/ai_memory.py` telemetry; `stderr_category` on fail-open writes in `scripts/memory_helpers.sh`. |
+| Reliability 4 (unavailable log archive vs. workflow failure) | already-implemented | `MISSING_LOG_ARCHIVE_MARKER = "partial_data:missing_log_archive"` in `scripts/collect_workflow_logs.py`; the negative cache is the per-run archive cache, which stores the normalized `Exception` (`cache[identity] = normalized_exc`). |
+| Reliability 5 (separate contract-test and runtime Semble fallbacks) | already-implemented | `semble_contract_test_fallbacks` and `semble_runtime_fallbacks` in `scripts/cost_audit.py`. |
+| SEC-001 (`gh_retry` prints full arguments) | already-implemented | `gh_retry` logs `_gh_cmd_log_summary` instead of the full argument list (`scripts/gh_helpers.sh`). |
+| BUG-001 (sweep active-run snapshot `\|\| true`) | already-implemented | `active_snapshot_incomplete` skip in `.github/workflows/review_autofix_sweep.yml`. |
+| BUG-004 (non-idempotent POST retries) | already-implemented | `_gh_cmd_is_unsafe_post` makes POSTs single-attempt in `gh_retry` (`scripts/gh_helpers.sh`). |
+| EXPR-001 (`implement.yml` support-staging body size) | already-implemented | The `Stage workflow support files` run body in `.github/workflows/implement.yml` contains no `${{ }}`; values pass through `STAGE_*` `env:`. |
+| CONSIST-001 (local `gh_retry` redefinition) | already-implemented | `scripts/review_collect_pr_metadata.sh` calls `gh_retry_to_file` directly and does not redefine `gh_retry()`. |
+| BUG-002, BUG-003, BATCH-003, BATCH-004 | rejected | Obsolete: `scripts/claude_issue_route.py`, `scripts/claude_issue_queue_watchdog.sh` and `scripts/claude_pr_sweep.py` no longer exist. |
+| BATCH-001, BATCH-002, MERGE-001, REUSE-001 | rejected | Tagged RISKY_SKIP by the doc itself (orchestration freshness, comment pagination parity). |
+| DUP-001 (`_parse_iso8601` / `_percentile` consolidation) | rejected | Refactor-only, and the bodies have diverged: `_percentile` in `scripts/cost_audit.py` returns `Optional[float]`, and `scripts/summarize_unselected_runs.py` has its own `_parse_iso8601`. |
+| DUP-002, DUP-004 | rejected | Refactor-only with no defect (§9). |
+| DUP-003 (release tag-publication body) | rejected | Refactoring the release workflows risks the release gates and fixes no defect. |
+| DEBT-001 (`review_autofix.yml` size headroom) | rejected | No action: `tests/test_workflow_file_size_limit.py` enforces the 480,000-byte guard, and extraction happens at the guard (§24). |
+| DEAD-001 (`RAW_REVIEWER_*` assignments) | rejected | `RAW_REVIEWER_ORIGINAL_PR_DIFF_FILE` is referenced by `tests/test_review_autofix_review_pipeline_contract.py`; removal is low value and risks contract tests. |
+| Cost 4 (exact-state redispatch suppression) | rejected | A behaviour change that needs evidence from the new `RESOLVER_SCOPE_CHECK` reason code first. |
+| Cost 2 / Prompt Cache & Memory System (prefix reordering and digest telemetry) | rejected | The doc itself rates prompt-prefix reordering a high quality risk, and the digest telemetry has no concrete call site. |
+| Cost 5 (Semble byte counters) | rejected | Measurement-only with an unknown saving. |
+| GH API audit row 3 (sweep request counters) and row 4 (collector endpoint logging) | rejected | Measurement-only, and they would grow inline workflow bodies for no stated saving. |
+| Speed 3 (CI test fake clocks) | rejected | The doc names no specific tests; `CI_SUBTEST_*` timing is the existing measurement. |
+| Speed 4 (runner-queue logging) | rejected | The doc states a saving of 0s. |
+| Orchestrator Health (decision events) | rejected | No concrete gate identified; the skips match normal trigger filtering. |
+| Check-run wait early exit; reviewer tier or pass reduction | rejected | The doc itself defers these pending evidence. |
+| Pipeline Flow Bottlenecks | informational | Covered by the Speed 3, Speed 4, Orchestrator Health and Exec 2–4 rows. |
+| Per-Repo Breakdown top three actions | informational | Covered by the Exec 1, Exec 2 + Cost 4, and Exec 3–5 rows. |
+| Metrics Appendix | informational | No separate recommendation. |
+| Dead Calls (DEAD-API) | informational | The doc says "No findings." |
+
+### `analysis/workflow-optimization-2026-10-01.md`
+Source doc: `analysis/workflow-optimization-2026-10-01.md`
+Processed: 2026-11-04
+Source commit: `1bf09113182d30722de27cf62619001aa7e7c678`
+
+| Recommendation | Verdict | Evidence / reason |
+|---|---|---|
+| BUG-001 (integration-ref resolver API failure falls back to the default branch), remaining part | applied | The `Resolve integration ref` step in `.github/workflows/clarify.yml`, `.github/workflows/plan.yml` and `.github/workflows/orchestrate_clarify_respond.yml` now stops with `::error::INTEGRATION_REF_RESOLVE outcome=api_unavailable` when `scripts/resolve_integration_ref.sh` exits 2 and CI-triage routing is on. With routing off, exit 2 keeps the legacy fallback, matching the exit-75 policy. Pinned by `tests/test_workflow_checkout_integration_ref_audit.py`; changelog `changelog.d/wfopt-2026-10-01-refctx-api-unavailable.md` (Refs #8796). Already in place: the resolver's distinct exit codes and `gh_api_retry` reads, and `.github/workflows/implement.yml` failing closed on exits 2 and 75. |
+| SHELL-001 (unchecked clock read in `check_integration_branch_staleness`) | applied | `scripts/orchestrate_poll_process.sh` now runs `if ! now_epoch="$(date +%s)" \|\| ! [[ "${now_epoch}" =~ ^[0-9]+$ ]]`, logs one `::warning::` and skips the check for that cycle. Pinned by `tests/test_orchestrate_integration_staleness_clock.py`; changelog `changelog.d/wfopt-2026-10-01-staleness-clock-read.md` (Refs #8796). |
+| Exec 1 / Speed 1 / Reliability 1, reason-code part (sanitized resolver scope rejection reason) | already-implemented | `RESOLVER_SCOPE_CHECK guard=… action=… reason=…` in `scripts/review_conflict_resolve.sh` (`agents.d/8744-resolver-scope-check-reason.md`). The doc's proposed name `RESOLVER_SCOPE_AUDIT` was not added; the existing prefix covers it. |
+| Exec 2 / Speed 2 / Cost 2, per-slot timing part | already-implemented | `REVIEWER_ATTEMPT_RESULT` (pass, slot, model, `duration_secs`) in `scripts/review_run_reviewers.sh` (#8097). The doc's reasoning-level, cache-status and verdict-contribution fields are not emitted; see the Speed 2 / Cost 2 rejection row. |
+| Exec 4 / Cost 1 (duplicated composite/split-step token accounting) | already-implemented | `_dedupe_structured_cost_telemetry_full_logs` in `scripts/collect_workflow_logs.py`. |
+| Speed 3, logging part (free space around disk cleanup) | already-implemented | The `Show disk usage (pre free-disk-space)` step in `.github/workflows/review_autofix.yml`, before `Free disk space`; pinned by `tests/test_review_autofix_disk_headroom_contract.py` (#8725). It logs before and after the whole step, not each component. |
+| Reliability 3 (separate synthetic contract-test Semble fallbacks from runtime ones) | already-implemented | `semble_contract_test_fallbacks` and `semble_runtime_fallbacks` in `scripts/cost_audit.py`. |
+| AI Memory Health (push timing and retry telemetry) | already-implemented | `push_attempts`, `push_ms` and `push_retry_reasons` in `scripts/ai_memory.py` telemetry (#8726). |
+| BUG-002 (`gh workflow run` retried) | already-implemented | The `_gh_cmd_is_unsafe_post` case list in `scripts/gh_helpers.sh` includes `"workflow run"`, so `gh_retry` makes a single attempt. |
+| BUG-003 (label pagination) | already-implemented | `_fetch_issue_labels_batch_graphql` and `_fetch_candidate_issue_details_graphql` in `scripts/orchestrate_poll_process.sh` both request `labels(first: 100) { nodes { name } pageInfo { hasNextPage } }`. |
+| SEC-001 (full gh arguments in retry logs) | already-implemented | `gh_retry` logs through `_gh_cmd_log_summary` (`scripts/gh_helpers.sh`). |
+| SEC-002 (API payload in diagnostics) | already-implemented | `gh_api_json_to_file` in `scripts/gh_helpers.sh` logs `bytes=`, a 12-character `sha256=` prefix and `category=` only (#8095). |
+| EXPR-001 (`implement.yml` support-staging body size) | already-implemented | The `Stage workflow support files` run body in `.github/workflows/implement.yml` contains no `${{ }}`; values pass through `STAGE_*` `env:`. |
+| Exec 3 / Reliability 2 (early inventory-parity and Ruff checks) | rejected | Obsolete: `scripts/claude_issue_route.py` no longer exists, nothing references `guard_differential`, and `Python lint (ruff)` already runs in the first-tier `static-checks` job (no `needs:`) of `.github/workflows/ci.yml`. |
+| Same-head resolver hold (suppression part of Exec 1 / Speed 1 / Cost 5 / Reliability 1) | rejected | A behaviour change that needs evidence from the `RESOLVER_SCOPE_CHECK` reason codes first. |
+| Speed 2 / Cost 2, pass reduction and roster changes | rejected | The doc itself defers these until there is verdict-parity evidence. |
+| Speed 3, skipping cleanup components | rejected | Medium risk given past disk exhaustion; no tested free-space thresholds yet. |
+| Speed 4, Cost 4, Cost 5 (resolver usage logging), Reliability 4 (warning event IDs), GH API audit counters, watchdog sharing and follow-up batching, Orchestrator Health transition events | rejected | Measurement-only or conditional, with no demonstrated saving. |
+| Cost 3 / Prompt Cache & Memory System (prompt-prefix reordering) | rejected | The doc rates the quality risk as medium. |
+| API-001, API-002, API-004, MERGE-001, MERGE-002, MERGE-003 | rejected | Tagged RISKY_SKIP by the doc itself. |
+| API-003, REUSE-001 | rejected | Tagged NEEDS_VERIFICATION by the doc; parity not established. |
+| DUP-001, DUP-002, DUP-003, EXPR-002 | rejected | Refactor-only with no defect (§9). The BUG-001 remnant was fixed in place instead. |
+| DEBT-001 (`review_autofix.yml` size headroom) | rejected | `tests/test_workflow_file_size_limit.py` enforces the 480,000-byte guard; extraction happens at the guard (§24). |
+| DEAD-001 | rejected | Removing an identifier needs explicit approval (§10). |
+| Pipeline Flow Bottlenecks | informational | Covered by the Exec 1–4, Speed and Orchestrator Health rows. |
+| Per-Repo Breakdown | informational | Covered by the Exec 1–4 rows. |
+| Metrics Appendix | informational | No separate recommendation. |
+| Dead Calls (DEAD-API) | informational | The doc reports none. |
+
+### `analysis/workflow-optimization-2026-10-01-2.md`
+Source doc: `analysis/workflow-optimization-2026-10-01-2.md`
+Processed: 2026-11-04
+Source commit: `22368d37acedfd955de34c60d7c7c8d276d6f715`
+
+| Recommendation | Verdict | Evidence / reason |
+|---|---|---|
+| BUG-001 (sweep active-run snapshot `\|\| true`), parse-failure remnant | applied | In `.github/workflows/review_autofix_sweep.yml`, a failed `jq` reduce in `snapshot_active_review_runs` now sets `active_snapshot_incomplete=true` and logs `::warning::AUTOFIX_SWEEP_SNAPSHOT_INCOMPLETE workflow=${workflow} status=parse rc=${snap_parse_rc}`, so the sweep skips candidates that tick with `reason=active_snapshot_incomplete`. Changelog `changelog.d/wfopt-2026-10-01-2-sweep-snapshot-parse.md` (Refs #8814). |
+| Exec 1 / Speed 1 / Reliability 1 / Pipeline Flow merge-conflict row, reason-code part (sanitized resolver scope-failure reason) | already-implemented | `RESOLVER_SCOPE_CHECK guard=… action=… reason=… exc=… attempt=…` in `scripts/review_conflict_resolve.sh` (`agents.d/8744-resolver-scope-check-reason.md`). The doc's proposed name `RESOLVER_SCOPE_FAILURE` was not added; the existing prefix covers it. |
+| Exec 2 / Speed 2, per-slot timing part | already-implemented | `REVIEWER_ATTEMPT_RESULT` in `scripts/review_run_reviewers.sh` (#8097). |
+| Speed 3, logging part (free space and memory push timing) | already-implemented | The `Show disk usage (pre free-disk-space)` step in `.github/workflows/review_autofix.yml` (#8725); `push_attempts`, `push_ms` and `push_retry_reasons` in `scripts/ai_memory.py` telemetry (#8726). |
+| Exec 4 / Cost 1 (duplicated aggregate-job/step token accounting) | already-implemented | `_dedupe_structured_cost_telemetry_full_logs` in `scripts/collect_workflow_logs.py`. |
+| Reliability (separate Semble contract-test fallbacks from runtime ones) | already-implemented | `semble_contract_test_fallbacks` and `semble_runtime_fallbacks` in `scripts/cost_audit.py`. |
+| Reliability 3 / GH API audit `review_autofix.yml` row (trusted support commit retry) | already-implemented | The `Resolve trusted review support commit` step in `.github/workflows/review_autofix.yml` reads through `gh_api_retry` (the rate-limit-aware bounded retry from `scripts/gh_helpers.sh`) and still runs `exit 1` when the trust decision fails. |
+| Reliability 4 (validation dispatch follow-up) | already-implemented | `.github/workflows/review_autofix.yml` emits `::error::Standalone validation was required for merged PR #… but could not be dispatched; the ai:orchestrator-validate-required label is kept…` and exits 1, keeping the label. The proposed `VALIDATION_DISPATCH result=unavailable` line was not added (measurement-only). |
+| GH API audit `review_autofix_sweep.yml` row | already-implemented (snapshot cache) / rejected (extra counters) | The per-workflow active-run snapshot with the `active_snapshot_incomplete` gate in `.github/workflows/review_autofix_sweep.yml` is in place; the extra endpoint counters are measurement-only. |
+| SEC-001 (merge-train head-ref dispatch) | already-implemented | `_mt_dispatch_review` in `scripts/review_merge_train.sh` dispatches from the default ref (issue #4701) and logs `MERGE_TRAIN_DISPATCHED … ref=default`. |
+| BUG-001 (sweep active-run snapshot `\|\| true`), main part | already-implemented | The `active_snapshot_incomplete` gate in `.github/workflows/review_autofix_sweep.yml` marks a failed status read incomplete and skips dispatch. |
+| BUG-003 (merge-train release run listing) | already-implemented | `_mt_inflight_review_branches` in `scripts/review_merge_train.sh` uses a paginated, status-scoped listing with trusted `pr:<N>` keys and logs `MERGE_TRAIN_RUNS_LISTING outcome=incomplete` on a partial read. |
+| BUG-004 (`_mt_upsert_comment` swallowed write failure) | already-implemented | `_mt_upsert_comment` in `scripts/review_merge_train.sh` returns `write_rc`, the PATCH/POST status. |
+| SEC-002 (full args / response bodies in retry logs) | already-implemented | `_gh_cmd_log_summary` in `scripts/gh_helpers.sh`; `gh_api_json_to_file` logs `bytes=`, `sha256=` and `category=` only. |
+| EXPR-001 (`implement.yml` support-staging body size) | already-implemented | The `Stage workflow support files` body in `.github/workflows/implement.yml` passes values through `STAGE_*` `env:`. |
+| SHELL-001 (unchecked clock read in staleness check) | already-implemented | Applied while processing `analysis/workflow-optimization-2026-10-01.md` (`changelog.d/wfopt-2026-10-01-staleness-clock-read.md`). |
+| Speed 1 / Reliability 1, follow-up preflight or invariant fix | rejected | A behaviour change that first needs the `RESOLVER_SCOPE_CHECK` reason-code distribution as evidence; the guard stays fail-closed. |
+| Speed 2 fallback canary, Cost 3 (fewer passes / lower reasoning canary) | rejected | The doc defers these until findings parity is shown and rates the quality risk as high. |
+| Speed 3, conditional cleanup skip | rejected | Medium risk; no tested free-space thresholds yet. |
+| Speed 4, GH API audit `internal-review.yml` row (PR lookup counters) | rejected | Measurement-only; the doc itself states zero saving on the observed no-PR path. |
+| Cost 2 (terminal-failure usage), Cost 4 (MCP forwarded bytes), AI Memory Health record-set fingerprint, Prompt Cache prefix fingerprint and reordering, Orchestrator Health state-transition records, queue timestamps | rejected | Measurement-only with no demonstrated saving; prompt reordering carries medium quality risk. |
+| Reliability 2 (CI YAML lint / Inline edit guard `env -S` regressions) | rejected | Obsolete one-off regressions in the observed window: no `Inline edit guard` step exists in `.github/workflows/ci.yml`, and `env -S` handling is in `.claude/hooks/gh_api_write_guard.py` and `.claude/hooks/pr_merge_status_guard.py`. |
+| GH API audit `claude_pr_sweep.py` row, BUG-002, BUG-005 | rejected | Obsolete: `scripts/claude_pr_sweep.py`, `scripts/claude_issue_intake.sh` and `scripts/claude_issue_route.py` do not exist. |
+| API-001, API-002, BATCH-001, BATCH-002, MERGE-001, MERGE-002 | rejected | Tagged RISKY_SKIP by the doc itself. |
+| DUP-001, DUP-002, DUP-003, DUP-004 | rejected | Refactor-only with no defect (§9). |
+| DEBT-001 (`review_autofix.yml` size headroom) | rejected | `tests/test_workflow_file_size_limit.py` enforces the 480,000-byte guard; extraction happens at the guard (§24). |
+| DEAD-001 (`PR_HEAD_SHA` in `scripts/review_rb_judge.sh`) | rejected | Removing an identifier needs explicit approval (§10). |
+| Redundant Re-Fetch (REUSE) / Dead Calls (DEAD-API) | informational | The doc reports none. |
+| Pipeline Flow Bottlenecks | informational | Covered by the Exec, Speed and Reliability rows above. |
+| Per-Repo Breakdown | informational | Covered by the Exec, Cost and GH API audit rows above. |
+| Metrics Appendix | informational | No separate recommendation. |
+
+### `analysis/workflow-optimization-2026-10-02.md`
+Source doc: `analysis/workflow-optimization-2026-10-02.md`
+Processed: 2026-11-05
+Source commit: `ef9f747a1ac2c3db74c12989d378ee4298a808a0`
+
+| Recommendation | Verdict | Evidence / reason |
+|---|---|---|
+| Exec 1 / Reliability 1, parse-failure class part (sanitized reviewer parse-failure class) | applied | `REVIEWER_ATTEMPT_RESULT` in `scripts/review_run_reviewers.sh` now reports `failure_class=malformed_structured_output` and ends with an optional 10th field, `output_bytes=<int>`; no model text is logged. The terminal-outcome part was already in place: `finalize_reason=reviewers_failed` in `scripts/review_autofix_step_iteration_summary.sh` / `scripts/review_autofix_step_post_editor_summary.sh`, with the reviewers-failure evidence feeding `AUTOFIX_FAILURE_HEADLINE`. Changelog `changelog.d/wfopt-2026-10-02-reviewer-malformed-class.md` (Refs #8845). |
+| Exec 4 / Reliability 2 / Speed 2 logging part / GH API audit `orchestrate_poll` row / Orchestrator Health conflict attribution | applied | `STANDALONE_CONFLICT_SWEEP_SUMMARY` (listed, prefiltered, skipped, REST-fetched, updated, dispatched, `list_truncated`, `list_failed`) and one `STANDALONE_CONFLICT_DISPATCH_OUTCOME` line per conflicted PR in `scripts/orchestrate_poll_process.sh`. Logging only: no gate is bypassed and `CONFLICT_SWEEP_FIXED` keeps its legacy meaning. Changelog `changelog.d/wfopt-2026-10-02-conflict-sweep-outcome.md` (Refs #8845). |
+| Exec 3 / Cost 1 / Prompt Cache stable-prefix fingerprint | applied | `REVIEWER_PROMPT_COMPONENTS pass=… static_bytes=… total_bytes=… static_prefix_sha256=…` per assembled prompt in `scripts/review_run_reviewers.sh`; log-only, fail-open, prompt bytes unchanged. Changelog `changelog.d/wfopt-2026-10-02-reviewer-prompt-components.md` (Refs #8845). |
+| AI Memory Health, `records_considered` | applied | `records_considered` in the `retrieve` JSON output and the `AI_MEMORY_TELEMETRY` line in `scripts/ai_memory.py`, pinned by `test_retrieve_reports_records_considered_above_records_selected` in `tests/test_ai_memory_cli.py`. Changelog `changelog.d/wfopt-2026-10-02-memory-records-considered.md` (Refs #8845). |
+| Exec 2 / Speed 2, draft prefilter | already-implemented | `isDraft` is in the `STANDALONE_PRS` list query (`--json number,headRefName,headRefOid,baseRefName,isDraft,…`) in `scripts/orchestrate_poll_process.sh`, and drafts are skipped before the GraphQL aliases and REST reads. |
+| Speed 1, per-slot timing | already-implemented | `REVIEWER_ATTEMPT_RESULT` duration, `wd_reason`, `stall_state` and `failure_class` in `scripts/review_run_reviewers.sh` (#8097). |
+| Reliability 3 / GH API audit `review_autofix` check-run and `cancel_on_pr_close` rows | already-implemented | `CHECK_RUNS_WAIT_EXIT` with polls/waited_s and the pending-identity lines in `scripts/collect_pr_check_runs_context.py`; `.github/workflows/cancel_on_pr_close.yml` counts unlinked active runs and logs when it preserves runs. |
+| AI Memory Health, duration split | already-implemented | `clone_ms` / `write_ms` / `push_ms` in `scripts/ai_memory.py` telemetry. |
+| SEC-001 (`github.ref_name` in `run:` bodies) | already-implemented | `.github/workflows/workflow-log-analysis.yml` reads `GITHUB_REF_NAME` from the environment, and `.github/workflows/test-and-mark-stable.yml` binds `DISPATCH_REF_NAME` through `env:`. |
+| SEC-002 (raw response in `gh_api_json_to_file` logs) | already-implemented | `gh_api_json_to_file` in `scripts/gh_helpers.sh` logs `bytes=`, `sha256=` and `category=` only (#8095). |
+| BUG-002 (`_mt_upsert_comment` swallowed write failure) | already-implemented | `_mt_upsert_comment` in `scripts/review_merge_train.sh` returns `write_rc`, the PATCH/POST status. |
+| EXPR-001 (`implement.yml` support-staging body size) | already-implemented | The `Stage workflow support files` body in `.github/workflows/implement.yml` passes values through `STAGE_*` `env:`. |
+| DEAD-001 (`CURRENT_FLOOR`) | already-implemented | `CURRENT_FLOOR` is no longer in `scripts/review_issue_ledger.sh`. |
+| BUG-001 (watchdog queue pagination) | rejected | Obsolete: `scripts/claude_issue_queue_watchdog.sh` and its labels are retired. |
+| Speed 3 (repeated no-op review dispatches) | rejected | Obsolete: the `claude_fixer_awaiting_session` gate is retired, capacity-wait PRs are skipped, and the dispatch tracker plus per-head attempt markers already dedupe. |
+| Cost 2 (bound prompt growth), Cost 3 (format-repair retry) | rejected | Behaviour changes the doc says must be measured first; the instrumentation (`REVIEWER_PROMPT_COMPONENTS`, `malformed_structured_output`) now exists. |
+| Model policy | rejected | Advisory only; no change requested. |
+| Exec 5 coverage / Metrics Appendix collection gaps (`GH_API_SUMMARY` per job), check-run snapshot reuse | rejected | Cross-cutting with no single place to emit, counters inside subshells are lost, and the reduction is unquantified. |
+| Prompt Cache prompt-ordering trial | rejected | An experiment that changes the prompt, not a safe code change. |
+| Orchestrator Health age-in-state / judge-cycle counters, queue-timestamp collection | rejected | Too broad with no concrete spec; the state-snapshot artifact already captures per-tick state. |
+| `claude_twin_sync` diagnostics | rejected | No actionable code change. |
+| API-001, API-002, API-003, API-004, BATCH-001, MERGE-001 | rejected | Tagged RISKY_SKIP by the doc itself. |
+| DUP-001, DUP-002 | rejected | Security-sensitive staging refactors; the pre-bootstrap inline `gh_retry` copies are an intentional fallback. Verification-gated, matching earlier ledger deferrals. |
+| DEBT-001 (warning-level ShellCheck gate) | rejected | Needs a human-reviewed warning baseline, and the doc warns against promoting warnings wholesale. |
+| Semble "not the speed bottleneck" note | informational | No separate recommendation. |
+| Redundant Re-Fetch (REUSE) / Dead Calls (DEAD-API) | informational | The doc reports none. |
+| Pipeline Flow Bottlenecks | informational | Covered by the Exec, Speed and Reliability rows above. |
+| Per-Repo Breakdown | informational | Covered by the Exec, Reliability and Cost rows above. |
+| Metrics Appendix | informational | No separate recommendation. |
+
+### `analysis/workflow-optimization-2026-10-03.md`
+Source doc: `analysis/workflow-optimization-2026-10-03.md`
+Processed: 2026-11-05
+Source commit: `5d4268567f57c68ff27d5f87ae72c5e01da5e4a7`
+
+| Recommendation | Verdict | Evidence / reason |
+|---|---|---|
+| Reliability 1, failure-diagnostics part (case id, exit status, bounded redacted stderr, no shell command) | applied | `_run_bash_case` in `tests/test_phase_wrapper_predicate_contract.py` replaces the four `check=True` bash call sites (`reclarify-bash:<i>`, `reclarify-jq:<i>`, `release-block:<association>:<login>`, `clarify-route:<association>:<login>`) and reports `case=… exit=… stderr_tail=<repr of the last 2000 chars>` without the args or script text, with GitHub, AWS, `sk-` and PEM private-key token shapes replaced by `<redacted>` (`_BASH_CASE_SECRET_RE`); pinned by `test_run_bash_case_reports_case_exit_and_bounded_stderr`. Runs inside the existing `Clarify loop guard unit tests` step. |
+| Exec 1 / Cost 1 / Per-Repo action 1 (cost-collector parsing and dedup) | already-implemented | `CODEX_TOKENS_RE` in `scripts/cost_audit.py` is line-anchored and `_dedupe_structured_cost_telemetry_full_logs` is in `scripts/collect_workflow_logs.py`; fixtures `test_parse_log_ignores_codex_tokens_used_mid_sentence` in `tests/test_cost_audit_semble_metrics.py` and `test_apply_cost_telemetry_from_full_logs_dedupes_parent_child_codex_usage` in `tests/test_collect_workflow_logs.py`. |
+| Exec 3 / Speed 1 / Cost 2, timing part | already-implemented | `REVIEWER_ATTEMPT_RESULT` in `scripts/review_run_reviewers.sh` (#8097). The proposed `REVIEW_MODEL_TIMING_V1` was not added. |
+| Speed 3 / Reliability 2 / GH API check-run polling row | already-implemented | `CHECK_RUNS_WAIT_PENDING` and `CHECK_RUNS_WAIT_EXIT` (status `ready`, `timeout` or `api_error`) in `scripts/collect_pr_check_runs_context.py`. |
+| Speed 4 / AI Memory Health push logging | already-implemented | `clone_ms`, `write_ms`, `push_ms`, `push_attempts` and `push_retry_reasons` are produced by `persist_memory_operation` in `scripts/ai_memory_lib.py` and copied into telemetry by `scripts/ai_memory.py`. |
+| Exec 4 / Reliability 4 (classify Semble fallbacks by origin) | already-implemented | `semble_contract_test_fallbacks` and `semble_runtime_fallbacks` in `scripts/cost_audit.py`. |
+| Exec 5 / Reliability 3 (validation-dispatch gaps) | already-implemented | `.github/workflows/review_autofix.yml` raises `::error::Standalone validation was required for merged PR #… but could not be dispatched` and keeps the `ai:orchestrator-validate-required` label (2026-10-01-2 precedent). |
+| Exec 5 / Orchestrator Health skip reasons | already-implemented | `AI_PHASE_GATE_V1` in `.github/workflows/clarify.yml`, `plan.yml`, `implement.yml` and `orchestrate_clarify_respond.yml`. |
+| Orchestrator Health merge-train hold reasons | already-implemented | `MERGE_TRAIN_RELEASE_RUNS_INCOMPLETE`, `MERGE_TRAIN_RELEASE_ACTIVE`, `MERGE_TRAIN_RELEASE_CLAIM_SKIPPED` and `MERGE_TRAIN_RELEASE_SUMMARY` in `scripts/review_merge_train.sh`. |
+| Prompt Cache prefix hash and dynamic-section byte counts | already-implemented | `REVIEWER_PROMPT_COMPONENTS` in `scripts/review_run_reviewers.sh`. |
+| Reliability 1, inventory-parity preflight | already-implemented | The pre-push gate's `registry:inventory_parity` (`.claude/hooks/prepush_affected_tests.py`, `tests/inventory_parity.py`). `scripts/smoke_review_dispatch.sh` does not exist; that failure was branch-local. |
+| SEC-001 (review dispatch from unmerged refs) | already-implemented | `_mt_dispatch_review` in `scripts/review_merge_train.sh` logs `MERGE_TRAIN_DISPATCHED … ref=default`; `scripts/review_autofix_step_post_commit_retrigger.sh` and `scripts/review_autofix_step_changes_lost_redispatch.sh` dispatch with `-f pr_number=` and no `--ref`. |
+| BUG-001 (sweep active-status snapshot) | already-implemented | The `active_snapshot_incomplete` gate in `.github/workflows/review_autofix_sweep.yml`. |
+| BUG-002 (merge-train release dedup guard) | already-implemented | `_mt_inflight_review_branches` in `scripts/review_merge_train.sh` uses a paginated, status-scoped listing and leaves PRs queued on an incomplete read. |
+| BUG-003 (judge pre-action merged-PR refresh) | already-implemented | In `scripts/review_rb_judge.sh` a failed refresh leaves `RB_LIVE_HEAD_SHA` empty, so fix, close_and_reissue and the security-converted fix are refused with `judge_skip_reason=head_unverified`. |
+| BUG-004 (`_mt_upsert_comment` swallowed write failure) | already-implemented | `_mt_upsert_comment` in `scripts/review_merge_train.sh` returns `write_rc`. |
+| EXPR-001 (`implement.yml` support-staging body size) | already-implemented | The `Stage workflow support files` step in `.github/workflows/implement.yml` passes values through `STAGE_*` `env:`. |
+| CONSIST-001 (GraphQL `.errors` in batched helpers) | already-implemented | gh exits non-zero when a GraphQL response has errors (documented at the `ORPHAN_FIXUP_CLOSE` lookup in `scripts/orchestrate_poll_process.sh`), so `_fetch_candidate_issue_details_graphql` and `_fetch_linked_pr_status_graphql` drop that batch and its keys become cache misses for the existing fallback. The extra warning would be measurement-only. |
+| Speed 1 parallelism / Cost 2 reviewer pruning | rejected | The doc defers both until verdict parity is shown; quality risk is high. |
+| Speed 2 (CI test re-sharding) | rejected | No slow case is named; the `CI_SUBTEST_*` timing in `.github/workflows/ci.yml` is the existing measurement. |
+| Speed 3 early exit | rejected | The doc keeps the timeout until a remaining check is proven nonessential. |
+| Reliability 1, actionlint preflight | rejected | The `Actionlint` step already runs in the first-tier `static-checks` job in `.github/workflows/ci.yml`, which has no `needs:`. |
+| Cost 3 (Semble counters and suppression), Memory selection score, `GH_API_CALL_V1`, `ORCH_TRANSITION_V1`, time-in-state and queue timestamps | rejected | Measurement-only; `GH_API_RETRY` / `GH_PAT_BUDGET`, `POLL_PROGRESS` and the state snapshot already cover these (precedent). |
+| Claude PR sweep row (GH API audit) | rejected | `scripts/claude_pr_sweep.py` does not exist. |
+| API-001, BATCH-001, MERGE-001, MERGE-002, MERGE-003 | rejected | Tagged RISKY_SKIP by the doc itself. |
+| BATCH-002 | rejected | Tagged NEEDS_VERIFICATION by the doc itself. |
+| DUP-001, DUP-002 | rejected | Refactor-only (minimal-change rule). |
+| DEBT-001 (`review_autofix.yml` size headroom) | rejected | The 480,000-byte guard is enforced by `tests/test_workflow_file_size_limit.py`. |
+| DEAD-001 (`PR_HEAD_SHA` in `scripts/review_rb_judge.sh`) | rejected | Removing an identifier needs explicit approval (naming-immutability rule). |
+| Cost 4 (CI preflight / cache preservation) | informational | Covered by the Reliability 1 rows above. |
+| Serena | informational | Disabled in inspected runs; no recommendation. |
+| Review-sweep micro-optimization note | informational | The doc calls the 14 dispatches legitimate work. |
+| Pipeline Flow Bottlenecks | informational | Covered by the Exec, Speed and Reliability rows above. |
+| Per-Repo Breakdown | informational | Covered by the Exec, Cost and Reliability rows above. |
+| Metrics Appendix | informational | No separate recommendation. |
+| Redundant Re-Fetch (REUSE) / Dead Calls (DEAD-API) | informational | The doc reports none. |
+
+### `analysis/workflow-optimization-2026-10-03-2.md`
+Source doc: `analysis/workflow-optimization-2026-10-03-2.md`
+Processed: 2026-11-06
+Source commit: `b79b58cf49a9555c4152d764efa6aaec782fc2d9`
+
+Sibling work for this doc was tracked under Refs #8895. The squash-merge PR numbers are not visible on this ref (flattened history), so each applied row cites its changelog fragment instead of a guessed PR number.
+
+| Recommendation | Verdict | Evidence / reason |
+|---|---|---|
+| SEC-002 (`ISSUE_TITLE` single-line `GITHUB_ENV` write) | applied | CR/LF are replaced before the write and `::warning::ISSUE_TITLE_NEWLINE_STRIPPED issue=<n>` is logged in `.github/workflows/clarify.yml` ("Fetch issue metadata") and `.github/workflows/orchestrate_clarify_respond.yml` ("Fetch issue and tracking context"); test `tests/test_github_env_issue_title_newline.py`; fragment `changelog.d/8896-issue-title-env-newline.md`. Refs #8895. |
+| BUG-002, helper part (failed comment read looked like no comments) | applied | `_gh_pr_with_all_comments_rest` in `scripts/gh_helpers.sh` adds `"comments_incomplete": true` and `"incomplete_reasons"` and logs `PR_COMMENTS_CONTEXT_INCOMPLETE` on a failed read; test `tests/test_gh_pr_comments_argv_limit.py`; fragment `changelog.d/8897-pr-comments-incomplete-signal.md`. Refs #8895. |
+| BUG-002, judge merge-deferral part | applied | `RB_JUDGE_CONTEXT_INCOMPLETE` and `judge_skip_reason=comments_context_incomplete` in `scripts/review_rb_judge.sh` and `scripts/orchestrate_poll_process.sh` withhold merge-enabling outcomes on incomplete context; tests `tests/test_rb_judge_incomplete_comment_context.py` and `tests/test_poller_rb_judge_incomplete_context.py`; fragment `changelog.d/8908-poller-rb-judge-incomplete-context.md`. Refs #8895. |
+| BUG-004 (unchecked tracking-comment writes) | applied | `_tg_tracking_write` in `scripts/tg_helpers.sh` checks the HTTP status and logs `TG_TRACKING_WRITE_FAILED`; used by `tg_store_msg_id` and `tg_store_phase_msg_id`; the create POST is never retried. Test `tests/test_tg_tracking_write_status.py`; fragment `changelog.d/8898-tg-tracking-write-status.md`. Refs #8895. |
+| SHELL-001 (SC1083 on `HEAD^{tree}`) | applied | `resolve_workspace_fingerprint` in `scripts/workspace_init.sh` now passes `"HEAD^{tree}"` quoted; the fallback is unchanged. Refs #8895. |
+| Orchestrator Health / GH API audit merge-train row, reason counts | applied | `MERGE_TRAIN_RELEASE_SUMMARY` in `scripts/review_merge_train.sh` now appends `overlap`, `active_review`, `runs_incomplete`, `files_unavailable`, `blockers_unavailable`, `marker_unavailable`, `claim_skipped`, `dispatch_failed` and `oldest_queued_age_secs`, from the existing listing (no API call added); fragment `changelog.d/8899-merge-train-release-reason-counts.md`. Refs #8895. |
+| Orchestrator Health, "advance the oldest blocker first" | rejected | Release already requires no older path-overlapping open PR (`_mt_blockers_for_into` in `scripts/review_merge_train.sh`); changing the order would weaken overlap safety. |
+| Exec 1 / Reliability 1 (deterministic CI regressions) | already-implemented | `scripts/smoke_review_dispatch.sh` does not exist and is referenced nowhere outside `analysis/`; `AUTOFIX_DISPATCH_SKIPPED` is echoed in `scripts/review_autofix_step_post_commit_retrigger.sh` and `scripts/review_autofix_step_changes_lost_redispatch.sh`; no constant `if: false` remains under `.github/workflows` (only the explanatory comment in `review_autofix.yml`). |
+| Exec 3 / Cost 1 (collector parent/child dedup) | already-implemented | `_STRUCTURED_COST_TELEMETRY_KEY_TIMESTAMP_RE` and `_dedupe_structured_cost_telemetry_full_logs` in `scripts/collect_workflow_logs.py`. |
+| Reliability 3 (runtime vs contract-test Semble fallbacks) | already-implemented | The `context=contract-test` marker and the separate `semble_contract_test_fallbacks` / `semble_runtime_fallbacks` counts in `scripts/cost_audit.py`. |
+| BUG-001 (phase-label read-modify-write PUT) | already-implemented | `set_issue_phase_label_resilient` in `scripts/label_helpers.sh` POSTs the target label and DELETEs stale phase labels; no full-set PUT remains (BUG-001 comment in the function). |
+| BUG-003 (cleanup pagination skipped comments) | already-implemented | `_tg_snapshot_tracking_entries` in `scripts/tg_helpers.sh` reads every page before any deletion, and both cleanup paths use it. |
+| SEC-001 (raw response logged on invalid JSON) | already-implemented | `gh_api_json_to_file` in `scripts/gh_helpers.sh` logs only `bytes=`, `sha256=` and `category=` (#8095). |
+| DEAD-001 (`PR_HEAD_SHA` in `scripts/review_rb_judge.sh`) | rejected | Not already-implemented: the assignment is still present and never read, while merges bind `RB_JUDGED_HEAD_SHA`. The leftover is inert, and removing an identifier needs explicit approval (naming-immutability rule; 2026-10-03 precedent). |
+| API-001, API-002, API-003, API-004, API-005, MERGE-001 | rejected | Tagged RISKY_SKIP by the doc itself (pagination, retry or race-sensitive paths). The "sleep only when another attempt remains" part of API-005 is already in `gh_api_json_to_file`. |
+| DUP-001, DUP-002, DUP-003 | rejected | Refactor-only (minimal-change rule); DUP-003 would also change live label-mutation semantics. |
+| EXPR-001 (`implement.yml` support-staging body size) | rejected | Static headroom only; no expression-size breach (earlier precedent). |
+| DEBT-001 (ShellCheck `--severity=warning`) | rejected | Needs a repo-wide warning triage first. |
+| Speed 1 / Cost 2 (same-head review reuse, per-pass timing) | rejected | The doc says no reuse opportunity is established; `REVIEW_AUTOFIX_RUN_SUMMARY_V1` already records elapsed budget and resume head SHA, and reuse carries high quality risk. |
+| Speed 2 (CI preflight gating) | rejected | The doc says early gating can hide failures, and the deterministic failures are already resolved (Exec 1 row). |
+| Speed 3 (poll-test shard rebalance) | rejected | Obsolete: the `orchestrate-poll` job in `.github/workflows/ci.yml` is now a 5-group matrix (`CI_POLL_TEST_GROUP_INDEX` / `CI_POLL_TEST_GROUP_COUNT`, #8113), so the cited shard layout no longer exists. |
+| Speed 4 (free-disk-space logging) | rejected | Secondary, no defect; growth in `review_autofix.yml` is held back for the 480,000-byte guard. |
+| Cost 3, Cost 4 and Prompt Cache section | rejected | Diagnostic experiments that need a quality baseline first. |
+| Reliability 2 (poll-test regression vs fingerprint guards) | rejected | The doc itself says to keep the fail-closed fingerprint guards; no code change. |
+| Reliability 4 (post-job checkout cleanup warnings) | rejected | Non-fatal and produced by `actions/checkout` internals. |
+| AI Memory Health (push retry logging) | rejected | `push_attempts` is already in memory telemetry (`scripts/ai_memory.py`); retry-cause logging adds little. |
+| GH API audit, per-endpoint wrapper summary | rejected | `GH_PAT_BUDGET … used_in_job` in `scripts/gh_helpers.sh` already gives per-job usage; per-endpoint counters need cross-subshell state and the doc establishes no call reduction. |
+| Orchestrator skip-reason, heal-latency and conflict-heal counters; Pipeline Flow queue timestamps | rejected | Instrumentation-only with no defect behind it, or data not available to the collector. |
+| Per-Repo Breakdown / Metrics Appendix | informational | Covered by the rows above. |
+| Redundant Re-Fetch (REUSE) / Dead Calls (DEAD-API) | informational | The doc reports none. |
+
+### `analysis/workflow-optimization-2026-10-06.md`
+Source doc: `analysis/workflow-optimization-2026-10-06.md`
+Processed: 2026-11-06
+Source commit: `d254ed5138b4e3d668952548d630bce7267b7251`
+
+Sibling work for this doc was tracked under Refs #8924. The squash-merge PR numbers are not visible on this ref (flattened history), so applied rows cite their changelog fragment, or describe the change where no fragment is visible, instead of a guessed PR number.
+
+| Recommendation | Verdict | Evidence / reason |
+|---|---|---|
+| BUG-002 (`orchestrator/project-<N>` readiness passed when issue `N` lacked `ai:orchestrator-tracking`) | applied | `scripts/check_integration_pr_readiness.py` now posts a `failure` status and logs `::error::[integration-pr-readiness] issue #N is not labeled ai:orchestrator-tracking; readiness cannot be verified` when the tracking label is missing; with the `ai:override-incomplete-merge` label (`OVERRIDE_LABEL`) on the PR it posts `success` and logs a notice instead; tests `tests/test_check_integration_pr_readiness.py`; fragment `changelog.d/8925-readiness-fail-closed-missing-tracking-label.md`. Refs #8924. |
+| SHELL-001 (SC2295: unquoted repo root in the prefix-strip expansions) | applied | Both expansions in `write_guard_check()` in `scripts/write_guard.sh` now quote the root (`${write_guard_config_log_path#"${write_guard_root_dir}"/}`), so glob characters in the repo root are matched literally; test `tests/test_write_guard_root_pattern_chars.py` (3 tests pass on this ref); fragment `changelog.d/8924-write-guard-root-path-literal.md`. Refs #8924. |
+| SEC-001 (`${{ github.ref_name }}` interpolated into `run:` bodies) | already-implemented | No `${{ github.ref_name }}` expression appears inside any `run:` body under `.github/workflows/`. `test-and-mark-stable.yml` passes it through `env: DISPATCH_REF_NAME`, `mark-stable.yml` has no use, and `workflow-log-analysis.yml` uses it only in `concurrency.group`. The remaining uses in other workflows are `env:`, `concurrency`, `with:`/matrix values or input descriptions (the one in-body mention in `nightly-validation-selftest.yml` is a Bash comment, not an expression). |
+| BUG-001 (readiness status not re-evaluated when the tracking issue body changes) | already-implemented | The tracking-body-sync in `scripts/orchestrate_poll_process.sh` re-runs `check_integration_pr_readiness.py` against the open final PR's live head whenever the rendered body changes and logs `TRACKING_BODY_READINESS_REFRESH issue=<n> pr=<n> sha=<sha>`. |
+| BUG-003 (`_mt_upsert_comment` hid PATCH/POST failures with `\|\| true`) | already-implemented | `_mt_upsert_comment` in `scripts/review_merge_train.sh` captures the PATCH or POST status in `write_rc` and returns it, so callers can see a failed write. |
+| SEC-002 / SEC-003 (`gh_retry` logged full argv; `gh_api_json_to_file` logged raw response lines) | already-implemented | `gh_retry` logs through `_gh_cmd_log_summary` in `scripts/gh_helpers.sh` (bounded, credential-free summary), and `gh_api_json_to_file` logs only `bytes=`, `sha256=` and `category=` for a malformed response (#8095). |
+| Exec 1 / Speed 3 / Reliability 1 / Pipeline clarify-to-plan (staged `codex_stall_guard.sh` rejected `--engine`; `PLANNING_GUARD_PRECHECK`) | already-implemented | Root cause fixed: `_AI_ENGINE_SUPPORT_REQUIRED` in `scripts/ai_engine.sh` lists `scripts/codex_stall_guard.sh` next to itself, so both stage from one source, and `scripts/codex_stall_guard.sh` parses `--engine`. The extra preflight and exit-2 non-retryable classification are rejected: they would check for a mismatch that can no longer occur. |
+| Exec 4 / Cost 1 / Reliability 3 / Merge-push row (bounded retry on a transient server-error push rejection) | already-implemented | The "Push all pending commits" step in `.github/workflows/review_autofix.yml` has `AUTOFIX_PUSH_TRANSIENT_RETRY_ENABLED` (default `'true'`), a bounded transient push retry without force-push. |
+| Reliability 4 (separate runtime from contract-test Semble fallbacks) | already-implemented | `scripts/cost_audit.py` counts `semble_contract_test_fallbacks` and `semble_runtime_fallbacks` separately. |
+| Exec 2 / Reliability 2 (CI judge-safety and security-test regressions; `CI_TEST_FAILURE` marker) | rejected | The failures were specific to the 2026-10-05/06 window; the doc itself says to keep the guards, and the marker is instrumentation only. |
+| Speed 4 (early judge-safety CI signal) | rejected | Early gating can hide failures, and the doc establishes no wall-time saving for mandatory full CI. |
+| Exec 3 / Speed 1 / Speed 2 / Cost 5 (runner/handoff timestamps, `CHECK_WAIT`, overlapping reviewer work with pending-check waits, cancellation cost) | rejected | Instrumentation only, or medium-risk concurrency and stale-context changes with no established saving. |
+| Exec 5 / Cost 2 / Cost 3 / Cost 4 / Prompt Cache & Memory System section | rejected | Diagnostic experiments (per-phase model counters, prefix restructuring, Semble/Serena outcome comparison) that need a quality baseline before any change. |
+| AI Memory Health (`push_duration_ms`, retry reason category) | rejected | `push_attempts` is already recorded in memory telemetry (`scripts/ai_memory.py`); the doc identifies no defect behind the extra fields. |
+| GH API Call Audit (`GH_API_CALL` per-endpoint counters) | rejected | `GH_PAT_BUDGET ... used_in_job=` in `scripts/gh_helpers.sh` already gives per-job usage, and the doc establishes no call reduction. |
+| Orchestrator Health (`command_claim_age_ms`, skip reason, `ORCHESTRATOR_TRANSITION`) | rejected | Instrumentation only, with no defect behind it. |
+| BUG-004 (`closingIssuesReferences(first: 50)` without `pageInfo` in the deterministic-skip step) | rejected | Issues past the 50th are only left unlabelled, never wrongly labelled; the step's comment in `.github/workflows/review_autofix.yml` says the orchestrator stall cron picks up any lag; the doc marks it NEEDS VERIFICATION; and growth of `review_autofix.yml` is held back for the 480,000-byte guard. |
+| API-001, API-002, BATCH-001, BATCH-002, MERGE-001 | rejected | The doc itself tags them RISKY_SKIP (retry classification, pagination or race-sensitive paths). |
+| BATCH-003 (aliased label mutations for linked issues) | rejected | Tagged NEEDS_VERIFICATION, and it depends on BUG-004, which is rejected. |
+| DUP-001, DUP-002, DUP-003 | rejected | Refactor only (minimal-change rule). |
+| EXPR-001 (`implement.yml` "Stage workflow support files" body size) | rejected | Static headroom only; no expression-size breach (earlier precedent). |
+| DEAD-001 (`RAW_REVIEWER_ORIGINAL_PR_DIFF_FILE`, `RAW_REVIEWER_SYMBOL_DIFF_SUMMARY_FILE`) | rejected | Both identifiers are still assigned in `scripts/review_run_reviewers.sh`; removing identifiers needs explicit approval (naming-immutability rule). |
+| Per-Repo Breakdown / Metrics Appendix / `break_glass_count` and `context_budget_warn_count` note | informational | Summary and coverage data; no actionable change. |
+| Redundant Re-Fetch (REUSE) / Dead Calls (DEAD-API) | informational | The doc reports no findings. |
+
+### `analysis/workflow-optimization-2026-10-06-2.md`
+Source doc: `analysis/workflow-optimization-2026-10-06-2.md`
+Processed: 2026-11-07
+Source commit: `1e2147f8080d951409ec8fabcf15812e944aabc0`
+
+Sibling work for this doc was tracked under Refs #8941. The squash-merge PR numbers are not visible on this ref (flattened history), so applied rows cite their changelog fragment instead of a guessed PR number.
+
+| Recommendation | Verdict | Evidence / reason |
+|---|---|---|
+| BUG-001 (`_resilient_phase_swap` replaced all labels with a `PUT` for terminal targets, so a concurrent `ai:merged` could be erased) | applied | `_resilient_phase_swap` in `scripts/review_rb_judge.sh` no longer uses a full-label `PUT` for terminal targets: it POSTs the target, deletes only the phase labels it observed, and reconciles a concurrent terminal label (`terminal label ... appeared while swapping`); tests `tests/test_review_rb_judge_label_propagation.py`; fragment `changelog.d/8942-rb-judge-terminal-swap-additive.md`. Refs #8941. |
+| BUG-002 (`unblock_select_run_log` logged `outcome=attached` after a failed or empty `--log-failed` download) | applied | `unblock_select_run_log` in `scripts/unblock_judge.sh` logs `op=run_log outcome=attached` only after a successful, non-empty `--log-failed` download; otherwise it tries the next bounded candidate and reports `reason=log_unavailable`; tests `tests/test_unblock_judge.py`; fragment `changelog.d/8943-unblock-run-log-attach-status.md`. Refs #8941. |
+| SEC-002 (gh_helpers half: raw API response dump in `gh_api_json_to_file`) | already-implemented | `gh_api_json_to_file` in `scripts/gh_helpers.sh` already logs only a `response summary (attempt N/M): bytes=... sha256=... category=...` warning instead of response bodies (#8095). |
+| SEC-002 (poller half: `head -50` of the raw tracking-comments response in `scripts/orchestrate_poll_process.sh`) | applied | The tracking-comments validation failure path in `scripts/orchestrate_poll_process.sh` now logs `::warning::Comments response summary for issue #<n>: bytes=... sha256=... category=...` instead of the first 50 lines of the raw response, and still proceeds with an empty comment list; test `tests/test_poller_tracking_comments_dump_redaction.py`; fragment `changelog.d/8944-poller-comments-dump-redaction.md`. Refs #8941. |
+| SEC-001 (`GH_TOKEN` embedded in the upstream clone URL in `.github/workflows/update_workflows.yml`) | applied | The `fetch` step of `.github/workflows/update_workflows.yml` clones a credential-free URL through `upstream_git` and the one-shot `UPSTREAM_CRED_HELPER` credential helper; tests `tests/test_update_workflows_guardrails.py`; fragment `changelog.d/8945-update-workflows-clone-cred-helper.md`. Refs #8941. The "clean up the temporary clone on exit" part is rejected: later steps read `steps.fetch.outputs.upstream_dir`, so deleting the clone would break them. |
+| CONSIST-002 (inline label fallback in `scripts/review_rb_judge.sh` used generic color `1d76db`) | already-implemented | The inline `ensure_label_exists` fallback in `scripts/review_rb_judge.sh` uses the label-contract color and description for `ai:clarification` (`f9d0c4`) and `ai:orchestrator-managed` (`bfdadc`), matching `.github/ai/label_contract.v1.json`; guarded by `test_review_rb_judge_fallback_label_metadata_matches_label_contract` in `tests/test_ai_label_precreation_contract.py`. |
+| CONSIST-001 (raw reads in `scripts/unblock_judge.sh` bypass `gh_retry`) | rejected | Moving the required reads onto `gh_retry` changes the unblock judge's retry, timing and failure semantics. A failed read currently just skips the item until the next run, and `gh_helpers.sh` is only sourced in a subshell there. This is a helper migration that needs dedicated compatibility tests, not a defect fix. |
+| API-001, API-002, BATCH-001, BATCH-002 | rejected | The doc's own cross-reference section tags them RISKY_SKIP (retry classification, pagination, cache invalidation, stall-recovery evidence). |
+| MERGE-001, REUSE-001 | rejected | Tagged RISKY_SKIP by the doc itself. |
+| DUP-001, DUP-002, DUP-003 | rejected | Refactor only (minimal-change rule; same verdict as earlier docs). |
+| EXPR-001, EXPR-002 | rejected | Static headroom only, with no measured expression-size breach (earlier precedent). |
+| Reliability 2 (separate contract-test and runtime Semble fallbacks) | already-implemented | `scripts/cost_audit.py` already counts `semble_contract_test_fallbacks` and `semble_runtime_fallbacks` separately. The per-target preflight-reason part is rejected as instrumentation only. |
+| Reliability 4 (`CONTEXT_BUDGET_WARN` retention) | already-implemented | `scripts/cost_audit.py` already reports `context_budget_warn_count`. The extra per-warning fields (phase, prompt tokens, context window, threshold) are rejected as instrumentation only. |
+| Executive Summary; Speed 1-3; Cost 1-4; Reliability 1 and 3; AI Memory Health; GH API Call Audit; Prompt Cache & Memory System; Orchestrator Health; Pipeline Flow Bottlenecks | rejected | Instrumentation-only or diagnostic experiments with no defect established. The doc itself says not to change the three-failure fingerprint cap without head/fingerprint evidence. `GH_PAT_BUDGET ... used_in_job=` in `scripts/gh_helpers.sh` already gives per-job API usage, and `push_attempts` is already in memory telemetry (`scripts/ai_memory.py`). |
+| Per-Repo Breakdown / Metrics Appendix | informational | Summary data only. |
+| Dead Calls (DEAD-API) | informational | The doc reports none. |
+
+### `analysis/workflow-optimization-2026-10-07.md`
+Source doc: `analysis/workflow-optimization-2026-10-07.md`
+Processed: 2026-11-07
+Source commit: `73d546524757dbbaa0e892d19195582cc0b3d296`
+
+Sibling work for this doc was tracked under Refs #8975. The squash-merge PR numbers are not visible on this ref (flattened history), so applied rows cite their changelog fragment instead of a guessed PR number.
+
+| Recommendation | Verdict | Evidence / reason |
+|---|---|---|
+| BUG-003 (`mark_validation_failed()` deterministic-marker match was pipefail-sensitive) | applied | `mark_validation_failed()` in `scripts/orchestrate_poll_process.sh` matches with `[[ "${reason}" =~ ${_deterministic_marker_re} ]]` and reads the class from `BASH_REMATCH[1]`, replacing the pipefail-sensitive `printf \| grep -q` / `grep -o \| head` pipelines; test `tests/test_mark_validation_failed_deterministic_marker.py`; fragment `changelog.d/wfopt-2026-10-07-deterministic-marker-match.md`. Refs #8975. |
+| SHELL-001 (dispatch-list half: unquoted `MERGE_TRAIN_DISPATCH_WORKFLOWS` expansion) | applied | `_mt_dispatch_review` in `scripts/review_merge_train.sh` loops over `"${mt_dispatch_workflow_list[@]}"`, which is filled by `read -a`, so list items are no longer glob-expanded; fragment `changelog.d/wfopt-2026-10-07-merge-train-dispatch-list.md`. Refs #8975. |
+| SHELL-001 (raise CI ShellCheck to warning severity) | rejected | The change is broad and would surface unrelated warnings. |
+| Reliability 4 (carry collector diagnostic statuses into normalized run views) | applied | In `scripts/analyze_workflow_logs.py`, `_normalized_run_view` carries `log_download_status`, `jobs_fetch_status`, `diagnostic_failure_reason` and `duration_known`, and the summaries add `unknown_duration_count`; additive fields only; fragment `changelog.d/wfopt-2026-10-07-analyze-diagnostic-status.md`. Refs #8975. |
+| BUG-001 (older PR rename source path lost in `_mt_pr_files_into`) | already-implemented | `_mt_pr_files_into` in `scripts/review_merge_train.sh` keeps both `.filename` and a non-empty `.previous_filename`. |
+| BUG-004 (`_mt_upsert_comment` swallowed write failures; retried marker POST could duplicate) | already-implemented | `_mt_upsert_comment` returns the PATCH/POST status through `write_rc`. `gh_retry` makes only one attempt for non-idempotent POST creates (`_gh_cmd_is_unsafe_post` in `scripts/gh_helpers.sh`, issue #6634). The next gate run re-reads the marker before posting. |
+| SEC-001 (`gh_retry` logged unredacted arguments) | already-implemented | `gh_retry` logs `_gh_cmd_log_summary` and an escaped stderr excerpt, never request-body arguments (#8095). |
+| GH API Call Audit (log-archive row) | already-implemented | `scripts/collect_workflow_logs.py` caches the log-archive fetch per `(repo, run_id)` and never retries `MISSING_LOG_ARCHIVE_MARKER` within one collection. |
+| BUG-002 (soft exit when adding `ai:merge-queued` fails) | rejected | The soft exit is deliberate and is pinned by `test_gate_does_not_arm_bypass_marker_when_queue_label_add_fails` in `tests/test_review_merge_train.py`. `.github/workflows/review_autofix_sweep.yml` (every 30 minutes) skips only PRs labelled `ai:merge-queued`, so an unlabelled PR is re-dispatched and gated again; the doc's "no review path" claim does not hold. Continuing a full review while overlapping PRs are open would defeat the train. |
+| API-001, API-002, API-003, BATCH-001, BATCH-002, BATCH-003, REUSE-001 | rejected | The doc tags them RISKY_SKIP itself. |
+| DUP-001, DUP-002 | rejected | Refactor only (minimal-change rule). |
+| EXPR-001, EXPR-002 | rejected | Static headroom only, with no expression-size breach (earlier precedent). |
+| DEBT-001 (`review_autofix.yml` size headroom) | rejected | Advisory about future growth of `review_autofix.yml`. The file is 382,118 bytes on this ref, under the 480,000-byte guard, so nothing needs to change now. |
+| Executive Summary; Speed 1-4; Cost 1-4; Reliability 1, 2, 3 and 5; AI Memory Health; GH API Call Audit merge-train and per-item rows and the `gh_retry` call-site instrumentation; Prompt Cache & Memory System; Orchestrator Health; Pipeline Flow Bottlenecks | rejected | Instrumentation-only or diagnostic, with no defect established. `GH_PAT_BUDGET ... used_in_job=` in `scripts/gh_helpers.sh` already gives per-job usage. |
+| Per-Repo Breakdown / Metrics Appendix / Section 1 Python 3.11 note on `scripts/workflow_retro.py` | informational | No action. |
+| Consolidation Candidates (MERGE-###) / Dead Calls (DEAD-API-###) | informational | The doc reports none. |
+
+### `analysis/workflow-optimization-2026-10-07-2.md`
+Source doc: `analysis/workflow-optimization-2026-10-07-2.md`
+Processed: 2026-11-08
+Source commit: `68ac90d017f20613f047c136ea698a47f57c1b85`
+
+Sibling work for this doc was tracked under Refs #9033. The squash-merge PR numbers are not visible on this ref (flattened history), so applied rows cite their changelog fragment instead of a guessed PR number.
+
+| Recommendation | Verdict | Evidence / reason |
+|---|---|---|
+| BUG-002 (implementation-failed re-issue closed the source issue before the replacement was confirmed) | applied | The implementation-failed re-issue path in `scripts/orchestrate_poll_process.sh` now confirms the replacement before mutating the source issue. Residual risk: a create that GitHub accepts but whose response is lost leaves the source open, so the next cycle can file a second replacement (no pre-create lookup was added), and a failed local state rewrite after a confirmed create still closes the source; test `tests/test_poller_impl_failed_reissue_order.py`; fragment `changelog.d/wfopt-2026-10-07-2-impl-failed-reissue-order.md`. Refs #9033. |
+| Reliability 1 (classify resolver terminal failures; also the attempt and terminal-reason part of Cost 1) | applied | `scripts/review_conflict_resolve.sh` emits a sanitized `RESOLVER_TERMINAL` record with the attempt count, per-attempt milliseconds and exit class. It does not record the head SHA: the record carries only integers and enum tokens, and the run id ties it to the checked-out head; test `tests/test_review_conflict_resolve_terminal_record.py`; fragment `changelog.d/wfopt-2026-10-07-2-resolver-terminal.md`. Refs #9033. |
+| Cost 1 (model, reasoning and token-category part) | rejected | Experiment only, with no defect established. |
+| Reliability 2 and GH API Call Audit triage row (classify triage posting failures) | applied | The posting step in `.github/workflows/check_failure_triage.yml` logs `CHECK_TRIAGE op=post stage=` stage codes; test `tests/test_check_failure_triage_post_stage.py`; fragment `changelog.d/wfopt-2026-10-07-2-triage-post-stage.md`. Refs #9033. |
+| BUG-001 (merged-PR checks substitute `{}`) | already-implemented | In `scripts/review_rb_judge.sh`, a failed guard re-fetch leaves `RB_LIVE_HEAD_SHA` empty. `fix`, `close_and_reissue` and the security-converted fix are then refused with `judge_skip_reason=head_unverified`, judge_handled stays false (the review-blocked fallback keeps `ai:review-blocked`), and merge actions bind `--match-head-commit`. |
+| BUG-003 (review-blocked merges without `--match-head-commit`) | already-implemented | Every poller merge, including the review-blocked paths, goes through `_orch_squash_merge_bound` in `scripts/orchestrate_poll_process.sh`, which passes `--match-head-commit` and refuses a SHA that is not 40 hex characters. `merge_with_followup` binds `_rb_mwf_match_arg`. |
+| BUG-004 (retried `gh issue create` could duplicate) | already-implemented | `gh_retry` makes one attempt for `issue create` (`_gh_cmd_is_unsafe_post` in `scripts/gh_helpers.sh`, #6634). A post-failure fingerprint lookup would add API reads with no duplicate risk left to remove. |
+| BUG-005 (retro fan-out POST after an ambiguous PATCH) | already-implemented | `scripts/workflow_retro_fanout.sh` re-reads the comment after a failed PATCH and POSTs only on `HTTP 404`. |
+| SEC-001 (raw response logged on invalid JSON) | already-implemented | `gh_api_json_to_file` in `scripts/gh_helpers.sh` logs only bytes, sha256 and category (#8095). |
+| API-001 (two reads for title and body) | already-implemented | The loop does a single `_safe_gh_jq ... --jq '.'` read; the no-mutation guard is delivered by BUG-002. |
+| Speed 4 (merge-train scan reason counts) | already-implemented | The `MERGE_TRAIN_RELEASE_SUMMARY` line in `scripts/review_merge_train.sh` carries the per-reason counts. The issue-cited fragment `changelog.d/8899-merge-train-release-reason-counts.md` is not present on this ref (already folded), so the script is cited instead. Elapsed milliseconds are rejected as instrumentation only. |
+| API-002, BATCH-001, BATCH-002, BATCH-003, MERGE-001, REUSE-001 | rejected | The doc tags them RISKY_SKIP itself. |
+| DUP-001, DUP-002, DUP-003 | rejected | Refactor only (minimal-change rule). |
+| EXPR-001, EXPR-002 | rejected | Static headroom only, with no expression-size breach (earlier precedent). |
+| DEBT-001 (`review_autofix.yml` size headroom) | rejected | Advisory about future growth of `review_autofix.yml`. The file is 382,700 bytes on this ref, under the 480,000-byte guard, so nothing needs to change now. |
+| DEAD-001 (unreachable `raise RuntimeError(last_error)` in `_gh_json`, `scripts/workflow_retro.py`) | rejected | A defensive unreachable fallback; removing it changes no behaviour (minimal-change rule). |
+| Speed 1 (pace review dispatch bursts) | rejected | Medium risk of delaying reviews; queueing reflects hosted-runner capacity, and no saving is established. |
+| Speed 2 (stage timings / same-head shortcut) | rejected | `REVIEW_AUTOFIX_RUN_SUMMARY_V1` already records the elapsed budget and resume head, and the doc rates the shortcut high risk. |
+| Speed 3 (trusted PR number for branch-to-PR discovery) | rejected | The cited `resolve-claude-branch-pr` job and `Resolve PR for head branch` step do not exist under `.github/workflows/` on this ref, and trusting dispatch metadata would need its own security review. |
+| Speed 5 (Codex install cache reuse) | rejected | Micro-optimisation of at most about 5 s. |
+| Reliability 3 (checkout terminal record) | rejected | Two failures; the step already retries fetches and keeps its stale-head refusals. Instrumentation only, in the size-constrained review workflow. |
+| Reliability 4 (head-gate status skip / post-job submodule warning) | rejected | Non-fatal; produced by `actions/checkout` cleanup (earlier precedent). |
+| Cost 2-5; AI Memory Health; GH API Call Audit review and merge-train rows; Prompt Cache & Memory System; Orchestrator Health; Pipeline Flow Bottlenecks | rejected | Instrumentation-only or diagnostic experiments with no defect established. `GH_PAT_BUDGET ... used_in_job=` in `scripts/gh_helpers.sh` already gives per-job API usage, and `push_attempts` is already in memory telemetry. |
+| Executive Summary / Per-Repo Breakdown / Metrics Appendix | informational | No action. |
+| Dead Calls (DEAD-API-###) | informational | The doc reports none. |
+
+### `analysis/workflow-optimization-2026-10-07-3.md`
+Source doc: `analysis/workflow-optimization-2026-10-07-3.md`
+Processed: 2026-11-08
+Source commit: `64b35b14f15b55d2685e7175b53597ee39d14efe`
+
+Sibling work for this doc was tracked under Refs #9058. The squash-merge PR numbers are not visible on this ref (flattened history), so applied rows cite their changelog fragment instead of a guessed PR number.
+
+| Recommendation | Verdict | Evidence / reason |
+|---|---|---|
+| SHELL-001 (unchecked prompt assembly and sanitizer in `run_consumer_retro`) | applied | In `scripts/workflow_retro_fanout.sh`, a failed prompt write or a failed `sanitize_codex_prompt_file` call now logs `::warning::retro-fanout: ...`, skips the model call and marks the repo `status=failed`; the prompt is also checked for valid UTF-8 after sanitizing; fragment `changelog.d/wfopt-2026-10-07-3-retro-fanout-prompt-checks.md`. Refs #9058. |
+| SHELL-002 (unquoted `$IDLE`/`$INACTIVITY_LIMIT` tests) | applied | The three remaining checks in `.github/workflows/test-and-mark-stable.yml` now read `if [ "$IDLE" -ge "$INACTIVITY_LIMIT" ]`. The Phase 4 wait in `scripts/stable_e2e_step_wait_review.sh` still uses the unquoted form, but both of its values are integers the script computes itself; fragment `changelog.d/wfopt-2026-10-07-3-idle-test-quoting.md`. Refs #9058. |
+| CONSIST-001 (raw `gh api` reads in `scripts/unblock_judge.sh`) | applied | The five read-only lookups are wrapped in `gh_retry`, and writes still make one attempt; fragment `changelog.d/wfopt-2026-10-07-3-unblock-judge-gh-retry.md`. Refs #9058. |
+| BUG-001 (dedup listing failure read as empty) | already-implemented | `scripts/check_failure_triage.sh` logs `reason=dedup_list_failed` and exits 1 on an unconfirmed listing (#8126). |
+| BUG-002 (retried `gh issue create`) | already-implemented | `gh_retry` makes one attempt for `issue create` (`_gh_cmd_is_unsafe_post` in `scripts/gh_helpers.sh`, #6634), and the post step logs `attempts=1`. |
+| SEC-001 (argv/body in failure diagnostics) | already-implemented | `_gh_cmd_log_summary` prints no flag values, `gh_api_json_to_file` logs only bytes, sha256 and category, and stderr excerpts are capped at 2,048 bytes and escaped (#8095). |
+| SEC-002 (`github.ref_name` substituted into shell) | already-implemented | `.github/workflows/test-and-mark-stable.yml` passes it through the `DISPATCH_REF_NAME` env var; `.github/workflows/mark-stable.yml` has no `github.ref_name`; `.github/workflows/workflow-log-analysis.yml` uses it only in the concurrency group key. |
+| BUG-003 (`closingIssuesReferences(first:50)` truncation) | rejected | `scripts/review_collect_pr_metadata.sh` already sets the linked-issue scope status to `failed` on a full 50-node page, so the safety-relevant consumer fails closed. No PR with more than 50 closing references has been observed. |
+| EXPR-001, EXPR-002 | already-implemented | Both `implement.yml` steps take GitHub expressions through step `env:`, and `tests/test_workflow_file_size_limit.py` enforces `GITHUB_RUN_EXPRESSION_LIMIT_CHARS = 21_000`. |
+| DEBT-001 (`review_autofix.yml` size headroom) | rejected | `wc -c .github/workflows/review_autofix.yml` measures 382,700 bytes on this ref, under the 480,000-byte guard; the CI budget check warns at 440,000 (`CI_BUDGET_WORKFLOW_WARN_BYTES` default in `.github/workflows/ci.yml`). |
+| API-001, API-002, API-003, BATCH-001, REUSE-001 | rejected | The doc tags them RISKY_SKIP itself. |
+| BATCH-002, BATCH-003 | rejected | NEEDS_VERIFICATION with negligible call savings (earlier precedent). |
+| DUP-001, DUP-002, DUP-003 | rejected | Refactor only (minimal-change rule). |
+| Speed 1 (`dispatch_decision` events) | rejected | Skipped runs execute no steps and cannot emit events, and the integration-readiness job must not be skipped. |
+| Speed 2 / Reliability 3 (review checkout terminal record) | rejected | Instrumentation only, in the size-constrained review workflow. The step already retries fetches four times and keeps its distinct stale-head (`AUTOFIX_STALE_BASE_SKIP`) and unwritable-head (`CAN_PUSH=false`) exits (precedent from 2026-10-07-2). |
+| Speed 3 / Cost 2 (attempt outcomes) | already-implemented | `AI_ATTEMPT_JOURNAL_V1` (`scripts/attempt_journal.py`). |
+| Speed 4 / Cost 3 (Semble query metrics) | already-implemented | `SEMBLE_QUERY target= chunks= bytes= ms=` in `scripts/semble_helpers.sh`. |
+| Cost 1 (review usage attribution) | already-implemented | `scripts/review_run_reviewers.sh` logs `INFO: openrouter usage phase= call= model= ... usage_available= usage_missing_reason=` for each call. Reasoning and tier experiments are rejected (earlier precedent). |
+| Cost 4 (Serena) | informational | No action proposed. |
+| Reliability 1 (CI guard-test diagnostics) | rejected | Diagnostic only. No failing assertion was demonstrated, and pytest names and tracebacks are already in the job logs. |
+| Reliability 2 (triage stage instrumentation) | already-implemented | `CHECK_TRIAGE op=post stage=` in `.github/workflows/check_failure_triage.yml` (#9036), plus the reason-coded dedup failure in the collect step. |
+| Reliability 4 (Semble availability) | rejected | The poller defaults to `SEMBLE_BOOTSTRAP_MODE=lazy` (`.github/workflows/orchestrate_poll.yml`), so `SEMBLE_AVAILABLE=false` before the first query is expected. Bootstrap failures already log `SEMBLE_BOOTSTRAP ... state=failed` and `SEMBLE_FALLBACK` in `scripts/semble_helpers.sh`. |
+| AI Memory Health; GH API Call Audit (including the `GH_API_CALL` rollup); Prompt Cache & Memory System; Orchestrator Health; Pipeline Flow Bottlenecks | rejected | Instrumentation only, with no defect established. `GH_PAT_BUDGET` in `scripts/gh_helpers.sh` already reports per-job usage, the state-snapshot artifact and run-substate ledger record per-tick state, and `REVIEWER_PROMPT_COMPONENTS` in `scripts/review_run_reviewers.sh` carries `static_prefix_sha256`. |
+| Executive Summary / Per-Repo Breakdown / Metrics Appendix | informational | No action. |
+| Consolidation Candidates (MERGE-###) / Dead Calls (DEAD-API-###) | informational | The doc reports none. |
+
+### `analysis/workflow-optimization-2026-10-07-4.md`
+Source doc: `analysis/workflow-optimization-2026-10-07-4.md`
+Processed: 2026-11-09
+Source commit: `1e2ba5e33ca5bfc61e83fd18d312eba8dd4ce93b`
+
+Sibling work for this doc was tracked under Refs #9089. The squash-merge PR numbers are not visible on this ref (flattened history), so applied rows cite their changelog fragment instead of a guessed PR number.
+
+| Recommendation | Verdict | Evidence / reason |
+|---|---|---|
+| BUG-003 (fix-up dedupe window), lookup part | applied | `scripts/validate_process.sh` sets `FIXUP_DEDUPE_LIST_LIMIT=1000` for the label-filtered lookup. It warns when the lookup fails, when the response cannot be parsed, and when the result fills the 1000-entry window (an older matching fix-up "may be outside the window"). It keeps the existing marker match and fail-open creation; fragment `changelog.d/wfopt-2026-10-07-4-validate-fixup-dedupe-window.md`. Refs #9089. |
+| BUG-003, serialization/lock part | rejected | Needs a cross-run lock. No duplicate fix-up has been observed, and fail-open creation is documented intent. |
+| BUG-001 (retried `gh issue create` in `check_failure_triage.yml`) | already-implemented | `gh_retry` makes one attempt for `issue create` (`_gh_cmd_is_unsafe_post` in `scripts/gh_helpers.sh`, #6634). |
+| BUG-002 (Telegram tracking GET-modify-PATCH), unchecked writes | already-implemented | `_tg_tracking_write` in `scripts/tg_helpers.sh` checks the HTTP status of every tracking write (#8898). Cleanup still collects the extra tracking comment created after a failed GET, because `_tg_snapshot_tracking_entries` snapshots every trusted marker comment. |
+| BUG-002, race / immutable-entry redesign | rejected | Changes the ordering of concurrent mutations, needs dedicated race fixtures, and one comment per message would multiply issue comments (earlier precedent). |
+| SEC-001 (`gh_retry` logs argv) | already-implemented | `_gh_cmd_log_summary` in `scripts/gh_helpers.sh` logs no flag values (#8095). |
+| SEC-002 (raw invalid-JSON preview) | already-implemented | `gh_api_json_to_file` in `scripts/gh_helpers.sh` logs only bytes, sha256 and parse category (#8095). |
+| SEC-003 (token in the `update_workflows.yml` clone URL) | already-implemented | `.github/workflows/update_workflows.yml` clones and fetches through `upstream_git` with the `UPSTREAM_CRED_HELPER` credential helper, so the remote URL carries no token (#8945). The "remove the temp checkout" part is rejected because later steps read `steps.fetch.outputs.upstream_dir`. |
+| DEBT-001 (label catalog parity) | already-implemented | `test_contract_labels_match_helper_color_and_description_catalogs` in `tests/test_ai_labels.py`. |
+| EXPR-001, EXPR-002 | already-implemented | Expressions go through step `env:`, and `tests/test_workflow_file_size_limit.py` enforces `GITHUB_RUN_EXPRESSION_LIMIT_CHARS = 21_000` (precedent from 2026-10-07-3). |
+| EXPR-003 (`review_autofix.yml` size) | rejected | `wc -c .github/workflows/review_autofix.yml` measures 382,700 bytes on this ref, against the doc's 473,017. Both are under the 480,000-byte guard that CI enforces. |
+| EXPR-004 (validate support-manifest heredoc) | rejected | Headroom only; no limit is breached. |
+| SHELL-001 (`${head:+-e "${head}"}` in `scripts/review_merge_train.sh`) | rejected | False positive. Bash keeps the inner double quotes, so the expansion yields exactly `-e` and the intact head value, with no splitting or globbing. |
+| SHELL-002 (raise ShellCheck severity) | rejected | `.github/workflows/ci.yml` runs `--severity=error`. Raising it is broad and would surface unrelated warnings (precedent). |
+| DEAD-001 (`_mt_own_files`) | rejected | The comment in `scripts/review_merge_train.sh` documents `_mt_own_files` as the printing form of the `_mt_own_files_into` contract. Removing it would break identifier immutability. |
+| API-001, API-002, API-003, BATCH-001, BATCH-002, REUSE-001 | rejected | The doc tags them RISKY_SKIP itself. |
+| BATCH-003, MERGE-001 | rejected | NEEDS_VERIFICATION with small savings (precedent). For MERGE-001, the closing-only case has already collapsed: `classify_orchestrator_issues_from_payload` in `.github/workflows/issue_pr_status.yml` classifies from the `closingIssuesReferences` response, and the second aliased-issue batch runs only for branch/body-derived numbers or a failed classification. |
+| DUP-001, DUP-002, DUP-003, DUP-004 | rejected | Refactor only (minimal-change rule). |
+| Speed 1 / Cost 1 (deduplicate identical reviews) | rejected | The doc rates the quality risk as high, and `REVIEW_AUTOFIX_RUN_SUMMARY_V1` (`scripts/review_autofix_step_iteration_summary.sh`) already records `resume_head_sha`. |
+| Speed 3 (merge-train release counts) | already-implemented | `MERGE_TRAIN_RELEASE_SUMMARY` in `scripts/review_merge_train.sh`. The extra endpoint and page counters are rejected as instrumentation only. |
+| Cost 2 / Cost 4 (usage availability, Semble query metrics) | already-implemented | `usage_available=` / `usage_missing_reason=` in `scripts/review_run_reviewers.sh`; `SEMBLE_QUERY` in `scripts/semble_helpers.sh`. |
+| Reliability 2 (triage stages) | already-implemented | `CHECK_TRIAGE op=post stage=` in `.github/workflows/check_failure_triage.yml`, and `reason=dedup_list_failed` in `scripts/check_failure_triage.sh`. |
+| Reliability 4 (Semble contract-test vs runtime fallbacks) | already-implemented | `scripts/cost_audit.py` counts `semble_contract_test_fallbacks` and `semble_runtime_fallbacks` separately. |
+| Speed 2 / Reliability 3; Speed 4; Cost 3; Cost 5; Reliability 1; Reliability 5; AI Memory Health; GH API Call Audit; Prompt Cache & Memory System; Orchestrator Health; Pipeline Flow Bottlenecks | rejected | Instrumentation or diagnostic only, with no defect established (precedent). |
+| Executive Summary / Per-Repo Breakdown / Metrics Appendix / Section 1 Python 3.11 parse note | informational | No action. The parse note concerns a local Python 3.11 parser; the workflow selects Python 3.12. |
+| Section 6 summary tables / Safety Tag Legend / Summary Counts / Implement-Stage Handoff | informational | Summaries of the rows above. |
+| Dead Calls (DEAD-API-###) | informational | The doc reports none. |
+
+### `analysis/workflow-optimization-2026-10-08.md`
+Source doc: `analysis/workflow-optimization-2026-10-08.md`
+Processed: 2026-11-09
+Source commit: `04ce31c95ce53a9b7918f52bb5fab23136c95745`
+
+Sibling work for this doc was tracked under Refs #9099. Applied rows cite the sibling PR numbers recorded in the orchestrator metadata (PR 9104, 9105, 9106, 9113, 9131, 9132 and 9133) and their changelog fragment. Each applied change was checked on the integration branch `orchestrator/project-9099`, which reaches the default branch as one unit. Line numbers below were re-checked against that tree.
+
+| Recommendation | Verdict | Evidence / reason |
+|---|---|---|
+| Speed #1 / Reliability #2 (review checkout diagnostics) | applied | The step body moved to `scripts/review_autofix_step_checkout_pr_head_branch.sh` (PR 9106). Its header documents the `REVIEW_HEAD_CHECKOUT stage=<code> outcome=<...>` summary line (lines 15-17, PR 9131). Retry policy and the stale-head and push guards are unchanged. Fragments `changelog.d/wfopt-2026-10-08-review-checkout-diagnostics.md` and `agents.d/wfopt-2026-10-08-review-checkout-diagnostics.md`. |
+| Speed #2 / Orchestrator Health (poller wait/work split) | applied | `ORCH_POLL_CYCLE_SUMMARY` / `ORCH_POLL_PROJECT_TIMING` in `scripts/orchestrate_poll_process.sh`: helper block at lines 23-161, per-project emit at line 83, cycle emit at line 135 (PR 9113). Polling cadence is unchanged. Partly applied: the line reports wall time, sleep time, projects seen/processed and the terminal reason; separate API time and decision time are deferred, because they need `gh_retry` instrumentation outside this change. Fragments `changelog.d/wfopt-2026-10-08-poller-cycle-timing.md` and `agents.d/wfopt-2026-10-08-poller-cycle-timing.md`. |
+| Exec #4 / Top action #2 (successful-run baseline) | applied | Bounded success-sample reserve in `select_notable_runs_for_logs` (line 1315 of `scripts/collect_workflow_logs.py`), capped by `SUCCESS_SAMPLE_MAX_RESERVE_FRACTION = 0.1` (line 74) (PR 9132). Fragment `changelog.d/wfopt-2026-10-08-success-sample-reserve.md`. |
+| GH API audit #1 (merge-train counters) | applied | `file_list_fetches=`, `file_list_cache_hits=`, `active_listing_calls=` and `elapsed_ms=` appended to `MERGE_TRAIN_RELEASE_SUMMARY` in `scripts/review_merge_train.sh` (counter comment at line 224, emit at line 1529) (PR 9105). Partly applied: a page count for paginated file-list fetches and API time separate from total `elapsed_ms=` are deferred to a later additive field. Fragment `changelog.d/wfopt-2026-10-08-merge-train-release-counters.md`. |
+| SHELL-001 (`PROPAGATE_TARGETS` glob expansion) | applied | No-glob `read -r -d '' -a propagate_target_tokens` split at line 124 of `scripts/propagate_consumer_secrets.sh` (PR 9104). Registered-repository validation is retained. Fragment `changelog.d/wfopt-2026-10-08-propagate-targets-noglob.md`. |
+| CONSIST-001 (activation verdict / fix-issue writes) | applied | Marker-aware reconciliation in `scripts/activation_verify.sh`: contract note at lines 80-101, shared `activation_lookup_fix_issue` helper at line 390, verdict-comment marker check at lines 406-422 (PR 9133). Fragment `changelog.d/wfopt-2026-10-08-activation-write-reconcile.md`. |
+| Reliability #1 / Exec #2 (triage posting classification) | already-implemented | `.github/workflows/check_failure_triage.yml` emits `CHECK_TRIAGE op=post stage=<code>` (first at line 697), including `stage=create_failed ... http_class=` at line 787 (#9036). |
+| GH API audit #2 (`gh_retry` diagnostics) | already-implemented | `gh_retry()` (line 1204 of `scripts/gh_helpers.sh`) logs `_gh_cmd_log_summary` (line 861) plus an escaped `_gh_final_stderr_excerpt` (line 189). |
+| Reliability #4 / Cost #3 (Semble per-target fallback reasons) | already-implemented | `scripts/semble_helpers.sh` emits `SEMBLE_FALLBACK target= reason=` (lines 214, 221, 266, 290 and 304). |
+| BUG-001 (label PUT race) | already-implemented | `set_issue_phase_label_resilient` (line 227 of `scripts/label_helpers.sh`) does additive `-X POST` (lines 250, 277 and 287), then per-label `-X DELETE` (line 302). It never PUTs the full label set. |
+| BUG-002 (triage dedup listing failure) | already-implemented | `scripts/check_failure_triage.sh` exits with `reason=dedup_list_failed` (line 1083) instead of treating a failed listing as empty. |
+| BUG-003 (editor-summary duplicate POST) | already-implemented | `gh_retry` makes a single attempt for non-idempotent POST creates (`_gh_cmd_is_unsafe_post`, line 840 of `scripts/gh_helpers.sh`, #6634), so a lost response is not retried into a duplicate. The editor summary now lives in `scripts/review_autofix_step_post_editor_summary.sh`. |
+| BUG-004 (`_mt_upsert_comment` swallows failures) | already-implemented | `_mt_upsert_comment` (line 891 of `scripts/review_merge_train.sh`) returns the PATCH/POST status. |
+| SEC-001 (`gh_retry` prints raw `$*`) | already-implemented | `gh_retry` prints the sanitized `_gh_cmd_log_summary` and an escaped stderr excerpt, not raw arguments (same evidence as GH API audit #2). |
+| EXPR-001 (`Stage workflow support files` size) | already-implemented | The step (line 1445 of `.github/workflows/implement.yml`) passes its expressions through `env:`, so its `run:` body is expression-free. |
+| EXPR-002 (implement preflight block) | already-implemented | The cited interpolated index/scope-preflight block is no longer present in `.github/workflows/implement.yml`. |
+| DEBT-001 (`review_autofix.yml` size) | already-implemented | `wc -c .github/workflows/review_autofix.yml` measures 375,898 bytes on the integration branch (382,700 on the default-branch base), against the doc's 473,017 and the 480,000-byte CI guard. `.github/workflows/ci.yml` budget-watch files an `ai:ci-budget` issue at `CI_BUDGET_WORKFLOW_WARN_BYTES` 440,000 (line 3452). This project extracted one more step. |
+| API-001, API-002, BATCH-001, REUSE-001 | rejected | Tagged RISKY_SKIP by the source doc's own API consolidation section. |
+| MERGE-001 | rejected | Tagged NEEDS_VERIFICATION. Issue state can change between the two GraphQL reads, and combining them risks classification parity. |
+| DEAD-001 (`stall_recovery_action_is_terminal`) | rejected | Still defined at line 18635 of `scripts/orchestrate_poll_process.sh`. Removing it would remove an existing identifier, which the naming-immutability rule forbids without explicit instruction, and external sourced callers are not ruled out. |
+| DUP-001, DUP-002 | rejected | Modularization with cross-workflow staging and rollout risk and no defect. The inline fallbacks intentionally survive missing staged helpers. |
+| Speed #3 / Reliability #3 (CI first-failing-test logging) | rejected | The data gap was the absent log archive, not missing emission. It would edit the hot `ci.yml` without a demonstrated defect. |
+| Speed #4 (narrower sync checkout) | rejected | Medium-risk change to checkout semantics, based on one observed run. |
+| Cost #1, #2 and #4; Reliability #5; Prompt Cache & Memory System; AI Memory Health; `GH_API_AUDIT` summary; dispatch-decision logging; queue-time separation | rejected | Measurement-only proposals with no defect identified. They are broad, cross-workflow surfaces, or (Cost #4) a model-policy decision with no cost data. `AI_MEMORY_TELEMETRY` and `CONTEXT_BUDGET_WARN` are already emitted. |
+| Restoring the full-log archive | rejected | `.github/workflows/workflow-log-analysis.yml` already fails open with a warning when the `workflow-log-output` artifact is missing (comment at line 1031). Its absence is runtime artifact state, not a code defect. |
+| Executive Summary / Per-Repo Breakdown / Pipeline Flow Bottlenecks / Metrics Appendix | informational | No action beyond the rows above. |
+| Section 6 summary tables / Safety Tag Legend / Summary Counts / Implement-Stage Handoff; Dead Calls (DEAD-API-###) | informational | Summaries of the rows above; the doc reports no dead calls. |
+
+### `analysis/workflow-optimization-2026-11-28-2.md`
+Source doc: `analysis/workflow-optimization-2026-11-28-2.md`
+Processed: 2026-12-01
+Source commit: `f9b3ff877842fa8effe2e4c4eec3fc061b2efd5d`
+
+| Recommendation | Verdict | Evidence / reason |
+|---|---|---|
+| S1 (restore Semble pickle index from actions/cache) | rejected | It would restore a pickle index (`SEMBLE_INDEX_PATH` in `scripts/build_semble_wrapper.sh`) from a cross-run actions/cache into review/judge jobs that hold secrets and also run untrusted agent processes. That is unsafe deserialization (§6). |
+| S2, measurement part | applied | `CI_SUBTEST_SLOW` per-case timing (`CI_SUBTEST_SLOW_THRESHOLD_MS`, `CI_SUBTEST_SLOW_LIMIT`) in `main()` of `tests/test_security_audit_workflow_contract.py`. Changelog `changelog.d/wfopt-2026-11-28-2-ci-subtest-slow.md`, fragment `agents.d/wfopt-2026-11-28-2-ci-subtest-slow.md`. |
+| S2, lane split | rejected | The doc makes the split depend on the measurement, so it waits until there is data. |
+| C1 step 1 | applied | `claude_calls`, `claude_input_tokens`, `claude_output_tokens`, `claude_cache_write_tokens`, `claude_cache_read_tokens` and `claude_cost_usd` in `RUN_COST_TELEMETRY_FIELDS` (`scripts/cost_audit.py`). Changelog `changelog.d/wfopt-2026-11-28-2-claude-run-telemetry.md`. |
+| C1 step 2 | rejected | Synthetic `usage_available=false` resolver lines carry no counts and would make `compute_cache_hit_rate` return null. |
+| R1 steps 1-2 | applied | `fp_tier` / `integration_sync` tokens on `RESOLVER_TERMINAL` (`_resolver_terminal_emit_record`, `scripts/review_conflict_resolve.sh`), and the collector's `resolver_terminal` parser (`RESOLVER_TERMINAL_LINE`, `scripts/collect_workflow_logs.py`). Changelogs `changelog.d/wfopt-2026-11-28-2-resolver-terminal-fields.md` and `changelog.d/wfopt-2026-11-28-2-resolver-terminal-parser.md`; fragment `agents.d/wfopt-2026-11-28-2-resolver-terminal-fields.md`. |
+| R1 step 3 (same-head breaker) | rejected | Premature until `exit_class` data exists. |
+| R2 | applied | Empty-batch guard in `_cpr_fetch_pr_state_batches` (`.github/workflows/cancel_on_pr_close.yml`): no GraphQL call for an input with no numeric line. Changelog `changelog.d/wfopt-2026-11-28-2-cancel-empty-pr-batch.md`. |
+| R3, collector part | applied | `tier1-*` family in `normalize_workflow_family` (`scripts/collect_workflow_logs.py`). Changelog `changelog.d/wfopt-2026-11-28-2-tier1-family.md`. |
+| R3, consumer mongo-explorer part | rejected | Outside this repository. |
+| R4 | applied | `flagged_by_missing_counts` (`issues`/`empty`/`unmatched`) in `scripts/review_findings_record.py`; `REVIEWER_FINDINGS_LINE` extended in `scripts/collect_workflow_logs.py`. Changelog `changelog.d/wfopt-2026-11-28-2-reviewer-findings-counts.md`, fragment `agents.d/wfopt-2026-11-28-2-reviewer-findings-counts.md`. |
+| M1 | applied | `runs[].ai_memory` run-row summary (`_copy_ai_memory`, `scripts/collect_workflow_logs.py`). Changelog `changelog.d/wfopt-2026-11-28-2-memory-telemetry-summary.md`. |
+| G1 | applied | GraphQL validation-error patterns in `_is_gh_permanent_failure` (`scripts/gh_helpers.sh`). Changelog `changelog.d/wfopt-2026-11-28-2-graphql-permanent-errors.md`. |
+| P1 | applied | `cache_hit_rate_usage_available` and `cache_hit_rate_coverage` (`compute_cache_hit_rate_usage_available`, `scripts/cost_audit.py`). Changelog `changelog.d/wfopt-2026-11-28-2-cache-hit-coverage.md`. |
+| O1 | applied | `failure=` token on backfill skip rows in `scripts/workflow_failure_heal_non_retryable_backfill.sh`. Changelog `changelog.d/wfopt-2026-11-28-2-backfill-skip-failure.md`. |
+| F1 | applied | `runner_wait_seconds_max` / `runner_wait_seconds_sum` in `compute_run_metrics()` (via `_runner_wait_from_jobs`, `scripts/collect_workflow_logs.py`), taken from job timestamps the collector already fetches, with no new API calls. Changelog `changelog.d/wfopt-2026-11-28-2-runner-wait.md`. |
+| GH API "PR read cache" | rejected | The doc recommends no change. |
+| "Semble/Serena assessment" | rejected | The doc recommends no change. |
+| "Loop-lint warnings (PR #9902)" | rejected | Out of scope; they belong to that PR's review. |
+| Doc-dropped "close-cleanup unlinked-run listing" | already-implemented | The `unlinked_active_run_count` / `unlinked_run_listing_jq` block in `.github/workflows/cancel_on_pr_close.yml`. |
+| Doc-dropped "Resolve trusted review support commit cause lines" | already-implemented | Per the prior verdict the doc cites. |

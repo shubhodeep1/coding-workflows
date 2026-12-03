@@ -36,6 +36,15 @@ def test_stall_control_env_defaults_are_declared() -> None:
 	assert "RECOVERY_COUNT_DISTINCT_FINDINGS: ${{ vars.RECOVERY_COUNT_DISTINCT_FINDINGS || 'false' }}" in wf
 
 
+def test_stall_judge_live_review_runs_switch_is_forwarded_with_default_true() -> None:
+	# Issue #10149: every poller step that can reach invoke_stall_judge forwards the switch.
+	wf = _workflow(ORCHESTRATE_POLL_WF)
+	line = "STALL_JUDGE_LIVE_REVIEW_RUNS_ENABLED: ${{ vars.STALL_JUDGE_LIVE_REVIEW_RUNS_ENABLED || 'true' }}"
+	assert wf.count(line) >= 6
+	poller = ORCHESTRATE_POLL_PROCESS.read_text(encoding="utf-8")
+	assert '"${STALL_JUDGE_LIVE_REVIEW_RUNS_ENABLED:-true}"' in poller
+
+
 def test_judge_pr_diff_byte_budgets_are_declared_and_consumed() -> None:
 	wf = _workflow(ORCHESTRATE_POLL_WF)
 	poller = ORCHESTRATE_POLL_PROCESS.read_text(encoding="utf-8")
@@ -217,12 +226,114 @@ def test_unblock_scan_runs_without_tracking_issues() -> None:
 		("UNBLOCK_JUDGE_ESCALATED_RECHECK_HOURS", "24"),
 	):
 		assert f"{name}: ${{{{ vars.{name} || '{default}' }}}}" in step
-	assert (
+	# PR #9839: the head-bound needs-human latch release runs first, so a
+	# released PR is not judged as still blocked by the scan.
+	unblock_head = (
 		'if _is_truthy "${UNBLOCK_SCAN_SWEEP_ONLY:-false}"; then\n'
+		'  # Before the scan, so a released PR is not judged as still blocked.\n'
+		'  release_head_bound_needs_human_latches || echo "NEEDS_HUMAN_HEAD_LATCH outcome=skip reason=error rc=$?"\n'
 		'  run_unblock_scan || echo "UNBLOCK_SCAN outcome=skip reason=error rc=$?"\n'
-		'  exit 0'
-	) in poller
+	)
+	assert unblock_head in poller
+	# The idle-tick check after merge (#8427 P5) follows the scan, then the block exits.
+	unblock_block = poller[poller.index(unblock_head):]
+	unblock_block = unblock_block[:unblock_block.index("\nfi\n")]
+	assert unblock_block.endswith("  exit 0")
+	assert 'run_persist_postmerge_verify || echo "PERSIST postmerge outcome=error reason=rc_$?"' in unblock_block
 	yaml.safe_load(wf)
+
+
+def test_persist_budget_env_defaults_are_declared() -> None:
+	"""Refs #8427 P6: the governor switch and caps default in the workflow env."""
+	wf = _workflow(ORCHESTRATE_POLL_WF)
+	for line in (
+		"PERSIST_BUDGET_ENABLED: ${{ vars.PERSIST_BUDGET_ENABLED || 'false' }}",
+		"PERSIST_MAX_APPROACHES: ${{ vars.PERSIST_MAX_APPROACHES || '3' }}",
+		"PERSIST_MAX_ROUNDS: ${{ vars.PERSIST_MAX_ROUNDS || '5' }}",
+		"PERSIST_MAX_HOURS: ${{ vars.PERSIST_MAX_HOURS || '48' }}",
+		"PERSIST_REPLAN_AFTER_FAILED_ROUNDS: ${{ vars.PERSIST_REPLAN_AFTER_FAILED_ROUNDS || '3' }}",
+	):
+		assert wf.count(line) == 1, line
+	env = yaml.safe_load(wf)["env"]
+	assert env["PERSIST_MAX_ROUNDS"] == "${{ vars.PERSIST_MAX_ROUNDS || '5' }}"
+	assert " acceptance_check.py persist_budget.py " in wf
+	helper = (REPO_ROOT / "scripts" / "persist_budget.py").read_text(encoding="utf-8")
+	for name, default in (
+		("PERSIST_MAX_APPROACHES", 3),
+		("PERSIST_MAX_ROUNDS", 5),
+		("PERSIST_MAX_HOURS", 48),
+		("PERSIST_REPLAN_AFTER_FAILED_ROUNDS", 3),
+	):
+		assert f'("{name}", {default},' in helper, name
+	assert '_flag("PERSIST_BUDGET_ENABLED")' in helper
+
+
+def test_persist_orch_failure_grouping_env_defaults_are_declared() -> None:
+	"""Refs #8427 P8: the grouping switch and windows default in the workflow env."""
+	wf = _workflow(ORCHESTRATE_POLL_WF)
+	for line in (
+		"PERSIST_ORCH_FAILURE_GROUPING_ENABLED: ${{ vars.PERSIST_ORCH_FAILURE_GROUPING_ENABLED || 'false' }}",
+		"PERSIST_ORCH_GROUP_WINDOW_HOURS: ${{ vars.PERSIST_ORCH_GROUP_WINDOW_HOURS || '24' }}",
+		"PERSIST_ORCH_GROUP_MAX_HOURS: ${{ vars.PERSIST_ORCH_GROUP_MAX_HOURS || '12' }}",
+	):
+		assert wf.count(line) == 1, line
+	env = yaml.safe_load(wf)["env"]
+	assert env["PERSIST_ORCH_FAILURE_GROUPING_ENABLED"] == "${{ vars.PERSIST_ORCH_FAILURE_GROUPING_ENABLED || 'false' }}"
+	helper = (REPO_ROOT / "scripts" / "persist_orchestrator.py").read_text(encoding="utf-8")
+	assert 'os.environ.get("PERSIST_ORCH_FAILURE_GROUPING_ENABLED", "false") == "true"' in helper
+	assert "GROUP_WINDOW_HOURS_DEFAULT = 24" in helper and "GROUP_MAX_HOURS_DEFAULT = 12" in helper
+
+
+def test_persist_orch_wave_check_env_defaults_are_declared() -> None:
+	"""Refs #8427 P9: the between-waves check switch and wait default in the workflow env."""
+	wf = _workflow(ORCHESTRATE_POLL_WF)
+	for line in (
+		"PERSIST_ORCH_WAVE_CHECK_ENABLED: ${{ vars.PERSIST_ORCH_WAVE_CHECK_ENABLED || 'false' }}",
+		"PERSIST_ORCH_WAVE_CHECK_MAX_WAIT_MINUTES: ${{ vars.PERSIST_ORCH_WAVE_CHECK_MAX_WAIT_MINUTES || '90' }}",
+	):
+		assert wf.count(line) == 1, line
+	env = yaml.safe_load(wf)["env"]
+	assert env["PERSIST_ORCH_WAVE_CHECK_ENABLED"] == "${{ vars.PERSIST_ORCH_WAVE_CHECK_ENABLED || 'false' }}"
+	assert env["PERSIST_ORCH_WAVE_CHECK_MAX_WAIT_MINUTES"] == "${{ vars.PERSIST_ORCH_WAVE_CHECK_MAX_WAIT_MINUTES || '90' }}"
+	helper = (REPO_ROOT / "scripts" / "persist_orchestrator.py").read_text(encoding="utf-8")
+	assert 'os.environ.get("PERSIST_ORCH_WAVE_CHECK_ENABLED", "false") == "true"' in helper
+	assert "WAVE_CHECK_MAX_WAIT_MINUTES_DEFAULT = 90" in helper
+	poller = ORCHESTRATE_POLL_PROCESS.read_text(encoding="utf-8")
+	assert 'if [ "${PERSIST_ORCH_WAVE_CHECK_ENABLED:-false}" != "true" ]; then' in poller
+
+
+def test_persist_orch_redecompose_env_defaults_and_optional_prompts_are_declared() -> None:
+	"""Refs #8427 P10: the re-decompose switch and cap default in the workflow
+	env, the helper and the poller; its prompts are staged optionally."""
+	wf = _workflow(ORCHESTRATE_POLL_WF)
+	for line in (
+		"PERSIST_ORCH_REDECOMPOSE_ENABLED: ${{ vars.PERSIST_ORCH_REDECOMPOSE_ENABLED || 'false' }}",
+		"PERSIST_ORCH_MAX_REDECOMPOSE: ${{ vars.PERSIST_ORCH_MAX_REDECOMPOSE || '2' }}",
+	):
+		assert wf.count(line) == 1, line
+	env = yaml.safe_load(wf)["env"]
+	assert env["PERSIST_ORCH_REDECOMPOSE_ENABLED"] == "${{ vars.PERSIST_ORCH_REDECOMPOSE_ENABLED || 'false' }}"
+	assert env["PERSIST_ORCH_MAX_REDECOMPOSE"] == "${{ vars.PERSIST_ORCH_MAX_REDECOMPOSE || '2' }}"
+	helper = (REPO_ROOT / "scripts" / "persist_orchestrator.py").read_text(encoding="utf-8")
+	assert 'os.environ.get("PERSIST_ORCH_REDECOMPOSE_ENABLED", "false") == "true"' in helper
+	assert "REDECOMPOSE_MAX_DEFAULT = 2" in helper
+	poller = ORCHESTRATE_POLL_PROCESS.read_text(encoding="utf-8")
+	assert '[ "${PERSIST_ORCH_REDECOMPOSE_ENABLED:-false}" = "true" ] || return 0' in poller
+	assert 'porb_max="${PERSIST_ORCH_MAX_REDECOMPOSE:-2}"' in poller
+	start = wf.index("for revise_asset in ")
+	loop = wf[start:wf.index("          done\n", start)]
+	for asset in ("prompts/mode-judge-revise-option.txt", "prompts/_templates/mode-judge-revise-option.txt",
+			"prompts/mode-orchestrate-revise.txt", "prompts/_templates/mode-orchestrate-revise.txt"):
+		assert asset in loop.split("\n", 1)[0], asset
+		assert (REPO_ROOT / asset).is_file(), asset
+	assert '.codex-workflow-src-main/${revise_asset}' in loop
+	assert '[ -f "${asset_src}" ] || continue' in loop and "::error::" not in loop and "exit 1" not in loop
+	# persist_orchestrator.py and orchestrate_lib.py are already staged.
+	staged = wf[wf.index("for f in gh_helpers.sh "):]
+	staged = staged[: staged.index("; do")]
+	assert " persist_orchestrator.py " in staged and " orchestrate_lib.py " in staged
+	assert (REPO_ROOT / "prompts" / "mode-judge-revise-option.txt").read_bytes() == (REPO_ROOT / "prompts" / "_templates" / "mode-judge-revise-option.txt").read_bytes()
+	assert (REPO_ROOT / "prompts" / "mode-orchestrate-revise.txt").read_bytes() == (REPO_ROOT / "prompts" / "_templates" / "mode-orchestrate-revise.txt").read_bytes()
 
 
 WIDENED_GATE = (
@@ -362,10 +473,22 @@ def test_standalone_recovery_sweep_runs_without_tracking_issues() -> None:
 	assert run.index("exit 0") < run.index("bash scripts/orchestrate_poll_process.sh")
 	# The poller mode runs recovery only and sits after the other sweep modes.
 	# Caps are primed first so idle-tick dispatches honour concurrency_caps.yml.
+	# The persistence-budget queue-pause interval is recorded right after the
+	# caps prime (stuck-backlog Phase 3c; see tests/test_queue_backpressure.py).
 	block = (
 		STANDALONE_SWEEP_POLLER_GUARD
 		+ '\n  prime_phase_concurrency_snapshot ".github/ai/concurrency_caps.yml"'
-		+ "\n  run_standalone_stall_recovery\n  exit 0\nfi"
+		+ "\n  # Queue-pause interval for the persistence budget (stuck-backlog Phase 3c)."
+		+ "\n  queue_backpressure_record_pause_interval || true"
+		+ "\n  run_standalone_stall_recovery"
+		# Issue #10458: the review runner-lost re-run pass runs right after recovery.
+		+ "\n  # Issue #10458: after recovery, re-run review runs that lost their runner."
+		+ "\n  run_review_runner_lost_rerun || true"
+		# Issue #9481: the triage-only close sweep gates stuck ai:check-triage issues.
+		+ "\n  # Issue #9481: gate stuck ai:check-triage issues (any phase) on idle ticks"
+		+ "\n  # too; this step forwards the full poller's env, so the kill switches apply."
+		+ '\n  close_merged_issues_sweep triage_only || echo "CLOSE_MERGED_SWEEP outcome=skip reason=error mode=triage_only rc=$?"'
+		+ "\n  exit 0\nfi"
 	)
 	assert poller.count(block) == 1
 	assert poller.index('if _is_truthy "${UNBLOCK_SCAN_SWEEP_ONLY:-false}"; then') < poller.index(block)
@@ -402,6 +525,127 @@ def test_validation_harness_hold_env_is_wired_into_both_poller_steps() -> None:
 	assert '_validation_harness_int_config VALIDATION_HARNESS_HOLD_MAX_DAYS 14 1 365' in poller
 	assert '_validation_harness_int_config VALIDATION_HARNESS_MAX_RESUMES_PER_FP 2 0 100' in poller
 	assert '_validation_harness_int_config VALIDATION_HARNESS_MAX_RESUMES 4 0 100' in poller
+	yaml.safe_load(wf)
+
+
+DEPENDENCY_WAIT_ENV_LINES = (
+	"DEPENDENCY_WAIT_RESUME_ENABLED: ${{ vars.DEPENDENCY_WAIT_RESUME_ENABLED || 'true' }}",
+	"DEPENDENCY_WAIT_ESCALATE_DAYS: ${{ vars.DEPENDENCY_WAIT_ESCALATE_DAYS || '7' }}",
+)
+
+
+def test_dependency_wait_env_is_wired_into_both_poller_steps() -> None:
+	"""Refs #8291 (P8c): the security-dependency hold switches reach every full-poller step."""
+	wf = _workflow(ORCHESTRATE_POLL_WF)
+	for step_name in ("Process each tracking issue", STANDALONE_SWEEP_STEP):
+		block = _step_block(wf, step_name)
+		for line in DEPENDENCY_WAIT_ENV_LINES:
+			assert block.count(line) == 1, (step_name, line)
+	poller = ORCHESTRATE_POLL_PROCESS.read_text(encoding="utf-8")
+	assert 'case "$(printf \'%s\' "${DEPENDENCY_WAIT_RESUME_ENABLED:-true}" | tr \'[:upper:]\' \'[:lower:]\')" in' in poller
+	assert '[[ "${DEPENDENCY_WAIT_ESCALATE_DAYS:-7}" =~ ^[0-9]{1,4}$ ]]' in poller
+	security_dependency = (REPO_ROOT / "scripts" / "security_dependency.py").read_text(encoding="utf-8")
+	assert 'os.environ.get("DEPENDENCY_WAIT_RESUME_ENABLED", "true")' in security_dependency
+	yaml.safe_load(wf)
+
+
+DEPENDENCY_WAIT_RESUME_STEP = "Resume dependency waits"
+
+
+def test_dependency_wait_resume_step_runs_before_tracking_gate() -> None:
+	"""Refs #8291 (P8b): the resume scan runs every tick, fail-open, before the tracking-issue early exit."""
+	wf = _workflow(ORCHESTRATE_POLL_WF)
+	steps = yaml.safe_load(wf)["jobs"]["poll"]["steps"]
+	names = [step.get("name") for step in steps]
+	step = steps[names.index(DEPENDENCY_WAIT_RESUME_STEP)]
+	assert (
+		names.index("Stage gh retry helper")
+		< names.index("Release merge-queued PRs (merge train backstop)")
+		< names.index(DEPENDENCY_WAIT_RESUME_STEP)
+		< names.index("Find active tracking issues")
+	)
+	assert "if" not in step
+	assert step.get("continue-on-error") is True
+	assert step["env"] == {
+		"GH_TOKEN": "${{ secrets.GH_PAT }}",
+		"GITHUB_REPOSITORY": "${{ github.repository }}",
+		"DEPENDENCY_WAIT_RESUME_ENABLED": "${{ vars.DEPENDENCY_WAIT_RESUME_ENABLED || 'true' }}",
+		"DEPENDENCY_WAIT_ESCALATE_DAYS": "${{ vars.DEPENDENCY_WAIT_ESCALATE_DAYS || '7' }}",
+	}
+	run = step["run"]
+	assert 'helper=".codex-workflow-src/scripts/dependency_wait_resume.py"' in run
+	assert 'if [ ! -f "${helper}" ] || [ -L "${helper}" ]; then' in run
+	assert "::notice::DEPENDENCY_WAIT_RESUME op=scan outcome=skip reason=helper_missing" in run
+	assert run.index("exit 0") < run.index("python3 -I -B")
+	assert 'PYTHONDONTWRITEBYTECODE=1 python3 -I -B "${helper}" scan --repo "${GITHUB_REPOSITORY}"' in run
+	assert (REPO_ROOT / "scripts" / "dependency_wait_resume.py").is_file()
+
+
+def test_dependency_wait_resume_log_prefix_is_registered() -> None:
+	agents_text = _agents_text_with_fragments()
+	assert "- `DEPENDENCY_WAIT_RESUME`" in agents_text
+	assert "LOG_PREFIX.name=DEPENDENCY_WAIT_RESUME" in agents_text
+
+
+HARNESS_HEAL_AUTO_REVALIDATE_ENV_LINES = (
+	"HARNESS_HEAL_AUTO_REVALIDATE_ENABLED: ${{ vars.HARNESS_HEAL_AUTO_REVALIDATE_ENABLED || 'true' }}",
+)
+
+
+def test_harness_heal_auto_revalidate_env_is_wired_into_both_poller_steps() -> None:
+	"""Refs #8291 (P7b): the auto-revalidate switch reaches every step that runs the full poller."""
+	wf = _workflow(ORCHESTRATE_POLL_WF)
+	for step_name in ("Process each tracking issue", STANDALONE_SWEEP_STEP):
+		block = _step_block(wf, step_name)
+		for line in HARNESS_HEAL_AUTO_REVALIDATE_ENV_LINES:
+			assert line in block, (step_name, line)
+	poller = ORCHESTRATE_POLL_PROCESS.read_text(encoding="utf-8")
+	assert 'case "$(printf \'%s\' "${HARNESS_HEAL_AUTO_REVALIDATE_ENABLED:-}" | tr \'[:upper:]\' \'[:lower:]\')" in' in poller
+	assert "harness_heal_auto_revalidate() {" in poller
+	yaml.safe_load(wf)
+
+
+def test_harness_heal_auto_revalidate_log_prefix_is_registered() -> None:
+	agents_text = _agents_text_with_fragments()
+	assert "- `HARNESS_HEAL_AUTO_REVALIDATE`" in agents_text
+	assert "LOG_PREFIX.name=HARNESS_HEAL_AUTO_REVALIDATE" in agents_text
+
+
+RELEASE_BLOCKER_POLLER_ENV_LINES = (
+	"RELEASE_BLOCKER_HEAL_ENABLED: ${{ vars.RELEASE_BLOCKER_HEAL_ENABLED || 'true' }}",
+	"RELEASE_BLOCKER_HEAL_PY: scripts/workflow_failure_heal.py",
+)
+
+
+def test_release_blocker_reporter_env_is_wired_into_both_poller_steps() -> None:
+	"""Refs #8291: the poller's release-blocker reporter switches reach every full-poller step."""
+	wf = _workflow(ORCHESTRATE_POLL_WF)
+	for step_name in ("Process each tracking issue", STANDALONE_SWEEP_STEP):
+		block = _step_block(wf, step_name)
+		for line in RELEASE_BLOCKER_POLLER_ENV_LINES:
+			assert line in block, (step_name, line)
+	assert "workflow_failure_heal.py" in wf
+	poller = ORCHESTRATE_POLL_PROCESS.read_text(encoding="utf-8")
+	assert 'RELEASE_BLOCKER_HEAL_ENABLED="${RELEASE_BLOCKER_HEAL_ENABLED:-true}"' in poller
+	assert 'RELEASE_BLOCKER_HEAL_PY="${RELEASE_BLOCKER_HEAL_PY:-${ORCH_SCRIPTS_ROOT}/workflow_failure_heal.py}"' in poller
+	assert 'RELEASE_BLOCKER_POLLER_PRODUCER_FILE="internal-orchestrate-poll.yml"' in poller
+	heal = (REPO_ROOT / "scripts" / "workflow_failure_heal.py").read_text(encoding="utf-8")
+	assert '"internal-orchestrate-poll.yml"' in heal
+
+
+def test_final_merge_auto_resume_switch_is_wired_into_both_poller_steps() -> None:
+	"""Issue #8984: the auto-resume switch defaults on in every full-poller step."""
+	wf = _workflow(ORCHESTRATE_POLL_WF)
+	line = "FINAL_MERGE_AUTO_RESUME_ENABLED: ${{ vars.FINAL_MERGE_AUTO_RESUME_ENABLED || 'true' }}"
+	assert wf.count(line) == 2
+	for step_name in ("Process each tracking issue", STANDALONE_SWEEP_STEP):
+		assert line in _step_block(wf, step_name), step_name
+	poller = ORCHESTRATE_POLL_PROCESS.read_text(encoding="utf-8")
+	assert 'if is_truthy "${FINAL_MERGE_AUTO_RESUME_ENABLED:-true}"; then' in poller
+	assert '.final_merge_failure_kind = "final_merge_exhausted"' in poller
+	agents_text = _agents_text_with_fragments()
+	assert "- `FINAL_MERGE_AUTO_RESUME`" in agents_text
+	assert "LOG_PREFIX.name=FINAL_MERGE_AUTO_RESUME" in agents_text
 	yaml.safe_load(wf)
 
 
@@ -584,8 +828,35 @@ def test_standalone_stall_probe_log_prefix_is_registered() -> None:
 	assert "LOG_PREFIX.name=STANDALONE_STALL_PROBE" in agents_text
 
 
+def test_promote_cycle_runner_wait_retry_step_is_wired() -> None:
+	"""Issue #10037 (G2): the poller retries a runner_wait_long promote skip."""
+	wf = _workflow()
+	step = _step_block(wf, "Retry a promote cycle skipped for a long runner wait")
+	assert wf.index("      - name: Run worktree registry GC\n") < wf.index("      - name: Retry a promote cycle skipped for a long runner wait\n")
+	# !cancelled(): an earlier failed step in the poll job must not drop the retry.
+	assert "        if: ${{ !cancelled() && github.repository == 'shubhodeep1/coding-workflows' }}\n" in step
+	assert "        continue-on-error: true\n" in step
+	assert "          GH_TOKEN: ${{ secrets.GH_PAT }}\n" in step
+	assert '          PROMOTE_CYCLE_RETRY_CHECK_ONLY: "true"\n' in step
+	assert "          PROMOTE_CYCLE_ENABLED: ${{ vars.PROMOTE_CYCLE_ENABLED || 'true' }}\n" in step
+	assert "          RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES: ${{ vars.RELEASE_GATE_MAX_RUNNER_WAIT_MINUTES || '30' }}\n" in step
+	assert "          ZOMBIE_RUN_MAX_QUEUED_HOURS: ${{ vars.ZOMBIE_RUN_MAX_QUEUED_HOURS || '24' }}\n" in step
+	# Issue #10266: the same step retries a gate runner-wait self-cancel, capped at that many [cycle-retry] runs in 24 h on any tip.
+	assert "          PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX: ${{ vars.PROMOTE_CYCLE_GATE_CANCEL_RETRY_MAX || '3' }}\n" in step
+	assert 'src=".codex-workflow-src/scripts/promote_main_cycle.sh"' in step
+	assert "grep -q 'PROMOTE_CYCLE_RETRY_CHECK_ONLY' \"${src}\"" in step
+	assert 'install -m 0755 "${src}" scripts/promote_main_cycle.sh' in step
+	assert step.index("install -m 0755") < step.index("          bash scripts/promote_main_cycle.sh\n")
+	script = (REPO_ROOT / "scripts" / "promote_main_cycle.sh").read_text(encoding="utf-8")
+	assert 'PROMOTE_CYCLE_RETRY_CHECK_ONLY="${PROMOTE_CYCLE_RETRY_CHECK_ONLY:-false}"' in script
+
+
 def main() -> int:
 	test_stall_control_env_defaults_are_declared()
+	test_persist_budget_env_defaults_are_declared()
+	test_persist_orch_failure_grouping_env_defaults_are_declared()
+	test_persist_orch_wave_check_env_defaults_are_declared()
+	test_persist_orch_redecompose_env_defaults_and_optional_prompts_are_declared()
 	test_stall_recovery_prompt_is_bootstrapped_with_main_fallback()
 	test_ai_memory_schema_bootstrap_includes_revalidate_lifecycle_assets()
 	test_orchestrate_workflow_ai_memory_schema_bootstrap_includes_revalidate_lifecycle_assets()
@@ -600,9 +871,17 @@ def main() -> int:
 	test_standalone_recovery_sweep_runs_without_tracking_issues()
 	test_engine_and_claude_steps_run_on_idle_ticks_when_needed()
 	test_validation_harness_hold_env_is_wired_into_both_poller_steps()
+	test_dependency_wait_env_is_wired_into_both_poller_steps()
+	test_dependency_wait_resume_step_runs_before_tracking_gate()
+	test_dependency_wait_resume_log_prefix_is_registered()
+	test_harness_heal_auto_revalidate_env_is_wired_into_both_poller_steps()
+	test_harness_heal_auto_revalidate_log_prefix_is_registered()
+	test_release_blocker_reporter_env_is_wired_into_both_poller_steps()
+	test_final_merge_auto_resume_switch_is_wired_into_both_poller_steps()
 	test_worktree_registry_helpers_and_gc_are_wired_into_poller_workflow()
 	test_find_tracking_step_maps_standalone_recovery_switch()
 	test_standalone_stall_probe_log_prefix_is_registered()
+	test_promote_cycle_runner_wait_retry_step_is_wired()
 	# CI runs this file directly, so run the probe cases here too (#7284).
 	import tempfile
 

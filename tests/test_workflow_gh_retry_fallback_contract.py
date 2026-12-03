@@ -3,12 +3,15 @@
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -19,6 +22,10 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 COMPREHENSIVE_RELEASE_GH_API_HELPER = REPO_ROOT / "scripts" / "comprehensive_test_and_release_gh_api.sh"
 DISPATCH_WATCH_HELPER = REPO_ROOT / "scripts" / "dispatch_and_watch_workflow_run.sh"
 SOURCE_LINE = 'source scripts/gh_helpers.sh 2>/dev/null || true'
+# clarify.yml sources the verified support bundle copy (stuck-states plan P2a);
+# the `:-scripts` default keeps the kill-switch path identical to SOURCE_LINE.
+SUPPORT_SOURCE_LINE = 'source "${SUPPORT_SCRIPTS_DIR:-scripts}/gh_helpers.sh" 2>/dev/null || true'
+SOURCE_LINES = (SOURCE_LINE, SUPPORT_SOURCE_LINE)
 FALLBACK_LINE = 'type gh_retry >/dev/null 2>&1 || gh_retry() { "$@"; }'
 SAFE_GH_JQ_LINE = 'type _safe_gh_jq >/dev/null 2>&1 || _safe_gh_jq() {'
 TARGET_STEPS = (
@@ -122,7 +129,7 @@ def _step_lines(relative_path: str, step_name: str) -> list[str]:
 def test_targeted_optional_source_blocks_define_local_gh_retry_fallback() -> None:
 	for relative_path, step_name in TARGET_STEPS:
 		lines = _step_lines(relative_path, step_name)
-		source_idx = next((i for i, line in enumerate(lines) if SOURCE_LINE in line), -1)
+		source_idx = next((i for i, line in enumerate(lines) if any(source_line in line for source_line in SOURCE_LINES)), -1)
 		fallback_idx = next((i for i, line in enumerate(lines) if FALLBACK_LINE in line), -1)
 		call_idx = next(
 			(
@@ -156,7 +163,7 @@ def test_safe_fetch_steps_define_canonical_safe_gh_jq_fallback() -> None:
 	for relative_path, step_name in SAFE_FETCH_STEPS:
 		block = _step_block(_workflow_text(relative_path), step_name)
 
-		assert SOURCE_LINE in block
+		assert any(source_line in block for source_line in SOURCE_LINES)
 		assert FALLBACK_LINE in block
 		assert SAFE_GH_JQ_LINE in block
 		assert 'if ! _tmpf=$(mktemp "${TMPDIR:-/tmp}/_safe_gh_jq.XXXXXX" 2>/dev/null); then' in block
@@ -410,7 +417,7 @@ GH_API_RETRY_SHIM = (
 GH_API_RETRY_MIGRATED_STEPS = {
 	"review_autofix.yml": ("Resolve trusted review support commit", "Evaluate review gate"),
 	"validate.yml": ("Authorize explicit validation target",),
-	"implement.yml": ("Precheck approval phase label", "Safety check for existing PR"),
+	"implement.yml": ("Precheck approval phase label", "Safety check for existing PR", "Fetch issue comments"),
 	"orchestrate_clarify_respond.yml": ("Check orchestrator metadata",),
 	"security-audit.yml": ("Resolve trusted audit support commit", "Resolve audit target"),
 	"review_autofix_sweep.yml": ("Enumerate open PRs and dispatch internal-review.yml",),
@@ -504,6 +511,182 @@ def test_sweep_snapshot_failure_is_not_no_active_runs() -> None:
 	assert "snapshot_incomplete=${active_snapshot_incomplete}" in step
 
 
+SWEEP_DISPATCH_STEP = "Enumerate open PRs and dispatch internal-review.yml"
+
+
+def _sweep_dispatch_step() -> str:
+	return _gh_api_retry_step(_gh_api_retry_workflow("review_autofix_sweep.yml"), SWEEP_DISPATCH_STEP)
+
+
+def test_sweep_snapshot_parse_failure_is_not_no_active_runs() -> None:
+	step = _sweep_dispatch_step()
+	if_at = step.index('if snapshot_json="$(')
+	else_at = step.index("\n            else\n", if_at)
+	fi_at = step.index("\n            fi", else_at)
+	else_body = step[else_at + len("\n            else\n"):fi_at]
+	statements = [line.strip() for line in else_body.splitlines() if line.strip() and not line.strip().startswith("#")]
+	# $? must be read before any other statement overwrites it.
+	assert statements[0] == "snap_parse_rc=$?", statements
+	assert "snapshot_json='{}'" in statements
+	assert "active_snapshot_incomplete=true" in statements
+	warning = [s for s in statements if "AUTOFIX_SWEEP_SNAPSHOT_INCOMPLETE" in s]
+	assert warning == [
+		'echo "::warning::AUTOFIX_SWEEP_SNAPSHOT_INCOMPLETE workflow=${workflow} status=parse rc=${snap_parse_rc}"'
+	], warning
+	# Never log raw API content.
+	assert "snap_raw" not in warning[0] and "snapshot_json" not in warning[0]
+	assert step.index("local snap_parse_rc") < if_at
+
+
+def _run_sweep_snapshot_with_listing(listing: str) -> subprocess.CompletedProcess[str]:
+	step = _sweep_dispatch_step()
+	start = step.index("active_snapshot_incomplete=false")
+	end = step.index("for wf in internal-review.yml review_autofix.yml; do", start)
+	body = step[start:end]
+	with tempfile.TemporaryDirectory() as tempdir:
+		script = "\n".join(
+			(
+				"declare -A active_review_runs=()",
+				"sweep_default_branch=main",
+				"REPOSITORY=o/r",
+				"READ_TOKEN=x",
+				"SWEEP_STALE_QUEUED_MINUTES=0",
+				f"RUNNER_TEMP={tempdir}",
+				f"gh_api_retry() {{ printf '%s' '{listing}'; }}",
+				body,
+				"snapshot_active_review_runs internal-review.yml",
+				'echo "FLAG=${active_snapshot_incomplete}"',
+			)
+		)
+		return subprocess.run(["bash", "-euo", "pipefail", "-c", script], capture_output=True, text=True, check=False)
+
+
+def test_sweep_snapshot_parse_failure_marks_incomplete_behaviour() -> None:
+	# Fail loudly instead of passing silently when the tools are missing.
+	assert shutil.which("jq") is not None, "jq is required for the sweep snapshot behavioural test"
+	assert shutil.which("bash") is not None, "bash is required for the sweep snapshot behavioural test"
+	truncated = _run_sweep_snapshot_with_listing('{"workflow_runs":[')
+	assert truncated.returncode == 0, truncated.stderr
+	assert "FLAG=true" in truncated.stdout, truncated.stdout
+	assert "AUTOFIX_SWEEP_SNAPSHOT_INCOMPLETE workflow=internal-review.yml status=parse rc=" in truncated.stdout
+	assert "status=parse rc=0" not in truncated.stdout
+	assert "workflow_runs" not in truncated.stdout
+	# Control: a valid empty listing is still "no active runs".
+	empty = _run_sweep_snapshot_with_listing('{"workflow_runs":[]}')
+	assert empty.returncode == 0, empty.stderr
+	assert "FLAG=false" in empty.stdout, empty.stdout
+	assert "status=parse" not in empty.stdout
+
+
+# ---------------------------------------------------------------------------
+# implement.yml "Fetch issue comments" waits out a rate limit (issue #9858).
+# ---------------------------------------------------------------------------
+
+IMPLEMENT_FETCH_COMMENTS_STEP = "Fetch issue comments"
+IMPLEMENT_FETCH_COMMENTS_READ = (
+	'gh_api_retry --paginate "repos/${{ github.repository }}/issues/${ISSUE_NUMBER}/comments?per_page=100"'
+)
+IMPLEMENT_FETCH_COMMENTS_READ_ERROR = "::error::Unable to read issue comments (GitHub API unavailable or rate-limited)."
+IMPLEMENT_FETCH_COMMENTS_APPROVAL_ERROR = "Unable to fetch triggering approval comment from issue comments."
+
+# Fake gh: rate limited until the simulated clock (real time plus the offset
+# in FAKE_CLOCK) reaches FAKE_RESET; `gh api rate_limit` reports FAKE_RESET.
+_FAKE_RATE_LIMITED_GH = """#!/usr/bin/env bash
+if [ "${1:-}" = api ] && [ "${2:-}" = rate_limit ]; then
+	printf '%s\\n' "${FAKE_RESET}"
+	exit 0
+fi
+now=$(( $(date +%s) + $(cat "${FAKE_CLOCK}") ))
+if [ "${now}" -lt "${FAKE_RESET}" ]; then
+	echo "gh: API rate limit exceeded for user ID 1. (HTTP 403)" >&2
+	exit 1
+fi
+cat "${FAKE_COMMENTS_FILE}"
+"""
+
+
+def _implement_fetch_comments_step() -> str:
+	return _gh_api_retry_step(_gh_api_retry_workflow("implement.yml"), IMPLEMENT_FETCH_COMMENTS_STEP)
+
+
+def _run_implement_fetch_issue_comments(*, reset_offset: int, comments_json: str, approval_id: str) -> tuple[subprocess.CompletedProcess[str], str, str]:
+	assert shutil.which("jq") is not None, "jq is required for the implement fetch-comments behavioural test"
+	assert shutil.which("bash") is not None, "bash is required for the implement fetch-comments behavioural test"
+	body = textwrap.dedent(_implement_fetch_comments_step().split("        run: |\n", 1)[1])
+	body = body.replace("${{ github.repository }}", "o/r")
+	with tempfile.TemporaryDirectory() as tempdir_name:
+		return _run_implement_fetch_issue_comments_in(Path(tempdir_name), body, reset_offset=reset_offset, comments_json=comments_json, approval_id=approval_id)
+
+
+def _run_implement_fetch_issue_comments_in(tempdir: Path, body: str, *, reset_offset: int, comments_json: str, approval_id: str) -> tuple[subprocess.CompletedProcess[str], str, str]:
+	bin_dir = tempdir / "bin"
+	bin_dir.mkdir()
+	_write_executable(bin_dir / "gh", _FAKE_RATE_LIMITED_GH)
+	clock = tempdir / "clock"
+	clock.write_text("0", encoding="utf-8")
+	comments_src = tempdir / "comments_src.json"
+	comments_src.write_text(comments_json, encoding="utf-8")
+	comments_file = tempdir / "c.json"
+	env = {
+		k: v
+		for k, v in os.environ.items()
+		if not k.startswith(("TG_", "GH_RETRY", "GH_API_RETRY", "PERSIST_JOURNAL"))
+	}
+	env.update(
+		{
+			"PATH": f"{bin_dir}{os.pathsep}{env.get('PATH', '')}",
+			"GH_API_RETRY_HELPERS": str(REPO_ROOT / "scripts" / "gh_helpers.sh"),
+			"ISSUE_NUMBER": "1",
+			"ISSUE_COMMENTS_FILE": str(comments_file),
+			"APPROVAL_COMMENT_ID": approval_id,
+			"TMPDIR": str(tempdir),
+			"GH_RATE_LIMIT_BREAKER_FILE": str(tempdir / "breaker"),
+			"PYTHONDONTWRITEBYTECODE": "1",
+			"FAKE_CLOCK": str(clock),
+			"FAKE_RESET": str(int(time.time()) + reset_offset),
+			"FAKE_COMMENTS_FILE": str(comments_src),
+		}
+	)
+	# Simulated clock: sleeping only moves FAKE_CLOCK forward.
+	prefix = 'sleep() { echo $(( $(cat "${FAKE_CLOCK}") + $1 )) > "${FAKE_CLOCK}"; }\n'
+	result = subprocess.run(["bash", "-c", prefix + body], env=env, capture_output=True, text=True, check=False, cwd=tempdir)
+	output = result.stdout + result.stderr
+	comments_text = comments_file.read_text(encoding="utf-8") if comments_file.exists() else ""
+	return result, comments_text, output
+
+
+def test_implement_fetch_issue_comments_uses_gh_api_retry_and_keeps_stderr() -> None:
+	step = _implement_fetch_comments_step()
+	assert IMPLEMENT_FETCH_COMMENTS_READ in step
+	assert 'gh api --paginate "repos/${{ github.repository }}/issues/${ISSUE_NUMBER}/comments' not in step
+	assert "} 2>/dev/null; then" not in step
+	assert IMPLEMENT_FETCH_COMMENTS_READ_ERROR in step
+	assert IMPLEMENT_FETCH_COMMENTS_APPROVAL_ERROR in step
+
+
+def test_implement_fetch_issue_comments_waits_out_primary_rate_limit() -> None:
+	comments = '[{"id": 7, "body": "hi"}, {"id": 42, "body": "/approved"}]'
+	result, comments_text, output = _run_implement_fetch_issue_comments(reset_offset=300, comments_json=comments, approval_id="42")
+	assert result.returncode == 0, output
+	ids = [c["id"] for c in json.loads(comments_text)]
+	assert 42 in ids
+	assert "GH_API_RETRY outcome=retry kind=primary bucket=core" in result.stderr, output
+
+
+def test_implement_fetch_issue_comments_reports_read_failure_separately() -> None:
+	# Reset beyond the helper's 600 s maximum wait: every read fails.
+	result, _, output = _run_implement_fetch_issue_comments(reset_offset=5000, comments_json="[]", approval_id="42")
+	assert result.returncode == 1, output
+	assert IMPLEMENT_FETCH_COMMENTS_READ_ERROR in output
+	assert IMPLEMENT_FETCH_COMMENTS_APPROVAL_ERROR in output
+	assert "outcome=gave_up" in result.stderr, output
+	# Control: the read works but the approval comment is absent.
+	result, _, output = _run_implement_fetch_issue_comments(reset_offset=-100, comments_json='[{"id": 7, "body": "hi"}]', approval_id="42")
+	assert result.returncode == 1, output
+	assert IMPLEMENT_FETCH_COMMENTS_APPROVAL_ERROR in output
+	assert IMPLEMENT_FETCH_COMMENTS_READ_ERROR not in output
+
+
 def test_idempotent_marker_never_rides_on_creates() -> None:
 	offenders = []
 	for path in list((REPO_ROOT / "scripts").glob("*.sh")) + list((REPO_ROOT / ".github" / "workflows").glob("*.yml")):
@@ -513,6 +696,145 @@ def test_idempotent_marker_never_rides_on_creates() -> None:
 			if any(token in line for token in ("gh issue create", "gh pr create", "gh issue comment", "gh pr comment", "/comments", "gh release create")):
 				offenders.append(f"{path.name}:{number}")
 	assert offenders == []
+
+
+# ---------------------------------------------------------------------------
+# cancel_on_pr_close.yml skips the PR-state GraphQL lookup when a batch has no
+# PR numbers (workflow-optimization-2026-11-28-2, finding R2; issue #10291).
+# ---------------------------------------------------------------------------
+
+CANCEL_PR_CLOSE_WORKFLOW = ".github/workflows/cancel_on_pr_close.yml"
+CANCEL_PR_CLOSE_STEP = "Cancel queued/in-progress runs for closed PR branch"
+CANCEL_PR_STATE_SKIP_LINE = "Scheduled close cleanup: no PR-linked active runs; skipping PR-state lookup."
+CANCEL_PR_STATE_EMPTY_SELECTION = "repository(owner:$owner,name:$name){}}"
+
+# Stub gh_retry: log each GraphQL query (one line per call) and answer with an
+# OPEN state for every pullRequest alias the query asks for.
+_CANCEL_PR_STATE_GH_RETRY_STUB = """gh_retry()
+{
+	local stub_arg stub_query=""
+	for stub_arg in "$@"; do
+		case "${stub_arg}" in
+			query=*) stub_query="${stub_arg#query=}" ;;
+		esac
+	done
+	printf '%s\\n' "${stub_query}" >> "${CANCEL_TEST_CALLS_LOG}"
+	local stub_numbers
+	stub_numbers="$(grep -o 'pullRequest(number:[0-9]*' <<< "${stub_query}" | sed 's/.*://' || true)"
+	jq -n --arg nums "${stub_numbers}" '{data: {repository: ([$nums | split("\\n")[] | select(length > 0) | {key: ("pr_" + .), value: {number: tonumber, state: "OPEN"}}] | from_entries)}}'
+}
+"""
+
+
+def _cancel_pr_state_batches_function() -> str:
+	block = _step_block(_workflow_text(CANCEL_PR_CLOSE_WORKFLOW), CANCEL_PR_CLOSE_STEP)
+	marker = "          _cpr_fetch_pr_state_batches()\n"
+	assert block.count(marker) == 1, "cancel_on_pr_close.yml must define _cpr_fetch_pr_state_batches exactly once"
+	start = block.index(marker)
+	end = block.index("\n          }\n", start)
+	return textwrap.dedent(block[start:end + len("\n          }\n")])
+
+
+def _run_cancel_pr_state_batches(numbers_content: str) -> tuple[subprocess.CompletedProcess[str], list[str], str]:
+	assert shutil.which("jq") is not None, "jq is required for the cancel PR-state batch behavioural test"
+	assert shutil.which("bash") is not None, "bash is required for the cancel PR-state batch behavioural test"
+	function_text = _cancel_pr_state_batches_function()
+	with tempfile.TemporaryDirectory() as tempdir_name:
+		tempdir = Path(tempdir_name)
+		numbers_file = tempdir / "pr-numbers.txt"
+		numbers_file.write_bytes(numbers_content.encode("utf-8"))
+		output_file = tempdir / "pr-states.json"
+		calls_log = tempdir / "calls.log"
+		calls_log.write_text("", encoding="utf-8")
+		cleanup_dir = tempdir / "cleanup"
+		cleanup_dir.mkdir()
+		script = "\n".join(
+			(
+				'REPOSITORY="o/r"',
+				'cleanup_tmp_dir="${CANCEL_TEST_CLEANUP_DIR}"',
+				_CANCEL_PR_STATE_GH_RETRY_STUB,
+				function_text,
+				'_cpr_fetch_pr_state_batches "${CANCEL_TEST_NUMBERS_FILE}" "${CANCEL_TEST_OUTPUT_FILE}"',
+			)
+		)
+		env = os.environ.copy()
+		env.update(
+			{
+				"CANCEL_TEST_CLEANUP_DIR": str(cleanup_dir),
+				"CANCEL_TEST_NUMBERS_FILE": str(numbers_file),
+				"CANCEL_TEST_OUTPUT_FILE": str(output_file),
+				"CANCEL_TEST_CALLS_LOG": str(calls_log),
+			}
+		)
+		result = subprocess.run(
+			["bash", "-euo", "pipefail", "-c", script],
+			capture_output=True,
+			check=False,
+			cwd=tempdir,
+			env=env,
+			text=True,
+		)
+		calls = [line for line in calls_log.read_text(encoding="utf-8").splitlines() if line]
+		output_text = output_file.read_text(encoding="utf-8") if output_file.exists() else ""
+		return result, calls, output_text
+
+
+def test_cancel_pr_state_batches_static_guards() -> None:
+	function_text = _cancel_pr_state_batches_function()
+	assert "if ! grep -Eq '^[0-9]+$' \"${numbers_file}\" 2>/dev/null; then" in function_text
+	assert CANCEL_PR_STATE_SKIP_LINE in function_text
+	assert '[ "${alias_count}" -gt 0 ] || continue' in function_text
+	assert 'while IFS= read -r pr_number || [ -n "${pr_number}" ]; do' in function_text
+	early_return_at = function_text.index("if ! grep -Eq")
+	assert function_text.index("printf '{}\\n' > \"${output_file}\"") < early_return_at < function_text.index("split -l 50")
+	assert function_text.index('[ "${alias_count}" -gt 0 ] || continue') < function_text.index("gh_retry gh api graphql")
+
+
+def test_cancel_pr_state_batches_empty_numbers_file_makes_no_call() -> None:
+	result, calls, output_text = _run_cancel_pr_state_batches("")
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert calls == []
+	assert json.loads(output_text) == {}
+	assert CANCEL_PR_STATE_SKIP_LINE in result.stdout
+	assert "::warning::" not in result.stdout
+
+
+def test_cancel_pr_state_batches_non_numeric_only_makes_no_call() -> None:
+	result, calls, output_text = _run_cancel_pr_state_batches("abc\n\n12x\n")
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert calls == []
+	assert json.loads(output_text) == {}
+	assert CANCEL_PR_STATE_SKIP_LINE in result.stdout
+	assert "::warning::" not in result.stdout
+
+
+def test_cancel_pr_state_batches_reads_final_line_without_newline() -> None:
+	result, calls, output_text = _run_cancel_pr_state_batches("7\n42")
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert len(calls) == 1, calls
+	assert "pr_7:pullRequest(number:7)" in calls[0]
+	assert "pr_42:pullRequest(number:42)" in calls[0]
+	assert json.loads(output_text) == {"7": {"state": "OPEN"}, "42": {"state": "OPEN"}}
+	assert CANCEL_PR_STATE_SKIP_LINE not in result.stdout
+	assert "::warning::" not in result.stdout
+	# Control: the old non-empty path still makes one call and parses its result.
+	control, control_calls, control_output = _run_cancel_pr_state_batches("5\n")
+	assert control.returncode == 0, control.stdout + control.stderr
+	assert len(control_calls) == 1, control_calls
+	assert "pr_5:pullRequest(number:5)" in control_calls[0]
+	assert json.loads(control_output) == {"5": {"state": "OPEN"}}
+
+
+def test_cancel_pr_state_batches_skips_alias_free_batch() -> None:
+	numbers_content = "".join(f"x{index}\n" for index in range(50)) + "9\n"
+	result, calls, output_text = _run_cancel_pr_state_batches(numbers_content)
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert len(calls) == 1, calls
+	assert "pr_9:pullRequest(number:9)" in calls[0]
+	assert all(CANCEL_PR_STATE_EMPTY_SELECTION not in call for call in calls)
+	assert json.loads(output_text) == {"9": {"state": "OPEN"}}
+	assert "::warning::" not in result.stdout
+
 
 if __name__ == "__main__":
 	raise SystemExit(main())

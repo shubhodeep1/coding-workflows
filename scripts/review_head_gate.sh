@@ -14,7 +14,10 @@ review_head_gate_valid_repo()
 review_head_gate_post_status()
 {
 	local status_repo="${1:-}" status_sha="${2:-}" status_state="${3:-}" status_description="${4:-}"
-	if [ "${REVIEW_HEAD_GATE_STATUS_ENABLED}" = "false" ]; then
+	# Case-insensitive, like review_head_gate_updater_exempt and the updater
+	# verify job: "False"/"FALSE" must not post a pending that no success replaces.
+	local status_flag="${REVIEW_HEAD_GATE_STATUS_ENABLED:-true}"
+	if [ "${status_flag,,}" = "false" ]; then
 		echo "REVIEW_HEAD_GATE mode=status pr=${PR_NUMBER:-?} head=${status_sha:-?} state=${status_state:-?} outcome=disabled"
 		return 0
 	fi
@@ -77,6 +80,267 @@ review_head_gate_withdraw_auto_merge()
 	echo "REVIEW_HEAD_GATE mode=withdraw pr=${withdraw_pr} outcome=disabled"
 }
 
+# Updater-PR exemption (#9483, AD-1: A). Consumer-updater PRs
+# (auto/update-workflows-<sha12>[-r2..-r5]) are never merged by review: the updater's
+# verify job owns the merge, and review_enable_auto_merge.sh leaves before
+# the review tail's success post, so the gate used to stay `pending` forever
+# (btc_sweeper#264, atlas-bridge.gd#134). Post `success` for the gated head
+# only when every signal holds; anything missing, failed, stale or unreadable
+# keeps the gate pending (fail closed):
+#   - the head ref matches ^auto/update-workflows-[0-9a-f]{12}(-r[2-5])?$ (hint
+#     and live; -r2..-r5 are updater resend branches, as in the other review
+#     guards in review_enable_auto_merge.sh and review_rb_judge.sh);
+#   - the PR is open and its head repository is the base repository (no fork);
+#   - the live head SHA equals the gated SHA;
+#   - the combined status of that SHA has ai-update-workflows/verify=success
+#     and coding-workflows/workflow-integrity=success (the integrity check is
+#     published as a commit status by workflow_integrity.yml, not a check run).
+# Usage: review_head_gate_updater_exempt <repo> <pr> <gated sha> <head ref hint> [live pr json]
+# API budget (§14): none when the hint is empty or not an updater branch; one
+# PR read when no live PR JSON is passed (review_enable_auto_merge.sh passes
+# its own fresh read); one combined-status read. Logs exactly one
+# REVIEW_HEAD_GATE mode=updater_exempt line. Returns 0 only when posted.
+: "${REVIEW_HEAD_GATE_UPDATER_EXEMPT_ENABLED:=true}"
+REVIEW_HEAD_GATE_UPDATER_BRANCH_RE='^auto/update-workflows-[0-9a-f]{12}(-r[2-5])?$'
+REVIEW_HEAD_GATE_UPDATER_VERIFY_CONTEXT="ai-update-workflows/verify"
+REVIEW_HEAD_GATE_UPDATER_INTEGRITY_CONTEXT="coding-workflows/workflow-integrity"
+
+review_head_gate_updater_exempt()
+{
+	local ue_repo="${1:-}" ue_pr="${2:-}" ue_sha="${3:-}" ue_hint="${4:-}" ue_pr_json="${5:-}" ue_status_json="" ue_reason=""
+	ue_log()
+	{
+		echo "REVIEW_HEAD_GATE mode=updater_exempt pr=${ue_pr:-?} head=${ue_sha:-?} outcome=$1 reason=$2"
+	}
+	# Case-insensitive, like the workflow's other switches: False/FALSE also disable.
+	local ue_exempt_flag="${REVIEW_HEAD_GATE_UPDATER_EXEMPT_ENABLED:-true}" ue_status_flag="${REVIEW_HEAD_GATE_STATUS_ENABLED:-true}"
+	if [ "${ue_exempt_flag,,}" = "false" ]; then
+		ue_log skipped disabled
+		return 1
+	fi
+	if [ "${ue_status_flag,,}" = "false" ]; then
+		ue_log skipped status_disabled
+		return 1
+	fi
+	if ! review_head_gate_valid_repo "${ue_repo}" || ! [[ "${ue_pr}" =~ ^[1-9][0-9]*$ ]] || ! [[ "${ue_sha}" =~ ^[0-9a-f]{40}$ ]]; then
+		ue_log skipped invalid_input
+		return 1
+	fi
+	if [ -z "${ue_hint}" ]; then
+		ue_log skipped head_ref_unavailable
+		return 1
+	fi
+	if ! [[ "${ue_hint}" =~ ${REVIEW_HEAD_GATE_UPDATER_BRANCH_RE} ]]; then
+		ue_log skipped not_updater_branch
+		return 1
+	fi
+	if [ -z "${ue_pr_json}" ]; then
+		if ! ue_pr_json="$(gh_retry gh api "repos/${ue_repo}/pulls/${ue_pr}" 2>/dev/null)"; then
+			ue_log skipped pr_read_failed
+			return 1
+		fi
+	fi
+	ue_reason="$(jq -r --arg repo "${ue_repo}" --arg sha "${ue_sha}" --arg re "${REVIEW_HEAD_GATE_UPDATER_BRANCH_RE}" '
+		if type != "object" then "invalid_response"
+		elif .state != "open" then "pr_not_open"
+		elif ((.head.ref // "") | type) != "string" or ((.head.ref // "") | test($re) | not) then "not_updater_branch"
+		elif (.head.repo.full_name // "") != $repo or (.base.repo.full_name // "") != $repo then "fork_head"
+		elif (.head.sha // "") != $sha then "head_moved"
+		else "ok" end' <<< "${ue_pr_json}" 2>/dev/null)" || ue_reason=""
+	if [ "${ue_reason}" != "ok" ]; then
+		ue_log skipped "${ue_reason:-invalid_response}"
+		return 1
+	fi
+	if ! ue_status_json="$(gh_retry gh api "repos/${ue_repo}/commits/${ue_sha}/status?per_page=100" 2>/dev/null)"; then
+		ue_log skipped status_read_failed
+		return 1
+	fi
+	ue_reason="$(jq -r --arg v "${REVIEW_HEAD_GATE_UPDATER_VERIFY_CONTEXT}" --arg i "${REVIEW_HEAD_GATE_UPDATER_INTEGRITY_CONTEXT}" '
+		def state_of($c): [ .statuses[] | select(type == "object" and .context == $c) | .state ] | first;
+		if type != "object" or ((.statuses // null) | type) != "array" then "invalid_response"
+		else
+			state_of($v) as $vs | state_of($i) as $is
+			| ((.total_count // 0) > (.statuses | length)) as $incomplete
+			| if $vs == null then (if $incomplete then "status_page_incomplete" else "verify_missing" end)
+			elif $vs != "success" then "verify_not_success"
+			elif $is == null then (if $incomplete then "status_page_incomplete" else "integrity_missing" end)
+			elif $is != "success" then "integrity_not_success"
+			else "ok" end
+		end' <<< "${ue_status_json}" 2>/dev/null)" || ue_reason=""
+	if [ "${ue_reason}" != "ok" ]; then
+		ue_log skipped "${ue_reason:-invalid_response}"
+		return 1
+	fi
+	# review_head_gate_post_status always returns 0 (its other callers rely
+	# on that), so read its own outcome line to tell a failed POST apart.
+	local ue_post_out=""
+	ue_post_out="$(review_head_gate_post_status "${ue_repo}" "${ue_sha}" success "updater PR verified against the attested release manifest")"
+	[ -n "${ue_post_out}" ] && printf '%s\n' "${ue_post_out}"
+	if [[ "${ue_post_out}" != *"state=success outcome=posted"* ]]; then
+		ue_log skipped post_failed
+		return 1
+	fi
+	ue_log posted verified
+	return 0
+}
+
+# Activation-log fast path (#10489). A same-repo, non-draft PR into the
+# default branch whose every changed file (and every rename source) is under
+# docs/deploy-activation/ (the logs /deploy-activate writes) gets head-gate
+# success, ci/final success (only where the repo uses the ci/final status,
+# REVIEW_FINAL_CI_WORKFLOW non-empty) and auto-merge from the gate job, and
+# skips the reviewers, the security pass and the final CI run.
+# Usage: review_head_gate_activation_log_fast_path <repo> <pr> <gated sha> <input file>
+# The input file is the JSON the evaluate step writes under RUNNER_TEMP from
+# its own PR read and cached /files list (scripts/review_autofix_step_evaluate_gate.sh):
+#   {pr, state, draft, base_ref, default_branch, base_retargeted, head_repo,
+#    repo, head_sha, changed_files, labels, mergeable, mergeable_state,
+#    force_review_title, files: [{filename, previous_filename, status}] | null}
+# API budget (§14): no read. Writes only on a qualifying PR, in this order:
+# one ci/final status POST through scripts/ci_final_status.sh with
+# REVIEW_ACTIVATION_LOG_JOB_TOKEN (the job's github.token, so the status
+# comes from the GitHub Actions app the ruleset requires; only where
+# REVIEW_FINAL_CI_WORKFLOW is set), one head-gate status POST (GH_TOKEN,
+# GH_PAT), and one `gh pr merge --squash --auto --match-head-commit`.
+# ci/final precedes head-gate so no reader sees head-gate success without
+# it (the final-CI sweep would otherwise dispatch a run in between).
+# Fails closed: any missing, invalid or unreadable input logs outcome=skipped,
+# posts nothing and returns 1 (normal review path). A failed ci/final post
+# posts nothing else and returns 1; a failed head-gate post after it leaves
+# ci/final success and returns 1 (the normal path still holds head-gate
+# until its own review or security pass clears). Return 0:
+# posted; activation_log_fast_path=true is written to GITHUB_OUTPUT even when
+# enabling auto-merge failed (reason=auto_merge_failed; the next gate run
+# retries). Logs exactly one
+#   REVIEW_HEAD_GATE mode=activation_log_fast_path pr=<n> head=<sha> outcome=posted|skipped reason=<token> files=<count>
+# line per call.
+: "${REVIEW_ACTIVATION_LOG_FAST_PATH_ENABLED:=true}"
+REVIEW_HEAD_GATE_ACTIVATION_LOG_PREFIX="docs/deploy-activation/"
+
+review_head_gate_activation_log_fast_path()
+{
+	local al_repo="${1:-}" al_pr="${2:-}" al_sha="${3:-}" al_input="${4:-}" al_reason="" al_files_count=0
+	local al_switch="${REVIEW_ACTIVATION_LOG_FAST_PATH_ENABLED:-true}" al_status_flag="${REVIEW_HEAD_GATE_STATUS_ENABLED:-true}"
+	local al_tmp="${RUNNER_TEMP:-}" al_post_out="" al_final_out=""
+	al_log()
+	{
+		echo "REVIEW_HEAD_GATE mode=activation_log_fast_path pr=${al_pr:-?} head=${al_sha:-?} outcome=$1 reason=$2 files=${al_files_count}"
+	}
+	# Case-insensitive, like the other gate switches: False/FALSE also disable.
+	if [ "${al_switch,,}" = "false" ]; then
+		al_log skipped disabled
+		return 1
+	fi
+	if [ "${al_status_flag,,}" = "false" ]; then
+		al_log skipped status_disabled
+		return 1
+	fi
+	if ! review_head_gate_valid_repo "${al_repo}" || ! [[ "${al_pr}" =~ ^[1-9][0-9]*$ ]] || ! [[ "${al_sha}" =~ ^[0-9a-f]{40}$ ]]; then
+		al_log skipped invalid_input
+		return 1
+	fi
+	# The file must be a regular (non-symlink) file directly or deeper under
+	# RUNNER_TEMP, written by the trusted evaluate step.
+	al_tmp="${al_tmp%/}"
+	if [ -z "${al_input}" ] || [ -z "${al_tmp}" ] || [[ "${al_input}" != "${al_tmp}/"* ]] || [[ "${al_input}" == *..* ]] \
+		|| [ -L "${al_input}" ] || [ ! -f "${al_input}" ]; then
+		al_log skipped input_unavailable
+		return 1
+	fi
+	al_files_count="$(jq -r 'if type == "object" and (.files | type) == "array" then (.files | length) else 0 end' "${al_input}" 2>/dev/null || echo 0)"
+	[[ "${al_files_count}" =~ ^[0-9]+$ ]] || al_files_count=0
+	al_reason="$(jq -r --arg sha "${al_sha}" --arg prefix "${REVIEW_HEAD_GATE_ACTIVATION_LOG_PREFIX}" '
+		def valid_path:
+			type == "string" and length > 0 and (startswith("/") | not) and (contains("\\") | not)
+			and (test("[[:cntrl:]]") | not)
+			and (split("/") | all(. != "" and . != "." and . != ".."));
+		def in_folder: valid_path and startswith($prefix) and length > ($prefix | length);
+		if type != "object" then "invalid_response"
+		elif .state != "open" then "pr_not_open"
+		elif .draft != false then "draft"
+		elif ((.default_branch // "") | type) != "string" or (.default_branch // "") == ""
+			or .base_ref != .default_branch or (.base_retargeted // "") == "true" then "non_default_base"
+		elif ((.repo // "") == "") or .head_repo != .repo then "fork_head"
+		elif .head_sha != $sha then "head_moved"
+		elif ((.labels // []) | type) != "array"
+			or any((.labels // [])[]; . == "force-review" or . == "e2e-smoke-test" or . == "ai:security-pass-failed")
+			or .force_review_title == true then "opt_out"
+		elif .mergeable == "false" or .mergeable_state == "dirty" then "conflict"
+		elif .files == null then "files_unavailable"
+		elif (.files | type) != "array" or (.files | length) == 0 or (.files | length) >= 3000
+			or ((.changed_files | type) != "number") or (.files | length) != .changed_files
+			or (all(.files[]; type == "object") | not)
+			or ([.files[].filename] | length) != ([.files[].filename] | unique | length) then "files_incomplete"
+		elif all(.files[]; (.filename | in_folder) and (.previous_filename == null or (.previous_filename | in_folder))) | not then "path_outside"
+		else "ok" end' "${al_input}" 2>/dev/null)" || al_reason=""
+	if [ "${al_reason}" != "ok" ]; then
+		al_log skipped "${al_reason:-invalid_response}"
+		return 1
+	fi
+	if [ -n "${REVIEW_FINAL_CI_WORKFLOW:-}" ] && [ -z "${REVIEW_ACTIVATION_LOG_JOB_TOKEN:-}" ]; then
+		al_log skipped job_token_unavailable
+		return 1
+	fi
+	# ci/final goes first (#10489 review): an observer that sees this path's
+	# head-gate success then also sees ci/final success, so the final-CI
+	# sweep (scripts/review_final_ci_sweep.sh, which reads head-gate success
+	# from its snapshot without a per-head read) cannot catch the window
+	# between the two posts and dispatch a final CI run for this head.
+	if [ -n "${REVIEW_FINAL_CI_WORKFLOW:-}" ]; then
+		# The one ci/final posting path (scripts/ci_final_status.sh), run kind
+		# activation_log for the fixed description; it always exits 0.
+		al_final_out="$(GH_TOKEN="${REVIEW_ACTIVATION_LOG_JOB_TOKEN}" GITHUB_REPOSITORY="${al_repo}" \
+			CI_FINAL_STATUS_SHA="${al_sha}" CI_FINAL_STATUS_AGGREGATE_OUTCOME=success \
+			CI_FINAL_STATUS_DOCS_ONLY_REQUESTED=false CI_FINAL_STATUS_DOCS_ONLY_OUTCOME="" \
+			CI_FINAL_STATUS_RUN_KIND=activation_log CI_FINAL_STATUS_NEEDS_JSON="" \
+			bash "$(dirname -- "${BASH_SOURCE[0]}")/ci_final_status.sh" 2>/dev/null || true)"
+		[ -n "${al_final_out}" ] && printf '%s\n' "${al_final_out}"
+		if [[ "${al_final_out}" != *"state=success outcome=posted"* ]]; then
+			# Nothing of this path stands yet: the normal path takes the head.
+			al_log skipped final_ci_post_failed
+			return 1
+		fi
+	fi
+	# review_head_gate_post_status always returns 0, so read its outcome line.
+	# A failed post here leaves ci/final success (this head needs no CI, as
+	# decided above); head-gate stays with the normal path, which still holds
+	# the merge behind its own review or security pass.
+	al_post_out="$(review_head_gate_post_status "${al_repo}" "${al_sha}" success "activation-log fast path")"
+	[ -n "${al_post_out}" ] && printf '%s\n' "${al_post_out}"
+	if [[ "${al_post_out}" != *"state=success outcome=posted"* ]]; then
+		al_log skipped post_failed
+		return 1
+	fi
+	# Same method and head binding as review_enable_auto_merge.sh's tail;
+	# GH_TOKEN is GH_PAT so the merge still fires the post-merge events.
+	# Only that merge call is shared, on purpose: that script's guards are
+	# not run here. Its open-PR guard, required-checks wait, base-freshness /
+	# merge-lease check and security follow-up guard each add API reads,
+	# which this path's budget rules out (§14; the issue's "no new API call").
+	# For these PRs they add nothing:
+	#   - the PR state and head come from the gate's read seconds ago, and
+	#     --match-head-commit binds the head;
+	#   - the follow-up guard allows a default-branch base with no call;
+	#   - every changed file is under docs/deploy-activation/, which no CI
+	#     builds, and a known conflict already fails closed above.
+	# The base's required checks (pr-body-lint here) still gate the merge.
+	# Where the base requires none, `--auto` merges at once; that is the
+	# intended "merges as soon as it is ready" outcome.
+	# stderr is kept: on failure gh_retry logs its escaped stderr excerpt
+	# (::warning::  stderr: ...), so a ruleset, scope or head-moved refusal
+	# is told apart from a transient error.
+	if gh_retry gh pr merge "${al_pr}" --repo "${al_repo}" --squash --auto --match-head-commit "${al_sha}" >/dev/null; then
+		al_log posted auto_merge_enabled
+	else
+		echo "::warning::REVIEW_HEAD_GATE activation-log fast path could not enable auto-merge on PR #${al_pr}; the next gate run retries."
+		al_log posted auto_merge_failed
+	fi
+	if [ -n "${GITHUB_OUTPUT:-}" ] && [ -f "${GITHUB_OUTPUT}" ] && [ -w "${GITHUB_OUTPUT}" ]; then
+		echo "activation_log_fast_path=true" >> "${GITHUB_OUTPUT}"
+	fi
+	return 0
+}
+
 review_head_gate_main()
 {
 	if [ "${EVENT_NAME:-}" = "pull_request" ]; then
@@ -94,8 +358,31 @@ review_head_gate_main()
 			fi
 		fi
 	fi
+	# #10489: the activation-log fast path. Only the late gate call passes
+	# the evaluate step's input file. rc 0: head-gate success is posted, so
+	# neither branch below posts it again; any other rc (nothing qualified,
+	# or a status post failed): today's path below.
+	if [ -n "${GATE_ACTIVATION_LOG_INPUT_FILE:-}" ] && [ -n "${GATE_HEAD_SHA:-}" ]; then
+		local al_rc=0
+		review_head_gate_activation_log_fast_path "${REPOSITORY:-}" "${PR_NUMBER:-}" "${GATE_HEAD_SHA}" "${GATE_ACTIVATION_LOG_INPUT_FILE}" || al_rc=$?
+		if [ "${al_rc}" -eq 0 ]; then
+			return 0
+		fi
+	fi
 	if [ "${DETERMINISTIC_SKIP:-false}" = "true" ]; then
-		review_head_gate_post_status "${REPOSITORY:-}" "${GATE_HEAD_SHA:-}" success "deterministic skip evaluated this head"
+		# #10151: name the gate's skip reason (a fixed token set by the gate)
+		# in the one success POST; empty keeps the legacy text. The status
+		# helper strips the text to printable ASCII and 140 characters.
+		local det_skip_description="deterministic skip evaluated this head"
+		if [ -n "${GATE_DET_SKIP_REASON:-}" ]; then
+			det_skip_description="deterministic skip: ${GATE_DET_SKIP_REASON}"
+		fi
+		review_head_gate_post_status "${REPOSITORY:-}" "${GATE_HEAD_SHA:-}" success "${det_skip_description}"
+	elif [ -n "${GATE_HEAD_SHA:-}" ] && [ -n "${GATE_HEAD_REF:-}" ]; then
+		# Posted after any pending status above for the same SHA, so it wins.
+		# The early gate call passes no GATE_HEAD_REF, so it skips this (no
+		# API call and no misleading mode=updater_exempt log line).
+		review_head_gate_updater_exempt "${REPOSITORY:-}" "${PR_NUMBER:-}" "${GATE_HEAD_SHA}" "${GATE_HEAD_REF:-}" || true
 	fi
 }
 
@@ -117,14 +404,25 @@ review_head_gate_main()
 # is reviewed normally.
 # Usage: freshness-sync <repo> <pr> <head sha> <base ref> <author login> <comments json file>
 # The comments file is the review gate's existing marker-comment read (an array
-# of {author_login, body}); this adds no comments call. API budget (§15): one
+# of {author_login, author_type, body}; author_type is optional and is only
+# needed to trust a github-actions[bot] final-CI-failed marker); this adds no
+# comments call. API budget (§15): one
 # `commits/<head>` and one compare read, both only when a bound marker names
 # the head. Exit 0 = skip the reviewers; 1 = review normally. Every outcome
-# logs one REVIEW_HEAD_GATE mode=freshness_sync line.
+# logs one REVIEW_HEAD_GATE mode=freshness_sync line. On exit 0 it also sets
+# REVIEW_HEAD_GATE_FRESHNESS_SYNC_FROM to the verified approved head (`from`),
+# empty otherwise; the single-issue security pass reads it to reuse that
+# head's clean audit (scripts/review_single_issue_security_pass.sh).
 review_head_gate_freshness_sync()
 {
 	local fs_repo="${1:-}" fs_pr="${2:-}" fs_head="${3:-}" fs_base="${4:-}" fs_login="${5:-}" fs_comments="${6:-}"
 	local fs_markers fs_marker fs_from fs_sync fs_base_parent fs_commit fs_parent_count fs_first fs_second fs_verified fs_committer fs_status
+	# Issue #9533: on a skip, expose the verified approved head and base
+	# parent to a sourcing caller (the single-issue security pass), so it
+	# needs no second marker parser. Empty on every other outcome.
+	REVIEW_HEAD_GATE_FRESHNESS_FROM=""
+	REVIEW_HEAD_GATE_FRESHNESS_BASE_PARENT=""
+	REVIEW_HEAD_GATE_FRESHNESS_SYNC_FROM=""
 	fs_log()
 	{
 		echo "REVIEW_HEAD_GATE mode=freshness_sync pr=${fs_pr:-?} head=${fs_head:-?} outcome=$1 reason=$2${3:+ $3}"
@@ -139,7 +437,7 @@ review_head_gate_freshness_sync()
 	fs_markers="$(jq -r --arg login "${fs_login}" --arg pr "${fs_pr}" '
 		.[]? | select(type == "object" and (.author_login // "") == $login)
 		| (.body // "") | select(type == "string" and startswith("**Branch updated from `"))
-		| capture("<!-- ai:merge-base-sync:v1 pr=(?<pr>[0-9]+) from=(?<from>[0-9a-f]{40}) sync=(?<sync>[0-9]+)( base=(?<base>[0-9a-f]{40}) merge=(?<merge>[0-9a-f]{40}))? -->\\s*$")?
+		| capture("<!-- ai:merge-base-sync:v1 pr=(?<pr>[0-9]+) from=(?<from>[0-9a-f]{40}) sync=(?<sync>[0-9]+)( base=(?<base>[0-9a-f]{40}) merge=(?<merge>[0-9a-f]{40})( inline_run=(?<inline_run>[0-9]+))?)? -->\\s*$")?
 		| select(.pr == $pr) | "\(.from) \(.sync) \(.base // "-") \(.merge // "-")"' "${fs_comments}" 2>/dev/null || true)"
 	if [ -z "${fs_markers}" ]; then
 		fs_log review no_sync_marker
@@ -163,6 +461,23 @@ review_head_gate_freshness_sync()
 		  | test("<!-- ai:freshness-ci-failed:v1 pr=" + $pr + " head=" + $head + " -->\\s*$") ] | any' \
 		"${fs_comments}" >/dev/null 2>&1; then
 		fs_log review ci_failed_on_head "from=${fs_from} sync=${fs_sync}"
+		return 1
+	fi
+	# The full final CI failed on this head (scripts/review_final_ci_failed.sh,
+	# ci.yml's `final-ci-failed` job, or the review-blocked judge's repair
+	# request, issue #10063). That hand-back is a different marker, posted by
+	# github-actions[bot] or the GH_PAT login: the same trust rule as the review
+	# gate's doc-only / small-diff check. Without this the update head was
+	# skipped and re-approved on every review run while its final CI stayed
+	# red (PR #10152, 2026-11-28).
+	if jq -e --arg login "${fs_login}" --arg pr "${fs_pr}" --arg head "${fs_head}" '
+		[ .[]? | select(type == "object")
+		  | select(((.author_login // "") | ascii_downcase) == ($login | ascii_downcase)
+		    or ((.author_login // "") == "github-actions[bot]" and (.author_type // "") == "Bot"))
+		  | (.body // "") | select(type == "string")
+		  | test("<!-- ai:(final-ci-failed|final-ci-repair-request):v1 pr=" + $pr + " head=" + $head + " -->\\s*$") ] | any' \
+		"${fs_comments}" >/dev/null 2>&1; then
+		fs_log review final_ci_failed_on_head "from=${fs_from} sync=${fs_sync}"
 		return 1
 	fi
 	if ! fs_commit="$(gh_retry gh api "repos/${fs_repo}/commits/${fs_head}" \
@@ -199,7 +514,203 @@ review_head_gate_freshness_sync()
 			return 1
 			;;
 	esac
+	REVIEW_HEAD_GATE_FRESHNESS_FROM="${fs_from}"
+	REVIEW_HEAD_GATE_FRESHNESS_BASE_PARENT="${fs_second}"
 	fs_log skip freshness_sync "from=${fs_from} base_parent=${fs_second} sync=${fs_sync} merge=${fs_head}"
+	REVIEW_HEAD_GATE_FRESHNESS_SYNC_FROM="${fs_from}"
+	return 0
+}
+
+# freshness-sync-inline-run <pr> <head sha> <author login> <comments json file>
+# (docs/plans/merge-lease-short-critical-section-plan.md Phase 4). Prints the
+# inline_run=<run id> of the newest trusted ai:merge-base-sync:v1 marker for
+# <pr> whose `merge` equals <head sha> (same author, heading and capture rules
+# as freshness-sync), or nothing when that marker has no inline_run field or
+# there is no such marker. The id must match ^[1-9][0-9]{0,19}$. No API call.
+# Exit 0 on valid input, 2 on invalid input.
+review_head_gate_freshness_inline_run()
+{
+	local ir_pr="${1:-}" ir_head="${2:-}" ir_login="${3:-}" ir_comments="${4:-}" ir_run=""
+	if ! [[ "${ir_pr}" =~ ^[1-9][0-9]*$ ]] || ! [[ "${ir_head}" =~ ^[0-9a-f]{40}$ ]] \
+		|| [ -z "${ir_login}" ] || [ ! -f "${ir_comments}" ]; then
+		return 2
+	fi
+	ir_run="$(jq -r --arg login "${ir_login}" --arg pr "${ir_pr}" --arg head "${ir_head}" '
+		[ .[]? | select(type == "object" and (.author_login // "") == $login)
+		| (.body // "") | select(type == "string" and startswith("**Branch updated from `"))
+		| capture("<!-- ai:merge-base-sync:v1 pr=(?<pr>[0-9]+) from=(?<from>[0-9a-f]{40}) sync=(?<sync>[0-9]+)( base=(?<base>[0-9a-f]{40}) merge=(?<merge>[0-9a-f]{40})( inline_run=(?<inline_run>[0-9]+))?)? -->\\s*$")?
+		| select(.pr == $pr and .merge == $head) ] | last | (.inline_run // "")' "${ir_comments}" 2>/dev/null || true)"
+	if [[ "${ir_run}" =~ ^[1-9][0-9]{0,19}$ ]]; then
+		printf '%s\n' "${ir_run}"
+	fi
+	return 0
+}
+
+# final-ci-repair <repo> <pr> <head sha> <author login> <comments json file>
+# (docs/plans/final-ci-failure-ci-fix-plan.md Phase 3). Recognises a final-CI
+# repair head so its review covers only the repair commit. All must hold:
+#   * a marker comment by <author login> (the GH_PAT login) ends in
+#     `<!-- ai:final-ci-repair:v1 pr=<pr> from=<sha> repair=<head> attempt=<k> -->`;
+#   * the head commit has exactly one parent, and it is `from`;
+#   * the head commit's committer is the pipeline identity (`codex-bot` or
+#     `claude-bot` at users.noreply.invalid, as review_conflict_resolve.sh
+#     commits);
+#   * `from`'s newest ai-review/head-gate status is `success` and was posted
+#     by <author login>.
+# The comments file is the gate's shared marker read (no comments call here).
+# API budget (§15): one `commits/<head>` and one `commits/<from>/statuses`
+# read, both only when a trusted marker names the head. On success it prints
+# `final_ci_repair_from=<from>` and exits 0; any other outcome (including a
+# failed read) exits 1, which means a full review. Every outcome logs one
+# `REVIEW_HEAD_GATE mode=final_ci_repair` line.
+review_head_gate_final_ci_repair()
+{
+	local fr_repo="${1:-}" fr_pr="${2:-}" fr_head="${3:-}" fr_login="${4:-}" fr_comments="${5:-}"
+	local fr_from fr_commit fr_parents fr_name fr_email fr_gate fr_gate_state fr_gate_creator
+	fr_log()
+	{
+		echo "REVIEW_HEAD_GATE mode=final_ci_repair pr=${fr_pr:-?} head=${fr_head:-?} outcome=$1 reason=$2${3:+ $3}"
+	}
+	if ! review_head_gate_valid_repo "${fr_repo}" || ! [[ "${fr_pr}" =~ ^[1-9][0-9]*$ ]] || ! [[ "${fr_head}" =~ ^[0-9a-f]{40}$ ]] \
+		|| [ -z "${fr_login}" ] || [ ! -f "${fr_comments}" ]; then
+		fr_log review invalid_input
+		return 1
+	fi
+	fr_from="$(jq -r --arg login "${fr_login}" --arg pr "${fr_pr}" --arg head "${fr_head}" '
+		[ .[]? | select(type == "object" and ((.author_login // "") | ascii_downcase) == ($login | ascii_downcase))
+		| (.body // "") | select(type == "string")
+		| capture("<!-- ai:final-ci-repair:v1 pr=(?<pr>[0-9]+) from=(?<from>[0-9a-f]{40}) repair=(?<repair>[0-9a-f]{40}) attempt=[1-9][0-9]* -->\\s*$")?
+		| select(.pr == $pr and .repair == $head) | .from ] | last // ""' "${fr_comments}" 2>/dev/null || true)"
+	if ! [[ "${fr_from}" =~ ^[0-9a-f]{40}$ ]]; then
+		fr_log review no_repair_marker
+		return 1
+	fi
+	if ! fr_commit="$(gh_retry gh api "repos/${fr_repo}/commits/${fr_head}" \
+		--jq '{parents: [.parents[]?.sha], name: (.commit.committer.name // ""), email: (.commit.committer.email // "")}' 2>/dev/null)"; then
+		fr_log review commit_read_failed "from=${fr_from}"
+		return 1
+	fi
+	fr_parents="$(printf '%s' "${fr_commit}" | jq -r '.parents | join(",")' 2>/dev/null || true)"
+	fr_name="$(printf '%s' "${fr_commit}" | jq -r '.name' 2>/dev/null || true)"
+	fr_email="$(printf '%s' "${fr_commit}" | jq -r '.email' 2>/dev/null || true)"
+	if [ "${fr_parents}" != "${fr_from}" ]; then
+		fr_log review head_is_not_the_repair "from=${fr_from} parents=${fr_parents:-none}"
+		return 1
+	fi
+	case "${fr_name}" in
+		codex-bot|claude-bot) ;;
+		*) fr_name="" ;;
+	esac
+	if [ -z "${fr_name}" ] || [ "${fr_email}" != "${fr_name}@users.noreply.invalid" ]; then
+		fr_log review committer_not_pipeline "from=${fr_from}"
+		return 1
+	fi
+	if ! fr_gate="$(gh_retry gh api "repos/${fr_repo}/commits/${fr_from}/statuses?per_page=100" \
+		--jq '[.[] | select(.context == "ai-review/head-gate")][0] // {} | "\(.state // "none") \(.creator.login // "-")"' 2>/dev/null)"; then
+		fr_log review from_gate_read_failed "from=${fr_from}"
+		return 1
+	fi
+	read -r fr_gate_state fr_gate_creator <<< "${fr_gate:-none -}"
+	if [ "${fr_gate_state}" != "success" ] \
+		|| [ "$(printf '%s' "${fr_gate_creator}" | tr '[:upper:]' '[:lower:]')" != "$(printf '%s' "${fr_login}" | tr '[:upper:]' '[:lower:]')" ]; then
+		fr_log review from_not_approved "from=${fr_from} state=${fr_gate_state:-none}"
+		return 1
+	fi
+	fr_log delta final_ci_repair "from=${fr_from}"
+	echo "final_ci_repair_from=${fr_from}"
+	return 0
+}
+
+# merge-resolve <repo> <pr> <head sha> <base ref> <author login> <comments json file>
+# (docs/plans/merge-lease-short-critical-section-plan.md Phase 3, D4).
+# Recognises a resolver head ([ai-merge-resolve] merge of an approved head
+# with the base) so its review narrows the reviewers' primary diff to the
+# resolution (git show --remerge-diff). Every check must hold, otherwise the
+# head gets a full review (fail closed):
+#   * the newest marker comment by <author login> (the GH_PAT login,
+#     case-insensitive) whose final line is
+#     `<!-- ai:merge-resolve from=<sha> resolve=<head> base=<sha> -->`;
+#   * the head commit has exactly two parents, [from, base];
+#   * its committer or author is the pipeline identity (`codex-bot` or
+#     `claude-bot` at users.noreply.invalid, the final-ci-repair guard);
+#   * `from`'s newest ai-review/head-gate status is `success`, posted by
+#     <author login>;
+#   * the base parent is contained in <base ref> (`compare/<base>...<base ref>`
+#     is `ahead` or `identical`, the freshness_sync check).
+# The comments file is the gate's shared marker read (no comments call here).
+# API budget (§14): `commits/<head>`, `commits/<from>/statuses` and one
+# compare read, only when a trusted marker names the head and the earlier
+# checks pass. On success prints `merge_resolve_from=<from>`, sets
+# REVIEW_HEAD_GATE_MERGE_RESOLVE_FROM for sourcing callers and returns 0;
+# anything else returns 1. Every outcome logs one
+# `REVIEW_HEAD_GATE mode=merge_resolve outcome=delta|review reason=<token>` line.
+review_head_gate_merge_resolve()
+{
+	local mr_repo="${1:-}" mr_pr="${2:-}" mr_head="${3:-}" mr_base="${4:-}" mr_login="${5:-}" mr_comments="${6:-}"
+	local mr_marker mr_from mr_base_parent mr_commit mr_parents mr_identity mr_gate mr_gate_state mr_gate_creator mr_status
+	REVIEW_HEAD_GATE_MERGE_RESOLVE_FROM=""
+	mr_log()
+	{
+		echo "REVIEW_HEAD_GATE mode=merge_resolve pr=${mr_pr:-?} head=${mr_head:-?} outcome=$1 reason=$2${3:+ $3}"
+	}
+	if ! review_head_gate_valid_repo "${mr_repo}" || ! [[ "${mr_pr}" =~ ^[1-9][0-9]*$ ]] || ! [[ "${mr_head}" =~ ^[0-9a-f]{40}$ ]] \
+		|| ! [[ "${mr_base}" =~ ^[A-Za-z0-9._/-]{1,200}$ ]] || [[ "${mr_base}" == *..* ]] \
+		|| [ -z "${mr_login}" ] || [ ! -f "${mr_comments}" ]; then
+		mr_log review invalid_input
+		return 1
+	fi
+	mr_marker="$(jq -r --arg login "${mr_login}" --arg head "${mr_head}" '
+		[ .[]? | select(type == "object" and ((.author_login // "") | ascii_downcase) == ($login | ascii_downcase))
+		| (.body // "") | select(type == "string")
+		| capture("<!-- ai:merge-resolve from=(?<from>[0-9a-f]{40}) resolve=(?<resolve>[0-9a-f]{40}) base=(?<base>[0-9a-f]{40}) -->\\s*$")?
+		| select(.resolve == $head) | "\(.from) \(.base)" ] | last // ""' "${mr_comments}" 2>/dev/null || true)"
+	read -r mr_from mr_base_parent _ <<< "${mr_marker}"
+	if ! [[ "${mr_from:-}" =~ ^[0-9a-f]{40}$ ]] || ! [[ "${mr_base_parent:-}" =~ ^[0-9a-f]{40}$ ]]; then
+		mr_log review no_resolve_marker
+		return 1
+	fi
+	if ! mr_commit="$(gh_retry gh api "repos/${mr_repo}/commits/${mr_head}" \
+		--jq '{parents: [.parents[]?.sha], cname: (.commit.committer.name // ""), cemail: (.commit.committer.email // ""), aname: (.commit.author.name // ""), aemail: (.commit.author.email // "")}' 2>/dev/null)"; then
+		mr_log review commit_read_failed "from=${mr_from}"
+		return 1
+	fi
+	mr_parents="$(printf '%s' "${mr_commit}" | jq -r '.parents | join(",")' 2>/dev/null || true)"
+	if [ "${mr_parents}" != "${mr_from},${mr_base_parent}" ]; then
+		mr_log review head_is_not_the_resolution "from=${mr_from} parents=${mr_parents:-none}"
+		return 1
+	fi
+	mr_identity="$(printf '%s' "${mr_commit}" | jq -r '
+		def pipeline($n; $e): ($n == "codex-bot" or $n == "claude-bot") and $e == ($n + "@users.noreply.invalid");
+		if pipeline(.cname; .cemail) or pipeline(.aname; .aemail) then "pipeline" else "other" end' 2>/dev/null || true)"
+	if [ "${mr_identity}" != "pipeline" ]; then
+		mr_log review identity_not_pipeline "from=${mr_from}"
+		return 1
+	fi
+	if ! mr_gate="$(gh_retry gh api "repos/${mr_repo}/commits/${mr_from}/statuses?per_page=100" \
+		--jq '[.[] | select(.context == "ai-review/head-gate")][0] // {} | "\(.state // "none") \(.creator.login // "-")"' 2>/dev/null)"; then
+		mr_log review from_gate_read_failed "from=${mr_from}"
+		return 1
+	fi
+	read -r mr_gate_state mr_gate_creator <<< "${mr_gate:-none -}"
+	if [ "${mr_gate_state}" != "success" ] \
+		|| [ "$(printf '%s' "${mr_gate_creator}" | tr '[:upper:]' '[:lower:]')" != "$(printf '%s' "${mr_login}" | tr '[:upper:]' '[:lower:]')" ]; then
+		mr_log review from_not_approved "from=${mr_from} state=${mr_gate_state:-none}"
+		return 1
+	fi
+	if ! mr_status="$(gh_retry gh api "repos/${mr_repo}/compare/${mr_base_parent}...${mr_base}" --jq '.status // ""' 2>/dev/null)"; then
+		mr_log review base_compare_failed "from=${mr_from} base_parent=${mr_base_parent}"
+		return 1
+	fi
+	case "${mr_status}" in
+		ahead|identical) ;;
+		*)
+			mr_log review base_parent_not_on_base "from=${mr_from} base_parent=${mr_base_parent} status=${mr_status:-none}"
+			return 1
+			;;
+	esac
+	REVIEW_HEAD_GATE_MERGE_RESOLVE_FROM="${mr_from}"
+	mr_log delta merge_resolve "from=${mr_from} base_parent=${mr_base_parent}"
+	echo "merge_resolve_from=${mr_from}"
 	return 0
 }
 
@@ -210,6 +721,9 @@ if [ "${BASH_SOURCE[0]}" = "$0" ]; then
 	case "${1:-}" in
 		gate) review_head_gate_main ;;
 		freshness-sync) shift; review_head_gate_freshness_sync "$@" ;;
-		*) echo "Usage: review_head_gate.sh gate | freshness-sync <repo> <pr> <head sha> <base ref> <author login> <comments json file>" >&2; exit 2 ;;
+		final-ci-repair) shift; review_head_gate_final_ci_repair "$@" ;;
+		merge-resolve) shift; review_head_gate_merge_resolve "$@" ;;
+		freshness-sync-inline-run) shift; review_head_gate_freshness_inline_run "$@" ;;
+		*) echo "Usage: review_head_gate.sh gate | freshness-sync <repo> <pr> <head sha> <base ref> <author login> <comments json file> | freshness-sync-inline-run <pr> <head sha> <author login> <comments json file> | final-ci-repair <repo> <pr> <head sha> <author login> <comments json file> | merge-resolve <repo> <pr> <head sha> <base ref> <author login> <comments json file>" >&2; exit 2 ;;
 	esac
 fi

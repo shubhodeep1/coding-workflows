@@ -112,7 +112,7 @@ def _stub_ai_memory_cli_branch():
 			shutil.copytree(store_root / memory_root_relative, snapshot_root / memory_root_relative, dirs_exist_ok=True)
 			return snapshot_root
 
-		def _fake_persist_memory_operation(_repo_root, *, memory_branch, memory_root_relative, push_retries, commit_message, operation):
+		def _fake_persist_memory_operation(_repo_root, *, memory_branch, memory_root_relative, push_retries, commit_message, operation, sparse_paths=None):
 			assert memory_branch == "ai-memory"
 			assert memory_root_relative == "ai-memory"
 			assert push_retries >= 1
@@ -651,13 +651,14 @@ def _record_run_event_argv() -> list[str]:
 def test_record_run_event_telemetry_includes_phase_timings() -> None:
 	with _stub_ai_memory_cli_branch() as store_root, _temporary_env(AI_MEMORY_ENABLED="true"):
 
-		def _fake_persist(_repo_root, *, memory_branch, memory_root_relative, push_retries, commit_message, operation):
+		def _fake_persist(_repo_root, *, memory_branch, memory_root_relative, push_retries, commit_message, operation, sparse_paths=None):
 			result = operation(store_root) or {}
 			return {
 				"did_commit": True,
 				"did_push": True,
 				"commit_sha": "deadbeefcafebabe",
 				"push_attempts": 2,
+				"push_retry_reasons": ["non_fast_forward"],
 				"operation_result": result,
 				"clone_ms": 11,
 				"write_ms": 22,
@@ -673,12 +674,14 @@ def test_record_run_event_telemetry_includes_phase_timings() -> None:
 	assert payload["write_ms"] == 22
 	assert payload["push_ms"] == 33
 	assert payload["push_attempts"] == 2
+	assert payload["push_retry_reasons"] == ["non_fast_forward"]
 	entries = [entry for entry in _extract_ai_memory_telemetry(stderr) if entry.get("op") == "record-run-event"]
 	assert len(entries) == 1
 	assert entries[0]["clone_ms"] == 11
 	assert entries[0]["write_ms"] == 22
 	assert entries[0]["push_ms"] == 33
 	assert entries[0]["push_attempts"] == 2
+	assert entries[0]["push_retry_reasons"] == ["non_fast_forward"]
 
 
 def test_record_run_event_telemetry_defaults_phase_timings_to_zero() -> None:
@@ -692,6 +695,247 @@ def test_record_run_event_telemetry_defaults_phase_timings_to_zero() -> None:
 	assert entries[0]["write_ms"] == 0
 	assert entries[0]["push_ms"] == 0
 	assert entries[0]["push_attempts"] == 1
+	assert entries[0]["push_retry_reasons"] == []
+
+
+def _sparse_reporting_persist(store_root: Path, forwarded: list):
+	def _fake_persist(_repo_root, *, memory_branch, memory_root_relative, push_retries, commit_message, operation, sparse_paths=None):
+		forwarded.append(None if sparse_paths is None else list(sparse_paths))
+		result = operation(store_root) or {}
+		return {
+			"did_commit": True,
+			"did_push": True,
+			"commit_sha": "deadbeefcafebabe",
+			"push_attempts": 1,
+			"push_retry_reasons": [],
+			"operation_result": result,
+			"clone_ms": 1,
+			"write_ms": 1,
+			"push_ms": 1,
+			"sparse": True,
+			"checkout_files": 17,
+		}
+
+	return _fake_persist
+
+
+def test_record_run_event_telemetry_reports_sparse_fields() -> None:
+	forwarded: list = []
+	with _stub_ai_memory_cli_branch() as store_root, _temporary_env(AI_MEMORY_ENABLED="true"):
+		with _patched_module_attrs(ai_memory, persist_memory_operation=_sparse_reporting_persist(store_root, forwarded)):
+			exit_code, stdout, stderr = _run_ai_memory_cli(_record_run_event_argv())
+
+	assert exit_code == 0
+	assert forwarded == [ai_memory_lib.run_event_sparse_paths("1")]
+	assert forwarded[0] == ["runs/1/ledger", "schemas", "config"]
+	payload = json.loads(stdout)
+	assert payload["sparse"] is True
+	assert payload["checkout_files"] == 17
+	entries = [entry for entry in _extract_ai_memory_telemetry(stderr) if entry.get("op") == "record-run-event"]
+	assert len(entries) == 1
+	assert entries[0]["sparse"] is True
+	assert entries[0]["checkout_files"] == 17
+
+
+def test_record_run_event_telemetry_defaults_sparse_fields() -> None:
+	with _stub_ai_memory_cli_branch(), _temporary_env(AI_MEMORY_ENABLED="true"):
+		exit_code, _stdout, stderr = _run_ai_memory_cli(_record_run_event_argv())
+
+	assert exit_code == 0
+	entries = [entry for entry in _extract_ai_memory_telemetry(stderr) if entry.get("op") == "record-run-event"]
+	assert entries[0]["sparse"] is False
+	assert entries[0]["checkout_files"] == -1
+
+
+def test_record_candidate_telemetry_reports_sparse_fields() -> None:
+	forwarded: list = []
+	argv = [
+		"record-candidate",
+		"--memory-branch",
+		"ai-memory",
+		"--memory-root",
+		"ai-memory",
+		"--category",
+		"decisions",
+		"--summary",
+		"Sparse candidate summary",
+		"--details",
+		"Sparse candidate details",
+		"--workflow",
+		"implement",
+		"--run-id",
+		"4242",
+		"--actor",
+		"octocat",
+		"--issue-number",
+		"10497",
+	]
+	with _stub_ai_memory_cli_branch() as store_root, _temporary_env(AI_MEMORY_ENABLED="true"):
+		with _patched_module_attrs(ai_memory, persist_memory_operation=_sparse_reporting_persist(store_root, forwarded)):
+			exit_code, stdout, stderr = _run_ai_memory_cli(argv)
+
+	assert exit_code == 0
+	assert forwarded == [["runs/4242/ledger", "schemas", "config", "tasks/issue-10497/candidates"]]
+	payload = json.loads(stdout)
+	record = payload["operation_result"]["record"]
+	# The candidate lands inside the forwarded path set.
+	assert ai_memory_lib._record_path_for_candidate(Path("ai-memory"), record).parent.as_posix() == "ai-memory/tasks/issue-10497/candidates"
+	entries = [entry for entry in _extract_ai_memory_telemetry(stderr) if entry.get("op") == "record-candidate"]
+	assert len(entries) == 1
+	assert entries[0]["sparse"] is True
+	assert entries[0]["checkout_files"] == 17
+
+
+def _retrieve_argv(issue_number: int, output_file: Path, *extra: str) -> list[str]:
+	return [
+		"retrieve",
+		"--memory-branch",
+		"ai-memory",
+		"--memory-root",
+		"ai-memory",
+		"--role",
+		"implementation",
+		"--issue-number",
+		str(issue_number),
+		"--output-file",
+		str(output_file),
+		*extra,
+	]
+
+
+def _retrieve_telemetry_entries(stderr: str) -> list[dict]:
+	return [entry for entry in _extract_ai_memory_telemetry(stderr) if entry.get("op") == "retrieve"]
+
+
+def test_retrieve_reports_records_considered_above_records_selected() -> None:
+	now_text = datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+	with _stub_ai_memory_cli_branch() as store_root, tempfile.TemporaryDirectory(prefix="ai-memory-cli-retrieve-") as out_dir:
+		memory_root = store_root / "ai-memory"
+		summaries = [
+			"Records considered alpha candidate",
+			"Records considered beta candidate",
+			"Records considered gamma candidate",
+		]
+		records = [
+			_write_candidate_record(
+				memory_root,
+				issue_number=4801,
+				pr_number=pr_number,
+				summary=summary,
+				created_at=now_text,
+			)
+			for pr_number, summary in zip([None, 1, 2], summaries)
+		]
+		assert len({record["record_id"] for record in records}) == 3
+		output_file = Path(out_dir) / "context.txt"
+		with _temporary_env(AI_MEMORY_ENABLED="true"):
+			exit_code, stdout, stderr = _run_ai_memory_cli(_retrieve_argv(4801, output_file, "--max", "1"))
+
+	assert exit_code == 0
+	payload = json.loads(stdout)
+	assert payload["records_selected"] == 1
+	assert payload["records_considered"] == 3
+	assert payload["records_considered"] >= payload["records_selected"]
+	entries = _retrieve_telemetry_entries(stderr)
+	assert len(entries) == 1
+	assert entries[0]["records_selected"] == 1
+	assert entries[0]["records_considered"] == 3
+	telemetry_lines = [line for line in stderr.splitlines() if line.startswith("AI_MEMORY_TELEMETRY: ")]
+	for summary in summaries:
+		assert all(summary not in line for line in telemetry_lines)
+
+
+def test_retrieve_records_considered_exceeds_selected_when_token_budget_binds() -> None:
+	now_text = datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
+	with _stub_ai_memory_cli_branch() as store_root, tempfile.TemporaryDirectory(prefix="ai-memory-cli-retrieve-") as out_dir:
+		memory_root = store_root / "ai-memory"
+		for pr_number, summary in zip(
+			[None, 1, 2],
+			[
+				"Token budget alpha candidate",
+				"Token budget beta candidate",
+				"Token budget gamma candidate",
+			],
+		):
+			_write_candidate_record(
+				memory_root,
+				issue_number=4805,
+				pr_number=pr_number,
+				summary=summary,
+				created_at=now_text,
+			)
+		output_file = Path(out_dir) / "context.txt"
+		# No --max: the 1-token budget is the only selection limit.
+		with _temporary_env(AI_MEMORY_ENABLED="true", AI_MEMORY_TOKEN_BUDGET_IMPLEMENTATION="1"):
+			exit_code, stdout, stderr = _run_ai_memory_cli(_retrieve_argv(4805, output_file))
+
+	assert exit_code == 0
+	payload = json.loads(stdout)
+	assert payload["token_budget"] == 1
+	assert payload["records_considered"] == 3
+	assert payload["records_selected"] == 1
+	entries = _retrieve_telemetry_entries(stderr)
+	assert len(entries) == 1
+	assert entries[0]["records_considered"] == 3
+	assert entries[0]["records_selected"] == 1
+
+
+def test_retrieve_records_considered_zero_when_no_eligible_records() -> None:
+	with _stub_ai_memory_cli_branch(), tempfile.TemporaryDirectory(prefix="ai-memory-cli-retrieve-") as out_dir:
+		output_file = Path(out_dir) / "context.txt"
+		with _temporary_env(AI_MEMORY_ENABLED="true"):
+			exit_code, stdout, stderr = _run_ai_memory_cli(_retrieve_argv(4802, output_file))
+
+	assert exit_code == 0
+	payload = json.loads(stdout)
+	assert payload["records_considered"] == 0
+	assert payload["records_selected"] == 0
+	assert payload["miss_reason"] == "no_eligible_records"
+	entries = _retrieve_telemetry_entries(stderr)
+	assert len(entries) == 1
+	assert entries[0]["records_considered"] == 0
+	assert entries[0]["miss_reason"] == "no_eligible_records"
+
+
+def test_retrieve_records_considered_zero_when_disabled() -> None:
+	with tempfile.TemporaryDirectory(prefix="ai-memory-cli-retrieve-") as out_dir:
+		output_file = Path(out_dir) / "context.txt"
+		with _temporary_env(AI_MEMORY_ENABLED="false"):
+			exit_code, stdout, stderr = _run_ai_memory_cli(_retrieve_argv(4803, output_file))
+
+	assert exit_code == 0
+	payload = json.loads(stdout)
+	assert payload["enabled"] is False
+	assert payload["miss_reason"] == "disabled"
+	assert payload["records_considered"] == 0
+	assert payload["records_selected"] == 0
+	entries = _retrieve_telemetry_entries(stderr)
+	assert len(entries) == 1
+	assert entries[0]["records_considered"] == 0
+	assert entries[0]["records_selected"] == 0
+
+
+def test_retrieve_records_considered_zero_when_branch_unavailable() -> None:
+	def _raise_missing_branch(_repo_root, *, memory_branch, memory_root_relative):
+		raise ai_memory_lib.MemoryGitError("couldn't find remote ref ai-memory")
+
+	with tempfile.TemporaryDirectory(prefix="ai-memory-cli-retrieve-") as out_dir:
+		output_file = Path(out_dir) / "context.txt"
+		with _temporary_env(AI_MEMORY_ENABLED="true"), _patched_module_attrs(
+			ai_memory,
+			read_memory_root_from_branch=_raise_missing_branch,
+		):
+			exit_code, stdout, stderr = _run_ai_memory_cli(_retrieve_argv(4804, output_file))
+
+	assert exit_code == 0
+	payload = json.loads(stdout)
+	assert payload["miss_reason"] == "branch_unavailable"
+	assert payload["records_considered"] == 0
+	assert payload["records_selected"] == 0
+	entries = _retrieve_telemetry_entries(stderr)
+	assert len(entries) == 1
+	assert entries[0]["records_considered"] == 0
+	assert entries[0]["miss_reason"] == "branch_unavailable"
 
 
 def main() -> int:

@@ -27,6 +27,7 @@ RUN_URL="${AUTOFIX_STEP_SERVER_URL}/${AUTOFIX_STEP_REPOSITORY}/actions/runs/${AU
 # scripts/review_rb_judge.sh so the comment can explain what
 # actually happened. Empty reason = legacy / pre-fix script,
 # falls through to the original body.
+AUTOFIX_CAP_HEAD_LATCH="false"
 case "${JUDGE_SKIP_REASON:-}" in
   isolation_unavailable)
     BODY_HEADING="AI review/autofix — judge deferred: isolation unavailable"
@@ -37,8 +38,25 @@ case "${JUDGE_SKIP_REASON:-}" in
     BODY_DETAIL="The review-blocked judge chose \`merge_with_followup\` but returned an empty \`followup_issue.title\` and/or \`.body\`, so the workflow refused the action rather than merge code without durable tracking for the deferred gap. Stall recovery will re-fire the judge; if this repeats, inspect the judge output in the workflow log."
     ;;
   blocking_check_runs)
-    BODY_HEADING="AI review/autofix — merge gated by in-flight check-runs"
-    BODY_DETAIL="The review-blocked judge approved this PR but other CI check-runs on the head commit had not yet completed when the merge was attempted. Stall recovery will re-fire the judge after the remaining check-runs settle; no action is required unless the blocking checks themselves are stuck. Linked issues remain labelled \`ai:review-blocked\` so the recovery ladder will retry."
+    # Issue #10137/#10368: the judge sets judge_blocking_checks_settled=true
+    # when nothing was pending, so the blocking checks already finished
+    # without success. Both env vars default to empty, so an older workflow
+    # copy keeps the in-flight text below.
+    if [ "${JUDGE_BLOCKING_CHECKS_SETTLED:-}" = "true" ]; then
+      # The names come from check-runs a PR head can define: drop backticks,
+      # CR/LF and other control characters before embedding them.
+      RB_SETTLED_CHECK_NAMES="$(printf '%s' "${JUDGE_BLOCKING_CHECK_NAMES:-}" | LC_ALL=C tr -d '`\000-\037\177' | cut -c1-500 | tr -d '\n')"
+      if [ -n "${RB_SETTLED_CHECK_NAMES}" ]; then
+        RB_SETTLED_CHECK_LIST="\`${RB_SETTLED_CHECK_NAMES}\`"
+      else
+        RB_SETTLED_CHECK_LIST="the check names could not be read; see the PR's checks"
+      fi
+      BODY_HEADING="AI review/autofix — merge gated by failed required check-runs"
+      BODY_DETAIL="The review-blocked judge approved this PR, but these required check-runs on the head commit have already finished without success and will not turn green by waiting: ${RB_SETTLED_CHECK_LIST}. Only when every one of them was cancelled or timed out does the judge request an automatic rerun, at most once per head and run id; otherwise push a fix or rerun the check. Linked issues remain labelled \`ai:review-blocked\`."
+    else
+      BODY_HEADING="AI review/autofix — merge gated by in-flight check-runs"
+      BODY_DETAIL="The review-blocked judge approved this PR but other CI check-runs on the head commit had not yet completed when the merge was attempted. Stall recovery will re-fire the judge after the remaining check-runs settle; no action is required unless the blocking checks themselves are stuck. Linked issues remain labelled \`ai:review-blocked\` so the recovery ladder will retry."
+    fi
     ;;
   check_runs_query_failed)
     BODY_HEADING="AI review/autofix — judge could not query check-runs"
@@ -56,6 +74,10 @@ case "${JUDGE_SKIP_REASON:-}" in
     BODY_HEADING="AI review/autofix — judge could not read the PR head"
     BODY_DETAIL="The review-blocked judge could not read the live PR head SHA and refused its fix or close-and-reissue action rather than act on an unverified head. This is usually transient; stall recovery will re-fire the judge."
     ;;
+  comments_context_incomplete)
+    BODY_HEADING="AI review/autofix — judge deferred: PR comments could not be fully read"
+    BODY_DETAIL="The review-blocked judge could not fully read this PR's comments (an API read failed), so it withheld every merge-enabling outcome rather than act on context that may be missing review findings. This is usually transient; the next judge cycle decides again. No action is required unless this repeats."
+    ;;
   sync_merge_failed)
     BODY_HEADING="AI review/autofix — judge approved merge but \`gh pr merge\` failed"
     BODY_DETAIL="The review-blocked judge approved this PR and all check-runs had settled, but the synchronous \`gh pr merge\` call failed (\`--squash\`, or \`--merge\` for \`auto/forward-merge-stable-*\` PRs, which must keep a merge commit). Typical causes: branch-protection rules, a merge queue requirement, missing permissions on the GH token, GitHub returning 422, or a concurrent push that changed HEAD. Stall recovery will re-fire the judge; the operator may need to merge manually if the underlying cause is permission/policy."
@@ -72,6 +94,17 @@ case "${JUDGE_SKIP_REASON:-}" in
     BODY_HEADING="AI review/autofix — mergeability still computing"
     BODY_DETAIL="The review-blocked judge could not act because GitHub was still computing the PR's mergeability state when the gate ran. Stall recovery will re-fire the judge shortly; no action is required unless the state remains unknown for an extended period."
     ;;
+  base_freshness_unknown)
+    # review_rb_judge.sh: the merge-base freshness gate could not verify the
+    # base (merge lease held by another PR, or the freshness check failed).
+    # Not autofix exhaustion; the judge re-fires and merges once it can.
+    # Lease guidance only when review_rb_judge.sh exported a lease blocker
+    # (merge_lease_* reasons); other reasons (compare_failed, ...) have no lease.
+    RB_LEASE_HOLDER_TEXT=" The judge re-fires and retries the merge; if this persists, check the run log for the freshness reason."
+    [[ ! "${JUDGE_MERGE_LEASE_BLOCKER:-}" =~ ^[0-9]+$ ]] || RB_LEASE_HOLDER_TEXT=" The merge lease is held by or queued for PR #${JUDGE_MERGE_LEASE_BLOCKER}; the merge retries when the lease frees. If this persists, check that PR."
+    BODY_HEADING="AI review/autofix — merge deferred: base freshness could not be verified"
+    BODY_DETAIL="The review-blocked judge approved \`merge_with_followup\`, but the merge-base freshness gate could not verify this PR's base (the merge lease is held by another PR, or the freshness check failed), so the merge was deferred and no branch update was requested. This is not autofix exhaustion.${RB_LEASE_HOLDER_TEXT} Linked issues remain labelled \`ai:review-blocked\`."
+    ;;
   followup_issue_create_failed)
     BODY_HEADING="AI review/autofix — merge landed but follow-up issue creation failed"
     BODY_DETAIL="The review-blocked judge approved \`merge_with_followup\` and the PR merge succeeded, but GitHub failed while creating the follow-up issue. The deferred gap is not yet tracked; please create the follow-up manually if needed, or let stall recovery / a subsequent judge run retry issue creation."
@@ -79,6 +112,7 @@ case "${JUDGE_SKIP_REASON:-}" in
   *)
     BODY_HEADING="AI review/autofix blocked — needs human intervention"
     BODY_DETAIL="This PR has reached the maximum number of autofix iterations (${MAX_AUTOFIX_ITERATIONS}) without resolving all review issues. The remaining problems could not be auto-fixed and require manual attention."
+    AUTOFIX_CAP_HEAD_LATCH="true"
     ;;
 esac
 
@@ -98,7 +132,101 @@ Run: ${RUN_URL}
 EOF
 )"
 
-if ! gh api "repos/${AUTOFIX_STEP_REPOSITORY}/issues/${PR_NUMBER}/comments" -f body="${BODY}" >/dev/null; then
+# Issue #9917: the default (autofix-cap) comment is a latch bound to the head
+# it fired on. The marker names that head, so the poller's
+# release_head_bound_needs_human_latches (scripts/orchestrate_poll_process.sh)
+# can remove ai:needs-human once the PR moves to another head. The blocked
+# comment only fires when no autofix push happened in this run, so the gate
+# head is the PR's current head. A missing or malformed head writes no marker
+# (the poller then falls back to the run URL above). It goes before the
+# rb-judge-crash marker below, which must stay last for its dedupe.
+if [ "${AUTOFIX_CAP_HEAD_LATCH:-false}" = "true" ] && [[ "${AUTOFIX_FAILURE_HEAD_SHA:-}" =~ ^[0-9a-f]{40}$ ]]; then
+	BODY+=$'\n\n'"<!-- ai:autofix-cap-head:v1 head=${AUTOFIX_FAILURE_HEAD_SHA} -->"
+fi
+
+# Issue #9249: a judge crash (RB_JUDGE_STATUS=failed) or a failed model
+# call (llm_failed* / json_parse_failed*) before autofix ran out is not
+# autofix exhaustion. The condition matches the "Telegram review-blocked
+# judge decision" step in review_autofix.yml. For such a crash the comment
+# carries a per-head marker; when a comment by the token's own identity
+# already has the same marker, the duplicate POST is skipped and
+# rb_judge_crash_repeat=true tells the alert step to log only. Every read
+# or parse failure fails open: the comment is posted and repeat=false.
+# A provider outage (RB_JUDGE_PROVIDER_UNAVAILABLE=true, issue #6633) is
+# not a crash: the alert step skips it, so it must leave no marker that
+# would later suppress the first alert for a real crash on this head.
+RB_JUDGE_CRASH_REASON=""
+RB_JUDGE_CRASH_REPEAT="false"
+if [ "${RB_JUDGE_PROVIDER_UNAVAILABLE:-}" != "true" ] && [[ "${AUTOFIX_ITERATION:-}" =~ ^[0-9]+$ ]] && [[ "${MAX_AUTOFIX_ITERATIONS:-}" =~ ^[0-9]+$ ]] && [ "${AUTOFIX_ITERATION}" -lt "${MAX_AUTOFIX_ITERATIONS}" ]; then
+	if [ "${RB_JUDGE_STATUS:-}" = "failed" ]; then
+		RB_JUDGE_CRASH_REASON="judge_crashed"
+	elif [[ "${JUDGE_SKIP_REASON:-}" == llm_failed* || "${JUDGE_SKIP_REASON:-}" == json_parse_failed* ]]; then
+		RB_JUDGE_CRASH_REASON="unknown"
+		[[ ! "${JUDGE_SKIP_REASON}" =~ ^[a-z0-9_]+$ ]] || RB_JUDGE_CRASH_REASON="${JUDGE_SKIP_REASON}"
+	fi
+fi
+# A merge_with_followup deferred because base freshness could not be
+# verified (judge_skip_reason=base_freshness_unknown, e.g. a held merge
+# lease) re-fires the judge until the lease frees. It uses the same per-head
+# dedupe with its own marker (head only, so a changed freshness detail on
+# the same head does not re-post), and rb_judge_freshness_repeat=true tells
+# the alert step to log only. Same fail-open rules as the crash marker.
+RB_JUDGE_FRESHNESS_REPEAT="false"
+RB_BLOCKED_DEDUPE_MARKER=""
+RB_BLOCKED_DEDUPE_TAG=""
+RB_BLOCKED_DEDUPE_REPEAT="false"
+if [[ "${AUTOFIX_FAILURE_HEAD_SHA:-}" =~ ^[0-9a-f]{40}$ ]]; then
+	if [ -n "${RB_JUDGE_CRASH_REASON}" ]; then
+		RB_JUDGE_CRASH_MARKER="<!-- rb-judge-crash:v1 head=${AUTOFIX_FAILURE_HEAD_SHA} reason=${RB_JUDGE_CRASH_REASON} -->"
+		RB_BLOCKED_DEDUPE_MARKER="${RB_JUDGE_CRASH_MARKER}"
+		RB_BLOCKED_DEDUPE_TAG="rb-judge-crash"
+	elif [ "${RB_JUDGE_PROVIDER_UNAVAILABLE:-}" != "true" ] && [ "${JUDGE_SKIP_REASON:-}" = "base_freshness_unknown" ]; then
+		RB_BLOCKED_DEDUPE_MARKER="<!-- rb-judge-base-freshness:v1 head=${AUTOFIX_FAILURE_HEAD_SHA} -->"
+		RB_BLOCKED_DEDUPE_TAG="rb-judge-base-freshness"
+	fi
+fi
+if [ -n "${RB_BLOCKED_DEDUPE_MARKER}" ]; then
+	BODY+=$'\n\n'"${RB_BLOCKED_DEDUPE_MARKER}"
+	# Only a body that ends with the marker on its own line (as this step
+	# writes it: last, after a line break, trailing whitespace ignored)
+	# counts, so a trusted comment that merely quotes the marker, even as
+	# its final text, cannot suppress the alert.
+	# API audit (§14): this step has no comment snapshot (the gate job's is
+	# in another job), so the newest page is read through tg_helpers.sh,
+	# only on judge-crash and base-freshness-deferral runs.
+	if [ -f "${SUPPORT_SCRIPTS_DIR:-}/tg_helpers.sh" ] && source "${SUPPORT_SCRIPTS_DIR}/tg_helpers.sh" \
+		&& type _tg_newest_comments_json >/dev/null 2>&1 && type _tg_tracking_author_login >/dev/null 2>&1; then
+		_tg_tracking_author_login
+		rb_judge_crash_login="${_TG_TRACKING_AUTHOR_CURRENT:-github-actions[bot]}"
+		# Read the same repository the POST below writes to.
+		if rb_judge_crash_comments="$(GITHUB_REPOSITORY="${AUTOFIX_STEP_REPOSITORY:-${GITHUB_REPOSITORY:-}}" _tg_newest_comments_json "${PR_NUMBER}")"; then
+			rb_judge_crash_count="$(printf '%s' "${rb_judge_crash_comments}" | jq -r --arg login "${rb_judge_crash_login}" --arg marker "${RB_BLOCKED_DEDUPE_MARKER}" \
+				"${_TG_TRACKING_JQ_DEFS}"'[.[]? | select(tg_trusted($login) and (.body | sub("\\s+\\z"; "") | endswith("\n" + $marker)))] | length' 2>/dev/null)" || rb_judge_crash_count=""
+			if [[ "${rb_judge_crash_count}" =~ ^[0-9]+$ ]]; then
+				[ "${rb_judge_crash_count}" -lt 1 ] || RB_BLOCKED_DEDUPE_REPEAT="true"
+			else
+				echo "::warning::${RB_BLOCKED_DEDUPE_TAG} dedupe could not parse the comments of PR #${PR_NUMBER}; posting"
+			fi
+		else
+			echo "::warning::${RB_BLOCKED_DEDUPE_TAG} dedupe read failed for PR #${PR_NUMBER}; posting"
+		fi
+	else
+		echo "::warning::${RB_BLOCKED_DEDUPE_TAG} dedupe unavailable (tg_helpers.sh missing from the support bundle, failed to load, or lacks the comment helpers) for PR #${PR_NUMBER}; posting"
+	fi
+fi
+if [ "${RB_BLOCKED_DEDUPE_TAG}" = "rb-judge-crash" ]; then
+	RB_JUDGE_CRASH_REPEAT="${RB_BLOCKED_DEDUPE_REPEAT}"
+elif [ "${RB_BLOCKED_DEDUPE_TAG}" = "rb-judge-base-freshness" ]; then
+	RB_JUDGE_FRESHNESS_REPEAT="${RB_BLOCKED_DEDUPE_REPEAT}"
+fi
+echo "rb_judge_crash_repeat=${RB_JUDGE_CRASH_REPEAT}" >> "${GITHUB_OUTPUT:-/dev/null}"
+echo "rb_judge_freshness_repeat=${RB_JUDGE_FRESHNESS_REPEAT}" >> "${GITHUB_OUTPUT:-/dev/null}"
+
+if [ "${RB_JUDGE_CRASH_REPEAT}" = "true" ]; then
+	echo "Review-blocked comment for this judge crash (head ${AUTOFIX_FAILURE_HEAD_SHA}, reason ${RB_JUDGE_CRASH_REASON}) already exists on PR #${PR_NUMBER}; not posting a duplicate."
+elif [ "${RB_JUDGE_FRESHNESS_REPEAT}" = "true" ]; then
+	echo "Review-blocked comment for this base-freshness merge deferral (head ${AUTOFIX_FAILURE_HEAD_SHA}) already exists on PR #${PR_NUMBER}; not posting a duplicate."
+elif ! gh api "repos/${AUTOFIX_STEP_REPOSITORY}/issues/${PR_NUMBER}/comments" -f body="${BODY}" >/dev/null; then
   echo "::warning::Failed to post review-blocked comment on PR #${PR_NUMBER}."
 fi
 

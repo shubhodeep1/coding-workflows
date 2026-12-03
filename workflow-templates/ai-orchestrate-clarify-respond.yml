@@ -1,6 +1,12 @@
 # IMPORTANT: This file is managed by coding-workflows and will be overwritten
 # by the update process. Do not add custom logic here.
 name: AI Orchestrate Clarify Respond
+# [issue:N] links the run to its issue for the poller's stall recovery.
+# Release-gate smoke issues ([E2E ...] titles) get an empty run-name, so the
+# run keeps GitHub's defaults: `name` = the workflow name above and
+# `display_title` = the issue title. The stable gate matches both; a run-name
+# of the issue title also renamed `name` and broke that match (run 46828234419).
+run-name: "${{ !startsWith(github.event.issue.title, '[E2E ') && format('AI Orchestrate Clarify Respond [issue:{0}]', github.event.issue.number) || '' }}"
 on:
   issue_comment:
     types: [created]
@@ -39,3 +45,4 @@ jobs:
       GH_PAT: ${{ secrets.GH_PAT }}
       OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
       TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}
+      AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}

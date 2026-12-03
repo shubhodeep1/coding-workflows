@@ -19,10 +19,16 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 import yaml
+
+# Moved review_autofix.yml step bodies live in scripts/review_autofix_step_*.sh
+# (#10166); read the workflow with them inlined again.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from review_autofix_step_scripts import expanded_review_autofix_text  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 HELPER = ROOT / "scripts" / "review_rb_judge_security_pass.sh"
@@ -84,6 +90,7 @@ case "$1" in
 		if [ -n "${FAKE_PASS_AUDITED_HEAD:-}" ]; then
 			echo "SINGLE_ISSUE_SECURITY_PASS_AUDITED_HEAD=${FAKE_PASS_AUDITED_HEAD}"
 		fi
+		printf '%b' "${FAKE_PASS_STATUS_LOG:-}"
 		exit "${FAKE_PASS_STATUS_RC:-0}"
 		;;
 	gate)
@@ -497,6 +504,26 @@ def test_security_mode_merges_reverify_audited_head(tmp_path: Path, state: str, 
 	assert pass_calls == ["status"]
 
 
+@pytest.mark.parametrize(
+	"status_log, hold_reason",
+	[
+		(f"SINGLE_ISSUE_SECURITY_PASS mode=gate pr=42 head={HEAD} checkout={'d' * 40} outcome=hold reason=head_unpushed\\n", "head_unpushed"),
+		(f"SINGLE_ISSUE_SECURITY_PASS mode=gate pr=42 head={HEAD} outcome=hold reason=extensions_unverifiable\\n", "security_mode_unverified"),
+	],
+)
+def test_security_mode_unpushed_checkout_holds_as_head_unpushed(tmp_path: Path, status_log: str, hold_reason: str) -> None:
+	# PRs #9338/#9283 on the security-exhaustion path: status reports the
+	# conflict resolver's unpushed commit as unverifiable. The merge holds, but
+	# with the self-clearing head_unpushed reason, not security_mode_unverified.
+	result, _, pass_calls = _run(tmp_path, 'RB_SECURITY_MODE=true; if rb_security_merge_gate; then echo ALLOW; else echo HOLD; fi; echo "HOLD_REASON=${RB_SECURITY_HOLD_REASON}"', {
+		"FAKE_PASS_STATE": "unverifiable", "RB_JUDGED_HEAD_SHA": HEAD, "FAKE_PASS_STATUS_LOG": status_log,
+	})
+	assert result.returncode == 0, result.stderr
+	assert "HOLD" in result.stdout.splitlines()
+	assert f"HOLD_REASON={hold_reason}" in result.stdout.splitlines()
+	assert pass_calls == ["status"]
+
+
 def test_missing_pass_script_holds_security_mode_merge(tmp_path: Path) -> None:
 	result, _, pass_calls = _run(tmp_path, 'RB_SECURITY_MODE=true; if rb_security_merge_gate; then echo ALLOW; else echo HOLD; fi', with_pass=False)
 	assert result.returncode == 0 and "HOLD" in result.stdout.splitlines()
@@ -571,8 +598,8 @@ def test_failed_findings_lookup_withdraws_auto_merge_before_exiting() -> None:
 	end = text.index('  echo "Security pass exhausted for PR', start)
 	result = subprocess.run(
 		["bash", "-c", 'set -euo pipefail; TARGET_BRANCH=branch; RB_SECURITY_FINDINGS_FILE=/dev/null; PR_ALREADY_MERGED=false; '
-		 'rb_security_findings_render() { return 1; }; rb_security_disable_auto_merge() { echo "DISABLED=$1"; }; '
-		 + text[start:end] + 'echo UNEXPECTED_MERGE'],
+		'rb_security_findings_render() { return 1; }; rb_security_disable_auto_merge() { echo "DISABLED=$1"; }; '
+		+ text[start:end] + 'echo UNEXPECTED_MERGE'],
 		cwd=ROOT, capture_output=True, text=True, check=False,
 	)
 	assert result.returncode == 1
@@ -599,7 +626,7 @@ def test_noop_fix_merge_paths_hold_before_labelling_issues(tmp_path: Path) -> No
 
 
 def test_review_workflow_runs_the_judge_on_security_exhaustion() -> None:
-	workflow = yaml.safe_load(REVIEW.read_text(encoding="utf-8"))
+	workflow = yaml.safe_load(expanded_review_autofix_text())
 	steps = {step.get("name", ""): step for step in workflow["jobs"]["codex-agent"]["steps"]}
 	names = list(steps)
 	assert names.index("Single-issue security pass") < names.index("Review-blocked judge decision")
@@ -627,8 +654,8 @@ def test_merge_path_hold_emits_the_gate_hold_reason(tmp_path: Path) -> None:
 	output.write_text("", encoding="utf-8")
 	result = subprocess.run(
 		["bash", "-c", 'set -euo pipefail; gh_retry() { :; }; '
-		 'rb_security_merge_gate() { RB_SECURITY_HOLD_REASON=dispatch_failed; return 1; }; '
-		 + text[start:end] + 'echo UNEXPECTED_MERGE'],
+		'rb_security_merge_gate() { RB_SECURITY_HOLD_REASON=dispatch_failed; return 1; }; '
+		+ text[start:end] + 'echo UNEXPECTED_MERGE'],
 		env={"PATH": os.environ["PATH"], "GITHUB_OUTPUT": str(output), "RB_ACTION": "merge", "IS_FINAL": "false",
 			"PR_NUMBER": "42", "REPOSITORY": "o/r"},
 		capture_output=True, text=True, check=False,
@@ -640,7 +667,7 @@ def test_merge_path_hold_emits_the_gate_hold_reason(tmp_path: Path) -> None:
 def _run_telegram_step(tmp_path: Path, judge_action: str, judge_skip_reason: str) -> tuple[subprocess.CompletedProcess, str]:
 	"""Runs the real `Telegram review-blocked judge decision` body with the
 	helpers stubbed: tg_send_tracked appends `<level>|<message>` to a file."""
-	workflow = yaml.safe_load(REVIEW.read_text(encoding="utf-8"))
+	workflow = yaml.safe_load(expanded_review_autofix_text())
 	steps = {step.get("name", ""): step for step in workflow["jobs"]["codex-agent"]["steps"]}
 	body = steps["Telegram review-blocked judge decision"]["run"]
 	body = body.replace("${{ github.server_url }}", "https://github.com").replace("${{ github.repository }}", "o/r")
@@ -655,6 +682,8 @@ def _run_telegram_step(tmp_path: Path, judge_action: str, judge_skip_reason: str
 	result = subprocess.run(
 		["bash", "-e", "-c", body],
 		env={"PATH": os.environ["PATH"], "SUPPORT_SCRIPTS_DIR": str(support), "FAKE_TG_SENT": str(sent),
+			# The step reads the github context from env: (no ${{ }} in run:).
+			"AUTOFIX_STEP_SERVER_URL": "https://github.com", "AUTOFIX_STEP_REPOSITORY": "o/r", "AUTOFIX_STEP_RUN_ID": "1",
 			"PR_NUMBER": "42", "LINKED_ISSUES_JSON": "[]", "JUDGE_HANDLED": "true",
 			"JUDGE_ACTION": judge_action, "JUDGE_SKIP_REASON": judge_skip_reason, "MAX_AUTOFIX_ITERATIONS": "5"},
 		capture_output=True, text=True, check=False,
@@ -662,7 +691,7 @@ def _run_telegram_step(tmp_path: Path, judge_action: str, judge_skip_reason: str
 	return result, sent.read_text(encoding="utf-8") if sent.exists() else ""
 
 
-@pytest.mark.parametrize("hold_reason", ["audit_dispatched", "audit_pending", "awaiting_followups"])
+@pytest.mark.parametrize("hold_reason", ["audit_dispatched", "audit_pending", "awaiting_followups", "head_unpushed"])
 def test_self_resolving_security_hold_sends_no_alert(tmp_path: Path, hold_reason: str) -> None:
 	# PRs #6288 and #6209: the judge chose merge, the gate dispatched a retry
 	# audit, and the generic fallback paged "Review-blocked judge action:

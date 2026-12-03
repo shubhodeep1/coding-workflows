@@ -152,7 +152,8 @@ def _run_gate(tmp_path: Path, comment: str, body: str = "Fix it.", state: str = 
 @pytest.mark.parametrize(
 	"case, kwargs, mode, reason",
 	[
-		("orchestrator", {"comment": "Clarification required", "body": "Managed by: AI Orchestrator"}, "orchestrator", None),
+		("orchestrator", {"comment": QUESTIONS, "body": "Managed by: AI Orchestrator"}, "orchestrator", None),
+		("orchestrator capacity replay", {"comment": QUESTIONS.rstrip() + "\n\n<!-- ai:claude-capacity-wait-replay:v1 source=1 run=2 -->", "body": "Managed by: AI Orchestrator"}, "orchestrator", None),
 		("standalone", {"comment": QUESTIONS}, "standalone", "clarify_questions"),
 		("auto-decide off", {"comment": QUESTIONS, "auto": "false"}, "skip", "disabled"),
 		("worker off", {"comment": QUESTIONS, "respond": "false"}, "skip", "disabled"),
@@ -170,6 +171,33 @@ def test_gate_picks_the_mode(tmp_path: Path, case: str, kwargs: dict, mode: str,
 	if reason:
 		outcome = "run" if mode == "standalone" else "skip"
 		assert f"AI_PHASE_GATE_V1 phase=orchestrate_clarify_respond gate=standalone reason={reason} outcome={outcome} issue=6262" in stdout, case
+
+
+# Issue #8650: the job filter's `contains(..., 'Clarification required')` is
+# case-insensitive, so on an orchestrator-managed issue the plan comment and
+# every auto-answer that quoted the ai:clarification label description ("AI
+# clarification required before planning") re-ran the worker until the loop
+# breaker escalated. Only clarify.yml's questions comment may be answered.
+@pytest.mark.parametrize(
+	"case, comment",
+	[
+		("plan quoting the label", "Implementation Plan\n\n- `ai:clarification)` with `--description \"AI clarification required before planning\"`\n\n<!-- ai:plan-proposal:v1 -->"),
+		("auto-answer quoting the label", "/answer [auto-answered-by-orchestrator]\n\nDECISIONS:\nQ1: REFRAME\n\nRATIONALE:\nQ1: ai:clarification f9d0c4 / \"AI clarification required before planning\""),
+		("legacy text without marker", "Clarification required\n\nQ1: ..."),
+		("marker not on first line", "Clarification required\n<!-- ai:clarification-questions -->\n\nQ1: ..."),
+	],
+)
+def test_gate_skips_orchestrator_comments_that_are_not_questions(tmp_path: Path, case: str, comment: str) -> None:
+	outputs, _, stdout = _run_gate(tmp_path, comment, body="Managed by: AI Orchestrator")
+	assert outputs["is_orchestrator"] == "true", case
+	assert outputs["mode"] == "skip", case
+	assert outputs["respond"] == "false", case
+	assert "AI_PHASE_GATE_V1 phase=orchestrate_clarify_respond gate=orchestrator_questions reason=not_clarify_questions outcome=skip issue=6262" in stdout, case
+
+
+def test_gate_logs_orchestrator_questions_run(tmp_path: Path) -> None:
+	_, _, stdout = _run_gate(tmp_path, QUESTIONS, body="Managed by: AI Orchestrator")
+	assert "AI_PHASE_GATE_V1 phase=orchestrate_clarify_respond gate=orchestrator_questions reason=clarify_questions outcome=run issue=6262" in stdout
 
 
 def test_gate_silences_release_gate_fixtures(tmp_path: Path) -> None:
@@ -203,12 +231,15 @@ def test_facts_are_fetched_on_the_host_and_given_to_the_model() -> None:
 	for name in ("Semantic cache lookup", "Semantic cache store", "Restore semantic cache SQLite", "Save semantic cache SQLite"):
 		assert "steps.check_orchestrator.outputs.mode != 'standalone'" in steps[name]["if"]
 	assert names.index("Semantic cache lookup") < names.index("Fetch GitHub facts for the questions") < names.index("Remove git auth before Codex execution")
-	assert "python3 scripts/clarify_github_facts.py" in facts["run"]
+	assert 'python3 "${SUPPORT_SCRIPTS_DIR:-scripts}/clarify_github_facts.py"' in facts["run"]
 	run = steps["Build prompt and run Codex"]["run"]
 	assert run.index('echo "=== CLARIFICATION QUESTIONS ==="') < run.index('echo "=== GITHUB FACTS ==="')
 	stage = steps["Stage workflow support files"]["run"]
+	# The legacy copy loop (kill-switch region); the bundle helper stages the same list.
+	legacy_loop = re.search(r"for f in (gh_helpers\.sh[^;]*); do", stage)
+	assert legacy_loop
 	for script in ("auto_decisions.py", "clarify_github_facts.py", "clarify_data_provision_guard.py"):
-		assert f" {script}" in stage.split("; do", 1)[0]
+		assert script in legacy_loop.group(1).split()
 
 
 def test_standalone_worker_failure_does_not_end_the_job() -> None:
@@ -269,7 +300,7 @@ def test_fallback_guard_checks_later_recommended_answer(tmp_path: Path) -> None:
 	assert answers.rstrip("\n") == "Q1: B\nQ2: A"
 	result = subprocess.run(
 		[sys.executable, str(ROOT / "scripts" / "clarify_data_provision_guard.py"),
-		 "--clarification-file", str(clarification_path), "--answers-file", str(answer_path)],
+		"--clarification-file", str(clarification_path), "--answers-file", str(answer_path)],
 		capture_output=True, text=True, check=True,
 	)
 	assert "Q1: B\nQ2: B" in result.stdout
@@ -381,7 +412,7 @@ def test_data_guard_rewrites_emphasized_decisions_before_posting(tmp_path: Path)
 	answers.write_text("**DECISIONS:**\n**Q1**: **B**\n**Q2**: **A**\n\n**RATIONALE:**\nQ2: This needs a URL.\n", encoding="utf-8")
 	result = subprocess.run(
 		[sys.executable, str(ROOT / "scripts" / "clarify_data_provision_guard.py"),
-		 "--clarification-file", str(clarification), "--answers-file", str(answers)],
+		"--clarification-file", str(clarification), "--answers-file", str(answers)],
 		capture_output=True, text=True, check=True,
 	)
 	assert "Q2: B\n" in result.stdout and "Q2: overrode A -> B" in result.stdout
@@ -458,3 +489,27 @@ def test_runtime_clarify_prompt_keeps_placeholder_rule() -> None:
 	assert "Missing critical information (credentials," not in inline
 	assert "private credential, a not-yet-existing commit SHA" not in inline
 	assert "Only when the task depends on the content of an auth-walled or" in inline
+
+
+# The SEC-002 issue-title GITHUB_ENV cases live in
+# tests/test_github_env_issue_title_newline.py and are collected here, since
+# CI already runs this file and ci.yml was outside that issue's file grant.
+# A name clash would hide a test, so it fails loudly.
+def _collect_github_env_issue_title_newline_cases() -> None:
+	spec = importlib.util.spec_from_file_location(
+		"github_env_issue_title_newline_cases",
+		Path(__file__).resolve().parent / "test_github_env_issue_title_newline.py",
+	)
+	cases = importlib.util.module_from_spec(spec)
+	spec.loader.exec_module(cases)
+	collected = 0
+	for case_name in dir(cases):
+		if case_name.startswith("test_") and callable(getattr(cases, case_name)):
+			assert case_name not in globals(), case_name
+			globals()[case_name] = getattr(cases, case_name)
+			collected += 1
+	# A renamed or emptied cases module must fail loudly, not collect nothing.
+	assert collected >= 4, f"only {collected} issue-title GITHUB_ENV cases collected"
+
+
+_collect_github_env_issue_title_newline_cases()

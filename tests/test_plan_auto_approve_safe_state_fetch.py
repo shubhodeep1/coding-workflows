@@ -44,7 +44,12 @@ def _step_block(text: str, step_name: str) -> str:
 def test_auto_approve_step_uses_safe_issue_state_fetch() -> None:
 	block = _step_block(_workflow_text(), "Auto-approve clear plan")
 
-	assert 'source scripts/gh_helpers.sh 2>/dev/null || true' in block
+	# plan.yml calls the support bundle copy (stuck-states plan P2a); the
+	# kill switch keeps the bare scripts/ path through the `:-scripts` default.
+	assert (
+		'source scripts/gh_helpers.sh 2>/dev/null || true' in block
+		or 'source "${SUPPORT_SCRIPTS_DIR:-scripts}/gh_helpers.sh" 2>/dev/null || true' in block
+	)
 	assert 'type gh_retry >/dev/null 2>&1 || gh_retry() { "$@"; }' in block
 	assert 'type _safe_gh_jq >/dev/null 2>&1 || _safe_gh_jq() {' in block
 	assert 'if ! _tmpf=$(mktemp "${TMPDIR:-/tmp}/_safe_gh_jq.XXXXXX" 2>/dev/null); then' in block
@@ -71,7 +76,11 @@ def test_auto_approve_step_preserves_outputs_and_comment_payload() -> None:
 	assert 'if [ "${CURRENT_STATE}" = "closed" ]; then' in block
 	assert 'echo "auto_approved=true" >> "$GITHUB_OUTPUT"' in block
 	assert 'gh_retry gh api "repos/${PLAN_STEP_REPO}/issues/${ISSUE_NUMBER}/comments" \\' in block
-	assert "-f body=$'/approved [auto-approved-by-plan]\\n\\nAuto approval was posted because AUTO_IMPLEMENT_ON_CLEAR_PLAN is enabled.'" in block
+	# Issue #8512: the first line gains " [repro-required]" only on the REPRODUCIBLE path;
+	# with the tag empty the body is unchanged.
+	assert ("-f body=\"/approved [auto-approved-by-plan]${heal_cf_approval_tag}\""
+		"$'\\n\\nAuto approval was posted because AUTO_IMPLEMENT_ON_CLEAR_PLAN is enabled.'") in block
+	assert 'heal_cf_approval_tag=""' in block
 	assert 'echo "AUTO_IMPLEMENT_ON_CLEAR_PLAN disabled; skipping auto-approval comment."' in block
 
 

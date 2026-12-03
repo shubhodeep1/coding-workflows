@@ -200,6 +200,69 @@ def test_prepare_analysis_context_marks_insufficient_data_when_empty():
 	assert "insufficient" in ctx["analysis_guidance"].lower()
 
 
+def test_prepare_analysis_context_carries_collector_coverage() -> None:
+	ctx = analyzer.prepare_analysis_context(
+		{
+			"source_files": [],
+			"collector_report": {
+				"runs": [],
+				"summary": {"total_runs": 0},
+				"errors": [],
+				"coverage": {
+					"repositories_requested": ["o/a", "o/b", 7, "o/c"],
+					"repositories_failed": [
+						{"repository": "o/b", "message": "HTTP 403", "extra": "dropped"},
+						{"repository": 5, "message": "bad"},
+						"not-a-dict",
+						{"repository": "o/d", "message": None},
+					],
+					"repositories_truncated": ["o/c", None],
+					"page_limit_reached": "yes",
+				},
+			},
+			"run_metrics": None,
+			"summary_stats": None,
+		}
+	)
+	assert ctx["coverage"] == {
+		"repositories_requested": ["o/a", "o/b", "o/c"],
+		"repositories_failed": [
+			{"repository": "o/b", "message": "HTTP 403"},
+			{"repository": "o/d", "message": ""},
+		],
+		"repositories_truncated": ["o/c"],
+		"page_limit_reached": False,
+	}
+	ctx_true = analyzer.prepare_analysis_context(
+		{"collector_report": {"runs": [], "coverage": {"page_limit_reached": True}}}
+	)
+	assert ctx_true["coverage"]["page_limit_reached"] is True
+	assert ctx_true["coverage"]["repositories_failed"] == []
+
+
+def test_prepare_analysis_context_omits_coverage_when_absent() -> None:
+	base = {
+		"source_files": [],
+		"collector_report": {"runs": [], "summary": {"total_runs": 0}, "errors": []},
+		"run_metrics": None,
+		"summary_stats": None,
+	}
+	ctx = analyzer.prepare_analysis_context(base)
+	assert "coverage" not in ctx
+	assert set(ctx) == {
+		"source_files", "scope", "summary", "per_repo", "per_workflow_family", "failing_runs",
+		"slow_runs", "recent_runs", "errors", "insufficient_data", "analysis_guidance",
+		# Additive per-reviewer aggregate (Refs #10058).
+		"reviewer_findings",
+	}
+	bad = analyzer.prepare_analysis_context(
+		{"collector_report": {"runs": [], "coverage": ["not", "an", "object"]}}
+	)
+	assert "coverage" not in bad
+	metrics_only = analyzer.prepare_analysis_context({"run_metrics": [], "summary_stats": None})
+	assert "coverage" not in metrics_only
+
+
 def test_prepare_analysis_context_failing_runs_sorted_by_duration():
 	runs = [
 		{"repository": "o/r", "run_id": 1, "conclusion": "failure", "duration_seconds": 10},
@@ -364,6 +427,231 @@ def test_aggregate_runs_by_key_computes_failure_rate_and_durations():
 	assert abs(out["a"]["failure_rate"] - 0.5) < 1e-9
 	assert out["a"]["avg_duration_seconds"] == 75.0
 	assert out["b"]["failure_rate"] == 1.0
+
+
+# ---------- diagnostic status + duration_known -----------------------------
+
+
+def test_normalized_run_view_passes_through_diagnostic_status_fields():
+	oversized_reason = "x" * (analyzer.RUN_DIAGNOSTIC_FIELD_MAX_CHARS + 50)
+	view = analyzer._normalized_run_view(
+		{
+			"repository": "o/r",
+			"run_id": 1,
+			"log_download_status": "missing_archive",
+			"jobs_fetch_status": "success",
+			"diagnostic_failure_reason": oversized_reason,
+		}
+	)
+	assert view["log_download_status"] == "missing_archive"
+	assert view["jobs_fetch_status"] == "success"
+	assert len(view["diagnostic_failure_reason"]) == analyzer.RUN_DIAGNOSTIC_FIELD_MAX_CHARS
+	assert view["diagnostic_failure_reason"] == oversized_reason[: analyzer.RUN_DIAGNOSTIC_FIELD_MAX_CHARS]
+
+	dropped = analyzer._normalized_run_view(
+		{
+			"repository": "o/r",
+			"run_id": 2,
+			"log_download_status": None,
+			"jobs_fetch_status": "   ",
+			"diagnostic_failure_reason": 404,
+		}
+	)
+	for field_name in analyzer.RUN_DIAGNOSTIC_STATUS_FIELDS:
+		assert field_name not in dropped
+
+
+def test_normalized_run_view_duration_known_false_when_started_at_null():
+	view = analyzer._normalized_run_view(
+		{
+			"repository": "o/r",
+			"run_id": 1,
+			"duration_seconds": 0,
+			"run_started_at": None,
+			"updated_at": "2026-04-01T00:05:00Z",
+		}
+	)
+	assert view["duration_known"] is False
+	assert view["duration_seconds"] == 0
+	unparseable = analyzer._normalized_run_view(
+		{"run_started_at": "not-a-date", "updated_at": "2026-04-01T00:05:00Z"}
+	)
+	assert unparseable["duration_known"] is False
+	only_one_key = analyzer._normalized_run_view({"updated_at": "2026-04-01T00:05:00Z"})
+	assert only_one_key["duration_known"] is False
+
+
+def test_normalized_run_view_duration_known_true_with_both_timestamps():
+	view = analyzer._normalized_run_view(
+		{
+			"repository": "o/r",
+			"run_id": 1,
+			"duration_seconds": 300,
+			"run_started_at": "2026-04-01T00:00:00Z",
+			"updated_at": "2026-04-01T00:05:00Z",
+		}
+	)
+	assert view["duration_known"] is True
+
+
+def test_normalized_run_view_omits_duration_known_for_legacy_row():
+	view = analyzer._normalized_run_view({"repository": "o/r", "run_id": 1, "duration_seconds": 30})
+	assert "duration_known" not in view
+
+
+def test_unknown_duration_count_in_summary_and_aggregates():
+	runs = [
+		{
+			"repository": "o/r",
+			"workflow_family": "implement",
+			"conclusion": "failure",
+			"duration_seconds": 0,
+			"run_started_at": None,
+			"updated_at": "2026-04-01T00:05:00Z",
+		},
+		{
+			"repository": "o/r",
+			"workflow_family": "implement",
+			"conclusion": "success",
+			"duration_seconds": 300,
+			"run_started_at": "2026-04-01T00:00:00Z",
+			"updated_at": "2026-04-01T00:05:00Z",
+		},
+		{
+			"repository": "o/r",
+			"workflow_family": "ci",
+			"conclusion": "success",
+			"duration_seconds": 60,
+		},
+	]
+	summary = analyzer._summarize_runs(runs)
+	assert summary["unknown_duration_count"] == 1
+	per_family = analyzer._aggregate_runs_by_key(runs, "workflow_family")
+	assert per_family["implement"]["unknown_duration_count"] == 1
+	assert per_family["ci"]["unknown_duration_count"] == 0
+	per_repo = analyzer._aggregate_runs_by_key(runs, "repository")
+	assert per_repo["o/r"]["unknown_duration_count"] == 1
+
+
+def test_prepare_analysis_context_percentiles_unchanged_and_unknown_count_surfaced():
+	runs = _make_runs(4, conclusion="success")
+	collector_summary = {"total_runs": 4, "success_count": 4}
+	ctx = analyzer.prepare_analysis_context(
+		{
+			"source_files": [],
+			"collector_report": {"runs": runs, "summary": dict(collector_summary), "errors": []},
+			"run_metrics": None,
+			"summary_stats": None,
+		}
+	)
+	repo_entry = ctx["per_repo"]["o/r"]
+	# Durations are 10, 20, 30, 40 (linear-interpolated percentiles).
+	assert abs(repo_entry["avg_duration_seconds"] - 25.0) < 1e-9
+	assert abs(repo_entry["p50_duration_seconds"] - 25.0) < 1e-9
+	assert abs(repo_entry["p95_duration_seconds"] - 38.5) < 1e-9
+	assert repo_entry["unknown_duration_count"] == 0
+	assert ctx["per_workflow_family"]["ci"]["unknown_duration_count"] == 0
+	for key, value in collector_summary.items():
+		assert ctx["summary"][key] == value
+	assert ctx["summary"]["unknown_duration_count"] == 0
+
+	# Collector-supplied per-key maps (summary_stats path) gain the count too.
+	null_row = dict(runs[0], run_started_at=None, updated_at="2026-04-01T00:05:00Z")
+	ctx_stats = analyzer.prepare_analysis_context(
+		{
+			"source_files": [],
+			"collector_report": None,
+			"run_metrics": [null_row],
+			"summary_stats": {
+				"overall": {"total_runs": 1},
+				"per_repo": {"o/r": {"total_runs": 1}, "o/stats-only": {"total_runs": 2}},
+				"per_workflow_family": {"ci": {"total_runs": 1}, "stats-only": {"total_runs": 2}},
+			},
+		}
+	)
+	assert ctx_stats["summary"]["unknown_duration_count"] == 1
+	assert ctx_stats["per_repo"]["o/r"]["unknown_duration_count"] == 1
+	assert ctx_stats["per_workflow_family"]["ci"]["unknown_duration_count"] == 1
+	# Keys present only in summary_stats (no run rows) get the field as
+	# unknown (None), not a confirmed 0.
+	assert ctx_stats["per_repo"]["o/stats-only"]["unknown_duration_count"] is None
+	assert ctx_stats["per_workflow_family"]["stats-only"]["unknown_duration_count"] is None
+	assert ctx_stats["failing_runs"] == []
+	assert ctx_stats["recent_runs"][0]["duration_known"] is False
+
+
+def test_prepare_analysis_context_summary_unknown_count_null_without_run_rows():
+	ctx = analyzer.prepare_analysis_context(
+		{
+			"source_files": [],
+			"collector_report": None,
+			"run_metrics": [],
+			"summary_stats": {
+				"overall": {"total_runs": 3},
+				"per_repo": {"o/r": {"total_runs": 3}},
+				"per_workflow_family": {"ci": {"total_runs": 3}},
+			},
+		}
+	)
+	assert ctx["summary"]["total_runs"] == 3
+	assert ctx["summary"]["unknown_duration_count"] is None
+	assert ctx["per_repo"]["o/r"]["unknown_duration_count"] is None
+	assert ctx["per_workflow_family"]["ci"]["unknown_duration_count"] is None
+
+
+def test_prepare_analysis_context_fallback_summary_unknown_count_null_without_run_rows():
+	ctx = analyzer.prepare_analysis_context(
+		{
+			"source_files": [],
+			"collector_report": None,
+			"run_metrics": [],
+			"summary_stats": None,
+		}
+	)
+	assert ctx["summary"]["total_runs"] == 0
+	assert ctx["summary"]["unknown_duration_count"] is None
+	# _summarize_runs itself still reports 0 for its other caller.
+	assert analyzer._summarize_runs([])["unknown_duration_count"] == 0
+
+
+def test_reviewer_findings_aggregate():
+	def counted(name: str, raised: int, lone: int, rejected: int, accepted: int, shared: int) -> dict:
+		return {"pr": 1, "round": "1", "reviewer": name, "outcome": "counted", "raised": raised, "lone": lone,
+			"lone_rejected": rejected, "lone_accepted": accepted, "shared": shared}
+
+	runs = [
+		{"repository": "o/r", "run_id": 1, "workflow_family": "review_autofix", "conclusion": "success",
+			"reviewer_findings": [counted("google/gemini-4-pro", 2, 1, 1, 0, 1), counted("x-ai/grok-5", 1, 1, 0, 1, 0)]},
+		{"repository": "o/r", "run_id": 2, "workflow_family": "review_autofix", "conclusion": "success",
+			"reviewer_findings": [counted("google/gemini-4-pro", 3, 3, 2, 1, 0), counted("bad|name", 9, 9, 9, 9, 9),
+				{"reviewer": "x-ai/grok-5", "outcome": "counted", "raised": -5, "lone": "x"}]},
+		{"repository": "o/r", "run_id": 3, "workflow_family": "review_autofix", "conclusion": "success",
+			"reviewer_findings": [{"pr": None, "round": "1", "reviewer": "x-ai/grok-5", "outcome": "unavailable", "reason": "flagged_by_missing"},
+				{"pr": None, "round": "1", "reviewer": "google/gemini-4-pro", "outcome": "unavailable", "reason": "flagged_by_missing"}]},
+		{"repository": "o/r", "run_id": 4, "workflow_family": "review_autofix", "conclusion": "failure"},
+		{"repository": "o/r", "run_id": 5, "workflow_family": "ci", "conclusion": "success", "reviewer_findings": "junk"},
+		# A valid line echoed by another trusted workflow adds nothing.
+		{"repository": "o/r", "run_id": 6, "workflow_family": "ci", "conclusion": "success",
+			"reviewer_findings": [counted("x-ai/grok-5", 99, 99, 99, 0, 0)]},
+	]
+	result = analyzer.aggregate_reviewer_findings(runs)
+	assert result == {
+		"review_runs": 4,
+		"runs_with_lines": 3,
+		"unavailable_runs": 1,
+		"unavailable_lines": 2,
+		"reviewers": [
+			{"reviewer": "google/gemini-4-pro", "runs": 2, "raised": 5, "lone": 4, "lone_rejected": 3, "lone_accepted": 1, "shared": 1},
+			{"reviewer": "x-ai/grok-5", "runs": 2, "raised": 1, "lone": 1, "lone_rejected": 0, "lone_accepted": 1, "shared": 0},
+		],
+	}
+	context = analyzer.prepare_analysis_context({"collector_report": {"runs": runs}})
+	assert context["reviewer_findings"] == result
+	views = {view["run_id"]: view for view in context["recent_runs"]}
+	assert views[1]["reviewer_findings"][0]["reviewer"] == "google/gemini-4-pro"
+	assert "reviewer_findings" not in views[4]
+	empty = analyzer.prepare_analysis_context({"collector_report": {"runs": []}})
+	assert empty["reviewer_findings"] == {"review_runs": 0, "runs_with_lines": 0, "unavailable_runs": 0, "unavailable_lines": 0, "reviewers": []}
 
 
 # ---------- script-mode entry point ---------------------------------------

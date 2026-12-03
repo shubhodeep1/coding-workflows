@@ -66,9 +66,17 @@ def _is_supported_path(path: str) -> bool:
 
 
 def _load_changed_paths(path: Path) -> list[str]:
+	# A missing changed-files list (or a symlink to a missing file) means
+	# nothing to scan (Refs #10412). Only FileNotFoundError is treated as
+	# "missing"; directories (IsADirectoryError), permission errors and
+	# other read failures still raise.
+	try:
+		text = path.read_text(encoding="utf-8", errors="replace")
+	except FileNotFoundError:
+		return []
 	return [
 		_normalize_path(line.strip())
-		for line in path.read_text(encoding="utf-8", errors="replace").splitlines()
+		for line in text.splitlines()
 		if line.strip()
 	]
 
@@ -84,9 +92,10 @@ def _is_docstring_expr(node: ast.stmt) -> bool:
 	if not isinstance(node, ast.Expr):
 		return False
 	value_node = getattr(node, "value", None)
-	if isinstance(value_node, ast.Constant):
-		return isinstance(value_node.value, str)
-	return isinstance(value_node, ast.Str)
+	# CPython 3.8+ parses every literal as ast.Constant; ast.Str was removed
+	# in 3.14, where the old fallback raised AttributeError for any
+	# non-constant expression statement such as `print(1)` (#9233).
+	return isinstance(value_node, ast.Constant) and isinstance(value_node.value, str)
 
 
 def _dotted_name(node: ast.AST | None) -> str | None:

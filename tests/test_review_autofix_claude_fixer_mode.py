@@ -294,9 +294,55 @@ def test_unreadable_marker_comments_keep_the_normal_review():
 	assert "reason=freshness_ci_failed_unverifiable pr=42 candidate=small_diff detail=comments_api_error" in proc.stdout
 
 
+def _run_security_pass_gate(switch: str | None, labels: list[str]) -> tuple[subprocess.CompletedProcess, dict]:
+	env = {"SINGLE_ISSUE_SECURITY_PASS_ENABLED": "true", "DEFAULT_BRANCH": "main"}
+	if switch is not None:
+		env["AUTOFIX_SKIP_RUNS_SECURITY_PASS"] = switch
+	with tempfile.TemporaryDirectory() as td:
+		return _run_gate(Path(td), head_ref="ai/issue-7", comments=[], event_name="pull_request",
+			files=DOCS_FILES, extra_env=env,
+			pr_overrides={"changed_files": 2, "base": {"ref": "main"}, "labels": [{"name": name} for name in labels]})
+
+
+def test_skip_runs_security_pass_keeps_the_docs_only_skip_for_the_skip_job():
+	"""#8333: an eligible docs-only PR keeps the skip; the skip job audits it."""
+	proc, out = _run_security_pass_gate("true", [])
+	assert proc.returncode == 0, proc.stderr
+	assert out["deterministic_skip"] == "true" and out["det_skip_reason"] == "docs_only"
+	assert out["should_run"] == "false"
+	assert out["det_skip_security_pass"] == "true"
+	assert json.loads(out["det_skip_security_pass_pr_json"]) == {
+		"state": "open", "base": {"ref": "main"},
+		"head": {"ref": "ai/issue-7", "sha": HEAD, "repo": {"full_name": "o/r"}}, "labels": [],
+	}
+	assert "AUTOFIX_GATE_DET_SKIP_SECURITY_PASS pr=42 candidate=docs_only route=skip_job" in proc.stdout
+	assert "reason=single_issue_security_pass" not in proc.stdout
+
+
+def test_skip_runs_security_pass_sends_an_exhausted_pass_to_codex_agent():
+	proc, out = _run_security_pass_gate("true", ["ai:security-pass-failed"])
+	assert proc.returncode == 0, proc.stderr
+	assert out["deterministic_skip"] == "false" and out["should_run"] == "true"
+	assert out["det_skip_security_pass"] == "false" and out["det_skip_security_pass_pr_json"] == ""
+	assert "AUTOFIX_GATE_DET_SKIP_SUPPRESSED reason=security_pass_failed pr=42 candidate=docs_only" in proc.stdout
+
+
+def test_skip_runs_security_pass_off_or_unset_keeps_todays_suppression():
+	results = {}
+	for switch in ("false", None):
+		proc, out = _run_security_pass_gate(switch, [])
+		assert proc.returncode == 0, proc.stderr
+		assert out["deterministic_skip"] == "false" and out["should_run"] == "true", switch
+		assert "det_skip_security_pass" not in out and "det_skip_security_pass_pr_json" not in out, switch
+		assert "AUTOFIX_GATE_DET_SKIP_SUPPRESSED reason=single_issue_security_pass pr=42 candidate=docs_only" in proc.stdout
+		assert "AUTOFIX_GATE_DET_SKIP_SECURITY_PASS" not in proc.stdout
+		results[switch] = out
+	assert results["false"] == results[None]
+
+
 def test_unverified_pr_head_never_enters_deterministic_merge():
-	assert WORKFLOW["jobs"]["codex-agent"]["if"] == "${{ needs.gate.outputs.should_run == 'true' }}"
-	assert WORKFLOW["jobs"]["deterministic-skip-merge"]["if"] == "${{ needs.gate.outputs.deterministic_skip == 'true' }}"
+	assert WORKFLOW["jobs"]["codex-agent"]["if"] == "${{ needs.gate.outputs.should_run == 'true' && needs.gate.outputs.activation_log_fast_path != 'true' }}"  # #10489
+	assert WORKFLOW["jobs"]["deterministic-skip-merge"]["if"] == "${{ needs.gate.outputs.deterministic_skip == 'true' && needs.gate.outputs.activation_log_fast_path != 'true' }}"  # #10489
 	for head_repo, head_sha in (("other/repo", HEAD), ("", HEAD), ("o/r", "bad-sha")):
 		with tempfile.TemporaryDirectory() as td:
 			proc, out = _run_gate(Path(td), head_ref=CLAUDE_REF, comments=[],
@@ -433,7 +479,10 @@ def test_resolve_step_wiring():
 	assert step["id"] == "ai_engine"
 	assert step["env"]["CLAUDE_FIXER_ENABLED"] == "${{ vars.CLAUDE_FIXER_ENABLED || 'true' }}"
 	state = AGENT_STEPS["Check PR state (defense-in-depth)"]["run"]
-	assert 'pr_meta="$(gh_retry _safe_gh_jq "repos/${REPOSITORY}/pulls/${PR_NUMBER}" || echo \'null\')"' in state
+	# Issue #9928: the read goes through the run-local PR read cache, with a
+	# live-read stub when the staged gh_helpers.sh predates the helper.
+	assert 'pr_meta="$(gh_pr_cached_read pull "${REPOSITORY}" "${PR_NUMBER}" || echo \'null\')"' in state
+	assert 'type gh_pr_cached_read >/dev/null 2>&1 || gh_pr_cached_read() { gh_retry _safe_gh_jq "repos/$2/pulls/$3"; }' in state
 	assert 'echo "AI_ENGINE_LABELS=${AI_ENGINE_LABELS}" >> "$GITHUB_ENV"' in state
 	assert '["ai:codex"]' in state
 	for role in FIXER_ROLES:
@@ -513,7 +562,7 @@ def test_sandbox_prepare_follows_both_roles_with_an_opencode_fallback():
 
 def test_engine_files_ride_the_optional_bootstrap():
 	text = (REPO_ROOT / "scripts" / "stage_workflow_support.sh").read_text(encoding="utf-8")
-	line = next(l for l in text.splitlines() if l.startswith("OPTIONAL_BOOTSTRAP_SCRIPTS="))
+	line = next(src_line for src_line in text.splitlines() if src_line.startswith("OPTIONAL_BOOTSTRAP_SCRIPTS="))
 	for name in ("ai_engine.sh", "claude_engine.py", "claude_anthropic_relay.py", "claude_settings.json.tmpl"):
 		assert name in line.split("=", 1)[1].strip("\"").split(), name
 
@@ -1160,3 +1209,79 @@ def test_heal_editor_codex_transfer_leaves_the_fallback_marker(tmp_path):
 	result = subprocess.run(["bash", "-c", func + "\nheal_mark_claude_unavailable\n"],
 		env=run_env, capture_output=True, text=True)
 	assert result.returncode != 0
+
+
+# ---- #10018: writer exit 76 (fallback refused) ends the resolver loop ----
+
+def _resolver_writer_failure_block() -> str:
+	text = (REPO_ROOT / "scripts" / "review_conflict_resolve.sh").read_text(encoding="utf-8")
+	start = text.index('  if [ "${_codex_exit}" -ne 0 ]; then\n    rm -f "${tmp_output}"')
+	return text[start:text.index("  # Empty stdout is no longer treated", start)]
+
+
+def _run_resolver_writer_failure_loop(tmp: Path, rc: int):
+	script = (
+		"set -euo pipefail\n"
+		'trap \'echo "exit_class=${RESOLVER_TERMINAL_EXIT_CLASS:-}"\' EXIT\n'
+		'emit_conflict_resolver_substate() { printf "%s\\n" "$1" >> "${RUNTIME_DIR}/substates"; }\n'
+		'opencode_emit_failure_alert() { printf "%s\\n" "$*" >> "${RUNTIME_DIR}/alerts"; }\n'
+		"_resolver_terminal_attempt_end() { :; }\n"
+		"sleep() { :; }\n"
+		"INTEGRATION_SYNC_RESOLVER_MAX_ATTEMPTS=3\nCONFLICT_RESOLVER_PER_ATTEMPT_TIMEOUT_SECS=5\n"
+		'MODEL_EDITOR=openai/gpt-6-sol\ntmp_output="${RUNTIME_DIR}/output.txt"\nattempt=1\n'
+		'while [ "${attempt}" -le "${INTEGRATION_SYNC_RESOLVER_MAX_ATTEMPTS}" ]; do\n'
+		'  echo "${attempt}" >> "${RUNTIME_DIR}/attempts"\n'
+		f"  _codex_exit={rc}\n  _stall_state=\"\"\n  _attempt_elapsed=1\n"
+		+ _resolver_writer_failure_block()
+		+ "  break\ndone\n"
+	)
+	env = dict(os.environ, RUNTIME_DIR=str(tmp))
+	for inherited in ("BASH_ENV", "ENV"):
+		env.pop(inherited, None)
+	proc = subprocess.run(["bash", "-c", script], cwd=tmp, env=env, capture_output=True, text=True)
+
+	def lines(name: str) -> list[str]:
+		path = tmp / name
+		return path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+
+	return proc, lines("attempts"), lines("substates"), lines("alerts")
+
+
+def test_resolver_refused_fallback_rc76_stops_after_one_attempt(tmp_path):
+	work = tmp_path / "76"
+	work.mkdir()
+	proc, attempts, substates, alerts = _run_resolver_writer_failure_loop(work, 76)
+	assert proc.returncode == 1, proc.stderr
+	assert attempts == ["1"]
+	assert proc.stdout.count("CONFLICT_RESOLVER_FALLBACK_REFUSED") == 1
+	assert "CONFLICT_RESOLVER_FALLBACK_REFUSED rc=76 attempt=1\n" in proc.stdout
+	assert substates == ["Failed"]
+	assert len(alerts) == 1 and alerts[0].endswith("76 invocation_failed")
+	assert "exit_class=other" in proc.stdout
+	for rc in (75, 1):
+		work = tmp_path / str(rc)
+		work.mkdir()
+		proc, attempts, substates, alerts = _run_resolver_writer_failure_loop(work, rc)
+		assert proc.returncode == 1, (rc, proc.stderr)
+		assert attempts == ["1", "2", "3"], rc
+		assert "CONFLICT_RESOLVER_FALLBACK_REFUSED" not in proc.stdout, rc
+		assert substates == ["Failed"] * 3, rc
+		assert len(alerts) == 1 and alerts[0].endswith(f"{rc} invocation_failed"), rc
+
+
+def test_resolver_refused_fallback_rc76_contract():
+	block = _resolver_writer_failure_block()
+	log_line = 'echo "CONFLICT_RESOLVER_FALLBACK_REFUSED rc=76 attempt=${attempt}"'
+	condition = 'if [ "${_codex_exit}" -eq 76 ] || [ "${attempt}" -eq "${INTEGRATION_SYNC_RESOLVER_MAX_ATTEMPTS}" ]; then'
+	retry = block.index("attempt=$((attempt + 1))")
+	assert block.count(log_line) == 1 and block.index(log_line) < retry
+	assert block.count(condition) == 1 and block.index(condition) < retry
+	assert block.index(log_line) < block.index(condition)
+	condition_line = next(line for line in block.splitlines() if "-eq 76 ] ||" in line)
+	assert "75" not in condition_line
+	# Read through agents_doc so the check holds before and after the release
+	# fold deletes the agents.d fragment (scripts/assemble_agents.py).
+	from agents_doc import agents_text as _agents_text_with_fragments
+	agents = _agents_text_with_fragments(REPO_ROOT)
+	assert "- `CONFLICT_RESOLVER_FALLBACK_REFUSED`" in agents
+	assert "LOG_PREFIX.name=CONFLICT_RESOLVER_FALLBACK_REFUSED" in agents

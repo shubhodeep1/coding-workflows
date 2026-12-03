@@ -64,6 +64,11 @@ CUTOVER_ROLES |= {"VALIDATE", "VALIDATE_SELF_HEAL", "VALIDATION_REFRESH"}  # val
 CUTOVER_ROLES |= {"WORKFLOW_HEAL", "CHECK_TRIAGE", "ACTIVATION_VERIFY", "UNBLOCK_JUDGE"}  # plan item 3c
 CUTOVER_ROLES |= {"LOG_ANALYSIS", "LOG_AUDIT", "LOG_SUMMARY", "RETRO", "MATERIALITY", "SUMMARISER", "BEHAVIOURAL_SMOKE"}  # plan item 3d
 CUTOVER_ROLES |= {"PANEL_REVIEWER"}  # Claude account-pool review-panel slot (skipped, not codex, when unavailable)
+CUTOVER_ROLES |= {"CS_INVESTIGATE"}  # CS ticket investigation (#9440), read profile, codex fallback
+CUTOVER_ROLES |= {"ALERT_TRIAGE"}  # hourly alert triage (#9394 phase 2), read profile, codex fallback
+CUTOVER_ROLES |= {"ALERT_BREAK_GLASS_REVIEWER"}  # alert self-fix break-glass reviewer (#9394 phase 3), read profile, codex fallback
+CUTOVER_ROLES |= {"PLAN_AUDIT"}  # plan autopilot audit (#10091), write profile, codex fallback
+CUTOVER_ROLES |= {"ISSUE_PR_AUDIT"}  # daily issue/PR audit (#10153), read profile, codex fallback
 
 
 def test_checked_in_config_is_valid_and_inert() -> None:
@@ -487,6 +492,98 @@ def test_choose_orders_by_least_used_with_alphabetical_ties() -> None:
 	assert verdict["utilization"] == 0.4
 
 
+def test_choose_ranks_a_missing_five_hour_reading_by_seven_day() -> None:
+	# Many accounts no longer report a 5-hour window: a missing reading means
+	# no 5-hour limit, so the account ranks by its 7-day use instead of last.
+	probes = [
+		ce.parse_probe(_probe_text(0.0, 0.90), "FUNTOKEN2"),
+		ce.parse_probe(_probe_text(0.2, 0.93), "SVET"),
+		ce.parse_probe(_probe_text(None, 0.62), "PERSONAL2"),
+		ce.parse_probe(_probe_text(None, 0.60), "PERSONAL1"),
+		ce.parse_probe(_probe_text(0.1, None), "TEAM1"),
+		ce.parse_probe(_probe_text(None, 0.96), "SVET2"),
+	]
+	verdict = ce.choose_account(probes, 0.95)
+	assert verdict["order"] == ["PERSONAL1", "PERSONAL2", "FUNTOKEN2", "SVET", "TEAM1"]
+	assert verdict["account"] == "PERSONAL1"
+	assert verdict["utilization"] == 0.60
+	assert verdict["gated"] == ["SVET2"]
+
+
+def _pool_probe(account: str, five: float | None, seven: float | None, seven_reset: int | None) -> dict:
+	return {
+		"account": account,
+		"five_hour": five,
+		"seven_day": seven,
+		"five_hour_resets_at": None,
+		"seven_day_resets_at": seven_reset,
+		"resets_at": None,
+		"status": "allowed",
+		"error": None,
+	}
+
+
+def test_choose_uses_the_spare_quota_that_expires_soonest_first() -> None:
+	# The 2026-11-05 pool report: 7-day windows reset at different times, so
+	# the account whose spare quota is lost soonest goes first (TEAM3: 35%
+	# left, resets in 19.8h) and one that just reset is saved (PERSONAL1).
+	now = 1_800_000_000
+
+	def hours(value: float) -> int:
+		return now + int(value * 3600)
+
+	probes = [
+		_pool_probe("FUNTOKEN1", None, 0.97, hours(23.8)),
+		_pool_probe("FUNTOKEN2", 0.59, 0.56, hours(135.8)),
+		_pool_probe("PERSONAL1", None, 0.58, hours(150.8)),
+		_pool_probe("PERSONAL2", None, 0.58, hours(124.8)),
+		_pool_probe("SVET", 0.10, 0.58, hours(121.8)),
+		_pool_probe("SVET2", 0.0, 0.96, hours(31.8)),
+		_pool_probe("TEAM1", 0.01, 0.91, hours(77.8)),
+		_pool_probe("TEAM2", 0.23, 0.59, hours(118.8)),
+		_pool_probe("TEAM3", 0.01, 0.60, hours(19.8)),
+		_pool_probe("TEAM4", 0.91, 0.47, hours(138.8)),
+	]
+	verdict = ce.choose_account(probes, 0.95, now=now)
+	assert verdict["order"] == [
+		"TEAM3", "TEAM4", "SVET", "TEAM2", "PERSONAL2", "FUNTOKEN2", "PERSONAL1", "TEAM1",
+	]
+	assert verdict["account"] == "TEAM3"
+	assert verdict["utilization"] == 0.60
+	assert verdict["gated"] == ["FUNTOKEN1", "SVET2"]
+
+
+def test_choose_ranks_accounts_without_a_reset_time_after_those_with_one() -> None:
+	now = 1_800_000_000
+	probes = [
+		_pool_probe("A", 0.1, 0.2, None),
+		_pool_probe("B", None, 0.1, None),
+		_pool_probe("C", 0.9, 0.8, now + 10 * 3600),
+		_pool_probe("D", 0.2, None, None),
+		_pool_probe("E", 0.5, 0.94, now - 60),
+	]
+	verdict = ce.choose_account(probes, 0.95, now=now)
+	# E's reset has passed, so its spare quota counts as expiring now; C's
+	# 5-hour reading only gates, it does not lower C's rank.
+	assert verdict["order"] == ["E", "C", "B", "A", "D"]
+	assert verdict["utilization"] == 0.94
+
+
+def test_choose_ranks_a_negative_seven_day_reading_last() -> None:
+	# A malformed negative 7-day reading must not rank an account first, with
+	# or without a reset time.
+	now = 1_800_000_000
+	probes = [
+		_pool_probe("A", None, -0.5, now + 3600),
+		_pool_probe("B", None, 0.5, None),
+		_pool_probe("C", None, -0.2, None),
+		_pool_probe("D", 0.3, 0.6, now + 50 * 3600),
+	]
+	verdict = ce.choose_account(probes, 0.95, now=now)
+	assert verdict["order"] == ["D", "B", "A", "C"]
+	assert verdict["account"] == "D"
+
+
 def test_choose_gates_accounts_at_or_over_the_gate() -> None:
 	probes = [
 		ce.parse_probe(_probe_text(0.95, 0.1), "A"),
@@ -543,24 +640,30 @@ def test_pool_health_names_gated_accounts_with_both_windows_and_reset_times() ->
 		ce.parse_probe(_probe_text(None, None, status="rejected", ok=False), "D"),
 		{"account": "E", "error": "probe_failed"},
 	]
-	report = ce.pool_health(probes, 0.9)
+	report = ce.pool_health(probes, 0.9, now=0)
 	assert report["alert"] is True
 	assert report["gated"] == ["A", "B", "D"] and report["usable"] == ["C"] and report["probe_failed"] == ["E"]
 	assert report["text"].splitlines() == [
 		"Claude pool: 3 of 5 account(s) at or above the 90% usage gate; 1 usable.",
-		"A: 5h 90% (resets 1970-01-01 00:16 UTC), 7d 10%",
-		"B: 5h 20%, 7d 95% (resets 1970-01-01 00:33 UTC)",
+		"A: 5h 90% (resets in 0.3h, 1970-01-01 00:16 UTC), 7d 10% (resets in 0.6h)",
+		"B: 5h 20% (resets in 0.3h), 7d 95% (resets in 0.6h, 1970-01-01 00:33 UTC)",
+		"C: 5h 30% (resets in 0.3h), 7d 20% (resets in 0.6h)",
 		"D: usage limit reached (resets unknown)",
 		"Probe failed (not counted): E",
 	]
+	assert (report["next_usable_at"], report["next_usable_in"]) == ("1970-01-01 00:16 UTC", "in 0.3h")
+	# Once the reset time has passed the note says so instead of a negative count.
+	assert "A: 5h 90% (resets now, 1970-01-01 00:16 UTC), 7d 10% (resets now)" in ce.pool_health(probes, 0.9, now=5000)["text"]
 
 
 def test_pool_health_alerts_on_a_rejected_token() -> None:
 	probes = [ce.parse_probe(_probe_text(0.1, 0.1), "A"), ce.parse_probe(_probe_text(0.1, 0.1, ok=False).replace('"OK"', '"API Error: 401 OAuth access token is invalid"'), "B")]
-	report = ce.pool_health(probes, 0.9)
+	report = ce.pool_health(probes, 0.9, now=0)
 	assert report["auth_failed"] == ["B"] and report["gated"] == [] and report["alert"] is True
+	assert (report["next_usable_at"], report["next_usable_in"]) == ("", "")
 	assert report["text"].splitlines() == [
 		"Claude pool: 0 of 2 account(s) at or above the 90% usage gate, 1 with a rejected token; 1 usable.",
+		"A: 5h 10% (resets in 0.3h), 7d 10% (resets in 0.6h)",
 		"B: token rejected (auth_failed); rotate CLAUDE_POOL_TOKEN_B",
 	]
 
@@ -684,3 +787,9 @@ def test_an_unusable_payload_means_no_labels(tmp_path: Path, content: str) -> No
 	event.write_text(content, encoding="utf-8")
 	assert ce.work_item_labels({"GITHUB_EVENT_PATH": str(event)}) == []
 	assert ce.work_item_labels({"GITHUB_EVENT_PATH": str(tmp_path / "absent.json")}) == []
+
+
+def test_format_reset_in_reads_now_for_a_reset_under_three_minutes_away() -> None:
+	assert ce._format_reset_in(60, 0) == "now"
+	assert ce._format_reset_in(180, 0) == "in 0.1h"
+	assert ce._format_reset_in(None, 0) is None
