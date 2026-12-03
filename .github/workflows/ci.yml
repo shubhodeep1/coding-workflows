@@ -1903,7 +1903,8 @@ jobs:
       # unchanged.
       # The Node pair moved on to tests-release-and-log-analysis in #9018.
       # `Workflow log analysis contract tests` moved on to orchestrate-poll
-      # group 2 in #10200; only `Semantic cache unit tests` stays here.
+      # group 2 in #10200 (tests-system-python leg 30 since #10587); only
+      # `Semantic cache unit tests` stays here.
       - name: Semantic cache unit tests
         run: |
           set -euo pipefail
@@ -3027,8 +3028,9 @@ jobs:
       #
       # Moved again from tests-hooks-and-orchestrator to this job in budget-watch
       # issue #9078, with "Implement post-Codex recovery unit tests"; see its
-      # comment (that step ran in orchestrate-poll group 0 from #10182 and runs
-      # in group 2 since #10261).
+      # comment (that step ran in orchestrate-poll group 0 from #10182, in
+      # group 2 from #10261, and runs in tests-system-python leg 18 since
+      # #10587).
       # Names and bodies unchanged.
       - name: Merge-base freshness gate (pr_checks_lib) tests
         run: |
@@ -3120,6 +3122,10 @@ jobs:
     # Since #10523, the check-failure triage step runs in
     # tests-heal-plan-and-validation (moved from group 1, which took 27m58s
     # of its 30 minutes, run 46802743922).
+    # Since #10587, the merge-train, validation bootstrap, post-Codex
+    # recovery and workflow log analysis steps run in tests-system-python
+    # legs 31, 21, 18 and 30 (moved from group 2, which took 27m35s of its 30
+    # minutes, run 47029212257).
     # Skipped in quick mode (Phase 4): only static-checks runs there.
     # Push to main (issue #10156): skipped while tests-main-delta's selection
     # holds; runs when that job asks for the full suite (full_required).
@@ -3883,191 +3889,6 @@ jobs:
           PYTHONDONTWRITEBYTECODE=1 python3 tests/test_smoke_alert_silencing_contract.py
           PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_smoke_fixture_project_cleanup.py
 
-      # Moved again from tests-promote-stall-and-review, which took 15m33s of
-      # its 20 minutes on main (run 41042353484, budget-watch issue #8466).
-      # Picked by test and subprocess counts because the run's step timings
-      # could not be read (an estimate, not a measurement). Needs no Node or
-      # prepared .claude/ live copies. Name and body unchanged.
-      # Moved from static-checks, which took 11m17s of its 15 minutes on main
-      # (run 40954844196, budget-watch issue #8394), first to
-      # tests-promote-stall-and-review. That pick was an estimate from test
-      # and subprocess counts, not measured. Name and body unchanged.
-      #
-      # Moved again from tests-release-and-log-analysis, which took 15m36s of
-      # its 20 minutes on main (run 41726718996, budget-watch issue #8777), to
-      # group 1. Picked by test and subprocess counts because the run's
-      # step timings could not be read (an estimate, not a measurement). It
-      # first ran in the depth-1 static-checks job and needs no git history,
-      # Node or prepared .claude/ live copies. Name and body unchanged.
-      #
-      # Moved from group 1 to group 2 because orchestrate-poll (1) took
-      # 16m44s of its 20 minutes on main (run 41765731285, budget-watch issue
-      # #8805). Picked by test and subprocess counts because the run's step
-      # timings could not be read (an estimate, not a measurement). Group 1
-      # keeps its slice and the review-pipeline plumbing step; group 2 had
-      # carried only its slice and the three container/sandbox steps since
-      # #8772. Name and body unchanged; the step still runs once per CI run.
-      - name: Validation bootstrap and family direct-run tests
-        if: strategy.job-index == 2
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_validate_workflow_validate_bootstrap.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_codex_thread_reuse_core.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_codex_skip_git_repo_check_contract.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_codex_stall_guard_scripts.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_workspace_init.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_workspace_safety_check.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_workspace_hooks.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_workspace_cache_maintenance.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_family_node_runtime.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_orchestrate_poll_workflow_contract.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_orchestrate_poll_tracking_issue_list_limit.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_workflow_overlay_orchestrator.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_workflow_overlay_core.py
-
-      # History: the step moved out of tests-hooks-and-orchestrator (15m52s of
-      # its 20 minutes, run 39038112755, budget-watch issue #7575) into
-      # orchestrate-poll group 1. Before that it moved into
-      # tests-hooks-and-orchestrator from tests-release-and-log-analysis
-      # (20m16s, run 39030079651, #7560), and earlier out of
-      # tests-hooks-and-orchestrator when it measured 19.6 of its 20 minutes
-      # (2026-10-09). In orchestrate-poll it ran in
-      # group 1 only, because group 0 carried the fast-fail subset and (until
-      # #8080 moved them to group 1) the single-file modules. Budget-watch
-      # issue #7579: group 1 then took 15m13s of its 20 minutes (run
-      # 39047759102), and the step was split in place there, the way the
-      # workflow failure heal step was (#7387):
-      # tests/test_review_merge_train.py runs in 3 local shards (split by test
-      # function, parametrized cases together) and the five small modules run
-      # in one more process beside them, on the runner's 4 cores. Every test
-      # seeds its own temp dirs and fake gh, and each shard is a separate
-      # pytest process. Step
-      # times in this comment are estimates from test counts and earlier changelog
-      # figures, not measurements of run 39047759102. The step seeds its own
-      # git repositories and needs no Node or prepared .claude/ live copies.
-      # Moved back from orchestrate-poll group 1, which took 15m42s of its 20
-      # minutes (run 39526504422, budget-watch issue #7766); sharded since
-      # #7579, so its estimated cost in tests-hooks-and-orchestrator was about
-      # 1.5 to 2 minutes. That job has no matrix, so the step carried no group
-      # guard there; orchestrate-poll is a matrix job, so here it needs one.
-      #
-      # Budget-watch issue #9496: tests-hooks-and-orchestrator took 16m09s of
-      # its 20 minutes on main (run 43544291165), so the step moved, name and
-      # body unchanged, back into orchestrate-poll, this time group 0, which
-      # had carried its slice, the fast-fail subset, since #9450 the
-      # check-failure triage step (about 162s, estimated) after #9214, and
-      # since #9639 the pre-push affected-test gate step (about 472 tests in
-      # 10 serial pytest runs). The run's step timings could not be read, so the pick is an estimate from
-      # test and subprocess counts, not a measurement, and group 0's headroom
-      # is unmeasured. The group guard keeps it to one run per CI run.
-      # Moved from orchestrate-poll group 0 to group 2 in #10261: group 0 took
-      # 27m26s of its 30 minutes on main (run 46015617074). The run's step
-      # timings could not be read, so the pick is an estimate from test and
-      # subprocess counts, not a measurement. Name and body unchanged; only
-      # the group guard changed.
-      - name: Merge-train and gh_helpers rate-limit tests (CLAUDE.md §15)
-        if: strategy.job-index == 2
-        # Drives scripts/review_merge_train.sh through a fake `gh` and pins
-        # the per-run file-list cache (one GET /pulls/{n}/files per distinct
-        # PR per release tick), plus _parse_reset_header's Retry-After
-        # precedence, gh_retry's per-attempt stdout buffering (#5495) and
-        # the non-retryable HTTP 400/401 classification in
-        # scripts/gh_helpers.sh, and PR comment JSON kept out of jq argv
-        # (#7658).
-        run: |
-          set -euo pipefail
-          trap 'echo "step elapsed: ${SECONDS}s"' EXIT
-          mt_shards=3
-          mt_module="tests/test_review_merge_train.py"
-          rm -f /tmp/merge_train_collect.log /tmp/merge_train_tests.txt \
-            /tmp/merge_train_shard_*.txt /tmp/merge_train_shard_*.log /tmp/merge_train_shard_*.rc \
-            /tmp/merge_train_rest.log /tmp/merge_train_rest.rc
-          # Keep the raw collect output so a collection error prints its traceback.
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest --collect-only -q -p no:cacheprovider "${mt_module}" \
-            > /tmp/merge_train_collect.log 2>&1 \
-            || { sed 's/^/| /' /tmp/merge_train_collect.log; echo "::error::Test collection failed for ${mt_module}."; exit 1; }
-          { grep -F "${mt_module}::" /tmp/merge_train_collect.log || true; } \
-            | sed 's/\[.*$//' | awk '!seen[$0]++' > /tmp/merge_train_tests.txt
-          mt_test_count="$(wc -l < /tmp/merge_train_tests.txt | tr -d '[:space:]')"
-          if ! [ "${mt_test_count}" -ge 1 ] 2>/dev/null; then
-            echo "::error::No tests collected from ${mt_module}."
-            exit 1
-          fi
-          echo "${mt_module}: ${mt_test_count} test functions across ${mt_shards} shards"
-          mt_pids=()
-          for mt_shard in $(seq 0 "$((mt_shards - 1))"); do
-            awk -v n="${mt_shard}" -v total="${mt_shards}" 'NR % total == n' \
-              /tmp/merge_train_tests.txt > "/tmp/merge_train_shard_${mt_shard}.txt"
-            [ -s "/tmp/merge_train_shard_${mt_shard}.txt" ] || continue
-            (
-              mapfile -t mt_shard_tests < "/tmp/merge_train_shard_${mt_shard}.txt"
-              set +e
-              PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider \
-                "${mt_shard_tests[@]}" > "/tmp/merge_train_shard_${mt_shard}.log" 2>&1
-              echo "$?" > "/tmp/merge_train_shard_${mt_shard}.rc"
-            ) &
-            mt_pids+=("$!")
-          done
-          (
-            set +e
-            PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider \
-              tests/test_gh_helpers_parse_reset_header.py \
-              tests/test_gh_retry_stdout_isolation.py \
-              tests/test_gh_retry_permanent_auth_failures.py \
-              tests/test_gh_retry_final_stderr_redaction.py \
-              tests/test_gh_api_retry.py \
-              tests/test_gh_api_retry_py.py \
-              tests/test_comment_signature.py \
-              tests/test_gh_pr_comments_argv_limit.py > /tmp/merge_train_rest.log 2>&1
-            echo "$?" > /tmp/merge_train_rest.rc
-          ) &
-          mt_pids+=("$!")
-          # Reap every process before judging any, so none is left orphaned.
-          for mt_pid in "${mt_pids[@]}"; do
-            wait "${mt_pid}" || true
-          done
-          mt_ids=()
-          for mt_shard in $(seq 0 "$((mt_shards - 1))"); do
-            [ -s "/tmp/merge_train_shard_${mt_shard}.txt" ] || continue
-            mt_ids+=("${mt_shard}")
-          done
-          mt_ids+=("rest")
-          mt_failed=()
-          for mt_id in "${mt_ids[@]}"; do
-            if [ "${mt_id}" = "rest" ]; then
-              mt_stem="/tmp/merge_train_rest"
-            else
-              mt_stem="/tmp/merge_train_shard_${mt_id}"
-            fi
-            echo "::group::merge-train step shard ${mt_id}"
-            # Prefix every line so log text cannot act as a workflow command.
-            { cat "${mt_stem}.log" 2>/dev/null || true; } | sed 's/^/| /'
-            echo "::endgroup::"
-            # A missing or non-numeric exit code counts as a failure.
-            mt_rc="$(cat "${mt_stem}.rc" 2>/dev/null || echo 1)"
-            case "${mt_rc}" in
-              ''|*[!0-9]*) mt_rc=1 ;;
-            esac
-            if [ "${mt_rc}" != "0" ]; then
-              mt_failed+=("${mt_id}")
-            fi
-          done
-          # Repeat failing shards' tails outside the collapsed groups. Each line
-          # gets a "| " prefix so log text cannot act as a workflow command.
-          for mt_id in "${mt_failed[@]}"; do
-            if [ "${mt_id}" = "rest" ]; then
-              mt_stem="/tmp/merge_train_rest"
-            else
-              mt_stem="/tmp/merge_train_shard_${mt_id}"
-            fi
-            echo "--- merge-train step shard ${mt_id} failed; last 40 log lines:"
-            { tail -n 40 "${mt_stem}.log" 2>/dev/null || true; } | sed 's/^/| /'
-          done
-          if [ "${#mt_failed[@]}" -gt 0 ]; then
-            echo "::error::merge-train step shards failed: ${mt_failed[*]}"
-            exit 1
-          fi
-
       # Moved from tests-hooks-and-orchestrator, which took 16m09s of its 20
       # minutes on main (run 43544291165, budget-watch issue #9496), to group
       # 1, which has pinned only the review-pipeline plumbing step since
@@ -4176,29 +3997,6 @@ jobs:
           set -euo pipefail
           PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_tracking_comment_cap.py tests/test_tg_helpers_cleanup.py tests/test_tg_tracking_write_status.py
 
-      # Moved on from tests-heal-plan-and-validation to group 2 in #10200
-      # (run 45931627782, 18m44s of 20 minutes; see the step above). The pick
-      # is an estimate from test and subprocess counts (about 67 tests and 40
-      # subprocess sites). Name and body unchanged; only the group guard is
-      # new. Its #8268 partner `Semantic cache unit tests` stays in the heal
-      # job.
-      # In the older text below, "this job" means tests-heal-plan-and-validation.
-      # Moved from tests-release-and-log-analysis, which took 15m13s of its 20
-      # minutes on main (run 40716905879, budget-watch issue #8268). That run's
-      # step timings were not readable, so these steps were chosen by estimated
-      # cost, not measured. None of them needs git history, so this job's
-      # default depth-1 checkout is enough. Names and bodies unchanged.
-      - name: Workflow log analysis contract tests
-        if: strategy.job-index == 2
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_workflow_retro.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_workflow_log_analysis_failure_contract.py
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_stage_workflow_log_bundle.py
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_check_workflow_analysis_report.py
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_workflow_log_analysis_purge_safety.py
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_workflow_log_analysis_since_last_report.py
-
       # Moved on from tests-heal-plan-and-validation, which took 18m44s of its
       # 20 minutes on main (run 45931627782, budget-watch issue #10200), to
       # group 3. The run's step timings were not readable, so the pick is an
@@ -4291,55 +4089,6 @@ jobs:
           PYTHONDONTWRITEBYTECODE=1 python3 tests/test_orchestrate_poll_follow_up.py
           PYTHONDONTWRITEBYTECODE=1 python3 tests/test_orchestrator_concurrency_caps.py
 
-      # Moved again from tests-release-and-log-analysis, which took 18m23s of
-      # its 20 minutes on main (run 45766722607, budget-watch issue #10182,
-      # re-issued from #10162). Same estimate basis as "Orchestrate lib unit
-      # tests" (one module, about 162 test functions and 38 subprocess call
-      # sites), not a measurement. It went to group 0 (group 2 since #10261),
-      # so the two #10182 steps land in different groups. The "two steps
-      # below" in the #9078 paragraph are "Merge-base freshness gate
-      # (pr_checks_lib) tests" and "Conflict-dispatch active-run visibility
-      # contract tests", which stay in tests-release-and-log-analysis. It needs no git history, Node or
-      # prepared .claude/ live copies. Name and body unchanged; the group
-      # guard keeps it to one run per CI run.
-      #
-      # Moved from tests-heal-plan-and-validation, which measured 15m08s of
-      # its 20 minutes on main (run 38222993326, issue #7250); static-checks
-      # measured about 2 minutes. Step names and bodies are unchanged.
-      # "Regression tests wired by the CI wiring guard (part 1)", moved to
-      # static-checks with it, moved on to tests-release-and-log-analysis in
-      # #7382, was in tests-heal-plan-and-validation from #7406, was in
-      # tests-promote-stall-and-review from #9018, was in
-      # tests-release-and-log-analysis from #9363 and is in orchestrate-poll
-      # group 1 since #9966, and is back in tests-heal-plan-and-validation
-      # since #10443.
-      # Moved on from static-checks, which took 11m17s of its 15 minutes on
-      # main (run 40954844196, budget-watch issue #8394). The pick is an
-      # estimate from test and subprocess counts, not measured; the run's step
-      # timings were not readable. Name and body unchanged.
-      #
-      # Moved again from tests-hooks-and-orchestrator, which took 15m33s of its
-      # 20 minutes on main (run 42513195209, budget-watch issue #9078), to this
-      # job together with the two steps below. That run's step timings could
-      # not be read, so the pick is an estimate from the planning sandbox (about
-      # 31s for this step and 34s and 32s for the two below, relative weights
-      # only), not a measurement. Per-job durations could not be read either,
-      # so "most headroom" is a proxy, not a measured comparison: this job has
-      # the fewest subprocess call sites of the 20-minute non-matrix test jobs
-      # (about 284) and checks out at depth 1 plus the base-history fetch
-      # step. None of the three steps needs
-      # Node or the prepared .claude/ live copies. Names and bodies unchanged.
-      # Moved from orchestrate-poll group 0 to group 2 in #10261: group 0 took
-      # 27m26s of its 30 minutes on main (run 46015617074). The run's step
-      # timings could not be read, so the pick is an estimate from test and
-      # subprocess counts, not a measurement. Name and body unchanged; only
-      # the group guard changed.
-      - name: Implement post-Codex recovery unit tests
-        if: strategy.job-index == 2
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_implement_post_codex_recovery.py
-
   tests-system-python:
     # The whole pytest-collected tests/ suite on the runner's own
     # /usr/bin/python3 (#9233). The unattended pipelines (plan, clarify,
@@ -4357,6 +4106,10 @@ jobs:
     # Since #10432, every leg but 7 (which runs the validation self-test
     # step) also runs one or two of the 47 single-purpose test steps moved
     # from tests-promote-stall-and-review.
+    # Since #10587, legs 21, 31, 30 and 18 also run the validation bootstrap,
+    # merge-train, workflow log analysis and post-Codex recovery steps after
+    # their shard (moved from orchestrate-poll (2), which took 27m35s of its
+    # 30 minutes, run 47029212257).
     # #10459: the repository owner raised this job's limit from 20 to 30
     # minutes, as #9916 did for orchestrate-poll and #10400 for
     # tests-heal-plan-and-validation. In final CI run 46597811875 leg 7 ran
@@ -5316,6 +5069,280 @@ jobs:
         run: |
           set -euo pipefail
           PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_autofix_sweep_zombie_reaper.py
+
+      # Moved from orchestrate-poll group 2, which took 27m35s of its 30
+      # minutes on main (run 47029212257, budget-watch issue #10587). That
+      # run's step timings were read: merge-train 4m14s, validation
+      # bootstrap 1m58s, post-Codex recovery 0m42s and workflow log analysis
+      # 0m22s. The group's poll slice (19m33s) stays, because every group
+      # runs its own share of it. Each step gets its own leg (31, 21, 18 and
+      # 30), next to that leg's one #10432 step: shard time varies by run
+      # (median about 10 minutes, slowest 17.0, #10459), so merge-train's
+      # worst case is about 21 to 22 minutes, under the 30-minute limit. This
+      # job installs the same pip set, also has Node 22, and its shard step
+      # already runs these modules on the runner's own python3. Names and
+      # bodies unchanged; only the guard changed. A red shard on a leg skips
+      # that leg's later steps, as it does for the #10432 steps. In the older
+      # text below, "the step above" in the workflow log analysis paragraph
+      # is "Tracking issue comment cap tests", which stays in orchestrate-poll
+      # group 2, and "the two steps below" in the post-Codex paragraph stay
+      # in tests-release-and-log-analysis.
+      # Moved again from tests-promote-stall-and-review, which took 15m33s of
+      # its 20 minutes on main (run 41042353484, budget-watch issue #8466).
+      # Picked by test and subprocess counts because the run's step timings
+      # could not be read (an estimate, not a measurement). Needs no Node or
+      # prepared .claude/ live copies. Name and body unchanged.
+      # Moved from static-checks, which took 11m17s of its 15 minutes on main
+      # (run 40954844196, budget-watch issue #8394), first to
+      # tests-promote-stall-and-review. That pick was an estimate from test
+      # and subprocess counts, not measured. Name and body unchanged.
+      #
+      # Moved again from tests-release-and-log-analysis, which took 15m36s of
+      # its 20 minutes on main (run 41726718996, budget-watch issue #8777), to
+      # group 1. Picked by test and subprocess counts because the run's
+      # step timings could not be read (an estimate, not a measurement). It
+      # first ran in the depth-1 static-checks job and needs no git history,
+      # Node or prepared .claude/ live copies. Name and body unchanged.
+      #
+      # Moved from group 1 to group 2 because orchestrate-poll (1) took
+      # 16m44s of its 20 minutes on main (run 41765731285, budget-watch issue
+      # #8805). Picked by test and subprocess counts because the run's step
+      # timings could not be read (an estimate, not a measurement). Group 1
+      # keeps its slice and the review-pipeline plumbing step; group 2 had
+      # carried only its slice and the three container/sandbox steps since
+      # #8772. Name and body unchanged; the step still runs once per CI run.
+      - name: Validation bootstrap and family direct-run tests
+        if: strategy.job-index == 21
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_validate_workflow_validate_bootstrap.py
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_codex_thread_reuse_core.py
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_codex_skip_git_repo_check_contract.py
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_codex_stall_guard_scripts.py
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_workspace_init.py
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_workspace_safety_check.py
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_workspace_hooks.py
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_workspace_cache_maintenance.py
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_family_node_runtime.py
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_orchestrate_poll_workflow_contract.py
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_orchestrate_poll_tracking_issue_list_limit.py
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_workflow_overlay_orchestrator.py
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_workflow_overlay_core.py
+
+      # History: the step moved out of tests-hooks-and-orchestrator (15m52s of
+      # its 20 minutes, run 39038112755, budget-watch issue #7575) into
+      # orchestrate-poll group 1. Before that it moved into
+      # tests-hooks-and-orchestrator from tests-release-and-log-analysis
+      # (20m16s, run 39030079651, #7560), and earlier out of
+      # tests-hooks-and-orchestrator when it measured 19.6 of its 20 minutes
+      # (2026-10-09). In orchestrate-poll it ran in
+      # group 1 only, because group 0 carried the fast-fail subset and (until
+      # #8080 moved them to group 1) the single-file modules. Budget-watch
+      # issue #7579: group 1 then took 15m13s of its 20 minutes (run
+      # 39047759102), and the step was split in place there, the way the
+      # workflow failure heal step was (#7387):
+      # tests/test_review_merge_train.py runs in 3 local shards (split by test
+      # function, parametrized cases together) and the five small modules run
+      # in one more process beside them, on the runner's 4 cores. Every test
+      # seeds its own temp dirs and fake gh, and each shard is a separate
+      # pytest process. Step
+      # times in this comment are estimates from test counts and earlier changelog
+      # figures, not measurements of run 39047759102. The step seeds its own
+      # git repositories and needs no Node or prepared .claude/ live copies.
+      # Moved back from orchestrate-poll group 1, which took 15m42s of its 20
+      # minutes (run 39526504422, budget-watch issue #7766); sharded since
+      # #7579, so its estimated cost in tests-hooks-and-orchestrator was about
+      # 1.5 to 2 minutes. That job has no matrix, so the step carried no group
+      # guard there; orchestrate-poll is a matrix job, so here it needs one.
+      #
+      # Budget-watch issue #9496: tests-hooks-and-orchestrator took 16m09s of
+      # its 20 minutes on main (run 43544291165), so the step moved, name and
+      # body unchanged, back into orchestrate-poll, this time group 0, which
+      # had carried its slice, the fast-fail subset, since #9450 the
+      # check-failure triage step (about 162s, estimated) after #9214, and
+      # since #9639 the pre-push affected-test gate step (about 472 tests in
+      # 10 serial pytest runs). The run's step timings could not be read, so the pick is an estimate from
+      # test and subprocess counts, not a measurement, and group 0's headroom
+      # is unmeasured. The group guard keeps it to one run per CI run.
+      # Moved from orchestrate-poll group 0 to group 2 in #10261: group 0 took
+      # 27m26s of its 30 minutes on main (run 46015617074). The run's step
+      # timings could not be read, so the pick is an estimate from test and
+      # subprocess counts, not a measurement. Name and body unchanged; only
+      # the group guard changed.
+      - name: Merge-train and gh_helpers rate-limit tests (CLAUDE.md §15)
+        if: strategy.job-index == 31
+        # Drives scripts/review_merge_train.sh through a fake `gh` and pins
+        # the per-run file-list cache (one GET /pulls/{n}/files per distinct
+        # PR per release tick), plus _parse_reset_header's Retry-After
+        # precedence, gh_retry's per-attempt stdout buffering (#5495) and
+        # the non-retryable HTTP 400/401 classification in
+        # scripts/gh_helpers.sh, and PR comment JSON kept out of jq argv
+        # (#7658).
+        run: |
+          set -euo pipefail
+          trap 'echo "step elapsed: ${SECONDS}s"' EXIT
+          mt_shards=3
+          mt_module="tests/test_review_merge_train.py"
+          rm -f /tmp/merge_train_collect.log /tmp/merge_train_tests.txt \
+            /tmp/merge_train_shard_*.txt /tmp/merge_train_shard_*.log /tmp/merge_train_shard_*.rc \
+            /tmp/merge_train_rest.log /tmp/merge_train_rest.rc
+          # Keep the raw collect output so a collection error prints its traceback.
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest --collect-only -q -p no:cacheprovider "${mt_module}" \
+            > /tmp/merge_train_collect.log 2>&1 \
+            || { sed 's/^/| /' /tmp/merge_train_collect.log; echo "::error::Test collection failed for ${mt_module}."; exit 1; }
+          { grep -F "${mt_module}::" /tmp/merge_train_collect.log || true; } \
+            | sed 's/\[.*$//' | awk '!seen[$0]++' > /tmp/merge_train_tests.txt
+          mt_test_count="$(wc -l < /tmp/merge_train_tests.txt | tr -d '[:space:]')"
+          if ! [ "${mt_test_count}" -ge 1 ] 2>/dev/null; then
+            echo "::error::No tests collected from ${mt_module}."
+            exit 1
+          fi
+          echo "${mt_module}: ${mt_test_count} test functions across ${mt_shards} shards"
+          mt_pids=()
+          for mt_shard in $(seq 0 "$((mt_shards - 1))"); do
+            awk -v n="${mt_shard}" -v total="${mt_shards}" 'NR % total == n' \
+              /tmp/merge_train_tests.txt > "/tmp/merge_train_shard_${mt_shard}.txt"
+            [ -s "/tmp/merge_train_shard_${mt_shard}.txt" ] || continue
+            (
+              mapfile -t mt_shard_tests < "/tmp/merge_train_shard_${mt_shard}.txt"
+              set +e
+              PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider \
+                "${mt_shard_tests[@]}" > "/tmp/merge_train_shard_${mt_shard}.log" 2>&1
+              echo "$?" > "/tmp/merge_train_shard_${mt_shard}.rc"
+            ) &
+            mt_pids+=("$!")
+          done
+          (
+            set +e
+            PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider \
+              tests/test_gh_helpers_parse_reset_header.py \
+              tests/test_gh_retry_stdout_isolation.py \
+              tests/test_gh_retry_permanent_auth_failures.py \
+              tests/test_gh_retry_final_stderr_redaction.py \
+              tests/test_gh_api_retry.py \
+              tests/test_gh_api_retry_py.py \
+              tests/test_comment_signature.py \
+              tests/test_gh_pr_comments_argv_limit.py > /tmp/merge_train_rest.log 2>&1
+            echo "$?" > /tmp/merge_train_rest.rc
+          ) &
+          mt_pids+=("$!")
+          # Reap every process before judging any, so none is left orphaned.
+          for mt_pid in "${mt_pids[@]}"; do
+            wait "${mt_pid}" || true
+          done
+          mt_ids=()
+          for mt_shard in $(seq 0 "$((mt_shards - 1))"); do
+            [ -s "/tmp/merge_train_shard_${mt_shard}.txt" ] || continue
+            mt_ids+=("${mt_shard}")
+          done
+          mt_ids+=("rest")
+          mt_failed=()
+          for mt_id in "${mt_ids[@]}"; do
+            if [ "${mt_id}" = "rest" ]; then
+              mt_stem="/tmp/merge_train_rest"
+            else
+              mt_stem="/tmp/merge_train_shard_${mt_id}"
+            fi
+            echo "::group::merge-train step shard ${mt_id}"
+            # Prefix every line so log text cannot act as a workflow command.
+            { cat "${mt_stem}.log" 2>/dev/null || true; } | sed 's/^/| /'
+            echo "::endgroup::"
+            # A missing or non-numeric exit code counts as a failure.
+            mt_rc="$(cat "${mt_stem}.rc" 2>/dev/null || echo 1)"
+            case "${mt_rc}" in
+              ''|*[!0-9]*) mt_rc=1 ;;
+            esac
+            if [ "${mt_rc}" != "0" ]; then
+              mt_failed+=("${mt_id}")
+            fi
+          done
+          # Repeat failing shards' tails outside the collapsed groups. Each line
+          # gets a "| " prefix so log text cannot act as a workflow command.
+          for mt_id in "${mt_failed[@]}"; do
+            if [ "${mt_id}" = "rest" ]; then
+              mt_stem="/tmp/merge_train_rest"
+            else
+              mt_stem="/tmp/merge_train_shard_${mt_id}"
+            fi
+            echo "--- merge-train step shard ${mt_id} failed; last 40 log lines:"
+            { tail -n 40 "${mt_stem}.log" 2>/dev/null || true; } | sed 's/^/| /'
+          done
+          if [ "${#mt_failed[@]}" -gt 0 ]; then
+            echo "::error::merge-train step shards failed: ${mt_failed[*]}"
+            exit 1
+          fi
+
+      # Moved on from tests-heal-plan-and-validation to group 2 in #10200
+      # (run 45931627782, 18m44s of 20 minutes; see the step above). The pick
+      # is an estimate from test and subprocess counts (about 67 tests and 40
+      # subprocess sites). Name and body unchanged; only the group guard is
+      # new. Its #8268 partner `Semantic cache unit tests` stays in the heal
+      # job.
+      # In the older text below, "this job" means tests-heal-plan-and-validation.
+      # Moved from tests-release-and-log-analysis, which took 15m13s of its 20
+      # minutes on main (run 40716905879, budget-watch issue #8268). That run's
+      # step timings were not readable, so these steps were chosen by estimated
+      # cost, not measured. None of them needs git history, so this job's
+      # default depth-1 checkout is enough. Names and bodies unchanged.
+      - name: Workflow log analysis contract tests
+        if: strategy.job-index == 30
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_workflow_retro.py
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_workflow_log_analysis_failure_contract.py
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_stage_workflow_log_bundle.py
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_check_workflow_analysis_report.py
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_workflow_log_analysis_purge_safety.py
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_workflow_log_analysis_since_last_report.py
+
+      # Moved again from tests-release-and-log-analysis, which took 18m23s of
+      # its 20 minutes on main (run 45766722607, budget-watch issue #10182,
+      # re-issued from #10162). Same estimate basis as "Orchestrate lib unit
+      # tests" (one module, about 162 test functions and 38 subprocess call
+      # sites), not a measurement. It went to group 0 (group 2 since #10261),
+      # so the two #10182 steps land in different groups. The "two steps
+      # below" in the #9078 paragraph are "Merge-base freshness gate
+      # (pr_checks_lib) tests" and "Conflict-dispatch active-run visibility
+      # contract tests", which stay in tests-release-and-log-analysis. It needs no git history, Node or
+      # prepared .claude/ live copies. Name and body unchanged; the group
+      # guard keeps it to one run per CI run.
+      #
+      # Moved from tests-heal-plan-and-validation, which measured 15m08s of
+      # its 20 minutes on main (run 38222993326, issue #7250); static-checks
+      # measured about 2 minutes. Step names and bodies are unchanged.
+      # "Regression tests wired by the CI wiring guard (part 1)", moved to
+      # static-checks with it, moved on to tests-release-and-log-analysis in
+      # #7382, was in tests-heal-plan-and-validation from #7406, was in
+      # tests-promote-stall-and-review from #9018, was in
+      # tests-release-and-log-analysis from #9363 and is in orchestrate-poll
+      # group 1 since #9966, and is back in tests-heal-plan-and-validation
+      # since #10443.
+      # Moved on from static-checks, which took 11m17s of its 15 minutes on
+      # main (run 40954844196, budget-watch issue #8394). The pick is an
+      # estimate from test and subprocess counts, not measured; the run's step
+      # timings were not readable. Name and body unchanged.
+      #
+      # Moved again from tests-hooks-and-orchestrator, which took 15m33s of its
+      # 20 minutes on main (run 42513195209, budget-watch issue #9078), to this
+      # job together with the two steps below. That run's step timings could
+      # not be read, so the pick is an estimate from the planning sandbox (about
+      # 31s for this step and 34s and 32s for the two below, relative weights
+      # only), not a measurement. Per-job durations could not be read either,
+      # so "most headroom" is a proxy, not a measured comparison: this job has
+      # the fewest subprocess call sites of the 20-minute non-matrix test jobs
+      # (about 284) and checks out at depth 1 plus the base-history fetch
+      # step. None of the three steps needs
+      # Node or the prepared .claude/ live copies. Names and bodies unchanged.
+      # Moved from orchestrate-poll group 0 to group 2 in #10261: group 0 took
+      # 27m26s of its 30 minutes on main (run 46015617074). The run's step
+      # timings could not be read, so the pick is an estimate from test and
+      # subprocess counts, not a measurement. Name and body unchanged; only
+      # the group guard changed.
+      - name: Implement post-Codex recovery unit tests
+        if: strategy.job-index == 18
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_implement_post_codex_recovery.py
 
   tests-sandbox-python:
     # The tests that cover every in-container Python entry point, run inside
