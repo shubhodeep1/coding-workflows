@@ -74,8 +74,8 @@ ADVISORY_JOB_IF = "always() && (github.event_name == 'push' || github.event_name
 # job, which is skipped at once in every other run, and run only when it asks
 # for the full suite. This is the one `needs` a worker job may carry.
 MAIN_DELTA_JOB_ID = "tests-main-delta"
-MAIN_DELTA_JOB_IF = "inputs.mode != 'quick' && github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.MAIN_PUSH_DELTA_CI_ENABLED != 'false'"
-MAIN_DELTA_GATED_IF = "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (github.event_name != 'push' || github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false' || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
+MAIN_DELTA_JOB_IF = "inputs.mode != 'quick' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.MAIN_PUSH_DELTA_CI_ENABLED != 'false') || (github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.pr_delta == 'true' && inputs.docs_only != 'true' && inputs.sync_quick != 'true'))"
+MAIN_DELTA_GATED_IF = "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
 # Issue #10316: the shard legs of an over-cap delta selection wait for
 # tests-main-delta's selection, and run only when it sharded the list.
 MAIN_DELTA_SHARDS_JOB_ID = "tests-main-delta-shards"

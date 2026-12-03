@@ -32038,6 +32038,8 @@ def test_plan_gate_poller_wiring() -> None:
 	assert poller.count('if [ "${phase}" = "ai:awaiting-approval" ]; then') >= 2
 	workflow = (REPO_ROOT / ".github" / "workflows" / "orchestrate_poll.yml").read_text(encoding="utf-8")
 	assert "workflow_failure_heal.py files_touched_scope_guard.py; do" in workflow
+	# Issue #10458: the review runner-lost pass needs its helper staged next to orchestrate_lib.py.
+	assert " orchestrate_lib.py ci_cancelled_rerun.py orchestrate_poll_process.sh " in workflow
 	assert workflow.count(
 		"AUTOMATION_PATH_PLAN_AUTO_APPROVAL_ENABLED: ${{ vars.AUTOMATION_PATH_PLAN_AUTO_APPROVAL_ENABLED || 'true' }}") == 5
 	# The staged-support latch release is intentionally not gated (AD-3: B).

@@ -2066,6 +2066,128 @@ def test_runs_unread_is_logged_only_for_a_full_suite_dispatch(fake_gh) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Budget timeout (issue #10440): a job cut off at its time limit that an open
+# `ai:ci-budget` job-duration issue covers is re-run once by the sweep
+# instead of a review round.
+
+BUDGET_CI_TEXT = "jobs:\n  tests-system-python:\n    timeout-minutes: 20\n  lint:\n    timeout-minutes: 5\n"
+BUDGET_BLOB = "5" * 40
+
+
+def _budget_issue(number: int = 10413, subject: str = "tests-system-python", **extra) -> dict:
+	return {"number": number, "state": "open", "user": {"type": "User"}, "author_association": "OWNER",
+		"body": f"Slow job.\n\n<!-- ai:ci-budget:v1 kind=job_duration subject={subject} -->", **extra}
+
+
+def _budget_fixtures(*, issues: object = None, base_ci: str = BUDGET_CI_TEXT, base_blob: str = BUDGET_BLOB,
+		system_step: str = "cancelled", extra_failed: bool = False) -> dict:
+	# Modelled on run 46509172239 (PR #10404): tests-system-python (0) cut off
+	# at its 20-minute limit, no failed step; lint failed at its require step.
+	system = {**_job("tests-system-python (0)", 1, "cancelled"), "steps": [
+		_stale_step("Set up job", "success"), _stale_step("Run system-python tests", system_step)]}
+	lint = {**_job("lint", 2), "steps": [
+		_stale_step("Set up job", "success"), _stale_step("Require every CI job to succeed", "failure")]}
+	jobs = [system, lint, _job("static-checks", 4, "success"), _job("final-ci-failed", 3, None, "in_progress")]
+	fixtures = {
+		f"repos/{REPO}/pulls/7": {"body": {"state": "open",
+			"head": {"sha": SHA, "ref": "ai/issue-10400", "repo": {"full_name": INFRA_REPO}}, "base": {"ref": "main"}}},
+		_comments_key(): {"body": []},
+		f"repos/{REPO}/check-runs/1001/annotations": {"body": [
+			{"message": STALE_TIMEOUT_TEXT, "annotation_level": "failure"},
+			{"message": "The operation was canceled.", "annotation_level": "failure"}]},
+		f"repos/{REPO}/check-runs/1002/annotations": {"body": [
+			{"message": "CI jobs that did not succeed: tests-system-python", "annotation_level": "failure"},
+			{"message": "Process completed with exit code 1.", "annotation_level": "failure"}]},
+		f"repos/{REPO}/contents/.github/workflows/ci.yml?ref={SHA}": _blob(BUDGET_CI_TEXT, BUDGET_BLOB),
+		f"repos/{REPO}/contents/.github/workflows/ci.yml?ref=main": _blob(base_ci, base_blob),
+		f"repos/{REPO}/issues": {"body": [_budget_issue()]} if issues is None else issues,
+	}
+	if extra_failed:
+		jobs.append(_job("tests-hooks", 5))
+		fixtures[f"repos/{REPO}/check-runs/1005/annotations"] = {"body": [
+			{"message": "AssertionError: boom", "annotation_level": "failure"}]}
+	fixtures[f"repos/{REPO}/{JOBS_KEY}"] = {"body": {"total_count": len(jobs), "jobs": jobs}}
+	return fixtures
+
+
+def _issue_reads(calls: list[list[str]]) -> int:
+	return sum(1 for call in calls if any(arg == f"repos/{INFRA_REPO}/issues" for arg in call))
+
+
+@pytest.mark.parametrize("env", [INFRA_ENV, {**INFRA_ENV, "FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED": "false"},
+	{**INFRA_ENV, "CI_BUDGET_TIMEOUT_RERUN_ENABLED": "TRUE"}])
+def test_budget_timeout_defers_without_hand_back(fake_gh, env: dict) -> None:
+	result, calls = _infra_failed(fake_gh, _budget_fixtures(), env)
+	out = result.stdout + result.stderr
+	assert f"REVIEW_FINAL_CI_FAILED pr=7 head={SHA} outcome=infra_rerun_deferred reason=budget_timeout" in result.stdout, out
+	assert ("CI_BUDGET_TIMEOUT_RERUN verdict=budget_timeout run=555 jobs=tests-system-python issues=10413 "
+		"source=classify_run") in result.stderr, out
+	# No marker, no review dispatch, no new final CI.
+	assert not any(call[:3] == ["api", "-X", "POST"] for call in calls)
+	assert _dispatches(calls) == []
+	assert _issue_reads(calls) == 1
+	assert "outcome=deferred " not in result.stdout and "redispatched" not in result.stdout
+	# The stale switch off does not stop the classifier from getting head/base.
+	assert any(f"contents/.github/workflows/ci.yml?ref={SHA}" in arg for call in calls for arg in call)
+
+
+@pytest.mark.parametrize("fixtures, env", [
+	# No open budget issue, a closed one, a marker for another job, an unreadable listing.
+	(_budget_fixtures(issues={"body": []}), INFRA_ENV),
+	(_budget_fixtures(issues={"body": [_budget_issue(state="closed")]}), INFRA_ENV),
+	(_budget_fixtures(issues={"body": [_budget_issue(subject="tests-hooks")]}), INFRA_ENV),
+	(_budget_fixtures(issues={"body": [_budget_issue(author_association="NONE")]}), INFRA_ENV),
+	(_budget_fixtures(issues={"rc": 1}), INFRA_ENV),
+	# A named job had a failed step, or a second failed job is a real failure.
+	(_budget_fixtures(system_step="failure"), INFRA_ENV),
+	(_budget_fixtures(extra_failed=True), INFRA_ENV),
+	# The re-run's attempt 2 timed out again: handed back.
+	(_budget_fixtures(), {**INFRA_ENV, "FINAL_CI_FAILED_RUN_ATTEMPT": "2"}),
+	# Switches off and another repository.
+	(_budget_fixtures(), {**INFRA_ENV, "CI_BUDGET_TIMEOUT_RERUN_ENABLED": "false"}),
+	(_budget_fixtures(), {**INFRA_ENV, "CI_BUDGET_TIMEOUT_RERUN_ENABLED": "maybe"}),
+	(_budget_fixtures(), {**INFRA_ENV, "FINAL_CI_FAILED_INFRA_RERUN_ENABLED": "false"}),
+	(_budget_fixtures(), {**INFRA_ENV, "CI_CANCELLED_AUTO_RERUN_ENABLED": "false"}),
+	(_budget_fixtures(), {**INFRA_ENV, "REPOSITORY": "other/repo"}),
+	# Head and base limits differ without a stale verdict.
+	(_budget_fixtures(base_ci=BUDGET_CI_TEXT.replace("timeout-minutes: 20", "timeout-minutes: 10"), base_blob="6" * 40),
+		INFRA_ENV),
+])
+def test_budget_timeout_fallbacks_keep_the_hand_back(fake_gh, fixtures: dict, env: dict) -> None:
+	result, calls = _infra_failed(fake_gh, fixtures, env)
+	out = result.stdout + result.stderr
+	assert "outcome=redispatched" in result.stdout, out
+	assert "budget_timeout" not in out
+	bodies = _posted_bodies(calls)
+	assert len(bodies) == 1 and f"<!-- ai:final-ci-failed:v1 pr=7 head={SHA} -->" in bodies[0]
+	if env.get("CI_BUDGET_TIMEOUT_RERUN_ENABLED") in ("false", "maybe"):
+		assert _issue_reads(calls) == 0
+
+
+def test_budget_timeout_stale_workflow_still_wins(fake_gh) -> None:
+	fixtures = _budget_fixtures(base_ci=BUDGET_CI_TEXT.replace("timeout-minutes: 20", "timeout-minutes: 30"),
+		base_blob="6" * 40)
+	result, calls = _infra_failed(fake_gh, fixtures, INFRA_ENV)
+	out = result.stdout + result.stderr
+	assert "outcome=stale_workflow_sync_deferred reason=stale_workflow_timeout" in result.stdout, out
+	assert "budget_timeout" not in out
+	assert _issue_reads(calls) == 0
+
+
+def test_ci_workflow_passes_the_budget_timeout_switch() -> None:
+	text = (REPO_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+	job = text[text.index("\n  final-ci-failed:\n"):]
+	assert "CI_BUDGET_TIMEOUT_RERUN_ENABLED: ${{ vars.CI_BUDGET_TIMEOUT_RERUN_ENABLED || 'true' }}" in job
+	assert "      issues: write\n" in job
+
+
+def test_budget_timeout_unrecognised_switch_warns_without_the_value(fake_gh) -> None:
+	result, _ = _infra_failed(fake_gh, _budget_fixtures(), {**INFRA_ENV, "CI_BUDGET_TIMEOUT_RERUN_ENABLED": "maybe"})
+	assert "::warning::CI_BUDGET_TIMEOUT_RERUN_ENABLED has an unrecognised value" in result.stderr, result.stderr
+	assert "maybe" not in result.stdout + result.stderr
+	assert "outcome=redispatched" in result.stdout
+
+
 # ci/final already success (issue #10489, activation-log fast path)
 
 
@@ -2121,3 +2243,80 @@ def test_annotate_adds_the_ci_final_state(fake_gh) -> None:
 	assert rows[2]["ci_final_state"] == "absent"
 	assert len(calls) == 1
 	assert 'ciFinal: context(name: "ci/final") { state }' in " ".join(calls[0])
+
+
+# --- delta final CI (owner decision Q12 A) ------------------------------------
+
+
+FULL_DISPATCH = ["workflow", "run", "ci.yml", "--repo", REPO, "--ref", "ai/issue-1", "-f", "pr_number=7", "-f", f"head_sha={SHA}"]
+DELTA_DISPATCH = [*FULL_DISPATCH, "-f", "pr_delta=true"]
+
+
+@pytest.mark.parametrize("value", ["true", "TRUE", "1", "yes", "on"])
+def test_delta_on_dispatches_the_delta_suite_first(fake_gh, value: str) -> None:
+	result, calls = _ensure(fake_gh, {RUNS_KEY: {"body": {"workflow_runs": []}}}, env={"FINAL_CI_DELTA_ENABLED": value})
+	assert "rc=0 outcome=dispatched" in result.stdout, result.stdout + result.stderr
+	assert f"REVIEW_FINAL_CI_DELTA pr=7 head={SHA} outcome=dispatched" in result.stdout
+	assert _dispatches(calls) == [DELTA_DISPATCH]
+
+
+@pytest.mark.parametrize("value", ["false", "0", "off", "", "maybe"])
+def test_delta_off_unset_elsewhere_or_invalid_dispatches_the_full_suite(fake_gh, value: str) -> None:
+	result, calls = _ensure(fake_gh, {RUNS_KEY: {"body": {"workflow_runs": []}}}, env={"FINAL_CI_DELTA_ENABLED": value})
+	assert _dispatches(calls) == [FULL_DISPATCH], result.stdout + result.stderr
+	assert "REVIEW_FINAL_CI_DELTA" not in result.stdout
+	assert ("FINAL_CI_DELTA_ENABLED has an unrecognised value" in result.stdout) == (value == "maybe")
+
+
+def test_delta_is_on_by_default_only_in_the_source_repository(fake_gh) -> None:
+	source = "shubhodeep1/coding-workflows"
+	script = LIB_PRELUDE + f'_pr_ensure_final_ci "{source}" 7 "{SHA}" ai/issue-1; echo "outcome=${{PR_FINAL_CI_OUTCOME}}"'
+	result, calls = fake_gh(script, {f"repos/{source}/actions/workflows/ci.yml/runs?head_sha={SHA}": {"body": {"workflow_runs": []}}},
+		{"REVIEW_FINAL_CI_WORKFLOW": "ci.yml", "GITHUB_REPOSITORY": source})
+	assert _dispatches(calls)[0][-2:] == ["-f", "pr_delta=true"], result.stdout + result.stderr
+
+
+def test_a_failed_delta_run_is_answered_with_the_full_suite(fake_gh) -> None:
+	runs = _runs({"status": "completed", "conclusion": "failure", "display_title": "CI [pr:7] [delta]"})
+	result, calls = _ensure(fake_gh, {RUNS_KEY: {"body": runs}}, env={"FINAL_CI_DELTA_ENABLED": "true"})
+	assert "outcome=dispatched reason=delta_failed" in result.stdout, result.stdout + result.stderr
+	assert _dispatches(calls) == [FULL_DISPATCH]
+
+
+@pytest.mark.parametrize("run,reason", [
+	({"status": "completed", "conclusion": "success", "display_title": "CI [pr:7] [delta]"}, "success"),
+	({"status": "in_progress", "conclusion": None, "display_title": "CI [pr:7] [delta]"}, "in_flight"),
+])
+def test_a_green_or_running_delta_run_is_the_heads_final_run(fake_gh, run: dict, reason: str) -> None:
+	result, calls = _ensure(fake_gh, {RUNS_KEY: {"body": _runs(run)}}, env={"FINAL_CI_DELTA_ENABLED": "true"})
+	assert f"outcome=exists reason={reason}" in result.stdout
+	assert _dispatches(calls) == []
+
+
+def test_a_failed_full_run_next_to_a_failed_delta_run_stays_final(fake_gh) -> None:
+	runs = _runs(
+		{"status": "completed", "conclusion": "failure", "display_title": "CI [pr:7] [delta]", "updated_at": "2026-12-02T10:00:00Z"},
+		{"status": "completed", "conclusion": "failure", "display_title": "CI [pr:7]", "updated_at": "2026-12-02T09:00:00Z"},
+	)
+	script = LIB_PRELUDE + f'_pr_ensure_final_ci "{REPO}" 7 "{SHA}" ai/issue-1; echo "failed_at=${{PR_FINAL_CI_FAILED_AT}}"'
+	result, calls = fake_gh(script, {RUNS_KEY: {"body": runs}}, {"REVIEW_FINAL_CI_WORKFLOW": "ci.yml", "FINAL_CI_DELTA_ENABLED": "true"})
+	assert "outcome=exists reason=failure" in result.stdout
+	# The failed full run's time, not the later delta run's.
+	assert "failed_at=2026-12-02T09:00:00Z" in result.stdout
+	assert _dispatches(calls) == []
+
+
+def test_a_refused_delta_dispatch_falls_back_to_the_full_suite(fake_gh, tmp_path: Path) -> None:
+	# A branch whose ci.yml predates the pr_delta input refuses it; the fake gh
+	# refuses every dispatch, so both attempts are logged and the second has no pr_delta.
+	result, calls = _ensure(fake_gh, {RUNS_KEY: {"body": {"workflow_runs": []}}},
+		env={"FINAL_CI_DELTA_ENABLED": "true", "FAKE_GH_DISPATCH_RC": "1"})
+	assert f"REVIEW_FINAL_CI_DELTA pr=7 head={SHA} outcome=dispatch_refused" in result.stdout + result.stderr
+	assert _dispatches(calls) == [DELTA_DISPATCH, FULL_DISPATCH]
+
+
+def test_sweep_does_not_treat_a_failed_delta_run_as_the_failed_final_run() -> None:
+	sweep = (SCRIPTS / "review_final_ci_sweep.sh").read_text(encoding="utf-8")
+	assert '(endswith(" [sync-quick]") or endswith(" [delta]"))' in sweep
+	lib = (SCRIPTS / "pr_checks_lib.sh").read_text(encoding="utf-8")
+	assert lib.count('(endswith(" [sync-quick]") or endswith(" [delta]"))') == 2
