@@ -216,11 +216,12 @@ def test_unblock_scan_runs_without_tracking_issues() -> None:
 	assert "TG_ADMIN_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID || '' }}" in step
 	assert "ALERT_MSG_LEVEL: ${{ env.ALERT_MSG_LEVEL || vars.ALERT_MSG_LEVEL || 'WARNING' }}" in step
 	assert 'PYTHONDONTWRITEBYTECODE: "1"' in step
-	# Issue #10567: the body is a block so the optional-step gate runs first.
-	assert "        run: |\n" in step
-	assert "\n          bash scripts/orchestrate_poll_process.sh\n" in step
-	assert step.index("gh_poll_optional_step_gate unblock_scan idle") < step.index(
-		"\n          bash scripts/orchestrate_poll_process.sh\n"
+	assert "run: bash scripts/orchestrate_poll_process.sh" in step
+	# Issue #10567: the poller gates only run_unblock_scan in this mode, so the
+	# step itself (latch release, post-merge verify) is never skipped.
+	assert "gh_poll_optional_step_gate" not in step[:step.index("run: bash scripts/orchestrate_poll_process.sh")]
+	assert step.index("run: bash scripts/orchestrate_poll_process.sh") < step.index(
+		"- name: Run standalone PR sweeps without active projects"
 	)
 	for name, default in (
 		("UNBLOCK_JUDGE_ENABLED", "true"),
@@ -237,9 +238,14 @@ def test_unblock_scan_runs_without_tracking_issues() -> None:
 		'if _is_truthy "${UNBLOCK_SCAN_SWEEP_ONLY:-false}"; then\n'
 		'  # Before the scan, so a released PR is not judged as still blocked.\n'
 		'  release_head_bound_needs_human_latches || echo "NEEDS_HUMAN_HEAD_LATCH outcome=skip reason=error rc=$?"\n'
-		'  run_unblock_scan || echo "UNBLOCK_SCAN outcome=skip reason=error rc=$?"\n'
 	)
 	assert unblock_head in poller
+	# Issue #10567: only the scan is optional work in this block.
+	assert (
+		"    || gh_poll_optional_step_gate unblock_scan idle; then\n"
+		'    run_unblock_scan || echo "UNBLOCK_SCAN outcome=skip reason=error rc=$?"\n'
+		"  fi\n"
+	) in poller[poller.index(unblock_head):]
 	# The idle-tick check after merge (#8427 P5) follows the scan, then the block exits.
 	unblock_block = poller[poller.index(unblock_head):]
 	unblock_block = unblock_block[:unblock_block.index("\nfi\n")]

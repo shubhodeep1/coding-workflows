@@ -2220,16 +2220,9 @@ jobs:
           PLAN_FILES_TOUCHED_GATE_ENABLED: ${{ vars.PLAN_FILES_TOUCHED_GATE_ENABLED || 'true' }}
           SCOPE_GUARD_AUTO_ALLOW_PATHS: ${{ vars.SCOPE_GUARD_AUTO_ALLOW_PATHS || 'changelog.d/*.md,tests/fixtures/**' }}
           PYTHONDONTWRITEBYTECODE: "1"
-        run: |
-          # Issue #10567: optional work, deferred below POLL_OPTIONAL_PAT_FLOOR
-          # and skipped off-tick when POLL_IDLE_SWEEP_EVERY_N_TICKS > 1.
-          # The subshell keeps the helper out of this step; an older staged
-          # helper without the gate runs the step as before.
-          if [ -f scripts/gh_helpers.sh ] && grep -q '^gh_poll_optional_step_gate()' scripts/gh_helpers.sh \
-            && ! ( source scripts/gh_helpers.sh || exit 0; gh_poll_optional_step_gate unblock_scan idle ); then
-            exit 0
-          fi
-          bash scripts/orchestrate_poll_process.sh
+        # Issue #10567: the poller gates only run_unblock_scan in this mode; the
+        # head-bound latch release and the post-merge verify run every idle tick.
+        run: bash scripts/orchestrate_poll_process.sh
 
       # Standalone PR conflict and noop-suspicious recovery sweeps (issue
       # #7177). With a tracking issue they run inline at the end of "Process

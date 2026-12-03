@@ -34748,7 +34748,11 @@ JQ_DEF
 #            filter and return contract, and logs
 #            PR_NAMED_REVIEW_RUNS pr=<N> outcome=memo_hit age=<s>
 #            on stderr. An incomplete listing is never written, and a memo
-#            that does not parse as {runs: array} is ignored.
+#            that does not parse as {runs: array} is ignored. Only the scoped
+#            caller writes it (so a dedupe listing taken just before a review
+#            dispatch is never reused), and every successful review dispatch in
+#            this process removes it (_pnr_memo_invalidate), so the stall check
+#            never reads a listing that predates a dispatch.
 #
 # Usage: _pr_named_review_dispatch_runs <pr_number> [lookback_minutes]
 _pr_named_review_dispatch_runs()
@@ -34913,8 +34917,10 @@ _pr_named_review_dispatch_runs()
 		| sort_by(.createdAt // "")
 		| reverse
 	' 2>/dev/null)" || { _pnr_matches="[]"; [ -n "${_pnr_reason}" ] || _pnr_reason="filter_failed"; }
-	# Issue #10567: memoize only a complete, freshly read listing.
-	if [ -z "${_pnr_reason}" ] && [ "${_pnr_memo_hit}" != "true" ] && [ "${_pnr_memo_ttl}" -gt 0 ]; then
+	# Issue #10567: memoize only a complete, freshly read listing, and only
+	# for the scoped stall in-flight caller (the only reader).
+	if [ -z "${_pnr_reason}" ] && [ "${_pnr_memo_hit}" != "true" ] && [ "${_pnr_memo_ttl}" -gt 0 ] \
+		&& [ "${_PNR_MEMO_SCOPE:-}" = "stall_inflight" ]; then
 		_pnr_memo_tmp="$(mktemp "${TMPDIR:-/tmp}/pnr_memo.XXXXXX" 2>/dev/null || echo "")"
 		if [ -n "${_pnr_memo_tmp}" ]; then
 			if printf '%s' "${_pnr_runs}" | jq -c --argjson e "${_pnr_now}" --argjson w "${_pnr_window_min}" \
@@ -34932,6 +34938,16 @@ _pr_named_review_dispatch_runs()
 		echo "PR_NAMED_REVIEW_RUNS pr=${pr_number} outcome=incomplete reason=${_pnr_reason} wrapper=${_pnr_wrapper} page=${_pnr_page} read=${_pnr_read} total=${_pnr_total}" >&2
 		return 1
 	fi
+	return 0
+}
+
+# Issue #10567: drop this poller process's PR-named listing memo (see
+# _pr_named_review_dispatch_runs). Called after every successful review
+# dispatch, so the stall in-flight check never reuses a listing that was read
+# before the dispatch and misses the new run. No API call; never fails.
+_pnr_memo_invalidate()
+{
+	rm -f "${TMPDIR:-/tmp}"/pnr_memo."$$".*.json 2>/dev/null || true
 	return 0
 }
 
@@ -35009,6 +35025,8 @@ _dispatch_review_for_conflicts()
 			-f pr_number="${pr_number}" \
 			-f allow_workflow_edits="${allow_workflow_edits_flag}" 2>/dev/null; then
 			echo "  ${log_prefix} Dispatched ${wf_candidate} from the default branch for head ${head_ref} (allow_workflow_edits=${allow_workflow_edits_flag})."
+			# Issue #10567: a memoized PR-named listing no longer shows this run.
+			if declare -F _pnr_memo_invalidate >/dev/null 2>&1; then _pnr_memo_invalidate; fi
 			# Record in cycle-local tracker to prevent duplicate dispatches
 			echo "${pr_number}" >> "${_CONFLICT_DISPATCH_TRACKER}"
 			return 0
@@ -35125,6 +35143,8 @@ _dispatch_integration_test_repair()
 		-f pr_number="${final_pr}" \
 		-f allow_workflow_edits="${ALLOW_WORKFLOW_EDITS:-true}" \
 		-f post_sync_test_repair=true 2>/dev/null; then
+		# Issue #10567: a memoized PR-named listing no longer shows this run.
+		if declare -F _pnr_memo_invalidate >/dev/null 2>&1; then _pnr_memo_invalidate; fi
 		if ! { jq --arg sha "${head}" \
 			'.integration_test_repair_sha = $sha
 			 | .integration_test_repair_dispatches = ((.integration_test_repair_dispatches // 0) + 1)' \
@@ -35508,7 +35528,14 @@ fi
 if _is_truthy "${UNBLOCK_SCAN_SWEEP_ONLY:-false}"; then
   # Before the scan, so a released PR is not judged as still blocked.
   release_head_bound_needs_human_latches || echo "NEEDS_HUMAN_HEAD_LATCH outcome=skip reason=error rc=$?"
-  run_unblock_scan || echo "UNBLOCK_SCAN outcome=skip reason=error rc=$?"
+  # Issue #10567: only the scan is optional work (budget floor, idle-tick
+  # backoff); the latch release above and the post-merge verify below move
+  # projects forward and run on every idle tick. An older staged helper
+  # without the gate runs the scan as before.
+  if ! declare -F gh_poll_optional_step_gate >/dev/null 2>&1 \
+    || gh_poll_optional_step_gate unblock_scan idle; then
+    run_unblock_scan || echo "UNBLOCK_SCAN outcome=skip reason=error rc=$?"
+  fi
   # Check after merge (#8427 P5) on idle ticks. This step runs on every idle
   # tick, unlike the standalone-recovery sweep, which
   # ENABLE_STANDALONE_STALL_RECOVERY=false skips. Prime the phase caps for the

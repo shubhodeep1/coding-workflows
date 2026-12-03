@@ -1354,16 +1354,17 @@ gh_pat_budget()
 #    (default 1; anything but a positive integer becomes 1). Only when N > 1
 #    and GITHUB_EVENT_NAME=schedule (in a called workflow, the caller's
 #    event, so dispatched and event-driven runs always go ahead): the tick is
-#    floor(epoch / 900) (_gh_poll_idle_tick_index) and the step runs only
-#    when tick % N == 0. Logs
+#    floor(epoch / 900) (_gh_poll_idle_tick_index), computed by the job's
+#    first idle gate and shared with its later steps through GITHUB_ENV
+#    (POLL_IDLE_TICK), and the step runs only when tick % N == 0. Logs
 #      POLL_IDLE_SWEEP outcome=run|skip tick=<n> every=<N> step=<id>
-#    No state and no API call.
+#    No state beyond the job's GITHUB_ENV, and no API call.
 # 2. Budget floor: POLL_OPTIONAL_PAT_FLOOR (default 1500; 0 turns the floor
 #    off; anything but a non-negative integer becomes 1500). Extends the
 #    existing low-budget mechanism instead of competing with it: an active
 #    core breaker (gh_rate_limit_breaker_active) defers the step without a
 #    read; otherwise one `gh api rate_limit` read (does not count against the
-#    core budget) gives core remaining. Logs
+#    core budget; `timeout 30` when available) gives core remaining. Logs
 #      POLL_BUDGET_DEFER step=<id> remaining=<n|unknown> floor=<n> outcome=deferred|run [reason=breaker|floor]
 #    Below the floor the step is deferred. A failed or non-numeric read runs
 #    the step (fail open, remaining=unknown); the gate never trips the breaker.
@@ -1389,7 +1390,16 @@ gh_poll_optional_step_gate()
 		_gpg_every="${POLL_IDLE_SWEEP_EVERY_N_TICKS:-1}"
 		[[ "${_gpg_every}" =~ ^[1-9][0-9]{0,5}$ ]] || _gpg_every=1
 		if [ "${_gpg_every}" -gt 1 ] && [ "${GITHUB_EVENT_NAME:-}" = "schedule" ]; then
-			_gpg_tick="$(_gh_poll_idle_tick_index "$(date +%s 2>/dev/null || echo "")")" || _gpg_tick=""
+			# One tick per job: the first idle gate writes POLL_IDLE_TICK to
+			# GITHUB_ENV, so the idle steps of one run all run or all skip even
+			# when they straddle a 900-second boundary.
+			_gpg_tick="${POLL_IDLE_TICK:-}"
+			if ! [[ "${_gpg_tick}" =~ ^(0|[1-9][0-9]{0,11})$ ]]; then
+				_gpg_tick="$(_gh_poll_idle_tick_index "$(date +%s 2>/dev/null || echo "")")" || _gpg_tick=""
+				if [[ "${_gpg_tick}" =~ ^[0-9]+$ ]] && [ -n "${GITHUB_ENV:-}" ] && [ -f "${GITHUB_ENV}" ] && [ ! -L "${GITHUB_ENV}" ]; then
+					printf 'POLL_IDLE_TICK=%s\n' "${_gpg_tick}" >> "${GITHUB_ENV}" 2>/dev/null || true
+				fi
+			fi
 			if [[ "${_gpg_tick}" =~ ^[0-9]+$ ]]; then
 				if [ $(( _gpg_tick % _gpg_every )) -ne 0 ]; then
 					echo "POLL_IDLE_SWEEP outcome=skip tick=${_gpg_tick} every=${_gpg_every} step=${_gpg_step}"
@@ -1411,7 +1421,12 @@ gh_poll_optional_step_gate()
 		echo "POLL_BUDGET_DEFER step=${_gpg_step} remaining=unknown floor=${_gpg_floor} outcome=deferred reason=breaker"
 		return 1
 	fi
-	_gpg_remaining="$(gh api rate_limit --jq '.resources.core.remaining' 2>/dev/null | tr -d '[:space:]')" || _gpg_remaining=""
+	# Bounded: a hung read times out into the fail-open path below.
+	if command -v timeout >/dev/null 2>&1; then
+		_gpg_remaining="$(timeout 30 gh api rate_limit --jq '.resources.core.remaining' 2>/dev/null | tr -d '[:space:]')" || _gpg_remaining=""
+	else
+		_gpg_remaining="$(gh api rate_limit --jq '.resources.core.remaining' 2>/dev/null | tr -d '[:space:]')" || _gpg_remaining=""
+	fi
 	if ! [[ "${_gpg_remaining}" =~ ^[0-9]{1,9}$ ]]; then
 		echo "POLL_BUDGET_DEFER step=${_gpg_step} remaining=unknown floor=${_gpg_floor} outcome=run"
 		return 0

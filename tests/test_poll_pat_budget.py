@@ -28,7 +28,6 @@ WORKFLOW = REPO_ROOT / ".github" / "workflows" / "orchestrate_poll.yml"
 OPTIONAL_STEPS = {
 	# step name: (step id used by the gate, gate argument suffix)
 	"Run standalone stall recovery without active projects": ("standalone_stall_recovery", " idle"),
-	"Run unblock scan without active projects": ("unblock_scan", " idle"),
 	"Run standalone PR sweeps without active projects": ("standalone_pr_sweeps", " idle"),
 	"Run daily consumer health check": ("consumer_health", ""),
 	"Publish state snapshot branch": ("state_snapshot_publish", ""),
@@ -37,6 +36,9 @@ MANDATORY_STEPS = (
 	"Release merge-queued PRs (merge train backstop)",
 	"Process each tracking issue",
 	"Queue a follow-up poll after progress",
+	# The poller gates only run_unblock_scan in this step; its latch release
+	# and post-merge verify run on every idle tick.
+	"Run unblock scan without active projects",
 )
 STEP_IDS = {
 	"Release merge-queued PRs (merge train backstop)": "merge_train_release",
@@ -224,6 +226,31 @@ def test_invalid_every_falls_back_to_one(tmp_path: Path, every: str) -> None:
 	assert "POLL_IDLE_SWEEP" not in result.stdout
 
 
+def test_idle_tick_is_shared_through_github_env(tmp_path: Path) -> None:
+	"""The first idle gate of a job writes POLL_IDLE_TICK; later steps reuse it."""
+	github_env = tmp_path / "github_env"
+	github_env.write_text("")
+	first = _gate(tmp_path, args="unblock_scan idle", pre=_stub_date(1800),
+		GITHUB_EVENT_NAME="schedule", POLL_IDLE_SWEEP_EVERY_N_TICKS="2", GITHUB_ENV=str(github_env))
+	assert "rc=0" in first.stdout
+	assert github_env.read_text() == "POLL_IDLE_TICK=2\n"
+	# A later step crosses into tick 3 by the clock but keeps the job's tick.
+	later = _gate(tmp_path, args="standalone_pr_sweeps idle", pre=_stub_date(2700),
+		GITHUB_EVENT_NAME="schedule", POLL_IDLE_SWEEP_EVERY_N_TICKS="2", GITHUB_ENV=str(github_env),
+		POLL_IDLE_TICK="2")
+	assert "rc=0" in later.stdout
+	assert "POLL_IDLE_SWEEP outcome=run tick=2 every=2 step=standalone_pr_sweeps" in later.stdout
+	assert github_env.read_text() == "POLL_IDLE_TICK=2\n"
+
+
+@pytest.mark.parametrize("bad", ["", "x", "-1", "007"])
+def test_invalid_shared_tick_falls_back_to_the_clock(tmp_path: Path, bad: str) -> None:
+	result = _gate(tmp_path, args="unblock_scan idle", pre=_stub_date(2700),
+		GITHUB_EVENT_NAME="schedule", POLL_IDLE_SWEEP_EVERY_N_TICKS="2", POLL_IDLE_TICK=bad)
+	assert "rc=1" in result.stdout
+	assert "POLL_IDLE_SWEEP outcome=skip tick=3 every=2 step=unblock_scan" in result.stdout
+
+
 def test_gate_is_safe_under_set_euo_pipefail(tmp_path: Path) -> None:
 	bin_dir = _fake_gh(tmp_path, 'echo 10\n')
 	script = (
@@ -333,7 +360,7 @@ def test_preamble_runs_the_step_with_an_older_helper(tmp_path: Path) -> None:
 	(old / "scripts").mkdir(parents=True)
 	(old / "scripts" / "gh_helpers.sh").write_text("# older support without the gate\n")
 	bin_dir = _fake_gh(tmp_path, 'echo 1\n')
-	script = _preamble("Run unblock scan without active projects") + "echo STEP_BODY_RAN\n"
+	script = _preamble("Run standalone PR sweeps without active projects") + "echo STEP_BODY_RAN\n"
 	result = subprocess.run(["bash", "-e", "-c", script], cwd=old, env=_env(tmp_path, bin_dir),
 		capture_output=True, text=True, timeout=60)
 	assert result.returncode == 0 and "STEP_BODY_RAN" in result.stdout
@@ -366,6 +393,40 @@ def test_poller_gates_only_the_optional_post_loop_calls() -> None:
 			"release_staged_support_needs_human_latches", "release_head_bound_needs_human_latches"):
 		line = next(item for item in block.splitlines() if call in item and not item.lstrip().startswith("#"))
 		assert line.startswith(f"  {call}"), call
+
+
+def test_unblock_sweep_only_gates_only_the_scan() -> None:
+	"""The idle unblock step always releases latches and runs the post-merge verify."""
+	text = POLLER.read_text()
+	start = text.index('if _is_truthy "${UNBLOCK_SCAN_SWEEP_ONLY:-false}"; then\n')
+	block = text[start:text.index("\n  exit 0\nfi\n", start)]
+	gate = block.index("gh_poll_optional_step_gate unblock_scan idle; then\n")
+	assert "if ! declare -F gh_poll_optional_step_gate >/dev/null 2>&1" in block[:gate]
+	assert block.index("run_unblock_scan ||") > gate
+	assert block.index("release_head_bound_needs_human_latches ||") < block.index("if ! declare -F gh_poll_optional_step_gate")
+	verify = next(line for line in block.splitlines() if line.lstrip().startswith("run_persist_postmerge_verify"))
+	assert verify.startswith("  run_persist_postmerge_verify"), verify
+
+
+def test_unblock_sweep_only_block_runs_mandatory_work_when_deferred(tmp_path: Path) -> None:
+	text = POLLER.read_text()
+	start = text.index('if _is_truthy "${UNBLOCK_SCAN_SWEEP_ONLY:-false}"; then\n')
+	block = text[start:text.index("\n  exit 0\nfi\n", start)] + "\nfi\n"
+	stubs = (
+		"_is_truthy() { [ \"${1:-}\" = true ]; }\n"
+		"release_head_bound_needs_human_latches() { echo LATCH; }\n"
+		"run_unblock_scan() { echo SCAN; }\n"
+		"prime_phase_concurrency_snapshot() { :; }\n"
+		"queue_backpressure_refresh_tick_state() { :; }\n"
+		"run_persist_postmerge_verify() { echo VERIFY; }\n"
+	)
+	bin_dir = _fake_gh(tmp_path, "echo 10\n")
+	for helpers, scanned in (('source "%s"\n' % HELPERS, False), ("", True)):
+		result = subprocess.run(["bash", "-c", helpers + stubs + block],
+			env=_env(tmp_path, bin_dir, UNBLOCK_SCAN_SWEEP_ONLY="true"), capture_output=True, text=True, timeout=60)
+		assert result.returncode == 0, result.stderr
+		lines = [line for line in result.stdout.splitlines() if not line.startswith("POLL_")]
+		assert lines == (["LATCH", "SCAN", "VERIFY"] if scanned else ["LATCH", "VERIFY"]), result.stdout
 
 
 def test_poller_gates_the_standalone_sweep_tail() -> None:

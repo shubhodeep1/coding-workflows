@@ -597,7 +597,7 @@ class StallJudgeWorkflowOutcomesPrNamed(unittest.TestCase):
 	def _outcomes(self, runs: list[dict], pr: str, default_branch: str = "main") -> list[dict]:
 		result = subprocess.run(
 			["jq", "-c", "--arg", "head_ref", "ai/issue-7", "--arg", "head_sha", "a" * 40, "--arg", "pr", pr,
-			 "--arg", "db", default_branch, "--arg", "repo", "owner/repo", self.program],
+			"--arg", "db", default_branch, "--arg", "repo", "owner/repo", self.program],
 			input=json.dumps({"workflow_runs": runs}), capture_output=True, text=True,
 		)
 		self.assertEqual(result.returncode, 0, result.stderr)
@@ -623,8 +623,8 @@ class StallJudgeWorkflowOutcomesPrNamed(unittest.TestCase):
 	def test_no_linked_pr_keeps_head_branch_matching_only(self) -> None:
 		runs = [
 			{"id": 1, "name": "AI Review", "path": ".github/workflows/ai-review.yml", "event": "workflow_dispatch",
-			 "display_title": "AI Review [pr:77]", "head_branch": "main", "head_sha": "f" * 40,
-			 "status": "completed", "conclusion": "failure", "created_at": "2026-09-28T01:00:00Z"},
+			"display_title": "AI Review [pr:77]", "head_branch": "main", "head_sha": "f" * 40,
+			"status": "completed", "conclusion": "failure", "created_at": "2026-09-28T01:00:00Z"},
 		]
 		self.assertEqual(self._outcomes(runs, ""), [])
 
@@ -791,12 +791,15 @@ class StallJudgeWorkflowOutcomesProvenance(StallJudgeWorkflowOutcomesPrNamed):
 
 class PrNamedReviewListingMemo(_ShellHarness):
 	"""Issue #10567: the stall in-flight check may reuse a complete PR-named
-	listing from the same poller process; no other caller reads the memo."""
+	listing from the same poller process; no other caller reads or writes the
+	memo, and a review dispatch removes it."""
 
 	functions = (
 		(POLLER_SCRIPT, "_direct_inflight_review_run_on_branch"),
 		(POLLER_SCRIPT, "_pr_named_review_dispatch_runs"),
+		(POLLER_SCRIPT, "_pnr_memo_invalidate"),
 	) + _PROVENANCE_FNS
+	scoped = "_PNR_MEMO_SCOPE=stall_inflight"
 
 	def _two_calls(self, first_prefix: str = "", second_prefix: str = "", between: str = "", **env: str) -> subprocess.CompletedProcess:
 		env.setdefault("GH_WRAPPER_RUNS", _wrapper_runs([_named_run(12, run_id=5)]))
@@ -820,7 +823,7 @@ class PrNamedReviewListingMemo(_ShellHarness):
 		return first, second
 
 	def test_scoped_second_call_reuses_the_listing(self) -> None:
-		result = self._two_calls(second_prefix="_PNR_MEMO_SCOPE=stall_inflight")
+		result = self._two_calls(first_prefix=self.scoped, second_prefix=self.scoped)
 		first, second = self._counts(result.stdout)
 		self.assertEqual(first, 2, result.stderr)
 		self.assertEqual(second, first, result.stderr)
@@ -837,9 +840,31 @@ class PrNamedReviewListingMemo(_ShellHarness):
 		self.assertEqual((first, second), (2, 4), result.stderr)
 		self.assertNotIn("memo_hit", result.stderr)
 
+	def test_unscoped_callers_never_write_the_memo(self) -> None:
+		"""A dedupe listing taken just before a dispatch is never reused."""
+		result = self._two_calls(second_prefix=self.scoped)
+		first, second = self._counts(result.stdout)
+		self.assertEqual((first, second), (2, 4), result.stderr)
+		self.assertNotIn("memo_hit", result.stderr)
+
+	def test_review_dispatch_invalidates_the_memo(self) -> None:
+		"""After a review dispatch the stall check re-reads the listing."""
+		result = self._two_calls(first_prefix=self.scoped, second_prefix=self.scoped, between="_pnr_memo_invalidate")
+		first, second = self._counts(result.stdout)
+		self.assertEqual((first, second), (2, 4), result.stderr)
+		self.assertNotIn("memo_hit", result.stderr)
+
+	def test_dispatch_sites_invalidate_the_memo(self) -> None:
+		text = POLLER_SCRIPT.read_text(encoding="utf-8")
+		for fn in ("_dispatch_review_for_conflicts", "_dispatch_integration_test_repair"):
+			body = _extract_fn(POLLER_SCRIPT, fn)
+			dispatch = body.index("gh_retry gh workflow run")
+			self.assertIn("_pnr_memo_invalidate", body[dispatch:], fn)
+		self.assertLess(text.index("\n_pnr_memo_invalidate()\n"), text.index("\n_dispatch_review_for_conflicts()\n"))
+
 	def test_incomplete_listing_is_not_memoized(self) -> None:
 		result = self._two_calls(
-			first_prefix="GH_API_FAIL=ai-review.yml:1", second_prefix="_PNR_MEMO_SCOPE=stall_inflight",
+			first_prefix=f"GH_API_FAIL=ai-review.yml:1 {self.scoped}", second_prefix=self.scoped,
 		)
 		first, second = self._counts(result.stdout)
 		self.assertEqual((first, second), (2, 4), result.stderr)
@@ -848,7 +873,7 @@ class PrNamedReviewListingMemo(_ShellHarness):
 		self.assertIn("rc2=0", result.stdout)
 
 	def test_ttl_zero_turns_the_memo_off(self) -> None:
-		result = self._two_calls(second_prefix="_PNR_MEMO_SCOPE=stall_inflight", STALL_INFLIGHT_PR_NAMED_MEMO_SECS="0")
+		result = self._two_calls(first_prefix=self.scoped, second_prefix=self.scoped, STALL_INFLIGHT_PR_NAMED_MEMO_SECS="0")
 		first, second = self._counts(result.stdout)
 		self.assertEqual((first, second), (2, 4), result.stderr)
 		self.assertEqual(list(self.tmp.glob("pnr_memo.*")), [])
@@ -864,7 +889,7 @@ class PrNamedReviewListingMemo(_ShellHarness):
 				self.gh_log.write_text("", encoding="utf-8")
 				for stale in self.tmp.glob("pnr_memo.*"):
 					stale.unlink()
-				result = self._two_calls(second_prefix="_PNR_MEMO_SCOPE=stall_inflight", between=between)
+				result = self._two_calls(first_prefix=self.scoped, second_prefix=self.scoped, between=between)
 				first, second = self._counts(result.stdout)
 				self.assertEqual((first, second), (2, 4), result.stderr)
 				self.assertNotIn("memo_hit", result.stderr)
