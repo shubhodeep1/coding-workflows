@@ -1264,9 +1264,13 @@ def _load_stamp(toplevel: Path, head: str) -> dict | None:
 	candidate, ``stamp_path`` included (it sits under the shared ``/tmp`` when
 	``TMPDIR`` is unset), must also be a regular file (checked with ``lstat``,
 	so a symlink does not count) owned by the current user, so another account
-	cannot plant or swap one. When several roots hold a stamp, the most
-	recently written one wins, so a re-run replaces an older result in another
-	root.
+	cannot plant or swap one. The stamp is then read from a handle opened
+	with ``O_NOFOLLOW`` and ``O_NONBLOCK`` where available, and only when
+	``fstat`` on that handle shows a regular file whose device and inode match
+	the ``lstat`` result, so a file swapped in after the ``lstat`` is skipped
+	instead of followed or blocked on (issue #10543). When several roots hold
+	a stamp, the most recently written one wins, so a re-run replaces an older
+	result in another root.
 	"""
 	best: tuple[float, dict] | None = None
 	open_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
