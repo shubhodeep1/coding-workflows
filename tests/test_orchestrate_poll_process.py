@@ -36773,6 +36773,246 @@ def test_stall_judge_live_review_runs_holds_unparseable_judge_fallback_escalate(
 	assert result["latest_state"]["waves"][0]["issues"][0]["stall_recovery_count"] == 2
 
 
+# Issue #10594: the stall judge sees the final-CI state of the linked PR's
+# current head (from the same branch listing) and the PR labels, holds
+# escalate_human / close_and_reissue while that run is in flight, and the
+# escalation comment names a red final CI run.
+_SJ_FINAL_CI_RUN_ID = 47044817367
+_SJ_FINAL_CI_ENV = {"REVIEW_FINAL_CI_WORKFLOW": "ci.yml"}
+
+
+def _sj_final_ci_run(**changes) -> dict:
+	run = {
+		"branch": "feature/stall-judge",
+		"name": "CI",
+		"workflowName": "CI",
+		"displayTitle": "CI [pr:77]",
+		"event": "workflow_dispatch",
+		"status": "completed",
+		"conclusion": "failure",
+		"headSha": "deadbeef",
+		"headBranch": "feature/stall-judge",
+		"databaseId": _SJ_FINAL_CI_RUN_ID,
+		"createdAt": "2999-01-01T00:00:00Z",
+	}
+	run.update(changes)
+	return run
+
+
+def _sj_last_diagnostics(result: dict) -> dict:
+	bodies = _sj_judge_comment_bodies(result)
+	assert bodies, result["stdout"][-4000:]
+	return json.loads(bodies[-1].split("```json", 1)[1].split("```", 1)[0])
+
+
+def _sj_escalate_comment_bodies(result: dict) -> list[str]:
+	return [
+		(comment.get("body", "") if isinstance(comment, dict) else str(comment))
+		for comment in result["issues"]["10"].get("comments", [])
+		if "## Stall recovery: human input needed" in (comment.get("body", "") if isinstance(comment, dict) else str(comment))
+	]
+
+
+def test_stall_judge_final_ci_failure_reaches_diagnostics():
+	result = _run_stall_judge_live_review_poller(
+		active_autofix_runs=[_sj_final_ci_run()],
+		prs=[dict(_SJ_LIVE_PR, labels=["enhancement", "team-infra"])],
+		env_overrides=dict(_SJ_FINAL_CI_ENV),
+	)
+	out = result["stdout"]
+	assert f"waiting=false final_ci=failure final_ci_run={_SJ_FINAL_CI_RUN_ID}" in out, out[-4000:]
+	diag = _sj_last_diagnostics(result)
+	assert diag["final_ci"] == {
+		"state": "failure",
+		"run_id": _SJ_FINAL_CI_RUN_ID,
+		"head_sha": "deadbeef",
+		"created_at": "2999-01-01T00:00:00Z",
+		"wedged": False,
+	}
+	assert diag["linked_pr"]["labels"] == ["enhancement", "team-infra"]
+	assert diag["linked_pr"]["number"] == 77
+	assert "reason=stall_final_ci_pending" not in out
+
+
+def test_stall_judge_final_ci_delta_and_timed_out_count_as_failure():
+	result = _run_stall_judge_live_review_poller(
+		active_autofix_runs=[
+			_sj_final_ci_run(databaseId=900, conclusion="success", createdAt="2998-01-01T00:00:00Z"),
+			_sj_final_ci_run(databaseId=901, displayTitle="CI [pr:77] [delta]", conclusion="timed_out"),
+			# A sync-quick run is not a final CI run, however new.
+			_sj_final_ci_run(databaseId=902, displayTitle="CI [pr:77] [sync-quick]", conclusion="success", createdAt="2999-06-01T00:00:00Z"),
+		],
+		env_overrides=dict(_SJ_FINAL_CI_ENV),
+	)
+	diag = _sj_last_diagnostics(result)
+	assert diag["final_ci"]["state"] == "failure"
+	assert diag["final_ci"]["run_id"] == 901
+
+
+def test_stall_judge_final_ci_older_head_is_ignored():
+	for run in (
+		_sj_final_ci_run(headSha="cafebabe"),
+		# A pushed commit titled `CI [pr:77]` is not a final CI run.
+		_sj_final_ci_run(event="push", status="queued", conclusion=""),
+		# Another PR's final CI run on the same branch does not count.
+		_sj_final_ci_run(displayTitle="CI [pr:770]"),
+	):
+		result = _run_stall_judge_live_review_poller(active_autofix_runs=[run], env_overrides=dict(_SJ_FINAL_CI_ENV))
+		out = result["stdout"]
+		assert "final_ci=none final_ci_run=none" in out, out[-4000:]
+		diag = _sj_last_diagnostics(result)
+		assert diag["final_ci"] == {"state": "none", "run_id": None, "head_sha": "deadbeef", "created_at": None, "wedged": False}
+		assert "reason=stall_final_ci_pending" not in out
+		assert "ai:needs-human" in result["issues"]["10"]["labels"]
+
+
+def test_stall_judge_final_ci_pending_holds_escalate_and_close():
+	for action in ("escalate_human", "close_and_reissue"):
+		for status in ("queued", "in_progress"):
+			result = _run_stall_judge_live_review_poller(
+				action=action,
+				active_autofix_runs=[_sj_final_ci_run(status=status, conclusion="")],
+				env_overrides=dict(_SJ_FINAL_CI_ENV),
+			)
+			out = result["stdout"]
+			assert f"final_ci=pending final_ci_run={_SJ_FINAL_CI_RUN_ID}" in out, out[-4000:]
+			assert (
+				f"STALL_RECOVERY issue=10 reason=stall_final_ci_pending held={action} pr=77 run={_SJ_FINAL_CI_RUN_ID} phase=ai:implementing"
+				in out
+			), out[-4000:]
+			assert "reason=review_waiting_for_runner" not in out
+			assert "ai:needs-human" not in result["issues"]["10"]["labels"]
+			assert result["latest_state"]["waves"][0]["issues"][0]["stall_recovery_count"] == 2
+			assert not any("pulls/77" in json.dumps(call) and "state=closed" in json.dumps(call) for call in result["api_calls"])
+			bodies = _sj_judge_comment_bodies(result)
+			assert bodies and f"**Decision (effective):** {action} (held: stall_final_ci_pending)" in bodies[-1]
+			assert _sj_last_diagnostics(result)["final_ci"]["state"] == "pending"
+
+
+def test_stall_judge_final_ci_pending_holds_unparseable_judge_fallback():
+	result = _run_stall_judge_live_review_poller(
+		active_autofix_runs=[_sj_final_ci_run(status="queued", conclusion="")],
+		env_overrides={**_SJ_FINAL_CI_ENV, "MOCK_STALL_JUDGE_JSON": "no verdict here"},
+	)
+	out = result["stdout"]
+	assert "Could not parse stall judge output for #10; falling back to escalate_human" in out, out[-4000:]
+	assert (
+		f"STALL_RECOVERY issue=10 reason=stall_final_ci_pending held=escalate_human pr=77 run={_SJ_FINAL_CI_RUN_ID} phase=ai:implementing"
+		in out
+	), out[-4000:]
+	assert "ai:needs-human" not in result["issues"]["10"]["labels"]
+
+
+def test_stall_judge_final_ci_wedged_run_does_not_hold():
+	for status in ("queued", "in_progress"):
+		result = _run_stall_judge_live_review_poller(
+			active_autofix_runs=[_sj_final_ci_run(status=status, conclusion="", createdAt="2000-01-01T00:00:00Z")],
+			env_overrides=dict(_SJ_FINAL_CI_ENV),
+		)
+		out = result["stdout"]
+		assert f"final_ci=pending final_ci_run={_SJ_FINAL_CI_RUN_ID}" in out, out[-4000:]
+		assert "reason=stall_final_ci_pending" not in out
+		diag = _sj_last_diagnostics(result)
+		assert diag["final_ci"]["wedged"] is True
+		assert "ai:needs-human" in result["issues"]["10"]["labels"]
+
+
+def test_stall_judge_final_ci_switch_off_and_listing_failure_unchanged():
+	scenarios = {
+		"switch_off": {"env": {"STALL_JUDGE_LIVE_REVIEW_RUNS_ENABLED": "false"}, "extra": None},
+		"listing_failure": {"env": {}, "extra": {"stall_judge_run_listing_fail": True}},
+	}
+	for name, scenario in scenarios.items():
+		keys = []
+		for final_ci_env in ({}, dict(_SJ_FINAL_CI_ENV)):
+			result = _run_stall_judge_live_review_poller(
+				active_autofix_runs=[_sj_final_ci_run(status="queued", conclusion="")],
+				env_overrides={**scenario["env"], **final_ci_env},
+				mock_store_extra=scenario["extra"],
+			)
+			out = result["stdout"]
+			assert "final_ci=absent final_ci_run=none" in out, (name, out[-4000:])
+			assert "reason=stall_final_ci_pending" not in out
+			diag = _sj_last_diagnostics(result)
+			assert "final_ci" not in diag, name
+			assert "labels" not in diag["linked_pr"], name
+			assert "ai:needs-human" in result["issues"]["10"]["labels"], name
+			keys.append(sorted((result["latest_state"].get("judge_decision_cache") or {}).keys()))
+		# The decision-cache key does not change when final_ci is absent.
+		assert keys[0] and keys[0] == keys[1], (name, keys)
+
+
+def test_stall_judge_final_ci_state_changes_cache_key():
+	keys = {}
+	for state, run in (
+		("pending", _sj_final_ci_run(status="queued", conclusion="")),
+		("failure", _sj_final_ci_run()),
+	):
+		result = _run_stall_judge_live_review_poller(active_autofix_runs=[run], env_overrides=dict(_SJ_FINAL_CI_ENV))
+		assert f"final_ci={state}" in result["stdout"], result["stdout"][-4000:]
+		cache = result["latest_state"].get("judge_decision_cache") or {}
+		assert len(cache) == 1, cache
+		keys[state] = next(iter(cache))
+	assert keys["pending"] != keys["failure"]
+
+
+def test_stall_judge_escalate_comment_names_failed_final_ci():
+	for conclusion, expect_line in (("failure", True), ("cancelled", True), ("success", False), (None, False)):
+		runs = [] if conclusion is None else [_sj_final_ci_run(conclusion=conclusion)]
+		result = _run_stall_judge_live_review_poller(
+			active_autofix_runs=runs,
+			env_overrides=dict(_SJ_FINAL_CI_ENV),
+			old_jq_has_label_compat=True,
+		)
+		assert "ai:needs-human" in result["issues"]["10"]["labels"], result["stdout"][-4000:]
+		bodies = _sj_escalate_comment_bodies(result)
+		assert bodies, result["stdout"][-4000:]
+		body = bodies[-1]
+		if expect_line:
+			assert (
+				f"Final CI on the current head did not pass: run {_SJ_FINAL_CI_RUN_ID} ({conclusion})" in body
+			), body
+			assert f"actions/runs/{_SJ_FINAL_CI_RUN_ID}" in body, body
+			assert body.index("Final CI on the current head") < body.index("stuck"), body
+		else:
+			assert "Final CI on the current head" not in body, body
+
+
+def test_stall_judge_escalate_final_ci_line_helper_rejects_unexpected_values():
+	src = (REPO_ROOT / "scripts" / "orchestrate_poll_process.sh").read_text(encoding="utf-8")
+	start = src.index("_stall_escalate_human_final_ci_line() {")
+	end = src.index("\n}\n", start) + 3
+	helper = src[start:end]
+	cases = {
+		"failure 123": "Final CI on the current head did not pass: run 123 (failure) — https://github.com/o/r/actions/runs/123",
+		"cancelled 9": "Final CI on the current head did not pass: run 9 (cancelled) — https://github.com/o/r/actions/runs/9",
+		"success 123": "",
+		"failure abc": "",
+		"pending 5": "",
+		"": "",
+	}
+	for value, expected in cases.items():
+		script = (
+			"_gh_url() { printf 'https://github.com/o/r/%s' \"$1\"; }\n"
+			+ helper
+			+ f"STALL_ESCALATE_HUMAN_FINAL_CI={shlex.quote(value)}\n"
+			+ "_stall_escalate_human_final_ci_line\n"
+		)
+		res = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=False)
+		assert res.returncode == 0, res.stderr
+		assert res.stdout == expected, (value, res.stdout)
+
+
+def test_stall_judge_prompt_names_final_ci_and_labels():
+	for rel in ("prompts/mode-judge-stall-recovery.txt", "prompts/_templates/mode-judge-stall-recovery.txt"):
+		text = (REPO_ROOT / rel).read_text(encoding="utf-8")
+		assert "`final_ci`" in text, rel
+		assert "`linked_pr.labels`" in text, rel
+		assert "`final_ci.run_id`" in text, rel
+		assert "`ai:final-ci-merge-pending`" in text, rel
+		assert "When `final_ci.state` is `pending`" in text, rel
+
+
 # ---------------------------------------------------------------------------
 # Issue #10059: a wave item closed as already delivered (closed as completed,
 # ai:closed, no blocking failure label) gets a WARNING and its own completion

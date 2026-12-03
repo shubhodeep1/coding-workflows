@@ -24534,6 +24534,20 @@ _stall_route_open_impl_pr() {
 # the recovery ladder escalated (source=stall_recovery). Fail-open: logs one
 # STALL_ESCALATE_HUMAN_COMMENT line and always returns 0, so a failed write
 # never changes the recovery result.
+# Issue #10594: prints one line naming the head's red final CI run, from
+# STALL_ESCALATE_HUMAN_FINAL_CI ("<failure|cancelled> <run_id>", set only by
+# the stall-judge dispatch arm). Prints nothing unless the state is one of the
+# two fixed values and the run id is numeric, so no other text is rendered.
+_stall_escalate_human_final_ci_line() {
+  local _sehfc_state="" _sehfc_run="" _sehfc_rest=""
+  [ -n "${STALL_ESCALATE_HUMAN_FINAL_CI:-}" ] || return 0
+  read -r _sehfc_state _sehfc_run _sehfc_rest <<< "${STALL_ESCALATE_HUMAN_FINAL_CI}"
+  case "${_sehfc_state}" in failure|cancelled) ;; *) return 0 ;; esac
+  [[ "${_sehfc_run}" =~ ^[0-9]+$ ]] || return 0
+  printf 'Final CI on the current head did not pass: run %s (%s) — %s' "${_sehfc_run}" "${_sehfc_state}" "$(_gh_url "actions/runs/${_sehfc_run}")"
+  return 0
+}
+
 _post_stall_escalate_human_comment() {
   local issue="$1"
   local phase="$2"
@@ -24560,6 +24574,13 @@ _post_stall_escalate_human_comment() {
   # (No '&' in the replacements: bash 5.2 patsub_replacement expands it.)
   reason="${reason//<!--/< !--}"
   reason="${reason//-->/-- >}"
+  local final_ci_line=""
+  final_ci_line="$(_stall_escalate_human_final_ci_line)" || final_ci_line=""
+  if [ -n "${final_ci_line}" ]; then
+    reason="${final_ci_line}
+
+${reason}"
+  fi
   body="## Stall recovery: human input needed
 
 ${reason}
@@ -25682,7 +25703,11 @@ The judge will evaluate this gap when the wave completes and decide whether to r
       local escalated_labels
       escalated_labels="$(get_issue_labels_json "${issue_num}")"
       if has_label "${escalated_labels}" "ai:needs-human"; then
-        tg_notify "Stall judge escalated issue #${issue_num} for human intervention (phase ${phase}, stuck ${stall_minutes}m)."$'\n'"Issue: $(_gh_url "issues/${issue_num}")" "CRITICAL"
+        # Issue #10594: name the head's red final CI run (stall-judge path only).
+        local _esc_final_ci_line=""
+        _esc_final_ci_line="$(_stall_escalate_human_final_ci_line)" || _esc_final_ci_line=""
+        [ -z "${_esc_final_ci_line}" ] || _esc_final_ci_line=$'\n'"${_esc_final_ci_line}"
+        tg_notify "Stall judge escalated issue #${issue_num} for human intervention (phase ${phase}, stuck ${stall_minutes}m)."$'\n'"Issue: $(_gh_url "issues/${issue_num}")${_esc_final_ci_line}" "CRITICAL"
         _post_stall_escalate_human_comment "${issue_num}" "${phase}" "${stall_minutes}" "${local_id}" || true
       else
         echo "::warning::Stall judge could not verify ai:needs-human label on #${issue_num}; continuing bounded recovery retries." >&2
@@ -27201,6 +27226,11 @@ invoke_stall_judge() {
   # --limit 100 (one API page) is applied before the review-name filter, so
   # newer CI runs on a busy branch cannot push a queued review out of view.
   local _sj_review_waiting_for_runner="false" _sj_review_waiting_run="" _sj_live_outcome="disabled" _sj_live_runs_total=0
+  # Issue #10594: final-CI state of the linked PR's current head, read from
+  # the same branch listing (no new API call). Present only when the listing
+  # succeeded and the poller's final-CI workflow is configured.
+  local _sj_final_ci_present="false" _sj_final_ci_state="" _sj_final_ci_run="" _sj_final_ci_wedged="false"
+  local _sj_final_ci_hold="false" _sj_final_ci_json=""
   local _sj_live_enabled="${STALL_JUDGE_LIVE_REVIEW_RUNS_ENABLED:-true}"
   _sj_live_enabled="$(printf '%s' "${_sj_live_enabled}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
   case "${_sj_live_enabled}" in
@@ -27215,7 +27245,7 @@ invoke_stall_judge() {
       _sj_live_runs_json="$(gh_retry gh run list --repo "${GITHUB_REPOSITORY}" \
         --branch "${head_ref}" \
         --limit 100 \
-        --json databaseId,status,conclusion,name,workflowName,headSha,headBranch,createdAt,startedAt \
+        --json databaseId,status,conclusion,name,workflowName,headSha,headBranch,createdAt,startedAt,displayTitle,event \
         2>/dev/null)" || _sj_live_rc=$?
       if [ "${_sj_live_rc}" -ne 0 ] || [ -z "${_sj_live_runs_json}" ] \
         || ! printf '%s' "${_sj_live_runs_json}" | jq -e 'type == "array"' >/dev/null 2>&1; then
@@ -27256,10 +27286,65 @@ invoke_stall_judge() {
           workflow_outcomes="${_sj_merged_outcomes}"
         fi
         _sj_live_outcome="ok"
+        # Issue #10594: the judge saw no final CI, so it called a PR with a
+        # red final CI run "green and mergeable". A final CI run is a
+        # workflow_dispatch run titled `CI [pr:<n>]` or `CI [pr:<n>] [delta]`
+        # (run-name in .github/workflows/ci.yml; `name` is the workflow name,
+        # so displayTitle is read); a ` [sync-quick]` run does not match, and
+        # the event filter stops a pushed commit titled `CI [pr:<n>]` from
+        # passing for one. Only runs on the current head count; newest wins.
+        # Fails open: any jq failure leaves final_ci absent (no hold, no key
+        # change).
+        if [ -n "${_OPP_STALL_MERGE_FINAL_CI_WORKFLOW:-}" ] && [[ "${target_pr}" =~ ^[0-9]+$ ]]; then
+          local _sj_final_ci_fields=""
+          if _sj_final_ci_json="$(printf '%s' "${_sj_live_runs_json}" | jq -c \
+            --arg head_sha "${head_sha}" --arg pr "${target_pr}" \
+            --argjson zq_cutoff "${_sj_zq_cutoff}" "${_sj_zq_def}"'
+            [.[]?
+              | select(type == "object")
+              | select((.event // "") == "workflow_dispatch")
+              | select((.displayTitle // "") | type == "string" and test("^CI \\[pr:" + $pr + "\\]( \\[delta\\])?$"))
+              | select($head_sha != "" and (.headSha // "") == $head_sha)
+            ]
+            | sort_by(.createdAt // "")
+            | (last // null) as $r
+            | if $r == null then
+                {state: "none", run_id: null, head_sha: $head_sha, created_at: null, wedged: false}
+              else
+                ((($r.status // "") | tostring | ascii_downcase)) as $s
+                | ((($r.conclusion // "") | tostring | ascii_downcase)) as $c
+                | (if $s != "completed" then "pending"
+                   elif $c == "success" then "success"
+                   elif $c == "cancelled" then "cancelled"
+                   else "failure" end) as $state
+                | {state: $state,
+                   run_id: ($r.databaseId | if type == "number" then . else null end),
+                   head_sha: $head_sha,
+                   created_at: ($r.createdAt // null),
+                   wedged: ($state == "pending" and (($r + {status: "queued"}) | is_wedged_queued($zq_cutoff)))}
+              end' 2>/dev/null)" \
+            && [ -n "${_sj_final_ci_json}" ] \
+            && _sj_final_ci_fields="$(printf '%s' "${_sj_final_ci_json}" | jq -r \
+              'select(type == "object") | [(.state // "-" | tostring), (.run_id // "-" | tostring), (if .wedged == true then "true" else "false" end)] | join(" ")' 2>/dev/null)" \
+            && [ -n "${_sj_final_ci_fields}" ]; then
+            read -r _sj_final_ci_state _sj_final_ci_run _sj_final_ci_wedged <<< "${_sj_final_ci_fields}"
+            [[ "${_sj_final_ci_run}" =~ ^[0-9]+$ ]] || _sj_final_ci_run=""
+            [ "${_sj_final_ci_wedged}" = "true" ] || _sj_final_ci_wedged="false"
+            case "${_sj_final_ci_state}" in
+              none|pending|success|failure|cancelled) _sj_final_ci_present="true" ;;
+              *) _sj_final_ci_state="" ;;
+            esac
+          fi
+          if [ "${_sj_final_ci_present}" = "true" ] && [ "${_sj_final_ci_state}" = "pending" ] && [ "${_sj_final_ci_wedged}" = "false" ]; then
+            _sj_final_ci_hold="true"
+          fi
+        fi
       fi
     fi
   fi
-  echo "STALL_JUDGE_LIVE_REVIEW_RUNS issue=${issue_num} pr=${target_pr:-none} outcome=${_sj_live_outcome} runs=${_sj_live_runs_total} waiting=${_sj_review_waiting_for_runner}"
+  local _sj_final_ci_log_state="absent"
+  [ "${_sj_final_ci_present}" = "true" ] && _sj_final_ci_log_state="${_sj_final_ci_state}"
+  echo "STALL_JUDGE_LIVE_REVIEW_RUNS issue=${issue_num} pr=${target_pr:-none} outcome=${_sj_live_outcome} runs=${_sj_live_runs_total} waiting=${_sj_review_waiting_for_runner} final_ci=${_sj_final_ci_log_state} final_ci_run=${_sj_final_ci_run:-none}"
 
   # Attempt journal (issue #8428, P1). Only with PERSIST_JOURNAL_ENABLED=true
   # (default false): render the item's journal from comments this tick
@@ -27294,11 +27379,18 @@ invoke_stall_judge() {
     _judge_last_conclusion="$(printf '%s' "${workflow_outcomes}" | jq -r '.[0].conclusion // ""' 2>/dev/null || echo "")"
     _judge_cacheable_comments="$(printf '%s' "${recent_comments}" | jq -c '[.[] | select(((.body // "") | startswith("## 🧑‍⚖️ Stall Judge")) | not)]' 2>/dev/null || echo '[]')"
     _judge_recent_comments_hash="$(printf '%s' "${_judge_cacheable_comments}" | sha256sum 2>/dev/null | awk '{print $1}')"
+    # Issue #10594: a change of the head's final-CI state or run re-asks the
+    # judge, so a cached "green PR" verdict is not replayed once the run is
+    # red. Empty (key byte-for-byte unchanged) when final_ci is absent.
+    local _sj_final_ci_key_suffix=""
+    if [ "${_sj_final_ci_present}" = "true" ]; then
+      _sj_final_ci_key_suffix="|final_ci:${_sj_final_ci_state}:${_sj_final_ci_run:-none}"
+    fi
     if [ -n "${_persist_journal_key}" ]; then
       # A new journal entry (a new attempt) re-asks the judge (#8428).
-      _judge_cache_key="$(printf '%s|%s|%s|%s|%s|%s' "${issue_num}" "${head_sha:-}" "${phase}" "${_judge_last_conclusion}" "${_judge_recent_comments_hash}" "${_persist_journal_key}" | sha256sum 2>/dev/null | awk '{print $1}')"
+      _judge_cache_key="$(printf '%s|%s|%s|%s|%s|%s%s' "${issue_num}" "${head_sha:-}" "${phase}" "${_judge_last_conclusion}" "${_judge_recent_comments_hash}" "${_persist_journal_key}" "${_sj_final_ci_key_suffix}" | sha256sum 2>/dev/null | awk '{print $1}')"
     else
-      _judge_cache_key="$(printf '%s|%s|%s|%s|%s' "${issue_num}" "${head_sha:-}" "${phase}" "${_judge_last_conclusion}" "${_judge_recent_comments_hash}" | sha256sum 2>/dev/null | awk '{print $1}')"
+      _judge_cache_key="$(printf '%s|%s|%s|%s|%s%s' "${issue_num}" "${head_sha:-}" "${phase}" "${_judge_last_conclusion}" "${_judge_recent_comments_hash}" "${_sj_final_ci_key_suffix}" | sha256sum 2>/dev/null | awk '{print $1}')"
     fi
     if [ -n "${_judge_cache_key}" ]; then
       _judge_cache_hit_action="$(jq -r --arg k "${_judge_cache_key}" '.judge_decision_cache[$k].action // ""' "${_judge_state_file}" 2>/dev/null || echo "")"
@@ -27415,6 +27507,31 @@ invoke_stall_judge() {
     if _sj_waiting_diag="$(printf '%s' "${diagnostics}" | jq -c --argjson w "${_sj_review_waiting_for_runner}" \
       '. + {review_waiting_for_runner: $w}' 2>/dev/null)" && [ -n "${_sj_waiting_diag}" ]; then
       diagnostics="${_sj_waiting_diag}"
+    fi
+    # Issue #10594: the PR labels (from the PR JSON already in hand; REST
+    # objects, GraphQL {nodes:[...]} or plain strings, as
+    # _stall_pr_ai_hold_reason reads them) and the head's final-CI state.
+    # Only when the branch listing succeeded, so a disabled switch or a
+    # failed listing leaves the diagnostics unchanged.
+    if [ "${_sj_live_outcome}" = "ok" ]; then
+      local _sj_pr_labels_json _sj_final_ci_diag_value="null" _sj_labels_diag
+      _sj_pr_labels_json="$(printf '%s' "${linked_pr_json}" | jq -c '
+        [ (if type == "object" then (.labels // []) else [] end)
+          | (if type == "object" then (.nodes // []) elif type == "array" then . else [] end)
+          | .[]?
+          | if type == "string" then .
+            elif type == "object" then (.name // empty)
+            else empty
+            end
+          | strings ]' 2>/dev/null)" || _sj_pr_labels_json='[]'
+      printf '%s' "${_sj_pr_labels_json}" | jq -e 'type == "array"' >/dev/null 2>&1 || _sj_pr_labels_json='[]'
+      if [ "${_sj_final_ci_present}" = "true" ]; then
+        _sj_final_ci_diag_value="${_sj_final_ci_json}"
+      fi
+      if _sj_labels_diag="$(printf '%s' "${diagnostics}" | jq -c --argjson l "${_sj_pr_labels_json}" --argjson f "${_sj_final_ci_diag_value}" \
+        '.linked_pr = ((.linked_pr // {}) + {labels: $l}) | if $f == null then . else . + {final_ci: $f} end' 2>/dev/null)" && [ -n "${_sj_labels_diag}" ]; then
+        diagnostics="${_sj_labels_diag}"
+      fi
     fi
   fi
   if [ -n "${_persist_journal_file}" ]; then
@@ -27539,12 +27656,23 @@ invoke_stall_judge() {
   if [ "${_sj_review_waiting_for_runner}" = "true" ]; then
     case "${fallback_action}" in escalate_human|close_and_reissue) _sj_fallback_held="true" ;; esac
   fi
+  # Issue #10594: a final CI run of the head still in flight (not wedged)
+  # holds the same two fallback actions. When the review-runner hold also
+  # applies, its log line and effective action are kept unchanged.
+  if [ "${_sj_final_ci_hold}" = "true" ]; then
+    case "${fallback_action}" in escalate_human|close_and_reissue) _sj_fallback_held="true" ;; esac
+  fi
 
   if [ "${judge_success}" != "true" ]; then
     echo "::warning::Stall judge failed for issue #${issue_num}; falling back to ${fallback_action}."
     if [ "${_sj_fallback_held}" = "true" ]; then
-      echo "STALL_RECOVERY issue=${issue_num} reason=review_waiting_for_runner held=${fallback_action} pr=${target_pr:-none} run=${_sj_review_waiting_run:-none} phase=${phase}"
-      STALL_RECOVERY_EFFECTIVE_ACTION="${fallback_action}_held_review_waiting_for_runner"
+      if [ "${_sj_review_waiting_for_runner}" = "true" ]; then
+        echo "STALL_RECOVERY issue=${issue_num} reason=review_waiting_for_runner held=${fallback_action} pr=${target_pr:-none} run=${_sj_review_waiting_run:-none} phase=${phase}"
+        STALL_RECOVERY_EFFECTIVE_ACTION="${fallback_action}_held_review_waiting_for_runner"
+      else
+        echo "STALL_RECOVERY issue=${issue_num} reason=stall_final_ci_pending held=${fallback_action} pr=${target_pr:-none} run=${_sj_final_ci_run:-none} phase=${phase}"
+        STALL_RECOVERY_EFFECTIVE_ACTION="${fallback_action}_held_stall_final_ci_pending"
+      fi
       return 1
     fi
     execute_stall_recovery_action "${issue_num}" "${phase}" "${fallback_action}" "${recovery_count}" "${local_id}" "${stall_minutes}"
@@ -27556,8 +27684,13 @@ invoke_stall_judge() {
   if [ -z "${judge_json}" ]; then
     echo "::warning::Could not parse stall judge output for #${issue_num}; falling back to ${fallback_action}."
     if [ "${_sj_fallback_held}" = "true" ]; then
-      echo "STALL_RECOVERY issue=${issue_num} reason=review_waiting_for_runner held=${fallback_action} pr=${target_pr:-none} run=${_sj_review_waiting_run:-none} phase=${phase}"
-      STALL_RECOVERY_EFFECTIVE_ACTION="${fallback_action}_held_review_waiting_for_runner"
+      if [ "${_sj_review_waiting_for_runner}" = "true" ]; then
+        echo "STALL_RECOVERY issue=${issue_num} reason=review_waiting_for_runner held=${fallback_action} pr=${target_pr:-none} run=${_sj_review_waiting_run:-none} phase=${phase}"
+        STALL_RECOVERY_EFFECTIVE_ACTION="${fallback_action}_held_review_waiting_for_runner"
+      else
+        echo "STALL_RECOVERY issue=${issue_num} reason=stall_final_ci_pending held=${fallback_action} pr=${target_pr:-none} run=${_sj_final_ci_run:-none} phase=${phase}"
+        STALL_RECOVERY_EFFECTIVE_ACTION="${fallback_action}_held_stall_final_ci_pending"
+      fi
       return 1
     fi
     execute_stall_recovery_action "${issue_num}" "${phase}" "${fallback_action}" "${recovery_count}" "${local_id}" "${stall_minutes}"
@@ -27595,10 +27728,11 @@ invoke_stall_judge() {
   local _judge_escalate_streak=0
   if [ "${_judge_state_file_ready}" = "true" ]; then
     if [ "${judge_action}" = "escalate_human" ] \
-      && { [ "${STALL_ACTIVE_SET_UNVERIFIABLE:-false}" = "true" ] || [ "${_sj_review_waiting_for_runner}" = "true" ]; }; then
+      && { [ "${STALL_ACTIVE_SET_UNVERIFIABLE:-false}" = "true" ] || [ "${_sj_review_waiting_for_runner}" = "true" ] || [ "${_sj_final_ci_hold}" = "true" ]; }; then
       # Issue #10149: a tick on which a review of the linked PR's head waits
       # for a runner is treated the same way (computed, not stored), so held
-      # ticks do not push the streak toward MAX_JUDGE_REPLAY.
+      # ticks do not push the streak toward MAX_JUDGE_REPLAY. Issue #10594:
+      # so is a tick on which the head's final CI run is still in flight.
       # Active set unverifiable this tick: compute the streak this verdict
       # would reach so the MAX_JUDGE_REPLAY backstop still yields
       # effective_action=escalate_human (then held by
@@ -27699,6 +27833,16 @@ invoke_stall_judge() {
     esac
     [ "${judge_action}" = "escalate_human" ] && _sj_review_runner_hold="true"
   fi
+  # Issue #10594: the same hold while the final CI run of the PR's current
+  # head is still in flight (queued, waiting, pending, requested or in
+  # progress, and not past the wedged-queued cutoff, which bounds it).
+  local _sj_final_ci_runner_hold="false"
+  if [ "${_sj_final_ci_hold}" = "true" ]; then
+    case "${effective_action}" in
+      escalate_human|close_and_reissue) _sj_final_ci_runner_hold="true" ;;
+    esac
+    [ "${judge_action}" = "escalate_human" ] && _sj_final_ci_runner_hold="true"
+  fi
   STALL_JUDGE_TARGET_PR="$(echo "${judge_json}" | jq -r '.target_pr // empty')"
   if [ -z "${STALL_JUDGE_TARGET_PR}" ] && [[ "${target_pr}" =~ ^[0-9]+$ ]]; then
     STALL_JUDGE_TARGET_PR="${target_pr}"
@@ -27731,6 +27875,14 @@ invoke_stall_judge() {
       _judge_effective_label="${_judge_effective_label%)}, review_waiting_for_runner)"
     else
       _judge_effective_label="${effective_action} (held: review_waiting_for_runner)"
+    fi
+  fi
+  if [ "${_sj_final_ci_runner_hold}" = "true" ]; then
+    if [ "${_judge_effective_label}" != "${effective_action}" ]; then
+      # Another hold applies too: name every reason.
+      _judge_effective_label="${_judge_effective_label%)}, stall_final_ci_pending)"
+    else
+      _judge_effective_label="${effective_action} (held: stall_final_ci_pending)"
     fi
   fi
 
@@ -27772,14 +27924,39 @@ ${diagnostics}
     return 1
   fi
 
+  # Issue #10594: final CI of the head still in flight. Same contract as the
+  # review-runner hold above: the judge comment has posted, nothing is
+  # dispatched, no attempt is counted, and a held cache replay keeps its
+  # replay_count.
+  if [ "${_sj_final_ci_runner_hold}" = "true" ]; then
+    echo "STALL_RECOVERY issue=${issue_num} reason=stall_final_ci_pending held=${effective_action} pr=${target_pr:-none} run=${_sj_final_ci_run:-none} phase=${phase}"
+    STALL_RECOVERY_EFFECTIVE_ACTION="${effective_action}_held_stall_final_ci_pending"
+    if [ "${_judge_from_cache}" = "true" ] && [ "${_judge_force_escalate}" != "true" ] && [ -n "${_judge_cache_key}" ]; then
+      jq --arg k "${_judge_cache_key}" --argjson n "${_judge_cache_replay_count}" \
+        '.judge_decision_cache = ((.judge_decision_cache // {}) | .[$k].replay_count = $n)' \
+        "${_judge_state_file}" > "${_judge_state_file}.tmp" 2>/dev/null && mv "${_judge_state_file}.tmp" "${_judge_state_file}" || rm -f "${_judge_state_file}.tmp" 2>/dev/null || true
+    fi
+    return 1
+  fi
+
   case "${effective_action}" in
     retrigger_pipeline|auto_respond_clarify|retrigger_plan|auto_approve|retrigger_implement|retrigger_review|attempt_merge|close_and_reissue|escalate_human|skip)
       # Issue #9821: an escalate_human comment carries the judge's reason.
       # Cleared right after, even on a non-zero return.
       STALL_ESCALATE_HUMAN_JUSTIFICATION="${judge_justification}"
+      # Issue #10594: a red final CI on the current head ("<state> <run_id>")
+      # is named in the escalation comment and alert. Set only from here,
+      # so a ladder escalation never carries it.
+      unset STALL_ESCALATE_HUMAN_FINAL_CI
+      if [ "${_sj_final_ci_present}" = "true" ] && [[ "${_sj_final_ci_run}" =~ ^[0-9]+$ ]]; then
+        case "${_sj_final_ci_state}" in
+          failure|cancelled) STALL_ESCALATE_HUMAN_FINAL_CI="${_sj_final_ci_state} ${_sj_final_ci_run}" ;;
+        esac
+      fi
       local _judge_dispatch_rc=0
       execute_stall_recovery_action "${issue_num}" "${phase}" "${effective_action}" "${recovery_count}" "${local_id}" "${stall_minutes}" || _judge_dispatch_rc=$?
       unset STALL_ESCALATE_HUMAN_JUSTIFICATION
+      unset STALL_ESCALATE_HUMAN_FINAL_CI
       return "${_judge_dispatch_rc}"
       ;;
     resolve_merge_conflict)
