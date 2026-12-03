@@ -587,6 +587,28 @@ RUNNER_LOST_COMPANION_MESSAGE = "The operation was canceled."
 # An Actions job's check_run_url ends in /check-runs/<job id>; a job whose URL
 # names another id is not a candidate, so its run is reported as usual.
 RUNNER_LOST_CHECK_RUN_URL_RE = re.compile(r"/check-runs/([1-9][0-9]*)\Z")
+# Issue #10495: a lost runner (self-hosted or GitHub-hosted) named in the
+# downloaded job log, anchored to the start of a log line (after the runner
+# timestamp) and requiring the ##[error] marker the runner writes, so wording a
+# step or a model prints (mid-line or at the start of its own line) does not
+# match. Kept apart from RUNNER_LOST_ANNOTATION_RE, which drives the do-runner
+# skip path and is not changed here.
+HOSTED_RUNNER_LOST_LOG_RE = re.compile(
+	r"^(?:\S+ )?##\[error\](?:The self-hosted runner: .* lost communication with the server"
+	r"|The runner has received a shutdown signal|The hosted runner lost communication with the server)"
+)
+# The RUNNER_RESOURCE_SNAPSHOT line scripts/codex_heartbeat.sh and
+# scripts/codex_stall_guard.sh print. Job-log text is untrusted: only a line
+# that fully matches this key=value grammar (no backtick, #, @, <, newline)
+# reaches a heal issue body.
+RUNNER_RESOURCE_SNAPSHOT_RE = re.compile(
+	r"RUNNER_RESOURCE_SNAPSHOT: phase=[A-Za-z0-9_.:-]{1,64} mem_total_mb=\d{1,9} mem_avail_mb=\d{1,9}"
+	r" swap_used_mb=\d{1,9} mem_psi_some10=(?:\d{1,4}\.\d{1,3}|na) load1=\d{1,5}(?:\.\d{1,3})? nproc=\d{1,5}"
+	r" disk_free_mb=\d{1,12} top_rss=(?:none|[A-Za-z0-9_.+-]{1,15}:\d{1,9}(?:,[A-Za-z0-9_.+-]{1,15}:\d{1,9}){0,4})"
+	r"(?: reason=signal signum=\d{1,2})?"
+)
+RUNNER_RESOURCE_SNAPSHOT_MAX_CHARS = 512
+RUNNER_RESOURCE_SNAPSHOT_TS_PREFIX_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\S+ ")
 SIGNATURE_LINE_LIMIT = 5
 # Ownership facts carried by an autofix_failure report (self-repo routing).
 CHANGED_FILES_MAX_ENTRIES = 200
@@ -7049,6 +7071,10 @@ def _context_lines(payload: dict[str, Any], *, run_summaries: list[dict[str, Any
 		url = neutralize_untrusted_routing(single_line(summary.get("url")))[0]
 		workflow = neutralize_untrusted_routing(single_line(summary.get("workflow_name") or "unknown"))[0]
 		lines.append(f"- **Failed run:** {url} — workflow `{workflow}`, step `{step}`")
+		if "last_snapshot" in summary:
+			# Issue #10495: re-checked against the grammar; anything else renders as none.
+			snapshot = valid_runner_resource_snapshot(summary.get("last_snapshot")) or "none"
+			lines.append(f"- **Last runner resource snapshot (untrusted job-log data):** `{snapshot}`")
 	return lines
 
 
@@ -10836,6 +10862,50 @@ def _cmd_runner_lost_candidates(args: argparse.Namespace) -> int:
 	return 0
 
 
+def valid_runner_resource_snapshot(value: Any) -> str | None:
+	"""The value when it is one well-formed RUNNER_RESOURCE_SNAPSHOT line, else None."""
+	if not isinstance(value, str) or len(value) > RUNNER_RESOURCE_SNAPSHOT_MAX_CHARS:
+		return None
+	return value if RUNNER_RESOURCE_SNAPSHOT_RE.fullmatch(value) else None
+
+
+def runner_resource_snapshot_from_log(path: str) -> str | None:
+	"""Last valid RUNNER_RESOURCE_SNAPSHOT line of a lost-runner job log (issue #10495).
+
+	None when the log names no lost runner (HOSTED_RUNNER_LOST_LOG_RE) or
+	cannot be read, so other jobs' issues stay byte-identical; "none" when it
+	names one but carries no valid snapshot line.
+	"""
+	runner_lost = False
+	last_snapshot: str | None = None
+	try:
+		with open(path, encoding="utf-8", errors="replace") as handle:
+			for raw in handle:
+				line = raw.rstrip("\n").rstrip("\r")
+				if not runner_lost and HOSTED_RUNNER_LOST_LOG_RE.match(line):
+					runner_lost = True
+				# Cheap skip before the prefix strip and grammar check: a valid
+				# line is at most RUNNER_RESOURCE_SNAPSHOT_MAX_CHARS after a
+				# short runner timestamp.
+				if len(line) > RUNNER_RESOURCE_SNAPSHOT_MAX_CHARS + 64 or "RUNNER_RESOURCE_SNAPSHOT: " not in line:
+					continue
+				candidate = valid_runner_resource_snapshot(RUNNER_RESOURCE_SNAPSHOT_TS_PREFIX_RE.sub("", line, count=1))
+				if candidate is not None:
+					last_snapshot = candidate
+	except OSError:
+		return None
+	if not runner_lost:
+		return None
+	return last_snapshot or "none"
+
+
+def _cmd_runner_resource_snapshot(args: argparse.Namespace) -> int:
+	result = runner_resource_snapshot_from_log(args.log_file)
+	if result is not None:
+		sys.stdout.write(f"{result}\n")
+	return 0
+
+
 def _cmd_runner_lost(args: argparse.Namespace) -> int:
 	try:
 		jobs_doc = _load_json_file(args.jobs_json)
@@ -12998,6 +13068,10 @@ def build_parser() -> argparse.ArgumentParser:
 	p.add_argument("--jobs-json", required=True)
 	p.add_argument("--annotations-dir", required=True)
 	p.set_defaults(func=_cmd_runner_lost)
+
+	p = sub.add_parser("runner-resource-snapshot", help="Print the last RUNNER_RESOURCE_SNAPSHOT line of a lost-runner job log (none when it has none; nothing for other logs)")
+	p.add_argument("--log-file", required=True)
+	p.set_defaults(func=_cmd_runner_resource_snapshot)
 
 	p = sub.add_parser("verify-run")
 	p.add_argument("--run-json", required=True)
