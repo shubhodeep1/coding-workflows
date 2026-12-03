@@ -2133,6 +2133,7 @@ while IFS=$'\t' read -r run_id run_url; do
 		fi
 		RAW_LOG="${LOG_DIR}/run-${run_id}-job-${job_id}.raw"
 		FILTERED_LOG="${LOG_DIR}/run-${run_id}-job-${job_id}.txt"
+		job_last_snapshot=""
 		# Job logs carry ANSI colour codes; without --allow-escape-sequences gh
 		# refuses the body ("the response contains terminal escape sequences")
 		# even when stdout is a file, and every job read as "(job log
@@ -2167,6 +2168,14 @@ while IFS=$'\t' read -r run_id run_url; do
 						;;
 				esac
 			fi
+			# Issue #10495: a job whose log names a lost runner carries the last
+			# RUNNER_RESOURCE_SNAPSHOT line (or none) into the heal issue. Read
+			# from RAW_LOG (the tail filter can cut it) before it is removed; no
+			# API call. Empty for every other job, so their issues are unchanged.
+			job_last_snapshot="$(python3 "${HEAL_PY}" runner-resource-snapshot --log-file "${RAW_LOG}" 2>/dev/null || true)"
+			if [ -n "${job_last_snapshot}" ]; then
+				log "runner_lost_snapshot source=${SOURCE_REPO} run=${run_id} job=${job_id} last_snapshot=${job_last_snapshot}"
+			fi
 			rm -f "${RAW_LOG}"
 			if [ "${SOURCE_KIND}" = "phase_failure" ] && [ "${RUN_COUNT}" -eq 1 ] && [ -s "${FILTERED_LOG}" ]; then
 				LOG_FILES+=("${FILTERED_LOG}")
@@ -2180,7 +2189,8 @@ while IFS=$'\t' read -r run_id run_url; do
 		fi
 		jq --arg run_id "${run_id}" --arg url "${run_url}" --arg job_id "${job_id}" --arg job_name "${job_name}" --arg selection "${selection}" \
 			--arg workflow_name "${workflow_name}" --arg failing_step "${failing_step}" --arg log_file "${FILTERED_LOG}" \
-			'. + [{run_id: $run_id, url: $url, job_id: $job_id, job_name: $job_name, workflow_name: $workflow_name, failing_step: $failing_step, log_file: $log_file, selection: $selection}]' \
+			--arg last_snapshot "${job_last_snapshot}" \
+			'. + [{run_id: $run_id, url: $url, job_id: $job_id, job_name: $job_name, workflow_name: $workflow_name, failing_step: $failing_step, log_file: $log_file, selection: $selection} + (if $last_snapshot != "" then {last_snapshot: $last_snapshot} else {} end)]' \
 			"${SUMMARIES_FILE}" > "${SUMMARIES_FILE}.tmp" && mv "${SUMMARIES_FILE}.tmp" "${SUMMARIES_FILE}"
 	done < <(jq -r '.[] | [(.id|tostring), (.name // ""), (.workflow_name // ""), ((.steps // []) | map(select((.conclusion // "") | IN("failure","timed_out","cancelled"))) | first | .name // ""), .selection]
 		| map(gsub("[\\t\\n\\r]"; " ")) | @tsv' "${SELECTED_JOBS_FILE}")

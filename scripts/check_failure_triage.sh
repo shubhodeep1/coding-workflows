@@ -79,6 +79,11 @@
 #                                             against CHECK_TRIAGE_CHECK_NAME when empty:
 #                                             a workflow_run caller's check name is the
 #                                             workflow name (`CI`), not the run title
+#   CHECK_TRIAGE_RUN_ATTEMPT                  the failing workflow run's attempt number
+#   CHECK_TRIAGE_WORKFLOW_RUN_ID              and id (issue #10501; both default empty).
+#                                             From attempt 2 on, the issue body gets a
+#                                             "Re-run evidence" block comparing the failed
+#                                             jobs of attempt 1 and this attempt.
 #   FINAL_CI_FAILED_REDISPATCH_ENABLED        the final-CI hand-back's own switch (repo
 #                                             variable; unset/empty/true = on); when
 #                                             it is off, final CI runs are triaged again
@@ -1116,6 +1121,67 @@ triage_run_failed_job_names()
 		| select((.conclusion // "") as $c | ["failure", "timed_out"] | index($c))
 		| (.name // "" | tostring)
 		| select(. != "")' 2>/dev/null || return 1
+}
+
+# Issue #10501: the failed re-run (attempt >= 2) of a workflow run, e.g. the
+# final PR's integration-branch push CI the orchestrator re-ran once, gets a
+# "Re-run evidence" block: both attempt URLs and whether the same jobs failed.
+# The comparison is per job, not per test (for example `tests (5)`); the
+# diagnosis names the failing test from the logs. Prints nothing unless
+# CHECK_TRIAGE_RUN_ATTEMPT is an integer >= 2 and CHECK_TRIAGE_WORKFLOW_RUN_ID
+# is a run id. API cost: one GET of attempt 1's jobs, plus the latest-attempt
+# read triage_run_failed_job_names makes. A failed or incomplete read of
+# either attempt prints the URLs and "could not be read in full". Never fails
+# the caller.
+triage_rerun_attempt_evidence()
+{
+	local rerun_ev_attempt="${CHECK_TRIAGE_RUN_ATTEMPT:-}" rerun_ev_run_id="${CHECK_TRIAGE_WORKFLOW_RUN_ID:-}"
+	local rerun_ev_base rerun_ev_listing="" rerun_ev_first="" rerun_ev_latest="" rerun_ev_first_display rerun_ev_latest_display rerun_ev_name
+	[[ "${rerun_ev_attempt}" =~ ^[0-9]{1,4}$ ]] || return 0
+	rerun_ev_attempt=$((10#${rerun_ev_attempt}))
+	[ "${rerun_ev_attempt}" -ge 2 ] || return 0
+	[[ "${rerun_ev_run_id}" =~ ^[1-9][0-9]{0,19}$ ]] || return 0
+	rerun_ev_base="${GITHUB_SERVER_URL:-https://github.com}/${REPO}/actions/runs/${rerun_ev_run_id}"
+	echo "### Re-run evidence"
+	echo
+	echo "- **Workflow run:** ${rerun_ev_base}"
+	echo "- **Attempt 1:** ${rerun_ev_base}/attempts/1"
+	echo "- **Attempt ${rerun_ev_attempt}:** ${rerun_ev_base}/attempts/${rerun_ev_attempt}"
+	if ! rerun_ev_listing="$(gh_retry gh api "repos/${REPO}/actions/runs/${rerun_ev_run_id}/attempts/1/jobs?per_page=100" 2>/dev/null)" ||
+		! rerun_ev_first="$(printf '%s' "${rerun_ev_listing}" | jq -r '
+			if type != "object" or (.jobs | type) != "array" or (.total_count // 0) > (.jobs | length) then error("incomplete") else . end
+			| .jobs[]
+			| select((.conclusion // "") as $c | ["failure", "timed_out"] | index($c))
+			| (.name // "" | tostring)
+			| select(. != "")' 2>/dev/null)" ||
+		! rerun_ev_latest="$(triage_run_failed_job_names "${rerun_ev_run_id}")"; then
+		echo
+		echo "The job lists of the two attempts could not be read in full; the failed jobs were not compared."
+		echo
+		return 0
+	fi
+	rerun_ev_first="$(printf '%s\n' "${rerun_ev_first}" | sed '/^$/d' | LC_ALL=C sort -u)"
+	rerun_ev_latest="$(printf '%s\n' "${rerun_ev_latest}" | sed '/^$/d' | LC_ALL=C sort -u)"
+	rerun_ev_first_display=""
+	while IFS= read -r rerun_ev_name; do
+		[ -n "${rerun_ev_name}" ] || continue
+		rerun_ev_first_display+="${rerun_ev_first_display:+, }\`$(sanitize_check_name_display "${rerun_ev_name}")\`"
+	done <<< "${rerun_ev_first}"
+	rerun_ev_latest_display=""
+	while IFS= read -r rerun_ev_name; do
+		[ -n "${rerun_ev_name}" ] || continue
+		rerun_ev_latest_display+="${rerun_ev_latest_display:+, }\`$(sanitize_check_name_display "${rerun_ev_name}")\`"
+	done <<< "${rerun_ev_latest}"
+	echo "- **Failed jobs in attempt 1:** ${rerun_ev_first_display:-none}"
+	echo "- **Failed jobs in attempt ${rerun_ev_attempt}:** ${rerun_ev_latest_display:-none}"
+	echo
+	if [ -n "${rerun_ev_first}" ] && [ "${rerun_ev_first}" = "${rerun_ev_latest}" ]; then
+		echo "The same job(s) failed in attempt 1 and the re-run: ${rerun_ev_latest_display}. A failure that survives a re-run is unlikely to be intermittent."
+	else
+		echo "Different jobs failed in attempt 1 and the re-run; the failure may be intermittent."
+	fi
+	echo
+	return 0
 }
 
 if [ "${TRIAGE_STAGE}" = "base-tracked-note" ]; then
@@ -2644,6 +2710,11 @@ else
 	log "warn context_collector_missing"
 fi
 
+# Issue #10501: the re-run evidence needs the collect stage's token; the body
+# (composed in the diagnose stage) reads it from this file.
+TRIAGE_RERUN_EVIDENCE_FILE="${RUNTIME_DIR}/rerun_evidence.md"
+triage_rerun_attempt_evidence > "${TRIAGE_RERUN_EVIDENCE_FILE}" 2>/dev/null || : > "${TRIAGE_RERUN_EVIDENCE_FILE}"
+
 # Issue #9823: after routing set the target and the context was collected,
 # before the route crosses the collect-stage metadata hand-off.
 triage_target_files_guard || true
@@ -3044,6 +3115,10 @@ BODY_FILE="${RUNTIME_DIR}/issue_body.md"
 		echo "3. The affected test and \`CI / lint\` pass on the fix PR."
 		echo "4. Update the conclusion of the earlier triage note for this PR (\`docs/triage/pr-${PR_NUMBER}-*.md\`, when one exists) in the same PR."
 		echo
+	fi
+	# Issue #10501: written by the collect stage (empty below attempt 2).
+	if [ -f "${RUNTIME_DIR}/rerun_evidence.md" ] && [ ! -L "${RUNTIME_DIR}/rerun_evidence.md" ]; then
+		cat "${RUNTIME_DIR}/rerun_evidence.md"
 	fi
 	echo "---"
 	echo
