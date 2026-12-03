@@ -4963,12 +4963,15 @@ _merge_lease_skip_block()
 # after the `skip=` lines and before the `holder=` / `paths:` lines. Older
 # readers ignore the line (_merge_lease_parse_holders reads only `holder`
 # lines); an older writer drops it, which costs at most one extra dispatch.
+# A `redispatch=<pr>:waited` line marks a holder the tick saw share paths
+# with an earlier holder; the tick lists active runs only for such a holder
+# (or one whose blocker it released) and drops the line when it dispatches.
 # _merge_lease_redispatched_normalize <lines>: the valid `<pr>:<40-hex head>`
-# entries, duplicates collapsed to their last position, the newest 20 kept.
-# No API call.
+# and `<pr>:waited` entries, duplicates collapsed to their last position, the
+# newest 20 kept. No API call.
 _merge_lease_redispatched_normalize()
 {
-	{ printf '%s\n' "${1:-}" | grep -E '^[1-9][0-9]*:[0-9a-f]{40}$' || true; } \
+	{ printf '%s\n' "${1:-}" | grep -E '^[1-9][0-9]*:([0-9a-f]{40}|waited)$' || true; } \
 		| awk '{ line[NR] = $0; last[$0] = NR } END { for (i = 1; i <= NR; i++) if (last[line[i]] == i) print line[i] }' \
 		| tail -n 20
 	return 0

@@ -1587,12 +1587,12 @@ class LeaseRecordCompat(unittest.TestCase):
 
 	def test_redispatch_marker_read_parses_valid_lines_before_paths_only(self) -> None:
 		record = _record(4, paths=f"a.py\nredispatch=8:{_sha(8)}").replace("paths:\n",
-			f"redispatch=6:{_sha(6)}\nredispatch=bad\nredispatch=0:{_sha(5)}\nredispatch=6:{_sha(6)}\nredispatch=7:{_sha(7)}\npaths:\n", 1)
+			f"redispatch=6:{_sha(6)}\nredispatch=bad\nredispatch=0:{_sha(5)}\nredispatch=6:{_sha(6)}\nredispatch=7:{_sha(7)}\nredispatch=8:waited\nredispatch=9:wait\npaths:\n", 1)
 		st: dict = {}
 		_seed_lease(st, record)
 		res = _Harness(st).lib('_merge_lease_read main; echo rc=$?; printf "RD<%s>\\nPATHS<%s>\\n" "$MERGE_LEASE_REDISPATCHED" "$MERGE_LEASE_PATHS"')
 		self.assertIn("rc=0", res.stdout, res.stderr)
-		self.assertIn(f"RD<6:{_sha(6)}\n7:{_sha(7)}>", res.stdout)
+		self.assertIn(f"RD<6:{_sha(6)}\n7:{_sha(7)}\n8:waited>", res.stdout)
 		self.assertIn(f"PATHS<a.py\nredispatch=8:{_sha(8)}>", res.stdout)
 
 	def test_redispatch_marker_record_without_the_line_reads_an_empty_list(self) -> None:
@@ -3278,7 +3278,12 @@ class HolderRedispatch(unittest.TestCase):
 			f"{RD} pr=6 base=main head={_sha(6)} outcome=skipped reason=still_blocked blocker=4",
 		])
 		self.assertNotIn("dispatched", h.state)
-		self.assertEqual(h.state["refs"][REF], "c" * 40)
+		# The blocked holder is marked once per hold; a second tick writes nothing.
+		self.assertEqual(_redispatched(h.record()), ["6:waited"])
+		ref = h.state["refs"][REF]
+		h2, out2 = _rd_tick(h.state, env={MAXH: "2"})
+		self.assertIn(f"{RD} pr=6 base=main head={_sha(6)} outcome=skipped reason=still_blocked blocker=4", out2)
+		self.assertEqual(h2.state["refs"][REF], ref)
 
 	def test_holder_grown_onto_an_earlier_holders_paths_is_still_blocked(self) -> None:
 		st = {"pulls": [_pull(4), _pull(6)], "active_runs": [_dispatch_run(4)], "files": {"6": ["b.py", "a.py"]}}
@@ -3388,16 +3393,58 @@ class HolderRedispatch(unittest.TestCase):
 		self.assertEqual(_rd_lines(out2), [f"{RD} pr=6 base=main head={_sha(6)} outcome=dispatched reason=blocker_left blocker=-"])
 		self.assertEqual(len(h2.state["dispatched"]), 1)
 
-	def test_unseeded_tick_listing_is_not_filled(self) -> None:
-		"""#10266/#10339: a healthy-holder tick makes no active-run listing.
-		When nothing in this tick filled it, the re-dispatch does not fill it
-		either: the answer is unknown (runs_active) and the sweep retries.
-		The head CI read alone (no live CI run) is not proof of idle."""
+	def test_unseeded_tick_lists_once_for_a_holder_whose_blocker_left(self) -> None:
+		"""No tick listing (no merge-queued PR): a holder whose blocker this
+		tick released gets the tick's one listing pass, and is re-dispatched."""
 		h, out = _p2_tick(self._blocker_left(), env={MAXH: "2"})
-		self.assertEqual(_rd_lines(out), [f"{RD} pr=6 base=main head={_sha(6)} outcome=skipped reason=runs_active blocker=-"])
+		self.assertEqual(_rd_lines(out), [f"{RD} pr=6 base=main head={_sha(6)} outcome=dispatched reason=blocker_left blocker=4"])
+		self.assertEqual(len(h.state["dispatched"]), 1)
+		self.assertEqual(_redispatched(h.record()), [f"6:{_sha(6)}"])
+
+	def test_unseeded_tick_healthy_holder_makes_no_listing(self) -> None:
+		"""#10266/#10339: a holder that never waited on an earlier holder gets
+		no listing: unknown (runs_active), and the sweep retries."""
+		st = {"pulls": [_pull(4), _pull(6)], "active_runs": [], "files": {"6": ["b.py"]}}
+		_seed_lease(st, _multi_record([_row(4, ["a.py"]), _row(6, ["b.py"])]))
+		_gates_ok(st, 4, 6)
+		h, out = _p2_tick(st, env={MAXH: "2"})
+		self.assertEqual(_rd_lines(out), [
+			f"{RD} pr=4 base=main head={_sha(4)} outcome=skipped reason=runs_active blocker=-",
+			f"{RD} pr=6 base=main head={_sha(6)} outcome=skipped reason=runs_active blocker=-",
+		])
 		self.assertNotIn("dispatched", h.state)
 		self.assertFalse(any("actions/runs?status=" in c for c in h.calls), h.calls)
-		self.assertEqual(_redispatched(h.record()), [])
+		self.assertEqual(h.state["refs"][REF], "c" * 40)
+
+	def test_replay_of_pr_10522_without_a_tick_listing(self) -> None:
+		"""The #10522 timeline with no merge-queued PR: the tick marks the
+		blocked holder, the blocker leaves while its final CI (`CI [pr:6]` on
+		the default branch) runs, and the first tick after that CI ends
+		re-dispatches it, without the review sweep."""
+		st = {"pulls": [_pull(4), _pull(6)], "active_runs": [_dispatch_run(4), _ci_run(6)]}
+		_seed_lease(st, _multi_record([_row(4, ["a.py"]), _row(6, ["a.py"])]))
+		_gates_ok(st, 4, 6)
+		h, out = _p2_tick(st, env={MAXH: "2"})
+		self.assertIn(f"{RD} pr=6 base=main head={_sha(6)} outcome=skipped reason=still_blocked blocker=4", out)
+		self.assertEqual(_redispatched(h.record()), ["6:waited"])
+		self.assertFalse(any("actions/runs?status=" in c for c in h.calls), h.calls)
+		st = h.state
+		st["pulls"] = [_pull(6)]
+		st["closed"] = [4]
+		h, out = _p2_tick(st, env={MAXH: "2"})
+		self.assertIn("pr=4 base=main mode=tick outcome=released reason=holder_closed", out)
+		self.assertEqual(_rd_lines(out), [f"{RD} pr=6 base=main head={_sha(6)} outcome=skipped reason=runs_active blocker=-"])
+		self.assertNotIn("dispatched", h.state)
+		self.assertEqual(_redispatched(h.record()), ["6:waited"])
+		st = h.state
+		st["active_runs"] = []
+		h, out = _p2_tick(st, env={MAXH: "2"})
+		self.assertEqual(_rd_lines(out), [f"{RD} pr=6 base=main head={_sha(6)} outcome=dispatched reason=blocker_left blocker=-"])
+		self.assertEqual(len(h.state["dispatched"]), 1)
+		self.assertEqual(_redispatched(h.record()), [f"6:{_sha(6)}"])
+		h, out = _p2_tick(h.state, env={MAXH: "2"})
+		self.assertIn(f"{RD} pr=6 base=main head={_sha(6)} outcome=skipped reason=already_dispatched blocker=-", out)
+		self.assertEqual(len(h.state["dispatched"]), 1)
 
 	def test_unseeded_tick_live_head_ci_skips(self) -> None:
 		"""No tick listing and a live CI run on the head: runs_active."""
@@ -3408,18 +3455,18 @@ class HolderRedispatch(unittest.TestCase):
 		self.assertFalse(any("actions/runs?status=" in c for c in h.calls), h.calls)
 
 	def test_unseeded_tick_unread_head_runs_skips(self) -> None:
-		"""No tick listing and the release pass could not read the head runs:
-		unknown counts as active, the sweep retries (fail open)."""
-		h, out = _p2_tick(self._blocker_left(extra={"fail": ["head_sha="]}), env={MAXH: "2"})
+		"""The release pass could not read the head runs and the listing
+		fails: unknown counts as active, the sweep retries (fail open)."""
+		h, out = _p2_tick(self._blocker_left(extra={"fail": ["head_sha=", "actions/runs?status="]}), env={MAXH: "2"})
 		self.assertEqual(_rd_lines(out), [f"{RD} pr=6 base=main head={_sha(6)} outcome=skipped reason=runs_active blocker=-"])
 		self.assertNotIn("dispatched", h.state)
 		self.assertEqual(_redispatched(h.record()), [])
 
 	def test_unseeded_tick_default_branch_dispatch_is_not_redispatched(self) -> None:
 		"""A review (the sweep's) or a final CI dispatched on the default
-		branch as `[pr:6]` is invisible to the head CI read; without a tick
-		listing the holder is not re-dispatched a second time, and with a
-		listing the run is seen."""
+		branch as `[pr:6]` is invisible to the head CI read; the listing (the
+		tick's own pass, or the release pass's) sees it, so the holder is not
+		re-dispatched a second time."""
 		for run in (_dispatch_run(6), _ci_run(6, status="queued")):
 			with self.subTest(run=run["display_title"]):
 				h, out = _p2_tick(self._blocker_left(extra={"active_runs": [run]}), env={MAXH: "2"})
