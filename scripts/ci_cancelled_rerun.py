@@ -1209,6 +1209,259 @@ def process(prs: list, repo: str, enabled: bool, dry_run: bool, head_filter: str
 			decision(number, sha, run_id, "skip", "rerun_refused", final_ci=final_ci)
 
 
+# --- failures inherited from a red base -------------------------------------
+#
+# `classify-inherited` answers one question for scripts/review_final_ci_failed.sh:
+# did this final CI run fail only on tests that the base branch's own CI is
+# already failing on? Such a failure says nothing about the pull request, so
+# the caller does not send the head back to review; the review sweep's base
+# sync gives it a new final run once the base is green again.
+#
+# The answer is `inherited` only when every check below holds; anything
+# unknown, unreadable or ambiguous answers `own`, which keeps the hand-back.
+#   1. The base branch has push CI (main, stable, orchestrator/project-*) and
+#      its newest finished push or scheduled run of the workflow is red, by
+#      the rule the sweep uses (review_final_ci_sweep_base_ci_red): a red run
+#      stays the result until a green run that started after it finished.
+#   2. The run has between 1 and INHERITED_MAX_FAILED_JOBS failed jobs
+#      (aggregates such as `lint` are ignored) and no cancelled or timed-out
+#      job. Each failed job has exactly one failed step.
+#   3. The red base run has at least one failed job of the same name whose
+#      only failed step has the same name. A matrix leg's suffix is ignored
+#      (`tests-system-python (8)` matches `tests-system-python (16)`): the
+#      same test lands in different shards when the shard count or the test
+#      list differs between the two runs (run 46788698933 against main's run
+#      46811650319). Cancelled jobs of the base run are ignored.
+#   4. Each failed job's log names at least one failing test and fewer than
+#      the parser's cap (a capped list may be incomplete), and every test it
+#      names is also named by the log of one of those base jobs.
+# API reads: one runs listing, two jobs GETs, one log GET per failed job of
+# the run and one per matching failed base job (at most
+# 2 * INHERITED_MAX_FAILED_JOBS log reads; more base jobs answer `own`).
+INHERITED_MAX_FAILED_JOBS = 4
+INHERITED_MAX_LOG_BYTES = 64 * 1024 * 1024
+INHERITED_BASE_PATTERN = re.compile(r"(?:main|stable|orchestrator/project-[A-Za-z0-9._-]+)\Z")
+INHERITED_WORKFLOW_PATTERN = re.compile(r"[A-Za-z0-9._-]+\.ya?ml\Z")
+INHERITED_AGGREGATE_JOBS = ("lint", "final-ci-failed", "budget-watch")
+# Only lines that can carry a failing-test shape are handed to the parser.
+INHERITED_LOG_LINE_HINTS = ("FAIL", "ERROR: test_", 'File "', '"status"')
+
+
+def _heal_lib() -> object:
+	"""scripts/workflow_failure_heal.py from this script's own directory, or None."""
+	name = "_ci_cancelled_rerun_workflow_failure_heal"
+	if name in sys.modules:
+		return sys.modules[name]
+	try:
+		spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name("workflow_failure_heal.py"))
+		if spec is None or spec.loader is None:
+			return None
+		module = importlib.util.module_from_spec(spec)
+		sys.modules[name] = module
+		spec.loader.exec_module(module)
+	except Exception:
+		sys.modules.pop(name, None)
+		return None
+	if not callable(getattr(module, "extract_failing_tests", None)) or type(getattr(module, "FAILING_TEST_LIMIT", None)) is not int:
+		sys.modules.pop(name, None)
+		return None
+	return module
+
+
+def red_base_run_id(repo: str, workflow: str, base: str) -> int | None:
+	"""Id of the red run that currently decides the base's CI state, else None.
+
+	Raises ValueError when the listing cannot be read.
+	"""
+	result = subprocess.run(
+		["gh", "api", "-X", "GET", f"repos/{repo}/actions/workflows/{workflow}/runs",
+			"-f", f"branch={base}", "-f", "status=completed", "-f", "per_page=30"],
+		capture_output=True, text=True, timeout=30, check=False,
+	)
+	if result.returncode != 0:
+		raise ValueError("base_runs_unreadable")
+	try:
+		runs = json.loads(result.stdout).get("workflow_runs")
+	except (ValueError, AttributeError) as exc:
+		raise ValueError("base_runs_unreadable") from exc
+	if not isinstance(runs, list):
+		raise ValueError("base_runs_unreadable")
+	done = [run for run in runs if isinstance(run, dict) and run.get("event") in ("push", "schedule")
+		and run.get("head_branch") == base
+		and run.get("conclusion") not in ("cancelled", "skipped", "neutral", "", None)]
+	done.sort(key=lambda run: (str(run.get("updated_at") or run.get("created_at") or ""), str(run.get("created_at") or "")))
+	red = next((run for run in reversed(done) if run.get("conclusion") != "success"), None)
+	if red is None or not positive_number(red.get("id")):
+		return None
+	red_done = str(red.get("updated_at") or "")
+	for run in done:
+		if run.get("conclusion") != "success":
+			continue
+		first_attempt = type(run.get("run_attempt", 1)) is int and run.get("run_attempt", 1) <= 1
+		started = str((run.get("run_started_at") or run.get("created_at") or "") if first_attempt else (run.get("created_at") or ""))
+		if red_done and started >= red_done:
+			return None
+	return int(red["id"])
+
+
+def _single_failed_step(job: dict) -> str:
+	"""Name of the job's only failed step, or "" when it has none or several."""
+	steps = _well_formed_steps(job)
+	if steps is None:
+		return ""
+	failed = [step.get("name") for step in steps if step.get("conclusion") == "failure"]
+	if len(failed) != 1 or not isinstance(failed[0], str):
+		return ""
+	return failed[0]
+
+
+INHERITED_MATRIX_SUFFIX = re.compile(r"\s*\([^()]*\)\Z")
+
+
+def _job_family(name: str) -> str:
+	"""Job name without a trailing matrix suffix such as ` (8)`."""
+	return INHERITED_MATRIX_SUFFIX.sub("", name)
+
+
+def _failed_test_jobs(jobs: list[dict], strict: bool = True) -> dict[str, dict] | None:
+	"""Failed jobs by name (aggregates dropped).
+
+	With strict (the pull request's run), None when any other job was
+	cancelled or timed out, or two failed jobs share a name: the run is not a
+	plain test failure. Without it (the base run), such jobs are left out: a
+	red base run often has cancelled jobs, and only its failed ones are compared.
+	"""
+	failed: dict[str, dict] = {}
+	for job in jobs:
+		if job["name"] in INHERITED_AGGREGATE_JOBS:
+			continue
+		if job["conclusion"] in ("success", "skipped", "neutral"):
+			continue
+		if job["conclusion"] != "failure" or job["name"] in failed:
+			if strict:
+				return None
+			continue
+		failed[job["name"]] = job
+	return failed
+
+
+def job_failing_tests(repo: str, job_id: int, heal: object) -> tuple[set[str], bool]:
+	"""(failing test ids the job log names, list complete). Raises ValueError when unreadable."""
+	result = subprocess.run(
+		["gh", "api", f"repos/{repo}/actions/jobs/{job_id}/logs"],
+		capture_output=True, timeout=60, check=False,
+	)
+	if result.returncode != 0 or len(result.stdout) > INHERITED_MAX_LOG_BYTES:
+		raise ValueError("log_unreadable")
+	text = result.stdout.decode("utf-8", errors="replace")
+	kept = "\n".join(line for line in text.split("\n") if any(hint in line for hint in INHERITED_LOG_LINE_HINTS))
+	found = heal.extract_failing_tests(kept)
+	names, pairs = list(found.get("names") or []), list(found.get("pairs") or [])
+	complete = len(names) < heal.FAILING_TEST_LIMIT and len(pairs) < heal.FAILING_TEST_LIMIT
+	return set(names) | set(pairs), complete
+
+
+def classify_inherited(repo: str, run_id: int, base: str, workflow: str, attempt: int = 1) -> str:
+	"""`inherited base_run=<id> tests=<n>` or `own reason=<token>` (see the block comment above)."""
+	if not INHERITED_BASE_PATTERN.match(base) or ".." in base:
+		return "own reason=base_without_push_ci"
+	try:
+		base_run = red_base_run_id(repo, workflow, base)
+		if base_run is None:
+			return "own reason=base_not_red"
+		if base_run == run_id:
+			return "own reason=same_run"
+		# The caller's own job is still running; list_run_jobs rejects an unfinished job.
+		failed = _failed_test_jobs(list_run_jobs(repo, run_id, ignore_job_names=("final-ci-failed",), attempt=attempt))
+		if failed is None:
+			return "own reason=non_test_failure"
+		if not failed or len(failed) > INHERITED_MAX_FAILED_JOBS:
+			return "own reason=failed_job_count"
+		base_failed = _failed_test_jobs(_latest_attempt_jobs(repo, base_run), strict=False) or {}
+		# Base jobs that can vouch for each failed job: same family, same failed step.
+		matches: dict[str, list[dict]] = {}
+		base_job_ids: set[int] = set()
+		for name, job in failed.items():
+			step = _single_failed_step(job)
+			if not step:
+				return "own reason=failed_step_count"
+			matches[name] = [base_job for base_name, base_job in base_failed.items()
+				if _job_family(base_name) == _job_family(name) and _single_failed_step(base_job) == step]
+			if not matches[name]:
+				return "own reason=job_green_on_base"
+			base_job_ids.update(int(base_job["id"]) for base_job in matches[name])
+		if len(base_job_ids) > INHERITED_MAX_FAILED_JOBS:
+			return "own reason=failed_job_count"
+		heal = _heal_lib()
+		if heal is None:
+			return "own reason=parser_unavailable"
+		base_tests_by_job: dict[int, set[str]] = {}
+		total = 0
+		for name, job in failed.items():
+			tests, complete = job_failing_tests(repo, int(job["id"]), heal)
+			if not tests or not complete:
+				return "own reason=tests_unknown"
+			base_tests: set[str] = set()
+			for base_job in matches[name]:
+				base_id = int(base_job["id"])
+				if base_id not in base_tests_by_job:
+					base_tests_by_job[base_id] = job_failing_tests(repo, base_id, heal)[0]
+				base_tests |= base_tests_by_job[base_id]
+			if not tests <= base_tests:
+				return "own reason=test_green_on_base"
+			# A pytest line yields a name and a file::name pair for one test; count it once.
+			total += len({test for test in tests if "::" in test}) or len(tests)
+	except (ValueError, OSError, subprocess.TimeoutExpired):
+		return "own reason=read_failed"
+	return f"inherited base_run={base_run} tests={total}"
+
+
+def _latest_attempt_jobs(repo: str, run_id: int) -> list[dict]:
+	"""Jobs of the run's latest attempt (`filter=latest`), validated like list_run_jobs."""
+	result = subprocess.run(
+		["gh", "api", "-X", "GET", f"repos/{repo}/actions/runs/{run_id}/jobs", "-f", "filter=latest", "-f", "per_page=100"],
+		capture_output=True, text=True, timeout=30, check=False,
+	)
+	if result.returncode != 0:
+		raise ValueError("jobs_unreadable")
+	try:
+		jobs = json.loads(result.stdout).get("jobs")
+	except (ValueError, AttributeError) as exc:
+		raise ValueError("jobs_unreadable") from exc
+	if not isinstance(jobs, list) or len(jobs) >= 100:
+		raise ValueError("jobs_unreadable")
+	for job in jobs:
+		if not isinstance(job, dict) or not positive_number(job.get("id")) or not isinstance(job.get("name"), str) \
+				or not isinstance(job.get("conclusion"), str):
+			raise ValueError("jobs_unreadable")
+	return jobs
+
+
+def classify_inherited_cli(argv: list[str]) -> int:
+	"""`classify-inherited --repo <o/r> --run-id <id> --base <ref> [--workflow <file>] [--attempt <n>]`.
+
+	Prints one line, the classify_inherited verdict, and returns 0. Bad
+	arguments print `own reason=invalid_input`.
+	"""
+	values = {"--repo": "", "--run-id": "", "--base": "", "--workflow": "ci.yml", "--attempt": "1"}
+	args = list(argv)
+	while args:
+		flag = args.pop(0)
+		if flag not in values or not args:
+			print("own reason=invalid_input")
+			return 0
+		values[flag] = args.pop(0)
+	if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", values["--repo"]) or ".." in values["--repo"] \
+			or not re.fullmatch(r"[1-9][0-9]*", values["--run-id"]) \
+			or not re.fullmatch(r"[1-9][0-9]{0,3}", values["--attempt"]) \
+			or not INHERITED_WORKFLOW_PATTERN.match(values["--workflow"]) or ".." in values["--workflow"]:
+		print("own reason=invalid_input")
+		return 0
+	print(classify_inherited(values["--repo"], int(values["--run-id"]), values["--base"], values["--workflow"],
+		attempt=int(values["--attempt"])))
+	return 0
+
+
 def _parse_classify_cli_args(argv: list[str], allow_stale: bool = False) \
 		-> tuple[str, int, list[str], str, str] | None:
 	"""Parse `--repo <o/r> --run-id <id> [--ignore-job <name>]...`; None when invalid.
@@ -1801,6 +2054,8 @@ def main() -> None:
 		raise SystemExit(review_runner_lost_cli(sys.argv[2:]))
 	if sys.argv[1:2] == ["classify-cancelled-run"]:
 		raise SystemExit(classify_cancelled_run_cli(sys.argv[2:]))
+	if sys.argv[1:2] == ["classify-inherited"]:
+		raise SystemExit(classify_inherited_cli(sys.argv[2:]))
 	path = os.environ.get("CI_CANCELLED_PR_SNAPSHOT", "")
 	try:
 		prs = json.loads(Path(path).read_text(encoding="utf-8"))

@@ -6093,6 +6093,8 @@ jobs:
           CI_BUDGET_TIMEOUT_RERUN_ENABLED: ${{ vars.CI_BUDGET_TIMEOUT_RERUN_ENABLED || 'true' }}
           # A job cut off under this branch's older ci.yml goes to the sweep's base sync (issue #10093).
           FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED: ${{ vars.FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED || 'true' }}
+          # A run that failed only on tests the base's own red CI fails too is not sent back to review.
+          FINAL_CI_INHERITED_FAILURE_ENABLED: ${{ vars.FINAL_CI_INHERITED_FAILURE_ENABLED || 'true' }}
           FINAL_CI_SWEEP_BASE_SYNC_ENABLED: ${{ vars.FINAL_CI_SWEEP_BASE_SYNC_ENABLED || 'true' }}
           FINAL_CI_SWEEP_BASE_SYNC_MAX: ${{ vars.FINAL_CI_SWEEP_BASE_SYNC_MAX || '3' }}
         run: bash scripts/review_final_ci_failed.sh
