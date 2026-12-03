@@ -31,6 +31,11 @@ if printf '%s\n' "${REVIEWER_MODELS:-}" | tr ',' '\n' | sed 's/^[[:space:]]*//;s
   [ "${panel_engine}" = "codex" ] || any_claude=true
 fi
 echo "AI_ENGINE_RESOLVED_PANEL_REVIEWER=${panel_engine}" >> "$GITHUB_ENV"
+# any_claude_core leaves out the advisory interim judge: it gates the
+# "Defer review on Claude capacity" step, and the judge never waits on
+# capacity (it falls back to OpenCode on exit 75, plan decision D2), so a
+# judge-only Claude use must not park the whole review.
+any_claude_core="${any_claude}"
 # The interim judge (Phase 4, Refs #10483) is resolved only when it runs
 # (JUDGE_INTERIM_ENABLED=true): its role defaults to claude, and a disabled
 # judge must not turn on the Claude install and pool-token steps.
@@ -43,6 +48,7 @@ fi
 [ "${judge_interim_engine}" = "codex" ] || any_claude=true
 echo "AI_ENGINE_RESOLVED_JUDGE_INTERIM=${judge_interim_engine}" >> "$GITHUB_ENV"
 echo "any_claude=${any_claude}" >> "$GITHUB_OUTPUT"
+echo "any_claude_core=${any_claude_core}" >> "$GITHUB_OUTPUT"
 # ChatGPT account reviewer slot: resolved once from the trusted
 # support copy of chatgpt_pool.json, never the PR checkout. A
 # missing helper, a failure or any invalid value means off.

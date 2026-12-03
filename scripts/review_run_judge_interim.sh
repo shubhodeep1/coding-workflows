@@ -324,7 +324,30 @@ fi
 # Exit 75 (pool unavailable) falls through to OpenCode in a fresh codex
 # sandbox; exit 76 is a policy refusal (claude_refused); any other failure is
 # claude_failed. The interim judge stays advisory and fail-open throughout.
+judge_interim_use_claude=false
 if [ "${AI_ENGINE_RESOLVED_JUDGE_INTERIM:-}" = "claude" ]; then
+	judge_interim_use_claude=true
+	# Without a utility-tier pool account the sandboxed Claude run can only
+	# refuse (no_credential, exit 76) or fall back (all_gated, exit 75) before
+	# any model call. Start with sandboxed OpenCode instead, as the
+	# BEHAVIOURAL_SMOKE role does, so a repo without a configured pool keeps
+	# its interim verdict.
+	judge_interim_engine_sh="${SUPPORT_SCRIPTS_DIR}/ai_engine.sh"
+	judge_interim_claude_accounts=""
+	if [ -f "${judge_interim_engine_sh}" ]; then
+		judge_interim_claude_accounts="$(bash -c 'source "$0" >/dev/null 2>&1 || exit 2; ai_engine_accounts utility' "${judge_interim_engine_sh}" 2>/dev/null || true)"
+	fi
+	if [ -z "${judge_interim_claude_accounts}" ]; then
+		judge_interim_no_account_reason=""
+		if [ -f "${judge_interim_engine_sh}" ]; then
+			judge_interim_no_account_reason="$(bash -c 'source "$0" >/dev/null 2>&1 || exit 2; ai_engine_no_account_reason utility' "${judge_interim_engine_sh}" 2>/dev/null || true)"
+		fi
+		[ "${judge_interim_no_account_reason}" = "all_gated" ] || judge_interim_no_account_reason="no_credential"
+		echo "AI_ENGINE_FALLBACK role=JUDGE_INTERIM reason=${judge_interim_no_account_reason}" >&2
+		judge_interim_use_claude=false
+	fi
+fi
+if [ "${judge_interim_use_claude}" = "true" ]; then
 	JUDGE_INTERIM_CLAUDE_STDERR_FILE="${RUNTIME_DIR}/judge_interim_claude_stderr.txt"
 	: > "${RAW_OUTPUT_FILE}"
 	: > "${JUDGE_INTERIM_CLAUDE_STDERR_FILE}"
@@ -336,6 +359,7 @@ if [ "${AI_ENGINE_RESOLVED_JUDGE_INTERIM:-}" = "claude" ]; then
 		|| [ -z "${judge_interim_sandbox_root}" ]; then
 		judge_interim_sandbox_root=""
 		grep -E '^(::[a-z]+::)?(AI_ENGINE_|CLAUDE_POOL|REVIEW_SANDBOX)' "${JUDGE_INTERIM_CLAUDE_STDERR_FILE}" >&2 || true
+		rm -f "${JUDGE_INTERIM_CLAUDE_STDERR_FILE}"
 		judge_interim_isolation_refuse sandbox_unavailable claude
 	fi
 	# A capacity wait (exit 80) would stall the review job; the advisory
@@ -354,6 +378,8 @@ if [ "${AI_ENGINE_RESOLVED_JUDGE_INTERIM:-}" = "claude" ]; then
 	# The full stderr can carry PR-derived text; only fixed-prefix engine,
 	# pool and sandbox lines reach the job log.
 	grep -E '^(::[a-z]+::)?(AI_ENGINE_|CLAUDE_POOL|REVIEW_SANDBOX)' "${JUDGE_INTERIM_CLAUDE_STDERR_FILE}" >&2 || true
+	# The raw stderr is no longer needed once its safe lines are logged.
+	rm -f "${JUDGE_INTERIM_CLAUDE_STDERR_FILE}"
 	case "${judge_interim_claude_rc}" in
 		0)
 			judge_interim_claude_clean="${RAW_OUTPUT_FILE}.ansi-clean"

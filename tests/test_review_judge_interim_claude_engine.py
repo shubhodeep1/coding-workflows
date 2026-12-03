@@ -103,6 +103,14 @@ def _setup(tmp_path: Path, *, engine: str | None, claude_rc: int = 0, claude_std
 	env["MOCK_CLAUDE_EXIT_CODE"] = str(claude_rc)
 	env["JUDGE_INTERIM_REASONING"] = "medium"
 	env.pop("CLAUDE_POOL_CAPACITY_WAIT_ENABLED", None)
+	env.pop("CLAUDE_POOL_REASON", None)
+	# A utility-tier pool account, so the Claude branch is not skipped.
+	pool_dir = workspace / "claude-pool"
+	(pool_dir / "tokens").mkdir(parents=True)
+	(pool_dir / "order.utility").write_text("A\n", encoding="utf-8")
+	(pool_dir / "tokens" / "A").write_text("token\n", encoding="utf-8")
+	env["CLAUDE_ENGINE_POOL_DIR"] = str(pool_dir)
+	env["CLAUDE_POOL_REASON_FILE"] = str(workspace / "claude-pool-reason")
 	if engine is None:
 		env.pop("AI_ENGINE_RESOLVED_JUDGE_INTERIM", None)
 	else:
@@ -198,6 +206,31 @@ def test_claude_prepare_failure_is_isolation_refusal(tmp_path: Path) -> None:
 	assert not artifact.exists()
 
 
+@pytest.mark.parametrize("reason_token, expected_reason", [(None, "no_credential"), ("broker_not_configured", "no_credential"), ("all_gated", "all_gated")])
+def test_no_pool_account_starts_with_opencode(tmp_path: Path, reason_token: str | None, expected_reason: str) -> None:
+	workspace, env, _ = _setup(tmp_path, engine="claude")
+	(Path(env["CLAUDE_ENGINE_POOL_DIR"]) / "tokens" / "A").unlink()
+	if reason_token is not None:
+		Path(env["CLAUDE_POOL_REASON_FILE"]).write_text(reason_token + "\n", encoding="utf-8")
+	result, output, calls, artifact = _run(workspace, env)
+	assert result.returncode == 0, output
+	assert f"AI_ENGINE_FALLBACK role=JUDGE_INTERIM reason={expected_reason}" in result.stderr
+	assert calls == [
+		"prepare-ephemeral|codex",
+		"run|codex|JUDGE_INTERIM|read|model=openai/gpt-5.4|effort=medium|wait=unset",
+		"cleanup",
+	], calls
+	assert "claude_refused" not in output
+	assert json.loads(artifact.read_text(encoding="utf-8"))["remaining_issues"][0]["id"] == "codex-issue"
+
+
+def test_claude_raw_stderr_is_removed_after_filtering(tmp_path: Path) -> None:
+	workspace, env, _ = _setup(tmp_path, engine="claude")
+	result, output, _, _ = _run(workspace, env)
+	assert result.returncode == 0, output
+	assert not (Path(env["RUNTIME_DIR"]) / "judge_interim_claude_stderr.txt").exists()
+
+
 @pytest.mark.parametrize("engine", [None, "", "codex", "Claude", "garbage"])
 def test_non_claude_values_keep_the_opencode_path(tmp_path: Path, engine: str | None) -> None:
 	workspace, env, _ = _setup(tmp_path, engine=engine)
@@ -214,14 +247,14 @@ def test_non_claude_values_keep_the_opencode_path(tmp_path: Path, engine: str | 
 # --- engine resolution -------------------------------------------------------
 
 
-def _resolve(tmp_path: Path, *, enabled: str, judge_engine: str) -> tuple[dict[str, str], dict[str, str], str]:
+def _resolve(tmp_path: Path, *, enabled: str, judge_engine: str, core_engine: str = "codex") -> tuple[dict[str, str], dict[str, str], str]:
 	support = tmp_path / "support"
 	support.mkdir()
 	calls = tmp_path / "roles.txt"
 	(support / "ai_engine.sh").write_text(
 		"ai_engine_for_role()\n{\n"
 		f"\tprintf '%s\\n' \"$1\" >> '{calls}'\n"
-		f"\tif [ \"$1\" = JUDGE_INTERIM ]; then printf '{judge_engine}\\n'; else printf 'codex\\n'; fi\n"
+		f"\tif [ \"$1\" = JUDGE_INTERIM ]; then printf '{judge_engine}\\n'; else printf '{core_engine}\\n'; fi\n"
 		"}\n",
 		encoding="utf-8",
 	)
@@ -251,6 +284,8 @@ def test_resolve_enabled_claude_sets_env_and_any_claude(tmp_path: Path) -> None:
 	env_out, outputs, roles = _resolve(tmp_path, enabled="true", judge_engine="claude")
 	assert env_out["AI_ENGINE_RESOLVED_JUDGE_INTERIM"] == "claude"
 	assert outputs["any_claude"] == "true"
+	# The judge alone never makes the review defer on Claude capacity.
+	assert outputs["any_claude_core"] == "false"
 	assert "JUDGE_INTERIM" in roles.split()
 
 
@@ -260,11 +295,18 @@ def test_resolve_enabled_garbage_becomes_codex(tmp_path: Path) -> None:
 	assert outputs["any_claude"] == "false"
 
 
+def test_resolve_core_claude_role_sets_any_claude_core(tmp_path: Path) -> None:
+	_, outputs, _ = _resolve(tmp_path, enabled="true", judge_engine="claude", core_engine="claude")
+	assert outputs["any_claude"] == "true"
+	assert outputs["any_claude_core"] == "true"
+
+
 @pytest.mark.parametrize("enabled", ["false", ""])
 def test_resolve_disabled_is_codex_and_not_any_claude(tmp_path: Path, enabled: str) -> None:
 	env_out, outputs, roles = _resolve(tmp_path, enabled=enabled, judge_engine="claude")
 	assert env_out["AI_ENGINE_RESOLVED_JUDGE_INTERIM"] == "codex"
 	assert outputs["any_claude"] == "false"
+	assert outputs["any_claude_core"] == "false"
 	assert "JUDGE_INTERIM" not in roles.split()
 
 
@@ -282,6 +324,8 @@ def test_review_autofix_passes_the_resolved_engine() -> None:
 	resolve = _step_block(workflow, "Resolve AI engine")
 	assert "        id: ai_engine\n" in resolve
 	assert "AI_ENGINE_JUDGE_INTERIM: ${{ vars.AI_ENGINE_JUDGE_INTERIM || '' }}" in resolve
+	defer = _step_block(workflow, "Defer review on Claude capacity")
+	assert "(steps.ai_engine.outputs.any_claude_core || steps.ai_engine.outputs.any_claude) == 'true'" in defer
 	judge = _step_block(workflow, "Run interim judge")
 	assert "        if: env.JUDGE_INTERIM_ENABLED == 'true' && " in judge
 	assert "AI_ENGINE_RESOLVED_JUDGE_INTERIM: ${{ env.AI_ENGINE_RESOLVED_JUDGE_INTERIM || '' }}" in judge
