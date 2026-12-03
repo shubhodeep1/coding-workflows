@@ -278,7 +278,7 @@ def test_lint_checks_the_merged_tree_before_the_aggregate() -> None:
 	verify = steps[names.index("Verify every changed file is docs-only")]
 	assert names.index("Verify every changed file is docs-only") < names.index(AGGREGATE_STEP_NAME)
 	assert checkout["if"] == "inputs.docs_only == 'true'"
-	assert checkout["uses"] == "actions/checkout@v5"
+	assert checkout["uses"] == "actions/checkout@v7"
 	assert checkout["with"]["ref"] == "${{ format('refs/pull/{0}/merge', inputs.pr_number) }}"
 	assert checkout["with"]["fetch-depth"] == 2
 	assert checkout["with"]["persist-credentials"] is False
@@ -366,7 +366,7 @@ def _base_dispatch(**extra: str) -> list[str]:
 	return call
 
 
-def test_docs_only_pr_dispatches_with_the_input(fake_gh) -> None:
+def test_docs_only_pr_dispatches_with_the_input(fake_gh) -> None:  # noqa: F811  (pytest fixture imported from test_review_final_ci)
 	result, calls = _ensure(fake_gh, {**NO_RUN, FILES_KEY: {"body": _files("docs/plans/a.md", "analysis/b.md")}})
 	assert "rc=0 outcome=dispatched" in result.stdout, result.stdout + result.stderr
 	assert f"REVIEW_FINAL_CI_DOCS_ONLY pr=7 head={SHA} docs_only=true reason=docs_only" in result.stdout
@@ -386,20 +386,20 @@ def test_docs_only_pr_dispatches_with_the_input(fake_gh) -> None:
 	_files("scripts/x\ndocs_only"),
 	_files(*[f"docs/plans/{i}.md" for i in range(100)]),
 ])
-def test_anything_else_dispatches_the_full_suite(fake_gh, files) -> None:
+def test_anything_else_dispatches_the_full_suite(fake_gh, files) -> None:  # noqa: F811  (pytest fixture imported from test_review_final_ci)
 	result, calls = _ensure(fake_gh, {**NO_RUN, FILES_KEY: {"body": files}})
 	assert "rc=0 outcome=dispatched" in result.stdout, result.stdout + result.stderr
 	assert "docs_only=false" in result.stdout
 	assert _dispatches(calls) == [_base_dispatch()]
 
 
-def test_unreadable_files_dispatch_the_full_suite(fake_gh) -> None:
+def test_unreadable_files_dispatch_the_full_suite(fake_gh) -> None:  # noqa: F811  (pytest fixture imported from test_review_final_ci)
 	result, calls = _ensure(fake_gh, {**NO_RUN, FILES_KEY: {"rc": 1}})
 	assert f"REVIEW_FINAL_CI_DOCS_ONLY pr=7 head={SHA} docs_only=false reason=files_unreadable" in result.stdout
 	assert _dispatches(calls) == [_base_dispatch()]
 
 
-def test_refused_docs_only_dispatch_retries_once_without_it(fake_gh, tmp_path: Path) -> None:
+def test_refused_docs_only_dispatch_retries_once_without_it(fake_gh, tmp_path: Path) -> None:  # noqa: F811  (pytest fixture imported from test_review_final_ci)
 	# Refuse only the dispatch that carries docs_only (a branch whose ci.yml
 	# predates the input).
 	gh = tmp_path / "bin" / "gh"
@@ -415,7 +415,7 @@ def test_refused_docs_only_dispatch_retries_once_without_it(fake_gh, tmp_path: P
 	assert _dispatches(calls) == [_base_dispatch(docs_only="true"), _base_dispatch()]
 
 
-def test_existing_run_reads_no_files(fake_gh) -> None:
+def test_existing_run_reads_no_files(fake_gh) -> None:  # noqa: F811  (pytest fixture imported from test_review_final_ci)
 	runs = {"workflow_runs": [{"path": ".github/workflows/ci.yml", "head_sha": SHA, "status": "in_progress", "conclusion": None}]}
 	result, calls = _ensure(fake_gh, {RUNS_KEY: {"body": runs}, FILES_KEY: {"body": _files("docs/plans/a.md")}})
 	assert "outcome=exists" in result.stdout
@@ -423,7 +423,7 @@ def test_existing_run_reads_no_files(fake_gh) -> None:
 	assert _dispatches(calls) == []
 
 
-def test_missing_classifier_dispatches_the_full_suite(fake_gh, tmp_path: Path) -> None:
+def test_missing_classifier_dispatches_the_full_suite(fake_gh, tmp_path: Path) -> None:  # noqa: F811  (pytest fixture imported from test_review_final_ci)
 	lib_copy = tmp_path / "lib"
 	lib_copy.mkdir()
 	for name in ("gh_helpers.sh", "pr_checks_lib.sh"):

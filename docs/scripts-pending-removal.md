@@ -102,15 +102,15 @@ Copy this block when adding a new entry:
   - `PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_workflow_failure_heal.py` passes after `tests/test_workflow_failure_heal_queue.py` and the `heal-queue` subcommand are removed.
 - **Owner:** @shubhodeep1
 
-### `scripts/workflow_failure_heal_non_retryable_backfill.sh` + the "Backfill non-retryable autofix failure reports" step of `.github/workflows/review_autofix_sweep.yml` + the `non-retryable-backfill` job of `workflow-templates/ai-review.yml`
+### `scripts/workflow_failure_heal_non_retryable_backfill.sh` + the "Backfill non-retryable autofix failure reports" step of `.github/workflows/review_autofix_sweep.yml` + the `non-retryable-backfill` job of `workflow-templates/ai-review.yml` + the reusable `.github/workflows/workflow_failure_heal_non_retryable_backfill.yml` that job calls
 
-- **Introduced in:** the PR for #7291 (2026-10-14)
+- **Introduced in:** the PR for #7291 (2026-10-14); the consumer job moved into the reusable workflow in the PR for #10476 (2026-12-01)
 - **Type:** long-running
 - **Removal trigger:** permanent — review annually (or together with the review/autofix reporter and heal intake in the entry above)
 - **Removal preflight checks:**
   - The last 10 runs of `review_autofix_sweep.yml` log `WORKFLOW_HEAL_NON_RETRYABLE_BACKFILL outcome=complete ... dispatched=0` and no `pr=<n> outcome=skip reason=tick_cap` line (`gh run view <id> --log | grep WORKFLOW_HEAL_NON_RETRYABLE_BACKFILL`), so no undiagnosed non-retryable failure is still waiting on the backfill.
   - The same runs log no `outcome=warn reason=listing_truncated` line, or every rotated window has been covered with `dispatched=0`.
-  - `rg -n 'workflow_failure_heal_non_retryable_backfill\.sh' .github/workflows workflow-templates` shows the sweep step and the consumer job removed first, and consumers have synced an `ai-review.yml` without the job.
+  - `rg -n 'workflow_failure_heal_non_retryable_backfill' .github/workflows workflow-templates` shows the sweep step, the consumer job and the reusable `workflow_failure_heal_non_retryable_backfill.yml` removed first (the reusable workflow only after consumers have synced an `ai-review.yml` without the job that calls it), and `workflow_failure_heal_non_retryable_backfill.yml` is dropped from `REPORT_IDENTITY_WORKFLOW_BY_KIND["autofix_failure"]` in `scripts/workflow_failure_heal.py`.
   - `PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_workflow_failure_heal.py` passes after the backfill selector and `tests/test_workflow_failure_heal_non_retryable_backfill.py` are removed.
 - **Owner:** @shubhodeep1
 
@@ -395,6 +395,17 @@ Copy this block when adding a new entry:
   - `grep -rn heal_port_to_default .github/workflows scripts` returns no callers other than this file (remove the `issue_pr_status.yml` step and its fetch block first).
   - No open issue carries its port marker: `gh issue list -R shubhodeep1/coding-workflows -l ai:workflow-heal -s open --search 'in:body "Ported from heal:"' --json number --jq length` prints `0`.
   - `tests/test_heal_port_to_default.py` (and its `ci.yml` entry) and the `heal-port` subcommand of `scripts/workflow_failure_heal.py` are removed in the same PR.
+- **Owner:** @shubhodeep1
+
+### `.github/workflows/nightly-validation-selftest.yml` (`runner-image-canary` job)
+
+- **Introduced in:** PR for #9422 (2026-11-13), Refs #9421
+- **Type:** long-running
+- **Removal trigger:** permanent — review annually. It is the nightly job that calls `.github/workflows/ci.yml` (its `workflow_call` trigger) with `runner_image: ubuntu-latest`, so a GitHub runner image change fails one Nightly run (and files one heal issue through `.github/workflows/workflow-failure-heal-intake.yml`) before the `ubuntu-26.04` pin moves. Remove it only if hosted jobs stop pinning a runner label. `RUNNER_IMAGE_CANARY_ENABLED=false` turns it off without removal.
+- **Removal preflight checks:**
+  - `grep -rn "ubuntu-26.04" .github/workflows workflow-templates` returns no `runs-on` line, neither the literal `runs-on: ubuntu-26.04` nor the `ci.yml` fallback `runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}` (nothing is pinned any more, so there is no pin for the canary to protect).
+  - The `runner-image-canary` job, the `workflow_call` trigger and `runner_image` input of `.github/workflows/ci.yml`, and its "Runner-image canary system python smoke" step are removed in the same PR.
+  - `tests/test_runner_image_pin_contract.py` (and its `ci.yml` entry) and `.github/actionlint.yaml` are removed or updated in the same PR.
 - **Owner:** @shubhodeep1
 
 ### `scripts/chatgpt_codex_relay.py` + the `chatgpt/` review-panel slot (`run_chatgpt_reviewer` in `scripts/review_run_reviewers.sh`, the `chatgpt` engine of `scripts/review_untrusted_sandbox.sh`, the "ChatGPT pool token" step of `.github/workflows/review_autofix.yml`)

@@ -336,11 +336,23 @@ _AI_MERGE_RESOLVE_SUBJECT_PREFIX = "[ai-merge-resolve]"
 # keeps it on, "false" turns it off, any other value turns it off and logs one
 # warning. Cache keyed on (history_sha, normalized_path, captured_at); value is
 # (deleting_commit_sha, history_ref_label) or None (defense fails CLOSED).
+# Off switch for the base-deletion supersede defense (issue #9930, unblocking
+# project #9421). Unset, empty or "true" (any case) keeps the defense on;
+# "false" turns it off and restores the strict legacy behaviour; any other
+# value also turns it off and logs one warning. The default lives here (not in
+# a workflow) because the resolver stages this helper from main (§8).
 _BASE_DELETION_SUPERSEDE_ENV = "INTEGRATION_FINGERPRINT_BASE_DELETION_SUPERSEDE_ENABLED"
+
+# Cache for the base-deletion supersede defense, keyed on
+# (history_commit_sha, normalized_path, captured_at). Value is
+# (deleting_commit_sha, history_label) on a confirmed supersede, else None.
 _BASE_DELETION_SUPERSEDE_CACHE: dict[tuple[str, str, str], tuple[str, str] | None] = {}
 _BASE_DELETION_SUPERSEDE_FLAG_WARNED: list[bool] = [False]
 _BASE_DELETION_UNSAFE_BRANCH_WARNED: list[bool] = [False]
 _SAFE_BASE_BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$")
+
+# Warn-once latch for an invalid _BASE_DELETION_SUPERSEDE_ENV value.
+_BASE_DELETION_FLAG_WARNED = False
 
 # Cache for the must_contain post-capture-evolution false-positive defense,
 # keyed on (ref, normalized_path, regex_src, captured_at). Value is the
@@ -1527,7 +1539,12 @@ def _evaluate_fp_state(
 	exists_cache: dict[str, tuple[bool, str | None]],
 	ref: str | None = None,
 	captured_at: Any = None,
+	deletion_captured_at: Any = None,
 ) -> dict[str, Any] | None:
+	# deletion_captured_at feeds only the base-deletion supersede defense, so
+	# the baseline/compare call sites can enable it without also switching on
+	# the captured_at-gated evolution/union defenses (unchanged behaviour).
+	effective_deletion_captured_at = deletion_captured_at if deletion_captured_at is not None else captured_at
 	if not isinstance(fp, dict):
 		return None
 	path = fp.get("file", "")
@@ -1604,17 +1621,17 @@ def _evaluate_fp_state(
 				),
 			}
 		if content is None:
-			# The base branch deleted this file after capture (#10120): taking
-			# the base's deletion supersedes the sub-issue's must_contain. Fails
-			# closed, so any other missing file stays a violation.
-			base_deletion = _base_deletion_superseding_commit(ref, captured_at, path)
+			# The base branch may have deleted (or moved) the file after
+			# capture; taking that deletion is the correct resolution, so a
+			# non-resolver base deletion supersedes the stale must_contain.
+			base_deletion = _base_deletion_superseding_commit(ref, effective_deletion_captured_at, path)
 			if base_deletion is not None:
-				deletion_sha, base_label = base_deletion
+				deleting_sha, history_label = base_deletion
 				print(
 					f"::warning::FINGERPRINT_BASE_DELETION_SUPERSEDED_V1 "
 					f"issue=#{_sanitize_log_label(str(issue_num))} pr=#{_sanitize_log_label(str(pr_num))} "
 					f"file={_sanitize_log_label(str(path))} "
-					f"commit={deletion_sha[:12]} base_ref={base_label}",
+					f"commit={deleting_sha[:12]} base_ref={history_label}",
 					flush=True,
 					file=sys.stderr,
 				)
@@ -2183,7 +2200,7 @@ def compare_against_baseline_with_tier(
 					continue
 				state = _evaluate_fp_state(
 					fp, kind, issue_num, pr_num, file_cache, exists_cache,
-					ref=ref, captured_at=issue_entry.get("captured_at"),
+					ref=ref, deletion_captured_at=issue_entry.get("captured_at"),
 				)
 				if state is None:
 					continue
@@ -2509,7 +2526,7 @@ def capture_baseline_state(
 					continue
 				state = _evaluate_fp_state(
 					fp, kind, issue_num, pr_num, file_cache, exists_cache,
-					ref=ref, captured_at=entry.get("captured_at"),
+					ref=ref, deletion_captured_at=entry.get("captured_at"),
 				)
 				if state is None:
 					continue
@@ -2646,7 +2663,7 @@ def compare_against_baseline(
 					continue
 				state = _evaluate_fp_state(
 					fp, kind, issue_num, pr_num, file_cache, exists_cache,
-					ref=ref, captured_at=entry.get("captured_at"),
+					ref=ref, deletion_captured_at=entry.get("captured_at"),
 				)
 				if state is None:
 					continue

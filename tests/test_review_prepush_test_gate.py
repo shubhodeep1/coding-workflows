@@ -16,6 +16,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -136,6 +137,13 @@ def _setup(tmp_path: Path, queue: list[dict], with_module: bool = True, with_mar
 		"GITHUB_WORKSPACE": str(repo),
 		"WORKSPACE_PATH": str(repo),
 		"EDITOR_SUMMARY_FILE": str(editor_summary),
+		# Issue #10510: a breaker line another test left in /tmp turned the
+		# optional gh calls into skips; each test gets its own breaker file.
+		# Per-test rate-limit breaker: the default /tmp file is shared by every
+		# test on the runner, and a core entry another test left there made
+		# gh_api_retry skip the `gh api user` lookup (final CI run 46787103059,
+		# tests-system-python (18): acceptance state none, not valid).
+		"GH_RATE_LIMIT_BREAKER_FILE": str(tmp_path / "breaker"),
 	})
 	return repo, env
 
@@ -1414,6 +1422,11 @@ def _with_fake_gh(tmp_path: Path, env: dict[str, str], comments: list | None = N
 	for name in ("acceptance_check.py", "partial_delivery.py", "targeted_file_context.py", "attempt_journal.py", "gh_api_retry.py"):
 		shutil.copy2(REPO_ROOT / "scripts" / name, support / name)
 	env.update({"GITHUB_REPOSITORY": "o/r", "PR_NUMBER": "12", "HEAD_REF": "ai/issue-7", "GH_TOKEN": "x"})
+	# A per-test breaker file: the default /tmp/.gh_rate_limit_circuit_breaker is
+	# shared by the whole pytest process, and a core-bucket trip left there by an
+	# earlier test made the optional `gh api user` lookup skip, so acceptance_fetch
+	# wrote state none (final CI run 46788698933, tests-system-python (8)).
+	env["GH_RATE_LIMIT_BREAKER_FILE"] = str(work / "gh_rate_limit_breaker")
 	return work / "gh.log"
 
 
@@ -1569,10 +1582,60 @@ def test_acceptance_fetch_reads_the_newest_trusted_plan_comment(tmp_path):
 	proc = _run_step(tmp_path, repo, dict(env, PREPUSH_TEST_GATE_STEP_MODE="acceptance_fetch"))
 	assert "STEP_RETURNED" in proc.stdout, proc.stderr
 	data = json.loads((tmp_path / "runtime" / "prepush_gate" / "acceptance.json").read_text(encoding="utf-8"))
-	assert data["state"] == "valid" and data["tests"][0]["path"] == "tests/test_a.py"
+	assert data["state"] == "valid" and data["tests"][0]["path"] == "tests/test_a.py", proc.stderr
 	calls = _gh_calls(log)
 	assert len(calls) <= 2 and sum("comments" in c for c in calls) == 1
 	assert _docker_runs(tmp_path) == 0
+
+
+def test_acceptance_fetch_ignores_an_inherited_rate_limit_breaker(tmp_path, monkeypatch):
+	# Issue #10510: an active breaker line inherited from the environment must
+	# not skip the fetch's optional gh calls.
+	# The isolation comes from the GH_RATE_LIMIT_BREAKER_FILE pins in _setup and
+	# _with_fake_gh (the later one wins), which replace the inherited value; the
+	# test fails only when both pins are gone.
+	inherited = tmp_path / "inherited_breaker"
+	inherited.write_text("core 9999999999\n", encoding="utf-8")
+	monkeypatch.setenv("GH_RATE_LIMIT_BREAKER_FILE", str(inherited))
+	repo, env = _setup(tmp_path, [PASS])
+	comments = [{"user": {"login": "pipeline-bot"}, "created_at": "2026-10-02T00:00:00Z", "body": _marker_body()}]
+	log = _with_fake_gh(tmp_path, env, comments)
+	env["PERSIST_REPAIR_LOOP_ENABLED"] = "true"
+	proc = _run_step(tmp_path, repo, dict(env, PREPUSH_TEST_GATE_STEP_MODE="acceptance_fetch"))
+	assert "STEP_RETURNED" in proc.stdout, proc.stderr
+	data = json.loads((tmp_path / "runtime" / "prepush_gate" / "acceptance.json").read_text(encoding="utf-8"))
+	assert data["state"] == "valid" and data["tests"][0]["path"] == "tests/test_a.py", proc.stderr
+	assert "kind=breaker" not in proc.stderr
+	assert sum("comments" in c for c in _gh_calls(log)) == 1
+	assert inherited.read_text(encoding="utf-8") == "core 9999999999\n"
+
+
+DEFAULT_BREAKER_FILE = "/tmp/.gh_rate_limit_circuit_breaker"
+
+
+def test_setup_isolates_the_rate_limit_breaker_file(tmp_path):
+	# Issue #10517: the shared /tmp breaker file let another test skip the
+	# optional identity read of the done-check fetch.
+	repo, env = _setup(tmp_path, [PASS])
+	assert env["GH_RATE_LIMIT_BREAKER_FILE"].startswith(str(tmp_path))
+	assert env["GH_RATE_LIMIT_BREAKER_FILE"] != DEFAULT_BREAKER_FILE
+	session_value = os.environ.get("GH_RATE_LIMIT_BREAKER_FILE")
+	assert session_value and session_value != DEFAULT_BREAKER_FILE
+
+
+def test_acceptance_fetch_fails_open_when_the_breaker_skips_the_identity_read(tmp_path):
+	repo, env = _setup(tmp_path, [PASS])
+	comments = [{"user": {"login": "pipeline-bot"}, "created_at": "2026-10-02T00:00:00Z", "body": _marker_body()}]
+	log = _with_fake_gh(tmp_path, env, comments)
+	env["PERSIST_REPAIR_LOOP_ENABLED"] = "true"
+	Path(env["GH_RATE_LIMIT_BREAKER_FILE"]).write_text(f"core {int(time.time()) + 3600}\n", encoding="utf-8")
+	proc = _run_step(tmp_path, repo, dict(env, PREPUSH_TEST_GATE_STEP_MODE="acceptance_fetch"))
+	assert "STEP_RETURNED" in proc.stdout, proc.stderr
+	data = json.loads((tmp_path / "runtime" / "prepush_gate" / "acceptance.json").read_text(encoding="utf-8"))
+	assert data["state"] == "none", proc.stderr
+	assert "GH_API_RETRY outcome=skipped kind=breaker bucket=core" in proc.stderr
+	assert "PERSIST acceptance outcome=none reason=identity_unavailable" in proc.stderr
+	assert not any(call.split()[-1:] == ["user"] for call in _gh_calls(log))
 
 
 def _label_env(tmp_path: Path, env: dict[str, str], state: str, labels: list[str] | None) -> Path:
