@@ -879,7 +879,10 @@ def test_ordinary_unreachable_finding_still_filed(tmp_path: Path) -> None:
 	assert not (tmp_path / "runtime" / "review_no_change_site_notes.tsv").exists()
 	sync = _run_sync(tmp_path)
 	calls = _gh_calls(tmp_path)
-	assert len(calls) == 1 and calls[0].startswith("issue create")
+	# Issue #10564: no recorded number, so one lookup runs before the create.
+	assert len(calls) == 2
+	assert calls[0].startswith("issue list")
+	assert calls[1].startswith("issue create")
 	assert "findings=1 followup=777 outcome=recorded author_notes=0" in sync.stdout
 	summary = (tmp_path / "runtime" / "review_unreachable_summary.md").read_text(encoding="utf-8")
 	assert "Author-side notes" not in summary
@@ -897,7 +900,10 @@ def test_no_change_site_marker_keeps_security_hold(tmp_path: Path) -> None:
 	assert len(all_rows) == 1 and all_rows[0].split("\t")[4] == "true"
 	assert not (tmp_path / "runtime" / "review_no_change_site_notes.tsv").exists()
 	sync = _run_sync(tmp_path)
-	assert _gh_calls(tmp_path)[0].startswith("issue create")
+	# Issue #10564: one lookup runs before the create; the security finding
+	# is still filed in the follow-up issue.
+	calls = _gh_calls(tmp_path)
+	assert [call.split()[:2] for call in calls] == [["issue", "list"], ["issue", "create"]]
 	assert "author_notes=0" in sync.stdout
 
 
@@ -906,7 +912,8 @@ def test_prior_ledger_without_marker_still_parses(tmp_path: Path) -> None:
 	plain = _issue_block("001", ".github/workflows/ci.yml", "NAMING / BACKWARD COMPATIBILITY")
 	_run_ledger(tmp_path, plain, 1)
 	_run_sync(tmp_path)
-	assert len(_gh_calls(tmp_path)) == 1
+	# Issue #10564: one lookup plus the create in round 1.
+	assert len(_gh_calls(tmp_path)) == 2
 	# Round 2 adds the marker: the sticky unreachable entry from the older
 	# ledger is kept as is and no second issue is opened.
 	result = _run_ledger(tmp_path, _mark_no_change_site(plain), 2)
@@ -916,7 +923,7 @@ def test_prior_ledger_without_marker_still_parses(tmp_path: Path) -> None:
 	assert fields["UNREACHABLE_FOLLOWUP"] == "#777"
 	assert not (tmp_path / "runtime" / "review_no_change_site_notes.tsv").exists()
 	sync = _run_sync(tmp_path)
-	assert len(_gh_calls(tmp_path)) == 1
+	assert len(_gh_calls(tmp_path)) == 2
 	assert "findings=0 followup=777 outcome=skipped author_notes=0" in sync.stdout
 
 
