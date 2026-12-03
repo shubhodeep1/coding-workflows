@@ -1,0 +1,16 @@
+{
+  "discovered_at": "2026-12-03T11:00:13Z",
+  "issue_number": 10587,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 005 as out-of-scope; anchor=.github/workflows/ci.yml:4406-4406, 5073-5398; cited_path=.github/workflows/ci.yml (whole-suite shard collection at line 4406); files_touched=.github/workflows/ci.yml, changelog.d/10587-poll-group-two-steps-to-system-python.md, tests/test_ci_poll_test_sharding.py.",
+  "phase": "review_autofix",
+  "pr_number": 10591,
+  "record_id": "lesson_20261203110013_4a713075f5",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    ".github/workflows/ci.yml (whole-suite shard collection at line 4406)",
+    ".github/workflows/ci.yml",
+    "changelog.d/10587-poll-group-two-steps-to-system-python.md",
+    "tests/test_ci_poll_test_sharding.py"
+  ]
+}
