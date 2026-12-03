@@ -4677,6 +4677,7 @@ _merge_lease_read()
 	MERGE_LEASE_PATHS=""
 	MERGE_LEASE_UPDATED=0
 	MERGE_LEASE_SKIPS=""
+	MERGE_LEASE_REDISPATCHED=""
 	MERGE_LEASE_HOLDER_ROWS=""
 	MERGE_LEASE_HOLDER_ALL_ROWS=""
 	MERGE_LEASE_HOLDER_PATHS=""
@@ -4703,6 +4704,9 @@ _merge_lease_read()
 	# Phase 2 fields (optional; a record without them parses as before).
 	MERGE_LEASE_UPDATED="$(printf '%s\n' "${lease_message}" | sed -n 's/^updated=//p' | head -n1)"
 	MERGE_LEASE_SKIPS="$(_merge_lease_skips_normalize "$(printf '%s\n' "${lease_message}" | sed -n '/^paths:$/q; s/^skip=//p')")"
+	# Issue #10571: holder re-dispatch markers (optional; see
+	# _merge_lease_redispatch_block). Older readers ignore the line.
+	MERGE_LEASE_REDISPATCHED="$(_merge_lease_redispatched_normalize "$(printf '%s\n' "${lease_message}" | sed -n '/^paths:$/q; s/^redispatch=//p')")"
 	[[ "${MERGE_LEASE_UPDATED}" =~ ^[0-9]+$ ]] || MERGE_LEASE_UPDATED=0
 	[[ "${MERGE_LEASE_EXPIRES}" =~ ^[0-9]+$ ]] || MERGE_LEASE_EXPIRES=0
 	[[ "${MERGE_LEASE_ACQUIRED}" =~ ^[0-9]+$ ]] || MERGE_LEASE_ACQUIRED=0
@@ -4892,6 +4896,13 @@ _merge_lease_write()
 	fi
 	lease_skip_lines="$(_merge_lease_skip_block "${lease_skip_drop}")"
 	[ -z "${lease_skip_lines}" ] || lease_skip_block="${lease_skip_lines}"$'\n'
+	# Issue #10571: a held write keeps the holder's own re-dispatch marker on
+	# its own head; a released write carries none.
+	if [ "${lease_state}" = "held" ] && [[ "${lease_pr}" =~ ^[1-9][0-9]*$ && "${lease_head}" =~ ^[0-9a-f]{40}$ ]]; then
+		local lease_rd_lines=""
+		lease_rd_lines="$(_merge_lease_redispatch_block "${lease_pr}:${lease_head}")"
+		[ -z "${lease_rd_lines}" ] || lease_skip_block+="${lease_rd_lines}"$'\n'
+	fi
 	lease_msg="merge-lease v1
 state=${lease_state}
 base=${lease_base}
@@ -4943,6 +4954,47 @@ _merge_lease_skip_block()
 		[ -z "${skip_keep}" ] || skip_lines="$(_merge_lease_skips_normalize "$(printf '%s\n%s\n' "${skip_lines}" "${skip_keep}")")"
 	done
 	[ -z "${skip_lines}" ] || printf '%s\n' "${skip_lines}" | sed 's/^/skip=/'
+}
+
+# Holder re-dispatch markers (issue #10571). The merge-lease tick
+# (_mt_merge_lease_tick_multi in scripts/review_merge_train.sh) re-dispatches
+# the review of a holder that no earlier holder blocks any more at most once
+# per (PR, head) per hold, and records that as a `redispatch=<pr>:<head>` line
+# after the `skip=` lines and before the `holder=` / `paths:` lines. Older
+# readers ignore the line (_merge_lease_parse_holders reads only `holder`
+# lines); an older writer drops it, which costs at most one extra dispatch.
+# _merge_lease_redispatched_normalize <lines>: the valid `<pr>:<40-hex head>`
+# entries, duplicates collapsed to their last position, the newest 20 kept.
+# No API call.
+_merge_lease_redispatched_normalize()
+{
+	{ printf '%s\n' "${1:-}" | grep -E '^[1-9][0-9]*:[0-9a-f]{40}$' || true; } \
+		| awk '{ line[NR] = $0; last[$0] = NR } END { for (i = 1; i <= NR; i++) if (last[line[i]] == i) print line[i] }' \
+		| tail -n 20
+	return 0
+}
+
+# _merge_lease_redispatch_block <pr:head>...: the `redispatch=` lines of the
+# next write (no trailing newline; may be empty): only the
+# MERGE_LEASE_REDISPATCHED entries whose exact `<pr>:<head>` is one of the
+# arguments (a holder row of that write on that head), so a marker lives only
+# as long as that holder keeps that head in the record. No API call.
+_merge_lease_redispatch_block()
+{
+	local rdb_lines rdb_line rdb_arg rdb_out=""
+	rdb_lines="$(_merge_lease_redispatched_normalize "${MERGE_LEASE_REDISPATCHED:-}")"
+	[ -n "${rdb_lines}" ] || return 0
+	while IFS= read -r rdb_line; do
+		[ -n "${rdb_line}" ] || continue
+		for rdb_arg in "$@"; do
+			if [ "${rdb_arg}" = "${rdb_line}" ]; then
+				rdb_out+="redispatch=${rdb_line}"$'\n'
+				break
+			fi
+		done
+	done <<< "${rdb_lines}"
+	[ -z "${rdb_out}" ] || printf '%s' "${rdb_out}"
+	return 0
 }
 
 # _merge_lease_cas_commit <base> <message>: the compare-and-swap shared by
@@ -5020,7 +5072,8 @@ _merge_lease_write_holders()
 	local wh_base="$1" wh_rows wh_pr wh_head wh_exp wh_acq wh_upd wh_max_exp=0 wh_n=0 wh_max_paths wh_line
 	local wh_paths wh_union="" wh_union_star=0 wh_holder_lines="" wh_path_lines="" wh_skip_lines wh_skip_block="" wh_msg
 	local wh_p_pr="" wh_p_head="" wh_p_acq="" wh_p_upd="" wh_p_paths=""
-	local -a wh_drop=() wh_row_arr=()
+	local -a wh_drop=() wh_row_arr=() wh_rd_keep=()
+	local wh_rd_lines=""
 	wh_rows="$(printf '%s\n' "${2:-}" | sed '/^$/d')"
 	[ -n "${wh_rows}" ] || return 1
 	wh_max_paths="${MERGE_LEASE_MAX_PATHS:-200}"
@@ -5034,6 +5087,8 @@ _merge_lease_write_holders()
 		# Issue #10044: `<pr>:<head>` keeps the holder's own un-park marker.
 		if [ -n "${wh_head}" ]; then
 			wh_drop+=("${wh_pr}:${wh_head}")
+			# Issue #10571: that holder's re-dispatch marker on its own head.
+			wh_rd_keep+=("${wh_pr}:${wh_head}")
 		else
 			wh_drop+=("${wh_pr}")
 		fi
@@ -5059,6 +5114,9 @@ _merge_lease_write_holders()
 	done
 	wh_skip_lines="$(_merge_lease_skip_block "${wh_drop[@]}")"
 	[ -z "${wh_skip_lines}" ] || wh_skip_block="${wh_skip_lines}"$'\n'
+	# Issue #10571: the `redispatch=` lines follow the skip lines in both shapes.
+	wh_rd_lines="$(_merge_lease_redispatch_block ${wh_rd_keep[@]+"${wh_rd_keep[@]}"})"
+	[ -z "${wh_rd_lines}" ] || wh_skip_block+="${wh_rd_lines}"$'\n'
 	if [ "${wh_n}" -eq 1 ]; then
 		wh_msg="merge-lease v1
 state=held
