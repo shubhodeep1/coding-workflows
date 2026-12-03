@@ -3668,6 +3668,6 @@ def test_multi_tick_redispatches_kept_holders_before_the_slot_check() -> None:
 	helper = helper[:helper.index("\n}\n")]
 	# Marker write (compare-and-swap) before the dispatch.
 	assert helper.index('_merge_lease_write_holders "${rd_base}" "${rd_rows}"') < helper.index('_mt_dispatch_review "${rd_h}"')
-	for token in ("already_dispatched", "head_gate_not_success", "head_changed", "runs_active", "still_blocked",
+	for token in ("already_dispatched", "head_gate_not_success", "runs_active", "still_blocked",
 			"dispatch_failed", "blocker_left"):
 		assert token in helper, token

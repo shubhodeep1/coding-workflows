@@ -2661,24 +2661,30 @@ _mt_merge_lease_holder_redispatch_on()
 #   head_gate_not_success  the release pass read no confirmed pipeline
 #                          ai-review/head-gate success on H's listed head
 #                          (also: no listing row, Phase 2 off, judge gate);
-#   head_changed           the listed head is not the head in H's row, so
-#                          the marker could not be kept on it;
 #   runs_active            the release pass saw CI or a run active on H;
-#   still_blocked          an earlier holder in record order shares paths
-#                          with H (_merge_lease_paths_intersect with both
-#                          heads, as the gate decides; H's recorded paths
-#                          first, then one live files read when those share
-#                          nothing; an unreadable list keeps the recorded
-#                          answer with a warning);
+#   still_blocked          an earlier holder in record order shares H's
+#                          recorded paths (_merge_lease_paths_intersect with
+#                          both heads, as the gate decides; no API read);
 #   runs_active            _mt_lease_pr_runs_active (the tick's cached
 #                          listing, filled at most once) finds a run, or
-#                          cannot tell.
-# Otherwise the marker `H:<head>` is written first (one compare-and-swap
+#                          cannot tell (checked before the files read, so a
+#                          running holder costs no files read);
+#   still_blocked          one live files read of H shares paths with an
+#                          earlier holder (a PR that grew onto its paths
+#                          after it joined), or that read fails or is empty
+#                          (fail closed with a warning: the sweep retries,
+#                          as before).
+# H's listed head may differ from the head in its row (the row head is
+# written before a freshness-sync push); the gate decides on the PR head, so
+# the listed head is used and the marker is kept for any head of a holder
+# (_merge_lease_redispatch_block).
+# Otherwise the marker `H:<listed head>` is written first (one compare-and-swap
 # _merge_lease_write_holders; only its winner dispatches, so the three tick
 # sites dispatch at most once per (PR, head) per hold), then the review is
 # dispatched with _mt_dispatch_review: outcome=dispatched reason=blocker_left,
-# with blocker= the earlier holder this tick released that shared H's
-# recorded paths at read, `-` when it left earlier. A failed dispatch keeps
+# with blocker= the earlier holder this tick released that shared H's paths
+# (the live list when this tick read it, else the recorded paths), `-` when
+# it left earlier. A failed dispatch keeps
 # the marker and logs skipped reason=dispatch_failed (the sweep retries, as
 # before); a failed or lost marker write does not dispatch, logs the same and
 # returns 1 (the caller ends the base for this tick).
@@ -2706,17 +2712,16 @@ _mt_merge_lease_holder_redispatch()
 		rd_log_head="${rd_listed:-${rd_row_head:--}}"
 		rd_reason=""
 		rd_blocker=""
+		rd_live=""
 		if [ -n "${rd_listed}" ] && grep -Fxq -- "${rd_h}:${rd_listed}" <<< "${MERGE_LEASE_REDISPATCHED:-}"; then
 			rd_reason="already_dispatched"
 		elif [ -z "${rd_listed}" ] || [[ "${rd_gate_ok}" != *" ${rd_h} "* ]]; then
 			rd_reason="head_gate_not_success"
-		elif [ "${rd_listed}" != "${rd_row_head}" ]; then
-			rd_reason="head_changed"
 		elif [[ " ${rd_ci_active} " == *" ${rd_h} "* ]]; then
 			rd_reason="runs_active"
 		fi
+		rd_own="$(_merge_lease_holder_paths "${rd_h}")"
 		if [ -z "${rd_reason}" ] && [ "${#rd_earlier[@]}" -gt 0 ]; then
-			rd_own="$(_merge_lease_holder_paths "${rd_h}")"
 			for rd_e in "${rd_earlier[@]}"; do
 				read -r rd_r rd_e_head _ <<< "${rd_e}"
 				[[ "${rd_e_head}" =~ ^[0-9a-f]{40}$ ]] || rd_e_head=""
@@ -2726,23 +2731,6 @@ _mt_merge_lease_holder_redispatch()
 					break
 				fi
 			done
-			if [ -z "${rd_blocker}" ]; then
-				# A PR that grew onto an earlier holder's paths after it joined
-				# still waits on it at the gate: one live files read.
-				if rd_live="$(_merge_lease_pr_paths "${rd_h}" 2>/dev/null)" && [ -n "${rd_live}" ]; then
-					for rd_e in "${rd_earlier[@]}"; do
-						read -r rd_r rd_e_head _ <<< "${rd_e}"
-						[[ "${rd_e_head}" =~ ^[0-9a-f]{40}$ ]] || rd_e_head=""
-						MERGE_LEASE_SOFT_SHARED=""
-						if _merge_lease_paths_intersect "$(_merge_lease_holder_paths "${rd_r}")" "${rd_live}" "${rd_listed}" "${rd_e_head}"; then
-							rd_blocker="${rd_r}"
-							break
-						fi
-					done
-				else
-					_mt_warn "MERGE_LEASE_HOLDER_REDISPATCH pr=${rd_h} base=${rd_base}: files read failed; using the recorded paths (fail-open)"
-				fi
-			fi
 			MERGE_LEASE_SOFT_SHARED=""
 			[ -z "${rd_blocker}" ] || rd_reason="still_blocked"
 		fi
@@ -2752,19 +2740,42 @@ _mt_merge_lease_holder_redispatch()
 			# 0 active; 2 unknown counts as active (the #9983 G1 keep rule).
 			[ "${rd_runs_rc}" = 1 ] || rd_reason="runs_active"
 		fi
+		if [ -z "${rd_reason}" ] && [ "${#rd_earlier[@]}" -gt 0 ]; then
+			# A PR that grew onto an earlier holder's paths after it joined
+			# still waits on it at the gate: one live files read.
+			if rd_live="$(_merge_lease_pr_paths "${rd_h}" 2>/dev/null)" && [ -n "${rd_live}" ]; then
+				for rd_e in "${rd_earlier[@]}"; do
+					read -r rd_r rd_e_head _ <<< "${rd_e}"
+					[[ "${rd_e_head}" =~ ^[0-9a-f]{40}$ ]] || rd_e_head=""
+					MERGE_LEASE_SOFT_SHARED=""
+					if _merge_lease_paths_intersect "$(_merge_lease_holder_paths "${rd_r}")" "${rd_live}" "${rd_listed}" "${rd_e_head}"; then
+						rd_blocker="${rd_r}"
+						break
+					fi
+				done
+				MERGE_LEASE_SOFT_SHARED=""
+				[ -z "${rd_blocker}" ] || rd_reason="still_blocked"
+			else
+				# Fail closed (issue requirement 5): leave the holder as before.
+				rd_live=""
+				_mt_warn "MERGE_LEASE_HOLDER_REDISPATCH pr=${rd_h} base=${rd_base}: files read failed or empty; not dispatching (the review sweep retries)"
+				rd_reason="still_blocked"
+			fi
+		fi
 		if [ -n "${rd_reason}" ]; then
 			_mt_log "MERGE_LEASE_HOLDER_REDISPATCH pr=${rd_h} base=${rd_base} head=${rd_log_head} outcome=skipped reason=${rd_reason} blocker=${rd_blocker:--}"
 			continue
 		fi
 		# blocker=: an earlier holder (read order) this tick released that
-		# shared H's recorded paths at read; `-` when it left in an earlier tick.
-		rd_own="$(_merge_lease_holder_paths "${rd_h}")"
+		# shared H's paths (the live list when read above, else the recorded
+		# paths; no soft probe, this only names the holder in the log line);
+		# `-` when it left in an earlier tick.
 		while IFS= read -r rd_e; do
 			read -r rd_r _ <<< "${rd_e}"
 			[[ "${rd_r}" =~ ^[1-9][0-9]*$ ]] || continue
 			[ "${rd_r}" != "${rd_h}" ] || break
 			[[ "${rd_released}" == *" ${rd_r} "* ]] || continue
-			if _merge_lease_paths_intersect "$(_merge_lease_holder_paths "${rd_r}")" "${rd_own}"; then
+			if _merge_lease_paths_intersect "$(_merge_lease_holder_paths "${rd_r}")" "${rd_live:-${rd_own}}"; then
 				rd_blocker="${rd_r}"
 				break
 			fi
@@ -2825,10 +2836,11 @@ _mt_merge_lease_holder_redispatch()
 # also with every slot taken) each kept live holder gets one
 # MERGE_LEASE_HOLDER_REDISPATCH line, and a holder that no earlier holder
 # blocks any more is re-dispatched (_mt_merge_lease_holder_redispatch).
-# API: none for an idle, blocked or already-dispatched holder; at most one
-# files read per holder whose recorded paths share nothing with an earlier
-# holder; the tick's cached run listing (filled at most once); per dispatch
-# one compare-and-swap write and one workflow dispatch.
+# API: none for a holder blocked by its recorded paths or already
+# dispatched; the tick's cached run listing (filled at most once) before
+# any files read; at most one files read per idle holder whose recorded
+# paths share nothing with an earlier holder; per dispatch one
+# compare-and-swap write and one workflow dispatch.
 # Fail-open: every failure logs and returns 0.
 _mt_merge_lease_tick_multi()
 {

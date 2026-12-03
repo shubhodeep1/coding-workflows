@@ -1566,11 +1566,13 @@ class LeaseRecordCompat(unittest.TestCase):
 		self.assertIn("rc=0", res.stdout, res.stderr)
 		return h
 
-	def test_redispatch_marker_write_holders_keeps_only_live_rows_on_their_head(self) -> None:
+	def test_redispatch_marker_write_holders_keeps_only_live_holders(self) -> None:
 		rec = self._rd_lib(f"_merge_lease_write_holders main {self.RD_ROWS}").record()
-		# 6 changed head, 7 is no holder: both markers are dropped.
-		self.assertEqual(_redispatched(rec), [f"4:{_sha(4)}"])
-		self.assertIn(f"skip=9:{_sha(9)}\nredispatch=4:{_sha(4)}\nholder=4 ", rec)
+		# 6 is a holder on another row head (kept: the marker names the PR
+		# head, which a freshness-sync push moves past the row head); 7 is no
+		# holder (dropped).
+		self.assertEqual(_redispatched(rec), [f"4:{_sha(4)}", f"6:{_sha(6)}"])
+		self.assertIn(f"skip=9:{_sha(9)}\nredispatch=4:{_sha(4)}\nredispatch=6:{_sha(6)}\nholder=4 ", rec)
 
 	def test_redispatch_marker_one_row_write_holders_keeps_the_marker(self) -> None:
 		rec = self._rd_lib(f'_merge_lease_write_holders main "4 {_sha(4)} 9999999999 1 2"').record()
@@ -3331,12 +3333,29 @@ class HolderRedispatch(unittest.TestCase):
 		self.assertEqual(_rd_lines(out), [f"{RD} pr=6 base=main head={_sha(6)} outcome=skipped reason=head_gate_not_success blocker=-"])
 		self.assertNotIn("dispatched", h.state)
 
-	def test_changed_head_is_not_redispatched(self) -> None:
-		st = {"pulls": [_pull(6, sha="e" * 40)], "closed": [4], "active_runs": []}
+	def test_synced_head_is_redispatched_on_the_pr_head(self) -> None:
+		"""The row head is written before a freshness-sync push, so a synced
+		holder's PR head differs from its row: it is re-dispatched on the PR
+		head, and the marker on that head survives later writes."""
+		new = "e" * 40
+		st = {"pulls": [_pull(6, sha=new)], "closed": [4], "active_runs": []}
 		_seed_lease(st, _multi_record([_row(4, ["a.py"]), _row(6, ["a.py"])]))
-		_head_gate(st, "e" * 40)
+		_head_gate(st, new)
 		h, out = _p2_tick(st, env={MAXH: "2"})
-		self.assertEqual(_rd_lines(out), [f"{RD} pr=6 base=main head={'e' * 40} outcome=skipped reason=head_changed blocker=-"])
+		self.assertEqual(_rd_lines(out), [f"{RD} pr=6 base=main head={new} outcome=dispatched reason=blocker_left blocker=4"])
+		self.assertEqual(len(h.state["dispatched"]), 1)
+		self.assertEqual(_redispatched(h.record()), [f"6:{new}"])
+		h2, out2 = _p2_tick(h.state, env={MAXH: "2"}, listing=[_pull(6, sha=new)])
+		self.assertEqual(_rd_lines(out2), [f"{RD} pr=6 base=main head={new} outcome=skipped reason=already_dispatched blocker=-"])
+		self.assertEqual(len(h2.state["dispatched"]), 1)
+
+	def test_failed_files_read_is_not_redispatched(self) -> None:
+		st = {"pulls": [_pull(4), _pull(6)], "active_runs": [_dispatch_run(4)], "fail": ["pulls/6/files"]}
+		_seed_lease(st, _multi_record([_row(4, ["a.py"]), _row(6, ["b.py"])]))
+		_gates_ok(st, 4, 6)
+		h, out = _p2_tick(st, env={MAXH: "2"})
+		self.assertIn(f"::warning::{RD} pr=6 base=main: files read failed or empty", out)
+		self.assertIn(f"{RD} pr=6 base=main head={_sha(6)} outcome=skipped reason=still_blocked blocker=-", out)
 		self.assertNotIn("dispatched", h.state)
 
 	def test_replay_of_pr_10522(self) -> None:

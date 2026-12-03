@@ -4896,11 +4896,11 @@ _merge_lease_write()
 	fi
 	lease_skip_lines="$(_merge_lease_skip_block "${lease_skip_drop}")"
 	[ -z "${lease_skip_lines}" ] || lease_skip_block="${lease_skip_lines}"$'\n'
-	# Issue #10571: a held write keeps the holder's own re-dispatch marker on
-	# its own head; a released write carries none.
-	if [ "${lease_state}" = "held" ] && [[ "${lease_pr}" =~ ^[1-9][0-9]*$ && "${lease_head}" =~ ^[0-9a-f]{40}$ ]]; then
+	# Issue #10571: a held write keeps the holder's own re-dispatch markers
+	# (any head); a released write carries none.
+	if [ "${lease_state}" = "held" ] && [[ "${lease_pr}" =~ ^[1-9][0-9]*$ ]]; then
 		local lease_rd_lines=""
-		lease_rd_lines="$(_merge_lease_redispatch_block "${lease_pr}:${lease_head}")"
+		lease_rd_lines="$(_merge_lease_redispatch_block "${lease_pr}")"
 		[ -z "${lease_rd_lines}" ] || lease_skip_block+="${lease_rd_lines}"$'\n'
 	fi
 	lease_msg="merge-lease v1
@@ -4974,11 +4974,14 @@ _merge_lease_redispatched_normalize()
 	return 0
 }
 
-# _merge_lease_redispatch_block <pr:head>...: the `redispatch=` lines of the
-# next write (no trailing newline; may be empty): only the
-# MERGE_LEASE_REDISPATCHED entries whose exact `<pr>:<head>` is one of the
-# arguments (a holder row of that write on that head), so a marker lives only
-# as long as that holder keeps that head in the record. No API call.
+# _merge_lease_redispatch_block <pr|pr:head>...: the `redispatch=` lines of
+# the next write (no trailing newline; may be empty): only the
+# MERGE_LEASE_REDISPATCHED entries whose `<pr>` is a bare argument (a holder
+# row of that write; any head, because the row head is written before a
+# freshness-sync push and is not the PR head the marker names) or whose exact
+# `<pr>:<head>` is an argument. A marker lives only as long as that PR holds;
+# the dedupe stays per (PR, head) because the tick checks `<pr>:<PR head>`.
+# No API call.
 _merge_lease_redispatch_block()
 {
 	local rdb_lines rdb_line rdb_arg rdb_out=""
@@ -4987,7 +4990,7 @@ _merge_lease_redispatch_block()
 	while IFS= read -r rdb_line; do
 		[ -n "${rdb_line}" ] || continue
 		for rdb_arg in "$@"; do
-			if [ "${rdb_arg}" = "${rdb_line}" ]; then
+			if [ "${rdb_arg}" = "${rdb_line}" ] || [ "${rdb_arg}" = "${rdb_line%%:*}" ]; then
 				rdb_out+="redispatch=${rdb_line}"$'\n'
 				break
 			fi
@@ -5087,11 +5090,12 @@ _merge_lease_write_holders()
 		# Issue #10044: `<pr>:<head>` keeps the holder's own un-park marker.
 		if [ -n "${wh_head}" ]; then
 			wh_drop+=("${wh_pr}:${wh_head}")
-			# Issue #10571: that holder's re-dispatch marker on its own head.
-			wh_rd_keep+=("${wh_pr}:${wh_head}")
 		else
 			wh_drop+=("${wh_pr}")
 		fi
+		# Issue #10571: that holder's re-dispatch markers (any head: the row
+		# head predates a freshness-sync push, the marker is on the PR head).
+		wh_rd_keep+=("${wh_pr}")
 		[ "${wh_exp}" -le "${wh_max_exp}" ] || wh_max_exp="${wh_exp}"
 		wh_paths="$(_merge_lease_paths_record_form "$(_merge_lease_holder_paths "${wh_pr}")" "${wh_max_paths}")"
 		if [ "${wh_n}" -eq 1 ]; then
