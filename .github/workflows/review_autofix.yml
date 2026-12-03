@@ -742,6 +742,8 @@ jobs:
           FINAL_CI_REPAIR_DELTA_REVIEW_ENABLED: ${{ vars.FINAL_CI_REPAIR_DELTA_REVIEW_ENABLED || 'true' }}
           # #10183: a now-green approved head goes to deterministic-skip-merge.
           FINAL_CI_NOW_GREEN_MERGE_ENABLED: ${{ vars.FINAL_CI_NOW_GREEN_MERGE_ENABLED || 'true' }}
+          # #10516: a clean security pass on a clean-reviewed head merges without a second panel.
+          REVIEW_SKIP_PANEL_AFTER_CLEAN_SECURITY_PASS_ENABLED: ${{ vars.REVIEW_SKIP_PANEL_AFTER_CLEAN_SECURITY_PASS_ENABLED || 'true' }}
           # Review a verified resolver commit on its remerge diff (merge-lease plan Phase 3).
           MERGE_RESOLVE_DELTA_REVIEW_ENABLED: ${{ vars.MERGE_RESOLVE_DELTA_REVIEW_ENABLED || 'true' }}
           POST_SYNC_TEST_REPAIR: ${{ inputs.post_sync_test_repair && 'true' || 'false' }}
@@ -1152,6 +1154,7 @@ jobs:
       MERGE_LEASE_READY_GRANT_ENABLED: ${{ vars.MERGE_LEASE_READY_GRANT_ENABLED || 'true' }}
       MERGE_LEASE_CONFLICT_RELEASE_ENABLED: ${{ vars.MERGE_LEASE_CONFLICT_RELEASE_ENABLED || 'true' }}
       MERGE_LEASE_CONFLICT_RELEASED_LABEL: ${{ vars.MERGE_LEASE_CONFLICT_RELEASED_LABEL || 'ai:merge-lease-conflict-released' }}
+      MERGE_LEASE_HOLDER_REDISPATCH_ENABLED: ${{ vars.MERGE_LEASE_HOLDER_REDISPATCH_ENABLED || 'true' }}
       # Issue #10401: same cap as ci.yml tests-sync-quick; the script defaults to 60.
       MERGE_BASE_SYNC_DELTA_MAX_TEST_FILES: ${{ vars.MERGE_BASE_SYNC_DELTA_MAX_TEST_FILES || '60' }}
       # Inline update-and-merge (merge-lease plan Phase 4, scripts/pr_checks_lib.sh
@@ -4578,6 +4581,7 @@ jobs:
           MERGE_LEASE_READY_GRANT_ENABLED: ${{ vars.MERGE_LEASE_READY_GRANT_ENABLED || 'true' }}
           MERGE_LEASE_CONFLICT_RELEASE_ENABLED: ${{ vars.MERGE_LEASE_CONFLICT_RELEASE_ENABLED || 'true' }}
           MERGE_LEASE_CONFLICT_RELEASED_LABEL: ${{ vars.MERGE_LEASE_CONFLICT_RELEASED_LABEL || 'ai:merge-lease-conflict-released' }}
+          MERGE_LEASE_HOLDER_REDISPATCH_ENABLED: ${{ vars.MERGE_LEASE_HOLDER_REDISPATCH_ENABLED || 'true' }}
           MERGE_BASE_SYNC_DELTA_MAX_TEST_FILES: ${{ vars.MERGE_BASE_SYNC_DELTA_MAX_TEST_FILES || '60' }}
           # Inline update-and-merge (merge-lease plan Phase 4, scripts/pr_checks_lib.sh
           # _pr_base_sync_inline_merge). `false` restores update-and-return.
@@ -4716,6 +4720,7 @@ jobs:
           MERGE_LEASE_READY_GRANT_ENABLED: ${{ vars.MERGE_LEASE_READY_GRANT_ENABLED || 'true' }}
           MERGE_LEASE_CONFLICT_RELEASE_ENABLED: ${{ vars.MERGE_LEASE_CONFLICT_RELEASE_ENABLED || 'true' }}
           MERGE_LEASE_CONFLICT_RELEASED_LABEL: ${{ vars.MERGE_LEASE_CONFLICT_RELEASED_LABEL || 'ai:merge-lease-conflict-released' }}
+          MERGE_LEASE_HOLDER_REDISPATCH_ENABLED: ${{ vars.MERGE_LEASE_HOLDER_REDISPATCH_ENABLED || 'true' }}
           MERGE_BASE_SYNC_DELTA_MAX_TEST_FILES: ${{ vars.MERGE_BASE_SYNC_DELTA_MAX_TEST_FILES || '60' }}
           # Inline update-and-merge (merge-lease plan Phase 4, scripts/pr_checks_lib.sh
           # _pr_base_sync_inline_merge). `false` restores update-and-return.

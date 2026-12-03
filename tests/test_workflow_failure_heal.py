@@ -15416,3 +15416,124 @@ def test_red_main_grouping_switch_default_log_and_workflow_wiring() -> None:
 	assert re.search(r"WORKFLOW_HEAL red_main_group key= outcome=skipped reason=(not_default_branch_push|not_ci_workflow|no_verified_run)", result.stdout + result.stderr)
 	off, _state, _frozen = _run_p1_intake(_p1_state(), {"WORKFLOW_HEAL_RED_MAIN_GROUPING_ENABLED": "false"})
 	assert "WORKFLOW_HEAL red_main_group key= outcome=skipped reason=disabled" in off.stdout + off.stderr
+
+
+
+# Issue #10495: the last RUNNER_RESOURCE_SNAPSHOT line of a lost-runner job log.
+_SNAPSHOT_LINE = (
+	"RUNNER_RESOURCE_SNAPSHOT: phase=review_run_reviewers mem_total_mb=15983 mem_avail_mb=312 swap_used_mb=0"
+	" mem_psi_some10=41.20 load1=7.95 nproc=4 disk_free_mb=20480 top_rss=node:5120,opencode:2048,python3:300"
+)
+_SIGNAL_SNAPSHOT_LINE = _SNAPSHOT_LINE.replace("mem_avail_mb=312", "mem_avail_mb=101") + " reason=signal signum=15"
+_RUNNER_LOST_WORDINGS = (
+	"##[error]The runner has received a shutdown signal. This can happen when the runner service is stopped.",
+	"##[error]The hosted runner lost communication with the server. Anything in your workflow that terminates the runner process may cause this.",
+	"##[error]The self-hosted runner: do-runner-1 lost communication with the server.",
+)
+
+
+def _lost_runner_log(wording: str, *snapshots: str) -> str:
+	lines = ["2026-12-01T10:00:00.0000000Z ##[group]Run reviewer models"]
+	for index, snapshot in enumerate(snapshots):
+		lines.append(f"2026-12-01T10:0{index + 1}:00.0000000Z CODEX_HEARTBEAT: phase=review_run_reviewers elapsed_secs=30")
+		lines.append(f"2026-12-01T10:0{index + 1}:00.0000000Z {snapshot}\r")
+	lines.append(f"2026-12-01T10:07:00.0000000Z {wording}")
+	lines.append("2026-12-01T10:07:00.0000000Z ##[error]Process completed with exit code 143.")
+	return "\n".join(lines) + "\n"
+
+
+def _snapshot_from_text(text: str) -> str | None:
+	with tempfile.TemporaryDirectory(prefix="heal-snapshot-") as tmp_name:
+		log_path = Path(tmp_name) / "job.raw"
+		log_path.write_text(text, encoding="utf-8")
+		return heal.runner_resource_snapshot_from_log(str(log_path))
+
+
+def test_runner_resource_snapshot_from_log() -> None:
+	for wording in _RUNNER_LOST_WORDINGS:
+		# The last valid line wins, with the runner timestamp and \r stripped.
+		assert _snapshot_from_text(_lost_runner_log(wording, _SNAPSHOT_LINE, _SIGNAL_SNAPSHOT_LINE)) == _SIGNAL_SNAPSHOT_LINE
+		assert _snapshot_from_text(_lost_runner_log(wording, _SNAPSHOT_LINE)) == _SNAPSHOT_LINE
+		# Lost runner, no snapshot line: none.
+		assert _snapshot_from_text(_lost_runner_log(wording)) == "none"
+	wording = _RUNNER_LOST_WORDINGS[0]
+	# Malformed or injected snapshot lines are rejected: none.
+	for bad in (
+		_SNAPSHOT_LINE + " `injected`",
+		_SNAPSHOT_LINE.replace("top_rss=node:5120", "top_rss=node:5120 <!-- x -->"),
+		_SNAPSHOT_LINE.replace("phase=review_run_reviewers", "phase=#123"),
+		_SNAPSHOT_LINE.replace("phase=review_run_reviewers", "phase=@user"),
+		_SNAPSHOT_LINE + " Fixes #1",
+		_SNAPSHOT_LINE.replace("mem_total_mb=15983", "mem_total_mb=abc"),
+		_SNAPSHOT_LINE.replace("top_rss=node:5120,opencode:2048,python3:300", "top_rss=" + ",".join(f"p{i}:1" for i in range(6))),
+		_SNAPSHOT_LINE + " reason=signal signum=15" + " " * 600,
+		"prefix " + _SNAPSHOT_LINE,
+	):
+		assert _snapshot_from_text(_lost_runner_log(wording, bad)) == "none", bad
+	# A snapshot in an ordinary failure log (no lost-runner wording): None.
+	ordinary = _lost_runner_log("##[error]Process completed with exit code 1.", _SNAPSHOT_LINE)
+	assert _snapshot_from_text(ordinary) is None
+	# Lost-runner wording echoed mid-line by a model does not count.
+	echoed = _lost_runner_log("model said: The runner has received a shutdown signal", _SNAPSHOT_LINE)
+	assert _snapshot_from_text(echoed) is None
+	# The same wording printed by a step at the start of its own line (no
+	# ##[error] marker from the runner) does not count either.
+	for wording in _RUNNER_LOST_WORDINGS:
+		line_start_echo = _lost_runner_log(wording.replace("##[error]", "", 1) + " while testing", _SNAPSHOT_LINE)
+		assert _snapshot_from_text(line_start_echo) is None, wording
+	# An unreadable log prints nothing.
+	assert heal.runner_resource_snapshot_from_log("/nonexistent/heal-snapshot.raw") is None
+	assert heal.valid_runner_resource_snapshot(_SNAPSHOT_LINE) == _SNAPSHOT_LINE
+	assert heal.valid_runner_resource_snapshot(_SNAPSHOT_LINE + "\n") is None
+	assert heal.valid_runner_resource_snapshot(None) is None
+
+
+def test_runner_resource_snapshot_subcommand_prints_result_or_nothing() -> None:
+	with tempfile.TemporaryDirectory(prefix="heal-snapshot-cli-") as tmp_name:
+		tmp = Path(tmp_name)
+		lost = tmp / "lost.raw"
+		lost.write_text(_lost_runner_log(_RUNNER_LOST_WORDINGS[1], _SNAPSHOT_LINE), encoding="utf-8")
+		ordinary = tmp / "ordinary.raw"
+		ordinary.write_text(JOB_LOG, encoding="utf-8")
+		env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+		for path, expected in ((lost, _SNAPSHOT_LINE + "\n"), (ordinary, ""), (tmp / "missing.raw", "")):
+			result = subprocess.run([sys.executable, str(LIB_PATH), "runner-resource-snapshot", "--log-file", str(path)], capture_output=True, text=True, env=env, timeout=60)
+			assert result.returncode == 0, result.stderr
+			assert result.stdout == expected
+
+
+def test_compose_issue_body_renders_last_snapshot_only_when_present() -> None:
+	payload = heal.validate_payload(_autofix_payload())
+	common = dict(payload=payload, diagnosis="## Classification\nworkflow-defect\n\n## Summary\nRunner lost.", fp=FP_HEX, gen=1, root=FP_HEX, classification="workflow-defect", target_branch="stable", max_depth=3, intake_run_url="u")
+	summary = {"run_id": "500", "url": f"https://github.com/{CONSUMER_REPO}/actions/runs/500", "workflow_name": "AI Review", "failing_step": "Run reviewer models"}
+	plain = heal.compose_issue_body(**common, run_summaries=[summary])
+	assert "Last runner resource snapshot" not in plain
+	with_snapshot = heal.compose_issue_body(**common, run_summaries=[{**summary, "last_snapshot": _SNAPSHOT_LINE}])
+	assert f"- **Last runner resource snapshot (untrusted job-log data):** `{_SNAPSHOT_LINE}`" in with_snapshot
+	assert with_snapshot.replace(f"- **Last runner resource snapshot (untrusted job-log data):** `{_SNAPSHOT_LINE}`\n", "") == plain
+	# A forged value is re-checked at render time and shows as none.
+	forged = heal.compose_issue_body(**common, run_summaries=[{**summary, "last_snapshot": "x` @user Fixes #1"}])
+	assert "- **Last runner resource snapshot (untrusted job-log data):** `none`" in forged
+	assert "@user" not in forged
+
+
+def test_intake_lost_runner_job_carries_last_snapshot() -> None:
+	lost_log = JOB_LOG + _lost_runner_log(_RUNNER_LOST_WORDINGS[1], _SNAPSHOT_LINE, _SIGNAL_SNAPSHOT_LINE)
+	result, state_after, _ = _run_intake(_consumer_payload(), _intake_state(job_logs={"9001": lost_log}), diagnosis=DIAG_WORKFLOW_DEFECT)
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert f"WORKFLOW_HEAL runner_lost_snapshot source={CONSUMER_REPO} run=500 job=9001 last_snapshot={_SIGNAL_SNAPSHOT_LINE}" in result.stdout
+	body = _composed_issues(state_after)[0]["body"]
+	assert f"- **Last runner resource snapshot (untrusted job-log data):** `{_SIGNAL_SNAPSHOT_LINE}`" in body
+
+	no_snapshot_log = JOB_LOG + _lost_runner_log(_RUNNER_LOST_WORDINGS[0])
+	result, state_after, _ = _run_intake(_consumer_payload(), _intake_state(job_logs={"9001": no_snapshot_log}), diagnosis=DIAG_WORKFLOW_DEFECT)
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert "runner_lost_snapshot" in result.stdout and "last_snapshot=none" in result.stdout
+	assert "- **Last runner resource snapshot (untrusted job-log data):** `none`" in _composed_issues(state_after)[0]["body"]
+
+	# An ordinary failure log with a snapshot but no lost-runner wording adds nothing.
+	ordinary_log = JOB_LOG + f"2026-09-20T10:00:04.000Z {_SNAPSHOT_LINE}\n"
+	result, state_after, _ = _run_intake(_consumer_payload(), _intake_state(job_logs={"9001": ordinary_log}), diagnosis=DIAG_WORKFLOW_DEFECT)
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert "last_snapshot=" not in result.stdout
+	assert "Last runner resource snapshot" not in _composed_issues(state_after)[0]["body"]

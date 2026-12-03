@@ -1261,16 +1261,16 @@ def _load_stamp(toplevel: Path, head: str) -> dict | None:
 	"""The newest stamp for ``head`` among ``stamp_candidate_paths``, or None.
 
 	A stamp counts only when its ``head`` field equals ``head``. Every
-	candidate must be a regular file, and the final path part is not followed
-	when it is a symlink. A stamp found outside ``stamp_path`` (a shared root
-	such as ``/tmp``) must also be owned by the current user, so another
-	account cannot plant one. The type and owner checks run with ``fstat`` on
-	the same open handle the stamp is read from (opened with ``O_NOFOLLOW``
-	and ``O_NONBLOCK`` where available, and matched by device and inode
-	against the ``lstat`` result), so a file swapped in after the ``lstat`` is
-	skipped instead of read (issue #10543). When several roots hold a stamp,
-	the most recently written one wins, so a re-run replaces an older result
-	in another root.
+	candidate, ``stamp_path`` included (it sits under the shared ``/tmp`` when
+	``TMPDIR`` is unset), must also be a regular file (checked with ``lstat``,
+	so a symlink does not count) owned by the current user, so another account
+	cannot plant or swap one. The stamp is then read from a handle opened
+	with ``O_NOFOLLOW`` and ``O_NONBLOCK`` where available, and only when
+	``fstat`` on that handle shows a regular file whose device and inode match
+	the ``lstat`` result, so a file swapped in after the ``lstat`` is skipped
+	instead of followed or blocked on (issue #10543). When several roots hold
+	a stamp, the most recently written one wins, so a re-run replaces an older
+	result in another root.
 	"""
 	best: tuple[float, dict] | None = None
 	open_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
@@ -1280,6 +1280,8 @@ def _load_stamp(toplevel: Path, head: str) -> dict | None:
 		except OSError:
 			continue
 		if not stat.S_ISREG(info.st_mode):
+			continue
+		if hasattr(os, "getuid") and info.st_uid != os.getuid():
 			continue
 		try:
 			fd = os.open(path, open_flags)
