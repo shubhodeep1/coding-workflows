@@ -324,7 +324,11 @@ for name in "${accounts[@]}"; do
 	transcript="${work}/probe-${name}.jsonl"
 	probe_rc="$(cat -- "${work}/probe-rc-${name}" 2>/dev/null)"
 	[[ "${probe_rc}" =~ ^[0-9]+$ ]] || probe_rc=1
-	record="$(engine_py probe-parse --account "${name}" --exit-code "${probe_rc}" < "${transcript}")" || record="{\"account\": \"${name}\", \"error\": \"probe_failed\"}"
+	# A probe that ended before the CLI ran wrote no transcript; read nothing
+	# instead of printing a redirect error (the record is still probe_failed).
+	probe_input="${transcript}"
+	[ -f "${probe_input}" ] || probe_input=/dev/null
+	record="$(engine_py probe-parse --account "${name}" --exit-code "${probe_rc}" < "${probe_input}")" || record="{\"account\": \"${name}\", \"error\": \"probe_failed\"}"
 	rm -f -- "${transcript}" "${work}/probe-rc-${name}"
 	rm -rf -- "${work}/probe-home-${name}"
 	echo "CLAUDE_POOL probe $(printf '%s' "${record}" | python3 -c 'import json,sys; r=json.load(sys.stdin); print(" ".join(f"{k}={r.get(k)}" for k in ("account","five_hour","seven_day","status","error")))')"
