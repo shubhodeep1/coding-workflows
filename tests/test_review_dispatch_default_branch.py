@@ -789,6 +789,119 @@ class StallJudgeWorkflowOutcomesProvenance(StallJudgeWorkflowOutcomesPrNamed):
 		self.assertEqual(self._outcomes([run], "77", default_branch=""), [])
 
 
+class PrNamedReviewListingMemo(_ShellHarness):
+	"""Issue #10567: the stall in-flight check may reuse a complete PR-named
+	listing from the same poller process; no other caller reads the memo."""
+
+	functions = (
+		(POLLER_SCRIPT, "_direct_inflight_review_run_on_branch"),
+		(POLLER_SCRIPT, "_pr_named_review_dispatch_runs"),
+	) + _PROVENANCE_FNS
+
+	def _two_calls(self, first_prefix: str = "", second_prefix: str = "", between: str = "", **env: str) -> subprocess.CompletedProcess:
+		env.setdefault("GH_WRAPPER_RUNS", _wrapper_runs([_named_run(12, run_id=5)]))
+		return self.run_bash(
+			f"""
+			rc1=0; rc2=0
+			a="$({first_prefix} _pr_named_review_dispatch_runs 12)" || rc1=$?
+			echo "listing_calls_after_first=$(grep -c '/actions/' "${{GH_LOG}}" || true)"
+			{between}
+			b="$({second_prefix} _pr_named_review_dispatch_runs 12)" || rc2=$?
+			echo "listing_calls_after_second=$(grep -c '/actions/' "${{GH_LOG}}" || true)"
+			printf 'a=%s rc1=%s\\nb=%s rc2=%s\\n' "${{a}}" "${{rc1}}" "${{b}}" "${{rc2}}"
+			""",
+			**env,
+		)
+
+	@staticmethod
+	def _counts(stdout: str) -> tuple[int, int]:
+		first = int(re.search(r"listing_calls_after_first=(\d+)", stdout).group(1))
+		second = int(re.search(r"listing_calls_after_second=(\d+)", stdout).group(1))
+		return first, second
+
+	def test_scoped_second_call_reuses_the_listing(self) -> None:
+		result = self._two_calls(second_prefix="_PNR_MEMO_SCOPE=stall_inflight")
+		first, second = self._counts(result.stdout)
+		self.assertEqual(first, 2, result.stderr)
+		self.assertEqual(second, first, result.stderr)
+		self.assertIn("PR_NAMED_REVIEW_RUNS pr=12 outcome=memo_hit age=", result.stderr)
+		a_line = next(line for line in result.stdout.splitlines() if line.startswith("a="))
+		b_line = next(line for line in result.stdout.splitlines() if line.startswith("b="))
+		self.assertEqual(a_line.split(" rc1=")[0][2:], b_line.split(" rc2=")[0][2:])
+		self.assertEqual([r["databaseId"] for r in json.loads(b_line.split(" rc2=")[0][2:])], [5])
+		self.assertTrue(b_line.endswith("rc2=0"))
+
+	def test_unscoped_callers_never_read_the_memo(self) -> None:
+		result = self._two_calls()
+		first, second = self._counts(result.stdout)
+		self.assertEqual((first, second), (2, 4), result.stderr)
+		self.assertNotIn("memo_hit", result.stderr)
+
+	def test_incomplete_listing_is_not_memoized(self) -> None:
+		result = self._two_calls(
+			first_prefix="GH_API_FAIL=ai-review.yml:1", second_prefix="_PNR_MEMO_SCOPE=stall_inflight",
+		)
+		first, second = self._counts(result.stdout)
+		self.assertEqual((first, second), (2, 4), result.stderr)
+		self.assertNotIn("memo_hit", result.stderr)
+		self.assertIn("rc1=1", result.stdout)
+		self.assertIn("rc2=0", result.stdout)
+
+	def test_ttl_zero_turns_the_memo_off(self) -> None:
+		result = self._two_calls(second_prefix="_PNR_MEMO_SCOPE=stall_inflight", STALL_INFLIGHT_PR_NAMED_MEMO_SECS="0")
+		first, second = self._counts(result.stdout)
+		self.assertEqual((first, second), (2, 4), result.stderr)
+		self.assertEqual(list(self.tmp.glob("pnr_memo.*")), [])
+
+	def test_expired_or_garbled_memo_is_ignored(self) -> None:
+		for between in (
+			'for f in "${TMPDIR}"/pnr_memo.*.json; do jq -c \'.epoch -= 600\' "$f" > "$f.x" && mv "$f.x" "$f"; done',
+			'for f in "${TMPDIR}"/pnr_memo.*.json; do printf \'not json\' > "$f"; done',
+			'for f in "${TMPDIR}"/pnr_memo.*.json; do printf \'{"runs":"x","epoch":1}\' > "$f"; done',
+			'for f in "${TMPDIR}"/pnr_memo.*.json; do jq -c \'.default_branch = "other"\' "$f" > "$f.x" && mv "$f.x" "$f"; done',
+		):
+			with self.subTest(between=between[:60]):
+				self.gh_log.write_text("", encoding="utf-8")
+				for stale in self.tmp.glob("pnr_memo.*"):
+					stale.unlink()
+				result = self._two_calls(second_prefix="_PNR_MEMO_SCOPE=stall_inflight", between=between)
+				first, second = self._counts(result.stdout)
+				self.assertEqual((first, second), (2, 4), result.stderr)
+				self.assertNotIn("memo_hit", result.stderr)
+
+	def test_direct_check_reuses_the_listing_across_prs(self) -> None:
+		result = self.run_bash(
+			"""
+			a="$(_direct_inflight_review_run_on_branch "ai/issue-7" "55")"
+			b="$(_direct_inflight_review_run_on_branch "ai/issue-8" "56")"
+			printf 'a=%s\\nb=%s\\n' "${a}" "${b}"
+			""",
+			GH_BRANCH_LIST="[]",
+			GH_WRAPPER_RUNS=_wrapper_runs([_named_run(55, run_id=9055), _named_run(56, run_id=9056)]),
+			REVIEW_RUN_MAX_RUNTIME_MINUTES="240",
+		)
+		self.assertIn("a=9055\nb=9056", result.stdout, result.stderr)
+		self.assertEqual(len(_api_calls(self.gh_calls())), 2, self.gh_calls())
+		self.assertEqual(result.stderr.count("outcome=memo_hit"), 1)
+		# The branch listing is still read for every branch.
+		self.assertEqual(sum(1 for c in self.gh_calls() if c[:2] == ["run", "list"]), 2)
+
+	def test_direct_check_listing_incomplete_is_unchanged(self) -> None:
+		result = self.run_bash(
+			"""
+			a="$(_direct_inflight_review_run_on_branch "ai/issue-7" "55")"
+			b="$(_direct_inflight_review_run_on_branch "ai/issue-8" "56")"
+			printf 'a=%s\\nb=%s\\n' "${a}" "${b}"
+			""",
+			GH_BRANCH_LIST="[]",
+			GH_WRAPPER_RUNS=_wrapper_runs([_named_run(55)]),
+			GH_API_FAIL="ai-review.yml:1",
+			REVIEW_RUN_MAX_RUNTIME_MINUTES="240",
+		)
+		self.assertIn("a=listing-incomplete\nb=listing-incomplete", result.stdout, result.stderr)
+		self.assertNotIn("memo_hit", result.stderr)
+		self.assertEqual(list(self.tmp.glob("pnr_memo.*")), [])
+
 class MergeTrainDispatchDefaultBranch(_ShellHarness):
 	functions = ((MERGE_TRAIN_SCRIPT, "_mt_dispatch_review"),)
 

@@ -488,7 +488,9 @@ gh_call_counter_summary
 	lines = result.stdout.splitlines()
 	assert lines[0] == ("GH_PAT_BUDGET phase=end workflow=review_autofix job=gate remaining=80 reset=1000 used_in_job=20 "
 		"calls_in_job=1 paginated_in_job=1 calls_by_token=pat:1,github_token:0,other:0")
-	assert lines[1].startswith("calls_in_job=2 ")
+	# Issue #10567: the per-step line follows the unchanged GH_PAT_BUDGET line.
+	assert lines[1] == "GH_PAT_STEP_CALLS job=gate top=unknown:1"
+	assert lines[2].startswith("calls_in_job=2 ")
 	headers = ("HTTP/2 200\r\nx-ratelimit-resource: core\r\nx-ratelimit-remaining: 65\r\n"
 		"x-ratelimit-reset: 3000\r\n\r\n" + json.dumps({"resources": {"core": {"remaining": 20, "reset": 4000}}}))
 	result = subprocess.run(["bash", "-c", script], env={**os.environ, "PHASE": "start", "FAKE_BUDGET": headers},

@@ -135,6 +135,13 @@ jobs:
       # The poller resumes its own judges on a later tick (issue #7370), so
       # a capacity wait records the tracker only, never an item to re-run.
       CLAUDE_CAPACITY_WAIT_ITEM_KIND: none
+      # Issue #10567: GH_PAT budget switches for optional poll work
+      # (gh_poll_optional_step_gate in scripts/gh_helpers.sh). Optional steps
+      # defer while core remaining is below the floor (0 turns it off); with
+      # N > 1, scheduled idle ticks run the standalone sweeps every Nth tick.
+      POLL_OPTIONAL_PAT_FLOOR: ${{ vars.POLL_OPTIONAL_PAT_FLOOR || '1500' }}
+      POLL_IDLE_SWEEP_EVERY_N_TICKS: ${{ vars.POLL_IDLE_SWEEP_EVERY_N_TICKS || '1' }}
+      STALL_INFLIGHT_PR_NAMED_MEMO_SECS: ${{ vars.STALL_INFLIGHT_PR_NAMED_MEMO_SECS || '120' }}
     steps:
       - name: Create runtime workspace
         run: |
@@ -312,6 +319,7 @@ jobs:
           exit 0
 
       - name: Release merge-queued PRs (merge train backstop)
+        id: merge_train_release
         # Runs on EVERY tick, before the tracking-issue gate below exits early
         # for repos with no active orchestrator project, because the merge
         # train (scripts/review_merge_train.sh) also serializes standalone
@@ -1581,6 +1589,7 @@ jobs:
           restore-keys: queue-backpressure-state-v1-
 
       - name: Process each tracking issue
+        id: process_tracking
         if: steps.find_tracking.outputs.has_work == 'true'
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
@@ -1885,6 +1894,7 @@ jobs:
       # turns it off. continue-on-error keeps a recovery failure from skipping
       # the latch-release and unblock-scan sweeps that follow on idle ticks.
       - name: Run standalone stall recovery without active projects
+        id: standalone_stall_recovery
         # validate_env and stage_support are continue-on-error on idle ticks;
         # a missing key or a staging failure skips recovery (issue #7183).
         # validate_env is skipped when ENABLE_STANDALONE_STALL_RECOVERY is off.
@@ -2106,6 +2116,14 @@ jobs:
           STANDALONE_RECOVERY_SWEEP_ONLY: "true"
         run: |
           set -euo pipefail
+          # Issue #10567: optional work, deferred below POLL_OPTIONAL_PAT_FLOOR
+          # and skipped off-tick when POLL_IDLE_SWEEP_EVERY_N_TICKS > 1.
+          # The subshell keeps the helper out of this step; an older staged
+          # helper without the gate runs the step as before.
+          if [ -f scripts/gh_helpers.sh ] && grep -q '^gh_poll_optional_step_gate()' scripts/gh_helpers.sh \
+            && ! ( source scripts/gh_helpers.sh || exit 0; gh_poll_optional_step_gate standalone_stall_recovery idle ); then
+            exit 0
+          fi
           # Consumers pinned to older support commits may not have this
           # sweep-only mode yet; never launch the full poller from here.
           if ! grep -qF 'if _is_truthy "${STANDALONE_RECOVERY_SWEEP_ONLY:-false}"; then' scripts/orchestrate_poll_process.sh; then
@@ -2149,6 +2167,7 @@ jobs:
         run: ALERT_MSG_LEVEL="${ALERT_MSG_LEVEL:-${STAGED_SUPPORT_LATCH_ALERT_MSG_LEVEL}}" bash scripts/orchestrate_poll_process.sh
 
       - name: Run unblock scan without active projects
+        id: unblock_scan
         if: ${{ !cancelled() && steps.find_tracking.outcome == 'success' && steps.find_tracking.outputs.has_work != 'true' }}
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
@@ -2201,12 +2220,22 @@ jobs:
           PLAN_FILES_TOUCHED_GATE_ENABLED: ${{ vars.PLAN_FILES_TOUCHED_GATE_ENABLED || 'true' }}
           SCOPE_GUARD_AUTO_ALLOW_PATHS: ${{ vars.SCOPE_GUARD_AUTO_ALLOW_PATHS || 'changelog.d/*.md,tests/fixtures/**' }}
           PYTHONDONTWRITEBYTECODE: "1"
-        run: bash scripts/orchestrate_poll_process.sh
+        run: |
+          # Issue #10567: optional work, deferred below POLL_OPTIONAL_PAT_FLOOR
+          # and skipped off-tick when POLL_IDLE_SWEEP_EVERY_N_TICKS > 1.
+          # The subshell keeps the helper out of this step; an older staged
+          # helper without the gate runs the step as before.
+          if [ -f scripts/gh_helpers.sh ] && grep -q '^gh_poll_optional_step_gate()' scripts/gh_helpers.sh \
+            && ! ( source scripts/gh_helpers.sh || exit 0; gh_poll_optional_step_gate unblock_scan idle ); then
+            exit 0
+          fi
+          bash scripts/orchestrate_poll_process.sh
 
       # Standalone PR conflict and noop-suspicious recovery sweeps (issue
       # #7177). With a tracking issue they run inline at the end of "Process
       # each tracking issue"; without one this step runs only those sweeps.
       - name: Run standalone PR sweeps without active projects
+        id: standalone_pr_sweeps
         if: steps.find_tracking.outputs.has_work != 'true'
         # Staging is continue-on-error on idle ticks; a sweep failure must not
         # skip the worktree registry GC that follows.
@@ -2253,6 +2282,14 @@ jobs:
           PYTHONDONTWRITEBYTECODE: "1"
         run: |
           set -euo pipefail
+          # Issue #10567: optional work, deferred below POLL_OPTIONAL_PAT_FLOOR
+          # and skipped off-tick when POLL_IDLE_SWEEP_EVERY_N_TICKS > 1.
+          # The subshell keeps the helper out of this step; an older staged
+          # helper without the gate runs the step as before.
+          if [ -f scripts/gh_helpers.sh ] && grep -q '^gh_poll_optional_step_gate()' scripts/gh_helpers.sh \
+            && ! ( source scripts/gh_helpers.sh || exit 0; gh_poll_optional_step_gate standalone_pr_sweeps idle ); then
+            exit 0
+          fi
           # Staging is continue-on-error on these ticks, and a poller from an
           # older support commit would ignore the flag and run every post-loop
           # sweep; never launch the full poller from here.
@@ -2363,6 +2400,14 @@ jobs:
           PYTHONDONTWRITEBYTECODE: "1"
         run: |
           set -euo pipefail
+          # Issue #10567: optional work, deferred below POLL_OPTIONAL_PAT_FLOOR.
+          # The subshell keeps the helper out of this step; an older staged
+          # helper without the gate runs the step as before.
+          if [ -f scripts/gh_helpers.sh ] && grep -q '^gh_poll_optional_step_gate()' scripts/gh_helpers.sh \
+            && ! ( source scripts/gh_helpers.sh || exit 0; gh_poll_optional_step_gate consumer_health ); then
+            echo "deferred=true" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
           # "Stage workflow support files" removes .codex-workflow-src-main
           # earlier in this job, so the verified support checkout is the only source.
           src=".codex-workflow-src"
@@ -2380,7 +2425,7 @@ jobs:
             bash scripts/consumer_health_check.sh
 
       - name: Record today's consumer health check
-        if: github.repository == 'shubhodeep1/coding-workflows' && steps.consumer_health_date.outputs.day != '' && steps.consumer_health.outcome == 'success'
+        if: github.repository == 'shubhodeep1/coding-workflows' && steps.consumer_health_date.outputs.day != '' && steps.consumer_health.outcome == 'success' && steps.consumer_health.outputs.deferred != 'true'
         continue-on-error: true
         uses: actions/cache/save@v6
         with:
@@ -2405,6 +2450,7 @@ jobs:
       # this one. The 300-second force-tick cooldown per tracking issue stops
       # a chain from polling a project more than once every 5 minutes.
       - name: Queue a follow-up poll after progress
+        id: followup_poll
         if: success() && steps.find_tracking.outputs.has_work == 'true'
         # Best effort: the tick's work is already persisted, and cron remains the fallback.
         continue-on-error: true
@@ -2512,10 +2558,18 @@ jobs:
           if-no-files-found: error
 
       - name: Publish state snapshot branch
+        id: state_snapshot_publish
         if: ${{ always() && env.STATE_SNAPSHOT_ARTIFACT_ENABLED != 'false' && env.STATE_SNAPSHOT_BRANCH_ENABLED == 'true' }}
         shell: bash
         run: |
           set -euo pipefail
+          # Issue #10567: optional work, deferred below POLL_OPTIONAL_PAT_FLOOR.
+          # The subshell keeps the helper out of this step; an older staged
+          # helper without the gate runs the step as before.
+          if [ -f scripts/gh_helpers.sh ] && grep -q '^gh_poll_optional_step_gate()' scripts/gh_helpers.sh \
+            && ! ( source scripts/gh_helpers.sh || exit 0; gh_poll_optional_step_gate state_snapshot_publish ); then
+            exit 0
+          fi
 
           SNAPSHOT_FILE="${RUNTIME_DIR}/state-snapshot/state.json"
           if [ ! -s "${SNAPSHOT_FILE}" ]; then

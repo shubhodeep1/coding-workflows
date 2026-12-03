@@ -216,7 +216,12 @@ def test_unblock_scan_runs_without_tracking_issues() -> None:
 	assert "TG_ADMIN_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID || '' }}" in step
 	assert "ALERT_MSG_LEVEL: ${{ env.ALERT_MSG_LEVEL || vars.ALERT_MSG_LEVEL || 'WARNING' }}" in step
 	assert 'PYTHONDONTWRITEBYTECODE: "1"' in step
-	assert "run: bash scripts/orchestrate_poll_process.sh" in step
+	# Issue #10567: the body is a block so the optional-step gate runs first.
+	assert "        run: |\n" in step
+	assert "\n          bash scripts/orchestrate_poll_process.sh\n" in step
+	assert step.index("gh_poll_optional_step_gate unblock_scan idle") < step.index(
+		"\n          bash scripts/orchestrate_poll_process.sh\n"
+	)
 	for name, default in (
 		("UNBLOCK_JUDGE_ENABLED", "true"),
 		("UNBLOCK_JUDGE_MAX_DISPATCH_PER_TICK", "5"),
@@ -428,7 +433,12 @@ def test_standalone_pr_sweeps_run_without_tracking_issues() -> None:
 	assert "::warning::Standalone PR sweep-only support is not yet staged." in step
 	assert "bash scripts/orchestrate_poll_process.sh" in step
 	assert 'if _is_truthy "${STANDALONE_PR_SWEEP_ONLY:-false}"; then' in poller
-	assert 'if [ "${STANDALONE_PR_SWEEP_ONLY_ACTIVE}" != "true" ]; then\n  run_standalone_stall_recovery' in poller
+	# Issue #10567: full-poller recovery is gated as optional work.
+	assert (
+		'if [ "${STANDALONE_PR_SWEEP_ONLY_ACTIVE}" != "true" ]; then\n'
+		"  if _poll_optional_step_allowed standalone_stall_recovery; then\n"
+		"    run_standalone_stall_recovery"
+	) in poller
 	assert poller.rstrip().endswith("_standalone_sweep_alert_level_restore")
 	yaml.safe_load(wf)
 

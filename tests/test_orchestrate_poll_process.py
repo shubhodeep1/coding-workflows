@@ -33641,8 +33641,15 @@ def test_persist_postmerge_runs_once_per_tick_on_idle_and_full_paths():
 	assert 'prime_phase_concurrency_snapshot ".github/ai/concurrency_caps.yml"' in script[unblock:unblock_end]
 	sweep = script.index('if _is_truthy "${STANDALONE_RECOVERY_SWEEP_ONLY:-false}"; then')
 	assert "run_persist_postmerge_verify" not in script[sweep:script.index("  exit 0\nfi\n", sweep)]
-	post_loop = script.index('if [ "${STANDALONE_PR_SWEEP_ONLY_ACTIVE}" != "true" ]; then\n  run_standalone_stall_recovery\n')
-	assert script.index(call, post_loop) == post_loop + len('if [ "${STANDALONE_PR_SWEEP_ONLY_ACTIVE}" != "true" ]; then\n  run_standalone_stall_recovery\n')
+	# Issue #10567: recovery is gated as optional work; the verify call is not.
+	post_loop_head = (
+		'if [ "${STANDALONE_PR_SWEEP_ONLY_ACTIVE}" != "true" ]; then\n'
+		"  if _poll_optional_step_allowed standalone_stall_recovery; then\n"
+		"    run_standalone_stall_recovery\n"
+		"  fi\n"
+	)
+	post_loop = script.index(post_loop_head)
+	assert script.index(call, post_loop) == post_loop + len(post_loop_head)
 	assert script.index("run_persist_postmerge_verify() {") < unblock
 	func = _extract_bash_function(script, "run_persist_postmerge_verify() {")
 	assert "_load_actions_runs_cached >" in func and 'phase_cap_can_dispatch "ai:planning" retrigger_plan' in func

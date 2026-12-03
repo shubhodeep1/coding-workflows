@@ -1004,7 +1004,9 @@ _gh_call_counter_write_shim()
 # subcommand when it is a known gh command (else `other`), whether
 # --paginate was given, and which token variable is in effect. The token is
 # classified by variable name only; no argument, token or other value is
-# ever written. Then the next gh on PATH is exec'd (the comment-signing shim
+# ever written. Issue #10567 adds a trailing step=<id> field: the runner's
+# GITHUB_ACTION (the step id), with every character outside [A-Za-z0-9_-]
+# replaced by `_`, cut to 64 characters, `unknown` when empty. Then the next gh on PATH is exec'd (the comment-signing shim
 # or the real binary), so exit code, stdout, stderr and stdin pass through.
 # The target is found on every call and skips counter dirs, so the shim can
 # never exec itself and never bypasses the comment-signing shim.
@@ -1053,7 +1055,11 @@ case "${GH_CALL_COUNTER_TOKEN_KIND:-}" in
 		fi
 		;;
 esac
-{ printf 'v1 cmd=%s paginate=%s token=%s\n' "${_gcc_cmd}" "${_gcc_paginate}" "${_gcc_token}" \
+_gcc_step="${GITHUB_ACTION:-}"
+_gcc_step="${_gcc_step//[!A-Za-z0-9_-]/_}"
+_gcc_step="${_gcc_step:0:64}"
+[ -n "${_gcc_step}" ] || _gcc_step="unknown"
+{ printf 'v1 cmd=%s paginate=%s token=%s step=%s\n' "${_gcc_cmd}" "${_gcc_paginate}" "${_gcc_token}" "${_gcc_step}" \
 	>> "${GH_CALL_COUNTER_LOG:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/gh_call_counter.log}"; } 2>/dev/null || true
 exec "${_gcc_target}" "$@"
 GH_CALL_COUNTER_SHIM
@@ -1067,16 +1073,68 @@ _gh_call_counter_write_summary()
 # shim; kept byte-identical by tests/test_gh_call_counter.py.
 # Prints one line of GH_PAT_BUDGET end-line keys from the job's counter log:
 #   calls_in_job=<n> paginated_in_job=<n> calls_by_token=pat:<n>,github_token:<n>,other:<n>
-# Lines that do not match the shim's exact format are skipped. A missing or
+# Lines that do not match the shim's exact format are skipped; lines with or
+# without the trailing step=<id> field (issue #10567) both count. A missing or
 # unreadable log prints the three keys as `unknown`. Always exits 0.
+#
+# `--steps <job>` (issue #10567) prints one line instead:
+#   GH_PAT_STEP_CALLS job=<job> top=<step>:<n>,...
+# the top 5 steps by calls (ties by step name), lines without a step field
+# counted as `unknown`; `top=none` when no line matches, `top=unknown` for a
+# missing or unreadable log. <job> is sanitized like the shim's step field.
+# POSIX awk only (mawk has no asort). Always exits 0.
 _gcc_unknown='calls_in_job=unknown paginated_in_job=unknown calls_by_token=unknown'
 _gcc_log="${GH_CALL_COUNTER_LOG:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/gh_call_counter.log}"
+if [ "${1:-}" = "--steps" ]; then
+	_gcc_job="${2:-}"
+	_gcc_job="${_gcc_job//[!A-Za-z0-9_-]/_}"
+	_gcc_job="${_gcc_job:0:64}"
+	[ -n "${_gcc_job}" ] || _gcc_job="unknown"
+	if [ ! -f "${_gcc_log}" ] || [ ! -r "${_gcc_log}" ]; then
+		printf 'GH_PAT_STEP_CALLS job=%s top=unknown\n' "${_gcc_job}"
+		exit 0
+	fi
+	_gcc_top="$(awk '
+		/^v1 cmd=[a-z-]+ paginate=[01] token=(pat|github_token|other)( step=[A-Za-z0-9_-]+)?$/ {
+			s = "unknown"
+			if (NF >= 5) {
+				s = $5
+				sub(/^step=/, "", s)
+			}
+			n[s]++
+		}
+		END {
+			out = ""
+			for (r = 1; r <= 5; r++) {
+				best = ""
+				bc = 0
+				for (s in n) {
+					if (s in used) continue
+					if (n[s] > bc || (n[s] == bc && s < best)) {
+						best = s
+						bc = n[s]
+					}
+				}
+				if (bc == 0) break
+				used[best] = 1
+				out = out (out == "" ? "" : ",") best ":" bc
+			}
+			if (out == "") out = "none"
+			print out
+		}' "${_gcc_log}" 2>/dev/null)" || _gcc_top=""
+	case "${_gcc_top}" in
+		none|[A-Za-z0-9_-]*:[0-9]*) ;;
+		*) _gcc_top="unknown" ;;
+	esac
+	printf 'GH_PAT_STEP_CALLS job=%s top=%s\n' "${_gcc_job}" "${_gcc_top}"
+	exit 0
+fi
 if [ ! -f "${_gcc_log}" ] || [ ! -r "${_gcc_log}" ]; then
 	printf '%s\n' "${_gcc_unknown}"
 	exit 0
 fi
 _gcc_out="$(awk '
-	/^v1 cmd=[a-z-]+ paginate=[01] token=(pat|github_token|other)$/ {
+	/^v1 cmd=[a-z-]+ paginate=[01] token=(pat|github_token|other)( step=[A-Za-z0-9_-]+)?$/ {
 		calls++
 		if ($3 == "paginate=1") paginated++
 		sub(/^token=/, "", $4)
@@ -1181,6 +1239,29 @@ gh_call_counter_summary()
 	fi
 	return 0
 }
+# Issue #10567: print the job's per-step attribution line (always one line):
+#   GH_PAT_STEP_CALLS job=<job> top=<step>:<n>,...   (top 5 steps by calls)
+# top=none when the log has no counted line, top=unknown when the counter is
+# not installed, the log is missing, or the output does not match. No API
+# call. gh_pat_budget end prints it after the GH_PAT_BUDGET line, whose keys
+# stay unchanged.
+gh_call_counter_step_summary()
+{
+	local _gcss_job="${1:-}" _gcss_out=""
+	local _gcss_re='^GH_PAT_STEP_CALLS job=[A-Za-z0-9_-]+ top=(none|unknown|[A-Za-z0-9_-]+:[0-9]+(,[A-Za-z0-9_-]+:[0-9]+){0,4})$'
+	_gcss_job="${_gcss_job//[!A-Za-z0-9_-]/_}"
+	_gcss_job="${_gcss_job:0:64}"
+	[ -n "${_gcss_job}" ] || _gcss_job="unknown"
+	if command -v gh-call-counter-summary >/dev/null 2>&1; then
+		_gcss_out="$(gh-call-counter-summary --steps "${_gcss_job}" 2>/dev/null)" || _gcss_out=""
+	fi
+	if [[ "${_gcss_out}" =~ ${_gcss_re} ]]; then
+		printf '%s\n' "${_gcss_out}"
+	else
+		printf 'GH_PAT_STEP_CALLS job=%s top=unknown\n' "${_gcss_job}"
+	fi
+	return 0
+}
 _ai_comment_sig_activate
 # Activate-only mode: a script that posts comments but does not otherwise use
 # these helpers runs `AI_COMMENT_SIG_ACTIVATE_ONLY=1 source .../gh_helpers.sh`
@@ -1195,12 +1276,16 @@ fi
 # concurrently. /rate_limit does not debit the primary REST allowance.
 gh_pat_budget()
 {
-	local phase="$1" workflow="$2" job="$3" snapshot_file="$4" response payload header_resource header_remaining header_reset remaining reset used="unknown" previous_remaining previous_reset counter_keys=""
+	local phase="$1" workflow="$2" job="$3" snapshot_file="$4" response payload header_resource header_remaining header_reset remaining reset used="unknown" previous_remaining previous_reset counter_keys="" step_calls_line=""
 	case "${phase}" in start|end) ;; *) return 1 ;; esac
 	# Issue #9887: read the job's own gh call count before the rate_limit
-	# read below, so the budget read itself is not counted.
+	# read below, so the budget read itself is not counted. Issue #10567:
+	# the per-step line is read at the same point, for the same reason.
 	if [ "${phase}" = "end" ]; then
 		counter_keys="$(gh_call_counter_summary)"
+		if declare -F gh_call_counter_step_summary >/dev/null 2>&1; then
+			step_calls_line="$(gh_call_counter_step_summary "${job}")" || step_calls_line=""
+		fi
 	fi
 	remaining="unknown"
 	reset="unknown"
@@ -1244,10 +1329,99 @@ gh_pat_budget()
 	if [ "${phase}" = "end" ]; then
 		printf 'GH_PAT_BUDGET phase=%s workflow=%s job=%s remaining=%s reset=%s used_in_job=%s %s\n' \
 			"${phase}" "${workflow}" "${job}" "${remaining}" "${reset}" "${used}" "${counter_keys}"
+		# Issue #10567: a separate line, so the GH_PAT_BUDGET keys stay unchanged.
+		if [ -n "${step_calls_line}" ]; then
+			printf '%s\n' "${step_calls_line}"
+		fi
 		return 0
 	fi
 	printf 'GH_PAT_BUDGET phase=%s workflow=%s job=%s remaining=%s reset=%s used_in_job=%s\n' \
 		"${phase}" "${workflow}" "${job}" "${remaining}" "${reset}" "${used}"
+	return 0
+}
+
+# ---------------------------------------------------------------
+# Optional poll-step gate (issue #10567, GH_PAT budget).
+#
+# gh_poll_optional_step_gate <step_id> [idle]
+# Returns 0 to run an optional poll step, 1 to skip it. Optional steps are
+# the standalone stall recovery, the unblock scan, the standalone PR sweeps,
+# the close-merged sweep, the daily consumer health check and the state
+# snapshot publish. The merge-train release, tracking-issue processing and
+# the follow-up poll are never gated.
+#
+# 1. Idle backoff (only with `idle`): POLL_IDLE_SWEEP_EVERY_N_TICKS = N
+#    (default 1; anything but a positive integer becomes 1). Only when N > 1
+#    and GITHUB_EVENT_NAME=schedule (in a called workflow, the caller's
+#    event, so dispatched and event-driven runs always go ahead): the tick is
+#    floor(epoch / 900) (_gh_poll_idle_tick_index) and the step runs only
+#    when tick % N == 0. Logs
+#      POLL_IDLE_SWEEP outcome=run|skip tick=<n> every=<N> step=<id>
+#    No state and no API call.
+# 2. Budget floor: POLL_OPTIONAL_PAT_FLOOR (default 1500; 0 turns the floor
+#    off; anything but a non-negative integer becomes 1500). Extends the
+#    existing low-budget mechanism instead of competing with it: an active
+#    core breaker (gh_rate_limit_breaker_active) defers the step without a
+#    read; otherwise one `gh api rate_limit` read (does not count against the
+#    core budget) gives core remaining. Logs
+#      POLL_BUDGET_DEFER step=<id> remaining=<n|unknown> floor=<n> outcome=deferred|run [reason=breaker|floor]
+#    Below the floor the step is deferred. A failed or non-numeric read runs
+#    the step (fail open, remaining=unknown); the gate never trips the breaker.
+# API calls (§14): at most one rate_limit read per call, no REST core cost.
+# Audited existing calls: gh_pat_budget reads rate_limit only at job start
+# and end, so no cached value is fresh enough for a mid-job step decision.
+# Log lines go to stdout.
+# ---------------------------------------------------------------
+_gh_poll_idle_tick_index()
+{
+	local _gpit_epoch="${1:-}"
+	[[ "${_gpit_epoch}" =~ ^[0-9]{1,12}$ ]] || return 1
+	printf '%s\n' "$(( 10#${_gpit_epoch} / 900 ))"
+	return 0
+}
+gh_poll_optional_step_gate()
+{
+	local _gpg_step="${1:-}" _gpg_mode="${2:-}" _gpg_every="" _gpg_tick="" _gpg_floor="" _gpg_remaining=""
+	_gpg_step="${_gpg_step//[!A-Za-z0-9_-]/_}"
+	_gpg_step="${_gpg_step:0:64}"
+	[ -n "${_gpg_step}" ] || _gpg_step="unknown"
+	if [ "${_gpg_mode}" = "idle" ]; then
+		_gpg_every="${POLL_IDLE_SWEEP_EVERY_N_TICKS:-1}"
+		[[ "${_gpg_every}" =~ ^[1-9][0-9]{0,5}$ ]] || _gpg_every=1
+		if [ "${_gpg_every}" -gt 1 ] && [ "${GITHUB_EVENT_NAME:-}" = "schedule" ]; then
+			_gpg_tick="$(_gh_poll_idle_tick_index "$(date +%s 2>/dev/null || echo "")")" || _gpg_tick=""
+			if [[ "${_gpg_tick}" =~ ^[0-9]+$ ]]; then
+				if [ $(( _gpg_tick % _gpg_every )) -ne 0 ]; then
+					echo "POLL_IDLE_SWEEP outcome=skip tick=${_gpg_tick} every=${_gpg_every} step=${_gpg_step}"
+					return 1
+				fi
+				echo "POLL_IDLE_SWEEP outcome=run tick=${_gpg_tick} every=${_gpg_every} step=${_gpg_step}"
+			else
+				echo "POLL_IDLE_SWEEP outcome=run tick=unknown every=${_gpg_every} step=${_gpg_step}"
+			fi
+		fi
+	fi
+	_gpg_floor="${POLL_OPTIONAL_PAT_FLOOR:-1500}"
+	[[ "${_gpg_floor}" =~ ^[0-9]{1,9}$ ]] || _gpg_floor=1500
+	_gpg_floor=$(( 10#${_gpg_floor} ))
+	if [ "${_gpg_floor}" -eq 0 ]; then
+		return 0
+	fi
+	if declare -F gh_rate_limit_breaker_active >/dev/null 2>&1 && gh_rate_limit_breaker_active core; then
+		echo "POLL_BUDGET_DEFER step=${_gpg_step} remaining=unknown floor=${_gpg_floor} outcome=deferred reason=breaker"
+		return 1
+	fi
+	_gpg_remaining="$(gh api rate_limit --jq '.resources.core.remaining' 2>/dev/null | tr -d '[:space:]')" || _gpg_remaining=""
+	if ! [[ "${_gpg_remaining}" =~ ^[0-9]{1,9}$ ]]; then
+		echo "POLL_BUDGET_DEFER step=${_gpg_step} remaining=unknown floor=${_gpg_floor} outcome=run"
+		return 0
+	fi
+	_gpg_remaining=$(( 10#${_gpg_remaining} ))
+	if [ "${_gpg_remaining}" -lt "${_gpg_floor}" ]; then
+		echo "POLL_BUDGET_DEFER step=${_gpg_step} remaining=${_gpg_remaining} floor=${_gpg_floor} outcome=deferred reason=floor"
+		return 1
+	fi
+	echo "POLL_BUDGET_DEFER step=${_gpg_step} remaining=${_gpg_remaining} floor=${_gpg_floor} outcome=run"
 	return 0
 }
 

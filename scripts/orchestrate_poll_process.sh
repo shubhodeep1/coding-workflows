@@ -21543,6 +21543,11 @@ _direct_inflight_review_run_on_branch()
 	' 2>/dev/null || echo "")"
 	if [ -z "${_di_match}" ] && [[ "${_di_pr}" =~ ^[1-9][0-9]*$ ]]; then
 		local _di_pr_named_json="" _di_pr_named_rc=0
+		# Issue #10567: this cache-miss fallback may reuse a complete PR-named
+		# listing from the last STALL_INFLIGHT_PR_NAMED_MEMO_SECS seconds (the
+		# listing reads the same wrapper pages for every PR). Dynamic scope
+		# carries the flag into the callee; other callers never read the memo.
+		local _PNR_MEMO_SCOPE="stall_inflight"
 		_di_pr_named_json="$(_pr_named_review_dispatch_runs "${_di_pr}")" || _di_pr_named_rc=$?
 		if [ "${_di_pr_named_rc}" -ne 0 ]; then
 			echo "STALL_INFLIGHT_DIRECT_CHECK branch=${_di_branch} pr=${_di_pr} rc=${_di_pr_named_rc} runs=${_di_runs_total} live=${_di_runs_live} matched=0 outcome=pr_named_listing_incomplete" >&2
@@ -34732,6 +34737,18 @@ JQ_DEF
 #            An unresolvable default branch (issue #6629) is reported before
 #            any listing call; _review_run_default_branch makes at most one
 #            extra `GET repos/<repo>` per poller process.
+# Memo (issue #10567): a complete listing (the runs before the PR filter)
+#            is written to ${TMPDIR:-/tmp}/pnr_memo.<pid>.<window>.json
+#            ({epoch, window, default_branch, runs}; mktemp then mv). It is
+#            read back only when the caller sets _PNR_MEMO_SCOPE=stall_inflight
+#            (_direct_inflight_review_run_on_branch), the default branch and
+#            window match, and it is at most STALL_INFLIGHT_PR_NAMED_MEMO_SECS
+#            old (default 120; 0 turns the memo off; anything but an integer
+#            becomes 120). A hit makes no listing call, keeps the same trust
+#            filter and return contract, and logs
+#            PR_NAMED_REVIEW_RUNS pr=<N> outcome=memo_hit age=<s>
+#            on stderr. An incomplete listing is never written, and a memo
+#            that does not parse as {runs: array} is ignored.
 #
 # Usage: _pr_named_review_dispatch_runs <pr_number> [lookback_minutes]
 _pr_named_review_dispatch_runs()
@@ -34747,6 +34764,7 @@ _pr_named_review_dispatch_runs()
 	local _pnr_wrapper="" _pnr_page=0 _pnr_page_json="" _pnr_page_rc=0 _pnr_page_len=0
 	local _pnr_total=0 _pnr_read=0 _pnr_wrapper_runs='[]' _pnr_runs='[]' _pnr_matches=""
 	local _pnr_default_branch=""
+	local _pnr_memo_file="" _pnr_memo_ttl="" _pnr_memo_hit="false" _pnr_memo_json="" _pnr_memo_age="" _pnr_memo_tmp=""
 	if ! [[ "${pr_number}" =~ ^[1-9][0-9]*$ ]]; then
 		printf '[]\n'
 		return 0
@@ -34769,14 +34787,45 @@ _pr_named_review_dispatch_runs()
 		printf '[]\n'
 		return 1
 	fi
+	# Issue #10567: the scoped listing memo (see the header).
+	_pnr_memo_ttl="${STALL_INFLIGHT_PR_NAMED_MEMO_SECS:-120}"
+	[[ "${_pnr_memo_ttl}" =~ ^[0-9]{1,6}$ ]] || _pnr_memo_ttl=120
+	_pnr_memo_ttl=$(( 10#${_pnr_memo_ttl} ))
+	_pnr_memo_file="${TMPDIR:-/tmp}/pnr_memo.$$.${_pnr_window_min}.json"
+	if [ "${_PNR_MEMO_SCOPE:-}" = "stall_inflight" ] && [ "${_pnr_memo_ttl}" -gt 0 ] \
+		&& [ -f "${_pnr_memo_file}" ] && [ ! -L "${_pnr_memo_file}" ]; then
+		_pnr_memo_json="$(jq -c --arg db "${_pnr_default_branch}" --argjson now "${_pnr_now}" \
+			--argjson ttl "${_pnr_memo_ttl}" --argjson w "${_pnr_window_min}" '
+			if type == "object" and (.runs | type) == "array" and (.epoch | type) == "number"
+				and .default_branch == $db and .window == $w
+				and ($now - .epoch) >= 0 and ($now - .epoch) <= $ttl
+			then {age: (($now - .epoch) | floor), runs: .runs}
+			else empty end' "${_pnr_memo_file}" 2>/dev/null || echo "")"
+		if [ -n "${_pnr_memo_json}" ] \
+			&& _pnr_memo_age="$(printf '%s' "${_pnr_memo_json}" | jq -r '.age' 2>/dev/null)" \
+			&& [[ "${_pnr_memo_age}" =~ ^[0-9]+$ ]] \
+			&& _pnr_runs="$(printf '%s' "${_pnr_memo_json}" | jq -c '.runs' 2>/dev/null)" \
+			&& [ -n "${_pnr_runs}" ]; then
+			_pnr_memo_hit="true"
+			echo "PR_NAMED_REVIEW_RUNS pr=${pr_number} outcome=memo_hit age=${_pnr_memo_age}" >&2
+		else
+			_pnr_runs='[]'
+		fi
+	fi
 	# When this mktemp fails, the 404 check below cannot run and a failed
 	# first page counts as page_failed (incomplete), even for an absent
 	# wrapper. That is the intended result, not a lost 404: gh_retry
 	# (scripts/gh_helpers.sh, a required bootstrap script of the poller)
 	# makes its own mktemp in the same TMPDIR and, when that fails, returns 1
 	# without running gh, so no response was read and the listing is unknown.
-	_pnr_err_file="$(mktemp "${TMPDIR:-/tmp}/pr_named_review_runs.XXXXXX" 2>/dev/null || echo "")"
+	if [ "${_pnr_memo_hit}" != "true" ]; then
+		_pnr_err_file="$(mktemp "${TMPDIR:-/tmp}/pr_named_review_runs.XXXXXX" 2>/dev/null || echo "")"
+	fi
 	for _pnr_wrapper in internal-review.yml ai-review.yml; do
+		# Issue #10567: a memo hit already holds the complete listing.
+		if [ "${_pnr_memo_hit}" = "true" ]; then
+			break
+		fi
 		_pnr_page=1
 		_pnr_total=0
 		_pnr_read=0
@@ -34864,6 +34913,20 @@ _pr_named_review_dispatch_runs()
 		| sort_by(.createdAt // "")
 		| reverse
 	' 2>/dev/null)" || { _pnr_matches="[]"; [ -n "${_pnr_reason}" ] || _pnr_reason="filter_failed"; }
+	# Issue #10567: memoize only a complete, freshly read listing.
+	if [ -z "${_pnr_reason}" ] && [ "${_pnr_memo_hit}" != "true" ] && [ "${_pnr_memo_ttl}" -gt 0 ]; then
+		_pnr_memo_tmp="$(mktemp "${TMPDIR:-/tmp}/pnr_memo.XXXXXX" 2>/dev/null || echo "")"
+		if [ -n "${_pnr_memo_tmp}" ]; then
+			if printf '%s' "${_pnr_runs}" | jq -c --argjson e "${_pnr_now}" --argjson w "${_pnr_window_min}" \
+				--arg db "${_pnr_default_branch}" '{epoch: $e, window: $w, default_branch: $db, runs: .}' \
+				> "${_pnr_memo_tmp}" 2>/dev/null \
+				&& mv -f "${_pnr_memo_tmp}" "${_pnr_memo_file}" 2>/dev/null; then
+				:
+			else
+				rm -f "${_pnr_memo_tmp}" 2>/dev/null || true
+			fi
+		fi
+	fi
 	printf '%s\n' "${_pnr_matches:-[]}"
 	if [ -n "${_pnr_reason}" ]; then
 		echo "PR_NAMED_REVIEW_RUNS pr=${pr_number} outcome=incomplete reason=${_pnr_reason} wrapper=${_pnr_wrapper} page=${_pnr_page} read=${_pnr_read} total=${_pnr_total}" >&2
@@ -35487,6 +35550,22 @@ if _is_truthy "${STANDALONE_PR_SWEEP_ONLY:-false}"; then
   STANDALONE_PR_SWEEP_ONLY_ACTIVE="true"
   echo "Standalone PR sweep-only mode: skipping tracking issues and the other post-loop sweeps."
 fi
+
+# _poll_optional_step_allowed <step_id> (issue #10567)
+# Full-poller mode: the post-loop standalone stall recovery, unblock scan and
+# close-merged sweep, and the standalone PR sweep tail at the end of this
+# file, are optional work, deferred while the shared GH_PAT core budget is
+# below POLL_OPTIONAL_PAT_FLOOR (gh_poll_optional_step_gate in
+# scripts/gh_helpers.sh; one free rate_limit read per call, fail open). An
+# older staged helper without the gate keeps today's behaviour (returns 0).
+# The tracking loop, the post-merge verify, the lost-runner rerun and the
+# latch releases move projects forward and are never gated.
+_poll_optional_step_allowed() {
+  if ! declare -F gh_poll_optional_step_gate >/dev/null 2>&1; then
+    return 0
+  fi
+  gh_poll_optional_step_gate "$1"
+}
 
 # ---------------------------------------------------------------
 # Process each tracking issue
@@ -42688,7 +42767,9 @@ done
 _orch_poll_cycle_project_flush || true
 
 if [ "${STANDALONE_PR_SWEEP_ONLY_ACTIVE}" != "true" ]; then
-  run_standalone_stall_recovery
+  if _poll_optional_step_allowed standalone_stall_recovery; then
+    run_standalone_stall_recovery
+  fi
   run_persist_postmerge_verify || echo "PERSIST postmerge outcome=error reason=rc_$?"
   # Issue #10458: after recovery, re-run review runs that lost their runner.
   run_review_runner_lost_rerun || true
@@ -42697,9 +42778,13 @@ if [ "${STANDALONE_PR_SWEEP_ONLY_ACTIVE}" != "true" ]; then
   release_head_bound_needs_human_latches || echo "NEEDS_HUMAN_HEAD_LATCH outcome=skip reason=error rc=$?"
 
   # Never ends the tick: a failure inside is logged and the sweeps below run.
-  run_unblock_scan || echo "UNBLOCK_SCAN outcome=skip reason=error rc=$?"
+  if _poll_optional_step_allowed unblock_scan; then
+    run_unblock_scan || echo "UNBLOCK_SCAN outcome=skip reason=error rc=$?"
+  fi
 
-  close_merged_issues_sweep
+  if _poll_optional_step_allowed close_merged_sweep; then
+    close_merged_issues_sweep
+  fi
 fi
 
 # _standalone_sweep_alert_level_apply / _standalone_sweep_alert_level_restore
@@ -42737,6 +42822,15 @@ _standalone_sweep_alert_level_restore() {
 		unset ALERT_MSG_LEVEL
 	fi
 }
+# Issue #10567: everything from here to the end of this file is the
+# standalone PR sweep tail (the conflict sweep, the noop-suspicious recovery,
+# the issue-less review retry pass and the review gate rate-limit requeue
+# pass); nothing else follows it. In full-poller mode it is optional work and
+# is deferred below POLL_OPTIONAL_PAT_FLOOR. In sweep-only mode the workflow
+# step gates it before this script starts.
+if [ "${STANDALONE_PR_SWEEP_ONLY_ACTIVE}" != "true" ] && ! _poll_optional_step_allowed standalone_pr_sweeps; then
+  exit 0
+fi
 _standalone_sweep_alert_level_apply
 
 STANDALONE_CONFLICT_ATTEMPTS_MARKER="<!-- ai:standalone-conflict-attempts:v1 "
