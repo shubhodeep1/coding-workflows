@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\nQ2: A\n\nRATIONALE:\nQ1: The issue's evidence comes from 2026-12-02/03, which is mostly after #10568 merged (01:19:53Z). It still shows poll waits of 10, 16 and 46+ minutes and a queue of 103 suite jobs at 03:21. So the default `32` fallback in requirement 4 doesn't apply, and `16` is the default the issue intends. Option C would make the PR wait for a human to supply data the implement phase can't get, which the data-provision guard forbids. Option B would ship a change that does nothing while the backlog is still there.\nQ2: Requirement 1 limits the cap to `tests-system-python`. A 3-leg matrix can't take over a pool of about 40 runners. In `.github/workflows/ci.yml` the only existing `max-parallel` is at L5713 (`tests-main-delta-shards`), and `tests-sandbox-python` (L5308) has none. Leaving it alone keeps the change surgical.\n\nEXECUTION PLAN (required for any non-letter decision):\nQ1:\n  strategy: derive_from_repo\n  inputs:\n    - .github/workflows/ci.yml: `tests-system-python` job at L4331. No `max-parallel` exists there yet; the only one in the file is at L5713, in `tests-main-delta-shards`.\n    - A search of the repository found no existing use of `CI_SYSTEM_PYTHON_MAX_PARALLEL`, so the name is unique.\n    - The issue's evidence table (poll runs 46996742800 to 47020959685) and the queue snapshot at 03:21.\n  steps:\n    - Add `max-parallel: ${{ fromJSON(vars.CI_SYSTEM_PYTHON_MAX_PARALLEL || '16') }}` to the `tests-system-python` strategy. Keep `fail-fast: false`, the 32 shards and `timeout-minutes` unchanged.\n    - Above the strategy, add a comment with the reason (one run must leave runner slots for the poll and merge jobs) and include the 46+ minute evidence row (run 47020959685).\n    - PR body: use the issue's table as the \"before\" numbers. Note that most rows came after #10568 merged, which is why `16` ships instead of `32`. Say the \"after\" numbers (poll wait, suite-job queue wait, time from `ci/final` success to merge) will be measured from existing logs once the PR merges. Make no API reads.\n    - Update the contract test that pins the matrix shape (`tests/test_ci_job_split_contract.py`, or whichever test asserts the strategy) and make sure `tests/test_workflow_file_size_limit.py` still passes.\n    - Docs: add a row to the README repo-variable table (default `16`; the trade-off is per-run CI time against pool headroom), add `agents.d/10580-ci-shard-max-parallel.md`, and add `changelog.d/10580-ci-shard-max-parallel.md` with the `changed` marker.\n  replaces_acceptance_criterion: \"The PR body gives the before/after numbers from requirement 4.\" The \"after\" part becomes a statement that those numbers will be measured once the PR merges.\n  equivalence_argument: \"After\" numbers can only exist once the cap is live. The issue's own data, taken mostly after #10568 merged, already settles the decision between `16` and `32` in requirement 4.\n  reversibility: Setting the repo variable `CI_SYSTEM_PYTHON_MAX_PARALLEL=32` restores the current behaviour with no code change.",
+  "fingerprint": "e5cfaf0c67649cd1eafb23196b0509e0fec6f42efca8799c68d58f4aa2629382",
+  "lineage": {
+    "issue_number": 10580,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "47030410838",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47030410838",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10580"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261203040429_60a38cc46b",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10580,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "47030410838"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #10580",
+  "timestamps": {
+    "created_at": "2026-12-03T04:04:29Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
