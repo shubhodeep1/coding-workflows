@@ -1,0 +1,23 @@
+{
+  "discovered_at": "2026-12-03T13:40:38Z",
+  "issue_number": 10495,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 001 as out-of-scope; anchor=.github/workflows/review_autofix.yml:3369; cited_path=.github/workflows/review_autofix.yml; files_touched=README.md, agents.d/10495-runner-resource-snapshot.md, changelog.d/10495-runner-resource-snapshot.md, scripts/codex_heartbeat.sh, scripts/codex_stall_guard.sh, scripts/workflow_failure_heal.py, scripts/workflow_failure_heal_intake.sh, tests/test_codex_heartbeat.py, tests/test_codex_stall_guard_scripts.py, tests/test_workflow_failure_heal.py.",
+  "phase": "review_autofix",
+  "pr_number": 10498,
+  "record_id": "lesson_20261203134038_5c8d30a0a2",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    ".github/workflows/review_autofix.yml",
+    "README.md",
+    "agents.d/10495-runner-resource-snapshot.md",
+    "changelog.d/10495-runner-resource-snapshot.md",
+    "scripts/codex_heartbeat.sh",
+    "scripts/codex_stall_guard.sh",
+    "scripts/workflow_failure_heal.py",
+    "scripts/workflow_failure_heal_intake.sh",
+    "tests/test_codex_heartbeat.py",
+    "tests/test_codex_stall_guard_scripts.py",
+    "tests/test_workflow_failure_heal.py"
+  ]
+}
