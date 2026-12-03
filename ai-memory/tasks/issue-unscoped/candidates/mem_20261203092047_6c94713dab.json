@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"In both .claude/hooks/prepush_affected_tests.py and workflow-templates/.claude/hooks/prepush_affected_tests.py, edited together so they stay byte-identical: in _load_stamp, change 'if index and hasattr(os, \"getuid\") ...' to 'if hasattr(os, \"getuid\") ...'\"\n  expected_change_site: .claude/hooks/prepush_affected_tests.py, _load_stamp (owner check near line 1277)\n  confidence=[5]\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, z-ai_glm-5_3-flash]\n  EVIDENCE: The PR diff and changed-files list contain only the workflow-templates copy (line 1279), the live copy .claude/hooks/prepush_affected_tests.py is not in the diff and (per z-ai_glm-5_3-flash) still carries the old `index and` guard at line 1277, and the editor summaries record the live copy as unreachable (live_safety_hook) and tracked as follow-up #10590, with the post-merge sync-claude-live-copies workflow converging the copies. All three rated it NIT.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\nTASK_GAP:\nRequirement: \"In both .claude/hooks/prepush_affected_tests.py and workflow-templates/.claude/hooks/prepush_affected_tests.py, edited together so they stay byte-identical: in _load_stamp, change 'if index and hasattr(os, \\\"getuid\\\") ...' to 'if hasattr(os, \\\"getuid\\\") ...'\"\nExpected change site: `.claude/hooks/prepush_affected_tests.py`, `_load_stamp`\nEvidence of absence: The PR diff and the changed-files list contain only the `workflow-templates` copy. The live copy is not in this checkout, since the glob `.claude/hooks/prepush*` matches nothing. The only `st_uid != os.getuid` match in the repository is the template at line 1279. The earlier editor summaries record the live copy as unreachable for the editor (reason `live_safety_hook`) and tracked as follow-up #10590. The post-merge `sync-claude-live-copies` workflow copies the template over the live file, so the two copies converge after merge.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\nTASK_GAP:\nRequirement: \"In both .claude/hooks/prepush_affected_tests.py and workflow-templates/.claude/hooks/prepush_affected_tests.py, edited together so they stay byte-identical\"\nExpected change site: .claude/hooks/prepush_affected_tests.py\nEvidence of absence: The live hook copy (.claude/hooks/prepush_affected_tests.py) is not present in the PR diff. This requirement is deferred to follow-up issue #10590, as the live hook is currently unreachable in the autofix editor workspace.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\nTASK_GAP:\nRequirement: \"In both .claude/hooks/prepush_affected_tests.py and workflow-templates/.claude/hooks/prepush_affected_tests.py, edited together so they stay byte-identical: in _load_stamp, change 'if index and hasattr(os, \\\"getuid\\\") and info.st_uid != os.getuid():' to 'if hasattr(os, \\\"getuid\\\") and info.st_uid != os.getuid():'\" (the issue also asks to \"Declare both hook copies in files_touched so the editor sandbox admits them\").\nExpected change site: .claude/hooks/prepush_affected_tests.py, _load_stamp, owner check near line 1277.\nEvidence of absence: The file exists in this checkout (grep confirms the old guard `if index and hasattr(os, \"getuid\") and info.st_uid != os.getuid():` still present at .claude/hooks/prepush_affected_tests.py:1277) but pr_changed_files.txt lists no entry for it and no diff hunk touches it \u2014 only the workflow-templates copy (line 1279) was changed. The live copy therefore keeps the pre-#10554 behavior until the documented post-merge sync-claude-live-copies run converges it; the editor summaries record the path as unreachable in this run and tracked in follow-up issue #10590.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "97168c52228a683d2b0c8b3b2b6d095fd7333e88e513058dd1fcb1f85f58ae57",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10575,
+    "run_id": "47065713721",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47065713721",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261203092047_6c94713dab",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10575,
+    "run_id": "47065713721"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-03T09:20:47Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
