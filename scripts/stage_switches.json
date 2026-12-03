@@ -1044,6 +1044,11 @@
 			"stage": "Enable the write-guard policy from .github/ai/write_guards.v1.json at the plan post-Codex workspace boundary, implement commit boundary, review-editor commit boundary, and validate fix/harness boundary."
 		},
 		{
+			"name": "FINAL_CI_INHERITED_FAILURE_ENABLED",
+			"default": "true",
+			"stage": "Keeps a pull request whose final CI run failed only on tests the base branch's own red CI run fails too out of review (ci.yml final-ci-failed job, scripts/review_final_ci_failed.sh); the review sweep's base sync re-tests it once the base is green. false sends such a failure back to review."
+		},
+		{
 			"name": "FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED",
 			"default": "true",
 			"stage": "Turns on final ci stale workflow sync (added by open pull request #10103; listed before the merge so the registry tests pass on the merged tree); false turns that stage off."
@@ -1092,6 +1097,11 @@
 			"pending": true
 		},
 		{
+			"name": "PIPELINE_LOOP_VITALS_ENABLED",
+			"default": "true",
+			"stage": "Prints one PIPELINE_LOOP_VITALS log line per review sweep tick (scripts/pipeline_loop_vitals.py, called by scripts/review_final_ci_sweep.sh): pull requests in flight against PIPELINE_WIP_CAP, issues waiting, final CI and review runs and merges in the window. false prints nothing and makes no read."
+		},
+		{
 			"name": "RB_JUDGE_RED_CHECK_REPAIR_ENABLED",
 			"default": "true",
 			"stage": "Turns on rb judge red check repair (added by open pull request #10067; listed before the merge so the registry tests pass on the merged tree); false turns that stage off.",
@@ -1102,6 +1112,11 @@
 			"default": "true",
 			"stage": "Turns on red base approval hold (added by open pull request #9442; listed before the merge so the registry tests pass on the merged tree); false turns that stage off.",
 			"pending": true
+		},
+		{
+			"name": "REVIEW_CONVERGENCE_DOCS_ENABLED",
+			"default": "true",
+			"stage": "Applies the review convergence rule from round 1 to documentation-path findings (changelog.d/, agents.d/, docs/, README.md) in scripts/review_issue_ledger.sh, so a wording fix only one reviewer asked for does not move the head; false restores the earlier rounds."
 		},
 		{
 			"name": "REVIEW_CONVERGENCE_ENABLED",

@@ -703,6 +703,7 @@ def _run_convergence(
 	ledger_enabled: str = "1",
 	ledger_path: str = ".ai/review_issue_ledger.txt",
 	iteration: int = 1,
+	docs_enabled: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
 	_skip_unless_gawk()
 	runtime_dir = workspace / "runtime"
@@ -734,6 +735,8 @@ def _run_convergence(
 		env["REVIEW_CONVERGENCE_FROM_ROUND"] = from_round
 	if min_reviewers is not None:
 		env["REVIEW_CONVERGENCE_MIN_REVIEWERS"] = min_reviewers
+	if docs_enabled is not None:
+		env["REVIEW_CONVERGENCE_DOCS_ENABLED"] = docs_enabled
 	return subprocess.run(
 		["bash", str(LEDGER_SCRIPT)],
 		cwd=workspace,
@@ -990,6 +993,66 @@ def test_convergence_rounds_one_and_two_unchanged() -> None:
 			assert f"round={int(count) + 1} blocking=1 advisory_lone=0 outcome=continue applied=0 reason=disabled_round" in log
 			issues = (workspace / "runtime" / "review_issues.txt").read_text(encoding="utf-8")
 			assert "=== ISSUE 001 ===" in issues and "advisory-lone" not in issues
+
+
+def test_convergence_docs_finding_from_one_reviewer_is_advisory_from_round_one() -> None:
+	for path in ("changelog.d/10459-timeout.md", "agents.d/9233-ci.md", "docs/plans/x-plan.md", "README.md"):
+		for count in ("0", "1"):
+			with tempfile.TemporaryDirectory() as td:
+				workspace = _conv_workspace(td)
+				reviewers = {**_CONV_DEFAULT_REVIEWERS, "alpha": f"{path}:2 arithmetic is wrong for the edge case in sample\n"}
+				result = _run_convergence(workspace, _conv_issue("001", file_path=path, lens="DOCS & COMMENTS"),
+					reviewers=reviewers, round_count=count)
+				assert result.returncode == 0, result.stderr
+				log = _conv_log(result)
+				assert f"round={int(count) + 1} blocking=0 advisory_lone=1 outcome=approve applied=0 reason=docs_only" in log, (path, log)
+				issues = (workspace / "runtime" / "review_issues.txt").read_text(encoding="utf-8")
+				assert "=== ADVISORY ISSUE 001 ===" in issues and "CONVERGENCE_ROUND: " + str(int(count) + 1) in issues
+
+
+def test_convergence_docs_rule_leaves_code_and_instruction_files_blocking_in_early_rounds() -> None:
+	for path in ("src/module.py", "scripts/x.sh", ".github/workflows/ci.yml", "CLAUDE.md", "agents.md", "prompts/review.md",
+			"tests/README.md", "changelog.dx/a.md"):
+		with tempfile.TemporaryDirectory() as td:
+			workspace = _conv_workspace(td)
+			reviewers = {**_CONV_DEFAULT_REVIEWERS, "alpha": f"{path}:2 arithmetic is wrong for the edge case in sample\n"}
+			result = _run_convergence(workspace, _conv_issue("001", file_path=path), reviewers=reviewers, round_count="0")
+			assert "blocking=1 advisory_lone=0 outcome=continue applied=0 reason=disabled_round" in _conv_log(result), path
+
+
+def test_convergence_docs_rule_keeps_every_exemption() -> None:
+	path = "changelog.d/10459-timeout.md"
+	lone = {**_CONV_DEFAULT_REVIEWERS, "alpha": f"{path}:2 arithmetic is wrong for the edge case in sample\n"}
+	two = {**lone, "beta": f"{path}:2 the same sentence is wrong\n"}
+	small = {"alpha": lone["alpha"], "beta": "No findings.\n"}
+	cases = [
+		("two reviewers", {"reviewers": two}, {}),
+		("security lens", {"reviewers": lone}, {"lens": "SECURITY"}),
+		("unknown lens", {"reviewers": lone}, {"lens": None}),
+		("panel too small", {"reviewers": small}, {}),
+		("mixed with a code finding", {"reviewers": lone}, {}),
+	]
+	for name, run_kwargs, issue_kwargs in cases:
+		with tempfile.TemporaryDirectory() as td:
+			workspace = _conv_workspace(td)
+			issues_text = _conv_issue("001", file_path=path, **{"lens": "DOCS & COMMENTS", **issue_kwargs})
+			expected = "blocking=1 advisory_lone=0 outcome=continue applied=0 reason=disabled_round"
+			if name == "mixed with a code finding":
+				issues_text += _conv_issue("002")
+				expected = "blocking=1 advisory_lone=1 outcome=continue applied=0 reason=docs_only"
+			result = _run_convergence(workspace, issues_text, round_count="0", **run_kwargs)
+			assert expected in _conv_log(result), (name, _conv_log(result))
+
+
+def test_convergence_docs_rule_switch_off_restores_early_rounds() -> None:
+	path = "changelog.d/10459-timeout.md"
+	reviewers = {**_CONV_DEFAULT_REVIEWERS, "alpha": f"{path}:2 arithmetic is wrong for the edge case in sample\n"}
+	for value in ("false", "0", "off", "NO"):
+		with tempfile.TemporaryDirectory() as td:
+			workspace = _conv_workspace(td)
+			result = _run_convergence(workspace, _conv_issue("001", file_path=path), reviewers=reviewers, round_count="0",
+				docs_enabled=value)
+			assert "blocking=1 advisory_lone=0 outcome=continue applied=0 reason=disabled_round" in _conv_log(result), value
 
 
 def test_convergence_round_falls_back_to_autofix_iteration() -> None:

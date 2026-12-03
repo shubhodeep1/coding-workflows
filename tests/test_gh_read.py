@@ -514,7 +514,9 @@ def test_polling_call_sites_use_the_read_helpers() -> None:
 	assert 'gh_retry gh api --method POST "repos/${SELF_REPO}/issues/${QUEUE_ISSUE}/comments"' in queue
 	watch = (SCRIPTS / "dispatch_and_watch_workflow_run.sh").read_text(encoding="utf-8")
 	watch_code = "\n".join(line for line in watch.splitlines() if not line.lstrip().startswith("#"))
-	assert watch_code.count("gh_api_safe_quiet_print_read") == 2
+	# Registration, status poll, the post-deadline status read and the watched-run
+	# jobs read (issue #10541).
+	assert watch_code.count("gh_api_safe_quiet_print_read") == 4
 	wait_review = (SCRIPTS / "stable_e2e_step_wait_review.sh").read_text(encoding="utf-8")
 	assert 'GH_API_SAFE_USE_READ_TOKEN="${GH_API_SAFE_USE_READ_TOKEN:-1}"' in wait_review
 	cancel = (SCRIPTS / "stable_orchestrate_cancel_dispatched_run.sh").read_text(encoding="utf-8")
@@ -607,11 +609,14 @@ RELEASE_GATE_READ_STEPS = {
 # runs after the GH_API_SAFE_USE_READ_TOKEN opt-in, so each one tries the job
 # token first. The four plain gh_api_safe_quiet_print calls in
 # dispatch_and_watch_workflow_run.sh (stop-jobs check, pre-dispatch run id,
-# status poll, watched-run jobs) stay on the PAT (no opt-in there) and are
-# not listed. A new call site changes a count and must get a fallback test.
+# snapshot read, and the watched-run jobs read when
+# DISPATCH_WATCH_FINAL_READ_ENABLED=false) stay on the PAT (no opt-in there).
+# Its four gh_api_safe_quiet_print_read calls are the registration poll, the
+# status poll, the post-deadline status read and the watched-run jobs read
+# (issue #10541). A new call site changes a count and must get a fallback test.
 RELEASE_GATE_READ_CALL_SITES = {
 	"stable_e2e_step_wait_review.sh": {"gh_api_safe_quiet_print": 14},
-	"dispatch_and_watch_workflow_run.sh": {"gh_api_safe_quiet_print_read": 2},
+	"dispatch_and_watch_workflow_run.sh": {"gh_api_safe_quiet_print_read": 4},
 	"stable_orchestrate_cancel_dispatched_run.sh": {"gh_api_safe_job_token_read": 1},
 	"promote_main_cycle.sh": {"gh_read": 1, "promote_cycle_gate_runs_read": 2},
 }
