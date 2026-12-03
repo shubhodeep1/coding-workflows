@@ -82,7 +82,15 @@ _CLAUDE_ENV_DROP = (
 	"TG_CHAT_ID",
 	"TG_ADMIN_CHAT_ID",
 )
-_CLAUDE_RUN_SCRIPT = 'source "$1/ai_engine.sh" && claude_run SOFT_ERROR_ANALYZER "$2" "$3" "$4"'
+# The role's resolved engine (role_defaults.SOFT_ERROR_ANALYZER.engine,
+# AI_ENGINE_SOFT_ERROR_ANALYZER, AI_ENGINE) still decides: anything but
+# claude exits 75, so the documented rollback keeps the OpenRouter call
+# even when the job's pool step reports available=true.
+_CLAUDE_RUN_SCRIPT = (
+	'source "$1/ai_engine.sh" && '
+	'{ [ "$(ai_engine_for_role SOFT_ERROR_ANALYZER)" = claude ] || exit 75; } && '
+	'claude_run SOFT_ERROR_ANALYZER "$2" "$3" "$4"'
+)
 
 # Patterns that mark soft-error candidates worth surfacing. Matched
 # case-insensitively. Everything else gets dropped from the per-run payload to

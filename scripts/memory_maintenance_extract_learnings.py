@@ -35,7 +35,10 @@ MODEL_EXTRACTION_FAILURE_EXIT = 12
 # MEMORY_LEARNINGS_SUPPORT_DIR; any other value (default empty) keeps the
 # OpenRouter call unchanged.
 CLAUDE_ROLE = "MEMORY_LEARNINGS"
-CLAUDE_RUN_TIMEOUT_SECONDS = 120
+# The budget also covers the isolated sandbox's first-use image pull or build
+# (codex_isolated_exec.sh build_image); memory_maintenance.yml has no warm-up
+# step, and the 10-minute extract step cap leaves room for it.
+CLAUDE_RUN_TIMEOUT_SECONDS = 300
 CLAUDE_EXIT_FALLBACK = 75
 CLAUDE_EXIT_REFUSED = 76
 CLAUDE_REFUSED_REASON = "claude_refused"
@@ -341,14 +344,16 @@ def request_extracted_learnings_claude(prompt: str, support_dir: str) -> list[di
 	Exit 0 parses the reply with ``normalize_model_output``; exit 75 (Claude
 	unavailable) runs the unchanged OpenRouter call; exit 76 raises
 	``claude_refused``; any other exit or a timeout raises ``claude_failed``.
-	A support dir that is not absolute or whose ``ai_engine.sh`` is not a
-	regular file fails closed as ``claude_failed``.
+	A support dir that is not absolute or is a symlink, or whose
+	``ai_engine.sh`` is a symlink or not a regular file, fails closed as
+	``claude_failed``.
 	"""
 	support_path = Path(support_dir) if support_dir else None
 	engine_script = support_path / "ai_engine.sh" if support_path is not None else None
 	if (
 		support_path is None
 		or not support_path.is_absolute()
+		or support_path.is_symlink()
 		or engine_script is None
 		or engine_script.is_symlink()
 		or not engine_script.is_file()

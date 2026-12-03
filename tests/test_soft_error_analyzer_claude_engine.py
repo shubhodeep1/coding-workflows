@@ -41,6 +41,10 @@ HEADER_RE = re.compile(r"^## Soft-error analyzer \(status: `(?P<status>[^`]+)`, 
 
 FAKE_ENGINE = textwrap.dedent(
 	"""\
+	ai_engine_for_role()
+	{
+		printf '%s\\n' "${FAKE_ROLE_ENGINE:-claude}"
+	}
 	claude_run()
 	{
 		printf '%s\\n' "$1" > "${FAKE_RECORD_DIR}/role"
@@ -76,6 +80,7 @@ def fake_support(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, P
 	monkeypatch.delenv("FAKE_EXIT", raising=False)
 	monkeypatch.delenv("FAKE_SLEEP", raising=False)
 	monkeypatch.delenv("FAKE_REPLY", raising=False)
+	monkeypatch.delenv("FAKE_ROLE_ENGINE", raising=False)
 	return {"support": support, "record": record, "tmp": tmp_path}
 
 
@@ -136,6 +141,18 @@ def test_exit_0_empty_reply_is_analyser_empty(fake_support, monkeypatch, tmp_pat
 	assert header.group("status") == "analyser_empty"
 	assert header.group("model") == "claude-sonnet-5-5 (claude pool)"
 	assert calls == []
+
+
+@pytest.mark.parametrize("role_engine", ["codex", "unknown"])
+def test_role_resolved_to_codex_keeps_openrouter(fake_support, monkeypatch, tmp_path, role_engine):
+	"""The documented rollback (role engine codex) wins over an available pool."""
+	monkeypatch.setenv("FAKE_ROLE_ENGINE", role_engine)
+	report, calls = _run_main(monkeypatch, tmp_path)
+	header = _header(report)
+	assert header.group("status") == "ok"
+	assert header.group("model") == "openai/gpt-6-luna"
+	assert len(calls) == 1
+	assert not (fake_support["record"] / "role").exists()
 
 
 def test_exit_75_runs_openrouter_unchanged(fake_support, monkeypatch, tmp_path):

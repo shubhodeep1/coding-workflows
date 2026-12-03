@@ -3912,7 +3912,10 @@ jobs:
     # gh_api_retry / gh_retry (the dispatch uses DISPATCH_RATE_LIMIT_MAX_WAIT_SECS).
     # The step holds a 1500s dispatch rate-limit cap (issue #10205), so
     # 35 -> 57 minutes and the job keeps its 10-minute gap: 45 -> 67.
-    timeout-minutes: 67
+    # Refs #10483: + 12 for the two 3-minute soft-error Claude pool steps
+    # and the Claude analyser call (300 s + 30 s kill-after, then OpenRouter
+    # on exit 75), so that gap survives: 67 -> 79.
+    timeout-minutes: 79
     # id-token: soft-error analyser Claude pool (Refs #10483); the other four
     # repeat the workflow-level scopes this block replaces.
     permissions:
@@ -4146,7 +4149,9 @@ jobs:
     runs-on: ubuntu-26.04
     # Issue #10225: 30 + 20; in-step deadlines are 90 s + 1,500 s and one
     # read may wait out a rate-limit reset ((3 - 1) x 600 s).
-    timeout-minutes: 50
+    # Refs #10483: + 12 for the two 3-minute soft-error Claude pool steps
+    # and the Claude analyser call (300 s + 30 s kill-after): 50 -> 62.
+    timeout-minutes: 62
     # id-token: soft-error analyser Claude pool (Refs #10483); the other four
     # repeat the workflow-level scopes this block replaces.
     permissions:

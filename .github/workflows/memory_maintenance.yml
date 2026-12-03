@@ -232,6 +232,19 @@ jobs:
         run: |
           set -euo pipefail
 
+          # Registered before any exit (including a memory_bootstrap failure),
+          # so the pool's token files never outlive this step.
+          work_dir=""
+          cleanup() {
+            if [ -n "${work_dir}" ]; then
+              rm -rf "${work_dir}"
+            fi
+            # Claude is not needed after extraction; drop the pool's token
+            # files before compaction runs caller-checkout code.
+            rm -rf -- "${RUNNER_TEMP:-/tmp}/claude-pool/tokens" "${RUNNER_TEMP:-/tmp}/claude-pool/token"
+          }
+          trap cleanup EXIT
+
           case "$(printf '%s' "${MEMORY_LEARNINGS_EXTRACT_ENABLED}" | tr '[:upper:]' '[:lower:]')" in
             1|true|yes|on)
               ;;
@@ -262,13 +275,6 @@ jobs:
           memory_bootstrap --ensure-branch --require memory_record_candidate
 
           work_dir="$(mktemp -d)"
-          cleanup() {
-            rm -rf "${work_dir}"
-            # Claude is not needed after extraction; drop the pool's token
-            # files before compaction runs caller-checkout code.
-            rm -rf -- "${RUNNER_TEMP:-/tmp}/claude-pool/tokens" "${RUNNER_TEMP:-/tmp}/claude-pool/token"
-          }
-          trap cleanup EXIT
 
           set +e
           python3 scripts/memory_maintenance_extract_learnings.py \
@@ -357,6 +363,14 @@ jobs:
           done < <(jq -c '.[]' "${work_dir}/repo_learnings.json")
 
           echo "::notice::Repository learnings extraction complete; promoted_count=${promoted_count}"
+
+      # A step-timeout kill of the extract step can skip its EXIT trap, so the
+      # pool's token files are dropped again before compaction runs
+      # caller-checkout code.
+      - name: Drop Claude pool tokens
+        if: always()
+        run: |
+          rm -rf -- "${RUNNER_TEMP:-/tmp}/claude-pool/tokens" "${RUNNER_TEMP:-/tmp}/claude-pool/token"
 
       - name: Run memory compaction
         env:

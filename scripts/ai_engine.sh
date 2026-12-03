@@ -296,7 +296,7 @@ ai_engine_tier_fallback()
 	local role="${1:-unknown}" tier="${2:-core}" reason="${3:-no_credential}" core_count=0
 	case "${tier}" in
 		standard|utility)
-			core_count="$(ai_engine_accounts core 2>/dev/null | wc -l)" || core_count=0
+			core_count="$(ai_engine_accounts core 2>/dev/null | wc -l | tr -d '[:space:]')" || core_count=0
 			;;
 	esac
 	if [ "${core_count:-0}" -gt 0 ] 2>/dev/null; then
