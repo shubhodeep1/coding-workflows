@@ -1252,6 +1252,134 @@ def test_review_gate_supersede_context_matches_head_gate_helper() -> None:
 	assert 'local gate_sup_status_ctx="ai-review/head-gate"' in LIB.read_text(encoding="utf-8")
 
 
+# ---------------------------------------------------------------------------
+# Issue #10137/#10368: PR_CHECKS_LAST_BLOCKING_NAMES / _RUN_IDS name the
+# check-runs the blocking count selected, from the listing already fetched.
+# ---------------------------------------------------------------------------
+
+
+DETAIL_ENV = {"PR_CHECKS_REPOSITORY": "o/r", "GITHUB_SERVER_URL": "https://github.com"}
+
+
+def _detail(runs_json: str, args: str = '5 "abc1234" "main"', env: dict[str, str] | None = None,
+		prefix: str = "") -> tuple[str, list[str], list[str]]:
+	body = (
+		prefix
+		+ f'_pr_checks_completed {args} >/dev/null 2>&1; rc=$?; '
+		'printf "%s\\n" "${rc}:${PR_CHECKS_LAST_REASON}"; '
+		'printf "NAMES<%s>\\n" "${PR_CHECKS_LAST_BLOCKING_NAMES}"; '
+		'printf "RUNS<%s>\\n" "${PR_CHECKS_LAST_BLOCKING_RUN_IDS}"'
+	)
+	res = _run(body, runs_json=runs_json, env={**DETAIL_ENV, **(env or {})})
+	assert res.returncode == 0, res.stderr
+	out = res.stdout
+	gate = out.splitlines()[0]
+	names = out[out.index("NAMES<") + 6:out.index(">\nRUNS<")]
+	run_ids = out[out.index("RUNS<") + 5:out.rindex(">")]
+	return gate, [n for n in names.split("\n") if n], [r for r in run_ids.split("\n") if r]
+
+
+def _drun(name: str, status: str, conclusion: str | None, run_id: str = "700", check_id: int = 1,
+		url: str | None = None) -> dict:
+	return {"id": check_id, "name": name, "status": status, "conclusion": conclusion,
+		"details_url": url if url is not None else f"https://github.com/o/r/actions/runs/{run_id}/job/{check_id}"}
+
+
+def test_blocking_detail_names_the_blocking_required_checks() -> None:
+	runs = _page([
+		_drun("CI", "completed", "failure", "701", 1),
+		_drun("Security CodeQL", "completed", "failure", "702", 2),
+		_drun("lint", "completed", "success", "703", 3),
+	])
+	gate, names, run_ids = _detail(runs)
+	assert gate == "1:blocking", gate
+	assert names == ["CI:failure"], names
+	assert run_ids == ["701:failure"], run_ids
+
+
+def test_blocking_detail_in_star_mode_lists_every_blocking_run() -> None:
+	runs = _page([
+		_drun("CI", "completed", "success", "701", 1),
+		_drun("advisory", "completed", "timed_out", "702", 2),
+		_drun("running", "in_progress", None, "703", 3),
+	])
+	gate, names, run_ids = _detail(runs, args='5 "abc1234"')
+	assert gate == "1:blocking", gate
+	assert sorted(names) == ["advisory:timed_out", "running:in_progress"], names
+	assert sorted(run_ids) == ["702:timed_out", "703:in_progress"], run_ids
+
+
+def test_blocking_detail_excludes_self_run_and_superseded_cancelled() -> None:
+	runs = _page([
+		_drun("review / codex-agent", "in_progress", None, "999", 1),
+		_drun("CI", "completed", "cancelled", "701", 2),
+		_drun("CI", "completed", "success", "701", 3),
+		_drun("review / gate", "completed", "cancelled", "705", 4),
+	])
+	gate, names, run_ids = _detail(runs, env={"PR_CHECKS_SELF_RUN_ID": "999", "ORCH_FINAL_MERGE_REQUIRED_CHECKS": "CI,review / gate"})
+	assert gate == "1:blocking", gate
+	assert names == ["review / gate:cancelled"], names
+	assert run_ids == ["705:cancelled"], run_ids
+
+
+def test_blocking_detail_run_id_is_none_outside_this_repository() -> None:
+	runs = _page([
+		_drun("CI", "completed", "failure", check_id=1, url="https://github.com/evil/other/actions/runs/123/job/1"),
+		_drun("lint", "completed", "failure", check_id=2, url="https://ci.example.com/build/9"),
+		_drun("pr-body-lint", "completed", "failure", check_id=3, url="https://github.com/o/r/actions/runs/88x/job/3"),
+		_drun("review / gate", "completed", "failure", "444", 4),
+	])
+	gate, names, run_ids = _detail(runs)
+	assert gate == "1:blocking", gate
+	assert len(names) == 4, names
+	assert sorted(run_ids) == ["444:failure", "none:failure", "none:failure", "none:failure"], run_ids
+
+
+def test_blocking_detail_strips_control_characters_from_names() -> None:
+	runs = _page([_drun("CI\njudge_skip_reason=x", "completed", "failure", "701", 1)])
+	_, names, _ = _detail(runs, env={"ORCH_FINAL_MERGE_REQUIRED_CHECKS": "CI\njudge_skip_reason=x"})
+	assert names == ["CI judge_skip_reason=x:failure"], names
+
+
+def test_blocking_detail_line_count_matches_the_blocking_count() -> None:
+	runs = _page([
+		_drun("CI", "completed", "failure", "701", 1),
+		_drun("lint", "completed", "cancelled", "702", 2),
+		_drun("pending-x", "queued", None, "703", 3),
+		_drun("advisory", "completed", "failure", "704", 4),
+	])
+	res = _run(
+		'_pr_checks_completed 5 "abc1234" "main"; '
+		'printf "LINES=%s\\n" "$(printf "%s\\n" "${PR_CHECKS_LAST_BLOCKING_NAMES}" | grep -c .)"',
+		runs_json=runs,
+		env=DETAIL_ENV,
+	)
+	assert res.returncode == 0, res.stderr
+	count = [ln for ln in res.stdout.splitlines() if "blocking required check-run(s)" in ln]
+	assert count, res.stdout
+	blocking = int(count[0].split(" has ")[1].split(" ")[0])
+	lines = int([ln for ln in res.stdout.splitlines() if ln.startswith("LINES=")][0].split("=")[1])
+	assert blocking == lines == 3, (blocking, lines)
+
+
+def test_blocking_detail_is_reset_on_entry_and_early_returns() -> None:
+	stale = 'PR_CHECKS_LAST_BLOCKING_NAMES="old:failure"; PR_CHECKS_LAST_BLOCKING_RUN_IDS="1:failure"; '
+	gate, names, run_ids = _detail("{}", prefix=stale)
+	assert gate == "1:query_failed" and names == [] and run_ids == [], (gate, names, run_ids)
+	gate, names, run_ids = _detail(_page([_drun("CI", "completed", "success")]), prefix=stale)
+	assert gate == "0:ok" and names == [] and run_ids == [], (gate, names, run_ids)
+	gate, names, run_ids = _detail(_page([_drun("CI", "completed", "failure")]), prefix=stale,
+		env={"ORCH_FINAL_MERGE_REQUIRED_CHECKS": ""})
+	assert gate == "0:allow_all" and names == [] and run_ids == [], (gate, names, run_ids)
+
+
+def test_blocking_detail_jq_failure_fails_open_without_changing_the_gate() -> None:
+	runs = _page([_drun("CI", "completed", "failure", "701", 1)])
+	gate, names, run_ids = _detail(runs, prefix=
+		'_pr_checks_blocking_detail() { return 1; }; ')
+	assert gate == "1:blocking" and names == [] and run_ids == [], (gate, names, run_ids)
+
+
 def main() -> int:
 	test_funcs = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
 	passed = skipped = failed = 0

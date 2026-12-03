@@ -9,7 +9,7 @@ the reset is further away than GH_RETRY_RATE_LIMIT_MAX_WAIT_SECS.
 
 These checks keep it that way:
 
-* (a) the five scripts/stable_e2e_step_*.sh bodies, the alt-model helper
+* (a) the scripts/stable_e2e_step_*.sh bodies listed in STEP_SCRIPTS, the alt-model helper
   scripts/test_and_mark_stable_alt_model_runs.sh and every run: body of
   .github/workflows/test-and-mark-stable.yml make no raw `gh api` read,
   `gh run view|list|watch`, `gh pr view|list|checks|diff` or
@@ -38,6 +38,11 @@ STEP_SCRIPTS = (
 	"scripts/stable_e2e_step_deep_verify.sh",
 	"scripts/stable_e2e_step_wait_plan.sh",
 	"scripts/stable_e2e_step_wait_review.sh",
+	# Phase 3b and 6 bodies moved out of the workflow in Refs #10410;
+	# Phase 3c (inject_bait) had moved in #10344.
+	"scripts/stable_e2e_step_wait_implement.sh",
+	"scripts/stable_e2e_step_inject_bait.sh",
+	"scripts/stable_e2e_step_review_blocked_sim.sh",
 	# Alt-model wait/capture lookups moved out of the workflow (Refs #10303).
 	"scripts/test_and_mark_stable_alt_model_runs.sh",
 )
@@ -89,7 +94,8 @@ ALLOWLIST: tuple[tuple[str, str, str], ...] = (
 		"GH_PAT_BUDGET start read: /rate_limit does not use up the allowance, runs before checkout, falls back to unknown",
 	),
 	(
-		WORKFLOW_REL,
+		# Phase 3b body moved to this script (Refs #10410).
+		"scripts/stable_e2e_step_wait_implement.sh",
 		"stall_diag_json=$(timeout 30 gh api",
 		"Phase 3b stall diagnostics: bounded on purpose by timeout 30 and fail soft (|| true)",
 	),

@@ -92,7 +92,7 @@ concurrency:
 jobs:
   collect-logs:
     if: ${{ github.event_name != 'schedule' || github.event.schedule == '0 6 * * *' || ((vars.WORKFLOW_RETRO_ENABLED || 'true') == 'true' && github.event.schedule == (vars.WORKFLOW_RETRO_CRON || '0 9 * * 1')) }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     # 60 -> 100 for the daily issue/PR audit (#10153): today's 14-20 minutes,
     # plus at most ISSUE_PR_AUDIT_TIMEOUT_MINUTES (35) of model time, about 5
     # for engine setup and about 10 for delivery and Telegram, plus headroom.
@@ -116,7 +116,7 @@ jobs:
       AI_ENGINE_ISSUE_PR_AUDIT: ${{ vars.AI_ENGINE_ISSUE_PR_AUDIT || '' }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           fetch-depth: 1
 
@@ -708,7 +708,7 @@ jobs:
   weekly-retro:
     needs: collect-logs
     if: ${{ github.event_name == 'schedule' && (vars.WORKFLOW_RETRO_ENABLED || 'true') == 'true' && github.event.schedule == (vars.WORKFLOW_RETRO_CRON || '0 9 * * 1') }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 45
     env:
       CODEX_VERSION: ${{ vars.CODEX_VERSION || 'v0.171.0' }}
@@ -716,7 +716,7 @@ jobs:
       AI_ENGINE_RETRO: ${{ vars.AI_ENGINE_RETRO || '' }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           fetch-depth: 1
 
@@ -855,7 +855,7 @@ jobs:
           fi
 
       - name: Download workflow log report artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: workflow-log-report
           path: .
@@ -1290,7 +1290,7 @@ jobs:
   analyze-commit-notify:
     needs: collect-logs
     if: ${{ github.event_name != 'schedule' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     # Run #25558885206 cancelled at 30m 14s on this job (Codex pass alone
     # ran ~26m 31s — start 13:47:06, ##[error]The operation was canceled
     # 14:13:38). Successful neighbours took only 9–13m (e.g. 25548339583
@@ -1354,7 +1354,7 @@ jobs:
       AI_ENGINE_LOG_ANALYSIS: ${{ vars.AI_ENGINE_LOG_ANALYSIS || '' }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
           token: ${{ secrets.GH_PAT || github.token }}
@@ -1535,7 +1535,7 @@ jobs:
           fi
 
       - name: Download workflow log report artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: workflow-log-report
           path: .
@@ -1546,7 +1546,7 @@ jobs:
         # must NOT fail the analyze job. The downstream Codex prompt assembly
         # falls back to analysis_context.json only and emits a ::warning::.
         continue-on-error: true
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: workflow-log-output
           path: ${{ runner.temp }}/workflow-log-output
@@ -2684,7 +2684,7 @@ jobs:
     # an open or auto-merging PR would fail the 'not found on target branch'
     # check below, so that run skips the audit instead.
     if: ${{ github.event_name != 'schedule' && success() && needs.analyze-commit-notify.outputs.analysis_status == 'completed' && (needs.analyze-commit-notify.outputs.report_delivery == '' || needs.analyze-commit-notify.outputs.report_delivery == 'pushed' || needs.analyze-commit-notify.outputs.report_delivery == 'pr_merged') }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     # Bumped 30 → 45 after run #25088541089 cancelled at 30m 16s — the
     # original 30m budget gave no headroom for LLM latency variance, and
     # `api-redundancy` was skipped (`needs: deep-audit`) when the timeout
@@ -2713,7 +2713,7 @@ jobs:
       AI_ENGINE_LOG_AUDIT: ${{ vars.AI_ENGINE_LOG_AUDIT || '' }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
           token: ${{ secrets.GH_PAT || github.token }}
@@ -3354,7 +3354,7 @@ jobs:
   api-redundancy:
     needs: [analyze-commit-notify, deep-audit]
     if: ${{ github.event_name != 'schedule' && success() && needs.deep-audit.outputs.audit_status == 'completed' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     # Bumped 30 → 60 after run 25115192726 cancelled at 30m19s on this job
     # — Codex was still mid-analysis ("considering whether I can combine
     # findings from two separate call sites") when the 30m cap fired and
@@ -3382,7 +3382,7 @@ jobs:
       AI_ENGINE_LOG_ANALYSIS: ${{ vars.AI_ENGINE_LOG_ANALYSIS || '' }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
           token: ${{ secrets.GH_PAT || github.token }}
@@ -4063,13 +4063,13 @@ jobs:
   deliver-report:
     needs: [analyze-commit-notify, deep-audit, api-redundancy]
     if: ${{ always() && github.event_name != 'schedule' && (needs.analyze-commit-notify.outputs.committed == 'true' || needs.deep-audit.outputs.section_branch != '' || needs.api-redundancy.outputs.section_branch != '') }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     permissions:
       contents: read
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           fetch-depth: 1
           # Issue #8963: check out with GH_PAT, as the other report jobs do.

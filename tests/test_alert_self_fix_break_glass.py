@@ -353,6 +353,32 @@ def test_switch_off_makes_no_api_calls(h: Harness) -> None:
 	assert h.calls() == [] and h.outputs()["candidate"] == ""
 
 
+def test_switch_unset_defaults_off(h: Harness) -> None:
+	# ALERT_TRIAGE_BREAK_GLASS_ENABLED defaults to false: unset means off.
+	env = h.env()
+	env.pop("ALERT_TRIAGE_BREAK_GLASS_ENABLED")
+	result = subprocess.run(["bash", str(h.root / "scripts" / "alert_self_fix_break_glass.sh"), "scan"], check=False, cwd=h.root,
+		env=env, capture_output=True, text=True, timeout=120)
+	assert result.returncode == 0 and "skip reason=disabled" in result.stdout
+	assert h.calls() == [] and h.outputs()["candidate"] == ""
+
+
+@pytest.mark.parametrize("value", ["", "0", "1", "yes", "on", "false", "FALSE", " true"])
+def test_switch_non_true_values_stay_off(h: Harness, value: str) -> None:
+	# Only a case-insensitive `true` turns break-glass on.
+	result = h.run("scan", ALERT_TRIAGE_BREAK_GLASS_ENABLED=value)
+	assert result.returncode == 0 and "skip reason=disabled" in result.stdout
+	assert h.calls() == [] and h.outputs()["candidate"] == ""
+
+
+def test_post_with_switch_off_posts_nothing(h: Harness) -> None:
+	# The switch is re-checked just before posting.
+	assert [r.returncode for r in _through_test(h)] == [0, 0, 0]
+	result = h.run("post", ALERT_TRIAGE_BREAK_GLASS_ENABLED="false")
+	assert "outcome=recheck_failed reason=disabled" in result.stdout
+	assert h.posts() == [] and h.puts() == []
+
+
 @pytest.mark.parametrize("cap", ["0", "abc", "11", "-1"])
 def test_zero_or_invalid_cap_blocks(h: Harness, cap: str) -> None:
 	result = h.run("scan", ALERT_TRIAGE_BREAK_GLASS_MAX_PER_DAY=cap)
@@ -643,3 +669,8 @@ def test_workflow_break_glass_job_contract() -> None:
 		step = job.split(f"- name: {name}", 1)[1].split("- name:", 1)[0]
 		assert "GH_PAT" not in step and "github.token" not in step and "TG_BOT_SECRET" not in step
 	assert "ALERT_TRIAGE_BREAK_GLASS_MAX_PER_DAY: ${{ vars.ALERT_TRIAGE_BREAK_GLASS_MAX_PER_DAY || '2' }}" in job
+	# Default off: the job runs only on the schedule with the variable set to
+	# 'true', and the script sees 'false' when the variable is unset.
+	header = job.split("\n    steps:", 1)[0]
+	assert "if: github.event_name == 'schedule' && vars.ALERT_TRIAGE_BREAK_GLASS_ENABLED == 'true'" in header
+	assert "ALERT_TRIAGE_BREAK_GLASS_ENABLED: ${{ vars.ALERT_TRIAGE_BREAK_GLASS_ENABLED || 'false' }}" in job

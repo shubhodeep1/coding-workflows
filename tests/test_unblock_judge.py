@@ -6067,8 +6067,10 @@ def test_nothing_to_implement_close_keeps_the_resume_otherwise(tmp_path: Path, c
 	elif case == "disabled":
 		env["UNBLOCK_NOTHING_TO_IMPLEMENT_CLOSE_ENABLED"] = " False "
 	else:
+		# #9808: orchestrator items close by default; the off switch keeps the resume.
 		item = dict(ISSUE, body="- Tracking issue: #40", labels=ISSUE["labels"] + [{"name": "ai:orchestrator-managed"}])
 		env["FAKE_GH_PROJECT_COMMENTS"] = _project_comments_for_item(7)
+		env["UNBLOCK_ORCHESTRATOR_NOTHING_TO_IMPLEMENT_CLOSE_ENABLED"] = "false"
 	result, state = _judge(tmp_path, item, comments=comments, issues=MERGED_FIXUP, **env)
 	assert "op=nothing_to_implement" not in result.stdout, result.stdout
 	assert "fixup=50 outcome=followup" in result.stdout, result.stdout + result.stderr
@@ -6088,6 +6090,77 @@ def test_nothing_to_implement_close_failure_keeps_the_wait_and_posts_the_marker_
 	assert "fixup=50 op=nothing_to_implement outcome=closed" in result.stdout, result.stdout + result.stderr
 	assert not any(comment["body"].endswith(NOTHING_TO_IMPLEMENT_MARKER) for comment in state["comments"])
 	assert _closed_completed(state)
+
+
+# #9808: an orchestrator sub-issue whose planning stop was "nothing to
+# implement" has its work on the integration branch already, so it is closed
+# as completed with ai:closed (the poller counts it done) instead of resumed.
+ORCHESTRATOR_NOTHING_TO_IMPLEMENT_ITEM = dict(ISSUE, body="- Tracking issue: #40", labels=ISSUE["labels"] + [{"name": "ai:orchestrator-managed"}])
+
+
+def _orchestrator_nothing_to_implement_env(**extra) -> dict:
+	return {"FAKE_GH_PROJECT_COMMENTS": _project_comments_for_item(7), **extra}
+
+
+def test_orchestrator_nothing_to_implement_issue_closes_after_fixup(tmp_path: Path) -> None:
+	result, state = _judge(tmp_path, ORCHESTRATOR_NOTHING_TO_IMPLEMENT_ITEM, comments=_nothing_to_implement_comments(), issues=MERGED_FIXUP,
+		**_orchestrator_nothing_to_implement_env())
+	assert "fixup=50 tracking=40 op=nothing_to_implement_orchestrator outcome=closed" in result.stdout, result.stdout + result.stderr
+	assert "fixup=50 outcome=followup" not in result.stdout
+	assert not any(comment["body"].startswith(("/answer", "/approved")) for comment in state["comments"]), state["comments"]
+	body = state["comments"][-1]["body"]
+	assert body.endswith(NOTHING_TO_IMPLEMENT_MARKER)
+	assert "fix-up #50 merged" in body and "orchestrator project #40" in body and "`ai:closed`" in body
+	assert state["labels_added"] == [["repos/o/r/issues/7/labels", "ai:closed"]]
+	assert _closed_completed(state)
+	assert state["patched"][-1][0] == "repos/o/r/issues/comments/123"
+	assert state["patched"][-1][1]["body"].endswith("<!-- ai:unblock-wait:v1 item=7 fixup=50 done -->")
+
+
+def test_orchestrator_nothing_to_implement_issue_closes_without_a_fixup(tmp_path: Path) -> None:
+	comments = [_comment(NOTHING_TO_IMPLEMENT_BLOCK, BOT, "2026-10-04T09:00:00Z")]
+	result, state = _judge(tmp_path, ORCHESTRATOR_NOTHING_TO_IMPLEMENT_ITEM, comments=comments,
+		verdict={"verdict": "retry_budget", "reason": "r", "instructions": "pin the version"},
+		**_orchestrator_nothing_to_implement_env())
+	assert "fixup=none tracking=40 op=nothing_to_implement_orchestrator outcome=closed" in result.stdout, result.stdout + result.stderr
+	body = state["comments"][-1]["body"]
+	assert body.endswith("<!-- ai:unblock-nothing-to-implement:v1 item=7 fixup=none -->")
+	assert "fix-up #" not in body and "orchestrator project #40" in body
+	assert not any("ai:unblock:v1" in comment["body"] for comment in state["comments"]), state["comments"]
+	assert not any(comment["body"].startswith(("/answer", "/approved")) for comment in state["comments"]), state["comments"]
+	assert state["labels_added"] == [["repos/o/r/issues/7/labels", "ai:closed"]]
+	assert _closed_completed(state)
+
+
+@pytest.mark.parametrize("case", ["newer_plan", "flag_false", "invalid_flag"])
+def test_orchestrator_nothing_to_implement_close_keeps_the_resume_otherwise(tmp_path: Path, case: str) -> None:
+	env, comments = _orchestrator_nothing_to_implement_env(), _nothing_to_implement_comments()
+	if case == "newer_plan":
+		plan = _comment("Implementation Plan\n\n1. Do the thing.", BOT, "2026-10-04T10:00:00Z")
+		comments = _nothing_to_implement_comments(extra=[plan])
+	elif case == "flag_false":
+		env["UNBLOCK_ORCHESTRATOR_NOTHING_TO_IMPLEMENT_CLOSE_ENABLED"] = " FALSE "
+	else:
+		env["UNBLOCK_ORCHESTRATOR_NOTHING_TO_IMPLEMENT_CLOSE_ENABLED"] = "maybe"
+	result, state = _judge(tmp_path, ORCHESTRATOR_NOTHING_TO_IMPLEMENT_ITEM, comments=comments, issues=MERGED_FIXUP, **env)
+	assert "outcome=closed" not in result.stdout, result.stdout
+	assert "fixup=50 outcome=followup" in result.stdout, result.stdout + result.stderr
+	resume = "/approved" if case == "newer_plan" else "/answer"
+	assert any(comment["body"].startswith(resume) for comment in state["comments"]), state["comments"]
+	assert not _closed_completed(state)
+	if case == "invalid_flag":
+		assert "::warning::[unblock_judge] invalid UNBLOCK_ORCHESTRATOR_NOTHING_TO_IMPLEMENT_CLOSE_ENABLED=maybe" in result.stdout + result.stderr
+		assert "op=nothing_to_implement_orchestrator outcome=skip reason=invalid_flag" in result.stdout, result.stdout
+	else:
+		assert "op=nothing_to_implement" not in result.stdout, result.stdout
+
+
+def test_orchestrator_nothing_to_implement_close_failure_keeps_the_wait(tmp_path: Path) -> None:
+	result, state = _judge(tmp_path, ORCHESTRATOR_NOTHING_TO_IMPLEMENT_ITEM, comments=_nothing_to_implement_comments(), issues=MERGED_FIXUP,
+		**_orchestrator_nothing_to_implement_env(FAKE_GH_FAIL_CLOSE="1"))
+	assert "fixup=50 tracking=40 op=nothing_to_implement_orchestrator outcome=skip reason=close_failed" in result.stdout, result.stdout + result.stderr
+	assert not any(comment["body"].startswith("/answer") for comment in state["comments"])
+	assert not any("ai:unblock-wait:v1 item=7 fixup=50 done" in fields.get("body", "") for _, fields in state["patched"])
 
 
 # #10062 (Phase 8b): the plan run's verify (scripts/plan_nothing_to_implement_verify.sh)
@@ -6190,7 +6263,13 @@ def test_verified_noop_close_keeps_today_otherwise(tmp_path: Path, case: str) ->
 	result, state = _verified_judge(tmp_path, item, comments, **env)
 	assert "reason=verified_noop" not in result.stdout, result.stdout
 	assert not any(comment["body"].endswith(VERIFIED_CLOSE_MARKER) for comment in state["comments"])
-	if case in ("close_disabled", "newer_plan", "project_item"):
+	if case == "project_item":
+		# #9808: the verified close stays standalone-only, and the tracked issue is
+		# closed by the orchestrator close instead (no round, no model verdict).
+		assert "fixup=none tracking=40 op=nothing_to_implement_orchestrator outcome=closed" in result.stdout, result.stdout + result.stderr
+		assert "op=nothing_to_implement outcome=" not in result.stdout, result.stdout
+		assert _closed_completed(state)
+	elif case in ("close_disabled", "newer_plan"):
 		assert "op=nothing_to_implement" not in result.stdout, result.stdout
 		assert not _closed_completed(state)
 		# Today's flow: the model verdict is recorded as usual.
@@ -6295,6 +6374,14 @@ def test_no_wait_nothing_to_implement_close_keeps_todays_judging_otherwise(tmp_p
 		comments.append(wait)
 		issues = {"50": {"state": "open"}}
 	result, state = _judge(tmp_path, item, comments=comments, verdict=RETRY_VERDICT, issues=issues, **env)
+	if case == "project_item":
+		# #9808: the standalone no-wait close does not apply, and the tracked issue
+		# is closed by the orchestrator close instead (it shares the fixup=none marker).
+		assert "fixup=none tracking=40 op=nothing_to_implement_orchestrator outcome=closed" in result.stdout, result.stdout + result.stderr
+		assert "op=nothing_to_implement outcome=" not in result.stdout, result.stdout
+		assert "verdict=" not in result.stdout, result.stdout
+		assert _closed_completed(state)
+		return
 	assert "op=nothing_to_implement" not in result.stdout, result.stdout
 	if case == "open_wait":
 		assert "fixup=50 outcome=waiting" in result.stdout, result.stdout + result.stderr
@@ -7203,6 +7290,19 @@ def test_unblock_judge_wires_existing_pr_routing() -> None:
 	assert "unblock_actions.py\" impl-pr --graphql-file" in text
 	workflow = (ROOT / ".github" / "workflows" / "unblock_judge.yml").read_text(encoding="utf-8")
 	assert "UNBLOCK_EXISTING_PR_ROUTING_ENABLED: ${{ vars.UNBLOCK_EXISTING_PR_ROUTING_ENABLED || 'true' }}" in workflow
+
+
+def test_unblock_judge_workflow_forwards_fixup_head_routing_switch() -> None:
+	# #10427: the repository variable reaches the judge step, default on.
+	workflow = (ROOT / ".github" / "workflows" / "unblock_judge.yml").read_text(encoding="utf-8")
+	step = workflow.split("      - name: Judge the blocked item\n", 1)[1]
+	assert "          UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED: ${{ vars.UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED || 'true' }}\n" in step
+	assert workflow.count("UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED:") == 1
+	assert workflow.count("UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED:") == workflow.count("UNBLOCK_EXISTING_PR_ROUTING_ENABLED:")
+	readme = (ROOT / "README.md").read_text(encoding="utf-8")
+	rows = [line for line in readme.splitlines() if line.startswith("| `UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED` |")]
+	assert len(rows) == 1
+	assert "does not forward this repository variable yet" not in rows[0]
 
 
 def test_judge_routes_issue_reset_to_open_implementation_pr(tmp_path: Path) -> None:

@@ -12,10 +12,16 @@ the scope-qualified bullet and the Restrictions rule in that inline prompt.
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 IMPLEMENT_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "implement.yml"
+
+# The editor step's run: body lives in scripts/implement_step_run_codex_implementation.sh
+# (#10409); read implement.yml with that body inlined again.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from review_autofix_step_scripts import expanded_implement_text  # noqa: E402
 
 FILES_TOUCHED_RULE = (
 	"If the issue body lists `files_touched:` (machine or prose form), stay inside"
@@ -41,7 +47,7 @@ def _scope_collapsed(text: str) -> str:
 
 
 def _scope_inline_prompt() -> str:
-	workflow = IMPLEMENT_WORKFLOW.read_text(encoding="utf-8")
+	workflow = expanded_implement_text()
 	opener = 'cat > "${PROMPT_TEMPLATE_FILE}" <<\'EOF\''
 	assert opener in workflow, f"inline implement prompt heredoc opener {opener!r} not found in {IMPLEMENT_WORKFLOW}"
 	parts = workflow.split(opener, 1)[1].split("\n          EOF\n", 1)

@@ -14,6 +14,22 @@
 #      truncated heredocs, missing fi/done, etc., before they reach a
 #      consumer repo.
 #
+#      Duplicate top-level definitions (#10422): a touched .py or .sh file
+#      that passed the syntax check must not define the same top-level name
+#      twice (Python: `def`, `async def`, `class` directly in the module
+#      body; Bash: `name()` / `function name` at column 0, outside heredoc
+#      bodies; `@overload` and singledispatch `@<f>.register` functions are
+#      not counted).  PR #9442 kept
+#      both sides' copies of `_base_deletion_superseding_commit`; the later
+#      one silently replaced the earlier one and the tests of the other side
+#      failed for hours.  A name already defined twice on a merge parent
+#      (HEAD or MERGE_HEAD) is ignored; an unreadable parent gives no
+#      exemption (fail closed).  Each rejected file logs
+#      `RESOLVER_DUPLICATE_DEFINITION reason=duplicate_definition file=...
+#      names=... parents=...` plus one `::error::` line.  Switch:
+#      RESOLVER_DUPLICATE_DEFINITION_CHECK_ENABLED (default `true`; only
+#      `false`, any case, skips this check).
+#
 #   3. Workflow → script reference integrity.  For every modified
 #      .github/workflows/*.yml file, invoke check_workflow_script_refs.py
 #      to verify all script paths it references exist in scripts/.  This
@@ -74,7 +90,7 @@ while [ "$#" -gt 0 ]; do
 			fi
 			shift 2 ;;
 		-h|--help)
-			sed -n '2,46p' "$0"; exit 0 ;;
+			sed -n '2,63p' "$0"; exit 0 ;;
 		*)
 			echo "::error::check_resolver_diff.sh: unknown argument: $1" >&2
 			exit 2 ;;
@@ -150,6 +166,9 @@ fi
 # Read touched paths line-by-line (preserves whitespace) and run language-
 # appropriate syntax checks.  Skip files the resolver deleted.
 syntax_failed=0
+# Files that passed `bash -n` / `py_compile` and are not symlinks; the
+# duplicate-definition check below scans only these (#10422).
+dupdef_candidates=()
 while IFS= read -r touched; do
 	[ -z "${touched}" ] && continue
 	[ -e "${touched}" ] || continue
@@ -158,12 +177,16 @@ while IFS= read -r touched; do
 			if ! bash -n -- "${touched}" 2>&1; then
 				echo "::error::bash -n failed for ${touched}" >&2
 				syntax_failed=$((syntax_failed + 1))
+			elif [ ! -L "${touched}" ] && [ -f "${touched}" ]; then
+				dupdef_candidates+=("${touched}")
 			fi
 			;;
 		*.py)
 			if ! PYTHONDONTWRITEBYTECODE=1 python3 -m py_compile "${touched}" 2>&1; then
 				echo "::error::py_compile failed for ${touched}" >&2
 				syntax_failed=$((syntax_failed + 1))
+			elif [ ! -L "${touched}" ] && [ -f "${touched}" ]; then
+				dupdef_candidates+=("${touched}")
 			fi
 			;;
 		*.json)
@@ -178,6 +201,285 @@ done < "${TOUCHED_SET}"
 if [ "${syntax_failed}" -gt 0 ]; then
 	echo "::error::${syntax_failed} touched file(s) failed syntax check. Aborting." >&2
 	exit 1
+fi
+
+# ---------------------------------------------------------------------------
+# (2b) Duplicate top-level definitions (#10422)
+# ---------------------------------------------------------------------------
+# A resolution that keeps both sides' copies of the same function compiles
+# and passes provenance, but the later definition silently replaces the
+# earlier one (PR #9442, resolver commit 816b34c8242).  Reject a duplicate
+# the resolution introduced; a duplicate already present on HEAD or
+# MERGE_HEAD is ignored so existing consumer code is not blocked.
+#
+# _resolver_dupdef_scan <py|sh> <resolved-file> [parent-file...]
+#   Parses only (ast.parse / line regex); never executes the content.
+#   Exit 0: no new duplicates.  Exit 1: names on stdout (comma-separated,
+#   capped at 20 plus ",+N more").  Any other exit: internal error.
+_resolver_dupdef_scan() {
+	PYTHONDONTWRITEBYTECODE=1 python3 - "$@" <<'PY'
+import ast
+import re
+import sys
+
+SH_DEF = re.compile(
+	r"^(?:function[ \t]+([A-Za-z_][A-Za-z0-9_:.-]*)(?:[ \t]*\(\))?"
+	r"|([A-Za-z_][A-Za-z0-9_:.-]*)[ \t]*\(\))"
+	r"[ \t]*(?:\{.*|\(.*|#.*)?$"
+)
+
+
+# `<<WORD`, `<<-WORD`, `<<'WORD'`, `<<"WORD"`, `<<\WORD`; not `<<<`.
+HEREDOC_START = re.compile(
+	r"(?<!<)<<(?!<)(-?)[ \t]*(?:'([^'\n]+)'|\"([^\"\n]+)\"|\\?([A-Za-z_][A-Za-z0-9_.-]*))"
+)
+
+# One left-to-right pass over a line: a heredoc opener (groups 1-4), or a span
+# that cannot open one and is consumed whole (escaped character, quoted
+# string, `$(( ))` / `(( ))` arithmetic, trailing comment), so a `<<WORD`
+# inside `grep '<<EOF' f` or `$((1<<EOF))` queues no delimiter.  A comment
+# starts at a `#` after line start, a blank or a control-operator character
+# (`;`, `&`, `|`, `(`, `)`), as in `true;# <<EOF`.
+# Arithmetic bodies may nest balanced parentheses up to ARITH_DEPTH levels,
+# so `$(( ((a)+(1<<EOF)) ))` is consumed whole too.
+ARITH_DEPTH = 8
+ARITH_BODY = r"[^()]"
+for _ in range(ARITH_DEPTH):
+	ARITH_BODY = r"(?:[^()]|\(" + ARITH_BODY + r"*\))"
+SH_TOKEN = re.compile(
+	HEREDOC_START.pattern
+	+ r"|\\."
+	+ r"|'[^']*'"
+	+ r"|\"(?:[^\"\\]|\\.)*\""
+	+ r"|\$?\(\(" + ARITH_BODY + r"*\)\)"
+	+ r"|(?<![^ \t;&|()])#.*"
+)
+# Resolved file only: a quote still open at the end of a line (groups 5-6)
+# continues on the next lines, and no `<<WORD` inside it opens a heredoc, so
+# a multi-line `x="... <<EOF ..."` cannot swallow the definitions before a
+# later real `cat <<EOF ... EOF`.  A misread quote can only hide a heredoc
+# opener, which counts more lines (fail closed); parent copies keep the
+# plain scan so they never gain an exemption from it.
+SH_TOKEN_OPEN = re.compile(SH_TOKEN.pattern + r"|(?:(')[^']*|(\")(?:[^\"\\]|\\.)*\\?)$")
+QUOTE_END = {"'": re.compile(r"[^']*'"), '"': re.compile(r"(?:[^\"\\]|\\.)*\"")}
+
+
+def sh_names(text, resolved):
+	"""Column-0 function names outside heredoc bodies.
+
+	A heredoc that never meets its delimiter was probably misdetected (for
+	example `$((a<<b))`): the resolved file counts those lines again (fail
+	closed), a parent copy does not (no exemption from them).
+	"""
+	names = []
+	queue = []
+	body = []
+	quote = None
+	tokens = SH_TOKEN_OPEN if resolved else SH_TOKEN
+	for raw in text.splitlines():
+		line = raw.rstrip("\r")
+		if queue:
+			strip_tabs, word = queue[0]
+			if (line.lstrip("\t") if strip_tabs else line) == word:
+				queue.pop(0)
+				body = []
+			else:
+				body.append(line)
+			continue
+		match = SH_DEF.match(line)
+		if match:
+			names.append(match.group(1) or match.group(2))
+		rest = line
+		if quote:
+			close = QUOTE_END[quote].match(line)
+			if not close:
+				continue
+			rest = line[close.end():]
+			quote = None
+		elif line.lstrip().startswith("#"):
+			continue
+		for start in tokens.finditer(rest):
+			if start.group(1) is not None:
+				queue.append((start.group(1) == "-", start.group(2) or start.group(3) or start.group(4)))
+			elif resolved and (start.group(5) or start.group(6)):
+				quote = start.group(5) or start.group(6)
+	if queue and resolved:
+		names.extend(m.group(1) or m.group(2) for m in map(SH_DEF.match, body) if m)
+	return names
+
+
+def import_aliases(tree, modules, name):
+	"""Local names bound to `<module>.<name>` by top-level imports: `name`
+	itself plus `from <module> import <name> as x` aliases, and the module
+	names plus `import <module> as m` aliases."""
+	names = {name}
+	mods = set(modules)
+	for node in tree.body:
+		if isinstance(node, ast.ImportFrom) and node.module in modules:
+			names.update(alias.asname or alias.name for alias in node.names if alias.name == name)
+		elif isinstance(node, ast.Import):
+			mods.update(alias.asname for alias in node.names if alias.name in modules and alias.asname)
+	return names, mods
+
+
+def is_singledispatch(expr, local=("singledispatch",)):
+	target = expr.func if isinstance(expr, ast.Call) else expr
+	if isinstance(target, ast.Attribute):
+		return target.attr == "singledispatch"
+	return getattr(target, "id", None) in local
+
+
+def dispatchers(tree):
+	"""Top-level names `@<f>.register` may extend: singledispatch functions
+	defined or assigned in this module, and names bound by `from ... import`
+	(an imported singledispatch function).  `import mod` names (for example
+	`atexit`) are not included, so `@atexit.register` duplicates still count.
+	"""
+	names = set()
+	local, _ = import_aliases(tree, ("functools",), "singledispatch")
+	for node in tree.body:
+		if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+			if any(is_singledispatch(deco, local) for deco in node.decorator_list):
+				names.add(node.name)
+		elif isinstance(node, ast.Assign) and isinstance(node.value, ast.Call) and is_singledispatch(node.value, local):
+			names.update(t.id for t in node.targets if isinstance(t, ast.Name))
+		elif isinstance(node, ast.ImportFrom):
+			names.update(alias.asname or alias.name for alias in node.names)
+	return names
+
+
+def repeatable(node, dispatch, overloads=(("overload",), ("typing", "typing_extensions"))):
+	"""`@overload` / `@typing.overload` stubs (including import aliases such as
+	`@t.overload` or `@ov`) and singledispatch `@<f>.register` functions repeat
+	a name on purpose; other registrars do not."""
+	overload_names, overload_mods = overloads
+	for deco in node.decorator_list:
+		target = deco.func if isinstance(deco, ast.Call) else deco
+		if isinstance(target, ast.Name) and target.id in overload_names:
+			return True
+		if isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name):
+			if target.attr == "overload" and target.value.id in overload_mods:
+				return True
+			if target.attr == "register" and target.value.id in dispatch:
+				return True
+	return False
+
+
+def counts(mode, path, resolved=False):
+	with open(path, "rb") as fh:
+		data = fh.read()
+	order = []
+	seen = {}
+	if mode == "py":
+		tree = ast.parse(data, filename=path)
+		dispatch = dispatchers(tree)
+		overloads = import_aliases(tree, ("typing", "typing_extensions"), "overload")
+		names = [
+			node.name
+			for node in tree.body
+			if isinstance(node, ast.ClassDef)
+			or (isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and not repeatable(node, dispatch, overloads))
+		]
+	else:
+		names = sh_names(data.decode("utf-8", errors="replace"), resolved)
+	for name in names:
+		if name not in seen:
+			order.append(name)
+			seen[name] = 0
+		seen[name] += 1
+	return order, seen
+
+
+def main():
+	mode = sys.argv[1]
+	if mode not in ("py", "sh"):
+		return 2
+	order, seen = counts(mode, sys.argv[2], resolved=True)
+	exempt = set()
+	for parent in sys.argv[3:]:
+		try:
+			_, parent_seen = counts(mode, parent)
+		except Exception:
+			# An unreadable or unparseable parent gives no exemption.
+			continue
+		exempt.update(name for name, n in parent_seen.items() if n >= 2)
+	dups = [name for name in order if seen[name] >= 2 and name not in exempt]
+	if not dups:
+		return 0
+	shown = ",".join(dups[:20])
+	if len(dups) > 20:
+		shown += ",+%d more" % (len(dups) - 20)
+	print(shown)
+	return 1
+
+
+try:
+	sys.exit(main())
+except SystemExit:
+	raise
+except BaseException:
+	sys.exit(3)
+PY
+}
+
+dupdef_switch_raw="${RESOLVER_DUPLICATE_DEFINITION_CHECK_ENABLED:-true}"
+dupdef_switch="$(printf '%s' "${dupdef_switch_raw}" | tr '[:upper:]' '[:lower:]')"
+if [ "${dupdef_switch}" = "false" ]; then
+	echo "RESOLVER_DUPLICATE_DEFINITION outcome=disabled"
+elif [ "${#dupdef_candidates[@]}" -gt 0 ]; then
+	if [ "${dupdef_switch}" != "true" ]; then
+		# Safety gate: a typo keeps the check on.
+		echo "::warning::check_resolver_diff.sh: RESOLVER_DUPLICATE_DEFINITION_CHECK_ENABLED is neither true nor false; keeping the duplicate-definition check on" >&2
+	fi
+	dupdef_have_merge_head=0
+	if git rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1; then
+		dupdef_have_merge_head=1
+	fi
+	dupdef_tmpdir="$(mktemp -d)"
+	trap 'rm -rf "${dupdef_tmpdir}"' EXIT
+	dupdef_failed=0
+	for candidate in "${dupdef_candidates[@]}"; do
+		case "${candidate}" in
+			*.py) dupdef_mode="py" ;;
+			*) dupdef_mode="sh" ;;
+		esac
+		dupdef_parents=()
+		dupdef_parent_labels=""
+		if git cat-file blob "HEAD:./${candidate}" > "${dupdef_tmpdir}/head" 2>/dev/null; then
+			dupdef_parents+=("${dupdef_tmpdir}/head")
+			dupdef_parent_labels="head"
+		else
+			rm -f "${dupdef_tmpdir}/head"
+		fi
+		if [ "${dupdef_have_merge_head}" = "1" ] && \
+			git cat-file blob "MERGE_HEAD:./${candidate}" > "${dupdef_tmpdir}/merge_head" 2>/dev/null; then
+			dupdef_parents+=("${dupdef_tmpdir}/merge_head")
+			dupdef_parent_labels="${dupdef_parent_labels:+${dupdef_parent_labels},}merge_head"
+		else
+			rm -f "${dupdef_tmpdir}/merge_head"
+		fi
+		[ -n "${dupdef_parent_labels}" ] || dupdef_parent_labels="none"
+		dupdef_rc=0
+		dupdef_names="$(_resolver_dupdef_scan "${dupdef_mode}" "${candidate}" ${dupdef_parents[@]+"${dupdef_parents[@]}"})" || dupdef_rc=$?
+		rm -f "${dupdef_tmpdir}/head" "${dupdef_tmpdir}/merge_head"
+		if [ "${dupdef_rc}" -eq 0 ]; then
+			continue
+		fi
+		dupdef_failed=$((dupdef_failed + 1))
+		if [ "${dupdef_rc}" -eq 1 ] && [ -n "${dupdef_names}" ]; then
+			echo "RESOLVER_DUPLICATE_DEFINITION reason=duplicate_definition file=${candidate} names=${dupdef_names} parents=${dupdef_parent_labels}" >&2
+			echo "::error::Conflict resolver left duplicate top-level definition(s) in ${candidate}: ${dupdef_names}. Keep one definition of each name." >&2
+		else
+			echo "RESOLVER_DUPLICATE_DEFINITION reason=duplicate_definition_check_error file=${candidate} names= parents=${dupdef_parent_labels}" >&2
+			echo "::error::Duplicate-definition check failed for ${candidate} (internal error rc=${dupdef_rc}); rejecting the resolution." >&2
+		fi
+	done
+	rm -rf "${dupdef_tmpdir}"
+	trap - EXIT
+	if [ "${dupdef_failed}" -gt 0 ]; then
+		echo "::error::${dupdef_failed} touched file(s) define a top-level name twice. Aborting." >&2
+		exit 1
+	fi
 fi
 
 # ---------------------------------------------------------------------------

@@ -1013,7 +1013,10 @@ def test_seed_git_without_a_resolvable_base_keeps_a_single_commit(repo, tmp_path
 def test_isolated_runner_and_implement_step_pass_the_default_branch_base():
 	exec_script = (REPO_ROOT / "scripts" / "codex_isolated_exec.sh").read_text()
 	assert 'workspace_py seed-git "${workdir}" "${root}/work" "${CODEX_ISOLATED_GIT_BASE_REF:-}" || true' in exec_script
-	implement = (REPO_ROOT / ".github" / "workflows" / "implement.yml").read_text()
+	# The editor step body lives in scripts/implement_step_run_codex_implementation.sh (#10409).
+	sys.path.insert(0, str(Path(__file__).resolve().parent))
+	from review_autofix_step_scripts import expanded_implement_text
+	implement = expanded_implement_text()
 	assert "IMPLEMENT_ISOLATED_BASE_BRANCH: ${{ github.event.repository.default_branch }}" in implement
 	assert '"+refs/heads/${IMPLEMENT_ISOLATED_BASE_BRANCH}:refs/codex-isolated/base"' in implement
 	assert implement.index("export CODEX_ISOLATED_GIT_BASE_REF") < implement.index('prepare --workdir "$(pwd)" --deps')

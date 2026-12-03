@@ -10,6 +10,16 @@ GITHUB_OUTPUT="${GITHUB_OUTPUT:-/dev/null}"
 # gh_api_safe_quiet_print_read (issue #9888): the job token when the step
 # exports GH_READ_TOKEN, the PAT otherwise. The dispatch, the one-off reads
 # and the cancel stay on the PAT.
+#
+# DISPATCH_WATCH_FINAL_READ_ENABLED (default true; Refs #10541) is the off
+# switch for three watcher fixes: one more status read of the watched run
+# after the completion deadline (a run that completed just after it ends the
+# step as the loop would), the runner-wait jobs read on the read helper above,
+# and DISPATCH_WATCH_STOP_IGNORE_JOBS (default `workflow-log-analysis-test`;
+# space-separated exact job names, set it empty to ignore none), whose failed
+# gate jobs dispatch_watch_stop_release_gate leaves out of its failure count.
+# Unset, empty or `true` (any case) keeps them on; `false` turns them off; any
+# other value turns them off with a warning. Off runs the code as before.
 
 usage()
 {
@@ -77,6 +87,46 @@ conclusion_allowed()
 		fi
 	done
 	return 1
+}
+
+# dispatch_watch_final_read_enabled (issue #10541)
+# Resolves DISPATCH_WATCH_FINAL_READ_ENABLED once into
+# DISPATCH_WATCH_FINAL_READ_STATE (on|off) and returns 0 when on, 1 when off.
+# An unrecognised value warns once (the value is never printed) and counts as
+# off. Call it in the parent shell before any use inside $( ), so the warning
+# never lands in captured output and the cache is kept.
+DISPATCH_WATCH_FINAL_READ_STATE=""
+
+dispatch_watch_final_read_enabled()
+{
+	local final_read_switch=""
+	if [ -z "${DISPATCH_WATCH_FINAL_READ_STATE}" ]; then
+		final_read_switch="$(printf '%s' "${DISPATCH_WATCH_FINAL_READ_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')"
+		case "${final_read_switch}" in
+			true) DISPATCH_WATCH_FINAL_READ_STATE="on" ;;
+			false) DISPATCH_WATCH_FINAL_READ_STATE="off" ;;
+			*)
+				echo "::warning::DISPATCH_WATCH_FINAL_READ_ENABLED is neither true nor false; treating it as false"
+				DISPATCH_WATCH_FINAL_READ_STATE="off"
+				;;
+		esac
+	fi
+	[ "${DISPATCH_WATCH_FINAL_READ_STATE}" = "on" ]
+}
+
+# dispatch_watch_read_watched_jobs <repo> <run_id> (issue #10541)
+# Prints the watched run's jobs. With the fixes on (the cached state above),
+# the read tries the job token first and falls back to the PAT; off, it reads
+# on the PAT as before. Returns the read's status. Callers must resolve the
+# state first with dispatch_watch_final_read_enabled in the parent shell (not
+# inside $( ), where the cache would be lost); unresolved, it reads on the PAT.
+dispatch_watch_read_watched_jobs()
+{
+	if [ "${DISPATCH_WATCH_FINAL_READ_STATE}" = "on" ]; then
+		gh_api_safe_quiet_print_read "repos/$1/actions/runs/$2/jobs?per_page=100"
+		return
+	fi
+	gh_api_safe_quiet_print "repos/$1/actions/runs/$2/jobs?per_page=100"
 }
 
 # Rate-limit wait for the dispatch (issue #10197).
@@ -247,6 +297,10 @@ dispatch_workflow()
 # already has a failed step (its always()/failure() steps still run), it does
 # not cancel (outcome=real_failure_present). A job of the gate that fails in the few
 # seconds between that read and the cancel landing may show as cancelled.
+# Exception (issue #10541): with DISPATCH_WATCH_FINAL_READ_ENABLED on, failed
+# gate jobs whose exact name is listed in DISPATCH_WATCH_STOP_IGNORE_JOBS
+# (default `workflow-log-analysis-test`) are left out of that failure count,
+# so the gate can still cancel; a plain line reports how many were left out.
 # Log lines (stable prefix, matched by the heal intake):
 #   RELEASE_GATE_RUNNER_WAIT outcome=cancel_requested|real_failure_present|stop_failed ...
 # API calls: 1 gate-jobs read, 1 cancel. Returns 1 when the gate is not
@@ -255,6 +309,13 @@ dispatch_watch_stop_release_gate()
 {
 	local stop_watched="${1:-}" stop_display="${2:-}" stop_reason="${3:-}"
 	local stop_jobs="" stop_real="" stop_waited=0 stop_wait_secs="${DISPATCH_WATCH_STOP_WAIT_SECS:-240}"
+	local stop_ignore="" stop_ignored_failed=""
+	# Issue #10541: failed gate jobs named in DISPATCH_WATCH_STOP_IGNORE_JOBS
+	# (exact names; unset gives the default, empty ignores none) are left out
+	# of the failure count. Off with DISPATCH_WATCH_FINAL_READ_ENABLED=false.
+	if dispatch_watch_final_read_enabled; then
+		stop_ignore="${DISPATCH_WATCH_STOP_IGNORE_JOBS-workflow-log-analysis-test}"
+	fi
 	stop_display="$(printf '%s' "${stop_display}" | tr '[:space:]' '_' | tr -cd 'A-Za-z0-9._:()/-' | cut -c1-60)"
 	stop_reason="$(printf '%s' "${stop_reason}" | tr -cd 'a-z_' | cut -c1-40)"
 	[[ "${stop_watched}" =~ ^[0-9]+$ ]] || stop_watched="none"
@@ -264,9 +325,17 @@ dispatch_watch_stop_release_gate()
 		return 1
 	fi
 	if ! stop_jobs="$(gh_api_safe_quiet_print "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs?per_page=100")" \
-		|| ! stop_real="$(printf '%s' "${stop_jobs}" | jq -er '.jobs | if type == "array" then [.[] | select(.conclusion == "failure" or .conclusion == "timed_out" or any(.steps[]?; .conclusion == "failure" or .conclusion == "timed_out"))] | length else error("no jobs") end' 2>/dev/null)"; then
+		|| ! stop_real="$(printf '%s' "${stop_jobs}" | jq -er --arg stop_ignore "${stop_ignore}" '([$stop_ignore | splits("\\s+") | select(length > 0)]) as $ig | .jobs | if type == "array" then [.[] | select((((.name // "") | tostring) as $n | any($ig[]; . == $n)) | not) | select(.conclusion == "failure" or .conclusion == "timed_out" or any(.steps[]?; .conclusion == "failure" or .conclusion == "timed_out"))] | length else error("no jobs") end' 2>/dev/null)"; then
 		echo "RELEASE_GATE_RUNNER_WAIT outcome=stop_failed detail=gate_jobs_unreadable gate_run=${GITHUB_RUN_ID} watched_run=${stop_watched} reason=${stop_reason:-unknown} display_name=${stop_display:-unknown}"
 		return 1
+	fi
+	if [ -n "${stop_ignore}" ]; then
+		# Network-free count of the failed jobs left out above; a plain line,
+		# not a RELEASE_GATE_RUNNER_WAIT one.
+		stop_ignored_failed="$(printf '%s' "${stop_jobs}" | jq -r --arg stop_ignore "${stop_ignore}" '([$stop_ignore | splits("\\s+") | select(length > 0)]) as $ig | [.jobs[] | select(((.name // "") | tostring) as $n | any($ig[]; . == $n)) | select(.conclusion == "failure" or .conclusion == "timed_out" or any(.steps[]?; .conclusion == "failure" or .conclusion == "timed_out"))] | length' 2>/dev/null || true)"
+		if [[ "${stop_ignored_failed}" =~ ^[0-9]+$ ]] && [ "${stop_ignored_failed}" -gt 0 ]; then
+			echo "Gate jobs left out of the failure count (DISPATCH_WATCH_STOP_IGNORE_JOBS): ignored_failed_jobs=${stop_ignored_failed}"
+		fi
 	fi
 	if [ "${stop_real}" != "0" ]; then
 		echo "RELEASE_GATE_RUNNER_WAIT outcome=real_failure_present gate_run=${GITHUB_RUN_ID} watched_run=${stop_watched} reason=${stop_reason:-unknown} failed_jobs=${stop_real} display_name=${stop_display:-unknown}"
@@ -887,6 +956,36 @@ while [ "$(date +%s)" -lt "${COMPLETION_DEADLINE}" ]; do
 	sleep "${COMPLETION_POLL_INTERVAL_SECS}"
 done
 
+# One more status read after the deadline (issue #10541): a run that
+# completed during the last poll interval ends the step exactly as the loop's
+# completed branch does. A read that fails or is not completed leaves STATUS,
+# CONCLUSION and the read counters as the loop left them, so the diagnosis
+# below is unchanged. Off with DISPATCH_WATCH_FINAL_READ_ENABLED=false.
+if dispatch_watch_final_read_enabled; then
+	echo "Completion deadline passed; one final status read of run #${NEW_ID}"
+	WATCH_FINAL_RUN_JSON="$(gh_api_safe_quiet_print_read "repos/${TARGET_REPO}/actions/runs/${NEW_ID}" --jq '{status, conclusion}' || echo "")"
+	WATCH_FINAL_STATUS=""
+	WATCH_FINAL_CONCLUSION=""
+	if [ -n "${WATCH_FINAL_RUN_JSON}" ]; then
+		WATCH_FINAL_STATUS="$(printf '%s' "${WATCH_FINAL_RUN_JSON}" | jq -r '.status // ""' 2>/dev/null || echo "")"
+		WATCH_FINAL_CONCLUSION="$(printf '%s' "${WATCH_FINAL_RUN_JSON}" | jq -r '.conclusion // ""' 2>/dev/null || echo "")"
+	fi
+	if [ -n "${STATUS_LOG_PREFIX}" ]; then
+		echo "  ${STATUS_LOG_PREFIX} status=${WATCH_FINAL_STATUS} conclusion=${WATCH_FINAL_CONCLUSION}"
+	else
+		echo "  status=${WATCH_FINAL_STATUS} conclusion=${WATCH_FINAL_CONCLUSION}"
+	fi
+	if [ "${WATCH_FINAL_STATUS}" = "completed" ]; then
+		echo "run_id=${NEW_ID}" >> "${GITHUB_OUTPUT}"
+		echo "workflow_conclusion=${WATCH_FINAL_CONCLUSION}" >> "${GITHUB_OUTPUT}"
+		if conclusion_allowed "${WATCH_FINAL_CONCLUSION}"; then
+			exit 0
+		fi
+		echo "::error::${DISPLAY_NAME} run #${NEW_ID} concluded ${WATCH_FINAL_CONCLUSION}"
+		exit 1
+	fi
+fi
+
 # Completion watch timed out (#9706, follow-up to #9532). In release run
 # 43590943288 dispatched children stayed queued for hours with no runner; the
 # watcher gave up but nothing cancelled them, so an orphaned child later
@@ -922,7 +1021,9 @@ WATCH_JOBS_COUNT="-"
 WATCH_JOBS_QUEUED_NO_RUNNER="-"
 WATCH_TWO_THIRDS_EPOCH=$(( DISPATCH_STARTED_AT + COMPLETION_TIMEOUT_SECS * 2 / 3 ))
 WATCH_JOBS_SUMMARY=""
-if WATCH_JOBS_JSON="$(gh_api_safe_quiet_print "repos/${TARGET_REPO}/actions/runs/${NEW_ID}/jobs?per_page=100")"; then
+# Resolve the #10541 switch in this shell before the read below runs in $( ).
+dispatch_watch_final_read_enabled || true
+if WATCH_JOBS_JSON="$(dispatch_watch_read_watched_jobs "${TARGET_REPO}" "${NEW_ID}")"; then
 	WATCH_JOBS_SUMMARY="$(printf '%s' "${WATCH_JOBS_JSON}" | jq -r --argjson two_thirds "${WATCH_TWO_THIRDS_EPOCH}" '
 		if (.jobs | type) != "array" then empty else
 		[.jobs[] | select(type == "object") | {

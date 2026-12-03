@@ -226,7 +226,7 @@ check_all_steps() {
 
     # Skip GitHub's internal "Set up job" / "Complete job" steps —
     # these are infra steps, not workflow logic
-    if [ "$step_name" = "Set up job" ] || [ "$step_name" = "Complete job" ] || [ "$step_name" = "Post actions/checkout@v5" ]; then
+    if [ "$step_name" = "Set up job" ] || [ "$step_name" = "Complete job" ] || [[ "$step_name" == "Post actions/checkout@"* ]]; then
       continue
     fi
 

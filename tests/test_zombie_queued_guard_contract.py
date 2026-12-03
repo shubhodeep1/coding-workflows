@@ -123,7 +123,7 @@ def test_extracted_mirror_matches_the_poller() -> None:
 	mirror = _text("extracted/poller_stall.sh")
 	start = poller.index("build_active_issue_set() {\n")
 	body = poller[start:poller.index("\n}\n", start) + 3]
-	assert body in mirror
+	assert body in mirror, "extracted/poller_stall.sh build_active_issue_set is out of sync with scripts/orchestrate_poll_process.sh; copy the poller body into the mirror"
 	assert "zombie_queued_jq_def()" in mirror
 
 

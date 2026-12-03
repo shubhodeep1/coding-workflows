@@ -334,6 +334,14 @@ def _run(tmp: Path, state: dict, env: dict[str, str] | None = None, script: Path
 		"RELEASE_BLOCKER_HEAL_ENABLED", "RELEASE_BLOCKER_CYCLE_SKIP_STREAK", "RELEASE_BLOCKER_UNTRUSTED_HOLD_SECS", "RELEASE_BLOCKER_CYCLE_STALE_SECS",
 	):
 		run_env.pop(key, None)
+	# Pin alert inbox capture off (project #9394 ships capture_enabled=true):
+	# capture would add an alert-inbox repository_dispatch curl call to
+	# tg_posts, and these tests assert on Telegram posts only. SUPPORT_ROOT_DIR
+	# is the first trusted root alert_inbox_capture.sh reads the switches from.
+	inbox_support = tmp / "alert_inbox_support"
+	(inbox_support / ".github" / "ai").mkdir(parents=True)
+	(inbox_support / ".github" / "ai" / "alert_inbox.json").write_text(json.dumps({"capture_enabled": False, "route_warning_error_to_inbox": False}), encoding="utf-8")
+	run_env["SUPPORT_ROOT_DIR"] = str(inbox_support)
 	if env:
 		run_env.update(env)
 	curl_log = tmp / "curl_log.jsonl"

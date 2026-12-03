@@ -35,6 +35,30 @@
 # same `GET pulls/<n>` read, and posts no marker. That full run is named
 # `CI [pr:<n>]` without the suffix, so if it fails too the PR goes back to
 # review as usual and the hand-off cannot loop.
+# Failure inherited from a red base. Before the hand-back, the run is
+# compared with the base branch's own CI
+# (`scripts/ci_cancelled_rerun.py classify-inherited`): when the base's newest
+# finished push or scheduled run is red and every failing test of this run is
+# failing there too, in the same job and step, the failure says nothing about
+# the pull request. This then posts no failed marker and dispatches nothing.
+# It posts
+#   <!-- ai:final-ci-inherited:v1 pr=<n> head=<40-hex sha> base_run=<id> -->
+# once per head and logs `outcome=inherited_deferred reason=base_red
+# base_run=<id> tests=<n>`. The review sweep's base-sync pass
+# (scripts/review_final_ci_sweep.sh) waits while the base is red and, once it
+# is green and the head is behind, updates the branch so the new head gets its
+# own final run; a marked head it cannot sync is handed back to review by
+# running this script with the switch off. Deferred only where that pass
+# visits the head: shubhodeep1/coding-workflows, a same-repository head, a
+# base with push CI (main, stable, orchestrator/project-*), with
+# FINAL_CI_SWEEP_BASE_SYNC_ENABLED on and FINAL_CI_SWEEP_BASE_SYNC_MAX not 0.
+# Any doubt (unreadable run, job or log; a cancelled job; a failing test the
+# base run does not name; a classifier timeout of 100 s) keeps the hand-back.
+# Switch: FINAL_CI_INHERITED_FAILURE_ENABLED (unset, empty or `true` = on;
+# `false` = off; anything else = off with a warning). Extra API budget, only
+# on a run that reached the hand-back: one base runs listing, two jobs GETs
+# and one log GET per failed job on each side (at most 8).
+
 # Infra failures (docs/plans/final-ci-failure-ci-fix-plan.md Phase 1): before
 # the marker POST, attempt 1 of the run (FINAL_CI_FAILED_RUN_ID,
 # FINAL_CI_FAILED_RUN_ATTEMPT) is classified with
@@ -54,7 +78,7 @@
 # are read by the classifier, as in the sweep. Extra API budget: one jobs GET
 # plus at most 10 annotation GETs, only on a non-sync-quick run on the current
 # head with no marker yet.
-# Logs: REVIEW_FINAL_CI_FAILED pr=<n> head=<sha> outcome=redispatched|already_reported|superseded|disabled|invalid_input|read_failed|marker_failed|dispatch_failed|full_suite_dispatched|full_suite_dispatch_failed|infra_rerun_deferred|deferred|stale_workflow_sync_deferred [workflow=<file>] [current=<sha>] [reason=<verdict>]
+# Logs: REVIEW_FINAL_CI_FAILED pr=<n> head=<sha> outcome=redispatched|already_reported|superseded|disabled|invalid_input|read_failed|marker_failed|dispatch_failed|full_suite_dispatched|inherited_deferred|full_suite_dispatch_failed|infra_rerun_deferred|deferred|stale_workflow_sync_deferred [workflow=<file>] [current=<sha>] [reason=<verdict>]
 # `outcome=deferred reason=cancelled_jobs_rerun` (issue #10023) follows the
 # `infra_rerun_deferred reason=abandoned` line: the failed attempt has no
 # failed test, only cancelled jobs the classifier reports as abandoned (no
@@ -87,6 +111,24 @@
 # stale-marker POST falls back to the hand-back.
 # `outcome=stale_workflow_sync_deferred reason=stale_workflow_timeout` is the
 # new outcome of the Logs: line above.
+# Budget timeout (issue #10440): when every job `lint` names was cut off at
+# its time limit (no failed step), the head and base ci.yml agree on that
+# job's limit, and an open `ai:ci-budget` issue (Bot or OWNER/MEMBER/
+# COLLABORATOR) carries `<!-- ai:ci-budget:v1 kind=job_duration
+# subject=<job base name> -->` for each, classify-run answers
+# `budget_timeout`. That is handled like the infra verdicts above
+# (outcome=infra_rerun_deferred reason=budget_timeout, no marker, no review
+# dispatch, the sweep re-runs the failed jobs once; a second timeout on
+# attempt 2 is handed back). The stale-workflow verdict still wins. Needs
+# the infra deferral on and CI_BUDGET_TIMEOUT_RERUN_ENABLED (unset, empty or
+# `true` = on; `false` = off; anything else = off with a warning in the
+# classifier), and a valid base ref; classify-run then also gets the
+# --stale-workflow-* values even when the stale deferral is off (a stale
+# answer is then ignored and the head handed back). The classifier's
+# `CI_BUDGET_TIMEOUT_RERUN verdict=budget_timeout run=<id> jobs=<names>
+# issues=<numbers> source=classify_run` line is forwarded to stderr when it
+# matches its fixed shape. Extra API budget: one open-issues GET, only when
+# every failure is a time-limit cut-off.
 
 set -uo pipefail
 # Signed job-token comments (run-volume plan item 15): route this script's
@@ -95,6 +137,7 @@ set -uo pipefail
 
 REVIEW_FINAL_CI_FAILED_MARKER_PREFIX="<!-- ai:final-ci-failed:v1"
 REVIEW_FINAL_CI_STALE_WORKFLOW_MARKER_PREFIX="<!-- ai:final-ci-stale-workflow:v1"
+REVIEW_FINAL_CI_INHERITED_MARKER_PREFIX="<!-- ai:final-ci-inherited:v1"
 REVIEW_FINAL_CI_FAILED_SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 
 review_final_ci_failed_log()
@@ -127,6 +170,8 @@ review_final_ci_failed_infra_verdict()
 {
 	local final_ci_stale_base="${1:-}" final_ci_stale_head_ref="${2:-}" final_ci_stale_head_repo="${3:-}"
 	local final_ci_infra_switch final_ci_infra_verdict final_ci_infra_ok=true final_ci_stale_ok=false
+	local final_ci_budget_ok=false final_ci_budget_switch final_ci_classify_output final_ci_budget_line
+	local final_ci_budget_env=false
 	local final_ci_stale_sweep_switch final_ci_stale_sweep_max
 	local -a final_ci_stale_args=()
 	final_ci_infra_switch="$(printf '%s' "${FINAL_CI_FAILED_INFRA_RERUN_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')"
@@ -160,6 +205,21 @@ review_final_ci_failed_infra_verdict()
 				;;
 		esac
 	fi
+	# Budget-timeout deferral (issue #10440): an infra verdict, so it needs
+	# the infra deferral on, plus its own switch and a usable base ref.
+	final_ci_budget_switch="$(printf '%s' "${CI_BUDGET_TIMEOUT_RERUN_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')"
+	case "${final_ci_budget_switch}" in
+		''|true|false) ;;
+		*)
+			echo "::warning::CI_BUDGET_TIMEOUT_RERUN_ENABLED has an unrecognised value; budget-timeout failures are handed back to review. Use true or false." >&2
+			;;
+	esac
+	if [ "${final_ci_infra_ok}" = "true" ] && [[ "${final_ci_stale_base}" =~ ^[A-Za-z0-9._/-]+$ ]] \
+		&& [[ "${final_ci_stale_base}" != *..* ]] && [[ "${final_ci_stale_base}" != -* ]] \
+		&& { [ -z "${final_ci_budget_switch}" ] || [ "${final_ci_budget_switch}" = "true" ]; }; then
+		final_ci_budget_ok=true
+		final_ci_budget_env="${CI_BUDGET_TIMEOUT_RERUN_ENABLED:-true}"
+	fi
 	# Both deferrals exist only in the sweep's source repository, and only
 	# for attempt 1 of the run.
 	if [ "${REPOSITORY}" != "shubhodeep1/coding-workflows" ] \
@@ -168,13 +228,25 @@ review_final_ci_failed_infra_verdict()
 		|| { [ "${final_ci_infra_ok}" != "true" ] && [ "${final_ci_stale_ok}" != "true" ]; }; then
 		return 0
 	fi
-	if [ "${final_ci_stale_ok}" = "true" ]; then
+	if [ "${final_ci_stale_ok}" = "true" ] || [ "${final_ci_budget_ok}" = "true" ]; then
 		final_ci_stale_args=(--stale-workflow-head "${PR_HEAD_SHA}" --stale-workflow-base "${final_ci_stale_base}")
 	fi
-	final_ci_infra_verdict="$(PYTHONDONTWRITEBYTECODE=1 timeout 120 python3 "${REVIEW_FINAL_CI_FAILED_SCRIPT_DIR}/ci_cancelled_rerun.py" classify-run \
+	# The classifier's budget class runs only when this deferral could use it
+	# (no issues read, no budget line on a hand-back).
+	final_ci_classify_output="$(CI_BUDGET_TIMEOUT_RERUN_ENABLED="${final_ci_budget_env}" PYTHONDONTWRITEBYTECODE=1 timeout 120 python3 "${REVIEW_FINAL_CI_FAILED_SCRIPT_DIR}/ci_cancelled_rerun.py" classify-run \
 		--repo "${REPOSITORY}" --run-id "${FINAL_CI_FAILED_RUN_ID}" --ignore-job final-ci-failed \
-		${final_ci_stale_args[@]+"${final_ci_stale_args[@]}"} 2>/dev/null | tail -n 1)"
+		${final_ci_stale_args[@]+"${final_ci_stale_args[@]}"} 2>/dev/null)"
+	final_ci_infra_verdict="$(printf '%s\n' "${final_ci_classify_output}" | tail -n 1)"
+	# Forward only the fixed-shape budget line (no workflow commands).
+	while IFS= read -r final_ci_budget_line; do
+		if [ "${final_ci_budget_ok}" = "true" ] && [[ "${final_ci_budget_line}" =~ ^CI_BUDGET_TIMEOUT_RERUN\ verdict=budget_timeout\ run=[0-9]+\ jobs=[A-Za-z0-9_.,-]+\ issues=[0-9,]+\ source=classify_run$ ]]; then
+			printf '%s\n' "${final_ci_budget_line}" >&2
+		fi
+	done <<<"${final_ci_classify_output}"
 	case "${final_ci_infra_verdict}" in
+		budget_timeout)
+			[ "${final_ci_budget_ok}" = "true" ] && printf '%s' "${final_ci_infra_verdict}"
+			;;
 		shutdown|action_resolution|checkout_fetch|abandoned)
 			[ "${final_ci_infra_ok}" = "true" ] && printf '%s' "${final_ci_infra_verdict}"
 			;;
@@ -203,6 +275,79 @@ review_final_ci_failed_post_stale_marker()
 		fi
 		[ "${final_ci_stale_attempt}" -lt 3 ] && sleep "${final_ci_stale_sleep}"
 		final_ci_stale_attempt=$((final_ci_stale_attempt + 1))
+	done
+	return 1
+}
+
+# FINAL_CI_INHERITED_FAILURE_ENABLED: returns 0 when on. Unset, empty or
+# `true` (any case) = on; `false` = off; anything else = off with a warning
+# (the value is never echoed).
+review_final_ci_failed_inherited_enabled()
+{
+	local final_ci_inherited_switch
+	final_ci_inherited_switch="$(printf '%s' "${FINAL_CI_INHERITED_FAILURE_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')"
+	case "${final_ci_inherited_switch}" in
+		''|true) return 0 ;;
+		false) return 1 ;;
+		*)
+			echo "::warning::FINAL_CI_INHERITED_FAILURE_ENABLED has an unrecognised value; a failure inherited from a red base is sent back to review. Use true or false." >&2
+			return 1
+			;;
+	esac
+}
+
+# `review_final_ci_failed_inherited_verdict <base ref> <head repo>`: prints
+# `base_run=<id> tests=<n>` when the run failed only on tests the base's own
+# red CI run fails too (see the header), and nothing otherwise. Never fails.
+review_final_ci_failed_inherited_verdict()
+{
+	local final_ci_inherited_base="$1" final_ci_inherited_head_repo="$2"
+	local final_ci_inherited_sweep_switch final_ci_inherited_sweep_max final_ci_inherited_out final_ci_inherited_wf
+	review_final_ci_failed_inherited_enabled || return 0
+	# The deferral exists only where the sweep's base-sync pass picks it up.
+	[ "${REPOSITORY}" = "shubhodeep1/coding-workflows" ] || return 0
+	[ "${final_ci_inherited_head_repo}" = "${REPOSITORY}" ] || return 0
+	[[ "${FINAL_CI_FAILED_RUN_ID:-}" =~ ^[1-9][0-9]*$ ]] || return 0
+	[[ "${FINAL_CI_FAILED_RUN_ATTEMPT:-}" =~ ^[1-9][0-9]{0,3}$ ]] || return 0
+	[[ "${final_ci_inherited_base}" =~ ^(main|stable|orchestrator/project-[A-Za-z0-9._-]+)$ ]] || return 0
+	final_ci_inherited_sweep_switch="$(printf '%s' "${FINAL_CI_SWEEP_BASE_SYNC_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')"
+	case "${final_ci_inherited_sweep_switch}" in
+		true|1|yes|on) ;;
+		*) return 0 ;;
+	esac
+	final_ci_inherited_sweep_max="${FINAL_CI_SWEEP_BASE_SYNC_MAX:-3}"
+	{ [[ "${final_ci_inherited_sweep_max}" =~ ^[0-9]{1,2}$ ]] && [ "$((10#${final_ci_inherited_sweep_max}))" -le 20 ]; } || final_ci_inherited_sweep_max=3
+	[ "$((10#${final_ci_inherited_sweep_max}))" -gt 0 ] || return 0
+	final_ci_inherited_wf="${FINAL_CI_FAILED_CI_WORKFLOW:-ci.yml}"
+	[[ "${final_ci_inherited_wf}" =~ ^[A-Za-z0-9._-]+\.ya?ml$ ]] || return 0
+	final_ci_inherited_out="$(PYTHONDONTWRITEBYTECODE=1 timeout 100 python3 "${REVIEW_FINAL_CI_FAILED_SCRIPT_DIR}/ci_cancelled_rerun.py" classify-inherited \
+		--repo "${REPOSITORY}" --run-id "${FINAL_CI_FAILED_RUN_ID}" --attempt "${FINAL_CI_FAILED_RUN_ATTEMPT}" \
+		--base "${final_ci_inherited_base}" --workflow "${final_ci_inherited_wf}" 2>/dev/null | tail -n 1)"
+	if [[ "${final_ci_inherited_out}" =~ ^inherited\ (base_run=[1-9][0-9]*\ tests=[1-9][0-9]*)$ ]]; then
+		printf '%s' "${BASH_REMATCH[1]}"
+	fi
+	return 0
+}
+
+# `review_final_ci_failed_post_inherited_marker <base ref> <base run id>`:
+# posts the inherited-failure marker comment the sweep reads, up to 3
+# attempts; returns 1 when every attempt failed.
+review_final_ci_failed_post_inherited_marker()
+{
+	local final_ci_inherited_body final_ci_inherited_attempt=1
+	local final_ci_inherited_sleep="${FINAL_CI_FAILED_RETRY_SLEEP_SECS:-5}"
+	{ [[ "${final_ci_inherited_sleep}" =~ ^[0-9]{1,2}$ ]] && [ "$((10#${final_ci_inherited_sleep}))" -le 60 ]; } || final_ci_inherited_sleep=5
+	# The backticks are Markdown code spans, not command substitution.
+	# shellcheck disable=SC2016
+	final_ci_inherited_body="$(printf '**The final CI run on head `%s` failed only on tests that are already failing on `%s`** (base run %s/%s/actions/runs/%s). The failure is not from this pull request, so it is not sent back to review. Once CI on `%s` is green again, the review sweep updates this branch and the new head gets its own final CI run.\n\n%s pr=%s head=%s base_run=%s -->' \
+		"${PR_HEAD_SHA:0:12}" "$1" "${GITHUB_SERVER_URL:-https://github.com}" "${REPOSITORY}" "$2" "$1" \
+		"${REVIEW_FINAL_CI_INHERITED_MARKER_PREFIX}" "${PR_NUMBER}" "${PR_HEAD_SHA}" "$2")"
+	while [ "${final_ci_inherited_attempt}" -le 3 ]; do
+		if gh api -X POST "repos/${REPOSITORY}/issues/${PR_NUMBER}/comments" -f body="${final_ci_inherited_body}" >/dev/null 2>&1; then
+			return 0
+		fi
+		[ "${final_ci_inherited_attempt}" -lt 3 ] && sleep "${final_ci_inherited_sleep}"
+		final_ci_inherited_attempt=$((final_ci_inherited_attempt + 1))
 	done
 	return 1
 }
@@ -296,6 +441,13 @@ review_final_ci_failed_main()
 		echo "::warning::Could not post the stale-workflow marker on PR #${PR_NUMBER}; sending it back to review instead."
 		final_ci_infra_reason=""
 	fi
+	if [ "${final_ci_infra_reason}" = "budget_timeout" ]; then
+		# This notice is the deferral's durable record: the sweep matches its
+		# exact text on this job (BUDGET_DEFERRAL_NOTICE in ci_cancelled_rerun.py).
+		echo "::notice::The final CI run for PR #${PR_NUMBER} failed only because jobs covered by an open ai:ci-budget issue hit their time limit; the review sweep re-runs its failed jobs once instead of sending the PR back to review."
+		review_final_ci_failed_log infra_rerun_deferred "reason=budget_timeout"
+		return 0
+	fi
 	if [ -n "${final_ci_infra_reason}" ]; then
 		echo "::notice::The final CI run for PR #${PR_NUMBER} failed for an infrastructure reason (${final_ci_infra_reason}); the review sweep re-runs its failed jobs once instead of sending the PR back to review."
 		review_final_ci_failed_log infra_rerun_deferred "reason=${final_ci_infra_reason}"
@@ -305,6 +457,26 @@ review_final_ci_failed_main()
 			review_final_ci_failed_log deferred "reason=cancelled_jobs_rerun"
 		fi
 		return 0
+	fi
+
+	# Failure inherited from a red base (see the header): no review round.
+	local final_ci_inherited_verdict final_ci_inherited_base_run final_ci_inherited_seen
+	final_ci_inherited_verdict="$(review_final_ci_failed_inherited_verdict "${final_ci_failed_base_ref}" "${final_ci_failed_head_repo}")"
+	if [ -n "${final_ci_inherited_verdict}" ]; then
+		final_ci_inherited_base_run="${final_ci_inherited_verdict#base_run=}"
+		final_ci_inherited_base_run="${final_ci_inherited_base_run%% *}"
+		final_ci_inherited_seen="$(printf '%s' "${comments_json}" | jq -rs --arg marker "${REVIEW_FINAL_CI_INHERITED_MARKER_PREFIX} pr=${PR_NUMBER} head=${PR_HEAD_SHA} " '
+			[ .[] | (if type == "array" then .[] else empty end)
+				| select(type == "object")
+				| select(((.user.type // "") == "Bot") or ((.author_association // "") | IN("OWNER", "MEMBER", "COLLABORATOR")))
+				| select((.body // "") | contains($marker)) ] | length > 0' 2>/dev/null | tail -n1)"
+		if [ "${final_ci_inherited_seen}" = "true" ] \
+			|| review_final_ci_failed_post_inherited_marker "${final_ci_failed_base_ref}" "${final_ci_inherited_base_run}"; then
+			echo "::notice::The final CI run for PR #${PR_NUMBER} failed only on tests already failing on ${final_ci_failed_base_ref}; it is not sent back to review, and the review sweep updates the branch once ${final_ci_failed_base_ref} is green."
+			review_final_ci_failed_log inherited_deferred "reason=base_red ${final_ci_inherited_verdict}"
+			return 0
+		fi
+		echo "::warning::Could not post the inherited-failure marker on PR #${PR_NUMBER}; sending it back to review instead."
 	fi
 
 	# The backticks are Markdown code spans, not command substitution.
