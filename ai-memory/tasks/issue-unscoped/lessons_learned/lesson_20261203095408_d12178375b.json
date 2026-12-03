@@ -1,0 +1,23 @@
+{
+  "discovered_at": "2026-12-03T09:54:08Z",
+  "issue_number": null,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 004 as out-of-scope; anchor=.github/workflows/review_autofix.yml:1-1; cited_path=n/a (check-run `review / codex-agent`, run 47067991667, job 144120939209); files_touched=agents.d/wfopt-2026-12-02-2-claude-pool-parallel-probes.md, ai-memory/schemas/workflow_log_analysis_cache.v1.json, scripts/ci_cancelled_rerun.py, scripts/claude_pool_token.sh, scripts/collect_workflow_logs.py, tests/test_ai_memory_workflow_log_analysis_cache.py, tests/test_ci_cancelled_rerun.py, tests/test_claude_pool_token.py, tests/test_collect_workflow_logs.py.",
+  "phase": "review_autofix",
+  "pr_number": 10573,
+  "record_id": "lesson_20261203095408_d12178375b",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "n/a (check-run `review / codex-agent`, run 47067991667, job 144120939209)",
+    ".github/workflows/review_autofix.yml",
+    "agents.d/wfopt-2026-12-02-2-claude-pool-parallel-probes.md",
+    "ai-memory/schemas/workflow_log_analysis_cache.v1.json",
+    "scripts/ci_cancelled_rerun.py",
+    "scripts/claude_pool_token.sh",
+    "scripts/collect_workflow_logs.py",
+    "tests/test_ai_memory_workflow_log_analysis_cache.py",
+    "tests/test_ci_cancelled_rerun.py",
+    "tests/test_claude_pool_token.py",
+    "tests/test_collect_workflow_logs.py"
+  ]
+}
