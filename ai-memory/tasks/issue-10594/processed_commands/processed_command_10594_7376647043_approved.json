@@ -5,13 +5,28 @@
   "entry_id": "processed_command_10594_7376647043_approved",
   "issue_number": 10594,
   "metadata": {
+    "branch": "ai/issue-10594",
+    "changed_files": [
+      "README.md",
+      "agents.d/10594-stall-judge-final-ci-evidence.md",
+      "changelog.d/10594-stall-judge-final-ci-evidence.md",
+      "prompts/_templates/mode-judge-stall-recovery.txt",
+      "prompts/mode-judge-stall-recovery.txt",
+      "scripts/orchestrate_poll_process.sh",
+      "tests/test_orchestrate_poll_process.py"
+    ],
+    "issue_number": 10594,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/10594",
+    "pr_number": 10595,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/10595",
+    "run_attempt": "1",
+    "run_id": "47095563444",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/47095563444"
   },
   "run_attempt": 1,
   "run_id": "47095563444",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-03T11:48:00Z",
+  "status": "completed",
+  "timestamp": "2026-12-03T12:34:32Z",
   "workflow": "implement"
 }
