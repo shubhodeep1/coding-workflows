@@ -1052,6 +1052,24 @@ def test_author_note_summary_counts_rows_past_the_cap(tmp_path: Path) -> None:
 	assert "- 3 more author-side note(s) not listed here" in summary
 
 
+def test_author_note_count_skips_rows_the_render_drops(tmp_path: Path) -> None:
+	# The log count uses the render's six-field rule, so a malformed row is
+	# neither shown nor counted.
+	_seed_repo(tmp_path)
+	runtime = tmp_path / "runtime"
+	runtime.mkdir(exist_ok=True)
+	(runtime / "review_no_change_site_notes.tsv").write_text(
+		"iss_a\t.github/workflows/ci.yml\t3\tNAMING / BACKWARD COMPATIBILITY\thigh\tNote.\n"
+		"iss_b\tshort\trow\n",
+		encoding="utf-8",
+	)
+	sync = _run_sync(tmp_path)
+	assert "author_notes=1" in sync.stdout
+	assert "may be cut" not in sync.stdout
+	summary = (tmp_path / "runtime" / "review_unreachable_summary.md").read_text(encoding="utf-8")
+	assert summary.count("(anchor `") == 1
+
+
 def _simulate_ledger_cache_miss(root: Path, block: str, iteration: int) -> None:
 	# The ledger survives between runs only through actions/cache; a cache
 	# miss starts the next run with no ledger, so no recorded number.

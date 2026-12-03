@@ -1127,7 +1127,7 @@ review_unreachable_followup_sync() {
   # site) written by review_issue_ledger.sh. They are only rendered into the
   # summary; they never reach ru_new_file, so they never create or comment.
   local ru_notes_file="${RUNTIME_DIR}/review_no_change_site_notes.tsv"
-  local ru_notes=0
+  local ru_notes=0 ru_summary_bytes=0
   rm -f "${ru_summary_file}"
   [[ "${ru_pr}" =~ ^[1-9][0-9]{0,9}$ ]] || ru_pr=""
   # Built after validation, so only a numeric PR number reaches the jq text.
@@ -1414,7 +1414,8 @@ if rows:
 PY
   fi
   if [ -s "${ru_notes_file}" ]; then
-    ru_notes="$(grep -c . "${ru_notes_file}" || true)"
+    # Count only rows the render below accepts (at least six tab fields).
+    ru_notes="$(awk -F '\t' 'NF >= 6 { n++ } END { print n + 0 }' "${ru_notes_file}" 2>/dev/null || true)"
     [[ "${ru_notes}" =~ ^[0-9]+$ ]] || ru_notes=0
     # A render failure keeps the step fail-open but is logged, and the
     # count then reports 0 so the log never claims notes that were not shown.
@@ -1468,6 +1469,13 @@ if rows:
 	if omitted:
 		print(f"- {omitted} more author-side note(s) not listed here; the review ledger keeps them as accepted-residual.")
 PY
+    # The post-editor-summary step appends only the first 20000 bytes of
+    # this file to the PR comment, and the notes come last, so say so rather
+    # than let them drop silently when the unreachable section is large.
+    ru_summary_bytes="$(wc -c < "${ru_summary_file}" 2>/dev/null || echo 0)"
+    if [ "${ru_notes}" -gt 0 ] && [[ "${ru_summary_bytes}" =~ ^[0-9]+$ ]] && [ "${ru_summary_bytes}" -gt 20000 ]; then
+      echo "::warning::review_unreachable_followup_sync: review_unreachable_summary.md is ${ru_summary_bytes} bytes; the editor-summary comment keeps the first 20000, so some of the ${ru_notes} author-side note(s) may be cut"
+    fi
   fi
   echo "REVIEW_UNREACHABLE pr=${ru_pr:-unknown} round=${ru_round} findings=${ru_findings:-0} followup=${ru_followup:-none} outcome=${ru_outcome} author_notes=${ru_notes}"
   return 0
