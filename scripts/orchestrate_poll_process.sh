@@ -3772,6 +3772,10 @@ AUTOMATION_PATH_PLAN_AUTO_APPROVAL_ENABLED="${AUTOMATION_PATH_PLAN_AUTO_APPROVAL
 RED_BASE_APPROVAL_HOLD_ENABLED="${RED_BASE_APPROVAL_HOLD_ENABLED-true}"
 RED_BASE_HOLD_WORKFLOWS="${RED_BASE_HOLD_WORKFLOWS:-.github/workflows/ci.yml}"
 PLAN_BASE_CI_GATE_STAGED="${PLAN_BASE_CI_GATE_STAGED:-false}"
+# Pipeline work-in-progress cap (scripts/plan_base_ci_gate.sh). Empty = the
+# helper's default: 5 in shubhodeep1/coding-workflows, 0 (off) elsewhere.
+PIPELINE_WIP_CAP="${PIPELINE_WIP_CAP-}"
+PIPELINE_WIP_CAP_EXEMPT_LABELS="${PIPELINE_WIP_CAP_EXEMPT_LABELS:-ai:comprehensive-test-pending}"
 
 # Issue #8249: heal-route counterfactual gate for stall-recovery
 # auto-approval (see _plan_heal_counterfactual_check). On by default; `false`
@@ -24048,6 +24052,42 @@ _plan_red_base_gate()
   return 0
 }
 
+# _plan_wip_cap_gate <issue_num> <details_map_json> [phase]
+# Pipeline work-in-progress cap in the poller's plan auto-approval gate.
+# plan.yml holds `/approved [auto-approved-by-plan]` while PIPELINE_WIP_CAP or
+# more pipeline pull requests are in review or CI; this is the same check for
+# stall recovery's auto_approve / retrigger_implement arms, and the path that
+# starts a held issue once a slot is free. It reuses
+# pipeline_wip_cap_hold_check from scripts/plan_base_ci_gate.sh under the
+# red-base helper's trust rule; an unusable helper keeps the legacy behaviour
+# (no hold). Labels and body come from the batched details map, so the gate
+# adds no per-issue read. §14: the helper reads the in-flight set at most once
+# per poller process (one open-pulls read, plus one ai:implementing issues
+# read when the pulls alone are under the cap); every read fails open.
+# Returns 0 to allow, 1 to hold (after logging).
+_plan_wip_cap_gate()
+{
+  local issue_num="$1"
+  local details_map_json="${2:-}"
+  local wcg_phase="${3:-}"
+  local wcg_labels_json="[]"
+  local wcg_body=""
+
+  _red_base_gate_load_helper || return 0
+  declare -F pipeline_wip_cap_hold_check >/dev/null 2>&1 || return 0
+  wcg_labels_json="$(printf '%s' "${details_map_json:-{\}}" | jq -c --arg n "${issue_num}" '
+      [(.[$n] // {}) | .labels[]? | if type == "object" then (.name // "") else . end | strings]
+    ' 2>/dev/null)" || wcg_labels_json="[]"
+  [ -n "${wcg_labels_json}" ] || wcg_labels_json="[]"
+  wcg_body="$(printf '%s' "${details_map_json:-{\}}" | jq -r --arg n "${issue_num}" '(.[$n].body // "") | strings' 2>/dev/null)" || wcg_body=""
+  if pipeline_wip_cap_hold_check "${GITHUB_REPOSITORY:-}" "${issue_num}" "${wcg_labels_json}" "${wcg_body}" false; then
+    echo "AI_PHASE_GATE_V1 phase=stall_recovery gate=auto_approve reason=pipeline_wip_cap outcome=hold issue=${issue_num} in_flight=${PIPELINE_WIP_HOLD_IN_FLIGHT:-unknown} cap=${PIPELINE_WIP_HOLD_CAP:-0}"
+    echo "STALL_SKIP issue=${issue_num} reason=pipeline_wip_cap_hold phase=${wcg_phase:-unknown} action=none"
+    return 1
+  fi
+  return 0
+}
+
 # Issue #6769: hold automatic /approved posts from stall recovery for plans
 # that list automation paths (.github/, .claude/, scripts/, prompts/,
 # workflow-templates/). The plan is the newest comment carrying the
@@ -24106,6 +24146,12 @@ _plan_auto_approval_gate()
   # otherwise exit 127 and be read as a hold.
   declare -F _plan_red_base_gate >/dev/null 2>&1 || _plan_red_base_gate() { return 0; }
   if ! _plan_red_base_gate "${issue_num}" "${details_map_json}" "${integration_branch}" "${phase}"; then
+    return 1
+  fi
+  # Work-in-progress cap: held before any issue-body write or comment, and
+  # not a recovery attempt. Fails open like the red-base gate.
+  declare -F _plan_wip_cap_gate >/dev/null 2>&1 || _plan_wip_cap_gate() { return 0; }
+  if ! _plan_wip_cap_gate "${issue_num}" "${details_map_json}" "${phase}"; then
     return 1
   fi
 
@@ -24235,6 +24281,11 @@ ${HEAL_TEST_ONLY_GATE_MARKER}" >/dev/null 2>&1; then
       echo "STALL_SKIP issue=${issue_num} reason=heal_test_only_marker_failed phase=${phase} action=none"
       return 1
     fi
+  fi
+  # Count an approval against the work-in-progress cap for the rest of the
+  # tick, so one free slot is not handed to several issues.
+  if [ "${gate_decision}" = "approve" ] && declare -F pipeline_wip_cap_note_start >/dev/null 2>&1; then
+    pipeline_wip_cap_note_start "${issue_num}"
   fi
   if [ "${gate_decision}" = "approve" ]; then
     return 0

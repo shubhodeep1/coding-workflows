@@ -1260,13 +1260,20 @@ def stamp_candidate_paths(toplevel: Path, head: str) -> list[Path]:
 def _load_stamp(toplevel: Path, head: str) -> dict | None:
 	"""The newest stamp for ``head`` among ``stamp_candidate_paths``, or None.
 
-	A stamp counts only when its ``head`` field equals ``head``. A stamp found
-	outside ``stamp_path`` (a shared root such as ``/tmp``) must also be a
-	regular file, not a symlink, owned by the current user, so another account
-	cannot plant one. When several roots hold a stamp, the most recently
-	written one wins, so a re-run replaces an older result in another root.
+	A stamp counts only when its ``head`` field equals ``head``. Every
+	candidate, ``stamp_path`` included (it sits under the shared ``/tmp`` when
+	``TMPDIR`` is unset), must also be a regular file (checked with ``lstat``,
+	so a symlink does not count) owned by the current user, so another account
+	cannot plant or swap one. The stamp is then read from a handle opened
+	with ``O_NOFOLLOW`` and ``O_NONBLOCK`` where available, and only when
+	``fstat`` on that handle shows a regular file whose device and inode match
+	the ``lstat`` result, so a file swapped in after the ``lstat`` is skipped
+	instead of followed or blocked on (issue #10543). When several roots hold
+	a stamp, the most recently written one wins, so a re-run replaces an older
+	result in another root.
 	"""
 	best: tuple[float, dict] | None = None
+	open_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
 	for index, path in enumerate(stamp_candidate_paths(toplevel, head)):
 		try:
 			info = os.lstat(path)
@@ -1274,16 +1281,29 @@ def _load_stamp(toplevel: Path, head: str) -> dict | None:
 			continue
 		if not stat.S_ISREG(info.st_mode):
 			continue
-		if index and hasattr(os, "getuid") and info.st_uid != os.getuid():
+		if hasattr(os, "getuid") and info.st_uid != os.getuid():
 			continue
 		try:
-			stamp = json.loads(path.read_text(encoding="utf-8"))
+			fd = os.open(path, open_flags)
+		except OSError:
+			continue
+		try:
+			opened = os.fstat(fd)
+			if (not stat.S_ISREG(opened.st_mode) or (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino)
+					or (index and hasattr(os, "getuid") and opened.st_uid != os.getuid())):
+				continue
+			with os.fdopen(fd, "r", encoding="utf-8") as handle:
+				fd = -1  # the file object owns the handle and closes it
+				stamp = json.loads(handle.read())
 		except (OSError, ValueError):
 			continue
+		finally:
+			if fd >= 0:
+				os.close(fd)
 		if not isinstance(stamp, dict) or stamp.get("head") != head:
 			continue
-		if best is None or info.st_mtime > best[0]:
-			best = (info.st_mtime, stamp)
+		if best is None or opened.st_mtime > best[0]:
+			best = (opened.st_mtime, stamp)
 	return best[1] if best else None
 
 
