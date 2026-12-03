@@ -26,8 +26,8 @@ import urllib.error
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from pathlib import Path
-from typing import Any, Callable
+from pathlib import Path, PurePosixPath
+from typing import Any, Callable, Sequence
 
 try:
     from openrouter_prompt_cache import add_ephemeral_cache_breakpoint, should_retry_without_breakpoint
@@ -652,9 +652,16 @@ def _build_provenance(
     }
 
 
+def _candidate_issue_key(issue_number: Any) -> str:
+    # Shared by _record_path_for_candidate and candidate_sparse_paths so the
+    # sparse write checkout (issue #10497) always covers the directory the
+    # candidate writer uses.
+    return f"issue-{int(issue_number)}" if issue_number else "issue-unscoped"
+
+
 def _record_path_for_candidate(memory_root: Path, record: dict[str, Any]) -> Path:
     issue_number = record.get("lineage", {}).get("issue_number")
-    issue_key = f"issue-{int(issue_number)}" if issue_number else "issue-unscoped"
+    issue_key = _candidate_issue_key(issue_number)
     return memory_root / "tasks" / issue_key / "candidates" / f"{record['record_id']}.json"
 
 
@@ -733,6 +740,24 @@ def _lineage_path(memory_root: Path, issue_number: int) -> Path:
 def _run_ledger_path(memory_root: Path, run_id: str) -> Path:
     safe_run_id = sanitize_segment(run_id, "run-unknown")
     return memory_root / "runs" / safe_run_id / "ledger" / "events.jsonl"
+
+
+def run_event_sparse_paths(run_id: str) -> list[str]:
+    """Memory-root-relative directories a run-ledger write touches (issue #10497).
+
+    record_run_event() appends to _run_ledger_path() and validates against
+    schemas/run_ledger_entry.v1.json; persist_memory_operation() also syncs
+    schemas/*.json and config/retrieval_profiles.v1.json.
+    ensure_memory_layout() only creates empty directories, which git does not
+    track, so it adds nothing to the commit.
+    """
+    safe_run_id = sanitize_segment(run_id, "run-unknown")
+    return [f"runs/{safe_run_id}/ledger", "schemas", "config"]
+
+
+def candidate_sparse_paths(issue_number: int | None, run_id: str) -> list[str]:
+    """Directories record-candidate touches: one candidate file plus one run event."""
+    return [*run_event_sparse_paths(run_id), f"tasks/{_candidate_issue_key(issue_number)}/candidates"]
 
 
 def load_run_ledger_entries(memory_root: Path, run_id: str) -> list[dict[str, Any]]:
@@ -3121,6 +3146,7 @@ def _run_git(
     check: bool = True,
     *,
     inherit_location_env: bool = False,
+    input_text: str | None = None,
 ) -> subprocess.CompletedProcess[str]:
     # Mutating memory git subprocesses (clone/fetch/checkout/commit/push) MUST
     # run with the repo-pinning git vars stripped so they resolve their
@@ -3136,6 +3162,7 @@ def _run_git(
         text=True,
         capture_output=True,
         env=dict(os.environ) if inherit_location_env else _git_subprocess_env(),
+        input=input_text,
     )
     if check and process.returncode != 0:
         message = (
@@ -3229,12 +3256,212 @@ def _memory_single_branch_clone_enabled() -> bool:
     return bool(parsed)
 
 
-def _clone_for_memory_branch(repo_root: Path, memory_branch: str) -> Path:
+def _memory_sparse_write_enabled() -> bool:
+    # Switch for the sparse write checkout (issue #10497). Same parsing as
+    # _memory_single_branch_clone_enabled: unset, empty or a parse_bool true
+    # word keeps it on; a false word turns it off; any other value also turns
+    # it off and warns on stderr (stdout carries machine-readable JSON).
+    raw = os.environ.get("AI_MEMORY_SPARSE_WRITE_ENABLED")
+    if raw is None or not raw.strip():
+        return True
+    parsed = parse_bool(raw, default=None)  # type: ignore[arg-type]
+    if parsed is None:
+        shown = "".join(c if c.isprintable() else "?" for c in raw.strip()[:64])
+        print(
+            f"::warning::AI_MEMORY_SPARSE_WRITE_ENABLED={shown} "
+            "is not a boolean; sparse memory write checkout disabled",
+            file=sys.stderr,
+        )
+        return False
+    return bool(parsed)
+
+
+class _MemorySparseWriteFallback(Exception):
+    """Internal: the sparse write checkout cannot be used; use a full checkout.
+
+    Never user-facing and deliberately not a MemoryGitError, so the clone
+    retry wrapper never sees it. ``reason`` is one fixed token, never git
+    output, a URL or a credential.
+    """
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+# Count of sparse-fallback lines printed in this process. persist_memory_operation
+# compares it across write-clone retry attempts so a retry after a logged
+# fallback skips the sparse path and the line prints once per write.
+_memory_sparse_write_fallback_count = 0
+
+
+def _log_memory_sparse_write_fallback(reason: str) -> None:
+    global _memory_sparse_write_fallback_count
+    _memory_sparse_write_fallback_count += 1
+    print(
+        f"ai-memory: sparse write checkout fell back to full checkout (reason={reason})",
+        file=sys.stderr,
+    )
+
+
+_MEMORY_SPARSE_FORBIDDEN_CHARS = frozenset("*?[]\\!#\n\r\0")
+
+
+def _memory_sparse_path_parts(path_text: Any) -> list[str]:
+    text = str(path_text or "").strip()
+    if not text:
+        raise _MemorySparseWriteFallback("invalid_path")
+    pure = PurePosixPath(text)
+    if pure.is_absolute():
+        raise _MemorySparseWriteFallback("invalid_path")
+    parts = [part for part in pure.parts if part != "."]
+    if not parts:
+        raise _MemorySparseWriteFallback("invalid_path")
+    for part in parts:
+        if part == ".." or part.startswith("-") or any(c in _MEMORY_SPARSE_FORBIDDEN_CHARS for c in part):
+            raise _MemorySparseWriteFallback("invalid_path")
+    return parts
+
+
+def _memory_write_sparse_roots(memory_root_relative: str) -> list[str]:
+    """Repo-relative memory roots resolve_memory_root_dir() may pick, deduplicated."""
+    roots: list[str] = []
+    for root in (memory_root_relative, LEGACY_MEMORY_ROOT_RELATIVE):
+        normalized = "/".join(_memory_sparse_path_parts(root))
+        if normalized not in roots:
+            roots.append(normalized)
+    return roots
+
+
+def _memory_write_sparse_dirs(memory_root_relative: str, sparse_paths: Any) -> list[str]:
+    """Turn memory-root-relative paths into repo-relative cone directories.
+
+    Covers both the requested root and the legacy root, so the sparse tree
+    lets resolve_memory_root_dir() pick the root a full checkout would.
+    Raises _MemorySparseWriteFallback("invalid_path") for an empty, absolute,
+    `..`, `-`-leading or glob-like component.
+    """
+    if isinstance(sparse_paths, (str, bytes)):
+        # A bare string would be split into one-character cone directories.
+        raise _MemorySparseWriteFallback("invalid_path")
+    sparse_dirs: list[str] = []
+    for root in _memory_write_sparse_roots(memory_root_relative):
+        for sparse_path in list(sparse_paths or []):
+            sparse_dir = "/".join([root, *_memory_sparse_path_parts(sparse_path)])
+            if sparse_dir not in sparse_dirs:
+                sparse_dirs.append(sparse_dir)
+    if not sparse_dirs:
+        raise _MemorySparseWriteFallback("invalid_path")
+    return sparse_dirs
+
+
+def _memory_write_clone_parent_dir() -> str | None:
+    """Parent directory for write clones (AI_MEMORY_WRITE_CLONE_PARENT_DIR).
+
+    ledger_emit_substate.sh points this at a fresh per-call directory so it
+    can remove a killed call's clone without touching concurrent calls'
+    clones (issue #10497). Used only when it is an absolute, existing,
+    non-symlink directory; otherwise None (the default temp directory).
+    """
+    raw = (os.environ.get("AI_MEMORY_WRITE_CLONE_PARENT_DIR") or "").strip()
+    if not raw:
+        return None
+    candidate = Path(raw)
+    if not candidate.is_absolute():
+        return None
+    if candidate.is_symlink() or not candidate.is_dir():
+        return None
+    return str(candidate)
+
+
+def _apply_memory_write_sparse_checkout(temp_dir: Path, memory_branch: str, sparse_dirs: list[str]) -> None:
+    """Set a cone sparse checkout in a --no-checkout clone and check out the branch.
+
+    Directories go to git on stdin, never as argv options. Each failure
+    raises _MemorySparseWriteFallback with a fixed reason token.
+    """
+    sparse_set = _run_git(
+        temp_dir,
+        ["sparse-checkout", "set", "--cone", "--stdin"],
+        check=False,
+        input_text="".join(f"{sparse_dir}\n" for sparse_dir in sparse_dirs),
+    )
+    if sparse_set.returncode != 0:
+        raise _MemorySparseWriteFallback("sparse_set_failed")
+    checkout = _run_git(
+        temp_dir,
+        ["checkout", "-B", memory_branch, f"refs/remotes/origin/{memory_branch}"],
+        check=False,
+    )
+    if checkout.returncode != 0:
+        raise _MemorySparseWriteFallback("checkout_failed")
+
+
+def _memory_clone_is_sparse(clone_dir: Path) -> bool:
+    # Only _apply_memory_write_sparse_checkout writes this file; every
+    # fallback clones into a fresh directory without it.
+    return (Path(clone_dir) / ".git" / "info" / "sparse-checkout").is_file()
+
+
+def _memory_sparse_roots_consistent(clone_dir: Path, memory_roots: list[str]) -> bool:
+    """True when each candidate root is on disk exactly when HEAD has it.
+
+    A mismatch means resolve_memory_root_dir() could pick a different root
+    than a full checkout would.
+    """
+    for root in memory_roots:
+        in_head = _run_git(clone_dir, ["cat-file", "-e", f"HEAD:{root}"], check=False).returncode == 0
+        if in_head != (Path(clone_dir) / root).is_dir():
+            return False
+    return True
+
+
+def _memory_sparse_worktree_guard_ok(clone_dir: Path, sparse_dirs: list[str]) -> bool:
+    """Post-add guard for a sparse write clone (issue #10497).
+
+    Every status entry must be a staged add or modify with a clean worktree
+    column, inside one of the sparse directories. Anything else (a deletion,
+    a path outside the set, or a file `git add` skipped outside the cone)
+    means the sparse commit would differ from a full-checkout commit.
+    """
+    status = _run_git(
+        clone_dir,
+        ["status", "--porcelain=v1", "--untracked-files=all", "--no-renames", "-z"],
+        check=False,
+    )
+    if status.returncode != 0:
+        return False
+    for entry in (getattr(status, "stdout", "") or "").split("\0"):
+        if not entry:
+            continue
+        if len(entry) < 4 or entry[0] not in "AM" or entry[1] != " ":
+            return False
+        entry_path = entry[3:]
+        if not any(entry_path.startswith(f"{sparse_dir}/") for sparse_dir in sparse_dirs):
+            return False
+    return True
+
+
+def _memory_checkout_file_count(clone_dir: Path) -> int:
+    """Files materialized in the clone (ls-files entries not tagged S); -1 on failure."""
+    try:
+        listing = _run_git(clone_dir, ["ls-files", "-t", "-z"], check=False)
+    except Exception:  # noqa: BLE001 - telemetry only, fail open
+        return -1
+    if listing.returncode != 0:
+        return -1
+    return sum(1 for entry in (getattr(listing, "stdout", "") or "").split("\0") if entry and not entry.startswith("S "))
+
+
+def _clone_for_memory_branch(repo_root: Path, memory_branch: str, sparse_dirs: list[str] | None = None) -> Path:
     origin_url = _resolve_origin_url(repo_root)
-    temp_dir = Path(tempfile.mkdtemp(prefix="ai-memory-branch-"))
+    temp_dir = Path(tempfile.mkdtemp(prefix="ai-memory-branch-", dir=_memory_write_clone_parent_dir()))
     if not _memory_single_branch_clone_enabled():
         # Off switch (#8295): skip the single-branch fast path below and run
         # the pre-#8287 full clone (clone, ls-remote, fetch/checkout).
+        if sparse_dirs:
+            # The sparse write needs the fast path (issue #10497); say so.
+            _log_memory_sparse_write_fallback("single_branch_off")
         try:
             return _full_repo_clone_for_memory_branch(temp_dir, origin_url, memory_branch)
         except MemoryGitError:
@@ -3268,22 +3495,35 @@ def _clone_for_memory_branch(repo_root: Path, memory_branch: str) -> Path:
         first_line = (_redact_memory_push_stderr(probe.stderr or "").splitlines() or [""])[0][:200]
         print(f"ai-memory: memory-branch probe failed (exit {probe.returncode}); using full clone: {first_line}", file=sys.stderr)
     if probe.returncode == 0 and probe.stdout.strip():
-        fast_clone = _run_git(
-            temp_dir.parent,
-            [
-                "clone",
-                "--no-tags",
-                "--quiet",
-                "--single-branch",
-                "--depth",
-                "1",
-                "--branch",
-                memory_branch,
-                origin_url,
-                str(temp_dir),
-            ],
-            check=False,
-        )
+        fast_clone_args = [
+            "clone",
+            "--no-tags",
+            "--quiet",
+            "--single-branch",
+            "--depth",
+            "1",
+        ]
+        if sparse_dirs:
+            # Sparse write checkout (issue #10497): check out nothing yet;
+            # _apply_memory_write_sparse_checkout sets the cone first. The
+            # blobless filter keeps the clone from downloading every blob of
+            # the tip tree (archive/, the cache file): only the blobs inside
+            # the cone are fetched, at checkout. A server without partial
+            # clone support ignores the filter with a warning, so the clone
+            # stays a complete shallow clone.
+            fast_clone_args.extend(["--no-checkout", "--filter=blob:none"])
+        fast_clone_args.extend(["--branch", memory_branch, origin_url, str(temp_dir)])
+        fast_clone = _run_git(temp_dir.parent, fast_clone_args, check=False)
+        if fast_clone.returncode == 0 and sparse_dirs:
+            try:
+                _apply_memory_write_sparse_checkout(temp_dir, memory_branch, list(sparse_dirs))
+                return temp_dir
+            except _MemorySparseWriteFallback as exc:
+                # Fall back to today's clone in a fresh directory; the write
+                # never fails for a sparse-setup reason.
+                shutil.rmtree(temp_dir, ignore_errors=True)
+                _log_memory_sparse_write_fallback(exc.reason)
+                return _clone_for_memory_branch(repo_root, memory_branch)
         if fast_clone.returncode == 0:
             try:
                 _run_git(temp_dir, ["checkout", "-B", memory_branch, f"refs/remotes/origin/{memory_branch}"])
@@ -3308,8 +3548,20 @@ def _clone_for_memory_branch(repo_root: Path, memory_branch: str) -> Path:
         if clone_diagnostics_on:
             first_line = (_redact_memory_push_stderr(fast_clone.stderr or "").splitlines() or [""])[0][:200]
             print(f"ai-memory: shallow memory-branch clone failed (exit {fast_clone.returncode}); falling back to full clone: {first_line}", file=sys.stderr)
+        if sparse_dirs:
+            # Always report it: the sparse write is not used (issue #10497).
+            # Retry today's single-branch --depth 1 clone without the
+            # sparse-only flags (an old git may reject --filter) instead of
+            # the full-history clone below, like the other sparse fallbacks.
+            _log_memory_sparse_write_fallback("clone_failed")
+            shutil.rmtree(temp_dir, ignore_errors=True)
+            return _clone_for_memory_branch(repo_root, memory_branch)
         shutil.rmtree(temp_dir, ignore_errors=True)
-        temp_dir = Path(tempfile.mkdtemp(prefix="ai-memory-branch-"))
+        temp_dir = Path(tempfile.mkdtemp(prefix="ai-memory-branch-", dir=_memory_write_clone_parent_dir()))
+    elif sparse_dirs:
+        # Probe failed non-transiently or the branch does not exist yet: the
+        # full clone below is used without the sparse write (issue #10497).
+        _log_memory_sparse_write_fallback("probe_failed" if probe.returncode != 0 else "branch_absent")
 
     try:
         return _full_repo_clone_for_memory_branch(temp_dir, origin_url, memory_branch)
@@ -3633,35 +3885,111 @@ def persist_memory_operation(
     push_retries: int,
     commit_message: str,
     operation: Callable[[Path], dict[str, Any] | None],
+    sparse_paths: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     if push_retries < 1:
         raise MemoryValidationError("push_retries must be >= 1")
 
     repo_root = repo_root.resolve()
+    # Sparse write checkout (issue #10497): a caller that names the
+    # memory-root-relative directories its operation touches gets a clone
+    # with only those checked out. None (every caller but record-run-event
+    # and record-candidate) or AI_MEMORY_SPARSE_WRITE_ENABLED=false keeps
+    # every git call and the commit exactly as before.
+    sparse_requested = sparse_paths is not None
+    sparse_switch_on = sparse_requested and _memory_sparse_write_enabled()
+    sparse_dirs: list[str] = []
+    sparse_roots: list[str] = []
+    if sparse_switch_on:
+        try:
+            sparse_roots = _memory_write_sparse_roots(memory_root_relative)
+            sparse_dirs = _memory_write_sparse_dirs(memory_root_relative, sparse_paths)
+        except _MemorySparseWriteFallback as exc:
+            _log_memory_sparse_write_fallback(exc.reason)
+            sparse_dirs = []
+
+    def _clone_write_dir(clone_sparse_dirs: list[str]) -> Path:
+        # sparse_dirs is passed only when non-empty, so a two-argument
+        # _clone_for_memory_branch (test fakes) keeps working.
+        if clone_sparse_dirs:
+            fallback_count_at_start = _memory_sparse_write_fallback_count
+
+            def _sparse_write_clone_attempt() -> Path:
+                # Once an attempt has logged a sparse fallback, a transient
+                # retry uses the plain clone: the fallback line prints once
+                # and the failing sparse setup is not repeated (issue #10497).
+                if _memory_sparse_write_fallback_count != fallback_count_at_start:
+                    return _clone_for_memory_branch(repo_root, memory_branch)
+                return _clone_for_memory_branch(repo_root, memory_branch, sparse_dirs=clone_sparse_dirs)
+
+            return _run_memory_read_with_retry(_sparse_write_clone_attempt, target="write-clone")
+        return _run_memory_read_with_retry(
+            lambda: _clone_for_memory_branch(repo_root, memory_branch),
+            target="write-clone",
+        )
+
+    def _write_into_clone(target_clone_dir: Path) -> tuple[Path, dict[str, Any]]:
+        target_memory_root = resolve_memory_root_dir(target_clone_dir, memory_root_relative)
+        ensure_memory_layout(target_memory_root)
+
+        source_memory_root = resolve_memory_reference_source_dir(repo_root, memory_root_relative)
+        _sync_memory_reference_files(source_memory_root, target_memory_root)
+
+        target_op_result = operation(target_clone_dir) or {}
+
+        _run_git(target_clone_dir, ["config", "user.name", "codex-bot"])
+        _run_git(target_clone_dir, ["config", "user.email", "codex-bot@users.noreply.invalid"])
+        return target_memory_root, target_op_result
+
     with _file_lock(f"ai-memory-{repo_root}-{memory_branch}"):
         # Phase timings (clone_ms / write_ms / push_ms) are additive telemetry
         # only; they never change control flow, retries or exceptions.
         clone_started = time.monotonic()
-        # Bounded retry of the clone only (issue #10052); operation() and
-        # the push loop below still run at most once per call.
-        clone_dir = _run_memory_read_with_retry(
-            lambda: _clone_for_memory_branch(repo_root, memory_branch),
-            target="write-clone",
-        )
+        # Bounded retry of the clone only (issue #10052); the push loop below
+        # still runs at most once per call.
+        clone_dir = _clone_write_dir(sparse_dirs)
         clone_ms = _memory_persist_elapsed_ms(clone_started)
+        clone_is_sparse = bool(sparse_dirs) and _memory_clone_is_sparse(clone_dir)
         try:
+            if clone_is_sparse and not _memory_sparse_roots_consistent(clone_dir, sparse_roots):
+                shutil.rmtree(clone_dir, ignore_errors=True)
+                _log_memory_sparse_write_fallback("root_mismatch")
+                reclone_started = time.monotonic()
+                clone_dir = _clone_write_dir([])
+                clone_ms += _memory_persist_elapsed_ms(reclone_started)
+                clone_is_sparse = False
+            checkout_files = _memory_checkout_file_count(clone_dir) if sparse_switch_on else -1
+
             write_started = time.monotonic()
-            memory_root = resolve_memory_root_dir(clone_dir, memory_root_relative)
-            ensure_memory_layout(memory_root)
+            memory_root, op_result = _write_into_clone(clone_dir)
+            if clone_is_sparse:
+                # In a sparse tree `git add` exits 1 when the operation wrote
+                # outside the cone; the guard below decides either way.
+                sparse_add = _run_git(clone_dir, ["add", str(memory_root.relative_to(clone_dir))], check=False)
+                if sparse_add.returncode != 0 or not _memory_sparse_worktree_guard_ok(clone_dir, sparse_dirs):
+                    # Redo clone, write and add once with a full checkout.
+                    # operation() runs a second time only here, and nothing
+                    # has been committed or pushed yet: the sparse clone and
+                    # its uncommitted write are discarded.
+                    shutil.rmtree(clone_dir, ignore_errors=True)
+                    _log_memory_sparse_write_fallback("worktree_guard")
+                    reclone_started = time.monotonic()
+                    clone_dir = _clone_write_dir([])
+                    clone_ms += _memory_persist_elapsed_ms(reclone_started)
+                    # Restart the write timer so the re-clone counts in
+                    # clone_ms only and write_ms covers the second write.
+                    write_started = time.monotonic()
+                    clone_is_sparse = False
+                    checkout_files = _memory_checkout_file_count(clone_dir)
+                    memory_root, op_result = _write_into_clone(clone_dir)
+                    _run_git(clone_dir, ["add", str(memory_root.relative_to(clone_dir))])
+            else:
+                _run_git(clone_dir, ["add", str(memory_root.relative_to(clone_dir))])
 
-            source_memory_root = resolve_memory_reference_source_dir(repo_root, memory_root_relative)
-            _sync_memory_reference_files(source_memory_root, memory_root)
-
-            op_result = operation(clone_dir) or {}
-
-            _run_git(clone_dir, ["config", "user.name", "codex-bot"])
-            _run_git(clone_dir, ["config", "user.email", "codex-bot@users.noreply.invalid"])
-            _run_git(clone_dir, ["add", str(memory_root.relative_to(clone_dir))])
+            # Additive result keys, only for callers that passed sparse_paths.
+            sparse_result_fields: dict[str, Any] = (
+                {"sparse": clone_is_sparse, "checkout_files": checkout_files} if sparse_requested else {}
+            )
 
             if _run_git(clone_dir, ["diff", "--cached", "--quiet"], check=False).returncode == 0:
                 write_ms = _memory_persist_elapsed_ms(write_started)
@@ -3675,6 +4003,7 @@ def persist_memory_operation(
                     "clone_ms": clone_ms,
                     "write_ms": write_ms,
                     "push_ms": 0,
+                    **sparse_result_fields,
                 }
 
             _run_git(clone_dir, ["commit", "-m", commit_message])
@@ -3704,6 +4033,7 @@ def persist_memory_operation(
                         "clone_ms": clone_ms,
                         "write_ms": write_ms,
                         "push_ms": push_ms,
+                        **sparse_result_fields,
                     }
 
                 # Credential/permission failures (run 35665803378: nine writes
