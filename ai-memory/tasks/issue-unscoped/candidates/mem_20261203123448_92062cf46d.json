@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: In both .claude/hooks/prepush_affected_tests.py and workflow-templates/.claude/hooks/prepush_affected_tests.py, edited together so they stay byte-identical, change the `_load_stamp` owner check to drop the `index and` guard, so every candidate path including stamp_path must be a regular file owned by the current uid.\n  expected_change_site: .claude/hooks/prepush_affected_tests.py, _load_stamp (line 1277 on the current ref)\n  confidence=[5]\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, z-ai_glm-5_3-flash]\n  EVIDENCE: The live copy .claude/hooks/prepush_affected_tests.py does not exist in the sonnet checkout, or remains unmodified per the other reviewers (line 1277 still reads `if index and hasattr(os, \"getuid\") and info.st_uid != os.getuid():`), and no PR diff hunk touches it. The template copy workflow-templates/.claude/hooks/prepush_affected_tests.py:1284 has the change. Deferral is tracked in follow-up #10590, with the post-merge template-to-live sync as the delivery path. All three reviewers rate it NIT.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n\nTASK_GAP:\nRequirement: \"In both .claude/hooks/prepush_affected_tests.py and workflow-templates/.claude/hooks/prepush_affected_tests.py, edited together so they stay byte-identical, change the `_load_stamp` owner check to drop the `index and` guard.\"\nExpected change site: `.claude/hooks/prepush_affected_tests.py`, `_load_stamp`\nEvidence of absence: The live copy does not exist in this checkout (a glob for `.claude/hooks/prepush_affected_tests.py` returns nothing), so this PR cannot edit it. Earlier editor summaries say the pipeline blocks that path and that follow-up #10590 tracks it. They also say the post-merge template-to-live sync copies the template over the live file. The template copy has the change, along with the test, the docstring and both agents fragments. The live copy is a deferred deliverable, not a defect in the diff.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 2\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n\nTASK_GAP:\nRequirement: In both .claude/hooks/prepush_affected_tests.py and workflow-templates/.claude/hooks/prepush_affected_tests.py, edited together so they stay byte-identical, remove the index and guard from the owner check in _load_stamp.\nExpected change site: .claude/hooks/prepush_affected_tests.py, _load_stamp (line 1277 on the current ref)\nEvidence of absence: The template copy at workflow-templates/.claude/hooks/prepush_affected_tests.py was updated correctly, but the live copy .claude/hooks/prepush_affected_tests.py remains unmodified, creating a drift between the two copies that should be kept byte-identical. This is a known task gap tracked in follow-up #10590, and the PR diff reflects no changes for this file.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n\nTASK_GAP:\nRequirement: \"In both .claude/hooks/prepush_affected_tests.py and workflow-templates/.claude/hooks/prepush_affected_tests.py, edited together so they stay byte-identical: in _load_stamp, change 'if index and hasattr(os, \"getuid\") and info.st_uid != os.getuid():' to 'if hasattr(os, \"getuid\") and info.st_uid != os.getuid():', so every candidate path, including stamp_path, must be a regular file owned by the current uid.\"\nExpected change site: .claude/hooks/prepush_affected_tests.py, _load_stamp (line 1277 on the current ref)\nEvidence of absence: The template copy was updated (workflow-templates/.claude/hooks/prepush_affected_tests.py:1284 now reads `if hasattr(os, \"getuid\") and info.st_uid != os.getuid():`). The live copy at .claude/hooks/prepush_affected_tests.py:1277 still reads `if index and hasattr(os, \"getuid\") and info.st_uid != os.getuid():`, and no diff hunk in the PR touches that path, so on the current ref the primary stamp_path still skips the owner check in the live hook. Verified by grep on the current working tree (4 matches; only the template copy carries the unconditional check). Deferral is tracked in follow-up #10590 per the prior autofix editor summaries, with the post-merge live-copy sync as the delivery path; severity is accordingly NIT, not a defect in the diff itself.\nSEVERITY: NIT\nISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "3586f5fefad10ed82603a4b4eda54c13c1e4c4e909d6a86a0c722adf4c7b743f",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10575,
+    "run_id": "47098448067",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47098448067",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261203123448_92062cf46d",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10575,
+    "run_id": "47098448067"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-03T12:34:48Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
