@@ -1,0 +1,24 @@
+{
+  "discovered_at": "2026-12-03T10:32:11Z",
+  "issue_number": 10515,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 002 as out-of-scope; anchor=.github/workflows/ci.yml:1-1; cited_path=CI check-run \"lint\" (runs 47060067895 job 144142797021 and 47044817367 job 144085680519; no repository file); files_touched=README.md, agents.d/10515-issue-pr-audit-actions-contract.md, changelog.d/10515-issue-pr-audit-actions-contract.md, prompts/_templates/mode-issue-pr-audit.txt, prompts/mode-issue-pr-audit.txt, scripts/check_issue_pr_audit_report.py, scripts/issue_pr_audit.py, scripts/issue_pr_audit_run.sh, tests/test_check_issue_pr_audit_report.py, tests/test_issue_pr_audit.py.",
+  "phase": "review_autofix",
+  "pr_number": 10518,
+  "record_id": "lesson_20261203103211_ef3091bc23",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "CI check-run \"lint\" (runs 47060067895 job 144142797021 and 47044817367 job 144085680519; no repository file)",
+    ".github/workflows/ci.yml",
+    "README.md",
+    "agents.d/10515-issue-pr-audit-actions-contract.md",
+    "changelog.d/10515-issue-pr-audit-actions-contract.md",
+    "prompts/_templates/mode-issue-pr-audit.txt",
+    "prompts/mode-issue-pr-audit.txt",
+    "scripts/check_issue_pr_audit_report.py",
+    "scripts/issue_pr_audit.py",
+    "scripts/issue_pr_audit_run.sh",
+    "tests/test_check_issue_pr_audit_report.py",
+    "tests/test_issue_pr_audit.py"
+  ]
+}
