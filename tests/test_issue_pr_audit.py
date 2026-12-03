@@ -567,19 +567,25 @@ def test_wrapper_kill_switch_and_missing_inputs(tmp_path: Path) -> None:
 
 
 def test_wrapper_telegram_once_per_day_and_silenced(tmp_path: Path) -> None:
-	script = _isolated_audit_run_script(tmp_path)
 	work = tmp_path / "issue-pr-audit"
 	work.mkdir()
 	(work / "digest.json").write_text(json.dumps({"blocked": [_blocked_entry("o/a", 1)]}), encoding="utf-8")
-	proc = _wrapper(tmp_path, "telegram", script=script, ISSUE_PR_AUDIT_TG_ALREADY_SENT="true")
+	# The wrapper reads the committed analysis/issue_pr_audit_state.json, so on
+	# the day its last_tg_date names, every decision is already_sent_today. Pin
+	# the wrapper's `date -u +%Y-%m-%d` to a day no committed state carries, via
+	# an exported bash function (no executable shim, so a noexec tmp still works).
+	date_pin = {
+		"BASH_FUNC_date%%": '() { if [ "$#" -eq 2 ] && [ "$1" = "-u" ] && [ "$2" = "+%Y-%m-%d" ]; then echo 2000-01-01; else command date "$@"; fi; }',
+	}
+	proc = _wrapper(tmp_path, "telegram", ISSUE_PR_AUDIT_TG_ALREADY_SENT="true", **date_pin)
 	assert "ISSUE_PR_AUDIT_TG outcome=skipped reason=already_sent_today" in proc.stdout
 	assert "ISSUE_PR_AUDIT_END outcome=degraded" in proc.stdout
-	proc = _wrapper(tmp_path, "telegram", script=script, ALERT_MSG_LEVEL="SILENT")
+	proc = _wrapper(tmp_path, "telegram", ALERT_MSG_LEVEL="SILENT", **date_pin)
 	assert "ISSUE_PR_AUDIT_TG outcome=skipped reason=silenced" in proc.stdout
-	proc = _wrapper(tmp_path, "telegram", script=script)
+	proc = _wrapper(tmp_path, "telegram", **date_pin)
 	assert "ISSUE_PR_AUDIT_TG outcome=skipped reason=telegram_not_configured" in proc.stdout
 	(work / "digest.json").write_text(json.dumps({"blocked": []}), encoding="utf-8")
-	proc = _wrapper(tmp_path, "telegram", script=script)
+	proc = _wrapper(tmp_path, "telegram", **date_pin)
 	assert "ISSUE_PR_AUDIT_TG outcome=skipped reason=empty" in proc.stdout
 
 

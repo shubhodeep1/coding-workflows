@@ -3,8 +3,10 @@
 Alert triage plan, Phase 1 (docs/plans/alert-triage-auto-heal-plan.md):
 `tg_send_msg` captures alerts through scripts/alert_inbox_capture.sh when the
 switches in the trusted `.github/ai/alert_inbox.json` say so. The shipped
-switches are off, and with them off `tg_send_msg` must behave exactly as
-before (one Telegram call with the same argv, the same stdout and stderr).
+config is capture-only (capture on, routing off; project #9394 activation).
+With both switches off (the off-switch tests pin an explicit off config)
+`tg_send_msg` must behave exactly as before (one Telegram call with the same
+argv, the same stdout and stderr).
 
 The harness puts a fake `curl` on PATH that logs each call (argv, the
 --data-binary body file, whether the -H @file held the bearer token) and
@@ -409,7 +411,9 @@ def _mode(env: dict, helpers: str = "scripts/tg_helpers.sh") -> str:
 
 def test_shipped_config_is_off() -> None:
 	cfg = json.loads((REPO_ROOT / ".github" / "ai" / "alert_inbox.json").read_text(encoding="utf-8"))
-	assert cfg["capture_enabled"] is False
+	# Capture was turned on when project #9394 was activated. Rerouting
+	# WARNING/ERROR away from Telegram stays off until triage has proven itself.
+	assert cfg["capture_enabled"] is True
 	assert cfg["route_warning_error_to_inbox"] is False
 	for key in ("pipeline_self_files", "break_glass_allowed_paths", "break_glass_denied_paths"):
 		assert isinstance(cfg[key], list) and cfg[key]
@@ -417,8 +421,10 @@ def test_shipped_config_is_off() -> None:
 
 
 def test_shipped_config_resolves_off(tmp_path: Path) -> None:
+	# The shipped config resolves to capture-only since project #9394 was
+	# activated; the test name predates that switch.
 	env, _ = _env(tmp_path, None, SUPPORT_ROOT_DIR=None)
-	assert _mode(env) == "off"
+	assert _mode(env) == "capture"
 
 
 @pytest.mark.parametrize("raw", [
@@ -455,8 +461,8 @@ def test_symlinked_config_is_ignored(tmp_path: Path) -> None:
 	link = tmp_path / "support" / ".github" / "ai" / "alert_inbox.json"
 	link.parent.mkdir(parents=True, exist_ok=True)
 	link.symlink_to(real)
-	# Falls through to the repository's shipped (off) config.
-	assert _mode(env) == "off"
+	# Falls through to the repository's shipped (capture-only) config.
+	assert _mode(env) == "capture"
 
 
 def test_support_root_order(tmp_path: Path) -> None:
@@ -475,7 +481,9 @@ def test_callers_checkout_config_is_never_read(tmp_path: Path) -> None:
 		["bash", "-c", f'set -euo pipefail\nsource "{REPO_ROOT}/scripts/tg_helpers.sh"\nprintf "MODE=[%s]\\n" "$(alert_inbox_mode)"\n'],
 		cwd=caller, env=env, capture_output=True, text=True, check=False, timeout=60)
 	assert result.returncode == 0, result.stderr
-	assert "MODE=[off]" in result.stdout
+	# The caller's capture+route config would give "route"; the shipped
+	# (capture-only) config is read instead.
+	assert "MODE=[capture]" in result.stdout
 
 
 # ---------------------------------------------------------------------------
@@ -493,7 +501,7 @@ def _expected_telegram_argv(text: str) -> list[str]:
 
 @pytest.mark.parametrize("level,prefix", [("WARNING", "⚠️ WARNING: "), ("ERROR", "❌ ERROR: "), ("CRITICAL", "🚨 CRITICAL: ")])
 def test_off_switch_is_byte_identical(tmp_path: Path, level: str, prefix: str) -> None:
-	env, state = _env(tmp_path, None, SUPPORT_ROOT_DIR=None, ALERT_MSG_LEVEL=None)
+	env, state = _env(tmp_path, "off", ALERT_MSG_LEVEL=None)
 	result = _send(env, level, msg="line one\nline two")
 	calls = _calls(state)
 	assert len(calls) == 1
@@ -503,7 +511,7 @@ def test_off_switch_is_byte_identical(tmp_path: Path, level: str, prefix: str) -
 
 
 def test_off_switch_curl_failure_warning_unchanged(tmp_path: Path) -> None:
-	env, state = _env(tmp_path, None, SUPPORT_ROOT_DIR=None)
+	env, state = _env(tmp_path, "off")
 	(state / "queues.json").write_text(json.dumps({"telegram": ["exit:6"]}), encoding="utf-8")
 	result = _send(env, "ERROR")
 	assert _out(result) == ""
@@ -511,7 +519,7 @@ def test_off_switch_curl_failure_warning_unchanged(tmp_path: Path) -> None:
 
 
 def test_off_switch_without_credentials_is_silent(tmp_path: Path) -> None:
-	env, state = _env(tmp_path, None, SUPPORT_ROOT_DIR=None, TG_BOT_SECRET=None)
+	env, state = _env(tmp_path, "off", TG_BOT_SECRET=None)
 	result = _send(env, "ERROR")
 	assert _calls(state) == []
 	assert result.stdout == "OUT=[]\nHARNESS_OK\n"
