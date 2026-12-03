@@ -2438,6 +2438,7 @@ jobs:
           AI_ENGINE_CONFLICT_RESOLVER: ${{ vars.AI_ENGINE_CONFLICT_RESOLVER || '' }}
           AI_ENGINE_RB_JUDGE: ${{ vars.AI_ENGINE_RB_JUDGE || '' }}
           AI_ENGINE_PANEL_REVIEWER: ${{ vars.AI_ENGINE_PANEL_REVIEWER || '' }}
+          AI_ENGINE_JUDGE_INTERIM: ${{ vars.AI_ENGINE_JUDGE_INTERIM || '' }}
           CLAUDE_FIXER_ENABLED: ${{ vars.CLAUDE_FIXER_ENABLED || 'true' }}
         run: |
           REVIEW_AUTOFIX_STEP_SCRIPT="${SUPPORT_SCRIPTS_DIR:-}/review_autofix_step_resolve_ai_engine.sh"
@@ -3900,6 +3901,7 @@ jobs:
         env:
           ROUND_NUMBER: ${{ steps.retrigger_guard.outputs.autofix_iteration }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          AI_ENGINE_RESOLVED_JUDGE_INTERIM: ${{ env.AI_ENGINE_RESOLVED_JUDGE_INTERIM || '' }}
         run: |
           set -euo pipefail
           bash "${SUPPORT_SCRIPTS_DIR}/review_run_judge_interim.sh"

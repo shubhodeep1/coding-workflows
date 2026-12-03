@@ -283,11 +283,112 @@ LATEST_COMMIT_DIFF="$(git show --find-renames --stat --patch --format=medium "${
 	printf '%s\n' "${LATEST_COMMIT_DIFF}"
 } > "${PROMPT_FILE}"
 
+# The prompt carries PR-derived text, so the model runs only in the
+# credential-free, network-isolated review sandbox (read-only role
+# JUDGE_INTERIM), never as a host OpenCode process that could read the
+# credential-bearing checkout (sibling of findings
+# review-summarizer-host-fallback / review-smoke-host-opencode).  An
+# unavailable sandbox refuses the call; the interim judge stays fail-open.
+judge_interim_sandbox_sh="${SUPPORT_SCRIPTS_DIR}/review_untrusted_sandbox.sh"
+judge_interim_sandbox_root=""
+judge_interim_sandbox_cleanup()
+{
+	[ -n "${judge_interim_sandbox_root:-}" ] || return 0
+	if ! REVIEW_SANDBOX_ROOT="${judge_interim_sandbox_root}" timeout --signal=TERM --kill-after=10s -- 30s \
+		bash "${judge_interim_sandbox_sh}" cleanup >/dev/null 2>&1; then
+		echo "::warning::judge_interim: review sandbox cleanup failed." >&2
+	fi
+	judge_interim_sandbox_root=""
+}
+trap judge_interim_sandbox_cleanup EXIT
+judge_interim_isolation_refuse()
+{
+	# $2 names the engine (default codex, so the codex log line is unchanged).
+	echo "::error::REVIEW_UTILITY_ISOLATION role=JUDGE_INTERIM engine=${2:-codex} outcome=refused reason=$1" >&2
+	judge_interim_log_fail "isolation_unavailable" "${CURRENT_ROUND}" "${ARTIFACT_PATH}"
+	exit 0
+}
+
 OPENCODE_HELPERS_PATH="${OPENCODE_HELPERS_PATH:-${SUPPORT_SCRIPTS_DIR}/opencode_helpers.sh}"
 OPENCODE_CONFIG_WRITER_PATH="${OPENCODE_CONFIG_WRITER_PATH:-${SUPPORT_SCRIPTS_DIR}/write_opencode_config.sh}"
 if [ ! -f "${OPENCODE_HELPERS_PATH}" ] || ! source "${OPENCODE_HELPERS_PATH}" 2>/dev/null; then
 	judge_interim_log_fail "missing_opencode_helpers" "${CURRENT_ROUND}" "${ARTIFACT_PATH}"
 	exit 0
+fi
+
+# Claude engine branch (Phase 4, Refs #10483). Only the exact value `claude`
+# of AI_ENGINE_RESOLVED_JUDGE_INTERIM (written by the "Resolve AI engine"
+# step) selects it; empty or any other value keeps the OpenCode path below.
+# The Claude run uses the read-only JUDGE_INTERIM role of the review sandbox
+# on Sonnet at JUDGE_INTERIM_REASONING, bounded by JUDGE_INTERIM_TIMEOUT_S.
+# Exit 75 (pool unavailable) falls through to OpenCode in a fresh codex
+# sandbox; exit 76 is a policy refusal (claude_refused); any other failure is
+# claude_failed. The interim judge stays advisory and fail-open throughout.
+if [ "${AI_ENGINE_RESOLVED_JUDGE_INTERIM:-}" = "claude" ]; then
+	JUDGE_INTERIM_CLAUDE_STDERR_FILE="${RUNTIME_DIR}/judge_interim_claude_stderr.txt"
+	: > "${RAW_OUTPUT_FILE}"
+	: > "${JUDGE_INTERIM_CLAUDE_STDERR_FILE}"
+	if [ ! -f "${judge_interim_sandbox_sh}" ] || [ -L "${judge_interim_sandbox_sh}" ]; then
+		judge_interim_isolation_refuse sandbox_unavailable claude
+	fi
+	if ! judge_interim_sandbox_root="$(timeout --signal=TERM --kill-after=10s -- 600s \
+		bash "${judge_interim_sandbox_sh}" prepare-ephemeral claude 2>>"${JUDGE_INTERIM_CLAUDE_STDERR_FILE}")" \
+		|| [ -z "${judge_interim_sandbox_root}" ]; then
+		judge_interim_sandbox_root=""
+		grep -E '^(::[a-z]+::)?(AI_ENGINE_|CLAUDE_POOL|REVIEW_SANDBOX)' "${JUDGE_INTERIM_CLAUDE_STDERR_FILE}" >&2 || true
+		judge_interim_isolation_refuse sandbox_unavailable claude
+	fi
+	# A capacity wait (exit 80) would stall the review job; the advisory
+	# interim judge opts out of it (plan decision D2).
+	if CLAUDE_POOL_CAPACITY_WAIT_ENABLED=false REVIEW_SANDBOX_ROOT="${judge_interim_sandbox_root}" \
+		timeout --signal=TERM --kill-after=30s -- "${JUDGE_INTERIM_TIMEOUT_S}" \
+		bash "${judge_interim_sandbox_sh}" run "${PROMPT_FILE}" "${RAW_OUTPUT_FILE}" \
+		claude-sonnet-5-5 "${JUDGE_INTERIM_REASONING}" /dev/null \
+		claude JUDGE_INTERIM read \
+		< "${PROMPT_FILE}" >/dev/null 2>> "${JUDGE_INTERIM_CLAUDE_STDERR_FILE}"; then
+		judge_interim_claude_rc=0
+	else
+		judge_interim_claude_rc=$?
+	fi
+	judge_interim_sandbox_cleanup
+	# The full stderr can carry PR-derived text; only fixed-prefix engine,
+	# pool and sandbox lines reach the job log.
+	grep -E '^(::[a-z]+::)?(AI_ENGINE_|CLAUDE_POOL|REVIEW_SANDBOX)' "${JUDGE_INTERIM_CLAUDE_STDERR_FILE}" >&2 || true
+	case "${judge_interim_claude_rc}" in
+		0)
+			judge_interim_claude_clean="${RAW_OUTPUT_FILE}.ansi-clean"
+			if opencode_strip_ansi < "${RAW_OUTPUT_FILE}" > "${judge_interim_claude_clean}"; then
+				mv "${judge_interim_claude_clean}" "${RAW_OUTPUT_FILE}"
+			else
+				rm -f "${judge_interim_claude_clean}"
+			fi
+			judge_interim_claude_remaining=""
+			if judge_interim_claude_remaining="$(extract_and_validate_judge_interim_json "${RAW_OUTPUT_FILE}" "${ARTIFACT_PATH}" "${CURRENT_ROUND}" "${CURRENT_HEAD_SHA}" 2>/dev/null)" \
+				&& [ -s "${ARTIFACT_PATH}" ]; then
+				judge_interim_log_ok "${CURRENT_ROUND}" "${CURRENT_HEAD_SHA}" "${judge_interim_claude_remaining}" "${ARTIFACT_PATH}"
+				exit 0
+			fi
+			rm -f "${ARTIFACT_PATH}"
+			judge_interim_log_fail "claude_failed" "${CURRENT_ROUND}" "${ARTIFACT_PATH}"
+			exit 0
+			;;
+		2)
+			judge_interim_isolation_refuse sandbox_helper_outdated claude
+			;;
+		75)
+			# Pool unavailable: run the unchanged OpenCode path below in a
+			# fresh codex sandbox; never validate stale Claude output.
+			: > "${RAW_OUTPUT_FILE}"
+			;;
+		76)
+			judge_interim_log_fail "claude_refused" "${CURRENT_ROUND}" "${ARTIFACT_PATH}"
+			exit 0
+			;;
+		*)
+			judge_interim_log_fail "claude_failed" "${CURRENT_ROUND}" "${ARTIFACT_PATH}"
+			exit 0
+			;;
+	esac
 fi
 if [ ! -f "${OPENCODE_CONFIG_WRITER_PATH}" ] || [ ! -r "${OPENCODE_CONFIG_WRITER_PATH}" ]; then
 	opencode_emit_failure_alert review_run_judge_interim reviewer "${MODEL_EDITOR:-openai/gpt-6-sol}" 1 config_writer_missing || true
@@ -312,31 +413,6 @@ if ! opencode_require_bootstrap review_run_judge_interim reviewer "${MODEL_EDITO
 	judge_interim_log_fail "opencode_bootstrap" "${CURRENT_ROUND}" "${ARTIFACT_PATH}"
 	exit 0
 fi
-
-# The prompt carries PR-derived text, so the model runs only in the
-# credential-free, network-isolated review sandbox (read-only role
-# JUDGE_INTERIM), never as a host OpenCode process that could read the
-# credential-bearing checkout (sibling of findings
-# review-summarizer-host-fallback / review-smoke-host-opencode).  An
-# unavailable sandbox refuses the call; the interim judge stays fail-open.
-judge_interim_sandbox_sh="${SUPPORT_SCRIPTS_DIR}/review_untrusted_sandbox.sh"
-judge_interim_sandbox_root=""
-judge_interim_sandbox_cleanup()
-{
-	[ -n "${judge_interim_sandbox_root:-}" ] || return 0
-	if ! REVIEW_SANDBOX_ROOT="${judge_interim_sandbox_root}" timeout --signal=TERM --kill-after=10s -- 30s \
-		bash "${judge_interim_sandbox_sh}" cleanup >/dev/null 2>&1; then
-		echo "::warning::judge_interim: review sandbox cleanup failed." >&2
-	fi
-	judge_interim_sandbox_root=""
-}
-trap judge_interim_sandbox_cleanup EXIT
-judge_interim_isolation_refuse()
-{
-	echo "::error::REVIEW_UTILITY_ISOLATION role=JUDGE_INTERIM engine=codex outcome=refused reason=$1" >&2
-	judge_interim_log_fail "isolation_unavailable" "${CURRENT_ROUND}" "${ARTIFACT_PATH}"
-	exit 0
-}
 
 : > "${RAW_OUTPUT_FILE}"
 : > "${STDERR_FILE}"

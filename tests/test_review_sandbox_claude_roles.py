@@ -40,6 +40,35 @@ def test_role_and_access_are_allowlisted(tmp_path):
 		assert role in text.split('case "${claude_role}" in', 1)[1].split('esac', 1)[0]
 
 
+
+def test_judge_interim_runs_on_claude_read_only(tmp_path):
+	"""Phase 4 (Refs #10483): JUDGE_INTERIM may run on Claude, read access only."""
+	root = tmp_path / "review-isolated-test"
+	root.mkdir()
+	(root / "image").write_text("image\n")
+	(root / "baseline.json").write_text("{}")
+	(root / "workspace").write_text(str(tmp_path))
+	env = dict(os.environ, RUNNER_TEMP=str(tmp_path), REVIEW_SANDBOX_ROOT=str(root),
+		SUPPORT_SCRIPTS_DIR=str(ROOT / "scripts"),
+		AI_ENGINE_FALLBACK_RECORDS_FILE=str(tmp_path / "records.tsv"))
+	env.pop("AI_ENGINE_FALLBACK_POLICY", None)
+	for extras in (("claude", "JUDGE_INTERIM", "write"), ("chatgpt", "JUDGE_INTERIM", "read")):
+		proc = subprocess.run(["bash", str(SANDBOX), "run", "prompt", "out", "model", "high", "/dev/null", *extras],
+			env=env, capture_output=True, text=True)
+		assert proc.returncode == 2, (extras, proc.stderr)
+	# Past the allowlist: no prepared Claude engine in the root is a fallback, not exit 2.
+	proc = subprocess.run(["bash", str(SANDBOX), "run", "prompt", "out", "claude-sonnet-5-5", "low", "/dev/null", "claude", "JUDGE_INTERIM", "read"],
+		env=env, capture_output=True, text=True)
+	assert proc.returncode == 76, proc.stderr
+	assert "AI_ENGINE_FALLBACK role=JUDGE_INTERIM reason=sandbox_not_prepared" in proc.stderr
+	proc = subprocess.run(["bash", str(SANDBOX), "run", "prompt", "out", "claude-sonnet-5-5", "low", "/dev/null", "claude", "JUDGE_INTERIM", "read"],
+		env=dict(env, AI_ENGINE_FALLBACK_POLICY="always"), capture_output=True, text=True)
+	assert proc.returncode == 75, proc.stderr
+	text = SANDBOX.read_text(encoding="utf-8")
+	assert "The interim judge has no Claude engine role" not in text
+	assert 'if [ "${claude_role}" = JUDGE_INTERIM ] && [ "${engine}" != codex ]; then' not in text
+
+
 def test_read_role_cannot_write_snapshot_or_transfer():
 	text = SANDBOX.read_text(encoding="utf-8")
 	claude = text[text.index('if [ "${engine}" = claude ]; then'):text.index('[[ "${model}" =~')]
