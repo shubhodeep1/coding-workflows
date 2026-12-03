@@ -652,44 +652,44 @@ def test_codex_stall_guard_emits_resource_snapshot_after_each_heartbeat() -> Non
 def test_codex_stall_guard_sigterm_emits_one_signal_snapshot() -> None:
 	with tempfile.TemporaryDirectory(prefix="codex-stall-guard-sigterm-") as td:
 		tmp = Path(td)
-		proc = subprocess.Popen(
-			[
-				"bash",
-				str(STALL_GUARD_SCRIPT),
-				"--phase",
-				"guard_sigterm_test",
-				"--stdout-file",
-				str(tmp / "child.stdout"),
-				"--stderr-file",
-				str(tmp / "child.stderr"),
-				"--status-file",
-				str(tmp / "guard.status"),
-				"--",
-				"python3",
-				"-c",
-				"import time; time.sleep(20)",
-			],
-			env=_snapshot_guard_env(tmp),
-			stdout=subprocess.DEVNULL,
-			stderr=subprocess.PIPE,
-			text=True,
-		)
+		# The wrapper's stderr goes to a file, not a pipe: mixing a buffered
+		# readline() with communicate() drops what readline() already buffered
+		# (communicate() reads the raw fd), which lost lines on CI.
+		wrapper_stderr_path = tmp / "wrapper.stderr"
+		with open(wrapper_stderr_path, "wb") as wrapper_stderr:
+			proc = subprocess.Popen(
+				[
+					"bash",
+					str(STALL_GUARD_SCRIPT),
+					"--phase",
+					"guard_sigterm_test",
+					"--stdout-file",
+					str(tmp / "child.stdout"),
+					"--stderr-file",
+					str(tmp / "child.stderr"),
+					"--status-file",
+					str(tmp / "guard.status"),
+					"--",
+					"python3",
+					"-c",
+					"import time; time.sleep(20)",
+				],
+				env=_snapshot_guard_env(tmp),
+				stdout=subprocess.DEVNULL,
+				stderr=wrapper_stderr,
+			)
 		try:
-			assert proc.stderr is not None
-			seen: list[str] = []
-			while True:
-				line = proc.stderr.readline()
-				if not line:
+			heartbeat_prefix = b"CODEX_HEARTBEAT: phase=guard_sigterm_test "
+			deadline = time.monotonic() + 15
+			while time.monotonic() < deadline and proc.poll() is None:
+				if heartbeat_prefix in wrapper_stderr_path.read_bytes():
 					break
-				seen.append(line)
-				if line.startswith("CODEX_HEARTBEAT: phase=guard_sigterm_test "):
-					break
-			assert any(line.startswith("CODEX_HEARTBEAT:") for line in seen), "".join(seen)
+				time.sleep(0.05)
+			assert heartbeat_prefix in wrapper_stderr_path.read_bytes(), wrapper_stderr_path.read_text(encoding="utf-8", errors="replace")
 			proc.send_signal(signal.SIGTERM)
-			# communicate() bounds the read too, so a hung wrapper fails the test.
-			_out, rest = proc.communicate(timeout=15)
-			stderr = "".join(seen) + rest
-			returncode = proc.returncode
+			# wait() is bounded, so a hung wrapper fails the test.
+			returncode = proc.wait(timeout=15)
+			stderr = wrapper_stderr_path.read_text(encoding="utf-8", errors="replace")
 		finally:
 			if proc.poll() is None:
 				proc.kill()

@@ -326,7 +326,9 @@ def _runner_resource_snapshot_line(extra: str = "") -> str:
 		return ""
 
 
-def _emit_runner_resource_snapshot(extra: str = "") -> None:
+def _emit_runner_resource_snapshot(extra: str = "") -> bool:
+	# True only when a line was written, so the signal latch is set only once
+	# a reason=signal line is really in the log.
 	try:
 		line = _runner_resource_snapshot_line(extra)
 		# Once the reason=signal line is out, a periodic line (including one
@@ -334,8 +336,10 @@ def _emit_runner_resource_snapshot(extra: str = "") -> None:
 		# reading stays the last snapshot in the log.
 		if line and not (extra == "" and _resource_snapshot_signal_emitted):
 			os.write(2, line.encode("ascii", errors="replace"))
+			return True
 	except Exception:
-		return
+		return False
+	return False
 # --- RUNNER_RESOURCE_SNAPSHOT helper end ---
 
 
@@ -417,9 +421,10 @@ def _forward_signal(signum: int, _frame) -> None:
 	global kill_timer, _resource_snapshot_signal_emitted
 	# Issue #10495: record the machine state once, before the signal is
 	# forwarded, so a runner shutdown leaves its last snapshot in the log.
+	# The latch is set only after the line is written: a failed build leaves
+	# periodic snapshots running instead of silencing them for good.
 	if HEARTBEAT_ENABLED and not _resource_snapshot_signal_emitted:
-		_resource_snapshot_signal_emitted = True
-		_emit_runner_resource_snapshot(f" reason=signal signum={int(signum)}")
+		_resource_snapshot_signal_emitted = _emit_runner_resource_snapshot(f" reason=signal signum={int(signum)}")
 	if child.poll() is not None:
 		return
 	try:

@@ -363,42 +363,42 @@ def _run_wrapper_with_sigterm(script: Path, phase: str, tmp: Path, extra_env: di
 	env["CODEX_HEARTBEAT_ENABLED"] = "1"
 	env["CODEX_HEARTBEAT_INTERVAL_SECS"] = "1"
 	env.update(extra_env or {})
-	proc = subprocess.Popen(
-		[
-			"bash",
-			str(script),
-			"--phase",
-			phase,
-			"--stdout-file",
-			str(tmp / "child.stdout"),
-			"--stderr-file",
-			str(tmp / "child.stderr"),
-			"--",
-			"python3",
-			"-c",
-			"import time; time.sleep(20)",
-		],
-		env=env,
-		stdout=subprocess.DEVNULL,
-		stderr=subprocess.PIPE,
-		text=True,
-	)
+	# The wrapper's stderr goes to a file, not a pipe: mixing a buffered
+	# readline() with communicate() drops what readline() already buffered
+	# (communicate() reads the raw fd), which lost lines on CI.
+	wrapper_stderr_path = tmp / "wrapper.stderr"
+	with open(wrapper_stderr_path, "wb") as wrapper_stderr:
+		proc = subprocess.Popen(
+			[
+				"bash",
+				str(script),
+				"--phase",
+				phase,
+				"--stdout-file",
+				str(tmp / "child.stdout"),
+				"--stderr-file",
+				str(tmp / "child.stderr"),
+				"--",
+				"python3",
+				"-c",
+				"import time; time.sleep(20)",
+			],
+			env=env,
+			stdout=subprocess.DEVNULL,
+			stderr=wrapper_stderr,
+		)
 	try:
-		assert proc.stderr is not None
-		seen: list[str] = []
-		while True:
-			line = proc.stderr.readline()
-			if not line:
+		heartbeat_prefix = f"CODEX_HEARTBEAT: phase={phase} ".encode()
+		deadline = time.monotonic() + 15
+		while time.monotonic() < deadline and proc.poll() is None:
+			if heartbeat_prefix in wrapper_stderr_path.read_bytes():
 				break
-			seen.append(line)
-			if line.startswith(f"CODEX_HEARTBEAT: phase={phase} "):
-				break
-		assert any(line.startswith("CODEX_HEARTBEAT:") for line in seen), "".join(seen)
+			time.sleep(0.05)
+		assert heartbeat_prefix in wrapper_stderr_path.read_bytes(), wrapper_stderr_path.read_text(encoding="utf-8", errors="replace")
 		proc.send_signal(signal.SIGTERM)
-		# communicate() bounds the read too, so a hung wrapper fails the test.
-		_out, rest = proc.communicate(timeout=15)
-		returncode = proc.returncode
-		return returncode, "".join(seen) + rest
+		# wait() is bounded, so a hung wrapper fails the test.
+		returncode = proc.wait(timeout=15)
+		return returncode, wrapper_stderr_path.read_text(encoding="utf-8", errors="replace")
 	finally:
 		if proc.poll() is None:
 			proc.kill()
