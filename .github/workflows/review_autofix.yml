@@ -143,6 +143,8 @@ env:
   # wait and by scripts/review_enable_auto_merge.sh. Empty (the default, and
   # every workflow_dispatch run of this file) keeps today's behaviour.
   REVIEW_FINAL_CI_WORKFLOW: ${{ inputs.final_ci_workflow || '' }}
+  # Delta final CI (Q12 A); empty = on in coding-workflows only, false = full suite.
+  FINAL_CI_DELTA_ENABLED: ${{ vars.FINAL_CI_DELTA_ENABLED || '' }}
   # Resolve base-branch conflicts BEFORE the reviewer/editor spend when the
   # pre-review merge-topology gate sees a content conflict (default on).
   PRE_REVIEW_CONFLICT_RESOLVE_ENABLED: ${{ vars.PRE_REVIEW_CONFLICT_RESOLVE_ENABLED || 'true' }}

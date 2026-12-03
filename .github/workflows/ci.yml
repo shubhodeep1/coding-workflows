@@ -67,6 +67,18 @@ name: CI
         required: false
         default: "false"
         type: string
+      # Delta final CI (owner decision Q12 A, 2026-12-02). `_pr_ensure_final_ci`
+      # passes "true" for a PR head's first final run when FINAL_CI_DELTA_ENABLED
+      # is on. tests-main-delta then selects the tests the PR's changes affect
+      # (merge ref's base parent to the merge ref, scripts/ci_main_delta.sh) and
+      # the seven gated jobs run only when it asks for the full suite. A failed
+      # delta run gets a full run before any hand-back (final-ci-failed). The
+      # full suite still runs on main's 6-hourly schedule.
+      pr_delta:
+        description: "true runs static-checks and the delta suite the PR's changes select; the full suite runs only when the selection cannot be trusted"
+        required: false
+        default: "false"
+        type: string
   # Per-push quick checks (Phase 4): a caller workflow runs only
   # `static-checks` with mode `quick`; every other job is skipped by `if:`.
   # The caller's check-runs are named `<caller job> / <job>`, so a quick run
@@ -95,7 +107,7 @@ name: CI
 # `[pr:N]` runs; every other event keeps GitHub's default name.
 # A sync-quick run gets a suffix, so `CI [pr:<n>]` exactly names a full (or
 # docs-only) final run (scripts/ci_sync_quick.sh full-ci-green reads it).
-run-name: "${{ github.event_name == 'workflow_dispatch' && format('CI [pr:{0}]{1}', inputs.pr_number, inputs.sync_quick == 'true' && ' [sync-quick]' || '') || '' }}"
+run-name: "${{ github.event_name == 'workflow_dispatch' && format('CI [pr:{0}]{1}', inputs.pr_number, inputs.sync_quick == 'true' && ' [sync-quick]' || inputs.pr_delta == 'true' && ' [delta]' || '') || '' }}"
 
 # Cancel replaced PR CI (cut-ci-runner-time Phase 2). A pull_request run
 # (none since Phase 4 removed the trigger; the arm stays for a workflow_call
@@ -748,7 +760,7 @@ jobs:
     # Push to main (issue #10156): skipped while tests-main-delta's selection
     # holds; runs when that job asks for the full suite (full_required).
     needs: tests-main-delta
-    if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (github.event_name != 'push' || github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false' || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
+    if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
     runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
     timeout-minutes: 20
     steps:
@@ -1620,7 +1632,7 @@ jobs:
     # Push to main (issue #10156): skipped while tests-main-delta's selection
     # holds; runs when that job asks for the full suite (full_required).
     needs: tests-main-delta
-    if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (github.event_name != 'push' || github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false' || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
+    if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
     runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
     timeout-minutes: 30
     steps:
@@ -2109,7 +2121,7 @@ jobs:
     # Push to main (issue #10156): skipped while tests-main-delta's selection
     # holds; runs when that job asks for the full suite (full_required).
     needs: tests-main-delta
-    if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (github.event_name != 'push' || github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false' || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
+    if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
     runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
     timeout-minutes: 20
     steps:
@@ -2257,7 +2269,7 @@ jobs:
     # Push to main (issue #10156): skipped while tests-main-delta's selection
     # holds; runs when that job asks for the full suite (full_required).
     needs: tests-main-delta
-    if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (github.event_name != 'push' || github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false' || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
+    if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
     runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
     timeout-minutes: 20
     steps:
@@ -3044,7 +3056,7 @@ jobs:
     # Push to main (issue #10156): skipped while tests-main-delta's selection
     # holds; runs when that job asks for the full suite (full_required).
     needs: tests-main-delta
-    if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (github.event_name != 'push' || github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false' || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
+    if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
     runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
     strategy:
       # Every group reports on its own; `lint` fails if any of them fails.
@@ -4348,7 +4360,7 @@ jobs:
     # Push to main (issue #10156): skipped while tests-main-delta's selection
     # holds; runs when that job asks for the full suite (full_required).
     needs: tests-main-delta
-    if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (github.event_name != 'push' || github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false' || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
+    if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
     runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
     timeout-minutes: 30
     strategy:
@@ -5305,7 +5317,7 @@ jobs:
     # Push to main (issue #10156): skipped while tests-main-delta's selection
     # holds; runs when that job asks for the full suite (full_required).
     needs: tests-main-delta
-    if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (github.event_name != 'push' || github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false' || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
+    if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
     runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
     timeout-minutes: 20
     strategy:
@@ -5606,7 +5618,7 @@ jobs:
     # limit on main (14m21s, 15m18s), and this work needs `actions: read` and
     # the full history. Skipped in every other run (`lint` accepts that skip),
     # and with MAIN_PUSH_DELTA_CI_ENABLED=false.
-    if: inputs.mode != 'quick' && github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.MAIN_PUSH_DELTA_CI_ENABLED != 'false'
+    if: inputs.mode != 'quick' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.MAIN_PUSH_DELTA_CI_ENABLED != 'false') || (github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.pr_delta == 'true' && inputs.docs_only != 'true' && inputs.sync_quick != 'true'))
     runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
     timeout-minutes: 20
     permissions:
@@ -5662,6 +5674,10 @@ jobs:
           CI_MAIN_DELTA_REPOSITORY: ${{ github.repository }}
           CI_MAIN_DELTA_HEAD_SHA: ${{ github.sha }}
           CI_MAIN_DELTA_BRANCH: main
+          # PR delta final CI (Q12 A): the checkout is refs/pull/<n>/merge;
+          # select diffs its base parent against it and requires its second
+          # parent to be the head this run certifies (github.sha).
+          CI_MAIN_DELTA_PR_MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.pr_delta == 'true' }}
           MAIN_PUSH_DELTA_MAX_TEST_FILES: ${{ vars.MAIN_PUSH_DELTA_MAX_TEST_FILES || '60' }}
           MAIN_PUSH_DELTA_SHARD_MAX_TEST_FILES: ${{ vars.MAIN_PUSH_DELTA_SHARD_MAX_TEST_FILES || '240' }}
           MAIN_PUSH_DELTA_SHARD_TEST_FILES: ${{ vars.MAIN_PUSH_DELTA_SHARD_TEST_FILES || '30' }}
@@ -5875,7 +5891,7 @@ jobs:
           # #10156). Then the gated jobs' `skipped` counts like `success` only
           # when tests-main-delta succeeded with full_required exactly "false";
           # in every other run tests-main-delta's `skipped` is accepted instead.
-          CI_MAIN_DELTA_REQUESTED: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.MAIN_PUSH_DELTA_CI_ENABLED != 'false' }}
+          CI_MAIN_DELTA_REQUESTED: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.MAIN_PUSH_DELTA_CI_ENABLED != 'false') || (github.event_name == 'workflow_dispatch' && inputs.pr_delta == 'true' && inputs.docs_only != 'true' && inputs.sync_quick != 'true') }}
           CI_MAIN_DELTA_JOB: tests-main-delta
           # Issue #10316: must succeed when tests-main-delta's held selection
           # has shard_count 2-8; its skip is accepted in every other case.
@@ -5987,7 +6003,7 @@ jobs:
           # Run kind on main (issue #10156): `delta` for a push run whose
           # tests-main-delta selection held, `full` for a scheduled run or a
           # push run that ran the full suite; empty everywhere else.
-          CI_FINAL_STATUS_RUN_KIND: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') && (needs.tests-main-delta.result != 'skipped' && needs.tests-main-delta.outputs.full_required != 'true' && 'delta' || 'full') || '' }}
+          CI_FINAL_STATUS_RUN_KIND: ${{ ((github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule')) || (github.event_name == 'workflow_dispatch' && inputs.pr_delta == 'true')) && (needs.tests-main-delta.result != 'skipped' && needs.tests-main-delta.outputs.full_required != 'true' && 'delta' || 'full') || '' }}
           CI_FINAL_STATUS_NEEDS_JSON: ${{ toJSON(needs) }}
           CI_FINAL_STATUS_RUN_CANCELLED_SKIP_ENABLED: ${{ vars.CI_FINAL_STATUS_RUN_CANCELLED_SKIP_ENABLED || 'true' }}
         run: bash .ci-final-status/scripts/ci_final_status.sh
@@ -6033,7 +6049,8 @@ jobs:
           ALLOW_WORKFLOW_EDITS: ${{ contains(' 1 true yes on ', format(' {0} ', vars.ALLOW_WORKFLOW_EDITS || 'true')) }}
           FINAL_CI_FAILED_REDISPATCH_ENABLED: ${{ vars.FINAL_CI_FAILED_REDISPATCH_ENABLED || 'true' }}
           # A failed sync-quick run gets the full suite instead of a hand-back.
-          FINAL_CI_FAILED_SYNC_QUICK: ${{ inputs.sync_quick == 'true' }}
+          # A failed delta run (Q12 A) gets the full suite the same way.
+          FINAL_CI_FAILED_SYNC_QUICK: ${{ inputs.sync_quick == 'true' || inputs.pr_delta == 'true' }}
           # Infra failures are left to the sweep's failed-jobs re-run
           # (docs/plans/final-ci-failure-ci-fix-plan.md Phase 1); the
           # classifier switches match the sweep's step.
