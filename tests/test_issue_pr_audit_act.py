@@ -644,3 +644,15 @@ def test_wrapper_surfaces_the_in_flight_failure_reason() -> None:
 def test_collect_marks_a_truncated_audit_fix_listing_not_ok() -> None:
 	text = (REPO_ROOT / "scripts" / "issue_pr_audit.py").read_text(encoding="utf-8")
 	assert "audit_fix_ok = not audit_fix_truncated" in text
+
+
+def test_render_caps_open_audit_fix_citations_but_keeps_the_full_digest() -> None:
+	"""Review fix: a large open backlog must not crowd blocked items out of the model input."""
+	rows = [_row(number, f"fix {number}", f"{number:012x}") for number in range(1, ipa.AUDIT_FIX_RENDER_MAX + 31)]
+	raw = {"run_id": 1, "listing_start": "2026-12-03T06:00:00Z", "host": HOST, "repos": [], "audit_fix": ipa.audit_fix_entries(rows, LOGIN), "audit_fix_listing_ok": True}
+	digest, _ = ipa.classify(raw, {"version": 1, "repos": {}, "blocked": {}, "last_tg_date": ""}, ipa.load_settings({}), log=lambda line: None)
+	assert len(digest["audit_fix_issues"]) == ipa.AUDIT_FIX_RENDER_MAX + 30
+	assert len(digest["audit_fix_markers"]) == ipa.AUDIT_FIX_RENDER_MAX + 30
+	section = ipa.render_model_input(digest).split("### Open audit fix issues", 1)[1].split("\n### ", 1)[0]
+	assert section.count(f"https://github.com/{HOST}/issues/") == ipa.AUDIT_FIX_RENDER_MAX
+	assert "- (30 more open audit fix issues not shown)" in section

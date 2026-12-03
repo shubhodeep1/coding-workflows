@@ -195,6 +195,11 @@ AUDIT_FIX_MARKER_RE = re.compile(r"^<!-- ai:audit-fix:v1 fp=([0-9a-f]{12}) repor
 # the label), and a listing cut at this cap files nothing (act step logs
 # reason=listing_truncated with a ::warning::).
 AUDIT_FIX_LIST_MAX_PAGES = 10
+# Open audit fix issues written into the model input (newest first, the
+# listing order); the rest are counted on one line. The dedupe markers and
+# validate_actions keep the full set. Rendered before the budget loop, so
+# the cap keeps a large open backlog from crowding out blocked items.
+AUDIT_FIX_RENDER_MAX = 100
 FILED_REPORTS_MAX = 120
 ACTIONS_FENCE_RE = re.compile(r"^[ \t]*```[ \t]*json[ \t]*\n(.*?)^[ \t]*```[ \t]*$", re.M | re.S | re.I)
 
@@ -1631,7 +1636,10 @@ def render_model_input(digest: dict[str, Any]) -> str:
 	lines += ["", "### Open ai:workflow-heal issues (cite instead of planning again)"]
 	lines += [f"- {heal['url']} {wrap_untrusted(heal['title'], 'heal-title')}" for heal in digest["heal_issues"]] or ["- none"]
 	lines += ["", "### Open audit fix issues (cite instead of planning again)"]
-	lines += [f"- {fix.get('url', '')} {wrap_untrusted(fix.get('title') or '', 'audit-fix-title')}" for fix in digest.get("audit_fix_issues") or [] if isinstance(fix, dict)] or ["- none"]
+	audit_fixes = [fix for fix in digest.get("audit_fix_issues") or [] if isinstance(fix, dict)]
+	lines += [f"- {fix.get('url', '')} {wrap_untrusted(fix.get('title') or '', 'audit-fix-title')}" for fix in audit_fixes[:AUDIT_FIX_RENDER_MAX]] or ["- none"]
+	if len(audit_fixes) > AUDIT_FIX_RENDER_MAX:
+		lines.append(f"- ({len(audit_fixes) - AUDIT_FIX_RENDER_MAX} more open audit fix issues not shown)")
 	lines += ["", "### Fix plans in the previous audit report (cite instead of planning again)"]
 	lines += [f"- {wrap_untrusted(title, 'previous-plan-title')}" for title in digest["prior_aud_titles"]] or ["- none"]
 	earlier = [report for report in digest.get("earlier_open_reports") or [] if isinstance(report, dict)]
