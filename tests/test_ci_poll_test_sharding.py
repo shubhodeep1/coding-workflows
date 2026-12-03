@@ -68,6 +68,9 @@ POLL_JOB_TIMEOUT_MINUTES = 30
 # #10400: the repository owner raised tests-heal-plan-and-validation's limit
 # from 20 to 30 minutes after it took 18m08s of 20 (run 46343350862).
 HEAL_JOB_TIMEOUT_MINUTES_10400 = 30
+# #10459: the repository owner raised tests-system-python's limit from 20 to
+# 30 minutes after leg 7 was cancelled at 20 with no test failure (run 46597811875).
+SYSTEM_PYTHON_JOB_TIMEOUT_MINUTES_10459 = 30
 SINGLE_FILE_MODULES_STEP = "Orchestrate poll single-file module tests"
 SINGLE_FILE_MODULES = (
 	"tests/test_orchestrate_poll_noop_suspicious_recovery.py",
@@ -1874,7 +1877,8 @@ class MovedReleaseStepsContractTest(unittest.TestCase):
 # Steps moved out of orchestrate-poll (2), which took 19m28s of its 20 minutes
 # (run 39245970945, budget-watch issue #7697): step name -> (owning job id,
 # module paths its body names). The promote-cycle step moved on to
-# tests-promote-stall-and-review in #8278.
+# tests-promote-stall-and-review in #8278. #10432 moved the label propagation
+# step on to tests-system-python, guarded to one leg (MOVED_PROMOTE_10432_STEPS).
 MOVED_POLL_GROUP_TWO_STEPS = {
 	"Promote cycle and blocked-verdict unit tests": (
 		"tests-promote-stall-and-review",
@@ -1887,7 +1891,7 @@ MOVED_POLL_GROUP_TWO_STEPS = {
 		),
 	),
 	"Review-blocked judge label propagation contract test": (
-		"tests-promote-stall-and-review",
+		"tests-system-python",
 		("tests/test_review_rb_judge_label_propagation.py",),
 	),
 }
@@ -1896,8 +1900,11 @@ MOVED_POLL_GROUP_TWO_STEPS = {
 class MovedPollGroupTwoStepsContractTest(unittest.TestCase):
 	"""The steps moved out of orchestrate-poll (2) run once, in one job (#7697).
 
-	A step that kept its `if: strategy.job-index == 2` guard would never run
-	in a job without a matrix, so the guard must be gone.
+	The leftover orchestrate-poll `if: strategy.job-index == 2` guard must be
+	gone. A step moved on to tests-system-python in #10432 carries exactly its
+	one-leg guard (promote_10432_guard); every other step carries no guard.
+	Do not delete a one-leg guard to match the test name: an unguarded step
+	would run on every tests-system-python leg.
 	"""
 
 	def owning_steps(self, name: str) -> list[tuple[str, dict]]:
@@ -1916,10 +1923,15 @@ class MovedPollGroupTwoStepsContractTest(unittest.TestCase):
 				self.assertEqual(owners, [job_id])
 
 	def test_each_step_has_no_matrix_guard(self) -> None:
+		# Since #10432 a step moved on to tests-system-python carries exactly
+		# its one-leg guard; every other step still has no guard.
 		for name in MOVED_POLL_GROUP_TWO_STEPS:
 			with self.subTest(step=name):
 				for _owner, step in self.owning_steps(name):
-					self.assertNotIn("if", step)
+					if promote_10432_guard(name) is None:
+						self.assertNotIn("if", step)
+					else:
+						self.assertEqual(step.get("if"), promote_10432_guard(name))
 
 	def test_each_step_still_names_its_modules(self) -> None:
 		for name, (_job_id, modules) in MOVED_POLL_GROUP_TWO_STEPS.items():
@@ -2154,9 +2166,11 @@ class MovedReleaseToHealStepsContractTest(unittest.TestCase):
 
 # Steps moved out of tests-release-and-log-analysis, which took 15m10s of its
 # 20 minutes (run 40625105162, budget-watch issue #8245): step name -> module
-# paths its body names.
+# paths its body names. #10432 moved these steps on from
+# tests-promote-stall-and-review to tests-system-python, each guarded to one
+# leg (MOVED_PROMOTE_10432_STEPS).
 RELEASE_TO_PROMOTE_SOURCE_JOB_ID = "tests-release-and-log-analysis"
-RELEASE_TO_PROMOTE_TARGET_JOB_ID = "tests-promote-stall-and-review"
+RELEASE_TO_PROMOTE_TARGET_JOB_ID = "tests-system-python"
 RELEASE_TO_PROMOTE_SETUP_STEP = "Install Python CI dependencies"
 MOVED_RELEASE_TO_PROMOTE_STEPS = {
 	"Test-and-mark-stable plan polling guard regression tests": (
@@ -2175,7 +2189,12 @@ MOVED_RELEASE_TO_PROMOTE_STEPS = {
 
 
 class MovedReleaseToPromoteStepsContractTest(unittest.TestCase):
-	"""The steps moved out of tests-release-and-log-analysis run once, in one job (#8245)."""
+	"""The steps moved out of tests-release-and-log-analysis run once, in one job (#8245).
+
+	Since #10432 that job is tests-system-python (RELEASE_TO_PROMOTE_TARGET_JOB_ID),
+	not tests-promote-stall-and-review, and each step carries exactly its one-leg
+	guard (promote_10432_guard). The method names predate that move.
+	"""
 
 	def jobs(self) -> dict:
 		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
@@ -2197,10 +2216,14 @@ class MovedReleaseToPromoteStepsContractTest(unittest.TestCase):
 				)
 
 	def test_each_step_has_no_matrix_guard(self) -> None:
+		# Since #10432 each step carries only its one-leg tests-system-python guard.
 		for name in MOVED_RELEASE_TO_PROMOTE_STEPS:
 			with self.subTest(step=name):
 				for _owner, step in self.owning_steps(name):
-					self.assertNotIn("if", step)
+					if promote_10432_guard(name) is None:
+						self.assertNotIn("if", step)
+					else:
+						self.assertEqual(step.get("if"), promote_10432_guard(name))
 
 	def test_each_step_still_names_its_modules(self) -> None:
 		for name, modules in MOVED_RELEASE_TO_PROMOTE_STEPS.items():
@@ -6880,7 +6903,8 @@ class MovedStatic10301StepsContractTest(unittest.TestCase):
 # subset. tests-system-python's slowest of 32 shards is documented at about
 # 11-12 of its 20 minutes. Name and body unchanged; only the guard's job is new.
 SYSTEM_PYTHON_10375_SOURCE_GROUP = 0
-SYSTEM_PYTHON_10375_TIMEOUT_MINUTES = 20
+# #10459 raised the job to 30 minutes.
+SYSTEM_PYTHON_10375_TIMEOUT_MINUTES = SYSTEM_PYTHON_JOB_TIMEOUT_MINUTES_10459
 SYSTEM_PYTHON_10375_MIN_SHARDS = 32
 
 
@@ -6995,8 +7019,11 @@ class MovedSystemPythonLegZero10413StepsContractTest(unittest.TestCase):
 			self.assertNotEqual(step.get("if"), f"strategy.job-index == {SYSTEM_PYTHON_10413_SOURCE_LEG}")
 
 	def test_step_is_the_last_step_after_setup_and_the_shard(self) -> None:
+		# Name kept for history: since #10432 the one-leg steps moved from
+		# tests-promote-stall-and-review follow it, so the step is no longer
+		# the job's last; it still runs directly after the shard step.
 		names = [step.get("name") for step in self.jobs()[SYSTEM_PYTHON_10375_TARGET_JOB_ID]["steps"]]
-		self.assertEqual(names[-1], VALIDATION_SELFTEST_STEP)
+		self.assertEqual(names.index(VALIDATION_SELFTEST_STEP), names.index(SYSTEM_PYTHON_10375_SHARD_STEP) + 1)
 		self.assertLess(names.index("Install Python CI dependencies"), names.index(VALIDATION_SELFTEST_STEP))
 		self.assertLess(names.index(SYSTEM_PYTHON_10375_SHARD_STEP), names.index(VALIDATION_SELFTEST_STEP))
 
@@ -7132,6 +7159,433 @@ class MovedPollGroupTwo10320StepsContractTest(unittest.TestCase):
 		self.assertEqual(job["strategy"]["matrix"]["poll-group"], [0, 1, 2, 3, 4])
 
 
+# Steps moved out of tests-promote-stall-and-review, which took 19m08s of its
+# 20 minutes on main (run 46245730399, budget-watch issue #10432, re-issued
+# from #10355): step name -> (tests-system-python leg that runs it, module or
+# script paths its body names). The run's step timings could not be read, so
+# the pick is an estimate, not a measurement. Every single-purpose test step
+# moved; the sharded promote-cycle step stays in the source job because no
+# leg or poll group has room for it. Step k (0-based, source order) runs on
+# leg 1 + (k % 31), except the two steps that formula puts on leg 7 (k=6 and
+# k=37) run on leg 0: leg 7 runs the validation self-test step (#10413) and
+# takes none. Names and bodies unchanged; only the job-index guard is new.
+PROMOTE_10432_SOURCE_JOB_ID = "tests-promote-stall-and-review"
+PROMOTE_10432_TARGET_JOB_ID = "tests-system-python"
+PROMOTE_10432_SHARD_STEP = "System-Python test shard"
+PROMOTE_10432_SETUP_STEP = "Install Python CI dependencies"
+PROMOTE_10432_REMAINING_STEP = "Promote cycle and blocked-verdict unit tests"
+PROMOTE_10432_MAX_STEPS_PER_LEG = 2
+MOVED_PROMOTE_10432_STEPS: dict[str, tuple[int, tuple[str, ...]]] = {
+	"Stall-recovery PR-lookup unit tests": (
+		1,
+		(
+			"tests/test_stall_recovery_pr_lookup.py",
+		),
+	),
+	"Heal counterfactual hold expiry unit tests": (
+		2,
+		(
+			"tests/test_heal_counterfactual_hold_expiry.py",
+		),
+	),
+	"Review editor stderr-drain unit tests": (
+		3,
+		(
+			"tests/test_review_editor_fifo_drain.py",
+			"tests/test_editor_watchdog_kill_contract.py",
+		),
+	),
+	"Sub-issue closing-PR resolution unit tests": (
+		4,
+		(
+			"tests/test_subissue_closing_pr.py",
+		),
+	),
+	"Fingerprint state self-heal unit tests": (
+		5,
+		(
+			"tests/test_fingerprint_state_selfheal.py",
+		),
+	),
+	"Stall-loop and churn fixes unit tests": (
+		6,
+		(
+			"tests/test_stall_loop_and_churn_fixes.py",
+		),
+	),
+	"Stall retired host-only conflict reissue tests": (
+		0,
+		(
+			"tests/test_stall_retired_conflict_reissue.py",
+		),
+	),
+	"Stall re-issue keeps ai:check-triage tests": (
+		8,
+		(
+			"tests/test_stall_reissue_check_triage_label.py",
+		),
+	),
+	"Stall reissue lineage label tests": (
+		9,
+		(
+			"tests/test_stall_reissue_lineage_labels.py",
+		),
+	),
+	"Stall-freshness branch-fallback unit tests": (
+		10,
+		(
+			"tests/test_stall_freshness_branch_fallback.py",
+		),
+	),
+	"Retrigger in-flight direct-fallback unit tests": (
+		11,
+		(
+			"tests/test_retrigger_inflight_direct_fallback.py",
+			"tests/test_linked_pr_implementation_guard.py",
+		),
+	),
+	"Editor-changes-lost re-dispatch budget tests": (
+		12,
+		(
+			"tests/test_editor_changes_lost_redispatch_budget.py",
+		),
+	),
+	"Orchestrate-poll staged-script parity tests": (
+		13,
+		(
+			"tests/test_orchestrate_poll_stages_readiness_script.py",
+		),
+	),
+	"Actions-runs fetch-unconfirmed diagnostic unit tests": (
+		14,
+		(
+			"tests/test_actions_runs_fetch_unconfirmed_warning.py",
+		),
+	),
+	"Codex config writer contract tests": (
+		15,
+		(
+			"tests/test_write_codex_config.py",
+		),
+	),
+	"OpenCode plumbing contract tests": (
+		16,
+		(
+			"tests/test_write_opencode_config.py",
+			"tests/test_opencode_helpers.py",
+			"tests/test_opencode_live_smoke_workflow.py",
+		),
+	),
+	"Codex/watchdog helper shell tests": (
+		17,
+		(
+			"scripts/dev/test_codex_helpers.sh",
+			"scripts/dev/test_write_guard.sh",
+			"scripts/dev/test_watchdog_helpers.sh",
+		),
+	),
+	"Write guard root-path pattern tests": (
+		18,
+		(
+			"tests/test_write_guard_root_pattern_chars.py",
+		),
+	),
+	"Targeted file context contract tests": (
+		19,
+		(
+			"tests/test_targeted_file_context.py",
+			"tests/test_phase_prompt_untrusted_context_contract.py",
+			"tests/test_cost_audit_semble_metrics.py",
+		),
+	),
+	"Review autofix EDITOR_CHANGES_LOST shim regression tests": (
+		20,
+		(
+			"tests/test_detect_editor_changes_lost.py",
+		),
+	),
+	"Review autofix iteration count tests": (
+		21,
+		(
+			"tests/test_review_autofix_iteration_count.py",
+		),
+	),
+	"Review-blocked judge label propagation contract test": (
+		22,
+		(
+			"tests/test_review_rb_judge_label_propagation.py",
+		),
+	),
+	"Review consolidator reject-verifier contract test": (
+		23,
+		(
+			"tests/test_review_reject_verify.py",
+		),
+	),
+	"Review autofix failure-log upload contract test": (
+		24,
+		(
+			"tests/test_review_autofix_failure_log_upload.py",
+		),
+	),
+	"Review autofix force-tick REPOSITORY env contract test": (
+		25,
+		(
+			"tests/test_review_autofix_force_tick_repository_env.py",
+		),
+	),
+	"Review autofix disk headroom contract test": (
+		26,
+		(
+			"tests/test_review_autofix_disk_headroom_contract.py",
+		),
+	),
+	"Review autofix smoke editor override contract test": (
+		27,
+		(
+			"tests/test_review_autofix_smoke_editor_override.py",
+		),
+	),
+	"Review autofix smoke conflict-resolver override contract test": (
+		28,
+		(
+			"tests/test_review_autofix_smoke_conflict_resolver_override.py",
+		),
+	),
+	"Review conflict-resolve smoke deterministic contract test": (
+		29,
+		(
+			"tests/test_review_conflict_resolve_smoke_deterministic.py",
+		),
+	),
+	"Review conflict-resolve reasoning step-down contract test": (
+		30,
+		(
+			"tests/test_review_conflict_resolve_reasoning_step_down.py",
+		),
+	),
+	"Review conflict manifest union contract test": (
+		31,
+		(
+			"tests/test_conflict_manifest_union_contract.py",
+		),
+	),
+	"Review conflict guard-hook template merge tests": (
+		1,
+		(
+			"tests/test_conflict_guard_hook_template_merge.py",
+		),
+	),
+	"Review conflict .ai asset take-base tests": (
+		2,
+		(
+			"tests/test_conflict_ai_asset_take_base.py",
+		),
+	),
+	"Integration conflict park and judge context tests": (
+		3,
+		(
+			"tests/test_integration_conflict_park.py",
+			"tests/test_sync_contract_list_union.py",
+		),
+	),
+	"Review conflict folded-fragment keep test": (
+		4,
+		(
+			"tests/test_conflict_folded_fragment_keep.py",
+		),
+	),
+	"Review criss-cross clean merge and forward-merge dedupe tests": (
+		5,
+		(
+			"tests/test_review_merge_criss_cross.py",
+			"tests/test_forward_merge_fallback_dedupe.py",
+		),
+	),
+	"Review judge-interim round-trip contract test": (
+		6,
+		(
+			"tests/test_review_judge_interim_round_trip.py",
+		),
+	),
+	"Validate driver synthesised filter contract test": (
+		0,
+		(
+			"tests/test_validate_driver_synthesised_filter.py",
+			"tests/test_validate_driver_credential_scrub.py",
+		),
+	),
+	"Review apply-fixes smoke deterministic contract test": (
+		8,
+		(
+			"tests/test_review_apply_fixes_smoke_deterministic.py",
+			"tests/test_editor_capacity_fallback_contract.py",
+		),
+	),
+	"Consumer sync PR review-skip tests": (
+		9,
+		(
+			"tests/test_review_workflow_sync_skip.py",
+		),
+	),
+	"Review-blocked judge self-run exclusion regression tests": (
+		10,
+		(
+			"tests/test_review_rb_judge_self_run_exclusion.py",
+			"tests/test_review_rereview_and_approval_rubric.py",
+			"tests/test_review_surface_prompt_hardening.py",
+		),
+	),
+	"Summariser sandbox-mode pin contract test": (
+		11,
+		(
+			"tests/test_summarize_reviewer_consensus_sandbox_pin.py",
+			"tests/test_summarize_reviewer_consensus_prompt.py",
+		),
+	),
+	"Test-and-mark-stable plan polling guard regression tests": (
+		12,
+		(
+			"tests/test_test_and_mark_stable_plan_polling_guard.py",
+		),
+	),
+	"Release smoke gate run-lookup regression tests": (
+		13,
+		(
+			"tests/test_release_smoke_run_lookup.py",
+		),
+	),
+	"Consumer secrets propagation contract tests": (
+		14,
+		(
+			"tests/test_propagate_consumer_secrets.py",
+		),
+	),
+	"Review autofix sweep stale-queued guard tests": (
+		15,
+		(
+			"tests/test_review_autofix_sweep_stale_queued.py",
+		),
+	),
+	"Review autofix sweep zombie reaper tests": (
+		16,
+		(
+			"tests/test_review_autofix_sweep_zombie_reaper.py",
+		),
+	),
+}
+
+def promote_10432_guard(name: str) -> str | None:
+	"""The one-leg guard a step moved in #10432 carries, or None for any other step."""
+	entry = MOVED_PROMOTE_10432_STEPS.get(name)
+	if entry is None:
+		return None
+	return f"strategy.job-index == {entry[0]}"
+
+
+class MovedPromote10432StepsContractTest(unittest.TestCase):
+	"""The steps moved out of tests-promote-stall-and-review run once, in tests-system-python (#10432)."""
+
+	def jobs(self) -> dict:
+		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+
+	def owning_steps(self, name: str) -> list[tuple[str, dict]]:
+		return [
+			(job_id, step)
+			for job_id, job in self.jobs().items()
+			for step in job.get("steps", [])
+			if step.get("name") == name
+		]
+
+	def test_registry_covers_every_moved_step(self) -> None:
+		self.assertEqual(len(MOVED_PROMOTE_10432_STEPS), 47)
+		self.assertNotIn(PROMOTE_10432_REMAINING_STEP, MOVED_PROMOTE_10432_STEPS)
+
+	def test_each_step_is_owned_only_by_the_system_python_job(self) -> None:
+		for name in MOVED_PROMOTE_10432_STEPS:
+			with self.subTest(step=name):
+				self.assertEqual(
+					[owner for owner, _step in self.owning_steps(name)],
+					[PROMOTE_10432_TARGET_JOB_ID],
+				)
+
+	def test_each_step_is_guarded_to_its_leg(self) -> None:
+		for name, (leg, _modules) in MOVED_PROMOTE_10432_STEPS.items():
+			with self.subTest(step=name):
+				for _owner, step in self.owning_steps(name):
+					self.assertEqual(step.get("if"), f"strategy.job-index == {leg}")
+					self.assertEqual(step.get("if"), promote_10432_guard(name))
+
+	def test_legs_stay_in_the_matrix_and_spread_the_load(self) -> None:
+		# A guard naming a leg the matrix does not run would skip the step silently.
+		shards = self.jobs()[PROMOTE_10432_TARGET_JOB_ID]["strategy"]["matrix"]["system-python-shard"]
+		# The leg that runs the validation self-test step takes no moved step;
+		# read it from that step's guard so a later move of the step is tracked.
+		selftest_steps = [
+			step
+			for step in self.jobs()[PROMOTE_10432_TARGET_JOB_ID]["steps"]
+			if step.get("name") == VALIDATION_SELFTEST_STEP
+		]
+		self.assertEqual(len(selftest_steps), 1)
+		selftest_match = re.fullmatch(r"strategy\.job-index == (\d+)", str(selftest_steps[0].get("if", "")))
+		self.assertIsNotNone(selftest_match, "the validation self-test step must be guarded to one leg")
+		selftest_leg = int(selftest_match.group(1))
+		per_leg: dict[int, int] = {}
+		for name, (leg, _modules) in MOVED_PROMOTE_10432_STEPS.items():
+			with self.subTest(step=name):
+				self.assertGreaterEqual(leg, 0)
+				self.assertNotEqual(leg, selftest_leg, "that leg runs the validation self-test step (#10413)")
+				self.assertLessEqual(leg, len(shards) - 1, "guard names a leg the matrix does not run")
+			per_leg[leg] = per_leg.get(leg, 0) + 1
+		self.assertNotIn(selftest_leg, per_leg)
+		for leg, count in per_leg.items():
+			with self.subTest(leg=leg):
+				self.assertLessEqual(count, PROMOTE_10432_MAX_STEPS_PER_LEG)
+
+	def test_moved_steps_run_after_the_setup_and_shard_steps(self) -> None:
+		names = [step.get("name") for step in self.jobs()[PROMOTE_10432_TARGET_JOB_ID]["steps"]]
+		self.assertIn(PROMOTE_10432_SETUP_STEP, names)
+		self.assertIn(PROMOTE_10432_SHARD_STEP, names)
+		for name in MOVED_PROMOTE_10432_STEPS:
+			with self.subTest(step=name):
+				self.assertIn(name, names)
+				self.assertLess(names.index(PROMOTE_10432_SETUP_STEP), names.index(name))
+				self.assertLess(names.index(PROMOTE_10432_SHARD_STEP), names.index(name))
+
+	def test_each_step_still_names_its_modules(self) -> None:
+		for name, (_leg, modules) in MOVED_PROMOTE_10432_STEPS.items():
+			steps = self.owning_steps(name)
+			self.assertEqual(len(steps), 1, name)
+			self.assertTrue(modules, name)
+			for module in modules:
+				with self.subTest(step=name, module=module):
+					self.assertTrue((REPO_ROOT / module).is_file(), module)
+					self.assertIn(module, steps[0][1]["run"])
+
+	def test_each_step_uses_no_setup_python(self) -> None:
+		for name in MOVED_PROMOTE_10432_STEPS:
+			with self.subTest(step=name):
+				for _owner, step in self.owning_steps(name):
+					self.assertNotIn("uses", step)
+
+	def test_moved_steps_left_the_source_job(self) -> None:
+		source_names = {step.get("name") for step in self.jobs()[PROMOTE_10432_SOURCE_JOB_ID]["steps"]}
+		for name in MOVED_PROMOTE_10432_STEPS:
+			with self.subTest(step=name):
+				self.assertNotIn(name, source_names)
+
+	def test_source_job_keeps_only_the_promote_cycle_step_after_setup(self) -> None:
+		names = [step.get("name") for step in self.jobs()[PROMOTE_10432_SOURCE_JOB_ID]["steps"]]
+		self.assertIn(PROMOTE_10432_SETUP_STEP, names)
+		self.assertEqual(names[names.index(PROMOTE_10432_SETUP_STEP) + 1 :], [PROMOTE_10432_REMAINING_STEP])
+
+	def test_both_jobs_keep_their_budgets(self) -> None:
+		jobs = self.jobs()
+		self.assertEqual(jobs[PROMOTE_10432_SOURCE_JOB_ID].get("timeout-minutes"), 20)
+		# #10459 raised tests-system-python from 20 to 30 minutes.
+		self.assertEqual(jobs[PROMOTE_10432_TARGET_JOB_ID].get("timeout-minutes"), SYSTEM_PYTHON_JOB_TIMEOUT_MINUTES_10459)
+
+
 # Steps moved out of orchestrate-poll group 1, which took 27m00s of its 30
 # minutes on main (run 46550415136, budget-watch issue #10443): step name ->
 # (target job id, target poll group or None outside the matrix, module paths
@@ -7152,7 +7606,10 @@ MOVED_POLL_GROUP_ONE_10443_STEPS = {
 		0,
 		MOVED_HEAL_TO_HOOKS_STEPS["Review autofix review-pipeline plumbing contract test"],
 	),
-	WIRING_PART1_STEP_NAME: (POLL_GROUP_ONE_10443_HEAL_JOB_ID, None, WIRING_PART1_MODULES),
+	# The wiring guard part 1 modules are pinned by WIRING_PART1_MODULES
+	# (WiringGuardPartOneShardingContractTest), as in the #9363 and #9966
+	# registries, so they are not repeated here.
+	WIRING_PART1_STEP_NAME: (POLL_GROUP_ONE_10443_HEAL_JOB_ID, None, ()),
 }
 POLL_GROUP_ONE_10443_KEPT_STEPS = [
 	"Judge Semble prefetch contract test",
@@ -7222,7 +7679,11 @@ class MovedPollGroupOne10443StepsContractTest(unittest.TestCase):
 		for name, (_job_id, _group, modules) in MOVED_POLL_GROUP_ONE_10443_STEPS.items():
 			steps = self.owning_steps(name)
 			self.assertEqual(len(steps), 1, name)
-			self.assertTrue(modules, name)
+			if name == WIRING_PART1_STEP_NAME:
+				# Pinned by WiringGuardPartOneShardingContractTest instead.
+				self.assertEqual(modules, ())
+			else:
+				self.assertTrue(modules, name)
 			for module in modules:
 				with self.subTest(step=name, module=module):
 					self.assertTrue((REPO_ROOT / module).is_file(), module)

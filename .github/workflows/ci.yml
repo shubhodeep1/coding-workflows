@@ -67,6 +67,18 @@ name: CI
         required: false
         default: "false"
         type: string
+      # Delta final CI (owner decision Q12 A, 2026-12-02). `_pr_ensure_final_ci`
+      # passes "true" for a PR head's first final run when FINAL_CI_DELTA_ENABLED
+      # is on. tests-main-delta then selects the tests the PR's changes affect
+      # (merge ref's base parent to the merge ref, scripts/ci_main_delta.sh) and
+      # the seven gated jobs run only when it asks for the full suite. A failed
+      # delta run gets a full run before any hand-back (final-ci-failed). The
+      # full suite still runs on main's 6-hourly schedule.
+      pr_delta:
+        description: "true runs static-checks and the delta suite the PR's changes select; the full suite runs only when the selection cannot be trusted"
+        required: false
+        default: "false"
+        type: string
   # Per-push quick checks (Phase 4): a caller workflow runs only
   # `static-checks` with mode `quick`; every other job is skipped by `if:`.
   # The caller's check-runs are named `<caller job> / <job>`, so a quick run
@@ -95,7 +107,7 @@ name: CI
 # `[pr:N]` runs; every other event keeps GitHub's default name.
 # A sync-quick run gets a suffix, so `CI [pr:<n>]` exactly names a full (or
 # docs-only) final run (scripts/ci_sync_quick.sh full-ci-green reads it).
-run-name: "${{ github.event_name == 'workflow_dispatch' && format('CI [pr:{0}]{1}', inputs.pr_number, inputs.sync_quick == 'true' && ' [sync-quick]' || '') || '' }}"
+run-name: "${{ github.event_name == 'workflow_dispatch' && format('CI [pr:{0}]{1}', inputs.pr_number, inputs.sync_quick == 'true' && ' [sync-quick]' || inputs.pr_delta == 'true' && ' [delta]' || '') || '' }}"
 
 # Cancel replaced PR CI (cut-ci-runner-time Phase 2). A pull_request run
 # (none since Phase 4 removed the trigger; the arm stays for a workflow_call
@@ -748,7 +760,7 @@ jobs:
     # Push to main (issue #10156): skipped while tests-main-delta's selection
     # holds; runs when that job asks for the full suite (full_required).
     needs: tests-main-delta
-    if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (github.event_name != 'push' || github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false' || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
+    if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
     runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
     timeout-minutes: 20
     steps:
@@ -1622,7 +1634,7 @@ jobs:
     # Push to main (issue #10156): skipped while tests-main-delta's selection
     # holds; runs when that job asks for the full suite (full_required).
     needs: tests-main-delta
-    if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (github.event_name != 'push' || github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false' || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
+    if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
     runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
     timeout-minutes: 30
     steps:
@@ -2167,11 +2179,14 @@ jobs:
     # Unit and contract tests, a contiguous slice of the old `lint` job's
     # step order. Each test job measured 2-8 minutes (#4707); 20 leaves
     # room for a cold runner.
+    # Since #10432 only the sharded promote-cycle step runs here; the other
+    # 47 test steps moved to tests-system-python legs 0-6 and 8-31 (leg 7
+    # runs the validation self-test step, #10413, and takes none).
     # Skipped in quick mode (Phase 4): only static-checks runs there.
     # Push to main (issue #10156): skipped while tests-main-delta's selection
     # holds; runs when that job asks for the full suite (full_required).
     needs: tests-main-delta
-    if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (github.event_name != 'push' || github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false' || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
+    if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
     runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
     timeout-minutes: 20
     steps:
@@ -2206,278 +2221,6 @@ jobs:
         run: |
           set -euo pipefail
           python3 -m pip install yamllint coverage pyyaml jsonschema jinja2 pytest ruff
-
-      - name: Stall-recovery PR-lookup unit tests
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_stall_recovery_pr_lookup.py
-
-      - name: Heal counterfactual hold expiry unit tests
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_heal_counterfactual_hold_expiry.py
-
-      - name: Review editor stderr-drain unit tests
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_editor_fifo_drain.py
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q tests/test_editor_watchdog_kill_contract.py
-
-      - name: Sub-issue closing-PR resolution unit tests
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_subissue_closing_pr.py
-
-      - name: Fingerprint state self-heal unit tests
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_fingerprint_state_selfheal.py
-
-      - name: Stall-loop and churn fixes unit tests
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_stall_loop_and_churn_fixes.py
-
-      - name: Stall retired host-only conflict reissue tests
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_stall_retired_conflict_reissue.py
-
-      - name: Stall re-issue keeps ai:check-triage tests
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_stall_reissue_check_triage_label.py
-
-      - name: Stall reissue lineage label tests
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_stall_reissue_lineage_labels.py
-
-      - name: Stall-freshness branch-fallback unit tests
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_stall_freshness_branch_fallback.py
-
-      - name: Retrigger in-flight direct-fallback unit tests
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_retrigger_inflight_direct_fallback.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_linked_pr_implementation_guard.py
-
-      - name: Editor-changes-lost re-dispatch budget tests
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_editor_changes_lost_redispatch_budget.py
-
-      - name: Orchestrate-poll staged-script parity tests
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_orchestrate_poll_stages_readiness_script.py
-
-      - name: Actions-runs fetch-unconfirmed diagnostic unit tests
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_actions_runs_fetch_unconfirmed_warning.py
-
-      - name: Codex config writer contract tests
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_write_codex_config.py
-
-      - name: OpenCode plumbing contract tests
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_write_opencode_config.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_opencode_helpers.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_opencode_live_smoke_workflow.py
-
-      - name: Codex/watchdog helper shell tests
-        run: |
-          set -euo pipefail
-          bash scripts/dev/test_codex_helpers.sh
-          bash scripts/dev/test_write_guard.sh
-          bash scripts/dev/test_watchdog_helpers.sh
-
-      - name: Write guard root-path pattern tests
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_write_guard_root_pattern_chars.py
-
-      - name: Targeted file context contract tests
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_targeted_file_context.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_phase_prompt_untrusted_context_contract.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_cost_audit_semble_metrics.py
-
-      - name: Review autofix EDITOR_CHANGES_LOST shim regression tests
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_detect_editor_changes_lost.py
-
-      - name: Review autofix iteration count tests
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_review_autofix_iteration_count.py
-
-      # Moved from orchestrate-poll (2), which took 19m28s of its 20 minutes on
-      # main (run 39245970945, budget-watch issue #7697). It left this job in
-      # #7677 together with the promote cycle step, which went to
-      # tests-release-and-log-analysis then and came back to this job in
-      # #8278. The module needs no git
-      # history (this job checks out at depth 1). The choice rests on earlier
-      # recorded durations, not measurements. Name and body unchanged.
-      - name: Review-blocked judge label propagation contract test
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_rb_judge_label_propagation.py
-
-      - name: Review consolidator reject-verifier contract test
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_reject_verify.py
-
-      - name: Review autofix failure-log upload contract test
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_autofix_failure_log_upload.py
-
-      - name: Review autofix force-tick REPOSITORY env contract test
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_autofix_force_tick_repository_env.py
-
-      - name: Review autofix disk headroom contract test
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_autofix_disk_headroom_contract.py
-
-      - name: Review autofix smoke editor override contract test
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_autofix_smoke_editor_override.py
-
-      - name: Review autofix smoke conflict-resolver override contract test
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_autofix_smoke_conflict_resolver_override.py
-
-      - name: Review conflict-resolve smoke deterministic contract test
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_conflict_resolve_smoke_deterministic.py
-
-      - name: Review conflict-resolve reasoning step-down contract test
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_conflict_resolve_reasoning_step_down.py
-
-      - name: Review conflict manifest union contract test
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_conflict_manifest_union_contract.py
-
-      - name: Review conflict guard-hook template merge tests
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_conflict_guard_hook_template_merge.py
-
-      - name: Review conflict .ai asset take-base tests
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_conflict_ai_asset_take_base.py
-
-      - name: Integration conflict park and judge context tests
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_integration_conflict_park.py
-          # Stuck-states P12 (Refs #8291): the contract-list union pre-resolver
-          # runs before an integration-sync conflict is parked. Moved here from
-          # "Validation self-test unit tests", whose lane table is pinned to 23
-          # commands (budget-watch issue #9362).
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_sync_contract_list_union.py
-
-      - name: Review conflict folded-fragment keep test
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_conflict_folded_fragment_keep.py
-
-      - name: Review criss-cross clean merge and forward-merge dedupe tests
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_review_merge_criss_cross.py tests/test_forward_merge_fallback_dedupe.py
-
-      - name: Review judge-interim round-trip contract test
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_judge_interim_round_trip.py
-
-      - name: Validate driver synthesised filter contract test
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_validate_driver_synthesised_filter.py
-          # Issue #7079: the credential-scrub test and the wiring guard that
-          # requires this line land with PR #7012. Until then the file is
-          # absent here and pytest would exit 4, so run it only when present.
-          if [ -f tests/test_validate_driver_credential_scrub.py ]; then
-            PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_validate_driver_credential_scrub.py
-          else
-            echo "::notice::tests/test_validate_driver_credential_scrub.py not present on this ref; skipping (lands with PR #7012)."
-          fi
-
-      - name: Review apply-fixes smoke deterministic contract test
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_apply_fixes_smoke_deterministic.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_editor_capacity_fallback_contract.py
-
-      - name: Consumer sync PR review-skip tests
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_workflow_sync_skip.py
-
-      - name: Review-blocked judge self-run exclusion regression tests
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_rb_judge_self_run_exclusion.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_rereview_and_approval_rubric.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_surface_prompt_hardening.py
-
-      - name: Summariser sandbox-mode pin contract test
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_summarize_reviewer_consensus_sandbox_pin.py
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_summarize_reviewer_consensus_prompt.py
-
-      # Moved from tests-release-and-log-analysis, which took 15m10s of its 20
-      # minutes on main (run 40625105162, budget-watch issue #8245). The run's
-      # step timings could not be read, so these steps were chosen by their
-      # subprocess and test counts; the savings are an estimate, not a
-      # measurement. Names and bodies unchanged.
-      - name: Test-and-mark-stable plan polling guard regression tests
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_test_and_mark_stable_plan_polling_guard.py
-
-      - name: Release smoke gate run-lookup regression tests
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_release_smoke_run_lookup.py
-
-      - name: Consumer secrets propagation contract tests
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_propagate_consumer_secrets.py
-
-      - name: Review autofix sweep stale-queued guard tests
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_autofix_sweep_stale_queued.py
-
-      - name: Review autofix sweep zombie reaper tests
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_autofix_sweep_zombie_reaper.py
 
       # Moved from tests-release-and-log-analysis, which took 15m14s of its 20
       # minutes on main (run 40750326439, budget-watch issue #8278). The pick is
@@ -2520,7 +2263,7 @@ jobs:
           # Keep the raw collect output so a collection error prints its traceback.
           PYTHONDONTWRITEBYTECODE=1 python3 -m pytest --collect-only -q -p no:cacheprovider "${pc_modules[@]}" \
             > /tmp/promote_cycle_collect.log 2>&1 \
-            || { cat /tmp/promote_cycle_collect.log; echo "::error::Test collection failed for the promote-cycle modules."; exit 1; }
+            || { sed 's/^/| /' /tmp/promote_cycle_collect.log; echo "::error::Test collection failed for the promote-cycle modules."; exit 1; }
           : > /tmp/promote_cycle_tests.txt
           for pc_module in "${pc_modules[@]}"; do
             pc_module_count="$({ grep -F "${pc_module}::" /tmp/promote_cycle_collect.log || true; } \
@@ -2560,7 +2303,8 @@ jobs:
             [ -s "/tmp/promote_cycle_shard_${pc_shard}.txt" ] || continue
             pc_stem="/tmp/promote_cycle_shard_${pc_shard}"
             echo "::group::promote-cycle step shard ${pc_shard}"
-            cat "${pc_stem}.log" || true
+            # Prefix every line so log text cannot act as a workflow command.
+            { cat "${pc_stem}.log" 2>/dev/null || true; } | sed 's/^/| /'
             echo "::endgroup::"
             # A missing or non-numeric exit code counts as a failure.
             pc_rc="$(cat "${pc_stem}.rc" 2>/dev/null || echo 1)"
@@ -2590,7 +2334,7 @@ jobs:
     # Push to main (issue #10156): skipped while tests-main-delta's selection
     # holds; runs when that job asks for the full suite (full_required).
     needs: tests-main-delta
-    if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (github.event_name != 'push' || github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false' || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
+    if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
     runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
     timeout-minutes: 20
     steps:
@@ -3380,7 +3124,7 @@ jobs:
     # Push to main (issue #10156): skipped while tests-main-delta's selection
     # holds; runs when that job asks for the full suite (full_required).
     needs: tests-main-delta
-    if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (github.event_name != 'push' || github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false' || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
+    if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
     runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
     strategy:
       # Every group reports on its own; `lint` fails if any of them fails.
@@ -3786,7 +3530,7 @@ jobs:
           # Keep the raw collect output so a collection error prints its traceback.
           PYTHONDONTWRITEBYTECODE=1 python3 -m pytest --collect-only -q -p no:cacheprovider "${ub_modules[@]}" \
             > /tmp/unblock_step_collect.log 2>&1 \
-            || { cat /tmp/unblock_step_collect.log; echo "::error::Test collection failed for the unblock step modules."; exit 1; }
+            || { sed 's/^/| /' /tmp/unblock_step_collect.log; echo "::error::Test collection failed for the unblock step modules."; exit 1; }
           { grep -E '^tests/test_(unblock_judge|unblock_scan|orphan_fixup_close)\.py::' /tmp/unblock_step_collect.log || true; } \
             | sed 's/\[.*$//' | awk '!seen[$0]++' > /tmp/unblock_step_tests.txt
           ub_test_count="$(wc -l < /tmp/unblock_step_tests.txt | tr -d '[:space:]')"
@@ -3822,7 +3566,8 @@ jobs:
           for ub_id in "${ub_ids[@]}"; do
             ub_stem="/tmp/unblock_step_shard_${ub_id}"
             echo "::group::unblock step shard ${ub_id}"
-            cat "${ub_stem}.log" || true
+            # Prefix every line so log text cannot act as a workflow command.
+            { cat "${ub_stem}.log" 2>/dev/null || true; } | sed 's/^/| /'
             echo "::endgroup::"
             # A missing or non-numeric exit code counts as a failure.
             ub_rc="$(cat "${ub_stem}.rc" 2>/dev/null || echo 1)"
@@ -4240,7 +3985,7 @@ jobs:
           # Keep the raw collect output so a collection error prints its traceback.
           PYTHONDONTWRITEBYTECODE=1 python3 -m pytest --collect-only -q -p no:cacheprovider "${mt_module}" \
             > /tmp/merge_train_collect.log 2>&1 \
-            || { cat /tmp/merge_train_collect.log; echo "::error::Test collection failed for ${mt_module}."; exit 1; }
+            || { sed 's/^/| /' /tmp/merge_train_collect.log; echo "::error::Test collection failed for ${mt_module}."; exit 1; }
           { grep -F "${mt_module}::" /tmp/merge_train_collect.log || true; } \
             | sed 's/\[.*$//' | awk '!seen[$0]++' > /tmp/merge_train_tests.txt
           mt_test_count="$(wc -l < /tmp/merge_train_tests.txt | tr -d '[:space:]')"
@@ -4295,7 +4040,8 @@ jobs:
               mt_stem="/tmp/merge_train_shard_${mt_id}"
             fi
             echo "::group::merge-train step shard ${mt_id}"
-            cat "${mt_stem}.log" || true
+            # Prefix every line so log text cannot act as a workflow command.
+            { cat "${mt_stem}.log" 2>/dev/null || true; } | sed 's/^/| /'
             echo "::endgroup::"
             # A missing or non-numeric exit code counts as a failure.
             mt_rc="$(cat "${mt_stem}.rc" 2>/dev/null || echo 1)"
@@ -4608,13 +4354,27 @@ jobs:
     # its shard (moved from orchestrate-poll (0)); since #10413 that step
     # runs after the shard on leg 7 instead (leg 0 took 18m15s of its 20
     # minutes, run 46418093416).
+    # Since #10432, every leg but 7 (which runs the validation self-test
+    # step) also runs one or two of the 47 single-purpose test steps moved
+    # from tests-promote-stall-and-review.
+    # #10459: the repository owner raised this job's limit from 20 to 30
+    # minutes, as #9916 did for orchestrate-poll and #10400 for
+    # tests-heal-plan-and-validation. In final CI run 46597811875 leg 7 ran
+    # its shard for 16m51s and was cancelled 2m50s into "Validation
+    # self-test unit tests" (about 7.5 minutes) with no test failure. In six
+    # final CI runs (11-30 16:05 to 12-01 07:22 UTC), 3 to 7 of the 32
+    # shards took over 12.5 minutes, a different shard each time, slowest
+    # 17.0, so no fixed leg has 7.5 minutes of room under 20; 17.0 + 7.5 =
+    # 24.5 minutes fits under 30. Budget-watch now warns at 22m30s (0.75 x
+    # 30). JOB_TIMEOUT_EXCEPTIONS_MINUTES in
+    # tests/test_ci_job_split_contract.py pins the value.
     # Skipped in quick mode (Phase 4): only static-checks runs there.
     # Push to main (issue #10156): skipped while tests-main-delta's selection
     # holds; runs when that job asks for the full suite (full_required).
     needs: tests-main-delta
-    if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (github.event_name != 'push' || github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false' || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
+    if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
     runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
-    timeout-minutes: 20
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -4622,6 +4382,8 @@ jobs:
         # 3.14 (run 43053071771), so the count went to 24. At 24 shards,
         # shard 11 still took 15m16s of 20 minutes (run 43412753795, #9469);
         # 32 brings the slowest shard to roughly 11-12 minutes.
+        # Runs on 11-30 and 12-01 measured the shard step at a median of
+        # about 10 minutes and a slowest of 17.0 (#10459).
         system-python-shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31]
     permissions:
       contents: read
@@ -5047,6 +4809,10 @@ jobs:
       # collection can move load between legs: if budget-watch flags
       # tests-system-python (7), read its step timings (and this step's
       # CI_SUBTEST_END lines) first.
+      # Since #10459 the job's limit is 30 minutes and budget-watch's warn
+      # line is 22m30s: the slow shard changes from run to run (final CI run
+      # 46597811875 cancelled leg 7 at 20 minutes with no test failure), so
+      # the step stays on leg 7 and the job limit was raised instead.
       - name: Validation self-test unit tests
         if: strategy.job-index == 7
         run: |
@@ -5207,6 +4973,350 @@ jobs:
             exit 1
           fi
 
+      # Moved from tests-promote-stall-and-review, which took 19m08s of its 20
+      # minutes on main (run 46245730399, budget-watch issue #10432, re-issued
+      # from #10355). The run's step timings could not be read, so the pick is
+      # an estimate from local sampling, not a measurement. Earlier moves of a
+      # few steps each (#8466, #8771, #9363, #10248) did not hold, so all 47
+      # single-purpose test steps of that job moved here, in source order. The
+      # sharded "Promote cycle and blocked-verdict unit tests" step stays there:
+      # it holds most of that job's tests (estimated 6-10 minutes wall), and no
+      # leg or poll group has room for it. Each step k (0-based, source order)
+      # runs only on leg 1 + (k % 31), except that leg 7 runs the validation
+      # self-test step (#10413, about 16.2 of its 20 minutes), so the two
+      # steps that formula puts on leg 7 (k=6 and k=37) run on leg 0, which
+      # has pinned no step since #10413: legs 0-6 and 8-16 take two steps,
+      # legs 17-31 one, and leg 7 none.
+      # Like that step, the moved modules now run on the venv built from the
+      # runner's /usr/bin/python3, no longer on setup-python 3.12; the
+      # catch-all shard step already runs the Python modules under tests/ on
+      # this interpreter. It does not run the three scripts/dev shell suites
+      # of "Codex/watchdog helper shell tests" (leg 17): that step is their
+      # only CI runner, so do not remove it as a duplicate. They stay
+      # after the shard step, so a red shard skips them on that leg (for the
+      # leg-17 shell suites too, until that shard is green). Names and
+      # bodies unchanged (history comments kept); only the job-index guard is
+      # new. If budget-watch flags tests-system-python (N), read its step
+      # timings first.
+      - name: Stall-recovery PR-lookup unit tests
+        if: strategy.job-index == 1
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_stall_recovery_pr_lookup.py
+
+      - name: Heal counterfactual hold expiry unit tests
+        if: strategy.job-index == 2
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_heal_counterfactual_hold_expiry.py
+
+      - name: Review editor stderr-drain unit tests
+        if: strategy.job-index == 3
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_editor_fifo_drain.py
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q tests/test_editor_watchdog_kill_contract.py
+
+      - name: Sub-issue closing-PR resolution unit tests
+        if: strategy.job-index == 4
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_subissue_closing_pr.py
+
+      - name: Fingerprint state self-heal unit tests
+        if: strategy.job-index == 5
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_fingerprint_state_selfheal.py
+
+      - name: Stall-loop and churn fixes unit tests
+        if: strategy.job-index == 6
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_stall_loop_and_churn_fixes.py
+
+      - name: Stall retired host-only conflict reissue tests
+        if: strategy.job-index == 0
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_stall_retired_conflict_reissue.py
+
+      - name: Stall re-issue keeps ai:check-triage tests
+        if: strategy.job-index == 8
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_stall_reissue_check_triage_label.py
+
+      - name: Stall reissue lineage label tests
+        if: strategy.job-index == 9
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_stall_reissue_lineage_labels.py
+
+      - name: Stall-freshness branch-fallback unit tests
+        if: strategy.job-index == 10
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_stall_freshness_branch_fallback.py
+
+      - name: Retrigger in-flight direct-fallback unit tests
+        if: strategy.job-index == 11
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_retrigger_inflight_direct_fallback.py
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_linked_pr_implementation_guard.py
+
+      - name: Editor-changes-lost re-dispatch budget tests
+        if: strategy.job-index == 12
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_editor_changes_lost_redispatch_budget.py
+
+      - name: Orchestrate-poll staged-script parity tests
+        if: strategy.job-index == 13
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_orchestrate_poll_stages_readiness_script.py
+
+      - name: Actions-runs fetch-unconfirmed diagnostic unit tests
+        if: strategy.job-index == 14
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_actions_runs_fetch_unconfirmed_warning.py
+
+      - name: Codex config writer contract tests
+        if: strategy.job-index == 15
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_write_codex_config.py
+
+      - name: OpenCode plumbing contract tests
+        if: strategy.job-index == 16
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_write_opencode_config.py
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_opencode_helpers.py
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_opencode_live_smoke_workflow.py
+
+      - name: Codex/watchdog helper shell tests
+        if: strategy.job-index == 17
+        run: |
+          set -euo pipefail
+          bash scripts/dev/test_codex_helpers.sh
+          bash scripts/dev/test_write_guard.sh
+          bash scripts/dev/test_watchdog_helpers.sh
+
+      - name: Write guard root-path pattern tests
+        if: strategy.job-index == 18
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_write_guard_root_pattern_chars.py
+
+      - name: Targeted file context contract tests
+        if: strategy.job-index == 19
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_targeted_file_context.py
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_phase_prompt_untrusted_context_contract.py
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_cost_audit_semble_metrics.py
+
+      - name: Review autofix EDITOR_CHANGES_LOST shim regression tests
+        if: strategy.job-index == 20
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_detect_editor_changes_lost.py
+
+      - name: Review autofix iteration count tests
+        if: strategy.job-index == 21
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_review_autofix_iteration_count.py
+
+      # Moved from orchestrate-poll (2), which took 19m28s of its 20 minutes on
+      # main (run 39245970945, budget-watch issue #7697). It left this job in
+      # #7677 together with the promote cycle step, which went to
+      # tests-release-and-log-analysis then and came back to this job in
+      # #8278. The module needs no git
+      # history (this job checks out at depth 1). The choice rests on earlier
+      # recorded durations, not measurements. Name and body unchanged.
+      - name: Review-blocked judge label propagation contract test
+        if: strategy.job-index == 22
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_rb_judge_label_propagation.py
+
+      - name: Review consolidator reject-verifier contract test
+        if: strategy.job-index == 23
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_reject_verify.py
+
+      - name: Review autofix failure-log upload contract test
+        if: strategy.job-index == 24
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_autofix_failure_log_upload.py
+
+      - name: Review autofix force-tick REPOSITORY env contract test
+        if: strategy.job-index == 25
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_autofix_force_tick_repository_env.py
+
+      - name: Review autofix disk headroom contract test
+        if: strategy.job-index == 26
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_autofix_disk_headroom_contract.py
+
+      - name: Review autofix smoke editor override contract test
+        if: strategy.job-index == 27
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_autofix_smoke_editor_override.py
+
+      - name: Review autofix smoke conflict-resolver override contract test
+        if: strategy.job-index == 28
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_autofix_smoke_conflict_resolver_override.py
+
+      - name: Review conflict-resolve smoke deterministic contract test
+        if: strategy.job-index == 29
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_conflict_resolve_smoke_deterministic.py
+
+      - name: Review conflict-resolve reasoning step-down contract test
+        if: strategy.job-index == 30
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_conflict_resolve_reasoning_step_down.py
+
+      - name: Review conflict manifest union contract test
+        if: strategy.job-index == 31
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_conflict_manifest_union_contract.py
+
+      - name: Review conflict guard-hook template merge tests
+        if: strategy.job-index == 1
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_conflict_guard_hook_template_merge.py
+
+      - name: Review conflict .ai asset take-base tests
+        if: strategy.job-index == 2
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_conflict_ai_asset_take_base.py
+
+      - name: Integration conflict park and judge context tests
+        if: strategy.job-index == 3
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_integration_conflict_park.py
+          # Stuck-states P12 (Refs #8291): the contract-list union pre-resolver
+          # runs before an integration-sync conflict is parked. Moved here from
+          # "Validation self-test unit tests", whose lane table is pinned to 23
+          # commands (budget-watch issue #9362).
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_sync_contract_list_union.py
+
+      - name: Review conflict folded-fragment keep test
+        if: strategy.job-index == 4
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_conflict_folded_fragment_keep.py
+
+      - name: Review criss-cross clean merge and forward-merge dedupe tests
+        if: strategy.job-index == 5
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_review_merge_criss_cross.py tests/test_forward_merge_fallback_dedupe.py
+
+      - name: Review judge-interim round-trip contract test
+        if: strategy.job-index == 6
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_judge_interim_round_trip.py
+
+      - name: Validate driver synthesised filter contract test
+        if: strategy.job-index == 0
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_validate_driver_synthesised_filter.py
+          # Issue #7079: the credential-scrub test and the wiring guard that
+          # requires this line land with PR #7012. Until then the file is
+          # absent here and pytest would exit 4, so run it only when present.
+          if [ -f tests/test_validate_driver_credential_scrub.py ]; then
+            PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_validate_driver_credential_scrub.py
+          else
+            echo "::notice::tests/test_validate_driver_credential_scrub.py not present on this ref; skipping (lands with PR #7012)."
+          fi
+
+      - name: Review apply-fixes smoke deterministic contract test
+        if: strategy.job-index == 8
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_apply_fixes_smoke_deterministic.py
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_editor_capacity_fallback_contract.py
+
+      - name: Consumer sync PR review-skip tests
+        if: strategy.job-index == 9
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_workflow_sync_skip.py
+
+      - name: Review-blocked judge self-run exclusion regression tests
+        if: strategy.job-index == 10
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_rb_judge_self_run_exclusion.py
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_rereview_and_approval_rubric.py
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_surface_prompt_hardening.py
+
+      - name: Summariser sandbox-mode pin contract test
+        if: strategy.job-index == 11
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_summarize_reviewer_consensus_sandbox_pin.py
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_summarize_reviewer_consensus_prompt.py
+
+      # Moved from tests-release-and-log-analysis, which took 15m10s of its 20
+      # minutes on main (run 40625105162, budget-watch issue #8245). The run's
+      # step timings could not be read, so these steps were chosen by their
+      # subprocess and test counts; the savings are an estimate, not a
+      # measurement. Names and bodies unchanged.
+      - name: Test-and-mark-stable plan polling guard regression tests
+        if: strategy.job-index == 12
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_test_and_mark_stable_plan_polling_guard.py
+
+      - name: Release smoke gate run-lookup regression tests
+        if: strategy.job-index == 13
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_release_smoke_run_lookup.py
+
+      - name: Consumer secrets propagation contract tests
+        if: strategy.job-index == 14
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_propagate_consumer_secrets.py
+
+      - name: Review autofix sweep stale-queued guard tests
+        if: strategy.job-index == 15
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_autofix_sweep_stale_queued.py
+
+      - name: Review autofix sweep zombie reaper tests
+        if: strategy.job-index == 16
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_autofix_sweep_zombie_reaper.py
+
   tests-sandbox-python:
     # The tests that cover every in-container Python entry point, run inside
     # the real sandbox images with their own python3 (Debian bookworm, 3.11)
@@ -5219,7 +5329,7 @@ jobs:
     # Push to main (issue #10156): skipped while tests-main-delta's selection
     # holds; runs when that job asks for the full suite (full_required).
     needs: tests-main-delta
-    if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (github.event_name != 'push' || github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false' || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
+    if: "!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true' && (((github.event_name != 'push' || github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false') && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true')) || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
     runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
     timeout-minutes: 20
     strategy:
@@ -5520,7 +5630,7 @@ jobs:
     # limit on main (14m21s, 15m18s), and this work needs `actions: read` and
     # the full history. Skipped in every other run (`lint` accepts that skip),
     # and with MAIN_PUSH_DELTA_CI_ENABLED=false.
-    if: inputs.mode != 'quick' && github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.MAIN_PUSH_DELTA_CI_ENABLED != 'false'
+    if: inputs.mode != 'quick' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.MAIN_PUSH_DELTA_CI_ENABLED != 'false') || (github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.pr_delta == 'true' && inputs.docs_only != 'true' && inputs.sync_quick != 'true'))
     runs-on: ${{ inputs.runner_image || 'ubuntu-26.04' }}
     timeout-minutes: 20
     permissions:
@@ -5576,6 +5686,10 @@ jobs:
           CI_MAIN_DELTA_REPOSITORY: ${{ github.repository }}
           CI_MAIN_DELTA_HEAD_SHA: ${{ github.sha }}
           CI_MAIN_DELTA_BRANCH: main
+          # PR delta final CI (Q12 A): the checkout is refs/pull/<n>/merge;
+          # select diffs its base parent against it and requires its second
+          # parent to be the head this run certifies (github.sha).
+          CI_MAIN_DELTA_PR_MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.pr_delta == 'true' }}
           MAIN_PUSH_DELTA_MAX_TEST_FILES: ${{ vars.MAIN_PUSH_DELTA_MAX_TEST_FILES || '60' }}
           MAIN_PUSH_DELTA_SHARD_MAX_TEST_FILES: ${{ vars.MAIN_PUSH_DELTA_SHARD_MAX_TEST_FILES || '240' }}
           MAIN_PUSH_DELTA_SHARD_TEST_FILES: ${{ vars.MAIN_PUSH_DELTA_SHARD_TEST_FILES || '30' }}
@@ -5789,7 +5903,7 @@ jobs:
           # #10156). Then the gated jobs' `skipped` counts like `success` only
           # when tests-main-delta succeeded with full_required exactly "false";
           # in every other run tests-main-delta's `skipped` is accepted instead.
-          CI_MAIN_DELTA_REQUESTED: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.MAIN_PUSH_DELTA_CI_ENABLED != 'false' }}
+          CI_MAIN_DELTA_REQUESTED: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.MAIN_PUSH_DELTA_CI_ENABLED != 'false') || (github.event_name == 'workflow_dispatch' && inputs.pr_delta == 'true' && inputs.docs_only != 'true' && inputs.sync_quick != 'true') }}
           CI_MAIN_DELTA_JOB: tests-main-delta
           # Issue #10316: must succeed when tests-main-delta's held selection
           # has shard_count 2-8; its skip is accepted in every other case.
@@ -5901,7 +6015,7 @@ jobs:
           # Run kind on main (issue #10156): `delta` for a push run whose
           # tests-main-delta selection held, `full` for a scheduled run or a
           # push run that ran the full suite; empty everywhere else.
-          CI_FINAL_STATUS_RUN_KIND: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') && (needs.tests-main-delta.result != 'skipped' && needs.tests-main-delta.outputs.full_required != 'true' && 'delta' || 'full') || '' }}
+          CI_FINAL_STATUS_RUN_KIND: ${{ ((github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule')) || (github.event_name == 'workflow_dispatch' && inputs.pr_delta == 'true')) && (needs.tests-main-delta.result != 'skipped' && needs.tests-main-delta.outputs.full_required != 'true' && 'delta' || 'full') || '' }}
           CI_FINAL_STATUS_NEEDS_JSON: ${{ toJSON(needs) }}
           CI_FINAL_STATUS_RUN_CANCELLED_SKIP_ENABLED: ${{ vars.CI_FINAL_STATUS_RUN_CANCELLED_SKIP_ENABLED || 'true' }}
         run: bash .ci-final-status/scripts/ci_final_status.sh
@@ -5947,7 +6061,8 @@ jobs:
           ALLOW_WORKFLOW_EDITS: ${{ contains(' 1 true yes on ', format(' {0} ', vars.ALLOW_WORKFLOW_EDITS || 'true')) }}
           FINAL_CI_FAILED_REDISPATCH_ENABLED: ${{ vars.FINAL_CI_FAILED_REDISPATCH_ENABLED || 'true' }}
           # A failed sync-quick run gets the full suite instead of a hand-back.
-          FINAL_CI_FAILED_SYNC_QUICK: ${{ inputs.sync_quick == 'true' }}
+          # A failed delta run (Q12 A) gets the full suite the same way.
+          FINAL_CI_FAILED_SYNC_QUICK: ${{ inputs.sync_quick == 'true' || inputs.pr_delta == 'true' }}
           # Infra failures are left to the sweep's failed-jobs re-run
           # (docs/plans/final-ci-failure-ci-fix-plan.md Phase 1); the
           # classifier switches match the sweep's step.
@@ -5958,6 +6073,8 @@ jobs:
           CI_ACTION_RESOLUTION_RERUN_ENABLED: ${{ vars.CI_ACTION_RESOLUTION_RERUN_ENABLED || 'true' }}
           CI_CHECKOUT_FETCH_RERUN_ENABLED: ${{ vars.CI_CHECKOUT_FETCH_RERUN_ENABLED || 'true' }}
           CI_ABANDONED_JOB_RERUN_ENABLED: ${{ vars.CI_ABANDONED_JOB_RERUN_ENABLED || 'true' }}
+          # A time-limit cut-off covered by an open ai:ci-budget issue is re-run once by the sweep (issue #10440).
+          CI_BUDGET_TIMEOUT_RERUN_ENABLED: ${{ vars.CI_BUDGET_TIMEOUT_RERUN_ENABLED || 'true' }}
           # A job cut off under this branch's older ci.yml goes to the sweep's base sync (issue #10093).
           FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED: ${{ vars.FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED || 'true' }}
           FINAL_CI_SWEEP_BASE_SYNC_ENABLED: ${{ vars.FINAL_CI_SWEEP_BASE_SYNC_ENABLED || 'true' }}
