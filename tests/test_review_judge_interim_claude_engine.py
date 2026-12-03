@@ -265,16 +265,30 @@ def test_no_pool_account_reads_the_roles_tier(tmp_path: Path) -> None:
 	assert "ai_engine_no_account_reason utility" not in text
 
 
-def test_symlinked_engine_helper_is_not_sourced(tmp_path: Path) -> None:
+@pytest.mark.parametrize("policy", [None, "always"])
+def test_symlinked_engine_helper_is_not_sourced(tmp_path: Path, policy: str | None) -> None:
 	workspace, env, _ = _setup(tmp_path, engine="claude")
 	engine_sh = Path(env["SUPPORT_SCRIPTS_DIR"]) / "ai_engine.sh"
 	engine_sh.unlink()
 	engine_sh.symlink_to(REPO_ROOT / "scripts" / "ai_engine.sh")
+	if policy is not None:
+		env["AI_ENGINE_FALLBACK_POLICY"] = policy
 	result, output, calls, artifact = _run(workspace, env)
 	assert result.returncode == 0, output
-	assert calls == [], calls
-	assert "JUDGE_INTERIM_PASS_FAIL reason=claude_refused" in output
-	assert not artifact.exists()
+	assert "AI_ENGINE_FALLBACK role=JUDGE_INTERIM reason=support_missing" in result.stderr
+	# Same record as the sandbox's sandbox_refuse_unsourced.
+	records = Path(env["AI_ENGINE_FALLBACK_RECORDS_FILE"]).read_text(encoding="utf-8")
+	if policy == "always":
+		assert "\tJUDGE_INTERIM\tsupport_missing\tnon_capacity\tcodex\talways\n" in records
+		assert calls == CODEX_ONLY_CALLS, calls
+		assert "AI_ENGINE_FALLBACK_REFUSED" not in output
+		assert json.loads(artifact.read_text(encoding="utf-8"))["remaining_issues"][0]["id"] == "codex-issue"
+	else:
+		assert "\tJUDGE_INTERIM\tsupport_missing\tnon_capacity\trefused\tcapacity\n" in records
+		assert calls == [], calls
+		assert "::error::AI_ENGINE_FALLBACK_REFUSED role=JUDGE_INTERIM reason=support_missing" in result.stderr
+		assert "JUDGE_INTERIM_PASS_FAIL reason=claude_refused" in output
+		assert not artifact.exists()
 
 
 def test_claude_raw_stderr_is_removed_after_filtering(tmp_path: Path) -> None:

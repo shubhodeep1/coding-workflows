@@ -355,7 +355,14 @@ if [ "${AI_ENGINE_RESOLVED_JUDGE_INTERIM:-}" = "claude" ]; then
 				judge_interim_no_account_rc=$?
 			fi
 		else
-			echo "AI_ENGINE_FALLBACK role=JUDGE_INTERIM reason=no_credential" >&2
+			# Unsourced helper: mirror sandbox_refuse_unsourced (record, policy
+			# `always` starts OpenCode, otherwise the REFUSED follower line).
+			echo "AI_ENGINE_FALLBACK role=JUDGE_INTERIM reason=support_missing" >&2
+			judge_interim_unsourced_policy=capacity; judge_interim_unsourced_action=refused
+			if [ "${AI_ENGINE_FALLBACK_POLICY:-capacity}" = always ]; then judge_interim_unsourced_policy=always; judge_interim_unsourced_action=codex; judge_interim_no_account_rc=75; fi
+			judge_interim_unsourced_records="${AI_ENGINE_FALLBACK_RECORDS_FILE:-${RUNNER_TEMP:-/tmp}/ai-engine-fallback-records.tsv}"
+			[ -L "${judge_interim_unsourced_records}" ] || printf 'v1\t%s\tJUDGE_INTERIM\tsupport_missing\tnon_capacity\t%s\t%s\n' "$(date -u +%s)" "${judge_interim_unsourced_action}" "${judge_interim_unsourced_policy}" >> "${judge_interim_unsourced_records}" 2>/dev/null || true
+			[ "${judge_interim_no_account_rc}" -eq 75 ] || echo "::error::AI_ENGINE_FALLBACK_REFUSED role=JUDGE_INTERIM reason=support_missing" >&2
 		fi
 		if [ "${judge_interim_no_account_rc}" -ne 75 ]; then
 			judge_interim_log_fail "claude_refused" "${CURRENT_ROUND}" "${ARTIFACT_PATH}"
