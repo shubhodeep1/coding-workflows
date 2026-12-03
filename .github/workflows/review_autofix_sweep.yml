@@ -1148,6 +1148,8 @@ jobs:
           AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
           REVIEW_FINAL_CI_WORKFLOW: ci.yml
+          # Delta final CI (Q12 A); empty = on in coding-workflows only, false = full suite.
+          FINAL_CI_DELTA_ENABLED: ${{ vars.FINAL_CI_DELTA_ENABLED || '' }}
           FINAL_CI_SWEEP_PR_SNAPSHOT: ${{ runner.temp }}/ci-cancelled-pr-snapshot.json
           FINAL_CI_SWEEP_MAX_PER_TICK: ${{ vars.FINAL_CI_SWEEP_MAX_PER_TICK || '10' }}
           # Base sync after a failed final CI run (script header): a reviewed
@@ -1186,6 +1188,10 @@ jobs:
           PRIORITY_LANE_WAIT_MINUTES: ${{ vars.PRIORITY_LANE_WAIT_MINUTES || '15' }}
           PRIORITY_LANE_MAX_DEFER_MINUTES: ${{ vars.PRIORITY_LANE_MAX_DEFER_MINUTES || '120' }}
           FINAL_CI_SWEEP_PRIORITY_LANE_FILE: ${{ runner.temp }}/priority-lane-hold.txt
+          # Loop vital signs line (scripts/pipeline_loop_vitals.py); the cap is shown next to the count in flight.
+          PIPELINE_LOOP_VITALS_ENABLED: ${{ vars.PIPELINE_LOOP_VITALS_ENABLED || 'true' }}
+          PIPELINE_LOOP_VITALS_WINDOW_HOURS: ${{ vars.PIPELINE_LOOP_VITALS_WINDOW_HOURS || '6' }}
+          PIPELINE_WIP_CAP: ${{ vars.PIPELINE_WIP_CAP || '' }}
         run: bash .ci-rerun-support/scripts/review_final_ci_sweep.sh
 
       - name: Re-dispatch stale security holds

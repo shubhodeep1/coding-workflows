@@ -1269,7 +1269,8 @@ def _load_stamp(toplevel: Path, head: str) -> dict | None:
 	root.
 	"""
 	best: tuple[float, dict] | None = None
-	for path in stamp_candidate_paths(toplevel, head):
+	open_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+	for index, path in enumerate(stamp_candidate_paths(toplevel, head)):
 		try:
 			info = os.lstat(path)
 		except OSError:
@@ -1279,13 +1280,26 @@ def _load_stamp(toplevel: Path, head: str) -> dict | None:
 		if hasattr(os, "getuid") and info.st_uid != os.getuid():
 			continue
 		try:
-			stamp = json.loads(path.read_text(encoding="utf-8"))
+			fd = os.open(path, open_flags)
+		except OSError:
+			continue
+		try:
+			opened = os.fstat(fd)
+			if (not stat.S_ISREG(opened.st_mode) or (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino)
+					or (index and hasattr(os, "getuid") and opened.st_uid != os.getuid())):
+				continue
+			with os.fdopen(fd, "r", encoding="utf-8") as handle:
+				fd = -1  # the file object owns the handle and closes it
+				stamp = json.loads(handle.read())
 		except (OSError, ValueError):
 			continue
+		finally:
+			if fd >= 0:
+				os.close(fd)
 		if not isinstance(stamp, dict) or stamp.get("head") != head:
 			continue
-		if best is None or info.st_mtime > best[0]:
-			best = (info.st_mtime, stamp)
+		if best is None or opened.st_mtime > best[0]:
+			best = (opened.st_mtime, stamp)
 	return best[1] if best else None
 
 
