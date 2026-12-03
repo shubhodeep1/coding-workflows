@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":10594,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/10594\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/10595\",\"pr_number\":10595,\"branch\":\"ai/issue-10594\",\"run_id\":\"47095563444\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/47095563444\",\"changed_files\":[\"README.md\",\"agents.d/10594-stall-judge-final-ci-evidence.md\",\"changelog.d/10594-stall-judge-final-ci-evidence.md\",\"prompts/_templates/mode-judge-stall-recovery.txt\",\"prompts/mode-judge-stall-recovery.txt\",\"scripts/orchestrate_poll_process.sh\",\"tests/test_orchestrate_poll_process.py\"]}",
+  "fingerprint": "0db539594a848e583e74ed0f411b249a0f07daf907170e6a07af5605da06bc2f",
+  "lineage": {
+    "issue_number": 10594,
+    "parent_ids": [],
+    "pr_number": 10595,
+    "run_id": "47095563444",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47095563444",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/10595"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261203123332_045c1bd3ec",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10594,
+    "level": "run",
+    "pr_number": 10595,
+    "run_id": "47095563444"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #10594: https://github.com/shubhodeep1/coding-workflows/pull/10595",
+  "timestamps": {
+    "created_at": "2026-12-03T12:33:32Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
