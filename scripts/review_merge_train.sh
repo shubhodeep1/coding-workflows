@@ -2666,8 +2666,12 @@ _mt_merge_lease_holder_redispatch_on()
 #                          recorded paths (_merge_lease_paths_intersect with
 #                          both heads, as the gate decides; no API read);
 #   runs_active            _mt_lease_pr_runs_active (the tick's cached
-#                          listing, filled at most once) finds a run, or
-#                          cannot tell (checked before the files read, so a
+#                          listing) finds a run, or cannot tell; this helper
+#                          never fills that listing (#10266/#10339: a
+#                          healthy-holder tick makes no listing), so when
+#                          nothing in this tick filled it (no merge-queued PR,
+#                          no G1/G3 read) the answer is unknown and the sweep
+#                          retries (checked before the files read, so a
 #                          running holder costs no files read);
 #   still_blocked          one live files read of H shares paths with an
 #                          earlier holder (a PR that grew onto its paths
@@ -2735,8 +2739,11 @@ _mt_merge_lease_holder_redispatch()
 			[ -z "${rd_blocker}" ] || rd_reason="still_blocked"
 		fi
 		if [ -z "${rd_reason}" ]; then
-			rd_runs_rc=0
-			_mt_lease_pr_runs_active "${rd_h}" "${rd_listed}" || rd_runs_rc=$?
+			# Cache-neutral (#10266/#10339): never fill the listing here. When
+			# nothing in this tick filled it, the answer is unknown, which
+			# counts as active below; the sweep retries, as before.
+			rd_runs_rc=2
+			[ -z "${_MT_LEASE_RUNS_STATE:-}" ] || { rd_runs_rc=0; _mt_lease_pr_runs_active "${rd_h}" "${rd_listed}" || rd_runs_rc=$?; }
 			# 0 active; 2 unknown counts as active (the #9983 G1 keep rule).
 			[ "${rd_runs_rc}" = 1 ] || rd_reason="runs_active"
 		fi
@@ -2837,8 +2844,9 @@ _mt_merge_lease_holder_redispatch()
 # MERGE_LEASE_HOLDER_REDISPATCH line, and a holder that no earlier holder
 # blocks any more is re-dispatched (_mt_merge_lease_holder_redispatch).
 # API: none for a holder blocked by its recorded paths or already
-# dispatched; the tick's cached run listing (filled at most once) before
-# any files read; at most one files read per idle holder whose recorded
+# dispatched; the tick's cached run listing, read only when this tick
+# already filled it (never filled here), before any files read; at most one
+# files read per idle holder whose recorded
 # paths share nothing with an earlier holder; per dispatch one
 # compare-and-swap write and one workflow dispatch.
 # Fail-open: every failure logs and returns 0.
