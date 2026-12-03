@@ -677,7 +677,7 @@ fi
 # the run does not re-run the
 # panel and editor: it logs AUTOFIX_GATE_CLEAN_SAME_HEAD_CHECK outcome=skip
 # reason=security_pass_clean_same_head and goes to deterministic-skip-merge
-# (deterministic_skip=true, det_skip_security_pass=true). That job's pass
+# (deterministic_skip=true, with the security-pass skip output on). That job's pass
 # re-reads the clean marker, returns hold=false without starting another
 # audit, posts ai-review/head-gate success and merges. A route block from
 # gate_security_pass_clean_route_block keeps today's full review. Switch
