@@ -736,6 +736,20 @@ def compute_reviewer_findings(record: dict) -> dict:
 			has_unmatched[target] = has_unmatched[target] or has_unmatched[position]
 			folded.add(position)
 
+	# Refs #10378: counts separate an omitted FLAGGED_BY (empty) from an unmatched reviewer slug.
+	# The two counters are independent: one issue can add to both.
+	issues_count = 0
+	empty_count = 0
+	unmatched_count = 0
+	for position in range(len(issues)):
+		if position in folded:
+			continue
+		issues_count += 1
+		if not sets[position]:
+			empty_count += 1
+		if has_unmatched[position]:
+			unmatched_count += 1
+
 	per_reviewer = {name: dict.fromkeys(REVIEWER_FINDINGS_COUNT_KEYS, 0) for name in reviewers}
 	for position, issue in enumerate(issues):
 		if position in folded:
@@ -743,6 +757,7 @@ def compute_reviewer_findings(record: dict) -> dict:
 		matched = sets[position]
 		if not matched or has_unmatched[position]:
 			result["reason"] = "flagged_by_missing"
+			result["flagged_by_missing_counts"] = {"issues": issues_count, "empty": empty_count, "unmatched": unmatched_count}
 			return result
 		lone = len(matched) == 1
 		for name in matched:
@@ -777,6 +792,12 @@ def emit_reviewer_findings_lines(record: dict) -> None:
 			tail = " ".join(f"{key}={counts[key]}" for key in REVIEWER_FINDINGS_COUNT_KEYS)
 		else:
 			tail = f"outcome=unavailable reason={findings['reason']}"
+			missing_counts = findings.get("flagged_by_missing_counts")
+			if findings["reason"] == "flagged_by_missing" and isinstance(missing_counts, dict):
+				# Log-only tail: append it only when all three counts are non-negative ints.
+				count_values = [missing_counts.get(key) for key in ("issues", "empty", "unmatched")]
+				if all(type(value) is int and value >= 0 for value in count_values):
+					tail += f" issues={count_values[0]} empty={count_values[1]} unmatched={count_values[2]}"
 		print(f"{head} {tail}", flush=True)
 
 

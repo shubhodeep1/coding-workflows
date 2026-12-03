@@ -184,6 +184,163 @@ review_head_gate_updater_exempt()
 	return 0
 }
 
+# Activation-log fast path (#10489). A same-repo, non-draft PR into the
+# default branch whose every changed file (and every rename source) is under
+# docs/deploy-activation/ (the logs /deploy-activate writes) gets head-gate
+# success, ci/final success (only where the repo uses the ci/final status,
+# REVIEW_FINAL_CI_WORKFLOW non-empty) and auto-merge from the gate job, and
+# skips the reviewers, the security pass and the final CI run.
+# Usage: review_head_gate_activation_log_fast_path <repo> <pr> <gated sha> <input file>
+# The input file is the JSON the evaluate step writes under RUNNER_TEMP from
+# its own PR read and cached /files list (scripts/review_autofix_step_evaluate_gate.sh):
+#   {pr, state, draft, base_ref, default_branch, base_retargeted, head_repo,
+#    repo, head_sha, changed_files, labels, mergeable, mergeable_state,
+#    force_review_title, files: [{filename, previous_filename, status}] | null}
+# API budget (§14): no read. Writes only on a qualifying PR, in this order:
+# one ci/final status POST through scripts/ci_final_status.sh with
+# REVIEW_ACTIVATION_LOG_JOB_TOKEN (the job's github.token, so the status
+# comes from the GitHub Actions app the ruleset requires; only where
+# REVIEW_FINAL_CI_WORKFLOW is set), one head-gate status POST (GH_TOKEN,
+# GH_PAT), and one `gh pr merge --squash --auto --match-head-commit`.
+# ci/final precedes head-gate so no reader sees head-gate success without
+# it (the final-CI sweep would otherwise dispatch a run in between).
+# Fails closed: any missing, invalid or unreadable input logs outcome=skipped,
+# posts nothing and returns 1 (normal review path). A failed ci/final post
+# posts nothing else and returns 1; a failed head-gate post after it leaves
+# ci/final success and returns 1 (the normal path still holds head-gate
+# until its own review or security pass clears). Return 0:
+# posted; activation_log_fast_path=true is written to GITHUB_OUTPUT even when
+# enabling auto-merge failed (reason=auto_merge_failed; the next gate run
+# retries). Logs exactly one
+#   REVIEW_HEAD_GATE mode=activation_log_fast_path pr=<n> head=<sha> outcome=posted|skipped reason=<token> files=<count>
+# line per call.
+: "${REVIEW_ACTIVATION_LOG_FAST_PATH_ENABLED:=true}"
+REVIEW_HEAD_GATE_ACTIVATION_LOG_PREFIX="docs/deploy-activation/"
+
+review_head_gate_activation_log_fast_path()
+{
+	local al_repo="${1:-}" al_pr="${2:-}" al_sha="${3:-}" al_input="${4:-}" al_reason="" al_files_count=0
+	local al_switch="${REVIEW_ACTIVATION_LOG_FAST_PATH_ENABLED:-true}" al_status_flag="${REVIEW_HEAD_GATE_STATUS_ENABLED:-true}"
+	local al_tmp="${RUNNER_TEMP:-}" al_post_out="" al_final_out=""
+	al_log()
+	{
+		echo "REVIEW_HEAD_GATE mode=activation_log_fast_path pr=${al_pr:-?} head=${al_sha:-?} outcome=$1 reason=$2 files=${al_files_count}"
+	}
+	# Case-insensitive, like the other gate switches: False/FALSE also disable.
+	if [ "${al_switch,,}" = "false" ]; then
+		al_log skipped disabled
+		return 1
+	fi
+	if [ "${al_status_flag,,}" = "false" ]; then
+		al_log skipped status_disabled
+		return 1
+	fi
+	if ! review_head_gate_valid_repo "${al_repo}" || ! [[ "${al_pr}" =~ ^[1-9][0-9]*$ ]] || ! [[ "${al_sha}" =~ ^[0-9a-f]{40}$ ]]; then
+		al_log skipped invalid_input
+		return 1
+	fi
+	# The file must be a regular (non-symlink) file directly or deeper under
+	# RUNNER_TEMP, written by the trusted evaluate step.
+	al_tmp="${al_tmp%/}"
+	if [ -z "${al_input}" ] || [ -z "${al_tmp}" ] || [[ "${al_input}" != "${al_tmp}/"* ]] || [[ "${al_input}" == *..* ]] \
+		|| [ -L "${al_input}" ] || [ ! -f "${al_input}" ]; then
+		al_log skipped input_unavailable
+		return 1
+	fi
+	al_files_count="$(jq -r 'if type == "object" and (.files | type) == "array" then (.files | length) else 0 end' "${al_input}" 2>/dev/null || echo 0)"
+	[[ "${al_files_count}" =~ ^[0-9]+$ ]] || al_files_count=0
+	al_reason="$(jq -r --arg sha "${al_sha}" --arg prefix "${REVIEW_HEAD_GATE_ACTIVATION_LOG_PREFIX}" '
+		def valid_path:
+			type == "string" and length > 0 and (startswith("/") | not) and (contains("\\") | not)
+			and (test("[[:cntrl:]]") | not)
+			and (split("/") | all(. != "" and . != "." and . != ".."));
+		def in_folder: valid_path and startswith($prefix) and length > ($prefix | length);
+		if type != "object" then "invalid_response"
+		elif .state != "open" then "pr_not_open"
+		elif .draft != false then "draft"
+		elif ((.default_branch // "") | type) != "string" or (.default_branch // "") == ""
+			or .base_ref != .default_branch or (.base_retargeted // "") == "true" then "non_default_base"
+		elif ((.repo // "") == "") or .head_repo != .repo then "fork_head"
+		elif .head_sha != $sha then "head_moved"
+		elif ((.labels // []) | type) != "array"
+			or any((.labels // [])[]; . == "force-review" or . == "e2e-smoke-test" or . == "ai:security-pass-failed")
+			or .force_review_title == true then "opt_out"
+		elif .mergeable == "false" or .mergeable_state == "dirty" then "conflict"
+		elif .files == null then "files_unavailable"
+		elif (.files | type) != "array" or (.files | length) == 0 or (.files | length) >= 3000
+			or ((.changed_files | type) != "number") or (.files | length) != .changed_files
+			or (all(.files[]; type == "object") | not)
+			or ([.files[].filename] | length) != ([.files[].filename] | unique | length) then "files_incomplete"
+		elif all(.files[]; (.filename | in_folder) and (.previous_filename == null or (.previous_filename | in_folder))) | not then "path_outside"
+		else "ok" end' "${al_input}" 2>/dev/null)" || al_reason=""
+	if [ "${al_reason}" != "ok" ]; then
+		al_log skipped "${al_reason:-invalid_response}"
+		return 1
+	fi
+	if [ -n "${REVIEW_FINAL_CI_WORKFLOW:-}" ] && [ -z "${REVIEW_ACTIVATION_LOG_JOB_TOKEN:-}" ]; then
+		al_log skipped job_token_unavailable
+		return 1
+	fi
+	# ci/final goes first (#10489 review): an observer that sees this path's
+	# head-gate success then also sees ci/final success, so the final-CI
+	# sweep (scripts/review_final_ci_sweep.sh, which reads head-gate success
+	# from its snapshot without a per-head read) cannot catch the window
+	# between the two posts and dispatch a final CI run for this head.
+	if [ -n "${REVIEW_FINAL_CI_WORKFLOW:-}" ]; then
+		# The one ci/final posting path (scripts/ci_final_status.sh), run kind
+		# activation_log for the fixed description; it always exits 0.
+		al_final_out="$(GH_TOKEN="${REVIEW_ACTIVATION_LOG_JOB_TOKEN}" GITHUB_REPOSITORY="${al_repo}" \
+			CI_FINAL_STATUS_SHA="${al_sha}" CI_FINAL_STATUS_AGGREGATE_OUTCOME=success \
+			CI_FINAL_STATUS_DOCS_ONLY_REQUESTED=false CI_FINAL_STATUS_DOCS_ONLY_OUTCOME="" \
+			CI_FINAL_STATUS_RUN_KIND=activation_log CI_FINAL_STATUS_NEEDS_JSON="" \
+			bash "$(dirname -- "${BASH_SOURCE[0]}")/ci_final_status.sh" 2>/dev/null || true)"
+		[ -n "${al_final_out}" ] && printf '%s\n' "${al_final_out}"
+		if [[ "${al_final_out}" != *"state=success outcome=posted"* ]]; then
+			# Nothing of this path stands yet: the normal path takes the head.
+			al_log skipped final_ci_post_failed
+			return 1
+		fi
+	fi
+	# review_head_gate_post_status always returns 0, so read its outcome line.
+	# A failed post here leaves ci/final success (this head needs no CI, as
+	# decided above); head-gate stays with the normal path, which still holds
+	# the merge behind its own review or security pass.
+	al_post_out="$(review_head_gate_post_status "${al_repo}" "${al_sha}" success "activation-log fast path")"
+	[ -n "${al_post_out}" ] && printf '%s\n' "${al_post_out}"
+	if [[ "${al_post_out}" != *"state=success outcome=posted"* ]]; then
+		al_log skipped post_failed
+		return 1
+	fi
+	# Same method and head binding as review_enable_auto_merge.sh's tail;
+	# GH_TOKEN is GH_PAT so the merge still fires the post-merge events.
+	# Only that merge call is shared, on purpose: that script's guards are
+	# not run here. Its open-PR guard, required-checks wait, base-freshness /
+	# merge-lease check and security follow-up guard each add API reads,
+	# which this path's budget rules out (§14; the issue's "no new API call").
+	# For these PRs they add nothing:
+	#   - the PR state and head come from the gate's read seconds ago, and
+	#     --match-head-commit binds the head;
+	#   - the follow-up guard allows a default-branch base with no call;
+	#   - every changed file is under docs/deploy-activation/, which no CI
+	#     builds, and a known conflict already fails closed above.
+	# The base's required checks (pr-body-lint here) still gate the merge.
+	# Where the base requires none, `--auto` merges at once; that is the
+	# intended "merges as soon as it is ready" outcome.
+	# stderr is kept: on failure gh_retry logs its escaped stderr excerpt
+	# (::warning::  stderr: ...), so a ruleset, scope or head-moved refusal
+	# is told apart from a transient error.
+	if gh_retry gh pr merge "${al_pr}" --repo "${al_repo}" --squash --auto --match-head-commit "${al_sha}" >/dev/null; then
+		al_log posted auto_merge_enabled
+	else
+		echo "::warning::REVIEW_HEAD_GATE activation-log fast path could not enable auto-merge on PR #${al_pr}; the next gate run retries."
+		al_log posted auto_merge_failed
+	fi
+	if [ -n "${GITHUB_OUTPUT:-}" ] && [ -f "${GITHUB_OUTPUT}" ] && [ -w "${GITHUB_OUTPUT}" ]; then
+		echo "activation_log_fast_path=true" >> "${GITHUB_OUTPUT}"
+	fi
+	return 0
+}
+
 review_head_gate_main()
 {
 	if [ "${EVENT_NAME:-}" = "pull_request" ]; then
@@ -199,6 +356,17 @@ review_head_gate_main()
 				echo "::error::REVIEW_HEAD_GATE stale auto-merge withdrawal failed; refusing review gate" >&2
 				return 1
 			fi
+		fi
+	fi
+	# #10489: the activation-log fast path. Only the late gate call passes
+	# the evaluate step's input file. rc 0: head-gate success is posted, so
+	# neither branch below posts it again; any other rc (nothing qualified,
+	# or a status post failed): today's path below.
+	if [ -n "${GATE_ACTIVATION_LOG_INPUT_FILE:-}" ] && [ -n "${GATE_HEAD_SHA:-}" ]; then
+		local al_rc=0
+		review_head_gate_activation_log_fast_path "${REPOSITORY:-}" "${PR_NUMBER:-}" "${GATE_HEAD_SHA}" "${GATE_ACTIVATION_LOG_INPUT_FILE}" || al_rc=$?
+		if [ "${al_rc}" -eq 0 ]; then
+			return 0
 		fi
 	fi
 	if [ "${DETERMINISTIC_SKIP:-false}" = "true" ]; then
