@@ -1126,9 +1126,11 @@ def collect(transport: Any, *, host: str, run_id: int, state: dict[str, Any], se
 	audit_fix: list[dict[str, Any]] = []
 	audit_fix_ok = False
 	try:
-		rows, _ = paginate(transport, f"repos/{host}/issues?labels={AUDIT_FIX_LABEL}&state=all&per_page=100", AUDIT_FIX_LIST_MAX_PAGES)
+		rows, audit_fix_truncated = paginate(transport, f"repos/{host}/issues?labels={AUDIT_FIX_LABEL}&state=all&per_page=100", AUDIT_FIX_LIST_MAX_PAGES)
 		audit_fix = audit_fix_entries(rows, pipeline_login)
-		audit_fix_ok = True
+		# A listing cut at the page cap is not a complete dedupe set; the act
+		# step then lists itself and fails closed the same way.
+		audit_fix_ok = not audit_fix_truncated
 	except ApiError:
 		audit_fix = []
 	earlier_raw = open_earlier_reports(transport, host, pipeline_login)

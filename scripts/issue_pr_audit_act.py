@@ -15,8 +15,10 @@ Input
   ``<workdir>/report.md`` under the name ``--today-report``, oldest report
   date first (then the same-day ``-N`` suffix). Reports in the state's
   ``filed_reports`` are skipped. Plans of a report that
-  ``analysis/recommendation-processing-report.md`` lists count as tracked:
-  the orchestrator already took that report through the old queue.
+  the processing report (``APPLY_ANALYSIS_REPORT_PATH``, default
+  ``analysis/recommendation-processing-report.md``) lists, or that an open
+  orchestrator project still has in flight (``--in-flight-file``), count as
+  tracked: the orchestrator already took that report through the old queue.
 
 Output
 ------
@@ -55,7 +57,8 @@ GitHub API budget (CLAUDE.md §14), per run
 
 Failure handling: every path exits 0, so the daily job keeps its result.
 Filing fails closed on dedupe uncertainty: when the marker listing, the
-processing report read or the label check fails, nothing is filed and no
+processing report read, the in-flight list or the label check fails, or the
+marker listing is cut at its page cap, nothing is filed and no
 ``act-issues.json`` is written.
 
 Env: ``ISSUE_PR_AUDIT_ACT_ENABLED`` (default true; false makes no API call),
@@ -248,9 +251,16 @@ def build_issue(plan: dict[str, Any], report_name: str, fp: str, run_url: str, h
 # --- sources and markers -------------------------------------------------------------
 
 
-def report_sources(workdir: Path, checkout: Path, today_name: str, state: dict[str, Any], processing_report: Path) -> list[dict[str, Any]] | None:
-	"""``[{name, path, processed}]`` oldest first; None when the processing report is unreadable."""
+def report_sources(workdir: Path, checkout: Path, today_name: str, state: dict[str, Any], processing_report: Path, in_flight: set[str] | None = None) -> list[dict[str, Any]] | None:
+	"""``[{name, path, processed}]`` oldest first; None when the processing report is unreadable.
+
+	``in_flight`` holds the report file names an open orchestrator project
+	still works on (dispatched through the old promote-cycle queue, not yet in
+	the processing report); they count as processed too, so their plans are
+	not filed a second time.
+	"""
 	filed = set(ipa.filed_reports_of(state))
+	in_flight_names = {os.path.basename(name) for name in (in_flight or set()) if isinstance(name, str)}
 	try:
 		listing = processing_report.read_text(encoding="utf-8", errors="replace")
 	except FileNotFoundError:
@@ -266,7 +276,7 @@ def report_sources(workdir: Path, checkout: Path, today_name: str, state: dict[s
 	if ipa.REPORT_NAME_RE.match(today_base) and today_path.is_file() and not today_path.is_symlink():
 		sources[today_base] = today_path
 	ordered = sorted((name for name in sources if name not in filed), key=ipa._report_sort_key)
-	return [{"name": name, "path": sources[name], "processed": name in listing} for name in ordered]
+	return [{"name": name, "path": sources[name], "processed": name in listing or name in in_flight_names} for name in ordered]
 
 
 def _markers_from_digest(digest: dict[str, Any]) -> dict[str, dict[str, Any]] | None:
@@ -277,8 +287,16 @@ def _markers_from_digest(digest: dict[str, Any]) -> dict[str, dict[str, Any]] | 
 
 
 def list_markers(transport: Any, host: str, login: str) -> dict[str, dict[str, Any]]:
-	"""One ``ai:audit-fix`` listing (state=all, at most 3 pages) -> trusted markers. Raises ApiError."""
-	rows, _ = ipa.paginate(transport, f"repos/{host}/issues?labels={ipa.AUDIT_FIX_LABEL}&state=all&per_page=100", ipa.AUDIT_FIX_LIST_MAX_PAGES)
+	"""One ``ai:audit-fix`` listing (state=all, at most 3 pages) -> trusted markers. Raises ApiError.
+
+	A listing cut at the page cap is a dedupe failure, not a complete marker
+	set: older markers would be missing and their plans filed again, so it
+	raises and nothing is filed (raise ``AUDIT_FIX_LIST_MAX_PAGES`` if the
+	label ever holds more issues than the cap reads).
+	"""
+	rows, truncated = ipa.paginate(transport, f"repos/{host}/issues?labels={ipa.AUDIT_FIX_LABEL}&state=all&per_page=100", ipa.AUDIT_FIX_LIST_MAX_PAGES)
+	if truncated:
+		raise ipa.ApiError("gh_api_failed status=listing_truncated")
 	return {entry["fp"]: {"number": entry["number"], "url": entry["url"]} for entry in ipa.audit_fix_entries(rows, login) if entry["fp"]}
 
 
@@ -400,7 +418,9 @@ def _read_json_file(path: Path) -> Any:
 
 def cmd_file_issues(args: argparse.Namespace, env: dict[str, str] | None = None, transport: Any = None, log: Callable[[str], None] = print) -> int:
 	env = dict(os.environ if env is None else env)
-	if not ipa._env_bool(env, "ISSUE_PR_AUDIT_ACT_ENABLED", True):
+	# Only `true` (unset or empty means the default `true`) turns filing on;
+	# any other value, `disabled` or a typo included, stops it (README row).
+	if (env.get("ISSUE_PR_AUDIT_ACT_ENABLED") or "true").strip().lower() != "true":
 		log("ISSUE_PR_AUDIT_ACT outcome=skipped reason=disabled")
 		return 0
 	work = Path(args.workdir)
@@ -422,7 +442,17 @@ def cmd_file_issues(args: argparse.Namespace, env: dict[str, str] | None = None,
 	cap = ipa._env_int(env, "ISSUE_PR_AUDIT_ACT_MAX_ISSUES", MAX_ISSUES_DEFAULT, 0, MAX_ISSUES_HIGH)
 	checkout = Path(args.checkout)
 	state = ipa.load_state(checkout / ipa.STATE_PATH)
-	sources = report_sources(work, checkout, args.today_report or "", state, checkout / PROCESSING_REPORT)
+	# The same processing report the purge reads (APPLY_ANALYSIS_REPORT_PATH).
+	processing_report = checkout / (env.get("APPLY_ANALYSIS_REPORT_PATH") or PROCESSING_REPORT)
+	in_flight: set[str] | None = None
+	if args.in_flight_file:
+		# The wrapper removes the file when the in-flight listing failed: fail closed.
+		try:
+			in_flight = {line.strip() for line in Path(args.in_flight_file).read_text(encoding="utf-8").splitlines() if line.strip()}
+		except OSError:
+			log("ISSUE_PR_AUDIT_ACT outcome=skipped reason=in_flight_unavailable")
+			return 0
+	sources = report_sources(work, checkout, args.today_report or "", state, processing_report, in_flight=in_flight)
 	if sources is None:
 		log("ISSUE_PR_AUDIT_ACT outcome=skipped reason=processing_report_unavailable")
 		return 0
@@ -430,6 +460,7 @@ def cmd_file_issues(args: argparse.Namespace, env: dict[str, str] | None = None,
 		result = file_issues(transport or ActTransport(), sources, digest, host=host, login=login, run_url=args.run_url or "", cap=cap, log=log)
 	except Exception as exc:  # noqa: BLE001 - fail open: the daily job keeps its result
 		log(f"ISSUE_PR_AUDIT_ACT outcome=skipped reason=error type={type(exc).__name__}")
+		log(f"::warning::Issue/PR audit fix-issue filing stopped on an unexpected {type(exc).__name__}; nothing more was filed this run.")
 		return 0
 	if result is not None:
 		ipa._write_json(out, {"issues": result["issues"], "complete_reports": result["complete_reports"]})
@@ -445,6 +476,9 @@ def build_parser() -> argparse.ArgumentParser:
 	p.add_argument("--host", default=os.environ.get("GITHUB_REPOSITORY", ""))
 	p.add_argument("--run-url", default="")
 	p.add_argument("--today-report", default="")
+	# Report paths open orchestrator projects use (APPLY_ANALYSIS_IN_FLIGHT_DOCS);
+	# empty skips the check, a named file that is missing files nothing.
+	p.add_argument("--in-flight-file", default="")
 	p.set_defaults(func=cmd_file_issues)
 	return parser
 

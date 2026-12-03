@@ -277,12 +277,23 @@ ipa_act_issues()
 		echo "ISSUE_PR_AUDIT_SKIPPED reason=token_missing stage=act-issues"
 		return 0
 	fi
-	local today_rel run_url
+	local today_rel run_url act_switch in_flight_args=()
 	today_rel="$(ipa_next_report_rel)"
 	run_url="${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY:-}/actions/runs/${GITHUB_RUN_ID:-0}"
 	cd "${REPO_ROOT}"
+	# Reports an open orchestrator project still works on (dispatched through
+	# the old promote-cycle queue) count as tracked, the same list the purge in
+	# ipa_deliver reads. A failed listing removes the file, and the act script
+	# then files nothing. Skipped when the act switch is off (no API call).
+	act_switch="$(printf '%s' "${ISSUE_PR_AUDIT_ACT_ENABLED:-true}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+	if [ "${act_switch:-true}" = "true" ]; then
+		in_flight_args=(--in-flight-file "${IPA_WORKDIR}/act-in-flight.txt")
+		if ! APPLY_ANALYSIS_IN_FLIGHT_DOCS=true bash "${SCRIPT_DIR}/apply_analysis_on_main.sh" > "${IPA_WORKDIR}/act-in-flight.txt" 2>"${IPA_WORKDIR}/act-in-flight.err"; then
+			rm -f "${IPA_WORKDIR}/act-in-flight.txt"
+		fi
+	fi
 	if ! python3 -B "${SCRIPT_DIR}/issue_pr_audit_act.py" file-issues --workdir "${IPA_WORKDIR}" --checkout "${REPO_ROOT}" \
-		--host "${GITHUB_REPOSITORY:-}" --run-url "${run_url}" --today-report "${today_rel}"; then
+		--host "${GITHUB_REPOSITORY:-}" --run-url "${run_url}" --today-report "${today_rel}" ${in_flight_args[@]+"${in_flight_args[@]}"}; then
 		echo "::warning::Issue/PR audit fix-issue filing failed."
 		rm -f "${IPA_WORKDIR}/act-issues.json"
 	fi

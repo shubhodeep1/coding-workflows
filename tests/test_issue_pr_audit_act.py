@@ -573,3 +573,62 @@ def test_next_report_rel_agrees_with_deliver(tmp_path: Path) -> None:
 	(tmp_path / "analysis" / f"issue-pr-audit-{today}-2.md").write_text("x", encoding="utf-8")
 	assert subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=True).stdout.strip() == f"analysis/issue-pr-audit-{today}-3.md"
 	assert "--state \"${work}/state.json\"" in deliver
+
+
+# --- review fixes: kill switch, truncated listing, in-flight and report path ------------
+
+
+def test_cli_non_true_switch_values_make_no_api_call(tmp_path: Path) -> None:
+	checkout, work = _cli_setup(tmp_path)
+	for value in ("disabled", "skip", "fasle", "n"):
+		proc = _cli(_fake_env(tmp_path, ISSUE_PR_AUDIT_ACT_ENABLED=value), checkout, work)
+		assert "ISSUE_PR_AUDIT_ACT outcome=skipped reason=disabled" in proc.stdout, value
+	assert _calls(tmp_path) == []
+
+
+class _FullPageTransport(FakeTransport):
+	def rest(self, endpoint: str):
+		if "/issues?" in endpoint:
+			self.calls.append(("GET", endpoint))
+			return [_row(index, "t") for index in range(100)]
+		return super().rest(endpoint)
+
+
+def test_truncated_listing_files_nothing(tmp_path: Path) -> None:
+	sources = _sources(tmp_path, {"issue-pr-audit-2026-11-29.md": _report(["a"])})
+	transport = _FullPageTransport()
+	logs: list[str] = []
+	assert _file(transport, sources, digest={"audit_fix_listing_ok": False}, logs=logs) is None
+	assert "ISSUE_PR_AUDIT_ACT outcome=skipped reason=listing_failed" in logs
+	assert not any(method == "POST" for method, _ in transport.calls)
+	with pytest.raises(ApiError):
+		act.list_markers(_FullPageTransport(), HOST, LOGIN)
+
+
+def test_report_sources_counts_in_flight_reports_as_processed(tmp_path: Path) -> None:
+	checkout = tmp_path / "checkout"
+	(checkout / "analysis").mkdir(parents=True)
+	for name in ("issue-pr-audit-2026-11-29.md", "issue-pr-audit-2026-11-30.md"):
+		(checkout / "analysis" / name).write_text("x", encoding="utf-8")
+	sources = act.report_sources(tmp_path, checkout, "", {}, checkout / "missing.md", in_flight={"analysis/issue-pr-audit-2026-11-29.md"})
+	assert [(source["name"], source["processed"]) for source in sources] == [("issue-pr-audit-2026-11-29.md", True), ("issue-pr-audit-2026-11-30.md", False)]
+
+
+def test_cli_in_flight_file_and_report_path(tmp_path: Path) -> None:
+	checkout, work = _cli_setup(tmp_path)
+	custom = checkout / "custom-processing.md"
+	custom.write_text("- analysis/issue-pr-audit-2026-11-29.md: applied\n", encoding="utf-8")
+	in_flight = tmp_path / "in-flight.txt"
+	in_flight.write_text("analysis/issue-pr-audit-2026-11-30.md\n", encoding="utf-8")
+	env = _fake_env(tmp_path, APPLY_ANALYSIS_REPORT_PATH="custom-processing.md")
+	base = [sys.executable, "-B", str(ACT_SCRIPT), "file-issues", "--workdir", str(work), "--checkout", str(checkout), "--host", HOST, "--run-url", RUN_URL]
+	proc = subprocess.run(base + ["--in-flight-file", str(in_flight)], env=env, capture_output=True, text=True, timeout=120)
+	assert "ISSUE_PR_AUDIT_ACT op=file_issues filed=0 exists=0 tracked=12 capped=0 failed=0" in proc.stdout, proc.stdout + proc.stderr
+	proc = subprocess.run(base + ["--in-flight-file", str(tmp_path / "absent.txt")], env=env, capture_output=True, text=True, timeout=120)
+	assert "ISSUE_PR_AUDIT_ACT outcome=skipped reason=in_flight_unavailable" in proc.stdout
+	assert _calls(tmp_path) == [] and not (work / "act-issues.json").exists()
+
+
+def test_collect_marks_a_truncated_audit_fix_listing_not_ok() -> None:
+	text = (REPO_ROOT / "scripts" / "issue_pr_audit.py").read_text(encoding="utf-8")
+	assert "audit_fix_ok = not audit_fix_truncated" in text
