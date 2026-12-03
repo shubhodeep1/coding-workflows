@@ -55,10 +55,15 @@ GATED_JOBS = (
 )
 GATED_IF = (
 	"!cancelled() && inputs.mode != 'quick' && inputs.docs_only != 'true' && inputs.sync_quick != 'true'"
-	" && (github.event_name != 'push' || github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false'"
+	" && (((github.event_name != 'push' || github.ref != 'refs/heads/main' || vars.MAIN_PUSH_DELTA_CI_ENABLED == 'false')"
+	" && (github.event_name != 'workflow_dispatch' || inputs.pr_delta != 'true'))"
 	" || (needs.tests-main-delta.result == 'success' && needs.tests-main-delta.outputs.full_required == 'true'))"
 )
-DELTA_IF = "inputs.mode != 'quick' && github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.MAIN_PUSH_DELTA_CI_ENABLED != 'false'"
+# The delta job runs for a push to main and for a PR delta final CI (Q12 A).
+PR_DELTA_DISPATCH = ("(github.event_name == 'workflow_dispatch' && inputs.pr_delta == 'true'"
+	" && inputs.docs_only != 'true' && inputs.sync_quick != 'true')")
+DELTA_IF = ("inputs.mode != 'quick' && ((github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.MAIN_PUSH_DELTA_CI_ENABLED != 'false')"
+	" || (github.event_name == 'workflow_dispatch' && inputs.pr_number && inputs.pr_delta == 'true' && inputs.docs_only != 'true' && inputs.sync_quick != 'true'))")
 
 # Maps a changed `src/<name>.sh` to `tests/test_<name>.py` and passes changed
 # tests/ paths through; FAKE_SELECTOR_MODE / FAKE_SELECTOR_EXTRA steer it.
@@ -236,6 +241,51 @@ def test_green_base_selects_every_change_since_it(repo: Repo) -> None:
 	assert line == f"CI_MAIN_DELTA mode=select outcome=ok reason=selected base={repo.base[:12]} head={head[:12]} changed=2 tests=2"
 	calls = repo.gh_log.read_text(encoding="utf-8").splitlines()
 	assert calls == [f"api repos/{REPO}/actions/workflows/ci.yml/runs?branch=main&status=completed&per_page=30"]
+
+
+def _pr_merge(repo: Repo) -> tuple[str, str]:
+	"""A PR head on a side branch and the merge ref GitHub would build: main moved too."""
+	repo.git("checkout", "-q", "-b", "feature")
+	pr_head = repo.commit("pr change", files={"src/a.sh": "echo pr\n"})
+	repo.git("checkout", "-q", "main")
+	repo.commit("main moved", files={"src/b.sh": "echo main\n"})
+	repo.git("merge", "-q", "--no-ff", "-m", "merge ref", "feature")
+	return pr_head, repo.git("rev-parse", "HEAD")
+
+
+def test_pr_mode_selects_only_what_the_pr_changes(repo: Repo) -> None:
+	pr_head, merge = _pr_merge(repo)
+	# A red main does not matter in PR mode: no runs are read.
+	repo.runs(_run(repo.base, conclusion="failure"))
+	proc, outputs = repo.run("select", CI_MAIN_DELTA_PR_MODE="true", CI_MAIN_DELTA_HEAD_SHA=pr_head)
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	assert outputs == UNSHARDED
+	# src/b.sh changed only on main's side of the merge ref, so test_b is not selected.
+	assert repo.listed() == ["tests/test_a.py", "tests/test_ci_job_split_contract.py"]
+	assert "outcome=ok reason=selected" in _terminal(proc)
+	assert repo.gh_log.read_text(encoding="utf-8") == ""
+	assert merge != pr_head
+
+
+def test_pr_mode_refuses_a_merge_ref_that_does_not_carry_the_certified_head(repo: Repo) -> None:
+	pr_head, _merge = _pr_merge(repo)
+	main_parent = repo.git("rev-parse", "HEAD^1")
+	proc, outputs = repo.run("select", CI_MAIN_DELTA_PR_MODE="true", CI_MAIN_DELTA_HEAD_SHA=main_parent)
+	assert outputs == {"full_required": "true"} and "reason=pr_head_mismatch" in _terminal(proc)
+	# HEAD that is not a merge commit (a plain push checkout) is refused too.
+	repo.git("checkout", "-q", "feature")
+	proc, outputs = repo.run("select", CI_MAIN_DELTA_PR_MODE="true", CI_MAIN_DELTA_HEAD_SHA=pr_head)
+	assert outputs == {"full_required": "true"} and "reason=pr_head_mismatch" in _terminal(proc)
+	assert repo.gh_log.read_text(encoding="utf-8") == ""
+
+
+def test_pr_mode_off_keeps_the_push_behaviour(repo: Repo) -> None:
+	_pr_merge(repo)
+	repo.runs(_run(repo.base))
+	proc, outputs = repo.run("select", CI_MAIN_DELTA_PR_MODE="false")
+	assert outputs == UNSHARDED, proc.stdout + proc.stderr
+	assert repo.listed() == ["tests/test_a.py", "tests/test_b.py", "tests/test_ci_job_split_contract.py"]
+	assert len(repo.gh_log.read_text(encoding="utf-8").splitlines()) == 1
 
 
 def test_scheduled_run_is_a_base_and_other_events_and_cancelled_runs_are_ignored(repo: Repo) -> None:
@@ -725,6 +775,7 @@ def test_delta_job_wiring() -> None:
 	assert select["env"]["MAIN_PUSH_DELTA_SHARD_TEST_FILES"] == "${{ vars.MAIN_PUSH_DELTA_SHARD_TEST_FILES || '30' }}"
 	assert select["env"]["CI_MAIN_DELTA_HEAD_SHA"] == "${{ github.sha }}"
 	assert select["env"]["CI_MAIN_DELTA_BRANCH"] == "main"
+	assert select["env"]["CI_MAIN_DELTA_PR_MODE"] == "${{ github.event_name == 'workflow_dispatch' && inputs.pr_delta == 'true' }}"
 	run = steps["Run the delta tests"]
 	assert run["id"] == "main_delta_run"
 	assert run["if"] == "steps.main_delta_select.outputs.full_required == 'false' && steps.main_delta_select.outputs.shard_count == '0'"
@@ -785,7 +836,8 @@ def test_schedule_trigger_and_concurrency() -> None:
 def test_lint_env_and_status_run_kind() -> None:
 	steps = {step.get("name"): step for step in _ci()["jobs"]["lint"]["steps"]}
 	env = steps["Require every CI job to succeed"]["env"]
-	assert env["CI_MAIN_DELTA_REQUESTED"] == "${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.MAIN_PUSH_DELTA_CI_ENABLED != 'false' }}"
+	assert env["CI_MAIN_DELTA_REQUESTED"] == ("${{ (github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.MAIN_PUSH_DELTA_CI_ENABLED != 'false')"
+		f" || {PR_DELTA_DISPATCH} }}}}")
 	assert env["CI_MAIN_DELTA_JOB"] == DELTA_JOB
 	assert env["CI_MAIN_DELTA_SHARDS_JOB"] == SHARDS_JOB
 	assert "CI_FINAL_STATUS_RUN_KIND" in steps["Report the final CI result as a commit status"]["env"]

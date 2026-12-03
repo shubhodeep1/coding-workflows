@@ -1511,7 +1511,7 @@ _pr_head_ci_runs_pending()
 # read dispatches anyway, because a duplicate run is harmless and a missing
 # run blocks the merge (the required `lint` check never appears).
 # The final-CI decision over an `actions/.../runs` listing ($path, $sha):
-# "exists in_flight|success|failure", "dispatch sync_quick_failed|
+# "exists in_flight|success|failure", "dispatch delta_failed|sync_quick_failed|
 # only_unfinished|no_run" or "read_failed". Shared with the review sweep's
 # review_sweep_final_ci_state (scripts/review_sweep_head_gate.sh), so the two
 # cannot drift apart.
@@ -1521,14 +1521,35 @@ PR_FINAL_CI_JQ_DECISION_DEF='def _pr_final_ci_decision:
 				| select(type == "object")
 				| select(((.path // "") | split("@") | .[0]) == $path)
 				| select((.head_sha // "") == $sha)] as $runs
-			| ($runs | map(select(((.display_title // "") | endswith(" [sync-quick]")) | not))) as $full_runs
+			| ($runs | map(select(((.display_title // "") | (endswith(" [sync-quick]") or endswith(" [delta]"))) | not))) as $full_runs
 			| if any($runs[]; (.status // "") != "completed") then "exists in_flight"
 			elif any($runs[]; (.conclusion // "") == "success") then "exists success"
 			elif any($full_runs[]; (.conclusion // "") == "failure") then "exists failure"
+			elif any($runs[]; (.conclusion // "") == "failure" and ((.display_title // "") | endswith(" [delta]"))) then "dispatch delta_failed"
 			elif any($runs[]; (.conclusion // "") == "failure") then "dispatch sync_quick_failed"
 			elif ($runs | length) > 0 then "dispatch only_unfinished"
 			else "dispatch no_run" end
 		else "read_failed" end;'
+
+# `_pr_final_ci_delta_enabled <repo>`: returns 0 when a head's first final
+# run should be the delta suite (owner decision Q12 A). FINAL_CI_DELTA_ENABLED:
+# true/1/yes/on = on; false/0/no/off = off; unset or empty = on in
+# shubhodeep1/coding-workflows and off elsewhere (a consumer's ci.yml may not
+# have the pr_delta input yet); any other value = off with a warning. No API call.
+_pr_final_ci_delta_enabled()
+{
+	local final_ci_delta_switch
+	final_ci_delta_switch="$(printf '%s' "${FINAL_CI_DELTA_ENABLED:-}" | tr '[:upper:]' '[:lower:]')"
+	case "${final_ci_delta_switch}" in
+		true|1|yes|on) return 0 ;;
+		false|0|no|off) return 1 ;;
+		'') [ "${1:-}" = "shubhodeep1/coding-workflows" ] ;;
+		*)
+			echo "::warning::FINAL_CI_DELTA_ENABLED has an unrecognised value; the full suite runs. Use true or false."
+			return 1
+			;;
+	esac
+}
 
 _pr_ensure_final_ci()
 {
@@ -1566,7 +1587,7 @@ _pr_ensure_final_ci()
 				PR_FINAL_CI_FAILED_AT="$(printf '%s' "${runs_json}" | jq -r --arg path ".github/workflows/${wf}" --arg sha "${sha}" '
 					[.workflow_runs[]? | select(type == "object")
 						| select(((.path // "") | split("@") | .[0]) == $path and (.head_sha // "") == $sha)
-						| select((.conclusion // "") == "failure" and (((.display_title // "") | endswith(" [sync-quick]")) | not))
+						| select((.conclusion // "") == "failure" and (((.display_title // "") | (endswith(" [sync-quick]") or endswith(" [delta]"))) | not))
 						| (.updated_at // "")] | map(select(test("^[0-9]{4}-"))) | max // ""' 2>/dev/null | tail -n1)"
 			fi
 			echo "REVIEW_FINAL_CI pr=${pr} head=${sha} outcome=exists reason=${PR_FINAL_CI_REASON}"
@@ -1671,6 +1692,22 @@ _pr_ensure_final_ci()
 			return 0
 		fi
 		echo "::warning::REVIEW_FINAL_CI_SYNC_QUICK pr=${pr} head=${sha} outcome=dispatch_refused (retrying once with the full suite)"
+	fi
+	# Delta final CI (owner decision Q12 A): a head's first final run tests only
+	# what its changes select (ci.yml input pr_delta, scripts/ci_main_delta.sh
+	# PR mode); the run itself falls back to the full suite when the selection
+	# cannot be trusted, and a failed delta run is answered with a full run
+	# (reason delta_failed, never another delta run). The full suite still
+	# runs on main's 6-hourly schedule.
+	if [ "${reason}" != "delta_failed" ] && [ "${reason}" != "sync_quick_failed" ] && _pr_final_ci_delta_enabled "${repo}"; then
+		if gh workflow run "${wf}" --repo "${repo}" --ref "${ref}" -f pr_number="${pr}" -f head_sha="${sha}" -f pr_delta=true >/dev/null 2>&1; then
+			PR_FINAL_CI_OUTCOME="dispatched"
+			echo "REVIEW_FINAL_CI_DELTA pr=${pr} head=${sha} outcome=dispatched"
+			echo "REVIEW_FINAL_CI pr=${pr} head=${sha} outcome=dispatched reason=${reason} workflow=${wf}"
+			return 0
+		fi
+		# A branch whose ci.yml predates the pr_delta input refuses it.
+		echo "::warning::REVIEW_FINAL_CI_DELTA pr=${pr} head=${sha} outcome=dispatch_refused (retrying once with the full suite)"
 	fi
 	# Release-gate hold (issue #10266): a full run takes about 45 jobs of the
 	# account's runner pool, so while a release gate runs it waits for the
