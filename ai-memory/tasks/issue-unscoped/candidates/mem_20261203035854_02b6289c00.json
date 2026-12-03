@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/gh_call_counter/gh-call-counter-summary:51-59 | severity=high | confidence=4\n  flagged_by: [z-ai_glm-5_3-flash]\n  PROBLEM: The `case \"${_gcc_top}\" in none|[A-Za-z0-9_-]*:[0-9]*) ;; *) _gcc_top=\"unknown\" ;; esac` check at lines 56-59 accepts only one `step:count` entry, so the valid comma-joined top-5 list built by the awk END block at line 51 (e.g. `process_tracking:4,unblock_scan:3`) is replaced with `top=unknown`. The byte-identical embedded copy in scripts/gh_helpers.sh (~lines 1117-1127) has the same case.\n  WHY: Any real poll/review job logs multiple step ids, so `gh-call-counter-summary --steps <job>` and `gh_pat_budget end` print `GH_PAT_STEP_CALLS job=<job> top=unknown`. That defeats the per-step attribution deliverable and would make `tests/test_gh_call_counter.py::test_summary_steps_mode_top_five` fail. The source severity was MAJOR, mapped here to high. Only one reviewer flagged it, so there is no severity disagreement.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/gh_call_counter/gh-call-counter-summary:lines 56-59 (`case \"${_gcc_top}\" in none|[A-Za-z0-9_-]*:[0-9]*) ;; *) _gcc_top=\"unknown\" ;; esac`), fed by the awk END block at line 51; the byte-identical embedded copy in scripts/gh_helpers.sh (~lines 1117-1127) has the same case | severity=MAJOR | confidence=4\n  PROBLEM: The validation pattern accepts only a single `step:count` entry (or `none`). Its glob cannot match a comma-separated multi-entry top list such as `process_tracking:4,unblock_scan:3`, so a valid top list is downgraded to `top=unknown`. The defect dates from the original PR, the last run did not touch it, and it is still unfixed.\n  WHY: On any real poll/review job, `gh-call-counter-summary --steps <job>` prints `GH_PAT_STEP_CALLS job=<job> top=unknown` instead of the ranking, and `gh_pat_budget end` logs the same. That defeats per-step attribution and the linked issue's rollout step (\"After 24 hours of `GH_PAT_STEP_CALLS` data, report the top steps\u2026\"). `tests/test_gh_call_counter.py::test_summary_steps_mode_top_five` will fail. Suggested fix: use the ERE `^(none|[A-Za-z0-9_-]+:[0-9]+(,[A-Za-z0-9_-]+:[0-9]+)*)$` in both copies.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "a88f7eb0f33bce6a102a16123413d15ae41c28b26125d60154732cda731e0832",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10572,
+    "run_id": "47019052521",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47019052521",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261203035854_02b6289c00",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10572,
+    "run_id": "47019052521"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-03T03:58:54Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
