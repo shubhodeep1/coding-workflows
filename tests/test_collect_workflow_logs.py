@@ -204,12 +204,22 @@ def test_extract_failure_point_labels_jobs_that_never_ran_a_step():
 	setup_only = collector.extract_failure_point(
 		[{"name": "build", "conclusion": "failure", "steps": [{"name": "Set up job", "conclusion": "success"}]}]
 	)
-	assert setup_only == {"job_name": "build", "step_name": None}
+	assert setup_only == {
+		"job_name": "build",
+		"step_name": None,
+		"terminal_step": "Set up job",
+		"terminal_step_conclusion": "success",
+	}
 
 	startup = collector.extract_failure_point(
 		[{"name": "build", "conclusion": "failure", "steps": [{"name": "a", "conclusion": "startup_failure"}]}]
 	)
-	assert startup == {"job_name": "build", "step_name": None}
+	assert startup == {
+		"job_name": "build",
+		"step_name": None,
+		"terminal_step": "a",
+		"terminal_step_conclusion": "startup_failure",
+	}
 
 	precedence = collector.extract_failure_point(
 		[
@@ -4327,6 +4337,395 @@ def test_runner_wait_family_aggregate() -> None:
 	assert report["summary"]["p50_duration_seconds"] == 10.0
 	empty = collector.build_report(["owner/repo"], [], [])
 	assert empty["summary"]["runner_wait_by_family"] == {}
+
+
+
+def test_extract_failure_point_attributes_terminal_step_when_no_step_failed():
+	cancelled = collector.extract_failure_point(
+		[
+			{
+				"name": "review / codex-agent",
+				"conclusion": "failure",
+				"steps": [
+					{"name": "Set up job", "conclusion": "success"},
+					{"name": "Run codex", "conclusion": "cancelled"},
+					{"name": "Post job cleanup", "conclusion": "skipped"},
+				],
+			}
+		]
+	)
+	assert cancelled == {
+		"job_name": "review / codex-agent",
+		"step_name": None,
+		"terminal_step": "Run codex",
+		"terminal_step_conclusion": "cancelled",
+	}
+
+	timed_out = collector.extract_failure_point(
+		[
+			{
+				"name": "build",
+				"conclusion": "failure",
+				"steps": [
+					{"name": "checkout", "conclusion": "success"},
+					{"name": "compile", "conclusion": "TIMED_OUT"},
+					{"name": "upload", "conclusion": "success"},
+					{"name": "never", "conclusion": None},
+				],
+			}
+		]
+	)
+	assert timed_out["step_name"] is None
+	assert timed_out["terminal_step"] == "compile"
+	assert timed_out["terminal_step_conclusion"] == "timed_out"
+
+
+def test_extract_failure_point_terminal_step_falls_back_to_last_ran_step():
+	point = collector.extract_failure_point(
+		[
+			{
+				"name": "build",
+				"conclusion": "failure",
+				"steps": [
+					{"name": "first", "conclusion": "success"},
+					{"name": "second", "conclusion": "Success"},
+					{"name": "third", "conclusion": "skipped"},
+					{"name": "fourth", "conclusion": None},
+				],
+			}
+		]
+	)
+	assert point == {
+		"job_name": "build",
+		"step_name": None,
+		"terminal_step": "second",
+		"terminal_step_conclusion": "success",
+	}
+	assert collector._terminal_step_of_job({"steps": [{"name": "a", "conclusion": "skipped"}]}) == (None, None)
+	assert collector._terminal_step_of_job({"steps": None}) == (None, None)
+	assert collector._terminal_step_of_job(
+		{"steps": [{"name": "x", "conclusion": "cancelled"}, "not-a-dict"]}
+	) == ("x", "cancelled")
+
+
+def test_extract_failure_point_real_failed_step_and_pre_runner_omit_terminal_step():
+	real = collector.extract_failure_point(
+		[
+			{
+				"name": "lint",
+				"conclusion": "failure",
+				"steps": [
+					{"name": "setup", "conclusion": "success"},
+					{"name": "run lint", "conclusion": "failure"},
+					{"name": "cleanup", "conclusion": "cancelled"},
+				],
+			}
+		]
+	)
+	assert real == {"job_name": "lint", "step_name": "run lint"}
+	pre_runner = collector.extract_failure_point([{"name": "build", "conclusion": "failure", "steps": []}])
+	assert pre_runner == {"job_name": "build", "step_name": "pre_runner_failure"}
+	assert collector.extract_failure_point([]) == {"job_name": None, "step_name": None}
+
+
+def _terminal_step_test_run(run_id: int, **overrides: object) -> dict:
+	run = {
+		"id": run_id,
+		"name": "AI Review Autofix",
+		"path": ".github/workflows/review_autofix.yml",
+		"status": "completed",
+		"conclusion": "failure",
+		"event": "push",
+		"run_attempt": 1,
+		"created_at": "2026-04-10T13:00:00Z",
+		"run_started_at": "2026-04-10T13:00:30Z",
+		"updated_at": "2026-04-10T13:05:30Z",
+		"_workflow_family": "review_autofix",
+	}
+	run.update(overrides)
+	return run
+
+
+_TERMINAL_STEP_TEST_JOBS = [
+	{
+		"name": "review / codex-agent",
+		"conclusion": "failure",
+		"steps": [
+			{"name": "Set up job", "conclusion": "success"},
+			{"name": "Run codex", "conclusion": "cancelled"},
+			{"name": "Post job cleanup", "conclusion": "skipped"},
+		],
+	}
+]
+
+
+def test_symptom_step_mirrors_terminal_step_only_when_step_name_none():
+	run = _terminal_step_test_run(701)
+	row = collector.compute_run_metrics("owner/repo", run, jobs=_TERMINAL_STEP_TEST_JOBS)
+	assert row["failure_point"]["step_name"] is None
+	assert row["failure_point"]["terminal_step"] == "Run codex"
+	assert row["symptom_step"] == "Run codex"
+
+	real = collector.compute_run_metrics(
+		"owner/repo",
+		run,
+		jobs=[{"name": "lint", "conclusion": "failure", "steps": [{"name": "run lint", "conclusion": "failure"}]}],
+	)
+	assert real["symptom_step"] == "run lint"
+	assert collector._symptom_step_from_row(
+		{"failure_point": {"job_name": "j", "step_name": "s", "terminal_step": "t"}}
+	) == "s"
+	assert collector._symptom_step_from_row(
+		{"failure_point": {"job_name": "j", "step_name": None, "terminal_step": "t"}}
+	) == "t"
+	# A tampered non-string cached terminal_step never reaches symptom_step.
+	assert collector._symptom_step_from_row(
+		{"failure_point": {"job_name": "j", "step_name": None, "terminal_step": ["x"]}}
+	) is None
+	assert collector._symptom_step_from_row({"failure_point": None}) is None
+
+	trusted = dict(row, origin_trust="trusted")
+	collector._apply_root_failure_class_from_full_logs(trusted, [])
+	assert trusted["symptom_step"] == "Run codex"
+
+	fork = dict(row, origin_trust="fork")
+	fork["failure_point"] = dict(row["failure_point"])
+	collector._apply_root_failure_class_from_full_logs(fork, [])
+	assert fork["symptom_step"] is None
+	assert collector._apply_untrusted_origin_exclusion(fork) is True
+	assert fork["failure_point"] == {"job_name": None, "step_name": None}
+	assert fork["symptom_step"] is None
+
+
+def test_cached_row_needs_terminal_step_backfill_gate():
+	gate = collector._cached_row_needs_terminal_step_backfill
+	failure_run = _terminal_step_test_run(702)
+	stale = {"failure_point": {"job_name": "review / codex-agent", "step_name": None}}
+	assert gate(failure_run, stale, 0) is True
+	assert gate(failure_run, stale, collector.WORKFLOW_LOG_CACHE_TERMINAL_STEP_FAILURE_POINT_VERSION) is False
+	assert gate(_terminal_step_test_run(702, conclusion="success"), stale, 0) is False
+	assert gate(_terminal_step_test_run(702, conclusion="cancelled"), stale, 0) is False
+	assert gate(_terminal_step_test_run(0), stale, 0) is False
+	assert gate(failure_run, None, 0) is False
+	assert gate(failure_run, {"failure_point": None}, 0) is False
+	assert gate(failure_run, {"failure_point": {"job_name": "lint", "step_name": "run lint"}}, 0) is False
+	assert gate(failure_run, {"failure_point": {"job_name": "b", "step_name": "pre_runner_failure"}}, 0) is False
+	assert gate(failure_run, {"failure_point": {"job_name": None, "step_name": None}}, 0) is False
+	assert gate(
+		failure_run,
+		{"failure_point": {"job_name": "j", "step_name": None, "terminal_step": None}},
+		0,
+	) is False
+
+
+def _run_main_with_cached_terminal_step_row(
+	cached_row: dict,
+	cached_run: dict,
+	extra_repo_cache: dict,
+	jobs_result: object,
+) -> tuple[dict, dict, dict]:
+	with tempfile.TemporaryDirectory(prefix="collector-terminal-step-cache-test-") as td:
+		report_file = Path(td) / "report.json"
+		repo_cache = {
+			"runs_etag": 'W/"cached"',
+			"runs_window_start": "2026-04-01T00:00:00Z",
+			"jobs_seen_set": [cached_run["id"]],
+			"cancelled_jobs_seen_set": [],
+			"cancelled_failure_point_version": collector.WORKFLOW_LOG_CACHE_CANCELLED_FAILURE_POINT_VERSION,
+			"logs_seen_set": [],
+			"last_updated": "2026-04-11T00:00:00Z",
+			"runs_snapshot": [cached_run],
+			"rows_snapshot": [cached_row],
+		}
+		repo_cache.update(extra_repo_cache)
+		cache_payload = {"schema_version": "v1", "repositories": {"owner/repo": repo_cache}}
+
+		orig_cache_read = collector._cache_read_context
+		orig_cache_write = collector._cache_write_context
+		orig_list_runs = collector.list_runs_for_repo
+		orig_list_jobs = collector.list_jobs_for_run
+
+		calls = {"jobs": 0}
+		persisted: dict[str, dict] = {}
+
+		def fake_cache_read_context(**_: object):
+			return cache_payload, None, None
+
+		def fake_cache_write_context(**kwargs: object):
+			payload = kwargs.get("payload")
+			if isinstance(payload, dict):
+				persisted["payload"] = payload
+			return True
+
+		def fake_list_runs_for_repo(*args: object, **kwargs: object):
+			return [], False, {"not_modified": True, "etag": 'W/"cached"', "status_code": 304}
+
+		def fake_list_jobs_for_run(*args: object, **kwargs: object):
+			calls["jobs"] += 1
+			if isinstance(jobs_result, Exception):
+				raise jobs_result
+			return jobs_result
+
+		collector._cache_read_context = fake_cache_read_context
+		collector._cache_write_context = fake_cache_write_context
+		collector.list_runs_for_repo = fake_list_runs_for_repo
+		collector.list_jobs_for_run = fake_list_jobs_for_run
+		try:
+			rc = collector.main(
+				[
+					"--repo",
+					"owner/repo",
+					"--since",
+					"2026-04-01T00:00:00Z",
+					"--max-log-runs",
+					"0",
+					"--output",
+					str(report_file),
+				]
+			)
+		finally:
+			collector._cache_read_context = orig_cache_read
+			collector._cache_write_context = orig_cache_write
+			collector.list_runs_for_repo = orig_list_runs
+			collector.list_jobs_for_run = orig_list_jobs
+
+		assert rc == 0
+		report = json.loads(report_file.read_text(encoding="utf-8"))
+		return calls, report, persisted["payload"]["repositories"]["owner/repo"]
+
+
+def test_main_refetches_failure_row_for_terminal_step_backfill():
+	cached_run = _terminal_step_test_run(703)
+	stale_row = collector.compute_run_metrics("owner/repo", cached_run, jobs=[])
+	stale_row["failure_point"] = {"job_name": "review / codex-agent", "step_name": None}
+	stale_row["symptom_step"] = None
+
+	calls, report, persisted_repo = _run_main_with_cached_terminal_step_row(
+		stale_row, cached_run, {}, _TERMINAL_STEP_TEST_JOBS
+	)
+	assert calls == {"jobs": 1}
+	expected_point = {
+		"job_name": "review / codex-agent",
+		"step_name": None,
+		"terminal_step": "Run codex",
+		"terminal_step_conclusion": "cancelled",
+	}
+	assert report["runs"][0]["failure_point"] == expected_point
+	assert report["runs"][0]["symptom_step"] == "Run codex"
+	assert persisted_repo["terminal_step_failure_point_version"] == 1
+	assert persisted_repo["rows_snapshot"][0]["failure_point"] == expected_point
+
+	# A failed backfill fetch keeps the cached failure_point instead of wiping it.
+	calls, report, persisted_repo = _run_main_with_cached_terminal_step_row(
+		stale_row, cached_run, {}, RuntimeError("jobs api down")
+	)
+	assert calls == {"jobs": 1}
+	assert report["runs"][0]["failure_point"] == {"job_name": "review / codex-agent", "step_name": None}
+	assert report["runs"][0]["jobs_fetch_status"] == "failure"
+	# The marker is held back (omitted, as none was stored) so a later run retries.
+	assert "terminal_step_failure_point_version" not in persisted_repo
+	assert persisted_repo["rows_snapshot"][0]["failure_point"] == {
+		"job_name": "review / codex-agent",
+		"step_name": None,
+	}
+	assert collector._cached_row_needs_terminal_step_backfill(
+		cached_run,
+		persisted_repo["rows_snapshot"][0],
+		collector._to_int(persisted_repo.get("terminal_step_failure_point_version"), 0),
+	) is True
+
+	# An untrusted live run still ends with a cleared failure_point.
+	fork_run = _terminal_step_test_run(703, event="pull_request")
+	calls, report, _ = _run_main_with_cached_terminal_step_row(
+		stale_row, fork_run, {}, _TERMINAL_STEP_TEST_JOBS
+	)
+	assert report["runs"][0]["failure_point"] == {"job_name": None, "step_name": None}
+	assert report["runs"][0]["symptom_step"] is None
+
+
+def test_main_terminal_step_backfill_keeps_cached_log_fields():
+	cached_run = _terminal_step_test_run(705)
+	stale_row = collector.compute_run_metrics("owner/repo", cached_run, jobs=[])
+	stale_row["failure_point"] = {"job_name": "review / codex-agent", "step_name": None}
+	stale_row["symptom_step"] = None
+	stale_row["log_excerpts"] = [{"step_name": "Run codex", "excerpt": "boom"}]
+	stale_row["cost_telemetry"] = {"total_cost_usd": 0.5}
+	stale_row["reviewer_findings"] = [{"lens": "CORRECTNESS"}]
+	stale_row["log_download_status"] = "cached"
+
+	for jobs_result in (_TERMINAL_STEP_TEST_JOBS, RuntimeError("jobs api down")):
+		calls, report, persisted_repo = _run_main_with_cached_terminal_step_row(
+			stale_row, cached_run, {}, jobs_result
+		)
+		assert calls == {"jobs": 1}
+		for row in (report["runs"][0], persisted_repo["rows_snapshot"][0]):
+			assert row["log_excerpts"] == [{"step_name": "Run codex", "excerpt": "boom"}]
+			assert row["cost_telemetry"] == {"total_cost_usd": 0.5}
+			assert row["reviewer_findings"] == [{"lens": "CORRECTNESS"}]
+			assert row["log_download_status"] == "cached"
+
+	# Untrusted live runs still have the carried log data stripped.
+	fork_run = _terminal_step_test_run(705, event="pull_request")
+	_, report, _ = _run_main_with_cached_terminal_step_row(
+		stale_row, fork_run, {}, _TERMINAL_STEP_TEST_JOBS
+	)
+	assert "log_excerpts" not in report["runs"][0]
+	assert "cost_telemetry" not in report["runs"][0]
+	assert report["runs"][0]["log_download_status"] == "excluded_untrusted_origin"
+
+
+def test_main_terminal_step_backfill_breaker_stops_after_first_failed_refetch():
+	runs = [_terminal_step_test_run(706), _terminal_step_test_run(707)]
+	rows = []
+	for run in runs:
+		row = collector.compute_run_metrics("owner/repo", run, jobs=[])
+		row["failure_point"] = {"job_name": "review / codex-agent", "step_name": None}
+		row["symptom_step"] = None
+		rows.append(row)
+
+	calls, report, persisted_repo = _run_main_with_cached_terminal_step_row(
+		rows[0],
+		runs[0],
+		{"jobs_seen_set": [706, 707], "runs_snapshot": runs, "rows_snapshot": rows},
+		RuntimeError("jobs api down"),
+	)
+	# Only the first stale row is refetched; the second is reused as cached.
+	assert calls == {"jobs": 1}
+	assert len(report["runs"]) == 2
+	for run_row in report["runs"]:
+		assert run_row["failure_point"] == {"job_name": "review / codex-agent", "step_name": None}
+	assert "terminal_step_failure_point_version" not in persisted_repo
+	for cached_row in persisted_repo["rows_snapshot"]:
+		assert "terminal_step" not in cached_row["failure_point"]
+
+	# With a healthy jobs endpoint every stale row is backfilled in one run.
+	calls, report, persisted_repo = _run_main_with_cached_terminal_step_row(
+		rows[0],
+		runs[0],
+		{"jobs_seen_set": [706, 707], "runs_snapshot": runs, "rows_snapshot": rows},
+		_TERMINAL_STEP_TEST_JOBS,
+	)
+	assert calls == {"jobs": 2}
+	assert all(r["failure_point"].get("terminal_step") == "Run codex" for r in report["runs"])
+	assert persisted_repo["terminal_step_failure_point_version"] == 1
+
+
+def test_main_reuses_failure_row_at_current_terminal_step_version():
+	cached_run = _terminal_step_test_run(704)
+	cached_row = collector.compute_run_metrics("owner/repo", cached_run, jobs=[])
+	cached_row["failure_point"] = {"job_name": "review / codex-agent", "step_name": None}
+	cached_row["symptom_step"] = None
+
+	calls, report, persisted_repo = _run_main_with_cached_terminal_step_row(
+		cached_row,
+		cached_run,
+		{"terminal_step_failure_point_version": collector.WORKFLOW_LOG_CACHE_TERMINAL_STEP_FAILURE_POINT_VERSION},
+		_TERMINAL_STEP_TEST_JOBS,
+	)
+	assert calls == {"jobs": 0}
+	assert report["runs"][0]["failure_point"] == {"job_name": "review / codex-agent", "step_name": None}
+	assert report["runs"][0]["jobs_fetch_status"] == "cached"
+	assert persisted_repo["terminal_step_failure_point_version"] == 1
 
 
 def main() -> int:
