@@ -64,6 +64,9 @@ FAKE_GH = textwrap.dedent(
 		entry = fixtures[key]
 		if entry.get("rc", 0) != 0:
 			sys.exit(entry["rc"])
+		if "raw" in entry:
+			sys.stdout.write(entry["raw"])
+			sys.exit(0)
 		body = json.dumps(entry.get("body", {}))
 		if jq is not None:
 			out = subprocess.run(["jq", "-r", jq], input=body, capture_output=True, text=True)
@@ -2094,6 +2097,242 @@ def test_sweep_unmarked_head_is_not_handed_back_when_syncing_is_off(fake_gh, tmp
 		assert f"REVIEW_FINAL_CI_BASE_SYNC pr=1 head={SHA} outcome=skipped reason={reason}" in result.stdout, result.stdout + result.stderr
 		assert "stale_workflow=" not in result.stdout and "REVIEW_FINAL_CI_FAILED" not in result.stdout
 		assert _puts(calls) == [] and _dispatches(calls) == [] and _posted_bodies(calls) == []
+
+
+# --- failures inherited from a red base ---------------------------------------
+
+
+BASE_RUN = 900
+INHERITED_PR = {"state": "open", "head": {"sha": SHA, "ref": "ai/issue-7", "repo": {"full_name": INFRA_REPO}}, "base": {"ref": "main"}}
+RED_BASE_RUNS = [
+	{"id": 800, "event": "push", "head_branch": "main", "conclusion": "success", "created_at": "2026-12-01T20:00:00Z",
+		"run_started_at": "2026-12-01T20:00:00Z", "updated_at": "2026-12-01T20:30:00Z"},
+	{"id": BASE_RUN, "event": "push", "head_branch": "main", "conclusion": "failure", "created_at": "2026-12-01T23:00:00Z",
+		"run_started_at": "2026-12-01T23:00:00Z", "updated_at": "2026-12-01T23:54:00Z"},
+	{"id": 950, "event": "workflow_dispatch", "head_branch": "main", "conclusion": "success", "created_at": "2026-12-02T01:00:00Z",
+		"run_started_at": "2026-12-02T01:00:00Z", "updated_at": "2026-12-02T01:30:00Z"},
+]
+POLLUTED = "tests/test_review_prepush_test_gate.py::test_acceptance_fetch_reads_the_newest_trusted_plan_comment"
+
+
+def _test_job(name: str, job_id: int, conclusion: str = "failure", failed_steps: tuple[str, ...] = ("Run tests",)) -> dict:
+	steps = [{"name": "Checkout", "conclusion": "success"}]
+	steps += [{"name": step, "conclusion": "failure"} for step in failed_steps]
+	return {**_job(name, job_id, conclusion), "steps": steps}
+
+
+def _pytest_log(*failed: str) -> str:
+	lines = ["2026-12-02T00:00:01.0000000Z collected 4000 items", "2026-12-02T00:00:02.0000000Z FAILING is a word in prose"]
+	lines += [f"2026-12-02T00:00:03.0000000Z FAILED {test} - AssertionError: boom" for test in failed]
+	return "\n".join(lines) + "\n"
+
+
+def _inherited_fixtures(*, pr_tests: tuple[str, ...] = (POLLUTED,), base_tests: tuple[str, ...] = (POLLUTED,),
+		base_runs: list | None = None, pr_jobs: list | None = None, base_jobs: list | None = None, comments: list | None = None) -> dict:
+	repo = f"repos/{INFRA_REPO}"
+	pr_jobs = pr_jobs if pr_jobs is not None else [
+		_test_job("tests-promote-stall-and-review", 11), _test_job("static-checks", 12, "success", ()),
+		_test_job("lint", 13, "failure", ("Require every CI job to succeed",)), _job("final-ci-failed", 14, None, "in_progress")]
+	base_jobs = base_jobs if base_jobs is not None else [
+		_test_job("tests-promote-stall-and-review", 21), _test_job("lint", 23, "failure", ("Require every CI job to succeed",))]
+	return {
+		f"{repo}/pulls/7": {"body": INHERITED_PR},
+		f"{repo}/issues/7/comments": {"body": comments or []},
+		f"{repo}/{JOBS_KEY}": {"body": {"total_count": len(pr_jobs), "jobs": pr_jobs}},
+		f"{repo}/check-runs/": {"body": [{"message": "Process completed with exit code 1.", "annotation_level": "failure"}]},
+		f"{repo}/actions/workflows/ci.yml/runs": {"body": {"workflow_runs": base_runs if base_runs is not None else RED_BASE_RUNS}},
+		f"{repo}/actions/runs/{BASE_RUN}/jobs": {"body": {"total_count": len(base_jobs), "jobs": base_jobs}},
+		f"{repo}/actions/jobs/11/logs": {"raw": _pytest_log(*pr_tests)},
+		f"{repo}/actions/jobs/21/logs": {"raw": _pytest_log(*base_tests)},
+	}
+
+
+def _inherited_failed(fake_gh, fixtures: dict, env: dict | None = None):
+	return _failed(fake_gh, fixtures, {**INFRA_ENV, **(env or {})})
+
+
+def test_failure_inherited_from_a_red_base_is_not_sent_back_to_review(fake_gh) -> None:
+	result, calls = _inherited_failed(fake_gh, _inherited_fixtures(base_tests=(POLLUTED, "tests/test_other.py::test_two")))
+	out = result.stdout + result.stderr
+	assert (f"REVIEW_FINAL_CI_FAILED pr=7 head={SHA} outcome=inherited_deferred reason=base_red "
+		f"base_run={BASE_RUN} tests=1") in result.stdout, out
+	assert _dispatches(calls) == []
+	bodies = _posted_bodies(calls)
+	assert len(bodies) == 1, out
+	assert bodies[0].endswith(f"<!-- ai:final-ci-inherited:v1 pr=7 head={SHA} base_run={BASE_RUN} -->")
+	assert "ai:final-ci-failed:v1" not in bodies[0] and f"/actions/runs/{BASE_RUN}" in bodies[0]
+
+
+def test_cancelled_jobs_in_the_red_base_run_do_not_block_the_comparison(fake_gh) -> None:
+	base_jobs = [_test_job("tests-promote-stall-and-review", 21), _test_job("orchestrate-poll (2)", 22, "cancelled", ()),
+		_test_job("lint", 23, "failure", ("Require every CI job to succeed",))]
+	result, calls = _inherited_failed(fake_gh, _inherited_fixtures(base_jobs=base_jobs))
+	assert "outcome=inherited_deferred reason=base_red" in result.stdout, result.stdout + result.stderr
+	assert _dispatches(calls) == []
+
+
+def test_the_same_test_in_another_shard_of_the_base_run_is_inherited(fake_gh) -> None:
+	# Run 46788698933 failed in `tests-system-python (8)`; main's red run 46811650319 in `(16)`.
+	pr_jobs = [_test_job("tests-system-python (8)", 11, "failure", ("System-Python test shard",)),
+		_test_job("lint", 13, "failure", ("Require every CI job to succeed",)), _job("final-ci-failed", 14, None, "in_progress")]
+	base_jobs = [_test_job("tests-system-python (3)", 20, "failure", ("System-Python test shard",)),
+		_test_job("tests-system-python (16)", 21, "failure", ("System-Python test shard",)),
+		_test_job("tests-sandbox-python (8)", 22, "failure", ("System-Python test shard",))]
+	fixtures = _inherited_fixtures(pr_jobs=pr_jobs, base_jobs=base_jobs)
+	fixtures[f"repos/{INFRA_REPO}/actions/jobs/20/logs"] = {"raw": _pytest_log("tests/test_other.py::test_two")}
+	result, calls = _inherited_failed(fake_gh, fixtures)
+	assert f"outcome=inherited_deferred reason=base_red base_run={BASE_RUN} tests=1" in result.stdout, result.stdout + result.stderr
+	# The other job family's log is never read.
+	assert not any("actions/jobs/22/logs" in arg for call in calls for arg in call)
+	# The same shard number in another job family does not vouch for it.
+	other = _inherited_fixtures(pr_jobs=pr_jobs, base_jobs=[_test_job("tests-sandbox-python (8)", 21, "failure", ("System-Python test shard",))])
+	result, _calls = _inherited_failed(fake_gh, other)
+	assert "outcome=redispatched" in result.stdout and "inherited_deferred" not in result.stdout
+
+
+def test_inherited_marker_is_posted_once_per_head(fake_gh) -> None:
+	marker = {"user": {"login": "github-actions[bot]", "type": "Bot"}, "author_association": "NONE",
+		"body": f"x\n\n<!-- ai:final-ci-inherited:v1 pr=7 head={SHA} base_run=1 -->"}
+	result, calls = _inherited_failed(fake_gh, _inherited_fixtures(comments=[marker]))
+	assert "outcome=inherited_deferred" in result.stdout, result.stdout + result.stderr
+	assert _posted_bodies(calls) == [] and _dispatches(calls) == []
+
+
+@pytest.mark.parametrize(("case", "overrides", "env"), [
+	("own test also fails", {"pr_tests": (POLLUTED, "tests/test_mine.py::test_new")}, {}),
+	("no test named", {"pr_tests": ()}, {}),
+	("capped test list", {"pr_tests": tuple(f"tests/test_a.py::test_{n}" for n in range(20)),
+		"base_tests": tuple(f"tests/test_a.py::test_{n}" for n in range(20))}, {}),
+	("base green again", {"base_runs": RED_BASE_RUNS + [{"id": 990, "event": "schedule", "head_branch": "main",
+		"conclusion": "success", "created_at": "2026-12-02T04:30:00Z", "run_started_at": "2026-12-02T04:30:00Z",
+		"updated_at": "2026-12-02T05:00:00Z"}]}, {}),
+	("base never red", {"base_runs": RED_BASE_RUNS[:1]}, {}),
+	("job green on base", {"base_jobs": [_test_job("tests-system-python", 21)]}, {}),
+	("another step failed on base", {"base_jobs": [_test_job("tests-promote-stall-and-review", 21, "failure", ("Install",))]}, {}),
+	("two failed steps", {"pr_jobs": [_test_job("tests-promote-stall-and-review", 11, "failure", ("Run tests", "Upload"))]}, {}),
+	("a cancelled job", {"pr_jobs": [_test_job("tests-promote-stall-and-review", 11), _test_job("orchestrate-poll (1)", 15, "cancelled", ())]}, {}),
+	("switch off", {}, {"FINAL_CI_INHERITED_FAILURE_ENABLED": "false"}),
+	("switch invalid", {}, {"FINAL_CI_INHERITED_FAILURE_ENABLED": "maybe"}),
+	("sweep sync off", {}, {"FINAL_CI_SWEEP_BASE_SYNC_ENABLED": "false"}),
+	("sweep sync cap zero", {}, {"FINAL_CI_SWEEP_BASE_SYNC_MAX": "0"}),
+	("no run id", {}, {"FINAL_CI_FAILED_RUN_ID": ""}),
+])
+def test_anything_but_a_clean_inherited_failure_keeps_the_hand_back(fake_gh, case: str, overrides: dict, env: dict) -> None:
+	result, calls = _inherited_failed(fake_gh, _inherited_fixtures(**overrides), env)
+	out = result.stdout + result.stderr
+	assert "outcome=redispatched" in result.stdout, f"{case}: {out}"
+	assert "inherited_deferred" not in result.stdout, case
+	bodies = _posted_bodies(calls)
+	assert len(bodies) == 1 and f"<!-- ai:final-ci-failed:v1 pr=7 head={SHA} -->" in bodies[0], case
+
+
+@pytest.mark.parametrize("broken", ["actions/workflows/ci.yml/runs", f"actions/runs/{BASE_RUN}/jobs", "actions/jobs/11/logs", "actions/jobs/21/logs"])
+def test_inherited_check_read_failure_keeps_the_hand_back(fake_gh, broken: str) -> None:
+	fixtures = _inherited_fixtures()
+	fixtures[f"repos/{INFRA_REPO}/{broken}"] = {"rc": 1}
+	result, _calls = _inherited_failed(fake_gh, fixtures)
+	assert "outcome=redispatched" in result.stdout and "inherited_deferred" not in result.stdout, result.stdout + result.stderr
+
+
+def test_inherited_deferral_only_where_the_sweep_can_pick_it_up(fake_gh) -> None:
+	for pull in ({**INHERITED_PR, "base": {"ref": "ai/issue-3"}},
+			{**INHERITED_PR, "head": {**INHERITED_PR["head"], "repo": {"full_name": "fork/coding-workflows"}}}):
+		fixtures = _inherited_fixtures()
+		fixtures[f"repos/{INFRA_REPO}/pulls/7"] = {"body": pull}
+		result, calls = _inherited_failed(fake_gh, fixtures)
+		assert "outcome=redispatched" in result.stdout, result.stdout + result.stderr
+		assert not any("classify-inherited" in arg or "/logs" in arg for call in calls for arg in call)
+	other = {key.replace(INFRA_REPO, "other/repo"): value for key, value in _inherited_fixtures().items()}
+	result, _calls = _failed(fake_gh, other, {**INFRA_ENV, "REPOSITORY": "other/repo"})
+	assert "outcome=redispatched" in result.stdout and "inherited_deferred" not in result.stdout
+
+
+def test_inherited_check_runs_after_the_infra_check_and_before_the_failed_marker() -> None:
+	script = (SCRIPTS / "review_final_ci_failed.sh").read_text(encoding="utf-8")
+	main = script[script.index("review_final_ci_failed_main()\n{"):]
+	infra = main.index('review_final_ci_failed_log infra_rerun_deferred')
+	inherited = main.index('review_final_ci_failed_inherited_verdict "${final_ci_failed_base_ref}"')
+	failed_marker = main.index("body=\"$(printf '**The final CI run failed on head")
+	assert infra < inherited < failed_marker
+	# A marker that cannot be posted falls through to the hand-back.
+	assert main.index("Could not post the inherited-failure marker") < failed_marker
+
+
+def test_a_later_attempt_is_classified_on_its_own_jobs(fake_gh) -> None:
+	fixtures = _inherited_fixtures()
+	jobs = fixtures.pop(f"repos/{INFRA_REPO}/{JOBS_KEY}")
+	fixtures[f"repos/{INFRA_REPO}/actions/runs/555/attempts/2/jobs"] = jobs
+	result, calls = _inherited_failed(fake_gh, fixtures, {"FINAL_CI_FAILED_RUN_ATTEMPT": "2"})
+	assert "outcome=inherited_deferred reason=base_red" in result.stdout, result.stdout + result.stderr
+	assert _dispatches(calls) == []
+
+
+def test_ci_workflow_passes_the_inherited_failure_switch() -> None:
+	text = (REPO_ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+	job = text[text.index("\n  final-ci-failed:\n"):]
+	assert "FINAL_CI_INHERITED_FAILURE_ENABLED: ${{ vars.FINAL_CI_INHERITED_FAILURE_ENABLED || 'true' }}" in job
+	assert "      actions: write\n" in job
+	sweep = (SCRIPTS / "review_final_ci_sweep.sh").read_text(encoding="utf-8")
+	assert "FINAL_CI_INHERITED_FAILURE_ENABLED=false \\\n" in sweep
+
+
+def _inherited_marker_comment(head: str = SHA) -> dict:
+	return {"user": {"login": "github-actions[bot]", "type": "Bot"}, "author_association": "NONE",
+		"body": f"inherited\n\n<!-- ai:final-ci-inherited:v1 pr=1 head={head} base_run={BASE_RUN} -->"}
+
+
+RED_MAIN_PUSH = {"head_sha": "9" * 40, "head_branch": "main", "event": "push", "status": "completed", "conclusion": "failure",
+	"path": ".github/workflows/ci.yml", "created_at": "2026-11-17T08:00:00Z"}
+
+
+def test_sweep_waits_for_an_inherited_head_that_already_carries_the_red_base(fake_gh, tmp_path: Path) -> None:
+	fixtures = _stale_sync_fixtures([_inherited_marker_comment()], base="main", ahead_by=0)
+	fixtures[LISTING_KEY]["body"]["workflow_runs"].append(RED_MAIN_PUSH)
+	result, calls = _sweep_one(fake_gh, tmp_path, fixtures)
+	out = result.stdout + result.stderr
+	assert f"REVIEW_FINAL_CI_BASE_SYNC pr=1 head={SHA} outcome=skipped reason=base_red base=main behind_by=0 inherited=waiting" in result.stdout, out
+	assert "REVIEW_FINAL_CI_FAILED" not in result.stdout
+	assert _posted_bodies(calls) == [] and _dispatches(calls) == [] and _puts(calls) == []
+
+
+def test_sweep_syncs_an_inherited_head_once_the_base_is_green(fake_gh, tmp_path: Path) -> None:
+	fixtures = _stale_sync_fixtures([_inherited_marker_comment()], base="main")
+	fixtures[f"repos/{REPO}/pulls/1"]["body"]["head"]["sha"] = MERGE_SHA
+	result, calls = _sweep_one(fake_gh, tmp_path, fixtures)
+	out = result.stdout + result.stderr
+	assert f"REVIEW_FINAL_CI_BASE_SYNC pr=1 head={SHA} outcome=synced" in result.stdout, out
+	assert len(_puts(calls)) == 1
+	assert "REVIEW_FINAL_CI_FAILED" not in result.stdout
+
+
+@pytest.mark.parametrize(("case", "reason"), [
+	("up_to_date_green_base", "outcome=skipped reason=up_to_date stale_workflow=handed_back"),
+	("max_syncs", "outcome=skipped reason=max_syncs syncs=3 max=3 stale_workflow=handed_back"),
+	("cap_zero", "outcome=skipped reason=cap_zero stale_workflow=handed_back"),
+])
+def test_sweep_hands_an_inherited_head_back_when_it_cannot_sync(fake_gh, tmp_path: Path, case: str, reason: str) -> None:
+	env = {}
+	if case == "up_to_date_green_base":
+		fixtures = _stale_sync_fixtures([_inherited_marker_comment()], base="main", ahead_by=0)
+	elif case == "max_syncs":
+		fixtures = _stale_sync_fixtures(SYNC_MARKERS + [_inherited_marker_comment()])
+	else:
+		fixtures = _stale_sync_fixtures([_inherited_marker_comment()])
+		env["FINAL_CI_SWEEP_BASE_SYNC_MAX"] = "0"
+	result, calls = _sweep_one(fake_gh, tmp_path, fixtures, env)
+	out = result.stdout + result.stderr
+	assert f"REVIEW_FINAL_CI_BASE_SYNC pr=1 head={SHA} {reason}" in result.stdout, out
+	assert f"REVIEW_FINAL_CI_FAILED pr=1 head={SHA} outcome=redispatched workflow=internal-review.yml" in result.stdout, out
+	bodies = _posted_bodies(calls)
+	assert len(bodies) == 1 and f"<!-- ai:final-ci-failed:v1 pr=1 head={SHA} -->" in bodies[0]
+
+
+def test_stale_switch_off_does_not_hand_an_inherited_head_back(fake_gh, tmp_path: Path) -> None:
+	fixtures = _stale_sync_fixtures([_inherited_marker_comment()], base="main", ahead_by=0)
+	fixtures[LISTING_KEY]["body"]["workflow_runs"].append(RED_MAIN_PUSH)
+	result, calls = _sweep_one(fake_gh, tmp_path, fixtures, {"FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED": "false"})
+	assert "inherited=waiting" in result.stdout and "stale_workflow_sync_disabled" not in result.stdout, result.stdout + result.stderr
+	assert _posted_bodies(calls) == []
 
 
 # --- Release-gate hold of a full final CI (issue #10266) ---
