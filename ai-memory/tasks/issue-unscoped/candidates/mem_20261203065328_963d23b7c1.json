@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_skip_ai_marker_rule.py:157-163 | severity=low | confidence=5\n  flagged_by: [google_gemini-3_1-flash-lite, minimax_minimax-m3, z-ai_glm-5_3-flash]\n  PROBLEM: The comment above `assert script.count('GATE_SKIP_RECORDED=\"true\"') == 5` gets the third and fifth skip site labels the wrong way round. It calls the third site workflow_sync_managed (#7128) and the fifth security_pass_clean_same_head (#10516), but in `scripts/review_autofix_step_evaluate_gate.sh` the actual order is line 357 `self_triggered_autofix`, line 660 `terminal_same_head`, line 1040 `security_pass_clean_same_head` (#10516), line 1048 `clean_same_head` (#8952), line 1296 `workflow_sync_managed` (#7128).\n  WHY: Nothing fails at runtime, because the `== 5` count is correct and the test passes (failed_count: 0 on head a1616a8b), but the wrong labels could send a maintainer to the wrong line when they add or remove a skip site. All three reviewers gave severity NIT, mapped here to low, so they did not disagree. anthropic_claude-sonnet-5_5 looked at this issue and chose not to raise it, saying the labels were already out of order before this PR, it is wording only, and the previous round's editor recorded it as not blocking.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- tests/test_skip_ai_marker_rule.py:lines 157-163 | severity=NIT | confidence=5\n  PROBLEM: The comment describing the skip-site count `assert script.count('GATE_SKIP_RECORDED=\"true\"') == 5` lists the skip sites in the wrong order.\n  WHY: The comment swaps the third and fifth skip sites relative to their actual order in `scripts/review_autofix_step_evaluate_gate.sh`, so it misinforms future maintainers and could lead to errors when skip sites are added or removed.\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- tests/test_skip_ai_marker_rule.py:lines 157-162 (comment block above `assert script.count('GATE_SKIP_RECORDED=\"true\"') == 5`) | severity=NIT | confidence=5\n  PROBLEM: The comment labels the third site as workflow_sync_managed (#7128) and the fifth as security_pass_clean_same_head (#10516), but the actual order is line 357 `self_triggered_autofix`, line 660 `terminal_same_head`, line 1040 `security_pass_clean_same_head` (#10516), line 1048 `clean_same_head` (#8952), line 1296 `workflow_sync_managed` (#7128), so those two labels are swapped.\n  WHY: Runtime is not affected, since the `== 5` count is right and the test passes (failed_count: 0), but anyone who adds or removes a site will rely on this comment and be sent to the wrong line.\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_skip_ai_marker_rule.py:lines 157-162 (comment above `assert script.count('GATE_SKIP_RECORDED=\"true\"') == 5` at line 163) | severity=NIT | confidence=5\n  PROBLEM: The comment swaps the third and fifth site labels: it says the third is workflow_sync_managed (#7128) and the fifth is security_pass_clean_same_head (#10516). The actual order is line 357 `self_triggered_autofix`, line 660 `terminal_same_head`, line 1040 `security_pass_clean_same_head` (#10516), line 1048 `clean_same_head` (#8952), line 1296 `workflow_sync_managed` (#7128). Only the fourth label (#8952) is correct.\n  WHY: Nothing fails now, because the count is correct and the test passes (failed_count: 0 on head a1616a8b). The comment is still factually wrong and would mislead a maintainer who adds, removes, or reorders a skip site. The reviewer re-verified this issue from the prior round, where it was recorded as non-blocking because only one reviewer raised it. Suggested minimal fix: reorder the comment so the sites appear in script order (~4 lines changed). HARDENING_RISK_SCORE: 1.\n- HARDENING_SUGGESTION: tests/test_skip_ai_marker_rule.py:lines 156-163, comment above the `== 5` assertion\n  PROBLEM: The site order in the comment does not match the actual order of `GATE_SKIP_RECORDED=\"true\"` sites in scripts/review_autofix_step_evaluate_gate.sh (third and fifth labels swapped).\n  WHY: Suggested minimal fix is to list the sites in script order: self_triggered_autofix, terminal_same_head, security_pass_clean_same_head (#10516), clean_same_head (#8952), workflow_sync_managed (#7128); estimated lines changed: 4; HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "c06f3f5cb077077103696ac1d88f8bcf52b7b2b21ef41537d318c8fe237ff6b7",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10521,
+    "run_id": "47030560841",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "github-actions[bot]",
+    "run_attempt": 1,
+    "run_id": "47030560841",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261203065328_963d23b7c1",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10521,
+    "run_id": "47030560841"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-03T06:53:28Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
