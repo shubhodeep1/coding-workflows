@@ -993,6 +993,11 @@ jobs:
           set -euo pipefail
           PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_memory_learnings_claude_engine.py
 
+      - name: Soft-error analyzer Claude engine tests
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_soft_error_analyzer_claude_engine.py
+
       - name: Merged-PR commit guard hook tests (CLAUDE.md §21)
         env:
           # PR CI only: tolerate template-ahead .claude/ drift the PR caused or

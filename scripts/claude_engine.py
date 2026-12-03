@@ -117,6 +117,8 @@ ROLES: tuple[str, ...] = (
 	"ISSUE_PR_AUDIT",
 	# Monthly repository-learnings extractor (Phase 2, claude-pool-capacity-tiers plan); read profile, OpenRouter fallback.
 	"MEMORY_LEARNINGS",
+	# Release-gate soft-error analyser (Phase 3, Refs #10483); read profile, OpenRouter fallback.
+	"SOFT_ERROR_ANALYZER",
 )
 UTILITY_ROLES: tuple[str, ...] = ("LOG_SUMMARY", "RETRO", "MATERIALITY", "SUMMARISER", "BEHAVIOURAL_SMOKE")
 # Roles whose codex call runs `--sandbox read-only` today keep a read-only
@@ -124,6 +126,7 @@ UTILITY_ROLES: tuple[str, ...] = ("LOG_SUMMARY", "RETRO", "MATERIALITY", "SUMMAR
 READ_ROLES: tuple[str, ...] = ("CLARIFY", "CLARIFY_RESPOND", "SECURITY_JUDGE", "SECURITY_AUDIT", "WORKFLOW_HEAL", "UNBLOCK_JUDGE", "PANEL_REVIEWER", "CS_INVESTIGATE", "ALERT_TRIAGE", "ALERT_BREAK_GLASS_REVIEWER")
 READ_ROLES += ("ISSUE_PR_AUDIT",)
 READ_ROLES += ("MEMORY_LEARNINGS",)
+READ_ROLES += ("SOFT_ERROR_ANALYZER",)
 
 # Capacity tiers (docs/plans/claude-pool-capacity-tiers-remaining-callers-plan.md,
 # Phase 1). Each role uses the pool accounts below its tier's gate; core keeps
@@ -170,7 +173,8 @@ AUDIENCE_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 # the panel's findings on Sonnet 5.5 too; its OpenCode model hint
 # (REVIEW_CONSOLIDATOR_MODEL) is not a claude- slug, so this default applies.
 # The memory learnings extractor (MEMORY_LEARNINGS, utility tier) runs on Sonnet 5.5 as well.
-SONNET_DEFAULT_ROLES: tuple[str, ...] = ("PANEL_REVIEWER", "REVIEW_CONSOLIDATOR", "MEMORY_LEARNINGS")
+# So does the release-gate soft-error analyser (SOFT_ERROR_ANALYZER, utility tier, Refs #10483).
+SONNET_DEFAULT_ROLES: tuple[str, ...] = ("PANEL_REVIEWER", "REVIEW_CONSOLIDATOR", "MEMORY_LEARNINGS", "SOFT_ERROR_ANALYZER")
 
 
 def _role_default(role: str) -> dict[str, str]:
