@@ -111,6 +111,14 @@ def _setup(tmp_path: Path, *, engine: str | None, claude_rc: int = 0, claude_std
 	(pool_dir / "tokens" / "A").write_text("token\n", encoding="utf-8")
 	env["CLAUDE_ENGINE_POOL_DIR"] = str(pool_dir)
 	env["CLAUDE_POOL_REASON_FILE"] = str(workspace / "claude-pool-reason")
+	# The judge refuses a symlinked ai_engine.sh; the shared harness links it.
+	engine_sh = Path(env["SUPPORT_SCRIPTS_DIR"]) / "ai_engine.sh"
+	engine_sh.unlink()
+	engine_sh.write_text((REPO_ROOT / "scripts" / "ai_engine.sh").read_text(encoding="utf-8"), encoding="utf-8")
+	env.pop("AI_ENGINE_FALLBACK_POLICY", None)
+	env["RUNNER_TEMP"] = str(workspace / "runner-temp")
+	(workspace / "runner-temp").mkdir()
+	env["AI_ENGINE_FALLBACK_RECORDS_FILE"] = str(workspace / "fallback-records.tsv")
 	if engine is None:
 		env.pop("AI_ENGINE_RESOLVED_JUDGE_INTERIM", None)
 	else:
@@ -206,22 +214,67 @@ def test_claude_prepare_failure_is_isolation_refusal(tmp_path: Path) -> None:
 	assert not artifact.exists()
 
 
-@pytest.mark.parametrize("reason_token, expected_reason", [(None, "no_credential"), ("broker_not_configured", "no_credential"), ("all_gated", "all_gated")])
-def test_no_pool_account_starts_with_opencode(tmp_path: Path, reason_token: str | None, expected_reason: str) -> None:
+CODEX_ONLY_CALLS = [
+	"prepare-ephemeral|codex",
+	"run|codex|JUDGE_INTERIM|read|model=openai/gpt-5.4|effort=medium|wait=unset",
+	"cleanup",
+]
+
+
+@pytest.mark.parametrize(
+	"reason_token, policy, expected_reason, starts_opencode",
+	[
+		(None, None, "no_credential", False),
+		("broker_not_configured", None, "no_credential", False),
+		(None, "always", "no_credential", True),
+		("all_gated", None, "all_gated", True),
+	],
+)
+def test_no_pool_account_applies_the_fallback_policy(tmp_path: Path, reason_token: str | None, policy: str | None, expected_reason: str, starts_opencode: bool) -> None:
 	workspace, env, _ = _setup(tmp_path, engine="claude")
 	(Path(env["CLAUDE_ENGINE_POOL_DIR"]) / "tokens" / "A").unlink()
 	if reason_token is not None:
 		Path(env["CLAUDE_POOL_REASON_FILE"]).write_text(reason_token + "\n", encoding="utf-8")
+	if policy is not None:
+		env["AI_ENGINE_FALLBACK_POLICY"] = policy
 	result, output, calls, artifact = _run(workspace, env)
 	assert result.returncode == 0, output
 	assert f"AI_ENGINE_FALLBACK role=JUDGE_INTERIM reason={expected_reason}" in result.stderr
-	assert calls == [
-		"prepare-ephemeral|codex",
-		"run|codex|JUDGE_INTERIM|read|model=openai/gpt-5.4|effort=medium|wait=unset",
-		"cleanup",
-	], calls
-	assert "claude_refused" not in output
-	assert json.loads(artifact.read_text(encoding="utf-8"))["remaining_issues"][0]["id"] == "codex-issue"
+	# The fallback is recorded for the job's report step, as in the sandbox.
+	records = Path(env["AI_ENGINE_FALLBACK_RECORDS_FILE"]).read_text(encoding="utf-8")
+	assert f"\tJUDGE_INTERIM\t{expected_reason}\t" in records
+	# No Claude sandbox is prepared without an account, and no capacity wait.
+	assert "AI_ENGINE_CAPACITY_WAIT" not in output
+	if starts_opencode:
+		assert calls == CODEX_ONLY_CALLS, calls
+		assert "claude_refused" not in output
+		assert json.loads(artifact.read_text(encoding="utf-8"))["remaining_issues"][0]["id"] == "codex-issue"
+	else:
+		# Fail closed under the default capacity policy (exit 76).
+		assert calls == [], calls
+		assert "AI_ENGINE_FALLBACK_REFUSED role=JUDGE_INTERIM reason=no_credential" in result.stderr
+		assert "JUDGE_INTERIM_PASS_FAIL reason=claude_refused round=1" in output
+		assert not artifact.exists()
+
+
+def test_no_pool_account_reads_the_roles_tier(tmp_path: Path) -> None:
+	"""The pre-check reads the pool of the role's tier (ai_engine_role_tier), not a fixed one."""
+	text = JUDGE_INTERIM_SCRIPT.read_text(encoding="utf-8")
+	assert "ai_engine_role_tier JUDGE_INTERIM" in text
+	assert "ai_engine_accounts utility" not in text
+	assert "ai_engine_no_account_reason utility" not in text
+
+
+def test_symlinked_engine_helper_is_not_sourced(tmp_path: Path) -> None:
+	workspace, env, _ = _setup(tmp_path, engine="claude")
+	engine_sh = Path(env["SUPPORT_SCRIPTS_DIR"]) / "ai_engine.sh"
+	engine_sh.unlink()
+	engine_sh.symlink_to(REPO_ROOT / "scripts" / "ai_engine.sh")
+	result, output, calls, artifact = _run(workspace, env)
+	assert result.returncode == 0, output
+	assert calls == [], calls
+	assert "JUDGE_INTERIM_PASS_FAIL reason=claude_refused" in output
+	assert not artifact.exists()
 
 
 def test_claude_raw_stderr_is_removed_after_filtering(tmp_path: Path) -> None:

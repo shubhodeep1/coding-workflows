@@ -327,23 +327,40 @@ fi
 judge_interim_use_claude=false
 if [ "${AI_ENGINE_RESOLVED_JUDGE_INTERIM:-}" = "claude" ]; then
 	judge_interim_use_claude=true
-	# Without a utility-tier pool account the sandboxed Claude run can only
-	# refuse (no_credential, exit 76) or fall back (all_gated, exit 75) before
-	# any model call. Start with sandboxed OpenCode instead, as the
-	# BEHAVIOURAL_SMOKE role does, so a repo without a configured pool keeps
-	# its interim verdict.
+	# Without a pool account in the role's tier the sandboxed Claude run can
+	# only refuse (exit 76) or fall back (exit 75) before any model call, so
+	# decide that here and skip the Claude image build.
 	judge_interim_engine_sh="${SUPPORT_SCRIPTS_DIR}/ai_engine.sh"
 	judge_interim_claude_accounts=""
-	if [ -f "${judge_interim_engine_sh}" ]; then
-		judge_interim_claude_accounts="$(bash -c 'source "$0" >/dev/null 2>&1 || exit 2; ai_engine_accounts utility' "${judge_interim_engine_sh}" 2>/dev/null || true)"
+	# The role's capacity tier, as the sandbox resolves it
+	# (ai_engine_role_tier), so a per-role tier override reads the same pool.
+	judge_interim_claude_tier="utility"
+	if [ -f "${judge_interim_engine_sh}" ] && [ ! -L "${judge_interim_engine_sh}" ]; then
+		judge_interim_claude_tier="$(bash -c 'source "$0" >/dev/null 2>&1 || exit 2; ai_engine_role_tier JUDGE_INTERIM' "${judge_interim_engine_sh}" 2>/dev/null || true)"
+		case "${judge_interim_claude_tier}" in core|standard|utility) ;; *) judge_interim_claude_tier="utility" ;; esac
+		judge_interim_claude_accounts="$(bash -c 'source "$0" >/dev/null 2>&1 || exit 2; ai_engine_accounts "$1"' "${judge_interim_engine_sh}" "${judge_interim_claude_tier}" 2>/dev/null || true)"
 	fi
 	if [ -z "${judge_interim_claude_accounts}" ]; then
-		judge_interim_no_account_reason=""
-		if [ -f "${judge_interim_engine_sh}" ]; then
-			judge_interim_no_account_reason="$(bash -c 'source "$0" >/dev/null 2>&1 || exit 2; ai_engine_no_account_reason utility' "${judge_interim_engine_sh}" 2>/dev/null || true)"
+		# Apply the same fallback policy (and fallback record) as the
+		# sandbox's own no-account path, without a capacity wait (plan D2):
+		# exit 75 (capacity, or AI_ENGINE_FALLBACK_POLICY=always) starts
+		# with OpenCode; a refused non-capacity reason such as no_credential
+		# (exit 76) is claude_refused, as a sandboxed run would be.
+		judge_interim_no_account_rc=76
+		if [ -f "${judge_interim_engine_sh}" ] && [ ! -L "${judge_interim_engine_sh}" ]; then
+			if CLAUDE_POOL_CAPACITY_WAIT_ENABLED=false bash -c 'source "$0" >/dev/null 2>&1 || exit 2; ai_engine_tier_fallback JUDGE_INTERIM "$1" "$(ai_engine_no_account_reason "$1")"; exit "${AI_ENGINE_FALLBACK_EXIT:-76}"' \
+				"${judge_interim_engine_sh}" "${judge_interim_claude_tier}" >/dev/null; then
+				judge_interim_no_account_rc=0
+			else
+				judge_interim_no_account_rc=$?
+			fi
+		else
+			echo "AI_ENGINE_FALLBACK role=JUDGE_INTERIM reason=no_credential" >&2
 		fi
-		[ "${judge_interim_no_account_reason}" = "all_gated" ] || judge_interim_no_account_reason="no_credential"
-		echo "AI_ENGINE_FALLBACK role=JUDGE_INTERIM reason=${judge_interim_no_account_reason}" >&2
+		if [ "${judge_interim_no_account_rc}" -ne 75 ]; then
+			judge_interim_log_fail "claude_refused" "${CURRENT_ROUND}" "${ARTIFACT_PATH}"
+			exit 0
+		fi
 		judge_interim_use_claude=false
 	fi
 fi
