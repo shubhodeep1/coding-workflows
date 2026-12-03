@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.78,
+  "details": "Several merged changes to CI configuration and workflow orchestration include tests that check workflow triggers, job splitting or sharding, security constraints, and required-check gates. When changing workflow YAML, look for the corresponding contract tests and update them with the configuration.",
+  "fingerprint": "56a843a100e704fd2f42d9d8516175b8738a9f6a78778386ef75db80c563e346",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "47116893524",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47116893524",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10515",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10543",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10544",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10580",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10584",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10518",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10548",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10574",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10583",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10588"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261203134435_9a763a4f44",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "active",
+  "summary": "Workflow and CI changes are validated through dedicated tests of their contracts, not just their runtime helpers.",
+  "timestamps": {
+    "created_at": "2026-12-03T13:44:35Z",
+    "promoted_at": "2026-12-03T13:45:01Z",
+    "superseded_at": null
+  }
+}
