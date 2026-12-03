@@ -1,0 +1,17 @@
+{
+  "discovered_at": "2026-12-03T11:37:51Z",
+  "issue_number": 10554,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 003 as out-of-scope; anchor=.claude/hooks/prepush_affected_tests.py:1-1; cited_path=.claude/hooks/prepush_affected_tests.py; files_touched=agents.d/10522-prepush-stamp-sandbox-tmpdir.md, changelog.d/10522-prepush-stamp-sandbox-tmpdir.md, tests/test_prepush_affected_tests.py, workflow-templates/.claude/hooks/prepush_affected_tests.py.",
+  "phase": "review_autofix",
+  "pr_number": 10575,
+  "record_id": "lesson_20261203113751_7d9e85c159",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    ".claude/hooks/prepush_affected_tests.py",
+    "agents.d/10522-prepush-stamp-sandbox-tmpdir.md",
+    "changelog.d/10522-prepush-stamp-sandbox-tmpdir.md",
+    "tests/test_prepush_affected_tests.py",
+    "workflow-templates/.claude/hooks/prepush_affected_tests.py"
+  ]
+}
