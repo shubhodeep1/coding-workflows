@@ -16780,6 +16780,397 @@ security_pass_sync_final_pr_if_unmergeable() {
   return 0
 }
 
+# ---------------------------------------------------------------
+# Issue #10501: a final PR whose required check FAILED (settled: blocking with
+# no pending check-run) used to wait forever on the "Required checks not
+# complete" line, like a check that is still running. _final_pr_red_check_handle
+# acts on that state once per head SHA and step, recorded in the project state
+# under `.final_pr_red_check` (head_sha, class, class_source, step, run_ids,
+# first_failed, rerun_at, repair_at, reason):
+#   1. re-run the failed jobs of the failing Actions run(s) once
+#      (rerun-failed-jobs, only while the run is on attempt 1, the same
+#      once-per-run guard scripts/ci_cancelled_rerun.py's sweep uses);
+#   2. a test failure that survives the re-run goes back to review/autofix
+#      through scripts/review_final_ci_failed.sh (the standalone final-CI
+#      repair; its head-bound PR marker keeps it once per head); the failed
+#      re-run (attempt >= 2) of the integration branch's push CI is what the
+#      CI-failure intake files its issue from;
+#   3. an infra failure that survives its re-run, a repair that cannot be
+#      dispatched, or a head unchanged ORCH_FINAL_PR_RED_CHECK_REPAIR_WAIT_MINUTES
+#      (default 180) after the repair: one CRITICAL alert, and every poll on
+#      that head then counts against the final-merge budget
+#      (FINAL_MERGE_BUDGET_ELIGIBLE=1), so final_merge_exhausted (#9320) takes over.
+# A moved head resets the record. Nothing here merges anything.
+# §14: it reads only the PR_CHECKS_LAST_* globals _pr_checks_completed already
+# filled, so a poll whose required checks are pending or green makes no extra
+# request. API calls only on a settled failure: one run GET per failing run
+# (at most 3), plus the classify-run reads (once per head), one rerun POST per
+# run, and the repair script's reads/dispatch (once per head).
+# Switch: ORCH_FINAL_PR_RED_CHECK_ENABLED (unset, empty or true = on; false =
+# off, today's wait; anything else = off with a warning).
+# Logs: ORCH_FINAL_PR_RED_CHECK tracking=<n> pr=<n> head=<sha> check=<name>
+#   class=infra|test action=rerun|repair|alert|wait reason=<token>
+# ---------------------------------------------------------------
+_final_pr_red_check_enabled()
+{
+	local final_red_switch
+	final_red_switch="$(printf '%s' "${ORCH_FINAL_PR_RED_CHECK_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')"
+	case "${final_red_switch}" in
+		''|true) return 0 ;;
+		false) return 1 ;;
+		*)
+			echo "::warning::ORCH_FINAL_PR_RED_CHECK_ENABLED is not true or false; the final-PR red-check handling stays off."
+			return 1
+			;;
+	esac
+}
+
+# _final_pr_red_check_classify <run_id:conclusion lines>: prints infra or test.
+# Every blocking conclusion cancelled/timed_out/startup_failure is infra with no
+# read; otherwise every `failure` run must get an infra verdict from
+# ci_cancelled_rerun.py classify-run (INFRA_VERDICTS). Any other verdict, an
+# error, a timeout or a missing helper is test (fails toward re-run + repair).
+_final_pr_red_check_classify()
+{
+	local final_red_entries="${1:-}" final_red_entry final_red_rid final_red_concl final_red_verdict
+	local final_red_all_infra_concl=true final_red_seen=" "
+	while IFS= read -r final_red_entry; do
+		[ -n "${final_red_entry}" ] || continue
+		case "${final_red_entry##*:}" in
+			cancelled|timed_out|startup_failure) ;;
+			*) final_red_all_infra_concl=false ;;
+		esac
+	done <<< "${final_red_entries}"
+	if [ "${final_red_all_infra_concl}" = "true" ]; then
+		echo infra
+		return 0
+	fi
+	if [ ! -f "${ORCH_SCRIPTS_ROOT}/ci_cancelled_rerun.py" ]; then
+		echo test
+		return 0
+	fi
+	while IFS= read -r final_red_entry; do
+		[ -n "${final_red_entry}" ] || continue
+		final_red_rid="${final_red_entry%%:*}"
+		final_red_concl="${final_red_entry##*:}"
+		case "${final_red_concl}" in
+			cancelled|timed_out|startup_failure) continue ;;
+			failure) ;;
+			*) echo test; return 0 ;;
+		esac
+		case "${final_red_seen}" in *" ${final_red_rid} "*) continue ;; esac
+		final_red_seen+="${final_red_rid} "
+		final_red_verdict="$(PYTHONDONTWRITEBYTECODE=1 timeout 120 python3 "${ORCH_SCRIPTS_ROOT}/ci_cancelled_rerun.py" classify-run \
+			--repo "${GITHUB_REPOSITORY}" --run-id "${final_red_rid}" 2>/dev/null | tail -n1)" || final_red_verdict=""
+		case "${final_red_verdict}" in
+			shutdown|action_resolution|checkout_fetch|abandoned) ;;
+			*) echo test; return 0 ;;
+		esac
+	done <<< "${final_red_entries}"
+	echo infra
+}
+
+# _final_pr_red_check_run_read <run_id>: prints "<status> <conclusion>
+# <run_attempt> <head_sha>" for the workflow run, or returns 1. One GET.
+_final_pr_red_check_run_read()
+{
+	local final_red_run_json final_red_line
+	final_red_run_json="$(gh_retry _safe_gh_jq "repos/${GITHUB_REPOSITORY}/actions/runs/${1}" 2>/dev/null)" || return 1
+	final_red_line="$(printf '%s' "${final_red_run_json}" | jq -r 'if type == "object" then "\(.status // "-") \(.conclusion // "-") \(.run_attempt // 0) \(.head_sha // "-")" else empty end' 2>/dev/null | tail -n1)"
+	[ -n "${final_red_line}" ] || return 1
+	printf '%s\n' "${final_red_line}"
+}
+
+# _final_pr_red_check_rerun <run_id>: one rerun-failed-jobs POST. No full-rerun
+# fallback; a refusal (already re-running) is read on the next poll.
+_final_pr_red_check_rerun()
+{
+	gh_retry gh api -X POST "repos/${GITHUB_REPOSITORY}/actions/runs/${1}/rerun-failed-jobs" >/dev/null 2>&1
+}
+
+# _final_pr_red_check_repair <pr> <head> <run_id> <attempt>: runs the
+# standalone final-CI repair (scripts/review_final_ci_failed.sh) as a child
+# and prints its outcome token (missing_script when the helper is absent).
+_final_pr_red_check_repair()
+{
+	local final_red_repair_script="${ORCH_SCRIPTS_ROOT}/review_final_ci_failed.sh" final_red_repair_out final_red_outcome
+	if [ ! -f "${final_red_repair_script}" ] || [ -L "${final_red_repair_script}" ]; then
+		echo missing_script
+		return 0
+	fi
+	final_red_repair_out="$(REPOSITORY="${GITHUB_REPOSITORY}" PR_NUMBER="${1}" PR_HEAD_SHA="${2}" \
+		FINAL_CI_FAILED_RUN_ID="${3}" FINAL_CI_FAILED_RUN_ATTEMPT="${4}" FINAL_CI_FAILED_SYNC_QUICK=false \
+		FINAL_CI_FAILED_REDISPATCH_ENABLED="${FINAL_CI_FAILED_REDISPATCH_ENABLED:-true}" \
+		timeout 600 bash "${final_red_repair_script}" 2>&1)" || true
+	printf '%s\n' "${final_red_repair_out}" | grep -E '^(REVIEW_FINAL_CI_FAILED |::warning::|::notice::)' >&2 || true
+	final_red_outcome="$(printf '%s\n' "${final_red_repair_out}" | sed -n 's/^REVIEW_FINAL_CI_FAILED .* outcome=\([a-z_]*\).*$/\1/p' | tail -n1)"
+	echo "${final_red_outcome:-unknown}"
+}
+
+# _final_pr_red_check_write <jq args...>: fail-open state write + persist.
+_final_pr_red_check_write()
+{
+	if jq "$@" "${STATE_FILE}" > "${STATE_FILE}.tmp" 2>/dev/null && mv "${STATE_FILE}.tmp" "${STATE_FILE}"; then
+		post_state_comment || true
+	else
+		rm -f "${STATE_FILE}.tmp" 2>/dev/null || true
+	fi
+	return 0
+}
+
+# _final_pr_red_check_handle <tracking> <final_pr> <head_sha>: called only on
+# the final-merge "Required checks not complete" branch. Always returns 0; its
+# only effect on the caller is FINAL_MERGE_BUDGET_ELIGIBLE=1 once alerted.
+_final_pr_red_check_handle()
+{
+	local final_red_tracking="${1:-}" final_red_pr="${2:-}" final_red_head="${3:-}"
+	_final_pr_red_check_enabled || return 0
+	# Pending (or not a settled blocking result): today's wait, no log, no call.
+	[ "${PR_CHECKS_LAST_REASON:-}" = "blocking" ] || return 0
+	[[ "${PR_CHECKS_LAST_PENDING:-}" =~ ^[0-9]+$ ]] && [ "${PR_CHECKS_LAST_PENDING}" -eq 0 ] || return 0
+	[ -n "${PR_CHECKS_LAST_BLOCKING_RUN_IDS:-}" ] || return 0
+	[[ "${final_red_pr}" =~ ^[1-9][0-9]*$ ]] && [[ "${final_red_head}" =~ ^[0-9a-f]{40}$ ]] || return 0
+	[ -n "${STATE_FILE:-}" ] && [ -f "${STATE_FILE}" ] || return 0
+
+	local final_red_check final_red_entry final_red_rid final_red_concl final_red_entries="" final_red_non_actions=false
+	local -a final_red_run_ids=()
+	final_red_check="$(printf '%s\n' "${PR_CHECKS_LAST_BLOCKING_NAMES:-}" | head -n1)"
+	final_red_check="${final_red_check%:*}"
+	final_red_check="$(printf '%s' "${final_red_check}" | tr ' ' '_' | tr -cd 'A-Za-z0-9._()-' | cut -c1-80)"
+	[ -n "${final_red_check}" ] || final_red_check="unknown"
+	while IFS= read -r final_red_entry; do
+		[ -n "${final_red_entry}" ] || continue
+		final_red_rid="${final_red_entry%%:*}"
+		final_red_concl="${final_red_entry#*:}"
+		if ! [[ "${final_red_rid}" =~ ^[1-9][0-9]{0,19}$ ]]; then
+			# `none`: not an Actions run of this repository (third-party check).
+			final_red_non_actions=true
+			continue
+		fi
+		[[ "${final_red_concl}" =~ ^[a-z_]{1,40}$ ]] || final_red_concl="unknown"
+		final_red_entries+="${final_red_rid}:${final_red_concl}"$'\n'
+		case " ${final_red_run_ids[*]:-} " in
+			*" ${final_red_rid} "*) ;;
+			*) [ "${#final_red_run_ids[@]}" -lt 3 ] && final_red_run_ids+=("${final_red_rid}") ;;
+		esac
+	done <<< "${PR_CHECKS_LAST_BLOCKING_RUN_IDS}"
+
+	local final_red_log_prefix="ORCH_FINAL_PR_RED_CHECK tracking=${final_red_tracking:-?} pr=${final_red_pr} head=${final_red_head} check=${final_red_check}"
+	if [ "${final_red_non_actions}" = "true" ] || [ "${#final_red_run_ids[@]}" -eq 0 ]; then
+		# D6: a third-party required check keeps today's alert-only path (#2955).
+		echo "${final_red_log_prefix} class=test action=wait reason=non_actions_check"
+		return 0
+	fi
+
+	local final_red_record final_red_step="" final_red_class="" final_red_now_iso
+	final_red_now_iso="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+	final_red_record="$(jq -c '.final_pr_red_check // empty | select(type == "object")' "${STATE_FILE}" 2>/dev/null || true)"
+	if [ -n "${final_red_record}" ] && [ "$(jq -r '.head_sha // ""' <<< "${final_red_record}" 2>/dev/null)" != "${final_red_head}" ]; then
+		# A moved head resets the record.
+		jq 'del(.final_pr_red_check)' "${STATE_FILE}" > "${STATE_FILE}.tmp" 2>/dev/null && mv "${STATE_FILE}.tmp" "${STATE_FILE}" || rm -f "${STATE_FILE}.tmp" 2>/dev/null || true
+		final_red_record=""
+	fi
+	if [ -n "${final_red_record}" ]; then
+		final_red_step="$(jq -r '.step // ""' <<< "${final_red_record}" 2>/dev/null || true)"
+		final_red_class="$(jq -r '.class // ""' <<< "${final_red_record}" 2>/dev/null || true)"
+		case "${final_red_class}" in infra|test) ;; *) final_red_class="test" ;; esac
+	fi
+
+	# Alerted: no new alert; every poll on this head counts against the budget.
+	if [ "${final_red_step}" = "alerted" ]; then
+		FINAL_MERGE_BUDGET_ELIGIBLE="1"
+		echo "${final_red_log_prefix} class=${final_red_class} action=alert reason=budget_counted"
+		return 0
+	fi
+
+	local final_red_alert_reason=""
+	if [ "${final_red_step}" = "repair_dispatched" ]; then
+		local final_red_wait final_red_repair_epoch final_red_now_epoch
+		final_red_wait="${ORCH_FINAL_PR_RED_CHECK_REPAIR_WAIT_MINUTES:-180}"
+		[[ "${final_red_wait}" =~ ^[0-9]{1,6}$ ]] || final_red_wait=180
+		final_red_now_epoch="$(date -u +%s)"
+		final_red_repair_epoch="$(jq -r '.repair_at // "" | fromdateiso8601? // empty' <<< "${final_red_record}" 2>/dev/null | tail -n1)"
+		# An unreadable repair_at counts as the window having ended (alert, never wait forever).
+		[[ "${final_red_repair_epoch}" =~ ^[0-9]+$ ]] || final_red_repair_epoch=0
+		if [ $(( final_red_now_epoch - final_red_repair_epoch )) -lt $(( 10#${final_red_wait} * 60 )) ]; then
+			echo "${final_red_log_prefix} class=${final_red_class} action=wait reason=repair_in_progress"
+			return 0
+		fi
+		final_red_alert_reason="repair_did_not_fix"
+	fi
+
+	if [ -z "${final_red_alert_reason}" ]; then
+		# (none) or rerun_requested: read each failing run once.
+		local final_red_status final_red_attempt final_red_line
+		local final_red_any_running=false final_red_any_first=false final_red_all_rerun=true
+		local final_red_repair_run="" final_red_repair_attempt=""
+		local -a final_red_first_attempt_runs=()
+		for final_red_rid in "${final_red_run_ids[@]}"; do
+			if ! final_red_line="$(_final_pr_red_check_run_read "${final_red_rid}")"; then
+				echo "${final_red_log_prefix} class=${final_red_class:-test} action=wait reason=run_unreadable"
+				return 0
+			fi
+			read -r final_red_status _ final_red_attempt _ <<< "${final_red_line}"
+			[[ "${final_red_attempt}" =~ ^[0-9]+$ ]] || final_red_attempt=0
+			if [ "${final_red_status}" != "completed" ]; then
+				final_red_any_running=true
+			fi
+			if [ "${final_red_attempt}" -le 1 ]; then
+				final_red_any_first=true
+				final_red_all_rerun=false
+				final_red_first_attempt_runs+=("${final_red_rid}")
+			elif [ -z "${final_red_repair_run}" ]; then
+				final_red_repair_run="${final_red_rid}"
+				final_red_repair_attempt="${final_red_attempt}"
+			fi
+		done
+		if [ "${final_red_any_running}" = "true" ]; then
+			if [ "${final_red_step}" = "rerun_requested" ]; then
+				echo "${final_red_log_prefix} class=${final_red_class} action=wait reason=rerun_in_progress"
+			else
+				echo "${final_red_log_prefix} class=${final_red_class:-test} action=wait reason=run_in_progress"
+			fi
+			return 0
+		fi
+		# class_source: `conclusion` when the class came from the blocking
+		# conclusions alone (no `failure` entry), `verdict` when a `failure` run
+		# was read with classify-run on the failing attempt, `attempt1_verdict`
+		# when every failing run is already on attempt >= 2 (already_rerun).
+		# A `conclusion` or `attempt1_verdict` infra head is reclassified `test`
+		# when its re-run fails with `failure` (see below).
+		local final_red_class_source=""
+		if [ -z "${final_red_class}" ] && [ "${final_red_any_first}" != "true" ] \
+			&& printf '%s' "${final_red_entries}" | grep -q ':failure$'; then
+			# already_rerun with a `failure` entry: classify-run reads attempt 1
+			# only, and the relabel below turns any infra verdict into `test`, so
+			# skip the classify-run children and their reads (same outcome).
+			final_red_class="test"
+			final_red_class_source="attempt1_verdict"
+		elif [ -z "${final_red_class}" ]; then
+			final_red_class="$(_final_pr_red_check_classify "${final_red_entries}")"
+			case "${final_red_class}" in infra|test) ;; *) final_red_class="test" ;; esac
+			final_red_class_source="conclusion"
+			if printf '%s' "${final_red_entries}" | grep -q ':failure$'; then
+				final_red_class_source="verdict"
+			fi
+		else
+			final_red_class_source="$(jq -r '.class_source // ""' <<< "${final_red_record}" 2>/dev/null || true)"
+		fi
+		local final_red_run_ids_json final_red_first_failed
+		final_red_run_ids_json="$(printf '%s\n' "${final_red_run_ids[@]}" | jq -R 'tonumber? // empty' | jq -sc '.' 2>/dev/null || echo '[]')"
+		final_red_first_failed="${PR_CHECKS_LAST_BLOCKING_NAMES:-}"
+		if [ -z "${final_red_step}" ] && [ "${final_red_any_first}" = "true" ]; then
+			# First failure on this head: re-run the failed jobs once. The record
+			# is written whatever the POST returns, so a refused or lost POST is
+			# read as rerun_not_started on the next poll, never retried each poll.
+			for final_red_rid in "${final_red_first_attempt_runs[@]}"; do
+				_final_pr_red_check_rerun "${final_red_rid}" || echo "::warning::ORCH_FINAL_PR_RED_CHECK could not request a re-run of run ${final_red_rid} for PR #${final_red_pr}; the next poll reads the run again."
+			done
+			_final_pr_red_check_write --arg head "${final_red_head}" --arg cls "${final_red_class}" \
+				--argjson runs "${final_red_run_ids_json}" --arg ff "${final_red_first_failed}" --arg now "${final_red_now_iso}" \
+				--arg csrc "${final_red_class_source}" \
+				'.final_pr_red_check = {head_sha: $head, class: $cls, class_source: $csrc, step: "rerun_requested", run_ids: $runs,
+					first_failed: ($ff | gsub("[^A-Za-z0-9._()/:\n -]"; "") | .[0:500]), rerun_at: $now, reason: "first_failure"}'
+			echo "${final_red_log_prefix} class=${final_red_class} action=rerun reason=first_failure"
+			return 0
+		fi
+		if [ -z "${final_red_step}" ]; then
+			# Already re-run (sweep or a person): evaluate as rerun_requested.
+			_final_pr_red_check_write --arg head "${final_red_head}" --arg cls "${final_red_class}" \
+				--argjson runs "${final_red_run_ids_json}" --arg ff "${final_red_first_failed}" --arg now "${final_red_now_iso}" \
+				--arg csrc "${final_red_class_source}" \
+				'.final_pr_red_check = {head_sha: $head, class: $cls, class_source: $csrc, step: "rerun_requested", run_ids: $runs,
+					first_failed: ($ff | gsub("[^A-Za-z0-9._()/:\n -]"; "") | .[0:500]), rerun_at: $now, reason: "already_rerun"}'
+			final_red_step="rerun_requested"
+		fi
+		# The re-run's own result decides the class: a head stored as infra from
+		# its conclusions alone (cancelled/timed_out/startup_failure) whose re-run
+		# now fails with `failure` goes to the repair, not the infra alert. An
+		# infra class from a classify-run verdict already had `failure` entries
+		# (the `lint` aggregate fails with any job), so it stays infra and a
+		# failed re-run reaches `infra_rerun_failed`. `attempt1_verdict` (the
+		# verdict described attempt 1 while a later attempt fails) is relabelled.
+		if [ "${final_red_class}" = "infra" ] \
+			&& { [ "${final_red_class_source}" = "conclusion" ] || [ "${final_red_class_source}" = "attempt1_verdict" ]; } \
+			&& [ "${final_red_all_rerun}" = "true" ] \
+			&& printf '%s' "${final_red_entries}" | grep -q ':failure$'; then
+			final_red_class="test"
+			_final_pr_red_check_write '.final_pr_red_check.class = "test"'
+		fi
+		# rerun_requested, every run completed and the check still red.
+		if [ "${final_red_all_rerun}" != "true" ]; then
+			final_red_alert_reason="rerun_not_started"
+		elif [ "${final_red_class}" = "infra" ]; then
+			final_red_alert_reason="infra_rerun_failed"
+		else
+			local final_red_repair_outcome
+			final_red_repair_outcome="$(_final_pr_red_check_repair "${final_red_pr}" "${final_red_head}" "${final_red_repair_run}" "${final_red_repair_attempt}")"
+			case "${final_red_repair_outcome}" in
+				redispatched|already_reported|full_suite_dispatched)
+					_final_pr_red_check_write --arg now "${final_red_now_iso}" \
+						'.final_pr_red_check.step = "repair_dispatched" | .final_pr_red_check.repair_at = $now | .final_pr_red_check.reason = "rerun_failed"'
+					echo "${final_red_log_prefix} class=${final_red_class} action=repair reason=rerun_failed"
+					return 0
+					;;
+				superseded)
+					_final_pr_red_check_write 'del(.final_pr_red_check)'
+					echo "${final_red_log_prefix} class=${final_red_class} action=wait reason=head_moved"
+					return 0
+					;;
+				read_failed|marker_failed|unknown|deferred|infra_rerun_deferred|stale_workflow_sync_deferred)
+					# Transient or deferred: nothing was dispatched and no marker
+					# blocks a later call, so the next poll tries again, bounded by
+					# ORCH_FINAL_PR_RED_CHECK_REPAIR_WAIT_MINUTES after rerun_at.
+					local final_red_retry_wait final_red_rerun_epoch final_red_retry_now
+					final_red_retry_wait="${ORCH_FINAL_PR_RED_CHECK_REPAIR_WAIT_MINUTES:-180}"
+					[[ "${final_red_retry_wait}" =~ ^[0-9]{1,6}$ ]] || final_red_retry_wait=180
+					final_red_retry_now="$(date -u +%s)"
+					final_red_rerun_epoch="$(jq -r '.final_pr_red_check.rerun_at // "" | fromdateiso8601? // empty' "${STATE_FILE}" 2>/dev/null | tail -n1)"
+					# An unreadable rerun_at ends the window (alert, never retry forever).
+					[[ "${final_red_rerun_epoch}" =~ ^[0-9]+$ ]] || final_red_rerun_epoch=0
+					if [ $(( final_red_retry_now - final_red_rerun_epoch )) -lt $(( 10#${final_red_retry_wait} * 60 )) ]; then
+						echo "${final_red_log_prefix} class=${final_red_class} action=wait reason=repair_retry"
+						return 0
+					fi
+					final_red_alert_reason="repair_unavailable"
+					;;
+				*)
+					# disabled, dispatch_failed, invalid_input, missing_script,
+					# full_suite_dispatch_failed or an unrecognised token.
+					final_red_alert_reason="repair_unavailable"
+					;;
+			esac
+		fi
+	fi
+
+	# Enter `alerted`: one alert per head, then the budget counts.
+	local final_red_runs_text final_red_pr_url final_red_msg
+	final_red_runs_text="$(jq -r '(.final_pr_red_check.run_ids // []) | map(tostring) | join(", ")' "${STATE_FILE}" 2>/dev/null || true)"
+	[ -n "${final_red_runs_text}" ] || final_red_runs_text="${final_red_run_ids[*]}"
+	final_red_pr_url="$(_gh_url "pull/${final_red_pr}" 2>/dev/null || true)"
+	_final_pr_red_check_write --arg head "${final_red_head}" --arg cls "${final_red_class:-test}" --arg reason "${final_red_alert_reason}" \
+		'.final_pr_red_check = ((.final_pr_red_check // {}) + {head_sha: $head, class: $cls, step: "alerted", reason: $reason})'
+	FINAL_MERGE_BUDGET_ELIGIBLE="1"
+	final_red_msg="⛔ Final PR required check is red and automation could not fix it (project #${final_red_tracking})"
+	final_red_msg+=$'\n'"PR: ${final_red_pr_url:-#${final_red_pr}}"
+	final_red_msg+=$'\n'"Head SHA: ${final_red_head:0:7}"
+	final_red_msg+=$'\n'"Check: ${final_red_check} (class ${final_red_class:-test}); runs: ${final_red_runs_text}"
+	final_red_msg+=$'\n'"Reason: ${final_red_alert_reason}"
+	final_red_msg+=$'\n'"Each poll on this head now counts against the final-merge budget; final_merge_exhausted parks the project after MAX_FINAL_MERGE_ATTEMPTS."
+	tg_notify "${final_red_msg}" "CRITICAL" || true
+	post_tracking_comment "## ⛔ Final PR required check stays red
+
+The required check \`${final_red_check}\` on final PR #${final_red_pr} (head \`${final_red_head:0:12}\`) failed and is not running again.
+
+- Class: \`${final_red_class:-test}\`
+- Workflow run(s): ${final_red_runs_text}
+- Reason: \`${final_red_alert_reason}\`
+
+The orchestrator re-ran the failed jobs once and, for a test failure, sent the PR back to review/autofix. From this poll on, every poll on this head counts against the final-merge budget, so the project parks (\`final_merge_exhausted\`) unless a new head turns the check green. Set \`ORCH_FINAL_PR_RED_CHECK_ENABLED=false\` to restore the plain wait." || true
+	echo "${final_red_log_prefix} class=${final_red_class:-test} action=alert reason=${final_red_alert_reason}"
+	return 0
+}
+
 finalize_integration_merge_if_needed() {
   local integration_branch="$1"
   local default_branch="$2"
@@ -17056,6 +17447,9 @@ Unable to create or locate the final integration PR from \`${integration_branch}
   if [ "${pr_state}" = "open" ] && [ "${pr_mergeable}" = "true" ] && ! _pr_checks_completed "${final_pr}" "${pr_head_sha}" "${default_branch}"; then
     FINAL_MERGE_BUDGET_ELIGIBLE="0"
     echo "  [final-merge] Required checks not complete for PR #${final_pr}. Will retry next poll."
+    # Issue #10501: a settled failure (not a pending check) is re-run once,
+    # repaired, then alerted and counted against the budget. Fail-open.
+    _final_pr_red_check_handle "${TRACKING_NUM:-}" "${final_pr}" "${pr_head_sha}" || true
     return 1
   fi
 
