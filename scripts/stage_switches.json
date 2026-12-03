@@ -1104,6 +1104,11 @@
 			"pending": true
 		},
 		{
+			"name": "REVIEW_CONVERGENCE_DOCS_ENABLED",
+			"default": "true",
+			"stage": "Applies the review convergence rule from round 1 to documentation-path findings (changelog.d/, agents.d/, docs/, README.md) in scripts/review_issue_ledger.sh, so a wording fix only one reviewer asked for does not move the head; false restores the earlier rounds."
+		},
+		{
 			"name": "REVIEW_CONVERGENCE_ENABLED",
 			"default": "true",
 			"stage": "Turns on review convergence (added by open pull request #10066; listed before the merge so the registry tests pass on the merged tree); false turns that stage off.",
