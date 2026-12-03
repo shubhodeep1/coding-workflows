@@ -1800,6 +1800,10 @@ jobs:
           # kill switch, and the lease-wait label the hold reads (script defaults:
           # 1440, true, ai:merge-lease-wait).
           STALL_MERGE_LEASE_WAIT_MAX_MINUTES: ${{ vars.STALL_MERGE_LEASE_WAIT_MAX_MINUTES || '' }}
+          # Issue #10503: standalone retrigger_review settling guard (script
+          # defaults: 180, 30; `0` turns that guard off).
+          STALL_SECURITY_PASS_WAIT_MAX_MINUTES: ${{ vars.STALL_SECURITY_PASS_WAIT_MAX_MINUTES || '180' }}
+          STALL_RECENT_REVIEW_GRACE_MINUTES: ${{ vars.STALL_RECENT_REVIEW_GRACE_MINUTES || '30' }}
           STALL_REISSUE_GREEN_PR_GUARD_ENABLED: ${{ vars.STALL_REISSUE_GREEN_PR_GUARD_ENABLED || '' }}
           STALL_THRESHOLD_READY_TO_MERGE_MINUTES: ${{ vars.STALL_THRESHOLD_READY_TO_MERGE_MINUTES || '' }}
           MAX_STALL_RECOVERIES_PER_ISSUE: ${{ vars.MAX_STALL_RECOVERIES_PER_ISSUE || '5' }}
@@ -2092,6 +2096,10 @@ jobs:
           # kill switch, and the lease-wait label the hold reads (script defaults:
           # 1440, true, ai:merge-lease-wait).
           STALL_MERGE_LEASE_WAIT_MAX_MINUTES: ${{ vars.STALL_MERGE_LEASE_WAIT_MAX_MINUTES || '' }}
+          # Issue #10503: standalone retrigger_review settling guard (script
+          # defaults: 180, 30; `0` turns that guard off).
+          STALL_SECURITY_PASS_WAIT_MAX_MINUTES: ${{ vars.STALL_SECURITY_PASS_WAIT_MAX_MINUTES || '180' }}
+          STALL_RECENT_REVIEW_GRACE_MINUTES: ${{ vars.STALL_RECENT_REVIEW_GRACE_MINUTES || '30' }}
           STALL_REISSUE_GREEN_PR_GUARD_ENABLED: ${{ vars.STALL_REISSUE_GREEN_PR_GUARD_ENABLED || '' }}
           STALL_THRESHOLD_READY_TO_MERGE_MINUTES: ${{ vars.STALL_THRESHOLD_READY_TO_MERGE_MINUTES || '' }}
           MAX_STALL_RECOVERIES_PER_ISSUE: ${{ vars.MAX_STALL_RECOVERIES_PER_ISSUE || '5' }}

@@ -745,13 +745,16 @@ class PrNamedReviewProvenance(_ShellHarness):
 
 
 class PrNamedReviewTrustRuleSites(unittest.TestCase):
-	"""Issue #6629 (D5): the four poller matchers share one jq trust rule."""
+	"""Issue #6629 (D5): the poller matchers share one jq trust rule."""
 
 	def test_every_poller_matcher_uses_the_shared_rule(self) -> None:
 		text = POLLER_SCRIPT.read_text(encoding="utf-8")
-		self.assertEqual(text.count('"$(_pr_named_review_trust_jq_def)"'), 4)
-		# Four call sites plus the definition itself.
-		self.assertEqual(text.count("trusted_pr_named($pr; $db; $repo)"), 5)
+		# Four #6629 matchers plus the issue #10503 settling guard
+		# (_stall_review_settling_reason).
+		self.assertEqual(text.count('"$(_pr_named_review_trust_jq_def)"'), 5)
+		# Four #6629 call sites, the definition itself, and the settling
+		# guard's two uses (cached blob and stashed PR-named listing).
+		self.assertEqual(text.count("trusted_pr_named($pr; $db; $repo)"), 7)
 		# The loose path regexes the rule replaced are gone.
 		self.assertNotIn('test("(^|/)internal-review\\\\.yml(@.*)?$")', text)
 		self.assertNotIn('test("(^|/)ai-review\\\\.yml(@.*)?$")', text)
