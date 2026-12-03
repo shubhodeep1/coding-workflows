@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: REFRAME\nQ2: B\nQ3: A\n\nRATIONALE:\nQ1: Options A, B and C each need data from CI run 47108874199's jobs: which job failed, whether it failed or timed out, and its first `##[error]` line. That data is not in the repository or in GITHUB FACTS, so picking any of them would be a guess. The pipeline cannot re-run CI or dispatch the gate, so D cannot be carried out as written. The repository does let us reframe the question into two checks. First, run the steps #10443 moved, and their placement contract, on `main` to rule out a real test failure (candidate 2). Second, leave the timeout case (candidate 1) to the existing measured `budget-watch` mechanism instead of moving steps again on an estimate. The estimate is how #10443 created this risk (`changelog.d/10443-poll-group-one-budget-move.md`: \"an estimate from test and subprocess counts, not a measurement\").\nQ2: Without measured timings, the plan has no grounds to move a step in `.github/workflows/ci.yml`. Q1 does not choose A or B, so B fits: the existing heal-scope marker (`tests/**`, `changelog.d/*.md`) is enough for the only code fix the reframed check can lead to, which is fixing a failing test.\nQ3: GITHUB FACTS show that `main` has changed again since #10447 (#10591, #10583, #10533, #10568 all merged on 2026-12-03). The `budget-watch` job in `.github/workflows/ci.yml` (`scripts/ci_budget_watch.py:4-5`) runs only on pushes to the default branch. Verifying or fixing on `main` uses current code and real measurement. The next promotion then gives `stable` a new SHA with its own CI, and the release gate runs again on it. That also clears a transient failure (candidate 3) without a direct `stable` patch.\n\nEXECUTION PLAN (required for any non-letter decision):\nQ1:\n  strategy: reframe\n  inputs:\n    - `tests/test_ci_poll_test_sharding.py` lines 7155-7162: `MOVED_POLL_GROUP_ONE_10443_STEPS`. It lists the two moved steps and their modules: `MOVED_HEAL_TO_HOOKS_STEPS[\"Review autofix review-pipeline plumbing contract test\"]` and `WIRING_PART1_MODULES`.\n    - `tests/test_ci_poll_test_sharding.py` lines 7171-7256: `MovedPollGroupOne10443StepsContractTest`.\n    - `scripts/ci_budget_watch.py` lines 13-17: the `budget-watch` job reports any `ci.yml` job on a default-branch push whose duration reached `CI_BUDGET_JOB_WARN_RATIO` (0.75) of its `timeout-minutes`. Its issue carries the slowest steps and the headroom of other jobs (`agents.d/10433-ci-budget-issue-step-timings.md`).\n    - The nothing-to-implement verify path: `agents.d/10015-plan-nothing-to-implement-verify.md` and `scripts/plan_nothing_to_implement_verify.sh`.\n  steps:\n    - Plan against `main` HEAD (see Q3), not `stable` @ `97b88d7`.\n    - Work out the module lists from `MOVED_POLL_GROUP_ONE_10443_STEPS`. List as `ACCEPTANCE: test` targets: `tests/test_ci_poll_test_sharding.py`, every module named by `WIRING_PART1_MODULES`, and every module named by the plumbing entry in `MOVED_HEAL_TO_HOOKS_STEPS`. Stay within the verify path's limit of 10 targets: if there are more, keep `tests/test_ci_poll_test_sharding.py` and the plumbing modules first.\n    - If every target passes on `main` HEAD, emit the planning block with the exact reason `work is already on the planning ref; nothing to implement`. `plan_nothing_to_implement_verify.sh` then re-runs the targets in the gate container and closes the issue only if all of them pass. Do not edit `.github/workflows/ci.yml` and do not change any `timeout-minutes`.\n    - If a target fails on `main` HEAD, that is candidate 2. Make the smallest fix within `tests/**`, on the side that contradicts the documented behaviour in the changelog fragment or the contract test's docstrings. Keep or extend the failing assertion so it fails before the fix and passes after. Add a `changelog.d/<issue>-*.md` fragment.\n    - In either case, do not touch `scripts/release_ci_gate.sh` or `.github/workflows/test-and-mark-stable.yml`. The gate behaved correctly.\n  replaces_acceptance_criterion: \"Identify which job `lint` needs that failed in the CI run owning check-run 143319458174, and fix that job\" is replaced by: \"The steps #10443 moved, and their placement contract, pass on current `main`. Any timeout pressure on the two 30-minute jobs is surfaced with measured step timings by the existing `budget-watch` job, not fixed by estimate. The release gate re-runs on the next promoted `stable` SHA.\"\n  equivalence_argument: This covers each candidate with evidence the pipeline can actually produce. Candidate 2 (a real test failure in the moved steps or their contract) is reproduced or ruled out directly on current code. Candidate 1 (a timeout) is caught by `ci_budget_watch.py`, which measures every `ci.yml` job on default-branch pushes and files an issue at 75% of the timeout, which is earlier than the original failure point. That issue carries the per-step timings this issue lacks, so any step move becomes a measured decision. Candidate 3 (flaky test or lost runner) is cleared by the fresh CI and gate re-run that promotion brings. In none of these cases is the gate weakened.\n  reversibility: If a human later reads run 47108874199's jobs and finds a timeout in `tests-heal-plan-and-validation` or `orchestrate-poll (0)`, they can reopen with Q1:A or Q1:B and Q2:A, and move the step using that run's measured timings. If this issue closed as nothing-to-implement, reopening it restores the clarify flow. If a test fix was made instead, it is a small `tests/**` change that can be reverted on its own.\n\nAssumptions:\n- The read-only snapshot under `/source` reflects current `main`. The table and contract test cited above were read there.\n- No changelog fragments for #10587, #10580, #10523 or #10568 exist in `changelog.d/`, so I could not confirm from the repository whether any of those later PRs already changed the two moved steps. The reframed check covers that either way, because it runs on current `main`.\n\nMissing context:\n- The job list and `##[error]` lines of the CI run that owns check-run `143319458174` were not available. The reframe above is built to work without them.",
+  "fingerprint": "e0d4fdf3afb5a8a934443e7b1b6e065f321747bf0a9d8e32c41c57010c20a652",
+  "lineage": {
+    "issue_number": 10609,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "47137607966",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47137607966",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10609"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261203152757_19d7f4fc4e",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10609,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "47137607966"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #10609",
+  "timestamps": {
+    "created_at": "2026-12-03T15:27:57Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
