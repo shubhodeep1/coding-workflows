@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Linked issue #10602, Scope: \"Done condition and rollback: as the plan lists them for Phase 3. Quote both in the PR body.\" (Phase 3 \"Done when\" and \"Rollback\" in docs/plans/issue-pr-audit-act-and-operator-steps-plan.md, lines 221-222)\n  expected_change_site: The PR description/body of this pull request (GitHub PR metadata, not a repository file)\n  confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, minimax_minimax-m3, z-ai_glm-5_3-flash]\n  EVIDENCE: The PR description has only the auto-close line, \"Refs #10453\", the pre-push test gate and the Acceptance table. It quotes neither the Phase 3 \"Done when\" text nor the \"Rollback\" text. The README's \"Turning it off\" bullet and agents.d/10602-issue-pr-audit-file-fix-issues.md cover parts of this, but neither replaces the quote the linked issue asks for. Earlier editor rounds marked this TASK_GAP_DEFERRED (\"The PR body still needs the quote\", entry[3]) because no agent in this workflow can edit PR metadata. It is still unmet on head bd17bd1, and an operator with PR-body write access must add both quotes.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- TASK_GAP\n  Requirement: Linked issue #10602, Scope section: \"Done condition and rollback: as the plan lists them for Phase 3. Quote both in the PR body.\" The source text is the Phase 3 \"Done when\" and \"Rollback\" bullets in docs/plans/issue-pr-audit-act-and-operator-steps-plan.md, lines 221-222.\n  Expected change site: the description of this pull request on GitHub (not a file in the repository).\n  Evidence of absence: The PR description has the auto-close line, \"Refs #10453\", the pre-push test gate and the Acceptance table, but neither quote. Earlier editor rounds deferred this because the editor cannot edit the PR body, and it is still unmet on head bd17bd1. Someone with GitHub access needs to edit the PR description.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n- TASK_GAP\n  Requirement: Linked issue #10602, Scope: \"Done condition and rollback: as the plan lists them for Phase 3. Quote both in the PR body.\" (Phase 3 text in docs/plans/issue-pr-audit-act-and-operator-steps-plan.md, Phase 3 section, lines 221-222).\n  Expected change site: Pull Request description/body.\n  Evidence of absence: The PR description does not contain the required quoted text for the Phase 3 done condition and rollback procedure. Earlier reviewer rounds flagged this as a task gap, and it is still unmet on the current head.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n- TASK_GAP\n  Requirement: Linked issue #10602, Scope: \"Done condition and rollback: as the plan lists them for Phase 3. Quote both in the PR body.\" Source texts are in `docs/plans/issue-pr-audit-act-and-operator-steps-plan.md` lines 221-222.\n  Expected change site: GitHub PR description/body of this pull request (not a repository file).\n  Evidence of absence: The PR description contains only the auto-close line \"Refs #10453\", the pre-push test gate and the Acceptance table. It contains neither the Phase 3 \"Done when\" text nor the \"Rollback\" text. The README's \"Turning it off\" bullet and `agents.d/10602-issue-pr-audit-file-fix-issues.md` cover parts of this but do not replace the explicit quote. Earlier editor rounds marked it TASK_GAP_DEFERRED, and an operator must add both quotes.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- TASK_GAP\n  Requirement: Linked issue #10602, Scope: \"Done condition and rollback: as the plan lists them for Phase 3. Quote both in the PR body.\" Source texts are docs/plans/issue-pr-audit-act-and-operator-steps-plan.md, Phase 3 \"Done when\" and \"Rollback\".\n  Expected change site: The PR description/body of this pull request (GitHub PR metadata, not a repository file).\n  Evidence of absence: The body contains only the auto-close line, \"Refs #10453\", the pre-push test gate and the Acceptance table. Neither the Phase 3 \"Done when\" text nor the \"Rollback\" text is quoted. Three prior editor rounds marked this TASK_GAP_DEFERRED (\"The PR body still needs the quote\", entry[3]), so it is still unmet on the current head. Only an operator with PR-body write access can close it.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "7eed849dea405a31e5700fbab2dc5ffb6def38b2e9b00118ea5679042eeca542",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10607,
+    "run_id": "47182335054",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47182335054",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261203192647_cb40638896",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10607,
+    "run_id": "47182335054"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-03T19:26:47Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
