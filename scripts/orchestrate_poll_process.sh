@@ -3772,6 +3772,10 @@ AUTOMATION_PATH_PLAN_AUTO_APPROVAL_ENABLED="${AUTOMATION_PATH_PLAN_AUTO_APPROVAL
 RED_BASE_APPROVAL_HOLD_ENABLED="${RED_BASE_APPROVAL_HOLD_ENABLED-true}"
 RED_BASE_HOLD_WORKFLOWS="${RED_BASE_HOLD_WORKFLOWS:-.github/workflows/ci.yml}"
 PLAN_BASE_CI_GATE_STAGED="${PLAN_BASE_CI_GATE_STAGED:-false}"
+# Pipeline work-in-progress cap (scripts/plan_base_ci_gate.sh). Empty = the
+# helper's default: 5 in shubhodeep1/coding-workflows, 0 (off) elsewhere.
+PIPELINE_WIP_CAP="${PIPELINE_WIP_CAP-}"
+PIPELINE_WIP_CAP_EXEMPT_LABELS="${PIPELINE_WIP_CAP_EXEMPT_LABELS:-ai:comprehensive-test-pending}"
 
 # Issue #8249: heal-route counterfactual gate for stall-recovery
 # auto-approval (see _plan_heal_counterfactual_check). On by default; `false`
@@ -16780,6 +16784,397 @@ security_pass_sync_final_pr_if_unmergeable() {
   return 0
 }
 
+# ---------------------------------------------------------------
+# Issue #10501: a final PR whose required check FAILED (settled: blocking with
+# no pending check-run) used to wait forever on the "Required checks not
+# complete" line, like a check that is still running. _final_pr_red_check_handle
+# acts on that state once per head SHA and step, recorded in the project state
+# under `.final_pr_red_check` (head_sha, class, class_source, step, run_ids,
+# first_failed, rerun_at, repair_at, reason):
+#   1. re-run the failed jobs of the failing Actions run(s) once
+#      (rerun-failed-jobs, only while the run is on attempt 1, the same
+#      once-per-run guard scripts/ci_cancelled_rerun.py's sweep uses);
+#   2. a test failure that survives the re-run goes back to review/autofix
+#      through scripts/review_final_ci_failed.sh (the standalone final-CI
+#      repair; its head-bound PR marker keeps it once per head); the failed
+#      re-run (attempt >= 2) of the integration branch's push CI is what the
+#      CI-failure intake files its issue from;
+#   3. an infra failure that survives its re-run, a repair that cannot be
+#      dispatched, or a head unchanged ORCH_FINAL_PR_RED_CHECK_REPAIR_WAIT_MINUTES
+#      (default 180) after the repair: one CRITICAL alert, and every poll on
+#      that head then counts against the final-merge budget
+#      (FINAL_MERGE_BUDGET_ELIGIBLE=1), so final_merge_exhausted (#9320) takes over.
+# A moved head resets the record. Nothing here merges anything.
+# §14: it reads only the PR_CHECKS_LAST_* globals _pr_checks_completed already
+# filled, so a poll whose required checks are pending or green makes no extra
+# request. API calls only on a settled failure: one run GET per failing run
+# (at most 3), plus the classify-run reads (once per head), one rerun POST per
+# run, and the repair script's reads/dispatch (once per head).
+# Switch: ORCH_FINAL_PR_RED_CHECK_ENABLED (unset, empty or true = on; false =
+# off, today's wait; anything else = off with a warning).
+# Logs: ORCH_FINAL_PR_RED_CHECK tracking=<n> pr=<n> head=<sha> check=<name>
+#   class=infra|test action=rerun|repair|alert|wait reason=<token>
+# ---------------------------------------------------------------
+_final_pr_red_check_enabled()
+{
+	local final_red_switch
+	final_red_switch="$(printf '%s' "${ORCH_FINAL_PR_RED_CHECK_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')"
+	case "${final_red_switch}" in
+		''|true) return 0 ;;
+		false) return 1 ;;
+		*)
+			echo "::warning::ORCH_FINAL_PR_RED_CHECK_ENABLED is not true or false; the final-PR red-check handling stays off."
+			return 1
+			;;
+	esac
+}
+
+# _final_pr_red_check_classify <run_id:conclusion lines>: prints infra or test.
+# Every blocking conclusion cancelled/timed_out/startup_failure is infra with no
+# read; otherwise every `failure` run must get an infra verdict from
+# ci_cancelled_rerun.py classify-run (INFRA_VERDICTS). Any other verdict, an
+# error, a timeout or a missing helper is test (fails toward re-run + repair).
+_final_pr_red_check_classify()
+{
+	local final_red_entries="${1:-}" final_red_entry final_red_rid final_red_concl final_red_verdict
+	local final_red_all_infra_concl=true final_red_seen=" "
+	while IFS= read -r final_red_entry; do
+		[ -n "${final_red_entry}" ] || continue
+		case "${final_red_entry##*:}" in
+			cancelled|timed_out|startup_failure) ;;
+			*) final_red_all_infra_concl=false ;;
+		esac
+	done <<< "${final_red_entries}"
+	if [ "${final_red_all_infra_concl}" = "true" ]; then
+		echo infra
+		return 0
+	fi
+	if [ ! -f "${ORCH_SCRIPTS_ROOT}/ci_cancelled_rerun.py" ]; then
+		echo test
+		return 0
+	fi
+	while IFS= read -r final_red_entry; do
+		[ -n "${final_red_entry}" ] || continue
+		final_red_rid="${final_red_entry%%:*}"
+		final_red_concl="${final_red_entry##*:}"
+		case "${final_red_concl}" in
+			cancelled|timed_out|startup_failure) continue ;;
+			failure) ;;
+			*) echo test; return 0 ;;
+		esac
+		case "${final_red_seen}" in *" ${final_red_rid} "*) continue ;; esac
+		final_red_seen+="${final_red_rid} "
+		final_red_verdict="$(PYTHONDONTWRITEBYTECODE=1 timeout 120 python3 "${ORCH_SCRIPTS_ROOT}/ci_cancelled_rerun.py" classify-run \
+			--repo "${GITHUB_REPOSITORY}" --run-id "${final_red_rid}" 2>/dev/null | tail -n1)" || final_red_verdict=""
+		case "${final_red_verdict}" in
+			shutdown|action_resolution|checkout_fetch|abandoned) ;;
+			*) echo test; return 0 ;;
+		esac
+	done <<< "${final_red_entries}"
+	echo infra
+}
+
+# _final_pr_red_check_run_read <run_id>: prints "<status> <conclusion>
+# <run_attempt> <head_sha>" for the workflow run, or returns 1. One GET.
+_final_pr_red_check_run_read()
+{
+	local final_red_run_json final_red_line
+	final_red_run_json="$(gh_retry _safe_gh_jq "repos/${GITHUB_REPOSITORY}/actions/runs/${1}" 2>/dev/null)" || return 1
+	final_red_line="$(printf '%s' "${final_red_run_json}" | jq -r 'if type == "object" then "\(.status // "-") \(.conclusion // "-") \(.run_attempt // 0) \(.head_sha // "-")" else empty end' 2>/dev/null | tail -n1)"
+	[ -n "${final_red_line}" ] || return 1
+	printf '%s\n' "${final_red_line}"
+}
+
+# _final_pr_red_check_rerun <run_id>: one rerun-failed-jobs POST. No full-rerun
+# fallback; a refusal (already re-running) is read on the next poll.
+_final_pr_red_check_rerun()
+{
+	gh_retry gh api -X POST "repos/${GITHUB_REPOSITORY}/actions/runs/${1}/rerun-failed-jobs" >/dev/null 2>&1
+}
+
+# _final_pr_red_check_repair <pr> <head> <run_id> <attempt>: runs the
+# standalone final-CI repair (scripts/review_final_ci_failed.sh) as a child
+# and prints its outcome token (missing_script when the helper is absent).
+_final_pr_red_check_repair()
+{
+	local final_red_repair_script="${ORCH_SCRIPTS_ROOT}/review_final_ci_failed.sh" final_red_repair_out final_red_outcome
+	if [ ! -f "${final_red_repair_script}" ] || [ -L "${final_red_repair_script}" ]; then
+		echo missing_script
+		return 0
+	fi
+	final_red_repair_out="$(REPOSITORY="${GITHUB_REPOSITORY}" PR_NUMBER="${1}" PR_HEAD_SHA="${2}" \
+		FINAL_CI_FAILED_RUN_ID="${3}" FINAL_CI_FAILED_RUN_ATTEMPT="${4}" FINAL_CI_FAILED_SYNC_QUICK=false \
+		FINAL_CI_FAILED_REDISPATCH_ENABLED="${FINAL_CI_FAILED_REDISPATCH_ENABLED:-true}" \
+		timeout 600 bash "${final_red_repair_script}" 2>&1)" || true
+	printf '%s\n' "${final_red_repair_out}" | grep -E '^(REVIEW_FINAL_CI_FAILED |::warning::|::notice::)' >&2 || true
+	final_red_outcome="$(printf '%s\n' "${final_red_repair_out}" | sed -n 's/^REVIEW_FINAL_CI_FAILED .* outcome=\([a-z_]*\).*$/\1/p' | tail -n1)"
+	echo "${final_red_outcome:-unknown}"
+}
+
+# _final_pr_red_check_write <jq args...>: fail-open state write + persist.
+_final_pr_red_check_write()
+{
+	if jq "$@" "${STATE_FILE}" > "${STATE_FILE}.tmp" 2>/dev/null && mv "${STATE_FILE}.tmp" "${STATE_FILE}"; then
+		post_state_comment || true
+	else
+		rm -f "${STATE_FILE}.tmp" 2>/dev/null || true
+	fi
+	return 0
+}
+
+# _final_pr_red_check_handle <tracking> <final_pr> <head_sha>: called only on
+# the final-merge "Required checks not complete" branch. Always returns 0; its
+# only effect on the caller is FINAL_MERGE_BUDGET_ELIGIBLE=1 once alerted.
+_final_pr_red_check_handle()
+{
+	local final_red_tracking="${1:-}" final_red_pr="${2:-}" final_red_head="${3:-}"
+	_final_pr_red_check_enabled || return 0
+	# Pending (or not a settled blocking result): today's wait, no log, no call.
+	[ "${PR_CHECKS_LAST_REASON:-}" = "blocking" ] || return 0
+	[[ "${PR_CHECKS_LAST_PENDING:-}" =~ ^[0-9]+$ ]] && [ "${PR_CHECKS_LAST_PENDING}" -eq 0 ] || return 0
+	[ -n "${PR_CHECKS_LAST_BLOCKING_RUN_IDS:-}" ] || return 0
+	[[ "${final_red_pr}" =~ ^[1-9][0-9]*$ ]] && [[ "${final_red_head}" =~ ^[0-9a-f]{40}$ ]] || return 0
+	[ -n "${STATE_FILE:-}" ] && [ -f "${STATE_FILE}" ] || return 0
+
+	local final_red_check final_red_entry final_red_rid final_red_concl final_red_entries="" final_red_non_actions=false
+	local -a final_red_run_ids=()
+	final_red_check="$(printf '%s\n' "${PR_CHECKS_LAST_BLOCKING_NAMES:-}" | head -n1)"
+	final_red_check="${final_red_check%:*}"
+	final_red_check="$(printf '%s' "${final_red_check}" | tr ' ' '_' | tr -cd 'A-Za-z0-9._()-' | cut -c1-80)"
+	[ -n "${final_red_check}" ] || final_red_check="unknown"
+	while IFS= read -r final_red_entry; do
+		[ -n "${final_red_entry}" ] || continue
+		final_red_rid="${final_red_entry%%:*}"
+		final_red_concl="${final_red_entry#*:}"
+		if ! [[ "${final_red_rid}" =~ ^[1-9][0-9]{0,19}$ ]]; then
+			# `none`: not an Actions run of this repository (third-party check).
+			final_red_non_actions=true
+			continue
+		fi
+		[[ "${final_red_concl}" =~ ^[a-z_]{1,40}$ ]] || final_red_concl="unknown"
+		final_red_entries+="${final_red_rid}:${final_red_concl}"$'\n'
+		case " ${final_red_run_ids[*]:-} " in
+			*" ${final_red_rid} "*) ;;
+			*) [ "${#final_red_run_ids[@]}" -lt 3 ] && final_red_run_ids+=("${final_red_rid}") ;;
+		esac
+	done <<< "${PR_CHECKS_LAST_BLOCKING_RUN_IDS}"
+
+	local final_red_log_prefix="ORCH_FINAL_PR_RED_CHECK tracking=${final_red_tracking:-?} pr=${final_red_pr} head=${final_red_head} check=${final_red_check}"
+	if [ "${final_red_non_actions}" = "true" ] || [ "${#final_red_run_ids[@]}" -eq 0 ]; then
+		# D6: a third-party required check keeps today's alert-only path (#2955).
+		echo "${final_red_log_prefix} class=test action=wait reason=non_actions_check"
+		return 0
+	fi
+
+	local final_red_record final_red_step="" final_red_class="" final_red_now_iso
+	final_red_now_iso="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+	final_red_record="$(jq -c '.final_pr_red_check // empty | select(type == "object")' "${STATE_FILE}" 2>/dev/null || true)"
+	if [ -n "${final_red_record}" ] && [ "$(jq -r '.head_sha // ""' <<< "${final_red_record}" 2>/dev/null)" != "${final_red_head}" ]; then
+		# A moved head resets the record.
+		jq 'del(.final_pr_red_check)' "${STATE_FILE}" > "${STATE_FILE}.tmp" 2>/dev/null && mv "${STATE_FILE}.tmp" "${STATE_FILE}" || rm -f "${STATE_FILE}.tmp" 2>/dev/null || true
+		final_red_record=""
+	fi
+	if [ -n "${final_red_record}" ]; then
+		final_red_step="$(jq -r '.step // ""' <<< "${final_red_record}" 2>/dev/null || true)"
+		final_red_class="$(jq -r '.class // ""' <<< "${final_red_record}" 2>/dev/null || true)"
+		case "${final_red_class}" in infra|test) ;; *) final_red_class="test" ;; esac
+	fi
+
+	# Alerted: no new alert; every poll on this head counts against the budget.
+	if [ "${final_red_step}" = "alerted" ]; then
+		FINAL_MERGE_BUDGET_ELIGIBLE="1"
+		echo "${final_red_log_prefix} class=${final_red_class} action=alert reason=budget_counted"
+		return 0
+	fi
+
+	local final_red_alert_reason=""
+	if [ "${final_red_step}" = "repair_dispatched" ]; then
+		local final_red_wait final_red_repair_epoch final_red_now_epoch
+		final_red_wait="${ORCH_FINAL_PR_RED_CHECK_REPAIR_WAIT_MINUTES:-180}"
+		[[ "${final_red_wait}" =~ ^[0-9]{1,6}$ ]] || final_red_wait=180
+		final_red_now_epoch="$(date -u +%s)"
+		final_red_repair_epoch="$(jq -r '.repair_at // "" | fromdateiso8601? // empty' <<< "${final_red_record}" 2>/dev/null | tail -n1)"
+		# An unreadable repair_at counts as the window having ended (alert, never wait forever).
+		[[ "${final_red_repair_epoch}" =~ ^[0-9]+$ ]] || final_red_repair_epoch=0
+		if [ $(( final_red_now_epoch - final_red_repair_epoch )) -lt $(( 10#${final_red_wait} * 60 )) ]; then
+			echo "${final_red_log_prefix} class=${final_red_class} action=wait reason=repair_in_progress"
+			return 0
+		fi
+		final_red_alert_reason="repair_did_not_fix"
+	fi
+
+	if [ -z "${final_red_alert_reason}" ]; then
+		# (none) or rerun_requested: read each failing run once.
+		local final_red_status final_red_attempt final_red_line
+		local final_red_any_running=false final_red_any_first=false final_red_all_rerun=true
+		local final_red_repair_run="" final_red_repair_attempt=""
+		local -a final_red_first_attempt_runs=()
+		for final_red_rid in "${final_red_run_ids[@]}"; do
+			if ! final_red_line="$(_final_pr_red_check_run_read "${final_red_rid}")"; then
+				echo "${final_red_log_prefix} class=${final_red_class:-test} action=wait reason=run_unreadable"
+				return 0
+			fi
+			read -r final_red_status _ final_red_attempt _ <<< "${final_red_line}"
+			[[ "${final_red_attempt}" =~ ^[0-9]+$ ]] || final_red_attempt=0
+			if [ "${final_red_status}" != "completed" ]; then
+				final_red_any_running=true
+			fi
+			if [ "${final_red_attempt}" -le 1 ]; then
+				final_red_any_first=true
+				final_red_all_rerun=false
+				final_red_first_attempt_runs+=("${final_red_rid}")
+			elif [ -z "${final_red_repair_run}" ]; then
+				final_red_repair_run="${final_red_rid}"
+				final_red_repair_attempt="${final_red_attempt}"
+			fi
+		done
+		if [ "${final_red_any_running}" = "true" ]; then
+			if [ "${final_red_step}" = "rerun_requested" ]; then
+				echo "${final_red_log_prefix} class=${final_red_class} action=wait reason=rerun_in_progress"
+			else
+				echo "${final_red_log_prefix} class=${final_red_class:-test} action=wait reason=run_in_progress"
+			fi
+			return 0
+		fi
+		# class_source: `conclusion` when the class came from the blocking
+		# conclusions alone (no `failure` entry), `verdict` when a `failure` run
+		# was read with classify-run on the failing attempt, `attempt1_verdict`
+		# when every failing run is already on attempt >= 2 (already_rerun).
+		# A `conclusion` or `attempt1_verdict` infra head is reclassified `test`
+		# when its re-run fails with `failure` (see below).
+		local final_red_class_source=""
+		if [ -z "${final_red_class}" ] && [ "${final_red_any_first}" != "true" ] \
+			&& printf '%s' "${final_red_entries}" | grep -q ':failure$'; then
+			# already_rerun with a `failure` entry: classify-run reads attempt 1
+			# only, and the relabel below turns any infra verdict into `test`, so
+			# skip the classify-run children and their reads (same outcome).
+			final_red_class="test"
+			final_red_class_source="attempt1_verdict"
+		elif [ -z "${final_red_class}" ]; then
+			final_red_class="$(_final_pr_red_check_classify "${final_red_entries}")"
+			case "${final_red_class}" in infra|test) ;; *) final_red_class="test" ;; esac
+			final_red_class_source="conclusion"
+			if printf '%s' "${final_red_entries}" | grep -q ':failure$'; then
+				final_red_class_source="verdict"
+			fi
+		else
+			final_red_class_source="$(jq -r '.class_source // ""' <<< "${final_red_record}" 2>/dev/null || true)"
+		fi
+		local final_red_run_ids_json final_red_first_failed
+		final_red_run_ids_json="$(printf '%s\n' "${final_red_run_ids[@]}" | jq -R 'tonumber? // empty' | jq -sc '.' 2>/dev/null || echo '[]')"
+		final_red_first_failed="${PR_CHECKS_LAST_BLOCKING_NAMES:-}"
+		if [ -z "${final_red_step}" ] && [ "${final_red_any_first}" = "true" ]; then
+			# First failure on this head: re-run the failed jobs once. The record
+			# is written whatever the POST returns, so a refused or lost POST is
+			# read as rerun_not_started on the next poll, never retried each poll.
+			for final_red_rid in "${final_red_first_attempt_runs[@]}"; do
+				_final_pr_red_check_rerun "${final_red_rid}" || echo "::warning::ORCH_FINAL_PR_RED_CHECK could not request a re-run of run ${final_red_rid} for PR #${final_red_pr}; the next poll reads the run again."
+			done
+			_final_pr_red_check_write --arg head "${final_red_head}" --arg cls "${final_red_class}" \
+				--argjson runs "${final_red_run_ids_json}" --arg ff "${final_red_first_failed}" --arg now "${final_red_now_iso}" \
+				--arg csrc "${final_red_class_source}" \
+				'.final_pr_red_check = {head_sha: $head, class: $cls, class_source: $csrc, step: "rerun_requested", run_ids: $runs,
+					first_failed: ($ff | gsub("[^A-Za-z0-9._()/:\n -]"; "") | .[0:500]), rerun_at: $now, reason: "first_failure"}'
+			echo "${final_red_log_prefix} class=${final_red_class} action=rerun reason=first_failure"
+			return 0
+		fi
+		if [ -z "${final_red_step}" ]; then
+			# Already re-run (sweep or a person): evaluate as rerun_requested.
+			_final_pr_red_check_write --arg head "${final_red_head}" --arg cls "${final_red_class}" \
+				--argjson runs "${final_red_run_ids_json}" --arg ff "${final_red_first_failed}" --arg now "${final_red_now_iso}" \
+				--arg csrc "${final_red_class_source}" \
+				'.final_pr_red_check = {head_sha: $head, class: $cls, class_source: $csrc, step: "rerun_requested", run_ids: $runs,
+					first_failed: ($ff | gsub("[^A-Za-z0-9._()/:\n -]"; "") | .[0:500]), rerun_at: $now, reason: "already_rerun"}'
+			final_red_step="rerun_requested"
+		fi
+		# The re-run's own result decides the class: a head stored as infra from
+		# its conclusions alone (cancelled/timed_out/startup_failure) whose re-run
+		# now fails with `failure` goes to the repair, not the infra alert. An
+		# infra class from a classify-run verdict already had `failure` entries
+		# (the `lint` aggregate fails with any job), so it stays infra and a
+		# failed re-run reaches `infra_rerun_failed`. `attempt1_verdict` (the
+		# verdict described attempt 1 while a later attempt fails) is relabelled.
+		if [ "${final_red_class}" = "infra" ] \
+			&& { [ "${final_red_class_source}" = "conclusion" ] || [ "${final_red_class_source}" = "attempt1_verdict" ]; } \
+			&& [ "${final_red_all_rerun}" = "true" ] \
+			&& printf '%s' "${final_red_entries}" | grep -q ':failure$'; then
+			final_red_class="test"
+			_final_pr_red_check_write '.final_pr_red_check.class = "test"'
+		fi
+		# rerun_requested, every run completed and the check still red.
+		if [ "${final_red_all_rerun}" != "true" ]; then
+			final_red_alert_reason="rerun_not_started"
+		elif [ "${final_red_class}" = "infra" ]; then
+			final_red_alert_reason="infra_rerun_failed"
+		else
+			local final_red_repair_outcome
+			final_red_repair_outcome="$(_final_pr_red_check_repair "${final_red_pr}" "${final_red_head}" "${final_red_repair_run}" "${final_red_repair_attempt}")"
+			case "${final_red_repair_outcome}" in
+				redispatched|already_reported|full_suite_dispatched)
+					_final_pr_red_check_write --arg now "${final_red_now_iso}" \
+						'.final_pr_red_check.step = "repair_dispatched" | .final_pr_red_check.repair_at = $now | .final_pr_red_check.reason = "rerun_failed"'
+					echo "${final_red_log_prefix} class=${final_red_class} action=repair reason=rerun_failed"
+					return 0
+					;;
+				superseded)
+					_final_pr_red_check_write 'del(.final_pr_red_check)'
+					echo "${final_red_log_prefix} class=${final_red_class} action=wait reason=head_moved"
+					return 0
+					;;
+				read_failed|marker_failed|unknown|deferred|infra_rerun_deferred|stale_workflow_sync_deferred)
+					# Transient or deferred: nothing was dispatched and no marker
+					# blocks a later call, so the next poll tries again, bounded by
+					# ORCH_FINAL_PR_RED_CHECK_REPAIR_WAIT_MINUTES after rerun_at.
+					local final_red_retry_wait final_red_rerun_epoch final_red_retry_now
+					final_red_retry_wait="${ORCH_FINAL_PR_RED_CHECK_REPAIR_WAIT_MINUTES:-180}"
+					[[ "${final_red_retry_wait}" =~ ^[0-9]{1,6}$ ]] || final_red_retry_wait=180
+					final_red_retry_now="$(date -u +%s)"
+					final_red_rerun_epoch="$(jq -r '.final_pr_red_check.rerun_at // "" | fromdateiso8601? // empty' "${STATE_FILE}" 2>/dev/null | tail -n1)"
+					# An unreadable rerun_at ends the window (alert, never retry forever).
+					[[ "${final_red_rerun_epoch}" =~ ^[0-9]+$ ]] || final_red_rerun_epoch=0
+					if [ $(( final_red_retry_now - final_red_rerun_epoch )) -lt $(( 10#${final_red_retry_wait} * 60 )) ]; then
+						echo "${final_red_log_prefix} class=${final_red_class} action=wait reason=repair_retry"
+						return 0
+					fi
+					final_red_alert_reason="repair_unavailable"
+					;;
+				*)
+					# disabled, dispatch_failed, invalid_input, missing_script,
+					# full_suite_dispatch_failed or an unrecognised token.
+					final_red_alert_reason="repair_unavailable"
+					;;
+			esac
+		fi
+	fi
+
+	# Enter `alerted`: one alert per head, then the budget counts.
+	local final_red_runs_text final_red_pr_url final_red_msg
+	final_red_runs_text="$(jq -r '(.final_pr_red_check.run_ids // []) | map(tostring) | join(", ")' "${STATE_FILE}" 2>/dev/null || true)"
+	[ -n "${final_red_runs_text}" ] || final_red_runs_text="${final_red_run_ids[*]}"
+	final_red_pr_url="$(_gh_url "pull/${final_red_pr}" 2>/dev/null || true)"
+	_final_pr_red_check_write --arg head "${final_red_head}" --arg cls "${final_red_class:-test}" --arg reason "${final_red_alert_reason}" \
+		'.final_pr_red_check = ((.final_pr_red_check // {}) + {head_sha: $head, class: $cls, step: "alerted", reason: $reason})'
+	FINAL_MERGE_BUDGET_ELIGIBLE="1"
+	final_red_msg="⛔ Final PR required check is red and automation could not fix it (project #${final_red_tracking})"
+	final_red_msg+=$'\n'"PR: ${final_red_pr_url:-#${final_red_pr}}"
+	final_red_msg+=$'\n'"Head SHA: ${final_red_head:0:7}"
+	final_red_msg+=$'\n'"Check: ${final_red_check} (class ${final_red_class:-test}); runs: ${final_red_runs_text}"
+	final_red_msg+=$'\n'"Reason: ${final_red_alert_reason}"
+	final_red_msg+=$'\n'"Each poll on this head now counts against the final-merge budget; final_merge_exhausted parks the project after MAX_FINAL_MERGE_ATTEMPTS."
+	tg_notify "${final_red_msg}" "CRITICAL" || true
+	post_tracking_comment "## ⛔ Final PR required check stays red
+
+The required check \`${final_red_check}\` on final PR #${final_red_pr} (head \`${final_red_head:0:12}\`) failed and is not running again.
+
+- Class: \`${final_red_class:-test}\`
+- Workflow run(s): ${final_red_runs_text}
+- Reason: \`${final_red_alert_reason}\`
+
+The orchestrator re-ran the failed jobs once and, for a test failure, sent the PR back to review/autofix. From this poll on, every poll on this head counts against the final-merge budget, so the project parks (\`final_merge_exhausted\`) unless a new head turns the check green. Set \`ORCH_FINAL_PR_RED_CHECK_ENABLED=false\` to restore the plain wait." || true
+	echo "${final_red_log_prefix} class=${final_red_class:-test} action=alert reason=${final_red_alert_reason}"
+	return 0
+}
+
 finalize_integration_merge_if_needed() {
   local integration_branch="$1"
   local default_branch="$2"
@@ -17056,6 +17451,9 @@ Unable to create or locate the final integration PR from \`${integration_branch}
   if [ "${pr_state}" = "open" ] && [ "${pr_mergeable}" = "true" ] && ! _pr_checks_completed "${final_pr}" "${pr_head_sha}" "${default_branch}"; then
     FINAL_MERGE_BUDGET_ELIGIBLE="0"
     echo "  [final-merge] Required checks not complete for PR #${final_pr}. Will retry next poll."
+    # Issue #10501: a settled failure (not a pending check) is re-run once,
+    # repaired, then alerted and counted against the budget. Fail-open.
+    _final_pr_red_check_handle "${TRACKING_NUM:-}" "${final_pr}" "${pr_head_sha}" || true
     return 1
   fi
 
@@ -21499,11 +21897,12 @@ _direct_inflight_review_run_on_branch()
 	_di_runs_json="$(gh_retry gh run list --repo "${GITHUB_REPOSITORY}" \
 		--branch "${_di_branch}" \
 		--limit 30 \
-		--json databaseId,status,name,workflowName,startedAt,createdAt \
+		--json databaseId,status,name,workflowName,startedAt,createdAt,conclusion,headSha,headBranch,updatedAt,event \
 		2>/dev/null)" || _di_rc=$?
 	if [ "${_di_rc}" -ne 0 ] || [ -z "${_di_runs_json}" ] \
 		|| ! printf '%s' "${_di_runs_json}" | jq -e 'type == "array"' >/dev/null 2>&1; then
 		echo "STALL_INFLIGHT_DIRECT_CHECK branch=${_di_branch} rc=${_di_rc} runs=${_di_runs_total} live=${_di_runs_live} matched=0 outcome=listing_unavailable" >&2
+		_direct_inflight_write_runs_stash "" ""
 		if [[ "${_di_pr}" =~ ^[1-9][0-9]*$ ]]; then
 			printf '%s\n' "listing-incomplete"
 		fi
@@ -21541,8 +21940,9 @@ _direct_inflight_review_run_on_branch()
 			| select(($now - $start_epoch) < $threshold)
 		  ] | (.[0].databaseId // empty)
 	' 2>/dev/null || echo "")"
+	local _di_pr_named_json=""
 	if [ -z "${_di_match}" ] && [[ "${_di_pr}" =~ ^[1-9][0-9]*$ ]]; then
-		local _di_pr_named_json="" _di_pr_named_rc=0
+		local _di_pr_named_rc=0
 		# Issue #10567: this cache-miss fallback may reuse a complete PR-named
 		# listing from the last STALL_INFLIGHT_PR_NAMED_MEMO_SECS seconds (the
 		# listing reads the same wrapper pages for every PR). Dynamic scope
@@ -21551,6 +21951,7 @@ _direct_inflight_review_run_on_branch()
 		_di_pr_named_json="$(_pr_named_review_dispatch_runs "${_di_pr}")" || _di_pr_named_rc=$?
 		if [ "${_di_pr_named_rc}" -ne 0 ]; then
 			echo "STALL_INFLIGHT_DIRECT_CHECK branch=${_di_branch} pr=${_di_pr} rc=${_di_pr_named_rc} runs=${_di_runs_total} live=${_di_runs_live} matched=0 outcome=pr_named_listing_incomplete" >&2
+			_direct_inflight_write_runs_stash "${_di_runs_json}" ""
 			printf '%s\n' "listing-incomplete"
 			return 0
 		fi
@@ -21576,11 +21977,36 @@ _direct_inflight_review_run_on_branch()
 			echo "STALL_INFLIGHT_DIRECT_CHECK branch=${_di_branch} pr=${_di_pr} rc=${_di_rc} runs=${_di_runs_total} live=${_di_runs_live} matched=1 outcome=pr_named_review_run" >&2
 		fi
 	fi
+	_direct_inflight_write_runs_stash "${_di_runs_json}" "${_di_pr_named_json}"
 	if [ -z "${_di_match}" ]; then
 		echo "STALL_INFLIGHT_DIRECT_CHECK branch=${_di_branch} rc=${_di_rc} runs=${_di_runs_total} live=${_di_runs_live} matched=0 outcome=no_fresh_review_run" >&2
 		return 0
 	fi
 	printf '%s\n' "${_di_match}"
+}
+
+# Issue #10503: opt-in stash of the listings _direct_inflight_review_run_on_branch
+# already read, for the standalone retrigger_review arm's settling guard
+# (_stall_review_settling_reason). Callers run the helper inside $(...), so the
+# listings come back through a file, never through stdout (its return contract
+# is unchanged). Writes only when _STALL_DI_RUNS_STASH_FILE (default empty) names
+# an existing regular writable file:
+#   {"branch": <branch listing array>|null, "pr_named": <PR-named runs array>|null}
+# An argument that is not a JSON array becomes null. No API calls; write
+# failures are ignored; always returns 0.
+_direct_inflight_write_runs_stash()
+{
+	local _diws_file="${_STALL_DI_RUNS_STASH_FILE:-}"
+	local _diws_branch="" _diws_pr_named=""
+	[ -n "${_diws_file}" ] || return 0
+	[ -f "${_diws_file}" ] && [ -w "${_diws_file}" ] || return 0
+	_diws_branch="$(printf '%s' "${1:-}" | jq -c 'if type == "array" then . else null end' 2>/dev/null || true)"
+	_diws_pr_named="$(printf '%s' "${2:-}" | jq -c 'if type == "array" then . else null end' 2>/dev/null || true)"
+	[ -n "${_diws_branch}" ] || _diws_branch="null"
+	[ -n "${_diws_pr_named}" ] || _diws_pr_named="null"
+	printf '%s\n%s\n' "${_diws_branch}" "${_diws_pr_named}" \
+		| jq -cs '{branch: .[0], pr_named: .[1]}' > "${_diws_file}" 2>/dev/null || true
+	return 0
 }
 
 # Build a set of issue numbers that have *genuinely active* (in_progress or
@@ -23659,6 +24085,42 @@ _plan_red_base_gate()
   return 0
 }
 
+# _plan_wip_cap_gate <issue_num> <details_map_json> [phase]
+# Pipeline work-in-progress cap in the poller's plan auto-approval gate.
+# plan.yml holds `/approved [auto-approved-by-plan]` while PIPELINE_WIP_CAP or
+# more pipeline pull requests are in review or CI; this is the same check for
+# stall recovery's auto_approve / retrigger_implement arms, and the path that
+# starts a held issue once a slot is free. It reuses
+# pipeline_wip_cap_hold_check from scripts/plan_base_ci_gate.sh under the
+# red-base helper's trust rule; an unusable helper keeps the legacy behaviour
+# (no hold). Labels and body come from the batched details map, so the gate
+# adds no per-issue read. §14: the helper reads the in-flight set at most once
+# per poller process (one open-pulls read, plus one ai:implementing issues
+# read when the pulls alone are under the cap); every read fails open.
+# Returns 0 to allow, 1 to hold (after logging).
+_plan_wip_cap_gate()
+{
+  local issue_num="$1"
+  local details_map_json="${2:-}"
+  local wcg_phase="${3:-}"
+  local wcg_labels_json="[]"
+  local wcg_body=""
+
+  _red_base_gate_load_helper || return 0
+  declare -F pipeline_wip_cap_hold_check >/dev/null 2>&1 || return 0
+  wcg_labels_json="$(printf '%s' "${details_map_json:-{\}}" | jq -c --arg n "${issue_num}" '
+      [(.[$n] // {}) | .labels[]? | if type == "object" then (.name // "") else . end | strings]
+    ' 2>/dev/null)" || wcg_labels_json="[]"
+  [ -n "${wcg_labels_json}" ] || wcg_labels_json="[]"
+  wcg_body="$(printf '%s' "${details_map_json:-{\}}" | jq -r --arg n "${issue_num}" '(.[$n].body // "") | strings' 2>/dev/null)" || wcg_body=""
+  if pipeline_wip_cap_hold_check "${GITHUB_REPOSITORY:-}" "${issue_num}" "${wcg_labels_json}" "${wcg_body}" false; then
+    echo "AI_PHASE_GATE_V1 phase=stall_recovery gate=auto_approve reason=pipeline_wip_cap outcome=hold issue=${issue_num} in_flight=${PIPELINE_WIP_HOLD_IN_FLIGHT:-unknown} cap=${PIPELINE_WIP_HOLD_CAP:-0}"
+    echo "STALL_SKIP issue=${issue_num} reason=pipeline_wip_cap_hold phase=${wcg_phase:-unknown} action=none"
+    return 1
+  fi
+  return 0
+}
+
 # Issue #6769: hold automatic /approved posts from stall recovery for plans
 # that list automation paths (.github/, .claude/, scripts/, prompts/,
 # workflow-templates/). The plan is the newest comment carrying the
@@ -23717,6 +24179,12 @@ _plan_auto_approval_gate()
   # otherwise exit 127 and be read as a hold.
   declare -F _plan_red_base_gate >/dev/null 2>&1 || _plan_red_base_gate() { return 0; }
   if ! _plan_red_base_gate "${issue_num}" "${details_map_json}" "${integration_branch}" "${phase}"; then
+    return 1
+  fi
+  # Work-in-progress cap: held before any issue-body write or comment, and
+  # not a recovery attempt. Fails open like the red-base gate.
+  declare -F _plan_wip_cap_gate >/dev/null 2>&1 || _plan_wip_cap_gate() { return 0; }
+  if ! _plan_wip_cap_gate "${issue_num}" "${details_map_json}" "${phase}"; then
     return 1
   fi
 
@@ -23846,6 +24314,11 @@ ${HEAL_TEST_ONLY_GATE_MARKER}" >/dev/null 2>&1; then
       echo "STALL_SKIP issue=${issue_num} reason=heal_test_only_marker_failed phase=${phase} action=none"
       return 1
     fi
+  fi
+  # Count an approval against the work-in-progress cap for the rest of the
+  # tick, so one free slot is not handed to several issues.
+  if [ "${gate_decision}" = "approve" ] && declare -F pipeline_wip_cap_note_start >/dev/null 2>&1; then
+    pipeline_wip_cap_note_start "${issue_num}"
   fi
   if [ "${gate_decision}" = "approve" ]; then
     return 0
@@ -24174,6 +24647,171 @@ _stall_retrigger_review_skip_log()
 	[ -n "${_srrsl_phase}" ] || _srrsl_phase="none"
 	printf 'STALL_REVIEW_RETRIGGER_SKIP issue=%s pr=%s path=%s reason=%s detail=%s phase=%s\n' \
 		"${_srrsl_issue}" "${_srrsl_pr}" "${_srrsl_path}" "${_srrsl_reason}" "${_srrsl_detail}" "${_srrsl_phase}" || true
+	return 0
+}
+
+# Issue #10503: the settling guard of the standalone retrigger_review arm
+# (run_standalone_stall_recovery). The poller re-dispatched a review for PR
+# #10462 whose review had just passed and whose single-issue security audit was
+# queued; the extra review edited one sentence and the new head threw the clean
+# audit away. Two facts mean the PR is not stalled, checked for its CURRENT
+# head (guard A first):
+#   A. security_pass_pending: the newest trusted
+#      `<!-- ai:single-issue-security-pass:v1 status=... head=... cycle=... -->`
+#      marker on the PR (parsed into linked_pr.security_pass_markers by
+#      _fetch_candidate_issue_details_graphql) is status=pending for this head,
+#      and either a live `Security Audit (PR #<n>)` run (workflow_dispatch of
+#      .github/workflows/security-audit.yml; in consumer repos
+#      `AI Security Audit (PR #<n>)` of .github/workflows/ai-security-audit.yml,
+#      as single_pass_audit_workflow in review_single_issue_security_pass.sh
+#      dispatches; from the default branch or a null branch, not
+#      wedged-queued) is in the cached actions-runs blob
+#      (detail=audit_run), or the marker is younger than
+#      STALL_SECURITY_PASS_WAIT_MAX_MINUTES (default 180; detail=marker_fresh).
+#      Past the bound with no live audit run the guard does not fire, so a lost
+#      audit cannot park the PR. A marker counts only when its author is the
+#      pipeline's own login (_standalone_state_trusted_login, #9718); an empty
+#      login trusts no marker.
+#   B. recent_review_success: a review-family run bound to this head finished
+#      with conclusion=success (completion time updated_at/updatedAt) less than
+#      STALL_RECENT_REVIEW_GRACE_MINUTES (default 30) ago. Sources, in order:
+#      the cached blob (branch-triggered run with head_branch == head_ref and
+#      head_sha == head_sha, or a trusted PR-named dispatch; detail=cached), the
+#      direct helper's stash `branch` listing (headSha == head_sha;
+#      detail=branch_run) and its `pr_named` listing (detail=pr_named_run). A
+#      PR-named dispatch carries the default branch's SHA, so it is bound to the
+#      head by time: linked_pr.number == pr, linked_pr.head_sha == head_sha and
+#      the run created at or after linked_pr.headPushedAt (missing: no match).
+# Settings: a value of 1-7 digits is used as given and `0` turns that guard
+# off; anything else prints one ::warning:: and uses the default.
+# Args: issue, pr, head_sha, head_ref, linked_pr_json, actions_blob,
+#       stash_file, default_branch, now_epoch.
+# Output: "<reason> <detail>" or nothing. No API calls (resolve the trusted
+# login in the parent shell first); any malformed input, jq or date failure
+# prints nothing (fail open: the ladder acts as before). Always returns 0.
+_stall_review_settling_reason()
+{
+	local _srs_issue="${1:-}" _srs_pr="${2:-}" _srs_head_sha="${3:-}" _srs_head_ref="${4:-}"
+	local _srs_linked="${5:-}" _srs_blob="${6:-}" _srs_stash_file="${7:-}" _srs_db="${8:-}" _srs_now="${9:-}"
+	local _srs_wait_max="${STALL_SECURITY_PASS_WAIT_MAX_MINUTES:-180}" _srs_grace="${STALL_RECENT_REVIEW_GRACE_MINUTES:-30}"
+	local _srs_login="" _srs_stash="" _srs_out="" _srs_zq_cutoff=0 _srs_zq_def=""
+	if ! [[ "${_srs_wait_max}" =~ ^[0-9]{1,7}$ ]]; then
+		echo "::warning::STALL_SECURITY_PASS_WAIT_MAX_MINUTES is not a non-negative integer; using 180." >&2
+		_srs_wait_max=180
+	fi
+	if ! [[ "${_srs_grace}" =~ ^[0-9]{1,7}$ ]]; then
+		echo "::warning::STALL_RECENT_REVIEW_GRACE_MINUTES is not a non-negative integer; using 30." >&2
+		_srs_grace=30
+	fi
+	_srs_wait_max=$((10#${_srs_wait_max}))
+	_srs_grace=$((10#${_srs_grace}))
+	[[ "${_srs_issue}" =~ ^[0-9]+$ ]] || return 0
+	[[ "${_srs_pr}" =~ ^[1-9][0-9]*$ ]] || return 0
+	[[ "${_srs_head_sha}" =~ ^[0-9a-f]{40}$ ]] || return 0
+	[[ "${_srs_now}" =~ ^[0-9]+$ ]] || return 0
+	if [ "${_srs_wait_max}" -eq 0 ] && [ "${_srs_grace}" -eq 0 ]; then
+		return 0
+	fi
+	_srs_login="$(_standalone_state_trusted_login 2>/dev/null || true)"
+	if [ -n "${_srs_stash_file}" ] && [ -f "${_srs_stash_file}" ] && [ -r "${_srs_stash_file}" ]; then
+		_srs_stash="$(cat "${_srs_stash_file}" 2>/dev/null || true)"
+	fi
+	# Normalise every input to one JSON value (null when unreadable), so one
+	# malformed source cannot hide the others.
+	_srs_linked="$(printf '%s' "${_srs_linked}" | jq -cs 'if length == 1 and (.[0] | type) == "object" then .[0] else null end' 2>/dev/null || true)"
+	_srs_blob="$(printf '%s' "${_srs_blob}" | jq -cs 'if length == 1 and (.[0] | type) == "object" then .[0] else null end' 2>/dev/null || true)"
+	_srs_stash="$(printf '%s' "${_srs_stash}" | jq -cs 'if length == 1 and (.[0] | type) == "object" then .[0] else null end' 2>/dev/null || true)"
+	[ -n "${_srs_linked}" ] || _srs_linked="null"
+	[ -n "${_srs_blob}" ] || _srs_blob="null"
+	[ -n "${_srs_stash}" ] || _srs_stash="null"
+	_srs_zq_cutoff="$(zombie_queued_cutoff_epoch 2>/dev/null || echo 0)"
+	[[ "${_srs_zq_cutoff}" =~ ^[0-9]+$ ]] || _srs_zq_cutoff=0
+	_srs_zq_def="$(zombie_queued_jq_def 2>/dev/null || printf '%s' 'def is_wedged_queued($cutoff): false;')"
+	_srs_out="$(printf '%s\n%s\n%s\n' "${_srs_linked}" "${_srs_blob}" "${_srs_stash}" | jq -rs \
+		--arg pr "${_srs_pr}" \
+		--arg sha "${_srs_head_sha}" \
+		--arg br "${_srs_head_ref}" \
+		--arg db "${_srs_db}" \
+		--arg repo "${GITHUB_REPOSITORY:-}" \
+		--arg login "${_srs_login}" \
+		--argjson now "${_srs_now}" \
+		--argjson wait_max "${_srs_wait_max}" \
+		--argjson grace "${_srs_grace}" \
+		--argjson zq_cutoff "${_srs_zq_cutoff}" "${_srs_zq_def}""$(_pr_named_review_trust_jq_def)"'
+		def srs_epoch($v):
+		  if ($v | type) == "string" and $v != ""
+		  then (try ($v | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) catch null)
+		  else null end;
+		def srs_objects: if type == "array" then [ .[] | select(type == "object") ] else [] end;
+		def srs_review_named:
+		  [(.name // ""), (.workflowName // "")]
+		  | any(.[]; . == "AI Review" or . == "Internal Review" or . == "Review Autofix"
+		        or . == "Internal: AI Review & Autofix" or . == "Codex PR Self-Healing Semantic Agent");
+		def srs_review_path:
+		  ((.path // "") | if type == "string" then . else "" end
+		   | test("(^|/)(ai-review|internal-review|review_autofix)\\.yml(@.*)?$"));
+		def srs_recent_success($gw):
+		  ((.status // "") == "completed") and ((.conclusion // "") == "success")
+		  and (srs_epoch(.updated_at // .updatedAt) as $u | $u != null and ($now - $u) < $gw);
+		.[0] as $lp0 | .[1] as $blob | .[2] as $stash
+		| ($lp0 | if type == "object" then . else null end) as $lp
+		| ($lp != null and (($lp.number // null) | type) == "number" and (($lp.number | tostring) == $pr)) as $lp_ok
+		| ($blob | if type == "object" then (.workflow_runs // []) else [] end | srs_objects) as $runs
+		| ($stash | if type == "object" then (.branch // []) else [] end | srs_objects) as $st_branch
+		| ($stash | if type == "object" then (.pr_named // []) else [] end | srs_objects) as $st_pr_named
+		| (if $lp_ok and (($lp.head_sha // "") == $sha) then srs_epoch($lp.headPushedAt) else null end) as $head_pushed
+		| [
+		    ( if $wait_max > 0 and $login != "" and $lp_ok and ($lp.security_pass_markers_available == true)
+		      then
+		        ([ ($lp.security_pass_markers // [])[]?
+		           | select(type == "object" and (.login // "") == $login) ]
+		         | max_by(.created_at // "")) as $mk
+		        | if $mk != null and ($mk.status // "") == "pending" and ($mk.head // "") == $sha
+		          then
+		            if any($runs[];
+		                 ((.status // "") == "queued" or (.status // "") == "in_progress" or (.status // "") == "pending")
+		                 and (is_wedged_queued($zq_cutoff) | not)
+		                 and ((.event // "") == "workflow_dispatch")
+		                 and ((pr_named_review_path($repo) == ".github/workflows/security-audit.yml"
+		                       and (.display_title // "") == ("Security Audit (PR #" + $pr + ")"))
+		                      or (pr_named_review_path($repo) == ".github/workflows/ai-security-audit.yml"
+		                       and (.display_title // "") == ("AI Security Audit (PR #" + $pr + ")")))
+		                 and (.head_branch == null or .head_branch == "" or ($db != "" and .head_branch == $db)))
+		            then "security_pass_pending audit_run"
+		            elif (srs_epoch($mk.created_at) as $c | $c != null and ($now - $c) < ($wait_max * 60))
+		            then "security_pass_pending marker_fresh"
+		            else empty end
+		          else empty end
+		      else empty end ),
+		    ( if $grace > 0
+		      then
+		        ($grace * 60) as $gw
+		        | [
+		            ( if any($runs[];
+		                   srs_recent_success($gw)
+		                   and (srs_review_named or srs_review_path)
+		                   and $br != "" and ((.head_branch // "") == $br)
+		                   and ((.head_sha // "") == $sha))
+		                 or ($head_pushed != null and any($runs[];
+		                   srs_recent_success($gw)
+		                   and trusted_pr_named($pr; $db; $repo)
+		                   and (srs_epoch(.created_at // .createdAt) as $cr | $cr != null and $cr >= $head_pushed)))
+		              then "cached" else empty end ),
+		            ( if any($st_branch[];
+		                   srs_recent_success($gw) and srs_review_named and ((.headSha // "") == $sha))
+		              then "branch_run" else empty end ),
+		            ( if $head_pushed != null and any($st_pr_named[];
+		                   srs_recent_success($gw)
+		                   and trusted_pr_named($pr; $db; $repo)
+		                   and (srs_epoch(.createdAt // .created_at) as $cr | $cr != null and $cr >= $head_pushed))
+		              then "pr_named_run" else empty end )
+		          ] | (.[0] // empty) | "recent_review_success " + .
+		      else empty end )
+		  ] | (.[0] // empty)
+	' 2>/dev/null || true)"
+	if [[ "${_srs_out}" =~ ^(security_pass_pending\ (audit_run|marker_fresh)|recent_review_success\ (cached|branch_run|pr_named_run))$ ]]; then
+		printf '%s\n' "${_srs_out}"
+	fi
 	return 0
 }
 
@@ -27631,6 +28269,7 @@ _fetch_candidate_issue_details_graphql() {
                     mergeStateStatus
                     mergeCommit { oid }
                     commits(last: 1) { nodes { commit { pushedDate committedDate } } }
+                    comments(last: 20) { nodes { body createdAt url author { login } } }
                   }
                 }
               }
@@ -27722,7 +28361,30 @@ _fetch_candidate_issue_details_graphql() {
                       ((.commits.nodes // [])[0].commit.pushedDate)
                       // ((.commits.nodes // [])[0].commit.committedDate)
                       // null
-                    )
+                    ),
+                      # Issue #10503: the single-issue security pass markers
+                      # among the last 20 PR comments, parsed to fixed
+                      # fields (no bodies carried). Same rule as
+                      # SECURITY_PASS_MARKER_RE in
+                      # review_single_issue_security_pass.sh: the last
+                      # non-empty line of the comment, trailing whitespace
+                      # trimmed.
+                      # Author trust is applied by the reader
+                      # (_stall_review_settling_reason).
+                      security_pass_markers_available: ((.comments.nodes? | type) == "array"),
+                      security_pass_markers: [
+                        (.comments.nodes // [])[]? | select(type == "object")
+                        | ((.body // "") | if type == "string" then . else "" end
+                           | split("\n") | map(sub("\\s+$"; "")) | map(select(. != "")) | (last // "")) as $sp_line
+                        | ($sp_line | capture("^<!-- ai:single-issue-security-pass:v1 status=(?<status>pending|clean|findings|failed) head=(?<head>[0-9a-f]{40}) cycle=(?<cycle>[1-9][0-9]*) -->$")) as $sp_m
+                        | {
+                            login: (.author.login // ""),
+                            created_at: (.createdAt // null),
+                            status: $sp_m.status,
+                            head: $sp_m.head,
+                            cycle: ($sp_m.cycle | tonumber)
+                          }
+                      ]
                   }
               ] | last // null
             )
@@ -33164,13 +33826,35 @@ STALL_EOF
             # before the destructive empty-commit push.  Computed only on the
             # cache-miss path so the steady state adds zero API calls.
             _std_rtr_direct_inflight_id=""
+            # Issue #10503: the direct helper stashes the listings it already
+            # read here (opt-in, 0 extra calls) for the settling guard below.
+            local _std_rtr_runs_stash_file="" _std_rtr_settling=""
+            _std_rtr_runs_stash_file=""
+            _std_rtr_settling=""
             if [ -z "${_std_rtr_inflight_id}" ] && [ -z "${_std_rtr_review_default_branch}" ]; then
               # Default branch unavailable (issue #6629): PR-named runs cannot
               # be verified, so treat the listing as incomplete (no push).
               _std_rtr_default_branch_missing="true"
               _std_rtr_direct_inflight_id="listing-incomplete"
             elif [ -z "${_std_rtr_inflight_id}" ]; then
-              _std_rtr_direct_inflight_id="$(_direct_inflight_review_run_on_branch "${head_ref}" "${pr_num}")"
+              _std_rtr_runs_stash_file="$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/stall_di_runs.XXXXXX" 2>/dev/null || echo "")"
+              _std_rtr_direct_inflight_id="$(_STALL_DI_RUNS_STASH_FILE="${_std_rtr_runs_stash_file}" _direct_inflight_review_run_on_branch "${head_ref}" "${pr_num}")"
+            fi
+            # Issue #10503: settling guard. Reached only when neither scan found
+            # a live review run and the listings were complete. Reads the
+            # linked PR (security-pass markers) from the batched candidate
+            # details, the memoised actions-runs blob and the stash: no API
+            # call. The trusted login is resolved here, in the parent shell, so
+            # the $(...) below repeats no `user` lookup. Fails open (empty).
+            if [ -z "${_std_rtr_inflight_id}" ] && [ -z "${_std_rtr_direct_inflight_id}" ]; then
+              _standalone_state_trusted_login >/dev/null 2>&1 || true
+              _std_rtr_settling="$(_stall_review_settling_reason "${issue_num}" "${pr_num}" "${head_sha}" "${head_ref}" \
+                "$(printf '%s' "${_candidate_details_json:-}" | jq -c --arg n "${issue_num}" '.[$n].linked_pr // null' 2>/dev/null || echo null)" \
+                "${_std_rtr_inflight_blob}" "${_std_rtr_runs_stash_file}" "${_std_rtr_review_default_branch}" "${_std_rtr_now_epoch}")" \
+                || _std_rtr_settling=""
+            fi
+            if [ -n "${_std_rtr_runs_stash_file}" ]; then
+              rm -f "${_std_rtr_runs_stash_file}" 2>/dev/null || true
             fi
 			if [ -n "${_std_rtr_inflight_id}" ]; then
 			  echo "  [standalone-stall] Issue #${issue_num} PR #${pr_num} has in-flight review run #${_std_rtr_inflight_id} on ${head_ref} (fresh, <${REVIEW_RUN_MAX_RUNTIME_MINUTES}m); skipping empty-commit push to avoid invalidating its stale-base gate."
@@ -33191,6 +33875,20 @@ STALL_EOF
               _std_rtr_skip_reason="inflight"
               _std_rtr_skip_detail="direct"
               STALL_RECOVERY_EFFECTIVE_ACTION="retrigger_review_skipped_inflight"
+			elif [ -n "${_std_rtr_settling}" ]; then
+              # Issue #10503: the PR is settling, not stalled (security pass
+              # pending on this head, or a review just passed on it). Nothing
+              # is dispatched or pushed and no budget is spent, like the
+              # in-flight skip; the next poll re-checks.
+              local _std_rtr_settling_head="unknown"
+              _std_rtr_settling_head="unknown"
+              if [[ "${head_sha}" =~ ^[0-9a-f]{40}$ ]]; then
+                _std_rtr_settling_head="${head_sha}"
+              fi
+              _std_rtr_skip_reason="${_std_rtr_settling%% *}"
+              _std_rtr_skip_detail="${_std_rtr_settling#* }"
+              echo "STALL_SKIP issue=${issue_num} reason=${_std_rtr_skip_reason} pr=${pr_num} head=${_std_rtr_settling_head} detail=${_std_rtr_skip_detail} phase=${phase} action=none requested_action=retrigger_review"
+              STALL_RECOVERY_EFFECTIVE_ACTION="retrigger_review_skipped_settling"
             else
               # Dispatch first (cut-ci-runner-time Phase 3, plan D3): re-trigger
               # review by dispatching the review workflow, behind the same
@@ -33260,6 +33958,7 @@ STALL_EOF
             STALL_RECOVERY_SHOULD_INCREMENT="true"
             took_action="true"
           elif [ "${STALL_RECOVERY_EFFECTIVE_ACTION}" != "retrigger_review_skipped_inflight" ] \
+            && [ "${STALL_RECOVERY_EFFECTIVE_ACTION}" != "retrigger_review_skipped_settling" ] \
             && [ "${STALL_RECOVERY_EFFECTIVE_ACTION}" != "retrigger_review_skipped_wrong_pr" ] \
             && [ "${STALL_RECOVERY_EFFECTIVE_ACTION}" != "retrigger_review_skipped_pr_lookup_failed" ] \
             && [ "${STALL_RECOVERY_EFFECTIVE_ACTION}" != "retrigger_review_skipped_pr_ai_hold" ]; then
@@ -34707,7 +35406,7 @@ JQ_DEF
 #            that used its whole 240-minute job budget and then failed would
 #            otherwise leave the default window minutes after it ended.
 # Output:    one JSON array on stdout, newest first, of the matching runs:
-#            [{databaseId, event, status, conclusion, displayTitle, createdAt, startedAt, headBranch, path}]
+#            [{databaseId, event, status, conclusion, displayTitle, createdAt, startedAt, updatedAt, headBranch, path}]
 # Returns:   0 = the listing is complete: an empty array means no run named
 #            for the PR was created inside the window.
 #            1 = the listing is incomplete. Stdout still carries the matches
@@ -34851,7 +35550,7 @@ _pr_named_review_dispatch_runs()
 			# this function and its command substitutions inherit.
 			_pnr_page_json="$(gh_retry gh api -X GET \
 				"repos/${GITHUB_REPOSITORY}/actions/workflows/${_pnr_wrapper}/runs?event=workflow_dispatch&created=>=${_pnr_cutoff}&per_page=100&page=${_pnr_page}" \
-				--jq '{total_count: .total_count, workflow_runs: [(.workflow_runs // [])[]? | select(type == "object") | {databaseId: .id, event: .event, status: .status, conclusion: .conclusion, displayTitle: .display_title, createdAt: .created_at, startedAt: .run_started_at, headBranch: .head_branch, path: .path}]}' \
+				--jq '{total_count: .total_count, workflow_runs: [(.workflow_runs // [])[]? | select(type == "object") | {databaseId: .id, event: .event, status: .status, conclusion: .conclusion, displayTitle: .display_title, createdAt: .created_at, startedAt: .run_started_at, updatedAt: .updated_at, headBranch: .head_branch, path: .path}]}' \
 				2>"${_pnr_err_file:-/dev/null}")" || _pnr_page_rc=$?
 			if [ "${_pnr_page_rc}" -ne 0 ]; then
 				# A wrapper this repo does not have: complete and empty.

@@ -780,13 +780,15 @@ def test_dispatch_input_defaults_to_the_full_suite() -> None:
 
 def test_run_name_marks_sync_quick_runs_only() -> None:
 	run_name = _ci()["run-name"]
-	assert "format('CI [pr:{0}]{1}', inputs.pr_number, inputs.sync_quick == 'true' && ' [sync-quick]' || '')" in run_name
+	assert "format('CI [pr:{0}]{1}', inputs.pr_number, inputs.sync_quick == 'true' && ' [sync-quick]' || inputs.pr_delta == 'true' && ' [delta]' || '')" in run_name
 
 
 def test_the_gated_jobs_skip_in_sync_quick_runs() -> None:
 	jobs = _ci()["jobs"]
 	gated = sorted(job_id for job_id, job in jobs.items() if "inputs.sync_quick != 'true'" in str(job.get("if", "")))
-	assert gated == sorted(GATED_JOBS)
+	# tests-main-delta's PR delta arm (owner decision Q12 A) also skips in a
+	# sync-quick run, so a sync-quick dispatch never runs the delta selection.
+	assert gated == sorted([*GATED_JOBS, "tests-main-delta"])
 
 
 def test_sync_job_runs_only_in_sync_quick_dispatches_and_verifies_first() -> None:
@@ -855,4 +857,4 @@ def test_the_sync_job_missing_from_needs_fails_a_sync_quick_run() -> None:
 def test_a_failed_sync_quick_run_tells_final_ci_failed_to_run_the_full_suite() -> None:
 	steps = _ci()["jobs"]["final-ci-failed"]["steps"]
 	step = next(s for s in steps if s.get("run") == "bash scripts/review_final_ci_failed.sh")
-	assert step["env"]["FINAL_CI_FAILED_SYNC_QUICK"] == "${{ inputs.sync_quick == 'true' }}"
+	assert step["env"]["FINAL_CI_FAILED_SYNC_QUICK"] == "${{ inputs.sync_quick == 'true' || inputs.pr_delta == 'true' }}"

@@ -13,6 +13,7 @@ import ast
 import importlib.util
 import json
 import os
+import signal
 import stat
 import subprocess
 import sys
@@ -618,6 +619,187 @@ def test_hook_ignores_non_push_commands_and_other_tools(tmp_path):
 	root = _repo(tmp_path, {"a.txt": ""})
 	assert _hook(_push(root, "git status && echo push"), {"TMPDIR": str(tmp_path)}) == {}
 	assert _hook({**_push(root), "tool_name": "Edit"}, {"TMPDIR": str(tmp_path)}) == {}
+
+
+def test_hook_finds_a_stamp_written_under_the_sandbox_tmpdir(tmp_path, monkeypatch):
+	# The Bash sandbox runs `stamp` with TMPDIR=/tmp/claude-<uid> (exported as
+	# CLAUDE_CODE_TMPDIR); the hook runs outside it with the user temp dir.
+	root = _stamp_repo(tmp_path)
+	sandbox_tmp = tmp_path / "sandbox-tmp"
+	user_tmp = tmp_path / "user-tmp"
+	sandbox_tmp.mkdir()
+	user_tmp.mkdir()
+	monkeypatch.setenv("TMPDIR", str(sandbox_tmp))
+	assert gate.cmd_stamp(root) == 0
+	head = _git(root, "rev-parse", "HEAD")
+	assert gate._inside(gate.stamp_path(root.resolve(), head), sandbox_tmp)
+	out = _hook(_push(root), {"TMPDIR": str(user_tmp), "CLAUDE_CODE_TMPDIR": str(sandbox_tmp)})
+	assert out == {}
+	# A hook that runs with the sandbox TMPDIR still finds it at stamp_path.
+	assert _hook(_push(root), {"TMPDIR": str(sandbox_tmp), "CLAUDE_CODE_TMPDIR": str(user_tmp)}) == {}
+	# Without the sandbox root in view the stamp is still missing.
+	out = _hook(_push(root), {"TMPDIR": str(user_tmp), "CLAUDE_CODE_TMPDIR": "", "CLAUDE_TMPDIR": ""})
+	assert out["hookSpecificOutput"]["permissionDecision"] == "ask"
+
+
+def test_hook_sandbox_stamp_must_match_the_pushed_commit(tmp_path):
+	root = _repo(tmp_path, {"a.txt": ""})
+	sandbox_tmp = tmp_path / "sandbox-tmp"
+	user_tmp = tmp_path / "user-tmp"
+	_write(root, sandbox_tmp, "pass")
+	_commit(root, {"a.txt": "changed\n"})
+	out = _hook(_push(root), {"TMPDIR": str(user_tmp), "CLAUDE_CODE_TMPDIR": str(sandbox_tmp)})
+	assert out["hookSpecificOutput"]["permissionDecision"] == "ask"
+	# A file under the right name whose head field differs does not count.
+	head = _git(root, "rev-parse", "HEAD")
+	path = sandbox_tmp / gate.STAMP_DIR_NAME / gate.stamp_path(root.resolve(), head).parent.name / f"{head}.json"
+	path.write_text(json.dumps({"head": "0" * 40, "status": "pass"}), encoding="utf-8")
+	out = _hook(_push(root), {"TMPDIR": str(user_tmp), "CLAUDE_CODE_TMPDIR": str(sandbox_tmp)})
+	assert out["hookSpecificOutput"]["permissionDecision"] == "ask"
+
+
+def test_hook_uses_the_newest_stamp_across_tmpdirs(tmp_path):
+	root = _repo(tmp_path, {"a.txt": ""})
+	sandbox_tmp = tmp_path / "sandbox-tmp"
+	user_tmp = tmp_path / "user-tmp"
+	head = _git(root, "rev-parse", "HEAD")
+	digest = gate.stamp_path(root.resolve(), head).parent.name
+	_write(root, user_tmp, "fail", [{"test": "tests/test_old.py"}])
+	_write(root, sandbox_tmp, "pass")
+	old = time.time() - 60
+	os.utime(user_tmp / gate.STAMP_DIR_NAME / digest / f"{head}.json", (old, old))
+	env = {"TMPDIR": str(user_tmp), "CLAUDE_CODE_TMPDIR": str(sandbox_tmp)}
+	assert _hook(_push(root), env) == {}
+	os.utime(sandbox_tmp / gate.STAMP_DIR_NAME / digest / f"{head}.json", (old - 60, old - 60))
+	out = _hook(_push(root), env)
+	assert "tests/test_old.py" in out["hookSpecificOutput"]["additionalContext"]
+
+
+def test_hook_ignores_a_symlinked_stamp_outside_tmpdir(tmp_path):
+	root = _repo(tmp_path, {"a.txt": ""})
+	elsewhere = tmp_path / "elsewhere"
+	sandbox_tmp = tmp_path / "sandbox-tmp"
+	_write(root, elsewhere, "pass")
+	head = _git(root, "rev-parse", "HEAD")
+	digest = gate.stamp_path(root.resolve(), head).parent.name
+	link = sandbox_tmp / gate.STAMP_DIR_NAME / digest / f"{head}.json"
+	link.parent.mkdir(parents=True)
+	link.symlink_to(elsewhere / gate.STAMP_DIR_NAME / digest / f"{head}.json")
+	out = _hook(_push(root), {"TMPDIR": str(tmp_path / "user-tmp"), "CLAUDE_CODE_TMPDIR": str(sandbox_tmp)})
+	assert out["hookSpecificOutput"]["permissionDecision"] == "ask"
+
+
+def test_hook_ignores_a_primary_stamp_owned_by_another_uid(tmp_path, monkeypatch):
+	# The owner check covers stamp_path too (#10554): with TMPDIR unset it sits
+	# under the shared /tmp, where another account could plant a stamp. Runs
+	# in-process, because a patched os.getuid does not reach the _hook subprocess.
+	if not hasattr(os, "getuid"):
+		pytest.skip("os.getuid is unavailable on this platform")
+	root = _repo(tmp_path, {"a.txt": ""})
+	user_tmp = tmp_path / "user-tmp"
+	monkeypatch.setenv("TMPDIR", str(user_tmp))
+	monkeypatch.delenv("CLAUDE_CODE_TMPDIR", raising=False)
+	monkeypatch.delenv("CLAUDE_TMPDIR", raising=False)
+	monkeypatch.delenv("CLAUDE_PREPUSH_TEST_GATE", raising=False)
+	_write(root, user_tmp, "pass")
+	head = _git(root, "rev-parse", "HEAD")
+	assert gate._inside(gate.stamp_path(root.resolve(), head), user_tmp)
+	# Control: owned by the current uid, the stamp at stamp_path lets the push through.
+	assert gate.hook_decision(_push(root))[0] == ""
+	real = os.getuid()
+	monkeypatch.setattr(gate.os, "getuid", lambda: real + 1)
+	assert gate._load_stamp(root.resolve(), head) is None
+	assert gate.hook_decision(_push(root))[0] == "ask"
+
+
+def _secondary_stamp_candidates(tmp_path: Path, root: Path, head: str) -> tuple[Path, Path]:
+	"""(missing primary stamp path, secondary sandbox stamp path) for one HEAD."""
+	digest = gate.stamp_path(root.resolve(), head).parent.name
+	primary = tmp_path / "user-tmp" / gate.STAMP_DIR_NAME / digest / f"{head}.json"
+	secondary = tmp_path / "sandbox-tmp" / gate.STAMP_DIR_NAME / digest / f"{head}.json"
+	secondary.parent.mkdir(parents=True)
+	return primary, secondary
+
+
+def test_load_stamp_rejects_a_stamp_swapped_for_a_symlink_after_lstat(tmp_path, monkeypatch):
+	# Issue #10543: the checked file is swapped for a symlink to a planted
+	# `pass` stamp between the lstat check and the read.
+	root = _repo(tmp_path, {"a.txt": ""})
+	head = _git(root, "rev-parse", "HEAD")
+	primary, secondary = _secondary_stamp_candidates(tmp_path, root, head)
+	secondary.write_text(json.dumps({"head": "0" * 40, "status": "fail"}), encoding="utf-8")
+	planted = tmp_path / "elsewhere" / "planted.json"
+	planted.parent.mkdir()
+	planted.write_text(json.dumps({"head": head, "status": "pass"}), encoding="utf-8")
+	probe = tmp_path / "probe-link"
+	try:
+		probe.symlink_to(planted)
+	except (OSError, NotImplementedError):
+		pytest.skip("symlinks are unavailable")
+	# Stubbed so os.path.realpath (which calls lstat) does not trigger the swap early.
+	monkeypatch.setattr(gate, "stamp_candidate_paths", lambda _toplevel, _head: [primary, secondary])
+	real_lstat = os.lstat
+	swapped: list[bool] = []
+
+	def lstat_then_swap(path, *args, **kwargs):
+		info = real_lstat(path, *args, **kwargs)
+		if not swapped and os.fspath(path) == os.fspath(secondary):
+			swapped.append(True)
+			secondary.unlink()
+			secondary.symlink_to(planted)
+		return info
+
+	monkeypatch.setattr(gate.os, "lstat", lstat_then_swap)
+	assert gate._load_stamp(root.resolve(), head) is None
+	assert swapped == [True]
+
+
+def test_load_stamp_skips_a_fifo_without_blocking(tmp_path, monkeypatch):
+	if not hasattr(os, "mkfifo"):
+		pytest.skip("os.mkfifo is unavailable")
+	root = _repo(tmp_path, {"a.txt": ""})
+	head = _git(root, "rev-parse", "HEAD")
+	primary, secondary = _secondary_stamp_candidates(tmp_path, root, head)
+	os.mkfifo(secondary)
+	monkeypatch.setattr(gate, "stamp_candidate_paths", lambda _toplevel, _head: [primary, secondary])
+	assert gate._load_stamp(root.resolve(), head) is None
+	# Also when the FIFO passes the lstat check (a swap after it): the
+	# non-blocking open plus the fstat check skip it without hanging.
+	real_lstat = os.lstat
+	regular = tmp_path / "regular.json"
+	regular.write_text("{}", encoding="utf-8")
+	monkeypatch.setattr(gate.os, "lstat", lambda path, *a, **k: real_lstat(regular) if os.fspath(path) == os.fspath(secondary) else real_lstat(path, *a, **k))
+	if not hasattr(signal, "SIGALRM"):
+		pytest.skip("SIGALRM is unavailable to bound a blocking open")
+
+	def _blocked(_signum, _frame):
+		# Not an OSError, so _load_stamp's read-error skip cannot swallow it.
+		raise RuntimeError("_load_stamp blocked on a FIFO")
+
+	previous = signal.signal(signal.SIGALRM, _blocked)
+	signal.alarm(10)
+	try:
+		assert gate._load_stamp(root.resolve(), head) is None
+	finally:
+		signal.alarm(0)
+		signal.signal(signal.SIGALRM, previous)
+
+
+def test_stamp_candidate_paths_cover_the_sandbox_roots(tmp_path, monkeypatch):
+	root = _repo(tmp_path, {"a.txt": ""})
+	head = _git(root, "rev-parse", "HEAD")
+	monkeypatch.setenv("TMPDIR", str(tmp_path / "user"))
+	monkeypatch.setenv("CLAUDE_CODE_TMPDIR", str(tmp_path / "sandbox"))
+	monkeypatch.setenv("CLAUDE_TMPDIR", str(tmp_path / "sandbox"))
+	paths = gate.stamp_candidate_paths(root.resolve(), head)
+	assert paths[0] == gate.stamp_path(root.resolve(), head)
+	tail = paths[0].relative_to(tmp_path / "user")
+	assert tmp_path / "sandbox" / tail in paths
+	# Production adds the /tmp/claude-<uid> root only where os.getuid exists.
+	if hasattr(os, "getuid"):
+		assert Path(f"/tmp/claude-{os.getuid()}") / tail in paths
+	assert Path("/tmp") / tail in paths
+	assert len({os.path.realpath(p) for p in paths}) == len(paths)
 
 
 def test_hook_off_switch_allows(tmp_path):

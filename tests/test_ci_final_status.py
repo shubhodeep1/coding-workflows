@@ -283,7 +283,7 @@ def test_status_steps_are_the_last_steps_of_lint() -> None:
 		"CI_FINAL_STATUS_AGGREGATE_OUTCOME": "${{ steps.ci_require_all_jobs.outcome }}",
 		"CI_FINAL_STATUS_DOCS_ONLY_REQUESTED": "${{ inputs.docs_only == 'true' }}",
 		"CI_FINAL_STATUS_DOCS_ONLY_OUTCOME": "${{ steps.docs_only_verify.outcome }}",
-		"CI_FINAL_STATUS_RUN_KIND": "${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule') && (needs.tests-main-delta.result != 'skipped' && needs.tests-main-delta.outputs.full_required != 'true' && 'delta' || 'full') || '' }}",
+		"CI_FINAL_STATUS_RUN_KIND": "${{ ((github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'schedule')) || (github.event_name == 'workflow_dispatch' && inputs.pr_delta == 'true')) && (needs.tests-main-delta.result != 'skipped' && needs.tests-main-delta.outputs.full_required != 'true' && 'delta' || 'full') || '' }}",
 		"CI_FINAL_STATUS_NEEDS_JSON": "${{ toJSON(needs) }}",
 		"CI_FINAL_STATUS_RUN_CANCELLED_SKIP_ENABLED": "${{ vars.CI_FINAL_STATUS_RUN_CANCELLED_SKIP_ENABLED || 'true' }}",
 	}
