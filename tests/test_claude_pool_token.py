@@ -368,7 +368,7 @@ def test_broker_retry_recovers_after_503(env: dict) -> None:
 	result, outputs = _run(env, CLAUDE_POOL_OIDC_RETRY_SLEEPS="0 0")
 	assert (outputs["available"], outputs["reason"]) == ("true", "selected")
 	assert len(_posts()) == 2
-	assert "CLAUDE_POOL broker_retry attempt=2 code=503" in result.stdout
+	assert "CLAUDE_POOL broker_retry attempt=2 code=503 error=registry_unavailable" in result.stdout
 	rest = _without_masks(result.stdout + result.stderr)
 	for secret in (REQUEST_TOKEN, JWT, "tok-alpha", "tok-beta"):
 		assert secret not in rest
@@ -380,8 +380,8 @@ def test_broker_retry_gives_up_after_three_503(env: dict) -> None:
 	result, outputs = _run(env, CLAUDE_POOL_OIDC_RETRY_SLEEPS="0 0")
 	assert (outputs["available"], outputs["reason"]) == ("false", "broker_unavailable_503")
 	assert len(_posts()) == 3
-	assert "CLAUDE_POOL broker_retry attempt=2 code=503" in result.stdout
-	assert "CLAUDE_POOL broker_retry attempt=3 code=503" in result.stdout
+	assert "CLAUDE_POOL broker_retry attempt=2 code=503 error=pool_empty" in result.stdout
+	assert "CLAUDE_POOL broker_retry attempt=3 code=503 error=pool_empty" in result.stdout
 	assert "attempt=4" not in result.stdout
 	assert "CLAUDE_POOL broker_unavailable code=503 error=pool_empty" in result.stdout
 	assert not env["pool"].exists()
@@ -424,15 +424,19 @@ def test_broker_unknown_error_token_logged_as_unknown(env: dict) -> None:
 def test_broker_connection_failure_is_retried_as_000(env: dict) -> None:
 	import socket
 
+	# Keep the probe bound but not listening for the whole run: a connect is
+	# refused (curl code 000) and no other process can take the port meanwhile.
 	probe = socket.socket()
 	probe.bind(("127.0.0.1", 0))
-	port = probe.getsockname()[1]
-	probe.close()
-	env["config"].write_text(json.dumps({"broker_url": f"http://127.0.0.1:{port}/v1/pool", "gate_utilization": 0.9}), encoding="utf-8")
-	result, outputs = _run(env, CLAUDE_POOL_OIDC_RETRY_SLEEPS="0 0")
+	try:
+		port = probe.getsockname()[1]
+		env["config"].write_text(json.dumps({"broker_url": f"http://127.0.0.1:{port}/v1/pool", "gate_utilization": 0.9}), encoding="utf-8")
+		result, outputs = _run(env, CLAUDE_POOL_OIDC_RETRY_SLEEPS="0 0")
+	finally:
+		probe.close()
 	assert (outputs["available"], outputs["reason"]) == ("false", "broker_unavailable_000")
-	assert "CLAUDE_POOL broker_retry attempt=2 code=000" in result.stdout
-	assert "CLAUDE_POOL broker_retry attempt=3 code=000" in result.stdout
+	assert "CLAUDE_POOL broker_retry attempt=2 code=000 error=unknown" in result.stdout
+	assert "CLAUDE_POOL broker_retry attempt=3 code=000 error=unknown" in result.stdout
 	assert "CLAUDE_POOL broker_unavailable code=000 error=unknown" in result.stdout
 
 

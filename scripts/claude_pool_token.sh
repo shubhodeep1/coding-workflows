@@ -200,7 +200,8 @@ rm -f -- "${work}/oidc.json"
 # Bounded retry (#10527): at most 3 attempts, only on 000 (no response), 429
 # or 5xx; 403 and every other code fail at once. The header file holds the
 # OIDC JWT, so it is kept until the loop ends. Retry lines carry only the
-# attempt number and the 3-digit code, never the URL.
+# attempt number, the 3-digit code and the guarded broker error token, never
+# the URL.
 broker_max_attempts=1
 [ "${broker_retry_on}" != "true" ] || broker_max_attempts=3
 broker_attempt=1
@@ -212,7 +213,10 @@ while :; do
 	[ "${broker_code}" != "200" ] || break
 	[ "${broker_attempt}" -lt "${broker_max_attempts}" ] || break
 	[[ "${broker_code}" =~ ^(000|429|5[0-9][0-9])$ ]] || break
-	echo "CLAUDE_POOL broker_retry attempt=$((broker_attempt + 1)) code=${broker_code}"
+	# Keep the failed attempt's broker error token (same [a-z_]{1,40} guard as
+	# below), so a 503 that clears on retry still says which 503 it was.
+	broker_retry_error="$(python3 -c 'import json,re,sys; e=json.load(open(sys.argv[1])).get("error",""); print(e if re.fullmatch(r"[a-z_]{1,40}", e) else "")' "${work}/broker.json" 2>/dev/null || true)"
+	echo "CLAUDE_POOL broker_retry attempt=$((broker_attempt + 1)) code=${broker_code} error=${broker_retry_error:-unknown}"
 	sleep "$((10#${oidc_retry_sleeps[broker_attempt - 1]}))"
 	broker_attempt=$((broker_attempt + 1))
 done
