@@ -44,15 +44,24 @@ Order
    ``.github/workflows/ai-orchestrate-poll.yml``) has a commit date not older
    than the fix's ``closed_at`` (the comparison ``scripts/orchestrate_poll_process.sh``
    makes near ``_HHAR_PIN_DATE_CACHE``); an unreadable pin or date is unmet.
-   Any other fix repository is skipped (``fix_out_of_scope``). Met posts a
-   fixed sentence plus the marker with ``state=done`` and, when the item
-   carries none of ``unblock_ledger.BLOCK_LABELS``, adds ``ai:blocked`` (issue)
-   or ``ai:review-blocked`` (pull request). Failed posts the marker with
+   Any other fix repository is skipped (``fix_out_of_scope``). Met first
+   adds, when the item carries none of ``unblock_ledger.BLOCK_LABELS``,
+   ``ai:blocked`` (issue) or ``ai:review-blocked`` (pull request; the
+   review-blocked judge owns that label and hands over with ``ai:blocked``,
+   so the met comment says so), then posts a fixed sentence plus the marker
+   with ``state=done``. A failed label POST posts nothing, so the hold stays
+   open and the next run retries. Failed posts the marker with
    ``state=expired``. Unmet past ``ISSUE_PR_AUDIT_HOLD_MAX_DAYS`` is listed in
    ``needs_action`` (``hold_overdue``).
+   The digest carries only the item's last 5 comments. When it shows no hold
+   marker, the item's full comment list is read (see the budget below) so a
+   hold that left that window is still resumed or listed overdue.
 2. **apply**: only when ``actions.json`` and ``report.valid`` both exist
    (else ``ISSUE_PR_AUDIT_ACT outcome=skipped reason=no_actions``). Actions in
-   report order, for ``actionable`` items only. An item with
+   report order, for ``actionable`` items only. Before a ``fix_issue`` or
+   ``operator_step`` the item's full comment list is read, so an open hold or
+   an ended one outside the digest window still counts; an unreadable list
+   places nothing (``reason=history_unreadable``). An item with
    ``ISSUE_PR_AUDIT_ACT_MAX_CYCLES`` ended holds gets no new hold or operator
    step (``needs_action`` reason ``cycle_cap``). ``fix_issue`` places a hold
    on the fix named by ``cause`` (an ``AUD-###`` through ``act-issues.json``,
@@ -64,9 +73,9 @@ Order
    and writes nothing on the item. ``report_only`` with ``product_decision``
    is listed (``decision``).
 
-Every item write (a resume posted met or expired, a hold, an operator step,
-an approval step) counts toward ``ISSUE_PR_AUDIT_ACT_MAX_UNSTICKS``; at the cap
-the rest is logged ``outcome=skipped reason=cap``.
+Every item write that succeeded (a resume posted met or expired, a hold, an
+operator step, an approval step) counts toward ``ISSUE_PR_AUDIT_ACT_MAX_UNSTICKS``;
+a failed write does not. At the cap the rest is logged ``outcome=skipped reason=cap``.
 
 Output
 ------
@@ -77,7 +86,16 @@ redacted ones) and stays in ``RUNNER_TEMP``: never uploaded or committed.
 
 GitHub API budget (CLAUDE.md §14), per run
 ------------------------------------------
-All data about the blocked items comes from the digest (0 calls). Writes:
+The blocked items, their labels and their last 5 comments come from the
+digest (0 calls). Reads:
+* History reads: one paginated ``repos/<o>/<r>/issues/<n>/comments?per_page=100``
+  listing (at most ``HISTORY_MAX_PAGES`` pages; a longer list counts as
+  unreadable) per item, cached for the run: in resume only for an in-scope
+  item whose digest window shows no hold marker, at most
+  ``RESUME_HISTORY_READ_MAX`` (20) items, rotated by day; in apply only for
+  a ``fix_issue`` or ``operator_step`` action, at most ``HISTORY_READ_MAX``
+  (40) items in all. The digest's GraphQL window cannot hold the full
+  history, and no other call of this run reads the item's comments.
 * Fix reads: 1 GET per distinct fix issue, at most ``FIX_READ_MAX`` (20);
   the rest wait a day (``reason=read_cap``).
 * Pin reads (host fix on a consumer item): 1 contents GET per consumer and
@@ -96,14 +114,17 @@ labels, keys and approval text come from this script only.
 
 Env (defaults here): ``ISSUE_PR_AUDIT_ACT_ENABLED`` (true; any other value
 logs ``reason=disabled`` and makes no API call), ``ISSUE_PR_AUDIT_ACT_MAX_UNSTICKS``
-(10, 0-50), ``ISSUE_PR_AUDIT_ACT_MAX_CYCLES`` (2, 1-5),
+(10, 0-50), ``ISSUE_PR_AUDIT_ACT_MAX_CYCLES`` (2, 1-5; a value above
+``unblock_ledger.MAX_AUDIT_REOPENS`` (2) acts as that value, because the unblock
+scan and ledger honour only that many ``state=done`` resets),
 ``ISSUE_PR_AUDIT_HOLD_MAX_DAYS`` (14, 1-365). Out-of-range values use the default.
 
 Log lines (never a title or body; redacted repositories as ``private:<hash>#<n>``):
 ``ISSUE_PR_AUDIT_HOLD item=<display> fix=<ref|operator-step> outcome=placed|exists|met|failed|unmet|overdue|skipped reason=<token>``,
 ``ISSUE_PR_AUDIT_ACT op=operator_step|approval_step item=<display> outcome=upserted|failed|skipped reason=<token>``,
 ``ISSUE_PR_AUDIT_ACT outcome=skipped reason=<token>``,
-``ISSUE_PR_AUDIT_ACT op=act_items placed= met= failed= unmet= overdue= operator_steps= approvals= capped=``.
+``ISSUE_PR_AUDIT_ACT op=act_items placed= met= failed= unmet= overdue= operator_steps= approvals= capped=``,
+``ISSUE_PR_AUDIT_ACT op=history reads= capped= failed=``.
 """
 
 from __future__ import annotations
@@ -138,6 +159,10 @@ HOLD_MAX_DAYS_DEFAULT = 14
 HOLD_MAX_DAYS_LOW = 1
 HOLD_MAX_DAYS_HIGH = 365
 FIX_READ_MAX = 20
+# Item comment-history reads (one paginated listing each), see the budget above.
+HISTORY_READ_MAX = 40
+RESUME_HISTORY_READ_MAX = 20
+HISTORY_MAX_PAGES = 10
 UPSERT_TIMEOUT_SECONDS = 120
 MERGED_LABEL = "ai:merged"
 ISSUE_RESUME_LABEL = "ai:blocked"
@@ -209,8 +234,11 @@ def hold_marker(number: int, fix: str, cycle: int, state: str = "") -> str:
 def parse_item_holds(entry: dict[str, Any], login: str) -> tuple[dict[str, Any] | None, int]:
 	"""``(newest hold, ended)`` from the entry's comments by ``login``.
 
-	Only the last non-empty line of a comment counts (or its ``marker_tail``
-	when collect kept one); the marker's ``item=`` must be the entry number.
+	Only the last non-empty line of a comment counts; the marker's ``item=``
+	must be the entry number. The digest's comments are cut at
+	``ipa.COMMENT_MAX`` and carry no ``marker_tail``; the full history read
+	(``ItemsRun.item_history``) has full bodies. A ``marker_tail``, when a
+	comment carries one, is checked with the body.
 	``newest`` is ``{fix, cycle, state, at}`` (``state`` "" while open);
 	``ended`` counts the markers that carry ``state=``.
 	"""
@@ -273,6 +301,8 @@ class ItemsRun:
 		self.fix_cache: dict[str, dict[str, Any] | None] = {}
 		self.pin_cache: dict[str, str] = {}
 		self.date_cache: dict[str, dt.datetime | None] = {}
+		self.history_cache: dict[str, list[dict[str, Any]] | None] = {}
+		self.history_counts = {"reads": 0, "capped": 0, "failed": 0}
 		self.items: list[dict[str, Any]] = []
 		self.needs_action: list[dict[str, Any]] = []
 		self.counts = {key: 0 for key in SUMMARY_KEYS}
@@ -362,15 +392,71 @@ class ItemsRun:
 				self.date_cache[sha] = None
 		return self.date_cache[sha]
 
+	def item_history(self, entry: dict[str, Any], limit: int) -> list[dict[str, Any]] | None:
+		"""The item's full comment list as ``{author, at, body}``; None when unreadable or past ``limit`` reads.
+
+		The digest's last-5 window misses older hold markers (#10613 review), and
+		no other call of this run reads an item's comments, so this is one
+		paginated listing per item (cached). The digest's comments are added
+		when the listing lacks them, so the result is never narrower than the
+		digest. A listing longer than HISTORY_MAX_PAGES pages counts as
+		unreadable: its newest comments would be missing.
+		"""
+		key = f"{str(entry['repo']).lower()}#{entry['number']}"
+		if key in self.history_cache:
+			return self.history_cache[key]
+		if self.history_counts["reads"] >= limit:
+			self.history_counts["capped"] += 1
+			return None
+		self.history_counts["reads"] += 1
+		try:
+			rows, truncated = ipa.paginate(
+				self.transport, f"repos/{entry['repo']}/issues/{entry['number']}/comments?per_page=100", HISTORY_MAX_PAGES,
+			)
+		except ipa.ApiError:
+			rows, truncated = None, False
+		if rows is None or truncated:
+			self.history_counts["failed"] += 1
+			self.history_cache[key] = None
+			return None
+		history = [
+			{
+				"author": str((row.get("user") or {}).get("login") or "") if isinstance(row.get("user"), dict) else "",
+				"at": str(row.get("created_at") or ""),
+				"body": row.get("body") if isinstance(row.get("body"), str) else "",
+			}
+			for row in rows
+		]
+		seen = {(comment["author"], comment["at"]) for comment in history}
+		history += [
+			comment for comment in entry.get("comments") or []
+			if isinstance(comment, dict) and (comment.get("author"), comment.get("at")) not in seen
+		]
+		self.history_cache[key] = history
+		return history
+
 	# --- resume --------------------------------------------------------------
 
 	def resume(self, blocked: list[dict[str, Any]]) -> None:
-		for entry in blocked:
-			if not isinstance(entry, dict) or not entry.get("act_scope") or not isinstance(entry.get("number"), int):
-				continue
-			if not ipa.REPO_RE.match(str(entry.get("repo") or "")):
-				continue
+		scoped = [
+			entry for entry in blocked
+			if isinstance(entry, dict) and entry.get("act_scope") and isinstance(entry.get("number"), int)
+			and ipa.REPO_RE.match(str(entry.get("repo") or ""))
+		]
+		# An item whose digest window shows a hold marker shows its newest one
+		# (the window holds the newest comments). Only the others need the full
+		# history, at most RESUME_HISTORY_READ_MAX a run, rotated by day so
+		# every such item is read within a few days.
+		hidden = [index for index, entry in enumerate(scoped) if parse_item_holds(entry, self.login)[0] is None]
+		start = self.now.toordinal() % len(hidden) if hidden else 0
+		history_set = set((hidden[start:] + hidden[:start])[:RESUME_HISTORY_READ_MAX])
+		self.history_counts["capped"] += max(0, len(hidden) - RESUME_HISTORY_READ_MAX)
+		for index, entry in enumerate(scoped):
 			hold, _ = parse_item_holds(entry, self.login)
+			if hold is None and index in history_set:
+				history = self.item_history(entry, RESUME_HISTORY_READ_MAX)
+				if history is not None:
+					hold, _ = parse_item_holds(dict(entry, comments=history), self.login)
 			if hold is None or hold["state"]:
 				continue
 			fix = hold["fix"]
@@ -421,13 +507,34 @@ class ItemsRun:
 					self.hold_log(entry, fix, "unmet", reason)
 					self.record(entry, "resume", "unmet", reason)
 				continue
-			self.writes += 1
 			repo, _, number = fix.partition("#")
 			fix_url = f"https://github.com/{repo}/issues/{number}"
+			added = ""
 			if outcome == "met":
+				# The label goes first: once the state=done marker is posted the
+				# hold has ended, so a label that failed after it would never be
+				# retried and the scan would never list the item. A failed label
+				# posts nothing; the hold stays open and the next run retries.
+				if not _labels_of(entry) & set(unblock_ledger.BLOCK_LABELS):
+					added = PR_RESUME_LABEL if entry.get("is_pr") else ISSUE_RESUME_LABEL
+					try:
+						self.transport.post(f"repos/{entry['repo']}/issues/{entry['number']}/labels", {"labels": [added]})
+					except ipa.ApiError:
+						self.hold_log(entry, fix, "skipped", "label_failed")
+						self.record(entry, "resume", "skipped", "label_failed")
+						continue
+				if added == PR_RESUME_LABEL:
+					# Plan Phase 4 names ai:review-blocked for a pull request. That
+					# label is not in unblock_ledger.BLOCK_LABELS: the review-blocked
+					# judge owns it and hands over with ai:blocked, so the text says so.
+					lead = (
+						f"Fix {fix_url} merged. The review-blocked judge takes this pull request again; "
+						"if it hands it over, the unblock judge takes it with a fresh set of rounds "
+					)
+				else:
+					lead = f"Fix {fix_url} merged. The unblock judge takes this item again with a fresh set of rounds "
 				body = (
-					f"Fix {fix_url} merged. The unblock judge takes this item again with a fresh set of rounds "
-					f"(audit cycle {hold['cycle']} of {self.max_cycles}).\n\n"
+					lead + f"(audit cycle {hold['cycle']} of {self.max_cycles}).\n\n"
 					+ hold_marker(entry["number"], fix, hold["cycle"], "done") + "\n"
 				)
 			else:
@@ -437,18 +544,14 @@ class ItemsRun:
 					+ hold_marker(entry["number"], fix, hold["cycle"], "expired") + "\n"
 				)
 			if not self.post_comment(entry, body):
+				if added:
+					# The label changed the item; the open hold is retried next run.
+					self.writes += 1
 				self.hold_log(entry, fix, "skipped", "comment_failed")
 				self.record(entry, "resume", "skipped", "comment_failed")
 				continue
+			self.writes += 1
 			self.counts[outcome] += 1
-			if outcome == "met":
-				labels = _labels_of(entry)
-				if not labels & set(unblock_ledger.BLOCK_LABELS):
-					label = PR_RESUME_LABEL if entry.get("is_pr") else ISSUE_RESUME_LABEL
-					try:
-						self.transport.post(f"repos/{entry['repo']}/issues/{entry['number']}/labels", {"labels": [label]})
-					except ipa.ApiError:
-						reason = "label_failed"
 			self.hold_log(entry, fix, outcome, reason)
 			self.record(entry, "resume", outcome, reason)
 
@@ -547,6 +650,24 @@ class ItemsRun:
 			if not entry.get("actionable") or not entry.get("act_scope"):
 				self.record(entry, str(kind), "skipped", "not_actionable")
 				continue
+			if kind in ("fix_issue", "operator_step"):
+				# The open-hold guard, the cycle cap and the next cycle number need
+				# every hold on the item, not just the digest's last-5 window.
+				if self._cap_skip(entry, kind):
+					continue
+				history = self.item_history(entry, HISTORY_READ_MAX)
+				if history is None:
+					self.record(entry, kind, "skipped", "history_unreadable")
+					if kind == "fix_issue":
+						self.hold_log(entry, "-", "skipped", "history_unreadable")
+					else:
+						self.log(f"ISSUE_PR_AUDIT_ACT op=operator_step item={entry['display']} outcome=skipped reason=history_unreadable")
+					continue
+				hold, ended = parse_item_holds(dict(entry, comments=history), self.login)
+				if kind == "fix_issue" and hold is not None and not hold["state"]:
+					self.hold_log(entry, hold["fix"], "exists", "hold_open")
+					self.record(entry, kind, "exists", "hold_open")
+					continue
 			if kind in ("fix_issue", "operator_step") and ended >= self.max_cycles:
 				self.need(entry, "cycle_cap")
 				self.record(entry, kind, "skipped", "cycle_cap")
@@ -606,12 +727,12 @@ class ItemsRun:
 			+ _fenced(reason)
 			+ ["", hold_marker(entry["number"], fix, cycle)]
 		) + "\n"
-		self.writes += 1
 		if not self.post_comment(entry, body):
 			self.counts["failed"] += 1
 			self.hold_log(entry, fix, "failed", "comment_failed")
 			self.record(entry, "fix_issue", "failed", "comment_failed")
 			return
+		self.writes += 1
 		self.counts["placed"] += 1
 		self.hold_log(entry, fix, "placed", "fix_issue")
 		self.record(entry, "fix_issue", "placed", "fix_issue")
@@ -634,13 +755,13 @@ class ItemsRun:
 		if placeholder:
 			step["dormant_until"] = placeholder
 		number = entry["number"]
-		self.writes += 1
 		result = self.upsert(entry["repo"], f"audit-{number}", f"Audit of #{number}", [step])
 		if result is None:
 			self.counts["failed"] += 1
 			self.log(f"ISSUE_PR_AUDIT_ACT op=operator_step item={display} outcome=failed reason=upsert_failed")
 			self.record(entry, "operator_step", "failed", "upsert_failed")
 			return
+		self.writes += 1
 		tracker = self.tracker_url(entry["repo"], result)
 		lines = [
 			"The daily issue/PR audit recorded an operator step for this item"
@@ -675,13 +796,13 @@ class ItemsRun:
 		if self._cap_skip(entry, "approval_step"):
 			return
 		step = {"title": f"Review the stop on #{number} and approve or reject it", "instructions": instructions}
-		self.writes += 1
 		result = self.upsert(entry["repo"], f"approve-{number}", f"Audit of #{number}", [step])
 		if result is None:
 			self.counts["failed"] += 1
 			self.log(f"ISSUE_PR_AUDIT_ACT op=approval_step item={entry['display']} outcome=failed reason=upsert_failed")
 			self.record(entry, "approval_step", "failed", "upsert_failed")
 			return
+		self.writes += 1
 		self.counts["approvals"] += 1
 		self.need(entry, "approval", self.tracker_url(entry["repo"], result))
 		self.log(f"ISSUE_PR_AUDIT_ACT op=approval_step item={entry['display']} outcome=upserted reason=ok")
@@ -689,6 +810,7 @@ class ItemsRun:
 
 	def summary(self) -> None:
 		self.log("ISSUE_PR_AUDIT_ACT op=act_items " + " ".join(f"{key}={self.counts[key]}" for key in SUMMARY_KEYS))
+		self.log("ISSUE_PR_AUDIT_ACT op=history " + " ".join(f"{key}={value}" for key, value in self.history_counts.items()))
 
 	def result(self) -> dict[str, Any]:
 		return {"version": 1, "items": self.items, "needs_action": self.needs_action}
@@ -738,7 +860,12 @@ def cmd_run(
 		work=work,
 		support_dir=Path(args.support_dir) if args.support_dir else Path(__file__).resolve().parent.parent,
 		max_unsticks=ipa._env_int(env, "ISSUE_PR_AUDIT_ACT_MAX_UNSTICKS", MAX_UNSTICKS_DEFAULT, 0, MAX_UNSTICKS_HIGH),
-		max_cycles=ipa._env_int(env, "ISSUE_PR_AUDIT_ACT_MAX_CYCLES", MAX_CYCLES_DEFAULT, MAX_CYCLES_LOW, MAX_CYCLES_HIGH),
+		# The unblock scan and ledger honour only MAX_AUDIT_REOPENS state=done
+		# resets per item, so a larger cycle cap would promise rounds nobody gives.
+		max_cycles=min(
+			ipa._env_int(env, "ISSUE_PR_AUDIT_ACT_MAX_CYCLES", MAX_CYCLES_DEFAULT, MAX_CYCLES_LOW, MAX_CYCLES_HIGH),
+			unblock_ledger.MAX_AUDIT_REOPENS,
+		),
 		hold_max_days=ipa._env_int(env, "ISSUE_PR_AUDIT_HOLD_MAX_DAYS", HOLD_MAX_DAYS_DEFAULT, HOLD_MAX_DAYS_LOW, HOLD_MAX_DAYS_HIGH),
 		now=now or _utc_now(),
 		runner=runner,

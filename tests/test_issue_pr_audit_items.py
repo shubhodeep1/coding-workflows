@@ -66,16 +66,25 @@ def _action(entry: dict, kind: str = "fix_issue", category: str = "pipeline_defe
 
 
 class FakeTransport:
-	def __init__(self, issues: dict | None = None, contents: dict | None = None, commits: dict | None = None, fail_posts: bool = False) -> None:
+	def __init__(self, issues: dict | None = None, contents: dict | None = None, commits: dict | None = None, fail_posts: bool = False,
+			history: dict | None = None, fail_history: bool = False, fail_post_suffix: str = "") -> None:
 		self.issues = issues or {}
 		self.contents = contents or {}
 		self.commits = commits or {}
 		self.fail_posts = fail_posts
+		# Item comment listings by "repos/<o>/<r>/issues/<n>/comments"; an unknown item has none.
+		self.history = history or {}
+		self.fail_history = fail_history
+		self.fail_post_suffix = fail_post_suffix
 		self.gets: list[str] = []
 		self.posts: list[tuple[str, dict]] = []
 
 	def rest(self, endpoint: str):
 		self.gets.append(endpoint)
+		if "/comments?" in endpoint:
+			if self.fail_history:
+				raise ApiError("gh_api_failed status=502")
+			return self.history.get(endpoint.split("?")[0], [])
 		if "/contents/" in endpoint:
 			repo = endpoint.split("/contents/")[0][len("repos/"):]
 			if repo in self.contents:
@@ -89,7 +98,7 @@ class FakeTransport:
 		raise ApiError("gh_api_failed status=404")
 
 	def post(self, endpoint: str, payload: dict):
-		if self.fail_posts:
+		if self.fail_posts or (self.fail_post_suffix and endpoint.endswith(self.fail_post_suffix)):
 			raise ApiError("gh_api_failed status=502")
 		self.posts.append((endpoint, payload))
 		return {"id": len(self.posts)}
@@ -230,6 +239,12 @@ def test_block_label_added_only_when_none_is_present(tmp_path: Path) -> None:
 	_run(_workdir(tmp_path, [pr, labelled]), transport)
 	labels = [(endpoint, payload) for endpoint, payload in transport.posts if endpoint.endswith("/labels")]
 	assert labels == [(f"repos/{HOST}/issues/4/labels", {"labels": ["ai:review-blocked"]})]
+	bodies = dict(transport.posts)
+	# ai:review-blocked goes to the review-blocked judge, so the PR text says so.
+	assert "The review-blocked judge takes this pull request again" in bodies[f"repos/{HOST}/issues/4/comments"]["body"]
+	assert "The unblock judge takes this item again" in bodies[f"repos/{HOST}/issues/5/comments"]["body"]
+	# The label is posted before the state=done comment.
+	assert [endpoint for endpoint, _ in transport.posts][:2] == [f"repos/{HOST}/issues/4/labels", f"repos/{HOST}/issues/4/comments"]
 	# One read per distinct fix.
 	assert transport.gets.count(f"repos/{HOST}/issues/51") == 1
 
@@ -263,7 +278,7 @@ def test_untrusted_or_quoted_hold_markers_are_ignored(tmp_path: Path) -> None:
 	other = _hold_comment(2)
 	transport = FakeTransport()
 	_, result = _run(_workdir(tmp_path, [_entry(1, comments=[forged, quoted, other])]), transport)
-	assert transport.gets == [] and result["items"] == []
+	assert [get for get in transport.gets if "/comments?" not in get] == [] and result["items"] == []
 
 
 # --- caps ----------------------------------------------------------------------------
@@ -276,10 +291,13 @@ def test_cycle_cap_lists_the_item_and_places_nothing(tmp_path: Path) -> None:
 	transport = FakeTransport()
 	_, result = _run(work, transport)
 	assert transport.posts == [] and result["needs_action"][0]["reason"] == "cycle_cap"
+	# The ledger and scan honour only MAX_AUDIT_REOPENS resets, so 3 acts as 2.
 	_, three = _run(_workdir(tmp_path / "b", [entry], [_action(entry, cause=f"https://github.com/{HOST}/issues/55")]), transport,
 		env={"ISSUE_PR_AUDIT_ACT_MAX_CYCLES": "3"})
-	assert three["items"][0]["outcome"] == "placed"
-	assert f"cycle=3 -->" in transport.posts[-1][1]["body"]
+	assert three["items"][0]["reason"] == "cycle_cap" and transport.posts == []
+	_, one = _run(_workdir(tmp_path / "c", [_entry(8, comments=[_hold_comment(8, state="expired", days_ago=3)])],
+		[_action(_entry(8), cause=f"https://github.com/{HOST}/issues/55")]), transport, env={"ISSUE_PR_AUDIT_ACT_MAX_CYCLES": "1"})
+	assert one["items"][0]["reason"] == "cycle_cap"
 
 
 def test_unstick_cap_counts_resumes(tmp_path: Path) -> None:
@@ -419,11 +437,16 @@ def test_redacted_names_never_reach_the_log(tmp_path: Path) -> None:
 	assert result["items"][0]["outcome"] == "met" and result["items"][0]["repo"] == CONSUMER
 
 
-def test_failed_comment_post_writes_no_label(tmp_path: Path) -> None:
+def test_failed_comment_post_leaves_the_hold_open(tmp_path: Path) -> None:
 	held = _entry(1, comments=[_hold_comment(1, fix=f"{HOST}#51")], labels=[])
 	transport = FakeTransport({f"repos/{HOST}/issues/51": _fix_issue()}, fail_posts=True)
 	_, result = _run(_workdir(tmp_path, [held]), transport)
-	assert transport.posts == [] and result["items"][0]["reason"] == "comment_failed"
+	assert transport.posts == [] and result["items"][0]["reason"] == "label_failed"
+	# The label lands first; a failed comment posts no done marker, so the next run retries.
+	transport = FakeTransport({f"repos/{HOST}/issues/51": _fix_issue()}, fail_post_suffix="/comments")
+	_, result = _run(_workdir(tmp_path / "b", [held]), transport)
+	assert [endpoint for endpoint, _ in transport.posts] == [f"repos/{HOST}/issues/1/labels"]
+	assert result["items"][0]["reason"] == "comment_failed"
 
 
 def test_run_wrapper_wires_act_items() -> None:
@@ -443,3 +466,81 @@ def test_run_wrapper_skips_without_digest(tmp_path: Path) -> None:
 	assert proc.returncode == 0 and "ISSUE_PR_AUDIT_SKIPPED reason=no_digest stage=act-items" in proc.stdout
 	proc = subprocess.run(["bash", str(RUN_SCRIPT), "act-items"], capture_output=True, text=True, env=dict(env, ISSUE_PR_AUDIT_ENABLED="false"), check=False)
 	assert proc.returncode == 0 and "ISSUE_PR_AUDIT_SKIPPED reason=disabled stage=act-items" in proc.stdout
+
+
+# --- full comment history (#10613 review) -----------------------------------------
+
+
+def _rest_comment(body: str, days_ago: float, login: str = LOGIN) -> dict:
+	return {"user": {"login": login}, "created_at": _iso(days_ago), "body": body}
+
+
+def _filler(count: int) -> list[dict]:
+	return [{"author": LOGIN, "at": _iso(0.1 * (n + 1)), "body": f"judge text {n}"} for n in range(count)]
+
+
+def test_hold_outside_the_digest_window_is_resumed_from_the_history(tmp_path: Path) -> None:
+	marker = f"held\n<!-- ai:audit-hold:v1 item=3 fix={HOST}#53 cycle=1 -->"
+	entry = _entry(3, comments=_filler(5))
+	history = {f"repos/{HOST}/issues/3/comments": [_rest_comment(marker, 20)] + [_rest_comment(c["body"], 0.5) for c in _filler(5)]}
+	transport = FakeTransport({f"repos/{HOST}/issues/53": _fix_issue(state="open")}, history=history)
+	lines, result = _run(_workdir(tmp_path, [entry]), transport)
+	assert result["needs_action"] == [{"repo": HOST, "number": 3, "reason": "hold_overdue", "url": entry["url"]}]
+	assert "ISSUE_PR_AUDIT_ACT op=history reads=1 capped=0 failed=0" in lines
+	met = FakeTransport({f"repos/{HOST}/issues/53": _fix_issue()}, history=history)
+	_, done = _run(_workdir(tmp_path / "b", [entry]), met)
+	assert done["items"][0]["outcome"] == "met"
+	assert met.posts[-1][1]["body"].rstrip().endswith(f"<!-- ai:audit-hold:v1 item=3 fix={HOST}#53 cycle=1 state=done -->")
+
+
+def test_cycle_cap_and_open_hold_count_holds_outside_the_digest_window(tmp_path: Path) -> None:
+	entry = _entry(7, comments=_filler(5))
+	ended = [
+		_rest_comment(f"x\n<!-- ai:audit-hold:v1 item=7 fix={HOST}#55 cycle=1 state=done -->", 30),
+		_rest_comment(f"x\n<!-- ai:audit-hold:v1 item=7 fix={HOST}#56 cycle=2 state=expired -->", 20),
+	]
+	action = [_action(entry, cause=f"https://github.com/{HOST}/issues/57")]
+	transport = FakeTransport(history={f"repos/{HOST}/issues/7/comments": ended})
+	_, result = _run(_workdir(tmp_path, [entry], action), transport)
+	assert transport.posts == [] and result["items"][-1]["reason"] == "cycle_cap"
+	open_hold = [_rest_comment(f"x\n<!-- ai:audit-hold:v1 item=7 fix={HOST}#55 cycle=1 -->", 30)]
+	transport = FakeTransport({f"repos/{HOST}/issues/55": _fix_issue(state="open")}, history={f"repos/{HOST}/issues/7/comments": open_hold})
+	_, result = _run(_workdir(tmp_path / "b", [entry], action), transport)
+	assert transport.posts == [] and result["items"][-1]["outcome"] == "exists"
+	one_ended = FakeTransport(history={f"repos/{HOST}/issues/7/comments": ended[:1]})
+	_run(_workdir(tmp_path / "c", [entry], action), one_ended)
+	assert one_ended.posts[-1][1]["body"].rstrip().endswith(f"fix={HOST}#57 cycle=2 -->")
+
+
+def test_unreadable_history_places_nothing(tmp_path: Path) -> None:
+	entry = _entry(7)
+	step = {"title": "Set it", "instructions": "Do it.", "placeholder": ""}
+	other = _entry(8)
+	work = _workdir(tmp_path, [entry, other], [
+		_action(entry, cause=f"https://github.com/{HOST}/issues/55"),
+		_action(other, kind="operator_step", category="operator_action", cause="", step=step),
+	])
+	transport = FakeTransport(fail_history=True)
+	runner = FakeRunner()
+	lines, result = _run(work, transport, runner=runner)
+	assert transport.posts == [] and runner.calls == []
+	assert [row["reason"] for row in result["items"]] == ["history_unreadable", "history_unreadable"]
+	assert any("reason=history_unreadable" in line for line in lines)
+
+
+def test_failed_resume_label_posts_no_done_marker(tmp_path: Path) -> None:
+	held = _entry(1, comments=[_hold_comment(1, fix=f"{HOST}#51")], labels=[])
+	transport = FakeTransport({f"repos/{HOST}/issues/51": _fix_issue()}, fail_post_suffix="/labels")
+	lines, result = _run(_workdir(tmp_path, [held]), transport)
+	assert transport.posts == [] and result["items"][0]["reason"] == "label_failed"
+	assert any("outcome=skipped reason=label_failed" in line for line in lines)
+
+
+def test_failed_writes_do_not_use_up_the_unstick_cap(tmp_path: Path) -> None:
+	first, second = _entry(1), _entry(2)
+	work = _workdir(tmp_path, [first, second], [
+		_action(first, cause=f"https://github.com/{HOST}/issues/55"),
+		_action(second, cause=f"https://github.com/{HOST}/issues/56"),
+	])
+	_, result = _run(work, FakeTransport(fail_posts=True), env={"ISSUE_PR_AUDIT_ACT_MAX_UNSTICKS": "1"})
+	assert [row["reason"] for row in result["items"]] == ["comment_failed", "comment_failed"]
