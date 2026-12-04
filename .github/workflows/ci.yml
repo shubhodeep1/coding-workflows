@@ -404,7 +404,7 @@ jobs:
           python3 scripts/render_prompt.py --help >/dev/null
 
       - name: Setup Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
@@ -954,7 +954,7 @@ jobs:
           python3 scripts/sync_claude_live_copies.py sync --dry-run --before "${before}" --after HEAD --keep-committed-security-paths
 
       - name: Setup Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
@@ -1666,7 +1666,7 @@ jobs:
         run: bash scripts/ci_final_merge_ref_fresh.sh --depth 1
 
       - name: Setup Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
@@ -2214,7 +2214,7 @@ jobs:
         run: bash scripts/ci_final_merge_ref_fresh.sh --depth 1
 
       - name: Setup Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
@@ -2500,7 +2500,7 @@ jobs:
           echo "Shallow checkout: history ready for ${head_commit} (base=${base:-none})."
 
       - name: Setup Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
@@ -3162,7 +3162,7 @@ jobs:
         run: bash scripts/ci_final_merge_ref_fresh.sh --depth 1
 
       - name: Setup Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
@@ -5408,7 +5408,7 @@ jobs:
         run: bash scripts/ci_final_merge_ref_fresh.sh --depth 1
 
       - name: Setup Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
@@ -5626,7 +5626,7 @@ jobs:
         run: bash scripts/ci_final_merge_ref_fresh.sh --depth 3
 
       - name: Setup Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
@@ -5713,7 +5713,7 @@ jobs:
         run: bash scripts/ci_final_merge_ref_fresh.sh --depth 0
 
       - name: Setup Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
@@ -5791,7 +5791,7 @@ jobs:
         run: bash scripts/ci_final_merge_ref_fresh.sh --depth 1
 
       - name: Setup Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 
