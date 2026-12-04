@@ -38,11 +38,11 @@
     "run_id": null
   },
   "sensitive": false,
-  "status": "candidate",
+  "status": "promoted",
   "summary": "Issue/PR audit behavior has contracts across prompts, scripts, workflow wiring, and label configuration.",
   "timestamps": {
     "created_at": "2026-12-04T01:34:55Z",
-    "promoted_at": null,
+    "promoted_at": "2026-12-04T01:35:32Z",
     "superseded_at": null
   }
 }
