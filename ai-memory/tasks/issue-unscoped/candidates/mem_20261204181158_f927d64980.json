@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_review_prepush_test_gate.py:1572 | severity=high | confidence=5\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: test_acceptance_fetch_reads_the_newest_trusted_plan_comment asserts acceptance.json state `valid` but gets `none`, failing tests-system-python (23) and the aggregate lint check.\n  WHY: The test is outside the PR's changed files and the failure also appeared on the earlier head e67112a, so it looks environment-dependent (fetch_plan fails open to state=none on identity_unavailable). Severity is MAJOR from both reporters. Confidence is 5 from openai_gpt-6-luna and 3 from z-ai_glm-5_3-flash. sonnet-5_5 and minimax-m3 saw the same failure but did not report it as a code finding.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: Fix the broker header comment in tools/claude-pool-broker/src/index.ts (item 3, comment only) so it no longer says clients treat a 503 as \"Claude unavailable\" and run codex.\n  expected_change_site: tools/claude-pool-broker/src/index.ts, header comment near lines 32-37\n  confidence=1\n  flagged_by: [anthropic_claude-sonnet-5_5, minimax_minimax-m3]\n  EVIDENCE: No diff hunk touches this file. The PR body lists it under ai:partial-delivery:v1 as deferred scope, and the path is outside the issue's ai:workflow-heal-scope:v1 paths, so this is a declared deferral. Severity NIT.\n- requirement: \"Record in the PR that you ran it both ways\" (red on the base script, green with the fix).\n  expected_change_site: PR description Acceptance table (test_broker_retry_recovers_after_503, test_broker_retry_gives_up_after_three_503, tests/test_claude_pool_token.py)\n  confidence=3\n  flagged_by: [anthropic_claude-sonnet-5_5, minimax_minimax-m3, z-ai_glm-5_3-flash]\n  EVIDENCE: The table still shows \"not run\". An earlier editor comment reports both new tests fail on the single-attempt base and all 52 tests pass on the head, but no repository file can hold this record. Severity NIT.\n- requirement: Map test_acceptance_fetch_reads_the_newest_trusted_plan_comment's `state=none` failure in tests-system-python (23) to a code fix or stop the lint aggregate from failing.\n  expected_change_site: tests/test_review_prepush_test_gate.py:1572 (or a path the diff introduces)\n  confidence=2\n  flagged_by: [minimax_minimax-m3]\n  EVIDENCE: The changed files (scripts/claude_pool_token.sh, tests/test_claude_pool_token.py, changelog.d/10527-claude-pool-broker-retry.md) do not touch acceptance_check.py's fetch_plan path, the test's gh stub, or TMPDIR/exec policy. The same failure appeared on the prior head e67112a. Severity NIT.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\nTASK_GAP:\n- Requirement: Fix the broker header comment in tools/claude-pool-broker/src/index.ts (item 3, comment only).\n  Expected change site: tools/claude-pool-broker/src/index.ts, comment near lines 32-37.\n  Evidence of absence: No diff hunk touches this file. The PR body lists it under ai:partial-delivery:v1 as deferred scope, and the path is outside the issue's ai:workflow-heal-scope:v1 paths.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 1\n- Requirement: \"Record in the PR that you ran it both ways\" (red on the base script, green with the fix).\n  Expected change site: the PR description's Acceptance table.\n  Evidence of absence: The table still shows \"not run\". An earlier editor comment (entry[7]) reports both new tests fail on the single-attempt base and all 52 tests pass on the head.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 1\nNote: the reviewer deliberately did not report the tests/test_review_prepush_test_gate.py:1572 failure (tests-system-python (23)) as a finding. It judged the failure to be environmental, outside the changed files, and also present on the earlier head e67112a.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\nTASK_GAP:\n- Requirement: Update the broker header comment in tools/claude-pool-broker/src/index.ts (item 3, comment only).\n  Expected change site: tools/claude-pool-broker/src/index.ts around lines 32-34\n  Evidence of absence: No hunk touches the file. The PR body's ai:partial-delivery:v1 block explicitly defers it.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 1\n- Requirement: Record in the PR description's Acceptance table that the regression tests were run both ways.\n  Expected change site: PR description body Acceptance table\n  Evidence of absence: The table still lists the tests as \"not run\". The editor comment documents the results outside the table.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 2\n- Requirement: Map test_acceptance_fetch_reads_the_newest_trusted_plan_comment's `state=none` failure in tests-system-python (23) to a code fix or stop the lint aggregate from failing.\n  Expected change site: tests/test_review_prepush_test_gate.py:1572\n  Evidence of absence: The PR's changed files do not touch the fetch_plan path, the test's gh stub, or TMPDIR/exec policy. The same failure appeared on the prior head e67112a.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 2\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/test_review_prepush_test_gate.py:1572 | severity=high | confidence=5\n  PROBLEM: The current CI run failed this assertion: `acceptance.json` had `state=none` instead of `valid`.\n  WHY: The failure caused `tests-system-python (23)` and the aggregate `lint` check to fail. The test is outside the PR's changed files, and the check log does not establish a cause in this PR.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_review_prepush_test_gate.py:1572 | severity=high | confidence=3\n  PROBLEM: test_acceptance_fetch_reads_the_newest_trusted_plan_comment asserts `valid` but gets `none`. The path is scripts/acceptance_check.py:609-629 (fetch_plan) \u2192 scripts/attempt_journal.py:434-461 (resolve_login) \u2192 scripts/attempt_journal.py:392-408 (_gh via gh_api_retry, optional=True).\n  WHY: The fetch path fails open to state=none on identity_unavailable (acceptance_check.py:621). It is not caused by the diff and is environment/shard-state dependent. It needs a re-run/investigation rather than a code change here.\nTASK_GAP:\n- Requirement: \"Record in the PR that you ran it both ways\".\n  Expected change site: the PR description's Acceptance table.\n  Evidence of absence: The PR body still shows both red-on-base rows as \"not run\". The editor comment (entry[7], run 47323031757) ran both ways, and the results have not been written into the PR body.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 3\nNote: the broker header comment in tools/claude-pool-broker/src/index.ts is a declared deferral, not a gap.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "334833c38d310a469fb620cd32ec640a193a173117c530b5132ec50a8e7218c5",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10639,
+    "run_id": "47391434269",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47391434269",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261204181158_f927d64980",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10639,
+    "run_id": "47391434269"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 3 multi-reviewer item(s) across 4 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-04T18:11:58Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
