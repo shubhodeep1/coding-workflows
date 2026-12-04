@@ -36,12 +36,13 @@ Subcommands:
           any error; the caller then pushes as before.
   premerge-hold --git-dir DIR --base SHA --head SHA --head-ref REF
           --head-repo OWNER/NAME --repository OWNER/NAME [--author-login L
-          --author-type T --author-association A]: before an open PR
+          --author-type T --author-association A --title=T]: before an open PR
           merges, print one JSON line {"outcome": "held|clear|exempt|error",
           "reason", "paths", "inherited"} (issue #10612). A PR the provenance
           gate would not authorize (`is_pipeline_head_ref`,
           `is_foreign_head_repo`, `is_bot_author`, `is_untrusted_author`,
-          `pr_commit_subject_refusal` on merge_base..head) is held when it changed a template and left
+          `pr_commit_subject_refusal` on merge_base..head, the provenance
+          commit cap, a pipeline marker in the PR title) is held when it changed a template and left
           the live copy different (`pending_template_split`); drift inherited
           from the base is only counted. Exit 0 for held, clear and exempt, 2
           for error (the caller fails closed). Logs
@@ -980,6 +981,7 @@ def _premerge_git(git_dir: str, *args: str) -> subprocess.CompletedProcess[str]:
 def premerge_hold(
 	git_dir: str, base: str, head: str, head_ref: str, head_repo: str, repository: str,
 	author_login: str = "", author_type: str = "", author_association: str = "",
+	title: str = "",
 ) -> dict:
 	"""Decide the pre-merge `.claude` live-copy hold for one open PR (issue #10612).
 
@@ -991,7 +993,16 @@ def premerge_hold(
 	`is_untrusted_author`; a missing author field counts as refused) whose
 	commits in merge_base..head carry no pipeline marker or squashed-PR subject
 	and number fewer than PREMERGE_MAX_COMMITS (`pr_commit_subject_refusal`,
-	read from the fetched history, no API call). The drift is `pending_template_split` on a
+	read from the fetched history, no API call), whose template commits in
+	merge_base..head stay within the sync's provenance cap
+	(`CLAUDE_LIVE_SYNC_MAX_PROVENANCE_COMMITS`, default
+	DEFAULT_MAX_PROVENANCE_COMMITS; `provenance_cap_exceeded`), and whose
+	title (the squash-merge subject on main) carries no pipeline marker
+	(`pipeline_commit_marker`; an empty title is not checked). Other PRs'
+	merges that the post-merge run also counts are not seen here, so the
+	exemption is the gate's rule for this PR's own history. A held result
+	names at most PREMERGE_MAX_PATHS paths and then carries `omitted` (the
+	number of held paths left out). The drift is `pending_template_split` on a
 	temporary detached worktree of <head>, with the merge base of <base> and
 	<head> as the base, so only drift this PR causes holds it. The PR content
 	is data only: hooks and fsmonitor are off and no PR file is run.
@@ -1005,6 +1016,7 @@ def premerge_hold(
 		or any(not 32 < ord(char) < 127 for char in head_ref)
 		or not isinstance(head_repo, str) or len(head_repo) > 200
 		or any(not isinstance(field, str) or len(field) > 100 for field in (author_login, author_type, author_association))
+		or not isinstance(title, str) or len(title) > 1024
 		or not isinstance(git_dir, str) or not git_dir or not Path(git_dir).is_dir()
 	):
 		return result
@@ -1017,6 +1029,8 @@ def premerge_hold(
 		refusal = "bot_author"
 	elif is_untrusted_author(author_association or None):
 		refusal = "untrusted_author"
+	elif title and PIPELINE_MARKER_RE.match(title):
+		refusal = "pipeline_commit_marker"
 	try:
 		merge_base = _premerge_git(git_dir, "merge-base", base, head)
 	except (OSError, subprocess.TimeoutExpired):
@@ -1051,6 +1065,25 @@ def premerge_hold(
 				break
 			refusal = pr_commit_subject_refusal(message.split("\n", 1)[0])
 	if not refusal:
+		# The post-merge `_classify_paths` holds every path once the unique
+		# template commits it must vouch for exceed this cap (same env var
+		# and fallback), so an exemption above it would turn main red.
+		try:
+			cap = int(os.environ.get("CLAUDE_LIVE_SYNC_MAX_PROVENANCE_COMMITS", str(DEFAULT_MAX_PROVENANCE_COMMITS)))
+		except ValueError:
+			cap = DEFAULT_MAX_PROVENANCE_COMMITS
+		if cap <= 0:
+			cap = DEFAULT_MAX_PROVENANCE_COMMITS
+		try:
+			template_log = _premerge_git(git_dir, "log", "--format=%H", f"{merge_base_sha}..{head}", "--", TEMPLATE_PREFIX)
+		except (OSError, subprocess.TimeoutExpired):
+			template_log = None
+		if template_log is None or template_log.returncode != 0:
+			result["reason"] = "commits_unavailable"
+			return result
+		if len(set(template_log.stdout.split())) > cap:
+			refusal = "provenance_cap_exceeded"
+	if not refusal:
 		result.update(outcome="exempt", reason="authorized_branch")
 		return result
 	scratch = tempfile.mkdtemp(prefix="claude-live-copy-hold.", dir=os.environ.get("RUNNER_TEMP") or None)
@@ -1077,6 +1110,8 @@ def premerge_hold(
 		result["inherited"] = len(inherited)
 		if ordered:
 			result.update(outcome="held", reason="template_ahead_of_live_copy", paths=ordered[:PREMERGE_MAX_PATHS])
+			if len(ordered) > PREMERGE_MAX_PATHS:
+				result["omitted"] = len(ordered) - PREMERGE_MAX_PATHS
 		else:
 			result.update(outcome="clear", reason="no_pr_caused_drift")
 		return result
@@ -1118,13 +1153,14 @@ def main(argv: list[str] | None = None) -> int:
 	premerge.add_argument("--author-login", default="")
 	premerge.add_argument("--author-type", default="")
 	premerge.add_argument("--author-association", default="")
+	premerge.add_argument("--title", default="")
 	args = parser.parse_args(argv)
 	root = Path(args.root)
 	if args.command == "premerge-hold":
 		try:
 			hold = premerge_hold(
 				args.git_dir, args.base, args.head, args.head_ref, args.head_repo, args.repository,
-				args.author_login, args.author_type, args.author_association,
+				args.author_login, args.author_type, args.author_association, args.title,
 			)
 		except Exception as exc:  # noqa: BLE001 - any failure is an error outcome (fail closed)
 			hold = {"outcome": "error", "reason": f"exception_{type(exc).__name__}", "paths": [], "inherited": 0}

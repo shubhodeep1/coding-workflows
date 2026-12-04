@@ -5271,8 +5271,12 @@ _merge_lease_pr_paths()
 # (cached in _CLAUDE_LIVE_COPY_HOLD_CACHE) plus one git fetch (depth 200) into
 # a private bare repository removed after the call; the token rides through
 # _pr_mt_git_fetch's extraheader, never argv. Apply mode on a held head adds one
-# paginated comments read and up to four writes (comment, label, auto-merge
-# withdrawal, operator-step upsert). Log: one
+# paginated comments read and up to four writes (auto-merge withdrawal first,
+# then comment, label, operator-step upsert). A head whose latch is already
+# present still withdraws auto-merge that is on and re-runs the keyed
+# operator-step upsert (1 identity read, 1 listing, 1 paginated comments read;
+# a write only when the entry is missing or differs), once per head per
+# process. Log: one
 # `CLAUDE_LIVE_COPY_PREMERGE_HOLD pr= head= mode= paths= inherited= outcome= reason=`
 # line on stderr per evaluation.
 declare -gA _CLAUDE_LIVE_COPY_HOLD_CACHE=()
@@ -5327,7 +5331,7 @@ _claude_live_copy_hold_log()
 _claude_live_copy_hold_eval()
 {
 	local ce_pr="$1" ce_head="$2" ce_base="$3" ce_head_ref="$4" ce_head_repo="$5"
-	local ce_author_login="${6:-}" ce_author_type="${7:-}" ce_author_association="${8:-}" ce_attempt
+	local ce_author_login="${6:-}" ce_author_type="${7:-}" ce_author_association="${8:-}" ce_title="${9:-}" ce_attempt
 	local ce_repo="${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}" ce_server="${GITHUB_SERVER_URL:-https://github.com}"
 	local ce_script ce_dir="" ce_fetched="" ce_base_sha="" ce_json="" ce_rc=0 ce_outcome ce_reason ce_path
 	ce_script="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)/sync_claude_live_copies.py"
@@ -5376,7 +5380,8 @@ _claude_live_copy_hold_eval()
 		ce_json="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY PYTHONDONTWRITEBYTECODE=1 \
 			timeout 120 python3 "${ce_script}" premerge-hold --git-dir "${ce_dir}" --base "${ce_base_sha}" --head "${ce_head}" \
 			--head-ref "${ce_head_ref}" --head-repo "${ce_head_repo}" --repository "${ce_repo}" \
-			--author-login "${ce_author_login}" --author-type "${ce_author_type}" --author-association "${ce_author_association}" 2>/dev/null)" || ce_rc=$?
+			--author-login "${ce_author_login}" --author-type "${ce_author_type}" --author-association "${ce_author_association}" \
+			--title="${ce_title}" 2>/dev/null)" || ce_rc=$?
 		[ "${ce_attempt}" = "1" ] || break
 		[ "$(jq -r 'if type == "object" then (.reason // "") else "" end' <<< "${ce_json}" 2>/dev/null || true)" = "merge_base_unavailable" ] || break
 		# One bounded deeper fetch; a failure keeps the first (unknown) result.
@@ -5385,9 +5390,14 @@ _claude_live_copy_hold_eval()
 			"+refs/heads/${ce_base}:refs/claude-live-copy-hold/base" >/dev/null 2>&1 || break
 		ce_fetched="$(git --git-dir="${ce_dir}" rev-parse --verify --quiet 'refs/claude-live-copy-hold/head^{commit}' 2>/dev/null || true)"
 		ce_base_sha="$(git --git-dir="${ce_dir}" rev-parse --verify --quiet 'refs/claude-live-copy-hold/base^{commit}' 2>/dev/null || true)"
-		if [ "${ce_fetched}" != "${ce_head}" ] || ! [[ "${ce_base_sha}" =~ ^[0-9a-f]{40}$ ]]; then
+		if [ "${ce_fetched}" != "${ce_head}" ]; then
 			rm -rf -- "${ce_dir}"
 			CLAUDE_LIVE_COPY_HOLD_REASON="head_moved"
+			return 2
+		fi
+		if ! [[ "${ce_base_sha}" =~ ^[0-9a-f]{40}$ ]]; then
+			rm -rf -- "${ce_dir}"
+			CLAUDE_LIVE_COPY_HOLD_REASON="base_unavailable"
 			return 2
 		fi
 	done
@@ -5421,6 +5431,9 @@ _claude_live_copy_hold_eval()
 					return 2
 				fi
 			done <<< "${CLAUDE_LIVE_COPY_HOLD_PATHS}"
+			# Held paths the helper left out of its capped list (named only as a count).
+			CLAUDE_LIVE_COPY_HOLD_OMITTED="$(jq -r 'if type == "object" and (.omitted | type) == "number" then .omitted else 0 end' <<< "${ce_json}" 2>/dev/null || echo 0)"
+			[[ "${CLAUDE_LIVE_COPY_HOLD_OMITTED}" =~ ^[0-9]+$ ]] || CLAUDE_LIVE_COPY_HOLD_OMITTED=0
 			CLAUDE_LIVE_COPY_HOLD_OUTCOME="held"
 			CLAUDE_LIVE_COPY_HOLD_REASON="${ce_reason}"
 			return 1
@@ -5439,9 +5452,21 @@ _claude_live_copy_premerge_hold_apply()
 {
 	local ca_pr="$1" ca_head="$2" ca_auto_merge="$3" ca_labels="$4"
 	local ca_repo="${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}" ca_comments ca_marker ca_body ca_path ca_lines="" ca_count=0
-	local ca_lib_dir ca_steps_file ca_step_script
+	local ca_lib_dir ca_steps_file ca_step_script ca_outcome="applied" ca_reason="latch_posted"
 	ca_marker="<!-- ai:claude-live-copy-premerge-hold:v1 pr=${ca_pr} head=${ca_head} -->"
-	if ! ca_comments="$(gh_retry gh api --paginate "repos/${ca_repo}/issues/${ca_pr}/comments?per_page=100" 2>/dev/null | jq -s 'add // []' 2>/dev/null)" \
+	# Auto-merge first, before any read that can fail: GitHub auto-merge never
+	# passes through the merge lease or the final-CI resume, so a tick whose
+	# comments read or comment post fails must still withdraw it (from this
+	# call's pulls/<n> read, no extra read).
+	if [ "${ca_auto_merge}" = "true" ]; then
+		gh_retry gh pr merge "${ca_pr}" --repo "${ca_repo}" --disable-auto >/dev/null 2>&1 \
+			|| echo "::warning::CLAUDE_LIVE_COPY_PREMERGE_HOLD pr=${ca_pr} outcome=auto_merge_withdraw_failed"
+	fi
+	# The read is captured before jq: piped straight into `jq -s`, a failed
+	# read (without pipefail) would look like an empty list and post the
+	# latch comment again.
+	if ! ca_comments="$(gh_retry gh api --paginate "repos/${ca_repo}/issues/${ca_pr}/comments?per_page=100" 2>/dev/null)" \
+		|| ! ca_comments="$(jq -s 'add // []' <<< "${ca_comments}" 2>/dev/null)" \
 		|| ! jq -e 'type == "array"' >/dev/null 2>&1 <<< "${ca_comments}"; then
 		echo "CLAUDE_LIVE_COPY_PREMERGE_HOLD pr=${ca_pr} head=${ca_head:0:12} mode=apply outcome=apply_skipped reason=comments_unavailable" >&2
 		return 1
@@ -5449,25 +5474,26 @@ _claude_live_copy_premerge_hold_apply()
 	if jq -e --arg m "${ca_marker}" 'any(.[]; type == "object"
 		and ((((.user.login // "") | test("\\[bot\\]$")) or ((.author_association // "") | IN("OWNER", "MEMBER", "COLLABORATOR"))))
 		and ((.body // "") | contains($m)))' >/dev/null 2>&1 <<< "${ca_comments}"; then
-		# The comment alone does not prove the rest landed: auto-merge that is
-		# still on (from this call's pulls/<n> read, no extra read) is withdrawn
-		# again, since GitHub auto-merge never passes through the merge lease.
-		# A missing ai:needs-human is not re-added here: a label added later
-		# than 30 minutes after the comment would not bind to the latch, so the
-		# poller could never release it; the lease and final-CI checks hold
-		# the PR without the label.
-		if [ "${ca_auto_merge}" = "true" ]; then
-			gh_retry gh pr merge "${ca_pr}" --repo "${ca_repo}" --disable-auto >/dev/null 2>&1 \
-				|| echo "::warning::CLAUDE_LIVE_COPY_PREMERGE_HOLD pr=${ca_pr} outcome=auto_merge_withdraw_failed"
-		fi
-		echo "CLAUDE_LIVE_COPY_PREMERGE_HOLD pr=${ca_pr} head=${ca_head:0:12} mode=apply outcome=already_applied reason=latch_present" >&2
-		return 0
+		# The comment alone does not prove the rest landed. Auto-merge was
+		# withdrawn above, and the keyed operator-step upsert below runs again
+		# (it writes only when the entry text differs). A missing
+		# ai:needs-human is not re-added here: a label added later than 30
+		# minutes after the comment would not bind to the latch, so the poller
+		# could never release it; the lease and final-CI checks hold the PR
+		# without the label.
+		ca_outcome="already_applied"
+		ca_reason="latch_present"
 	fi
 	while IFS= read -r ca_path; do
 		[ -n "${ca_path}" ] || continue
 		ca_lines+="- copy \`workflow-templates/.claude/${ca_path}\` to \`.claude/${ca_path}\` on this PR branch after review"$'\n'
 		ca_count=$((ca_count + 1))
 	done <<< "${CLAUDE_LIVE_COPY_HOLD_PATHS}"
+	if [[ "${CLAUDE_LIVE_COPY_HOLD_OMITTED:-0}" =~ ^[1-9][0-9]*$ ]]; then
+		ca_lines+="- and ${CLAUDE_LIVE_COPY_HOLD_OMITTED} more paths not listed here (this comment names at most ${ca_count}): copy every \`workflow-templates/.claude/\` file that differs from its \`.claude/\` live copy on this PR branch after review"$'\n'
+	fi
+	# First apply on this head: the latch comment, then the label.
+	if [ "${ca_outcome}" = "applied" ]; then
 	ca_body="**\`.claude\` live copy behind its template: merge held**
 
 This PR changes \`workflow-templates/.claude/\` files on head \`${ca_head:0:12}\` but leaves their live copies under \`.claude/\` different. The pipeline's editors cannot write \`.claude/**\`, and after a merge the post-merge sync holds this copy for a person, so \`main\` would fail \`tests/test_claude_template_live_parity.py\` until then. The merge lease is not granted and \`ai:needs-human\` is set until the live copies match on this branch:
@@ -5485,9 +5511,6 @@ ${ca_marker}"
 		gh_retry gh issue edit "${ca_pr}" --repo "${ca_repo}" --add-label "ai:needs-human" >/dev/null 2>&1 \
 			|| echo "::warning::CLAUDE_LIVE_COPY_PREMERGE_HOLD pr=${ca_pr} outcome=label_failed (the PR stays off the merge lease)"
 	fi
-	if [ "${ca_auto_merge}" = "true" ]; then
-		gh_retry gh pr merge "${ca_pr}" --repo "${ca_repo}" --disable-auto >/dev/null 2>&1 \
-			|| echo "::warning::CLAUDE_LIVE_COPY_PREMERGE_HOLD pr=${ca_pr} outcome=auto_merge_withdraw_failed"
 	fi
 	ca_lib_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)"
 	ca_step_script="${ca_lib_dir}/operator_step_issue.py"
@@ -5498,7 +5521,7 @@ ${ca_marker}"
 			| ([$p[0:19][] | {title: ("Copy .claude/" + . + " on PR #" + $pr),
 				instructions: ("copy `workflow-templates/.claude/" + . + "` to `.claude/" + . + "` on this PR branch after review")}])
 			+ (if ($p | length) > 19 then [{title: ("Copy " + (($p | length) - 19 | tostring) + " more .claude live copies on PR #" + $pr),
-				instructions: ("The hold comment on PR #" + $pr + " lists every path; copy each template to its live copy on that branch after review.")}] else [] end)' \
+				instructions: ("The hold comment on PR #" + $pr + " lists the other paths it names; copy every `workflow-templates/.claude/` file that differs from its `.claude/` live copy on that branch after review.")}] else [] end)' \
 			> "${ca_steps_file}" 2>/dev/null
 		if ! PYTHONDONTWRITEBYTECODE=1 timeout 120 python3 "${ca_step_script}" upsert --repo "${ca_repo}" --key "claude-live-copy-pr-${ca_pr}" \
 			--source "PR #${ca_pr}: .claude live copies behind their templates" --steps-file "${ca_steps_file}" >/dev/null 2>&1; then
@@ -5508,7 +5531,7 @@ ${ca_marker}"
 	else
 		echo "::warning::CLAUDE_LIVE_COPY_PREMERGE_HOLD pr=${ca_pr} outcome=operator_step_failed reason=steps_unavailable (the hold comment on the PR carries the same steps)"
 	fi
-	echo "CLAUDE_LIVE_COPY_PREMERGE_HOLD pr=${ca_pr} head=${ca_head:0:12} mode=apply paths=${ca_count} outcome=applied reason=latch_posted" >&2
+	echo "CLAUDE_LIVE_COPY_PREMERGE_HOLD pr=${ca_pr} head=${ca_head:0:12} mode=apply paths=${ca_count} outcome=${ca_outcome} reason=${ca_reason}" >&2
 	return 0
 }
 
@@ -5521,6 +5544,7 @@ _claude_live_copy_premerge_hold()
 	CLAUDE_LIVE_COPY_HOLD_REASON=""
 	CLAUDE_LIVE_COPY_HOLD_PATHS=""
 	CLAUDE_LIVE_COPY_HOLD_INHERITED=0
+	CLAUDE_LIVE_COPY_HOLD_OMITTED=0
 	[ "${ch_mode}" = "apply" ] || ch_mode="check"
 	if ! _claude_live_copy_hold_enabled; then
 		CLAUDE_LIVE_COPY_HOLD_OUTCOME="disabled"
@@ -5552,6 +5576,7 @@ _claude_live_copy_premerge_hold()
 		CLAUDE_LIVE_COPY_HOLD_REASON="$(jq -r '.reason' <<< "${ch_cached}")"
 		CLAUDE_LIVE_COPY_HOLD_PATHS="$(jq -r '.paths' <<< "${ch_cached}")"
 		CLAUDE_LIVE_COPY_HOLD_INHERITED="$(jq -r '.inherited' <<< "${ch_cached}")"
+		CLAUDE_LIVE_COPY_HOLD_OMITTED="$(jq -r '.omitted // "0"' <<< "${ch_cached}")"
 		ch_auto_merge="$(jq -r '.auto_merge' <<< "${ch_cached}")"
 		ch_labels="$(jq -r '.labels' <<< "${ch_cached}")"
 	else
@@ -5577,6 +5602,7 @@ _claude_live_copy_premerge_hold()
 			|| ! ch_pull="$(jq -c 'if type == "object" then {state: (.state // ""), head: (.head.sha // ""), ref: (.head.ref // ""),
 				head_repo: (.head.repo.full_name // ""), base: (.base.ref // ""), auto_merge: (.auto_merge != null),
 				user_login: (.user.login // ""), user_type: (.user.type // ""), author_association: (.author_association // ""),
+				title: (.title // "" | if type == "string" then . else "" end),
 				labels: ([.labels[]? | if type == "object" then (.name // "") else . end] | join(","))} else error("not an object") end' <<< "${ch_pull}" 2>/dev/null)"; then
 			ch_rc=2
 			CLAUDE_LIVE_COPY_HOLD_OUTCOME="unknown"
@@ -5597,15 +5623,19 @@ _claude_live_copy_premerge_hold()
 			# The PR's own base wins over the caller's (a retargeted PR).
 			ch_base="$(jq -r '.base' <<< "${ch_pull}")"
 			_claude_live_copy_hold_eval "${ch_pr}" "${ch_head}" "${ch_base}" "${ch_head_ref}" "${ch_head_repo}" \
-				"$(jq -r '.user_login' <<< "${ch_pull}")" "$(jq -r '.user_type' <<< "${ch_pull}")" "$(jq -r '.author_association' <<< "${ch_pull}")" || ch_rc=$?
+				"$(jq -r '.user_login' <<< "${ch_pull}")" "$(jq -r '.user_type' <<< "${ch_pull}")" "$(jq -r '.author_association' <<< "${ch_pull}")" \
+				"$(jq -r '.title' <<< "${ch_pull}")" || ch_rc=$?
 			[ "${ch_rc}" -eq 2 ] && CLAUDE_LIVE_COPY_HOLD_OUTCOME="unknown"
 		fi
 		_CLAUDE_LIVE_COPY_HOLD_CACHE[${ch_key}]="$(jq -cn --arg rc "${ch_rc}" --arg outcome "${CLAUDE_LIVE_COPY_HOLD_OUTCOME}" \
 			--arg reason "${CLAUDE_LIVE_COPY_HOLD_REASON}" --arg paths "${CLAUDE_LIVE_COPY_HOLD_PATHS}" \
 			--arg inherited "${CLAUDE_LIVE_COPY_HOLD_INHERITED}" --arg auto_merge "${ch_auto_merge}" --arg labels "${ch_labels}" \
-			'{rc: $rc, outcome: $outcome, reason: $reason, paths: $paths, inherited: $inherited, auto_merge: $auto_merge, labels: $labels}')"
+			--arg omitted "${CLAUDE_LIVE_COPY_HOLD_OMITTED}" \
+			'{rc: $rc, outcome: $outcome, reason: $reason, paths: $paths, inherited: $inherited, auto_merge: $auto_merge, labels: $labels, omitted: $omitted}')"
 	fi
 	[ -n "${CLAUDE_LIVE_COPY_HOLD_PATHS}" ] && ch_count="$(printf '%s\n' "${CLAUDE_LIVE_COPY_HOLD_PATHS}" | grep -c .)"
+	# paths= counts every held path, including those left out of the list.
+	[[ "${CLAUDE_LIVE_COPY_HOLD_OMITTED}" =~ ^[0-9]+$ ]] && ch_count=$((ch_count + CLAUDE_LIVE_COPY_HOLD_OMITTED))
 	_claude_live_copy_hold_log "${ch_pr}" "${ch_head}" "${ch_mode}" "${ch_count}" "${CLAUDE_LIVE_COPY_HOLD_INHERITED}" \
 		"${CLAUDE_LIVE_COPY_HOLD_OUTCOME}" "${CLAUDE_LIVE_COPY_HOLD_REASON}"
 	if [ "${ch_rc}" = "1" ] && [ "${ch_mode}" = "apply" ] && [ -z "${_CLAUDE_LIVE_COPY_HOLD_APPLIED[${ch_key}]+set}" ]; then

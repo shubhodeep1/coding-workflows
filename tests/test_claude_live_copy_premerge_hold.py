@@ -134,6 +134,39 @@ def test_marker_or_squashed_commit_on_a_same_repo_branch_is_held(tmp_path: Path)
 		assert _hold(root, base, head, head_ref="feature/x")["outcome"] == "held", subject
 
 
+def test_template_commits_above_the_provenance_cap_are_held(tmp_path: Path, monkeypatch) -> None:
+	monkeypatch.setenv("CLAUDE_LIVE_SYNC_MAX_PROVENANCE_COMMITS", "2")
+	root = _repo(tmp_path)
+	base = _git(root, "rev-parse", "HEAD")
+	_branch(root, "feature/x")
+	_commit(root, {TEMPLATE: "v2\n"})
+	two = _commit(root, {TEMPLATE: "v3\n"})
+	assert _hold(root, base, two, head_ref="feature/x")["outcome"] == "exempt"
+	three = _commit(root, {TEMPLATE: "v4\n"})
+	assert _hold(root, base, three, head_ref="feature/x")["outcome"] == "held"
+
+
+def test_pipeline_marker_in_the_title_is_held(tmp_path: Path) -> None:
+	root = _repo(tmp_path)
+	base = _git(root, "rev-parse", "HEAD")
+	_branch(root, "feature/x")
+	head = _commit(root, {TEMPLATE: "v2\n"})
+	held = sync_mod.premerge_hold(str(root / ".git"), base, head, "feature/x", REPO, REPO, "alice", "User", "MEMBER", "[ai-autofix] port hook")
+	assert held["outcome"] == "held"
+	clean = sync_mod.premerge_hold(str(root / ".git"), base, head, "feature/x", REPO, REPO, "alice", "User", "MEMBER", "Port hook")
+	assert clean["outcome"] == "exempt"
+
+
+def test_held_paths_above_the_cap_report_how_many_were_left_out(tmp_path: Path, monkeypatch) -> None:
+	monkeypatch.setattr(sync_mod, "PREMERGE_MAX_PATHS", 1)
+	root = _repo(tmp_path)
+	base = _git(root, "rev-parse", "HEAD")
+	_branch(root, "ai/issue-9")
+	head = _commit(root, {TEMPLATE: "v2\n", "workflow-templates/.claude/hooks/other.py": "o2\n"})
+	result = _hold(root, base, head)
+	assert result["outcome"] == "held" and result["paths"] == ["hooks/guard.py"] and result["omitted"] == 1
+
+
 def test_foreign_head_repository_is_held_like_the_post_merge_gate(tmp_path: Path) -> None:
 	root = _repo(tmp_path)
 	base = _git(root, "rev-parse", "HEAD")
@@ -270,6 +303,8 @@ FAKE_GH = textwrap.dedent(
 		sys.exit(0)
 	rest = [a for a in args[1:] if a != "--paginate"]
 	if any(a.startswith("body=") for a in rest):
+		if os.environ.get("FAKE_GH_FAIL_COMMENT_POST"):
+			sys.exit(1)
 		body = [a for a in rest if a.startswith("body=")][0][5:]
 		open(os.path.join(d, "writes.log"), "a").write("comment\n")
 		open(os.path.join(d, "comment.txt"), "w").write(body)
@@ -280,6 +315,8 @@ FAKE_GH = textwrap.dedent(
 		print(json.dumps(load("pull.json", {})))
 		sys.exit(0)
 	if re.search(r"/issues/\d+/comments", path):
+		if os.environ.get("FAKE_GH_FAIL_COMMENTS_READ"):
+			sys.exit(1)
 		print(json.dumps(load("comments.json", [])))
 		sys.exit(0)
 	sys.stderr.write("unexpected gh call %r\n" % (args,))
@@ -370,7 +407,8 @@ def test_apply_mode_posts_comment_then_label_then_withdraws_auto_merge_and_files
 	server, head = _origin(tmp_path)
 	result = _run_lib(tmp_path, HOLD_CALL.format(mode="apply", head=head), server=server, head=head)
 	assert "rc=1 outcome=held reason=template_ahead_of_live_copy paths=hooks/guard.py" in result["stdout"], result["stderr"]
-	assert result["writes"] == ["comment", "label ai:needs-human", "disable_auto", "operator_step claude-live-copy-pr-7"]
+	# Auto-merge is withdrawn first, before any read that can fail.
+	assert result["writes"] == ["disable_auto", "comment", "label ai:needs-human", "operator_step claude-live-copy-pr-7"]
 	assert f"<!-- ai:claude-live-copy-premerge-hold:v1 pr=7 head={head} -->" in result["comment"]
 	assert "copy `workflow-templates/.claude/hooks/guard.py` to `.claude/hooks/guard.py` on this PR branch after review" in result["comment"]
 	assert result["steps"] == [{
@@ -388,9 +426,11 @@ def test_apply_writes_nothing_new_when_the_latch_for_this_head_exists(tmp_path: 
 		"body": f"held\n\n<!-- ai:claude-live-copy-premerge-hold:v1 pr=7 head={head} -->"}
 	result = _run_lib(tmp_path, HOLD_CALL.format(mode="apply", head=head), server=server, head=head, comments=[latch])
 	assert "rc=1 outcome=held" in result["stdout"]
-	# No second comment, label or operator step; auto-merge that is still on
-	# is withdrawn again (GitHub auto-merge bypasses the lease).
-	assert result["writes"] == ["disable_auto"]
+	# No second comment or label; auto-merge that is still on is withdrawn
+	# again (GitHub auto-merge bypasses the lease) and the keyed, idempotent
+	# operator-step upsert re-runs in case it failed on the first tick.
+	assert result["writes"] == ["disable_auto", "operator_step claude-live-copy-pr-7"]
+	assert "outcome=already_applied reason=latch_present" in result["stderr"]
 	# A second call in the same process is served from the cache.
 	result2_body = HOLD_CALL.format(mode="apply", head=head) * 2
 	shutil.rmtree(tmp_path / "lib"); shutil.rmtree(tmp_path / "fake"); shutil.rmtree(tmp_path / "bin")
@@ -404,7 +444,29 @@ def test_untrusted_latch_does_not_suppress_the_hold(tmp_path: Path) -> None:
 	forged = {"user": {"login": "someone"}, "author_association": "NONE",
 		"body": f"<!-- ai:claude-live-copy-premerge-hold:v1 pr=7 head={head} -->"}
 	result = _run_lib(tmp_path, HOLD_CALL.format(mode="apply", head=head), server=server, head=head, comments=[forged])
-	assert result["writes"][0] == "comment"
+	assert result["writes"][:2] == ["disable_auto", "comment"]
+
+
+def test_failed_comment_read_or_post_still_withdraws_auto_merge(tmp_path: Path) -> None:
+	for name, flag in (("read", "FAKE_GH_FAIL_COMMENTS_READ"), ("post", "FAKE_GH_FAIL_COMMENT_POST")):
+		case = tmp_path / name
+		case.mkdir()
+		server, head = _origin(case)
+		result = _run_lib(case, HOLD_CALL.format(mode="apply", head=head), server=server, head=head, env_extra={flag: "1"})
+		assert "rc=1 outcome=held" in result["stdout"], result["stderr"]
+		# No label or operator step without the comment, but auto-merge is off.
+		assert result["writes"] == ["disable_auto"], name
+
+
+def test_apply_names_how_many_paths_were_left_out(tmp_path: Path) -> None:
+	head = "c" * 40
+	body = (
+		'CLAUDE_LIVE_COPY_HOLD_PATHS="hooks/guard.py"; CLAUDE_LIVE_COPY_HOLD_OMITTED=3\n'
+		f"_claude_live_copy_premerge_hold_apply 7 {head} false ''\n"
+	)
+	result = _run_lib(tmp_path, body, server=None, head=head)
+	assert "- and 3 more paths not listed here (this comment names at most 1)" in result["comment"]
+	assert "lists every path" not in json.dumps(result["steps"])
 
 
 def test_check_mode_writes_nothing(tmp_path: Path) -> None:
