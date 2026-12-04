@@ -5,13 +5,31 @@
   "entry_id": "processed_command_10642_7402383024_approved",
   "issue_number": 10642,
   "metadata": {
+    "branch": "ai/issue-10642",
+    "changed_files": [
+      ".github/workflows/unblock_judge.yml",
+      "README.md",
+      "agents.d/10642-unblock-harness-report-unlabelled.md",
+      "changelog.d/10642-unblock-harness-report-unlabelled.md",
+      "scripts/unblock_actions.py",
+      "scripts/unblock_judge.sh",
+      "scripts/workflow_failure_heal.py",
+      "scripts/workflow_failure_heal_intake.sh",
+      "tests/test_unblock_judge.py",
+      "tests/test_workflow_failure_heal.py"
+    ],
+    "issue_number": 10642,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/10642",
+    "pr_number": 10655,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/10655",
+    "run_attempt": "1",
+    "run_id": "47273889464",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/47273889464"
   },
   "run_attempt": 1,
   "run_id": "47273889464",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-04T05:29:04Z",
+  "status": "completed",
+  "timestamp": "2026-12-04T06:43:52Z",
   "workflow": "implement"
 }
