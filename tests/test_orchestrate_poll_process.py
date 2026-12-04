@@ -18,6 +18,7 @@ import tempfile
 import threading
 import time
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 
@@ -2471,6 +2472,17 @@ if args[0] == 'api':
 				}
 			print(json.dumps({'data': {'repository': pls_repo}}))
 			sys.exit(0)
+		# Issue #10337: standalone stall marker search
+		# (_fetch_standalone_marker_issues_graphql). Opt-in only via
+		# standalone_marker_search_issues (issue numbers returned by the
+		# `state:` alias); without it the query falls through as before.
+		if 'state: search(query:' in query and store.get('standalone_marker_search_issues') is not None:
+			sm_nodes = [{'number': int(n)} for n in store.get('standalone_marker_search_issues') or []]
+			print(json.dumps({'data': {
+				'state': {'pageInfo': {'hasNextPage': False}, 'nodes': sm_nodes},
+				'clarify': {'pageInfo': {'hasNextPage': False}, 'nodes': []},
+			}}))
+			sys.exit(0)
 		aliases = []
 		for alias, issue_num in re.findall(r'i(\d+)\s*:\s*issue\(number:\s*(\d+)\)', query):
 			aliases.append((int(alias), int(issue_num)))
@@ -2586,6 +2598,9 @@ if args[0] == 'api':
 										{'commit': {'pushedDate': pr.get('headPushedAt', '2026-01-01T00:00:00Z'), 'committedDate': pr.get('headPushedAt', '2026-01-01T00:00:00Z')}}
 									],
 								},
+								# Issue #10503: opt-in PR comments (the security-pass
+								# marker source); absent unless a test sets them.
+								**({'comments': {'nodes': pr['graphql_comments']}} if 'graphql_comments' in pr else {}),
 							},
 						})
 				issue_payload['timelineItems'] = {'nodes': timeline_nodes}
@@ -16898,6 +16913,143 @@ def test_standalone_state_parsers_trust_only_pipeline_login():
 	assert json.loads(_run("", "_extract_standalone_state_json_from_comments"))["stall_recovery_count"] == 0
 
 
+def _no_labels_state_body_10337() -> str:
+	return (
+		"<!-- AI_STANDALONE_STALL_STATE_V1\n"
+		+ json.dumps({
+			"schema_version": 1,
+			"last_seen_phase": "no_labels",
+			"status_since_ts": 1,
+			"stall_recovery_count": 0,
+		})
+		+ "\nAI_STANDALONE_STALL_STATE_V1 -->"
+	)
+
+
+def _run_standalone_marker_enrollment_tick_10337(marker_comment: str | dict) -> dict:
+	# Issue 830 carries no pipeline label; only the marker search returns it.
+	return _run_poller(
+		state=_base_state(status="complete"),
+		enable_validation="false",
+		max_validate_cycles="3",
+		issue_labels={10: ["ai:merged"], 830: []},
+		issue_comments={830: [marker_comment]},
+		mock_gh_issue_list_label_filter=True,
+		enable_stall_human_terminalization="false",
+		tracking_issues_override=[],
+		env_overrides={"STANDALONE_RECOVERY_SWEEP_ONLY": "true"},
+		mock_store_extra={"standalone_marker_search_issues": [830]},
+	)
+
+
+def _reclarify_bodies_10337(result: dict, issue: str) -> list[str]:
+	return [
+		str(c.get("body", "")) for c in result["issues"][issue]["comments"]
+		if str(c.get("body", "")).lstrip().startswith("/reclarify")
+	]
+
+
+def test_standalone_stall_marker_from_other_author_does_not_enroll_issue_10337():
+	# Security #10337: an outsider's state marker (with a forged old clock)
+	# must not enroll an unlabeled issue, so no GH_PAT /reclarify is posted
+	# and the pipeline writes no state comment on it.
+	forged = {
+		"body": _no_labels_state_body_10337(),
+		"user": {"login": "outsider"},
+		"author_association": "NONE",
+		"created_at": "2026-12-01T00:00:00Z",
+	}
+	result = _run_standalone_marker_enrollment_tick_10337(forged)
+	log = result["stdout"] + result["stderr"]
+	assert "STALL_SKIP issue=830 reason=untrusted_enrollment_marker action=none" in log, log
+	assert _reclarify_bodies_10337(result, "830") == [], log
+	comments = result["issues"]["830"]["comments"]
+	assert len(comments) == 1, log
+	assert comments[0]["body"] == _no_labels_state_body_10337()
+
+	# Control: the same marker written by the pipeline login still enrolls.
+	control = _run_standalone_marker_enrollment_tick_10337(_no_labels_state_body_10337())
+	control_log = control["stdout"] + control["stderr"]
+	assert "reason=untrusted_enrollment_marker" not in control_log, control_log
+	assert "Issue #830 stuck in 'no_labels'" in control_log, control_log
+
+
+def test_standalone_stall_untrusted_issue_author_blocks_auto_approve_10337():
+	# Security #10337: an outsider-authored issue in ai:awaiting-approval is
+	# never auto-approved by standalone stall recovery.
+	def _tick(author: dict) -> dict:
+		return _run_poller(
+			state=_base_state(status="complete"), enable_validation="false", max_validate_cycles="3",
+			issue_labels={10: ["ai:merged"], 501: ["ai:awaiting-approval"]},
+			issue_comments={501: [_trusted_plan_comment(_ORDINARY_PLAN_FILES), _standalone_awaiting_approval_state_comment()]},
+			issue_bodies={501: "Fix it."},
+			issue_authors={501: author},
+			mock_gh_issue_list_label_filter=True,
+			tracking_issues_override=[],
+			env_overrides={"STANDALONE_RECOVERY_SWEEP_ONLY": "true"},
+		)
+
+	untrusted = _tick({"login": "outsider", "association": "NONE"})
+	log = untrusted["stdout"] + untrusted["stderr"]
+	assert _approved_bodies(untrusted, "501") == [], log
+	assert (
+		"STALL_SKIP issue=501 reason=untrusted_issue_author phase=ai:awaiting-approval "
+		"action=none requested_action=auto_approve"
+	) in log, log
+
+	trusted = _tick({"login": "maintainer", "association": "OWNER"})
+	trusted_log = trusted["stdout"] + trusted["stderr"]
+	assert "reason=untrusted_issue_author" not in trusted_log, trusted_log
+	assert _approved_bodies(trusted, "501"), trusted_log
+
+	# The batched GraphQL path reports the Actions bot as "github-actions"
+	# (no "[bot]" suffix); it is the pipeline bot and stays trusted.
+	bot = _tick({"login": "github-actions", "association": "NONE"})
+	bot_log = bot["stdout"] + bot["stderr"]
+	assert "reason=untrusted_issue_author" not in bot_log, bot_log
+
+
+def test_standalone_stall_untrusted_author_gate_covers_executor_10337():
+	# Security #10337: judge-chosen actions reach execute_stall_recovery_action
+	# directly; the executor refuses the three GH_PAT actions for the issue the
+	# standalone loop flagged, and only for that issue.
+	source = POLLER_SCRIPT.read_text(encoding="utf-8")
+	fn_body = source.split("\nexecute_stall_recovery_action() {", 1)[1].split("\n}\n", 1)[0]
+	gate_idx = fn_body.index('"${STALL_STANDALONE_UNTRUSTED_AUTHOR_ISSUE}" = "${issue_num}"')
+	assert gate_idx < fn_body.index("_stall_reissue_green_pr_guard")
+	fn = f"execute_stall_recovery_action() {{{fn_body}\n}}\n"
+
+	def _run(flagged: str, action: str) -> subprocess.CompletedProcess:
+		script = (
+			"set -uo pipefail\n"
+			"phase_cap_state_for_action() { :; }\n"
+			"phase_cap_can_dispatch() { return 0; }\n"
+			"queue_backpressure_holds_uncapped_stall_action() { return 1; }\n"
+			"tg_notify() { :; }\n"
+			"_gh_url() { printf '%s' \"$1\"; }\n"
+			"_stall_reissue_green_pr_guard() { echo GREEN_GUARD_REACHED; return 1; }\n"
+			+ fn
+			+ f"STALL_STANDALONE_UNTRUSTED_AUTHOR_ISSUE={shlex.quote(flagged)}\n"
+			+ f"execute_stall_recovery_action 830 ai:planning {shlex.quote(action)} 0 830 120\n"
+			+ "echo \"rc=$? effective=${STALL_RECOVERY_EFFECTIVE_ACTION} increment=${STALL_RECOVERY_SHOULD_INCREMENT}\"\n"
+		)
+		return subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=False)
+
+	for action in ("retrigger_pipeline", "auto_approve", "retrigger_implement", "close_and_reissue"):
+		result = _run("830", action)
+		assert (
+			f"STALL_SKIP issue=830 reason=untrusted_issue_author phase=ai:planning action=none requested_action={action}"
+		) in result.stdout, result.stdout + result.stderr
+		assert f"rc=1 effective={action}_refused_untrusted_author increment=false" in result.stdout
+		assert "GREEN_GUARD_REACHED" not in result.stdout
+
+	# A different flagged issue does not refuse: the existing green-PR guard runs.
+	other = _run("831", "close_and_reissue")
+	assert "reason=untrusted_issue_author" not in other.stdout, other.stdout + other.stderr
+	assert "GREEN_GUARD_REACHED" in other.stdout
+	assert "effective=close_and_reissue_refused increment=false" in other.stdout
+
+
 def test_standalone_retrigger_review_skips_empty_commit_when_review_run_has_blank_head_branch_but_matching_sha():
 	state = _base_state(status="complete")
 	standalone_state_comment = (
@@ -17227,6 +17379,111 @@ def test_standalone_retrigger_review_dispatch_skip_spends_no_budget():
 	assert "Issue #503 PR #418 dispatch helper skipped (already active or already dispatched this cycle)" in result["stdout"]
 	standalone_state = _extract_latest_standalone_state(result["issues"]["503"]["comments"])
 	assert standalone_state is None or standalone_state["stall_recovery_count"] == 0
+
+
+def _settling_iso_10503(minutes_ago: float) -> str:
+	return (datetime.now(timezone.utc) - timedelta(minutes=minutes_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+_SETTLING_HEAD_10503 = "4077c727" + "e" * 32
+
+
+def _standalone_settling_run_10503(marker_minutes_ago: float | None, audit_status: str | None, marker_login: str = "github-actions[bot]") -> dict:
+	"""Standalone ai:done issue #503 with PR #418 on a 40-hex head (issue #10503)."""
+	standalone_state_comment = (
+		"<!-- AI_STANDALONE_STALL_STATE_V1\n"
+		+ json.dumps({
+			"schema_version": 1,
+			"last_seen_phase": "ai:done",
+			"status_since_ts": 1,
+			"stall_recovery_count": 0,
+		})
+		+ "\nAI_STANDALONE_STALL_STATE_V1 -->"
+	)
+	pr_comments = []
+	if marker_minutes_ago is not None:
+		pr_comments.append({
+			"body": "Single-issue security pass started.\n\n"
+			f"<!-- ai:single-issue-security-pass:v1 status=pending head={_SETTLING_HEAD_10503} cycle=1 -->",
+			"createdAt": _settling_iso_10503(marker_minutes_ago),
+			"url": "https://github.com/owner/repo/pull/418#issuecomment-1",
+			"author": {"login": marker_login},
+		})
+	workflow_runs = []
+	if audit_status is not None:
+		workflow_runs.append({
+			"id": 46744055778,
+			"name": "Security Audit",
+			"path": ".github/workflows/security-audit.yml",
+			"display_title": "Security Audit (PR #418)",
+			"event": "workflow_dispatch",
+			"status": audit_status,
+			"conclusion": None,
+			"head_branch": "main",
+			"head_sha": "c" * 40,
+			"created_at": _settling_iso_10503(5),
+			"updated_at": _settling_iso_10503(5),
+			"run_started_at": None,
+		})
+	return _run_poller(
+		state=_base_state(status="complete"),
+		enable_validation="false",
+		max_validate_cycles="3",
+		issue_labels={10: ["ai:merged"], 503: ["ai:done"]},
+		issue_comments={503: [standalone_state_comment]},
+		issue_linked_prs={503: 418},
+		mock_gh_issue_list_label_filter=True,
+		mock_store_extra={"actions_runs_workflow_runs": workflow_runs},
+		prs=[
+			{
+				"number": 418,
+				"body": "Automated implementation.",
+				"state": "open",
+				"baseRefName": "main",
+				"headRefName": "ai/issue-503",
+				"headRefFromApi": "ai/issue-503",
+				"headSha": _SETTLING_HEAD_10503,
+				"mergeable": True,
+				"mergeable_state": "clean",
+				"graphql_comments": pr_comments,
+			},
+		],
+		mock_git_push_success=True,
+	)
+
+
+def test_standalone_retrigger_review_skips_while_security_pass_pending_10503():
+	result = _standalone_settling_run_10503(marker_minutes_ago=10, audit_status="queued")
+	out = result["stdout"]
+	assert (
+		f"STALL_SKIP issue=503 reason=security_pass_pending pr=418 head={_SETTLING_HEAD_10503} "
+		"detail=audit_run phase=ai:done action=none requested_action=retrigger_review"
+	) in out, out[-4000:]
+	assert "STALL_REVIEW_RETRIGGER_SKIP issue=503 pr=418 path=standalone reason=security_pass_pending detail=audit_run phase=ai:done" in out
+	assert [d for d in result.get("review_dispatches", []) if d.get("pr_number") == 418] == []
+	assert result.get("git_push_calls", []) == []
+	assert "empty-commit retrigger did not reach a successful push" not in out
+	standalone_state = _extract_latest_standalone_state(result["issues"]["503"]["comments"])
+	assert standalone_state is None or standalone_state["stall_recovery_count"] == 0
+
+
+def test_standalone_retrigger_review_ignores_untrusted_pending_marker_10503():
+	result = _standalone_settling_run_10503(marker_minutes_ago=10, audit_status="queued", marker_login="mallory")
+	assert "reason=security_pass_pending" not in result["stdout"]
+	assert any(d.get("pr_number") == 418 for d in result.get("review_dispatches", [])), result["stdout"][-4000:]
+
+
+def test_standalone_retrigger_review_acts_after_marker_bound_without_audit_run_10503():
+	result = _standalone_settling_run_10503(marker_minutes_ago=400, audit_status=None)
+	assert "reason=security_pass_pending" not in result["stdout"]
+	assert any(d.get("pr_number") == 418 for d in result.get("review_dispatches", [])), result["stdout"][-4000:]
+	standalone_state = _extract_latest_standalone_state(result["issues"]["503"]["comments"])
+	assert standalone_state is not None
+	assert standalone_state["stall_recovery_count"] == 1
+	# No extra API request for a stalled issue: the same calls as a run without
+	# any marker on the PR.
+	baseline = _standalone_settling_run_10503(marker_minutes_ago=None, audit_status=None)
+	assert len(result["api_calls"]) == len(baseline["api_calls"])
 
 
 def _standalone_pr_ai_hold_run(pr_extra: dict, recovery_count: int = 0, **extra) -> dict:
@@ -24941,6 +25198,8 @@ def _run_candidate_details_cross_repo_filter(tmp_path: Path) -> None:
 		"number", "state", "merged", "labels", "merged_at", "merge_commit_sha",
 		"head_ref", "base_ref", "head_sha", "mergeable", "merge_state_status", "draft", "title",
 		"headPushedAt",
+		# Issue #10503: additive security-pass marker fields.
+		"security_pass_markers_available", "security_pass_markers",
 	}
 	assert out["11"]["linked_pr"] is None
 	assert out["12"]["linked_pr"] is None
@@ -33641,8 +33900,15 @@ def test_persist_postmerge_runs_once_per_tick_on_idle_and_full_paths():
 	assert 'prime_phase_concurrency_snapshot ".github/ai/concurrency_caps.yml"' in script[unblock:unblock_end]
 	sweep = script.index('if _is_truthy "${STANDALONE_RECOVERY_SWEEP_ONLY:-false}"; then')
 	assert "run_persist_postmerge_verify" not in script[sweep:script.index("  exit 0\nfi\n", sweep)]
-	post_loop = script.index('if [ "${STANDALONE_PR_SWEEP_ONLY_ACTIVE}" != "true" ]; then\n  run_standalone_stall_recovery\n')
-	assert script.index(call, post_loop) == post_loop + len('if [ "${STANDALONE_PR_SWEEP_ONLY_ACTIVE}" != "true" ]; then\n  run_standalone_stall_recovery\n')
+	# Issue #10567: recovery is gated as optional work; the verify call is not.
+	post_loop_head = (
+		'if [ "${STANDALONE_PR_SWEEP_ONLY_ACTIVE}" != "true" ]; then\n'
+		"  if _poll_optional_step_allowed standalone_stall_recovery; then\n"
+		"    run_standalone_stall_recovery\n"
+		"  fi\n"
+	)
+	post_loop = script.index(post_loop_head)
+	assert script.index(call, post_loop) == post_loop + len(post_loop_head)
 	assert script.index("run_persist_postmerge_verify() {") < unblock
 	func = _extract_bash_function(script, "run_persist_postmerge_verify() {")
 	assert "_load_actions_runs_cached >" in func and 'phase_cap_can_dispatch "ai:planning" retrigger_plan' in func
