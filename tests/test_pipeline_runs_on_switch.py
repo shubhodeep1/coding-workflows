@@ -60,7 +60,8 @@ ROUTED = [path for path in _reusable_workflows() if path.name not in UNROUTED_RE
 
 def test_the_routed_set_is_the_planned_one() -> None:
 	names = {path.name for path in ROUTED}
-	assert len(names) == 17, sorted(names)
+	# 18: issue_dedup_gate.yml (docs/plans/issue-dedup-gate-plan.md) joined the routed set.
+	assert len(names) == 18, sorted(names)
 	assert not names & UNROUTED_REUSABLE
 	# Every unrouted reusable workflow still exists, so the exclusion list cannot go stale.
 	assert UNROUTED_REUSABLE <= {path.name for path in _reusable_workflows()}
