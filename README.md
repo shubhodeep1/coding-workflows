@@ -88,6 +88,16 @@ step rather than supplying manual deploy instructions. A missing or rejected
 Cloudflare session credential also blocks that step; it is not a manual
 deployment fallback.
 
+`/deploy-activate` and `/verify-activation` also honour an operator hold in the
+project's activation log (`docs/deploy-activation/<ref-slug>.md`). The log is on
+hold when its `Status:` is `ON HOLD`, or its `Last note:` line contains `ON HOLD`
+(any letter case); a plain `Status: BLOCKED` without that note still resumes.
+On hold, `/deploy-activate` emits no step, commits nothing and ticks nothing in
+the human-steps issue, and `/verify-activation` reports ON HOLD as its verdict with no
+gaps and no fix PR. Both print one line, `ON HOLD — <log path>: <note> (<date>)`.
+To lift the hold, edit `Status:` (to `IN_PROGRESS`, or `BLOCKED`) and remove
+`ON HOLD` from `Last note:` in that log, then rerun the command.
+
 #### Variables
 
 > **Head-bound merge authorization:** review/autofix applies `ai:review-skipped`
@@ -480,6 +490,8 @@ deployment fallback.
 | `STALL_SECURITY_PASS_WAIT_MAX_MINUTES` | No | `180` | orchestrate_poll | Standalone stall recovery skips `retrigger_review` on an `ai:done` issue while the newest `ai:single-issue-security-pass:v1` marker on its PR, written by the pipeline's own login, is `status=pending` for the current head and either a `Security Audit (PR #<n>)` run of `security-audit.yml` (consumers: `AI Security Audit (PR #<n>)` of `ai-security-audit.yml`) is queued or in progress (in the cached Actions run listing) or the marker is younger than this many minutes. Past the bound with no live audit run the stall ladder acts as before. Logged `STALL_SKIP ... reason=security_pass_pending ... detail=audit_run\|marker_fresh ... requested_action=retrigger_review`. Reads only data the poller already fetches. `0` turns this guard off; a non-numeric value warns and uses `180` (issue #10503). |
 | `STALL_RECENT_REVIEW_GRACE_MINUTES` | No | `30` | orchestrate_poll | Standalone stall recovery skips `retrigger_review` when a review run for the PR's current head finished successfully less than this many minutes ago (logged `STALL_SKIP ... reason=recent_review_success ... detail=cached\|branch_run\|pr_named_run`). After the window, or once the head moves, the stall ladder acts as before. `0` turns this guard off; a non-numeric value warns and uses `30` (issue #10503). |
 | `STALL_REISSUE_GREEN_PR_GUARD_ENABLED` | No | `true` | orchestrate_poll | Kill switch for the last guard before every `close_and_reissue`: it refuses (`STALL_REISSUE_REFUSED`) to close an open implementation PR that is held (draft, `[skip ai]` title, merge-lease wait) or whose head has a successful `ai-review/head-gate` status and a successful required CI check from `ci.yml`, and refuses on any read error. `false` turns the guard off (issue #9892). |
+| `STALL_OPEN_PR_PROGRESS_CHECK_ENABLED` | No | `true` | orchestrate_poll | An open linked pull request stops an early-phase stall recovery action (`auto_approve`, `retrigger_plan`, ...) only while it is progressing: no required check on its head failed (the newest run of each name in `ORCH_FINAL_MERGE_REQUIRED_CHECKS`, default `CI`, `lint`, ... `review / gate`, plus the `review / gate` check-run always, did not complete as `failure`, `timed_out`, `action_required` or `startup_failure`; a failed `review / gate` that is the only red check is dropped when a newer `ai-review/head-gate` success posted by the pipeline's own login supersedes it, as in #9212), and it was updated or pushed within `STALL_OPEN_PR_IDLE_HOURS`. A failing pipeline-owned (`ai/issue-*`, same repository) PR gets one review/autofix dispatch per head SHA (`STALL_RECOVERY ... reason=open_pr_not_progressing ... action=dispatch_autofix`); any other failing or idle PR counts the stall attempt (`action=count`) so the existing ladder escalates instead of skipping forever. With the switch on, the stall judge's `linked_pr` also carries `head_sha`, `gate_state` and `last_activity_at`. One check-runs read (`filter=latest`, one page of 100) per stalled issue with an open PR, plus one statuses read only when a failed `review / gate` is the only red required check; branch-protection contexts are not read. `gate_state` / `gate=` is the worst state of those required checks. Missing data keeps the skip. `false` keeps the legacy uncounted skip (issue #10641). |
+| `STALL_OPEN_PR_IDLE_HOURS` | No | `12` | orchestrate_poll | Hours without activity (PR `updated_at` and head push) after which `STALL_OPEN_PR_PROGRESS_CHECK_ENABLED` treats an open linked PR as idle. A value that is not a positive integer of at most 6 digits falls back to `12` with a warning (issue #10641). |
 | `REVIEW_RUN_MAX_RUNTIME_MINUTES` | No | `250` | orchestrate_poll | Freshness window the in-flight / zombie guards (`build_active_issue_set`, the `retrigger_review` inline guard, and `_direct_inflight_review_run_on_branch`) apply to **review-family** runs (AI Review, Internal Review, Review Autofix, Internal: AI Review & Autofix, Codex PR Self-Healing Semantic Agent), which can legitimately run past `STALL_THRESHOLD_MINUTES` up to the codex-agent job's 240-min timeout. A review still editing within this window is treated as active (not a zombie) so stall recovery does not clobber it with an empty commit. Floored at `STALL_THRESHOLD_MINUTES` in-script, and read as decimal like it (`0250` is 250). |
 | `REVIEW_SOFT_DEADLINE_MINUTES` | No | `210` | review_autofix | Default-on soft run budget in minutes for the review/autofix codex-agent work. The workflow normalizes it once at runtime, exports `JOB_START_EPOCH` plus `CODEX_RUN_BUDGET_START_EPOCH` / `CODEX_RUN_BUDGET_SOFT_DEADLINE_EPOCH` / `CODEX_RUN_BUDGET_TOTAL_SECS`, and appends `budget_elapsed_secs` / `budget_remaining_secs` to `CODEX_HEARTBEAT` lines when present. Each run also finishes with a `REVIEW_AUTOFIX_RUN_SUMMARY_V1` record in the workflow log and job summary so operators can see the final budget usage, terminal phase coverage, finalize reason, and aggregated reviewer stall-recovery outcomes in one place. When a reviewer is killed by the stall guard, the per-reviewer log now records `codex_stall_killed` followed by a `REVIEWER_ADVANCE: slot=... model=... reason=... next_action=...` line (optionally `next_attempt=` / `next_model=`) describing the next retry / failback / skip action. When the soft deadline is exhausted or a reviewer/editor phase requests a recoverable partial finalize, the workflow skips the remaining expensive phases, reuses the existing validated finalize tail only when the remaining hard-timeout headroom can still cover that validation/publish path, otherwise posts findings only, withholds any unpushed edits for safety, and persists the same `<!-- REVIEW_AUTOFIX_PARTIAL_V1 -->` / `.ai/review_runtime/pr-<PR>/round-<N>/partial_finalize.json` state. The run still ends green unless a real finalize-tail fault (for example config/auth/push/input failure) occurs. By default this 210-minute budget stays below the 240-minute job timeout; keep overrides below that timeout so later cleanup/finalize phases retain headroom. |
 | `REVIEW_MAX_RESUME_ROUNDS` | No | `3` | review_autofix | Maximum same-head partial-resume rounds for `review_autofix.yml`. The resume key is `(PR number, git rev-parse HEAD)` and the workflow restores the newest cached `.ai/review_runtime/pr-<PR>/round-<N>/partial_finalize.json` whose `head_sha` matches the current checkout. Each same-head partial finalize increments `resume_round`; when the round hits this bound, or when the new progress fingerprint matches the prior same-head marker (`no_progress`), the workflow posts a final partial summary, marks `resume_should_continue=false`, and exits green/neutral without another synthetic continuation. Distinct from `MAX_AUTOFIX_ITERATIONS`: this bound applies even when no new `[ai-autofix]` commit was pushed. Invalid values fall back to `3`. |
@@ -5321,6 +5333,11 @@ The gate selects:
 - tests named after a changed file (for example `scripts/foo.sh` → `tests/test_foo.py`);
 - test files that mention a changed file's path, name or stem, including
   through a shared test helper module;
+- test files that import a test module selected above (one level: for example
+  a test that reads `scripts/orchestrate_poll_process.sh` only through
+  `import test_orchestrator_concurrency_caps`). They run after every other
+  test and check, so they are the ones left unverified when the budget runs
+  out;
 - the registry guards that exist in the repository;
 - `ruff` and ShellCheck on the changed files.
 
@@ -5328,7 +5345,29 @@ It runs them with a 15-minute budget and re-runs any failure on the
 merge-base: failures that also happen there are reported as inherited, not
 caused by the change. For `ruff` and ShellCheck it compares findings instead:
 only findings the merge-base copy of the file did not have count, so a file
-that already had lint errors does not fail. The result is written as a stamp for `HEAD` under
+that already had lint errors does not fail.
+
+A test file that fails on both trees is compared test by test (issue #10249):
+it is inherited only when every test that fails or errors on the change also
+fails on the merge-base (a unittest test is compared with its class, and the
+names are read from the whole output, not only its last 4 KB). Tests that fail on the change only are reported as
+caused by the change, and only their names go to the repair turn. When the
+failing names cannot be read on either tree (no names in the output, 50 or
+more names, a pytest exit code 2 to 5 or a collection error, or output cut off
+without a totals line that accounts for every name), the file is reported as
+unverified with reason `baseline_names_unreadable`, never as inherited. A
+single named `--tests-only` node missing on both trees, and registry checks,
+keep the whole-file comparison. Each inherited file carries the first failure
+line of its merge-base run: the summary shows it as `(merge-base: ...)` and
+`scripts/prepush_test_gate_run.sh` logs one
+`PREPUSH_TEST_GATE phase=baseline outcome=inherited|unreadable test= first_failure=`
+line per file (at most 200, then one `outcome=truncated omitted=N` line). The
+implement and review gate images install
+`python3-yaml` and `python3-jsonschema`, which CI installs too: without them
+the contract tests that import them failed to collect on both trees and were
+reported as inherited.
+
+The result is written as a stamp for `HEAD` under
 `${TMPDIR:-/tmp}/claude-prepush-gate/`, outside the repository. With the
 Claude Code Bash sandbox on, `stamp` writes under the sandbox temp dir
 (`/tmp/claude-<uid>`) while the push hook runs outside it; the hook looks there
