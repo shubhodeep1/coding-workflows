@@ -1641,12 +1641,15 @@ unblock_project_terminal_recheck()
 # report auth drops it.
 UNBLOCK_HEAL_SKIP_REASON=""
 UNBLOCK_HEAL_UNAUTHENTICATED=""
+# Set only for a failure the caller's page must name (#10642: identity_unavailable).
+UNBLOCK_HEAL_FAIL_REASON=""
 unblock_send_heal_report()
 {
 	local ops_file="$1" idx="$2" issue label sendable heal_kind heal_label_shown heal_kind_suffix="" heal_change_file="" heal_py issue_json runs_json payload identity dispatch identity_status wrapper_sha="" run_url="" detail
 	local -a wrap_args=()
 	UNBLOCK_HEAL_SKIP_REASON=""
 	UNBLOCK_HEAL_UNAUTHENTICATED=""
+	UNBLOCK_HEAL_FAIL_REASON=""
 	issue="$(jq -r ".ops[${idx}].issue // empty" "${ops_file}" 2>/dev/null)"
 	label="$(jq -r ".ops[${idx}].label // empty" "${ops_file}" 2>/dev/null)"
 	sendable="$(jq -r ".ops[${idx}].sendable // false" "${ops_file}" 2>/dev/null)"
@@ -1775,6 +1778,7 @@ unblock_send_heal_report()
 		# The intake files an unblock_harness report only with a verified
 		# identity (#10642): without one it would be dropped, so page instead.
 		rm -f "${identity}" "${dispatch}"
+		UNBLOCK_HEAL_FAIL_REASON="identity_unavailable"
 		unblock_log "item=${ITEM} op=heal_report issue=${issue} label=${heal_label_shown} outcome=failed reason=identity_unavailable kind=unblock_harness"
 		return 1
 	else
@@ -1831,7 +1835,7 @@ unblock_log_target_repo_guard()
 # must not close an item, and a failed close must not add the terminal label.
 unblock_run_ops()
 {
-	local ops_file="$1" project_failed_guard="${2:-false}" count idx op issue number created body label close_failed="false" close_succeeded="false" ops_failed="false" unblock_removed_guard="" heal_sent="false" heal_skip_reason="" heal_rc=0 heal_planned="false" heal_warned="false" heal_unauth="false" own_pr_comment_failed="false"
+	local ops_file="$1" project_failed_guard="${2:-false}" count idx op issue number created body label close_failed="false" close_succeeded="false" ops_failed="false" unblock_removed_guard="" heal_sent="false" heal_skip_reason="" heal_fail_reason="" heal_rc=0 heal_planned="false" heal_warned="false" heal_unauth="false" own_pr_comment_failed="false"
 	count="$(jq '.ops | length' "${ops_file}" 2>/dev/null || echo 0)"
 	for ((idx = 0; idx < count; idx++)); do
 		op="$(jq -r ".ops[${idx}].op" "${ops_file}")"
@@ -2098,6 +2102,7 @@ PY
 					heal_skip_reason="${UNBLOCK_HEAL_SKIP_REASON}"
 				else
 					ops_failed="true"
+					heal_fail_reason="${UNBLOCK_HEAL_FAIL_REASON}"
 				fi
 				;;
 			hold_request)
@@ -2150,6 +2155,9 @@ PY
 						heal_warned="true"
 						if [ "${heal_sent}" = "true" ]; then
 							unblock_tg "WARNING" "Unblock judge sent the harness heal report for #${ITEM}, but a later write (such as the project hold request) failed; the item stays blocked (${REPOSITORY})."
+						elif [ "${heal_fail_reason}" = "identity_unavailable" ]; then
+							# #10642: nothing was written; the OIDC report identity is missing.
+							unblock_tg "WARNING" "Unblock judge could not send the harness heal report for #${ITEM}; no OIDC report identity was available (identity_unavailable), so check the workflow's id-token permission; the item stays blocked (${REPOSITORY})."
 						else
 							unblock_tg "WARNING" "Unblock judge could not send the harness heal report for #${ITEM}; a write failed and the item stays blocked (${REPOSITORY})."
 						fi

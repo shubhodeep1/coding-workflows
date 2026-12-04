@@ -6092,6 +6092,13 @@ def test_unblock_harness_report_without_identity_fails_and_warns(tmp_path: Path)
 		assert not (runtime / name).exists(), name
 
 
+def test_unblock_harness_identity_unavailable_page_names_the_cause(tmp_path: Path) -> None:
+	# #10642: nothing was written, so the page names the missing OIDC identity, not "a write failed".
+	result, _state, tg, _runtime = _run_heal_ops(tmp_path, _unblock_harness_ops(), item=UNBLOCK_HARNESS_ISSUE)
+	assert "reason=identity_unavailable kind=unblock_harness" in result.stdout, result.stdout + result.stderr
+	assert len(tg) == 1 and "(identity_unavailable)" in tg[0] and "a write failed" not in tg[0]
+
+
 def test_dispatch_error_file_is_removed(tmp_path: Path) -> None:
 	_result, _state, _tg, runtime = _run_heal_ops(tmp_path, _heal_ops(hold=False), FAKE_GH_FAIL_HEAL_DISPATCH="1")
 	assert not (runtime / "heal_dispatch_error.txt").exists()
