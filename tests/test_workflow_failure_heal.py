@@ -15537,3 +15537,109 @@ def test_intake_lost_runner_job_carries_last_snapshot() -> None:
 	assert result.returncode == 0, result.stderr + result.stdout
 	assert "last_snapshot=" not in result.stdout
 	assert "Last runner resource snapshot" not in _composed_issues(state_after)[0]["body"]
+
+
+# --- unblock_harness reports (#10642) -----------------------------------------
+
+UNBLOCK_HARNESS_CHANGE = "Make .claude/commands/deploy-activate.md stop when an activation log says ON HOLD"
+
+
+def _unblock_harness_payload(change: str | None = UNBLOCK_HARNESS_CHANGE, **overrides) -> dict:
+	payload = heal.build_issue_payload(
+		repo=CONSUMER_REPO,
+		kind="unblock_harness",
+		label="",
+		issue=_issue(labels=["ai:blocked"]),
+		comments=[{"body": f"Run: https://github.com/{CONSUMER_REPO}/actions/runs/500"}],
+		runs=[{"id": 500, "conclusion": "failure", "display_title": "Add retries to the poller", "created_at": "2026-09-19T00:00:00Z", "html_url": f"https://github.com/{CONSUMER_REPO}/actions/runs/500", "name": "AI Implement"}],
+		wrapper_sha=SHA_A,
+		reporter_run_url=None,
+		harness_change=change,
+	)
+	payload.update(overrides)
+	return payload
+
+
+def _unblock_harness_fp(change: str = UNBLOCK_HARNESS_CHANGE, number: int = 42) -> str:
+	return heal.fingerprint("unblock-harness", f"item:{CONSUMER_REPO}#{number}", "unblock-harness:" + heal.unblock_harness_change_sha(change))
+
+
+def test_validate_and_bind_unblock_harness_report() -> None:
+	assert "unblock_harness" in heal.SOURCE_KINDS
+	assert heal.REPORT_IDENTITY_WORKFLOW_BY_KIND["unblock_harness"] == ("unblock_judge.yml",)
+	raw = _unblock_harness_payload()
+	assert raw["label"] is None and raw["harness_change"] == UNBLOCK_HARNESS_CHANGE
+	assert [ref["run_id"] for ref in raw["run_refs"]] == ["500"]
+	payload = heal.validate_payload(raw)
+	assert payload["source_kind"] == "unblock_harness" and payload["label"] is None and payload["issue_number"] == 42
+	assert payload["harness_change"] == UNBLOCK_HARNESS_CHANGE
+	assert payload["failure_evidence"] == f"Change needed in the harness: {UNBLOCK_HARNESS_CHANGE}"
+	# The hash folds case and whitespace, and changes with the text.
+	assert payload["harness_change_sha"] == heal.unblock_harness_change_sha("  make .CLAUDE/commands/deploy-activate.md   stop when an activation log says on hold ")
+	assert payload["harness_change_sha"] != heal.unblock_harness_change_sha("Another harness change")
+	assert re.fullmatch(r"[0-9a-f]{64}", payload["harness_change_sha"])
+	# Missing text or number is rejected; a supplied label is dropped.
+	for broken in ({**raw, "harness_change": ""}, {**raw, "harness_change": "  \n "}, {**raw, "harness_change": None}, {**raw, "issue_number": None}):
+		with pytest.raises(ValueError):
+			heal.validate_payload(broken)
+	assert heal.validate_payload({**raw, "label": "ai:needs-human"})["label"] is None
+	assert len(heal.validate_payload({**raw, "harness_change": "y" * 5000})["harness_change"]) == heal.UNBLOCK_HARNESS_CHANGE_LIMIT
+	# Bound like an issue report, without the label check.
+	issue = _issue(labels=["ai:blocked"])
+	ok = heal.bind_report_claims(payload, issue_json=issue, jobs_by_run={"500": _bind_jobs()})
+	assert ok["ok"] is True and [ref["run_id"] for ref in ok["run_refs"]] == ["500"]
+	assert ok["overrides"]["issue_title"] == issue["title"] and ok["overrides"]["comments_excerpt"] == ""
+	assert heal.bind_report_claims(payload, issue_json=None)["reason"] == "issue_not_found"
+	assert heal.bind_report_claims(payload, issue_json=_issue(number=43))["reason"] == "issue_not_found"
+	assert heal.bind_report_claims(payload, issue_json={**issue, "pull_request": {"url": "x"}})["reason"] == "kind_mismatch"
+	assert heal.bind_report_claims(payload, issue_json=issue, jobs_by_run={})["reason"] == "no_bound_runs"
+	# Its own title, and no `Escalation label: None` context line.
+	assert heal.compose_issue_title(payload, workflow_name="AI Implement") == f"Workflow heal: unblock judge harness change for {CONSUMER_REPO}#42"
+	context = "\n".join(heal._context_lines(payload, run_summaries=[]))
+	assert "Escalation label" not in context and "unblock judge" in context
+
+
+def test_build_issue_payload_cli_unblock_harness(tmp_path: Path) -> None:
+	issue_file = tmp_path / "issue.json"
+	issue_file.write_text(json.dumps(_issue(labels=["ai:blocked"])), encoding="utf-8")
+	change_file = tmp_path / "change.txt"
+	change_file.write_text(UNBLOCK_HARNESS_CHANGE + "\n", encoding="utf-8")
+	base = [sys.executable, str(LIB_PATH), "build-issue-payload", "--repo", CONSUMER_REPO, "--issue-json", str(issue_file)]
+	env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+	ok = subprocess.run([*base, "--kind", "unblock_harness", "--harness-change-file", str(change_file)], capture_output=True, text=True, env=env, check=False)
+	assert ok.returncode == 0, ok.stderr
+	payload = json.loads(ok.stdout)
+	assert payload["source_kind"] == "unblock_harness" and payload["label"] is None and payload["harness_change"] == UNBLOCK_HARNESS_CHANGE
+	no_file = subprocess.run([*base, "--kind", "unblock_harness"], capture_output=True, text=True, env=env, check=False)
+	assert no_file.returncode != 0 and "--harness-change-file" in no_file.stderr
+	no_label = subprocess.run([*base, "--kind", "issue"], capture_output=True, text=True, env=env, check=False)
+	assert no_label.returncode != 0 and "--label" in no_label.stderr
+
+
+def _unblock_harness_intake_state(**overrides) -> dict:
+	# The claimed item, unlabelled: the binding helper seeds only issue / PR kinds.
+	state = _intake_state(**overrides)
+	state["issues"] = {"42": _issue(labels=["ai:blocked"])}
+	return state
+
+
+def test_intake_unblock_harness_duplicate_records_occurrence() -> None:
+	fp = _unblock_harness_fp()
+	# The first report is keyed on repo, item and change text.
+	result, state_after, _ = _run_intake(_unblock_harness_payload(), _unblock_harness_intake_state(), diagnosis=DIAG_WORKFLOW_DEFECT)
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert f"fingerprint fp={fp} workflow=unblock-harness step=item:{CONSUMER_REPO}#42" in result.stdout
+	assert "received source=shubhodeep1/example-consumer kind=unblock_harness issue=42 label=none" in result.stdout
+	# It reaches the diagnosis like a labelled report (this fixture's scope
+	# guard files no issue for either).
+	assert f"classification=workflow-defect source={CONSUMER_REPO}#42 fp={fp}" in result.stdout
+	# The same report again lands on that issue as an occurrence comment.
+	state = _unblock_harness_intake_state(heal_issues=[_heal_issue(31, state="open", fp=fp)])
+	result, state_after, _ = _run_intake(_unblock_harness_payload(), state, diagnosis=DIAG_WORKFLOW_DEFECT)
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert "WORKFLOW_HEAL duplicate existing_issue=31" in result.stdout
+	assert "issues_created" not in state_after
+	occurrence = [c for c in state_after["comments_posted"] if c["path"] == f"repos/{SELF_REPO}/issues/31/comments"]
+	assert occurrence and f"{heal.MARKER_PREFIX}occurrence" in occurrence[0]["body"]
+	# Different harness text: a different fingerprint.
+	assert _unblock_harness_fp("Another harness change") != fp
