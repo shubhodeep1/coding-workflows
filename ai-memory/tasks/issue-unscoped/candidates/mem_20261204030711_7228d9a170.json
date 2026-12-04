@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .claude/hooks/prepush_affected_tests.py:1284-1293 | severity=low | confidence=3\n  flagged_by: [minimax_minimax-m3]\n  PROBLEM: The post-open uid check at line 1293 keeps the legacy `index and` guard, so the primary candidate (index 0) is not re-checked for ownership after the fd is opened, although the pre-open check at line 1284 applies to every candidate.\n  WHY: The docstring at lines 1263-1266 says every candidate, stamp_path included, must be owned by the current user, so the post-open check should mirror the pre-open one. The source severity is NIT. sonnet-5_5 explicitly rejected this finding: a dev/ino match implies the same inode, so its owner cannot differ.\n- .claude/hooks/prepush_affected_tests.py:1297 | severity=low | confidence=3\n  flagged_by: [minimax_minimax-m3, anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite]\n  PROBLEM: `json.loads(handle.read())` reads the stamp body with no size cap, so a large same-uid file could exhaust memory. This was raised as a NIT by minimax_minimax-m3 and as a hardening suggestion by sonnet-5_5 and gemini-3_1-flash-lite.\n  WHY: The exposure is a same-user oversized file, not a cross-account attack. The suggested fix is a bounded read, for example 8 MiB, that skips the stamp on overflow.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Template changes after 151a63b1bd5e require human approval: .claude/hooks/prepush_affected_tests.py: pipeline_branch (commit 151a63b1bd5e, PR 10574)\"\n  expected_change_site: .claude/hooks/prepush_affected_tests.py `_load_stamp`\n  confidence=5\n  flagged_by: [minimax_minimax-m3]\n  EVIDENCE: minimax_minimax-m3's own evidence says the live and template `_load_stamp` implementations are identical, so the deliverable is present in the diff. sonnet-5_5 dropped this gap for that reason. It is a NIT.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- .claude/hooks/prepush_affected_tests.py:1297 | severity=low | confidence=3\n  PROBLEM: Hardening suggestion: the stamp body is read with no size bound (`stamp = json.loads(handle.read())`).\n  WHY: The file must be owned by the current uid, so the exposure is a same-user oversized file that wastes memory. The suggested fix is `handle.read(8 * 1024 * 1024 + 1)` with a `continue` on overflow. HARDENING_RISK_SCORE: 1. The severity and confidence are not stated in the source and are inferred from the hardening score.\n- Provenance note (not a defect): the PR body cites commit 151a63b1bd5e (PR 10574), while the head commit message cites 4d57db04d014 (PR 10575). Which commit is authoritative is a human decision.\n- Dropped finding: sonnet-5_5 explicitly rejected minimax's NIT at lines 1284-1290 because a dev/ino match implies the same owner.\n- All other checklist sections report NONE, including TASK COMPLETENESS.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- .claude/hooks/prepush_affected_tests.py:_load_stamp handle.read()\n  PROBLEM: Hardening suggestion: unbounded read of the stamp file.\n  WHY: A user-owned file that is artificially large could cause high memory consumption. The suggested fix is `json.loads(handle.read(1024 * 1024 * 8))`. HARDENING_RISK_SCORE: 1.\n- All checklist sections report NONE.\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- .claude/hooks/prepush_affected_tests.py:1284-1293 | severity=NIT | confidence=3\n  PROBLEM: The pre-open uid check at line 1284 applies unconditionally, but the post-open uid check at line 1293 keeps the `index and` guard, so the primary candidate (index 0) is never re-checked for ownership after the fd is opened.\n  WHY: The docstring at lines 1263-1266 says every candidate must be owned by the current user, so the post-open check should drop `index and` to match.\n- .claude/hooks/prepush_affected_tests.py:1297 | severity=NIT | confidence=3\n  PROBLEM: `json.loads(handle.read())` reads the stamp body with no size cap.\n  WHY: A same-uid owner could replace the stamp with a huge regular file and cause an OOM in the gate hook. A bounded read such as `handle.read(_STAMP_MAX_BYTES + 1)` with a `continue` on overflow would fix it.\n- TASK_GAP: Requirement: \"Template changes after 151a63b1bd5e require human approval: .claude/hooks/prepush_affected_tests.py: pipeline_branch (commit 151a63b1bd5e, PR 10574)\"\n  Expected change site: .claude/hooks/prepush_affected_tests.py `_load_stamp` (live copy)\n  Evidence of absence: the live copy (`.claude/hooks/prepush_affected_tests.py:1260-1307`) and the template copy (`workflow-templates/.claude/hooks/prepush_affected_tests.py:1260-1307`) have identical `_load_stamp` implementations, so the deliverable is present in the diff.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===",
+  "fingerprint": "0ff7da33b68ddf6ccb0e4d97f86e8b000ab949a612b206791039e2e62e0c1e72",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10593,
+    "run_id": "47253552643",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47253552643",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261204030711_7228d9a170",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10593,
+    "run_id": "47253552643"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-04T03:07:11Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
