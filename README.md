@@ -4915,6 +4915,9 @@ and resolver chains, a failed project) now goes to the unblock judge
   needed in the harness" text, so a repeat becomes an occurrence comment on
   the same heal issue. The judge logs
   `op=heal_report issue= label=none outcome=sent kind=unblock_harness`.
+  The intake files this kind only with a verified `unblock_judge.yml`
+  identity, so without one the judge logs `outcome=failed
+  reason=identity_unavailable` and pages a WARNING instead of dispatching.
   A plain issue item still has no harness hold, so it stays blocked until
   the judge's round cap parks it. `UNBLOCK_HARNESS_REPORT_UNLABELLED_ENABLED=false`
   restores the `no_accepted_label` skip and its WARNING.

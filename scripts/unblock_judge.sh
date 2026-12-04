@@ -1730,8 +1730,9 @@ unblock_send_heal_report()
 	payload="${RUNTIME_DIR}/heal_payload.json"
 	identity="${RUNTIME_DIR}/heal_identity.jwt"
 	dispatch="${RUNTIME_DIR}/heal_dispatch.json"
-	# An interrupted run must not leave the OIDC token or the dispatch body behind.
-	trap 'rm -f "${RUNTIME_DIR}/heal_identity.jwt" "${RUNTIME_DIR}/heal_dispatch.json"' EXIT
+	# An interrupted run must not leave the OIDC token, the dispatch body or
+	# the verdict's harness change text (#10642) behind.
+	trap 'rm -f "${RUNTIME_DIR}/heal_identity.jwt" "${RUNTIME_DIR}/heal_dispatch.json" "${RUNTIME_DIR}/heal_harness_change.txt"' EXIT
 	local -a heal_kind_args=(--kind issue --label "${label}")
 	if [ "${heal_kind}" = "unblock_harness" ]; then
 		# Model text from the verdict: a file path is passed, never the text itself.
@@ -1743,9 +1744,12 @@ unblock_send_heal_report()
 		--issue-json "${issue_json}" --comments-json "${RUNTIME_DIR}/item_comments.json" --runs-json "${runs_json}" \
 		--wrapper-sha "${wrapper_sha}" --reporter-run-url "${run_url}" --pipeline-login "${UNBLOCK_LOGIN:-}" \
 		> "${payload}" 2>/dev/null; then
+		[ -z "${heal_change_file}" ] || rm -f "${heal_change_file}"
 		unblock_log "item=${ITEM} op=heal_report issue=${issue} label=${heal_label_shown} outcome=failed reason=build_failed"
 		return 1
 	fi
+	# The text is in the payload now; a later op must not read a stale copy.
+	[ -z "${heal_change_file}" ] || rm -f "${heal_change_file}"
 	# The intake skips a report that names no run without filing anything
 	# (#7424), so a run-less report counts as failed: no hold, and a WARNING.
 	if ! jq -e '((.run_refs // []) | length) > 0' "${payload}" >/dev/null 2>&1; then
@@ -1767,6 +1771,12 @@ unblock_send_heal_report()
 	wrap_args=(--payload-json "${payload}")
 	if [ -s "${identity}" ]; then
 		wrap_args+=(--report-identity-file "${identity}")
+	elif [ "${heal_kind}" = "unblock_harness" ]; then
+		# The intake files an unblock_harness report only with a verified
+		# identity (#10642): without one it would be dropped, so page instead.
+		rm -f "${identity}" "${dispatch}"
+		unblock_log "item=${ITEM} op=heal_report issue=${issue} label=${heal_label_shown} outcome=failed reason=identity_unavailable kind=unblock_harness"
+		return 1
 	else
 		UNBLOCK_HEAL_UNAUTHENTICATED="true"
 	fi

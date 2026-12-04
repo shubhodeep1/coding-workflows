@@ -1995,7 +1995,8 @@ def build_issue_payload(
 		label = None
 	extra: dict[str, Any] = {}
 	if kind == "unblock_harness":
-		extra["harness_change"] = single_line(sanitize_text(harness_change), UNBLOCK_HARNESS_CHANGE_LIMIT)
+		# Redacted before dispatch, as validate_payload redacts the intake copy.
+		extra["harness_change"] = redact_secrets(single_line(sanitize_text(harness_change), UNBLOCK_HARNESS_CHANGE_LIMIT))
 	return {
 		"schema_version": SCHEMA_VERSION,
 		"source_repo": repo,
@@ -8803,6 +8804,12 @@ def compose_issue_body(
 				f"on `{payload.get('head_branch') or 'unknown'}` and has persisted; it is described below. This issue "
 				"was filed automatically for the clarify -> plan -> implement -> review pipeline to remove the cause."
 			)
+		elif payload.get("source_kind") == "unblock_harness":
+			intro = (
+				"The unblock judge found that a blocked consumer item needs a change in the shared workflow "
+				"source; the change it named is below. This issue was filed automatically for the clarify -> "
+				"plan -> implement -> review pipeline to make it here."
+			)
 		elif payload.get("source_kind") == "phase_failure":
 			intro = (
 				"A clarify / plan / implement run failed on an issue. The diagnosis below attributes it to "
@@ -8841,8 +8848,12 @@ def compose_issue_body(
 	parts.append(f"- **Classification:** `{classification}`")
 	parts.append(f"- **Heal intake run:** {intake_run_url}")
 	parts.append("")
-	if payload.get("source_kind") == "autofix_failure" and payload.get("failure_evidence"):
-		parts.append("<details><summary>Failure evidence from the reporting run (UNTRUSTED, routing-neutralized)</summary>")
+	# #10642: an unblock_harness report's evidence is the judge's harness change text.
+	if payload.get("source_kind") in ("autofix_failure", "unblock_harness") and payload.get("failure_evidence"):
+		if payload.get("source_kind") == "unblock_harness":
+			parts.append("<details open><summary>Change needed in the harness, from the unblock judge (UNTRUSTED, routing-neutralized)</summary>")
+		else:
+			parts.append("<details><summary>Failure evidence from the reporting run (UNTRUSTED, routing-neutralized)</summary>")
 		parts.append("")
 		parts.append("```")
 		parts.append(neutralize_untrusted_routing(sanitize_text(payload["failure_evidence"], FAILURE_EVIDENCE_LIMIT))[0].replace("```", "` ` `"))

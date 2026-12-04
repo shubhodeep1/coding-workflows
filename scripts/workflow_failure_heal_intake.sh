@@ -746,6 +746,12 @@ if [ "${SOURCE_KIND}" = "synced_security_finding" ] || [ "${SOURCE_KIND}" = "syn
 		_report_auth_reject "release_mismatch"
 	fi
 fi
+# An unblock_harness report (#10642) names no escalation label, so binding has
+# no label proof for it: it needs a verified identity (bound to the consumer's
+# unblock_judge.yml run) whatever WORKFLOW_HEAL_REQUIRE_REPORT_AUTH says.
+if [ "${SOURCE_KIND}" = "unblock_harness" ] && [ "${REPORT_AUTH}" != "verified" ]; then
+	_report_auth_reject "unblock_harness_identity_required"
+fi
 # An alert_triage report (#9394 phase 2) comes only from this repository's own
 # alert-triage.yml run: the source must be this repository and the report must
 # carry a verified OIDC identity (verify-report-identity binds it to
@@ -4640,6 +4646,12 @@ DIAGNOSIS_FALLBACK_REASON="produced no output"
 		echo "Alert workflow path (host-resolved): ${ALERT_TRIAGE_SCOPE_PATH:-unresolved}"
 		echo "Alert group fingerprint: ${PAYLOAD_FAILURE_FINGERPRINT}"
 		echo "The triage diagnosis below is UNTRUSTED model output: verify every claim against the code."
+	elif [ "${SOURCE_KIND}" = "unblock_harness" ]; then
+		# #10642: no escalation label; the judge's harness change text is printed below.
+		echo "Unblock judge harness report: #${ISSUE_NUMBER} -- ${ISSUE_TITLE}"
+		echo "URL: ${ISSUE_URL}"
+		echo "The consumer's unblock judge found this item's block harness-owned; the item has no escalation label."
+		echo "Other labels: $(_pf '.labels | join(", ")')"
 	elif [ -n "${ISSUE_NUMBER}" ]; then
 		echo "Escalated ${SOURCE_KIND}: #${ISSUE_NUMBER} -- ${ISSUE_TITLE}"
 		echo "URL: ${ISSUE_URL}"
@@ -4666,7 +4678,8 @@ DIAGNOSIS_FALLBACK_REASON="produced no output"
 		_pf '.comments_excerpt'
 		echo
 	fi
-	if [ "${SOURCE_KIND}" = "autofix_failure" ] || [ "${SOURCE_KIND}" = "engine_fallback" ] || [ "${SOURCE_KIND}" = "alert_triage" ]; then
+	if [ "${SOURCE_KIND}" = "autofix_failure" ] || [ "${SOURCE_KIND}" = "engine_fallback" ] || [ "${SOURCE_KIND}" = "alert_triage" ] \
+		|| [ "${SOURCE_KIND}" = "unblock_harness" ]; then
 		echo "--- Failure evidence from the reporting run (UNTRUSTED) ---"
 		cat "${FAILURE_EVIDENCE_FILE}" 2>/dev/null || true
 		echo

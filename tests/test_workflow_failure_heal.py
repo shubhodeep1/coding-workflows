@@ -15597,6 +15597,9 @@ def test_validate_and_bind_unblock_harness_report() -> None:
 	assert heal.compose_issue_title(payload, workflow_name="AI Implement") == f"Workflow heal: unblock judge harness change for {CONSUMER_REPO}#42"
 	context = "\n".join(heal._context_lines(payload, run_summaries=[]))
 	assert "Escalation label" not in context and "unblock judge" in context
+	# The filed body carries the judge's harness change text.
+	body = heal.compose_issue_body(payload=payload, diagnosis="x", fp=FP_HEX, gen=1, root=FP_HEX, classification="workflow-defect", target_branch=None, max_depth=3, intake_run_url="u", run_summaries=[])
+	assert f"Change needed in the harness: {UNBLOCK_HARNESS_CHANGE}" in body and "unblock judge found" in body
 
 
 def test_build_issue_payload_cli_unblock_harness(tmp_path: Path) -> None:
@@ -15623,19 +15626,37 @@ def _unblock_harness_intake_state(**overrides) -> dict:
 	return state
 
 
+_UNBLOCK_HARNESS_REPORTER_URL = f"https://github.com/{CONSUMER_REPO}/actions/runs/{_ID_RUN_ID}"
+
+
+def _unblock_harness_identity(tmp: Path) -> dict[str, str]:
+	# The intake files this kind only with a verified unblock_judge.yml identity.
+	token_file, jwks_file, _ = _fresh_identity(tmp, job_workflow_ref=f"{SELF_REPO}/.github/workflows/unblock_judge.yml@refs/heads/stable")
+	return _identity_env(token_file, jwks_file)
+
+
 def test_intake_unblock_harness_duplicate_records_occurrence() -> None:
 	fp = _unblock_harness_fp()
+	payload = _unblock_harness_payload(reporter_run_url=_UNBLOCK_HARNESS_REPORTER_URL)
 	# The first report is keyed on repo, item and change text.
-	result, state_after, _ = _run_intake(_unblock_harness_payload(), _unblock_harness_intake_state(), diagnosis=DIAG_WORKFLOW_DEFECT)
+	with tempfile.TemporaryDirectory(prefix="heal-unblock-harness-") as tmp_name:
+		result, state_after, prompt = _run_intake(payload, _unblock_harness_intake_state(), diagnosis=DIAG_WORKFLOW_DEFECT, extra_env=_unblock_harness_identity(Path(tmp_name)))
 	assert result.returncode == 0, result.stderr + result.stdout
+	assert f"report_auth=verified reason=bound source={CONSUMER_REPO}" in result.stdout
 	assert f"fingerprint fp={fp} workflow=unblock-harness step=item:{CONSUMER_REPO}#42" in result.stdout
 	assert "received source=shubhodeep1/example-consumer kind=unblock_harness issue=42 label=none" in result.stdout
 	# It reaches the diagnosis like a labelled report (this fixture's scope
-	# guard files no issue for either).
+	# guard files no issue for either), and the model sees the harness change.
 	assert f"classification=workflow-defect source={CONSUMER_REPO}#42 fp={fp}" in result.stdout
+	assert f"Change needed in the harness: {UNBLOCK_HARNESS_CHANGE}" in prompt
+	assert "Escalation label:" not in prompt
+	# The composed heal issue carries the harness change text too.
+	composed = _composed_issues(state_after)
+	assert composed and UNBLOCK_HARNESS_CHANGE in composed[0]["body"]
 	# The same report again lands on that issue as an occurrence comment.
 	state = _unblock_harness_intake_state(heal_issues=[_heal_issue(31, state="open", fp=fp)])
-	result, state_after, _ = _run_intake(_unblock_harness_payload(), state, diagnosis=DIAG_WORKFLOW_DEFECT)
+	with tempfile.TemporaryDirectory(prefix="heal-unblock-harness-dup-") as tmp_name:
+		result, state_after, _ = _run_intake(payload, state, diagnosis=DIAG_WORKFLOW_DEFECT, extra_env=_unblock_harness_identity(Path(tmp_name)))
 	assert result.returncode == 0, result.stderr + result.stdout
 	assert "WORKFLOW_HEAL duplicate existing_issue=31" in result.stdout
 	assert "issues_created" not in state_after
@@ -15643,3 +15664,19 @@ def test_intake_unblock_harness_duplicate_records_occurrence() -> None:
 	assert occurrence and f"{heal.MARKER_PREFIX}occurrence" in occurrence[0]["body"]
 	# Different harness text: a different fingerprint.
 	assert _unblock_harness_fp("Another harness change") != fp
+
+
+def test_intake_unblock_harness_requires_a_verified_identity() -> None:
+	# No label proof binds this kind, so an unauthenticated report is refused
+	# even with WORKFLOW_HEAL_REQUIRE_REPORT_AUTH at its default (false).
+	result, state_after, _ = _run_intake(_unblock_harness_payload(), _unblock_harness_intake_state(), diagnosis=DIAG_WORKFLOW_DEFECT)
+	assert result.returncode == 0, result.stderr + result.stdout
+	assert "report_auth=rejected reason=unblock_harness_identity_required" in result.stdout
+	assert _api_writes(state_after) == []
+
+
+def test_build_issue_payload_redacts_the_unblock_harness_change() -> None:
+	secret = "ghp_" + "A" * 36
+	payload = _unblock_harness_payload(change=f"Rotate the token {secret} in the harness hook")
+	assert secret not in payload["harness_change"]
+	assert payload["harness_change"] == heal.validate_payload(payload)["harness_change"]
