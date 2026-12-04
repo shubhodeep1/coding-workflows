@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.84,
+  "details": "Merged changes commonly pair tests of scripts or processing logic with tests that verify workflow wiring and contracts. When changing automation behavior, cover the logic and its invocation or configuration in the workflow so integration regressions are caught.",
+  "fingerprint": "cc531b2853b20920d6f7e8448381103e9111dcc68f220dd06b254f2dcfc14214",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "47385857073",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47385857073",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10249",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10374",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10612",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10643",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10645",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10252",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10376",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10631",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10651",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10653"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261204172714_b51cd606da",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "active",
+  "summary": "Test workflow automation at both the helper-script and workflow-contract levels.",
+  "timestamps": {
+    "created_at": "2026-12-04T17:27:14Z",
+    "promoted_at": "2026-12-04T17:27:50Z",
+    "superseded_at": null
+  }
+}
