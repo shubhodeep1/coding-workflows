@@ -1129,3 +1129,61 @@ def test_reopened_item_skips_the_terminal_unchanged_check() -> None:
 	assert _select(search, details)["skipped"] == {"terminal_unchanged": 1}
 	details["639"]["comments"].append(_audit_hold(639, 5, "done"))
 	assert _select(search, details)["dispatch"] == [{"item": 639, "kind": "issue"}]
+
+
+# --- Issue #10654: an audit hold older than the poller's 30-comment window ----
+
+
+def _overflowing_window(hold: dict | None = None) -> dict:
+	"""Item 1 blocked 48h; 30 non-pipeline comments newer than the hold fill the window."""
+	chatter = [{"login": "alice", "body": f"chatter {n}", "created_at": _iso(39 - n)} for n in range(30)]
+	info = _details("ai:blocked", 48, chatter)
+	info["comment_count"] = len(chatter) + (1 if hold else 0)
+	info["history_incomplete"] = True
+	return info
+
+
+def test_out_of_window_audit_hold_is_verified_before_dispatch() -> None:
+	hold = _audit_hold(1, 40)
+	search = [_item(1, ["ai:blocked"])]
+	window = _overflowing_window(hold)
+	assert hold not in window["comments"]
+	# The window alone never dispatches the item: the poller must read its full history first.
+	result = _select(search, {"1": window})
+	assert result["dispatch"] == []
+	assert result["skipped"] == {"unverified_marker_history": 1}
+	assert result["verify_history"] == 1
+	# After the poller's single full read the open hold is visible and holds the item.
+	full = dict(window, comments=[hold] + window["comments"], history_incomplete=False)
+	held = _select(search, {"1": full})
+	assert held["dispatch"] == [] and held["skipped"] == {"audit_hold": 1}
+	# A verified competitor, blocked longer or more recently, never lets the held item through.
+	for competitor_hours in (60, 10):
+		both = _select(search + [_item(2, ["ai:blocked"])], {"1": window, "2": _details("ai:blocked", competitor_hours)})
+		assert {"item": 1, "kind": "issue"} not in both["dispatch"], competitor_hours
+		assert both["skipped"].get("unverified_marker_history") == 1, competitor_hours
+
+
+def test_window_overflow_without_hold_dispatches_after_verification() -> None:
+	search = [_item(1, ["ai:blocked"])]
+	window = _overflowing_window()
+	result = _select(search, {"1": window})
+	assert result["dispatch"] == [] and result["verify_history"] == 1
+	# A full history without any hold marker is dispatched as before.
+	full = dict(window, history_incomplete=False)
+	verified = _select(search, {"1": full})
+	assert verified["dispatch"] == [{"item": 1, "kind": "issue"}]
+	assert verified["skipped"] == {}
+
+
+def test_poller_flags_incomplete_comment_windows_from_total_count() -> None:
+	text = POLLER.read_text(encoding="utf-8")
+	body = text[text.index("run_unblock_scan() {"):text.index("\n}\n", text.index("run_unblock_scan() {"))]
+	assert body.count("comments(last: 30) { totalCount nodes") == 2
+	assert "comment_count: .value.comments.totalCount," in body
+	assert ".value.comments.totalCount > (.value.comments.nodes | length)" in body
+	assert "verify_item=\"$(printf '%s' \"${selection}\" | jq -r '.verify_history // empty')\"" in body
+	# The cap of one full-history read per tick is asserted by
+	# test_scan_budget_is_one_search_one_graphql_one_runs_list; a failed read
+	# leaves the item undispatched.
+	assert "outcome=skip reason=full_history_unavailable" in body

@@ -5012,6 +5012,12 @@ and resolver chains, a failed project) now goes to the unblock judge
   answers out of the per-item caps (`audit_reset_at` in its output). Round
   numbers keep counting up and the per-project cap still counts every round.
   Only the first `MAX_AUDIT_REOPENS` (2) `state=done` markers per item count.
+  The poller reads only an item's newest 30 comments, so a hold marker can
+  fall outside that window (#10654). Such an item is skipped as
+  `unverified_marker_history` and never dispatched until the poller's single
+  full-history read per tick has checked it, after which an open hold skips it
+  as `audit_hold`. A `state=done` marker outside the window is not seen, so the
+  item stays parked until a person or the next audit acts.
 
 A person can still act on any blocked item at any time; the judge only
 picks up what is still blocked. `UNBLOCK_JUDGE_ENABLED=false` turns all of

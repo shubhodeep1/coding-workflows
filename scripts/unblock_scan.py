@@ -93,6 +93,12 @@ as the comment's last non-empty line by --trusted-login, parsed with
     newest `close` verdict marker) is skipped neither as `parked` nor as
     `terminal_unchanged`: the judge takes it again with fresh per-item rounds
     (`unblock_ledger.py decide`). A third `state=done` marker reopens nothing.
+  The poller fetches only the newest 30 comments (issue #10654). An open hold
+  marker outside an incomplete window (`history_incomplete`) is found by the
+  full-history check (`unverified_marker_history` / `verify_history`), so the
+  window alone never dispatches such an item. A `state=done` marker outside
+  the window is not seen before the `parked` and `terminal_unchanged` skips,
+  so the item stays parked (conservative).
 An item is picked when all hold:
   - it has been blocked for at least --min-blocked-minutes (the newest
     `labeled` event of a block label it still carries; for a failed project
