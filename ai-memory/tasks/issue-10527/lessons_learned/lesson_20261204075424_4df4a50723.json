@@ -1,0 +1,16 @@
+{
+  "discovered_at": "2026-12-04T07:54:24Z",
+  "issue_number": 10527,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 005 as out-of-scope; anchor=scripts/claude_pool_token.sh:199-230; cited_path=PR description (Acceptance table); files_touched=changelog.d/10527-claude-pool-broker-retry.md, scripts/claude_pool_token.sh, tests/test_claude_pool_token.py.",
+  "phase": "review_autofix",
+  "pr_number": 10639,
+  "record_id": "lesson_20261204075424_4df4a50723",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "PR description (Acceptance table)",
+    "scripts/claude_pool_token.sh",
+    "changelog.d/10527-claude-pool-broker-retry.md",
+    "tests/test_claude_pool_token.py"
+  ]
+}
