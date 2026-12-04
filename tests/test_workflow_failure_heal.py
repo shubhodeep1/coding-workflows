@@ -15491,6 +15491,30 @@ def test_runner_resource_snapshot_from_log() -> None:
 	assert heal.valid_runner_resource_snapshot(None) is None
 
 
+# Issue #10660: top_rss entries may carry the reviewer slot tag <comm>@<label>.
+def test_runner_resource_snapshot_accepts_slot_tag_only_in_grammar() -> None:
+	tagged = _SNAPSHOT_LINE.replace("opencode:2048", "opencode@openai_gpt-6-luna:2048")
+	assert heal.valid_runner_resource_snapshot(tagged) == tagged
+	all_tagged = _SNAPSHOT_LINE.replace(
+		"top_rss=node:5120,opencode:2048,python3:300",
+		"top_rss=" + ",".join(f"opencode@{'s' * 24}:{i}" for i in range(5)),
+	) + " reason=signal signum=15"
+	assert len(all_tagged) <= heal.RUNNER_RESOURCE_SNAPSHOT_MAX_CHARS
+	assert heal.valid_runner_resource_snapshot(all_tagged) == all_tagged
+	assert _snapshot_from_text(_lost_runner_log(_RUNNER_LOST_WORDINGS[0], tagged)) == tagged
+	for bad in (
+		_SNAPSHOT_LINE.replace("opencode:2048", "opencode@:2048"),
+		_SNAPSHOT_LINE.replace("opencode:2048", "opencode@slot a:2048"),
+		_SNAPSHOT_LINE.replace("opencode:2048", "opencode@" + "s" * 25 + ":2048"),
+		_SNAPSHOT_LINE.replace("opencode:2048", "opencode@a@b:2048"),
+		_SNAPSHOT_LINE.replace("opencode:2048", "@user:2048"),
+		_SNAPSHOT_LINE.replace("opencode:2048", "opencode@#1:2048"),
+		_SNAPSHOT_LINE.replace("opencode:2048", "opencode@a`b:2048"),
+	):
+		assert heal.valid_runner_resource_snapshot(bad) is None, bad
+		assert _snapshot_from_text(_lost_runner_log(_RUNNER_LOST_WORDINGS[0], bad)) == "none", bad
+
+
 def test_runner_resource_snapshot_subcommand_prints_result_or_nothing() -> None:
 	with tempfile.TemporaryDirectory(prefix="heal-snapshot-cli-") as tmp_name:
 		tmp = Path(tmp_name)

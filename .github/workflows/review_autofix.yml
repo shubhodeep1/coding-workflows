@@ -198,6 +198,9 @@ env:
   # same input) ends the attempt as a retryable `tool_repeat` failure.
   REVIEWER_MAX_STEPS: ${{ vars.REVIEWER_MAX_STEPS || '120' }}
   REVIEWER_TOOL_REPEAT_LIMIT: ${{ vars.REVIEWER_TOOL_REPEAT_LIMIT || '10' }}
+  # Reviewer memory cap (#10660): the watchdog kills an attempt whose process-tree
+  # RSS reaches REVIEWER_MAX_RSS_MB as a non-retryable `memory_limit` failure; 0 = off.
+  REVIEWER_MAX_RSS_MB: ${{ vars.REVIEWER_MAX_RSS_MB || '6000' }}
   REVIEWER_VERBOSITY: ${{ vars.VERBOSITY_REVIEWER || 'low' }}
   # Pass-2 diff-size gate (review_run_reviewers.sh): by default, small diffs
   # run a shallower second-pass review than large diffs while preserving the

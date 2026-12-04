@@ -146,6 +146,68 @@ reviewer_positive_int_or_default() {
 REVIEWER_MAX_STEPS_EFFECTIVE="$(reviewer_positive_int_or_default "${REVIEWER_MAX_STEPS:-}" 120 1 REVIEWER_MAX_STEPS)"
 REVIEWER_TOOL_REPEAT_LIMIT_EFFECTIVE="$(reviewer_positive_int_or_default "${REVIEWER_TOOL_REPEAT_LIMIT:-}" 10 2 REVIEWER_TOOL_REPEAT_LIMIT)"
 
+# Reviewer memory cap (issue #10660), enforced by the per-attempt watchdog.
+# One `opencode` reviewer grew to 12-14 GB RSS on the 16 GB hosted runner
+# (runs 47312782034, 47316201755, 47316319199) and the runner was shut down
+# (exit 143 / runner lost), taking the whole panel with it. REVIEWER_MAX_RSS_MB
+# caps the summed RSS of one attempt's process tree; an attempt over it is
+# killed as a non-retryable `memory_limit` failure and the panel continues.
+# 0 turns the cap off. The default lives here (not only in the workflow) so a
+# helper staged under another ref's workflow still caps (§8).
+REVIEWER_MAX_RSS_MB_DEFAULT=6000
+if [ -z "${REVIEWER_MAX_RSS_MB:-}" ]; then
+  REVIEWER_MAX_RSS_MB_EFFECTIVE="${REVIEWER_MAX_RSS_MB_DEFAULT}"
+elif [[ "${REVIEWER_MAX_RSS_MB}" =~ ^[0-9]{1,6}$ ]]; then
+  REVIEWER_MAX_RSS_MB_EFFECTIVE="$((10#${REVIEWER_MAX_RSS_MB}))"
+else
+  echo "::warning::REVIEWER_MAX_RSS_MB='${REVIEWER_MAX_RSS_MB}' is not an integer >= 0; using ${REVIEWER_MAX_RSS_MB_DEFAULT}." >&2
+  REVIEWER_MAX_RSS_MB_EFFECTIVE="${REVIEWER_MAX_RSS_MB_DEFAULT}"
+fi
+
+# Print the summed RSS, in MB, of process $1 and all its descendants (#10660).
+# Uses one `ps` call; when `ps` is missing it reads /proc/<pid>/status (Pid,
+# PPid and VmRSS only). POSIX awk only (mawk-safe). Fail open: a non-numeric
+# PID, a gone root or an unreadable process table prints nothing, returns 0.
+reviewer_tree_rss_mb() {
+  local root_pid="${1:-}"
+  local process_table=""
+  [[ "${root_pid}" =~ ^[0-9]{1,10}$ ]] || return 0
+  if command -v ps >/dev/null 2>&1; then
+    process_table="$(ps -e -o pid=,ppid=,rss= 2>/dev/null || true)"
+  fi
+  if [ -z "${process_table}" ] && [ -r /proc/self/status ]; then
+    # shellcheck disable=SC2012
+    process_table="$(cat /proc/[0-9]*/status 2>/dev/null | awk '
+      /^Pid:/ { if (pid != "") print pid, ppid, rss; pid = $2; ppid = 0; rss = 0; next }
+      /^PPid:/ { ppid = $2; next }
+      /^VmRSS:/ { rss = $2; next }
+      END { if (pid != "") print pid, ppid, rss }
+    ' 2>/dev/null || true)"
+  fi
+  [ -n "${process_table}" ] || return 0
+  printf '%s\n' "${process_table}" | awk -v root="${root_pid}" '
+    $1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ {
+      rss[$1] = ($3 ~ /^[0-9]+$/) ? $3 : 0
+      kids[$2] = kids[$2] " " $1
+      seen[$1] = 1
+    }
+    END {
+      if (!(root in seen)) exit 0
+      n = 1; queue[1] = root; done[root] = 1; i = 1; total = 0
+      while (i <= n) {
+        current = queue[i]; i++
+        total += rss[current]
+        m = split(kids[current], parts, " ")
+        for (j = 1; j <= m; j++) {
+          if (parts[j] != "" && !(parts[j] in done)) { done[parts[j]] = 1; n++; queue[n] = parts[j] }
+        }
+      }
+      printf "%d\n", int(total / 1024)
+    }
+  ' 2>/dev/null || true
+  return 0
+}
+
 # Print how many turns (OpenCode `step_start` events) the JSON event stream $1
 # has started; 0 when the file is missing or empty. The match tolerates
 # whitespace around the colon so a serializer change cannot zero the count.
@@ -4178,6 +4240,10 @@ reviewer_classify_retryable_failure() {
   if [ "${wd_reason}" = "max_steps" ]; then
     return 1
   fi
+  # So is the memory cap (#10660): a retry of the same session grows the same way.
+  if [ "${wd_reason}" = "memory_limit" ]; then
+    return 1
+  fi
 
   if [ "${stall_state}" = "killed" ]; then
     printf 'stall_guard\n'
@@ -4248,6 +4314,10 @@ reviewer_attempt_result_failure_class() {
   fi
   if [ "${wd_reason}" = "max_steps" ]; then
     printf 'max_steps\n'; return 0
+  fi
+  # #10660: checked before the rc-based timeout (the kill leaves rc 137/143).
+  if [ "${wd_reason}" = "memory_limit" ]; then
+    printf 'memory_limit\n'; return 0
   fi
   if [ "${stall_state}" = "killed" ]; then
     printf 'stall_guard\n'; return 0
@@ -4627,6 +4697,20 @@ execute_reviewer_attempt() {
         exit 144
       fi
 
+      # #10660: cap the attempt's process-tree RSS so one runaway reviewer
+      # cannot exhaust the runner. A failed measurement never kills (fail open).
+      if [ "${REVIEWER_MAX_RSS_MB_EFFECTIVE:-0}" -gt 0 ] 2>/dev/null; then
+        cpid="$(cat "${codex_pid_file}" 2>/dev/null || true)"
+        reviewer_wd_tree_rss_mb="$(reviewer_tree_rss_mb "${cpid}" 2>/dev/null || true)"
+        if [[ "${reviewer_wd_tree_rss_mb}" =~ ^[0-9]+$ ]] && [ "${reviewer_wd_tree_rss_mb}" -ge "${REVIEWER_MAX_RSS_MB_EFFECTIVE}" ]; then
+          echo "Reviewer ${effective_model} killed — process tree RSS ${reviewer_wd_tree_rss_mb}MB reached the memory limit of ${REVIEWER_MAX_RSS_MB_EFFECTIVE}MB." | tee -a "${log_file}" >&2
+          printf 'memory_limit' > "${wd_reason_file}"
+          _reviewer_kill_pid "${cpid}"
+          rm -f "${hb_file}"
+          exit 147
+        fi
+      fi
+
       now="$(date +%s)"
       last="$(cat "${hb_file}" 2>/dev/null || echo "$now")"
       if ! [[ "${last}" =~ ^[0-9]+$ ]]; then last="${now}"; fi
@@ -4738,8 +4822,10 @@ execute_reviewer_attempt() {
     "${reviewer_opencode_workspace}"
     json
   )
+  # CODEX_HEARTBEAT_SLOT_LABEL (#10660) tags this slot's processes in the
+  # wrapper's RUNNER_RESOURCE_SNAPSHOT top_rss entries; per-command only.
   if [ -x "${CODEX_STALL_GUARD_HELPER}" ]; then
-    "${CODEX_STALL_GUARD_HELPER}" \
+    CODEX_HEARTBEAT_SLOT_LABEL="${safe_name:-}" "${CODEX_STALL_GUARD_HELPER}" \
       --phase review_run_reviewers \
       --stdout-file "${tmp_structured_output}" \
       --stderr-file "${tmp_stderr}" \
@@ -4747,7 +4833,7 @@ execute_reviewer_attempt() {
       --status-file "${stall_status_file}" \
       -- "${reviewer_codex_cmd[@]}" < "${reviewer_effective_prompt_file}" &
   elif [ -x "${CODEX_HEARTBEAT_HELPER}" ]; then
-    "${CODEX_HEARTBEAT_HELPER}" \
+    CODEX_HEARTBEAT_SLOT_LABEL="${safe_name:-}" "${CODEX_HEARTBEAT_HELPER}" \
       --phase review_run_reviewers \
       --stdout-file "${tmp_structured_output}" \
       --stderr-file "${tmp_stderr}" \
@@ -4777,7 +4863,7 @@ execute_reviewer_attempt() {
   # A loop-guard kill must never be read as a clean exit, even if OpenCode
   # handled SIGTERM and left partial text behind.
   case "${wd_reason}" in
-    max_steps|tool_repeat)
+    max_steps|tool_repeat|memory_limit)
       [ "${cmd_rc}" -ne 0 ] || cmd_rc=143
       ;;
   esac
@@ -4899,6 +4985,9 @@ execute_reviewer_attempt() {
         max_steps)
           echo "Reviewer slot ${slot_model} (${effective_model}) killed by watchdog on ${attempt_label} (turn limit ${REVIEWER_MAX_STEPS_EFFECTIVE}, exit=${cmd_rc}); not retried." | tee -a "${log_file}"
           ;;
+        memory_limit)
+          echo "Reviewer slot ${slot_model} (${effective_model}) killed by watchdog on ${attempt_label} (memory limit ${REVIEWER_MAX_RSS_MB_EFFECTIVE}MB, exit=${cmd_rc}); not retried." | tee -a "${log_file}"
+          ;;
         *)
           echo "Reviewer slot ${slot_model} (${effective_model}) execution failed on ${attempt_label} (exit=${cmd_rc})." | tee -a "${log_file}"
           ;;
@@ -4935,6 +5024,10 @@ execute_reviewer_attempt() {
   REVIEWER_ATTEMPT_WD_REASON="${wd_reason}"
   REVIEWER_ATTEMPT_CMD_RC="${cmd_rc}"
   case "${stall_state}:${wd_reason}:${cmd_rc}" in
+    *:memory_limit:*)
+      # #10660: a memory-cap kill is a plain slot failure, not a stall/timeout.
+      emit_reviewer_substate "Failed" "${attempt_number}" "${tmp_stderr}"
+      ;;
     killed:*:*|*:idle_timeout:*|*:tool_repeat:*|*:*:137)
       emit_reviewer_substate "Stalled" "${attempt_number}" "${tmp_stderr}"
       ;;

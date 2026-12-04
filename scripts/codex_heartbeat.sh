@@ -187,8 +187,16 @@ def _budget_suffix_for_now() -> str:
 # prints nothing (fail open). RESOURCE_SNAPSHOT_PROC_ROOT is a test seam, not
 # an env var. Only /proc/<pid>/status is read per process (never cmdline or
 # environ), so no argument or secret reaches the log.
+# Issue #10660: when RESOURCE_SNAPSHOT_SLOT_LABEL and RESOURCE_SNAPSHOT_ROOT_PID
+# are both set (each wrapper sets them outside this block, from
+# CODEX_HEARTBEAT_SLOT_LABEL and its child's PID), each top_rss entry for the
+# root PID or one of its descendants (from the PPid links in the same status
+# files) renders as <comm>@<label>:<mb>, so a growing process can be tied to its
+# reviewer slot. With no label or no root PID the line is unchanged.
 RESOURCE_SNAPSHOT_PROC_ROOT = "/proc"
 RESOURCE_SNAPSHOT_TOP_N = 5
+RESOURCE_SNAPSHOT_SLOT_LABEL = ""
+RESOURCE_SNAPSHOT_ROOT_PID = 0
 _resource_snapshot_signal_emitted = False
 
 
@@ -225,6 +233,7 @@ def _runner_resource_snapshot_line(extra: str = "") -> str:
 		vfs = os.statvfs(os.getcwd())
 		disk_free_mb = (vfs.f_bavail * vfs.f_frsize) // 1048576
 		rss_rows: list[tuple[int, int, str]] = []
+		parent_of: dict[int, int] = {}
 		for entry in os.listdir(root):
 			if not entry.isdigit():
 				continue
@@ -235,6 +244,10 @@ def _runner_resource_snapshot_line(extra: str = "") -> str:
 					for raw in handle:
 						if raw.startswith("Name:"):
 							name = raw[5:].strip()
+						elif raw.startswith("PPid:"):
+							parts = raw[5:].split()
+							if parts and parts[0].isdigit():
+								parent_of[int(entry)] = int(parts[0])
 						elif raw.startswith("VmRSS:"):
 							parts = raw[6:].split()
 							if parts and parts[0].isdigit():
@@ -247,7 +260,22 @@ def _runner_resource_snapshot_line(extra: str = "") -> str:
 			comm = re.sub(r"[^A-Za-z0-9_.+-]", "_", name)[:15] or "unknown"
 			rss_rows.append((rss_kb, int(entry), comm))
 		rss_rows.sort(key=lambda row: (-row[0], row[1]))
-		top_rss = ",".join(f"{comm}:{rss_kb // 1024}" for rss_kb, _pid, comm in rss_rows[:RESOURCE_SNAPSHOT_TOP_N]) or "none"
+		slot_label = re.sub(r"[^A-Za-z0-9_.-]", "_", str(RESOURCE_SNAPSHOT_SLOT_LABEL or ""))[:24]
+		slot_pids: set[int] = set()
+		if slot_label and isinstance(RESOURCE_SNAPSHOT_ROOT_PID, int) and RESOURCE_SNAPSHOT_ROOT_PID > 0:
+			kids_of: dict[int, list[int]] = {}
+			for kid_pid, parent_pid in parent_of.items():
+				kids_of.setdefault(parent_pid, []).append(kid_pid)
+			pending = [RESOURCE_SNAPSHOT_ROOT_PID]
+			while pending:
+				current = pending.pop()
+				if current in slot_pids:
+					continue
+				slot_pids.add(current)
+				pending.extend(kids_of.get(current, []))
+		top_rss = ",".join(
+			f"{comm}{'@' + slot_label if pid in slot_pids else ''}:{rss_kb // 1024}" for rss_kb, pid, comm in rss_rows[:RESOURCE_SNAPSHOT_TOP_N]
+		) or "none"
 		phase = re.sub(r"[^A-Za-z0-9_.:-]", "_", PHASE)[:64] or "unknown"
 		return (
 			f"RUNNER_RESOURCE_SNAPSHOT: phase={phase} mem_total_mb={mem_total_mb} mem_avail_mb={mem_avail_mb}"
@@ -287,6 +315,9 @@ child = subprocess.Popen(
 	bufsize=0,
 	start_new_session=True,
 )
+# Issue #10660: tag this wrapper's child tree in RUNNER_RESOURCE_SNAPSHOT.
+RESOURCE_SNAPSHOT_ROOT_PID = child.pid
+RESOURCE_SNAPSHOT_SLOT_LABEL = os.environ.get("CODEX_HEARTBEAT_SLOT_LABEL", "")
 
 assert child.stdout is not None
 assert child.stderr is not None
