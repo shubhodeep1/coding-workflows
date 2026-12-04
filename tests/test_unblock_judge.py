@@ -4984,6 +4984,8 @@ def test_resumed_dark_review_fixes(tmp_path: Path) -> None:
 	older[2] = _hold_comment("placeholder_retired", PLACEHOLDER, created_at="2026-10-04T09:00:00Z")
 	result, state = _judge(tmp_path, ISSUE, comments=older, issues=MERGED_FIXUP, TARGET_DIR=str(target))
 	assert f"ref={PLACEHOLDER} outcome=holding" in result.stdout and "resumed_dark" not in result.stdout, result.stdout
+	# No tracker comment and no resume command while the hold stays unmet.
+	assert state["comments"] == [], state["comments"]
 	# A tracker comment already posted after the hold is not posted again.
 	posted = _done_wait_comments(DOC_SYNC_VARIABLE_STEP) + [_comment(
 		f"Operator step `{PLACEHOLDER}` is recorded in {OPERATOR_STEP_TRACKER_LINK}. x", BOT, "2026-10-04T11:30:00Z")]
