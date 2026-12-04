@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/issue_dedup_gate.py:897-943 | severity=unstated | confidence=5\n  flagged_by: [google_gemini-3_1-flash-lite]\n  PROBLEM: reverify_target now rejects short SHA prefixes from the commit list and sends them through the default-branch comparison instead (the reviewer describes this as correct behaviour, not a defect).\n  WHY: The reviewer says this stops ambiguous prefixes from resolving to a fix commit, which avoids false `already_fixed` decisions that would lead to `skip_pending_deploy` or `create_with_previous_fix`; no severity was stated.\n- scripts/issue_dedup_gate.py:990-1033 | severity=unstated | confidence=5\n  flagged_by: [google_gemini-3_1-flash-lite]\n  PROBLEM: run_engine maps engine failures to `unavailable` (decision `hold`), which handles timeouts and an unavailable pool as the plan specifies (G6); the reviewer describes this as correct behaviour, not a defect.\n  WHY: The reviewer says this prevents wrong `create` decisions when the deduplication gate itself fails; no severity was stated.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- HARDENING (non-finding): scripts/issue_dedup_gate.py reverify_target, line 908 (`if len(matches) > 1: return None, None`)\n  PROBLEM: The set now holds only values that equal `sha` exactly, so it has at most one element and this branch never runs. This is harmless dead code left over from the earlier prefix match.\n  WHY: Suggested fix: remove the two-line check, or keep it as an explicit guard with a comment saying it can no longer be reached. The fix is optional and has no runtime effect. Estimated lines changed: 2. HARDENING_RISK_SCORE: 0.\n- NOTE: The reviewer verified the commit branch at lines 907-919 and the tests (test_already_fixed_commit_in_the_commit_list, test_short_sha_in_the_commit_list_is_checked_against_the_default_branch, test_already_fixed_ambiguous_short_sha_creates). Short SHAs go through `repos/{repo}/compare/{sha}...{default_branch}`. Only \"ahead\" and \"identical\" are accepted; anything else fails closed to `create`/reverify_failed. The reviewer found no regression in the other changed files.\n- CI NOTE: review / codex-agent (run 47350429184) was killed by the runner (exit 143, shutdown signal, `mem_avail_mb=256`). This is an infrastructure failure, not a code defect, and it needs a re-run.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- scripts/issue_dedup_gate.py:reverify_target (lines 897-943) | confidence=5\n  PROBLEM: The logic now correctly rejects short SHA prefixes from the commit list, forcing them through the default-branch comparison instead.\n  WHY: This prevents ambiguous prefixes from incorrectly resolving to a fix commit, avoiding false `already_fixed` decisions (which would otherwise lead to `skip_pending_deploy` or `create_with_previous_fix`).\n- scripts/issue_dedup_gate.py:run_engine (lines 990-1033) | confidence=5\n  PROBLEM: Engine failures are mapped to `unavailable` (decision `hold`), which correctly handles timeouts and pool unavailability as specified in the plan (G6).\n  WHY: This prevents incorrect `create` decisions when the deduplication gate itself is failing.\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- NOTE: The reviewer verified scripts/issue_dedup_gate.py:899-924 and tests/test_issue_dedup_gate.py:539, 550, 565. The change fails closed: a full 40-hex SHA must match exactly, and any short SHA goes through the default-branch compare, giving create / reverify_failed when the prefix is ambiguous. The reviewer found no correctness, security or scope defect.\n- TASK GAPS NOTE: None. The reviewer found all Phase 1 deliverables from issue #10645 present. Wiring is Phase 2/3, and the issue says \"It wires no caller\".\n- CI NOTE: review / codex-agent (run 47350429184) exited 143 with \"The runner has received a shutdown signal\" after mem_avail_mb=256. This is runner infrastructure, not a defect in the change, and it needs a re-run.\n- ADVISORY (no finding): the `len(matches) > 1` guard at scripts/issue_dedup_gate.py:908-909 can no longer be reached, because `matches` is built on exact full-SHA equality and holds at most one element. Harmless dead code with no runtime impact. HARDENING_SUGGESTIONS: none. HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "06de5590d1ae20ede07c339f3fbb65f0a4bf64c9edda6cbdb007873bac07fd38",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10653,
+    "run_id": "47360117625",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47360117625",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261204152009_327e8ead6c",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10653,
+    "run_id": "47360117625"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-04T15:20:09Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
