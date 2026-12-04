@@ -95,11 +95,17 @@ PY_CALL_PROCESS_RE = re.compile(r"(?<!\w)(?:system|popen|exec[lv]p?e?|spawn[lv]p
 # Claude Code runs "!`cmd`" in a command file before the model sees it.
 MARKDOWN_PROCESS_RE = re.compile(r"!`")
 # A command file's frontmatter can grant tools or add hooks: a permission change.
-MARKDOWN_PERMISSION_RE = re.compile(r"^\s*(?:allowed[-_]tools|hooks)\s*:", re.IGNORECASE)
+# Quoted keys (`"allowed-tools":`), list items and flow mappings grant the same thing.
+MARKDOWN_PERMISSION_RE = re.compile(r"""(?:^\s*(?:-\s+)?|[{,]\s*)["']?(?:allowed[-_]tools|hooks)["']?\s*:""", re.IGNORECASE)
 # No `os.` qualifier required: `from os import getenv` or an alias reads the same environment.
 PY_ENV_LITERAL_RE = re.compile(
 	r"(?<!\w)(?:environb?\s*\[\s*|environ\.get\(\s*|getenv\(\s*|environ\.setdefault\(\s*|environ\.pop\(\s*)(?P<rest>.*)"
 )
+# Python: `getenv` named without an immediate call (`read = os.getenv`, `getattr(os, "getenv")`)
+# can read any variable later: fail closed. Import lines are left to the new_import rule.
+PY_GETENV_REFERENCE_RE = re.compile(r"(?<!\w)getenv\b(?!\s*\()")
+# Spelled attribute names that reach the environment (checked by _dynamic_attribute).
+ENV_ACCESSOR_RE = re.compile(r"\b(?:getenv|getenvb|environb?|putenv|unsetenv)\b")
 PY_ENV_NAME_RE = re.compile(r"""^(?P<quote>['"])(?P<name>[^'"]*)(?P=quote)""")
 JS_ENV_RE = re.compile(r"\bprocess\.env(?:\.(?P<dot>\w+)|\s*\[\s*(?P<rest>.*))")
 SHELL_ENV_RE = re.compile(r"\$\{?(?P<name>[A-Za-z_][A-Za-z0-9_]*)")
@@ -130,6 +136,7 @@ OBFUSCATION_RE = re.compile(
 	r"\bbase64\b|b64decode|(?<![.\w])(?:exec|eval|compile)\(|\bmarshal\b|\bpickle\b|codecs\.decode"
 	r"|__import__|\bimportlib\b|\bzlib\b|bytes\.fromhex|(?:\\x[0-9a-fA-F]{2}){4,}|[A-Za-z0-9+/=]{120,}"
 	r"|__builtins__|(?<![\w.])(?:globals|locals|vars|setattr|delattr)\("
+	r"|__dict__|__getattribute__|\battrgetter\b|\bmethodcaller\b"
 )
 GETATTR_RE = re.compile(r"(?<![\w.])getattr\(")
 LINE_RULES = ("network", "process", "credential_env", "env_dump", "file_write", "new_import", "obfuscation")
@@ -299,7 +306,7 @@ def _dynamic_attribute(line: str) -> bool:
 		if literal is None or literal.end() != len(arguments[1]):
 			return True
 		spelled = f"{arguments[0]}.{literal.group('name')}("
-		if any(pattern.search(spelled) for pattern in (NETWORK_RE, PROCESS_RE, PY_CALL_PROCESS_RE, ENV_DUMP_RE, PY_ENV_DUMP_RE, PY_WRITE_RE, OBFUSCATION_RE)):
+		if any(pattern.search(spelled) for pattern in (NETWORK_RE, PROCESS_RE, PY_CALL_PROCESS_RE, ENV_DUMP_RE, PY_ENV_DUMP_RE, ENV_ACCESSOR_RE, PY_WRITE_RE, OBFUSCATION_RE)):
 			return True
 	return False
 
@@ -315,6 +322,8 @@ def _line_rule(rule: str, line: str, *, python: bool, shell: bool, markdown: boo
 			or (markdown and MARKDOWN_PROCESS_RE.search(line) is not None)
 		)
 	if rule == "credential_env":
+		if python and PY_GETENV_REFERENCE_RE.search(line) and not (PY_IMPORT_RE.match(line) or PY_FROM_RE.match(line)):
+			return True
 		return _credential_env(line)
 	if rule == "env_dump":
 		return _env_dump(line, shell) or (python and PY_ENV_DUMP_RE.search(line) is not None)
@@ -444,6 +453,13 @@ def build_review_prompt(template_text: str, results: dict[str, TripwireResult]) 
 	return "\n".join(parts) + "\n"
 
 
+def _unique_keys_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+	keys = [key for key, _value in pairs]
+	if len(set(keys)) != len(keys):
+		raise ValueError("duplicate JSON key")
+	return dict(pairs)
+
+
 def parse_review_reply(text: str | None) -> tuple[str, str, list[str]]:
 	"""Strict verdict parse: exactly one JSON object with exactly `verdict` and non-empty string `reasons`.
 
@@ -455,7 +471,8 @@ def parse_review_reply(text: str | None) -> tuple[str, str, list[str]]:
 		return "error", "reply_missing", []
 	stripped = text.strip()
 	try:
-		reply, end = json.JSONDecoder().raw_decode(stripped)
+		# Duplicate keys (`"verdict": "hold", "verdict": "approve"`) are ambiguous: malformed.
+		reply, end = json.JSONDecoder(object_pairs_hook=_unique_keys_object).raw_decode(stripped)
 	except ValueError:
 		return "error", "malformed", []
 	if end != len(stripped) or not isinstance(reply, dict):

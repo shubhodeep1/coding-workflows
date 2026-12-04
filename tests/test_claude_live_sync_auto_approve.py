@@ -188,6 +188,14 @@ def test_issue_10593_stamp_hardening_passes_the_tripwires(tmp_path: Path) -> Non
 		("\tfn = getattr(os, \"sys\" + \"tem\")\n", "obfuscation"),
 		("\tfn = getattr(os, \"system\")\n", "obfuscation"),
 		("\tscope = globals()\n", "obfuscation"),
+		# Credential reads through a getenv reference or a dynamic lookup.
+		("\tread = os.getenv\n", "credential_env"),
+		("\ttoken = getattr(os, \"getenv\")(\"GH_PAT\")\n", "credential_env"),
+		("\tfn = getattr(os, name.lower() and \"environ\")\n", "env_dump"),
+		# Attribute-dictionary lookups reach the same calls.
+		("\tos.__dict__[\"system\"](\"id\")\n", "obfuscation"),
+		("\tos.__getattribute__(\"sys\" + \"tem\")(\"id\")\n", "obfuscation"),
+		("\trun = operator.methodcaller(\"system\", \"id\")\n", "obfuscation"),
 	],
 )
 def test_one_added_line_trips_its_rule(tmp_path: Path, added: str, rule: str) -> None:
@@ -243,6 +251,13 @@ def test_markdown_frontmatter_tool_grant_is_protected(tmp_path: Path) -> None:
 	root = _pair(tmp_path, "commands/x.md", live, live.replace("description: x\n", "description: x\nallowed-tools: Bash\n"))
 	result = helper.evaluate_path(root, "commands/x.md")
 	assert (result.rule, result.line) == ("protected_path", 3)
+
+
+@pytest.mark.parametrize("line", ['"allowed-tools": Bash(*)', "'hooks': x", "- allowed_tools: Bash", "{description: x, allowed-tools: Bash}"])
+def test_markdown_frontmatter_quoted_or_flow_key_is_protected(tmp_path: Path, line: str) -> None:
+	live = "---\ndescription: x\n---\n# Command\n"
+	root = _pair(tmp_path, "commands/x.md", live, live.replace("description: x\n", f"description: x\n{line}\n"))
+	assert helper.evaluate_path(root, "commands/x.md").rule == "protected_path"
 
 
 @pytest.mark.parametrize(
@@ -323,6 +338,7 @@ def test_review_prompt_names_the_stakes_and_reply_format() -> None:
 		('```json\n{"verdict": "approve", "reasons": ["ok"]}\n```', ("error", "malformed", [])),
 		('{"verdict": "approve", "reasons": ["a"]}{"verdict": "approve", "reasons": ["b"]}', ("error", "malformed", [])),
 		('{"verdict": "approve", "reasons": ["a"], "extra": 1}', ("error", "malformed", [])),
+		('{"verdict": "hold", "verdict": "approve", "reasons": ["x"]}', ("error", "malformed", [])),
 		('{"verdict": "approve", "reasons": "a"}', ("error", "malformed", [])),
 		('{"verdict": "approve", "reasons": []}', ("error", "malformed", [])),
 		('{"verdict": "maybe", "reasons": ["a"]}', ("error", "malformed", [])),
