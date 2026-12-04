@@ -100,7 +100,8 @@ from the same open-issue list (it also needs `title` and `id`):
     same workflow and branch from the `Workflow heal: <w> failed on <b>` title
     (`match=workflow_branch`), else a newer closed heal with that key whose
     closer is a merged pull request (`match=workflow_branch_merged_fix`, from
-    --closed-heals-file). Both title matches set `require_no_linked_pr`.
+    --closed-heals-file, whose rows also carry `body`). Both title matches set
+    `require_no_linked_pr`.
     Only heals whose body starts with a `<!-- workflow-failure-heal:` marker
     line (the pipeline's heal header) count, as candidates and as newer heals.
   Only issues by --trusted-login count, and SWEEP_PROTECTED_LABELS are never
@@ -476,6 +477,9 @@ def sweep_select(
 			if str(row.get("stateReason") or "").upper() != "COMPLETED":
 				continue
 			if row.get("closer_type") != "PullRequest" or row.get("closer_merged") is not True:
+				continue
+			# The newer heal must carry the pipeline heal header too (closed or open).
+			if not heal_marked(row.get("body")):
 				continue
 			key = heal_workflow_branch(row.get("title"))
 			if key is not None:

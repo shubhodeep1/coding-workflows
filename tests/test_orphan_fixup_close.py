@@ -387,10 +387,10 @@ def test_sweep_select_heal_merged_fix() -> None:
 	older = [_heal(500, "Deploy", "main")]
 	unknown = _sweep(older)
 	assert unknown["actions"] == [] and unknown["need_closed_heals"] is True and _skips(unknown) == {500: "closed_heals_unknown"}
-	fix = {"number": 510, "databaseId": 77, "title": "Workflow heal: Deploy failed on main", "stateReason": "COMPLETED", "author_login": BOT, "closer_type": "PullRequest", "closer_merged": True}
+	fix = {"number": 510, "databaseId": 77, "title": "Workflow heal: Deploy failed on main", "body": "<!-- workflow-failure-heal:v1 -->\n## Workflow heal", "stateReason": "COMPLETED", "author_login": BOT, "closer_type": "PullRequest", "closer_merged": True}
 	result = _sweep(older, closed_heals=[fix])
 	assert [(row["number"], row["newer"], row["newer_id"], row["match"], row["require_no_linked_pr"]) for row in result["actions"]] == [(500, 510, 77, "workflow_branch_merged_fix", True)]
-	for change in ({"closer_merged": False}, {"closer_type": "Commit"}, {"stateReason": "NOT_PLANNED"}, {"author_login": "someone-else"}, {"number": 490}, {"title": "Workflow heal: Deploy failed on stable"}):
+	for change in ({"closer_merged": False}, {"closer_type": "Commit"}, {"stateReason": "NOT_PLANNED"}, {"author_login": "someone-else"}, {"number": 490}, {"title": "Workflow heal: Deploy failed on stable"}, {"body": "## Workflow heal"}, {"body": None}):
 		assert _sweep(older, closed_heals=[{**fix, **change}])["actions"] == [], change
 	# A heal title with no workflow/branch key and no fingerprint never asks for closed heals.
 	other = {"number": 600, "title": "Workflow heal: AI engine fallback refused for x (y)", "labels": ["ai:workflow-heal", "ai:blocked"], "author_login": BOT, "body": "x"}
@@ -892,7 +892,7 @@ def test_issue_orphan_sweep_refusals_and_failures(tmp_path: Path) -> None:
 
 
 def test_issue_orphan_sweep_merged_fix_heal_reads_closed_heals_once(tmp_path: Path) -> None:
-	closed = {"data": {"repository": {"ch": {"nodes": [{"number": 510, "databaseId": 77, "title": "Workflow heal: Deploy failed on main", "stateReason": "COMPLETED", "author": {"login": BOT}, "timelineItems": {"nodes": [{"closer": {"__typename": "PullRequest", "merged": True}}]}}]}}}}
+	closed = {"data": {"repository": {"ch": {"nodes": [{"number": 510, "databaseId": 77, "title": "Workflow heal: Deploy failed on main", "body": "<!-- workflow-failure-heal:v1 -->\n## Workflow heal", "stateReason": "COMPLETED", "author": {"login": BOT}, "timelineItems": {"nodes": [{"closer": {"__typename": "PullRequest", "merged": True}}]}}]}}}}
 	result, calls = _run_sweep(tmp_path, [[_heal(500, "Deploy", "main")]], None, closed_heals=closed)
 	assert sum(1 for line in calls if line.startswith("gh api graphql")) == 1
 	assert _writes(calls)[1] == "gh api -X PATCH repos/owner/repo/issues/500 -f state=closed -f state_reason=duplicate -F duplicate_issue_id=77"

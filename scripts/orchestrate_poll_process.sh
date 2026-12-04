@@ -30951,12 +30951,12 @@ close_orphan_fixup_chains_sweep() {
 			ofc_query="query {
   repository(owner: \"${GITHUB_REPOSITORY%%/*}\", name: \"${GITHUB_REPOSITORY##*/}\") {
     ch: issues(states: CLOSED, labels: [\"ai:workflow-heal\"], first: 30, orderBy: {field: UPDATED_AT, direction: DESC}) {
-      nodes { number databaseId title stateReason author { login } timelineItems(itemTypes: [CLOSED_EVENT], last: 1) { nodes { ... on ClosedEvent { closer { __typename ... on PullRequest { merged } } } } } }
+      nodes { number databaseId title body stateReason author { login } timelineItems(itemTypes: [CLOSED_EVENT], last: 1) { nodes { ... on ClosedEvent { closer { __typename ... on PullRequest { merged } } } } } }
     }
   }
 }"
 			if ofc_gql="$(gh_retry gh api graphql -f query="${ofc_query}" 2>/dev/null)" && [ -n "${ofc_gql}" ] \
-				&& printf '%s' "${ofc_gql}" | jq -c '(.data.repository.ch.nodes // error("no nodes")) | [.[]? | select(. != null) | {number, databaseId, title, stateReason, author_login: (.author.login // ""), closer_type: (.timelineItems.nodes[-1].closer.__typename // null), closer_merged: (.timelineItems.nodes[-1].closer.merged // null)}]' > "${ofc_dir}/closed_heals.json" 2>/dev/null \
+				&& printf '%s' "${ofc_gql}" | jq -c '(.data.repository.ch.nodes // error("no nodes")) | [.[]? | select(. != null) | {number, databaseId, title, body: ((.body // "") | .[0:400]), stateReason, author_login: (.author.login // ""), closer_type: (.timelineItems.nodes[-1].closer.__typename // null), closer_merged: (.timelineItems.nodes[-1].closer.merged // null)}]' > "${ofc_dir}/closed_heals.json" 2>/dev/null \
 				&& [ -s "${ofc_dir}/closed_heals.json" ]; then
 				ofc_heals_args=(--closed-heals-file "${ofc_dir}/closed_heals.json")
 			else
