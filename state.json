@@ -2,7 +2,7 @@
   "deferred": [],
   "running": [],
   "schema_version": "state_snapshot.v1",
-  "tick_at": "2026-12-04T01:04:52Z",
+  "tick_at": "2026-12-04T01:24:03Z",
   "totals": {
     "deferred": 0,
     "running": 0,
@@ -59,10 +59,10 @@
       "current_wave": 1,
       "integration_ahead_by": "0",
       "issue_counts": {
-        "closed": 0,
+        "closed": 2,
         "done": 0,
         "implementation_failed": 0,
-        "in_progress": 2,
+        "in_progress": 0,
         "merged": 0,
         "not_created": 0,
         "ready_to_merge": 0,
@@ -70,11 +70,11 @@
         "skipped": 0
       },
       "number": 10618,
-      "project_complete": false,
-      "status": "in-progress",
+      "project_complete": true,
+      "status": "failed",
       "title": "[Orchestrator] [E2E Orchestrate Smoke 47237174709] Two independent canary file updates",
       "total_waves": 1,
-      "wave_complete": false
+      "wave_complete": true
     }
   ]
 }
