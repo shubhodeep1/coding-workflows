@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: How should rule 1 (orphaned fix-ups) relate to the poller's existing orphan fix-up close?\nChoices:\nA) Extend the existing `scripts/orphan_fixup_close.py` and its poller sweep so they also close a fix-up whose parent is a pull request closed without merging. Keep today's issue-parent closes (any close reason) as they are. (RECOMMENDED)\nB) Leave the existing helper alone. The new sweep (placed per Q2) handles only fix-ups whose parent is a pull request closed without merging.\nC) The new sweep handles both parent kinds, and the issue-parent rule narrows to \"closed as not planned\". **Note:** this competes with the existing poller close, which already closes on any close reason. Choosing C means changing or removing that behaviour too.\nQ2: Where should rules 2 and 3 (findings on merged PRs, superseded heals) run, and for which repositories?\nChoices:\nA) In the poller's unblock scan, next to the orphan fix-up close. It runs every tick and only in the repository being polled, so each consumer covers itself. The daily audit stays read-only. (RECOMMENDED)\nB) In the daily audit on current main, as a new sub-step in `scripts/issue_pr_audit_run.sh` in `workflow-log-analysis.yml`. It acts only on this repository (`shubhodeep1/coding-workflows`).\nC) Same as B, but it acts in every repository the audit covers through `GET /user/repos`. **Note:** this turns the audit, documented as \"read-only toward audited repositories\", into a writer across all repositories.\nD) Wait for PR #10511 to merge, then build the sweep into its `scripts/issue_pr_audit_act.py` (this repository only).",
+  "fingerprint": "cf2783a850d72995e5de19dd93be8fec58aae9fdf09412dc6fe27faf5d797e8f",
+  "lineage": {
+    "issue_number": 10629,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "47255842249",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47255842249",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261204030418_b48a46d370",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10629,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "47255842249"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #10629 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-04T03:04:18Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
