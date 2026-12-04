@@ -570,7 +570,7 @@ HEARTBEAT_SCRIPT = REPO_ROOT / "scripts" / "codex_heartbeat.sh"
 RESOURCE_SNAPSHOT_RE = re.compile(
 	r"RUNNER_RESOURCE_SNAPSHOT: phase=(?P<phase>[A-Za-z0-9_.:-]{1,64}) mem_total_mb=(?P<mem_total_mb>\d+) mem_avail_mb=(?P<mem_avail_mb>\d+)"
 	r" swap_used_mb=(?P<swap_used_mb>\d+) mem_psi_some10=(?P<mem_psi_some10>\d+\.\d+|na) load1=(?P<load1>\d+(?:\.\d+)?) nproc=(?P<nproc>\d+)"
-	r" disk_free_mb=(?P<disk_free_mb>\d+) top_rss=(?P<top_rss>none|[A-Za-z0-9_.+-]{1,15}:\d+(?:,[A-Za-z0-9_.+-]{1,15}:\d+){0,4})"
+	r" disk_free_mb=(?P<disk_free_mb>\d+) top_rss=(?P<top_rss>none|[A-Za-z0-9_.+-]{1,15}(?:@[A-Za-z0-9_.-]{1,24})?:\d+(?:,[A-Za-z0-9_.+-]{1,15}(?:@[A-Za-z0-9_.-]{1,24})?:\d+){0,4})"
 	r"(?P<signal> reason=signal signum=\d{1,2})?"
 )
 RESOURCE_SNAPSHOT_HELPER_BEGIN = "# --- RUNNER_RESOURCE_SNAPSHOT helper begin (issue #10495) ---"

@@ -159,8 +159,14 @@ if [ -z "${REVIEWER_MAX_RSS_MB:-}" ]; then
   REVIEWER_MAX_RSS_MB_EFFECTIVE="${REVIEWER_MAX_RSS_MB_DEFAULT}"
 elif [[ "${REVIEWER_MAX_RSS_MB}" =~ ^[0-9]{1,6}$ ]]; then
   REVIEWER_MAX_RSS_MB_EFFECTIVE="$((10#${REVIEWER_MAX_RSS_MB}))"
+  # A cap under 512 MB (e.g. `6` meant as GB) would kill every reviewer on the
+  # first tick without a retry, so no verdict could post; use the default.
+  if [ "${REVIEWER_MAX_RSS_MB_EFFECTIVE}" -gt 0 ] && [ "${REVIEWER_MAX_RSS_MB_EFFECTIVE}" -lt 512 ]; then
+    echo "::warning::REVIEWER_MAX_RSS_MB='${REVIEWER_MAX_RSS_MB}' is below the 512 MB floor; using ${REVIEWER_MAX_RSS_MB_DEFAULT}." >&2
+    REVIEWER_MAX_RSS_MB_EFFECTIVE="${REVIEWER_MAX_RSS_MB_DEFAULT}"
+  fi
 else
-  echo "::warning::REVIEWER_MAX_RSS_MB='${REVIEWER_MAX_RSS_MB}' is not an integer >= 0; using ${REVIEWER_MAX_RSS_MB_DEFAULT}." >&2
+  echo "::warning::REVIEWER_MAX_RSS_MB='${REVIEWER_MAX_RSS_MB}' is not an integer from 0 to 999999; using ${REVIEWER_MAX_RSS_MB_DEFAULT}." >&2
   REVIEWER_MAX_RSS_MB_EFFECTIVE="${REVIEWER_MAX_RSS_MB_DEFAULT}"
 fi
 
