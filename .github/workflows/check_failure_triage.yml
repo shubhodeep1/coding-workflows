@@ -701,6 +701,10 @@ jobs:
           # title (check_name stays the workflow name `CI`). Dispatch runs only,
           # so a pull_request run's PR-controlled title never matches.
           CHECK_TRIAGE_RUN_TITLE: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.event == 'workflow_dispatch' && github.event.workflow_run.display_title || '' }}
+          # Issue #10501: from attempt 2 on, the issue body compares the failed
+          # jobs of attempt 1 and this attempt (empty outside workflow_run).
+          CHECK_TRIAGE_RUN_ATTEMPT: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.run_attempt || '' }}
+          CHECK_TRIAGE_WORKFLOW_RUN_ID: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.id || '' }}
           CHECK_TRIAGE_HISTORICAL_RUN_ID: ${{ inputs.historical_run_id }}
           CHECK_TRIAGE_HISTORICAL_JOB_ID: ${{ inputs.historical_job_id }}
           CHECK_TRIAGE_HISTORICAL_REPRO_DIR: ${{ inputs.historical_repro_artifact_prefix != '' && format('{0}/historical_repro', env.RUNTIME_DIR) || '' }}

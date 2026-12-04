@@ -1511,7 +1511,7 @@ _pr_head_ci_runs_pending()
 # read dispatches anyway, because a duplicate run is harmless and a missing
 # run blocks the merge (the required `lint` check never appears).
 # The final-CI decision over an `actions/.../runs` listing ($path, $sha):
-# "exists in_flight|success|failure", "dispatch sync_quick_failed|
+# "exists in_flight|success|failure", "dispatch delta_failed|sync_quick_failed|
 # only_unfinished|no_run" or "read_failed". Shared with the review sweep's
 # review_sweep_final_ci_state (scripts/review_sweep_head_gate.sh), so the two
 # cannot drift apart.
@@ -1521,14 +1521,35 @@ PR_FINAL_CI_JQ_DECISION_DEF='def _pr_final_ci_decision:
 				| select(type == "object")
 				| select(((.path // "") | split("@") | .[0]) == $path)
 				| select((.head_sha // "") == $sha)] as $runs
-			| ($runs | map(select(((.display_title // "") | endswith(" [sync-quick]")) | not))) as $full_runs
+			| ($runs | map(select(((.display_title // "") | (endswith(" [sync-quick]") or endswith(" [delta]"))) | not))) as $full_runs
 			| if any($runs[]; (.status // "") != "completed") then "exists in_flight"
 			elif any($runs[]; (.conclusion // "") == "success") then "exists success"
 			elif any($full_runs[]; (.conclusion // "") == "failure") then "exists failure"
+			elif any($runs[]; (.conclusion // "") == "failure" and ((.display_title // "") | endswith(" [delta]"))) then "dispatch delta_failed"
 			elif any($runs[]; (.conclusion // "") == "failure") then "dispatch sync_quick_failed"
 			elif ($runs | length) > 0 then "dispatch only_unfinished"
 			else "dispatch no_run" end
 		else "read_failed" end;'
+
+# `_pr_final_ci_delta_enabled <repo>`: returns 0 when a head's first final
+# run should be the delta suite (owner decision Q12 A). FINAL_CI_DELTA_ENABLED:
+# true/1/yes/on = on; false/0/no/off = off; unset or empty = on in
+# shubhodeep1/coding-workflows and off elsewhere (a consumer's ci.yml may not
+# have the pr_delta input yet); any other value = off with a warning. No API call.
+_pr_final_ci_delta_enabled()
+{
+	local final_ci_delta_switch
+	final_ci_delta_switch="$(printf '%s' "${FINAL_CI_DELTA_ENABLED:-}" | tr '[:upper:]' '[:lower:]')"
+	case "${final_ci_delta_switch}" in
+		true|1|yes|on) return 0 ;;
+		false|0|no|off) return 1 ;;
+		'') [ "${1:-}" = "shubhodeep1/coding-workflows" ] ;;
+		*)
+			echo "::warning::FINAL_CI_DELTA_ENABLED has an unrecognised value; the full suite runs. Use true or false."
+			return 1
+			;;
+	esac
+}
 
 _pr_ensure_final_ci()
 {
@@ -1566,7 +1587,7 @@ _pr_ensure_final_ci()
 				PR_FINAL_CI_FAILED_AT="$(printf '%s' "${runs_json}" | jq -r --arg path ".github/workflows/${wf}" --arg sha "${sha}" '
 					[.workflow_runs[]? | select(type == "object")
 						| select(((.path // "") | split("@") | .[0]) == $path and (.head_sha // "") == $sha)
-						| select((.conclusion // "") == "failure" and (((.display_title // "") | endswith(" [sync-quick]")) | not))
+						| select((.conclusion // "") == "failure" and (((.display_title // "") | (endswith(" [sync-quick]") or endswith(" [delta]"))) | not))
 						| (.updated_at // "")] | map(select(test("^[0-9]{4}-"))) | max // ""' 2>/dev/null | tail -n1)"
 			fi
 			echo "REVIEW_FINAL_CI pr=${pr} head=${sha} outcome=exists reason=${PR_FINAL_CI_REASON}"
@@ -1671,6 +1692,22 @@ _pr_ensure_final_ci()
 			return 0
 		fi
 		echo "::warning::REVIEW_FINAL_CI_SYNC_QUICK pr=${pr} head=${sha} outcome=dispatch_refused (retrying once with the full suite)"
+	fi
+	# Delta final CI (owner decision Q12 A): a head's first final run tests only
+	# what its changes select (ci.yml input pr_delta, scripts/ci_main_delta.sh
+	# PR mode); the run itself falls back to the full suite when the selection
+	# cannot be trusted, and a failed delta run is answered with a full run
+	# (reason delta_failed, never another delta run). The full suite still
+	# runs on main's 6-hourly schedule.
+	if [ "${reason}" != "delta_failed" ] && [ "${reason}" != "sync_quick_failed" ] && _pr_final_ci_delta_enabled "${repo}"; then
+		if gh workflow run "${wf}" --repo "${repo}" --ref "${ref}" -f pr_number="${pr}" -f head_sha="${sha}" -f pr_delta=true >/dev/null 2>&1; then
+			PR_FINAL_CI_OUTCOME="dispatched"
+			echo "REVIEW_FINAL_CI_DELTA pr=${pr} head=${sha} outcome=dispatched"
+			echo "REVIEW_FINAL_CI pr=${pr} head=${sha} outcome=dispatched reason=${reason} workflow=${wf}"
+			return 0
+		fi
+		# A branch whose ci.yml predates the pr_delta input refuses it.
+		echo "::warning::REVIEW_FINAL_CI_DELTA pr=${pr} head=${sha} outcome=dispatch_refused (retrying once with the full suite)"
 	fi
 	# Release-gate hold (issue #10266): a full run takes about 45 jobs of the
 	# account's runner pool, so while a release gate runs it waits for the
@@ -2505,6 +2542,8 @@ _pr_base_sync_for_fresh_ci()
 # check) and no such comment carries that head's
 # `<!-- ai:final-ci-failed:v1 pr=<n> head=<sha> -->` (already handed back),
 # `false` otherwise, `""` when no valid head was given or the read failed.
+# PR_BASE_SYNC_INHERITED_MARKED is set the same way for
+# `<!-- ai:final-ci-inherited:v1 pr=<n> head=<sha> base_run=<id> -->`.
 # API budget (§15): one `user` read and one paginated issue-comments read,
 # only on the overlap path. On the CI-wiring update path (issue #9993),
 # _pr_final_ci_wiring_note_seen read both once already for its hold marker;
@@ -2522,6 +2561,7 @@ _pr_base_sync_count()
 	PR_BASE_SYNC_FINAL_CI_COUNT=""
 	PR_BASE_SYNC_LOGIN=""
 	PR_BASE_SYNC_STALE_WORKFLOW_MARKED=""
+	PR_BASE_SYNC_INHERITED_MARKED=""
 	sync_login="$(gh_retry _safe_gh_jq user 2>/dev/null | jq -r 'if type == "object" then (.login // "") else "" end' 2>/dev/null | tail -n1)"
 	[[ "${sync_login}" =~ ^[A-Za-z0-9][A-Za-z0-9-]*(\[bot\])?$ ]] || return 1
 	# Kept for the review sweep's base sync, which trusts only this login's
@@ -2560,6 +2600,18 @@ _pr_base_sync_count()
 			  | (.body // "") | select(type == "string") ] as $bodies
 			| any($bodies[]; contains($marker)) and (any($bodies[]; contains($failed)) | not)' 2>/dev/null | tail -n1)"
 		[[ "${PR_BASE_SYNC_STALE_WORKFLOW_MARKED}" =~ ^(true|false)$ ]] || PR_BASE_SYNC_STALE_WORKFLOW_MARKED="false"
+		# Inherited-failure marker for this head (a final run that failed only on
+		# tests the base's own red CI fails too; scripts/review_final_ci_failed.sh);
+		# same read, same trust rule, and a head already handed back counts as unmarked.
+		PR_BASE_SYNC_INHERITED_MARKED="$(printf '%s' "${sync_comments_json}" | jq -r \
+			--arg marker "<!-- ai:final-ci-inherited:v1 pr=${pr_number} head=${sync_stale_head} " \
+			--arg failed "<!-- ai:final-ci-failed:v1 pr=${pr_number} head=${sync_stale_head} -->" '
+			[ .[]? | if type == "array" then .[] else . end
+			  | select(type == "object")
+			  | select(((.user.type // "") == "Bot") or ((.author_association // "") | IN("OWNER", "MEMBER", "COLLABORATOR")))
+			  | (.body // "") | select(type == "string") ] as $bodies
+			| any($bodies[]; contains($marker)) and (any($bodies[]; contains($failed)) | not)' 2>/dev/null | tail -n1)"
+		[[ "${PR_BASE_SYNC_INHERITED_MARKED}" =~ ^(true|false)$ ]] || PR_BASE_SYNC_INHERITED_MARKED="false"
 	fi
 }
 
@@ -4677,6 +4729,7 @@ _merge_lease_read()
 	MERGE_LEASE_PATHS=""
 	MERGE_LEASE_UPDATED=0
 	MERGE_LEASE_SKIPS=""
+	MERGE_LEASE_REDISPATCHED=""
 	MERGE_LEASE_HOLDER_ROWS=""
 	MERGE_LEASE_HOLDER_ALL_ROWS=""
 	MERGE_LEASE_HOLDER_PATHS=""
@@ -4703,6 +4756,9 @@ _merge_lease_read()
 	# Phase 2 fields (optional; a record without them parses as before).
 	MERGE_LEASE_UPDATED="$(printf '%s\n' "${lease_message}" | sed -n 's/^updated=//p' | head -n1)"
 	MERGE_LEASE_SKIPS="$(_merge_lease_skips_normalize "$(printf '%s\n' "${lease_message}" | sed -n '/^paths:$/q; s/^skip=//p')")"
+	# Issue #10571: holder re-dispatch markers (optional; see
+	# _merge_lease_redispatch_block). Older readers ignore the line.
+	MERGE_LEASE_REDISPATCHED="$(_merge_lease_redispatched_normalize "$(printf '%s\n' "${lease_message}" | sed -n '/^paths:$/q; s/^redispatch=//p')")"
 	[[ "${MERGE_LEASE_UPDATED}" =~ ^[0-9]+$ ]] || MERGE_LEASE_UPDATED=0
 	[[ "${MERGE_LEASE_EXPIRES}" =~ ^[0-9]+$ ]] || MERGE_LEASE_EXPIRES=0
 	[[ "${MERGE_LEASE_ACQUIRED}" =~ ^[0-9]+$ ]] || MERGE_LEASE_ACQUIRED=0
@@ -4892,6 +4948,13 @@ _merge_lease_write()
 	fi
 	lease_skip_lines="$(_merge_lease_skip_block "${lease_skip_drop}")"
 	[ -z "${lease_skip_lines}" ] || lease_skip_block="${lease_skip_lines}"$'\n'
+	# Issue #10571: a held write keeps the holder's own re-dispatch markers
+	# (any head); a released write carries none.
+	if [ "${lease_state}" = "held" ] && [[ "${lease_pr}" =~ ^[1-9][0-9]*$ ]]; then
+		local lease_rd_lines=""
+		lease_rd_lines="$(_merge_lease_redispatch_block "${lease_pr}")"
+		[ -z "${lease_rd_lines}" ] || lease_skip_block+="${lease_rd_lines}"$'\n'
+	fi
 	lease_msg="merge-lease v1
 state=${lease_state}
 base=${lease_base}
@@ -4943,6 +5006,53 @@ _merge_lease_skip_block()
 		[ -z "${skip_keep}" ] || skip_lines="$(_merge_lease_skips_normalize "$(printf '%s\n%s\n' "${skip_lines}" "${skip_keep}")")"
 	done
 	[ -z "${skip_lines}" ] || printf '%s\n' "${skip_lines}" | sed 's/^/skip=/'
+}
+
+# Holder re-dispatch markers (issue #10571). The merge-lease tick
+# (_mt_merge_lease_tick_multi in scripts/review_merge_train.sh) re-dispatches
+# the review of a holder that no earlier holder blocks any more at most once
+# per (PR, head) per hold, and records that as a `redispatch=<pr>:<head>` line
+# after the `skip=` lines and before the `holder=` / `paths:` lines. Older
+# readers ignore the line (_merge_lease_parse_holders reads only `holder`
+# lines); an older writer drops it, which costs at most one extra dispatch.
+# A `redispatch=<pr>:waited` line marks a holder the tick saw share paths
+# with an earlier holder; the tick lists active runs only for such a holder
+# (or one whose blocker it released) and drops the line when it dispatches.
+# _merge_lease_redispatched_normalize <lines>: the valid `<pr>:<40-hex head>`
+# and `<pr>:waited` entries, duplicates collapsed to their last position, the
+# newest 20 kept. No API call.
+_merge_lease_redispatched_normalize()
+{
+	{ printf '%s\n' "${1:-}" | grep -E '^[1-9][0-9]*:([0-9a-f]{40}|waited)$' || true; } \
+		| awk '{ line[NR] = $0; last[$0] = NR } END { for (i = 1; i <= NR; i++) if (last[line[i]] == i) print line[i] }' \
+		| tail -n 20
+	return 0
+}
+
+# _merge_lease_redispatch_block <pr|pr:head>...: the `redispatch=` lines of
+# the next write (no trailing newline; may be empty): only the
+# MERGE_LEASE_REDISPATCHED entries whose `<pr>` is a bare argument (a holder
+# row of that write; any head, because the row head is written before a
+# freshness-sync push and is not the PR head the marker names) or whose exact
+# `<pr>:<head>` is an argument. A marker lives only as long as that PR holds;
+# the dedupe stays per (PR, head) because the tick checks `<pr>:<PR head>`.
+# No API call.
+_merge_lease_redispatch_block()
+{
+	local rdb_lines rdb_line rdb_arg rdb_out=""
+	rdb_lines="$(_merge_lease_redispatched_normalize "${MERGE_LEASE_REDISPATCHED:-}")"
+	[ -n "${rdb_lines}" ] || return 0
+	while IFS= read -r rdb_line; do
+		[ -n "${rdb_line}" ] || continue
+		for rdb_arg in "$@"; do
+			if [ "${rdb_arg}" = "${rdb_line}" ] || [ "${rdb_arg}" = "${rdb_line%%:*}" ]; then
+				rdb_out+="redispatch=${rdb_line}"$'\n'
+				break
+			fi
+		done
+	done <<< "${rdb_lines}"
+	[ -z "${rdb_out}" ] || printf '%s' "${rdb_out}"
+	return 0
 }
 
 # _merge_lease_cas_commit <base> <message>: the compare-and-swap shared by
@@ -5020,7 +5130,8 @@ _merge_lease_write_holders()
 	local wh_base="$1" wh_rows wh_pr wh_head wh_exp wh_acq wh_upd wh_max_exp=0 wh_n=0 wh_max_paths wh_line
 	local wh_paths wh_union="" wh_union_star=0 wh_holder_lines="" wh_path_lines="" wh_skip_lines wh_skip_block="" wh_msg
 	local wh_p_pr="" wh_p_head="" wh_p_acq="" wh_p_upd="" wh_p_paths=""
-	local -a wh_drop=() wh_row_arr=()
+	local -a wh_drop=() wh_row_arr=() wh_rd_keep=()
+	local wh_rd_lines=""
 	wh_rows="$(printf '%s\n' "${2:-}" | sed '/^$/d')"
 	[ -n "${wh_rows}" ] || return 1
 	wh_max_paths="${MERGE_LEASE_MAX_PATHS:-200}"
@@ -5037,6 +5148,9 @@ _merge_lease_write_holders()
 		else
 			wh_drop+=("${wh_pr}")
 		fi
+		# Issue #10571: that holder's re-dispatch markers (any head: the row
+		# head predates a freshness-sync push, the marker is on the PR head).
+		wh_rd_keep+=("${wh_pr}")
 		[ "${wh_exp}" -le "${wh_max_exp}" ] || wh_max_exp="${wh_exp}"
 		wh_paths="$(_merge_lease_paths_record_form "$(_merge_lease_holder_paths "${wh_pr}")" "${wh_max_paths}")"
 		if [ "${wh_n}" -eq 1 ]; then
@@ -5059,6 +5173,9 @@ _merge_lease_write_holders()
 	done
 	wh_skip_lines="$(_merge_lease_skip_block "${wh_drop[@]}")"
 	[ -z "${wh_skip_lines}" ] || wh_skip_block="${wh_skip_lines}"$'\n'
+	# Issue #10571: the `redispatch=` lines follow the skip lines in both shapes.
+	wh_rd_lines="$(_merge_lease_redispatch_block ${wh_rd_keep[@]+"${wh_rd_keep[@]}"})"
+	[ -z "${wh_rd_lines}" ] || wh_skip_block+="${wh_rd_lines}"$'\n'
 	if [ "${wh_n}" -eq 1 ]; then
 		wh_msg="merge-lease v1
 state=held

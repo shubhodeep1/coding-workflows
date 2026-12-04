@@ -25,7 +25,10 @@ Subcommands
 ``assertion-diff``  list assertion lines removed from pre-existing test files.
 ``stamp``           interactive: run the gate on the committed HEAD against
                     its merge-base with origin and write a pass/fail stamp
-                    under ``${TMPDIR:-/tmp}/claude-prepush-gate/``.
+                    under ``${TMPDIR:-/tmp}/claude-prepush-gate/``. The hook
+                    also finds a stamp written inside the Claude Code Bash
+                    sandbox (``/tmp/claude-<uid>``), see
+                    ``stamp_candidate_paths``.
 ``hook``            PreToolUse hook: ask for confirmation when a Bash command
                     pushes and no stamp exists for HEAD. A stamp that records
                     failures does not hold the push: the hook passes the
@@ -61,6 +64,7 @@ import re
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tarfile
@@ -1223,6 +1227,66 @@ def stamp_path(toplevel: Path, head: str) -> Path:
 	return base / STAMP_DIR_NAME / digest / f"{head}.json"
 
 
+def stamp_candidate_paths(toplevel: Path, head: str) -> list[Path]:
+	"""Where the hook looks for the stamp of ``head``: ``stamp_path`` first.
+
+	With the Claude Code Bash sandbox on, ``stamp`` runs inside the sandbox,
+	where ``TMPDIR`` is the session temp dir (``/tmp/claude-<uid>``, also
+	exported as ``CLAUDE_CODE_TMPDIR``), while the PreToolUse hook runs outside
+	it with the user temp dir. The same commit's stamp can therefore sit under
+	either root, so the hook checks the sandbox roots and ``/tmp`` (``stamp``
+	with ``TMPDIR`` unset) after ``stamp_path``. Same digest and file name in
+	every root; duplicates are dropped.
+	"""
+	primary = stamp_path(toplevel, head)
+	tail = primary.relative_to(primary.parent.parent.parent)
+	roots = [os.environ.get("CLAUDE_CODE_TMPDIR"), os.environ.get("CLAUDE_TMPDIR")]
+	if hasattr(os, "getuid"):
+		roots.append(f"/tmp/claude-{os.getuid()}")
+	roots.append("/tmp")
+	paths = [primary]
+	seen = {os.path.realpath(primary)}
+	for root in roots:
+		if not root:
+			continue
+		candidate = Path(root) / tail
+		key = os.path.realpath(candidate)
+		if key not in seen:
+			seen.add(key)
+			paths.append(candidate)
+	return paths
+
+
+def _load_stamp(toplevel: Path, head: str) -> dict | None:
+	"""The newest stamp for ``head`` among ``stamp_candidate_paths``, or None.
+
+	A stamp counts only when its ``head`` field equals ``head``. A stamp found
+	outside ``stamp_path`` (a shared root such as ``/tmp``) must also be a
+	regular file, not a symlink, owned by the current user, so another account
+	cannot plant one. When several roots hold a stamp, the most recently
+	written one wins, so a re-run replaces an older result in another root.
+	"""
+	best: tuple[float, dict] | None = None
+	for index, path in enumerate(stamp_candidate_paths(toplevel, head)):
+		try:
+			info = os.lstat(path)
+		except OSError:
+			continue
+		if not stat.S_ISREG(info.st_mode):
+			continue
+		if index and hasattr(os, "getuid") and info.st_uid != os.getuid():
+			continue
+		try:
+			stamp = json.loads(path.read_text(encoding="utf-8"))
+		except (OSError, ValueError):
+			continue
+		if not isinstance(stamp, dict) or stamp.get("head") != head:
+			continue
+		if best is None or info.st_mtime > best[0]:
+			best = (info.st_mtime, stamp)
+	return best[1] if best else None
+
+
 def _inside(path: Path, root: Path) -> bool:
 	try:
 		path.resolve().relative_to(root.resolve())
@@ -1507,12 +1571,8 @@ def _hook_findings(payload: object) -> tuple[list[tuple[str, str]], str]:
 				),
 			))
 			continue
-		path = stamp_path(toplevel, head)
-		try:
-			stamp = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
-		except (OSError, ValueError):
-			stamp = None
-		if not isinstance(stamp, dict) or stamp.get("head") != head:
+		stamp = _load_stamp(toplevel, head)
+		if stamp is None:
 			reasons.append((
 				FINDING_MISSING_STAMP,
 				(

@@ -1342,7 +1342,8 @@ Non-retryable failure backfill (issue #7291, activation gap of PR #7065):
 "Backfill non-retryable autofix failure reports" step of
 `review_autofix_sweep.yml` (from the trusted `.ci-rerun-support` checkout) and
 as the `non-retryable-backfill` job of the consumer `ai-review.yml` schedule
-(`contents: read`, no `id-token`). It trusts only comments by the `GH_PAT`
+(a call to the reusable `workflow_failure_heal_non_retryable_backfill.yml`,
+`contents: read` and `id-token: write`, #10476). It trusts only comments by the `GH_PAT`
 login (`gh api user`, once per tick) and lists open PRs, least recently
 updated first, with their last 100 comments in one paginated GraphQL query
 (10 PRs per call, `WORKFLOW_HEAL_NON_RETRYABLE_BACKFILL_MAX_PRS`, default 50;
@@ -1368,9 +1369,10 @@ marker's run as `GITHUB_RUN_ID` and a PR snapshot read just before and
 checked against the selected head (`reason=head_moved` / `head_unreadable` /
 `pr_read_failed` otherwise) as `PR_PAYLOAD_FILE`, so the intake's provenance gate checks that
 run and its non-retryable routing posts the diagnosis; no heal issue is filed.
-After a confirmed dispatch the backfill marker is posted. No OIDC report
-identity is attached, so an intake with `WORKFLOW_HEAL_REQUIRE_REPORT_AUTH=true`
-skips these reports. Kill switch `WORKFLOW_HEAL_NON_RETRYABLE_BACKFILL_ENABLED`
+After a confirmed dispatch the backfill marker is posted. With the OIDC request
+env (both jobs grant `id-token: write`) the report carries an identity bound to
+the backfill run (`REPORT_REPORTER_RUN_URL`); without it (an unsynced consumer)
+none is attached and `WORKFLOW_HEAL_REQUIRE_REPORT_AUTH=true` skips the report. Kill switch `WORKFLOW_HEAL_NON_RETRYABLE_BACKFILL_ENABLED`
 (default `true`; `false` off, any other value off with a warning); every path
 exits 0.
 
@@ -5802,6 +5804,7 @@ Active workflow files (regenerate with `make generate`):
 .github/workflows/workflow-failure-heal-intake.yml
 .github/workflows/workflow-log-analysis.yml
 .github/workflows/workflow_failure_heal.yml
+.github/workflows/workflow_failure_heal_non_retryable_backfill.yml
 .github/workflows/workflow_integrity.yml
 .github/workflows/workspace-cache-maintenance.yml
 ```

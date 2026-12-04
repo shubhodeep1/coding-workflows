@@ -89,6 +89,15 @@
 #   CI_MAIN_DELTA_REPOSITORY        owner/repo (default GITHUB_REPOSITORY).
 #   CI_MAIN_DELTA_HEAD_SHA          the pushed commit (default GITHUB_SHA).
 #   CI_MAIN_DELTA_BRANCH            default main.
+#   CI_MAIN_DELTA_PR_MODE           "true" for a PR delta final CI (owner
+#                                   decision Q12 A): HEAD must be a two-parent
+#                                   merge whose second parent is
+#                                   CI_MAIN_DELTA_HEAD_SHA (else full_required,
+#                                   reason pr_head_mismatch); the base is its
+#                                   first parent and no runs are read, so
+#                                   read_failed, no_green_base, base_red and
+#                                   base_not_ancestor cannot occur. Default
+#                                   false (a push run on main, as before).
 #   MAIN_PUSH_DELTA_MAX_TEST_FILES  selected test files above which the
 #                                   selection is sharded, or the full suite
 #                                   runs (default 60, 1-10000).
@@ -218,7 +227,7 @@ ci_main_delta_select()
 	local shard_cap="${MAIN_PUSH_DELTA_SHARD_MAX_TEST_FILES:-240}"
 	local shard_files="${MAIN_PUSH_DELTA_SHARD_TEST_FILES:-30}"
 	local shard_count=0 shard_indexes="[]" shard_tests="[]"
-	local runs="" verdict="" verdict_kind="" base_sha="" work_dir="" local_head=""
+	local runs="" verdict="" verdict_kind="" base_sha="" work_dir="" local_head="" merge_second="" merge_extra=""
 	local changed_file selection_file selected_file list_file selected_path
 	local -a selected=()
 	local -A seen=()
@@ -246,75 +255,92 @@ ci_main_delta_select()
 		return 0
 	fi
 	local_head="$(git rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null || true)"
-	if [ "${local_head}" != "${head_sha}" ]; then
+	# PR delta final CI (Q12 A): HEAD is the PR's merge ref. Its second parent
+	# must be the head this run certifies; its first parent (the base tip) is
+	# the base, so the diff is exactly what the PR changes. No runs read.
+	local pr_mode="${CI_MAIN_DELTA_PR_MODE:-false}" merge_parents=""
+	if [ "${pr_mode}" = "true" ]; then
+		merge_parents="$(git rev-list --parents -n 1 "${local_head:-HEAD}" 2>/dev/null || true)"
+		read -r _ base_sha merge_second merge_extra <<< "${merge_parents}"
+		if ! [[ "${local_head}" =~ ^[0-9a-f]{40}$ ]] || ! [[ "${base_sha:-}" =~ ^[0-9a-f]{40}$ ]] \
+			|| [ "${merge_second:-}" != "${head_sha}" ] || [ -n "${merge_extra:-}" ]; then
+			ci_main_delta_full select pr_head_mismatch
+			return 0
+		fi
+		CI_MAIN_DELTA_HEAD="${head_sha}"
+		CI_MAIN_DELTA_BASE="${base_sha}"
+		head_sha="${local_head}"
+	elif [ "${local_head}" != "${head_sha}" ]; then
 		ci_main_delta_full select head_mismatch
 		return 0
 	fi
 
-	# Up to 3 tries, 2s apart, for a transient error; then the full suite.
-	# gh's stderr goes to a private file only to name a category on the last
-	# failure (a missing `actions: read` must not look like a flaky API).
-	local read_attempt=1 read_err_file="" read_category="other"
-	read_err_file="$(mktemp "${TMPDIR:-/tmp}/ci_main_delta_read.XXXXXX" 2>/dev/null || true)"
-	until runs="$(gh api "repos/${repo}/actions/workflows/ci.yml/runs?branch=${branch}&status=completed&per_page=30" 2>"${read_err_file:-/dev/null}")"; do
-		if [ "${read_attempt}" -ge 3 ]; then
-			if [ -n "${read_err_file}" ] && grep -Eqi 'HTTP 40[13]|bad credentials|resource not accessible' "${read_err_file}" 2>/dev/null; then
-				read_category=auth
-			elif [ -n "${read_err_file}" ] && grep -Eqi 'HTTP 404|not found' "${read_err_file}" 2>/dev/null; then
-				read_category=not_found
+	if [ "${pr_mode}" != "true" ]; then
+		# Up to 3 tries, 2s apart, for a transient error; then the full suite.
+		# gh's stderr goes to a private file only to name a category on the last
+		# failure (a missing `actions: read` must not look like a flaky API).
+		local read_attempt=1 read_err_file="" read_category="other"
+		read_err_file="$(mktemp "${TMPDIR:-/tmp}/ci_main_delta_read.XXXXXX" 2>/dev/null || true)"
+		until runs="$(gh api "repos/${repo}/actions/workflows/ci.yml/runs?branch=${branch}&status=completed&per_page=30" 2>"${read_err_file:-/dev/null}")"; do
+			if [ "${read_attempt}" -ge 3 ]; then
+				if [ -n "${read_err_file}" ] && grep -Eqi 'HTTP 40[13]|bad credentials|resource not accessible' "${read_err_file}" 2>/dev/null; then
+					read_category=auth
+				elif [ -n "${read_err_file}" ] && grep -Eqi 'HTTP 404|not found' "${read_err_file}" 2>/dev/null; then
+					read_category=not_found
+				fi
+				[ -z "${read_err_file}" ] || rm -f "${read_err_file}"
+				echo "CI_MAIN_DELTA mode=select outcome=note reason=read_failed_category category=${read_category}"
+				ci_main_delta_full select read_failed
+				return 0
 			fi
-			[ -z "${read_err_file}" ] || rm -f "${read_err_file}"
-			echo "CI_MAIN_DELTA mode=select outcome=note reason=read_failed_category category=${read_category}"
-			ci_main_delta_full select read_failed
-			return 0
-		fi
-		read_attempt=$((read_attempt + 1))
-		sleep 2
-	done
-	[ -z "${read_err_file}" ] || rm -f "${read_err_file}"
-	verdict="$(printf '%s' "${runs}" | jq -r --arg branch "${branch}" --arg path "${CI_MAIN_DELTA_WORKFLOW_PATH}" '
-		if (type == "object" and (.workflow_runs | type) == "array") then
-			[.workflow_runs[] | select(type == "object")
-				| select((.event // "") | IN("push", "schedule"))
-				| select((.head_branch // "") == $branch)
-				| select(((.path // "") | tostring | split("@") | .[0]) == $path)
-				| select((.status // "") == "completed")
-				| select((.head_sha // "") | tostring | test("^[0-9a-f]{40}$"))
-				| select((.conclusion // "") | IN("cancelled", "skipped") | not)]
-			| sort_by([(.updated_at // .created_at // ""), (.created_at // "")]) as $done
-			| ([$done[] | select((.conclusion // "") | IN("success", "neutral", "") | not)] | last) as $red
-			| if ($done | length) == 0 then "none"
-			  elif $red != null and ([$done[] | select((.conclusion // "") == "success"
-			      and ((if ((.run_attempt // 1) | type == "number" and . <= 1) then (.run_started_at // .created_at // "") else (.created_at // "") end) >= ($red.updated_at // $red.created_at // "")))] | length) == 0
-			  then "red \($red.head_sha)"
-			  elif ($done | last | .conclusion // "") == "success" then "green \($done | last | .head_sha)"
-			  else "red \($done | last | .head_sha)" end
-		else "invalid" end' 2>/dev/null | tail -n1)"
-	verdict_kind="${verdict%% *}"
-	case "${verdict_kind}" in
-		green) ;;
-		red)
-			ci_main_delta_full select base_red
-			return 0
-			;;
-		none)
-			ci_main_delta_full select no_green_base
-			return 0
-			;;
-		*)
+			read_attempt=$((read_attempt + 1))
+			sleep 2
+		done
+		[ -z "${read_err_file}" ] || rm -f "${read_err_file}"
+		verdict="$(printf '%s' "${runs}" | jq -r --arg branch "${branch}" --arg path "${CI_MAIN_DELTA_WORKFLOW_PATH}" '
+			if (type == "object" and (.workflow_runs | type) == "array") then
+				[.workflow_runs[] | select(type == "object")
+					| select((.event // "") | IN("push", "schedule"))
+					| select((.head_branch // "") == $branch)
+					| select(((.path // "") | tostring | split("@") | .[0]) == $path)
+					| select((.status // "") == "completed")
+					| select((.head_sha // "") | tostring | test("^[0-9a-f]{40}$"))
+					| select((.conclusion // "") | IN("cancelled", "skipped") | not)]
+				| sort_by([(.updated_at // .created_at // ""), (.created_at // "")]) as $done
+				| ([$done[] | select((.conclusion // "") | IN("success", "neutral", "") | not)] | last) as $red
+				| if ($done | length) == 0 then "none"
+				  elif $red != null and ([$done[] | select((.conclusion // "") == "success"
+				      and ((if ((.run_attempt // 1) | type == "number" and . <= 1) then (.run_started_at // .created_at // "") else (.created_at // "") end) >= ($red.updated_at // $red.created_at // "")))] | length) == 0
+				  then "red \($red.head_sha)"
+				  elif ($done | last | .conclusion // "") == "success" then "green \($done | last | .head_sha)"
+				  else "red \($done | last | .head_sha)" end
+			else "invalid" end' 2>/dev/null | tail -n1)"
+		verdict_kind="${verdict%% *}"
+		case "${verdict_kind}" in
+			green) ;;
+			red)
+				ci_main_delta_full select base_red
+				return 0
+				;;
+			none)
+				ci_main_delta_full select no_green_base
+				return 0
+				;;
+			*)
+				ci_main_delta_full select invalid_response
+				return 0
+				;;
+		esac
+		base_sha="${verdict#* }"
+		if ! [[ "${base_sha}" =~ ^[0-9a-f]{40}$ ]]; then
 			ci_main_delta_full select invalid_response
 			return 0
-			;;
-	esac
-	base_sha="${verdict#* }"
-	if ! [[ "${base_sha}" =~ ^[0-9a-f]{40}$ ]]; then
-		ci_main_delta_full select invalid_response
-		return 0
-	fi
-	CI_MAIN_DELTA_BASE="${base_sha}"
-	if ! git merge-base --is-ancestor "${base_sha}" "${head_sha}" >/dev/null 2>&1; then
-		ci_main_delta_full select base_not_ancestor
-		return 0
+		fi
+		CI_MAIN_DELTA_BASE="${base_sha}"
+		if ! git merge-base --is-ancestor "${base_sha}" "${head_sha}" >/dev/null 2>&1; then
+			ci_main_delta_full select base_not_ancestor
+			return 0
+		fi
 	fi
 
 	work_dir="$(mktemp -d "${TMPDIR:-/tmp}/ci_main_delta.XXXXXX" 2>/dev/null || true)"

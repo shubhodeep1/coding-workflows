@@ -1,0 +1,2 @@
+<!-- changelog: changed -->
+- **`REVIEWER_FINDINGS ... reason=flagged_by_missing` lines now say why the counts are unavailable.** The line ends in `issues=<n> empty=<n> unmatched=<n>`: how many consolidated issues there were, how many had no matched `FLAGGED_BY` reviewer, and how many named a reviewer that did not run or did not match. The workflow log collector stores these as optional fields and still reads older lines. Other `REVIEWER_FINDINGS` lines are unchanged. Nothing to configure. Refs #10290 (issue #10378).

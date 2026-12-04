@@ -4,9 +4,8 @@
 The review panel's GPT slot can run the Codex CLI on a ChatGPT account
 (.github/actions/chatgpt-pool-token) in a read-only review sandbox behind
 scripts/chatgpt_codex_relay.py. The whole path is gated on
-reviewer_slot_enabled in .github/ai/chatgpt_pool.json (shipped true since the
-go-live step; false before it): off, the panel, the tiers and the log are
-unchanged. The harness extracts the real
+reviewer_slot_enabled in .github/ai/chatgpt_pool.json (shipped false): off,
+the panel, the tiers and the log are unchanged. The harness extracts the real
 functions from scripts/review_run_reviewers.sh and fakes the sandbox helper.
 """
 
@@ -44,13 +43,10 @@ DOCKERFILE = SCRIPTS / "review_sandbox" / "Dockerfile"
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "review_autofix.yml"
 CI = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 POOL_CONFIG = REPO_ROOT / ".github" / "ai" / "chatgpt_pool.json"
-# The shipped switch value (switched on at go-live, Refs #8969). The tests use
-# this literal instead of reading the file at import time, so a checkout without
-# the file still collects; a missing file resolves to config_missing, which keeps
-# the slot off (fail closed).
-SHIPPED_CONFIG = '{"reviewer_slot_enabled": true, "model": "gpt-6.2-astra", "replaces": "openai/gpt-6-luna", "reasoning": "xhigh"}'
-# The config as shipped before go-live: a valid file with the switch off.
-PRE_GO_LIVE_CONFIG = '{"reviewer_slot_enabled": false, "model": "gpt-6.2-sol", "replaces": "openai/gpt-6-luna", "reasoning": "xhigh"}'
+# The shipped switch value. The tests use this literal instead of reading the
+# file at import time, so a checkout without the file still collects; a missing
+# file resolves to config_missing, which keeps the slot off (fail closed).
+SHIPPED_CONFIG = '{"reviewer_slot_enabled": false, "model": "gpt-6.2-sol", "replaces": "openai/gpt-6-luna", "reasoning": "xhigh"}'
 
 
 def _shipped_config_text() -> str:
@@ -120,25 +116,23 @@ def _slot(tmp_path: Path, content: str | None, *args: str) -> dict[str, str]:
 
 
 def test_shipped_config_keeps_the_slot_off(tmp_path: Path) -> None:
-	# Name predates go-live and is kept (CLAUDE.md §6); the shipped file now turns the slot on.
 	shipped = json.loads(_shipped_config_text())
-	assert shipped["reviewer_slot_enabled"] is True
-	assert shipped == {"reviewer_slot_enabled": True, "model": "gpt-6.2-astra", "replaces": "openai/gpt-6-luna", "reasoning": "xhigh"}
+	assert shipped["reviewer_slot_enabled"] is False
+	assert shipped == {"reviewer_slot_enabled": False, "model": "gpt-6.2-sol", "replaces": "openai/gpt-6-luna", "reasoning": "xhigh"}
 	result = _slot(tmp_path, _shipped_config_text())
-	assert result == {"enabled": "true", "model": "gpt-6.2-astra", "replaces": "openai/gpt-6-luna", "reasoning": "xhigh", "source": "file", "reason": "ok"}
+	assert result == {"enabled": "false", "model": "gpt-6.2-sol", "replaces": "openai/gpt-6-luna", "reasoning": "xhigh", "source": "file", "reason": "switch_off"}
 
 
 def test_shipped_pool_config_file_is_committed_and_switched_off() -> None:
 	# The committed file itself (not a tmp_path copy) must exist, match
-	# SHIPPED_CONFIG and resolve to on (go-live, Refs #8969), and the repo
-	# variable must still be able to turn the slot off per repository; a missing
-	# file would resolve to config_missing (always off). Name kept per §6.
+	# SHIPPED_CONFIG and resolve to switch_off, so the repo variable can turn
+	# the slot on; a missing file would resolve to config_missing (always off).
 	assert POOL_CONFIG.is_file()
 	shipped = json.loads(POOL_CONFIG.read_text(encoding="utf-8"))
 	assert shipped == json.loads(SHIPPED_CONFIG)
-	assert shipped["reviewer_slot_enabled"] is True
+	assert shipped["reviewer_slot_enabled"] is False
 	results = {}
-	for args in ((), ("--override", "true"), ("--override", "false")):
+	for args in ((), ("--override", "true")):
 		proc = subprocess.run(
 			[sys.executable, str(ENGINE), "chatgpt-slot", "--config", str(POOL_CONFIG), *args],
 			env=_env(), capture_output=True, text=True, check=True,
@@ -148,11 +142,9 @@ def test_shipped_pool_config_file_is_committed_and_switched_off() -> None:
 		results[args] = dict(part.split("=", 1) for part in lines[0].split())
 	default = results[()]
 	assert default["reason"] != "config_missing"
-	assert default == {"enabled": "true", "model": "gpt-6.2-astra", "replaces": "openai/gpt-6-luna", "reasoning": "xhigh", "source": "file", "reason": "ok"}
+	assert default == {"enabled": "false", "model": "gpt-6.2-sol", "replaces": "openai/gpt-6-luna", "reasoning": "xhigh", "source": "file", "reason": "switch_off"}
 	override = results[("--override", "true")]
 	assert (override["enabled"], override["reason"], override["source"]) == ("true", "ok", "var")
-	override_off = results[("--override", "false")]
-	assert (override_off["enabled"], override_off["reason"], override_off["source"]) == ("false", "switch_off", "var")
 
 
 ON = '{"reviewer_slot_enabled": true, "model": "gpt-6-sol", "replaces": "openai/gpt-6-luna", "reasoning": "xhigh"}'
@@ -832,6 +824,16 @@ def test_workflow_wiring_defaults_off() -> None:
 		assert f"{name}: ${{{{ {expr} || '' }}}}" in reviewers
 
 
+def test_workflow_slot_comment_says_shipped_off() -> None:
+	# The env comment above REVIEWER_CHATGPT_SLOT_ENABLED must agree with the
+	# shipped switch value. The go-live (#10456) was reverted because the
+	# ChatGPT account login was revoked, so both say off (Refs #8969, #10502).
+	text = WORKFLOW.read_text(encoding="utf-8")
+	assert "(shipped false)" in text
+	assert "shipped true since" not in text
+	assert json.loads(_shipped_config_text())["reviewer_slot_enabled"] is False
+
+
 def _resolve_step_body() -> str:
 	text = expanded_review_autofix_text()
 	step = text.split("      - name: Resolve AI engine\n", 1)[1].split("      - name: Install Claude Code CLI", 1)[0]
@@ -840,18 +842,16 @@ def _resolve_step_body() -> str:
 
 
 @pytest.mark.parametrize(
-	("config", "override", "expected", "expected_model"),
+	("config", "override", "expected"),
 	[
-		(PRE_GO_LIVE_CONFIG, "", "false", ""),
-		(SHIPPED_CONFIG, "", "true", "gpt-6.2-astra"),
-		(SHIPPED_CONFIG, "false", "false", ""),
-		(ON, "", "true", "gpt-6-sol"),
-		(ON, "false", "false", ""),
-		("{broken", "true", "false", ""),
-		(None, "", "false", ""),
+		(SHIPPED_CONFIG, "", "false"),
+		(ON, "", "true"),
+		(ON, "false", "false"),
+		("{broken", "true", "false"),
+		(None, "", "false"),
 	],
 )
-def test_resolve_step_writes_the_slot_outputs(tmp_path: Path, config: str | None, override: str, expected: str, expected_model: str) -> None:
+def test_resolve_step_writes_the_slot_outputs(tmp_path: Path, config: str | None, override: str, expected: str) -> None:
 	support = tmp_path / "support"
 	support.mkdir()
 	(support / "claude_engine.py").write_text(ENGINE.read_text(encoding="utf-8"), encoding="utf-8")
@@ -870,7 +870,7 @@ def test_resolve_step_writes_the_slot_outputs(tmp_path: Path, config: str | None
 	outputs = dict(line.split("=", 1) for line in output.read_text(encoding="utf-8").splitlines())
 	assert outputs["chatgpt_slot"] == expected
 	if expected == "true":
-		assert (outputs["chatgpt_model"], outputs["chatgpt_replaces"], outputs["chatgpt_reasoning"]) == (expected_model, "openai/gpt-6-luna", "xhigh")
+		assert (outputs["chatgpt_model"], outputs["chatgpt_replaces"], outputs["chatgpt_reasoning"]) == ("gpt-6-sol", "openai/gpt-6-luna", "xhigh")
 
 
 def test_ci_runs_this_suite() -> None:
@@ -912,7 +912,7 @@ def test_resolve_step_keeps_the_slot_off_when_replaces_is_not_on_the_panel(tmp_p
 @pytest.mark.parametrize(
 	("config", "panel", "logged"),
 	[
-		(PRE_GO_LIVE_CONFIG, PANEL, False),
+		(SHIPPED_CONFIG, PANEL, False),
 		(None, PANEL, False),
 		(ON, ["minimax/minimax-m3", "z-ai/glm-5.3-flash"], True),
 	],
