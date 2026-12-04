@@ -28,6 +28,11 @@ from pathlib import Path
 
 import pytest
 
+# Moved review_autofix.yml step bodies live in scripts/review_autofix_step_*.sh
+# (#10166); read the workflow with them inlined again.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from review_autofix_step_scripts import expanded_review_autofix_text  # noqa: E402
+
 REPO_ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS = REPO_ROOT / "scripts"
 REVIEWERS = SCRIPTS / "review_run_reviewers.sh"
@@ -792,7 +797,8 @@ def test_relay_is_staged_as_optional_support() -> None:
 
 
 def test_workflow_wiring_defaults_off() -> None:
-	text = WORKFLOW.read_text(encoding="utf-8")
+	# The "Resolve AI engine" body lives in a step script (#10166); read it inlined.
+	text = expanded_review_autofix_text()
 	assert len(WORKFLOW.read_bytes()) < 480_000
 	for name in ("REVIEWER_CHATGPT_SLOT_ENABLED", "REVIEWER_CHATGPT_MODEL", "REVIEWER_CHATGPT_REPLACES"):
 		assert f"  {name}: ${{{{ vars.{name} || '' }}}}\n" in text
@@ -818,8 +824,18 @@ def test_workflow_wiring_defaults_off() -> None:
 		assert f"{name}: ${{{{ {expr} || '' }}}}" in reviewers
 
 
-def _resolve_step_body() -> str:
+def test_workflow_slot_comment_says_shipped_off() -> None:
+	# The env comment above REVIEWER_CHATGPT_SLOT_ENABLED must agree with the
+	# shipped switch value. The go-live (#10456) was reverted because the
+	# ChatGPT account login was revoked, so both say off (Refs #8969, #10502).
 	text = WORKFLOW.read_text(encoding="utf-8")
+	assert "(shipped false)" in text
+	assert "shipped true since" not in text
+	assert json.loads(_shipped_config_text())["reviewer_slot_enabled"] is False
+
+
+def _resolve_step_body() -> str:
+	text = expanded_review_autofix_text()
 	step = text.split("      - name: Resolve AI engine\n", 1)[1].split("      - name: Install Claude Code CLI", 1)[0]
 	body = step.split("        run: |\n", 1)[1]
 	return textwrap.dedent(body)

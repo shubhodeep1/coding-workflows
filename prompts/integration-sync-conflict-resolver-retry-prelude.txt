@@ -10,7 +10,8 @@ Fix the specific violations listed below.  All constraints from the
 main task (see below after this prelude) still apply: in-scope list,
 per-file fingerprint pre-flight, no out-of-scope edits, no inventing
 files, synthesize rather than pick-a-side when both sides carry
-merged sub-issue intent.
+merged sub-issue intent (resolved lines may only combine text from
+the two sides, never add new tokens).
 
 {{SERENA_TOOL_HINTS_RESOLVER}}
 
@@ -27,9 +28,9 @@ run is wasted.
 For each file above, remove every `<<<<<<<`, `=======`, and `>>>>>>>`
 marker block.  The post-resolve file must compile/parse logically.
 When the conflict hunk involves merged sub-issue content, prefer the
-HEAD side or synthesize a hunk that layers the other side's
-maintenance fix on top of HEAD's sub-issue content — do NOT wholesale
-pick the default-branch side.
+HEAD side or synthesize a hunk that combines HEAD's sub-issue content
+with the other side's maintenance fix, using only text from the two
+sides (no new tokens) — do NOT wholesale pick the default-branch side.
 
 --- Fingerprint regressions carried over from the previous attempt ({{FINGERPRINT_VIOLATION_COUNT}}) ---
 {{FINGERPRINT_VIOLATION_DETAILS}}

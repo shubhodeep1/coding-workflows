@@ -30,6 +30,12 @@
 #                                        the description. Any other value,
 #                                        including empty (every other run),
 #                                        leaves the description unchanged.
+#                                        "activation_log" (issue #10489, set
+#                                        only by review_head_gate.sh's
+#                                        activation-log fast path): a success
+#                                        is described as "docs/deploy-activation
+#                                        only: CI not required"; any other
+#                                        state keeps its description.
 #   GITHUB_SERVER_URL, GITHUB_RUN_ID     build the status target_url.
 #   CI_FINAL_STATUS_NEEDS_JSON           `toJSON(needs)` of `lint` (default
 #                                        empty; only `.result` is read).
@@ -177,6 +183,11 @@ ci_final_status_main()
 	case "${run_kind}" in
 		delta) description="${description} (delta suite)" ;;
 		full) description="${description} (full suite)" ;;
+		activation_log)
+			if [ "${state}" = "success" ]; then
+				description="docs/deploy-activation only: CI not required"
+			fi
+			;;
 	esac
 
 	[[ "${server}" =~ ^https://[A-Za-z0-9.-]+(:[0-9]+)?$ ]] || server="https://github.com"

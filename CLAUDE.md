@@ -977,6 +977,9 @@ the proxy.
 - pushing commits to the session's own designated working branch;
 - opening a pull request, updating its title/body, marking it ready for
   review, and pushing follow-up commits to it;
+- opening an issue in this repository (title, body and labels only) when
+  the user asked for it or a standing approval they gave covers it (the §31.B
+  step 4 go, or a scheduled task the user set up to file issues);
 - pull request and issue comments, review-thread replies, and resolving
   review threads you have addressed;
 - applying or removing `ai:*` and other workflow labels the pipelines expect,

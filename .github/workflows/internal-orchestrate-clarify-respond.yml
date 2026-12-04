@@ -1,4 +1,10 @@
 name: "Internal: AI Orchestrate Clarify Respond"
+# [issue:N] links the run to its issue for the poller's stall recovery.
+# Release-gate smoke issues ([E2E ...] titles) get an empty run-name, so the
+# run keeps GitHub's defaults: `name` = the workflow name above and
+# `display_title` = the issue title. The stable gate matches both; a run-name
+# of the issue title also renamed `name` and broke that match (run 46828234419).
+run-name: "${{ !startsWith(github.event.issue.title, '[E2E ') && format('Internal: AI Orchestrate Clarify Respond [issue:{0}]', github.event.issue.number) || '' }}"
 
 on:
   issue_comment:

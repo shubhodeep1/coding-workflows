@@ -36,7 +36,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from review_autofix_step_scripts import expanded_review_autofix_text  # noqa: E402
+from review_autofix_step_scripts import expanded_review_autofix_text, expanded_test_and_mark_stable_text  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 WORKFLOWS = REPO_ROOT / ".github" / "workflows"
@@ -143,6 +143,10 @@ def _read(name: str, base: Path = WORKFLOWS) -> str:
 	# from scripts/; read it with those bodies inlined.
 	if name == "review_autofix.yml" and base == WORKFLOWS:
 		return expanded_review_autofix_text()
+	# test-and-mark-stable.yml sources some e2e-smoke-test step bodies
+	# (including the Phase 6 review-blocked fixture, #10410) from scripts/.
+	if name == "test-and-mark-stable.yml" and base == WORKFLOWS:
+		return expanded_test_and_mark_stable_text()
 	return (base / name).read_text(encoding="utf-8")
 
 
@@ -413,7 +417,9 @@ def _poller_function(name: str) -> str:
 
 def _smoke_fixture_project_titles() -> list[str]:
 	"""Every orchestrator project title the stable gate creates, run id filled in."""
-	gate = (WORKFLOWS / "test-and-mark-stable.yml").read_text(encoding="utf-8")
+	# Expanded: the Phase 6 fixture title lives in
+	# scripts/stable_e2e_step_review_blocked_sim.sh (#10410).
+	gate = expanded_test_and_mark_stable_text()
 	titles = []
 	for match in re.finditer(r'(?:TITLE=|"title": )"(\[E2E [^"]+)"', gate):
 		titles.append(match.group(1))

@@ -183,6 +183,25 @@ def test_non_constant_expression_statement_without_ast_str(tmp_path: Path) -> No
 	assert any(finding["rule_id"] == "empty_catch_file_op" for finding in written["findings"])
 
 
+def test_load_changed_paths_returns_empty_list_for_missing_file(tmp_path: Path) -> None:
+	assert slop_scan_local._load_changed_paths(tmp_path / "missing.txt") == []
+
+	result = slop_scan_local.collect_scan_result([], REPO_ROOT, restrict_scope=False)
+	assert result["collection_status"] == "ok"
+	assert result["scanned_files"] == []
+	assert result["findings"] == []
+
+
+def test_load_changed_paths_missing_file_returns_empty(tmp_path: Path) -> None:
+	assert slop_scan_local._load_changed_paths(tmp_path / "pr_changed_files.txt") == []
+
+
+def test_load_changed_paths_reads_existing_file(tmp_path: Path) -> None:
+	changed = tmp_path / "pr_changed_files.txt"
+	changed.write_text("./scripts/a.py\n\nscripts/b.sh\n", encoding="utf-8")
+	assert slop_scan_local._load_changed_paths(changed) == ["scripts/a.py", "scripts/b.sh"]
+
+
 def test_temporary_test_dir_falls_back_to_repo_root_when_system_temp_is_unusable() -> None:
 	import tempfile
 

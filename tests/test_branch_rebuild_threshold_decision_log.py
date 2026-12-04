@@ -21,6 +21,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 POLLER = REPO_ROOT / "scripts" / "orchestrate_poll_process.sh"
 ORCHESTRATE_YML = REPO_ROOT / ".github" / "workflows" / "orchestrate.yml"
 STABLE_YML = REPO_ROOT / ".github" / "workflows" / "test-and-mark-stable.yml"
+BAIT_SCRIPT = REPO_ROOT / "scripts" / "stable_e2e_step_inject_bait.sh"
 
 LOG_KEY = "BRANCH_REBUILD_THRESHOLD_DECISION"
 
@@ -33,6 +34,9 @@ def _function_body(text: str, name: str) -> str:
 
 def _step_run(path: Path, needle: str) -> str:
     yaml = pytest.importorskip("yaml")
+    # Raw workflow text on purpose: test_bait_injection_drops_blob_content
+    # looks up the Phase 3c wrapper by its script path, which the expanded
+    # text (expanded_test_and_mark_stable_text) replaces with the body.
     data = yaml.safe_load(path.read_text(encoding="utf-8"))
     runs = []
     for job in (data.get("jobs") or {}).values():
@@ -78,12 +82,22 @@ def test_orchestrate_summary_drops_wave_count() -> None:
 
 
 def test_bait_injection_drops_blob_content() -> None:
-    run = _step_run(STABLE_YML, "Fetching current canary blob")
+    # Issue #10344 moved the Phase 3c bait-injection body out of the workflow
+    # into scripts/stable_e2e_step_inject_bait.sh (430,000-byte headroom); the
+    # step now only sources that script, so the body is checked there.
+    step_run = _step_run(STABLE_YML, "stable_e2e_step_inject_bait.sh\"")
+    run = BAIT_SCRIPT.read_text(encoding="utf-8")
+    assert "Fetching current canary blob" in run
     assert "BLOB_CONTENT" not in run
     assert "BLOB_SHA=" in run
     assert "SHA + decoded content" not in run
+    # The workflow must not carry the body (or BLOB_CONTENT) inline again.
+    stable_text = STABLE_YML.read_text(encoding="utf-8")
+    assert "BLOB_CONTENT" not in step_run
+    assert "Fetching current canary blob" not in stable_text
+    assert "BLOB_CONTENT" not in stable_text
     # The separate, used WAVE_COUNT elsewhere in the file must survive.
-    assert "WAVE_COUNT" in STABLE_YML.read_text(encoding="utf-8")
+    assert "WAVE_COUNT" in stable_text
 
 
 def test_agents_fragment_registers_log_prefix() -> None:

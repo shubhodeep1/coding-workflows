@@ -38,8 +38,25 @@ case "${JUDGE_SKIP_REASON:-}" in
     BODY_DETAIL="The review-blocked judge chose \`merge_with_followup\` but returned an empty \`followup_issue.title\` and/or \`.body\`, so the workflow refused the action rather than merge code without durable tracking for the deferred gap. Stall recovery will re-fire the judge; if this repeats, inspect the judge output in the workflow log."
     ;;
   blocking_check_runs)
-    BODY_HEADING="AI review/autofix — merge gated by in-flight check-runs"
-    BODY_DETAIL="The review-blocked judge approved this PR but other CI check-runs on the head commit had not yet completed when the merge was attempted. Stall recovery will re-fire the judge after the remaining check-runs settle; no action is required unless the blocking checks themselves are stuck. Linked issues remain labelled \`ai:review-blocked\` so the recovery ladder will retry."
+    # Issue #10137/#10368: the judge sets judge_blocking_checks_settled=true
+    # when nothing was pending, so the blocking checks already finished
+    # without success. Both env vars default to empty, so an older workflow
+    # copy keeps the in-flight text below.
+    if [ "${JUDGE_BLOCKING_CHECKS_SETTLED:-}" = "true" ]; then
+      # The names come from check-runs a PR head can define: drop backticks,
+      # CR/LF and other control characters before embedding them.
+      RB_SETTLED_CHECK_NAMES="$(printf '%s' "${JUDGE_BLOCKING_CHECK_NAMES:-}" | LC_ALL=C tr -d '`\000-\037\177' | cut -c1-500 | tr -d '\n')"
+      if [ -n "${RB_SETTLED_CHECK_NAMES}" ]; then
+        RB_SETTLED_CHECK_LIST="\`${RB_SETTLED_CHECK_NAMES}\`"
+      else
+        RB_SETTLED_CHECK_LIST="the check names could not be read; see the PR's checks"
+      fi
+      BODY_HEADING="AI review/autofix — merge gated by failed required check-runs"
+      BODY_DETAIL="The review-blocked judge approved this PR, but these required check-runs on the head commit have already finished without success and will not turn green by waiting: ${RB_SETTLED_CHECK_LIST}. Only when every one of them was cancelled or timed out does the judge request an automatic rerun, at most once per head and run id; otherwise push a fix or rerun the check. Linked issues remain labelled \`ai:review-blocked\`."
+    else
+      BODY_HEADING="AI review/autofix — merge gated by in-flight check-runs"
+      BODY_DETAIL="The review-blocked judge approved this PR but other CI check-runs on the head commit had not yet completed when the merge was attempted. Stall recovery will re-fire the judge after the remaining check-runs settle; no action is required unless the blocking checks themselves are stuck. Linked issues remain labelled \`ai:review-blocked\` so the recovery ladder will retry."
+    fi
     ;;
   check_runs_query_failed)
     BODY_HEADING="AI review/autofix — judge could not query check-runs"

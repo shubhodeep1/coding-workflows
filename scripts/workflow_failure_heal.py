@@ -81,7 +81,7 @@ MAIN_CI_WORKFLOW_NAMES: tuple[str, ...] = ("CI",)
 # project validations fail on it.
 SCHEDULED_CHECK_WORKFLOW_NAMES: tuple[str, ...] = ("Nightly Validation Self-Test",)
 
-SOURCE_KINDS = ("issue", "pull_request", "workflow_run", "autofix_failure", "phase_failure", "engine_fallback", "synced_security_finding", "validation_failure", "synced_check_failure", "release_blocker")
+SOURCE_KINDS = ("issue", "pull_request", "workflow_run", "autofix_failure", "phase_failure", "engine_fallback", "synced_security_finding", "validation_failure", "synced_check_failure", "release_blocker", "alert_triage")
 
 # A refused AI engine fallback (plan item 3e, D1): Claude was unavailable for a
 # non-capacity reason and the role failed instead of running codex. The report
@@ -241,6 +241,26 @@ SYNCED_CHECK_PAYLOAD_KEYS = frozenset({
 	"schema_version", "source_repo", "source_kind", "pr_number", "check_name", "check_run_ids", "paths",
 	"cause_path", "head_sha", "wrapper_sha", "reporter_run_url", "reporter_run_id", "reported_at", "run_refs",
 })
+# Hourly alert triage reports (alert triage plan Phase 2, Refs #9394): sent
+# only by this repository's alert-triage.yml (scripts/alert_triage_route.sh)
+# for a `healable` alert group. The heal scope comes only from the
+# host-resolved alert_workflow_path; the diagnosis is untrusted evidence.
+ALERT_TRIAGE_FAILURE_REASON = "alert_triage"
+ALERT_TRIAGE_PAYLOAD_KEYS = frozenset({
+	"schema_version", "source_repo", "source_kind", "workflow_name", "failure_fingerprint", "failure_evidence",
+	"alert_source_repo", "alert_workflow_path", "reporter_run_url", "reporter_run_id", "reported_at",
+})
+# Keys validate_payload itself adds to a normalised alert_triage report: the
+# intake re-validates its own normalised payload (compose-issue), so these are
+# accepted too. The alert_triage branch forces or overwrites every one of them
+# (run_refs must stay empty), so no reporter-supplied value survives.
+ALERT_TRIAGE_NORMALIZED_KEYS = frozenset({
+	"comments_excerpt", "conclusion", "failure_reason", "failure_streak", "head_branch", "head_sha", "issue_excerpt",
+	"issue_number", "issue_title", "issue_url", "label", "labels", "run_refs", "source_gen", "source_root", "wrapper_sha",
+})
+ALERT_TRIAGE_EVIDENCE_MAX_BYTES = 12000
+_ALERT_TRIAGE_WORKFLOW_PATH_RE = re.compile(r"^\.github/workflows/[A-Za-z0-9._-]{1,100}\.ya?ml$")
+_ALERT_TRIAGE_WORKFLOW_NAME_RE = re.compile(r"^[A-Za-z0-9 ._:/()\[\]#@+-]{1,200}$")
 _SYNCED_CHECK_NAME_DROP_RE = re.compile(r"[^A-Za-z0-9 ._:/()-]")
 AFFECTED_FILES_BEGIN = "AFFECTED_FILES_BEGIN"
 AFFECTED_FILES_END = "AFFECTED_FILES_END"
@@ -405,8 +425,17 @@ DEFAULT_FAILURE_FINGERPRINT_MAX_IDENTICAL = 3
 # ``review_editor_sandbox_path_excluded`` when the editor changed nothing and
 # declined a finding only as "sandbox-excluded path" (#8321: PR #8250 was
 # re-reviewed 29 times on unchanged heads).
+# ``conflict_resolver_provenance_rejected`` is the resolver's provenance park
+# (issue #10387): resolved regions match neither side of the conflict and are
+# outside the combined-resolution rule (PR #10066 failed five identical runs,
+# project PR #9442 28), so the next run on the head must not call the model.
+# review_conflict_resolve.sh writes ``conflict_resolver_provenance_foreign_hunks``
+# from its terminal provenance abort: a repeat run on the same head re-feeds the
+# same conflict (#10289: #10066 collected 18 identical reports).
 NON_RETRYABLE_FAILURE_REASONS = frozenset(
 	{
+		"conflict_resolver_provenance_rejected",
+		"conflict_resolver_provenance_foreign_hunks",
 		"conflict_resolver_sandbox_path_host_only",
 		"conflict_resolver_sandbox_path_unsupported",
 		"conflict_resolver_sandbox_support_missing",
@@ -465,9 +494,25 @@ REPORT_IDENTITY_WORKFLOW_BY_KIND = {
 	# docs/plans/validation-failure-harness-routing-plan.md), issue-kind only.
 	"issue": ("workflow_failure_heal.yml", "unblock_judge.yml"),
 	"pull_request": ("workflow_failure_heal.yml",),
-	"autofix_failure": ("review_autofix.yml",),
+	# review_autofix_sweep.yml and workflow_failure_heal_non_retryable_backfill.yml
+	# run the non-retryable backfill (#7291): this repository's sweep and the
+	# consumers' reusable backfill job; their reports bind the token to the
+	# backfill's own run while run_refs keep the historical failed run (#10476).
+	"autofix_failure": ("review_autofix.yml", "review_autofix_sweep.yml", "workflow_failure_heal_non_retryable_backfill.yml"),
 	# The heal-report job of the clarify / plan / implement reusable workflows.
 	"phase_failure": ("clarify.yml", "plan.yml", "implement.yml"),
+	# The "Report refused AI engine fallbacks" step of the phase jobs
+	# (scripts/ai_engine_fallback_report.sh, #10476).
+	"engine_fallback": (
+		"clarify.yml",
+		"plan.yml",
+		"implement.yml",
+		"orchestrate.yml",
+		"orchestrate_clarify_respond.yml",
+		"orchestrate_poll.yml",
+		"security-audit.yml",
+		"validate.yml",
+	),
 	# The consumer's security audit run (reusable security-audit.yml).
 	"synced_security_finding": ("security-audit.yml",),
 	# The consumer's check-failure triage run (reusable check_failure_triage.yml, #8265).
@@ -477,6 +522,8 @@ REPORT_IDENTITY_WORKFLOW_BY_KIND = {
 	# Release-health blocker producers (stuck-states P4, Phases 2 and 3): the
 	# auto-release / promotion workflows and the reusable poller.
 	"release_blocker": ("auto-release-stable.yml", "promote-main-to-stable.yml", "orchestrate_poll.yml"),
+	# This repository's hourly alert triage run (#9394 phase 2).
+	"alert_triage": ("alert-triage.yml",),
 }
 # Kinds whose run_refs the intake's provenance gate already binds to the
 # source repository (run repository, workflow path, failure, issue/PR link);
@@ -527,9 +574,15 @@ FAILED_JOB_CONCLUSIONS = ("failure", "timed_out", "cancelled")
 # workflows' jobs on single-use droplets; a droplet that dies mid-job fails the
 # job with one of these GitHub annotations. That is an infrastructure failure the
 # runner scaler re-runs once, not a code defect, so the intake files no heal issue.
+# Issue #10458 adds GitHub's hosted-runner wording ("The hosted runner lost
+# communication with the server", also seen as "The hosted runner: <name> lost
+# ...") so this matches scripts/ci_cancelled_rerun.py runner_loss_message. The
+# path is still gated on the do-runner label (_runner_lost_job_on_do_runner),
+# so this only keeps the wording consistent.
 RUNNER_LOST_LABEL = "do-runner"
 RUNNER_LOST_ANNOTATION_RE = re.compile(
 	r"The self-hosted runner: .* lost communication with the server|The runner has received a shutdown signal"
+	r"|The hosted runner(?:: .*)? lost communication with the server"
 )
 RUNNER_LOST_MAX_JOBS = 10
 # GitHub adds this failure annotation next to a runner-shutdown one; it is the
@@ -539,6 +592,28 @@ RUNNER_LOST_COMPANION_MESSAGE = "The operation was canceled."
 # An Actions job's check_run_url ends in /check-runs/<job id>; a job whose URL
 # names another id is not a candidate, so its run is reported as usual.
 RUNNER_LOST_CHECK_RUN_URL_RE = re.compile(r"/check-runs/([1-9][0-9]*)\Z")
+# Issue #10495: a lost runner (self-hosted or GitHub-hosted) named in the
+# downloaded job log, anchored to the start of a log line (after the runner
+# timestamp) and requiring the ##[error] marker the runner writes, so wording a
+# step or a model prints (mid-line or at the start of its own line) does not
+# match. Kept apart from RUNNER_LOST_ANNOTATION_RE, which drives the do-runner
+# skip path and is not changed here.
+HOSTED_RUNNER_LOST_LOG_RE = re.compile(
+	r"^(?:\S+ )?##\[error\](?:The self-hosted runner: .* lost communication with the server"
+	r"|The runner has received a shutdown signal|The hosted runner lost communication with the server)"
+)
+# The RUNNER_RESOURCE_SNAPSHOT line scripts/codex_heartbeat.sh and
+# scripts/codex_stall_guard.sh print. Job-log text is untrusted: only a line
+# that fully matches this key=value grammar (no backtick, #, @, <, newline)
+# reaches a heal issue body.
+RUNNER_RESOURCE_SNAPSHOT_RE = re.compile(
+	r"RUNNER_RESOURCE_SNAPSHOT: phase=[A-Za-z0-9_.:-]{1,64} mem_total_mb=\d{1,9} mem_avail_mb=\d{1,9}"
+	r" swap_used_mb=\d{1,9} mem_psi_some10=(?:\d{1,4}\.\d{1,3}|na) load1=\d{1,5}(?:\.\d{1,3})? nproc=\d{1,5}"
+	r" disk_free_mb=\d{1,12} top_rss=(?:none|[A-Za-z0-9_.+-]{1,15}:\d{1,9}(?:,[A-Za-z0-9_.+-]{1,15}:\d{1,9}){0,4})"
+	r"(?: reason=signal signum=\d{1,2})?"
+)
+RUNNER_RESOURCE_SNAPSHOT_MAX_CHARS = 512
+RUNNER_RESOURCE_SNAPSHOT_TS_PREFIX_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\S+ ")
 SIGNATURE_LINE_LIMIT = 5
 # Ownership facts carried by an autofix_failure report (self-repo routing).
 CHANGED_FILES_MAX_ENTRIES = 200
@@ -1271,11 +1346,36 @@ def evidence_pack_job_window(jobs_docs: Iterable[Any]) -> dict[str, str]:
 	return {"created": f"{min(starts)}..{max(ends)}"}
 
 
-def _issue_linked_run_matches(run: Any, *, title: str, wanted: str) -> bool:
+# Events whose runs may carry the clarify/plan/implement wrapper run-name
+# ``<workflow name> [issue:N]`` (stuck-backlog Phase 3). A pull-request run
+# takes the PR title as its display title, so it is never trusted to link.
+_ISSUE_TAGGED_RUN_EVENTS = frozenset({"issues", "issue_comment"})
+
+
+def _issue_tagged_run_title_matches(run: Any, number: Any) -> bool:
+	"""True when ``run`` is an issue-event run titled exactly ``<name> [issue:<number>]``.
+
+	The clarify, plan and implement wrappers set that run-name, so their
+	``display_title`` is no longer the issue title. ``number`` must be a
+	positive int; ``run["name"]`` a str; the event ``issues`` or ``issue_comment``.
+	"""
+	if not isinstance(run, dict):
+		return False
+	if not isinstance(number, int) or isinstance(number, bool) or number <= 0:
+		return False
+	name = run.get("name")
+	if not isinstance(name, str) or run.get("event") not in _ISSUE_TAGGED_RUN_EVENTS:
+		return False
+	return run.get("display_title") == f"{name} [issue:{number}]"
+
+
+def _issue_linked_run_matches(run: Any, *, title: str, wanted: str, number: int | None = None) -> bool:
 	"""The run filter :func:`issue_linked_runs` and :func:`code_ref` share.
 
 	A run is an int-id dict of the repository ``wanted`` (casefolded full name)
-	whose ``display_title`` equals ``title`` exactly.
+	whose ``display_title`` equals ``title`` exactly, or, with a positive
+	``number``, equals ``<run name> [issue:<number>]`` for an ``issues`` /
+	``issue_comment`` run (the clarify/plan/implement wrapper run-name).
 	"""
 	if not isinstance(run, dict):
 		return False
@@ -1286,7 +1386,9 @@ def _issue_linked_run_matches(run: Any, *, title: str, wanted: str) -> bool:
 	full_name = repository.get("full_name") if isinstance(repository, dict) else None
 	if not isinstance(full_name, str) or full_name.casefold() != wanted:
 		return False
-	return run.get("display_title") == title
+	if run.get("display_title") == title:
+		return True
+	return number is not None and _issue_tagged_run_title_matches(run, number)
 
 
 def issue_linked_runs(*, number: Any, issue: Any, pages: Iterable[Any], repo: str) -> dict[str, Any]:
@@ -1295,7 +1397,9 @@ def issue_linked_runs(*, number: Any, issue: Any, pages: Iterable[Any], repo: st
 	``issue`` is the raw ``GET repos/<repo>/issues/<n>`` body and ``pages`` the
 	raw ``GET repos/<repo>/actions/runs?created=<window>`` pages shared by
 	every issue (all untrusted). A run is kept when its ``display_title``
-	equals the issue title exactly and it belongs to ``repo``. Runs render in
+	equals the issue title exactly, or is the wrapper run-name
+	``<workflow name> [issue:<number>]`` of an issue-event run, and it belongs
+	to ``repo``. Runs render in
 	API order (newest first), at most :data:`EVIDENCE_PACK_RUNS_PER_ISSUE`.
 	Returns ``{"ok", "text", "reason"}``: ``issue_unreadable`` (not ok) for an
 	issue that is not ``number`` or has no title; ``runs_unreadable`` when a
@@ -1326,7 +1430,7 @@ def issue_linked_runs(*, number: Any, issue: Any, pages: Iterable[Any], repo: st
 			total = count
 		for run in page["workflow_runs"]:
 			read += 1
-			if not _issue_linked_run_matches(run, title=title, wanted=wanted):
+			if not _issue_linked_run_matches(run, title=title, wanted=wanted, number=issue_number):
 				continue
 			matched.append(run)
 	lines = [f"runs started for issue #{issue_number} (title: {single_line(title, 160)})"]
@@ -1750,6 +1854,10 @@ def select_failed_runs(
 	(``AI Validate [tracking:N]``), never after the project's title, so an
 	orchestrator project's validation failure (binance-blessings#249) was
 	reported with no runs and fell back to the label-only fingerprint.
+
+	With ``tracking_issue``, an ``issues`` / ``issue_comment`` run titled exactly
+	``<run name> [issue:<tracking_issue>]`` also matches: the clarify, plan and
+	implement wrappers name their runs that way instead of after the issue.
 	"""
 	wanted = single_line(title, 500)
 	picked: list[dict[str, Any]] = []
@@ -1760,7 +1868,9 @@ def select_failed_runs(
 			continue
 		display_title = single_line(run.get("display_title"), 500)
 		tracking_match = _TRACKING_RUN_TITLE_RE.search(display_title) if tracking_issue else None
-		if display_title != wanted and not (tracking_match and int(tracking_match.group(1)) == tracking_issue):
+		if (display_title != wanted
+				and not (tracking_match and int(tracking_match.group(1)) == tracking_issue)
+				and not (tracking_issue and _issue_tagged_run_title_matches(run, tracking_issue))):
 			continue
 		created = _parse_iso(run.get("created_at"))
 		if since is not None and created is not None and created < since:
@@ -3227,6 +3337,33 @@ def validate_payload(payload: Any) -> dict[str, Any]:
 		failure_reason = VALIDATION_FAILURE_REASON
 		failure_streak = 1
 		failure_fingerprint = None
+	elif kind == "alert_triage":
+		extra_keys = sorted(key for key in payload if key not in ALERT_TRIAGE_PAYLOAD_KEYS and key not in ALERT_TRIAGE_NORMALIZED_KEYS)
+		if extra_keys:
+			raise ValueError("alert_triage reports carry no other fields: " + ", ".join(safe_token(key, 40) or "?" for key in extra_keys[:5]))
+		if payload.get("run_refs"):
+			raise ValueError("alert_triage reports carry no run references")
+		if failure_fingerprint is None:
+			raise ValueError("failure_fingerprint must be a 64-hex alert triage fingerprint")
+		raw_workflow_name = payload.get("workflow_name")
+		if not (isinstance(raw_workflow_name, str) and _ALERT_TRIAGE_WORKFLOW_NAME_RE.match(raw_workflow_name)):
+			raise ValueError("workflow_name is missing or malformed for alert_triage reports")
+		if not is_valid_repo_slug(payload.get("alert_source_repo")):
+			raise ValueError("alert_source_repo must be an owner/name slug")
+		raw_workflow_path = payload.get("alert_workflow_path")
+		if raw_workflow_path is not None and not (isinstance(raw_workflow_path, str) and _ALERT_TRIAGE_WORKFLOW_PATH_RE.match(raw_workflow_path)):
+			raise ValueError("alert_workflow_path must be a .github/workflows/<file>.yml path")
+		if not isinstance(payload.get("failure_evidence", ""), str):
+			raise ValueError("failure_evidence must be a string")
+		raw_reporter_run_id = payload.get("reporter_run_id")
+		if not (isinstance(raw_reporter_run_id, (str, int)) and not isinstance(raw_reporter_run_id, bool) and re.fullmatch(r"[1-9][0-9]{0,19}", str(raw_reporter_run_id))):
+			raise ValueError("reporter_run_id must be a positive integer")
+		if payload.get("reporter_run_url") != f"https://github.com/{repo}/actions/runs/{raw_reporter_run_id}":
+			raise ValueError("reporter_run_url must be the canonical URL of reporter_run_id in source_repo")
+		issue_number = None
+		label = None
+		failure_reason = ALERT_TRIAGE_FAILURE_REASON
+		failure_streak = 1
 	elif kind == "phase_failure":
 		if issue_number is None:
 			raise ValueError("issue_number is required for phase_failure reports")
@@ -3358,6 +3495,30 @@ def validate_payload(payload: Any) -> dict[str, Any]:
 			"failure_evidence": "",
 			"reported_at": _iso(_utc_now()),
 			"findings": validate_synced_security_findings(payload.get("findings")),
+		})
+	if kind == "alert_triage":
+		# The triage diagnosis is untrusted evidence for the diagnosis prompt
+		# only: redacted, byte-capped, never a scope input.
+		alert_evidence = redact_secrets(sanitize_text(payload.get("failure_evidence"), ALERT_TRIAGE_EVIDENCE_MAX_BYTES))
+		alert_evidence = alert_evidence.encode("utf-8")[:ALERT_TRIAGE_EVIDENCE_MAX_BYTES].decode("utf-8", "ignore")
+		normalized.update({
+			"issue_title": "",
+			"issue_url": None,
+			"labels": [],
+			"source_gen": None,
+			"source_root": None,
+			"issue_excerpt": "",
+			"comments_excerpt": "",
+			"workflow_name": payload["workflow_name"],
+			"head_branch": None,
+			"head_sha": None,
+			"conclusion": None,
+			"wrapper_sha": None,
+			"failure_evidence": alert_evidence,
+			"alert_source_repo": payload["alert_source_repo"],
+			"alert_workflow_path": payload.get("alert_workflow_path"),
+			"reporter_run_id": str(payload["reporter_run_id"]),
+			"reported_at": _iso(_utc_now()),
 		})
 	if kind == "synced_check_failure":
 		# Only validated pointers reach the public issue (no log or diagnosis text).
@@ -6192,7 +6353,9 @@ def non_retryable_backfill_candidates(
 ) -> dict[str, Any]:
 	"""Run the selector over GraphQL open-PR nodes (``number``, ``isCrossRepository``,
 	``headRefOid``, ``comments.nodes``). Each candidate carries its comments in
-	the REST shape the autofix reporter reads."""
+	the REST shape the autofix reporter reads. A skipped row built from a
+	selector decision also carries that decision's ``failure_reason`` (issue
+	#10294), so the driver can log which failure class was skipped."""
 	candidates: list[dict[str, Any]] = []
 	skipped: list[dict[str, Any]] = []
 	for node in pr_nodes:
@@ -6215,7 +6378,7 @@ def non_retryable_backfill_candidates(
 			comments, pr_number=pr, head_sha=head, author_login=author_login, now=now, min_age_minutes=min_age_minutes,
 		)
 		if not decision["eligible"]:
-			skipped.append({"pr": pr, "reason": decision["reason"]})
+			skipped.append({"pr": pr, "reason": decision["reason"], "failure_reason": decision.get("failure_reason", "")})
 			continue
 		candidates.append(
 			{
@@ -6235,6 +6398,8 @@ def non_retryable_backfill_candidates(
 # path; an unsupported path is a symlink or a name the sandbox cannot carry,
 # and missing support is a workflow-support defect, not a PR defect.
 _NON_RETRYABLE_EXPLANATIONS = {
+	"conflict_resolver_provenance_rejected": "Resolved regions match neither side of the conflict and are outside the combined-resolution rule, or a combined resolution did not clear the pre-push test gate or the final re-check; the regions and the reason are listed in the resolver's comment. Merge them by hand, push, then remove `ai:needs-human`.",
+	"conflict_resolver_provenance_foreign_hunks": "Another review/autofix run cannot resolve this: the conflict resolver's output kept region(s) that match neither side of the conflict, and another run on the same head re-feeds the same conflict. Merge the conflict by hand, push, then remove `ai:needs-human`.",
 	"conflict_resolver_sandbox_path_host_only": "Another review/autofix run cannot resolve this: the conflicted path(s) are executed on the host and the resolver sandbox refuses them by design. Merge the conflict by hand, push, then remove `ai:needs-human`.",
 	"conflict_resolver_sandbox_path_unsupported": "Another review/autofix run cannot resolve this: the conflicted path(s) are symlinks or have names the resolver sandbox cannot carry, so it refuses them. Merge the conflict by hand, push, then remove `ai:needs-human`.",
 	"conflict_resolver_sandbox_support_missing": "Another review/autofix run cannot resolve this: the verified workflow support commit is missing the conflict resolver's sandbox support files, so no resolver run can start until workflow support is fixed. Ask a maintainer to fix workflow support, or merge the conflict by hand and push, then remove `ai:needs-human`.",
@@ -6258,7 +6423,7 @@ def render_non_retryable_comment(decision: dict[str, Any], *, pr_number: Any, he
 		lines.append("Conflicted path(s) that need a manual merge:")
 		lines.append("")
 		lines.extend(f"- `{sanitize_text(path).replace('@', '')}`" for path in paths)
-	elif reason not in ("conflict_resolver_sandbox_support_missing", "review_editor_sandbox_path_excluded"):
+	elif reason not in ("conflict_resolver_provenance_foreign_hunks", "conflict_resolver_sandbox_support_missing", "review_editor_sandbox_path_excluded"):
 		lines.append("The conflicted path(s) could not be read from the failure comment; see the latest review/autofix failure comment on this pull request.")
 	lines.extend(["", _NON_RETRYABLE_EXPLANATIONS.get(reason, _NON_RETRYABLE_EXPLANATION_DEFAULT), "", "No heal issue was opened."])
 	run_match = _RUN_URL_RE.fullmatch(str(intake_run_url or ""))
@@ -6865,6 +7030,11 @@ def _context_lines(payload: dict[str, Any], *, run_summaries: list[dict[str, Any
 		reporter_run = _engine_reporter_run(payload.get("reporter_run"))
 		if reporter_run:
 			lines.append(f"- **Reporting run:** https://github.com/{payload['source_repo']}/actions/runs/{reporter_run['run_id']}/attempts/{reporter_run['run_attempt']}")
+	if kind == "alert_triage":
+		lines.append(f"- **Alert triage fingerprint:** `{safe_token(payload.get('failure_fingerprint'), 64)}`")
+		lines.append(f"- **Alert source repository:** `{payload.get('alert_source_repo')}`")
+		if payload.get("alert_workflow_path"):
+			lines.append(f"- **Alert workflow path (host-resolved):** `{payload['alert_workflow_path']}`")
 	if kind == "release_blocker":
 		lines.append(f"- **Blocker reason:** `{safe_token(payload.get('blocker_reason'), 80) or 'unknown'}`")
 		blocker_age = _release_blocker_age(payload.get("blocker_age_secs"))
@@ -6907,6 +7077,10 @@ def _context_lines(payload: dict[str, Any], *, run_summaries: list[dict[str, Any
 		url = neutralize_untrusted_routing(single_line(summary.get("url")))[0]
 		workflow = neutralize_untrusted_routing(single_line(summary.get("workflow_name") or "unknown"))[0]
 		lines.append(f"- **Failed run:** {url} — workflow `{workflow}`, step `{step}`")
+		if "last_snapshot" in summary:
+			# Issue #10495: re-checked against the grammar; anything else renders as none.
+			snapshot = valid_runner_resource_snapshot(summary.get("last_snapshot")) or "none"
+			lines.append(f"- **Last runner resource snapshot (untrusted job-log data):** `{snapshot}`")
 	return lines
 
 
@@ -7261,12 +7435,15 @@ def _trend_target_ok(target: Any) -> bool:
 def _trend_issue_linked_runs(issues: Iterable[Any], pages: Iterable[Any], *, repo: str) -> list[dict[str, Any]]:
 	"""The runs of ``pages`` whose ``display_title`` equals one issue's title, as issue_linked_runs matches them.
 
-	``issues`` is ``(number, issue JSON)`` pairs; an issue whose ``number`` field
+	A run titled ``<run name> [issue:<number>]`` by an ``issues`` /
+	``issue_comment`` event (the clarify/plan/implement wrapper run-name) also
+	matches its issue. ``issues`` is ``(number, issue JSON)`` pairs; an issue whose ``number`` field
 	is not ``number`` or that has no title is skipped. Reads only what it is
 	given: no API call.
 	"""
 	wanted = str(repo or "").casefold()
 	titles: list[str] = []
+	tagged_numbers: list[int] = []
 	for item in issues or []:
 		try:
 			number, issue = item
@@ -7278,6 +7455,7 @@ def _trend_issue_linked_runs(issues: Iterable[Any], pages: Iterable[Any], *, rep
 				or not isinstance(issue.get("title"), str)):
 			continue
 		titles.append(issue["title"])
+		tagged_numbers.append(issue_number)
 	out: list[dict[str, Any]] = []
 	if not titles:
 		return out
@@ -7292,7 +7470,8 @@ def _trend_issue_linked_runs(issues: Iterable[Any], pages: Iterable[Any], *, rep
 			full_name = repository.get("full_name") if isinstance(repository, dict) else None
 			if not isinstance(full_name, str) or full_name.casefold() != wanted:
 				continue
-			if run.get("display_title") in titles:
+			if run.get("display_title") in titles or any(
+					_issue_tagged_run_title_matches(run, tagged_number) for tagged_number in tagged_numbers):
 				out.append(run)
 	return out
 
@@ -8393,7 +8572,7 @@ def code_ref(
 					continue
 				for run in page["workflow_runs"]:
 					position += 1
-					if not _issue_linked_run_matches(run, title=issue["title"], wanted=wanted):
+					if not _issue_linked_run_matches(run, title=issue["title"], wanted=wanted, number=number):
 						continue
 					if not code_ref_run_eligible(run, None, repo=repo, mirror_branch=mirror_branch):
 						continue
@@ -10689,6 +10868,50 @@ def _cmd_runner_lost_candidates(args: argparse.Namespace) -> int:
 	return 0
 
 
+def valid_runner_resource_snapshot(value: Any) -> str | None:
+	"""The value when it is one well-formed RUNNER_RESOURCE_SNAPSHOT line, else None."""
+	if not isinstance(value, str) or len(value) > RUNNER_RESOURCE_SNAPSHOT_MAX_CHARS:
+		return None
+	return value if RUNNER_RESOURCE_SNAPSHOT_RE.fullmatch(value) else None
+
+
+def runner_resource_snapshot_from_log(path: str) -> str | None:
+	"""Last valid RUNNER_RESOURCE_SNAPSHOT line of a lost-runner job log (issue #10495).
+
+	None when the log names no lost runner (HOSTED_RUNNER_LOST_LOG_RE) or
+	cannot be read, so other jobs' issues stay byte-identical; "none" when it
+	names one but carries no valid snapshot line.
+	"""
+	runner_lost = False
+	last_snapshot: str | None = None
+	try:
+		with open(path, encoding="utf-8", errors="replace") as handle:
+			for raw in handle:
+				line = raw.rstrip("\n").rstrip("\r")
+				if not runner_lost and HOSTED_RUNNER_LOST_LOG_RE.match(line):
+					runner_lost = True
+				# Cheap skip before the prefix strip and grammar check: a valid
+				# line is at most RUNNER_RESOURCE_SNAPSHOT_MAX_CHARS after a
+				# short runner timestamp.
+				if len(line) > RUNNER_RESOURCE_SNAPSHOT_MAX_CHARS + 64 or "RUNNER_RESOURCE_SNAPSHOT: " not in line:
+					continue
+				candidate = valid_runner_resource_snapshot(RUNNER_RESOURCE_SNAPSHOT_TS_PREFIX_RE.sub("", line, count=1))
+				if candidate is not None:
+					last_snapshot = candidate
+	except OSError:
+		return None
+	if not runner_lost:
+		return None
+	return last_snapshot or "none"
+
+
+def _cmd_runner_resource_snapshot(args: argparse.Namespace) -> int:
+	result = runner_resource_snapshot_from_log(args.log_file)
+	if result is not None:
+		sys.stdout.write(f"{result}\n")
+	return 0
+
+
 def _cmd_runner_lost(args: argparse.Namespace) -> int:
 	try:
 		jobs_doc = _load_json_file(args.jobs_json)
@@ -12851,6 +13074,10 @@ def build_parser() -> argparse.ArgumentParser:
 	p.add_argument("--jobs-json", required=True)
 	p.add_argument("--annotations-dir", required=True)
 	p.set_defaults(func=_cmd_runner_lost)
+
+	p = sub.add_parser("runner-resource-snapshot", help="Print the last RUNNER_RESOURCE_SNAPSHOT line of a lost-runner job log (none when it has none; nothing for other logs)")
+	p.add_argument("--log-file", required=True)
+	p.set_defaults(func=_cmd_runner_resource_snapshot)
 
 	p = sub.add_parser("verify-run")
 	p.add_argument("--run-json", required=True)

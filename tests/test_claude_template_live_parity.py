@@ -1133,3 +1133,79 @@ def test_release_gates_check_committed_tree_parity() -> None:
 		else:
 			assert "validate-scripts" in jobs["validate"]["needs"]
 			assert "needs.validate-scripts.result == 'success'" in jobs["validate"]["if"]
+
+
+# review-guard (issue #10386): the review commit step restores a template edit
+# that would leave a twin pair different, when the pair was identical at the
+# reviewed head and the PR changed the live twin.
+def _review_guard(root: Path, base: str, capsys) -> tuple[int, list[str]]:
+	capsys.readouterr()
+	head = _git(root, "rev-parse", "HEAD")
+	code = sync_mod.main(["--root", str(root), "review-guard", "--reviewed-head", head, "--base", base])
+	return code, capsys.readouterr().out.splitlines()
+
+
+GUARD_TEMPLATE = "workflow-templates/.claude/hooks/guard.py"
+
+
+def test_review_guard_lists_template_edit_whose_pr_changed_twin_cannot_follow(tmp_path: Path, capsys) -> None:
+	root = _scratch_repo(tmp_path)
+	base, _ = _commit_both(root, "hooks/guard.py", "v2\n", "v2\n")
+	(root / GUARD_TEMPLATE).write_text("v3 editor\n", encoding="utf-8")
+	assert _review_guard(root, base, capsys) == (0, [GUARD_TEMPLATE])
+
+
+def test_review_guard_skips_template_without_live_twin(tmp_path: Path, capsys) -> None:
+	root = _scratch_repo(tmp_path)
+	base, _ = _commit(root, "workflow-templates/.claude/hooks/solo.py", "v1\n")
+	(root / "workflow-templates/.claude/hooks/solo.py").write_text("v2 editor\n", encoding="utf-8")
+	assert _review_guard(root, base, capsys) == (0, [])
+
+
+def test_review_guard_skips_pair_that_already_differed_at_the_reviewed_head(tmp_path: Path, capsys) -> None:
+	root = _scratch_repo(tmp_path)
+	base, _ = _commit_both(root, "hooks/guard.py", "v2\n", "v2-live\n")
+	(root / GUARD_TEMPLATE).write_text("v3 editor\n", encoding="utf-8")
+	assert _review_guard(root, base, capsys) == (0, [])
+
+
+def test_review_guard_skips_pending_sync_case_8405(tmp_path: Path, capsys) -> None:
+	root = _scratch_repo(tmp_path)
+	base, _ = _commit(root, "notes.txt", "unrelated\n")
+	(root / GUARD_TEMPLATE).write_text("v2 editor\n", encoding="utf-8")
+	assert _review_guard(root, base, capsys) == (0, [])
+
+
+def test_review_guard_skips_allowlisted_pair(tmp_path: Path, capsys) -> None:
+	root = _scratch_repo(tmp_path)
+	base, _ = _commit_both(root, "hooks/guard.py", "v2\n", "v2\n")
+	(root / ".github/ai/claude_template_divergence.json").write_text(json.dumps({"divergent": {"hooks/guard.py": "repo-specific"}}), encoding="utf-8")
+	(root / GUARD_TEMPLATE).write_text("v3 editor\n", encoding="utf-8")
+	assert _review_guard(root, base, capsys) == (0, [])
+
+
+def test_review_guard_lists_exec_bit_only_and_deleted_templates(tmp_path: Path, capsys) -> None:
+	root = _scratch_repo(tmp_path)
+	base, _ = _commit_both(root, "hooks/guard.py", "v2\n", "v2\n")
+	_commit_both(root, "hooks/extra.py", "e1\n", "e1\n")
+	(root / GUARD_TEMPLATE).chmod(0o755)
+	(root / "workflow-templates/.claude/hooks/extra.py").unlink()
+	assert _review_guard(root, base, capsys) == (0, ["workflow-templates/.claude/hooks/extra.py", GUARD_TEMPLATE])
+
+
+def test_review_guard_skips_edit_that_leaves_the_pair_identical(tmp_path: Path, capsys) -> None:
+	root = _scratch_repo(tmp_path)
+	base, _ = _commit_both(root, "hooks/guard.py", "v2\n", "v2\n")
+	(root / GUARD_TEMPLATE).write_text("v3\n", encoding="utf-8")
+	(root / GUARD_TEMPLATE).write_text("v2\n", encoding="utf-8")
+	assert _review_guard(root, base, capsys) == (0, [])
+
+
+def test_review_guard_fails_on_symlink_and_git_error(tmp_path: Path, capsys) -> None:
+	root = _scratch_repo(tmp_path)
+	base, _ = _commit_both(root, "hooks/guard.py", "v2\n", "v2\n")
+	assert _review_guard(root, "0" * 40, capsys) == (2, [])
+	assert _review_guard(root, "not-a-sha", capsys) == (2, [])
+	(root / GUARD_TEMPLATE).unlink()
+	(root / GUARD_TEMPLATE).symlink_to(root / ".claude/hooks/guard.py")
+	assert _review_guard(root, base, capsys) == (2, [])

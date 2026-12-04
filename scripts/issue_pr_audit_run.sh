@@ -115,6 +115,28 @@ ipa_scrub_credentials()
 	# The checkout persisted github.token for the log collector's git fetch;
 	# the model step must not inherit it (D8). Delivery uses a one-shot helper.
 	git -C "${REPO_ROOT}" config --local --unset-all http.https://github.com/.extraheader >/dev/null 2>&1 || true
+	# actions/checkout v6+ keeps the header in ${RUNNER_TEMP}/git-credentials-*.config,
+	# pulled in by a local includeIf.gitdir:<path>.path entry: drop the entry and the file.
+	local ipa_inc_key ipa_inc_path
+	while read -r ipa_inc_key ipa_inc_path; do
+		case "${ipa_inc_path##*/}" in git-credentials-*.config) ;; *) continue ;; esac
+		git -C "${REPO_ROOT}" config --local --unset-all "${ipa_inc_key}" >/dev/null 2>&1 || true
+		if [ -n "${RUNNER_TEMP:-}" ] && [ "${ipa_inc_path#"${RUNNER_TEMP}"/}" != "${ipa_inc_path}" ]; then rm -f -- "${ipa_inc_path}"; fi
+	done < <(git -C "${REPO_ROOT}" config --local --get-regexp '^includeif\.gitdir(/i)?:.*\.path$' 2>/dev/null || true)
+	# Only rc 1 (key absent) proves no credential remains; any other rc
+	# (0 = still set, 128 = config unreadable) fails closed. Every
+	# http.<url>.extraheader counts, not only the github.com one, and so
+	# does the bare http.extraheader (git sends it to every URL).
+	local ipa_hdr_rc=0
+	git -C "${REPO_ROOT}" config --includes --get-regexp '^http(\..+)?\.extraheader$' >/dev/null 2>&1 || ipa_hdr_rc=$?
+	if [ "${ipa_hdr_rc}" -ne 1 ]; then
+		# Fail closed (D8): without the model input the analyze step skips the
+		# model pass; the Telegram blocked-items report still runs (degraded).
+		rm -f -- "${IPA_WORKDIR}/model-input.md"
+		echo "::warning::Issue/PR audit: a persisted checkout credential is still configured or could not be ruled out (git config rc=${ipa_hdr_rc}); the model pass is skipped."
+		echo "ISSUE_PR_AUDIT_SKIPPED reason=credential_remaining stage=scrub-credentials"
+		return 0
+	fi
 	echo "INFO: removed the persisted checkout credential before the issue/PR audit model pass."
 }
 

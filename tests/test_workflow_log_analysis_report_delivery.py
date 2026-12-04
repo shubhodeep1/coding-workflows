@@ -153,7 +153,7 @@ def test_deliver_report_job_contract() -> None:
 	assert DELIVER_IF in job
 	assert "permissions:\n      contents: read" in job
 	assert "contents: write" not in job
-	assert "uses: actions/checkout@v5" in job
+	assert "uses: actions/checkout@v7" in job
 	assert "persist-credentials: false" in job
 	assert "GH_TOKEN: ${{ secrets.GH_PAT }}" in job
 	assert "REPORT_PUSH_TOKEN: ${{ secrets.GH_PAT }}" in job

@@ -358,7 +358,10 @@ def test_run_tests_includes_the_ci_structure_tests_from_the_tree(tmp_path: Path)
 
 def _dispatch(tmp_path: Path, *, overlap: str = "agents.md", head_repo: str = "owner/repo", head_ref: str = "ai/issue-7",
 		mergeable: str = "true", polls: list[dict] | None = None, green: bool = False, env: dict[str, str] | None = None,
-		pr_files: list[str] | None = None) -> tuple[subprocess.CompletedProcess, list[list[str]], list[str]]:
+		pr_files: list[str] | None = None, cwd: Path | None = None) -> tuple[subprocess.CompletedProcess, list[list[str]], list[str]]:
+	# cwd defaults to tmp_path, which is not a git work tree, so the
+	# dispatcher's pre-dispatch delta count (issue #10317) fails with
+	# no_repo_root and these verdicts do not depend on the real repository.
 	bin_dir, log = _fake_gh(tmp_path)
 	poll_file = tmp_path / "polls.json"
 	poll_file.write_text(json.dumps(polls or []), encoding="utf-8")
@@ -400,7 +403,8 @@ echo "rc=$?"
 	run_env.update(env or {})
 	for name in [key for key, value in run_env.items() if value == "__unset__"]:
 		run_env.pop(name)
-	result = subprocess.run(["bash", "-c", body], capture_output=True, text=True, env=run_env, check=False, timeout=60)
+	result = subprocess.run(["bash", "-c", body], capture_output=True, text=True, env=run_env, check=False, timeout=60,
+		cwd=str(cwd or tmp_path))
 	gh_calls = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines() if line]
 	return result, gh_calls, call_log.read_text(encoding="utf-8").splitlines()
 
@@ -776,13 +780,15 @@ def test_dispatch_input_defaults_to_the_full_suite() -> None:
 
 def test_run_name_marks_sync_quick_runs_only() -> None:
 	run_name = _ci()["run-name"]
-	assert "format('CI [pr:{0}]{1}', inputs.pr_number, inputs.sync_quick == 'true' && ' [sync-quick]' || '')" in run_name
+	assert "format('CI [pr:{0}]{1}', inputs.pr_number, inputs.sync_quick == 'true' && ' [sync-quick]' || inputs.pr_delta == 'true' && ' [delta]' || '')" in run_name
 
 
 def test_the_gated_jobs_skip_in_sync_quick_runs() -> None:
 	jobs = _ci()["jobs"]
 	gated = sorted(job_id for job_id, job in jobs.items() if "inputs.sync_quick != 'true'" in str(job.get("if", "")))
-	assert gated == sorted(GATED_JOBS)
+	# tests-main-delta's PR delta arm (owner decision Q12 A) also skips in a
+	# sync-quick run, so a sync-quick dispatch never runs the delta selection.
+	assert gated == sorted([*GATED_JOBS, "tests-main-delta"])
 
 
 def test_sync_job_runs_only_in_sync_quick_dispatches_and_verifies_first() -> None:
@@ -790,7 +796,7 @@ def test_sync_job_runs_only_in_sync_quick_dispatches_and_verifies_first() -> Non
 	assert job["if"] == "inputs.mode != 'quick' && github.event_name == 'workflow_dispatch' && inputs.sync_quick == 'true'"
 	assert job["permissions"] == {"contents": "read", "actions": "read"}
 	steps = job["steps"]
-	assert steps[0]["with"]["ref"] == "${{ github.event_name == 'workflow_dispatch' && format('refs/pull/{0}/merge', inputs.pr_number) || '' }}"
+	assert steps[0]["with"]["ref"] == "${{ github.event_name == 'workflow_dispatch' && inputs.pr_number && format('refs/pull/{0}/merge', inputs.pr_number) || '' }}"
 	assert steps[0]["with"]["fetch-depth"] == 3
 	assert steps[0]["with"]["persist-credentials"] is False
 	runs = [step.get("run", "") for step in steps]
@@ -851,4 +857,4 @@ def test_the_sync_job_missing_from_needs_fails_a_sync_quick_run() -> None:
 def test_a_failed_sync_quick_run_tells_final_ci_failed_to_run_the_full_suite() -> None:
 	steps = _ci()["jobs"]["final-ci-failed"]["steps"]
 	step = next(s for s in steps if s.get("run") == "bash scripts/review_final_ci_failed.sh")
-	assert step["env"]["FINAL_CI_FAILED_SYNC_QUICK"] == "${{ inputs.sync_quick == 'true' }}"
+	assert step["env"]["FINAL_CI_FAILED_SYNC_QUICK"] == "${{ inputs.sync_quick == 'true' || inputs.pr_delta == 'true' }}"

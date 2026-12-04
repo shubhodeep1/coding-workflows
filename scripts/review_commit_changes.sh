@@ -154,6 +154,118 @@ fi
 
 rm -f "${COMMITTED_FILES_FILE}"
 
+# --- Claude twin parity guard (issue #10386) begin ---
+# The review editor may edit workflow-templates/.claude/<rel> but never its
+# live twin .claude/<rel> (the sandbox excludes .claude/**). On PR #10252 the
+# editor's first-round template edit left the pair different, the parity test
+# went red in the final CI, and no later round could fix it. Before staging,
+# restore to the reviewed head (HEAD) every template whose pair was identical
+# there, whose live twin the PR changed, and which the edit now leaves
+# different (sync_claude_live_copies.py review-guard). The editor's other
+# edits are kept; the post-summary step reports the withheld paths through the
+# review_editor_sandbox_path_excluded marker. A missing helper, base or any
+# helper error pushes as before. REVIEW_CLAUDE_TWIN_PARITY_GUARD_ENABLED=false
+# (default true) restores today's behaviour.
+REVIEW_CLAUDE_TWIN_WITHHELD_COUNT=0
+review_twin_withheld_file="${RUNTIME_DIR:-${TMPDIR:-/tmp}}/review_claude_twin_withheld.txt"
+review_twin_pr="${PR_NUMBER:-}"
+[[ "${review_twin_pr}" =~ ^[0-9]+$ ]] || review_twin_pr="unknown"
+review_twin_outcome="skipped"
+review_twin_reason="none"
+rm -f -- "${review_twin_withheld_file}" 2>/dev/null || true
+review_twin_switch="${REVIEW_CLAUDE_TWIN_PARITY_GUARD_ENABLED:-true}"
+if [ "${review_twin_switch,,}" = "false" ]; then
+  review_twin_reason="switch_off"
+else
+  review_twin_base="$(printf '%s' "${REVIEW_TWIN_PARITY_BASE_SHA:-}" | tr -d '[:space:]' | tr 'A-F' 'a-f')"
+  if ! [[ "${review_twin_base}" =~ ^[0-9a-f]{40}$ ]]; then
+    review_twin_base=""
+    if [ -n "${GITHUB_BASE_REF:-}" ] && git check-ref-format --branch "${GITHUB_BASE_REF}" >/dev/null 2>&1; then
+      review_twin_base="$(git merge-base HEAD "origin/${GITHUB_BASE_REF}" 2>/dev/null || true)"
+      [[ "${review_twin_base}" =~ ^[0-9a-f]{40}$ ]] || review_twin_base=""
+    fi
+  fi
+  review_twin_head="$(git rev-parse --verify -q HEAD 2>/dev/null || true)"
+  # Only the trusted support copy, never the PR worktree's scripts/.
+  review_twin_helper=""
+  for review_twin_candidate in "${_review_commit_script_dir}/sync_claude_live_copies.py" \
+    "${GITHUB_WORKSPACE:-}/.codex-workflow-src/scripts/sync_claude_live_copies.py"; do
+    if [[ "${review_twin_candidate}" == /* ]] && [ -f "${review_twin_candidate}" ] && [ ! -L "${review_twin_candidate}" ]; then
+      review_twin_helper="${review_twin_candidate}"
+      break
+    fi
+  done
+  if [ -z "${review_twin_base}" ] || ! [[ "${review_twin_head}" =~ ^[0-9a-f]{40}$ ]]; then
+    review_twin_reason="base_unavailable"
+  elif [ -z "${review_twin_helper}" ]; then
+    review_twin_reason="helper_absent"
+  else
+    review_twin_out_file="$(mktemp "${TMPDIR:-/tmp}/review-claude-twin.XXXXXX" 2>/dev/null || true)"
+    review_twin_restore_failed=0
+    if [ -z "${review_twin_out_file}" ]; then
+      review_twin_outcome="error"
+      review_twin_reason="tmpfile_error"
+    elif PYTHONDONTWRITEBYTECODE=1 PYTHONSAFEPATH=1 python3 -I -B "${review_twin_helper}" --root "$(pwd -P)" review-guard \
+      --reviewed-head "${review_twin_head}" --base "${review_twin_base}" > "${review_twin_out_file}"; then
+      review_twin_outcome="clean"
+      # review_twin_reason is sticky on purpose: the final line reports any
+      # per-path problem even when other paths were withheld.
+      while IFS= read -r review_twin_path; do
+        [ -n "${review_twin_path}" ] || continue
+        review_twin_path_ok="true"
+        case "${review_twin_path}" in
+          workflow-templates/.claude/?*) ;;
+          *) review_twin_path_ok="false" ;;
+        esac
+        # `..` only as a path component, matching _review_guard_valid_path in
+        # sync_claude_live_copies.py (a name such as a..b.md is valid). A
+        # backslash is printable ASCII the helper accepts, and the literal
+        # pathspec restores it, so it is not rejected here either: a listed
+        # path the shell skipped would be committed with a withheld count of 0.
+        case "${review_twin_path}" in
+          ..|../*|*/../*|*/..|/*) review_twin_path_ok="false" ;;
+        esac
+        if printf '%s' "${review_twin_path}" | LC_ALL=C grep -q '[^[:print:]]'; then
+          review_twin_path_ok="false"
+        fi
+        if [ "${review_twin_path_ok}" != "true" ]; then
+          review_twin_reason="invalid_path"
+          echo "REVIEW_CLAUDE_TWIN_PARITY phase=commit pr=${review_twin_pr} outcome=invalid_path path=$(printf '%q' "${review_twin_path}")"
+          continue
+        fi
+        if GIT_LITERAL_PATHSPECS=1 git restore --source=HEAD --staged --worktree -- "${review_twin_path}" >/dev/null 2>&1; then
+          printf '%s\n' "${review_twin_path}" >> "${review_twin_withheld_file}"
+          REVIEW_CLAUDE_TWIN_WITHHELD_COUNT=$((REVIEW_CLAUDE_TWIN_WITHHELD_COUNT + 1))
+          echo "REVIEW_CLAUDE_TWIN_PARITY phase=commit pr=${review_twin_pr} outcome=withheld_path path=${review_twin_path}"
+        else
+          review_twin_reason="restore_failed"
+          review_twin_restore_failed=$((review_twin_restore_failed + 1))
+          echo "REVIEW_CLAUDE_TWIN_PARITY phase=commit pr=${review_twin_pr} outcome=restore_failed path=${review_twin_path}"
+        fi
+      done < "${review_twin_out_file}"
+      if [ "${REVIEW_CLAUDE_TWIN_WITHHELD_COUNT}" -gt 0 ]; then
+        review_twin_outcome="withheld"
+      elif [ "${review_twin_reason}" != "none" ]; then
+        review_twin_outcome="error"
+      fi
+    else
+      review_twin_outcome="error"
+      review_twin_reason="helper_error"
+    fi
+    [ -z "${review_twin_out_file}" ] || rm -f "${review_twin_out_file}"
+  fi
+fi
+echo "REVIEW_CLAUDE_TWIN_PARITY phase=commit pr=${review_twin_pr} outcome=${review_twin_outcome} withheld=${REVIEW_CLAUDE_TWIN_WITHHELD_COUNT} reason=${review_twin_reason}"
+echo "REVIEW_CLAUDE_TWIN_WITHHELD_COUNT=${REVIEW_CLAUDE_TWIN_WITHHELD_COUNT}" >> "$GITHUB_ENV"
+# The helper decided these edits must not be pushed, but they could not be
+# restored: fail closed rather than stage and push the drift (git restore of a
+# path present at HEAD should never fail, so this is not a fail-open case).
+if [ "${review_twin_restore_failed:-0}" -gt 0 ]; then
+  echo "::error::Claude twin parity guard could not restore ${review_twin_restore_failed} template edit(s) that would leave a twin pair different; not committing."
+  exit 1
+fi
+# --- Claude twin parity guard (issue #10386) end ---
+
 # Drop unchanged bootstrap-owned Serena runtime state before any
 # untracked-file cleanup or staging. If the repo already owned the
 # Serena project config, or Codex mutated it away from the bootstrap
@@ -571,7 +683,12 @@ rm -f "${REVIEW_WRITE_GUARD_STAGED_FILE}"
 
 if git diff --cached --quiet; then
   echo "No repository changes to commit."
-  echo "- none" > "${COMMITTED_FILES_FILE}"
+  if [ "${REVIEW_CLAUDE_TWIN_WITHHELD_COUNT:-0}" -gt 0 ]; then
+    # Issue #10386: only twin-parity-withheld template edits were left.
+    echo "- none (edits withheld for safety: claude_twin_parity)" > "${COMMITTED_FILES_FILE}"
+  else
+    echo "- none" > "${COMMITTED_FILES_FILE}"
+  fi
 else
   OVERLAP_REPORT_FILE="$(mktemp)"
   OVERLAP_VALIDATION_STDERR_FILE="$(mktemp)"
@@ -707,6 +824,10 @@ PY
   rm -f "${OVERLAP_REPORT_FILE}" "${OVERLAP_VALIDATION_STDERR_FILE}"
 
   git commit -m "[ai-autofix] apply PR fixes"
+  if [ "${REVIEW_CLAUDE_TWIN_WITHHELD_COUNT:-0}" -gt 0 ]; then
+    # Issue #10386: the post-summary marker names the head this push lands.
+    echo "REVIEW_CLAUDE_TWIN_COMMITTED_HEAD=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+  fi
   {
     git diff-tree --no-commit-id --name-only -r -z HEAD \
       | while IFS= read -r -d '' changed_file; do

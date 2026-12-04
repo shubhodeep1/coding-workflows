@@ -1094,10 +1094,16 @@ fi
 # - input: ${RUNTIME_DIR}/review_unreachable_new.tsv (issue_id, file, lines,
 #   lens, security, reason, block_id) and review_unreachable_all.tsv, both
 #   written by review_issue_ledger.sh; the follow-up number is read from the
-#   ledger header key UNREACHABLE_FOLLOWUP_ISSUE (no search call, §14).
-# - GitHub calls: at most one per round, `gh issue create` when the ledger
-#   has no number yet, else `gh issue comment` on it (plus the existing
-#   ensure_label_exists check on create).
+#   ledger header key UNREACHABLE_FOLLOWUP_ISSUE.
+# - GitHub calls: a round with a recorded number makes one call,
+#   `gh issue comment` on it (no list call). Issue #10564: a round with new
+#   findings and no recorded number (first round, a lost ledger cache, or
+#   the "orphan" sentinel) first makes one `gh issue list` to find an open
+#   issue by title plus body marker (ru_find_jq), then comments on a hit or
+#   runs `gh issue create` (plus the existing ensure_label_exists check and
+#   the recovery list on the rare unparsed-create path). A failed lookup
+#   skips the create on the orphan path; on the plain path it warns
+#   (lookup_failed=1) and creates, so a lookup outage never loses findings.
 # - output: the number written back into the ledger header and entries,
 #   review_issues.txt stubs updated, review_unreachable_summary.md for the PR
 #   comment, and one REVIEW_UNREACHABLE log line.
@@ -1117,6 +1123,11 @@ review_unreachable_followup_sync() {
   local ru_followup="" ru_findings=0 ru_outcome="skipped" ru_body_file="" ru_gh_out="" ru_recorded=""
   local ru_orphan_mark="" ru_record_value="" ru_skip_create=""
   local ru_title="" ru_find_jq=""
+  # Issue #10438: author-side notes (findings with no repository change
+  # site) written by review_issue_ledger.sh. They are only rendered into the
+  # summary; they never reach ru_new_file, so they never create or comment.
+  local ru_notes_file="${RUNTIME_DIR}/review_no_change_site_notes.tsv"
+  local ru_notes=0 ru_summary_bytes=0
   rm -f "${ru_summary_file}"
   [[ "${ru_pr}" =~ ^[1-9][0-9]{0,9}$ ]] || ru_pr=""
   # Built after validation, so only a numeric PR number reaches the jq text.
@@ -1140,19 +1151,26 @@ review_unreachable_followup_sync() {
   if [ -s "${ru_new_file}" ]; then
     ru_findings="$(grep -c . "${ru_new_file}" || true)"
   fi
-  if [ "${ru_findings:-0}" -gt 0 ] && [ -n "${ru_pr}" ] && [ -n "${ru_repo}" ] && [ -n "${ru_orphan_mark}" ]; then
-    # One list call, only on the orphan path. A failed lookup skips the
-    # create this round (the sentinel stays), so no second issue is opened;
-    # an empty result means the issue is gone and a new one is created.
+  if [ "${ru_findings:-0}" -gt 0 ] && [ -n "${ru_pr}" ] && [ -n "${ru_repo}" ] && [ -z "${ru_followup}" ]; then
+    # One list call, only when the ledger has no recorded number (issue
+    # #10564: the ledger survives between runs only through actions/cache,
+    # so a cache miss used to open a duplicate issue). It runs before the
+    # body is rendered so a hit gets the comment form. On the orphan path a
+    # failed lookup skips the create this round (the sentinel stays), so no
+    # second issue is opened; on the plain path a failed lookup warns and
+    # falls through to the create, so findings are never held back. An
+    # empty result means no open issue exists and a new one is created.
     # No label filter: the pipeline swaps the follow-up issue's phase label
     # (ai:clarification) as it advances, and the title plus body marker in
     # ru_find_jq already identify the issue exactly.
     if ru_gh_out="$(gh_retry gh issue list --repo "${ru_repo}" --state open --limit 100 --json number,title,body --jq "${ru_find_jq}" 2>/dev/null)"; then
       ru_followup="$(printf '%s\n' "${ru_gh_out}" | grep -E '^[1-9][0-9]{0,9}$' | head -n 1 || true)"
-    else
+    elif [ -n "${ru_orphan_mark}" ]; then
       ru_skip_create=1
       ru_outcome="orphan"
       echo "::warning::review_unreachable_followup orphan_lookup_failed=1 pr=${ru_pr}"
+    else
+      echo "::warning::review_unreachable_followup lookup_failed=1 pr=${ru_pr}"
     fi
   fi
   if [ "${ru_findings:-0}" -gt 0 ] && [ -n "${ru_pr}" ] && [ -n "${ru_repo}" ] && [ -z "${ru_skip_create}" ]; then
@@ -1395,7 +1413,71 @@ if rows:
 		print(f"- `{safe(path, 200)}` lines {safe(line_range, 40)} - {safe(lens)} (reason: {safe(reason, 60)}; follow-up: {safe(followup, 20)}){suffix}")
 PY
   fi
-  echo "REVIEW_UNREACHABLE pr=${ru_pr:-unknown} round=${ru_round} findings=${ru_findings:-0} followup=${ru_followup:-none} outcome=${ru_outcome}"
+  if [ -s "${ru_notes_file}" ]; then
+    # Count only rows the render below accepts (at least six tab fields).
+    ru_notes="$(awk -F '\t' 'NF >= 6 { n++ } END { print n + 0 }' "${ru_notes_file}" 2>/dev/null || true)"
+    [[ "${ru_notes}" =~ ^[0-9]+$ ]] || ru_notes=0
+    # A render failure keeps the step fail-open but is logged, and the
+    # count then reports 0 so the log never claims notes that were not shown.
+    PYTHONDONTWRITEBYTECODE=1 python3 -I -B - "${ru_notes_file}" "$([ -s "${ru_summary_file}" ] && echo 1 || echo 0)" >> "${ru_summary_file}" <<'PY' || { echo "::warning::review_unreachable_followup_sync: author-side notes render failed; section left out of the editor-summary comment"; ru_notes=0; }
+import pathlib
+import re
+import sys
+
+notes_path, has_previous = sys.argv[1:3]
+
+
+def safe(text, limit=120):
+	return re.sub(r"[^A-Za-z0-9 ._/&:,()+-]", "", str(text))[:limit] or "unknown"
+
+
+def safe_summary(text, limit=200):
+	# Free text: disarm URL schemes and www. hosts so no link is autolinked.
+	# Filter characters first: removing them after the URL pass could rebuild
+	# a pattern (for example "https:?//x" -> "https://x").
+	# "&" is dropped too (unlike safe()), so no character reference such as
+	# "&commat" can reach the comment renderer.
+	filtered = re.sub(r"[^A-Za-z0-9 ._/:,()+-]", "", str(text))
+	# No \b anchor: "_" survives the filter and GFM autolinks "_www.host".
+	return re.sub(r"(?i)://|www\.", " ", filtered)[:limit] or "unknown"
+
+
+def safe_label(text, limit=120):
+	# Lens, severity and line range sit outside a code span and the parser
+	# passes them through as the consolidator wrote them, so disarm URL
+	# schemes and www. hosts after safe(), as safe_summary() does.
+	return re.sub(r"(?i)://|www\.", " ", safe(text, limit)) or "unknown"
+
+
+rows = []
+for raw in pathlib.Path(notes_path).read_text(encoding="utf-8").splitlines():
+	fields = raw.split("\t")
+	if len(fields) >= 6:
+		rows.append(fields[:6])
+# At most 20 rows are listed; the rest are counted so none drops silently.
+omitted = max(len(rows) - 20, 0)
+rows = rows[:20]
+if rows:
+	if has_previous == "1":
+		print("")
+	print("### Author-side notes (no repository change site)")
+	print("")
+	print("These findings need no change to any repository file (for example they concern only the PR title or description). The autofix editor cannot act on them and no follow-up issue is opened; the PR author may act on them.")
+	print("")
+	for _issue_id, path, line_range, lens, severity, summary in rows:
+		print(f"- {safe_label(lens)} ({safe_label(severity, 20)}): {safe_summary(summary)} (anchor `{safe(path, 200)}` lines {safe_label(line_range, 40)})")
+	if omitted:
+		print(f"- {omitted} more author-side note(s) not listed here; the review ledger keeps them as accepted-residual.")
+PY
+    # The post-editor-summary step appends only the first 20000 bytes of
+    # this file to the PR comment, and the notes come last, so say so rather
+    # than let them drop silently when the unreachable section is large.
+    ru_summary_bytes="$(wc -c < "${ru_summary_file}" 2>/dev/null || echo 0)"
+    if [ "${ru_notes}" -gt 0 ] && [[ "${ru_summary_bytes}" =~ ^[0-9]+$ ]] && [ "${ru_summary_bytes}" -gt 20000 ]; then
+      echo "::warning::review_unreachable_followup_sync: review_unreachable_summary.md is ${ru_summary_bytes} bytes; the editor-summary comment keeps the first 20000, so some of the ${ru_notes} author-side note(s) may be cut"
+    fi
+  fi
+  echo "REVIEW_UNREACHABLE pr=${ru_pr:-unknown} round=${ru_round} findings=${ru_findings:-0} followup=${ru_followup:-none} outcome=${ru_outcome} author_notes=${ru_notes}"
   return 0
 }
 
@@ -1406,16 +1488,32 @@ PY
 _review_unreachable_editor_scope_note() {
   local ru_scope_file="${RUNTIME_DIR}/review_unreachable_all.tsv"
   local ru_scope_paths=""
+  # Issue #10438: anchor paths of author-side notes (CHANGE_SITE: none on a
+  # path the editor may not change). They are not in the unreachable file, so
+  # without this list the editor would fall back to "sandbox-excluded path",
+  # which the post-editor-summary step escalates as a non-retryable failure.
+  local ru_note_scope_file="${RUNTIME_DIR}/review_no_change_site_notes.tsv"
+  local ru_note_scope_paths=""
   case "$(printf '%s' "${REVIEW_UNREACHABLE_FOLLOWUP_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" in
     false|0|no|off) return 0 ;;
   esac
-  [ -s "${ru_scope_file}" ] || return 0
-  ru_scope_paths="$(awk -F '\t' 'NF >= 7 && $2 ~ /^[A-Za-z0-9._][A-Za-z0-9._\/-]*$/ && !seen[$2]++ { print "- " $2 }' "${ru_scope_file}" 2>/dev/null | head -n 50)"
-  [ -n "${ru_scope_paths}" ] || return 0
+  if [ -s "${ru_scope_file}" ]; then
+    ru_scope_paths="$(awk -F '\t' 'NF >= 7 && $2 ~ /^[A-Za-z0-9._][A-Za-z0-9._\/-]*$/ && !seen[$2]++ { print "- " $2 }' "${ru_scope_file}" 2>/dev/null | head -n 50)"
+  fi
+  if [ -s "${ru_note_scope_file}" ]; then
+    ru_note_scope_paths="$(awk -F '\t' 'NF >= 6 && $2 ~ /^[A-Za-z0-9._][A-Za-z0-9._\/-]*$/ && !seen[$2]++ { print "- " $2 }' "${ru_note_scope_file}" 2>/dev/null | head -n 50)"
+  fi
   # Leading newline: the call sits at the end of a prompt line, so nothing
   # (not even a blank line) is added when this prints nothing.
-  printf '\n%s\n' "Exception to the rule above (unreachable paths, recorded by the review ledger): the autofix editor may not change the files listed below in this PR. Do not edit them, even when ${RUNTIME_DIR}/reviewer_bundle.txt raises a finding on them. List each such finding under \"Ignored suggestions:\" with the reason \"unreachable (tracked in follow-up)\", or \"sandbox-excluded path\" when its review_issues.txt block carries \"UNREACHABLE: security-hold\"."
-  printf '%s\n' "${ru_scope_paths}"
+  if [ -n "${ru_scope_paths}" ]; then
+    printf '\n%s\n' "Exception to the rule above (unreachable paths, recorded by the review ledger): the autofix editor may not change the files listed below in this PR. Do not edit them, even when ${RUNTIME_DIR}/reviewer_bundle.txt raises a finding on them. List each such finding under \"Ignored suggestions:\" with the reason \"unreachable (tracked in follow-up)\", or \"sandbox-excluded path\" when its review_issues.txt block carries \"UNREACHABLE: security-hold\"."
+    printf '%s\n' "${ru_scope_paths}"
+  fi
+  if [ -n "${ru_note_scope_paths}" ]; then
+    printf '\n%s\n' "Exception to the rule above (author-side notes, recorded by the review ledger): findings anchored on the files listed below need no repository change (for example they concern only the PR title or description). They are listed for the PR author in the editor-summary comment, and no follow-up issue is opened. Do not edit these files for them, even when ${RUNTIME_DIR}/reviewer_bundle.txt raises them. List each such finding under \"Ignored suggestions:\" with the reason \"author-side note (no repository change site)\". A finding on one of these files that the unreachable-paths exception above also covers follows that exception instead."
+    printf '%s\n' "${ru_note_scope_paths}"
+  fi
+  return 0
 }
 
 # Issue #10057: a same-head partial resume reuses the ledger stage, but the
@@ -1820,7 +1918,14 @@ $(_embed_input_file "${SYMBOL_DIFF_SUMMARY_FILE}" 80000)
 
 === BEGIN ${RUNTIME_DIR}/floor_tags.txt (optional; non-skippable floor findings) ===
 $(_embed_input_file "${RUNTIME_DIR}/floor_tags.txt" 50000)
-=== END ${RUNTIME_DIR}/floor_tags.txt ===
+=== END ${RUNTIME_DIR}/floor_tags.txt ===$(if [ -s "${RUNTIME_DIR}/review_convergence_advisory.txt" ]; then
+	# Review convergence rule (issue #10056): rendered only when the ledger
+	# stage listed advisory-lone findings, so the prompt is unchanged otherwise.
+	printf '\n\n=== BEGIN %s (not blocking this round; one reviewer) ===\n' "${RUNTIME_DIR}/review_convergence_advisory.txt"
+	printf '%s\n' "Columns (tab-separated): issue block id, file:lines, lens, severity, verified reviewers, convergence round, summary."
+	_embed_input_file "${RUNTIME_DIR}/review_convergence_advisory.txt" 20000
+	printf '=== END %s ===' "${RUNTIME_DIR}/review_convergence_advisory.txt"
+fi)
 
 $(if [ -s "${JUDGE_INTERIM_PRIORS_FILE:-}" ]; then
 	printf '=== BEGIN %s (advisory carry-over from the prior round interim judge) ===\n' "${JUDGE_INTERIM_PRIORS_FILE}"
@@ -1870,7 +1975,19 @@ Do not let advisory artifacts reduce or replace raw reviewer signal from ${RUNTI
 CONSOLIDATOR + LEDGER CONTEXT
 Treat ${RUNTIME_DIR}/reviewer_bundle.txt as the authoritative findings source.$(_review_unreachable_editor_scope_note)
 Treat ${RUNTIME_DIR}/review_issues.txt as advisory only; it may be incomplete.
-Treat ${RUNTIME_DIR}/floor_tags.txt as non-skippable floor findings that must be addressed or explicitly rejected with reason.
+Treat ${RUNTIME_DIR}/floor_tags.txt as non-skippable floor findings that must be addressed or explicitly rejected with reason.$(if ! printf '%s' "${REVIEW_CONVERGENCE_ENABLED:-true}" | grep -qixE '0|false|no|off' \
+	&& { [ -s "${RUNTIME_DIR}/review_convergence_advisory.txt" ] || grep -qs '^=== ADVISORY ISSUE ' "${RUNTIME_DIR}/review_issues.txt"; }; then
+	# The stub check keeps the directive on a same-head resume, which restores
+	# the stubbed review_issues.txt without the advisory TSV. The kill switch
+	# is parsed as in review_issue_ledger.sh (0|false|no|off, any case): with
+	# the rule off, stubs restored from an earlier enabled run never render
+	# the directive, so switching off restores the previous editor prompt.
+	review_convergence_prompt_round="$(awk -F '\t' 'NR == 1 { print $6 }' "${RUNTIME_DIR}/review_convergence_advisory.txt" 2>/dev/null | tr -cd '0-9')"
+	if [ -z "${review_convergence_prompt_round}" ]; then
+		review_convergence_prompt_round="$(sed -n 's/^CONVERGENCE_ROUND:[[:space:]]*//p' "${RUNTIME_DIR}/review_issues.txt" 2>/dev/null | head -n 1 | tr -cd '0-9')"
+	fi
+	printf '\n%s' "REVIEW CONVERGENCE: the findings listed in ${RUNTIME_DIR}/review_convergence_advisory.txt and every \`=== ADVISORY ISSUE\` stub in ${RUNTIME_DIR}/review_issues.txt are NOT blocking in this round (only one reviewer raised each one). Make no edits for them. List each one under \"Ignored suggestions (with short reason):\" with the fixed reason \`not blocking: one reviewer (convergence round ${review_convergence_prompt_round:-unknown})\`. For these findings this overrides the non-skippable wording for a FLOOR_HIGH_CONFIDENCE-only row at the same place and overrides the raw reviewer files in ${RUNTIME_DIR}/reviewer_bundle.txt. This never applies to a failure listed in ${PR_CHECK_RUNS_CONTEXT_FILE:-the CI / lint check-run snapshot}: a CI failure on the head always blocks, so fix it in this run even when the only finding that covers it is listed above."
+fi)
 Treat ${RUNTIME_DIR}/ledger_status.txt as retry history for issue persistence across iterations.
 For issues marked PERSISTING or RESURGENT, prior fix attempts failed: use a materially different approach or explicitly accept residual risk with rationale.
 When you intentionally diverge from consolidator guidance, include a summary line in this exact format:

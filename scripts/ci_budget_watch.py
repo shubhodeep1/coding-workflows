@@ -5,9 +5,11 @@ Runs as the `budget-watch` job of `.github/workflows/ci.yml` on pushes to the
 default branch, after the test jobs. It checks:
 
 * workflow file size: any `.github/workflows/*.yml` at or above
-  CI_BUDGET_WORKFLOW_WARN_BYTES (default 440,000; the hard guard in
+  CI_BUDGET_WORKFLOW_WARN_BYTES (default 400,000). The first limit such a file
+  hits is the 430,000-byte contract-test ceiling (WORKFLOW_TEST_CEILING_BYTES,
+  imported by the three size tests); the hard guard in
   tests/test_workflow_file_size_limit.py fails at 480,000 and GitHub stops
-  starting runs above 512,000, CLAUDE.md §27);
+  starting runs above 512,000, CLAUDE.md §27 (#10166);
 * CI job duration: any job of this CI run whose duration reached
   CI_BUDGET_JOB_WARN_RATIO (default 0.75) of its `timeout-minutes`. The
   duration runs from the job's first started step to its completion, so time
@@ -39,7 +41,9 @@ the warning ratio (15m16s of 20 minutes). When an issue for the same finding
 was closed within CI_BUDGET_REFILE_COOLDOWN_DAYS (default 7; 0 turns the
 cooldown off), a new one is opened only once the value reaches
 CI_BUDGET_REFILE_URGENT_RATIO (default 0.9) of the limit. The `::warning::`
-line is printed either way.
+line is printed either way. Workflow-size findings are never held back by the
+cooldown: 0.9 of the 480,000-byte guard is above the 430,000-byte test
+ceiling, so a held-back size finding would let CI fail first (#10166).
 
 API calls (CLAUDE.md §15): one `actions/runs/{run_id}/jobs` read (skipped when
 no run id), one listing of the latest completed `test-and-mark-stable.yml` run
@@ -48,10 +52,19 @@ when the gate workflow file is absent, or when no completed run exists; a
 failed read logs `CI_BUDGET_GATE outcome=read_failed` and skips gate jobs),
 one open-issue listing for the label, one label create when a
 new finding needs an issue (HTTP 422 when it exists), one listing of the 50
-most recently updated closed issues for the label (only when a finding has no
-open issue and the cooldown is on), and one create per new finding.
+most recently updated closed issues for the label (only when a job-duration
+finding has no open issue and the cooldown is on; workflow-size findings never
+read it), and one create per new finding.
 Fail-open: any API error is a warning; the job never fails, and a failed
 closed-issue listing opens the issue as before.
+
+Planning figures (#10433): a job-duration issue also lists the slow job's
+SLOWEST_STEPS_ROWS slowest steps and the headroom (limit minus duration) of up
+to HEADROOM_ROWS other jobs of the same run that have a `timeout-minutes`
+(jobs that did not conclude `success` are labelled and listed after the green
+ones), measured like the check itself, taken from the jobs list already read (no
+extra API call). Names are escaped for markdown tables. Any error leaves the
+issue text as it was before.
 """
 
 from __future__ import annotations
@@ -66,13 +79,26 @@ from pathlib import Path
 from typing import Any
 
 LABEL = "ai:ci-budget"
-DEFAULT_WORKFLOW_WARN_BYTES = 440_000
+DEFAULT_WORKFLOW_WARN_BYTES = 400_000
 HARD_WORKFLOW_GUARD_BYTES = 480_000
+# The first size limit a workflow file hits: the contract tests
+# tests/test_review_autofix_review_pipeline_contract.py,
+# tests/test_implement_step_scripts_contract.py and
+# tests/test_test_and_mark_stable_step_scripts_contract.py import this value,
+# so the watcher and the tests cannot drift apart. DEFAULT_WORKFLOW_WARN_BYTES
+# stays at least 20,000 bytes under it (#10166).
+WORKFLOW_TEST_CEILING_BYTES = 430_000
 DEFAULT_JOB_WARN_RATIO = 0.75
 DEFAULT_REFILE_COOLDOWN_DAYS = 7
 DEFAULT_REFILE_URGENT_RATIO = 0.9
 # The release gate whose jobs the budget watch also checks (#10220).
 GATE_WORKFLOW = "test-and-mark-stable.yml"
+# Rows of the planning figures a job-duration issue carries (#10433).
+SLOWEST_STEPS_ROWS = 5
+HEADROOM_ROWS = 12
+# Rows of HEADROOM_ROWS kept for jobs that did not finish green, so a leg
+# cancelled at its timeout is not cut by the cap in a run with many green jobs.
+NON_GREEN_HEADROOM_ROWS = 4
 
 
 def marker(kind: str, subject: str) -> str:
@@ -203,6 +229,162 @@ def _escape_command_data(text: str) -> str:
 	return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
 
 
+def _md_table_cell(text: Any) -> str:
+	"""Make a job or step name safe inside a markdown table cell (#10433).
+
+	Names are workflow-author text that ends up in an issue body the clarify
+	and plan prompts read: line breaks and pipes would break the table, `<`
+	could forge an `ai:ci-budget` marker, brackets could form links and `@`
+	could mention a user.
+	"""
+	value = str(text)
+	for brk in ("\r\n", "\r", "\n", "\t"):
+		value = value.replace(brk, " ")
+	if len(value) > 120:
+		value = value[:117] + "..."
+	value = value.replace("\\", "\\\\").replace("|", "\\|").replace("`", "\\`").replace("[", "\\[").replace("]", "\\]")
+	value = value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+	return value.replace("@", "&#64;")
+
+
+def _fmt_duration(seconds: int) -> str:
+	return f"{seconds // 60}m{seconds % 60:02d}s"
+
+
+def _measured_seconds(job: dict[str, Any]) -> int | None:
+	"""A job's duration measured like `job_duration_findings`, printing nothing.
+
+	None for a skipped job, a job that ran no step, and missing or unparsable
+	times (including a job still running, such as `budget-watch` itself).
+	"""
+	if job.get("conclusion") == "skipped":
+		return None
+	run_start = _job_run_start(job)
+	if run_start is None:
+		return None
+	return _seconds(run_start, job.get("completed_at"))
+
+
+def _slowest_steps(job: dict[str, Any], limit: int = SLOWEST_STEPS_ROWS) -> list[dict[str, Any]]:
+	"""The job's longest steps, longest first; ties keep step order."""
+	steps = job.get("steps")
+	if not isinstance(steps, list):
+		return []
+	timed: list[tuple[int, int, str]] = []
+	for index, step in enumerate(steps):
+		if not isinstance(step, dict):
+			continue
+		took = _seconds(step.get("started_at"), step.get("completed_at"))
+		if took is None:
+			continue
+		timed.append((took, index, str(step.get("name") or "")))
+	timed.sort(key=lambda item: (-item[0], item[1]))
+	return [{"name": name, "seconds": took} for took, _index, name in timed[:limit]]
+
+
+def _headroom_rows(jobs: list[Any], timeouts: dict[str, int], reported_name: str, limit: int = HEADROOM_ROWS) -> list[dict[str, Any]]:
+	"""Other jobs of the run with a timeout, at most `limit` rows. Matrix legs use the base job's timeout.
+
+	Green (`success`) jobs come first, most headroom first. After them come up
+	to NON_GREEN_HEADROOM_ROWS other jobs (more when green rows leave room),
+	each labelled with its conclusion. The ones with the least headroom are
+	kept, and they are listed most headroom first.
+	"""
+	rows: list[dict[str, Any]] = []
+	for job in jobs:
+		if not isinstance(job, dict):
+			continue
+		name = str(job.get("name") or "")
+		if not name or name == reported_name:
+			continue
+		minutes = timeouts.get(name) or timeouts.get(name.split(" (", 1)[0])
+		if not minutes:
+			continue
+		took = _measured_seconds(job)
+		if took is None:
+			continue
+		row = {"job": name, "seconds": took, "limit": minutes * 60, "headroom": max(0, minutes * 60 - took)}
+		# Only a job that finished green was measured over its whole work: a
+		# failed or cancelled leg may have stopped early, so its short duration
+		# would show as large headroom. It is still listed (a job cancelled at
+		# its timeout shows no room), labelled and after every green row, so it
+		# never ranks first as the best target (#10433).
+		if job.get("conclusion") != "success":
+			row["conclusion"] = str(job.get("conclusion") or "unknown")
+		rows.append(row)
+	rows.sort(key=lambda row: ("conclusion" in row, -row["headroom"], row["job"]))
+	green = [row for row in rows if "conclusion" not in row]
+	not_green = [row for row in rows if "conclusion" in row]
+	# Cutting the sorted list would drop every non-green row once HEADROOM_ROWS
+	# green jobs exist (the normal ci.yml case). Keep up to NON_GREEN_HEADROOM_ROWS
+	# of them (more when green rows leave room), preferring the least headroom
+	# (a leg cancelled at its timeout), still listed after every green row.
+	keep = min(len(not_green), limit, max(limit - len(green), NON_GREEN_HEADROOM_ROWS))
+	kept_ids = {id(row) for row in sorted(not_green, key=lambda row: (row["headroom"], row["job"]))[:keep]}
+	return green[:limit - keep] + [row for row in not_green if id(row) in kept_ids]
+
+
+def _attach_planning_figures(findings: list[dict[str, Any]], jobs: list[Any], timeouts: dict[str, int]) -> None:
+	"""Store the slow job's step timings and the other jobs' headroom on each job-duration finding (#10433).
+
+	Uses only the jobs list already read (no API call). Fail-open: any error
+	prints a notice and leaves the findings, and so the issue text, unchanged.
+	"""
+	try:
+		attached: list[tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]] = []
+		for finding in findings:
+			if finding.get("kind") != "job_duration":
+				continue
+			reported = str(finding.get("job") or "")
+			job = next((j for j in jobs if isinstance(j, dict) and j.get("name") == reported), None)
+			steps = _slowest_steps(job) if job is not None else []
+			headroom = _headroom_rows(jobs, timeouts, reported)
+			attached.append((finding, steps, headroom))
+		# Written only after every figure was computed, so an error leaves no
+		# finding half-updated.
+		for finding, steps, headroom in attached:
+			if steps:
+				finding["slowest_steps"] = steps
+			if headroom:
+				finding["headroom"] = headroom
+	except Exception as exc:  # noqa: BLE001 - fail-open by contract
+		print(f"::notice::ci_budget_watch: could not attach step timings or headroom ({_escape_command_data(str(exc))}); issue text unchanged.")
+
+
+def _planning_figures_text(finding: dict[str, Any], figures_run: str) -> str:
+	"""Markdown tables for the figures `_attach_planning_figures` stored; empty when none."""
+	steps = finding.get("slowest_steps") or []
+	headroom = finding.get("headroom") or []
+	if not steps and not headroom:
+		return ""
+	parts: list[str] = []
+	if steps:
+		job = finding.get("job", finding.get("subject", ""))
+		lines = [f"Slowest steps of {_md_table_cell(job)} in this run:", "", "| Step | Duration |", "| --- | --- |"]
+		lines += [f"| {_md_table_cell(row['name'])} | {_fmt_duration(int(row['seconds']))} |" for row in steps]
+		parts.append("\n".join(lines))
+	if headroom:
+		lines = ["Headroom in this run (other jobs with a `timeout-minutes`, green jobs first, most headroom first):", "", "| Job | Duration | Limit | Headroom |", "| --- | --- | --- | --- |"]
+		lines += [
+			f"| {_md_table_cell(row['job'])}{' (conclusion: ' + _md_table_cell(row['conclusion']) + ')' if row.get('conclusion') else ''} | "
+			f"{_fmt_duration(int(row['seconds']))} | {int(row['limit']) // 60} min | {_fmt_duration(int(row['headroom']))} |"
+			for row in headroom
+		]
+		parts.append("\n".join(lines))
+		if any(row.get("conclusion") for row in headroom):
+			# Name the green-first order only when a green row is listed.
+			order_note = "it is listed after the jobs that finished green." if any(not row.get("conclusion") for row in headroom) else "no listed job finished with `success`."
+			parts.append(
+				"A job that did not finish with `success` may have stopped early, so its headroom is not reliable; "
+				+ order_note
+			)
+		parts.append(
+			"The steps you move must fit inside the target job's headroom with a margin; "
+			f"these figures come from one run ({figures_run}) and vary from run to run."
+		)
+	return "\n\n".join(parts)
+
+
 def _matrix_job_keys(workflow_path: Path) -> set[str]:
 	"""Job ids and display names of jobs that define `strategy.matrix` (#10220)."""
 	import yaml
@@ -258,7 +440,13 @@ def gate_job_findings(repo: str, root: Path, ratio: float) -> list[dict[str, Any
 		# also listed under its bare name; it is left out of the measurement
 		# but is not a pre-split job, so it is not counted as stale.
 		stale_jobs = sum(1 for job in gate_jobs if job.get("name") in matrix_keys and job.get("conclusion") != "skipped")
-		found = job_duration_findings(measured_jobs, job_timeouts(gate_path), ratio, workflow=GATE_WORKFLOW)
+		gate_job_timeouts = job_timeouts(gate_path)
+		found = job_duration_findings(measured_jobs, gate_job_timeouts, ratio, workflow=GATE_WORKFLOW)
+		# Only when the gate job data in hand contains steps; otherwise gate
+		# issues stay unchanged (#10433). Never raises, so it cannot turn a
+		# good read into read_failed.
+		if any(isinstance(job.get("steps"), list) and job.get("steps") for job in measured_jobs):
+			_attach_planning_figures(found, measured_jobs, gate_job_timeouts)
 		gate_run_url = f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/{repo}/actions/runs/{gate_run_id}"
 		for gate_finding in found:
 			gate_finding["run_id"] = gate_run_id
@@ -288,9 +476,11 @@ def issue_title(finding: dict[str, Any]) -> str:
 def issue_body(finding: dict[str, Any], run_url: str) -> str:
 	if finding["kind"] == "workflow_size":
 		task = (
-			f"`{finding['subject']}` is {finding['value']:,} bytes. `tests/test_workflow_file_size_limit.py` fails at "
+			f"`{finding['subject']}` is {finding['value']:,} bytes. Contract tests fail at {WORKFLOW_TEST_CEILING_BYTES:,} bytes "
+			"(`tests/test_review_autofix_review_pipeline_contract.py`, `tests/test_implement_step_scripts_contract.py`, "
+			"`tests/test_test_and_mark_stable_step_scripts_contract.py`), `tests/test_workflow_file_size_limit.py` fails at "
 			f"{HARD_WORKFLOW_GUARD_BYTES:,} bytes and GitHub stops starting runs above 512,000 bytes.\n\n"
-			"Move the largest inline `run:` bodies into `scripts/` until the file is at least 50,000 bytes under the guard, "
+			f"Move the largest inline `run:` bodies into `scripts/` until the file is at least 50,000 bytes under the {WORKFLOW_TEST_CEILING_BYTES:,}-byte test ceiling, "
 			"following CLAUDE.md §27 and agents.md \"Workflow file size limit\" (for `review_autofix.yml`: "
 			"`scripts/review_autofix_step_<slug>.sh`, the resolving wrapper, `REQUIRED_BOOTSTRAP_SCRIPTS`, "
 			"`tests/review_autofix_step_scripts.py` and `docs/INVENTORY.md`). Keep every step's `name:`, `id:`, `if:`, `env:` "
@@ -308,6 +498,9 @@ def issue_body(finding: dict[str, Any], run_url: str) -> str:
 		)
 		if finding.get("run_url"):
 			task += f"\n\nMeasured run: {finding['run_url']} (see its step timings)."
+		gate_figures = _planning_figures_text(finding, finding.get("run_url") or run_url)
+		if gate_figures:
+			task += "\n\n" + gate_figures
 	else:
 		job = finding.get("job", finding["subject"])
 		task = (
@@ -316,6 +509,9 @@ def issue_body(finding: dict[str, Any], run_url: str) -> str:
 			"Move its slowest steps (see the run's step timings) into the CI job with the most headroom, unchanged, keeping job and "
 			"step names. Do not raise `timeout-minutes` and do not split tests into new required job names."
 		)
+		ci_figures = _planning_figures_text(finding, run_url)
+		if ci_figures:
+			task += "\n\n" + ci_figures
 	return (
 		f"{marker(finding['kind'], finding['subject'])}\n"
 		"Opened automatically by the `budget-watch` job in `.github/workflows/ci.yml` "
@@ -374,6 +570,9 @@ def main(argv: list[str] | None = None) -> int:
 	if not 0 < warn_bytes < HARD_WORKFLOW_GUARD_BYTES:
 		print(f"::warning::ci_budget_watch: CI_BUDGET_WORKFLOW_WARN_BYTES={warn_bytes} is outside (0, {HARD_WORKFLOW_GUARD_BYTES}); using {DEFAULT_WORKFLOW_WARN_BYTES}.")
 		warn_bytes = DEFAULT_WORKFLOW_WARN_BYTES
+	if warn_bytes >= WORKFLOW_TEST_CEILING_BYTES:
+		# Kept as configured, but named: contract tests fail before this warns (#10166).
+		print(f"::warning::ci_budget_watch: CI_BUDGET_WORKFLOW_WARN_BYTES={warn_bytes} is at or above the {WORKFLOW_TEST_CEILING_BYTES:,}-byte test ceiling; the watcher warns only after contract tests fail.")
 	try:
 		ratio = float(os.environ.get("CI_BUDGET_JOB_WARN_RATIO", DEFAULT_JOB_WARN_RATIO))
 	except ValueError:
@@ -405,7 +604,11 @@ def main(argv: list[str] | None = None) -> int:
 			# Separate from the jobs read so a missing PyYAML or a malformed
 			# ci.yml is not reported as an API failure.
 			try:
-				findings += job_duration_findings(jobs, job_timeouts(root / ".github" / "workflows" / "ci.yml"), ratio)
+				ci_job_timeouts = job_timeouts(root / ".github" / "workflows" / "ci.yml")
+				ci_duration_findings = job_duration_findings(jobs, ci_job_timeouts, ratio)
+				# Step timings and other jobs' headroom from the same jobs list (#10433).
+				_attach_planning_figures(ci_duration_findings, jobs, ci_job_timeouts)
+				findings += ci_duration_findings
 			except Exception as exc:  # noqa: BLE001 - fail-open by contract
 				print(f"::warning::ci_budget_watch: could not read job timeouts from ci.yml ({exc}); job durations not checked.")
 	if args.repo:
@@ -441,7 +644,10 @@ def main(argv: list[str] | None = None) -> int:
 		if marker(f["kind"], f["subject"]) in existing:
 			print(f"CI_BUDGET_ISSUE kind={f['kind']} subject={f['subject']} action=exists")
 			continue
-		if cooldown_days > 0 and f["value"] < urgent_ratio * f["limit"]:
+		# Workflow-size findings skip the cooldown: urgent_ratio * 480,000 is
+		# above the 430,000-byte test ceiling, so holding one back would let
+		# the contract tests fail before a new issue is opened (#10166).
+		if f["kind"] != "workflow_size" and cooldown_days > 0 and f["value"] < urgent_ratio * f["limit"]:
 			if closed_issues is None:
 				try:
 					closed_issues = _gh([f"repos/{args.repo}/issues?state=closed&labels={LABEL}&sort=updated&direction=desc&per_page=50"]) or []

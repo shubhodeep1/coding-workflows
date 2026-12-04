@@ -258,6 +258,11 @@
 			"on_values": ["1", "yes", "on"]
 		},
 		{
+			"name": "FINAL_CI_DELTA_ENABLED",
+			"default": "true",
+			"stage": "A PR head's first final CI runs the delta suite its changes select (ci.yml input pr_delta, scripts/ci_main_delta.sh PR mode), with the full suite on any doubt and after a failed delta run (owner decision Q12 A). Empty means on in coding-workflows and off elsewhere; false dispatches the full suite."
+		},
+		{
 			"name": "FINAL_CI_FAILED_INFRA_RERUN_ENABLED",
 			"default": "true",
 			"stage": "When a final-CI run (CI [pr:<n>], attempt 1) fails only for an infrastructure reason (the runner-shutdown, action-resolution, checkout-fetch or abandoned-job classes of scripts/ci_cancelled_rerun.py, read by its class..."
@@ -271,6 +276,11 @@
 			"name": "FINAL_CI_MERGE_RESUME_ENABLED",
 			"default": "true",
 			"stage": "Final-CI merge resume. When a merge path's AUTO_MERGE_CHECKS_WAIT_MINUTES wait times out, the head gets a pending ai-review/final-ci-merge-pending commit status from the pipeline token and the PR gets ai:final-ci-merg..."
+		},
+		{
+			"name": "FINAL_CI_NOW_GREEN_MERGE_ENABLED",
+			"default": "true",
+			"stage": "An approved head whose failed final CI turned green goes to the deterministic-skip merge path (base-freshness check, final CI, merge lease, auto-merge) instead of ending the review run (issue #10183, review_autofix.yml gate)."
 		},
 		{
 			"name": "FINAL_CI_REFUSED_BASE_UPDATE_ENABLED",
@@ -463,6 +473,11 @@
 			"name": "MERGE_LEASE_REVOKE_ENABLED",
 			"default": "true",
 			"stage": "Merge-lease Phase 2: the merge-train tick revokes the lease from a holder that can no longer merge (draft, [skip ai] title, pipeline ai-review/head-gate failure, failed final CI, or idle; reasons revoked_*), grants a..."
+		},
+		{
+			"name": "MERGE_LEASE_SOURCE_ISSUE_GUARD_ENABLED",
+			"default": "true",
+			"stage": "Merge-lease tick skips and unlabels a waiter whose ai/issue-<n> source issue is closed as not planned (reason=source_issue_not_planned; one batched read per base; issue #10241); only false turns it off."
 		},
 		{
 			"name": "MERGE_RESOLVE_DELTA_REVIEW_ENABLED",
@@ -880,6 +895,16 @@
 			"stage": "Unblock judge reset and stall recovery dispatch review on an open implementation PR instead of posting /approved (unblock_judge.yml, orchestrate_poll.yml, issue #9809)."
 		},
 		{
+			"name": "UNBLOCK_REISSUE_OWN_PR_GUARD_ENABLED",
+			"default": "true",
+			"stage": "Unblock judge reads an issue's own open ai/issue-<n> PRs, refuses a reissue while one is green, lease-waiting or unreadable, and closes the others when a reissue goes ahead (unblock_judge.yml, orchestrate_poll.yml, issue #10241); only false turns it off."
+		},
+		{
+			"name": "UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED",
+			"default": "true",
+			"stage": "Unblock judge routes a trusted PR's fix-up to any open same-repository head except the default branch, stable, promote-candidate, orchestrator/project-<n> and protected branches, parks the PR instead of filing an unroutable fix-up, and parks an item whose hold waits on a blocked, escalated fix-up (unblock_judge.yml, issue #10383)."
+		},
+		{
 			"name": "UNBLOCK_FIXUP_DELIVERED_CLOSE_ENABLED",
 			"default": "true",
 			"stage": "When a fix-up the judge filed merged into the default branch through its ai/issue-<f> pull request, and that pull request changed every file a standalone, pipeline-authored ai:workflow-heal issue lists under ## Affect..."
@@ -1019,6 +1044,11 @@
 			"stage": "Enable the write-guard policy from .github/ai/write_guards.v1.json at the plan post-Codex workspace boundary, implement commit boundary, review-editor commit boundary, and validate fix/harness boundary."
 		},
 		{
+			"name": "FINAL_CI_INHERITED_FAILURE_ENABLED",
+			"default": "true",
+			"stage": "Keeps a pull request whose final CI run failed only on tests the base branch's own red CI run fails too out of review (ci.yml final-ci-failed job, scripts/review_final_ci_failed.sh); the review sweep's base sync re-tests it once the base is green. false sends such a failure back to review."
+		},
+		{
 			"name": "FINAL_CI_STALE_WORKFLOW_SYNC_ENABLED",
 			"default": "true",
 			"stage": "Turns on final ci stale workflow sync (added by open pull request #10103; listed before the merge so the registry tests pass on the merged tree); false turns that stage off."
@@ -1067,6 +1097,11 @@
 			"pending": true
 		},
 		{
+			"name": "PIPELINE_LOOP_VITALS_ENABLED",
+			"default": "true",
+			"stage": "Prints one PIPELINE_LOOP_VITALS log line per review sweep tick (scripts/pipeline_loop_vitals.py, called by scripts/review_final_ci_sweep.sh): pull requests in flight against PIPELINE_WIP_CAP, issues waiting, final CI and review runs and merges in the window. false prints nothing and makes no read."
+		},
+		{
 			"name": "RB_JUDGE_RED_CHECK_REPAIR_ENABLED",
 			"default": "true",
 			"stage": "Turns on rb judge red check repair (added by open pull request #10067; listed before the merge so the registry tests pass on the merged tree); false turns that stage off.",
@@ -1077,6 +1112,11 @@
 			"default": "true",
 			"stage": "Turns on red base approval hold (added by open pull request #9442; listed before the merge so the registry tests pass on the merged tree); false turns that stage off.",
 			"pending": true
+		},
+		{
+			"name": "REVIEW_CONVERGENCE_DOCS_ENABLED",
+			"default": "true",
+			"stage": "Applies the review convergence rule from round 1 to documentation-path findings (changelog.d/, agents.d/, docs/, README.md) in scripts/review_issue_ledger.sh, so a wording fix only one reviewer asked for does not move the head; false restores the earlier rounds."
 		},
 		{
 			"name": "REVIEW_CONVERGENCE_ENABLED",

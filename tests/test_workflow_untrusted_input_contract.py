@@ -6,11 +6,17 @@ from __future__ import annotations
 import os
 import re
 import subprocess
+import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import yaml
 
+
+# Moved review_autofix.yml step bodies live in scripts/review_autofix_step_*.sh
+# (#10166); read the workflow with them inlined again.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from review_autofix_step_scripts import expanded_implement_text, expanded_review_autofix_text  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 WORKFLOW_DIR = REPO_ROOT / ".github" / "workflows"
@@ -27,7 +33,15 @@ UNTRUSTED_EXPRESSION = re.compile(r"\$\{\{\s*(?:inputs|github\.event\.inputs)\."
 
 
 def _workflow(name: str) -> dict[str, object]:
-	document = yaml.safe_load((WORKFLOW_DIR / name).read_text(encoding="utf-8"))
+	# review_autofix.yml step bodies moved to scripts/ are inlined again (#10166),
+	# and so is implement.yml's "Run Codex implementation" body (#10409).
+	if name == "review_autofix.yml":
+		text = expanded_review_autofix_text()
+	elif name == "implement.yml":
+		text = expanded_implement_text()
+	else:
+		text = (WORKFLOW_DIR / name).read_text(encoding="utf-8")
+	document = yaml.safe_load(text)
 	assert isinstance(document, dict)
 	return document
 
@@ -106,11 +120,15 @@ def test_dispatch_inputs_are_bound_through_step_environments() -> None:
 			"REVIEW_TIMEOUT_INPUT",
 		},
 		("validate.yml", "validate", "Initialize workspace metadata"): {"TRACKING_ISSUE_INPUT"},
+		# Issue #10461: the referenced-plan fetch reads project_description only through env.
+		("orchestrate.yml", "orchestrate", "Fetch referenced plan"): {"PROJECT_DESCRIPTION"},
 	}
 	for location, names in expected.items():
 		environment = _step(*location).get("env")
 		assert isinstance(environment, dict)
 		assert names <= environment.keys()
+	fetch_run = _step("orchestrate.yml", "orchestrate", "Fetch referenced plan").get("run")
+	assert isinstance(fetch_run, str) and not UNTRUSTED_EXPRESSION.search(fetch_run)
 
 
 def test_shell_metacharacters_remain_literal_at_validation_boundaries() -> None:
@@ -506,7 +524,12 @@ def test_workflows_do_not_interpolate_secrets_into_remote_urls() -> None:
 	assert implement_push_env.get("GH_TOKEN") == "${{ secrets.GH_PAT }}"
 	review_push = _step("review_autofix.yml", "codex-agent", "Push all pending commits")
 	# The step sources its body from scripts/ (moved for the workflow size guard).
-	assert "review_autofix_step_push_pending_commits.sh" in str(review_push.get("run"))
+	# _workflow() inlines moved step bodies again (#10166), so the sourcing line
+	# is read from the workflow file as written.
+	raw_review_jobs = yaml.safe_load((WORKFLOW_DIR / "review_autofix.yml").read_text(encoding="utf-8"))["jobs"]
+	raw_review_push = [step for step in raw_review_jobs["codex-agent"]["steps"] if step.get("name") == "Push all pending commits"]
+	assert len(raw_review_push) == 1
+	assert "review_autofix_step_push_pending_commits.sh" in str(raw_review_push[0].get("run"))
 	review_push_body = (REPO_ROOT / "scripts" / "review_autofix_step_push_pending_commits.sh").read_text(encoding="utf-8")
 	assert ENV_BOUND_PUSH_URL in review_push_body
 	assert not (SECRET_IN_REMOTE_URL.search(review_push_body) or SECRET_IN_URL_AUTHORITY.search(review_push_body))
@@ -556,7 +579,7 @@ def test_attempt_journal_readers_append_after_dynamic_context_and_are_gated() ->
 	read = plan.index('python3 -B "${RUN_PLAN_CODEX_SUPPORT_DIR}/attempt_journal.py" render')
 	assert plan.index('cat "${PLANNING_CONTEXT_FILE}"') < read < plan.index('if [ "${HEAL_ROUTE:-false}" = true ]; then')
 	assert plan.rfind('if [ "${PERSIST_JOURNAL_ENABLED:-false}" = "true" ]', 0, read) > plan.index('cat "${PLANNING_CONTEXT_FILE}"')
-	implement = (WORKFLOW_DIR / "implement.yml").read_text(encoding="utf-8")
+	implement = expanded_implement_text()
 	append = implement.index('{ echo; cat "${RUNTIME_DIR}/attempt_journal.txt"; } >> "${CODEX_PROMPT_FILE}"')
 	assert implement.index('echo "=== AI MEMORY CONTEXT ==="') < implement.index('cat "${IMPLEMENTATION_CONTEXT_FILE}"\n          } > "${CODEX_PROMPT_FILE}"') < append
 	assert 'if [ "${PERSIST_JOURNAL_ENABLED:-false}" = "true" ] && [ -s "${RUNTIME_DIR}/attempt_journal.txt" ]; then' in implement
@@ -676,7 +699,8 @@ def _plan_journal_block() -> str:
 
 
 def _implement_journal_block() -> str:
-	text = (WORKFLOW_DIR / "implement.yml").read_text(encoding="utf-8")
+	# The editor step body lives in scripts/implement_step_run_codex_implementation.sh (#10409).
+	text = expanded_implement_text()
 	block = _block_between(text, '          if [ "${PERSIST_JOURNAL_ENABLED:-false}" = "true" ] && [ -s "${RUNTIME_DIR}/attempt_journal.txt" ]; then\n',
 		'          if [ "${HEAL_ROUTE:-false}" = true ]; then\n')
 	return "\n".join(line[10:] for line in block.splitlines()) + "\n"

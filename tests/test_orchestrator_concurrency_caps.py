@@ -61,6 +61,10 @@ mkdir -p extracted
 	echo
 	extract_fn 'phase_cap_running_for_state'
 	echo
+	extract_fn 'queue_backpressure_holds_dispatch'
+	echo
+	extract_fn 'queue_backpressure_holds_uncapped_stall_action'
+	echo
 	extract_fn 'phase_cap_can_dispatch'
 	echo
 	extract_fn 'phase_cap_note_dispatch'
@@ -397,7 +401,7 @@ def test_automation_path_replan_waits_for_planning_cap() -> None:
 			(REPO_ROOT / "scripts" / "files_touched_scope_guard.py").read_text(encoding="utf-8"), encoding="utf-8")
 		poller = POLLER_SCRIPT.read_text(encoding="utf-8").splitlines()
 		chunks = []
-		for name in ("phase_cap_running_for_state", "phase_cap_can_dispatch", "phase_cap_note_dispatch",
+		for name in ("phase_cap_running_for_state", "queue_backpressure_holds_dispatch", "phase_cap_can_dispatch", "phase_cap_note_dispatch",
 				"_plan_auto_approval_gate"):
 			start = next(i for i, line in enumerate(poller) if line.startswith(f"{name}()"))
 			end = next(i for i in range(start, len(poller)) if poller[i] == "}")
@@ -546,6 +550,8 @@ def _stall_arc_setup(tmp: Path) -> None:
 	parts = [
 		_stall_arc_global_decls(),
 		_stall_arc_extract_fn("_emit_actions_runs_source_line"),
+		# The loader restores the queued depth on its cached paths (Refs #9421).
+		_stall_arc_extract_fn("_actions_queued_total_from_cached_runs"),
 		_stall_arc_extract_fn("_load_actions_runs_cached"),
 		_stall_arc_extract_fn("_ensure_actions_runs_blob_has_self_run"),
 	]

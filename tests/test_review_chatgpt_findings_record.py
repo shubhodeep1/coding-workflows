@@ -799,7 +799,7 @@ def test_reviewer_findings_partial_flagged_by_match_is_unavailable(tmp_path: Pat
 	assert result.returncode == 0
 	lines = _findings_lines(result.stdout)
 	assert len(lines) == 3
-	assert all(line.endswith(" outcome=unavailable reason=flagged_by_missing") for line in lines)
+	assert all(line.endswith(" outcome=unavailable reason=flagged_by_missing issues=3 empty=0 unmatched=1") for line in lines)
 
 
 def test_reviewer_findings_unavailable_without_flagged_by(tmp_path: Path) -> None:
@@ -809,7 +809,7 @@ def test_reviewer_findings_unavailable_without_flagged_by(tmp_path: Path) -> Non
 	assert result.returncode == 0
 	lines = _findings_lines(result.stdout)
 	assert len(lines) == 3
-	assert all(line.endswith(" outcome=unavailable reason=flagged_by_missing") for line in lines)
+	assert all(line.endswith(" outcome=unavailable reason=flagged_by_missing issues=3 empty=1 unmatched=0") for line in lines)
 	assert output.exists()
 	assert "REVIEW_FINDINGS_RECORD: outcome=" in result.stdout
 
@@ -872,3 +872,54 @@ def test_reviewer_findings_emitter_failure_fails_open(tmp_path: Path, monkeypatc
 	assert SENTINEL not in out
 	assert output.exists()
 	assert "REVIEW_FINDINGS_RECORD: outcome=written" in out
+
+
+def test_reviewer_findings_flagged_by_missing_counts(tmp_path: Path) -> None:
+	# Refs #10378: the unavailable line carries issues/empty/unmatched counts
+	# over every non-folded issue, so an omitted FLAGGED_BY (empty) and an
+	# unmatched reviewer slug can be told apart.
+	no_002 = THREE_ISSUES_TEXT.replace("FLAGGED_BY: review_x-ai_grok-5\n", "")
+	cases = {
+		# Issue 002 has no FLAGGED_BY; issue 003 adds an unmatched reviewer_2.
+		"mixed": (
+			no_002.replace("FLAGGED_BY: google_gemini-4-pro\n", "FLAGGED_BY: google_gemini-4-pro, reviewer_2\n"),
+			" outcome=unavailable reason=flagged_by_missing issues=3 empty=1 unmatched=1",
+		),
+		# Only an unmatched token: the matched set is empty and unmatched is set.
+		"both": (
+			THREE_ISSUES_TEXT.replace("FLAGGED_BY: review_x-ai_grok-5\n", "FLAGGED_BY: reviewer_2\n"),
+			" outcome=unavailable reason=flagged_by_missing issues=3 empty=1 unmatched=1",
+		),
+		# Issue 004 folds into 003 (which has no FLAGGED_BY of its own), so it
+		# is not counted in issues and fills 003's matched set.
+		"folded": (
+			THREE_ISSUES_TEXT.replace("FLAGGED_BY: google_gemini-4-pro\n", "").replace("FLAGGED_BY: review_x-ai_grok-5\n", "")
+			+ "=== ISSUE 004 ===\nFILE: scripts/baz.sh\nLINES: 4\nFLAGGED_BY: anthropic_claude-opus-5\n"
+			"CLASSIFICATION: duplicate-of:003\n=== END ISSUE 004 ===\n",
+			" outcome=unavailable reason=flagged_by_missing issues=3 empty=1 unmatched=0",
+		),
+	}
+	for label, (text, ending) in cases.items():
+		case_dir = tmp_path / label
+		case_dir.mkdir()
+		env = _three_fixture(case_dir, issues_text=text)
+		output = Path(env["PREVIOUS_REVIEWS_DIR"]) / "review_findings_record.json"
+		result = _run(env, output)
+		assert result.returncode == 0, (label, result.stderr)
+		lines = _findings_lines(result.stdout)
+		assert len(lines) == 3, label
+		assert all(line.endswith(ending) for line in lines), (label, lines)
+		# The record on disk keeps schema v1 (the counts are log-only).
+		assert set(json.loads(output.read_text(encoding="utf-8"))) == TOP_LEVEL_KEYS
+
+	# Other unavailable reasons keep their exact form.
+	case_dir = tmp_path / "missing"
+	case_dir.mkdir()
+	env = _three_fixture(case_dir, issues_text=None)
+	output = Path(env["PREVIOUS_REVIEWS_DIR"]) / "review_findings_record.json"
+	result = _run(env, output)
+	assert result.returncode == 0
+	lines = _findings_lines(result.stdout)
+	assert len(lines) == 3
+	assert all(line.endswith(" outcome=unavailable reason=consolidator_missing") for line in lines)
+	assert not any("issues=" in line for line in lines)

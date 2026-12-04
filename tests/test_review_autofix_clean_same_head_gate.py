@@ -70,11 +70,15 @@ def _parser_script() -> str:
 	raise AssertionError("clean same-head parser heredoc not found")
 
 
-def _run_parser(tmp_path: Path, comments: object, *, head: str = HEAD, base: str = BASE, support: str = SUPPORT) -> tuple[int, dict[str, str]]:
+def _run_parser(tmp_path: Path, comments: object, *, head: str = HEAD, base: str = BASE, support: str = SUPPORT,
+		clean_skip: str | None = None) -> tuple[int, dict[str, str]]:
 	comments_file = tmp_path / "comments.json"
 	comments_file.write_text(comments if isinstance(comments, str) else json.dumps(comments), encoding="utf-8")
 	env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", CLEAN_MARKER_COMMENTS_FILE=str(comments_file), GATE_HEAD_SHA=head,
 		GATE_BASE_SHA=base, GATE_SUPPORT_SHA=support, GATE_PR_NUMBER="42", GATE_MARKER_AUTHOR_LOGIN=PIPELINE)
+	env.pop("GATE_SECURITY_PASS_CLEAN_SKIP", None)
+	if clean_skip is not None:
+		env["GATE_SECURITY_PASS_CLEAN_SKIP"] = clean_skip
 	result = subprocess.run([sys.executable, "-"], input=_parser_script(), env=env, text=True, capture_output=True, check=False)
 	return result.returncode, dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
 
@@ -136,8 +140,9 @@ def test_gate_script_wiring() -> None:
 def test_summary_script_appends_the_marker_last() -> None:
 	text = SUMMARY_SCRIPT.read_text(encoding="utf-8")
 	# Issue #10057 inserts the unreachable-findings section before the
-	# markers; the clean marker still comes last.
-	assert '-f body="$(cat "${PR_EDITOR_COMMENT_FILE}")${unreachable_summary_section}${sandbox_excluded_marker_suffix}${clean_marker_suffix}"' in text
+	# markers, and issue #10386 the withheld twin-parity section and its
+	# marker; the clean marker still comes last.
+	assert '-f body="$(cat "${PR_EDITOR_COMMENT_FILE}")${unreachable_summary_section}${claude_twin_section}${sandbox_excluded_marker_suffix}${claude_twin_marker_suffix}${clean_marker_suffix}"' in text
 	assert "AUTOFIX_CLEAN_MARKER_BASE_SHA:-" in text
 
 
@@ -204,11 +209,64 @@ def test_parser_partial_and_failure_markers_newer_than_the_marker_rearm(tmp_path
 	assert _run_parser(tmp_path, comments)[1]["decision"] == "candidate"
 
 
+def _pass_comment(status: str, *, comment_id: int = 14, created_at: str = "2026-11-06T13:00:00Z", author: str = PIPELINE,
+		head: str = HEAD) -> dict[str, object]:
+	return {"id": comment_id, "author_login": author, "author_type": "User", "created_at": created_at,
+		"body": f"Single-issue security pass: {status}\n\n<!-- ai:single-issue-security-pass:v1 status={status} head={head} cycle=1 -->"}
+
+
 def test_parser_newer_security_pass_result_rearms(tmp_path: Path) -> None:
 	for status in ("clean", "failed", "findings"):
 		comments = [_summary_comment(), {"id": 14, "author_login": PIPELINE, "author_type": "User", "created_at": "2026-11-06T13:00:00Z",
 			"body": f"Single-issue security pass: {status}\n\n<!-- ai:single-issue-security-pass:v1 status={status} head={HEAD} cycle=1 -->"}]
 		assert _run_parser(tmp_path, comments)[1]["reason"] == "newer_security_pass_result", status
+		# The clean exception (issue #10516) is off unless the shell turns it on.
+		assert _run_parser(tmp_path, comments, clean_skip="false")[1]["reason"] == "newer_security_pass_result", status
+		assert _run_parser(tmp_path, comments)[1]["security_pass_clean"] == "false", status
+	# Issue #10516: with the switch on, findings and failed still re-arm...
+	for status in ("failed", "findings"):
+		decision = _run_parser(tmp_path, [_summary_comment(), _pass_comment(status)], clean_skip="true")[1]
+		assert decision["decision"] == "no_skip" and decision["reason"] == "newer_security_pass_result", status
+		assert decision["security_pass_clean"] == "false", status
+	# ...and a newer trusted clean result for this head keeps the candidate.
+	decision = _run_parser(tmp_path, [_summary_comment(), _pass_comment("clean")], clean_skip="true")[1]
+	assert decision["decision"] == "candidate" and decision["reason"] == "none", decision
+	assert decision["security_pass_clean"] == "true"
+	# A pending marker that turned clean (older pending, newer clean) still counts.
+	decision = _run_parser(tmp_path, [_summary_comment(), _pass_comment("pending", comment_id=13, created_at="2026-11-06T12:00:00Z"),
+		_pass_comment("clean")], clean_skip="true")[1]
+	assert decision["security_pass_clean"] == "true", decision
+	rearm_cases = {
+		"newer_pending": [_summary_comment(), _pass_comment("clean"), _pass_comment("pending", comment_id=15, created_at="2026-11-06T14:00:00Z")],
+		"clean_then_findings": [_summary_comment(), _pass_comment("clean"), _pass_comment("findings", comment_id=15, created_at="2026-11-06T14:00:00Z")],
+		"findings_then_clean": [_summary_comment(), _pass_comment("findings", comment_id=13, created_at="2026-11-06T12:00:00Z"), _pass_comment("clean")],
+		"failed_then_clean": [_summary_comment(), _pass_comment("failed", comment_id=13, created_at="2026-11-06T12:00:00Z"), _pass_comment("clean")],
+	}
+	for name, comments in rearm_cases.items():
+		decision = _run_parser(tmp_path, comments, clean_skip="true")[1]
+		assert decision["decision"] == "no_skip" and decision["reason"] == "newer_security_pass_result", (name, decision)
+		assert decision["security_pass_clean"] == "false", name
+	# An untrusted clean marker is ignored by the pass check and re-arms as a human comment.
+	decision = _run_parser(tmp_path, [_summary_comment(), dict(_pass_comment("clean"), author_login="mallory")], clean_skip="true")[1]
+	assert decision["reason"] == "newer_human_comment" and decision["security_pass_clean"] == "false", decision
+	# A trusted clean marker for another head: plain candidate, no route.
+	decision = _run_parser(tmp_path, [_summary_comment(), _pass_comment("clean", head=OTHER_HEAD)], clean_skip="true")[1]
+	assert decision["decision"] == "candidate" and decision["security_pass_clean"] == "false", decision
+	# A clean result older than the clean review marker: plain candidate, no route.
+	decision = _run_parser(tmp_path, [_summary_comment(), _pass_comment("clean", created_at="2026-11-05T13:00:00Z")], clean_skip="true")[1]
+	assert decision["decision"] == "candidate" and decision["security_pass_clean"] == "false", decision
+	# Earlier and later invalidators still win over a newer clean result.
+	later_failure = {"id": 16, "author_login": PIPELINE, "author_type": "User", "created_at": "2026-11-06T14:00:00Z", "body": "**AI review/autofix failed**"}
+	later_human = {"id": 17, "author_login": "alice", "author_type": "User", "created_at": "2026-11-06T14:00:00Z", "body": "", "activity_only": True}
+	final_ci = {"id": 18, "author_login": "github-actions[bot]", "author_type": "Bot", "created_at": "2026-11-06T14:00:00Z",
+		"body": f"x\n<!-- ai:final-ci-failed:v1 pr=42 head={HEAD} -->"}
+	freshness = {"id": 5, "author_login": PIPELINE, "author_type": "User", "created_at": "2026-11-05T00:00:00Z",
+		"body": f"x\n<!-- ai:freshness-ci-failed:v1 pr=42 head={HEAD} -->"}
+	for extra, reason in ((later_failure, "newer_failure_marker"), (later_human, "newer_human_comment"),
+			(final_ci, "final_ci_failed"), (freshness, "freshness_ci_failed")):
+		decision = _run_parser(tmp_path, [_summary_comment(), _pass_comment("clean"), extra], clean_skip="true")[1]
+		assert decision["decision"] == "no_skip" and decision["reason"] == reason, (reason, decision)
+		assert decision["security_pass_clean"] == "false", reason
 	# A pending marker (posted by the same run), another head or an older result does not re-arm.
 	for body, created_at in ((f"x\n<!-- ai:single-issue-security-pass:v1 status=pending head={HEAD} cycle=1 -->", "2026-11-06T13:00:00Z"),
 			(f"x\n<!-- ai:single-issue-security-pass:v1 status=clean head={OTHER_HEAD} cycle=1 -->", "2026-11-06T13:00:00Z"),
@@ -334,7 +392,7 @@ if "/commits/" in endpoint and "/statuses" in endpoint:
 		sys.exit(1)
 	emit(fixture.get("statuses", []))
 if endpoint.endswith("/pulls/42/files"):
-	emit([{"filename": "scripts/tool.sh", "status": "modified"}])
+	emit(fixture.get("files", [{"filename": "scripts/tool.sh", "status": "modified"}]))
 sys.exit(2)
 '''
 
@@ -467,14 +525,126 @@ def test_gate_ignores_an_untrusted_clean_marker(tmp_path: Path) -> None:
 	assert _reviews_calls(calls) == 0
 
 
+def _security_pass_gate_fixture(status: str = "clean", *, author: str = PIPELINE, head: str = HEAD, **overrides: object) -> dict:
+	fixture = _gate_fixture(**overrides)
+	fixture["comments"].append({"id": 5, "user": {"login": author, "type": "User"}, "created_at": "2026-11-06T12:00:00Z",
+		"body": f"Single-issue security pass: {status}\n\n<!-- ai:single-issue-security-pass:v1 status={status} head={head} cycle=1 -->"})
+	return fixture
+
+
+# Env the clean-security-pass route needs (issue #10516): the skip job can run the pass.
+_CLEAN_PASS_ROUTE_ENV = {"SINGLE_ISSUE_SECURITY_PASS_ENABLED": "true", "DEFAULT_BRANCH": "main", "AUTOFIX_SKIP_RUNS_SECURITY_PASS": "true"}
+
+
 def test_gate_keeps_security_pass_results_and_rearms(tmp_path: Path) -> None:
-	fixture = _gate_fixture()
-	fixture["comments"].append({"id": 5, "user": {"login": PIPELINE, "type": "User"}, "created_at": "2026-11-06T12:00:00Z",
-		"body": f"Single-issue security pass: clean\n\n<!-- ai:single-issue-security-pass:v1 status=clean head={HEAD} cycle=1 -->"})
-	result, outputs, calls = _run_gate(tmp_path, fixture)
-	assert outputs["should_run"] == "true"
-	assert "outcome=no_skip reason=newer_security_pass_result" in result.stdout
-	assert _reviews_calls(calls) == 0
+	# Switch off (or unrecognised): a clean result re-arms exactly as before #10516.
+	for value in ("false", "FALSE", "maybe"):
+		result, outputs, calls = _run_gate(tmp_path, _security_pass_gate_fixture(), **_CLEAN_PASS_ROUTE_ENV,
+			REVIEW_SKIP_PANEL_AFTER_CLEAN_SECURITY_PASS_ENABLED=value)
+		assert outputs["should_run"] == "true", (value, result.stdout)
+		assert outputs["deterministic_skip"] == "false" and outputs["det_skip_security_pass"] == "false"
+		line = next(line for line in result.stdout.splitlines() if line.startswith("AUTOFIX_GATE_CLEAN_SAME_HEAD_CHECK "))
+		assert line == f"AUTOFIX_GATE_CLEAN_SAME_HEAD_CHECK outcome=no_skip reason=newer_security_pass_result pr=42 head_sha={HEAD} matching_markers=1 untrusted_markers=0 malformed_markers=0", line
+		assert _reviews_calls(calls) == 0
+		assert ("REVIEW_SKIP_PANEL_AFTER_CLEAN_SECURITY_PASS_ENABLED has an unrecognised value" in result.stdout) == (value == "maybe")
+	# Switch on: findings and failed results still re-arm the full review.
+	for status in ("findings", "failed"):
+		result, outputs, calls = _run_gate(tmp_path, _security_pass_gate_fixture(status), **_CLEAN_PASS_ROUTE_ENV)
+		assert outputs["should_run"] == "true" and outputs["deterministic_skip"] == "false", (status, result.stdout)
+		assert f"AUTOFIX_GATE_CLEAN_SAME_HEAD_CHECK outcome=no_skip reason=newer_security_pass_result pr=42 head_sha={HEAD} matching_markers=1" in result.stdout
+		assert "route_block=" not in result.stdout and _reviews_calls(calls) == 0
+
+
+def test_gate_security_pass_clean_routes_to_the_deterministic_skip_merge(tmp_path: Path) -> None:
+	# PR #10514 / #10462: the clean audit re-dispatched the review, which re-ran the panel.
+	result, outputs, calls = _run_gate(tmp_path, _security_pass_gate_fixture(), **_CLEAN_PASS_ROUTE_ENV)
+	assert result.returncode == 0, result.stderr
+	assert outputs["should_run"] == "false" and outputs["skip_reason"] == "security_pass_clean_same_head", result.stdout
+	assert outputs["deterministic_skip"] == "true" and outputs["det_skip_reason"] == "security_pass_clean_same_head"
+	assert outputs["det_skip_security_pass"] == "true"
+	pr_json = json.loads(outputs["det_skip_security_pass_pr_json"])
+	assert pr_json["head"]["sha"] == HEAD and pr_json["base"]["ref"] == "main"
+	assert (f"AUTOFIX_GATE_CLEAN_SAME_HEAD_CHECK outcome=skip reason=security_pass_clean_same_head pr=42 head_sha={HEAD} "
+		"marker_run=777 marker_comment_id=10 matching_markers=1") in result.stdout
+	assert f"AUTOFIX_GATE_SKIP reason=security_pass_clean_same_head pr=42 head_sha={HEAD} marker_run=777 marker_comment_id=10" in result.stdout
+	assert result.stdout.count("AUTOFIX_GATE_SKIP ") == 1
+	assert "AUTOFIX_GATE_DET_SKIP_SECURITY_PASS pr=42 candidate=security_pass_clean_same_head route=skip_job" in result.stdout
+	assert outputs["final_ci_repair"] == "false"
+	# The gate writes nothing and starts no second audit: the skip job's pass
+	# reads the clean marker and returns hold=false.
+	assert not any("POST" in call for call in calls)
+	assert not any(call[:2] == ["workflow", "run"] for call in calls)
+	assert _reviews_calls(calls) == 1
+
+
+def test_gate_security_pass_clean_rearms_for_untrusted_or_other_head(tmp_path: Path) -> None:
+	result, outputs, _ = _run_gate(tmp_path, _security_pass_gate_fixture(author="mallory"), **_CLEAN_PASS_ROUTE_ENV)
+	assert outputs["should_run"] == "true" and outputs["deterministic_skip"] == "false", result.stdout
+	assert "outcome=no_skip reason=newer_human_comment" in result.stdout
+	# A trusted clean audit of another head is not this head's audit: the plain
+	# clean_same_head skip (no merge route), as before #10516.
+	result, outputs, _ = _run_gate(tmp_path, _security_pass_gate_fixture(head=OTHER_HEAD), **_CLEAN_PASS_ROUTE_ENV)
+	assert outputs["skip_reason"] == "clean_same_head" and outputs["deterministic_skip"] == "false", result.stdout
+	assert "security_pass_clean_same_head" not in result.stdout
+
+
+def test_gate_security_pass_clean_keeps_the_other_invalidators(tmp_path: Path) -> None:
+	extras = {
+		"newer_failure_marker": {"id": 6, "user": {"login": PIPELINE, "type": "User"}, "created_at": "2026-11-06T13:00:00Z", "body": "**AI review/autofix failed**"},
+		"final_ci_failed": {"id": 7, "user": {"login": "github-actions[bot]", "type": "Bot"}, "created_at": "2026-11-06T13:00:00Z",
+			"body": f"x\n\n<!-- ai:final-ci-failed:v1 pr=42 head={HEAD} -->"},
+		"freshness_ci_failed": {"id": 4, "user": {"login": PIPELINE, "type": "User"}, "created_at": "2026-11-05T00:00:00Z",
+			"body": f"x\n<!-- ai:freshness-ci-failed:v1 pr=42 head={HEAD} -->"},
+		"newer_human_comment": {"id": 8, "user": {"login": "alice", "type": "User"}, "created_at": "2026-11-06T13:00:00Z", "body": "please look again"},
+	}
+	for reason, extra in extras.items():
+		fixture = _security_pass_gate_fixture()
+		fixture["comments"].append(extra)
+		result, outputs, _ = _run_gate(tmp_path, fixture, **_CLEAN_PASS_ROUTE_ENV)
+		assert outputs["should_run"] == "true", (reason, result.stdout)
+		assert outputs["skip_reason"] != "security_pass_clean_same_head" and outputs["deterministic_skip"] == "false", reason
+		assert f"AUTOFIX_GATE_CLEAN_SAME_HEAD_CHECK outcome=no_skip reason={reason} pr=42" in result.stdout, (reason, result.stdout)
+	fixture = _security_pass_gate_fixture(reviews=[{"id": 1, "user": {"login": "alice", "type": "User"}, "submitted_at": "2026-11-06T13:00:00Z", "state": "COMMENTED"}])
+	result, outputs, _ = _run_gate(tmp_path, fixture, **_CLEAN_PASS_ROUTE_ENV)
+	assert outputs["should_run"] == "true" and outputs["deterministic_skip"] == "false"
+	assert "AUTOFIX_GATE_CLEAN_SAME_HEAD_CHECK outcome=no_skip reason=newer_review pr=42" in result.stdout
+
+
+@pytest.mark.parametrize(("fixture_kwargs", "env", "block"), [
+	({"pr": {"labels": [{"name": "force-review"}]}}, {}, "force_review"),
+	# The clean pass dispatches with only pr_number: PR_TITLE is empty and the title comes from the PR read.
+	({"pr": {"title": "Test [force-review]"}}, {"PR_TITLE": ""}, "force_review"),
+	({"pr": {"mergeable_state": "dirty"}}, {}, "conflict"),
+	({"pr": {"head": {"ref": "ai-sync/stable", "sha": HEAD, "repo": {"full_name": "o/r"}}}}, {}, "workflow_sync_head"),
+	({}, {"SINGLE_ISSUE_SECURITY_PASS_ENABLED": "false"}, "security_pass_not_eligible"),
+	({"pr": {"base": {"ref": "release", "sha": BASE}}}, {}, "security_pass_not_eligible"),
+	({"pr": {"labels": [{"name": "e2e-smoke-test"}]}}, {}, "security_pass_not_eligible"),
+	({}, {"AUTOFIX_SKIP_RUNS_SECURITY_PASS": "false"}, "skip_job_pass_off"),
+	({"pr": {"labels": [{"name": "ai:security-pass-failed"}]}}, {}, "security_pass_failed"),
+], ids=["force_review_label", "force_review_title", "conflict", "workflow_sync_head", "pass_disabled", "other_base", "smoke", "skip_job_pass_off",
+	"security_pass_failed"])
+def test_gate_security_pass_clean_not_routed_when_blocked(tmp_path: Path, fixture_kwargs: dict, env: dict, block: str) -> None:
+	result, outputs, _ = _run_gate(tmp_path, _security_pass_gate_fixture(**fixture_kwargs), **{**_CLEAN_PASS_ROUTE_ENV, **env})
+	assert outputs["should_run"] == "true", result.stdout + result.stderr
+	assert outputs["skip_reason"] != "security_pass_clean_same_head"
+	assert f"AUTOFIX_GATE_CLEAN_SAME_HEAD_CHECK outcome=no_skip reason=newer_security_pass_result pr=42 head_sha={HEAD} " in result.stdout
+	assert f" route_block={block}" in result.stdout, result.stdout
+	assert "outcome=skip reason=security_pass_clean_same_head" not in result.stdout
+
+
+def test_security_pass_clean_switch_wiring() -> None:
+	raw = WORKFLOW.read_text(encoding="utf-8")
+	evaluate = _step_text(raw, "Evaluate review gate")
+	assert ("          REVIEW_SKIP_PANEL_AFTER_CLEAN_SECURITY_PASS_ENABLED: "
+		"${{ vars.REVIEW_SKIP_PANEL_AFTER_CLEAN_SECURITY_PASS_ENABLED || 'true' }}\n") in evaluate
+	script = GATE_SCRIPT.read_text(encoding="utf-8")
+	assert '"${REVIEW_SKIP_PANEL_AFTER_CLEAN_SECURITY_PASS_ENABLED:-true}"' in script
+	# The route is applied after the deterministic-skip initialisation.
+	init = script.index('DET_SKIP_SECURITY_PASS_REQUIRED="false"\n')
+	apply = script.index('if [ "${clean_same_head_security_pass_route}" = "true" ]; then')
+	assert init < apply < script.index('FORCE_REVIEW="false"', init)
+	readme = README.read_text(encoding="utf-8")
+	assert re.search(r"^\| `REVIEW_SKIP_PANEL_AFTER_CLEAN_SECURITY_PASS_ENABLED` \| No \| `true` \|", readme, re.MULTILINE)
 
 
 def test_gate_freshness_ci_failed_marker_rearms(tmp_path: Path) -> None:
@@ -924,6 +1094,162 @@ def test_gate_final_ci_now_green_needs_a_pipeline_head_gate_success(tmp_path: Pa
 	assert outputs["should_run"] == "true" and outputs["final_ci_repair"] == "false"
 	assert "reason=head_gate_not_success state=pending" in result.stdout
 	assert "final_ci_now_green" not in result.stdout
+
+
+# Issue #10183: a now-green approved head goes to the deterministic-skip merge
+# path instead of ending the run. Replays PR #10021: hand-back marker at
+# 08:37:53, ci/final success (a re-run) at 09:15:13, head gate success.
+_NOW_GREEN_MARKER_AT = "2026-11-26T08:37:53Z"
+_NOW_GREEN_STATUSES = [_ci_final("success", "2026-11-26T09:15:13Z"), _HEAD_GATE_SUCCESS, _ci_final("failure", "2026-11-26T08:23:49Z")]
+
+
+def _now_green_fixture(*, labels: list[str] | None = None, mergeable: object = True, mergeable_state: str = "clean") -> dict:
+	fixture = _repair_fixture(statuses=list(_NOW_GREEN_STATUSES))
+	for comment in fixture["comments"]:
+		if comment["id"] == 40:
+			comment["created_at"] = _NOW_GREEN_MARKER_AT
+	fixture["pr"]["labels"] = [{"name": name} for name in (labels or [])]
+	fixture["pr"]["mergeable"] = mergeable
+	fixture["pr"]["mergeable_state"] = mergeable_state
+	return fixture
+
+
+def _now_green_old_end(outputs: dict[str, str]) -> None:
+	assert outputs["should_run"] == "false" and outputs["skip_reason"] == "final_ci_now_green"
+	assert outputs["deterministic_skip"] == "false" and outputs["det_skip_reason"] == ""
+	assert outputs["final_ci_repair"] == "false"
+
+
+def test_gate_final_ci_now_green_routes_to_the_deterministic_skip_merge(tmp_path: Path) -> None:
+	result, outputs, calls = _run_gate(tmp_path, _now_green_fixture(), SINGLE_ISSUE_SECURITY_PASS_ENABLED="false")
+	assert outputs["should_run"] == "false" and outputs["skip_reason"] == "final_ci_now_green", result.stdout + result.stderr
+	assert outputs["deterministic_skip"] == "true" and outputs["det_skip_reason"] == "final_ci_now_green", result.stdout
+	assert outputs["final_ci_repair"] == "false" and outputs["final_ci_repair_attempt"] == ""
+	assert f"FINAL_CI_REPAIR pr=42 head={HEAD} outcome=skipped reason=final_ci_now_green" in result.stdout
+	assert f"FINAL_CI_NOW_GREEN_MERGE pr=42 head={HEAD} outcome=routed det_skip_reason=final_ci_now_green" in result.stdout
+	assert "outcome=selected" not in result.stdout
+	assert result.stdout.count("AUTOFIX_GATE_SKIP ") == 1
+	assert _statuses_calls(calls) == 1
+
+
+@pytest.mark.parametrize("value", ["false", "FALSE", "maybe"])
+def test_gate_final_ci_now_green_merge_switch_off_keeps_the_old_end(tmp_path: Path, value: str) -> None:
+	result, outputs, _ = _run_gate(tmp_path, _now_green_fixture(), FINAL_CI_NOW_GREEN_MERGE_ENABLED=value)
+	_now_green_old_end(outputs)
+	assert f"FINAL_CI_NOW_GREEN_MERGE pr=42 head={HEAD} outcome=not_routed reason=disabled" in result.stdout, result.stdout
+	assert f"FINAL_CI_REPAIR pr=42 head={HEAD} outcome=skipped reason=final_ci_now_green" in result.stdout
+	warning = "FINAL_CI_NOW_GREEN_MERGE_ENABLED has an unrecognised value" in result.stdout
+	assert warning == (value == "maybe")
+
+
+_SECURITY_PASS_ENV = {"SINGLE_ISSUE_SECURITY_PASS_ENABLED": "true", "DEFAULT_BRANCH": "main"}
+
+
+@pytest.mark.parametrize(("fixture_kwargs", "env", "reason"), [
+	({"mergeable": False, "mergeable_state": "dirty"}, {}, "reason=conflict"),
+	({"mergeable_state": "dirty"}, {}, "reason=conflict"),
+	({"labels": ["force-review"]}, {}, "reason=force_review"),
+	({}, {**_SECURITY_PASS_ENV, "AUTOFIX_SKIP_RUNS_SECURITY_PASS": "false"}, "reason=security_pass detail=skip_job_pass_off"),
+	({"labels": ["ai:security-pass-failed"]}, {**_SECURITY_PASS_ENV, "AUTOFIX_SKIP_RUNS_SECURITY_PASS": "true"},
+		"reason=security_pass detail=security_pass_failed"),
+], ids=["conflict", "dirty_state", "force_review", "security_pass_off", "security_pass_failed"])
+def test_gate_final_ci_now_green_not_routed_when_blocked(tmp_path: Path, fixture_kwargs: dict, env: dict, reason: str) -> None:
+	env = {"SINGLE_ISSUE_SECURITY_PASS_ENABLED": "false", **env}
+	result, outputs, _ = _run_gate(tmp_path, _now_green_fixture(**fixture_kwargs), **env)
+	_now_green_old_end(outputs)
+	assert f"FINAL_CI_NOW_GREEN_MERGE pr=42 head={HEAD} outcome=not_routed {reason}" in result.stdout, result.stdout + result.stderr
+	assert "outcome=routed" not in result.stdout
+
+
+def test_gate_final_ci_now_green_routes_with_the_skip_job_security_pass(tmp_path: Path) -> None:
+	result, outputs, _ = _run_gate(tmp_path, _now_green_fixture(), **_SECURITY_PASS_ENV, AUTOFIX_SKIP_RUNS_SECURITY_PASS="true")
+	assert outputs["deterministic_skip"] == "true" and outputs["det_skip_reason"] == "final_ci_now_green", result.stdout + result.stderr
+	assert outputs["should_run"] == "false" and outputs["final_ci_repair"] == "false"
+	assert outputs["det_skip_security_pass"] == "true"
+	pr_json = json.loads(outputs["det_skip_security_pass_pr_json"])
+	assert pr_json["head"]["sha"] == HEAD and pr_json["base"]["ref"] == "main"
+	assert "AUTOFIX_GATE_DET_SKIP_SECURITY_PASS pr=42 candidate=final_ci_now_green route=skip_job" in result.stdout
+
+
+def test_gate_final_ci_now_green_routes_a_generated_chore_without_the_security_pass(tmp_path: Path) -> None:
+	# A generated chore PR carries no code to audit: like the doc-only /
+	# small-diff path, the now-green route neither holds it for the pass nor
+	# asks the skip job to run one.
+	fixture = _now_green_fixture()
+	fixture["pr"]["head"]["ref"] = "auto/workflow-log-analysis-report-123-1"
+	fixture["pr"]["user"] = {"login": PIPELINE, "type": "User"}
+	fixture["files"] = [{"filename": "analysis/workflow-optimization-2026-11-26.md", "status": "added"}]
+	result, outputs, _ = _run_gate(tmp_path, fixture, **_SECURITY_PASS_ENV, AUTOFIX_SKIP_RUNS_SECURITY_PASS="false")
+	assert "AUTOFIX_GATE_GENERATED_CHORE pr=42 kind=workflow_log_analysis_report outcome=skip_candidate" in result.stdout, result.stdout + result.stderr
+	assert outputs["should_run"] == "false" and outputs["skip_reason"] == "final_ci_now_green", result.stdout
+	assert outputs["deterministic_skip"] == "true" and outputs["det_skip_reason"] == "final_ci_now_green", result.stdout
+	assert outputs.get("det_skip_security_pass", "false") != "true"
+	assert f"FINAL_CI_NOW_GREEN_MERGE pr=42 head={HEAD} outcome=routed det_skip_reason=final_ci_now_green" in result.stdout
+
+
+def test_gate_final_ci_now_green_generated_chore_skips_the_pass_with_the_skip_job_pass_on(tmp_path: Path) -> None:
+	# With AUTOFIX_SKIP_RUNS_SECURITY_PASS=true the gate always writes
+	# det_skip_security_pass, so this run shows the chore is not handed a pass.
+	fixture = _now_green_fixture()
+	fixture["pr"]["head"]["ref"] = "auto/workflow-log-analysis-report-123-1"
+	fixture["pr"]["user"] = {"login": PIPELINE, "type": "User"}
+	fixture["files"] = [{"filename": "analysis/workflow-optimization-2026-11-26.md", "status": "added"}]
+	result, outputs, _ = _run_gate(tmp_path, fixture, **_SECURITY_PASS_ENV, AUTOFIX_SKIP_RUNS_SECURITY_PASS="true")
+	assert outputs["deterministic_skip"] == "true" and outputs["det_skip_reason"] == "final_ci_now_green", result.stdout + result.stderr
+	assert outputs["det_skip_security_pass"] == "false"
+	assert "AUTOFIX_GATE_DET_SKIP_SECURITY_PASS" not in result.stdout
+
+
+def test_gate_final_ci_now_green_generated_chore_clears_a_stale_pass_flag_from_the_freshness_path(tmp_path: Path) -> None:
+	# Production path: HEAD_GATE_HELPER_VERIFIED=true lets the freshness-sync
+	# fast path set DET_SKIP_SECURITY_PASS_REQUIRED before its helper fails
+	# (no ai:merge-base-sync:v1 marker). The chore exemption must still hold.
+	_stage_head_gate_src(tmp_path)
+	fixture = _now_green_fixture()
+	fixture["pr"]["head"]["ref"] = "auto/workflow-log-analysis-report-123-1"
+	fixture["pr"]["user"] = {"login": PIPELINE, "type": "User"}
+	fixture["files"] = [{"filename": "analysis/workflow-optimization-2026-11-26.md", "status": "added"}]
+	result, outputs, _ = _run_gate(tmp_path, fixture, **_SECURITY_PASS_ENV, AUTOFIX_SKIP_RUNS_SECURITY_PASS="true",
+		HEAD_GATE_HELPER_VERIFIED="true", GH_RETRY_MAX_ATTEMPTS="1")
+	assert outputs["deterministic_skip"] == "true" and outputs["det_skip_reason"] == "final_ci_now_green", result.stdout + result.stderr
+	assert outputs["det_skip_security_pass"] == "false", result.stdout
+	assert "AUTOFIX_GATE_DET_SKIP_SECURITY_PASS " not in result.stdout
+
+
+def test_gate_final_ci_now_green_keeps_the_pass_for_a_non_chore_on_the_freshness_path(tmp_path: Path) -> None:
+	_stage_head_gate_src(tmp_path)
+	result, outputs, _ = _run_gate(tmp_path, _now_green_fixture(), **_SECURITY_PASS_ENV, AUTOFIX_SKIP_RUNS_SECURITY_PASS="true",
+		HEAD_GATE_HELPER_VERIFIED="true", GH_RETRY_MAX_ATTEMPTS="1")
+	assert outputs["deterministic_skip"] == "true" and outputs["det_skip_reason"] == "final_ci_now_green", result.stdout + result.stderr
+	assert outputs["det_skip_security_pass"] == "true", result.stdout
+
+
+def _job_block(text: str, job: str) -> str:
+	match = re.search(rf"^  {re.escape(job)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)", text, re.M | re.S)
+	assert match, job
+	return match.group(1)
+
+
+def test_deterministic_skip_merge_job_accepts_final_ci_now_green() -> None:
+	text = WORKFLOW.read_text(encoding="utf-8")
+	job = _job_block(text, "deterministic-skip-merge")
+	job_if = re.search(r"^    if: (.+)$", job, re.M)
+	assert job_if and job_if.group(1).strip() == "${{ needs.gate.outputs.deterministic_skip == 'true' && needs.gate.outputs.activation_log_fast_path != 'true' }}"  # #10489
+	# No DET_SKIP_REASON allowlist: the only reason-specific branch is the
+	# freshness_sync failed-CI redispatch, so final_ci_now_green takes the
+	# generic freshness / lease / required-checks / merge path.
+	comparisons = re.findall(r'"\$\{DET_SKIP_REASON[^}]*\}"\s*!?=\s*"([^"]*)"', job)
+	assert comparisons == ["freshness_sync"]
+	assert not re.search(r"case\s+\"?\$\{?DET_SKIP_REASON", job)
+	gate_job = _job_block(text, "gate")
+	assert "FINAL_CI_NOW_GREEN_MERGE_ENABLED: ${{ vars.FINAL_CI_NOW_GREEN_MERGE_ENABLED || 'true' }}" in gate_job
+	script = GATE_SCRIPT.read_text(encoding="utf-8")
+	branch = script.split('echo "AUTOFIX_GATE_SKIP reason=final_ci_now_green ', 1)[1].split("elif", 1)[0]
+	assert "gate_final_ci_now_green_merge_route || true" in branch
+	assert "${FINAL_CI_NOW_GREEN_MERGE_ENABLED:-true}" in script
+	registry = json.loads((REPO_ROOT / "scripts" / "stage_switches.json").read_text(encoding="utf-8"))
+	entry = next(entry for entry in registry["switches"] if entry["name"] == "FINAL_CI_NOW_GREEN_MERGE_ENABLED")
+	assert entry["default"] == "true"
 
 
 # ---------------------------------------------------------------------------

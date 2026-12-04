@@ -3644,3 +3644,30 @@ def test_both_tick_loops_route_judge_decision_grants_to_the_judge() -> None:
 		assert f'{fn_var}="_mt_dispatch_rb_judge"' in text
 		assert f'if "${{{fn_var}}}" ' in text
 	assert text.count('gate=judge_decision"') == 2
+
+
+def test_multi_tick_redispatches_kept_holders_before_the_slot_check() -> None:
+	"""Issue #10571: a holder that waited on an earlier holder
+	(`outcome=wait reason=holder_shares_paths`, no wait label) is re-dispatched
+	by the tick. The call sits after the `outcome=held` loop and before the
+	`tm_count < tm_max` return, so it also runs when every slot is taken, and
+	the switch defaults to `true` in the helper itself (CLAUDE.md section 8)."""
+	text = SCRIPT.read_text()
+	fn = text[text.index("_mt_merge_lease_tick_multi()\n{"):]
+	fn = fn[:fn.index("\n}\n")]
+	held = fn.index('mode=tick outcome=held reason=${tm_held_why} holders=${tm_count}"')
+	call = fn.index('_mt_merge_lease_holder_redispatch "${tm_base}" "${tm_rows}"')
+	slot = fn.index('[ "${tm_count}" -lt "${tm_max}" ] || return 0')
+	assert held < call < slot
+	assert fn[call:slot].count("|| return 0") == 1
+	switch = text[text.index("_mt_merge_lease_holder_redispatch_on()\n{"):]
+	switch = switch[:switch.index("\n}\n")]
+	assert '"${MERGE_LEASE_HOLDER_REDISPATCH_ENABLED:-true}" = "true"' in switch
+	assert "declare -F _merge_lease_redispatch_block" in switch
+	helper = text[text.index("_mt_merge_lease_holder_redispatch()\n{"):]
+	helper = helper[:helper.index("\n}\n")]
+	# Marker write (compare-and-swap) before the dispatch.
+	assert helper.index('_merge_lease_write_holders "${rd_base}" "${rd_rows}"') < helper.index('_mt_dispatch_review "${rd_h}"')
+	for token in ("already_dispatched", "head_gate_not_success", "runs_active", "still_blocked",
+			"dispatch_failed", "blocker_left"):
+		assert token in helper, token

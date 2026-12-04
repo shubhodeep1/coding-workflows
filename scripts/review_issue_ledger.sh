@@ -359,6 +359,7 @@ write_current_entry()
 	local unreachable_reason="${12:-}"
 	local unreachable_security="${13:-}"
 	local unreachable_followup="${14:-}"
+	local convergence_value="${15:--}"
 	{
 		echo "=== ENTRY ${issue_id} ==="
 		echo "FILE: ${file_path}"
@@ -375,6 +376,11 @@ write_current_entry()
 			echo "UNREACHABLE_REASON: ${unreachable_reason:-unknown}"
 			echo "UNREACHABLE_SECURITY: ${unreachable_security:-false}"
 			echo "UNREACHABLE_FOLLOWUP: ${unreachable_followup:-pending}"
+		fi
+		if [ -n "${convergence_value}" ] && [ "${convergence_value}" != "-" ]; then
+			echo "CONVERGENCE: advisory-lone"
+			echo "CONVERGENCE_ROUND: ${convergence_value%%|*}"
+			echo "CONVERGENCE_REVIEWERS: ${convergence_value#*|}"
 		fi
 		echo "EDITOR_OUTCOMES:"
 		while IFS= read -r outcome_line || [ -n "${outcome_line}" ]; do
@@ -403,7 +409,7 @@ parse_prior_ledger()
 		function dash(v) {
 			return (v == "") ? "-" : v
 		}
-		function flush_entry(    encoded_outcomes) {
+		function flush_entry(    encoded_outcomes, conv) {
 			if (entry_id == "") {
 				return
 			}
@@ -416,7 +422,17 @@ parse_prior_ledger()
 			gsub(/\\/, "\\\\", encoded_outcomes)
 			gsub(/\t/, "\\t", encoded_outcomes)
 			gsub(/\n/, "\\n", encoded_outcomes)
-			print entry_id "\t" file "\t" lines "\t" lens "\t" severity "\t" status "\t" first_seen "\t" last_seen "\t" persist_count "\t" dash(u_reason) "\t" dash(u_security) "\t" dash(u_followup) "\t" encoded_outcomes >> out_file
+			# Convergence column (issue #10056) is never empty, so tab-IFS
+			# reads cannot shift the outcomes column.
+			conv = "-"
+			if (conv_flag == "advisory-lone" && conv_round ~ /^[0-9]+$/) {
+				gsub(/[^A-Za-z0-9_.,-]/, "", conv_reviewers)
+				if (conv_reviewers == "") {
+					conv_reviewers = "none"
+				}
+				conv = conv_round "|" conv_reviewers
+			}
+			print entry_id "\t" file "\t" lines "\t" lens "\t" severity "\t" status "\t" first_seen "\t" last_seen "\t" persist_count "\t" dash(u_reason) "\t" dash(u_security) "\t" dash(u_followup) "\t" conv "\t" encoded_outcomes >> out_file
 		}
 		BEGIN {
 			err = 0
@@ -498,6 +514,9 @@ parse_prior_ledger()
 				u_security = ""
 				u_followup = ""
 				in_editor_outcomes = 0
+				conv_flag = ""
+				conv_round = ""
+				conv_reviewers = ""
 				next
 			}
 			if (line ~ /^=== END ENTRY ===$/) {
@@ -558,6 +577,21 @@ parse_prior_ledger()
 			}
 			if (line ~ /^UNREACHABLE_FOLLOWUP:[[:space:]]*/) {
 				u_followup = trim(substr(line, index(line, ":") + 1))
+				in_editor_outcomes = 0
+				next
+			}
+			if (line ~ /^CONVERGENCE:[[:space:]]*/) {
+				conv_flag = trim(substr(line, index(line, ":") + 1))
+				in_editor_outcomes = 0
+				next
+			}
+			if (line ~ /^CONVERGENCE_ROUND:[[:space:]]*/) {
+				conv_round = trim(substr(line, index(line, ":") + 1))
+				in_editor_outcomes = 0
+				next
+			}
+			if (line ~ /^CONVERGENCE_REVIEWERS:[[:space:]]*/) {
+				conv_reviewers = trim(substr(line, index(line, ":") + 1))
 				in_editor_outcomes = 0
 				next
 			}
@@ -770,6 +804,743 @@ rewrite_review_issues_without_residuals()
 	' "${review_issues_file}" > "${out_file}"
 }
 
+# ── Review convergence rule (issue #10056) ─────────────────────────
+# From round REVIEW_CONVERGENCE_FROM_ROUND (default 3) on, a consolidated
+# finding blocks only when REVIEW_CONVERGENCE_MIN_REVIEWERS (default 2) or
+# more reviewer files support it, it carries a FLOOR_CRITICAL_KEYWORD:* floor
+# tag on the same file within +/-3 lines, or its LENS is a security lens
+# (lens 1 or lens 9 of prompts/review-consolidator.txt). Any other
+# must-fix / nice-to-have / unclassified finding is reclassified
+# `advisory-lone`: it stays in the ledger, the PR comment and the judge notes
+# but the editor gets only an ADVISORY stub. FLOOR_HIGH_CONFIDENCE and
+# FLOOR_MULTI_REVIEWER never exempt (operator decision AD-1 / AD-2).
+# The reviewer count comes from the reviewer bundle's per-file sections, never
+# from the consolidator's FLAGGED_BY claim alone. REVIEW_CONVERGENCE_ENABLED=false
+# skips every step below (no file, no log line).
+# Documentation findings (REVIEW_CONVERGENCE_DOCS_ENABLED, default true): the
+# same rule applies from round 1 to a finding whose FILE is a documentation
+# path (changelog.d/, agents.d/, docs/, or README.md). A wording fix there
+# that only one reviewer asked for moved the head, and with it a reviewer
+# panel, a security audit and a full CI run (PR #10462, rounds 1 and 2). Code,
+# workflow, prompt and instruction files keep REVIEW_CONVERGENCE_FROM_ROUND;
+# the security-lens, floor-tag and two-reviewer exemptions apply unchanged.
+# When it demotes a finding in a round below REVIEW_CONVERGENCE_FROM_ROUND, the
+# log line reports applied=0 reason=docs_only; otherwise that round still
+# reports reason=disabled_round.
+review_convergence_load_config()
+{
+	local enabled_raw from_raw min_raw count_raw
+	enabled_raw="$(printf '%s' "${REVIEW_CONVERGENCE_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')"
+	case "${enabled_raw}" in
+		0|false|no|off)
+			REVIEW_CONVERGENCE_ON=0
+			;;
+		*)
+			REVIEW_CONVERGENCE_ON=1
+			;;
+	esac
+	local docs_raw
+	docs_raw="$(printf '%s' "${REVIEW_CONVERGENCE_DOCS_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')"
+	case "${docs_raw}" in
+		0|false|no|off)
+			REVIEW_CONVERGENCE_DOCS_ON=0
+			;;
+		*)
+			REVIEW_CONVERGENCE_DOCS_ON=1
+			;;
+	esac
+	from_raw="${REVIEW_CONVERGENCE_FROM_ROUND:-3}"
+	if [[ "${from_raw}" =~ ^[2-5]$ ]]; then
+		REVIEW_CONVERGENCE_FROM="${from_raw}"
+	else
+		REVIEW_CONVERGENCE_FROM=3
+	fi
+	min_raw="${REVIEW_CONVERGENCE_MIN_REVIEWERS:-2}"
+	if [[ "${min_raw}" =~ ^[0-9]{1,3}$ ]] && [ "$((10#${min_raw}))" -ge 2 ]; then
+		REVIEW_CONVERGENCE_MIN="$((10#${min_raw}))"
+	else
+		REVIEW_CONVERGENCE_MIN=2
+	fi
+	# Round = autofix commits already counted toward MAX_AUTOFIX_ITERATIONS
+	# (the retrigger_guard step output) plus one; the script's own ITERATION
+	# (AUTOFIX_ITERATION) is the fallback when the step env is absent.
+	count_raw="${REVIEW_CONVERGENCE_AUTOFIX_COUNT:-}"
+	if [[ "${count_raw}" =~ ^[0-9]{1,6}$ ]]; then
+		REVIEW_CONVERGENCE_ROUND="$((10#${count_raw} + 1))"
+	else
+		REVIEW_CONVERGENCE_ROUND="${ITERATION}"
+	fi
+	REVIEW_CONVERGENCE_ADVISORY_FILE="${REVIEW_CONVERGENCE_ADVISORY_FILE:-${RUNTIME_DIR}/review_convergence_advisory.txt}"
+	REVIEWER_BUNDLE_FILE="${REVIEWER_BUNDLE_FILE:-${RUNTIME_DIR}/reviewer_bundle.txt}"
+}
+
+review_convergence_log()
+{
+	local blocking="$1" advisory="$2" applied="$3" reason="$4" outcome="continue"
+	# A failed classification applied nothing and every finding still blocks,
+	# so it never reports an approval.
+	if [ "${blocking}" = "0" ] && [ "${reason}" != "error" ]; then
+		outcome="approve"
+	fi
+	printf 'REVIEW_CONVERGENCE pr=%s round=%s blocking=%s advisory_lone=%s outcome=%s applied=%s reason=%s\n' \
+		"${PR_NUMBER}" "${REVIEW_CONVERGENCE_ROUND}" "${blocking}" "${advisory}" "${outcome}" "${applied}" "${reason}" >&2
+}
+
+review_convergence_classify()
+{
+	if [ "${REVIEW_CONVERGENCE_ON}" != "1" ]; then
+		return 0
+	fi
+	local conv_tmp_dir bundle_in floor_in issues_in force_reason="" stats_line
+	local conv_blocking conv_advisory conv_applied conv_reason
+	mkdir -p "$(dirname "${REVIEW_CONVERGENCE_ADVISORY_FILE}")"
+	: > "${REVIEW_CONVERGENCE_ADVISORY_FILE}"
+	bundle_in="${REVIEWER_BUNDLE_FILE}"
+	floor_in="${FLOOR_TAGS_FILE}"
+	issues_in="${REVIEW_ISSUES_FILE}"
+	# A missing input never relaxes the rule: findings stay blocking.
+	if [ ! -f "${bundle_in}" ] || [ ! -r "${bundle_in}" ]; then
+		bundle_in="/dev/null"
+		force_reason="input_unavailable"
+	fi
+	if [ ! -f "${floor_in}" ] || [ ! -r "${floor_in}" ]; then
+		floor_in="/dev/null"
+		force_reason="input_unavailable"
+	fi
+	if [ ! -f "${issues_in}" ] || [ ! -r "${issues_in}" ]; then
+		issues_in="/dev/null"
+	fi
+	if ! conv_tmp_dir="$(mktemp -d)"; then
+		review_convergence_log 0 0 0 error
+		return 0
+	fi
+	if ! gawk -v apply_round="${REVIEW_CONVERGENCE_ROUND}" -v from_round="${REVIEW_CONVERGENCE_FROM}" \
+		-v min_reviewers="${REVIEW_CONVERGENCE_MIN}" -v tolerance=3 -v force_reason="${force_reason}" \
+		-v docs_on="${REVIEW_CONVERGENCE_DOCS_ON}" \
+		-v adv_out="${conv_tmp_dir}/advisory.tsv" -v stats_out="${conv_tmp_dir}/stats.txt" '
+		function trim(s) {
+			sub(/^[[:space:]]+/, "", s)
+			sub(/[[:space:]]+$/, "", s)
+			return s
+		}
+		function norm_path(p) {
+			p = trim(p)
+			gsub(/[`"\047]/, "", p)
+			sub(/^\.\//, "", p)
+			return p
+		}
+		function norm_text(s) {
+			s = tolower(s)
+			gsub(/[[:space:]]+/, " ", s)
+			return trim(s)
+		}
+		function clean_field(s, maxlen) {
+			gsub(/[[:cntrl:]]/, " ", s)
+			gsub(/[`@<>]/, "", s)
+			gsub(/[[:space:]]+/, " ", s)
+			s = trim(s)
+			if (maxlen > 0 && length(s) > maxlen) {
+				s = substr(s, 1, maxlen)
+				# Never leave a cut UTF-8 sequence at the end.
+				sub(/[\300-\377][\200-\277]*$/, "", s)
+			}
+			return s
+		}
+		function clean_name(s) {
+			gsub(/[^A-Za-z0-9_.-]/, "", s)
+			return s
+		}
+		function value_of(l) {
+			return trim(substr(l, index(l, ":") + 1))
+		}
+		function evidence_text(e) {
+			sub(/^[[:space:]]*[A-Za-z0-9_.-]+>[[:space:]]*/, "", e)
+			e = trim(e)
+			if (e ~ /^".*"$/) {
+				e = substr(e, 2, length(e) - 2)
+			}
+			return e
+		}
+		function section_open(path,    base, key) {
+			base = path
+			sub(/^.*\//, "", base)
+			sub(/\.txt$/, "", base)
+			key = base
+			sub(/^review_/, "", key)
+			if (key == "") {
+				key = "unknown_reviewer"
+			}
+			if (!(key in sec_index)) {
+				nsec++
+				sec_index[key] = nsec
+				sec_name[nsec] = key
+				sec_full[nsec] = base
+				sec_text[nsec] = ""
+				sec_nonempty[nsec] = 0
+				# A section whose every non-empty line is a reviewer failure
+				# or skip notice is not a reviewer that took part in the
+				# round. scripts/review_run_reviewers.sh writes these into
+				# the output file as `Reviewer <model> failed after ...`,
+				# `Reviewer slot <model> skipped after ...`,
+				# `... skipped because ...` (budget, circuit breaker, PR
+				# closed), `... skipped: ...` / `... failed: ...` (pool and
+				# ChatGPT slots), `... failed on ...` and
+				# `... stopped because ...`.
+				sec_failed_only[nsec] = 1
+				nanc[nsec] = 0
+				pending_file[nsec] = ""
+				pending_ref[nsec] = 0
+				pending_path[nsec] = 0
+			}
+			cur = sec_index[key]
+		}
+		# Range anchor: a reference such as `lines 1020-1060` supports a
+		# finding whose LINES overlap it (within the tolerance), not only one
+		# that contains an endpoint.
+		function add_anchor(s, f, ln, ln_hi,    t) {
+			f = norm_path(f)
+			if (f == "" || ln == "") {
+				return
+			}
+			ln = ln + 0
+			ln_hi = (ln_hi == "") ? ln : ln_hi + 0
+			if (ln_hi < ln) {
+				t = ln
+				ln = ln_hi
+				ln_hi = t
+			}
+			nanc[s]++
+			anc_file[s, nanc[s]] = f
+			anc_line[s, nanc[s]] = ln
+			anc_hi[s, nanc[s]] = ln_hi
+		}
+		function add_ref_anchors(s, ref,    nref, rm) {
+			nref = 0
+			while (nref < 20 && match(ref, /([0-9]+)([[:space:]]*-[[:space:]]*([0-9]+))?/, rm)) {
+				add_anchor(s, pending_file[s], rm[1], rm[3])
+				ref = substr(ref, RSTART + RLENGTH)
+				nref++
+			}
+		}
+		function is_label_line(lw) {
+			return (lw ~ /^[[:space:]]*(file|line|line or code reference|code|problem|why it fails at runtime|severity|issue_confidence)[[:space:]]*:/)
+		}
+		function live_section(s) {
+			return (sec_nonempty[s] && !sec_failed_only[s])
+		}
+		# Same anchor shapes as review_parse_consolidator.sh emit_anchor
+		# (path:line, and a FILE: line followed by a LINE: line); path:line is
+		# also accepted mid-line, which can only add support (toward blocking).
+		# The shape the reviewer template asks for (scripts/review_run_reviewers.sh:
+		# `File: <path>` then `Line or code reference: <ref>`, or `Code: <ref>`,
+		# as scripts/review_floor_rules.sh reads it) anchors every integer or
+		# `N-M` range in the reference (at most 20); a range supports any LINES
+		# it overlaps within the tolerance. A stray number can only add support (toward
+		# blocking); a reference with no number adds no anchor and falls back to
+		# the EVIDENCE quote match.
+		# Like scripts/review_floor_rules.sh, a backticked or quoted `File:`
+		# value, a value with trailing text (`File: a.sh (fn)`), an empty
+		# `File:` label with the path on the next line, and an empty
+		# `Line or code reference:` / `Code:` label with the reference on the
+		# next line are all accepted; each can only add support.
+		function scan_content_line(s, line,    rest, hit, f, l, ref, lw, fl) {
+			if (line ~ /[^[:space:]]/) {
+				sec_nonempty[s] = 1
+				if (line !~ /^[[:space:]]*Reviewer (slot )?[^[:space:]()]+( \([^)]*\))? (failed|skipped|stopped)([[:space:]]+(after|because|on)[[:space:]]|:[[:space:]]|[[:space:]]+—)/) {
+					sec_failed_only[s] = 0
+				}
+			}
+			sec_text[s] = sec_text[s] " " norm_text(line)
+			rest = line
+			gsub(/[`"\047]/, " ", rest)
+			fl = rest
+			lw = tolower(line)
+			while (match(rest, /([A-Za-z0-9_./-]+\.[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*):([0-9]+)([[:space:]]*-[[:space:]]*([0-9]+))?/, hit)) {
+				add_anchor(s, hit[1], hit[3], hit[5])
+				rest = substr(rest, RSTART + RLENGTH)
+			}
+			if (lw ~ /^[[:space:]]*file:/) {
+				pending_file[s] = ""
+				pending_ref[s] = 0
+				pending_path[s] = 0
+				if (match(fl, /^[[:space:]]*[Ff][Ii][Ll][Ee]:[[:space:]]*([A-Za-z0-9_./-]+\.[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*)/, f)) {
+					pending_file[s] = f[1]
+				} else if (fl ~ /^[[:space:]]*[Ff][Ii][Ll][Ee]:[[:space:]]*$/) {
+					pending_path[s] = 1
+				}
+				return
+			}
+			if (pending_path[s] && line ~ /[^[:space:]]/) {
+				pending_path[s] = 0
+				if (!is_label_line(lw) && match(fl, /^[[:space:]]*([A-Za-z0-9_./-]+\.[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*)/, f)) {
+					pending_file[s] = f[1]
+					return
+				}
+			}
+			if (pending_file[s] != "" && match(line, /^[[:space:]]*[Ll][Ii][Nn][Ee]:[[:space:]]*([0-9]+)/, l)) {
+				add_anchor(s, pending_file[s], l[1])
+				pending_file[s] = ""
+				return
+			}
+			if (pending_file[s] != "" && lw ~ /^[[:space:]]*(line or code reference|code)[[:space:]]*:/) {
+				ref = substr(line, index(line, ":") + 1)
+				if (ref ~ /^[[:space:]]*$/) {
+					# Empty label: the reference is on the next non-empty line.
+					pending_ref[s] = 1
+					return
+				}
+				add_ref_anchors(s, ref)
+				pending_file[s] = ""
+				return
+			}
+			if (pending_ref[s] && line ~ /[^[:space:]]/) {
+				pending_ref[s] = 0
+				if (!is_label_line(lw)) {
+					add_ref_anchors(s, line)
+				}
+				pending_file[s] = ""
+				return
+			}
+			if (pending_file[s] != "" && !pending_ref[s] && line ~ /^[[:space:]]*$/) {
+				pending_file[s] = ""
+			}
+		}
+		function prepare(    s) {
+			if (prepared) {
+				return
+			}
+			prepared = 1
+			panel = 0
+			for (s = 1; s <= nsec; s++) {
+				if (live_section(s)) {
+					panel++
+				}
+			}
+			applied = 0
+			# Documentation paths only, in a round below from_round.
+			docs_applied = 0
+			if (force_reason != "") {
+				reason = force_reason
+			} else if (apply_round + 0 < from_round + 0) {
+				reason = "disabled_round"
+				if (docs_on + 0 == 1 && panel >= min_reviewers + 1) {
+					docs_applied = 1
+				}
+			} else if (panel < min_reviewers + 1) {
+				reason = "panel_too_small"
+			} else {
+				applied = 1
+				reason = "applied"
+			}
+		}
+		# Documentation paths the round-1 rule covers. Instruction and prompt
+		# files (CLAUDE.md, agents.md, codex.md, prompts/) change behaviour and
+		# are not in this list.
+		function is_doc_path(f) {
+			return (f ~ /^(changelog\.d|agents\.d|docs)\// || f == "README.md")
+		}
+		function emit_plain(    i) {
+			for (i = 1; i <= nb; i++) {
+				print blk[i]
+			}
+		}
+		function emit_rewritten(new_cls, extra,    i, l, done) {
+			done = 0
+			for (i = 1; i <= nb; i++) {
+				l = blk[i]
+				if (l ~ /^CONVERGENCE_(PRIOR_CLASSIFICATION|REVIEWERS|ROUND):/) {
+					continue
+				}
+				if (l ~ /^CLASSIFICATION:/) {
+					if (!done) {
+						print "CLASSIFICATION: " new_cls
+						if (extra != "") {
+							printf "%s", extra
+						}
+						done = 1
+					}
+					continue
+				}
+				if (i == nb && !done) {
+					print "CLASSIFICATION: " new_cls
+					if (extra != "") {
+						printf "%s", extra
+					}
+					done = 1
+				}
+				print l
+			}
+		}
+		function process_block(    i, l, cls, cls_l, prior, p, has_round, file, lines, lens, sev, in_ev, nev, ev, r, lo, hi, t, has_range, s, k, q, sup, cnt, reviewers, exempt, ulens, eff, summary, extra) {
+			cls = ""
+			prior = ""
+			has_round = 0
+			file = ""
+			lines = ""
+			lens = ""
+			sev = ""
+			in_ev = 0
+			nev = 0
+			for (i = 2; i < nb; i++) {
+				l = blk[i]
+				if (in_ev) {
+					if (l ~ /^  /) {
+						t = substr(l, 3)
+						sub(/^UNTRUSTED_DATA:[[:space:]]?/, "", t)
+						nev++
+						ev[nev] = t
+						continue
+					}
+					in_ev = 0
+				}
+				if (l ~ /^EVIDENCE:[[:space:]]*$/) {
+					in_ev = 1
+				} else if (l ~ /^FILE:/) {
+					file = norm_path(value_of(l))
+				} else if (l ~ /^LINES:/) {
+					lines = value_of(l)
+				} else if (l ~ /^LENS:/) {
+					lens = value_of(l)
+				} else if (l ~ /^SEVERITY:/) {
+					sev = value_of(l)
+				} else if (l ~ /^CLASSIFICATION:/) {
+					cls = value_of(l)
+				} else if (l ~ /^CONVERGENCE_PRIOR_CLASSIFICATION:/) {
+					prior = value_of(l)
+				} else if (l ~ /^CONVERGENCE_ROUND:/) {
+					has_round = 1
+				}
+			}
+			cls_l = tolower(cls)
+			eff = cls_l
+			# A model-written advisory-lone is never trusted: re-evaluate it.
+			if (cls_l == "advisory-lone") {
+				eff = "unclassified"
+				p = tolower(prior)
+				if (has_round && (p == "must-fix" || p == "nice-to-have" || p == "unclassified")) {
+					eff = p
+				}
+			}
+			if (!(eff == "" || eff == "must-fix" || eff == "nice-to-have" || eff == "unclassified")) {
+				emit_plain()
+				return
+			}
+			has_range = 0
+			if (match(lines, /^([0-9]+)([[:space:]]*-[[:space:]]*([0-9]+))?/, r)) {
+				lo = r[1] + 0
+				hi = (r[3] != "") ? r[3] + 0 : lo
+				if (hi < lo) {
+					t = lo
+					lo = hi
+					hi = t
+				}
+				has_range = 1
+			}
+			cnt = 0
+			reviewers = ""
+			exempt = 0
+			rule_on = (applied || (docs_applied && is_doc_path(file)))
+			if (rule_on) {
+				for (s = 1; s <= nsec; s++) {
+					sup[s] = 0
+					if (!live_section(s)) {
+						continue
+					}
+					if (has_range && file != "") {
+						for (k = 1; k <= nanc[s]; k++) {
+							if (anc_file[s, k] == file && anc_line[s, k] <= hi + tolerance && anc_hi[s, k] >= lo - tolerance) {
+								sup[s] = 1
+								break
+							}
+						}
+					}
+					if (!sup[s]) {
+						for (k = 1; k <= nev; k++) {
+							q = norm_text(evidence_text(ev[k]))
+							if (length(q) >= 24 && index(sec_text[s], q) > 0) {
+								sup[s] = 1
+								break
+							}
+						}
+					}
+				}
+				# Every reviewer section whose own file supports the finding
+				# counts, whether or not FLAGGED_BY names it: the count comes
+				# from the per-reviewer files, so an incomplete model
+				# attribution never demotes a finding (safe direction), and a
+				# FLAGGED_BY name without file support never adds one.
+				for (s = 1; s <= nsec; s++) {
+					if (sup[s]) {
+						cnt++
+						reviewers = reviewers (reviewers == "" ? "" : ",") clean_name(sec_name[s])
+					}
+				}
+				# Security lenses (lens 1 and lens 9) always block. LENS is
+				# model-written and passed through verbatim, so match by keyword,
+				# case-insensitively; an empty or UNKNOWN_LENS lens cannot be
+				# shown to be non-security and also keeps blocking.
+				ulens = toupper(trim(lens))
+				if (ulens ~ /SECURITY|TRUST-BOUNDARY|IMPLICIT-EXECUTION/ || ulens == "" || ulens == "UNKNOWN_LENS" || file == "") {
+					exempt = 1
+				}
+				for (k = 1; !exempt && k <= ncrit; k++) {
+					if (crit_file[k] == file && (!has_range || (crit_line[k] >= lo - tolerance && crit_line[k] <= hi + tolerance))) {
+						exempt = 1
+					}
+				}
+			}
+			if (reviewers == "") {
+				reviewers = "none"
+			}
+			if (rule_on && cnt < min_reviewers + 0 && !exempt) {
+				advisory++
+				if (!applied) {
+					docs_demoted++
+				}
+				if (eff == "") {
+					eff = "unclassified"
+				}
+				extra = "CONVERGENCE_PRIOR_CLASSIFICATION: " eff "\nCONVERGENCE_REVIEWERS: " reviewers "\nCONVERGENCE_ROUND: " apply_round "\n"
+				emit_rewritten("advisory-lone", extra)
+				summary = (nev > 0) ? clean_field(evidence_text(ev[1]), 200) : ""
+				if (summary == "") {
+					summary = "no summary"
+				}
+				printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", clean_field(block_id, 80), clean_field(file ":" (lines == "" ? "unknown" : lines), 300), clean_field(lens == "" ? "UNKNOWN_LENS" : lens, 80), clean_field(sev == "" ? "unknown" : sev, 20), reviewers, apply_round, summary > adv_out
+				return
+			}
+			blocking++
+			if (cls_l == "advisory-lone") {
+				emit_rewritten(eff == "" ? "unclassified" : eff, "")
+			} else {
+				emit_plain()
+			}
+		}
+		BEGIN {
+			nsec = 0
+			ncrit = 0
+			cur = 0
+			in_content = 0
+			blocking = 0
+			advisory = 0
+			in_block = 0
+			nb = 0
+			printf "" > adv_out
+		}
+		ARGIND == 1 {
+			line = $0
+			sub(/\r$/, "", line)
+			if (in_content) {
+				if (bytes_limit >= 0) {
+					consumed += length($0) + 1
+					scan_content_line(cur, line)
+					if (consumed >= bytes_limit) {
+						in_content = 0
+					}
+					next
+				}
+				if (line == "CONTENT_END") {
+					in_content = 0
+					next
+				}
+				scan_content_line(cur, line)
+				next
+			}
+			if (match(line, /^FILE_PATH:[[:space:]]*(.+)$/, fm)) {
+				section_open(trim(fm[1]))
+				has_bytes = 0
+				next
+			}
+			if (cur > 0 && match(line, /^BYTES:[[:space:]]*([0-9]+)[[:space:]]*$/, bm)) {
+				pending_bytes = bm[1] + 0
+				has_bytes = 1
+				next
+			}
+			# BYTES bounds the content, so reviewer text cannot forge a
+			# CONTENT_END / FILE_PATH pair and add a fake reviewer section.
+			if (cur > 0 && line == "CONTENT_START") {
+				in_content = 1
+				consumed = 0
+				bytes_limit = has_bytes ? pending_bytes : -1
+				has_bytes = 0
+				if (bytes_limit == 0) {
+					in_content = 0
+				}
+			}
+			next
+		}
+		ARGIND == 2 {
+			split($0, fr, "\t")
+			if (fr[2] !~ /FLOOR_CRITICAL_KEYWORD:/) {
+				next
+			}
+			if (!match(trim(fr[1]), /^(.+):([0-9]+)$/, am)) {
+				next
+			}
+			ncrit++
+			crit_file[ncrit] = norm_path(am[1])
+			crit_line[ncrit] = am[2] + 0
+			next
+		}
+		ARGIND == 3 {
+			prepare()
+			line = $0
+			if (match(line, /^=== ISSUE[[:space:]]+(.+)[[:space:]]+===$/, im)) {
+				if (in_block) {
+					emit_plain()
+				}
+				in_block = 1
+				block_id = trim(im[1])
+				nb = 0
+				blk[++nb] = line
+				next
+			}
+			if (in_block) {
+				blk[++nb] = line
+				if (line ~ /^=== END ISSUE[[:space:]]+/) {
+					process_block()
+					in_block = 0
+					nb = 0
+				}
+				next
+			}
+			print line
+		}
+		END {
+			prepare()
+			if (in_block) {
+				emit_plain()
+			}
+			# A round below from_round keeps reason=disabled_round unless the
+			# documentation rule demoted a finding.
+			if (docs_demoted > 0) {
+				reason = "docs_only"
+			}
+			printf "blocking=%d advisory=%d applied=%d reason=%s panel=%d\n", blocking, advisory, applied, reason, panel > stats_out
+		}
+	' "${bundle_in}" "${floor_in}" "${issues_in}" > "${conv_tmp_dir}/issues.txt"; then
+		printf '::warning::review convergence step failed; review_issues.txt left unchanged\n' >&2
+		rm -rf "${conv_tmp_dir}"
+		review_convergence_log 0 0 0 error
+		return 0
+	fi
+	stats_line="$(cat "${conv_tmp_dir}/stats.txt" 2>/dev/null || true)"
+	conv_blocking="$(printf '%s' "${stats_line}" | sed -n 's/.*blocking=\([0-9]*\).*/\1/p')"
+	conv_advisory="$(printf '%s' "${stats_line}" | sed -n 's/.*advisory=\([0-9]*\).*/\1/p')"
+	conv_applied="$(printf '%s' "${stats_line}" | sed -n 's/.*applied=\([01]\).*/\1/p')"
+	conv_reason="$(printf '%s' "${stats_line}" | sed -n 's/.*reason=\([a-z_]*\).*/\1/p')"
+	if [ -z "${conv_blocking}" ] || [ -z "${conv_advisory}" ] || [ -z "${conv_applied}" ] || [ -z "${conv_reason}" ]; then
+		rm -rf "${conv_tmp_dir}"
+		review_convergence_log 0 0 0 error
+		return 0
+	fi
+	if [ "${issues_in}" != "/dev/null" ]; then
+		mv "${conv_tmp_dir}/issues.txt" "${REVIEW_ISSUES_FILE}"
+	fi
+	mv "${conv_tmp_dir}/advisory.tsv" "${REVIEW_CONVERGENCE_ADVISORY_FILE}"
+	rm -rf "${conv_tmp_dir}"
+	review_convergence_log "${conv_blocking}" "${conv_advisory}" "${conv_applied}" "${conv_reason}"
+	return 0
+}
+
+# Turns each advisory-lone ISSUE block the convergence step listed into an
+# `=== ADVISORY ISSUE <id> ===` stub without CURRENT_CODE or
+# SUGGESTED_APPROACH, so the editor has nothing to act on. Runs after the
+# ledger's residual rewrite: an accepted-residual RESIDUAL stub wins.
+review_convergence_stub_advisory_blocks()
+{
+	if [ "${REVIEW_CONVERGENCE_ON:-0}" != "1" ] || [ ! -s "${REVIEW_CONVERGENCE_ADVISORY_FILE}" ] || [ ! -f "${REVIEW_ISSUES_FILE}" ]; then
+		return 0
+	fi
+	local stub_tmp
+	if ! stub_tmp="$(mktemp)"; then
+		return 0
+	fi
+	if gawk -v adv_file="${REVIEW_CONVERGENCE_ADVISORY_FILE}" '
+		function trim(s) {
+			sub(/^[[:space:]]+/, "", s)
+			sub(/[[:space:]]+$/, "", s)
+			return s
+		}
+		function flush_block(    i, l, cls, out, conv_out) {
+			cls = ""
+			out = ""
+			conv_out = ""
+			for (i = 2; i < nb; i++) {
+				l = blk[i]
+				if (l ~ /^(FILE|LINES|LENS|SEVERITY|FLAGGED_BY):/) {
+					out = out l "\n"
+				} else if (l ~ /^CONVERGENCE_(PRIOR_CLASSIFICATION|REVIEWERS|ROUND):/) {
+					conv_out = conv_out l "\n"
+				} else if (l ~ /^CLASSIFICATION:/) {
+					cls = trim(substr(l, index(l, ":") + 1))
+				}
+			}
+			if (cls != "advisory-lone" || !(block_id in summary)) {
+				for (i = 1; i <= nb; i++) {
+					print blk[i]
+				}
+				return
+			}
+			print "=== ADVISORY ISSUE " block_id " ==="
+			printf "%s", out
+			print "CLASSIFICATION: advisory-lone"
+			printf "%s", conv_out
+			print "SUMMARY: " summary[block_id]
+			print "=== END ADVISORY ISSUE " block_id " ==="
+		}
+		BEGIN {
+			while ((getline row < adv_file) > 0) {
+				split(row, f, "\t")
+				if (f[1] != "") {
+					summary[f[1]] = f[7]
+				}
+			}
+			close(adv_file)
+			in_block = 0
+			nb = 0
+		}
+		{
+			line = $0
+			if (match(line, /^=== ISSUE[[:space:]]+(.+)[[:space:]]+===$/, m)) {
+				if (in_block) {
+					for (i = 1; i <= nb; i++) {
+						print blk[i]
+					}
+				}
+				in_block = 1
+				block_id = trim(m[1])
+				nb = 0
+				blk[++nb] = line
+				next
+			}
+			if (in_block) {
+				blk[++nb] = line
+				if (line ~ /^=== END ISSUE[[:space:]]+/) {
+					flush_block()
+					in_block = 0
+					nb = 0
+				}
+				next
+			}
+			print line
+		}
+		END {
+			if (in_block) {
+				for (i = 1; i <= nb; i++) {
+					print blk[i]
+				}
+			}
+		}
+	' "${REVIEW_ISSUES_FILE}" > "${stub_tmp}"; then
+		mv "${stub_tmp}" "${REVIEW_ISSUES_FILE}"
+	else
+		printf '::warning::review convergence stub rewrite failed; review_issues.txt left unchanged\n' >&2
+		rm -f "${stub_tmp}"
+	fi
+	return 0
+}
+
 # Issue #10057: consumer protected-path rule, copied verbatim from the
 # unstage guard in scripts/review_commit_changes.sh. A parity test keeps the
 # two copies identical.
@@ -907,6 +1678,77 @@ collect_ci_exempt_blocks()
 	' "${issues_file}" > "${out_file}"
 }
 
+# Issue #10438: a block carrying the exact line `CHANGE_SITE: none` says the
+# finding has no repository change site (for example it concerns only the PR
+# title or description). Writes `<block_id>\t<summary>` for each such block;
+# the summary is the first non-empty SUGGESTED_APPROACH line with tabs and
+# control characters removed, capped at 200 characters. The line is matched
+# anywhere in the block because review_reject_verify.sh may re-render unknown
+# headers after its own field order.
+collect_no_change_site_blocks()
+{
+	local issues_file="$1"
+	local out_file="$2"
+	: > "${out_file}"
+	if [ ! -s "${issues_file}" ]; then
+		return 0
+	fi
+	gawk '
+		function trim(s) {
+			sub(/^[[:space:]]+/, "", s)
+			sub(/[[:space:]]+$/, "", s)
+			return s
+		}
+		function clean(s) {
+			gsub(/[[:cntrl:]]/, " ", s)
+			s = trim(s)
+			if (length(s) > 200) {
+				s = substr(s, 1, 200)
+			}
+			return s
+		}
+		BEGIN {
+			block = ""
+		}
+		{
+			line = $0
+			sub(/\r$/, "", line)
+			if (match(line, /^=== ISSUE[[:space:]]+(.+)[[:space:]]+===$/, m)) {
+				block = trim(m[1])
+				marked = 0
+				in_suggested = 0
+				summary = ""
+				next
+			}
+			if (line ~ /^=== END ISSUE[[:space:]]+/) {
+				if (block != "" && marked) {
+					printf "%s\t%s\n", block, summary
+				}
+				block = ""
+				next
+			}
+			if (block == "") {
+				next
+			}
+			if (line == "CHANGE_SITE: none") {
+				marked = 1
+				in_suggested = 0
+				next
+			}
+			if (match(line, /^[A-Z][A-Z_]*:[[:space:]]*(.*)$/, h)) {
+				in_suggested = (line ~ /^SUGGESTED_APPROACH:/)
+				if (in_suggested && summary == "" && trim(h[1]) != "") {
+					summary = clean(h[1])
+				}
+				next
+			}
+			if (in_suggested && summary == "" && trim(line) != "") {
+				summary = clean(line)
+			}
+		}
+	' "${issues_file}" > "${out_file}"
+}
+
 # Issue #10057: the CI exemption above can only clear a finding when the
 # check-runs context was actually collected. When the caller names a context
 # file but it is missing, empty, or reports a collection failure, a finding
@@ -975,12 +1817,19 @@ esac
 UNREACHABLE_NEW_FILE="${UNREACHABLE_NEW_FILE:-${RUNTIME_DIR}/review_unreachable_new.tsv}"
 UNREACHABLE_ALL_FILE="${UNREACHABLE_ALL_FILE:-${RUNTIME_DIR}/review_unreachable_all.tsv}"
 UNREACHABLE_PRE_ISSUES_FILE="${UNREACHABLE_PRE_ISSUES_FILE:-${RUNTIME_DIR}/review_issues.pre_unreachable.txt}"
-rm -f "${UNREACHABLE_NEW_FILE}" "${UNREACHABLE_ALL_FILE}" "${UNREACHABLE_PRE_ISSUES_FILE}"
+# Issue #10438: author-side notes (findings with no repository change site)
+# for the editor-summary comment; never sent to the follow-up issue step.
+NO_CHANGE_SITE_NOTES_FILE="${NO_CHANGE_SITE_NOTES_FILE:-${RUNTIME_DIR}/review_no_change_site_notes.tsv}"
+rm -f "${UNREACHABLE_NEW_FILE}" "${UNREACHABLE_ALL_FILE}" "${UNREACHABLE_PRE_ISSUES_FILE}" "${NO_CHANGE_SITE_NOTES_FILE}"
 
 mkdir -p "$(dirname "${LEDGER_STATUS_FILE}")"
 
+review_convergence_load_config
+review_convergence_classify
+
 if [ "${REVIEW_LEDGER_ENABLED}" = "0" ]; then
 	: > "${LEDGER_STATUS_FILE}"
+	review_convergence_stub_advisory_blocks
 	review_log "pr=${PR_NUMBER} iteration=${ITERATION} disabled=1 ledger_prior_entries=0 transitions=NEW:0,PERSISTING:0,FIXED:0,RESURGENT:0,accepted-residual:0 accepted_residual_added=0 ledger_reset=0 hash_collision=0"
 	exit 0
 fi
@@ -1010,6 +1859,7 @@ filtered_review_issues_file="${tmp_dir}/review_issues.filtered.txt"
 unreachable_paths_file="${tmp_dir}/unreachable_paths.txt"
 unreachable_result_file="${tmp_dir}/unreachable_result.tsv"
 ci_exempt_blocks_file="${tmp_dir}/ci_exempt_blocks.txt"
+no_change_site_blocks_file="${tmp_dir}/no_change_site_blocks.tsv"
 unreachable_block_ids_file="${tmp_dir}/unreachable_block_ids.tsv"
 hold_block_ids_file="${tmp_dir}/hold_block_ids.txt"
 
@@ -1120,9 +1970,10 @@ declare -A PRIOR_OUTCOMES=()
 declare -A PRIOR_U_REASON=()
 declare -A PRIOR_U_SECURITY=()
 declare -A PRIOR_U_FOLLOWUP=()
+declare -A PRIOR_CONVERGENCE=()
 
 if [ -s "${prior_entries_file}" ]; then
-	while IFS=$'\t' read -r issue_id file_path lines lens severity status first_seen last_seen persist_count u_reason u_security u_followup editor_outcomes || [ -n "${issue_id}" ]; do
+	while IFS=$'\t' read -r issue_id file_path lines lens severity status first_seen last_seen persist_count u_reason u_security u_followup prior_convergence editor_outcomes || [ -n "${issue_id}" ]; do
 		[ -n "${issue_id}" ] || continue
 		PRIOR_FILE["${issue_id}"]="${file_path}"
 		PRIOR_LINES["${issue_id}"]="${lines}"
@@ -1156,7 +2007,19 @@ if [ -s "${prior_entries_file}" ]; then
 		PRIOR_U_REASON["${issue_id}"]="${u_reason}"
 		PRIOR_U_SECURITY["${issue_id}"]="${u_security}"
 		PRIOR_U_FOLLOWUP["${issue_id}"]="${u_followup}"
+		PRIOR_CONVERGENCE["${issue_id}"]="${prior_convergence:--}"
 	done < "${prior_entries_file}"
+fi
+
+# Convergence advisory rows (block_id -> round|reviewers), issue #10056.
+declare -A CONVERGENCE_BY_BLOCK=()
+if [ "${REVIEW_CONVERGENCE_ON}" = "1" ] && [ -s "${REVIEW_CONVERGENCE_ADVISORY_FILE}" ]; then
+	while IFS=$'\t' read -r conv_block_id _conv_anchor _conv_lens _conv_severity conv_reviewers conv_round _conv_summary || [ -n "${conv_block_id}" ]; do
+		[ -n "${conv_block_id}" ] || continue
+		[[ "${conv_round}" =~ ^[0-9]+$ ]] || continue
+		conv_reviewers="${conv_reviewers//[^A-Za-z0-9_.,-]/}"
+		CONVERGENCE_BY_BLOCK["${conv_block_id}"]="${conv_round}|${conv_reviewers:-none}"
+	done < "${REVIEW_CONVERGENCE_ADVISORY_FILE}"
 fi
 
 declare -A CURRENT_FILE=()
@@ -1222,6 +2085,8 @@ fi
 
 declare -A UNREACHABLE_PATH_REASON=()
 declare -A CI_EXEMPT_BLOCK=()
+declare -A NO_CHANGE_SITE_BLOCK=()
+declare -A NO_CHANGE_SITE_SUMMARY=()
 if [ "${REVIEW_UNREACHABLE_ACTIVE}" = "1" ] && [ "${#CURRENT_PRESENT[@]}" -gt 0 ]; then
 	: > "${unreachable_paths_file}"
 	for issue_id in "${!CURRENT_PRESENT[@]}"; do
@@ -1247,6 +2112,15 @@ if [ "${REVIEW_UNREACHABLE_ACTIVE}" = "1" ] && [ "${#CURRENT_PRESENT[@]}" -gt 0 
 		[ -n "${exempt_block}" ] || continue
 		CI_EXEMPT_BLOCK["${exempt_block}"]=1
 	done < "${ci_exempt_blocks_file}"
+	# Issue #10438: fail toward the old behaviour if the scan fails.
+	if ! collect_no_change_site_blocks "${REVIEW_ISSUES_FILE}" "${no_change_site_blocks_file}"; then
+		: > "${no_change_site_blocks_file}"
+	fi
+	while IFS=$'\t' read -r ncs_block ncs_summary || [ -n "${ncs_block}" ]; do
+		[ -n "${ncs_block}" ] || continue
+		NO_CHANGE_SITE_BLOCK["${ncs_block}"]=1
+		NO_CHANGE_SITE_SUMMARY["${ncs_block}"]="${ncs_summary}"
+	done < "${no_change_site_blocks_file}"
 fi
 
 declare -A FINAL_FILE=()
@@ -1261,12 +2135,14 @@ declare -A FINAL_OUTCOMES=()
 declare -A FINAL_U_REASON=()
 declare -A FINAL_U_SECURITY=()
 declare -A FINAL_U_FOLLOWUP=()
+declare -A FINAL_CONVERGENCE=()
 declare -A SEEN_FINAL=()
 declare -A COUNT_TRANSITIONS=([NEW]=0 [PERSISTING]=0 [FIXED]=0 [RESURGENT]=0 [accepted-residual]=0 [unreachable]=0)
 : > "${unreachable_block_ids_file}"
 : > "${hold_block_ids_file}"
 unreachable_new_rows=""
 unreachable_all_rows=""
+no_change_site_rows=""
 
 accepted_residual_added=0
 
@@ -1313,7 +2189,22 @@ for issue_id in "${!CURRENT_PRESENT[@]}"; do
 				;;
 		esac
 	fi
-	if [ "${REVIEW_UNREACHABLE_ACTIVE}" = "1" ] && [ "${status}" != "unreachable" ] && [ "${status}" != "accepted-residual" ] \
+	# Issue #10438: a non-security finding marked `CHANGE_SITE: none` whose
+	# anchor path the editor cannot change is an author-side note: it becomes
+	# accepted-residual (no UNREACHABLE_* keys, no follow-up issue) and is
+	# listed in the editor-summary comment. The marker is inert on reachable
+	# paths, CI-exempt blocks and security findings (they keep the hold).
+	no_change_site_note=0
+	if [ "${REVIEW_UNREACHABLE_ACTIVE}" = "1" ] && [ "${status}" != "unreachable" ] \
+		&& [ -n "${current_block}" ] && [ -n "${NO_CHANGE_SITE_BLOCK["${current_block}"]:-}" ] \
+		&& [ -n "${UNREACHABLE_PATH_REASON["${CURRENT_FILE["${issue_id}"]}"]:-}" ] \
+		&& [ -z "${CI_EXEMPT_BLOCK["${current_block}"]:-}" ] \
+		&& ! unreachable_lens_is_security "${CURRENT_LENS["${issue_id}"]}" "${CURRENT_FLOOR["${issue_id}"]:-}"; then
+		no_change_site_note=1
+		status="accepted-residual"
+		no_change_site_rows+="${issue_id}"$'\t'"${CURRENT_FILE["${issue_id}"]}"$'\t'"${CURRENT_LINES["${issue_id}"]:--}"$'\t'"${CURRENT_LENS["${issue_id}"]}"$'\t'"${CURRENT_SEVERITY["${issue_id}"]:--}"$'\t'"${NO_CHANGE_SITE_SUMMARY["${current_block}"]:--}"$'\n'
+	fi
+	if [ "${REVIEW_UNREACHABLE_ACTIVE}" = "1" ] && [ "${no_change_site_note}" = "0" ] && [ "${status}" != "unreachable" ] && [ "${status}" != "accepted-residual" ] \
 		&& [ -n "${UNREACHABLE_PATH_REASON["${CURRENT_FILE["${issue_id}"]}"]:-}" ] \
 		&& [ -z "${CI_EXEMPT_BLOCK["${current_block:-_}"]:-}" ]; then
 		status="unreachable"
@@ -1364,6 +2255,10 @@ for issue_id in "${!CURRENT_PRESENT[@]}"; do
 	FINAL_U_REASON["${issue_id}"]="${u_reason}"
 	FINAL_U_SECURITY["${issue_id}"]="${u_security}"
 	FINAL_U_FOLLOWUP["${issue_id}"]="${u_followup}"
+	FINAL_CONVERGENCE["${issue_id}"]="-"
+	if [ "${CURRENT_CLASSIFICATION["${issue_id}"]}" = "advisory-lone" ] && [ -n "${CURRENT_BLOCK_ID["${issue_id}"]:-}" ]; then
+		FINAL_CONVERGENCE["${issue_id}"]="${CONVERGENCE_BY_BLOCK["${CURRENT_BLOCK_ID["${issue_id}"]}"]:--}"
+	fi
 	SEEN_FINAL["${issue_id}"]=1
 	if [ "${status}" = "unreachable" ]; then
 		unreachable_all_rows+="${issue_id}"$'\t'"${CURRENT_FILE["${issue_id}"]}"$'\t'"${CURRENT_LINES["${issue_id}"]:--}"$'\t'"${CURRENT_LENS["${issue_id}"]}"$'\t'"${u_security}"$'\t'"${u_reason:-unknown}"$'\t'"${u_followup}"$'\n'
@@ -1428,6 +2323,7 @@ for issue_id in "${!PRIOR_STATUS[@]}"; do
 	FINAL_U_REASON["${issue_id}"]="${PRIOR_U_REASON["${issue_id}"]:-}"
 	FINAL_U_SECURITY["${issue_id}"]="${PRIOR_U_SECURITY["${issue_id}"]:-false}"
 	FINAL_U_FOLLOWUP["${issue_id}"]="${PRIOR_U_FOLLOWUP["${issue_id}"]:-pending}"
+	FINAL_CONVERGENCE["${issue_id}"]="${PRIOR_CONVERGENCE["${issue_id}"]:--}"
 	SEEN_FINAL["${issue_id}"]=1
 	if [ "${status}" = "unreachable" ]; then
 		unreachable_all_rows+="${issue_id}"$'\t'"${PRIOR_FILE["${issue_id}"]}"$'\t'"${PRIOR_LINES["${issue_id}"]:--}"$'\t'"${PRIOR_LENS["${issue_id}"]}"$'\t'"${FINAL_U_SECURITY["${issue_id}"]}"$'\t'"${FINAL_U_REASON["${issue_id}"]:-unknown}"$'\t'"${FINAL_U_FOLLOWUP["${issue_id}"]}"$'\n'
@@ -1469,7 +2365,8 @@ while IFS= read -r issue_id || [ -n "${issue_id}" ]; do
 		"${FINAL_OUTCOMES["${issue_id}"]}" \
 		"${FINAL_U_REASON["${issue_id}"]:-}" \
 		"${FINAL_U_SECURITY["${issue_id}"]:-}" \
-		"${FINAL_U_FOLLOWUP["${issue_id}"]:-}"
+		"${FINAL_U_FOLLOWUP["${issue_id}"]:-}" \
+		"${FINAL_CONVERGENCE["${issue_id}"]:--}"
 	echo >> "${new_entries_file}"
 done < <(printf '%s\n' "${!SEEN_FINAL[@]}" | LC_ALL=C sort)
 
@@ -1490,11 +2387,17 @@ if [ "${REVIEW_UNREACHABLE_ACTIVE}" = "1" ]; then
 	fi
 	printf '%s' "${unreachable_new_rows}" | LC_ALL=C sort > "${UNREACHABLE_NEW_FILE}"
 	printf '%s' "${unreachable_all_rows}" | LC_ALL=C sort > "${UNREACHABLE_ALL_FILE}"
+	if [ -n "${no_change_site_rows}" ]; then
+		# Every row is written (one per marked finding this round); the
+		# editor-summary render lists 20 and states how many more there are.
+		printf '%s' "${no_change_site_rows}" | LC_ALL=C sort > "${NO_CHANGE_SITE_NOTES_FILE}"
+	fi
 	rewrite_review_issues_without_residuals "${REVIEW_ISSUES_FILE}" "${keep_block_ids_file}" "${residual_block_ids_file}" "${filtered_review_issues_file}" "${unreachable_block_ids_file}" "${hold_block_ids_file}"
 else
 	rewrite_review_issues_without_residuals "${REVIEW_ISSUES_FILE}" "${keep_block_ids_file}" "${residual_block_ids_file}" "${filtered_review_issues_file}"
 fi
 mv "${filtered_review_issues_file}" "${REVIEW_ISSUES_FILE}"
+review_convergence_stub_advisory_blocks
 
 ledger_unreachable_transition=""
 if [ "${REVIEW_UNREACHABLE_ACTIVE}" = "1" ]; then
