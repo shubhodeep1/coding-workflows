@@ -93,7 +93,7 @@ project's activation log (`docs/deploy-activation/<ref-slug>.md`). The log is on
 hold when its `Status:` is `ON HOLD`, or its `Last note:` line contains `ON HOLD`
 (any letter case); a plain `Status: BLOCKED` without that note still resumes.
 On hold, `/deploy-activate` emits no step, commits nothing and ticks nothing in
-the human-steps issue, and `/verify-activation` reports `Verdict: ON HOLD` with no
+the human-steps issue, and `/verify-activation` reports ON HOLD as its verdict with no
 gaps and no fix PR. Both print one line, `ON HOLD — <log path>: <note> (<date>)`.
 To lift the hold, edit `Status:` (to `IN_PROGRESS`, or `BLOCKED`) and remove
 `ON HOLD` from `Last note:` in that log, then rerun the command.

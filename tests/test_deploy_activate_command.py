@@ -312,6 +312,9 @@ def test_deploy_activate_stops_on_an_on_hold_log(command: Path) -> None:
 	assert "if it is **on hold**" in procedure
 	assert "emit no step, report the hold and how to lift it, and stop" in read_first_rule
 	assert "a plain `Status: BLOCKED` still resumes" in read_first_rule
+	assert "even when it shows `Status: LIVE`" in read_first_rule
+	assert "The hold check comes before the `Status: LIVE` check" in activation_log
+	assert "never contains the words `on hold` in any letter case" in activation_log
 	assert "ON HOLD — docs/deploy-activation/<ref-slug>.md" in text.split("## Output Format", 1)[1]
 
 
@@ -328,7 +331,10 @@ def test_verify_activation_reports_an_on_hold_log(command: Path) -> None:
 		"`Last note:` line contains `ON HOLD`, in any letter case",
 		"A missing log is not a hold",
 		"a plain `Status: BLOCKED` without an `ON HOLD` note is not a hold",
-		"`Verdict: ON HOLD`",
+		"(with `ON HOLD` as the verdict)",
+		"located the way `/deploy-activate`'s Activation Log rules locate it",
+		"its **Look up before creating** rule applied",
+		"its **Read first** rule applied",
 		"`ON HOLD — <log path>: <Last note text> (<date>)`",
 		"`Fix PR: none — project on hold`",
 		"`— scope fix-check` skips this hold check",
@@ -336,7 +342,8 @@ def test_verify_activation_reports_an_on_hold_log(command: Path) -> None:
 		assert required in parse_step, (command, required)
 	assert "- **ON HOLD** — the activation log marks the project on hold (Step 1); not graded, not a gap" in procedure
 	assert "or ON HOLD>" in output_format
-	assert "On hold: <log path>" in output_format
+	assert "ON HOLD — <log path>: <Last note text> (<date>); lift by editing" in output_format
+	assert "every other line is omitted" not in output_format
 	assert "| project on hold>" in output_format
 	assert "- **A project on hold is not a gap.**" in rules
 	assert "A plain `Status: BLOCKED` log is not a hold." in rules
