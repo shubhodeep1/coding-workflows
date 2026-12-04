@@ -3113,11 +3113,6 @@ if args[0] == 'api':
 	if m and 'ruleset_required_contexts' in store:
 		print(json.dumps({'state': 'pending', 'statuses': store.get('commit_statuses', {}).get(m.group(1), [])}))
 		sys.exit(0)
-	# Issue #10641: combined status for the stall open-PR progress check,
-	# served only when a test sets 'stall_combined_status' ({sha: payload}).
-	if m and 'stall_combined_status' in store:
-		print(json.dumps((store.get('stall_combined_status') or {}).get(m.group(1), {'state': 'pending', 'statuses': []})))
-		sys.exit(0)
 
 	m = re.search(r'/branches/(.+)$', path)
 	if m:
@@ -3321,6 +3316,14 @@ if args[0] == 'api':
 		sys.exit(0)
 
 	m = re.search(r'/commits/([^/]+)/check-runs(\?.*)?$', path)
+	# Issue #10641: the `review / gate` check-run read of the stall open-PR
+	# progress check, served only for SHAs a test lists in
+	# 'stall_check_runs' ({sha: payload}); other reads keep the legacy arm.
+	if m and not jq and 'check_name=' in (m.group(2) or '') and m.group(1) in (store.get('stall_check_runs') or {}):
+		store.setdefault('stall_check_run_lookups', []).append(path)
+		save()
+		print(json.dumps(store['stall_check_runs'][m.group(1)]))
+		sys.exit(0)
 	if m:
 		sha = m.group(1)
 		incomplete = 1 if sha in store.get('blocked_check_shas', []) else 0
@@ -37083,10 +37086,16 @@ def _opr_iso(hours_ago: float) -> str:
 	return (_dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(hours=hours_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _opr_gate(state: str) -> dict:
-	return {"state": state, "statuses": [
-		{"context": "review/gate", "state": state, "updated_at": _opr_iso(30), "id": 2},
-		{"context": "ci/unrelated", "state": "success", "updated_at": _opr_iso(30), "id": 1},
+def _opr_gate(conclusion: str) -> dict:
+	# The review gate is the `review / gate` check-run (pr_checks_lib.sh); the
+	# fake serves it from the check_name-filtered check-runs read. An older
+	# run with the opposite conclusion checks that the newest run wins.
+	older = "success" if conclusion != "success" else "failure"
+	return {"total_count": 2, "check_runs": [
+		{"id": 1, "name": "review / gate", "status": "completed", "conclusion": older,
+			"started_at": _opr_iso(40), "completed_at": _opr_iso(39)},
+		{"id": 2, "name": "review / gate", "status": "completed", "conclusion": conclusion,
+			"started_at": _opr_iso(31), "completed_at": _opr_iso(30)},
 	]}
 
 
@@ -37119,7 +37128,7 @@ def _opr_run(state: dict, *, gate: str | None, updated_hours_ago: float | None, 
 	if updated_hours_ago is not None:
 		pr["updated_at"] = _opr_iso(updated_hours_ago)
 	pr.update(pr_extra or {})
-	extra = {"stall_combined_status": {_OPR_SHA: _opr_gate(gate)} if gate else {}}
+	extra = {"stall_check_runs": {_OPR_SHA: _opr_gate(gate)} if gate else {}}
 	return _run_poller(
 		state=state,
 		enable_validation="false",

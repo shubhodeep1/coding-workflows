@@ -2249,36 +2249,46 @@ unblock_linked_open_pr()
 	if [ -n "${found}" ]; then
 		number="$(jq -r '.number // "" | tostring' <<< "${found}" 2>/dev/null || true)"
 	fi
-	# Issue #10641: the head's review gate (worst of the newest review/gate and
-	# ai-review/head-gate statuses), so the judge sees a red PR instead of
-	# ruling "no PR diff". §14 audit: the pulls list above carries no status
-	# data; one combined-status read, only when a PR was found with a 40-hex
-	# head SHA. A failed read gives "unknown" (fail open).
+	# Issue #10641: the head's review gate, so the judge sees a red PR instead
+	# of ruling "no PR diff". The gate is the `review / gate` check-run (see
+	# scripts/pr_checks_lib.sh); no `review/gate` commit status exists. Same
+	# classification as _stall_open_pr_progress_state in
+	# orchestrate_poll_process.sh: newest run (highest id, then started_at);
+	# failure -> failure, timed_out/action_required/startup_failure -> error,
+	# success/neutral/skipped -> success, not completed -> pending, none ->
+	# absent, anything else -> unknown. §14 audit: the pulls list above carries
+	# no check data; one check-runs read filtered to that name, only when a PR
+	# was found with a 40-hex head SHA. A failed read gives "unknown" (fail
+	# open) and is logged as op=linked_pr_gate outcome=read_failed.
 	if [[ "${number}" =~ ^[1-9][0-9]*$ ]]; then
-		local head_sha_gate="" status_json="" gate_state="unknown"
+		local head_sha_gate="" checks_json="" gate_state="unknown" gate_read="skipped"
 		head_sha_gate="$(jq -r '.head_sha // ""' <<< "${found}" 2>/dev/null || true)"
-		if [[ "${head_sha_gate}" =~ ^[0-9a-f]{40}$ ]] \
-			&& status_json="$(gh api -X GET "repos/${REPOSITORY}/commits/${head_sha_gate}/status" -f per_page=100 2>/dev/null)"; then
-			gate_state="$(jq -r '
-				if type == "object" then
-					([(.statuses // [])
-						| if type == "array" then .[] else empty end
-						| select(type == "object" and (.context == "review/gate" or .context == "ai-review/head-gate"))]
-					| group_by(.context)
-					| map(max_by([(.updated_at // .created_at // ""), (.id // 0)]) | (.state // "") | tostring)) as $s
-					| if ($s | length) == 0 then "absent"
-						elif any($s[]; . == "failure") then "failure"
-						elif any($s[]; . == "error") then "error"
-						elif any($s[]; . == "pending") then "pending"
-						elif all($s[]; . == "success") then "success"
-						else "unknown" end
-				else "unknown" end' <<< "${status_json}" 2>/dev/null || echo "unknown")"
+		if [[ "${head_sha_gate}" =~ ^[0-9a-f]{40}$ ]]; then
+			gate_read="read_failed"
+			if checks_json="$(gh api -X GET "repos/${REPOSITORY}/commits/${head_sha_gate}/check-runs" -f "check_name=review / gate" -f per_page=100 2>/dev/null)"; then
+				gate_read="ok"
+				gate_state="$(jq -r '
+					if type == "object" and ((.check_runs // null) | type) == "array" then
+						[.check_runs[] | select(type == "object" and .name == "review / gate")] as $g
+						| if ($g | length) == 0 then "absent"
+							else ($g | max_by([(.id // 0), (.started_at // "")])) as $r
+							| if (($r.status // "") | tostring) != "completed" then "pending"
+								else (($r.conclusion // "") | tostring) as $c
+								| if $c == "success" or $c == "neutral" or $c == "skipped" then "success"
+									elif $c == "failure" then "failure"
+									elif $c == "timed_out" or $c == "action_required" or $c == "startup_failure" then "error"
+									else "unknown" end
+								end
+							end
+					else "unknown" end' <<< "${checks_json}" 2>/dev/null || echo "unknown")"
+			fi
 		fi
 		case "${gate_state}" in
 			failure|error|pending|success|absent|unknown) ;;
 			*) gate_state="unknown" ;;
 		esac
 		found="$(jq -c --arg gate "${gate_state}" '. + {gate_state: $gate}' <<< "${found}" 2>/dev/null || printf '%s' "${found}")"
+		unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} op=linked_pr_gate outcome=${gate_read} pr=${number} gate=${gate_state}"
 	fi
 	if [[ "${number}" =~ ^[1-9][0-9]*$ ]] && jq -e '(.number | type) == "number"' <<< "${found}" >/dev/null 2>&1; then
 		printf '%s\n' "${found}" > "${out}"

@@ -4141,7 +4141,7 @@ fi
 # in recover_stalled_issue). A dead PR (red review gate, no activity) then
 # held the issue forever (binance-blessings#822: 172 repeated skips). When
 # on, sub-case 3 skips only while the PR is progressing: no failed
-# review/gate or ai-review/head-gate status on its head, and activity newer
+# `review / gate` check-run on its head, and activity newer
 # than STALL_OPEN_PR_IDLE_HOURS. A failing pipeline-owned PR gets one
 # review/autofix dispatch per head SHA; every other not-progressing PR
 # counts the stall attempt so the existing ladder escalates. Default true;
@@ -27640,12 +27640,14 @@ invoke_stall_judge() {
   fi
   # Issue #10641: with STALL_OPEN_PR_PROGRESS_CHECK_ENABLED on and an open
   # linked PR, linked_pr also carries head_sha, gate_state and
-  # last_activity_at (one combined-status read), so the judge sees a red or
+  # last_activity_at (one `review / gate` check-runs read), so the judge sees a red or
   # idle PR instead of ruling "no PR diff". Switch off: unchanged.
   if [ "${STALL_OPEN_PR_PROGRESS_CHECK_ENABLED:-true}" = "true" ] && [ "${pr_state}" = "open" ]; then
     local _sj_open_pr_cache='null'
     if [ -n "${STALL_MANAGED_LINKED_PR_CACHE:-}" ]; then
-      _sj_open_pr_cache="$(printf '%s' "${STALL_MANAGED_LINKED_PR_CACHE}" | jq -c --arg n "${issue_num}" '.[$n] // null' 2>/dev/null || echo "null")"
+      # Only the cache entry of the same PR: another PR's headPushedAt
+      # must not feed last_activity_at or the idle bit.
+      _sj_open_pr_cache="$(printf '%s' "${STALL_MANAGED_LINKED_PR_CACHE}" | jq -c --arg n "${issue_num}" --arg pr "${target_pr}" '(.[$n] // null) | if type == "object" and ((.number // "") | tostring) == $pr then . else null end' 2>/dev/null || echo "null")"
     fi
     _stall_open_pr_progress_state "${issue_num}" "${linked_pr_json}" "${_sj_open_pr_cache}"
     local _sj_open_pr_diag
@@ -34810,8 +34812,11 @@ stall_recovery_clarify_answer() {
 #   STALL_OPEN_PR_HEAD_SHA           40-hex head SHA or empty
 #   STALL_OPEN_PR_LAST_ACTIVITY      ISO-8601 time or empty
 #   STALL_OPEN_PR_IDLE_HOURS_OBSERVED whole hours since last activity or empty
-# failing = the worst of the head's review/gate and ai-review/head-gate
-# statuses is failure/error; idle = updated_at parses and every parseable
+# failing = the newest `review / gate` check-run on the head (the review
+# gate is a check-run, see pr_checks_lib.sh; no `review/gate` commit status
+# exists and `ai-review/head-gate` is only posted pending/success) completed
+# with conclusion failure (gate=failure) or timed_out / action_required /
+# startup_failure (gate=error); idle = updated_at parses and every parseable
 # activity time (updated_at, cache headPushedAt) is older than
 # STALL_OPEN_PR_IDLE_HOURS. Missing data fails open to progressing (the
 # legacy skip): an unreadable status is `unknown`, a missing updated_at is
@@ -34832,27 +34837,31 @@ _stall_open_pr_progress_state() {
   _sop_sha="$(printf '%s' "${_sop_pr_json}" | jq -r 'if type == "object" then (.head.sha // "") else "" end' 2>/dev/null || echo "")"
   if [[ "${_sop_sha}" =~ ^[0-9a-f]{40}$ ]]; then
     STALL_OPEN_PR_HEAD_SHA="${_sop_sha}"
-    # §14 audit: _fetch_pr_json carries no status data and the batched
+    # §14 audit: _fetch_pr_json carries no check data and the batched
     # GraphQL linked-PR cache (_fetch_linked_pr_status_graphql) carries only
-    # number/state/headPushedAt, so one combined-status read is needed. It
-    # runs only after the stall threshold fired for an issue with an open
-    # linked PR (or once per stall-judge call), never once per loop item.
-    # Newest status per context, as in _stall_reissue_green_pr_guard.
-    local _sop_status=""
-    if _sop_status="$(gh_retry _safe_gh_jq "repos/${GITHUB_REPOSITORY}/commits/${_sop_sha}/status?per_page=100" 2>/dev/null)"; then
-      STALL_OPEN_PR_GATE="$(printf '%s' "${_sop_status}" | jq -r '
-        if type == "object" then
-          ([(.statuses // [])
-            | if type == "array" then .[] else empty end
-            | select(type == "object" and (.context == "review/gate" or .context == "ai-review/head-gate"))]
-           | group_by(.context)
-           | map(max_by([(.updated_at // .created_at // ""), (.id // 0)]) | (.state // "") | tostring)) as $s
-          | if ($s | length) == 0 then "absent"
-            elif any($s[]; . == "failure") then "failure"
-            elif any($s[]; . == "error") then "error"
-            elif any($s[]; . == "pending") then "pending"
-            elif all($s[]; . == "success") then "success"
-            else "unknown" end
+    # number/state/headPushedAt, so one check-runs read (filtered to the
+    # `review / gate` name) is needed. It runs only after the stall threshold
+    # fired for an issue with an open linked PR (or once per stall-judge
+    # call), never once per loop item. Newest run as in pr_checks_lib.sh
+    # (highest id, then started_at). The #9212 head-gate supersede is not
+    # applied: it needs a second (statuses) read, and the issue caps this path
+    # at one; a superseded gate at worst gets one autofix dispatch and a
+    # counted attempt. cancelled/stale conclusions stay `unknown` (fail open).
+    local _sop_checks=""
+    if _sop_checks="$(gh_retry _safe_gh_jq "repos/${GITHUB_REPOSITORY}/commits/${_sop_sha}/check-runs?check_name=review%20%2F%20gate&per_page=100" 2>/dev/null)"; then
+      STALL_OPEN_PR_GATE="$(printf '%s' "${_sop_checks}" | jq -r '
+        if type == "object" and ((.check_runs // null) | type) == "array" then
+          [.check_runs[] | select(type == "object" and .name == "review / gate")] as $g
+          | if ($g | length) == 0 then "absent"
+            else ($g | max_by([(.id // 0), (.started_at // "")])) as $r
+            | if (($r.status // "") | tostring) != "completed" then "pending"
+              else (($r.conclusion // "") | tostring) as $c
+              | if $c == "success" or $c == "neutral" or $c == "skipped" then "success"
+                elif $c == "failure" then "failure"
+                elif $c == "timed_out" or $c == "action_required" or $c == "startup_failure" then "error"
+                else "unknown" end
+              end
+            end
         else "unknown" end' 2>/dev/null || echo "unknown")"
     fi
   fi
