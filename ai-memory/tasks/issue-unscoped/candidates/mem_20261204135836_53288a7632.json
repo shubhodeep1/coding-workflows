@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/issue_dedup_gate.py:899-921 | severity=high | confidence=4\n  flagged_by: [minimax_minimax-m3, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: In reverify_target's commit branch, the short-SHA ambiguity check only looks at the listed commits (`repo_state[\"commits\"]`, at most 50 default-branch commits since `failing_committed_at`), so a cited short SHA can match one listed commit and still match another default-branch commit outside that window, and the code then takes the listed commit as the fix (`fix_sha = full`).\n  WHY: Comparing the wrong in-window commit with the failing SHA can return `behind` or `diverged`, which makes decide() return `skip_pending_deploy` and suppresses issue creation for a failure that is not fixed. All three reviewers who flagged it rated it MAJOR (confidence 4/4/3). anthropic_claude-sonnet-5_5 judged it an unlikely precondition and listed it only as an advisory hardening item (HARDENING_RISK_SCORE 1), not as a finding.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- HARDENING (advisory, not a finding) | file: scripts/issue_dedup_gate.py | location: reverify_target, commit branch (lines 900-909)\n  PROBLEM: A short cited SHA is matched only against the 50-commit list since the failing commit's date. A commit outside that window with the same 7-character prefix is never seen, so the one listed match is taken as the fix.\n  WHY: Not carried forward as a finding because it needs an unlikely prefix collision, and the model has to cite a short SHA even though `_summarise_commits` gives it only full SHAs. Suggested fix: use the commit-list match only when `FULL_SHA_RE.match(sha)`; otherwise take the `compare/{sha}...{default_branch}` path, or return (None, None) when `len(sha) != 40`. Estimated 2-3 lines; HARDENING_RISK_SCORE: 1.\n- TASK COMPLETENESS: NONE. The reviewer found every item issue #10645 asks for in the PR diff. Wiring into heal intake and check-failure triage belongs to Phases 2 and 3 (\"wires no caller\").\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- scripts/issue_dedup_gate.py:reverify_target, the `elif kind == \"commit\":` branch after the LAST RUN change (the new `if len(matches) > 1` block at ~line 903) | severity=MAJOR | confidence=4\n  PROBLEM: The short-SHA ambiguity check verifies uniqueness only within `repo_state[\"commits\"]` (at most 50 commits since `failing_committed_at`), not across the whole default-branch history, so a cited short SHA that matches exactly one in-window commit and other commits elsewhere is resolved to the in-window commit.\n  WHY: Comparing the wrong commit returns `behind`/`diverged` and gives `skip_pending_deploy`, which suppresses issue creation when the fix is not present. A 7-character SHA is not unique in a repository with thousands of commits.\n- HARDENING | scripts/issue_dedup_gate.py reverify_target, between `if len(matches) > 1: return None, None` and `if full: fix_sha = full`: when `full` is non-empty, also call `reader.get(f\"repos/{repo}/compare/{sha}...{default_branch}\", internal=True)` and return `None, None` if the call fails or the status is not in `(\"ahead\", \"identical\")`. About 7 lines; HARDENING_RISK_SCORE: 3.\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/issue_dedup_gate.py:98, 901-907, 1061-1064 | severity=MAJOR | confidence=4\n  PROBLEM: The ambiguous-short-SHA check only considers the first 50 default-branch commits returned since the failing SHA's date. A cited 7-character SHA that matches one listed commit and one unlisted commit is treated as unambiguous.\n  WHY: The gate compares the listed commit with the failing SHA. A `behind` or `diverged` result returns `skip_pending_deploy`, which suppresses issue creation based on the wrong commit.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/issue_dedup_gate.py:899-921 (reverify_target, commit branch); scope set by the LAST RUN DIFF at 901-909; the bound comes from gather_repo_state's `repos/<repo>/commits?sha=<branch>&since=<date>&per_page=50` (COMMITS_PER_PAGE = 50) at ~1210-1215 | severity=MAJOR | confidence=3\n  PROBLEM: The ambiguity guard (`matches = {value for value in listed if value.startswith(sha)}`; `if len(matches) > 1: return None, None`) sees only the commit-list response of at most 50 commits. Because `SHA_RE` allows a 7-39 character SHA, a short SHA can match one listed commit and also a commit outside the window, which the guard cannot detect. The code then sets `fix_sha = full` (line 909) and compares it with the failing SHA (line 919). The no-match fallback (lines 910-916) is safe because the compare API returns 422 for an ambiguous prefix.\n  WHY: In a large repository, 7-character prefix collisions are likely (only 268M values). Re-verification silently picks the wrong commit and returns `skip_pending_deploy` (via decide(), line 648) for an unfixed failure instead of `create`, which contradicts the guard's comment at 903-904.\n- HARDENING (\u226410 lines, HARDENING_RISK_SCORE 3): when the cited `sha` is not a full 40-hex SHA, resolve it with `reader.get(f\"repos/{repo}/commits/{sha}\")` (already allowlisted) and require the returned full SHA to start with the cited prefix. An ambiguous prefix makes GitHub return 422, so the decision falls back to `create` (`reverify_failed`). Fix only the `full`-match branch at scripts/issue_dedup_gate.py:905-909.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "1aa970e67108e125c7abd753413bc61d21033638b95365eec4e4423628b5043b",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10653,
+    "run_id": "47345341134",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47345341134",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261204135836_53288a7632",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10653,
+    "run_id": "47345341134"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-04T13:58:36Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
