@@ -3048,6 +3048,8 @@ if args[0] == 'api':
 				'labels': [{'name': label} for label in pr.get('labels', [])],
 				'title': pr.get('title', ''),
 				'body': pr.get('body', ''),
+				# Issue #10641: only fixtures that set updated_at carry it.
+				**({'updated_at': pr['updated_at']} if 'updated_at' in pr else {}),
 				'base': {
 					'ref': pr.get('baseRefName', ''),
 					'repo': {
@@ -3110,6 +3112,11 @@ if args[0] == 'api':
 	m = re.search(r'/commits/([^/]+)/status(\?.*)?$', path)
 	if m and 'ruleset_required_contexts' in store:
 		print(json.dumps({'state': 'pending', 'statuses': store.get('commit_statuses', {}).get(m.group(1), [])}))
+		sys.exit(0)
+	# Issue #10641: combined status for the stall open-PR progress check,
+	# served only when a test sets 'stall_combined_status' ({sha: payload}).
+	if m and 'stall_combined_status' in store:
+		print(json.dumps((store.get('stall_combined_status') or {}).get(m.group(1), {'state': 'pending', 'statuses': []})))
 		sys.exit(0)
 
 	m = re.search(r'/branches/(.+)$', path)
@@ -36791,7 +36798,9 @@ def test_stall_judge_live_review_runs_holds_close_and_reissue_when_review_queued
 def test_stall_judge_live_review_runs_switch_off_keeps_cached_outcomes():
 	result = _run_stall_judge_live_review_poller(
 		active_autofix_runs=[_sj_live_review_run()],
-		env_overrides={"STALL_JUDGE_LIVE_REVIEW_RUNS_ENABLED": "false"},
+		# #10641's switch also adds linked_pr.head_sha; keep it off so this
+		# test checks only the #10149 switch.
+		env_overrides={"STALL_JUDGE_LIVE_REVIEW_RUNS_ENABLED": "false", "STALL_OPEN_PR_PROGRESS_CHECK_ENABLED": "false"},
 	)
 	out = result["stdout"]
 	assert result.get("stall_judge_run_listings", []) == []
@@ -37057,3 +37066,199 @@ def test_completion_status_two_delivered_items_warn_once_each() -> None:
 
 if __name__ == "__main__":
 	raise SystemExit(main())
+
+
+# ---------------------------------------------------------------------------
+# Issue #10641: an open linked PR blocks early-phase stall recovery only while
+# it is progressing (no failed review gate, activity within
+# STALL_OPEN_PR_IDLE_HOURS). binance-blessings#822 was skipped 172 times.
+# ---------------------------------------------------------------------------
+
+_OPR_PR_NUM = 826
+_OPR_SHA = format(_OPR_PR_NUM, "040x")
+
+
+def _opr_iso(hours_ago: float) -> str:
+	import datetime as _dt
+	return (_dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(hours=hours_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _opr_gate(state: str) -> dict:
+	return {"state": state, "statuses": [
+		{"context": "review/gate", "state": state, "updated_at": _opr_iso(30), "id": 2},
+		{"context": "ci/unrelated", "state": "success", "updated_at": _opr_iso(30), "id": 1},
+	]}
+
+
+def _opr_state(count: int = 0) -> dict:
+	state = _base_state(status="in_progress")
+	issue = state["waves"][0]["issues"][0]
+	issue["status"] = "in_progress"
+	issue["last_seen_phase"] = "ai:awaiting-approval"
+	issue["status_since_ts"] = 1
+	issue["stall_recovery_count"] = count
+	return state
+
+
+def _opr_restall(result: dict) -> dict:
+	state = json.loads(json.dumps(result["latest_state"]))
+	state["waves"][0]["issues"][0]["status_since_ts"] = 1
+	return state
+
+
+def _opr_run(state: dict, *, gate: str | None, updated_hours_ago: float | None, pr_extra: dict | None = None,
+		env: dict | None = None, **kwargs) -> dict:
+	pr = {
+		"number": _OPR_PR_NUM,
+		"state": "open",
+		"baseRefName": "main",
+		"headRefName": "ai/issue-10",
+		"mergeable": True,
+		"mergeable_state": "clean",
+	}
+	if updated_hours_ago is not None:
+		pr["updated_at"] = _opr_iso(updated_hours_ago)
+	pr.update(pr_extra or {})
+	extra = {"stall_combined_status": {_OPR_SHA: _opr_gate(gate)} if gate else {}}
+	return _run_poller(
+		state=state,
+		enable_validation="false",
+		max_validate_cycles="3",
+		issue_labels={10: ["ai:awaiting-approval"]},
+		issue_comments={10: [_trusted_plan_comment()]},
+		issue_linked_prs={10: _OPR_PR_NUM},
+		prs=[pr],
+		mock_store_extra=extra,
+		env_overrides=env,
+		**kwargs,
+	)
+
+
+def _opr_issue_comments(result: dict) -> list[str]:
+	return [c.get("body", "") for c in result["issues"]["10"]["comments"]]
+
+
+def _opr_dispatches(result: dict) -> list[dict]:
+	return [d for d in result.get("review_dispatches", []) if str(d.get("pr_number")) == str(_OPR_PR_NUM)]
+
+
+def test_open_linked_pr_progressing_skips_without_count():
+	result = _opr_run(_opr_state(), gate="success", updated_hours_ago=1)
+	assert (
+		f"STALL_SKIP issue=10 reason=open_linked_pr pr={_OPR_PR_NUM} phase=ai:awaiting-approval action=auto_approve pr_state=progressing"
+		in result["stdout"]
+	), result["stdout"][-4000:]
+	assert "reason=open_pr_not_progressing" not in result["stdout"]
+	assert _opr_dispatches(result) == []
+	assert not any("/approved" in body for body in _opr_issue_comments(result))
+	assert result["latest_state"]["waves"][0]["issues"][0]["stall_recovery_count"] == 0
+
+
+def test_open_linked_pr_progress_check_switch_off_keeps_legacy_skip():
+	result = _opr_run(_opr_state(), gate="failure", updated_hours_ago=48,
+		env={"STALL_OPEN_PR_PROGRESS_CHECK_ENABLED": "false"})
+	lines = [line for line in result["stdout"].splitlines() if "reason=open_linked_pr" in line]
+	assert f"STALL_SKIP issue=10 reason=open_linked_pr pr={_OPR_PR_NUM} phase=ai:awaiting-approval action=auto_approve" in lines, result["stdout"][-4000:]
+	assert "pr_state=" not in "\n".join(lines)
+	assert "reason=open_pr_not_progressing" not in result["stdout"]
+	assert _opr_dispatches(result) == []
+	assert result["latest_state"]["waves"][0]["issues"][0]["stall_recovery_count"] == 0
+
+
+def test_open_linked_pr_failing_gate_dispatches_autofix_once_then_counts():
+	first = _opr_run(_opr_state(), gate="failure", updated_hours_ago=1)
+	assert len(_opr_dispatches(first)) == 1, first["stdout"][-4000:]
+	assert (
+		f"STALL_RECOVERY issue=10 reason=open_pr_not_progressing pr={_OPR_PR_NUM} pr_state=failing gate=failure phase=ai:awaiting-approval action=dispatch_autofix"
+		in first["stdout"]
+	)
+	assert _OPR_SHA in (first["latest_state"].get("open_pr_progress_autofix_heads") or {})
+	assert first["latest_state"]["waves"][0]["issues"][0]["stall_recovery_count"] == 1
+	assert not any("/approved" in body for body in _opr_issue_comments(first))
+
+	# Next stall tick, same red head: no second dispatch, the attempt counts.
+	second = _opr_run(_opr_restall(first), gate="failure", updated_hours_ago=1)
+	assert _opr_dispatches(second) == [], second["stdout"][-4000:]
+	assert "pr_state=failing gate=failure" in second["stdout"]
+	assert "action=count" in second["stdout"]
+	assert second["latest_state"]["waves"][0]["issues"][0]["stall_recovery_count"] == 2
+
+
+def test_open_linked_pr_failing_fork_head_counts_without_dispatch():
+	result = _opr_run(_opr_state(), gate="failure", updated_hours_ago=1,
+		pr_extra={"headRepoFullName": "mallory/repo"})
+	assert _opr_dispatches(result) == []
+	assert "reason=open_pr_not_progressing" in result["stdout"]
+	assert "pr_state=failing" in result["stdout"] and "action=count" in result["stdout"]
+	assert result["latest_state"]["waves"][0]["issues"][0]["stall_recovery_count"] == 1
+
+
+def test_open_linked_pr_idle_counts_toward_escalation():
+	result = _opr_run(_opr_state(), gate="success", updated_hours_ago=48)
+	assert f"reason=open_pr_not_progressing pr={_OPR_PR_NUM} pr_state=idle gate=success" in result["stdout"], result["stdout"][-4000:]
+	assert "action=count" in result["stdout"]
+	assert _opr_dispatches(result) == []
+	comments = _opr_issue_comments(result)
+	assert not any("/approved" in body for body in comments)
+	assert not any("/answer" in body for body in comments)
+	assert result["latest_state"]["waves"][0]["issues"][0]["stall_recovery_count"] == 1
+
+
+def test_open_linked_pr_missing_updated_at_keeps_legacy_skip():
+	# D4: no updated_at and no failing gate fails open to the legacy skip.
+	result = _opr_run(_opr_state(), gate=None, updated_hours_ago=None)
+	assert "reason=open_linked_pr" in result["stdout"]
+	assert "pr_state=progressing" in result["stdout"]
+	assert result["latest_state"]["waves"][0]["issues"][0]["stall_recovery_count"] == 0
+
+
+def test_open_linked_pr_binance_822_shape_reaches_escalation():
+	# binance-blessings#822: ai:awaiting-approval, PR #826 on the project
+	# integration branch with a red review/gate and two days without activity.
+	kwargs = {
+		"enable_stall_judge": "false",
+		"enable_stall_human_terminalization": "true",
+		"pr_extra": {"baseRefName": "orchestrator/project-821"},
+	}
+	state = _opr_state()
+	outputs = []
+	result = None
+	for _ in range(3):
+		result = _opr_run(state, gate="failure", updated_hours_ago=48, **kwargs)
+		outputs.append(result["stdout"])
+		if "ai:needs-human" in result["issues"]["10"]["labels"]:
+			break
+		state = _opr_restall(result)
+	assert result is not None
+	assert "ai:needs-human" in result["issues"]["10"]["labels"], outputs[-1][-4000:]
+	assert not any("reason=open_linked_pr" in out for out in outputs)
+	assert "action=dispatch_autofix" in outputs[0]
+
+
+def _opr_judge_bodies(result: dict) -> list[str]:
+	bodies = []
+	for num in ("10", "192"):
+		for comment in result["issues"].get(num, {}).get("comments", []):
+			body = str(comment.get("body", ""))
+			if "Stall Judge" in body:
+				bodies.append(body)
+	return bodies
+
+
+def test_open_linked_pr_stall_judge_context_carries_gate_and_activity():
+	# Issue #10641: with the switch on, the stall judge's linked_pr carries the
+	# head SHA, gate state and last activity of the open PR (binance #822's
+	# unblock verdict wrongly said "no PR diff"); switch off: unchanged.
+	judge = {"action": "escalate_human", "justification": "dead PR", "target_pr": None, "head_ref": None}
+	on = _opr_run(_opr_state(count=2), gate="failure", updated_hours_ago=48, mock_stall_judge_json=judge)
+	on_bodies = _opr_judge_bodies(on)
+	assert on_bodies, on["stdout"][-4000:]
+	assert f'"head_sha":"{_OPR_SHA}"' in on_bodies[-1]
+	assert '"gate_state":"failure"' in on_bodies[-1]
+	assert '"last_activity_at":"' in on_bodies[-1]
+	off = _opr_run(_opr_state(count=2), gate="failure", updated_hours_ago=48, mock_stall_judge_json=judge,
+		env={"STALL_OPEN_PR_PROGRESS_CHECK_ENABLED": "false"})
+	off_bodies = _opr_judge_bodies(off)
+	assert off_bodies, off["stdout"][-4000:]
+	assert '"gate_state"' not in off_bodies[-1]
+	assert '"last_activity_at"' not in off_bodies[-1]

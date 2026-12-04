@@ -2212,8 +2212,8 @@ PY
 
 # unblock_linked_open_pr (issue #10149, re-implementation of #9546): for an
 # issue item, find its open pull request on this repository's own
-# ai/issue-<n> branch and write {number, head_ref, head_sha, base_ref} to
-# linked_pr.json ({} when there is none, the read fails, or the switch
+# ai/issue-<n> branch and write {number, head_ref, head_sha, base_ref,
+# updated_at, gate_state} (the last two: issue #10641) to linked_pr.json ({} when there is none, the read fails, or the switch
 # UNBLOCK_JUDGE_LINKED_PR_ENABLED is false). The judge then sees the work in
 # progress instead of re-implementing it from the default branch.
 # GitHub API audit (CLAUDE.md §14): the only other `pulls?head=` reads here
@@ -2244,9 +2244,41 @@ unblock_linked_open_pr()
 		| {number: .number,
 			head_ref: ((.head.ref // "") | tostring | gsub("[^A-Za-z0-9._/-]"; "") | .[0:100]),
 			head_sha: ((.head.sha // "") | tostring | gsub("[^0-9a-f]"; "") | .[0:40]),
-			base_ref: ((.base.ref // "") | tostring | gsub("[^A-Za-z0-9._/-]"; "") | .[0:100])}' <<< "${pulls_json}" 2>/dev/null || true)"
+			base_ref: ((.base.ref // "") | tostring | gsub("[^A-Za-z0-9._/-]"; "") | .[0:100]),
+			updated_at: ((.updated_at // "") | tostring | gsub("[^0-9A-Za-z:.+-]"; "") | .[0:40] | if . == "" then null else . end)}' <<< "${pulls_json}" 2>/dev/null || true)"
 	if [ -n "${found}" ]; then
 		number="$(jq -r '.number // "" | tostring' <<< "${found}" 2>/dev/null || true)"
+	fi
+	# Issue #10641: the head's review gate (worst of the newest review/gate and
+	# ai-review/head-gate statuses), so the judge sees a red PR instead of
+	# ruling "no PR diff". §14 audit: the pulls list above carries no status
+	# data; one combined-status read, only when a PR was found with a 40-hex
+	# head SHA. A failed read gives "unknown" (fail open).
+	if [[ "${number}" =~ ^[1-9][0-9]*$ ]]; then
+		local head_sha_gate="" status_json="" gate_state="unknown"
+		head_sha_gate="$(jq -r '.head_sha // ""' <<< "${found}" 2>/dev/null || true)"
+		if [[ "${head_sha_gate}" =~ ^[0-9a-f]{40}$ ]] \
+			&& status_json="$(gh api -X GET "repos/${REPOSITORY}/commits/${head_sha_gate}/status" -f per_page=100 2>/dev/null)"; then
+			gate_state="$(jq -r '
+				if type == "object" then
+					([(.statuses // [])
+						| if type == "array" then .[] else empty end
+						| select(type == "object" and (.context == "review/gate" or .context == "ai-review/head-gate"))]
+					| group_by(.context)
+					| map(max_by([(.updated_at // .created_at // ""), (.id // 0)]) | (.state // "") | tostring)) as $s
+					| if ($s | length) == 0 then "absent"
+						elif any($s[]; . == "failure") then "failure"
+						elif any($s[]; . == "error") then "error"
+						elif any($s[]; . == "pending") then "pending"
+						elif all($s[]; . == "success") then "success"
+						else "unknown" end
+				else "unknown" end' <<< "${status_json}" 2>/dev/null || echo "unknown")"
+		fi
+		case "${gate_state}" in
+			failure|error|pending|success|absent|unknown) ;;
+			*) gate_state="unknown" ;;
+		esac
+		found="$(jq -c --arg gate "${gate_state}" '. + {gate_state: $gate}' <<< "${found}" 2>/dev/null || printf '%s' "${found}")"
 	fi
 	if [[ "${number}" =~ ^[1-9][0-9]*$ ]] && jq -e '(.number | type) == "number"' <<< "${found}" >/dev/null 2>&1; then
 		printf '%s\n' "${found}" > "${out}"
@@ -4021,7 +4053,7 @@ unblock_ask_model()
 	if [ "${ITEM_KIND}" = "issue" ] \
 		&& [ "$(printf '%s' "${UNBLOCK_JUDGE_LINKED_PR_ENABLED:-true}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" != "false" ]; then
 		if jq --slurpfile linked "${RUNTIME_DIR}/linked_pr.json" \
-			'. + {linked_open_pr: (($linked[0] // {}) | if (.number | type) == "number" then {number, head_ref, base_ref, head_sha} else null end)}' \
+			'. + {linked_open_pr: (($linked[0] // {}) | if (.number | type) == "number" then {number, head_ref, base_ref, head_sha, updated_at, gate_state} else null end)}' \
 			"${RUNTIME_DIR}/judge_context.json" > "${RUNTIME_DIR}/judge_context.json.tmp" 2>/dev/null; then
 			mv -f "${RUNTIME_DIR}/judge_context.json.tmp" "${RUNTIME_DIR}/judge_context.json"
 		else

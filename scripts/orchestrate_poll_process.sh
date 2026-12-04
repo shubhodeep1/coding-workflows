@@ -4135,6 +4135,34 @@ else
   ENABLE_STALL_MERGED_PR_GUARD="false"
 fi
 
+# STALL_OPEN_PR_PROGRESS_CHECK_ENABLED (#10641) — early-phase stall recovery
+# used to skip, uncounted, whenever the issue had any open linked PR that was
+# neither conflicting nor changes-requested (sub-case 3 of the open-PR guard
+# in recover_stalled_issue). A dead PR (red review gate, no activity) then
+# held the issue forever (binance-blessings#822: 172 repeated skips). When
+# on, sub-case 3 skips only while the PR is progressing: no failed
+# review/gate or ai-review/head-gate status on its head, and activity newer
+# than STALL_OPEN_PR_IDLE_HOURS. A failing pipeline-owned PR gets one
+# review/autofix dispatch per head SHA; every other not-progressing PR
+# counts the stall attempt so the existing ladder escalates. Default true;
+# `false` keeps the legacy uncounted skip.
+STALL_OPEN_PR_PROGRESS_CHECK_ENABLED="${STALL_OPEN_PR_PROGRESS_CHECK_ENABLED:-true}"
+if is_truthy "${STALL_OPEN_PR_PROGRESS_CHECK_ENABLED}"; then
+  STALL_OPEN_PR_PROGRESS_CHECK_ENABLED="true"
+else
+  STALL_OPEN_PR_PROGRESS_CHECK_ENABLED="false"
+fi
+# STALL_OPEN_PR_IDLE_HOURS (#10641) — hours without PR activity (updated_at
+# and head push) after which an open linked PR counts as idle. Default 12;
+# a value that is not a positive integer falls back to 12 with a warning.
+STALL_OPEN_PR_IDLE_HOURS="${STALL_OPEN_PR_IDLE_HOURS:-12}"
+if ! [[ "${STALL_OPEN_PR_IDLE_HOURS}" =~ ^[0-9]+$ ]] || [ "$((10#${STALL_OPEN_PR_IDLE_HOURS}))" -le 0 ]; then
+  echo "::warning::STALL_OPEN_PR_IDLE_HOURS='${STALL_OPEN_PR_IDLE_HOURS}' is not a positive integer; using 12."
+  STALL_OPEN_PR_IDLE_HOURS="12"
+else
+  STALL_OPEN_PR_IDLE_HOURS="$((10#${STALL_OPEN_PR_IDLE_HOURS}))"
+fi
+
 # UNBLOCK_EXISTING_PR_ROUTING_ENABLED (#9809) — when on, the auto_approve and
 # retrigger_implement stall-recovery arms check for the issue's open
 # implementation PR first and dispatch its review instead of posting
@@ -27610,6 +27638,29 @@ invoke_stall_judge() {
       diagnostics="${_sj_waiting_diag}"
     fi
   fi
+  # Issue #10641: with STALL_OPEN_PR_PROGRESS_CHECK_ENABLED on and an open
+  # linked PR, linked_pr also carries head_sha, gate_state and
+  # last_activity_at (one combined-status read), so the judge sees a red or
+  # idle PR instead of ruling "no PR diff". Switch off: unchanged.
+  if [ "${STALL_OPEN_PR_PROGRESS_CHECK_ENABLED:-true}" = "true" ] && [ "${pr_state}" = "open" ]; then
+    local _sj_open_pr_cache='null'
+    if [ -n "${STALL_MANAGED_LINKED_PR_CACHE:-}" ]; then
+      _sj_open_pr_cache="$(printf '%s' "${STALL_MANAGED_LINKED_PR_CACHE}" | jq -c --arg n "${issue_num}" '.[$n] // null' 2>/dev/null || echo "null")"
+    fi
+    _stall_open_pr_progress_state "${issue_num}" "${linked_pr_json}" "${_sj_open_pr_cache}"
+    local _sj_open_pr_diag
+    if _sj_open_pr_diag="$(printf '%s' "${diagnostics}" | jq -c \
+      --arg head_sha "${STALL_OPEN_PR_HEAD_SHA}" \
+      --arg gate_state "${STALL_OPEN_PR_GATE}" \
+      --arg last_activity_at "${STALL_OPEN_PR_LAST_ACTIVITY}" \
+      'if (.linked_pr | type) == "object" then .linked_pr += {
+        head_sha: (if $head_sha == "" then null else $head_sha end),
+        gate_state: $gate_state,
+        last_activity_at: (if $last_activity_at == "" then null else $last_activity_at end)
+      } else . end' 2>/dev/null)" && [ -n "${_sj_open_pr_diag}" ]; then
+      diagnostics="${_sj_open_pr_diag}"
+    fi
+  fi
   if [ -n "${_persist_journal_file}" ]; then
     # attempt_journal (at most 4 KiB, via --rawfile: no MAX_ARG_STRLEN risk).
     local _persist_diag
@@ -34751,6 +34802,95 @@ stall_recovery_clarify_answer() {
 # Stall recovery: phase-specific healing actions
 # ---------------------------------------------------------------
 
+# _stall_open_pr_progress_state <issue_num> <pr_json> <linked_cache_entry_json>
+# Issue #10641: classify an open linked PR for stall recovery sub-case 3 and
+# the judge contexts. Sets globals:
+#   STALL_OPEN_PR_STATE              progressing|failing|idle
+#   STALL_OPEN_PR_GATE               failure|error|pending|success|absent|unknown
+#   STALL_OPEN_PR_HEAD_SHA           40-hex head SHA or empty
+#   STALL_OPEN_PR_LAST_ACTIVITY      ISO-8601 time or empty
+#   STALL_OPEN_PR_IDLE_HOURS_OBSERVED whole hours since last activity or empty
+# failing = the worst of the head's review/gate and ai-review/head-gate
+# statuses is failure/error; idle = updated_at parses and every parseable
+# activity time (updated_at, cache headPushedAt) is older than
+# STALL_OPEN_PR_IDLE_HOURS. Missing data fails open to progressing (the
+# legacy skip): an unreadable status is `unknown`, a missing updated_at is
+# not idle.
+_stall_open_pr_progress_state() {
+  local _sop_issue="${1:-}"
+  local _sop_pr_json="${2:-}"
+  local _sop_cache_entry="${3:-}"
+  STALL_OPEN_PR_STATE="progressing"
+  STALL_OPEN_PR_GATE="unknown"
+  STALL_OPEN_PR_HEAD_SHA=""
+  STALL_OPEN_PR_LAST_ACTIVITY=""
+  STALL_OPEN_PR_IDLE_HOURS_OBSERVED=""
+  [ -n "${_sop_pr_json}" ] || _sop_pr_json='{}'
+  [ -n "${_sop_cache_entry}" ] || _sop_cache_entry='null'
+
+  local _sop_sha=""
+  _sop_sha="$(printf '%s' "${_sop_pr_json}" | jq -r 'if type == "object" then (.head.sha // "") else "" end' 2>/dev/null || echo "")"
+  if [[ "${_sop_sha}" =~ ^[0-9a-f]{40}$ ]]; then
+    STALL_OPEN_PR_HEAD_SHA="${_sop_sha}"
+    # §14 audit: _fetch_pr_json carries no status data and the batched
+    # GraphQL linked-PR cache (_fetch_linked_pr_status_graphql) carries only
+    # number/state/headPushedAt, so one combined-status read is needed. It
+    # runs only after the stall threshold fired for an issue with an open
+    # linked PR (or once per stall-judge call), never once per loop item.
+    # Newest status per context, as in _stall_reissue_green_pr_guard.
+    local _sop_status=""
+    if _sop_status="$(gh_retry _safe_gh_jq "repos/${GITHUB_REPOSITORY}/commits/${_sop_sha}/status?per_page=100" 2>/dev/null)"; then
+      STALL_OPEN_PR_GATE="$(printf '%s' "${_sop_status}" | jq -r '
+        if type == "object" then
+          ([(.statuses // [])
+            | if type == "array" then .[] else empty end
+            | select(type == "object" and (.context == "review/gate" or .context == "ai-review/head-gate"))]
+           | group_by(.context)
+           | map(max_by([(.updated_at // .created_at // ""), (.id // 0)]) | (.state // "") | tostring)) as $s
+          | if ($s | length) == 0 then "absent"
+            elif any($s[]; . == "failure") then "failure"
+            elif any($s[]; . == "error") then "error"
+            elif any($s[]; . == "pending") then "pending"
+            elif all($s[]; . == "success") then "success"
+            else "unknown" end
+        else "unknown" end' 2>/dev/null || echo "unknown")"
+    fi
+  fi
+  case "${STALL_OPEN_PR_GATE}" in
+    failure|error|pending|success|absent|unknown) ;;
+    *) STALL_OPEN_PR_GATE="unknown" ;;
+  esac
+
+  local _sop_pushed=""
+  _sop_pushed="$(printf '%s' "${_sop_cache_entry}" | jq -r 'if type == "object" then (.headPushedAt // "") | tostring else "" end' 2>/dev/null || echo "")"
+  local _sop_now=""
+  _sop_now="$(date -u +%s)"
+  local _sop_activity=""
+  _sop_activity="$(printf '%s' "${_sop_pr_json}" | jq -r --arg pushed "${_sop_pushed}" --argjson now "${_sop_now}" --argjson hours "${STALL_OPEN_PR_IDLE_HOURS:-12}" '
+    def ts: if type == "string" and length > 0 then (sub("\\.[0-9]+Z$"; "Z") | (try fromdateiso8601 catch null)) else null end;
+    (if type == "object" then (.updated_at | ts) else null end) as $u
+    | ($pushed | ts) as $p
+    | ([$u, $p] | map(select(. != null))) as $all
+    | if ($all | length) == 0 then "||false"
+      else ($all | max) as $last
+      | (($now - $last) / 3600 | floor) as $age
+      | "\($last | todate)|\($age)|\(if $u == null then "false" elif ($now - $last) > ($hours * 3600) then "true" else "false" end)"
+      end' 2>/dev/null || echo "||false")"
+  local _sop_idle="false"
+  IFS='|' read -r STALL_OPEN_PR_LAST_ACTIVITY STALL_OPEN_PR_IDLE_HOURS_OBSERVED _sop_idle _ <<< "${_sop_activity}"
+  [[ "${STALL_OPEN_PR_IDLE_HOURS_OBSERVED}" =~ ^-?[0-9]+$ ]] || STALL_OPEN_PR_IDLE_HOURS_OBSERVED=""
+  [[ "${STALL_OPEN_PR_LAST_ACTIVITY}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]+Z$ ]] || STALL_OPEN_PR_LAST_ACTIVITY=""
+
+  if [ "${STALL_OPEN_PR_GATE}" = "failure" ] || [ "${STALL_OPEN_PR_GATE}" = "error" ]; then
+    STALL_OPEN_PR_STATE="failing"
+  elif [ "${_sop_idle}" = "true" ]; then
+    STALL_OPEN_PR_STATE="idle"
+  else
+    STALL_OPEN_PR_STATE="progressing"
+  fi
+  return 0
+}
+
 recover_stalled_issue() {
   local issue_num="$1"
   local phase="$2"
@@ -35109,11 +35249,70 @@ recover_stalled_issue() {
         fi
 
         # Sub-case 3: PR is open but clean/progressing → skip (legacy behavior)
-        echo "STALL_SKIP issue=${issue_num} reason=open_linked_pr pr=${_lpr_num} phase=${phase} action=${action}"
-        add_healing_note "Issue #${issue_num}: skipped early-phase stall recovery '${action}' (phase=${phase}) — open linked PR #${_lpr_num} already exists"
+        if [ "${STALL_OPEN_PR_PROGRESS_CHECK_ENABLED:-true}" != "true" ]; then
+          echo "STALL_SKIP issue=${issue_num} reason=open_linked_pr pr=${_lpr_num} phase=${phase} action=${action}"
+          add_healing_note "Issue #${issue_num}: skipped early-phase stall recovery '${action}' (phase=${phase}) — open linked PR #${_lpr_num} already exists"
+          STALL_HEALING_CHANGED=true
+          tg_notify "Stall recovery: skipped '${action}' for issue #${issue_num} (phase=${phase}) because open linked PR #${_lpr_num} already exists."$'\n'"Issue: $(_gh_url "issues/${issue_num}")"$'\n'"PR: $(_gh_url "pull/${_lpr_num}")" "DEBUG"
+          return 1  # Signal: no action taken (caller should not increment counter)
+        fi
+        # Issue #10641: skip only while the PR is really progressing. A red
+        # or idle PR gets one autofix dispatch (pipeline-owned, failing,
+        # once per head SHA) or counts the stall attempt, so the existing
+        # ladder reaches escalate_human / skip instead of looping forever.
+        _stall_open_pr_progress_state "${issue_num}" "${_opr_json}" "${_lpr_cache_entry}"
+        local _opr_pr_state="${STALL_OPEN_PR_STATE}"
+        local _opr_gate="${STALL_OPEN_PR_GATE}"
+        local _opr_sha="${STALL_OPEN_PR_HEAD_SHA}"
+        local _opr_last_activity="${STALL_OPEN_PR_LAST_ACTIVITY:-unknown}"
+        [ -n "${_opr_last_activity}" ] || _opr_last_activity="unknown"
+        if [ "${_opr_pr_state}" = "progressing" ]; then
+          echo "STALL_SKIP issue=${issue_num} reason=open_linked_pr pr=${_lpr_num} phase=${phase} action=${action} pr_state=progressing"
+          add_healing_note "Issue #${issue_num}: skipped early-phase stall recovery '${action}' (phase=${phase}) — open linked PR #${_lpr_num} already exists (pr_state=progressing)"
+          STALL_HEALING_CHANGED=true
+          tg_notify "Stall recovery: skipped '${action}' for issue #${issue_num} (phase=${phase}) because open linked PR #${_lpr_num} already exists."$'\n'"Issue: $(_gh_url "issues/${issue_num}")"$'\n'"PR: $(_gh_url "pull/${_lpr_num}")" "DEBUG"
+          return 1  # Signal: no action taken (caller should not increment counter)
+        fi
+        local _opr_count_detail=""
+        if [ "${_opr_pr_state}" = "failing" ] && [ -n "${_opr_sha}" ] && [[ "${_opr_head_ref}" == ai/issue-* ]]; then
+          local _opr_head_repo=""
+          _opr_head_repo="$(printf '%s' "${_opr_json}" | jq -r '.head.repo.full_name // ""' 2>/dev/null || echo "")"
+          local _opr_already_dispatched="0"
+          if [ -n "${STATE_FILE:-}" ] && [ -f "${STATE_FILE}" ]; then
+            _opr_already_dispatched="$(jq -r --arg sha "${_opr_sha}" '(.open_pr_progress_autofix_heads // {}) | if type == "object" and has($sha) then "1" else "0" end' "${STATE_FILE}" 2>/dev/null || echo "0")"
+          fi
+          if [ "${_opr_head_repo}" = "${GITHUB_REPOSITORY}" ] && [ "${_opr_already_dispatched}" != "1" ]; then
+            # Queue backpressure (stuck-backlog Phase 3): same hold as sub-case 2.
+            if queue_backpressure_holds_dispatch "none" "dispatch_autofix" "${issue_num}"; then
+              echo "STALL_SKIP issue=${issue_num} reason=queue_backpressure pr=${_lpr_num} phase=${phase} action=${action}"
+              return 1
+            fi
+            local _opr_progress_rc=0
+            _dispatch_review_for_conflicts "${_lpr_num}" "${_opr_head_ref}" || _opr_progress_rc=$?
+            if [ "${_opr_progress_rc}" -eq 0 ]; then
+              if [ -n "${STATE_FILE:-}" ] && [ -f "${STATE_FILE}" ]; then
+                jq --arg sha "${_opr_sha}" --argjson now "$(date -u +%s)" \
+                  '.open_pr_progress_autofix_heads = ((((.open_pr_progress_autofix_heads // {}) | if type == "object" then . else {} end) + {($sha): $now}) | to_entries | sort_by(.value) | .[-50:] | from_entries)' \
+                  "${STATE_FILE}" > "${STATE_FILE}.tmp" 2>/dev/null && mv "${STATE_FILE}.tmp" "${STATE_FILE}" || rm -f "${STATE_FILE}.tmp" 2>/dev/null || true
+              fi
+              echo "STALL_RECOVERY issue=${issue_num} reason=open_pr_not_progressing pr=${_lpr_num} pr_state=failing gate=${_opr_gate} phase=${phase} action=dispatch_autofix"
+              add_healing_note "Issue #${issue_num}: open linked PR #${_lpr_num} is not progressing (pr_state=failing, gate=${_opr_gate}); dispatching autofix instead of '${action}' (phase=${phase})"
+              STALL_HEALING_CHANGED=true
+              tg_notify "Stall recovery: open PR #${_lpr_num} for issue #${issue_num} has a failing review gate. Dispatched autofix."$'\n'"Issue: $(_gh_url "issues/${issue_num}")"$'\n'"PR: $(_gh_url "pull/${_lpr_num}")" "DEBUG"
+              STALL_RECOVERY_SHOULD_INCREMENT="true"
+              return 0  # Signal: corrective action taken (counts one stall attempt)
+            elif [ "${_opr_progress_rc}" -eq 2 ]; then
+              echo "STALL_SKIP issue=${issue_num} reason=open_pr_not_progressing_dispatch_skipped pr=${_lpr_num} phase=${phase} action=${action} pr_state=failing"
+              return 1  # A review run is already active: let it finish uncounted.
+            fi
+            _opr_count_detail=" detail=dispatch_failed"
+          fi
+        fi
+        echo "STALL_RECOVERY issue=${issue_num} reason=open_pr_not_progressing pr=${_lpr_num} pr_state=${_opr_pr_state} gate=${_opr_gate} last_activity=${_opr_last_activity} phase=${phase} action=count${_opr_count_detail}"
+        add_healing_note "Issue #${issue_num}: open linked PR #${_lpr_num} is not progressing (pr_state=${_opr_pr_state}); counting stall attempt for '${action}' (phase=${phase})"
         STALL_HEALING_CHANGED=true
-        tg_notify "Stall recovery: skipped '${action}' for issue #${issue_num} (phase=${phase}) because open linked PR #${_lpr_num} already exists."$'\n'"Issue: $(_gh_url "issues/${issue_num}")"$'\n'"PR: $(_gh_url "pull/${_lpr_num}")" "DEBUG"
-        return 1  # Signal: no action taken (caller should not increment counter)
+        STALL_RECOVERY_SHOULD_INCREMENT="true"
+        return 0  # Signal: attempt counted so the stall ladder can escalate
       fi
       ;;
   esac

@@ -1640,6 +1640,13 @@ if owner_pr is not None and endpoint == "repos/o/r/pulls/" + str(owner_pr.get("n
 	done(json.dumps(owner_pr))
 if endpoint.startswith("repos/o/r/commits/") and "/check-runs" in endpoint and "--slurp" in args:
 	done(os.environ.get("FAKE_GH_OWNER_CHECKS", ""))
+# Issue #10641: the linked open PR's head combined status (review gate).
+if endpoint.startswith("repos/o/r/commits/") and endpoint.endswith("/status"):
+	state.setdefault("commit_status_lookups", []).append(endpoint)
+	if os.environ.get("FAKE_GH_FAIL_COMMIT_STATUS"):
+		json.dump(state, open(state_path, "w"))
+		sys.exit(1)
+	done(os.environ.get("FAKE_GH_COMMIT_STATUS", json.dumps({"state": "pending", "statuses": []})))
 if endpoint.startswith("repos/o/r/actions/runs?head_sha="):
 	done(os.environ.get("FAKE_GH_OWNER_RUNS", ""))
 if endpoint.startswith("repos/o/r/git/ref/heads/"):
@@ -7067,13 +7074,52 @@ def test_unblock_issue_linked_open_pr_adds_diff_context_and_fingerprint(tmp_path
 	assert state["diff_lookups"] == ["repos/o/r/pulls/12"]
 	assert "pull_lookups" not in state or state.get("pull_lookups") == plain_state.get("pull_lookups")
 	context = json.loads((linked_dir / "rt" / "judge_context.json").read_text(encoding="utf-8"))
-	assert context["linked_open_pr"] == {"number": 12, "head_ref": "ai/issue-7", "base_ref": "main", "head_sha": "b" * 40}
+	# Issue #10641: updated_at and gate_state ride along (absent gate here).
+	assert context["linked_open_pr"] == {"number": 12, "head_ref": "ai/issue-7", "base_ref": "main", "head_sha": "b" * 40,
+		"updated_at": None, "gate_state": "absent"}
+	assert state["commit_status_lookups"] == ["repos/o/r/commits/" + "b" * 40 + "/status"]
+	assert "commit_status_lookups" not in plain_state
 	assert context["evidence"]["linked_pr"] == 12
 	plain_context = json.loads((plain_dir / "rt" / "judge_context.json").read_text(encoding="utf-8"))
 	assert plain_context["linked_open_pr"] is None
 	assert "linked_pr" not in plain_context["evidence"]
 	assert context["fingerprint"] != plain_context["fingerprint"]
 	assert "+cached = True" in (linked_dir / "rt" / "prompt.txt").read_text(encoding="utf-8")
+
+
+def test_unblock_linked_open_pr_context_carries_red_gate_and_activity(tmp_path: Path) -> None:
+	# Issue #10641 (binance-blessings#822): a red review gate and the last
+	# activity reach the judge, so it cannot rule "no PR diff".
+	if not shutil.which("jq"):
+		pytest.skip("jq is required for the unblock judge fixture")
+	pulls = json.loads(LINKED_OPEN_PULLS)
+	pulls[0]["updated_at"] = "2026-12-01T11:22:00Z"
+	statuses = {"state": "failure", "statuses": [
+		{"context": "review/gate", "state": "failure", "updated_at": "2026-12-01T11:19:00Z", "id": 2},
+		{"context": "ci/other", "state": "success", "updated_at": "2026-12-01T11:00:00Z", "id": 1},
+	]}
+	verdict = {"verdict": "descope", "reason": "r", "instructions": "drop the failing part"}
+	result, state = _judge(tmp_path, ISSUE, verdict=verdict, FAKE_GH_OPEN_PULLS=json.dumps(pulls),
+		FAKE_GH_PR_DIFF="", FAKE_GH_COMMIT_STATUS=json.dumps(statuses))
+	assert result.returncode == 0, result.stderr
+	context = json.loads((tmp_path / "rt" / "judge_context.json").read_text(encoding="utf-8"))
+	assert context["linked_open_pr"]["gate_state"] == "failure"
+	assert context["linked_open_pr"]["updated_at"] == "2026-12-01T11:22:00Z"
+	# The fingerprint evidence stays number-only.
+	assert context["evidence"]["linked_pr"] == 12
+
+
+def test_unblock_linked_open_pr_status_read_failure_gives_unknown_gate(tmp_path: Path) -> None:
+	if not shutil.which("jq"):
+		pytest.skip("jq is required for the unblock judge fixture")
+	verdict = {"verdict": "descope", "reason": "r", "instructions": "drop the failing part"}
+	result, state = _judge(tmp_path, ISSUE, verdict=verdict, FAKE_GH_OPEN_PULLS=LINKED_OPEN_PULLS,
+		FAKE_GH_PR_DIFF="", FAKE_GH_FAIL_COMMIT_STATUS="1")
+	assert result.returncode == 0, result.stderr
+	assert "op=linked_pr_lookup outcome=found pr=12" in result.stdout
+	context = json.loads((tmp_path / "rt" / "judge_context.json").read_text(encoding="utf-8"))
+	assert context["linked_open_pr"]["gate_state"] == "unknown"
+	assert context["linked_open_pr"]["number"] == 12
 
 
 def test_unblock_validate_refuses_reimplement_with_linked_open_pr(tmp_path: Path) -> None:
