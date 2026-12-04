@@ -99,11 +99,12 @@ MARKDOWN_PROCESS_RE = re.compile(r"!`")
 MARKDOWN_PERMISSION_RE = re.compile(r"""(?:^\s*(?:-\s+)?|[{,]\s*)["']?(?:allowed[-_]tools|hooks)["']?\s*:""", re.IGNORECASE)
 # No `os.` qualifier required: `from os import getenv` or an alias reads the same environment.
 PY_ENV_LITERAL_RE = re.compile(
-	r"(?<!\w)(?:environb?\s*\[\s*|environ\.get\(\s*|getenv\(\s*|environ\.setdefault\(\s*|environ\.pop\(\s*)(?P<rest>.*)"
+	# Bytes variants (`environb.get(`, `getenvb(`) read the same environment.
+	r"(?<!\w)(?:environb?\s*\[\s*|environb?\.(?:get|setdefault|pop)\(\s*|getenvb?\(\s*)(?P<rest>.*)"
 )
 # Python: `getenv` named without an immediate call (`read = os.getenv`, `getattr(os, "getenv")`)
 # can read any variable later: fail closed. Import lines are left to the new_import rule.
-PY_GETENV_REFERENCE_RE = re.compile(r"(?<!\w)getenv\b(?!\s*\()")
+PY_GETENV_REFERENCE_RE = re.compile(r"(?<!\w)getenvb?\b(?!\s*\()")
 # Spelled attribute names that reach the environment (checked by _dynamic_attribute).
 ENV_ACCESSOR_RE = re.compile(r"\b(?:getenv|getenvb|environb?|putenv|unsetenv)\b")
 PY_ENV_NAME_RE = re.compile(r"""^(?P<quote>['"])(?P<name>[^'"]*)(?P=quote)""")
@@ -171,22 +172,34 @@ def _credential_name(name: str) -> bool:
 	return any(word in upper for word in CREDENTIAL_WORDS) or any(segment in CREDENTIAL_SEGMENTS for segment in upper.split("_"))
 
 
+def _whole_env_literal(rest: str) -> str | None:
+	"""The variable name when one string literal is the whole subscript/first argument, else None.
+
+	`"GH" + "PAT"`, `"GH_" "PAT"` or `"GH_%s" % x` only start with a literal: the
+	name is built at run time, so the caller fails closed.
+	"""
+	literal = PY_ENV_NAME_RE.match(rest)
+	if literal is None or rest[literal.end():].lstrip()[:1] not in ("]", ")", ","):
+		return None
+	return literal.group("name")
+
+
 def _credential_env(line: str) -> bool:
 	# Bash indirect expansion `${!name}` builds the variable name at run time: fail closed.
 	if "${!" in line:
 		return True
 	for match in PY_ENV_LITERAL_RE.finditer(line):
-		literal = PY_ENV_NAME_RE.match(match.group("rest"))
-		# A name that is not a string literal cannot be checked: fail closed.
-		if literal is None or _credential_name(literal.group("name")):
+		literal = _whole_env_literal(match.group("rest"))
+		# A name that is not one whole string literal cannot be checked: fail closed.
+		if literal is None or _credential_name(literal):
 			return True
 	for match in JS_ENV_RE.finditer(line):
 		if match.group("dot") is not None:
 			if _credential_name(match.group("dot")):
 				return True
 			continue
-		literal = PY_ENV_NAME_RE.match(match.group("rest") or "")
-		if literal is None or _credential_name(literal.group("name")):
+		literal = _whole_env_literal(match.group("rest") or "")
+		if literal is None or _credential_name(literal):
 			return True
 	return any(_credential_name(match.group("name")) for match in SHELL_ENV_RE.finditer(line))
 
@@ -322,7 +335,9 @@ def _line_rule(rule: str, line: str, *, python: bool, shell: bool, markdown: boo
 			or (markdown and MARKDOWN_PROCESS_RE.search(line) is not None)
 		)
 	if rule == "credential_env":
-		if python and PY_GETENV_REFERENCE_RE.search(line) and not (PY_IMPORT_RE.match(line) or PY_FROM_RE.match(line)):
+		# Only a line that is one import statement is exempt: `import os; read = os.getenv` is not.
+		import_only = ";" not in line and (PY_IMPORT_RE.match(line) or PY_FROM_RE.match(line))
+		if python and PY_GETENV_REFERENCE_RE.search(line) and not import_only:
 			return True
 		return _credential_env(line)
 	if rule == "env_dump":
@@ -403,8 +418,16 @@ def _evaluate(root: Path, relative: str, template_prefix: str, live_prefix: str)
 	live_imports = _python_imports(live_lines) if python else set()
 	live_sources = _shell_sources(live_lines) if shell else set()
 	if markdown:
+		# Any added line inside the template's leading `---` frontmatter is a
+		# permission-surface change (a value such as `  - Bash(*)` under an
+		# existing `allowed-tools:` key carries no key text). Unclosed: all of it.
+		frontmatter_end = 0
+		if template_lines and template_lines[0].strip() == "---":
+			frontmatter_end = next(
+				(index + 1 for index in range(1, len(template_lines)) if template_lines[index].strip() == "---"), len(template_lines),
+			)
 		for number, line in added:
-			if MARKDOWN_PERMISSION_RE.search(line):
+			if number <= frontmatter_end or MARKDOWN_PERMISSION_RE.search(line):
 				result.rule = "protected_path"
 				result.line = number
 				return result

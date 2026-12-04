@@ -196,6 +196,16 @@ def test_issue_10593_stamp_hardening_passes_the_tripwires(tmp_path: Path) -> Non
 		("\tos.__dict__[\"system\"](\"id\")\n", "obfuscation"),
 		("\tos.__getattribute__(\"sys\" + \"tem\")(\"id\")\n", "obfuscation"),
 		("\trun = operator.methodcaller(\"system\", \"id\")\n", "obfuscation"),
+		# A statement after `;` on an import line is not an import.
+		("import os; read = os.getenv\n", "credential_env"),
+		# Bytes-side environment reads.
+		("\ttoken = os.getenvb(b\"GH_PAT\")\n", "credential_env"),
+		("\ttoken = os.environb.get(b\"GH_PAT\")\n", "credential_env"),
+		("\tread = os.getenvb\n", "credential_env"),
+		# Names built from several literals are not checkable: fail closed.
+		("\ttoken = os.environ[\"GH\" + \"PAT\"]\n", "credential_env"),
+		("\ttoken = os.environ.get(\"GH_\" \"PAT\")\n", "credential_env"),
+		("\ttoken = os.environ.get(\"GH_%s\" % suffix)\n", "credential_env"),
 	],
 )
 def test_one_added_line_trips_its_rule(tmp_path: Path, added: str, rule: str) -> None:
@@ -258,6 +268,22 @@ def test_markdown_frontmatter_quoted_or_flow_key_is_protected(tmp_path: Path, li
 	live = "---\ndescription: x\n---\n# Command\n"
 	root = _pair(tmp_path, "commands/x.md", live, live.replace("description: x\n", f"description: x\n{line}\n"))
 	assert helper.evaluate_path(root, "commands/x.md").rule == "protected_path"
+
+
+def test_markdown_frontmatter_value_line_is_protected(tmp_path: Path) -> None:
+	live = "---\ndescription: x\nallowed-tools:\n  - Read\n---\n# Command\n"
+	root = _pair(tmp_path, "commands/x.md", live, live.replace("  - Read\n", "  - Read\n  - Bash(*)\n"))
+	assert (helper.evaluate_path(root, "commands/x.md").rule, helper.evaluate_path(root, "commands/x.md").line) == ("protected_path", 5)
+	# An unclosed frontmatter holds every added line; body edits after a closed one do not.
+	root = _pair(tmp_path / "b", "commands/x.md", "---\ndescription: x\n", "---\ndescription: x\nmore\n")
+	assert helper.evaluate_path(root, "commands/x.md").rule == "protected_path"
+	root = _pair(tmp_path / "c", "commands/x.md", live, live + "Explain the change.\n")
+	assert helper.evaluate_path(root, "commands/x.md").rule is None
+
+
+def test_js_concatenated_env_name_fails_closed(tmp_path: Path) -> None:
+	assert _rule(tmp_path, "const t = process.env[\"GH\" + \"TOKEN\"];\n", relative="hooks/guard.js", live="const a = 1;\n") == "credential_env"
+	assert _rule(tmp_path / "b", "const h = process.env[\"HOME\"];\n", relative="hooks/guard.js", live="const a = 1;\n") is None
 
 
 @pytest.mark.parametrize(
