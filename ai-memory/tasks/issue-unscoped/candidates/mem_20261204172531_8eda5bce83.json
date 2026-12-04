@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.88,
+  "details": "Several merged changes updated both `.claude/` and `workflow-templates/.claude/`, and the repository includes template-drift checks. When editing a Claude command or hook, check whether a template copy must also change and run the relevant drift tests.",
+  "fingerprint": "4840eed916712d6137186e042cb892843c02b249d373f4821db2923b82f7f639",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "47385857073",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47385857073",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10249",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10374",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10612",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10643",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10645",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10252",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10376",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10631",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10651",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10653"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261204172531_8eda5bce83",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Keep Claude command and hook changes synchronized with their copies under workflow-templates.",
+  "timestamps": {
+    "created_at": "2026-12-04T17:25:31Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
