@@ -1,0 +1,39 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "/answer [auto-answered-by-orchestrator]\n\nAuto-answered by the orchestrator clarify-respond workflow.\n\nDECISIONS:\nQ1: A\nQ2: A\n\nRATIONALE:\nQ1: `scripts/orphan_fixup_close.py` already decides which open fix-ups carrying `<!-- ai:unblock-fixup:v1 item=<n> round=<r> -->` the poller may close. It applies the trusted-author, idle-label, grace-period and timeline checks, and the poller's `close_orphan_fixup_chains_sweep` (called from `run_unblock_scan`) executes the closes. Today a candidate must name an issue, not a pull request, so a fix-up such as #9938, whose parent PR #9283 was closed unmerged, is never picked. Widening that one decision point is the smallest change and avoids a second, competing closer (\u00a79: extend existing mechanisms). Option C would change the existing \"any close reason\" behaviour without evidence that it is wrong.\nQ2: The poller sweep already makes one paginated list of open issues and one aliased GraphQL parent lookup per tick, in the repository being polled. Rules 2 and 3 can reuse that list and add their PR numbers to the same GraphQL query, so no new read is needed (\u00a714). It also covers consumer repositories, where pipeline child issues build up too. Option B or C would make the daily audit write to repositories, but it is documented as \"read-only toward audited repositories\", and C would make it a writer across every repository. Option D waits on PR #10511, which is open and does not do this issue's work, so it would only stall the issue.\n\nEXECUTION PLAN (required for any non-letter decision):\nNo non-letter decisions. Binding constraints for the planner on the chosen letters:\n- Q1/A: In `scripts/orphan_fixup_close.py` `select`, accept a fix-up whose item is a pull request. Close it only when the parent record from `--parents-file` says `type=PullRequest`, the PR is closed without merging, and it has been closed for at least `--grace-minutes`. An open or merged parent PR leaves the fix-up alone. Close with `state_reason=not_planned` and a comment naming the closed parent PR. Keep today's issue-parent behaviour unchanged, including closes for any close reason. Keep the existing author, label, tracking-label and timeline checks. Also emit `ISSUE_ORPHAN_SWEEP issue=<n> rule=fixup_parent_closed outcome=...` for these closes. Cover the cases in the issue's Tests section in the existing tests for `orphan_fixup_close.py`: parent PR closed unmerged gives a close, parent open or merged gives no action.\n- Q2/A: Run rules 2 and 3 inside the poller's unblock scan, next to `close_orphan_fixup_chains_sweep` in `scripts/orchestrate_poll_process.sh`. Put the decision logic in a script that makes no API calls, in the same style as `orphan_fixup_close.py`. The planner may extend that file or add a sibling decision module; a module the poller calls automatically is not a manual script (\u00a720.A). Reuse the sweep's existing open-issue list. Fetch PR merge state in its existing aliased GraphQL parent query, or at most one more aliased batch. Never make one call per issue.\n  - Rule 2 finds the findings issue by its exact title `Review findings the autofix editor cannot reach - PR #<n>` (built at `scripts/review_apply_fixes.sh:1134`) together with its `Refs #<n>` marker.\n  - Rule 3 keys heals by workflow name and target branch, from the heal title, and by fingerprint where the body has one.\n  - Keep the names from the issue: `ISSUE_ORPHAN_SWEEP_ENABLED` (default `true`), `ISSUE_ORPHAN_SWEEP_MAX_ACTIONS` (default 10), and the `ISSUE_ORPHAN_SWEEP` log line.\n  - Only act on issues the pipeline filed. Never act on issues labelled `ai:orchestrator-tracking`, `ai:operator-step`, `ai:security-audit`, `ai:retro` or `ai:heal-intake-queue`.\n  - Register the log prefix through an `agents.d/` fragment.\n  - Add any new switch to the `orchestrate_poll.yml` env with its default, and add it to `scripts/stage_switches.json` only if it needs custom text.\n  - Note: the clarify snapshot leaves out `scripts/orchestrate_poll_process.sh` because the file is too large, so the planner must read it from the full checkout.\n\nSETUP REQUIRED (only when a decision relies on a placeholder):\nNone. Both decisions reuse the `GH_PAT` already wired into the poller.",
+  "fingerprint": "065bcca2433dedaa5cb36831bd6f4e3b4458725b28d0c5a71ff637931fcfed97",
+  "lineage": {
+    "issue_number": 10629,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "47256380843",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47256380843",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10629"
+    ],
+    "workflow": "orchestrate_clarify_respond"
+  },
+  "record_id": "mem_20261204031758_53e112998f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10629,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "47256380843"
+  },
+  "sensitive": true,
+  "status": "candidate",
+  "summary": "Orchestrator posted auto-answer for issue #10629",
+  "timestamps": {
+    "created_at": "2026-12-04T03:17:58Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
