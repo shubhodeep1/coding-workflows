@@ -142,7 +142,8 @@
 # op=gap_note issue= outcome=posted|already_posted|lookup_failed|post_failed,
 # op=gap_note outcome=skipped reason=fix_issue_failed held=,
 # op=gap_dedup outcome=same_source_reused new= issue=,
-# op=gap_dedup outcome=skip reason=annotate_failed|split_failed.
+# op=gap_dedup outcome=skip reason=annotate_failed|split_failed,
+# op=gap_note outcome=skipped reason=held_map_failed.
 # POSTs are single-attempt: retrying after a lost response can duplicate writes.
 # The one exception is the verdict comment, which is retried once, and only
 # after a successful listing shows no trusted comment ending in its marker
@@ -992,8 +993,12 @@ activation_main()
 			# Gaps this source's own issue holds need no annotation or note; a gap
 			# another open fix issue holds keeps its "already tracked" line and
 			# note (a re-run after a failed note posts it then).
-			activation_gap_held_map="$(printf '%s' "${activation_gap_split_json}" | jq -c --argjson same_source "${activation_gap_same_source}" '[.held[] | select(.issue != $same_source) | {key: (.index | tostring), value: .issue}] | from_entries' 2>/dev/null || echo '{}')"
-			[ -n "${activation_gap_held_map}" ] || activation_gap_held_map="{}"
+			if ! activation_gap_held_map="$(printf '%s' "${activation_gap_split_json}" | jq -c --argjson same_source "${activation_gap_same_source}" '[.held[] | select(.issue != $same_source) | {key: (.index | tostring), value: .issue}] | from_entries' 2>/dev/null)" \
+				|| [ -z "${activation_gap_held_map}" ]; then
+				# Fail open (no "already tracked" lines or notes this run), but visibly.
+				activation_log "mode=${mode} item=${item} op=gap_note outcome=skipped reason=held_map_failed"
+				activation_gap_held_map="{}"
+			fi
 			[ "${activation_gap_held_map}" != "{}" ] && activation_gap_post_notes="true"
 		elif [ "${activation_gap_new_count}" -eq 0 ]; then
 			activation_gap_holder="$(printf '%s' "${activation_gap_split_json}" | jq '[.held[].issue] | min')"
