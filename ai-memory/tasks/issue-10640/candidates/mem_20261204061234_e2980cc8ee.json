@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":10640,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/10640\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/10650\",\"pr_number\":10650,\"branch\":\"ai/issue-10640\",\"run_id\":\"47272850950\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/47272850950\",\"changed_files\":[\".github/workflows/issue_pr_status.yml\",\".github/workflows/orchestrate_poll.yml\",\"README.md\",\"agents.d/10640-activation-gap-dedup.md\",\"changelog.d/10640-activation-gap-dedup.md\",\"prompts/_templates/mode-activation-verify.txt\",\"prompts/mode-activation-verify.txt\",\"scripts/activation_verify.sh\",\"tests/test_activation_verify.py\"]}",
+  "fingerprint": "2902da8e5ef310866edc99f014c7058215f9514078c36b53957b0f71bfca1fc8",
+  "lineage": {
+    "issue_number": 10640,
+    "parent_ids": [],
+    "pr_number": 10650,
+    "run_id": "47272850950",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47272850950",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/10650"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261204061234_e2980cc8ee",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10640,
+    "level": "run",
+    "pr_number": 10650,
+    "run_id": "47272850950"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #10640: https://github.com/shubhodeep1/coding-workflows/pull/10650",
+  "timestamps": {
+    "created_at": "2026-12-04T06:12:34Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
