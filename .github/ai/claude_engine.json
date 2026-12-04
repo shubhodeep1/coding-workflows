@@ -211,11 +211,6 @@
       "engine": "claude",
       "claude_model": "claude-sonnet-5-5",
       "profile": "read"
-    },
-    "JUDGE_INTERIM": {
-      "engine": "claude",
-      "claude_model": "claude-sonnet-5-5",
-      "profile": "read"
     }
   }
 }
