@@ -1256,7 +1256,20 @@ def plan_inventory_trigger_paths(plan_text: str, plan_paths: list[str]) -> list[
 		return []
 	worded: set[str] = set()
 	section = _plan_files_section(plan_text or "") or ""
+	inventory_skip_indent: int | None = None
 	for line in section.splitlines():
+		# Planner metadata lines and their continuations are skipped, as in
+		# extract_plan_file_paths: their prose names files the plan chose not
+		# to change (#5101), so their wording is not a delete or rename.
+		line_indent = len(line) - len(line.lstrip())
+		if _PLAN_FILES_METADATA_RE.match(line):
+			inventory_skip_indent = line_indent
+			continue
+		if inventory_skip_indent is not None:
+			if not line.strip() or (_PLAN_GRANT_BULLET_RE.match(line) and line_indent <= inventory_skip_indent):
+				inventory_skip_indent = None
+			else:
+				continue
 		raws = _PLAN_GRANT_BACKTICK_RE.findall(line)
 		bullet = _PLAN_GRANT_BULLET_RE.match(line)
 		if bullet:
@@ -1266,9 +1279,14 @@ def plan_inventory_trigger_paths(plan_text: str, plan_paths: list[str]) -> list[
 		if not named.intersection(candidates):
 			continue
 		# Strip the path tokens so a file named `scripts/move-x.sh` does not
-		# trigger by itself; only the note's wording counts.
+		# trigger by itself; only the note's wording counts. The bullet's lead
+		# token is stripped only when it is a path: in a verb-first bullet
+		# (`- Delete `scripts/x.sh``) it is the change wording itself.
+		# Known trade-off: a change word anywhere in the note counts, so
+		# runtime prose ("removes expired records") over-grants the inventory,
+		# which is cheaper than a scope-blocked implementation.
 		prose = _PLAN_GRANT_BACKTICK_RE.sub(" ", line)
-		if bullet:
+		if bullet and _plan_grant_path(bullet.group(1)):
 			prose = prose.replace(bullet.group(1), " ", 1)
 		prose = _PLAN_PATH_TOKEN_RE.sub(" ", prose)
 		if _PLAN_INVENTORY_CHANGE_RE.search(prose):

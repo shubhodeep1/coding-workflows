@@ -1637,6 +1637,12 @@ def test_pipeline_plan_grant_adds_inventory_for_inventoried_path_change() -> Non
 		("- `scripts/existing.sh` - rename to `scripts/renamed.sh`\n", True, True,
 			"scripts/existing.sh,scripts/renamed.sh"),
 		("- `scripts/existing.sh` - tighten the parser\n", True, False, None),
+		# Verb-first bullets keep their change wording.
+		("- Delete `scripts/existing.sh`\n", True, True, "scripts/existing.sh"),
+		("1. **Remove** `scripts/existing.sh`\n", True, True, "scripts/existing.sh"),
+		# A planner metadata line's wording is not a delete or rename (#5101).
+		("- `scripts/existing.sh` - tighten the parser\n- Scope-mode justification: no need to rename"
+			" `scripts/existing.sh`\n", True, False, None),
 		("- `scripts/existing.sh` - call it\n- `src/new_module.py` (new)\n", True, False, None),
 		("- `scripts/new_helper.sh` (new)\n", False, False, None),
 		("- `scripts/new_helper.sh` (new)\n- `docs/INVENTORY.md`\n", True, False, None),
