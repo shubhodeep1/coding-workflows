@@ -5,13 +5,35 @@
   "entry_id": "processed_command_10660_7411026161_approved",
   "issue_number": 10660,
   "metadata": {
+    "branch": "ai/issue-10660",
+    "changed_files": [
+      ".github/workflows/review_autofix.yml",
+      "README.md",
+      "agents.d/10660-reviewer-memory-limit.md",
+      "changelog.d/10660-reviewer-memory-limit.md",
+      "scripts/codex_heartbeat.sh",
+      "scripts/codex_stall_guard.sh",
+      "scripts/review_run_reviewers.sh",
+      "scripts/workflow_failure_heal.py",
+      "tests/test_codex_heartbeat.py",
+      "tests/test_codex_stall_guard_scripts.py",
+      "tests/test_review_autofix_review_pipeline_contract.py",
+      "tests/test_review_reviewer_attempt_prompt_isolation.py",
+      "tests/test_review_reviewer_memory_limit.py",
+      "tests/test_workflow_failure_heal.py"
+    ],
+    "issue_number": 10660,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/10660",
+    "pr_number": 10661,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/10661",
+    "run_attempt": "1",
+    "run_id": "47331489543",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/47331489543"
   },
   "run_attempt": 1,
   "run_id": "47331489543",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-04T12:11:47Z",
+  "status": "completed",
+  "timestamp": "2026-12-04T13:37:50Z",
   "workflow": "implement"
 }
