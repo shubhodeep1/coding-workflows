@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \u201cAdd the step id (`GITHUB_ACTION`) to each `v1` line\u201d and report the top steps by calls.\n  expected_change_site: `scripts/gh_call_counter/gh` and the poll workflow\u2019s step attribution wiring.\n  confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The shim reads only `GITHUB_ACTION` at `scripts/gh_call_counter/gh:62-66`, the poll workflow adds explicit YAML `id:` values but does not pass those values to the shim, the runner-provided value for `run:` steps is an internal `__run`/`__run_N` label rather than the YAML step ID, the PR\u2019s test repair also had to clear the runner-provided value in `tests/test_gh_retry_stdout_isolation.py:484-486`, so `GH_PAT_STEP_CALLS` reports internal run labels rather than the named poll steps (reviewer severity: MAJOR)\n- requirement: \u201cBefore each optional poll step, read `rate_limit`\u201d and defer the state snapshot branch publish when core remaining is below the floor.\n  expected_change_site: `.github/workflows/orchestrate_poll.yml`, \u201cPublish state snapshot branch\u201d step.\n  confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The step calls `gh_poll_optional_step_gate` at `.github/workflows/orchestrate_poll.yml:2616-2618` but does not provide `GH_TOKEN`, the job-level environment also does not provide one, the helper intentionally runs the step when the rate-limit read fails at `scripts/gh_helpers.sh:1436-1443`, and the README documents that this step is deferred only when the breaker is active, not when remaining is below `POLL_OPTIONAL_PAT_FLOOR` (`README.md:364`) (reviewer severity: NIT)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- HARDENING (not a defect): tests/test_poll_pat_budget.py:test_standalone_stall_check_reads_the_cache_before_the_direct_listing, after the elif/else absence asserts\n  PROBLEM: The guard does not check for a chain-closing `fi` at 12 spaces of indent between the elif guard and the direct call, so a refactor that moved the call after the `fi` would still pass. The poller currently has the `fi` at line 33842, after the call, so the test is correct today.\n  WHY: suggested minimal fix: add `assert \"\\n\" + \" \" * 12 + \"fi\" not in text[elif_guard + 1:direct]`. Estimated lines changed: 1. HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \u201cAdd the step id (`GITHUB_ACTION`) to each `v1` line\u201d and report the top steps by calls.\n  Expected change site: `scripts/gh_call_counter/gh` and the poll workflow\u2019s step attribution wiring.\n  Evidence of absence: The shim reads only `GITHUB_ACTION` at `scripts/gh_call_counter/gh:62-66`. The poll workflow adds explicit YAML `id:` values but does not pass them to the shim. For `run:` steps the runner sets an internal `__run`/`__run_N` label, not the YAML step ID. The PR\u2019s test repair also had to clear the runner-provided value in `tests/test_gh_retry_stdout_isolation.py:484-486`. As a result, `GH_PAT_STEP_CALLS` reports internal run labels rather than the named poll steps.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n- TASK_GAP\n  Requirement: \u201cBefore each optional poll step, read `rate_limit`\u201d and defer the state snapshot branch publish when core remaining is below the floor.\n  Expected change site: `.github/workflows/orchestrate_poll.yml`, \u201cPublish state snapshot branch\u201d step.\n  Evidence of absence: The step calls `gh_poll_optional_step_gate` at `.github/workflows/orchestrate_poll.yml:2616-2618` but does not provide `GH_TOKEN`, and the job-level environment does not provide one either. The helper intentionally runs the step when the rate-limit read fails at `scripts/gh_helpers.sh:1436-1443`. The README says this step is deferred only when the breaker is active, not when remaining is below `POLL_OPTIONAL_PAT_FLOOR` (`README.md:364`).\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n- HARDENING (not a defect): tests/test_poll_pat_budget.py:lines 534-536\n  PROBLEM: The cache-order assertion rejects intervening `elif` and `else` branches but not a same-indent `fi`, so a future edit could close the cache-miss branch before the direct call while this test still passes.\n  WHY: Suggested minimal fix: also assert that the slice between `elif_guard` and `direct` contains no same-indent `fi`. Estimated lines changed: 1. HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- HARDENING (not a defect): tests/test_poll_pat_budget.py:lines 534-536 (test_standalone_stall_check_reads_the_cache_before_the_direct_listing, the no-other-branch guard)\n  PROBLEM: The guard checks that no 12-space elif/else opens between the cache-miss guard and the direct call, but not that the if/elif chain did not close with a 12-space fi in that window. A future refactor that moved the direct call after the chain closes, so it runs unconditionally, would keep this test green.\n  WHY: suggested minimal fix: alongside the existing elif/else checks, add an assertion that the string newline + twelve spaces + \"fi\" is not present in text[elif_guard + 1:direct]. Estimated lines changed: 1. HARDENING_RISK_SCORE: 1.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "0862ef870c2ac90a9df8f37ba64bee6ffd946349589908fdfe2422bb0f23eee8",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10572,
+    "run_id": "47271088883",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47271088883",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261204054304_d6c247dc83",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10572,
+    "run_id": "47271088883"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-04T05:43:04Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
