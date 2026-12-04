@@ -704,6 +704,8 @@ def waste_signals(item: dict[str, Any], detail: dict[str, Any] | None, peers: li
 	closed_at = parse_time(item.get("closed_at"))
 	merged_at = parse_time(item.get("merged_at"))
 	automation = creating_automation(item, detail)
+	# Generated chore PRs reuse one fixed title by design (AUD-005, PR #10581).
+	generated_chore = bool(GENERATED_CHORE_REF_RE.match(detail.get("head_ref") or item.get("head_ref") or ""))
 	if item["is_pr"] and closed and merged_at is None:
 		signals.append("closed_unmerged_pr")
 	if not item["is_pr"] and item.get("state_reason") == "not_planned":
@@ -711,7 +713,7 @@ def waste_signals(item: dict[str, Any], detail: dict[str, Any] | None, peers: li
 	if item.get("state_reason") == "duplicate" or "duplicate" in labels:
 		signals.append("issue_duplicate")
 	title_key = normalize_title(item.get("title", ""))
-	if title_key and created is not None:
+	if title_key and created is not None and not generated_chore:
 		key_hash = title_hash(title_key)
 		for peer in peers:
 			if peer is item or peer.get("number") == item.get("number"):
