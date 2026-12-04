@@ -549,6 +549,17 @@ def _journal(repo: str, issue: int, outcome: str, comments: list, login: str, no
 		shutil.rmtree(work, ignore_errors=True)
 
 
+def _jobs_page_cut_off(data: dict) -> bool:
+	"""True when a jobs payload holds fewer jobs than its total_count: a failed
+	job past the first page would be invisible, so the inherited check fails
+	closed to `recurred` instead of grading a possibly new failure inherited."""
+	jobs = data.get("jobs")
+	total = data.get("total_count")
+	if isinstance(total, bool) or not isinstance(total, int):
+		return False
+	return not isinstance(jobs, list) or total > len(jobs)
+
+
 def _inherited_failure(repo: str, marker: dict, run: dict, failing_job: str, runs_cache: Any,
 		merge_jobs: Any) -> tuple[str, dict] | None:
 	"""(inherited job name, parent run) when the failure was already on the
@@ -571,10 +582,10 @@ def _inherited_failure(repo: str, marker: dict, run: dict, failing_job: str, run
 		return None
 	if not marker.get("job"):
 		merge_jobs = _gh_json([f"repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100"])
-	if not isinstance(merge_jobs, dict):
+	if not isinstance(merge_jobs, dict) or _jobs_page_cut_off(merge_jobs):
 		return None
 	parent_jobs = _gh_json([f"repos/{repo}/actions/runs/{parent_run['id']}/jobs?per_page=100"])
-	if not isinstance(parent_jobs, dict):
+	if not isinstance(parent_jobs, dict) or _jobs_page_cut_off(parent_jobs):
 		return None
 	name = inherited_job(merge_jobs, parent_jobs, marker.get("job"), failing_job)
 	return (name, parent_run) if name else None
@@ -838,7 +849,9 @@ def check_one(repo: str, item: dict, login: str, runs_cache: Any, now: datetime,
 		verdict, failing_job = job_verdict(data, marker["job"])
 	result = decide(marker, run, contained, verdict, now, window_h)
 	inherited_hit: tuple[str, dict] | None = None
-	if result == "recurred" and inherited_check_enabled():
+	# A named job with no failing job found cannot match the parent run
+	# (inherited_job returns ""), so skip its reads (section 14).
+	if result == "recurred" and inherited_check_enabled() and (failing_job or not marker.get("job")):
 		inherited_hit = _inherited_failure(repo, marker, run, failing_job, runs_cache, merge_jobs)
 		if inherited_hit is not None:
 			result = decide(marker, run, contained, verdict, now, window_h, inherited=True)
@@ -866,11 +879,15 @@ def check_one(repo: str, item: dict, login: str, runs_cache: Any, now: datetime,
 		# Not reopened and no recurred marker: replan_count and
 		# PERSIST_MAX_APPROACHES are untouched (issue #10681).
 		inherited_name, parent_run = inherited_hit
-		if not _remove_label(repo, number):
-			log("error", "label_write", number)
-			return False
+		# Post before removing ai:verify-pending, as the recurred path does: if
+		# the comment fails the label stays and the next tick grades it again.
 		if not _post_comment(repo, number, inherited_comment(marker, run, parent_run, inherited_name)):
 			log("error", "comment_write", number)
+			return False
+		if not _remove_label(repo, number):
+			# The posted unverified marker closes the pending one, so the next
+			# tick removes the label (marker_absent) without a second comment.
+			log("error", "label_write", number)
 		# attempt_journal.OUTCOMES has no `inherited`; record it as unverified.
 		_journal(repo, number, "unverified", comments, login,
 			f"check after merge inherited: job failed on parent run {parent_run['id']}")
