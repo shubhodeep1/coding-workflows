@@ -5,13 +5,27 @@
   "entry_id": "processed_command_10680_7422355817_approved",
   "issue_number": 10680,
   "metadata": {
+    "branch": "ai/issue-10680",
+    "changed_files": [
+      "agents.d/ipa-2026-12-04-review-nonactionable-followup.md",
+      "changelog.d/ipa-2026-12-04-review-nonactionable-followup.md",
+      "scripts/review_apply_fixes.sh",
+      "scripts/review_issue_ledger.sh",
+      "tests/test_review_issue_ledger.py",
+      "tests/test_review_unreachable_followup.py"
+    ],
+    "issue_number": 10680,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/10680",
+    "pr_number": 10686,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/10686",
+    "run_attempt": "1",
+    "run_id": "47411720056",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/47411720056"
   },
   "run_attempt": 1,
   "run_id": "47411720056",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-04T19:53:23Z",
+  "status": "completed",
+  "timestamp": "2026-12-04T20:04:27Z",
   "workflow": "implement"
 }
