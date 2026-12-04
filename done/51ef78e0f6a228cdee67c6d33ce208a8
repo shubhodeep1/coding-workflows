@@ -1,0 +1,8 @@
+{
+ "classification": "unsure",
+ "dry_run": true,
+ "processed_at": "2026-12-04T03:29:03Z",
+ "route": "escalate",
+ "run_id": "47259245541",
+ "schema": "alert_triage_done.v1"
+}
