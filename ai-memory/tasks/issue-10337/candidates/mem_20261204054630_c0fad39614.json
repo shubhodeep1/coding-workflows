@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":10337,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/10337\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/10648\",\"pr_number\":10648,\"branch\":\"ai/issue-10337\",\"run_id\":\"47270565125\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/47270565125\",\"changed_files\":[\"agents.d/10337-standalone-stall-marker-trust.md\",\"changelog.d/10337-standalone-stall-marker-trust.md\",\"scripts/orchestrate_poll_process.sh\",\"tests/test_orchestrate_poll_process.py\"]}",
+  "fingerprint": "06858a3502201d7d9ecc7f3e7df73e588c5dbf65103ef95d80fd5e664b5d0ff6",
+  "lineage": {
+    "issue_number": 10337,
+    "parent_ids": [],
+    "pr_number": 10648,
+    "run_id": "47270565125",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47270565125",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/10648"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261204054630_c0fad39614",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10337,
+    "level": "run",
+    "pr_number": 10648,
+    "run_id": "47270565125"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #10337: https://github.com/shubhodeep1/coding-workflows/pull/10648",
+  "timestamps": {
+    "created_at": "2026-12-04T05:46:30Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
