@@ -6794,8 +6794,10 @@ _merge_lease_log()
 	fi
 	# Issue #10664: ` soft_drift=<n>` (merge mode, n > 0 only) counts hard
 	# paths the soft probe dropped as base drift; otherwise the line is unchanged.
+	# Proceed lines only: the counter spans every holder checked in one gate
+	# call, so on a wait line it would describe an earlier holder, not the blocker.
 	local lease_log_drift=""
-	if [ "${3:-}" = "merge" ] && [[ "${MERGE_LEASE_SOFT_DRIFT:-0}" =~ ^[0-9]+$ ]] && [ "${MERGE_LEASE_SOFT_DRIFT:-0}" -gt 0 ]; then
+	if [ "${3:-}" = "merge" ] && [ "${4:-}" = "proceed" ] && [[ "${MERGE_LEASE_SOFT_DRIFT:-0}" =~ ^[0-9]+$ ]] && [ "${MERGE_LEASE_SOFT_DRIFT:-0}" -gt 0 ]; then
 		lease_log_drift=" soft_drift=${MERGE_LEASE_SOFT_DRIFT}"
 	fi
 	echo "MERGE_LEASE pr=${1:-?} base=${2:-?} mode=${3:-?} outcome=${4:-?} reason=${5:-?} holder=${MERGE_LEASE_PR:--} blocker=${MERGE_LEASE_BLOCKER:--}${lease_log_holders}${lease_log_drift}"

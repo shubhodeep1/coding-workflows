@@ -2155,6 +2155,28 @@ class LeaseSoftBaseDrift(unittest.TestCase):
 		self.assertIn("outcome=wait reason=holder_shares_paths drift=0", out)
 		self.assertNotIn("soft_drift=", out)
 
+	def test_a_later_holders_wait_line_carries_no_earlier_soft_drift(self) -> None:
+		"""Holder 8 passes only through a base-drift drop; holder 9 then shares
+		a hard path with 7, so 7 waits on 9 and that wait line must not report
+		holder 8's soft_drift count."""
+		repo, shas = _drift_repo()
+		_drift_pull_ref(repo, 8, shas["H_old"])
+		now = int(time.time())
+		st = {"pulls": [_pull(7), _pull(8), _pull(9)], "files": {"7": ["README.md", "own.py"]}}
+		_seed_lease(st, _multi_record([(8, shas["H_old"], now + 3600, now - 90, now - 90, ["README.md", "hook.py"]),
+			(9, "c" * 40, now + 3600, now - 60, now - 60, ["own.py"]),
+			(7, shas["O"], now + 3600, now - 30, now - 30, ["README.md"])]))
+		res = _Harness(st).lib(f'cd {str(repo)!r} || exit 9\n_merge_lease_gate 7 main {shas["O"]} merge; rc=$?; '
+			'echo "rc=$rc outcome=$MERGE_LEASE_OUTCOME reason=$MERGE_LEASE_REASON blocker=$MERGE_LEASE_BLOCKER drift=${MERGE_LEASE_SOFT_DRIFT:-0}"',
+			{"GIT_CONFIG_NOSYSTEM": "1", MAXH: "3"})
+		out = res.stdout + res.stderr
+		self.assertEqual(res.returncode, 0, res.stderr)
+		self.assertIn("rc=1 outcome=wait reason=holder_shares_paths blocker=9 drift=1", out)
+		lines = _merge_lease_lines(out)
+		self.assertTrue(lines, out)
+		self.assertRegex(lines[-1], r"outcome=wait reason=holder_shares_paths .*blocker=9 holders=3$")
+		self.assertNotIn("soft_drift=", out)
+
 	def test_four_argument_intersection_fetches_nothing(self) -> None:
 		"""Callers outside the merge-mode lease (update mode, merge train)
 		keep the row head and the fail-closed combined-path rule."""
