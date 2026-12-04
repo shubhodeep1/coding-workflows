@@ -21943,6 +21943,11 @@ _direct_inflight_review_run_on_branch()
 	local _di_pr_named_json=""
 	if [ -z "${_di_match}" ] && [[ "${_di_pr}" =~ ^[1-9][0-9]*$ ]]; then
 		local _di_pr_named_rc=0
+		# Issue #10567: this cache-miss fallback may reuse a complete PR-named
+		# listing from the last STALL_INFLIGHT_PR_NAMED_MEMO_SECS seconds (the
+		# listing reads the same wrapper pages for every PR). Dynamic scope
+		# carries the flag into the callee; other callers never read the memo.
+		local _PNR_MEMO_SCOPE="stall_inflight"
 		_di_pr_named_json="$(_pr_named_review_dispatch_runs "${_di_pr}")" || _di_pr_named_rc=$?
 		if [ "${_di_pr_named_rc}" -ne 0 ]; then
 			echo "STALL_INFLIGHT_DIRECT_CHECK branch=${_di_branch} pr=${_di_pr} rc=${_di_pr_named_rc} runs=${_di_runs_total} live=${_di_runs_live} matched=0 outcome=pr_named_listing_incomplete" >&2
@@ -24851,6 +24856,26 @@ execute_stall_recovery_action() {
   if [ -z "${phase_cap_state}" ] && queue_backpressure_holds_uncapped_stall_action "${action}" "${issue_num}"; then
     echo "STALL_SKIP issue=${issue_num} reason=queue_backpressure phase=${phase} action=${action}"
     return 1
+  fi
+
+  # Security (#10337): the standalone stall loop sets
+  # STALL_STANDALONE_UNTRUSTED_AUTHOR_ISSUE to the issue number when the issue
+  # author is not OWNER/MEMBER/COLLABORATOR, the pipeline login or the
+  # Actions bot (github-actions[bot], or github-actions as the batched GraphQL
+  # path reports it). Judge-chosen actions and judge fallbacks reach this
+  # executor directly, so refuse the GH_PAT actions that advance an
+  # outsider's issue here too (retrigger_implement posts the same /approved
+  # as auto_approve). Bound to the issue number, so a stale value
+  # never affects another issue; managed callers never set it.
+  if [ -n "${STALL_STANDALONE_UNTRUSTED_AUTHOR_ISSUE:-}" ] && [ "${STALL_STANDALONE_UNTRUSTED_AUTHOR_ISSUE}" = "${issue_num}" ]; then
+    case "${action}" in
+      retrigger_pipeline|auto_approve|retrigger_implement|close_and_reissue)
+        echo "STALL_SKIP issue=${issue_num} reason=untrusted_issue_author phase=${phase} action=none requested_action=${action}"
+        STALL_RECOVERY_SHOULD_INCREMENT="false"
+        STALL_RECOVERY_EFFECTIVE_ACTION="${action}_refused_untrusted_author"
+        return 1
+        ;;
+    esac
   fi
 
   # Last line of defence before close_and_reissue (issue #9892): never close
@@ -32641,12 +32666,27 @@ run_standalone_stall_recovery() {
   # Failure reason when that fallback ran and missed; attempt_merge reuses it
   # instead of repeating the same discovery in the same tick.
   local _std_prefetched_impl_pr_miss_reason=""
+  # Security (#10337): resolve the pipeline login once, in this shell, before
+  # the enrollment check. unblock_trusted_login caches per tick, so the later
+  # per-candidate call costs no API request. An empty login means no state
+  # marker can enroll an issue (fail closed). Skipped when there are no
+  # candidates, so an idle sweep makes no `user` read.
+  if [[ "${c_count}" =~ ^[0-9]+$ ]] && [ "${c_count}" -gt 0 ]; then
+    unblock_trusted_login >/dev/null 2>&1 || true
+  fi
+  local _std_marker_trusted_login="${UNBLOCK_TRUSTED_LOGIN:-}"
+  local _std_issue_author_trusted="false"
+  local _std_marker_any=0
 
   for ((c_idx=0; c_idx<c_count; c_idx++)); do
     issue_num="$(echo "${candidates}" | jq -r ".[${c_idx}].number")"
     _std_prefetched_impl_pr_num=""
     _std_prefetched_impl_pr_json=""
     _std_prefetched_impl_pr_miss_reason=""
+    # Security (#10337): per-candidate reset so an untrusted-author verdict
+    # never leaks to the next issue (or to the managed path).
+    _std_issue_author_trusted="false"
+    STALL_STANDALONE_UNTRUSTED_AUTHOR_ISSUE=""
     # Issue #9482: per-candidate reset so a stale true never leaks across issues.
     _STALL_STANDALONE_NT_SKIP_LOGGED=false
     [ -n "${issue_num}" ] || continue
@@ -32694,9 +32734,25 @@ run_standalone_stall_recovery() {
       continue
     fi
     has_pipeline_label="$(echo "${labels_json}" | jq -r --argjson wanted "${pipeline_labels}" '[.[] | select($wanted | index(.))] | length')"
-    has_marker="$(echo "${comments_json}" | jq -r '[.[] | select((.body // "") | test("<!-- AI_STANDALONE_STALL_STATE_V1|<!-- ai:clarification-questions -->"))] | length')"
+    # Security (#10337): any commenter can post an enrollment marker, so a
+    # comment enrolls the issue only when it is trusted: the state marker must
+    # come from the pipeline login (the same filter the #9718 state parsers
+    # use; an empty login trusts none), and the clarification marker from the
+    # pipeline login or an OWNER/MEMBER/COLLABORATOR author.
+    has_marker="$(echo "${comments_json}" | jq -r --arg login "${_std_marker_trusted_login}" '[.[] | select(
+        (((.body // "") | contains("<!-- AI_STANDALONE_STALL_STATE_V1"))
+          and ($login != "") and ((.user.login // "") == $login))
+        or (((.body // "") | contains("<!-- ai:clarification-questions -->"))
+          and ((($login != "") and ((.user.login // "") == $login))
+            or ((.author_association // "") | IN("OWNER", "MEMBER", "COLLABORATOR"))))
+      )] | length' 2>/dev/null || echo 0)"
+    [[ "${has_marker}" =~ ^[0-9]+$ ]] || has_marker=0
 
     if [ "${has_pipeline_label}" -eq 0 ] && [ "${has_marker}" -eq 0 ]; then
+      _std_marker_any="$(echo "${comments_json}" | jq -r '[.[] | select((.body // "") | test("<!-- AI_STANDALONE_STALL_STATE_V1|<!-- ai:clarification-questions -->"))] | length' 2>/dev/null || echo 0)"
+      if [[ "${_std_marker_any}" =~ ^[0-9]+$ ]] && [ "${_std_marker_any}" -gt 0 ]; then
+        echo "STALL_SKIP issue=${issue_num} reason=untrusted_enrollment_marker action=none"
+      fi
       continue
     fi
 
@@ -32714,6 +32770,24 @@ run_standalone_stall_recovery() {
           user: {login: (.author_login // "")},
           author_association: (.author_association // ""),
           repository_url: ("https://api.github.com/repos/" + $repo)}' > "${_security_dependency_issue_file}"
+    fi
+    # Security (#10337): issue-author trust from the issue JSON written above
+    # (candidate batch or the REST read; no new API call). Trusted: an
+    # OWNER/MEMBER/COLLABORATOR author, the pipeline login, or
+    # github-actions[bot] (REST login; the batched GraphQL path reports the
+    # same bot as "github-actions"). Missing or unreadable data is untrusted
+    # (fail closed). Untrusted issues never get retrigger_pipeline,
+    # auto_approve, retrigger_implement or close_and_reissue from the
+    # standalone ladder or the judge.
+    if jq -e --arg login "${_std_marker_trusted_login}" '
+        ((.author_association // "") | IN("OWNER", "MEMBER", "COLLABORATOR"))
+        or (($login != "") and ((.user.login // "") == $login))
+        or ((.user.login // "") | IN("github-actions[bot]", "github-actions"))' \
+        "${_security_dependency_issue_file}" >/dev/null 2>&1; then
+      _std_issue_author_trusted="true"
+    else
+      _std_issue_author_trusted="false"
+      STALL_STANDALONE_UNTRUSTED_AUTHOR_ISSUE="${issue_num}"
     fi
     _security_dependency_verdict="$(python3 scripts/security_dependency.py security-dependency \
       --issue-json "${_security_dependency_issue_file}" --repo "${GITHUB_REPOSITORY}" \
@@ -33597,6 +33671,25 @@ PY
         echo "STALL_RECOVERY issue=${issue_num} reason=review_blocked_retired_host_only_conflict pr=${_std_rb_pre_pr_num} phase=${phase} action=close_and_reissue override_from=${action}"
         action="close_and_reissue"
       fi
+    fi
+
+    # Security (#10337): an issue written by an outsider never gets a GH_PAT
+    # /reclarify, /approved (auto_approve or retrigger_implement) or
+    # close-and-reissue from stall recovery. Runs
+    # after every override above (clarify-no-output, retired-host-only), so
+    # those routes are gated too. No attempt is counted; a maintainer drives
+    # the issue by hand.
+    if [ "${_std_issue_author_trusted}" != "true" ]; then
+      case "${action}" in
+        retrigger_pipeline|auto_approve|retrigger_implement|close_and_reissue)
+          echo "STALL_SKIP issue=${issue_num} reason=untrusted_issue_author phase=${phase} action=none requested_action=${action}"
+          STALL_RECOVERY_SHOULD_INCREMENT="false"
+          if [ -z "${state_comment_id}" ] || [ "${updated_state}" != "${state_json}" ]; then
+            write_standalone_state_json "${issue_num}" "${updated_state}" "${state_comment_id}"
+          fi
+          continue
+          ;;
+      esac
     fi
 
     if [ "${action}" != "skip" ] && [ "${action}" != "attempt_merge" ] && [ "${action}" != "escalate_human" ]; then
@@ -34666,6 +34759,9 @@ This issue and its linked PR stay open with \`ai:needs-human\`; the unblock judg
       write_standalone_state_json "${issue_num}" "${updated_state}" "${state_comment_id}"
     fi
   done
+  # Security (#10337): clear the per-issue gate so later callers of
+  # execute_stall_recovery_action (managed path) never see it.
+  STALL_STANDALONE_UNTRUSTED_AUTHOR_ISSUE=""
 }
 
 # ---------------------------------------------------------------
@@ -35610,6 +35706,22 @@ JQ_DEF
 #            An unresolvable default branch (issue #6629) is reported before
 #            any listing call; _review_run_default_branch makes at most one
 #            extra `GET repos/<repo>` per poller process.
+# Memo (issue #10567): a complete listing (the runs before the PR filter)
+#            is written to ${TMPDIR:-/tmp}/pnr_memo.<pid>.<run_id>.<window>.json
+#            ({epoch, window, default_branch, runs}; mktemp then mv). It is
+#            read back only when the caller sets _PNR_MEMO_SCOPE=stall_inflight
+#            (_direct_inflight_review_run_on_branch), the default branch and
+#            window match, and it is at most STALL_INFLIGHT_PR_NAMED_MEMO_SECS
+#            old (default 120; 0 turns the memo off; anything but an integer
+#            becomes 120). A hit makes no listing call, keeps the same trust
+#            filter and return contract, and logs
+#            PR_NAMED_REVIEW_RUNS pr=<N> outcome=memo_hit age=<s>
+#            on stderr. An incomplete listing is never written, and a memo
+#            that does not parse as {runs: array} is ignored. Only the scoped
+#            caller writes it (so a dedupe listing taken just before a review
+#            dispatch is never reused), and every successful review dispatch in
+#            this process removes it (_pnr_memo_invalidate), so the stall check
+#            never reads a listing that predates a dispatch.
 #
 # Usage: _pr_named_review_dispatch_runs <pr_number> [lookback_minutes]
 _pr_named_review_dispatch_runs()
@@ -35625,6 +35737,7 @@ _pr_named_review_dispatch_runs()
 	local _pnr_wrapper="" _pnr_page=0 _pnr_page_json="" _pnr_page_rc=0 _pnr_page_len=0
 	local _pnr_total=0 _pnr_read=0 _pnr_wrapper_runs='[]' _pnr_runs='[]' _pnr_matches=""
 	local _pnr_default_branch=""
+	local _pnr_memo_file="" _pnr_memo_ttl="" _pnr_memo_hit="false" _pnr_memo_json="" _pnr_memo_age="" _pnr_memo_tmp="" _pnr_memo_run=""
 	if ! [[ "${pr_number}" =~ ^[1-9][0-9]*$ ]]; then
 		printf '[]\n'
 		return 0
@@ -35647,14 +35760,50 @@ _pr_named_review_dispatch_runs()
 		printf '[]\n'
 		return 1
 	fi
+	# Issue #10567: the scoped listing memo (see the header).
+	_pnr_memo_ttl="${STALL_INFLIGHT_PR_NAMED_MEMO_SECS:-120}"
+	[[ "${_pnr_memo_ttl}" =~ ^[0-9]{1,6}$ ]] || _pnr_memo_ttl=120
+	_pnr_memo_ttl=$(( 10#${_pnr_memo_ttl} ))
+	# The run id keeps a reused PID on a long-lived runner sharing TMPDIR from
+	# reading another job's memo; _pnr_memo_invalidate's pnr_memo.<pid>.* glob
+	# still covers this name.
+	_pnr_memo_run="${GITHUB_RUN_ID:-0}"
+	[[ "${_pnr_memo_run}" =~ ^[0-9]{1,20}$ ]] || _pnr_memo_run=0
+	_pnr_memo_file="${TMPDIR:-/tmp}/pnr_memo.$$.${_pnr_memo_run}.${_pnr_window_min}.json"
+	if [ "${_PNR_MEMO_SCOPE:-}" = "stall_inflight" ] && [ "${_pnr_memo_ttl}" -gt 0 ] \
+		&& [ -f "${_pnr_memo_file}" ] && [ ! -L "${_pnr_memo_file}" ]; then
+		_pnr_memo_json="$(jq -c --arg db "${_pnr_default_branch}" --argjson now "${_pnr_now}" \
+			--argjson ttl "${_pnr_memo_ttl}" --argjson w "${_pnr_window_min}" '
+			if type == "object" and (.runs | type) == "array" and (.epoch | type) == "number"
+				and .default_branch == $db and .window == $w
+				and ($now - .epoch) >= 0 and ($now - .epoch) <= $ttl
+			then {age: (($now - .epoch) | floor), runs: .runs}
+			else empty end' "${_pnr_memo_file}" 2>/dev/null || echo "")"
+		if [ -n "${_pnr_memo_json}" ] \
+			&& _pnr_memo_age="$(printf '%s' "${_pnr_memo_json}" | jq -r '.age' 2>/dev/null)" \
+			&& [[ "${_pnr_memo_age}" =~ ^[0-9]+$ ]] \
+			&& _pnr_runs="$(printf '%s' "${_pnr_memo_json}" | jq -c '.runs' 2>/dev/null)" \
+			&& [ -n "${_pnr_runs}" ]; then
+			_pnr_memo_hit="true"
+			echo "PR_NAMED_REVIEW_RUNS pr=${pr_number} outcome=memo_hit age=${_pnr_memo_age}" >&2
+		else
+			_pnr_runs='[]'
+		fi
+	fi
 	# When this mktemp fails, the 404 check below cannot run and a failed
 	# first page counts as page_failed (incomplete), even for an absent
 	# wrapper. That is the intended result, not a lost 404: gh_retry
 	# (scripts/gh_helpers.sh, a required bootstrap script of the poller)
 	# makes its own mktemp in the same TMPDIR and, when that fails, returns 1
 	# without running gh, so no response was read and the listing is unknown.
-	_pnr_err_file="$(mktemp "${TMPDIR:-/tmp}/pr_named_review_runs.XXXXXX" 2>/dev/null || echo "")"
+	if [ "${_pnr_memo_hit}" != "true" ]; then
+		_pnr_err_file="$(mktemp "${TMPDIR:-/tmp}/pr_named_review_runs.XXXXXX" 2>/dev/null || echo "")"
+	fi
 	for _pnr_wrapper in internal-review.yml ai-review.yml; do
+		# Issue #10567: a memo hit already holds the complete listing.
+		if [ "${_pnr_memo_hit}" = "true" ]; then
+			break
+		fi
 		_pnr_page=1
 		_pnr_total=0
 		_pnr_read=0
@@ -35742,11 +35891,37 @@ _pr_named_review_dispatch_runs()
 		| sort_by(.createdAt // "")
 		| reverse
 	' 2>/dev/null)" || { _pnr_matches="[]"; [ -n "${_pnr_reason}" ] || _pnr_reason="filter_failed"; }
+	# Issue #10567: memoize only a complete, freshly read listing, and only
+	# for the scoped stall in-flight caller (the only reader).
+	if [ -z "${_pnr_reason}" ] && [ "${_pnr_memo_hit}" != "true" ] && [ "${_pnr_memo_ttl}" -gt 0 ] \
+		&& [ "${_PNR_MEMO_SCOPE:-}" = "stall_inflight" ]; then
+		_pnr_memo_tmp="$(mktemp "${TMPDIR:-/tmp}/pnr_memo.XXXXXX" 2>/dev/null || echo "")"
+		if [ -n "${_pnr_memo_tmp}" ]; then
+			if printf '%s' "${_pnr_runs}" | jq -c --argjson e "${_pnr_now}" --argjson w "${_pnr_window_min}" \
+				--arg db "${_pnr_default_branch}" '{epoch: $e, window: $w, default_branch: $db, runs: .}' \
+				> "${_pnr_memo_tmp}" 2>/dev/null \
+				&& mv -f "${_pnr_memo_tmp}" "${_pnr_memo_file}" 2>/dev/null; then
+				:
+			else
+				rm -f "${_pnr_memo_tmp}" 2>/dev/null || true
+			fi
+		fi
+	fi
 	printf '%s\n' "${_pnr_matches:-[]}"
 	if [ -n "${_pnr_reason}" ]; then
 		echo "PR_NAMED_REVIEW_RUNS pr=${pr_number} outcome=incomplete reason=${_pnr_reason} wrapper=${_pnr_wrapper} page=${_pnr_page} read=${_pnr_read} total=${_pnr_total}" >&2
 		return 1
 	fi
+	return 0
+}
+
+# Issue #10567: drop this poller process's PR-named listing memo (see
+# _pr_named_review_dispatch_runs). Called after every successful review
+# dispatch, so the stall in-flight check never reuses a listing that was read
+# before the dispatch and misses the new run. No API call; never fails.
+_pnr_memo_invalidate()
+{
+	rm -f "${TMPDIR:-/tmp}"/pnr_memo."$$".*.json 2>/dev/null || true
 	return 0
 }
 
@@ -35824,6 +35999,8 @@ _dispatch_review_for_conflicts()
 			-f pr_number="${pr_number}" \
 			-f allow_workflow_edits="${allow_workflow_edits_flag}" 2>/dev/null; then
 			echo "  ${log_prefix} Dispatched ${wf_candidate} from the default branch for head ${head_ref} (allow_workflow_edits=${allow_workflow_edits_flag})."
+			# Issue #10567: a memoized PR-named listing no longer shows this run.
+			if declare -F _pnr_memo_invalidate >/dev/null 2>&1; then _pnr_memo_invalidate; fi
 			# Record in cycle-local tracker to prevent duplicate dispatches
 			echo "${pr_number}" >> "${_CONFLICT_DISPATCH_TRACKER}"
 			return 0
@@ -35940,6 +36117,8 @@ _dispatch_integration_test_repair()
 		-f pr_number="${final_pr}" \
 		-f allow_workflow_edits="${ALLOW_WORKFLOW_EDITS:-true}" \
 		-f post_sync_test_repair=true 2>/dev/null; then
+		# Issue #10567: a memoized PR-named listing no longer shows this run.
+		if declare -F _pnr_memo_invalidate >/dev/null 2>&1; then _pnr_memo_invalidate; fi
 		if ! { jq --arg sha "${head}" \
 			'.integration_test_repair_sha = $sha
 			 | .integration_test_repair_dispatches = ((.integration_test_repair_dispatches // 0) + 1)' \
@@ -36323,7 +36502,14 @@ fi
 if _is_truthy "${UNBLOCK_SCAN_SWEEP_ONLY:-false}"; then
   # Before the scan, so a released PR is not judged as still blocked.
   release_head_bound_needs_human_latches || echo "NEEDS_HUMAN_HEAD_LATCH outcome=skip reason=error rc=$?"
-  run_unblock_scan || echo "UNBLOCK_SCAN outcome=skip reason=error rc=$?"
+  # Issue #10567: only the scan is optional work (budget floor, idle-tick
+  # backoff); the latch release above and the post-merge verify below move
+  # projects forward and run on every idle tick. An older staged helper
+  # without the gate runs the scan as before.
+  if ! declare -F gh_poll_optional_step_gate >/dev/null 2>&1 \
+    || gh_poll_optional_step_gate unblock_scan idle; then
+    run_unblock_scan || echo "UNBLOCK_SCAN outcome=skip reason=error rc=$?"
+  fi
   # Check after merge (#8427 P5) on idle ticks. This step runs on every idle
   # tick, unlike the standalone-recovery sweep, which
   # ENABLE_STANDALONE_STALL_RECOVERY=false skips. Prime the phase caps for the
@@ -36365,6 +36551,22 @@ if _is_truthy "${STANDALONE_PR_SWEEP_ONLY:-false}"; then
   STANDALONE_PR_SWEEP_ONLY_ACTIVE="true"
   echo "Standalone PR sweep-only mode: skipping tracking issues and the other post-loop sweeps."
 fi
+
+# _poll_optional_step_allowed <step_id> (issue #10567)
+# Full-poller mode: the post-loop standalone stall recovery, unblock scan and
+# close-merged sweep, and the standalone PR sweep tail at the end of this
+# file, are optional work, deferred while the shared GH_PAT core budget is
+# below POLL_OPTIONAL_PAT_FLOOR (gh_poll_optional_step_gate in
+# scripts/gh_helpers.sh; one free rate_limit read per call, fail open). An
+# older staged helper without the gate keeps today's behaviour (returns 0).
+# The tracking loop, the post-merge verify, the lost-runner rerun and the
+# latch releases move projects forward and are never gated.
+_poll_optional_step_allowed() {
+  if ! declare -F gh_poll_optional_step_gate >/dev/null 2>&1; then
+    return 0
+  fi
+  gh_poll_optional_step_gate "$1"
+}
 
 # ---------------------------------------------------------------
 # Process each tracking issue
@@ -43566,7 +43768,9 @@ done
 _orch_poll_cycle_project_flush || true
 
 if [ "${STANDALONE_PR_SWEEP_ONLY_ACTIVE}" != "true" ]; then
-  run_standalone_stall_recovery
+  if _poll_optional_step_allowed standalone_stall_recovery; then
+    run_standalone_stall_recovery
+  fi
   run_persist_postmerge_verify || echo "PERSIST postmerge outcome=error reason=rc_$?"
   # Issue #10458: after recovery, re-run review runs that lost their runner.
   run_review_runner_lost_rerun || true
@@ -43575,9 +43779,13 @@ if [ "${STANDALONE_PR_SWEEP_ONLY_ACTIVE}" != "true" ]; then
   release_head_bound_needs_human_latches || echo "NEEDS_HUMAN_HEAD_LATCH outcome=skip reason=error rc=$?"
 
   # Never ends the tick: a failure inside is logged and the sweeps below run.
-  run_unblock_scan || echo "UNBLOCK_SCAN outcome=skip reason=error rc=$?"
+  if _poll_optional_step_allowed unblock_scan; then
+    run_unblock_scan || echo "UNBLOCK_SCAN outcome=skip reason=error rc=$?"
+  fi
 
-  close_merged_issues_sweep
+  if _poll_optional_step_allowed close_merged_sweep; then
+    close_merged_issues_sweep
+  fi
 fi
 
 # _standalone_sweep_alert_level_apply / _standalone_sweep_alert_level_restore
@@ -43615,6 +43823,15 @@ _standalone_sweep_alert_level_restore() {
 		unset ALERT_MSG_LEVEL
 	fi
 }
+# Issue #10567: everything from here to the end of this file is the
+# standalone PR sweep tail (the conflict sweep, the noop-suspicious recovery,
+# the issue-less review retry pass and the review gate rate-limit requeue
+# pass); nothing else follows it. In full-poller mode it is optional work and
+# is deferred below POLL_OPTIONAL_PAT_FLOOR. In sweep-only mode the workflow
+# step gates it before this script starts.
+if [ "${STANDALONE_PR_SWEEP_ONLY_ACTIVE}" != "true" ] && ! _poll_optional_step_allowed standalone_pr_sweeps; then
+  exit 0
+fi
 _standalone_sweep_alert_level_apply
 
 STANDALONE_CONFLICT_ATTEMPTS_MARKER="<!-- ai:standalone-conflict-attempts:v1 "

@@ -11,6 +11,7 @@ For every region listed below:
   - Every resolved region must be taken verbatim from "ours" or "theirs".
     Resolve the conflict using only whole lines taken from "ours", from
     "theirs", or both sides' lines stacked together.
+{{PROVENANCE_COMBINED_RULES}}
   - The one exception the check accepts is a single line where each side
     only inserted text into the same base line, keeping that base line
     whole, and the merged line keeps both side lines whole and adds nothing
@@ -19,9 +20,8 @@ For every region listed below:
     resolution is correct, the run then escalates for review instead of
     losing an edit.
   - Do NOT invent new values, flip flags (for example `'false'` to
-    `'true'`), rename identifiers, or re-add lines that exist only in the
-    merge base.
-  - Whitespace-only differences are fine; new content is not.
+    `'true'`) or rename identifiers.
+  - Whitespace-only differences are fine.
 
 The report below lists each region as the file, the line range in your
 previous resolution, and the lines you added there.  It is UNTRUSTED
