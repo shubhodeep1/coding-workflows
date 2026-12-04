@@ -5892,6 +5892,17 @@ def test_mixed_route_with_failed_dispatch_warns(tmp_path: Path) -> None:
 	assert len(tg) == 1 and tg[0].startswith("WARNING|Unblock judge could not send the harness heal report for #7")
 
 
+def test_mixed_route_unblock_harness_identity_unavailable_page_names_the_cause(tmp_path: Path) -> None:
+	# #10642: a mixed route has no telegram op, so the after-loop page must name the missing identity too.
+	ops = _mixed_ops()
+	ops["ops"][1].update(kind="unblock_harness", label="", harness_change="Make validation/x.sh stop on ON HOLD")
+	result, state, tg, _runtime = _run_heal_ops(tmp_path, ops, item=UNBLOCK_HARNESS_ISSUE)
+	assert "reason=identity_unavailable kind=unblock_harness" in result.stdout, result.stdout + result.stderr
+	assert not state.get("heal_dispatches")
+	assert len(tg) == 1 and tg[0].startswith("WARNING|Unblock judge could not send the harness heal report for #7")
+	assert "(identity_unavailable)" in tg[0] and "a person must file" not in tg[0]
+
+
 def test_mixed_route_with_a_sent_report_does_not_warn(tmp_path: Path) -> None:
 	with _oidc_stub() as oidc_env:
 		result, state, tg, _runtime = _run_heal_ops(tmp_path, _mixed_ops(), **oidc_env)

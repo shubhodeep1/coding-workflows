@@ -2196,6 +2196,9 @@ PY
 			unblock_tg "WARNING" "Unblock judge found a harness-owned part in #${ITEM}, but WORKFLOW_HEAL_ENABLED=false, so no heal report was sent; a person must file the harness change (${REPOSITORY})."
 		elif [ -n "${heal_skip_reason}" ]; then
 			unblock_tg "WARNING" "Unblock judge found a harness-owned part in #${ITEM}, but no heal report was sent (${heal_skip_reason}); a person must file the harness change (${REPOSITORY})."
+		elif [ "${heal_fail_reason}" = "identity_unavailable" ]; then
+			# #10642: same page as the harness-only route; the OIDC report identity is missing.
+			unblock_tg "WARNING" "Unblock judge could not send the harness heal report for #${ITEM}; no OIDC report identity was available (identity_unavailable), so check the workflow's id-token permission (${REPOSITORY})."
 		else
 			unblock_tg "WARNING" "Unblock judge could not send the harness heal report for #${ITEM}; a person must file the harness change (${REPOSITORY})."
 		fi
