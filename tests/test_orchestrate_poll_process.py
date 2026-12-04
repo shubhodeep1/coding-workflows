@@ -2472,6 +2472,17 @@ if args[0] == 'api':
 				}
 			print(json.dumps({'data': {'repository': pls_repo}}))
 			sys.exit(0)
+		# Issue #10337: standalone stall marker search
+		# (_fetch_standalone_marker_issues_graphql). Opt-in only via
+		# standalone_marker_search_issues (issue numbers returned by the
+		# `state:` alias); without it the query falls through as before.
+		if 'state: search(query:' in query and store.get('standalone_marker_search_issues') is not None:
+			sm_nodes = [{'number': int(n)} for n in store.get('standalone_marker_search_issues') or []]
+			print(json.dumps({'data': {
+				'state': {'pageInfo': {'hasNextPage': False}, 'nodes': sm_nodes},
+				'clarify': {'pageInfo': {'hasNextPage': False}, 'nodes': []},
+			}}))
+			sys.exit(0)
 		aliases = []
 		for alias, issue_num in re.findall(r'i(\d+)\s*:\s*issue\(number:\s*(\d+)\)', query):
 			aliases.append((int(alias), int(issue_num)))
@@ -16900,6 +16911,137 @@ def test_standalone_state_parsers_trust_only_pipeline_login():
 	# No resolvable login: trust nothing (default state, no comment id).
 	assert _run("", "_extract_standalone_state_comment_id_from_comments") == ""
 	assert json.loads(_run("", "_extract_standalone_state_json_from_comments"))["stall_recovery_count"] == 0
+
+
+def _no_labels_state_body_10337() -> str:
+	return (
+		"<!-- AI_STANDALONE_STALL_STATE_V1\n"
+		+ json.dumps({
+			"schema_version": 1,
+			"last_seen_phase": "no_labels",
+			"status_since_ts": 1,
+			"stall_recovery_count": 0,
+		})
+		+ "\nAI_STANDALONE_STALL_STATE_V1 -->"
+	)
+
+
+def _run_standalone_marker_enrollment_tick_10337(marker_comment: str | dict) -> dict:
+	# Issue 830 carries no pipeline label; only the marker search returns it.
+	return _run_poller(
+		state=_base_state(status="complete"),
+		enable_validation="false",
+		max_validate_cycles="3",
+		issue_labels={10: ["ai:merged"], 830: []},
+		issue_comments={830: [marker_comment]},
+		mock_gh_issue_list_label_filter=True,
+		enable_stall_human_terminalization="false",
+		tracking_issues_override=[],
+		env_overrides={"STANDALONE_RECOVERY_SWEEP_ONLY": "true"},
+		mock_store_extra={"standalone_marker_search_issues": [830]},
+	)
+
+
+def _reclarify_bodies_10337(result: dict, issue: str) -> list[str]:
+	return [
+		str(c.get("body", "")) for c in result["issues"][issue]["comments"]
+		if str(c.get("body", "")).lstrip().startswith("/reclarify")
+	]
+
+
+def test_standalone_stall_marker_from_other_author_does_not_enroll_issue_10337():
+	# Security #10337: an outsider's state marker (with a forged old clock)
+	# must not enroll an unlabeled issue, so no GH_PAT /reclarify is posted
+	# and the pipeline writes no state comment on it.
+	forged = {
+		"body": _no_labels_state_body_10337(),
+		"user": {"login": "outsider"},
+		"author_association": "NONE",
+		"created_at": "2026-12-01T00:00:00Z",
+	}
+	result = _run_standalone_marker_enrollment_tick_10337(forged)
+	log = result["stdout"] + result["stderr"]
+	assert "STALL_SKIP issue=830 reason=untrusted_enrollment_marker action=none" in log, log
+	assert _reclarify_bodies_10337(result, "830") == [], log
+	comments = result["issues"]["830"]["comments"]
+	assert len(comments) == 1, log
+	assert comments[0]["body"] == _no_labels_state_body_10337()
+
+	# Control: the same marker written by the pipeline login still enrolls.
+	control = _run_standalone_marker_enrollment_tick_10337(_no_labels_state_body_10337())
+	control_log = control["stdout"] + control["stderr"]
+	assert "reason=untrusted_enrollment_marker" not in control_log, control_log
+	assert "Issue #830 stuck in 'no_labels'" in control_log, control_log
+
+
+def test_standalone_stall_untrusted_issue_author_blocks_auto_approve_10337():
+	# Security #10337: an outsider-authored issue in ai:awaiting-approval is
+	# never auto-approved by standalone stall recovery.
+	def _tick(author: dict) -> dict:
+		return _run_poller(
+			state=_base_state(status="complete"), enable_validation="false", max_validate_cycles="3",
+			issue_labels={10: ["ai:merged"], 501: ["ai:awaiting-approval"]},
+			issue_comments={501: [_trusted_plan_comment(_ORDINARY_PLAN_FILES), _standalone_awaiting_approval_state_comment()]},
+			issue_bodies={501: "Fix it."},
+			issue_authors={501: author},
+			mock_gh_issue_list_label_filter=True,
+			tracking_issues_override=[],
+			env_overrides={"STANDALONE_RECOVERY_SWEEP_ONLY": "true"},
+		)
+
+	untrusted = _tick({"login": "outsider", "association": "NONE"})
+	log = untrusted["stdout"] + untrusted["stderr"]
+	assert _approved_bodies(untrusted, "501") == [], log
+	assert (
+		"STALL_SKIP issue=501 reason=untrusted_issue_author phase=ai:awaiting-approval "
+		"action=none requested_action=auto_approve"
+	) in log, log
+
+	trusted = _tick({"login": "maintainer", "association": "OWNER"})
+	trusted_log = trusted["stdout"] + trusted["stderr"]
+	assert "reason=untrusted_issue_author" not in trusted_log, trusted_log
+	assert _approved_bodies(trusted, "501"), trusted_log
+
+
+def test_standalone_stall_untrusted_author_gate_covers_executor_10337():
+	# Security #10337: judge-chosen actions reach execute_stall_recovery_action
+	# directly; the executor refuses the three GH_PAT actions for the issue the
+	# standalone loop flagged, and only for that issue.
+	source = POLLER_SCRIPT.read_text(encoding="utf-8")
+	fn_body = source.split("\nexecute_stall_recovery_action() {", 1)[1].split("\n}\n", 1)[0]
+	gate_idx = fn_body.index('"${STALL_STANDALONE_UNTRUSTED_AUTHOR_ISSUE}" = "${issue_num}"')
+	assert gate_idx < fn_body.index("_stall_reissue_green_pr_guard")
+	fn = f"execute_stall_recovery_action() {{{fn_body}\n}}\n"
+
+	def _run(flagged: str, action: str) -> subprocess.CompletedProcess:
+		script = (
+			"set -uo pipefail\n"
+			"phase_cap_state_for_action() { :; }\n"
+			"phase_cap_can_dispatch() { return 0; }\n"
+			"queue_backpressure_holds_uncapped_stall_action() { return 1; }\n"
+			"tg_notify() { :; }\n"
+			"_gh_url() { printf '%s' \"$1\"; }\n"
+			"_stall_reissue_green_pr_guard() { echo GREEN_GUARD_REACHED; return 1; }\n"
+			+ fn
+			+ f"STALL_STANDALONE_UNTRUSTED_AUTHOR_ISSUE={shlex.quote(flagged)}\n"
+			+ f"execute_stall_recovery_action 830 ai:planning {shlex.quote(action)} 0 830 120\n"
+			+ "echo \"rc=$? effective=${STALL_RECOVERY_EFFECTIVE_ACTION} increment=${STALL_RECOVERY_SHOULD_INCREMENT}\"\n"
+		)
+		return subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=False)
+
+	for action in ("retrigger_pipeline", "auto_approve", "close_and_reissue"):
+		result = _run("830", action)
+		assert (
+			f"STALL_SKIP issue=830 reason=untrusted_issue_author phase=ai:planning action=none requested_action={action}"
+		) in result.stdout, result.stdout + result.stderr
+		assert f"rc=1 effective={action}_refused_untrusted_author increment=false" in result.stdout
+		assert "GREEN_GUARD_REACHED" not in result.stdout
+
+	# A different flagged issue does not refuse: the existing green-PR guard runs.
+	other = _run("831", "close_and_reissue")
+	assert "reason=untrusted_issue_author" not in other.stdout, other.stdout + other.stderr
+	assert "GREEN_GUARD_REACHED" in other.stdout
+	assert "effective=close_and_reissue_refused increment=false" in other.stdout
 
 
 def test_standalone_retrigger_review_skips_empty_commit_when_review_run_has_blank_head_branch_but_matching_sha():

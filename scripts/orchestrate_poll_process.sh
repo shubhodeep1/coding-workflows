@@ -24832,6 +24832,24 @@ execute_stall_recovery_action() {
     return 1
   fi
 
+  # Security (#10337): the standalone stall loop sets
+  # STALL_STANDALONE_UNTRUSTED_AUTHOR_ISSUE to the issue number when the issue
+  # author is not OWNER/MEMBER/COLLABORATOR, the pipeline login or
+  # github-actions[bot]. Judge-chosen actions and judge fallbacks reach this
+  # executor directly, so refuse the GH_PAT actions that advance an
+  # outsider's issue here too. Bound to the issue number, so a stale value
+  # never affects another issue; managed callers never set it.
+  if [ -n "${STALL_STANDALONE_UNTRUSTED_AUTHOR_ISSUE:-}" ] && [ "${STALL_STANDALONE_UNTRUSTED_AUTHOR_ISSUE}" = "${issue_num}" ]; then
+    case "${action}" in
+      retrigger_pipeline|auto_approve|close_and_reissue)
+        echo "STALL_SKIP issue=${issue_num} reason=untrusted_issue_author phase=${phase} action=none requested_action=${action}"
+        STALL_RECOVERY_SHOULD_INCREMENT="false"
+        STALL_RECOVERY_EFFECTIVE_ACTION="${action}_refused_untrusted_author"
+        return 1
+        ;;
+    esac
+  fi
+
   # Last line of defence before close_and_reissue (issue #9892): never close
   # an open implementation PR that is held (draft / [skip ai] / waiting for
   # the merge lease) or whose head is green. Runs before the arm's
@@ -32462,12 +32480,24 @@ run_standalone_stall_recovery() {
   # Failure reason when that fallback ran and missed; attempt_merge reuses it
   # instead of repeating the same discovery in the same tick.
   local _std_prefetched_impl_pr_miss_reason=""
+  # Security (#10337): resolve the pipeline login once, in this shell, before
+  # the enrollment check. unblock_trusted_login caches per tick, so the later
+  # per-candidate call costs no API request. An empty login means no state
+  # marker can enroll an issue (fail closed).
+  unblock_trusted_login >/dev/null 2>&1 || true
+  local _std_marker_trusted_login="${UNBLOCK_TRUSTED_LOGIN:-}"
+  local _std_issue_author_trusted="false"
+  local _std_marker_any=0
 
   for ((c_idx=0; c_idx<c_count; c_idx++)); do
     issue_num="$(echo "${candidates}" | jq -r ".[${c_idx}].number")"
     _std_prefetched_impl_pr_num=""
     _std_prefetched_impl_pr_json=""
     _std_prefetched_impl_pr_miss_reason=""
+    # Security (#10337): per-candidate reset so an untrusted-author verdict
+    # never leaks to the next issue (or to the managed path).
+    _std_issue_author_trusted="false"
+    STALL_STANDALONE_UNTRUSTED_AUTHOR_ISSUE=""
     # Issue #9482: per-candidate reset so a stale true never leaks across issues.
     _STALL_STANDALONE_NT_SKIP_LOGGED=false
     [ -n "${issue_num}" ] || continue
@@ -32515,9 +32545,25 @@ run_standalone_stall_recovery() {
       continue
     fi
     has_pipeline_label="$(echo "${labels_json}" | jq -r --argjson wanted "${pipeline_labels}" '[.[] | select($wanted | index(.))] | length')"
-    has_marker="$(echo "${comments_json}" | jq -r '[.[] | select((.body // "") | test("<!-- AI_STANDALONE_STALL_STATE_V1|<!-- ai:clarification-questions -->"))] | length')"
+    # Security (#10337): any commenter can post an enrollment marker, so a
+    # comment enrolls the issue only when it is trusted: the state marker must
+    # come from the pipeline login (the same filter the #9718 state parsers
+    # use; an empty login trusts none), and the clarification marker from the
+    # pipeline login or an OWNER/MEMBER/COLLABORATOR author.
+    has_marker="$(echo "${comments_json}" | jq -r --arg login "${_std_marker_trusted_login}" '[.[] | select(
+        (((.body // "") | contains("<!-- AI_STANDALONE_STALL_STATE_V1"))
+          and ($login != "") and ((.user.login // "") == $login))
+        or (((.body // "") | contains("<!-- ai:clarification-questions -->"))
+          and ((($login != "") and ((.user.login // "") == $login))
+            or ((.author_association // "") | IN("OWNER", "MEMBER", "COLLABORATOR"))))
+      )] | length' 2>/dev/null || echo 0)"
+    [[ "${has_marker}" =~ ^[0-9]+$ ]] || has_marker=0
 
     if [ "${has_pipeline_label}" -eq 0 ] && [ "${has_marker}" -eq 0 ]; then
+      _std_marker_any="$(echo "${comments_json}" | jq -r '[.[] | select((.body // "") | test("<!-- AI_STANDALONE_STALL_STATE_V1|<!-- ai:clarification-questions -->"))] | length' 2>/dev/null || echo 0)"
+      if [[ "${_std_marker_any}" =~ ^[0-9]+$ ]] && [ "${_std_marker_any}" -gt 0 ]; then
+        echo "STALL_SKIP issue=${issue_num} reason=untrusted_enrollment_marker action=none"
+      fi
       continue
     fi
 
@@ -32535,6 +32581,22 @@ run_standalone_stall_recovery() {
           user: {login: (.author_login // "")},
           author_association: (.author_association // ""),
           repository_url: ("https://api.github.com/repos/" + $repo)}' > "${_security_dependency_issue_file}"
+    fi
+    # Security (#10337): issue-author trust from the issue JSON written above
+    # (candidate batch or the REST read; no new API call). Trusted: an
+    # OWNER/MEMBER/COLLABORATOR author, the pipeline login, or
+    # github-actions[bot]. Missing or unreadable data is untrusted (fail
+    # closed). Untrusted issues never get retrigger_pipeline, auto_approve
+    # or close_and_reissue from the standalone ladder or the judge.
+    if jq -e --arg login "${_std_marker_trusted_login}" '
+        ((.author_association // "") | IN("OWNER", "MEMBER", "COLLABORATOR"))
+        or (($login != "") and ((.user.login // "") == $login))
+        or ((.user.login // "") == "github-actions[bot]")' \
+        "${_security_dependency_issue_file}" >/dev/null 2>&1; then
+      _std_issue_author_trusted="true"
+    else
+      _std_issue_author_trusted="false"
+      STALL_STANDALONE_UNTRUSTED_AUTHOR_ISSUE="${issue_num}"
     fi
     _security_dependency_verdict="$(python3 scripts/security_dependency.py security-dependency \
       --issue-json "${_security_dependency_issue_file}" --repo "${GITHUB_REPOSITORY}" \
@@ -33418,6 +33480,24 @@ PY
         echo "STALL_RECOVERY issue=${issue_num} reason=review_blocked_retired_host_only_conflict pr=${_std_rb_pre_pr_num} phase=${phase} action=close_and_reissue override_from=${action}"
         action="close_and_reissue"
       fi
+    fi
+
+    # Security (#10337): an issue written by an outsider never gets a GH_PAT
+    # /reclarify, /approved or close-and-reissue from stall recovery. Runs
+    # after every override above (clarify-no-output, retired-host-only), so
+    # those routes are gated too. No attempt is counted; a maintainer drives
+    # the issue by hand.
+    if [ "${_std_issue_author_trusted}" != "true" ]; then
+      case "${action}" in
+        retrigger_pipeline|auto_approve|close_and_reissue)
+          echo "STALL_SKIP issue=${issue_num} reason=untrusted_issue_author phase=${phase} action=none requested_action=${action}"
+          STALL_RECOVERY_SHOULD_INCREMENT="false"
+          if [ -z "${state_comment_id}" ] || [ "${updated_state}" != "${state_json}" ]; then
+            write_standalone_state_json "${issue_num}" "${updated_state}" "${state_comment_id}"
+          fi
+          continue
+          ;;
+      esac
     fi
 
     if [ "${action}" != "skip" ] && [ "${action}" != "attempt_merge" ] && [ "${action}" != "escalate_human" ]; then
@@ -34487,6 +34567,9 @@ This issue and its linked PR stay open with \`ai:needs-human\`; the unblock judg
       write_standalone_state_json "${issue_num}" "${updated_state}" "${state_comment_id}"
     fi
   done
+  # Security (#10337): clear the per-issue gate so later callers of
+  # execute_stall_recovery_action (managed path) never see it.
+  STALL_STANDALONE_UNTRUSTED_AUTHOR_ISSUE=""
 }
 
 # ---------------------------------------------------------------
