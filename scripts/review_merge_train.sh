@@ -3582,7 +3582,7 @@ _mt_final_ci_merge_resume()
 	local resume_line resume_num resume_head_ref resume_sha resume_head_repo resume_base resume_draft resume_statuses
 	local resume_marker resume_gate resume_issue resume_issues resume_block_candidate
 	local resume_owner="${MT_REPO%%/*}" resume_name="${MT_REPO#*/}"
-	local resume_auto_merge_on="true" resume_labels resume_block_label resume_merge_method
+	local resume_auto_merge_on="true" resume_labels resume_block_label resume_merge_method resume_hold_rc
 	[ "${MT_PR_CHECKS_LIB_LOADED}" = "true" ] || return 0
 	case "$(printf '%s' "${FINAL_CI_MERGE_RESUME_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" in
 		true|1|yes|on) ;;
@@ -3634,6 +3634,22 @@ _mt_final_ci_merge_resume()
 			_mt_final_ci_pending_unlabel "${resume_num}" "${resume_label}"
 			_mt_log "FINAL_CI_MERGE_RESUME pr=${resume_num} head=${resume_sha} outcome=dropped reason=$([ "${resume_auto_merge_on}" != "true" ] && echo auto_merge_disabled || echo "blocked_by_${resume_block_label}")"
 			continue
+		fi
+		# Issue #10612: a head that changed a `.claude` template and left the
+		# live copy behind never merges from here; the apply mode posts the
+		# visible hold. An unknown result (fetch, read or helper error) keeps
+		# the label and waits for the next tick.
+		if declare -F _claude_live_copy_premerge_hold >/dev/null 2>&1; then
+			resume_hold_rc=0
+			PR_CHECKS_REPOSITORY="${MT_REPO}" _claude_live_copy_premerge_hold apply "${resume_num}" "${resume_sha}" "${resume_base}" || resume_hold_rc=$?
+			if [ "${resume_hold_rc}" -eq 1 ]; then
+				_mt_final_ci_pending_unlabel "${resume_num}" "${resume_label}"
+				_mt_log "FINAL_CI_MERGE_RESUME pr=${resume_num} head=${resume_sha} outcome=dropped reason=blocked_by_claude_live_copy_hold"
+				continue
+			elif [ "${resume_hold_rc}" -ne 0 ]; then
+				_mt_log "FINAL_CI_MERGE_RESUME pr=${resume_num} head=${resume_sha} outcome=deferred reason=claude_live_copy_hold_unknown"
+				continue
+			fi
 		fi
 		# The forward-merge fallback's own kill switch (same exact `true`
 		# comparison as review_autofix.yml); checked before the statuses read.
@@ -3891,7 +3907,11 @@ _mt_release() {
 	# `[pr:<n>]` review this pass dispatched as active (holder_runs_active),
 	# and reuses the seeded listing for every other holder (one pass).
 	_MT_LEASE_DISPATCHED_PRS="${release_released_prs}"
+	# Issue #10612: the tick's eligibility check posts the visible `.claude`
+	# live-copy hold (latch comment, ai:needs-human, operator-step entry).
+	_CLAUDE_LIVE_COPY_HOLD_ELIGIBLE_MODE="apply"
 	_mt_merge_lease_tick "${prs_json}" "${base_filter}" || true
+	_CLAUDE_LIVE_COPY_HOLD_ELIGIBLE_MODE="check"
 	_MT_LEASE_DISPATCHED_PRS=""
 	_mt_final_ci_merge_resume "${prs_json}" "${base_filter}" || true
 	if [ -n "${release_oldest_created_epoch}" ]; then

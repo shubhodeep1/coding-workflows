@@ -2142,13 +2142,13 @@ class MultiHolderLease(unittest.TestCase):
 		self.assertIn("outcome=self", out)
 
 	def test_holder_that_grew_onto_an_earlier_holder_waits_in_merge_mode(self) -> None:
-		def run(pr: int, files: dict[str, list[str]], fail: list[str] | None = None) -> tuple[int, str, _Harness]:
+		def run(pr: int, files: dict[str, list[str]], fail: list[str] | None = None, env: dict[str, str] | None = None) -> tuple[int, str, _Harness]:
 			st = {"pulls": [_pull(8), _pull(9)], "files": files}
 			if fail:
 				st["fail"] = fail
 			_seed_lease(st, _multi_record([_row(8, ["a.py"]), _row(9, ["b.py"])]))
 			h = _Harness(st)
-			rc, out = _gate(h, pr, "merge")
+			rc, out = _gate(h, pr, "merge", env)
 			return rc, out, h
 		rc, out, h = run(9, {"9": ["a.py", "b.py"]})
 		self.assertEqual(rc, 1, out)
@@ -2158,7 +2158,10 @@ class MultiHolderLease(unittest.TestCase):
 		# sweep skips labelled PRs, so the label would strand it.
 		self.assertNotIn("ai:merge-lease-wait", h.state.get("labels", {}).get("9", []))
 		# The earlier holder proceeds without a files read, so they never deadlock.
-		rc, out, h = run(8, {"8": ["a.py", "b.py"]})
+		# Issue #10612: the review path hands the gate the freshness check's
+		# file list (as _pr_base_fresh_for_merge does), which the `.claude`
+		# live-copy hold reuses, so the gate still reads no files.
+		rc, out, h = run(8, {"8": ["a.py", "b.py"]}, env={"PR_BASE_FRESHNESS_PR_PATHS_FOR": "8", "PR_BASE_FRESHNESS_PR_PATHS": "a.py\nb.py"})
 		self.assertEqual(rc, 0, out)
 		self.assertIn("outcome=self", out)
 		self.assertFalse(any("pulls/8/files" in c for c in h.calls), h.calls)
