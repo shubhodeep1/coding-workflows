@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: The live hook `.claude/hooks/prepush_affected_tests.py` must match the template `workflow-templates/.claude/hooks/prepush_affected_tests.py` after every change (issue #10249 item 5(e)).\n  expected_change_site: `.claude/hooks/prepush_affected_tests.py` \u2014 the `_run_one()` early-return paths (deadline-passed `timeout`, OSError `command_unavailable`, killed `timeout`) need the same `full_names: None, full_unittest_names: None, full_first_failure: None` keys that the latest autofix applied to the template.\n  confidence=4\n  flagged_by: [minimax_minimax-m3]\n  EVIDENCE: LAST RUN CHANGED FILES contains only `workflow-templates/.claude/hooks/prepush_affected_tests.py`; LAST COMMIT (364dbaf96) previously synced the live hook from blob `d408514a11b5` to `6cb2882b448b`, but the LAST RUN DIFF advances the template to blob `f6d8380` with three new `_run_one()` returns that the live hook does not receive, symbol_diff_summary CALLERS list confirms `_run_one()` references only the template path (`workflow-templates/.claude/hooks/prepush_affected_tests.py`), not the live path, `tests/test_claude_template_live_parity.py::test_live_copies_match_their_templates` will fail until another sync lands, same sandbox-excluded path tracked by follow-ups #10312 / #10314 / #10341 / #10357 / #10367 (known and explicit deferral); source SEVERITY: BLOCKER\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- TASK_GAP\n  Requirement: The live hook `.claude/hooks/prepush_affected_tests.py` must match the template `workflow-templates/.claude/hooks/prepush_affected_tests.py` after every change (issue #10249 item 5(e)).\n  Expected change site: `.claude/hooks/prepush_affected_tests.py` \u2014 the `_run_one()` early-return paths (deadline-passed `timeout`, OSError `command_unavailable`, killed `timeout`) need the same `full_names: None, full_unittest_names: None, full_first_failure: None` keys that the latest autofix applied to the template.\n  Evidence of absence: LAST RUN CHANGED FILES contains only `workflow-templates/.claude/hooks/prepush_affected_tests.py`; LAST COMMIT (364dbaf96) previously synced the live hook from blob `d408514a11b5` to `6cb2882b448b`, but the LAST RUN DIFF advances the template to blob `f6d8380` with three new `_run_one()` returns that the live hook does not receive. The CALLERS list confirms `_run_one()` references only the template path. `tests/test_claude_template_live_parity.py::test_live_copies_match_their_templates` will fail until another sync lands. Same sandbox-excluded path tracked by follow-ups #10312 / #10314 / #10341 / #10357 / #10367; known and explicit deferral.\n  SEVERITY: BLOCKER\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "9b2746dbb09c9c535207f651cf25a11fc4b2889fe57dae592edd03423e75ae42",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10252,
+    "run_id": "47350210089",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 2,
+    "run_id": "47350210089",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261204154719_3f35c95967",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10252,
+    "run_id": "47350210089"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-04T15:47:19Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
