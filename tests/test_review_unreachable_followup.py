@@ -1027,6 +1027,51 @@ def test_editor_prompt_lists_author_note_paths(tmp_path: Path) -> None:
 	assert off == "A\nB\n"
 
 
+def test_editor_prompt_nonactionable_sentence_gated_on_rows(tmp_path: Path) -> None:
+	# Issue #10680: the non-actionable sentence appears only when a note row
+	# carries the seventh field `nonactionable`.
+	runtime = tmp_path / "runtime"
+	runtime.mkdir()
+	notes = runtime / "review_no_change_site_notes.tsv"
+	driver = tmp_path / "note_driver.sh"
+	driver.write_text(
+		_extract_shell_function(APPLY_FIXES, "_review_unreachable_editor_scope_note")
+		+ 'printf "A%s\\nB\\n" "$(_review_unreachable_editor_scope_note)"\n',
+		encoding="utf-8",
+	)
+	env = os.environ.copy()
+	env["RUNTIME_DIR"] = str(runtime)
+	env.pop("REVIEW_UNREACHABLE_FOLLOWUP_ENABLED", None)
+	sentence = "rated non-actionable on these files are listed the same way"
+	notes.write_text("iss_a\t.claude/hooks/x.py\t1\tNAMING\tmed\tNote it\n", encoding="utf-8")
+	plain = subprocess.run(["bash", str(driver)], env=env, capture_output=True, text=True, check=True).stdout
+	assert "no follow-up issue is opened. Do not edit these files" in plain
+	assert sentence not in plain
+	notes.write_text("iss_a\t.claude/hooks/x.py\t1\tNAMING\tmed\tNote it\tnonactionable\n", encoding="utf-8")
+	marked = subprocess.run(["bash", str(driver)], env=env, capture_output=True, text=True, check=True).stdout
+	assert sentence in marked
+	assert '"author-side note (no repository change site)"' in marked
+
+
+def test_nonactionable_sentence_counts_rows_past_cap(tmp_path: Path) -> None:
+	# Issue #10680: a non-actionable row past the 20-row cap still gets the
+	# explanatory sentence and is counted on the omitted-rows line.
+	_seed_repo(tmp_path)
+	runtime = tmp_path / "runtime"
+	runtime.mkdir(exist_ok=True)
+	rows = "".join(
+		f"iss_{i:02d}\t.github/workflows/ci.yml\t{i}\tNAMING\tlow\tNote {i}\n" for i in range(20)
+	)
+	rows += "iss_99\t.github/workflows/ci.yml\t99\tCORRECTNESS\tlow\tLate note\tnonactionable\n"
+	(runtime / "review_no_change_site_notes.tsv").write_text(rows, encoding="utf-8")
+	sync = _run_sync(tmp_path)
+	assert "author_notes=21 nonactionable=1" in sync.stdout
+	summary = (runtime / "review_unreachable_summary.md").read_text(encoding="utf-8")
+	assert "rejected by the review consolidator" in summary
+	assert "- 1 more author-side note(s) not listed here" in summary
+	assert "- 1 of them rated non-actionable by the review consolidator." in summary
+
+
 def test_author_note_summary_disarms_urls(tmp_path: Path) -> None:
 	_seed_repo(tmp_path)
 	runtime = tmp_path / "runtime"
