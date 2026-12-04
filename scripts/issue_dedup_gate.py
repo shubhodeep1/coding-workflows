@@ -899,9 +899,12 @@ def reverify_target(reader: GitHubReader, candidate: dict[str, Any], verdict: di
 	elif kind == "commit":
 		sha = target["sha"]
 		listed = [entry.get("sha", "") for entry in (repo_state.get("commits") or []) if isinstance(entry, dict)]
-		matches = {value for value in listed if isinstance(value, str) and value.startswith(sha)}
-		# A short SHA that names more than one listed commit is ambiguous:
-		# fail re-verification (decision `create`) rather than guess one.
+		# Only a full 40-hex SHA may be taken from the commit list: the list holds
+		# at most COMMITS_PER_PAGE commits, so a short SHA unique there can still
+		# name another default-branch commit. A short SHA always goes through the
+		# compare against the default branch below, which GitHub refuses for an
+		# ambiguous prefix, so re-verification fails closed (decision `create`).
+		matches = {value for value in listed if isinstance(value, str) and value == sha} if FULL_SHA_RE.match(sha) else set()
 		if len(matches) > 1:
 			return None, None
 		full = next(iter(matches), "")

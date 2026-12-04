@@ -542,9 +542,24 @@ def test_already_fixed_commit_in_the_commit_list(tmp_path: Path, engine) -> None
 		f"repos/{REPO}/commits?sha=main&since=2026-11-21T10:00:00Z&per_page=50": [{"sha": FIX, "commit": {"message": "fix", "committer": {"date": "2026-11-21T11:00:00Z"}}}],
 		f"repos/{REPO}/compare/{FIX}...{FAIL}": {"status": "behind"},
 	})
-	result, stats = _run(candidates, [_reply([_verdict("k", "already_fixed", target=_target("commit", sha=FIX[:10]))])], api, tmp_path, engine)
+	result, stats = _run(candidates, [_reply([_verdict("k", "already_fixed", target=_target("commit", sha=FIX))])], api, tmp_path, engine)
 	assert result[0]["decision"] == "skip_pending_deploy"
 	assert not any(path.endswith("...main") for path in stats["paths"])
+
+
+def test_short_sha_in_the_commit_list_is_checked_against_the_default_branch(tmp_path: Path, engine) -> None:
+	# The list holds at most 50 commits, so a short SHA unique there may still be
+	# ambiguous on the branch: GitHub refuses the compare and the gate creates.
+	candidates = [_candidate("k")]
+	api = _base_api(candidates, **{
+		f"repos/{REPO}/commits?sha=main&since=2026-11-21T10:00:00Z&per_page=50": [{"sha": FIX, "commit": {"message": "fix", "committer": {"date": "2026-11-21T11:00:00Z"}}}],
+		f"repos/{REPO}/compare/{FIX}...{FAIL}": {"status": "behind"},
+		f"repos/{REPO}/compare/{FIX[:10]}...main": None,
+	})
+	result, stats = _run(candidates, [_reply([_verdict("k", "already_fixed", target=_target("commit", sha=FIX[:10]))])], api, tmp_path, engine)
+	assert (result[0]["decision"], result[0]["_outcome"]) == ("create", "reverify_failed")
+	assert f"repos/{REPO}/compare/{FIX[:10]}...main" in stats["paths"]
+	assert not any(path.endswith(f"...{FAIL}") for path in stats["paths"])
 
 
 def test_already_fixed_ambiguous_short_sha_creates(tmp_path: Path, engine) -> None:
@@ -560,7 +575,7 @@ def test_already_fixed_ambiguous_short_sha_creates(tmp_path: Path, engine) -> No
 	})
 	result, stats = _run(candidates, [_reply([_verdict("k", "already_fixed", target=_target("commit", sha=FIX[:7]))])], api, tmp_path, engine)
 	assert (result[0]["decision"], result[0]["_outcome"]) == ("create", "reverify_failed")
-	assert not any("/compare/" in path for path in stats["paths"])
+	assert not any(path.endswith(f"...{FAIL}") for path in stats["paths"])
 
 
 @pytest.mark.parametrize("status, decision", [("ahead", "skip_pending_deploy"), ("behind", "create"), (None, "create")])
