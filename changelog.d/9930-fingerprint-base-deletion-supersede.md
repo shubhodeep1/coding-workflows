@@ -1,0 +1,4 @@
+<!-- changelog: changed -->
+- **The base-deletion supersede check in the compare and baseline modes no longer turns on the other post-capture defenses.** `scripts/verify_integration_fingerprints.py` keeps main's base-deletion supersede check (#10120) as the only implementation, including its `--literal-pathspecs` lookups and its `FINGERPRINT_BASE_DELETION_SUPERSEDED_V1` log line. Refs #9421, #9930.
+
+The baseline-capture and both compare call sites now pass the fingerprint's `captured_at` only to that check, through the new optional `deletion_captured_at` argument of `_evaluate_fp_state`. The post-capture evolution and resolver-union defenses keep the behaviour they had in those modes before #10120. `INTEGRATION_FINGERPRINT_BASE_DELETION_SUPERSEDE_ENABLED=false` still turns the base-deletion check off.
