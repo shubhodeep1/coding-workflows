@@ -600,3 +600,10 @@ def test_destructive_hint_is_read_from_the_history(tmp_path: Path) -> None:
 	runner = FakeRunner()
 	_run(_workdir(tmp_path, [entry], [_action(entry, kind="approval_step", category="safety_gate", cause="")]), transport, runner=runner)
 	assert runner.calls[0][1][0]["instructions"] == "Set `ALLOW_BULK_DELETE=true` and redispatch."
+
+
+def test_failed_history_listing_is_charged_its_full_page_allotment(tmp_path: Path) -> None:
+	"""A listing that raised may have fetched pages first, so it uses its whole share of the page budget."""
+	blocked = [_entry(n) for n in range(1, 6)]
+	lines, _ = _run(_workdir(tmp_path, blocked), FakeTransport(fail_history=True))
+	assert f"ISSUE_PR_AUDIT_ACT op=history reads=4 capped=1 failed=4 pages={items.HISTORY_PAGE_BUDGET}" in lines

@@ -102,8 +102,9 @@ digest (0 calls). Reads:
   a ``fix_issue`` or ``operator_step`` action (and an ``ai:destructive-blocked``
   ``approval_step`` whose digest window shows no guard comment), at most
   ``HISTORY_READ_MAX`` (40) items in all. All history reads share one budget
-  of ``HISTORY_PAGE_BUDGET`` (40) REST pages a run, so the worst case is 40
-  calls; a listing the budget cannot finish counts as capped. The digest's
+  of ``HISTORY_PAGE_BUDGET`` (40) REST pages a run (a listing that failed is
+  charged every page it was allowed; the transport may retry each page
+  request); a listing the budget cannot finish counts as capped. The digest's
   GraphQL window cannot hold the full history, and no other call of this run
   reads the item's comments.
 * Fix reads: 1 GET per distinct fix issue, at most ``FIX_READ_MAX`` (20);
@@ -434,8 +435,10 @@ class ItemsRun:
 			)
 		except ipa.ApiError:
 			rows, truncated = None, False
-		# paginate stops at the first page with fewer than 100 rows.
-		self.history_counts["pages"] += pages if truncated else (len(rows) // 100 + 1 if rows is not None else 1)
+		# paginate stops at the first page with fewer than 100 rows. A listing that
+		# raised may have fetched any of its pages first, so it is charged its full
+		# allotment: otherwise the shared page budget would under-count.
+		self.history_counts["pages"] += pages if truncated or rows is None else len(rows) // 100 + 1
 		if rows is None or truncated:
 			# A listing cut by the shared page budget (not by its own page cap) is capped.
 			self.history_counts["capped" if truncated and pages < HISTORY_MAX_PAGES else "failed"] += 1
