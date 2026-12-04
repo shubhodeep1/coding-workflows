@@ -306,6 +306,13 @@ def test_model_paths_are_limited_to_the_batch_repos() -> None:
 	(f"repo%3A{REPO.replace('/', '%2F')}+repo%3Aother%2Frepo", False),
 	(f"repo%3A{REPO.replace('/', '%2F')}+org%3Aother", False),
 	("user%3Ashubhodeep1+foo", False),
+	(f"-repo%3A{REPO.replace('/', '%2F')}+foo", False),
+	(f"is%3Aopen+-repo%3A{REPO.replace('/', '%2F')}", False),
+	(f"foo+NOT+repo%3A{REPO.replace('/', '%2F')}", False),
+	(f"repo%3A{REPO.replace('/', '%2F')}+%28repo%3Aother%2Fx%29", False),
+	(f"repo%3A{REPO.replace('/', '%2F')}+foo%28bar%29", False),
+	(f"repo%3A{REPO.replace('/', '%2F')}+%2Brepo%3Aother%2Fx", False),
+	(f"repo%3A{REPO.replace('/', '%2F')}&q=foo", False),
 ])
 def test_model_searches_are_limited_to_the_batch_repos(query: str, allowed: bool) -> None:
 	assert gate.model_path_allowed("search/issues?q=" + query, {REPO.lower()}) is allowed
@@ -699,3 +706,17 @@ def test_web_search_opt_out_only_turns_web_search_off() -> None:
 def test_reason_mentions_are_defused() -> None:
 	result = gate._result(_candidate("k"), {"decision": "create", "target_url": "", "note": "", "outcome": "ok"}, None, "see @octocat")
 	assert "@octocat" not in result["reason"] and "@\u200boctocat" in result["reason"]
+
+
+def test_reason_stays_within_the_cap_after_mentions_are_defused() -> None:
+	result = gate._result(_candidate("k"), {"decision": "create", "target_url": "", "note": "", "outcome": "ok"}, None, "@" * gate.REASON_MAX)
+	assert len(result["reason"]) <= gate.REASON_MAX
+
+
+def test_batch_size_counts_the_raw_input_bytes(tmp_path: Path) -> None:
+	path = tmp_path / "c.json"
+	path.write_text(json.dumps([_candidate("k")]) + " " * gate.MAX_BATCH_BYTES, encoding="utf-8")
+	with pytest.raises(gate.InputError, match="batch too large"):
+		gate.load_candidates(path)
+	path.write_text(json.dumps([_candidate("k", body="\u00e9" * 10000)], ensure_ascii=False), encoding="utf-8")
+	assert gate.load_candidates(path)[0]["key"] == "k"

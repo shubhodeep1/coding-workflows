@@ -469,9 +469,14 @@ def model_path_allowed(path: Any, allowed_repos: set[str] | None = None) -> bool
 			return False
 	elif allowed_repos is not None:
 		# A search must name only the batch's repos (`repo:` qualifiers) and no org/user scope.
-		query = " ".join(urllib.parse.parse_qs(path.partition("?")[2]).get("q", []))
-		scopes = re.findall(r"(?:^|\s)-?(repo|org|user|owner):\"?([^\s\"]+)", query, flags=re.IGNORECASE)
-		if not scopes or any(kind.lower() != "repo" or value.lower() not in allowed_repos for kind, value in scopes):
+		# Exactly one `q` (a second one could be the one GitHub runs), no
+		# parentheses (an OR-ed sub-query), and no negated scope (`-repo:X` or
+		# `NOT repo:X` searches every repository except X).
+		q_values = urllib.parse.parse_qs(path.partition("?")[2], keep_blank_values=True).get("q", [])
+		if len(q_values) != 1 or "(" in q_values[0] or ")" in q_values[0]:
+			return False
+		scopes = re.findall(r"(?<![A-Za-z0-9_])(-|NOT\s+)?(repo|org|user|owner):\"?([^\s\"]+)", q_values[0], flags=re.IGNORECASE)
+		if not scopes or any(negated or kind.lower() != "repo" or value.lower() not in allowed_repos for negated, kind, value in scopes):
 			return False
 	return True
 
@@ -976,7 +981,8 @@ class InputError(ValueError):
 
 def load_candidates(path: Path, target_repository: str = "") -> list[dict[str, Any]]:
 	try:
-		raw = json.loads(path.read_text(encoding="utf-8"))
+		text = path.read_text(encoding="utf-8")
+		raw = json.loads(text)
 	except (OSError, ValueError) as exc:
 		raise InputError("candidates unreadable") from exc
 	if isinstance(raw, dict) and set(raw) == {"candidates"}:
@@ -985,13 +991,15 @@ def load_candidates(path: Path, target_repository: str = "") -> list[dict[str, A
 		raise InputError("candidates must be a list")
 	if len(raw) > MAX_CANDIDATES:
 		raise InputError("too many candidates")
-	if len(json.dumps(raw).encode("utf-8")) > MAX_BATCH_BYTES:
+	# The bytes as received (the workflow writes CANDIDATES_JSON verbatim), not
+	# a re-serialised form that hides whitespace or inflates non-ASCII text.
+	if len(text.encode("utf-8")) > MAX_BATCH_BYTES:
 		raise InputError("batch too large")
 	keys: set[str] = set()
 	for candidate in raw:
 		if not isinstance(candidate, dict):
 			raise InputError("candidate must be an object")
-		if len(json.dumps(candidate).encode("utf-8")) > MAX_CANDIDATE_BYTES:
+		if len(json.dumps(candidate, ensure_ascii=False).encode("utf-8")) > MAX_CANDIDATE_BYTES:
 			raise InputError("candidate too large")
 		key = candidate.get("key")
 		if not isinstance(key, str) or not KEY_RE.match(key) or key in keys:
@@ -1062,7 +1070,7 @@ def _result(candidate: dict[str, Any], decision: dict[str, str], verdict: dict[s
 		"verdict": verdict.get("verdict", "") if verdict else "",
 		"confidence": verdict.get("confidence", "") if verdict else "",
 		# A zero-width space after `@` keeps a model-written @login from mentioning anyone once posted.
-		"reason": neutralise(reason, REASON_MAX * 4)[:REASON_MAX].replace("@", "@\u200b"),
+		"reason": neutralise(reason, REASON_MAX * 4).replace("@", "@\u200b")[:REASON_MAX],
 	}
 
 
