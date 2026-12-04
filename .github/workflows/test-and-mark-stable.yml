@@ -2959,7 +2959,11 @@ jobs:
     # validation-refresh / update_workflows / memory_maintenance can
     # still be killed within a sensible budget. Down from 360m before
     # the workflow-log-analysis split-out.
-    timeout-minutes: 240
+    # Refs #10483: + 23 for the two 3-minute soft-error Claude pool steps
+    # and three Claude analyser calls (each up to 345 s: 300 s + 30 s
+    # kill-after, Python cap + 45 s, then OpenRouter on exit 75), which
+    # alone would use the headroom above the 217m sum: 240 -> 263.
+    timeout-minutes: 263
     # id-token: soft-error analyser Claude pool (Refs #10483); the other four
     # repeat the workflow-level scopes this block replaces.
     permissions:
