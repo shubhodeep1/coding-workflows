@@ -347,3 +347,196 @@ def test_watchdog_memory_branch_and_wrapper_label_wiring() -> None:
 def test_review_autofix_workflow_wires_reviewer_max_rss_mb() -> None:
 	text = WORKFLOW.read_text(encoding="utf-8")
 	assert "  REVIEWER_MAX_RSS_MB: ${{ vars.REVIEWER_MAX_RSS_MB || '6000' }}\n" in text
+
+
+# Issue #10660 fix item 3, end to end in one run: the real run_reviewer_pass
+# fans out two slots through the real run_reviewer and the real
+# execute_reviewer_attempt (watchdog, classifiers, stall-guard wrapper). One
+# slot's fake reviewer allocates past the cap and the other succeeds; the real
+# zero-success guard then ends the reviewer step. Only leaf helpers (network,
+# config writer, prompt overlays) are stubbed.
+PANEL_LIMITED_MODEL = "x-ai/grok-4.20"
+PANEL_LIMITED_SAFE = "x-ai_grok-4_20"
+PANEL_OK_MODEL = "moonshotai/kimi-k2.5"
+PANEL_OK_SAFE = "moonshotai_kimi-k2_5"
+
+PANEL_FAKE_REVIEWER = (
+	"import os, sys, time\n"
+	"sys.stdin.read()\n"
+	"if os.environ['FAKE_SLOT_MODEL'] == os.environ['FAKE_LIMITED_MODEL']:\n"
+	"\tchunks = [b'x' * (25 * 2**20) for _ in range(int(os.environ['FAKE_ALLOC_MB']) // 25)]\n"
+	"\tprint('NONE', flush=True)\n"
+	"\ttime.sleep(60)\n"
+	"else:\n"
+	"\tprint('NONE', flush=True)\n"
+)
+
+PANEL_STUBS = STUBS + """
+get_active_reviewer_models_text() { printf '%s\\n%s\\n' "${FAKE_LIMITED_MODEL}" "${FAKE_OK_MODEL}"; }
+reviewer_is_chatgpt_slot() { return 1; }
+prepare_reviewer_prompt_for_model() { printf '%s\\n' "${2:-}"; }
+"""
+
+
+def _script_block(text: str, start_marker: str, end_marker: str | None = None) -> str:
+	start = text.index(start_marker)
+	if end_marker is None:
+		return text[start:]
+	return text[start : text.index(end_marker, start)]
+
+
+def _run_panel_with_allocating_slot(tmp: Path, *, limit_mb: int, alloc_mb: int) -> dict[str, object]:
+	text = _script_text()
+	partial_finalize_block = _script_block(
+		text,
+		'REVIEWER_PARTIAL_FINALIZE_REQUEST_FILE="${RUNTIME_DIR:-.}/reviewers_partial_finalize_request.txt"',
+		"resolve_ledger_substate_helper() {",
+	)
+	failback_block = _script_block(text, "# ── Reviewer failback / health helpers", "# ── End reviewer failback / health helpers")
+	run_reviewer_block = _script_block(text, "run_reviewer() {", "# ── Two-pass reviewer architecture")
+	run_reviewer_pass_block = _script_block(text, "run_reviewer_pass() {", "# Wrap a consolidated pass-1 ledger")
+	guard_block = _script_block(text, 'if [ "${reviewers_successful}" -eq 0 ]; then')
+	functions = "\n".join(_extract_shell_function(text, name) for name in REAL_FUNCTIONS)
+
+	reviews = tmp / "reviews"
+	runtime = tmp / "runtime"
+	home = tmp / "home"
+	runner_temp = tmp / "runner_temp"
+	bin_dir = tmp / "bin"
+	codex_home = tmp / "codex_home"
+	for directory in (reviews, runtime, home, runner_temp, bin_dir, codex_home):
+		directory.mkdir()
+	codex_stub = bin_dir / "codex"
+	codex_stub.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+	codex_stub.chmod(0o755)
+	helpers = tmp / "opencode_helpers.sh"
+	helpers.write_text(
+		'opencode_run_cmd() {\n\tFAKE_SLOT_MODEL="${2:-}" exec python3 -c "${FAKE_REVIEWER_PY}"\n}\n',
+		encoding="utf-8",
+	)
+	writer = tmp / "write_opencode_config.sh"
+	writer.write_text("exit 0\n", encoding="utf-8")
+	prompt = runtime / "reviewer_prompt.txt"
+	prompt.write_text("Review this diff.\n", encoding="utf-8")
+	health_file = tmp / ".ai" / "review_runtime" / "pr-123" / "reviewer_health_state.json"
+	health_file.parent.mkdir(parents=True)
+	github_env_file = tmp / "github_env.txt"
+	substate_log = tmp / "substates.log"
+	sentinel_pr = str(800000 + (os.getpid() % 99999))
+
+	script = (
+		"set -euo pipefail\n"
+		f"{partial_finalize_block}\n{failback_block}\n{functions}\n"
+		f"{run_reviewer_block}\n{run_reviewer_pass_block}\n{PANEL_STUBS}\n"
+		f"REVIEWER_MAX_RSS_MB_EFFECTIVE={int(limit_mb)}\n"
+		"REVIEWER_MAX_STEPS_EFFECTIVE=120\n"
+		"REVIEWER_TOOL_REPEAT_LIMIT_EFFECTIVE=10\n"
+		'CODEX_STALL_GUARD_HELPER="${STALL_GUARD_PATH}"\n'
+		'CODEX_HEARTBEAT_HELPER="/nonexistent/codex_heartbeat.sh"\n'
+		'reviewers_successful="$(run_reviewer_pass "review" "${PROMPT_PATH}" "xhigh")"\n'
+		f"{guard_block}\n"
+	)
+	env = os.environ.copy()
+	env.pop("CODEX_HEARTBEAT_SLOT_LABEL", None)
+	budget_start = int(time.time())
+	env.update(
+		{
+			"PATH": f"{bin_dir}:{env.get('PATH', '')}",
+			"PYTHONDONTWRITEBYTECODE": "1",
+			"FAKE_REVIEWER_PY": PANEL_FAKE_REVIEWER,
+			"FAKE_LIMITED_MODEL": PANEL_LIMITED_MODEL,
+			"FAKE_OK_MODEL": PANEL_OK_MODEL,
+			"FAKE_ALLOC_MB": str(alloc_mb),
+			"OPENCODE_HELPERS_PATH": str(helpers),
+			"OPENCODE_CONFIG_WRITER_PATH": str(writer),
+			"STALL_GUARD_PATH": str(STALL_GUARD),
+			"PROMPT_PATH": str(prompt),
+			"SUBSTATE_LOG": str(substate_log),
+			"PREVIOUS_REVIEWS_DIR": str(reviews),
+			"RUNTIME_DIR": str(runtime),
+			"PR_NUMBER": sentinel_pr,
+			"REPOSITORY": "example/repo",
+			"RUNNER_TEMP": str(runner_temp),
+			"HOME": str(home),
+			"CODEX_HOME": str(codex_home),
+			"GITHUB_ENV": str(github_env_file),
+			"GITHUB_WORKSPACE": str(tmp),
+			"REVIEWER_CIRCUIT_BREAKER_ENABLED": "1",
+			"REVIEWER_FAILBACK_MAX_RETRIES": "1",
+			"REVIEWER_FAILBACK_CHAINS_FILE": str(REPO_ROOT / "scripts" / "reviewer_failback_chains.json"),
+			"REVIEWER_MODEL_CATALOG_FILE": str(REPO_ROOT / "scripts" / "codex_model_catalog.json"),
+			"REVIEWER_HEALTH_STATE_FILE": str(health_file),
+			"REVIEWER_REASONING_EFFORT": "xhigh",
+			"REVIEW_TIER": "standard",
+			"HEARTBEAT_IDLE_TIMEOUT": "60",
+			"HEARTBEAT_MAX_WALL": "60",
+			"REVIEW_PR_STATE_POLL_INTERVAL_SECS": "10",
+			"JOB_START_EPOCH": str(budget_start),
+			"CODEX_RUN_BUDGET_START_EPOCH": str(budget_start),
+			"CODEX_RUN_BUDGET_SOFT_DEADLINE_EPOCH": str(budget_start + 600),
+			"CODEX_RUN_BUDGET_TOTAL_SECS": "600",
+			"REVIEW_SOFT_DEADLINE_MINUTES": "10",
+			"CODEX_HEARTBEAT_ENABLED": "1",
+			"CODEX_HEARTBEAT_INTERVAL_SECS": "1",
+			"CODEX_STALL_GUARD_ENABLED": "false",
+			"CODEX_STALL_HEARTBEAT_DIR": str(tmp / "heartbeats"),
+		}
+	)
+	# The combined blocks exceed the single-argument limit of `bash -c`.
+	script_file = tmp / "panel_harness.sh"
+	script_file.write_text(script, encoding="utf-8")
+	started = time.monotonic()
+	proc = subprocess.run(
+		["bash", str(script_file)],
+		cwd=str(tmp),
+		env=env,
+		capture_output=True,
+		text=True,
+		timeout=150,
+		check=False,
+	)
+
+	def _read(path: Path) -> str:
+		return path.read_text(encoding="utf-8") if path.is_file() else ""
+
+	return {
+		"returncode": proc.returncode,
+		"stdout": proc.stdout,
+		"stderr": proc.stderr,
+		"elapsed": time.monotonic() - started,
+		"github_env": _read(github_env_file),
+		"limited_status": _read(reviews / f"status_review_{PANEL_LIMITED_SAFE}.txt").strip(),
+		"limited_log": _read(reviews / f"review_{PANEL_LIMITED_SAFE}.log"),
+		"ok_status": _read(reviews / f"status_review_{PANEL_OK_SAFE}.txt").strip(),
+		"ok_log": _read(reviews / f"review_{PANEL_OK_SAFE}.log"),
+	}
+
+
+def test_allocating_slot_in_real_panel_ends_memory_limit_and_reviewer_step_exits_zero() -> None:
+	_require_proc()
+	with tempfile.TemporaryDirectory(prefix="reviewer-panel-memory-limit-") as td:
+		result = _run_panel_with_allocating_slot(Path(td), limit_mb=100, alloc_mb=FAKE_ALLOC_MB)
+
+		# The job (reviewer step) exits 0 with one successful slot counted.
+		assert result["returncode"] == 0, (result["stdout"], result["stderr"])
+		assert result["elapsed"] < 120, result["elapsed"]
+		assert "REVIEWERS_SUCCESSFUL=1" in str(result["github_env"]), result
+		assert "All reviewers failed." not in str(result["stdout"])
+
+		# The allocating slot was killed by the real watchdog as memory_limit,
+		# ran once (no retry, no failback) and ended failed.
+		limited_log = str(result["limited_log"])
+		assert result["limited_status"] == "failed", result
+		assert re.search(
+			rf"Reviewer {re.escape(PANEL_LIMITED_MODEL)} killed — process tree RSS \d+MB reached the memory limit of 100MB\.",
+			limited_log,
+		), limited_log
+		attempt_lines = [line for line in limited_log.splitlines() if line.startswith("REVIEWER_ATTEMPT_RESULT ")]
+		assert len(attempt_lines) == 1, limited_log
+		assert " wd_reason=memory_limit " in attempt_lines[0] and " failure_class=memory_limit " in attempt_lines[0], attempt_lines[0]
+		assert "REVIEWER_FAILBACK:" not in limited_log
+		assert "failure classified as retryable" not in limited_log
+
+		# The other slot finished normally.
+		assert result["ok_status"] == "success", result
+		assert "failure_class=ok" in str(result["ok_log"]), result["ok_log"]
