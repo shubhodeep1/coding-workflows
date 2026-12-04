@@ -136,6 +136,9 @@ def _setup(tmp_path: Path, queue: list[dict], with_module: bool = True, with_mar
 		"GITHUB_WORKSPACE": str(repo),
 		"WORKSPACE_PATH": str(repo),
 		"EDITOR_SUMMARY_FILE": str(editor_summary),
+		# Per-test gh circuit breaker for every test in the module, not only the
+		# ones that go through _with_fake_gh (the /tmp default is runner-shared).
+		"GH_RATE_LIMIT_BREAKER_FILE": str(work / "gh_rate_limit_circuit_breaker"),
 	})
 	return repo, env
 
