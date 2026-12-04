@@ -5,13 +5,31 @@
   "entry_id": "processed_command_10627_7399792539_approved",
   "issue_number": 10627,
   "metadata": {
+    "branch": "ai/issue-10627",
+    "changed_files": [
+      ".github/workflows/sync-claude-live-copies.yml",
+      "README.md",
+      "agents.d/10627-claude-live-sync-auto-approve.md",
+      "changelog.d/10627-claude-live-sync-auto-approve.md",
+      "docs/INVENTORY.md",
+      "prompts/mode-claude-live-sync-review.txt",
+      "scripts/claude_live_sync_auto_approve.py",
+      "scripts/sync_claude_live_copies.py",
+      "tests/test_claude_live_sync_auto_approve.py",
+      "tests/test_claude_template_live_parity.py"
+    ],
+    "issue_number": 10627,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/10627",
+    "pr_number": 10635,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/10635",
+    "run_attempt": "1",
+    "run_id": "47257326696",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/47257326696"
   },
   "run_attempt": 1,
   "run_id": "47257326696",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-04T03:13:48Z",
+  "status": "completed",
+  "timestamp": "2026-12-04T04:04:57Z",
   "workflow": "implement"
 }
