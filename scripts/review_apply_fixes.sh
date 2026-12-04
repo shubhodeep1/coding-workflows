@@ -1127,7 +1127,7 @@ review_unreachable_followup_sync() {
   # site) written by review_issue_ledger.sh. They are only rendered into the
   # summary; they never reach ru_new_file, so they never create or comment.
   local ru_notes_file="${RUNTIME_DIR}/review_no_change_site_notes.tsv"
-  local ru_notes=0 ru_summary_bytes=0
+  local ru_notes=0 ru_summary_bytes=0 ru_nonactionable=0
   rm -f "${ru_summary_file}"
   [[ "${ru_pr}" =~ ^[1-9][0-9]{0,9}$ ]] || ru_pr=""
   # Built after validation, so only a numeric PR number reaches the jq text.
@@ -1417,9 +1417,13 @@ PY
     # Count only rows the render below accepts (at least six tab fields).
     ru_notes="$(awk -F '\t' 'NF >= 6 { n++ } END { print n + 0 }' "${ru_notes_file}" 2>/dev/null || true)"
     [[ "${ru_notes}" =~ ^[0-9]+$ ]] || ru_notes=0
+    # Issue #10680: notes the ledger wrote for a finding the consolidator
+    # rated non-actionable carry a seventh field `nonactionable`.
+    ru_nonactionable="$(awk -F '\t' 'NF >= 7 && $7 == "nonactionable" { n++ } END { print n + 0 }' "${ru_notes_file}" 2>/dev/null || true)"
+    [[ "${ru_nonactionable}" =~ ^[0-9]+$ ]] || ru_nonactionable=0
     # A render failure keeps the step fail-open but is logged, and the
     # count then reports 0 so the log never claims notes that were not shown.
-    PYTHONDONTWRITEBYTECODE=1 python3 -I -B - "${ru_notes_file}" "$([ -s "${ru_summary_file}" ] && echo 1 || echo 0)" >> "${ru_summary_file}" <<'PY' || { echo "::warning::review_unreachable_followup_sync: author-side notes render failed; section left out of the editor-summary comment"; ru_notes=0; }
+    PYTHONDONTWRITEBYTECODE=1 python3 -I -B - "${ru_notes_file}" "$([ -s "${ru_summary_file}" ] && echo 1 || echo 0)" >> "${ru_summary_file}" <<'PY' || { echo "::warning::review_unreachable_followup_sync: author-side notes render failed; section left out of the editor-summary comment"; ru_notes=0; ru_nonactionable=0; }
 import pathlib
 import re
 import sys
@@ -1453,7 +1457,9 @@ rows = []
 for raw in pathlib.Path(notes_path).read_text(encoding="utf-8").splitlines():
 	fields = raw.split("\t")
 	if len(fields) >= 6:
-		rows.append(fields[:6])
+		# Issue #10680: optional seventh field names the note kind.
+		kind = fields[6] if len(fields) >= 7 else ""
+		rows.append(fields[:6] + [kind])
 # At most 20 rows are listed; the rest are counted so none drops silently.
 omitted = max(len(rows) - 20, 0)
 rows = rows[:20]
@@ -1464,8 +1470,9 @@ if rows:
 	print("")
 	print("These findings need no change to any repository file (for example they concern only the PR title or description). The autofix editor cannot act on them and no follow-up issue is opened; the PR author may act on them.")
 	print("")
-	for _issue_id, path, line_range, lens, severity, summary in rows:
-		print(f"- {safe_label(lens)} ({safe_label(severity, 20)}): {safe_summary(summary)} (anchor `{safe(path, 200)}` lines {safe_label(line_range, 40)})")
+	for _issue_id, path, line_range, lens, severity, summary, kind in rows:
+		kind_suffix = " - rated non-actionable by the review consolidator" if kind == "nonactionable" else ""
+		print(f"- {safe_label(lens)} ({safe_label(severity, 20)}): {safe_summary(summary)} (anchor `{safe(path, 200)}` lines {safe_label(line_range, 40)}){kind_suffix}")
 	if omitted:
 		print(f"- {omitted} more author-side note(s) not listed here; the review ledger keeps them as accepted-residual.")
 PY
@@ -1477,7 +1484,7 @@ PY
       echo "::warning::review_unreachable_followup_sync: review_unreachable_summary.md is ${ru_summary_bytes} bytes; the editor-summary comment keeps the first 20000, so some of the ${ru_notes} author-side note(s) may be cut"
     fi
   fi
-  echo "REVIEW_UNREACHABLE pr=${ru_pr:-unknown} round=${ru_round} findings=${ru_findings:-0} followup=${ru_followup:-none} outcome=${ru_outcome} author_notes=${ru_notes}"
+  echo "REVIEW_UNREACHABLE pr=${ru_pr:-unknown} round=${ru_round} findings=${ru_findings:-0} followup=${ru_followup:-none} outcome=${ru_outcome} author_notes=${ru_notes} nonactionable=${ru_nonactionable}"
   return 0
 }
 

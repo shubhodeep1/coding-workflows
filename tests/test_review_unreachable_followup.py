@@ -907,6 +907,60 @@ def test_no_change_site_marker_keeps_security_hold(tmp_path: Path) -> None:
 	assert "author_notes=0" in sync.stdout
 
 
+# Issue #10680: a finding the consolidator rated non-actionable on a path the
+# editor cannot change is listed as an author-side note, not filed.
+
+
+def _mark_nonactionable(block: str, suggested: str | None = None) -> str:
+	marked = block.replace(
+		"CLASSIFICATION: must-fix\n",
+		"CLASSIFICATION: non-actionable\nREJECTION_KIND: reviewer-wrong\nNOTES:\n  No change needed beyond ISSUE 001.\n",
+		1,
+	)
+	if suggested is not None:
+		marked = marked.replace("  Add the guard.\n", f"  {suggested}\n", 1)
+	return marked
+
+
+def test_nonactionable_note_listed_and_counted(tmp_path: Path) -> None:
+	_seed_repo(tmp_path)
+	block = _mark_nonactionable(
+		_issue_block("001", ".github/workflows/ci.yml", "NAMING / BACKWARD COMPATIBILITY"),
+		"Leave the workflow as it is.",
+	)
+	_run_ledger(tmp_path, block, 1)
+	assert _entry_fields(tmp_path)["STATUS"] == "accepted-residual"
+	assert "UNREACHABLE" not in _ledger_text(tmp_path)
+	assert _tsv_rows(tmp_path, "review_unreachable_new.tsv") == []
+	notes = _tsv_rows(tmp_path, "review_no_change_site_notes.tsv")
+	assert len(notes) == 1 and notes[0].split("\t")[6] == "nonactionable"
+
+	sync = _run_sync(tmp_path)
+	assert _gh_calls(tmp_path) == []
+	assert "findings=0 followup=none outcome=skipped author_notes=1 nonactionable=1" in sync.stdout
+	summary = (tmp_path / "runtime" / "review_unreachable_summary.md").read_text(encoding="utf-8")
+	assert summary.startswith("### Author-side notes (no repository change site)")
+	assert "Leave the workflow as it is." in summary
+	assert " - rated non-actionable by the review consolidator" in summary
+
+
+def test_nonactionable_and_no_change_site_notes_counted_together(tmp_path: Path) -> None:
+	_seed_repo(tmp_path)
+	no_site = _mark_no_change_site(_issue_block("001", ".github/workflows/ci.yml", "NAMING / BACKWARD COMPATIBILITY"))
+	nonactionable = _mark_nonactionable(
+		_issue_block("002", ".github/workflows/ci.yml", "CORRECTNESS").replace("LINES: 3\n", "LINES: 1\n", 1)
+	)
+	_run_ledger(tmp_path, no_site + nonactionable, 1)
+	assert _tsv_rows(tmp_path, "review_unreachable_new.tsv") == []
+	notes = _tsv_rows(tmp_path, "review_no_change_site_notes.tsv")
+	assert len(notes) == 2
+	sync = _run_sync(tmp_path)
+	assert _gh_calls(tmp_path) == []
+	assert "author_notes=2 nonactionable=1" in sync.stdout
+	summary = (tmp_path / "runtime" / "review_unreachable_summary.md").read_text(encoding="utf-8")
+	assert summary.count(" - rated non-actionable by the review consolidator") == 1
+
+
 def test_prior_ledger_without_marker_still_parses(tmp_path: Path) -> None:
 	_seed_repo(tmp_path)
 	plain = _issue_block("001", ".github/workflows/ci.yml", "NAMING / BACKWARD COMPATIBILITY")
