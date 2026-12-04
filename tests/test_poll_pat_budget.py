@@ -226,21 +226,61 @@ def test_invalid_every_falls_back_to_one(tmp_path: Path, every: str) -> None:
 	assert "POLL_IDLE_SWEEP" not in result.stdout
 
 
-def test_idle_tick_is_shared_through_github_env(tmp_path: Path) -> None:
-	"""The first idle gate of a job writes POLL_IDLE_TICK; later steps reuse it."""
+def test_idle_tick_is_shared_through_runner_temp(tmp_path: Path) -> None:
+	"""The first idle gate of a job writes the tick to RUNNER_TEMP; later steps reuse it."""
+	runner_temp = tmp_path / "runner_temp"
+	runner_temp.mkdir()
 	github_env = tmp_path / "github_env"
 	github_env.write_text("")
 	first = _gate(tmp_path, args="unblock_scan idle", pre=_stub_date(1800),
-		GITHUB_EVENT_NAME="schedule", POLL_IDLE_SWEEP_EVERY_N_TICKS="2", GITHUB_ENV=str(github_env))
+		GITHUB_EVENT_NAME="schedule", POLL_IDLE_SWEEP_EVERY_N_TICKS="2",
+		RUNNER_TEMP=str(runner_temp), GITHUB_ENV=str(github_env))
 	assert "rc=0" in first.stdout
-	assert github_env.read_text() == "POLL_IDLE_TICK=2\n"
-	# A later step crosses into tick 3 by the clock but keeps the job's tick.
+	assert (runner_temp / "poll_idle_tick").read_text() == "2\n"
+	# Nothing is exported to later steps' environment (steps holding GH_PAT source gh_helpers.sh).
+	assert github_env.read_text() == ""
+	# A later step crosses into tick 3 by the clock but keeps the job's tick from the file.
 	later = _gate(tmp_path, args="standalone_pr_sweeps idle", pre=_stub_date(2700),
-		GITHUB_EVENT_NAME="schedule", POLL_IDLE_SWEEP_EVERY_N_TICKS="2", GITHUB_ENV=str(github_env),
-		POLL_IDLE_TICK="2")
+		GITHUB_EVENT_NAME="schedule", POLL_IDLE_SWEEP_EVERY_N_TICKS="2",
+		RUNNER_TEMP=str(runner_temp), GITHUB_ENV=str(github_env))
 	assert "rc=0" in later.stdout
 	assert "POLL_IDLE_SWEEP outcome=run tick=2 every=2 step=standalone_pr_sweeps" in later.stdout
-	assert github_env.read_text() == "POLL_IDLE_TICK=2\n"
+	assert (runner_temp / "poll_idle_tick").read_text() == "2\n"
+	assert github_env.read_text() == ""
+
+
+def test_idle_tick_env_value_wins_over_the_runner_temp_file(tmp_path: Path) -> None:
+	runner_temp = tmp_path / "runner_temp"
+	runner_temp.mkdir()
+	(runner_temp / "poll_idle_tick").write_text("3\n")
+	result = _gate(tmp_path, args="unblock_scan idle", pre=_stub_date(2700),
+		GITHUB_EVENT_NAME="schedule", POLL_IDLE_SWEEP_EVERY_N_TICKS="2",
+		RUNNER_TEMP=str(runner_temp), POLL_IDLE_TICK="2")
+	assert "POLL_IDLE_SWEEP outcome=run tick=2 every=2 step=unblock_scan" in result.stdout
+
+
+@pytest.mark.parametrize("content", ["", "x\n", "-1\n", "007\n"])
+def test_invalid_runner_temp_tick_falls_back_to_the_clock(tmp_path: Path, content: str) -> None:
+	runner_temp = tmp_path / "runner_temp"
+	runner_temp.mkdir()
+	(runner_temp / "poll_idle_tick").write_text(content)
+	result = _gate(tmp_path, args="unblock_scan idle", pre=_stub_date(2700),
+		GITHUB_EVENT_NAME="schedule", POLL_IDLE_SWEEP_EVERY_N_TICKS="2", RUNNER_TEMP=str(runner_temp))
+	assert "rc=1" in result.stdout
+	assert "POLL_IDLE_SWEEP outcome=skip tick=3 every=2 step=unblock_scan" in result.stdout
+	assert (runner_temp / "poll_idle_tick").read_text() == "3\n"
+
+
+def test_symlinked_runner_temp_tick_is_neither_read_nor_written(tmp_path: Path) -> None:
+	runner_temp = tmp_path / "runner_temp"
+	runner_temp.mkdir()
+	target = tmp_path / "elsewhere"
+	target.write_text("2\n")
+	(runner_temp / "poll_idle_tick").symlink_to(target)
+	result = _gate(tmp_path, args="unblock_scan idle", pre=_stub_date(2700),
+		GITHUB_EVENT_NAME="schedule", POLL_IDLE_SWEEP_EVERY_N_TICKS="2", RUNNER_TEMP=str(runner_temp))
+	assert "POLL_IDLE_SWEEP outcome=skip tick=3 every=2 step=unblock_scan" in result.stdout
+	assert target.read_text() == "2\n"
 
 
 @pytest.mark.parametrize("bad", ["", "x", "-1", "007"])

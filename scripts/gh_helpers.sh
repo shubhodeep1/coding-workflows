@@ -1355,10 +1355,13 @@ gh_pat_budget()
 #    and GITHUB_EVENT_NAME=schedule (in a called workflow, the caller's
 #    event, so dispatched and event-driven runs always go ahead): the tick is
 #    floor(epoch / 900) (_gh_poll_idle_tick_index), computed by the job's
-#    first idle gate and shared with its later steps through GITHUB_ENV
-#    (POLL_IDLE_TICK), and the step runs only when tick % N == 0. Logs
+#    first idle gate and shared with its later steps through the job-scoped
+#    file ${RUNNER_TEMP}/poll_idle_tick (a POLL_IDLE_TICK env value, when
+#    valid, wins), and the step runs only when tick % N == 0. Logs
 #      POLL_IDLE_SWEEP outcome=run|skip tick=<n> every=<N> step=<id>
-#    No state beyond the job's GITHUB_ENV, and no API call.
+#    No state beyond that RUNNER_TEMP file, and no API call. The tick is not
+#    exported to later steps' environment: steps that hold GH_PAT source this
+#    file, and its helpers must not persist env state for later steps.
 # 2. Budget floor: POLL_OPTIONAL_PAT_FLOOR (default 1500; 0 turns the floor
 #    off; anything but a non-negative integer becomes 1500). Extends the
 #    existing low-budget mechanism instead of competing with it: an active
@@ -1382,7 +1385,7 @@ _gh_poll_idle_tick_index()
 }
 gh_poll_optional_step_gate()
 {
-	local _gpg_step="${1:-}" _gpg_mode="${2:-}" _gpg_every="" _gpg_tick="" _gpg_floor="" _gpg_remaining=""
+	local _gpg_step="${1:-}" _gpg_mode="${2:-}" _gpg_every="" _gpg_tick="" _gpg_tick_file="" _gpg_floor="" _gpg_remaining=""
 	_gpg_step="${_gpg_step//[!A-Za-z0-9_-]/_}"
 	_gpg_step="${_gpg_step:0:64}"
 	[ -n "${_gpg_step}" ] || _gpg_step="unknown"
@@ -1390,14 +1393,22 @@ gh_poll_optional_step_gate()
 		_gpg_every="${POLL_IDLE_SWEEP_EVERY_N_TICKS:-1}"
 		[[ "${_gpg_every}" =~ ^[1-9][0-9]{0,5}$ ]] || _gpg_every=1
 		if [ "${_gpg_every}" -gt 1 ] && [ "${GITHUB_EVENT_NAME:-}" = "schedule" ]; then
-			# One tick per job: the first idle gate writes POLL_IDLE_TICK to
-			# GITHUB_ENV, so the idle steps of one run all run or all skip even
-			# when they straddle a 900-second boundary.
+			# One tick per job: the first idle gate writes the tick to the
+			# job-scoped ${RUNNER_TEMP}/poll_idle_tick, so the idle steps of one
+			# run all run or all skip even when they straddle a 900-second
+			# boundary. Not exported to later steps' environment.
 			_gpg_tick="${POLL_IDLE_TICK:-}"
+			_gpg_tick_file=""
+			if [ -n "${RUNNER_TEMP:-}" ] && [ -d "${RUNNER_TEMP}" ] && [ ! -L "${RUNNER_TEMP}" ]; then
+				_gpg_tick_file="${RUNNER_TEMP}/poll_idle_tick"
+			fi
+			if ! [[ "${_gpg_tick}" =~ ^(0|[1-9][0-9]{0,11})$ ]] && [ -n "${_gpg_tick_file}" ] && [ -f "${_gpg_tick_file}" ] && [ ! -L "${_gpg_tick_file}" ]; then
+				_gpg_tick="$(head -c 16 "${_gpg_tick_file}" 2>/dev/null | tr -d '\n' || true)"
+			fi
 			if ! [[ "${_gpg_tick}" =~ ^(0|[1-9][0-9]{0,11})$ ]]; then
 				_gpg_tick="$(_gh_poll_idle_tick_index "$(date +%s 2>/dev/null || echo "")")" || _gpg_tick=""
-				if [[ "${_gpg_tick}" =~ ^[0-9]+$ ]] && [ -n "${GITHUB_ENV:-}" ] && [ -f "${GITHUB_ENV}" ] && [ ! -L "${GITHUB_ENV}" ]; then
-					printf 'POLL_IDLE_TICK=%s\n' "${_gpg_tick}" >> "${GITHUB_ENV}" 2>/dev/null || true
+				if [[ "${_gpg_tick}" =~ ^[0-9]+$ ]] && [ -n "${_gpg_tick_file}" ] && [ ! -L "${_gpg_tick_file}" ]; then
+					printf '%s\n' "${_gpg_tick}" > "${_gpg_tick_file}" 2>/dev/null || true
 				fi
 			fi
 			if [[ "${_gpg_tick}" =~ ^[0-9]+$ ]]; then
