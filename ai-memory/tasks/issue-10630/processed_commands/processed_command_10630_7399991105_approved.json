@@ -5,13 +5,24 @@
   "entry_id": "processed_command_10630_7399991105_approved",
   "issue_number": 10630,
   "metadata": {
+    "branch": "ai/issue-10630",
+    "changed_files": [
+      "changelog.d/10630-prepush-stamp-read-cap.md",
+      "tests/test_prepush_affected_tests.py",
+      "workflow-templates/.claude/hooks/prepush_affected_tests.py"
+    ],
+    "issue_number": 10630,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/10630",
+    "pr_number": 10633,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/10633",
+    "run_attempt": "1",
+    "run_id": "47258596302",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/47258596302"
   },
   "run_attempt": 1,
   "run_id": "47258596302",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-04T03:26:41Z",
+  "status": "completed",
+  "timestamp": "2026-12-04T03:33:38Z",
   "workflow": "implement"
 }
