@@ -5004,6 +5004,20 @@ def test_judge_context_carries_recorded_operator_step_placeholders() -> None:
 	assert "'. + {recorded_operator_step_placeholders: $decision[0].recorded_operator_step_placeholders}'" in script
 
 
+def test_judge_context_lists_recorded_operator_step_placeholders_at_runtime(tmp_path: Path) -> None:
+	# An earlier block's trusted operator_step verdict (another fingerprint) records the placeholder.
+	earlier = _comment("## Unblock judge: `operator_step` (round 1)\n\n" + DOC_SYNC_VARIABLE_STEP + "\n\n"
+		+ ledger.marker(7, "blocked", "f" * 12, "operator_step", 1))
+	verdict = {"verdict": "retry_budget", "reason": "r", "instructions": "i"}
+	for name, flag, expected in (("on", "true", [PLACEHOLDER]), ("off", "false", None)):
+		run_dir = tmp_path / name
+		run_dir.mkdir()
+		result, _ = _judge(run_dir, ISSUE, comments=[earlier], verdict=verdict, UNBLOCK_OPERATOR_STEP_RESUME_ENABLED=flag)
+		assert result.returncode == 0, result.stdout + result.stderr
+		context = json.loads((run_dir / "rt" / "judge_context.json").read_text(encoding="utf-8"))
+		assert context.get("recorded_operator_step_placeholders") == expected, (name, result.stdout + result.stderr)
+
+
 def test_operator_step_resume_flag_off_and_invalid(tmp_path: Path) -> None:
 	target = _target_repo(tmp_path / "t", "Nothing pending.\n")
 	comments = _operator_step_comments(DOC_SYNC_VARIABLE_STEP)

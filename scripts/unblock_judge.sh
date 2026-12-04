@@ -925,6 +925,8 @@ unblock_placeholder_hold_fixup_merged()
 	# A hold posted after that fix-up wait was marked done (a later `wait`
 	# verdict) belongs to a newer block, not to this fix-up.
 	[ -n "${hold_at:-}" ] && [ -n "${wait_updated:-}" ] && [[ ! "${hold_at}" > "${wait_updated}" ]] || return 1
+	# A hold posted before that fix-up wait was created belongs to an older block.
+	[[ "${hold_at}" > "${wait_at}" ]] || return 1
 	[ "$(unblock_operator_step_placeholder "${wait_at}")" = "${ref}" ] || return 1
 	hold_fixup_json="$(gh api "repos/${REPOSITORY}/issues/${wait_fixup}" --jq '{state, state_reason, labels: [.labels[]?.name]}' 2>/dev/null)" || return 1
 	jq -e '.state == "closed" and .state_reason == "completed" and ((.labels // []) | index("ai:merged") != null)' <<< "${hold_fixup_json}" >/dev/null 2>&1
