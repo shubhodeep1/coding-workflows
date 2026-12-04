@@ -59,6 +59,8 @@ class _Stub(http.server.BaseHTTPRequestHandler):
 	seen: list[dict] = []
 	# Queued OIDC statuses (#8481 retry tests); empty keeps the plain 200.
 	oidc_statuses: list[int] = []
+	# Queued broker responses (#10527 retry tests); empty keeps broker_status/body.
+	broker_responses: list[tuple[int, dict]] = []
 
 	def log_message(self, *_args):
 		pass
@@ -85,7 +87,11 @@ class _Stub(http.server.BaseHTTPRequestHandler):
 	def do_POST(self):
 		_Stub.seen.append({"method": "POST", "path": self.path, "auth": self.headers.get("Authorization")})
 		if self.path == "/v1/pool" and self.headers.get("Authorization") == f"Bearer {JWT}":
-			self._send(_Stub.broker_status, _Stub.broker_body)
+			if _Stub.broker_responses:
+				status, body = _Stub.broker_responses.pop(0)
+				self._send(status, body)
+			else:
+				self._send(_Stub.broker_status, _Stub.broker_body)
 		else:
 			self._send(403, {"error": "missing_token"})
 
@@ -98,6 +104,7 @@ def env(tmp_path: Path):
 	port = server.server_address[1]
 	_Stub.seen = []
 	_Stub.oidc_statuses = []
+	_Stub.broker_responses = []
 	_Stub.broker_status = 200
 	_Stub.broker_body = {
 		"accounts": [{"name": "ALPHA", "token": "tok-alpha\n"}, {"name": "BETA", "token": " tok-beta "}],
@@ -242,7 +249,7 @@ def test_probe_false_keeps_the_broker_order(env: dict) -> None:
 def test_broker_failures(env: dict, status: int, body: dict, reason: str) -> None:
 	_Stub.broker_status = status
 	_Stub.broker_body = body
-	result, outputs = _run(env)
+	result, outputs = _run(env, CLAUDE_POOL_OIDC_RETRY_SLEEPS="0 0")
 	assert result.returncode == 0
 	assert (outputs["available"], outputs["reason"]) == ("false", reason)
 	assert not env["pool"].exists()
@@ -350,6 +357,83 @@ def test_oidc_retry_invalid_sleeps_fall_back(env: dict, sleeps: str) -> None:
 	assert outputs["available"] == "true"
 	# The fallback line is fixed text: the raw value is never echoed.
 	assert [line for line in result.stdout.splitlines() if "oidc_retry_sleeps_invalid" in line] == ["CLAUDE_POOL oidc_retry_sleeps_invalid fallback=2,5"]
+
+
+def _posts() -> list[dict]:
+	return [entry for entry in _Stub.seen if entry["method"] == "POST"]
+
+
+def test_broker_retry_recovers_after_503(env: dict) -> None:
+	_Stub.broker_responses = [(503, {"error": "registry_unavailable"})]
+	result, outputs = _run(env, CLAUDE_POOL_OIDC_RETRY_SLEEPS="0 0")
+	assert (outputs["available"], outputs["reason"]) == ("true", "selected")
+	assert len(_posts()) == 2
+	assert "CLAUDE_POOL broker_retry attempt=2 code=503" in result.stdout
+	rest = _without_masks(result.stdout + result.stderr)
+	for secret in (REQUEST_TOKEN, JWT, "tok-alpha", "tok-beta"):
+		assert secret not in rest
+
+
+def test_broker_retry_gives_up_after_three_503(env: dict) -> None:
+	_Stub.broker_status = 503
+	_Stub.broker_body = {"error": "pool_empty"}
+	result, outputs = _run(env, CLAUDE_POOL_OIDC_RETRY_SLEEPS="0 0")
+	assert (outputs["available"], outputs["reason"]) == ("false", "broker_unavailable_503")
+	assert len(_posts()) == 3
+	assert "CLAUDE_POOL broker_retry attempt=2 code=503" in result.stdout
+	assert "CLAUDE_POOL broker_retry attempt=3 code=503" in result.stdout
+	assert "attempt=4" not in result.stdout
+	assert "CLAUDE_POOL broker_unavailable code=503 error=pool_empty" in result.stdout
+	assert not env["pool"].exists()
+
+
+def test_broker_403_is_not_retried(env: dict) -> None:
+	_Stub.broker_responses = [(403, {"error": "repo_not_allowed"})]
+	result, outputs = _run(env, CLAUDE_POOL_OIDC_RETRY_SLEEPS="0 0")
+	assert (outputs["available"], outputs["reason"]) == ("false", "broker_refused_repo_not_allowed")
+	assert len(_posts()) == 1
+	assert "broker_retry" not in result.stdout
+
+
+def test_broker_retry_flag_false_makes_one_attempt(env: dict) -> None:
+	_Stub.broker_responses = [(503, {"error": "registry_unavailable"})]
+	result, outputs = _run(env, CLAUDE_POOL_BROKER_RETRY_ENABLED="FALSE", CLAUDE_POOL_OIDC_RETRY_SLEEPS="0 0")
+	assert (outputs["available"], outputs["reason"]) == ("false", "broker_unavailable_503")
+	assert len(_posts()) == 1
+	assert "broker_retry" not in result.stdout
+	assert "::warning::" not in result.stderr
+
+
+def test_broker_retry_flag_invalid_is_off_with_warning(env: dict) -> None:
+	_Stub.broker_responses = [(503, {"error": "registry_unavailable"})]
+	result, outputs = _run(env, CLAUDE_POOL_BROKER_RETRY_ENABLED="maybe", CLAUDE_POOL_OIDC_RETRY_SLEEPS="0 0")
+	assert (outputs["available"], outputs["reason"]) == ("false", "broker_unavailable_503")
+	assert len(_posts()) == 1
+	assert "::warning::" in result.stderr and "CLAUDE_POOL_BROKER_RETRY_ENABLED" in result.stderr
+	assert "maybe" not in result.stdout + result.stderr
+
+
+def test_broker_unknown_error_token_logged_as_unknown(env: dict) -> None:
+	_Stub.broker_status = 502
+	_Stub.broker_body = {"error": "Weird!"}
+	result, outputs = _run(env, CLAUDE_POOL_OIDC_RETRY_SLEEPS="0 0")
+	assert outputs["reason"] == "broker_unavailable_502"
+	assert "CLAUDE_POOL broker_unavailable code=502 error=unknown" in result.stdout
+
+
+def test_broker_connection_failure_is_retried_as_000(env: dict) -> None:
+	import socket
+
+	probe = socket.socket()
+	probe.bind(("127.0.0.1", 0))
+	port = probe.getsockname()[1]
+	probe.close()
+	env["config"].write_text(json.dumps({"broker_url": f"http://127.0.0.1:{port}/v1/pool", "gate_utilization": 0.9}), encoding="utf-8")
+	result, outputs = _run(env, CLAUDE_POOL_OIDC_RETRY_SLEEPS="0 0")
+	assert (outputs["available"], outputs["reason"]) == ("false", "broker_unavailable_000")
+	assert "CLAUDE_POOL broker_retry attempt=2 code=000" in result.stdout
+	assert "CLAUDE_POOL broker_retry attempt=3 code=000" in result.stdout
+	assert "CLAUDE_POOL broker_unavailable code=000 error=unknown" in result.stdout
 
 
 def test_pool_token_script_is_in_engine_fallback_heal_scope() -> None:
