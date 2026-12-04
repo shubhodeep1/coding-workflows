@@ -195,7 +195,9 @@ def test_poller_runs_the_scan_once_per_tick_after_the_project_loop() -> None:
 	# guard (indented); the earlier UNBLOCK_SCAN_SWEEP_ONLY block is excluded.
 	guard_line = 'if [ "${STANDALONE_PR_SWEEP_ONLY_ACTIVE}" != "true" ]; then'
 	guard = max(i for i, line in enumerate(lines) if line == guard_line)
-	assert lines[guard + 1].strip() == "run_standalone_stall_recovery"
+	# Issue #10567: recovery is gated as optional work in the post-loop block.
+	assert lines[guard + 1].strip() == "if _poll_optional_step_allowed standalone_stall_recovery; then"
+	assert lines[guard + 2].strip() == "run_standalone_stall_recovery"
 	post_loop = [i for i, line in enumerate(lines) if i > guard and line.strip().startswith("run_unblock_scan || echo ")]
 	assert len(post_loop) == 1
 	block_end = next(i for i in range(guard + 1, len(lines)) if lines[i] == "fi")

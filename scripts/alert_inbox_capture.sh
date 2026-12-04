@@ -178,6 +178,26 @@ alert_inbox_capture()
 		_alert_inbox_log failed payload_build
 		return 1
 	fi
+	# The run context must be this run's own. A caller that overrides
+	# GITHUB_REPOSITORY while GITHUB_RUN_ID and GH_TOKEN still come from the
+	# real run (test harnesses posing as test-owner/test-repo inside the
+	# Test & Mark Stable run 47237174709) would dispatch a record whose run_url
+	# names a run that repository does not have; the intake rejected each one
+	# and paged a CRITICAL notice (intake run 47249477799). The runner's event
+	# payload names the real repository: compare when both are known, and fail
+	# open (capture as before) when the event file or its field is absent.
+	local event_repo="" event_repo_lc="" repo_lc=""
+	if [ -n "${GITHUB_EVENT_PATH:-}" ] && [ -f "${GITHUB_EVENT_PATH}" ]; then
+		event_repo="$(jq -r '.repository.full_name // "" | if type == "string" then . else "" end' "${GITHUB_EVENT_PATH}" 2>/dev/null)" || event_repo=""
+	fi
+	if [[ "${event_repo}" =~ ^[A-Za-z0-9._-]{1,100}/[A-Za-z0-9._-]{1,100}$ ]]; then
+		event_repo_lc="$(printf '%s' "${event_repo}" | tr '[:upper:]' '[:lower:]')"
+		repo_lc="$(printf '%s' "${repo}" | tr '[:upper:]' '[:lower:]')"
+		if [ "${event_repo_lc}" != "${repo_lc}" ]; then
+			_alert_inbox_log failed repo_mismatch
+			return 1
+		fi
+	fi
 
 	local tmp_dir=""
 	tmp_dir="$(mktemp -d 2>/dev/null)" || tmp_dir=""
