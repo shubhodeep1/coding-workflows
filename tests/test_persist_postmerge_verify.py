@@ -38,6 +38,8 @@ class FakeGh:
 		self.comments: dict[int, list] = {}
 		self.workflow_runs: dict = {"workflow_runs": []}
 		self.targeted_runs: dict | None = None
+		self.parent_sha: str | None = None
+		self.parent_runs: dict | None = None
 		self.compare_status = "ahead"
 		self.jobs: dict[str, dict] = {}
 		self.issue: dict = {"labels": []}
@@ -56,7 +58,14 @@ class FakeGh:
 		if endpoint.endswith("/comments?per_page=100"):
 			number = int(endpoint.split("/issues/")[1].split("/")[0])
 			return json.dumps(self.comments.get(number, [])).encode()
+		if "/git/commits/" in endpoint:
+			if self.parent_sha is None:
+				return None
+			sha = endpoint.rsplit("/", 1)[1]
+			return json.dumps({"sha": sha, "parents": [{"sha": self.parent_sha}]}).encode()
 		if "/actions/workflows/" in endpoint:
+			if self.parent_sha is not None and f"&head_sha={self.parent_sha}" in endpoint:
+				return json.dumps(self.parent_runs).encode() if self.parent_runs is not None else None
 			if "&head_sha=" in endpoint and self.targeted_runs is not None:
 				return json.dumps(self.targeted_runs).encode()
 			return json.dumps(self.workflow_runs).encode()
@@ -80,7 +89,7 @@ class FakeGh:
 def fake(monkeypatch):
 	for name in ("PERSIST_POSTMERGE_VERIFY_ENABLED", "PERSIST_POSTMERGE_WINDOW_HOURS", "PERSIST_POSTMERGE_MAX_PER_TICK",
 			"PERSIST_MAX_APPROACHES", "PERSIST_BUDGET_ENABLED", "WORKFLOW_HEAL_VERIFY_ENABLED", "PERSIST_JOURNAL_ENABLED",
-			"RUNTIME_DIR", "GITHUB_RUN_NUMBER"):
+			"RUNTIME_DIR", "GITHUB_RUN_NUMBER", "POSTMERGE_VERIFY_INHERITED_CHECK"):
 		monkeypatch.delenv(name, raising=False)
 	monkeypatch.setenv("PERSIST_POSTMERGE_VERIFY_ENABLED", "true")
 	gh = FakeGh()
@@ -336,8 +345,9 @@ def test_check_recurred_from_failed_job_reopens_in_planning(fake, monkeypatch, t
 	assert body.startswith(ppv.HEADER_FAILED + "\n") and "actions/runs/502" in body and "release-gate" in body
 	assert ppv.marker_line(dict(MARKER, state="recurred")) in body.split("\n")
 	assert fake.writes()[2] == [f"repos/{REPO}/issues/12/labels/ai%3Averify-pending", "-X", "DELETE"]
-	# list + comments + workflow runs + compare + jobs + 3 writes; within 1 + 9 x MAX_PER_TICK.
-	assert len(fake.calls) == 8 and len(fake.calls) <= 1 + 9 * 3
+	# list + comments + workflow runs + compare + jobs + parent commit (unreadable here) + 3 writes;
+	# within 1 + 13 x MAX_PER_TICK.
+	assert len(fake.calls) == 9 and len(fake.calls) <= 1 + 13 * 3
 	queries = [e for e in fake.endpoints() if "/actions/workflows/" in e]
 	assert queries == [f"repos/{REPO}/actions/workflows/release-gate.yml/runs?branch=main&status=completed"
 		f"&created=%3E%3D2026-10-20T10%3A00%3A00Z&per_page=100"]
@@ -656,3 +666,188 @@ def test_orchestrate_poll_env_keys_once_with_defaults():
 		assert text.count(line) == 1, key
 		assert text.count(f"{key}:") == 1, key
 	assert " attempt_journal.py gh_api_retry.py persist_postmerge_verify.py acceptance_check.py " in text
+
+
+# --- inherited (issue #10681) -------------------------------------------------
+
+PARENT_SHA = "a" * 40
+
+
+def _parent_run(run_id: int = 700, conclusion: str = "failure", head_sha: str = PARENT_SHA) -> dict:
+	return _run(run_id, conclusion, head_sha=head_sha, created="2026-10-20T09:00:00Z")
+
+
+def _inherited_setup(fake, marker: dict = MARKER) -> None:
+	_armed(fake, marker=marker)
+	fake.parent_sha = PARENT_SHA
+	fake.parent_runs = {"workflow_runs": [_parent_run()]}
+
+
+def test_check_inherited_when_named_job_also_failed_on_parent(fake, monkeypatch, tmp_path, capsys):
+	_inherited_setup(fake)
+	fake.jobs["520"] = {"jobs": [{"name": "release-gate", "conclusion": "failure"}]}
+	fake.jobs["700"] = {"jobs": [{"name": "release-gate", "conclusion": "failure"}]}
+	out = _check(fake, monkeypatch, tmp_path, runs_cache={"workflow_runs": [_run(520, "failure")]})
+	assert out == {"processed": 1, "replan": []}
+	writes = fake.writes()
+	# Comment first, label after: a failed comment keeps the label for a retry.
+	assert [w[2] for w in writes] == ["POST", "DELETE"]
+	assert writes[1] == [f"repos/{REPO}/issues/12/labels/ai%3Averify-pending", "-X", "DELETE"]
+	body = writes[0][writes[0].index("-f") + 1][len("body="):]
+	assert body.startswith(ppv.HEADER_UNVERIFIED + "\n")
+	assert "release-gate" in body and "inherited" in body and "actions/runs/700" in body
+	assert ppv.marker_line(dict(MARKER, state="unverified")) in body.split("\n")
+	markers = ppv.parse_markers(fake.comments[12] + [_comment(body, cid=301)], LOGIN)
+	assert ppv.replan_count(markers) == 0 and ppv.active_marker(markers) is None
+	assert any(e == f"repos/{REPO}/git/commits/{MERGE_SHA}" for e in fake.endpoints())
+	err = capsys.readouterr().err
+	assert "outcome=inherited reason=parent_job_failed issue=12" in err and "outcome=recurred" not in err
+
+
+def test_check_inherited_parent_run_from_cache_skips_runs_read(fake, monkeypatch, tmp_path, capsys):
+	_inherited_setup(fake)
+	fake.parent_runs = None
+	fake.jobs["521"] = {"jobs": [{"name": "release-gate", "conclusion": "failure"}]}
+	fake.jobs["700"] = {"jobs": [{"name": "release-gate", "conclusion": "failure"}]}
+	_check(fake, monkeypatch, tmp_path, runs_cache={"workflow_runs": [_run(521, "failure"), _parent_run()]})
+	assert not any("/actions/workflows/" in e for e in fake.endpoints())
+	assert "outcome=inherited reason=parent_job_failed issue=12" in capsys.readouterr().err
+
+
+def test_check_inherited_without_job_requires_every_failed_job_on_parent(fake, monkeypatch, tmp_path, capsys):
+	_inherited_setup(fake, marker=dict(MARKER, job=None))
+	fake.jobs["522"] = {"jobs": [{"name": "lint", "conclusion": "failure"}, {"name": "build", "conclusion": "success"}]}
+	fake.jobs["700"] = {"jobs": [{"name": "lint", "conclusion": "failure"}]}
+	out = _check(fake, monkeypatch, tmp_path, runs_cache={"workflow_runs": [_run(522, "failure")]})
+	assert out["replan"] == []
+	assert "outcome=inherited reason=parent_job_failed issue=12" in capsys.readouterr().err
+	fake.calls.clear()
+	fake.jobs["522"] = {"jobs": [{"name": "lint", "conclusion": "failure"}, {"name": "tests", "conclusion": "failure"}]}
+	out = _check(fake, monkeypatch, tmp_path, runs_cache={"workflow_runs": [_run(522, "failure")]})
+	assert out["replan"] == [12]
+	assert fake.writes()[0][2] == "PATCH"
+	assert "outcome=recurred reason=replan issue=12" in capsys.readouterr().err
+
+
+def test_check_inherited_matches_matrix_prefix(fake, monkeypatch, tmp_path, capsys):
+	_inherited_setup(fake)
+	fake.jobs["523"] = {"jobs": [{"name": "release-gate (a)", "conclusion": "failure"}]}
+	fake.jobs["700"] = {"jobs": [{"name": "release-gate (b)", "conclusion": "failure"}]}
+	out = _check(fake, monkeypatch, tmp_path, runs_cache={"workflow_runs": [_run(523, "failure")]})
+	assert out["replan"] == []
+	assert "outcome=inherited reason=parent_job_failed issue=12" in capsys.readouterr().err
+
+
+def test_check_recurred_when_job_passed_on_parent(fake, monkeypatch, tmp_path, capsys):
+	_inherited_setup(fake)
+	fake.jobs["524"] = {"jobs": [{"name": "release-gate", "conclusion": "failure"}]}
+	fake.jobs["700"] = {"jobs": [{"name": "release-gate", "conclusion": "success"}, {"name": "x", "conclusion": "failure"}]}
+	out = _check(fake, monkeypatch, tmp_path, runs_cache={"workflow_runs": [_run(524, "failure")]})
+	assert out["replan"] == [12]
+	assert [w[2] for w in fake.writes()] == ["PATCH", "POST", "DELETE"]
+	assert "outcome=recurred reason=replan issue=12" in capsys.readouterr().err
+	# A parent run that concluded success needs no parent jobs read.
+	fake.calls.clear()
+	fake.parent_runs = {"workflow_runs": [_parent_run(conclusion="success")]}
+	out = _check(fake, monkeypatch, tmp_path, runs_cache={"workflow_runs": [_run(524, "failure")]})
+	assert out["replan"] == [12]
+	assert not any(e.startswith(f"repos/{REPO}/actions/runs/700/") for e in fake.endpoints())
+
+
+@pytest.mark.parametrize("case", ["commit", "parent_runs", "no_parent_run", "parent_jobs"])
+def test_check_recurred_when_parent_unreadable(fake, monkeypatch, tmp_path, capsys, case):
+	_inherited_setup(fake)
+	fake.jobs["525"] = {"jobs": [{"name": "release-gate", "conclusion": "failure"}]}
+	fake.jobs["700"] = {"jobs": [{"name": "release-gate", "conclusion": "failure"}]}
+	if case == "commit":
+		fake.fail = ("/git/commits/",)
+	elif case == "parent_runs":
+		fake.fail = (f"&head_sha={PARENT_SHA}",)
+	elif case == "no_parent_run":
+		fake.parent_runs = {"workflow_runs": [_parent_run(head_sha="b" * 40)]}
+	else:
+		fake.fail = ("/actions/runs/700/jobs",)
+	out = _check(fake, monkeypatch, tmp_path, runs_cache={"workflow_runs": [_run(525, "failure")]})
+	assert out["replan"] == [12]
+	assert fake.writes()[0][2] == "PATCH"
+	err = capsys.readouterr().err
+	assert "outcome=recurred reason=replan issue=12" in err and "outcome=inherited" not in err
+
+
+def test_check_inherited_switch_off_keeps_recurred(fake, monkeypatch, tmp_path, capsys):
+	monkeypatch.setenv("POSTMERGE_VERIFY_INHERITED_CHECK", "false")
+	_inherited_setup(fake)
+	fake.jobs["526"] = {"jobs": [{"name": "release-gate", "conclusion": "failure"}]}
+	fake.jobs["700"] = {"jobs": [{"name": "release-gate", "conclusion": "failure"}]}
+	out = _check(fake, monkeypatch, tmp_path, runs_cache={"workflow_runs": [_run(526, "failure")]})
+	assert out["replan"] == [12]
+	assert not any("/git/commits/" in e or "/runs/700/" in e or "/actions/workflows/" in e for e in fake.endpoints())
+	assert "outcome=recurred reason=replan issue=12" in capsys.readouterr().err
+
+
+def test_inherited_check_switch_defaults_on(monkeypatch):
+	monkeypatch.delenv("POSTMERGE_VERIFY_INHERITED_CHECK", raising=False)
+	assert ppv.inherited_check_enabled() is True
+	for value, expected in (("false", False), (" FALSE ", False), ("true", True), ("", True), ("0", True)):
+		monkeypatch.setenv("POSTMERGE_VERIFY_INHERITED_CHECK", value)
+		assert ppv.inherited_check_enabled() is expected, value
+
+
+def test_decide_inherited_only_replaces_recurred():
+	now = MERGED_AT + timedelta(hours=1)
+	later = MERGED_AT + timedelta(hours=25)
+	failed = _run(1, "failure")
+	passed = _run(2, "success")
+	assert ppv.decide(MARKER, failed, True, None, now, 24) == "recurred"
+	assert ppv.decide(MARKER, failed, True, None, now, 24, inherited=True) == "inherited"
+	assert ppv.decide(MARKER, passed, True, "recurred", now, 24, inherited=True) == "inherited"
+	assert ppv.decide(MARKER, passed, True, None, now, 24, inherited=True) == "held"
+	assert ppv.decide(MARKER, None, False, None, now, 24, inherited=True) == "wait"
+	assert ppv.decide(MARKER, None, False, None, later, 24, inherited=True) == "unverified"
+	assert ppv.decide(MARKER, failed, False, None, now, 24, inherited=True) == "wait"
+
+
+def test_inherited_job_and_select_parent_run_pure():
+	runs = [_parent_run(700), _parent_run(701, conclusion="cancelled"), _parent_run(702, head_sha="b" * 40),
+		dict(_parent_run(703), created_at="2026-10-20T09:30:00Z")]
+	assert ppv.select_parent_run({"workflow_runs": runs}, MARKER, PARENT_SHA)["id"] == 703
+	assert ppv.select_parent_run(runs, MARKER, "zz") is None
+	parent = {"jobs": [{"name": "gate", "conclusion": "failure"}]}
+	assert ppv.inherited_job(None, parent, "gate", "gate") == "gate"
+	assert ppv.inherited_job(None, parent, "gate", "") == ""
+	assert ppv.inherited_job({"jobs": [{"name": "gate", "conclusion": "failure"}]}, parent, None, "") == "gate"
+	assert ppv.inherited_job({"jobs": [{"name": "gate", "conclusion": "success"}]}, parent, None, "") == ""
+	assert ppv.inherited_job({"jobs": [{"name": "other", "conclusion": "failure"}]}, parent, None, "") == ""
+
+
+def test_check_inherited_comment_failure_keeps_label(fake, monkeypatch, tmp_path, capsys):
+	_inherited_setup(fake)
+	fake.jobs["527"] = {"jobs": [{"name": "release-gate", "conclusion": "failure"}]}
+	fake.jobs["700"] = {"jobs": [{"name": "release-gate", "conclusion": "failure"}]}
+	monkeypatch.setattr(ppv, "_post_comment", lambda repo, issue, body: False)
+	out = _check(fake, monkeypatch, tmp_path, runs_cache={"workflow_runs": [_run(527, "failure")]})
+	assert out["replan"] == []
+	assert not any("labels/ai%3Averify-pending" in e for e in fake.endpoints())
+	err = capsys.readouterr().err
+	assert "outcome=error reason=comment_write issue=12" in err and "outcome=inherited" not in err
+
+
+def test_check_inherited_skipped_when_named_job_has_no_failing_job(fake, monkeypatch, tmp_path, capsys):
+	_inherited_setup(fake)
+	fake.jobs["528"] = {"jobs": [{"name": "other", "conclusion": "success"}]}
+	out = _check(fake, monkeypatch, tmp_path, runs_cache={"workflow_runs": [_run(528, "failure")]})
+	assert out["replan"] == [12]
+	assert not any("/git/commits/" in e for e in fake.endpoints())
+	assert "outcome=recurred reason=replan issue=12" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("cut", ["merge", "parent"])
+def test_check_recurred_when_jobs_page_cut_off(fake, monkeypatch, tmp_path, capsys, cut):
+	_inherited_setup(fake, marker=dict(MARKER, job=None))
+	fake.jobs["529"] = {"jobs": [{"name": "lint", "conclusion": "failure"}]}
+	fake.jobs["700"] = {"jobs": [{"name": "lint", "conclusion": "failure"}]}
+	fake.jobs["529" if cut == "merge" else "700"]["total_count"] = 101
+	out = _check(fake, monkeypatch, tmp_path, runs_cache={"workflow_runs": [_run(529, "failure")]})
+	assert out["replan"] == [12]
+	err = capsys.readouterr().err
+	assert "outcome=recurred reason=replan issue=12" in err and "outcome=inherited" not in err

@@ -14,6 +14,10 @@ and grades it:
 	recurred    it failed: the issue is reopened in ai:planning (or
 			ai:needs-human past PERSIST_MAX_APPROACHES re-plans) and the
 			poller posts the existing retrigger_plan `/answer` comment
+	inherited   it failed, but the same job also failed on the newest completed
+			run of the workflow on the merge commit's first parent (issue
+			#10681): label removed, an unverified-style comment names the
+			inherited job, nothing is reopened and no re-plan is counted
 	unverified  no such run within PERSIST_POSTMERGE_WINDOW_HOURS: label removed
 	wait        nothing to grade yet
 
@@ -38,6 +42,8 @@ Switches (each defaulted here, unattended instructions section 8):
 	PERSIST_BUDGET_ENABLED            default false (P6 owns the re-plan when on
 			and scripts/persist_budget.py exists)
 	WORKFLOW_HEAL_VERIFY_ENABLED      default false (#8409 P7 owns heal issues)
+	POSTMERGE_VERIFY_INHERITED_CHECK  default true; only `false` turns the
+			inherited check off (every failure is `recurred`, as before)
 
 CLI (always exits 0):
 	arm --repo R --issue N --pr N --merge-sha S --merged-at T --base B
@@ -45,7 +51,7 @@ CLI (always exits 0):
 	check --repo R --out F [--runs-file F] [--trusted-login L]
 
 Log lines (stderr, tokens only):
-	PERSIST postmerge outcome=<armed|ok|held|pending|recurred|unverified|cleaned|skipped|deferred|partial|error> reason=<token> [issue=<n>]
+	PERSIST postmerge outcome=<armed|ok|held|pending|recurred|inherited|unverified|cleaned|skipped|deferred|partial|error> reason=<token> [issue=<n>]
 
 API budget (section 14): `arm` makes at most 1 identity read (cached by
 attempt_journal.resolve_login), 1 issue read (only with
@@ -60,7 +66,14 @@ the 20 newest completed runs repo-wide, holds the run on the merge commit), 1
 more runs read with head_sha=<merge sha> (only when that page is cut off and
 holds no merge-commit run), 1 compare read (only when the run's
 head is not the merge commit), 1 jobs read (only for a named job) and at most
-4 writes. Audited existing calls: the poller holds no comments of closed
+4 writes. Only when a candidate would be graded `recurred` (and
+POSTMERGE_VERIFY_INHERITED_CHECK is not false) the inherited check adds at
+most 1 git-commit read (the merge commit's parents), 1 parent runs read (none
+when the per-tick runs cache holds the parent run), 1 merge-run jobs read
+(only when the marker names no job) and 1 parent jobs read (only when the
+parent run failed); an `inherited` grade makes 2 writes. No existing call
+returns the merge commit's parents (compare runs only for a later head, and the
+workflow-runs read is filtered to created>=merged_at). Audited existing calls: the poller holds no comments of closed
 issues and no per-workflow run history, so these reads are the minimum.
 """
 
@@ -153,6 +166,11 @@ def max_per_tick() -> int:
 
 def max_approaches() -> int:
 	return _int_env("PERSIST_MAX_APPROACHES", 3, 1, 20)
+
+
+def inherited_check_enabled() -> bool:
+	"""Default on (issue #10681): only an explicit `false` turns it off."""
+	return os.environ.get("POSTMERGE_VERIFY_INHERITED_CHECK", "true").strip().lower() != "false"
 
 
 def _now() -> datetime:
@@ -330,8 +348,10 @@ def job_verdict(jobs: Any, job: str | None) -> tuple[str | None, str]:
 	return None, ""
 
 
-def decide(marker: dict, run: dict | None, contained: bool, verdict: str | None, now: datetime, window_h: int) -> str:
-	"""held, recurred, unverified or wait."""
+def decide(marker: dict, run: dict | None, contained: bool, verdict: str | None, now: datetime, window_h: int,
+		inherited: bool = False) -> str:
+	"""held, recurred, inherited, unverified or wait. `inherited` only replaces
+	`recurred`, when the caller found the failure on the pre-merge base."""
 	if run is not None and contained:
 		if verdict is None:
 			conclusion = run.get("conclusion")
@@ -339,12 +359,63 @@ def decide(marker: dict, run: dict | None, contained: bool, verdict: str | None,
 				verdict = "held"
 			elif conclusion in FAIL_CONCLUSIONS:
 				verdict = "recurred"
+		if verdict == "recurred" and inherited:
+			return "inherited"
 		if verdict in ("held", "recurred"):
 			return verdict
 	merged = parse_ts(marker.get("merged_at"))
 	if merged is None or now >= merged + timedelta(hours=window_h):
 		return "unverified"
 	return "wait"
+
+
+def select_parent_run(runs: Any, marker: dict, parent_sha: str) -> dict | None:
+	"""Newest completed, graded run of the marker's workflow on its branch whose
+	head is the merge commit's first parent."""
+	if isinstance(runs, dict):
+		runs = runs.get("workflow_runs")
+	if not isinstance(runs, list) or not isinstance(parent_sha, str) or not SHA_RE.match(parent_sha):
+		return None
+	kept: list[tuple[str, int, dict]] = []
+	for run in runs:
+		if not isinstance(run, dict) or run.get("status") != "completed":
+			continue
+		if _run_path(run) != marker["workflow"] or run.get("head_branch") != marker["branch"]:
+			continue
+		if run.get("head_sha") != parent_sha or run.get("conclusion") in IGNORED_CONCLUSIONS:
+			continue
+		run_id = run.get("id")
+		if isinstance(run_id, bool) or not isinstance(run_id, int) or run_id <= 0:
+			continue
+		created = run.get("created_at") if isinstance(run.get("created_at"), str) else ""
+		kept.append((created, run_id, run))
+	if not kept:
+		return None
+	kept.sort(key=lambda item: (item[0], item[1]))
+	return kept[-1][2]
+
+
+def inherited_job(merge_jobs: Any, parent_jobs: Any, job: str | None, failing_job: str) -> str:
+	"""The failing job name that also failed on the parent run, or "".
+	With a named job, the named job alone decides. Without one, every failed
+	job of the merge run must also have failed on the parent (a new failure in
+	another job keeps `recurred`)."""
+	if job:
+		if failing_job and job_verdict(parent_jobs, job)[0] == "recurred":
+			return failing_job
+		return ""
+	if isinstance(merge_jobs, dict):
+		merge_jobs = merge_jobs.get("jobs")
+	if not isinstance(merge_jobs, list):
+		return ""
+	failed = [j["name"] for j in merge_jobs if isinstance(j, dict) and isinstance(j.get("name"), str)
+		and j["name"] and j.get("conclusion") in FAIL_CONCLUSIONS]
+	if not failed:
+		return ""
+	for name in failed:
+		if job_verdict(parent_jobs, name.split(" (", 1)[0])[0] != "recurred":
+			return ""
+	return failed[0]
 
 
 def labels_after_reopen(current: Any, target_phase: str) -> list[str]:
@@ -405,6 +476,23 @@ def unverified_comment(marker: dict, window_h: int, truncated: bool = False) -> 
 	])
 
 
+def inherited_comment(marker: dict, run: dict, parent_run: dict, job: str) -> str:
+	def _url(item: dict) -> str:
+		url = item.get("html_url")
+		return url if isinstance(url, str) and URL_RE.match(url) else ""
+	parent_url = _url(parent_run)
+	run_url = _url(run)
+	parent_where = f" (run {parent_url})" if parent_url else ""
+	run_where = f" in run {run_url}" if run_url else ""
+	return "\n".join([
+		HEADER_UNVERIFIED, "",
+		f"The check after merge for PR #{marker['pr']} is unverified: job `{_visible(job)}` of `{marker['workflow']}` "
+		f"also failed on the pre-merge base commit{parent_where}, so the failure{run_where} was inherited, not caused "
+		f"by this merge. The issue is not reopened.", "",
+		marker_line(dict(marker, state="unverified")), "",
+	])
+
+
 # --- host side (gh) -----------------------------------------------------------
 
 
@@ -459,6 +547,48 @@ def _journal(repo: str, issue: int, outcome: str, comments: list, login: str, no
 		attempt_journal.main(argv)
 	finally:
 		shutil.rmtree(work, ignore_errors=True)
+
+
+def _jobs_page_cut_off(data: dict) -> bool:
+	"""True when a jobs payload holds fewer jobs than its total_count: a failed
+	job past the first page would be invisible, so the inherited check fails
+	closed to `recurred` instead of grading a possibly new failure inherited."""
+	jobs = data.get("jobs")
+	total = data.get("total_count")
+	if isinstance(total, bool) or not isinstance(total, int):
+		return False
+	return not isinstance(jobs, list) or total > len(jobs)
+
+
+def _inherited_failure(repo: str, marker: dict, run: dict, failing_job: str, runs_cache: Any,
+		merge_jobs: Any) -> tuple[str, dict] | None:
+	"""(inherited job name, parent run) when the failure was already on the
+	merge commit's first parent, else None. Any read failure returns None, so
+	the caller keeps `recurred` (fail closed to the earlier behaviour)."""
+	commit = _gh_json([f"repos/{repo}/git/commits/{marker['merge_sha']}"])
+	parents = commit.get("parents") if isinstance(commit, dict) else None
+	first = parents[0] if isinstance(parents, list) and parents else None
+	parent_sha = first.get("sha") if isinstance(first, dict) else None
+	if not isinstance(parent_sha, str) or not SHA_RE.match(parent_sha):
+		return None
+	parent_run = select_parent_run(runs_cache, marker, parent_sha)
+	if parent_run is None:
+		basename = marker["workflow"].rsplit("/", 1)[-1]
+		data = _gh_json([
+			f"repos/{repo}/actions/workflows/{basename}/runs?branch={quote(marker['branch'], safe='')}"
+			f"&status=completed&head_sha={parent_sha}&per_page=100"])
+		parent_run = select_parent_run(data, marker, parent_sha)
+	if parent_run is None or parent_run.get("conclusion") not in FAIL_CONCLUSIONS:
+		return None
+	if not marker.get("job"):
+		merge_jobs = _gh_json([f"repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100"])
+	if not isinstance(merge_jobs, dict) or _jobs_page_cut_off(merge_jobs):
+		return None
+	parent_jobs = _gh_json([f"repos/{repo}/actions/runs/{parent_run['id']}/jobs?per_page=100"])
+	if not isinstance(parent_jobs, dict) or _jobs_page_cut_off(parent_jobs):
+		return None
+	name = inherited_job(merge_jobs, parent_jobs, marker.get("job"), failing_job)
+	return (name, parent_run) if name else None
 
 
 # --- arm ----------------------------------------------------------------------
@@ -709,13 +839,22 @@ def check_one(repo: str, item: dict, login: str, runs_cache: Any, now: datetime,
 			contained = data.get("status") in ("ahead", "identical")
 	verdict: str | None = None
 	failing_job = ""
+	merge_jobs: Any = None
 	if run is not None and contained and marker.get("job"):
 		data = _gh_json([f"repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100"])
 		if not isinstance(data, dict):
 			log("error", "gh_read", number)
 			return False
+		merge_jobs = data
 		verdict, failing_job = job_verdict(data, marker["job"])
 	result = decide(marker, run, contained, verdict, now, window_h)
+	inherited_hit: tuple[str, dict] | None = None
+	# A named job with no failing job found cannot match the parent run
+	# (inherited_job returns ""), so skip its reads (section 14).
+	if result == "recurred" and inherited_check_enabled() and (failing_job or not marker.get("job")):
+		inherited_hit = _inherited_failure(repo, marker, run, failing_job, runs_cache, merge_jobs)
+		if inherited_hit is not None:
+			result = decide(marker, run, contained, verdict, now, window_h, inherited=True)
 	if result == "wait":
 		log("pending", "no_run" if run is None else ("not_contained" if not contained else "run_inconclusive"), number)
 		return False
@@ -735,6 +874,24 @@ def check_one(repo: str, item: dict, login: str, runs_cache: Any, now: datetime,
 		note = "runs page cut off" if truncated else "no run"
 		_journal(repo, number, "unverified", comments, login, f"check after merge unverified after {window_h} h ({note})")
 		log("unverified", "runs_truncated" if truncated else "window_passed", number)
+		return False
+	if result == "inherited" and inherited_hit is not None:
+		# Not reopened and no recurred marker: replan_count and
+		# PERSIST_MAX_APPROACHES are untouched (issue #10681).
+		inherited_name, parent_run = inherited_hit
+		# Post before removing ai:verify-pending, as the recurred path does: if
+		# the comment fails the label stays and the next tick grades it again.
+		if not _post_comment(repo, number, inherited_comment(marker, run, parent_run, inherited_name)):
+			log("error", "comment_write", number)
+			return False
+		if not _remove_label(repo, number):
+			# The posted unverified marker closes the pending one, so the next
+			# tick removes the label (marker_absent) without a second comment.
+			log("error", "label_write", number)
+		# attempt_journal.OUTCOMES has no `inherited`; record it as unverified.
+		_journal(repo, number, "unverified", comments, login,
+			f"check after merge inherited: job failed on parent run {parent_run['id']}")
+		log("inherited", "parent_job_failed", number)
 		return False
 	# recurred
 	budget_owner = _budget_owner(number)
