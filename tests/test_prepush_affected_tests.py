@@ -785,6 +785,38 @@ def test_load_stamp_skips_a_fifo_without_blocking(tmp_path, monkeypatch):
 		signal.signal(signal.SIGALRM, previous)
 
 
+def test_load_stamp_skips_a_stamp_over_the_size_cap(tmp_path, monkeypatch):
+	# Issue #10630: the stamp read is bounded, so an oversized same-user file
+	# at a stamp path cannot make the hook read it whole into memory.
+	root = _repo(tmp_path, {"a.txt": ""})
+	head = _git(root, "rev-parse", "HEAD")
+	primary, secondary = _secondary_stamp_candidates(tmp_path, root, head)
+	monkeypatch.setattr(gate, "stamp_candidate_paths", lambda _toplevel, _head: [primary, secondary])
+	monkeypatch.setattr(gate, "MAX_STAMP_BYTES", 256)
+	small = json.dumps({"head": head, "status": "pass"})
+	assert len(small.encode("utf-8")) <= 256
+	secondary.write_text(small, encoding="utf-8")
+	assert gate._load_stamp(root.resolve(), head) == {"head": head, "status": "pass"}
+	padded = json.dumps({"head": head, "status": "pass", "pad": "x" * 512})
+	assert len(padded.encode("utf-8")) > 256
+	secondary.write_text(padded, encoding="utf-8")
+	assert gate._load_stamp(root.resolve(), head) is None
+	# A file that grows after the fstat check is still capped by the bounded read.
+	real_fstat = os.fstat
+
+	class _SmallStat:
+		def __init__(self, info):
+			self._info = info
+
+		def __getattr__(self, name):
+			return 0 if name == "st_size" else getattr(self._info, name)
+
+	monkeypatch.setattr(gate.os, "fstat", lambda fd: _SmallStat(real_fstat(fd)))
+	assert gate._load_stamp(root.resolve(), head) is None
+	secondary.write_text(small, encoding="utf-8")
+	assert gate._load_stamp(root.resolve(), head) == {"head": head, "status": "pass"}
+
+
 def test_stamp_candidate_paths_cover_the_sandbox_roots(tmp_path, monkeypatch):
 	root = _repo(tmp_path, {"a.txt": ""})
 	head = _git(root, "rev-parse", "HEAD")
