@@ -1,0 +1,21 @@
+{
+  "discovered_at": "2026-12-04T09:24:27Z",
+  "issue_number": 10641,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 005 as out-of-scope; anchor=.github/workflows/review_autofix.yml:1928-1937; cited_path=.github/workflows/review_autofix.yml; files_touched=.github/workflows/orchestrate_poll.yml, README.md, agents.d/10641-stall-open-pr-progress-check.md, changelog.d/10641-stall-open-pr-progress-check.md, scripts/orchestrate_poll_process.sh, scripts/unblock_judge.sh, tests/test_orchestrate_poll_process.py, tests/test_unblock_judge.py.",
+  "phase": "review_autofix",
+  "pr_number": 10649,
+  "record_id": "lesson_20261204092427_ce3610593a",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    ".github/workflows/review_autofix.yml",
+    ".github/workflows/orchestrate_poll.yml",
+    "README.md",
+    "agents.d/10641-stall-open-pr-progress-check.md",
+    "changelog.d/10641-stall-open-pr-progress-check.md",
+    "scripts/orchestrate_poll_process.sh",
+    "scripts/unblock_judge.sh",
+    "tests/test_orchestrate_poll_process.py",
+    "tests/test_unblock_judge.py"
+  ]
+}
