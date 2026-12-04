@@ -67,6 +67,17 @@ Rules enforced here:
     `variable_step_placeholders`: the item's newest trusted operator_step
     verdict comment records `Operator step kind: `variable_or_secret`.` for it
     (issue #9484). Any other operator step is escalated to a person instead.
+  - a trusted `<!-- ai:audit-hold:v1 item=<n> fix=<ref> cycle=<k> state=done -->`
+    marker (the daily issue/PR audit resumed the item after its fix merged,
+    scripts/issue_pr_audit_items.py, issue #10613) gives the item a fresh set
+    of rounds: verdict markers, hold markers and refused answers at or before
+    the newest of the first MAX_AUDIT_REOPENS such markers no longer count
+    toward the per-item caps (item_cap, still_blocked_24h, menu_exhausted,
+    invalid_verdicts, MAX_HOLDS_PER_ITEM). A marker without a parseable time
+    keeps counting. The per-project cap still counts every round, and a third
+    `state=done` marker changes nothing. Round numbers keep counting up after a
+    reset (`next_round` is past every earlier round on the item), so a new
+    marker never repeats an old one. `decide` prints `audit_reset_at`.
 
 Subcommands (one JSON line on stdout; exit 0 ok, 1 bad arguments or a refused
 verdict, 2 unreadable input):
@@ -368,6 +379,17 @@ TARGET_REPO_VERDICTS = SANDBOX_CHECKED_VERDICTS
 # (`validate --linked-pr-file`), these verdicts would implement it again from
 # the default branch; they are refused with `linked_open_pr:<n>`.
 LINKED_PR_REFUSED_VERDICTS = ("retry_budget", "reissue")
+# Issue #10613: the daily issue/PR audit's hold marker on a blocked item
+# (scripts/issue_pr_audit_items.py writes it, scripts/unblock_scan.py and
+# `decide` read it; one regex for all three). Trusted only from the pipeline
+# login. `state=done` gives the item a fresh set of per-item rounds, at most
+# MAX_AUDIT_REOPENS times per item.
+AUDIT_HOLD_RE = re.compile(
+	r"^<!-- ai:audit-hold:v1 item=(?P<item>[1-9][0-9]*) "
+	r"fix=(?P<fix>operator-step|[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[1-9][0-9]*) "
+	r"cycle=(?P<cycle>[1-9][0-9]*)(?: state=(?P<state>done|expired))? -->$"
+)
+MAX_AUDIT_REOPENS = 2
 
 
 # Issue #9484: an `_UNSET_OPERATOR_STEP` operator step is held for
@@ -867,7 +889,9 @@ def variable_step_placeholders_from_comments(comments: object, trusted_login: st
 	return [names[0]]
 
 
-def invalid_verdict_streak(comments: object, trusted_login: str, item: int, stop: str, fp: str) -> int:
+def invalid_verdict_streak(
+	comments: object, trusted_login: str, item: int, stop: str, fp: str, since: dt.datetime | None = None,
+) -> int:
 	"""Refused judge answers in a row for this item, stop and fingerprint.
 
 	Walks the trusted login's comments in order and looks only at those whose
@@ -879,7 +903,9 @@ def invalid_verdict_streak(comments: object, trusted_login: str, item: int, stop
 	counted nor a break. The judge also posts it when the model gave no answer
 	(bad config, isolation failure), so a run with no answer between two
 	refused answers leaves them in a row: no other answer came between them,
-	and the no-answer run itself never parks. No API call.
+	and the no-answer run itself never parks. With ``since`` (the audit reset,
+	issue #10613), a comment created at or before it is skipped; one without a
+	parseable time still counts. No API call.
 	"""
 	if not isinstance(comments, list):
 		raise InputError("comments must be a JSON array")
@@ -895,6 +921,8 @@ def invalid_verdict_streak(comments: object, trusted_login: str, item: int, stop
 		lines = [line.strip() for line in str(comment.get("body") or "").splitlines() if line.strip()]
 		if not lines or not lines[-1].startswith(item_prefixes):
 			continue
+		if since is not None and _created_at_or_before(comment, since):
+			continue
 		last = lines[-1]
 		if last == legacy_line:
 			continue
@@ -904,6 +932,53 @@ def invalid_verdict_streak(comments: object, trusted_login: str, item: int, stop
 		else:
 			streak = 0
 	return streak
+
+
+def _comment_time(comment: dict) -> dt.datetime | None:
+	"""The comment's ``created_at`` as a UTC-aware time, or None when missing or unparseable."""
+	created = comment.get("created_at") if isinstance(comment, dict) else None
+	if not isinstance(created, str) or not created:
+		return None
+	try:
+		return _parse_time(created)
+	except UsageError:
+		return None
+
+
+def _created_at_or_before(comment: dict, reset_at: dt.datetime) -> bool:
+	"""True only for a comment with a parseable time at or before ``reset_at`` (no time keeps counting)."""
+	created = _comment_time(comment)
+	return created is not None and created <= reset_at
+
+
+def audit_reset_time(comments: object, trusted_login: str, item: int) -> dt.datetime | None:
+	"""The time of the item's audit reset (issue #10613), or None.
+
+	Takes the trusted login's comments whose last non-empty line is an
+	``ai:audit-hold:v1`` marker for this item with ``state=done``, in time
+	order (a comment without a parseable time is skipped), keeps the first
+	MAX_AUDIT_REOPENS of them, and returns the newest of those. A later
+	``state=done`` marker changes nothing, so the audit can reset an item's
+	rounds at most MAX_AUDIT_REOPENS times. No API call.
+	"""
+	if not isinstance(comments, list):
+		raise InputError("comments must be a JSON array")
+	stamps: list[dt.datetime] = []
+	for comment in comments:
+		if not isinstance(comment, dict):
+			continue
+		user = comment.get("user") if isinstance(comment.get("user"), dict) else {}
+		if (user.get("login") or comment.get("author_login") or "") != trusted_login:
+			continue
+		lines = [line.strip() for line in str(comment.get("body") or "").splitlines() if line.strip()]
+		match = AUDIT_HOLD_RE.match(lines[-1]) if lines else None
+		if not match or int(match.group("item")) != item or match.group("state") != "done":
+			continue
+		created = _comment_time(comment)
+		if created is not None:
+			stamps.append(created)
+	kept = sorted(stamps)[:MAX_AUDIT_REOPENS]
+	return kept[-1] if kept else None
 
 
 def resolve_max_rounds_per_item(raw: str | None = None) -> int:
@@ -973,8 +1048,14 @@ def decide(
 	variable_step_placeholders: list[str] | None = None,
 	chain_title: str = "",
 	host_terminal: str = "",
+	audit_reset_at: dt.datetime | None = None,
 ) -> dict:
 	"""What the judge may still do for this item.
+
+	``audit_reset_at`` (issue #10613, ``audit_reset_time``): this item's
+	verdict entries and hold markers created at or before it are left out of
+	the per-item counters; entries without a time keep counting, and
+	``project_rounds`` still counts the full pool. None changes nothing.
 
 	``host_terminal`` (issue #10383) is one of HOST_TERMINAL_REASONS when the
 	judge verified a terminal host fact; it is the terminal reason ahead of
@@ -998,10 +1079,26 @@ def decide(
 			continue
 		seen.add(key)
 		pool.append(entry)
-	item_rounds = len({entry["round"] for entry in pool if entry["item"] == item})
 	project_rounds = len(
 		{(entry["item"], entry["round"]) for entry in pool}
 	) if project_entries is not None else None
+	# Every round number this item ever used, before any audit reset: the next
+	# round continues past them, so a new marker never repeats an old one.
+	all_item_rounds = {entry["round"] for entry in pool if entry["item"] == item}
+
+	def _before_reset(entry: dict) -> bool:
+		if audit_reset_at is None or entry["item"] != item or not entry.get("created_at"):
+			return False
+		try:
+			return _parse_time(entry["created_at"]) <= audit_reset_at
+		except UsageError:
+			return False
+
+	pool = [entry for entry in pool if not _before_reset(entry)]
+	item_rounds = len({entry["round"] for entry in pool if entry["item"] == item})
+	next_round = item_rounds + 1
+	if audit_reset_at is not None and all_item_rounds:
+		next_round = max(next_round, max(all_item_rounds) + 1)
 	used = sorted({entry["verdict"] for entry in pool if entry["stop"] == stop and entry["fingerprint"] == fp})
 	allowed = [
 		verdict
@@ -1032,6 +1129,8 @@ def decide(
 	# A hold is not a round, so it is bounded by its own count instead.
 	holds = [hold for hold in (holds or []) if isinstance(hold, dict)]
 	holds_met = sorted({f"{hold.get('kind')}:{hold.get('ref')}" for hold in holds if hold.get("state") == "done"})
+	if audit_reset_at is not None:
+		holds = [hold for hold in holds if not _created_at_or_before(hold, audit_reset_at)]
 	if not wait_enabled or len(holds) >= MAX_HOLDS_PER_ITEM:
 		allowed = [verdict for verdict in allowed if verdict != "wait"]
 	# The terminal close is never on the model's menu (issue #6557): the judge
@@ -1077,7 +1176,7 @@ def decide(
 		"fingerprint": fp,
 		"item_rounds": item_rounds,
 		"project_rounds": project_rounds,
-		"next_round": item_rounds + 1,
+		"next_round": next_round,
 		"used": used,
 		"allowed": [TERMINAL_VERDICT] if terminal_reason else options,
 		"terminal": bool(terminal_reason),
@@ -1093,6 +1192,8 @@ def decide(
 		"variable_step_placeholders": sorted(
 			{name for name in (variable_step_placeholders or []) if isinstance(name, str)}
 		),
+		# Issue #10613: the audit reset the per-item counters at this time ("" = none).
+		"audit_reset_at": audit_reset_at.isoformat() if audit_reset_at is not None else "",
 	}
 
 
@@ -1487,16 +1588,18 @@ def run(argv: list[str] | None = None) -> dict:
 			project_entries = parse_markers(_read_json(args.project_comments_file, "--project-comments-file"), args.trusted_login)
 		last_activity = _parse_time(args.last_activity) if args.last_activity else None
 		rejection = _read_json(args.rejection_file, "--rejection-file") if args.rejection_file else None
+		reset_at = audit_reset_time(item_comments, args.trusted_login, item)
 		return decide(
 			item, stop, fp, item_entries, project_entries, _parse_time(args.now), args.kind, last_activity, rejection,
 			security_issue=args.security_issue,
 			holds=parse_holds(item_comments, args.trusted_login, item),
 			wait_enabled=not args.wait_disabled,
-			invalid_verdicts_in_row=invalid_verdict_streak(item_comments, args.trusted_login, item, stop, fp)
+			invalid_verdicts_in_row=invalid_verdict_streak(item_comments, args.trusted_login, item, stop, fp, since=reset_at)
 			+ max(0, args.pending_invalid_verdicts),
 			variable_step_placeholders=variable_step_placeholders_from_comments(item_comments, args.trusted_login, item),
 			chain_title=args.chain_title,
 			host_terminal=args.host_terminal,
+			audit_reset_at=reset_at,
 		)
 	if args.command == "validate":
 		return validate(

@@ -81,6 +81,18 @@ turns it off. A failed project the search did not return (its block label
 was released) carries no labels here; it gets `ai:security-audit` back when
 its fetched body carries `<!-- ai:security-audit-tracker:v1 -->` on its own
 line, so it is still skipped, and otherwise keeps the project path.
+Audit holds (issue #10613, scripts/issue_pr_audit_items.py). Markers are
+`<!-- ai:audit-hold:v1 item=<n> fix=<ref> cycle=<k>[ state=done|expired] -->`
+as the comment's last non-empty line by --trusted-login, parsed with
+`unblock_ledger.AUDIT_HOLD_RE`:
+  - an item whose newest such marker has no `state=` waits for an audit fix
+    issue to merge; the daily audit resumes it. It is skipped as `audit_hold`
+    (checked right after `no_details`);
+  - an item reopened by the audit (the newest of its first
+    `unblock_ledger.MAX_AUDIT_REOPENS` `state=done` markers is newer than its
+    newest `close` verdict marker) is skipped neither as `parked` nor as
+    `terminal_unchanged`: the judge takes it again with fresh per-item rounds
+    (`unblock_ledger.py decide`). A third `state=done` marker reopens nothing.
 An item is picked when all hold:
   - it has been blocked for at least --min-blocked-minutes (the newest
     `labeled` event of a block label it still carries; for a failed project
@@ -335,6 +347,37 @@ def _newest_trusted_marker(comments: object, trusted_login: str, pattern: re.Pat
 	return newest
 
 
+def _audit_reopened(comments: object, trusted_login: str, item: int) -> bool:
+	"""Whether the audit reopened the item after its newest trusted `close` verdict (issue #10613).
+
+	The reset time is the newest of the first MAX_AUDIT_REOPENS trusted
+	`ai:audit-hold:v1 ... state=done` markers (the same rule as
+	`unblock_ledger.audit_reset_time`). False when there is none, or when a
+	`close` verdict marker is as new or newer.
+	"""
+	stamps: list[dt.datetime] = []
+	newest_close = None
+	for comment in comments if isinstance(comments, list) else []:
+		if not isinstance(comment, dict) or comment.get("login") != trusted_login:
+			continue
+		lines = [line.strip() for line in str(comment.get("body") or "").splitlines() if line.strip()]
+		created = _time(comment.get("created_at"))
+		if not lines or created is None:
+			continue
+		hold = unblock_ledger.AUDIT_HOLD_RE.match(lines[-1])
+		if hold and hold.group("item") == str(item) and hold.group("state") == "done":
+			stamps.append(created)
+			continue
+		verdict = VERDICT_MARKER_RE.match(lines[-1])
+		if verdict and verdict.group("item") == str(item) and verdict.group("verdict") == "close":
+			if newest_close is None or created > newest_close:
+				newest_close = created
+	kept = sorted(stamps)[:unblock_ledger.MAX_AUDIT_REOPENS]
+	if not kept:
+		return False
+	return newest_close is None or kept[-1] > newest_close
+
+
 def _has_new_evidence(comments: object, trusted_login: str, since: dt.datetime) -> bool:
 	"""Whether a comment newer than `since` could change the item's fingerprint or call for a human look."""
 	for comment in comments if isinstance(comments, list) else []:
@@ -510,6 +553,13 @@ def select(
 		if info is None:
 			skip("no_details")
 			continue
+		# Issue #10613: an open audit hold waits for its fix issue to merge;
+		# the daily audit (scripts/issue_pr_audit_items.py) resumes the item.
+		audit_hold = _newest_trusted_marker(info.get("comments"), trusted_login, unblock_ledger.AUDIT_HOLD_RE, number)
+		if audit_hold and not audit_hold[1].group("state"):
+			skip("audit_hold")
+			continue
+		audit_reopened = _audit_reopened(info.get("comments"), trusted_login, number)
 		# An escalated fix-up (the judge only logs reason=fixup_escalated for it):
 		# one judge run per escalated_recheck, for the automation-path re-grant.
 		escalated = _newest_trusted_marker(info.get("comments"), trusted_login, ESCALATED_MARKER_RE, number)
@@ -521,12 +571,13 @@ def select(
 		# The kill switch (NEEDS_HUMAN_DIGEST_ENABLED=false) lets parked items
 		# reach the judge again, whose planner then restores the legacy close.
 		if (os.environ.get("NEEDS_HUMAN_DIGEST_ENABLED", "true").strip().lower() != "false"
+				and not audit_reopened
 				and NEEDS_HUMAN_LABEL in labels and _latest_verdict(info.get("comments"), trusted_login) == "close"
 				and (parked_set is None or number in parked_set)):
 			skip("parked")
 			continue
 		if (os.environ.get("NEEDS_HUMAN_DIGEST_ENABLED", "true").strip().lower() != "false"
-				and not item.get("pull_request") and number not in failed
+				and not item.get("pull_request") and number not in failed and not audit_reopened
 				and _terminal_unchanged(info, labels, number, trusted_login)):
 			skip("terminal_unchanged")
 			continue

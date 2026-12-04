@@ -25,6 +25,7 @@ AUDIT_STEPS = (
 	"Remove persisted checkout credential",
 	"Run issue and PR audit model pass",
 	"File issue and PR audit fix issues",
+	"Hold and resume audited items",
 	"Deliver issue and PR audit report",
 	"Upload issue and PR audit report",
 	"Look up today's issue/PR audit Telegram report",
@@ -118,6 +119,7 @@ def test_runs_are_one_line_script_calls_and_inputs_never_reach_run() -> None:
 		("Remove persisted checkout credential", "scrub-credentials"),
 		("Run issue and PR audit model pass", "analyze"),
 		("File issue and PR audit fix issues", "act-issues"),
+		("Hold and resume audited items", "act-items"),
 		("Deliver issue and PR audit report", "deliver"),
 		("Send issue and PR audit Telegram report", "telegram"),
 	):
@@ -141,3 +143,35 @@ def test_engine_role_and_registry_entries() -> None:
 	switches = json.loads((REPO_ROOT / "scripts" / "stage_switches.json").read_text(encoding="utf-8"))
 	assert "ISSUE_PR_AUDIT_ENABLED" in {entry["name"] for entry in switches["switches"]}
 	assert re.search(r"\bISSUE_PR_AUDIT_ENABLED\b", (REPO_ROOT / "README.md").read_text(encoding="utf-8"))
+
+
+def test_act_items_step_contract() -> None:
+	"""#10613: order act-issues -> act-items -> deliver, gate on the digest, defaults, GH_PAT only here."""
+	steps = _steps()
+	names = [step.get("name") for step in _workflow()["jobs"]["collect-logs"]["steps"]]
+	assert names.index("File issue and PR audit fix issues") < names.index("Hold and resume audited items") < names.index("Deliver issue and PR audit report")
+	step = steps["Hold and resume audited items"]
+	assert step["id"] == "issue_pr_audit_act_items"
+	assert step["if"] == "${{ " + GATE + " && steps.issue_pr_audit_collect.outputs.digest_ready == 'true' }}"
+	assert step["timeout-minutes"] == 10
+	assert step["continue-on-error"] is True
+	env = step["env"]
+	assert env["GH_TOKEN"] == "${{ secrets.GH_PAT }}"
+	assert env["ISSUE_PR_AUDIT_ENABLED"] == "${{ vars.ISSUE_PR_AUDIT_ENABLED || 'true' }}"
+	assert env["ISSUE_PR_AUDIT_ACT_ENABLED"] == "${{ vars.ISSUE_PR_AUDIT_ACT_ENABLED || 'true' }}"
+	assert env["ISSUE_PR_AUDIT_ACT_MAX_UNSTICKS"] == "${{ vars.ISSUE_PR_AUDIT_ACT_MAX_UNSTICKS || '10' }}"
+	assert env["ISSUE_PR_AUDIT_ACT_MAX_CYCLES"] == "${{ vars.ISSUE_PR_AUDIT_ACT_MAX_CYCLES || '2' }}"
+	assert env["ISSUE_PR_AUDIT_HOLD_MAX_DAYS"] == "${{ vars.ISSUE_PR_AUDIT_HOLD_MAX_DAYS || '14' }}"
+	# Writes go through the PAT directly: markers are trusted only from the pipeline login.
+	for name in ("AI_COMMENT_SIGNING_SECRET", "AI_COMMENT_JOB_TOKEN", "REPORT_PUSH_TOKEN", "TG_BOT_SECRET"):
+		assert name not in env, name
+	assert step["run"].strip() == "bash scripts/issue_pr_audit_run.sh act-items"
+
+
+def test_act_items_output_is_never_uploaded() -> None:
+	"""#10613: act-items.json holds full repository names and stays in RUNNER_TEMP."""
+	for job in _workflow()["jobs"].values():
+		for step in job.get("steps") or []:
+			if str(step.get("uses") or "").startswith("actions/upload-artifact@"):
+				path = str((step.get("with") or {}).get("path") or "")
+				assert "act-items" not in path and "issue-pr-audit/" not in path and not path.rstrip("/").endswith("issue-pr-audit"), path

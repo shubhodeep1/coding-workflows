@@ -2,7 +2,7 @@
 # Daily issue/PR audit: step bodies for the collect-logs job of
 # .github/workflows/workflow-log-analysis.yml (issue #10153).
 #
-# Usage: bash scripts/issue_pr_audit_run.sh <collect|scrub-credentials|analyze|act-issues|deliver|telegram>
+# Usage: bash scripts/issue_pr_audit_run.sh <collect|scrub-credentials|analyze|act-issues|act-items|deliver|telegram>
 #
 # Each subcommand is one workflow step, so every step holds only the secrets
 # it needs:
@@ -20,6 +20,10 @@
 #                      untracked fix plan of the audit reports
 #                      (scripts/issue_pr_audit_act.py, #10602); writes
 #                      act-issues.json in the workdir for the state update.
+#   act-items          GH_TOKEN (GH_PAT): resume held items whose fix merged,
+#                      then hold, record or list today's actioned items
+#                      (scripts/issue_pr_audit_items.py, #10613); writes
+#                      act-items.json in the workdir (never uploaded).
 #   deliver            GH_TOKEN / REPORT_PUSH_TOKEN (GH_PAT): state update,
 #                      purge of processed old reports, the run branch
 #                      auto/issue-pr-audit-report-<run>-<attempt>, and the PR
@@ -41,6 +45,10 @@
 #   APPLY_ANALYSIS_REPORT_PATH (analysis/recommendation-processing-report.md)
 #   ISSUE_PR_AUDIT_ACT_ENABLED (true)      act-issues kill switch; false makes no API call
 #   ISSUE_PR_AUDIT_ACT_MAX_ISSUES (10)     issues filed per run at most (0-50)
+#                                          (ISSUE_PR_AUDIT_ACT_ENABLED=false also stops holds and resumes)
+#   ISSUE_PR_AUDIT_ACT_MAX_UNSTICKS (10)   items act-items changes per run at most (0-50; resumes count)
+#   ISSUE_PR_AUDIT_ACT_MAX_CYCLES (2)      ended holds after which an item gets no new hold (1-5)
+#   ISSUE_PR_AUDIT_HOLD_MAX_DAYS (14)      an open hold older than this is listed hold_overdue (1-365)
 #   ISSUE_PR_AUDIT_* knobs read by scripts/issue_pr_audit.py
 #
 # Log lines (stable prefixes): ISSUE_PR_AUDIT_START, ISSUE_PR_AUDIT_SKIPPED
@@ -49,6 +57,8 @@
 # ISSUE_PR_AUDIT_ACTIONS outcome=valid|partial|missing count= dropped= (finalize,
 # #10515; actions.json stays in the workdir and is never uploaded or committed),
 # ISSUE_PR_AUDIT_ACT op=file_issue|file_issues (act-issues, #10602),
+# ISSUE_PR_AUDIT_HOLD and ISSUE_PR_AUDIT_ACT op=operator_step|approval_step|act_items
+# (act-items, #10613),
 # plus the ISSUE_PR_AUDIT_* lines of the Python helpers.
 set -euo pipefail
 
@@ -303,6 +313,30 @@ ipa_act_issues()
 	return 0
 }
 
+ipa_act_items()
+{
+	rm -f "${IPA_WORKDIR}/act-items.json"
+	if [ ! -s "${IPA_WORKDIR}/digest.json" ]; then
+		echo "ISSUE_PR_AUDIT_SKIPPED reason=no_digest stage=act-items"
+		return 0
+	fi
+	if [ -z "${GH_TOKEN:-}" ]; then
+		echo "ISSUE_PR_AUDIT_SKIPPED reason=token_missing stage=act-items"
+		return 0
+	fi
+	local today_rel run_url
+	# The same report name act-issues used: nothing writes analysis/ in between.
+	today_rel="$(ipa_next_report_rel)"
+	run_url="${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY:-}/actions/runs/${GITHUB_RUN_ID:-0}"
+	cd "${REPO_ROOT}"
+	if ! python3 -B "${SCRIPT_DIR}/issue_pr_audit_items.py" run --workdir "${IPA_WORKDIR}" --checkout "${REPO_ROOT}" \
+		--host "${GITHUB_REPOSITORY:-}" --support-dir "${REPO_ROOT}" --today-report "${today_rel}" --run-url "${run_url}"; then
+		echo "::warning::Issue/PR audit hold and resume step failed."
+		rm -f "${IPA_WORKDIR}/act-items.json"
+	fi
+	return 0
+}
+
 ipa_deliver()
 {
 	if [ ! -f "${IPA_WORKDIR}/report.valid" ] || [ ! -s "${IPA_WORKDIR}/report.md" ]; then
@@ -449,9 +483,9 @@ ipa_telegram()
 
 command="${1:-}"
 case "${command}" in
-	collect|scrub-credentials|analyze|act-issues|deliver|telegram) ;;
+	collect|scrub-credentials|analyze|act-issues|act-items|deliver|telegram) ;;
 	*)
-		echo "usage: $0 <collect|scrub-credentials|analyze|act-issues|deliver|telegram>" >&2
+		echo "usage: $0 <collect|scrub-credentials|analyze|act-issues|act-items|deliver|telegram>" >&2
 		exit 2
 		;;
 esac
@@ -464,6 +498,7 @@ case "${command}" in
 	scrub-credentials) ipa_scrub_credentials ;;
 	analyze) ipa_analyze ;;
 	act-issues) ipa_act_issues ;;
+	act-items) ipa_act_items ;;
 	deliver) ipa_deliver ;;
 	telegram) ipa_telegram ;;
 esac
