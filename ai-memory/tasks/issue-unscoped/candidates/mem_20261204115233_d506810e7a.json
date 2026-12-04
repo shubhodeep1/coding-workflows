@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- tests/test_review_prepush_test_gate.py:1572 | severity=critical | confidence=5\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash, anthropic_claude-sonnet-5_5]\n  PROBLEM: `tests-system-python (23)` fails in `test_acceptance_fetch_reads_the_newest_trusted_plan_comment` because `data[\"state\"]` is `none` instead of `valid`, and the aggregate `lint` check fails with it.\n  WHY: The file is outside the PR's changed files and the same failure was seen on the earlier head e67112a. Severity disagreement: openai rated it BLOCKER, while glm and sonnet rated it NIT, calling it unrelated or flaky. The highest rating is used.\n- scripts/claude_pool_token.sh:73-81 | severity=low | confidence=1\n  flagged_by: [anthropic_claude-sonnet-5_5]\n  PROBLEM: The new `CLAUDE_POOL_BROKER_RETRY_ENABLED` switch is not exposed as an input in `.github/actions/claude-pool-token/action.yml` or `main.js`.\n  WHY: The reviewer says this follows the existing env-var-only convention and needs no change. Severity is NIT.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Record in the PR that you ran it both ways\" for the red-on-base regression tests.\n  expected_change_site: PR description Acceptance table for `test_broker_retry_recovers_after_503` and `test_broker_retry_gives_up_after_three_503`\n  confidence=5\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: The PR description marks both red-on-base tests and the full test-file gate as \"not run\". This is a PR-description deliverable, not a repository file.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/claude_pool_token.sh:73-81 | severity=NIT | confidence=1\n  PROBLEM: The new `CLAUDE_POOL_BROKER_RETRY_ENABLED` switch is not exposed as an input in `.github/actions/claude-pool-token/action.yml` or `main.js`.\n  WHY: It follows the existing env-var-only convention, the issue asked for no workflow-level input, and retry is on by default. No change is needed.\n- tests/test_review_prepush_test_gate.py:1572 | severity=NIT | confidence=2\n  PROBLEM: `tests-system-python (23)` fails in `test_acceptance_fetch_reads_the_newest_trusted_plan_comment` with `data[\"state\"]` as `none`, and the aggregate `lint` check fails with it. This was reported as the TASK COMPLETENESS note \"Outside this PR\".\n  WHY: The PR's files have no path to that assertion and the same failure was on the earlier head e67112a. It is likely unrelated or flaky, and a re-run is the likely remedy.\n- TASK COMPLETENESS: no new gaps. The broker header comment (item 3) is deferred under `ai:partial-delivery:v1`. The \"ran it both ways\" record belongs in the PR description, not a repository file.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- tests/test_review_prepush_test_gate.py:1572 | severity=BLOCKER | confidence=5\n  PROBLEM: The reviewed head's `tests-system-python (23)` check failed because `acceptance.json` had state `none` instead of `valid`, and the aggregate `lint` check also failed.\n  WHY: The acceptance-fetch test exits nonzero, so the CI checks fail. The failure is outside the PR's changed files but remains a concrete failed check on the reviewed head.\n- TASK_GAP\n  Requirement: \"Record in the PR that you ran it both ways\" for the red-on-base regression tests.\n  Expected change site: PR description acceptance table for `test_broker_retry_recovers_after_503` and `test_broker_retry_gives_up_after_three_503`.\n  Evidence of absence: The PR description marks both red-on-base tests as \"not run\", and the PR discussion also records that the tests were not run against the base script.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- tests/test_review_prepush_test_gate.py:1572 | severity=NIT | confidence=2\n  PROBLEM: `tests-system-python (23)` on head 5c2f8fd fails (`data[\"state\"] == \"valid\"` got `\"none\"`), which also fails the aggregate `lint` gate.\n  WHY: The PR's changed files are disjoint from the pre-push acceptance-fetch path and the same failure was recorded on the earlier head e67112a. It is a pre-existing or flaky failure, and the remedy is a re-run or a base-branch fix.\n- TASK_GAP\n  Requirement: \"Record in the PR that you ran it both ways.\" (issue Fix constraints)\n  Expected change site: PR description Acceptance table for tests/test_claude_pool_token.py::test_broker_retry_recovers_after_503 and tests/test_claude_pool_token.py::test_broker_retry_gives_up_after_three_503\n  Evidence of absence: The Acceptance table marks both red-on-base tests and the full test-file gate as \"not run\", so the record the issue demands does not exist. It is a PR-description deliverable, so a repo edit cannot satisfy it.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "c59d7894f4b7bc6678302bd0bd544501de59f9ab1949ecc57889d4bf4a4ff982",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10639,
+    "run_id": "47323031757",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47323031757",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261204115233_d506810e7a",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10639,
+    "run_id": "47323031757"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 2 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-04T11:52:33Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
