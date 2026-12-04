@@ -31757,8 +31757,11 @@ release_head_bound_needs_human_latches() {
       # label still binds to the newest older trusted latch comment it is bound
       # to (same login, at or after it, within hl_bind_minutes), when that
       # latch's own 40-hex head is not the PR's current head either.
+      # Issue #10612: the `.claude` live-copy hold posts one latch comment per
+      # held head but adds the label only once, so a PR held on two heads has
+      # its newest latch after the label event; it binds the same way.
       hl_bound_idx=""
-      if [ "${hl_reason}" = "autofix_cap_head_moved" ]; then
+      if [ "${hl_reason}" = "autofix_cap_head_moved" ] || [ "${hl_reason}" = "claude_live_copy_premerge_cleared" ]; then
         hl_bound_idx="$(printf '%s' "${hl_latch_candidates}" | jq -r --argjson e "${hl_event}" --argjson i "${hl_latch_idx}" --arg cur "${hl_head}" --argjson bind "${hl_bind_minutes}" '
           if ($e | type) == "object" and $e.event == "labeled" and ($e.login // "") != "" and ($e.created_at // "") != "" then
             ([.[] | select(.idx < $i

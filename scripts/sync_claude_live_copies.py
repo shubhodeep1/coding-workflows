@@ -35,11 +35,13 @@ Subcommands:
           twin. The review commit step restores them (issue #10386). Exit 2 on
           any error; the caller then pushes as before.
   premerge-hold --git-dir DIR --base SHA --head SHA --head-ref REF
-          --head-repo OWNER/NAME --repository OWNER/NAME: before an open PR
+          --head-repo OWNER/NAME --repository OWNER/NAME [--author-login L
+          --author-type T --author-association A]: before an open PR
           merges, print one JSON line {"outcome": "held|clear|exempt|error",
-          "reason", "paths", "inherited"} (issue #10612). A PR whose head branch
-          the provenance gate would not authorize (`is_pipeline_head_ref`,
-          `is_foreign_head_repo`) is held when it changed a template and left
+          "reason", "paths", "inherited"} (issue #10612). A PR the provenance
+          gate would not authorize (`is_pipeline_head_ref`,
+          `is_foreign_head_repo`, `is_bot_author`, `is_untrusted_author`,
+          `pr_commit_subject_refusal` on merge_base..head) is held when it changed a template and left
           the live copy different (`pending_template_split`); drift inherited
           from the base is only counted. Exit 0 for held, clear and exempt, 2
           for error (the caller fails closed). Logs
@@ -229,6 +231,25 @@ def is_pipeline_head_ref(ref: object) -> bool:
 def is_foreign_head_repo(head_repo: object, repository: str) -> bool:
 	"""True when the PR head repository name is not <repository> (casefold); a missing name is foreign."""
 	return not isinstance(head_repo, str) or head_repo.casefold() != repository.casefold()
+
+
+def is_bot_author(user_type: object, login: object) -> bool:
+	"""True when the PR author is not a plain `User` or its login ends in `[bot]` (the gate's bot_author)."""
+	return user_type != "User" or not isinstance(login, str) or login.lower().endswith("[bot]")
+
+
+def is_untrusted_author(association: object) -> bool:
+	"""True when the PR author association is not OWNER/MEMBER/COLLABORATOR (the gate's untrusted_author)."""
+	return not isinstance(association, str) or association not in TRUSTED_AUTHOR_ASSOCIATIONS
+
+
+def pr_commit_subject_refusal(subject: str) -> str:
+	"""The gate's refusal for one PR commit subject: pr_commit_marker, squashed_pr_commit or ""."""
+	if PIPELINE_MARKER_RE.match(subject):
+		return "pr_commit_marker"
+	if SQUASHED_PR_RE.search(subject):
+		return "squashed_pr_commit"
+	return ""
 
 
 def _gh_json(*args: str) -> object:
@@ -427,10 +448,10 @@ def _commit_authorization(
 			user = pr.get("user")
 			if not isinstance(user, dict) or not isinstance(user.get("login"), str):
 				raise ValueError("invalid PR author")  # noqa: TRY004 - malformed API data holds the path
-			if user.get("type") != "User" or user["login"].lower().endswith("[bot]"):
+			if is_bot_author(user.get("type"), user["login"]):
 				return False, "bot_author", str(number)
 			association = pr.get("author_association")
-			if not isinstance(association, str) or association not in TRUSTED_AUTHOR_ASSOCIATIONS:
+			if is_untrusted_author(association):
 				return False, "untrusted_author", str(number)
 		for pr in merged:
 			number = pr["number"]
@@ -458,10 +479,9 @@ def _commit_authorization(
 				if not isinstance(message, str) or not message:
 					raise ValueError("invalid PR commit subject")
 				pr_subject = message.splitlines()[0]
-				if PIPELINE_MARKER_RE.match(pr_subject):
-					return False, "pr_commit_marker", str(number)
-				if SQUASHED_PR_RE.search(pr_subject):
-					return False, "squashed_pr_commit", str(number)
+				subject_refusal = pr_commit_subject_refusal(pr_subject)
+				if subject_refusal:
+					return False, subject_refusal, str(number)
 	except (subprocess.CalledProcessError, OSError, ValueError):
 		return False, "api_failed", "none"
 	return True, "", str(merged[0]["number"])
@@ -940,6 +960,8 @@ def pending_template_split(root: Path, base: str) -> tuple[set[str], set[str]]:
 
 PREMERGE_PATH_RE = re.compile(r"^[A-Za-z0-9._/-]{1,200}$")
 PREMERGE_MAX_PATHS = 50
+# The gate's pr_commits_truncated threshold (total_count >= 250).
+PREMERGE_MAX_COMMITS = 250
 PREMERGE_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 PREMERGE_GIT_TIMEOUT = 120
 
@@ -955,12 +977,21 @@ def _premerge_git(git_dir: str, *args: str) -> subprocess.CompletedProcess[str]:
 	)
 
 
-def premerge_hold(git_dir: str, base: str, head: str, head_ref: str, head_repo: str, repository: str) -> dict:
+def premerge_hold(
+	git_dir: str, base: str, head: str, head_ref: str, head_repo: str, repository: str,
+	author_login: str = "", author_type: str = "", author_association: str = "",
+) -> dict:
 	"""Decide the pre-merge `.claude` live-copy hold for one open PR (issue #10612).
 
 	Returns {"outcome": held|clear|exempt|error, "reason", "paths", "inherited"}.
-	The provenance rule is the post-merge gate's own (`is_pipeline_head_ref`,
-	`is_foreign_head_repo`); the drift is `pending_template_split` on a
+	The provenance rule is the post-merge gate's own (`_commit_authorization`'s
+	helpers): a PR is exempt only when the gate would authorize its copy-back,
+	i.e. a same-repository, non-pipeline branch (`is_pipeline_head_ref`,
+	`is_foreign_head_repo`) by a plain trusted author (`is_bot_author`,
+	`is_untrusted_author`; a missing author field counts as refused) whose
+	commits in merge_base..head carry no pipeline marker or squashed-PR subject
+	and number fewer than PREMERGE_MAX_COMMITS (`pr_commit_subject_refusal`,
+	read from the fetched history, no API call). The drift is `pending_template_split` on a
 	temporary detached worktree of <head>, with the merge base of <base> and
 	<head> as the base, so only drift this PR causes holds it. The PR content
 	is data only: hooks and fsmonitor are off and no PR file is run.
@@ -973,12 +1004,19 @@ def premerge_hold(git_dir: str, base: str, head: str, head_ref: str, head_repo: 
 		or not isinstance(head_ref, str) or not head_ref or len(head_ref) > 255
 		or any(not 32 < ord(char) < 127 for char in head_ref)
 		or not isinstance(head_repo, str) or len(head_repo) > 200
+		or any(not isinstance(field, str) or len(field) > 100 for field in (author_login, author_type, author_association))
 		or not isinstance(git_dir, str) or not git_dir or not Path(git_dir).is_dir()
 	):
 		return result
-	if not is_pipeline_head_ref(head_ref) and not is_foreign_head_repo(head_repo or None, repository):
-		result.update(outcome="exempt", reason="non_pipeline_branch")
-		return result
+	refusal = ""
+	if is_pipeline_head_ref(head_ref):
+		refusal = "pipeline_branch"
+	elif is_foreign_head_repo(head_repo or None, repository):
+		refusal = "foreign_head_repo"
+	elif is_bot_author(author_type or None, author_login or None):
+		refusal = "bot_author"
+	elif is_untrusted_author(author_association or None):
+		refusal = "untrusted_author"
 	try:
 		merge_base = _premerge_git(git_dir, "merge-base", base, head)
 	except (OSError, subprocess.TimeoutExpired):
@@ -996,6 +1034,24 @@ def premerge_hold(git_dir: str, base: str, head: str, head_ref: str, head_repo: 
 		return result
 	if not template_diff.stdout.strip():
 		result.update(outcome="clear", reason="no_template_change")
+		return result
+	if not refusal:
+		try:
+			commit_log = _premerge_git(git_dir, "log", "--format=%x1e%B", f"{merge_base_sha}..{head}")
+		except (OSError, subprocess.TimeoutExpired):
+			commit_log = None
+		if commit_log is None or commit_log.returncode != 0:
+			result["reason"] = "commits_unavailable"
+			return result
+		messages = commit_log.stdout.split("\x1e")[1:]
+		if len(messages) >= PREMERGE_MAX_COMMITS:
+			refusal = "pr_commits_truncated"
+		for message in messages:
+			if refusal:
+				break
+			refusal = pr_commit_subject_refusal(message.split("\n", 1)[0])
+	if not refusal:
+		result.update(outcome="exempt", reason="authorized_branch")
 		return result
 	scratch = tempfile.mkdtemp(prefix="claude-live-copy-hold.", dir=os.environ.get("RUNNER_TEMP") or None)
 	worktree = os.path.join(scratch, "tree")
@@ -1059,11 +1115,17 @@ def main(argv: list[str] | None = None) -> int:
 	premerge.add_argument("--head-ref", required=True)
 	premerge.add_argument("--head-repo", default="")
 	premerge.add_argument("--repository", required=True)
+	premerge.add_argument("--author-login", default="")
+	premerge.add_argument("--author-type", default="")
+	premerge.add_argument("--author-association", default="")
 	args = parser.parse_args(argv)
 	root = Path(args.root)
 	if args.command == "premerge-hold":
 		try:
-			hold = premerge_hold(args.git_dir, args.base, args.head, args.head_ref, args.head_repo, args.repository)
+			hold = premerge_hold(
+				args.git_dir, args.base, args.head, args.head_ref, args.head_repo, args.repository,
+				args.author_login, args.author_type, args.author_association,
+			)
 		except Exception as exc:  # noqa: BLE001 - any failure is an error outcome (fail closed)
 			hold = {"outcome": "error", "reason": f"exception_{type(exc).__name__}", "paths": [], "inherited": 0}
 		log(f"premerge_hold outcome={hold['outcome']} reason={hold['reason']} paths={len(hold['paths'])} inherited={hold['inherited']}")

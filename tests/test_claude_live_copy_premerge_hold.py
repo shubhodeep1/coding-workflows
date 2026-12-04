@@ -77,8 +77,9 @@ def _branch(root: Path, name: str) -> str:
 	return _git(root, "rev-parse", "HEAD")
 
 
-def _hold(root: Path, base: str, head: str, head_ref: str = "ai/issue-9", head_repo: str = REPO) -> dict:
-	return sync_mod.premerge_hold(str(root / ".git"), base, head, head_ref, head_repo, REPO)
+def _hold(root: Path, base: str, head: str, head_ref: str = "ai/issue-9", head_repo: str = REPO,
+		author: tuple[str, str, str] = ("alice", "User", "MEMBER")) -> dict:
+	return sync_mod.premerge_hold(str(root / ".git"), base, head, head_ref, head_repo, REPO, *author)
 
 
 def test_pipeline_pr_that_changes_only_a_template_is_held(tmp_path: Path) -> None:
@@ -108,6 +109,29 @@ def test_non_pipeline_same_repo_branch_is_exempt_without_git(tmp_path: Path) -> 
 	head = _commit(root, {TEMPLATE: "v2\n"})
 	assert _hold(root, base, head, head_ref="feature/x")["outcome"] == "exempt"
 	assert _hold(root, base, head, head_ref="feature/x", head_repo="O/R")["outcome"] == "exempt"
+
+
+def test_bot_untrusted_or_missing_author_is_held_like_the_post_merge_gate(tmp_path: Path) -> None:
+	root = _repo(tmp_path)
+	base = _git(root, "rev-parse", "HEAD")
+	_branch(root, "feature/x")
+	head = _commit(root, {TEMPLATE: "v2\n"})
+	for author in (("dependabot[bot]", "Bot", "NONE"), ("app[bot]", "User", "MEMBER"), ("mallory", "User", "CONTRIBUTOR"), ("", "", "")):
+		assert _hold(root, base, head, head_ref="feature/x", author=author)["outcome"] == "held", author
+
+
+def test_marker_or_squashed_commit_on_a_same_repo_branch_is_held(tmp_path: Path) -> None:
+	for subject in ("[ai-autofix] apply review fixes", "Port the hook (#123)"):
+		case = tmp_path / str(abs(hash(subject)))
+		case.mkdir()
+		root = _repo(case)
+		base = _git(root, "rev-parse", "HEAD")
+		_branch(root, "feature/x")
+		(root / TEMPLATE).write_text("v2\n", encoding="utf-8")
+		_git(root, "add", "-A")
+		_git(root, "commit", "-q", "-m", subject)
+		head = _git(root, "rev-parse", "HEAD")
+		assert _hold(root, base, head, head_ref="feature/x")["outcome"] == "held", subject
 
 
 def test_foreign_head_repository_is_held_like_the_post_merge_gate(tmp_path: Path) -> None:
@@ -201,6 +225,14 @@ def test_provenance_helpers_are_the_gate_rule() -> None:
 	authorization = source[source.index("def _commit_authorization("):source.index("def _classify_paths(")]
 	assert "is_pipeline_head_ref(head[\"ref\"])" in authorization
 	assert "is_foreign_head_repo(head_repo[\"full_name\"], repository)" in authorization
+	assert "is_bot_author(user.get(\"type\"), user[\"login\"])" in authorization
+	assert "is_untrusted_author(association)" in authorization
+	assert "pr_commit_subject_refusal(pr_subject)" in authorization
+	assert sync_mod.is_bot_author("Bot", "x") and sync_mod.is_bot_author("User", "x[bot]") and not sync_mod.is_bot_author("User", "x")
+	assert sync_mod.is_untrusted_author("NONE") and not sync_mod.is_untrusted_author("OWNER")
+	assert sync_mod.pr_commit_subject_refusal("[judge-fix] x") == "pr_commit_marker"
+	assert sync_mod.pr_commit_subject_refusal("Fix (#12)") == "squashed_pr_commit"
+	assert sync_mod.pr_commit_subject_refusal("Fix things") == ""
 
 
 def test_pending_template_split_matches_pending_template_paths(tmp_path: Path, monkeypatch) -> None:
@@ -300,6 +332,7 @@ def _run_lib(tmp_path: Path, body: str, *, server: Path | None, head: str, files
 	(fake_dir / "pull.json").write_text(json.dumps({
 		"state": "open", "head": {"sha": head, "ref": "ai/issue-9", "repo": {"full_name": REPO}},
 		"base": {"ref": "main"}, "auto_merge": {"merge_method": "squash"}, "labels": [{"name": "ai:merge-lease-wait"}],
+		"user": {"login": "alice", "type": "User"}, "author_association": "MEMBER",
 	}), encoding="utf-8")
 	(fake_dir / "comments.json").write_text(json.dumps(comments or []), encoding="utf-8")
 	script = tmp_path / "run.sh"
@@ -312,7 +345,8 @@ def _run_lib(tmp_path: Path, body: str, *, server: Path | None, head: str, files
 	)
 	env = {**_git_env(), "PATH": f"{bin_dir}:{os.environ['PATH']}", "FAKE_GH_DIR": str(fake_dir), "GITHUB_REPOSITORY": REPO,
 		"GITHUB_SERVER_URL": f"file://{server}" if server else "file:///nonexistent", "RUNNER_TEMP": str(tmp_path),
-		"PR_BASE_FRESHNESS_PR_PATHS_FOR": "7", "PR_BASE_FRESHNESS_PR_PATHS": files, "PYTHONDONTWRITEBYTECODE": "1"}
+		"PR_BASE_FRESHNESS_PR_PATHS_FOR": "7", "PR_BASE_FRESHNESS_PR_PATHS": files, "PYTHONDONTWRITEBYTECODE": "1",
+		"CLAUDE_LIVE_COPY_PREMERGE_HOLD_REPOSITORY": REPO}
 	env.pop("CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED", None)
 	env.update(env_extra or {})
 	proc = subprocess.run(["bash", str(script)], capture_output=True, text=True, env=env, timeout=120, check=False)
@@ -354,7 +388,9 @@ def test_apply_writes_nothing_new_when_the_latch_for_this_head_exists(tmp_path: 
 		"body": f"held\n\n<!-- ai:claude-live-copy-premerge-hold:v1 pr=7 head={head} -->"}
 	result = _run_lib(tmp_path, HOLD_CALL.format(mode="apply", head=head), server=server, head=head, comments=[latch])
 	assert "rc=1 outcome=held" in result["stdout"]
-	assert result["writes"] == []
+	# No second comment, label or operator step; auto-merge that is still on
+	# is withdrawn again (GitHub auto-merge bypasses the lease).
+	assert result["writes"] == ["disable_auto"]
 	# A second call in the same process is served from the cache.
 	result2_body = HOLD_CALL.format(mode="apply", head=head) * 2
 	shutil.rmtree(tmp_path / "lib"); shutil.rmtree(tmp_path / "fake"); shutil.rmtree(tmp_path / "bin")
@@ -421,6 +457,29 @@ def test_unreadable_file_list_fails_open_like_the_lease(tmp_path: Path) -> None:
 	assert "rc=0 outcome=skipped reason=paths_unreadable" in result["stdout"]
 
 
+def test_other_repositories_are_exempt_without_any_read(tmp_path: Path) -> None:
+	head = "c" * 40
+	body = "_merge_lease_pr_paths() { echo READ >> \"${FAKE_GH_DIR}/reads.log\"; return 1; }\n" + HOLD_CALL.format(mode="apply", head=head)
+	result = _run_lib(tmp_path, body, server=None, head=head, env_extra={"CLAUDE_LIVE_COPY_PREMERGE_HOLD_REPOSITORY": "shubhodeep1/coding-workflows"})
+	assert "rc=0 outcome=exempt reason=not_sync_repository" in result["stdout"]
+	assert result["calls"] == [] and not (tmp_path / "fake" / "reads.log").exists()
+
+
+def test_base_far_ahead_of_the_fork_point_is_fetched_deeper(tmp_path: Path) -> None:
+	root = _repo(tmp_path)
+	_branch(root, "ai/issue-9")
+	head = _commit(root, {TEMPLATE: "v2\n"})
+	_git(root, "checkout", "-q", "main")
+	for index in range(205):
+		_git(root, "commit", "-q", "--allow-empty", "-m", f"main {index}")
+	server = tmp_path / "server"
+	(server / "o").mkdir(parents=True)
+	_git(tmp_path, "clone", "-q", "--bare", str(root), str(server / "o" / "r.git"))
+	_git(server / "o" / "r.git", "update-ref", "refs/pull/7/head", head)
+	result = _run_lib(tmp_path, HOLD_CALL.format(mode="check", head=head), server=server, head=head)
+	assert "rc=1 outcome=held reason=template_ahead_of_live_copy" in result["stdout"], result["stderr"]
+
+
 def test_missing_helper_is_unknown(tmp_path: Path) -> None:
 	server, head = _origin(tmp_path)
 	result = _run_lib(tmp_path, HOLD_CALL.format(mode="apply", head=head), server=server, head=head, with_helper=False)
@@ -485,10 +544,25 @@ def test_final_ci_resume_drops_a_held_pr_and_defers_an_unknown_one() -> None:
 
 
 def test_switch_is_wired_into_every_lease_and_latch_env_block() -> None:
+	switch = "CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED: ${{ vars.CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED || 'true' }}"
+	anchors = ("MERGE_LEASE_ENABLED: ${{ vars.", "NEEDS_HUMAN_HEAD_LATCH_AUTO_RELEASE_ENABLED: ${{ vars.")
 	for name in ("orchestrate_poll.yml", "cancel_on_pr_close.yml", "review_autofix.yml"):
-		text = (REPO_ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8")
-		expected = text.count("MERGE_LEASE_ENABLED: ${{ vars.") + text.count("NEEDS_HUMAN_HEAD_LATCH_AUTO_RELEASE_ENABLED: ${{ vars.")
-		assert text.count("CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED: ${{ vars.CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED || 'true' }}") == expected, name
+		lines = (REPO_ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8").splitlines()
+		blocks = 0
+		for index, line in enumerate(lines):
+			if line.strip() != "env:":
+				continue
+			indent = len(line) - len(line.lstrip())
+			block = []
+			for following in lines[index + 1:]:
+				if following.strip() and len(following) - len(following.lstrip()) <= indent:
+					break
+				block.append(following.strip())
+			if any(entry.startswith(anchors) for entry in block):
+				blocks += 1
+				# Exactly one switch per env mapping (a duplicate key fails yamllint).
+				assert block.count(switch) == 1, (name, index + 1)
+		assert blocks, name
 	for name in ("orchestrate_poll.yml", "cancel_on_pr_close.yml"):
 		text = (REPO_ROOT / ".github" / "workflows" / name).read_text(encoding="utf-8")
 		assert "for helper in review_merge_train.sh label_helpers.sh pr_checks_lib.sh; do" in text

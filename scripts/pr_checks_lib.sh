@@ -5260,7 +5260,8 @@ _merge_lease_pr_paths()
 # the operator-step entry `claude-live-copy-pr-<n>`. The poller's
 # release_head_bound_needs_human_latches removes the label once a later head
 # is clear. CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED=false|0|no|off turns the
-# hold off (no API call).
+# hold off (no API call). Outside CLAUDE_LIVE_COPY_PREMERGE_HOLD_REPOSITORY
+# (default shubhodeep1/coding-workflows) the result is exempt with no API call.
 # API (§14): a PR's paths are read at most once per process
 # (_claude_live_copy_hold_pr_paths: the merge train's _MT_FILES_CACHE when the
 # train is loaded, else _merge_lease_pr_paths, which reuses the freshness
@@ -5314,13 +5315,19 @@ _claude_live_copy_hold_log()
 	echo "CLAUDE_LIVE_COPY_PREMERGE_HOLD pr=$1 head=${2:0:12} mode=$3 paths=$4 inherited=$5 outcome=$6 reason=$7" >&2
 }
 
-# `_claude_live_copy_hold_eval <pr> <head> <base_ref> <head_ref> <head_repo>`:
+# `_claude_live_copy_hold_eval <pr> <head> <base_ref> <head_ref> <head_repo>
+# [<author_login> <author_type> <author_association>]`:
 # fetch the PR head and base into a private bare repository and run the
 # premerge-hold helper. Sets the CLAUDE_LIVE_COPY_HOLD_* variables; returns
 # as _claude_live_copy_premerge_hold. The repository is removed on return.
+# When the depth-200 histories do not meet (helper reason
+# merge_base_unavailable), both refs are fetched once more at depth 2000 and
+# the helper runs a second time, so a PR far behind its base is not stuck at
+# unknown.
 _claude_live_copy_hold_eval()
 {
 	local ce_pr="$1" ce_head="$2" ce_base="$3" ce_head_ref="$4" ce_head_repo="$5"
+	local ce_author_login="${6:-}" ce_author_type="${7:-}" ce_author_association="${8:-}" ce_attempt
 	local ce_repo="${PR_CHECKS_REPOSITORY:-${GITHUB_REPOSITORY:-}}" ce_server="${GITHUB_SERVER_URL:-https://github.com}"
 	local ce_script ce_dir="" ce_fetched="" ce_base_sha="" ce_json="" ce_rc=0 ce_outcome ce_reason ce_path
 	ce_script="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)/sync_claude_live_copies.py"
@@ -5364,9 +5371,26 @@ _claude_live_copy_hold_eval()
 		CLAUDE_LIVE_COPY_HOLD_REASON="base_unavailable"
 		return 2
 	fi
-	ce_json="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY PYTHONDONTWRITEBYTECODE=1 \
-		timeout 120 python3 "${ce_script}" premerge-hold --git-dir "${ce_dir}" --base "${ce_base_sha}" --head "${ce_head}" \
-		--head-ref "${ce_head_ref}" --head-repo "${ce_head_repo}" --repository "${ce_repo}" 2>/dev/null)" || ce_rc=$?
+	for ce_attempt in 1 2; do
+		ce_rc=0
+		ce_json="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY PYTHONDONTWRITEBYTECODE=1 \
+			timeout 120 python3 "${ce_script}" premerge-hold --git-dir "${ce_dir}" --base "${ce_base_sha}" --head "${ce_head}" \
+			--head-ref "${ce_head_ref}" --head-repo "${ce_head_repo}" --repository "${ce_repo}" \
+			--author-login "${ce_author_login}" --author-type "${ce_author_type}" --author-association "${ce_author_association}" 2>/dev/null)" || ce_rc=$?
+		[ "${ce_attempt}" = "1" ] || break
+		[ "$(jq -r 'if type == "object" then (.reason // "") else "" end' <<< "${ce_json}" 2>/dev/null || true)" = "merge_base_unavailable" ] || break
+		# One bounded deeper fetch; a failure keeps the first (unknown) result.
+		_pr_mt_git_fetch 180 --quiet --no-tags --no-write-fetch-head --depth=2000 origin \
+			"+refs/pull/${ce_pr}/head:refs/claude-live-copy-hold/head" \
+			"+refs/heads/${ce_base}:refs/claude-live-copy-hold/base" >/dev/null 2>&1 || break
+		ce_fetched="$(git --git-dir="${ce_dir}" rev-parse --verify --quiet 'refs/claude-live-copy-hold/head^{commit}' 2>/dev/null || true)"
+		ce_base_sha="$(git --git-dir="${ce_dir}" rev-parse --verify --quiet 'refs/claude-live-copy-hold/base^{commit}' 2>/dev/null || true)"
+		if [ "${ce_fetched}" != "${ce_head}" ] || ! [[ "${ce_base_sha}" =~ ^[0-9a-f]{40}$ ]]; then
+			rm -rf -- "${ce_dir}"
+			CLAUDE_LIVE_COPY_HOLD_REASON="head_moved"
+			return 2
+		fi
+	done
 	rm -rf -- "${ce_dir}"
 	ce_outcome="$(jq -r 'if type == "object" then (.outcome // "") else "" end' <<< "${ce_json}" 2>/dev/null || true)"
 	ce_reason="$(jq -r 'if type == "object" then (.reason // "") else "" end' <<< "${ce_json}" 2>/dev/null || true)"
@@ -5425,6 +5449,17 @@ _claude_live_copy_premerge_hold_apply()
 	if jq -e --arg m "${ca_marker}" 'any(.[]; type == "object"
 		and ((((.user.login // "") | test("\\[bot\\]$")) or ((.author_association // "") | IN("OWNER", "MEMBER", "COLLABORATOR"))))
 		and ((.body // "") | contains($m)))' >/dev/null 2>&1 <<< "${ca_comments}"; then
+		# The comment alone does not prove the rest landed: auto-merge that is
+		# still on (from this call's pulls/<n> read, no extra read) is withdrawn
+		# again, since GitHub auto-merge never passes through the merge lease.
+		# A missing ai:needs-human is not re-added here: a label added later
+		# than 30 minutes after the comment would not bind to the latch, so the
+		# poller could never release it; the lease and final-CI checks hold
+		# the PR without the label.
+		if [ "${ca_auto_merge}" = "true" ]; then
+			gh_retry gh pr merge "${ca_pr}" --repo "${ca_repo}" --disable-auto >/dev/null 2>&1 \
+				|| echo "::warning::CLAUDE_LIVE_COPY_PREMERGE_HOLD pr=${ca_pr} outcome=auto_merge_withdraw_failed"
+		fi
 		echo "CLAUDE_LIVE_COPY_PREMERGE_HOLD pr=${ca_pr} head=${ca_head:0:12} mode=apply outcome=already_applied reason=latch_present" >&2
 		return 0
 	fi
@@ -5470,6 +5505,8 @@ ${ca_marker}"
 			echo "::warning::CLAUDE_LIVE_COPY_PREMERGE_HOLD pr=${ca_pr} outcome=operator_step_failed (the hold comment on the PR carries the same steps)"
 		fi
 		rm -f -- "${ca_steps_file}"
+	else
+		echo "::warning::CLAUDE_LIVE_COPY_PREMERGE_HOLD pr=${ca_pr} outcome=operator_step_failed reason=steps_unavailable (the hold comment on the PR carries the same steps)"
 	fi
 	echo "CLAUDE_LIVE_COPY_PREMERGE_HOLD pr=${ca_pr} head=${ca_head:0:12} mode=apply paths=${ca_count} outcome=applied reason=latch_posted" >&2
 	return 0
@@ -5495,6 +5532,17 @@ _claude_live_copy_premerge_hold()
 		CLAUDE_LIVE_COPY_HOLD_REASON="invalid_input"
 		_claude_live_copy_hold_log "${ch_pr:-?}" "${ch_head:-?}" "${ch_mode}" 0 0 unknown invalid_input
 		return 2
+	fi
+	# Only the repository whose post-merge sync (sync-claude-live-copies.yml,
+	# not shipped to consumers) holds the copy-back can go red this way, so
+	# every other repository is exempt before any API read (§14).
+	# CLAUDE_LIVE_COPY_PREMERGE_HOLD_REPOSITORY (default
+	# shubhodeep1/coding-workflows; `*` = every repository) names it.
+	if [ "${CLAUDE_LIVE_COPY_PREMERGE_HOLD_REPOSITORY:-shubhodeep1/coding-workflows}" != "*" ] \
+		&& [ "$(printf '%s' "${CLAUDE_LIVE_COPY_PREMERGE_HOLD_REPOSITORY:-shubhodeep1/coding-workflows}" | tr '[:upper:]' '[:lower:]')" != "$(printf '%s' "${ch_repo}" | tr '[:upper:]' '[:lower:]')" ]; then
+		CLAUDE_LIVE_COPY_HOLD_OUTCOME="exempt"
+		CLAUDE_LIVE_COPY_HOLD_REASON="not_sync_repository"
+		return 0
 	fi
 	ch_key="${ch_pr}:${ch_head}"
 	if [ -n "${_CLAUDE_LIVE_COPY_HOLD_CACHE[${ch_key}]+set}" ]; then
@@ -5528,6 +5576,7 @@ _claude_live_copy_premerge_hold()
 		elif ! ch_pull="$(gh_retry _safe_gh_jq "repos/${ch_repo}/pulls/${ch_pr}" 2>/dev/null)" \
 			|| ! ch_pull="$(jq -c 'if type == "object" then {state: (.state // ""), head: (.head.sha // ""), ref: (.head.ref // ""),
 				head_repo: (.head.repo.full_name // ""), base: (.base.ref // ""), auto_merge: (.auto_merge != null),
+				user_login: (.user.login // ""), user_type: (.user.type // ""), author_association: (.author_association // ""),
 				labels: ([.labels[]? | if type == "object" then (.name // "") else . end] | join(","))} else error("not an object") end' <<< "${ch_pull}" 2>/dev/null)"; then
 			ch_rc=2
 			CLAUDE_LIVE_COPY_HOLD_OUTCOME="unknown"
@@ -5547,7 +5596,8 @@ _claude_live_copy_premerge_hold()
 			ch_labels="$(jq -r '.labels' <<< "${ch_pull}")"
 			# The PR's own base wins over the caller's (a retargeted PR).
 			ch_base="$(jq -r '.base' <<< "${ch_pull}")"
-			_claude_live_copy_hold_eval "${ch_pr}" "${ch_head}" "${ch_base}" "${ch_head_ref}" "${ch_head_repo}" || ch_rc=$?
+			_claude_live_copy_hold_eval "${ch_pr}" "${ch_head}" "${ch_base}" "${ch_head_ref}" "${ch_head_repo}" \
+				"$(jq -r '.user_login' <<< "${ch_pull}")" "$(jq -r '.user_type' <<< "${ch_pull}")" "$(jq -r '.author_association' <<< "${ch_pull}")" || ch_rc=$?
 			[ "${ch_rc}" -eq 2 ] && CLAUDE_LIVE_COPY_HOLD_OUTCOME="unknown"
 		fi
 		_CLAUDE_LIVE_COPY_HOLD_CACHE[${ch_key}]="$(jq -cn --arg rc "${ch_rc}" --arg outcome "${CLAUDE_LIVE_COPY_HOLD_OUTCOME}" \
@@ -6899,7 +6949,9 @@ _merge_lease_gate()
 	# behind (or whose check failed) waits, labelled like the final_ci_pending
 	# wait, in update and merge mode, before any record read: it never takes
 	# or uses a lease slot. Check mode only; the tick (apply mode) posts the
-	# visible hold. No API call for a PR that changes no template.
+	# visible hold. Outside the sync repository no API call; inside it, the
+	# PR's file list (reused from the freshness check or the train when they
+	# already read it, else one pulls/<n>/files read per PR per process).
 	if declare -F _claude_live_copy_premerge_hold >/dev/null 2>&1; then
 		local lease_hold_rc=0
 		_claude_live_copy_premerge_hold check "${lease_pr}" "${lease_head}" "${lease_base}" || lease_hold_rc=$?

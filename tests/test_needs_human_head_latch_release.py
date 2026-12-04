@@ -888,3 +888,16 @@ def test_claude_live_copy_release_marker_is_honoured(tmp_path: Path) -> None:
 	# already_released, not later_needs_human_comment.
 	assert "reason=already_released latch=claude_live_copy_premerge_cleared" in result["stdout"]
 
+
+def test_claude_live_copy_latch_held_on_two_heads_is_released_once_clear(tmp_path: Path) -> None:
+	# Head A is held (comment + label), head D is held again (a second comment,
+	# no new label event), head B is clear: the label binds to the first latch.
+	mid_head = "d" * 40
+	comments = [_claude_hold_comment(), _claude_hold_comment(head=mid_head, created_at="2026-11-20T13:00:00Z")]
+	result = _run(tmp_path, comments=comments, prelude=_claude_prelude(tmp_path, 0))
+	assert result["rc"] == 0, result["stderr"]
+	assert result["deleted"] == ["5 ai:needs-human"], result["stdout"]
+	assert f"reason=claude_live_copy_premerge_cleared pr=5 head={NEW_HEAD}" in result["posted"][0]["body"]
+	assert _step_log(tmp_path) == [
+		f"done --repo {REPO} --key claude-live-copy-pr-5 --head {NEW_HEAD} --reason claude_live_copy_premerge_cleared"
+	]
