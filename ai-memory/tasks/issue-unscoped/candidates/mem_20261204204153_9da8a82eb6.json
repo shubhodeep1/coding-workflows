@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Fix the broker comment. Change the comment in `tools/claude-pool-broker/src/index.ts:32-34`: since plan item 3e a 503 refuses the role under the `capacity` policy, so the comment no longer matches what clients do.\" (issue #10527, suggested fix item 3)\n  expected_change_site: tools/claude-pool-broker/src/index.ts (header comment at lines 35-37)\n  confidence=[5]\n  flagged_by: [minimax_minimax-m3]\n  EVIDENCE: No diff hunk in tools/claude-pool-broker/src/index.ts; the file is not in pr_changed_files.txt. The PR description defers it under ai:partial-delivery:v1, and the issue's ai:workflow-heal-scope:v1 paths= marker does not list the file. Severity NIT.\n- requirement: \"Record in the PR that you ran it both ways.\" (issue #10527, Fix constraints)\n  expected_change_site: PR description Acceptance table\n  confidence=[4]\n  flagged_by: [minimax_minimax-m3]\n  EVIDENCE: The Acceptance table still shows all three rows as `not run` (test_broker_retry_recovers_after_503, test_broker_retry_gives_up_after_three_503, tests/test_claude_pool_token.py). The runs are recorded only in PR comment 7410847177. Severity NIT.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\nTASK_GAP:\n- Requirement: \"Fix the broker comment. Change the comment in `tools/claude-pool-broker/src/index.ts:32-34`: since plan item 3e a 503 refuses the role under the `capacity` policy, so the comment no longer matches what clients do.\" (issue #10527, suggested fix item 3)\n  Expected change site: tools/claude-pool-broker/src/index.ts, header comment at lines 35-37\n  Evidence of absence: No diff hunk in that file. The PR description declares it deferred under ai:partial-delivery:v1, and the issue's ai:workflow-heal-scope:v1 paths= marker does not list it.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n- Requirement: \"Record in the PR that you ran it both ways.\" (issue #10527, Fix constraints)\n  Expected change site: PR description Acceptance table\n  Evidence of absence: All three rows still read `not run`. The runs are recorded in PR comment 7410847177, not in the PR body.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "0149d0764c9045e2fa618a369b522b1080a17115efc5a8c613637c38c50a16ce",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10639,
+    "run_id": "47415712327",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47415712327",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261204204153_9da8a82eb6",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10639,
+    "run_id": "47415712327"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-04T20:41:53Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
