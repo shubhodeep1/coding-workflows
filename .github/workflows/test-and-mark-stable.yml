@@ -2944,7 +2944,7 @@ jobs:
     # plus three independent 1500s dispatch rate-limit caps (issue #10205)
     # = 4500s, so 8520s + 4500s = 13020s (217m); step limits
     # 119 + 37 + 67 = 223m; the analyser steps below have no step limit,
-    # so the DEADLINE-plus-cap sum (217m) is what fits the 240m cap.
+    # so the DEADLINE-plus-cap sum (217m) is what fits the 263m cap.
     # The validation-refresh watch covers that workflow's whole 60-minute
     # `refresh` job budget (run 39694107256 timed out after 40m on a run
     # that was still in_progress) plus a 1800s runner-queue allowance
@@ -2955,7 +2955,7 @@ jobs:
     # up to wait_for_completion_secs=120s and then runs an OpenRouter
     # call; log1 of run #25200117236 observed ~40s per phase, so 3
     # phases under OpenRouter latency variance can plausibly reach
-    # 6–9m), runner queueing, and step setup. Cap at 240m so a runaway
+    # 6–9m), runner queueing, and step setup. Cap at 263m so a runaway
     # validation-refresh / update_workflows / memory_maintenance can
     # still be killed within a sensible budget. Down from 360m before
     # the workflow-log-analysis split-out.
