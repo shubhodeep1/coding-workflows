@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/persist_postmerge_verify.py:394-413 | severity=high | confidence=5\n  flagged_by: [google_gemini-3_1-flash-lite]\n  PROBLEM: inherited_job requires every failed merge-run job to have also failed on the parent, so an unrelated new failure in another job leg makes an inherited tracked failure grade as 'recurred' and reopens the issue.\n  WHY: Unnecessary issue reopens. The reviewer rated it MAJOR; the other reviewers raised the same behavior only as a task gap.\n- scripts/persist_postmerge_verify.py:408 | severity=low | confidence=2\n  flagged_by: [google_gemini-3_1-flash-lite]\n  PROBLEM: With no job named in the marker, splitting the name at \" (\" lets a leg like 'build (a)' match a parent leg such as 'build (b)'.\n  WHY: A new failure in one matrix leg can be graded 'inherited' when a different leg of the same matrix failed on the parent. The reviewer rated it NIT.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Take the failing job from job_verdict, or the first failed job when the marker names none. If the same job also failed on the parent run, return inherited.\"\n  expected_change_site: scripts/persist_postmerge_verify.py, inherited_job (no-named-job branch)\n  confidence=5\n  flagged_by: [google_gemini-3_1-flash-lite, minimax_minimax-m3, openai_gpt-6-luna]\n  EVIDENCE: inherited_job (lines 411-418) iterates over every failed merge-run job and returns \"\" (forcing recurred) if any one did not also fail on the parent, instead of checking only the first failed job, tests/test_persist_postmerge_verify.py:725-729 (test_check_inherited_without_job_requires_every_failed_job_on_parent) codifies the stricter behavior, agents fragment and changelog document it as intentional\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- scripts/persist_postmerge_verify.py:394-413 | severity=high | confidence=5\n  PROBLEM: inherited_job requires every failed merge-run job to have also failed on the parent, so an unrelated new failure in another job leg makes an inherited tracked failure grade as 'recurred' and reopens the issue.\n  WHY: Unnecessary issue reopens. The reviewer rated it MAJOR.\n- scripts/persist_postmerge_verify.py:408 | severity=low | confidence=2\n  PROBLEM: With no job named in the marker, splitting the name at \" (\" lets a leg like 'build (a)' match a parent leg such as 'build (b)'.\n  WHY: A new failure in one matrix leg can be graded 'inherited' when a different leg of the same matrix failed on the parent. The reviewer rated it NIT.\n- TASK_GAP: Requirement: \"Take the failing job from job_verdict, or the first failed job when the marker names none. If the same job also failed on the parent run, return inherited.\"\n  Expected change site: scripts/persist_postmerge_verify.py, inherited_job\n  Evidence of absence: The implementation iterates over all failed jobs of the merge run and requires all of them to have failed on the parent, so it does not identify whether the primary failing job was inherited.\n  severity=high | confidence=5\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- TASK_GAP: Requirement: \"Take the failing job from `job_verdict`, or the first failed job when the marker names none. If the same job also failed on the parent run, return a new outcome `inherited`.\"\n  Expected change site: `scripts/persist_postmerge_verify.py`, `inherited_job` (no-named-job branch)\n  Evidence of absence: At lines 411-418, inherited_job returns \"\" (forcing recurred) if any single failed job did not also fail on the parent. tests/test_persist_postmerge_verify.py:725-729 codifies this stricter behavior, and the agents fragment and changelog document it, so the deviation from the issue's \"first failed job\" wording is conscious.\n  severity=high | confidence=5\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP: Requirement: \"Take the failing job from `job_verdict`, or the first failed job when the marker names none. If the same job also failed on the parent run, return `inherited`.\"\n  Expected change site: `scripts/persist_postmerge_verify.py`, `inherited_job`.\n  Evidence of absence: inherited_job checks every failed merge-run job and returns no match if any one did not also fail on the parent (lines 411-418). The test at tests/test_persist_postmerge_verify.py:725-729 codifies this. When the first failed job is inherited but a later one is new, the result is recurred instead of inherited.\n  severity=high | confidence=5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "8a2a04f19a6b498d22eb79aa8d5cbca98f70ba5a6cb6d28a87f1bbdf3edc20c4",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10684,
+    "run_id": "47420817115",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47420817115",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261204211234_cdb981f4f7",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10684,
+    "run_id": "47420817115"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-04T21:12:34Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
