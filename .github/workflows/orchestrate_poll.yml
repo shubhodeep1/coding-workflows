@@ -304,6 +304,18 @@ jobs:
               echo "::notice::Optional support script ${helper} not found in shubhodeep1/coding-workflows@${SCRIPT_REF}; merge-train release will be skipped this tick."
             fi
           done
+          # Pre-merge .claude live-copy hold (issue #10612): the helpers
+          # pr_checks_lib.sh runs next to itself; best-effort, the hold reports
+          # helper_unavailable without them.
+          for helper in sync_claude_live_copies.py operator_step_issue.py comment_signature.py; do
+            src=".codex-workflow-src/scripts/${helper}"
+            if [ ! -f "${src}" ] && [ -f ".codex-workflow-src-main/scripts/${helper}" ]; then
+              src=".codex-workflow-src-main/scripts/${helper}"
+            fi
+            if [ -f "${src}" ]; then
+              install -m 0755 "${src}" "scripts/${helper}"
+            fi
+          done
 
       - name: Install gh call counter
         # Issue #9887: count this job's own gh calls for the GH_PAT_BUDGET end
@@ -331,6 +343,8 @@ jobs:
           AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           MERGE_TRAIN_ENABLED: ${{ vars.MERGE_TRAIN_ENABLED || 'true' }}
+          # Pre-merge .claude live-copy hold (issue #10612; scripts/pr_checks_lib.sh).
+          CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED: ${{ vars.CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED || 'true' }}
           MERGE_LEASE_ENABLED: ${{ vars.MERGE_LEASE_ENABLED || 'true' }}
           MERGE_LEASE_TTL_MINUTES: ${{ vars.MERGE_LEASE_TTL_MINUTES || '480' }}
           MERGE_LEASE_WAIT_LABEL: ${{ vars.MERGE_LEASE_WAIT_LABEL || 'ai:merge-lease-wait' }}
@@ -1661,6 +1675,8 @@ jobs:
           ORCH_IMPLEMENTS_MARKER_ENABLED: ${{ vars.ORCH_IMPLEMENTS_MARKER_ENABLED || 'true' }}
           PREPUSH_TEST_GATE_MODE: ${{ vars.PREPUSH_TEST_GATE_MODE || 'repair' }}
           NEEDS_HUMAN_DIGEST_ENABLED: ${{ vars.NEEDS_HUMAN_DIGEST_ENABLED || 'true' }}
+          # Pre-merge .claude live-copy hold (issue #10612; scripts/pr_checks_lib.sh).
+          CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED: ${{ vars.CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED || 'true' }}
           # PR #9839: release a PR's head-bound ai:needs-human latch once its head moved; false turns it off.
           NEEDS_HUMAN_HEAD_LATCH_AUTO_RELEASE_ENABLED: ${{ vars.NEEDS_HUMAN_HEAD_LATCH_AUTO_RELEASE_ENABLED || 'true' }}
           UNBLOCK_MAX_ROUNDS_PER_ITEM: ${{ vars.UNBLOCK_MAX_ROUNDS_PER_ITEM || '3' }}
@@ -1766,6 +1782,8 @@ jobs:
           QUEUE_BACKPRESSURE_STATE_FILE: ${{ runner.temp }}/queue-backpressure-state/state.json
           # Merge-base freshness gate (scripts/pr_checks_lib.sh, Q35: A).
           MERGE_BASE_FRESHNESS_ENABLED: ${{ vars.MERGE_BASE_FRESHNESS_ENABLED || 'true' }}
+          # Pre-merge .claude live-copy hold (issue #10612; scripts/pr_checks_lib.sh).
+          CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED: ${{ vars.CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED || 'true' }}
           MERGE_LEASE_ENABLED: ${{ vars.MERGE_LEASE_ENABLED || 'true' }}
           MERGE_LEASE_TTL_MINUTES: ${{ vars.MERGE_LEASE_TTL_MINUTES || '480' }}
           MERGE_LEASE_WAIT_LABEL: ${{ vars.MERGE_LEASE_WAIT_LABEL || 'ai:merge-lease-wait' }}
@@ -1972,6 +1990,8 @@ jobs:
           ORCH_IMPLEMENTS_MARKER_ENABLED: ${{ vars.ORCH_IMPLEMENTS_MARKER_ENABLED || 'true' }}
           PREPUSH_TEST_GATE_MODE: ${{ vars.PREPUSH_TEST_GATE_MODE || 'repair' }}
           NEEDS_HUMAN_DIGEST_ENABLED: ${{ vars.NEEDS_HUMAN_DIGEST_ENABLED || 'true' }}
+          # Pre-merge .claude live-copy hold (issue #10612; scripts/pr_checks_lib.sh).
+          CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED: ${{ vars.CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED || 'true' }}
           # PR #9839: release a PR's head-bound ai:needs-human latch once its head moved; false turns it off.
           NEEDS_HUMAN_HEAD_LATCH_AUTO_RELEASE_ENABLED: ${{ vars.NEEDS_HUMAN_HEAD_LATCH_AUTO_RELEASE_ENABLED || 'true' }}
           UNBLOCK_MAX_ROUNDS_PER_ITEM: ${{ vars.UNBLOCK_MAX_ROUNDS_PER_ITEM || '3' }}
@@ -2068,6 +2088,8 @@ jobs:
           QUEUED_RUN_ZOMBIE_MINUTES: ${{ vars.QUEUED_RUN_ZOMBIE_MINUTES || '1440' }}
           QUEUE_BACKPRESSURE_STATE_FILE: ${{ runner.temp }}/queue-backpressure-state/state.json
           MERGE_BASE_FRESHNESS_ENABLED: ${{ vars.MERGE_BASE_FRESHNESS_ENABLED || 'true' }}
+          # Pre-merge .claude live-copy hold (issue #10612; scripts/pr_checks_lib.sh).
+          CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED: ${{ vars.CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED || 'true' }}
           MERGE_LEASE_ENABLED: ${{ vars.MERGE_LEASE_ENABLED || 'true' }}
           MERGE_LEASE_TTL_MINUTES: ${{ vars.MERGE_LEASE_TTL_MINUTES || '480' }}
           MERGE_LEASE_WAIT_LABEL: ${{ vars.MERGE_LEASE_WAIT_LABEL || 'ai:merge-lease-wait' }}
@@ -2213,6 +2235,8 @@ jobs:
           ALERT_MSG_LEVEL: ${{ env.ALERT_MSG_LEVEL || vars.ALERT_MSG_LEVEL || 'WARNING' }}
           UNBLOCK_JUDGE_ENABLED: ${{ vars.UNBLOCK_JUDGE_ENABLED || 'true' }}
           NEEDS_HUMAN_DIGEST_ENABLED: ${{ vars.NEEDS_HUMAN_DIGEST_ENABLED || 'true' }}
+          # Pre-merge .claude live-copy hold (issue #10612; scripts/pr_checks_lib.sh).
+          CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED: ${{ vars.CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED || 'true' }}
           # PR #9839: release a PR's head-bound ai:needs-human latch once its head moved; false turns it off.
           NEEDS_HUMAN_HEAD_LATCH_AUTO_RELEASE_ENABLED: ${{ vars.NEEDS_HUMAN_HEAD_LATCH_AUTO_RELEASE_ENABLED || 'true' }}
           UNBLOCK_MAX_ROUNDS_PER_ITEM: ${{ vars.UNBLOCK_MAX_ROUNDS_PER_ITEM || '3' }}
@@ -2282,6 +2306,8 @@ jobs:
           STALL_THRESHOLD_MINUTES: ${{ vars.STALL_THRESHOLD_MINUTES || '120' }}
           REVIEW_RUN_MAX_RUNTIME_MINUTES: ${{ vars.REVIEW_RUN_MAX_RUNTIME_MINUTES || '250' }}
           MERGE_BASE_FRESHNESS_ENABLED: ${{ vars.MERGE_BASE_FRESHNESS_ENABLED || 'true' }}
+          # Pre-merge .claude live-copy hold (issue #10612; scripts/pr_checks_lib.sh).
+          CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED: ${{ vars.CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED || 'true' }}
           MERGE_LEASE_ENABLED: ${{ vars.MERGE_LEASE_ENABLED || 'true' }}
           MERGE_LEASE_TTL_MINUTES: ${{ vars.MERGE_LEASE_TTL_MINUTES || '480' }}
           MERGE_LEASE_WAIT_LABEL: ${{ vars.MERGE_LEASE_WAIT_LABEL || 'ai:merge-lease-wait' }}

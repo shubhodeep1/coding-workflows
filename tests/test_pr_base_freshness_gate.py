@@ -113,7 +113,10 @@ class FreshnessOutcomes(unittest.TestCase):
 		rc, out, calls = _gate(compare_json=_compare(0, []), pr_files_json=_pr_files(["a.py"]))
 		self.assertEqual(rc, 0)
 		self.assertIn("outcome=fresh", out)
-		self.assertFalse(any("/files" in c for c in calls), "no PR-files read when the base did not move")
+		# Issue #10612: the freshness check itself reads no PR files here; the one
+		# read left is the merge gate's `.claude` live-copy hold (it must know
+		# whether the PR changes a template), made once per PR per process.
+		self.assertLessEqual(sum("/files" in c for c in calls), 1, "no PR-files read when the base did not move")
 		self.assertFalse(any("/update-branch" in c for c in calls))
 
 	def test_base_commits_on_other_files_are_clean_and_merge(self) -> None:
@@ -152,7 +155,10 @@ class FreshnessOutcomes(unittest.TestCase):
 		rc, out, calls = _gate(compare_json=_compare(40, [f"f{i}.py" for i in range(300)]), pr_files_json=_pr_files(["zzz.py"]))
 		self.assertEqual(rc, 1)
 		self.assertIn("reason=base_diff_truncated", out)
-		self.assertFalse(any("/files" in c for c in calls), "no PR-files read when the base diff is already too large to prove anything")
+		# Issue #10612: the freshness check itself reads no PR files here; the one
+		# read left is the merge gate's `.claude` live-copy hold (it must know
+		# whether the PR changes a template), made once per PR per process.
+		self.assertLessEqual(sum("/files" in c for c in calls), 1, "no PR-files read when the base diff is already too large to prove anything")
 
 	# Security-pass finding merge-freshness-unknown-proceeds: an unverifiable
 	# freshness result defers the merge (no branch update is requested).

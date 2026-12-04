@@ -34,6 +34,16 @@ Subcommands:
           reviewed head and the PR (base...reviewed head) changed the live
           twin. The review commit step restores them (issue #10386). Exit 2 on
           any error; the caller then pushes as before.
+  premerge-hold --git-dir DIR --base SHA --head SHA --head-ref REF
+          --head-repo OWNER/NAME --repository OWNER/NAME: before an open PR
+          merges, print one JSON line {"outcome": "held|clear|exempt|error",
+          "reason", "paths", "inherited"} (issue #10612). A PR whose head branch
+          the provenance gate would not authorize (`is_pipeline_head_ref`,
+          `is_foreign_head_repo`) is held when it changed a template and left
+          the live copy different (`pending_template_split`); drift inherited
+          from the base is only counted. Exit 0 for held, clear and exempt, 2
+          for error (the caller fails closed). Logs
+          `CLAUDE_LIVE_SYNC premerge_hold outcome= reason= paths= inherited=`.
 
 `sync` runs from `.github/workflows/sync-claude-live-copies.yml` on pushes to
 main that touch `workflow-templates/.claude/**`. It fails open: an unreachable `before` commit (first push,
@@ -67,6 +77,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
@@ -208,6 +219,16 @@ def plan(root: Path, before: str, after: str, *, recover_both_changed: bool = Tr
 			else:
 				log(f"both_changed path={LIVE_PREFIX}{relative} action=left_for_parity")
 	return paths
+
+
+def is_pipeline_head_ref(ref: object) -> bool:
+	"""True when <ref> is a pipeline head branch the provenance gate never authorizes."""
+	return isinstance(ref, str) and bool(PIPELINE_HEAD_RE.match(ref))
+
+
+def is_foreign_head_repo(head_repo: object, repository: str) -> bool:
+	"""True when the PR head repository name is not <repository> (casefold); a missing name is foreign."""
+	return not isinstance(head_repo, str) or head_repo.casefold() != repository.casefold()
 
 
 def _gh_json(*args: str) -> object:
@@ -389,7 +410,7 @@ def _commit_authorization(
 			head = pr.get("head")
 			if not isinstance(number, int) or isinstance(number, bool) or number <= 0 or not isinstance(head, dict) or not isinstance(head.get("ref"), str):
 				raise ValueError("invalid merged PR")
-			if PIPELINE_HEAD_RE.match(head["ref"]):
+			if is_pipeline_head_ref(head["ref"]):
 				return False, "pipeline_branch", str(number)
 			base = pr.get("base")
 			if not isinstance(base, dict) or not isinstance(base.get("ref"), str):
@@ -401,7 +422,7 @@ def _commit_authorization(
 				return False, "foreign_head_repo", str(number)
 			if not isinstance(head_repo.get("full_name"), str):
 				raise ValueError("invalid head repository")  # noqa: TRY004 - malformed API data holds the path
-			if head_repo["full_name"].casefold() != repository.casefold():
+			if is_foreign_head_repo(head_repo["full_name"], repository):
 				return False, "foreign_head_repo", str(number)
 			user = pr.get("user")
 			if not isinstance(user, dict) or not isinstance(user.get("login"), str):
@@ -856,6 +877,166 @@ def review_twin_guard(root: Path, reviewed_head: str, base: str) -> list[str]:
 	return withheld
 
 
+PENDING_BASE_RE = re.compile(r"^[0-9a-f]{40,64}$")
+
+
+def _drift_git(root: Path, *args: str) -> subprocess.CompletedProcess[bytes]:
+	"""git with fsmonitor and hooks off (moved from tests/claude_template_drift.py `_git`)."""
+	return subprocess.run(
+		["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", *args],
+		cwd=root, capture_output=True, check=False,
+	)
+
+
+def _blob_at(root: Path, commit: str, path: str) -> tuple[str, bytes] | None:
+	"""(mode, content) of path at commit, or None when it does not exist."""
+	tree = _drift_git(root, "ls-tree", commit, "--", path)
+	if tree.returncode != 0:
+		raise RuntimeError("git ls-tree failed")
+	line = tree.stdout.decode("utf-8", "replace").strip()
+	if not line:
+		return None
+	mode = line.split(None, 1)[0]
+	show = _drift_git(root, "show", f"{commit}:{path}")
+	if show.returncode != 0:
+		raise RuntimeError("git show failed")
+	return mode, show.stdout
+
+
+def _drifted_at(root: Path, commit: str, relative: str) -> bool:
+	template = _blob_at(root, commit, TEMPLATE_PREFIX + relative)
+	if template is None:
+		return False
+	return template != _blob_at(root, commit, LIVE_PREFIX + relative)
+
+
+def pending_template_split(root: Path, base: str) -> tuple[set[str], set[str]]:
+	"""(pr_caused, inherited) drift of the checkout at <root> against <base> (issue #10612).
+
+	pr_caused: drifted paths (`mismatched`) whose template this checkout's
+	`base...HEAD` changed, minus paths whose live copy it changed too (the
+	#8405 both-changed state). inherited: the other drifted paths that were
+	already drifted at <base>. Their union is what
+	`tests/claude_template_drift.py::pending_template_paths` tolerates. Raises
+	on any error, so every caller fails closed.
+	"""
+	if not isinstance(base, str) or not PENDING_BASE_RE.match(base):
+		raise ValueError("invalid base commit")
+	drift = set(mismatched(root))
+	if not drift:
+		return set(), set()
+	diff = _drift_git(root, "diff", "--name-only", f"{base}...HEAD", "--", TEMPLATE_PREFIX, LIVE_PREFIX)
+	if diff.returncode != 0:
+		raise RuntimeError("git diff failed")
+	diff_lines = diff.stdout.decode("utf-8", "replace").splitlines()
+	changed = {line[len(TEMPLATE_PREFIX):] for line in diff_lines if line.startswith(TEMPLATE_PREFIX)}
+	# `.claude/` is not a prefix of `workflow-templates/.claude/`, so a line
+	# lands in at most one of the two sets.
+	live_changed = {line[len(LIVE_PREFIX):] for line in diff_lines if line.startswith(LIVE_PREFIX)}
+	pr_caused = {relative for relative in drift if relative in changed and relative not in live_changed}
+	inherited = {relative for relative in drift if relative not in changed and _drifted_at(root, base, relative)}
+	return pr_caused, inherited
+
+
+PREMERGE_PATH_RE = re.compile(r"^[A-Za-z0-9._/-]{1,200}$")
+PREMERGE_MAX_PATHS = 50
+PREMERGE_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+PREMERGE_GIT_TIMEOUT = 120
+
+
+def _premerge_safe_path(path: str) -> bool:
+	return bool(PREMERGE_PATH_RE.match(path)) and ".." not in path.split("/") and ".." not in path
+
+
+def _premerge_git(git_dir: str, *args: str) -> subprocess.CompletedProcess[str]:
+	return subprocess.run(
+		["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", f"--git-dir={git_dir}", *args],
+		capture_output=True, text=True, check=False, timeout=PREMERGE_GIT_TIMEOUT,
+	)
+
+
+def premerge_hold(git_dir: str, base: str, head: str, head_ref: str, head_repo: str, repository: str) -> dict:
+	"""Decide the pre-merge `.claude` live-copy hold for one open PR (issue #10612).
+
+	Returns {"outcome": held|clear|exempt|error, "reason", "paths", "inherited"}.
+	The provenance rule is the post-merge gate's own (`is_pipeline_head_ref`,
+	`is_foreign_head_repo`); the drift is `pending_template_split` on a
+	temporary detached worktree of <head>, with the merge base of <base> and
+	<head> as the base, so only drift this PR causes holds it. The PR content
+	is data only: hooks and fsmonitor are off and no PR file is run.
+	"""
+	result: dict = {"outcome": "error", "reason": "invalid_input", "paths": [], "inherited": 0}
+	if (
+		not isinstance(repository, str) or not PREMERGE_REPO_RE.match(repository) or ".." in repository
+		or not isinstance(base, str) or not PENDING_BASE_RE.match(base)
+		or not isinstance(head, str) or not PENDING_BASE_RE.match(head)
+		or not isinstance(head_ref, str) or not head_ref or len(head_ref) > 255
+		or any(not 32 < ord(char) < 127 for char in head_ref)
+		or not isinstance(head_repo, str) or len(head_repo) > 200
+		or not isinstance(git_dir, str) or not git_dir or not Path(git_dir).is_dir()
+	):
+		return result
+	if not is_pipeline_head_ref(head_ref) and not is_foreign_head_repo(head_repo or None, repository):
+		result.update(outcome="exempt", reason="non_pipeline_branch")
+		return result
+	try:
+		merge_base = _premerge_git(git_dir, "merge-base", base, head)
+	except (OSError, subprocess.TimeoutExpired):
+		merge_base = None
+	merge_base_sha = merge_base.stdout.strip() if merge_base is not None and merge_base.returncode == 0 else ""
+	if not PENDING_BASE_RE.match(merge_base_sha):
+		result["reason"] = "merge_base_unavailable"
+		return result
+	try:
+		template_diff = _premerge_git(git_dir, "diff", "--name-only", f"{merge_base_sha}...{head}", "--", TEMPLATE_PREFIX)
+	except (OSError, subprocess.TimeoutExpired):
+		template_diff = None
+	if template_diff is None or template_diff.returncode != 0:
+		result["reason"] = "diff_failed"
+		return result
+	if not template_diff.stdout.strip():
+		result.update(outcome="clear", reason="no_template_change")
+		return result
+	scratch = tempfile.mkdtemp(prefix="claude-live-copy-hold.", dir=os.environ.get("RUNNER_TEMP") or None)
+	worktree = os.path.join(scratch, "tree")
+	added = False
+	try:
+		try:
+			added_result = _premerge_git(git_dir, "worktree", "add", "--detach", "--quiet", worktree, head)
+		except (OSError, subprocess.TimeoutExpired):
+			added_result = None
+		if added_result is None or added_result.returncode != 0:
+			result["reason"] = "worktree_failed"
+			return result
+		added = True
+		try:
+			pr_caused, inherited = pending_template_split(Path(worktree), merge_base_sha)
+		except Exception:  # noqa: BLE001 - any drift error fails closed
+			result["reason"] = "drift_unavailable"
+			return result
+		ordered = sorted(pr_caused)
+		if any(not _premerge_safe_path(path) for path in ordered):
+			result["reason"] = "unsafe_path"
+			return result
+		result["inherited"] = len(inherited)
+		if ordered:
+			result.update(outcome="held", reason="template_ahead_of_live_copy", paths=ordered[:PREMERGE_MAX_PATHS])
+		else:
+			result.update(outcome="clear", reason="no_pr_caused_drift")
+		return result
+	finally:
+		if added:
+			try:
+				_premerge_git(git_dir, "worktree", "remove", "--force", worktree)
+			except (OSError, subprocess.TimeoutExpired):
+				pass
+		shutil.rmtree(scratch, ignore_errors=True)
+		try:
+			_premerge_git(git_dir, "worktree", "prune")
+		except (OSError, subprocess.TimeoutExpired):
+			pass
+
+
 def main(argv: list[str] | None = None) -> int:
 	parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
 	parser.add_argument("--root", default=str(REPO_ROOT))
@@ -871,8 +1052,23 @@ def main(argv: list[str] | None = None) -> int:
 	review_guard = sub.add_parser("review-guard")
 	review_guard.add_argument("--reviewed-head", required=True)
 	review_guard.add_argument("--base", required=True)
+	premerge = sub.add_parser("premerge-hold")
+	premerge.add_argument("--git-dir", required=True)
+	premerge.add_argument("--base", required=True)
+	premerge.add_argument("--head", required=True)
+	premerge.add_argument("--head-ref", required=True)
+	premerge.add_argument("--head-repo", default="")
+	premerge.add_argument("--repository", required=True)
 	args = parser.parse_args(argv)
 	root = Path(args.root)
+	if args.command == "premerge-hold":
+		try:
+			hold = premerge_hold(args.git_dir, args.base, args.head, args.head_ref, args.head_repo, args.repository)
+		except Exception as exc:  # noqa: BLE001 - any failure is an error outcome (fail closed)
+			hold = {"outcome": "error", "reason": f"exception_{type(exc).__name__}", "paths": [], "inherited": 0}
+		log(f"premerge_hold outcome={hold['outcome']} reason={hold['reason']} paths={len(hold['paths'])} inherited={hold['inherited']}")
+		print(json.dumps(hold, sort_keys=True))
+		return 2 if hold["outcome"] == "error" else 0
 	if args.command == "review-guard":
 		try:
 			withheld = review_twin_guard(root, args.reviewed_head, args.base)

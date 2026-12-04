@@ -31517,8 +31517,20 @@ _Orchestrator: released the \`ai:needs-human\` latch that the staged-support res
 #     details, auto-merge disabled) are never latches here: a later trusted
 #     comment with either heading re-asserts the hold like a later
 #     `ai:needs-human` mention.
+#   claude_live_copy_premerge_cleared   scripts/pr_checks_lib.sh
+#     `_claude_live_copy_premerge_hold_apply` (issue #10612) posts
+#     `<!-- ai:claude-live-copy-premerge-hold:v1 pr=<n> head=<sha> -->` (a
+#     comment whose pr= is another PR is no latch) and adds the label when a
+#     PR head changed a `workflow-templates/.claude/` file and left its
+#     `.claude/` live copy different. Besides the rules below, it is released
+#     only when `_claude_live_copy_premerge_hold check` finds the current head
+#     clear (drift left: `claude_live_copy_drift_remaining`; check failed:
+#     `claude_live_copy_drift_unavailable`; library function missing:
+#     `claude_live_copy_check_unavailable`); the release then marks the
+#     operator-step entry `claude-live-copy-pr-<n>` done
+#     (`operator_step_issue.py done`, best-effort).
 # A latch is released only when all of these hold: the newest trusted latch
-# comment (a `[bot]` login or OWNER/MEMBER/COLLABORATOR) is one of the three
+# comment (a `[bot]` login or OWNER/MEMBER/COLLABORATOR) is one of the four
 # above and names (or, for a legacy autofix-cap comment, resolves) a 40-hex head; the newest ai:needs-human label event is a
 # `labeled` event by the same login, at or after that comment and at most
 # 30 minutes later (the fixed local `hl_bind_minutes`, not an env var), which
@@ -31564,7 +31576,9 @@ _Orchestrator: released the \`ai:needs-human\` latch that the staged-support res
 # head-bound latch cost only the comments read. A legacy autofix-cap comment
 # (no head marker) costs one `actions/runs/<id>` read per run id per tick,
 # cached in the function-local `hl_run_head_cache` (no existing read carries a
-# run's event, head and head branch). Every read failure skips that PR for the tick
+# run's event, head and head branch). A `.claude` live-copy latch whose head
+# moved adds the hold check's one `pulls/<n>` read and a git fetch (no other
+# API read), and one operator-step `done` call after its release. Every read failure skips that PR for the tick
 # (fail open: the label stays). NEEDS_HUMAN_HEAD_LATCH_AUTO_RELEASE_ENABLED=false
 # skips the sweep.
 release_head_bound_needs_human_latches() {
@@ -31577,6 +31591,7 @@ release_head_bound_needs_human_latches() {
   local hl_latch_at hl_latch_login hl_latch_head hl_reason hl_events hl_event
   local hl_pull hl_head hl_release_marker hl_body hl_refreshed_comments hl_refreshed_events hl_refreshed_event hl_refreshed_pull
   local hl_post_delete_comments hl_latch_run hl_latch_legacy hl_run_info hl_run_branch hl_run_repo hl_latch_candidates hl_bound_idx hl_bound_head hl_bound_reason
+  local hl_drift_reason hl_drift_rc hl_step_script
   # Per-tick cache of legacy autofix-cap run reads (issue #9917): run id ->
   # projected run JSON, or "unavailable" when the read failed.
   local -A hl_run_head_cache=()
@@ -31602,13 +31617,17 @@ release_head_bound_needs_human_latches() {
     fi
     # Every trusted latch comment of any kind, oldest first, with its head;
     # the newest one is the latch.
-    hl_latch_candidates="$(printf '%s' "${hl_comments}" | jq -c --arg repo "${GITHUB_REPOSITORY}" '
+    hl_latch_candidates="$(printf '%s' "${hl_comments}" | jq -c --arg repo "${GITHUB_REPOSITORY}" --arg pr "${hl_pr}" '
       def trusted: ((.user.login // "") | test("\\[bot\\]$")) or ((.author_association // "") | IN("OWNER", "MEMBER", "COLLABORATOR"));
       [to_entries[]
         | .value as $c
         | select($c | trusted)
         | ($c.body // "") as $b
-        | if ($b | contains("<!-- ai:workflow-heal-non-retryable:v1 ")) then
+        | if ($b | contains("<!-- ai:claude-live-copy-premerge-hold:v1 ")) then
+            {idx: .key, created_at: ($c.created_at // ""), login: ($c.user.login // ""), reason: "claude_live_copy_premerge_cleared",
+             head: (($b | capture("<!-- ai:claude-live-copy-premerge-hold:v1 pr=(?<p>[0-9]+) head=(?<h>[0-9a-f]{40}) -->") // {p: "", h: ""})
+               | if .p == $pr then .h else "" end)}
+          elif ($b | contains("<!-- ai:workflow-heal-non-retryable:v1 ")) then
             {idx: .key, created_at: ($c.created_at // ""), login: ($c.user.login // ""), reason: "non_retryable_head_moved",
              head: (($b | capture("<!-- ai:workflow-heal-non-retryable:v1 [^>]*head=(?<h>[0-9a-f]{40})") // {h: ""}).h)}
           elif ($b | contains("<!-- ai:review-round-cap:v1 -->")) then
@@ -31638,6 +31657,7 @@ release_head_bound_needs_human_latches() {
     hl_run_repo=""
     # Set only by the autofix-cap fallback binding below; reset per PR.
     hl_bound_idx=""
+    hl_bound_reason=""
     # Legacy autofix-cap comment (issue #9917): no head marker, so take the
     # head from the run it names, read once per run id per tick.
     if [ "${hl_reason}" = "autofix_cap_head_moved" ] && [ -z "${hl_latch_head}" ] && [[ "${hl_latch_run}" =~ ^[1-9][0-9]{0,19}$ ]]; then
@@ -31677,7 +31697,7 @@ release_head_bound_needs_human_latches() {
         any(to_entries[];
           .key > $i
           and ((((.value.user.login // "") | test("\\[bot\\]$")) or ((.value.author_association // "") | IN("OWNER", "MEMBER", "COLLABORATOR"))))
-          and ((.value.body // "") | (contains("ai:needs-human") or contains("**AI review/autofix — judge omitted follow-up issue details**") or contains("**AI review/autofix — judge approved merge but auto-merge is disabled**")) and (test("<!-- ai:needs-human-auto-release reason=(non_retryable_head_moved|review_round_cap_head_moved|autofix_cap_head_moved) pr=" + $pr + " head=[0-9a-f]{40} -->\\s*$") | not)))' >/dev/null 2>&1; then
+          and ((.value.body // "") | (contains("ai:needs-human") or contains("**AI review/autofix — judge omitted follow-up issue details**") or contains("**AI review/autofix — judge approved merge but auto-merge is disabled**")) and (test("<!-- ai:needs-human-auto-release reason=(non_retryable_head_moved|review_round_cap_head_moved|autofix_cap_head_moved|claude_live_copy_premerge_cleared) pr=" + $pr + " head=[0-9a-f]{40} -->\\s*$") | not)))' >/dev/null 2>&1; then
       echo "NEEDS_HUMAN_HEAD_LATCH pr=${hl_pr} outcome=skip reason=later_needs_human_comment latch=${hl_reason}"
       continue
     fi
@@ -31707,6 +31727,12 @@ release_head_bound_needs_human_latches() {
           ((((.user.login // "") | test("\\[bot\\]$")) or ((.author_association // "") | IN("OWNER", "MEMBER", "COLLABORATOR"))))
           and ((.body // "") | contains($m)))' >/dev/null 2>&1; then
       echo "NEEDS_HUMAN_HEAD_LATCH pr=${hl_pr} outcome=skip reason=already_released latch=${hl_reason} head=${hl_head:0:12}"
+      continue
+    fi
+    # Issue #10612: a `.claude` live-copy latch also needs the current head
+    # clear of drift this PR causes (git only, plus one pulls/<n> read).
+    if [ "${hl_reason}" = "claude_live_copy_premerge_cleared" ] && ! _hl_claude_live_copy_clear "${hl_pr}" "${hl_head}"; then
+      echo "NEEDS_HUMAN_HEAD_LATCH pr=${hl_pr} outcome=skip reason=${hl_drift_reason} latch=${hl_reason} head=${hl_head:0:12}"
       continue
     fi
     if ! hl_events="$(gh_retry gh api --paginate "repos/${GITHUB_REPOSITORY}/issues/${hl_pr}/events?per_page=100" | jq -s 'add // []' 2>/dev/null)"; then
@@ -31746,6 +31772,13 @@ release_head_bound_needs_human_latches() {
         echo "NEEDS_HUMAN_HEAD_LATCH pr=${hl_pr} outcome=skip reason=label_not_bound_to_latch latch=${hl_reason}"
         continue
       fi
+      # Issue #10612: a label bound to an older `.claude` live-copy latch is
+      # released only on a head clear of that drift.
+      if [ "$(printf '%s' "${hl_latch_candidates}" | jq -r --argjson b "${hl_bound_idx}" '[.[] | select(.idx == $b) | .reason] | first // ""' 2>/dev/null || true)" = "claude_live_copy_premerge_cleared" ] \
+        && ! _hl_claude_live_copy_clear "${hl_pr}" "${hl_head}"; then
+        echo "NEEDS_HUMAN_HEAD_LATCH pr=${hl_pr} outcome=skip reason=${hl_drift_reason} latch=${hl_reason} head=${hl_head:0:12}"
+        continue
+      fi
       # The re-assertion check above starts after the newest latch. With the
       # label bound to an older latch, a trusted comment between the two keeps
       # the hold when it is itself a latch on the PR's current head (its label
@@ -31760,8 +31793,8 @@ release_head_bound_needs_human_latches() {
             and ((((.value.user.login // "") | test("\\[bot\\]$")) or ((.value.author_association // "") | IN("OWNER", "MEMBER", "COLLABORATOR"))))
             and (([$c[] | select(.idx == $k)] | first // null) as $between_latch
               | if $between_latch != null then (($between_latch.head // "") | (test("^[0-9a-f]{40}$") | not) or . == $cur) else true end)
-            and ((.value.body // "") | (contains("ai:needs-human") or contains("<!-- ai:workflow-heal-non-retryable:v1 ") or contains("<!-- ai:review-round-cap:v1 -->") or contains("<!-- ai:autofix-cap-head:v1 ") or contains("**AI review/autofix blocked — needs human intervention**") or contains("**AI review/autofix — judge omitted follow-up issue details**") or contains("**AI review/autofix — judge approved merge but auto-merge is disabled**"))
-              and (test("<!-- ai:needs-human-auto-release reason=(non_retryable_head_moved|review_round_cap_head_moved|autofix_cap_head_moved) pr=" + $pr + " head=[0-9a-f]{40} -->\\s*$") | not)))' >/dev/null 2>&1; then
+            and ((.value.body // "") | (contains("ai:needs-human") or contains("<!-- ai:workflow-heal-non-retryable:v1 ") or contains("<!-- ai:review-round-cap:v1 -->") or contains("<!-- ai:autofix-cap-head:v1 ") or contains("<!-- ai:claude-live-copy-premerge-hold:v1 ") or contains("**AI review/autofix blocked — needs human intervention**") or contains("**AI review/autofix — judge omitted follow-up issue details**") or contains("**AI review/autofix — judge approved merge but auto-merge is disabled**"))
+              and (test("<!-- ai:needs-human-auto-release reason=(non_retryable_head_moved|review_round_cap_head_moved|autofix_cap_head_moved|claude_live_copy_premerge_cleared) pr=" + $pr + " head=[0-9a-f]{40} -->\\s*$") | not)))' >/dev/null 2>&1; then
         echo "NEEDS_HUMAN_HEAD_LATCH pr=${hl_pr} outcome=skip reason=later_needs_human_comment latch=${hl_reason}"
         continue
       fi
@@ -31786,8 +31819,8 @@ release_head_bound_needs_human_latches() {
         any(.[];
           (.created_at // "") > $at
           and ((((.user.login // "") | test("\\[bot\\]$")) or ((.author_association // "") | IN("OWNER", "MEMBER", "COLLABORATOR"))))
-          and ((.body // "") | (contains("ai:needs-human") or contains("<!-- ai:workflow-heal-non-retryable:v1 ") or contains("<!-- ai:review-round-cap:v1 -->") or contains("<!-- ai:autofix-cap-head:v1 ") or contains("**AI review/autofix blocked — needs human intervention**") or contains("**AI review/autofix — judge omitted follow-up issue details**") or contains("**AI review/autofix — judge approved merge but auto-merge is disabled**"))
-            and (test("<!-- ai:needs-human-auto-release reason=(non_retryable_head_moved|review_round_cap_head_moved|autofix_cap_head_moved) pr=" + $pr + " head=[0-9a-f]{40} -->\\s*$") | not)))' >/dev/null 2>&1; then
+          and ((.body // "") | (contains("ai:needs-human") or contains("<!-- ai:workflow-heal-non-retryable:v1 ") or contains("<!-- ai:review-round-cap:v1 -->") or contains("<!-- ai:autofix-cap-head:v1 ") or contains("<!-- ai:claude-live-copy-premerge-hold:v1 ") or contains("**AI review/autofix blocked — needs human intervention**") or contains("**AI review/autofix — judge omitted follow-up issue details**") or contains("**AI review/autofix — judge approved merge but auto-merge is disabled**"))
+            and (test("<!-- ai:needs-human-auto-release reason=(non_retryable_head_moved|review_round_cap_head_moved|autofix_cap_head_moved|claude_live_copy_premerge_cleared) pr=" + $pr + " head=[0-9a-f]{40} -->\\s*$") | not)))' >/dev/null 2>&1; then
       echo "NEEDS_HUMAN_HEAD_LATCH pr=${hl_pr} outcome=skip reason=latch_changed_during_release latch=${hl_reason}"
       continue
     fi
@@ -31823,8 +31856,8 @@ release_head_bound_needs_human_latches() {
         any(.[];
           (.created_at // "") > $at
           and ((((.user.login // "") | test("\\[bot\\]$")) or ((.author_association // "") | IN("OWNER", "MEMBER", "COLLABORATOR"))))
-          and ((.body // "") | (contains("ai:needs-human") or contains("<!-- ai:workflow-heal-non-retryable:v1 ") or contains("<!-- ai:review-round-cap:v1 -->") or contains("<!-- ai:autofix-cap-head:v1 ") or contains("**AI review/autofix blocked — needs human intervention**") or contains("**AI review/autofix — judge omitted follow-up issue details**") or contains("**AI review/autofix — judge approved merge but auto-merge is disabled**"))
-            and (test("<!-- ai:needs-human-auto-release reason=(non_retryable_head_moved|review_round_cap_head_moved|autofix_cap_head_moved) pr=" + $pr + " head=[0-9a-f]{40} -->\\s*$") | not)))' >/dev/null 2>&1; then
+          and ((.body // "") | (contains("ai:needs-human") or contains("<!-- ai:workflow-heal-non-retryable:v1 ") or contains("<!-- ai:review-round-cap:v1 -->") or contains("<!-- ai:autofix-cap-head:v1 ") or contains("<!-- ai:claude-live-copy-premerge-hold:v1 ") or contains("**AI review/autofix blocked — needs human intervention**") or contains("**AI review/autofix — judge omitted follow-up issue details**") or contains("**AI review/autofix — judge approved merge but auto-merge is disabled**"))
+            and (test("<!-- ai:needs-human-auto-release reason=(non_retryable_head_moved|review_round_cap_head_moved|autofix_cap_head_moved|claude_live_copy_premerge_cleared) pr=" + $pr + " head=[0-9a-f]{40} -->\\s*$") | not)))' >/dev/null 2>&1; then
       if GH_RETRY_IDEMPOTENT=true gh_retry gh api -X POST "repos/${GITHUB_REPOSITORY}/issues/${hl_pr}/labels" -f "labels[]=ai:needs-human" >/dev/null 2>&1; then
         echo "NEEDS_HUMAN_HEAD_LATCH pr=${hl_pr} outcome=relatched_after_release latch=${hl_reason} head=${hl_head:0:12}"
       else
@@ -31849,6 +31882,8 @@ release_head_bound_needs_human_latches() {
         fi
       fi
       case "${hl_bound_reason}" in
+        claude_live_copy_premerge_cleared)
+          hl_body="_Orchestrator: removed \`ai:needs-human\`. It was set because head \`${hl_bound_head:0:12}\` changed \`workflow-templates/.claude/\` files and left their \`.claude/\` live copies different. On head \`${hl_head:0:12}\` the live copies match, so the merge path resumes as usual._" ;;
         non_retryable_head_moved)
           hl_body="_Orchestrator: removed \`ai:needs-human\`. It was set because a review/autofix run on head \`${hl_bound_head:0:12}\` failed in a way another run on that head could not fix. The PR is now on head \`${hl_head:0:12}\`, so that diagnosis no longer applies and the review runs on the new head as usual. If the same failure happens on this head, the label comes back._" ;;
         review_round_cap_head_moved)
@@ -31856,6 +31891,8 @@ release_head_bound_needs_human_latches() {
         *)
           hl_body="_Orchestrator: removed \`ai:needs-human\`. It was set when review/autofix stopped on head \`${hl_bound_head:0:12}\` (autofix iteration cap, or a review-blocked judge that gave up). The PR is now on head \`${hl_head:0:12}\`, so the review runs on the new head as usual. If review/autofix stops on this head too, the label comes back._" ;;
       esac
+    elif [ "${hl_reason}" = "claude_live_copy_premerge_cleared" ]; then
+      hl_body="_Orchestrator: removed \`ai:needs-human\`. It was set because head \`${hl_latch_head:0:12}\` changed \`workflow-templates/.claude/\` files and left their \`.claude/\` live copies different. On head \`${hl_head:0:12}\` the live copies match, so the merge path resumes as usual._"
     else
       hl_body="_Orchestrator: removed \`ai:needs-human\`. The review sweep set it when head \`${hl_latch_head:0:12}\` reached the review-round cap. The PR is now on head \`${hl_head:0:12}\` and the round count starts again for it, so the sweep reviews it as usual. If this head reaches the cap too, the sweep labels it again._"
     fi
@@ -31868,8 +31905,38 @@ ${hl_release_marker}"
       continue
     fi
     echo "NEEDS_HUMAN_HEAD_LATCH pr=${hl_pr} outcome=released latch=${hl_reason} from=${hl_latch_head:0:12} head=${hl_head:0:12}"
+    # Issue #10612: tick the PR's operator-step entry (best-effort).
+    if [ "${hl_reason}" = "claude_live_copy_premerge_cleared" ] || [ "${hl_bound_reason:-}" = "claude_live_copy_premerge_cleared" ]; then
+      hl_step_script="${_OPP_LIB_DIR:-scripts}/operator_step_issue.py"
+      [ -f "${hl_step_script}" ] || hl_step_script="scripts/operator_step_issue.py"
+      if [ -f "${hl_step_script}" ] && [ ! -L "${hl_step_script}" ]; then
+        PYTHONDONTWRITEBYTECODE=1 timeout 120 python3 "${hl_step_script}" done --repo "${GITHUB_REPOSITORY}" --key "claude-live-copy-pr-${hl_pr}" \
+          --head "${hl_head}" --reason claude_live_copy_premerge_cleared >/dev/null \
+          || echo "::warning::NEEDS_HUMAN_HEAD_LATCH pr=${hl_pr} outcome=operator_step_done_failed latch=${hl_reason}"
+      fi
+    fi
   done
   return 0
+}
+
+# _hl_claude_live_copy_clear <pr> <head> (issue #10612): 0 when the head is
+# clear of `.claude` live-copy drift the PR causes; otherwise 1 with
+# hl_drift_reason set (claude_live_copy_drift_remaining |
+# claude_live_copy_drift_unavailable | claude_live_copy_check_unavailable).
+_hl_claude_live_copy_clear() {
+  hl_drift_reason=""
+  if ! declare -F _claude_live_copy_premerge_hold >/dev/null 2>&1; then
+    hl_drift_reason="claude_live_copy_check_unavailable"
+    return 1
+  fi
+  hl_drift_rc=0
+  PR_CHECKS_REPOSITORY="${GITHUB_REPOSITORY}" _claude_live_copy_premerge_hold check "$1" "$2" || hl_drift_rc=$?
+  case "${hl_drift_rc}" in
+    0) return 0 ;;
+    1) hl_drift_reason="claude_live_copy_drift_remaining" ;;
+    *) hl_drift_reason="claude_live_copy_drift_unavailable" ;;
+  esac
+  return 1
 }
 
 # ---------------------------------------------------------------
