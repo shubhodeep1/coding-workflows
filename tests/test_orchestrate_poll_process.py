@@ -37076,10 +37076,6 @@ def test_completion_status_two_delivered_items_warn_once_each() -> None:
 	_assert_wave_judge_ran(result)
 
 
-if __name__ == "__main__":
-	raise SystemExit(main())
-
-
 # ---------------------------------------------------------------------------
 # Issue #10641: an open linked PR blocks early-phase stall recovery only while
 # it is progressing (no failed review gate, activity within
@@ -37351,3 +37347,7 @@ def test_open_linked_pr_failed_gate_untrusted_head_gate_status_still_fails():
 	assert "pr_state=failing gate=failure" in result["stdout"], result["stdout"][-4000:]
 	assert len(_opr_dispatches(result)) == 1
 	assert result["latest_state"]["waves"][0]["issues"][0]["stall_recovery_count"] == 1
+
+
+if __name__ == "__main__":
+	raise SystemExit(main())
