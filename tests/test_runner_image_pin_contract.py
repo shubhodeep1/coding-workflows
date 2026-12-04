@@ -71,6 +71,7 @@ ROUTED_RUNS_ON_JOBS = (
 	("clarify.yml", "heal-report", "ubuntu-latest"),
 	("cs_investigate.yml", "investigate", "ubuntu-latest"),
 	("implement.yml", "implement", "ubuntu-latest"),
+	("issue_dedup_gate.yml", "gate", "ubuntu-latest"),
 	("implement.yml", "heal-report", "ubuntu-latest"),
 	("issue_pr_status.yml", "sync-issue-status", "ubuntu-latest"),
 	("issue_pr_status.yml", "activation-verify", "ubuntu-latest"),

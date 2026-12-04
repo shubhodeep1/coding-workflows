@@ -5773,6 +5773,7 @@ Active workflow files (regenerate with `make generate`):
 .github/workflows/internal-sync-ai-labels.yml
 .github/workflows/internal-validate.yml
 .github/workflows/internal-workflow-failure-heal.yml
+.github/workflows/issue_dedup_gate.yml
 .github/workflows/issue_pr_status.yml
 .github/workflows/mark-stable.yml
 .github/workflows/memory_maintenance.yml

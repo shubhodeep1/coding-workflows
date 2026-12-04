@@ -112,12 +112,15 @@ ROLES: tuple[str, ...] = (
 	# Unattended /audit-plans run by the plan autopilot (#10091); write profile.
 	"PLAN_AUDIT",
 	"ISSUE_PR_AUDIT",
+	# Duplicate-issue gate before automated issue creation (docs/plans/issue-dedup-gate-plan.md); read profile, no codex fallback.
+	"ISSUE_DEDUP_GATE",
 )
 UTILITY_ROLES: tuple[str, ...] = ("LOG_SUMMARY", "RETRO", "MATERIALITY", "SUMMARISER", "BEHAVIOURAL_SMOKE")
 # Roles whose codex call runs `--sandbox read-only` today keep a read-only
 # tool set on Claude; every other role edits its checkout.
 READ_ROLES: tuple[str, ...] = ("CLARIFY", "CLARIFY_RESPOND", "SECURITY_JUDGE", "SECURITY_AUDIT", "WORKFLOW_HEAL", "UNBLOCK_JUDGE", "PANEL_REVIEWER", "CS_INVESTIGATE", "ALERT_TRIAGE", "ALERT_BREAK_GLASS_REVIEWER")
 READ_ROLES += ("ISSUE_PR_AUDIT",)
+READ_ROLES += ("ISSUE_DEDUP_GATE",)
 
 LABEL_CODEX = "ai:codex"
 LABEL_ENGINE_CLAUDE = "ai:engine-claude"
@@ -1424,6 +1427,11 @@ def cmd_config(args: argparse.Namespace) -> int:
 		if args.key not in config:
 			raise EngineError(f"unknown config key: {args.key}")
 		value = config[args.key]
+		# A caller-scoped opt-out (the ISSUE_DEDUP_GATE run sets it): it can only
+		# turn provider web search off, never on. ai_engine.sh reads this key for
+		# the tool list, the relay flag and the instructions note alike.
+		if args.key == "web_search" and os.environ.get("AI_ENGINE_WEB_SEARCH_DISABLED", "").strip().lower() == "true":
+			value = False
 		print(value if isinstance(value, str) else json.dumps(value))
 		return 0
 	_print_json(config)

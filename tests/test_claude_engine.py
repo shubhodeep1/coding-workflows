@@ -69,6 +69,7 @@ CUTOVER_ROLES |= {"ALERT_TRIAGE"}  # hourly alert triage (#9394 phase 2), read p
 CUTOVER_ROLES |= {"ALERT_BREAK_GLASS_REVIEWER"}  # alert self-fix break-glass reviewer (#9394 phase 3), read profile, codex fallback
 CUTOVER_ROLES |= {"PLAN_AUDIT"}  # plan autopilot audit (#10091), write profile, codex fallback
 CUTOVER_ROLES |= {"ISSUE_PR_AUDIT"}  # daily issue/PR audit (#10153), read profile, codex fallback
+CUTOVER_ROLES |= {"ISSUE_DEDUP_GATE"}  # duplicate-issue gate (docs/plans/issue-dedup-gate-plan.md), read profile, no codex fallback
 
 
 def test_checked_in_config_is_valid_and_inert() -> None:
