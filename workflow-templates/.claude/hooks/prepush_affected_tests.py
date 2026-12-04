@@ -81,6 +81,9 @@ MIN_STEM_LENGTH = 4
 TAIL_BYTES = 4096
 MAX_SCAN_BYTES = 16 * 1024 * 1024
 MAX_HOOK_FAILURES_LISTED = 10
+# Upper bound on a stamp file the hook reads (issue #10630). A real stamp is far
+# smaller (each failure tail is cut to TAIL_BYTES); a larger file is skipped.
+MAX_STAMP_BYTES = 16 * 1024 * 1024
 DEFAULT_TIMEOUT_MINUTES = 15
 DEFAULT_SHARDS = 4
 DEFAULT_LARGE_FILE_TESTS = 50
@@ -1268,7 +1271,9 @@ def _load_stamp(toplevel: Path, head: str) -> dict | None:
 	with ``O_NOFOLLOW`` and ``O_NONBLOCK`` where available, and only when
 	``fstat`` on that handle shows a regular file whose device and inode match
 	the ``lstat`` result, so a file swapped in after the ``lstat`` is skipped
-	instead of followed or blocked on (issue #10543). When several roots hold
+	instead of followed or blocked on (issue #10543). A stamp larger than
+	``MAX_STAMP_BYTES`` is skipped, and at most that many bytes plus one are
+	read, so an oversized file cannot exhaust memory (issue #10630). When several roots hold
 	a stamp, the most recently written one wins, so a re-run replaces an older
 	result in another root.
 	"""
@@ -1292,9 +1297,15 @@ def _load_stamp(toplevel: Path, head: str) -> dict | None:
 			if (not stat.S_ISREG(opened.st_mode) or (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino)
 					or (index and hasattr(os, "getuid") and opened.st_uid != os.getuid())):
 				continue
-			with os.fdopen(fd, "r", encoding="utf-8") as handle:
+			if opened.st_size > MAX_STAMP_BYTES:
+				continue
+			with os.fdopen(fd, "rb") as handle:
 				fd = -1  # the file object owns the handle and closes it
-				stamp = json.loads(handle.read())
+				data = handle.read(MAX_STAMP_BYTES + 1)
+			# Re-checked after the read: the file may have grown since fstat.
+			if len(data) > MAX_STAMP_BYTES:
+				continue
+			stamp = json.loads(data.decode("utf-8"))
 		except (OSError, ValueError):
 			continue
 		finally:
