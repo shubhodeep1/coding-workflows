@@ -4915,6 +4915,8 @@ def _done_wait_comments(placeholder_line: str) -> list[dict]:
 	"""The operator_step verdict, its fix-up wait (done) and an open placeholder_retired hold."""
 	verdict, wait = _operator_step_comments(placeholder_line)
 	wait["body"] = "Fix-up #50 merged.\n\n<!-- ai:unblock-wait:v1 item=7 fixup=50 done -->"
+	# The wait was marked done right after the hold was posted (Q126 order).
+	wait["updated_at"] = "2026-10-04T11:00:01Z"
 	return [verdict, wait, _hold_comment("placeholder_retired", PLACEHOLDER)]
 
 
@@ -4967,6 +4969,39 @@ def test_open_placeholder_hold_ends_resumed_dark_when_fixup_merged(tmp_path: Pat
 	other = _done_wait_comments(DOC_SYNC_VARIABLE_STEP.replace("DOC_SYNC_UNSET", "OTHER_SYNC_UNSET"))
 	result, state = _judge(tmp_path, ISSUE, comments=other, issues=MERGED_FIXUP, TARGET_DIR=str(target))
 	assert f"ref={PLACEHOLDER} outcome=holding" in result.stdout, result.stdout
+
+
+def test_resumed_dark_review_fixes(tmp_path: Path) -> None:
+	"""Review follow-ups to Phase 5a (#10658): stale hold, dedup, waits off."""
+	target = _target_repo(tmp_path / "t", "Nothing pending.\n")
+	# A hold posted after the fix-up wait was marked done belongs to a newer block.
+	stale = _done_wait_comments(DOC_SYNC_VARIABLE_STEP)
+	stale[1]["updated_at"] = "2026-10-04T10:30:00Z"
+	result, state = _judge(tmp_path, ISSUE, comments=stale, issues=MERGED_FIXUP, TARGET_DIR=str(target))
+	assert f"ref={PLACEHOLDER} outcome=holding" in result.stdout and "resumed_dark" not in result.stdout, result.stdout
+	# A tracker comment already posted after the hold is not posted again.
+	posted = _done_wait_comments(DOC_SYNC_VARIABLE_STEP) + [_comment(
+		f"Operator step `{PLACEHOLDER}` is recorded in {OPERATOR_STEP_TRACKER_LINK}. x", BOT, "2026-10-04T11:30:00Z")]
+	result, state = _judge(tmp_path, ISSUE, comments=posted, issues=MERGED_FIXUP, TARGET_DIR=str(target))
+	assert f"ref={PLACEHOLDER} outcome=resumed_dark" in result.stdout, result.stdout + result.stderr
+	assert [c["body"].split(" ")[0] for c in state["comments"]] == ["/answer"]
+	# The same on the fix-up path.
+	posted = _operator_step_comments(DOC_SYNC_VARIABLE_STEP) + [_comment(
+		f"Operator step `{PLACEHOLDER}` is recorded in {OPERATOR_STEP_TRACKER_LINK}. x", BOT, "2026-10-04T10:30:00Z")]
+	result, state = _judge(tmp_path, ISSUE, comments=posted, issues=MERGED_FIXUP)
+	assert "op=operator_step outcome=resumed_dark" in result.stdout, result.stdout + result.stderr
+	assert [c["body"].split(" ")[0] for c in state["comments"]] == ["/answer"]
+	# Waits off: the dark resume still posts the tracker comment.
+	result, state = _judge(tmp_path, ISSUE, comments=_operator_step_comments(DOC_SYNC_VARIABLE_STEP), issues=MERGED_FIXUP,
+		UNBLOCK_JUDGE_WAIT_ENABLED="false")
+	assert "op=operator_step outcome=resumed_dark placeholder=DOC_SYNC_UNSET_OPERATOR_STEP" in result.stdout, result.stdout
+	assert state["comments"][0]["body"].startswith(f"Operator step `{PLACEHOLDER}` is recorded in ")
+	assert state["comments"][1]["body"].startswith("/answer")
+
+
+def test_judge_context_carries_recorded_operator_step_placeholders() -> None:
+	script = (ROOT / "scripts" / "unblock_judge.sh").read_text(encoding="utf-8")
+	assert "'. + {recorded_operator_step_placeholders: $decision[0].recorded_operator_step_placeholders}'" in script
 
 
 def test_operator_step_resume_flag_off_and_invalid(tmp_path: Path) -> None:

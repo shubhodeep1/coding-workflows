@@ -922,9 +922,28 @@ unblock_placeholder_hold_fixup_merged()
 	[ "${wait_state:-}" = "done" ] || return 1
 	[[ "${wait_fixup:-}" =~ ^[1-9][0-9]*$ ]] || return 1
 	[ -n "${wait_at:-}" ] && [ -n "${ref}" ] || return 1
+	# A hold posted after that fix-up wait was marked done (a later `wait`
+	# verdict) belongs to a newer block, not to this fix-up.
+	[ -n "${hold_at:-}" ] && [ -n "${wait_updated:-}" ] && [[ ! "${hold_at}" > "${wait_updated}" ]] || return 1
 	[ "$(unblock_operator_step_placeholder "${wait_at}")" = "${ref}" ] || return 1
 	hold_fixup_json="$(gh api "repos/${REPOSITORY}/issues/${wait_fixup}" --jq '{state, state_reason, labels: [.labels[]?.name]}' 2>/dev/null)" || return 1
 	jq -e '.state == "closed" and .state_reason == "completed" and ((.labels // []) | index("ai:merged") != null)' <<< "${hold_fixup_json}" >/dev/null 2>&1
+}
+
+# Phase 5a (#10658): drop the "Operator step `$2` is recorded in ..." comment
+# op from ops file $1 when a trusted copy was already posted at or after $3
+# (an earlier run posted it, then a later op failed and left the wait or hold
+# open). Empty $2 changes nothing. Returns 1 only when the rewrite fails.
+unblock_operator_step_dark_dedup()
+{
+	local dedup_ops_file="$1" dedup_name="$2" dedup_since="$3" dedup_prefix
+	[ -n "${dedup_name}" ] || return 0
+	dedup_prefix="Operator step \`${dedup_name}\` is recorded in "
+	jq -e --arg login "${UNBLOCK_LOGIN}" --arg prefix "${dedup_prefix}" --arg at "${dedup_since}" '
+		any(.[]; ((.user.login // "") == $login) and ((.created_at // "") >= $at) and ((.body // "") | startswith($prefix)))
+	' "${RUNTIME_DIR}/item_comments.json" >/dev/null 2>&1 || return 0
+	jq --arg prefix "${dedup_prefix}" '.ops |= map(select(((.op // "") == "comment" and ((.body // "") | startswith($prefix))) | not))' \
+		"${dedup_ops_file}" > "${dedup_ops_file}.tmp" 2>/dev/null && mv -f "${dedup_ops_file}.tmp" "${dedup_ops_file}"
 }
 
 # Issue #9484: the same trusted operator_step verdict comment as
@@ -3174,10 +3193,15 @@ unblock_main()
 				# item with that code off instead of holding or escalating it; the
 				# step stays recorded in the operator-step tracker. A fix-up closed as
 				# already implemented keeps the hold or escalation below.
-				if [ -n "${step_placeholder}" ] && [ "${fixup_done_text}" = "merged" ] \
-					&& unblock_operator_step_resume_enabled; then
-					operator_step_dark="${step_placeholder}"
-					step_placeholder=""
+				# The resume does not depend on UNBLOCK_JUDGE_WAIT_ENABLED: with waits
+				# off the placeholder is looked up here, so the tracker comment is posted too.
+				if [ "${fixup_done_text}" = "merged" ]; then
+					local operator_step_dark_candidate="${step_placeholder}"
+					[ -n "${operator_step_dark_candidate}" ] || operator_step_dark_candidate="$(unblock_operator_step_placeholder "${wait_at}")"
+					if [ -n "${operator_step_dark_candidate}" ] && unblock_operator_step_resume_enabled; then
+						operator_step_dark="${operator_step_dark_candidate}"
+						step_placeholder=""
+					fi
 				fi
 				# Issue #9484: hold only on a step that sets a repository variable or
 				# secret named exactly like the placeholder (the one condition the
@@ -3281,6 +3305,7 @@ ${step_escalation_marker}" >/dev/null 2>&1; then
 					followup_done_args+=(--operator-step "${operator_step_dark}")
 				fi
 				if ! unblock_py "${SUPPORT_DIR}/scripts/unblock_actions.py" followup --context-file "${RUNTIME_DIR}/context.json" --fixup "${wait_fixup}" ${followup_done_args[@]+"${followup_done_args[@]}"} > "${ops_file}" \
+					|| ! unblock_operator_step_dark_dedup "${ops_file}" "${operator_step_dark}" "${wait_at}" \
 					|| ! unblock_run_ops "${ops_file}"; then
 					unblock_log "item=${ITEM} fixup=${wait_fixup} outcome=skip reason=followup_failed"
 					return 0
@@ -3391,6 +3416,7 @@ ${step_escalation_marker}" >/dev/null 2>&1; then
 					fi
 					if ! unblock_py "${SUPPORT_DIR}/scripts/unblock_actions.py" hold-followup --context-file "${RUNTIME_DIR}/context.json" \
 						--kind "${hold_kind}" --ref "${hold_ref}" ${hold_followup_args[@]+"${hold_followup_args[@]}"} > "${ops_file}" \
+						|| { [ -n "${hold_resumed_dark}" ] && ! unblock_operator_step_dark_dedup "${ops_file}" "${hold_ref}" "${hold_at}"; } \
 						|| ! unblock_run_ops "${ops_file}"; then
 						# The hold stays open, so the next run retries the resume.
 						unblock_log "item=${ITEM} op=hold hold=${hold_kind} ref=${hold_ref} outcome=skip reason=followup_failed"
@@ -4093,6 +4119,17 @@ unblock_ask_model()
 	# context is byte-identical with UNBLOCK_REISSUE_OWN_PR_GUARD_ENABLED=false.
 	if jq -e 'has("own_prs")' "${RUNTIME_DIR}/context.json" >/dev/null 2>&1; then
 		if jq --slurpfile context "${RUNTIME_DIR}/context.json" '. + {own_pull_requests: $context[0].own_prs}' \
+			"${RUNTIME_DIR}/judge_context.json" > "${RUNTIME_DIR}/judge_context.json.tmp" 2>/dev/null; then
+			mv -f "${RUNTIME_DIR}/judge_context.json.tmp" "${RUNTIME_DIR}/judge_context.json"
+		else
+			rm -f "${RUNTIME_DIR}/judge_context.json.tmp"
+		fi
+	fi
+	# Phase 5a (#10658): the placeholders `validate` refuses for operator_step,
+	# only when there are any (the context is unchanged otherwise or with
+	# UNBLOCK_OPERATOR_STEP_RESUME_ENABLED=false, whose decide lists none).
+	if jq -e '(.recorded_operator_step_placeholders // []) | length > 0' "${RUNTIME_DIR}/decision.json" >/dev/null 2>&1; then
+		if jq --slurpfile decision "${RUNTIME_DIR}/decision.json" '. + {recorded_operator_step_placeholders: $decision[0].recorded_operator_step_placeholders}' \
 			"${RUNTIME_DIR}/judge_context.json" > "${RUNTIME_DIR}/judge_context.json.tmp" 2>/dev/null; then
 			mv -f "${RUNTIME_DIR}/judge_context.json.tmp" "${RUNTIME_DIR}/judge_context.json"
 		else
