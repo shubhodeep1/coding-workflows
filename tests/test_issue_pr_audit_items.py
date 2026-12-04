@@ -602,8 +602,11 @@ def test_destructive_hint_is_read_from_the_history(tmp_path: Path) -> None:
 	assert runner.calls[0][1][0]["instructions"] == "Set `ALLOW_BULK_DELETE=true` and redispatch."
 
 
-def test_failed_history_listing_is_charged_its_full_page_allotment(tmp_path: Path) -> None:
-	"""A listing that raised may have fetched pages first, so it uses its whole share of the page budget."""
+def test_failed_history_listing_is_charged_the_pages_it_requested(tmp_path: Path) -> None:
+	"""A listing that raised is charged the page requests it made (the failed one included), not its whole allotment."""
 	blocked = [_entry(n) for n in range(1, 6)]
-	lines, _ = _run(_workdir(tmp_path, blocked), FakeTransport(fail_history=True))
-	assert f"ISSUE_PR_AUDIT_ACT op=history reads=4 capped=1 failed=4 pages={items.HISTORY_PAGE_BUDGET}" in lines
+	transport = FakeTransport(fail_history=True)
+	lines, _ = _run(_workdir(tmp_path, blocked), transport)
+	requested = len([get for get in transport.gets if "/comments?" in get])
+	assert requested == 5
+	assert f"ISSUE_PR_AUDIT_ACT op=history reads=5 capped=0 failed=5 pages={requested}" in lines

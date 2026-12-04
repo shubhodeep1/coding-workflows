@@ -102,9 +102,9 @@ digest (0 calls). Reads:
   a ``fix_issue`` or ``operator_step`` action (and an ``ai:destructive-blocked``
   ``approval_step`` whose digest window shows no guard comment), at most
   ``HISTORY_READ_MAX`` (40) items in all. All history reads share one budget
-  of ``HISTORY_PAGE_BUDGET`` (40) REST pages a run (a listing that failed is
-  charged every page it was allowed; the transport may retry each page
-  request); a listing the budget cannot finish counts as capped. The digest's
+  of ``HISTORY_PAGE_BUDGET`` (40) REST pages a run (every page request a
+  listing made counts, the one that failed included; the transport may retry
+  each page request); a listing the budget cannot finish counts as capped. The digest's
   GraphQL window cannot hold the full history, and no other call of this run
   reads the item's comments.
 * Fix reads: 1 GET per distinct fix issue, at most ``FIX_READ_MAX`` (20);
@@ -151,6 +151,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -429,16 +430,23 @@ class ItemsRun:
 			self.history_counts["capped"] += 1
 			return None
 		self.history_counts["reads"] += 1
+		# paginate makes one transport.rest call per page and stops at a page that
+		# raises, so counting the calls charges exactly the pages this listing
+		# requested (a failed one included), never more than its allotment.
+		requested = [0]
+
+		def _counted_rest(endpoint: str) -> Any:
+			requested[0] += 1
+			return self.transport.rest(endpoint)
+
 		try:
 			rows, truncated = ipa.paginate(
-				self.transport, f"repos/{entry['repo']}/issues/{entry['number']}/comments?per_page=100", pages,
+				SimpleNamespace(rest=_counted_rest),
+				f"repos/{entry['repo']}/issues/{entry['number']}/comments?per_page=100", pages,
 			)
 		except ipa.ApiError:
 			rows, truncated = None, False
-		# paginate stops at the first page with fewer than 100 rows. A listing that
-		# raised may have fetched any of its pages first, so it is charged its full
-		# allotment: otherwise the shared page budget would under-count.
-		self.history_counts["pages"] += pages if truncated or rows is None else len(rows) // 100 + 1
+		self.history_counts["pages"] += requested[0]
 		if rows is None or truncated:
 			# A listing cut by the shared page budget (not by its own page cap) is capped.
 			self.history_counts["capped" if truncated and pages < HISTORY_MAX_PAGES else "failed"] += 1
