@@ -2957,6 +2957,11 @@ to the inbox, and DEBUG alerts go to Telegram only) through
 - A capture is one `repository_dispatch` (`alert-inbox`, `curl --max-time 10`)
   to coding-workflows with the `GH_TOKEN` already in the job; it never fails the
   caller. An alert routed only to the inbox returns an empty message id.
+- Capture is skipped (`reason=repo_mismatch`, Telegram as for any capture
+  failure) when `GITHUB_REPOSITORY` differs from `repository.full_name` in the
+  runner's `$GITHUB_EVENT_PATH`, i.e. when a caller or test harness overrides
+  the repository but keeps the real run id and token. With no event file, or
+  no repository in it, capture proceeds as before.
 - `.github/workflows/alert-inbox-intake.yml` runs `scripts/alert_inbox_store.sh`,
   which validates the `alert_inbox.v1` record (`source_repo` must be in
   `.github/ai/consumer_repos.json` or coding-workflows) and writes
