@@ -668,6 +668,65 @@ PY
   fi
 fi
 
+# ----- Clean security pass route (issue #10516) -----
+# The clean single-issue security pass
+# re-dispatches this workflow "to merge this head". When the newest trusted
+# pass marker for the head is status=clean, no trusted findings / failed
+# marker for it is newer than the clean review marker, and every other
+# invalidator of the clean same-head skip below still lets the head skip,
+# the run does not re-run the
+# panel and editor: it logs AUTOFIX_GATE_CLEAN_SAME_HEAD_CHECK outcome=skip
+# reason=security_pass_clean_same_head and goes to deterministic-skip-merge
+# (deterministic_skip=true, with the security-pass skip output on). That job's pass
+# re-reads the clean marker, returns hold=false without starting another
+# audit, posts ai-review/head-gate success and merges. A route block from
+# gate_security_pass_clean_route_block keeps today's full review. Switch
+# REVIEW_SKIP_PANEL_AFTER_CLEAN_SECURITY_PASS_ENABLED (default true): only
+# empty or true routes; false restores the re-arm; any other value warns and
+# counts as off.
+clean_same_head_security_pass_route="false"
+gate_security_pass_clean_skip_switch="$(printf '%s' "${REVIEW_SKIP_PANEL_AFTER_CLEAN_SECURITY_PASS_ENABLED:-true}" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+case "${gate_security_pass_clean_skip_switch}" in
+  ''|true) gate_security_pass_clean_skip_switch="true" ;;
+  false) ;;
+  *)
+    echo "::warning::REVIEW_SKIP_PANEL_AFTER_CLEAN_SECURITY_PASS_ENABLED has an unrecognised value; a clean security pass re-arms the review as before. Use true or false."
+    gate_security_pass_clean_skip_switch="false"
+    ;;
+esac
+# Prints the first reason the clean-security-pass route cannot take the
+# deterministic-skip merge, or nothing. Reads only variables the gate
+# already holds (no API call, CLAUDE.md §14). Same tests as
+# gate_freshness_sync_fast_path and gate_final_ci_now_green_merge_route; the
+# skip job must be able to re-run the pass, or the head keeps the review.
+gate_security_pass_clean_route_block()
+{
+  # pr_title_cached, not raw PR_TITLE: the clean security pass dispatches
+  # with only pr_number, so PR_TITLE is empty on this path (line 465 alike).
+  if printf '%s' "${pr_title_cached:-}" | grep -Fq "[force-review]" || [[ ",${pr_labels:-}," == *,force-review,* ]]; then
+    echo "force_review"
+  # claude_branch_review and conflict mirror gate_final_ci_now_green_merge_route;
+  # defensive only, the clean same-head check needs a PR number and mergeable=true.
+  elif [ "${CLAUDE_BRANCH_REVIEW:-false}" = "true" ]; then
+    echo "claude_branch_review"
+  elif [ "${pr_mergeable:-}" = "false" ] || [ "${pr_mergeable_state:-}" = "dirty" ]; then
+    echo "conflict"
+  elif [ "${pr_head_ref:-}" = "ai-sync/stable" ]; then
+    # The #7128 managed sync check is not reached on this path.
+    echo "workflow_sync_head"
+  elif ! { [ "${SINGLE_ISSUE_SECURITY_PASS_ENABLED:-false}" != "false" ] \
+    && [ -n "${DEFAULT_BRANCH:-}" ] && [ "${pr_base_ref:-}" = "${DEFAULT_BRANCH}" ] \
+    && [ "${pr_head_repo:-}" = "${REPOSITORY:-}" ] \
+    && ! [[ "${pr_head_ref:-}" =~ ${ORCH_INTEGRATION_BRANCH_PATTERN:-^orchestrator/project-} ]] \
+    && [[ ",${pr_labels:-}," != *,e2e-smoke-test,* ]]; }; then
+    echo "security_pass_not_eligible"
+  elif [ "${AUTOFIX_SKIP_RUNS_SECURITY_PASS:-false}" != "true" ]; then
+    echo "skip_job_pass_off"
+  elif [[ ",${pr_labels:-}," == *,ai:security-pass-failed,* ]]; then
+    echo "security_pass_failed"
+  fi
+}
+
 # ----- Clean same-head skip (issue #8952) -----
 # A full review whose editor ended with "Change status: not-edited" and
 # committed nothing ends its "AI autofix editor summary" comment with
@@ -685,7 +744,10 @@ fi
 # SHA, mergeable != true, force_rb_judge, a post_sync_test_repair
 # dispatch, a retargeted base, a comment with no valid created_at, a
 # trusted freshness-ci-failed marker for the head, a newer trusted
-# single-issue security-pass result (clean/findings/failed) for the head,
+# single-issue security-pass result (clean/findings/failed) for the head
+# (a clean result re-arms only with
+# REVIEW_SKIP_PANEL_AFTER_CLEAN_SECURITY_PASS_ENABLED=false, see the
+# clean security pass route above),
 # a final-CI hand-back marker for the head (pipeline login or
 # github-actions[bot]) at or after the clean marker, the review-blocked
 # judge's final-CI repair request for the head at or after it (#10063),
@@ -736,7 +798,7 @@ if [ "${SHOULD_RUN}" = "true" ] && [[ "${PR_NUMBER}" =~ ^[0-9]+$ ]]; then
       echo "AUTOFIX_GATE_CLEAN_SAME_HEAD_CHECK outcome=error reason=comments_api_error pr=${PR_NUMBER} head_sha=${clean_head_log}"
     else
       clean_decision=""
-      if ! clean_decision="$(CLEAN_MARKER_COMMENTS_FILE="${gate_marker_comments_file}" GATE_HEAD_SHA="${pr_head_sha_gate}" GATE_BASE_SHA="${pr_base_sha_gate}" GATE_SUPPORT_SHA="${REVIEW_SUPPORT_SHA:-}" GATE_PR_NUMBER="${PR_NUMBER}" GATE_MARKER_AUTHOR_LOGIN="${gate_marker_author_login}" python3 - <<'PY'
+      if ! clean_decision="$(CLEAN_MARKER_COMMENTS_FILE="${gate_marker_comments_file}" GATE_HEAD_SHA="${pr_head_sha_gate}" GATE_BASE_SHA="${pr_base_sha_gate}" GATE_SUPPORT_SHA="${REVIEW_SUPPORT_SHA:-}" GATE_PR_NUMBER="${PR_NUMBER}" GATE_MARKER_AUTHOR_LOGIN="${gate_marker_author_login}" GATE_SECURITY_PASS_CLEAN_SKIP="${gate_security_pass_clean_skip_switch}" python3 - <<'PY'
 # Decide whether the newest trusted review-autofix-clean:v1 marker lets the
 # gate skip a repeat review of the current head (issue #8952).
 # Output is KEY=VALUE lines consumed by the shell below; every value is
@@ -773,9 +835,19 @@ FAILURE_TOKENS = (
 # A single-issue security-pass result for this head re-dispatches the review
 # with only pr_number (scripts/review_single_issue_security_pass.sh); that run
 # must merge or start the next cycle, so a newer result re-arms the review.
+# Exception (issue #10516, switch GATE_SECURITY_PASS_CLEAN_SKIP from
+# REVIEW_SKIP_PANEL_AFTER_CLEAN_SECURITY_PASS_ENABLED): when the newest
+# trusted pass marker for this head is status=clean and no trusted
+# findings / failed marker for it is newer than the clean review marker, the
+# head stays a candidate with security_pass_clean=true and the shell routes
+# it to the deterministic-skip merge instead of re-running the panel.
 security_pass_re = re.compile(
     r"<!-- ai:single-issue-security-pass:v1 status=(?:clean|findings|failed) head=" + re.escape(head_sha) + r" cycle=[1-9][0-9]* -->\s*$"
 )
+security_pass_status_re = re.compile(
+    r"<!-- ai:single-issue-security-pass:v1 status=(pending|clean|findings|failed) head=" + re.escape(head_sha) + r" cycle=[1-9][0-9]* -->\s*$"
+)
+security_pass_clean_skip = (os.environ.get("GATE_SECURITY_PASS_CLEAN_SKIP") or "").strip().lower() == "true"
 TIME_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}")
 freshness_re = re.compile(
     "<!-- ai:freshness-ci-failed:v1 pr=" + re.escape(pr_number) + " head=" + re.escape(head_sha) + r" -->\s*$"
@@ -840,6 +912,7 @@ for comment in records:
 
 decision = "no_skip"
 reason = ""
+security_pass_clean = False
 if latest is None:
     reason = "no_marker"
 elif latest_fields.group(2) != base_sha:
@@ -851,6 +924,23 @@ else:
     latest_key = sort_key(latest)
     trusted = [c for c in records if str(c.get("author_login") or "").strip().lower() == marker_author]
     newer = [c for c in records if c is not latest and sort_key(c) >= latest_key]
+    if security_pass_clean_skip:
+        # Trusted pass markers for this head, last line only (issue #10516).
+        pass_markers = []
+        for c in trusted:
+            body = c.get("body")
+            match = security_pass_status_re.search(body) if isinstance(body, str) else None
+            if match is not None:
+                pass_markers.append((c, match.group(1)))
+        newest_pass = max(pass_markers, key=lambda item: sort_key(item[0]), default=None)
+        newer_ids = {id(c) for c in newer}
+        newer_statuses = {status for c, status in pass_markers if id(c) in newer_ids}
+        security_pass_clean = (
+            newest_pass is not None
+            and newest_pass[1] == "clean"
+            and "clean" in newer_statuses
+            and not (newer_statuses & {"findings", "failed"})
+        )
     if not TIME_RE.match(str(latest.get("created_at") or "")) or any(
         not TIME_RE.match(str(c.get("created_at") or "")) for c in records if c is not latest
     ):
@@ -863,7 +953,7 @@ else:
         reason = "final_ci_failed"
     elif any(isinstance(c.get("body"), str) and final_ci_request_re.search(c["body"]) and final_ci_trusted(c) for c in newer):
         reason = "final_ci_repair_request"
-    elif any(
+    elif not security_pass_clean and any(
         isinstance(c.get("body"), str) and security_pass_re.search(c["body"])
         for c in newer
         if str(c.get("author_login") or "").strip().lower() == marker_author
@@ -892,6 +982,7 @@ print(f"marker_created_at={clean(latest.get('created_at') if latest else '', r'[
 print(f"matching_markers={matching}")
 print(f"untrusted_markers={untrusted}")
 print(f"malformed_markers={malformed}")
+print(f"security_pass_clean={'true' if security_pass_clean and decision == 'candidate' else 'false'}")
 PY
       )"; then
         clean_decision=""
@@ -936,6 +1027,21 @@ PY
         fi
         if [ -n "${clean_reviews_error}" ]; then
           echo "AUTOFIX_GATE_CLEAN_SAME_HEAD_CHECK outcome=error reason=${clean_reviews_error} pr=${PR_NUMBER} head_sha=${clean_head_log}"
+        elif [ "${clean_outcome}" = "candidate" ] && [ "$(clean_field security_pass_clean)" = "true" ]; then
+          # Issue #10516: the clean security pass re-dispatched this run to
+          # merge the head; route it to deterministic-skip-merge (applied
+          # after the deterministic-skip initialisation below).
+          clean_route_block="$(gate_security_pass_clean_route_block)"
+          if [ -n "${clean_route_block}" ]; then
+            echo "AUTOFIX_GATE_CLEAN_SAME_HEAD_CHECK outcome=no_skip reason=newer_security_pass_result pr=${PR_NUMBER} head_sha=${clean_head_log} ${clean_counts} route_block=${clean_route_block}"
+          else
+            SHOULD_RUN="false"
+            SKIP_REASON="security_pass_clean_same_head"
+            GATE_SKIP_RECORDED="true"
+            clean_same_head_security_pass_route="true"
+            echo "AUTOFIX_GATE_CLEAN_SAME_HEAD_CHECK outcome=skip reason=security_pass_clean_same_head pr=${PR_NUMBER} head_sha=${pr_head_sha_gate} marker_run=${clean_marker_run} marker_comment_id=${clean_marker_comment_id} ${clean_counts}"
+            echo "AUTOFIX_GATE_SKIP reason=security_pass_clean_same_head pr=${PR_NUMBER} head_sha=${pr_head_sha_gate} marker_run=${clean_marker_run} marker_comment_id=${clean_marker_comment_id}"
+          fi
         elif [ "${clean_outcome}" = "candidate" ]; then
           SHOULD_RUN="false"
           SKIP_REASON="clean_same_head"
@@ -1217,6 +1323,14 @@ DET_SKIP_REASON=""
 # Set when an eligible PR takes the skip with AUTOFIX_SKIP_RUNS_SECURITY_PASS
 # on; the skip job then runs the single-issue security pass (#8333).
 DET_SKIP_SECURITY_PASS_REQUIRED="false"
+# Issue #10516: a clean security pass on a clean-reviewed head goes to the
+# deterministic-skip merge; the skip job re-runs the pass (hold=false on the
+# clean marker, no new audit) before it posts the head gate and merges.
+if [ "${clean_same_head_security_pass_route}" = "true" ]; then
+  DETERMINISTIC_SKIP="true"
+  DET_SKIP_REASON="security_pass_clean_same_head"
+  DET_SKIP_SECURITY_PASS_REQUIRED="true"
+fi
 if [ "${SHOULD_RUN}" = "true" ] && [[ "${PR_NUMBER}" =~ ^[0-9]+$ ]]; then
   FORCE_REVIEW="false"
   if [ "${pr_base_retargeted}" = "true" ]; then

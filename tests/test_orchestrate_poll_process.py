@@ -18,6 +18,7 @@ import tempfile
 import threading
 import time
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 
@@ -2586,6 +2587,9 @@ if args[0] == 'api':
 										{'commit': {'pushedDate': pr.get('headPushedAt', '2026-01-01T00:00:00Z'), 'committedDate': pr.get('headPushedAt', '2026-01-01T00:00:00Z')}}
 									],
 								},
+								# Issue #10503: opt-in PR comments (the security-pass
+								# marker source); absent unless a test sets them.
+								**({'comments': {'nodes': pr['graphql_comments']}} if 'graphql_comments' in pr else {}),
 							},
 						})
 				issue_payload['timelineItems'] = {'nodes': timeline_nodes}
@@ -17229,6 +17233,111 @@ def test_standalone_retrigger_review_dispatch_skip_spends_no_budget():
 	assert standalone_state is None or standalone_state["stall_recovery_count"] == 0
 
 
+def _settling_iso_10503(minutes_ago: float) -> str:
+	return (datetime.now(timezone.utc) - timedelta(minutes=minutes_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+_SETTLING_HEAD_10503 = "4077c727" + "e" * 32
+
+
+def _standalone_settling_run_10503(marker_minutes_ago: float | None, audit_status: str | None, marker_login: str = "github-actions[bot]") -> dict:
+	"""Standalone ai:done issue #503 with PR #418 on a 40-hex head (issue #10503)."""
+	standalone_state_comment = (
+		"<!-- AI_STANDALONE_STALL_STATE_V1\n"
+		+ json.dumps({
+			"schema_version": 1,
+			"last_seen_phase": "ai:done",
+			"status_since_ts": 1,
+			"stall_recovery_count": 0,
+		})
+		+ "\nAI_STANDALONE_STALL_STATE_V1 -->"
+	)
+	pr_comments = []
+	if marker_minutes_ago is not None:
+		pr_comments.append({
+			"body": "Single-issue security pass started.\n\n"
+			f"<!-- ai:single-issue-security-pass:v1 status=pending head={_SETTLING_HEAD_10503} cycle=1 -->",
+			"createdAt": _settling_iso_10503(marker_minutes_ago),
+			"url": "https://github.com/owner/repo/pull/418#issuecomment-1",
+			"author": {"login": marker_login},
+		})
+	workflow_runs = []
+	if audit_status is not None:
+		workflow_runs.append({
+			"id": 46744055778,
+			"name": "Security Audit",
+			"path": ".github/workflows/security-audit.yml",
+			"display_title": "Security Audit (PR #418)",
+			"event": "workflow_dispatch",
+			"status": audit_status,
+			"conclusion": None,
+			"head_branch": "main",
+			"head_sha": "c" * 40,
+			"created_at": _settling_iso_10503(5),
+			"updated_at": _settling_iso_10503(5),
+			"run_started_at": None,
+		})
+	return _run_poller(
+		state=_base_state(status="complete"),
+		enable_validation="false",
+		max_validate_cycles="3",
+		issue_labels={10: ["ai:merged"], 503: ["ai:done"]},
+		issue_comments={503: [standalone_state_comment]},
+		issue_linked_prs={503: 418},
+		mock_gh_issue_list_label_filter=True,
+		mock_store_extra={"actions_runs_workflow_runs": workflow_runs},
+		prs=[
+			{
+				"number": 418,
+				"body": "Automated implementation.",
+				"state": "open",
+				"baseRefName": "main",
+				"headRefName": "ai/issue-503",
+				"headRefFromApi": "ai/issue-503",
+				"headSha": _SETTLING_HEAD_10503,
+				"mergeable": True,
+				"mergeable_state": "clean",
+				"graphql_comments": pr_comments,
+			},
+		],
+		mock_git_push_success=True,
+	)
+
+
+def test_standalone_retrigger_review_skips_while_security_pass_pending_10503():
+	result = _standalone_settling_run_10503(marker_minutes_ago=10, audit_status="queued")
+	out = result["stdout"]
+	assert (
+		f"STALL_SKIP issue=503 reason=security_pass_pending pr=418 head={_SETTLING_HEAD_10503} "
+		"detail=audit_run phase=ai:done action=none requested_action=retrigger_review"
+	) in out, out[-4000:]
+	assert "STALL_REVIEW_RETRIGGER_SKIP issue=503 pr=418 path=standalone reason=security_pass_pending detail=audit_run phase=ai:done" in out
+	assert [d for d in result.get("review_dispatches", []) if d.get("pr_number") == 418] == []
+	assert result.get("git_push_calls", []) == []
+	assert "empty-commit retrigger did not reach a successful push" not in out
+	standalone_state = _extract_latest_standalone_state(result["issues"]["503"]["comments"])
+	assert standalone_state is None or standalone_state["stall_recovery_count"] == 0
+
+
+def test_standalone_retrigger_review_ignores_untrusted_pending_marker_10503():
+	result = _standalone_settling_run_10503(marker_minutes_ago=10, audit_status="queued", marker_login="mallory")
+	assert "reason=security_pass_pending" not in result["stdout"]
+	assert any(d.get("pr_number") == 418 for d in result.get("review_dispatches", [])), result["stdout"][-4000:]
+
+
+def test_standalone_retrigger_review_acts_after_marker_bound_without_audit_run_10503():
+	result = _standalone_settling_run_10503(marker_minutes_ago=400, audit_status=None)
+	assert "reason=security_pass_pending" not in result["stdout"]
+	assert any(d.get("pr_number") == 418 for d in result.get("review_dispatches", [])), result["stdout"][-4000:]
+	standalone_state = _extract_latest_standalone_state(result["issues"]["503"]["comments"])
+	assert standalone_state is not None
+	assert standalone_state["stall_recovery_count"] == 1
+	# No extra API request for a stalled issue: the same calls as a run without
+	# any marker on the PR.
+	baseline = _standalone_settling_run_10503(marker_minutes_ago=None, audit_status=None)
+	assert len(result["api_calls"]) == len(baseline["api_calls"])
+
+
 def _standalone_pr_ai_hold_run(pr_extra: dict, recovery_count: int = 0, **extra) -> dict:
 	"""Standalone ai:done issue #504 with implementation PR #419 (owner hold cases)."""
 	standalone_state_comment = (
@@ -24941,6 +25050,8 @@ def _run_candidate_details_cross_repo_filter(tmp_path: Path) -> None:
 		"number", "state", "merged", "labels", "merged_at", "merge_commit_sha",
 		"head_ref", "base_ref", "head_sha", "mergeable", "merge_state_status", "draft", "title",
 		"headPushedAt",
+		# Issue #10503: additive security-pass marker fields.
+		"security_pass_markers_available", "security_pass_markers",
 	}
 	assert out["11"]["linked_pr"] is None
 	assert out["12"]["linked_pr"] is None

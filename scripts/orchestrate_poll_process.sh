@@ -21897,11 +21897,12 @@ _direct_inflight_review_run_on_branch()
 	_di_runs_json="$(gh_retry gh run list --repo "${GITHUB_REPOSITORY}" \
 		--branch "${_di_branch}" \
 		--limit 30 \
-		--json databaseId,status,name,workflowName,startedAt,createdAt \
+		--json databaseId,status,name,workflowName,startedAt,createdAt,conclusion,headSha,headBranch,updatedAt,event \
 		2>/dev/null)" || _di_rc=$?
 	if [ "${_di_rc}" -ne 0 ] || [ -z "${_di_runs_json}" ] \
 		|| ! printf '%s' "${_di_runs_json}" | jq -e 'type == "array"' >/dev/null 2>&1; then
 		echo "STALL_INFLIGHT_DIRECT_CHECK branch=${_di_branch} rc=${_di_rc} runs=${_di_runs_total} live=${_di_runs_live} matched=0 outcome=listing_unavailable" >&2
+		_direct_inflight_write_runs_stash "" ""
 		if [[ "${_di_pr}" =~ ^[1-9][0-9]*$ ]]; then
 			printf '%s\n' "listing-incomplete"
 		fi
@@ -21939,11 +21940,13 @@ _direct_inflight_review_run_on_branch()
 			| select(($now - $start_epoch) < $threshold)
 		  ] | (.[0].databaseId // empty)
 	' 2>/dev/null || echo "")"
+	local _di_pr_named_json=""
 	if [ -z "${_di_match}" ] && [[ "${_di_pr}" =~ ^[1-9][0-9]*$ ]]; then
-		local _di_pr_named_json="" _di_pr_named_rc=0
+		local _di_pr_named_rc=0
 		_di_pr_named_json="$(_pr_named_review_dispatch_runs "${_di_pr}")" || _di_pr_named_rc=$?
 		if [ "${_di_pr_named_rc}" -ne 0 ]; then
 			echo "STALL_INFLIGHT_DIRECT_CHECK branch=${_di_branch} pr=${_di_pr} rc=${_di_pr_named_rc} runs=${_di_runs_total} live=${_di_runs_live} matched=0 outcome=pr_named_listing_incomplete" >&2
+			_direct_inflight_write_runs_stash "${_di_runs_json}" ""
 			printf '%s\n' "listing-incomplete"
 			return 0
 		fi
@@ -21969,11 +21972,36 @@ _direct_inflight_review_run_on_branch()
 			echo "STALL_INFLIGHT_DIRECT_CHECK branch=${_di_branch} pr=${_di_pr} rc=${_di_rc} runs=${_di_runs_total} live=${_di_runs_live} matched=1 outcome=pr_named_review_run" >&2
 		fi
 	fi
+	_direct_inflight_write_runs_stash "${_di_runs_json}" "${_di_pr_named_json}"
 	if [ -z "${_di_match}" ]; then
 		echo "STALL_INFLIGHT_DIRECT_CHECK branch=${_di_branch} rc=${_di_rc} runs=${_di_runs_total} live=${_di_runs_live} matched=0 outcome=no_fresh_review_run" >&2
 		return 0
 	fi
 	printf '%s\n' "${_di_match}"
+}
+
+# Issue #10503: opt-in stash of the listings _direct_inflight_review_run_on_branch
+# already read, for the standalone retrigger_review arm's settling guard
+# (_stall_review_settling_reason). Callers run the helper inside $(...), so the
+# listings come back through a file, never through stdout (its return contract
+# is unchanged). Writes only when _STALL_DI_RUNS_STASH_FILE (default empty) names
+# an existing regular writable file:
+#   {"branch": <branch listing array>|null, "pr_named": <PR-named runs array>|null}
+# An argument that is not a JSON array becomes null. No API calls; write
+# failures are ignored; always returns 0.
+_direct_inflight_write_runs_stash()
+{
+	local _diws_file="${_STALL_DI_RUNS_STASH_FILE:-}"
+	local _diws_branch="" _diws_pr_named=""
+	[ -n "${_diws_file}" ] || return 0
+	[ -f "${_diws_file}" ] && [ -w "${_diws_file}" ] || return 0
+	_diws_branch="$(printf '%s' "${1:-}" | jq -c 'if type == "array" then . else null end' 2>/dev/null || true)"
+	_diws_pr_named="$(printf '%s' "${2:-}" | jq -c 'if type == "array" then . else null end' 2>/dev/null || true)"
+	[ -n "${_diws_branch}" ] || _diws_branch="null"
+	[ -n "${_diws_pr_named}" ] || _diws_pr_named="null"
+	printf '%s\n%s\n' "${_diws_branch}" "${_diws_pr_named}" \
+		| jq -cs '{branch: .[0], pr_named: .[1]}' > "${_diws_file}" 2>/dev/null || true
+	return 0
 }
 
 # Build a set of issue numbers that have *genuinely active* (in_progress or
@@ -24635,6 +24663,171 @@ _stall_retrigger_review_skip_log()
 	[ -n "${_srrsl_phase}" ] || _srrsl_phase="none"
 	printf 'STALL_REVIEW_RETRIGGER_SKIP issue=%s pr=%s path=%s reason=%s detail=%s phase=%s\n' \
 		"${_srrsl_issue}" "${_srrsl_pr}" "${_srrsl_path}" "${_srrsl_reason}" "${_srrsl_detail}" "${_srrsl_phase}" || true
+	return 0
+}
+
+# Issue #10503: the settling guard of the standalone retrigger_review arm
+# (run_standalone_stall_recovery). The poller re-dispatched a review for PR
+# #10462 whose review had just passed and whose single-issue security audit was
+# queued; the extra review edited one sentence and the new head threw the clean
+# audit away. Two facts mean the PR is not stalled, checked for its CURRENT
+# head (guard A first):
+#   A. security_pass_pending: the newest trusted
+#      `<!-- ai:single-issue-security-pass:v1 status=... head=... cycle=... -->`
+#      marker on the PR (parsed into linked_pr.security_pass_markers by
+#      _fetch_candidate_issue_details_graphql) is status=pending for this head,
+#      and either a live `Security Audit (PR #<n>)` run (workflow_dispatch of
+#      .github/workflows/security-audit.yml; in consumer repos
+#      `AI Security Audit (PR #<n>)` of .github/workflows/ai-security-audit.yml,
+#      as single_pass_audit_workflow in review_single_issue_security_pass.sh
+#      dispatches; from the default branch or a null branch, not
+#      wedged-queued) is in the cached actions-runs blob
+#      (detail=audit_run), or the marker is younger than
+#      STALL_SECURITY_PASS_WAIT_MAX_MINUTES (default 180; detail=marker_fresh).
+#      Past the bound with no live audit run the guard does not fire, so a lost
+#      audit cannot park the PR. A marker counts only when its author is the
+#      pipeline's own login (_standalone_state_trusted_login, #9718); an empty
+#      login trusts no marker.
+#   B. recent_review_success: a review-family run bound to this head finished
+#      with conclusion=success (completion time updated_at/updatedAt) less than
+#      STALL_RECENT_REVIEW_GRACE_MINUTES (default 30) ago. Sources, in order:
+#      the cached blob (branch-triggered run with head_branch == head_ref and
+#      head_sha == head_sha, or a trusted PR-named dispatch; detail=cached), the
+#      direct helper's stash `branch` listing (headSha == head_sha;
+#      detail=branch_run) and its `pr_named` listing (detail=pr_named_run). A
+#      PR-named dispatch carries the default branch's SHA, so it is bound to the
+#      head by time: linked_pr.number == pr, linked_pr.head_sha == head_sha and
+#      the run created at or after linked_pr.headPushedAt (missing: no match).
+# Settings: a value of 1-7 digits is used as given and `0` turns that guard
+# off; anything else prints one ::warning:: and uses the default.
+# Args: issue, pr, head_sha, head_ref, linked_pr_json, actions_blob,
+#       stash_file, default_branch, now_epoch.
+# Output: "<reason> <detail>" or nothing. No API calls (resolve the trusted
+# login in the parent shell first); any malformed input, jq or date failure
+# prints nothing (fail open: the ladder acts as before). Always returns 0.
+_stall_review_settling_reason()
+{
+	local _srs_issue="${1:-}" _srs_pr="${2:-}" _srs_head_sha="${3:-}" _srs_head_ref="${4:-}"
+	local _srs_linked="${5:-}" _srs_blob="${6:-}" _srs_stash_file="${7:-}" _srs_db="${8:-}" _srs_now="${9:-}"
+	local _srs_wait_max="${STALL_SECURITY_PASS_WAIT_MAX_MINUTES:-180}" _srs_grace="${STALL_RECENT_REVIEW_GRACE_MINUTES:-30}"
+	local _srs_login="" _srs_stash="" _srs_out="" _srs_zq_cutoff=0 _srs_zq_def=""
+	if ! [[ "${_srs_wait_max}" =~ ^[0-9]{1,7}$ ]]; then
+		echo "::warning::STALL_SECURITY_PASS_WAIT_MAX_MINUTES is not a non-negative integer; using 180." >&2
+		_srs_wait_max=180
+	fi
+	if ! [[ "${_srs_grace}" =~ ^[0-9]{1,7}$ ]]; then
+		echo "::warning::STALL_RECENT_REVIEW_GRACE_MINUTES is not a non-negative integer; using 30." >&2
+		_srs_grace=30
+	fi
+	_srs_wait_max=$((10#${_srs_wait_max}))
+	_srs_grace=$((10#${_srs_grace}))
+	[[ "${_srs_issue}" =~ ^[0-9]+$ ]] || return 0
+	[[ "${_srs_pr}" =~ ^[1-9][0-9]*$ ]] || return 0
+	[[ "${_srs_head_sha}" =~ ^[0-9a-f]{40}$ ]] || return 0
+	[[ "${_srs_now}" =~ ^[0-9]+$ ]] || return 0
+	if [ "${_srs_wait_max}" -eq 0 ] && [ "${_srs_grace}" -eq 0 ]; then
+		return 0
+	fi
+	_srs_login="$(_standalone_state_trusted_login 2>/dev/null || true)"
+	if [ -n "${_srs_stash_file}" ] && [ -f "${_srs_stash_file}" ] && [ -r "${_srs_stash_file}" ]; then
+		_srs_stash="$(cat "${_srs_stash_file}" 2>/dev/null || true)"
+	fi
+	# Normalise every input to one JSON value (null when unreadable), so one
+	# malformed source cannot hide the others.
+	_srs_linked="$(printf '%s' "${_srs_linked}" | jq -cs 'if length == 1 and (.[0] | type) == "object" then .[0] else null end' 2>/dev/null || true)"
+	_srs_blob="$(printf '%s' "${_srs_blob}" | jq -cs 'if length == 1 and (.[0] | type) == "object" then .[0] else null end' 2>/dev/null || true)"
+	_srs_stash="$(printf '%s' "${_srs_stash}" | jq -cs 'if length == 1 and (.[0] | type) == "object" then .[0] else null end' 2>/dev/null || true)"
+	[ -n "${_srs_linked}" ] || _srs_linked="null"
+	[ -n "${_srs_blob}" ] || _srs_blob="null"
+	[ -n "${_srs_stash}" ] || _srs_stash="null"
+	_srs_zq_cutoff="$(zombie_queued_cutoff_epoch 2>/dev/null || echo 0)"
+	[[ "${_srs_zq_cutoff}" =~ ^[0-9]+$ ]] || _srs_zq_cutoff=0
+	_srs_zq_def="$(zombie_queued_jq_def 2>/dev/null || printf '%s' 'def is_wedged_queued($cutoff): false;')"
+	_srs_out="$(printf '%s\n%s\n%s\n' "${_srs_linked}" "${_srs_blob}" "${_srs_stash}" | jq -rs \
+		--arg pr "${_srs_pr}" \
+		--arg sha "${_srs_head_sha}" \
+		--arg br "${_srs_head_ref}" \
+		--arg db "${_srs_db}" \
+		--arg repo "${GITHUB_REPOSITORY:-}" \
+		--arg login "${_srs_login}" \
+		--argjson now "${_srs_now}" \
+		--argjson wait_max "${_srs_wait_max}" \
+		--argjson grace "${_srs_grace}" \
+		--argjson zq_cutoff "${_srs_zq_cutoff}" "${_srs_zq_def}""$(_pr_named_review_trust_jq_def)"'
+		def srs_epoch($v):
+		  if ($v | type) == "string" and $v != ""
+		  then (try ($v | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) catch null)
+		  else null end;
+		def srs_objects: if type == "array" then [ .[] | select(type == "object") ] else [] end;
+		def srs_review_named:
+		  [(.name // ""), (.workflowName // "")]
+		  | any(.[]; . == "AI Review" or . == "Internal Review" or . == "Review Autofix"
+		        or . == "Internal: AI Review & Autofix" or . == "Codex PR Self-Healing Semantic Agent");
+		def srs_review_path:
+		  ((.path // "") | if type == "string" then . else "" end
+		   | test("(^|/)(ai-review|internal-review|review_autofix)\\.yml(@.*)?$"));
+		def srs_recent_success($gw):
+		  ((.status // "") == "completed") and ((.conclusion // "") == "success")
+		  and (srs_epoch(.updated_at // .updatedAt) as $u | $u != null and ($now - $u) < $gw);
+		.[0] as $lp0 | .[1] as $blob | .[2] as $stash
+		| ($lp0 | if type == "object" then . else null end) as $lp
+		| ($lp != null and (($lp.number // null) | type) == "number" and (($lp.number | tostring) == $pr)) as $lp_ok
+		| ($blob | if type == "object" then (.workflow_runs // []) else [] end | srs_objects) as $runs
+		| ($stash | if type == "object" then (.branch // []) else [] end | srs_objects) as $st_branch
+		| ($stash | if type == "object" then (.pr_named // []) else [] end | srs_objects) as $st_pr_named
+		| (if $lp_ok and (($lp.head_sha // "") == $sha) then srs_epoch($lp.headPushedAt) else null end) as $head_pushed
+		| [
+		    ( if $wait_max > 0 and $login != "" and $lp_ok and ($lp.security_pass_markers_available == true)
+		      then
+		        ([ ($lp.security_pass_markers // [])[]?
+		           | select(type == "object" and (.login // "") == $login) ]
+		         | max_by(.created_at // "")) as $mk
+		        | if $mk != null and ($mk.status // "") == "pending" and ($mk.head // "") == $sha
+		          then
+		            if any($runs[];
+		                 ((.status // "") == "queued" or (.status // "") == "in_progress" or (.status // "") == "pending")
+		                 and (is_wedged_queued($zq_cutoff) | not)
+		                 and ((.event // "") == "workflow_dispatch")
+		                 and ((pr_named_review_path($repo) == ".github/workflows/security-audit.yml"
+		                       and (.display_title // "") == ("Security Audit (PR #" + $pr + ")"))
+		                      or (pr_named_review_path($repo) == ".github/workflows/ai-security-audit.yml"
+		                       and (.display_title // "") == ("AI Security Audit (PR #" + $pr + ")")))
+		                 and (.head_branch == null or .head_branch == "" or ($db != "" and .head_branch == $db)))
+		            then "security_pass_pending audit_run"
+		            elif (srs_epoch($mk.created_at) as $c | $c != null and ($now - $c) < ($wait_max * 60))
+		            then "security_pass_pending marker_fresh"
+		            else empty end
+		          else empty end
+		      else empty end ),
+		    ( if $grace > 0
+		      then
+		        ($grace * 60) as $gw
+		        | [
+		            ( if any($runs[];
+		                   srs_recent_success($gw)
+		                   and (srs_review_named or srs_review_path)
+		                   and $br != "" and ((.head_branch // "") == $br)
+		                   and ((.head_sha // "") == $sha))
+		                 or ($head_pushed != null and any($runs[];
+		                   srs_recent_success($gw)
+		                   and trusted_pr_named($pr; $db; $repo)
+		                   and (srs_epoch(.created_at // .createdAt) as $cr | $cr != null and $cr >= $head_pushed)))
+		              then "cached" else empty end ),
+		            ( if any($st_branch[];
+		                   srs_recent_success($gw) and srs_review_named and ((.headSha // "") == $sha))
+		              then "branch_run" else empty end ),
+		            ( if $head_pushed != null and any($st_pr_named[];
+		                   srs_recent_success($gw)
+		                   and trusted_pr_named($pr; $db; $repo)
+		                   and (srs_epoch(.createdAt // .created_at) as $cr | $cr != null and $cr >= $head_pushed))
+		              then "pr_named_run" else empty end )
+		          ] | (.[0] // empty) | "recent_review_success " + .
+		      else empty end )
+		  ] | (.[0] // empty)
+	' 2>/dev/null || true)"
+	if [[ "${_srs_out}" =~ ^(security_pass_pending\ (audit_run|marker_fresh)|recent_review_success\ (cached|branch_run|pr_named_run))$ ]]; then
+		printf '%s\n' "${_srs_out}"
+	fi
 	return 0
 }
 
@@ -28250,6 +28443,7 @@ _fetch_candidate_issue_details_graphql() {
                     mergeStateStatus
                     mergeCommit { oid }
                     commits(last: 1) { nodes { commit { pushedDate committedDate } } }
+                    comments(last: 20) { nodes { body createdAt url author { login } } }
                   }
                 }
               }
@@ -28341,7 +28535,30 @@ _fetch_candidate_issue_details_graphql() {
                       ((.commits.nodes // [])[0].commit.pushedDate)
                       // ((.commits.nodes // [])[0].commit.committedDate)
                       // null
-                    )
+                    ),
+                      # Issue #10503: the single-issue security pass markers
+                      # among the last 20 PR comments, parsed to fixed
+                      # fields (no bodies carried). Same rule as
+                      # SECURITY_PASS_MARKER_RE in
+                      # review_single_issue_security_pass.sh: the last
+                      # non-empty line of the comment, trailing whitespace
+                      # trimmed.
+                      # Author trust is applied by the reader
+                      # (_stall_review_settling_reason).
+                      security_pass_markers_available: ((.comments.nodes? | type) == "array"),
+                      security_pass_markers: [
+                        (.comments.nodes // [])[]? | select(type == "object")
+                        | ((.body // "") | if type == "string" then . else "" end
+                           | split("\n") | map(sub("\\s+$"; "")) | map(select(. != "")) | (last // "")) as $sp_line
+                        | ($sp_line | capture("^<!-- ai:single-issue-security-pass:v1 status=(?<status>pending|clean|findings|failed) head=(?<head>[0-9a-f]{40}) cycle=(?<cycle>[1-9][0-9]*) -->$")) as $sp_m
+                        | {
+                            login: (.author.login // ""),
+                            created_at: (.createdAt // null),
+                            status: $sp_m.status,
+                            head: $sp_m.head,
+                            cycle: ($sp_m.cycle | tonumber)
+                          }
+                      ]
                   }
               ] | last // null
             )
@@ -33783,13 +34000,35 @@ STALL_EOF
             # before the destructive empty-commit push.  Computed only on the
             # cache-miss path so the steady state adds zero API calls.
             _std_rtr_direct_inflight_id=""
+            # Issue #10503: the direct helper stashes the listings it already
+            # read here (opt-in, 0 extra calls) for the settling guard below.
+            local _std_rtr_runs_stash_file="" _std_rtr_settling=""
+            _std_rtr_runs_stash_file=""
+            _std_rtr_settling=""
             if [ -z "${_std_rtr_inflight_id}" ] && [ -z "${_std_rtr_review_default_branch}" ]; then
               # Default branch unavailable (issue #6629): PR-named runs cannot
               # be verified, so treat the listing as incomplete (no push).
               _std_rtr_default_branch_missing="true"
               _std_rtr_direct_inflight_id="listing-incomplete"
             elif [ -z "${_std_rtr_inflight_id}" ]; then
-              _std_rtr_direct_inflight_id="$(_direct_inflight_review_run_on_branch "${head_ref}" "${pr_num}")"
+              _std_rtr_runs_stash_file="$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/stall_di_runs.XXXXXX" 2>/dev/null || echo "")"
+              _std_rtr_direct_inflight_id="$(_STALL_DI_RUNS_STASH_FILE="${_std_rtr_runs_stash_file}" _direct_inflight_review_run_on_branch "${head_ref}" "${pr_num}")"
+            fi
+            # Issue #10503: settling guard. Reached only when neither scan found
+            # a live review run and the listings were complete. Reads the
+            # linked PR (security-pass markers) from the batched candidate
+            # details, the memoised actions-runs blob and the stash: no API
+            # call. The trusted login is resolved here, in the parent shell, so
+            # the $(...) below repeats no `user` lookup. Fails open (empty).
+            if [ -z "${_std_rtr_inflight_id}" ] && [ -z "${_std_rtr_direct_inflight_id}" ]; then
+              _standalone_state_trusted_login >/dev/null 2>&1 || true
+              _std_rtr_settling="$(_stall_review_settling_reason "${issue_num}" "${pr_num}" "${head_sha}" "${head_ref}" \
+                "$(printf '%s' "${_candidate_details_json:-}" | jq -c --arg n "${issue_num}" '.[$n].linked_pr // null' 2>/dev/null || echo null)" \
+                "${_std_rtr_inflight_blob}" "${_std_rtr_runs_stash_file}" "${_std_rtr_review_default_branch}" "${_std_rtr_now_epoch}")" \
+                || _std_rtr_settling=""
+            fi
+            if [ -n "${_std_rtr_runs_stash_file}" ]; then
+              rm -f "${_std_rtr_runs_stash_file}" 2>/dev/null || true
             fi
 			if [ -n "${_std_rtr_inflight_id}" ]; then
 			  echo "  [standalone-stall] Issue #${issue_num} PR #${pr_num} has in-flight review run #${_std_rtr_inflight_id} on ${head_ref} (fresh, <${REVIEW_RUN_MAX_RUNTIME_MINUTES}m); skipping empty-commit push to avoid invalidating its stale-base gate."
@@ -33810,6 +34049,20 @@ STALL_EOF
               _std_rtr_skip_reason="inflight"
               _std_rtr_skip_detail="direct"
               STALL_RECOVERY_EFFECTIVE_ACTION="retrigger_review_skipped_inflight"
+			elif [ -n "${_std_rtr_settling}" ]; then
+              # Issue #10503: the PR is settling, not stalled (security pass
+              # pending on this head, or a review just passed on it). Nothing
+              # is dispatched or pushed and no budget is spent, like the
+              # in-flight skip; the next poll re-checks.
+              local _std_rtr_settling_head="unknown"
+              _std_rtr_settling_head="unknown"
+              if [[ "${head_sha}" =~ ^[0-9a-f]{40}$ ]]; then
+                _std_rtr_settling_head="${head_sha}"
+              fi
+              _std_rtr_skip_reason="${_std_rtr_settling%% *}"
+              _std_rtr_skip_detail="${_std_rtr_settling#* }"
+              echo "STALL_SKIP issue=${issue_num} reason=${_std_rtr_skip_reason} pr=${pr_num} head=${_std_rtr_settling_head} detail=${_std_rtr_skip_detail} phase=${phase} action=none requested_action=retrigger_review"
+              STALL_RECOVERY_EFFECTIVE_ACTION="retrigger_review_skipped_settling"
             else
               # Dispatch first (cut-ci-runner-time Phase 3, plan D3): re-trigger
               # review by dispatching the review workflow, behind the same
@@ -33879,6 +34132,7 @@ STALL_EOF
             STALL_RECOVERY_SHOULD_INCREMENT="true"
             took_action="true"
           elif [ "${STALL_RECOVERY_EFFECTIVE_ACTION}" != "retrigger_review_skipped_inflight" ] \
+            && [ "${STALL_RECOVERY_EFFECTIVE_ACTION}" != "retrigger_review_skipped_settling" ] \
             && [ "${STALL_RECOVERY_EFFECTIVE_ACTION}" != "retrigger_review_skipped_wrong_pr" ] \
             && [ "${STALL_RECOVERY_EFFECTIVE_ACTION}" != "retrigger_review_skipped_pr_lookup_failed" ] \
             && [ "${STALL_RECOVERY_EFFECTIVE_ACTION}" != "retrigger_review_skipped_pr_ai_hold" ]; then
@@ -35326,7 +35580,7 @@ JQ_DEF
 #            that used its whole 240-minute job budget and then failed would
 #            otherwise leave the default window minutes after it ended.
 # Output:    one JSON array on stdout, newest first, of the matching runs:
-#            [{databaseId, event, status, conclusion, displayTitle, createdAt, startedAt, headBranch, path}]
+#            [{databaseId, event, status, conclusion, displayTitle, createdAt, startedAt, updatedAt, headBranch, path}]
 # Returns:   0 = the listing is complete: an empty array means no run named
 #            for the PR was created inside the window.
 #            1 = the listing is incomplete. Stdout still carries the matches
@@ -35417,7 +35671,7 @@ _pr_named_review_dispatch_runs()
 			# this function and its command substitutions inherit.
 			_pnr_page_json="$(gh_retry gh api -X GET \
 				"repos/${GITHUB_REPOSITORY}/actions/workflows/${_pnr_wrapper}/runs?event=workflow_dispatch&created=>=${_pnr_cutoff}&per_page=100&page=${_pnr_page}" \
-				--jq '{total_count: .total_count, workflow_runs: [(.workflow_runs // [])[]? | select(type == "object") | {databaseId: .id, event: .event, status: .status, conclusion: .conclusion, displayTitle: .display_title, createdAt: .created_at, startedAt: .run_started_at, headBranch: .head_branch, path: .path}]}' \
+				--jq '{total_count: .total_count, workflow_runs: [(.workflow_runs // [])[]? | select(type == "object") | {databaseId: .id, event: .event, status: .status, conclusion: .conclusion, displayTitle: .display_title, createdAt: .created_at, startedAt: .run_started_at, updatedAt: .updated_at, headBranch: .head_branch, path: .path}]}' \
 				2>"${_pnr_err_file:-/dev/null}")" || _pnr_page_rc=$?
 			if [ "${_pnr_page_rc}" -ne 0 ]; then
 				# A wrapper this repo does not have: complete and empty.
