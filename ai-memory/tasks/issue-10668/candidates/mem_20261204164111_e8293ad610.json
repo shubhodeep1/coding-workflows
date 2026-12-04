@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: Which part of the pipeline should this issue change?\nChoices:\nA) The clarify, plan or implement phases (issue-to-PR flow)\nB) Review/autofix (reviewer panel, consolidator, editor)\nC) The orchestrator, poller, merge lease or stall recovery\nD) Docs only (README, docs/how-it-works.md, agents.d fragments)\nE) Something else: name the file, workflow or script in your answer (RECOMMENDED)\nQ2: What is the problem you want fixed, and how would you know it is \"better\"?\nChoices:\nA) A failure or bug you have seen: link the failing run, PR or log line (RECOMMENDED)\nB) Too slow, or uses too many runners or API calls: give the metric and the target\nC) Hard to understand or operate: say which step confuses you\nD) A missing feature: describe what it should do\nQ3: How large should the change be?\nChoices:\nA) A small, targeted fix to one behavior, with contract tests (RECOMMENDED)\nB) A larger rework of one subsystem, split into an orchestrator project with phases",
+  "fingerprint": "2d1ad06ead8ec97c971595c85fadfe71b10ce95e7c1fc508d2aa1708e246c2c4",
+  "lineage": {
+    "issue_number": 10668,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "47376676622",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47376676622",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261204164111_e8293ad610",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10668,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "47376676622"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #10668 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-04T16:41:11Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
