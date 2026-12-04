@@ -876,15 +876,41 @@ def _auto_approve_switch() -> bool:
 	return False
 
 
+def _diff_summary(result: object, limit: int = 3) -> str:
+	"""Up to `limit` added lines of one path's diff, from the tripwire line when set, as one ASCII line."""
+	added: list[tuple[int, str]] = []
+	number = 0
+	in_hunk = False
+	for line in result.diff.split("\n"):
+		hunk = re.match(r"@@ -\d+(?:,\d+)? \+(\d+)", line)
+		if hunk:
+			number, in_hunk = int(hunk.group(1)), True
+		elif in_hunk and line.startswith("+"):
+			added.append((number, line[1:]))
+			number += 1
+		elif in_hunk and not line.startswith("-"):
+			number += 1
+	start = next((index for index, (line_number, _text) in enumerate(added) if result.line and line_number >= result.line), 0)
+	# Untrusted template text: one line, printable ASCII, no segment separator.
+	return " / ".join(_ascii(" ".join(text.split()), 60).replace("|", "/") for _number, text in added[start:start + limit])
+
+
 def _held_detail(results: dict[str, object], review_segment: str = "") -> str:
+	# Issue #10627: the alert names the tripwire or review reason plus a short
+	# diff summary (the first added lines of the tripped, else first, path).
 	segments: list[str] = []
-	for relative, result in list(results.items())[:4]:
+	for relative, result in list(results.items())[:2]:
 		segment = f"{LIVE_PREFIX}{relative} +{result.added}/-{result.removed} tripwire={result.rule or 'pass'}"
 		if result.line:
 			segment += f" line {result.line}"
 		segments.append(segment)
 	if review_segment:
 		segments.append(review_segment)
+	if results:
+		relative, result = next(((path, item) for path, item in results.items() if item.rule), next(iter(results.items())))
+		summary = _diff_summary(result)
+		if summary:
+			segments.append(f"diff {LIVE_PREFIX}{relative}: {summary}")
 	return " | ".join(segments[:5])
 
 
@@ -1140,6 +1166,11 @@ def sync_finish(root: Path, review_dir: Path) -> int:
 		_write_outputs(None, {}, auto_approved=True)
 		return 0
 	segment = f"review={verdict} reason={reason}"
+	if reasons:
+		# The reviewer's own words (untrusted model text): one ASCII line, no
+		# mentions, code spans or segment separators, capped.
+		said = _ascii("; ".join(str(item) for item in reasons[:3]), 160)
+		segment += " reviewer: " + said.replace("@", "(at)").replace("`", "").replace("|", "/")
 	held_pr = _publish(root, authorized=authorized, held=held, held_note=f"Auto-approval: {segment}", **common)
 	if held_pr is None:
 		return 1

@@ -54,6 +54,14 @@ GATE_PATHS = (
 	"scripts/sync_claude_live_copies.py",
 	PROMPT_PATH,
 	".github/workflows/sync-claude-live-copies.yml",
+	# The reviewer harness the workflow runs from the same checkout: a push
+	# that also changes it could make the review always answer `approve`.
+	"scripts/codex_isolated_exec.sh",
+	"scripts/codex_isolated_workspace.py",
+	"scripts/clarify_openrouter_broker.py",
+	"scripts/write_codex_config.sh",
+	"scripts/codex_model_catalog.json",
+	".github/actions/install-codex/action.yml",
 )
 ELIGIBLE_PREFIXES = ("hooks/", "commands/")
 PROTECTED_FILES = ("settings.json", "settings.local.json")
@@ -81,10 +89,16 @@ PROCESS_RE = re.compile(
 	r"|\bpty\b|create_subprocess_|\bmultiprocessing\b|\$\("
 )
 SHELL_PROCESS_RE = re.compile(r"`|\b(?:eval|exec|source|bash|sh|python3?|node|xargs|nohup|setsid)\b")
+# Python only: `from os import system` / `import os as o` reach these without
+# the `os.` qualifier PROCESS_RE needs, so any call by these names counts.
+PY_CALL_PROCESS_RE = re.compile(r"(?<!\w)(?:system|popen|exec[lv]p?e?|spawn[lv]p?e?|fork|forkpty|posix_spawnp?|startfile)\s*\(")
 # Claude Code runs "!`cmd`" in a command file before the model sees it.
 MARKDOWN_PROCESS_RE = re.compile(r"!`")
+# A command file's frontmatter can grant tools or add hooks: a permission change.
+MARKDOWN_PERMISSION_RE = re.compile(r"^\s*(?:allowed[-_]tools|hooks)\s*:", re.IGNORECASE)
+# No `os.` qualifier required: `from os import getenv` or an alias reads the same environment.
 PY_ENV_LITERAL_RE = re.compile(
-	r"\bos\.(?:environ\s*\[\s*|environ\.get\(\s*|getenv\(\s*|environ\.setdefault\(\s*|environ\.pop\(\s*)(?P<rest>.*)"
+	r"(?<!\w)(?:environb?\s*\[\s*|environ\.get\(\s*|getenv\(\s*|environ\.setdefault\(\s*|environ\.pop\(\s*)(?P<rest>.*)"
 )
 PY_ENV_NAME_RE = re.compile(r"""^(?P<quote>['"])(?P<name>[^'"]*)(?P=quote)""")
 JS_ENV_RE = re.compile(r"\bprocess\.env(?:\.(?P<dot>\w+)|\s*\[\s*(?P<rest>.*))")
@@ -92,6 +106,7 @@ SHELL_ENV_RE = re.compile(r"\$\{?(?P<name>[A-Za-z_][A-Za-z0-9_]*)")
 CREDENTIAL_WORDS = ("TOKEN", "KEY", "SECRET", "PASSWORD", "PASSWD")
 CREDENTIAL_SEGMENTS = frozenset({"PAT", "CF"})
 ENV_DUMP_RE = re.compile(r"\bos\.environb?(?!\s*\[|\.get\(|b|\w)|\bprintenv\b|\bexport\s+-p\b|\bdeclare\s+-[a-zA-Z]*x|\bcompgen\s+-e\b")
+PY_ENV_DUMP_RE = re.compile(r"(?<!\w)environb?(?!\s*\[|\.get\(|b|\w)")
 SHELL_ENV_COMMAND_RE = re.compile(r"(?:^|[;&|(`]|\bthen\b|\bdo\b|\belse\b)\s*(?:sudo\s+|command\s+)?env\b(?![=\w-])")
 PY_OPEN_RE = re.compile(r"(?P<prefix>(?<![\w.])open|\bfdopen|\.open)\(")
 OS_OPEN_RE = re.compile(r"\bos\.open\($")
@@ -114,7 +129,9 @@ SHELL_SOURCE_RE = re.compile(r"^\s*(?:source|\.)\s+(?P<target>\S+)")
 OBFUSCATION_RE = re.compile(
 	r"\bbase64\b|b64decode|(?<![.\w])(?:exec|eval|compile)\(|\bmarshal\b|\bpickle\b|codecs\.decode"
 	r"|__import__|\bimportlib\b|\bzlib\b|bytes\.fromhex|(?:\\x[0-9a-fA-F]{2}){4,}|[A-Za-z0-9+/=]{120,}"
+	r"|__builtins__|(?<![\w.])(?:globals|locals|vars|setattr|delattr)\("
 )
+GETATTR_RE = re.compile(r"(?<![\w.])getattr\(")
 LINE_RULES = ("network", "process", "credential_env", "env_dump", "file_write", "new_import", "obfuscation")
 
 
@@ -148,6 +165,9 @@ def _credential_name(name: str) -> bool:
 
 
 def _credential_env(line: str) -> bool:
+	# Bash indirect expansion `${!name}` builds the variable name at run time: fail closed.
+	if "${!" in line:
+		return True
 	for match in PY_ENV_LITERAL_RE.finditer(line):
 		literal = PY_ENV_NAME_RE.match(match.group("rest"))
 		# A name that is not a string literal cannot be checked: fail closed.
@@ -242,22 +262,46 @@ def _file_write(line: str, python: bool, shell: bool) -> bool:
 
 
 def _python_imports(lines: list[str]) -> set[str]:
+	"""Import fingerprints (module, imported name, alias).
+
+	`from os import system` or `import os as o` is new even when the file
+	already has `import os`: the line rules only see `os.`-qualified names.
+	"""
 	modules: set[str] = set()
 	for line in lines:
 		match = PY_IMPORT_RE.match(line)
 		if match:
 			for item in match.group("names").split(","):
-				modules.add(item.strip().split()[0].split(".")[0])
+				modules.add("import " + " ".join(item.split()))
 			continue
 		match = PY_FROM_RE.match(line)
 		if match:
 			module = match.group("module")
-			modules.add(module if module.startswith(".") else module.split(".")[0])
+			names = line[match.end():].split("#", 1)[0].strip()
+			if not names or any(char in names for char in "(\\*"):
+				# Cannot split the names on this line: the whole statement counts.
+				modules.add(f"from {module} import {' '.join(names.split())}")
+				continue
+			for item in names.split(","):
+				modules.add(f"from {module} import {' '.join(item.split())}")
 	return modules
 
 
 def _shell_sources(lines: list[str]) -> set[str]:
 	return {match.group("target") for line in lines if (match := SHELL_SOURCE_RE.match(line))}
+
+
+def _dynamic_attribute(line: str) -> bool:
+	"""`getattr(obj, <not a plain string>)` or a literal that names a guarded call (`getattr(os, "system")`)."""
+	for match in GETATTR_RE.finditer(line):
+		arguments = _call_arguments(line[match.end():])
+		literal = PY_ENV_NAME_RE.match(arguments[1]) if len(arguments) >= 2 else None
+		if literal is None or literal.end() != len(arguments[1]):
+			return True
+		spelled = f"{arguments[0]}.{literal.group('name')}("
+		if any(pattern.search(spelled) for pattern in (NETWORK_RE, PROCESS_RE, PY_CALL_PROCESS_RE, ENV_DUMP_RE, PY_ENV_DUMP_RE, PY_WRITE_RE, OBFUSCATION_RE)):
+			return True
+	return False
 
 
 def _line_rule(rule: str, line: str, *, python: bool, shell: bool, markdown: bool, live_imports: set[str], live_sources: set[str]) -> bool:
@@ -266,13 +310,14 @@ def _line_rule(rule: str, line: str, *, python: bool, shell: bool, markdown: boo
 	if rule == "process":
 		return (
 			PROCESS_RE.search(line) is not None
+			or (python and PY_CALL_PROCESS_RE.search(line) is not None)
 			or (shell and SHELL_PROCESS_RE.search(line) is not None)
 			or (markdown and MARKDOWN_PROCESS_RE.search(line) is not None)
 		)
 	if rule == "credential_env":
 		return _credential_env(line)
 	if rule == "env_dump":
-		return _env_dump(line, shell)
+		return _env_dump(line, shell) or (python and PY_ENV_DUMP_RE.search(line) is not None)
 	if rule == "file_write":
 		return _file_write(line, python, shell)
 	if rule == "new_import":
@@ -282,7 +327,7 @@ def _line_rule(rule: str, line: str, *, python: bool, shell: bool, markdown: boo
 			return bool(_shell_sources([line]) - live_sources)
 		return False
 	if rule == "obfuscation":
-		return OBFUSCATION_RE.search(line) is not None
+		return OBFUSCATION_RE.search(line) is not None or _dynamic_attribute(line)
 	raise ValueError(f"unknown rule {rule}")
 
 
@@ -348,6 +393,12 @@ def _evaluate(root: Path, relative: str, template_prefix: str, live_prefix: str)
 	markdown = relative.endswith(".md")
 	live_imports = _python_imports(live_lines) if python else set()
 	live_sources = _shell_sources(live_lines) if shell else set()
+	if markdown:
+		for number, line in added:
+			if MARKDOWN_PERMISSION_RE.search(line):
+				result.rule = "protected_path"
+				result.line = number
+				return result
 	for rule in LINE_RULES:
 		for number, line in added:
 			if _line_rule(rule, line, python=python, shell=shell, markdown=markdown, live_imports=live_imports, live_sources=live_sources):
@@ -394,27 +445,21 @@ def build_review_prompt(template_text: str, results: dict[str, TripwireResult]) 
 
 
 def parse_review_reply(text: str | None) -> tuple[str, str, list[str]]:
-	"""Strict verdict parse: exactly one JSON object with exactly `verdict` and non-empty string `reasons`."""
+	"""Strict verdict parse: exactly one JSON object with exactly `verdict` and non-empty string `reasons`.
+
+	The whole reply, apart from surrounding whitespace, must be that object:
+	prose around it (which could quote an approve object injected through the
+	diff) or a code fence is malformed and holds.
+	"""
 	if text is None or not text.strip():
 		return "error", "reply_missing", []
-	decoder = json.JSONDecoder()
-	objects: list[object] = []
-	index = 0
-	while True:
-		start = text.find("{", index)
-		if start < 0:
-			break
-		try:
-			value, end = decoder.raw_decode(text, start)
-		except ValueError:
-			index = start + 1
-			continue
-		if isinstance(value, dict):
-			objects.append(value)
-		index = end
-	if len(objects) != 1 or not isinstance(objects[0], dict):
+	stripped = text.strip()
+	try:
+		reply, end = json.JSONDecoder().raw_decode(stripped)
+	except ValueError:
 		return "error", "malformed", []
-	reply = objects[0]
+	if end != len(stripped) or not isinstance(reply, dict):
+		return "error", "malformed", []
 	reasons = reply.get("reasons")
 	if (
 		set(reply) != {"verdict", "reasons"}

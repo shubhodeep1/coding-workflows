@@ -1339,6 +1339,10 @@ def test_sync_finish_non_approval_publishes_held_draft(tmp_path: Path, monkeypat
 	outputs = _outputs(output)
 	assert outputs["held"] == "true" and outputs["auto_approved"] == "false"
 	assert expected in outputs["held_detail"] and ".claude/hooks/guard.py +1/-0" in outputs["held_detail"]
+	# The alert also carries the reviewer's reason and a short diff summary.
+	assert "diff .claude/hooks/guard.py: v2" in outputs["held_detail"]
+	if "widens access" in reply:
+		assert "reviewer: widens access" in outputs["held_detail"]
 	assert "outcome=held" in capsys.readouterr().err
 
 
@@ -1388,7 +1392,9 @@ def test_auto_approve_tripwire_publishes_held_immediately(tmp_path: Path, monkey
 	assert "review_pending" not in output.read_text(encoding="utf-8")
 	assert _git(remote, "branch", "--list", "ai/sync-claude-live-copies-held") != ""
 	assert "path=.claude/hooks/guard.py tripwire=network review=skipped outcome=held" in capsys.readouterr().err
-	assert _outputs(output)["held_detail"] == ".claude/hooks/guard.py +1/-0 tripwire=network line 2"
+	assert _outputs(output)["held_detail"] == (
+		".claude/hooks/guard.py +1/-0 tripwire=network line 2 | diff .claude/hooks/guard.py: data = urllib.request.urlopen(url)"
+	)
 	create = next(call for call in calls if "repos/octo/repo/pulls" in call)
 	assert any("Auto-approval: tripwire=network path=.claude/hooks/guard.py line=2" in value for value in create)
 

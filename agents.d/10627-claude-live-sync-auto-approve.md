@@ -6,8 +6,13 @@
   only, fail closed; protected/ineligible paths, added or removed files, mode
   changes, symlinks, unparseable or oversized diffs, network, process,
   credential env, env dump, file write, new import, obfuscation; a push that
-  also changed the helper, the sync script, the prompt or the workflow holds as
-  `gate_changed_in_push`). A hit publishes today's held draft with an
+  also changed the helper, the sync script, the prompt, the workflow or the
+  reviewer harness (`codex_isolated_exec.sh`, its workspace helper and broker,
+  `write_codex_config.sh`, the model catalog, `install-codex`) holds as
+  `gate_changed_in_push`; a command file's `allowed-tools:`/`hooks:`
+  frontmatter line holds as `protected_path`). The verdict reply must be the
+  one JSON object and nothing else; a held alert carries the reviewer's
+  reasons and the first added lines of the diff. A hit publishes today's held draft with an
   `Auto-approval:` line. When every path passes, `sync` publishes nothing and
   writes a hash-bound review bundle (`claude_live_sync_review.v1`) under
   `CLAUDE_LIVE_SYNC_REVIEW_DIR` plus the step output `review_pending=true`.
