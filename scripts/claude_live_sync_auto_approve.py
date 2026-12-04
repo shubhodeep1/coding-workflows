@@ -115,8 +115,10 @@ SHELL_ENV_RE = re.compile(r"\$\{?(?P<name>[A-Za-z_][A-Za-z0-9_]*)")
 CREDENTIAL_WORDS = ("TOKEN", "KEY", "SECRET", "PASSWORD", "PASSWD")
 CREDENTIAL_SEGMENTS = frozenset({"PAT", "CF"})
 ENV_DUMP_RE = re.compile(r"\bos\.environb?(?!\s*\[|\.get\(|b|\w)|\bprintenv\b|\bexport\s+-p\b|\bdeclare\s+-[a-zA-Z]*x|\bcompgen\s+-e\b"
-	# Any /proc/<pid>/ path: `"/proc/self/env" + "iron"` reads the whole environment.
-	r"|/proc/(?:self|thread-self|\d+|\$\$)/")
+	# Any /proc path, however the pid segment is built (`"/proc/" + "self/env" + "iron"`,
+	# `"/proc/%d/env" % os.getppid()`), and any getppid: the parent session's environment.
+	# Not a bare `proc` word: hooks already name a variable `proc` (`proc.stdout`).
+	r"|/proc\b|\bproc/|\bgetppid\b")
 PY_ENV_DUMP_RE = re.compile(r"(?<!\w)environb?(?!\s*\[|\.get\(|b|\w)")
 SHELL_ENV_COMMAND_RE = re.compile(r"(?:^|[;&|(`]|\bthen\b|\bdo\b|\belse\b)\s*(?:sudo\s+|command\s+)?env\b(?![=\w-])")
 PY_OPEN_RE = re.compile(r"(?P<prefix>(?<![\w.])open|\bfdopen|\.open)\(")

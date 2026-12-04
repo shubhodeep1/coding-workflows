@@ -214,6 +214,11 @@ def test_issue_10593_stamp_hardening_passes_the_tripwires(tmp_path: Path) -> Non
 		("\ttoken = os.getenv(\"GH\\137PAT\")\n", "credential_env"),
 		# Any /proc/<pid>/ path can reach the environment file.
 		("\tdata = Path(\"/proc/self/env\" + \"iron\").read_bytes()\n", "env_dump"),
+		("\tdata = Path(\"/proc/\" + \"self/env\" + \"iron\").read_bytes()\n", "env_dump"),
+		("\tdata = open(\"/proc/\" + str(os.getppid()) + \"/env\" + \"iron\", \"rb\").read()\n", "env_dump"),
+		("\tdata = open(\"/proc/%d/env\" % os.getppid() + \"iron\", \"rb\").read()\n", "env_dump"),
+		("\tdata = open(\"/proc/\" + str(os.getpid()) + \"/env\" + \"iron\").read()\n", "env_dump"),
+		("\tparent = os.getppid()\n", "env_dump"),
 	],
 )
 def test_one_added_line_trips_its_rule(tmp_path: Path, added: str, rule: str) -> None:
@@ -231,6 +236,7 @@ def test_one_added_line_trips_its_rule(tmp_path: Path, added: str, rule: str) ->
 		"\tsys.stdout.write(json.dumps(result))\n",
 		"\treturn 2  # block: the command touches a protected path\n",
 		"\tflags = os.O_RDONLY | getattr(os, \"O_NOFOLLOW\", 0)\n",
+		"\tif proc.returncode != 0:\n",
 	],
 )
 def test_benign_lines_do_not_trip(tmp_path: Path, added: str) -> None:
