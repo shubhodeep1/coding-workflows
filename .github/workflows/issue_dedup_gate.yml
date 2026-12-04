@@ -27,7 +27,7 @@ name: AI Issue Dedup Gate (Reusable)
   workflow_call:
     inputs:
       candidates_json:
-        description: JSON list of at most 20 candidates ({key, title, body, repo, failing_sha, failing_run_url, ...}), each at most 32 KB
+        description: JSON list of at most 20 candidates ({key, title, body, repo, failing_sha, failing_run_url, ...}), each at most 32 KB and the whole list at most 96 KB (it reaches the step as one environment string); split larger sets into several calls
         required: true
         type: string
       target_repository:
@@ -137,6 +137,13 @@ jobs:
           if [ "${approved}" != "true" ]; then
             echo "::error::Issue dedup gate support workflow identity is unapproved."
             exit 1
+          fi
+          # The broker grants the pool only to main, its candidate branch or a
+          # verified SHA pin; any other approved ref (@stable, a feature branch)
+          # holds every candidate until the hold expires. Say so in the run.
+          if [[ ! "${support_workflow_ref}" =~ ${main_ref} ]] && [[ ! "${support_workflow_ref}" =~ ${sha_pin} ]] &&
+             [[ "${support_workflow_ref}" != *"@refs/heads/promote-candidate" ]]; then
+            echo "::warning::Issue dedup gate: the claude-pool-broker refuses this workflow ref (only @main or a verified SHA pin get the pool); every candidate holds and is created unchecked after ISSUE_DEDUP_GATE_MAX_HOLD_HOURS. Pin the workflow to a 40-hex SHA or @main."
           fi
           echo "support_sha=${support_sha}" >> "$GITHUB_OUTPUT"
 

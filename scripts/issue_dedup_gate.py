@@ -82,6 +82,9 @@ TARGET_KEYS = frozenset(("kind", "repo", "number", "sha"))
 
 MAX_CANDIDATES = 20
 MAX_CANDIDATE_BYTES = 32768
+# The whole batch reaches the workflow step as one environment string, which
+# Linux caps at 131072 bytes (MAX_ARG_STRLEN); keep well under it.
+MAX_BATCH_BYTES = 98304
 MAX_REQUESTS_PER_ROUND = 5
 REASON_MAX = 400
 TITLE_MAX_BYTES = 512
@@ -463,6 +466,12 @@ def model_path_allowed(path: Any, allowed_repos: set[str] | None = None) -> bool
 		if "/compare/" in path and parts[3] != "compare":
 			return False
 		if allowed_repos is not None and f"{parts[1]}/{parts[2]}".lower() not in allowed_repos:
+			return False
+	elif allowed_repos is not None:
+		# A search must name only the batch's repos (`repo:` qualifiers) and no org/user scope.
+		query = " ".join(urllib.parse.parse_qs(path.partition("?")[2]).get("q", []))
+		scopes = re.findall(r"(?:^|\s)-?(repo|org|user|owner):\"?([^\s\"]+)", query, flags=re.IGNORECASE)
+		if not scopes or any(kind.lower() != "repo" or value.lower() not in allowed_repos for kind, value in scopes):
 			return False
 	return True
 
@@ -927,6 +936,8 @@ def run_engine(prompt_file: Path, out_file: Path, workdir: Path, private_dir: Pa
 		"AI_ENGINE_FALLBACK_POLICY": "capacity",
 		"CLAUDE_POOL_CAPACITY_WAIT_ENABLED": "false",
 		"AI_ENGINE_READ_ONLY": "true",
+		# No provider WebSearch: candidate text is untrusted (claude_engine.py config).
+		"AI_ENGINE_WEB_SEARCH_DISABLED": "true",
 		"AI_ENGINE_FALLBACK_RECORDS_FILE": str(private_dir / "fallback-records.tsv"),
 	})
 	try:
@@ -974,6 +985,8 @@ def load_candidates(path: Path, target_repository: str = "") -> list[dict[str, A
 		raise InputError("candidates must be a list")
 	if len(raw) > MAX_CANDIDATES:
 		raise InputError("too many candidates")
+	if len(json.dumps(raw).encode("utf-8")) > MAX_BATCH_BYTES:
+		raise InputError("batch too large")
 	keys: set[str] = set()
 	for candidate in raw:
 		if not isinstance(candidate, dict):
@@ -1048,7 +1061,8 @@ def _result(candidate: dict[str, Any], decision: dict[str, str], verdict: dict[s
 		"note": decision["note"],
 		"verdict": verdict.get("verdict", "") if verdict else "",
 		"confidence": verdict.get("confidence", "") if verdict else "",
-		"reason": neutralise(reason, REASON_MAX * 4)[:REASON_MAX],
+		# A zero-width space after `@` keeps a model-written @login from mentioning anyone once posted.
+		"reason": neutralise(reason, REASON_MAX * 4)[:REASON_MAX].replace("@", "@\u200b"),
 	}
 
 

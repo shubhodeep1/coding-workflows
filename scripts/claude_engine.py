@@ -1427,6 +1427,11 @@ def cmd_config(args: argparse.Namespace) -> int:
 		if args.key not in config:
 			raise EngineError(f"unknown config key: {args.key}")
 		value = config[args.key]
+		# A caller-scoped opt-out (the ISSUE_DEDUP_GATE run sets it): it can only
+		# turn provider web search off, never on. ai_engine.sh reads this key for
+		# the tool list, the relay flag and the instructions note alike.
+		if args.key == "web_search" and os.environ.get("AI_ENGINE_WEB_SEARCH_DISABLED", "").strip().lower() == "true":
+			value = False
 		print(value if isinstance(value, str) else json.dumps(value))
 		return 0
 	_print_json(config)

@@ -298,6 +298,23 @@ def test_model_paths_are_limited_to_the_batch_repos() -> None:
 	assert not gate.model_path_allowed("repos/other/repo/issues/1", {REPO.lower()})
 
 
+@pytest.mark.parametrize("query, allowed", [
+	(f"repo%3A{REPO.replace('/', '%2F')}+is%3Aopen+foo", True),
+	("repo%3AShubhodeep1%2FCoding-Workflows+foo", True),
+	("is%3Aopen+foo", False),
+	("repo%3Aother%2Frepo+foo", False),
+	(f"repo%3A{REPO.replace('/', '%2F')}+repo%3Aother%2Frepo", False),
+	(f"repo%3A{REPO.replace('/', '%2F')}+org%3Aother", False),
+	("user%3Ashubhodeep1+foo", False),
+])
+def test_model_searches_are_limited_to_the_batch_repos(query: str, allowed: bool) -> None:
+	assert gate.model_path_allowed("search/issues?q=" + query, {REPO.lower()}) is allowed
+
+
+def test_internal_search_path_passes_the_repo_scope() -> None:
+	assert gate.model_path_allowed(gate.search_path(REPO, ["AI engine fallback refused"]), {REPO.lower()})
+
+
 def test_internal_patterns_are_not_open_to_the_model() -> None:
 	commit_list = f"repos/{REPO}/commits?sha=main&since=2026-11-21T10:00:00Z&per_page=50"
 	assert gate.internal_path_allowed(commit_list)
@@ -436,6 +453,7 @@ def test_fixture_batch_duplicate_and_new(tmp_path: Path, engine) -> None:
 	assert "AI_ENGINE_FALLBACK_POLICY=capacity" in env_dump
 	assert "CLAUDE_POOL_CAPACITY_WAIT_ENABLED=false" in env_dump
 	assert "AI_ENGINE_READ_ONLY=true" in env_dump
+	assert "AI_ENGINE_WEB_SEARCH_DISABLED=true" in env_dump
 	role, workdir = (engine.dir / "args-1.txt").read_text().split()
 	assert role == "ISSUE_DEDUP_GATE"
 	assert sorted(os.listdir(workdir)) == ["context.json"]
@@ -636,6 +654,7 @@ def _many(count: int) -> list[dict[str, Any]]:
 	([_candidate("k", repo="not a repo")], ()),
 	([_candidate("k", failing_sha="main")], ()),
 	([_candidate("k", body="x" * 40000)], ()),
+	([_candidate(f"k{index}", body="x" * 25000) for index in range(5)], ()),
 	([_candidate("bad key!")], ()),
 	([_candidate("k", default_branch="../x")], ()),
 	({"not": "a list"}, ()),
@@ -662,3 +681,21 @@ def test_prompt_covers_the_contract() -> None:
 	for needle in ("`duplicate`", "`already_fixed`", "`new`", "github_requests", "untrusted_external_data", '"enrichment":null',
 			"same root cause", "#9861", "#5656", "1 to 5"):
 		assert needle in prompt, needle
+
+
+def test_web_search_opt_out_only_turns_web_search_off() -> None:
+	engine_py = REPO_ROOT / "scripts" / "claude_engine.py"
+	base = {key: value for key, value in os.environ.items() if key != "AI_ENGINE_WEB_SEARCH_DISABLED"}
+	def web_search(extra: dict[str, str]) -> str:
+		proc = subprocess.run([sys.executable, "-B", str(engine_py), "config", "--key", "web_search"],
+			capture_output=True, text=True, timeout=60, env=base | extra, check=False)
+		assert proc.returncode == 0, proc.stderr
+		return proc.stdout.strip()
+	default = web_search({})
+	assert web_search({"AI_ENGINE_WEB_SEARCH_DISABLED": "true"}) == "false"
+	assert web_search({"AI_ENGINE_WEB_SEARCH_DISABLED": "false"}) == default
+
+
+def test_reason_mentions_are_defused() -> None:
+	result = gate._result(_candidate("k"), {"decision": "create", "target_url": "", "note": "", "outcome": "ok"}, None, "see @octocat")
+	assert "@octocat" not in result["reason"] and "@\u200boctocat" in result["reason"]

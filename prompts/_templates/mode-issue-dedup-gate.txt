@@ -24,7 +24,7 @@ Reading more (optional):
   - `repos/<owner>/<repo>/pulls/<number>`
   - `repos/<owner>/<repo>/commits/<sha>`
   - `repos/<owner>/<repo>/compare/<sha>...<sha>` (hex SHAs, 7-40 characters)
-  - `search/issues?q=<url-encoded query>` (use `+` for spaces; no whitespace)
+  - `search/issues?q=<url-encoded query>` (use `+` for spaces; no whitespace; the query must name a candidate's repository with `repo:<owner>/<repo>` and no `org:` or `user:`)
 - Any other path is answered with `"error": "not_allowed"`. Ask only for reads that can change a verdict.
 
 Final reply: exactly one JSON object and nothing else, with one verdict per candidate key:
