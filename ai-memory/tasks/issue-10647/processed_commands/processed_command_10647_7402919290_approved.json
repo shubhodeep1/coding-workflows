@@ -5,13 +5,29 @@
   "entry_id": "processed_command_10647_7402919290_approved",
   "issue_number": 10647,
   "metadata": {
+    "branch": "ai/issue-10647",
+    "changed_files": [
+      ".github/workflows/plan.yml",
+      "agents.d/10064-plan-grant-inventory-companion.md",
+      "changelog.d/10064-plan-grant-inventory-companion.md",
+      "scripts/files_touched_scope_guard.py",
+      "scripts/orchestrate_poll_process.sh",
+      "tests/test_files_touched_scope_guard.py",
+      "tests/test_orchestrate_poll_process.py",
+      "tests/test_plan_auto_approve_safe_state_fetch.py"
+    ],
+    "issue_number": 10647,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/10647",
+    "pr_number": 10656,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/10656",
+    "run_attempt": "1",
+    "run_id": "47277660098",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/47277660098"
   },
   "run_attempt": 1,
   "run_id": "47277660098",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-04T06:06:11Z",
+  "status": "completed",
+  "timestamp": "2026-12-04T06:59:08Z",
   "workflow": "implement"
 }
