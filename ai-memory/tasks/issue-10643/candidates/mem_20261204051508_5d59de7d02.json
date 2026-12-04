@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: Which log values should count as \"on hold\" and stop the session without emitting any step?\nContext: `workflow-templates/.claude/commands/deploy-activate.md` already uses `Status: BLOCKED` for any blocked step. Line 64 says \"if a step is blocked, set `Status: BLOCKED` and record why in `Last note`\". Lines 119 and 126 set BLOCKED for a missing or rejected Cloudflare credential and for failed pin or pre-deploy checks, and line 66 treats `LIVE` / `BLOCKED` as a session's normal end states. The log template on line 77 has `Status: IN_PROGRESS | BLOCKED | LIVE`. Plan step 1 says to stop on any `Status: BLOCKED`. That would stop sessions from picking up these ordinary blocked projects (for example, after the credential is fixed) until the operator edits the log by hand. The fbc_shutdown log has both `Status: BLOCKED` and `Last note: ON HOLD ...`, so options A and B below both stop it.\nChoices:\n- A: Only an explicit hold: `Status: ON HOLD`, or a `Last note:` line containing `ON HOLD` (any letter case). Plain `Status: BLOCKED` without an ON HOLD note resumes as it does today. Add `ON HOLD` to the log template's status list. (RECOMMENDED)\n- B: As the issue's plan says: any `Status: BLOCKED` or `Status: ON HOLD`, or an `ON HOLD` note, stops the session. Ordinary blocked projects then need the operator to edit the log before a session will resume them.\n- C: Same as A, but also stop on `Status: BLOCKED` when `Last note:` names an operator request (e.g. \"by operator request\"), even without the words ON HOLD.\nQ2: Plan step 3 depends on `scripts/activation_verify.sh` reading the log status, and it does not. It never reads `docs/deploy-activation/` logs (lines 60\u201371 skip changes that touch only those logs), and its model prompt `prompts/mode-activation-verify.txt` does not mention activation logs or holds. Should this issue still stop verification of code PRs that merge for a project on hold from filing activation-fix issues?\nChoices:\n- A: No. Leave `scripts/activation_verify.sh` and `prompts/mode-activation-verify.txt` unchanged, change only the `/deploy-activate` and `/verify-activation` command texts (both copies), README and the changelog fragment, and skip the conditional fixture test. (RECOMMENDED)\n- B: Yes. Also add the hold rule to `prompts/mode-activation-verify.txt`: when the merged project's activation log is on hold, the model reports its gaps with a `dormant_until` naming the hold instead of `kind: code`, so no fix issue is filed. Add a test using a mocked model response (`MOCK_ACTIVATION_VERIFY_JSON`).\n- C: Yes, but do it in `scripts/activation_verify.sh`: read the log status before calling the model and skip with a logged reason when the project is on hold. This needs a rule for finding the right log file from a PR or project.",
+  "fingerprint": "6fc90d873b022bf2a125c7549ac4215d3a3026ec10b2c68c8d00a699fed1b59d",
+  "lineage": {
+    "issue_number": 10643,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "47271170913",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47271170913",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261204051508_5d59de7d02",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10643,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "47271170913"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #10643 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-04T05:15:08Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
