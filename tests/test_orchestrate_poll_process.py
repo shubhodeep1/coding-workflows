@@ -33661,8 +33661,13 @@ def test_stall_judge_journal_is_switch_gated_and_keeps_the_cache_key_when_off():
 	script = POLLER_SCRIPT.read_text(encoding="utf-8")
 	body = _extract_bash_function(script, "invoke_stall_judge() {")
 	assert 'if [ "${PERSIST_JOURNAL_ENABLED:-false}" = "true" ] && [ -f scripts/attempt_journal.py ]; then' in body
-	legacy = """_judge_cache_key="$(printf '%s|%s|%s|%s|%s' "${issue_num}" "${head_sha:-}" "${phase}" "${_judge_last_conclusion}" "${_judge_recent_comments_hash}" | sha256sum"""
+	# Issue #10594 appends "${_sj_final_ci_key_suffix}", which stays empty
+	# unless final_ci is present, so the hashed key is unchanged when it is absent.
+	legacy = """_judge_cache_key="$(printf '%s|%s|%s|%s|%s%s' "${issue_num}" "${head_sha:-}" "${phase}" "${_judge_last_conclusion}" "${_judge_recent_comments_hash}" "${_sj_final_ci_key_suffix}" | sha256sum"""
 	assert body.count(legacy) == 1
+	suffix_init = body.index('local _sj_final_ci_key_suffix=""')
+	assert suffix_init < body.index('if [ "${_sj_final_ci_present}" = "true" ]; then\n      _sj_final_ci_key_suffix=')
+	assert suffix_init < body.index(legacy)
 	guarded = body.index('if [ -n "${_persist_journal_key}" ]; then')
 	assert guarded < body.index(legacy)
 	assert '"${_judge_recent_comments_hash}" "${_persist_journal_key}"' in body
