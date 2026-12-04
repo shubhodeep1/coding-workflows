@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- agents.d/10642-unblock-harness-report-unlabelled.md:8 | severity=low | confidence=5\n  flagged_by: [google_gemini-3_1-flash-lite]\n  PROBLEM: The stable log prefix registry entry concatenates three distinct log lines in a single bullet point.\n  WHY: Automated log-analysis tools and grep-based audits that expect one prefix per bullet in this contractual registry will fail to correctly attribute these log lines, breaking observability and compliance; the source severity was NIT, mapped here to low, the lowest available level.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"When the heal issue's fix merges and reaches @stable, the existing hold-resume path resumes the item.\"\n  expected_change_site: `scripts/workflow_failure_heal_intake.sh` route-marker handling for `unblock_harness`, consumed by the existing harness hold in `scripts/orchestrate_poll_process.sh`.\n  confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  EVIDENCE: The intake arms `VALIDATION_ROUTE_ARMED` only for `SOURCE_KIND=validation_failure` (`scripts/workflow_failure_heal_intake.sh:1835-1882`); the PR adds no route-marker path for `unblock_harness`. The judge hold starts with `heal_issue: null` (`scripts/orchestrate_poll_process.sh:20363-20371`). Without a route marker, a later pin advance leaves the heal issue unset, so the hold skips the issue-state check (`scripts/orchestrate_poll_process.sh:20039-20047`) and resumes even if the heal issue is still open.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n- HARDENING (not a finding): agents.d/10642-unblock-harness-report-unlabelled.md:line 8 (the \"- `UNBLOCK_JUDGE` also logs ...\" bullet) | HARDENING_RISK_SCORE: 0\n  PROBLEM: the first two log-line code spans have no separator (\"...kind=unblock_harness` `op=heal_report ... reason=invalid_kind`\"), so they read as one item.\n  WHY: suggested minimal fix: put \", \" between the first and second code spans, matching the comma-separated style of agents.d/10241-unblock-reissue-own-pr-guard.md:9 (estimated lines changed: 1).\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- agents.d/10642-unblock-harness-report-unlabelled.md:Line 8 | severity=NIT | confidence=5\n  PROBLEM: The stable log prefix registry entry concatenates three distinct log lines in a single bullet point.\n  WHY: Automated log-analysis tools and grep-based audits that expect one prefix per bullet in this contractual registry will fail to correctly attribute these log lines, breaking observability and compliance.\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n- HARDENING (not a finding): tests/test_unblock_judge.py:no test exercising scripts/unblock_judge.sh lines 1771-1777 (the new `elif [ \"${heal_kind}\" = \"unblock_harness\" ]; then ... outcome=failed reason=identity_unavailable` branch in `unblock_send_heal_report`) | HARDENING_RISK_SCORE: 3\n  PROBLEM: No shell-level test covers the new early-fail path for `unblock_harness` reports whose OIDC identity cannot be obtained, so the `return 1` branch and its WARNING-Telegram handling have no regression test.\n  WHY: suggested minimal fix: add a test calling `_run_heal_ops(tmp_path, _unblock_harness_ops(), item=UNBLOCK_HARNESS_ISSUE)` without `_oidc_stub()` (or with an empty identity file stub) that asserts `op=heal_report issue=7 label=none outcome=failed reason=identity_unavailable kind=unblock_harness`, `not state.get(\"heal_dispatches\")` and a WARNING Telegram (~12 lines).\n- HARDENING (not a finding): agents.d/10642-unblock-harness-report-unlabelled.md:bullet under `<!-- agents: section=\"Stable log prefixes (contractual)\" -->` (the single-line `UNBLOCK_JUDGE` entry that joins three log patterns) | HARDENING_RISK_SCORE: 1\n  PROBLEM: Three distinct stable log strings (`outcome=sent kind=unblock_harness`, `outcome=skip reason=invalid_kind`, `outcome=failed reason=identity_unavailable kind=unblock_harness`) sit in one backtick span with no separator, so the registry entry's literal text matches none of the three real log lines.\n  WHY: suggested minimal fix: split into three separate marker lines, or three `- \\`UNBLOCK_JUDGE ...\\`` bullets under one marker, one per outcome (~3 lines).\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \"When the heal issue's fix merges and reaches @stable, the existing hold-resume path resumes the item.\"\n  Expected change site: `scripts/workflow_failure_heal_intake.sh` route-marker handling for `unblock_harness`, consumed by the existing harness hold in `scripts/orchestrate_poll_process.sh`.\n  Evidence of absence: The intake arms `VALIDATION_ROUTE_ARMED` only for `SOURCE_KIND=validation_failure` (`scripts/workflow_failure_heal_intake.sh:1835-1882`); the PR adds no route-marker path for `unblock_harness`. The judge hold starts with `heal_issue: null` (`scripts/orchestrate_poll_process.sh:20363-20371`). Without a route marker, a later pin advance leaves the heal issue unset, so the hold skips the issue-state check (`scripts/orchestrate_poll_process.sh:20039-20047`) and resumes even if the heal issue is still open.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n- HARDENING (not a finding): scripts/workflow_failure_heal.py:build_issue_payload, line 1999 (and the same expression in validate_payload, line 3245) | HARDENING_RISK_SCORE: 1\n  PROBLEM: `redact_secrets(single_line(sanitize_text(harness_change), UNBLOCK_HARNESS_CHANGE_LIMIT))` truncates before it redacts, so a credential-shaped token cut at the 1,000-character limit escapes the redaction regexes and a partial token reaches the dispatch payload and the filed heal issue body (scripts/workflow_failure_heal.py:8852-8858).\n  WHY: suggested minimal fix: redact before truncating, `single_line(redact_secrets(sanitize_text(harness_change)), UNBLOCK_HARNESS_CHANGE_LIMIT)`, at both sites, keeping them identical so tests/test_workflow_failure_heal.py::test_build_issue_payload_redacts_the_unblock_harness_change equality holds (2 lines); the reviewer filed it as hardening because the trigger precondition is not evidenced.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "2a6bb31699153580582b9779c7dffb6d0df695721f387c3f5765973fb80fa082",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10655,
+    "run_id": "47295606667",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47295606667",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261204084930_c074e30eee",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10655,
+    "run_id": "47295606667"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-04T08:49:30Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
