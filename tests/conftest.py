@@ -60,6 +60,16 @@ and re-issued the same failing run four times. The variables are stripped
 here for the same reason as the git ones: a helper under test must only see
 the runtime paths the test itself sets.
 
+Runner step variable
+--------------------
+GitHub sets ``GITHUB_ACTION`` to the id of the step that is running
+(``__run_56`` for an unnamed ``run:`` step), so its value differs between
+steps, jobs and a local run. ``scripts/gh_helpers.sh``'s call counter names
+the step from it, and a test that expected ``top=unknown:1`` passed locally
+but failed final CI on system-Python shards 18 and 31 of PR #10572 because
+the runner's value leaked in. The session fixture strips it, so a test only
+sees a step id it sets itself.
+
 Rate-limit breaker isolation
 ----------------------------
 ``scripts/gh_api_retry.py`` and ``scripts/gh_helpers.sh`` keep the GitHub
@@ -115,8 +125,14 @@ COMMENT_SIGNING_ENV_VARS = (
 	"AI_COMMENT_SIG_SHIM_DIR",
 )
 
+# Runner variables whose value names the running step, so they differ between
+# steps and between CI and a local run (see the module docstring).
+RUNNER_STEP_ENV_VARS = (
+	"GITHUB_ACTION",
+)
+
 # Every workflow-runtime variable the session fixture strips.
-WORKFLOW_RUNTIME_ENV_VARS = REPO_PINNING_GIT_ENV_VARS + STAGED_SUPPORT_RUNTIME_ENV_VARS + COMMENT_SIGNING_ENV_VARS
+WORKFLOW_RUNTIME_ENV_VARS = REPO_PINNING_GIT_ENV_VARS + STAGED_SUPPORT_RUNTIME_ENV_VARS + COMMENT_SIGNING_ENV_VARS + RUNNER_STEP_ENV_VARS
 
 
 @pytest.fixture(autouse=True, scope="session")
@@ -124,7 +140,7 @@ def _isolate_repo_pinning_git_environment():
 	"""Strip workflow-runtime variables for the whole test session.
 
 	Covers the repo-pinning git variables, the staged-support ledger
-	paths and the signed-comment shim (variables and its PATH entry). Runs once before the first test and restores the original values
+	paths, the runner's step id and the signed-comment shim (variables and its PATH entry). Runs once before the first test and restores the original values
 	after the last one, so a caller that launched pytest with the variables
 	set (the unattended workflows) gets its environment back unchanged.
 	"""
