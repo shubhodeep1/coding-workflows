@@ -146,6 +146,19 @@ def test_template_commits_above_the_provenance_cap_are_held(tmp_path: Path, monk
 	assert _hold(root, base, three, head_ref="feature/x")["outcome"] == "held"
 
 
+def test_provenance_cap_counts_only_the_drifted_paths_template_commits(tmp_path: Path, monkeypatch) -> None:
+	# The post-merge gate vouches only for the paths it syncs: template commits
+	# on a path whose live copy the PR also updated do not count.
+	monkeypatch.setenv("CLAUDE_LIVE_SYNC_MAX_PROVENANCE_COMMITS", "2")
+	root = _repo(tmp_path)
+	base = _git(root, "rev-parse", "HEAD")
+	_branch(root, "feature/x")
+	_commit(root, {"workflow-templates/.claude/hooks/other.py": "o2\n", ".claude/hooks/other.py": "o2\n"})
+	_commit(root, {"workflow-templates/.claude/hooks/other.py": "o3\n", ".claude/hooks/other.py": "o3\n"})
+	head = _commit(root, {TEMPLATE: "v2\n"})
+	assert _hold(root, base, head, head_ref="feature/x") == {"outcome": "exempt", "reason": "authorized_branch", "paths": [], "inherited": 0}
+
+
 def test_pipeline_marker_in_the_title_is_held(tmp_path: Path) -> None:
 	root = _repo(tmp_path)
 	base = _git(root, "rev-parse", "HEAD")
@@ -211,7 +224,7 @@ def test_missing_merge_base_is_an_error_exit_2(tmp_path: Path) -> None:
 	unrelated = _commit(root, {"README": "x\n"})
 	proc = subprocess.run(
 		[sys.executable, str(SCRIPT), "premerge-hold", "--git-dir", str(root / ".git"), "--base", unrelated, "--head", head,
-		 "--head-ref", "ai/issue-9", "--head-repo", REPO, "--repository", REPO],
+		"--head-ref", "ai/issue-9", "--head-repo", REPO, "--repository", REPO],
 		capture_output=True, text=True, env={**_git_env(), "PYTHONDONTWRITEBYTECODE": "1"}, check=False,
 	)
 	assert proc.returncode == 2
@@ -237,7 +250,7 @@ def test_cli_prints_held_json_and_exits_0(tmp_path: Path) -> None:
 	head = _commit(root, {TEMPLATE: "v2\n"})
 	proc = subprocess.run(
 		[sys.executable, str(SCRIPT), "premerge-hold", "--git-dir", str(root / ".git"), "--base", base, "--head", head,
-		 "--head-ref", "ai/issue-9", "--head-repo", REPO, "--repository", REPO],
+		"--head-ref", "ai/issue-9", "--head-repo", REPO, "--repository", REPO],
 		capture_output=True, text=True, env={**_git_env(), "PYTHONDONTWRITEBYTECODE": "1"}, check=False,
 	)
 	assert proc.returncode == 0, proc.stderr
@@ -433,7 +446,9 @@ def test_apply_writes_nothing_new_when_the_latch_for_this_head_exists(tmp_path: 
 	assert "outcome=already_applied reason=latch_present" in result["stderr"]
 	# A second call in the same process is served from the cache.
 	result2_body = HOLD_CALL.format(mode="apply", head=head) * 2
-	shutil.rmtree(tmp_path / "lib"); shutil.rmtree(tmp_path / "fake"); shutil.rmtree(tmp_path / "bin")
+	shutil.rmtree(tmp_path / "lib")
+	shutil.rmtree(tmp_path / "fake")
+	shutil.rmtree(tmp_path / "bin")
 	result2 = _run_lib(tmp_path, result2_body, server=server, head=head)
 	assert result2["writes"].count("comment") == 1
 	assert sum(1 for call in result2["calls"] if call[:2] == ["api", f"repos/{REPO}/pulls/7"]) == 1
@@ -467,6 +482,21 @@ def test_apply_names_how_many_paths_were_left_out(tmp_path: Path) -> None:
 	result = _run_lib(tmp_path, body, server=None, head=head)
 	assert "- and 3 more paths not listed here (this comment names at most 1)" in result["comment"]
 	assert "lists every path" not in json.dumps(result["steps"])
+
+
+def test_operator_step_overflow_names_the_rest_and_counts_the_omitted(tmp_path: Path) -> None:
+	head = "c" * 40
+	paths = "\n".join(f"hooks/h{index:02d}.py" for index in range(21))
+	body = (
+		f'CLAUDE_LIVE_COPY_HOLD_PATHS="{paths}"; CLAUDE_LIVE_COPY_HOLD_OMITTED=4\n'
+		f"_claude_live_copy_premerge_hold_apply 7 {head} false ''\n"
+	)
+	result = _run_lib(tmp_path, body, server=None, head=head)
+	steps = result["steps"]
+	assert len(steps) == 20
+	assert steps[-1]["title"] == "Copy 6 more .claude live copies on PR #7"
+	assert "`hooks/h19.py`, `hooks/h20.py`" in steps[-1]["instructions"]
+	assert "And 4 more paths the hold comment on PR #7 counts but does not name" in steps[-1]["instructions"]
 
 
 def test_check_mode_writes_nothing(tmp_path: Path) -> None:

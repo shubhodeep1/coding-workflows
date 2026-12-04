@@ -42,7 +42,8 @@ Subcommands:
           gate would not authorize (`is_pipeline_head_ref`,
           `is_foreign_head_repo`, `is_bot_author`, `is_untrusted_author`,
           `pr_commit_subject_refusal` on merge_base..head, the provenance
-          commit cap, a pipeline marker in the PR title) is held when it changed a template and left
+          commit cap on the drifted paths' template commits, a pipeline
+          marker in the PR title) is held when it changed a template and left
           the live copy different (`pending_template_split`); drift inherited
           from the base is only counted. Exit 0 for held, clear and exempt, 2
           for error (the caller fails closed). Logs
@@ -994,9 +995,12 @@ def premerge_hold(
 	commits in merge_base..head carry no pipeline marker or squashed-PR subject
 	and number fewer than PREMERGE_MAX_COMMITS (`pr_commit_subject_refusal`,
 	read from the fetched history, no API call), whose template commits in
-	merge_base..head stay within the sync's provenance cap
+	merge_base..head that touch the paths the PR leaves drifted (the paths
+	the post-merge sync must vouch for) stay within the sync's provenance cap
 	(`CLAUDE_LIVE_SYNC_MAX_PROVENANCE_COMMITS`, default
-	DEFAULT_MAX_PROVENANCE_COMMITS; `provenance_cap_exceeded`), and whose
+	DEFAULT_MAX_PROVENANCE_COMMITS; the commits are counted as a merge commit
+	keeps them, so after a squash merge the check is stricter than the gate,
+	and the hold lifts once the live copies are pushed), and whose
 	title (the squash-merge subject on main) carries no pipeline marker
 	(`pipeline_commit_marker`; an empty title is not checked). Other PRs'
 	merges that the post-merge run also counts are not seen here, so the
@@ -1064,10 +1068,14 @@ def premerge_hold(
 			if refusal:
 				break
 			refusal = pr_commit_subject_refusal(message.split("\n", 1)[0])
+	cap = DEFAULT_MAX_PROVENANCE_COMMITS
+	cap_candidate = False
 	if not refusal:
 		# The post-merge `_classify_paths` holds every path once the unique
 		# template commits it must vouch for exceed this cap (same env var
-		# and fallback), so an exemption above it would turn main red.
+		# and fallback), so an exemption above it would turn main red. It
+		# vouches only for the paths it syncs (the drifted ones), so a total
+		# above the cap is re-counted below on the PR-caused drifted paths.
 		try:
 			cap = int(os.environ.get("CLAUDE_LIVE_SYNC_MAX_PROVENANCE_COMMITS", str(DEFAULT_MAX_PROVENANCE_COMMITS)))
 		except ValueError:
@@ -1082,8 +1090,8 @@ def premerge_hold(
 			result["reason"] = "commits_unavailable"
 			return result
 		if len(set(template_log.stdout.split())) > cap:
-			refusal = "provenance_cap_exceeded"
-	if not refusal:
+			cap_candidate = True
+	if not refusal and not cap_candidate:
 		result.update(outcome="exempt", reason="authorized_branch")
 		return result
 	scratch = tempfile.mkdtemp(prefix="claude-live-copy-hold.", dir=os.environ.get("RUNNER_TEMP") or None)
@@ -1107,6 +1115,23 @@ def premerge_hold(
 		if any(not _premerge_safe_path(path) for path in ordered):
 			result["reason"] = "unsafe_path"
 			return result
+		if cap_candidate and ordered:
+			# Only the template commits behind the paths the PR leaves drifted
+			# count, as in `_classify_paths` (it counts the commits that survive
+			# the merge; a squash merge leaves one, so this stays stricter there).
+			try:
+				path_log = _premerge_git(
+					git_dir, "log", "--format=%H", f"{merge_base_sha}..{head}", "--",
+					*(TEMPLATE_PREFIX + path for path in ordered),
+				)
+			except (OSError, subprocess.TimeoutExpired):
+				path_log = None
+			if path_log is None or path_log.returncode != 0:
+				result["reason"] = "commits_unavailable"
+				return result
+			if len(set(path_log.stdout.split())) <= cap:
+				result.update(outcome="exempt", reason="authorized_branch")
+				return result
 		result["inherited"] = len(inherited)
 		if ordered:
 			result.update(outcome="held", reason="template_ahead_of_live_copy", paths=ordered[:PREMERGE_MAX_PATHS])

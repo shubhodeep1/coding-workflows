@@ -5377,11 +5377,13 @@ _claude_live_copy_hold_eval()
 	fi
 	for ce_attempt in 1 2; do
 		ce_rc=0
+		# Only stdout (the JSON line) is captured; the helper's stderr, its
+		# contractual `CLAUDE_LIVE_SYNC premerge_hold ...` line, reaches the job log.
 		ce_json="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY PYTHONDONTWRITEBYTECODE=1 \
 			timeout 120 python3 "${ce_script}" premerge-hold --git-dir "${ce_dir}" --base "${ce_base_sha}" --head "${ce_head}" \
 			--head-ref "${ce_head_ref}" --head-repo "${ce_head_repo}" --repository "${ce_repo}" \
 			--author-login "${ce_author_login}" --author-type "${ce_author_type}" --author-association "${ce_author_association}" \
-			--title="${ce_title}" 2>/dev/null)" || ce_rc=$?
+			--title="${ce_title}")" || ce_rc=$?
 		[ "${ce_attempt}" = "1" ] || break
 		[ "$(jq -r 'if type == "object" then (.reason // "") else "" end' <<< "${ce_json}" 2>/dev/null || true)" = "merge_base_unavailable" ] || break
 		# One bounded deeper fetch; a failure keeps the first (unknown) result.
@@ -5515,13 +5517,19 @@ ${ca_marker}"
 	ca_lib_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" 2>/dev/null && pwd)"
 	ca_step_script="${ca_lib_dir}/operator_step_issue.py"
 	if [ -f "${ca_step_script}" ] && [ ! -L "${ca_step_script}" ] && ca_steps_file="$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/claude-live-copy-steps.XXXXXX" 2>/dev/null)"; then
-		# One step per path; operator_step_issue.py takes at most 20 steps.
-		printf '%s\n' "${CLAUDE_LIVE_COPY_HOLD_PATHS}" | jq -R -s --arg pr "${ca_pr}" '
+		# One step per path; operator_step_issue.py takes at most 20 steps, so
+		# the 20th step names every further listed path and counts the held
+		# paths the helper left out of its list (CLAUDE_LIVE_COPY_HOLD_OMITTED).
+		local ca_omitted="${CLAUDE_LIVE_COPY_HOLD_OMITTED:-0}"
+		[[ "${ca_omitted}" =~ ^(0|[1-9][0-9]{0,8})$ ]] || ca_omitted=0
+		printf '%s\n' "${CLAUDE_LIVE_COPY_HOLD_PATHS}" | jq -R -s --arg pr "${ca_pr}" --argjson omitted "${ca_omitted}" '
 			[split("\n")[] | select(length > 0)] as $p
+			| ($p[19:]) as $rest
 			| ([$p[0:19][] | {title: ("Copy .claude/" + . + " on PR #" + $pr),
 				instructions: ("copy `workflow-templates/.claude/" + . + "` to `.claude/" + . + "` on this PR branch after review")}])
-			+ (if ($p | length) > 19 then [{title: ("Copy " + (($p | length) - 19 | tostring) + " more .claude live copies on PR #" + $pr),
-				instructions: ("The hold comment on PR #" + $pr + " lists the other paths it names; copy every `workflow-templates/.claude/` file that differs from its `.claude/` live copy on that branch after review.")}] else [] end)' \
+			+ (if (($p | length) + $omitted) > 19 then [{title: ("Copy " + (($rest | length) + $omitted | tostring) + " more .claude live copies on PR #" + $pr),
+				instructions: ((if ($rest | length) > 0 then "copy `workflow-templates/.claude/<path>` to `.claude/<path>` on this PR branch after review for each of: " + ($rest | map("`" + . + "`") | join(", ")) + "." else "" end)
+					+ (if $omitted > 0 then (if ($rest | length) > 0 then " " else "" end) + "And " + ($omitted | tostring) + " more paths the hold comment on PR #" + $pr + " counts but does not name: copy every `workflow-templates/.claude/` file that differs from its `.claude/` live copy on that branch after review." else "" end))}] else [] end)' \
 			> "${ca_steps_file}" 2>/dev/null
 		if ! PYTHONDONTWRITEBYTECODE=1 timeout 120 python3 "${ca_step_script}" upsert --repo "${ca_repo}" --key "claude-live-copy-pr-${ca_pr}" \
 			--source "PR #${ca_pr}: .claude live copies behind their templates" --steps-file "${ca_steps_file}" >/dev/null 2>&1; then
