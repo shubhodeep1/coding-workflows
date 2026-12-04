@@ -899,7 +899,12 @@ def reverify_target(reader: GitHubReader, candidate: dict[str, Any], verdict: di
 	elif kind == "commit":
 		sha = target["sha"]
 		listed = [entry.get("sha", "") for entry in (repo_state.get("commits") or []) if isinstance(entry, dict)]
-		full = next((value for value in listed if isinstance(value, str) and value.startswith(sha)), "")
+		matches = {value for value in listed if isinstance(value, str) and value.startswith(sha)}
+		# A short SHA that names more than one listed commit is ambiguous:
+		# fail re-verification (decision `create`) rather than guess one.
+		if len(matches) > 1:
+			return None, None
+		full = next(iter(matches), "")
 		if full:
 			fix_sha = full
 		else:

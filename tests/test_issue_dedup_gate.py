@@ -547,6 +547,22 @@ def test_already_fixed_commit_in_the_commit_list(tmp_path: Path, engine) -> None
 	assert not any(path.endswith("...main") for path in stats["paths"])
 
 
+def test_already_fixed_ambiguous_short_sha_creates(tmp_path: Path, engine) -> None:
+	candidates = [_candidate("k")]
+	other = "b" * 7 + "c" * 33
+	api = _base_api(candidates, **{
+		f"repos/{REPO}/commits?sha=main&since=2026-11-21T10:00:00Z&per_page=50": [
+			{"sha": FIX, "commit": {"message": "fix", "committer": {"date": "2026-11-21T11:00:00Z"}}},
+			{"sha": other, "commit": {"message": "other", "committer": {"date": "2026-11-21T10:30:00Z"}}},
+		],
+		f"repos/{REPO}/compare/{FIX}...{FAIL}": {"status": "behind"},
+		f"repos/{REPO}/compare/{other}...{FAIL}": {"status": "behind"},
+	})
+	result, stats = _run(candidates, [_reply([_verdict("k", "already_fixed", target=_target("commit", sha=FIX[:7]))])], api, tmp_path, engine)
+	assert (result[0]["decision"], result[0]["_outcome"]) == ("create", "reverify_failed")
+	assert not any("/compare/" in path for path in stats["paths"])
+
+
 @pytest.mark.parametrize("status, decision", [("ahead", "skip_pending_deploy"), ("behind", "create"), (None, "create")])
 def test_already_fixed_commit_checked_against_the_default_branch(tmp_path: Path, engine, status, decision) -> None:
 	candidates = [_candidate("k")]
