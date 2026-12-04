@@ -376,7 +376,7 @@ def test_switch_off_output_identical(tmp_path: Path) -> None:
 	assert not (root / "runtime" / "review_unreachable_new.tsv").exists()
 	sync = _run_sync(root, REVIEW_UNREACHABLE_FOLLOWUP_ENABLED="false")
 	assert _gh_calls(root) == []
-	assert "outcome=skipped" in sync.stdout
+	assert "outcome=skipped nonactionable=0" in sync.stdout
 
 
 def test_protected_prefix_rule_matches_commit_guard() -> None:
@@ -942,6 +942,7 @@ def test_nonactionable_note_listed_and_counted(tmp_path: Path) -> None:
 	assert summary.startswith("### Author-side notes (no repository change site)")
 	assert "Leave the workflow as it is." in summary
 	assert " - rated non-actionable by the review consolidator" in summary
+	assert "rejected by the review consolidator" in summary
 
 
 def test_nonactionable_and_no_change_site_notes_counted_together(tmp_path: Path) -> None:

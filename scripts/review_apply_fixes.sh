@@ -1136,7 +1136,9 @@ review_unreachable_followup_sync() {
   [[ "${ru_round}" =~ ^[0-9]+$ ]] || ru_round="unknown"
   case "$(printf '%s' "${ru_enabled}" | tr '[:upper:]' '[:lower:]')" in
     false|0|no|off)
-      echo "REVIEW_UNREACHABLE pr=${ru_pr:-unknown} round=${ru_round} findings=0 followup=none outcome=skipped"
+      # Issue #10680: same trailing key as the enabled-path line, so both
+      # variants share one key shape; nothing is rendered here, hence 0.
+      echo "REVIEW_UNREACHABLE pr=${ru_pr:-unknown} round=${ru_round} findings=0 followup=none outcome=skipped nonactionable=0"
       return 0
       ;;
   esac
@@ -1469,6 +1471,10 @@ if rows:
 	print("### Author-side notes (no repository change site)")
 	print("")
 	print("These findings need no change to any repository file (for example they concern only the PR title or description). The autofix editor cannot act on them and no follow-up issue is opened; the PR author may act on them.")
+	# Issue #10680: rows from consolidator-rejected findings may have a change
+	# site, so say what they are; the heading stays unchanged (parsers key on it).
+	if any(row[6] == "nonactionable" for row in rows):
+		print("Findings marked \"rated non-actionable by the review consolidator\" were rejected by the review consolidator on a file the autofix editor may not change; they may have a change site, but no follow-up issue is opened for them.")
 	print("")
 	for _issue_id, path, line_range, lens, severity, summary, kind in rows:
 		kind_suffix = " - rated non-actionable by the review consolidator" if kind == "nonactionable" else ""
@@ -1517,7 +1523,7 @@ _review_unreachable_editor_scope_note() {
     printf '%s\n' "${ru_scope_paths}"
   fi
   if [ -n "${ru_note_scope_paths}" ]; then
-    printf '\n%s\n' "Exception to the rule above (author-side notes, recorded by the review ledger): findings anchored on the files listed below need no repository change (for example they concern only the PR title or description). They are listed for the PR author in the editor-summary comment, and no follow-up issue is opened. Do not edit these files for them, even when ${RUNTIME_DIR}/reviewer_bundle.txt raises them. List each such finding under \"Ignored suggestions:\" with the reason \"author-side note (no repository change site)\". A finding on one of these files that the unreachable-paths exception above also covers follows that exception instead."
+    printf '\n%s\n' "Exception to the rule above (author-side notes, recorded by the review ledger): findings anchored on the files listed below need no repository change (for example they concern only the PR title or description). They are listed for the PR author in the editor-summary comment, and no follow-up issue is opened. Findings the review consolidator rated non-actionable on these files are listed the same way. Do not edit these files for them, even when ${RUNTIME_DIR}/reviewer_bundle.txt raises them. List each such finding under \"Ignored suggestions:\" with the reason \"author-side note (no repository change site)\". A finding on one of these files that the unreachable-paths exception above also covers follows that exception instead."
     printf '%s\n' "${ru_note_scope_paths}"
   fi
   return 0

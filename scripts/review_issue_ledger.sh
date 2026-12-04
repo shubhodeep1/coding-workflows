@@ -2141,6 +2141,9 @@ if [ "${REVIEW_UNREACHABLE_ACTIVE}" = "1" ] && [ "${#CURRENT_PRESENT[@]}" -gt 0 
 	if ! collect_no_change_site_blocks "${REVIEW_ISSUES_FILE}" "${no_change_site_blocks_file}" "${block_note_summaries_file}"; then
 		: > "${no_change_site_blocks_file}"
 		: > "${block_note_summaries_file}"
+		# Issue #10680: fail-open, but say so; non-actionable notes then carry
+		# the fixed summary text instead of the block's SUGGESTED_APPROACH.
+		review_log "pr=${PR_NUMBER} iteration=${ITERATION} nonactionable_summary_scan=failed fallback=fixed_text"
 	fi
 	while IFS=$'\t' read -r bns_block bns_summary || [ -n "${bns_block}" ]; do
 		[ -n "${bns_block}" ] || continue
