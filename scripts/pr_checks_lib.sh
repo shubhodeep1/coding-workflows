@@ -5565,6 +5565,7 @@ _claude_live_copy_premerge_hold()
 	if ! _claude_live_copy_hold_enabled; then
 		CLAUDE_LIVE_COPY_HOLD_OUTCOME="disabled"
 		CLAUDE_LIVE_COPY_HOLD_REASON="switch_off"
+		_claude_live_copy_hold_log "${ch_pr:-?}" "${ch_head:-?}" "${ch_mode}" 0 0 disabled switch_off
 		return 0
 	fi
 	if ! [[ "${ch_pr}" =~ ^[1-9][0-9]*$ ]] || ! [[ "${ch_head}" =~ ^[0-9a-f]{40}$ ]]; then
@@ -5582,6 +5583,7 @@ _claude_live_copy_premerge_hold()
 		&& [ "$(printf '%s' "${CLAUDE_LIVE_COPY_PREMERGE_HOLD_REPOSITORY:-shubhodeep1/coding-workflows}" | tr '[:upper:]' '[:lower:]')" != "$(printf '%s' "${ch_repo}" | tr '[:upper:]' '[:lower:]')" ]; then
 		CLAUDE_LIVE_COPY_HOLD_OUTCOME="exempt"
 		CLAUDE_LIVE_COPY_HOLD_REASON="not_sync_repository"
+		_claude_live_copy_hold_log "${ch_pr:-?}" "${ch_head:-?}" "${ch_mode}" 0 0 exempt not_sync_repository
 		return 0
 	fi
 	ch_key="${ch_pr}:${ch_head}"

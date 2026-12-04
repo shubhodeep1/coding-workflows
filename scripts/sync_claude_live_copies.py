@@ -979,21 +979,24 @@ def _premerge_git(git_dir: str, *args: str) -> subprocess.CompletedProcess[str]:
 	)
 
 
-def _premerge_provenance_commits(git_dir: str, head: str, paths: list[str]) -> set[str] | str | None:
-	"""Template commits the post-merge sync would vouch for, as `_template_commits` counts them.
+def _premerge_provenance_commits(git_dir: str, head: str, paths: list[str]) -> dict[str, set[str] | str] | None:
+	"""Per path, the template commits the post-merge sync would vouch for, as `_template_commits` counts them.
 
 	For each path: the template commits in `<last live-copy commit>..head`
-	(or all of head's history when the live copy never existed), unioned.
-	Returns the set, "shallow" when the fetched history stops before what
-	must be counted (a shallow boundary commit in the counted range or as the
-	last live-copy commit), or None on a git error.
+	(or all of head's history when the live copy never existed). The value is
+	that set, or "shallow" when the fetched history stops before what must be
+	counted: the last live-copy commit is a shallow boundary, or a boundary
+	commit is in the counted range (in shallow history a boundary commit
+	appears to add every file it carries, so a template older than the
+	boundary always lands on it; a template added after it counts fully).
+	Returns None on a git error.
 	"""
 	shallow_file = Path(git_dir) / "shallow"
 	try:
 		boundaries = set(shallow_file.read_text(encoding="ascii").split()) if shallow_file.is_file() else set()
 	except (OSError, ValueError):
 		return None
-	commits: set[str] = set()
+	counts: dict[str, set[str] | str] = {}
 	for path in paths:
 		try:
 			live = _premerge_git(git_dir, "--literal-pathspecs", "log", "-1", "--format=%H", head, "--", LIVE_PREFIX + path)
@@ -1002,8 +1005,9 @@ def _premerge_provenance_commits(git_dir: str, head: str, paths: list[str]) -> s
 		live_sha = live.stdout.strip()
 		if live.returncode != 0 or (live_sha and not PENDING_BASE_RE.match(live_sha)):
 			return None
-		if boundaries and (not live_sha or live_sha in boundaries):
-			return "shallow"
+		if live_sha and live_sha in boundaries:
+			counts[path] = "shallow"
+			continue
 		try:
 			template = _premerge_git(
 				git_dir, "--literal-pathspecs", "log", "--format=%H", f"{live_sha}..{head}" if live_sha else head, "--", TEMPLATE_PREFIX + path,
@@ -1013,10 +1017,8 @@ def _premerge_provenance_commits(git_dir: str, head: str, paths: list[str]) -> s
 		if template.returncode != 0:
 			return None
 		found = set(template.stdout.split())
-		if found & boundaries:
-			return "shallow"
-		commits |= found
-	return commits
+		counts[path] = "shallow" if found & boundaries else found
+	return counts
 
 
 def premerge_hold(
@@ -1036,8 +1038,9 @@ def premerge_hold(
 	and number fewer than PREMERGE_MAX_COMMITS (`pr_commit_subject_refusal`,
 	read from the fetched history, no API call), whose template commits
 	since each drifted path's live copy last changed (base-side commits
-	included, pooled over the PR-caused and inherited drifted paths, as
-	`_template_commits` / `_classify_paths` count them after the merge) stay
+	included, walked per path over the PR-caused and inherited drifted paths
+	as `_template_commits` / `_classify_paths` do after the merge, so an
+	inherited path over the cap holds only itself) stay
 	within the sync's provenance cap (`CLAUDE_LIVE_SYNC_MAX_PROVENANCE_COMMITS`,
 	default DEFAULT_MAX_PROVENANCE_COMMITS; the PR's commits are counted as a
 	merge commit keeps them, so after a squash merge the check is stricter
@@ -1149,23 +1152,46 @@ def premerge_hold(
 			return result
 		result["inherited"] = len(inherited)
 		if not refusal and ordered:
-			# Count as `_template_commits` / `_classify_paths` do after the
-			# merge: per drifted path, the template commits since its live copy
-			# last changed (base-side commits included), pooled over the paths
-			# the PR leaves drifted and the inherited ones the sync also picks up.
-			counted = _premerge_provenance_commits(git_dir, head, sorted(pr_caused | inherited))
-			if counted is None:
+			# Walk the drifted paths as `_classify_paths` does after the merge:
+			# per path, the template commits since its live copy last changed
+			# (base-side commits included); a path whose commits would push the
+			# running set over the cap is held on its own and adds nothing to
+			# the set, so an inherited path over the cap never holds this PR.
+			walked = sorted(pr_caused | inherited)
+			counts = _premerge_provenance_commits(git_dir, head, walked)
+			if counts is None:
 				result["reason"] = "commits_unavailable"
 				return result
-			if counted == "shallow":
-				# The fetched history ends before a live copy's last change, so
-				# the count cannot be vouched for: hold (the caller fetches
-				# deeper once on this reason).
+			seen: set[str] = set()
+			budget_unknown = False
+			shallow = False
+			over_cap = False
+			for path in walked:
+				found = counts.get(path)
+				own = path in pr_caused
+				if found == "shallow" or (own and budget_unknown):
+					if own:
+						shallow = True
+						break
+					# An inherited path the history cannot count may or may not
+					# use budget after the merge, so a later PR-caused path
+					# cannot be vouched for.
+					budget_unknown = True
+					continue
+				if not isinstance(found, set) or not found or len(seen | found) > cap:
+					# Post-merge: no_template_commits or provenance_cap_exceeded.
+					over_cap = over_cap or own
+					continue
+				seen |= found
+			if shallow:
+				# The fetched history ends before what must be counted, so the
+				# count cannot be vouched for: hold (the caller fetches deeper
+				# once on this reason).
 				result.update(outcome="held", reason="provenance_history_shallow", paths=ordered[:PREMERGE_MAX_PATHS])
 				if len(ordered) > PREMERGE_MAX_PATHS:
 					result["omitted"] = len(ordered) - PREMERGE_MAX_PATHS
 				return result
-			if len(counted) <= cap:
+			if not over_cap:
 				result.update(outcome="exempt", reason="authorized_branch")
 				return result
 		if ordered:

@@ -186,6 +186,34 @@ def test_shallow_history_before_the_live_copy_change_is_held(tmp_path: Path) -> 
 	assert result["paths"] == ["hooks/guard.py"]
 
 
+def test_new_template_without_a_live_copy_in_shallow_history_is_exempt(tmp_path: Path) -> None:
+	# A template added after the shallow boundary is counted in full, so a
+	# trusted branch adding a new hook is not held as provenance_history_shallow.
+	root = _repo(tmp_path)
+	_git(root, "commit", "-q", "--allow-empty", "-m", "main 1")
+	base = _git(root, "rev-parse", "HEAD")
+	_branch(root, "feature/x")
+	(root / "workflow-templates/.claude/hooks/new.py").write_text("n1\n", encoding="utf-8")
+	head = _commit(root, {})
+	shallow = tmp_path / "shallow.git"
+	_git(tmp_path, "clone", "-q", "--bare", "--depth=2", "--branch", "feature/x", f"file://{root}", str(shallow))
+	result = sync_mod.premerge_hold(str(shallow), base, head, "feature/x", REPO, REPO, "alice", "User", "MEMBER")
+	assert result == {"outcome": "exempt", "reason": "authorized_branch", "paths": [], "inherited": 0}, result
+
+
+def test_inherited_path_over_the_cap_does_not_hold_the_pr(tmp_path: Path, monkeypatch) -> None:
+	# `_classify_paths` holds an over-cap path on its own and adds none of its
+	# commits to the running set, so the PR's own path is still authorized.
+	monkeypatch.setenv("CLAUDE_LIVE_SYNC_MAX_PROVENANCE_COMMITS", "2")
+	root = _repo(tmp_path)
+	_commit(root, {TEMPLATE: "v2\n"})
+	_commit(root, {TEMPLATE: "v3\n"})
+	base = _commit(root, {TEMPLATE: "v4\n"})  # inherited drift with 3 commits
+	_branch(root, "feature/x")
+	head = _commit(root, {"workflow-templates/.claude/hooks/other.py": "o2\n"})
+	assert _hold(root, base, head, head_ref="feature/x") == {"outcome": "exempt", "reason": "authorized_branch", "paths": [], "inherited": 1}
+
+
 def test_pipeline_marker_in_the_title_is_held(tmp_path: Path) -> None:
 	root = _repo(tmp_path)
 	base = _git(root, "rev-parse", "HEAD")
