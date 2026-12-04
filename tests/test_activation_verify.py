@@ -1443,6 +1443,19 @@ def test_same_source_reuse_logs_new_gaps_it_does_not_add(tmp_path: Path) -> None
 	assert "ACTIVATION_VERIFY mode=pr item=42 op=gap_dedup outcome=same_source_reused new=1 issue=876" in result.stdout
 
 
+def test_same_source_reuse_keeps_gaps_another_issue_holds(tmp_path: Path) -> None:
+	other_holder_body = ("<!-- ai:activation-fix:v1 source=pr-30 -->\n## Activation gaps\n\n- **Workflow input misnamed**\n"
+		"  Evidence: nightly.yml:3\n  Fix: Rename the input")
+	result, state = _verify(tmp_path, _gap_verdict(GAP_CUTOVER, GAP_INPUT),
+		open_fix_search=_open_fix_search(_open_fix_item(870, other_holder_body), _open_fix_item(876, LEGACY_CUTOVER_BODY.replace("pr-30", "pr-42"))))
+	assert _fix_issues(state) == [] and _fix_searches(state) == []
+	assert "ACTIVATION_VERIFY mode=pr item=42 outcome=fix_issue_reused" in result.stdout
+	assert len(_notes(state, 870)) == 1 and _notes(state, 876) == []
+	verdict_body = state["comments"][-1]["body"]
+	assert "- [code] Workflow input misnamed (already tracked in #870)" in verdict_body
+	assert "- [code] Record the opBNB cutover\n" in verdict_body
+
+
 def test_failed_new_gap_issue_logs_skipped_notes(tmp_path: Path) -> None:
 	result, state = _verify(tmp_path, _gap_verdict(GAP_CUTOVER, GAP_INPUT), env_extra={"FAKE_GH_FAIL_CREATE": "1"},
 		open_fix_search=_open_fix_search(_open_fix_item(876, LEGACY_CUTOVER_BODY)))

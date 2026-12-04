@@ -989,7 +989,12 @@ activation_main()
 				# not added to it; log them so the drop is visible.
 				activation_log "mode=${mode} item=${item} op=gap_dedup outcome=same_source_reused new=${activation_gap_new_count} issue=${activation_gap_same_source}"
 			fi
-			activation_gap_held_map="{}"
+			# Gaps this source's own issue holds need no annotation or note; a gap
+			# another open fix issue holds keeps its "already tracked" line and
+			# note (a re-run after a failed note posts it then).
+			activation_gap_held_map="$(printf '%s' "${activation_gap_split_json}" | jq -c --argjson same_source "${activation_gap_same_source}" '[.held[] | select(.issue != $same_source) | {key: (.index | tostring), value: .issue}] | from_entries' 2>/dev/null || echo '{}')"
+			[ -n "${activation_gap_held_map}" ] || activation_gap_held_map="{}"
+			[ "${activation_gap_held_map}" != "{}" ] && activation_gap_post_notes="true"
 		elif [ "${activation_gap_new_count}" -eq 0 ]; then
 			activation_gap_holder="$(printf '%s' "${activation_gap_split_json}" | jq '[.held[].issue] | min')"
 			activation_log "mode=${mode} item=${item} op=gap_dedup held=${activation_gap_held_count} new=0 issue=${activation_gap_holder}"
@@ -1125,7 +1130,7 @@ activation_main()
 				echo "::warning::Could not post the activation gap note on #${activation_gap_holder}."
 				activation_log "mode=${mode} item=${item} op=gap_note issue=${activation_gap_holder} outcome=post_failed"
 			fi
-		done < <(printf '%s' "${activation_gap_split_json}" | jq -r '.holders[].issue')
+		done < <(printf '%s' "${activation_gap_split_json}" | jq -r --argjson same_source "${activation_gap_same_source:-0}" '.holders[] | select(.issue != $same_source) | .issue')
 	fi
 	local activation_operator_unconfirmed="false"
 	if [ "${operator_gaps}" -gt 0 ]; then
