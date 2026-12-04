@@ -103,8 +103,9 @@ digest (0 calls). Reads:
   ``approval_step`` whose digest window shows no guard comment), at most
   ``HISTORY_READ_MAX`` (40) items in all. All history reads share one budget
   of ``HISTORY_PAGE_BUDGET`` (40) REST pages a run (every page request a
-  listing made counts, the one that failed included; the transport may retry
-  each page request); a listing the budget cannot finish counts as capped. The digest's
+  listing made counts, the one that failed included, and a request the
+  transport retried counts once per attempt; the last listing may overshoot
+  by its own retries); a listing the budget cannot finish counts as capped. The digest's
   GraphQL window cannot hold the full history, and no other call of this run
   reads the item's comments.
 * Fix reads: 1 GET per distinct fix issue, at most ``FIX_READ_MAX`` (20);
@@ -432,12 +433,19 @@ class ItemsRun:
 		self.history_counts["reads"] += 1
 		# paginate makes one transport.rest call per page and stops at a page that
 		# raises, so counting the calls charges exactly the pages this listing
-		# requested (a failed one included), never more than its allotment.
+		# requested (a failed one included), never more than its allotment. A
+		# transport with an attempt counter (GhTransport.counts["rest"]) retries
+		# inside one call, so each call is charged its real attempts.
 		requested = [0]
 
 		def _counted_rest(endpoint: str) -> Any:
-			requested[0] += 1
-			return self.transport.rest(endpoint)
+			counts = getattr(self.transport, "counts", None)
+			before = counts.get("rest", 0) if isinstance(counts, dict) else 0
+			try:
+				return self.transport.rest(endpoint)
+			finally:
+				after = counts.get("rest", 0) if isinstance(counts, dict) else 0
+				requested[0] += max(1, after - before)
 
 		try:
 			rows, truncated = ipa.paginate(

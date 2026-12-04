@@ -610,3 +610,24 @@ def test_failed_history_listing_is_charged_the_pages_it_requested(tmp_path: Path
 	requested = len([get for get in transport.gets if "/comments?" in get])
 	assert requested == 5
 	assert f"ISSUE_PR_AUDIT_ACT op=history reads=5 capped=0 failed=5 pages={requested}" in lines
+
+
+class RetryingTransport(FakeTransport):
+	"""Counts attempts like GhTransport: each failing comment listing uses three attempts."""
+
+	def __init__(self, **kwargs) -> None:
+		super().__init__(**kwargs)
+		self.counts = {"rest": 0, "graphql": 0, "failed": 0}
+
+	def rest(self, endpoint: str):
+		self.counts["rest"] += 3 if "/comments?" in endpoint else 1
+		return super().rest(endpoint)
+
+
+def test_retried_history_pages_are_charged_every_attempt(tmp_path: Path) -> None:
+	"""A page request the transport retried uses the shared page budget once per attempt (#10613 review)."""
+	blocked = [_entry(n) for n in range(1, 6)]
+	transport = RetryingTransport(fail_history=True)
+	lines, _ = _run(_workdir(tmp_path, blocked), transport)
+	assert len([get for get in transport.gets if "/comments?" in get]) == 5
+	assert "ISSUE_PR_AUDIT_ACT op=history reads=5 capped=0 failed=5 pages=15" in lines
