@@ -37233,6 +37233,16 @@ def test_open_linked_pr_missing_updated_at_keeps_legacy_skip():
 	assert result["latest_state"]["waves"][0]["issues"][0]["stall_recovery_count"] == 0
 
 
+def test_open_linked_pr_check_runs_read_failure_fails_open_with_trace():
+	# A check-runs body without a `check_runs` array fails open to the legacy
+	# skip (gate unknown) but leaves the contractual STALL_OPEN_PR_PROGRESS trace.
+	result = _opr_run(_opr_state(), gate=None, checks={"total_count": 0}, updated_hours_ago=1)
+	assert "pr_state=progressing gate=unknown" in result["stdout"], result["stdout"][-4000:]
+	assert f"STALL_OPEN_PR_PROGRESS issue=10 sha={_OPR_SHA} op=check_runs_read outcome=read_failed gate=unknown" in result["stdout"] + result["stderr"]
+	assert _opr_dispatches(result) == []
+	assert result["latest_state"]["waves"][0]["issues"][0]["stall_recovery_count"] == 0
+
+
 def test_open_linked_pr_binance_822_shape_reaches_escalation():
 	# binance-blessings#822: ai:awaiting-approval, PR #826 on the project
 	# integration branch with a red review/gate and two days without activity.

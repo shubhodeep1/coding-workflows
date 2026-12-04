@@ -7159,8 +7159,9 @@ def test_unblock_linked_open_pr_required_checks_fallback_matches_library_default
 	# judge cannot classify the same head differently after a default change.
 	lib_text = (ROOT / "scripts" / "pr_checks_lib.sh").read_text(encoding="utf-8")
 	judge_text = (ROOT / "scripts" / "unblock_judge.sh").read_text(encoding="utf-8")
-	lib_m = re.search(r'ORCH_FINAL_MERGE_REQUIRED_CHECKS_DEFAULT:=([^}]*)\}', lib_text)
-	judge_m = re.search(r'ORCH_FINAL_MERGE_REQUIRED_CHECKS_DEFAULT:-([^}]*)\}\}', judge_text)
+	# Anchor on the real terminators (`}"` and `}}"`), not the first brace.
+	lib_m = re.search(r'ORCH_FINAL_MERGE_REQUIRED_CHECKS_DEFAULT:=([^"\n]*)\}"', lib_text)
+	judge_m = re.search(r'ORCH_FINAL_MERGE_REQUIRED_CHECKS_DEFAULT:-([^"\n]*)\}\}"', judge_text)
 	assert lib_m and judge_m
 	assert judge_m.group(1) == lib_m.group(1)
 
