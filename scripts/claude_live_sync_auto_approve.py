@@ -100,7 +100,9 @@ MARKDOWN_PERMISSION_RE = re.compile(r"""(?:^\s*(?:-\s+)?|[{,]\s*)["']?(?:allowed
 # No `os.` qualifier required: `from os import getenv` or an alias reads the same environment.
 PY_ENV_LITERAL_RE = re.compile(
 	# Bytes variants (`environb.get(`, `getenvb(`) read the same environment.
-	r"(?<!\w)(?:environb?\s*\[\s*|environb?\.(?:get|setdefault|pop)\(\s*|getenvb?\(\s*)(?P<rest>.*)"
+	# The lookahead keeps the match short, so finditer also reaches a second read
+	# on the same line (`os.getenv("HOME") or os.getenv("GH_PAT")`).
+	r"(?<!\w)(?:environb?\s*\[\s*|environb?\.(?:get|setdefault|pop)\(\s*|getenvb?\(\s*)(?=(?P<rest>.*))"
 )
 # Python: `getenv` named without an immediate call (`read = os.getenv`, `getattr(os, "getenv")`)
 # can read any variable later: fail closed. Import lines are left to the new_import rule.
@@ -108,11 +110,13 @@ PY_GETENV_REFERENCE_RE = re.compile(r"(?<!\w)getenvb?\b(?!\s*\()")
 # Spelled attribute names that reach the environment (checked by _dynamic_attribute).
 ENV_ACCESSOR_RE = re.compile(r"\b(?:getenv|getenvb|environb?|putenv|unsetenv)\b")
 PY_ENV_NAME_RE = re.compile(r"""^(?P<quote>['"])(?P<name>[^'"]*)(?P=quote)""")
-JS_ENV_RE = re.compile(r"\bprocess\.env(?:\.(?P<dot>\w+)|\s*\[\s*(?P<rest>.*))")
+JS_ENV_RE = re.compile(r"\bprocess\.env(?:\.(?P<dot>\w+)|\s*\[\s*(?=(?P<rest>.*)))")
 SHELL_ENV_RE = re.compile(r"\$\{?(?P<name>[A-Za-z_][A-Za-z0-9_]*)")
 CREDENTIAL_WORDS = ("TOKEN", "KEY", "SECRET", "PASSWORD", "PASSWD")
 CREDENTIAL_SEGMENTS = frozenset({"PAT", "CF"})
-ENV_DUMP_RE = re.compile(r"\bos\.environb?(?!\s*\[|\.get\(|b|\w)|\bprintenv\b|\bexport\s+-p\b|\bdeclare\s+-[a-zA-Z]*x|\bcompgen\s+-e\b")
+ENV_DUMP_RE = re.compile(r"\bos\.environb?(?!\s*\[|\.get\(|b|\w)|\bprintenv\b|\bexport\s+-p\b|\bdeclare\s+-[a-zA-Z]*x|\bcompgen\s+-e\b"
+	# Any /proc/<pid>/ path: `"/proc/self/env" + "iron"` reads the whole environment.
+	r"|/proc/(?:self|thread-self|\d+|\$\$)/")
 PY_ENV_DUMP_RE = re.compile(r"(?<!\w)environb?(?!\s*\[|\.get\(|b|\w)")
 SHELL_ENV_COMMAND_RE = re.compile(r"(?:^|[;&|(`]|\bthen\b|\bdo\b|\belse\b)\s*(?:sudo\s+|command\s+)?env\b(?![=\w-])")
 PY_OPEN_RE = re.compile(r"(?P<prefix>(?<![\w.])open|\bfdopen|\.open)\(")
@@ -180,6 +184,9 @@ def _whole_env_literal(rest: str) -> str | None:
 	"""
 	literal = PY_ENV_NAME_RE.match(rest)
 	if literal is None or rest[literal.end():].lstrip()[:1] not in ("]", ")", ","):
+		return None
+	# An escape (`"GH\x5fPAT"`, `"GH\137PAT"`) decodes to another name at run time: fail closed.
+	if "\\" in literal.group("name"):
 		return None
 	return literal.group("name")
 
@@ -355,6 +362,13 @@ def _line_rule(rule: str, line: str, *, python: bool, shell: bool, markdown: boo
 	raise ValueError(f"unknown rule {rule}")
 
 
+def _markdown_frontmatter_end(lines: list[str]) -> int:
+	"""Line count of a leading `---` frontmatter block (0 when none; unclosed: every line)."""
+	if not lines or lines[0].strip() != "---":
+		return 0
+	return next((index + 1 for index in range(1, len(lines)) if lines[index].strip() == "---"), len(lines))
+
+
 def _symlink_in(root: Path, prefix: str, relative: str) -> bool:
 	base = root / prefix
 	if base.is_symlink() or base.parent.is_symlink():
@@ -421,16 +435,17 @@ def _evaluate(root: Path, relative: str, template_prefix: str, live_prefix: str)
 		# Any added line inside the template's leading `---` frontmatter is a
 		# permission-surface change (a value such as `  - Bash(*)` under an
 		# existing `allowed-tools:` key carries no key text). Unclosed: all of it.
-		frontmatter_end = 0
-		if template_lines and template_lines[0].strip() == "---":
-			frontmatter_end = next(
-				(index + 1 for index in range(1, len(template_lines)) if template_lines[index].strip() == "---"), len(template_lines),
-			)
+		frontmatter_end = _markdown_frontmatter_end(template_lines)
 		for number, line in added:
 			if number <= frontmatter_end or MARKDOWN_PERMISSION_RE.search(line):
 				result.rule = "protected_path"
 				result.line = number
 				return result
+		# A pure deletion (a `disable-model-invocation:` line, an allowed-tools
+		# entry, the closing `---`) changes the frontmatter without adding a line.
+		if live_lines[:_markdown_frontmatter_end(live_lines)] != template_lines[:frontmatter_end]:
+			result.rule = "protected_path"
+			return result
 	for rule in LINE_RULES:
 		for number, line in added:
 			if _line_rule(rule, line, python=python, shell=shell, markdown=markdown, live_imports=live_imports, live_sources=live_sources):
