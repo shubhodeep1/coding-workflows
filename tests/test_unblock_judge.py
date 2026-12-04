@@ -1640,8 +1640,12 @@ if owner_pr is not None and endpoint == "repos/o/r/pulls/" + str(owner_pr.get("n
 	done(json.dumps(owner_pr))
 if endpoint.startswith("repos/o/r/commits/") and "/check-runs" in endpoint and "--slurp" in args:
 	done(os.environ.get("FAKE_GH_OWNER_CHECKS", ""))
-# Issue #10641: the linked open PR's head `review / gate` check-run read.
-if endpoint.startswith("repos/o/r/commits/") and endpoint.endswith("/check-runs") and "check_name=review / gate" in args:
+# Issue #10641: the linked open PR's head check-runs read (filter=latest)
+# and the #9212 supersede statuses read.
+if endpoint.startswith("repos/o/r/commits/") and endpoint.endswith("/statuses") and "per_page=100" in args:
+	state.setdefault("gate_status_lookups", []).append(endpoint)
+	done(os.environ.get("FAKE_GH_GATE_STATUSES", "[]"))
+if endpoint.startswith("repos/o/r/commits/") and endpoint.endswith("/check-runs") and "filter=latest" in args:
 	state.setdefault("gate_check_run_lookups", []).append(endpoint)
 	if os.environ.get("FAKE_GH_FAIL_GATE_CHECK_RUNS"):
 		json.dump(state, open(state_path, "w"))
@@ -7110,6 +7114,42 @@ def test_unblock_linked_open_pr_context_carries_red_gate_and_activity(tmp_path: 
 	assert context["linked_open_pr"]["updated_at"] == "2026-12-01T11:22:00Z"
 	# The fingerprint evidence stays number-only.
 	assert context["evidence"]["linked_pr"] == 12
+
+
+def test_unblock_linked_open_pr_context_red_required_ci_and_gate_supersede(tmp_path: Path) -> None:
+	# Issue #10641 review: a red required check (CI) with a green gate is
+	# `failure`; a lone failed gate superseded by a newer pipeline
+	# ai-review/head-gate success is `success`.
+	if not shutil.which("jq"):
+		pytest.skip("jq is required for the unblock judge fixture")
+	verdict = {"verdict": "descope", "reason": "r", "instructions": "drop the failing part"}
+	ci_red = {"total_count": 2, "check_runs": [
+		{"id": 1, "name": "review / gate", "status": "completed", "conclusion": "success", "started_at": "2026-12-01T10:00:00Z"},
+		{"id": 2, "name": "CI", "status": "completed", "conclusion": "failure", "started_at": "2026-12-01T10:05:00Z"},
+		{"id": 3, "name": "Copilot advisory", "status": "completed", "conclusion": "failure", "started_at": "2026-12-01T10:05:00Z"},
+	]}
+	ci_dir = tmp_path / "ci"
+	ci_dir.mkdir()
+	result, state = _judge(ci_dir, ISSUE, verdict=verdict, FAKE_GH_OPEN_PULLS=LINKED_OPEN_PULLS,
+		FAKE_GH_PR_DIFF="", FAKE_GH_GATE_CHECK_RUNS=json.dumps(ci_red))
+	assert result.returncode == 0, result.stderr
+	context = json.loads((ci_dir / "rt" / "judge_context.json").read_text(encoding="utf-8"))
+	assert context["linked_open_pr"]["gate_state"] == "failure"
+	assert "gate_status_lookups" not in state
+	gate_red = {"total_count": 1, "check_runs": [
+		{"id": 1, "name": "review / gate", "status": "completed", "conclusion": "failure",
+			"started_at": "2026-12-01T11:10:00Z", "completed_at": "2026-12-01T11:19:00Z"},
+	]}
+	statuses = [{"context": "ai-review/head-gate", "state": "success", "created_at": "2026-12-01T12:00:00Z", "id": 9,
+		"url": "https://api.github.com/repos/o/r/statuses/" + "b" * 40, "creator": {"login": BOT}}]
+	sup_dir = tmp_path / "sup"
+	sup_dir.mkdir()
+	result, state = _judge(sup_dir, ISSUE, verdict=verdict, FAKE_GH_OPEN_PULLS=LINKED_OPEN_PULLS,
+		FAKE_GH_PR_DIFF="", FAKE_GH_GATE_CHECK_RUNS=json.dumps(gate_red), FAKE_GH_GATE_STATUSES=json.dumps(statuses))
+	assert result.returncode == 0, result.stderr
+	context = json.loads((sup_dir / "rt" / "judge_context.json").read_text(encoding="utf-8"))
+	assert context["linked_open_pr"]["gate_state"] == "success"
+	assert state["gate_status_lookups"] == ["repos/o/r/commits/" + "b" * 40 + "/statuses"]
 
 
 def test_unblock_linked_open_pr_status_read_failure_gives_unknown_gate(tmp_path: Path) -> None:

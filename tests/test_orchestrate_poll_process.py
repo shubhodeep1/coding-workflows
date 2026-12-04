@@ -3315,11 +3315,20 @@ if args[0] == 'api':
 		print(json.dumps(payload))
 		sys.exit(0)
 
+	# Issue #10641: the head statuses read of the stall open-PR progress
+	# check's #9212 supersede, served only for SHAs a test lists in
+	# 'stall_head_gate_statuses' ({sha: [status, ...]}).
+	m_sgs = re.search(r'/commits/([^/]+)/statuses(\?.*)?$', path)
+	if m_sgs and not jq and m_sgs.group(1) in (store.get('stall_head_gate_statuses') or {}):
+		store.setdefault('stall_status_lookups', []).append(path)
+		save()
+		print(json.dumps(store['stall_head_gate_statuses'][m_sgs.group(1)]))
+		sys.exit(0)
 	m = re.search(r'/commits/([^/]+)/check-runs(\?.*)?$', path)
-	# Issue #10641: the `review / gate` check-run read of the stall open-PR
-	# progress check, served only for SHAs a test lists in
+	# Issue #10641: the head check-runs read (filter=latest) of the stall
+	# open-PR progress check, served only for SHAs a test lists in
 	# 'stall_check_runs' ({sha: payload}); other reads keep the legacy arm.
-	if m and not jq and 'check_name=' in (m.group(2) or '') and m.group(1) in (store.get('stall_check_runs') or {}):
+	if m and not jq and 'filter=latest' in (m.group(2) or '') and m.group(1) in (store.get('stall_check_runs') or {}):
 		store.setdefault('stall_check_run_lookups', []).append(path)
 		save()
 		print(json.dumps(store['stall_check_runs'][m.group(1)]))
@@ -37116,7 +37125,7 @@ def _opr_restall(result: dict) -> dict:
 
 
 def _opr_run(state: dict, *, gate: str | None, updated_hours_ago: float | None, pr_extra: dict | None = None,
-		env: dict | None = None, **kwargs) -> dict:
+		env: dict | None = None, checks: dict | None = None, statuses: list | None = None, **kwargs) -> dict:
 	pr = {
 		"number": _OPR_PR_NUM,
 		"state": "open",
@@ -37128,7 +37137,9 @@ def _opr_run(state: dict, *, gate: str | None, updated_hours_ago: float | None, 
 	if updated_hours_ago is not None:
 		pr["updated_at"] = _opr_iso(updated_hours_ago)
 	pr.update(pr_extra or {})
-	extra = {"stall_check_runs": {_OPR_SHA: _opr_gate(gate)} if gate else {}}
+	extra = {"stall_check_runs": {_OPR_SHA: checks} if checks is not None else ({_OPR_SHA: _opr_gate(gate)} if gate else {})}
+	if statuses is not None:
+		extra["stall_head_gate_statuses"] = {_OPR_SHA: statuses}
 	return _run_poller(
 		state=state,
 		enable_validation="false",
@@ -37271,3 +37282,61 @@ def test_open_linked_pr_stall_judge_context_carries_gate_and_activity():
 	assert off_bodies, off["stdout"][-4000:]
 	assert '"gate_state"' not in off_bodies[-1]
 	assert '"last_activity_at"' not in off_bodies[-1]
+
+
+def test_open_linked_pr_failing_required_ci_with_green_gate_dispatches_autofix():
+	# Issue #10641 review: a red required check (CI) fails the PR even when
+	# `review / gate` is green; a red check outside the required set does not.
+	checks = {"total_count": 3, "check_runs": [
+		{"id": 3, "name": "review / gate", "status": "completed", "conclusion": "success",
+			"started_at": _opr_iso(5), "completed_at": _opr_iso(4)},
+		{"id": 4, "name": "CI", "status": "completed", "conclusion": "failure",
+			"started_at": _opr_iso(3), "completed_at": _opr_iso(2)},
+		{"id": 5, "name": "Copilot advisory", "status": "completed", "conclusion": "failure",
+			"started_at": _opr_iso(3), "completed_at": _opr_iso(2)},
+	]}
+	result = _opr_run(_opr_state(), gate=None, checks=checks, updated_hours_ago=1)
+	assert len(_opr_dispatches(result)) == 1, result["stdout"][-4000:]
+	assert (
+		f"STALL_RECOVERY issue=10 reason=open_pr_not_progressing pr={_OPR_PR_NUM} pr_state=failing gate=failure phase=ai:awaiting-approval action=dispatch_autofix"
+		in result["stdout"]
+	)
+	assert result["latest_state"]["waves"][0]["issues"][0]["stall_recovery_count"] == 1
+
+
+def test_open_linked_pr_unrequired_red_check_keeps_skip():
+	checks = {"total_count": 2, "check_runs": [
+		{"id": 3, "name": "review / gate", "status": "completed", "conclusion": "success",
+			"started_at": _opr_iso(5), "completed_at": _opr_iso(4)},
+		{"id": 5, "name": "Copilot advisory", "status": "completed", "conclusion": "failure",
+			"started_at": _opr_iso(3), "completed_at": _opr_iso(2)},
+	]}
+	result = _opr_run(_opr_state(), gate=None, checks=checks, updated_hours_ago=1)
+	assert "pr_state=progressing" in result["stdout"], result["stdout"][-4000:]
+	assert _opr_dispatches(result) == []
+	assert result["latest_state"]["waves"][0]["issues"][0]["stall_recovery_count"] == 0
+
+
+def _opr_head_gate_status(login: str, hours_ago: float) -> dict:
+	return {"context": "ai-review/head-gate", "state": "success", "created_at": _opr_iso(hours_ago), "id": 7,
+		"url": f"https://api.github.com/repos/o/r/statuses/{_OPR_SHA}", "creator": {"login": login}}
+
+
+def test_open_linked_pr_failed_gate_superseded_by_trusted_head_gate_keeps_skip():
+	# #9212: a re-dispatched review's gate attaches to main, so a newer
+	# pipeline-posted ai-review/head-gate success on the head supersedes the
+	# head's failed `review / gate`; no dispatch and no counted attempt.
+	result = _opr_run(_opr_state(), gate="failure", updated_hours_ago=1,
+		statuses=[_opr_head_gate_status("github-actions[bot]", 10)])
+	assert "pr_state=progressing" in result["stdout"], result["stdout"][-4000:]
+	assert "reason=open_pr_not_progressing" not in result["stdout"]
+	assert _opr_dispatches(result) == []
+	assert result["latest_state"]["waves"][0]["issues"][0]["stall_recovery_count"] == 0
+
+
+def test_open_linked_pr_failed_gate_untrusted_head_gate_status_still_fails():
+	result = _opr_run(_opr_state(), gate="failure", updated_hours_ago=1,
+		statuses=[_opr_head_gate_status("mallory", 10)])
+	assert "pr_state=failing gate=failure" in result["stdout"], result["stdout"][-4000:]
+	assert len(_opr_dispatches(result)) == 1
+	assert result["latest_state"]["waves"][0]["issues"][0]["stall_recovery_count"] == 1

@@ -4141,7 +4141,7 @@ fi
 # in recover_stalled_issue). A dead PR (red review gate, no activity) then
 # held the issue forever (binance-blessings#822: 172 repeated skips). When
 # on, sub-case 3 skips only while the PR is progressing: no failed
-# `review / gate` check-run on its head, and activity newer
+# required check (incl. `review / gate`) on its head, and activity newer
 # than STALL_OPEN_PR_IDLE_HOURS. A failing pipeline-owned PR gets one
 # review/autofix dispatch per head SHA; every other not-progressing PR
 # counts the stall attempt so the existing ladder escalates. Default true;
@@ -4156,7 +4156,8 @@ fi
 # and head push) after which an open linked PR counts as idle. Default 12;
 # a value that is not a positive integer falls back to 12 with a warning.
 STALL_OPEN_PR_IDLE_HOURS="${STALL_OPEN_PR_IDLE_HOURS:-12}"
-if ! [[ "${STALL_OPEN_PR_IDLE_HOURS}" =~ ^[0-9]+$ ]] || [ "$((10#${STALL_OPEN_PR_IDLE_HOURS}))" -le 0 ]; then
+# At most 6 digits, so bash arithmetic cannot wrap an oversized value.
+if ! [[ "${STALL_OPEN_PR_IDLE_HOURS}" =~ ^[0-9]{1,6}$ ]] || [ "$((10#${STALL_OPEN_PR_IDLE_HOURS}))" -le 0 ]; then
   echo "::warning::STALL_OPEN_PR_IDLE_HOURS='${STALL_OPEN_PR_IDLE_HOURS}' is not a positive integer; using 12."
   STALL_OPEN_PR_IDLE_HOURS="12"
 else
@@ -27640,8 +27641,9 @@ invoke_stall_judge() {
   fi
   # Issue #10641: with STALL_OPEN_PR_PROGRESS_CHECK_ENABLED on and an open
   # linked PR, linked_pr also carries head_sha, gate_state and
-  # last_activity_at (one `review / gate` check-runs read), so the judge sees a red or
-  # idle PR instead of ruling "no PR diff". Switch off: unchanged.
+  # last_activity_at (one head check-runs read, plus a statuses read only
+  # for a lone failed `review / gate`), so the judge sees a red or idle PR
+  # instead of ruling "no PR diff". Switch off: unchanged.
   if [ "${STALL_OPEN_PR_PROGRESS_CHECK_ENABLED:-true}" = "true" ] && [ "${pr_state}" = "open" ]; then
     local _sj_open_pr_cache='null'
     if [ -n "${STALL_MANAGED_LINKED_PR_CACHE:-}" ]; then
@@ -34812,11 +34814,19 @@ stall_recovery_clarify_answer() {
 #   STALL_OPEN_PR_HEAD_SHA           40-hex head SHA or empty
 #   STALL_OPEN_PR_LAST_ACTIVITY      ISO-8601 time or empty
 #   STALL_OPEN_PR_IDLE_HOURS_OBSERVED whole hours since last activity or empty
-# failing = the newest `review / gate` check-run on the head (the review
+# STALL_OPEN_PR_GATE is the worst newest-run state of the required checks
+# on the head: the names in ORCH_FINAL_MERGE_REQUIRED_CHECKS (default
+# ORCH_FINAL_MERGE_REQUIRED_CHECKS_DEFAULT: CI, lint, ..., `review / gate`;
+# "*" = every check, "" = none) plus `review / gate` always (the review
 # gate is a check-run, see pr_checks_lib.sh; no `review/gate` commit status
-# exists and `ai-review/head-gate` is only posted pending/success) completed
-# with conclusion failure (gate=failure) or timed_out / action_required /
-# startup_failure (gate=error); idle = updated_at parses and every parseable
+# exists). Per name the newest run (highest id, then started_at) counts:
+# failure -> failure; timed_out / action_required / startup_failure ->
+# error; not completed -> pending; success/neutral/skipped -> success;
+# else unknown. Worst wins (failure > error > pending > success; no
+# required check-run at all = absent). A failed `review / gate` that is
+# the only red check is dropped when a newer trusted `ai-review/head-gate`
+# success supersedes it (#9212, as in pr_checks_lib.sh).
+# failing = gate failure or error; idle = updated_at parses and every parseable
 # activity time (updated_at, cache headPushedAt) is older than
 # STALL_OPEN_PR_IDLE_HOURS. Missing data fails open to progressing (the
 # legacy skip): an unreadable status is `unknown`, a missing updated_at is
@@ -34839,31 +34849,78 @@ _stall_open_pr_progress_state() {
     STALL_OPEN_PR_HEAD_SHA="${_sop_sha}"
     # §14 audit: _fetch_pr_json carries no check data and the batched
     # GraphQL linked-PR cache (_fetch_linked_pr_status_graphql) carries only
-    # number/state/headPushedAt, so one check-runs read (filtered to the
-    # `review / gate` name) is needed. It runs only after the stall threshold
-    # fired for an issue with an open linked PR (or once per stall-judge
-    # call), never once per loop item. Newest run as in pr_checks_lib.sh
-    # (highest id, then started_at). The #9212 head-gate supersede is not
-    # applied: it needs a second (statuses) read, and the issue caps this path
-    # at one; a superseded gate at worst gets one autofix dispatch and a
-    # counted attempt. cancelled/stale conclusions stay `unknown` (fail open).
-    local _sop_checks=""
-    if _sop_checks="$(gh_retry _safe_gh_jq "repos/${GITHUB_REPOSITORY}/commits/${_sop_sha}/check-runs?check_name=review%20%2F%20gate&per_page=100" 2>/dev/null)"; then
-      STALL_OPEN_PR_GATE="$(printf '%s' "${_sop_checks}" | jq -r '
-        if type == "object" and ((.check_runs // null) | type) == "array" then
-          [.check_runs[] | select(type == "object" and .name == "review / gate")] as $g
-          | if ($g | length) == 0 then "absent"
-            else ($g | max_by([(.id // 0), (.started_at // "")])) as $r
-            | if (($r.status // "") | tostring) != "completed" then "pending"
-              else (($r.conclusion // "") | tostring) as $c
-              | if $c == "success" or $c == "neutral" or $c == "skipped" then "success"
-                elif $c == "failure" then "failure"
-                elif $c == "timed_out" or $c == "action_required" or $c == "startup_failure" then "error"
-                else "unknown" end
-              end
-            end
-        else "unknown" end' 2>/dev/null || echo "unknown")"
+    # number/state/headPushedAt, so one check-runs read is needed. It is not
+    # filtered by name (filter=latest, one page of 100) so a red required CI
+    # or lint check counts as well as the review gate, in the same single
+    # read. It runs only after the stall threshold fired for an issue with an
+    # open linked PR (or once per stall-judge call), never once per loop
+    # item. Branch-protection contexts are not read (that would be another
+    # call); the env/default required set is used. cancelled/stale
+    # conclusions stay `unknown` (fail open).
+    local _sop_checks="" _sop_runs="null"
+    if _sop_checks="$(gh_retry _safe_gh_jq "repos/${GITHUB_REPOSITORY}/commits/${_sop_sha}/check-runs?filter=latest&per_page=100" 2>/dev/null)"; then
+      _sop_runs="$(printf '%s' "${_sop_checks}" | jq -c --arg req "${ORCH_FINAL_MERGE_REQUIRED_CHECKS-${ORCH_FINAL_MERGE_REQUIRED_CHECKS_DEFAULT:-}}" '
+        def st: if ((.status // "") | tostring) != "completed" then "pending"
+          else ((.conclusion // "") | tostring) as $c
+          | if $c == "success" or $c == "neutral" or $c == "skipped" then "success"
+            elif $c == "failure" then "failure"
+            elif $c == "timed_out" or $c == "action_required" or $c == "startup_failure" then "error"
+            else "unknown" end
+          end;
+        ($req | gsub("^\\s+|\\s+$"; "")) as $mode
+        | ($req | split(",") | map(gsub("^\\s+|\\s+$"; "")) | map(select(length > 0))) as $names
+        | if type == "object" and ((.check_runs // null) | type) == "array" then
+            [.check_runs[]
+              | select(type == "object" and ((.name // null) | type) == "string")
+              | select(.name as $n | $n == "review / gate" or $mode == "*" or any($names[]; . == $n))]
+            | group_by(.name)
+            | map(max_by([(.id // 0), (.started_at // "")]) | {name: .name, state: st, completed_at: ((.completed_at // "") | tostring)})
+          else null end' 2>/dev/null || echo "null")"
+      [ -n "${_sop_runs}" ] || _sop_runs="null"
     fi
+    # #9212 supersede: a re-dispatched review's own `review / gate` attaches
+    # to the default branch, not the head, so a gate that failed once on an
+    # unchanged head would read `failing` forever even after a later review
+    # passed, and every tick would count toward a false escalate_human. Only
+    # when the failed gate is the only red required check (otherwise the PR
+    # is failing anyway), read the head's statuses once and drop the gate
+    # when the newest `ai-review/head-gate` status is success, names this
+    # head, was created after the gate run completed, and was posted by the
+    # pipeline's own login (unblock_trusted_login, memoized per tick). Any
+    # read or match failure keeps the gate failing.
+    if printf '%s' "${_sop_runs}" | jq -e 'type == "array"
+      and any(.[]; .name == "review / gate" and (.state == "failure" or .state == "error"))
+      and (any(.[]; .name != "review / gate" and (.state == "failure" or .state == "error")) | not)' >/dev/null 2>&1; then
+      unblock_trusted_login >/dev/null 2>&1 || true
+      local _sop_login="${UNBLOCK_TRUSTED_LOGIN:-}"
+      local _sop_gate_done=""
+      _sop_gate_done="$(printf '%s' "${_sop_runs}" | jq -r '[.[] | select(.name == "review / gate")][0].completed_at // ""' 2>/dev/null || echo "")"
+      local _sop_statuses=""
+      if [ -n "${_sop_login}" ] && [ -n "${_sop_gate_done}" ] \
+        && _sop_statuses="$(gh_retry _safe_gh_jq "repos/${GITHUB_REPOSITORY}/commits/${_sop_sha}/statuses?per_page=100" 2>/dev/null)" \
+        && printf '%s' "${_sop_statuses}" | jq -e --arg sha "${_sop_sha}" --arg login "${_sop_login}" --arg failed_at "${_sop_gate_done}" '
+          type == "array"
+          and ([.[] | select(type == "object" and .context == "ai-review/head-gate")] as $s
+            | ($s | length) > 0
+            and (($s | max_by([(.created_at // ""), (.id // 0)])) as $st
+              | $st.state == "success"
+              and ((($st.url // "") | tostring) | endswith("/statuses/" + $sha))
+              and ((($st.creator.login? // "") | tostring) == $login)
+              and ((try ([($st.created_at | fromdateiso8601), ($failed_at | fromdateiso8601)]) catch null) as $ts
+                | $ts != null and $ts[0] > $ts[1])))' >/dev/null 2>&1; then
+        _sop_runs="$(printf '%s' "${_sop_runs}" | jq -c 'map(if .name == "review / gate" then .state = "success" else . end)' 2>/dev/null || printf '%s' "${_sop_runs}")"
+      fi
+    fi
+    STALL_OPEN_PR_GATE="$(printf '%s' "${_sop_runs}" | jq -r '
+      if type != "array" then "unknown"
+      elif length == 0 then "absent"
+      else [.[].state] as $s
+        | if any($s[]; . == "failure") then "failure"
+          elif any($s[]; . == "error") then "error"
+          elif any($s[]; . == "pending") then "pending"
+          elif all($s[]; . == "success") then "success"
+          else "unknown" end
+      end' 2>/dev/null || echo "unknown")"
   fi
   case "${STALL_OPEN_PR_GATE}" in
     failure|error|pending|success|absent|unknown) ;;
@@ -35307,7 +35364,7 @@ recover_stalled_issue() {
               echo "STALL_RECOVERY issue=${issue_num} reason=open_pr_not_progressing pr=${_lpr_num} pr_state=failing gate=${_opr_gate} phase=${phase} action=dispatch_autofix"
               add_healing_note "Issue #${issue_num}: open linked PR #${_lpr_num} is not progressing (pr_state=failing, gate=${_opr_gate}); dispatching autofix instead of '${action}' (phase=${phase})"
               STALL_HEALING_CHANGED=true
-              tg_notify "Stall recovery: open PR #${_lpr_num} for issue #${issue_num} has a failing review gate. Dispatched autofix."$'\n'"Issue: $(_gh_url "issues/${issue_num}")"$'\n'"PR: $(_gh_url "pull/${_lpr_num}")" "DEBUG"
+              tg_notify "Stall recovery: open PR #${_lpr_num} for issue #${issue_num} has a failing required check or review gate. Dispatched autofix."$'\n'"Issue: $(_gh_url "issues/${issue_num}")"$'\n'"PR: $(_gh_url "pull/${_lpr_num}")" "DEBUG"
               STALL_RECOVERY_SHOULD_INCREMENT="true"
               return 0  # Signal: corrective action taken (counts one stall attempt)
             elif [ "${_opr_progress_rc}" -eq 2 ]; then
