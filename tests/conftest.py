@@ -64,11 +64,11 @@ Runner step variable
 --------------------
 GitHub sets ``GITHUB_ACTION`` to the id of the step that is running
 (``__run_56`` for an unnamed ``run:`` step), so its value differs between
-steps, jobs and a local run. ``scripts/gh_helpers.sh``'s call counter names
-the step from it, and a test that expected ``top=unknown:1`` passed locally
-but failed final CI on system-Python shards 18 and 31 of PR #10572 because
-the runner's value leaked in. The session fixture strips it, so a test only
-sees a step id it sets itself.
+steps, jobs and a local run. PR #10572 names the step from it in the gh call
+counter it adds, and that PR's test, which expected ``top=unknown:1``, passed
+locally but failed final CI on system-Python shards 18 and 31 because the
+runner's value leaked in. The session fixture strips it, so a test only sees
+a step id it sets itself.
 
 Rate-limit breaker isolation
 ----------------------------
