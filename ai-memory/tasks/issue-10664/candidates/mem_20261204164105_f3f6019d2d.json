@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":10664,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/10664\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/10670\",\"pr_number\":10670,\"branch\":\"ai/issue-10664\",\"run_id\":\"47371166033\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/47371166033\",\"changed_files\":[\"agents.d/10664-merge-lease-soft-base-drift.md\",\"changelog.d/10664-merge-lease-soft-base-drift.md\",\"scripts/pr_checks_lib.sh\",\"tests/test_merge_lease.py\"]}",
+  "fingerprint": "b7d7287be54f02d778a48faa79ea5a250d5ac1b608ef79b689efff0f789b74a9",
+  "lineage": {
+    "issue_number": 10664,
+    "parent_ids": [],
+    "pr_number": 10670,
+    "run_id": "47371166033",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47371166033",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/10670"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261204164105_f3f6019d2d",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10664,
+    "level": "run",
+    "pr_number": 10670,
+    "run_id": "47371166033"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #10664: https://github.com/shubhodeep1/coding-workflows/pull/10670",
+  "timestamps": {
+    "created_at": "2026-12-04T16:41:05Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
