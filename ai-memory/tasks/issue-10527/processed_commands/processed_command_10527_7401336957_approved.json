@@ -5,13 +5,24 @@
   "entry_id": "processed_command_10527_7401336957_approved",
   "issue_number": 10527,
   "metadata": {
+    "branch": "ai/issue-10527",
+    "changed_files": [
+      "changelog.d/10527-claude-pool-broker-retry.md",
+      "scripts/claude_pool_token.sh",
+      "tests/test_claude_pool_token.py"
+    ],
+    "issue_number": 10527,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/10527",
+    "pr_number": 10639,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/10639",
+    "run_attempt": "1",
+    "run_id": "47267256179",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/47267256179"
   },
   "run_attempt": 1,
   "run_id": "47267256179",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-04T04:39:19Z",
+  "status": "completed",
+  "timestamp": "2026-12-04T04:45:53Z",
   "workflow": "implement"
 }
