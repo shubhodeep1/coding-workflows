@@ -6077,6 +6077,21 @@ def test_heal_report_with_an_unknown_kind_is_skipped_and_warns(tmp_path: Path) -
 	assert "outcome=skip reason=invalid_kind" in result.stdout, result.stdout + result.stderr
 
 
+def test_unblock_harness_report_without_identity_fails_and_warns(tmp_path: Path) -> None:
+	# #10642: the intake files this kind only with a verified identity, so with
+	# no OIDC endpoint the judge fails the op, posts no hold and pages instead.
+	ops = _heal_ops(label="", hold=True)
+	ops["ops"][1].update(kind="unblock_harness", harness_change=UNBLOCK_HARNESS_TEXT)
+	result, state, tg, runtime = _run_heal_ops(tmp_path, ops, item=UNBLOCK_HARNESS_ISSUE)
+	assert "rc=1" in result.stdout, result.stdout + result.stderr
+	assert not state.get("heal_dispatches") and not _hold_comments(state)
+	assert "op=heal_report issue=7 label=none outcome=failed reason=identity_unavailable kind=unblock_harness" in result.stdout
+	assert "op=hold_request issue=40 outcome=skip" in result.stdout
+	assert len(tg) == 1 and tg[0].startswith("WARNING|Unblock judge could not send the harness heal report for #7")
+	for name in ("heal_identity.jwt", "heal_dispatch.json", "heal_harness_change.txt"):
+		assert not (runtime / name).exists(), name
+
+
 def test_dispatch_error_file_is_removed(tmp_path: Path) -> None:
 	_result, _state, _tg, runtime = _run_heal_ops(tmp_path, _heal_ops(hold=False), FAKE_GH_FAIL_HEAL_DISPATCH="1")
 	assert not (runtime / "heal_dispatch_error.txt").exists()
