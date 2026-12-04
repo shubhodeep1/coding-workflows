@@ -486,7 +486,7 @@ def test_hold_outside_the_digest_window_is_resumed_from_the_history(tmp_path: Pa
 	transport = FakeTransport({f"repos/{HOST}/issues/53": _fix_issue(state="open")}, history=history)
 	lines, result = _run(_workdir(tmp_path, [entry]), transport)
 	assert result["needs_action"] == [{"repo": HOST, "number": 3, "reason": "hold_overdue", "url": entry["url"]}]
-	assert "ISSUE_PR_AUDIT_ACT op=history reads=1 capped=0 failed=0" in lines
+	assert "ISSUE_PR_AUDIT_ACT op=history reads=1 capped=0 failed=0 pages=1" in lines
 	met = FakeTransport({f"repos/{HOST}/issues/53": _fix_issue()}, history=history)
 	_, done = _run(_workdir(tmp_path / "b", [entry]), met)
 	assert done["items"][0]["outcome"] == "met"
@@ -544,3 +544,59 @@ def test_failed_writes_do_not_use_up_the_unstick_cap(tmp_path: Path) -> None:
 	])
 	_, result = _run(work, FakeTransport(fail_posts=True), env={"ISSUE_PR_AUDIT_ACT_MAX_UNSTICKS": "1"})
 	assert [row["reason"] for row in result["items"]] == ["comment_failed", "comment_failed"]
+
+
+def test_operator_step_never_ends_an_open_hold(tmp_path: Path) -> None:
+	"""An open hold outside the digest window refuses an operator step: its state=done marker would end the hold."""
+	entry = _entry(7, comments=_filler(5))
+	open_hold = [_rest_comment(f"x\n<!-- ai:audit-hold:v1 item=7 fix={HOST}#55 cycle=1 -->", 3)]
+	step = {"title": "Set it", "instructions": "Do it.", "placeholder": ""}
+	transport = FakeTransport({f"repos/{HOST}/issues/55": _fix_issue(state="open")}, history={f"repos/{HOST}/issues/7/comments": open_hold})
+	runner = FakeRunner()
+	lines, result = _run(_workdir(tmp_path, [entry], [_action(entry, kind="operator_step", category="operator_action", cause="", step=step)]),
+		transport, runner=runner)
+	assert transport.posts == [] and runner.calls == []
+	assert result["items"][-1]["reason"] == "hold_open"
+	assert f"ISSUE_PR_AUDIT_ACT op=operator_step item={entry['display']} outcome=skipped reason=hold_open" in lines
+
+
+def test_item_resumed_this_run_gets_no_action(tmp_path: Path) -> None:
+	marker = f"held\n<!-- ai:audit-hold:v1 item=3 fix={HOST}#53 cycle=1 -->"
+	entry = _entry(3, comments=_filler(5))
+	history = {f"repos/{HOST}/issues/3/comments": [_rest_comment(marker, 2)]}
+	transport = FakeTransport({f"repos/{HOST}/issues/53": _fix_issue()}, history=history)
+	_, result = _run(_workdir(tmp_path, [entry], [_action(entry, cause=f"https://github.com/{HOST}/issues/57")]), transport)
+	assert [(row["action"], row["outcome"], row["reason"]) for row in result["items"]] == [
+		("resume", "met", "merged"), ("fix_issue", "skipped", "resumed")]
+	assert len([endpoint for endpoint, _ in transport.posts if endpoint.endswith("/comments")]) == 1
+
+
+def test_refused_actions_spend_no_history_read(tmp_path: Path) -> None:
+	held = _entry(7, comments=[_hold_comment(7, state="expired", days_ago=3)])
+	other = _entry(8, comments=[_hold_comment(8, state="expired", days_ago=3)])
+	transport = FakeTransport()
+	_, result = _run(_workdir(tmp_path, [held, other], [
+		_action(held, kind="operator_step", category="operator_action", cause="", step={"title": "", "instructions": "x", "placeholder": ""}),
+		_action(other, cause="AUD-009"),
+	]), transport)
+	assert [row["reason"] for row in result["items"]] == ["step_invalid", "fix_not_filed"]
+	assert [get for get in transport.gets if "/comments?" in get] == []
+
+
+def test_history_reads_share_one_page_budget(tmp_path: Path) -> None:
+	long_list = [_rest_comment("filler", 1) for _ in range(100)]
+	blocked = [_entry(n) for n in range(1, 6)]
+	history = {f"repos/{HOST}/issues/{n}/comments": long_list for n in range(1, 6)}
+	transport = FakeTransport(history=history)
+	lines, _ = _run(_workdir(tmp_path, blocked), transport)
+	assert len([get for get in transport.gets if "/comments?" in get]) == items.HISTORY_PAGE_BUDGET
+	assert any(line.startswith("ISSUE_PR_AUDIT_ACT op=history reads=4 ") and line.endswith(f"pages={items.HISTORY_PAGE_BUDGET}") for line in lines)
+
+
+def test_destructive_hint_is_read_from_the_history(tmp_path: Path) -> None:
+	guard = "\U0001f6a8 **Destructive-commit guard rejected this implementation run.**\n\n```\na.py\n```\n\nSet `ALLOW_BULK_DELETE=true` and redispatch."
+	entry = _entry(7, labels=["ai:destructive-blocked"], comments=_filler(5))
+	transport = FakeTransport(history={f"repos/{HOST}/issues/7/comments": [_rest_comment(guard, 9)]})
+	runner = FakeRunner()
+	_run(_workdir(tmp_path, [entry], [_action(entry, kind="approval_step", category="safety_gate", cause="")]), transport, runner=runner)
+	assert runner.calls[0][1][0]["instructions"] == "Set `ALLOW_BULK_DELETE=true` and redispatch."

@@ -58,7 +58,13 @@ Order
    hold that left that window is still resumed or listed overdue.
 2. **apply**: only when ``actions.json`` and ``report.valid`` both exist
    (else ``ISSUE_PR_AUDIT_ACT outcome=skipped reason=no_actions``). Actions in
-   report order, for ``actionable`` items only. Before a ``fix_issue`` or
+   report order, for ``actionable`` items only. An item that resume changed
+   this run is skipped (``reason=resumed``): the action was chosen before its
+   hold ended. A ``fix_issue`` or ``operator_step`` on an item with an open
+   hold places nothing (``reason=hold_open``): a new ``state=done`` marker
+   would end the hold before its fix merges. A ``fix_issue`` whose fix is not
+   filed or out of scope, and an ``operator_step`` without a title or
+   instructions, are refused before any read. Before a ``fix_issue`` or
    ``operator_step`` the item's full comment list is read, so an open hold or
    an ended one outside the digest window still counts; an unreadable list
    places nothing (``reason=history_unreadable``). An item with
@@ -93,9 +99,13 @@ digest (0 calls). Reads:
   unreadable) per item, cached for the run: in resume only for an in-scope
   item whose digest window shows no hold marker, at most
   ``RESUME_HISTORY_READ_MAX`` (20) items, rotated by day; in apply only for
-  a ``fix_issue`` or ``operator_step`` action, at most ``HISTORY_READ_MAX``
-  (40) items in all. The digest's GraphQL window cannot hold the full
-  history, and no other call of this run reads the item's comments.
+  a ``fix_issue`` or ``operator_step`` action (and an ``ai:destructive-blocked``
+  ``approval_step`` whose digest window shows no guard comment), at most
+  ``HISTORY_READ_MAX`` (40) items in all. All history reads share one budget
+  of ``HISTORY_PAGE_BUDGET`` (40) REST pages a run, so the worst case is 40
+  calls; a listing the budget cannot finish counts as capped. The digest's
+  GraphQL window cannot hold the full history, and no other call of this run
+  reads the item's comments.
 * Fix reads: 1 GET per distinct fix issue, at most ``FIX_READ_MAX`` (20);
   the rest wait a day (``reason=read_cap``).
 * Pin reads (host fix on a consumer item): 1 contents GET per consumer and
@@ -105,9 +115,10 @@ digest (0 calls). Reads:
   label POST, or 1 ``operator_step_issue.py upsert`` (its own bounded calls).
 
 Failure handling: every path exits 0 so the daily job keeps its result. A
-failed read leaves the hold open (retried the next day); a failed comment
-POST writes no label and no marker, so the next run retries; a failed upsert
-writes no marker. All model text (``reason``, step title and instructions)
+failed read leaves the hold open (retried the next day); on resume a failed
+label POST writes nothing, and a failed comment POST after the label leaves
+the label but no marker, so the hold stays open and the next run retries; a
+failed upsert writes no marker. All model text (``reason``, step title and instructions)
 is cleaned (control characters, ``<!--``, ``-->``, a leading ``/``, backtick
 fences) and auto-close keywords become ``Refs`` (CLAUDE.md §19); markers,
 labels, keys and approval text come from this script only.
@@ -124,7 +135,7 @@ Log lines (never a title or body; redacted repositories as ``private:<hash>#<n>`
 ``ISSUE_PR_AUDIT_ACT op=operator_step|approval_step item=<display> outcome=upserted|failed|skipped reason=<token>``,
 ``ISSUE_PR_AUDIT_ACT outcome=skipped reason=<token>``,
 ``ISSUE_PR_AUDIT_ACT op=act_items placed= met= failed= unmet= overdue= operator_steps= approvals= capped=``,
-``ISSUE_PR_AUDIT_ACT op=history reads= capped= failed=``.
+``ISSUE_PR_AUDIT_ACT op=history reads= capped= failed= pages=``.
 """
 
 from __future__ import annotations
@@ -163,6 +174,8 @@ FIX_READ_MAX = 20
 HISTORY_READ_MAX = 40
 RESUME_HISTORY_READ_MAX = 20
 HISTORY_MAX_PAGES = 10
+# REST pages all history reads of one run may use together (#10613 review).
+HISTORY_PAGE_BUDGET = 40
 UPSERT_TIMEOUT_SECONDS = 120
 MERGED_LABEL = "ai:merged"
 ISSUE_RESUME_LABEL = "ai:blocked"
@@ -302,12 +315,17 @@ class ItemsRun:
 		self.pin_cache: dict[str, str] = {}
 		self.date_cache: dict[str, dt.datetime | None] = {}
 		self.history_cache: dict[str, list[dict[str, Any]] | None] = {}
-		self.history_counts = {"reads": 0, "capped": 0, "failed": 0}
+		self.history_counts = {"reads": 0, "capped": 0, "failed": 0, "pages": 0}
+		# Items whose hold resume ended this run (met or expired posted).
+		self.resumed: set[str] = set()
 		self.items: list[dict[str, Any]] = []
 		self.needs_action: list[dict[str, Any]] = []
 		self.counts = {key: 0 for key in SUMMARY_KEYS}
 
 	# --- bookkeeping ---------------------------------------------------------
+
+	def item_key(self, entry: dict[str, Any]) -> str:
+		return f"{str(entry.get('repo') or '').lower()}#{entry.get('number')}"
 
 	def capped(self) -> bool:
 		return self.writes >= self.max_unsticks
@@ -402,21 +420,25 @@ class ItemsRun:
 		digest. A listing longer than HISTORY_MAX_PAGES pages counts as
 		unreadable: its newest comments would be missing.
 		"""
-		key = f"{str(entry['repo']).lower()}#{entry['number']}"
+		key = self.item_key(entry)
 		if key in self.history_cache:
 			return self.history_cache[key]
-		if self.history_counts["reads"] >= limit:
+		pages = min(HISTORY_MAX_PAGES, HISTORY_PAGE_BUDGET - self.history_counts["pages"])
+		if self.history_counts["reads"] >= limit or pages <= 0:
 			self.history_counts["capped"] += 1
 			return None
 		self.history_counts["reads"] += 1
 		try:
 			rows, truncated = ipa.paginate(
-				self.transport, f"repos/{entry['repo']}/issues/{entry['number']}/comments?per_page=100", HISTORY_MAX_PAGES,
+				self.transport, f"repos/{entry['repo']}/issues/{entry['number']}/comments?per_page=100", pages,
 			)
 		except ipa.ApiError:
 			rows, truncated = None, False
+		# paginate stops at the first page with fewer than 100 rows.
+		self.history_counts["pages"] += pages if truncated else (len(rows) // 100 + 1 if rows is not None else 1)
 		if rows is None or truncated:
-			self.history_counts["failed"] += 1
+			# A listing cut by the shared page budget (not by its own page cap) is capped.
+			self.history_counts["capped" if truncated and pages < HISTORY_MAX_PAGES else "failed"] += 1
 			self.history_cache[key] = None
 			return None
 		history = [
@@ -551,6 +573,7 @@ class ItemsRun:
 				self.record(entry, "resume", "skipped", "comment_failed")
 				continue
 			self.writes += 1
+			self.resumed.add(self.item_key(entry))
 			self.counts[outcome] += 1
 			self.hold_log(entry, fix, outcome, reason)
 			self.record(entry, "resume", outcome, reason)
@@ -642,13 +665,17 @@ class ItemsRun:
 				or not ipa.REPO_RE.match(str(entry.get("repo") or "")):
 				continue
 			seen.add(action["item"])
+			if self.item_key(entry) in self.resumed:
+				# The model chose this action before resume ended the item's hold.
+				self.record(entry, str(kind), "skipped", "resumed")
+				continue
 			hold, ended = parse_item_holds(entry, self.login)
-			if kind == "fix_issue" and hold is not None and not hold["state"]:
-				self.hold_log(entry, hold["fix"], "exists", "hold_open")
-				self.record(entry, kind, "exists", "hold_open")
+			if self._hold_open_skip(entry, kind, hold):
 				continue
 			if not entry.get("actionable") or not entry.get("act_scope"):
 				self.record(entry, str(kind), "skipped", "not_actionable")
+				continue
+			if not self._precheck(entry, kind, action, digest, act_issues, today_name):
 				continue
 			if kind in ("fix_issue", "operator_step"):
 				# The open-hold guard, the cycle cap and the next cycle number need
@@ -664,9 +691,7 @@ class ItemsRun:
 						self.log(f"ISSUE_PR_AUDIT_ACT op=operator_step item={entry['display']} outcome=skipped reason=history_unreadable")
 					continue
 				hold, ended = parse_item_holds(dict(entry, comments=history), self.login)
-				if kind == "fix_issue" and hold is not None and not hold["state"]:
-					self.hold_log(entry, hold["fix"], "exists", "hold_open")
-					self.record(entry, kind, "exists", "hold_open")
+				if self._hold_open_skip(entry, kind, hold):
 					continue
 			if kind in ("fix_issue", "operator_step") and ended >= self.max_cycles:
 				self.need(entry, "cycle_cap")
@@ -688,6 +713,42 @@ class ItemsRun:
 					self.record(entry, kind, "listed", "decision")
 				else:
 					self.record(entry, kind, "skipped", "report_only")
+
+	def _hold_open_skip(self, entry: dict[str, Any], kind: Any, hold: dict[str, Any] | None) -> bool:
+		"""True (and logged) when an open hold refuses a ``fix_issue`` or ``operator_step``.
+
+		An operator step posts a ``state=done`` marker, which would end the open
+		hold for the unblock scan before its fix merges.
+		"""
+		if kind not in ("fix_issue", "operator_step") or hold is None or hold["state"]:
+			return False
+		if kind == "fix_issue":
+			self.hold_log(entry, hold["fix"], "exists", "hold_open")
+			self.record(entry, kind, "exists", "hold_open")
+		else:
+			self.log(f"ISSUE_PR_AUDIT_ACT op=operator_step item={entry['display']} outcome=skipped reason=hold_open")
+			self.record(entry, kind, "skipped", "hold_open")
+		return True
+
+	def _precheck(self, entry: dict[str, Any], kind: Any, action: dict[str, Any], digest: dict[str, Any], act_issues: dict[str, Any], today_name: str) -> bool:
+		"""Refuse, before any read, an action that would be refused anyway."""
+		if kind == "operator_step":
+			step_in = action.get("step") if isinstance(action.get("step"), dict) else {}
+			if not _model_line(step_in.get("title"), ipa.ACTION_TITLE_MAX) or not _model_block(step_in.get("instructions"), ipa.ACTION_INSTRUCTIONS_MAX):
+				self.log(f"ISSUE_PR_AUDIT_ACT op=operator_step item={entry['display']} outcome=skipped reason=step_invalid")
+				self.record(entry, "operator_step", "skipped", "step_invalid")
+				return False
+		elif kind == "fix_issue":
+			fix = self.resolve_fix(str(action.get("cause") or ""), digest, act_issues, today_name)
+			if not fix:
+				self.hold_log(entry, "-", "skipped", "fix_not_filed")
+				self.record(entry, "fix_issue", "skipped", "fix_not_filed")
+				return False
+			if fix.partition("#")[0].lower() not in (str(entry["repo"]).lower(), self.host.lower()):
+				self.hold_log(entry, fix, "skipped", "fix_out_of_scope")
+				self.record(entry, "fix_issue", "skipped", "fix_out_of_scope")
+				return False
+		return True
 
 	def _cap_skip(self, entry: dict[str, Any], kind: str, fix: str = "-") -> bool:
 		if not self.capped():
@@ -787,14 +848,20 @@ class ItemsRun:
 		number = entry["number"]
 		labels = _labels_of(entry)
 		item_url = entry.get("url") or f"https://github.com/{entry['repo']}/issues/{number}"
+		if self._cap_skip(entry, "approval_step"):
+			return
 		if DESTRUCTIVE_LABEL in labels:
-			instructions = self.destructive_hint(entry) or APPROVAL_FALLBACK
+			hint = self.destructive_hint(entry)
+			if not hint:
+				# The guard comment may be older than the digest's last-5 window.
+				history = self.item_history(entry, HISTORY_READ_MAX)
+				if history is not None:
+					hint = self.destructive_hint(dict(entry, comments=history))
+			instructions = hint or APPROVAL_FALLBACK
 		elif labels & set(APPROVE_LABELS):
 			instructions = f"Review the stop on {item_url}, then comment `/approved` on it after review to continue, or close it to reject it."
 		else:
 			instructions = APPROVAL_FALLBACK
-		if self._cap_skip(entry, "approval_step"):
-			return
 		step = {"title": f"Review the stop on #{number} and approve or reject it", "instructions": instructions}
 		result = self.upsert(entry["repo"], f"approve-{number}", f"Audit of #{number}", [step])
 		if result is None:
