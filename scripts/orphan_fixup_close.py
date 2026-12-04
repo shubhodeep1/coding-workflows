@@ -83,7 +83,12 @@ parent stays `parent_not_issue`. Every close row carries `root_type`.
 `sweep-select` (issue #10629) decides rules 2 and 3 of the issue orphan sweep
 from the same open-issue list (it also needs `title` and `id`):
   - findings issues: title exactly `Review findings the autofix editor cannot
-    reach - PR #<n>` and a body line `Refs #<n>` (scripts/review_apply_fixes.sh).
+    reach - PR #<n>`, a body line `Refs #<n>` and the trailing
+    `<!-- AI_REVIEW_UNREACHABLE_FOLLOWUP pr=<n> -->` marker
+    (scripts/review_apply_fixes.sh). The poller reads both from the full body
+    into `followup_pr` (marker number) and `refs_prs` (Refs line numbers),
+    because the marker sits past the 400-character `body` excerpt; without
+    `refs_prs` the Refs line is looked for in `body`.
     PR <n> merged at least --findings-merged-hours ago and the issue carries
     `ai:blocked` / `ai:waiting-on-dependency`: `reroute` (rule
     `findings_parent_merged`). PR closed unmerged at least --grace-minutes ago:
@@ -96,6 +101,8 @@ from the same open-issue list (it also needs `title` and `id`):
     (`match=workflow_branch`), else a newer closed heal with that key whose
     closer is a merged pull request (`match=workflow_branch_merged_fix`, from
     --closed-heals-file). Both title matches set `require_no_linked_pr`.
+    Only heals whose body starts with a `<!-- workflow-failure-heal:` marker
+    line (the pipeline's heal header) count, as candidates and as newer heals.
   Only issues by --trusted-login count, and SWEEP_PROTECTED_LABELS are never
   acted on. Output: `{"actions": [...], "need_parents": [n],
   "need_closed_heals": bool, "skip": [{"number", "rule", "reason"}]}`; the
@@ -335,12 +342,18 @@ def _body_lines(body: object) -> list[str]:
 
 
 def findings_pr(issue: dict) -> int | None:
-	"""The pull request a findings issue serves (exact title plus matching `Refs #<n>` line), else None."""
+	"""The pull request a findings issue serves (exact title, matching followup marker and `Refs #<n>` line), else None."""
 	title = issue.get("title")
 	match = FINDINGS_TITLE_RE.match(title) if isinstance(title, str) else None
 	if not match:
 		return None
 	number = int(match.group(1))
+	# The pipeline's own marker (review_apply_fixes.sh), read by the poller from the full body.
+	if issue.get("followup_pr") != number or isinstance(issue.get("followup_pr"), bool):
+		return None
+	refs_prs = issue.get("refs_prs")
+	if isinstance(refs_prs, list):
+		return number if any(isinstance(n, int) and not isinstance(n, bool) and n == number for n in refs_prs) else None
 	for line in _body_lines(issue.get("body")):
 		refs = REFS_LINE_RE.match(line)
 		if refs and int(refs.group(1)) == number:
@@ -357,6 +370,12 @@ def heal_fingerprint(body: object) -> str | None:
 		if match:
 			return match.group(1)
 	return None
+
+
+def heal_marked(body: object) -> bool:
+	"""True when the heal body starts with a pipeline heal header marker line."""
+	lines = _body_lines(body)
+	return bool(lines) and lines[0].startswith("<!-- workflow-failure-heal:")
 
 
 def heal_workflow_branch(title: object) -> tuple[str, str] | None:
@@ -446,6 +465,8 @@ def sweep_select(
 		labels = _label_names(issue)
 		if HEAL_LABEL not in labels or issue.get("author_login") != trusted_login or labels & SWEEP_PROTECTED_LABELS:
 			continue
+		if not heal_marked(issue.get("body")):
+			continue
 		heals.append((issue["number"], heal_fingerprint(issue.get("body")), heal_workflow_branch(issue.get("title")), _issue_id(issue.get("id"))))
 	closed_rows = []
 	if isinstance(closed_heals, list):
@@ -464,7 +485,7 @@ def sweep_select(
 		if HEAL_LABEL not in labels or not any(label in labels for label in HEAL_WAIT_LABELS):
 			continue
 		number = issue["number"]
-		if issue.get("author_login") != trusted_login:
+		if issue.get("author_login") != trusted_login or not heal_marked(issue.get("body")):
 			continue
 		fp = heal_fingerprint(issue.get("body"))
 		key = heal_workflow_branch(issue.get("title"))
