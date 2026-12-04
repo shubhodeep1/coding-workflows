@@ -1631,6 +1631,12 @@ jobs:
     # 46550415136).
     # Since #10523, this job also runs the check-failure triage step (moved
     # from orchestrate-poll group 1).
+    # Budget-watch issue #10628: this job took 27m03s of its 30 minutes on
+    # main (run 47246302266). Step timings were read: heal step 18m53s,
+    # wiring guard part 1 3m38s, check-failure triage 2m49s, alert inbox
+    # 1m17s. The three smaller steps moved to tests-system-python legs 26,
+    # 27 and 29. The heal step stays: it cannot move whole (#7387), and with
+    # it, no leg has room under the 22m30s warning line.
     # Push to main (issue #10156): skipped while tests-main-delta's selection
     # holds; runs when that job asks for the full suite (full_required).
     needs: tests-main-delta
@@ -1864,16 +1870,8 @@ jobs:
 
       # `Tracking issue comment cap tests` moved on to orchestrate-poll group 2 in #10200.
 
-      # Alert triage Phase 3 (Refs #9394): tests/test_alert_self_fix.py and
-      # tests/test_alert_self_fix_break_glass.py (and the Phase 6
-      # tests/test_alert_self_fix_stable_hotfix.py) are not named here. The
-      # tests-system-python catch-all collects and runs every tests/test_*.py,
-      # and this job was measured at 17m00s of its 20 minutes (#9045), so
-      # their ~70 subprocess-heavy tests would only run a second time here.
-      - name: Alert inbox capture and store tests
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_tg_helpers_alert_inbox.py tests/test_alert_inbox_store.py tests/test_alert_triage.py tests/test_alert_triage_route.py tests/test_workflow_failure_heal_alert_triage_kind.py tests/test_alert_triage_watchdog.py tests/test_alert_triage_fleet.py
+      # `Alert inbox capture and store tests` moved on to tests-system-python
+      # leg 29 in #10628.
 
       - name: Daily consumer health check tests
         run: |
@@ -1918,263 +1916,11 @@ jobs:
       # tests-promote-stall-and-review in #9363) moved on to orchestrate-poll
       # group 3 in #10200.
 
-      # Moved on from tests-release-and-log-analysis with the step above
-      # (budget-watch issue #9966, run 45035315687, 19m01s of 20 minutes) to
-      # group 1. The run's step timings were not readable; the pick is an
-      # estimate from test and subprocess counts, not timings (one of the
-      # release job's heavier steps; part 2 is recorded as larger and stays
-      # there). In group 1 the 4 local shards ran after the poll shard step, so
-      # they did not compete with it. tests-heal-plan-and-validation has no
-      # poll shard step; since #10443 the 4 local shards run after
-      # tests-heal-plan-and-validation's serial steps. In #9966 the name and
-      # body were unchanged and the only change then was a new group guard;
-      # #10443 dropped that guard because tests-heal-plan-and-validation has
-      # no matrix (see below). In the older text below, "this job" means the job named
-      # at each move; the base-commit fetch it names is
-      # tests-release-and-log-analysis's, not orchestrate-poll's (see the step
-      # above).
-      # Moved on from tests-promote-stall-and-review with the step above
-      # (budget-watch issue #9363). In the #9018 text below, "this job" means
-      # tests-promote-stall-and-review; the Node pair it mentions now runs in
-      # this job as well, so its "no single job takes both moves" no longer
-      # holds. Its depth-1 checkout claim also holds for this job, which
-      # checks out at depth 1 plus a bounded base-commit fetch.
-      # Moved from tests-heal-plan-and-validation, which took 17m59s of its 20
-      # minutes on main (run 42413379208, budget-watch issue #9018). Step
-      # timings were not readable when this was planned; it was chosen as that
-      # job's heaviest step that can move (about 604 test functions and 146
-      # subprocess sites, an estimate, not a measurement). This job checks out
-      # the same way as the heal job (depth 1, no .claude/ live-copy
-      # preparation), so the 42 modules run in the same environment, and it had
-      # the fewest test functions of the 20-minute non-matrix jobs (about
-      # 1,548). The Node pair went to tests-release-and-log-analysis instead,
-      # so no single job takes both moves. "This job" in the older text below
-      # means tests-heal-plan-and-validation. Name and body unchanged.
-      # Moved from tests-release-and-log-analysis, which took 15m33s of its
-      # 20 minutes on main (run 38663329196, budget-watch issue #7406). Step
-      # timings were not readable when this was planned; this step was chosen as
-      # the largest addition (by test-module and subprocess count) since that
-      # job measured about 535-604s. It moved there from static-checks in #7382,
-      # where it also ran on a depth-1 checkout. Step name and body are unchanged.
-      # Sharded in place, not moved (#8246): this job took 15m06s of its 20
-      # minutes on main (run 40626853481). The run's step timings could not be
-      # read, and the recorded history shows no other job with headroom (moves
-      # in #8072, #8091, #8118 and #8208 each reopened budget-watch elsewhere),
-      # so this step splits its test functions across 4 local pytest processes
-      # on the runner's 4 cores, as #7387 and #8150 did. Sandbox timings are
-      # relative weights only: the 33 modules that ran there took about 31s
-      # of pytest time serially (heaviest: review_conflict_resolve_sandbox_only
-      # 8.3s, semble_helpers 4.7s, orchestrate_final_merge_required_checks_gate
-      # 4.2s). Not measurable there (no PyYAML): family_python_mongo_flask,
-      # family_python_repo_checks, render_validation_templates_node_hardhat_
-      # and _node_runtime_regressions, review_pipeline_integration,
-      # validate_process_manifest_shell_safety, workflow_support_ref_follows_pin.
-      # Most of this job's other steps abort early there for the same reason.
-      # The heal step's unsharded tail measured about 16s and stays serial.
-      # Every listed module must contribute at least one test, each collected
-      # function runs exactly once, and a shard without exit code 0 fails.
-      # Moved back from orchestrate-poll group 1 in #10443: group 1 took
-      # 27m00s of its 30 minutes on main (run 46550415136, budget-watch issue
-      # #10443). The run's step timings could not be read, so the pick is an
-      # estimate from test and subprocess counts, not a measurement. The step
-      # was wired in this job originally; #9018 moved it out only because the
-      # job then had a 20-minute limit, and #10400 raised that to 30. This job
-      # measured 18m08s (run 46343350862). It has no matrix, so the group
-      # guard is dropped, the shape the step had here before #9018. Name and
-      # body unchanged. If budget-watch flags this job, read the step timings
-      # first. In the older text above, "the step above" means "Judge Semble
-      # prefetch contract test", which stays in orchestrate-poll group 1.
-      - name: Regression tests wired by the CI wiring guard (part 1)
-        run: |
-          set -euo pipefail
-          wg1_shards=4
-          wg1_modules=(
-            tests/test_ai_memory_cli.py
-            tests/test_branch_rebuild.py
-            tests/test_clarify_sandbox_base_image_preseed.py
-            tests/test_codex_thread_reuse_review.py
-            tests/test_family_python_mongo_flask.py
-            tests/test_family_python_repo_checks.py
-            tests/test_heal_plan_grant_body_edit_fix.py
-            tests/test_implement_heal_preflight.py
-            tests/test_implement_pr_body_tracking_refs.py
-            tests/test_partial_delivery.py
-            tests/test_plan_heal_counterfactual_gate.py
-            tests/test_issue_pr_status_partial_delivery.py
-            tests/test_clarify_partial_delivery_restart.py
-            tests/test_partial_delivery_sweep_guard.py
-            tests/test_orchestrate_final_merge_required_checks_gate.py
-            tests/test_prompt_compaction.py
-            tests/test_render_validation_templates_node_hardhat_regressions.py
-            tests/test_render_validation_templates_node_runtime_regressions.py
-            tests/test_review_autofix_last_run_diff_oscillation_guard.py
-            tests/test_review_commit_new_files_preserved.py
-            tests/test_review_conflict_resolve_sandbox_only.py
-            tests/test_review_final_ci.py
-            tests/test_ci_docs_only_final_ci.py
-            tests/test_review_freshness_ci_failed.py
-            tests/test_review_head_gate.py
-            tests/test_review_parse_consolidator.py
-            tests/test_review_pipeline_integration.py
-            tests/test_review_rb_judge_reissue_baseline.py
-            tests/test_review_sandbox_hidden_build_dirs.py
-            tests/test_review_sandbox_install_timeout.py
-            tests/test_review_static_context_readme.py
-            tests/test_semble_helpers.py
-            tests/test_validate_driver_credential_scrub.py
-            tests/test_validate_lint_graceful_shutdown_hooks.py
-            tests/test_validate_lint_init_true.py
-            tests/test_validate_preflight_canary_tools_scope.py
-            tests/test_validate_process_manifest_shell_safety.py
-            tests/test_validate_process_render_recovery.py
-            tests/test_validation_import_audit_stdlib.py
-            tests/test_verify_integration_fingerprints_partial_removal.py
-            tests/test_verify_integration_fingerprints_post_capture_reintroduction.py
-            tests/test_workflow_retro_fanout.py
-            tests/test_retro_comment_patch_reconfirm.py
-            tests/test_workflow_support_ref_follows_pin.py
-          )
-          rm -f /tmp/wiring_part1_collect.log /tmp/wiring_part1_modules.txt /tmp/wiring_part1_tests.txt \
-            /tmp/wiring_part1_shard_*.txt /tmp/wiring_part1_shard_*.log /tmp/wiring_part1_shard_*.rc
-          # Keep the raw collect output so a collection error prints its traceback.
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest --collect-only -q -p no:cacheprovider "${wg1_modules[@]}" \
-            > /tmp/wiring_part1_collect.log 2>&1 \
-            || { sed 's/^/| /' /tmp/wiring_part1_collect.log; echo "::error::Test collection failed for the wiring guard part 1 modules."; exit 1; }
-          # Keep only IDs whose path (the text before the first "::") is a listed
-          # module, then group parametrized cases under their test function.
-          printf '%s\n' "${wg1_modules[@]}" > /tmp/wiring_part1_modules.txt
-          awk 'NR == FNR { listed[$0] = 1; next } { i = index($0, "::"); if (i > 1 && (substr($0, 1, i - 1) in listed)) print }' \
-            /tmp/wiring_part1_modules.txt /tmp/wiring_part1_collect.log \
-            | sed 's/\[.*$//' | awk '!seen[$0]++' > /tmp/wiring_part1_tests.txt
-          # A listed module that collects nothing would drop out silently.
-          wg1_empty=()
-          for wg1_module in "${wg1_modules[@]}"; do
-            grep -q -F "${wg1_module}::" /tmp/wiring_part1_tests.txt || wg1_empty+=("${wg1_module}")
-          done
-          if [ "${#wg1_empty[@]}" -gt 0 ]; then
-            for wg1_module in "${wg1_empty[@]}"; do
-              echo "::error::No tests collected from ${wg1_module}."
-            done
-            exit 1
-          fi
-          wg1_test_count="$(wc -l < /tmp/wiring_part1_tests.txt | tr -d '[:space:]')"
-          if ! [ "${wg1_test_count}" -ge 1 ] 2>/dev/null; then
-            echo "::error::No tests collected from the wiring guard part 1 modules."
-            exit 1
-          fi
-          echo "wiring guard part 1: ${wg1_test_count} test functions across ${wg1_shards} shards"
-          wg1_pids=()
-          for wg1_shard in $(seq 0 "$((wg1_shards - 1))"); do
-            awk -v n="${wg1_shard}" -v total="${wg1_shards}" 'NR % total == n' \
-              /tmp/wiring_part1_tests.txt > "/tmp/wiring_part1_shard_${wg1_shard}.txt"
-            [ -s "/tmp/wiring_part1_shard_${wg1_shard}.txt" ] || continue
-            (
-              mapfile -t wg1_shard_tests < "/tmp/wiring_part1_shard_${wg1_shard}.txt"
-              set +e
-              PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider \
-                "${wg1_shard_tests[@]}" > "/tmp/wiring_part1_shard_${wg1_shard}.log" 2>&1
-              echo "$?" > "/tmp/wiring_part1_shard_${wg1_shard}.rc"
-            ) &
-            wg1_pids+=("$!")
-          done
-          # Reap every process before judging any, so none is left orphaned.
-          for wg1_pid in "${wg1_pids[@]}"; do
-            wait "${wg1_pid}" || true
-          done
-          wg1_ids=()
-          for wg1_shard in $(seq 0 "$((wg1_shards - 1))"); do
-            [ -s "/tmp/wiring_part1_shard_${wg1_shard}.txt" ] || continue
-            wg1_ids+=("${wg1_shard}")
-          done
-          wg1_failed=()
-          for wg1_id in "${wg1_ids[@]}"; do
-            wg1_stem="/tmp/wiring_part1_shard_${wg1_id}"
-            echo "::group::wiring guard part 1 shard ${wg1_id}"
-            # Prefix every line so log text cannot act as a workflow command.
-            sed 's/^/| /' "${wg1_stem}.log" || true
-            echo "::endgroup::"
-            # A missing or non-numeric exit code counts as a failure.
-            wg1_rc="$(cat "${wg1_stem}.rc" 2>/dev/null || echo 1)"
-            case "${wg1_rc}" in
-              ''|*[!0-9]*) wg1_rc=1 ;;
-            esac
-            if [ "${wg1_rc}" != "0" ]; then
-              wg1_failed+=("${wg1_id}")
-            fi
-          done
-          # Repeat failing shards' tails outside the collapsed groups. Each line
-          # gets a "| " prefix so log text cannot act as a workflow command.
-          for wg1_id in "${wg1_failed[@]}"; do
-            echo "--- wiring guard part 1 shard ${wg1_id} failed; last 40 log lines:"
-            { tail -n 40 "/tmp/wiring_part1_shard_${wg1_id}.log" 2>/dev/null || true; } | sed 's/^/| /'
-          done
-          if [ "${#wg1_failed[@]}" -gt 0 ]; then
-            echo "::error::wiring guard part 1 shards failed: ${wg1_failed[*]}"
-            exit 1
-          fi
+      # `Regression tests wired by the CI wiring guard (part 1)` moved on to
+      # tests-system-python leg 26 in #10628.
 
-      # Moved again from tests-release-and-log-analysis, which took 15m19s of
-      # its 20 minutes on main (run 43352637124, budget-watch issue #9450).
-      # The run's step timings could not be read (step statuses only), so the
-      # pick is a planning-sandbox relative weight, not a measurement: about
-      # 162s, that job's slowest unsplit step after "Regression tests wired by
-      # the CI wiring guard (part 2)" (Orchestrate lib about 72s, post-Codex
-      # recovery about 31s, files_touched guard about 7s). Part 2 stays in
-      # that job: moving it back would reverse #9214, and group 0 took 15m51s
-      # with it. Group 0 was the target because, when #9450 was planned, it
-      # had pinned no step since #9214 removed its heaviest one (658 test
-      # functions, 155 subprocess call sites), while groups 1-4 each pinned
-      # steps; since #9496 it also pins the merge-train step. The tests create
-      # throwaway `git init` repositories and need no checkout history (this
-      # job checks out at depth 1), Node or prepared .claude/ live copies; the
-      # shared pip install provides PyYAML. Since #10182 the two #8771 steps
-      # share this job again, in different groups (this step in group 0, group
-      # 2 since #10261, "Orchestrate lib unit tests" in group 3). Name and
-      # body unchanged; the step runs once per CI run.
-      #
-      # Moved again from tests-promote-stall-and-review, which took 16m02s of
-      # its 20 minutes on main (run 41704793081, budget-watch issue #8771). It
-      # was that job's most subprocess-heavy unsharded step (about 152 tests
-      # and about 57 subprocess call sites; an estimate, not a measurement).
-      # This job lost its two most expensive steps in #8759; the other step of
-      # the #8771 move first went to tests-heal-plan-and-validation, and #8993
-      # moved it on to tests-release-and-log-analysis, where this step then
-      # ran, so both #8771 steps ran there until #9450 moved this step to
-      # group 0 and #10182 moved "Orchestrate lib unit tests" to group 3 of
-      # this job (see that step below). Name and body unchanged.
-      # Moved from tests-release-and-log-analysis, which took 20m16s of its
-      # 20 minutes on main (run 39030079651, budget-watch issue #7560). It
-      # moved there from tests-heal-plan-and-validation in #7383. Step timings
-      # were not readable when this was planned; it was chosen as that job's
-      # most bash-driven step after the merge-train step (estimated, not
-      # measured). It needs no git history, Node or prepared .claude/ live
-      # copies. Name and body unchanged.
-      # Moved from orchestrate-poll group 0 to group 2 in #10261: group 0 took
-      # 27m26s of its 30 minutes on main (run 46015617074). The run's step
-      # timings could not be read, so the pick is an estimate from test and
-      # subprocess counts, not a measurement. Name and body unchanged; only
-      # the group guard changed.
-      # Moved from orchestrate-poll group 2 to group 1 in #10320: group 2 took
-      # 28m48s of its 30 minutes on main (run 46223265672). The run's step
-      # timings could not be read, so the pick is an estimate from test and
-      # subprocess counts, not a measurement. Name and body unchanged; only
-      # the group guard changed.
-      # Moved from orchestrate-poll group 1 to tests-heal-plan-and-validation
-      # in #10523: group 1 took 27m58s of its 30 minutes on main (run
-      # 46802743922). This time the step timings were measured, not
-      # estimated: this step took 2m49s. That run predates #10443, which had
-      # already taken 6m12s out of group 1; this move keeps group 1 clear of
-      # budget-watch's 22m30s warning line. This job took 11m55s in that run,
-      # and wiring guard part 1 (2m41s) has run here since #10443. This job
-      # has no matrix, so the group guard is dropped. Name and body unchanged.
-      - name: Check-failure triage workflow security tests
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_check_failure_triage_workflow_security.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_clarify_isolated_run.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_check_failure_triage_post_stage.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_check_failure_triage_transient_rerun.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_check_failure_triage_owned_failures.py
+      # `Check-failure triage workflow security tests` moved on to
+      # tests-system-python leg 27 in #10628.
 
   tests-promote-stall-and-review:
     # Unit and contract tests, a contiguous slice of the old `lint` job's
@@ -3122,6 +2868,8 @@ jobs:
     # Since #10523, the check-failure triage step runs in
     # tests-heal-plan-and-validation (moved from group 1, which took 27m58s
     # of its 30 minutes, run 46802743922).
+    # Since #10628, it and wiring guard part 1 run in tests-system-python
+    # legs 27 and 26.
     # Since #10587, the merge-train, validation bootstrap, post-Codex
     # recovery and workflow log analysis steps run in tests-system-python
     # legs 31, 21, 18 and 30 (moved from group 2, which took 27m35s of its 30
@@ -4110,6 +3858,10 @@ jobs:
     # merge-train, workflow log analysis and post-Codex recovery steps after
     # their shard (moved from orchestrate-poll (2), which took 27m35s of its
     # 30 minutes, run 47029212257).
+    # Since #10628, legs 26, 27 and 29 also run wiring guard part 1,
+    # check-failure triage and alert inbox tests after their shard (moved
+    # from tests-heal-plan-and-validation, 27m03s of 30 minutes, run
+    # 47246302266).
     # #10459: the repository owner raised this job's limit from 20 to 30
     # minutes, as #9916 did for orchestrate-poll and #10400 for
     # tests-heal-plan-and-validation. In final CI run 46597811875 leg 7 ran
@@ -5331,8 +5083,8 @@ jobs:
       # #7382, was in tests-heal-plan-and-validation from #7406, was in
       # tests-promote-stall-and-review from #9018, was in
       # tests-release-and-log-analysis from #9363 and is in orchestrate-poll
-      # group 1 since #9966, and is back in tests-heal-plan-and-validation
-      # since #10443.
+      # group 1 since #9966, was back in tests-heal-plan-and-validation
+      # from #10443, and is in tests-system-python leg 26 since #10628.
       # Moved on from static-checks, which took 11m17s of its 15 minutes on
       # main (run 40954844196, budget-watch issue #8394). The pick is an
       # estimate from test and subprocess counts, not measured; the run's step
@@ -5359,6 +5111,320 @@ jobs:
         run: |
           set -euo pipefail
           PYTHONDONTWRITEBYTECODE=1 python3 tests/test_implement_post_codex_recovery.py
+
+      # Moved from tests-heal-plan-and-validation, which took 27m03s of its 30
+      # minutes on main (run 47246302266, budget-watch issue #10628). That
+      # run's step timings were read: this step took 3m38s. The heal step
+      # (18m53s) stays there; it cannot move whole (#7387). This step runs
+      # after leg 26's shard (the leg took 9m13s in that run), next to that
+      # leg's one #10432 step; the slowest shard measured is 17.0 minutes
+      # (#10459), so the leg stays under budget-watch's 22m30s warning line.
+      # This job installs the same pip set (yamllint coverage pyyaml
+      # jsonschema jinja2 pytest ruff), and the step needs no git history,
+      # Node or prepared .claude/ live copies; the catch-all shard already
+      # runs these modules on the runner's own python3. Name and body
+      # unchanged; only the guard is new. A red shard on the leg skips this
+      # step, as it does for the #10432 steps. In the older text below,
+      # "this job" means tests-heal-plan-and-validation.
+      # Moved on from tests-release-and-log-analysis with the step above
+      # (budget-watch issue #9966, run 45035315687, 19m01s of 20 minutes) to
+      # group 1. The run's step timings were not readable; the pick is an
+      # estimate from test and subprocess counts, not timings (one of the
+      # release job's heavier steps; part 2 is recorded as larger and stays
+      # there). In group 1 the 4 local shards ran after the poll shard step, so
+      # they did not compete with it. tests-heal-plan-and-validation has no
+      # poll shard step; since #10443 the 4 local shards run after
+      # tests-heal-plan-and-validation's serial steps. In #9966 the name and
+      # body were unchanged and the only change then was a new group guard;
+      # #10443 dropped that guard because tests-heal-plan-and-validation has
+      # no matrix (see below). In the older text below, "this job" means the job named
+      # at each move; the base-commit fetch it names is
+      # tests-release-and-log-analysis's, not orchestrate-poll's (see the step
+      # above).
+      # Moved on from tests-promote-stall-and-review with the step above
+      # (budget-watch issue #9363). In the #9018 text below, "this job" means
+      # tests-promote-stall-and-review; the Node pair it mentions now runs in
+      # this job as well, so its "no single job takes both moves" no longer
+      # holds. Its depth-1 checkout claim also holds for this job, which
+      # checks out at depth 1 plus a bounded base-commit fetch.
+      # Moved from tests-heal-plan-and-validation, which took 17m59s of its 20
+      # minutes on main (run 42413379208, budget-watch issue #9018). Step
+      # timings were not readable when this was planned; it was chosen as that
+      # job's heaviest step that can move (about 604 test functions and 146
+      # subprocess sites, an estimate, not a measurement). This job checks out
+      # the same way as the heal job (depth 1, no .claude/ live-copy
+      # preparation), so the 42 modules run in the same environment, and it had
+      # the fewest test functions of the 20-minute non-matrix jobs (about
+      # 1,548). The Node pair went to tests-release-and-log-analysis instead,
+      # so no single job takes both moves. "This job" in the older text below
+      # means tests-heal-plan-and-validation. Name and body unchanged.
+      # Moved from tests-release-and-log-analysis, which took 15m33s of its
+      # 20 minutes on main (run 38663329196, budget-watch issue #7406). Step
+      # timings were not readable when this was planned; this step was chosen as
+      # the largest addition (by test-module and subprocess count) since that
+      # job measured about 535-604s. It moved there from static-checks in #7382,
+      # where it also ran on a depth-1 checkout. Step name and body are unchanged.
+      # Sharded in place, not moved (#8246): this job took 15m06s of its 20
+      # minutes on main (run 40626853481). The run's step timings could not be
+      # read, and the recorded history shows no other job with headroom (moves
+      # in #8072, #8091, #8118 and #8208 each reopened budget-watch elsewhere),
+      # so this step splits its test functions across 4 local pytest processes
+      # on the runner's 4 cores, as #7387 and #8150 did. Sandbox timings are
+      # relative weights only: the 33 modules that ran there took about 31s
+      # of pytest time serially (heaviest: review_conflict_resolve_sandbox_only
+      # 8.3s, semble_helpers 4.7s, orchestrate_final_merge_required_checks_gate
+      # 4.2s). Not measurable there (no PyYAML): family_python_mongo_flask,
+      # family_python_repo_checks, render_validation_templates_node_hardhat_
+      # and _node_runtime_regressions, review_pipeline_integration,
+      # validate_process_manifest_shell_safety, workflow_support_ref_follows_pin.
+      # Most of this job's other steps abort early there for the same reason.
+      # The heal step's unsharded tail measured about 16s and stays serial.
+      # Every listed module must contribute at least one test, each collected
+      # function runs exactly once, and a shard without exit code 0 fails.
+      # Moved back from orchestrate-poll group 1 in #10443: group 1 took
+      # 27m00s of its 30 minutes on main (run 46550415136, budget-watch issue
+      # #10443). The run's step timings could not be read, so the pick is an
+      # estimate from test and subprocess counts, not a measurement. The step
+      # was wired in this job originally; #9018 moved it out only because the
+      # job then had a 20-minute limit, and #10400 raised that to 30. This job
+      # measured 18m08s (run 46343350862). It has no matrix, so the group
+      # guard is dropped, the shape the step had here before #9018. Name and
+      # body unchanged. If budget-watch flags this job, read the step timings
+      # first. In the older text above, "the step above" means "Judge Semble
+      # prefetch contract test", which stays in orchestrate-poll group 1.
+      - name: Regression tests wired by the CI wiring guard (part 1)
+        if: strategy.job-index == 26
+        run: |
+          set -euo pipefail
+          wg1_shards=4
+          wg1_modules=(
+            tests/test_ai_memory_cli.py
+            tests/test_branch_rebuild.py
+            tests/test_clarify_sandbox_base_image_preseed.py
+            tests/test_codex_thread_reuse_review.py
+            tests/test_family_python_mongo_flask.py
+            tests/test_family_python_repo_checks.py
+            tests/test_heal_plan_grant_body_edit_fix.py
+            tests/test_implement_heal_preflight.py
+            tests/test_implement_pr_body_tracking_refs.py
+            tests/test_partial_delivery.py
+            tests/test_plan_heal_counterfactual_gate.py
+            tests/test_issue_pr_status_partial_delivery.py
+            tests/test_clarify_partial_delivery_restart.py
+            tests/test_partial_delivery_sweep_guard.py
+            tests/test_orchestrate_final_merge_required_checks_gate.py
+            tests/test_prompt_compaction.py
+            tests/test_render_validation_templates_node_hardhat_regressions.py
+            tests/test_render_validation_templates_node_runtime_regressions.py
+            tests/test_review_autofix_last_run_diff_oscillation_guard.py
+            tests/test_review_commit_new_files_preserved.py
+            tests/test_review_conflict_resolve_sandbox_only.py
+            tests/test_review_final_ci.py
+            tests/test_ci_docs_only_final_ci.py
+            tests/test_review_freshness_ci_failed.py
+            tests/test_review_head_gate.py
+            tests/test_review_parse_consolidator.py
+            tests/test_review_pipeline_integration.py
+            tests/test_review_rb_judge_reissue_baseline.py
+            tests/test_review_sandbox_hidden_build_dirs.py
+            tests/test_review_sandbox_install_timeout.py
+            tests/test_review_static_context_readme.py
+            tests/test_semble_helpers.py
+            tests/test_validate_driver_credential_scrub.py
+            tests/test_validate_lint_graceful_shutdown_hooks.py
+            tests/test_validate_lint_init_true.py
+            tests/test_validate_preflight_canary_tools_scope.py
+            tests/test_validate_process_manifest_shell_safety.py
+            tests/test_validate_process_render_recovery.py
+            tests/test_validation_import_audit_stdlib.py
+            tests/test_verify_integration_fingerprints_partial_removal.py
+            tests/test_verify_integration_fingerprints_post_capture_reintroduction.py
+            tests/test_workflow_retro_fanout.py
+            tests/test_retro_comment_patch_reconfirm.py
+            tests/test_workflow_support_ref_follows_pin.py
+          )
+          rm -f /tmp/wiring_part1_collect.log /tmp/wiring_part1_modules.txt /tmp/wiring_part1_tests.txt \
+            /tmp/wiring_part1_shard_*.txt /tmp/wiring_part1_shard_*.log /tmp/wiring_part1_shard_*.rc
+          # Keep the raw collect output so a collection error prints its traceback.
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest --collect-only -q -p no:cacheprovider "${wg1_modules[@]}" \
+            > /tmp/wiring_part1_collect.log 2>&1 \
+            || { sed 's/^/| /' /tmp/wiring_part1_collect.log; echo "::error::Test collection failed for the wiring guard part 1 modules."; exit 1; }
+          # Keep only IDs whose path (the text before the first "::") is a listed
+          # module, then group parametrized cases under their test function.
+          printf '%s\n' "${wg1_modules[@]}" > /tmp/wiring_part1_modules.txt
+          awk 'NR == FNR { listed[$0] = 1; next } { i = index($0, "::"); if (i > 1 && (substr($0, 1, i - 1) in listed)) print }' \
+            /tmp/wiring_part1_modules.txt /tmp/wiring_part1_collect.log \
+            | sed 's/\[.*$//' | awk '!seen[$0]++' > /tmp/wiring_part1_tests.txt
+          # A listed module that collects nothing would drop out silently.
+          wg1_empty=()
+          for wg1_module in "${wg1_modules[@]}"; do
+            grep -q -F "${wg1_module}::" /tmp/wiring_part1_tests.txt || wg1_empty+=("${wg1_module}")
+          done
+          if [ "${#wg1_empty[@]}" -gt 0 ]; then
+            for wg1_module in "${wg1_empty[@]}"; do
+              echo "::error::No tests collected from ${wg1_module}."
+            done
+            exit 1
+          fi
+          wg1_test_count="$(wc -l < /tmp/wiring_part1_tests.txt | tr -d '[:space:]')"
+          if ! [ "${wg1_test_count}" -ge 1 ] 2>/dev/null; then
+            echo "::error::No tests collected from the wiring guard part 1 modules."
+            exit 1
+          fi
+          echo "wiring guard part 1: ${wg1_test_count} test functions across ${wg1_shards} shards"
+          wg1_pids=()
+          for wg1_shard in $(seq 0 "$((wg1_shards - 1))"); do
+            awk -v n="${wg1_shard}" -v total="${wg1_shards}" 'NR % total == n' \
+              /tmp/wiring_part1_tests.txt > "/tmp/wiring_part1_shard_${wg1_shard}.txt"
+            [ -s "/tmp/wiring_part1_shard_${wg1_shard}.txt" ] || continue
+            (
+              mapfile -t wg1_shard_tests < "/tmp/wiring_part1_shard_${wg1_shard}.txt"
+              set +e
+              PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider \
+                "${wg1_shard_tests[@]}" > "/tmp/wiring_part1_shard_${wg1_shard}.log" 2>&1
+              echo "$?" > "/tmp/wiring_part1_shard_${wg1_shard}.rc"
+            ) &
+            wg1_pids+=("$!")
+          done
+          # Reap every process before judging any, so none is left orphaned.
+          for wg1_pid in "${wg1_pids[@]}"; do
+            wait "${wg1_pid}" || true
+          done
+          wg1_ids=()
+          for wg1_shard in $(seq 0 "$((wg1_shards - 1))"); do
+            [ -s "/tmp/wiring_part1_shard_${wg1_shard}.txt" ] || continue
+            wg1_ids+=("${wg1_shard}")
+          done
+          wg1_failed=()
+          for wg1_id in "${wg1_ids[@]}"; do
+            wg1_stem="/tmp/wiring_part1_shard_${wg1_id}"
+            echo "::group::wiring guard part 1 shard ${wg1_id}"
+            # Prefix every line so log text cannot act as a workflow command.
+            sed 's/^/| /' "${wg1_stem}.log" || true
+            echo "::endgroup::"
+            # A missing or non-numeric exit code counts as a failure.
+            wg1_rc="$(cat "${wg1_stem}.rc" 2>/dev/null || echo 1)"
+            case "${wg1_rc}" in
+              ''|*[!0-9]*) wg1_rc=1 ;;
+            esac
+            if [ "${wg1_rc}" != "0" ]; then
+              wg1_failed+=("${wg1_id}")
+            fi
+          done
+          # Repeat failing shards' tails outside the collapsed groups. Each line
+          # gets a "| " prefix so log text cannot act as a workflow command.
+          for wg1_id in "${wg1_failed[@]}"; do
+            echo "--- wiring guard part 1 shard ${wg1_id} failed; last 40 log lines:"
+            { tail -n 40 "/tmp/wiring_part1_shard_${wg1_id}.log" 2>/dev/null || true; } | sed 's/^/| /'
+          done
+          if [ "${#wg1_failed[@]}" -gt 0 ]; then
+            echo "::error::wiring guard part 1 shards failed: ${wg1_failed[*]}"
+            exit 1
+          fi
+
+      # Moved from tests-heal-plan-and-validation, which took 27m03s of its 30
+      # minutes on main (run 47246302266, budget-watch issue #10628). That
+      # run's step timings were read: this step took 2m49s. The heal step
+      # (18m53s) stays there; it cannot move whole (#7387). This step runs
+      # after leg 27's shard (the leg took 10m01s in that run), next to that
+      # leg's one #10432 step; the slowest shard measured is 17.0 minutes
+      # (#10459), so the leg stays under budget-watch's 22m30s warning line.
+      # This job installs the same pip set (yamllint coverage pyyaml
+      # jsonschema jinja2 pytest ruff), and the step needs no git history,
+      # Node or prepared .claude/ live copies; the catch-all shard already
+      # runs these modules on the runner's own python3. Name and body
+      # unchanged; only the guard is new. A red shard on the leg skips this
+      # step, as it does for the #10432 steps. In the older text below,
+      # "this job" means tests-heal-plan-and-validation.
+      # Moved again from tests-release-and-log-analysis, which took 15m19s of
+      # its 20 minutes on main (run 43352637124, budget-watch issue #9450).
+      # The run's step timings could not be read (step statuses only), so the
+      # pick is a planning-sandbox relative weight, not a measurement: about
+      # 162s, that job's slowest unsplit step after "Regression tests wired by
+      # the CI wiring guard (part 2)" (Orchestrate lib about 72s, post-Codex
+      # recovery about 31s, files_touched guard about 7s). Part 2 stays in
+      # that job: moving it back would reverse #9214, and group 0 took 15m51s
+      # with it. Group 0 was the target because, when #9450 was planned, it
+      # had pinned no step since #9214 removed its heaviest one (658 test
+      # functions, 155 subprocess call sites), while groups 1-4 each pinned
+      # steps; since #9496 it also pins the merge-train step. The tests create
+      # throwaway `git init` repositories and need no checkout history (this
+      # job checks out at depth 1), Node or prepared .claude/ live copies; the
+      # shared pip install provides PyYAML. Since #10182 the two #8771 steps
+      # share this job again, in different groups (this step in group 0, group
+      # 2 since #10261, "Orchestrate lib unit tests" in group 3). Name and
+      # body unchanged; the step runs once per CI run.
+      #
+      # Moved again from tests-promote-stall-and-review, which took 16m02s of
+      # its 20 minutes on main (run 41704793081, budget-watch issue #8771). It
+      # was that job's most subprocess-heavy unsharded step (about 152 tests
+      # and about 57 subprocess call sites; an estimate, not a measurement).
+      # This job lost its two most expensive steps in #8759; the other step of
+      # the #8771 move first went to tests-heal-plan-and-validation, and #8993
+      # moved it on to tests-release-and-log-analysis, where this step then
+      # ran, so both #8771 steps ran there until #9450 moved this step to
+      # group 0 and #10182 moved "Orchestrate lib unit tests" to group 3 of
+      # this job (see that step below). Name and body unchanged.
+      # Moved from tests-release-and-log-analysis, which took 20m16s of its
+      # 20 minutes on main (run 39030079651, budget-watch issue #7560). It
+      # moved there from tests-heal-plan-and-validation in #7383. Step timings
+      # were not readable when this was planned; it was chosen as that job's
+      # most bash-driven step after the merge-train step (estimated, not
+      # measured). It needs no git history, Node or prepared .claude/ live
+      # copies. Name and body unchanged.
+      # Moved from orchestrate-poll group 0 to group 2 in #10261: group 0 took
+      # 27m26s of its 30 minutes on main (run 46015617074). The run's step
+      # timings could not be read, so the pick is an estimate from test and
+      # subprocess counts, not a measurement. Name and body unchanged; only
+      # the group guard changed.
+      # Moved from orchestrate-poll group 2 to group 1 in #10320: group 2 took
+      # 28m48s of its 30 minutes on main (run 46223265672). The run's step
+      # timings could not be read, so the pick is an estimate from test and
+      # subprocess counts, not a measurement. Name and body unchanged; only
+      # the group guard changed.
+      # Moved from orchestrate-poll group 1 to tests-heal-plan-and-validation
+      # in #10523: group 1 took 27m58s of its 30 minutes on main (run
+      # 46802743922). This time the step timings were measured, not
+      # estimated: this step took 2m49s. That run predates #10443, which had
+      # already taken 6m12s out of group 1; this move keeps group 1 clear of
+      # budget-watch's 22m30s warning line. This job took 11m55s in that run,
+      # and wiring guard part 1 (2m41s) has run here since #10443. This job
+      # has no matrix, so the group guard is dropped. Name and body unchanged.
+      - name: Check-failure triage workflow security tests
+        if: strategy.job-index == 27
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_check_failure_triage_workflow_security.py
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_clarify_isolated_run.py
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_check_failure_triage_post_stage.py
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_check_failure_triage_transient_rerun.py
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_check_failure_triage_owned_failures.py
+
+      # Moved from tests-heal-plan-and-validation, which took 27m03s of its 30
+      # minutes on main (run 47246302266, budget-watch issue #10628). That
+      # run's step timings were read: this step took 1m17s. The heal step
+      # (18m53s) stays there; it cannot move whole (#7387). This step runs
+      # after leg 29's shard (the leg took 10m16s in that run), next to that
+      # leg's one #10432 step; the slowest shard measured is 17.0 minutes
+      # (#10459), so the leg stays under budget-watch's 22m30s warning line.
+      # This job installs the same pip set (yamllint coverage pyyaml
+      # jsonschema jinja2 pytest ruff), and the step needs no git history,
+      # Node or prepared .claude/ live copies; the catch-all shard already
+      # runs these modules on the runner's own python3. Name and body
+      # unchanged; only the guard is new. A red shard on the leg skips this
+      # step, as it does for the #10432 steps. In the older text below,
+      # "this job" means tests-heal-plan-and-validation.
+      # Alert triage Phase 3 (Refs #9394): tests/test_alert_self_fix.py and
+      # tests/test_alert_self_fix_break_glass.py (and the Phase 6
+      # tests/test_alert_self_fix_stable_hotfix.py) are not named here. The
+      # tests-system-python catch-all collects and runs every tests/test_*.py,
+      # and this job was measured at 17m00s of its 20 minutes (#9045), so
+      # their ~70 subprocess-heavy tests would only run a second time here.
+      - name: Alert inbox capture and store tests
+        if: strategy.job-index == 29
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_tg_helpers_alert_inbox.py tests/test_alert_inbox_store.py tests/test_alert_triage.py tests/test_alert_triage_route.py tests/test_workflow_failure_heal_alert_triage_kind.py tests/test_alert_triage_watchdog.py tests/test_alert_triage_fleet.py
 
   tests-sandbox-python:
     # The tests that cover every in-container Python entry point, run inside
