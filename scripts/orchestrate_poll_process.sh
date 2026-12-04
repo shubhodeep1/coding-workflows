@@ -24834,8 +24834,9 @@ execute_stall_recovery_action() {
 
   # Security (#10337): the standalone stall loop sets
   # STALL_STANDALONE_UNTRUSTED_AUTHOR_ISSUE to the issue number when the issue
-  # author is not OWNER/MEMBER/COLLABORATOR, the pipeline login or
-  # github-actions[bot]. Judge-chosen actions and judge fallbacks reach this
+  # author is not OWNER/MEMBER/COLLABORATOR, the pipeline login or the
+  # Actions bot (github-actions[bot], or github-actions as the batched GraphQL
+  # path reports it). Judge-chosen actions and judge fallbacks reach this
   # executor directly, so refuse the GH_PAT actions that advance an
   # outsider's issue here too (retrigger_implement posts the same /approved
   # as auto_approve). Bound to the issue number, so a stale value
@@ -32484,8 +32485,11 @@ run_standalone_stall_recovery() {
   # Security (#10337): resolve the pipeline login once, in this shell, before
   # the enrollment check. unblock_trusted_login caches per tick, so the later
   # per-candidate call costs no API request. An empty login means no state
-  # marker can enroll an issue (fail closed).
-  unblock_trusted_login >/dev/null 2>&1 || true
+  # marker can enroll an issue (fail closed). Skipped when there are no
+  # candidates, so an idle sweep makes no `user` read.
+  if [[ "${c_count}" =~ ^[0-9]+$ ]] && [ "${c_count}" -gt 0 ]; then
+    unblock_trusted_login >/dev/null 2>&1 || true
+  fi
   local _std_marker_trusted_login="${UNBLOCK_TRUSTED_LOGIN:-}"
   local _std_issue_author_trusted="false"
   local _std_marker_any=0
