@@ -254,6 +254,27 @@ def test_duplicate_title_within_seven_days() -> None:
 	assert "duplicate_title" not in ipa.waste_signals(first, None, [first, far], settings)
 
 
+def test_duplicate_title_skips_generated_chore_refs() -> None:
+	settings = _settings()
+	title = "chore: update validation self-test status"
+	first = _item(number=1, pr=True, title=title, created_at=_iso(5), head={"ref": "auto/validation-selftest-status-47020291403-1"})
+	second = _item(number=2, pr=True, title=title, created_at=_iso(30), head={"ref": "auto/validation-selftest-status-47020291404-1"})
+	assert first["head_ref"] == "auto/validation-selftest-status-47020291403-1"
+	assert "duplicate_title" not in ipa.waste_signals(first, None, [first, second], settings)
+	# The head ref may come only from the GraphQL detail.
+	bare = _item(number=3, pr=True, title=title, created_at=_iso(5))
+	assert "duplicate_title" not in ipa.waste_signals(bare, {"head_ref": "auto/validation-selftest-status-1-1"}, [bare, second], settings)
+	# Same-title human PRs are still flagged.
+	human_a = _item(number=4, pr=True, title=title, created_at=_iso(5), head={"ref": "feature/x"})
+	human_b = _item(number=5, pr=True, title=title, created_at=_iso(30), head={"ref": "feature/y"})
+	assert "duplicate_title" in ipa.waste_signals(human_a, None, [human_a, human_b], settings)
+	# Other signals still fire for a chore PR.
+	closed_chore = _item(number=6, pr=True, title=title, state="closed", closed_at=_iso(1), created_at=_iso(5), head={"ref": "auto/validation-selftest-status-47020291405-1"})
+	signals = ipa.waste_signals(closed_chore, None, [closed_chore, second], settings)
+	assert "closed_unmerged_pr" in signals
+	assert "duplicate_title" not in signals
+
+
 def test_creator_attribution() -> None:
 	assert ipa.creating_automation(_item(), {"head_ref": "ai/issue-12"}) == "ai-implement"
 	assert ipa.creating_automation(_item(), {"head_ref": "auto/workflow-log-analysis-report-1-1"}) == "auto:workflow-log-analysis-report"
