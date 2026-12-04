@@ -24271,6 +24271,10 @@ _plan_auto_approval_gate()
           else
             gate_decision="approve"
             echo "PIPELINE_PLAN_GRANT issue=${issue_num} source=poller outcome=written"
+            # #10064: the guard added docs/INVENTORY.md to the grant.
+            if printf '%s' "${gate_result}" | jq -e '.inventory_companion == true' >/dev/null 2>&1; then
+              echo "PIPELINE_PLAN_GRANT_INVENTORY issue=${issue_num} source=poller outcome=added path=docs/INVENTORY.md trigger_paths=$(printf '%s' "${gate_result}" | jq -r '.inventory_trigger_paths // "none"' 2>/dev/null || echo none)"
+            fi
           fi
         fi
         gate_paths="$(printf '%s' "${gate_result}" | jq -r '.log_paths // "none"' 2>/dev/null || echo none)"

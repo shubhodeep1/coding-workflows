@@ -1154,6 +1154,9 @@ def _run_poller(
 	# no open tracking issue (the idle-tick sweep steps, #7174, and the full
 	# poller run after the standalone probe, #7284).
 	tracking_issues_override: list | None = None,
+	# Extra sandbox files (repo-relative path -> text), written after the
+	# sandbox copy (#10064: docs/INVENTORY.md for the plan grant).
+	sandbox_extra_files: dict[str, str] | None = None,
 ) -> dict:
 	tracking_num = 192
 	tracking_labels = tracking_labels or []
@@ -1240,6 +1243,9 @@ def _run_poller(
 			_make_poller_sandbox(sandbox, sandbox_origin_url)
 		else:
 			_make_poller_sandbox(sandbox)
+		for extra_rel, extra_text in (sandbox_extra_files or {}).items():
+			(sandbox / extra_rel).parent.mkdir(parents=True, exist_ok=True)
+			(sandbox / extra_rel).write_text(extra_text, encoding="utf-8")
 		if mock_local_integration_content_conflict:
 			# The GitHub-side 409 alone does not make the local git merge conflict.
 			# Both branches must add different content at an admitted source path.
@@ -31832,6 +31838,24 @@ def test_managed_auto_approve_writes_pipeline_plan_grant_then_approves() -> None
 	assert "<!-- ai:pipeline-plan-grant:v1 -->\nfiles_touched:\n" in body
 	# `$(cat ...)` drops the body's final newline.
 	assert body.endswith("\n".join(f"  - {p}" for p in (*_PROTECTED_PLAN_FILES, "tests/**", "changelog.d/*", "agents.d/*")))
+	assert "PIPELINE_PLAN_GRANT_INVENTORY" not in log
+
+
+def test_managed_pipeline_plan_grant_adds_inventory_and_logs() -> None:
+	# #10064: a plan that adds an inventoried path gets docs/INVENTORY.md in
+	# the grant when the checkout has an inventory, and one log line.
+	files = ("scripts/new_helper_10064.sh",)
+	result = _pipeline_plan_grant_run(issue_comments={10: [_trusted_plan_comment(files)]},
+		sandbox_extra_files={"docs/INVENTORY.md": "# Inventory\n"})
+	log = result["stdout"] + result["stderr"]
+	assert _approved_bodies(result, "10"), log
+	assert "PIPELINE_PLAN_GRANT issue=10 source=poller outcome=written" in log
+	assert ("PIPELINE_PLAN_GRANT_INVENTORY issue=10 source=poller outcome=added path=docs/INVENTORY.md "
+		"trigger_paths=scripts/new_helper_10064.sh") in log
+	patches = result.get("issue_body_patch_calls", [])
+	assert len(patches) == 1, log
+	assert patches[0]["body"].endswith("files_touched:\n  - scripts/new_helper_10064.sh\n  - docs/INVENTORY.md\n"
+		"  - tests/**\n  - changelog.d/*\n  - agents.d/*")
 
 
 def test_managed_pipeline_plan_grant_write_failure_holds() -> None:

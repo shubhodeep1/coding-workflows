@@ -1538,6 +1538,17 @@ def test_build_pipeline_plan_grant_body_appends_a_canonical_block() -> None:
 	assert body.endswith(guard.PIPELINE_PLAN_GRANT_MARKER + "\nfiles_touched:\n  - a/b.py\n  - tests/**\n"
 		"  - changelog.d/*\n  - agents.d/*\n")
 	assert guard.extract_files_touched(body) == ["a/b.py", "tests/**", "changelog.d/*", "agents.d/*"]
+	assert "docs/INVENTORY.md" not in body
+	# #10064: the inventory entry sits after the plan's paths, before tests/**.
+	body = guard.build_pipeline_plan_grant_body("Fix.\n", ["scripts/a.sh"], inventory_companion=True)
+	assert guard.extract_files_touched(body) == ["scripts/a.sh", "docs/INVENTORY.md", "tests/**", "changelog.d/*",
+		"agents.d/*"]
+	assert "and docs/INVENTORY.md because the plan adds, renames or deletes a path that the inventory parity" in body
+	# A plan that lists the inventory already gets no duplicate.
+	body = guard.build_pipeline_plan_grant_body("Fix.\n", ["docs/INVENTORY.md"], inventory_companion=True)
+	assert guard.extract_files_touched(body).count("docs/INVENTORY.md") == 1
+	assert "because the plan adds" not in body
+	assert guard.PIPELINE_PLAN_GRANT_COMPANIONS == ("tests/**", "changelog.d/*", "agents.d/*")
 
 
 def _run_grant_cli(plan: str, meta: dict, flag: str = "true", allow_edits: str = "true",
@@ -1604,6 +1615,81 @@ def test_plan_gate_pipeline_plan_grant_holds_when_the_plan_cannot_be_granted() -
 	at_cap = "## Files likely to change\n" + "".join(f"- `scripts/f{i}.sh`\n" for i in range(50)) + "- `scripts/f0.sh`\n"
 	code, record, body = _run_grant_cli(at_cap, _pipeline_meta())
 	assert record["reason"] == "pipeline_plan_grant" and "plan_path_count" not in record and body
+
+
+# --- Inventory companion in the pipeline plan grant (#10064) ---------------
+
+def _inventory_checkout(root: Path, *, inventory: bool = True) -> Path:
+	(root / "scripts").mkdir()
+	(root / "scripts" / "existing.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+	if inventory:
+		(root / "docs").mkdir()
+		(root / "docs" / "INVENTORY.md").write_text("# Inventory\n", encoding="utf-8")
+	return root
+
+
+def test_pipeline_plan_grant_adds_inventory_for_inventoried_path_change() -> None:
+	header = "## Files likely to change\n"
+	cases = [
+		# (plan lines, inventory in checkout, inventory expected, trigger paths)
+		("- `scripts/new_helper.sh` (new)\n- `README.md`\n", True, True, "scripts/new_helper.sh"),
+		("- `scripts/existing.sh` (delete)\n", True, True, "scripts/existing.sh"),
+		("- `scripts/existing.sh` - rename to `scripts/renamed.sh`\n", True, True,
+			"scripts/existing.sh,scripts/renamed.sh"),
+		("- `scripts/existing.sh` - tighten the parser\n", True, False, None),
+		("- `scripts/existing.sh` - call it\n- `src/new_module.py` (new)\n", True, False, None),
+		("- `scripts/new_helper.sh` (new)\n", False, False, None),
+		("- `scripts/new_helper.sh` (new)\n- `docs/INVENTORY.md`\n", True, False, None),
+	]
+	for lines, has_inventory, expected, triggers in cases:
+		with tempfile.TemporaryDirectory() as checkout:
+			_inventory_checkout(Path(checkout), inventory=has_inventory)
+			code, record, body = _run_grant_cli(header + lines, _pipeline_meta(), cwd=checkout)
+		assert code == 0 and record["reason"] == "pipeline_plan_grant", (lines, record)
+		assert body is not None
+		entries = guard.extract_files_touched(body)
+		assert entries[-3:] == list(guard.PIPELINE_PLAN_GRANT_COMPANIONS), entries
+		assert entries.count("docs/INVENTORY.md") == (1 if expected or "docs/INVENTORY.md" in lines else 0), entries
+		if expected:
+			assert entries[-4] == "docs/INVENTORY.md", entries
+			assert record["inventory_companion"] is True
+			assert record["inventory_trigger_paths"] == triggers
+			assert "and docs/INVENTORY.md because the plan adds, renames or deletes" in body
+		else:
+			assert "inventory_companion" not in record and "inventory_trigger_paths" not in record
+			assert "because the plan adds" not in body
+	assert guard.PIPELINE_PLAN_GRANT_COMPANIONS == ("tests/**", "changelog.d/*", "agents.d/*")
+	# A path token that merely contains the wording does not trigger by itself.
+	with tempfile.TemporaryDirectory() as checkout:
+		root = _inventory_checkout(Path(checkout))
+		(root / "scripts" / "move-x.sh").write_text("", encoding="utf-8")
+		old = os.getcwd()
+		os.chdir(checkout)
+		try:
+			plan = header + "- `scripts/move-x.sh` - tighten it\n"
+			assert guard.plan_inventory_trigger_paths(plan, guard.extract_plan_file_paths(plan)) == []
+		finally:
+			os.chdir(old)
+
+
+def _load_inventory_parity():
+	import importlib.util
+	spec = importlib.util.spec_from_file_location("_inventory_parity_for_guard", REPO_ROOT / "tests" / "inventory_parity.py")
+	module = importlib.util.module_from_spec(spec)
+	spec.loader.exec_module(module)
+	return module
+
+
+def test_plan_inventory_classes_match_inventory_parity() -> None:
+	parity = _load_inventory_parity()
+	samples = [path.as_posix() for path in parity.iter_surface_files()]
+	samples += ["scripts/new_helper.sh", "scripts/sub/dir/x.py", "prompts/mode-new.txt", "prompts/review-new.txt",
+		"prompts/references/new.txt", "prompts/contracts/new.yml", ".github/workflows/new.yml",
+		"tests/prompt_size_budget.py", "tests/inventory_parity.py", "tests/inventory_exemptions.txt",
+		"tests/other.py", "docs/INVENTORY.md", "README.md", "prompts/other.txt", ".github/ai/x.yml",
+		"workflow-templates/ai-x.yml", "src/scripts/x.sh", "a/prompts/mode-x.txt", "a/.github/workflows/x.yml"]
+	for path in samples:
+		assert guard._plan_inventory_class(path) == (parity.classify_surface_path(path) is not None), path
 
 
 # --- Flush-left files_touched lists (#7296, Q111) ---------------------------
