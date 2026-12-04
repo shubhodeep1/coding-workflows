@@ -1,0 +1,22 @@
+{
+  "discovered_at": "2026-12-04T11:55:11Z",
+  "issue_number": 10640,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 007 as out-of-scope; anchor=.github/workflows/review_autofix.yml:1928-1928; cited_path=.github/workflows/review_autofix.yml; files_touched=.github/workflows/issue_pr_status.yml, .github/workflows/orchestrate_poll.yml, README.md, agents.d/10640-activation-gap-dedup.md, changelog.d/10640-activation-gap-dedup.md, prompts/_templates/mode-activation-verify.txt, prompts/mode-activation-verify.txt, scripts/activation_verify.sh, tests/test_activation_verify.py.",
+  "phase": "review_autofix",
+  "pr_number": 10650,
+  "record_id": "lesson_20261204115511_0b7500e11c",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    ".github/workflows/review_autofix.yml",
+    ".github/workflows/issue_pr_status.yml",
+    ".github/workflows/orchestrate_poll.yml",
+    "README.md",
+    "agents.d/10640-activation-gap-dedup.md",
+    "changelog.d/10640-activation-gap-dedup.md",
+    "prompts/_templates/mode-activation-verify.txt",
+    "prompts/mode-activation-verify.txt",
+    "scripts/activation_verify.sh",
+    "tests/test_activation_verify.py"
+  ]
+}
