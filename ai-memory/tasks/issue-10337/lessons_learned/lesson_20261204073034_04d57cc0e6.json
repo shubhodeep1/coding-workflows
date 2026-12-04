@@ -1,0 +1,17 @@
+{
+  "discovered_at": "2026-12-04T07:30:34Z",
+  "issue_number": 10337,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 006 as out-of-scope; anchor=tests/test_orchestrate_poll_process.py:16965-17012; cited_path=PR description acceptance table (pre-push test gate status); files_touched=agents.d/10337-standalone-stall-marker-trust.md, changelog.d/10337-standalone-stall-marker-trust.md, scripts/orchestrate_poll_process.sh, tests/test_orchestrate_poll_process.py.",
+  "phase": "review_autofix",
+  "pr_number": 10648,
+  "record_id": "lesson_20261204073034_04d57cc0e6",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "PR description acceptance table (pre-push test gate status)",
+    "tests/test_orchestrate_poll_process.py",
+    "agents.d/10337-standalone-stall-marker-trust.md",
+    "changelog.d/10337-standalone-stall-marker-trust.md",
+    "scripts/orchestrate_poll_process.sh"
+  ]
+}
