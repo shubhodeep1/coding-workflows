@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Record in the PR that you ran it both ways.\" (Fix constraints: the regression test must fail on the reported head and pass with the fix, and the PR must record both runs.)\n  expected_change_site: PR description's Acceptance table / verification record (PR body, not a repository file)\n  confidence=[5]\n  flagged_by: [anthropic_claude-sonnet-5_5, minimax_minimax-m3, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: The PR Acceptance table lists test_broker_retry_recovers_after_503, test_broker_retry_gives_up_after_three_503 and the tests/test_claude_pool_token.py row as \"not run\", the red-on-base run was not performed, and the record cannot be a repository-file hunk. Severity disagreement: MAJOR (anthropic_claude-sonnet-5_5, minimax_minimax-m3, openai_gpt-6-luna) vs NIT (z-ai_glm-5_3-flash); highest is MAJOR.\n- requirement: Fix item 3: \"Change the comment in tools/claude-pool-broker/src/index.ts:32-34: since plan item 3e a 503 refuses the role under the capacity policy, so the comment no longer matches what clients do.\"\n  expected_change_site: tools/claude-pool-broker/src/index.ts, lines 32-34 (header comment)\n  confidence=[4]\n  flagged_by: [anthropic_claude-sonnet-5_5]\n  EVIDENCE: pr_changed_files.txt lists only changelog.d/10527-claude-pool-broker-retry.md, scripts/claude_pool_token.sh and tests/test_claude_pool_token.py. No hunk touches tools/claude-pool-broker/src/index.ts. The PR's ai:partial-delivery:v1 block lists it as deferred. The change is comment-only (NIT).\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\nTASK_GAP:\n- Requirement: \"Record in the PR that you ran it both ways.\" (Fix constraints, regression-test requirement)\n  Expected change site: the PR description's Acceptance table (PR body, not a repository file)\n  Evidence of absence: Acceptance table lists test_broker_retry_recovers_after_503, test_broker_retry_gives_up_after_three_503 and the file-level test row as \"not run\". The red-on-base run was not performed. The tests exist in tests/test_claude_pool_token.py (lines 362-445 in the current diff), so the gap is the recorded run result.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n- Requirement: Fix item 3: \"Change the comment in tools/claude-pool-broker/src/index.ts:32-34 ...\"\n  Expected change site: tools/claude-pool-broker/src/index.ts, lines 32-34 (header comment)\n  Evidence of absence: No hunk touches tools/claude-pool-broker/src/index.ts. The PR's ai:partial-delivery:v1 block lists this comment under \"Deferred scope\". The change is comment-only with no runtime effect.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\nHARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\nTASK_GAP:\n- Requirement: \"Record in the PR that you ran it both ways.\" (issue body, \"Fix constraints\" section)\n  Expected change site: PR description's Acceptance table for the three rows under \"Done-check from the approved plan\"\n  Evidence of absence: The PR body lists all three rows as `not run`. The pre-push gate in comment 7406085130 reports `Failures caused by this change: 0`, so the fixed-script run is on record. The red-on-base run was not done, and the Acceptance table does not reflect this asymmetry.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\nTASK_GAP:\n- Requirement: \"The fix must remove the cause and ship a regression test that reproduces the failing condition: it fails on the reported head and passes with the fix. Record in the PR that you ran it both ways.\"\n  Expected change site: The PR Acceptance table and verification record for the red-on-base and fixed tests\n  Evidence of absence: The PR description marks both red-on-base tests and tests/test_claude_pool_token.py as \"not run.\" The required verification record is absent.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\nTASK_GAP:\n- Requirement: \"Record in the PR that you ran it both ways.\" (LINKED ISSUE fix constraints)\n  Expected change site: The PR description's Acceptance table / verification record (red-on-base and fixed runs of the two regression tests)\n  Evidence of absence: The Acceptance table lists both red-on-base tests as \"not run\". The editor summary says the base-script run was not performed. Prior editor passes ruled it out of scope for repository edits because the record lives in the PR body. Only a gate run or PR-body update can satisfy it.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\nHARDENING_RISK_SCORE: 0\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "273e3f48a24c6de2a75b9cc147a891307369a4f96843d1d2c578aa2ec1fe26df",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10639,
+    "run_id": "47293160901",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "github-actions[bot]",
+    "run_attempt": 1,
+    "run_id": "47293160901",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261204101815_db8d310523",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10639,
+    "run_id": "47293160901"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 2 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-04T10:18:15Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
