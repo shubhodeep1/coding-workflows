@@ -159,6 +159,33 @@ def test_provenance_cap_counts_only_the_drifted_paths_template_commits(tmp_path:
 	assert _hold(root, base, head, head_ref="feature/x") == {"outcome": "exempt", "reason": "authorized_branch", "paths": [], "inherited": 0}
 
 
+def test_provenance_cap_counts_template_commits_already_on_the_base(tmp_path: Path, monkeypatch) -> None:
+	# The post-merge `_template_commits` counts from the live copy's last
+	# change, so template commits on the base since then count too: two on
+	# the base plus one in the PR exceed a cap of 2.
+	monkeypatch.setenv("CLAUDE_LIVE_SYNC_MAX_PROVENANCE_COMMITS", "2")
+	root = _repo(tmp_path)
+	_commit(root, {TEMPLATE: "v2\n"})
+	base = _commit(root, {TEMPLATE: "v3\n"})
+	_branch(root, "feature/x")
+	head = _commit(root, {TEMPLATE: "v4\n"})
+	result = _hold(root, base, head, head_ref="feature/x")
+	assert result["outcome"] == "held" and result["paths"] == ["hooks/guard.py"], result
+
+
+def test_shallow_history_before_the_live_copy_change_is_held(tmp_path: Path) -> None:
+	root = _repo(tmp_path)
+	_git(root, "commit", "-q", "--allow-empty", "-m", "main 1")
+	base = _git(root, "rev-parse", "HEAD")
+	_branch(root, "feature/x")
+	head = _commit(root, {TEMPLATE: "v2\n"})
+	shallow = tmp_path / "shallow.git"
+	_git(tmp_path, "clone", "-q", "--bare", "--depth=2", "--branch", "feature/x", f"file://{root}", str(shallow))
+	result = sync_mod.premerge_hold(str(shallow), base, head, "feature/x", REPO, REPO, "alice", "User", "MEMBER")
+	assert result["outcome"] == "held" and result["reason"] == "provenance_history_shallow", result
+	assert result["paths"] == ["hooks/guard.py"]
+
+
 def test_pipeline_marker_in_the_title_is_held(tmp_path: Path) -> None:
 	root = _repo(tmp_path)
 	base = _git(root, "rev-parse", "HEAD")

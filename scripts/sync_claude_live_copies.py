@@ -42,8 +42,8 @@ Subcommands:
           gate would not authorize (`is_pipeline_head_ref`,
           `is_foreign_head_repo`, `is_bot_author`, `is_untrusted_author`,
           `pr_commit_subject_refusal` on merge_base..head, the provenance
-          commit cap on the drifted paths' template commits, a pipeline
-          marker in the PR title) is held when it changed a template and left
+          commit cap on the drifted paths' template commits since their live
+          copies last changed, a pipeline marker in the PR title) is held when it changed a template and left
           the live copy different (`pending_template_split`); drift inherited
           from the base is only counted. Exit 0 for held, clear and exempt, 2
           for error (the caller fails closed). Logs
@@ -979,6 +979,46 @@ def _premerge_git(git_dir: str, *args: str) -> subprocess.CompletedProcess[str]:
 	)
 
 
+def _premerge_provenance_commits(git_dir: str, head: str, paths: list[str]) -> set[str] | str | None:
+	"""Template commits the post-merge sync would vouch for, as `_template_commits` counts them.
+
+	For each path: the template commits in `<last live-copy commit>..head`
+	(or all of head's history when the live copy never existed), unioned.
+	Returns the set, "shallow" when the fetched history stops before what
+	must be counted (a shallow boundary commit in the counted range or as the
+	last live-copy commit), or None on a git error.
+	"""
+	shallow_file = Path(git_dir) / "shallow"
+	try:
+		boundaries = set(shallow_file.read_text(encoding="ascii").split()) if shallow_file.is_file() else set()
+	except (OSError, ValueError):
+		return None
+	commits: set[str] = set()
+	for path in paths:
+		try:
+			live = _premerge_git(git_dir, "--literal-pathspecs", "log", "-1", "--format=%H", head, "--", LIVE_PREFIX + path)
+		except (OSError, subprocess.TimeoutExpired):
+			return None
+		live_sha = live.stdout.strip()
+		if live.returncode != 0 or (live_sha and not PENDING_BASE_RE.match(live_sha)):
+			return None
+		if boundaries and (not live_sha or live_sha in boundaries):
+			return "shallow"
+		try:
+			template = _premerge_git(
+				git_dir, "--literal-pathspecs", "log", "--format=%H", f"{live_sha}..{head}" if live_sha else head, "--", TEMPLATE_PREFIX + path,
+			)
+		except (OSError, subprocess.TimeoutExpired):
+			return None
+		if template.returncode != 0:
+			return None
+		found = set(template.stdout.split())
+		if found & boundaries:
+			return "shallow"
+		commits |= found
+	return commits
+
+
 def premerge_hold(
 	git_dir: str, base: str, head: str, head_ref: str, head_repo: str, repository: str,
 	author_login: str = "", author_type: str = "", author_association: str = "",
@@ -994,13 +1034,16 @@ def premerge_hold(
 	`is_untrusted_author`; a missing author field counts as refused) whose
 	commits in merge_base..head carry no pipeline marker or squashed-PR subject
 	and number fewer than PREMERGE_MAX_COMMITS (`pr_commit_subject_refusal`,
-	read from the fetched history, no API call), whose template commits in
-	merge_base..head that touch the paths the PR leaves drifted (the paths
-	the post-merge sync must vouch for) stay within the sync's provenance cap
-	(`CLAUDE_LIVE_SYNC_MAX_PROVENANCE_COMMITS`, default
-	DEFAULT_MAX_PROVENANCE_COMMITS; the commits are counted as a merge commit
-	keeps them, so after a squash merge the check is stricter than the gate,
-	and the hold lifts once the live copies are pushed), and whose
+	read from the fetched history, no API call), whose template commits
+	since each drifted path's live copy last changed (base-side commits
+	included, pooled over the PR-caused and inherited drifted paths, as
+	`_template_commits` / `_classify_paths` count them after the merge) stay
+	within the sync's provenance cap (`CLAUDE_LIVE_SYNC_MAX_PROVENANCE_COMMITS`,
+	default DEFAULT_MAX_PROVENANCE_COMMITS; the PR's commits are counted as a
+	merge commit keeps them, so after a squash merge the check is stricter
+	than the gate; a fetched history too shallow to count is held as
+	`provenance_history_shallow`; the hold lifts once the live copies are
+	pushed), and whose
 	title (the squash-merge subject on main) carries no pipeline marker
 	(`pipeline_commit_marker`; an empty title is not checked). Other PRs'
 	merges that the post-merge run also counts are not seen here, so the
@@ -1069,31 +1112,17 @@ def premerge_hold(
 				break
 			refusal = pr_commit_subject_refusal(message.split("\n", 1)[0])
 	cap = DEFAULT_MAX_PROVENANCE_COMMITS
-	cap_candidate = False
 	if not refusal:
-		# The post-merge `_classify_paths` holds every path once the unique
+		# The post-merge `_classify_paths` holds a path once the unique
 		# template commits it must vouch for exceed this cap (same env var
-		# and fallback), so an exemption above it would turn main red. It
-		# vouches only for the paths it syncs (the drifted ones), so a total
-		# above the cap is re-counted below on the PR-caused drifted paths.
+		# and fallback), so an exemption above it would turn main red. The
+		# count needs the drifted paths, so the drift check below always runs.
 		try:
 			cap = int(os.environ.get("CLAUDE_LIVE_SYNC_MAX_PROVENANCE_COMMITS", str(DEFAULT_MAX_PROVENANCE_COMMITS)))
 		except ValueError:
 			cap = DEFAULT_MAX_PROVENANCE_COMMITS
 		if cap <= 0:
 			cap = DEFAULT_MAX_PROVENANCE_COMMITS
-		try:
-			template_log = _premerge_git(git_dir, "log", "--format=%H", f"{merge_base_sha}..{head}", "--", TEMPLATE_PREFIX)
-		except (OSError, subprocess.TimeoutExpired):
-			template_log = None
-		if template_log is None or template_log.returncode != 0:
-			result["reason"] = "commits_unavailable"
-			return result
-		if len(set(template_log.stdout.split())) > cap:
-			cap_candidate = True
-	if not refusal and not cap_candidate:
-		result.update(outcome="exempt", reason="authorized_branch")
-		return result
 	scratch = tempfile.mkdtemp(prefix="claude-live-copy-hold.", dir=os.environ.get("RUNNER_TEMP") or None)
 	worktree = os.path.join(scratch, "tree")
 	added = False
@@ -1108,31 +1137,37 @@ def premerge_hold(
 		added = True
 		try:
 			pr_caused, inherited = pending_template_split(Path(worktree), merge_base_sha)
-		except Exception:  # noqa: BLE001 - any drift error fails closed
+		except Exception as exc:  # noqa: BLE001 - any drift error fails closed
+			# The type only (no message): the cause shows in the job log
+			# without repository-derived text.
+			log(f"premerge_hold drift_error type={type(exc).__name__}")
 			result["reason"] = "drift_unavailable"
 			return result
 		ordered = sorted(pr_caused)
 		if any(not _premerge_safe_path(path) for path in ordered):
 			result["reason"] = "unsafe_path"
 			return result
-		if cap_candidate and ordered:
-			# Only the template commits behind the paths the PR leaves drifted
-			# count, as in `_classify_paths` (it counts the commits that survive
-			# the merge; a squash merge leaves one, so this stays stricter there).
-			try:
-				path_log = _premerge_git(
-					git_dir, "log", "--format=%H", f"{merge_base_sha}..{head}", "--",
-					*(TEMPLATE_PREFIX + path for path in ordered),
-				)
-			except (OSError, subprocess.TimeoutExpired):
-				path_log = None
-			if path_log is None or path_log.returncode != 0:
+		result["inherited"] = len(inherited)
+		if not refusal and ordered:
+			# Count as `_template_commits` / `_classify_paths` do after the
+			# merge: per drifted path, the template commits since its live copy
+			# last changed (base-side commits included), pooled over the paths
+			# the PR leaves drifted and the inherited ones the sync also picks up.
+			counted = _premerge_provenance_commits(git_dir, head, sorted(pr_caused | inherited))
+			if counted is None:
 				result["reason"] = "commits_unavailable"
 				return result
-			if len(set(path_log.stdout.split())) <= cap:
+			if counted == "shallow":
+				# The fetched history ends before a live copy's last change, so
+				# the count cannot be vouched for: hold (the caller fetches
+				# deeper once on this reason).
+				result.update(outcome="held", reason="provenance_history_shallow", paths=ordered[:PREMERGE_MAX_PATHS])
+				if len(ordered) > PREMERGE_MAX_PATHS:
+					result["omitted"] = len(ordered) - PREMERGE_MAX_PATHS
+				return result
+			if len(counted) <= cap:
 				result.update(outcome="exempt", reason="authorized_branch")
 				return result
-		result["inherited"] = len(inherited)
 		if ordered:
 			result.update(outcome="held", reason="template_ahead_of_live_copy", paths=ordered[:PREMERGE_MAX_PATHS])
 			if len(ordered) > PREMERGE_MAX_PATHS:

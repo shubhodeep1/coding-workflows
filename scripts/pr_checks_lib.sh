@@ -5327,7 +5327,8 @@ _claude_live_copy_hold_log()
 # When the depth-200 histories do not meet (helper reason
 # merge_base_unavailable), both refs are fetched once more at depth 2000 and
 # the helper runs a second time, so a PR far behind its base is not stuck at
-# unknown.
+# unknown. The same re-fetch runs when the helper's provenance count reached
+# the shallow boundary (held, reason provenance_history_shallow).
 _claude_live_copy_hold_eval()
 {
 	local ce_pr="$1" ce_head="$2" ce_base="$3" ce_head_ref="$4" ce_head_repo="$5"
@@ -5385,8 +5386,13 @@ _claude_live_copy_hold_eval()
 			--author-login "${ce_author_login}" --author-type "${ce_author_type}" --author-association "${ce_author_association}" \
 			--title="${ce_title}")" || ce_rc=$?
 		[ "${ce_attempt}" = "1" ] || break
-		[ "$(jq -r 'if type == "object" then (.reason // "") else "" end' <<< "${ce_json}" 2>/dev/null || true)" = "merge_base_unavailable" ] || break
-		# One bounded deeper fetch; a failure keeps the first (unknown) result.
+		# Issue #10612: also when the provenance count ran into the shallow
+		# boundary (held, reason provenance_history_shallow).
+		case "$(jq -r 'if type == "object" then (.reason // "") else "" end' <<< "${ce_json}" 2>/dev/null || true)" in
+			merge_base_unavailable|provenance_history_shallow) ;;
+			*) break ;;
+		esac
+		# One bounded deeper fetch; a failure keeps the first result.
 		_pr_mt_git_fetch 180 --quiet --no-tags --no-write-fetch-head --depth=2000 origin \
 			"+refs/pull/${ce_pr}/head:refs/claude-live-copy-hold/head" \
 			"+refs/heads/${ce_base}:refs/claude-live-copy-hold/base" >/dev/null 2>&1 || break
@@ -5520,6 +5526,8 @@ ${ca_marker}"
 		# One step per path; operator_step_issue.py takes at most 20 steps, so
 		# the 20th step names every further listed path and counts the held
 		# paths the helper left out of its list (CLAUDE_LIVE_COPY_HOLD_OMITTED).
+		# The count comes first: operator_step_issue.py cuts a field at 2000
+		# characters, which may shorten the path list but not the count.
 		local ca_omitted="${CLAUDE_LIVE_COPY_HOLD_OMITTED:-0}"
 		[[ "${ca_omitted}" =~ ^(0|[1-9][0-9]{0,8})$ ]] || ca_omitted=0
 		printf '%s\n' "${CLAUDE_LIVE_COPY_HOLD_PATHS}" | jq -R -s --arg pr "${ca_pr}" --argjson omitted "${ca_omitted}" '
@@ -5528,8 +5536,8 @@ ${ca_marker}"
 			| ([$p[0:19][] | {title: ("Copy .claude/" + . + " on PR #" + $pr),
 				instructions: ("copy `workflow-templates/.claude/" + . + "` to `.claude/" + . + "` on this PR branch after review")}])
 			+ (if (($p | length) + $omitted) > 19 then [{title: ("Copy " + (($rest | length) + $omitted | tostring) + " more .claude live copies on PR #" + $pr),
-				instructions: ((if ($rest | length) > 0 then "copy `workflow-templates/.claude/<path>` to `.claude/<path>` on this PR branch after review for each of: " + ($rest | map("`" + . + "`") | join(", ")) + "." else "" end)
-					+ (if $omitted > 0 then (if ($rest | length) > 0 then " " else "" end) + "And " + ($omitted | tostring) + " more paths the hold comment on PR #" + $pr + " counts but does not name: copy every `workflow-templates/.claude/` file that differs from its `.claude/` live copy on that branch after review." else "" end))}] else [] end)' \
+				instructions: ((if $omitted > 0 then "And " + ($omitted | tostring) + " more paths the hold comment on PR #" + $pr + " counts but does not name: copy every `workflow-templates/.claude/` file that differs from its `.claude/` live copy on that branch after review." else "" end)
+					+ (if ($rest | length) > 0 then (if $omitted > 0 then " " else "" end) + "copy `workflow-templates/.claude/<path>` to `.claude/<path>` on this PR branch after review for each of: " + ($rest | map("`" + . + "`") | join(", ")) + "." else "" end))}] else [] end)' \
 			> "${ca_steps_file}" 2>/dev/null
 		if ! PYTHONDONTWRITEBYTECODE=1 timeout 120 python3 "${ca_step_script}" upsert --repo "${ca_repo}" --key "claude-live-copy-pr-${ca_pr}" \
 			--source "PR #${ca_pr}: .claude live copies behind their templates" --steps-file "${ca_steps_file}" >/dev/null 2>&1; then
