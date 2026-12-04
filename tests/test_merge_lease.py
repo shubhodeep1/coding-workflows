@@ -2108,6 +2108,45 @@ class LeaseSoftBaseDrift(unittest.TestCase):
 		self.assertIn("rc=1 outcome=wait reason=holder_shares_paths hard=scripts/x.sh", res.stdout, res.stdout + res.stderr)
 		self.assertNotIn("soft_drift=", res.stdout)
 
+	def test_a_soft_path_renamed_to_a_hard_path_still_waits_when_main_edited_the_soft_path(self) -> None:
+		"""The holder renames README.md to scripts/x.sh from M0; main M1 then
+		edits README.md and the caller (from M1) edits README.md too. Both the
+		own x holder and the base x holder merges combine scripts/x.sh, but the
+		caller's edit lands there as well, so the rename guard keeps the wait."""
+		if shutil.which("git") is None:
+			raise unittest.SkipTest("git binary not available in test environment")
+		repo = Path(tempfile.mkdtemp(prefix="merge_lease_drift_rename_"))
+		_soft_git(repo, "init", "-q", "-b", "main")
+		(repo / "README.md").write_text("".join(f"line {i}\n" for i in range(1, 11)), encoding="utf-8")
+		(repo / "shared.py").write_text("x = 1\n", encoding="utf-8")
+		_soft_git(repo, "add", "-A")
+		_soft_git(repo, "commit", "-q", "-m", "M0")
+		_soft_git(repo, "checkout", "-q", "-b", "renamer", "main")
+		(repo / "scripts").mkdir()
+		_soft_git(repo, "mv", "README.md", "scripts/x.sh")
+		_soft_git(repo, "commit", "-q", "-m", "rename")
+		holder = _soft_git(repo, "rev-parse", "HEAD")
+		_soft_git(repo, "checkout", "-q", "main")
+		_drift_edit(repo, "README.md", 4, "main line 5\n")
+		_soft_git(repo, "commit", "-q", "-am", "M1")
+		_soft_git(repo, "checkout", "-q", "-b", "own", "main")
+		_drift_edit(repo, "README.md", 0, "own line 1\n")
+		_soft_git(repo, "commit", "-q", "-am", "O")
+		own = _soft_git(repo, "rev-parse", "HEAD")
+		origin = Path(tempfile.mkdtemp(prefix="merge_lease_drift_origin_"))
+		_soft_git(origin, "init", "-q", "--bare", "-b", "main")
+		_soft_git(repo, "remote", "add", "origin", str(origin))
+		_soft_git(repo, "push", "-q", "origin", "main")
+		_drift_pull_ref(repo, 8, holder)
+		st = {"pulls": [_pull(7), _pull(8)], "files": {"7": ["README.md"]}}
+		_seed_lease(st, _record(8, paths="README.md\nscripts/x.sh").replace(f"head={'b' * 40}", f"head={holder}"))
+		res = _Harness(st).lib(f'cd {str(repo)!r} || exit 9\n_merge_lease_gate 7 main {own} merge; rc=$?; '
+			'echo "rc=$rc outcome=$MERGE_LEASE_OUTCOME reason=$MERGE_LEASE_REASON hard=$_PR_PROBE_HARD_COMBINED"',
+			{"GIT_CONFIG_NOSYSTEM": "1"})
+		self.assertEqual(res.returncode, 0, res.stderr)
+		self.assertIn("rc=1 outcome=wait reason=holder_shares_paths hard=scripts/x.sh", res.stdout, res.stdout + res.stderr)
+		self.assertNotIn("soft_drift=", res.stdout)
+
 	def test_a_drift_path_the_own_pr_lists_is_not_dropped(self) -> None:
 		repo, shas = _drift_repo()
 		_drift_pull_ref(repo, 8, shas["H_old"])

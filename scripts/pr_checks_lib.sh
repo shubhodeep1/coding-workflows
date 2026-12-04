@@ -5720,21 +5720,23 @@ _merge_lease_probe_fetch_ref()
 # (refs/pull/<n>/head), or to <row_head> when the number is not a positive
 # integer, no probe can run, or the fetch fails, times out or gives no
 # 40-hex commit (fail open: today's row-head behaviour). Cached per holder
-# per process, failures included. A global, not stdout: a command
+# and row head per process, failures included, so a refreshed lease row
+# head starts a new fetch. A global, not stdout: a command
 # substitution would lose the cache and the probe repository.
 declare -gA _MERGE_LEASE_HOLDER_HEAD_CACHE=()
 _MERGE_LEASE_HOLDER_HEAD_RESULT=""
 _merge_lease_holder_current_head()
 {
-	local head_pr="${1:-}" head_row="${2:-}" head_cached
+	local head_pr="${1:-}" head_row="${2:-}" head_cached head_key
 	_MERGE_LEASE_HOLDER_HEAD_RESULT="${head_row}"
 	[[ "${head_pr}" =~ ^[1-9][0-9]*$ ]] || return 0
-	head_cached="${_MERGE_LEASE_HOLDER_HEAD_CACHE[${head_pr}]:-}"
+	head_key="${head_pr}:${head_row}"
+	head_cached="${_MERGE_LEASE_HOLDER_HEAD_CACHE[${head_key}]:-}"
 	if [ -z "${head_cached}" ]; then
 		_pr_merge_tree_probe_ready || return 0
 		_merge_lease_probe_fetch_ref "refs/pull/${head_pr}/head" "refs/merge-lease-probe/holder-${head_pr}"
 		head_cached="${_MERGE_LEASE_PROBE_FETCHED_SHA:-failed}"
-		_MERGE_LEASE_HOLDER_HEAD_CACHE[${head_pr}]="${head_cached}"
+		_MERGE_LEASE_HOLDER_HEAD_CACHE[${head_key}]="${head_cached}"
 	fi
 	[[ "${head_cached}" =~ ^[0-9a-f]{40}$ ]] && _MERGE_LEASE_HOLDER_HEAD_RESULT="${head_cached}"
 	return 0
@@ -5768,10 +5770,16 @@ _merge_lease_base_tip()
 # A clean merge of <base_sha> with <holder_sha> that combines the same path
 # shows the combination comes from base drift, not from the caller's PR:
 # such a path is dropped unless <own_paths> (the caller's live file list)
-# lists it. A path only the own-versus-holder merge combines (the rename
-# guard) is never dropped. When nothing is left the result becomes `none`.
-# The base probe failing, conflicting or a diff-tree failing drops nothing.
-# Adds the dropped count to MERGE_LEASE_SOFT_DRIFT. Always returns 0.
+# lists it and its merged blob in the own-versus-holder tree equals its
+# merged blob in the base-versus-holder tree. A path only the own-versus-
+# holder merge combines (the rename guard) is never dropped; nor is one
+# whose blobs differ, because the caller's change also reached it (for
+# example a soft path the holder renamed to a hard path that `main` and the
+# caller both edited). When nothing is left the result becomes `none`. The
+# base probe failing, conflicting, or a diff-tree or blob read failing
+# drops nothing. Adds the dropped count to MERGE_LEASE_SOFT_DRIFT only when
+# the result becomes `none`, so the log counts only drops that decided the
+# outcome. Always returns 0.
 MERGE_LEASE_SOFT_DRIFT=0
 _merge_lease_drift_filter()
 {
@@ -5779,11 +5787,13 @@ _merge_lease_drift_filter()
 	local drift_saved_result="${_PR_PROBE_RESULT}" drift_saved_paths="${_PR_PROBE_PATHS}"
 	local drift_saved_tree="${_PR_PROBE_TREE}" drift_saved_hard="${_PR_PROBE_HARD_COMBINED}"
 	local drift_from_base="" drift_from_holder="" drift_set="" drift_p drift_kept="" drift_dropped=0 drift_ok=0
+	local drift_base_tree="" drift_own_blob drift_base_blob
 	_pr_merge_tree_probe "${drift_base}" "${drift_holder}"
 	if [ "${_PR_PROBE_RESULT}" = "none" ] && [[ "${_PR_PROBE_TREE}" =~ ^[0-9a-f]{40}$ ]] \
 		&& drift_from_base="$(_pr_mt_git diff-tree -r --no-renames --name-only "${drift_base}" "${_PR_PROBE_TREE}" 2>/dev/null)" \
 		&& drift_from_holder="$(_pr_mt_git diff-tree -r --no-renames --name-only "${drift_holder}" "${_PR_PROBE_TREE}" 2>/dev/null)"; then
 		drift_ok=1
+		drift_base_tree="${_PR_PROBE_TREE}"
 		if [ -n "${drift_from_base}" ] && [ -n "${drift_from_holder}" ]; then
 			drift_set="$(grep -Fx -f <(printf '%s\n' "${drift_from_base}") <(printf '%s\n' "${drift_from_holder}") | sort -u || true)"
 		fi
@@ -5797,15 +5807,20 @@ _merge_lease_drift_filter()
 		[ -n "${drift_p}" ] || continue
 		if printf '%s\n' "${drift_set}" | grep -Fxq -e "${drift_p}" \
 			&& ! printf '%s\n' "${drift_own}" | grep -Fxq -e "${drift_p}"; then
-			drift_dropped=$((drift_dropped + 1))
-			continue
+			drift_own_blob="$(_pr_mt_git rev-parse -q --verify "${drift_saved_tree}:${drift_p}" 2>/dev/null || true)"
+			drift_base_blob="$(_pr_mt_git rev-parse -q --verify "${drift_base_tree}:${drift_p}" 2>/dev/null || true)"
+			if [[ "${drift_own_blob}" =~ ^[0-9a-f]{40}$ ]] && [ "${drift_own_blob}" = "${drift_base_blob}" ]; then
+				drift_dropped=$((drift_dropped + 1))
+				continue
+			fi
 		fi
 		drift_kept+="${drift_p}"$'\n'
 	done <<< "${drift_saved_hard}"
+	_PR_PROBE_HARD_COMBINED="${drift_kept%$'\n'}"
+	[ -z "${_PR_PROBE_HARD_COMBINED}" ] || return 0
+	_PR_PROBE_RESULT="none"
 	[[ "${MERGE_LEASE_SOFT_DRIFT:-0}" =~ ^[0-9]+$ ]] || MERGE_LEASE_SOFT_DRIFT=0
 	MERGE_LEASE_SOFT_DRIFT=$(( ${MERGE_LEASE_SOFT_DRIFT:-0} + drift_dropped ))
-	_PR_PROBE_HARD_COMBINED="${drift_kept%$'\n'}"
-	[ -n "${_PR_PROBE_HARD_COMBINED}" ] || _PR_PROBE_RESULT="none"
 	return 0
 }
 
