@@ -364,6 +364,58 @@ def test_route_mode_without_context_sends_to_telegram(tmp_path: Path, override: 
 	assert f"ALERT_INBOX capture outcome=failed reason={reason}" in result.stderr
 
 
+def _event_file(tmp_path: Path, payload: object) -> str:
+	event = tmp_path / "runner_event.json"
+	event.write_text(payload if isinstance(payload, str) else json.dumps(payload), encoding="utf-8")
+	return str(event)
+
+
+@pytest.mark.parametrize("mode,level,telegram_calls", [
+	("capture", "WARNING", 1),
+	("capture", "CRITICAL", 1),
+	("route", "ERROR", 1),
+	("route", "CRITICAL", 1),
+])
+def test_repo_not_matching_the_runner_event_is_not_dispatched(tmp_path: Path, mode: str, level: str,
+		telegram_calls: int) -> None:
+	# Intake run 47249477799: a test harness set GITHUB_REPOSITORY to
+	# test-owner/test-repo but inherited the real run's token, run id and event
+	# file, so every CRITICAL it raised became a real dispatch the intake
+	# rejected (source_repo_not_allowed) and paged about.
+	event = _event_file(tmp_path, {"repository": {"full_name": SELF_REPO}})
+	env, state = _env(tmp_path, mode, GITHUB_REPOSITORY="test-owner/test-repo", GITHUB_EVENT_PATH=event)
+	result = _send(env, level)
+	calls = _calls(state)
+	assert _kinds(calls, "dispatch") == []
+	assert len(_kinds(calls, "telegram")) == telegram_calls
+	assert _out(result) == "77"
+	assert "ALERT_INBOX capture outcome=failed reason=repo_mismatch" in result.stderr
+
+
+@pytest.mark.parametrize("payload", [
+	{"repository": {"full_name": SELF_REPO}},
+	{"repository": {"full_name": SELF_REPO.upper()}},
+	{"schedule": "17 * * * *"},
+	{"repository": {"full_name": 42}},
+	{"repository": {"full_name": "not a repo"}},
+	"not json",
+])
+def test_matching_or_unknown_event_repo_still_dispatches(tmp_path: Path, payload: object) -> None:
+	event = _event_file(tmp_path, payload)
+	env, state = _env(tmp_path, "capture", GITHUB_EVENT_PATH=event)
+	result = _send(env, "ERROR")
+	dispatches = _kinds(_calls(state), "dispatch")
+	assert len(dispatches) == 1
+	assert _record(dispatches[0])["source_repo"] == SELF_REPO
+	assert "ALERT_INBOX capture outcome=sent reason=ok" in result.stderr
+
+
+def test_missing_event_file_still_dispatches(tmp_path: Path) -> None:
+	env, state = _env(tmp_path, "capture", GITHUB_EVENT_PATH=str(tmp_path / "absent.json"))
+	_send(env, "ERROR")
+	assert len(_kinds(_calls(state), "dispatch")) == 1
+
+
 def test_capture_failure_never_fails_a_set_e_caller(tmp_path: Path) -> None:
 	env, state = _env(tmp_path, "capture")
 	(state / "queues.json").write_text(json.dumps({"dispatch": ["exit:7"]}), encoding="utf-8")

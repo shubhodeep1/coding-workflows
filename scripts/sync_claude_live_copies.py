@@ -36,6 +36,20 @@ Subcommands:
           any error; the caller then pushes as before.
   sync-finish --review-dir DIR: publish a sync that `sync` deferred for the
           AI security review (issue #10627; see below).
+  premerge-hold --git-dir DIR --base SHA --head SHA --head-ref REF
+          --head-repo OWNER/NAME --repository OWNER/NAME [--author-login L
+          --author-type T --author-association A --title=T]: before an open PR
+          merges, print one JSON line {"outcome": "held|clear|exempt|error",
+          "reason", "paths", "inherited"} (issue #10612). A PR the provenance
+          gate would not authorize (`is_pipeline_head_ref`,
+          `is_foreign_head_repo`, `is_bot_author`, `is_untrusted_author`,
+          `pr_commit_subject_refusal` on merge_base..head, the provenance
+          commit cap on the drifted paths' template commits since their live
+          copies last changed, a pipeline marker in the PR title) is held when it changed a template and left
+          the live copy different (`pending_template_split`); drift inherited
+          from the base is only counted. Exit 0 for held, clear and exempt, 2
+          for error (the caller fails closed). Logs
+          `CLAUDE_LIVE_SYNC premerge_hold outcome= reason= paths= inherited=`.
 
 `sync` runs from `.github/workflows/sync-claude-live-copies.yml` on pushes to
 main that touch `workflow-templates/.claude/**`. It fails open: an unreachable `before` commit (first push,
@@ -89,6 +103,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
@@ -235,6 +250,35 @@ def plan(root: Path, before: str, after: str, *, recover_both_changed: bool = Tr
 			else:
 				log(f"both_changed path={LIVE_PREFIX}{relative} action=left_for_parity")
 	return paths
+
+
+def is_pipeline_head_ref(ref: object) -> bool:
+	"""True when <ref> is a pipeline head branch the provenance gate never authorizes."""
+	return isinstance(ref, str) and bool(PIPELINE_HEAD_RE.match(ref))
+
+
+def is_foreign_head_repo(head_repo: object, repository: str) -> bool:
+	"""True when the PR head repository name is not <repository> (casefold); a missing name is foreign."""
+	return not isinstance(head_repo, str) or head_repo.casefold() != repository.casefold()
+
+
+def is_bot_author(user_type: object, login: object) -> bool:
+	"""True when the PR author is not a plain `User` or its login ends in `[bot]` (the gate's bot_author)."""
+	return user_type != "User" or not isinstance(login, str) or login.lower().endswith("[bot]")
+
+
+def is_untrusted_author(association: object) -> bool:
+	"""True when the PR author association is not OWNER/MEMBER/COLLABORATOR (the gate's untrusted_author)."""
+	return not isinstance(association, str) or association not in TRUSTED_AUTHOR_ASSOCIATIONS
+
+
+def pr_commit_subject_refusal(subject: str) -> str:
+	"""The gate's refusal for one PR commit subject: pr_commit_marker, squashed_pr_commit or ""."""
+	if PIPELINE_MARKER_RE.match(subject):
+		return "pr_commit_marker"
+	if SQUASHED_PR_RE.search(subject):
+		return "squashed_pr_commit"
+	return ""
 
 
 def _gh_json(*args: str) -> object:
@@ -416,7 +460,7 @@ def _commit_authorization(
 			head = pr.get("head")
 			if not isinstance(number, int) or isinstance(number, bool) or number <= 0 or not isinstance(head, dict) or not isinstance(head.get("ref"), str):
 				raise ValueError("invalid merged PR")
-			if PIPELINE_HEAD_RE.match(head["ref"]):
+			if is_pipeline_head_ref(head["ref"]):
 				return False, "pipeline_branch", str(number)
 			base = pr.get("base")
 			if not isinstance(base, dict) or not isinstance(base.get("ref"), str):
@@ -428,15 +472,15 @@ def _commit_authorization(
 				return False, "foreign_head_repo", str(number)
 			if not isinstance(head_repo.get("full_name"), str):
 				raise ValueError("invalid head repository")  # noqa: TRY004 - malformed API data holds the path
-			if head_repo["full_name"].casefold() != repository.casefold():
+			if is_foreign_head_repo(head_repo["full_name"], repository):
 				return False, "foreign_head_repo", str(number)
 			user = pr.get("user")
 			if not isinstance(user, dict) or not isinstance(user.get("login"), str):
 				raise ValueError("invalid PR author")  # noqa: TRY004 - malformed API data holds the path
-			if user.get("type") != "User" or user["login"].lower().endswith("[bot]"):
+			if is_bot_author(user.get("type"), user["login"]):
 				return False, "bot_author", str(number)
 			association = pr.get("author_association")
-			if not isinstance(association, str) or association not in TRUSTED_AUTHOR_ASSOCIATIONS:
+			if is_untrusted_author(association):
 				return False, "untrusted_author", str(number)
 		for pr in merged:
 			number = pr["number"]
@@ -464,10 +508,9 @@ def _commit_authorization(
 				if not isinstance(message, str) or not message:
 					raise ValueError("invalid PR commit subject")
 				pr_subject = message.splitlines()[0]
-				if PIPELINE_MARKER_RE.match(pr_subject):
-					return False, "pr_commit_marker", str(number)
-				if SQUASHED_PR_RE.search(pr_subject):
-					return False, "squashed_pr_commit", str(number)
+				subject_refusal = pr_commit_subject_refusal(pr_subject)
+				if subject_refusal:
+					return False, subject_refusal, str(number)
 	except (subprocess.CalledProcessError, OSError, ValueError):
 		return False, "api_failed", "none"
 	return True, "", str(merged[0]["number"])
@@ -1275,6 +1318,321 @@ def review_twin_guard(root: Path, reviewed_head: str, base: str) -> list[str]:
 	return withheld
 
 
+PENDING_BASE_RE = re.compile(r"^[0-9a-f]{40,64}$")
+
+
+def _drift_git(root: Path, *args: str) -> subprocess.CompletedProcess[bytes]:
+	"""git with fsmonitor and hooks off (moved from tests/claude_template_drift.py `_git`)."""
+	return subprocess.run(
+		["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", *args],
+		cwd=root, capture_output=True, check=False,
+	)
+
+
+def _blob_at(root: Path, commit: str, path: str) -> tuple[str, bytes] | None:
+	"""(mode, content) of path at commit, or None when it does not exist."""
+	tree = _drift_git(root, "ls-tree", commit, "--", path)
+	if tree.returncode != 0:
+		raise RuntimeError("git ls-tree failed")
+	line = tree.stdout.decode("utf-8", "replace").strip()
+	if not line:
+		return None
+	mode = line.split(None, 1)[0]
+	show = _drift_git(root, "show", f"{commit}:{path}")
+	if show.returncode != 0:
+		raise RuntimeError("git show failed")
+	return mode, show.stdout
+
+
+def _drifted_at(root: Path, commit: str, relative: str) -> bool:
+	template = _blob_at(root, commit, TEMPLATE_PREFIX + relative)
+	if template is None:
+		return False
+	return template != _blob_at(root, commit, LIVE_PREFIX + relative)
+
+
+def pending_template_split(root: Path, base: str) -> tuple[set[str], set[str]]:
+	"""(pr_caused, inherited) drift of the checkout at <root> against <base> (issue #10612).
+
+	pr_caused: drifted paths (`mismatched`) whose template this checkout's
+	`base...HEAD` changed, minus paths whose live copy it changed too (the
+	#8405 both-changed state). inherited: the other drifted paths that were
+	already drifted at <base>. Their union is what
+	`tests/claude_template_drift.py::pending_template_paths` tolerates. Raises
+	on any error, so every caller fails closed.
+	"""
+	if not isinstance(base, str) or not PENDING_BASE_RE.match(base):
+		raise ValueError("invalid base commit")
+	drift = set(mismatched(root))
+	if not drift:
+		return set(), set()
+	diff = _drift_git(root, "diff", "--name-only", f"{base}...HEAD", "--", TEMPLATE_PREFIX, LIVE_PREFIX)
+	if diff.returncode != 0:
+		raise RuntimeError("git diff failed")
+	diff_lines = diff.stdout.decode("utf-8", "replace").splitlines()
+	changed = {line[len(TEMPLATE_PREFIX):] for line in diff_lines if line.startswith(TEMPLATE_PREFIX)}
+	# `.claude/` is not a prefix of `workflow-templates/.claude/`, so a line
+	# lands in at most one of the two sets.
+	live_changed = {line[len(LIVE_PREFIX):] for line in diff_lines if line.startswith(LIVE_PREFIX)}
+	pr_caused = {relative for relative in drift if relative in changed and relative not in live_changed}
+	inherited = {relative for relative in drift if relative not in changed and _drifted_at(root, base, relative)}
+	return pr_caused, inherited
+
+
+PREMERGE_PATH_RE = re.compile(r"^[A-Za-z0-9._/-]{1,200}$")
+PREMERGE_MAX_PATHS = 50
+# The gate's pr_commits_truncated threshold (total_count >= 250).
+PREMERGE_MAX_COMMITS = 250
+PREMERGE_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+PREMERGE_GIT_TIMEOUT = 120
+
+
+def _premerge_safe_path(path: str) -> bool:
+	return bool(PREMERGE_PATH_RE.match(path)) and ".." not in path.split("/") and ".." not in path
+
+
+def _premerge_git(git_dir: str, *args: str) -> subprocess.CompletedProcess[str]:
+	return subprocess.run(
+		["git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null", f"--git-dir={git_dir}", *args],
+		capture_output=True, text=True, check=False, timeout=PREMERGE_GIT_TIMEOUT,
+	)
+
+
+def _premerge_provenance_commits(git_dir: str, head: str, paths: list[str]) -> dict[str, set[str] | str] | None:
+	"""Per path, the template commits the post-merge sync would vouch for, as `_template_commits` counts them.
+
+	For each path: the template commits in `<last live-copy commit>..head`
+	(or all of head's history when the live copy never existed). The value is
+	that set, or "shallow" when the fetched history stops before what must be
+	counted: the last live-copy commit is a shallow boundary, or a boundary
+	commit is in the counted range (in shallow history a boundary commit
+	appears to add every file it carries, so a template older than the
+	boundary always lands on it; a template added after it counts fully).
+	Returns None on a git error.
+	"""
+	shallow_file = Path(git_dir) / "shallow"
+	try:
+		boundaries = set(shallow_file.read_text(encoding="ascii").split()) if shallow_file.is_file() else set()
+	except (OSError, ValueError):
+		return None
+	counts: dict[str, set[str] | str] = {}
+	for path in paths:
+		try:
+			live = _premerge_git(git_dir, "--literal-pathspecs", "log", "-1", "--format=%H", head, "--", LIVE_PREFIX + path)
+		except (OSError, subprocess.TimeoutExpired):
+			return None
+		live_sha = live.stdout.strip()
+		if live.returncode != 0 or (live_sha and not PENDING_BASE_RE.match(live_sha)):
+			return None
+		if live_sha and live_sha in boundaries:
+			counts[path] = "shallow"
+			continue
+		try:
+			template = _premerge_git(
+				git_dir, "--literal-pathspecs", "log", "--format=%H", f"{live_sha}..{head}" if live_sha else head, "--", TEMPLATE_PREFIX + path,
+			)
+		except (OSError, subprocess.TimeoutExpired):
+			return None
+		if template.returncode != 0:
+			return None
+		found = set(template.stdout.split())
+		counts[path] = "shallow" if found & boundaries else found
+	return counts
+
+
+def premerge_hold(
+	git_dir: str, base: str, head: str, head_ref: str, head_repo: str, repository: str,
+	author_login: str = "", author_type: str = "", author_association: str = "",
+	title: str = "",
+) -> dict:
+	"""Decide the pre-merge `.claude` live-copy hold for one open PR (issue #10612).
+
+	Returns {"outcome": held|clear|exempt|error, "reason", "paths", "inherited"}.
+	The provenance rule is the post-merge gate's own (`_commit_authorization`'s
+	helpers): a PR is exempt only when the gate would authorize its copy-back,
+	i.e. a same-repository, non-pipeline branch (`is_pipeline_head_ref`,
+	`is_foreign_head_repo`) by a plain trusted author (`is_bot_author`,
+	`is_untrusted_author`; a missing author field counts as refused) whose
+	commits in merge_base..head carry no pipeline marker or squashed-PR subject
+	and number fewer than PREMERGE_MAX_COMMITS (`pr_commit_subject_refusal`,
+	read from the fetched history, no API call), whose template commits
+	since each drifted path's live copy last changed (base-side commits
+	included, walked per path over the PR-caused and inherited drifted paths
+	as `_template_commits` / `_classify_paths` do after the merge, so an
+	inherited path over the cap holds only itself) stay
+	within the sync's provenance cap (`CLAUDE_LIVE_SYNC_MAX_PROVENANCE_COMMITS`,
+	default DEFAULT_MAX_PROVENANCE_COMMITS; the PR's commits are counted as a
+	merge commit keeps them, so after a squash merge the check is stricter
+	than the gate; a fetched history too shallow to count is held as
+	`provenance_history_shallow`; the hold lifts once the live copies are
+	pushed), and whose
+	title (the squash-merge subject on main) carries no pipeline marker
+	(`pipeline_commit_marker`; an empty title is not checked). Other PRs'
+	merges that the post-merge run also counts are not seen here, so the
+	exemption is the gate's rule for this PR's own history. A held result
+	names at most PREMERGE_MAX_PATHS paths and then carries `omitted` (the
+	number of held paths left out). The drift is `pending_template_split` on a
+	temporary detached worktree of <head>, with the merge base of <base> and
+	<head> as the base, so only drift this PR causes holds it. The PR content
+	is data only: hooks and fsmonitor are off and no PR file is run.
+	"""
+	result: dict = {"outcome": "error", "reason": "invalid_input", "paths": [], "inherited": 0}
+	if (
+		not isinstance(repository, str) or not PREMERGE_REPO_RE.match(repository) or ".." in repository
+		or not isinstance(base, str) or not PENDING_BASE_RE.match(base)
+		or not isinstance(head, str) or not PENDING_BASE_RE.match(head)
+		or not isinstance(head_ref, str) or not head_ref or len(head_ref) > 255
+		or any(not 32 < ord(char) < 127 for char in head_ref)
+		or not isinstance(head_repo, str) or len(head_repo) > 200
+		or any(not isinstance(field, str) or len(field) > 100 for field in (author_login, author_type, author_association))
+		or not isinstance(title, str) or len(title) > 1024
+		or not isinstance(git_dir, str) or not git_dir or not Path(git_dir).is_dir()
+	):
+		return result
+	refusal = ""
+	if is_pipeline_head_ref(head_ref):
+		refusal = "pipeline_branch"
+	elif is_foreign_head_repo(head_repo or None, repository):
+		refusal = "foreign_head_repo"
+	elif is_bot_author(author_type or None, author_login or None):
+		refusal = "bot_author"
+	elif is_untrusted_author(author_association or None):
+		refusal = "untrusted_author"
+	elif title and PIPELINE_MARKER_RE.match(title):
+		refusal = "pipeline_commit_marker"
+	try:
+		merge_base = _premerge_git(git_dir, "merge-base", base, head)
+	except (OSError, subprocess.TimeoutExpired):
+		merge_base = None
+	merge_base_sha = merge_base.stdout.strip() if merge_base is not None and merge_base.returncode == 0 else ""
+	if not PENDING_BASE_RE.match(merge_base_sha):
+		result["reason"] = "merge_base_unavailable"
+		return result
+	try:
+		template_diff = _premerge_git(git_dir, "diff", "--name-only", f"{merge_base_sha}...{head}", "--", TEMPLATE_PREFIX)
+	except (OSError, subprocess.TimeoutExpired):
+		template_diff = None
+	if template_diff is None or template_diff.returncode != 0:
+		result["reason"] = "diff_failed"
+		return result
+	if not template_diff.stdout.strip():
+		result.update(outcome="clear", reason="no_template_change")
+		return result
+	if not refusal:
+		try:
+			commit_log = _premerge_git(git_dir, "log", "--format=%x1e%B", f"{merge_base_sha}..{head}")
+		except (OSError, subprocess.TimeoutExpired):
+			commit_log = None
+		if commit_log is None or commit_log.returncode != 0:
+			result["reason"] = "commits_unavailable"
+			return result
+		messages = commit_log.stdout.split("\x1e")[1:]
+		if len(messages) >= PREMERGE_MAX_COMMITS:
+			refusal = "pr_commits_truncated"
+		for message in messages:
+			if refusal:
+				break
+			refusal = pr_commit_subject_refusal(message.split("\n", 1)[0])
+	cap = DEFAULT_MAX_PROVENANCE_COMMITS
+	if not refusal:
+		# The post-merge `_classify_paths` holds a path once the unique
+		# template commits it must vouch for exceed this cap (same env var
+		# and fallback), so an exemption above it would turn main red. The
+		# count needs the drifted paths, so the drift check below always runs.
+		try:
+			cap = int(os.environ.get("CLAUDE_LIVE_SYNC_MAX_PROVENANCE_COMMITS", str(DEFAULT_MAX_PROVENANCE_COMMITS)))
+		except ValueError:
+			cap = DEFAULT_MAX_PROVENANCE_COMMITS
+		if cap <= 0:
+			cap = DEFAULT_MAX_PROVENANCE_COMMITS
+	scratch = tempfile.mkdtemp(prefix="claude-live-copy-hold.", dir=os.environ.get("RUNNER_TEMP") or None)
+	worktree = os.path.join(scratch, "tree")
+	added = False
+	try:
+		try:
+			added_result = _premerge_git(git_dir, "worktree", "add", "--detach", "--quiet", worktree, head)
+		except (OSError, subprocess.TimeoutExpired):
+			added_result = None
+		if added_result is None or added_result.returncode != 0:
+			result["reason"] = "worktree_failed"
+			return result
+		added = True
+		try:
+			pr_caused, inherited = pending_template_split(Path(worktree), merge_base_sha)
+		except Exception as exc:  # noqa: BLE001 - any drift error fails closed
+			# The type only (no message): the cause shows in the job log
+			# without repository-derived text.
+			log(f"premerge_hold drift_error type={type(exc).__name__}")
+			result["reason"] = "drift_unavailable"
+			return result
+		ordered = sorted(pr_caused)
+		if any(not _premerge_safe_path(path) for path in ordered):
+			result["reason"] = "unsafe_path"
+			return result
+		result["inherited"] = len(inherited)
+		if not refusal and ordered:
+			# Walk the drifted paths as `_classify_paths` does after the merge:
+			# per path, the template commits since its live copy last changed
+			# (base-side commits included); a path whose commits would push the
+			# running set over the cap is held on its own and adds nothing to
+			# the set, so an inherited path over the cap never holds this PR.
+			walked = sorted(pr_caused | inherited)
+			counts = _premerge_provenance_commits(git_dir, head, walked)
+			if counts is None:
+				result["reason"] = "commits_unavailable"
+				return result
+			seen: set[str] = set()
+			budget_unknown = False
+			shallow = False
+			over_cap = False
+			for path in walked:
+				found = counts.get(path)
+				own = path in pr_caused
+				if found == "shallow" or (own and budget_unknown):
+					if own:
+						shallow = True
+						break
+					# An inherited path the history cannot count may or may not
+					# use budget after the merge, so a later PR-caused path
+					# cannot be vouched for.
+					budget_unknown = True
+					continue
+				if not isinstance(found, set) or not found or len(seen | found) > cap:
+					# Post-merge: no_template_commits or provenance_cap_exceeded.
+					over_cap = over_cap or own
+					continue
+				seen |= found
+			if shallow:
+				# The fetched history ends before what must be counted, so the
+				# count cannot be vouched for: hold (the caller fetches deeper
+				# once on this reason).
+				result.update(outcome="held", reason="provenance_history_shallow", paths=ordered[:PREMERGE_MAX_PATHS])
+				if len(ordered) > PREMERGE_MAX_PATHS:
+					result["omitted"] = len(ordered) - PREMERGE_MAX_PATHS
+				return result
+			if not over_cap:
+				result.update(outcome="exempt", reason="authorized_branch")
+				return result
+		if ordered:
+			result.update(outcome="held", reason="template_ahead_of_live_copy", paths=ordered[:PREMERGE_MAX_PATHS])
+			if len(ordered) > PREMERGE_MAX_PATHS:
+				result["omitted"] = len(ordered) - PREMERGE_MAX_PATHS
+		else:
+			result.update(outcome="clear", reason="no_pr_caused_drift")
+		return result
+	finally:
+		if added:
+			try:
+				_premerge_git(git_dir, "worktree", "remove", "--force", worktree)
+			except (OSError, subprocess.TimeoutExpired):
+				pass
+		shutil.rmtree(scratch, ignore_errors=True)
+		try:
+			_premerge_git(git_dir, "worktree", "prune")
+		except (OSError, subprocess.TimeoutExpired):
+			pass
+
+
 def main(argv: list[str] | None = None) -> int:
 	parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
 	parser.add_argument("--root", default=str(REPO_ROOT))
@@ -1292,8 +1650,30 @@ def main(argv: list[str] | None = None) -> int:
 	review_guard = sub.add_parser("review-guard")
 	review_guard.add_argument("--reviewed-head", required=True)
 	review_guard.add_argument("--base", required=True)
+	premerge = sub.add_parser("premerge-hold")
+	premerge.add_argument("--git-dir", required=True)
+	premerge.add_argument("--base", required=True)
+	premerge.add_argument("--head", required=True)
+	premerge.add_argument("--head-ref", required=True)
+	premerge.add_argument("--head-repo", default="")
+	premerge.add_argument("--repository", required=True)
+	premerge.add_argument("--author-login", default="")
+	premerge.add_argument("--author-type", default="")
+	premerge.add_argument("--author-association", default="")
+	premerge.add_argument("--title", default="")
 	args = parser.parse_args(argv)
 	root = Path(args.root)
+	if args.command == "premerge-hold":
+		try:
+			hold = premerge_hold(
+				args.git_dir, args.base, args.head, args.head_ref, args.head_repo, args.repository,
+				args.author_login, args.author_type, args.author_association, args.title,
+			)
+		except Exception as exc:  # noqa: BLE001 - any failure is an error outcome (fail closed)
+			hold = {"outcome": "error", "reason": f"exception_{type(exc).__name__}", "paths": [], "inherited": 0}
+		log(f"premerge_hold outcome={hold['outcome']} reason={hold['reason']} paths={len(hold['paths'])} inherited={hold['inherited']}")
+		print(json.dumps(hold, sort_keys=True))
+		return 2 if hold["outcome"] == "error" else 0
 	if args.command == "review-guard":
 		try:
 			withheld = review_twin_guard(root, args.reviewed_head, args.base)

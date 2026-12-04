@@ -488,9 +488,11 @@ def test_poller_runs_the_pass_after_stall_recovery_fail_open():
 	sweep = poller.index('if _is_truthy "${STANDALONE_RECOVERY_SWEEP_ONLY:-false}"; then')
 	sweep_end = poller.index("  exit 0\nfi\n", sweep)
 	assert sweep < poller.index("  run_standalone_stall_recovery\n", sweep) < poller.index(call, sweep) < sweep_end
-	post_loop = poller.index('if [ "${STANDALONE_PR_SWEEP_ONLY_ACTIVE}" != "true" ]; then\n  run_standalone_stall_recovery\n')
+	# Issue #10567: recovery is gated as optional work there; this pass is not.
+	post_loop = poller.index('_orch_poll_cycle_project_flush || true\n\nif [ "${STANDALONE_PR_SWEEP_ONLY_ACTIVE}" != "true" ]; then\n')
 	post_loop_end = poller.index("\nfi\n", post_loop)
-	assert post_loop < poller.index(call, post_loop) < post_loop_end
+	recovery = poller.index("    run_standalone_stall_recovery\n  fi\n", post_loop)
+	assert post_loop < recovery < poller.index(call, post_loop) < post_loop_end
 
 
 def test_workflow_stages_helper_and_passes_switch():

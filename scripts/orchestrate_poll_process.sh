@@ -21943,6 +21943,11 @@ _direct_inflight_review_run_on_branch()
 	local _di_pr_named_json=""
 	if [ -z "${_di_match}" ] && [[ "${_di_pr}" =~ ^[1-9][0-9]*$ ]]; then
 		local _di_pr_named_rc=0
+		# Issue #10567: this cache-miss fallback may reuse a complete PR-named
+		# listing from the last STALL_INFLIGHT_PR_NAMED_MEMO_SECS seconds (the
+		# listing reads the same wrapper pages for every PR). Dynamic scope
+		# carries the flag into the callee; other callers never read the memo.
+		local _PNR_MEMO_SCOPE="stall_inflight"
 		_di_pr_named_json="$(_pr_named_review_dispatch_runs "${_di_pr}")" || _di_pr_named_rc=$?
 		if [ "${_di_pr_named_rc}" -ne 0 ]; then
 			echo "STALL_INFLIGHT_DIRECT_CHECK branch=${_di_branch} pr=${_di_pr} rc=${_di_pr_named_rc} runs=${_di_runs_total} live=${_di_runs_live} matched=0 outcome=pr_named_listing_incomplete" >&2
@@ -24830,6 +24835,26 @@ execute_stall_recovery_action() {
   if [ -z "${phase_cap_state}" ] && queue_backpressure_holds_uncapped_stall_action "${action}" "${issue_num}"; then
     echo "STALL_SKIP issue=${issue_num} reason=queue_backpressure phase=${phase} action=${action}"
     return 1
+  fi
+
+  # Security (#10337): the standalone stall loop sets
+  # STALL_STANDALONE_UNTRUSTED_AUTHOR_ISSUE to the issue number when the issue
+  # author is not OWNER/MEMBER/COLLABORATOR, the pipeline login or the
+  # Actions bot (github-actions[bot], or github-actions as the batched GraphQL
+  # path reports it). Judge-chosen actions and judge fallbacks reach this
+  # executor directly, so refuse the GH_PAT actions that advance an
+  # outsider's issue here too (retrigger_implement posts the same /approved
+  # as auto_approve). Bound to the issue number, so a stale value
+  # never affects another issue; managed callers never set it.
+  if [ -n "${STALL_STANDALONE_UNTRUSTED_AUTHOR_ISSUE:-}" ] && [ "${STALL_STANDALONE_UNTRUSTED_AUTHOR_ISSUE}" = "${issue_num}" ]; then
+    case "${action}" in
+      retrigger_pipeline|auto_approve|retrigger_implement|close_and_reissue)
+        echo "STALL_SKIP issue=${issue_num} reason=untrusted_issue_author phase=${phase} action=none requested_action=${action}"
+        STALL_RECOVERY_SHOULD_INCREMENT="false"
+        STALL_RECOVERY_EFFECTIVE_ACTION="${action}_refused_untrusted_author"
+        return 1
+        ;;
+    esac
   fi
 
   # Last line of defence before close_and_reissue (issue #9892): never close
@@ -31517,8 +31542,20 @@ _Orchestrator: released the \`ai:needs-human\` latch that the staged-support res
 #     details, auto-merge disabled) are never latches here: a later trusted
 #     comment with either heading re-asserts the hold like a later
 #     `ai:needs-human` mention.
+#   claude_live_copy_premerge_cleared   scripts/pr_checks_lib.sh
+#     `_claude_live_copy_premerge_hold_apply` (issue #10612) posts
+#     `<!-- ai:claude-live-copy-premerge-hold:v1 pr=<n> head=<sha> -->` (a
+#     comment whose pr= is another PR is no latch) and adds the label when a
+#     PR head changed a `workflow-templates/.claude/` file and left its
+#     `.claude/` live copy different. Besides the rules below, it is released
+#     only when `_claude_live_copy_premerge_hold check` finds the current head
+#     clear (drift left: `claude_live_copy_drift_remaining`; check failed:
+#     `claude_live_copy_drift_unavailable`; library function missing:
+#     `claude_live_copy_check_unavailable`); the release then marks the
+#     operator-step entry `claude-live-copy-pr-<n>` done
+#     (`operator_step_issue.py done`, best-effort).
 # A latch is released only when all of these hold: the newest trusted latch
-# comment (a `[bot]` login or OWNER/MEMBER/COLLABORATOR) is one of the three
+# comment (a `[bot]` login or OWNER/MEMBER/COLLABORATOR) is one of the four
 # above and names (or, for a legacy autofix-cap comment, resolves) a 40-hex head; the newest ai:needs-human label event is a
 # `labeled` event by the same login, at or after that comment and at most
 # 30 minutes later (the fixed local `hl_bind_minutes`, not an env var), which
@@ -31564,7 +31601,9 @@ _Orchestrator: released the \`ai:needs-human\` latch that the staged-support res
 # head-bound latch cost only the comments read. A legacy autofix-cap comment
 # (no head marker) costs one `actions/runs/<id>` read per run id per tick,
 # cached in the function-local `hl_run_head_cache` (no existing read carries a
-# run's event, head and head branch). Every read failure skips that PR for the tick
+# run's event, head and head branch). A `.claude` live-copy latch whose head
+# moved adds the hold check's one `pulls/<n>` read and a git fetch (no other
+# API read), and one operator-step `done` call after its release. Every read failure skips that PR for the tick
 # (fail open: the label stays). NEEDS_HUMAN_HEAD_LATCH_AUTO_RELEASE_ENABLED=false
 # skips the sweep.
 release_head_bound_needs_human_latches() {
@@ -31577,6 +31616,7 @@ release_head_bound_needs_human_latches() {
   local hl_latch_at hl_latch_login hl_latch_head hl_reason hl_events hl_event
   local hl_pull hl_head hl_release_marker hl_body hl_refreshed_comments hl_refreshed_events hl_refreshed_event hl_refreshed_pull
   local hl_post_delete_comments hl_latch_run hl_latch_legacy hl_run_info hl_run_branch hl_run_repo hl_latch_candidates hl_bound_idx hl_bound_head hl_bound_reason
+  local hl_drift_reason hl_drift_rc hl_step_script
   # Per-tick cache of legacy autofix-cap run reads (issue #9917): run id ->
   # projected run JSON, or "unavailable" when the read failed.
   local -A hl_run_head_cache=()
@@ -31602,13 +31642,17 @@ release_head_bound_needs_human_latches() {
     fi
     # Every trusted latch comment of any kind, oldest first, with its head;
     # the newest one is the latch.
-    hl_latch_candidates="$(printf '%s' "${hl_comments}" | jq -c --arg repo "${GITHUB_REPOSITORY}" '
+    hl_latch_candidates="$(printf '%s' "${hl_comments}" | jq -c --arg repo "${GITHUB_REPOSITORY}" --arg pr "${hl_pr}" '
       def trusted: ((.user.login // "") | test("\\[bot\\]$")) or ((.author_association // "") | IN("OWNER", "MEMBER", "COLLABORATOR"));
       [to_entries[]
         | .value as $c
         | select($c | trusted)
         | ($c.body // "") as $b
-        | if ($b | contains("<!-- ai:workflow-heal-non-retryable:v1 ")) then
+        | if ($b | contains("<!-- ai:claude-live-copy-premerge-hold:v1 ")) then
+            {idx: .key, created_at: ($c.created_at // ""), login: ($c.user.login // ""), reason: "claude_live_copy_premerge_cleared",
+             head: (($b | capture("<!-- ai:claude-live-copy-premerge-hold:v1 pr=(?<p>[0-9]+) head=(?<h>[0-9a-f]{40}) -->") // {p: "", h: ""})
+               | if .p == $pr then .h else "" end)}
+          elif ($b | contains("<!-- ai:workflow-heal-non-retryable:v1 ")) then
             {idx: .key, created_at: ($c.created_at // ""), login: ($c.user.login // ""), reason: "non_retryable_head_moved",
              head: (($b | capture("<!-- ai:workflow-heal-non-retryable:v1 [^>]*head=(?<h>[0-9a-f]{40})") // {h: ""}).h)}
           elif ($b | contains("<!-- ai:review-round-cap:v1 -->")) then
@@ -31638,6 +31682,7 @@ release_head_bound_needs_human_latches() {
     hl_run_repo=""
     # Set only by the autofix-cap fallback binding below; reset per PR.
     hl_bound_idx=""
+    hl_bound_reason=""
     # Legacy autofix-cap comment (issue #9917): no head marker, so take the
     # head from the run it names, read once per run id per tick.
     if [ "${hl_reason}" = "autofix_cap_head_moved" ] && [ -z "${hl_latch_head}" ] && [[ "${hl_latch_run}" =~ ^[1-9][0-9]{0,19}$ ]]; then
@@ -31677,7 +31722,7 @@ release_head_bound_needs_human_latches() {
         any(to_entries[];
           .key > $i
           and ((((.value.user.login // "") | test("\\[bot\\]$")) or ((.value.author_association // "") | IN("OWNER", "MEMBER", "COLLABORATOR"))))
-          and ((.value.body // "") | (contains("ai:needs-human") or contains("**AI review/autofix — judge omitted follow-up issue details**") or contains("**AI review/autofix — judge approved merge but auto-merge is disabled**")) and (test("<!-- ai:needs-human-auto-release reason=(non_retryable_head_moved|review_round_cap_head_moved|autofix_cap_head_moved) pr=" + $pr + " head=[0-9a-f]{40} -->\\s*$") | not)))' >/dev/null 2>&1; then
+          and ((.value.body // "") | (contains("ai:needs-human") or contains("**AI review/autofix — judge omitted follow-up issue details**") or contains("**AI review/autofix — judge approved merge but auto-merge is disabled**")) and (test("<!-- ai:needs-human-auto-release reason=(non_retryable_head_moved|review_round_cap_head_moved|autofix_cap_head_moved|claude_live_copy_premerge_cleared) pr=" + $pr + " head=[0-9a-f]{40} -->\\s*$") | not)))' >/dev/null 2>&1; then
       echo "NEEDS_HUMAN_HEAD_LATCH pr=${hl_pr} outcome=skip reason=later_needs_human_comment latch=${hl_reason}"
       continue
     fi
@@ -31709,6 +31754,12 @@ release_head_bound_needs_human_latches() {
       echo "NEEDS_HUMAN_HEAD_LATCH pr=${hl_pr} outcome=skip reason=already_released latch=${hl_reason} head=${hl_head:0:12}"
       continue
     fi
+    # Issue #10612: a `.claude` live-copy latch also needs the current head
+    # clear of drift this PR causes (git only, plus one pulls/<n> read).
+    if [ "${hl_reason}" = "claude_live_copy_premerge_cleared" ] && ! _hl_claude_live_copy_clear "${hl_pr}" "${hl_head}"; then
+      echo "NEEDS_HUMAN_HEAD_LATCH pr=${hl_pr} outcome=skip reason=${hl_drift_reason} latch=${hl_reason} head=${hl_head:0:12}"
+      continue
+    fi
     if ! hl_events="$(gh_retry gh api --paginate "repos/${GITHUB_REPOSITORY}/issues/${hl_pr}/events?per_page=100" | jq -s 'add // []' 2>/dev/null)"; then
       echo "NEEDS_HUMAN_HEAD_LATCH pr=${hl_pr} outcome=skip reason=label_events_unavailable"
       continue
@@ -31731,8 +31782,11 @@ release_head_bound_needs_human_latches() {
       # label still binds to the newest older trusted latch comment it is bound
       # to (same login, at or after it, within hl_bind_minutes), when that
       # latch's own 40-hex head is not the PR's current head either.
+      # Issue #10612: the `.claude` live-copy hold posts one latch comment per
+      # held head but adds the label only once, so a PR held on two heads has
+      # its newest latch after the label event; it binds the same way.
       hl_bound_idx=""
-      if [ "${hl_reason}" = "autofix_cap_head_moved" ]; then
+      if [ "${hl_reason}" = "autofix_cap_head_moved" ] || [ "${hl_reason}" = "claude_live_copy_premerge_cleared" ]; then
         hl_bound_idx="$(printf '%s' "${hl_latch_candidates}" | jq -r --argjson e "${hl_event}" --argjson i "${hl_latch_idx}" --arg cur "${hl_head}" --argjson bind "${hl_bind_minutes}" '
           if ($e | type) == "object" and $e.event == "labeled" and ($e.login // "") != "" and ($e.created_at // "") != "" then
             ([.[] | select(.idx < $i
@@ -31744,6 +31798,13 @@ release_head_bound_needs_human_latches() {
       fi
       if ! [[ "${hl_bound_idx}" =~ ^[0-9]+$ ]]; then
         echo "NEEDS_HUMAN_HEAD_LATCH pr=${hl_pr} outcome=skip reason=label_not_bound_to_latch latch=${hl_reason}"
+        continue
+      fi
+      # Issue #10612: a label bound to an older `.claude` live-copy latch is
+      # released only on a head clear of that drift.
+      if [ "$(printf '%s' "${hl_latch_candidates}" | jq -r --argjson b "${hl_bound_idx}" '[.[] | select(.idx == $b) | .reason] | first // ""' 2>/dev/null || true)" = "claude_live_copy_premerge_cleared" ] \
+        && ! _hl_claude_live_copy_clear "${hl_pr}" "${hl_head}"; then
+        echo "NEEDS_HUMAN_HEAD_LATCH pr=${hl_pr} outcome=skip reason=${hl_drift_reason} latch=${hl_reason} head=${hl_head:0:12}"
         continue
       fi
       # The re-assertion check above starts after the newest latch. With the
@@ -31760,8 +31821,8 @@ release_head_bound_needs_human_latches() {
             and ((((.value.user.login // "") | test("\\[bot\\]$")) or ((.value.author_association // "") | IN("OWNER", "MEMBER", "COLLABORATOR"))))
             and (([$c[] | select(.idx == $k)] | first // null) as $between_latch
               | if $between_latch != null then (($between_latch.head // "") | (test("^[0-9a-f]{40}$") | not) or . == $cur) else true end)
-            and ((.value.body // "") | (contains("ai:needs-human") or contains("<!-- ai:workflow-heal-non-retryable:v1 ") or contains("<!-- ai:review-round-cap:v1 -->") or contains("<!-- ai:autofix-cap-head:v1 ") or contains("**AI review/autofix blocked — needs human intervention**") or contains("**AI review/autofix — judge omitted follow-up issue details**") or contains("**AI review/autofix — judge approved merge but auto-merge is disabled**"))
-              and (test("<!-- ai:needs-human-auto-release reason=(non_retryable_head_moved|review_round_cap_head_moved|autofix_cap_head_moved) pr=" + $pr + " head=[0-9a-f]{40} -->\\s*$") | not)))' >/dev/null 2>&1; then
+            and ((.value.body // "") | (contains("ai:needs-human") or contains("<!-- ai:workflow-heal-non-retryable:v1 ") or contains("<!-- ai:review-round-cap:v1 -->") or contains("<!-- ai:autofix-cap-head:v1 ") or contains("<!-- ai:claude-live-copy-premerge-hold:v1 ") or contains("**AI review/autofix blocked — needs human intervention**") or contains("**AI review/autofix — judge omitted follow-up issue details**") or contains("**AI review/autofix — judge approved merge but auto-merge is disabled**"))
+              and (test("<!-- ai:needs-human-auto-release reason=(non_retryable_head_moved|review_round_cap_head_moved|autofix_cap_head_moved|claude_live_copy_premerge_cleared) pr=" + $pr + " head=[0-9a-f]{40} -->\\s*$") | not)))' >/dev/null 2>&1; then
         echo "NEEDS_HUMAN_HEAD_LATCH pr=${hl_pr} outcome=skip reason=later_needs_human_comment latch=${hl_reason}"
         continue
       fi
@@ -31786,8 +31847,8 @@ release_head_bound_needs_human_latches() {
         any(.[];
           (.created_at // "") > $at
           and ((((.user.login // "") | test("\\[bot\\]$")) or ((.author_association // "") | IN("OWNER", "MEMBER", "COLLABORATOR"))))
-          and ((.body // "") | (contains("ai:needs-human") or contains("<!-- ai:workflow-heal-non-retryable:v1 ") or contains("<!-- ai:review-round-cap:v1 -->") or contains("<!-- ai:autofix-cap-head:v1 ") or contains("**AI review/autofix blocked — needs human intervention**") or contains("**AI review/autofix — judge omitted follow-up issue details**") or contains("**AI review/autofix — judge approved merge but auto-merge is disabled**"))
-            and (test("<!-- ai:needs-human-auto-release reason=(non_retryable_head_moved|review_round_cap_head_moved|autofix_cap_head_moved) pr=" + $pr + " head=[0-9a-f]{40} -->\\s*$") | not)))' >/dev/null 2>&1; then
+          and ((.body // "") | (contains("ai:needs-human") or contains("<!-- ai:workflow-heal-non-retryable:v1 ") or contains("<!-- ai:review-round-cap:v1 -->") or contains("<!-- ai:autofix-cap-head:v1 ") or contains("<!-- ai:claude-live-copy-premerge-hold:v1 ") or contains("**AI review/autofix blocked — needs human intervention**") or contains("**AI review/autofix — judge omitted follow-up issue details**") or contains("**AI review/autofix — judge approved merge but auto-merge is disabled**"))
+            and (test("<!-- ai:needs-human-auto-release reason=(non_retryable_head_moved|review_round_cap_head_moved|autofix_cap_head_moved|claude_live_copy_premerge_cleared) pr=" + $pr + " head=[0-9a-f]{40} -->\\s*$") | not)))' >/dev/null 2>&1; then
       echo "NEEDS_HUMAN_HEAD_LATCH pr=${hl_pr} outcome=skip reason=latch_changed_during_release latch=${hl_reason}"
       continue
     fi
@@ -31823,8 +31884,8 @@ release_head_bound_needs_human_latches() {
         any(.[];
           (.created_at // "") > $at
           and ((((.user.login // "") | test("\\[bot\\]$")) or ((.author_association // "") | IN("OWNER", "MEMBER", "COLLABORATOR"))))
-          and ((.body // "") | (contains("ai:needs-human") or contains("<!-- ai:workflow-heal-non-retryable:v1 ") or contains("<!-- ai:review-round-cap:v1 -->") or contains("<!-- ai:autofix-cap-head:v1 ") or contains("**AI review/autofix blocked — needs human intervention**") or contains("**AI review/autofix — judge omitted follow-up issue details**") or contains("**AI review/autofix — judge approved merge but auto-merge is disabled**"))
-            and (test("<!-- ai:needs-human-auto-release reason=(non_retryable_head_moved|review_round_cap_head_moved|autofix_cap_head_moved) pr=" + $pr + " head=[0-9a-f]{40} -->\\s*$") | not)))' >/dev/null 2>&1; then
+          and ((.body // "") | (contains("ai:needs-human") or contains("<!-- ai:workflow-heal-non-retryable:v1 ") or contains("<!-- ai:review-round-cap:v1 -->") or contains("<!-- ai:autofix-cap-head:v1 ") or contains("<!-- ai:claude-live-copy-premerge-hold:v1 ") or contains("**AI review/autofix blocked — needs human intervention**") or contains("**AI review/autofix — judge omitted follow-up issue details**") or contains("**AI review/autofix — judge approved merge but auto-merge is disabled**"))
+            and (test("<!-- ai:needs-human-auto-release reason=(non_retryable_head_moved|review_round_cap_head_moved|autofix_cap_head_moved|claude_live_copy_premerge_cleared) pr=" + $pr + " head=[0-9a-f]{40} -->\\s*$") | not)))' >/dev/null 2>&1; then
       if GH_RETRY_IDEMPOTENT=true gh_retry gh api -X POST "repos/${GITHUB_REPOSITORY}/issues/${hl_pr}/labels" -f "labels[]=ai:needs-human" >/dev/null 2>&1; then
         echo "NEEDS_HUMAN_HEAD_LATCH pr=${hl_pr} outcome=relatched_after_release latch=${hl_reason} head=${hl_head:0:12}"
       else
@@ -31849,6 +31910,8 @@ release_head_bound_needs_human_latches() {
         fi
       fi
       case "${hl_bound_reason}" in
+        claude_live_copy_premerge_cleared)
+          hl_body="_Orchestrator: removed \`ai:needs-human\`. It was set because head \`${hl_bound_head:0:12}\` changed \`workflow-templates/.claude/\` files and left their \`.claude/\` live copies different. On head \`${hl_head:0:12}\` the live copies match, so the merge path resumes as usual._" ;;
         non_retryable_head_moved)
           hl_body="_Orchestrator: removed \`ai:needs-human\`. It was set because a review/autofix run on head \`${hl_bound_head:0:12}\` failed in a way another run on that head could not fix. The PR is now on head \`${hl_head:0:12}\`, so that diagnosis no longer applies and the review runs on the new head as usual. If the same failure happens on this head, the label comes back._" ;;
         review_round_cap_head_moved)
@@ -31856,6 +31919,8 @@ release_head_bound_needs_human_latches() {
         *)
           hl_body="_Orchestrator: removed \`ai:needs-human\`. It was set when review/autofix stopped on head \`${hl_bound_head:0:12}\` (autofix iteration cap, or a review-blocked judge that gave up). The PR is now on head \`${hl_head:0:12}\`, so the review runs on the new head as usual. If review/autofix stops on this head too, the label comes back._" ;;
       esac
+    elif [ "${hl_reason}" = "claude_live_copy_premerge_cleared" ]; then
+      hl_body="_Orchestrator: removed \`ai:needs-human\`. It was set because head \`${hl_latch_head:0:12}\` changed \`workflow-templates/.claude/\` files and left their \`.claude/\` live copies different. On head \`${hl_head:0:12}\` the live copies match, so the merge path resumes as usual._"
     else
       hl_body="_Orchestrator: removed \`ai:needs-human\`. The review sweep set it when head \`${hl_latch_head:0:12}\` reached the review-round cap. The PR is now on head \`${hl_head:0:12}\` and the round count starts again for it, so the sweep reviews it as usual. If this head reaches the cap too, the sweep labels it again._"
     fi
@@ -31868,8 +31933,38 @@ ${hl_release_marker}"
       continue
     fi
     echo "NEEDS_HUMAN_HEAD_LATCH pr=${hl_pr} outcome=released latch=${hl_reason} from=${hl_latch_head:0:12} head=${hl_head:0:12}"
+    # Issue #10612: tick the PR's operator-step entry (best-effort).
+    if [ "${hl_reason}" = "claude_live_copy_premerge_cleared" ] || [ "${hl_bound_reason:-}" = "claude_live_copy_premerge_cleared" ]; then
+      hl_step_script="${_OPP_LIB_DIR:-scripts}/operator_step_issue.py"
+      [ -f "${hl_step_script}" ] || hl_step_script="scripts/operator_step_issue.py"
+      if [ -f "${hl_step_script}" ] && [ ! -L "${hl_step_script}" ]; then
+        PYTHONDONTWRITEBYTECODE=1 timeout 120 python3 "${hl_step_script}" done --repo "${GITHUB_REPOSITORY}" --key "claude-live-copy-pr-${hl_pr}" \
+          --head "${hl_head}" --reason claude_live_copy_premerge_cleared >/dev/null \
+          || echo "::warning::NEEDS_HUMAN_HEAD_LATCH pr=${hl_pr} outcome=operator_step_done_failed latch=${hl_reason}"
+      fi
+    fi
   done
   return 0
+}
+
+# _hl_claude_live_copy_clear <pr> <head> (issue #10612): 0 when the head is
+# clear of `.claude` live-copy drift the PR causes; otherwise 1 with
+# hl_drift_reason set (claude_live_copy_drift_remaining |
+# claude_live_copy_drift_unavailable | claude_live_copy_check_unavailable).
+_hl_claude_live_copy_clear() {
+  hl_drift_reason=""
+  if ! declare -F _claude_live_copy_premerge_hold >/dev/null 2>&1; then
+    hl_drift_reason="claude_live_copy_check_unavailable"
+    return 1
+  fi
+  hl_drift_rc=0
+  PR_CHECKS_REPOSITORY="${GITHUB_REPOSITORY}" _claude_live_copy_premerge_hold check "$1" "$2" || hl_drift_rc=$?
+  case "${hl_drift_rc}" in
+    0) return 0 ;;
+    1) hl_drift_reason="claude_live_copy_drift_remaining" ;;
+    *) hl_drift_reason="claude_live_copy_drift_unavailable" ;;
+  esac
+  return 1
 }
 
 # ---------------------------------------------------------------
@@ -32462,12 +32557,27 @@ run_standalone_stall_recovery() {
   # Failure reason when that fallback ran and missed; attempt_merge reuses it
   # instead of repeating the same discovery in the same tick.
   local _std_prefetched_impl_pr_miss_reason=""
+  # Security (#10337): resolve the pipeline login once, in this shell, before
+  # the enrollment check. unblock_trusted_login caches per tick, so the later
+  # per-candidate call costs no API request. An empty login means no state
+  # marker can enroll an issue (fail closed). Skipped when there are no
+  # candidates, so an idle sweep makes no `user` read.
+  if [[ "${c_count}" =~ ^[0-9]+$ ]] && [ "${c_count}" -gt 0 ]; then
+    unblock_trusted_login >/dev/null 2>&1 || true
+  fi
+  local _std_marker_trusted_login="${UNBLOCK_TRUSTED_LOGIN:-}"
+  local _std_issue_author_trusted="false"
+  local _std_marker_any=0
 
   for ((c_idx=0; c_idx<c_count; c_idx++)); do
     issue_num="$(echo "${candidates}" | jq -r ".[${c_idx}].number")"
     _std_prefetched_impl_pr_num=""
     _std_prefetched_impl_pr_json=""
     _std_prefetched_impl_pr_miss_reason=""
+    # Security (#10337): per-candidate reset so an untrusted-author verdict
+    # never leaks to the next issue (or to the managed path).
+    _std_issue_author_trusted="false"
+    STALL_STANDALONE_UNTRUSTED_AUTHOR_ISSUE=""
     # Issue #9482: per-candidate reset so a stale true never leaks across issues.
     _STALL_STANDALONE_NT_SKIP_LOGGED=false
     [ -n "${issue_num}" ] || continue
@@ -32515,9 +32625,25 @@ run_standalone_stall_recovery() {
       continue
     fi
     has_pipeline_label="$(echo "${labels_json}" | jq -r --argjson wanted "${pipeline_labels}" '[.[] | select($wanted | index(.))] | length')"
-    has_marker="$(echo "${comments_json}" | jq -r '[.[] | select((.body // "") | test("<!-- AI_STANDALONE_STALL_STATE_V1|<!-- ai:clarification-questions -->"))] | length')"
+    # Security (#10337): any commenter can post an enrollment marker, so a
+    # comment enrolls the issue only when it is trusted: the state marker must
+    # come from the pipeline login (the same filter the #9718 state parsers
+    # use; an empty login trusts none), and the clarification marker from the
+    # pipeline login or an OWNER/MEMBER/COLLABORATOR author.
+    has_marker="$(echo "${comments_json}" | jq -r --arg login "${_std_marker_trusted_login}" '[.[] | select(
+        (((.body // "") | contains("<!-- AI_STANDALONE_STALL_STATE_V1"))
+          and ($login != "") and ((.user.login // "") == $login))
+        or (((.body // "") | contains("<!-- ai:clarification-questions -->"))
+          and ((($login != "") and ((.user.login // "") == $login))
+            or ((.author_association // "") | IN("OWNER", "MEMBER", "COLLABORATOR"))))
+      )] | length' 2>/dev/null || echo 0)"
+    [[ "${has_marker}" =~ ^[0-9]+$ ]] || has_marker=0
 
     if [ "${has_pipeline_label}" -eq 0 ] && [ "${has_marker}" -eq 0 ]; then
+      _std_marker_any="$(echo "${comments_json}" | jq -r '[.[] | select((.body // "") | test("<!-- AI_STANDALONE_STALL_STATE_V1|<!-- ai:clarification-questions -->"))] | length' 2>/dev/null || echo 0)"
+      if [[ "${_std_marker_any}" =~ ^[0-9]+$ ]] && [ "${_std_marker_any}" -gt 0 ]; then
+        echo "STALL_SKIP issue=${issue_num} reason=untrusted_enrollment_marker action=none"
+      fi
       continue
     fi
 
@@ -32535,6 +32661,24 @@ run_standalone_stall_recovery() {
           user: {login: (.author_login // "")},
           author_association: (.author_association // ""),
           repository_url: ("https://api.github.com/repos/" + $repo)}' > "${_security_dependency_issue_file}"
+    fi
+    # Security (#10337): issue-author trust from the issue JSON written above
+    # (candidate batch or the REST read; no new API call). Trusted: an
+    # OWNER/MEMBER/COLLABORATOR author, the pipeline login, or
+    # github-actions[bot] (REST login; the batched GraphQL path reports the
+    # same bot as "github-actions"). Missing or unreadable data is untrusted
+    # (fail closed). Untrusted issues never get retrigger_pipeline,
+    # auto_approve, retrigger_implement or close_and_reissue from the
+    # standalone ladder or the judge.
+    if jq -e --arg login "${_std_marker_trusted_login}" '
+        ((.author_association // "") | IN("OWNER", "MEMBER", "COLLABORATOR"))
+        or (($login != "") and ((.user.login // "") == $login))
+        or ((.user.login // "") | IN("github-actions[bot]", "github-actions"))' \
+        "${_security_dependency_issue_file}" >/dev/null 2>&1; then
+      _std_issue_author_trusted="true"
+    else
+      _std_issue_author_trusted="false"
+      STALL_STANDALONE_UNTRUSTED_AUTHOR_ISSUE="${issue_num}"
     fi
     _security_dependency_verdict="$(python3 scripts/security_dependency.py security-dependency \
       --issue-json "${_security_dependency_issue_file}" --repo "${GITHUB_REPOSITORY}" \
@@ -33418,6 +33562,25 @@ PY
         echo "STALL_RECOVERY issue=${issue_num} reason=review_blocked_retired_host_only_conflict pr=${_std_rb_pre_pr_num} phase=${phase} action=close_and_reissue override_from=${action}"
         action="close_and_reissue"
       fi
+    fi
+
+    # Security (#10337): an issue written by an outsider never gets a GH_PAT
+    # /reclarify, /approved (auto_approve or retrigger_implement) or
+    # close-and-reissue from stall recovery. Runs
+    # after every override above (clarify-no-output, retired-host-only), so
+    # those routes are gated too. No attempt is counted; a maintainer drives
+    # the issue by hand.
+    if [ "${_std_issue_author_trusted}" != "true" ]; then
+      case "${action}" in
+        retrigger_pipeline|auto_approve|retrigger_implement|close_and_reissue)
+          echo "STALL_SKIP issue=${issue_num} reason=untrusted_issue_author phase=${phase} action=none requested_action=${action}"
+          STALL_RECOVERY_SHOULD_INCREMENT="false"
+          if [ -z "${state_comment_id}" ] || [ "${updated_state}" != "${state_json}" ]; then
+            write_standalone_state_json "${issue_num}" "${updated_state}" "${state_comment_id}"
+          fi
+          continue
+          ;;
+      esac
     fi
 
     if [ "${action}" != "skip" ] && [ "${action}" != "attempt_merge" ] && [ "${action}" != "escalate_human" ]; then
@@ -34487,6 +34650,9 @@ This issue and its linked PR stay open with \`ai:needs-human\`; the unblock judg
       write_standalone_state_json "${issue_num}" "${updated_state}" "${state_comment_id}"
     fi
   done
+  # Security (#10337): clear the per-issue gate so later callers of
+  # execute_stall_recovery_action (managed path) never see it.
+  STALL_STANDALONE_UNTRUSTED_AUTHOR_ISSUE=""
 }
 
 # ---------------------------------------------------------------
@@ -35431,6 +35597,22 @@ JQ_DEF
 #            An unresolvable default branch (issue #6629) is reported before
 #            any listing call; _review_run_default_branch makes at most one
 #            extra `GET repos/<repo>` per poller process.
+# Memo (issue #10567): a complete listing (the runs before the PR filter)
+#            is written to ${TMPDIR:-/tmp}/pnr_memo.<pid>.<run_id>.<window>.json
+#            ({epoch, window, default_branch, runs}; mktemp then mv). It is
+#            read back only when the caller sets _PNR_MEMO_SCOPE=stall_inflight
+#            (_direct_inflight_review_run_on_branch), the default branch and
+#            window match, and it is at most STALL_INFLIGHT_PR_NAMED_MEMO_SECS
+#            old (default 120; 0 turns the memo off; anything but an integer
+#            becomes 120). A hit makes no listing call, keeps the same trust
+#            filter and return contract, and logs
+#            PR_NAMED_REVIEW_RUNS pr=<N> outcome=memo_hit age=<s>
+#            on stderr. An incomplete listing is never written, and a memo
+#            that does not parse as {runs: array} is ignored. Only the scoped
+#            caller writes it (so a dedupe listing taken just before a review
+#            dispatch is never reused), and every successful review dispatch in
+#            this process removes it (_pnr_memo_invalidate), so the stall check
+#            never reads a listing that predates a dispatch.
 #
 # Usage: _pr_named_review_dispatch_runs <pr_number> [lookback_minutes]
 _pr_named_review_dispatch_runs()
@@ -35446,6 +35628,7 @@ _pr_named_review_dispatch_runs()
 	local _pnr_wrapper="" _pnr_page=0 _pnr_page_json="" _pnr_page_rc=0 _pnr_page_len=0
 	local _pnr_total=0 _pnr_read=0 _pnr_wrapper_runs='[]' _pnr_runs='[]' _pnr_matches=""
 	local _pnr_default_branch=""
+	local _pnr_memo_file="" _pnr_memo_ttl="" _pnr_memo_hit="false" _pnr_memo_json="" _pnr_memo_age="" _pnr_memo_tmp="" _pnr_memo_run=""
 	if ! [[ "${pr_number}" =~ ^[1-9][0-9]*$ ]]; then
 		printf '[]\n'
 		return 0
@@ -35468,14 +35651,50 @@ _pr_named_review_dispatch_runs()
 		printf '[]\n'
 		return 1
 	fi
+	# Issue #10567: the scoped listing memo (see the header).
+	_pnr_memo_ttl="${STALL_INFLIGHT_PR_NAMED_MEMO_SECS:-120}"
+	[[ "${_pnr_memo_ttl}" =~ ^[0-9]{1,6}$ ]] || _pnr_memo_ttl=120
+	_pnr_memo_ttl=$(( 10#${_pnr_memo_ttl} ))
+	# The run id keeps a reused PID on a long-lived runner sharing TMPDIR from
+	# reading another job's memo; _pnr_memo_invalidate's pnr_memo.<pid>.* glob
+	# still covers this name.
+	_pnr_memo_run="${GITHUB_RUN_ID:-0}"
+	[[ "${_pnr_memo_run}" =~ ^[0-9]{1,20}$ ]] || _pnr_memo_run=0
+	_pnr_memo_file="${TMPDIR:-/tmp}/pnr_memo.$$.${_pnr_memo_run}.${_pnr_window_min}.json"
+	if [ "${_PNR_MEMO_SCOPE:-}" = "stall_inflight" ] && [ "${_pnr_memo_ttl}" -gt 0 ] \
+		&& [ -f "${_pnr_memo_file}" ] && [ ! -L "${_pnr_memo_file}" ]; then
+		_pnr_memo_json="$(jq -c --arg db "${_pnr_default_branch}" --argjson now "${_pnr_now}" \
+			--argjson ttl "${_pnr_memo_ttl}" --argjson w "${_pnr_window_min}" '
+			if type == "object" and (.runs | type) == "array" and (.epoch | type) == "number"
+				and .default_branch == $db and .window == $w
+				and ($now - .epoch) >= 0 and ($now - .epoch) <= $ttl
+			then {age: (($now - .epoch) | floor), runs: .runs}
+			else empty end' "${_pnr_memo_file}" 2>/dev/null || echo "")"
+		if [ -n "${_pnr_memo_json}" ] \
+			&& _pnr_memo_age="$(printf '%s' "${_pnr_memo_json}" | jq -r '.age' 2>/dev/null)" \
+			&& [[ "${_pnr_memo_age}" =~ ^[0-9]+$ ]] \
+			&& _pnr_runs="$(printf '%s' "${_pnr_memo_json}" | jq -c '.runs' 2>/dev/null)" \
+			&& [ -n "${_pnr_runs}" ]; then
+			_pnr_memo_hit="true"
+			echo "PR_NAMED_REVIEW_RUNS pr=${pr_number} outcome=memo_hit age=${_pnr_memo_age}" >&2
+		else
+			_pnr_runs='[]'
+		fi
+	fi
 	# When this mktemp fails, the 404 check below cannot run and a failed
 	# first page counts as page_failed (incomplete), even for an absent
 	# wrapper. That is the intended result, not a lost 404: gh_retry
 	# (scripts/gh_helpers.sh, a required bootstrap script of the poller)
 	# makes its own mktemp in the same TMPDIR and, when that fails, returns 1
 	# without running gh, so no response was read and the listing is unknown.
-	_pnr_err_file="$(mktemp "${TMPDIR:-/tmp}/pr_named_review_runs.XXXXXX" 2>/dev/null || echo "")"
+	if [ "${_pnr_memo_hit}" != "true" ]; then
+		_pnr_err_file="$(mktemp "${TMPDIR:-/tmp}/pr_named_review_runs.XXXXXX" 2>/dev/null || echo "")"
+	fi
 	for _pnr_wrapper in internal-review.yml ai-review.yml; do
+		# Issue #10567: a memo hit already holds the complete listing.
+		if [ "${_pnr_memo_hit}" = "true" ]; then
+			break
+		fi
 		_pnr_page=1
 		_pnr_total=0
 		_pnr_read=0
@@ -35563,11 +35782,37 @@ _pr_named_review_dispatch_runs()
 		| sort_by(.createdAt // "")
 		| reverse
 	' 2>/dev/null)" || { _pnr_matches="[]"; [ -n "${_pnr_reason}" ] || _pnr_reason="filter_failed"; }
+	# Issue #10567: memoize only a complete, freshly read listing, and only
+	# for the scoped stall in-flight caller (the only reader).
+	if [ -z "${_pnr_reason}" ] && [ "${_pnr_memo_hit}" != "true" ] && [ "${_pnr_memo_ttl}" -gt 0 ] \
+		&& [ "${_PNR_MEMO_SCOPE:-}" = "stall_inflight" ]; then
+		_pnr_memo_tmp="$(mktemp "${TMPDIR:-/tmp}/pnr_memo.XXXXXX" 2>/dev/null || echo "")"
+		if [ -n "${_pnr_memo_tmp}" ]; then
+			if printf '%s' "${_pnr_runs}" | jq -c --argjson e "${_pnr_now}" --argjson w "${_pnr_window_min}" \
+				--arg db "${_pnr_default_branch}" '{epoch: $e, window: $w, default_branch: $db, runs: .}' \
+				> "${_pnr_memo_tmp}" 2>/dev/null \
+				&& mv -f "${_pnr_memo_tmp}" "${_pnr_memo_file}" 2>/dev/null; then
+				:
+			else
+				rm -f "${_pnr_memo_tmp}" 2>/dev/null || true
+			fi
+		fi
+	fi
 	printf '%s\n' "${_pnr_matches:-[]}"
 	if [ -n "${_pnr_reason}" ]; then
 		echo "PR_NAMED_REVIEW_RUNS pr=${pr_number} outcome=incomplete reason=${_pnr_reason} wrapper=${_pnr_wrapper} page=${_pnr_page} read=${_pnr_read} total=${_pnr_total}" >&2
 		return 1
 	fi
+	return 0
+}
+
+# Issue #10567: drop this poller process's PR-named listing memo (see
+# _pr_named_review_dispatch_runs). Called after every successful review
+# dispatch, so the stall in-flight check never reuses a listing that was read
+# before the dispatch and misses the new run. No API call; never fails.
+_pnr_memo_invalidate()
+{
+	rm -f "${TMPDIR:-/tmp}"/pnr_memo."$$".*.json 2>/dev/null || true
 	return 0
 }
 
@@ -35645,6 +35890,8 @@ _dispatch_review_for_conflicts()
 			-f pr_number="${pr_number}" \
 			-f allow_workflow_edits="${allow_workflow_edits_flag}" 2>/dev/null; then
 			echo "  ${log_prefix} Dispatched ${wf_candidate} from the default branch for head ${head_ref} (allow_workflow_edits=${allow_workflow_edits_flag})."
+			# Issue #10567: a memoized PR-named listing no longer shows this run.
+			if declare -F _pnr_memo_invalidate >/dev/null 2>&1; then _pnr_memo_invalidate; fi
 			# Record in cycle-local tracker to prevent duplicate dispatches
 			echo "${pr_number}" >> "${_CONFLICT_DISPATCH_TRACKER}"
 			return 0
@@ -35761,6 +36008,8 @@ _dispatch_integration_test_repair()
 		-f pr_number="${final_pr}" \
 		-f allow_workflow_edits="${ALLOW_WORKFLOW_EDITS:-true}" \
 		-f post_sync_test_repair=true 2>/dev/null; then
+		# Issue #10567: a memoized PR-named listing no longer shows this run.
+		if declare -F _pnr_memo_invalidate >/dev/null 2>&1; then _pnr_memo_invalidate; fi
 		if ! { jq --arg sha "${head}" \
 			'.integration_test_repair_sha = $sha
 			 | .integration_test_repair_dispatches = ((.integration_test_repair_dispatches // 0) + 1)' \
@@ -36144,7 +36393,14 @@ fi
 if _is_truthy "${UNBLOCK_SCAN_SWEEP_ONLY:-false}"; then
   # Before the scan, so a released PR is not judged as still blocked.
   release_head_bound_needs_human_latches || echo "NEEDS_HUMAN_HEAD_LATCH outcome=skip reason=error rc=$?"
-  run_unblock_scan || echo "UNBLOCK_SCAN outcome=skip reason=error rc=$?"
+  # Issue #10567: only the scan is optional work (budget floor, idle-tick
+  # backoff); the latch release above and the post-merge verify below move
+  # projects forward and run on every idle tick. An older staged helper
+  # without the gate runs the scan as before.
+  if ! declare -F gh_poll_optional_step_gate >/dev/null 2>&1 \
+    || gh_poll_optional_step_gate unblock_scan idle; then
+    run_unblock_scan || echo "UNBLOCK_SCAN outcome=skip reason=error rc=$?"
+  fi
   # Check after merge (#8427 P5) on idle ticks. This step runs on every idle
   # tick, unlike the standalone-recovery sweep, which
   # ENABLE_STANDALONE_STALL_RECOVERY=false skips. Prime the phase caps for the
@@ -36186,6 +36442,22 @@ if _is_truthy "${STANDALONE_PR_SWEEP_ONLY:-false}"; then
   STANDALONE_PR_SWEEP_ONLY_ACTIVE="true"
   echo "Standalone PR sweep-only mode: skipping tracking issues and the other post-loop sweeps."
 fi
+
+# _poll_optional_step_allowed <step_id> (issue #10567)
+# Full-poller mode: the post-loop standalone stall recovery, unblock scan and
+# close-merged sweep, and the standalone PR sweep tail at the end of this
+# file, are optional work, deferred while the shared GH_PAT core budget is
+# below POLL_OPTIONAL_PAT_FLOOR (gh_poll_optional_step_gate in
+# scripts/gh_helpers.sh; one free rate_limit read per call, fail open). An
+# older staged helper without the gate keeps today's behaviour (returns 0).
+# The tracking loop, the post-merge verify, the lost-runner rerun and the
+# latch releases move projects forward and are never gated.
+_poll_optional_step_allowed() {
+  if ! declare -F gh_poll_optional_step_gate >/dev/null 2>&1; then
+    return 0
+  fi
+  gh_poll_optional_step_gate "$1"
+}
 
 # ---------------------------------------------------------------
 # Process each tracking issue
@@ -43387,7 +43659,9 @@ done
 _orch_poll_cycle_project_flush || true
 
 if [ "${STANDALONE_PR_SWEEP_ONLY_ACTIVE}" != "true" ]; then
-  run_standalone_stall_recovery
+  if _poll_optional_step_allowed standalone_stall_recovery; then
+    run_standalone_stall_recovery
+  fi
   run_persist_postmerge_verify || echo "PERSIST postmerge outcome=error reason=rc_$?"
   # Issue #10458: after recovery, re-run review runs that lost their runner.
   run_review_runner_lost_rerun || true
@@ -43396,9 +43670,13 @@ if [ "${STANDALONE_PR_SWEEP_ONLY_ACTIVE}" != "true" ]; then
   release_head_bound_needs_human_latches || echo "NEEDS_HUMAN_HEAD_LATCH outcome=skip reason=error rc=$?"
 
   # Never ends the tick: a failure inside is logged and the sweeps below run.
-  run_unblock_scan || echo "UNBLOCK_SCAN outcome=skip reason=error rc=$?"
+  if _poll_optional_step_allowed unblock_scan; then
+    run_unblock_scan || echo "UNBLOCK_SCAN outcome=skip reason=error rc=$?"
+  fi
 
-  close_merged_issues_sweep
+  if _poll_optional_step_allowed close_merged_sweep; then
+    close_merged_issues_sweep
+  fi
 fi
 
 # _standalone_sweep_alert_level_apply / _standalone_sweep_alert_level_restore
@@ -43436,6 +43714,15 @@ _standalone_sweep_alert_level_restore() {
 		unset ALERT_MSG_LEVEL
 	fi
 }
+# Issue #10567: everything from here to the end of this file is the
+# standalone PR sweep tail (the conflict sweep, the noop-suspicious recovery,
+# the issue-less review retry pass and the review gate rate-limit requeue
+# pass); nothing else follows it. In full-poller mode it is optional work and
+# is deferred below POLL_OPTIONAL_PAT_FLOOR. In sweep-only mode the workflow
+# step gates it before this script starts.
+if [ "${STANDALONE_PR_SWEEP_ONLY_ACTIVE}" != "true" ] && ! _poll_optional_step_allowed standalone_pr_sweeps; then
+  exit 0
+fi
 _standalone_sweep_alert_level_apply
 
 STANDALONE_CONFLICT_ATTEMPTS_MARKER="<!-- ai:standalone-conflict-attempts:v1 "
