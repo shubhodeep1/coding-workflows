@@ -140,6 +140,8 @@
 # listing and at most one comment. Logs: op=gap_dedup held= new= issue=,
 # outcome=fix_issue_reused reason=gap_already_open issue=,
 # op=gap_note issue= outcome=posted|already_posted|lookup_failed|post_failed,
+# op=gap_note outcome=skipped reason=fix_issue_failed held=,
+# op=gap_dedup outcome=same_source_reused new= issue=,
 # op=gap_dedup outcome=skip reason=annotate_failed|split_failed.
 # POSTs are single-attempt: retrying after a lost response can duplicate writes.
 # The one exception is the verdict comment, which is retried once, and only
@@ -527,7 +529,6 @@ KEYS_MARKER_RE = re.compile(r"^<!-- ai:activation-gaps:v1 keys=([tpr][0-9a-f]{12
 PLACEHOLDER_RE = re.compile(r"\b[A-Z][A-Z0-9_]*_OPERATOR_STEP\b")
 RUNBOOK_RE = re.compile(r"[\w./-]*runbook[\w./-]*\.md", re.I)
 ENTRY_TITLE_RE = re.compile(r"^- \*\*(.+)\*\*$")
-MAX_ISSUES = 50
 MAX_ENTRIES = 20
 MAX_TITLE_CHARS = 200
 def sha12(text):
@@ -614,7 +615,7 @@ elif mode == "listing":
 					keys.append(gap_key)
 		issues[number] = {"number": number, "source": source_match.group(1), "keys": keys, "titles": titles}
 	# Split mode reads every listed issue (a dropped holder would make its gap
-	# look new); the MAX_ISSUES (50) cap applies only to the model context
+	# look new); the 50-issue cap applies only to the model context
 	# (`.issues[:50]` in activation_main).
 	listed = [issues[number] for number in sorted(issues)]
 	print(json.dumps({"status": "ok", "issues": listed}))

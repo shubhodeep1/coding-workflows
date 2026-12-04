@@ -1436,6 +1436,21 @@ def test_open_fix_issue_from_the_same_source_is_reused_without_notes(tmp_path: P
 	assert "already tracked" not in state["comments"][-1]["body"]
 
 
+def test_same_source_reuse_logs_new_gaps_it_does_not_add(tmp_path: Path) -> None:
+	result, state = _verify(tmp_path, _gap_verdict(GAP_CUTOVER, GAP_INPUT),
+		open_fix_search=_open_fix_search(_open_fix_item(876, LEGACY_CUTOVER_BODY.replace("pr-30", "pr-42"))))
+	assert _fix_issues(state) == [] and _fix_searches(state) == []
+	assert "ACTIVATION_VERIFY mode=pr item=42 op=gap_dedup outcome=same_source_reused new=1 issue=876" in result.stdout
+
+
+def test_failed_new_gap_issue_logs_skipped_notes(tmp_path: Path) -> None:
+	result, state = _verify(tmp_path, _gap_verdict(GAP_CUTOVER, GAP_INPUT), env_extra={"FAKE_GH_FAIL_CREATE": "1"},
+		open_fix_search=_open_fix_search(_open_fix_item(876, LEGACY_CUTOVER_BODY)))
+	assert "ACTIVATION_VERIFY mode=pr item=42 outcome=skip reason=fix_issue_failed" in result.stdout
+	assert "ACTIVATION_VERIFY mode=pr item=42 op=gap_note outcome=skipped reason=fix_issue_failed held=1" in result.stdout
+	assert _notes(state, 876) == []
+
+
 @pytest.mark.parametrize(("env_extra", "open_fix_search", "reason"), [
 	({"FAKE_GH_FAIL_OPEN_FIX_SEARCH": "1"}, None, "lookup_failed"),
 	({}, {"total_count": 101, "items": []}, "truncated"),
