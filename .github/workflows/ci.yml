@@ -1626,11 +1626,12 @@ jobs:
     # tests/test_ci_job_split_contract.py pins the value. If budget-watch
     # flags this job again, read the step timings and consider sharding the
     # heal module further.
-    # Since #10443, this job runs the CI wiring guard part 1 step again (moved
-    # from orchestrate-poll group 1, which took 27m00s of its 30 minutes, run
-    # 46550415136).
-    # Since #10523, this job also runs the check-failure triage step (moved
-    # from orchestrate-poll group 1).
+    # From #10443 until #10628, this job ran the CI wiring guard part 1 step
+    # again (moved from orchestrate-poll group 1, which took 27m00s of its 30
+    # minutes, run 46550415136); it now runs on tests-system-python leg 26.
+    # From #10523 until #10628, this job also ran the check-failure triage
+    # step (moved from orchestrate-poll group 1); it now runs on
+    # tests-system-python leg 27.
     # Budget-watch issue #10628: this job took 27m03s of its 30 minutes on
     # main (run 47246302266). Step timings were read: heal step 18m53s,
     # wiring guard part 1 3m38s, check-failure triage 2m49s, alert inbox
