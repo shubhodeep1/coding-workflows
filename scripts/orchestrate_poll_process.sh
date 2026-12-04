@@ -24837,11 +24837,12 @@ execute_stall_recovery_action() {
   # author is not OWNER/MEMBER/COLLABORATOR, the pipeline login or
   # github-actions[bot]. Judge-chosen actions and judge fallbacks reach this
   # executor directly, so refuse the GH_PAT actions that advance an
-  # outsider's issue here too. Bound to the issue number, so a stale value
+  # outsider's issue here too (retrigger_implement posts the same /approved
+  # as auto_approve). Bound to the issue number, so a stale value
   # never affects another issue; managed callers never set it.
   if [ -n "${STALL_STANDALONE_UNTRUSTED_AUTHOR_ISSUE:-}" ] && [ "${STALL_STANDALONE_UNTRUSTED_AUTHOR_ISSUE}" = "${issue_num}" ]; then
     case "${action}" in
-      retrigger_pipeline|auto_approve|close_and_reissue)
+      retrigger_pipeline|auto_approve|retrigger_implement|close_and_reissue)
         echo "STALL_SKIP issue=${issue_num} reason=untrusted_issue_author phase=${phase} action=none requested_action=${action}"
         STALL_RECOVERY_SHOULD_INCREMENT="false"
         STALL_RECOVERY_EFFECTIVE_ACTION="${action}_refused_untrusted_author"
@@ -32585,13 +32586,15 @@ run_standalone_stall_recovery() {
     # Security (#10337): issue-author trust from the issue JSON written above
     # (candidate batch or the REST read; no new API call). Trusted: an
     # OWNER/MEMBER/COLLABORATOR author, the pipeline login, or
-    # github-actions[bot]. Missing or unreadable data is untrusted (fail
-    # closed). Untrusted issues never get retrigger_pipeline, auto_approve
-    # or close_and_reissue from the standalone ladder or the judge.
+    # github-actions[bot] (REST login; the batched GraphQL path reports the
+    # same bot as "github-actions"). Missing or unreadable data is untrusted
+    # (fail closed). Untrusted issues never get retrigger_pipeline,
+    # auto_approve, retrigger_implement or close_and_reissue from the
+    # standalone ladder or the judge.
     if jq -e --arg login "${_std_marker_trusted_login}" '
         ((.author_association // "") | IN("OWNER", "MEMBER", "COLLABORATOR"))
         or (($login != "") and ((.user.login // "") == $login))
-        or ((.user.login // "") == "github-actions[bot]")' \
+        or ((.user.login // "") | IN("github-actions[bot]", "github-actions"))' \
         "${_security_dependency_issue_file}" >/dev/null 2>&1; then
       _std_issue_author_trusted="true"
     else
@@ -33483,13 +33486,14 @@ PY
     fi
 
     # Security (#10337): an issue written by an outsider never gets a GH_PAT
-    # /reclarify, /approved or close-and-reissue from stall recovery. Runs
+    # /reclarify, /approved (auto_approve or retrigger_implement) or
+    # close-and-reissue from stall recovery. Runs
     # after every override above (clarify-no-output, retired-host-only), so
     # those routes are gated too. No attempt is counted; a maintainer drives
     # the issue by hand.
     if [ "${_std_issue_author_trusted}" != "true" ]; then
       case "${action}" in
-        retrigger_pipeline|auto_approve|close_and_reissue)
+        retrigger_pipeline|auto_approve|retrigger_implement|close_and_reissue)
           echo "STALL_SKIP issue=${issue_num} reason=untrusted_issue_author phase=${phase} action=none requested_action=${action}"
           STALL_RECOVERY_SHOULD_INCREMENT="false"
           if [ -z "${state_comment_id}" ] || [ "${updated_state}" != "${state_json}" ]; then

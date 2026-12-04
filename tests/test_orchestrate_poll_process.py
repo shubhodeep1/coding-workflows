@@ -17002,6 +17002,12 @@ def test_standalone_stall_untrusted_issue_author_blocks_auto_approve_10337():
 	assert "reason=untrusted_issue_author" not in trusted_log, trusted_log
 	assert _approved_bodies(trusted, "501"), trusted_log
 
+	# The batched GraphQL path reports the Actions bot as "github-actions"
+	# (no "[bot]" suffix); it is the pipeline bot and stays trusted.
+	bot = _tick({"login": "github-actions", "association": "NONE"})
+	bot_log = bot["stdout"] + bot["stderr"]
+	assert "reason=untrusted_issue_author" not in bot_log, bot_log
+
 
 def test_standalone_stall_untrusted_author_gate_covers_executor_10337():
 	# Security #10337: judge-chosen actions reach execute_stall_recovery_action
@@ -17029,7 +17035,7 @@ def test_standalone_stall_untrusted_author_gate_covers_executor_10337():
 		)
 		return subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=False)
 
-	for action in ("retrigger_pipeline", "auto_approve", "close_and_reissue"):
+	for action in ("retrigger_pipeline", "auto_approve", "retrigger_implement", "close_and_reissue"):
 		result = _run("830", action)
 		assert (
 			f"STALL_SKIP issue=830 reason=untrusted_issue_author phase=ai:planning action=none requested_action={action}"
