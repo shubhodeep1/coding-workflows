@@ -3404,7 +3404,10 @@ jobs:
     # rate-limit cap (issue #10205) + 360s for the other steps = 4860s = 81m.
     # Issue #10225: + 1200s for one gh_api_retry read that waits out a
     # rate-limit reset ((3 - 1) x 600 s) = 6060s = 101m.
-    timeout-minutes: 101
+    # Refs #10483: + 12 for the two 3-minute soft-error Claude pool steps
+    # and the Claude analyser call (300 s + 30 s kill-after, then OpenRouter
+    # on exit 75): 101 -> 113.
+    timeout-minutes: 113
     # id-token: soft-error analyser Claude pool (Refs #10483); the other four
     # repeat the workflow-level scopes this block replaces.
     permissions:
@@ -4522,7 +4525,10 @@ jobs:
     # 110, not 90 (also raised on stable after release gate run 45567683554, Refs #10303).
     # Issue #10225: 90 + 20; the wait budget is 4,500 s and one read may
     # wait out a rate-limit reset ((3 - 1) x 600 s).
-    timeout-minutes: 110
+    # Refs #10483: + 29 for the two 3-minute soft-error Claude pool steps
+    # and four Claude analyser calls (each up to 345 s: 300 s + 30 s
+    # kill-after, Python cap + 45 s, then OpenRouter on exit 75): 110 -> 139.
+    timeout-minutes: 139
     # id-token: soft-error analyser Claude pool (Refs #10483); the other four
     # repeat the workflow-level scopes this block replaces.
     permissions:

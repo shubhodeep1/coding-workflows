@@ -82,10 +82,12 @@ _CLAUDE_ENV_DROP = (
 	"TG_CHAT_ID",
 	"TG_ADMIN_CHAT_ID",
 )
-# The role's resolved engine (role_defaults.SOFT_ERROR_ANALYZER.engine,
-# AI_ENGINE_SOFT_ERROR_ANALYZER, AI_ENGINE) still decides: anything but
-# claude exits 75, so the documented rollback keeps the OpenRouter call
-# even when the job's pool step reports available=true.
+# The role's resolved engine (role_defaults.SOFT_ERROR_ANALYZER.engine in
+# the trusted claude_engine.json) still decides: anything but claude exits
+# 75, so the documented rollback keeps the OpenRouter call even when the
+# job's pool step reports available=true. AI_ENGINE_SOFT_ERROR_ANALYZER and
+# AI_ENGINE count only when the caller exports them; the release gate does
+# not forward those repository variables.
 _CLAUDE_RUN_SCRIPT = (
 	'source "$1/ai_engine.sh" && '
 	'{ [ "$(ai_engine_for_role SOFT_ERROR_ANALYZER)" = claude ] || exit 75; } && '
