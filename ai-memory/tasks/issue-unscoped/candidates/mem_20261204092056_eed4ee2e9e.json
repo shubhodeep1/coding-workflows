@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n(No findings reported.)\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"remove `ai:blocked` / `ai:waiting-on-dependency`, add `ai:engine-claude`, and post one comment so the normal pipeline triages the findings against current `main` (fix or close as not applicable).\" (Issue #10629, rule 2 \u2014 \"Findings on merged PRs\".)\n  expected_change_site: `.github/workflows/clarify.yml` \u2014 the `/reclarify` comment classification (the forced-reclarify detection at clarify.yml:826-832 and the automated-release exact-body shapes at clarify.yml:853-874), plus the standalone auto-decide gate at clarify.yml:2456.\n  confidence=5\n  flagged_by: [google_gemini-3_1-flash-lite, minimax_minimax-m3, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: The poller posts a comment beginning with `/reclarify` and ending with an `ai:issue-orphan-sweep` marker (`scripts/orchestrate_poll_process.sh:31214-31218`, `issue_orphan_sweep_apply` reroute case), line 826 (`_rc_first == /reclarify*`) sets `IS_FORCED_RECLARIFY=true` for any first-line `/reclarify`, lines 853-874 recognise only `ai:pr-dependency-released`, `ai:partial-delivery-restart` and `ai:reclarify-replay` and have no branch for the sweep marker, line 2456 skips `standalone_auto_decide` when `is_forced_reclarify == 'true'`, the orchestrator-managed auto-answer path at line 2692 is also skipped, `CLAUDE_HUMAN_ANSWER_REQUESTED=true` (line 2403) makes clarify wait for a human `/answer`, and no hunk in the PR DIFF or LAST RUN DIFF edits clarify.yml. Disagreement: anthropic_claude-sonnet-5_5 explicitly declined this gap. Its reasons: the comment still re-enters the normal pipeline, forced routing only affects follow-up questions, clarify.yml is outside `files_touched`, and the previous editor run deferred it (iss_a4544f38c5bc5970).\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- TASK_GAP\n  Requirement: \"post one comment so the normal pipeline triages the findings against current main (fix or close as not applicable).\"\n  Expected change site: .github/workflows/clarify.yml\n  Evidence of absence: The poller posts a /reclarify comment with an ai:issue-orphan-sweep marker, but the PR does not update clarify.yml to recognize this marker as a valid trigger for automated triaging. As a result, the pipeline will treat the /reclarify comment as human-forced and block automated triaging, failing the requirement for automated triage.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- TASK_GAP\n  Requirement: \"post one comment so the normal pipeline triages the findings against current main (fix or close as not applicable)\" (rule 2 of issue #10629).\n  Expected change site: `.github/workflows/clarify.yml` comment-routing branch (`clarify_route` step) and the auto-decide gate that follows it.\n  Evidence of absence: The poller posts `/reclarify` and, on a later line, `<!-- ai:issue-orphan-sweep:v1 rule=findings_parent_merged issue=<n> parent=<p> -->` (scripts/orchestrate_poll_process.sh in `issue_orphan_sweep_apply`'s reroute case). Line 826 (`_rc_first == /reclarify*`) marks ANY first-line `/reclarify` as `IS_FORCED_RECLARIFY=true`. Lines 853-874 recognise only `<!-- ai:pr-dependency-released:`, `<!-- ai:partial-delivery-restart:`, and `<!-- ai:reclarify-replay:v1 source=`. Line 2456 gates `standalone_auto_decide` on `is_forced_reclarify != 'true'`. The PR DIFF and LAST RUN DIFF contain no clarify.yml edit.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \"Post one comment so the normal pipeline triages the findings against current main (fix or close as not applicable).\"\n  Expected change site: `.github/workflows/clarify.yml` automated `/reclarify` classification and standalone auto-decide routing.\n  Evidence of absence: The poller posts a comment beginning with `/reclarify` and ending with an `ai:issue-orphan-sweep` marker (`scripts/orchestrate_poll_process.sh:31214-31218`). Clarify classifies a first-line `/reclarify` as forced at `.github/workflows/clarify.yml:819-832`. The automated-release classification does not check the sweep marker (`.github/workflows/clarify.yml:853-874`). Forced reclarifies are excluded from standalone auto-decide (`.github/workflows/clarify.yml:2455-2456`).\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- TASK_GAP\n  Requirement: \"remove `ai:blocked` / `ai:waiting-on-dependency`, add `ai:engine-claude`, and post one comment so the normal pipeline triages the findings against current `main` (fix or close as not applicable).\" (Issue #10629, rule 2 \u2014 \"Findings on merged PRs\".)\n  Expected change site: `.github/workflows/clarify.yml` \u2014 the `/reclarify` comment classification (the forced-reclarify detection at clarify.yml:826-832 and the automated-release exact-body shapes at clarify.yml:853-874), plus the standalone auto-decide gate at clarify.yml:2456.\n  Evidence of absence: The reroute comment (scripts/orchestrate_poll_process.sh, `issue_orphan_sweep_apply`, the `reroute` case) starts with `/reclarify` and carries the `<!-- ai:issue-orphan-sweep:v1 ... -->` marker. Line 826 sets `IS_FORCED_RECLARIFY=true`. Lines 853-874 never reset it for the sweep marker. The auto-decide `if` at line 2456 and the auto-answer path at line 2692 are skipped. `CLAUDE_HUMAN_ANSWER_REQUESTED=true` (line 2403) makes clarify wait for a human `/answer`. clarify.yml is untouched in the PR. The previous editor run deferred this as outside `files_touched`, but the issue contains no such deferral.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "9612917afad3faf39fbe48706d5893e7d5e212fc10eaa3e50ca2d03b8b1fe298",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10638,
+    "run_id": "47300098337",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47300098337",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261204092056_eed4ee2e9e",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10638,
+    "run_id": "47300098337"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-04T09:20:56Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
