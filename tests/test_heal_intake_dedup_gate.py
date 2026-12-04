@@ -377,6 +377,8 @@ def test_held_list_ignores_markers_with_a_bad_signature() -> None:
 	other_secret = _held_comment(12, payload, "b" * 64, first_held_at="2026-12-01T00:00:00Z", secret="another-secret")
 	tampered = dict(good, id=13, body=good["body"].replace("attempts=1", "attempts=9"))
 	not_last = dict(good, id=14, body=good["body"] + "\nmore text\n")
+	# A valid marker copied into another account's comment is not trusted.
+	foreign = dict(good, id=15, user={"login": "someone-else"})
 	with tempfile.TemporaryDirectory(prefix="heal-held-list-") as tmp_name:
 		tmp = Path(tmp_name)
 		(tmp / "scripts").mkdir()
@@ -386,7 +388,7 @@ def test_held_list_ignores_markers_with_a_bad_signature() -> None:
 		(tmp / "bin" / "gh").write_text(base.MOCK_GH, encoding="utf-8")
 		(tmp / "bin" / "gh").chmod(0o755)
 		state_file = tmp / "state.json"
-		state_file.write_text(json.dumps({"comments": {QUEUE_COMMENTS: [good, other_secret, tampered, not_last]}}), encoding="utf-8")
+		state_file.write_text(json.dumps({"comments": {QUEUE_COMMENTS: [good, other_secret, tampered, not_last, foreign]}}), encoding="utf-8")
 		env = {
 			"PATH": f"{tmp / 'bin'}:/usr/bin:/bin",
 			"HOME": str(tmp),
@@ -404,7 +406,7 @@ def test_held_list_ignores_markers_with_a_bad_signature() -> None:
 		entries = json.loads(out.read_text(encoding="utf-8"))
 		assert [entry["comment_id"] for entry in entries] == [11]
 		assert entries[0]["key"] == "a" * 64 and json.loads(entries[0]["payload"]) == payload
-		assert f"WORKFLOW_HEAL_QUEUE held_list outcome=ok entries=1 rejected=3 issue={QUEUE_ISSUE}" in result.stdout
+		assert f"WORKFLOW_HEAL_QUEUE held_list outcome=ok entries=1 rejected=4 issue={QUEUE_ISSUE}" in result.stdout
 		after = json.loads(state_file.read_text(encoding="utf-8"))
 		assert not after.get("comments_deleted")
 		assert (out.stat().st_mode & 0o777) == 0o600

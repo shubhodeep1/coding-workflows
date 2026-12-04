@@ -111,8 +111,10 @@ jobs:
     # 45 minutes of intake work plus up to HEAL_INTAKE_QUEUE_MAX_WAIT_SECONDS
     # (80 minutes) waiting for its turn in the report queue, plus up to 26
     # minutes of reproduction (WORKFLOW_HEAL_REPRODUCE_TIMEOUT_MINUTES, capped
-    # at 20 by the intake, and its 5.5-minute outer guard).
-    timeout-minutes: 156
+    # at 20 by the intake, and its 5.5-minute outer guard), plus up to 12
+    # minutes for the duplicate-issue gate (ISSUE_DEDUP_GATE_TIMEOUT_SECONDS,
+    # 600, and its 120-second outer guard) before the create or hold.
+    timeout-minutes: 168
     env:
       OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
       GH_TOKEN: ${{ secrets.GH_PAT }}
@@ -490,6 +492,7 @@ jobs:
       GITHUB_REPOSITORY: ${{ github.repository }}
       WORKFLOW_HEAL_ENABLED: ${{ vars.WORKFLOW_HEAL_ENABLED || 'true' }}
       HEAL_SCOPE_RECOVERY_ENABLED: ${{ vars.HEAL_SCOPE_RECOVERY_ENABLED || 'true' }}
+      HEAL_INTAKE_QUEUE_ENABLED: ${{ vars.HEAL_INTAKE_QUEUE_ENABLED || 'true' }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -504,9 +507,15 @@ jobs:
           echo "count=0" >> "$GITHUB_OUTPUT"
           RUNTIME_DIR="${RUNNER_TEMP}/workflow-heal-recovery-list" bash scripts/workflow_failure_heal_recovery_scan.sh --list-only
           # Held reports of the duplicate-issue gate; a failed list adds 0 (the
-          # next tick retries). The last `count=` line wins.
+          # next tick retries). The last `count=` line wins. With the report
+          # queue off (HEAL_INTAKE_QUEUE_ENABLED=false) recovery-scan shares the
+          # intake's concurrency group and would displace a pending intake run,
+          # so held reports then wait (they stay held) and add nothing.
           scan_count="$(sed -n 's/^count=\([0-9][0-9]*\)$/\1/p' "$GITHUB_OUTPUT" | tail -1)"
-          held_count="$({ bash scripts/workflow_failure_heal_queue.sh held-list || true; } | tee /dev/stderr | sed -n 's/^WORKFLOW_HEAL_QUEUE held_list outcome=ok entries=\([0-9][0-9]*\) .*/\1/p' | tail -1)"
+          held_count=0
+          if [ "${HEAL_INTAKE_QUEUE_ENABLED,,}" != "false" ]; then
+            held_count="$({ bash scripts/workflow_failure_heal_queue.sh held-list || true; } | tee /dev/stderr | sed -n 's/^WORKFLOW_HEAL_QUEUE held_list outcome=ok entries=\([0-9][0-9]*\) .*/\1/p' | tail -1)"
+          fi
           echo "count=$(( 10#${scan_count:-0} + 10#${held_count:-0} ))" >> "$GITHUB_OUTPUT"
 
   recovery-scan:
@@ -515,9 +524,12 @@ jobs:
     needs: recovery-candidates
     if: needs.recovery-candidates.outputs.count != '' && needs.recovery-candidates.outputs.count != '0'
     runs-on: ubuntu-26.04
-    # 95 minutes of scan work plus up to 80 minutes in the report queue, plus
-    # 2 held-report replays (HELD_REPLAY_MAX_PER_RUN) of up to 45 minutes each.
-    timeout-minutes: 265
+    # 95 minutes of scan work plus up to 80 minutes in the report queue. The
+    # held-report replays (at most 2) start only while the queue ticket stays
+    # inside its 180-minute lease for one more worst-case replay (83 minutes:
+    # 45 work, 26 reproduction, 12 gate), so the job ends inside the lease;
+    # 15 minutes cover setup and release.
+    timeout-minutes: 190
     concurrency:
       group: ${{ vars.HEAL_INTAKE_QUEUE_ENABLED != 'false' && format('workflow-failure-heal-recovery-scan-{0}', github.run_id) || 'workflow-failure-heal-intake' }}
       cancel-in-progress: false

@@ -5091,12 +5091,15 @@ _heal_dedup_gate_failing_sha()
 # held-replay of this fingerprint (the env comes from a verified held marker).
 _heal_dedup_gate_candidate()
 {
-	local cand_repo="$1" cand_title="$2" cand_body_file="$3" cand_sha="$4" cand_out="$5"
+	local cand_repo="$1" cand_title="$2" cand_body_file="$3" cand_sha="$4" cand_out="$5" cand_rc=0
 	python3 -I -B -c '
 import json, re, sys
 repo, title, body_path, sha, issues_path, summaries_path, out_path, key, held_key, held_at = sys.argv[1:11]
 with open(body_path, encoding="utf-8", errors="replace") as handle:
-	body = handle.read().encode("utf-8")[:12000].decode("utf-8", "ignore")
+	body_bytes = handle.read().encode("utf-8")
+body = body_bytes[:12000].decode("utf-8", "ignore")
+if len(body_bytes) > 12000:
+	print(f"WORKFLOW_HEAL dedup_gate candidate_truncated key={key} bytes={len(body_bytes)} kept=12000", file=sys.stderr)
 def load(path):
 	try:
 		with open(path, encoding="utf-8") as handle:
@@ -5125,7 +5128,10 @@ while len(json.dumps(candidate, ensure_ascii=False).encode("utf-8")) > 30000 and
 with open(out_path, "w", encoding="utf-8") as handle:
 	json.dump([candidate], handle, ensure_ascii=False)
 ' "${cand_repo}" "${cand_title}" "${cand_body_file}" "${cand_sha}" "${ISSUES_FILE:-/dev/null}" "${SUMMARIES_FILE:-/dev/null}" "${cand_out}" "${FP}" \
-		"${ISSUE_DEDUP_GATE_HELD_KEY:-}" "${ISSUE_DEDUP_GATE_HELD_FIRST_AT:-}" 2>/dev/null
+		"${ISSUE_DEDUP_GATE_HELD_KEY:-}" "${ISSUE_DEDUP_GATE_HELD_FIRST_AT:-}" 2>"${cand_out}.stderr" || cand_rc=$?
+	grep -E '^WORKFLOW_HEAL dedup_gate candidate_truncated ' "${cand_out}.stderr" 2>/dev/null || true
+	rm -f "${cand_out}.stderr"
+	return "${cand_rc}"
 }
 
 # Runs the gate and sets HEAL_DEDUP_GATE_*. The output is untrusted: only a
@@ -5336,6 +5342,15 @@ _heal_dedup_gate_apply()
 					return 0
 					;;
 			esac
+			if [ "${gate_repo,,}" != "${SELF_REPO,,}" ]; then
+				# Never held either: the held comment carries the raw report and
+				# lives on this repository's queue issue, so a consumer
+				# repository's report would be published here. Opened unchecked.
+				HEAL_DEDUP_GATE_NOTE="- **Duplicate gate:** unavailable for 0h; opened unchecked."
+				printf '\n%s\n' "${HEAL_DEDUP_GATE_NOTE}" >> "${gate_body_file}"
+				_heal_dedup_gate_log create hold_not_replayable "reason=consumer_repository"
+				return 0
+			fi
 			if [ -f "${HEAL_DEDUP_GATE_QUEUE_SCRIPT}" ] \
 				&& bash "${HEAL_DEDUP_GATE_QUEUE_SCRIPT}" held-upsert --key "${FP}" --payload-file "${PAYLOAD_RAW_FILE}"; then
 				if [ "${ISSUE_DEDUP_GATE_HELD_KEY:-}" != "${FP}" ]; then
