@@ -5,13 +5,28 @@
   "entry_id": "processed_command_10643_7402592448_approved",
   "issue_number": 10643,
   "metadata": {
+    "branch": "ai/issue-10643",
+    "changed_files": [
+      ".claude/commands/deploy-activate.md",
+      ".claude/commands/verify-activation.md",
+      "README.md",
+      "changelog.d/10643-activation-log-on-hold.md",
+      "tests/test_deploy_activate_command.py",
+      "workflow-templates/.claude/commands/deploy-activate.md",
+      "workflow-templates/.claude/commands/verify-activation.md"
+    ],
+    "issue_number": 10643,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/10643",
+    "pr_number": 10651,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/10651",
+    "run_attempt": "1",
+    "run_id": "47275395619",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/47275395619"
   },
   "run_attempt": 1,
   "run_id": "47275395619",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-04T05:47:47Z",
+  "status": "completed",
+  "timestamp": "2026-12-04T06:26:19Z",
   "workflow": "implement"
 }
