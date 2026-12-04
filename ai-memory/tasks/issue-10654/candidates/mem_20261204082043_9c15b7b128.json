@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":10654,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/10654\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/10657\",\"pr_number\":10657,\"branch\":\"ai/issue-10654\",\"run_id\":\"47288057948\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/47288057948\",\"changed_files\":[\"README.md\",\"changelog.d/10654-audit-hold-out-of-window.md\",\"scripts/unblock_scan.py\",\"tests/test_unblock_scan.py\"]}",
+  "fingerprint": "b6fa01bf99c57abad54934f8620a33f59c221a517a0bcf24b6bc89edb2e2a6c3",
+  "lineage": {
+    "issue_number": 10654,
+    "parent_ids": [],
+    "pr_number": 10657,
+    "run_id": "47288057948",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47288057948",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/10657"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261204082043_9c15b7b128",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10654,
+    "level": "run",
+    "pr_number": 10657,
+    "run_id": "47288057948"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #10654: https://github.com/shubhodeep1/coding-workflows/pull/10657",
+  "timestamps": {
+    "created_at": "2026-12-04T08:20:43Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
