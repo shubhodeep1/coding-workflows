@@ -5,13 +5,30 @@
   "entry_id": "processed_command_10640_7402235799_approved",
   "issue_number": 10640,
   "metadata": {
+    "branch": "ai/issue-10640",
+    "changed_files": [
+      ".github/workflows/issue_pr_status.yml",
+      ".github/workflows/orchestrate_poll.yml",
+      "README.md",
+      "agents.d/10640-activation-gap-dedup.md",
+      "changelog.d/10640-activation-gap-dedup.md",
+      "prompts/_templates/mode-activation-verify.txt",
+      "prompts/mode-activation-verify.txt",
+      "scripts/activation_verify.sh",
+      "tests/test_activation_verify.py"
+    ],
+    "issue_number": 10640,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/10640",
+    "pr_number": 10650,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/10650",
+    "run_attempt": "1",
+    "run_id": "47272850950",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/47272850950"
   },
   "run_attempt": 1,
   "run_id": "47272850950",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-04T05:27:12Z",
+  "status": "completed",
+  "timestamp": "2026-12-04T06:13:04Z",
   "workflow": "implement"
 }
