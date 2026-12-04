@@ -1,0 +1,17 @@
+{
+  "discovered_at": "2026-12-04T11:30:39Z",
+  "issue_number": 10654,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 001 as out-of-scope; anchor=.github/workflows/review_autofix.yml:3410; cited_path=.github/workflows/review_autofix.yml; files_touched=README.md, changelog.d/10654-audit-hold-out-of-window.md, scripts/unblock_scan.py, tests/test_unblock_scan.py.",
+  "phase": "review_autofix",
+  "pr_number": 10657,
+  "record_id": "lesson_20261204113039_2d5df0c54b",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    ".github/workflows/review_autofix.yml",
+    "README.md",
+    "changelog.d/10654-audit-hold-out-of-window.md",
+    "scripts/unblock_scan.py",
+    "tests/test_unblock_scan.py"
+  ]
+}
