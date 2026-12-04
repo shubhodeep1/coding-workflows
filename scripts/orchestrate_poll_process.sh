@@ -34878,6 +34878,12 @@ _stall_open_pr_progress_state() {
           else null end' 2>/dev/null || echo "null")"
       [ -n "${_sop_runs}" ] || _sop_runs="null"
     fi
+    # A failed read, or a body without a check_runs array, still fails open
+    # (gate unknown), but leaves one stderr trace so it is not mistaken for a
+    # green head (the unblock judge logs op=linked_pr_gate outcome=read_failed).
+    if [ "${_sop_runs}" = "null" ]; then
+      echo "STALL_OPEN_PR_PROGRESS issue=${_sop_issue} sha=${_sop_sha} op=check_runs_read outcome=read_failed gate=unknown" >&2
+    fi
     # #9212 supersede: a re-dispatched review's own `review / gate` attaches
     # to the default branch, not the head, so a gate that failed once on an
     # unchanged head would read `failing` forever even after a later review
@@ -35333,7 +35339,7 @@ recover_stalled_issue() {
         local _opr_last_activity="${STALL_OPEN_PR_LAST_ACTIVITY:-unknown}"
         [ -n "${_opr_last_activity}" ] || _opr_last_activity="unknown"
         if [ "${_opr_pr_state}" = "progressing" ]; then
-          echo "STALL_SKIP issue=${issue_num} reason=open_linked_pr pr=${_lpr_num} phase=${phase} action=${action} pr_state=progressing"
+          echo "STALL_SKIP issue=${issue_num} reason=open_linked_pr pr=${_lpr_num} phase=${phase} action=${action} pr_state=progressing gate=${_opr_gate}"
           add_healing_note "Issue #${issue_num}: skipped early-phase stall recovery '${action}' (phase=${phase}) — open linked PR #${_lpr_num} already exists (pr_state=progressing)"
           STALL_HEALING_CHANGED=true
           tg_notify "Stall recovery: skipped '${action}' for issue #${issue_num} (phase=${phase}) because open linked PR #${_lpr_num} already exists."$'\n'"Issue: $(_gh_url "issues/${issue_num}")"$'\n'"PR: $(_gh_url "pull/${_lpr_num}")" "DEBUG"

@@ -37097,7 +37097,8 @@ def _opr_iso(hours_ago: float) -> str:
 
 def _opr_gate(conclusion: str) -> dict:
 	# The review gate is the `review / gate` check-run (pr_checks_lib.sh); the
-	# fake serves it from the check_name-filtered check-runs read. An older
+	# fake serves it from the `filter=latest` check-runs read (the
+	# 'stall_check_runs' arm of parse_api). An older
 	# run with the opposite conclusion checks that the newest run wins.
 	older = "success" if conclusion != "success" else "failure"
 	return {"total_count": 2, "check_runs": [
@@ -37165,7 +37166,7 @@ def _opr_dispatches(result: dict) -> list[dict]:
 def test_open_linked_pr_progressing_skips_without_count():
 	result = _opr_run(_opr_state(), gate="success", updated_hours_ago=1)
 	assert (
-		f"STALL_SKIP issue=10 reason=open_linked_pr pr={_OPR_PR_NUM} phase=ai:awaiting-approval action=auto_approve pr_state=progressing"
+		f"STALL_SKIP issue=10 reason=open_linked_pr pr={_OPR_PR_NUM} phase=ai:awaiting-approval action=auto_approve pr_state=progressing gate=success"
 		in result["stdout"]
 	), result["stdout"][-4000:]
 	assert "reason=open_pr_not_progressing" not in result["stdout"]

@@ -7152,6 +7152,19 @@ def test_unblock_linked_open_pr_context_red_required_ci_and_gate_supersede(tmp_p
 	assert state["gate_status_lookups"] == ["repos/o/r/commits/" + "b" * 40 + "/statuses"]
 
 
+def test_unblock_linked_open_pr_required_checks_fallback_matches_library_default() -> None:
+	# Issue #10641 review: unblock_judge.sh does not source pr_checks_lib.sh on
+	# this path, so its fallback literal is the required set the unblock judge
+	# uses. Pin it to the library default so the stall judge and the unblock
+	# judge cannot classify the same head differently after a default change.
+	lib_text = (ROOT / "scripts" / "pr_checks_lib.sh").read_text(encoding="utf-8")
+	judge_text = (ROOT / "scripts" / "unblock_judge.sh").read_text(encoding="utf-8")
+	lib_m = re.search(r'ORCH_FINAL_MERGE_REQUIRED_CHECKS_DEFAULT:=([^}]*)\}', lib_text)
+	judge_m = re.search(r'ORCH_FINAL_MERGE_REQUIRED_CHECKS_DEFAULT:-([^}]*)\}\}', judge_text)
+	assert lib_m and judge_m
+	assert judge_m.group(1) == lib_m.group(1)
+
+
 def test_unblock_linked_open_pr_status_read_failure_gives_unknown_gate(tmp_path: Path) -> None:
 	if not shutil.which("jq"):
 		pytest.skip("jq is required for the unblock judge fixture")
