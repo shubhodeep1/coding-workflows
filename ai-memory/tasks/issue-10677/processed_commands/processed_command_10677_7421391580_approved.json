@@ -5,13 +5,32 @@
   "entry_id": "processed_command_10677_7421391580_approved",
   "issue_number": 10677,
   "metadata": {
+    "branch": "ai/issue-10677",
+    "changed_files": [
+      ".github/workflows/ci.yml",
+      ".github/workflows/workflow-failure-heal-intake.yml",
+      "README.md",
+      "agents.d/issue-dedup-gate-p2-heal-intake.md",
+      "changelog.d/issue-dedup-gate-p2-heal-intake.md",
+      "scripts/workflow_failure_heal_intake.sh",
+      "scripts/workflow_failure_heal_queue.sh",
+      "tests/fixtures/issue_dedup_gate/heal_9861_9865.json",
+      "tests/test_claude_engine_utility_roles.py",
+      "tests/test_heal_intake_dedup_gate.py",
+      "tests/test_workflow_failure_heal_queue.py"
+    ],
+    "issue_number": 10677,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/10677",
+    "pr_number": 10688,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/10688",
+    "run_attempt": "1",
+    "run_id": "47404785720",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/47404785720"
   },
   "run_attempt": 1,
   "run_id": "47404785720",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-04T19:14:04Z",
+  "status": "completed",
+  "timestamp": "2026-12-04T20:42:16Z",
   "workflow": "implement"
 }
