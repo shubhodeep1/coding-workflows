@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.9,
+  "details": "Implementation Plan\n\n## Implementation plan for issue #10619 (`canary-a`)\n\nPlanning ref: `018655a332e9a53b7c2950f81d4b7307d2d9abff`, branch `orchestrator/project-10618`. Integration branch mismatch: false.\n\n## Files likely to change\n- `tests/e2e_smoke_canary.txt`\n\n## Acceptance\nACCEPTANCE: test tests/test_e2e_editor_smoke_canary.py\nACCEPTANCE: post-merge none: this canary file only affects the smoke-project tests, and no workflow runs after merge that would check it\n\n## Functions or modules to implement\nNone. This is a data-only edit. Today the file has two lines: `status: ok` and `decompose-run: 41445772297`, each ending in a newline. Change line 2 to `decompose-run: 47237174709` and leave line 1 as it is. The file keeps two lines, ends with one final newline, and has no trailing whitespace.\n\n## Data structures affected\nOnly the two-line canary text file.\n\n## API or interface changes\nNone.\n\n## Decisions\n### D1 \u2014 Change only the canary file\n- Chosen: edit only `tests/e2e_smoke_canary.txt`.\n- Alternatives considered: also edit the test files the decomposition lists as expected.\n- Why: none of those test files contains `decompose-run` or the old run ID, so no test pins the value. The issue also says to modify only this file.\n\n## Security considerations\nNo trust boundaries, endpoints, credentials or external input are involved.\n\n## Potential risks or edge cases\n- Do not touch `tests/e2e_smoke_canary_b.txt`, which a sibling issue edits in parallel.\n- Conflict noted: the issue's advisory list of expected files names 12 test files. A search of the test files found no reference to `decompose-run` or to the old run ID, so none of them need to change. Following the issue's scope rule, they stay untouched.\n\n## Testing considerations\n- `head -n 1 tests/e2e_smoke_canary.txt` should print `status: ok`.\n- `sed -n '2p' tests/e2e_smoke_canary.txt` should print `decompose-run: 47237174709`.\n- `git diff --stat` should show changes only to `tests/e2e_smoke_canary.txt`.\n- Run `tests/test_e2e_editor_smoke_canary.py`.\n\nScope-mode: Hold Scope\nReuse-audit: extends tests/e2e_smoke_canary.txt\nScope-mode justification: The issue fully specifies a one-line edit to one file, and no test pins the old value, so holding the scope to that file is both complete and minimal.\n\nPLAN_SELF_CHECK: PASS\nSTATUS: CLEAR\nTo proceed reply:\n\n/approved\n\nTo restart clarification reply:\n\n/reclarify\n\n<!-- AI_ACCEPTANCE_V1 {\"checks\":[],\"errors\":[],\"post_merge\":null,\"post_merge_none\":\"this canary file only affects the smoke-project tests, and no workflow runs after merge that would check it\",\"schema\":\"acceptance.v1\",\"source\":\"plan\",\"state\":\"valid\",\"tests\":[{\"name\":\"\",\"path\":\"tests/test_e2e_editor_smoke_canary.py\",\"red_on_base\":false}]} -->\n<!-- ai:plan-proposal:v1 -->",
+  "fingerprint": "488b34d866e87dac65c385a11e0e7511dd413f35908329ed95c06fc392489f0a",
+  "lineage": {
+    "issue_number": 10619,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "47239516477",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47239516477",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10619"
+    ],
+    "workflow": "plan"
+  },
+  "record_id": "mem_20261204010713_0b407c6865",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10619,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "47239516477"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation plan posted for issue #10619",
+  "timestamps": {
+    "created_at": "2026-12-04T01:07:13Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
