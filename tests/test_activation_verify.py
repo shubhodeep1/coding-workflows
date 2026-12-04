@@ -1440,6 +1440,7 @@ def test_open_fix_issue_from_the_same_source_is_reused_without_notes(tmp_path: P
 	({"FAKE_GH_FAIL_OPEN_FIX_SEARCH": "1"}, None, "lookup_failed"),
 	({}, {"total_count": 101, "items": []}, "truncated"),
 	({}, {"items": "x"}, "parse_failed"),
+	({}, {"total_count": 1, "incomplete_results": True, "items": [_open_fix_item(876, LEGACY_CUTOVER_BODY)]}, "truncated"),
 ])
 def test_open_fix_listing_failure_falls_back_to_per_source(tmp_path: Path, env_extra: dict, open_fix_search: dict | None, reason: str) -> None:
 	result, state = _verify(tmp_path, _gap_verdict(GAP_CUTOVER), env_extra=env_extra, open_fix_search=open_fix_search)
@@ -1449,6 +1450,30 @@ def test_open_fix_listing_failure_falls_back_to_per_source(tmp_path: Path, env_e
 	assert len(fix_issue) == 1
 	assert fix_issue[0]["body"].split("\n")[:2] == ["<!-- ai:activation-fix:v1 source=pr-42 -->", "## Activation gaps"]
 	assert "op=gap_dedup" not in result.stdout
+
+
+def test_shared_runbook_path_alone_does_not_hold_an_unrelated_gap(tmp_path: Path) -> None:
+	# The holder issue tracks "Runbook step 7 missing" on the same runbook path.
+	holder_body = ("<!-- ai:activation-fix:v1 source=pr-30 -->\n## Activation gaps\n\n- **Runbook step 7 missing**\n"
+		"  Evidence: docs/runbooks/ops-runbook.md:7\n  Fix: Add step 7")
+	unrelated = {"kind": "code", "title": "Runbook rollback section stale", "evidence": "docs/runbooks/ops-runbook.md:40", "fix": "Update rollback"}
+	result, state = _verify(tmp_path, _gap_verdict(unrelated), open_fix_search=_open_fix_search(_open_fix_item(876, holder_body)))
+	fix_issue = _fix_issues(state)
+	assert len(fix_issue) == 1 and "Runbook rollback section stale" in fix_issue[0]["body"]
+	assert _notes(state, 876) == []
+	assert "op=gap_dedup held=0 new=1" in result.stdout
+	assert "already tracked" not in state["comments"][-1]["body"]
+
+
+def test_holder_beyond_the_first_fifty_open_fix_issues_still_holds_its_gap(tmp_path: Path) -> None:
+	fillers = [_open_fix_item(100 + index, f"<!-- ai:activation-fix:v1 source=pr-{100 + index} -->\n## Activation gaps\n\n- **Other gap {index}**\n  Evidence: e\n  Fix: f")
+		for index in range(59)]
+	result, state = _verify(tmp_path, _gap_verdict(GAP_CUTOVER),
+		open_fix_search=_open_fix_search(*fillers, _open_fix_item(990, LEGACY_CUTOVER_BODY)))
+	assert _fix_issues(state) == []
+	assert "outcome=fix_issue_reused reason=gap_already_open issue=990" in result.stdout
+	assert len(_notes(state, 990)) == 1
+	assert len(_context(tmp_path)["open_activation_fix_gaps"]) == 50
 
 
 def test_workflows_forward_the_gap_dedup_switch() -> None:

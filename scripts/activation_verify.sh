@@ -132,8 +132,11 @@
 # (checked first, so a re-run posts it once), and its verdict line says
 # "already tracked in #N". Only new gaps open an issue; when all are held no
 # issue is created and the per-source search is skipped. A failed, unparsable
-# or truncated listing keeps the per-source path unchanged. API budget with
-# the switch on: +1 search per run, and per holder one paginated comment
+# or truncated (over 100, or incomplete_results) listing keeps the per-source
+# path unchanged. A runbook-path key never holds a gap on its own. API budget
+# with the switch on: +1 search per run (the per-source search still runs
+# before a create, because only it sees this source's closed fix issue), and
+# per holder one paginated comment
 # listing and at most one comment. Logs: op=gap_dedup held= new= issue=,
 # outcome=fix_issue_reused reason=gap_already_open issue=,
 # op=gap_note issue= outcome=posted|already_posted|lookup_failed|post_failed,
@@ -511,8 +514,9 @@ activation_find_posted_verdict_comment()
 # A gap key is `t` + sha12 of the lower-cased, whitespace-collapsed title, plus
 # `p` + sha12 of each `*_OPERATOR_STEP` placeholder in the title, evidence or
 # fix (at most 3), plus, only when no placeholder is named, `r` + sha12 of each
-# lower-cased runbook path (at most 3). A gap is held when any key matches an
-# open issue's key; its holder is the lowest-numbered such issue.
+# lower-cased runbook path (at most 3). A gap is held when any title or
+# placeholder key matches an open issue's key (runbook keys are recorded but
+# never hold a gap on their own); its holder is the lowest-numbered such issue.
 activation_gap_dedup_helper()
 {
 	python3 -I -B - "$@" <<'PY'
@@ -580,7 +584,9 @@ elif mode == "listing":
 	except (OSError, ValueError):
 		print(json.dumps({"status": "parse_failed", "issues": []}))
 		sys.exit(0)
-	if response["total_count"] > 100:
+	if response["total_count"] > 100 or response.get("incomplete_results") is True:
+		# A partial search page could leave out a holder, so a held gap would
+		# look new: treat it as truncated and keep the per-source path.
 		print(json.dumps({"status": "truncated", "issues": []}))
 		sys.exit(0)
 	issues = {}
@@ -607,7 +613,10 @@ elif mode == "listing":
 				if gap_key not in keys:
 					keys.append(gap_key)
 		issues[number] = {"number": number, "source": source_match.group(1), "keys": keys, "titles": titles}
-	listed = [issues[number] for number in sorted(issues)][:MAX_ISSUES]
+	# Split mode reads every listed issue (a dropped holder would make its gap
+	# look new); the MAX_ISSUES (50) cap applies only to the model context
+	# (`.issues[:50]` in activation_main).
+	listed = [issues[number] for number in sorted(issues)]
 	print(json.dumps({"status": "ok", "issues": listed}))
 elif mode == "split":
 	verdict = json.load(open(sys.argv[2], encoding="utf-8"))
@@ -624,7 +633,10 @@ elif mode == "split":
 	for index, gap in enumerate(verdict["gaps"]):
 		if gap.get("kind") != "code" or gap.get("open_pr") is not None or gap.get("release_pending"):
 			continue
-		matches = [key_holder[gap_key] for gap_key in gap.get("gap_keys", []) if gap_key in key_holder]
+		# A bare runbook-path key (`r`) never holds a gap on its own: unrelated
+		# gaps often cite the same runbook, and a false hold would leave the
+		# second gap in no fix issue. Only title (`t`) and placeholder (`p`) keys hold.
+		matches = [key_holder[gap_key] for gap_key in gap.get("gap_keys", []) if gap_key in key_holder and not gap_key.startswith("r")]
 		if matches:
 			holder = min(matches)
 			held.append({"index": index, "issue": holder, "title": gap.get("title", "")})
@@ -841,7 +853,7 @@ activation_main()
 		activation_gap_listing_file="${RUNTIME_DIR}/activation_open_fix_issues.json"
 		activation_open_fix_issues_json > "${activation_gap_listing_file}"
 		activation_gap_context_file="${RUNTIME_DIR}/activation_open_fix_gaps.json"
-		if jq -c '{open_activation_fix_gaps: [.issues[] | {issue: .number, titles}]}' "${activation_gap_listing_file}" > "${activation_gap_context_file}" 2>/dev/null \
+		if jq -c '{open_activation_fix_gaps: [.issues[:50][] | {issue: .number, titles}]}' "${activation_gap_listing_file}" > "${activation_gap_context_file}" 2>/dev/null \
 			&& jq --slurpfile extra "${activation_gap_context_file}" '. + $extra[0]' "${context_file}" > "${activation_context_tmp}" 2>/dev/null; then
 			mv -f "${activation_context_tmp}" "${context_file}"
 		else
@@ -971,6 +983,11 @@ activation_main()
 		if [ -n "${activation_gap_same_source}" ]; then
 			# This source's own fix issue is still open: reuse it, as before.
 			activation_log "mode=${mode} item=${item} outcome=fix_issue_reused"
+			if [ "${activation_gap_new_count}" -gt 0 ]; then
+				# As on the per-source path, gaps the open issue does not list are
+				# not added to it; log them so the drop is visible.
+				activation_log "mode=${mode} item=${item} op=gap_dedup outcome=same_source_reused new=${activation_gap_new_count} issue=${activation_gap_same_source}"
+			fi
 			activation_gap_held_map="{}"
 		elif [ "${activation_gap_new_count}" -eq 0 ]; then
 			activation_gap_holder="$(printf '%s' "${activation_gap_split_json}" | jq '[.held[].issue] | min')"
@@ -980,7 +997,9 @@ activation_main()
 		else
 			activation_gap_post_notes="true"
 			# The per-source search still runs before a create: it also finds this
-			# source's fix issue when that issue is already closed.
+			# source's fix issue when that issue is already closed (the `is:open`
+			# listing cannot see it), so a re-run after a failed verdict comment
+			# does not file the same source twice. This is the one extra search.
 			activation_fix_lookup_rc=0
 			activation_lookup_fix_issue "${key}" || activation_fix_lookup_rc=$?
 			if [ "${activation_fix_lookup_rc}" -eq 2 ]; then
@@ -1015,6 +1034,8 @@ activation_main()
 				if [ "${activation_fix_recheck_rc}" -ne 0 ]; then
 					echo "::warning::Could not open the activation-fix issue for ${key}."
 					activation_log "mode=${mode} item=${item} outcome=skip reason=fix_issue_failed"
+					# The verdict comment is not posted either, so a re-run posts the notes.
+					[ "${activation_gap_held_count}" -gt 0 ] && activation_log "mode=${mode} item=${item} op=gap_note outcome=skipped reason=fix_issue_failed held=${activation_gap_held_count}"
 					_activation_tg_send "Activation ${verdict}: ${REPOSITORY} ${item_label} has ${activation_gap_new_count} code gap(s), but the fix issue could not be opened; nothing will implement them until verification is re-run." "WARNING"
 					return 0
 				fi
