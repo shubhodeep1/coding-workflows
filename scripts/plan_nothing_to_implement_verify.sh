@@ -23,7 +23,8 @@
 #   5. Every listed test must be not_reproduced/passes_at_failing_sha.
 #      When the only non-passing tests are not_reproduced/pre_existing (no
 #      unverified or timeout test), it ends blocked reason=env_red (#10720).
-#      Failed and timeout notes carry the detail, e.g. "(failed: regression)".
+#      Failed notes carry the detail, e.g. "(failed: regression)"; timeout
+#      notes have no detail token and stay "(timeout)".
 #   6. On pass: marker comment, close as completed, then the label swap (as
 #      implement.yml Guard 0), delete the progress comment. No Telegram page.
 #
