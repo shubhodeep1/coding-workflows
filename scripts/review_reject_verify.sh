@@ -149,40 +149,90 @@ def first_value(mapping: dict[str, list[str]], key: str) -> str:
 	return values[0] if values else ""
 
 
+def _files_touched_fence_mask(lines: list[str]) -> list[bool]:
+	# One flag per line: True when the line is a fence delimiter or sits inside
+	# a fenced code block (three or more backticks or tildes; the closer is a
+	# later line of only the same character, at least as long as the opener).
+	# An opener with no matching closer masks nothing, so a stray fence cannot
+	# hide a grant block appended after it (#10689).
+	fenced = [False] * len(lines)
+	# Smallest opener length per fence character already known to have no
+	# closer after an earlier line; a later opener at least that long has none
+	# either, which keeps the scan linear in the body size.
+	unclosed_from: dict[str, int] = {}
+	idx = 0
+	while idx < len(lines):
+		opener = re.match(r"^(`{3,}|~{3,})", lines[idx].strip())
+		if not opener:
+			idx += 1
+			continue
+		fence = opener.group(1)
+		fence_char = fence[0]
+		if len(fence) >= unclosed_from.get(fence_char, len(fence) + 1):
+			idx += 1
+			continue
+		close_idx = None
+		for later in range(idx + 1, len(lines)):
+			candidate = lines[later].strip()
+			if len(candidate) >= len(fence) and candidate == fence_char * len(candidate):
+				close_idx = later
+				break
+		if close_idx is None:
+			unclosed_from[fence_char] = len(fence)
+			idx += 1
+			continue
+		for masked in range(idx, close_idx + 1):
+			fenced[masked] = True
+		idx = close_idx + 1
+	return fenced
+
+
 def extract_files_touched(text: str) -> list[str] | None:
 	lines = text.splitlines()
-	for idx, raw in enumerate(lines):
-		stripped = raw.strip()
-		if stripped not in {"files_touched:", "- files_touched:"}:
-			continue
-		base_indent = len(raw) - len(raw.lstrip(" "))
-		# YAML also lets a bare `files_touched:` key keep its list at the
-		# key's own indent (`- path` lines flush with the key, as the
-		# orchestrator judge wrote #7296). The first entry fixes the indent:
-		# a flush list continues only with flush entries.
-		flush_allowed = stripped == "files_touched:"
-		flush: bool | None = None
-		entries: list[str] = []
-		for candidate in lines[idx + 1 :]:
-			if not candidate.strip():
-				if entries:
-					break
+	fenced = _files_touched_fence_mask(lines)
+	# Keys inside fenced code are quoted examples, not grants. The first block
+	# after the first unfenced pipeline plan-grant marker wins; with none after
+	# it, the first unfenced block anywhere does (#10689).
+	grant_marker = "<!-- ai:pipeline-plan-grant:v1 -->"
+	starts = [0]
+	for marker_idx, marker_line in enumerate(lines):
+		if not fenced[marker_idx] and marker_line.strip() == grant_marker:
+			starts = [marker_idx + 1, 0]
+			break
+	for start in starts:
+		for idx in range(start, len(lines)):
+			raw = lines[idx]
+			stripped = raw.strip()
+			if fenced[idx] or stripped not in {"files_touched:", "- files_touched:"}:
 				continue
-			indent = len(candidate) - len(candidate.lstrip(" "))
-			if flush is None:
-				flush = flush_allowed and indent == base_indent
-			if flush:
-				if indent != base_indent:
+			base_indent = len(raw) - len(raw.lstrip(" "))
+			# YAML also lets a bare `files_touched:` key keep its list at the
+			# key's own indent (`- path` lines flush with the key, as the
+			# orchestrator judge wrote #7296). The first entry fixes the indent:
+			# a flush list continues only with flush entries.
+			flush_allowed = stripped == "files_touched:"
+			flush: bool | None = None
+			entries: list[str] = []
+			for candidate in lines[idx + 1 :]:
+				if not candidate.strip():
+					if entries:
+						break
+					continue
+				indent = len(candidate) - len(candidate.lstrip(" "))
+				if flush is None:
+					flush = flush_allowed and indent == base_indent
+				if flush:
+					if indent != base_indent:
+						break
+				elif indent <= base_indent:
 					break
-			elif indent <= base_indent:
-				break
-			match = re.match(r"^\s*-\s+(.+?)\s*$", candidate)
-			if not match:
-				break
-			entry = match.group(1).strip()
-			if entry:
-				entries.append(entry)
-		return entries or None
+				match = re.match(r"^\s*-\s+(.+?)\s*$", candidate)
+				if not match:
+					break
+				entry = match.group(1).strip()
+				if entry:
+					entries.append(entry)
+			return entries or None
 	return None
 
 
