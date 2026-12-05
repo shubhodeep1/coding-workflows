@@ -2031,7 +2031,7 @@ classify_review_tier() {
         case "${paths_state}" in
           available)
             # lite (one reviewer): any diff up to lite_loc that touches no
-            # protected path. standard (four reviewers): any diff up to
+            # protected path. standard (four reviewers, capped at the panel size): any diff up to
             # standard_loc, in any folder, including small protected diffs.
             if [ "${protected}" != "true" ] && [ "${REVIEW_TIER_LOC}" -le "${lite_loc}" ]; then
               REVIEW_TIER="lite"
@@ -6489,7 +6489,7 @@ if [ "${TWO_PASS_ENABLED}" = "true" ]; then
   # "primary review target" — most recent AI-generated changes).
   #
   # Both PASS2_REASONING_SMALL and PASS2_REASONING_LARGE fall back to
-  # xhigh here (reviewer slots, including openai/gpt-6-luna, sit outside the
+  # xhigh here (reviewer slots, including openai/gpt-6.2-astra, sit outside the
   # gpt-6-sol editor `high` default), so the size gate is a no-op at script-default settings. The gate structure is retained so
   # operators can override REVIEWER_PASS2_REASONING_SMALL and/or
   # REVIEWER_PASS2_REASONING_LARGE per-repo to differentiate small vs

@@ -209,7 +209,7 @@ env:
   REVIEWER_PASS2_REASONING_LARGE: ${{ vars.REVIEWER_PASS2_REASONING_LARGE || 'xhigh' }}
   # Review tiers (scripts/review_run_reviewers.sh classify_review_tier): a diff
   # of <= REVIEW_TIER_LITE_MAX_LOC lines touching no protected path gets one
-  # reviewer, any diff of <= REVIEW_TIER_STANDARD_MAX_LOC lines gets four, the
+  # reviewer, any diff of <= REVIEW_TIER_STANDARD_MAX_LOC lines gets four (capped at the panel size), the
   # rest the full panel. With both slug variables empty (the default), the
   # lite and standard tiers draw their reviewers at random from the whole
   # REVIEWER_MODELS panel, seeded by the PR number, so a PR keeps the same
