@@ -1534,6 +1534,7 @@ _triage_dedup_gate_hold()
 	local triage_hold_title="$1" triage_hold_body="$2" triage_hold_comments="${TRIAGE_DEDUP_GATE_DIR}/pr_comments.ndjson"
 	local triage_hold_existing="" triage_hold_age="" triage_hold_file="${TRIAGE_DEDUP_GATE_DIR}/pending_comment.md"
 	local triage_hold_now="" triage_hold_max="${ISSUE_DEDUP_GATE_MAX_HOLD_HOURS:-6}"
+	local triage_hold_existing_id="" triage_hold_sha_file="${TRIAGE_DEDUP_GATE_DIR}/pending_sha_update.md"
 	[[ "${triage_hold_max}" =~ ^[0-9]{1,3}(\.[0-9]{1,2})?$ ]] || triage_hold_max=6
 	TRIAGE_DEDUP_GATE_OUTCOME="hold_write_failed"
 	TRIAGE_DEDUP_GATE_NOTE="$(_triage_dedup_gate_unchecked_note 0)"
@@ -1541,27 +1542,39 @@ _triage_dedup_gate_hold()
 		return 1
 	fi
 	if (export GH_TOKEN="${CHECK_TRIAGE_JOB_TOKEN}"; gh_retry gh api --method GET --paginate "repos/${REPO}/issues/${PR_NUMBER}/comments" -F per_page=100 \
-		--jq '.[] | select((.user.login // "") == "github-actions[bot]" and (.user.type // "") == "Bot") | {body: (.body // "")}') > "${triage_hold_comments}" 2>/dev/null; then
+		--jq '.[] | select((.user.login // "") == "github-actions[bot]" and (.user.type // "") == "Bot") | {id, body: (.body // "")}') > "${triage_hold_comments}" 2>/dev/null; then
+		rm -f "${triage_hold_sha_file}"
 		triage_hold_existing="$(python3 -I -B -c '
-import importlib.util, json, sys
-gate_path, comments_path, key = sys.argv[1:4]
+import importlib.util, json, re, sys
+gate_path, comments_path, key, failing_sha, update_path = sys.argv[1:6]
 spec = importlib.util.spec_from_file_location("triage_issue_dedup_gate", gate_path)
 module = importlib.util.module_from_spec(spec)
 sys.modules["triage_issue_dedup_gate"] = module
 spec.loader.exec_module(module)
-oldest = ""
+oldest, oldest_id, oldest_body = "", 0, ""
 with open(comments_path, encoding="utf-8") as handle:
 	for line in handle:
 		try:
-			body = json.loads(line).get("body", "")
+			comment = json.loads(line)
+			body = comment.get("body", "")
 		except (ValueError, AttributeError):
 			continue
 		marker = module.parse_pending_marker(body if isinstance(body, str) else "")
 		if marker and marker["creator"] == "check_triage" and marker["key"] == key:
 			if not oldest or marker["first_held_at"] < oldest:
-				oldest = marker["first_held_at"]
-print(oldest)
-' "${TRIAGE_DEDUP_GATE_SCRIPT}" "${triage_hold_comments}" "${FP}" 2>/dev/null || true)"
+				comment_id = comment.get("id")
+				oldest, oldest_body = marker["first_held_at"], body
+				oldest_id = comment_id if isinstance(comment_id, int) and not isinstance(comment_id, bool) and comment_id > 0 else 0
+# The poller compares fixes against the failing SHA stored with the oldest
+# hold comment; a newer failure of the same key moves it to this SHA.
+token_re = re.compile(r"\n?<!-- issue-dedup-gate:failing-sha:v1 sha=[0-9a-f]{40} -->\n?")
+token = f"<!-- issue-dedup-gate:failing-sha:v1 sha={failing_sha} -->"
+if oldest and oldest_id and re.fullmatch(r"[0-9a-f]{40}", failing_sha) and token not in oldest_body:
+	with open(update_path, "w", encoding="utf-8") as handle:
+		handle.write(token_re.sub("\n", oldest_body).rstrip("\n") + "\n" + token + "\n")
+print(f"{oldest} {oldest_id}" if oldest else "")
+' "${TRIAGE_DEDUP_GATE_SCRIPT}" "${triage_hold_comments}" "${FP}" "${TRIAGE_DEDUP_GATE_FAILING_SHA:-}" "${triage_hold_sha_file}" 2>/dev/null || true)"
+		read -r triage_hold_existing triage_hold_existing_id <<< "${triage_hold_existing}" || true
 	fi
 	if [ -n "${triage_hold_existing}" ]; then
 		triage_hold_age="$(python3 -I -B "${TRIAGE_DEDUP_GATE_SCRIPT}" held-age --first-held-at "${triage_hold_existing}" 2>/dev/null)" || true
@@ -1579,6 +1592,17 @@ print(oldest)
 			return 1
 		fi
 		TRIAGE_DEDUP_GATE_OUTCOME="already_pending"
+		# The check failed again during the hold: move the stored failing SHA
+		# to this failure (job token, the bot's own comment), so the poller
+		# does not compare a merged fix against the first held SHA. A failed
+		# edit keeps the hold with the older SHA.
+		if [[ "${triage_hold_existing_id:-}" =~ ^[1-9][0-9]*$ ]] && [ -s "${triage_hold_sha_file}" ]; then
+			if (export GH_TOKEN="${CHECK_TRIAGE_JOB_TOKEN}"; gh_retry gh api --method PATCH "repos/${REPO}/issues/comments/${triage_hold_existing_id}" -F body=@"${triage_hold_sha_file}") >/dev/null 2>&1; then
+				log "dedup_gate_hold failing_sha=updated pr=${PR_NUMBER} fp=${FP}"
+			else
+				log "dedup_gate_hold failing_sha=update_failed pr=${PR_NUMBER} fp=${FP}"
+			fi
+		fi
 		return 0
 	fi
 	triage_hold_now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"

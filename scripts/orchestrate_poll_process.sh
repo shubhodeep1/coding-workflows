@@ -46194,7 +46194,8 @@ for pr in prs:
 				continue
 			# The SHA the check failed on, written next to the marker by the
 			# triage hold (same bot comment); absent on older markers.
-			sha_match = re.search(r"<!-- issue-dedup-gate:failing-sha:v1 sha=([0-9a-f]{40}) -->", body)
+			# Only a token after the pending marker belongs to it.
+			sha_match = re.search(r"<!-- issue-dedup-gate:failing-sha:v1 sha=([0-9a-f]{40}) -->", body[body.find("issue-dedup-gate:pending:v1"):])
 			failing_sha = sha_match.group(1) if sha_match else ""
 			entry = by_key.get(marker["key"])
 			if entry is None:

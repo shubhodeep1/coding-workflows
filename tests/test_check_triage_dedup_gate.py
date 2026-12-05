@@ -757,3 +757,53 @@ def test_tick_occurrence_read_failure_keeps_the_marker(sandbox: Path) -> None:
 	assert f"key={key} pr=5 decision=comment_existing outcome=occurrence_read_failed" in proc.stdout, proc.stdout + proc.stderr
 	assert _posted(sandbox) == []
 	assert _deletes(sandbox) == []
+
+
+# --- review fixes: a repeat failure during the hold updates the failing SHA --
+
+
+def test_hold_with_active_marker_moves_the_failing_sha_to_the_new_failure(sandbox: Path) -> None:
+	triage = Triage(sandbox)
+	_write(sandbox / "gate_control.json", json.dumps({"decision": "hold"}))
+	old_sha = "a" * 40
+	held = json.loads(_bot_marker_line(_iso(1)))
+	held.update(id=555, body=held["body"] + f"\n<!-- issue-dedup-gate:failing-sha:v1 sha={old_sha} -->\n")
+	_write(sandbox / "gh" / f"comments_{PR}.ndjson", json.dumps(held) + "\n")
+	triage.run("dedup-gate")
+	apply = triage.run("dedup-gate-apply")
+	assert apply.returncode == 10, apply.stdout + apply.stderr
+	assert "decision=hold outcome=already_pending" in apply.stdout
+	assert "dedup_gate_hold failing_sha=updated" in apply.stdout
+	assert _posted(sandbox) == []
+	patches = [entry for entry in _gh_log(sandbox) if "PATCH" in entry["argv"]]
+	assert len(patches) == 1
+	assert "repos/owner/repo/issues/comments/555" in patches[0]["argv"]
+	assert patches[0]["token"] == JOB_TOKEN
+	body_arg = next(arg for arg in patches[0]["argv"] if arg.startswith("body=@"))
+	new_body = Path(body_arg[len("body=@"):]).read_text(encoding="utf-8")
+	assert f"sha={HEAD_SHA}" in new_body and f"sha={old_sha}" not in new_body
+	marker = GATE.parse_pending_marker(new_body)
+	assert marker is not None and marker["first_held_at"] == GATE.parse_pending_marker(held["body"])["first_held_at"]
+
+
+def test_hold_with_active_marker_and_same_sha_makes_no_edit(sandbox: Path) -> None:
+	triage = Triage(sandbox)
+	_write(sandbox / "gate_control.json", json.dumps({"decision": "hold"}))
+	held = json.loads(_bot_marker_line(_iso(1)))
+	held.update(id=556, body=held["body"] + f"\n<!-- issue-dedup-gate:failing-sha:v1 sha={HEAD_SHA} -->\n")
+	_write(sandbox / "gh" / f"comments_{PR}.ndjson", json.dumps(held) + "\n")
+	triage.run("dedup-gate")
+	apply = triage.run("dedup-gate-apply")
+	assert apply.returncode == 10, apply.stdout + apply.stderr
+	assert not any("PATCH" in entry["argv"] for entry in _gh_log(sandbox))
+
+
+def test_tick_ignores_a_failing_sha_token_before_the_marker(sandbox: Path) -> None:
+	key, stray_sha = "a" * 64, "3" * 40
+	comment = json.loads(_marker_comment(98, key, _iso(1)))
+	comment["body"] = f"<!-- issue-dedup-gate:failing-sha:v1 sha={stray_sha} -->\n" + comment["body"]
+	_write(sandbox / "gh" / "comments_5.ndjson", json.dumps(comment) + "\n")
+	_write(sandbox / "gate_control.json", json.dumps({"decision": "hold"}))
+	proc = _run_tick(sandbox, [5], STUB_GH_HEAD_SHA="4" * 40)
+	assert f"key={key} pr=5 decision=hold outcome=held" in proc.stdout, proc.stdout + proc.stderr
+	assert [candidate["failing_sha"] for candidate in _gate_calls(sandbox)[0]["candidates"]] == ["4" * 40]
