@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/ci.yml:5842-5845 | severity=low | confidence=5\n  flagged_by: [openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The `lint` aggregate check failed because `tests-system-python` (leg 7) was cancelled, and the aggregate counts a cancelled job as unsuccessful.\n  WHY: It is a CI status to investigate or re-run, not a demonstrated code defect. Both reviewers rated it NIT. Confidence is 5 from openai_gpt-6-luna and 4 from z-ai_glm-5_3-flash. z-ai_glm-5_3-flash cites line 5842 only.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Record in the PR that you ran it both ways.\"\n  expected_change_site: PR description, Acceptance table\n  confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, minimax_minimax-m3, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  EVIDENCE: The Acceptance table still shows \"not run\". Issue comment entry[7] records that the new tests fail on the single-attempt base and pass on the head, and that the full file passes. No repository file can hold this record, so a code edit cannot close it. Severity NIT.\n- requirement: Update the broker header comment so it no longer says a 503 means \"Claude unavailable\" (issue fix item 3)\n  expected_change_site: tools/claude-pool-broker/src/index.ts lines 32-37\n  confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5, minimax_minimax-m3]\n  EVIDENCE: The diff does not touch tools/claude-pool-broker/src/index.ts. The PR description lists it as deferred scope under `ai:partial-delivery:v1`, and both reviewers judge it not a real gap. Severity NIT.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n\nTASK_GAP entries:\n- Requirement: Update the broker header comment in `tools/claude-pool-broker/src/index.ts` so it no longer says a 503 means \"Claude unavailable\".\n  Expected change site: `tools/claude-pool-broker/src/index.ts`, lines 32-37.\n  Evidence of absence: The diff does not touch this file. The PR description lists it under \"Deferred scope\" (`ai:partial-delivery:v1`), so it is not a gap.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 1\n- Requirement: \"Record in the PR that you ran it both ways.\"\n  Expected change site: The PR description's Acceptance table.\n  Evidence of absence: The table still shows \"not run\". Issue comment entry[7] records that the two new tests fail on the single-attempt base script and pass on the head, and that the full file passes 52/52. No repository file holds this record, so a code edit cannot close it.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 3\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n\nTASK_GAP entries:\n- Requirement: Update the broker header comment in `tools/claude-pool-broker/src/index.ts` so it no longer says clients treat a 503 as \"Claude unavailable\" and run codex (issue #10527, fix item 3).\n  Expected change site: tools/claude-pool-broker/src/index.ts lines 32-37\n  Evidence of absence: No diff hunk touches this file. The PR body lists it under `ai:partial-delivery:v1` as deferred scope. The comment-only edit has no runtime effect, so the reviewer judges the deferral acceptable.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n- Requirement: \"Record in the PR that you ran it both ways\" (issue #10527, fix constraints).\n  Expected change site: PR description's Acceptance table.\n  Evidence of absence: The table still shows \"not run\" for the three test rows. Issue comment entry[7] records the results but the PR body does not. No repository file edit can satisfy this.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- .github/workflows/ci.yml:5842-5845 | severity=NIT | confidence=5\n  PROBLEM: The `lint` check failed because `tests-system-python` was cancelled; the aggregate treats that result as unsuccessful.\n  WHY: This leaves the PR's CI gate red. The check log does not show a test failure or tie the cancellation to the changed test setup, so it is a CI status to investigate or re-run, not a demonstrated code defect.\n\nTASK_GAP entries:\n- Requirement: \"Record in the PR that you ran it both ways.\"\n  Expected change site: PR description's Acceptance table.\n  Evidence of absence: The table still marks the acceptance tests \"not run\". PR comment entry[7] records that the two retry tests failed on the single-attempt base and passed on the PR head, and that the full test file passed.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- .github/workflows/ci.yml:5842 | severity=NIT | confidence=4\n  PROBLEM: The failed `lint` check on head `ee9fd358` fired only because the `tests-system-python` needs job reported `cancelled`. The last-run diff (a 3-line per-test env addition in `tests/test_review_prepush_test_gate.py:_setup`) cannot cancel a CI shard, and no failing test output exists for shard 7.\n  WHY: This is not a diff defect. The aggregation at ci.yml:5842 counts `cancelled` as unsuccessful whatever the cause, so the fix is to re-run `tests-system-python`, which also clears the aggregate `lint` check.\n\nTASK_GAP entries:\n- Requirement: \"Record in the PR that you ran it both ways.\" (linked issue, Fix constraints)\n  Expected change site: PR description, Acceptance table (all three rows still show \"not run\")\n  Evidence of absence: No diff hunk can satisfy this, because the deliverable lives in the PR description. The both-ways results are in PR comment entry[7] (both new tests fail on the single-attempt base and pass on the PR head; `tests/test_claude_pool_token.py` passes 52/52; `bash -n` and `shellcheck` clean) but were never copied into the Acceptance table.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n- Not a gap (deferred): the broker header comment update in `tools/claude-pool-broker/src/index.ts` (issue fix item 3) is listed as deferred scope in the PR description under `ai:partial-delivery:v1`. The path is outside the `ai:workflow-heal-scope:v1` marker and the change is comment-only.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "b55a91f509b064cba4abe079cb49694b4ad0f973bdff3355eeaf367d27d61d13",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10639,
+    "run_id": "47454614677",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47454614677",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261205005225_eeb32bf583",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10639,
+    "run_id": "47454614677"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 3 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-05T00:52:25Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
