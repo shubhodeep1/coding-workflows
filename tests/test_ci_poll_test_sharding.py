@@ -2449,18 +2449,22 @@ class MovedHooksStepsToReleaseContractTest(unittest.TestCase):
 		return [step.get("name") for step in self.jobs()[HOOKS_TO_RELEASE_TARGET_JOB_ID]["steps"]]
 
 	def test_each_step_is_owned_only_by_the_release_job(self) -> None:
+		# #10703 moved two of these steps on to tests-system-python, one leg each.
 		for name in MOVED_HOOKS_TO_RELEASE_STEPS:
 			with self.subTest(step=name):
 				self.assertEqual(
 					[owner for owner, _step in self.owning_steps(name)],
-					[HOOKS_TO_RELEASE_TARGET_JOB_ID],
+					[release_10703_owner(name, HOOKS_TO_RELEASE_TARGET_JOB_ID)],
 				)
 
 	def test_each_step_has_no_matrix_guard(self) -> None:
 		for name in MOVED_HOOKS_TO_RELEASE_STEPS:
 			with self.subTest(step=name):
 				for _owner, step in self.owning_steps(name):
-					self.assertNotIn("if", step)
+					if release_10703_guard(name) is not None:
+						self.assertEqual(step.get("if"), release_10703_guard(name))
+					else:
+						self.assertNotIn("if", step)
 
 	def test_each_step_still_names_its_modules(self) -> None:
 		for name, modules in MOVED_HOOKS_TO_RELEASE_STEPS.items():
@@ -2482,6 +2486,9 @@ class MovedHooksStepsToReleaseContractTest(unittest.TestCase):
 		self.assertIn(HOOKS_TO_RELEASE_SETUP_STEP, names, HOOKS_TO_RELEASE_TARGET_JOB_ID)
 		setup_index = names.index(HOOKS_TO_RELEASE_SETUP_STEP)
 		for name in MOVED_HOOKS_TO_RELEASE_STEPS:
+			if release_10703_guard(name) is not None:
+				# Ordering in tests-system-python is pinned by MovedRelease10703StepsContractTest.
+				continue
 			with self.subTest(step=name):
 				self.assertIn(name, names)
 				self.assertLess(setup_index, names.index(name))
@@ -2491,6 +2498,8 @@ class MovedHooksStepsToReleaseContractTest(unittest.TestCase):
 		self.assertIn(HOOKS_TO_RELEASE_FIRST_COVERAGE_STEP, names)
 		gate_index = names.index(HOOKS_TO_RELEASE_FIRST_COVERAGE_STEP)
 		for name in MOVED_HOOKS_TO_RELEASE_STEPS:
+			if release_10703_guard(name) is not None:
+				continue
 			with self.subTest(step=name):
 				self.assertLess(names.index(name), gate_index)
 
@@ -3385,18 +3394,22 @@ class MovedHealToReleaseStepsContractTest(unittest.TestCase):
 		]
 
 	def test_each_step_is_owned_only_by_the_release_job(self) -> None:
+		# #10703 moved the activation step on to tests-system-python leg 19.
 		for name in MOVED_HEAL_TO_RELEASE_STEPS:
 			with self.subTest(step=name):
 				self.assertEqual(
 					[owner for owner, _step in self.owning_steps(name)],
-					[HEAL_TO_RELEASE_TARGET_JOB_ID],
+					[release_10703_owner(name, HEAL_TO_RELEASE_TARGET_JOB_ID)],
 				)
 
 	def test_each_step_has_no_matrix_guard(self) -> None:
 		for name in MOVED_HEAL_TO_RELEASE_STEPS:
 			with self.subTest(step=name):
 				for _owner, step in self.owning_steps(name):
-					self.assertNotIn("if", step)
+					if release_10703_guard(name) is not None:
+						self.assertEqual(step.get("if"), release_10703_guard(name))
+					else:
+						self.assertNotIn("if", step)
 
 	def test_each_step_still_names_its_modules(self) -> None:
 		for name, modules in MOVED_HEAL_TO_RELEASE_STEPS.items():
@@ -3418,6 +3431,9 @@ class MovedHealToReleaseStepsContractTest(unittest.TestCase):
 		self.assertIn(HEAL_TO_RELEASE_SETUP_STEP, names, HEAL_TO_RELEASE_TARGET_JOB_ID)
 		setup_index = names.index(HEAL_TO_RELEASE_SETUP_STEP)
 		for name in MOVED_HEAL_TO_RELEASE_STEPS:
+			if release_10703_guard(name) is not None:
+				# Ordering in tests-system-python is pinned by MovedRelease10703StepsContractTest.
+				continue
 			with self.subTest(step=name):
 				self.assertIn(name, names)
 				self.assertLess(setup_index, names.index(name))
@@ -5156,11 +5172,14 @@ class MovedPollGroupZero9895StepsContractTest(unittest.TestCase):
 # #8772 constants.
 # Issue #9214: orchestrate-poll (0) took 15m51s of its 20 minutes (run
 # 42933243586), so the step moved, name and body unchanged, out of the poll
-# matrix into tests-release-and-log-analysis, where it runs unguarded.
+# matrix into tests-release-and-log-analysis, where it ran unguarded.
+# Issue #10703: tests-release-and-log-analysis took 15m24s of its 20 minutes
+# (run 47455364938), so the step moved on, name and body unchanged, to
+# tests-system-python, guarded to leg 22 (MOVED_RELEASE_10703_STEPS).
 WIRING_PART2_STEP_NAME = POLL_GROUP_TWO_8772_STEP_NAME
 # The poll group the step ran in before #9214 (kept for reference only).
 WIRING_PART2_GROUP = 0
-WIRING_PART2_JOB_ID = "tests-release-and-log-analysis"
+WIRING_PART2_JOB_ID = SYSTEM_PYTHON_JOB_ID_10587
 WIRING_PART2_SHARDS = 4
 WIRING_PART2_AWK_RE = re.compile(
 	r"""awk -v n="\$\{wg2_shard\}" -v total="\$\{wg2_shards\}" '(?P<expr>[^']+)'"""
@@ -5231,8 +5250,9 @@ class WiringGuardPartTwoShardingContractTest(unittest.TestCase):
 	collect at least one test, every test must run exactly once, and a shard
 	that fails or records no exit code must fail the step.
 
-	Since #9214 the step runs, name and body unchanged, in
-	tests-release-and-log-analysis without a matrix guard.
+	From #9214 the step ran, name and body unchanged, in
+	tests-release-and-log-analysis without a matrix guard. Since #10703 it
+	runs in tests-system-python on leg 22 only.
 	"""
 
 	def setUp(self) -> None:
@@ -5256,7 +5276,10 @@ class WiringGuardPartTwoShardingContractTest(unittest.TestCase):
 			if step.get("name") == WIRING_PART2_STEP_NAME
 		]
 		self.assertEqual(owners, [WIRING_PART2_JOB_ID])
-		self.assertNotIn("if", self.step)
+		# Name kept; since #10703 the step runs once per CI run on leg 22 of
+		# tests-system-python, so its only guard is that leg.
+		self.assertEqual(self.step.get("if"), release_10703_guard(WIRING_PART2_STEP_NAME))
+		self.assertIsNotNone(release_10703_guard(WIRING_PART2_STEP_NAME))
 		self.assertNotIn(WIRING_PART2_STEP_NAME, GROUP_PINNED_STEPS)
 		self.assertIn(f"wg2_shards={WIRING_PART2_SHARDS}", self.run)
 
@@ -5407,13 +5430,15 @@ POLL_GROUP_ZERO_9214_SOURCE_JOB_ID = POLL_JOB_ID
 POLL_GROUP_ZERO_9214_SETUP_STEP = "Install Python CI dependencies"
 POLL_GROUP_ZERO_9214_NODE_STEP = HOOKS_NODE_SETUP_STEP
 POLL_GROUP_ZERO_9214_FAST_FAIL_STEP = "Orchestrate poll implementation-failed regression fast-fail"
+# #10703 moved the step on from tests-release-and-log-analysis to
+# tests-system-python leg 22, so the target below is WIRING_PART2_JOB_ID.
 MOVED_POLL_GROUP_ZERO_9214_STEPS = {
-	WIRING_PART2_STEP_NAME: ("tests-release-and-log-analysis", POLL_GROUP_TWO_8772_BOUNDARY_MODULES),
+	WIRING_PART2_STEP_NAME: (WIRING_PART2_JOB_ID, POLL_GROUP_TWO_8772_BOUNDARY_MODULES),
 }
 
 
 class MovedPollGroupZero9214StepsContractTest(unittest.TestCase):
-	"""The CI wiring guard part 2 step runs once, in tests-release-and-log-analysis (#9214)."""
+	"""The CI wiring guard part 2 step runs once: in tests-release-and-log-analysis (#9214), then on tests-system-python leg 22 (#10703)."""
 
 	def jobs(self) -> dict:
 		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
@@ -5436,7 +5461,11 @@ class MovedPollGroupZero9214StepsContractTest(unittest.TestCase):
 			with self.subTest(step=name):
 				self.assertNotIn(name, GROUP_PINNED_STEPS)
 				for _owner, step in self.owning_steps(name):
-					self.assertNotIn("if", step)
+					if release_10703_guard(name) is not None:
+						# #10703: one tests-system-python leg, not a poll group.
+						self.assertEqual(step.get("if"), release_10703_guard(name))
+					else:
+						self.assertNotIn("if", step)
 
 	def test_each_step_still_names_its_modules(self) -> None:
 		for name, (_job_id, modules) in MOVED_POLL_GROUP_ZERO_9214_STEPS.items():
@@ -5464,6 +5493,17 @@ class MovedPollGroupZero9214StepsContractTest(unittest.TestCase):
 	def test_moved_steps_run_before_the_node_pair(self) -> None:
 		"""The Node 22 setup and vitest steps stay together and after the moved step (#9018)."""
 		for name, (job_id, _modules) in MOVED_POLL_GROUP_ZERO_9214_STEPS.items():
+			if release_10703_guard(name) is not None:
+				# #10703 moved the step out of the job that owns the Node pair;
+				# the pair must still stay together there.
+				release_names = [step.get("name") for step in self.jobs()[RELEASE_10703_SOURCE_JOB_ID]["steps"]]
+				with self.subTest(step=name):
+					self.assertNotIn(name, release_names)
+					self.assertIn(POLL_GROUP_ZERO_9214_NODE_STEP, release_names)
+					node_index = release_names.index(POLL_GROUP_ZERO_9214_NODE_STEP)
+					self.assertLess(node_index + 1, len(release_names))
+					self.assertEqual(release_names[node_index + 1], HOOKS_VITEST_STEP)
+				continue
 			names = [step.get("name") for step in self.jobs()[job_id]["steps"]]
 			with self.subTest(step=name):
 				self.assertIn(POLL_GROUP_ZERO_9214_NODE_STEP, names, job_id)
@@ -8483,6 +8523,170 @@ class MovedPollGroupThree10662StepsContractTest(unittest.TestCase):
 		self.assertEqual(jobs[POLL_JOB_ID].get("timeout-minutes"), POLL_JOB_TIMEOUT_MINUTES)
 		self.assertEqual(jobs[POLL_JOB_ID]["strategy"]["matrix"]["poll-group"], [0, 1, 2, 3, 4])
 		target = jobs[POLL_GROUP_THREE_10662_TARGET_JOB_ID]
+		self.assertEqual(target.get("timeout-minutes"), SYSTEM_PYTHON_JOB_TIMEOUT_MINUTES_10459)
+		self.assertGreaterEqual(len(target["strategy"]["matrix"]["system-python-shard"]), SYSTEM_PYTHON_10375_MIN_SHARDS)
+
+
+# Steps moved out of tests-release-and-log-analysis, which took 15m24s of its
+# 20 minutes on main (run 47455364938, budget-watch issue #10703): step name ->
+# (tests-system-python leg, module paths its body names). That run's step
+# timings were read: review-blocked budget 3m20s, Claude engine 2m43s,
+# single-issue security pass 1m44s, CI wiring guard part 2 1m32s and
+# activation verification 1m07s. Each moves to its own leg, the heaviest to
+# the legs with the most headroom in that run, each leg carrying one guarded
+# step before; none goes to a #10587, #10628 or #10662 leg or to the
+# validation self-test leg. Names and bodies are unchanged; only the one-leg
+# guard was added.
+RELEASE_10703_SOURCE_JOB_ID = "tests-release-and-log-analysis"
+RELEASE_10703_TARGET_JOB_ID = SYSTEM_PYTHON_JOB_ID_10587
+RELEASE_10703_SETUP_STEP = "Install Python CI dependencies"
+RELEASE_10703_SHARD_STEP = "System-Python test shard"
+# A leg carries at most its one earlier guarded step and one step moved here.
+RELEASE_10703_MAX_GUARDED_STEPS_PER_LEG = 2
+RELEASE_10703_SOURCE_TIMEOUT_MINUTES = 20
+RELEASE_10703_BUDGET_STEP = "Test-and-mark-stable review-blocked budget contract tests"
+RELEASE_10703_CLAUDE_STEP = "Claude engine selection and claude_run tests"
+RELEASE_10703_SECURITY_STEP = "Single-issue security pass tests (port P1)"
+RELEASE_10703_ACTIVATION_STEP = "Activation verification tests (port P4)"
+# Dict order is the steps' order in ci.yml.
+MOVED_RELEASE_10703_STEPS: dict[str, tuple[int, tuple[str, ...]]] = {
+	RELEASE_10703_BUDGET_STEP: (
+		20,
+		("tests/test_test_and_mark_stable_review_blocked_budget.py",),
+	),
+	RELEASE_10703_CLAUDE_STEP: (23, MOVED_HOOKS_TO_RELEASE_STEPS[RELEASE_10703_CLAUDE_STEP]),
+	RELEASE_10703_SECURITY_STEP: (17, MOVED_HOOKS_TO_RELEASE_STEPS[RELEASE_10703_SECURITY_STEP]),
+	RELEASE_10703_ACTIVATION_STEP: (19, MOVED_HEAL_TO_RELEASE_STEPS[RELEASE_10703_ACTIVATION_STEP]),
+	WIRING_PART2_STEP_NAME: (22, POLL_GROUP_TWO_8772_BOUNDARY_MODULES),
+}
+
+
+def release_10703_guard(name: str) -> str | None:
+	"""The one-leg guard a step moved in #10703 carries, or None for any other step."""
+	entry = MOVED_RELEASE_10703_STEPS.get(name)
+	if entry is None:
+		return None
+	return f"strategy.job-index == {entry[0]}"
+
+
+def release_10703_owner(name: str, default_job_id: str) -> str:
+	"""The job that owns a step once pinned to tests-release-and-log-analysis (#10703)."""
+	if name in MOVED_RELEASE_10703_STEPS:
+		return RELEASE_10703_TARGET_JOB_ID
+	return default_job_id
+
+
+class MovedRelease10703StepsContractTest(unittest.TestCase):
+	"""Five release-job steps run once, each on one tests-system-python leg (#10703)."""
+
+	def jobs(self) -> dict:
+		return yaml.safe_load(CI_WF.read_text(encoding="utf-8"))["jobs"]
+
+	def owning_steps(self, name: str) -> list[tuple[str, dict]]:
+		return [
+			(job_id, step)
+			for job_id, job in self.jobs().items()
+			for step in job.get("steps", [])
+			if step.get("name") == name
+		]
+
+	def test_registry_covers_the_five_moved_steps(self) -> None:
+		self.assertEqual(len(MOVED_RELEASE_10703_STEPS), 5)
+		self.assertIn(WIRING_PART2_STEP_NAME, MOVED_RELEASE_10703_STEPS)
+		self.assertEqual(WIRING_PART2_JOB_ID, RELEASE_10703_TARGET_JOB_ID)
+
+	def test_each_step_is_owned_only_by_the_system_python_job(self) -> None:
+		for name in MOVED_RELEASE_10703_STEPS:
+			with self.subTest(step=name):
+				self.assertEqual(
+					[owner for owner, _step in self.owning_steps(name)],
+					[RELEASE_10703_TARGET_JOB_ID],
+				)
+				self.assertEqual(release_10703_owner(name, RELEASE_10703_SOURCE_JOB_ID), RELEASE_10703_TARGET_JOB_ID)
+
+	def test_each_step_is_guarded_to_its_leg(self) -> None:
+		# No guard would run the step on all 32 legs; the exact guard keeps it to one run.
+		for name, (leg, _modules) in MOVED_RELEASE_10703_STEPS.items():
+			with self.subTest(step=name):
+				self.assertNotIn(name, GROUP_PINNED_STEPS)
+				self.assertIsNone(promote_10432_guard(name))
+				self.assertIsNone(poll_group_two_10587_guard(name))
+				self.assertIsNone(heal_10628_guard(name))
+				self.assertIsNone(poll_group_three_10662_guard(name))
+				steps = self.owning_steps(name)
+				self.assertEqual(len(steps), 1)
+				self.assertEqual(steps[0][1].get("if"), f"strategy.job-index == {leg}")
+				self.assertEqual(steps[0][1].get("if"), release_10703_guard(name))
+
+	def test_legs_are_distinct_and_in_the_matrix(self) -> None:
+		job = self.jobs()[RELEASE_10703_TARGET_JOB_ID]
+		shards = job["strategy"]["matrix"]["system-python-shard"]
+		# The leg that runs the validation self-test step takes no moved step;
+		# read it from that step's guard so a later move of the step is tracked.
+		selftest_steps = [step for step in job["steps"] if step.get("name") == VALIDATION_SELFTEST_STEP]
+		self.assertEqual(len(selftest_steps), 1)
+		selftest_match = re.fullmatch(r"strategy\.job-index == (\d+)", str(selftest_steps[0].get("if", "")))
+		self.assertIsNotNone(selftest_match, "the validation self-test step must be guarded to one leg")
+		selftest_leg = int(selftest_match.group(1))
+		earlier_legs = {
+			leg
+			for leg, _modules in (
+				*MOVED_POLL_GROUP_TWO_10587_STEPS.values(),
+				*MOVED_HEAL_10628_STEPS.values(),
+				*MOVED_POLL_GROUP_THREE_10662_STEPS.values(),
+			)
+		}
+		legs = [leg for leg, _modules in MOVED_RELEASE_10703_STEPS.values()]
+		self.assertEqual(len(legs), len(set(legs)), legs)
+		for name, (leg, _modules) in MOVED_RELEASE_10703_STEPS.items():
+			with self.subTest(step=name):
+				# A guard naming a leg the matrix does not run would skip the step silently.
+				self.assertIn(leg, shards)
+				self.assertNotEqual(leg, selftest_leg, "that leg runs the validation self-test step (#10413)")
+				self.assertNotIn(leg, earlier_legs, "that leg already took a #10587, #10628 or #10662 step")
+				guarded = [step.get("name") for step in job["steps"] if str(step.get("if", "")) == f"strategy.job-index == {leg}"]
+				self.assertLessEqual(len(guarded), RELEASE_10703_MAX_GUARDED_STEPS_PER_LEG, guarded)
+
+	def test_moved_steps_run_after_the_setup_and_shard_steps_in_order(self) -> None:
+		names = [step.get("name") for step in self.jobs()[RELEASE_10703_TARGET_JOB_ID]["steps"]]
+		self.assertIn(RELEASE_10703_SETUP_STEP, names)
+		self.assertIn(RELEASE_10703_SHARD_STEP, names)
+		positions = []
+		for name in MOVED_RELEASE_10703_STEPS:
+			with self.subTest(step=name):
+				self.assertIn(name, names)
+				self.assertLess(names.index(RELEASE_10703_SETUP_STEP), names.index(name))
+				self.assertLess(names.index(RELEASE_10703_SHARD_STEP), names.index(name))
+				positions.append(names.index(name))
+		self.assertEqual(positions, sorted(positions), "the moved steps keep their old order")
+
+	def test_each_step_still_names_its_modules(self) -> None:
+		for name, (_leg, modules) in MOVED_RELEASE_10703_STEPS.items():
+			steps = self.owning_steps(name)
+			self.assertEqual(len(steps), 1, name)
+			self.assertTrue(modules, name)
+			for module in modules:
+				with self.subTest(step=name, module=module):
+					self.assertTrue((REPO_ROOT / module).is_file(), module)
+					self.assertIn(module, steps[0][1]["run"])
+
+	def test_each_step_uses_no_action(self) -> None:
+		for name in MOVED_RELEASE_10703_STEPS:
+			with self.subTest(step=name):
+				for _owner, step in self.owning_steps(name):
+					self.assertNotIn("uses", step)
+
+	def test_moved_steps_left_the_release_job(self) -> None:
+		release_names = {step.get("name") for step in self.jobs()[RELEASE_10703_SOURCE_JOB_ID]["steps"]}
+		for name in MOVED_RELEASE_10703_STEPS:
+			with self.subTest(step=name):
+				self.assertNotIn(name, release_names)
+
+	def test_jobs_keep_their_budgets(self) -> None:
+		jobs = self.jobs()
+		self.assertEqual(jobs[RELEASE_10703_SOURCE_JOB_ID].get("timeout-minutes"), RELEASE_10703_SOURCE_TIMEOUT_MINUTES)
+		self.assertNotIn("strategy", jobs[RELEASE_10703_SOURCE_JOB_ID])
+		target = jobs[RELEASE_10703_TARGET_JOB_ID]
 		self.assertEqual(target.get("timeout-minutes"), SYSTEM_PYTHON_JOB_TIMEOUT_MINUTES_10459)
 		self.assertGreaterEqual(len(target["strategy"]["matrix"]["system-python-shard"]), SYSTEM_PYTHON_10375_MIN_SHARDS)
 
