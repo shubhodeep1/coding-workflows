@@ -1689,11 +1689,18 @@ collect_no_change_site_blocks()
 {
 	local issues_file="$1"
 	local out_file="$2"
+	# Issue #10680: optional; when given, `<block_id>\t<summary>` is written
+	# there for every block (marked or not). Two arguments keep the output
+	# exactly as before.
+	local all_summaries_out="${3:-}"
 	: > "${out_file}"
+	if [ -n "${all_summaries_out}" ]; then
+		: > "${all_summaries_out}"
+	fi
 	if [ ! -s "${issues_file}" ]; then
 		return 0
 	fi
-	gawk '
+	gawk -v all_out="${all_summaries_out}" '
 		function trim(s) {
 			sub(/^[[:space:]]+/, "", s)
 			sub(/[[:space:]]+$/, "", s)
@@ -1723,6 +1730,9 @@ collect_no_change_site_blocks()
 			if (line ~ /^=== END ISSUE[[:space:]]+/) {
 				if (block != "" && marked) {
 					printf "%s\t%s\n", block, summary
+				}
+				if (block != "" && all_out != "") {
+					printf "%s\t%s\n", block, summary > all_out
 				}
 				block = ""
 				next
@@ -1814,6 +1824,19 @@ case "$(printf '%s' "${REVIEW_UNREACHABLE_FOLLOWUP_ENABLED}" | tr '[:upper:]' '[
 		REVIEW_UNREACHABLE_ACTIVE=1
 		;;
 esac
+# Issue #10680: a non-security finding the consolidator rated
+# `non-actionable` on a path the editor cannot change becomes an author-side
+# note (accepted-residual, no follow-up issue). Default on; "false" (or
+# 0/no/off) restores the behaviour before the feature.
+REVIEW_UNREACHABLE_SKIP_NONACTIONABLE="${REVIEW_UNREACHABLE_SKIP_NONACTIONABLE:-true}"
+case "$(printf '%s' "${REVIEW_UNREACHABLE_SKIP_NONACTIONABLE}" | tr '[:upper:]' '[:lower:]')" in
+	false|0|no|off)
+		REVIEW_UNREACHABLE_NONACTIONABLE_ACTIVE=0
+		;;
+	*)
+		REVIEW_UNREACHABLE_NONACTIONABLE_ACTIVE=1
+		;;
+esac
 UNREACHABLE_NEW_FILE="${UNREACHABLE_NEW_FILE:-${RUNTIME_DIR}/review_unreachable_new.tsv}"
 UNREACHABLE_ALL_FILE="${UNREACHABLE_ALL_FILE:-${RUNTIME_DIR}/review_unreachable_all.tsv}"
 UNREACHABLE_PRE_ISSUES_FILE="${UNREACHABLE_PRE_ISSUES_FILE:-${RUNTIME_DIR}/review_issues.pre_unreachable.txt}"
@@ -1860,6 +1883,7 @@ unreachable_paths_file="${tmp_dir}/unreachable_paths.txt"
 unreachable_result_file="${tmp_dir}/unreachable_result.tsv"
 ci_exempt_blocks_file="${tmp_dir}/ci_exempt_blocks.txt"
 no_change_site_blocks_file="${tmp_dir}/no_change_site_blocks.tsv"
+block_note_summaries_file="${tmp_dir}/block_summaries.tsv"
 unreachable_block_ids_file="${tmp_dir}/unreachable_block_ids.tsv"
 hold_block_ids_file="${tmp_dir}/hold_block_ids.txt"
 
@@ -2087,6 +2111,7 @@ declare -A UNREACHABLE_PATH_REASON=()
 declare -A CI_EXEMPT_BLOCK=()
 declare -A NO_CHANGE_SITE_BLOCK=()
 declare -A NO_CHANGE_SITE_SUMMARY=()
+declare -A BLOCK_NOTE_SUMMARY=()
 if [ "${REVIEW_UNREACHABLE_ACTIVE}" = "1" ] && [ "${#CURRENT_PRESENT[@]}" -gt 0 ]; then
 	: > "${unreachable_paths_file}"
 	for issue_id in "${!CURRENT_PRESENT[@]}"; do
@@ -2113,9 +2138,17 @@ if [ "${REVIEW_UNREACHABLE_ACTIVE}" = "1" ] && [ "${#CURRENT_PRESENT[@]}" -gt 0 
 		CI_EXEMPT_BLOCK["${exempt_block}"]=1
 	done < "${ci_exempt_blocks_file}"
 	# Issue #10438: fail toward the old behaviour if the scan fails.
-	if ! collect_no_change_site_blocks "${REVIEW_ISSUES_FILE}" "${no_change_site_blocks_file}"; then
+	if ! collect_no_change_site_blocks "${REVIEW_ISSUES_FILE}" "${no_change_site_blocks_file}" "${block_note_summaries_file}"; then
 		: > "${no_change_site_blocks_file}"
+		: > "${block_note_summaries_file}"
+		# Issue #10680: fail-open, but say so; non-actionable notes then carry
+		# the fixed summary text instead of the block's SUGGESTED_APPROACH.
+		review_log "pr=${PR_NUMBER} iteration=${ITERATION} nonactionable_summary_scan=failed fallback=fixed_text"
 	fi
+	while IFS=$'\t' read -r bns_block bns_summary || [ -n "${bns_block}" ]; do
+		[ -n "${bns_block}" ] || continue
+		BLOCK_NOTE_SUMMARY["${bns_block}"]="${bns_summary}"
+	done < "${block_note_summaries_file}"
 	while IFS=$'\t' read -r ncs_block ncs_summary || [ -n "${ncs_block}" ]; do
 		[ -n "${ncs_block}" ] || continue
 		NO_CHANGE_SITE_BLOCK["${ncs_block}"]=1
@@ -2195,6 +2228,7 @@ for issue_id in "${!CURRENT_PRESENT[@]}"; do
 	# listed in the editor-summary comment. The marker is inert on reachable
 	# paths, CI-exempt blocks and security findings (they keep the hold).
 	no_change_site_note=0
+	nonactionable_note=0
 	if [ "${REVIEW_UNREACHABLE_ACTIVE}" = "1" ] && [ "${status}" != "unreachable" ] \
 		&& [ -n "${current_block}" ] && [ -n "${NO_CHANGE_SITE_BLOCK["${current_block}"]:-}" ] \
 		&& [ -n "${UNREACHABLE_PATH_REASON["${CURRENT_FILE["${issue_id}"]}"]:-}" ] \
@@ -2204,7 +2238,26 @@ for issue_id in "${!CURRENT_PRESENT[@]}"; do
 		status="accepted-residual"
 		no_change_site_rows+="${issue_id}"$'\t'"${CURRENT_FILE["${issue_id}"]}"$'\t'"${CURRENT_LINES["${issue_id}"]:--}"$'\t'"${CURRENT_LENS["${issue_id}"]}"$'\t'"${CURRENT_SEVERITY["${issue_id}"]:--}"$'\t'"${NO_CHANGE_SITE_SUMMARY["${current_block}"]:--}"$'\n'
 	fi
-	if [ "${REVIEW_UNREACHABLE_ACTIVE}" = "1" ] && [ "${no_change_site_note}" = "0" ] && [ "${status}" != "unreachable" ] && [ "${status}" != "accepted-residual" ] \
+	# Issue #10680: a non-security finding the consolidator rated
+	# `non-actionable` on a path the editor cannot change is an author-side
+	# note on the same path as above (seventh row field `nonactionable`), so
+	# it opens no follow-up issue. Sticky unreachable entries, CI-exempt
+	# blocks, reachable paths and security findings are unaffected.
+	if [ "${REVIEW_UNREACHABLE_ACTIVE}" = "1" ] && [ "${REVIEW_UNREACHABLE_NONACTIONABLE_ACTIVE}" = "1" ] \
+		&& [ "${no_change_site_note}" = "0" ] && [ "${status}" != "unreachable" ] \
+		&& [ -n "${current_block}" ] && [ "${CURRENT_CLASSIFICATION["${issue_id}"]:-}" = "non-actionable" ] \
+		&& [ -n "${UNREACHABLE_PATH_REASON["${CURRENT_FILE["${issue_id}"]}"]:-}" ] \
+		&& [ -z "${CI_EXEMPT_BLOCK["${current_block}"]:-}" ] \
+		&& ! unreachable_lens_is_security "${CURRENT_LENS["${issue_id}"]}" "${CURRENT_FLOOR["${issue_id}"]:-}"; then
+		nonactionable_note=1
+		status="accepted-residual"
+		nonactionable_summary="${BLOCK_NOTE_SUMMARY["${current_block}"]:-}"
+		if [ -z "${nonactionable_summary}" ]; then
+			nonactionable_summary="Rated non-actionable by the review consolidator"
+		fi
+		no_change_site_rows+="${issue_id}"$'\t'"${CURRENT_FILE["${issue_id}"]}"$'\t'"${CURRENT_LINES["${issue_id}"]:--}"$'\t'"${CURRENT_LENS["${issue_id}"]}"$'\t'"${CURRENT_SEVERITY["${issue_id}"]:--}"$'\t'"${nonactionable_summary}"$'\t'"nonactionable"$'\n'
+	fi
+	if [ "${REVIEW_UNREACHABLE_ACTIVE}" = "1" ] && [ "${no_change_site_note}" = "0" ] && [ "${nonactionable_note}" = "0" ] && [ "${status}" != "unreachable" ] && [ "${status}" != "accepted-residual" ] \
 		&& [ -n "${UNREACHABLE_PATH_REASON["${CURRENT_FILE["${issue_id}"]}"]:-}" ] \
 		&& [ -z "${CI_EXEMPT_BLOCK["${current_block:-_}"]:-}" ]; then
 		status="unreachable"
