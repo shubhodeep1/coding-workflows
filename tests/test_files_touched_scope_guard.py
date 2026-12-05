@@ -1644,7 +1644,106 @@ def test_review_reject_verify_parser_matches_the_guard() -> None:
 	import inspect
 	source = inspect.getsource(guard.extract_files_touched)
 	body = source[source.index("\tlines = text.splitlines()"):]
-	assert body in (REPO_ROOT / "scripts" / "review_reject_verify.sh").read_text(encoding="utf-8")
+	shell_text = (REPO_ROOT / "scripts" / "review_reject_verify.sh").read_text(encoding="utf-8")
+	assert body in shell_text
+	# The fence helper is copied verbatim too (#10689).
+	assert inspect.getsource(guard._files_touched_fence_mask) in shell_text
+	# The parser's literal marker is the guard's grant marker.
+	assert guard.PIPELINE_PLAN_GRANT_MARKER in source
+
+
+# --- Fenced examples and the plan-grant marker (#10689, AUD-004) ------------
+
+_GRANT_MARKER_LINE = "<!-- ai:pipeline-plan-grant:v1 -->"
+_FENCED_EXAMPLE = (
+	"## Context\n\nIssue #9669 carried this grant:\n\n```\n"
+	f"{_GRANT_MARKER_LINE}\nfiles_touched:\n  - docs/other.md\n  - scripts/**\n```\n\n"
+)
+_REAL_GRANT = f"**Pipeline plan grant.**\n{_GRANT_MARKER_LINE}\nfiles_touched:\n  - a.py\n  - tests/**\n"
+
+
+def test_extract_files_touched_skips_fenced_example_block() -> None:
+	body = _FENCED_EXAMPLE + _REAL_GRANT
+	assert guard.extract_files_touched(body) == ["a.py", "tests/**"]
+	assert guard.files_touched_block_state(body) == ("ok", ["a.py", "tests/**"])
+	# Tilde fences, with an info string.
+	tilde = "~~~yaml\nfiles_touched:\n  - docs/other.md\n~~~\n\nfiles_touched:\n  - a.py\n"
+	assert guard.extract_files_touched(tilde) == ["a.py"]
+	# A 4-backtick fence is not closed by a shorter 3-backtick line inside it.
+	nested = (
+		"````markdown\n```\nnot a closer\n```\nfiles_touched:\n  - docs/other.md\n````\n\n"
+		"- files_touched:\n  - a.py\n"
+	)
+	assert guard.extract_files_touched(nested) == ["a.py"]
+	# A tilde line does not close a backtick fence.
+	mixed = "```\n~~~\nfiles_touched:\n  - docs/other.md\n```\nfiles_touched:\n  - a.py\n"
+	assert guard.extract_files_touched(mixed) == ["a.py"]
+	# An indented fence inside a list item still counts.
+	indented = "- Example:\n  ```\n  files_touched:\n    - docs/other.md\n  ```\n\nfiles_touched:\n  - a.py\n"
+	assert guard.extract_files_touched(indented) == ["a.py"]
+
+
+def test_extract_files_touched_fenced_only_example_is_missing() -> None:
+	assert guard.extract_files_touched(_FENCED_EXAMPLE) is None
+	assert guard.files_touched_block_state(_FENCED_EXAMPLE) == ("missing", [])
+	tilde_only = "~~~\n- files_touched:\n  - docs/other.md\n~~~\n"
+	assert guard.extract_files_touched(tilde_only) is None
+	assert guard.files_touched_block_state(tilde_only)[0] == "missing"
+
+
+def test_extract_files_touched_prefers_block_after_plan_grant_marker() -> None:
+	earlier = "files_touched:\n  - old.py\n\n"
+	# An earlier unfenced block loses to the block after the marker.
+	assert guard.extract_files_touched(earlier + _REAL_GRANT) == ["a.py", "tests/**"]
+	# A marker with no block after it falls back to the first unfenced block.
+	assert guard.extract_files_touched(earlier + f"{_GRANT_MARKER_LINE}\nno block here\n") == ["old.py"]
+	# A marker only inside a fence does not count: the first unfenced block wins.
+	fenced_marker = earlier + f"```\n{_GRANT_MARKER_LINE}\n```\nfiles_touched:\n  - later.py\n"
+	assert guard.extract_files_touched(fenced_marker) == ["old.py"]
+	# A malformed block after the marker fails closed instead of falling back.
+	malformed = earlier + f"{_GRANT_MARKER_LINE}\nfiles_touched:\nsee below\n"
+	assert guard.extract_files_touched(malformed) is None
+	assert guard.files_touched_block_state(malformed)[0] == "malformed"
+	# An unclosed fence masks nothing, so today's result stands.
+	unclosed = "```\nfiles_touched:\n  - a.py\n"
+	assert guard.extract_files_touched(unclosed) == ["a.py"]
+	assert guard.extract_files_touched("text\n```\n" + _REAL_GRANT) == ["a.py", "tests/**"]
+
+
+_PARSER_PARITY_BODIES = (
+	"",
+	"no block at all\n",
+	_FLUSH_7296,
+	"files_touched:\n  - a.py\n- b.py\n",
+	"files_touched:\n- a.py\n  - b.py\n",
+	"  files_touched:\n  - a.py\n  - b.py\n",
+	"- files_touched:\n- a.py\n",
+	"- files_touched:\n  - a.py\n",
+	"files_touched:\nsee below\n- a.py\n",
+	_FENCED_EXAMPLE,
+	_FENCED_EXAMPLE + _REAL_GRANT,
+	"files_touched:\n  - old.py\n\n" + _REAL_GRANT,
+	"files_touched:\n  - old.py\n\n" + f"{_GRANT_MARKER_LINE}\nno block here\n",
+	"files_touched:\n  - old.py\n\n" + f"```\n{_GRANT_MARKER_LINE}\n```\nfiles_touched:\n  - later.py\n",
+	"````markdown\n```\n```\nfiles_touched:\n  - x.md\n````\n- files_touched:\n  - a.py\n",
+	"~~~\nfiles_touched:\n  - x.md\n~~~\nfiles_touched:\n  - a.py\n",
+	"```\nfiles_touched:\n  - a.py\n",
+)
+
+
+def test_review_reject_verify_parser_behaves_like_the_guard() -> None:
+	import re
+	shell_text = (REPO_ROOT / "scripts" / "review_reject_verify.sh").read_text(encoding="utf-8")
+	start = shell_text.index("def _files_touched_fence_mask")
+	end = shell_text.index("def normalize_patch_path", start)
+	namespace: dict[str, object] = {"re": re}
+	exec("from __future__ import annotations\n" + shell_text[start:end], namespace)  # noqa: S102 — repo-owned source
+	shell_parser = namespace["extract_files_touched"]
+	shell_mask = namespace["_files_touched_fence_mask"]
+	for body in _PARSER_PARITY_BODIES:
+		assert shell_parser(body) == guard.extract_files_touched(body), body  # type: ignore[operator]
+		lines = body.splitlines()
+		assert shell_mask(lines) == guard._files_touched_fence_mask(lines), body  # type: ignore[operator]
 
 
 # Issue #8339: a path_not_granted hold caused only by directory or glob tokens
