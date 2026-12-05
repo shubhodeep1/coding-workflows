@@ -2410,6 +2410,7 @@ MOVED_HOOKS_TO_RELEASE_STEPS = {
 	"Claude engine selection and claude_run tests": (
 		"tests/test_ai_engine.py",
 		"tests/test_claude_engine_utility_roles.py",
+		"tests/test_support_script_single_source.py",
 	),
 	"Single-issue security pass tests (port P1)": (
 		"tests/test_single_issue_security_pass.py",
