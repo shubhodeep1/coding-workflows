@@ -2124,6 +2124,12 @@ INFRA_CRASH_ATTEMPT_RESULT_PATTERN = re.compile(
 	INFRA_CRASH_LOG_LINE_PREFIX + r"REVIEWER_ATTEMPT_RESULT pass=(\S+) slot=(\S+) .*\bfailure_class=([a-z_]+)\b")
 INFRA_CRASH_POOL_RESULT_PATTERN = re.compile(
 	INFRA_CRASH_LOG_LINE_PREFIX + r"REVIEWER_POOL: slot=(\S+) pass=(\S+) status=(\S+)")
+# A reviewer slot skipped for its run budget before its first attempt
+# (scripts/review_run_reviewers.sh, status skipped_budget) logs no attempt
+# result, only this line, which names no pass; the panel counts it as a hard
+# failure, so any such line keeps a panel exit 1 genuine.
+INFRA_CRASH_BUDGET_SKIP_PATTERN = re.compile(
+	INFRA_CRASH_LOG_LINE_PREFIX + r"Reviewer slot \S+ \(\S+\) skipped \u2014 only [0-9]+s remain before ")
 # The pass whose result decides the panel's exit (run_reviewer_pass "review").
 INFRA_CRASH_PANEL_PASS = "review"
 # Slot statuses the panel does not count as a hard failure
@@ -2230,6 +2236,8 @@ def infra_crash_job_log_memory_limit(repo: str, job_id: int, timeout_seconds: in
 			pool = INFRA_CRASH_POOL_RESULT_PATTERN.search(line)
 			if pool is not None and pool[2] == INFRA_CRASH_PANEL_PASS \
 					and pool[3] not in INFRA_CRASH_POOL_NEUTRAL_STATUSES:
+				pool_hard_failure = True
+			if INFRA_CRASH_BUDGET_SKIP_PATTERN.search(line):
 				pool_hard_failure = True
 	if not require_panel_failure:
 		return any_memory_line

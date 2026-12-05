@@ -459,6 +459,15 @@ def test_panel_exit_one_with_a_failed_pool_slot_is_genuine() -> None:
 	assert [crash["kind"] for crash in result["crashes"]] == ["memory_limit"]
 
 
+def test_panel_exit_one_with_a_budget_skipped_slot_is_genuine() -> None:
+	# A slot skipped for its run budget logs no attempt-result line; the panel
+	# counts it as a hard failure, so the job does not count.
+	budget_skip = ("2026-12-05T11:49:00Z Reviewer slot codex (gpt-x) skipped \u2014 only 120s remain before "
+		"the run deadline (need 300s minimum for attempt 1).\n")
+	result = _panel_scan(_attempt("opencode", 1, "memory_limit") + budget_skip + PANEL_FAILED)
+	assert result["crashes"] == [] and result["checked"] == ["1:1"]
+
+
 def test_echoed_result_lines_are_not_parsed() -> None:
 	# Reviewer stderr echoed with a "  | " prefix is untrusted text.
 	echoed = "2026-12-05T11:48:00Z   | " + _attempt("codex", 1, "memory_limit").split("Z ", 1)[1]
