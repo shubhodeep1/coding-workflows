@@ -1137,7 +1137,7 @@ jobs:
       - name: Issue dedup gate tests
         run: |
           set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_issue_dedup_gate.py tests/test_issue_dedup_gate_workflow.py
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_issue_dedup_gate.py tests/test_issue_dedup_gate_workflow.py tests/test_heal_intake_dedup_gate.py
 
       - name: CI budget watch tests
         run: |

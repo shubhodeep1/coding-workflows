@@ -409,7 +409,11 @@ def test_heal_triage_workflows_gate_claude_steps_on_the_engine(workflow: str, jo
 		assert index > resolve
 		step = steps[index]
 		assert step["uses"] == action_prefix + action
-		assert step["if"] == "steps.ai_engine.outputs.engine == 'claude'"
+		if workflow == "workflow-failure-heal-intake.yml":
+			# The duplicate-issue gate runs on Claude even when the heal diagnosis is codex.
+			assert step["if"] == "steps.ai_engine.outputs.engine == 'claude' || steps.ai_engine.outputs.dedup_gate == 'true'"
+		else:
+			assert step["if"] == "steps.ai_engine.outputs.engine == 'claude'"
 		assert step["continue-on-error"] is True
 
 
