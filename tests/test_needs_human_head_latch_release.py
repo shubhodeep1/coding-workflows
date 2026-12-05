@@ -190,6 +190,8 @@ def _run(
 	numbers: tuple[int, ...] = (5,),
 	pull_ref: str = "ai/issue-9",
 	pull_head_repo: str = REPO,
+	prelude: str = "",
+	env_extra: dict | None = None,
 ) -> dict:
 	fake_dir = tmp_path / "fake"
 	fake_dir.mkdir(parents=True)
@@ -226,6 +228,7 @@ def _run(
 		"set -euo pipefail\n"
 		"gh_retry() { \"$@\"; }\n"
 		"_is_truthy() { case \"${1,,}\" in 1|true|yes|on) return 0;; *) return 1;; esac; }\n"
+		+ prelude
 		+ _function_source()
 		+ "\nrelease_head_bound_needs_human_latches\n",
 		encoding="utf-8",
@@ -234,6 +237,7 @@ def _run(
 	env.pop("NEEDS_HUMAN_HEAD_LATCH_AUTO_RELEASE_ENABLED", None)
 	if enabled is not None:
 		env["NEEDS_HUMAN_HEAD_LATCH_AUTO_RELEASE_ENABLED"] = enabled
+	env.update(env_extra or {})
 	proc = subprocess.run(["bash", str(script)], capture_output=True, text=True, env=env, timeout=60, check=False)
 
 	def lines(name: str) -> list[str]:
@@ -783,3 +787,117 @@ def test_blocked_comment_writes_no_head_marker_for_other_headings_or_a_bad_head(
 	):
 		body = _post_blocked_comment(tmp_path / name, **env_extra)
 		assert "ai:autofix-cap-head:v1" not in body, name
+
+
+# --- issue #10612: `.claude` live-copy pre-merge hold latch -------------------
+
+
+def _claude_hold_comment(head: str = OLD_HEAD, pr: int = 5, created_at: str = "2026-11-20T11:15:10Z") -> dict:
+	return {
+		"user": {"login": "pipeline"},
+		"author_association": "OWNER",
+		"created_at": created_at,
+		"body": (
+			"**`.claude` live copy behind its template: merge held**\n\n"
+			"The merge lease is not granted and `ai:needs-human` is set until the live copies match on this branch.\n\n"
+			f"<!-- ai:claude-live-copy-premerge-hold:v1 pr={pr} head={head} -->"
+		),
+	}
+
+
+def _clear_helper_source() -> str:
+	text = POLLER.read_text(encoding="utf-8")
+	start = text.index("_hl_claude_live_copy_clear() {")
+	return text[start:text.index("\n}\n", start) + 3]
+
+
+def _claude_prelude(tmp_path: Path, rc: int | None) -> str:
+	"""A stub hold check returning <rc> (None: the library function is missing)."""
+	stub = ""
+	if rc is not None:
+		stub = (
+			"_claude_live_copy_premerge_hold() { echo \"hold_check $1 $2 $3 repo=${PR_CHECKS_REPOSITORY}\" >> \"${FAKE_GH_DIR}/hold.log\"; return %d; }\n" % rc
+		)
+	lib = tmp_path / "oplib"
+	lib.mkdir(exist_ok=True)
+	(lib / "operator_step_issue.py").write_text(
+		"import os, sys\nopen(os.path.join(os.environ['FAKE_GH_DIR'], 'step.log'), 'a').write(' '.join(sys.argv[1:]) + '\\n')\n",
+		encoding="utf-8",
+	)
+	return stub + f"_OPP_LIB_DIR={str(lib)!r}\n" + _clear_helper_source()
+
+
+def _step_log(tmp_path: Path) -> list[str]:
+	p = tmp_path / "fake" / "step.log"
+	return p.read_text(encoding="utf-8").splitlines() if p.exists() else []
+
+
+def test_claude_live_copy_latch_is_released_when_the_new_head_is_clear(tmp_path: Path) -> None:
+	result = _run(tmp_path, comments=[_claude_hold_comment()], prelude=_claude_prelude(tmp_path, 0))
+	assert result["rc"] == 0, result["stderr"]
+	assert result["deleted"] == ["5 ai:needs-human"]
+	body = result["posted"][0]["body"]
+	assert f"<!-- ai:needs-human-auto-release reason=claude_live_copy_premerge_cleared pr=5 head={NEW_HEAD} -->" in body
+	assert "live copies match" in body
+	assert f"NEEDS_HUMAN_HEAD_LATCH pr=5 outcome=released latch=claude_live_copy_premerge_cleared from={OLD_HEAD[:12]} head={NEW_HEAD[:12]}" in result["stdout"]
+	assert (tmp_path / "fake" / "hold.log").read_text(encoding="utf-8").splitlines() == [f"hold_check check 5 {NEW_HEAD} repo={REPO}"]
+	assert _step_log(tmp_path) == [
+		f"done --repo {REPO} --key claude-live-copy-pr-5 --head {NEW_HEAD} --reason claude_live_copy_premerge_cleared"
+	]
+
+
+def test_claude_live_copy_latch_is_kept_while_drift_remains_or_the_check_fails(tmp_path: Path) -> None:
+	for rc, reason in ((1, "claude_live_copy_drift_remaining"), (2, "claude_live_copy_drift_unavailable"), (None, "claude_live_copy_check_unavailable")):
+		case = tmp_path / f"case{rc}"
+		case.mkdir()
+		result = _run(case, comments=[_claude_hold_comment()], prelude=_claude_prelude(case, rc))
+		assert result["rc"] == 0, result["stderr"]
+		assert result["deleted"] == [] and result["posted"] == []
+		assert f"NEEDS_HUMAN_HEAD_LATCH pr=5 outcome=skip reason={reason} latch=claude_live_copy_premerge_cleared" in result["stdout"]
+		# The drift check runs before the events read.
+		assert not any("/events" in " ".join(call) for call in result["calls"])
+		assert _step_log(case) == []
+
+
+def test_claude_live_copy_latch_on_the_same_head_stays_without_a_check(tmp_path: Path) -> None:
+	result = _run(tmp_path, comments=[_claude_hold_comment(head=NEW_HEAD)], prelude=_claude_prelude(tmp_path, 0))
+	assert "reason=head_unchanged latch=claude_live_copy_premerge_cleared" in result["stdout"]
+	assert not (tmp_path / "fake" / "hold.log").exists()
+
+
+def test_claude_live_copy_latch_for_another_pr_is_not_a_latch(tmp_path: Path) -> None:
+	result = _run(tmp_path, comments=[_claude_hold_comment(pr=6)], prelude=_claude_prelude(tmp_path, 0))
+	assert "reason=latch_head_missing latch=claude_live_copy_premerge_cleared" in result["stdout"]
+	assert result["deleted"] == []
+
+
+def test_claude_live_copy_latch_needs_the_label_bound_to_it(tmp_path: Path) -> None:
+	result = _run(tmp_path, comments=[_claude_hold_comment()], events=[_labeled(login="someone")], prelude=_claude_prelude(tmp_path, 0))
+	assert "reason=label_not_bound_to_latch latch=claude_live_copy_premerge_cleared" in result["stdout"]
+	assert result["deleted"] == []
+	assert _step_log(tmp_path) == []
+
+
+def test_claude_live_copy_release_marker_is_honoured(tmp_path: Path) -> None:
+	release = {
+		"user": {"login": "pipeline"}, "author_association": "OWNER", "created_at": "2026-11-20T12:00:00Z",
+		"body": f"_Orchestrator: removed `ai:needs-human`._\n\n<!-- ai:needs-human-auto-release reason=claude_live_copy_premerge_cleared pr=5 head={NEW_HEAD} -->",
+	}
+	result = _run(tmp_path, comments=[_claude_hold_comment(), release], prelude=_claude_prelude(tmp_path, 0))
+	# The release comment mentions ai:needs-human but is exempt, so the skip is
+	# already_released, not later_needs_human_comment.
+	assert "reason=already_released latch=claude_live_copy_premerge_cleared" in result["stdout"]
+
+
+def test_claude_live_copy_latch_held_on_two_heads_is_released_once_clear(tmp_path: Path) -> None:
+	# Head A is held (comment + label), head D is held again (a second comment,
+	# no new label event), head B is clear: the label binds to the first latch.
+	mid_head = "d" * 40
+	comments = [_claude_hold_comment(), _claude_hold_comment(head=mid_head, created_at="2026-11-20T13:00:00Z")]
+	result = _run(tmp_path, comments=comments, prelude=_claude_prelude(tmp_path, 0))
+	assert result["rc"] == 0, result["stderr"]
+	assert result["deleted"] == ["5 ai:needs-human"], result["stdout"]
+	assert f"reason=claude_live_copy_premerge_cleared pr=5 head={NEW_HEAD}" in result["posted"][0]["body"]
+	assert _step_log(tmp_path) == [
+		f"done --repo {REPO} --key claude-live-copy-pr-5 --head {NEW_HEAD} --reason claude_live_copy_premerge_cleared"
+	]

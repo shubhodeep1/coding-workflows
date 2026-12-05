@@ -8,6 +8,10 @@ name: Sync live .claude copies
 # changes to the live copy. Files kept different on purpose are listed in
 # .github/ai/claude_template_divergence.json. See agents.md "Live .claude/
 # copies and their templates".
+# Issue #10627: a held change (no trusted human provenance) first goes through
+# deterministic tripwires; when they all pass, a credential-free AI security
+# review decides, and sync-finish publishes it on the auto-merge-eligible
+# branch only on `approve`. Switch: CLAUDE_LIVE_SYNC_AUTO_APPROVE_ENABLED.
 "on":
   push:
     branches: [main]
@@ -27,7 +31,9 @@ env:
 jobs:
   sync:
     runs-on: ubuntu-26.04
-    timeout-minutes: 10
+    # 30, not 10: Codex install, the isolated container and a review of up
+    # to 600 s run here when a held change passes the tripwires (#10627).
+    timeout-minutes: 30
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -44,21 +50,79 @@ jobs:
           PUSH_BEFORE: ${{ github.event.before }}
           PUSH_AFTER: ${{ github.sha }}
           PYTHONDONTWRITEBYTECODE: "1"
+          CLAUDE_LIVE_SYNC_AUTO_APPROVE_ENABLED: ${{ vars.CLAUDE_LIVE_SYNC_AUTO_APPROVE_ENABLED || 'true' }}
+          CLAUDE_LIVE_SYNC_REVIEW_DIR: ${{ runner.temp }}/claude-live-sync-review
         run: |
           set -euo pipefail
           python3 scripts/sync_claude_live_copies.py sync --before "${PUSH_BEFORE}" --after "${PUSH_AFTER}"
 
+      - name: Install Codex CLI
+        if: steps.sync.outputs.review_pending == 'true'
+        continue-on-error: true
+        uses: ./.github/actions/install-codex
+        with:
+          codex_version: ${{ vars.CODEX_VERSION || 'v0.171.0' }}
+
+      - name: Create Codex config
+        if: steps.sync.outputs.review_pending == 'true'
+        continue-on-error: true
+        env:
+          CLAUDE_LIVE_SYNC_REVIEW_MODEL: ${{ vars.CLAUDE_LIVE_SYNC_REVIEW_MODEL || vars.WORKFLOW_EDITOR_MODEL || 'openai/gpt-6-sol' }}
+        run: |
+          set -euo pipefail
+          bash "${GITHUB_WORKSPACE}/scripts/write_codex_config.sh" \
+            --model "${CLAUDE_LIVE_SYNC_REVIEW_MODEL}" \
+            --reasoning high \
+            --catalog-path "${GITHUB_WORKSPACE}/scripts/codex_model_catalog.json"
+          echo "CODEX_HOME=$HOME/.codex" >> "$GITHUB_ENV"
+
+      # No GitHub token and no Telegram secret here: the reviewer reads
+      # untrusted template text and runs read-only in the credential-free
+      # codex_isolated_exec.sh container. sync-finish decides on the reply.
+      - name: AI security review of held .claude sync
+        id: review
+        if: steps.sync.outputs.review_pending == 'true'
+        continue-on-error: true
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          CODEX_VERSION: ${{ vars.CODEX_VERSION || 'v0.171.0' }}
+          CLAUDE_LIVE_SYNC_REVIEW_MODEL: ${{ vars.CLAUDE_LIVE_SYNC_REVIEW_MODEL || vars.WORKFLOW_EDITOR_MODEL || 'openai/gpt-6-sol' }}
+          CLAUDE_LIVE_SYNC_REVIEW_DIR: ${{ runner.temp }}/claude-live-sync-review
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          set -euo pipefail
+          python3 scripts/claude_live_sync_auto_approve.py review --dir "${CLAUDE_LIVE_SYNC_REVIEW_DIR}"
+
+      - name: Publish reviewed .claude sync
+        id: finish
+        if: always() && steps.sync.outputs.review_pending == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          CLAUDE_LIVE_SYNC_REVIEW_DIR: ${{ runner.temp }}/claude-live-sync-review
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          set -euo pipefail
+          python3 scripts/sync_claude_live_copies.py sync-finish --review-dir "${CLAUDE_LIVE_SYNC_REVIEW_DIR}"
+
       - name: Alert on held .claude live-copy sync
-        if: always() && steps.sync.outputs.held == 'true'
+        if: always() && (steps.sync.outputs.held == 'true' || steps.finish.outputs.held == 'true' || (steps.sync.outputs.review_pending == 'true' && steps.finish.outcome != 'success'))
         env:
           TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}
           TG_ADMIN_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID }}
           TG_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID }}
           ALERT_MSG_LEVEL: ${{ vars.ALERT_MSG_LEVEL || 'WARNING' }}
-          HELD_PR: ${{ steps.sync.outputs.held_pr }}
-          HELD_SUMMARY: ${{ steps.sync.outputs.held_summary }}
+          HELD_PR: ${{ steps.finish.outputs.held_pr || steps.sync.outputs.held_pr }}
+          HELD_SUMMARY: ${{ steps.finish.outputs.held_summary || steps.sync.outputs.held_summary }}
+          HELD_DETAIL: ${{ steps.finish.outputs.held_detail || steps.sync.outputs.held_detail }}
+          FINISH_OUTCOME: ${{ steps.finish.outcome }}
+          REVIEW_PENDING: ${{ steps.sync.outputs.review_pending }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           REPO_NAME: ${{ github.repository }}
         run: |
           source scripts/tg_helpers.sh
-          tg_send_msg "${REPO_NAME}: .claude live-copy sync held for human merge (draft PR #${HELD_PR}). ${HELD_SUMMARY} ${RUN_URL}" "WARNING" >/dev/null || true
+          if [ "${REVIEW_PENDING}" = "true" ] && [ "${FINISH_OUTCOME}" != "success" ]; then
+            alert_text="${REPO_NAME}: .claude live-copy sync auto-approval did not finish (publish step: ${FINISH_OUTCOME}); the sync may be unpublished, rerun the workflow. ${RUN_URL}"
+          else
+            alert_text="${REPO_NAME}: .claude live-copy sync held for human merge (draft PR #${HELD_PR}). ${HELD_SUMMARY}${HELD_DETAIL:+ Auto-approval: ${HELD_DETAIL}} ${RUN_URL}"
+          fi
+          tg_send_msg "${alert_text}" "WARNING" >/dev/null || true

@@ -764,3 +764,43 @@ def test_security_pass_carry_unverified_or_unclean_from_gets_no_delta(tmp_path: 
 	assert proc.returncode == 0, proc.stderr
 	assert "merge_resolve_carry" not in proc.stdout
 	assert proc.stdout.splitlines()[-1] == "since= reason=freshness_unverified"
+
+
+# --- combined-resolution heads (issue #10387) --------------------------------
+
+
+COMBINED_MESSAGE = (
+	"[ai-merge-resolve] resolve merge conflicts\n\n"
+	"- scripts/a.sh lines 4..9: 1 new line(s)\n    + glue_call\n\n"
+	"AI-Merge-Resolve-Combined: 1\n"
+)
+
+
+def test_gate_combined_resolution_head_is_reviewed_not_carried(tmp_path: Path) -> None:
+	# A combined-resolution head is an [ai-merge-resolve] merge with the
+	# AI-Merge-Resolve-Combined trailer. The gate gives it the resolution-only
+	# review (reviewers run on the remerge diff, which shows the combined
+	# lines); it never carries the earlier approval as a skip.
+	commit = _commit([FROM, BASE])
+	commit["commit"]["message"] = COMBINED_MESSAGE
+	proc, output, _calls_made, _ = _run_gate(tmp_path, FAKE_COMMIT=json.dumps(commit))
+	assert proc.returncode == 0, proc.stdout + proc.stderr
+	assert output == f"review_remerge_head={HEAD}\n"
+	assert "should_run=false" not in output
+	assert f"REVIEW_HEAD_GATE mode=merge_resolve pr=42 head={HEAD} outcome=delta reason=merge_resolve" in proc.stdout
+	# freshness-sync never skips it: no update marker binds the head, and a
+	# forged one fails the GitHub-committer check (the resolver commits it).
+	sync_marker = {
+		"author_login": LOGIN,
+		"body": f"**Branch updated from `{FROM[:7]}`**\n\n<!-- ai:merge-base-sync:v1 pr=42 from={FROM} sync=1 base={BASE} merge={HEAD} -->",
+	}
+	for index, (comments, reason) in enumerate(((GOOD_COMMENTS, "no_sync_marker"), (GOOD_COMMENTS + [sync_marker], "merge_not_made_by_github"))):
+		sub = tmp_path / f"fresh{index}"
+		sub.mkdir()
+		env, _log = _fake_env(sub, FAKE_COMMIT=json.dumps(commit))
+		comments_file = sub / "comments.json"
+		comments_file.write_text(json.dumps(comments), encoding="utf-8")
+		fresh = subprocess.run(["bash", str(HELPER), "freshness-sync", "o/r", "42", HEAD, "main", LOGIN, str(comments_file)],
+			env=env, capture_output=True, text=True, check=False)
+		assert fresh.returncode == 1, fresh.stdout
+		assert f"REVIEW_HEAD_GATE mode=freshness_sync pr=42 head={HEAD} outcome=review reason={reason}" in fresh.stdout
