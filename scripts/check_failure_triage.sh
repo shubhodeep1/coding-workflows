@@ -1509,6 +1509,9 @@ _triage_dedup_gate_occurrence()
 		echo
 		echo "- **Duplicate gate:** ${TRIAGE_DEDUP_GATE_VERDICT:-duplicate} (${TRIAGE_DEDUP_GATE_CONFIDENCE:-unknown}): ${TRIAGE_DEDUP_GATE_REASON:-no reason given}"
 		echo "- **Triage run:** ${RUN_URL}"
+		if [ -n "${TRIAGE_DEDUP_GATE_TARGET_URL}" ]; then
+			echo "- **Matched:** ${TRIAGE_DEDUP_GATE_TARGET_URL}"
+		fi
 		if [ -n "${triage_occ_marker}" ]; then
 			echo
 			echo "${triage_occ_marker}"
@@ -1627,8 +1630,10 @@ _triage_dedup_gate_apply()
 	TRIAGE_DEDUP_GATE_RUN_URL="$(jq -r '.run_url' <<< "${triage_apply_parsed}")"
 	if [ -s "${TRIAGE_METADATA_FILE}" ]; then
 		triage_apply_supersede="$(jq -r '.supersede_issue // "" | tostring' "${TRIAGE_METADATA_FILE}" 2>/dev/null || true)"
-		[[ "${triage_apply_supersede}" =~ ^[1-9][0-9]*$ ]] || triage_apply_supersede=""
 	fi
+	# Stage "all" also keeps the candidate in SUPERSEDE_OLD_ISSUE.
+	[ -n "${triage_apply_supersede}" ] || triage_apply_supersede="${SUPERSEDE_OLD_ISSUE:-}"
+	[[ "${triage_apply_supersede}" =~ ^[1-9][0-9]*$ ]] || triage_apply_supersede=""
 	case "${TRIAGE_DEDUP_GATE_DECISION}" in
 		create_with_previous_fix|create_hold_expired)
 			printf '\n%s\n' "${TRIAGE_DEDUP_GATE_NOTE}" >> "${triage_apply_body}"
@@ -1639,20 +1644,29 @@ _triage_dedup_gate_apply()
 			if [[ "${TRIAGE_DEDUP_GATE_TARGET_URL}" =~ ^https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/(issues|pull)/([1-9][0-9]*)$ ]]; then
 				triage_apply_repo="${BASH_REMATCH[1]}"
 				triage_apply_number="${BASH_REMATCH[3]}"
+			elif [[ "${TRIAGE_DEDUP_GATE_TARGET_URL}" =~ ^https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/commit/[0-9a-f]{7,40}$ ]]; then
+				# A commit has no issue thread: the occurrence goes on the failing
+				# PR, so the failure stays on record (it names the commit).
+				triage_apply_repo="${BASH_REMATCH[1]}"
+				triage_apply_number="${PR_NUMBER}"
 			fi
-			if [ -n "${triage_apply_number}" ] && [ "${triage_apply_repo,,}" != "${REPO,,}" ]; then
+			if [ -z "${triage_apply_number}" ] || [ "${triage_apply_repo,,}" != "${REPO,,}" ]; then
 				# Never write to a repository other than the one the issue would
-				# have been filed in.
+				# have been filed in, and never skip without a record.
 				_triage_dedup_gate_log create target_repo_mismatch
 				return 0
 			fi
-			if [ -n "${triage_apply_number}" ]; then
-				_triage_dedup_gate_occurrence "${triage_apply_number}"
-				if [ "${TRIAGE_DEDUP_GATE_OCCURRENCE_STATE}" = "failed" ]; then
-					# Keep the failure on record rather than losing it.
-					_triage_dedup_gate_log create occurrence_failed
-					return 0
-				fi
+			if [ "${triage_apply_number}" = "${triage_apply_supersede}" ]; then
+				# Issue #8671: the stale blocked supersede candidate must not hide
+				# a failure on the current head; create, and the supersede close follows.
+				_triage_dedup_gate_log create target_is_supersede_candidate
+				return 0
+			fi
+			_triage_dedup_gate_occurrence "${triage_apply_number}"
+			if [ "${TRIAGE_DEDUP_GATE_OCCURRENCE_STATE}" = "failed" ]; then
+				# Keep the failure on record rather than losing it.
+				_triage_dedup_gate_log create occurrence_failed
+				return 0
 			fi
 			log "skip reason=dedup_gate_${TRIAGE_DEDUP_GATE_DECISION} target=${TRIAGE_DEDUP_GATE_TARGET_URL} fp=${FP} pr=${PR_NUMBER} check=${CHECK_NAME_DISPLAY:-(unnamed check)}"
 			if [ -n "${triage_apply_supersede}" ]; then
@@ -1662,10 +1676,16 @@ _triage_dedup_gate_apply()
 			return 10
 			;;
 		hold)
+			if [ -n "${triage_apply_supersede}" ]; then
+				# Issue #8671: a held marker does not carry the supersede candidate,
+				# so the poller retry would match the stale issue's fp= and drop the
+				# failure. Create now (unchecked); the supersede close follows.
+				TRIAGE_DEDUP_GATE_NOTE="$(_triage_dedup_gate_unchecked_note 0)"
+				printf '\n%s\n' "${TRIAGE_DEDUP_GATE_NOTE}" >> "${triage_apply_body}"
+				_triage_dedup_gate_log create hold_skipped_supersede
+				return 0
+			fi
 			if _triage_dedup_gate_hold "${triage_apply_title}" "${triage_apply_body}"; then
-				if [ -n "${triage_apply_supersede}" ]; then
-					log "op=supersede outcome=skip reason=dedup_gate_hold old=${triage_apply_supersede}"
-				fi
 				_triage_dedup_gate_log hold "${TRIAGE_DEDUP_GATE_OUTCOME}"
 				return 10
 			fi

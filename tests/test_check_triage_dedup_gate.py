@@ -649,3 +649,83 @@ def test_workflows_forward_the_gate_switches() -> None:
 	assert poll.count("ISSUE_DEDUP_GATE_PENDING_SEARCH_FILE: ${{ runner.temp }}/issue_dedup_gate_pending_search.json") == 2
 	for workflow in (TRIAGE_WORKFLOW, POLL_WORKFLOW):
 		assert workflow.stat().st_size < 480000
+
+
+# --- review fixes: supersede candidate, gate absent, occurrence dedup ------
+
+
+def _set_supersede(triage: Triage, issue: str) -> None:
+	path = triage.runtime / "triage_metadata.json"
+	meta = json.loads(path.read_text(encoding="utf-8"))
+	meta["supersede_issue"] = issue
+	path.write_text(json.dumps(meta), encoding="utf-8")
+
+
+def test_occurrence_on_supersede_candidate_creates_instead(sandbox: Path) -> None:
+	triage = Triage(sandbox)
+	_set_supersede(triage, "42")
+	_write(sandbox / "gate_control.json", json.dumps({"decision": "comment_existing", "target_url": "https://github.com/owner/repo/issues/42"}))
+	triage.run("dedup-gate")
+	apply = triage.run("dedup-gate-apply")
+	assert apply.returncode == 0, apply.stdout + apply.stderr
+	assert "decision=create outcome=target_is_supersede_candidate" in apply.stdout
+	assert _posted(sandbox) == []
+
+
+def test_hold_with_supersede_candidate_creates_unchecked(sandbox: Path) -> None:
+	triage = Triage(sandbox)
+	_set_supersede(triage, "42")
+	_write(sandbox / "gate_control.json", json.dumps({"decision": "hold"}))
+	triage.run("dedup-gate")
+	apply = triage.run("dedup-gate-apply")
+	assert apply.returncode == 0, apply.stdout + apply.stderr
+	assert "decision=create outcome=hold_skipped_supersede" in apply.stdout
+	assert triage.body.read_text().endswith("\n- **Duplicate gate:** unavailable for 0h; opened unchecked.\n")
+	assert _posted(sandbox) == []
+
+
+def test_tick_without_gate_script_still_expires_holds(sandbox: Path) -> None:
+	key_old, key_new = "a" * 64, "b" * 64
+	_write(sandbox / "gh" / "comments_5.ndjson", _marker_comment(71, key_old, _iso(7)) + _marker_comment(72, key_new, _iso(1)))
+	proc = _run_tick(sandbox, [5], ISSUE_DEDUP_GATE_SCRIPT="scripts/no_such_gate.py")
+	output = proc.stdout + proc.stderr
+	assert "ISSUE_DEDUP_GATE op=pending_tick gate=absent" in output
+	assert f"key={key_old} pr=5 decision=create_hold_expired outcome=hold_expired" in output
+	assert f"key={key_new} pr=5 decision=hold outcome=held" in output
+	assert "kept=2 foreign=0 invalid=0 final=1 held=1 expired=1" in output
+	assert _gate_calls(sandbox) == []
+	assert not any("/pulls/" in " ".join(entry["argv"]) for entry in _gh_log(sandbox))
+	assert _deletes(sandbox) == ["repos/owner/repo/issues/comments/71"]
+
+
+def test_tick_active_hold_without_head_sha_is_counted_held(sandbox: Path) -> None:
+	key = "a" * 64
+	_write(sandbox / "gh" / "comments_5.ndjson", _marker_comment(81, key, _iso(1)))
+	proc = _run_tick(sandbox, [5], STUB_GH_HEAD_SHA="")
+	assert f"key={key} pr=5 decision=hold outcome=held" in proc.stdout, proc.stdout + proc.stderr
+	assert "held=1" in proc.stdout
+	assert _gate_calls(sandbox) == []
+
+
+def test_tick_skips_an_occurrence_already_posted(sandbox: Path) -> None:
+	key, held_at = "a" * 64, _iso(1)
+	_write(sandbox / "gh" / "comments_5.ndjson", _marker_comment(91, key, held_at))
+	earlier = f"x\n- **Held since:** {held_at}\n\n<!-- issue-dedup-gate:occurrence:v1 creator=check_triage key={key} run=1 -->"
+	_write(sandbox / "gh" / "comments_42.ndjson", json.dumps(earlier) + "\n")
+	_write(sandbox / "gate_control.json", json.dumps({"decision": "comment_existing", "target_url": "https://github.com/owner/repo/issues/42"}))
+	proc = _run_tick(sandbox, [5])
+	assert f"key={key} pr=5 decision=comment_existing outcome=already_posted" in proc.stdout, proc.stdout + proc.stderr
+	assert _posted(sandbox) == []
+	assert _deletes(sandbox) == ["repos/owner/repo/issues/comments/91"]
+
+
+def test_tick_commit_target_comments_on_the_held_pr(sandbox: Path) -> None:
+	key = "a" * 64
+	_write(sandbox / "gh" / "comments_5.ndjson", _marker_comment(95, key, _iso(1)))
+	_write(sandbox / "gate_control.json", json.dumps({"decision": "skip_pending_deploy", "target_url": "https://github.com/owner/repo/commit/abcdef1234567"}))
+	proc = _run_tick(sandbox, [5])
+	assert f"key={key} pr=5 decision=skip_pending_deploy outcome=commented" in proc.stdout, proc.stdout + proc.stderr
+	posted = _posted(sandbox)
+	assert [item["path"] for item in posted] == ["repos/owner/repo/issues/5/comments"]
+	assert "https://github.com/owner/repo/commit/abcdef1234567" in posted[0]["body"]
+	assert _deletes(sandbox) == ["repos/owner/repo/issues/comments/95"]

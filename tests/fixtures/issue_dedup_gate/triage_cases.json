@@ -19,7 +19,7 @@
     {
       "name": "skip_pending_deploy_commit",
       "gate": {"decision": "skip_pending_deploy", "target_url": "https://github.com/owner/repo/commit/abcdef1234567"},
-      "expect": {"apply_rc": 10, "log": "decision=skip_pending_deploy outcome=ok", "skip": "skip reason=dedup_gate_skip_pending_deploy", "comment_on": null, "note": null}
+      "expect": {"apply_rc": 10, "log": "decision=skip_pending_deploy outcome=ok", "skip": "skip reason=dedup_gate_skip_pending_deploy", "comment_on": 17, "note": null}
     },
     {
       "name": "create_with_previous_fix",
@@ -56,6 +56,11 @@
       "name": "gate_output_bad_url",
       "gate": {"decision": "comment_existing", "target_url": "https://evil.example/owner/repo/issues/42"},
       "expect": {"apply_rc": 0, "log": "decision=create outcome=gate_output_invalid", "comment_on": null, "note": null}
+    },
+    {
+      "name": "commit_target_repo_mismatch",
+      "gate": {"decision": "skip_pending_deploy", "target_url": "https://github.com/other/repo/commit/abcdef1234567"},
+      "expect": {"apply_rc": 0, "log": "decision=create outcome=target_repo_mismatch", "comment_on": null, "note": null}
     },
     {
       "name": "target_repo_mismatch",
