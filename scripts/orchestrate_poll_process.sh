@@ -18487,8 +18487,9 @@ promote_cycle_infra_crash_escape() {
   # a wave or final-PR run (at most 5 per tick, newest first): one jobs GET, at
   # most 10 annotation GETs, at most 10 job-log GETs (review runs only, for the
   # reviewer's failure_class=memory_limit line) and at most one PR GET (cached
-  # in pr_issue). Attempts already in the ledger (crashes or checked) cost
-  # nothing.
+  # in pr_issue, which keeps its newest 500 entries so the helper's 2000-entry
+  # known-file limit is never hit; an evicted PR costs one re-read). Attempts
+  # already in the ledger (crashes or checked) cost nothing.
   local pcic_issues pcic_final_pr pcic_final_branch pcic_known pcic_scan="" pcic_scan_rc=0 pcic_outcome="helper_missing" pcic_default_branch="" pcic_truncated="false"
   pcic_issues="$(jq -r '[.waves[]?.issues[]?.github_issue | tonumber? | select(. > 0) | floor | tostring] | unique | join(",")' "${STATE_FILE}" 2>/dev/null || true)"
   [[ "${pcic_issues}" =~ ^([1-9][0-9]{0,9}(,[1-9][0-9]{0,9})*)?$ ]] || pcic_issues=""
@@ -18547,7 +18548,8 @@ promote_cycle_infra_crash_escape() {
           checked: ((([($l.checked // [])[]? | select(type == "string")]
               + [($scan.checked // [])[]? | select(type == "string" and test("^[0-9]{1,20}:[0-9]{1,4}$"))]) | dedupe) | .[-200:]),
           pr_issue: ((($l.pr_issue // {}) | if type == "object" then . else {} end)
-              + (($scan.pr_issue // {}) | if type == "object" then with_entries(select((.key | test("^[0-9]{1,10}$")) and (.value | type) == "number")) else {} end))
+              + (($scan.pr_issue // {}) | if type == "object" then with_entries(select((.key | test("^[0-9]{1,10}$")) and (.value | type) == "number")) else {} end)
+              | to_entries | .[-500:] | from_entries)
         })' "${STATE_FILE}" > "${STATE_FILE}.tmp" 2>/dev/null && mv "${STATE_FILE}.tmp" "${STATE_FILE}"; then
       pcic_after="$(jq -c '.promote_cycle_infra_crash // {}' "${STATE_FILE}" 2>/dev/null || echo '{}')"
       pcic_new=$(( $(printf '%s' "${pcic_after}" | jq -r '(.runs // []) | length' 2>/dev/null || echo 0) - $(printf '%s' "${pcic_before}" | jq -r '(.runs // []) | length' 2>/dev/null || echo 0) ))

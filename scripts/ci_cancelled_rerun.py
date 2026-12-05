@@ -2086,22 +2086,34 @@ def review_runner_lost_cli(argv: list[str]) -> int:
 # per tick, newest first): at most one PR GET (dispatched review runs only; head
 # ref, cached in pr_issue), one jobs GET for that attempt, at most
 # MAX_FAILED_JOBS_CLASSIFIED annotation GETs and, for a review-wrapper run whose
-# failed job ended in a signal kill, at most MAX_FAILED_JOBS_CLASSIFIED job-log
-# GETs (the reviewer writes `failure_class=memory_limit` only into its log).
+# failed job ended in a signal kill or the reviewer panel's exit code 1, at most
+# MAX_FAILED_JOBS_CLASSIFIED job-log GETs (the reviewer writes
+# `failure_class=memory_limit` only into its log).
 # Runs already in the known file cost nothing. Annotation and log text are
 # never printed: only run ids, attempts, PR/issue numbers and fixed tokens.
 INFRA_CRASH_MEMORY_LIMIT_PATTERN = re.compile(r"\bfailure_class=memory_limit\b")
 # The reviewer's per-attempt result line (scripts/review_run_reviewers.sh
 # reviewer_attempt_result_line) as it appears in a job log.
 INFRA_CRASH_MEMORY_LIMIT_LOG_PATTERN = re.compile(r"REVIEWER_ATTEMPT_RESULT [^\n]*\bfailure_class=memory_limit\b")
-# A step killed by a signal (137 = SIGKILL, 143 = SIGTERM). The memory cap kills
-# a reviewer and the panel continues, so a memory_limit line in the log of a
-# job that failed with an ordinary exit code (1, 2, ...) is not the cause and
-# never counts.
+# A step killed by a signal (137 = SIGKILL, 143 = SIGTERM).
 INFRA_CRASH_SIGNAL_EXIT_PATTERN = re.compile(r"Process completed with exit code (137|143)\.\Z")
-# Job logs larger than this are not searched (no match). The log is streamed
-# to a temporary file, so at most this many bytes are held in memory.
-INFRA_CRASH_MAX_LOG_BYTES = 16 * 1024 * 1024
+# The memory cap (#10660) kills one reviewer (watchdog exit 147) and the panel
+# continues; the review step fails only when every reviewer failed, and then
+# exits 1 after printing "All reviewers failed." (scripts/review_run_reviewers.sh).
+# A job whose only failure is that exit-code-1 annotation counts as memory_limit
+# only when its log carries that panel line and the final attempt of every
+# reviewer slot (pass + slot) is `failure_class=memory_limit`; any other final
+# class (timeout, empty output, ...) or a missing panel line keeps it genuine,
+# so a memory line in an ordinary failure never counts.
+INFRA_CRASH_PANEL_EXIT_MESSAGE = "Process completed with exit code 1."
+INFRA_CRASH_PANEL_FAILED_PATTERN = re.compile(r"(^|\s)All reviewers failed\.\s*\Z")
+INFRA_CRASH_ATTEMPT_RESULT_PATTERN = re.compile(
+	r"REVIEWER_ATTEMPT_RESULT pass=(\S+) slot=(\S+) .*\bfailure_class=([a-z_]+)\b")
+# ANSI colour codes stripped from each log line before matching.
+INFRA_CRASH_ANSI_PATTERN = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+# Job logs are streamed to a temporary file and scanned line by line, at most
+# this many bytes per read, so memory stays bounded for a log of any size.
+INFRA_CRASH_LOG_LINE_LIMIT = 64 * 1024
 # Final-CI workflows whose wave-PR / final-PR runs also count.
 INFRA_CRASH_CI_WORKFLOWS = ("ci.yml",)
 # ci.yml's dispatch run-name (.github/workflows/ci.yml run-name).
@@ -2153,18 +2165,28 @@ def infra_crash_ci_dispatch_target(run: dict, issues: set[int], final_pr: int,
 	return (number, issue) if issue is not None else None
 
 
-def infra_crash_job_log_memory_limit(repo: str, job_id: int, timeout_seconds: int = 60) -> bool:
-	"""True when the job's log carries a reviewer `failure_class=memory_limit` result line.
+def infra_crash_job_log_memory_limit(repo: str, job_id: int, timeout_seconds: int = 60,
+		require_panel_failure: bool = False) -> bool:
+	"""True when the job's log shows a reviewer memory-cap kill.
 
-	One job-log GET, streamed to a temporary file so at most
-	INFRA_CRASH_MAX_LOG_BYTES are held in memory. A log that is gone (HTTP
-	404/410) or larger than INFRA_CRASH_MAX_LOG_BYTES has no match; any other
-	read failure raises ValueError (the caller reports "unverified" and
-	retries next tick). The log text is never printed.
+	Without ``require_panel_failure``: any reviewer `REVIEWER_ATTEMPT_RESULT
+	... failure_class=memory_limit` line. With it (a job that failed with the
+	panel's exit code 1): the log also carries "All reviewers failed." and the
+	final attempt of every reviewer slot (pass + slot) is memory_limit.
+
+	One job-log GET (with --allow-escape-sequences: job logs carry ANSI colour
+	codes, which gh refuses without it), streamed to a temporary file and
+	scanned line by line, so memory stays bounded. A log that is gone (HTTP
+	404/410) has no match; any other read failure raises ValueError (the
+	caller reports "unverified" and retries next tick). The log text is never
+	printed.
 	"""
+	any_memory_line = False
+	panel_failed = False
+	final_class: dict[tuple[str, str], str] = {}
 	with tempfile.TemporaryFile() as handle:
 		result = subprocess.run(
-			["gh", "api", f"repos/{repo}/actions/jobs/{job_id}/logs"],
+			["gh", "api", "--allow-escape-sequences", f"repos/{repo}/actions/jobs/{job_id}/logs"],
 			stdout=handle, stderr=subprocess.PIPE, timeout=max(1, min(60, timeout_seconds)), check=False,
 		)
 		if result.returncode != 0:
@@ -2172,11 +2194,19 @@ def infra_crash_job_log_memory_limit(repo: str, job_id: int, timeout_seconds: in
 			if re.search(r"HTTP 4(04|10)\b", stderr):
 				return False
 			raise ValueError("log_unreadable")
-		if os.fstat(handle.fileno()).st_size > INFRA_CRASH_MAX_LOG_BYTES:
-			return False
 		handle.seek(0)
-		text = handle.read(INFRA_CRASH_MAX_LOG_BYTES + 1).decode("utf-8", "replace")
-	return INFRA_CRASH_MEMORY_LIMIT_LOG_PATTERN.search(text) is not None
+		for raw in iter(lambda: handle.readline(INFRA_CRASH_LOG_LINE_LIMIT), b""):
+			line = INFRA_CRASH_ANSI_PATTERN.sub("", raw.decode("utf-8", "replace")).rstrip("\r\n")
+			if INFRA_CRASH_MEMORY_LIMIT_LOG_PATTERN.search(line):
+				any_memory_line = True
+			if INFRA_CRASH_PANEL_FAILED_PATTERN.search(line):
+				panel_failed = True
+			attempt = INFRA_CRASH_ATTEMPT_RESULT_PATTERN.search(line)
+			if attempt is not None:
+				final_class[(attempt[1], attempt[2])] = attempt[3]
+	if not require_panel_failure:
+		return any_memory_line
+	return panel_failed and bool(final_class) and all(value == "memory_limit" for value in final_class.values())
 
 
 def classify_infra_crash(repo: str, run_id: int, attempt: int = 1, read_logs: bool = False,
@@ -2193,12 +2223,15 @@ def classify_infra_crash(repo: str, run_id: int, attempt: int = 1, read_logs: bo
 		text or SHUTDOWN_COMPANION_MESSAGE (the classify_review_runner_lost rule).
 	- "memory_limit": every failed job is either lost as above or was killed
 		by a memory cap: its failure annotations are only runner-loss text,
-		SHUTDOWN_COMPANION_MESSAGE, a `failure_class=memory_limit` annotation or
-		a signal exit (INFRA_CRASH_SIGNAL_EXIT_PATTERN), and it carries a
+		SHUTDOWN_COMPANION_MESSAGE, a `failure_class=memory_limit` annotation, a
+		signal exit (INFRA_CRASH_SIGNAL_EXIT_PATTERN) or (``read_logs``) the
+		panel's INFRA_CRASH_PANEL_EXIT_MESSAGE, and it carries a
 		`failure_class=memory_limit` annotation or (``read_logs``) its log
 		carries the reviewer's `REVIEWER_ATTEMPT_RESULT ...
 		failure_class=memory_limit` line, which scripts/review_run_reviewers.sh
-		writes as plain log text.
+		writes as plain log text. With the panel's exit code 1 the log must also
+		show that every reviewer slot ended memory_limit and the panel failed
+		(infra_crash_job_log_memory_limit ``require_panel_failure``).
 	- "genuine": anything else, including more than MAX_FAILED_JOBS_CLASSIFIED
 		failed jobs (a failed step always adds its own exit-code annotation, so
 		an ordinary test failure is never counted).
@@ -2211,6 +2244,8 @@ def classify_infra_crash(repo: str, run_id: int, attempt: int = 1, read_logs: bo
 		return deadline is not None and time.monotonic() > deadline
 
 	try:
+		if out_of_time():
+			return "unverified"
 		jobs = list_run_jobs(repo, run_id, attempt=attempt)
 		if any(job["conclusion"] not in BENIGN_JOB_CONCLUSIONS for job in jobs):
 			return "genuine"
@@ -2229,19 +2264,23 @@ def classify_infra_crash(repo: str, run_id: int, attempt: int = 1, read_logs: bo
 			if any(runner_loss_message(text) for text in messages) \
 					and all(runner_loss_message(text) or text == SHUTDOWN_COMPANION_MESSAGE for text in messages):
 				continue
+			# The panel's exit code 1 is allowed only for review-wrapper runs, and
+			# then only with the strict log check below.
+			panel_exit = read_logs and INFRA_CRASH_PANEL_EXIT_MESSAGE in messages
 			if not all(runner_loss_message(text) or text == SHUTDOWN_COMPANION_MESSAGE
 					or INFRA_CRASH_MEMORY_LIMIT_PATTERN.search(text)
-					or INFRA_CRASH_SIGNAL_EXIT_PATTERN.fullmatch(text) for text in messages):
+					or INFRA_CRASH_SIGNAL_EXIT_PATTERN.fullmatch(text)
+					or (panel_exit and text == INFRA_CRASH_PANEL_EXIT_MESSAGE) for text in messages):
 				return "genuine"
-			if any(INFRA_CRASH_MEMORY_LIMIT_PATTERN.search(text) for text in messages):
+			if not panel_exit and any(INFRA_CRASH_MEMORY_LIMIT_PATTERN.search(text) for text in messages):
 				memory_limit = True
 				continue
-			if not read_logs or not any(INFRA_CRASH_SIGNAL_EXIT_PATTERN.fullmatch(text) for text in messages):
+			if not read_logs or not (panel_exit or any(INFRA_CRASH_SIGNAL_EXIT_PATTERN.fullmatch(text) for text in messages)):
 				return "genuine"
 			if out_of_time():
 				return "unverified"
 			remaining = int(deadline - time.monotonic()) if deadline is not None else 60
-			if not infra_crash_job_log_memory_limit(repo, int(job["id"]), remaining):
+			if not infra_crash_job_log_memory_limit(repo, int(job["id"]), remaining, require_panel_failure=panel_exit):
 				return "genuine"
 			memory_limit = True
 		return "memory_limit" if memory_limit else "runner_lost"

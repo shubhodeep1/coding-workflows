@@ -379,9 +379,9 @@ def test_runner_lost_and_memory_limit_runs_count_and_genuine_is_checked() -> Non
 	assert result["outcome"] == "ok"
 	assert sorted((crash["run_id"], crash["kind"], crash["issue"]) for crash in result["crashes"]) == [(1, "runner_lost", 10), (2, "memory_limit", 10)]
 	assert result["checked"] == ["3:1"]
-	# Runner-loss jobs need no log read, nor does an ordinary exit code.
+	# Runner-loss jobs need no log read. An exit code 1 review job's log is read
+	# for the panel's memory-cap failure; without it the job stays genuine.
 	assert not any("/actions/jobs/11/logs" in " ".join(call) for call in fake.calls)
-	assert not any("/actions/jobs/31/logs" in " ".join(call) for call in fake.calls)
 
 
 def test_memory_limit_line_in_an_ordinary_failure_does_not_count() -> None:
@@ -397,6 +397,46 @@ def test_memory_limit_line_in_an_ordinary_failure_does_not_count() -> None:
 	result = scan(fake)
 	assert result["crashes"] == []
 	assert sorted(result["checked"]) == ["1:1", "2:1"]
+	# Exit code 1 reads the log (no panel failure line there); exit code 2 never does.
+	assert not any("/actions/jobs/22/logs" in " ".join(call) for call in fake.calls)
+
+
+PANEL_FAILED = "2026-12-05T11:50:00Z All reviewers failed.\n"
+
+
+def _attempt(slot: str, attempt: int, failure_class: str) -> str:
+	return (f"2026-12-05T11:48:00Z REVIEWER_ATTEMPT_RESULT pass=review slot={slot} attempt={attempt} model=m "
+		f"exit_code=147 duration_secs=900 wd_reason=memory_limit stall_state=none failure_class={failure_class} output_bytes=0\n")
+
+
+def test_panel_exit_one_with_every_slot_memory_capped_counts() -> None:
+	# The real #10660 path: the watchdog kills each reviewer (exit 147), the
+	# panel prints "All reviewers failed." and the review step exits 1.
+	log = (_attempt("opencode", 1, "rate_limit") + "\x1b[31m" + _attempt("opencode", 2, "memory_limit")
+		+ _attempt("codex", 1, "memory_limit") + PANEL_FAILED)
+	fake = FakeGh(runs={"internal-review.yml": [review_run(1)]}, jobs={(1, 1): [job(11)]},
+		annotations={11: [failure("Process completed with exit code 1.")]}, logs={11: log})
+	result = scan(fake)
+	assert [(crash["run_id"], crash["kind"]) for crash in result["crashes"]] == [(1, "memory_limit")]
+	log_calls = [call for call in fake.calls if "/actions/jobs/11/logs" in " ".join(call)]
+	assert log_calls and "--allow-escape-sequences" in log_calls[0]
+
+
+def test_panel_exit_one_with_another_failure_class_is_genuine() -> None:
+	for log in (_attempt("opencode", 1, "memory_limit") + _attempt("codex", 1, "timeout") + PANEL_FAILED,
+			_attempt("opencode", 1, "memory_limit") + _attempt("codex", 1, "memory_limit")):
+		fake = FakeGh(runs={"internal-review.yml": [review_run(1)]}, jobs={(1, 1): [job(11)]},
+			annotations={11: [failure("Process completed with exit code 1.")]}, logs={11: log})
+		result = scan(fake)
+		assert result["crashes"] == [] and result["checked"] == ["1:1"]
+
+
+def test_panel_exit_one_on_a_ci_run_is_genuine() -> None:
+	fake = FakeGh(runs={"ci.yml": [review_run(5, event="workflow_dispatch", title="CI [pr:10707]", dispatch_branch="ai/issue-10")]},
+		jobs={(5, 1): [job(51)]}, annotations={51: [failure("Process completed with exit code 1.")]},
+		logs={51: _attempt("opencode", 1, "memory_limit") + PANEL_FAILED})
+	result = scan(fake)
+	assert result["crashes"] == [] and result["checked"] == ["5:1"]
 	assert not any("/logs" in " ".join(call) for call in fake.calls)
 
 
@@ -408,13 +448,15 @@ def test_signal_exit_without_memory_line_is_genuine() -> None:
 	assert result["crashes"] == [] and result["checked"] == ["1:1"]
 
 
-def test_oversized_log_has_no_match() -> None:
+def test_long_log_is_scanned_line_by_line() -> None:
+	# A long log (here a line longer than the per-read limit) is still searched
+	# to the end with bounded memory.
+	filler = "x" * (HELPER.INFRA_CRASH_LOG_LINE_LIMIT * 3) + "\n"
 	fake = FakeGh(runs={"internal-review.yml": [review_run(1)]}, jobs={(1, 1): [job(11)]},
 		annotations={11: [failure("Process completed with exit code 137.")]},
-		logs={11: "REVIEWER_ATTEMPT_RESULT failure_class=memory_limit\n"})
-	with mock.patch.object(HELPER, "INFRA_CRASH_MAX_LOG_BYTES", 10):
-		result = scan(fake)
-	assert result["crashes"] == [] and result["checked"] == ["1:1"]
+		logs={11: filler + "REVIEWER_ATTEMPT_RESULT pass=2 slot=s failure_class=memory_limit\n"})
+	result = scan(fake)
+	assert [(crash["run_id"], crash["kind"]) for crash in result["crashes"]] == [(1, "memory_limit")]
 
 
 def test_past_the_deadline_the_attempt_stays_unverified() -> None:
