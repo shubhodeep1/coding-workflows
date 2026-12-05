@@ -11380,6 +11380,22 @@ _HEAL_STALE_RUN_REF_RE = re.compile(r"([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+):([1-9][0
 _HEAL_STALE_RUN_URL_RE = re.compile(r"^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/actions/runs/[1-9][0-9]{0,19}$")
 # A missing --linked-pr-json (no cache entry) differs from JSON null (no PR).
 HEAL_STALE_LINKED_PR_UNKNOWN = object()
+# Issue #10704 (AUD-002): a post-anchor run that is red for another reason
+# counts toward the close window only with positive evidence that the job(s)
+# this issue tracks from its recorded run concluded `success` in it: the failed
+# jobs whose failed step is the step the run's first `Failed run:` line names
+# (the fingerprinted step), plus failed jobs with no failed step; every failed
+# job of that run when no step is recorded or none matches. The
+# switch is read by the CLI (default `true`); `false` restores the all-green
+# rule exactly. Every unknown keeps the issue (reason `run_not_green`).
+HEAL_STALE_COUNT_UNRELATED_RED_ENV = "HEAL_STALE_COUNT_UNRELATED_RED"
+# `startup_failure` matches FAIL_CONCLUSIONS in scripts/persist_postmerge_verify.py.
+HEAL_STALE_JOB_FAIL_CONCLUSIONS = ("failure", "timed_out", "startup_failure")
+HEAL_STALE_RECORDED_RUNS_MAX = 3
+HEAL_STALE_FAILING_JOBS_MAX = 20
+_HEAL_STALE_RUN_ID_RE = re.compile(r"[1-9][0-9]{0,19}")
+# The step `_context_lines` writes at the end of each `- **Failed run:**` line.
+_HEAL_STALE_RECORDED_STEP_RE = re.compile(r", step `(?P<step>.+)`$")
 
 
 def _heal_stale_labels(issue: dict[str, Any]) -> set[str]:
@@ -11506,26 +11522,281 @@ def _heal_stale_run_summary(run: dict[str, Any]) -> dict[str, Any]:
 	}
 
 
+def heal_stale_recorded_runs(issue: Any) -> list[str]:
+	"""Run ids of the body's ``- **Failed run:**`` lines (source repository only, at most 3).
+
+	The heal issue body records the failed run and step, not the failing job
+	(issue #10704), so the job names come from the recorded run's job list.
+	Returns ``[]`` when the body, the source repository or any id is invalid,
+	or when the intake block records more than 3 runs (fail closed).
+	"""
+	if not isinstance(issue, dict) or not isinstance(issue.get("body"), str):
+		return []
+	source_repo = heal_stale_target(issue).get("source_repo")
+	if not is_valid_repo_slug(source_repo):
+		return []
+	# Only the intake's context block counts: it ends at the `- **Classification:**`
+	# line `compose_issue_body` writes after it, and never reaches the `---`
+	# separator before the untrusted evidence and diagnosis sections.
+	lines: list[str] = []
+	for line in issue["body"].splitlines():
+		if line.startswith("- **Classification:** ") or line.strip() == "---":
+			break
+		if line.startswith("- **Failed run:** "):
+			lines.append(line)
+	refs = extract_run_refs(lines, repo=source_repo, limit=HEAL_STALE_RECORDED_RUNS_MAX + 1)
+	if len(refs) > HEAL_STALE_RECORDED_RUNS_MAX:
+		return []  # More recorded runs than the cap: fail closed rather than drop one.
+	run_ids: list[str] = []
+	for ref in refs:
+		run_id = ref.get("run_id")
+		if not isinstance(run_id, str) or not _HEAL_STALE_RUN_ID_RE.fullmatch(run_id):
+			return []
+		run_ids.append(run_id)
+	return run_ids
+
+
+def heal_stale_recorded_steps(issue: Any) -> dict[str, list[str]]:
+	"""Failing step names the intake recorded per run id (issue #10704).
+
+	Reads the same intake block and source repository as
+	heal_stale_recorded_runs (each ``- **Failed run:** <url> — workflow
+	`<w>`, step `<s>``` line). The intake writes one such line per failed
+	job of a run, in job-list order, and fingerprints the issue by the first
+	recorded step; a later line can be the aggregate gate (``lint`` in ci.yml,
+	step ``Require every CI job to succeed``). So only the first line of each
+	run id counts. When that first line has no parseable step, or the
+	``unknown step`` placeholder, the run adds nothing (later lines do not
+	stand in); the proof then tracks every failed job of that run, which can
+	only keep the issue.
+	"""
+	if not isinstance(issue, dict) or not isinstance(issue.get("body"), str):
+		return {}
+	source_repo = heal_stale_target(issue).get("source_repo")
+	if not is_valid_repo_slug(source_repo):
+		return {}
+	steps: dict[str, list[str]] = {}
+	seen_run_ids: set[str] = set()
+	for line in issue["body"].splitlines():
+		# Same boundary as heal_stale_recorded_runs: never read past the intake block.
+		if line.startswith("- **Classification:** ") or line.strip() == "---":
+			break
+		if not line.startswith("- **Failed run:** "):
+			continue
+		refs = extract_run_refs([line], repo=source_repo, limit=1)
+		if not refs or refs[0]["run_id"] in seen_run_ids:
+			continue
+		seen_run_ids.add(refs[0]["run_id"])
+		match = _HEAL_STALE_RECORDED_STEP_RE.search(line.rstrip())
+		step = match.group("step").strip() if match else ""
+		if step and step != "unknown step":
+			steps[refs[0]["run_id"]] = [step]
+	return steps
+
+
+def _heal_stale_job_failed_step_in(job: Any, steps: Any) -> bool:
+	"""True when ``job`` has a step named in ``steps`` that concluded failure/timed_out/startup_failure."""
+	if not isinstance(job, dict) or not isinstance(job.get("steps"), list) or not steps:
+		return False
+	return any(isinstance(step, dict) and step.get("name") in steps
+		and step.get("conclusion") in HEAL_STALE_JOB_FAIL_CONCLUSIONS for step in job["steps"])
+
+
+def _heal_stale_job_has_failed_step(job: Any) -> bool:
+	"""True when ``job`` lists any step that concluded failure/timed_out/startup_failure."""
+	if not isinstance(job, dict) or not isinstance(job.get("steps"), list):
+		return False
+	return any(isinstance(step, dict) and step.get("conclusion") in HEAL_STALE_JOB_FAIL_CONCLUSIONS for step in job["steps"])
+
+
+def _heal_stale_job_list(doc: Any) -> list[dict[str, Any]] | None:
+	"""The ``jobs`` of a ``GET actions/runs/<id>/jobs`` response, or None when unreadable or cut off."""
+	if not isinstance(doc, dict) or not isinstance(doc.get("jobs"), list):
+		return None
+	jobs = doc["jobs"]
+	if not all(isinstance(job, dict) and isinstance(job.get("name"), str) for job in jobs):
+		return None
+	total_count = doc.get("total_count")
+	if isinstance(total_count, int) and not isinstance(total_count, bool) and total_count > len(jobs):
+		return None
+	return jobs
+
+
+def heal_stale_failing_jobs(docs: Any, recorded_steps: Any = None) -> list[str] | None:
+	"""Deduplicated names of the jobs that failed in the recorded run(s).
+
+	``recorded_steps`` (optional, aligned with ``docs``) holds the step name
+	the intake recorded first for each run (the issue's fingerprinted step).
+	When a failed job of that run has that step failed, those jobs are
+	tracked, plus every failed job whose job list names no failed step (its
+	failure is unexplained, so it stays tracked). A failed job that failed
+	at a different, known step is not tracked, so an aggregate gate that
+	failed because of them (``lint`` in ci.yml, which fails in every red CI
+	run) is not tracked. When no failed job matches, every failed job of that
+	run is tracked (the stricter rule, which can only keep).
+
+	None when a job list is unreadable, no job failed, or more than
+	HEAL_STALE_FAILING_JOBS_MAX names failed (fail closed: keep).
+	"""
+	if not isinstance(docs, list) or not docs:
+		return None
+	names: list[str] = []
+	for index, doc in enumerate(docs):
+		jobs = _heal_stale_job_list(doc)
+		if jobs is None:
+			return None
+		failed = [job for job in jobs if job.get("conclusion") in HEAL_STALE_JOB_FAIL_CONCLUSIONS and job["name"]]
+		steps = recorded_steps[index] if isinstance(recorded_steps, list) and index < len(recorded_steps) else None
+		narrowed = [job for job in failed if _heal_stale_job_failed_step_in(job, steps)]
+		if narrowed:
+			# A failed job with no failed step on record is unexplained: keep tracking it (fail closed).
+			narrowed += [job for job in failed if job not in narrowed and not _heal_stale_job_has_failed_step(job)]
+		for job in narrowed or failed:
+			if job["name"] not in names:
+				names.append(job["name"])
+	if not names or len(names) > HEAL_STALE_FAILING_JOBS_MAX:
+		return None
+	return names
+
+
+def _heal_stale_job_matches(jobs: Any, name: Any) -> list[dict[str, Any]]:
+	"""Jobs named ``name`` or its matrix legs (``name (``), as `job_verdict` in persist_postmerge_verify.py."""
+	if not isinstance(jobs, list) or not isinstance(name, str) or not name:
+		return []
+	return [job for job in jobs if isinstance(job, dict) and isinstance(job.get("name"), str)
+		and (job["name"] == name or job["name"].startswith(name + " ("))]
+
+
+def heal_stale_job_held(jobs: Any, name: Any) -> bool:
+	"""True only when ``name`` is present and every matching job concluded ``success``."""
+	matched = _heal_stale_job_matches(jobs, name)
+	return bool(matched) and all(job.get("conclusion") == "success" for job in matched)
+
+
+def _heal_stale_run_jobs_gh(repo: Any, run_id: Any) -> Any:
+	"""The job list of one run, for the heal-stale CLI's unrelated-red proof (issue #10704).
+
+	Batching contract (CLAUDE.md §14):
+	- Input: ``repo`` (``owner/name``, the heal issue's ``source=`` repository)
+		and ``run_id`` (positive integer, int or str).
+	- Output: the parsed ``GET repos/<repo>/actions/runs/<id>/jobs`` JSON
+		(``{"total_count", "jobs": [...]}``), or None.
+	- API calls: exactly one single-attempt (no retry) REST GET with
+		``per_page=100``, or zero when the input is invalid. The decision makes
+		at most ``green_runs + 10`` of them, only for a held issue whose
+		post-anchor window holds a non-green run, after every cheaper gate.
+		Counted in the job's ``GH_PAT_BUDGET`` start/end delta.
+	- Audited before adding it: the poller's batched issue-details map (body,
+		labels, author, createdAt, linked PR), ``STALL_MANAGED_LINKED_PR_CACHE``,
+		``HEAL_STALE_RUN_LOOKUP_CACHE_JSON`` (``actions/runs/<id>``) and
+		``HEAL_STALE_RUNS_CACHE_JSON`` (``actions/workflows/<file>/runs``,
+		projected without jobs). None of them reads or keeps job data.
+	- Fails closed: a non-zero exit, timeout, OS error or bad JSON returns None,
+		which keeps the issue; it never raises. The next poll tick retries.
+	"""
+	run_text = str(run_id) if isinstance(run_id, (int, str)) and not isinstance(run_id, bool) else ""
+	if not is_valid_repo_slug(repo) or not _HEAL_STALE_RUN_ID_RE.fullmatch(run_text):
+		return None
+	argv = ["gh", "api", "--method", "GET", f"repos/{repo}/actions/runs/{run_text}/jobs", "-F", "per_page=100"]
+	try:
+		completed = _last_green_run_gh(argv, 30)
+	except Exception:  # noqa: BLE001 - fail closed (keep), never block the poller
+		return None
+	if getattr(completed, "returncode", 1) != 0:
+		return None
+	try:
+		return json.loads(getattr(completed, "stdout", "") or "")
+	except (TypeError, ValueError):
+		return None
+
+
+def _heal_stale_prove_unrelated(issue: dict[str, Any], red_runs: list[dict[str, Any]], run_jobs: Any,
+		budget: int) -> str:
+	"""``proven`` when each run of ``red_runs`` shows every recorded failing job ``success``.
+
+	Otherwise ``job_unknown``, ``jobs_unavailable``, ``job_absent``,
+	``job_failed`` or ``read_cap``; each keeps the issue. ``run_jobs(repo,
+	run_id)`` is called at most ``budget`` times and the walk stops at the
+	first failure. ``red_runs`` is read in the given order (newest first).
+	"""
+	recorded = heal_stale_recorded_runs(issue)
+	if not recorded:
+		return "job_unknown"
+	if len(recorded) + len(red_runs) > budget:
+		return "read_cap"
+	source_repo = heal_stale_target(issue).get("source_repo")
+
+	def read(run_id: str) -> Any:
+		try:
+			return run_jobs(source_repo, run_id)
+		except Exception:  # noqa: BLE001 - fail closed (keep)
+			return None
+
+	recorded_docs: list[Any] = []
+	for run_id in recorded:
+		doc = read(run_id)
+		if _heal_stale_job_list(doc) is None:
+			return "jobs_unavailable"
+		recorded_docs.append(doc)
+	recorded_steps = heal_stale_recorded_steps(issue)
+	failing = heal_stale_failing_jobs(recorded_docs, [recorded_steps.get(run_id) for run_id in recorded])
+	if failing is None:
+		return "job_unknown"
+	for run in red_runs:
+		run_id = run.get("id")
+		if not isinstance(run_id, int) or isinstance(run_id, bool) or run_id <= 0:
+			return "jobs_unavailable"
+		jobs = _heal_stale_job_list(read(str(run_id)))
+		if jobs is None:
+			return "jobs_unavailable"
+		for name in failing:
+			if not _heal_stale_job_matches(jobs, name):
+				return "job_absent"
+			if not heal_stale_job_held(jobs, name):
+				return "job_failed"
+	return "proven"
+
+
 def render_heal_stale_close_comment(*, issue: int, workflow: str, branch: str, green_runs: int, anchor: str,
-		first_green: dict[str, Any], newest_green: dict[str, Any]) -> str:
-	"""The close comment. It carries no `#<n>` reference (CLAUDE.md §19)."""
+		first_green: dict[str, Any], newest_green: dict[str, Any], unrelated_red_runs: int = 0) -> str:
+	"""The close comment. It carries no `#<n>` reference (CLAUDE.md §19).
+
+	With ``unrelated_red_runs`` > 0 (issue #10704) the text says the failing
+	job has not failed again; job names are never rendered.
+	"""
 	def run_line(label: str, run: dict[str, Any]) -> str:
 		url = run.get("url") or "(link unavailable)"
 		sha = run.get("sha") or "unknown"
 		return f"- {label}: {url} at `{sha}`"
 
+	headline = "**Automatically closed: the failing workflow is green again.**"
+	summary = (f"`{workflow}` has concluded `success` on each of the {green_runs} newest completed push runs on `{branch}` "
+		f"created after `{anchor}` (the later of this issue's creation and its newest occurrence report).")
+	first_label, newest_label = "First green run", "Newest green run"
+	switch_note = ""
+	if isinstance(unrelated_red_runs, int) and not isinstance(unrelated_red_runs, bool) and unrelated_red_runs > 0:
+		headline = "**Automatically closed: the failing job has not failed again.**"
+		summary = (f"Of the {green_runs} newest completed runs of `{workflow}` on `{branch}` created after `{anchor}` "
+			"(the later of this issue's creation and its newest occurrence report), "
+			f"{unrelated_red_runs} failed elsewhere and the rest concluded `success`. In each failed run, the job "
+			"this issue is about (the one that failed at the step its recorded run names, or every failed job of that "
+			"run when no step matched) and any recorded failed job with no failed step concluded `success`. A job "
+			"that failed at a different step of the recorded run is not checked here; its failure has its own "
+			"fingerprint.")
+		first_label, newest_label = "First run after the anchor", "Newest run after the anchor"
+		switch_note = (" Set the `HEAL_STALE_COUNT_UNRELATED_RED` repository variable to `false` to close only after "
+			"all-green runs.")
 	return "\n".join([
-		"**Automatically closed: the failing workflow is green again.**",
+		headline,
 		"",
-		f"`{workflow}` has concluded `success` on each of the {green_runs} newest completed push runs on `{branch}` "
-		f"created after `{anchor}` (the later of this issue's creation and its newest occurrence report).",
+		summary,
 		"",
-		run_line("First green run", first_green),
-		run_line("Newest green run", newest_green),
+		run_line(first_label, first_green),
+		run_line(newest_label, newest_green),
 		"",
 		"The plan was held by the heal counterfactual gate, so no change was implemented. If the failure comes "
 		"back, the heal intake files the next generation of this lineage. Set the `HEAL_STALE_AUTO_CLOSE_ENABLED` "
-		"repository variable to `false` to turn this off.",
+		"repository variable to `false` to turn this off." + switch_note,
 		"",
 		f"<!-- {HEAL_STALE_CLOSE_MARKER_TAG} issue={issue} workflow={workflow} branch={branch} green_runs={green_runs} "
 		f"newest_run={newest_green.get('id') or 0} -->",
@@ -11536,7 +11807,7 @@ def heal_stale_decision(issue: Any, comments: Any, runs: Any, *, pipeline_login:
 		workflow: str, branch: str, linked_pr: Any = HEAL_STALE_LINKED_PR_UNKNOWN,
 		green_runs: int = HEAL_STALE_DEFAULT_GREEN_RUNS, min_age_hours: int = HEAL_STALE_DEFAULT_MIN_AGE_HOURS,
 		now: datetime | None = None, purpose: str = "counterfactual_hold",
-		source_closed: bool | None = None) -> dict[str, Any]:
+		source_closed: bool | None = None, run_jobs: Any = None) -> dict[str, Any]:
 	"""Decide ``close``, ``keep`` or ``skip`` for one held heal issue.
 
 	Every unknown or malformed input keeps the issue open.
@@ -11548,6 +11819,16 @@ def heal_stale_decision(issue: Any, comments: Any, runs: Any, *, pipeline_login:
 	source item: the workflow, branch and runs checks are skipped, an open
 	source keeps the issue and a closed one closes it once the anchor is old
 	enough. The default purpose ignores ``source_closed``.
+
+	``run_jobs`` (issue #10704) is a callable ``(repo, run_id) -> jobs doc |
+	None``; None turns the unrelated-red proof off (the all-green rule). With
+	it, the default purpose and a window of at least ``green_runs`` runs, a
+	non-green run counts only when every job tracked from the recorded run
+	(see heal_stale_failing_jobs: the jobs that failed at the recorded first
+	step plus failed jobs with no failed step, or every failed job when no
+	step matches) concluded ``success`` in it; the decision then reports
+	``unrelated_red``/``unrelated_red_runs`` and closes with
+	``no_recurrence_other_failure``. Any unknown keeps ``run_not_green``.
 	"""
 	unblock_purpose = purpose == "unblock_placeholder"
 	green_runs = green_runs if isinstance(green_runs, int) and green_runs >= 1 else HEAL_STALE_DEFAULT_GREEN_RUNS
@@ -11621,7 +11902,10 @@ def heal_stale_decision(issue: Any, comments: Any, runs: Any, *, pipeline_login:
 	# default branch are a delta suite). When the page holds any scheduled
 	# run, the window must hold a green one: green delta runs alone do not
 	# show the full suite passing. Pages without one (consumers with no
-	# scheduled CI) keep the push-only rule.
+	# scheduled CI) keep the push-only rule. Issue #10704: a red scheduled
+	# run proven not-a-recurrence (the recorded failing jobs concluded
+	# `success` in it) also satisfies this rule; the guard below only checks
+	# that the window holds a scheduled run.
 	counted_events = CI_DEFAULT_BRANCH_RUN_EVENTS if workflow in CI_WORKFLOW_FILES else ("push",)
 	page_has_schedule = False
 	for run in runs["workflow_runs"]:
@@ -11663,8 +11947,30 @@ def heal_stale_decision(issue: Any, comments: Any, runs: Any, *, pipeline_login:
 	if not reaches_anchor and not page_complete and len(window) < green_runs:
 		return done("keep", "runs_window_incomplete")
 	window.sort(key=lambda item: item[0])
-	if any(run.get("conclusion") != "success" for _, run in window):
-		return done("keep", "run_not_green")
+	unrelated_red_runs = 0
+	red_runs = [run for _, run in window if run.get("conclusion") != "success"]
+	if red_runs:
+		# Issue #10704 (AUD-002): a run red for another reason (e.g. a later
+		# stage, an unrelated job) is no recurrence when the recorded failing
+		# job(s) concluded `success` in it. Only for held issues with a full
+		# window; reads are capped at green_runs + 10 job lists, newest run
+		# first, and every unknown keeps the issue.
+		if not callable(run_jobs) or purpose != "counterfactual_hold" or len(window) < green_runs:
+			return done("keep", "run_not_green")
+		# The `no_full_run_in_window` guard below depends only on the window,
+		# so check it before any job-list read (§14); the reason stays
+		# today's `run_not_green` for a window that holds a red run.
+		if page_has_schedule and not any(run.get("event") == "schedule" for _, run in window):
+			return done("keep", "run_not_green")
+		proof = _heal_stale_prove_unrelated(issue, list(reversed(red_runs)), run_jobs, green_runs + 10)
+		result["unrelated_red"] = proof
+		result["unrelated_red_runs"] = len(red_runs) if proof == "proven" else 0
+		if proof != "proven":
+			return done("keep", "run_not_green")
+		unrelated_red_runs = len(red_runs)
+	# On a `no_recurrence_other_failure` close this counts every accepted
+	# window run, the proven red ones included (key kept for compatibility,
+	# CLAUDE.md §10); `unrelated_red_runs` says how many of them were red.
 	result["green_runs"] = len(window)
 	if len(window) < green_runs:
 		return done("keep", "too_few_green_runs")
@@ -11678,8 +11984,9 @@ def heal_stale_decision(issue: Any, comments: Any, runs: Any, *, pipeline_login:
 		# The counterfactual close text would be wrong here; the judge writes its own.
 		return done("close", "workflow_green")
 	result["comment_body"] = render_heal_stale_close_comment(issue=number, workflow=workflow, branch=branch,
-		green_runs=len(window), anchor=result["anchor"], first_green=result["first_green"], newest_green=result["newest_green"])
-	return done("close", "workflow_green")
+		green_runs=len(window), anchor=result["anchor"], first_green=result["first_green"], newest_green=result["newest_green"],
+		unrelated_red_runs=unrelated_red_runs)
+	return done("close", "no_recurrence_other_failure" if unrelated_red_runs else "workflow_green")
 
 
 def _cmd_heal_stale_decision(args: argparse.Namespace) -> int:
@@ -11711,11 +12018,17 @@ def _cmd_heal_stale_decision(args: argparse.Namespace) -> int:
 		except (OSError, ValueError):
 			linked_pr = HEAL_STALE_LINKED_PR_UNKNOWN
 	now = _heal_stale_parse_time(args.now) if args.now else None
+	# Issue #10704: HEAL_STALE_COUNT_UNRELATED_RED (default `true`, §8) turns on
+	# the bounded job-list reads; `false` keeps the all-green rule exactly.
+	count_unrelated_red = os.environ.get(HEAL_STALE_COUNT_UNRELATED_RED_ENV, "true").strip().lower()
+	if count_unrelated_red not in ("", "true", "false"):
+		sys.stderr.write(f"warning: {HEAL_STALE_COUNT_UNRELATED_RED_ENV} is not true/false; treating it as true\n")
+	run_jobs = None if count_unrelated_red == "false" else _heal_stale_run_jobs_gh
 	_write_json(heal_stale_decision(issue, comments, read_optional(args.runs_json),
 		pipeline_login=args.pipeline_login, plan_comment=args.plan_comment, workflow=args.workflow, branch=args.branch,
 		linked_pr=linked_pr, green_runs=_heal_stale_int(args.green_runs, HEAL_STALE_DEFAULT_GREEN_RUNS, 1),
 		min_age_hours=_heal_stale_int(args.min_age_hours, HEAL_STALE_DEFAULT_MIN_AGE_HOURS, 0), now=now,
-		purpose=args.purpose, source_closed={"true": True, "false": False}.get(args.source_closed)))
+		purpose=args.purpose, source_closed={"true": True, "false": False}.get(args.source_closed), run_jobs=run_jobs))
 	return 0
 
 
