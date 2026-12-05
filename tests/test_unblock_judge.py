@@ -6387,7 +6387,8 @@ def _assert_no_wait_nothing_to_implement_closed(result, state) -> None:
 
 
 @pytest.mark.parametrize("case", ["verify_false_padded", "verify_off", "close_disabled", "untrusted_marker", "other_issue",
-	"marker_not_last", "stale_marker", "single_block_failed_verify", "single_block_no_note", "note_in_reason_only", "newer_plan", "project_item", "no_marker"])
+	"marker_not_last", "stale_marker", "single_block_failed_verify", "single_block_no_note", "note_in_reason_only", "newer_plan", "project_item", "no_marker",
+	"single_block_env_red_verify", "single_block_failed_detail_verify"])
 def test_verified_noop_close_keeps_today_otherwise(tmp_path: Path, case: str) -> None:
 	item, env, comments = ISSUE, {}, _verified_noop_comments()
 	if case == "verify_false_padded":
@@ -6422,6 +6423,20 @@ def test_verified_noop_close_keeps_today_otherwise(tmp_path: Path, case: str) ->
 	elif case == "project_item":
 		item = dict(ISSUE, body="- Tracking issue: #40", labels=ISSUE["labels"] + [{"name": "ai:orchestrator-managed"}])
 		env["FAKE_GH_PROJECT_COMMENTS"] = _project_comments_for_item(7)
+	elif case in ("single_block_env_red_verify", "single_block_failed_detail_verify"):
+		# #10720 (AUD-001): the env_red note and the failed note with a detail never carry the
+		# pass phrase, so an older trusted marker does not vouch for that block either.
+		if case == "single_block_env_red_verify":
+			note = (
+				"\n\nVerify: 1 listed test(s) also fail in the gate container on the planning ref (pre_existing);"
+				" this does not show missing work; the block stays."
+			)
+		else:
+			note = "\n\nVerify: 1 listed test(s) did not all pass on the planning ref (failed: regression); the block stays."
+		comments = [
+			_comment("Already implemented.\n\n" + VERIFIED_NOOP_MARKER, BOT, "2026-09-01T08:00:00Z"),
+			_comment(NOTHING_TO_IMPLEMENT_BLOCK + note, BOT, "2026-10-04T09:00:00Z"),
+		]
 	else:
 		comments = [_comment(NOTHING_TO_IMPLEMENT_BLOCK, BOT, "2026-10-04T09:00:00Z")]
 	result, state = _verified_judge(tmp_path, item, comments, **env)
