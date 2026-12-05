@@ -5,13 +5,32 @@
   "entry_id": "processed_command_10712_7439841391_approved",
   "issue_number": 10712,
   "metadata": {
+    "branch": "ai/issue-10712",
+    "changed_files": [
+      ".github/workflows/review_autofix_sweep.yml",
+      "README.md",
+      "agents.d/10712-final-ci-repair-infra-retry.md",
+      "changelog.d/10712-final-ci-repair-infra-retry.md",
+      "scripts/ci_cancelled_rerun.py",
+      "scripts/review_sweep_head_gate.sh",
+      "scripts/review_sweep_round_cap.sh",
+      "tests/test_ci_cancelled_rerun.py",
+      "tests/test_review_final_ci.py",
+      "tests/test_review_sweep_round_cap.py",
+      "tests/test_review_sweep_verdict_wait.py"
+    ],
+    "issue_number": 10712,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/10712",
+    "pr_number": 10714,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/10714",
+    "run_attempt": "1",
+    "run_id": "47532337259",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/47532337259"
   },
   "run_attempt": 1,
   "run_id": "47532337259",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-05T14:47:46Z",
+  "status": "completed",
+  "timestamp": "2026-12-05T15:25:15Z",
   "workflow": "implement"
 }
