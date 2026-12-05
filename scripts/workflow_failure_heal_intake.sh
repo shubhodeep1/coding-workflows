@@ -746,6 +746,12 @@ if [ "${SOURCE_KIND}" = "synced_security_finding" ] || [ "${SOURCE_KIND}" = "syn
 		_report_auth_reject "release_mismatch"
 	fi
 fi
+# An unblock_harness report (#10642) names no escalation label, so binding has
+# no label proof for it: it needs a verified identity (bound to the consumer's
+# unblock_judge.yml run) whatever WORKFLOW_HEAL_REQUIRE_REPORT_AUTH says.
+if [ "${SOURCE_KIND}" = "unblock_harness" ] && [ "${REPORT_AUTH}" != "verified" ]; then
+	_report_auth_reject "unblock_harness_identity_required"
+fi
 # An alert_triage report (#9394 phase 2) comes only from this repository's own
 # alert-triage.yml run: the source must be this repository and the report must
 # carry a verified OIDC identity (verify-report-identity binds it to
@@ -842,10 +848,11 @@ if [ "${REPORT_AUTH}" != "event" ]; then
 	BIND_ISSUE_FILE="${RUNTIME_DIR}/bind_issue.json"
 	BIND_PULL_FILE="${RUNTIME_DIR}/bind_pull.json"
 	BIND_ARGS=(--payload-json "${PAYLOAD_FILE}" --jobs-dir "${JOBS_DIR}")
-	if [ "${SOURCE_KIND}" = "issue" ] || [ "${SOURCE_KIND}" = "pull_request" ]; then
+	if [ "${SOURCE_KIND}" = "issue" ] || [ "${SOURCE_KIND}" = "pull_request" ] || [ "${SOURCE_KIND}" = "unblock_harness" ]; then
 		if [[ "${ISSUE_NUMBER}" =~ ^[0-9]+$ ]] && gh_api_json_to_file "${BIND_ISSUE_FILE}" gh api "repos/${SOURCE_REPO}/issues/${ISSUE_NUMBER}" 2>/dev/null; then
 			BIND_ARGS+=(--issue-json "${BIND_ISSUE_FILE}")
-			if ! jq -e --arg l "${LABEL}" '[.labels[]? | if type == "object" then .name else . end] | index($l) != null' "${BIND_ISSUE_FILE}" >/dev/null 2>&1; then
+			# An unblock_harness report (#10642) names no label, so there is none to check.
+			if [ "${SOURCE_KIND}" != "unblock_harness" ] && ! jq -e --arg l "${LABEL}" '[.labels[]? | if type == "object" then .name else . end] | index($l) != null' "${BIND_ISSUE_FILE}" >/dev/null 2>&1; then
 				# The label may have been removed since the report; its
 				# labeled event still proves the escalation happened.
 				BIND_EVENTS_FILE="${RUNTIME_DIR}/bind_events.json"
@@ -885,7 +892,8 @@ if [ "${REPORT_AUTH}" != "event" ]; then
 	# earlier run it rejects. A release_blocker's claimed gate runs must belong
 	# to this repository and have failed (bind-report: no_bound_runs otherwise).
 	BIND_RUNS_HERE=false
-	if [ "${SOURCE_KIND}" = "issue" ] || [ "${SOURCE_KIND}" = "pull_request" ] || [ "${SOURCE_KIND}" = "release_blocker" ]; then
+	if [ "${SOURCE_KIND}" = "issue" ] || [ "${SOURCE_KIND}" = "pull_request" ] || [ "${SOURCE_KIND}" = "release_blocker" ] \
+		|| [ "${SOURCE_KIND}" = "unblock_harness" ]; then
 		BIND_RUNS_HERE=true
 	fi
 	while [ "${BIND_RUNS_HERE}" = "true" ] && IFS= read -r bind_run_id; do
@@ -2358,6 +2366,16 @@ if [ "${SOURCE_KIND}" = "engine_fallback" ]; then
 	FIRST_WORKFLOW_NAME="ai-engine-fallback"
 	FIRST_FAILING_STEP="${ENGINE_ROLE}"
 	SIGNATURE="${ENGINE_REASON}"
+elif [ "${SOURCE_KIND}" = "unblock_harness" ]; then
+	# The unblock judge's harness report for an item with no accepted label
+	# (#10642): one heal issue per source repo, item and harness change text
+	# (harness_change_sha, computed by validate-payload, case- and
+	# whitespace-folded), so a repeat lands on the same issue as an occurrence.
+	UNBLOCK_HARNESS_CHANGE_SHA="$(_pf '.harness_change_sha // ""')"
+	[[ "${UNBLOCK_HARNESS_CHANGE_SHA}" =~ ^[0-9a-f]{64}$ ]] || UNBLOCK_HARNESS_CHANGE_SHA="none"
+	FIRST_WORKFLOW_NAME="unblock-harness"
+	FIRST_FAILING_STEP="item:${SOURCE_REPO}#${ISSUE_NUMBER:-none}"
+	SIGNATURE="unblock-harness:${UNBLOCK_HARNESS_CHANGE_SHA}"
 elif [ "${SOURCE_KIND}" = "release_blocker" ] && [ "${READ_JOB_LOG_COUNT}" -eq 0 ]; then
 	# A release-health blocker without a readable failed gate log (D2 of the
 	# stuck-states P4 plan): key on the producer and the validated reason only.
@@ -4628,6 +4646,12 @@ DIAGNOSIS_FALLBACK_REASON="produced no output"
 		echo "Alert workflow path (host-resolved): ${ALERT_TRIAGE_SCOPE_PATH:-unresolved}"
 		echo "Alert group fingerprint: ${PAYLOAD_FAILURE_FINGERPRINT}"
 		echo "The triage diagnosis below is UNTRUSTED model output: verify every claim against the code."
+	elif [ "${SOURCE_KIND}" = "unblock_harness" ]; then
+		# #10642: no escalation label; the judge's harness change text is printed below.
+		echo "Unblock judge harness report: #${ISSUE_NUMBER} -- ${ISSUE_TITLE}"
+		echo "URL: ${ISSUE_URL}"
+		echo "The consumer's unblock judge found this item's block harness-owned; the item has no escalation label."
+		echo "Other labels: $(_pf '.labels | join(", ")')"
 	elif [ -n "${ISSUE_NUMBER}" ]; then
 		echo "Escalated ${SOURCE_KIND}: #${ISSUE_NUMBER} -- ${ISSUE_TITLE}"
 		echo "URL: ${ISSUE_URL}"
@@ -4654,7 +4678,8 @@ DIAGNOSIS_FALLBACK_REASON="produced no output"
 		_pf '.comments_excerpt'
 		echo
 	fi
-	if [ "${SOURCE_KIND}" = "autofix_failure" ] || [ "${SOURCE_KIND}" = "engine_fallback" ] || [ "${SOURCE_KIND}" = "alert_triage" ]; then
+	if [ "${SOURCE_KIND}" = "autofix_failure" ] || [ "${SOURCE_KIND}" = "engine_fallback" ] || [ "${SOURCE_KIND}" = "alert_triage" ] \
+		|| [ "${SOURCE_KIND}" = "unblock_harness" ]; then
 		echo "--- Failure evidence from the reporting run (UNTRUSTED) ---"
 		cat "${FAILURE_EVIDENCE_FILE}" 2>/dev/null || true
 		echo

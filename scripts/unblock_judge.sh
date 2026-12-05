@@ -1711,19 +1711,27 @@ unblock_project_terminal_recheck()
 # report auth drops it.
 UNBLOCK_HEAL_SKIP_REASON=""
 UNBLOCK_HEAL_UNAUTHENTICATED=""
+# Set only for a failure the caller's page must name (#10642: identity_unavailable).
+UNBLOCK_HEAL_FAIL_REASON=""
 unblock_send_heal_report()
 {
-	local ops_file="$1" idx="$2" issue label sendable heal_py issue_json runs_json payload identity dispatch identity_status wrapper_sha="" run_url="" detail
+	local ops_file="$1" idx="$2" issue label sendable heal_kind heal_label_shown heal_kind_suffix="" heal_change_file="" heal_py issue_json runs_json payload identity dispatch identity_status wrapper_sha="" run_url="" detail
 	local -a wrap_args=()
 	UNBLOCK_HEAL_SKIP_REASON=""
 	UNBLOCK_HEAL_UNAUTHENTICATED=""
+	UNBLOCK_HEAL_FAIL_REASON=""
 	issue="$(jq -r ".ops[${idx}].issue // empty" "${ops_file}" 2>/dev/null)"
 	label="$(jq -r ".ops[${idx}].label // empty" "${ops_file}" 2>/dev/null)"
 	sendable="$(jq -r ".ops[${idx}].sendable // false" "${ops_file}" 2>/dev/null)"
+	# #10642: `unblock_harness` is the label-less kind the planner sends for an
+	# item with no label the heal intake accepts; any other kind is refused.
+	heal_kind="$(jq -r ".ops[${idx}].kind // \"issue\"" "${ops_file}" 2>/dev/null)"
+	[ -n "${heal_kind}" ] || heal_kind="issue"
+	heal_label_shown="$(printf '%s' "${label}" | tr -cd 'A-Za-z0-9:._-' | cut -c1-80 | grep . || echo none)"
 	heal_py="${SUPPORT_DIR}/scripts/workflow_failure_heal.py"
 	# no_accepted_label first: the planner already pages for it, so a second
 	# skip reason must not add another WARNING after the ops.
-	if [ "${sendable}" != "true" ] || [ -z "${label}" ]; then
+	if [ "${sendable}" != "true" ] || { [ "${heal_kind}" = "issue" ] && [ -z "${label}" ]; }; then
 		UNBLOCK_HEAL_SKIP_REASON="no_accepted_label"
 	elif [ "$(printf '%s' "${WORKFLOW_HEAL_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" = "false" ]; then
 		UNBLOCK_HEAL_SKIP_REASON="workflow_heal_disabled"
@@ -1733,6 +1741,13 @@ unblock_send_heal_report()
 		UNBLOCK_HEAL_SKIP_REASON="helper_missing"
 	elif ! [[ "${issue}" =~ ^[1-9][0-9]*$ ]]; then
 		UNBLOCK_HEAL_SKIP_REASON="invalid_issue"
+	elif [ "${heal_kind}" = "unblock_harness" ]; then
+		# The intake keys this kind on the harness change text, so it must be there.
+		if [ -z "$(jq -r ".ops[${idx}].harness_change // empty" "${ops_file}" 2>/dev/null | tr -d '[:space:]')" ]; then
+			UNBLOCK_HEAL_SKIP_REASON="invalid_kind"
+		fi
+	elif [ "${heal_kind}" != "issue" ]; then
+		UNBLOCK_HEAL_SKIP_REASON="invalid_kind"
 	else
 		# The labels the heal intake accepts (workflow_failure_heal.HUMAN_NEEDED_LABELS).
 		case "${label}" in
@@ -1741,15 +1756,18 @@ unblock_send_heal_report()
 		esac
 	fi
 	if [ -n "${UNBLOCK_HEAL_SKIP_REASON}" ]; then
-		unblock_log "item=${ITEM} op=heal_report issue=$(printf '%s' "${issue}" | tr -cd '0-9' | cut -c1-20 | grep . || echo none) label=$(printf '%s' "${label}" | tr -cd 'A-Za-z0-9:._-' | cut -c1-80 | grep . || echo none) outcome=skip reason=${UNBLOCK_HEAL_SKIP_REASON}"
+		unblock_log "item=${ITEM} op=heal_report issue=$(printf '%s' "${issue}" | tr -cd '0-9' | cut -c1-20 | grep . || echo none) label=${heal_label_shown} outcome=skip reason=${UNBLOCK_HEAL_SKIP_REASON}"
 		return 2
+	fi
+	if [ "${heal_kind}" = "unblock_harness" ]; then
+		heal_kind_suffix=" kind=unblock_harness"
 	fi
 	issue_json="${RUNTIME_DIR}/item.json"
 	if [ "${issue}" != "${ITEM}" ]; then
 		issue_json="${RUNTIME_DIR}/heal_issue.json"
 		if ! gh api "repos/${REPOSITORY}/issues/${issue}" > "${issue_json}" 2>/dev/null \
 			|| ! jq -e '.number' "${issue_json}" >/dev/null 2>&1; then
-			unblock_log "item=${ITEM} op=heal_report issue=${issue} label=${label} outcome=failed reason=issue_read_failed"
+			unblock_log "item=${ITEM} op=heal_report issue=${issue} label=${heal_label_shown} outcome=failed reason=issue_read_failed"
 			return 1
 		fi
 	fi
@@ -1758,7 +1776,7 @@ unblock_send_heal_report()
 	# reporter of issue-kind reports, so the report would be dropped unfiled.
 	if jq -e '.pull_request' "${issue_json}" >/dev/null 2>&1; then
 		UNBLOCK_HEAL_SKIP_REASON="pull_request_item"
-		unblock_log "item=${ITEM} op=heal_report issue=${issue} label=${label} outcome=skip reason=${UNBLOCK_HEAL_SKIP_REASON}"
+		unblock_log "item=${ITEM} op=heal_report issue=${issue} label=${heal_label_shown} outcome=skip reason=${UNBLOCK_HEAL_SKIP_REASON}"
 		return 2
 	fi
 	# API hygiene (CLAUDE.md §15): the judge's other run reads
@@ -1769,7 +1787,7 @@ unblock_send_heal_report()
 	runs_json="${RUNTIME_DIR}/heal_runs.json"
 	if ! gh api --method GET "repos/${REPOSITORY}/actions/runs" -F per_page=100 > "${runs_json}" 2>/dev/null \
 		|| ! jq -e 'type == "object"' "${runs_json}" >/dev/null 2>&1; then
-		unblock_log "item=${ITEM} op=heal_report issue=${issue} label=${label} runs=unavailable"
+		unblock_log "item=${ITEM} op=heal_report issue=${issue} label=${heal_label_shown} runs=unavailable"
 		printf '{"workflow_runs":[]}' > "${runs_json}"
 	fi
 	# Release pin: consumer wrappers carry `uses: shubhodeep1/coding-workflows/...@<sha> # stable`.
@@ -1785,19 +1803,30 @@ unblock_send_heal_report()
 	payload="${RUNTIME_DIR}/heal_payload.json"
 	identity="${RUNTIME_DIR}/heal_identity.jwt"
 	dispatch="${RUNTIME_DIR}/heal_dispatch.json"
-	# An interrupted run must not leave the OIDC token or the dispatch body behind.
-	trap 'rm -f "${RUNTIME_DIR}/heal_identity.jwt" "${RUNTIME_DIR}/heal_dispatch.json"' EXIT
-	if ! unblock_py "${heal_py}" build-issue-payload --repo "${REPOSITORY}" --kind issue --label "${label}" \
+	# An interrupted run must not leave the OIDC token, the dispatch body or
+	# the verdict's harness change text (#10642) behind.
+	trap 'rm -f "${RUNTIME_DIR}/heal_identity.jwt" "${RUNTIME_DIR}/heal_dispatch.json" "${RUNTIME_DIR}/heal_harness_change.txt"' EXIT
+	local -a heal_kind_args=(--kind issue --label "${label}")
+	if [ "${heal_kind}" = "unblock_harness" ]; then
+		# Model text from the verdict: a file path is passed, never the text itself.
+		heal_change_file="${RUNTIME_DIR}/heal_harness_change.txt"
+		jq -r ".ops[${idx}].harness_change // empty" "${ops_file}" > "${heal_change_file}" 2>/dev/null || : > "${heal_change_file}"
+		heal_kind_args=(--kind unblock_harness --harness-change-file "${heal_change_file}")
+	fi
+	if ! unblock_py "${heal_py}" build-issue-payload --repo "${REPOSITORY}" "${heal_kind_args[@]}" \
 		--issue-json "${issue_json}" --comments-json "${RUNTIME_DIR}/item_comments.json" --runs-json "${runs_json}" \
 		--wrapper-sha "${wrapper_sha}" --reporter-run-url "${run_url}" --pipeline-login "${UNBLOCK_LOGIN:-}" \
 		> "${payload}" 2>/dev/null; then
-		unblock_log "item=${ITEM} op=heal_report issue=${issue} label=${label} outcome=failed reason=build_failed"
+		[ -z "${heal_change_file}" ] || rm -f "${heal_change_file}"
+		unblock_log "item=${ITEM} op=heal_report issue=${issue} label=${heal_label_shown} outcome=failed reason=build_failed"
 		return 1
 	fi
+	# The text is in the payload now; a later op must not read a stale copy.
+	[ -z "${heal_change_file}" ] || rm -f "${heal_change_file}"
 	# The intake skips a report that names no run without filing anything
 	# (#7424), so a run-less report counts as failed: no hold, and a WARNING.
 	if ! jq -e '((.run_refs // []) | length) > 0' "${payload}" >/dev/null 2>&1; then
-		unblock_log "item=${ITEM} op=heal_report issue=${issue} label=${label} outcome=failed reason=runs_unavailable"
+		unblock_log "item=${ITEM} op=heal_report issue=${issue} label=${heal_label_shown} outcome=failed reason=runs_unavailable"
 		return 1
 	fi
 	# The reporter's own pre-dispatch check (workflow_failure_heal_report.sh):
@@ -1805,23 +1834,30 @@ unblock_send_heal_report()
 	detail="$(unblock_py "${heal_py}" skip-reason --payload-json "${payload}" --self-repo "${REPOSITORY}" 2>/dev/null | head -1 | tr -cd 'a-z_' || true)"
 	if [ -n "${detail}" ]; then
 		UNBLOCK_HEAL_SKIP_REASON="${detail}"
-		unblock_log "item=${ITEM} op=heal_report issue=${issue} label=${label} outcome=skip reason=${UNBLOCK_HEAL_SKIP_REASON}"
+		unblock_log "item=${ITEM} op=heal_report issue=${issue} label=${heal_label_shown} outcome=skip reason=${UNBLOCK_HEAL_SKIP_REASON}"
 		return 2
 	fi
 	rm -f "${identity}" "${dispatch}"
 	identity_status="$(unblock_py "${heal_py}" request-report-identity --out "${identity}" 2>/dev/null || echo "identity=absent reason=helper_failed")"
 	identity_status="$(printf '%s' "${identity_status}" | head -1 | tr -cd 'A-Za-z0-9_=. -')"
-	unblock_log "item=${ITEM} op=heal_report issue=${issue} label=${label} ${identity_status:-identity=absent reason=unknown}"
+	unblock_log "item=${ITEM} op=heal_report issue=${issue} label=${heal_label_shown} ${identity_status:-identity=absent reason=unknown}"
 	wrap_args=(--payload-json "${payload}")
 	if [ -s "${identity}" ]; then
 		wrap_args+=(--report-identity-file "${identity}")
+	elif [ "${heal_kind}" = "unblock_harness" ]; then
+		# The intake files an unblock_harness report only with a verified
+		# identity (#10642): without one it would be dropped, so page instead.
+		rm -f "${identity}" "${dispatch}"
+		UNBLOCK_HEAL_FAIL_REASON="identity_unavailable"
+		unblock_log "item=${ITEM} op=heal_report issue=${issue} label=${heal_label_shown} outcome=failed reason=identity_unavailable kind=unblock_harness"
+		return 1
 	else
 		UNBLOCK_HEAL_UNAUTHENTICATED="true"
 	fi
 	# The dispatch body embeds the OIDC token: keep it owner-only until removed.
 	if ! ( umask 077; unblock_py "${heal_py}" wrap-dispatch "${wrap_args[@]}" > "${dispatch}" 2>/dev/null ); then
 		rm -f "${identity}" "${dispatch}"
-		unblock_log "item=${ITEM} op=heal_report issue=${issue} label=${label} outcome=failed reason=wrap_failed"
+		unblock_log "item=${ITEM} op=heal_report issue=${issue} label=${heal_label_shown} outcome=failed reason=wrap_failed"
 		return 1
 	fi
 	# One attempt: a repository_dispatch is a create, so it is never retried.
@@ -1829,11 +1865,11 @@ unblock_send_heal_report()
 		detail="$(head -c 200 "${RUNTIME_DIR}/heal_dispatch_error.txt" 2>/dev/null | tr '\n' ' ' | tr -cd '\040-\176' \
 			| sed -E 's/gh[pousr]_[A-Za-z0-9_]{10,}/[redacted]/g; s/github_pat_[A-Za-z0-9_]{10,}/[redacted]/g; s/eyJ[A-Za-z0-9_-]{10,}(\.[A-Za-z0-9_-]*){0,2}/[redacted]/g')"
 		rm -f "${identity}" "${dispatch}" "${RUNTIME_DIR}/heal_dispatch_error.txt"
-		unblock_log "item=${ITEM} op=heal_report issue=${issue} label=${label} outcome=failed reason=dispatch_failed detail=${detail}"
+		unblock_log "item=${ITEM} op=heal_report issue=${issue} label=${heal_label_shown} outcome=failed reason=dispatch_failed detail=${detail}"
 		return 1
 	fi
 	rm -f "${identity}" "${dispatch}" "${RUNTIME_DIR}/heal_dispatch_error.txt"
-	unblock_log "item=${ITEM} op=heal_report issue=${issue} label=${label} outcome=sent"
+	unblock_log "item=${ITEM} op=heal_report issue=${issue} label=${heal_label_shown} outcome=sent${heal_kind_suffix}"
 	return 0
 }
 
@@ -1869,7 +1905,7 @@ unblock_log_target_repo_guard()
 # must not close an item, and a failed close must not add the terminal label.
 unblock_run_ops()
 {
-	local ops_file="$1" project_failed_guard="${2:-false}" count idx op issue number created body label close_failed="false" close_succeeded="false" ops_failed="false" unblock_removed_guard="" heal_sent="false" heal_skip_reason="" heal_rc=0 heal_planned="false" heal_warned="false" heal_unauth="false" own_pr_comment_failed="false"
+	local ops_file="$1" project_failed_guard="${2:-false}" count idx op issue number created body label close_failed="false" close_succeeded="false" ops_failed="false" unblock_removed_guard="" heal_sent="false" heal_skip_reason="" heal_fail_reason="" heal_rc=0 heal_planned="false" heal_warned="false" heal_unauth="false" own_pr_comment_failed="false"
 	count="$(jq '.ops | length' "${ops_file}" 2>/dev/null || echo 0)"
 	for ((idx = 0; idx < count; idx++)); do
 		op="$(jq -r ".ops[${idx}].op" "${ops_file}")"
@@ -2136,6 +2172,7 @@ PY
 					heal_skip_reason="${UNBLOCK_HEAL_SKIP_REASON}"
 				else
 					ops_failed="true"
+					heal_fail_reason="${UNBLOCK_HEAL_FAIL_REASON}"
 				fi
 				;;
 			hold_request)
@@ -2188,6 +2225,9 @@ PY
 						heal_warned="true"
 						if [ "${heal_sent}" = "true" ]; then
 							unblock_tg "WARNING" "Unblock judge sent the harness heal report for #${ITEM}, but a later write (such as the project hold request) failed; the item stays blocked (${REPOSITORY})."
+						elif [ "${heal_fail_reason}" = "identity_unavailable" ]; then
+							# #10642: nothing was written; the OIDC report identity is missing.
+							unblock_tg "WARNING" "Unblock judge could not send the harness heal report for #${ITEM}; no OIDC report identity was available (identity_unavailable), so check the workflow's id-token permission; the item stays blocked (${REPOSITORY})."
 						else
 							unblock_tg "WARNING" "Unblock judge could not send the harness heal report for #${ITEM}; a write failed and the item stays blocked (${REPOSITORY})."
 						fi
@@ -2226,6 +2266,9 @@ PY
 			unblock_tg "WARNING" "Unblock judge found a harness-owned part in #${ITEM}, but WORKFLOW_HEAL_ENABLED=false, so no heal report was sent; a person must file the harness change (${REPOSITORY})."
 		elif [ -n "${heal_skip_reason}" ]; then
 			unblock_tg "WARNING" "Unblock judge found a harness-owned part in #${ITEM}, but no heal report was sent (${heal_skip_reason}); a person must file the harness change (${REPOSITORY})."
+		elif [ "${heal_fail_reason}" = "identity_unavailable" ]; then
+			# #10642: same page as the harness-only route; the OIDC report identity is missing.
+			unblock_tg "WARNING" "Unblock judge could not send the harness heal report for #${ITEM}; no OIDC report identity was available (identity_unavailable), so check the workflow's id-token permission (${REPOSITORY})."
 		else
 			unblock_tg "WARNING" "Unblock judge could not send the harness heal report for #${ITEM}; a person must file the harness change (${REPOSITORY})."
 		fi

@@ -3986,6 +3986,10 @@ jobs:
                   if [ -s "${plan_gate_grant_body_file}" ] \
                     && gh_retry gh api -X PATCH "repos/${PLAN_STEP_REPO}/issues/${ISSUE_NUMBER}" -f body="$(cat "${plan_gate_grant_body_file}")" >/dev/null 2>&1; then
                     echo "PIPELINE_PLAN_GRANT issue=${ISSUE_NUMBER} source=plan outcome=written"
+                    # #10064: the guard added docs/INVENTORY.md to the grant.
+                    if printf '%s' "${plan_gate_result}" | jq -e '.inventory_companion == true' >/dev/null 2>&1; then
+                      echo "PIPELINE_PLAN_GRANT_INVENTORY issue=${ISSUE_NUMBER} source=plan outcome=added path=docs/INVENTORY.md trigger_paths=$(printf '%s' "${plan_gate_result}" | jq -r '.inventory_trigger_paths // "none"' 2>/dev/null || echo none)"
+                    fi
                   else
                     echo "PIPELINE_PLAN_GRANT issue=${ISSUE_NUMBER} source=plan outcome=failed reason=issue_body_write_failed"
                     plan_gate_decision="hold"

@@ -29,6 +29,8 @@ Rows with pinned override fields are marked `(frozen)` in `notes`.
 | openai/gpt-5.4-mini | null | false | freeform | — |
 | openai/gpt-5.6-luna | low | true | freeform | — |
 | openai/gpt-6-luna | low | true | freeform | — |
+| openai/gpt-6.2-astra | low | true | freeform | — |
+| openai/gpt-6.2-sol | low | true | freeform | — |
 | deepseek/deepseek-v4-pro | null | false | freeform | — |
 | qwen/qwen3.6-plus | null | false | freeform | — |
 | qwen/qwen3.7-plus | null | false | freeform | — |

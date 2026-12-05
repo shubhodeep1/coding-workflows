@@ -160,11 +160,9 @@ env:
   EVENTS_JSONL_ENABLED: ${{ vars.EVENTS_JSONL_ENABLED || 'false' }}
   UNATTENDED_TRANSCRIPT_ARCHIVE_ENABLED: ${{ vars.UNATTENDED_TRANSCRIPT_ARCHIVE_ENABLED || 'false' }}
   REVIEWER_MODELS: |
-    minimax/minimax-m3
     anthropic/claude-sonnet-5.5
     z-ai/glm-5.3-flash
-    google/gemini-3.1-flash-lite
-    openai/gpt-6-luna
+    openai/gpt-6.2-astra
   # The anthropic/claude-* slot above runs on the Claude account pool, not
   # OpenRouter (scripts/review_run_reviewers.sh run_pool_reviewer). When its
   # Sonnet run does not succeed it retries once on this pool model; a
@@ -187,7 +185,7 @@ env:
   # slug (or clear it) to disable the switch. Inherited by review_apply_fixes.sh
   # via the step environment.
   MODEL_EDITOR_FALLBACK: ${{ vars.WORKFLOW_EDITOR_FALLBACK_MODEL || 'openai/gpt-5.6-sol' }}
-  # Defaults to xhigh. The reviewer slots (including the openai/gpt-6-luna
+  # Defaults to xhigh. The reviewer slots (including the openai/gpt-6.2-astra
   # slot) sit outside the gpt-6-sol editor `high` default. Override per-repo via vars.THINKING_LEVEL_REVIEWER; the smoke
   # path forces `low` separately in the "Detect smoke test" step.
   REVIEWER_REASONING_EFFORT: ${{ vars.THINKING_LEVEL_REVIEWER || 'xhigh' }}
@@ -198,6 +196,9 @@ env:
   # same input) ends the attempt as a retryable `tool_repeat` failure.
   REVIEWER_MAX_STEPS: ${{ vars.REVIEWER_MAX_STEPS || '120' }}
   REVIEWER_TOOL_REPEAT_LIMIT: ${{ vars.REVIEWER_TOOL_REPEAT_LIMIT || '10' }}
+  # Reviewer memory cap (#10660): the watchdog kills an attempt whose process-tree
+  # RSS reaches REVIEWER_MAX_RSS_MB as a non-retryable `memory_limit` failure; 0 = off.
+  REVIEWER_MAX_RSS_MB: ${{ vars.REVIEWER_MAX_RSS_MB || '6000' }}
   REVIEWER_VERBOSITY: ${{ vars.VERBOSITY_REVIEWER || 'low' }}
   # Pass-2 diff-size gate (review_run_reviewers.sh): by default, small diffs
   # run a shallower second-pass review than large diffs while preserving the
@@ -211,7 +212,7 @@ env:
   REVIEWER_PASS2_REASONING_LARGE: ${{ vars.REVIEWER_PASS2_REASONING_LARGE || 'xhigh' }}
   # Review tiers (scripts/review_run_reviewers.sh classify_review_tier): a diff
   # of <= REVIEW_TIER_LITE_MAX_LOC lines touching no protected path gets one
-  # reviewer, any diff of <= REVIEW_TIER_STANDARD_MAX_LOC lines gets four, the
+  # reviewer, any diff of <= REVIEW_TIER_STANDARD_MAX_LOC lines gets four (capped at the panel size), the
   # rest the full panel. With both slug variables empty (the default), the
   # lite and standard tiers draw their reviewers at random from the whole
   # REVIEWER_MODELS panel, seeded by the PR number, so a PR keeps the same
@@ -2445,6 +2446,7 @@ jobs:
           AI_ENGINE_CONFLICT_RESOLVER: ${{ vars.AI_ENGINE_CONFLICT_RESOLVER || '' }}
           AI_ENGINE_RB_JUDGE: ${{ vars.AI_ENGINE_RB_JUDGE || '' }}
           AI_ENGINE_PANEL_REVIEWER: ${{ vars.AI_ENGINE_PANEL_REVIEWER || '' }}
+          AI_ENGINE_JUDGE_INTERIM: ${{ vars.AI_ENGINE_JUDGE_INTERIM || '' }}
           CLAUDE_FIXER_ENABLED: ${{ vars.CLAUDE_FIXER_ENABLED || 'true' }}
         run: |
           REVIEW_AUTOFIX_STEP_SCRIPT="${SUPPORT_SCRIPTS_DIR:-}/review_autofix_step_resolve_ai_engine.sh"
@@ -3907,6 +3909,7 @@ jobs:
         env:
           ROUND_NUMBER: ${{ steps.retrigger_guard.outputs.autofix_iteration }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          AI_ENGINE_RESOLVED_JUDGE_INTERIM: ${{ env.AI_ENGINE_RESOLVED_JUDGE_INTERIM || 'codex' }}
         run: |
           set -euo pipefail
           bash "${SUPPORT_SCRIPTS_DIR}/review_run_judge_interim.sh"
