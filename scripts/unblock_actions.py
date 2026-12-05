@@ -90,6 +90,11 @@ the network; the shell only executes.
   hold-followup --context-file PATH --kind KIND --ref REF
       The same reset, once the condition of a `wait` hold (or an operator-step
       hold) is met: KIND and REF are the hold marker's `hold=` and `ref=`.
+      Phase 5a (#10658): `followup --operator-step NAME` and
+      `hold-followup --kind placeholder_retired --resumed-dark` put one
+      script-written comment first ("Operator step `NAME` is recorded in
+      <tracker link>. This item continues with that code off; ..."), then the
+      same reset: the item resumes with the `_UNSET_OPERATOR_STEP` code off.
   followup-handoff --context-file PATH --fixup N --verdict descope|operator_step [--done-text TEXT]
       Instead of that reset, when the context carries a `protected_rejection`
       (the item is still held by an automation-path rejection that the
@@ -1473,6 +1478,33 @@ def reset_ops(ctx: dict, note: str) -> list[dict]:
 	return [{"op": "remove_label", "issue": item, "label": present}] if present else []
 
 
+# Phase 5a (#10658): an `_UNSET_OPERATOR_STEP` placeholder the resume-dark
+# comment may name (the same rule as unblock_ledger.ENV_NAME_RE plus suffix).
+OPERATOR_STEP_DARK_PLACEHOLDER_RE = re.compile(r"^[A-Z][A-Z0-9_]{2,63}$")
+OPERATOR_STEP_DARK_REPO_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9_.-]{1,100}$")
+
+
+def operator_step_dark_ops(ctx: dict, placeholder: str) -> list[dict]:
+	"""One script-written comment: the operator step is recorded, the item resumes with its code off.
+
+	Phase 5a (#10658): after an `_UNSET_OPERATOR_STEP` fix-up merged, the item
+	resumes instead of waiting on a person. The tracker link is the
+	`ai:operator-step` label search (no API call). No model text is copied.
+	"""
+	if not isinstance(placeholder, str) or not OPERATOR_STEP_DARK_PLACEHOLDER_RE.match(placeholder) \
+		or not _placeholder_needs_person(placeholder):
+		raise UsageError("--operator-step must be an upper-case name ending in _UNSET_OPERATOR_STEP")
+	repo = str(ctx.get("repo") or "")
+	if not OPERATOR_STEP_DARK_REPO_RE.match(repo) or ".." in repo:
+		raise UsageError("context 'repo' must be owner/name for the operator-step tracker link")
+	link = f"https://github.com/{repo}/issues?q=is%3Aissue+is%3Aopen+label%3Aai%3Aoperator-step"
+	body = (
+		f"Operator step `{placeholder}` is recorded in {link}. "
+		"This item continues with that code off; the step is done at activation."
+	)
+	return [{"op": "comment", "issue": ctx["item"], "body": body}]
+
+
 def _placeholder_needs_person(placeholder: str) -> bool:
 	"""True when an operator_step placeholder waits on a person.
 
@@ -1977,10 +2009,14 @@ def build_parser() -> argparse.ArgumentParser:
 	followup_cmd.add_argument("--fixup", required=True, type=int)
 	# How the fix-up wait ended (#8191), used in the resume note.
 	followup_cmd.add_argument("--done-text", default="merged")
+	# Phase 5a (#10658): the merged fix-up's `_UNSET_OPERATOR_STEP` placeholder.
+	followup_cmd.add_argument("--operator-step", default="")
 	hold_followup_cmd = sub.add_parser("hold-followup")
 	hold_followup_cmd.add_argument("--context-file", required=True)
 	hold_followup_cmd.add_argument("--kind", required=True)
 	hold_followup_cmd.add_argument("--ref", required=True)
+	# Phase 5a (#10658): the hold's fix-up merged; resume with the code off.
+	hold_followup_cmd.add_argument("--resumed-dark", action="store_true")
 	followup_handoff_cmd = sub.add_parser("followup-handoff")
 	followup_handoff_cmd.add_argument("--context-file", required=True)
 	followup_handoff_cmd.add_argument("--fixup", required=True, type=int)
@@ -2055,8 +2091,16 @@ def run(argv: list[str] | None = None) -> dict:
 			raise UsageError("--fixup must be an issue number")
 		if args.done_text not in FIXUP_DONE_TEXTS:
 			raise UsageError(f"--done-text must be one of {list(FIXUP_DONE_TEXTS)}")
-		return {"ops": reset_ops(ctx, f"fix-up #{args.fixup} {args.done_text}")}
+		resume = reset_ops(ctx, f"fix-up #{args.fixup} {args.done_text}")
+		if args.operator_step:
+			return {"ops": operator_step_dark_ops(ctx, args.operator_step) + resume}
+		return {"ops": resume}
 	if args.command == "hold-followup":
+		if args.resumed_dark:
+			if args.kind != "placeholder_retired":
+				raise UsageError("--resumed-dark is only for --kind placeholder_retired")
+			dark = operator_step_dark_ops(ctx, args.ref)
+			return {"ops": dark + reset_ops(ctx, f"operator step `{args.ref}` recorded; this item continues with that code off")}
 		return {"ops": reset_ops(ctx, f"waited for {hold_description(args.kind, args.ref)}")}
 	if args.command == "followup-handoff":
 		return {"ops": followup_handoff_ops(ctx, args.fixup, args.verdict, args.done_text)}

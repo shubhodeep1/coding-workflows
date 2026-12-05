@@ -78,6 +78,13 @@ Rules enforced here:
     `state=done` marker changes nothing. Round numbers keep counting up after a
     reset (`next_round` is past every earlier round on the item), so a new
     marker never repeats an old one. `decide` prints `audit_reset_at`.
+  - Phase 5a (#10658): with UNBLOCK_OPERATOR_STEP_RESUME_ENABLED on (unset,
+    empty or `true`; `false` turns it off; anything else stays on with a
+    stderr warning), `decide` lists every `_UNSET_OPERATOR_STEP` placeholder a
+    trusted `operator_step` verdict already recorded on the item
+    (`recorded_operator_step_placeholders`), and `validate` refuses an
+    `operator_step` verdict naming one of them again: once a fix-up merges the
+    item resumes with that code off, so the same step must not loop.
 
 Subcommands (one JSON line on stdout; exit 0 ok, 1 bad arguments or a refused
 verdict, 2 unreadable input):
@@ -402,6 +409,9 @@ OPERATOR_STEP_KIND_WORD_RE = re.compile(r"\b(variables?|secrets?)\b", re.IGNOREC
 # Lines of the trusted operator_step verdict comment (scripts/unblock_judge.sh).
 STAYS_OFF_LINE_RE = re.compile(r"^Stays off behind `(?P<n>[A-Z][A-Z0-9_]{2,63})` until the operator step is done\.$")
 VARIABLE_STEP_KIND_LINE = f"Operator step kind: `{OPERATOR_STEP_KIND_VARIABLE}`."
+# Phase 5a (#10658): the switch for resuming an item after its
+# `_UNSET_OPERATOR_STEP` fix-up merged (scripts/unblock_judge.sh reads it too).
+OPERATOR_STEP_RESUME_ENV = "UNBLOCK_OPERATOR_STEP_RESUME_ENABLED"
 
 
 class UsageError(Exception):
@@ -889,6 +899,58 @@ def variable_step_placeholders_from_comments(comments: object, trusted_login: st
 	return [names[0]]
 
 
+def recorded_operator_step_placeholders_from_comments(comments: object, trusted_login: str, item: int) -> list[str]:
+	"""Every `_UNSET_OPERATOR_STEP` placeholder a trusted operator_step verdict recorded on the item.
+
+	Phase 5a (#10658): reads each comment by the trusted login whose last
+	non-empty line is an `ai:unblock:v1` marker for this item with
+	`verdict=operator_step`, and collects its "Stays off behind `NAME`" name
+	when that name ends in OPERATOR_PLACEHOLDER_SUFFIX. Sorted and unique.
+	Every such verdict counts, including those before an audit reset.
+	"""
+	if not isinstance(comments, list):
+		raise InputError("comments must be a JSON array")
+	names: set[str] = set()
+	for comment in comments:
+		if not isinstance(comment, dict):
+			continue
+		user = comment.get("user") if isinstance(comment.get("user"), dict) else {}
+		if (user.get("login") or comment.get("author_login") or "") != trusted_login:
+			continue
+		lines = [line.strip() for line in str(comment.get("body") or "").splitlines() if line.strip()]
+		if not lines:
+			continue
+		match = MARKER_RE.match(lines[-1])
+		if not match or int(match.group("item")) != item or match.group("verdict") != "operator_step":
+			continue
+		for line in lines:
+			stays_off = STAYS_OFF_LINE_RE.match(line)
+			if stays_off and stays_off.group("n").endswith(OPERATOR_PLACEHOLDER_SUFFIX):
+				names.add(stays_off.group("n"))
+				break
+	return sorted(names)
+
+
+def _operator_step_resume_enabled(raw: str | None = None) -> bool:
+	"""UNBLOCK_OPERATOR_STEP_RESUME_ENABLED (or `raw`): unset, empty or `true` on; `false` off.
+
+	Any other value stays on and prints one `::warning::` line on stderr
+	(stdout carries the JSON result, so it is never written here).
+	"""
+	if raw is None:
+		raw = os.environ.get(OPERATOR_STEP_RESUME_ENV, "")
+	value = str(raw).strip().lower()
+	if value in ("", "true"):
+		return True
+	if value == "false":
+		return False
+	print(
+		f"::warning::{OPERATOR_STEP_RESUME_ENV} is not true or false; operator-step resume stays on",
+		file=sys.stderr,
+	)
+	return True
+
+
 def invalid_verdict_streak(
 	comments: object, trusted_login: str, item: int, stop: str, fp: str, since: dt.datetime | None = None,
 ) -> int:
@@ -1049,8 +1111,13 @@ def decide(
 	chain_title: str = "",
 	host_terminal: str = "",
 	audit_reset_at: dt.datetime | None = None,
+	recorded_operator_step_placeholders: list[str] | None = None,
 ) -> dict:
 	"""What the judge may still do for this item.
+
+	``recorded_operator_step_placeholders`` (Phase 5a, #10658): the
+	`_UNSET_OPERATOR_STEP` placeholders already recorded on this item; output
+	as a sorted list so `validate` refuses them again. None means none.
 
 	``audit_reset_at`` (issue #10613, ``audit_reset_time``): this item's
 	verdict entries and hold markers created at or before it are left out of
@@ -1194,6 +1261,10 @@ def decide(
 		),
 		# Issue #10613: the audit reset the per-item counters at this time ("" = none).
 		"audit_reset_at": audit_reset_at.isoformat() if audit_reset_at is not None else "",
+		# Phase 5a (#10658): placeholders an `operator_step` verdict may not name again.
+		"recorded_operator_step_placeholders": sorted(
+			{name for name in (recorded_operator_step_placeholders or []) if isinstance(name, str)}
+		),
 	}
 
 
@@ -1440,6 +1511,10 @@ def validate(
 				f"operator_step 'placeholder' must be a feature flag ending in _ENABLED (default on, an off switch) "
 				f"or a placeholder ending in {OPERATOR_PLACEHOLDER_SUFFIX}"
 			)
+		# Phase 5a (#10658): a step already recorded on this item resumed it with
+		# the code off once its fix-up merged; naming it again would loop.
+		if flag.endswith(OPERATOR_PLACEHOLDER_SUFFIX) and flag in (decision.get("recorded_operator_step_placeholders") or []):
+			raise UsageError(f"operator step {flag} was already recorded on this item; pick another verdict")
 		normalised["placeholder"] = flag
 		# Only an _UNSET_OPERATOR_STEP placeholder pages a person, so only it needs
 		# operator steps; an _ENABLED off switch is finished by the fix-up alone.
@@ -1600,6 +1675,9 @@ def run(argv: list[str] | None = None) -> dict:
 			chain_title=args.chain_title,
 			host_terminal=args.host_terminal,
 			audit_reset_at=reset_at,
+			recorded_operator_step_placeholders=recorded_operator_step_placeholders_from_comments(
+				item_comments, args.trusted_login, item
+			) if _operator_step_resume_enabled() else [],
 		)
 	if args.command == "validate":
 		return validate(

@@ -193,6 +193,8 @@ jobs:
           UNBLOCK_PLACEHOLDER_RECURRENCE_CHECK_ENABLED: ${{ vars.UNBLOCK_PLACEHOLDER_RECURRENCE_CHECK_ENABLED || 'true' }}
           HEAL_STALE_GREEN_RUNS: ${{ vars.HEAL_STALE_GREEN_RUNS || '5' }}
           HEAL_STALE_MIN_AGE_HOURS: ${{ vars.HEAL_STALE_MIN_AGE_HOURS || '24' }}
+          # Phase 5a (#10658): a merged _UNSET_OPERATOR_STEP fix-up resumes the item with that code off; `false` holds it as before.
+          UNBLOCK_OPERATOR_STEP_RESUME_ENABLED: ${{ vars.UNBLOCK_OPERATOR_STEP_RESUME_ENABLED || 'true' }}
           # #9809: an issue reset (and stall recovery) with an open implementation PR
           # reviews that PR instead of posting /approved; `false` restores /approved.
           UNBLOCK_EXISTING_PR_ROUTING_ENABLED: ${{ vars.UNBLOCK_EXISTING_PR_ROUTING_ENABLED || 'true' }}

@@ -1733,7 +1733,7 @@ def _judge(tmp_path: Path, item: dict, comments: list | None = None, verdict: di
 	env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", FAKE_GH_STATE=str(state_file), PYTHONDONTWRITEBYTECODE="1")
 	for name in ("UNBLOCK_JUDGE_ENABLED", "TG_BOT_SECRET", "GH_TOKEN", "NEEDS_HUMAN_DIGEST_ENABLED", "UNBLOCK_MAX_ROUNDS_PER_ITEM",
 			"UNBLOCK_HOLD_PATCH_EQUIVALENCE_ENABLED", "UNBLOCK_PLACEHOLDER_RECURRENCE_CHECK_ENABLED", "HEAL_STALE_GREEN_RUNS",
-			"HEAL_STALE_MIN_AGE_HOURS", "HEAL_STALE_RUNS_CACHE_JSON"):
+			"HEAL_STALE_MIN_AGE_HOURS", "HEAL_STALE_RUNS_CACHE_JSON", "UNBLOCK_OPERATOR_STEP_RESUME_ENABLED"):
 		env.pop(name, None)
 	env.update(REPOSITORY="o/r", ITEM="7", SUPPORT_DIR=str(ROOT), RUNTIME_DIR=str(tmp_path / "rt"), MOCK_UNBLOCK_JUDGE_NOW="2026-10-04T12:00:00Z")
 	# #9967: the patch-equivalence fetch never reaches the network in tests.
@@ -4486,6 +4486,17 @@ def test_placeholder_hold_on_heal_closes_when_failure_did_not_recur(tmp_path: Pa
 	# The close went before the done marker; no round, no model call, no comment.
 	assert [p[0] for p in state["patched"]] == ["repos/o/r/issues/7", "repos/o/r/issues/comments/321"]
 	assert state["comments"] == [] and "verdict=" not in result.stdout
+	# Phase 5a (#10658): with the operator-step resume on and the hold's fix-up
+	# merged, the no-recurrence close still runs first (no resumed_dark).
+	target = _target_repo(tmp_path / "dark" / "t", "Nothing pending.\n")
+	verdict, done_wait = _operator_step_comments(DOC_SYNC_VARIABLE_STEP)
+	done_wait["body"] = "Fix-up #50 merged.\n\n<!-- ai:unblock-wait:v1 item=7 fixup=50 done -->"
+	(tmp_path / "dark").mkdir(exist_ok=True)
+	result, state = _judge(tmp_path / "dark", _heal_item(), comments=[verdict, done_wait, _hold_comment("placeholder_retired", PLACEHOLDER)],
+		issues=MERGED_FIXUP, TARGET_DIR=str(target), FAKE_GH_GRAPHQL=PLACEHOLDER_NO_PR_GRAPHQL,
+		FAKE_GH_WORKFLOW_RUNS=_heal_green_runs(), UNBLOCK_OPERATOR_STEP_RESUME_ENABLED="true")
+	assert f"ref={PLACEHOLDER} outcome=impossible reason=no_recurrence" in result.stdout, result.stdout + result.stderr
+	assert "resumed_dark" not in result.stdout and _closed_item(state) and state["comments"] == []
 
 
 @pytest.mark.parametrize("env", [
@@ -4638,17 +4649,19 @@ def _operator_step_comments(placeholder_line: str) -> list[dict]:
 def test_merged_operator_step_fixup_holds_until_the_person_acts(tmp_path: Path) -> None:
 	merged = {"50": {"state": "closed", "state_reason": "completed", "labels": [{"name": "ai:merged"}]}}
 	comments = _operator_step_comments(DOC_SYNC_VARIABLE_STEP)
-	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=merged)
+	# Phase 5a (#10658): with UNBLOCK_OPERATOR_STEP_RESUME_ENABLED=false the merged fix-up holds, as before.
+	off = {"UNBLOCK_OPERATOR_STEP_RESUME_ENABLED": "false"}
+	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=merged, **off)
 	assert "fixup=50 op=hold hold=placeholder_retired ref=DOC_SYNC_UNSET_OPERATOR_STEP outcome=held" in result.stdout, result.stdout
 	assert [c["body"].rstrip().splitlines()[-1] for c in state["comments"]] == [
 		"<!-- ai:unblock-wait:v1 item=7 hold=placeholder_retired ref=DOC_SYNC_UNSET_OPERATOR_STEP -->"]
 	assert "post this item's resume command yourself" in state["comments"][0]["body"]
 	assert state["patched"][-1][1]["body"].endswith("<!-- ai:unblock-wait:v1 item=7 fixup=50 done -->")
 	# Waits off: today's immediate resume.
-	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=merged, UNBLOCK_JUDGE_WAIT_ENABLED="false")
+	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=merged, UNBLOCK_JUDGE_WAIT_ENABLED="false", **off)
 	assert "fixup=50 outcome=followup" in result.stdout and state["comments"][-1]["body"].startswith("/answer")
 	# A failed hold record keeps the fix-up wait open and resumes nothing.
-	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=merged, FAKE_GH_FAIL_HOLD="1")
+	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=merged, FAKE_GH_FAIL_HOLD="1", **off)
 	assert "reason=hold_record_failed" in result.stdout, result.stdout
 	assert state["comments"] == [] and state["patched"] == []
 
@@ -4767,7 +4780,7 @@ def test_an_operator_step_hold_is_not_posted_twice(tmp_path: Path) -> None:
 	merged = {"50": {"state": "closed", "state_reason": "completed", "labels": [{"name": "ai:merged"}]}}
 	comments = _operator_step_comments(DOC_SYNC_VARIABLE_STEP)
 	comments.append(_hold_comment("placeholder_retired", "DOC_SYNC_UNSET_OPERATOR_STEP", created_at="2026-10-04T10:00:05Z"))
-	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=merged)
+	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=merged, UNBLOCK_OPERATOR_STEP_RESUME_ENABLED="false")
 	assert "fixup=50 op=hold hold=placeholder_retired ref=DOC_SYNC_UNSET_OPERATOR_STEP outcome=held" in result.stdout, result.stdout
 	assert state["comments"] == []
 	assert state["patched"][-1][1]["body"].endswith("<!-- ai:unblock-wait:v1 item=7 fixup=50 done -->")
@@ -4841,7 +4854,9 @@ def test_wait_refuses_placeholder_retired_for_a_non_variable_step(tmp_path: Path
 
 def test_merged_non_variable_operator_step_fixup_escalates_once(tmp_path: Path) -> None:
 	comments = _operator_step_comments(PIN_STEP_LINES)
-	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=MERGED_FIXUP)
+	# Phase 5a (#10658): the escalation is the UNBLOCK_OPERATOR_STEP_RESUME_ENABLED=false path.
+	off = {"UNBLOCK_OPERATOR_STEP_RESUME_ENABLED": "false"}
+	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=MERGED_FIXUP, **off)
 	assert (f"fixup=50 op=escalate escalated=operator_step ref={PIN_STEP} outcome=escalated reason=not_a_variable_step"
 		in result.stdout), result.stdout
 	assert "hold=placeholder_retired" not in result.stdout
@@ -4858,7 +4873,7 @@ def test_merged_non_variable_operator_step_fixup_escalates_once(tmp_path: Path) 
 	done_wait["id"] = 123
 	parked = [comments[0], done_wait, _escalation_comment()]
 	result, state = _judge(tmp_path, ISSUE, comments=parked, issues=MERGED_FIXUP,
-		verdict={"verdict": "retry_budget", "reason": "r", "instructions": "i"})
+		verdict={"verdict": "retry_budget", "reason": "r", "instructions": "i"}, **off)
 	assert f"op=escalate ref={PIN_STEP} outcome=skip reason=operator_escalated" in result.stdout, result.stdout
 	assert "outcome=acted" not in result.stdout
 	assert state["comments"] == []
@@ -4866,22 +4881,22 @@ def test_merged_non_variable_operator_step_fixup_escalates_once(tmp_path: Path) 
 	assert "Still waiting for an operator; last checked " in refreshed and refreshed.endswith(PIN_ESCALATION_MARKER)
 	assert refreshed.count("ai:unblock-wait:v1") == 1
 	# Wait still open (its update failed) with the escalation already posted: no second post.
-	result, state = _judge(tmp_path, ISSUE, comments=comments + [_escalation_comment()], issues=MERGED_FIXUP)
+	result, state = _judge(tmp_path, ISSUE, comments=comments + [_escalation_comment()], issues=MERGED_FIXUP, **off)
 	assert "outcome=escalated reason=not_a_variable_step" in result.stdout, result.stdout
 	assert state["comments"] == []
 	assert state["patched"][-1][1]["body"].endswith("<!-- ai:unblock-wait:v1 item=7 fixup=50 done -->")
 	# A failed escalation record keeps the fix-up wait open.
-	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=MERGED_FIXUP, FAKE_GH_FAIL_ESCALATION="1")
+	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=MERGED_FIXUP, FAKE_GH_FAIL_ESCALATION="1", **off)
 	assert "op=escalate escalated=operator_step" in result.stdout and "reason=escalation_record_failed" in result.stdout, result.stdout
 	assert state["comments"] == [] and state["patched"] == []
 	# Waits off: today's immediate resume.
-	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=MERGED_FIXUP, UNBLOCK_JUDGE_WAIT_ENABLED="false")
+	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=MERGED_FIXUP, UNBLOCK_JUDGE_WAIT_ENABLED="false", **off)
 	assert "fixup=50 outcome=followup" in result.stdout and "op=escalate" not in result.stdout, result.stdout
 
 
 def test_legacy_operator_step_verdict_without_kind_escalates(tmp_path: Path) -> None:
 	comments = _operator_step_comments("Stays off behind `DOC_SYNC_UNSET_OPERATOR_STEP` until the operator step is done.")
-	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=MERGED_FIXUP)
+	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=MERGED_FIXUP, UNBLOCK_OPERATOR_STEP_RESUME_ENABLED="false")
 	assert ("fixup=50 op=escalate escalated=operator_step ref=DOC_SYNC_UNSET_OPERATOR_STEP outcome=escalated reason=no_step_kind"
 		in result.stdout), result.stdout
 	assert "hold=placeholder_retired" not in result.stdout
@@ -4889,6 +4904,234 @@ def test_legacy_operator_step_verdict_without_kind_escalates(tmp_path: Path) -> 
 	body = state["comments"][0]["body"]
 	assert "`ai:operator-step` entry `unblock-7`" in body
 	assert body.rstrip().endswith("<!-- ai:unblock-wait:v1 item=7 escalated=operator_step ref=DOC_SYNC_UNSET_OPERATOR_STEP -->")
+
+
+# --- Phase 5a (#10658): a merged _UNSET_OPERATOR_STEP fix-up resumes the item with that code off ---
+
+OPERATOR_STEP_TRACKER_LINK = "https://github.com/o/r/issues?q=is%3Aissue+is%3Aopen+label%3Aai%3Aoperator-step"
+
+
+def _done_wait_comments(placeholder_line: str) -> list[dict]:
+	"""The operator_step verdict, its fix-up wait (done) and an open placeholder_retired hold."""
+	verdict, wait = _operator_step_comments(placeholder_line)
+	wait["body"] = "Fix-up #50 merged.\n\n<!-- ai:unblock-wait:v1 item=7 fixup=50 done -->"
+	# The wait was marked done right after the hold was posted (Q126 order).
+	wait["updated_at"] = "2026-10-04T11:00:01Z"
+	return [verdict, wait, _hold_comment("placeholder_retired", PLACEHOLDER)]
+
+
+@pytest.mark.parametrize("placeholder_line", [DOC_SYNC_VARIABLE_STEP,
+	"Stays off behind `DOC_SYNC_UNSET_OPERATOR_STEP` until the operator step is done.\n\nOperator step kind: `other`.\n\n"
+	"Operator instructions: repair the labels for DOC_SYNC_UNSET_OPERATOR_STEP by hand"])
+def test_merged_operator_step_fixup_resumes_dark_when_enabled(tmp_path: Path, placeholder_line: str) -> None:
+	comments = _operator_step_comments(placeholder_line)
+	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=MERGED_FIXUP)
+	assert ("fixup=50 op=operator_step outcome=resumed_dark placeholder=DOC_SYNC_UNSET_OPERATOR_STEP"
+		in result.stdout), result.stdout + result.stderr
+	assert "fixup=50 outcome=followup" in result.stdout
+	bodies = [c["body"] for c in state["comments"]]
+	assert len(bodies) == 2
+	assert bodies[0].startswith("Operator step `DOC_SYNC_UNSET_OPERATOR_STEP` is recorded in " + OPERATOR_STEP_TRACKER_LINK)
+	assert "This item continues with that code off" in bodies[0]
+	assert bodies[1].startswith("/answer")
+	assert not any("hold=placeholder_retired" in body or "escalated=operator_step" in body for body in bodies)
+	assert "op=hold" not in result.stdout and "op=escalate" not in result.stdout
+	done = state["patched"][-1][1]["body"]
+	assert done.endswith("<!-- ai:unblock-wait:v1 item=7 fixup=50 done -->")
+	assert "operator step `DOC_SYNC_UNSET_OPERATOR_STEP` is recorded in the operator-step tracker" in done
+	# A forged (untrusted) operator_step verdict still gets a plain followup.
+	forged = _operator_step_comments(placeholder_line)
+	forged[0]["user"]["login"] = "someone"
+	result, state = _judge(tmp_path, ISSUE, comments=forged, issues=MERGED_FIXUP)
+	assert "fixup=50 outcome=followup" in result.stdout and "resumed_dark" not in result.stdout, result.stdout
+	assert [c["body"] for c in state["comments"]][0].startswith("/answer")
+
+
+def test_open_placeholder_hold_ends_resumed_dark_when_fixup_merged(tmp_path: Path) -> None:
+	target = _target_repo(tmp_path / "t", "Nothing pending.\n")
+	comments = _done_wait_comments(DOC_SYNC_VARIABLE_STEP)
+	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=MERGED_FIXUP, TARGET_DIR=str(target))
+	assert (f"op=hold hold=placeholder_retired ref={PLACEHOLDER} outcome=resumed_dark" in result.stdout), result.stdout + result.stderr
+	bodies = [c["body"] for c in state["comments"]]
+	assert bodies[0].startswith(f"Operator step `{PLACEHOLDER}` is recorded in {OPERATOR_STEP_TRACKER_LINK}")
+	assert bodies[1].startswith(f"/answer operator step `{PLACEHOLDER}` recorded; this item continues with that code off")
+	done = state["patched"][-1]
+	assert done[0] == "repos/o/r/issues/comments/321"
+	assert done[1]["body"].startswith("Fix-up merged; operator step")
+	assert done[1]["body"].endswith(f"<!-- ai:unblock-wait:v1 item=7 hold=placeholder_retired ref={PLACEHOLDER} done -->")
+	assert "verdict=" not in result.stdout
+	# Fix-up closed without ai:merged, or an unreadable fix-up read, keeps the hold.
+	for issues in ({"50": {"state": "closed", "state_reason": "completed", "labels": [{"name": "ai:closed"}]}}, {}):
+		result, state = _judge(tmp_path, ISSUE, comments=comments, issues=issues, TARGET_DIR=str(target))
+		assert f"ref={PLACEHOLDER} outcome=holding" in result.stdout, result.stdout
+		assert "resumed_dark" not in result.stdout and state["comments"] == []
+	# A hold whose done fix-up wait belongs to another placeholder never resumes dark.
+	other = _done_wait_comments(DOC_SYNC_VARIABLE_STEP.replace("DOC_SYNC_UNSET", "OTHER_SYNC_UNSET"))
+	result, state = _judge(tmp_path, ISSUE, comments=other, issues=MERGED_FIXUP, TARGET_DIR=str(target))
+	assert f"ref={PLACEHOLDER} outcome=holding" in result.stdout, result.stdout
+
+
+def test_resumed_dark_review_fixes(tmp_path: Path) -> None:
+	"""Review follow-ups to Phase 5a (#10658): stale hold, dedup, waits off."""
+	target = _target_repo(tmp_path / "t", "Nothing pending.\n")
+	# A hold posted after the fix-up wait was marked done belongs to a newer block.
+	stale = _done_wait_comments(DOC_SYNC_VARIABLE_STEP)
+	stale[1]["updated_at"] = "2026-10-04T10:30:00Z"
+	result, state = _judge(tmp_path, ISSUE, comments=stale, issues=MERGED_FIXUP, TARGET_DIR=str(target))
+	assert f"ref={PLACEHOLDER} outcome=holding" in result.stdout and "resumed_dark" not in result.stdout, result.stdout
+	# A hold posted before the fix-up wait was created belongs to an older block.
+	older = _done_wait_comments(DOC_SYNC_VARIABLE_STEP)
+	older[2] = _hold_comment("placeholder_retired", PLACEHOLDER, created_at="2026-10-04T09:00:00Z")
+	result, state = _judge(tmp_path, ISSUE, comments=older, issues=MERGED_FIXUP, TARGET_DIR=str(target))
+	assert f"ref={PLACEHOLDER} outcome=holding" in result.stdout and "resumed_dark" not in result.stdout, result.stdout
+	# No tracker comment and no resume command while the hold stays unmet.
+	assert state["comments"] == [], state["comments"]
+	# A tracker comment already posted after the hold is not posted again.
+	posted = _done_wait_comments(DOC_SYNC_VARIABLE_STEP) + [_comment(
+		f"Operator step `{PLACEHOLDER}` is recorded in {OPERATOR_STEP_TRACKER_LINK}. x", BOT, "2026-10-04T11:30:00Z")]
+	result, state = _judge(tmp_path, ISSUE, comments=posted, issues=MERGED_FIXUP, TARGET_DIR=str(target))
+	assert f"ref={PLACEHOLDER} outcome=resumed_dark" in result.stdout, result.stdout + result.stderr
+	assert [c["body"].split(" ")[0] for c in state["comments"]] == ["/answer"]
+	# The same on the fix-up path.
+	posted = _operator_step_comments(DOC_SYNC_VARIABLE_STEP) + [_comment(
+		f"Operator step `{PLACEHOLDER}` is recorded in {OPERATOR_STEP_TRACKER_LINK}. x", BOT, "2026-10-04T10:30:00Z")]
+	result, state = _judge(tmp_path, ISSUE, comments=posted, issues=MERGED_FIXUP)
+	assert "op=operator_step outcome=resumed_dark" in result.stdout, result.stdout + result.stderr
+	assert [c["body"].split(" ")[0] for c in state["comments"]] == ["/answer"]
+	# Waits off: the dark resume still posts the tracker comment.
+	result, state = _judge(tmp_path, ISSUE, comments=_operator_step_comments(DOC_SYNC_VARIABLE_STEP), issues=MERGED_FIXUP,
+		UNBLOCK_JUDGE_WAIT_ENABLED="false")
+	assert "op=operator_step outcome=resumed_dark placeholder=DOC_SYNC_UNSET_OPERATOR_STEP" in result.stdout, result.stdout
+	assert state["comments"][0]["body"].startswith(f"Operator step `{PLACEHOLDER}` is recorded in ")
+	assert state["comments"][1]["body"].startswith("/answer")
+
+
+def test_judge_context_carries_recorded_operator_step_placeholders() -> None:
+	script = (ROOT / "scripts" / "unblock_judge.sh").read_text(encoding="utf-8")
+	assert "'. + {recorded_operator_step_placeholders: $decision[0].recorded_operator_step_placeholders}'" in script
+
+
+def test_judge_context_lists_recorded_operator_step_placeholders_at_runtime(tmp_path: Path) -> None:
+	# An earlier block's trusted operator_step verdict (another fingerprint) records the placeholder.
+	earlier = _comment("## Unblock judge: `operator_step` (round 1)\n\n" + DOC_SYNC_VARIABLE_STEP + "\n\n"
+		+ ledger.marker(7, "blocked", "f" * 12, "operator_step", 1))
+	verdict = {"verdict": "retry_budget", "reason": "r", "instructions": "i"}
+	for name, flag, expected in (("on", "true", [PLACEHOLDER]), ("off", "false", None)):
+		run_dir = tmp_path / name
+		run_dir.mkdir()
+		result, _ = _judge(run_dir, ISSUE, comments=[earlier], verdict=verdict, UNBLOCK_OPERATOR_STEP_RESUME_ENABLED=flag)
+		assert result.returncode == 0, result.stdout + result.stderr
+		context = json.loads((run_dir / "rt" / "judge_context.json").read_text(encoding="utf-8"))
+		assert context.get("recorded_operator_step_placeholders") == expected, (name, result.stdout + result.stderr)
+
+
+def test_operator_step_resume_flag_off_and_invalid(tmp_path: Path) -> None:
+	target = _target_repo(tmp_path / "t", "Nothing pending.\n")
+	comments = _operator_step_comments(DOC_SYNC_VARIABLE_STEP)
+	# `false`: today's hold on the fix-up path, today's holding on the hold path.
+	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=MERGED_FIXUP, UNBLOCK_OPERATOR_STEP_RESUME_ENABLED=" FALSE")
+	assert "fixup=50 op=hold hold=placeholder_retired ref=DOC_SYNC_UNSET_OPERATOR_STEP outcome=held" in result.stdout, result.stdout
+	assert "resumed_dark" not in result.stdout
+	result, state = _judge(tmp_path, ISSUE, comments=_operator_step_comments(PIN_STEP_LINES), issues=MERGED_FIXUP,
+		UNBLOCK_OPERATOR_STEP_RESUME_ENABLED="false")
+	assert "op=escalate escalated=operator_step" in result.stdout and "resumed_dark" not in result.stdout, result.stdout
+	result, state = _judge(tmp_path, ISSUE, comments=_done_wait_comments(DOC_SYNC_VARIABLE_STEP), issues=MERGED_FIXUP,
+		TARGET_DIR=str(target), UNBLOCK_OPERATOR_STEP_RESUME_ENABLED="false")
+	assert f"ref={PLACEHOLDER} outcome=holding" in result.stdout and state["comments"] == [], result.stdout
+	# Any other value stays on, with a warning and a log line.
+	result, state = _judge(tmp_path, ISSUE, comments=comments, issues=MERGED_FIXUP, UNBLOCK_OPERATOR_STEP_RESUME_ENABLED="bogus")
+	assert "op=operator_step outcome=resumed_dark placeholder=DOC_SYNC_UNSET_OPERATOR_STEP" in result.stdout, result.stdout
+	assert "op=operator_step_resume_config outcome=on reason=invalid_flag" in result.stdout
+	assert "::warning::UNBLOCK_OPERATOR_STEP_RESUME_ENABLED is not true or false" in result.stderr
+	result, state = _judge(tmp_path, ISSUE, comments=_done_wait_comments(DOC_SYNC_VARIABLE_STEP), issues=MERGED_FIXUP,
+		TARGET_DIR=str(target), UNBLOCK_OPERATOR_STEP_RESUME_ENABLED="bogus")
+	assert f"ref={PLACEHOLDER} outcome=resumed_dark" in result.stdout, result.stdout
+	# The workflow wires the switch through vars with a `true` default.
+	workflow = (ROOT / ".github" / "workflows" / "unblock_judge.yml").read_text(encoding="utf-8")
+	assert "UNBLOCK_OPERATOR_STEP_RESUME_ENABLED: ${{ vars.UNBLOCK_OPERATOR_STEP_RESUME_ENABLED || 'true' }}" in workflow
+
+
+def _recorded_cli(comments_file: Path, flag: str | None) -> tuple[int, dict, str]:
+	env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+	env.pop("UNBLOCK_OPERATOR_STEP_RESUME_ENABLED", None)
+	if flag is not None:
+		env["UNBLOCK_OPERATOR_STEP_RESUME_ENABLED"] = flag
+	result = subprocess.run([sys.executable, str(SCRIPT), "decide", "--item", "7", "--stop", "blocked", "--fingerprint", FP,
+		"--comments-file", str(comments_file), "--trusted-login", BOT, "--now", "2026-10-04T12:00:00Z"],
+		capture_output=True, text=True, env=env, check=False)
+	return result.returncode, json.loads(result.stdout), result.stderr
+
+
+def test_validate_refuses_a_repeated_operator_step_placeholder(tmp_path: Path) -> None:
+	body = ("## Unblock judge: `operator_step` (round 1)\n\n" + DOC_SYNC_VARIABLE_STEP + "\n\n"
+		+ ledger.marker(7, "blocked", FP, "operator_step", 1))
+	trusted = _comment(body)
+	forged = _comment(body.replace("DOC_SYNC_UNSET", "FORGED_UNSET"), "someone")
+	enabled = _comment("## Unblock judge: `operator_step` (round 2)\n\nStays off behind `NEW_PATH_ENABLED` until the operator step is done.\n\n"
+		+ ledger.marker(7, "blocked", FP, "operator_step", 2), BOT, "2026-10-04T11:00:00Z")
+	listed = ledger.recorded_operator_step_placeholders_from_comments([trusted, forged, enabled], BOT, 7)
+	assert listed == [PLACEHOLDER]
+	assert ledger.recorded_operator_step_placeholders_from_comments([trusted], BOT, 8) == []
+	with pytest.raises(ledger.InputError):
+		ledger.recorded_operator_step_placeholders_from_comments({}, BOT, 7)
+	decision = ledger.decide(7, "blocked", FP, [], None, NOW, recorded_operator_step_placeholders=listed)
+	assert decision["recorded_operator_step_placeholders"] == [PLACEHOLDER]
+	verdict = {"verdict": "operator_step", "reason": "r", "instructions": "gate it", "placeholder": PLACEHOLDER,
+		"operator_instructions": f"set the repository variable {PLACEHOLDER}"}
+	with pytest.raises(ledger.UsageError, match=f"operator step {PLACEHOLDER} was already recorded on this item; pick another verdict"):
+		ledger.validate(verdict, decision, "o/r")
+	other = dict(verdict, placeholder="NIGHTLY_TOKEN_UNSET_OPERATOR_STEP",
+		operator_instructions="set the repository secret NIGHTLY_TOKEN_UNSET_OPERATOR_STEP")
+	assert ledger.validate(other, decision, "o/r")["placeholder"] == "NIGHTLY_TOKEN_UNSET_OPERATOR_STEP"
+	assert ledger.validate(dict(verdict, placeholder="DOC_SYNC_ENABLED", operator_instructions=""), decision, "o/r")["placeholder"] == "DOC_SYNC_ENABLED"
+	# A decision without the key (or an empty list) changes nothing.
+	assert ledger.validate(verdict, ledger.decide(7, "blocked", FP, [], None, NOW), "o/r")["placeholder"] == PLACEHOLDER
+	# The decide CLI fills the list only with the switch on.
+	comments_file = tmp_path / "comments.json"
+	# An earlier block's verdict (another fingerprint), so `operator_step` stays on the menu.
+	earlier = _comment(body.replace(ledger.marker(7, "blocked", FP, "operator_step", 1),
+		ledger.marker(7, "blocked", "f" * 12, "operator_step", 1)))
+	comments_file.write_text(json.dumps([earlier, forged]), encoding="utf-8")
+	for flag in (None, "", "true", "TRUE"):
+		rc, decided, _ = _recorded_cli(comments_file, flag)
+		assert rc == 0 and decided["recorded_operator_step_placeholders"] == [PLACEHOLDER], flag
+	rc, decided, stderr = _recorded_cli(comments_file, "bogus")
+	assert rc == 0 and decided["recorded_operator_step_placeholders"] == [PLACEHOLDER]
+	assert "::warning::UNBLOCK_OPERATOR_STEP_RESUME_ENABLED is not true or false" in stderr
+	rc, decided, _ = _recorded_cli(comments_file, "false")
+	assert rc == 0 and decided["recorded_operator_step_placeholders"] == []
+	assert ledger.validate(verdict, decided, "o/r")["placeholder"] == PLACEHOLDER
+
+
+def test_actions_operator_step_dark_followups(tmp_path: Path) -> None:
+	context_file = tmp_path / "context.json"
+	context_file.write_text(json.dumps({"repo": "acme/app", "kind": "issue", "item": 7, "stop": "blocked", "labels": ["ai:blocked"],
+		"tracking": None, "has_plan": False, "linked_issue": None, "title": "T"}), encoding="utf-8")
+	ctx_args = ["--context-file", str(context_file)]
+	plain = actions.run(["followup", *ctx_args, "--fixup", "50"])
+	dark = actions.run(["followup", *ctx_args, "--fixup", "50", "--operator-step", PLACEHOLDER])
+	assert dark["ops"][1:] == plain["ops"]
+	assert dark["ops"][0] == {"op": "comment", "issue": 7, "body": (f"Operator step `{PLACEHOLDER}` is recorded in "
+		"https://github.com/acme/app/issues?q=is%3Aissue+is%3Aopen+label%3Aai%3Aoperator-step. "
+		"This item continues with that code off; the step is done at activation.")}
+	for bad in ("NEW_PATH_ENABLED", "lower_UNSET_OPERATOR_STEP", "X_UNSET_OPERATOR_STEP\n/approved"):
+		with pytest.raises(actions.UsageError):
+			actions.run(["followup", *ctx_args, "--fixup", "50", "--operator-step", bad])
+	held = actions.run(["hold-followup", *ctx_args, "--kind", "placeholder_retired", "--ref", PLACEHOLDER, "--resumed-dark"])
+	assert held["ops"][0]["body"].startswith(f"Operator step `{PLACEHOLDER}` is recorded in ")
+	assert held["ops"][1]["body"].startswith(f"/answer operator step `{PLACEHOLDER}` recorded; this item continues with that code off")
+	with pytest.raises(actions.UsageError):
+		actions.run(["hold-followup", *ctx_args, "--kind", "item_closed", "--ref", "50", "--resumed-dark"])
+	# Without the flags, the output is unchanged.
+	assert actions.run(["hold-followup", *ctx_args, "--kind", "placeholder_retired", "--ref", PLACEHOLDER])["ops"] == [
+		{"op": "comment", "issue": 7, "body": f"/answer waited for operator step `{PLACEHOLDER}` done"}]
+
+
+def test_judge_prompts_describe_the_operator_step_resume() -> None:
+	for path in ("prompts/mode-judge-unblock.txt", "prompts/_templates/mode-judge-unblock.txt"):
+		text = (ROOT / path).read_text(encoding="utf-8")
+		assert "once the fix-up merges, the item resumes with the placeholder unset" in text, path
+		assert "`recorded_operator_step_placeholders`) is refused" in text, path
 
 
 def test_operator_escalation_ends_on_a_resume_command(tmp_path: Path) -> None:
