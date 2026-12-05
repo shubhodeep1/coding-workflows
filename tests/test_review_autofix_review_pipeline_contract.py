@@ -11709,5 +11709,271 @@ def test_det_skip_ensure_final_ci_behaviour(workflow: str, verified: str, librar
 		assert proc.stdout.strip() == "RC=0", proc.stdout
 
 
+
+# Issue #10660: a reviewer attempt killed by the memory cap is a final stop for
+# its slot (no retry, no failback), and run_reviewer returns 0 so the panel goes
+# on with the remaining slots.
+def _run_reviewer_memory_limit_harness() -> dict[str, object]:
+	partial_finalize_budget_helper_block = _reviewer_partial_finalize_budget_helper_block()
+	helper_block = _reviewer_failback_helper_block()
+	run_reviewer_block = _reviewer_run_reviewer_block()
+	with tempfile.TemporaryDirectory(prefix="reviewer-memory-limit-") as td:
+		tmp = Path(td)
+		reviews = tmp / "reviews"
+		runtime = tmp / "runtime"
+		home = tmp / "home"
+		runner_temp = tmp / "runner_temp"
+		bin_dir = tmp / "bin"
+		seed_codex_home = tmp / "codex_home_seed"
+		for directory in (reviews, runtime, home, runner_temp, bin_dir, seed_codex_home):
+			directory.mkdir()
+		prompt_file = runtime / "reviewer_prompt.patch"
+		prompt_file.write_text(PHASE_G_FLAKY_REVIEWER_FIXTURE.read_text(encoding="utf-8"), encoding="utf-8")
+		failback_file = tmp / "reviewer_failback_chains.json"
+		failback_file.write_text(REVIEWER_FAILBACK_CHAINS.read_text(encoding="utf-8"), encoding="utf-8")
+		catalog_file = tmp / "codex_model_catalog.json"
+		catalog_file.write_text(MODEL_CATALOG.read_text(encoding="utf-8"), encoding="utf-8")
+		health_file = tmp / ".ai" / "review_runtime" / "pr-123" / "reviewer_health_state.json"
+		health_file.parent.mkdir(parents=True)
+		attempt_log_file = tmp / "attempts.tsv"
+		state_file = tmp / "state.txt"
+		codex_stub = bin_dir / "codex"
+		codex_stub.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+		codex_stub.chmod(0o755)
+
+		env = os.environ.copy()
+		env.update({
+			"PATH": f"{bin_dir}:{env.get('PATH', '')}",
+			"PREVIOUS_REVIEWS_DIR": str(reviews),
+			"RUNTIME_DIR": str(runtime),
+			"PROMPT_FILE": str(prompt_file),
+			"PR_NUMBER": "123",
+			"RUNNER_TEMP": str(runner_temp),
+			"HOME": str(home),
+			"CODEX_HOME": str(seed_codex_home),
+			"GITHUB_ENV": str(tmp / "github_env.txt"),
+			"REVIEWER_CIRCUIT_BREAKER_ENABLED": "1",
+			"REVIEWER_FAILBACK_MAX_RETRIES": "1",
+			"REVIEWER_FAILBACK_CHAINS_FILE": str(failback_file),
+			"REVIEWER_MODEL_CATALOG_FILE": str(catalog_file),
+			"REVIEWER_HEALTH_STATE_FILE": str(health_file),
+			"REVIEWER_REASONING_EFFORT": "xhigh",
+			"HEARTBEAT_IDLE_TIMEOUT": "30",
+			"HEARTBEAT_MAX_WALL": "30",
+			"REVIEW_PR_STATE_POLL_INTERVAL_SECS": "10",
+			"ATTEMPT_LOG_FILE": str(attempt_log_file),
+			"STATE_FILE": str(state_file),
+		})
+		env.update(_reviewer_harness_budget_env())
+
+		result = subprocess.run(
+			[
+				"bash",
+				"-c",
+				"set -euo pipefail\n"
+				f"{partial_finalize_budget_helper_block}\n"
+				f"{helper_block}\n"
+				f"{run_reviewer_block}\n"
+				"execute_reviewer_attempt() {\n"
+				"\tprintf '%s\t%s\t%s\n' \"${slot_model}\" \"${effective_model}\" \"${1:-}\" >> \"${ATTEMPT_LOG_FILE}\"\n"
+				"\tprintf 'Reviewer slot %s (%s) killed by watchdog on %s (memory limit 6000MB, exit=143); not retried.\\n' \"${slot_model}\" \"${effective_model}\" \"${1:-}\" >> \"${log_file}\"\n"
+				# Classify with the real helper and derive the outcome from it, as
+				# execute_reviewer_attempt does, so the memory_limit stop rule itself
+				# is exercised (rc 143 alone would classify as a retryable timeout).
+				"\t: > \"${RUNTIME_DIR}/memory_limit_stderr.txt\"\n"
+				"\tREVIEWER_ATTEMPT_RETRYABLE_CLASS=\"$(reviewer_classify_retryable_failure 143 memory_limit \"${RUNTIME_DIR}/memory_limit_stderr.txt\" \"\" || true)\"\n"
+				"\tif [ -n \"${REVIEWER_ATTEMPT_RETRYABLE_CLASS}\" ]; then REVIEWER_ATTEMPT_OUTCOME=\"retryable_failure\"; else REVIEWER_ATTEMPT_OUTCOME=\"failed\"; fi\n"
+				"\tREVIEWER_ATTEMPT_WD_REASON=\"memory_limit\"\n"
+				"\tREVIEWER_ATTEMPT_CMD_RC=143\n"
+				"\treturn 0\n"
+				"}\n"
+				"prepare_reviewer_prompt_for_model() {\n"
+				"\tprintf '%s\\n' \"${2:-}\"\n"
+				"}\n"
+				"mapped_model=\"x-ai/grok-4.20\"\n"
+				"mapped_safe_name=\"$(printf '%s' \"${mapped_model}\" | tr '/.:' '___')\"\n"
+				"if run_reviewer \"${mapped_model}\" \"${mapped_safe_name}\" \"mapped\" \"${PROMPT_FILE}\" \"xhigh\"; then run_reviewer_rc=0; else run_reviewer_rc=$?; fi\n"
+				"{\n"
+				"\tprintf 'RUN_REVIEWER_RC=%s\\n' \"${run_reviewer_rc}\"\n"
+				"\tprintf 'MAPPED_STATUS_FILE=%s\\n' \"${PREVIOUS_REVIEWS_DIR}/status_mapped_${mapped_safe_name}.txt\"\n"
+				"\tprintf 'MAPPED_LOG_FILE=%s\\n' \"${PREVIOUS_REVIEWS_DIR}/mapped_${mapped_safe_name}.log\"\n"
+				"\tprintf 'ATTEMPT_LOG_FILE=%s\\n' \"${ATTEMPT_LOG_FILE}\"\n"
+				"} > \"${STATE_FILE}\"\n",
+			],
+			cwd=str(REPO_ROOT),
+			env=env,
+			check=True,
+			capture_output=True,
+			text=True,
+		)
+
+		state: dict[str, str] = {}
+		for raw_line in state_file.read_text(encoding="utf-8").splitlines():
+			key, _sep, value = raw_line.partition("=")
+			state[key] = value
+		artifact_contents = {
+			f"{key}_CONTENT": Path(path).read_text(encoding="utf-8")
+			for key, path in state.items()
+			if key.endswith("_FILE")
+		}
+		return {"stdout": result.stdout, "stderr": result.stderr, **state, **artifact_contents}
+
+
+def test_memory_limit_failure_ends_slot_without_retry_and_panel_continues() -> None:
+	result = _run_reviewer_memory_limit_harness()
+	assert result["RUN_REVIEWER_RC"] == "0"
+	assert result["MAPPED_STATUS_FILE_CONTENT"].strip() == "failed"
+	assert result["ATTEMPT_LOG_FILE_CONTENT"].splitlines() == [
+		"x-ai/grok-4.20\tx-ai/grok-4.20\tattempt 1",
+	]
+	log = result["MAPPED_LOG_FILE_CONTENT"]
+	assert "(memory limit 6000MB, exit=143); not retried." in log
+	assert "REVIEWER_FAILBACK:" not in log
+	assert "next_action=retry" not in log and "next_action=failback" not in log
+	assert "Reviewer x-ai/grok-4.20 failed after non-retryable error on attempt 1." in log
+
+
+# Issue #10660 (fix item 3): with a memory-limited slot beside a successful one,
+# the real run_reviewer_pass finishes, counts the other slot, and the real
+# zero-success guard ends the reviewer step with exit 0 and REVIEWERS_SUCCESSFUL=1.
+# The allocating fake reviewer itself (real execute_reviewer_attempt + watchdog)
+# is covered by tests/test_review_reviewer_memory_limit.py; here the attempt is
+# stubbed but classified with the real helpers.
+def _run_reviewer_panel_memory_limit_harness() -> dict[str, object]:
+	partial_finalize_budget_helper_block = _reviewer_partial_finalize_budget_helper_block()
+	helper_block = _reviewer_failback_helper_block()
+	run_reviewer_block = _reviewer_run_reviewer_block()
+	run_reviewer_pass_block = _reviewer_run_reviewer_pass_block()
+	guard_block = _reviewer_zero_success_guard_block()
+	with tempfile.TemporaryDirectory(prefix="reviewer-panel-memory-limit-") as td:
+		tmp = Path(td)
+		reviews = tmp / "reviews"
+		runtime = tmp / "runtime"
+		home = tmp / "home"
+		runner_temp = tmp / "runner_temp"
+		bin_dir = tmp / "bin"
+		seed_codex_home = tmp / "codex_home_seed"
+		for directory in (reviews, runtime, home, runner_temp, bin_dir, seed_codex_home):
+			directory.mkdir()
+		prompt_file = runtime / "reviewer_prompt.patch"
+		prompt_file.write_text("Review this diff.\n", encoding="utf-8")
+		failback_file = tmp / "reviewer_failback_chains.json"
+		failback_file.write_text(REVIEWER_FAILBACK_CHAINS.read_text(encoding="utf-8"), encoding="utf-8")
+		catalog_file = tmp / "codex_model_catalog.json"
+		catalog_file.write_text(MODEL_CATALOG.read_text(encoding="utf-8"), encoding="utf-8")
+		health_file = tmp / ".ai" / "review_runtime" / "pr-123" / "reviewer_health_state.json"
+		health_file.parent.mkdir(parents=True)
+		active_models_file = tmp / "active_models.txt"
+		active_models_file.write_text("x-ai/grok-4.20\nmoonshotai/kimi-k2.5\n", encoding="utf-8")
+		attempt_log_file = tmp / "attempts.tsv"
+		github_env_file = tmp / "github_env.txt"
+		codex_stub = bin_dir / "codex"
+		codex_stub.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+		codex_stub.chmod(0o755)
+
+		env = os.environ.copy()
+		env.update({
+			"PATH": f"{bin_dir}:{env.get('PATH', '')}",
+			"PREVIOUS_REVIEWS_DIR": str(reviews),
+			"RUNTIME_DIR": str(runtime),
+			"PROMPT_FILE": str(prompt_file),
+			"PR_NUMBER": "123",
+			"RUNNER_TEMP": str(runner_temp),
+			"HOME": str(home),
+			"CODEX_HOME": str(seed_codex_home),
+			"GITHUB_ENV": str(github_env_file),
+			"REVIEWER_CIRCUIT_BREAKER_ENABLED": "1",
+			"REVIEWER_FAILBACK_MAX_RETRIES": "1",
+			"REVIEWER_FAILBACK_CHAINS_FILE": str(failback_file),
+			"REVIEWER_MODEL_CATALOG_FILE": str(catalog_file),
+			"REVIEWER_HEALTH_STATE_FILE": str(health_file),
+			"REVIEWER_ACTIVE_MODELS_FILE": str(active_models_file),
+			"REVIEWER_REASONING_EFFORT": "xhigh",
+			"REVIEW_TIER": "standard",
+			"HEARTBEAT_IDLE_TIMEOUT": "30",
+			"HEARTBEAT_MAX_WALL": "30",
+			"REVIEW_PR_STATE_POLL_INTERVAL_SECS": "10",
+			"ATTEMPT_LOG_FILE": str(attempt_log_file),
+		})
+		env.update(_reviewer_harness_budget_env())
+
+		result = subprocess.run(
+			[
+				"bash",
+				"-c",
+				"set -euo pipefail\n"
+				f"{partial_finalize_budget_helper_block}\n"
+				f"{helper_block}\n"
+				f"{run_reviewer_block}\n"
+				f"{run_reviewer_pass_block}\n"
+				"execute_reviewer_attempt() {\n"
+				"\tprintf '%s\t%s\t%s\n' \"${slot_model}\" \"${effective_model}\" \"${1:-}\" >> \"${ATTEMPT_LOG_FILE}\"\n"
+				"\tcase \"${slot_model}\" in\n"
+				"\t\tx-ai/grok-4.20)\n"
+				"\t\t\t: > \"${RUNTIME_DIR}/memory_limit_stderr.txt\"\n"
+				"\t\t\tREVIEWER_ATTEMPT_RETRYABLE_CLASS=\"$(reviewer_classify_retryable_failure 143 memory_limit \"${RUNTIME_DIR}/memory_limit_stderr.txt\" \"\" || true)\"\n"
+				"\t\t\tif [ -n \"${REVIEWER_ATTEMPT_RETRYABLE_CLASS}\" ]; then REVIEWER_ATTEMPT_OUTCOME=\"retryable_failure\"; else REVIEWER_ATTEMPT_OUTCOME=\"failed\"; fi\n"
+				"\t\t\tprintf 'REVIEWER_ATTEMPT_RESULT slot=%s wd_reason=memory_limit failure_class=%s\\n' \"${safe_name}\" \"$(reviewer_attempt_result_failure_class 143 memory_limit \"${RUNTIME_DIR}/memory_limit_stderr.txt\" \"\")\" >> \"${log_file}\"\n"
+				"\t\t\tREVIEWER_ATTEMPT_WD_REASON=\"memory_limit\"\n"
+				"\t\t\tREVIEWER_ATTEMPT_CMD_RC=143\n"
+				"\t\t\t;;\n"
+				"\t\t*)\n"
+				"\t\t\tprintf 'NONE\\n' > \"${output_file}\"\n"
+				"\t\t\tREVIEWER_ATTEMPT_OUTCOME=\"success\"\n"
+				"\t\t\tREVIEWER_ATTEMPT_RETRYABLE_CLASS=\"\"\n"
+				"\t\t\tREVIEWER_ATTEMPT_WD_REASON=\"\"\n"
+				"\t\t\tREVIEWER_ATTEMPT_CMD_RC=0\n"
+				"\t\t\t;;\n"
+				"\tesac\n"
+				"\treturn 0\n"
+				"}\n"
+				"get_active_reviewer_models_text() {\n"
+				"\tcat \"${REVIEWER_ACTIVE_MODELS_FILE}\"\n"
+				"}\n"
+				"reviewer_is_chatgpt_slot() {\n"
+				"\treturn 1\n"
+				"}\n"
+				"prepare_reviewer_prompt_for_model() {\n"
+				"\tprintf '%s\\n' \"${2:-}\"\n"
+				"}\n"
+				"reviewers_successful=\"$(run_reviewer_pass \"review\" \"${PROMPT_FILE}\" \"xhigh\")\"\n"
+				f"{guard_block}\n",
+			],
+			cwd=str(REPO_ROOT),
+			env=env,
+			check=False,
+			capture_output=True,
+			text=True,
+			timeout=120,
+		)
+
+		def _read(path: Path) -> str:
+			return path.read_text(encoding="utf-8") if path.is_file() else ""
+
+		return {
+			"returncode": result.returncode,
+			"stdout": result.stdout,
+			"stderr": result.stderr,
+			"github_env": _read(github_env_file),
+			"attempts": _read(attempt_log_file),
+			"limited_status": _read(reviews / "status_review_x-ai_grok-4_20.txt").strip(),
+			"limited_log": _read(reviews / "review_x-ai_grok-4_20.log"),
+			"ok_status": _read(reviews / "status_review_moonshotai_kimi-k2_5.txt").strip(),
+		}
+
+
+def test_memory_limit_slot_beside_successful_slot_panel_finishes_and_exits_zero() -> None:
+	result = _run_reviewer_panel_memory_limit_harness()
+	assert result["returncode"] == 0, (result["stdout"], result["stderr"])
+	assert result["limited_status"] == "failed", result
+	assert result["ok_status"] == "success", result
+	assert "failure_class=memory_limit" in result["limited_log"], result["limited_log"]
+	assert "REVIEWER_FAILBACK:" not in result["limited_log"]
+	# The memory-limited slot ran exactly one attempt: no retry, no failback.
+	assert [line.split("\t")[0] for line in result["attempts"].splitlines()].count("x-ai/grok-4.20") == 1, result["attempts"]
+	assert "REVIEWERS_SUCCESSFUL=1" in result["github_env"], result
+	assert "All reviewers failed." not in result["stdout"]
+
+
 if __name__ == "__main__":
 	raise SystemExit(main())

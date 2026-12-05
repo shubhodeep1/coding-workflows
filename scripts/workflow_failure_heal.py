@@ -610,12 +610,16 @@ HOSTED_RUNNER_LOST_LOG_RE = re.compile(
 )
 # The RUNNER_RESOURCE_SNAPSHOT line scripts/codex_heartbeat.sh and
 # scripts/codex_stall_guard.sh print. Job-log text is untrusted: only a line
-# that fully matches this key=value grammar (no backtick, #, @, <, newline)
-# reaches a heal issue body.
+# that fully matches this key=value grammar (no backtick, #, <, newline)
+# reaches a heal issue body. The only `@` allowed is the optional slot tag on a
+# top_rss entry (issue #10660, <comm>@<label>:<mb>); it always follows a comm
+# token, so it can never open a GitHub @-mention, and the line renders inside
+# an inline code span.
 RUNNER_RESOURCE_SNAPSHOT_RE = re.compile(
 	r"RUNNER_RESOURCE_SNAPSHOT: phase=[A-Za-z0-9_.:-]{1,64} mem_total_mb=\d{1,9} mem_avail_mb=\d{1,9}"
 	r" swap_used_mb=\d{1,9} mem_psi_some10=(?:\d{1,4}\.\d{1,3}|na) load1=\d{1,5}(?:\.\d{1,3})? nproc=\d{1,5}"
-	r" disk_free_mb=\d{1,12} top_rss=(?:none|[A-Za-z0-9_.+-]{1,15}:\d{1,9}(?:,[A-Za-z0-9_.+-]{1,15}:\d{1,9}){0,4})"
+	r" disk_free_mb=\d{1,12} top_rss=(?:none|[A-Za-z0-9_.+-]{1,15}(?:@[A-Za-z0-9_.-]{1,24})?:\d{1,9}"
+	r"(?:,[A-Za-z0-9_.+-]{1,15}(?:@[A-Za-z0-9_.-]{1,24})?:\d{1,9}){0,4})"
 	r"(?: reason=signal signum=\d{1,2})?"
 )
 RUNNER_RESOURCE_SNAPSHOT_MAX_CHARS = 512

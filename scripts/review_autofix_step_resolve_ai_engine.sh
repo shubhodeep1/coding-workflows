@@ -31,6 +31,17 @@ if printf '%s\n' "${REVIEWER_MODELS:-}" | tr ',' '\n' | sed 's/^[[:space:]]*//;s
   [ "${panel_engine}" = "codex" ] || any_claude=true
 fi
 echo "AI_ENGINE_RESOLVED_PANEL_REVIEWER=${panel_engine}" >> "$GITHUB_ENV"
+# Interim judge (JUDGE_INTERIM, #10699): resolved only when the step is on
+# (JUDGE_INTERIM_ENABLED=true), so repos with the default false never install
+# the Claude CLI or fetch a pool credential for it. Anything but claude is codex.
+judge_interim_engine="codex"
+if [ "${JUDGE_INTERIM_ENABLED:-false}" = "true" ] && [ -f "${SUPPORT_SCRIPTS_DIR}/ai_engine.sh" ]; then
+  # shellcheck disable=SC1091
+  judge_interim_engine="$(source "${SUPPORT_SCRIPTS_DIR}/ai_engine.sh" && ai_engine_for_role JUDGE_INTERIM || echo codex)"
+fi
+[ "${judge_interim_engine}" = "claude" ] || judge_interim_engine="codex"
+[ "${judge_interim_engine}" = "codex" ] || any_claude=true
+echo "AI_ENGINE_RESOLVED_JUDGE_INTERIM=${judge_interim_engine}" >> "$GITHUB_ENV"
 echo "any_claude=${any_claude}" >> "$GITHUB_OUTPUT"
 # ChatGPT account reviewer slot: resolved once from the trusted
 # support copy of chatgpt_pool.json, never the PR checkout. A
