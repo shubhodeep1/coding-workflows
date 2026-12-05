@@ -2076,7 +2076,7 @@ def test_operator_step_daily_tick_item_resolved_rotates_the_read_window(daily: F
 	assert first["skipped"] == {"not_met": 10, "deferred": 1}
 	assert _item_reads(daily, {111}) == []
 	daily.calls.clear()
-	monkeypatch.setattr(writer, "_item_resolved_day_index", lambda: 10)
+	monkeypatch.setattr(writer, "_item_resolved_day_index", lambda: 1)
 	second = writer.tick(REPO, stable, str(repo), BOT, observable=True)
 	assert second["skipped"] == {"not_met": 10, "deferred": 1}
 	assert len(_item_reads(daily, {111})) == 1 and _item_reads(daily, {110}) == []

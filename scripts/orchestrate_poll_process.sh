@@ -24477,8 +24477,12 @@ ${gate_replan_marker}"
 # an approve-/merge-<n> entry on the ai:operator-step tracker, through
 # gate_operator_step_upsert in label_helpers.sh (kill switch
 # GATE_OPERATOR_STEP_ENABLED, default true in the helper). Loads the helper
-# only from the poller's own scripts directory (a regular file, not a
-# symlink; never a working-directory fallback), in a subshell so
+# from `${_OPP_LIB_DIR:-scripts}` (a regular file, not a symlink). The file
+# unsets _OPP_LIB_DIR at load time, so in production this is the `scripts/`
+# directory under the workflow's working directory, where orchestrate_poll.yml
+# installs the copy from the verified .codex-workflow-src checkout before the
+# poller runs (same convention as the operator_step_issue.py lookup below).
+# It runs in a subshell so
 # label_helpers.sh cannot replace this file's ensure_label_exists or
 # gh_retry. A missing helper logs `GATE_OPERATOR_STEP ... reason=helper_missing`.
 # Fail-open: always returns 0. API budget: see gate_operator_step_upsert
@@ -24573,6 +24577,9 @@ _plan_auto_approval_hold_notify()
   local _gosr_instructions=""
   if [ "${reason}" = "plan_files_outside_files_touched" ]; then
     _gosr_instructions="Add the listed paths to the \`files_touched\` list of #${issue_num} (or ask for a narrower plan), then reply \`/approved\`; \`/approved\` alone does not help."
+  elif [ "${reason}" = "heal_scope_plan_out_of_scope" ]; then
+    # Same route as plan.yml's automation_path_plan_hold: /approved cannot clear it.
+    _gosr_instructions="Ask for a plan inside the heal scope with \`/reclarify\` on #${issue_num}, or fix the defect outside the heal pipeline and close #${issue_num}. Do not edit the issue body."
   elif [[ "${reason}" == heal_scope_* ]]; then
     _gosr_instructions="Review the plan on #${issue_num} and reply \`/approved\`. Do not edit the issue body: the scope of a workflow-heal issue comes from its scope marker."
   else

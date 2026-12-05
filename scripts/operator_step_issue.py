@@ -1182,7 +1182,9 @@ def _item_resolved_turn(latest: dict, unverified: set) -> set[int] | None:
 			numbers.append(number)
 	if len(numbers) <= MAX_ITEM_RESOLVED_READS:
 		return None
-	start = _item_resolved_day_index() % len(numbers)
+	# Advance a full window per UTC day, so every waiting item is read within
+	# ceil(len(numbers) / MAX_ITEM_RESOLVED_READS) daily runs.
+	start = (_item_resolved_day_index() * MAX_ITEM_RESOLVED_READS) % len(numbers)
 	return set((numbers[start:] + numbers[:start])[:MAX_ITEM_RESOLVED_READS])
 
 

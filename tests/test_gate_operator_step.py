@@ -375,7 +375,7 @@ def test_poller_wrapper_refuses_missing_or_symlinked_helper(tmp_path: Path) -> N
 	real = tmp_path / "real_label_helpers.sh"
 	shutil.copy(LABEL_HELPERS, real)
 	(lib / "label_helpers.sh").symlink_to(real)
-	# A working-directory scripts/ copy is never used.
+	# With _OPP_LIB_DIR set, a working-directory scripts/ copy is not used.
 	(tmp_path / "scripts").mkdir()
 	shutil.copy(LABEL_HELPERS, tmp_path / "scripts" / "label_helpers.sh")
 	(tmp_path / "scripts" / "operator_step_issue.py").write_text(STUB, encoding="utf-8")
@@ -388,3 +388,10 @@ def test_poller_wrapper_refuses_missing_or_symlinked_helper(tmp_path: Path) -> N
 		assert "rc=0" in result.stdout
 		assert _logs(result) == ["GATE_OPERATOR_STEP key=merge-9 outcome=failed reason=helper_missing"]
 	assert not (tmp_path / "stub.log").exists()
+	# Production path: the poller unsets _OPP_LIB_DIR at load time, so the
+	# wrapper uses the staged scripts/ under the working directory.
+	script = _poller_helper_script() + "unset _OPP_LIB_DIR\n_opp_gate_operator_step_record merge-9 s t i\necho rc=$?\n"
+	result = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, check=False, cwd=tmp_path)
+	assert "rc=0" in result.stdout
+	assert _logs(result) == ["GATE_OPERATOR_STEP key=merge-9 outcome=written"]
+	assert len((tmp_path / "stub.log").read_text(encoding="utf-8").splitlines()) == 1
