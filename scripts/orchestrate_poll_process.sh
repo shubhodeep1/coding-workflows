@@ -16903,15 +16903,15 @@ _final_pr_red_check_classify()
 		final_red_seen+="${final_red_rid} "
 		final_red_verdict="$(PYTHONDONTWRITEBYTECODE=1 timeout 120 python3 "${ORCH_SCRIPTS_ROOT}/ci_cancelled_rerun.py" classify-run \
 			--repo "${GITHUB_REPOSITORY}" --run-id "${final_red_rid}" 2>/dev/null | tail -n1)" || final_red_verdict=""
+		# Issue #10711: this function runs in a subshell, so a runner shutdown
+		# is handed to promote_cycle_infra_crash_fold_final_ci through a
+		# per-process runtime file. Kept outside the case below so its verdict
+		# list stays one `) ;;` line (test_red_check_infra_verdicts_match_ci_cancelled_rerun).
+		if [ "${final_red_verdict}" = "shutdown" ] && [ -n "${RUNTIME_DIR:-}" ] && [ -d "${RUNTIME_DIR}" ]; then
+			printf '%s\n' "${final_red_rid}" >> "${RUNTIME_DIR}/final_red_shutdown_runs.txt" 2>/dev/null || true
+		fi
 		case "${final_red_verdict}" in
-			shutdown|action_resolution|checkout_fetch|abandoned)
-				# Issue #10711: this function runs in a subshell, so a runner
-				# shutdown is handed to promote_cycle_infra_crash_fold_final_ci
-				# through a per-process runtime file.
-				if [ "${final_red_verdict}" = "shutdown" ] && [ -n "${RUNTIME_DIR:-}" ] && [ -d "${RUNTIME_DIR}" ]; then
-					printf '%s\n' "${final_red_rid}" >> "${RUNTIME_DIR}/final_red_shutdown_runs.txt" 2>/dev/null || true
-				fi
-				;;
+			shutdown|action_resolution|checkout_fetch|abandoned) ;;
 			*) echo test; return 0 ;;
 		esac
 	done <<< "${final_red_entries}"
