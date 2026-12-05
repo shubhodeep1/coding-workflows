@@ -1141,6 +1141,9 @@ def classify(raw: dict[str, Any], state: dict[str, Any], settings: dict[str, Any
 	now = now or parse_time(raw.get("listing_start")) or utc_now()
 	run_id = int(raw.get("run_id") or 0)
 	details = raw.get("details") or {}
+	# waste_signals trusts the pipeline login too (nonactionable_followup);
+	# load_settings has no such key, so pass collect's login on a copy.
+	signal_settings = {**settings, "pipeline_login": raw.get("pipeline_login") or ""}
 	old_blocked = state.get("blocked") if isinstance(state.get("blocked"), dict) else {}
 	old_repos = state.get("repos") if isinstance(state.get("repos"), dict) else {}
 	next_state: dict[str, Any] = {
@@ -1189,7 +1192,7 @@ def classify(raw: dict[str, Any], state: dict[str, Any], settings: dict[str, Any
 			detail = details.get(key)
 			if not in_window(item, cursor) and not reopened_since(detail, cursor):
 				continue
-			signals = waste_signals(item, detail, peers, settings)
+			signals = waste_signals(item, detail, peers, signal_settings)
 			entry = _digest_item(item, detail, redacted, raw, settings)
 			entry["signals"] = signals
 			cov["items"] += 1

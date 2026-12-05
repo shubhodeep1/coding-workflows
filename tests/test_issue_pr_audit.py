@@ -271,6 +271,18 @@ def test_nonactionable_followup_ignores_untrusted_author() -> None:
 	assert "nonactionable_followup" not in ipa.waste_signals(outsider, {}, [], _settings())
 
 
+def test_nonactionable_followup_trusts_pipeline_login_in_classify() -> None:
+	followup = _item(state="closed", state_reason="completed", closed_at=_iso(1), body=_followup_body("non-actionable"), author="pipeline-bot", association="NONE")
+	raw = {"run_id": 1, "listing_start": ipa.fmt_time(NOW), "pipeline_login": "pipeline-bot", "details": {}, "repos": [
+		{"name": HOST, "display": HOST, "status": "ok", "cursor": _iso(24), "window": [followup], "open": []},
+	]}
+	digest, _ = ipa.classify(raw, {}, _settings(), now=NOW, log=lambda _line: None)
+	assert "nonactionable_followup" in digest["items"][0]["signals"]
+	raw["pipeline_login"] = ""
+	digest, _ = ipa.classify(raw, {}, _settings(), now=NOW, log=lambda _line: None)
+	assert "nonactionable_followup" not in digest["items"][0]["signals"]
+
+
 def test_duplicate_title_within_seven_days() -> None:
 	settings = _settings()
 	first = _item(number=1, title="Fix: the  Gate!", created_at=_iso(5))
