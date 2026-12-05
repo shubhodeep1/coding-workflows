@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":10690,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/10690\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/10691\",\"pr_number\":10691,\"branch\":\"ai/issue-10690\",\"run_id\":\"47455722882\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/47455722882\",\"changed_files\":[\"changelog.d/ipa-2026-12-04-audit-nonactionable-followup.md\",\"scripts/issue_pr_audit.py\",\"tests/test_issue_pr_audit.py\"]}",
+  "fingerprint": "d7c8dbbaf2f710e566b4c1fdd3d09b789cd1827dfc80e5aee298ba1e823b4a12",
+  "lineage": {
+    "issue_number": 10690,
+    "parent_ids": [],
+    "pr_number": 10691,
+    "run_id": "47455722882",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47455722882",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/10691"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261205004540_3226ed4a66",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10690,
+    "level": "run",
+    "pr_number": 10691,
+    "run_id": "47455722882"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #10690: https://github.com/shubhodeep1/coding-workflows/pull/10691",
+  "timestamps": {
+    "created_at": "2026-12-05T00:45:40Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
