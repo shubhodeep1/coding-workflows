@@ -848,3 +848,27 @@ def test_tick_shared_key_uses_the_newest_failing_sha_and_oldest_hold(sandbox: Pa
 	assert [(c["failing_sha"], c["first_held_at"]) for c in candidates] == [(sha_new, held_old)], output
 	assert f"key={key} pr=5 decision=create outcome=created" in output
 	assert sorted(_deletes(sandbox)) == ["repos/owner/repo/issues/comments/201", "repos/owner/repo/issues/comments/202"]
+
+
+# --- review fixes: a PATCHed token wins by the comment's updated_at ----------
+
+
+def test_tick_shared_key_prefers_a_patched_sha_by_updated_at(sandbox: Path) -> None:
+	key, sha_patched, sha_other = "a" * 64, "5" * 40, "6" * 40
+	held_a, held_b, patched_at = _iso(3), _iso(2), _iso(1)
+	# PR A held first (T1), then its token PATCHed to a newer failure (T3);
+	# PR B held later (T2) with its original SHA. The gate must get A's SHA.
+	marker_a = json.loads(_marker_comment(301, key, held_a))
+	marker_a["body"] += f"\n<!-- issue-dedup-gate:failing-sha:v1 sha={sha_patched} -->\n"
+	marker_a["updated_at"] = patched_at
+	marker_b = json.loads(_marker_comment(302, key, held_b))
+	marker_b["body"] += f"\n<!-- issue-dedup-gate:failing-sha:v1 sha={sha_other} -->\n"
+	marker_b["updated_at"] = held_b
+	_write(sandbox / "gh" / "comments_5.ndjson", json.dumps(marker_a) + "\n")
+	_write(sandbox / "gh" / "comments_6.ndjson", json.dumps(marker_b) + "\n")
+	_write(sandbox / "gate_control.json", json.dumps({"decision": "hold"}))
+	proc = _run_tick(sandbox, [5, 6])
+	output = proc.stdout + proc.stderr
+	candidates = _gate_calls(sandbox)[0]["candidates"]
+	assert [(c["failing_sha"], c["first_held_at"]) for c in candidates] == [(sha_patched, held_a)], output
+	assert f"key={key} pr=5 decision=hold outcome=held" in output

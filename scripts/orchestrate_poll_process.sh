@@ -46107,7 +46107,7 @@ issue_dedup_gate_pending_tick() {
   for idg_pr in "${idg_selected[@]}"; do
     # gh-loop-ok: one comments read per held PR, capped at 5 PRs per tick (batching contract above)
     if ! gh_retry gh api --method GET --paginate "repos/${idg_repo}/issues/${idg_pr}/comments" -F per_page=100 \
-      --jq '.[] | {id, login: (.user.login // ""), type: (.user.type // ""), body: (.body // "")}' > "${idg_dir}/comments_${idg_pr}.ndjson" 2>/dev/null; then
+      --jq '.[] | {id, login: (.user.login // ""), type: (.user.type // ""), body: (.body // ""), updated_at: (.updated_at // "")}' > "${idg_dir}/comments_${idg_pr}.ndjson" 2>/dev/null; then
       rm -f "${idg_dir}/comments_${idg_pr}.ndjson"
       echo "ISSUE_DEDUP_GATE op=pending pr=${idg_pr} outcome=read_failed"
     fi
@@ -46197,16 +46197,23 @@ for pr in prs:
 			# Only a token after the pending marker belongs to it.
 			sha_match = re.search(r"<!-- issue-dedup-gate:failing-sha:v1 sha=([0-9a-f]{40}) -->", body[body.find("<!-- issue-dedup-gate:pending:v1 "):])
 			failing_sha = sha_match.group(1) if sha_match else ""
+			# When the SHA was recorded: triage's already_pending PATCH moves the
+			# token in the oldest hold comment but keeps first_held_at, so the
+			# comment's updated_at (only the bot edits its own comment) orders
+			# SHAs; first_held_at is the fallback for a missing or odd value.
+			sha_recorded_at = comment.get("updated_at")
+			if not (isinstance(sha_recorded_at, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", sha_recorded_at)):
+				sha_recorded_at = marker["first_held_at"]
 			entry = by_key.get(marker["key"])
 			if entry is None:
-				by_key[marker["key"]] = {"pr": int(pr), "ids": [comment_id], "key": marker["key"], "first_held_at": marker["first_held_at"], "title": marker["title"], "body": marker["body"], "failing_sha": failing_sha, "sha_held_at": marker["first_held_at"] if failing_sha else ""}
+				by_key[marker["key"]] = {"pr": int(pr), "ids": [comment_id], "key": marker["key"], "first_held_at": marker["first_held_at"], "title": marker["title"], "body": marker["body"], "failing_sha": failing_sha, "sha_held_at": sha_recorded_at if failing_sha else ""}
 			else:
 				entry["ids"].append(comment_id)
 				# A base-keyed fingerprint is shared by every PR into the base:
 				# keep the oldest hold (expiry, pr) but the newest failing SHA, so
 				# a fix merged between two held PRs is judged against the newer one.
-				if failing_sha and marker["first_held_at"] >= entry["sha_held_at"]:
-					entry.update(failing_sha=failing_sha, sha_held_at=marker["first_held_at"])
+				if failing_sha and sha_recorded_at >= entry["sha_held_at"]:
+					entry.update(failing_sha=failing_sha, sha_held_at=sha_recorded_at)
 				if marker["first_held_at"] < entry["first_held_at"]:
 					entry.update(pr=int(pr), first_held_at=marker["first_held_at"], title=marker["title"], body=marker["body"])
 kept = []
