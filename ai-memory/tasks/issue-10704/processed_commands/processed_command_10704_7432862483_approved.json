@@ -5,13 +5,27 @@
   "entry_id": "processed_command_10704_7432862483_approved",
   "issue_number": 10704,
   "metadata": {
+    "branch": "ai/issue-10704",
+    "changed_files": [
+      ".github/workflows/orchestrate_poll.yml",
+      "agents.d/ipa-2026-12-04-heal-stale-unrelated-red.md",
+      "changelog.d/ipa-2026-12-04-heal-stale-unrelated-red.md",
+      "scripts/workflow_failure_heal.py",
+      "tests/test_orchestrate_poll_process.py",
+      "tests/test_workflow_failure_heal.py"
+    ],
+    "issue_number": 10704,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/10704",
+    "pr_number": 10707,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/10707",
+    "run_attempt": "1",
+    "run_id": "47485471448",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/47485471448"
   },
   "run_attempt": 1,
   "run_id": "47485471448",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-05T05:53:47Z",
+  "status": "completed",
+  "timestamp": "2026-12-05T07:10:52Z",
   "workflow": "implement"
 }
