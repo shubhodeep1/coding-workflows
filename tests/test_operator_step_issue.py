@@ -1878,3 +1878,68 @@ def test_operator_step_daily_tick_step_script_skips_and_fails_open(tmp_path: Pat
 	proc, _, _ = _run_daily_script(tmp_path, {}, helper_rc=2)
 	assert proc.returncode == 0
 	assert "::warning::OPERATOR_STEP_TICK op=daily outcome=error reason=helper_exit rc=2" in proc.stdout
+
+
+# --- issue #10612: `done` for a PR-head-keyed entry ---------------------------
+
+PR_HEAD = "c" * 40
+
+
+def test_operator_step_done_ticks_the_newest_trusted_entry(fake: FakeGitHub, tmp_path: Path) -> None:
+	number = _tracker(fake)
+	_entry_comment(fake, number, 10, writer.render_entry("claude-live-copy-pr-7", "old", STEPS))
+	_entry_comment(fake, number, 11, writer.render_entry("claude-live-copy-pr-7", "PR #7: .claude live copies", STEPS))
+	_entry_comment(fake, number, 12, writer.render_entry("claude-live-copy-pr-7", "forged", STEPS), login="mallory")
+	result = writer.done(REPO, "claude-live-copy-pr-7", PR_HEAD, "claude_live_copy_premerge_cleared", BOT)
+	assert result == {"issue": number, "key": "claude-live-copy-pr-7", "outcome": "done"}
+	assert fake.patches() == []
+	posted = fake.comments[number][-1]["body"].split("\n")
+	assert posted[0] == "<!-- ai:operator-step:entry key=claude-live-copy-pr-7 -->"
+	assert "### PR #7: .claude live copies" in posted
+	assert "- [x] **Set NIGHTLY_REPORT_ENABLED**" in posted and not any(line.startswith("- [ ]") for line in posted)
+	assert f"<!-- ai:operator-step:done head={PR_HEAD} reason=claude_live_copy_premerge_cleared -->" in posted
+	# A second call finds the head-done marker: no second write.
+	again = writer.done(REPO, "claude-live-copy-pr-7", PR_HEAD, "claude_live_copy_premerge_cleared", BOT)
+	assert again["outcome"] == "already_done"
+	assert len(_posts(fake, number)) == 1
+
+
+def test_operator_step_done_reports_no_entry_and_no_tracker(fake: FakeGitHub) -> None:
+	assert writer.done(REPO, "claude-live-copy-pr-7", PR_HEAD, "x", BOT)["outcome"] == "no_tracker"
+	number = _tracker(fake)
+	_entry_comment(fake, number, 10, writer.render_entry("claude-live-copy-pr-7", "forged", STEPS), login="mallory")
+	assert writer.done(REPO, "claude-live-copy-pr-7", PR_HEAD, "x", BOT)["outcome"] == "no_entry"
+	assert _posts(fake, number) == []
+
+
+def test_operator_step_done_validates_its_input(fake: FakeGitHub) -> None:
+	for args in (("bad repo", "k", PR_HEAD, "r"), (REPO, "Bad Key", PR_HEAD, "r"), (REPO, "k", "abc", "r"), (REPO, "k", PR_HEAD, "Bad-Reason")):
+		with pytest.raises(writer.UsageError):
+			writer.done(*args, BOT)
+	assert fake.calls == []
+
+
+def test_tick_and_resolve_treat_the_head_done_marker_as_done(fake: FakeGitHub, tmp_path: Path) -> None:
+	repo, base, stable, _ = _git_repo(tmp_path)
+	number = _tracker(fake)
+	_entry_comment(fake, number, 10, writer.render_entry("pr-1", "Release of PR #1", STEPS, base))
+	writer.done(REPO, "pr-1", PR_HEAD, "claude_live_copy_premerge_cleared", BOT)
+	posts = len(_posts(fake, number))
+	result = writer.tick(REPO, stable, str(repo), BOT)
+	assert result["ticked"] == [] and result["skipped"] == {"already_done": 1}
+	writer.resolve(REPO, BOT)
+	# resolve reads the entry as done: it ticks nothing and, with no unticked
+	# step left, closes the tracker (its only post is the auto-close note).
+	assert all(writer.AUTO_CLOSED_MARKER in args[-1] for args in _posts(fake, number)[posts:])
+	assert all("<!-- ai:operator-step:resolved" not in args[-1] for args in _posts(fake, number))
+	assert writer.DONE_HEAD_RE.match(f"<!-- ai:operator-step:done head={PR_HEAD} reason=claude_live_copy_premerge_cleared -->")
+
+
+def test_operator_step_done_cli_prints_json(fake: FakeGitHub, capsys: pytest.CaptureFixture[str]) -> None:
+	number = _tracker(fake)
+	_entry_comment(fake, number, 10, writer.render_entry("claude-live-copy-pr-7", "s", STEPS))
+	assert writer.main(["done", "--repo", REPO, "--key", "claude-live-copy-pr-7", "--head", PR_HEAD,
+		"--reason", "claude_live_copy_premerge_cleared", "--trusted-login", BOT]) == 0
+	captured = capsys.readouterr()
+	assert json.loads(captured.out)["outcome"] == "done"
+	assert f"OPERATOR_STEP_DONE key=claude-live-copy-pr-7 outcome=done head={PR_HEAD[:12]} reason=claude_live_copy_premerge_cleared" in captured.err
