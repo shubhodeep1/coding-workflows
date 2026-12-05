@@ -425,11 +425,16 @@ DEFAULT_FAILURE_FINGERPRINT_MAX_IDENTICAL = 3
 # ``review_editor_sandbox_path_excluded`` when the editor changed nothing and
 # declined a finding only as "sandbox-excluded path" (#8321: PR #8250 was
 # re-reviewed 29 times on unchanged heads).
+# ``conflict_resolver_provenance_rejected`` is the resolver's provenance park
+# (issue #10387): resolved regions match neither side of the conflict and are
+# outside the combined-resolution rule (PR #10066 failed five identical runs,
+# project PR #9442 28), so the next run on the head must not call the model.
 # review_conflict_resolve.sh writes ``conflict_resolver_provenance_foreign_hunks``
 # from its terminal provenance abort: a repeat run on the same head re-feeds the
 # same conflict (#10289: #10066 collected 18 identical reports).
 NON_RETRYABLE_FAILURE_REASONS = frozenset(
 	{
+		"conflict_resolver_provenance_rejected",
 		"conflict_resolver_provenance_foreign_hunks",
 		"conflict_resolver_sandbox_path_host_only",
 		"conflict_resolver_sandbox_path_unsupported",
@@ -6437,6 +6442,7 @@ def non_retryable_backfill_candidates(
 # path; an unsupported path is a symlink or a name the sandbox cannot carry,
 # and missing support is a workflow-support defect, not a PR defect.
 _NON_RETRYABLE_EXPLANATIONS = {
+	"conflict_resolver_provenance_rejected": "Resolved regions match neither side of the conflict and are outside the combined-resolution rule, or a combined resolution did not clear the pre-push test gate or the final re-check; the regions and the reason are listed in the resolver's comment. Merge them by hand, push, then remove `ai:needs-human`.",
 	"conflict_resolver_provenance_foreign_hunks": "Another review/autofix run cannot resolve this: the conflict resolver's output kept region(s) that match neither side of the conflict, and another run on the same head re-feeds the same conflict. Merge the conflict by hand, push, then remove `ai:needs-human`.",
 	"conflict_resolver_sandbox_path_host_only": "Another review/autofix run cannot resolve this: the conflicted path(s) are executed on the host and the resolver sandbox refuses them by design. Merge the conflict by hand, push, then remove `ai:needs-human`.",
 	"conflict_resolver_sandbox_path_unsupported": "Another review/autofix run cannot resolve this: the conflicted path(s) are symlinks or have names the resolver sandbox cannot carry, so it refuses them. Merge the conflict by hand, push, then remove `ai:needs-human`.",

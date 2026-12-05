@@ -1974,6 +1974,222 @@ _merge_lease_paths_intersect "" "other.py"; echo "d=$?"
 
 
 
+# --- Soft probe: holder's current head and base drift (issue #10664) -------
+
+def _drift_edit(repo: Path, name: str, index: int, text: str) -> None:
+	lines = (repo / name).read_text(encoding="utf-8").splitlines(keepends=True)
+	lines[index] = text
+	(repo / name).write_text("".join(lines), encoding="utf-8")
+
+
+def _drift_repo() -> tuple[Path, dict[str, str]]:
+	"""main M0 has README.md and hook.py. Holder H_old branches from M0 and
+	edits README line 10 and hook.py line 1; main then moves to M1, which
+	edits hook.py line 5; own O branches from M1 and edits README line 1.
+	H_stale (README line 1, conflicts with O) and H_cur (README line 10)
+	branch from M1. A bare `origin` holds main=M1. Returns (repo, shas)."""
+	if shutil.which("git") is None:
+		raise unittest.SkipTest("git binary not available in test environment")
+	repo = Path(tempfile.mkdtemp(prefix="merge_lease_drift_"))
+	_soft_git(repo, "init", "-q", "-b", "main")
+	(repo / "README.md").write_text("".join(f"line {i}\n" for i in range(1, 11)), encoding="utf-8")
+	(repo / "hook.py").write_text("".join(f"h{i} = {i}\n" for i in range(1, 7)), encoding="utf-8")
+	_soft_git(repo, "add", "-A")
+	_soft_git(repo, "commit", "-q", "-m", "M0")
+	shas = {"M0": _soft_git(repo, "rev-parse", "HEAD")}
+	_soft_git(repo, "checkout", "-q", "-b", "holder", "main")
+	_drift_edit(repo, "README.md", 9, "holder line\n")
+	_drift_edit(repo, "hook.py", 0, "h1 = 100\n")
+	_soft_git(repo, "commit", "-q", "-am", "H_old")
+	shas["H_old"] = _soft_git(repo, "rev-parse", "HEAD")
+	_soft_git(repo, "checkout", "-q", "main")
+	_drift_edit(repo, "hook.py", 4, "h5 = 500\n")
+	_soft_git(repo, "commit", "-q", "-am", "M1")
+	shas["M1"] = _soft_git(repo, "rev-parse", "HEAD")
+	for branch, name, index, text in (("own", "O", 0, "own line 1\n"), ("stale", "H_stale", 0, "stale line 1\n"),
+			("cur", "H_cur", 9, "current line 10\n")):
+		_soft_git(repo, "checkout", "-q", "-b", branch, "main")
+		_drift_edit(repo, "README.md", index, text)
+		_soft_git(repo, "commit", "-q", "-am", name)
+		shas[name] = _soft_git(repo, "rev-parse", "HEAD")
+	_soft_git(repo, "checkout", "-q", "own")
+	origin = Path(tempfile.mkdtemp(prefix="merge_lease_drift_origin_"))
+	_soft_git(origin, "init", "-q", "--bare", "-b", "main")
+	_soft_git(repo, "remote", "add", "origin", str(origin))
+	_soft_git(repo, "push", "-q", "origin", "main")
+	return repo, shas
+
+
+def _drift_pull_ref(repo: Path, pr: int, sha: str) -> None:
+	"""refs/pull/<pr>/head in the bare origin (as GitHub serves it)."""
+	_soft_git(repo, "push", "-q", "origin", f"{sha}:refs/pull/{pr}/head")
+
+
+def _drift_gate(repo: Path, own: str, row_head: str, holder_paths: list[str], own_files: list[str]) -> tuple[int, str]:
+	"""Holders 8 (earlier, row head <row_head>) and 7 (own head <own>); run
+	7's merge-mode gate in <repo>."""
+	now = int(time.time())
+	st = {"pulls": [_pull(7), _pull(8)], "files": {"7": own_files}}
+	_seed_lease(st, _multi_record([(8, row_head, now + 3600, now - 60, now - 60, holder_paths),
+		(7, own, now + 3600, now - 30, now - 30, ["README.md"])]))
+	res = _Harness(st).lib(f'cd {str(repo)!r} || exit 9\n_merge_lease_gate 7 main {own} merge; rc=$?; '
+		'echo "rc=$rc outcome=$MERGE_LEASE_OUTCOME reason=$MERGE_LEASE_REASON drift=${MERGE_LEASE_SOFT_DRIFT:-0}"',
+		{"GIT_CONFIG_NOSYSTEM": "1", MAXH: "3"})
+	assert res.returncode == 0, res.stderr
+	line = [ln for ln in res.stdout.splitlines() if ln.startswith("rc=")][-1]
+	return int(line.split()[0][3:]), res.stdout + res.stderr
+
+
+def _merge_lease_lines(out: str) -> list[str]:
+	return [ln for ln in out.splitlines() if ln.startswith("MERGE_LEASE ")]
+
+
+class LeaseSoftBaseDrift(unittest.TestCase):
+	def test_a_holder_on_an_older_base_proceeds_self_past_base_drift(self) -> None:
+		"""The 2026-12-04 case (#10631 against holder #10252): the only shared
+		path is README.md (soft); hook.py is combined only because main moved
+		past the holder's base, and only the holder edits it."""
+		repo, shas = _drift_repo()
+		_drift_pull_ref(repo, 8, shas["H_old"])
+		rc, out = _drift_gate(repo, shas["O"], shas["H_old"], ["README.md", "hook.py"], ["README.md"])
+		self.assertEqual(rc, 0, out)
+		self.assertIn("rc=0 outcome=self reason=self drift=1", out)
+		lines = _merge_lease_lines(out)
+		self.assertTrue(lines, out)
+		self.assertRegex(lines[-1], r"mode=merge outcome=proceed reason=self .* holders=2 soft_drift=1$")
+
+	def test_a_holder_on_an_older_base_still_waits_without_the_base_tip(self) -> None:
+		"""No readable base tip: the drift filter cannot decide (fail closed)."""
+		repo, shas = _drift_repo()
+		_soft_git(repo, "remote", "set-url", "origin", str(repo / "missing-origin"))
+		rc, out = _drift_gate(repo, shas["O"], shas["H_old"], ["README.md", "hook.py"], ["README.md"])
+		self.assertEqual(rc, 1, out)
+		self.assertIn("outcome=wait reason=holder_shares_paths drift=0", out)
+		self.assertNotIn("soft_drift=", out)
+
+	def test_the_probe_uses_the_holders_current_pr_head(self) -> None:
+		"""The row head (acquisition) conflicts with O on README line 1; the
+		holder's current head only edits line 10."""
+		repo, shas = _drift_repo()
+		_drift_pull_ref(repo, 8, shas["H_cur"])
+		rc, out = _drift_gate(repo, shas["O"], shas["H_stale"], ["README.md"], ["README.md"])
+		self.assertEqual(rc, 0, out)
+		self.assertIn("rc=0 outcome=self reason=self drift=0", out)
+		self.assertNotIn("soft_drift=", out)
+		# The scratch ref is deleted after reading.
+		self.assertEqual(_soft_git(repo, "for-each-ref", "refs/merge-lease-probe/"), "")
+
+	def test_an_unreadable_holder_head_keeps_the_row_head_result(self) -> None:
+		repo, shas = _drift_repo()
+		rc, out = _drift_gate(repo, shas["O"], shas["H_stale"], ["README.md"], ["README.md"])
+		self.assertEqual(rc, 1, out)
+		self.assertIn("outcome=wait reason=holder_shares_paths", out)
+
+	def test_a_soft_path_renamed_to_a_hard_path_still_waits_with_the_drift_filter(self) -> None:
+		"""Single-holder merge path: the base x holder merge does not combine
+		scripts/x.sh, so the rename guard keeps the wait."""
+		repo, own, _ = _soft_heads(False)
+		_soft_git(repo, "checkout", "-q", "-b", "renamer", "main")
+		(repo / "scripts").mkdir()
+		_soft_git(repo, "mv", "README.md", "scripts/x.sh")
+		_soft_git(repo, "commit", "-q", "-m", "rename")
+		holder = _soft_git(repo, "rev-parse", "HEAD")
+		origin = Path(tempfile.mkdtemp(prefix="merge_lease_drift_origin_"))
+		_soft_git(origin, "init", "-q", "--bare", "-b", "main")
+		_soft_git(repo, "remote", "add", "origin", str(origin))
+		_soft_git(repo, "push", "-q", "origin", "main")
+		_drift_pull_ref(repo, 8, holder)
+		st = {"pulls": [_pull(7), _pull(8)], "files": {"7": ["README.md"]}}
+		_seed_lease(st, _record(8, paths="README.md\nscripts/x.sh").replace(f"head={'b' * 40}", f"head={holder}"))
+		res = _Harness(st).lib(f'cd {str(repo)!r} || exit 9\n_merge_lease_gate 7 main {own} merge; rc=$?; '
+			'echo "rc=$rc outcome=$MERGE_LEASE_OUTCOME reason=$MERGE_LEASE_REASON hard=$_PR_PROBE_HARD_COMBINED"',
+			{"GIT_CONFIG_NOSYSTEM": "1"})
+		self.assertEqual(res.returncode, 0, res.stderr)
+		self.assertIn("rc=1 outcome=wait reason=holder_shares_paths hard=scripts/x.sh", res.stdout, res.stdout + res.stderr)
+		self.assertNotIn("soft_drift=", res.stdout)
+
+	def test_a_soft_path_renamed_to_a_hard_path_still_waits_when_main_edited_the_soft_path(self) -> None:
+		"""The holder renames README.md to scripts/x.sh from M0; main M1 then
+		edits README.md and the caller (from M1) edits README.md too. Both the
+		own x holder and the base x holder merges combine scripts/x.sh, but the
+		caller's edit lands there as well, so the rename guard keeps the wait."""
+		if shutil.which("git") is None:
+			raise unittest.SkipTest("git binary not available in test environment")
+		repo = Path(tempfile.mkdtemp(prefix="merge_lease_drift_rename_"))
+		_soft_git(repo, "init", "-q", "-b", "main")
+		(repo / "README.md").write_text("".join(f"line {i}\n" for i in range(1, 11)), encoding="utf-8")
+		(repo / "shared.py").write_text("x = 1\n", encoding="utf-8")
+		_soft_git(repo, "add", "-A")
+		_soft_git(repo, "commit", "-q", "-m", "M0")
+		_soft_git(repo, "checkout", "-q", "-b", "renamer", "main")
+		(repo / "scripts").mkdir()
+		_soft_git(repo, "mv", "README.md", "scripts/x.sh")
+		_soft_git(repo, "commit", "-q", "-m", "rename")
+		holder = _soft_git(repo, "rev-parse", "HEAD")
+		_soft_git(repo, "checkout", "-q", "main")
+		_drift_edit(repo, "README.md", 4, "main line 5\n")
+		_soft_git(repo, "commit", "-q", "-am", "M1")
+		_soft_git(repo, "checkout", "-q", "-b", "own", "main")
+		_drift_edit(repo, "README.md", 0, "own line 1\n")
+		_soft_git(repo, "commit", "-q", "-am", "O")
+		own = _soft_git(repo, "rev-parse", "HEAD")
+		origin = Path(tempfile.mkdtemp(prefix="merge_lease_drift_origin_"))
+		_soft_git(origin, "init", "-q", "--bare", "-b", "main")
+		_soft_git(repo, "remote", "add", "origin", str(origin))
+		_soft_git(repo, "push", "-q", "origin", "main")
+		_drift_pull_ref(repo, 8, holder)
+		st = {"pulls": [_pull(7), _pull(8)], "files": {"7": ["README.md"]}}
+		_seed_lease(st, _record(8, paths="README.md\nscripts/x.sh").replace(f"head={'b' * 40}", f"head={holder}"))
+		res = _Harness(st).lib(f'cd {str(repo)!r} || exit 9\n_merge_lease_gate 7 main {own} merge; rc=$?; '
+			'echo "rc=$rc outcome=$MERGE_LEASE_OUTCOME reason=$MERGE_LEASE_REASON hard=$_PR_PROBE_HARD_COMBINED"',
+			{"GIT_CONFIG_NOSYSTEM": "1"})
+		self.assertEqual(res.returncode, 0, res.stderr)
+		self.assertIn("rc=1 outcome=wait reason=holder_shares_paths hard=scripts/x.sh", res.stdout, res.stdout + res.stderr)
+		self.assertNotIn("soft_drift=", res.stdout)
+
+	def test_a_drift_path_the_own_pr_lists_is_not_dropped(self) -> None:
+		repo, shas = _drift_repo()
+		_drift_pull_ref(repo, 8, shas["H_old"])
+		rc, out = _drift_gate(repo, shas["O"], shas["H_old"], ["README.md"], ["README.md", "hook.py"])
+		self.assertEqual(rc, 1, out)
+		self.assertIn("outcome=wait reason=holder_shares_paths drift=0", out)
+		self.assertNotIn("soft_drift=", out)
+
+	def test_a_later_holders_wait_line_carries_no_earlier_soft_drift(self) -> None:
+		"""Holder 8 passes only through a base-drift drop; holder 9 then shares
+		a hard path with 7, so 7 waits on 9 and that wait line must not report
+		holder 8's soft_drift count."""
+		repo, shas = _drift_repo()
+		_drift_pull_ref(repo, 8, shas["H_old"])
+		now = int(time.time())
+		st = {"pulls": [_pull(7), _pull(8), _pull(9)], "files": {"7": ["README.md", "own.py"]}}
+		_seed_lease(st, _multi_record([(8, shas["H_old"], now + 3600, now - 90, now - 90, ["README.md", "hook.py"]),
+			(9, "c" * 40, now + 3600, now - 60, now - 60, ["own.py"]),
+			(7, shas["O"], now + 3600, now - 30, now - 30, ["README.md"])]))
+		res = _Harness(st).lib(f'cd {str(repo)!r} || exit 9\n_merge_lease_gate 7 main {shas["O"]} merge; rc=$?; '
+			'echo "rc=$rc outcome=$MERGE_LEASE_OUTCOME reason=$MERGE_LEASE_REASON blocker=$MERGE_LEASE_BLOCKER drift=${MERGE_LEASE_SOFT_DRIFT:-0}"',
+			{"GIT_CONFIG_NOSYSTEM": "1", MAXH: "3"})
+		out = res.stdout + res.stderr
+		self.assertEqual(res.returncode, 0, res.stderr)
+		self.assertIn("rc=1 outcome=wait reason=holder_shares_paths blocker=9 drift=1", out)
+		lines = _merge_lease_lines(out)
+		self.assertTrue(lines, out)
+		self.assertRegex(lines[-1], r"outcome=wait reason=holder_shares_paths .*blocker=9 holders=3$")
+		self.assertNotIn("soft_drift=", out)
+
+	def test_four_argument_intersection_fetches_nothing(self) -> None:
+		"""Callers outside the merge-mode lease (update mode, merge train)
+		keep the row head and the fail-closed combined-path rule."""
+		repo, shas = _drift_repo()
+		_drift_pull_ref(repo, 8, shas["H_cur"])
+		res = _Harness({}).lib(f'cd {str(repo)!r} || exit 9\n'
+			f'_merge_lease_paths_intersect "README.md" "README.md" {shas["O"]} {shas["H_stale"]}; echo "a=$?"\n'
+			f'_merge_lease_paths_intersect "README.md" "README.md" {shas["O"]} {shas["H_old"]}; echo "b=$?"\n'
+			'echo "cache=$( (set +u; echo "${#_MERGE_LEASE_HOLDER_HEAD_CACHE[@]}") ) drift=${MERGE_LEASE_SOFT_DRIFT:-0}"',
+			{"GIT_CONFIG_NOSYSTEM": "1"})
+		self.assertIn("a=0\nb=0\ncache=0 drift=0", res.stdout, res.stdout + res.stderr)
+
+
 # --- Several holders per base (merge-lease Phase 5, Refs #9781) ------------
 
 MAXH = "MERGE_LEASE_MAX_HOLDERS"
@@ -2142,13 +2358,13 @@ class MultiHolderLease(unittest.TestCase):
 		self.assertIn("outcome=self", out)
 
 	def test_holder_that_grew_onto_an_earlier_holder_waits_in_merge_mode(self) -> None:
-		def run(pr: int, files: dict[str, list[str]], fail: list[str] | None = None) -> tuple[int, str, _Harness]:
+		def run(pr: int, files: dict[str, list[str]], fail: list[str] | None = None, env: dict[str, str] | None = None) -> tuple[int, str, _Harness]:
 			st = {"pulls": [_pull(8), _pull(9)], "files": files}
 			if fail:
 				st["fail"] = fail
 			_seed_lease(st, _multi_record([_row(8, ["a.py"]), _row(9, ["b.py"])]))
 			h = _Harness(st)
-			rc, out = _gate(h, pr, "merge")
+			rc, out = _gate(h, pr, "merge", env)
 			return rc, out, h
 		rc, out, h = run(9, {"9": ["a.py", "b.py"]})
 		self.assertEqual(rc, 1, out)
@@ -2158,7 +2374,10 @@ class MultiHolderLease(unittest.TestCase):
 		# sweep skips labelled PRs, so the label would strand it.
 		self.assertNotIn("ai:merge-lease-wait", h.state.get("labels", {}).get("9", []))
 		# The earlier holder proceeds without a files read, so they never deadlock.
-		rc, out, h = run(8, {"8": ["a.py", "b.py"]})
+		# Issue #10612: the review path hands the gate the freshness check's
+		# file list (as _pr_base_fresh_for_merge does), which the `.claude`
+		# live-copy hold reuses, so the gate still reads no files.
+		rc, out, h = run(8, {"8": ["a.py", "b.py"]}, env={"PR_BASE_FRESHNESS_PR_PATHS_FOR": "8", "PR_BASE_FRESHNESS_PR_PATHS": "a.py\nb.py"})
 		self.assertEqual(rc, 0, out)
 		self.assertIn("outcome=self", out)
 		self.assertFalse(any("pulls/8/files" in c for c in h.calls), h.calls)

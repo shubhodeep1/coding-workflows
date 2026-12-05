@@ -142,6 +142,13 @@ jobs:
       # The poller resumes its own judges on a later tick (issue #7370), so
       # a capacity wait records the tracker only, never an item to re-run.
       CLAUDE_CAPACITY_WAIT_ITEM_KIND: none
+      # Issue #10567: GH_PAT budget switches for optional poll work
+      # (gh_poll_optional_step_gate in scripts/gh_helpers.sh). Optional steps
+      # defer while core remaining is below the floor (0 turns it off); with
+      # N > 1, scheduled idle ticks run the standalone sweeps every Nth tick.
+      POLL_OPTIONAL_PAT_FLOOR: ${{ vars.POLL_OPTIONAL_PAT_FLOOR || '1500' }}
+      POLL_IDLE_SWEEP_EVERY_N_TICKS: ${{ vars.POLL_IDLE_SWEEP_EVERY_N_TICKS || '1' }}
+      STALL_INFLIGHT_PR_NAMED_MEMO_SECS: ${{ vars.STALL_INFLIGHT_PR_NAMED_MEMO_SECS || '120' }}
     steps:
       - name: Create runtime workspace
         run: |
@@ -304,6 +311,18 @@ jobs:
               echo "::notice::Optional support script ${helper} not found in shubhodeep1/coding-workflows@${SCRIPT_REF}; merge-train release will be skipped this tick."
             fi
           done
+          # Pre-merge .claude live-copy hold (issue #10612): the helpers
+          # pr_checks_lib.sh runs next to itself; best-effort, the hold reports
+          # helper_unavailable without them.
+          for helper in sync_claude_live_copies.py operator_step_issue.py comment_signature.py; do
+            src=".codex-workflow-src/scripts/${helper}"
+            if [ ! -f "${src}" ] && [ -f ".codex-workflow-src-main/scripts/${helper}" ]; then
+              src=".codex-workflow-src-main/scripts/${helper}"
+            fi
+            if [ -f "${src}" ]; then
+              install -m 0755 "${src}" "scripts/${helper}"
+            fi
+          done
 
       - name: Install gh call counter
         # Issue #9887: count this job's own gh calls for the GH_PAT_BUDGET end
@@ -319,6 +338,7 @@ jobs:
           exit 0
 
       - name: Release merge-queued PRs (merge train backstop)
+        id: merge_train_release
         # Runs on EVERY tick, before the tracking-issue gate below exits early
         # for repos with no active orchestrator project, because the merge
         # train (scripts/review_merge_train.sh) also serializes standalone
@@ -331,6 +351,8 @@ jobs:
           AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           MERGE_TRAIN_ENABLED: ${{ vars.MERGE_TRAIN_ENABLED || 'true' }}
+          # Pre-merge .claude live-copy hold (issue #10612; scripts/pr_checks_lib.sh).
+          CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED: ${{ vars.CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED || 'true' }}
           MERGE_LEASE_ENABLED: ${{ vars.MERGE_LEASE_ENABLED || 'true' }}
           MERGE_LEASE_TTL_MINUTES: ${{ vars.MERGE_LEASE_TTL_MINUTES || '480' }}
           MERGE_LEASE_WAIT_LABEL: ${{ vars.MERGE_LEASE_WAIT_LABEL || 'ai:merge-lease-wait' }}
@@ -1610,6 +1632,7 @@ jobs:
           restore-keys: queue-backpressure-state-v1-
 
       - name: Process each tracking issue
+        id: process_tracking
         if: steps.find_tracking.outputs.has_work == 'true'
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
@@ -1661,6 +1684,8 @@ jobs:
           ORCH_IMPLEMENTS_MARKER_ENABLED: ${{ vars.ORCH_IMPLEMENTS_MARKER_ENABLED || 'true' }}
           PREPUSH_TEST_GATE_MODE: ${{ vars.PREPUSH_TEST_GATE_MODE || 'repair' }}
           NEEDS_HUMAN_DIGEST_ENABLED: ${{ vars.NEEDS_HUMAN_DIGEST_ENABLED || 'true' }}
+          # Pre-merge .claude live-copy hold (issue #10612; scripts/pr_checks_lib.sh).
+          CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED: ${{ vars.CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED || 'true' }}
           # PR #9839: release a PR's head-bound ai:needs-human latch once its head moved; false turns it off.
           NEEDS_HUMAN_HEAD_LATCH_AUTO_RELEASE_ENABLED: ${{ vars.NEEDS_HUMAN_HEAD_LATCH_AUTO_RELEASE_ENABLED || 'true' }}
           UNBLOCK_MAX_ROUNDS_PER_ITEM: ${{ vars.UNBLOCK_MAX_ROUNDS_PER_ITEM || '3' }}
@@ -1669,6 +1694,9 @@ jobs:
           ORPHAN_FIXUP_CLOSE_DRY_RUN: ${{ vars.ORPHAN_FIXUP_CLOSE_DRY_RUN || 'false' }}
           ORPHAN_FIXUP_CLOSE_MAX_PER_TICK: ${{ vars.ORPHAN_FIXUP_CLOSE_MAX_PER_TICK || '5' }}
           ORPHAN_FIXUP_CLOSE_GRACE_MINUTES: ${{ vars.ORPHAN_FIXUP_CLOSE_GRACE_MINUTES || '60' }}
+          # Issue #10629: closes or re-routes pipeline child issues whose parent is gone (scripts/orphan_fixup_close.py sweep-select); false turns it off.
+          ISSUE_ORPHAN_SWEEP_ENABLED: ${{ vars.ISSUE_ORPHAN_SWEEP_ENABLED || 'true' }}
+          ISSUE_ORPHAN_SWEEP_MAX_ACTIONS: ${{ vars.ISSUE_ORPHAN_SWEEP_MAX_ACTIONS || '10' }}
           UNBLOCK_JUDGE_MAX_DISPATCH_PER_TICK: ${{ vars.UNBLOCK_JUDGE_MAX_DISPATCH_PER_TICK || '5' }}
           UNBLOCK_JUDGE_MIN_BLOCKED_MINUTES: ${{ vars.UNBLOCK_JUDGE_MIN_BLOCKED_MINUTES || '30' }}
           UNBLOCK_JUDGE_RETRY_HOURS: ${{ vars.UNBLOCK_JUDGE_RETRY_HOURS || '6' }}
@@ -1805,6 +1833,9 @@ jobs:
           STALL_SECURITY_PASS_WAIT_MAX_MINUTES: ${{ vars.STALL_SECURITY_PASS_WAIT_MAX_MINUTES || '180' }}
           STALL_RECENT_REVIEW_GRACE_MINUTES: ${{ vars.STALL_RECENT_REVIEW_GRACE_MINUTES || '30' }}
           STALL_REISSUE_GREEN_PR_GUARD_ENABLED: ${{ vars.STALL_REISSUE_GREEN_PR_GUARD_ENABLED || '' }}
+          # Issue #10641: an open linked PR blocks early-phase stall recovery only while it is progressing.
+          STALL_OPEN_PR_PROGRESS_CHECK_ENABLED: ${{ vars.STALL_OPEN_PR_PROGRESS_CHECK_ENABLED || 'true' }}
+          STALL_OPEN_PR_IDLE_HOURS: ${{ vars.STALL_OPEN_PR_IDLE_HOURS || '12' }}
           STALL_THRESHOLD_READY_TO_MERGE_MINUTES: ${{ vars.STALL_THRESHOLD_READY_TO_MERGE_MINUTES || '' }}
           MAX_STALL_RECOVERIES_PER_ISSUE: ${{ vars.MAX_STALL_RECOVERIES_PER_ISSUE || '5' }}
           STALL_FINGERPRINT_BREAKER_ENABLED: ${{ vars.STALL_FINGERPRINT_BREAKER_ENABLED || 'true' }}
@@ -1923,6 +1954,7 @@ jobs:
       # turns it off. continue-on-error keeps a recovery failure from skipping
       # the latch-release and unblock-scan sweeps that follow on idle ticks.
       - name: Run standalone stall recovery without active projects
+        id: standalone_stall_recovery
         # validate_env and stage_support are continue-on-error on idle ticks;
         # a missing key or a staging failure skips recovery (issue #7183).
         # validate_env is skipped when ENABLE_STANDALONE_STALL_RECOVERY is off.
@@ -1972,6 +2004,8 @@ jobs:
           ORCH_IMPLEMENTS_MARKER_ENABLED: ${{ vars.ORCH_IMPLEMENTS_MARKER_ENABLED || 'true' }}
           PREPUSH_TEST_GATE_MODE: ${{ vars.PREPUSH_TEST_GATE_MODE || 'repair' }}
           NEEDS_HUMAN_DIGEST_ENABLED: ${{ vars.NEEDS_HUMAN_DIGEST_ENABLED || 'true' }}
+          # Pre-merge .claude live-copy hold (issue #10612; scripts/pr_checks_lib.sh).
+          CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED: ${{ vars.CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED || 'true' }}
           # PR #9839: release a PR's head-bound ai:needs-human latch once its head moved; false turns it off.
           NEEDS_HUMAN_HEAD_LATCH_AUTO_RELEASE_ENABLED: ${{ vars.NEEDS_HUMAN_HEAD_LATCH_AUTO_RELEASE_ENABLED || 'true' }}
           UNBLOCK_MAX_ROUNDS_PER_ITEM: ${{ vars.UNBLOCK_MAX_ROUNDS_PER_ITEM || '3' }}
@@ -1980,6 +2014,9 @@ jobs:
           ORPHAN_FIXUP_CLOSE_DRY_RUN: ${{ vars.ORPHAN_FIXUP_CLOSE_DRY_RUN || 'false' }}
           ORPHAN_FIXUP_CLOSE_MAX_PER_TICK: ${{ vars.ORPHAN_FIXUP_CLOSE_MAX_PER_TICK || '5' }}
           ORPHAN_FIXUP_CLOSE_GRACE_MINUTES: ${{ vars.ORPHAN_FIXUP_CLOSE_GRACE_MINUTES || '60' }}
+          # Issue #10629: closes or re-routes pipeline child issues whose parent is gone (scripts/orphan_fixup_close.py sweep-select); false turns it off.
+          ISSUE_ORPHAN_SWEEP_ENABLED: ${{ vars.ISSUE_ORPHAN_SWEEP_ENABLED || 'true' }}
+          ISSUE_ORPHAN_SWEEP_MAX_ACTIONS: ${{ vars.ISSUE_ORPHAN_SWEEP_MAX_ACTIONS || '10' }}
           UNBLOCK_JUDGE_MAX_DISPATCH_PER_TICK: ${{ vars.UNBLOCK_JUDGE_MAX_DISPATCH_PER_TICK || '5' }}
           UNBLOCK_JUDGE_MIN_BLOCKED_MINUTES: ${{ vars.UNBLOCK_JUDGE_MIN_BLOCKED_MINUTES || '30' }}
           UNBLOCK_JUDGE_RETRY_HOURS: ${{ vars.UNBLOCK_JUDGE_RETRY_HOURS || '6' }}
@@ -2101,6 +2138,9 @@ jobs:
           STALL_SECURITY_PASS_WAIT_MAX_MINUTES: ${{ vars.STALL_SECURITY_PASS_WAIT_MAX_MINUTES || '180' }}
           STALL_RECENT_REVIEW_GRACE_MINUTES: ${{ vars.STALL_RECENT_REVIEW_GRACE_MINUTES || '30' }}
           STALL_REISSUE_GREEN_PR_GUARD_ENABLED: ${{ vars.STALL_REISSUE_GREEN_PR_GUARD_ENABLED || '' }}
+          # Issue #10641: an open linked PR blocks early-phase stall recovery only while it is progressing.
+          STALL_OPEN_PR_PROGRESS_CHECK_ENABLED: ${{ vars.STALL_OPEN_PR_PROGRESS_CHECK_ENABLED || 'true' }}
+          STALL_OPEN_PR_IDLE_HOURS: ${{ vars.STALL_OPEN_PR_IDLE_HOURS || '12' }}
           STALL_THRESHOLD_READY_TO_MERGE_MINUTES: ${{ vars.STALL_THRESHOLD_READY_TO_MERGE_MINUTES || '' }}
           MAX_STALL_RECOVERIES_PER_ISSUE: ${{ vars.MAX_STALL_RECOVERIES_PER_ISSUE || '5' }}
           STALL_FINGERPRINT_BREAKER_ENABLED: ${{ vars.STALL_FINGERPRINT_BREAKER_ENABLED || 'true' }}
@@ -2153,6 +2193,14 @@ jobs:
           STANDALONE_RECOVERY_SWEEP_ONLY: "true"
         run: |
           set -euo pipefail
+          # Issue #10567: optional work, deferred below POLL_OPTIONAL_PAT_FLOOR
+          # and skipped off-tick when POLL_IDLE_SWEEP_EVERY_N_TICKS > 1.
+          # The subshell keeps the helper out of this step; an older staged
+          # helper without the gate runs the step as before.
+          if [ -f scripts/gh_helpers.sh ] && grep -q '^gh_poll_optional_step_gate()' scripts/gh_helpers.sh \
+            && ! ( source scripts/gh_helpers.sh || exit 0; gh_poll_optional_step_gate standalone_stall_recovery idle ); then
+            exit 0
+          fi
           # Consumers pinned to older support commits may not have this
           # sweep-only mode yet; never launch the full poller from here.
           if ! grep -qF 'if _is_truthy "${STANDALONE_RECOVERY_SWEEP_ONLY:-false}"; then' scripts/orchestrate_poll_process.sh; then
@@ -2198,6 +2246,7 @@ jobs:
         run: ALERT_MSG_LEVEL="${ALERT_MSG_LEVEL:-${STAGED_SUPPORT_LATCH_ALERT_MSG_LEVEL}}" bash scripts/orchestrate_poll_process.sh
 
       - name: Run unblock scan without active projects
+        id: unblock_scan
         if: ${{ !cancelled() && steps.find_tracking.outcome == 'success' && steps.find_tracking.outputs.has_work != 'true' }}
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
@@ -2213,6 +2262,8 @@ jobs:
           ALERT_MSG_LEVEL: ${{ env.ALERT_MSG_LEVEL || vars.ALERT_MSG_LEVEL || 'WARNING' }}
           UNBLOCK_JUDGE_ENABLED: ${{ vars.UNBLOCK_JUDGE_ENABLED || 'true' }}
           NEEDS_HUMAN_DIGEST_ENABLED: ${{ vars.NEEDS_HUMAN_DIGEST_ENABLED || 'true' }}
+          # Pre-merge .claude live-copy hold (issue #10612; scripts/pr_checks_lib.sh).
+          CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED: ${{ vars.CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED || 'true' }}
           # PR #9839: release a PR's head-bound ai:needs-human latch once its head moved; false turns it off.
           NEEDS_HUMAN_HEAD_LATCH_AUTO_RELEASE_ENABLED: ${{ vars.NEEDS_HUMAN_HEAD_LATCH_AUTO_RELEASE_ENABLED || 'true' }}
           UNBLOCK_MAX_ROUNDS_PER_ITEM: ${{ vars.UNBLOCK_MAX_ROUNDS_PER_ITEM || '3' }}
@@ -2221,6 +2272,9 @@ jobs:
           ORPHAN_FIXUP_CLOSE_DRY_RUN: ${{ vars.ORPHAN_FIXUP_CLOSE_DRY_RUN || 'false' }}
           ORPHAN_FIXUP_CLOSE_MAX_PER_TICK: ${{ vars.ORPHAN_FIXUP_CLOSE_MAX_PER_TICK || '5' }}
           ORPHAN_FIXUP_CLOSE_GRACE_MINUTES: ${{ vars.ORPHAN_FIXUP_CLOSE_GRACE_MINUTES || '60' }}
+          # Issue #10629: closes or re-routes pipeline child issues whose parent is gone (scripts/orphan_fixup_close.py sweep-select); false turns it off.
+          ISSUE_ORPHAN_SWEEP_ENABLED: ${{ vars.ISSUE_ORPHAN_SWEEP_ENABLED || 'true' }}
+          ISSUE_ORPHAN_SWEEP_MAX_ACTIONS: ${{ vars.ISSUE_ORPHAN_SWEEP_MAX_ACTIONS || '10' }}
           UNBLOCK_JUDGE_MAX_DISPATCH_PER_TICK: ${{ vars.UNBLOCK_JUDGE_MAX_DISPATCH_PER_TICK || '5' }}
           UNBLOCK_JUDGE_MIN_BLOCKED_MINUTES: ${{ vars.UNBLOCK_JUDGE_MIN_BLOCKED_MINUTES || '30' }}
           UNBLOCK_JUDGE_RETRY_HOURS: ${{ vars.UNBLOCK_JUDGE_RETRY_HOURS || '6' }}
@@ -2252,12 +2306,15 @@ jobs:
           PLAN_FILES_TOUCHED_GATE_ENABLED: ${{ vars.PLAN_FILES_TOUCHED_GATE_ENABLED || 'true' }}
           SCOPE_GUARD_AUTO_ALLOW_PATHS: ${{ vars.SCOPE_GUARD_AUTO_ALLOW_PATHS || 'changelog.d/*.md,tests/fixtures/**' }}
           PYTHONDONTWRITEBYTECODE: "1"
+        # Issue #10567: the poller gates only run_unblock_scan in this mode; the
+        # head-bound latch release and the post-merge verify run every idle tick.
         run: bash scripts/orchestrate_poll_process.sh
 
       # Standalone PR conflict and noop-suspicious recovery sweeps (issue
       # #7177). With a tracking issue they run inline at the end of "Process
       # each tracking issue"; without one this step runs only those sweeps.
       - name: Run standalone PR sweeps without active projects
+        id: standalone_pr_sweeps
         if: steps.find_tracking.outputs.has_work != 'true'
         # Staging is continue-on-error on idle ticks; a sweep failure must not
         # skip the worktree registry GC that follows.
@@ -2282,6 +2339,8 @@ jobs:
           STALL_THRESHOLD_MINUTES: ${{ vars.STALL_THRESHOLD_MINUTES || '120' }}
           REVIEW_RUN_MAX_RUNTIME_MINUTES: ${{ vars.REVIEW_RUN_MAX_RUNTIME_MINUTES || '250' }}
           MERGE_BASE_FRESHNESS_ENABLED: ${{ vars.MERGE_BASE_FRESHNESS_ENABLED || 'true' }}
+          # Pre-merge .claude live-copy hold (issue #10612; scripts/pr_checks_lib.sh).
+          CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED: ${{ vars.CLAUDE_LIVE_COPY_PREMERGE_HOLD_ENABLED || 'true' }}
           MERGE_LEASE_ENABLED: ${{ vars.MERGE_LEASE_ENABLED || 'true' }}
           MERGE_LEASE_TTL_MINUTES: ${{ vars.MERGE_LEASE_TTL_MINUTES || '480' }}
           MERGE_LEASE_WAIT_LABEL: ${{ vars.MERGE_LEASE_WAIT_LABEL || 'ai:merge-lease-wait' }}
@@ -2307,6 +2366,14 @@ jobs:
           PYTHONDONTWRITEBYTECODE: "1"
         run: |
           set -euo pipefail
+          # Issue #10567: optional work, deferred below POLL_OPTIONAL_PAT_FLOOR
+          # and skipped off-tick when POLL_IDLE_SWEEP_EVERY_N_TICKS > 1.
+          # The subshell keeps the helper out of this step; an older staged
+          # helper without the gate runs the step as before.
+          if [ -f scripts/gh_helpers.sh ] && grep -q '^gh_poll_optional_step_gate()' scripts/gh_helpers.sh \
+            && ! ( source scripts/gh_helpers.sh || exit 0; gh_poll_optional_step_gate standalone_pr_sweeps idle ); then
+            exit 0
+          fi
           # Staging is continue-on-error on these ticks, and a poller from an
           # older support commit would ignore the flag and run every post-loop
           # sweep; never launch the full poller from here.
@@ -2417,6 +2484,14 @@ jobs:
           PYTHONDONTWRITEBYTECODE: "1"
         run: |
           set -euo pipefail
+          # Issue #10567: optional work, deferred below POLL_OPTIONAL_PAT_FLOOR.
+          # The subshell keeps the helper out of this step; an older staged
+          # helper without the gate runs the step as before.
+          if [ -f scripts/gh_helpers.sh ] && grep -q '^gh_poll_optional_step_gate()' scripts/gh_helpers.sh \
+            && ! ( source scripts/gh_helpers.sh || exit 0; gh_poll_optional_step_gate consumer_health ); then
+            echo "deferred=true" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
           # "Stage workflow support files" removes .codex-workflow-src-main
           # earlier in this job, so the verified support checkout is the only source.
           src=".codex-workflow-src"
@@ -2434,7 +2509,7 @@ jobs:
             bash scripts/consumer_health_check.sh
 
       - name: Record today's consumer health check
-        if: github.repository == 'shubhodeep1/coding-workflows' && steps.consumer_health_date.outputs.day != '' && steps.consumer_health.outcome == 'success'
+        if: github.repository == 'shubhodeep1/coding-workflows' && steps.consumer_health_date.outputs.day != '' && steps.consumer_health.outcome == 'success' && steps.consumer_health.outputs.deferred != 'true'
         continue-on-error: true
         uses: actions/cache/save@v6
         with:
@@ -2459,6 +2534,7 @@ jobs:
       # this one. The 300-second force-tick cooldown per tracking issue stops
       # a chain from polling a project more than once every 5 minutes.
       - name: Queue a follow-up poll after progress
+        id: followup_poll
         if: success() && steps.find_tracking.outputs.has_work == 'true'
         # Best effort: the tick's work is already persisted, and cron remains the fallback.
         continue-on-error: true
@@ -2566,10 +2642,18 @@ jobs:
           if-no-files-found: error
 
       - name: Publish state snapshot branch
+        id: state_snapshot_publish
         if: ${{ always() && env.STATE_SNAPSHOT_ARTIFACT_ENABLED != 'false' && env.STATE_SNAPSHOT_BRANCH_ENABLED == 'true' }}
         shell: bash
         run: |
           set -euo pipefail
+          # Issue #10567: optional work, deferred below POLL_OPTIONAL_PAT_FLOOR.
+          # The subshell keeps the helper out of this step; an older staged
+          # helper without the gate runs the step as before.
+          if [ -f scripts/gh_helpers.sh ] && grep -q '^gh_poll_optional_step_gate()' scripts/gh_helpers.sh \
+            && ! ( source scripts/gh_helpers.sh || exit 0; gh_poll_optional_step_gate state_snapshot_publish ); then
+            exit 0
+          fi
 
           SNAPSHOT_FILE="${RUNTIME_DIR}/state-snapshot/state.json"
           if [ ! -s "${SNAPSHOT_FILE}" ]; then
