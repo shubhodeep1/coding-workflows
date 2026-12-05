@@ -2,7 +2,7 @@
 
 Grounding note: this report folds the prior recommendation triage into one final artifact. "Actioned" is based on current repository state on this ref, not on historical intent or external GitHub issue state.
 
-## Processed source docs (141)
+## Processed source docs (142)
 The filenames below are retained for provenance. The source docs listed below are no longer present under `analysis/` on this ref because their triage now lives here.
 
 - `analysis/workflow-optimization-2026-04-21.md`
@@ -146,6 +146,7 @@ The filenames below are retained for provenance. The source docs listed below ar
 - `analysis/workflow-optimization-2026-10-08.md`
 - `analysis/workflow-optimization-2026-11-28-2.md`
 - `analysis/workflow-optimization-2026-12-02-2.md`
+- `analysis/issue-pr-audit-2026-12-04.md`
 
 ## Downstream local issue ID recheck (repo-state only)
 | Local ID | Recommendation | Files checked | Result | Current repo evidence |
@@ -2334,3 +2335,26 @@ Source commit: `f9d9ad4f3f3cf2caeb0991cbc6645b991c6db31c`
 | GH API 1 (GraphQL validation errors are permanent) | already-implemented | `_is_gh_permanent_failure` in `scripts/gh_helpers.sh` (11-28-2 G1). |
 | GH API "other volumes", Prompt Cache & Memory, Orchestrator Health, CI shard-16 note | rejected | The doc proposes no change. |
 | Doc-dropped items (Copilot pre_runner_failure, CI first-failing-test/re-shard, runner queue-time fields, prompt-cache logging) | rejected | Decided earlier; see the report lines the doc cites. |
+
+### `analysis/issue-pr-audit-2026-12-04.md`
+Source doc: `analysis/issue-pr-audit-2026-12-04.md`
+Processed: 2026-12-05
+Source commit: `8bc59810b5748c1593053ba536abf223407b91c1`
+
+| Recommendation | Verdict | Evidence / reason |
+|---|---|---|
+| AUD-001 (no follow-up issue for non-actionable review findings) | applied | `REVIEW_UNREACHABLE_SKIP_NONACTIONABLE` (default true) in `scripts/review_issue_ledger.sh`, Author-side notes in `scripts/review_apply_fixes.sh`. Changelog `changelog.d/ipa-2026-12-04-review-nonactionable-followup.md`, fragment `agents.d/ipa-2026-12-04-review-nonactionable-followup.md`. Merged as PR 10686. |
+| AUD-002 (heal stale close blocked by unrelated red runs) | applied | `HEAL_STALE_COUNT_UNRELATED_RED` / `no_recurrence_other_failure` in `heal-stale-decision` (`scripts/workflow_failure_heal.py`), forwarded by `.github/workflows/orchestrate_poll.yml`. Changelog `changelog.d/ipa-2026-12-04-heal-stale-unrelated-red.md`, fragment `agents.d/ipa-2026-12-04-heal-stale-unrelated-red.md`. Merged as PR 10707. |
+| AUD-003 (check after merge reopens on an inherited failure) | applied | Outcome `inherited` / `POSTMERGE_VERIFY_INHERITED_CHECK` (default true) in `scripts/persist_postmerge_verify.py`. Changelog `changelog.d/ipa-2026-12-04-postmerge-inherited.md`, fragment `agents.d/ipa-2026-12-04-postmerge-inherited.md`. Merged as PR 10684. |
+| AUD-004 (fenced `files_touched:` example taken as the grant) | applied | `_files_touched_fence_mask` / `extract_files_touched` in `scripts/files_touched_scope_guard.py`, plus the verbatim copy in `scripts/review_reject_verify.sh`. Changelog `changelog.d/ipa-2026-12-04-files-touched-fence.md`, fragment `agents.d/ipa-2026-12-04-files-touched-fence.md`. Merged as PR 10692. |
+| AUD-005 (`duplicate_title` on generated chore PRs) | applied | `GENERATED_CHORE_REF_RE` skip in `waste_signals` (`scripts/issue_pr_audit.py`). Changelog `changelog.d/ipa-2026-12-04-audit-chore-duplicate-title.md`. Merged as PR 10685. |
+| AUD-006 (`nonactionable_followup` tier-1 signal) | applied | `nonactionable_followup` in `waste_signals` (`scripts/issue_pr_audit.py`). Changelog `changelog.d/ipa-2026-12-04-audit-nonactionable-followup.md`. Merged as PR 10691. |
+| AUD-007 (creating automation for redacted private items) | rejected | This repo is public, and D7 of #10153 redacts consumer items. Rendering the creating automation, timestamps and labels into the public model input loosens that boundary (§6). Phase 6 (private pass) of the open issue/PR audit act project covers the same gap privately. |
+| Observation: revoked ChatGPT pool account | rejected | No in-repo change is proposed; re-enabling needs a fresh owner sign-in on the account in another repository. |
+| Observation: #10487 sandbox-path visibility | rejected | No in-repo change is proposed; confirming the path needs the review run log. |
+| Observation: 304-day conflicting private PR (private:d358a171#18) | rejected | Closing it is a repository-owner decision. |
+| Observation: private blocked items with no visible cause | rejected | Depends on the rejected AUD-007. |
+| Per-item entries tracked by #10612 (PR #10574, PR #10575, PR #10487, PR #10252, PR #10376, #10590) | rejected | Tracked elsewhere (#10612). |
+| Per-item entries tracked by #10641 (stall skip on an open linked PR; private checks-failing PRs) | rejected | Tracked elsewhere (#10641). |
+| Per-item entry tracked by #10629 (#9938 orphan fix-up) | rejected | Tracked elsewhere (#10629). |
+| Per-item entries citing plans from the previous report | rejected | Tracked elsewhere, in the previous report's plans: "The blocked latch treats long-lived tracker issues as stalled pipeline work", "Tier-1 `noop` fires on issues the merged-PR sweep closed and on validated tracking issues", "Tier-1 rules flag the release gate's E2E smoke fixtures", "The heal scope leaves out scripts run by the failed run's own steps" and "The unblock judge's no-wait 'nothing to implement' close ignores a failed plan verify". |

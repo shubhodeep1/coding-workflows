@@ -12057,7 +12057,7 @@ import re
 import sys
 
 sys.path.insert(0, sys.argv[1])
-from files_touched_scope_guard import PIPELINE_PLAN_GRANT_COMPANIONS, extract_files_touched, normalize_path
+from files_touched_scope_guard import PIPELINE_PLAN_GRANT_COMPANIONS, PIPELINE_PLAN_GRANT_MARKER, _files_touched_fence_mask, extract_files_touched, normalize_path
 
 body = sys.stdin.read()
 
@@ -12072,10 +12072,19 @@ if not entries:
 	raise SystemExit(0)
 lines = body.split("\n")
 found = None
-for idx, raw in enumerate(lines):
+# Issue #10689: locate the block as extract_files_touched does (skip fenced
+# keys; the first block after the unfenced plan-grant marker wins).
+fenced = _files_touched_fence_mask(lines)
+starts = [0]
+for marker_idx, marker_line in enumerate(lines):
+	if not fenced[marker_idx] and marker_line.strip() == PIPELINE_PLAN_GRANT_MARKER:
+		starts = [marker_idx + 1, 0]
+		break
+key_indexes = [idx for start in starts for idx in range(start, len(lines))
+	if not fenced[idx] and lines[idx].strip() in {"files_touched:", "- files_touched:"}]
+for idx in key_indexes[:1]:
+	raw = lines[idx]
 	stripped = raw.strip()
-	if stripped not in {"files_touched:", "- files_touched:"}:
-		continue
 	base_indent = len(raw) - len(raw.lstrip(" "))
 	flush_allowed = stripped == "files_touched:"
 	flush = None
@@ -24342,7 +24351,12 @@ _heal_stale_close_check()
     fi
     outcome="closed"
     anchor="$(printf '%s' "${decide_json}" | jq -r '.anchor // "" | strings' 2>/dev/null | tr -cd '0-9TZ:-' | cut -c1-25)" || anchor=""
-    tg_notify_issue "${issue_num}" "Heal issue closed: ${workflow_base} green on ${stale_branch} for ${green_runs//[!0-9]/} push runs since ${anchor:-unknown}." "DEBUG" || true
+    if [ "${reason}" = "no_recurrence_other_failure" ]; then
+      # Issue #10704: green_runs also counts the proven unrelated red runs here.
+      tg_notify_issue "${issue_num}" "Heal issue closed: the failing job of ${workflow_base} on ${stale_branch} has not failed again in ${green_runs//[!0-9]/} runs since ${anchor:-unknown} (some failed elsewhere)." "DEBUG" || true
+    else
+      tg_notify_issue "${issue_num}" "Heal issue closed: ${workflow_base} green on ${stale_branch} for ${green_runs//[!0-9]/} push runs since ${anchor:-unknown}." "DEBUG" || true
+    fi
     break
   done
   rm -f "${stale_issue_file}" "${stale_comments_file}" "${stale_runs_file}" "${stale_linked_file}" "${stale_run_file}" 2>/dev/null || true
