@@ -5,13 +5,30 @@
   "entry_id": "processed_command_10711_7439131104_approved",
   "issue_number": 10711,
   "metadata": {
+    "branch": "ai/issue-10711",
+    "changed_files": [
+      ".github/workflows/ci.yml",
+      ".github/workflows/orchestrate_poll.yml",
+      "README.md",
+      "agents.d/10711-promote-cycle-infra-crash-escape.md",
+      "changelog.d/10711-promote-cycle-infra-crash-escape.md",
+      "scripts/ci_cancelled_rerun.py",
+      "scripts/orchestrate_poll_process.sh",
+      "tests/test_orchestrate_poll_process.py",
+      "tests/test_promote_cycle_infra_crash_escape.py"
+    ],
+    "issue_number": 10711,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/10711",
+    "pr_number": 10713,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/10713",
+    "run_attempt": "1",
+    "run_id": "47527541964",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/47527541964"
   },
   "run_attempt": 1,
   "run_id": "47527541964",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-05T13:56:29Z",
+  "status": "completed",
+  "timestamp": "2026-12-05T14:59:15Z",
   "workflow": "implement"
 }
