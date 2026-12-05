@@ -1193,6 +1193,10 @@ def classify(raw: dict[str, Any], state: dict[str, Any], settings: dict[str, Any
 			if not in_window(item, cursor) and not reopened_since(detail, cursor):
 				continue
 			signals = waste_signals(item, detail, peers, signal_settings)
+			if redacted:
+				# nonactionable_followup is derived from the body; keep body-derived
+				# facts about a private item out of the public report (D7).
+				signals = [signal for signal in signals if signal != "nonactionable_followup"]
 			entry = _digest_item(item, detail, redacted, raw, settings)
 			entry["signals"] = signals
 			cov["items"] += 1
