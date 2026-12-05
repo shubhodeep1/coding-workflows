@@ -570,7 +570,7 @@ HEARTBEAT_SCRIPT = REPO_ROOT / "scripts" / "codex_heartbeat.sh"
 RESOURCE_SNAPSHOT_RE = re.compile(
 	r"RUNNER_RESOURCE_SNAPSHOT: phase=(?P<phase>[A-Za-z0-9_.:-]{1,64}) mem_total_mb=(?P<mem_total_mb>\d+) mem_avail_mb=(?P<mem_avail_mb>\d+)"
 	r" swap_used_mb=(?P<swap_used_mb>\d+) mem_psi_some10=(?P<mem_psi_some10>\d+\.\d+|na) load1=(?P<load1>\d+(?:\.\d+)?) nproc=(?P<nproc>\d+)"
-	r" disk_free_mb=(?P<disk_free_mb>\d+) top_rss=(?P<top_rss>none|[A-Za-z0-9_.+-]{1,15}:\d+(?:,[A-Za-z0-9_.+-]{1,15}:\d+){0,4})"
+	r" disk_free_mb=(?P<disk_free_mb>\d+) top_rss=(?P<top_rss>none|[A-Za-z0-9_.+-]{1,15}(?:@[A-Za-z0-9_.-]{1,24})?:\d+(?:,[A-Za-z0-9_.+-]{1,15}(?:@[A-Za-z0-9_.-]{1,24})?:\d+){0,4})"
 	r"(?P<signal> reason=signal signum=\d{1,2})?"
 )
 RESOURCE_SNAPSHOT_HELPER_BEGIN = "# --- RUNNER_RESOURCE_SNAPSHOT helper begin (issue #10495) ---"
@@ -741,6 +741,27 @@ def test_runner_resource_snapshot_helper_is_identical_in_both_wrappers() -> None
 	assert blocks[0] == blocks[1]
 
 
+def test_both_wrappers_set_snapshot_root_pid_and_slot_label_after_popen() -> None:
+	# Issue #10660: the slot tag is wired outside the shared helper block, right
+	# after the child is spawned, in both wrappers; the block itself never
+	# reads the environment.
+	for script in (HEARTBEAT_SCRIPT, STALL_GUARD_SCRIPT):
+		text = script.read_text(encoding="utf-8")
+		helper_end = text.index(RESOURCE_SNAPSHOT_HELPER_END)
+		popen = text.index("child = subprocess.Popen(")
+		root = text.index("RESOURCE_SNAPSHOT_ROOT_PID = child.pid")
+		label = text.index('RESOURCE_SNAPSHOT_SLOT_LABEL = os.environ.get("CODEX_HEARTBEAT_SLOT_LABEL", "")')
+		assert helper_end < popen < root < label, script
+		block = text[text.index(RESOURCE_SNAPSHOT_HELPER_BEGIN):helper_end]
+		assert 'RESOURCE_SNAPSHOT_SLOT_LABEL = ""' in block and "RESOURCE_SNAPSHOT_ROOT_PID = 0" in block, script
+
+
+def test_review_run_reviewers_passes_slot_label_to_both_wrappers() -> None:
+	text = (REPO_ROOT / "scripts" / "review_run_reviewers.sh").read_text(encoding="utf-8")
+	assert 'CODEX_HEARTBEAT_SLOT_LABEL="${safe_name:-}" "${CODEX_STALL_GUARD_HELPER}"' in text
+	assert 'CODEX_HEARTBEAT_SLOT_LABEL="${safe_name:-}" "${CODEX_HEARTBEAT_HELPER}"' in text
+
+
 def main() -> int:
 	test_codex_stall_guard_observe_only_records_event_idle_without_killing_child()
 	test_codex_stall_guard_kill_mode_terminates_idle_child_and_returns_nonzero()
@@ -752,6 +773,8 @@ def main() -> int:
 	test_codex_stall_guard_sigterm_emits_one_signal_snapshot()
 	test_codex_stall_guard_unreadable_proc_emits_no_snapshot()
 	test_runner_resource_snapshot_helper_is_identical_in_both_wrappers()
+	test_both_wrappers_set_snapshot_root_pid_and_slot_label_after_popen()
+	test_review_run_reviewers_passes_slot_label_to_both_wrappers()
 	print("OK: codex stall guard helper contract holds")
 	return 0
 

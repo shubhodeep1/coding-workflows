@@ -329,7 +329,7 @@ def test_codex_heartbeat_timeout_kill_after_does_not_leave_child_running() -> No
 RESOURCE_SNAPSHOT_RE = re.compile(
 	r"RUNNER_RESOURCE_SNAPSHOT: phase=(?P<phase>[A-Za-z0-9_.:-]{1,64}) mem_total_mb=(?P<mem_total_mb>\d+) mem_avail_mb=(?P<mem_avail_mb>\d+)"
 	r" swap_used_mb=(?P<swap_used_mb>\d+) mem_psi_some10=(?P<mem_psi_some10>\d+\.\d+|na) load1=(?P<load1>\d+(?:\.\d+)?) nproc=(?P<nproc>\d+)"
-	r" disk_free_mb=(?P<disk_free_mb>\d+) top_rss=(?P<top_rss>none|[A-Za-z0-9_.+-]{1,15}:\d+(?:,[A-Za-z0-9_.+-]{1,15}:\d+){0,4})"
+	r" disk_free_mb=(?P<disk_free_mb>\d+) top_rss=(?P<top_rss>none|[A-Za-z0-9_.+-]{1,15}(?:@[A-Za-z0-9_.-]{1,24})?:\d+(?:,[A-Za-z0-9_.+-]{1,15}(?:@[A-Za-z0-9_.-]{1,24})?:\d+){0,4})"
 	r"(?P<signal> reason=signal signum=\d{1,2})?"
 )
 
@@ -552,6 +552,88 @@ def test_codex_heartbeat_unreadable_proc_emits_no_snapshot() -> None:
 		assert any(line.startswith("RUNNER_RESOURCE_SNAPSHOT:") for line in original[3]), original[3]
 
 
+# Issue #10660: top_rss entries of the wrapper's child tree carry the slot tag.
+RESOURCE_SNAPSHOT_HELPER_BEGIN = "# --- RUNNER_RESOURCE_SNAPSHOT helper begin (issue #10495) ---"
+RESOURCE_SNAPSHOT_HELPER_END = "# --- RUNNER_RESOURCE_SNAPSHOT helper end ---"
+_FAKE_PROCS = {
+	# pid: (name, ppid, rss_kb or None for a kernel thread)
+	1: ("systemd", 0, 10240),
+	2: ("kthreadd", 0, None),
+	100: ("python3", 1, 20480),
+	101: ("bash", 100, 4096),
+	102: ("opencode", 101, 12000000),
+	200: ("node", 1, 500000),
+	300: ("kworker/0:1", 2, None),
+}
+
+
+def _load_snapshot_helper(script: Path) -> dict[str, object]:
+	import re as _re
+
+	text = script.read_text(encoding="utf-8")
+	start = text.index(RESOURCE_SNAPSHOT_HELPER_BEGIN)
+	end = text.index(RESOURCE_SNAPSHOT_HELPER_END) + len(RESOURCE_SNAPSHOT_HELPER_END)
+	namespace: dict[str, object] = {"os": os, "re": _re, "PHASE": "review_run_reviewers"}
+	exec(compile(text[start:end], str(script), "exec"), namespace)  # noqa: S102 - trusted repo source
+	return namespace
+
+
+def _write_fake_proc(root: Path) -> None:
+	root.mkdir()
+	(root / "meminfo").write_text(
+		"MemTotal:       16000000 kB\nMemAvailable:    8000000 kB\nSwapTotal:             0 kB\nSwapFree:              0 kB\n",
+		encoding="ascii",
+	)
+	(root / "loadavg").write_text("0.50 0.40 0.30 1/100 123\n", encoding="ascii")
+	for pid, (name, ppid, rss_kb) in _FAKE_PROCS.items():
+		(root / str(pid)).mkdir()
+		rows = [f"Name:\t{name}", "Umask:\t0022", "State:\tS (sleeping)", f"Tgid:\t{pid}", f"Pid:\t{pid}", f"PPid:\t{ppid}", "TracerPid:\t0"]
+		if rss_kb is not None:
+			rows.append(f"VmRSS:\t{rss_kb} kB")
+		rows.append("Threads:\t1")
+		(root / str(pid) / "status").write_text("\n".join(rows) + "\n", encoding="utf-8")
+
+
+def _snapshot_top_rss(tmp: Path, label: str, root_pid: int) -> str:
+	namespace = _load_snapshot_helper(HEARTBEAT_SCRIPT)
+	namespace["RESOURCE_SNAPSHOT_PROC_ROOT"] = str(tmp / "proc")
+	namespace["RESOURCE_SNAPSHOT_SLOT_LABEL"] = label
+	namespace["RESOURCE_SNAPSHOT_ROOT_PID"] = root_pid
+	line = namespace["_runner_resource_snapshot_line"]()
+	assert isinstance(line, str) and line.endswith("\n"), line
+	assert line.startswith("RUNNER_RESOURCE_SNAPSHOT: phase=review_run_reviewers mem_total_mb=15625 mem_avail_mb=7812 "), line
+	return line.rstrip("\n").split(" top_rss=", 1)[1]
+
+
+def test_resource_snapshot_tags_only_the_wrapper_child_tree() -> None:
+	with tempfile.TemporaryDirectory(prefix="codex-heartbeat-slot-tag-") as td:
+		tmp = Path(td)
+		_write_fake_proc(tmp / "proc")
+		untagged = "opencode:11718,node:488,python3:20,systemd:10,bash:4"
+		# No label or no root PID: the line is unchanged.
+		assert _snapshot_top_rss(tmp, "", 0) == untagged
+		assert _snapshot_top_rss(tmp, "", 100) == untagged
+		assert _snapshot_top_rss(tmp, "openai_gpt-6-luna", 0) == untagged
+		# Root 100 and its descendants (101, 102) are tagged; the others are not.
+		assert _snapshot_top_rss(tmp, "openai_gpt-6-luna", 100) == (
+			"opencode@openai_gpt-6-luna:11718,node:488,python3@openai_gpt-6-luna:20,systemd:10,bash@openai_gpt-6-luna:4"
+		)
+		assert _snapshot_top_rss(tmp, "slot", 101) == "opencode@slot:11718,node:488,python3:20,systemd:10,bash@slot:4"
+		# A root PID that is not in the table tags only itself (nothing here).
+		assert _snapshot_top_rss(tmp, "slot", 999) == untagged
+		# The label is sanitized to [A-Za-z0-9_.-] and cut to 24 characters.
+		assert _snapshot_top_rss(tmp, "a b=c,d@e", 102).startswith("opencode@a_b_c_d_e:11718,")
+		assert _snapshot_top_rss(tmp, "x" * 40, 102).startswith(f"opencode@{'x' * 24}:11718,")
+
+
+def test_wrapper_sets_snapshot_root_pid_and_label_after_spawning_child() -> None:
+	text = HEARTBEAT_SCRIPT.read_text(encoding="utf-8")
+	popen = text.index("child = subprocess.Popen(")
+	root = text.index("RESOURCE_SNAPSHOT_ROOT_PID = child.pid")
+	label = text.index('RESOURCE_SNAPSHOT_SLOT_LABEL = os.environ.get("CODEX_HEARTBEAT_SLOT_LABEL", "")')
+	assert text.index(RESOURCE_SNAPSHOT_HELPER_END) < popen < root < label
+
+
 def main() -> int:
 	test_codex_heartbeat_emits_idle_lines_without_polluting_child_streams()
 	test_codex_heartbeat_appends_budget_fields_when_run_budget_env_present()
@@ -562,6 +644,8 @@ def main() -> int:
 	test_codex_heartbeat_disabled_emits_no_snapshot_on_signal()
 	test_codex_heartbeat_sigterm_emits_one_signal_snapshot()
 	test_codex_heartbeat_unreadable_proc_emits_no_snapshot()
+	test_resource_snapshot_tags_only_the_wrapper_child_tree()
+	test_wrapper_sets_snapshot_root_pid_and_label_after_spawning_child()
 	print("OK: codex heartbeat helper contract holds")
 	return 0
 
