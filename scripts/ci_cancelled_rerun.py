@@ -116,6 +116,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -2069,33 +2070,50 @@ def review_runner_lost_cli(argv: list[str]) -> int:
 # and main is ahead. Every finished attempt counts on its own
 # (`<run_id>:<attempt>`): a crashed attempt whose re-run passed still counts.
 #
+# Final CI is a workflow_dispatch run of ci.yml on the PR's head branch, named
+# `CI [pr:<n>]` (optionally ` [sync-quick]` / ` [delta]`, see ci.yml
+# run-name). Such a run maps to a wave issue by its head branch (the strict
+# wave-branch rule) and to the final PR only when the run-name names the final
+# PR and the head branch is the integration branch (--final-branch). The
+# review wrappers keep the default-branch trust rule of review_run_pr.
+#
 # API reads: the listings of list_review_runs for each review wrapper and each
 # final-CI workflow (one runs GET per 100 runs per workflow, at most
 # REVIEW_RUNNER_LOST_MAX_PAGES each, created at or after --since), one
-# repository GET for the default branch only when a PR-named dispatched run is
-# listed and REVIEW_RUNNER_LOST_DEFAULT_BRANCH is empty, and per new attempt of
-# a wave or final-PR run (at most MAX_FAILURE_CLASSIFICATIONS_PER_TICK per tick,
-# newest first): at most one PR GET (head ref, cached in pr_issue), one jobs GET
-# for that attempt, at most MAX_FAILED_JOBS_CLASSIFIED annotation GETs and, for
-# a review-wrapper run whose failed job is not a runner loss, at most
-# MAX_FAILED_JOBS_CLASSIFIED job-log GETs (the reviewer writes
-# `failure_class=memory_limit` only into its log). Runs already in the known
-# file cost nothing. Annotation and log text are never printed: only run ids,
-# attempts, PR/issue numbers and fixed tokens.
+# repository GET for the default branch only when a PR-named dispatched review
+# run is listed and REVIEW_RUNNER_LOST_DEFAULT_BRANCH is empty, and per new
+# attempt of a wave or final-PR run (at most MAX_FAILURE_CLASSIFICATIONS_PER_TICK
+# per tick, newest first): at most one PR GET (dispatched review runs only; head
+# ref, cached in pr_issue), one jobs GET for that attempt, at most
+# MAX_FAILED_JOBS_CLASSIFIED annotation GETs and, for a review-wrapper run whose
+# failed job ended in a signal kill, at most MAX_FAILED_JOBS_CLASSIFIED job-log
+# GETs (the reviewer writes `failure_class=memory_limit` only into its log).
+# Runs already in the known file cost nothing. Annotation and log text are
+# never printed: only run ids, attempts, PR/issue numbers and fixed tokens.
 INFRA_CRASH_MEMORY_LIMIT_PATTERN = re.compile(r"\bfailure_class=memory_limit\b")
 # The reviewer's per-attempt result line (scripts/review_run_reviewers.sh
 # reviewer_attempt_result_line) as it appears in a job log.
 INFRA_CRASH_MEMORY_LIMIT_LOG_PATTERN = re.compile(r"REVIEWER_ATTEMPT_RESULT [^\n]*\bfailure_class=memory_limit\b")
-# Job logs larger than this are not searched (no match).
+# A step killed by a signal (137 = SIGKILL, 143 = SIGTERM). The memory cap kills
+# a reviewer and the panel continues, so a memory_limit line in the log of a
+# job that failed with an ordinary exit code (1, 2, ...) is not the cause and
+# never counts.
+INFRA_CRASH_SIGNAL_EXIT_PATTERN = re.compile(r"Process completed with exit code (137|143)\.\Z")
+# Job logs larger than this are not searched (no match). The log is streamed
+# to a temporary file, so at most this many bytes are held in memory.
 INFRA_CRASH_MAX_LOG_BYTES = 16 * 1024 * 1024
 # Final-CI workflows whose wave-PR / final-PR runs also count.
 INFRA_CRASH_CI_WORKFLOWS = ("ci.yml",)
+# ci.yml's dispatch run-name (.github/workflows/ci.yml run-name).
+INFRA_CRASH_CI_RUN_TITLE = re.compile(r"CI \[pr:([1-9][0-9]{0,9})\](?: \[(?:sync-quick|delta)\])?\Z")
 INFRA_CRASH_SINCE_PATTERN = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\Z")
 INFRA_CRASH_KEY_PATTERN = re.compile(r"[1-9][0-9]{0,19}:[1-9][0-9]{0,3}\Z")
 # Max entries of the known file honoured (the poller caps its own lists).
 INFRA_CRASH_KNOWN_MAX = 2000
-# No classification starts after this many seconds: the poller kills the scan
-# at `timeout 240`, and one classification may read up to ten job logs.
+# No read starts after this many seconds (classifications stop with
+# "unverified", the final-CI listings are skipped past half of it): the poller
+# kills the scan at `timeout 240`, and one read may take up to 30 s (60 s for a
+# job log, capped by the time left).
 INFRA_CRASH_DEADLINE_SECONDS = 150
 
 
@@ -2113,49 +2131,85 @@ def infra_crash_branch_issue(branch: object, issues: set[int]) -> int | None:
 	return None
 
 
-def infra_crash_job_log_memory_limit(repo: str, job_id: int) -> bool:
+def infra_crash_ci_dispatch_target(run: dict, issues: set[int], final_pr: int,
+		final_branch: str) -> tuple[int, int | None] | None:
+	"""(pr, issue) of a dispatched ci.yml final-CI run, or None.
+
+	The run-name must be ci.yml's `CI [pr:<n>]` form. The final PR (issue
+	None) needs the run-name to name ``final_pr`` and the head branch to be
+	``final_branch`` (empty: the final PR's dispatched CI is not mapped here);
+	any other PR needs a head branch that is a wave branch.
+	"""
+	if run.get("event") != "workflow_dispatch":
+		return None
+	match = INFRA_CRASH_CI_RUN_TITLE.fullmatch(run.get("display_title") or "")
+	if match is None:
+		return None
+	number = int(match[1])
+	branch = run.get("head_branch")
+	if positive_number(final_pr) and number == final_pr:
+		return (number, None) if final_branch and branch == final_branch else None
+	issue = infra_crash_branch_issue(branch, issues)
+	return (number, issue) if issue is not None else None
+
+
+def infra_crash_job_log_memory_limit(repo: str, job_id: int, timeout_seconds: int = 60) -> bool:
 	"""True when the job's log carries a reviewer `failure_class=memory_limit` result line.
 
-	One job-log GET. A log that is gone (HTTP 404/410) or larger than
-	INFRA_CRASH_MAX_LOG_BYTES has no match; any other read failure raises
-	ValueError (the caller reports "unverified" and retries next tick). The
-	log text is never printed.
+	One job-log GET, streamed to a temporary file so at most
+	INFRA_CRASH_MAX_LOG_BYTES are held in memory. A log that is gone (HTTP
+	404/410) or larger than INFRA_CRASH_MAX_LOG_BYTES has no match; any other
+	read failure raises ValueError (the caller reports "unverified" and
+	retries next tick). The log text is never printed.
 	"""
-	result = subprocess.run(
-		["gh", "api", f"repos/{repo}/actions/jobs/{job_id}/logs"],
-		capture_output=True, text=True, errors="replace", timeout=60, check=False,
-	)
-	if result.returncode != 0:
-		if re.search(r"HTTP 4(04|10)\b", result.stderr or ""):
+	with tempfile.TemporaryFile() as handle:
+		result = subprocess.run(
+			["gh", "api", f"repos/{repo}/actions/jobs/{job_id}/logs"],
+			stdout=handle, stderr=subprocess.PIPE, timeout=max(1, min(60, timeout_seconds)), check=False,
+		)
+		if result.returncode != 0:
+			stderr = result.stderr.decode("utf-8", "replace") if isinstance(result.stderr, bytes) else (result.stderr or "")
+			if re.search(r"HTTP 4(04|10)\b", stderr):
+				return False
+			raise ValueError("log_unreadable")
+		if os.fstat(handle.fileno()).st_size > INFRA_CRASH_MAX_LOG_BYTES:
 			return False
-		raise ValueError("log_unreadable")
-	text = result.stdout or ""
-	if len(text) > INFRA_CRASH_MAX_LOG_BYTES:
-		return False
+		handle.seek(0)
+		text = handle.read(INFRA_CRASH_MAX_LOG_BYTES + 1).decode("utf-8", "replace")
 	return INFRA_CRASH_MEMORY_LIMIT_LOG_PATTERN.search(text) is not None
 
 
-def classify_infra_crash(repo: str, run_id: int, attempt: int = 1, read_logs: bool = False) -> str:
+def classify_infra_crash(repo: str, run_id: int, attempt: int = 1, read_logs: bool = False,
+		deadline: float | None = None) -> str:
 	"""Return "runner_lost", "memory_limit", "genuine", "clean" or "unverified" (issue #10711).
 
 	Reads one attempt of a run: one jobs GET plus at most
 	MAX_FAILED_JOBS_CLASSIFIED annotation GETs and, with ``read_logs`` (review
-	wrapper runs), at most MAX_FAILED_JOBS_CLASSIFIED job-log GETs.
-	- "memory_limit": a failed job's failure annotation carries
-		`failure_class=memory_limit`, or (``read_logs``) its log carries the
-		reviewer's `REVIEWER_ATTEMPT_RESULT ... failure_class=memory_limit` line,
-		which scripts/review_run_reviewers.sh writes as plain log text.
+	wrapper runs), at most MAX_FAILED_JOBS_CLASSIFIED job-log GETs. No read
+	starts after ``deadline`` (time.monotonic()); the attempt is then
+	"unverified".
 	- "runner_lost": every failed job has a runner-loss annotation
 		(runner_loss_message) and no failure annotation other than runner-loss
 		text or SHUTDOWN_COMPANION_MESSAGE (the classify_review_runner_lost rule).
-	- "genuine": anything else (a failed step always adds its own exit-code
-		annotation, so an ordinary test failure is never counted).
+	- "memory_limit": every failed job is either lost as above or was killed
+		by a memory cap: its failure annotations are only runner-loss text,
+		SHUTDOWN_COMPANION_MESSAGE, a `failure_class=memory_limit` annotation or
+		a signal exit (INFRA_CRASH_SIGNAL_EXIT_PATTERN), and it carries a
+		`failure_class=memory_limit` annotation or (``read_logs``) its log
+		carries the reviewer's `REVIEWER_ATTEMPT_RESULT ...
+		failure_class=memory_limit` line, which scripts/review_run_reviewers.sh
+		writes as plain log text.
+	- "genuine": anything else, including more than MAX_FAILED_JOBS_CLASSIFIED
+		failed jobs (a failed step always adds its own exit-code annotation, so
+		an ordinary test failure is never counted).
 	- "clean": no job of the attempt failed (for example an attempt that
-		passed before a re-run).
-	- "unverified": read errors, or more than MAX_FAILED_JOBS_CLASSIFIED
-		failed jobs.
+		passed before a re-run, or one whose jobs were only cancelled).
+	- "unverified": read errors or the deadline (retried next tick).
 	Annotation and log text are never logged.
 	"""
+	def out_of_time() -> bool:
+		return deadline is not None and time.monotonic() > deadline
+
 	try:
 		jobs = list_run_jobs(repo, run_id, attempt=attempt)
 		if any(job["conclusion"] not in BENIGN_JOB_CONCLUSIONS for job in jobs):
@@ -2164,24 +2218,33 @@ def classify_infra_crash(repo: str, run_id: int, attempt: int = 1, read_logs: bo
 		if not failed:
 			return "clean"
 		if len(failed) > MAX_FAILED_JOBS_CLASSIFIED:
-			return "unverified"
+			return "genuine"
 		memory_limit = False
-		all_lost = True
 		for job in failed:
+			if out_of_time():
+				return "unverified"
 			check_run_id = int(CHECK_RUN_URL_PATTERN.search(job["check_run_url"])[1])
 			annotations = failure_annotations(repo, check_run_id)
-			if any(INFRA_CRASH_MEMORY_LIMIT_PATTERN.search(item["message"]) for item in annotations):
+			messages = [item["message"].strip() for item in annotations]
+			if any(runner_loss_message(text) for text in messages) \
+					and all(runner_loss_message(text) or text == SHUTDOWN_COMPANION_MESSAGE for text in messages):
+				continue
+			if not all(runner_loss_message(text) or text == SHUTDOWN_COMPANION_MESSAGE
+					or INFRA_CRASH_MEMORY_LIMIT_PATTERN.search(text)
+					or INFRA_CRASH_SIGNAL_EXIT_PATTERN.fullmatch(text) for text in messages):
+				return "genuine"
+			if any(INFRA_CRASH_MEMORY_LIMIT_PATTERN.search(text) for text in messages):
 				memory_limit = True
-			job_lost = any(runner_loss_message(item["message"]) for item in annotations) \
-				and all(runner_loss_message(item["message"])
-					or item["message"].strip() == SHUTDOWN_COMPANION_MESSAGE for item in annotations)
-			if not job_lost:
-				all_lost = False
-				if read_logs and not memory_limit and infra_crash_job_log_memory_limit(repo, int(job["id"])):
-					memory_limit = True
-		if memory_limit:
-			return "memory_limit"
-		return "runner_lost" if all_lost else "genuine"
+				continue
+			if not read_logs or not any(INFRA_CRASH_SIGNAL_EXIT_PATTERN.fullmatch(text) for text in messages):
+				return "genuine"
+			if out_of_time():
+				return "unverified"
+			remaining = int(deadline - time.monotonic()) if deadline is not None else 60
+			if not infra_crash_job_log_memory_limit(repo, int(job["id"]), remaining):
+				return "genuine"
+			memory_limit = True
+		return "memory_limit" if memory_limit else "runner_lost"
 	except (ValueError, OSError, subprocess.TimeoutExpired):
 		return "unverified"
 
@@ -2214,7 +2277,7 @@ def _infra_crash_known(path: str) -> tuple[set[str], dict[str, int]]:
 
 
 def infra_crash_scan(repo: str, since_iso: str, issues: set[int], final_pr: int, known: set[str],
-		pr_issue: dict[str, int]) -> dict:
+		pr_issue: dict[str, int], final_branch: str = "") -> dict:
 	"""Scan review and final-CI run attempts since ``since_iso`` (see the block comment above).
 
 	Returns {"outcome", "crashes", "checked", "pr_issue", "truncated"}.
@@ -2222,13 +2285,16 @@ def infra_crash_scan(repo: str, since_iso: str, issues: set[int], final_pr: int,
 	wrapper}; ``issue`` is null for the final PR. Each finished attempt is
 	read once: the latest attempt of a failed run and every earlier attempt
 	of a re-run run (newest run first). ``checked`` holds the
-	`<run_id>:<attempt>` keys classified "genuine", or "clean" for an earlier
-	attempt (never read again). "unverified" attempts and attempts beyond the
-	per-tick cap are left out, so the next tick retries them. ``pr_issue``
-	maps a dispatched run's PR to its wave issue (0 = not a wave PR).
-	``truncated`` is true when a listing hit REVIEW_RUNNER_LOST_MAX_PAGES.
+	`<run_id>:<attempt>` keys classified "genuine" or "clean" (never read
+	again). "unverified" attempts and attempts beyond the per-tick cap are
+	left out, so the next tick retries them. ``pr_issue`` maps a dispatched
+	review run's PR to its wave issue (0 = not a wave PR). ``truncated`` is
+	true when a listing hit REVIEW_RUNNER_LOST_MAX_PAGES or a final-CI
+	listing could not be read (the review-wrapper listings still count).
+	A failed review-wrapper listing is "listing_unavailable".
 	"""
 	started = time.monotonic()
+	deadline = started + INFRA_CRASH_DEADLINE_SECONDS
 	result: dict = {"outcome": "ok", "crashes": [], "checked": [], "pr_issue": dict(pr_issue), "truncated": False}
 	runs: list[dict] = []
 	listing_log = io.StringIO()
@@ -2236,12 +2302,24 @@ def infra_crash_scan(repo: str, since_iso: str, issues: set[int], final_pr: int,
 		# list_review_runs prints a REVIEW_RUNNER_LOST_RERUN line on a
 		# truncated listing; keep this subcommand's stdout to one JSON line.
 		with contextlib.redirect_stdout(listing_log):
-			for wrapper in REVIEW_RUNNER_LOST_WRAPPERS + INFRA_CRASH_CI_WORKFLOWS:
+			for wrapper in REVIEW_RUNNER_LOST_WRAPPERS:
 				runs.extend(list_review_runs(repo, wrapper, since_iso))
 	except (ValueError, OSError, subprocess.TimeoutExpired):
 		result["outcome"] = "listing_unavailable"
 		return result
-	result["truncated"] = "listing_truncated" in listing_log.getvalue()
+	# A final-CI listing failure (or no time left for it) keeps the review
+	# runs already read and is reported as a truncated scan.
+	for workflow in INFRA_CRASH_CI_WORKFLOWS:
+		if time.monotonic() - started > INFRA_CRASH_DEADLINE_SECONDS / 2:
+			result["truncated"] = True
+			continue
+		try:
+			with contextlib.redirect_stdout(listing_log):
+				runs.extend(list_review_runs(repo, workflow, since_iso))
+		except (ValueError, OSError, subprocess.TimeoutExpired):
+			result["truncated"] = True
+	if "listing_truncated" in listing_log.getvalue():
+		result["truncated"] = True
 	since_dt = datetime.fromisoformat(since_iso.replace("Z", "+00:00"))
 	pending: list[tuple[dict, int]] = []
 	seen: set[str] = set()
@@ -2267,11 +2345,17 @@ def infra_crash_scan(repo: str, since_iso: str, issues: set[int], final_pr: int,
 	reads = 0
 	mapped: dict[int, tuple[int | None, int | None]] = {}
 	for run, attempt in pending:
-		if reads >= MAX_FAILURE_CLASSIFICATIONS_PER_TICK \
-				or time.monotonic() - started > INFRA_CRASH_DEADLINE_SECONDS:
+		if reads >= MAX_FAILURE_CLASSIFICATIONS_PER_TICK or time.monotonic() > deadline:
 			break
+		wrapper = run.get(REVIEW_RUNNER_LOST_LISTED_KEY, "")
 		if run["id"] in mapped:
 			number, issue = mapped[run["id"]]
+		elif wrapper in INFRA_CRASH_CI_WORKFLOWS and run.get("event") == "workflow_dispatch":
+			target = infra_crash_ci_dispatch_target(run, issues, final_pr, final_branch)
+			if target is None:
+				continue
+			number, issue = target
+			mapped[run["id"]] = (number, issue)
 		else:
 			number = review_run_pr(run, default_branch)
 			branch_issue = infra_crash_branch_issue(run.get("head_branch"), issues) \
@@ -2300,32 +2384,33 @@ def infra_crash_scan(repo: str, since_iso: str, issues: set[int], final_pr: int,
 					continue
 				issue = cached
 			mapped[run["id"]] = (number, issue)
-		if reads >= MAX_FAILURE_CLASSIFICATIONS_PER_TICK \
-				or time.monotonic() - started > INFRA_CRASH_DEADLINE_SECONDS:
+		if reads >= MAX_FAILURE_CLASSIFICATIONS_PER_TICK or time.monotonic() > deadline:
 			break
 		reads += 1
 		key = f"{run['id']}:{attempt}"
-		wrapper = run.get(REVIEW_RUNNER_LOST_LISTED_KEY, "")
-		verdict = classify_infra_crash(repo, run["id"], attempt, read_logs=wrapper in REVIEW_RUNNER_LOST_WRAPPERS)
+		verdict = classify_infra_crash(repo, run["id"], attempt, read_logs=wrapper in REVIEW_RUNNER_LOST_WRAPPERS,
+			deadline=deadline)
 		if verdict in ("runner_lost", "memory_limit"):
 			result["crashes"].append({"run_id": run["id"], "attempt": attempt, "pr": number,
 				"issue": issue, "kind": verdict, "created_at": run["created_at"], "wrapper": wrapper})
-		elif verdict == "genuine" or (verdict == "clean" and attempt < run["run_attempt"]):
+		elif verdict in ("genuine", "clean"):
+			# Final verdicts of a finished attempt: never read again.
 			result["checked"].append(key)
 	return result
 
 
 def infra_crash_scan_cli(argv: list[str]) -> int:
 	"""`infra-crash-scan --repo <o/r> --since <ISO8601Z> [--issues <csv>] [--final-pr <n|0>]
-	[--known-file <path>]`; always returns 0.
+	[--final-branch <integration branch>] [--known-file <path>]`; always returns 0.
 
 	Prints exactly one JSON line: {"outcome": "ok|listing_unavailable|
 	invalid_args|error", "crashes": [...], "checked": [...], "pr_issue": {...},
 	"truncated": bool}. REVIEW_RUNNER_LOST_DEFAULT_BRANCH (default empty: read
-	once when needed) comes from the environment.
+	once when needed) comes from the environment. --final-branch (default
+	empty) lets the final PR's dispatched ci.yml runs count.
 	"""
 	empty = {"crashes": [], "checked": [], "pr_issue": {}, "truncated": False}
-	values = {"--repo": "", "--since": "", "--issues": "", "--final-pr": "0", "--known-file": ""}
+	values = {"--repo": "", "--since": "", "--issues": "", "--final-pr": "0", "--final-branch": "", "--known-file": ""}
 	args = list(argv)
 	while args:
 		flag = args.pop(0)
@@ -2337,6 +2422,7 @@ def infra_crash_scan_cli(argv: list[str]) -> int:
 	if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", values["--repo"]) or ".." in values["--repo"] \
 			or not INFRA_CRASH_SINCE_PATTERN.fullmatch(values["--since"]) \
 			or not re.fullmatch(r"(0|[1-9][0-9]{0,9})", values["--final-pr"]) \
+			or (values["--final-branch"] and not REVIEW_RUNNER_LOST_BRANCH_PATTERN.fullmatch(values["--final-branch"])) \
 			or (issues_text and not re.fullmatch(r"[1-9][0-9]{0,9}(,[1-9][0-9]{0,9})*", issues_text)):
 		print(json.dumps(dict(empty, outcome="invalid_args")))
 		return 0
@@ -2349,7 +2435,7 @@ def infra_crash_scan_cli(argv: list[str]) -> int:
 	issues = {int(item) for item in issues_text.split(",") if item}
 	try:
 		result = infra_crash_scan(values["--repo"], values["--since"], issues, int(values["--final-pr"]),
-			known, pr_issue)
+			known, pr_issue, values["--final-branch"])
 	except Exception as exc:  # noqa: BLE001 - fail open: the poller keeps its ledger
 		print(f"::warning::infra-crash-scan unexpected {type(exc).__name__}", file=sys.stderr)
 		result = dict(empty, outcome="error")

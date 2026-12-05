@@ -263,6 +263,7 @@ def test_poller_wiring_and_defaults() -> None:
 	assert "REVIEW_RUNNER_LOST_LISTING_FILE" not in poller
 	assert "--listing-out" not in poller
 	assert "promote_cycle_infra_crash_fold_final_ci \"${final_red_pr}\" || true" in poller
+	assert '--final-branch "${pcic_final_branch}"' in poller
 	workflow = (ROOT / ".github/workflows/orchestrate_poll.yml").read_text(encoding="utf-8")
 	assert workflow.count("PROMOTE_CYCLE_INFRA_CRASH_LIMIT: ${{ vars.PROMOTE_CYCLE_INFRA_CRASH_LIMIT || '3' }}") == 2
 
@@ -276,11 +277,12 @@ SHUTDOWN = "The runner has received a shutdown signal. This can happen when the 
 
 
 def review_run(run_id: int, *, number: int = 10707, branch: str | None = "ai/issue-10", event: str = "pull_request",
-		conclusion: str = "failure", attempt: int = 1, created: str = CRASH_TIMES[0], title: str | None = None) -> dict:
+		conclusion: str = "failure", attempt: int = 1, created: str = CRASH_TIMES[0], title: str | None = None,
+		dispatch_branch: str = "main") -> dict:
 	return {
 		"id": run_id, "event": event, "status": "completed", "conclusion": conclusion, "run_attempt": attempt,
 		"created_at": created, "head_sha": SHA if event == "pull_request" else "d" * 40,
-		"head_branch": branch if event == "pull_request" else "main",
+		"head_branch": branch if event == "pull_request" else dispatch_branch,
 		"pull_requests": [{"number": number, "head": {"sha": SHA}}] if event == "pull_request" else [],
 		"display_title": title if title is not None else ("Fix" if event == "pull_request" else f"Internal: AI Review & Autofix [pr:{number}]"),
 	}
@@ -309,7 +311,7 @@ class FakeGh:
 	def answer(argv, stdout="", returncode=0, stderr=""):
 		return subprocess.CompletedProcess(argv, returncode, stdout=stdout, stderr=stderr)
 
-	def __call__(self, argv, **_kwargs):
+	def __call__(self, argv, **kwargs):
 		self.calls.append(list(argv))
 		endpoint = next(part for part in argv if part.startswith("repos/"))
 		listing = re.fullmatch(rf"repos/{REPO}/actions/workflows/([^/]+)/runs", endpoint)
@@ -328,8 +330,10 @@ class FakeGh:
 		if log:
 			text = self.logs.get(int(log[1]))
 			if text is None:
-				return self.answer(argv, returncode=1, stderr="gh: Not Found (HTTP 404)")
-			return self.answer(argv, text)
+				return self.answer(argv, returncode=1, stderr=b"gh: Not Found (HTTP 404)")
+			# The log is streamed to the caller's file (bounded memory).
+			kwargs["stdout"].write(text.encode("utf-8"))
+			return self.answer(argv, stdout=None, stderr=b"")
 		annotations = re.fullmatch(rf"repos/{REPO}/check-runs/([0-9]+)/annotations", endpoint)
 		if annotations:
 			return self.answer(argv, json.dumps(self.annotations.get(int(annotations[1]), [])))
@@ -345,9 +349,11 @@ class FakeGh:
 		raise AssertionError(f"unexpected call {argv}")
 
 
-def scan(fake: FakeGh, *, issues=frozenset({10}), final_pr: int = 0, known=frozenset(), pr_issue=None) -> dict:
+def scan(fake: FakeGh, *, issues=frozenset({10}), final_pr: int = 0, known=frozenset(), pr_issue=None,
+		final_branch: str = "") -> dict:
 	with mock.patch.object(HELPER.subprocess, "run", fake):
-		return HELPER.infra_crash_scan(REPO, FROZEN_ISO, set(issues), final_pr, set(known), dict(pr_issue or {}))
+		return HELPER.infra_crash_scan(REPO, FROZEN_ISO, set(issues), final_pr, set(known), dict(pr_issue or {}),
+			final_branch)
 
 
 def test_runner_lost_and_memory_limit_runs_count_and_genuine_is_checked() -> None:
@@ -357,8 +363,9 @@ def test_runner_lost_and_memory_limit_runs_count_and_genuine_is_checked() -> Non
 		annotations={
 			11: [failure(HOSTED_LOST)],
 			# The reviewer writes failure_class=memory_limit only into its log
-			# (scripts/review_run_reviewers.sh reviewer_attempt_result_line).
-			21: [failure("Process completed with exit code 1.")],
+			# (scripts/review_run_reviewers.sh reviewer_attempt_result_line);
+			# the step itself was killed by a signal.
+			21: [failure("Process completed with exit code 137.")],
 			# An ordinary test failure: a failed step's exit-code annotation.
 			31: [failure("Process completed with exit code 1.")],
 		},
@@ -372,8 +379,59 @@ def test_runner_lost_and_memory_limit_runs_count_and_genuine_is_checked() -> Non
 	assert result["outcome"] == "ok"
 	assert sorted((crash["run_id"], crash["kind"], crash["issue"]) for crash in result["crashes"]) == [(1, "runner_lost", 10), (2, "memory_limit", 10)]
 	assert result["checked"] == ["3:1"]
-	# Runner-loss jobs need no log read.
+	# Runner-loss jobs need no log read, nor does an ordinary exit code.
 	assert not any("/actions/jobs/11/logs" in " ".join(call) for call in fake.calls)
+	assert not any("/actions/jobs/31/logs" in " ".join(call) for call in fake.calls)
+
+
+def test_memory_limit_line_in_an_ordinary_failure_does_not_count() -> None:
+	# The memory cap kills one reviewer and the panel continues; a job that then
+	# failed for an ordinary reason (exit code 1) is not an infrastructure crash.
+	memory_line = ("REVIEWER_ATTEMPT_RESULT pass=2 slot=opencode attempt=1 model=m exit_code=137 "
+		"wd_reason=memory_limit failure_class=memory_limit output_bytes=0\n")
+	fake = FakeGh(runs={"internal-review.yml": [review_run(1), review_run(2)]},
+		jobs={(1, 1): [job(11)], (2, 1): [job(21), job(22)]},
+		annotations={11: [failure("Process completed with exit code 1.")],
+			21: [failure(HOSTED_LOST)], 22: [failure("Process completed with exit code 2.")]},
+		logs={11: memory_line, 22: memory_line})
+	result = scan(fake)
+	assert result["crashes"] == []
+	assert sorted(result["checked"]) == ["1:1", "2:1"]
+	assert not any("/logs" in " ".join(call) for call in fake.calls)
+
+
+def test_signal_exit_without_memory_line_is_genuine() -> None:
+	fake = FakeGh(runs={"internal-review.yml": [review_run(1)]}, jobs={(1, 1): [job(11)]},
+		annotations={11: [failure("Process completed with exit code 137.")]},
+		logs={11: "2026-12-05T08:49:00Z something else\n"})
+	result = scan(fake)
+	assert result["crashes"] == [] and result["checked"] == ["1:1"]
+
+
+def test_oversized_log_has_no_match() -> None:
+	fake = FakeGh(runs={"internal-review.yml": [review_run(1)]}, jobs={(1, 1): [job(11)]},
+		annotations={11: [failure("Process completed with exit code 137.")]},
+		logs={11: "REVIEWER_ATTEMPT_RESULT failure_class=memory_limit\n"})
+	with mock.patch.object(HELPER, "INFRA_CRASH_MAX_LOG_BYTES", 10):
+		result = scan(fake)
+	assert result["crashes"] == [] and result["checked"] == ["1:1"]
+
+
+def test_past_the_deadline_the_attempt_stays_unverified() -> None:
+	fake = FakeGh(runs={"internal-review.yml": [review_run(1)]}, jobs={(1, 1): [job(11)]},
+		annotations={11: [failure(HOSTED_LOST)]})
+	with mock.patch.object(HELPER.subprocess, "run", fake):
+		verdict = HELPER.classify_infra_crash(REPO, 1, 1, read_logs=True, deadline=HELPER.time.monotonic() - 1)
+	assert verdict == "unverified"
+	assert not any("/annotations" in " ".join(call) for call in fake.calls)
+
+
+def test_latest_clean_attempt_and_too_many_failed_jobs_are_checked() -> None:
+	many = [job(100 + index) for index in range(HELPER.MAX_FAILED_JOBS_CLASSIFIED + 1)]
+	fake = FakeGh(runs={"internal-review.yml": [review_run(1), review_run(2)]},
+		jobs={(1, 1): [job(11, conclusion="cancelled")], (2, 1): many})
+	result = scan(fake)
+	assert result["crashes"] == [] and sorted(result["checked"]) == ["1:1", "2:1"]
 
 
 def test_crashed_attempt_whose_rerun_passed_still_counts() -> None:
@@ -393,12 +451,49 @@ def test_clean_earlier_attempt_is_checked_once() -> None:
 
 
 def test_final_ci_runs_of_wave_prs_count() -> None:
-	fake = FakeGh(runs={"ci.yml": [review_run(5, title="Fix")]}, jobs={(5, 1): [job(51)]},
-		annotations={51: [failure(SHUTDOWN)]})
+	# ci.yml has no pull_request trigger: final CI is a dispatch on the PR's
+	# head branch named `CI [pr:<n>]` (.github/workflows/ci.yml run-name).
+	fake = FakeGh(runs={"ci.yml": [
+		review_run(5, event="workflow_dispatch", title="CI [pr:10707]", dispatch_branch="ai/issue-10"),
+		review_run(6, event="workflow_dispatch", title="CI [pr:10707] [sync-quick]", dispatch_branch="ai/issue-10"),
+		# A dispatch on a branch that is not a wave branch never counts.
+		review_run(7, event="workflow_dispatch", title="CI [pr:10800]", dispatch_branch="feature/x"),
+		# A push run on main is not a PR's final CI.
+		review_run(8, event="push", title=""),
+	]}, jobs={(5, 1): [job(51)], (6, 1): [job(61)]},
+		annotations={51: [failure(SHUTDOWN)], 61: [failure(HOSTED_LOST)]})
 	result = scan(fake)
-	assert [(crash["run_id"], crash["wrapper"], crash["issue"]) for crash in result["crashes"]] == [(5, "ci.yml", 10)]
-	# ci.yml runs never read job logs.
-	assert not any("/logs" in " ".join(call) for call in fake.calls)
+	assert sorted((crash["run_id"], crash["wrapper"], crash["pr"], crash["issue"]) for crash in result["crashes"]) \
+		== [(5, "ci.yml", 10707, 10), (6, "ci.yml", 10707, 10)]
+	# ci.yml runs never read job logs, and need no PR or repository read.
+	assert not any("/logs" in " ".join(call) or "/pulls/" in " ".join(call) for call in fake.calls)
+	assert not any(f"repos/{REPO}" in call for call in fake.calls)
+
+
+def test_final_pr_ci_dispatch_counts_only_on_the_integration_branch() -> None:
+	runs = [review_run(5, event="workflow_dispatch", title="CI [pr:360]", dispatch_branch="orchestrator/project-192"),
+		review_run(6, event="workflow_dispatch", title="CI [pr:360]", dispatch_branch="someone/else")]
+	fake = FakeGh(runs={"ci.yml": runs}, jobs={(5, 1): [job(51)], (6, 1): [job(61)]},
+		annotations={51: [failure(SHUTDOWN)], 61: [failure(SHUTDOWN)]})
+	result = scan(fake, final_pr=360, final_branch="orchestrator/project-192")
+	assert [(crash["run_id"], crash["pr"], crash["issue"]) for crash in result["crashes"]] == [(5, 360, None)]
+	assert scan(FakeGh(runs={"ci.yml": runs}), final_pr=360)["crashes"] == []
+
+
+def test_ci_listing_failure_keeps_the_review_runs() -> None:
+	fake = FakeGh(runs={"internal-review.yml": [review_run(1)]}, jobs={(1, 1): [job(11)]},
+		annotations={11: [failure(HOSTED_LOST)]})
+	original = fake.__call__
+
+	def flaky(argv, **kwargs):
+		if any("workflows/ci.yml/runs" in part for part in argv):
+			return FakeGh.answer(argv, returncode=1, stderr="gh: Server Error (HTTP 502)")
+		return original(argv, **kwargs)
+
+	with mock.patch.object(HELPER.subprocess, "run", flaky):
+		result = HELPER.infra_crash_scan(REPO, FROZEN_ISO, {10}, 0, set(), {})
+	assert result["outcome"] == "ok" and result["truncated"] is True
+	assert [crash["run_id"] for crash in result["crashes"]] == [1]
 
 
 def test_branch_with_a_longer_name_is_not_a_wave_branch() -> None:
@@ -486,6 +581,7 @@ def test_cli_prints_one_json_line_and_rejects_bad_input(tmp_path) -> None:
 	lines = out.getvalue().splitlines()
 	assert len(lines) == 1 and json.loads(lines[0])["outcome"] == "ok"
 	for bad in (["--repo", REPO, "--since", FROZEN_ISO, "--listing-out", "x"], ["--repo", "bad repo", "--since", FROZEN_ISO], ["--repo", REPO, "--since", "yesterday"],
+			["--repo", REPO, "--since", FROZEN_ISO, "--final-branch", "a b;rm"],
 			["--repo", REPO, "--since", FROZEN_ISO, "--issues", "1;rm"]):
 		out = io.StringIO()
 		with contextlib.redirect_stdout(out):

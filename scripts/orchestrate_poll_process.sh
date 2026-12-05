@@ -18489,11 +18489,15 @@ promote_cycle_infra_crash_escape() {
   # reviewer's failure_class=memory_limit line) and at most one PR GET (cached
   # in pr_issue). Attempts already in the ledger (crashes or checked) cost
   # nothing.
-  local pcic_issues pcic_final_pr pcic_known pcic_scan="" pcic_scan_rc=0 pcic_outcome="helper_missing" pcic_default_branch="" pcic_truncated="false"
+  local pcic_issues pcic_final_pr pcic_final_branch pcic_known pcic_scan="" pcic_scan_rc=0 pcic_outcome="helper_missing" pcic_default_branch="" pcic_truncated="false"
   pcic_issues="$(jq -r '[.waves[]?.issues[]?.github_issue | tonumber? | select(. > 0) | floor | tostring] | unique | join(",")' "${STATE_FILE}" 2>/dev/null || true)"
   [[ "${pcic_issues}" =~ ^([1-9][0-9]{0,9}(,[1-9][0-9]{0,9})*)?$ ]] || pcic_issues=""
   pcic_final_pr="$(jq -r '.final_merge_pr // 0 | tostring' "${STATE_FILE}" 2>/dev/null || echo 0)"
   [[ "${pcic_final_pr}" =~ ^[1-9][0-9]{0,9}$ ]] || pcic_final_pr=0
+  # The final PR's dispatched ci.yml runs (`CI [pr:<n>]`) count only on the
+  # integration branch; empty leaves them to promote_cycle_infra_crash_fold_final_ci.
+  pcic_final_branch="$(jq -r '.integration_branch // "" | tostring' "${STATE_FILE}" 2>/dev/null || true)"
+  [[ "${pcic_final_branch}" =~ ^[A-Za-z0-9._/-]{1,200}$ ]] || pcic_final_branch=""
   if [ "${_REVIEW_RUN_DEFAULT_BRANCH_STATE:-}" = "ok" ]; then
     pcic_default_branch="${_REVIEW_RUN_DEFAULT_BRANCH:-}"
   fi
@@ -18505,18 +18509,19 @@ promote_cycle_infra_crash_escape() {
       || printf '{}' > "${pcic_known}"
     pcic_scan="$(REVIEW_RUNNER_LOST_DEFAULT_BRANCH="${pcic_default_branch}" PYTHONDONTWRITEBYTECODE=1 \
       timeout 240 python3 "${ORCH_SCRIPTS_ROOT}/ci_cancelled_rerun.py" infra-crash-scan --repo "${GITHUB_REPOSITORY}" \
-      --since "${pcic_since}" --issues "${pcic_issues}" --final-pr "${pcic_final_pr}" --known-file "${pcic_known}" \
+      --since "${pcic_since}" --issues "${pcic_issues}" --final-pr "${pcic_final_pr}" --final-branch "${pcic_final_branch}" \
+      --known-file "${pcic_known}" \
       2>/dev/null | tail -n 1)" || pcic_scan_rc=$?
     rm -f "${pcic_known}"
     pcic_outcome="$(printf '%s' "${pcic_scan}" | jq -r 'if type == "object" and (.outcome | type) == "string" then .outcome else "error" end' 2>/dev/null || echo error)"
     case "${pcic_outcome}" in ok|listing_unavailable|invalid_args|error) ;; *) pcic_outcome="error" ;; esac
     [ "${pcic_scan_rc}" -eq 0 ] || pcic_outcome="error"
-    # A listing cut at 3 pages per workflow may hide an older, unclassified
-    # crash; say so instead of reporting a plain ok.
+    # A listing cut at 3 pages per workflow, or a ci.yml listing that could
+    # not be read, may hide an unclassified crash; say so instead of a plain ok.
     if [ "${pcic_outcome}" = "ok" ] \
       && [ "$(printf '%s' "${pcic_scan}" | jq -r 'if .truncated == true then "true" else "false" end' 2>/dev/null || echo false)" = "true" ]; then
       pcic_truncated="true"
-      echo "::warning::PROMOTE_CYCLE_INFRA_CRASH_SCAN tracking_issue=${TRACKING_NUM}: a run listing since the freeze was truncated; older crashes may be missed."
+      echo "::warning::PROMOTE_CYCLE_INFRA_CRASH_SCAN tracking_issue=${TRACKING_NUM}: a run listing since the freeze was truncated or unavailable; crashes may be missed."
     fi
   fi
   local pcic_new=0 pcic_checked=0 pcic_before pcic_after
