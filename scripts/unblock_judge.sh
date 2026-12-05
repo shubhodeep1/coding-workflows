@@ -1976,7 +1976,9 @@ try:
 	sys.path.insert(0, sys.argv[3])
 	from files_touched_scope_guard import _files_touched_fence_mask
 	fenced = _files_touched_fence_mask(lines)
-except Exception:
+except Exception as exc:
+	# Fail open, but say so: a fenced example key may then be the one edited.
+	sys.stderr.write(f"warning: edit_files_touched fence mask unavailable ({type(exc).__name__}); falling back to the unmasked scan (#10689)\n")
 	fenced = [False] * len(lines)
 starts = [0]
 for marker_idx, marker_line in enumerate(lines):
