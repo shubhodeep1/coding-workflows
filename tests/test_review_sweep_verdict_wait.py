@@ -84,6 +84,23 @@ if "-X" in args and args[args.index("-X") + 1] == "POST" and "/statuses/" in end
 	out({})
 if "--jq" in args and args[args.index("--jq") + 1] == ".default_branch":
 	out("main\n")
+# Issue #10712: the round-cap listing (event=workflow_dispatch) and the
+# active-run snapshot (status=<s>) of internal-review.yml, the repair run's
+# attempt-scoped jobs and its check-run annotations.
+if endpoint.endswith("/actions/workflows/internal-review.yml/runs"):
+	review_runs = fixture("review_runs.json", [])
+	if "event=workflow_dispatch" in args:
+		out({"total_count": len(review_runs), "workflow_runs": review_runs})
+	wanted = next((a.split("=", 1)[1] for a in args if a.startswith("status=")), "")
+	out({"total_count": 0, "workflow_runs": [r for r in review_runs if r.get("status") == wanted]})
+if "/actions/runs/" in endpoint and "/attempts/" in endpoint and endpoint.endswith("/jobs"):
+	key = endpoint.split("/actions/runs/", 1)[1][:-len("/jobs")].replace("/attempts/", "/")
+	jobs = fixture("jobs.json", {}).get(key)
+	if jobs is None:
+		sys.exit(1)
+	out(jobs)
+if "/check-runs/" in endpoint and endpoint.endswith("/annotations"):
+	out(fixture("annotations.json", {}).get(endpoint.split("/check-runs/", 1)[1].split("/", 1)[0], []))
 if endpoint.endswith("/pulls"):
 	out(fixture("pulls.json", []))
 if "/rules/branches/" in endpoint:
@@ -153,7 +170,8 @@ def _iso(hours_ago: float) -> str:
 
 
 def _run(tmp_path: Path, prs: list[dict], meta: dict[int, dict] | None = None, *, flags: tuple[str, ...] = (),
-		final_ci: dict | None = None, env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+		final_ci: dict | None = None, env: dict[str, str] | None = None, review_runs: list[dict] | None = None,
+		jobs: dict | None = None, annotations: dict | None = None) -> subprocess.CompletedProcess:
 	bin_dir = tmp_path / "bin"
 	bin_dir.mkdir(exist_ok=True)
 	for name, body in (("gh", FAKE_GH), ("curl", FAKE_CURL)):
@@ -163,6 +181,9 @@ def _run(tmp_path: Path, prs: list[dict], meta: dict[int, dict] | None = None, *
 	(tmp_path / "pulls.json").write_text(json.dumps(prs), encoding="utf-8")
 	(tmp_path / "meta.json").write_text(json.dumps({str(k): v for k, v in (meta or {}).items()}), encoding="utf-8")
 	(tmp_path / "final_ci.json").write_text(json.dumps(final_ci or {}), encoding="utf-8")
+	(tmp_path / "review_runs.json").write_text(json.dumps(review_runs or []), encoding="utf-8")
+	(tmp_path / "jobs.json").write_text(json.dumps(jobs or {}), encoding="utf-8")
+	(tmp_path / "annotations.json").write_text(json.dumps(annotations or {}), encoding="utf-8")
 	for name in ("graphql_fails", "telegram_fails", "status_post_fails"):
 		(tmp_path / name).unlink(missing_ok=True)
 	for flag in flags:
@@ -465,3 +486,149 @@ def test_workflow_wires_the_switches_with_defaults() -> None:
 	assert "VERDICT_WAIT_DISPATCH_SKIP_ENABLED: ${{ vars.VERDICT_WAIT_DISPATCH_SKIP_ENABLED || 'true' }}" in text
 	assert "VERDICT_WAIT_ALERT_HOURS: ${{ vars.VERDICT_WAIT_ALERT_HOURS || '6' }}" in text
 	assert "skipped_verdict_wait=${skipped_verdict_wait}\"" in _extract_step_script()
+
+
+# ---------------------------------------------------------------------------
+# Final-CI repair retry (issue #10712): PR #10702's repair round lost its
+# runner (exit 143) and the sweep then skipped the head on every tick.
+
+FAILED_CI_AT = "2026-12-05T12:19:00Z"
+REPAIR_RUN = 47524140163
+SHUTDOWN_TEXT = "The runner has received a shutdown signal. This can happen when the runner service is stopped, or a manually started runner is canceled."
+
+
+def _failed_final_ci_at(n: int) -> dict:
+	runs = _failed_final_ci(n)
+	runs[_sha(n)]["workflow_runs"][0]["created_at"] = FAILED_CI_AT
+	return runs
+
+
+def _repair_run(pr: int, run_id: int = REPAIR_RUN, **overrides: object) -> dict:
+	run = {"id": run_id, "event": "workflow_dispatch", "status": "completed", "conclusion": "failure", "run_attempt": 1,
+		"head_branch": "main", "path": ".github/workflows/internal-review.yml",
+		"display_title": f"Internal: AI Review & Autofix [pr:{pr}]", "created_at": "2026-12-05T13:16:00Z"}
+	run.update(overrides)
+	return run
+
+
+def _lost_jobs(run_id: int = REPAIR_RUN, attempt: int = 1) -> dict:
+	return {f"{run_id}/{attempt}": {"total_count": 2, "jobs": [
+		{"id": 1, "name": "gate", "status": "completed", "conclusion": "success",
+			"check_run_url": "https://api.github.com/repos/o/r/check-runs/500"},
+		{"id": 2, "name": "review / codex-agent", "status": "completed", "conclusion": "failure",
+			"check_run_url": "https://api.github.com/repos/o/r/check-runs/501"}]}}
+
+
+def _annotations(message: str) -> dict:
+	return {"501": [{"annotation_level": "failure", "message": message}]}
+
+
+def _classifier_calls(tmp_path: Path) -> list[str]:
+	return [line for line in _lines(tmp_path, "calls.log") if "/attempts/" in line or "/annotations" in line]
+
+
+def _repair_retry_lines(stdout: str) -> list[str]:
+	return [line for line in stdout.splitlines() if line.startswith("AUTOFIX_SWEEP_FINAL_CI_REPAIR_RETRY ")]
+
+
+def test_final_ci_repair_run_lost_to_runner_is_redispatched(tmp_path: Path) -> None:
+	result = _run(tmp_path, [_pr(1)], {1: {"gate": "SUCCESS"}}, final_ci=_failed_final_ci_at(1),
+		review_runs=[_repair_run(1)], jobs=_lost_jobs(), annotations=_annotations(SHUTDOWN_TEXT))
+	assert result.returncode == 0, result.stderr
+	assert _dispatched(tmp_path) == ["1"]
+	assert _repair_retry_lines(result.stdout) == [
+		f"AUTOFIX_SWEEP_FINAL_CI_REPAIR_RETRY pr=#1 head_sha={_sha(1)} run={REPAIR_RUN} reason=infra_failure used=0 max=2"]
+	assert "reason=approved_head_final_ci_failed" not in result.stdout
+	assert "skipped_approved_final_ci_failed=0" in result.stdout
+	# One jobs read for the newest attempt plus the failed job's annotations.
+	calls = _classifier_calls(tmp_path)
+	assert len(calls) == 2
+	assert f"repos/o/r/actions/runs/{REPAIR_RUN}/attempts/1/jobs" in calls[0]
+	assert "repos/o/r/check-runs/501/annotations" in calls[1]
+
+
+def test_final_ci_repair_retry_reads_the_newest_attempt(tmp_path: Path) -> None:
+	result = _run(tmp_path, [_pr(1)], {1: {"gate": "SUCCESS"}}, final_ci=_failed_final_ci_at(1),
+		review_runs=[_repair_run(1, run_attempt=2)], jobs=_lost_jobs(attempt=2),
+		annotations=_annotations("The hosted runner lost communication with the server."))
+	assert result.returncode == 0, result.stderr
+	assert _dispatched(tmp_path) == ["1"]
+	assert "reason=infra_failure used=1 max=2" in result.stdout
+
+
+@pytest.mark.parametrize("review_runs, reason", [
+	([_repair_run(1, conclusion="success")], "repair_finished"),
+	([_repair_run(1, status="waiting", conclusion=None)], "repair_in_flight"),
+	([], "no_repair_run"),
+	# A run of the same PR from before the failed final CI is not a repair round.
+	([_repair_run(1, created_at="2026-12-05T11:00:00Z")], "no_repair_run"),
+	([_repair_run(1, run_attempt=3)], "repair_retry_budget_exhausted"),
+	([_repair_run(1, run_id=900, conclusion="cancelled"), _repair_run(1, run_id=901, created_at="2026-12-05T13:40:00Z"),
+		_repair_run(1, run_id=902, created_at="2026-12-05T14:10:00Z")], "repair_retry_budget_exhausted"),
+])
+def test_final_ci_repair_retry_keeps_the_skip(tmp_path: Path, review_runs: list[dict], reason: str) -> None:
+	result = _run(tmp_path, [_pr(1)], {1: {"gate": "SUCCESS"}}, final_ci=_failed_final_ci_at(1),
+		review_runs=review_runs, jobs=_lost_jobs(), annotations=_annotations(SHUTDOWN_TEXT))
+	assert result.returncode == 0, result.stderr
+	assert _dispatched(tmp_path) == []
+	lines = _repair_retry_lines(result.stdout)
+	assert len(lines) == 1 and f"reason={reason} " in lines[0], result.stdout
+	assert f"AUTOFIX_SWEEP_SKIP pr=#1 reason=approved_head_final_ci_failed head_ref=feature/1 head_sha={_sha(1)}" in result.stdout
+	assert "skipped_approved_final_ci_failed=1" in result.stdout
+	# No classifier read before every cheaper gate passed.
+	assert _classifier_calls(tmp_path) == []
+
+
+def test_final_ci_repair_run_in_progress_keeps_the_active_run_skip(tmp_path: Path) -> None:
+	result = _run(tmp_path, [_pr(1)], {1: {"gate": "SUCCESS"}}, final_ci=_failed_final_ci_at(1),
+		review_runs=[_repair_run(1, status="in_progress", conclusion=None)])
+	assert result.returncode == 0, result.stderr
+	assert _dispatched(tmp_path) == []
+	assert "AUTOFIX_SWEEP_SKIP pr=#1 reason=active_run workflow=internal-review.yml" in result.stdout
+	assert not _repair_retry_lines(result.stdout)
+
+
+def test_final_ci_repair_genuine_failure_keeps_the_skip(tmp_path: Path) -> None:
+	result = _run(tmp_path, [_pr(1)], {1: {"gate": "SUCCESS"}}, final_ci=_failed_final_ci_at(1),
+		review_runs=[_repair_run(1)], jobs=_lost_jobs(), annotations=_annotations("Process completed with exit code 1."))
+	assert result.returncode == 0, result.stderr
+	assert _dispatched(tmp_path) == []
+	assert "reason=not_infra" in _repair_retry_lines(result.stdout)[0]
+	assert "reason=approved_head_final_ci_failed" in result.stdout
+
+
+def test_final_ci_repair_unreadable_jobs_keep_the_skip(tmp_path: Path) -> None:
+	result = _run(tmp_path, [_pr(1)], {1: {"gate": "SUCCESS"}}, final_ci=_failed_final_ci_at(1),
+		review_runs=[_repair_run(1)], jobs={}, annotations={})
+	assert result.returncode == 0, result.stderr
+	assert _dispatched(tmp_path) == []
+	assert "reason=unverified" in _repair_retry_lines(result.stdout)[0]
+
+
+def test_final_ci_repair_retry_switch_zero_skips_as_today(tmp_path: Path) -> None:
+	result = _run(tmp_path, [_pr(1)], {1: {"gate": "SUCCESS"}}, final_ci=_failed_final_ci_at(1),
+		review_runs=[_repair_run(1)], jobs=_lost_jobs(), annotations=_annotations(SHUTDOWN_TEXT),
+		env={"SWEEP_FINAL_CI_REPAIR_INFRA_RETRIES": "0"})
+	assert result.returncode == 0, result.stderr
+	assert _dispatched(tmp_path) == []
+	assert "AUTOFIX_SWEEP_FINAL_CI_REPAIR_RETRY" not in result.stdout
+	assert f"AUTOFIX_SWEEP_SKIP pr=#1 reason=approved_head_final_ci_failed head_ref=feature/1 head_sha={_sha(1)}" in result.stdout
+	assert _classifier_calls(tmp_path) == []
+
+
+def test_final_ci_repair_retry_without_the_listing_keeps_the_skip(tmp_path: Path) -> None:
+	"""With the round cap off the listing is not read, so nothing is retried."""
+	result = _run(tmp_path, [_pr(1)], {1: {"gate": "SUCCESS"}}, final_ci=_failed_final_ci_at(1),
+		review_runs=[_repair_run(1)], jobs=_lost_jobs(), annotations=_annotations(SHUTDOWN_TEXT),
+		env={"SWEEP_REVIEW_ROUND_CAP_ENABLED": "false"})
+	assert result.returncode == 0, result.stderr
+	assert _dispatched(tmp_path) == []
+	assert "reason=listing_unavailable" in _repair_retry_lines(result.stdout)[0]
+
+
+def test_workflow_wires_the_repair_retry_switch_with_a_default() -> None:
+	text = SWEEP_WF.read_text(encoding="utf-8")
+	assert "SWEEP_FINAL_CI_REPAIR_INFRA_RETRIES: ${{ vars.SWEEP_FINAL_CI_REPAIR_INFRA_RETRIES || '2' }}" in text
+	script = _extract_step_script()
+	assert 'REVIEW_SWEEP_ROUND_RUNS_FILE="${final_ci_repair_runs_file}"' in script
+	assert 'REVIEW_SWEEP_FINAL_CI_FAILED_AT_FILE="${final_ci_repair_failed_at_file}"' in script

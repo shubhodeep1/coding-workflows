@@ -1562,6 +1562,33 @@ def classify_cancelled_run_cli(argv: list[str]) -> int:
 	return 0
 
 
+def classify_review_runner_lost_cli(argv: list[str]) -> int:
+	"""`classify-review-runner-lost --repo <o/r> --run-id <id> [--attempt <n>]`.
+
+	Prints one word, the classify_review_runner_lost verdict for that attempt
+	of the review run (default 1): `runner_lost`, `genuine` or `unverified`,
+	and returns 0. Bad arguments print `unverified`. Called by the review
+	sweep's final-CI repair retry (scripts/review_sweep_head_gate.sh
+	review_sweep_final_ci_repair_retry, issue #10712). API reads: one jobs GET
+	plus at most MAX_FAILED_JOBS_CLASSIFIED annotation GETs.
+	"""
+	args, attempt = list(argv), "1"
+	if "--attempt" in args:
+		index = args.index("--attempt")
+		attempt = args[index + 1] if index + 1 < len(args) else ""
+		del args[index:index + 2]
+	if "--ignore-job" in args:
+		print("unverified")
+		return 0
+	parsed = _parse_classify_cli_args(args)
+	if parsed is None or not re.fullmatch(r"[1-9][0-9]{0,3}", attempt):
+		print("unverified")
+		return 0
+	repo, run_id, _ignore, _stale_head, _stale_base = parsed
+	print(classify_review_runner_lost(repo, run_id, attempt=int(attempt)))
+	return 0
+
+
 # --- Review runs that lost their runner (issue #10458) ---------------------
 # The poller (scripts/orchestrate_poll_process.sh run_review_runner_lost_rerun)
 # calls `review-runner-lost` once per tick, in consumer and source
@@ -1832,8 +1859,12 @@ def review_dispatched_sibling_retried(run: dict, head: str, committed_at: dateti
 	return False
 
 
-def classify_review_runner_lost(repo: str, run_id: int) -> str:
-	"""Return "runner_lost", "genuine" or "unverified" for attempt 1 of a review run.
+def classify_review_runner_lost(repo: str, run_id: int, attempt: int = 1) -> str:
+	"""Return "runner_lost", "genuine" or "unverified" for one attempt of a review run.
+
+	``attempt`` defaults to 1 (the poller's review-runner-lost path); the
+	review sweep's final-CI repair retry (issue #10712) passes the newest
+	attempt through the classify-review-runner-lost subcommand.
 
 	Fail closed: every failed job needs at least one runner-loss annotation
 	(runner_loss_message) and no failure annotation other than runner-loss
@@ -1843,7 +1874,7 @@ def classify_review_runner_lost(repo: str, run_id: int) -> str:
 	annotation GETs. Annotation text is never logged.
 	"""
 	try:
-		jobs = list_run_jobs(repo, run_id)
+		jobs = list_run_jobs(repo, run_id, attempt=attempt)
 		if any(job["conclusion"] not in BENIGN_JOB_CONCLUSIONS for job in jobs):
 			return "genuine"
 		failed = [job for job in jobs if job["conclusion"] == "failure"]
@@ -2059,6 +2090,8 @@ def main() -> None:
 		raise SystemExit(review_runner_lost_cli(sys.argv[2:]))
 	if sys.argv[1:2] == ["classify-cancelled-run"]:
 		raise SystemExit(classify_cancelled_run_cli(sys.argv[2:]))
+	if sys.argv[1:2] == ["classify-review-runner-lost"]:
+		raise SystemExit(classify_review_runner_lost_cli(sys.argv[2:]))
 	if sys.argv[1:2] == ["classify-inherited"]:
 		raise SystemExit(classify_inherited_cli(sys.argv[2:]))
 	path = os.environ.get("CI_CANCELLED_PR_SNAPSHOT", "")

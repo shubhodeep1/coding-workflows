@@ -2098,3 +2098,64 @@ def test_budget_class_off_without_a_notice_keeps_the_skip():
 		budget_timeout_enabled=False)
 	assert lines == [f"CI_CANCELLED_RERUN pr=10404 head={SHA} run={BUDGET_RUN_ID} action=skip reason=other_conclusion final_ci=true"]
 	assert gh.count("/rerun-failed-jobs") == 0 and gh.count("/issues") == 0
+
+
+# --- classify-review-runner-lost (issue #10712) -----------------------------
+
+def _review_lost_jobs():
+	return {"total_count": 1, "jobs": [{"id": 1, "name": "codex-agent", "status": "completed", "conclusion": "failure",
+		"check_run_url": "https://api.github.com/repos/o/r/check-runs/501"}]}
+
+
+def _review_lost_fake(calls):
+	def fake(argv, **_kwargs):
+		calls.append(argv[4])
+		if argv[4].endswith("/jobs"):
+			return HELPER.subprocess.CompletedProcess(argv, 0, stdout=json.dumps(_review_lost_jobs()), stderr="")
+		return HELPER.subprocess.CompletedProcess(argv, 0, stdout=json.dumps([{"annotation_level": "failure",
+			"message": "The runner has received a shutdown signal. This can happen when the runner service is stopped."}]),
+			stderr="")
+	return fake
+
+
+def test_classify_review_runner_lost_cli_reads_the_given_attempt():
+	calls: list[str] = []
+	output = io.StringIO()
+	with mock.patch.object(HELPER.subprocess, "run", side_effect=_review_lost_fake(calls)), contextlib.redirect_stdout(output):
+		assert HELPER.classify_review_runner_lost_cli(["--repo", "o/r", "--run-id", "77", "--attempt", "2"]) == 0
+	assert output.getvalue() == "runner_lost\n"
+	assert calls[0] == "repos/o/r/actions/runs/77/attempts/2/jobs"
+
+
+def test_classify_review_runner_lost_reads_attempt_one_by_default():
+	calls: list[str] = []
+	with mock.patch.object(HELPER.subprocess, "run", side_effect=_review_lost_fake(calls)):
+		assert HELPER.classify_review_runner_lost("o/r", 77) == "runner_lost"
+	assert calls[0] == "repos/o/r/actions/runs/77/attempts/1/jobs"
+
+
+@pytest.mark.parametrize("argv", [
+	[], ["--repo", "o/r"], ["--repo", "o/r", "--run-id", "0"], ["--repo", "../r", "--run-id", "7"],
+	["--repo", "o/r", "--run-id", "7", "--bogus"], ["--repo", "o/r", "--run-id", "7", "--attempt", "0"],
+	["--repo", "o/r", "--run-id", "7", "--attempt"], ["--repo", "o/r", "--run-id", "7", "--ignore-job", "lint"],
+])
+def test_classify_review_runner_lost_cli_bad_arguments_print_unverified(argv):
+	output = io.StringIO()
+	with mock.patch.object(HELPER, "classify_review_runner_lost") as classifier, contextlib.redirect_stdout(output):
+		assert HELPER.classify_review_runner_lost_cli(argv) == 0
+	assert output.getvalue() == "unverified\n"
+	classifier.assert_not_called()
+
+
+def test_main_dispatches_classify_review_runner_lost(monkeypatch):
+	monkeypatch.setattr(HELPER.sys, "argv", ["ci_cancelled_rerun.py", "classify-review-runner-lost", "--repo", "o/r",
+		"--run-id", "5", "--attempt", "3"])
+	output = io.StringIO()
+	with mock.patch.object(HELPER, "classify_review_runner_lost", return_value="genuine") as classifier, \
+		contextlib.redirect_stdout(output):
+		with pytest.raises(SystemExit) as exit_info:
+			HELPER.main()
+	assert exit_info.value.code == 0
+	assert output.getvalue() == "genuine\n"
+	assert classifier.call_args.args == ("o/r", 5)
+	assert classifier.call_args.kwargs["attempt"] == 3

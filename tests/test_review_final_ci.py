@@ -2705,3 +2705,50 @@ def test_sweep_does_not_treat_a_failed_delta_run_as_the_failed_final_run() -> No
 	assert '(endswith(" [sync-quick]") or endswith(" [delta]"))' in sweep
 	lib = (SCRIPTS / "pr_checks_lib.sh").read_text(encoding="utf-8")
 	assert lib.count('(endswith(" [sync-quick]") or endswith(" [delta]"))') == 2
+
+
+# ---------------------------------------------------------------------------
+# review_sweep_final_ci_state failed-at side output (issue #10712)
+
+
+def test_final_ci_state_writes_the_newest_full_failed_run_time(fake_gh, tmp_path: Path) -> None:
+	at_file = tmp_path / "failed-at.txt"
+	runs = _runs(
+		{"status": "completed", "conclusion": "failure", "display_title": "CI [pr:7]", "created_at": "2026-12-05T10:00:00Z"},
+		{"status": "completed", "conclusion": "failure", "display_title": "CI [pr:7]", "created_at": "2026-12-05T12:19:00Z"},
+		{"status": "completed", "conclusion": "failure", "display_title": "CI [pr:7] [sync-quick]", "created_at": "2026-12-05T13:00:00Z"},
+		{"status": "completed", "conclusion": "failure", "display_title": "CI [pr:7] [delta]", "created_at": "2026-12-05T13:30:00Z"},
+		{"status": "completed", "conclusion": "cancelled", "display_title": "CI [pr:7]", "created_at": "2026-12-05T14:00:00Z"},
+	)
+	result, calls = fake_gh(HELPER_PRELUDE + f'review_sweep_final_ci_state {REPO} {SHA} ci.yml', {RUNS_KEY: {"body": runs}},
+		{"REVIEW_SWEEP_FINAL_CI_FAILED_AT_FILE": str(at_file)})
+	assert result.stdout == "failure\n", result.stderr
+	assert at_file.read_text(encoding="utf-8") == "2026-12-05T12:19:00Z\n"
+	assert len(calls) == 1
+
+
+@pytest.mark.parametrize("runs", [
+	[{"status": "completed", "conclusion": "success", "created_at": "2026-12-05T12:00:00Z"}],
+	[{"status": "in_progress", "conclusion": None, "created_at": "2026-12-05T12:00:00Z"}],
+	[{"status": "completed", "conclusion": "failure", "display_title": "CI [pr:7] [sync-quick]", "created_at": "2026-12-05T12:00:00Z"}],
+	[{"status": "completed", "conclusion": "failure", "display_title": "CI [pr:7]"}],
+	[{"status": "completed", "conclusion": "failure", "display_title": "CI [pr:7]", "created_at": "yesterday"}],
+])
+def test_final_ci_state_writes_no_failed_at_otherwise(fake_gh, tmp_path: Path, runs: list) -> None:
+	at_file = tmp_path / "failed-at.txt"
+	result, _ = fake_gh(HELPER_PRELUDE + f'review_sweep_final_ci_state {REPO} {SHA} ci.yml', {RUNS_KEY: {"body": _runs(*runs)}},
+		{"REVIEW_SWEEP_FINAL_CI_FAILED_AT_FILE": str(at_file)})
+	assert result.stdout.strip() in ("success", "in_flight", "none", "failure"), result.stderr
+	assert not at_file.exists()
+
+
+def test_final_ci_state_never_writes_through_a_symlink(fake_gh, tmp_path: Path) -> None:
+	target = tmp_path / "target.txt"
+	target.write_text("keep", encoding="utf-8")
+	link = tmp_path / "failed-at.txt"
+	link.symlink_to(target)
+	runs = _runs({"status": "completed", "conclusion": "failure", "display_title": "CI [pr:7]", "created_at": "2026-12-05T12:19:00Z"})
+	result, _ = fake_gh(HELPER_PRELUDE + f'review_sweep_final_ci_state {REPO} {SHA} ci.yml', {RUNS_KEY: {"body": runs}},
+		{"REVIEW_SWEEP_FINAL_CI_FAILED_AT_FILE": str(link)})
+	assert result.stdout == "failure\n"
+	assert target.read_text(encoding="utf-8") == "keep"
