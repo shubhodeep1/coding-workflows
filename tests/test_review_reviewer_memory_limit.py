@@ -234,7 +234,10 @@ def test_runaway_reviewer_is_killed_as_memory_limit_and_attempt_returns() -> Non
 
 		# The wrapper's signal snapshot is a valid heal-grammar line. It tags this
 		# slot's processes, unless five other processes on the host are larger
-		# than the fake reviewer.
+		# than the fake reviewer. _reviewer_kill_pid TERMs the wrapper before
+		# the reviewer, so this snapshot is taken while the fake reviewer is
+		# alive (CI runs 47455663514 and 47473451652 failed here when the
+		# reviewer was TERMed first and the snapshot saw only host processes).
 		snapshots = [line for line in str(result["stderr"]).splitlines() if line.startswith("RUNNER_RESOURCE_SNAPSHOT: ")]
 		assert snapshots, result["stderr"]
 		for line in snapshots:
@@ -262,6 +265,84 @@ def test_reviewer_under_cap_or_cap_off_is_not_killed(limit_mb: int) -> None:
 		log = str(result["log"])
 		assert "memory limit" not in log
 		assert "failure_class=ok" in log, log
+
+
+def _extract_kill_helper(text: str) -> str:
+	start = text.find("  _reviewer_kill_pid()\n")
+	assert start != -1, "_reviewer_kill_pid not found"
+	end = text.find("\n  }\n", start)
+	assert end != -1
+	return text[start : end + 5]
+
+
+def test_watchdog_kill_reaches_non_exec_grandchild_and_wrapper_snapshots_first() -> None:
+	# Issue #10660: production runs opencode as a non-exec grandchild of the
+	# wrapper (the `bash -c` shim, scripts/opencode_helpers.sh). The kill must
+	# reach it even when it ignores TERM, and the wrapper's signal snapshot must
+	# be printed while the shim is still alive.
+	_require_proc()
+	kill_helper = _extract_kill_helper(_script_text())
+	with tempfile.TemporaryDirectory(prefix="reviewer-kill-grandchild-") as td:
+		tmp = Path(td)
+		grandchild_pid_file = tmp / "grandchild.pid"
+		grandchild = (
+			"import os, signal, sys, time\n"
+			"signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+			"open(sys.argv[1], 'w').write(str(os.getpid()))\n"
+			"time.sleep(60)\n"
+		)
+		script = (
+			"set -euo pipefail\n"
+			f"{kill_helper}\n"
+			'"${STALL_GUARD_PATH}" --phase review_run_reviewers --stdout-file "${WORK_DIR}/out" --stderr-file "${WORK_DIR}/err" '
+			'--activity-file "${WORK_DIR}/hb" --status-file "${WORK_DIR}/status" '
+			'-- bash -c \'python3 -c "$1" "$2"; echo shim-done\' shim "${GRANDCHILD_PY}" "${GRANDCHILD_PID_FILE}" < /dev/null &\n'
+			"wrapper=$!\n"
+			'for _ in $(seq 1 100); do [ -s "${GRANDCHILD_PID_FILE}" ] && break; sleep 0.1; done\n'
+			'_reviewer_kill_pid "${wrapper}"\n'
+			'wait "${wrapper}" 2>/dev/null || true\n'
+		)
+		env = os.environ.copy()
+		env.pop("CODEX_RUN_BUDGET_START_EPOCH", None)
+		env.pop("CODEX_RUN_BUDGET_SOFT_DEADLINE_EPOCH", None)
+		env.update(
+			{
+				"PYTHONDONTWRITEBYTECODE": "1",
+				"STALL_GUARD_PATH": str(STALL_GUARD),
+				"WORK_DIR": str(tmp),
+				"GRANDCHILD_PY": grandchild,
+				"GRANDCHILD_PID_FILE": str(grandchild_pid_file),
+				"CODEX_HEARTBEAT_ENABLED": "1",
+				"CODEX_HEARTBEAT_INTERVAL_SECS": "30",
+				"CODEX_HEARTBEAT_SLOT_LABEL": SAFE_NAME,
+				"CODEX_STALL_GUARD_ENABLED": "false",
+				"CODEX_STALL_HEARTBEAT_DIR": str(tmp / "heartbeats"),
+			}
+		)
+		proc = subprocess.run(["bash", "-c", script], cwd=str(tmp), env=env, capture_output=True, text=True, timeout=60, check=False)
+		assert proc.returncode == 0, proc.stderr
+		assert grandchild_pid_file.is_file(), proc.stderr
+		grandchild_pid = int(grandchild_pid_file.read_text(encoding="utf-8"))
+		alive = True
+		for _ in range(50):
+			try:
+				status = Path(f"/proc/{grandchild_pid}/status").read_text(encoding="utf-8")
+			except OSError:
+				alive = False
+				break
+			if re.search(r"^State:\s+Z", status, re.MULTILINE):
+				alive = False
+				break
+			time.sleep(0.1)
+		if alive:
+			try:
+				os.kill(grandchild_pid, 9)
+			except OSError:
+				pass
+		assert not alive, "the TERM-ignoring grandchild survived _reviewer_kill_pid"
+		signal_lines = [line for line in proc.stderr.splitlines() if line.startswith("RUNNER_RESOURCE_SNAPSHOT: ") and " reason=signal signum=15" in line]
+		assert len(signal_lines) == 1, proc.stderr
+		assert heal.valid_runner_resource_snapshot(signal_lines[0]) == signal_lines[0], signal_lines[0]
 
 
 def test_tree_rss_fails_open_on_bad_or_gone_pid() -> None:

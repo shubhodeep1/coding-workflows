@@ -4678,13 +4678,49 @@ execute_reviewer_attempt() {
   codex_pid_file="$(mktemp /tmp/codex_pid_reviewer.XXXXXX)"
   wd_reason_file="$(mktemp /tmp/reviewer_wd_reason.XXXXXX)"
 
+  # Issue #10660: signal the wrapper (stall guard / heartbeat) first, so it
+  # prints its `reason=signal` RUNNER_RESOURCE_SNAPSHOT while the reviewer tree
+  # is still alive (slot tag intact) and forwards TERM to the child's whole
+  # process group. The wrapper starts its child with start_new_session=True and
+  # the `bash -c` shim runs opencode without exec, so opencode is a grandchild
+  # in that group: once the shim is gone the wrapper stops forwarding, and
+  # `pkill -P` never reaches it. The child's group is therefore read before any
+  # signal and KILLed after the grace, but only when the child led its own
+  # group and that group is not ours (the no-wrapper fallback shares the job's
+  # group). The group lookup reads /proc/<pid>/stat; when it cannot, the group
+  # KILL is skipped and the legacy pkill/kill steps still run (fail open).
   _reviewer_kill_pid()
   {
     local target_pid="${1:-}"
+    local reviewer_kill_children="" reviewer_kill_child="" reviewer_kill_stat=""
+    local reviewer_kill_own_pgid="" reviewer_kill_fields="" reviewer_kill_pgids=""
     [ -n "${target_pid}" ] || return 0
-    pkill -TERM -P "${target_pid}" 2>/dev/null || true
+    if [[ "${target_pid}" =~ ^[0-9]{1,10}$ ]]; then
+      reviewer_kill_children="$(cat "/proc/${target_pid}/task/${target_pid}/children" 2>/dev/null || true)"
+      if [ -z "${reviewer_kill_children}" ] && command -v pgrep >/dev/null 2>&1; then
+        reviewer_kill_children="$(pgrep -P "${target_pid}" 2>/dev/null || true)"
+      fi
+      reviewer_kill_stat="$(cat "/proc/$$/stat" 2>/dev/null || true)"
+      reviewer_kill_fields="${reviewer_kill_stat##*) }"
+      reviewer_kill_own_pgid="$(printf '%s\n' "${reviewer_kill_fields}" | awk '{ print $3 }')"
+      for reviewer_kill_child in ${reviewer_kill_children}; do
+        [[ "${reviewer_kill_child}" =~ ^[0-9]{1,10}$ ]] || continue
+        reviewer_kill_stat="$(cat "/proc/${reviewer_kill_child}/stat" 2>/dev/null || true)"
+        [ -n "${reviewer_kill_stat}" ] || continue
+        reviewer_kill_fields="${reviewer_kill_stat##*) }"
+        if [ "$(printf '%s\n' "${reviewer_kill_fields}" | awk '{ print $3 }')" = "${reviewer_kill_child}" ] \
+          && [[ "${reviewer_kill_own_pgid}" =~ ^[0-9]+$ ]] && [ "${reviewer_kill_own_pgid}" != "${reviewer_kill_child}" ]; then
+          reviewer_kill_pgids="${reviewer_kill_pgids} ${reviewer_kill_child}"
+        fi
+      done
+    fi
     kill -TERM "${target_pid}" 2>/dev/null || true
-    sleep 5
+    sleep 1
+    pkill -TERM -P "${target_pid}" 2>/dev/null || true
+    sleep 4
+    for reviewer_kill_child in ${reviewer_kill_pgids}; do
+      kill -KILL -- "-${reviewer_kill_child}" 2>/dev/null || true
+    done
     pkill -KILL -P "${target_pid}" 2>/dev/null || true
     kill -KILL "${target_pid}" 2>/dev/null || true
   }
