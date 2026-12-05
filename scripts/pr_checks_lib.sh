@@ -4112,16 +4112,13 @@ _pr_probe_repo_init()
 	return 0
 }
 
-_pr_merge_tree_probe()
+# 0 when merge-tree probes can run here (issue #10664: extracted from
+# _pr_merge_tree_probe so a caller can fetch into the probe repository
+# before probing). The first call decides once per process: a merge-tree
+# self-test in the cwd checkout, else the private probe repository outside a
+# checkout, else no.
+_pr_merge_tree_probe_ready()
 {
-	local own_sha="$1" other_sha="$2" probe_sha probe_out="" probe_rc=0
-	local -a probe_missing=() probe_depth=()
-	_PR_PROBE_RESULT="unknown"
-	_PR_PROBE_PATHS=""
-	_PR_PROBE_TREE=""
-	if ! [[ "${own_sha}" =~ ^[0-9a-f]{40}$ && "${other_sha}" =~ ^[0-9a-f]{40}$ ]]; then
-		return 0
-	fi
 	if [ -z "${_PR_GIT_PROBE_OK}" ]; then
 		if git merge-tree --write-tree --name-only --no-messages HEAD HEAD >/dev/null 2>&1; then
 			_PR_GIT_PROBE_OK="yes"
@@ -4132,7 +4129,20 @@ _pr_merge_tree_probe()
 			_PR_GIT_PROBE_OK="no"
 		fi
 	fi
-	[ "${_PR_GIT_PROBE_OK}" = "yes" ] || return 0
+	[ "${_PR_GIT_PROBE_OK}" = "yes" ]
+}
+
+_pr_merge_tree_probe()
+{
+	local own_sha="$1" other_sha="$2" probe_sha probe_out="" probe_rc=0
+	local -a probe_missing=() probe_depth=()
+	_PR_PROBE_RESULT="unknown"
+	_PR_PROBE_PATHS=""
+	_PR_PROBE_TREE=""
+	if ! [[ "${own_sha}" =~ ^[0-9a-f]{40}$ && "${other_sha}" =~ ^[0-9a-f]{40}$ ]]; then
+		return 0
+	fi
+	_pr_merge_tree_probe_ready || return 0
 	for probe_sha in "${own_sha}" "${other_sha}"; do
 		if ! _pr_mt_git cat-file -e "${probe_sha}^{commit}" 2>/dev/null; then
 			[ "${_PR_PROBE_FETCHED_SHA[${probe_sha}]:-}" = "failed" ] && return 0
@@ -5664,6 +5674,156 @@ _claude_live_copy_premerge_hold()
 	return "${ch_rc}"
 }
 
+# --- Merge-mode soft probe: holder's current head and base drift (#10664) ---
+#
+# On 2026-12-04 holder #10631 waited holder_shares_paths on #10252 for 49
+# minutes although they shared only README.md (soft): the probe merged
+# #10631's head with #10252's row head from acquisition, whose older base
+# made merge-tree combine three hard paths that `main` had changed since
+# and only #10252 edits. These helpers make the soft probe use the holder's
+# current head and drop such base-drift paths. No REST or GraphQL call:
+# each holder costs at most one git fetch of refs/pull/<n>/head per process,
+# each base one fetch of its tip, both through _pr_mt_git_fetch (token as an
+# extraheader, never argv). Scratch refs live under refs/merge-lease-probe/
+# only for the call and are deleted after reading.
+
+# Fetch depth rule of _pr_merge_tree_probe: --depth=200 in the private
+# probe repository or an already-shallow checkout, else full.
+_merge_lease_probe_depth_args()
+{
+	_MERGE_LEASE_PROBE_DEPTH_ARGS=()
+	if [ -n "${_PR_PROBE_GIT_DIR}" ] || [ "$(git rev-parse --is-shallow-repository 2>/dev/null || true)" = "true" ]; then
+		_MERGE_LEASE_PROBE_DEPTH_ARGS=(--depth=200)
+	fi
+}
+
+# `_merge_lease_probe_fetch_ref <src_ref> <scratch_ref>`: fetch one ref from
+# origin into a scratch ref, print nothing, set _MERGE_LEASE_PROBE_FETCHED_SHA
+# to its commit (40-hex) or empty, and delete the scratch ref.
+_merge_lease_probe_fetch_ref()
+{
+	local probe_src="$1" probe_dst="$2" probe_got=""
+	_MERGE_LEASE_PROBE_FETCHED_SHA=""
+	_merge_lease_probe_depth_args
+	if _pr_mt_git_fetch 120 --no-tags --quiet --no-write-fetch-head \
+		${_MERGE_LEASE_PROBE_DEPTH_ARGS[@]+"${_MERGE_LEASE_PROBE_DEPTH_ARGS[@]}"} \
+		origin "+${probe_src}:${probe_dst}" >/dev/null 2>&1; then
+		probe_got="$(_pr_mt_git rev-parse --verify --quiet "${probe_dst}^{commit}" 2>/dev/null || true)"
+	fi
+	_pr_mt_git update-ref -d "${probe_dst}" >/dev/null 2>&1 || true
+	[[ "${probe_got}" =~ ^[0-9a-f]{40}$ ]] && _MERGE_LEASE_PROBE_FETCHED_SHA="${probe_got}"
+	return 0
+}
+
+# `_merge_lease_holder_current_head <holder_pr> <row_head>`: sets
+# _MERGE_LEASE_HOLDER_HEAD_RESULT to the holder's current PR head
+# (refs/pull/<n>/head), or to <row_head> when the number is not a positive
+# integer, no probe can run, or the fetch fails, times out or gives no
+# 40-hex commit (fail open: today's row-head behaviour). Cached per holder
+# and row head per process, failures included, so a refreshed lease row
+# head starts a new fetch. A global, not stdout: a command
+# substitution would lose the cache and the probe repository.
+declare -gA _MERGE_LEASE_HOLDER_HEAD_CACHE=()
+_MERGE_LEASE_HOLDER_HEAD_RESULT=""
+_merge_lease_holder_current_head()
+{
+	local head_pr="${1:-}" head_row="${2:-}" head_cached head_key
+	_MERGE_LEASE_HOLDER_HEAD_RESULT="${head_row}"
+	[[ "${head_pr}" =~ ^[1-9][0-9]*$ ]] || return 0
+	head_key="${head_pr}:${head_row}"
+	head_cached="${_MERGE_LEASE_HOLDER_HEAD_CACHE[${head_key}]:-}"
+	if [ -z "${head_cached}" ]; then
+		_pr_merge_tree_probe_ready || return 0
+		_merge_lease_probe_fetch_ref "refs/pull/${head_pr}/head" "refs/merge-lease-probe/holder-${head_pr}"
+		head_cached="${_MERGE_LEASE_PROBE_FETCHED_SHA:-failed}"
+		_MERGE_LEASE_HOLDER_HEAD_CACHE[${head_key}]="${head_cached}"
+	fi
+	[[ "${head_cached}" =~ ^[0-9a-f]{40}$ ]] && _MERGE_LEASE_HOLDER_HEAD_RESULT="${head_cached}"
+	return 0
+}
+
+# `_merge_lease_base_tip <base>`: sets _MERGE_LEASE_BASE_TIP_RESULT to the
+# base branch tip fetched from origin, or empty (the drift filter then
+# cannot decide and drops nothing: fail closed). Cached per base per process.
+declare -gA _MERGE_LEASE_BASE_TIP_CACHE=()
+_MERGE_LEASE_BASE_TIP_RESULT=""
+_merge_lease_base_tip()
+{
+	local tip_base="${1:-}" tip_cached
+	_MERGE_LEASE_BASE_TIP_RESULT=""
+	[ -n "${tip_base}" ] && [[ "${tip_base}" != -* ]] || return 0
+	_merge_lease_valid_base "${tip_base}" || return 0
+	git check-ref-format "refs/heads/${tip_base}" >/dev/null 2>&1 || return 0
+	tip_cached="${_MERGE_LEASE_BASE_TIP_CACHE[${tip_base}]:-}"
+	if [ -z "${tip_cached}" ]; then
+		_pr_merge_tree_probe_ready || return 0
+		_merge_lease_probe_fetch_ref "refs/heads/${tip_base}" "refs/merge-lease-probe/base/${tip_base}"
+		tip_cached="${_MERGE_LEASE_PROBE_FETCHED_SHA:-failed}"
+		_MERGE_LEASE_BASE_TIP_CACHE[${tip_base}]="${tip_cached}"
+	fi
+	[[ "${tip_cached}" =~ ^[0-9a-f]{40}$ ]] && _MERGE_LEASE_BASE_TIP_RESULT="${tip_cached}"
+	return 0
+}
+
+# `_merge_lease_drift_filter <base_sha> <holder_sha> <own_paths>`: run right
+# after _pr_soft_merge_tree_probe left `unknown` with hard combined paths.
+# A clean merge of <base_sha> with <holder_sha> that combines the same path
+# shows the combination comes from base drift, not from the caller's PR:
+# such a path is dropped unless <own_paths> (the caller's live file list)
+# lists it and its merged blob in the own-versus-holder tree equals its
+# merged blob in the base-versus-holder tree. A path only the own-versus-
+# holder merge combines (the rename guard) is never dropped; nor is one
+# whose blobs differ, because the caller's change also reached it (for
+# example a soft path the holder renamed to a hard path that `main` and the
+# caller both edited). When nothing is left the result becomes `none`. The
+# base probe failing, conflicting, or a diff-tree or blob read failing
+# drops nothing. Adds the dropped count to MERGE_LEASE_SOFT_DRIFT only when
+# the result becomes `none`, so the log counts only drops that decided the
+# outcome. Always returns 0.
+MERGE_LEASE_SOFT_DRIFT=0
+_merge_lease_drift_filter()
+{
+	local drift_base="$1" drift_holder="$2" drift_own="$3"
+	local drift_saved_result="${_PR_PROBE_RESULT}" drift_saved_paths="${_PR_PROBE_PATHS}"
+	local drift_saved_tree="${_PR_PROBE_TREE}" drift_saved_hard="${_PR_PROBE_HARD_COMBINED}"
+	local drift_from_base="" drift_from_holder="" drift_set="" drift_p drift_kept="" drift_dropped=0 drift_ok=0
+	local drift_base_tree="" drift_own_blob drift_base_blob
+	_pr_merge_tree_probe "${drift_base}" "${drift_holder}"
+	if [ "${_PR_PROBE_RESULT}" = "none" ] && [[ "${_PR_PROBE_TREE}" =~ ^[0-9a-f]{40}$ ]] \
+		&& drift_from_base="$(_pr_mt_git diff-tree -r --no-renames --name-only "${drift_base}" "${_PR_PROBE_TREE}" 2>/dev/null)" \
+		&& drift_from_holder="$(_pr_mt_git diff-tree -r --no-renames --name-only "${drift_holder}" "${_PR_PROBE_TREE}" 2>/dev/null)"; then
+		drift_ok=1
+		drift_base_tree="${_PR_PROBE_TREE}"
+		if [ -n "${drift_from_base}" ] && [ -n "${drift_from_holder}" ]; then
+			drift_set="$(grep -Fx -f <(printf '%s\n' "${drift_from_base}") <(printf '%s\n' "${drift_from_holder}") | sort -u || true)"
+		fi
+	fi
+	_PR_PROBE_RESULT="${drift_saved_result}"
+	_PR_PROBE_PATHS="${drift_saved_paths}"
+	_PR_PROBE_TREE="${drift_saved_tree}"
+	_PR_PROBE_HARD_COMBINED="${drift_saved_hard}"
+	[ "${drift_ok}" = 1 ] && [ -n "${drift_set}" ] || return 0
+	while IFS= read -r drift_p; do
+		[ -n "${drift_p}" ] || continue
+		if printf '%s\n' "${drift_set}" | grep -Fxq -e "${drift_p}" \
+			&& ! printf '%s\n' "${drift_own}" | grep -Fxq -e "${drift_p}"; then
+			drift_own_blob="$(_pr_mt_git rev-parse -q --verify "${drift_saved_tree}:${drift_p}" 2>/dev/null || true)"
+			drift_base_blob="$(_pr_mt_git rev-parse -q --verify "${drift_base_tree}:${drift_p}" 2>/dev/null || true)"
+			if [[ "${drift_own_blob}" =~ ^[0-9a-f]{40}$ ]] && [ "${drift_own_blob}" = "${drift_base_blob}" ]; then
+				drift_dropped=$((drift_dropped + 1))
+				continue
+			fi
+		fi
+		drift_kept+="${drift_p}"$'\n'
+	done <<< "${drift_saved_hard}"
+	_PR_PROBE_HARD_COMBINED="${drift_kept%$'\n'}"
+	[ -z "${_PR_PROBE_HARD_COMBINED}" ] || return 0
+	_PR_PROBE_RESULT="none"
+	[[ "${MERGE_LEASE_SOFT_DRIFT:-0}" =~ ^[0-9]+$ ]] || MERGE_LEASE_SOFT_DRIFT=0
+	MERGE_LEASE_SOFT_DRIFT=$(( ${MERGE_LEASE_SOFT_DRIFT:-0} + drift_dropped ))
+	return 0
+}
+
 # 0 when the two newline lists share a path (`*` shares every path).
 # Optional <own_head> <holder_head> (Phase 4, Refs #9781): when every shared
 # path is in the soft class (MERGE_LEASE_SOFT_PATHS) and both heads are full
@@ -5672,10 +5832,19 @@ _claude_live_copy_premerge_hold()
 # (comma-separated). Any shared hard path, or a probe that cannot decide
 # (including a clean merge that combines content in a non-soft path, see
 # _pr_soft_merge_tree_probe), returns 0. With two arguments, or the class off, the check is as before.
+# Optional <holder_pr> <base> (issue #10664; the merge-mode lease call sites
+# only): argument 2 must then be the caller's own live file list. Only where
+# the soft probe runs, the probe uses the holder's current PR head
+# (_merge_lease_holder_current_head; the row head when it cannot be read),
+# and hard paths the probe combines only because <base> moved past the
+# holder's base are dropped (_merge_lease_drift_filter). With four
+# arguments the check is as before and fetches nothing.
 _merge_lease_paths_intersect()
 {
 	local lease_left="$1" lease_right="$2"
 	local lease_own_head="${3:-}" lease_holder_head="${4:-}" lease_shared="" lease_soft_entries=""
+	local lease_holder_pr="${5:-}" lease_drift_base="${6:-}" lease_drift_on=0
+	[ "$#" -ge 6 ] && lease_drift_on=1
 	[ "${lease_left}" = "*" ] && return 0
 	[ "${lease_right}" = "*" ] && return 0
 	[ -n "${lease_left}" ] && [ -n "${lease_right}" ] || return 1
@@ -5696,7 +5865,18 @@ _merge_lease_paths_intersect()
 	_merge_lease_split_soft "${lease_shared}"
 	[ -z "${_MERGE_LEASE_HARD_LIST}" ] || return 0
 	[[ "${lease_own_head}" =~ ^[0-9a-f]{40}$ && "${lease_holder_head}" =~ ^[0-9a-f]{40}$ ]] || return 0
+	if [ "${lease_drift_on}" = 1 ]; then
+		_merge_lease_holder_current_head "${lease_holder_pr}" "${lease_holder_head}"
+		lease_holder_head="${_MERGE_LEASE_HOLDER_HEAD_RESULT}"
+	fi
 	_pr_soft_merge_tree_probe "${lease_own_head}" "${lease_holder_head}"
+	if [ "${lease_drift_on}" = 1 ] && [ "${_PR_PROBE_RESULT}" = "unknown" ] && [ -n "${_PR_PROBE_HARD_COMBINED}" ] \
+		&& [[ "${_PR_PROBE_TREE}" =~ ^[0-9a-f]{40}$ ]]; then
+		_merge_lease_base_tip "${lease_drift_base}"
+		if [[ "${_MERGE_LEASE_BASE_TIP_RESULT}" =~ ^[0-9a-f]{40}$ ]]; then
+			_merge_lease_drift_filter "${_MERGE_LEASE_BASE_TIP_RESULT}" "${lease_holder_head}" "${lease_right}"
+		fi
+	fi
 	if [ "${_PR_PROBE_RESULT}" = "none" ]; then
 		MERGE_LEASE_SOFT_SHARED="$(printf '%s' "${_MERGE_LEASE_SOFT_LIST}" | paste -sd, -)"
 		return 1
@@ -6612,7 +6792,15 @@ _merge_lease_log()
 	if [[ "${MERGE_LEASE_HOLDER_COUNT:-0}" =~ ^[0-9]+$ ]] && [ "${MERGE_LEASE_HOLDER_COUNT:-0}" -gt 1 ]; then
 		lease_log_holders=" holders=${MERGE_LEASE_HOLDER_COUNT}"
 	fi
-	echo "MERGE_LEASE pr=${1:-?} base=${2:-?} mode=${3:-?} outcome=${4:-?} reason=${5:-?} holder=${MERGE_LEASE_PR:--} blocker=${MERGE_LEASE_BLOCKER:--}${lease_log_holders}"
+	# Issue #10664: ` soft_drift=<n>` (merge mode, n > 0 only) counts hard
+	# paths the soft probe dropped as base drift; otherwise the line is unchanged.
+	# Proceed lines only: the counter spans every holder checked in one gate
+	# call, so on a wait line it would describe an earlier holder, not the blocker.
+	local lease_log_drift=""
+	if [ "${3:-}" = "merge" ] && [ "${4:-}" = "proceed" ] && [[ "${MERGE_LEASE_SOFT_DRIFT:-0}" =~ ^[0-9]+$ ]] && [ "${MERGE_LEASE_SOFT_DRIFT:-0}" -gt 0 ]; then
+		lease_log_drift=" soft_drift=${MERGE_LEASE_SOFT_DRIFT}"
+	fi
+	echo "MERGE_LEASE pr=${1:-?} base=${2:-?} mode=${3:-?} outcome=${4:-?} reason=${5:-?} holder=${MERGE_LEASE_PR:--} blocker=${MERGE_LEASE_BLOCKER:--}${lease_log_holders}${lease_log_drift}"
 }
 
 # Metric kill switch: MERGE_LEASE_METRICS_ENABLED (default true; true/1/yes/on).
@@ -6740,7 +6928,7 @@ _merge_lease_gate_multi()
 					[ -n "${gm_own_paths}" ] || break
 				fi
 				MERGE_LEASE_SOFT_SHARED=""
-				if _merge_lease_paths_intersect "$(_merge_lease_holder_paths "${gm_h}")" "${gm_own_paths}" "${gm_head}" "${gm_h_head}"; then
+				if _merge_lease_paths_intersect "$(_merge_lease_holder_paths "${gm_h}")" "${gm_own_paths}" "${gm_head}" "${gm_h_head}" "${gm_h}" "${gm_base}"; then
 					MERGE_LEASE_BLOCKER="${gm_h}"
 					MERGE_LEASE_SOFT_SHARED=""
 					# No wait label here: this PR is still a holder, and the
@@ -6778,7 +6966,7 @@ _merge_lease_gate_multi()
 				fi
 			fi
 			MERGE_LEASE_SOFT_SHARED=""
-			if _merge_lease_paths_intersect "${gm_hpaths}" "${gm_own_paths:-*}" "${gm_head}" "${gm_h_head}"; then
+			if _merge_lease_paths_intersect "${gm_hpaths}" "${gm_own_paths:-*}" "${gm_head}" "${gm_h_head}" "${gm_h}" "${gm_base}"; then
 				MERGE_LEASE_BLOCKER="${gm_h}"
 				MERGE_LEASE_SOFT_SHARED=""
 				_merge_lease_gate_multi_wait "${gm_pr}" "${gm_base}" merge holder_shares_paths "${gm_h}"
@@ -6981,6 +7169,7 @@ _merge_lease_gate()
 	MERGE_LEASE_REASON=""
 	MERGE_LEASE_BLOCKER=""
 	MERGE_LEASE_SOFT_SHARED=""
+	MERGE_LEASE_SOFT_DRIFT=0
 	if ! _merge_lease_enabled; then
 		MERGE_LEASE_OUTCOME="disabled"
 		return 0
@@ -7048,7 +7237,7 @@ _merge_lease_gate()
 					fi
 				fi
 				MERGE_LEASE_SOFT_SHARED=""
-				if ! _merge_lease_paths_intersect "${MERGE_LEASE_PATHS}" "${lease_own_paths:-*}" "${lease_head}" "${MERGE_LEASE_HEAD:-}"; then
+				if ! _merge_lease_paths_intersect "${MERGE_LEASE_PATHS}" "${lease_own_paths:-*}" "${lease_head}" "${MERGE_LEASE_HEAD:-}" "${MERGE_LEASE_PR}" "${lease_base}"; then
 					MERGE_LEASE_OUTCOME="no_overlap"
 					MERGE_LEASE_REASON="no_shared_paths_with_holder"
 					# Phase 4 (Refs #9781): cleared only by a clean merge-tree
