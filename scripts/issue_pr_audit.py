@@ -747,9 +747,12 @@ def waste_signals(item: dict[str, Any], detail: dict[str, Any] | None, peers: li
 		signals.append("many_review_rounds")
 	closers = [event.get("closer") for event in events if event.get("type") == "ClosedEvent"]
 	closed_by_pr = any(closer == "PullRequest" for closer in closers)
+	# AUD-004: sweep-closed ai:merged children and validated tracking issues are delivered, not noop (#10722).
+	noop_delivered_issue = "ai:merged" in labels or {"ai:orchestrator-tracking", "ai:validated"} <= labels
 	if item["is_pr"] and detail.get("changed_files") == 0:
 		signals.append("noop")
-	elif not item["is_pr"] and closed and automation and item.get("state_reason") == "completed" and not closed_by_pr:
+	elif not item["is_pr"] and closed and automation and item.get("state_reason") == "completed" and not closed_by_pr \
+		and not noop_delivered_issue:
 		signals.append("noop")
 	if not item["is_pr"] and closed and automation and created and closed_at and (closed_at - created) <= dt.timedelta(minutes=30) and not closed_by_pr:
 		signals.append("fast_close")
