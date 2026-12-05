@@ -1564,7 +1564,14 @@ print(oldest)
 ' "${TRIAGE_DEDUP_GATE_SCRIPT}" "${triage_hold_comments}" "${FP}" 2>/dev/null || true)"
 	fi
 	if [ -n "${triage_hold_existing}" ]; then
-		triage_hold_age="$(python3 -I -B "${TRIAGE_DEDUP_GATE_SCRIPT}" held-age --first-held-at "${triage_hold_existing}" 2>/dev/null || echo expired)"
+		triage_hold_age="$(python3 -I -B "${TRIAGE_DEDUP_GATE_SCRIPT}" held-age --first-held-at "${triage_hold_existing}" 2>/dev/null)" || true
+		if [ "${triage_hold_age}" != "active" ] && [ "${triage_hold_age}" != "expired" ]; then
+			# The age could not be read: create (fail open), without claiming a
+			# full-length hold in the note.
+			TRIAGE_DEDUP_GATE_OUTCOME="hold_age_failed"
+			TRIAGE_DEDUP_GATE_NOTE="$(_triage_dedup_gate_unchecked_note 0)"
+			return 1
+		fi
 		if [ "${triage_hold_age}" != "active" ]; then
 			TRIAGE_DEDUP_GATE_DECISION="create_hold_expired"
 			TRIAGE_DEDUP_GATE_OUTCOME="hold_expired"
@@ -1577,7 +1584,7 @@ print(oldest)
 	triage_hold_now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 	if ! python3 -I -B -c '
 import importlib.util, sys
-gate_path, key, held_at, title, body_path, label, max_hours, out_path = sys.argv[1:9]
+gate_path, key, held_at, title, body_path, label, max_hours, out_path, failing_sha = sys.argv[1:10]
 spec = importlib.util.spec_from_file_location("triage_issue_dedup_gate", gate_path)
 module = importlib.util.module_from_spec(spec)
 sys.modules["triage_issue_dedup_gate"] = module
@@ -1593,10 +1600,14 @@ if title_len + len(module._b64(body)) > limit:
 marker = module.pending_marker("check_triage", key, held_at, title, body, label)
 text = ("Check-failure triage is held for the duplicate-issue gate (`issue-dedup-gate:pending:v1`); "
 	f"the poller retries it for up to {max_hours}h, then opens the issue unchecked.\n\n{marker}\n")
+# The SHA the check failed on, so the poller retry compares fixes against it
+# rather than a head pushed during the hold (the pending marker has no field).
+if len(failing_sha) == 40 and all(char in "0123456789abcdef" for char in failing_sha):
+	text += f"<!-- issue-dedup-gate:failing-sha:v1 sha={failing_sha} -->\n"
 with open(out_path, "w", encoding="utf-8") as handle:
 	handle.write(text)
 ' "${TRIAGE_DEDUP_GATE_SCRIPT}" "${FP}" "${triage_hold_now}" "${triage_hold_title}" "${triage_hold_body}" "${TRIAGE_LABEL}" \
-		"${triage_hold_max}" "${triage_hold_file}" 2>/dev/null; then
+		"${triage_hold_max}" "${triage_hold_file}" "${TRIAGE_DEDUP_GATE_FAILING_SHA:-}" 2>/dev/null; then
 		return 1
 	fi
 	if ! (export GH_TOKEN="${CHECK_TRIAGE_JOB_TOKEN}"; gh_retry gh api "repos/${REPO}/issues/${PR_NUMBER}/comments" -F body=@"${triage_hold_file}") >/dev/null 2>&1; then

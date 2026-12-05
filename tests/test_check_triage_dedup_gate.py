@@ -19,7 +19,6 @@ import os
 import shutil
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 import pytest
@@ -97,6 +96,8 @@ if method == "POST" and path.endswith("/comments"):
 	sys.exit(0)
 match = re.fullmatch(r"repos/[^/]+/[^/]+/issues/([0-9]+)/comments", path)
 if match:
+	if os.environ.get("STUB_GH_COMMENTS_FAIL") == match.group(1):
+		sys.exit(1)
 	comments = os.path.join(work, f"comments_{match.group(1)}.ndjson")
 	if os.path.exists(comments):
 		sys.stdout.write(open(comments, encoding="utf-8").read())
@@ -313,6 +314,8 @@ def test_hold_writes_pending_marker_with_job_token(sandbox: Path) -> None:
 	assert marker["title"] == TITLE
 	assert marker["body"].startswith(f"<!-- check-failure-triage:fp={FP} -->\n")
 	assert "issue-dedup-gate:pending:v1" in posted[0]["body"].split("<!--", 1)[0]
+	# The failing SHA rides next to the marker for the poller retry.
+	assert f"<!-- issue-dedup-gate:failing-sha:v1 sha={HEAD_SHA} -->" in posted[0]["body"]
 
 
 def test_hold_without_job_token_creates_with_unchecked_note(sandbox: Path) -> None:
@@ -729,3 +732,28 @@ def test_tick_commit_target_comments_on_the_held_pr(sandbox: Path) -> None:
 	assert [item["path"] for item in posted] == ["repos/owner/repo/issues/5/comments"]
 	assert "https://github.com/owner/repo/commit/abcdef1234567" in posted[0]["body"]
 	assert _deletes(sandbox) == ["repos/owner/repo/issues/comments/95"]
+
+
+# --- review fixes: stored failing SHA, occurrence read failure ---------------
+
+
+def test_tick_uses_the_stored_failing_sha_without_a_pulls_read(sandbox: Path) -> None:
+	key, stored_sha = "a" * 64, "1" * 40
+	comment = json.loads(_marker_comment(97, key, _iso(1)))
+	comment["body"] += f"\n<!-- issue-dedup-gate:failing-sha:v1 sha={stored_sha} -->\n"
+	_write(sandbox / "gh" / "comments_5.ndjson", json.dumps(comment) + "\n")
+	_write(sandbox / "gate_control.json", json.dumps({"decision": "hold"}))
+	proc = _run_tick(sandbox, [5], STUB_GH_HEAD_SHA="2" * 40)
+	assert f"key={key} pr=5 decision=hold outcome=held" in proc.stdout, proc.stdout + proc.stderr
+	assert [candidate["failing_sha"] for candidate in _gate_calls(sandbox)[0]["candidates"]] == [stored_sha]
+	assert not any("/pulls/" in " ".join(entry["argv"]) for entry in _gh_log(sandbox))
+
+
+def test_tick_occurrence_read_failure_keeps_the_marker(sandbox: Path) -> None:
+	key = "a" * 64
+	_write(sandbox / "gh" / "comments_5.ndjson", _marker_comment(99, key, _iso(1)))
+	_write(sandbox / "gate_control.json", json.dumps({"decision": "comment_existing", "target_url": "https://github.com/owner/repo/issues/42"}))
+	proc = _run_tick(sandbox, [5], STUB_GH_COMMENTS_FAIL="42")
+	assert f"key={key} pr=5 decision=comment_existing outcome=occurrence_read_failed" in proc.stdout, proc.stdout + proc.stderr
+	assert _posted(sandbox) == []
+	assert _deletes(sandbox) == []
