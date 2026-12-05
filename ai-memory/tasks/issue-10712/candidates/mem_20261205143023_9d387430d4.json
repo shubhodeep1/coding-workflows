@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: How may the sweep confirm that a repair run died on infrastructure, given that \"no new per-PR call\" and \"check the runner-loss annotations\" cannot both hold?\nChoices:\nA) Find the newest repair run created after the failed final CI in the existing round-cap listing (no new listing). Then, only for an approved PR whose final CI failed and whose repair run ended `cancelled` or `failure`, make one jobs GET and a few annotation GETs, reusing `runner_loss_message` from `scripts/ci_cancelled_rerun.py`. The extra calls are explained in a \u00a714 comment above them. (RECOMMENDED)\nB) Use the conclusion alone. Any `cancelled` or `failure` repair run counts as infrastructure, with no annotation reads. This makes no extra calls, but genuine repair failures are also retried, up to the per-head limit.\nC) Allow no new calls at all. Rely only on the existing `review-round-infra-failed` artifact markers. These cover only credential and pool refusals, so the #10702 runner loss would still be skipped.\nQ2: How should the sweep detect the `failure_class=memory_limit` signal? It appears only in job logs, and since #10660 a memory kill no longer ends the run.\nChoices:\nA) Drop it. Only the runner-loss and shutdown annotations (\"The hosted runner lost communication\u2026\", \"The runner has received a shutdown signal\") count. The #10702 runner shutdown (exit 143) still qualifies. (RECOMMENDED)\nB) Also download the candidate run's job logs and search them for `REVIEWER_ATTEMPT_RESULT \u2026 failure_class=memory_limit`. That is one log download per candidate. **Note:** this does not work with Q1:C, which allows no new calls; choosing both will need another round of clarification.\nC) Treat a `memory_limit` attempt as infrastructure only when the run also ended `cancelled` or `failure`, using the conclusion alone. This makes no log read. **Note:** it behaves like Q1:B for that case.\nQ3: How should the new sweep retry work alongside the existing `review-runner-lost` re-run (#10458), which re-runs the failed jobs of the same review runs?\nChoices:\nA) Add the sweep path as the issue describes. Re-run attempts of a repair run (`run_attempt > 1`, whichever tool made them) count against `SWEEP_FINAL_CI_REPAIR_INFRA_RETRIES` for that head. The sweep still skips while any attempt is running, so the two tools never double up on one head. (RECOMMENDED)\nB) Leave the sweep unchanged. Instead, extend `review-runner-lost` to also cover `cancelled` conclusions and approved heads whose final CI failed. This departs from the issue's \u00a718.E entry point.\nC) Add the sweep path with no link to `review-runner-lost`. Each tool keeps its own limit, so one head can get up to two plus one extra repair runs.",
+  "fingerprint": "42171e63fdd254a3f89a8e4652765e6f34a81cbe8c5462c4f8f9c6704012cbb5",
+  "lineage": {
+    "issue_number": 10712,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "47530531020",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47530531020",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261205143023_9d387430d4",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10712,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "47530531020"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #10712 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-05T14:30:23Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
