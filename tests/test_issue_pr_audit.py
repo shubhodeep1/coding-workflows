@@ -265,6 +265,12 @@ def test_nonactionable_followup_signal(body: str, pr: bool, expected: bool) -> N
 	assert ("nonactionable_followup" in ipa.waste_signals(item, {}, [], _settings())) is expected
 
 
+def test_nonactionable_followup_ignores_untrusted_author() -> None:
+	body = _followup_body("non-actionable")
+	outsider = _item(state="closed", state_reason="completed", closed_at=_iso(1), body=body, author="mallory", association="NONE")
+	assert "nonactionable_followup" not in ipa.waste_signals(outsider, {}, [], _settings())
+
+
 def test_duplicate_title_within_seven_days() -> None:
 	settings = _settings()
 	first = _item(number=1, title="Fix: the  Gate!", created_at=_iso(5))

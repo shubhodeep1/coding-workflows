@@ -754,8 +754,14 @@ def waste_signals(item: dict[str, Any], detail: dict[str, Any] | None, peers: li
 	if not item["is_pr"] and closed and automation and created and closed_at and (closed_at - created) <= dt.timedelta(minutes=30) and not closed_by_pr:
 		signals.append("fast_close")
 	# AUD-006: a review follow-up whose findings are all non-actionable (#10543, PR #10574).
+	# Coverage limit: normalize_item keeps only the first BODY_MAX * 2 characters
+	# and the marker is the body's last line, so a longer follow-up is not flagged
+	# (a false negative only: a surviving marker means nothing before it was cut).
+	# Only trusted authors count, so an outside user cannot copy the public marker;
+	# real follow-ups are filed under the pipeline PAT, whose author is trusted.
 	body_text = item.get("body") or ""
-	if not item["is_pr"] and UNREACHABLE_FOLLOWUP_MARKER in body_text:
+	trusted_body = is_trusted_author(item.get("author", ""), item.get("author_association", ""), settings.get("pipeline_login") or "")
+	if not item["is_pr"] and trusted_body and UNREACHABLE_FOLLOWUP_MARKER in body_text:
 		classes = [value.strip().lower() for value in CLASSIFICATION_LINE_RE.findall(body_text)]
 		if classes and all(value == "non-actionable" for value in classes):
 			signals.append("nonactionable_followup")
