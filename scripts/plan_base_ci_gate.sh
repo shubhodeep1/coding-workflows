@@ -1,0 +1,572 @@
+#!/usr/bin/env bash
+# scripts/plan_base_ci_gate.sh -- red-base plan auto-approval hold (Phase 2 of
+# docs/plans/stuck-backlog-prevention-plan.md, Refs #9421).
+#
+# Sourced by .github/workflows/plan.yml, step "Auto-approve clear plan"
+# (id: auto_approve), immediately before the `/approved [auto-approved-by-plan]`
+# post. While the default branch's newest decisive push CI run failed and a
+# trusted open ai:workflow-heal issue tracks that workflow on that branch, the
+# step holds the approval instead of starting an implement run whose PR would
+# inherit the red base.
+#
+# This file is a library: sourcing it only defines functions and changes no
+# `set` options. Executed directly, it prints a usage line and exits 2.
+#
+# Environment (each with a default here, as well as in the workflow env):
+#   RED_BASE_APPROVAL_HOLD_ENABLED  kill switch, default `true`. Unset, empty,
+#                                   true/1/yes/on keep it on; false/0/no/off turn
+#                                   it off; any other value turns it off with a
+#                                   ::warning::.
+#   RED_BASE_HOLD_WORKFLOWS         comma-separated workflow paths whose push runs
+#                                   decide "red", default `.github/workflows/ci.yml`
+#                                   (at most 5 valid entries).
+#
+# Fail mode: every read fails open (no hold, legacy behaviour). Only a failed
+# newest decisive push run that a trusted heal issue tracks holds.
+#
+# GitHub API cost (§14), only on an approval that is about to be posted: one
+# runs read per configured workflow; plus one heal-issues read only when a
+# workflow failed; plus one comments read and one post only when holding. No
+# retry loop beyond gh_retry.
+#
+# Log line (stable prefix RED_BASE_APPROVAL_HOLD):
+#   RED_BASE_APPROVAL_HOLD outcome=<held|pass|skipped> issue=<n> heal=<N|none>
+#     workflow=<path|none> run=<id|none> status=<red|green|pending|unknown> reason=<token>
+
+RED_BASE_HOLD_DEFAULT_WORKFLOWS=".github/workflows/ci.yml"
+RED_BASE_HOLD_MAX_WORKFLOWS=5
+
+# Calls `gh api` through the step's gh_retry/_safe_gh_jq when they exist.
+_red_base_hold_gh_api()
+{
+	if type gh_retry >/dev/null 2>&1 && type _safe_gh_jq >/dev/null 2>&1; then
+		gh_retry _safe_gh_jq "$@"
+	else
+		gh api "$@"
+	fi
+}
+
+# Calls `gh <args>` through the step's gh_retry when it exists (the comments
+# read with --paginate and the comment post, which _safe_gh_jq does not cover).
+_red_base_hold_gh()
+{
+	if type gh_retry >/dev/null 2>&1; then
+		gh_retry gh "$@"
+	else
+		gh "$@"
+	fi
+}
+
+# _red_base_hold_log <outcome> <issue>: prints the one RED_BASE_APPROVAL_HOLD
+# line from the RED_BASE_HOLD_* globals.
+_red_base_hold_log()
+{
+	local log_outcome="$1" log_issue="$2"
+	[[ "${log_issue}" =~ ^[1-9][0-9]{0,9}$ ]] || log_issue="none"
+	echo "RED_BASE_APPROVAL_HOLD outcome=${log_outcome} issue=${log_issue} heal=${RED_BASE_HOLD_HEAL:-none} workflow=${RED_BASE_HOLD_WORKFLOW:-none} run=${RED_BASE_HOLD_RUN_ID:-none} status=${RED_BASE_HOLD_STATUS:-unknown} reason=${RED_BASE_HOLD_REASON:-unknown}"
+}
+
+# _red_base_hold_flag_on: returns 0 when the kill switch is on.
+_red_base_hold_flag_on()
+{
+	local flag_value="${RED_BASE_APPROVAL_HOLD_ENABLED-true}"
+	flag_value="${flag_value#"${flag_value%%[![:space:]]*}"}"
+	flag_value="${flag_value%"${flag_value##*[![:space:]]}"}"
+	flag_value="$(printf '%s' "${flag_value}" | tr '[:upper:]' '[:lower:]')"
+	case "${flag_value}" in
+		''|true|1|yes|on) return 0 ;;
+		false|0|no|off) return 1 ;;
+		*)
+			echo "::warning::RED_BASE_APPROVAL_HOLD_ENABLED has an invalid value; treating the red-base approval hold as off."
+			return 1
+			;;
+	esac
+}
+
+# _red_base_hold_workflows: prints the valid, de-duplicated workflow paths from
+# RED_BASE_HOLD_WORKFLOWS, one per line, at most RED_BASE_HOLD_MAX_WORKFLOWS.
+_red_base_hold_workflows()
+{
+	local raw_list="${RED_BASE_HOLD_WORKFLOWS-}" entry="" kept_count=0 kept_seen=" "
+	local -a raw_entries=()
+	[ -n "${raw_list//[[:space:],]/}" ] || raw_list="${RED_BASE_HOLD_DEFAULT_WORKFLOWS}"
+	IFS=',' read -r -a raw_entries <<< "${raw_list}"
+	for entry in "${raw_entries[@]}"; do
+		entry="${entry#"${entry%%[![:space:]]*}"}"
+		entry="${entry%"${entry##*[![:space:]]}"}"
+		[ -n "${entry}" ] || continue
+		if ! [[ "${entry}" =~ ^\.github/workflows/[A-Za-z0-9_.-]{1,100}\.ya?ml$ ]] || [[ "${entry}" == *..* ]]; then
+			echo "::warning::RED_BASE_HOLD_WORKFLOWS: ignoring an entry that is not a .github/workflows/<file>.yml path." >&2
+			continue
+		fi
+		case "${kept_seen}" in
+			*" ${entry} "*)
+				echo "::warning::RED_BASE_HOLD_WORKFLOWS: ignoring duplicate entry ${entry}." >&2
+				continue
+				;;
+		esac
+		if [ "${kept_count}" -ge "${RED_BASE_HOLD_MAX_WORKFLOWS}" ]; then
+			echo "::warning::RED_BASE_HOLD_WORKFLOWS: ignoring ${entry}; at most ${RED_BASE_HOLD_MAX_WORKFLOWS} workflows are read." >&2
+			continue
+		fi
+		kept_seen="${kept_seen}${entry} "
+		kept_count=$((kept_count + 1))
+		printf '%s\n' "${entry}"
+	done
+}
+
+# red_base_approval_hold_check <repo> <default_branch> <issue_number> <labels_json> [heal_route]
+#
+# Sets RED_BASE_HOLD_STATUS, RED_BASE_HOLD_REASON, RED_BASE_HOLD_RED,
+# RED_BASE_HOLD_HEAL, RED_BASE_HOLD_WORKFLOW and RED_BASE_HOLD_RUN_ID, logs one
+# RED_BASE_APPROVAL_HOLD line, and returns 0 to hold or 1 not to hold. It never
+# exits, and no error makes it return 0.
+# shellcheck disable=SC2034 # the RED_BASE_HOLD_* globals are read by the caller.
+red_base_approval_hold_check()
+{
+	local hold_repo="${1-}" hold_branch="${2-}" hold_issue="${3-}" hold_labels="${4-[]}" hold_heal_route="${5-false}"
+	local workflow_path="" workflow_file="" branch_encoded="" runs_json="" run_state="" run_conclusion="" run_id=""
+	local any_unknown="false" any_pending="false" heal_listing="" heal_number="" heal_failed="false"
+	local -a hold_workflows=() failed_workflows=() failed_run_ids=()
+	local failed_index=0
+
+	RED_BASE_HOLD_STATUS="unknown"
+	RED_BASE_HOLD_REASON="unknown"
+	RED_BASE_HOLD_RED="false"
+	RED_BASE_HOLD_HEAL="none"
+	RED_BASE_HOLD_WORKFLOW="none"
+	RED_BASE_HOLD_RUN_ID="none"
+
+	if ! _red_base_hold_flag_on; then
+		RED_BASE_HOLD_REASON="disabled"
+		_red_base_hold_log skipped "${hold_issue}"
+		return 1
+	fi
+	if [ "${hold_heal_route}" = "true" ] \
+		|| printf '%s' "${hold_labels}" | jq -e 'type == "array" and any(.[]?; . == "ai:workflow-heal")' >/dev/null 2>&1; then
+		RED_BASE_HOLD_REASON="heal_issue_exempt"
+		_red_base_hold_log skipped "${hold_issue}"
+		return 1
+	fi
+	if ! [[ "${hold_repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] \
+		|| ! [[ "${hold_branch}" =~ ^[A-Za-z0-9._/-]{1,200}$ ]] || [[ "${hold_branch}" == *..* ]] \
+		|| ! [[ "${hold_issue}" =~ ^[1-9][0-9]{0,9}$ ]]; then
+		RED_BASE_HOLD_REASON="input_invalid"
+		_red_base_hold_log pass "${hold_issue}"
+		return 1
+	fi
+	mapfile -t hold_workflows < <(_red_base_hold_workflows)
+	if [ "${#hold_workflows[@]}" -eq 0 ]; then
+		RED_BASE_HOLD_REASON="no_workflows"
+		_red_base_hold_log pass "${hold_issue}"
+		return 1
+	fi
+
+	branch_encoded="${hold_branch//\//%2F}"
+	for workflow_path in "${hold_workflows[@]}"; do
+		workflow_file="${workflow_path##*/}"
+		run_state=""
+		# per_page=30 (one call either way): a burst of cancelled push runs must not
+		# push the newest success/failure off the page and read as "pending".
+		if runs_json="$(_red_base_hold_gh_api "repos/${hold_repo}/actions/workflows/${workflow_file}/runs?branch=${branch_encoded}&event=push&status=completed&per_page=30" 2>/dev/null)"; then
+			run_state="$(printf '%s' "${runs_json}" | jq -r '
+				if type != "object" or (.workflow_runs | type) != "array" then error("bad_listing") else . end
+				| [.workflow_runs[] | select(type == "object") | select((.conclusion // "") | IN("success", "failure"))]
+				| sort_by(.created_at // "") | last
+				| if . == null then "pending" else "\(.conclusion) \(.id // "" | tostring)" end' 2>/dev/null | tail -n1)" || run_state=""
+		fi
+		run_conclusion="${run_state%% *}"
+		case "${run_conclusion}" in
+			success) ;;
+			pending) any_pending="true" ;;
+			failure)
+				run_id="${run_state#* }"
+				[[ "${run_id}" =~ ^[1-9][0-9]{0,19}$ ]] || run_id="none"
+				failed_workflows+=("${workflow_path}")
+				failed_run_ids+=("${run_id}")
+				;;
+			*) any_unknown="true" ;;
+		esac
+	done
+
+	if [ "${#failed_workflows[@]}" -eq 0 ]; then
+		if [ "${any_unknown}" = "true" ]; then
+			RED_BASE_HOLD_STATUS="unknown"
+			RED_BASE_HOLD_REASON="runs_lookup_failed"
+		elif [ "${any_pending}" = "true" ]; then
+			RED_BASE_HOLD_STATUS="pending"
+			RED_BASE_HOLD_REASON="no_completed_run"
+		else
+			RED_BASE_HOLD_STATUS="green"
+			RED_BASE_HOLD_REASON="base_green"
+		fi
+		_red_base_hold_log pass "${hold_issue}"
+		return 1
+	fi
+
+	# The heal-issue match is the one triage_base_failure_heal_issue uses in
+	# scripts/check_failure_triage.sh (#9272), which cannot be sourced.
+	if ! heal_listing="$(_red_base_hold_gh_api -X GET "repos/${hold_repo}/issues" \
+		-f state=open -f labels=ai:workflow-heal -f sort=created -f direction=asc -F per_page=100 2>/dev/null)" \
+		|| ! printf '%s' "${heal_listing}" | jq -e 'type == "array"' >/dev/null 2>&1; then
+		heal_failed="true"
+	fi
+	if [ "${heal_failed}" = "true" ]; then
+		RED_BASE_HOLD_STATUS="unknown"
+		RED_BASE_HOLD_REASON="heal_lookup_failed"
+		RED_BASE_HOLD_WORKFLOW="${failed_workflows[0]}"
+		RED_BASE_HOLD_RUN_ID="${failed_run_ids[0]}"
+		_red_base_hold_log pass "${hold_issue}"
+		return 1
+	fi
+	for failed_index in "${!failed_workflows[@]}"; do
+		heal_number="$(printf '%s' "${heal_listing}" | jq -r \
+			--arg source "<!-- workflow-failure-heal:source=${hold_repo}#run -->" \
+			--arg workflow "<!-- workflow-failure-heal:workflow=${failed_workflows[${failed_index}]} -->" \
+			--arg target "- **Target branch:** \`${hold_branch}\`" '
+			[ .[]
+				| select(type == "object")
+				| select(.pull_request == null)
+				| select((.author_association // "") as $a | ["OWNER", "MEMBER", "COLLABORATOR"] | index($a))
+				| select(
+					([(.body // "" | tostring) | split("\n")[] | rtrimstr("\r")]) as $l
+					| ($l[3] // "") == $source
+					and ($l[0:7] | index($workflow)) != null
+					and ($l | index($target)) != null)
+				| .number ]
+			| first // empty' 2>/dev/null | tail -n1)" || heal_number=""
+		if [[ "${heal_number}" =~ ^[1-9][0-9]{0,9}$ ]]; then
+			RED_BASE_HOLD_STATUS="red"
+			RED_BASE_HOLD_REASON="base_ci_red"
+			RED_BASE_HOLD_RED="true"
+			RED_BASE_HOLD_HEAL="${heal_number}"
+			RED_BASE_HOLD_WORKFLOW="${failed_workflows[${failed_index}]}"
+			RED_BASE_HOLD_RUN_ID="${failed_run_ids[${failed_index}]}"
+			_red_base_hold_log held "${hold_issue}"
+			return 0
+		fi
+	done
+	RED_BASE_HOLD_STATUS="pending"
+	RED_BASE_HOLD_REASON="failure_untracked"
+	RED_BASE_HOLD_WORKFLOW="${failed_workflows[0]}"
+	RED_BASE_HOLD_RUN_ID="${failed_run_ids[0]}"
+	_red_base_hold_log pass "${hold_issue}"
+	return 1
+}
+
+# red_base_approval_hold_comment <repo> <issue_number> <default_branch>
+#
+# Posts one hold comment ending with `<!-- ai:red-base-approval-hold:v1 heal=<N> -->`
+# after a held red_base_approval_hold_check. Skips the post when a trusted
+# comment newer than the newest plan comment already carries the same marker;
+# a failed comments read posts anyway. A failed post only warns; a hold never
+# turns into an approval.
+red_base_approval_hold_comment()
+{
+	local comment_repo="${1-}" comment_issue="${2-}" comment_branch="${3-}"
+	local comment_heal="${RED_BASE_HOLD_HEAL:-none}" comment_workflow="${RED_BASE_HOLD_WORKFLOW:-none}" comment_run="${RED_BASE_HOLD_RUN_ID:-none}"
+	local comment_marker="" comments_json="" duplicate="false" hold_body="" run_line=""
+	if ! [[ "${comment_repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] \
+		|| ! [[ "${comment_issue}" =~ ^[1-9][0-9]{0,9}$ ]] \
+		|| ! [[ "${comment_branch}" =~ ^[A-Za-z0-9._/-]{1,200}$ ]] || [[ "${comment_branch}" == *..* ]] \
+		|| ! [[ "${comment_heal}" =~ ^[1-9][0-9]{0,9}$ ]] \
+		|| ! [[ "${comment_workflow}" =~ ^\.github/workflows/[A-Za-z0-9_.-]{1,100}\.ya?ml$ ]] || [[ "${comment_workflow}" == *..* ]]; then
+		echo "::warning::Red-base approval hold comment not posted for issue #${comment_issue//[^0-9]/}: invalid input."
+		return 1
+	fi
+	[[ "${comment_run}" =~ ^[1-9][0-9]{0,19}$ ]] || comment_run="none"
+	comment_marker="<!-- ai:red-base-approval-hold:v1 heal=${comment_heal} -->"
+	if comments_json="$(_red_base_hold_gh api --paginate "repos/${comment_repo}/issues/${comment_issue}/comments?per_page=100" 2>/dev/null | jq -s -c 'add // []' 2>/dev/null)"; then
+		duplicate="$(printf '%s' "${comments_json}" | jq -r --arg marker "${comment_marker}" '
+			def trusted: ((.user.login // "" | test("\\[bot\\]$")) or ((.author_association // "") | IN("OWNER", "MEMBER", "COLLABORATOR")));
+			def event_key: [(.created_at // ""), ((.id // .databaseId // 0) | tonumber? // 0)];
+			def is_plan: ((.body // "") | test("(^|\n)\\s*implementation\\s+plan\\b"; "i"));
+			(map(select(trusted and is_plan)) | max_by(event_key)) as $plan
+			| any(.[]; trusted and ((.body // "") | contains($marker))
+				and (if $plan == null then true else (event_key > ($plan | event_key)) end))' 2>/dev/null)" || duplicate="false"
+	else
+		echo "::warning::Could not read comments on issue #${comment_issue} to de-duplicate the red-base approval hold comment; posting it."
+	fi
+	if [ "${duplicate}" = "true" ]; then
+		echo "Red-base approval hold already reported for issue #${comment_issue}; not posting another comment."
+		return 0
+	fi
+	if [ "${comment_run}" != "none" ]; then
+		run_line="failed (run ${GITHUB_SERVER_URL:-https://github.com}/${comment_repo}/actions/runs/${comment_run})"
+	else
+		run_line="failed"
+	fi
+	hold_body="**Automatic approval held: CI on \`${comment_branch}\` is red.**"$'\n\n'
+	hold_body+="The plan is ready. The newest \`${comment_workflow}\` push run on \`${comment_branch}\` ${run_line}, and workflow-heal issue #${comment_heal} tracks it, so no automatic \`/approved\` was posted. A pull request started now would inherit the red base and fail CI."$'\n\n'
+	hold_body+="Stall recovery re-checks base CI before it approves, and a maintainer can reply \`/approved\` to start now. \`RED_BASE_APPROVAL_HOLD_ENABLED=false\` turns the hold off."$'\n\n'
+	hold_body+="${comment_marker}"
+	if ! _red_base_hold_gh api "repos/${comment_repo}/issues/${comment_issue}/comments" -f body="${hold_body}" >/dev/null 2>&1; then
+		echo "::warning::Could not post the red-base approval hold comment for issue #${comment_issue}."
+	fi
+	return 0
+}
+
+# ---------------------------------------------------------------------------
+# Pipeline work-in-progress cap (second check at the same two call sites).
+#
+# Nothing else limits how many pipeline pull requests are in review and CI at
+# once. Each one costs a reviewer panel, a security audit and a full CI run
+# per head, so a burst of approved plans saturates the account's runner pool
+# and every pull request then waits on every other one. While
+# PIPELINE_WIP_CAP or more issues are in flight, an automatic `/approved` is
+# held: the issue stays at ai:awaiting-approval and the poller's stall
+# recovery approves it on a later tick, once a slot is free. A human
+# `/approved` is never held.
+#
+# In flight = open pull requests whose head is `ai/issue-<N>` in this
+# repository, plus open issues labelled ai:implementing (an implement run that
+# has not opened its pull request yet). The issue being checked never counts
+# against itself, so a re-run of work that is already in flight is not held.
+#
+# Never held (they jump the queue): a heal issue for red default-branch CI
+# (label ai:workflow-heal plus a `<!-- workflow-failure-heal:red-main-group=`
+# header line), the heal route, and any issue carrying a label listed in
+# PIPELINE_WIP_CAP_EXEMPT_LABELS.
+#
+# Environment (each with a default here, as well as in the workflow env):
+#   PIPELINE_WIP_CAP                non-negative integer; 0 turns the cap off.
+#                                   Unset or empty: 5 in
+#                                   shubhodeep1/coding-workflows, 0 elsewhere.
+#                                   Any other value turns it off with a
+#                                   ::warning::.
+#   PIPELINE_WIP_CAP_EXEMPT_LABELS  comma-separated labels that are never
+#                                   held, default `ai:comprehensive-test-pending`.
+#
+# Fail mode: every read fails open (no hold).
+#
+# GitHub API cost (§14): one open-pulls read; plus one ai:implementing issues
+# read only when the pulls alone are under the cap; plus one comments read and
+# one post only when holding from plan.yml. The poller reads the in-flight set
+# once per process (PIPELINE_WIP_IN_FLIGHT_CACHE) and adds each issue it
+# approves, so one tick cannot hand the same free slot to several issues.
+#
+# Log line (stable prefix PIPELINE_WIP_CAP):
+#   PIPELINE_WIP_CAP outcome=<held|pass|skipped> issue=<n> in_flight=<n|unknown>
+#     cap=<n> reason=<token>
+
+PIPELINE_WIP_CAP_SOURCE_REPO="shubhodeep1/coding-workflows"
+PIPELINE_WIP_CAP_SOURCE_REPO_DEFAULT=5
+PIPELINE_WIP_CAP_DEFAULT_EXEMPT_LABELS="ai:comprehensive-test-pending"
+# Sorted JSON array of in-flight issue numbers, or empty when not read yet.
+PIPELINE_WIP_IN_FLIGHT_CACHE=""
+
+# _pipeline_wip_cap_log <outcome> <issue>: prints the one PIPELINE_WIP_CAP line
+# from the PIPELINE_WIP_HOLD_* globals.
+_pipeline_wip_cap_log()
+{
+	local wip_log_outcome="$1" wip_log_issue="$2"
+	[[ "${wip_log_issue}" =~ ^[1-9][0-9]{0,9}$ ]] || wip_log_issue="none"
+	echo "PIPELINE_WIP_CAP outcome=${wip_log_outcome} issue=${wip_log_issue} in_flight=${PIPELINE_WIP_HOLD_IN_FLIGHT:-unknown} cap=${PIPELINE_WIP_HOLD_CAP:-0} reason=${PIPELINE_WIP_HOLD_REASON:-unknown}"
+}
+
+# pipeline_wip_cap_value <repo>: prints the effective cap (0 = off).
+pipeline_wip_cap_value()
+{
+	local wip_value_repo="${1-}" wip_value_raw="${PIPELINE_WIP_CAP-}"
+	wip_value_raw="${wip_value_raw#"${wip_value_raw%%[![:space:]]*}"}"
+	wip_value_raw="${wip_value_raw%"${wip_value_raw##*[![:space:]]}"}"
+	if [ -z "${wip_value_raw}" ]; then
+		if [ "${wip_value_repo}" = "${PIPELINE_WIP_CAP_SOURCE_REPO}" ]; then
+			printf '%s\n' "${PIPELINE_WIP_CAP_SOURCE_REPO_DEFAULT}"
+		else
+			printf '0\n'
+		fi
+		return 0
+	fi
+	if [[ "${wip_value_raw}" =~ ^[0-9]{1,4}$ ]]; then
+		printf '%s\n' "$(( 10#${wip_value_raw} ))"
+		return 0
+	fi
+	echo "::warning::PIPELINE_WIP_CAP has an invalid value; treating the work-in-progress cap as off." >&2
+	printf '0\n'
+}
+
+# _pipeline_wip_cap_exempt <labels_json> <issue_body> <heal_route>: returns 0
+# when the issue is in a class that is never held.
+_pipeline_wip_cap_exempt()
+{
+	local wip_exempt_labels="${1-[]}" wip_exempt_body="${2-}" wip_exempt_heal_route="${3-false}"
+	local wip_exempt_list="${PIPELINE_WIP_CAP_EXEMPT_LABELS-}" wip_exempt_line=""
+	[ "${wip_exempt_heal_route}" != "true" ] || return 0
+	[ -n "${wip_exempt_list//[[:space:],]/}" ] || wip_exempt_list="${PIPELINE_WIP_CAP_DEFAULT_EXEMPT_LABELS}"
+	if printf '%s' "${wip_exempt_labels}" | jq -e --arg list "${wip_exempt_list}" '
+			($list | split(",") | map(gsub("^\\s+|\\s+$"; "")) | map(select(. != ""))) as $exempt
+			| type == "array" and any(.[]?; . as $l | ($l | type) == "string" and ($exempt | index($l)) != null)' >/dev/null 2>&1; then
+		return 0
+	fi
+	printf '%s' "${wip_exempt_labels}" | jq -e 'type == "array" and any(.[]?; . == "ai:workflow-heal")' >/dev/null 2>&1 || return 1
+	# Same rule as parse_red_main_group_marker in scripts/workflow_failure_heal.py:
+	# only the leading run of heal header lines is read.
+	while IFS= read -r wip_exempt_line || [ -n "${wip_exempt_line}" ]; do
+		wip_exempt_line="${wip_exempt_line%$'\r'}"
+		[[ "${wip_exempt_line}" == "<!-- workflow-failure-heal:"* ]] || break
+		if [[ "${wip_exempt_line}" =~ ^\<\!--\ workflow-failure-heal:red-main-group=[0-9a-f]+\ --\>$ ]]; then
+			return 0
+		fi
+	done <<< "${wip_exempt_body}"
+	return 1
+}
+
+# _pipeline_wip_cap_load_in_flight <repo> <cap>: fills
+# PIPELINE_WIP_IN_FLIGHT_CACHE (unless already set) and returns 0, or returns 1
+# when a read failed or the pulls listing may be truncated.
+_pipeline_wip_cap_load_in_flight()
+{
+	local wip_load_repo="$1" wip_load_cap="$2" wip_load_pulls="" wip_load_issues="" wip_load_set=""
+	[ -z "${PIPELINE_WIP_IN_FLIGHT_CACHE}" ] || return 0
+	if ! wip_load_pulls="$(_red_base_hold_gh_api "repos/${wip_load_repo}/pulls?state=open&per_page=100" 2>/dev/null)"; then
+		return 1
+	fi
+	wip_load_set="$(printf '%s' "${wip_load_pulls}" | jq -c --arg repo "${wip_load_repo}" '
+		if type != "array" then error("bad_listing") else . end
+		| if length >= 100 then error("truncated") else . end
+		| [.[] | select(type == "object")
+			| select(((.head.repo.full_name // "") | ascii_downcase) == ($repo | ascii_downcase))
+			| (.head.ref // "") | select(test("^ai/issue-[1-9][0-9]{0,9}$")) | sub("^ai/issue-"; "") | tonumber]
+		| unique' 2>/dev/null | tail -n1)" || wip_load_set=""
+	[ -n "${wip_load_set}" ] || return 1
+	if [ "$(printf '%s' "${wip_load_set}" | jq -r 'length' 2>/dev/null || echo 0)" -lt "${wip_load_cap}" ]; then
+		if ! wip_load_issues="$(_red_base_hold_gh_api -X GET "repos/${wip_load_repo}/issues" \
+			-f state=open -f labels=ai:implementing -F per_page=100 2>/dev/null)"; then
+			return 1
+		fi
+		wip_load_set="$(printf '%s' "${wip_load_issues}" | jq -c --argjson pulls "${wip_load_set}" '
+			if type != "array" then error("bad_listing") else . end
+			| ($pulls + [.[] | select(type == "object") | select(.pull_request == null) | .number | numbers]) | unique' 2>/dev/null | tail -n1)" || wip_load_set=""
+		[ -n "${wip_load_set}" ] || return 1
+	fi
+	PIPELINE_WIP_IN_FLIGHT_CACHE="${wip_load_set}"
+	return 0
+}
+
+# pipeline_wip_cap_hold_check <repo> <issue_number> <labels_json> [issue_body] [heal_route]
+#
+# Sets PIPELINE_WIP_HOLD_REASON, PIPELINE_WIP_HOLD_IN_FLIGHT and
+# PIPELINE_WIP_HOLD_CAP, logs one PIPELINE_WIP_CAP line, and returns 0 to hold
+# or 1 not to hold. It never exits, and no error makes it return 0. A pass
+# reserves nothing; the caller calls pipeline_wip_cap_note_start once the
+# approval is certain.
+# shellcheck disable=SC2034 # the PIPELINE_WIP_HOLD_* globals are read by the caller.
+pipeline_wip_cap_hold_check()
+{
+	local wip_repo="${1-}" wip_issue="${2-}" wip_labels="${3-[]}" wip_body="${4-}" wip_heal_route="${5-false}"
+	local wip_cap="" wip_others=""
+
+	PIPELINE_WIP_HOLD_REASON="unknown"
+	PIPELINE_WIP_HOLD_IN_FLIGHT="unknown"
+	PIPELINE_WIP_HOLD_CAP="0"
+
+	wip_cap="$(pipeline_wip_cap_value "${wip_repo}")"
+	[[ "${wip_cap}" =~ ^[0-9]+$ ]] || wip_cap="0"
+	PIPELINE_WIP_HOLD_CAP="${wip_cap}"
+	if [ "${wip_cap}" -eq 0 ]; then
+		PIPELINE_WIP_HOLD_REASON="disabled"
+		_pipeline_wip_cap_log skipped "${wip_issue}"
+		return 1
+	fi
+	if ! [[ "${wip_repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || ! [[ "${wip_issue}" =~ ^[1-9][0-9]{0,9}$ ]]; then
+		PIPELINE_WIP_HOLD_REASON="input_invalid"
+		_pipeline_wip_cap_log pass "${wip_issue}"
+		return 1
+	fi
+	if _pipeline_wip_cap_exempt "${wip_labels}" "${wip_body}" "${wip_heal_route}"; then
+		PIPELINE_WIP_HOLD_REASON="priority_exempt"
+		_pipeline_wip_cap_log skipped "${wip_issue}"
+		return 1
+	fi
+	if ! _pipeline_wip_cap_load_in_flight "${wip_repo}" "${wip_cap}"; then
+		PIPELINE_WIP_HOLD_REASON="in_flight_lookup_failed"
+		_pipeline_wip_cap_log pass "${wip_issue}"
+		return 1
+	fi
+	if printf '%s' "${PIPELINE_WIP_IN_FLIGHT_CACHE}" | jq -e --argjson n "${wip_issue}" 'index($n) != null' >/dev/null 2>&1; then
+		PIPELINE_WIP_HOLD_IN_FLIGHT="$(printf '%s' "${PIPELINE_WIP_IN_FLIGHT_CACHE}" | jq -r 'length' 2>/dev/null || echo unknown)"
+		PIPELINE_WIP_HOLD_REASON="already_in_flight"
+		_pipeline_wip_cap_log pass "${wip_issue}"
+		return 1
+	fi
+	wip_others="$(printf '%s' "${PIPELINE_WIP_IN_FLIGHT_CACHE}" | jq -r 'length' 2>/dev/null | tail -n1)" || wip_others=""
+	if ! [[ "${wip_others}" =~ ^[0-9]+$ ]]; then
+		PIPELINE_WIP_HOLD_REASON="in_flight_lookup_failed"
+		_pipeline_wip_cap_log pass "${wip_issue}"
+		return 1
+	fi
+	PIPELINE_WIP_HOLD_IN_FLIGHT="${wip_others}"
+	if [ "${wip_others}" -ge "${wip_cap}" ]; then
+		PIPELINE_WIP_HOLD_REASON="cap_reached"
+		_pipeline_wip_cap_log held "${wip_issue}"
+		return 0
+	fi
+	PIPELINE_WIP_HOLD_REASON="slot_free"
+	_pipeline_wip_cap_log pass "${wip_issue}"
+	return 1
+}
+
+# pipeline_wip_cap_note_start <issue_number>: adds an issue that is about to
+# be approved to PIPELINE_WIP_IN_FLIGHT_CACHE. No-op when the set was never
+# read (cap off, exempt issue, failed read). Always returns 0.
+pipeline_wip_cap_note_start()
+{
+	local wip_note_issue="${1-}" wip_note_set=""
+	[[ "${wip_note_issue}" =~ ^[1-9][0-9]{0,9}$ ]] || return 0
+	[ -n "${PIPELINE_WIP_IN_FLIGHT_CACHE}" ] || return 0
+	if wip_note_set="$(printf '%s' "${PIPELINE_WIP_IN_FLIGHT_CACHE}" | jq -c --argjson n "${wip_note_issue}" '(. + [$n]) | unique' 2>/dev/null)" \
+		&& [ -n "${wip_note_set}" ]; then
+		PIPELINE_WIP_IN_FLIGHT_CACHE="${wip_note_set}"
+	fi
+	return 0
+}
+
+# pipeline_wip_cap_hold_comment <repo> <issue_number>
+#
+# Posts one hold comment ending with `<!-- ai:pipeline-wip-cap-hold:v1 -->`
+# after a held pipeline_wip_cap_hold_check. Skips the post when a trusted
+# comment newer than the newest plan comment already carries the marker; a
+# failed comments read posts anyway. A failed post only warns; a hold never
+# turns into an approval.
+pipeline_wip_cap_hold_comment()
+{
+	local wip_comment_repo="${1-}" wip_comment_issue="${2-}"
+	local wip_comment_marker="<!-- ai:pipeline-wip-cap-hold:v1 -->" wip_comments_json="" wip_duplicate="false" wip_hold_body=""
+	local wip_comment_in_flight="${PIPELINE_WIP_HOLD_IN_FLIGHT:-unknown}" wip_comment_cap="${PIPELINE_WIP_HOLD_CAP:-0}"
+	if ! [[ "${wip_comment_repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] \
+		|| ! [[ "${wip_comment_issue}" =~ ^[1-9][0-9]{0,9}$ ]] \
+		|| ! [[ "${wip_comment_in_flight}" =~ ^[0-9]+$ ]] || ! [[ "${wip_comment_cap}" =~ ^[1-9][0-9]*$ ]]; then
+		echo "::warning::Work-in-progress cap hold comment not posted for issue #${wip_comment_issue//[^0-9]/}: invalid input."
+		return 1
+	fi
+	if wip_comments_json="$(_red_base_hold_gh api --paginate "repos/${wip_comment_repo}/issues/${wip_comment_issue}/comments?per_page=100" 2>/dev/null | jq -s -c 'add // []' 2>/dev/null)"; then
+		wip_duplicate="$(printf '%s' "${wip_comments_json}" | jq -r --arg marker "${wip_comment_marker}" '
+			def trusted: ((.user.login // "" | test("\\[bot\\]$")) or ((.author_association // "") | IN("OWNER", "MEMBER", "COLLABORATOR")));
+			def event_key: [(.created_at // ""), ((.id // .databaseId // 0) | tonumber? // 0)];
+			def is_plan: ((.body // "") | test("(^|\n)\\s*implementation\\s+plan\\b"; "i"));
+			(map(select(trusted and is_plan)) | max_by(event_key)) as $plan
+			| any(.[]; trusted and ((.body // "") | contains($marker))
+				and (if $plan == null then true else (event_key > ($plan | event_key)) end))' 2>/dev/null)" || wip_duplicate="false"
+	else
+		echo "::warning::Could not read comments on issue #${wip_comment_issue} to de-duplicate the work-in-progress cap hold comment; posting it."
+	fi
+	if [ "${wip_duplicate}" = "true" ]; then
+		echo "Work-in-progress cap hold already reported for issue #${wip_comment_issue}; not posting another comment."
+		return 0
+	fi
+	wip_hold_body="**Automatic approval held: ${wip_comment_in_flight} pipeline pull requests are already in review or CI (cap ${wip_comment_cap}).**"$'\n\n'
+	wip_hold_body+="The plan is ready. Each pull request in flight costs a reviewer panel, a security audit and a full CI run per head, so no automatic \`/approved\` was posted while the cap is reached."$'\n\n'
+	wip_hold_body+="Stall recovery re-checks the cap and approves once a slot is free, and a maintainer can reply \`/approved\` to start now. \`PIPELINE_WIP_CAP\` sets the cap; \`0\` turns it off."$'\n\n'
+	wip_hold_body+="${wip_comment_marker}"
+	if ! _red_base_hold_gh api "repos/${wip_comment_repo}/issues/${wip_comment_issue}/comments" -f body="${wip_hold_body}" >/dev/null 2>&1; then
+		echo "::warning::Could not post the work-in-progress cap hold comment for issue #${wip_comment_issue}."
+	fi
+	return 0
+}
+
+if [ "${BASH_SOURCE[0]}" = "${0}" ]; then
+	echo "usage: source scripts/plan_base_ci_gate.sh, then call red_base_approval_hold_check <repo> <default_branch> <issue_number> <labels_json> [heal_route]" >&2
+	echo "       or pipeline_wip_cap_hold_check <repo> <issue_number> <labels_json> [issue_body] [heal_route]" >&2
+	exit 2
+fi

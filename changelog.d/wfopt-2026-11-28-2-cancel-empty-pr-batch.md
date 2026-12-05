@@ -1,0 +1,2 @@
+<!-- changelog: fixed -->
+- **Scheduled closed-PR cleanup no longer sends an empty GraphQL query.** `cancel_on_pr_close.yml` now skips the PR-state lookup when no active run has PR linkage, and skips any 50-line batch that holds no numeric PR number. GitHub rejected the empty `repository{}` selection, so each tick cost five `gh_retry` attempts and logged a false "could not resolve PR-state batch 1" warning. A final input line without a trailing newline is now read too; non-empty inputs are otherwise unchanged (workflow-optimization-2026-11-28-2, R2). Refs #10291.
