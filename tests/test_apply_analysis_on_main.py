@@ -939,6 +939,10 @@ def _listed_docs(proc: subprocess.CompletedProcess[str]) -> list[str]:
 	raise AssertionError(proc.stdout + proc.stderr)
 
 
+# #10602: audit reports left the queue by default; these tests set the old
+# value of APPLY_ANALYSIS_DOC_GLOB_EXTRA explicitly, which still works.
+AUDIT_GLOB_ENV = {"APPLY_ANALYSIS_DOC_GLOB_EXTRA": "analysis/issue-pr-audit-*.md"}
+
 AUDIT_DOCS = [
 	"analysis/workflow-optimization-2026-11-20.md",
 	"analysis/workflow-optimization-2026-11-22.md",
@@ -950,7 +954,7 @@ AUDIT_DOCS = [
 
 def test_audit_reports_join_the_candidates_newest_first() -> None:
 	with tempfile.TemporaryDirectory() as tmp:
-		proc, final = _run(Path(tmp), {"open_tracking": []}, docs=AUDIT_DOCS, env={"APPLY_ANALYSIS_LIST_ONLY": "true", "APPLY_ANALYSIS_MAX_CANDIDATES": "5"})
+		proc, final = _run(Path(tmp), {"open_tracking": []}, docs=AUDIT_DOCS, env={"APPLY_ANALYSIS_LIST_ONLY": "true", "APPLY_ANALYSIS_MAX_CANDIDATES": "5", **AUDIT_GLOB_ENV})
 	assert proc.returncode == 0, proc.stderr
 	assert not final.get("dispatches")
 	# Same day: the -2 suffix first, then (no processing history) the
@@ -966,7 +970,7 @@ def test_audit_reports_join_the_candidates_newest_first() -> None:
 
 def test_same_day_tie_goes_to_the_stream_not_processed_last() -> None:
 	docs = ["analysis/workflow-optimization-2026-11-22.md", "analysis/issue-pr-audit-2026-11-22.md"]
-	env = {"APPLY_ANALYSIS_LIST_ONLY": "true", "APPLY_ANALYSIS_MAX_CANDIDATES": "5"}
+	env = {"APPLY_ANALYSIS_LIST_ONLY": "true", "APPLY_ANALYSIS_MAX_CANDIDATES": "5", **AUDIT_GLOB_ENV}
 	wla_last = "- analysis/issue-pr-audit-2026-11-01.md: applied\n- analysis/workflow-optimization-2026-11-02.md: applied\n"
 	audit_last = "- analysis/workflow-optimization-2026-11-02.md: applied\n- analysis/issue-pr-audit-2026-11-03.md: applied\n"
 	with tempfile.TemporaryDirectory() as tmp:
@@ -985,7 +989,7 @@ def test_extra_glob_none_restores_the_single_stream() -> None:
 
 def test_only_audit_reports_present_still_dispatch() -> None:
 	with tempfile.TemporaryDirectory() as tmp:
-		proc, final = _run(Path(tmp), {"open_tracking": []}, docs=["analysis/issue-pr-audit-2026-11-22.md"])
+		proc, final = _run(Path(tmp), {"open_tracking": []}, docs=["analysis/issue-pr-audit-2026-11-22.md"], env=AUDIT_GLOB_ENV)
 	assert proc.returncode == 0, proc.stderr + proc.stdout
 	assert "APPLY_ANALYSIS_DISPATCHED doc=analysis/issue-pr-audit-2026-11-22.md role=proving" in proc.stdout
 	assert len(final["dispatches"]) == 1
@@ -998,5 +1002,23 @@ def test_only_audit_reports_present_still_dispatch() -> None:
 def test_processed_audit_report_is_skipped() -> None:
 	docs = ["analysis/issue-pr-audit-2026-11-22.md", "analysis/issue-pr-audit-2026-11-21.md"]
 	with tempfile.TemporaryDirectory() as tmp:
-		proc, _ = _run(Path(tmp), {"open_tracking": []}, docs=docs, report="- issue-pr-audit-2026-11-22.md: applied\n", env={"APPLY_ANALYSIS_LIST_ONLY": "true"})
+		proc, _ = _run(Path(tmp), {"open_tracking": []}, docs=docs, report="- issue-pr-audit-2026-11-22.md: applied\n", env={"APPLY_ANALYSIS_LIST_ONLY": "true", **AUDIT_GLOB_ENV})
 	assert _listed_docs(proc) == ["analysis/issue-pr-audit-2026-11-21.md"]
+
+
+def test_audit_reports_are_not_listed_by_default() -> None:
+	"""#10602: audit fix plans are filed as ai:audit-fix issues, so the queue skips the reports."""
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final = _run(Path(tmp), {"open_tracking": []}, docs=AUDIT_DOCS, env={"APPLY_ANALYSIS_LIST_ONLY": "true", "APPLY_ANALYSIS_MAX_CANDIDATES": "5"})
+	assert proc.returncode == 0, proc.stderr
+	assert not final.get("dispatches")
+	assert _listed_docs(proc) == ["analysis/workflow-optimization-2026-11-22.md", "analysis/workflow-optimization-2026-11-20.md"]
+	with tempfile.TemporaryDirectory() as tmp:
+		proc, final = _run(Path(tmp), {"open_tracking": []}, docs=["analysis/issue-pr-audit-2026-11-22.md"])
+	assert "APPLY_ANALYSIS_SKIPPED reason=no_docs" in proc.stdout
+	assert not final.get("dispatches")
+
+
+def test_doc_glob_extra_default_is_none_in_the_helper() -> None:
+	text = (REPO_ROOT / "scripts" / "apply_analysis_on_main.sh").read_text(encoding="utf-8")
+	assert 'APPLY_ANALYSIS_DOC_GLOB_EXTRA="${APPLY_ANALYSIS_DOC_GLOB_EXTRA-none}"' in text

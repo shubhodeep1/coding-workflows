@@ -104,3 +104,43 @@ def test_cli_exit_codes_and_retry_notes(tmp_path: Path) -> None:
 def test_items_left_out_of_the_model_input_are_not_required() -> None:
 	digest = {"items": [{"display": FLAGGED, "deep": True}, {"display": "https://github.com/o/r/pull/77", "deep": True, "omitted": True}], "blocked": [{"display": BLOCKED, "new": True}, {"display": "private:ffff0000#9", "new": True, "omitted": True}]}
 	assert checker.check(_report(), digest)["valid"]
+
+
+def _with_actions(text: str, before: str = "## Metrics Appendix", body: str = f"- {BLOCKED} — report_only — in_progress — none — waiting") -> str:
+	return text.replace(before, f"## Actions\n{body}\n\n{before}", 1)
+
+
+def test_actions_section_is_optional_and_ordered() -> None:
+	assert checker.OPTIONAL_HEADINGS == ("Actions",) and "Actions" not in checker.REPORT_HEADINGS
+	without = checker.check(_report(), DIGEST)
+	assert without["valid"] and without["order_ok"]
+	result = checker.check(_with_actions(_report()), DIGEST)
+	assert result["valid"] and result["order_ok"], result
+	assert checker.summary_line(result).startswith("ISSUE_PR_AUDIT_REPORT_CHECK outcome=ok marker=true missing_headings=0 order_ok=true")
+	# Before Clean Items, after Metrics Appendix, or twice: order_ok=false.
+	for text in (
+		_with_actions(_report(), "## Clean Items"),
+		_report() + "\n## Actions\nnone\n",
+		_with_actions(_with_actions(_report())),
+	):
+		result = checker.check(text, DIGEST)
+		assert not result["valid"] and not result["order_ok"] and result["missing_headings"] == []
+
+
+def test_action_lines_do_not_count_as_mentions() -> None:
+	text = _with_actions(_report(**{"Unnecessary Items": "none"}), body=f"- {FLAGGED} — report_only — in_progress — none — x")
+	result = checker.check(text, DIGEST)
+	assert result["missing_refs"] == [FLAGGED] and not result["valid"]
+
+
+def test_actions_missing_retry_note_only_with_actionable_items() -> None:
+	assert checker.check(_report(), DIGEST)["actions_missing"] is False
+	digest = {"items": DIGEST["items"], "blocked": [{"display": BLOCKED, "new": True, "actionable": True}]}
+	result = checker.check(_report(), digest)
+	assert result["valid"] and result["actions_missing"] is True
+	assert "Add the `## Actions` section after `## Clean Items`" in checker.retry_notes(result)
+	assert checker.check(_with_actions(_report()), digest)["actions_missing"] is False
+	omitted = {"items": DIGEST["items"], "blocked": [{"display": BLOCKED, "new": True, "actionable": True, "omitted": True}]}
+	assert checker.check(_report(), omitted)["actions_missing"] is False
+	notes = checker.retry_notes(checker.check(_report(Observations=None), DIGEST))
+	assert "then the optional `## Actions`" in notes and "Add the `## Actions`" not in notes
