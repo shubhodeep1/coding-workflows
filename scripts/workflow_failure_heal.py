@@ -11894,7 +11894,10 @@ def heal_stale_decision(issue: Any, comments: Any, runs: Any, *, pipeline_login:
 	# default branch are a delta suite). When the page holds any scheduled
 	# run, the window must hold a green one: green delta runs alone do not
 	# show the full suite passing. Pages without one (consumers with no
-	# scheduled CI) keep the push-only rule.
+	# scheduled CI) keep the push-only rule. Issue #10704: a red scheduled
+	# run proven not-a-recurrence (the recorded failing jobs concluded
+	# `success` in it) also satisfies this rule; the guard below only checks
+	# that the window holds a scheduled run.
 	counted_events = CI_DEFAULT_BRANCH_RUN_EVENTS if workflow in CI_WORKFLOW_FILES else ("push",)
 	page_has_schedule = False
 	for run in runs["workflow_runs"]:
@@ -11946,12 +11949,20 @@ def heal_stale_decision(issue: Any, comments: Any, runs: Any, *, pipeline_login:
 		# first, and every unknown keeps the issue.
 		if not callable(run_jobs) or purpose != "counterfactual_hold" or len(window) < green_runs:
 			return done("keep", "run_not_green")
+		# The `no_full_run_in_window` guard below depends only on the window,
+		# so check it before any job-list read (§14); the reason stays
+		# today's `run_not_green` for a window that holds a red run.
+		if page_has_schedule and not any(run.get("event") == "schedule" for _, run in window):
+			return done("keep", "run_not_green")
 		proof = _heal_stale_prove_unrelated(issue, list(reversed(red_runs)), run_jobs, green_runs + 10)
 		result["unrelated_red"] = proof
 		result["unrelated_red_runs"] = len(red_runs) if proof == "proven" else 0
 		if proof != "proven":
 			return done("keep", "run_not_green")
 		unrelated_red_runs = len(red_runs)
+	# On a `no_recurrence_other_failure` close this counts every accepted
+	# window run, the proven red ones included (key kept for compatibility,
+	# CLAUDE.md §10); `unrelated_red_runs` says how many of them were red.
 	result["green_runs"] = len(window)
 	if len(window) < green_runs:
 		return done("keep", "too_few_green_runs")

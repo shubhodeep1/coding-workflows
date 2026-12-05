@@ -12592,6 +12592,40 @@ def test_heal_stale_unrelated_red_one_line_per_failed_job_of_the_recorded_run() 
 	assert _stale_decide(issue=issue, runs=runs, run_jobs=fake)["reason"] == "no_recurrence_other_failure"
 
 
+def test_heal_stale_unrelated_red_tracks_only_the_fingerprinted_step_of_the_recorded_run() -> None:
+	# Deliberate tradeoff (issue #10704): the intake fingerprints the issue by
+	# the run's first recorded step, so a second recorded job that failed at a
+	# different, known step is a different failure (its own fingerprint) and is
+	# not tracked. Widening to it would also track ci.yml's aggregate `lint` gate.
+	run_url = "https://github.com/owner/repo/actions/runs/3999"
+	second_line = f"- **Failed run:** {run_url} \u2014 workflow `CI`, step `Check parity`\n"
+	recorded = {"total_count": 3, "jobs": [_stale_step_job(_STALE_JOB, "failure", "Run tests", "failure"),
+		_stale_step_job("claude-parity", "failure", "Check parity", "failure"),
+		{"name": "tests-sandbox-python (plan)", "conclusion": "cancelled", "steps": [{"name": "Run tests", "conclusion": "cancelled"}]}]}
+	issue, runs, fake = _stale_unrelated_case(red=(2,), recorded=recorded)
+	issue = _stale_issue(body=issue["body"] + second_line)
+	assert heal.heal_stale_recorded_steps(issue) == {"3999": ["Run tests"]}
+	# A recorded `cancelled` job never failed, so it is not tracked either.
+	assert heal.heal_stale_failing_jobs([recorded], [["Run tests"]]) == [_STALE_JOB]
+	fake.docs["4002"] = {"total_count": 2, "jobs": [_stale_step_job(_STALE_JOB, "success", "Run tests", "success"),
+		_stale_step_job("claude-parity", "failure", "Check parity", "failure")]}
+	assert _stale_decide(issue=issue, runs=runs, run_jobs=fake)["reason"] == "no_recurrence_other_failure"
+	# The fingerprinted job failing again keeps the issue.
+	fake.docs["4002"]["jobs"][0] = _stale_step_job(_STALE_JOB, "failure", "Run tests", "failure")
+	assert _stale_decide(issue=issue, runs=runs, run_jobs=fake)["unrelated_red"] == "job_failed"
+
+
+def test_heal_stale_unrelated_red_reads_nothing_without_a_full_run_in_the_window() -> None:
+	# The page holds a scheduled run (before the anchor) but the window holds
+	# none: the issue is kept before any job-list read, with today's reason.
+	issue, runs, fake = _stale_unrelated_case(red=(3,), count=6)
+	runs["workflow_runs"][0]["event"] = "schedule"
+	runs["workflow_runs"][0]["created_at"] = "2025-12-31T00:00:00Z"
+	result = _stale_decide(issue=issue, runs=runs, run_jobs=fake)
+	assert result["decision"] == "keep" and result["reason"] == "run_not_green"
+	assert "unrelated_red" not in result and fake.calls == []
+
+
 def test_heal_stale_recorded_runs_fails_closed_without_a_terminator() -> None:
 	# Five recorded runs and no `---` / Classification line: over the cap, so none.
 	issue = _stale_issue(body=_stale_body(failed_runs=["3995", "3996", "3997", "3998", "3999"]))
