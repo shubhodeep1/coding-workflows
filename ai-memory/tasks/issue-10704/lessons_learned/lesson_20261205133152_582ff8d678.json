@@ -1,0 +1,19 @@
+{
+  "discovered_at": "2026-12-05T13:31:52Z",
+  "issue_number": 10704,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 003 as out-of-scope; anchor=scripts/workflow_failure_heal.py:11955-11955; cited_path=scripts/orchestrate_poll_process.sh; files_touched=.github/workflows/orchestrate_poll.yml, agents.d/ipa-2026-12-04-heal-stale-unrelated-red.md, changelog.d/ipa-2026-12-04-heal-stale-unrelated-red.md, scripts/workflow_failure_heal.py, tests/test_orchestrate_poll_process.py, tests/test_workflow_failure_heal.py.",
+  "phase": "review_autofix",
+  "pr_number": 10707,
+  "record_id": "lesson_20261205133152_582ff8d678",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "scripts/orchestrate_poll_process.sh",
+    "scripts/workflow_failure_heal.py",
+    ".github/workflows/orchestrate_poll.yml",
+    "agents.d/ipa-2026-12-04-heal-stale-unrelated-red.md",
+    "changelog.d/ipa-2026-12-04-heal-stale-unrelated-red.md",
+    "tests/test_orchestrate_poll_process.py",
+    "tests/test_workflow_failure_heal.py"
+  ]
+}
