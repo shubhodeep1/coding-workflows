@@ -85,6 +85,8 @@ if method == "DELETE":
 	if os.environ.get("STUB_GH_DELETE_FAIL"):
 		sys.exit(1)
 	sys.exit(0)
+if method == "PATCH" and os.environ.get("STUB_GH_PATCH_FAIL"):
+	sys.exit(1)
 if method == "POST" and path.endswith("/comments"):
 	if os.environ.get("STUB_GH_POST_FAIL"):
 		sys.exit(1)
@@ -801,9 +803,48 @@ def test_hold_with_active_marker_and_same_sha_makes_no_edit(sandbox: Path) -> No
 def test_tick_ignores_a_failing_sha_token_before_the_marker(sandbox: Path) -> None:
 	key, stray_sha = "a" * 64, "3" * 40
 	comment = json.loads(_marker_comment(98, key, _iso(1)))
-	comment["body"] = f"<!-- issue-dedup-gate:failing-sha:v1 sha={stray_sha} -->\n" + comment["body"]
+	# The real hold comment names the marker in its prose line first; a token
+	# between that prose and the marker must not be taken as the marker's.
+	prose = "Check-failure triage is held for the duplicate-issue gate (`issue-dedup-gate:pending:v1`); the poller retries it.\n"
+	comment["body"] = prose + f"<!-- issue-dedup-gate:failing-sha:v1 sha={stray_sha} -->\n" + comment["body"]
 	_write(sandbox / "gh" / "comments_5.ndjson", json.dumps(comment) + "\n")
 	_write(sandbox / "gate_control.json", json.dumps({"decision": "hold"}))
 	proc = _run_tick(sandbox, [5], STUB_GH_HEAD_SHA="4" * 40)
 	assert f"key={key} pr=5 decision=hold outcome=held" in proc.stdout, proc.stdout + proc.stderr
 	assert [candidate["failing_sha"] for candidate in _gate_calls(sandbox)[0]["candidates"]] == ["4" * 40]
+
+
+# --- review fixes: failed SHA edit fails open, newest SHA across PRs --------
+
+
+def test_hold_with_active_marker_and_failed_sha_edit_creates(sandbox: Path) -> None:
+	triage = Triage(sandbox)
+	_write(sandbox / "gate_control.json", json.dumps({"decision": "hold"}))
+	held = json.loads(_bot_marker_line(_iso(1)))
+	held.update(id=557, body=held["body"] + f"\n<!-- issue-dedup-gate:failing-sha:v1 sha={'a' * 40} -->\n")
+	_write(sandbox / "gh" / f"comments_{PR}.ndjson", json.dumps(held) + "\n")
+	triage.run("dedup-gate")
+	apply = triage.run("dedup-gate-apply", STUB_GH_PATCH_FAIL="1")
+	assert apply.returncode == 0, apply.stdout + apply.stderr
+	assert "dedup_gate_hold failing_sha=update_failed" in apply.stdout
+	assert "decision=create outcome=hold_write_failed" in apply.stdout
+	assert triage.body.read_text().endswith("\n- **Duplicate gate:** unavailable for 0h; opened unchecked.\n")
+	assert _posted(sandbox) == []
+
+
+def test_tick_shared_key_uses_the_newest_failing_sha_and_oldest_hold(sandbox: Path) -> None:
+	key, sha_old, sha_new = "a" * 64, "1" * 40, "2" * 40
+	held_old, held_new = _iso(3), _iso(1)
+	older = json.loads(_marker_comment(201, key, held_old))
+	older["body"] += f"\n<!-- issue-dedup-gate:failing-sha:v1 sha={sha_old} -->\n"
+	newer = json.loads(_marker_comment(202, key, held_new))
+	newer["body"] += f"\n<!-- issue-dedup-gate:failing-sha:v1 sha={sha_new} -->\n"
+	_write(sandbox / "gh" / "comments_5.ndjson", json.dumps(older) + "\n")
+	_write(sandbox / "gh" / "comments_6.ndjson", json.dumps(newer) + "\n")
+	_write(sandbox / "gate_control.json", json.dumps({"decision": "create"}))
+	proc = _run_tick(sandbox, [6, 5])
+	output = proc.stdout + proc.stderr
+	candidates = _gate_calls(sandbox)[0]["candidates"]
+	assert [(c["failing_sha"], c["first_held_at"]) for c in candidates] == [(sha_new, held_old)], output
+	assert f"key={key} pr=5 decision=create outcome=created" in output
+	assert sorted(_deletes(sandbox)) == ["repos/owner/repo/issues/comments/201", "repos/owner/repo/issues/comments/202"]

@@ -1595,12 +1595,17 @@ print(f"{oldest} {oldest_id}" if oldest else "")
 		# The check failed again during the hold: move the stored failing SHA
 		# to this failure (job token, the bot's own comment), so the poller
 		# does not compare a merged fix against the first held SHA. A failed
-		# edit keeps the hold with the older SHA.
+		# edit (for example a 404 after the poller settled and deleted the
+		# marker) leaves this failure neither held at its SHA nor filed:
+		# create, like every other hold that cannot be written.
 		if [[ "${triage_hold_existing_id:-}" =~ ^[1-9][0-9]*$ ]] && [ -s "${triage_hold_sha_file}" ]; then
 			if (export GH_TOKEN="${CHECK_TRIAGE_JOB_TOKEN}"; gh_retry gh api --method PATCH "repos/${REPO}/issues/comments/${triage_hold_existing_id}" -F body=@"${triage_hold_sha_file}") >/dev/null 2>&1; then
 				log "dedup_gate_hold failing_sha=updated pr=${PR_NUMBER} fp=${FP}"
 			else
 				log "dedup_gate_hold failing_sha=update_failed pr=${PR_NUMBER} fp=${FP}"
+				TRIAGE_DEDUP_GATE_OUTCOME="hold_write_failed"
+				TRIAGE_DEDUP_GATE_NOTE="$(_triage_dedup_gate_unchecked_note 0)"
+				return 1
 			fi
 		fi
 		return 0

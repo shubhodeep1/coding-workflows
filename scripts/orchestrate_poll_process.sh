@@ -46195,15 +46195,20 @@ for pr in prs:
 			# The SHA the check failed on, written next to the marker by the
 			# triage hold (same bot comment); absent on older markers.
 			# Only a token after the pending marker belongs to it.
-			sha_match = re.search(r"<!-- issue-dedup-gate:failing-sha:v1 sha=([0-9a-f]{40}) -->", body[body.find("issue-dedup-gate:pending:v1"):])
+			sha_match = re.search(r"<!-- issue-dedup-gate:failing-sha:v1 sha=([0-9a-f]{40}) -->", body[body.find("<!-- issue-dedup-gate:pending:v1 "):])
 			failing_sha = sha_match.group(1) if sha_match else ""
 			entry = by_key.get(marker["key"])
 			if entry is None:
-				by_key[marker["key"]] = {"pr": int(pr), "ids": [comment_id], "key": marker["key"], "first_held_at": marker["first_held_at"], "title": marker["title"], "body": marker["body"], "failing_sha": failing_sha}
+				by_key[marker["key"]] = {"pr": int(pr), "ids": [comment_id], "key": marker["key"], "first_held_at": marker["first_held_at"], "title": marker["title"], "body": marker["body"], "failing_sha": failing_sha, "sha_held_at": marker["first_held_at"] if failing_sha else ""}
 			else:
 				entry["ids"].append(comment_id)
+				# A base-keyed fingerprint is shared by every PR into the base:
+				# keep the oldest hold (expiry, pr) but the newest failing SHA, so
+				# a fix merged between two held PRs is judged against the newer one.
+				if failing_sha and marker["first_held_at"] >= entry["sha_held_at"]:
+					entry.update(failing_sha=failing_sha, sha_held_at=marker["first_held_at"])
 				if marker["first_held_at"] < entry["first_held_at"]:
-					entry.update(pr=int(pr), first_held_at=marker["first_held_at"], title=marker["title"], body=marker["body"], failing_sha=failing_sha)
+					entry.update(pr=int(pr), first_held_at=marker["first_held_at"], title=marker["title"], body=marker["body"])
 kept = []
 expired = 0
 now = time.time()
