@@ -1,0 +1,24 @@
+{
+  "discovered_at": "2026-12-05T09:23:44Z",
+  "issue_number": null,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 007 as out-of-scope; anchor=.github/ai/chatgpt_pool.json:1; cited_path=.github/ai/chatgpt_pool.json; files_touched=.github/workflows/opencode-live-smoke.yml, .github/workflows/review_autofix.yml, README.md, agents.md, changelog.d/review-panel-trim-astra.md, docs/codex-model-reference.md, scripts/codex_model_catalog.json, scripts/review_run_reviewers.sh, scripts/reviewer_failback_chains.json, tests/test_review_autofix_review_pipeline_contract.py, tests/test_review_pool_reviewer.py.",
+  "phase": "review_autofix",
+  "pr_number": 10708,
+  "record_id": "lesson_20261205092344_548ec4a040",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    ".github/ai/chatgpt_pool.json",
+    ".github/workflows/opencode-live-smoke.yml",
+    ".github/workflows/review_autofix.yml",
+    "README.md",
+    "agents.md",
+    "changelog.d/review-panel-trim-astra.md",
+    "docs/codex-model-reference.md",
+    "scripts/codex_model_catalog.json",
+    "scripts/review_run_reviewers.sh",
+    "scripts/reviewer_failback_chains.json",
+    "tests/test_review_autofix_review_pipeline_contract.py",
+    "tests/test_review_pool_reviewer.py"
+  ]
+}
