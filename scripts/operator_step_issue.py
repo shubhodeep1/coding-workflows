@@ -99,8 +99,9 @@ observe and every condition holds:
   judged by this rule alone, never by the step rules: one
   `repos/OWNER/REPO/issues/<n>` read (works for PRs too); met when the item
   is closed or carries none of ITEM_RESOLVED_GATE_LABELS. At most
-  MAX_ITEM_RESOLVED_READS item reads per run (`deferred`); a failed or
-  unreadable read is `check_failed`.
+  MAX_ITEM_RESOLVED_READS item reads per run (`deferred`), the window
+  rotated by UTC day when more items wait, so long-gated entries cannot
+  starve the rest; a failed or unreadable read is `check_failed`.
 
 A step that also names any other UPPER_SNAKE identifier or rotate, revoke,
 scope, expire or permission wording (or a secret/token/variable/setting-like
@@ -828,6 +829,8 @@ def tick(repo: str, stable_sha: str, repo_dir: str = ".", trusted_login: str | N
 	unverified = set(_unverified_entry_keys(comments, latest))
 	_log_unverified(number, sorted(unverified))
 	observe_cache: dict = {}
+	if observable:
+		observe_cache["item_turn"] = _item_resolved_turn(latest, unverified)
 	for key in sorted(latest):
 		body = str(latest[key].get("body") or "").replace("\r\n", "\n")
 		lines = [line.strip() for line in body.split("\n")]
@@ -1147,15 +1150,53 @@ def _check_credentials(repo: str, cache: dict, names: tuple[str, ...] | None = N
 	return "not_met"
 
 
+def _item_resolved_day_index() -> int:
+	"""UTC day ordinal that rotates the item_resolved read budget (#10717)."""
+	return dt.datetime.now(dt.timezone.utc).date().toordinal()
+
+
+def _item_resolved_turn(latest: dict, unverified: set) -> set[int] | None:
+	"""Item numbers that may be read this run for item_resolved (#10717).
+
+	Gate entries the tick would judge (unticked, verified, no source commit)
+	are taken in key order; when they name more than MAX_ITEM_RESOLVED_READS
+	items, the window of that many starts at an offset rotated by UTC day, so
+	entries whose items stay gated cannot take the whole budget every day.
+	None means every number is in turn (the cap alone applies).
+	"""
+	numbers: list[int] = []
+	for key in sorted(latest):
+		match = ITEM_RESOLVED_KEY_RE.match(key)
+		if not match or key in unverified:
+			continue
+		body = str(latest[key].get("body") or "").replace("\r\n", "\n")
+		lines = [line.strip() for line in body.split("\n")]
+		if any(DONE_RE.match(line) or DONE_HEAD_RE.match(line) or RESOLVED_RE.match(line) for line in lines):
+			continue
+		if len(lines) > 1 and SOURCE_SHA_RE.match(lines[1]):
+			continue
+		if not _unticked_step_blocks(body):
+			continue
+		number = int(match.group(2))
+		if number not in numbers:
+			numbers.append(number)
+	if len(numbers) <= MAX_ITEM_RESOLVED_READS:
+		return None
+	start = _item_resolved_day_index() % len(numbers)
+	return set((numbers[start:] + numbers[:start])[:MAX_ITEM_RESOLVED_READS])
+
+
 def _check_item_resolved(repo: str, number: int, cache: dict) -> str:
 	"""met | not_met | check_failed | deferred for an approve-/merge-<n> entry (#10717).
 
 	One issues read per number (it serves PRs too), cached for the run; at most
-	MAX_ITEM_RESOLVED_READS reads per run. Fails closed on any read error.
+	MAX_ITEM_RESOLVED_READS reads per run, limited to the numbers in
+	cache["item_turn"] when set (_item_resolved_turn). Fails closed on any read error.
 	"""
 	items = cache.setdefault("items", {})
 	if number not in items:
-		if len(items) >= MAX_ITEM_RESOLVED_READS:
+		turn = cache.get("item_turn")
+		if len(items) >= MAX_ITEM_RESOLVED_READS or (turn is not None and number not in turn):
 			return "deferred"
 		try:
 			items[number] = json.loads(_gh(["api", f"repos/{repo}/issues/{number}"]) or "{}")

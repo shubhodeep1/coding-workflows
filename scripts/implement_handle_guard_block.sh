@@ -391,9 +391,17 @@ if [ -n "${SVB_REASON:-}" ]; then
   fi
   # Issue #10717: the scope comment is posted and the latch is set; record
   # the human step on the operator-step tracker (fail-open).
+  # The remediation-no-code branch has no out-of-scope paths: its step is
+  # the decision its hint (SCOPE_REDISPATCH_HINT) asks for.
+  GATE_OP_SOURCE="Scope guard on #${ISSUE_NUMBER}"
+  GATE_OP_TITLE="Grant or approve the out-of-scope paths of #${ISSUE_NUMBER}"
+  if [ "${SVB_REASON}" = "remediation-no-code" ]; then
+    GATE_OP_SOURCE="Remediation no-code guard on #${ISSUE_NUMBER}"
+    GATE_OP_TITLE="Decide whether #${ISSUE_NUMBER} needs a code change"
+  fi
   guard_block_operator_step "approve-${ISSUE_NUMBER}" \
-    "Scope guard on #${ISSUE_NUMBER}" \
-    "Grant or approve the out-of-scope paths of #${ISSUE_NUMBER}" \
+    "${GATE_OP_SOURCE}" \
+    "${GATE_OP_TITLE}" \
     "${SCOPE_REDISPATCH_HINT}" || true
   # Preserve the non-zero exit — keep the job red and skip the
   # downstream push/PR steps, exactly like the destructive branch.

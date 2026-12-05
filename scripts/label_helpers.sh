@@ -358,6 +358,7 @@ set_issue_phase_label_resilient() {
 # - Fail-open: always returns 0 and never prints to stdout. One log line per
 #   call on stderr:
 #   GATE_OPERATOR_STEP key=<key|invalid> outcome=written|unchanged|disabled|failed [reason=...]
+#   (writer exit 3 with `posted: true` logs outcome=written reason=tracker_recheck_failed)
 #
 # GitHub API budget (§14): one `gh api user`, one tracker listing, one
 # paginated comment read and at most one comment post (none when the newest
@@ -436,9 +437,19 @@ gate_operator_step_upsert() {
 		fi
 		return 0
 	fi
-	local gos_error=""
+	local gos_error="" gos_rc_posted=""
 	gos_error="$(grep -m 1 '[^[:space:]]' "${gos_result_file}" 2>/dev/null | tr -d '\000-\037\177' | cut -c1-200 || true)"
+	if [ "${gos_rc}" -eq 3 ]; then
+		# Exit 3: the entry was posted, only the open-tracker re-check after
+		# the post (or its reopen) failed; the write itself landed.
+		gos_rc_posted="$(jq -r 'if type == "object" and .posted == true then "true" else "" end' "${gos_result_file}" 2>/dev/null || true)"
+	fi
 	rm -f "${gos_steps_file}" "${gos_result_file}"
+	if [ "${gos_rc_posted}" = "true" ]; then
+		echo "::warning::GATE_OPERATOR_STEP ${gos_key} was posted, but the tracker re-check after the post failed: ${gos_error:-no output}" >&2
+		echo "GATE_OPERATOR_STEP key=${gos_key} outcome=written reason=tracker_recheck_failed" >&2
+		return 0
+	fi
 	echo "::warning::GATE_OPERATOR_STEP upsert failed for ${gos_key} (rc=${gos_rc}): ${gos_error:-no output}" >&2
 	echo "GATE_OPERATOR_STEP key=${gos_key} outcome=failed reason=upsert_rc_${gos_rc}" >&2
 	return 0

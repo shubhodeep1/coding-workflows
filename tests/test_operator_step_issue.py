@@ -2059,3 +2059,24 @@ def test_operator_step_upsert_reports_posted(fake: FakeGitHub) -> None:
 	second = writer.upsert(REPO, "approve-71", "Plan hold on #71", [GATE_STEP])
 	assert second["posted"] is False and len(_posts(fake, number)) == 1
 	assert {k: v for k, v in second.items() if k != "posted"} == {k: v for k, v in first.items() if k != "posted"}
+
+
+def test_operator_step_daily_tick_item_resolved_rotates_the_read_window(daily: FakeGitHub, tmp_path: Path,
+		monkeypatch: pytest.MonkeyPatch) -> None:
+	# Entries whose items stay gated cannot take the whole read budget every
+	# day: the window of MAX_ITEM_RESOLVED_READS rotates by UTC day (#10717).
+	repo, _, stable, _ = _git_repo(tmp_path)
+	number = _tracker(daily)
+	items = list(range(101, 112))
+	for offset, item in enumerate(items):
+		_entry_comment(daily, number, 10 + offset, writer.render_entry(f"approve-{item}", f"Plan hold on #{item}", [GATE_STEP]))
+		_gate_item(daily, item, ["ai:awaiting-approval"])
+	monkeypatch.setattr(writer, "_item_resolved_day_index", lambda: 0)
+	first = writer.tick(REPO, stable, str(repo), BOT, observable=True)
+	assert first["skipped"] == {"not_met": 10, "deferred": 1}
+	assert _item_reads(daily, {111}) == []
+	daily.calls.clear()
+	monkeypatch.setattr(writer, "_item_resolved_day_index", lambda: 10)
+	second = writer.tick(REPO, stable, str(repo), BOT, observable=True)
+	assert second["skipped"] == {"not_met": 10, "deferred": 1}
+	assert len(_item_reads(daily, {111})) == 1 and _item_reads(daily, {110}) == []

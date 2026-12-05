@@ -28,7 +28,7 @@ WORKFLOWS = ROOT / ".github" / "workflows"
 ENV_LINE = "GATE_OPERATOR_STEP_ENABLED: ${{ vars.GATE_OPERATOR_STEP_ENABLED || 'true' }}"
 LOG_RE = re.compile(
 	r"^GATE_OPERATOR_STEP key=(?:(?:approve|merge)-[1-9][0-9]*|invalid) "
-	r"outcome=(?:written|unchanged|disabled|failed)(?: reason=(?:invalid_args|helper_missing|mktemp_failed|steps_build_failed|upsert_rc_[0-9]+))?$"
+	r"outcome=(?:written|unchanged|disabled|failed)(?: reason=(?:invalid_args|helper_missing|mktemp_failed|steps_build_failed|upsert_rc_[0-9]+|tracker_recheck_failed))?$"
 )
 
 STUB = r'''
@@ -44,6 +44,9 @@ with open(log, "a", encoding="utf-8") as handle:
 		"job_token": "AI_COMMENT_JOB_TOKEN" in os.environ,
 	}) + "\n")
 rc = int(os.environ.get("GOS_STUB_RC", "0"))
+if rc == 3:
+	print(json.dumps({"error": "tracker re-check failed: HTTP 502", "posted": True}))
+	sys.exit(rc)
 if rc:
 	print(json.dumps({"error": "gh api repos/o/r/issues failed: HTTP 502"}))
 	sys.exit(rc)
@@ -327,3 +330,61 @@ def test_kill_switch_in_the_calling_steps() -> None:
 	assert step.index(ENV_LINE) < step.index("        run: |")
 	poll = (WORKFLOWS / "orchestrate_poll.yml").read_text(encoding="utf-8")
 	assert poll.index("\nenv:\n") < poll.index("  " + ENV_LINE) < poll.index("\njobs:")
+
+
+def test_writer_rc3_after_post_is_written(tmp_path: Path) -> None:
+	# Exit 3 = entry posted, only the tracker re-check failed (#10717 review).
+	support = _stage(tmp_path)
+	result, calls = _run(tmp_path, support, CALL, {"GOS_STUB_RC": "3"})
+	assert len(calls) == 1 and "rc=0" in result.stdout
+	assert _logs(result) == ["GATE_OPERATOR_STEP key=approve-12 outcome=written reason=tracker_recheck_failed"]
+	assert "upsert failed" not in result.stderr
+
+
+def test_guard_handler_remediation_no_code_title() -> None:
+	text = GUARD_HANDLER.read_text(encoding="utf-8")
+	site = text.index('guard_block_operator_step "approve-${ISSUE_NUMBER}"')
+	branch = text.rindex('if [ "${SVB_REASON}" = "remediation-no-code" ]; then', 0, site)
+	assert 'Decide whether #${ISSUE_NUMBER} needs a code change' in text[branch:site]
+
+
+def test_plan_hold_instructions_follow_the_hold_reason() -> None:
+	text = (WORKFLOWS / "plan.yml").read_text(encoding="utf-8")
+	start = text.index("          automation_path_plan_hold() {")
+	body = text[start:text.index("\n          }\n", start)]
+	site = body[body.index("local gate_op_instructions"):body.index("gate_operator_step_upsert")]
+	assert "or grant the paths in `files_touched`" not in site
+	assert "plan_files_outside_files_touched)" in site and "heal_scope_plan_out_of_scope)" in site
+	assert "Do not edit the issue body" in site and "plan_gate_heal" in site
+	poller = POLLER.read_text(encoding="utf-8")
+	notify = poller[poller.index("_plan_auto_approval_hold_notify()\n{"):]
+	notify = notify[:notify.index("\n}\n")]
+	assert "or grant the paths in `files_touched`" not in notify
+	assert '"${reason}" = "plan_files_outside_files_touched"' in notify
+
+
+def _poller_helper_script() -> str:
+	text = POLLER.read_text(encoding="utf-8")
+	start = text.index("_opp_gate_operator_step_record()\n{")
+	return text[start:text.index("\n}\n", start) + 3]
+
+
+def test_poller_wrapper_refuses_missing_or_symlinked_helper(tmp_path: Path) -> None:
+	lib = tmp_path / "lib"
+	lib.mkdir()
+	real = tmp_path / "real_label_helpers.sh"
+	shutil.copy(LABEL_HELPERS, real)
+	(lib / "label_helpers.sh").symlink_to(real)
+	# A working-directory scripts/ copy is never used.
+	(tmp_path / "scripts").mkdir()
+	shutil.copy(LABEL_HELPERS, tmp_path / "scripts" / "label_helpers.sh")
+	(tmp_path / "scripts" / "operator_step_issue.py").write_text(STUB, encoding="utf-8")
+	for lib_dir in (str(lib), str(tmp_path / "absent")):
+		script = _poller_helper_script() + f"_OPP_LIB_DIR={lib_dir!r}\n" \
+			+ "_opp_gate_operator_step_record merge-9 s t i\necho rc=$?\n"
+		env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"), "HOME": str(tmp_path), "RUNNER_TEMP": str(tmp_path),
+			"GOS_STUB_LOG": str(tmp_path / "stub.log"), "GITHUB_REPOSITORY": "o/r"}
+		result = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, check=False, cwd=tmp_path)
+		assert "rc=0" in result.stdout
+		assert _logs(result) == ["GATE_OPERATOR_STEP key=merge-9 outcome=failed reason=helper_missing"]
+	assert not (tmp_path / "stub.log").exists()

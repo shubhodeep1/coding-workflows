@@ -250,9 +250,11 @@ case "${JUDGE_SKIP_REASON:-}" in
       # Subshell + || true: fail-open under this file's set -euo pipefail.
       RB_GATE_OP_DIR=""
       if [ -n "${SUPPORT_SCRIPTS_DIR:-}" ] && [ -f "${SUPPORT_SCRIPTS_DIR}/operator_step_issue.py" ] \
-        && [ ! -L "${SUPPORT_SCRIPTS_DIR}/operator_step_issue.py" ] && [ -f "${SUPPORT_SCRIPTS_DIR}/label_helpers.sh" ]; then
+        && [ ! -L "${SUPPORT_SCRIPTS_DIR}/operator_step_issue.py" ] && [ -f "${SUPPORT_SCRIPTS_DIR}/label_helpers.sh" ] \
+        && [ ! -L "${SUPPORT_SCRIPTS_DIR}/label_helpers.sh" ]; then
         RB_GATE_OP_DIR="${SUPPORT_SCRIPTS_DIR}"
       elif [ -n "${GITHUB_WORKSPACE:-}" ] && [ -f "${GITHUB_WORKSPACE}/.codex-workflow-src/scripts/label_helpers.sh" ] \
+        && [ ! -L "${GITHUB_WORKSPACE}/.codex-workflow-src/scripts/label_helpers.sh" ] \
         && [[ "${SCRIPT_REF:-}" =~ ^[0-9a-f]{40}$ ]] && [ "${REVIEW_SUPPORT_SOURCE_VERIFIED_SHA:-}" = "${SCRIPT_REF}" ] \
         && [ "$(env -u GIT_DIR -u GIT_WORK_TREE git -C "${GITHUB_WORKSPACE}/.codex-workflow-src" rev-parse HEAD 2>/dev/null || true)" = "${SCRIPT_REF}" ]; then
         RB_GATE_OP_DIR="${GITHUB_WORKSPACE}/.codex-workflow-src/scripts"

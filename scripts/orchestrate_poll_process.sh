@@ -24471,6 +24471,33 @@ ${gate_replan_marker}"
   return 1
 }
 
+# _opp_gate_operator_step_record <key> <source> <title> <instructions> (#10717)
+#
+# Records the human step a plan hold or a final-merge exhaustion waits on as
+# an approve-/merge-<n> entry on the ai:operator-step tracker, through
+# gate_operator_step_upsert in label_helpers.sh (kill switch
+# GATE_OPERATOR_STEP_ENABLED, default true in the helper). Loads the helper
+# only from the poller's own scripts directory (a regular file, not a
+# symlink; never a working-directory fallback), in a subshell so
+# label_helpers.sh cannot replace this file's ensure_label_exists or
+# gh_retry. A missing helper logs `GATE_OPERATOR_STEP ... reason=helper_missing`.
+# Fail-open: always returns 0. API budget: see gate_operator_step_upsert
+# (called only after each site's own duplicate check, so not once per tick).
+_opp_gate_operator_step_record()
+{
+  local _gosr_helpers="${_OPP_LIB_DIR:-scripts}/label_helpers.sh"
+  if [ ! -f "${_gosr_helpers}" ] || [ -L "${_gosr_helpers}" ]; then
+    local _gosr_key="${1:-}"
+    [[ "${_gosr_key}" =~ ^(approve|merge)-[1-9][0-9]{0,9}$ ]] || _gosr_key="invalid"
+    echo "::warning::GATE_OPERATOR_STEP label_helpers.sh is not staged next to the poller; operator step ${_gosr_key} was not recorded." >&2
+    echo "GATE_OPERATOR_STEP key=${_gosr_key} outcome=failed reason=helper_missing" >&2
+    return 0
+  fi
+  ( source "${_gosr_helpers}" >/dev/null 2>&1 \
+    && gate_operator_step_upsert "${GITHUB_REPOSITORY:-}" "$@" ) || true
+  return 0
+}
+
 # Issue #6769: a poller hold reaches a human once. Posts one
 # ai:automation-path-plan-hold:v1 comment (source=poller) and one WARNING,
 # unless a trusted hold marker for this issue, reason and path list is
@@ -24478,25 +24505,6 @@ ${gate_replan_marker}"
 # gets a fresh note). Failures only warn; the hold stands either way.
 # Args: <issue_num> <comments_json> <reason (sanitized)> <paths (sanitized, comma-joined)> <login>
 #       [<display paths JSON array>]
-# _opp_gate_operator_step_record <key> <source> <title> <instructions> (#10717)
-#
-# Records the human step a plan hold or a final-merge exhaustion waits on as
-# an approve-/merge-<n> entry on the ai:operator-step tracker, through
-# gate_operator_step_upsert in label_helpers.sh (kill switch
-# GATE_OPERATOR_STEP_ENABLED, default true in the helper). Loads the helper
-# from the poller's own scripts directory, in a subshell so label_helpers.sh
-# cannot replace this file's ensure_label_exists or gh_retry. Fail-open:
-# always returns 0. API budget: see gate_operator_step_upsert (called only
-# after each site's own duplicate check, so not once per tick).
-_opp_gate_operator_step_record()
-{
-  local _gosr_helpers="${_OPP_LIB_DIR:-scripts}/label_helpers.sh"
-  [ -f "${_gosr_helpers}" ] || _gosr_helpers="scripts/label_helpers.sh"
-  ( source "${_gosr_helpers}" >/dev/null 2>&1 \
-    && gate_operator_step_upsert "${GITHUB_REPOSITORY:-}" "$@" ) || true
-  return 0
-}
-
 _plan_auto_approval_hold_notify()
 {
   local issue_num="$1"
@@ -24561,10 +24569,20 @@ _plan_auto_approval_hold_notify()
   fi
   # Issue #10717: after the duplicate check above, so a re-evaluated hold
   # adds no call; same entry as plan.yml's automation_path_plan_hold.
+  # The instruction follows the hold comment's "To proceed" branches above.
+  local _gosr_instructions=""
+  if [ "${reason}" = "plan_files_outside_files_touched" ]; then
+    _gosr_instructions="Add the listed paths to the \`files_touched\` list of #${issue_num} (or ask for a narrower plan), then reply \`/approved\`; \`/approved\` alone does not help."
+  elif [[ "${reason}" == heal_scope_* ]]; then
+    _gosr_instructions="Review the plan on #${issue_num} and reply \`/approved\`. Do not edit the issue body: the scope of a workflow-heal issue comes from its scope marker."
+  else
+    _gosr_instructions="Review the plan on #${issue_num} and reply \`/approved\`."
+  fi
+  _gosr_instructions="${_gosr_instructions} The automatic-approval-withheld comment on #${issue_num} lists the paths and every option."
   _opp_gate_operator_step_record "approve-${issue_num}" \
     "Plan hold on #${issue_num}" \
     "Approve the plan on #${issue_num}" \
-    "$(printf 'Review the plan on #%s and reply `/approved`, or grant the paths in `files_touched`.' "${issue_num}")" || true
+    "${_gosr_instructions}" || true
   tg_notify_issue "${issue_num}" "Stall recovery: plan auto-approval held (${reason}); a maintainer must reply /approved." "WARNING" || true
   return 0
 }

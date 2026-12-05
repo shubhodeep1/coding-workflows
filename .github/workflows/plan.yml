@@ -3673,8 +3673,24 @@ jobs:
             # makes no extra call; record the approval as an operator step.
             # Subshell + || true: fail-open, and label_helpers.sh cannot
             # replace this step's functions.
+            # The instruction follows the hold comment's per-reason "To
+            # proceed" branches above, so the tracker never asks for an action
+            # the hold comment rules out (heal issues: no body edit;
+            # plan_files_outside_files_touched: `/approved` alone is not enough).
             local gate_op_instructions=""
-            gate_op_instructions="$(printf 'Review the plan on #%s and reply `/approved`, or grant the paths in `files_touched`.' "${ISSUE_NUMBER}")" || gate_op_instructions=""
+            case "${AUTOMATION_PATH_GATE_REASON}" in
+              plan_files_outside_files_touched)
+                gate_op_instructions="Add the listed paths to the \`files_touched\` list of #${ISSUE_NUMBER} (or ask for a narrower plan), then reply \`/approved\`; \`/approved\` alone does not help." ;;
+              heal_scope_plan_out_of_scope)
+                gate_op_instructions="Ask for a plan inside the heal scope with \`/reclarify\` on #${ISSUE_NUMBER}, or fix the defect outside the heal pipeline and close #${ISSUE_NUMBER}. Do not edit the issue body." ;;
+              *)
+                if [ "${plan_gate_heal:-false}" = "true" ] || [[ "${AUTOMATION_PATH_GATE_REASON}" == heal_scope_* ]]; then
+                  gate_op_instructions="Review the plan on #${ISSUE_NUMBER} and reply \`/approved\`. Do not edit the issue body: the scope of a workflow-heal issue comes from its scope marker."
+                else
+                  gate_op_instructions="Review the plan on #${ISSUE_NUMBER} and reply \`/approved\`."
+                fi ;;
+            esac
+            gate_op_instructions="${gate_op_instructions} The automatic-approval-withheld comment on #${ISSUE_NUMBER} lists the paths and every option."
             ( source "${SUPPORT_SCRIPTS_DIR:-scripts}/label_helpers.sh" >/dev/null 2>&1 \
               && gate_operator_step_upsert "${PLAN_STEP_REPO}" "approve-${ISSUE_NUMBER}" \
                 "Plan hold on #${ISSUE_NUMBER}" "Approve the plan on #${ISSUE_NUMBER}" "${gate_op_instructions}" ) || true
