@@ -11381,8 +11381,11 @@ _HEAL_STALE_RUN_URL_RE = re.compile(r"^https://github\.com/[A-Za-z0-9_.-]+/[A-Za
 # A missing --linked-pr-json (no cache entry) differs from JSON null (no PR).
 HEAL_STALE_LINKED_PR_UNKNOWN = object()
 # Issue #10704 (AUD-002): a post-anchor run that is red for another reason
-# counts toward the close window only with positive evidence that every job
-# which failed in the run this issue recorded concluded `success` in it. The
+# counts toward the close window only with positive evidence that the job(s)
+# this issue tracks from its recorded run concluded `success` in it: the failed
+# jobs whose failed step is the step the run's first `Failed run:` line names
+# (the fingerprinted step), plus failed jobs with no failed step; every failed
+# job of that run when no step is recorded or none matches. The
 # switch is read by the CLI (default `true`); `false` restores the all-green
 # rule exactly. Every unknown keeps the issue (reason `run_not_green`).
 HEAL_STALE_COUNT_UNRELATED_RED_ENV = "HEAL_STALE_COUNT_UNRELATED_RED"
@@ -11775,8 +11778,11 @@ def render_heal_stale_close_comment(*, issue: int, workflow: str, branch: str, g
 		headline = "**Automatically closed: the failing job has not failed again.**"
 		summary = (f"Of the {green_runs} newest completed runs of `{workflow}` on `{branch}` created after `{anchor}` "
 			"(the later of this issue's creation and its newest occurrence report), "
-			f"{unrelated_red_runs} failed elsewhere and the rest concluded `success`. In each failed run, every job "
-			"that failed in the run this issue recorded concluded `success`.")
+			f"{unrelated_red_runs} failed elsewhere and the rest concluded `success`. In each failed run, the job "
+			"this issue is about (the one that failed at the step its recorded run names, or every failed job of that "
+			"run when no step matched) and any recorded failed job with no failed step concluded `success`. A job "
+			"that failed at a different step of the recorded run is not checked here; its failure has its own "
+			"fingerprint.")
 		first_label, newest_label = "First run after the anchor", "Newest run after the anchor"
 		switch_note = (" Set the `HEAL_STALE_COUNT_UNRELATED_RED` repository variable to `false` to close only after "
 			"all-green runs.")
@@ -11817,8 +11823,10 @@ def heal_stale_decision(issue: Any, comments: Any, runs: Any, *, pipeline_login:
 	``run_jobs`` (issue #10704) is a callable ``(repo, run_id) -> jobs doc |
 	None``; None turns the unrelated-red proof off (the all-green rule). With
 	it, the default purpose and a window of at least ``green_runs`` runs, a
-	non-green run counts only when every job that failed in the recorded run
-	concluded ``success`` in it; the decision then reports
+	non-green run counts only when every job tracked from the recorded run
+	(see heal_stale_failing_jobs: the jobs that failed at the recorded first
+	step plus failed jobs with no failed step, or every failed job when no
+	step matches) concluded ``success`` in it; the decision then reports
 	``unrelated_red``/``unrelated_red_runs`` and closes with
 	``no_recurrence_other_failure``. Any unknown keeps ``run_not_green``.
 	"""
