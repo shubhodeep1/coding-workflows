@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":10695,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/10695\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/10700\",\"pr_number\":10700,\"branch\":\"ai/issue-10695\",\"run_id\":\"47465769868\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/47465769868\",\"changed_files\":[\".github/workflows/ci.yml\",\"changelog.d/10695-poll-group-zero-plumbing-to-system-python.md\",\"tests/test_ci_poll_test_sharding.py\"]}",
+  "fingerprint": "6d2ec93f4e7125ea054669450a249dbdb47b5e127f74775fe58ccdb330b9fffa",
+  "lineage": {
+    "issue_number": 10695,
+    "parent_ids": [],
+    "pr_number": 10700,
+    "run_id": "47465769868",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47465769868",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/10700"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261205033457_fb016df75d",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10695,
+    "level": "run",
+    "pr_number": 10700,
+    "run_id": "47465769868"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #10695: https://github.com/shubhodeep1/coding-workflows/pull/10700",
+  "timestamps": {
+    "created_at": "2026-12-05T03:34:57Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
