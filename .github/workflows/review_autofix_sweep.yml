@@ -1022,6 +1022,9 @@ jobs:
               fi
             fi
             approved_final_ci=""
+            # Issue #10712: the infra_failure retry line, printed only once
+            # the dispatch below succeeded (reset for every PR).
+            final_ci_repair_retry_line=""
             if [ "${verdict_wait_reason}" != "final_ci_merge_pending" ] \
               && { [ "${SWEEP_SKIP_APPROVED_FINAL_CI_FAILED:-true}" != "false" ] || [ "${verdict_wait_on}" = "true" ]; } \
               && type review_sweep_final_ci_state >/dev/null 2>&1 \
@@ -1042,17 +1045,21 @@ jobs:
                   fi
                   final_ci_repair_pr_runs='[]'
                   final_ci_repair_truncated=true
+                  final_ci_repair_window_start=""
                   if [ -n "${final_ci_repair_runs_json}" ]; then
                     final_ci_repair_pr_runs="$(printf '%s' "${final_ci_repair_runs_json}" | jq -c --arg n "${pr_number}" '(.prs // {})[$n] // []' 2>/dev/null || echo '[]')"
                     final_ci_repair_truncated="$(printf '%s' "${final_ci_repair_runs_json}" | jq -r 'if .truncated == false then "false" else "true" end' 2>/dev/null || echo true)"
+                    final_ci_repair_window_start="$(printf '%s' "${final_ci_repair_runs_json}" | jq -r '.window_start // "" | if type == "string" then . else "" end' 2>/dev/null || true)"
                   fi
                   final_ci_repair_decision="$(GH_TOKEN="${READ_TOKEN}" review_sweep_final_ci_repair_retry "${REPOSITORY}" "${pr_number}" "${approved_head_sha}" \
-                    "${final_ci_repair_failed_at}" "${final_ci_repair_pr_runs}" "${final_ci_repair_truncated}" || true)"
+                    "${final_ci_repair_failed_at}" "${final_ci_repair_pr_runs}" "${final_ci_repair_truncated}" "${final_ci_repair_window_start}" || true)"
                 fi
                 final_ci_repair_kind="" final_ci_repair_a="" final_ci_repair_b="" final_ci_repair_c="" final_ci_repair_d=""
                 read -r final_ci_repair_kind final_ci_repair_a final_ci_repair_b final_ci_repair_c final_ci_repair_d <<< "${final_ci_repair_decision}" || true
                 if [ "${final_ci_repair_kind}" = "retry" ]; then
-                  echo "AUTOFIX_SWEEP_FINAL_CI_REPAIR_RETRY pr=#${pr_number} head_sha=${approved_head_sha} run=${final_ci_repair_a} reason=infra_failure used=${final_ci_repair_b} max=${final_ci_repair_c}"
+                  # Printed after a successful dispatch below, so a held,
+                  # dry-run or failed-dispatch tick claims no retry.
+                  final_ci_repair_retry_line="AUTOFIX_SWEEP_FINAL_CI_REPAIR_RETRY pr=#${pr_number} head_sha=${approved_head_sha} run=${final_ci_repair_a} reason=infra_failure used=${final_ci_repair_b} max=${final_ci_repair_c}"
                 else
                   if [ "${final_ci_repair_kind}" = "skip" ] && [ -n "${final_ci_repair_a}" ] && [ "${final_ci_repair_a}" != "disabled" ]; then
                     echo "AUTOFIX_SWEEP_FINAL_CI_REPAIR_RETRY pr=#${pr_number} head_sha=${approved_head_sha} run=${final_ci_repair_b} reason=${final_ci_repair_a} used=${final_ci_repair_c} max=${final_ci_repair_d}"
@@ -1124,6 +1131,7 @@ jobs:
               -f "allow_workflow_edits=${ALLOW_WORKFLOW_EDITS}")
             if gh workflow run internal-review.yml "${dispatch_args[@]}" >/dev/null 2>&1; then
               echo "AUTOFIX_SWEEP_DISPATCH pr=#${pr_number} head_ref=${head_ref}"
+              [ -n "${final_ci_repair_retry_line}" ] && echo "${final_ci_repair_retry_line}"
               dispatched=$((dispatched + 1))
             else
               echo "::warning::AUTOFIX_SWEEP_DISPATCH_FAILED pr=#${pr_number} head_ref=${head_ref}"

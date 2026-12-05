@@ -2159,3 +2159,40 @@ def test_main_dispatches_classify_review_runner_lost(monkeypatch):
 	assert output.getvalue() == "genuine\n"
 	assert classifier.call_args.args == ("o/r", 5)
 	assert classifier.call_args.kwargs["attempt"] == 3
+
+
+def _review_cancelled_fake(calls, message):
+	def fake(argv, **_kwargs):
+		calls.append(argv[4])
+		if argv[4].endswith("/jobs"):
+			jobs = _review_lost_jobs()
+			jobs["jobs"][0]["conclusion"] = "cancelled"
+			return HELPER.subprocess.CompletedProcess(argv, 0, stdout=json.dumps(jobs), stderr="")
+		return HELPER.subprocess.CompletedProcess(argv, 0, stdout=json.dumps([{"annotation_level": "failure",
+			"message": message}]), stderr="")
+	return fake
+
+
+def test_classify_review_runner_lost_cli_judges_cancelled_jobs_when_none_failed():
+	calls: list[str] = []
+	output = io.StringIO()
+	shutdown = "The runner has received a shutdown signal. This can happen when the runner service is stopped."
+	with mock.patch.object(HELPER.subprocess, "run", side_effect=_review_cancelled_fake(calls, shutdown)), \
+		contextlib.redirect_stdout(output):
+		assert HELPER.classify_review_runner_lost_cli(["--repo", "o/r", "--run-id", "77"]) == 0
+	assert output.getvalue() == "runner_lost\n"
+	assert len(calls) == 2
+
+
+def test_classify_review_runner_lost_manual_cancel_stays_genuine():
+	calls: list[str] = []
+	with mock.patch.object(HELPER.subprocess, "run", side_effect=_review_cancelled_fake(calls, "The operation was canceled.")):
+		assert HELPER.classify_review_runner_lost("o/r", 77, include_cancelled_jobs=True) == "genuine"
+
+
+def test_classify_review_runner_lost_poller_default_ignores_cancelled_jobs():
+	calls: list[str] = []
+	shutdown = "The runner has received a shutdown signal. This can happen when the runner service is stopped."
+	with mock.patch.object(HELPER.subprocess, "run", side_effect=_review_cancelled_fake(calls, shutdown)):
+		assert HELPER.classify_review_runner_lost("o/r", 77) == "unverified"
+	assert len(calls) == 1

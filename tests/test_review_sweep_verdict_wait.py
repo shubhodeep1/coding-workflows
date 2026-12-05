@@ -492,7 +492,9 @@ def test_workflow_wires_the_switches_with_defaults() -> None:
 # Final-CI repair retry (issue #10712): PR #10702's repair round lost its
 # runner (exit 143) and the sweep then skipped the head on every tick.
 
-FAILED_CI_AT = "2026-12-05T12:19:00Z"
+# Relative times (issue #10712): the helper fails closed for a failed final
+# CI older than the round-cap listing's window start (now - 48h by default).
+FAILED_CI_AT = _iso(3)
 REPAIR_RUN = 47524140163
 SHUTDOWN_TEXT = "The runner has received a shutdown signal. This can happen when the runner service is stopped, or a manually started runner is canceled."
 
@@ -506,7 +508,7 @@ def _failed_final_ci_at(n: int) -> dict:
 def _repair_run(pr: int, run_id: int = REPAIR_RUN, **overrides: object) -> dict:
 	run = {"id": run_id, "event": "workflow_dispatch", "status": "completed", "conclusion": "failure", "run_attempt": 1,
 		"head_branch": "main", "path": ".github/workflows/internal-review.yml",
-		"display_title": f"Internal: AI Review & Autofix [pr:{pr}]", "created_at": "2026-12-05T13:16:00Z"}
+		"display_title": f"Internal: AI Review & Autofix [pr:{pr}]", "created_at": _iso(2)}
 	run.update(overrides)
 	return run
 
@@ -561,10 +563,10 @@ def test_final_ci_repair_retry_reads_the_newest_attempt(tmp_path: Path) -> None:
 	([_repair_run(1, status="waiting", conclusion=None)], "repair_in_flight"),
 	([], "no_repair_run"),
 	# A run of the same PR from before the failed final CI is not a repair round.
-	([_repair_run(1, created_at="2026-12-05T11:00:00Z")], "no_repair_run"),
+	([_repair_run(1, created_at=_iso(4))], "no_repair_run"),
 	([_repair_run(1, run_attempt=3)], "repair_retry_budget_exhausted"),
-	([_repair_run(1, run_id=900, conclusion="cancelled"), _repair_run(1, run_id=901, created_at="2026-12-05T13:40:00Z"),
-		_repair_run(1, run_id=902, created_at="2026-12-05T14:10:00Z")], "repair_retry_budget_exhausted"),
+	([_repair_run(1, run_id=900, conclusion="cancelled"), _repair_run(1, run_id=901, created_at=_iso(1.5)),
+		_repair_run(1, run_id=902, created_at=_iso(1))], "repair_retry_budget_exhausted"),
 ])
 def test_final_ci_repair_retry_keeps_the_skip(tmp_path: Path, review_runs: list[dict], reason: str) -> None:
 	result = _run(tmp_path, [_pr(1)], {1: {"gate": "SUCCESS"}}, final_ci=_failed_final_ci_at(1),
@@ -632,3 +634,67 @@ def test_workflow_wires_the_repair_retry_switch_with_a_default() -> None:
 	script = _extract_step_script()
 	assert 'REVIEW_SWEEP_ROUND_RUNS_FILE="${final_ci_repair_runs_file}"' in script
 	assert 'REVIEW_SWEEP_FINAL_CI_FAILED_AT_FILE="${final_ci_repair_failed_at_file}"' in script
+
+
+def test_final_ci_repair_run_with_cancelled_jobs_lost_to_runner_is_redispatched(tmp_path: Path) -> None:
+	jobs = _lost_jobs()
+	jobs[f"{REPAIR_RUN}/1"]["jobs"][1]["conclusion"] = "cancelled"
+	result = _run(tmp_path, [_pr(1)], {1: {"gate": "SUCCESS"}}, final_ci=_failed_final_ci_at(1),
+		review_runs=[_repair_run(1, conclusion="cancelled")], jobs=jobs, annotations=_annotations(SHUTDOWN_TEXT))
+	assert result.returncode == 0, result.stderr
+	assert _dispatched(tmp_path) == ["1"]
+	assert "reason=infra_failure used=0 max=2" in result.stdout
+
+
+def test_final_ci_repair_manually_cancelled_jobs_keep_the_skip(tmp_path: Path) -> None:
+	jobs = _lost_jobs()
+	jobs[f"{REPAIR_RUN}/1"]["jobs"][1]["conclusion"] = "cancelled"
+	result = _run(tmp_path, [_pr(1)], {1: {"gate": "SUCCESS"}}, final_ci=_failed_final_ci_at(1),
+		review_runs=[_repair_run(1, conclusion="cancelled")], jobs=jobs, annotations=_annotations("The operation was canceled."))
+	assert result.returncode == 0, result.stderr
+	assert _dispatched(tmp_path) == []
+	assert "reason=not_infra" in _repair_retry_lines(result.stdout)[0]
+
+
+def test_final_ci_repair_older_wedged_queued_run_does_not_block_the_retry(tmp_path: Path) -> None:
+	result = _run(tmp_path, [_pr(1)], {1: {"gate": "SUCCESS"}}, final_ci=_failed_final_ci_at(1),
+		review_runs=[_repair_run(1, run_id=800, status="queued", conclusion=None, created_at=_iso(2.5)), _repair_run(1)],
+		jobs=_lost_jobs(), annotations=_annotations(SHUTDOWN_TEXT))
+	assert result.returncode == 0, result.stderr
+	assert _dispatched(tmp_path) == ["1"]
+	assert "reason=infra_failure" in _repair_retry_lines(result.stdout)[0]
+
+
+@pytest.mark.parametrize("final_ci, reason", [
+	# Older than the round-cap listing's 48h window: its repair history may be cut off.
+	("outside", "failed_ci_outside_window"),
+	("no_time", "failed_at_unavailable"),
+])
+def test_final_ci_repair_retry_fails_closed_without_a_trusted_window(tmp_path: Path, final_ci: str, reason: str) -> None:
+	runs = _failed_final_ci(1)
+	if final_ci == "outside":
+		runs[_sha(1)]["workflow_runs"][0]["created_at"] = _iso(60)
+	result = _run(tmp_path, [_pr(1)], {1: {"gate": "SUCCESS"}}, final_ci=runs,
+		review_runs=[_repair_run(1)], jobs=_lost_jobs(), annotations=_annotations(SHUTDOWN_TEXT))
+	assert result.returncode == 0, result.stderr
+	assert _dispatched(tmp_path) == []
+	lines = _repair_retry_lines(result.stdout)
+	assert len(lines) == 1 and f"reason={reason} " in lines[0], result.stdout
+	assert _classifier_calls(tmp_path) == []
+
+
+def test_final_ci_repair_retry_line_needs_a_real_dispatch(tmp_path: Path) -> None:
+	result = _run(tmp_path, [_pr(1)], {1: {"gate": "SUCCESS"}}, final_ci=_failed_final_ci_at(1),
+		review_runs=[_repair_run(1)], jobs=_lost_jobs(), annotations=_annotations(SHUTDOWN_TEXT), env={"DRY_RUN": "true"})
+	assert result.returncode == 0, result.stderr
+	assert "AUTOFIX_SWEEP_DRY_RUN pr=#1" in result.stdout
+	assert not _repair_retry_lines(result.stdout)
+
+
+def test_final_ci_repair_retry_accepts_a_three_digit_limit(tmp_path: Path) -> None:
+	result = _run(tmp_path, [_pr(1)], {1: {"gate": "SUCCESS"}}, final_ci=_failed_final_ci_at(1),
+		review_runs=[_repair_run(1, run_attempt=3)], jobs=_lost_jobs(attempt=3), annotations=_annotations(SHUTDOWN_TEXT),
+		env={"SWEEP_FINAL_CI_REPAIR_INFRA_RETRIES": "100"})
+	assert result.returncode == 0, result.stderr
+	assert _dispatched(tmp_path) == ["1"]
+	assert "reason=infra_failure used=2 max=100" in result.stdout

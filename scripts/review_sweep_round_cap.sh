@@ -86,7 +86,7 @@
 #           that is not a symlink, the same rows (same trust filters and head
 #           scope, but cancelled runs kept) are written there per PR, for the
 #           sweep's final-CI repair retry (issue #10712):
-#           {"truncated": <bool>, "prs": {"<pr>": [{"run": <id>, "status":
+#           {"truncated": <bool>, "window_start": "<cutoff iso>", "prs": {"<pr>": [{"run": <id>, "status":
 #           "<s>", "conclusion": "<c>|null", "created_at": "<iso>",
 #           "run_attempt": <n>}, ...]}}. The listing projection carries
 #           `status` and `run_attempt` for this; no extra call. stdout is
@@ -399,7 +399,9 @@ review_sweep_round_counts()
 	fi
 	# Repair-run side output (issue #10712); cancelled runs are kept here.
 	if [ -n "${cap_runs_file}" ] && [ ! -L "${cap_runs_file}" ]; then
-		printf '%s' "${cap_counts}" | jq -c '{truncated: .truncated, prs: .runs}' > "${cap_runs_file}" 2>/dev/null || true
+		# window_start: the listing's created>= cutoff; the retry helper
+		# fails closed when the failed final CI is older than it.
+		printf '%s' "${cap_counts}" | jq -c --arg window_start "${cap_cutoff}" '{truncated: .truncated, window_start: $window_start, prs: .runs}' > "${cap_runs_file}" 2>/dev/null || true
 	fi
 	cap_summary="$(printf '%s' "${cap_counts}" | jq -r '"runs=\([.counts[]] | add // 0) prs=\(.counts | length) truncated=\(.truncated)"')"
 	echo "REVIEW_SWEEP_ROUND_CAP outcome=counted window_hours=${cap_window_hours} ${cap_summary}" >&2

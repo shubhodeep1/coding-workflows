@@ -68,7 +68,7 @@
 #           the run completes. stdout is unchanged.
 #
 # review_sweep_final_ci_repair_retry <owner/repo> <pr> <head sha> <failed at>
-#   <pr runs json> <truncated>
+#   <pr runs json> <truncated> <window start>
 #   Issue #10712: the sweep skips an approved head whose final CI failed
 #   (`approved_head_final_ci_failed`) because the failed run's hand-back
 #   dispatches one repair review round. When that round dies on
@@ -78,8 +78,9 @@
 #   <failed at>: the failed-at time above. <pr runs json>: the PR's array
 #   from review_sweep_round_counts' REVIEW_SWEEP_ROUND_RUNS_FILE
 #   (scripts/review_sweep_round_cap.sh). <truncated>: that file's flag
-#   (`true` when the file is missing).
-#   SWEEP_FINAL_CI_REPAIR_INFRA_RETRIES (default 2; 0 off) bounds the
+#   (`true` when the file is missing). <window start>: that file's
+#   `window_start` (the listing's created>= cutoff, empty when missing).
+#   SWEEP_FINAL_CI_REPAIR_INFRA_RETRIES (default 2; 0 off; 0-9999) bounds the
 #   retries per head. `used` = the repair runs created since <failed at>
 #   beyond the first, plus every re-run attempt (`run_attempt` - 1) of them,
 #   whoever made it (this sweep, the poller's review-runner-lost re-run or a
@@ -87,19 +88,27 @@
 #   stdout: exactly one line, `retry <run> <used> <max>` or
 #           `skip <reason> <run|none> <used> <max>`. Reasons, checked in
 #           order: disabled (max 0), listing_unavailable (bad input, a
-#           truncated or missing listing), no_repair_run, repair_in_flight,
-#           repair_finished (the newest repair run did not end cancelled or
-#           failure), repair_retry_budget_exhausted, not_infra, unverified.
+#           truncated or missing listing or window start),
+#           failed_at_unavailable (no usable failed-at time),
+#           failed_ci_outside_window (the failed final CI is older than the
+#           listing's window start, so its repair history may be cut off),
+#           no_repair_run, repair_in_flight (the newest repair run is not
+#           completed, or an older one is in_progress), repair_finished (the
+#           newest repair run did not end cancelled or failure),
+#           repair_retry_budget_exhausted, not_infra, unverified.
 #   Infrastructure failure: scripts/ci_cancelled_rerun.py
 #           classify-review-runner-lost answers `runner_lost` for the newest
-#           repair run's newest attempt (every failed job carries a
-#           runner-loss or shutdown annotation, nothing else). The
+#           repair run's newest attempt (every failed job, or every
+#           cancelled job when none failed, carries a runner-loss or shutdown
+#           annotation, nothing else). The
 #           failure_class=memory_limit signal is not read (it needs a job-log
 #           download, and since #10660 a memory kill no longer ends the run).
 #   API (§14): none until the last step; then one jobs GET plus at most
 #           MAX_FAILED_JOBS_CLASSIFIED (10) annotation GETs, only for an
 #           approved head whose final CI failed, whose newest repair run ended
-#           cancelled or failure and that has retries left.
+#           cancelled or failure and that has retries left. The verdict is not
+#           cached, so this cost recurs on every sweep tick while the head
+#           stays in that state (bounded by the round-cap window).
 #   Fail-closed: every answer except `retry` keeps today's skip. Returns 0.
 #
 # Verdict-wait fields (issue #9991): the same query (same number of calls)
@@ -411,10 +420,13 @@ _review_sweep_final_ci_failed_at_write()
 review_sweep_final_ci_repair_retry()
 {
 	local frr_repo="${1:-}" frr_pr="${2:-}" frr_sha="${3:-}" frr_failed_at="${4:-}" frr_runs="${5:-}" frr_truncated="${6:-true}"
+	local frr_window_start="${7:-}"
 	local frr_max="${SWEEP_FINAL_CI_REPAIR_INFRA_RETRIES:-2}" frr_plan frr_kind frr_run frr_used frr_attempt frr_verdict
 	local frr_helper="${REVIEW_SWEEP_HEAD_GATE_SCRIPT_DIR}/ci_cancelled_rerun.py"
-	if ! [[ "${frr_max}" =~ ^[0-9]{1,2}$ ]]; then
-		echo "::warning::SWEEP_FINAL_CI_REPAIR_INFRA_RETRIES is not a non-negative integer; using 2." >&2
+	local frr_iso_re='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
+	if ! [[ "${frr_max}" =~ ^[0-9]{1,4}$ ]]; then
+		# The value is echoed with only safe characters, at most 20 of them.
+		echo "::warning::SWEEP_FINAL_CI_REPAIR_INFRA_RETRIES=$(printf '%s' "${frr_max}" | tr -cd 'A-Za-z0-9._-' | cut -c1-20) is not an integer from 0 to 9999; using 2." >&2
 		frr_max=2
 	fi
 	frr_max=$((10#${frr_max}))
@@ -425,9 +437,21 @@ review_sweep_final_ci_repair_retry()
 	if ! [[ "${frr_repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || [[ "${frr_repo}" == *..* ]] \
 		|| ! [[ "${frr_pr}" =~ ^[1-9][0-9]*$ ]] \
 		|| ! [[ "${frr_sha}" =~ ^[0-9a-f]{40}$ ]] \
-		|| ! [[ "${frr_failed_at}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] \
-		|| [ "${frr_truncated}" != "false" ]; then
+		|| [ "${frr_truncated}" != "false" ] \
+		|| ! [[ "${frr_window_start}" =~ ${frr_iso_re} ]]; then
 		echo "skip listing_unavailable none 0 ${frr_max}"
+		return 0
+	fi
+	if ! [[ "${frr_failed_at}" =~ ${frr_iso_re} ]]; then
+		echo "skip failed_at_unavailable none 0 ${frr_max}"
+		return 0
+	fi
+	# The listing only holds runs created at or after its window start
+	# (SWEEP_REVIEW_ROUND_WINDOW_HOURS): a failed final CI older than that
+	# could have repair runs (and used retries) the listing no longer shows,
+	# so neither no_repair_run nor the budget could be trusted. Fail closed.
+	if [[ "${frr_failed_at}" < "${frr_window_start}" ]]; then
+		echo "skip failed_ci_outside_window none 0 ${frr_max}"
 		return 0
 	fi
 	# Pure jq over the runs the round-cap listing already returned (no call).
@@ -445,7 +469,9 @@ review_sweep_final_ci_repair_retry()
 				($r | sort_by([.created_at, .run]) | last) as $n
 				| ((($r | length) - 1) + ([$r[] | ((.run_attempt // 1) | floor | if . < 1 then 1 else . end) - 1] | add)) as $used
 				| ($n.run_attempt // 1 | floor | if . < 1 then 1 else . end) as $attempt
-				| if any($r[]; (.status // "") != "completed") then "in_flight \($n.run) \($used) \($attempt)"
+				# In flight: the newest run, or an older one that is running. An
+				# older run wedged in queued no longer hides a newer finished one.
+				| if (($n.status // "") != "completed") or any($r[]; (.status // "") == "in_progress") then "in_flight \($n.run) \($used) \($attempt)"
 				elif (($n.conclusion // "") as $c | ($c == "cancelled" or $c == "failure")) | not then "finished \($n.run) \($used) \($attempt)"
 				else "candidate \($n.run) \($used) \($attempt)" end
 			end

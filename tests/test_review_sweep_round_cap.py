@@ -820,6 +820,8 @@ def test_runs_file_keeps_cancelled_runs_with_status_and_attempt(tmp_path: Path) 
 	assert json.loads(result.stdout) == {"7": 2}
 	side = json.loads(runs_file.read_text(encoding="utf-8"))
 	assert side["truncated"] is False
+	# The listing's created>= cutoff, so the retry helper can tell an aged-out history.
+	assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", side["window_start"])
 	assert side["prs"]["7"] == [
 		{"run": 11, "status": "completed", "conclusion": "cancelled", "created_at": "2026-11-17T14:00:00Z", "run_attempt": 2},
 		{"run": 12, "status": "in_progress", "conclusion": None, "created_at": "2026-11-17T15:00:00Z", "run_attempt": 1},
