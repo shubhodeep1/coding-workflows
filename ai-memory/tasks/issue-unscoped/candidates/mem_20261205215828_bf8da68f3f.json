@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/workflow_failure_heal.py:11596-11603 | severity=low | confidence=2\n  flagged_by: [google_gemini-3_1-flash-lite]\n  PROBLEM: The fingerprinting logic in heal_stale_recorded_runs() depends strictly on the intake block (before `Classification` or `---`), so a multi-line intake record or one with stray markers can leave the failed step unidentified.\n  WHY: The run then falls back to the fail-closed \"unknown step\" behavior and tracks every failed job. That is safe because the issue stays open, but it weakens the accuracy of the `unrelated_red` proof. Severity is not stated in the source and is inferred as low from its confidence of 2.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- scripts/workflow_failure_heal.py:11596-11603 | confidence=2\n  PROBLEM: The fingerprinting logic for runs that failed at the same step depends strictly on the intake block (before `Classification` or `---`).\n  WHY: If the intake record spans multiple lines or contains markers that split the block, the fingerprinted step may be incomplete. The run is then treated as \"unknown step\" and falls back to the fail-closed behavior of tracking every failed job of that run. This is safe because the issue stays open, but it undermines the accuracy of the `unrelated_red` proof.\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "6c9d44d2d892dfb3d28a83383250c9a21600d54a10f4001e8e537ce3449f6365",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10683,
+    "run_id": "47566910746",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 2,
+    "run_id": "47566910746",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261205215828_bf8da68f3f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10683,
+    "run_id": "47566910746"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 1 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-05T21:58:28Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
