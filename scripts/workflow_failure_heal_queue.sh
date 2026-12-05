@@ -339,7 +339,7 @@ _held_report_delete()
 _held_report_replay()
 {
 	local rp_list="${WORK_DIR}/held_replay_list.json" rp_root rp_count rp_index=0 rp_max_hours rp_drop_seconds rp_queue_waited rp_transient_skip_re
-	local rp_key rp_first rp_id rp_age rp_dir rp_rc rp_outcome
+	local rp_key rp_first rp_id rp_age rp_dir rp_rc rp_outcome rp_transient_skip
 	# Replays run only inside this job's own queue ticket: without one (queue
 	# off, or acquire never posted a ticket) nothing bounds them by the lease,
 	# and with the queue off recovery-scan shares the intake's concurrency
@@ -362,8 +362,13 @@ _held_report_replay()
 	rp_root="${RUNTIME_DIR:-${WORK_DIR}}/held-replay"
 	# Temporary intake skips: a later tick can decide differently. Permanent
 	# provenance rejections (the run no longer failed, not a default-branch
-	# push, ...) are final and take the delete path below.
-	rp_transient_skip_re='^WORKFLOW_HEAL skip reason=(budget_exhausted|provider_unavailable|scope_unavailable_no_runs|claude_capacity|claude_capacity_wait)( |$)|^WORKFLOW_HEAL skip reason=provenance_rejected .* detail=(current_run_jobs_unavailable|verifier_error)$'
+	# push, ...) are final and take the delete path below. The provenance
+	# details kept are the GitHub read failures of the verifier
+	# (scripts/workflow_failure_heal.py verify_run_provenance): the `user`
+	# read, the comments read and the current run's lookup. `no_verified_runs`
+	# also covers the permanent all-`not_failed` case, so it is kept only when
+	# the replay logged a `run_lookup_failed` rejection for one of its runs.
+	rp_transient_skip_re='^WORKFLOW_HEAL skip reason=(budget_exhausted|provider_unavailable|scope_unavailable_no_runs|claude_capacity|claude_capacity_wait)( |$)|^WORKFLOW_HEAL skip reason=provenance_rejected .* detail=(current_run_jobs_unavailable|verifier_error|identity_unavailable|comments_unavailable|current_run_rejected:run_lookup_failed)$'
 	mkdir -p "${rp_root}" && chmod 700 "${rp_root}" 2>/dev/null || true
 	while [ "${rp_index}" -lt "${rp_count}" ] && [ "${rp_index}" -lt "${HELD_REPLAY_MAX_PER_RUN}" ]; do
 		# A waiting intake treats a ticket older than LEASE_SECONDS as stale and
@@ -392,18 +397,23 @@ _held_report_replay()
 			ISSUE_DEDUP_GATE_HELD_KEY="${rp_key}" ISSUE_DEDUP_GATE_HELD_FIRST_AT="${rp_first}" \
 			bash "${HELD_INTAKE_SCRIPT}" < /dev/null > "${rp_dir}/intake.log" 2>&1 || rp_rc=$?
 		cat "${rp_dir}/intake.log"
+		rp_transient_skip=false
+		if grep -qE "${rp_transient_skip_re}" "${rp_dir}/intake.log" \
+			|| { grep -qE '^WORKFLOW_HEAL skip reason=provenance_rejected .* detail=no_verified_runs$' "${rp_dir}/intake.log" \
+				&& grep -qE '^WORKFLOW_HEAL provenance_rejected .* reason=run_lookup_failed$' "${rp_dir}/intake.log"; }; then
+			rp_transient_skip=true
+		fi
 		if grep -qE '^WORKFLOW_HEAL report_auth=rejected( |$)' "${rp_dir}/intake.log"; then
 			rp_outcome="dropped"
 			_held_report_delete "${rp_id}" || rp_outcome="drop_failed"
 			tg_send_msg "Heal intake dropped held report ${rp_key} (first held ${rp_first}): its replay was rejected by the report checks, so no heal issue was opened."$'\n'"Run: ${RUN_URL}" "WARNING" >/dev/null 2>&1 || true
 		elif grep -qE "^WORKFLOW_HEAL dedup_gate creator=heal_intake fp=${rp_key} decision=hold outcome=held( |$)" "${rp_dir}/intake.log"; then
 			rp_outcome="kept"
-		elif grep -qE "${rp_transient_skip_re}" "${rp_dir}/intake.log" \
-			&& [ "${rp_age}" -lt "${rp_drop_seconds}" ]; then
+		elif [ "${rp_transient_skip}" = "true" ] && [ "${rp_age}" -lt "${rp_drop_seconds}" ]; then
 			# A temporary skip is not a final decision: keep the report for the
 			# next tick, as the recovery scan defers these (never drop a report).
 			rp_outcome="kept_transient_skip"
-		elif [ "${rp_rc}" -eq 0 ] && ! grep -qE "${rp_transient_skip_re}" "${rp_dir}/intake.log"; then
+		elif [ "${rp_rc}" -eq 0 ] && [ "${rp_transient_skip}" != "true" ]; then
 			rp_outcome="deleted"
 			_held_report_delete "${rp_id}" || rp_outcome="delete_failed"
 		elif [ "${rp_age}" -ge "${rp_drop_seconds}" ]; then

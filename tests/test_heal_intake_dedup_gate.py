@@ -144,6 +144,11 @@ def _held_comment(comment_id: int, payload: dict, key: str, *, first_held_at: st
 	return {"id": comment_id, "user": {"login": "workflow-bot"}, "body": f"Held heal report.\n\n{marker}\n"}
 
 
+def _create_argv(calls: list[list[str]]) -> list[list[str]]:
+	"""`gh issue create` argv with each --body-file path cut to its file name."""
+	return [[Path(arg).name if index and call[index - 1] == "--body-file" else arg for index, arg in enumerate(call)] for call in calls]
+
+
 def _fp_of(payload: dict) -> str:
 	"""The intake's fingerprint for a report: run it once with the gate switched off."""
 	result, _, _ = _run(payload, _autofix_state(), None, extra_env={"ISSUE_DEDUP_GATE_ENABLED": "false"})
@@ -382,6 +387,10 @@ def test_switch_off_create_is_byte_identical_to_gate_absent_and_runs_no_gate() -
 		assert off_state["issues_created"] == absent_state["issues_created"]
 		create_calls = [call for call in off_state["calls"] if call[:2] == ["issue", "create"]]
 		assert len(create_calls) == 1
+		# The create argv is identical too; only the per-run temp directory of
+		# the --body-file path differs (its bytes are compared above).
+		absent_create_calls = [call for call in absent_state["calls"] if call[:2] == ["issue", "create"]]
+		assert _create_argv(create_calls) == _create_argv(absent_create_calls)
 		assert not _posted(off_state, QUEUE_COMMENTS)
 
 
