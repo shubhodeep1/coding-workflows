@@ -2034,14 +2034,31 @@ unblock_run_ops()
 			edit_files_touched)
 				jq -r '.body // ""' "${RUNTIME_DIR}/item.json" > "${RUNTIME_DIR}/item_body.txt"
 				jq -c ".ops[${idx}].paths" "${ops_file}" > "${RUNTIME_DIR}/override_paths.json"
-				if unblock_py - "${RUNTIME_DIR}/item_body.txt" "${RUNTIME_DIR}/override_paths.json" > "${RUNTIME_DIR}/item_body_new.txt" <<'PY'
+				if unblock_py - "${RUNTIME_DIR}/item_body.txt" "${RUNTIME_DIR}/override_paths.json" "${SUPPORT_DIR}/scripts" > "${RUNTIME_DIR}/item_body_new.txt" <<'PY'
 import json, sys
 body = open(sys.argv[1], encoding="utf-8").read().rstrip("\n")
 paths = json.load(open(sys.argv[2], encoding="utf-8"))
 lines = body.split("\n")
-for idx, raw in enumerate(lines):
-	if raw.strip() not in ("files_touched:", "- files_touched:"):
-		continue
+# Issue #10689: edit the block extract_files_touched reads (fenced keys are
+# skipped; the first block after the unfenced plan-grant marker wins). Without
+# the guard module, fall back to the unmasked scan.
+try:
+	sys.path.insert(0, sys.argv[3])
+	from files_touched_scope_guard import _files_touched_fence_mask
+	fenced = _files_touched_fence_mask(lines)
+except Exception as exc:
+	# Fail open, but say so: a fenced example key may then be the one edited.
+	sys.stderr.write(f"warning: edit_files_touched fence mask unavailable ({type(exc).__name__}); falling back to the unmasked scan (#10689)\n")
+	fenced = [False] * len(lines)
+starts = [0]
+for marker_idx, marker_line in enumerate(lines):
+	if not fenced[marker_idx] and marker_line.strip() == "<!-- ai:pipeline-plan-grant:v1 -->":
+		starts = [marker_idx + 1, 0]
+		break
+key_indexes = [idx for start in starts for idx in range(start, len(lines))
+	if not fenced[idx] and lines[idx].strip() in ("files_touched:", "- files_touched:")]
+for idx in key_indexes[:1]:
+	raw = lines[idx]
 	base = len(raw) - len(raw.lstrip(" "))
 	end = idx + 1
 	indent = base + 2
