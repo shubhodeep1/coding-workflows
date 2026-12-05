@@ -1,0 +1,33 @@
+{
+  "discovered_at": "2026-12-05T16:21:20Z",
+  "issue_number": 10696,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 004 as out-of-scope; anchor=scripts/orchestrate_parse_and_post_answer.sh:319-324; cited_path=CI check run \"review / codex-agent\" (run 47531784045, job 145710470917), runner infrastructure; files_touched=.github/workflows/implement.yml, .github/workflows/orchestrate_clarify_respond.yml, .github/workflows/plan.yml, README.md, agents.d/10696-setup-required-operator-step.md, changelog.d/10696-setup-required-operator-step.md, prompts/_templates/mode-implement.txt, prompts/_templates/mode-plan.txt, prompts/mode-implement.txt, prompts/mode-plan.txt, scripts/implement_step_run_codex_implementation.sh, scripts/orchestrate_parse_and_post_answer.sh, scripts/run_plan_codex.sh, scripts/setup_required_operator_step.sh, scripts/stage_support_for_phase.sh, tests/inventory_exemptions.txt, tests/test_implement_blocked_verdict_terminalizes.py, tests/test_plan_clarify_blocked_output.py, tests/test_plan_codex_step_extraction.py, tests/test_setup_required_operator_step.py.",
+  "phase": "review_autofix",
+  "pr_number": 10702,
+  "record_id": "lesson_20261205162120_da14ceea20",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "CI check run \"review / codex-agent\" (run 47531784045, job 145710470917), runner infrastructure",
+    "scripts/orchestrate_parse_and_post_answer.sh",
+    ".github/workflows/implement.yml",
+    ".github/workflows/orchestrate_clarify_respond.yml",
+    ".github/workflows/plan.yml",
+    "README.md",
+    "agents.d/10696-setup-required-operator-step.md",
+    "changelog.d/10696-setup-required-operator-step.md",
+    "prompts/_templates/mode-implement.txt",
+    "prompts/_templates/mode-plan.txt",
+    "prompts/mode-implement.txt",
+    "prompts/mode-plan.txt",
+    "scripts/implement_step_run_codex_implementation.sh",
+    "scripts/run_plan_codex.sh",
+    "scripts/setup_required_operator_step.sh",
+    "scripts/stage_support_for_phase.sh",
+    "tests/inventory_exemptions.txt",
+    "tests/test_implement_blocked_verdict_terminalizes.py",
+    "tests/test_plan_clarify_blocked_output.py",
+    "tests/test_plan_codex_step_extraction.py",
+    "tests/test_setup_required_operator_step.py"
+  ]
+}
