@@ -375,6 +375,9 @@ if [ "${judge_interim_engine}" = claude ]; then
 			cmd_rc=$?
 		fi
 		judge_interim_sandbox_cleanup
+		# Forward the sandbox's engine/pool diagnostics to the job log (same
+		# pattern as summarize_reviewer_consensus.sh / review_consolidate.sh).
+		grep -E '^(AI_ENGINE_[A-Z_]+|CLAUDE_POOL) ' "${STDERR_FILE}" >&2 || true
 		case "${cmd_rc}" in
 			75)
 				echo "::notice::judge_interim: Claude unavailable (exit 75); running the OpenCode path." >&2
@@ -393,6 +396,7 @@ if [ "${judge_interim_engine}" = claude ]; then
 		esac
 	else
 		judge_interim_sandbox_root=""
+		grep -E '^(AI_ENGINE_[A-Z_]+|CLAUDE_POOL) ' "${STDERR_FILE}" >&2 || true
 		echo "::warning::judge_interim: Claude sandbox unavailable; running the OpenCode path." >&2
 		judge_interim_engine=codex
 	fi
