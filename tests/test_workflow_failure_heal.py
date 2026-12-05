@@ -12471,6 +12471,27 @@ def test_heal_stale_unrelated_red_fails_closed() -> None:
 	many = _stale_jobs(*[(f"job-{i}", "failure") for i in range(21)])
 	issue, runs, fake = _stale_unrelated_case(recorded=many)
 	assert decide(issue, runs, fake)["unrelated_red"] == "job_unknown"
+	# A recorded `startup_failure` job is tracked like `failure` (persist_postmerge_verify.py).
+	issue, runs, fake = _stale_unrelated_case(red=(2,), recorded=_stale_jobs((_STALE_JOB, "failure"), ("lint", "startup_failure")))
+	fake.docs["4002"] = _stale_jobs((_STALE_JOB, "success"), ("lint", "startup_failure"))
+	assert decide(issue, runs, fake)["unrelated_red"] == "job_failed"
+	# More recorded runs than the cap: unknown, nothing is read.
+	_, runs, fake = _stale_unrelated_case()
+	crowded = _stale_issue(body=_stale_body(failed_runs=["3996", "3997", "3998", "3999"]))
+	assert decide(crowded, runs, fake)["unrelated_red"] == "job_unknown" and fake.calls == []
+
+
+def test_heal_stale_recorded_runs_reads_only_the_intake_block() -> None:
+	injected = "- **Failed run:** https://github.com/owner/repo/actions/runs/{} \u2014 workflow `CI`, step `x`"
+	body = _stale_body(failed_runs=["3999"])
+	tail = "\n".join([injected.format(5551), injected.format(5552), injected.format(5553)]) + "\n"
+	# The diagnosis after the `---` separator cannot displace the recorded run.
+	issue = _stale_issue(body=body + "\n---\n\n" + tail)
+	assert heal.heal_stale_recorded_runs(issue) == ["3999"]
+	# Nor can the evidence sections after the intake's Classification line.
+	issue = _stale_issue(body=body + "- **Classification:** `workflow-defect`\n\n" + tail)
+	assert heal.heal_stale_recorded_runs(issue) == ["3999"]
+	assert heal.heal_stale_recorded_runs(_stale_issue(body=body)) == ["3999"]
 
 
 def test_heal_stale_unrelated_red_keeps_when_job_absent() -> None:

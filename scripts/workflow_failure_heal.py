@@ -11386,7 +11386,8 @@ HEAL_STALE_LINKED_PR_UNKNOWN = object()
 # switch is read by the CLI (default `true`); `false` restores the all-green
 # rule exactly. Every unknown keeps the issue (reason `run_not_green`).
 HEAL_STALE_COUNT_UNRELATED_RED_ENV = "HEAL_STALE_COUNT_UNRELATED_RED"
-HEAL_STALE_JOB_FAIL_CONCLUSIONS = ("failure", "timed_out")
+# `startup_failure` matches FAIL_CONCLUSIONS in scripts/persist_postmerge_verify.py.
+HEAL_STALE_JOB_FAIL_CONCLUSIONS = ("failure", "timed_out", "startup_failure")
 HEAL_STALE_RECORDED_RUNS_MAX = 3
 HEAL_STALE_FAILING_JOBS_MAX = 20
 _HEAL_STALE_RUN_ID_RE = re.compile(r"[1-9][0-9]{0,19}")
@@ -11521,16 +11522,28 @@ def heal_stale_recorded_runs(issue: Any) -> list[str]:
 
 	The heal issue body records the failed run and step, not the failing job
 	(issue #10704), so the job names come from the recorded run's job list.
-	Returns ``[]`` when the body, the source repository or any id is invalid.
+	Returns ``[]`` when the body, the source repository or any id is invalid,
+	or when the intake block records more than 3 runs (fail closed).
 	"""
 	if not isinstance(issue, dict) or not isinstance(issue.get("body"), str):
 		return []
 	source_repo = heal_stale_target(issue).get("source_repo")
 	if not is_valid_repo_slug(source_repo):
 		return []
-	lines = [line for line in issue["body"].splitlines() if line.startswith("- **Failed run:** ")]
+	# Only the intake's context block counts: it ends at the `- **Classification:**`
+	# line `compose_issue_body` writes after it, and never reaches the `---`
+	# separator before the untrusted evidence and diagnosis sections.
+	lines: list[str] = []
+	for line in issue["body"].splitlines():
+		if line.startswith("- **Classification:** ") or line.strip() == "---":
+			break
+		if line.startswith("- **Failed run:** "):
+			lines.append(line)
+	refs = extract_run_refs(lines, repo=source_repo, limit=HEAL_STALE_RECORDED_RUNS_MAX + 1)
+	if len(refs) > HEAL_STALE_RECORDED_RUNS_MAX:
+		return []  # More recorded runs than the cap: fail closed rather than drop one.
 	run_ids: list[str] = []
-	for ref in extract_run_refs(lines, repo=source_repo, limit=HEAL_STALE_RECORDED_RUNS_MAX):
+	for ref in refs:
 		run_id = ref.get("run_id")
 		if not isinstance(run_id, str) or not _HEAL_STALE_RUN_ID_RE.fullmatch(run_id):
 			return []
