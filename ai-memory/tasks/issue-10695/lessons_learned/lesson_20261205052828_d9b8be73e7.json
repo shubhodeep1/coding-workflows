@@ -1,0 +1,16 @@
+{
+  "discovered_at": "2026-12-05T05:28:28Z",
+  "issue_number": 10695,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 007 as out-of-scope; anchor=.github/workflows/ci.yml:5487-5502; cited_path=check-run \"review / codex-agent\" (run 47474045487, job 145532128983); files_touched=.github/workflows/ci.yml, changelog.d/10695-poll-group-zero-plumbing-to-system-python.md, tests/test_ci_poll_test_sharding.py.",
+  "phase": "review_autofix",
+  "pr_number": 10700,
+  "record_id": "lesson_20261205052828_d9b8be73e7",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "check-run \"review / codex-agent\" (run 47474045487, job 145532128983)",
+    ".github/workflows/ci.yml",
+    "changelog.d/10695-poll-group-zero-plumbing-to-system-python.md",
+    "tests/test_ci_poll_test_sharding.py"
+  ]
+}
