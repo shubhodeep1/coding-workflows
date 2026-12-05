@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/orchestrate_poll_process.sh:lines 11969 and 12235 (heuristic) | confidence=3\n  flagged_by: [google_gemini-3_1-flash-lite]\n  PROBLEM: slop-scan found unexpected indentation in a Python heredoc.\n  WHY: Malformed heredocs can lead to syntax errors during execution, causing the poller tick to fail (the reviewer gave no severity).\n- CI / lint check-runs:Failed check-run: shellcheck | confidence=4\n  flagged_by: [google_gemini-3_1-flash-lite]\n  PROBLEM: Shellcheck failed in CI for this pull request.\n  WHY: The failure indicates structural or syntactic issues in the shell scripts that could cause runtime failures (the reviewer gave no severity).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"call it once per tick next to validation_harness_hold_tick\" (issue #10709, scope item 3)\n  expected_change_site: scripts/orchestrate_poll_process.sh, issue_dedup_gate_pending_tick call site\n  confidence=5\n  flagged_by: [google_gemini-3_1-flash-lite, z-ai_glm-5_3-flash]\n  EVIDENCE: The call is implemented in the standalone sweep tail of the orchestrate_poll_process.sh poller, not next to the `validation_harness_hold_tick` function (gemini, SEVERITY: NIT), no hunk places the tick next to validation_harness_hold_tick; it runs from the standalone PR sweep tail (line ~46465) (glm, ISSUE_CONFIDENCE: 1, which says \"Not a gap\": the deviation is deliberate and documented in agents.d/issue-dedup-gate-p3-check-triage.md, tests/test_poll_pat_budget.py pins the placement, and two review-blocked judge decisions rated it NIT/accepted; a prior-round residual with no new evidence)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- scripts/orchestrate_poll_process.sh:lines 11969 and 12235 (heuristic) | confidence=3\n  PROBLEM: Unexpected indentation in Python heredoc detected by slop-scan.\n  WHY: Malformed heredocs can lead to syntax errors during execution, causing the poller tick to fail.\n- CI / lint check-runs:Failed check-run: shellcheck | confidence=4\n  PROBLEM: Shellcheck failed in CI for this pull request.\n  WHY: The failure indicates structural or syntactic issues in the shell scripts that could cause runtime failures.\n- TASK_GAP\n  Requirement: The poller retry must be called \"once per tick next to `validation_harness_hold_tick`\".\n  Expected change site: scripts/orchestrate_poll_process.sh\n  Evidence of absence: The call is implemented in the standalone sweep tail of the orchestrate_poll_process.sh poller, not next to the `validation_harness_hold_tick` function.\n  SEVERITY: NIT\n  ISSUE_CONFIDENCE: 5\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n(No findings reported.)\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- TASK_GAP\n  Requirement: \"call it once per tick next to validation_harness_hold_tick\" (issue #10709, scope item 3).\n  Expected change site: scripts/orchestrate_poll_process.sh, issue_dedup_gate_pending_tick call site.\n  Evidence of absence: no hunk places the tick next to validation_harness_hold_tick; it runs from the standalone PR sweep tail (line ~46465). Not a gap: the deviation is deliberate and documented. validation_harness_hold_tick runs once per project and never in repos without projects, while the sweep tail runs once per tick in both poller modes. The PAT-budget deferral delay is documented in agents.d/issue-dedup-gate-p3-check-triage.md, tests/test_poll_pat_budget.py pins the placement, and two review-blocked judge decisions rated it NIT/accepted. Prior-round residual, no new evidence.\n  ISSUE_CONFIDENCE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "9bc9b068ee3d8d74fcf04ba532c8cd716bee714f7ab7da9c8ef9835635203a51",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10710,
+    "run_id": "47576069843",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47576069843",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261205223921_85fb169460",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10710,
+    "run_id": "47576069843"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-05T22:39:21Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
