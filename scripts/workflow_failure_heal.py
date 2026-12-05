@@ -81,7 +81,7 @@ MAIN_CI_WORKFLOW_NAMES: tuple[str, ...] = ("CI",)
 # project validations fail on it.
 SCHEDULED_CHECK_WORKFLOW_NAMES: tuple[str, ...] = ("Nightly Validation Self-Test",)
 
-SOURCE_KINDS = ("issue", "pull_request", "workflow_run", "autofix_failure", "phase_failure", "engine_fallback", "synced_security_finding", "validation_failure", "synced_check_failure", "release_blocker", "alert_triage")
+SOURCE_KINDS = ("issue", "pull_request", "workflow_run", "autofix_failure", "phase_failure", "engine_fallback", "synced_security_finding", "validation_failure", "synced_check_failure", "release_blocker", "alert_triage", "unblock_harness")
 
 # A refused AI engine fallback (plan item 3e, D1): Claude was unavailable for a
 # non-capacity reason and the role failed instead of running codex. The report
@@ -524,7 +524,13 @@ REPORT_IDENTITY_WORKFLOW_BY_KIND = {
 	"release_blocker": ("auto-release-stable.yml", "promote-main-to-stable.yml", "orchestrate_poll.yml"),
 	# This repository's hourly alert triage run (#9394 phase 2).
 	"alert_triage": ("alert-triage.yml",),
+	# The unblock judge's harness report for an item with no accepted
+	# escalation label (#10642): bound to the item, keyed on its harness change.
+	"unblock_harness": ("unblock_judge.yml",),
 }
+# #10642: the `unblock_harness` report's harness change text (the judge's
+# "change needed in the harness"), single line, at most this many characters.
+UNBLOCK_HARNESS_CHANGE_LIMIT = 1000
 # Kinds whose run_refs the intake's provenance gate already binds to the
 # source repository (run repository, workflow path, failure, issue/PR link);
 # claim binding leaves their runs to that gate so its current-run ordering and
@@ -1953,8 +1959,13 @@ def build_issue_payload(
 	reporter_run_url: str | None,
 	now: datetime | None = None,
 	pipeline_login: str | None = None,
+	harness_change: str | None = None,
 ) -> dict[str, Any]:
 	"""Build the dispatch payload for an escalation label on an issue / PR.
+
+	``kind="unblock_harness"`` (#10642) is the unblock judge's report for an
+	item with no accepted label: ``label`` is None and ``harness_change``
+	carries the judge's harness change text.
 
 	An ``ai:scope-blocked`` report also carries the issue author, its
 	association and ``pipeline_login`` (the reporter's identity), so the
@@ -1966,7 +1977,7 @@ def build_issue_payload(
 	comment_texts = [sanitize_text(comment.get("body")) for comment in comments if isinstance(comment, dict)]
 	# Tracking issues are never pull requests; a PR sharing the number must not
 	# pick up that project's `[tracking:<N>]` validation runs.
-	tracking_issue = _positive_int(issue.get("number")) if kind == "issue" else None
+	tracking_issue = _positive_int(issue.get("number")) if kind in ("issue", "unblock_harness") else None
 	matching_runs = select_failed_runs(runs, title=str(issue.get("title") or ""), tracking_issue=tracking_issue)
 	commented_run_ids = {ref["run_id"] for ref in extract_run_refs([body, *comment_texts], repo)}
 	# A URL in a contributor-authored comment is a hint, never proof of a failed run.
@@ -1985,6 +1996,12 @@ def build_issue_payload(
 		and bool(_SOURCE_KEY_RE.fullmatch(markers.get("source") or "") or markers.get("source") == f"{repo}#run")
 		and markers.get("classification") in CLASSIFICATIONS
 	)
+	if kind == "unblock_harness":
+		label = None
+	extra: dict[str, Any] = {}
+	if kind == "unblock_harness":
+		# Redacted before dispatch, as validate_payload redacts the intake copy.
+		extra["harness_change"] = redact_secrets(single_line(sanitize_text(harness_change), UNBLOCK_HARNESS_CHANGE_LIMIT))
 	return {
 		"schema_version": SCHEMA_VERSION,
 		"source_repo": repo,
@@ -2007,10 +2024,11 @@ def build_issue_payload(
 		"reporter_run_url": sanitize_text(reporter_run_url, 300) or None,
 		"reported_at": _iso(now),
 		**_scope_author_facts(label, issue, pipeline_login),
+		**extra,
 	}
 
 
-def _scope_author_facts(label: str, issue: dict[str, Any], pipeline_login: str | None) -> dict[str, Any]:
+def _scope_author_facts(label: str | None, issue: dict[str, Any], pipeline_login: str | None) -> dict[str, Any]:
 	if label != _SCOPE_AUTHOR_LABEL:
 		return {}
 	user = issue.get("user") if isinstance(issue.get("user"), dict) else {}
@@ -3187,6 +3205,12 @@ def heal_fix_branch_issue(branch: Any) -> int | None:
 	return _positive_int(match.group(1)) if match else None
 
 
+def unblock_harness_change_sha(text: Any) -> str:
+	"""The sha256 of an `unblock_harness` change text, case- and whitespace-folded (#10642)."""
+	folded = " ".join(str(text or "").casefold().split())
+	return hashlib.sha256(folded.encode("utf-8")).hexdigest()
+
+
 def validate_payload(payload: Any) -> dict[str, Any]:
 	"""Validate + normalise an incoming payload. Raises ValueError when unusable.
 
@@ -3212,8 +3236,20 @@ def validate_payload(payload: Any) -> dict[str, Any]:
 			raise ValueError("issue_number is required for issue / pull_request reports")
 		if label not in HUMAN_NEEDED_LABELS:
 			raise ValueError("label is not a human-needed escalation label")
+	elif kind == "unblock_harness":
+		if issue_number is None:
+			raise ValueError("issue_number is required for unblock_harness reports")
+		label = None
 	else:
 		label = None
+	harness_change = ""
+	if kind == "unblock_harness":
+		raw_change = payload.get("harness_change")
+		if not isinstance(raw_change, str):
+			raise ValueError("harness_change must be a string for unblock_harness reports")
+		harness_change = redact_secrets(single_line(sanitize_text(raw_change), UNBLOCK_HARNESS_CHANGE_LIMIT))
+		if not harness_change.strip():
+			raise ValueError("harness_change is required for unblock_harness reports")
 	failure_reason = payload.get("failure_reason")
 	failure_reason = failure_reason if isinstance(failure_reason, str) and _FAILURE_REASON_RE.match(failure_reason) else None
 	failure_streak = _positive_int(payload.get("failure_streak")) if payload.get("failure_streak") is not None else None
@@ -3458,6 +3494,13 @@ def validate_payload(payload: Any) -> dict[str, Any]:
 			"reporter_run": _engine_reporter_run(payload.get("reporter_run")),
 			# At most one valid pool reason line survives (issue #8406).
 			"failure_evidence": _filter_engine_pool_reason_lines(normalized["failure_evidence"])})
+	if kind == "unblock_harness":
+		# The fingerprint input (#10642): stable across case and whitespace.
+		normalized.update({
+			"harness_change": harness_change,
+			"harness_change_sha": unblock_harness_change_sha(harness_change),
+			"failure_evidence": f"Change needed in the harness: {harness_change}",
+		})
 	if kind == "release_blocker":
 		blocker_reason = payload["blocker_reason"]
 		normalized.update({
@@ -3893,13 +3936,14 @@ def bind_report_claims(
 	number = payload.get("issue_number")
 	jobs_by_run = jobs_by_run or {}
 	overrides: dict[str, str] = {}
-	if kind in ("issue", "pull_request"):
+	if kind in ("issue", "pull_request", "unblock_harness"):
 		if not isinstance(issue_json, dict) or issue_json.get("number") != number:
 			return {"ok": False, "reason": "issue_not_found", "run_refs": [], "dropped": []}
 		is_pr = bool(issue_json.get("pull_request"))
 		if is_pr != (kind == "pull_request"):
 			return {"ok": False, "reason": "kind_mismatch", "run_refs": [], "dropped": []}
-		if payload.get("label") not in _labels_of(issue_json) and not labeled_event_found:
+		# An `unblock_harness` report (#10642) names no label: the item has none the intake accepts.
+		if kind != "unblock_harness" and payload.get("label") not in _labels_of(issue_json) and not labeled_event_found:
 			return {"ok": False, "reason": "label_not_present", "run_refs": [], "dropped": []}
 		overrides = {
 			"issue_title": single_line(issue_json.get("title"), 300),
@@ -7022,6 +7066,8 @@ def _context_lines(payload: dict[str, Any], *, run_summaries: list[dict[str, Any
 			lines.append(f"- **Validation stage:** `{safe_token(payload.get('validation_stage'), 40)}`")
 			lines.append(f"- **Validation reason:** `{safe_token(payload.get('validation_reason'), 40)}`")
 			lines.append(f"- **Normalised error signature:** `{signature or 'no-error-lines'}`")
+		elif kind == "unblock_harness":
+			lines.append("- **Reporter:** the unblock judge found this item's block harness-owned; the item has no escalation label")
 		else:
 			lines.append(f"- **Escalation label:** `{payload.get('label')}`")
 	if kind == "engine_fallback":
@@ -7102,6 +7148,8 @@ def compose_issue_title(payload: dict[str, Any], *, workflow_name: str | None) -
 		target = f"{payload['source_repo']}#{payload.get('issue_number')}"
 		streak = payload.get("failure_streak") or 1
 		return f"Workflow heal: {name or 'pipeline phase'} failed {streak}x for {target} ({payload.get('failure_reason')})"
+	if payload.get("source_kind") == "unblock_harness":
+		return f"Workflow heal: unblock judge harness change for {payload['source_repo']}#{payload.get('issue_number')}"
 	label = payload.get("label") or "escalation"
 	target = f"{payload['source_repo']}#{payload.get('issue_number')}"
 	if name:
@@ -8762,6 +8810,12 @@ def compose_issue_body(
 				f"on `{payload.get('head_branch') or 'unknown'}` and has persisted; it is described below. This issue "
 				"was filed automatically for the clarify -> plan -> implement -> review pipeline to remove the cause."
 			)
+		elif payload.get("source_kind") == "unblock_harness":
+			intro = (
+				"The unblock judge found that a blocked consumer item needs a change in the shared workflow "
+				"source; the change it named is below. This issue was filed automatically for the clarify -> "
+				"plan -> implement -> review pipeline to make it here."
+			)
 		elif payload.get("source_kind") == "phase_failure":
 			intro = (
 				"A clarify / plan / implement run failed on an issue. The diagnosis below attributes it to "
@@ -8800,8 +8854,12 @@ def compose_issue_body(
 	parts.append(f"- **Classification:** `{classification}`")
 	parts.append(f"- **Heal intake run:** {intake_run_url}")
 	parts.append("")
-	if payload.get("source_kind") == "autofix_failure" and payload.get("failure_evidence"):
-		parts.append("<details><summary>Failure evidence from the reporting run (UNTRUSTED, routing-neutralized)</summary>")
+	# #10642: an unblock_harness report's evidence is the judge's harness change text.
+	if payload.get("source_kind") in ("autofix_failure", "unblock_harness") and payload.get("failure_evidence"):
+		if payload.get("source_kind") == "unblock_harness":
+			parts.append("<details open><summary>Change needed in the harness, from the unblock judge (UNTRUSTED, routing-neutralized)</summary>")
+		else:
+			parts.append("<details><summary>Failure evidence from the reporting run (UNTRUSTED, routing-neutralized)</summary>")
 		parts.append("")
 		parts.append("```")
 		parts.append(neutralize_untrusted_routing(sanitize_text(payload["failure_evidence"], FAILURE_EVIDENCE_LIMIT))[0].replace("```", "` ` `"))
@@ -10205,16 +10263,24 @@ def _cmd_build_issue_payload(args: argparse.Namespace) -> int:
 	runs = _load_json_file(args.runs_json) if args.runs_json else []
 	if isinstance(runs, dict):
 		runs = runs.get("workflow_runs") or []
+	harness_change = None
+	if args.kind == "unblock_harness":
+		if not args.harness_change_file:
+			raise SystemExit("build-issue-payload: --harness-change-file is required for --kind unblock_harness")
+		harness_change = Path(args.harness_change_file).read_text(encoding="utf-8", errors="replace")
+	elif not args.label:
+		raise SystemExit("build-issue-payload: --label is required for --kind issue / pull_request")
 	payload = build_issue_payload(
 		repo=args.repo,
 		kind=args.kind,
-		label=args.label,
+		label=args.label or None,
 		issue=issue if isinstance(issue, dict) else {},
 		comments=comments if isinstance(comments, list) else [],
 		runs=runs if isinstance(runs, list) else [],
 		wrapper_sha=args.wrapper_sha or None,
 		reporter_run_url=args.reporter_run_url or None,
 		pipeline_login=args.pipeline_login or None,
+		harness_change=harness_change,
 	)
 	validate_payload(payload)
 	encoded = json.dumps(payload)
@@ -12710,8 +12776,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 	p = sub.add_parser("build-issue-payload", help="Build the dispatch payload for a labeled issue / PR")
 	p.add_argument("--repo", required=True)
-	p.add_argument("--kind", required=True, choices=("issue", "pull_request"))
-	p.add_argument("--label", required=True)
+	p.add_argument("--kind", required=True, choices=("issue", "pull_request", "unblock_harness"))
+	# Required for issue / pull_request; an `unblock_harness` report names none (#10642).
+	p.add_argument("--label", default="")
+	p.add_argument("--harness-change-file", default="", help="unblock_harness: file holding the harness change text")
 	p.add_argument("--issue-json", required=True)
 	p.add_argument("--comments-json")
 	p.add_argument("--runs-json")
