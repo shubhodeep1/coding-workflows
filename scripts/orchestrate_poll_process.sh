@@ -46060,7 +46060,7 @@ issue_dedup_gate_pending_tick() {
   local idg_selected=() idg_hits=() idg_index idg_counts idg_kept=0 idg_foreign=0 idg_invalid=0 idg_expired=0
   local idg_final=0 idg_held=0 idg_entry idg_idx idg_key idg_entry_pr idg_decision idg_target idg_note idg_outcome
   local idg_listing="" idg_listing_state="unread" idg_issue_url idg_number idg_target_repo idg_gate_rc idg_timeout idg_sha
-  local idg_gate_present=true idg_held_at idg_occ_bodies idg_occ_run idg_occ_read_ok idg_title
+  local idg_gate_present=true idg_held_at idg_occ_bodies idg_occ_run idg_occ_read_ok idg_title _engine_label_args
   for idg_switch in "${ISSUE_DEDUP_GATE_ENABLED:-}" "${ISSUE_DEDUP_GATE_CHECK_TRIAGE_ENABLED:-}"; do
     idg_switch="$(printf '%s' "${idg_switch}" | tr -d '[:space:]')"
     if [ -n "${idg_switch}" ] && [ "${idg_switch,,}" != "true" ]; then
