@@ -327,3 +327,14 @@ def test_stager_and_implement_stage_the_label_contract() -> None:
 	removal = wf.index('rm -rf -- "${RUNTIME_DIR}/staged_support_run/.github"')
 	install = wf.index('"${RUNTIME_DIR}/staged_support_run/.github/ai/label_contract.v1.json"')
 	assert removal < install
+
+
+def test_heading_without_bullets_names_the_cause(tmp_path: Path) -> None:
+	# A heading whose items BULLET_RE rejects (a numbered list) is logged apart
+	# from output with no heading at all; neither makes an API call.
+	result, calls = _run(tmp_path, "SETUP REQUIRED:\n1. API_TOKEN (secret): add it\n")
+	assert _log(result) == ("42", "0", "none", "block_without_bullets")
+	assert calls == []
+	result, calls = _run(tmp_path, "Plain plan.\nSTATUS: CLEAR\n")
+	assert _log(result) == ("42", "0", "none", None)
+	assert calls == []

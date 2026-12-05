@@ -198,12 +198,18 @@ for raw in raw_items:
 with open(sys.argv[2], "w", encoding="utf-8") as handle:
 	json.dump(steps, handle, ensure_ascii=False, indent=2, sort_keys=True)
 	handle.write("\n")
-print(len(steps))
+# Second field: 1 when a SETUP REQUIRED: heading was found (diagnostics only).
+print(len(steps), int(heading >= 0))
 PY
 	)"; then
 		echo "::warning::SETUP_OPERATOR_STEP cannot parse the model output."
 		setup_op_log "${setup_op_issue_token}" 0 failed parse_failed
 		return 0
+	fi
+	local setup_op_heading_found="0"
+	if [[ "${setup_op_count}" =~ ^([0-9]+)\ ([01])$ ]]; then
+		setup_op_count="${BASH_REMATCH[1]}"
+		setup_op_heading_found="${BASH_REMATCH[2]}"
 	fi
 	if [[ ! "${setup_op_count}" =~ ^[0-9]+$ ]]; then
 		echo "::warning::SETUP_OPERATOR_STEP parser returned no step count."
@@ -211,6 +217,12 @@ PY
 		return 0
 	fi
 	if [ "${setup_op_count}" -eq 0 ]; then
+		# A heading whose items were all dropped (no bullet BULLET_RE accepts)
+		# stays outcome=none but names the cause in the log.
+		if [ "${setup_op_heading_found}" = "1" ]; then
+			setup_op_log "${setup_op_issue_token}" 0 none block_without_bullets
+			return 0
+		fi
 		setup_op_log "${setup_op_issue_token}" 0 none
 		return 0
 	fi
