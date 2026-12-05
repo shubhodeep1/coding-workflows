@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/workflow_failure_heal_queue.sh:384-388 | severity=high | confidence=3\n  flagged_by: [google_gemini-3_1-flash-lite]\n  PROBLEM: In `_held_report_replay`, the `rp_age -lt rp_drop_seconds` logic can keep a held report that has a transient skip reason even after it is older than the age cap.\n  WHY: An old report can then be held past the intended maximum age of `ISSUE_DEDUP_GATE_MAX_HOLD_HOURS + 24h`, when it should be dropped whatever its skip status; the source severity was MAJOR, mapped here to high.\n- scripts/workflow_failure_heal_queue.sh:310 | severity=high | confidence=3\n  flagged_by: [google_gemini-3_1-flash-lite]\n  PROBLEM: The regex `rp_transient_skip_re` does not include every transient skip reason the intake could log.\n  WHY: If the intake logs a new or uncovered transient skip reason, `rp_transient_skip` becomes `false` and `_held_report_replay` deletes the held report instead of retrying it, so the report is lost; the source severity was MAJOR, mapped here to high.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n- requirement: \"Call check --creator heal_intake with ... the composed title and body.\"\n  expected_change_site: scripts/workflow_failure_heal_intake.sh, _heal_dedup_gate_candidate()\n  confidence=4\n  flagged_by: [google_gemini-3_1-flash-lite, openai_gpt-6-luna]\n  EVIDENCE: The candidate builder truncates the composed body to its first 12,000 bytes at lines 5101-5105 (line 5101 in last-run numbering) before passing it to the gate, so for bodies over that limit the gate cannot evaluate evidence in the remaining portion, and although the current diff logs the truncation it does not verify that the gate handles a full body.\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- scripts/workflow_failure_heal_queue.sh:384 | severity=MAJOR | confidence=3\n  PROBLEM: The logic `rp_age -lt rp_drop_seconds` is potentially incorrect when `rp_age` (calculated as `now - first_held_at`) is very large but the `rp_drop_seconds` (held cap + 24h) is also reached.\n  WHY: The current logic in `_held_report_replay` (lines 384-388) keeps the report even when it is old, as long as it has a transient skip reason, so it can exceed the intended maximum age of `ISSUE_DEDUP_GATE_MAX_HOLD_HOURS + 24h` instead of being dropped.\n- scripts/workflow_failure_heal_queue.sh:310 | severity=MAJOR | confidence=3\n  PROBLEM: The regex `rp_transient_skip_re` does not include all possible transient skip reasons that could be logged by the intake.\n  WHY: For a new or uncovered transient skip reason, `rp_transient_skip` will be `false` and `_held_report_replay` deletes the held report instead of retrying it, so the report is lost.\n- TASK_GAP\n  Requirement: \"Call check --creator heal_intake with ... the composed title and body.\"\n  Expected change site: `_heal_dedup_gate_candidate()` in `scripts/workflow_failure_heal_intake.sh`\n  Evidence of absence: The candidate builder currently truncates the composed body to the first 12,000 bytes at line 5101 (lines numbered in last run), but the requirement implies the full composed title and body should be used, or that the truncation must be robustly handled. While the current diff logs truncation, it doesn't verify the gate handles a full body.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- TASK_GAP\n  Requirement: \"Call check --creator heal_intake with ... the composed title and body.\"\n  Expected change site: scripts/workflow_failure_heal_intake.sh, _heal_dedup_gate_candidate()\n  Evidence of absence: The candidate builder truncates the composed body to its first 12,000 bytes at lines 5101-5105 before passing it to the gate. For bodies exceeding that limit, the remaining composed body is not provided, so the gate cannot evaluate evidence in that portion.\n  SEVERITY: MAJOR\n  ISSUE_CONFIDENCE: 4\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "ba452e066765e5f802f1fd3a1108c2d061a0184ee8c5f2dbc5193e38047fc8db",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10688,
+    "run_id": "47489278614",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47489278614",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261205065028_0ca3c9e126",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10688,
+    "run_id": "47489278614"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 3 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-05T06:50:28Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
