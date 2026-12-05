@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- .github/workflows/review_autofix.yml:3911 | severity=high | confidence=4\n  flagged_by: [anthropic_claude-sonnet-5_5]\n  PROBLEM: The step-level env `AI_ENGINE_RESOLVED_JUDGE_INTERIM: ${{ env.AI_ENGINE_RESOLVED_JUDGE_INTERIM || 'codex' }}` reads a value written to $GITHUB_ENV, which the env context does not include, so it always yields 'codex'.\n  WHY: The Claude branch in scripts/review_run_judge_interim.sh lines 362-403 is unreachable from the workflow, and test_workflow_wires_the_judge_interim_engine asserts the broken line. Reviewer rated this MAJOR. minimax_minimax-m3 reached the opposite conclusion, saying the expression does resolve a $GITHUB_ENV write.\n- scripts/review_untrusted_sandbox.sh:587-590,763-769,786 | severity=high | confidence=4\n  flagged_by: [openai_gpt-6-luna]\n  PROBLEM: The newly enabled Claude judge inherits WebSearch (enabled at .github/ai/claude_engine.json:16) while it processes untrusted PR content.\n  WHY: Injected instructions in the README, issue context or diff embedded by scripts/review_run_judge_interim.sh:254-260 and 279-283 could steer WebSearch queries, which are relayed outside the network-isolated container, creating a data-egress path. Reviewer rated this MAJOR.\n- scripts/review_run_judge_interim.sh:382-388,397-401 | severity=low | confidence=3\n  flagged_by: [anthropic_claude-sonnet-5_5, z-ai_glm-5_3-flash]\n  PROBLEM: STDERR_FILE is truncated only once (line 350), so the exit-75 and prepare-failure fallbacks leave the Claude attempt's stderr in place and the OpenCode run appends to it.\n  WHY: The JSON recovery at lines 451-455 scans the combined file and could accept a judge JSON from the Claude attempt for the wrong engine. The trigger is narrow, and the reviewers rated it NIT or hardening-only.\n- scripts/review_run_judge_interim.sh:300-314,337-338,362-403 | severity=low | confidence=4\n  flagged_by: [minimax_minimax-m3]\n  PROBLEM: The OpenCode config write and bootstrap run unconditionally before the Claude branch, and their failures end the judge with `exit 0`.\n  WHY: With the engine resolved to claude, an OpenCode bootstrap or config failure suppresses a judge run that the Claude pool could have completed. Reviewer rated this NIT.\n- agents.md:REVIEW_UTILITY_ISOLATION registry bullet (~line 4292 of the diff) | severity=low | confidence=2\n  flagged_by: [anthropic_claude-sonnet-5_5]\n  PROBLEM: The PR edits agents.md directly, but the approved files_touched grant does not list it.\n  WHY: The scope guard (scripts/files_touched_scope_guard.py lines 539-548, 970) might flag the edit as out of scope, though the reviewer could not confirm this. Reviewer rated this NIT. z-ai_glm-5_3-flash argued the edit is permitted.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- .github/workflows/review_autofix.yml:3911 | severity=MAJOR | confidence=4\n  PROBLEM: The step-level env expression reads AI_ENGINE_RESOLVED_JUDGE_INTERIM through the env context, which excludes $GITHUB_ENV writes, so it always yields 'codex'.\n  WHY: The Claude branch is unreachable, and the unit test asserts the broken line. Suggested fix: delete line 3911 and update the test.\n- scripts/review_run_judge_interim.sh:382-388,397-401 | severity=NIT | confidence=3\n  PROBLEM: STDERR_FILE is not cleared in the exit-75 and prepare-failure branches, so the OpenCode run appends to the Claude attempt's stderr.\n  WHY: The recovery at lines 451-455 could accept a stale judge JSON for the wrong engine. The trigger is narrow.\n- agents.md:REVIEW_UTILITY_ISOLATION registry bullet | severity=NIT | confidence=2\n  PROBLEM: agents.md is edited directly but is not in the approved files_touched grant.\n  WHY: The scope guard may flag it as out of scope. This was not confirmed.\n- HARDENING: scripts/review_run_judge_interim.sh exit-75 branch after line 380: add `: > \"${STDERR_FILE}\"`. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- scripts/review_run_judge_interim.sh:300-314,337-338,362-403 | severity=NIT | confidence=4\n  PROBLEM: The OpenCode config write and bootstrap run unconditionally before the Claude branch, and their failures end the judge with `exit 0`.\n  WHY: An OpenCode failure suppresses a Claude-capable judge run and loses the advisory verdict for the round.\n- HARDENING: scripts/review_run_judge_interim.sh lines 300-314: resolve the engine first and skip the OpenCode config and bootstrap when it is claude.\n- HARDENING: scripts/review_run_judge_interim.sh line 370: the model `claude-sonnet-5-5` is hardcoded, so a later change to role_defaults.JUDGE_INTERIM.claude_model would be ignored. HARDENING_RISK_SCORE: 2\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/review_untrusted_sandbox.sh:587-590,763-769,786 | severity=MAJOR | confidence=4\n  PROBLEM: The Claude judge inherits WebSearch while it processes untrusted PR content.\n  WHY: Injected instructions could steer WebSearch queries, which are relayed outside the isolated container, creating a data-egress path.\n- HARDENING: scripts/review_untrusted_sandbox.sh: disable review_web_search for the JUDGE_INTERIM role before building the Claude tool list. HARDENING_RISK_SCORE: 3\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- HARDENING: scripts/review_run_judge_interim.sh:382-388,397-402: STDERR_FILE is truncated once at line 350, so the OpenCode fallback appends to the Claude attempt's stderr and the recovery at line 451 scans the combined output. Suggested fix: add `: > \"${STDERR_FILE}\"` in the exit-75 and prepare-failure branches. HARDENING_RISK_SCORE: 1\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "5dca158fa3d3df3eff8123dbcf7b4fa005550b71c9f7a4c0b12b198f92a7f21c",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10701,
+    "run_id": "47486675975",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47486675975",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261205063348_f539c6f0f4",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10701,
+    "run_id": "47486675975"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 5 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-05T06:33:48Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
