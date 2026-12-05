@@ -2666,6 +2666,10 @@ jobs:
     # 10, 3, 0, 24, 1, 25, 12, 13 and 2 (group 3 took 27m50s of its 30
     # minutes, run 47316818387). Group 3 now runs only its poll slice and its
     # share of the shared setup steps.
+    # Since #10695, the review-pipeline plumbing step runs in
+    # tests-system-python leg 16. Group 0 took 27m47s of its 30 minutes in
+    # run 47437794073 (slice 21m55s, plumbing 3m42s, fast-fail 1m57s). Group 0
+    # now pins only the fast-fail subset.
     # Skipped in quick mode (Phase 4): only static-checks runs there.
     # Push to main (issue #10156): skipped while tests-main-delta's selection
     # holds; runs when that job asks for the full suite (full_required).
@@ -3141,67 +3145,6 @@ jobs:
           set -euo pipefail
           PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_validation_harness_sandbox.py
 
-      # Four moves, oldest first. History: this step first left
-      # tests-promote-stall-and-review, which took 15m18s of its 20 minutes on
-      # main (run 39039638823, budget-watch issue #7576); it and one sibling
-      # step were picked as that job's most expensive steps by test and
-      # subprocess counts (estimated, not measured; step timings were not
-      # readable) and moved to tests-heal-plan-and-validation. The sibling is
-      # not part of the later move; only this step is here.
-      #
-      # Second move: from tests-heal-plan-and-validation, which took 15m10s of
-      # its 20 minutes on main (run 40954844196, budget-watch issue #8395).
-      # Chosen as that job's largest step not split into parallel processes,
-      # by test and subprocess count (an estimate, not measured). It needs only
-      # checkout, Python 3.12 and the shared pip install, which this job
-      # already has. Name and body unchanged.
-      #
-      # Third move: from tests-hooks-and-orchestrator, which took 15m07s of its
-      # 20 minutes on main (run 41570422282, budget-watch issue #8730). This is
-      # that job's largest step not split into parallel processes: 9 modules
-      # and about 367 test functions, of which
-      # tests/test_review_autofix_review_pipeline_contract.py alone has 227
-      # tests and about 145 subprocess call sites. The run's step timings could
-      # not be read, so the pick is an estimate, not a measurement. The step
-      # arrived in the hooks job in #8395, after #8281 last relieved that job.
-      # tests-release-and-log-analysis has had no budget-watch issue since
-      # #8278, the same basis #8466 used. The step needs only checkout, Python
-      # 3.12 and the shared pip install; no Node, git history or prepared
-      # .claude/ live copies. Name and body unchanged.
-      #
-      # Fourth move: from tests-release-and-log-analysis, which took 15m11s of
-      # its 20 minutes on main (run 41670184870, budget-watch issue #8759), to
-      # group 1, which has carried only its slice since #8396. The run's step
-      # timings could not be read, so the pick is an estimate from test and
-      # subprocess counts, not a measurement. The step needs no git history
-      # beyond HEAD, as when it ran in the depth-1 heal job before #8395, so
-      # this job's default checkout is enough. It needs no Node or prepared
-      # .claude/ live copies. Name and body unchanged.
-      #
-      # Fifth move: from orchestrate-poll group 1 to group 0 in #10443. Group 1
-      # took 27m00s of its 30 minutes on main (run 46550415136). The run's step
-      # timings could not be read, so the pick is an estimate from test and
-      # subprocess counts, not a measurement. Group 0 is the quietest poll leg
-      # (16.1-19.9 minutes on green final CI runs) and has pinned only the
-      # fast-fail subset since #10375. Name and body unchanged; only the group
-      # guard changed.
-      - name: Review autofix review-pipeline plumbing contract test
-        if: strategy.job-index == 0
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_autofix_review_pipeline_contract.py
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_collect_pr_check_runs_pending_identity.py
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_review_pr_tree_python_isolation.py
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_review_autofix_merge_precheck.py
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_review_checkout_head_diagnostics.py
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_review_autofix_pr_closed_gate.py
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_review_autofix_terminal_same_head_gate.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_slop_scan_local.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_autofix_editor_noop_cascade_contract.py
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_review_editor_sandbox_excluded_escalation.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_validate_editor_audit.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_apply_fixes_reviewer_manifest_validation.py
-
       # Moved on from tests-release-and-log-analysis, which took 19m01s of its
       # 20 minutes on main (run 45035315687, budget-watch issue #9966), to
       # group 1. The run's step timings were not readable, so the pick is an
@@ -3349,6 +3292,9 @@ jobs:
     # verification and CI wiring guard part 2 steps after their shard (moved
     # from tests-release-and-log-analysis, 15m24s of 20 minutes, run
     # 47455364938), one step per leg.
+    # Since #10695, leg 16 also runs the review-pipeline plumbing step after
+    # its shard (moved from orchestrate-poll (0), which took 27m47s of its 30
+    # minutes, run 47437794073).
     # #10459: the repository owner raised this job's limit from 20 to 30
     # minutes, as #9916 did for orchestrate-poll and #10400 for
     # tests-heal-plan-and-validation. In final CI run 46597811875 leg 7 ran
@@ -5546,6 +5492,73 @@ jobs:
             echo "::error::wiring guard part 2 shards failed: ${wg2_failed[*]}"
             exit 1
           fi
+
+      # Six moves, oldest first. History: this step first left
+      # tests-promote-stall-and-review, which took 15m18s of its 20 minutes on
+      # main (run 39039638823, budget-watch issue #7576); it and one sibling
+      # step were picked as that job's most expensive steps by test and
+      # subprocess counts (estimated, not measured; step timings were not
+      # readable) and moved to tests-heal-plan-and-validation. The sibling is
+      # not part of the later move; only this step is here.
+      #
+      # Second move: from tests-heal-plan-and-validation, which took 15m10s of
+      # its 20 minutes on main (run 40954844196, budget-watch issue #8395).
+      # Chosen as that job's largest step not split into parallel processes,
+      # by test and subprocess count (an estimate, not measured). It needs only
+      # checkout, Python 3.12 and the shared pip install, which this job
+      # already has. Name and body unchanged.
+      #
+      # Third move: from tests-hooks-and-orchestrator, which took 15m07s of its
+      # 20 minutes on main (run 41570422282, budget-watch issue #8730). This is
+      # that job's largest step not split into parallel processes: 9 modules
+      # and about 367 test functions, of which
+      # tests/test_review_autofix_review_pipeline_contract.py alone has 227
+      # tests and about 145 subprocess call sites. The run's step timings could
+      # not be read, so the pick is an estimate, not a measurement. The step
+      # arrived in the hooks job in #8395, after #8281 last relieved that job.
+      # tests-release-and-log-analysis has had no budget-watch issue since
+      # #8278, the same basis #8466 used. The step needs only checkout, Python
+      # 3.12 and the shared pip install; no Node, git history or prepared
+      # .claude/ live copies. Name and body unchanged.
+      #
+      # Fourth move: from tests-release-and-log-analysis, which took 15m11s of
+      # its 20 minutes on main (run 41670184870, budget-watch issue #8759), to
+      # group 1, which has carried only its slice since #8396. The run's step
+      # timings could not be read, so the pick is an estimate from test and
+      # subprocess counts, not a measurement. The step needs no git history
+      # beyond HEAD, as when it ran in the depth-1 heal job before #8395, so
+      # this job's default checkout is enough. It needs no Node or prepared
+      # .claude/ live copies. Name and body unchanged.
+      #
+      # Fifth move: from orchestrate-poll group 1 to group 0 in #10443. Group 1
+      # took 27m00s of its 30 minutes on main (run 46550415136). The run's step
+      # timings could not be read, so the pick is an estimate from test and
+      # subprocess counts, not a measurement. Group 0 is the quietest poll leg
+      # (16.1-19.9 minutes on green final CI runs) and has pinned only the
+      # fast-fail subset since #10375. Name and body unchanged; only the group
+      # guard changed.
+      #
+      # Sixth move: from orchestrate-poll group 0 to tests-system-python leg 16
+      # in #10695. Group 0 took 27m47s of its 30 minutes (run 47437794073).
+      # This step took 3m42s; leg 16 took 9m57s, the most headroom in that
+      # run. Name and body unchanged; only the guard changed. This job builds
+      # its venv from /usr/bin/python3 and installs the same pip set.
+      - name: Review autofix review-pipeline plumbing contract test
+        if: strategy.job-index == 16
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_autofix_review_pipeline_contract.py
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_collect_pr_check_runs_pending_identity.py
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_review_pr_tree_python_isolation.py
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_review_autofix_merge_precheck.py
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_review_checkout_head_diagnostics.py
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_review_autofix_pr_closed_gate.py
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_review_autofix_terminal_same_head_gate.py
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_slop_scan_local.py
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_autofix_editor_noop_cascade_contract.py
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_review_editor_sandbox_excluded_escalation.py
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_validate_editor_audit.py
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_apply_fixes_reviewer_manifest_validation.py
 
   tests-sandbox-python:
     # The tests that cover every in-container Python entry point, run inside
