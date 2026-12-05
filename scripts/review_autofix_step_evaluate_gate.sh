@@ -1113,8 +1113,9 @@ if [ "${SHOULD_RUN}" = "true" ] \
   && [ "${FINGERPRINT_CAP_SUPPORT_VERIFIED:-false}" = "true" ] \
   && [[ "${PR_NUMBER}" =~ ^[0-9]+$ ]]; then
   # force_rb_judge runs enter even with the cap disabled: they never
-  # evaluate the cap, only the host-only conflict skip below (#6743),
-  # which has its own kill switch.
+  # evaluate the cap, only the conflict skip below. Its host-only outcome
+  # (#6743) has its own kill switch; the #10387 same-head count/reason
+  # forwarding and the provenance-park skip run whatever that switch says.
   fingerprint_cap_helper=""
   for fingerprint_cap_candidate in .codex-workflow-src/scripts/workflow_failure_heal.py; do
     if [ -f "${fingerprint_cap_candidate}" ] && grep -q 'autofix-identical-failure-count' "${fingerprint_cap_candidate}"; then
@@ -1130,9 +1131,7 @@ if [ "${SHOULD_RUN}" = "true" ] \
     # Anything unverifiable keeps the conflict steps.
     frj_skip_reason=""
     frj_marker_reason="none"
-    if [ "${REVIEW_FORCE_RB_JUDGE_HOST_ONLY_SKIP_ENABLED:-true}" = "false" ]; then
-      frj_skip_reason="disabled"
-    elif ! [[ "${pr_head_sha_gate}" =~ ^[0-9a-f]{40}$ ]]; then
+    if ! [[ "${pr_head_sha_gate}" =~ ^[0-9a-f]{40}$ ]]; then
       frj_skip_reason="head_sha_unavailable"
     elif [ -z "${fingerprint_cap_helper}" ]; then
       frj_skip_reason="helper_missing"
@@ -1149,11 +1148,32 @@ if [ "${SHOULD_RUN}" = "true" ] \
         frj_count="$(printf '%s\n' "${frj_decision}" | awk -F= '$1 == "count" { print $2 }' | tail -n 1)"
         frj_marker_reason="$(printf '%s\n' "${frj_decision}" | awk -F= '$1 == "reason" { print $2 }' | tail -n 1)"
         frj_newest_reason="$(printf '%s\n' "${frj_decision}" | awk -F= '$1 == "newest_reason" { print $2 }' | tail -n 1)"
+        # Issue #10387: the cap is bypassed here, but the resolver still
+        # reads the same-head count and reason (fingerprint_cap_count /
+        # fingerprint_cap_reason) to park a combined-resolution head whose
+        # pre-push gate is unverified a second time. Same fields the cap
+        # branch below exports; the fingerprint-cap job stays gated on
+        # fingerprint_cap, which this does not set. No extra API call.
+        if [[ "${frj_count}" =~ ^[0-9]+$ ]]; then
+          FINGERPRINT_CAP_COUNT="${frj_count}"
+          # Only a reason token reaches the gate output; malformed or empty
+          # helper output leaves it empty (the resolver's first-failure path).
+          FINGERPRINT_CAP_REASON=""
+          if [[ "${frj_marker_reason}" =~ ^[a-z][a-z0-9_]{0,80}$ ]]; then
+            FINGERPRINT_CAP_REASON="${frj_marker_reason}"
+          fi
+        fi
         [ -n "${frj_marker_reason}" ] || frj_marker_reason="none"
         if ! [[ "${frj_count}" =~ ^[0-9]+$ ]]; then
           frj_skip_reason="parse_error"
         elif [ "${frj_count}" -eq 0 ]; then
           frj_skip_reason="no_trusted_marker"
+        elif [ "${frj_marker_reason}" = "conflict_resolver_provenance_rejected" ] \
+          && [ "${frj_newest_reason}" = "conflict_resolver_provenance_rejected" ]; then
+          # Issue #10387: the resolver parked this head on a provenance
+          # failure; a stall-poller dispatch must not call its model again.
+          frj_skip_reason="provenance_rejected_marker"
+          FORCE_RB_JUDGE_CONFLICT_SKIP="true"
         elif [ "${frj_marker_reason}" != "conflict_resolver_sandbox_path_host_only" ]; then
           frj_skip_reason="reason_mismatch"
         elif [ "${frj_newest_reason}" != "conflict_resolver_sandbox_path_host_only" ]; then
@@ -1161,6 +1181,10 @@ if [ "${SHOULD_RUN}" = "true" ] \
           # the counter passes over) has another reason.
           frj_skip_reason="newest_reason_mismatch"
           frj_marker_reason="${frj_newest_reason:-none}"
+        elif [ "${REVIEW_FORCE_RB_JUDGE_HOST_ONLY_SKIP_ENABLED:-true}" = "false" ]; then
+          # Issue #10387: the #6743 switch turns off only this host-only
+          # outcome, not the lookup above that the resolver's park needs.
+          frj_skip_reason="disabled"
         else
           frj_skip_reason="host_only_marker"
           FORCE_RB_JUDGE_CONFLICT_SKIP="true"
