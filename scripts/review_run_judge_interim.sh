@@ -382,6 +382,9 @@ if [ "${judge_interim_engine}" = claude ]; then
 			75)
 				echo "::notice::judge_interim: Claude unavailable (exit 75); running the OpenCode path." >&2
 				: > "${RAW_OUTPUT_FILE}"
+				# The Claude diagnostics were forwarded above; start the OpenCode
+				# run on an empty stderr so its JSON recovery sees only its own output.
+				: > "${STDERR_FILE}"
 				cmd_rc=0
 				judge_interim_engine=codex
 				judge_interim_run_codex=true
@@ -398,6 +401,7 @@ if [ "${judge_interim_engine}" = claude ]; then
 		judge_interim_sandbox_root=""
 		grep -E '^(AI_ENGINE_[A-Z_]+|CLAUDE_POOL) ' "${STDERR_FILE}" >&2 || true
 		echo "::warning::judge_interim: Claude sandbox unavailable; running the OpenCode path." >&2
+		: > "${STDERR_FILE}"
 		judge_interim_engine=codex
 	fi
 fi
