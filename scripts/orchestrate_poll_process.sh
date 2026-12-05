@@ -18413,6 +18413,12 @@ promote_cycle_infra_crash_escape() {
     pcic_limit=3
   fi
   pcic_limit=$((10#${pcic_limit}))
+  # The crash ledger keeps at most 200 runs (.[-200:] below), so a larger
+  # limit could never be reached.
+  if [ "${pcic_limit}" -gt 200 ]; then
+    echo "::warning::PROMOTE_CYCLE_INFRA_CRASH_LIMIT is above 200 (the crash ledger size); the crash-count escape uses 3."
+    pcic_limit=3
+  fi
   if [ "${pcic_limit}" -eq 0 ]; then
     if [ "${_PROMOTE_CYCLE_INFRA_CRASH_DISABLED_LOGGED}" != "true" ]; then
       _PROMOTE_CYCLE_INFRA_CRASH_DISABLED_LOGGED="true"
@@ -18430,6 +18436,18 @@ promote_cycle_infra_crash_escape() {
   if [ "$(jq -r '.promote_cycle_infra_crash.tripped // false' "${STATE_FILE}" 2>/dev/null || echo false)" = "true" ] \
     || promote_cycle_infra_crash_marker_present "${COMMENTS:-[]}"; then
     echo "PROMOTE_CYCLE_PIN_RELEASE_SKIPPED reason=already_released tracking_issue=${TRACKING_NUM}"
+    return 0
+  fi
+  # Once the verifying run's gate has left `pending` (dispatched, promoted,
+  # failed, deferred, skipped), the promotion decision is taken: the
+  # dispatched branch of comprehensive_promotion_gate_before_final_merge does
+  # not read the escape's flag, so tripping now would delete the tag under a
+  # release in flight while saying the candidate will not be promoted.
+  local pcic_promotion_status
+  pcic_promotion_status="$(jq -r '.comprehensive_promotion.status // "pending" | tostring' "${STATE_FILE}" 2>/dev/null || echo pending)"
+  if [ "${pcic_promotion_status}" != "pending" ]; then
+    [[ "${pcic_promotion_status}" =~ ^[a-z_]{1,40}$ ]] || pcic_promotion_status="invalid"
+    echo "PROMOTE_CYCLE_PIN_RELEASE_SKIPPED reason=promotion_started tracking_issue=${TRACKING_NUM} status=${pcic_promotion_status}"
     return 0
   fi
 
@@ -18462,23 +18480,22 @@ promote_cycle_infra_crash_escape() {
   # only 20 completed runs repo-wide, and the review-runner-lost pass runs
   # after this loop and classifies only a PR's newest attempt-1 run, so
   # neither sees a retried or superseded crash. The scan lists the review
-  # wrappers' runs since frozen_at (one GET per 100 runs per wrapper, at most
-  # 3 each) and hands that listing to the review-runner-lost pass later in the
-  # same tick (REVIEW_RUNNER_LOST_LISTING_FILE), so those ticks add no net
-  # listing call. Per new failed wave run (at most 5 per tick): one jobs GET,
-  # at most 10 annotation GETs and at most one PR GET (cached in pr_issue).
-  # Runs already in the ledger (crashes or checked) cost nothing.
-  local pcic_issues pcic_final_pr pcic_known pcic_scan="" pcic_scan_rc=0 pcic_outcome="helper_missing" pcic_default_branch=""
-  local -a pcic_listing_args=()
+  # wrappers' and ci.yml's runs since frozen_at (one GET per 100 runs per
+  # workflow, at most 3 each). The review-runner-lost pass keeps its own
+  # listing: its newest-run and already-retried guards need a listing taken
+  # just before its POST, not one from earlier in the tick. Per new attempt of
+  # a wave or final-PR run (at most 5 per tick, newest first): one jobs GET, at
+  # most 10 annotation GETs, at most 10 job-log GETs (review runs only, for the
+  # reviewer's failure_class=memory_limit line) and at most one PR GET (cached
+  # in pr_issue). Attempts already in the ledger (crashes or checked) cost
+  # nothing.
+  local pcic_issues pcic_final_pr pcic_known pcic_scan="" pcic_scan_rc=0 pcic_outcome="helper_missing" pcic_default_branch="" pcic_truncated="false"
   pcic_issues="$(jq -r '[.waves[]?.issues[]?.github_issue | tonumber? | select(. > 0) | floor | tostring] | unique | join(",")' "${STATE_FILE}" 2>/dev/null || true)"
   [[ "${pcic_issues}" =~ ^([1-9][0-9]{0,9}(,[1-9][0-9]{0,9})*)?$ ]] || pcic_issues=""
   pcic_final_pr="$(jq -r '.final_merge_pr // 0 | tostring' "${STATE_FILE}" 2>/dev/null || echo 0)"
   [[ "${pcic_final_pr}" =~ ^[1-9][0-9]{0,9}$ ]] || pcic_final_pr=0
   if [ "${_REVIEW_RUN_DEFAULT_BRANCH_STATE:-}" = "ok" ]; then
     pcic_default_branch="${_REVIEW_RUN_DEFAULT_BRANCH:-}"
-  fi
-  if [ -n "${RUNTIME_DIR:-}" ] && [ -d "${RUNTIME_DIR}" ]; then
-    pcic_listing_args=(--listing-out "${RUNTIME_DIR}/review_runs_listing.json")
   fi
   if [ -f "${ORCH_SCRIPTS_ROOT}/ci_cancelled_rerun.py" ]; then
     pcic_known="$(mktemp)"
@@ -18489,11 +18506,18 @@ promote_cycle_infra_crash_escape() {
     pcic_scan="$(REVIEW_RUNNER_LOST_DEFAULT_BRANCH="${pcic_default_branch}" PYTHONDONTWRITEBYTECODE=1 \
       timeout 240 python3 "${ORCH_SCRIPTS_ROOT}/ci_cancelled_rerun.py" infra-crash-scan --repo "${GITHUB_REPOSITORY}" \
       --since "${pcic_since}" --issues "${pcic_issues}" --final-pr "${pcic_final_pr}" --known-file "${pcic_known}" \
-      "${pcic_listing_args[@]}" 2>/dev/null | tail -n 1)" || pcic_scan_rc=$?
+      2>/dev/null | tail -n 1)" || pcic_scan_rc=$?
     rm -f "${pcic_known}"
     pcic_outcome="$(printf '%s' "${pcic_scan}" | jq -r 'if type == "object" and (.outcome | type) == "string" then .outcome else "error" end' 2>/dev/null || echo error)"
     case "${pcic_outcome}" in ok|listing_unavailable|invalid_args|error) ;; *) pcic_outcome="error" ;; esac
     [ "${pcic_scan_rc}" -eq 0 ] || pcic_outcome="error"
+    # A listing cut at 3 pages per workflow may hide an older, unclassified
+    # crash; say so instead of reporting a plain ok.
+    if [ "${pcic_outcome}" = "ok" ] \
+      && [ "$(printf '%s' "${pcic_scan}" | jq -r 'if .truncated == true then "true" else "false" end' 2>/dev/null || echo false)" = "true" ]; then
+      pcic_truncated="true"
+      echo "::warning::PROMOTE_CYCLE_INFRA_CRASH_SCAN tracking_issue=${TRACKING_NUM}: a run listing since the freeze was truncated; older crashes may be missed."
+    fi
   fi
   local pcic_new=0 pcic_checked=0 pcic_before pcic_after
   if [ "${pcic_outcome}" = "ok" ]; then
@@ -18511,7 +18535,7 @@ promote_cycle_infra_crash_escape() {
           | {run_id, attempt, kind, created_at,
              pr: (if (.pr | type) == "number" then .pr else null end),
              issue: (if (.issue | type) == "number" then .issue else null end),
-             wrapper: (if (.wrapper == "ai-review.yml" or .wrapper == "internal-review.yml") then .wrapper else "" end)}]
+             wrapper: (if (.wrapper == "ai-review.yml" or .wrapper == "internal-review.yml" or .wrapper == "ci.yml") then .wrapper else "" end)}]
           | unique_by("\(.run_id):\(.attempt)")) as $new
       | .promote_cycle_infra_crash = ($l + {
           runs: (($old + $new) | .[-200:]),
@@ -18532,7 +18556,7 @@ promote_cycle_infra_crash_escape() {
       pcic_outcome="error"
     fi
   fi
-  echo "PROMOTE_CYCLE_INFRA_CRASH_SCAN tracking_issue=${TRACKING_NUM} outcome=${pcic_outcome} new_crashes=${pcic_new} checked=${pcic_checked}"
+  echo "PROMOTE_CYCLE_INFRA_CRASH_SCAN tracking_issue=${TRACKING_NUM} outcome=${pcic_outcome} new_crashes=${pcic_new} checked=${pcic_checked} truncated=${pcic_truncated}"
 
   local pcic_count
   pcic_count="$(jq -r --arg since "${pcic_since}" '[(.promote_cycle_infra_crash.runs // [])[]? | select(type == "object" and ((.created_at // "") | type == "string") and (.created_at // "") >= $since)] | length' "${STATE_FILE}" 2>/dev/null || echo 0)"
@@ -33219,18 +33243,10 @@ run_review_runner_lost_rerun() {
   if [ "${_REVIEW_RUN_DEFAULT_BRANCH_STATE:-}" = "ok" ]; then
     _rrl_default_branch="${_REVIEW_RUN_DEFAULT_BRANCH:-}"
   fi
-  # Issue #10711: reuse the review-wrapper listing promote_cycle_infra_crash_escape
-  # read earlier in this tick (the helper checks its age, cutoff and shape and
-  # lists as before when it cannot use it).
-  local _rrl_listing_file=""
-  if [ -n "${RUNTIME_DIR:-}" ] && [ -f "${RUNTIME_DIR}/review_runs_listing.json" ]; then
-    _rrl_listing_file="${RUNTIME_DIR}/review_runs_listing.json"
-  fi
   local _rrl_rc=0
   REVIEW_RUNNER_LOST_RERUN_ENABLED="${_rrl_switch}" PYTHONDONTWRITEBYTECODE=1 \
     REVIEW_RUNNER_LOST_SKIP_PRS_FILE="${_CONFLICT_DISPATCH_TRACKER:-}" \
     REVIEW_RUNNER_LOST_DEFAULT_BRANCH="${_rrl_default_branch}" \
-    REVIEW_RUNNER_LOST_LISTING_FILE="${_rrl_listing_file}" \
     timeout 300 python3 scripts/ci_cancelled_rerun.py review-runner-lost --repo "${GITHUB_REPOSITORY}" || _rrl_rc=$?
   if [ "${_rrl_rc}" -ne 0 ]; then
     echo "REVIEW_RUNNER_LOST_RERUN pr=none head=none run=none outcome=skipped reason=error rc=${_rrl_rc}"

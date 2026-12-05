@@ -100,10 +100,9 @@ REVIEW_RUNNER_LOST_RERUN_ENABLED (default true; anything else is off) turns
 it off.
 `infra-crash-scan --repo <o/r> --since <iso> ...` (issue #10711) counts the
 review runs of a pinned promote cycle's wave PRs that died from runner
-infrastructure loss (runner-loss annotations or `failure_class=memory_limit`)
-and prints one JSON line; its API reads are listed above infra_crash_scan.
-`review-runner-lost` reuses its listing through REVIEW_RUNNER_LOST_LISTING_FILE
-(default empty: list as before).
+infrastructure loss (runner-loss annotations, or a reviewer's
+`failure_class=memory_limit` result line in the job log) and prints one JSON
+line; its API reads are listed above infra_crash_scan.
 """
 
 from __future__ import annotations
@@ -1905,12 +1904,7 @@ def review_runner_lost_process(repo: str, enabled: bool, dry_run: bool, now: dat
 	cutoff_iso = cutoff.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 	runs: list[dict] = []
 	listing_failed = False
-	# Issue #10711: reuse the listing infra-crash-scan read earlier in this
-	# tick (REVIEW_RUNNER_LOST_LISTING_FILE); None lists as before.
-	reused_runs = review_runner_lost_reused_listing(cutoff)
-	if reused_runs is not None:
-		runs = reused_runs
-	for wrapper in (REVIEW_RUNNER_LOST_WRAPPERS if reused_runs is None else ()):
+	for wrapper in REVIEW_RUNNER_LOST_WRAPPERS:
 		try:
 			runs.extend(list_review_runs(repo, wrapper, cutoff_iso))
 		except (ValueError, OSError, subprocess.TimeoutExpired):
@@ -2069,64 +2063,107 @@ def review_runner_lost_cli(argv: list[str]) -> int:
 # The poller (scripts/orchestrate_poll_process.sh
 # promote_cycle_infra_crash_escape) calls `infra-crash-scan` once per pinned
 # `ai:comprehensive-test-pending` tracking issue per tick. It counts the review
-# runs of the cycle's wave PRs (and its final PR) since the freeze that died
-# from runner infrastructure loss, so the poller can end the pin early once
-# PROMOTE_CYCLE_INFRA_CRASH_LIMIT is reached and main is ahead.
+# and final-CI (INFRA_CRASH_CI_WORKFLOWS) runs of the cycle's wave PRs (and its
+# final PR) since the freeze that died from runner infrastructure loss, so the
+# poller can end the pin early once PROMOTE_CYCLE_INFRA_CRASH_LIMIT is reached
+# and main is ahead. Every finished attempt counts on its own
+# (`<run_id>:<attempt>`): a crashed attempt whose re-run passed still counts.
 #
-# API reads: the review-wrapper listings of list_review_runs (one runs GET per
-# 100 runs per wrapper, at most REVIEW_RUNNER_LOST_MAX_PAGES each, created at
-# or after --since), one repository GET for the default branch only when a
-# PR-named dispatched run is listed and REVIEW_RUNNER_LOST_DEFAULT_BRANCH is
-# empty, and per new failed run (at most MAX_FAILURE_CLASSIFICATIONS_PER_TICK
-# per tick): at most one PR GET (head ref, cached in pr_issue), one jobs GET for
-# the run's latest attempt and at most MAX_FAILED_JOBS_CLASSIFIED annotation
-# GETs. Runs already in the known file cost nothing. Annotation text is never
-# printed: only run ids, attempts, PR/issue numbers and fixed tokens.
+# API reads: the listings of list_review_runs for each review wrapper and each
+# final-CI workflow (one runs GET per 100 runs per workflow, at most
+# REVIEW_RUNNER_LOST_MAX_PAGES each, created at or after --since), one
+# repository GET for the default branch only when a PR-named dispatched run is
+# listed and REVIEW_RUNNER_LOST_DEFAULT_BRANCH is empty, and per new attempt of
+# a wave or final-PR run (at most MAX_FAILURE_CLASSIFICATIONS_PER_TICK per tick,
+# newest first): at most one PR GET (head ref, cached in pr_issue), one jobs GET
+# for that attempt, at most MAX_FAILED_JOBS_CLASSIFIED annotation GETs and, for
+# a review-wrapper run whose failed job is not a runner loss, at most
+# MAX_FAILED_JOBS_CLASSIFIED job-log GETs (the reviewer writes
+# `failure_class=memory_limit` only into its log). Runs already in the known
+# file cost nothing. Annotation and log text are never printed: only run ids,
+# attempts, PR/issue numbers and fixed tokens.
 INFRA_CRASH_MEMORY_LIMIT_PATTERN = re.compile(r"\bfailure_class=memory_limit\b")
+# The reviewer's per-attempt result line (scripts/review_run_reviewers.sh
+# reviewer_attempt_result_line) as it appears in a job log.
+INFRA_CRASH_MEMORY_LIMIT_LOG_PATTERN = re.compile(r"REVIEWER_ATTEMPT_RESULT [^\n]*\bfailure_class=memory_limit\b")
+# Job logs larger than this are not searched (no match).
+INFRA_CRASH_MAX_LOG_BYTES = 16 * 1024 * 1024
+# Final-CI workflows whose wave-PR / final-PR runs also count.
+INFRA_CRASH_CI_WORKFLOWS = ("ci.yml",)
 INFRA_CRASH_SINCE_PATTERN = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\Z")
 INFRA_CRASH_KEY_PATTERN = re.compile(r"[1-9][0-9]{0,19}:[1-9][0-9]{0,3}\Z")
 # Max entries of the known file honoured (the poller caps its own lists).
 INFRA_CRASH_KNOWN_MAX = 2000
-# Seconds a listing file written by infra-crash-scan stays reusable by the
-# review-runner-lost pass (same tick only).
-REVIEW_RUNNER_LOST_LISTING_MAX_AGE_SECONDS = 900
+# No classification starts after this many seconds: the poller kills the scan
+# at `timeout 240`, and one classification may read up to ten job logs.
+INFRA_CRASH_DEADLINE_SECONDS = 150
 
 
 def infra_crash_branch_issue(branch: object, issues: set[int]) -> int | None:
 	"""The wave issue whose implementation branch ``branch`` is, or None.
 
-	Same branch rule as the poller: (^|/)(ai/(issue-)?|ai-(implement-)?)<n>([^0-9]|$).
+	Same branch rule as the poller's issue-branch match:
+	(^|/)(ai/(issue-)?|ai-(implement-)?)<n>([^0-9A-Za-z_]|$).
 	"""
 	if not isinstance(branch, str) or not branch:
 		return None
 	for number in sorted(issues):
-		if re.search(r"(^|/)(ai/(issue-)?|ai-(implement-)?)" + str(number) + r"([^0-9]|$)", branch):
+		if re.search(r"(^|/)(ai/(issue-)?|ai-(implement-)?)" + str(number) + r"([^0-9A-Za-z_]|$)", branch):
 			return number
 	return None
 
 
-def classify_infra_crash(repo: str, run_id: int, attempt: int = 1) -> str:
-	"""Return "runner_lost", "memory_limit", "genuine" or "unverified" (issue #10711).
+def infra_crash_job_log_memory_limit(repo: str, job_id: int) -> bool:
+	"""True when the job's log carries a reviewer `failure_class=memory_limit` result line.
+
+	One job-log GET. A log that is gone (HTTP 404/410) or larger than
+	INFRA_CRASH_MAX_LOG_BYTES has no match; any other read failure raises
+	ValueError (the caller reports "unverified" and retries next tick). The
+	log text is never printed.
+	"""
+	result = subprocess.run(
+		["gh", "api", f"repos/{repo}/actions/jobs/{job_id}/logs"],
+		capture_output=True, text=True, errors="replace", timeout=60, check=False,
+	)
+	if result.returncode != 0:
+		if re.search(r"HTTP 4(04|10)\b", result.stderr or ""):
+			return False
+		raise ValueError("log_unreadable")
+	text = result.stdout or ""
+	if len(text) > INFRA_CRASH_MAX_LOG_BYTES:
+		return False
+	return INFRA_CRASH_MEMORY_LIMIT_LOG_PATTERN.search(text) is not None
+
+
+def classify_infra_crash(repo: str, run_id: int, attempt: int = 1, read_logs: bool = False) -> str:
+	"""Return "runner_lost", "memory_limit", "genuine", "clean" or "unverified" (issue #10711).
 
 	Reads one attempt of a run: one jobs GET plus at most
-	MAX_FAILED_JOBS_CLASSIFIED annotation GETs.
+	MAX_FAILED_JOBS_CLASSIFIED annotation GETs and, with ``read_logs`` (review
+	wrapper runs), at most MAX_FAILED_JOBS_CLASSIFIED job-log GETs.
 	- "memory_limit": a failed job's failure annotation carries
-		`failure_class=memory_limit`.
+		`failure_class=memory_limit`, or (``read_logs``) its log carries the
+		reviewer's `REVIEWER_ATTEMPT_RESULT ... failure_class=memory_limit` line,
+		which scripts/review_run_reviewers.sh writes as plain log text.
 	- "runner_lost": every failed job has a runner-loss annotation
 		(runner_loss_message) and no failure annotation other than runner-loss
 		text or SHUTDOWN_COMPANION_MESSAGE (the classify_review_runner_lost rule).
 	- "genuine": anything else (a failed step always adds its own exit-code
 		annotation, so an ordinary test failure is never counted).
-	- "unverified": read errors, no failed job, or more than
-		MAX_FAILED_JOBS_CLASSIFIED failed jobs.
-	Annotation text is never logged.
+	- "clean": no job of the attempt failed (for example an attempt that
+		passed before a re-run).
+	- "unverified": read errors, or more than MAX_FAILED_JOBS_CLASSIFIED
+		failed jobs.
+	Annotation and log text are never logged.
 	"""
 	try:
 		jobs = list_run_jobs(repo, run_id, attempt=attempt)
 		if any(job["conclusion"] not in BENIGN_JOB_CONCLUSIONS for job in jobs):
 			return "genuine"
 		failed = [job for job in jobs if job["conclusion"] == "failure"]
-		if not failed or len(failed) > MAX_FAILED_JOBS_CLASSIFIED:
+		if not failed:
+			return "clean"
+		if len(failed) > MAX_FAILED_JOBS_CLASSIFIED:
 			return "unverified"
 		memory_limit = False
 		all_lost = True
@@ -2135,10 +2172,13 @@ def classify_infra_crash(repo: str, run_id: int, attempt: int = 1) -> str:
 			annotations = failure_annotations(repo, check_run_id)
 			if any(INFRA_CRASH_MEMORY_LIMIT_PATTERN.search(item["message"]) for item in annotations):
 				memory_limit = True
-			if not any(runner_loss_message(item["message"]) for item in annotations) \
-					or not all(runner_loss_message(item["message"])
-						or item["message"].strip() == SHUTDOWN_COMPANION_MESSAGE for item in annotations):
+			job_lost = any(runner_loss_message(item["message"]) for item in annotations) \
+				and all(runner_loss_message(item["message"])
+					or item["message"].strip() == SHUTDOWN_COMPANION_MESSAGE for item in annotations)
+			if not job_lost:
 				all_lost = False
+				if read_logs and not memory_limit and infra_crash_job_log_memory_limit(repo, int(job["id"])):
+					memory_limit = True
 		if memory_limit:
 			return "memory_limit"
 		return "runner_lost" if all_lost else "genuine"
@@ -2174,16 +2214,19 @@ def _infra_crash_known(path: str) -> tuple[set[str], dict[str, int]]:
 
 
 def infra_crash_scan(repo: str, since_iso: str, issues: set[int], final_pr: int, known: set[str],
-		pr_issue: dict[str, int], listing_out: str = "") -> dict:
-	"""Scan failed review runs since ``since_iso`` (see the block comment above).
+		pr_issue: dict[str, int]) -> dict:
+	"""Scan review and final-CI run attempts since ``since_iso`` (see the block comment above).
 
 	Returns {"outcome", "crashes", "checked", "pr_issue", "truncated"}.
 	``crashes`` entries: {run_id, attempt, pr, issue, kind, created_at,
-	wrapper}; ``issue`` is null for the final PR. ``checked`` holds the
-	`<run_id>:<attempt>` keys classified "genuine" (never read again).
-	"unverified" runs and runs beyond the per-tick cap are left out, so the
-	next tick retries them. ``pr_issue`` maps a dispatched run's PR to its
-	wave issue (0 = not a wave PR).
+	wrapper}; ``issue`` is null for the final PR. Each finished attempt is
+	read once: the latest attempt of a failed run and every earlier attempt
+	of a re-run run (newest run first). ``checked`` holds the
+	`<run_id>:<attempt>` keys classified "genuine", or "clean" for an earlier
+	attempt (never read again). "unverified" attempts and attempts beyond the
+	per-tick cap are left out, so the next tick retries them. ``pr_issue``
+	maps a dispatched run's PR to its wave issue (0 = not a wave PR).
+	``truncated`` is true when a listing hit REVIEW_RUNNER_LOST_MAX_PAGES.
 	"""
 	started = time.monotonic()
 	result: dict = {"outcome": "ok", "crashes": [], "checked": [], "pr_issue": dict(pr_issue), "truncated": False}
@@ -2193,79 +2236,88 @@ def infra_crash_scan(repo: str, since_iso: str, issues: set[int], final_pr: int,
 		# list_review_runs prints a REVIEW_RUNNER_LOST_RERUN line on a
 		# truncated listing; keep this subcommand's stdout to one JSON line.
 		with contextlib.redirect_stdout(listing_log):
-			for wrapper in REVIEW_RUNNER_LOST_WRAPPERS:
+			for wrapper in REVIEW_RUNNER_LOST_WRAPPERS + INFRA_CRASH_CI_WORKFLOWS:
 				runs.extend(list_review_runs(repo, wrapper, since_iso))
 	except (ValueError, OSError, subprocess.TimeoutExpired):
 		result["outcome"] = "listing_unavailable"
 		return result
 	result["truncated"] = "listing_truncated" in listing_log.getvalue()
-	if listing_out:
-		try:
-			Path(listing_out).write_text(json.dumps({"cutoff": since_iso, "written_at": int(time.time()),
-				"truncated": result["truncated"], "runs": runs}), encoding="utf-8")
-		except OSError:
-			pass
 	since_dt = datetime.fromisoformat(since_iso.replace("Z", "+00:00"))
-	candidates = sorted((run for run in runs if run["status"] == "completed" and run.get("conclusion") == "failure"
-		and datetime.fromisoformat(run["created_at"].replace("Z", "+00:00")) >= since_dt
-		and f"{run['id']}:{run['run_attempt']}" not in known), key=_review_run_order)
-	if not candidates:
+	pending: list[tuple[dict, int]] = []
+	seen: set[str] = set()
+	for run in sorted(runs, key=_review_run_order, reverse=True):
+		if datetime.fromisoformat(run["created_at"].replace("Z", "+00:00")) < since_dt:
+			continue
+		latest = run["run_attempt"]
+		attempts = [latest] if run["status"] == "completed" and run.get("conclusion") == "failure" else []
+		# Earlier attempts are finished even while a re-run is in progress; a
+		# crash whose re-run passed still counts (at most 10 earlier attempts).
+		attempts.extend(range(latest - 1, max(0, latest - 11), -1))
+		for attempt in attempts:
+			key = f"{run['id']}:{attempt}"
+			if key in known or key in seen:
+				continue
+			seen.add(key)
+			pending.append((run, attempt))
+	if not pending:
 		return result
 	default_branch = ""
-	if any(review_run_dispatch_title(run) is not None for run in candidates):
+	if any(review_run_dispatch_title(run) is not None for run, _attempt in pending):
 		default_branch = review_runner_lost_default_branch(repo)
 	reads = 0
-	seen: set[str] = set()
-	for run in candidates:
-		key = f"{run['id']}:{run['run_attempt']}"
-		if key in seen:
-			continue
-		seen.add(key)
-		number = review_run_pr(run, default_branch)
-		issue: int | None = None
-		if positive_number(final_pr) and number == final_pr:
-			issue = None
-		elif run.get("event") == "pull_request" and infra_crash_branch_issue(run.get("head_branch"), issues) is not None:
-			issue = infra_crash_branch_issue(run.get("head_branch"), issues)
-		elif number is None:
-			continue
-		elif run.get("event") == "pull_request" and isinstance(run.get("head_branch"), str) and run["head_branch"]:
-			# A pull_request run names its PR branch: not a wave branch, not a wave PR.
-			continue
-		else:
-			cached = result["pr_issue"].get(str(number))
-			if cached is None:
-				if reads >= MAX_FAILURE_CLASSIFICATIONS_PER_TICK \
-						or time.monotonic() - started > REVIEW_RUNNER_LOST_DEADLINE_SECONDS:
-					continue
-				reads += 1
-				try:
-					payload = fetch_pr(repo, number)
-				except (ValueError, OSError, subprocess.TimeoutExpired):
-					continue
-				head_ref = payload["head"].get("ref")
-				cached = infra_crash_branch_issue(head_ref, issues) or 0
-				result["pr_issue"][str(number)] = cached
-			if not cached:
-				continue
-			issue = cached
+	mapped: dict[int, tuple[int | None, int | None]] = {}
+	for run, attempt in pending:
 		if reads >= MAX_FAILURE_CLASSIFICATIONS_PER_TICK \
-				or time.monotonic() - started > REVIEW_RUNNER_LOST_DEADLINE_SECONDS:
-			continue
+				or time.monotonic() - started > INFRA_CRASH_DEADLINE_SECONDS:
+			break
+		if run["id"] in mapped:
+			number, issue = mapped[run["id"]]
+		else:
+			number = review_run_pr(run, default_branch)
+			branch_issue = infra_crash_branch_issue(run.get("head_branch"), issues) \
+				if run.get("event") == "pull_request" else None
+			if positive_number(final_pr) and number == final_pr:
+				issue = None
+			elif branch_issue is not None:
+				issue = branch_issue
+			elif number is None:
+				continue
+			elif run.get("event") == "pull_request" and isinstance(run.get("head_branch"), str) and run["head_branch"]:
+				# A pull_request run names its PR branch: not a wave branch, not a wave PR.
+				continue
+			else:
+				cached = result["pr_issue"].get(str(number))
+				if cached is None:
+					reads += 1
+					try:
+						payload = fetch_pr(repo, number)
+					except (ValueError, OSError, subprocess.TimeoutExpired):
+						continue
+					head_ref = payload["head"].get("ref")
+					cached = infra_crash_branch_issue(head_ref, issues) or 0
+					result["pr_issue"][str(number)] = cached
+				if not cached:
+					continue
+				issue = cached
+			mapped[run["id"]] = (number, issue)
+		if reads >= MAX_FAILURE_CLASSIFICATIONS_PER_TICK \
+				or time.monotonic() - started > INFRA_CRASH_DEADLINE_SECONDS:
+			break
 		reads += 1
-		verdict = classify_infra_crash(repo, run["id"], run["run_attempt"])
+		key = f"{run['id']}:{attempt}"
+		wrapper = run.get(REVIEW_RUNNER_LOST_LISTED_KEY, "")
+		verdict = classify_infra_crash(repo, run["id"], attempt, read_logs=wrapper in REVIEW_RUNNER_LOST_WRAPPERS)
 		if verdict in ("runner_lost", "memory_limit"):
-			result["crashes"].append({"run_id": run["id"], "attempt": run["run_attempt"], "pr": number,
-				"issue": issue, "kind": verdict, "created_at": run["created_at"],
-				"wrapper": run.get(REVIEW_RUNNER_LOST_LISTED_KEY, "")})
-		elif verdict == "genuine":
+			result["crashes"].append({"run_id": run["id"], "attempt": attempt, "pr": number,
+				"issue": issue, "kind": verdict, "created_at": run["created_at"], "wrapper": wrapper})
+		elif verdict == "genuine" or (verdict == "clean" and attempt < run["run_attempt"]):
 			result["checked"].append(key)
 	return result
 
 
 def infra_crash_scan_cli(argv: list[str]) -> int:
 	"""`infra-crash-scan --repo <o/r> --since <ISO8601Z> [--issues <csv>] [--final-pr <n|0>]
-	[--known-file <path>] [--listing-out <path>]`; always returns 0.
+	[--known-file <path>]`; always returns 0.
 
 	Prints exactly one JSON line: {"outcome": "ok|listing_unavailable|
 	invalid_args|error", "crashes": [...], "checked": [...], "pr_issue": {...},
@@ -2273,7 +2325,7 @@ def infra_crash_scan_cli(argv: list[str]) -> int:
 	once when needed) comes from the environment.
 	"""
 	empty = {"crashes": [], "checked": [], "pr_issue": {}, "truncated": False}
-	values = {"--repo": "", "--since": "", "--issues": "", "--final-pr": "0", "--known-file": "", "--listing-out": ""}
+	values = {"--repo": "", "--since": "", "--issues": "", "--final-pr": "0", "--known-file": ""}
 	args = list(argv)
 	while args:
 		flag = args.pop(0)
@@ -2297,59 +2349,12 @@ def infra_crash_scan_cli(argv: list[str]) -> int:
 	issues = {int(item) for item in issues_text.split(",") if item}
 	try:
 		result = infra_crash_scan(values["--repo"], values["--since"], issues, int(values["--final-pr"]),
-			known, pr_issue, values["--listing-out"])
+			known, pr_issue)
 	except Exception as exc:  # noqa: BLE001 - fail open: the poller keeps its ledger
 		print(f"::warning::infra-crash-scan unexpected {type(exc).__name__}", file=sys.stderr)
 		result = dict(empty, outcome="error")
 	print(json.dumps(result))
 	return 0
-
-
-def review_runner_lost_reused_listing(cutoff: datetime) -> list[dict] | None:
-	"""Runs from REVIEW_RUNNER_LOST_LISTING_FILE inside ``cutoff``, or None.
-
-	REVIEW_RUNNER_LOST_LISTING_FILE (default empty: list as before) names a
-	listing infra-crash-scan wrote earlier in the same tick (issue #10711).
-	It is used only when it is readable, untruncated, at most
-	REVIEW_RUNNER_LOST_LISTING_MAX_AGE_SECONDS old, its cutoff is not later
-	than ``cutoff`` and every run has the listing shape list_review_runs
-	returns; anything else returns None and the pass lists as before.
-	"""
-	path = os.environ.get("REVIEW_RUNNER_LOST_LISTING_FILE", "").strip()
-	if not path:
-		return None
-	try:
-		payload = json.loads(Path(path).read_text(encoding="utf-8"))
-		if not isinstance(payload, dict) or payload.get("truncated") is not False \
-				or not isinstance(payload.get("cutoff"), str) or not isinstance(payload.get("runs"), list) \
-				or type(payload.get("written_at")) is not int \
-				or not 0 <= time.time() - payload["written_at"] <= REVIEW_RUNNER_LOST_LISTING_MAX_AGE_SECONDS:
-			return None
-		listing_cutoff = datetime.fromisoformat(payload["cutoff"].replace("Z", "+00:00"))
-		if listing_cutoff.tzinfo is None or listing_cutoff > cutoff:
-			return None
-		runs: list[dict] = []
-		for run in payload["runs"]:
-			if not isinstance(run, dict) or not positive_number(run.get("id")) \
-					or not isinstance(run.get("status"), str) \
-					or not (run.get("conclusion") is None or isinstance(run.get("conclusion"), str)) \
-					or not isinstance(run.get("event"), str) \
-					or not isinstance(run.get("head_sha"), str) or not SHA_PATTERN.fullmatch(run["head_sha"]) \
-					or not (run.get("head_branch") is None or isinstance(run.get("head_branch"), str)) \
-					or not isinstance(run.get("pull_requests"), list) \
-					or not (run.get("display_title") is None or isinstance(run.get("display_title"), str)) \
-					or not positive_number(run.get("run_attempt")) \
-					or not isinstance(run.get("created_at"), str) \
-					or run.get(REVIEW_RUNNER_LOST_LISTED_KEY) not in REVIEW_RUNNER_LOST_WRAPPERS:
-				return None
-			created_at = datetime.fromisoformat(run["created_at"].replace("Z", "+00:00"))
-			if created_at.tzinfo is None:
-				return None
-			if created_at >= cutoff:
-				runs.append(run)
-		return runs
-	except (OSError, ValueError, TypeError):
-		return None
 
 
 def main() -> None:

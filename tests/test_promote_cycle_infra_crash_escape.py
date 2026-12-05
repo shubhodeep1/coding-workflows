@@ -21,8 +21,7 @@ import io
 import json
 import re
 import subprocess
-import time
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -200,6 +199,25 @@ def test_limit_zero_turns_the_escape_off() -> None:
 	assert result.get("deleted_tags", []) == []
 
 
+def test_limit_above_the_ledger_size_falls_back_to_three() -> None:
+	result = _escape_run(_state(crashes=3), env_overrides={"PROMOTE_CYCLE_INFRA_CRASH_LIMIT": "500"})
+	assert "PROMOTE_CYCLE_INFRA_CRASH_LIMIT is above 200" in result["stdout"]
+	assert "PROMOTE_CYCLE_INFRA_CRASH_COUNT tracking_issue=192 crashes=3 limit=3" in result["stdout"]
+	assert "PROMOTE_CYCLE_PIN_RELEASED reason=infra_crash_limit" in result["stdout"]
+
+
+def test_promotion_already_decided_never_trips() -> None:
+	# The gate already left `pending` (here: promoted); the escape must not
+	# delete the tag or claim the candidate will not be promoted.
+	state = _state(crashes=3)
+	state["comprehensive_promotion"] = {"status": "promoted", "promote_sha": PROMOTE_SHA}
+	result = _escape_run(state)
+	assert "PROMOTE_CYCLE_PIN_RELEASE_SKIPPED reason=promotion_started tracking_issue=192 status=promoted" in result["stdout"]
+	assert "PROMOTE_CYCLE_PIN_RELEASED reason=infra_crash_limit" not in result["stdout"]
+	assert PIN_TAG not in result.get("deleted_tags", [])
+	assert _escape_comments(result) == []
+
+
 def test_another_cycles_tag_is_never_deleted_by_the_escape() -> None:
 	result = _escape_run(_state(crashes=3), pin_tag_commit=OTHER_CYCLE_SHA)
 	assert f"PROMOTE_CYCLE_PIN_RELEASE_SKIPPED reason=tag_not_this_cycle tracking_issue=192 candidate={OTHER_CYCLE_SHA}" in result["stdout"]
@@ -241,7 +259,9 @@ def test_poller_wiring_and_defaults() -> None:
 	poller = (ROOT / "scripts/orchestrate_poll_process.sh").read_text(encoding="utf-8")
 	assert 'PROMOTE_CYCLE_INFRA_CRASH_LIMIT="${PROMOTE_CYCLE_INFRA_CRASH_LIMIT:-3}"' in poller
 	assert "promote_cycle_infra_crash_escape || true" in poller
-	assert 'REVIEW_RUNNER_LOST_LISTING_FILE="${_rrl_listing_file}"' in poller
+	# The rerun pass keeps its own fresh listing (its newest-run guard needs it).
+	assert "REVIEW_RUNNER_LOST_LISTING_FILE" not in poller
+	assert "--listing-out" not in poller
 	assert "promote_cycle_infra_crash_fold_final_ci \"${final_red_pr}\" || true" in poller
 	workflow = (ROOT / ".github/workflows/orchestrate_poll.yml").read_text(encoding="utf-8")
 	assert workflow.count("PROMOTE_CYCLE_INFRA_CRASH_LIMIT: ${{ vars.PROMOTE_CYCLE_INFRA_CRASH_LIMIT || '3' }}") == 2
@@ -276,8 +296,9 @@ def failure(message: str) -> dict:
 
 
 class FakeGh:
-	def __init__(self, runs=None, jobs=None, annotations=None, prs=None, listing_error=False):
+	def __init__(self, runs=None, jobs=None, annotations=None, prs=None, listing_error=False, logs=None):
 		self.runs = runs or {}
+		self.logs = logs or {}
 		self.jobs = jobs or {}
 		self.annotations = annotations or {}
 		self.prs = prs or {}
@@ -303,6 +324,12 @@ class FakeGh:
 		if jobs:
 			listed = self.jobs.get((int(jobs[1]), int(jobs[2])), [])
 			return self.answer(argv, json.dumps({"total_count": len(listed), "jobs": listed}))
+		log = re.fullmatch(rf"repos/{REPO}/actions/jobs/([0-9]+)/logs", endpoint)
+		if log:
+			text = self.logs.get(int(log[1]))
+			if text is None:
+				return self.answer(argv, returncode=1, stderr="gh: Not Found (HTTP 404)")
+			return self.answer(argv, text)
 		annotations = re.fullmatch(rf"repos/{REPO}/check-runs/([0-9]+)/annotations", endpoint)
 		if annotations:
 			return self.answer(argv, json.dumps(self.annotations.get(int(annotations[1]), [])))
@@ -318,9 +345,9 @@ class FakeGh:
 		raise AssertionError(f"unexpected call {argv}")
 
 
-def scan(fake: FakeGh, *, issues=frozenset({10}), final_pr: int = 0, known=frozenset(), pr_issue=None, listing_out: str = "") -> dict:
+def scan(fake: FakeGh, *, issues=frozenset({10}), final_pr: int = 0, known=frozenset(), pr_issue=None) -> dict:
 	with mock.patch.object(HELPER.subprocess, "run", fake):
-		return HELPER.infra_crash_scan(REPO, FROZEN_ISO, set(issues), final_pr, set(known), dict(pr_issue or {}), listing_out)
+		return HELPER.infra_crash_scan(REPO, FROZEN_ISO, set(issues), final_pr, set(known), dict(pr_issue or {}))
 
 
 def test_runner_lost_and_memory_limit_runs_count_and_genuine_is_checked() -> None:
@@ -329,15 +356,55 @@ def test_runner_lost_and_memory_limit_runs_count_and_genuine_is_checked() -> Non
 		jobs={(1, 1): [job(11)], (2, 1): [job(21)], (3, 1): [job(31)]},
 		annotations={
 			11: [failure(HOSTED_LOST)],
-			21: [failure("reviewer died failure_class=memory_limit"), failure("Process completed with exit code 137.")],
+			# The reviewer writes failure_class=memory_limit only into its log
+			# (scripts/review_run_reviewers.sh reviewer_attempt_result_line).
+			21: [failure("Process completed with exit code 1.")],
 			# An ordinary test failure: a failed step's exit-code annotation.
 			31: [failure("Process completed with exit code 1.")],
+		},
+		logs={
+			21: "2026-12-05T11:48:00Z REVIEWER_ATTEMPT_RESULT pass=2 slot=opencode attempt=1 model=m exit_code=137 "
+				"duration_secs=900 wd_reason=memory_limit stall_state=none failure_class=memory_limit output_bytes=0\n",
+			31: "2026-12-05T12:59:00Z FAILED tests/test_x.py::test_y - AssertionError\n",
 		},
 	)
 	result = scan(fake)
 	assert result["outcome"] == "ok"
-	assert [(crash["run_id"], crash["kind"], crash["issue"]) for crash in result["crashes"]] == [(1, "runner_lost", 10), (2, "memory_limit", 10)]
+	assert sorted((crash["run_id"], crash["kind"], crash["issue"]) for crash in result["crashes"]) == [(1, "runner_lost", 10), (2, "memory_limit", 10)]
 	assert result["checked"] == ["3:1"]
+	# Runner-loss jobs need no log read.
+	assert not any("/actions/jobs/11/logs" in " ".join(call) for call in fake.calls)
+
+
+def test_crashed_attempt_whose_rerun_passed_still_counts() -> None:
+	# 2026-12-05: one #10707 review crashed and its re-run passed at about 11:30.
+	fake = FakeGh(runs={"internal-review.yml": [review_run(1, conclusion="success", attempt=2)]},
+		jobs={(1, 1): [job(11)]}, annotations={11: [failure(HOSTED_LOST)]})
+	result = scan(fake)
+	assert [(crash["run_id"], crash["attempt"], crash["kind"]) for crash in result["crashes"]] == [(1, 1, "runner_lost")]
+	assert not any("attempts/2/jobs" in " ".join(call) for call in fake.calls)
+
+
+def test_clean_earlier_attempt_is_checked_once() -> None:
+	fake = FakeGh(runs={"internal-review.yml": [review_run(1, conclusion="success", attempt=2)]},
+		jobs={(1, 1): [job(11, conclusion="cancelled")]})
+	result = scan(fake)
+	assert result["crashes"] == [] and result["checked"] == ["1:1"]
+
+
+def test_final_ci_runs_of_wave_prs_count() -> None:
+	fake = FakeGh(runs={"ci.yml": [review_run(5, title="Fix")]}, jobs={(5, 1): [job(51)]},
+		annotations={51: [failure(SHUTDOWN)]})
+	result = scan(fake)
+	assert [(crash["run_id"], crash["wrapper"], crash["issue"]) for crash in result["crashes"]] == [(5, "ci.yml", 10)]
+	# ci.yml runs never read job logs.
+	assert not any("/logs" in " ".join(call) for call in fake.calls)
+
+
+def test_branch_with_a_longer_name_is_not_a_wave_branch() -> None:
+	assert HELPER.infra_crash_branch_issue("ai/issue-10x", {10}) is None
+	assert HELPER.infra_crash_branch_issue("ai/issue-10_y", {10}) is None
+	assert HELPER.infra_crash_branch_issue("ai/issue-10-retry", {10}) == 10
 
 
 def test_shutdown_with_cancel_companion_counts_but_mixed_failure_does_not() -> None:
@@ -396,8 +463,9 @@ def test_unverified_runs_are_retried_and_the_tick_cap_holds() -> None:
 		jobs={(index, 1): [job(index * 10)] for index in range(2, 8)},
 		annotations={index * 10: [failure(HOSTED_LOST)] for index in range(2, 8)})
 	result = scan(fake)
-	# Run 1 has no annotation (unverified: left out); only five runs are read.
-	assert [crash["run_id"] for crash in result["crashes"]] == [2, 3, 4, 5]
+	# Newest first: only five runs are read, so the oldest ones (2 and 1, which
+	# has no annotation and stays unverified) wait for the next tick.
+	assert [crash["run_id"] for crash in result["crashes"]] == [7, 6, 5, 4, 3]
 	assert result["checked"] == []
 	assert sum("/jobs" in " ".join(call) for call in fake.calls) == HELPER.MAX_FAILURE_CLASSIFICATIONS_PER_TICK
 
@@ -414,47 +482,12 @@ def test_cli_prints_one_json_line_and_rejects_bad_input(tmp_path) -> None:
 	out = io.StringIO()
 	with mock.patch.object(HELPER.subprocess, "run", fake), contextlib.redirect_stdout(out):
 		HELPER.infra_crash_scan_cli(["--repo", REPO, "--since", FROZEN_ISO, "--issues", "10", "--final-pr", "0",
-			"--known-file", str(known), "--listing-out", str(tmp_path / "listing.json")])
+			"--known-file", str(known)])
 	lines = out.getvalue().splitlines()
 	assert len(lines) == 1 and json.loads(lines[0])["outcome"] == "ok"
-	listing = json.loads((tmp_path / "listing.json").read_text(encoding="utf-8"))
-	assert listing["cutoff"] == FROZEN_ISO and [run["id"] for run in listing["runs"]] == [1]
-	for bad in (["--repo", "bad repo", "--since", FROZEN_ISO], ["--repo", REPO, "--since", "yesterday"],
+	for bad in (["--repo", REPO, "--since", FROZEN_ISO, "--listing-out", "x"], ["--repo", "bad repo", "--since", FROZEN_ISO], ["--repo", REPO, "--since", "yesterday"],
 			["--repo", REPO, "--since", FROZEN_ISO, "--issues", "1;rm"]):
 		out = io.StringIO()
 		with contextlib.redirect_stdout(out):
 			HELPER.infra_crash_scan_cli(bad)
 		assert json.loads(out.getvalue())["outcome"] == "invalid_args"
-
-
-def test_review_runner_lost_pass_reuses_a_fresh_listing(tmp_path) -> None:
-	now = datetime(2026, 12, 5, 13, 0, tzinfo=timezone.utc)
-	run = review_run(1, created="2026-12-05T12:59:00Z")
-	run[HELPER.REVIEW_RUNNER_LOST_LISTED_KEY] = "internal-review.yml"
-	listing = tmp_path / "listing.json"
-	listing.write_text(json.dumps({"cutoff": FROZEN_ISO, "written_at": int(time.time()), "truncated": False, "runs": [run]}),
-		encoding="utf-8")
-	cutoff = now - timedelta(minutes=HELPER.REVIEW_RUNNER_LOST_LOOKBACK_MINUTES)
-	with mock.patch.dict(HELPER.os.environ, {"REVIEW_RUNNER_LOST_LISTING_FILE": str(listing)}):
-		reused = HELPER.review_runner_lost_reused_listing(cutoff)
-		assert [item["id"] for item in reused] == [1]
-		fake = FakeGh(runs={"internal-review.yml": []})
-		out = io.StringIO()
-		with mock.patch.object(HELPER.subprocess, "run", fake), contextlib.redirect_stdout(out):
-			HELPER.review_runner_lost_process(REPO, True, True, now=now)
-	assert not any("/actions/workflows/" in " ".join(call) for call in fake.calls)
-
-
-def test_review_runner_lost_pass_lists_again_when_the_listing_is_unusable(tmp_path) -> None:
-	cutoff = datetime(2026, 12, 5, 7, 0, tzinfo=timezone.utc)
-	listing = tmp_path / "listing.json"
-	for payload in ("not json",
-			json.dumps({"cutoff": "2026-12-05T09:00:00Z", "written_at": int(time.time()), "truncated": False, "runs": []}),
-			json.dumps({"cutoff": FROZEN_ISO, "written_at": int(time.time()), "truncated": True, "runs": []}),
-			json.dumps({"cutoff": FROZEN_ISO, "written_at": 1, "truncated": False, "runs": []}),
-			json.dumps({"cutoff": FROZEN_ISO, "written_at": int(time.time()), "truncated": False, "runs": [{"id": 1}]})):
-		listing.write_text(payload, encoding="utf-8")
-		with mock.patch.dict(HELPER.os.environ, {"REVIEW_RUNNER_LOST_LISTING_FILE": str(listing)}):
-			assert HELPER.review_runner_lost_reused_listing(cutoff) is None
-	with mock.patch.dict(HELPER.os.environ, {"REVIEW_RUNNER_LOST_LISTING_FILE": ""}):
-		assert HELPER.review_runner_lost_reused_listing(cutoff) is None
