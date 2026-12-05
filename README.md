@@ -146,6 +146,7 @@ To lift the hold, edit `Status:` (to `IN_PROGRESS`, or `BLOCKED`) and remove
 | `UNBLOCK_JUDGE_RETRY_HOURS` | No | `6` | orchestrate_poll | The scan skips an item whose newest trusted `ai:unblock` marker (a verdict, or a refreshed fix-up wait) is younger than this. |
 | `UNBLOCK_JUDGE_INFLIGHT_MINUTES` | No | `60` | orchestrate_poll | The scan skips an item with a queued or running judge, or one that started within this many minutes (read from the run name `Unblock judge #<n>`). |
 | `UNBLOCK_JUDGE_TARGET_REPO_GUARD_ENABLED` | No | `true` | unblock_judge | A harness-owned unblock verdict (`target_repo: harness`, or instructions that name only harness paths) sends a workflow failure heal report and, for a project, a hold request instead of filing a fix-up. `false` restores the old behaviour; any value other than `true` turns it off. |
+| `UNBLOCK_HARNESS_REPORT_UNLABELLED_ENABLED` | No | `true` | unblock_judge | A harness-owned unblock verdict on an issue or project item that has no escalation label the heal intake accepts sends an `unblock_harness` heal report (keyed on the source repository, the item and a hash of the judge's harness change text) instead of asking a person to file the harness change (#10642). `false` restores the `no_accepted_label` skip and its WARNING; any value other than `true` turns it off. |
 | `UNBLOCK_JUDGE_ESCALATED_RECHECK_HOURS` | No | `24` | orchestrate_poll | The scan skips an escalated fix-up (one the judge marked `<!-- ai:unblock-fixup-escalated:v1 item=<n> -->`, which every later judge run only skips) while its last judge run is younger than this, so it gets one judge run per day (for the scope re-grant check) instead of one per hour. `0` restores a run per `UNBLOCK_JUDGE_INFLIGHT_MINUTES`. |
 | `ORPHAN_FIXUP_CLOSE_ENABLED` | No | `true` | orchestrate_poll | Closes open unblock fix-up issues whose source issue is closed (`scripts/orphan_fixup_close.py`, run once per tick from the top of `run_unblock_scan`, also while `UNBLOCK_JUDGE_ENABLED=false`). A fix-up is the issue whose first body line is `<!-- ai:unblock-fixup:v1 item=<n> round=<k> -->`; it is closed as not planned with one comment ending in `<!-- ai:orphan-fixup-closed:v1 item=<n> parent=<p> root=<r> -->` when issue `<n>` is closed (any close reason), when `<n>` is a pull request closed without merging (only while `ISSUE_ORPHAN_SWEEP_ENABLED` is on, issue #10629; an open or merged pull request keeps the fix-up, and the close comment names the pull request), or when `<n>` is itself an open fix-up that closes in the same pass, so a whole chain goes at once. Only issues authored by the pipeline login, carrying no label other than `ai:blocked`, `ai:scope-blocked`, `ai:destructive-blocked`, `ai:needs-human`, `ai:unblock-closed`, `ai:security` or `ai:done`, with no `ai:orchestrator-tracking` / `ai:orchestrator-managed` label, no open or unreadable linked pull request (in any repository) and no earlier close (a reopened fix-up stays open, and so do the fix-ups under it) are closed. Every timeline is read before anything closes, so a failed read closes nothing that tick. Re-issues, `Accepted with this follow-up` issues and `Source issue` / `Parent issue` links are never matched. `false` turns the sweep off. Log prefix `ORPHAN_FIXUP_CLOSE`. |
 | `ORPHAN_FIXUP_CLOSE_DRY_RUN` | No | `false` | orchestrate_poll | `true` makes the orphan fix-up close log `outcome=would_close` for each fix-up it would close and change nothing. |
@@ -4970,6 +4971,19 @@ and resolver chains, a failed project) now goes to the unblock judge
   `WORKFLOW_HEAL_ENABLED=false` skips the heal report and the hold request
   and sends a WARNING instead, because a person must then file the harness
   change.
+  An issue or project item with no escalation label the heal intake accepts
+  sends an `unblock_harness` heal report instead (#10642): the intake binds
+  it to the item (an existing issue, not a pull request) and fingerprints it
+  on the source repository, the item and a hash of the judge's "change
+  needed in the harness" text, so a repeat becomes an occurrence comment on
+  the same heal issue. The judge logs
+  `op=heal_report issue= label=none outcome=sent kind=unblock_harness`.
+  The intake files this kind only with a verified `unblock_judge.yml`
+  identity, so without one the judge logs `outcome=failed
+  reason=identity_unavailable` and pages a WARNING instead of dispatching.
+  A plain issue item still has no harness hold, so it stays blocked until
+  the judge's round cap parks it. `UNBLOCK_HARNESS_REPORT_UNLABELLED_ENABLED=false`
+  restores the `no_accepted_label` skip and its WARNING.
 - **Before a verdict.** Two deterministic exits run before the judge is asked.
   (1) A scope-blocked issue whose newest trusted rejection comes from the
   automation-path grant guard is re-checked with today's
