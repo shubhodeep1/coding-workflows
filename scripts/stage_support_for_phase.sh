@@ -83,6 +83,10 @@ done
 # Optional host Python helpers are copied to --host-python-dir only when the
 # bundle holds them (a support ref older than the helper skips it).
 stage_support_optional_host_python_scripts=()
+# Issue #10696: phases that run operator_step_issue.py from the bundle also
+# need .github/ai/label_contract.v1.json one level above scripts/ (the
+# writer reads it next to itself to create the ai:operator-step label).
+stage_support_label_contract="false"
 case "${stage_support_phase}" in
 	clarify)
 		stage_support_required_scripts=(
@@ -157,6 +161,7 @@ case "${stage_support_phase}" in
 		# the Claude settings template and the sandbox Dockerfile from its own
 		# directory or CLARIFY_ISOLATION_SUPPORT_DIR.
 		stage_support_data_files=(claude_settings.json.tmpl clarify_sandbox/Dockerfile)
+		stage_support_label_contract="true"
 		stage_support_host_python_scripts=()
 		stage_support_export_isolation_dir="true"
 		;;
@@ -180,6 +185,7 @@ case "${stage_support_phase}" in
 		# clarify_isolated_run.sh reads its sandbox Dockerfile from its own
 		# directory or CLARIFY_ISOLATION_SUPPORT_DIR, not the checkout.
 		stage_support_data_files=(clarify_sandbox/Dockerfile)
+		stage_support_label_contract="true"
 		stage_support_host_python_scripts=()
 		stage_support_export_isolation_dir="true"
 		;;
@@ -217,6 +223,7 @@ case "${stage_support_phase}" in
 		# directory; the legacy step fails without it. The Serena template and
 		# codex_model_catalog.json come from stage_workflow_support.sh.
 		stage_support_data_files=(claude_settings.json.tmpl)
+		stage_support_label_contract="true"
 		# The Stage step runs the overlay loader from ${RUNTIME_DIR}/host_python.
 		stage_support_host_python_scripts=(load_workflow_overlay.py)
 		# Implement does not run clarify_isolated_run.sh.
@@ -339,6 +346,16 @@ for stage_support_file in "${stage_support_data_files[@]}"; do
 	fi
 	install -D -m 0644 "${stage_support_src}" "${stage_support_scripts}/${stage_support_file}"
 done
+# Optional (#10696): a support ref without the contract only stops the
+# operator-step writer from creating the tracker, which fails open.
+if [ "${stage_support_label_contract}" = "true" ]; then
+	stage_support_contract_src="${STAGE_SUPPORT_SOURCE_DIR}/.github/ai/label_contract.v1.json"
+	if [ -L "${stage_support_contract_src}" ] || [ ! -f "${stage_support_contract_src}" ]; then
+		echo "::warning::Optional support file .github/ai/label_contract.v1.json is unavailable at ${stage_support_sha}."
+	else
+		install -D -m 0644 "${stage_support_contract_src}" "${stage_support_root}/.github/ai/label_contract.v1.json"
+	fi
+fi
 if [ -n "${stage_support_host_python_dir}" ]; then
 	mkdir -p -- "${stage_support_host_python_dir}"
 	for stage_support_file in "${stage_support_host_python_scripts[@]}"; do

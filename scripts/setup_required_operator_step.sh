@@ -25,9 +25,10 @@
 #
 # Block grammar: the LAST `SETUP REQUIRED:` heading outside closed code
 # fences (SECTION_RE from scripts/auto_decisions.py), then the bullets
-# (BULLET_RE from the same file) directly under it. Blank lines may sit only
-# between the heading and the first bullet; the first other line ends the
-# block, so bullets of a later `## ...` section are never captured.
+# (BULLET_RE from the same file) directly under it. Blank lines between the
+# heading and the bullets, or between bullets (a loose list), are skipped;
+# the first other non-blank line ends the block, so bullets of a later
+# `## ...` section are never captured.
 #
 # GitHub API budget (CLAUDE.md section 14): no block -> 0 calls; with a
 # block -> one `operator_step_issue.py upsert`, whose own calls are bounded
@@ -164,7 +165,7 @@ if heading >= 0:
 		if bullet:
 			raw_items.append(bullet.group(1))
 			continue
-		if not line.strip() and not raw_items:
+		if not line.strip():
 			continue
 		break
 
@@ -228,9 +229,16 @@ PY
 		return 0
 	fi
 
+	# The upsert still runs: it succeeds without the contract when a tracker
+	# is already open; this only names the likely cause of a create failure.
+	if [ ! -f "${setup_op_support_dir}/../.github/ai/label_contract.v1.json" ]; then
+		echo "::warning::SETUP_OPERATOR_STEP label contract is not staged next to ${setup_op_support_dir}; creating a new tracker will fail."
+	fi
+
+	# 240 s keeps the log line inside the workflow step's 5-minute limit.
 	local setup_op_rc=0
 	env -u AI_COMMENT_SIGNING_SECRET -u AI_COMMENT_JOB_TOKEN \
-		timeout 300 python3 -I -B "${setup_op_helper}" upsert \
+		timeout 240 python3 -I -B "${setup_op_helper}" upsert \
 		--repo "${setup_op_repo}" \
 		--key "setup-${setup_op_issue}" \
 		--source "Setup for #${setup_op_issue}" \

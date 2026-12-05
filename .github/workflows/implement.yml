@@ -2003,6 +2003,14 @@ jobs:
               install -D -m 0755 "${_staged_support_hooks_src}/${_staged_support_hook_file}" "${_staged_support_hooks_dest}/${_staged_support_hook_file}"
             done < <(cd "${_staged_support_hooks_src}" && find . -type f -print0)
           fi
+          # Issue #10696: operator_step_issue.py (Record setup operator steps)
+          # reads the label contract one level above its own directory.
+          _staged_support_contract_src=".codex-workflow-src/.github/ai/label_contract.v1.json"
+          if [ -f "${_staged_support_contract_src}" ] && [ ! -L "${_staged_support_contract_src}" ]; then
+            install -D -m 0644 "${_staged_support_contract_src}" "${RUNTIME_DIR}/staged_support_run/.github/ai/label_contract.v1.json"
+          else
+            echo "::notice::Label contract is unavailable on ${SCRIPT_REF}; setup operator steps cannot create a tracker."
+          fi
           echo "IMPLEMENT_STAGED_SUPPORT_RUN_DIR=${IMPLEMENT_STAGED_SUPPORT_RUN_DIR}" >> "$GITHUB_ENV"
 
       - name: Probe Codex thread-reuse support

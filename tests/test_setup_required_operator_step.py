@@ -272,3 +272,58 @@ def test_clarify_respond_step_carries_the_switch() -> None:
 	end = text.index("\n      - name:", start + 1)
 	block = text[start:end]
 	assert "SETUP_OPERATOR_STEP_ENABLED: ${{ vars.SETUP_OPERATOR_STEP_ENABLED || 'true' }}" in block
+
+
+def test_loose_list_keeps_every_bullet(tmp_path: Path) -> None:
+	# A blank line between bullets (a loose Markdown list) must not end the block.
+	output = (
+		"SETUP REQUIRED:\n- A_TOKEN (secret): add it; until set: skipped\n\n"
+		"- B_URL (variable): set it; until set: off\n\nTrailing prose.\n- AFTER_PROSE (secret): not captured\n"
+	)
+	result, calls = _run(tmp_path, output)
+	assert _log(result)[1:3] == ("2", "written")
+	assert [step["title"] for step in json.loads(calls[0]["steps"])] == ["A_TOKEN", "B_URL"]
+
+
+def test_staged_layout_lets_the_real_writer_read_the_label_contract(tmp_path: Path) -> None:
+	# The bundle layout the stager builds: <root>/scripts/operator_step_issue.py
+	# next to <root>/.github/ai/label_contract.v1.json (operator_step_issue.py
+	# reads it from Path(__file__).parent.parent).
+	bundle = tmp_path / "bundle"
+	(bundle / "scripts").mkdir(parents=True)
+	writer = bundle / "scripts" / "operator_step_issue.py"
+	writer.write_text((REPO_ROOT / "scripts" / "operator_step_issue.py").read_text(encoding="utf-8"), encoding="utf-8")
+
+	def _load(name: str):
+		spec = importlib.util.spec_from_file_location(name, writer)
+		module = importlib.util.module_from_spec(spec)
+		assert spec.loader is not None
+		spec.loader.exec_module(module)
+		return module
+
+	module = _load("operator_step_issue_staged_missing")
+	calls: list[list[str]] = []
+	module._gh = lambda args, **_kwargs: calls.append(args) or ""
+	try:
+		module._ensure_operator_label("o/r")
+	except module.ApiError:
+		pass
+	else:
+		raise AssertionError("missing contract must raise ApiError")
+	assert calls == []
+
+	contract = bundle / ".github" / "ai" / "label_contract.v1.json"
+	contract.parent.mkdir(parents=True)
+	contract.write_text(json.dumps({"labels": {module.LABEL: {"color": "ededed", "description": "Operator step"}}}), encoding="utf-8")
+	module._ensure_operator_label("o/r")
+	assert calls and calls[0][:3] == ["label", "create", module.LABEL]
+
+
+def test_stager_and_implement_stage_the_label_contract() -> None:
+	stager = STAGER.read_text(encoding="utf-8")
+	assert 'install -D -m 0644 "${stage_support_contract_src}" "${stage_support_root}/.github/ai/label_contract.v1.json"' in stager
+	assert stager.count('stage_support_label_contract="true"') == 3
+	wf = (REPO_ROOT / ".github" / "workflows" / "implement.yml").read_text(encoding="utf-8")
+	removal = wf.index('rm -rf -- "${RUNTIME_DIR}/staged_support_run/.github"')
+	install = wf.index('"${RUNTIME_DIR}/staged_support_run/.github/ai/label_contract.v1.json"')
+	assert removal < install
