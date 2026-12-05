@@ -104,6 +104,9 @@ DEFAULT_BLOCKED_LABELS = (
 )
 FIX_TITLE_RE = re.compile(r"\b(fix|fixes|fixed|revert|hotfix)\b", re.IGNORECASE)
 FAILED_LABEL_RE = re.compile(r"^ai:.+-failed$")
+# Marker prefix of a review-loop follow-up issue (scripts/review_apply_fixes.sh).
+UNREACHABLE_FOLLOWUP_MARKER = "<!-- AI_REVIEW_UNREACHABLE_FOLLOWUP pr="
+CLASSIFICATION_LINE_RE = re.compile(r"^[ \t]*CLASSIFICATION:[ \t]*(.*?)[ \t]*$", re.MULTILINE)
 GENERATED_CHORE_REF_RE = re.compile(r"^auto/(workflow-log-analysis-report|validation-selftest-status|issue-pr-audit-report)-[0-9]+-[0-9]+$")
 RUN_URL_RE = re.compile(r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/actions/runs/([0-9]{1,20})")
 SECRET_RE = re.compile(r"(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})")
@@ -750,6 +753,12 @@ def waste_signals(item: dict[str, Any], detail: dict[str, Any] | None, peers: li
 		signals.append("noop")
 	if not item["is_pr"] and closed and automation and created and closed_at and (closed_at - created) <= dt.timedelta(minutes=30) and not closed_by_pr:
 		signals.append("fast_close")
+	# AUD-006: a review follow-up whose findings are all non-actionable (#10543, PR #10574).
+	body_text = item.get("body") or ""
+	if not item["is_pr"] and UNREACHABLE_FOLLOWUP_MARKER in body_text:
+		classes = [value.strip().lower() for value in CLASSIFICATION_LINE_RE.findall(body_text)]
+		if classes and all(value == "non-actionable" for value in classes):
+			signals.append("nonactionable_followup")
 	if closed and created and closed_at and any(label.startswith("ai:") for label in labels) and (closed_at - created) > dt.timedelta(hours=72):
 		signals.append("long_cycle")
 	if closed and any(FAILED_LABEL_RE.match(label) for label in labels_at_close(labels, events, closed_at)):
