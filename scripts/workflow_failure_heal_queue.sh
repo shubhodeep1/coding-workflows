@@ -182,7 +182,10 @@ fi
 # drops it (WARNING), any other exit 0 is a final decision and deletes it, and
 # a failed run keeps it until ISSUE_DEDUP_GATE_MAX_HOLD_HOURS + 24h, then
 # drops it (WARNING); a temporary intake skip (budget, provider, capacity,
-# provenance, scope runs) keeps it like a failed run. Only comments written by
+# a provenance read failure, scope runs) keeps it like a failed run, while a
+# permanent provenance rejection is final. The hold age plus one intake job
+# budget is credited as queue wait. Without this job's own queue ticket
+# (queue off, no ticket epoch) nothing is replayed. Only comments written by
 # the pipeline login count. §15 calls: held-list one `user` read and one
 # comments read (plus one issue list when HEAL_INTAKE_QUEUE_ISSUE is not exported);
 # held-upsert that read plus one POST or PATCH; held-replay that read plus at
@@ -335,8 +338,16 @@ _held_report_delete()
 
 _held_report_replay()
 {
-	local rp_list="${WORK_DIR}/held_replay_list.json" rp_root rp_count rp_index=0 rp_max_hours rp_drop_seconds rp_queue_waited
+	local rp_list="${WORK_DIR}/held_replay_list.json" rp_root rp_count rp_index=0 rp_max_hours rp_drop_seconds rp_queue_waited rp_transient_skip_re
 	local rp_key rp_first rp_id rp_age rp_dir rp_rc rp_outcome
+	# Replays run only inside this job's own queue ticket: without one (queue
+	# off, or acquire never posted a ticket) nothing bounds them by the lease,
+	# and with the queue off recovery-scan shares the intake's concurrency
+	# group, so the reports stay held for a later tick (no API call is made).
+	if [ "${ENABLED,,}" = "false" ] || ! [[ "${HEAL_INTAKE_QUEUE_TICKET_EPOCH:-}" =~ ^[0-9]{1,12}$ ]]; then
+		log "held_replay outcome=deferred reason=no_queue_ticket queue_enabled=${ENABLED,,}"
+		return 0
+	fi
 	if ! _held_report_queue_issue; then
 		log "held_replay outcome=failed reason=no_queue_issue"
 		return 1
@@ -349,6 +360,10 @@ _held_report_replay()
 	rp_drop_seconds=$(( (rp_max_hours + 24) * 3600 ))
 	rp_queue_waited="$(_seconds_or_default "${HEAL_INTAKE_QUEUE_WAITED_SECONDS:-}" 0)"
 	rp_root="${RUNTIME_DIR:-${WORK_DIR}}/held-replay"
+	# Temporary intake skips: a later tick can decide differently. Permanent
+	# provenance rejections (the run no longer failed, not a default-branch
+	# push, ...) are final and take the delete path below.
+	rp_transient_skip_re='^WORKFLOW_HEAL skip reason=(budget_exhausted|provider_unavailable|scope_unavailable_no_runs|claude_capacity|claude_capacity_wait)( |$)|^WORKFLOW_HEAL skip reason=provenance_rejected .* detail=(current_run_jobs_unavailable|verifier_error)$'
 	mkdir -p "${rp_root}" && chmod 700 "${rp_root}" 2>/dev/null || true
 	while [ "${rp_index}" -lt "${rp_count}" ] && [ "${rp_index}" -lt "${HELD_REPLAY_MAX_PER_RUN}" ]; do
 		# A waiting intake treats a ticket older than LEASE_SECONDS as stale and
@@ -373,7 +388,7 @@ _held_report_replay()
 		env -u WORKFLOW_HEAL_REPORT_IDENTITY_STATE -u WORKFLOW_HEAL_REPORT_IDENTITY_FILE \
 			RUNTIME_DIR="${rp_dir}/runtime" WORKFLOW_HEAL_PAYLOAD_FILE="${rp_dir}/payload_raw.json" \
 			WORKFLOW_HEAL_REPORT_ORIGIN=workflow_dispatch HEAL_INTAKE_QUEUE_ISSUE="${QUEUE_ISSUE}" \
-			HEAL_INTAKE_QUEUE_WAITED_SECONDS="$((rp_age + rp_queue_waited))" \
+			HEAL_INTAKE_QUEUE_WAITED_SECONDS="$((rp_age + rp_queue_waited + HELD_REPLAY_PRE_HOLD_CREDIT_SECONDS))" \
 			ISSUE_DEDUP_GATE_HELD_KEY="${rp_key}" ISSUE_DEDUP_GATE_HELD_FIRST_AT="${rp_first}" \
 			bash "${HELD_INTAKE_SCRIPT}" < /dev/null > "${rp_dir}/intake.log" 2>&1 || rp_rc=$?
 		cat "${rp_dir}/intake.log"
@@ -383,12 +398,12 @@ _held_report_replay()
 			tg_send_msg "Heal intake dropped held report ${rp_key} (first held ${rp_first}): its replay was rejected by the report checks, so no heal issue was opened."$'\n'"Run: ${RUN_URL}" "WARNING" >/dev/null 2>&1 || true
 		elif grep -qE "^WORKFLOW_HEAL dedup_gate creator=heal_intake fp=${rp_key} decision=hold outcome=held( |$)" "${rp_dir}/intake.log"; then
 			rp_outcome="kept"
-		elif grep -qE '^WORKFLOW_HEAL skip reason=(budget_exhausted|provider_unavailable|scope_unavailable_no_runs|claude_capacity|claude_capacity_wait|provenance_rejected)( |$)' "${rp_dir}/intake.log" \
+		elif grep -qE "${rp_transient_skip_re}" "${rp_dir}/intake.log" \
 			&& [ "${rp_age}" -lt "${rp_drop_seconds}" ]; then
 			# A temporary skip is not a final decision: keep the report for the
 			# next tick, as the recovery scan defers these (never drop a report).
 			rp_outcome="kept_transient_skip"
-		elif [ "${rp_rc}" -eq 0 ] && ! grep -qE '^WORKFLOW_HEAL skip reason=(budget_exhausted|provider_unavailable|scope_unavailable_no_runs|claude_capacity|claude_capacity_wait|provenance_rejected)( |$)' "${rp_dir}/intake.log"; then
+		elif [ "${rp_rc}" -eq 0 ] && ! grep -qE "${rp_transient_skip_re}" "${rp_dir}/intake.log"; then
 			rp_outcome="deleted"
 			_held_report_delete "${rp_id}" || rp_outcome="delete_failed"
 		elif [ "${rp_age}" -ge "${rp_drop_seconds}" ]; then
@@ -411,6 +426,12 @@ if [[ "${MODE}" == held-* ]]; then
 	# Worst case of one replayed intake: 45 minutes of work, 26 of reproduction
 	# and 12 of the duplicate-issue gate.
 	HELD_REPLAY_BUDGET_SECONDS=4980
+	# The held report already passed the freshness checks before it was held,
+	# but the time the original intake spent before the hold (its queue wait,
+	# diagnosis and gate run) is not in first_held_at. Credit it as one intake
+	# job budget (168 minutes) so a replayed engine_fallback / release_blocker
+	# reporter run is not rejected as run_stale on every tick.
+	HELD_REPLAY_PRE_HOLD_CREDIT_SECONDS=10080
 	GATE_PY="${script_dir}/issue_dedup_gate.py"
 	HELD_INTAKE_SCRIPT="${script_dir}/workflow_failure_heal_intake.sh"
 	WORK_DIR="$(mktemp -d "${RUNNER_TEMP:-/tmp}/heal-held-XXXXXXXX" 2>/dev/null || mktemp -d)"

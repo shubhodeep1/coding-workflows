@@ -17,6 +17,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -118,6 +119,9 @@ def _run(payload: dict, state: dict, control: dict | None, *, extra_env: dict | 
 		}
 		env.update(extra_env or {})
 		if replay:
+			# held-replay runs only inside a queue ticket (acquire exports its
+			# epoch); a test passes None to model a run without one.
+			env.setdefault("HEAL_INTAKE_QUEUE_TICKET_EPOCH", str(int(time.time())))
 			wrapper = outer / "replay.sh"
 			wrapper.write_text(REPLAY_WRAPPER, encoding="utf-8")
 			monkeypatch.setattr(base, "INTAKE_SCRIPT", wrapper)
@@ -298,6 +302,37 @@ def test_replay_still_held_updates_attempts_and_keeps_the_comment(monkeypatch) -
 	# A replay that is held again posts no second `held` source comment.
 	assert not _posted(state, SOURCE_COMMENTS)
 	assert "outcome=kept" in result.stdout
+
+
+def test_replay_without_a_queue_ticket_keeps_held_reports(monkeypatch) -> None:
+	# Queue off or no ticket: nothing bounds the replays by the lease, so the
+	# reports stay held for a later tick and no API call is made.
+	payload = _autofix_payload()
+	held = _held_comment(5001, payload, "c" * 64, first_held_at=_iso(datetime.now(timezone.utc) - timedelta(hours=1)))
+	for extra in ({"HEAL_INTAKE_QUEUE_TICKET_EPOCH": None}, {"HEAL_INTAKE_QUEUE_ENABLED": "false"}):
+		state = _autofix_state()
+		state["comments"][QUEUE_COMMENTS] = [held]
+		result, state, calls = _run(payload, state, {"decision": "create"}, extra_env=extra, replay=True, monkeypatch=monkeypatch)
+		assert result.returncode == 0, result.stdout + result.stderr
+		assert "WORKFLOW_HEAL_QUEUE held_replay outcome=deferred reason=no_queue_ticket" in result.stdout
+		assert calls == []
+		assert "issues_created" not in state
+		assert not state.get("comments_deleted")
+
+
+def test_replay_past_the_lease_budget_is_deferred(monkeypatch) -> None:
+	payload = _autofix_payload()
+	held = _held_comment(5001, payload, "d" * 64, first_held_at=_iso(datetime.now(timezone.utc) - timedelta(hours=1)))
+	state = _autofix_state()
+	state["comments"][QUEUE_COMMENTS] = [held]
+	# A ticket taken 2 hours ago leaves no room for one more 83-minute replay in the 180-minute lease.
+	epoch = str(int(time.time()) - 7200)
+	result, state, calls = _run(payload, state, {"decision": "create"}, extra_env={"HEAL_INTAKE_QUEUE_TICKET_EPOCH": epoch}, replay=True, monkeypatch=monkeypatch)
+	assert result.returncode == 0, result.stdout + result.stderr
+	assert "WORKFLOW_HEAL_QUEUE held_replay outcome=deferred reason=lease_budget entries_left=1" in result.stdout
+	assert calls == []
+	assert "issues_created" not in state
+	assert not state.get("comments_deleted")
 
 
 def test_hold_older_than_the_cap_creates_with_the_unavailable_note(monkeypatch) -> None:

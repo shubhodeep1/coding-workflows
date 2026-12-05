@@ -5158,6 +5158,9 @@ _heal_dedup_gate_check()
 	gate_timeout="$(_positive_or_default "${ISSUE_DEDUP_GATE_TIMEOUT_SECONDS:-}" 600)"
 	gate_timeout=$((10#${gate_timeout}))
 	[ "${gate_timeout}" -ge 60 ] || gate_timeout=60
+	# The intake job timeout holds 12 minutes for the gate (600 s + the outer
+	# guard), so a larger value is cut there; a gate cut short means create.
+	[ "${gate_timeout}" -le 600 ] || gate_timeout=600
 	CLAUDE_ENGINE_SUPPORT_DIR="${CLAUDE_ENGINE_SUPPORT_DIR:-$(pwd -P)}" timeout "$((gate_timeout + 120))" \
 		python3 -I -B "${HEAL_DEDUP_GATE_SCRIPT}" check --creator heal_intake --candidates "${gate_dir}/candidates.json" \
 		--context-dir "${gate_dir}/context" --out "${gate_dir}/decisions.json" --target-repository "${check_repo}" \
