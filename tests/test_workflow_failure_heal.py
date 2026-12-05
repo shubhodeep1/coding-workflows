@@ -12553,6 +12553,45 @@ def test_heal_stale_unrelated_red_ignores_the_aggregate_gate_via_the_recorded_st
 	assert heal.heal_stale_recorded_steps(unknown) == {} and heal.heal_stale_recorded_runs(unknown) == ["3999"]
 
 
+def test_heal_stale_unrelated_red_one_line_per_failed_job_of_the_recorded_run() -> None:
+	# The intake writes one `Failed run:` line per failed job of a run, in job-list order, so the
+	# recorded run with the target job and ci.yml's aggregate `lint` gate gives two lines for one run.
+	gate_step = "Require every CI job to succeed"
+	run_url = "https://github.com/owner/repo/actions/runs/3999"
+	gate_line = f"- **Failed run:** {run_url} \u2014 workflow `CI`, step `{gate_step}`\n"
+	recorded = {"total_count": 2, "jobs": [_stale_step_job(_STALE_JOB, "failure", "Run tests", "failure"),
+		_stale_step_job("lint", "failure", gate_step, "failure")]}
+	issue, runs, fake = _stale_unrelated_case(red=(1, 3), recorded=recorded)
+	issue = _stale_issue(body=issue["body"] + gate_line)
+	for run_id in ("4001", "4003"):
+		fake.docs[run_id] = {"total_count": 3, "jobs": [_stale_step_job(_STALE_JOB, "success", "Run tests", "success"),
+			_stale_step_job("claude-parity", "failure", "Check parity", "failure"),
+			_stale_step_job("lint", "failure", gate_step, "failure")]}
+	# Only the run's first line (the fingerprinted step) counts; the run is read once.
+	assert heal.heal_stale_recorded_steps(issue) == {"3999": ["Run tests"]}
+	assert heal.heal_stale_recorded_runs(issue) == ["3999"]
+	result = _stale_decide(issue=issue, runs=runs, run_jobs=fake)
+	assert result["reason"] == "no_recurrence_other_failure" and result["unrelated_red"] == "proven"
+	assert fake.calls == [("owner/repo", "3999"), ("owner/repo", "4003"), ("owner/repo", "4001")]
+	# An `unknown step` first line is not replaced by a later line: every failed job is tracked (keep).
+	unknown_first = _stale_issue(body=_stale_body().replace("## Automated", f"- **Failed run:** {run_url} "
+		"\u2014 workflow `CI`, step `unknown step`\n\n## Automated") + gate_line)
+	assert heal.heal_stale_recorded_steps(unknown_first) == {}
+	assert _stale_decide(issue=unknown_first, runs=runs, run_jobs=fake)["unrelated_red"] == "job_failed"
+	# A failed job of the recorded run with no failed step on record stays tracked, even when
+	# another failed job matches the recorded step; its failing again keeps the issue.
+	unexplained = {"name": "tests-cancelled", "conclusion": "timed_out", "steps": [{"name": "Run tests", "conclusion": "cancelled"}]}
+	issue, runs, fake = _stale_unrelated_case(red=(2,), recorded={"total_count": 3, "jobs": [
+		_stale_step_job(_STALE_JOB, "failure", "Run tests", "failure"), _stale_step_job("lint", "failure", gate_step, "failure"),
+		unexplained]})
+	fake.docs["4002"] = {"total_count": 3, "jobs": [_stale_step_job(_STALE_JOB, "success", "Run tests", "success"),
+		dict(unexplained), _stale_step_job("lint", "failure", gate_step, "failure")]}
+	assert heal.heal_stale_failing_jobs([fake.docs["3999"]], [["Run tests"]]) == [_STALE_JOB, "tests-cancelled"]
+	assert _stale_decide(issue=issue, runs=runs, run_jobs=fake)["unrelated_red"] == "job_failed"
+	fake.docs["4002"]["jobs"][1] = {"name": "tests-cancelled", "conclusion": "success", "steps": []}
+	assert _stale_decide(issue=issue, runs=runs, run_jobs=fake)["reason"] == "no_recurrence_other_failure"
+
+
 def test_heal_stale_recorded_runs_fails_closed_without_a_terminator() -> None:
 	# Five recorded runs and no `---` / Classification line: over the cap, so none.
 	issue = _stale_issue(body=_stale_body(failed_runs=["3995", "3996", "3997", "3998", "3999"]))

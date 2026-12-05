@@ -11558,9 +11558,14 @@ def heal_stale_recorded_steps(issue: Any) -> dict[str, list[str]]:
 
 	Reads the same intake block and source repository as
 	heal_stale_recorded_runs (each ``- **Failed run:** <url> — workflow
-	`<w>`, step `<s>``` line). A line without a parseable step, or with the
-	``unknown step`` placeholder, adds nothing; the proof then tracks every
-	failed job of that run, which can only keep the issue.
+	`<w>`, step `<s>``` line). The intake writes one such line per failed
+	job of a run, in job-list order, and fingerprints the issue by the first
+	recorded step; a later line can be the aggregate gate (``lint`` in ci.yml,
+	step ``Require every CI job to succeed``). So only the first line of each
+	run id counts. When that first line has no parseable step, or the
+	``unknown step`` placeholder, the run adds nothing (later lines do not
+	stand in); the proof then tracks every failed job of that run, which can
+	only keep the issue.
 	"""
 	if not isinstance(issue, dict) or not isinstance(issue.get("body"), str):
 		return {}
@@ -11568,22 +11573,21 @@ def heal_stale_recorded_steps(issue: Any) -> dict[str, list[str]]:
 	if not is_valid_repo_slug(source_repo):
 		return {}
 	steps: dict[str, list[str]] = {}
+	seen_run_ids: set[str] = set()
 	for line in issue["body"].splitlines():
 		# Same boundary as heal_stale_recorded_runs: never read past the intake block.
 		if line.startswith("- **Classification:** ") or line.strip() == "---":
 			break
 		if not line.startswith("- **Failed run:** "):
 			continue
-		match = _HEAL_STALE_RECORDED_STEP_RE.search(line.rstrip())
 		refs = extract_run_refs([line], repo=source_repo, limit=1)
-		if not match or not refs:
+		if not refs or refs[0]["run_id"] in seen_run_ids:
 			continue
-		step = match.group("step").strip()
-		if not step or step == "unknown step":
-			continue
-		run_steps = steps.setdefault(refs[0]["run_id"], [])
-		if step not in run_steps:
-			run_steps.append(step)
+		seen_run_ids.add(refs[0]["run_id"])
+		match = _HEAL_STALE_RECORDED_STEP_RE.search(line.rstrip())
+		step = match.group("step").strip() if match else ""
+		if step and step != "unknown step":
+			steps[refs[0]["run_id"]] = [step]
 	return steps
 
 
@@ -11593,6 +11597,13 @@ def _heal_stale_job_failed_step_in(job: Any, steps: Any) -> bool:
 		return False
 	return any(isinstance(step, dict) and step.get("name") in steps
 		and step.get("conclusion") in HEAL_STALE_JOB_FAIL_CONCLUSIONS for step in job["steps"])
+
+
+def _heal_stale_job_has_failed_step(job: Any) -> bool:
+	"""True when ``job`` lists any step that concluded failure/timed_out/startup_failure."""
+	if not isinstance(job, dict) or not isinstance(job.get("steps"), list):
+		return False
+	return any(isinstance(step, dict) and step.get("conclusion") in HEAL_STALE_JOB_FAIL_CONCLUSIONS for step in job["steps"])
 
 
 def _heal_stale_job_list(doc: Any) -> list[dict[str, Any]] | None:
@@ -11611,12 +11622,15 @@ def _heal_stale_job_list(doc: Any) -> list[dict[str, Any]] | None:
 def heal_stale_failing_jobs(docs: Any, recorded_steps: Any = None) -> list[str] | None:
 	"""Deduplicated names of the jobs that failed in the recorded run(s).
 
-	``recorded_steps`` (optional, aligned with ``docs``) holds the step names
-	the intake recorded for each run. When a failed job of that run has one
-	of those steps failed, only such jobs are tracked, so an aggregate gate
-	that failed because of them (``lint`` in ci.yml, which fails in every red
-	CI run) is not tracked. When no failed job matches, every failed job of
-	that run is tracked (the stricter rule, which can only keep).
+	``recorded_steps`` (optional, aligned with ``docs``) holds the step name
+	the intake recorded first for each run (the issue's fingerprinted step).
+	When a failed job of that run has that step failed, those jobs are
+	tracked, plus every failed job whose job list names no failed step (its
+	failure is unexplained, so it stays tracked). A failed job that failed
+	at a different, known step is not tracked, so an aggregate gate that
+	failed because of them (``lint`` in ci.yml, which fails in every red CI
+	run) is not tracked. When no failed job matches, every failed job of that
+	run is tracked (the stricter rule, which can only keep).
 
 	None when a job list is unreadable, no job failed, or more than
 	HEAL_STALE_FAILING_JOBS_MAX names failed (fail closed: keep).
@@ -11631,6 +11645,9 @@ def heal_stale_failing_jobs(docs: Any, recorded_steps: Any = None) -> list[str] 
 		failed = [job for job in jobs if job.get("conclusion") in HEAL_STALE_JOB_FAIL_CONCLUSIONS and job["name"]]
 		steps = recorded_steps[index] if isinstance(recorded_steps, list) and index < len(recorded_steps) else None
 		narrowed = [job for job in failed if _heal_stale_job_failed_step_in(job, steps)]
+		if narrowed:
+			# A failed job with no failed step on record is unexplained: keep tracking it (fail closed).
+			narrowed += [job for job in failed if job not in narrowed and not _heal_stale_job_has_failed_step(job)]
 		for job in narrowed or failed:
 			if job["name"] not in names:
 				names.append(job["name"])
