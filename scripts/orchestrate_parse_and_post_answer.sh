@@ -318,6 +318,10 @@ fi
 
 # Issue #10696 (Phase 5b): record the answer's `SETUP REQUIRED:` items as the
 # setup-<issue> operator step. Fail-open; skipped when the helper is not staged.
+# It runs here, after the answered-completion record above, and not after the
+# workflow's later "Record standalone auto-decisions" step on purpose: that
+# step runs only in standalone mode and only reads CODEX_OUTPUT_FILE, so this
+# placement covers orchestrated answers too and parses the same output.
 if [ -f "${SCRIPT_DIR}/setup_required_operator_step.sh" ]; then
 	bash "${SCRIPT_DIR}/setup_required_operator_step.sh" --repo "${REPOSITORY}" --issue "${ISSUE_NUMBER}" --output-file "${CODEX_OUTPUT_FILE}" --support-dir "${SCRIPT_DIR}" || true
 fi
