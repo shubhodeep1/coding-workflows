@@ -4717,11 +4717,21 @@ execute_reviewer_attempt() {
     kill -TERM "${target_pid}" 2>/dev/null || true
     sleep 1
     pkill -TERM -P "${target_pid}" 2>/dev/null || true
+    # The children read before any signal are also signalled by PID: on the
+    # no-wrapper fallback the target is the `bash -c` shim, which dies on the
+    # first TERM and orphans opencode (shared job group, so no group KILL and
+    # `pkill -P` finds nothing), so only these captured PIDs still reach it.
+    for reviewer_kill_child in ${reviewer_kill_children}; do
+      [[ "${reviewer_kill_child}" =~ ^[0-9]{1,10}$ ]] && kill -TERM "${reviewer_kill_child}" 2>/dev/null || true
+    done
     sleep 4
     for reviewer_kill_child in ${reviewer_kill_pgids}; do
       kill -KILL -- "-${reviewer_kill_child}" 2>/dev/null || true
     done
     pkill -KILL -P "${target_pid}" 2>/dev/null || true
+    for reviewer_kill_child in ${reviewer_kill_children}; do
+      [[ "${reviewer_kill_child}" =~ ^[0-9]{1,10}$ ]] && kill -KILL "${reviewer_kill_child}" 2>/dev/null || true
+    done
     kill -KILL "${target_pid}" 2>/dev/null || true
   }
 

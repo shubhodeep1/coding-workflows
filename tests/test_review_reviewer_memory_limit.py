@@ -345,6 +345,58 @@ def test_watchdog_kill_reaches_non_exec_grandchild_and_wrapper_snapshots_first()
 		assert heal.valid_runner_resource_snapshot(signal_lines[0]) == signal_lines[0], signal_lines[0]
 
 
+def test_watchdog_kill_reaches_child_of_shim_without_wrapper() -> None:
+	# Issue #10660: on the no-wrapper fallback (execute_reviewer_attempt's
+	# `( exec ... ) &` branch, or a wrapper without python3) the kill target is
+	# the `bash -c` shim itself, in the job's own process group. The shim dies on
+	# the first TERM and orphans its non-exec child, so the child must be reached
+	# through the PIDs read before any signal.
+	if not Path("/proc/self/status").is_file():
+		pytest.skip("needs /proc")
+	kill_helper = _extract_kill_helper(_script_text())
+	with tempfile.TemporaryDirectory(prefix="reviewer-kill-no-wrapper-") as td:
+		tmp = Path(td)
+		child_pid_file = tmp / "child.pid"
+		child = (
+			"import os, signal, sys, time\n"
+			"signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+			"open(sys.argv[1], 'w').write(str(os.getpid()))\n"
+			"time.sleep(60)\n"
+		)
+		script = (
+			"set -euo pipefail\n"
+			f"{kill_helper}\n"
+			'( exec bash -c \'python3 -c "$1" "$2"; echo shim-done\' shim "${CHILD_PY}" "${CHILD_PID_FILE}" < /dev/null ) > /dev/null 2>&1 &\n'
+			"shim=$!\n"
+			'for _ in $(seq 1 100); do [ -s "${CHILD_PID_FILE}" ] && break; sleep 0.1; done\n'
+			'_reviewer_kill_pid "${shim}"\n'
+			'wait "${shim}" 2>/dev/null || true\n'
+		)
+		env = os.environ.copy()
+		env.update({"PYTHONDONTWRITEBYTECODE": "1", "CHILD_PY": child, "CHILD_PID_FILE": str(child_pid_file)})
+		proc = subprocess.run(["bash", "-c", script], cwd=str(tmp), env=env, capture_output=True, text=True, timeout=60, check=False)
+		assert proc.returncode == 0, proc.stderr
+		assert child_pid_file.is_file(), proc.stderr
+		child_pid = int(child_pid_file.read_text(encoding="utf-8"))
+		alive = True
+		for _ in range(50):
+			try:
+				status = Path(f"/proc/{child_pid}/status").read_text(encoding="utf-8")
+			except OSError:
+				alive = False
+				break
+			if re.search(r"^State:\s+Z", status, re.MULTILINE):
+				alive = False
+				break
+			time.sleep(0.1)
+		if alive:
+			try:
+				os.kill(child_pid, 9)
+			except OSError:
+				pass
+		assert not alive, "the TERM-ignoring child of the shim survived _reviewer_kill_pid"
+
+
 def test_tree_rss_fails_open_on_bad_or_gone_pid() -> None:
 	fn = _extract_shell_function(_script_text(), "reviewer_tree_rss_mb")
 	script = (
