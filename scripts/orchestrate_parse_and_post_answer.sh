@@ -316,6 +316,12 @@ if [ "${MEMORY_HELPERS_AVAILABLE}" = "true" ] && [ "${CLAIMED}" = "true" ]; then
 			+ (if ($answer_hash | test("^[a-f0-9]{64}$")) then {answer_hash: $answer_hash} else {} end))')" >/dev/null || echo "::warning::Failed to record answered completion in processed-command ledger (fail-open)."
 fi
 
+# Issue #10696 (Phase 5b): record the answer's `SETUP REQUIRED:` items as the
+# setup-<issue> operator step. Fail-open; skipped when the helper is not staged.
+if [ -f "${SCRIPT_DIR}/setup_required_operator_step.sh" ]; then
+	bash "${SCRIPT_DIR}/setup_required_operator_step.sh" --repo "${REPOSITORY}" --issue "${ISSUE_NUMBER}" --output-file "${CODEX_OUTPUT_FILE}" --support-dir "${SCRIPT_DIR}" || true
+fi
+
 {
 	echo "SKIP_AUTO_ANSWER=false"
 	echo "LOOP_BLOCKED=false"

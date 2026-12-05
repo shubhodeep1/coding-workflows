@@ -1532,3 +1532,51 @@ def test_blocked_verify_retry_accepts_a_waiting_answer() -> None:
 	assert _blocked_verify_lines(result)[-1] == "CLARIFY_BLOCKED_VERIFY stage=retry outcome=still_blocked exit_code=0"
 	assert "^\\s*WAITING:\\s*.+$" in _read(CLARIFY_WF)
 
+
+
+SETUP_REQUIRED_PHRASES = (
+	"Run-time credentials: a credential, token, account or external resource the code needs only when it runs is not a `BLOCKED:` reason.",
+	"Name it as an UPPER_SNAKE_CASE secret or repository variable with no default value (never a real-looking value); while it is unset, the code skips the feature or fails closed with a logged reason (fail closed when skipping would weaken a security control).",
+	"List each one in a final `SETUP REQUIRED:` block, one line per item: `- NAME (secret | variable | account | resource): <what an operator provisions>; until set: <what the code does>`.",
+	"`BLOCKED:` stays for input needed to write the plan or the code itself (an auth-walled URL's content, an undecided branch name, a commit that does not exist yet).",
+)
+
+
+def test_plan_prompts_route_run_time_credentials_to_setup_required() -> None:
+	# Issue #10696 (Phase 5b): the live heredoc and both prompt files carry it.
+	for source in (PROMPT_PLAN, REPO_ROOT / "prompts" / "_templates" / "mode-plan.txt", PLAN_RUNNER):
+		text = " ".join(_read(source).split())
+		for phrase in SETUP_REQUIRED_PHRASES:
+			assert phrase in text, (source, phrase)
+		# The existing BLOCKED rule is narrowed, not removed.
+		assert "emit exactly `BLOCKED: <short reason>`" in text
+
+
+def test_clear_plan_with_setup_required_block_stays_clear() -> None:
+	parsed_output = _sanitize_plan_output(
+		"Implementation Plan\n"
+		"## Files likely to change\n- `scripts/x.sh`\n"
+		"SETUP REQUIRED:\n"
+		"- STRIPE_API_KEY (secret): create a restricted key; until set: billing sync is skipped with a logged reason\n"
+		"STATUS: CLEAR\n"
+		"PLAN_SELF_CHECK: PASS\n"
+	)
+	assert _blocked_reason(parsed_output) == ""
+	assert _needs_clarification(parsed_output, self_check_gate_enabled=True) is False
+	assert _self_check_blocker_routes_to_blocked(parsed_output, self_check_gate_enabled=True) is False
+
+
+def test_plan_records_setup_operator_steps_after_posting_the_plan() -> None:
+	wf = _read(PLAN_WF)
+	post = wf.index("      - name: Post implementation plan\n")
+	record = wf.index("      - name: Record setup operator steps (plan)\n")
+	journal = wf.index("      - name: Record attempt journal entry (plan)\n")
+	assert post < record < journal
+	block = _plan_step_block("Record setup operator steps (plan)")
+	assert "if: env.SKIP_PLAN != 'true' && steps.parse_plan.outputs.blocked != 'true' && steps.parse_plan.outputs.needs_clarification != 'true'" in block
+	assert "continue-on-error: true" in block
+	assert "SETUP_OPERATOR_STEP_ENABLED: ${{ vars.SETUP_OPERATOR_STEP_ENABLED || 'true' }}" in block
+	assert "AI_COMMENT_SIGNING_SECRET" not in block
+	assert 'setup_op_dir="${SUPPORT_SCRIPTS_DIR:-scripts}"' in block
+	assert 'bash "${setup_op_dir}/setup_required_operator_step.sh"' in block
+	assert "outcome=none reason=helper_missing" in block

@@ -1517,6 +1517,8 @@ jobs:
           ALERT_MSG_LEVEL: ${{ env.ALERT_MSG_LEVEL || vars.ALERT_MSG_LEVEL || 'WARNING' }}
           CLARIFICATION_COMMENT_ID: ${{ github.event.comment.id }}
           PYTHONDONTWRITEBYTECODE: "1"
+          # Issue #10696: rollback switch for the poster's setup operator-step write.
+          SETUP_OPERATOR_STEP_ENABLED: ${{ vars.SETUP_OPERATOR_STEP_ENABLED || 'true' }}
         run: |
           set -euo pipefail
           # The poster cds to its own parent directory; from the support

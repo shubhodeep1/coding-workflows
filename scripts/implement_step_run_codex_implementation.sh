@@ -234,6 +234,8 @@ Automation closes that as done; a `BLOCKED:` line, or the same
 news in other words, fails the run.
 </completeness_contract>
 
+Run-time credentials: a credential, token, account or external resource the code needs only when it runs is not a `BLOCKED:` reason. Name it as an UPPER_SNAKE_CASE secret or repository variable with no default value (never a real-looking value); while it is unset, the code skips the feature or fails closed with a logged reason (fail closed when skipping would weaken a security control). List each one in a final `SETUP REQUIRED:` block, one line per item: `- NAME (secret | variable | account | resource): <what an operator provisions>; until set: <what the code does>`. Put that block at the end of your final message, after everything else. `BLOCKED:` stays for input needed to write the plan or the code itself (an auth-walled URL's content, an undecided branch name, a commit that does not exist yet).
+
 Output: repository changes only.
 EOF
 

@@ -4443,6 +4443,28 @@ jobs:
             --issue "${ISSUE_NUMBER}" --stage implement --outcome "${outcome}" --approach inherit \
             --files-file "${RUNTIME_DIR}/attempt_journal_files.txt" ${gate:+--gate-result "${gate}"} || true
 
+      # Issue #10696 (Phase 5b): record the model's `SETUP REQUIRED:` items
+      # (run-time credentials it named instead of blocking) as the
+      # setup-<issue> entry of the ai:operator-step tracker. No block -> no
+      # API call. Fail-open; no signing secret, so upsert dedupes on the
+      # GH_PAT login. SETUP_OPERATOR_STEP_ENABLED=false stops the writes.
+      - name: Record setup operator steps (implement)
+        if: env.SKIP_IMPLEMENT != 'true' && steps.create_pr.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          PYTHONDONTWRITEBYTECODE: "1"
+          SETUP_OPERATOR_STEP_ENABLED: ${{ vars.SETUP_OPERATOR_STEP_ENABLED || 'true' }}
+        run: |
+          setup_op_dir="${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-scripts}"
+          if [ ! -f "${setup_op_dir}/setup_required_operator_step.sh" ]; then
+            echo "SETUP_OPERATOR_STEP issue=${ISSUE_NUMBER:-none} steps=0 outcome=none reason=helper_missing"
+            exit 0
+          fi
+          bash "${setup_op_dir}/setup_required_operator_step.sh" --repo "${GITHUB_REPOSITORY}" --issue "${ISSUE_NUMBER:-}" \
+            --output-file "${CODEX_OUTPUT_FILE:-}" --support-dir "${setup_op_dir}" || true
+
       - name: Backstop E2E smoke-test labels on PR after creation
         # Best-effort post-create backstop. The atomic `--label` path
         # in `Create Pull Request` above is the source of truth on the
