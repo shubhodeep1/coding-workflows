@@ -449,6 +449,19 @@ def test_unblock_judge_prompt_and_template_offer_pr_check_green_not_operator_rer
 		assert len(schema_lines) == 1 and '"pr_check_green"' in schema_lines[0], path
 
 
+def test_unblock_judge_prompt_and_template_forbid_rerun_only_followup() -> None:
+	# Issue #10721 (AUD-002): a follow-up whose only action is re-running a
+	# check already required on the integration or parent PR has no work left.
+	rule = (
+		"- Never choose `accept_with_followup` when the only follow-up action would be re-running a check that is "
+		"already required on the integration or parent pull request (for example the template/live parity test); "
+		"that check already carries the work."
+	)
+	for path in (PROMPTS_DIR / "mode-judge-unblock.txt", PROMPTS_DIR / "_templates" / "mode-judge-unblock.txt"):
+		text = path.read_text(encoding="utf-8")
+		assert rule in text, path
+
+
 def main() -> int:
 	tests = [value for name, value in sorted(globals().items()) if name.startswith("test_") and callable(value)]
 	for test_fn in tests:
