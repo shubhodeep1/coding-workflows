@@ -2022,6 +2022,12 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GH_PAT }}
+          # Issue-dedup-gate Phase 3: same gate env as "Process each tracking
+          # issue" (env parity, tests/test_orchestrate_poll_workflow_contract.py).
+          ISSUE_DEDUP_GATE_ENABLED: ${{ vars.ISSUE_DEDUP_GATE_ENABLED || 'true' }}
+          ISSUE_DEDUP_GATE_CHECK_TRIAGE_ENABLED: ${{ vars.ISSUE_DEDUP_GATE_CHECK_TRIAGE_ENABLED || 'true' }}
+          ISSUE_DEDUP_GATE_MAX_HOLD_HOURS: ${{ vars.ISSUE_DEDUP_GATE_MAX_HOLD_HOURS || '6' }}
+          ISSUE_DEDUP_GATE_PENDING_SEARCH_FILE: ${{ runner.temp }}/issue_dedup_gate_pending_search.json
           # Issue #10149: the stall judge lists the linked PR's review runs once and
           # holds escalate_human/close_and_reissue while one waits for a runner.
           STALL_JUDGE_LIVE_REVIEW_RUNS_ENABLED: ${{ vars.STALL_JUDGE_LIVE_REVIEW_RUNS_ENABLED || 'true' }}

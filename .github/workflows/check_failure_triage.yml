@@ -1003,7 +1003,8 @@ jobs:
               printf 'CHECK_TRIAGE op=post stage=dedup_gate_skip pr=%s\n' "${PR_NUMBER}"
               exit 0
             elif [ "${triage_post_dedup_rc}" -ne 0 ]; then
-              echo "::warning::CHECK_TRIAGE duplicate-issue gate apply failed (rc=${triage_post_dedup_rc}); creating the issue for PR #${PR_NUMBER}"
+              # stderr: the post step keeps workflow commands off stdout.
+              echo "::warning::CHECK_TRIAGE duplicate-issue gate apply failed (rc=${triage_post_dedup_rc}); creating the issue for PR #${PR_NUMBER}" >&2
               printf 'CHECK_TRIAGE dedup_gate creator=check_triage outcome=apply_failed_open rc=%s pr=%s\n' "${triage_post_dedup_rc}" "${PR_NUMBER}"
             fi
           fi

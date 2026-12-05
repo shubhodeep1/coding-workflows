@@ -463,7 +463,10 @@ def _tick_function() -> str:
 	text = POLLER_SCRIPT.read_text(encoding="utf-8")
 	start = text.index("issue_dedup_gate_pending_tick() {")
 	end = text.index("\n}\n", start) + 3
-	return text[start:end]
+	# The tick's create calls the poller's engine-label helper.
+	helper_start = text.index("engine_label_create_args()\n{")
+	helper_end = text.index("\n}\n", helper_start) + 3
+	return text[helper_start:helper_end] + text[start:end]
 
 
 def _marker_comment(comment_id: int, key: str, first_held_at: str, *, login: str = "github-actions[bot]", user_type: str = "Bot",
@@ -651,7 +654,8 @@ def test_workflows_forward_the_gate_switches() -> None:
 		line = f"{name}: ${{{{ vars.{name} || {default} }}}}"
 		assert triage.count(line) == 1, name
 		assert poll.count(line) >= 2, name
-	assert poll.count("ISSUE_DEDUP_GATE_PENDING_SEARCH_FILE: ${{ runner.temp }}/issue_dedup_gate_pending_search.json") == 2
+	# Full poller, standalone recovery sweep (env parity) and standalone PR sweeps.
+	assert poll.count("ISSUE_DEDUP_GATE_PENDING_SEARCH_FILE: ${{ runner.temp }}/issue_dedup_gate_pending_search.json") == 3
 	for workflow in (TRIAGE_WORKFLOW, POLL_WORKFLOW):
 		assert workflow.stat().st_size < 480000
 

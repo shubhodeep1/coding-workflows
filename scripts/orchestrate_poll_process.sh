@@ -46060,7 +46060,7 @@ issue_dedup_gate_pending_tick() {
   local idg_selected=() idg_hits=() idg_index idg_counts idg_kept=0 idg_foreign=0 idg_invalid=0 idg_expired=0
   local idg_final=0 idg_held=0 idg_entry idg_idx idg_key idg_entry_pr idg_decision idg_target idg_note idg_outcome
   local idg_listing="" idg_listing_state="unread" idg_issue_url idg_number idg_target_repo idg_gate_rc idg_timeout idg_sha
-  local idg_gate_present=true idg_held_at idg_occ_bodies idg_occ_run idg_occ_read_ok
+  local idg_gate_present=true idg_held_at idg_occ_bodies idg_occ_run idg_occ_read_ok idg_title
   for idg_switch in "${ISSUE_DEDUP_GATE_ENABLED:-}" "${ISSUE_DEDUP_GATE_CHECK_TRIAGE_ENABLED:-}"; do
     idg_switch="$(printf '%s' "${idg_switch}" | tr -d '[:space:]')"
     if [ -n "${idg_switch}" ] && [ "${idg_switch,,}" != "true" ]; then
@@ -46429,9 +46429,13 @@ IDG_DECISIONS_PY
         if [ -n "${idg_note}" ]; then
           printf '\n%s\n' "${idg_note}" >> "${idg_dir}/issue_${idg_idx}.md"
         fi
-        # gh-loop-ok: one create per settled candidate, at most 5 per tick
-        idg_issue_url="$(gh_retry gh issue create --repo "${idg_repo}" --title "$(jq -r --argjson idx "${idg_idx}" '.[] | select(.idx == $idx) | .title' "${idg_dir}/kept.json")" \
-          --body-file "${idg_dir}/issue_${idg_idx}.md" --label "ai:check-triage" 2>/dev/null || true)"
+        idg_title="$(jq -r --argjson idx "${idg_idx}" '.[] | select(.idx == $idx) | .title' "${idg_dir}/kept.json")"
+        # Every poller create goes through engine_label_create_args. A triage
+        # issue belongs to no project and check_failure_triage.yml creates it
+        # with ai:check-triage only, so an empty label list keeps the retry
+        # identical to that create (never the current project's engine label).
+        mapfile -t _engine_label_args < <(engine_label_create_args '[]')
+        idg_issue_url="$(gh_retry gh issue create "${_engine_label_args[@]}" --repo "${idg_repo}" --title "${idg_title}" --body-file "${idg_dir}/issue_${idg_idx}.md" --label "ai:check-triage" 2>/dev/null || true)"  # gh-loop-ok: one create per settled candidate, at most 5 per tick
         if [ -z "${idg_issue_url}" ]; then
           echo "ISSUE_DEDUP_GATE op=pending key=${idg_key} pr=${idg_entry_pr} decision=${idg_decision} outcome=create_failed"
           continue
