@@ -11391,6 +11391,8 @@ HEAL_STALE_JOB_FAIL_CONCLUSIONS = ("failure", "timed_out", "startup_failure")
 HEAL_STALE_RECORDED_RUNS_MAX = 3
 HEAL_STALE_FAILING_JOBS_MAX = 20
 _HEAL_STALE_RUN_ID_RE = re.compile(r"[1-9][0-9]{0,19}")
+# The step `_context_lines` writes at the end of each `- **Failed run:**` line.
+_HEAL_STALE_RECORDED_STEP_RE = re.compile(r", step `(?P<step>.+)`$")
 
 
 def _heal_stale_labels(issue: dict[str, Any]) -> set[str]:
@@ -11551,6 +11553,48 @@ def heal_stale_recorded_runs(issue: Any) -> list[str]:
 	return run_ids
 
 
+def heal_stale_recorded_steps(issue: Any) -> dict[str, list[str]]:
+	"""Failing step names the intake recorded per run id (issue #10704).
+
+	Reads the same intake block and source repository as
+	heal_stale_recorded_runs (each ``- **Failed run:** <url> — workflow
+	`<w>`, step `<s>``` line). A line without a parseable step, or with the
+	``unknown step`` placeholder, adds nothing; the proof then tracks every
+	failed job of that run, which can only keep the issue.
+	"""
+	if not isinstance(issue, dict) or not isinstance(issue.get("body"), str):
+		return {}
+	source_repo = heal_stale_target(issue).get("source_repo")
+	if not is_valid_repo_slug(source_repo):
+		return {}
+	steps: dict[str, list[str]] = {}
+	for line in issue["body"].splitlines():
+		# Same boundary as heal_stale_recorded_runs: never read past the intake block.
+		if line.startswith("- **Classification:** ") or line.strip() == "---":
+			break
+		if not line.startswith("- **Failed run:** "):
+			continue
+		match = _HEAL_STALE_RECORDED_STEP_RE.search(line.rstrip())
+		refs = extract_run_refs([line], repo=source_repo, limit=1)
+		if not match or not refs:
+			continue
+		step = match.group("step").strip()
+		if not step or step == "unknown step":
+			continue
+		run_steps = steps.setdefault(refs[0]["run_id"], [])
+		if step not in run_steps:
+			run_steps.append(step)
+	return steps
+
+
+def _heal_stale_job_failed_step_in(job: Any, steps: Any) -> bool:
+	"""True when ``job`` has a step named in ``steps`` that concluded failure/timed_out/startup_failure."""
+	if not isinstance(job, dict) or not isinstance(job.get("steps"), list) or not steps:
+		return False
+	return any(isinstance(step, dict) and step.get("name") in steps
+		and step.get("conclusion") in HEAL_STALE_JOB_FAIL_CONCLUSIONS for step in job["steps"])
+
+
 def _heal_stale_job_list(doc: Any) -> list[dict[str, Any]] | None:
 	"""The ``jobs`` of a ``GET actions/runs/<id>/jobs`` response, or None when unreadable or cut off."""
 	if not isinstance(doc, dict) or not isinstance(doc.get("jobs"), list):
@@ -11564,8 +11608,15 @@ def _heal_stale_job_list(doc: Any) -> list[dict[str, Any]] | None:
 	return jobs
 
 
-def heal_stale_failing_jobs(docs: Any) -> list[str] | None:
+def heal_stale_failing_jobs(docs: Any, recorded_steps: Any = None) -> list[str] | None:
 	"""Deduplicated names of the jobs that failed in the recorded run(s).
+
+	``recorded_steps`` (optional, aligned with ``docs``) holds the step names
+	the intake recorded for each run. When a failed job of that run has one
+	of those steps failed, only such jobs are tracked, so an aggregate gate
+	that failed because of them (``lint`` in ci.yml, which fails in every red
+	CI run) is not tracked. When no failed job matches, every failed job of
+	that run is tracked (the stricter rule, which can only keep).
 
 	None when a job list is unreadable, no job failed, or more than
 	HEAL_STALE_FAILING_JOBS_MAX names failed (fail closed: keep).
@@ -11573,14 +11624,16 @@ def heal_stale_failing_jobs(docs: Any) -> list[str] | None:
 	if not isinstance(docs, list) or not docs:
 		return None
 	names: list[str] = []
-	for doc in docs:
+	for index, doc in enumerate(docs):
 		jobs = _heal_stale_job_list(doc)
 		if jobs is None:
 			return None
-		for job in jobs:
-			name = job["name"]
-			if job.get("conclusion") in HEAL_STALE_JOB_FAIL_CONCLUSIONS and name and name not in names:
-				names.append(name)
+		failed = [job for job in jobs if job.get("conclusion") in HEAL_STALE_JOB_FAIL_CONCLUSIONS and job["name"]]
+		steps = recorded_steps[index] if isinstance(recorded_steps, list) and index < len(recorded_steps) else None
+		narrowed = [job for job in failed if _heal_stale_job_failed_step_in(job, steps)]
+		for job in narrowed or failed:
+			if job["name"] not in names:
+				names.append(job["name"])
 	if not names or len(names) > HEAL_STALE_FAILING_JOBS_MAX:
 		return None
 	return names
@@ -11665,7 +11718,8 @@ def _heal_stale_prove_unrelated(issue: dict[str, Any], red_runs: list[dict[str, 
 		if _heal_stale_job_list(doc) is None:
 			return "jobs_unavailable"
 		recorded_docs.append(doc)
-	failing = heal_stale_failing_jobs(recorded_docs)
+	recorded_steps = heal_stale_recorded_steps(issue)
+	failing = heal_stale_failing_jobs(recorded_docs, [recorded_steps.get(run_id) for run_id in recorded])
 	if failing is None:
 		return "job_unknown"
 	for run in red_runs:
