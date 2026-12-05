@@ -31066,9 +31066,20 @@ The project judge produced no usable output (${why}) ${failures} time(s) in a ro
 # tick's cached unblock_trusted_login. Fails closed: every timeline is read
 # before anything closes, and any failed read closes nothing this tick (the
 # next tick retries). A fix-up under a refused or failed parent stays open.
+# Issue #10629 (ISSUE_ORPHAN_SWEEP_ENABLED, default true; false keeps today's
+# behaviour exactly): `select --pr-parents` also closes a fix-up whose item is
+# a pull request closed without merging, and `sweep-select` re-routes findings
+# issues of merged pull requests, closes those of pull requests closed
+# unmerged, and closes heals superseded by a newer one (issue_orphan_sweep_apply
+# executes them, capped by ISSUE_ORPHAN_SWEEP_MAX_ACTIONS). Extra API cost:
+# the same list page; their pull request numbers join the aliased GraphQL
+# batches above; one more GraphQL query (recently closed heals) only when an
+# idle heal has no newer open match; then issue_orphan_sweep_apply's budget.
+# ORPHAN_FIXUP_CLOSE_ENABLED=false or MAX_PER_TICK=0 stops both.
 close_orphan_fixup_chains_sweep() {
 	if ! is_truthy "${ORPHAN_FIXUP_CLOSE_ENABLED:-true}"; then
 		echo "ORPHAN_FIXUP_CLOSE outcome=skip reason=disabled"
+		echo "ISSUE_ORPHAN_SWEEP outcome=skip reason=fixup_close_disabled"
 		return 0
 	fi
 	if [ ! -f scripts/orphan_fixup_close.py ]; then
@@ -31081,7 +31092,15 @@ close_orphan_fixup_chains_sweep() {
 	[[ "${ofc_pages}" =~ ^[0-9]+$ ]] && [ "${ofc_pages}" -ge 1 ] || ofc_pages=5
 	if [ "${ofc_max}" -eq 0 ]; then
 		echo "ORPHAN_FIXUP_CLOSE outcome=skip reason=max_zero"
+		echo "ISSUE_ORPHAN_SWEEP outcome=skip reason=fixup_close_disabled"
 		return 0
+	fi
+	local ofc_sweep_on=false ofc_pr_flag=()
+	if is_truthy "${ISSUE_ORPHAN_SWEEP_ENABLED:-true}"; then
+		ofc_sweep_on=true
+		ofc_pr_flag=(--pr-parents)
+	else
+		echo "ISSUE_ORPHAN_SWEEP outcome=skip reason=disabled"
 	fi
 	unblock_trusted_login >/dev/null
 	if [ -z "${UNBLOCK_TRUSTED_LOGIN}" ]; then
@@ -31093,7 +31112,7 @@ close_orphan_fixup_chains_sweep() {
 	local ofc_page=1 ofc_resp ofc_raw ofc_items="[]"
 	while [ "${ofc_page}" -le "${ofc_pages}" ]; do
 		if ! ofc_resp="$(gh_retry _safe_gh_jq "repos/${GITHUB_REPOSITORY}/issues?state=open&per_page=100&page=${ofc_page}" \
-			--jq '{raw: length, items: [.[] | select(.pull_request == null) | {number, labels: [.labels[]?.name], author_login: (.user.login // ""), body: ((.body // "") | .[0:400])}]}' 2>/dev/null)"; then
+			--jq '{raw: length, items: [.[] | select(.pull_request == null) | {number, labels: [.labels[]?.name], author_login: (.user.login // ""), body: ((.body // "") | .[0:400]), title: (.title // ""), id, followup_pr: ([(.body // "") | capture("<!-- AI_REVIEW_UNREACHABLE_FOLLOWUP pr=(?<n>[1-9][0-9]{0,9}) -->"; "g") | .n | tonumber] | last), refs_prs: [(.body // "") | split("\n")[] | rtrimstr("\r") | capture("^Refs #(?<n>[1-9][0-9]{0,9})[ \t]*$") | .n | tonumber]}]}' 2>/dev/null)"; then
 			echo "ORPHAN_FIXUP_CLOSE outcome=skip reason=list_failed page=${ofc_page}"
 			return 0
 		fi
@@ -31115,12 +31134,25 @@ close_orphan_fixup_chains_sweep() {
 	ofc_sel_max=$((ofc_max * 4))
 	[ "${ofc_sel_max}" -le 100 ] || ofc_sel_max=100
 	if ! ofc_sel="$(python3 -I -B scripts/orphan_fixup_close.py select --issues-file "${ofc_dir}/issues.json" \
-		--trusted-login "${UNBLOCK_TRUSTED_LOGIN}" --now "${ofc_now}" --max "${ofc_sel_max}" --grace-minutes "${ofc_grace}" 2>/dev/null)"; then
+		--trusted-login "${UNBLOCK_TRUSTED_LOGIN}" --now "${ofc_now}" --max "${ofc_sel_max}" --grace-minutes "${ofc_grace}" ${ofc_pr_flag[@]+"${ofc_pr_flag[@]}"} 2>/dev/null)"; then
 		echo "ORPHAN_FIXUP_CLOSE outcome=skip reason=select_failed"
 		return 0
 	fi
+	# Issue #10629: rules 2 and 3 decide from the same list; their pull
+	# request numbers join the parent lookup below (no call of their own).
+	local ofc_ssel="" ofc_heals_args=() ofc_parents_args=() ofc_need_sweep="[]"
+	rm -f "${ofc_dir}/sweep.json" "${ofc_dir}/closed_heals.json"
+	if [ "${ofc_sweep_on}" = true ] && ! ofc_ssel="$(python3 -I -B scripts/orphan_fixup_close.py sweep-select --issues-file "${ofc_dir}/issues.json" \
+		--trusted-login "${UNBLOCK_TRUSTED_LOGIN}" --now "${ofc_now}" --grace-minutes "${ofc_grace}" 2>/dev/null)"; then
+		echo "ISSUE_ORPHAN_SWEEP outcome=skip reason=select_failed"
+		ofc_ssel=""
+	fi
+	if [ -n "${ofc_ssel}" ]; then
+		ofc_need_sweep="$(printf '%s' "${ofc_ssel}" | jq -c '.need_parents // []' 2>/dev/null || true)"
+		[ -n "${ofc_need_sweep}" ] || ofc_need_sweep="[]"
+	fi
 	local ofc_need ofc_n ofc_fragment ofc_query ofc_gql ofc_batch ofc_batches ofc_b
-	ofc_need="$(printf '%s' "${ofc_sel}" | jq -c '.need_parents // []' 2>/dev/null || echo '[]')"
+	ofc_need="$(printf '%s' "${ofc_sel}" | jq -c --argjson more "${ofc_need_sweep}" '(.need_parents // []) + $more | map(select(type == "number")) | unique' 2>/dev/null || echo '[]')"
 	ofc_batches="$(printf '%s' "${ofc_need}" | jq -r '(length + 19) / 20 | floor | if . > 5 then 5 else . end' 2>/dev/null || echo 0)"
 	[[ "${ofc_batches}" =~ ^[0-9]+$ ]] || ofc_batches=0
 	if [ "${ofc_batches}" -gt 0 ]; then
@@ -31134,7 +31166,7 @@ close_orphan_fixup_chains_sweep() {
 				ofc_fragment+=$'\n'"    p${ofc_n}: issueOrPullRequest(number: ${ofc_n}) {
       __typename
       ... on Issue { state stateReason closedAt }
-      ... on PullRequest { state }
+      ... on PullRequest { state merged mergedAt closedAt }
     }"
 			done
 			[ -n "${ofc_fragment}" ] || continue
@@ -31156,7 +31188,7 @@ close_orphan_fixup_chains_sweep() {
 			fi
 			if ! printf '%s' "${ofc_gql}" | jq -c --slurpfile prev "${ofc_dir}/parents.json" '
 				$prev[0] + ((.data.repository // {}) | to_entries
-				| map(select(.value != null) | {key: (.key | ltrimstr("p")), value: {type: .value.__typename, state: (.value.state // null), state_reason: (.value.stateReason // null), closed_at: (.value.closedAt // null)}})
+				| map(select(.value != null) | {key: (.key | ltrimstr("p")), value: {type: .value.__typename, state: (.value.state // null), state_reason: (.value.stateReason // null), closed_at: (.value.closedAt // null), merged: (.value.merged // null), merged_at: (.value.mergedAt // null)}})
 				| from_entries)' > "${ofc_dir}/parents.next.json" 2>/dev/null; then
 				echo "ORPHAN_FIXUP_CLOSE outcome=skip reason=parent_lookup_invalid"
 				return 0
@@ -31164,11 +31196,44 @@ close_orphan_fixup_chains_sweep() {
 			mv -f "${ofc_dir}/parents.next.json" "${ofc_dir}/parents.json"
 		done
 		if ! ofc_sel="$(python3 -I -B scripts/orphan_fixup_close.py select --issues-file "${ofc_dir}/issues.json" \
-			--parents-file "${ofc_dir}/parents.json" --trusted-login "${UNBLOCK_TRUSTED_LOGIN}" --now "${ofc_now}" --max "${ofc_sel_max}" --grace-minutes "${ofc_grace}" 2>/dev/null)"; then
+			--parents-file "${ofc_dir}/parents.json" --trusted-login "${UNBLOCK_TRUSTED_LOGIN}" --now "${ofc_now}" --max "${ofc_sel_max}" --grace-minutes "${ofc_grace}" ${ofc_pr_flag[@]+"${ofc_pr_flag[@]}"} 2>/dev/null)"; then
 			echo "ORPHAN_FIXUP_CLOSE outcome=skip reason=reselect_failed"
 			return 0
 		fi
+		ofc_parents_args=(--parents-file "${ofc_dir}/parents.json")
 	fi
+	if [ -n "${ofc_ssel}" ]; then
+		# Recently closed heals, read only when an idle heal has no newer open
+		# match (one GraphQL query, fixed text only). A failure skips just
+		# those heals (closed_heals_unknown); the next tick retries.
+		if [ "$(printf '%s' "${ofc_ssel}" | jq -r '.need_closed_heals == true' 2>/dev/null || echo false)" = "true" ]; then
+			ofc_query="query {
+  repository(owner: \"${GITHUB_REPOSITORY%%/*}\", name: \"${GITHUB_REPOSITORY##*/}\") {
+    ch: issues(states: CLOSED, labels: [\"ai:workflow-heal\"], first: 30, orderBy: {field: UPDATED_AT, direction: DESC}) {
+      nodes { number databaseId title body stateReason author { login } timelineItems(itemTypes: [CLOSED_EVENT], last: 1) { nodes { ... on ClosedEvent { closer { __typename ... on PullRequest { merged } } } } } }
+    }
+  }
+}"
+			if ofc_gql="$(gh_retry gh api graphql -f query="${ofc_query}" 2>/dev/null)" && [ -n "${ofc_gql}" ] \
+				&& printf '%s' "${ofc_gql}" | jq -c '(.data.repository.ch.nodes // error("no nodes")) | [.[]? | select(. != null) | {number, databaseId, title, body: ((.body // "") | .[0:400]), stateReason, author_login: (.author.login // ""), closer_type: (.timelineItems.nodes[-1].closer.__typename // null), closer_merged: (.timelineItems.nodes[-1].closer.merged // null)}]' > "${ofc_dir}/closed_heals.json" 2>/dev/null \
+				&& [ -s "${ofc_dir}/closed_heals.json" ]; then
+				ofc_heals_args=(--closed-heals-file "${ofc_dir}/closed_heals.json")
+			else
+				rm -f "${ofc_dir}/closed_heals.json"
+				echo "ISSUE_ORPHAN_SWEEP outcome=skip reason=closed_heals_lookup_failed"
+			fi
+		fi
+		if ! ofc_ssel="$(python3 -I -B scripts/orphan_fixup_close.py sweep-select --issues-file "${ofc_dir}/issues.json" \
+			${ofc_parents_args[@]+"${ofc_parents_args[@]}"} ${ofc_heals_args[@]+"${ofc_heals_args[@]}"} \
+			--trusted-login "${UNBLOCK_TRUSTED_LOGIN}" --now "${ofc_now}" --grace-minutes "${ofc_grace}" 2>/dev/null)"; then
+			echo "ISSUE_ORPHAN_SWEEP outcome=skip reason=select_failed"
+		else
+			printf '%s' "${ofc_ssel}" > "${ofc_dir}/sweep.json"
+			# Before the fix-up phases: their timeline failure returns early.
+			issue_orphan_sweep_apply "${ofc_dir}" || echo "ISSUE_ORPHAN_SWEEP outcome=skip reason=error rc=$?"
+		fi
+	fi
+	local ofc_root_type="Issue"
 	local ofc_count ofc_i ofc_row ofc_number ofc_parent ofc_root ofc_depth ofc_root_reason ofc_chain ofc_ancestors ofc_a ofc_held_anc ofc_timeline ofc_check ofc_check_ok ofc_check_reason ofc_comment
 	local ofc_closed=0 ofc_held=0 ofc_blocked=" " ofc_approved=()
 	ofc_count="$(printf '%s' "${ofc_sel}" | jq '.close | length' 2>/dev/null || echo 0)"
@@ -31184,6 +31249,7 @@ close_orphan_fixup_chains_sweep() {
 		ofc_parent="$(printf '%s' "${ofc_row}" | jq -r '.parent // empty' 2>/dev/null || true)"
 		ofc_root="$(printf '%s' "${ofc_row}" | jq -r '.root // empty' 2>/dev/null || true)"
 		[[ "${ofc_number}" =~ ^[0-9]+$ && "${ofc_parent}" =~ ^[0-9]+$ && "${ofc_root}" =~ ^[0-9]+$ ]] || continue
+		ofc_root_type="$(printf '%s' "${ofc_row}" | jq -r '.root_type // "Issue"' 2>/dev/null || echo Issue)"
 		ofc_ancestors="$(printf '%s' "${ofc_row}" | jq -r '(.chain // [])[1:-1][]?' 2>/dev/null || true)"
 		ofc_held_anc=""
 		for ofc_a in ${ofc_ancestors}; do
@@ -31191,6 +31257,7 @@ close_orphan_fixup_chains_sweep() {
 		done
 		if [ -n "${ofc_held_anc}" ]; then
 			echo "ORPHAN_FIXUP_CLOSE item=${ofc_number} parent=${ofc_parent} root=${ofc_root} outcome=skip reason=parent_held held=${ofc_held_anc}"
+			[ "${ofc_root_type}" != "PullRequest" ] || echo "ISSUE_ORPHAN_SWEEP issue=${ofc_number} rule=fixup_parent_closed outcome=skipped reason=parent_held parent=${ofc_root}"
 			ofc_blocked+="${ofc_number} "
 			ofc_held=$((ofc_held + 1))
 			continue
@@ -31200,6 +31267,7 @@ close_orphan_fixup_chains_sweep() {
 		# may close, never for the rest.
 		if ! ofc_timeline="$(_issue_timeline_with_cross_refs_json "${ofc_number}")"; then
 			echo "ORPHAN_FIXUP_CLOSE item=${ofc_number} parent=${ofc_parent} root=${ofc_root} outcome=skip reason=timeline_fetch_failed"
+			[ "${ofc_root_type}" != "PullRequest" ] || echo "ISSUE_ORPHAN_SWEEP issue=${ofc_number} rule=fixup_parent_closed outcome=skipped reason=timeline_fetch_failed parent=${ofc_root}"
 			echo "ORPHAN_FIXUP_CLOSE outcome=skip reason=timeline_fetch_failed closed=0"
 			return 0
 		fi
@@ -31207,8 +31275,10 @@ close_orphan_fixup_chains_sweep() {
 		ofc_check="$(python3 -I -B scripts/orphan_fixup_close.py timeline-check --timeline-file "${ofc_dir}/timeline.json" 2>/dev/null || echo '{"ok":false,"reason":"check_failed"}')"
 		ofc_check_ok="$(printf '%s' "${ofc_check}" | jq -r '.ok // false' 2>/dev/null || echo false)"
 		ofc_check_reason="$(printf '%s' "${ofc_check}" | jq -r '.reason // "check_failed"' 2>/dev/null || echo check_failed)"
+		[[ "${ofc_check_reason}" =~ ^[a-z_]{1,40}$ ]] || ofc_check_reason="check_failed"
 		if [ "${ofc_check_ok}" != "true" ]; then
 			echo "ORPHAN_FIXUP_CLOSE item=${ofc_number} parent=${ofc_parent} root=${ofc_root} outcome=skip reason=${ofc_check_reason}"
+			[ "${ofc_root_type}" != "PullRequest" ] || echo "ISSUE_ORPHAN_SWEEP issue=${ofc_number} rule=fixup_parent_closed outcome=skipped reason=${ofc_check_reason} parent=${ofc_root}"
 			ofc_blocked+="${ofc_number} "
 			ofc_held=$((ofc_held + 1))
 			continue
@@ -31224,6 +31294,7 @@ close_orphan_fixup_chains_sweep() {
 		ofc_depth="$(printf '%s' "${ofc_row}" | jq -r '.depth // empty' 2>/dev/null || true)"
 		ofc_root_reason="$(printf '%s' "${ofc_row}" | jq -r '.root_reason // "unknown"' 2>/dev/null || echo unknown)"
 		ofc_chain="$(printf '%s' "${ofc_row}" | jq -r '(.chain // []) | map("#" + tostring) | join(" -> ")' 2>/dev/null || true)"
+		ofc_root_type="$(printf '%s' "${ofc_row}" | jq -r '.root_type // "Issue"' 2>/dev/null || echo Issue)"
 		ofc_ancestors="$(printf '%s' "${ofc_row}" | jq -r '(.chain // [])[1:-1][]?' 2>/dev/null || true)"
 		ofc_held_anc=""
 		for ofc_a in ${ofc_ancestors}; do
@@ -31231,6 +31302,7 @@ close_orphan_fixup_chains_sweep() {
 		done
 		if [ -n "${ofc_held_anc}" ]; then
 			echo "ORPHAN_FIXUP_CLOSE item=${ofc_number} parent=${ofc_parent} root=${ofc_root} outcome=skip reason=parent_held held=${ofc_held_anc}"
+			[ "${ofc_root_type}" != "PullRequest" ] || echo "ISSUE_ORPHAN_SWEEP issue=${ofc_number} rule=fixup_parent_closed outcome=skipped reason=parent_held parent=${ofc_root}"
 			ofc_blocked+="${ofc_number} "
 			ofc_held=$((ofc_held + 1))
 			continue
@@ -31242,17 +31314,214 @@ close_orphan_fixup_chains_sweep() {
 		ofc_comment="Closing as not planned: this unblock fix-up only existed to unblock #${ofc_parent}, and its chain (${ofc_chain}) ends at #${ofc_root}, which is closed (${ofc_root_reason}). Nothing is waiting on it any more. Reopen it if the change is still wanted; this sweep never closes a reopened issue. Auto-closed by orchestrator poller (close_orphan_fixup_chains_sweep).
 
 <!-- ai:orphan-fixup-closed:v1 item=${ofc_number} parent=${ofc_parent} root=${ofc_root} -->"
+		if [ "${ofc_root_type}" = "PullRequest" ]; then
+			# Issue #10629: the chain ends at a pull request closed unmerged.
+			ofc_comment="Closing as not planned: this unblock fix-up only existed to unblock #${ofc_parent}, and its chain (${ofc_chain}) ends at pull request #${ofc_root}, which was closed without merging. Nothing is waiting on it any more. Reopen it if the change is still wanted; this sweep never closes a reopened issue. Auto-closed by orchestrator poller (close_orphan_fixup_chains_sweep).
+
+<!-- ai:orphan-fixup-closed:v1 item=${ofc_number} parent=${ofc_parent} root=${ofc_root} -->"
+		fi
 		# One attempt: the close carries a comment, and a retried close would
 		# repeat it. A failed close leaves the fix-up open for the next tick.
 		if GH_RETRY_MAX_ATTEMPTS=1 gh_retry gh issue close "${ofc_number}" --repo "${GITHUB_REPOSITORY}" --reason "not planned" -c "${ofc_comment}" >/dev/null 2>&1; then
 			ofc_closed=$((ofc_closed + 1))
 			echo "ORPHAN_FIXUP_CLOSE item=${ofc_number} parent=${ofc_parent} root=${ofc_root} depth=${ofc_depth} outcome=closed"
+			[ "${ofc_root_type}" != "PullRequest" ] || echo "ISSUE_ORPHAN_SWEEP issue=${ofc_number} rule=fixup_parent_closed outcome=closed reason=parent_pr_closed_unmerged parent=${ofc_root}"
 		else
 			ofc_blocked+="${ofc_number} "
 			echo "::warning::ORPHAN_FIXUP_CLOSE item=${ofc_number} parent=${ofc_parent} root=${ofc_root} outcome=close_failed"
+			[ "${ofc_root_type}" != "PullRequest" ] || echo "ISSUE_ORPHAN_SWEEP issue=${ofc_number} rule=fixup_parent_closed outcome=skipped reason=close_failed parent=${ofc_root}"
 		fi
 	done
 	echo "ORPHAN_FIXUP_CLOSE selected=${ofc_count} closed=${ofc_closed} held=${ofc_held} skipped=$(printf '%s' "${ofc_sel}" | jq -c '.skipped // {}' 2>/dev/null || echo '{}') outcome=done"
+	return 0
+}
+
+# issue_orphan_sweep_apply <dir> — issue #10629: executes the rules 2 and 3
+# actions `orphan_fixup_close.py sweep-select` wrote to <dir>/sweep.json
+# (close_orphan_fixup_chains_sweep calls it once per tick). Every `skip` row is
+# logged as `ISSUE_ORPHAN_SWEEP issue=<n> rule=<r> outcome=skipped reason=<x>`;
+# each action is timeline-checked (refused when the issue was closed before,
+# has an open linked pull request, or, for a title-keyed heal match, any linked
+# pull request) and then:
+#   close_not_planned (findings_parent_closed): one `gh issue close -c`.
+#   reroute (findings_parent_merged): swaps ai:blocked / ai:waiting-on-dependency
+#     for ai:engine-claude (the latch), then one `/reclarify` comment so the
+#     normal pipeline triages the findings against the default branch; a
+#     failed comment restores the labels so the next tick retries.
+#   close_duplicate (heal_superseded): one comment linking the newer heal, then
+#     a REST close with state_reason=duplicate (duplicate_issue_id when known);
+#     a rejected close falls back to one `gh issue close --reason "not planned"`
+#     (no second comment); a failed comment skips the heal for the next tick.
+# Cap: ISSUE_ORPHAN_SWEEP_MAX_ACTIONS (default 10) actions per tick that pass
+# the timeline check (refusals do not use it; at most 4x that many timeline
+# reads); the rest log reason=cap. ORPHAN_FIXUP_CLOSE_DRY_RUN=true logs reason=dry_run instead
+# of writing. API budget (§15): one _issue_timeline_with_cross_refs_json read
+# per action attempted; writes: close 1, duplicate close 2, re-route the
+# ensure_label_exists check plus 2 (plus 1 undo on a failed comment). Every
+# write is a single attempt (a retried comment would repeat). Only validated
+# integers and fixed tokens reach a command line, a comment or a log.
+issue_orphan_sweep_apply() {
+	local ios_file="${1:-}/sweep.json"
+	[ -s "${ios_file}" ] || return 0
+	local ios_max="${ISSUE_ORPHAN_SWEEP_MAX_ACTIONS:-10}"
+	[[ "${ios_max}" =~ ^[0-9]+$ ]] || ios_max=10
+	local ios_line
+	while IFS= read -r ios_line; do
+		[ -z "${ios_line}" ] || echo "ISSUE_ORPHAN_SWEEP ${ios_line}"
+	done < <(jq -r '.skip[]? | select((.number | type) == "number" and ((.rule // "") | tostring | test("^[a-z_]{1,40}$")) and ((.reason // "") | tostring | test("^[a-z_]{1,40}$"))) | "issue=\(.number) rule=\(.rule) outcome=skipped reason=\(.reason)"' "${ios_file}" 2>/dev/null)
+	local ios_count ios_i ios_row ios_n ios_rule ios_action ios_parent ios_newer ios_newer_id ios_match ios_req ios_remove ios_l ios_tag
+	local ios_timeline ios_check ios_check_ok ios_check_reason ios_comment ios_marker ios_check_args ios_edit_args ios_undo_args ios_patch_args
+	local ios_attempted=0 ios_closed=0 ios_rerouted=0 ios_skipped=0
+	# An action uses the cap only once its timeline check passes, so refusals
+	# that recur every tick (linked_pr, previously_closed) cannot starve later
+	# rows; timeline reads are bounded separately at four times the cap.
+	local ios_reads=0 ios_read_max=$((ios_max * 4))
+	[ "${ios_read_max}" -le 100 ] || ios_read_max=100
+	ios_count="$(jq '(.actions // []) | length' "${ios_file}" 2>/dev/null || echo 0)"
+	[[ "${ios_count}" =~ ^[0-9]+$ ]] || ios_count=0
+	for ((ios_i = 0; ios_i < ios_count; ios_i++)); do
+		ios_row="$(jq -c ".actions[${ios_i}]" "${ios_file}" 2>/dev/null || true)"
+		ios_n="$(printf '%s' "${ios_row}" | jq -r '.number // empty' 2>/dev/null || true)"
+		ios_rule="$(printf '%s' "${ios_row}" | jq -r '.rule // empty' 2>/dev/null || true)"
+		ios_action="$(printf '%s' "${ios_row}" | jq -r '.action // empty' 2>/dev/null || true)"
+		ios_parent="$(printf '%s' "${ios_row}" | jq -r '.parent // empty' 2>/dev/null || true)"
+		ios_newer="$(printf '%s' "${ios_row}" | jq -r '.newer // empty' 2>/dev/null || true)"
+		ios_newer_id="$(printf '%s' "${ios_row}" | jq -r '.newer_id // empty' 2>/dev/null || true)"
+		ios_match="$(printf '%s' "${ios_row}" | jq -r '.match // empty' 2>/dev/null || true)"
+		ios_req="$(printf '%s' "${ios_row}" | jq -r '.require_no_linked_pr == true' 2>/dev/null || echo true)"
+		ios_remove="$(printf '%s' "${ios_row}" | jq -r '(.remove_labels // [])[]?' 2>/dev/null || true)"
+		[[ "${ios_n}" =~ ^[1-9][0-9]{0,9}$ ]] || continue
+		[[ "${ios_parent}" =~ ^[1-9][0-9]{0,9}$ ]] || ios_parent=""
+		[[ "${ios_newer}" =~ ^[1-9][0-9]{0,9}$ ]] || ios_newer=""
+		[[ "${ios_newer_id}" =~ ^[1-9][0-9]{0,19}$ ]] || ios_newer_id=""
+		case "${ios_match}" in fingerprint|workflow_branch|workflow_branch_merged_fix) ;; *) ios_match="" ;; esac
+		case "${ios_rule}:${ios_action}" in
+			findings_parent_closed:close_not_planned|findings_parent_merged:reroute) [ -n "${ios_parent}" ] || continue ;;
+			heal_superseded:close_duplicate) [ -n "${ios_newer}" ] && [ -n "${ios_match}" ] || continue ;;
+			*) continue ;;
+		esac
+		ios_tag="issue=${ios_n} rule=${ios_rule}"
+		[ -z "${ios_parent}" ] || ios_tag+=" parent=${ios_parent}"
+		[ -z "${ios_newer}" ] || ios_tag+=" newer=${ios_newer} match=${ios_match}"
+		if [ "${ios_attempted}" -ge "${ios_max}" ] || [ "${ios_reads}" -ge "${ios_read_max}" ]; then
+			echo "ISSUE_ORPHAN_SWEEP issue=${ios_n} rule=${ios_rule} outcome=skipped reason=cap"
+			ios_skipped=$((ios_skipped + 1))
+			continue
+		fi
+		if is_truthy "${ORPHAN_FIXUP_CLOSE_DRY_RUN:-false}"; then
+			ios_attempted=$((ios_attempted + 1))
+			echo "ISSUE_ORPHAN_SWEEP ${ios_tag} outcome=skipped reason=dry_run action=${ios_action}"
+			ios_skipped=$((ios_skipped + 1))
+			continue
+		fi
+		ios_reads=$((ios_reads + 1))
+		if ! ios_timeline="$(_issue_timeline_with_cross_refs_json "${ios_n}")"; then
+			echo "ISSUE_ORPHAN_SWEEP ${ios_tag} outcome=skipped reason=timeline_fetch_failed"
+			ios_skipped=$((ios_skipped + 1))
+			continue
+		fi
+		printf '%s' "${ios_timeline}" > "${1}/sweep_timeline.json"
+		ios_check_args=()
+		[ "${ios_req}" != "true" ] || ios_check_args=(--require-no-linked-pr)
+		ios_check="$(python3 -I -B scripts/orphan_fixup_close.py timeline-check --timeline-file "${1}/sweep_timeline.json" ${ios_check_args[@]+"${ios_check_args[@]}"} 2>/dev/null || echo '{"ok":false,"reason":"check_failed"}')"
+		ios_check_ok="$(printf '%s' "${ios_check}" | jq -r '.ok // false' 2>/dev/null || echo false)"
+		ios_check_reason="$(printf '%s' "${ios_check}" | jq -r '.reason // "check_failed"' 2>/dev/null || echo check_failed)"
+		[[ "${ios_check_reason}" =~ ^[a-z_]{1,40}$ ]] || ios_check_reason="check_failed"
+		if [ "${ios_check_ok}" != "true" ]; then
+			echo "ISSUE_ORPHAN_SWEEP ${ios_tag} outcome=skipped reason=${ios_check_reason}"
+			ios_skipped=$((ios_skipped + 1))
+			continue
+		fi
+		ios_attempted=$((ios_attempted + 1))
+		case "${ios_action}" in
+			close_not_planned)
+				ios_comment="Closing as not planned: these review findings came from pull request #${ios_parent}, which was closed without merging, so there is no change left to apply them to. Reopen this issue if a finding still applies; this sweep never closes a reopened issue. Auto-closed by orchestrator poller (issue_orphan_sweep_apply).
+
+<!-- ai:issue-orphan-sweep:v1 rule=${ios_rule} issue=${ios_n} parent=${ios_parent} -->"
+				# gh-loop-ok: one write per capped action (ISSUE_ORPHAN_SWEEP_MAX_ACTIONS); no batch endpoint for issue writes
+				if GH_RETRY_MAX_ATTEMPTS=1 gh_retry gh issue close "${ios_n}" --repo "${GITHUB_REPOSITORY}" --reason "not planned" -c "${ios_comment}" >/dev/null 2>&1; then
+					echo "ISSUE_ORPHAN_SWEEP ${ios_tag} outcome=closed reason=parent_pr_closed_unmerged"
+					ios_closed=$((ios_closed + 1))
+				else
+					echo "::warning::ISSUE_ORPHAN_SWEEP ${ios_tag} outcome=skipped reason=close_failed"
+					ios_skipped=$((ios_skipped + 1))
+				fi
+				;;
+			reroute)
+				ios_edit_args=()
+				ios_undo_args=()
+				for ios_l in ${ios_remove}; do
+					case "${ios_l}" in
+						ai:blocked|ai:waiting-on-dependency)
+							ios_edit_args+=(--remove-label "${ios_l}")
+							ios_undo_args+=(--add-label "${ios_l}")
+							;;
+					esac
+				done
+				if [ "${#ios_edit_args[@]}" -eq 0 ]; then
+					echo "ISSUE_ORPHAN_SWEEP ${ios_tag} outcome=skipped reason=not_blocked"
+					ios_skipped=$((ios_skipped + 1))
+					continue
+				fi
+				ensure_label_exists "ai:engine-claude" >/dev/null 2>&1 || true
+				# gh-loop-ok: one write per capped action (ISSUE_ORPHAN_SWEEP_MAX_ACTIONS); no batch endpoint for issue writes
+				if ! GH_RETRY_MAX_ATTEMPTS=1 gh_retry gh issue edit "${ios_n}" --repo "${GITHUB_REPOSITORY}" "${ios_edit_args[@]}" --add-label "ai:engine-claude" >/dev/null 2>&1; then
+					echo "::warning::ISSUE_ORPHAN_SWEEP ${ios_tag} outcome=skipped reason=label_edit_failed"
+					ios_skipped=$((ios_skipped + 1))
+					continue
+				fi
+				ios_comment="/reclarify
+
+Pull request #${ios_parent} merged more than a day ago, and the review findings collected here were never triaged. Re-check each finding against the current default branch: fix the ones that still apply and close the rest as not applicable. Re-routed by orchestrator poller (issue_orphan_sweep_apply).
+
+<!-- ai:issue-orphan-sweep:v1 rule=${ios_rule} issue=${ios_n} parent=${ios_parent} -->"
+				# gh-loop-ok: one write per capped action (ISSUE_ORPHAN_SWEEP_MAX_ACTIONS); no batch endpoint for issue writes
+				if GH_RETRY_MAX_ATTEMPTS=1 gh_retry gh issue comment "${ios_n}" --repo "${GITHUB_REPOSITORY}" --body "${ios_comment}" >/dev/null 2>&1; then
+					echo "ISSUE_ORPHAN_SWEEP ${ios_tag} outcome=rerouted reason=parent_pr_merged"
+					ios_rerouted=$((ios_rerouted + 1))
+				else
+					# Undo the label swap so the latch does not hide it from the next tick.
+					# A label edit is idempotent, so unlike the comment it keeps gh_retry's default retries.
+					# gh-loop-ok: one write per capped action (ISSUE_ORPHAN_SWEEP_MAX_ACTIONS); no batch endpoint for issue writes
+					gh_retry gh issue edit "${ios_n}" --repo "${GITHUB_REPOSITORY}" "${ios_undo_args[@]}" --remove-label "ai:engine-claude" >/dev/null 2>&1 \
+						|| echo "::warning::ISSUE_ORPHAN_SWEEP ${ios_tag} label_undo=failed"
+					echo "::warning::ISSUE_ORPHAN_SWEEP ${ios_tag} outcome=skipped reason=comment_failed"
+					ios_skipped=$((ios_skipped + 1))
+				fi
+				;;
+			close_duplicate)
+				ios_marker="<!-- ai:issue-orphan-sweep:v1 rule=${ios_rule} issue=${ios_n} newer=${ios_newer} match=${ios_match} -->"
+				ios_comment="Closing as a duplicate of #${ios_newer}: a newer workflow heal covers the same failure (match: ${ios_match}), so this older one no longer needs approval or a fix of its own. Reopen it if it still covers something #${ios_newer} does not; this sweep never closes a reopened issue. Auto-closed by orchestrator poller (issue_orphan_sweep_apply).
+
+${ios_marker}"
+				ios_patch_args=(-f state=closed -f state_reason=duplicate)
+				[ -z "${ios_newer_id}" ] || ios_patch_args+=(-F "duplicate_issue_id=${ios_newer_id}")
+				# The comment linking the newer heal goes first: a closed heal leaves the
+				# open list and a reopen is refused, so a comment lost after the close
+				# could never be retried. A failed comment changes nothing (next tick
+				# retries); a comment followed by two failed closes is posted again on
+				# the next tick (accepted: both closes failing is rare).
+				# gh-loop-ok: one write per capped action (ISSUE_ORPHAN_SWEEP_MAX_ACTIONS); no batch endpoint for issue writes
+				if ! GH_RETRY_MAX_ATTEMPTS=1 gh_retry gh issue comment "${ios_n}" --repo "${GITHUB_REPOSITORY}" --body "${ios_comment}" >/dev/null 2>&1; then
+					echo "::warning::ISSUE_ORPHAN_SWEEP ${ios_tag} outcome=skipped reason=comment_failed"
+					ios_skipped=$((ios_skipped + 1))
+				# gh-loop-ok: one write per capped action (ISSUE_ORPHAN_SWEEP_MAX_ACTIONS); no batch endpoint for issue writes
+				elif GH_RETRY_MAX_ATTEMPTS=1 gh_retry gh api -X PATCH "repos/${GITHUB_REPOSITORY}/issues/${ios_n}" "${ios_patch_args[@]}" >/dev/null 2>&1; then
+					ios_closed=$((ios_closed + 1))
+					echo "ISSUE_ORPHAN_SWEEP ${ios_tag} outcome=closed reason=superseded close_reason=duplicate"
+				# gh-loop-ok: one write per capped action (ISSUE_ORPHAN_SWEEP_MAX_ACTIONS); no batch endpoint for issue writes
+				elif GH_RETRY_MAX_ATTEMPTS=1 gh_retry gh issue close "${ios_n}" --repo "${GITHUB_REPOSITORY}" --reason "not planned" >/dev/null 2>&1; then
+					ios_closed=$((ios_closed + 1))
+					echo "ISSUE_ORPHAN_SWEEP ${ios_tag} outcome=closed reason=superseded close_reason=not_planned_fallback"
+				else
+					echo "::warning::ISSUE_ORPHAN_SWEEP ${ios_tag} outcome=skipped reason=close_failed"
+					ios_skipped=$((ios_skipped + 1))
+				fi
+				;;
+		esac
+	done
+	# Quiet when there was nothing to act on (the skip rows above still log).
+	[ "${ios_count}" -eq 0 ] || echo "ISSUE_ORPHAN_SWEEP outcome=done actions=${ios_attempted} closed=${ios_closed} rerouted=${ios_rerouted} skipped=${ios_skipped}"
 	return 0
 }
 

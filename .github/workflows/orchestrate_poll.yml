@@ -1694,6 +1694,9 @@ jobs:
           ORPHAN_FIXUP_CLOSE_DRY_RUN: ${{ vars.ORPHAN_FIXUP_CLOSE_DRY_RUN || 'false' }}
           ORPHAN_FIXUP_CLOSE_MAX_PER_TICK: ${{ vars.ORPHAN_FIXUP_CLOSE_MAX_PER_TICK || '5' }}
           ORPHAN_FIXUP_CLOSE_GRACE_MINUTES: ${{ vars.ORPHAN_FIXUP_CLOSE_GRACE_MINUTES || '60' }}
+          # Issue #10629: closes or re-routes pipeline child issues whose parent is gone (scripts/orphan_fixup_close.py sweep-select); false turns it off.
+          ISSUE_ORPHAN_SWEEP_ENABLED: ${{ vars.ISSUE_ORPHAN_SWEEP_ENABLED || 'true' }}
+          ISSUE_ORPHAN_SWEEP_MAX_ACTIONS: ${{ vars.ISSUE_ORPHAN_SWEEP_MAX_ACTIONS || '10' }}
           UNBLOCK_JUDGE_MAX_DISPATCH_PER_TICK: ${{ vars.UNBLOCK_JUDGE_MAX_DISPATCH_PER_TICK || '5' }}
           UNBLOCK_JUDGE_MIN_BLOCKED_MINUTES: ${{ vars.UNBLOCK_JUDGE_MIN_BLOCKED_MINUTES || '30' }}
           UNBLOCK_JUDGE_RETRY_HOURS: ${{ vars.UNBLOCK_JUDGE_RETRY_HOURS || '6' }}
@@ -2011,6 +2014,9 @@ jobs:
           ORPHAN_FIXUP_CLOSE_DRY_RUN: ${{ vars.ORPHAN_FIXUP_CLOSE_DRY_RUN || 'false' }}
           ORPHAN_FIXUP_CLOSE_MAX_PER_TICK: ${{ vars.ORPHAN_FIXUP_CLOSE_MAX_PER_TICK || '5' }}
           ORPHAN_FIXUP_CLOSE_GRACE_MINUTES: ${{ vars.ORPHAN_FIXUP_CLOSE_GRACE_MINUTES || '60' }}
+          # Issue #10629: closes or re-routes pipeline child issues whose parent is gone (scripts/orphan_fixup_close.py sweep-select); false turns it off.
+          ISSUE_ORPHAN_SWEEP_ENABLED: ${{ vars.ISSUE_ORPHAN_SWEEP_ENABLED || 'true' }}
+          ISSUE_ORPHAN_SWEEP_MAX_ACTIONS: ${{ vars.ISSUE_ORPHAN_SWEEP_MAX_ACTIONS || '10' }}
           UNBLOCK_JUDGE_MAX_DISPATCH_PER_TICK: ${{ vars.UNBLOCK_JUDGE_MAX_DISPATCH_PER_TICK || '5' }}
           UNBLOCK_JUDGE_MIN_BLOCKED_MINUTES: ${{ vars.UNBLOCK_JUDGE_MIN_BLOCKED_MINUTES || '30' }}
           UNBLOCK_JUDGE_RETRY_HOURS: ${{ vars.UNBLOCK_JUDGE_RETRY_HOURS || '6' }}
@@ -2266,6 +2272,9 @@ jobs:
           ORPHAN_FIXUP_CLOSE_DRY_RUN: ${{ vars.ORPHAN_FIXUP_CLOSE_DRY_RUN || 'false' }}
           ORPHAN_FIXUP_CLOSE_MAX_PER_TICK: ${{ vars.ORPHAN_FIXUP_CLOSE_MAX_PER_TICK || '5' }}
           ORPHAN_FIXUP_CLOSE_GRACE_MINUTES: ${{ vars.ORPHAN_FIXUP_CLOSE_GRACE_MINUTES || '60' }}
+          # Issue #10629: closes or re-routes pipeline child issues whose parent is gone (scripts/orphan_fixup_close.py sweep-select); false turns it off.
+          ISSUE_ORPHAN_SWEEP_ENABLED: ${{ vars.ISSUE_ORPHAN_SWEEP_ENABLED || 'true' }}
+          ISSUE_ORPHAN_SWEEP_MAX_ACTIONS: ${{ vars.ISSUE_ORPHAN_SWEEP_MAX_ACTIONS || '10' }}
           UNBLOCK_JUDGE_MAX_DISPATCH_PER_TICK: ${{ vars.UNBLOCK_JUDGE_MAX_DISPATCH_PER_TICK || '5' }}
           UNBLOCK_JUDGE_MIN_BLOCKED_MINUTES: ${{ vars.UNBLOCK_JUDGE_MIN_BLOCKED_MINUTES || '30' }}
           UNBLOCK_JUDGE_RETRY_HOURS: ${{ vars.UNBLOCK_JUDGE_RETRY_HOURS || '6' }}
