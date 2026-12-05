@@ -1000,6 +1000,16 @@ jobs:
           set -euo pipefail
           PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q tests/test_memory_maintenance_contract_noop.py
 
+      - name: Memory learnings Claude engine tests
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_memory_learnings_claude_engine.py
+
+      - name: Soft-error analyzer Claude engine tests
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_soft_error_analyzer_claude_engine.py
+
       - name: Merged-PR commit guard hook tests (CLAUDE.md §21)
         env:
           # PR CI only: tolerate template-ahead .claude/ drift the PR caused or
@@ -1093,6 +1103,11 @@ jobs:
         run: |
           set -euo pipefail
           PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_claude_pool_token.py
+
+      - name: Claude pool capacity tier tests
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_claude_pool_tiers.py
 
       - name: ChatGPT pool token action tests
         run: |
@@ -2880,6 +2895,13 @@ jobs:
     # recovery and workflow log analysis steps run in tests-system-python
     # legs 31, 21, 18 and 30 (moved from group 2, which took 27m35s of its 30
     # minutes, run 47029212257).
+    # Since #10662, the nine steps group 3 pinned (isolated agent,
+    # single-file module, step-script/file-size guard, Claude-fixer/target_ref,
+    # clarify auto-decide, the two review conflict-resolve steps, review-blocked
+    # judge security-pass and orchestrate lib) run in tests-system-python legs
+    # 10, 3, 0, 24, 1, 25, 12, 13 and 2 (group 3 took 27m50s of its 30
+    # minutes, run 47316818387). Group 3 now runs only its poll slice and its
+    # share of the shared setup steps.
     # Skipped in quick mode (Phase 4): only static-checks runs there.
     # Push to main (issue #10156): skipped while tests-main-delta's selection
     # holds; runs when that job asks for the full suite (full_required).
@@ -3172,41 +3194,6 @@ jobs:
             exit 1
           fi
 
-      # Moved from tests-hooks-and-orchestrator, which took 15m06s of its 20
-      # minutes on main (run 39575950300, budget-watch issue #7798). That run's
-      # step timings were not readable, and the implement sandbox could not
-      # time every candidate (PyYAML and network were missing, so the vitest
-      # pair could not run), so these steps are the plan's fallback list, chosen
-      # by estimated cost, not measured. Group 2 is estimated at about 12.5-13
-      # minutes after #7697 moved its promote-cycle step out. These steps need
-      # no git history beyond HEAD (this job checks out at depth 1; every git
-      # use in these modules is a temp repo), Node or the prepared .claude/
-      # live copies, and this job has the same pip set and Python 3.12. They
-      # ran in group 2 only until #10320 (see below); it now runs in group 3
-      # only, once per CI run. Names and bodies unchanged.
-      # Moved from orchestrate-poll group 2 to group 3 in #10320: group 2 took
-      # 28m48s of its 30 minutes on main (run 46223265672). The run's step
-      # timings could not be read, so the pick is an estimate from test and
-      # subprocess counts, not a measurement. It went to group 3 so that
-      # group 1, which took the check-failure triage step, does not take both
-      # moved steps. This body also runs
-      # tests/test_clarify_sandbox_base_image_preseed.py, which group 3's
-      # "Standalone clarify auto-decide tests (port P3)" step already runs
-      # (group 1 runs it twice), so group 3 now runs that module twice; the
-      # overlap did not decide between groups 1 and 3. Name and body
-      # unchanged; only the group guard changed.
-      - name: Isolated agent container tests (codex_isolated_exec.sh)
-        if: strategy.job-index == 3
-        # The real-Docker e2e file skips itself unless CODEX_ISOLATION_DOCKER_E2E=1.
-        # tests/test_heal_reproduce_docker_e2e.py skips itself unless HEAL_REPRODUCE_DOCKER_E2E=1.
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider \
-            tests/test_codex_agent_isolation_contract.py tests/test_codex_isolated_exec.py tests/test_dependency_registry_proxy.py \
-            tests/test_codex_isolated_workspace.py tests/test_codex_isolated_exec_docker_e2e.py \
-            tests/test_heal_reproduce_docker_e2e.py \
-            tests/test_integration_judge_scope_guard.py tests/test_clarify_sandbox_base_image_preseed.py
-
       - name: Prebuilt sandbox image tests
         if: strategy.job-index == 2
         run: |
@@ -3346,145 +3333,6 @@ jobs:
           done
           if [ "${#ub_failed[@]}" -gt 0 ]; then
             echo "::error::unblock step shards failed: ${ub_failed[*]}"
-            exit 1
-          fi
-
-      # Moved out of the group-0 block of "Orchestrate poll process unit tests":
-      # orchestrate-poll (0) took 15m09s of its 20 minutes on main (run
-      # 40122910216, budget-watch issue #8080). Group 0 keeps the fast-fail
-      # subset by design; group 1 had carried only its slice and the unblock
-      # step (#8072), so it had the most headroom. Commands and order
-      # unchanged; they run once per CI run. The unblock step left group 1
-      # for group 0 in #8091.
-      # Moved again, from group 1 to group 3: orchestrate-poll (1) took 20m12s
-      # of its 20 minutes on main (run 40954844196, budget-watch issue #8396).
-      # This was group 1's only pinned step besides its slice. Step timings
-      # were not readable when this was planned, so the choice is an estimate
-      # from recorded group totals: group 3 has not been named by budget-watch
-      # since #8072, after which its unblock step left and its slice shrank to
-      # a fifth (#8113). Group 3 also took "Validation self-test unit tests"
-      # from static-checks in #8394; with this step it pinned four steps.
-      # Name and body unchanged; still once per CI run.
-      # Budget-watch issue #8472 (group 3 took 19m30s of its 20 minutes, run
-      # 41071474282) kept this step in group 3 and moved "Validation self-test
-      # unit tests", the slower of the two steps group 3 gained, to
-      # static-checks; group 3 then runs this step, its slice and the two
-      # steps below.
-      # Overlapped in place (workflow-optimization recommendation Speed 1 /
-      # Reliability 1 / Cost 1, 2026-09-28): the ledger module took 139s
-      # locally because test_invalid_emit_timeout_literals_keep_the_default_bound
-      # waits for the 120s default LEDGER_EMIT_TIMEOUT_SECONDS bound, and the
-      # three modules ran one after another. They now run concurrently and
-      # fail closed, following the unblock step pattern above: each writes its
-      # own log and rc file, every process is reaped before any is judged, and
-      # a missing or non-numeric rc counts as a failure. CI_SUBTEST_START/END
-      # lines time each module and CI_SUBTEST_HEARTBEAT lines (about every
-      # 30s, from a loop an EXIT trap kills) name the ones still running. The
-      # saving (about the two shorter modules, up to about 2 minutes) is an
-      # estimate pending a timed CI run, not a measurement. Concurrency check:
-      # the modules share no fixed /tmp, RUNNER_TEMP or repo-root write path
-      # (each uses its own temp dirs; the ledger module points RUNNER_TEMP and
-      # LEDGER_SUBSTATES_SEEN_FILE at temp paths), so all three run
-      # concurrently rather than as a two-module chain. Rollback: restore the
-      # sequential three-line body if a timed run shows interference.
-      - name: Orchestrate poll single-file module tests
-        if: strategy.job-index == 3
-        run: |
-          set -euo pipefail
-          sf_modules=(tests/test_orchestrate_poll_noop_suspicious_recovery.py tests/test_state_snapshot.py tests/test_run_substate_ledger.py)
-          rm -f /tmp/single_file_step_*.log /tmp/single_file_step_*.rc \
-            /tmp/single_file_step_*.start_ms /tmp/single_file_step_*.end_ms
-          # Bash's own clock first: on ubuntu-26.04 runners `date +%s%3N` (Rust
-          # coreutils) gave readings that went backwards within a run, which
-          # printed negative elapsed_ms. `date` stays as the fallback for bash < 5.
-          sf_now_ms() { if [[ "${EPOCHREALTIME:-}" =~ ^([0-9]+)[.,]([0-9]{6})$ ]]; then printf '%s\n' "$(( 10#${BASH_REMATCH[1]} * 1000 + 10#${BASH_REMATCH[2]} / 1000 ))"; else date +%s%3N; fi; }
-          sf_step_start_ms="$(sf_now_ms || true)"
-          case "${sf_step_start_ms}" in
-            ''|*[!0-9]*)
-              sf_step_start_ms=0
-              echo "::warning::CI_SUBTEST clock unavailable; heartbeat elapsed_ms values will read 0" ;;
-          esac
-          sf_pids=()
-          for sf_i in "${!sf_modules[@]}"; do
-            sf_module="${sf_modules[${sf_i}]}"
-            echo "CI_SUBTEST_START subtest=${sf_module}"
-            sf_now_ms > "/tmp/single_file_step_${sf_i}.start_ms" || true
-            (
-              set +e
-              PYTHONDONTWRITEBYTECODE=1 python3 "${sf_module}" > "/tmp/single_file_step_${sf_i}.log" 2>&1
-              sf_rc="$?"
-              sf_now_ms > "/tmp/single_file_step_${sf_i}.end_ms"
-              # Written last: the heartbeat treats a module with an rc file as finished.
-              echo "${sf_rc}" > "/tmp/single_file_step_${sf_i}.rc"
-            ) &
-            sf_pids+=("$!")
-          done
-          # Heartbeat while modules run. sleep gets its own /dev/null fds so an
-          # orphaned sleep cannot hold the step's output pipe open.
-          (
-            while sleep 30 </dev/null >/dev/null 2>&1; do
-              sf_running=()
-              for sf_i in "${!sf_modules[@]}"; do
-                [ -e "/tmp/single_file_step_${sf_i}.rc" ] || sf_running+=("${sf_modules[${sf_i}]}")
-              done
-              [ "${#sf_running[@]}" -gt 0 ] || break
-              sf_beat_ms="$(sf_now_ms || true)"
-              sf_beat_elapsed_ms=0
-              case "${sf_beat_ms}" in
-                ''|*[!0-9]*) ;;
-                *) [ "${sf_step_start_ms}" = "0" ] || sf_beat_elapsed_ms="$((10#${sf_beat_ms} - 10#${sf_step_start_ms}))" ;;
-              esac
-              sf_running_csv="$(IFS=,; echo "${sf_running[*]}")"
-              echo "CI_SUBTEST_HEARTBEAT running=${sf_running_csv} elapsed_ms=${sf_beat_elapsed_ms}"
-            done
-          ) &
-          sf_heartbeat_pid="$!"
-          # The trap never calls exit, so the step keeps its own exit status.
-          trap 'kill "${sf_heartbeat_pid}" 2>/dev/null || true; wait "${sf_heartbeat_pid}" 2>/dev/null || true' EXIT
-          # Reap every process before judging any, so none is left orphaned.
-          for sf_pid in "${sf_pids[@]}"; do
-            wait "${sf_pid}" || true
-          done
-          sf_failed=()
-          sf_failed_ids=()
-          for sf_i in "${!sf_modules[@]}"; do
-            sf_module="${sf_modules[${sf_i}]}"
-            sf_stem="/tmp/single_file_step_${sf_i}"
-            # A missing or non-numeric exit code counts as a failure.
-            sf_rc="$(cat "${sf_stem}.rc" 2>/dev/null || echo 1)"
-            case "${sf_rc}" in
-              ''|*[!0-9]*) sf_rc=1 ;;
-            esac
-            # Timing is telemetry only: a missing or non-numeric start time gives 0;
-            # a missing or non-numeric end time is replaced by the current clock.
-            sf_start_ms="$(cat "${sf_stem}.start_ms" 2>/dev/null || true)"
-            sf_end_ms="$(cat "${sf_stem}.end_ms" 2>/dev/null || true)"
-            case "${sf_end_ms}" in
-              ''|*[!0-9]*) sf_end_ms="$(sf_now_ms || true)" ;;
-            esac
-            sf_elapsed_ms=0
-            case "${sf_start_ms}:${sf_end_ms}" in
-              :*|*:|*[!0-9:]*) ;;
-              *) sf_elapsed_ms="$((10#${sf_end_ms} - 10#${sf_start_ms}))" ;;
-            esac
-            echo "CI_SUBTEST_END subtest=${sf_module} elapsed_ms=${sf_elapsed_ms} rc=${sf_rc}"
-            echo "::group::single-file module ${sf_module}"
-            # "| " prefix: PR-controlled test output cannot act as a workflow command.
-            { cat "${sf_stem}.log" 2>/dev/null || true; } | sed 's/^/| /'
-            echo "::endgroup::"
-            if [ "${sf_rc}" != "0" ]; then
-              sf_failed+=("${sf_module}")
-              sf_failed_ids+=("${sf_i}")
-            fi
-          done
-          # Repeat failing modules' tails outside the collapsed groups. Each line
-          # gets a "| " prefix so log text cannot act as a workflow command.
-          for sf_j in "${!sf_failed[@]}"; do
-            echo "--- single-file module ${sf_failed[${sf_j}]} failed; last 40 log lines:"
-            { tail -n 40 "/tmp/single_file_step_${sf_failed_ids[${sf_j}]}.log" 2>/dev/null || true; } | sed 's/^/| /'
-          done
-          if [ "${#sf_failed[@]}" -gt 0 ]; then
-            echo "::error::single-file module tests failed: ${sf_failed[*]}"
             exit 1
           fi
 
@@ -3674,53 +3522,6 @@ jobs:
           # The fake docker lives in a temp dir, so TMPDIR must allow executables.
           TMPDIR="${RUNNER_TEMP}" PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_clarify_sandbox_base_image_preseed.py
 
-      # Moved from tests-promote-stall-and-review, which took 15m57s of its 20
-      # minutes on main (run 46098026068, budget-watch issue #10248), to group
-      # 3. The run's step timings could not be read (step statuses only), so
-      # the pick is an estimate from test and subprocess counts, not a
-      # measurement: together these three steps run about 207 tests and about
-      # 173 subprocess or bash call sites. Group 3 was the target because this
-      # job has the only 30-minute budget (budget-watch warns at 22m30s) and
-      # group 3 pinned only "Orchestrate poll single-file module tests" and
-      # #10182's "Orchestrate lib unit tests" when this was planned (its
-      # headroom is unmeasured); group 1 already took #9966's two steps.
-      # #10200 later also moved three steps to group 3 (below), so after the
-      # merge group 3 carries 8 guarded steps, more than any other group
-      # (3-6). #10320 then moved "Isolated agent container tests
-      # (codex_isolated_exec.sh)" from group 2 to group 3, so group 3 now
-      # carries 9 guarded steps (groups 0, 1, 2 and 4: 2, 6, 7 and 3).
-      # Its combined time is unmeasured: if budget-watch flags
-      # orchestrate-poll (3), rebalance from its step timings. The modules need no checkout history
-      # (both jobs check out at depth 1), Node or job-level env; the shared pip
-      # install provides pytest and PyYAML. Names and bodies unchanged; each
-      # step runs once per CI run.
-      - name: Review autofix step-script contract and workflow file size guard tests
-        if: strategy.job-index == 3
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_autofix_step_scripts_contract.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_workflow_file_size_limit.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_implement_step_scripts_contract.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_test_and_mark_stable_step_scripts_contract.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_runner_image_pin_contract.py
-
-      - name: Review autofix retired Claude-fixer hand-off and validate target_ref contract tests
-        if: strategy.job-index == 3
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_review_autofix_claude_fixer_mode.py tests/test_validate_target_ref_input.py
-
-      - name: Standalone clarify auto-decide tests (port P3)
-        if: strategy.job-index == 3
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider \
-            tests/test_auto_decisions.py \
-            tests/test_clarify_respond_standalone.py \
-            tests/test_clarify_github_facts.py \
-            tests/test_clarify_sandbox_base_image_preseed.py \
-            tests/test_clarify_alert_triage_recommended_only.py
-
       # Moved on from tests-heal-plan-and-validation, which took 18m44s of its
       # 20 minutes on main (run 45931627782, budget-watch issue #10200), to
       # group 2. The run's step timings were not readable, so the pick is an
@@ -3751,98 +3552,6 @@ jobs:
           set -euo pipefail
           PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_tracking_comment_cap.py tests/test_tg_helpers_cleanup.py tests/test_tg_tracking_write_status.py
 
-      # Moved on from tests-heal-plan-and-validation, which took 18m44s of its
-      # 20 minutes on main (run 45931627782, budget-watch issue #10200), to
-      # group 3. The run's step timings were not readable, so the pick is an
-      # estimate from test and subprocess counts (the security-pass helper
-      # step about 154 tests and 73 subprocess sites, the sandbox-only step
-      # about 76 and 40), not timings. Group 3 pinned only the single-file
-      # module step when this was planned; the three steps of the #9363 move
-      # stay together. Names and bodies unchanged; only the group guard is
-      # new.
-      # In the older text below, "this job" means tests-heal-plan-and-validation.
-      # Moved from tests-promote-stall-and-review, which took 21m25s of its 20
-      # minutes on main (run 43138350536, budget-watch issue #9363). The run's
-      # step timings were not readable; the pick is an estimate from test and
-      # subprocess counts. These three ran on that job's depth-1 checkout, the
-      # same as this job's. Names and bodies unchanged.
-      - name: Review conflict-resolve sandbox-only tests
-        if: strategy.job-index == 3
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_review_conflict_resolve_sandbox_only.py
-
-      - name: Review conflict-resolve retry-prelude rendering contract test
-        if: strategy.job-index == 3
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_conflict_resolve_retry_prelude_render.py
-
-      - name: Review-blocked judge security-pass helper tests
-        if: strategy.job-index == 3
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_review_rb_judge_security_pass.py
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_review_rb_judge_head_binding.py
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_review_enable_auto_merge_cdpath.py
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_review_rb_judge_draft_skip.py
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_rb_judge_incomplete_comment_context.py
-
-      # Moved again from tests-release-and-log-analysis, which took 18m23s of
-      # its 20 minutes on main (run 45766722607, budget-watch issue #10182,
-      # re-issued from #10162). The run's step timings could not be read, so
-      # the pick is an estimate from test and subprocess counts (10 modules
-      # run one after another, about 298 test functions and 25 subprocess
-      # call sites), not a measurement. It goes to group 3, the group with
-      # the fewest pinned steps, in the job with the only 30-minute budget.
-      # It needs no git history, Node or prepared .claude/ live copies. Name
-      # and body unchanged; the group guard keeps it to one run per CI run.
-      # If the release job is flagged again, read the step timings before
-      # moving anything else.
-      #
-      # Moved again from tests-heal-plan-and-validation, which took 16m08s of
-      # its 20 minutes on main (run 42373283876, budget-watch issue #8993). The
-      # run's step timings could not be read; the pick is the heal job's
-      # slowest unsplit step in the planning sandbox (about 56s, a relative
-      # weight only). This job has the fewest test functions of the 20-minute
-      # non-matrix jobs (about 1,374) and lost 557 test functions in #8777.
-      # Release checks out at depth 1 plus the base-history fetch step; the
-      # step needs no Node or prepared .claude/ live copies. Name and body
-      # unchanged.
-      # Moved again from tests-promote-stall-and-review, which took 16m02s of
-      # its 20 minutes on main (run 41704793081, budget-watch issue #8771).
-      # The run's step timings could not be read, so the pick is an estimate
-      # from test and subprocess counts (9 modules, about 240 test functions),
-      # not a measurement. It was also the slowest step that could be timed in
-      # the planning sandbox (about 49s across eight of its nine modules, a
-      # relative weight only); 825s was the whole run's elapsed time, not this
-      # step's duration, when run 37499559962 failed at this
-      # step. This job's last budget-watch issue was #8395 (15m10s, run
-      # 40954844196), which moved a step out of it; its headroom now is an
-      # estimate, not a measurement. It needs no git
-      # history, Node or prepared .claude/ live copies. Name and body unchanged.
-      # Moved here unchanged from tests-hooks-and-orchestrator (15m01s of its 20
-      # minutes, run 40264887710, budget-watch issue #8179). Step timings were not
-      # readable when this was planned; chosen by test and subprocess counts
-      # (estimated, not measured). None of these needs git history, Node or the
-      # prepared .claude/ live copies. Names and bodies unchanged.
-      - name: Orchestrate lib unit tests
-        if: strategy.job-index == 3
-        run: |
-          set -euo pipefail
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_orchestrate_lib.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_orchestrate_initial_state_v2.py
-          # Stable-only wiring (backport of #9695): main runs this file through its
-          # tests-system-python catch-all, which stable does not have.
-          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_orchestrate_state_v2_compression.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_task_state.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_task_state_unblock.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_blocker_check.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_codex_stall_guard_poller.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_orchestrate_force_tick.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_orchestrate_poll_follow_up.py
-          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_orchestrator_concurrency_caps.py
-
   tests-system-python:
     # The whole pytest-collected tests/ suite on the runner's own
     # /usr/bin/python3 (#9233). The unattended pipelines (plan, clarify,
@@ -3868,6 +3577,9 @@ jobs:
     # check-failure triage and alert inbox tests after their shard (moved
     # from tests-heal-plan-and-validation, 27m03s of 30 minutes, run
     # 47246302266).
+    # Since #10662, legs 10, 3, 0, 24, 1, 25, 12, 13 and 2 also run the nine
+    # steps orchestrate-poll group 3 pinned after their shard (group 3 took
+    # 27m50s of its 30 minutes, run 47316818387), one step per leg.
     # #10459: the repository owner raised this job's limit from 20 to 30
     # minutes, as #9916 did for orchestrate-poll and #10400 for
     # tests-heal-plan-and-validation. In final CI run 46597811875 leg 7 ran
@@ -5431,6 +5143,370 @@ jobs:
         run: |
           set -euo pipefail
           PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_tg_helpers_alert_inbox.py tests/test_alert_inbox_store.py tests/test_alert_triage.py tests/test_alert_triage_route.py tests/test_workflow_failure_heal_alert_triage_kind.py tests/test_alert_triage_watchdog.py tests/test_alert_triage_fleet.py
+
+      # Moved from orchestrate-poll group 3, which took 27m50s of its 30
+      # minutes on main (run 47316818387, budget-watch issue #10662). That
+      # run's step timings were read: the group's poll slice 20m14s, the
+      # single-file module step 2m31s, orchestrate lib 1m35s, isolated agent
+      # 1m04s and review conflict-resolve sandbox-only 0m42s; the other five
+      # steps were faster than 0m42s. The poll slice stays, because every
+      # group runs its own share of it. All nine group-3 steps move here, in
+      # their old order, one per leg, the heaviest to the legs with the most
+      # headroom in that run: single-file 3, orchestrate lib 2, isolated
+      # agent 10, sandbox-only 25, security-pass helper 13, clarify
+      # auto-decide 1, step-script/file-size guard 0, Claude-fixer/target_ref
+      # 24 and retry-prelude 12. No leg took a #10587 or #10628 step, and leg
+      # 7 runs the validation self-test step. The slowest shard measured is
+      # 17.0 minutes (#10459), so a leg stays near 19m30s at worst, under
+      # budget-watch's 22m30s warning line. This job installs the same pip
+      # set; the steps need no git history beyond HEAD, Node or prepared
+      # .claude/ live copies, and the shard step already runs these modules
+      # on the runner's own python3. The Docker e2e modules still skip
+      # themselves (neither CODEX_ISOLATION_DOCKER_E2E nor
+      # HEAL_REPRODUCE_DOCKER_E2E is set here), and no other step in this job
+      # writes /tmp/single_file_step_*. Names and bodies unchanged; only the
+      # guards changed. A red shard on a leg skips that leg's later steps, as
+      # it does for the #10432 steps. In the older text below, "this job"
+      # and "group 3" mean orchestrate-poll and its group 3.
+      # Moved from orchestrate-poll group 3 in #10662 (27m50s of its 30
+      # minutes, run 47316818387) to leg 10. Name and body unchanged; only
+      # the guard changed.
+      # Moved from tests-hooks-and-orchestrator, which took 15m06s of its 20
+      # minutes on main (run 39575950300, budget-watch issue #7798). That run's
+      # step timings were not readable, and the implement sandbox could not
+      # time every candidate (PyYAML and network were missing, so the vitest
+      # pair could not run), so these steps are the plan's fallback list, chosen
+      # by estimated cost, not measured. Group 2 is estimated at about 12.5-13
+      # minutes after #7697 moved its promote-cycle step out. These steps need
+      # no git history beyond HEAD (this job checks out at depth 1; every git
+      # use in these modules is a temp repo), Node or the prepared .claude/
+      # live copies, and this job has the same pip set and Python 3.12. They
+      # ran in group 2 only until #10320 (see below); it now runs in group 3
+      # only, once per CI run. Names and bodies unchanged.
+      # Moved from orchestrate-poll group 2 to group 3 in #10320: group 2 took
+      # 28m48s of its 30 minutes on main (run 46223265672). The run's step
+      # timings could not be read, so the pick is an estimate from test and
+      # subprocess counts, not a measurement. It went to group 3 so that
+      # group 1, which took the check-failure triage step, does not take both
+      # moved steps. This body also runs
+      # tests/test_clarify_sandbox_base_image_preseed.py, which group 3's
+      # "Standalone clarify auto-decide tests (port P3)" step already runs
+      # (group 1 runs it twice), so group 3 now runs that module twice; the
+      # overlap did not decide between groups 1 and 3. Name and body
+      # unchanged; only the group guard changed.
+      - name: Isolated agent container tests (codex_isolated_exec.sh)
+        if: strategy.job-index == 10
+        # The real-Docker e2e file skips itself unless CODEX_ISOLATION_DOCKER_E2E=1.
+        # tests/test_heal_reproduce_docker_e2e.py skips itself unless HEAL_REPRODUCE_DOCKER_E2E=1.
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider \
+            tests/test_codex_agent_isolation_contract.py tests/test_codex_isolated_exec.py tests/test_dependency_registry_proxy.py \
+            tests/test_codex_isolated_workspace.py tests/test_codex_isolated_exec_docker_e2e.py \
+            tests/test_heal_reproduce_docker_e2e.py \
+            tests/test_integration_judge_scope_guard.py tests/test_clarify_sandbox_base_image_preseed.py
+
+      # Moved from orchestrate-poll group 3 in #10662 (27m50s of its 30
+      # minutes, run 47316818387) to leg 3. Name and body unchanged; only
+      # the guard changed.
+      # Moved out of the group-0 block of "Orchestrate poll process unit tests":
+      # orchestrate-poll (0) took 15m09s of its 20 minutes on main (run
+      # 40122910216, budget-watch issue #8080). Group 0 keeps the fast-fail
+      # subset by design; group 1 had carried only its slice and the unblock
+      # step (#8072), so it had the most headroom. Commands and order
+      # unchanged; they run once per CI run. The unblock step left group 1
+      # for group 0 in #8091.
+      # Moved again, from group 1 to group 3: orchestrate-poll (1) took 20m12s
+      # of its 20 minutes on main (run 40954844196, budget-watch issue #8396).
+      # This was group 1's only pinned step besides its slice. Step timings
+      # were not readable when this was planned, so the choice is an estimate
+      # from recorded group totals: group 3 has not been named by budget-watch
+      # since #8072, after which its unblock step left and its slice shrank to
+      # a fifth (#8113). Group 3 also took "Validation self-test unit tests"
+      # from static-checks in #8394; with this step it pinned four steps.
+      # Name and body unchanged; still once per CI run.
+      # Budget-watch issue #8472 (group 3 took 19m30s of its 20 minutes, run
+      # 41071474282) kept this step in group 3 and moved "Validation self-test
+      # unit tests", the slower of the two steps group 3 gained, to
+      # static-checks; group 3 then runs this step, its slice and the two
+      # steps below.
+      # Overlapped in place (workflow-optimization recommendation Speed 1 /
+      # Reliability 1 / Cost 1, 2026-09-28): the ledger module took 139s
+      # locally because test_invalid_emit_timeout_literals_keep_the_default_bound
+      # waits for the 120s default LEDGER_EMIT_TIMEOUT_SECONDS bound, and the
+      # three modules ran one after another. They now run concurrently and
+      # fail closed, following the unblock step pattern above: each writes its
+      # own log and rc file, every process is reaped before any is judged, and
+      # a missing or non-numeric rc counts as a failure. CI_SUBTEST_START/END
+      # lines time each module and CI_SUBTEST_HEARTBEAT lines (about every
+      # 30s, from a loop an EXIT trap kills) name the ones still running. The
+      # saving (about the two shorter modules, up to about 2 minutes) is an
+      # estimate pending a timed CI run, not a measurement. Concurrency check:
+      # the modules share no fixed /tmp, RUNNER_TEMP or repo-root write path
+      # (each uses its own temp dirs; the ledger module points RUNNER_TEMP and
+      # LEDGER_SUBSTATES_SEEN_FILE at temp paths), so all three run
+      # concurrently rather than as a two-module chain. Rollback: restore the
+      # sequential three-line body if a timed run shows interference.
+      - name: Orchestrate poll single-file module tests
+        if: strategy.job-index == 3
+        run: |
+          set -euo pipefail
+          sf_modules=(tests/test_orchestrate_poll_noop_suspicious_recovery.py tests/test_state_snapshot.py tests/test_run_substate_ledger.py)
+          rm -f /tmp/single_file_step_*.log /tmp/single_file_step_*.rc \
+            /tmp/single_file_step_*.start_ms /tmp/single_file_step_*.end_ms
+          # Bash's own clock first: on ubuntu-26.04 runners `date +%s%3N` (Rust
+          # coreutils) gave readings that went backwards within a run, which
+          # printed negative elapsed_ms. `date` stays as the fallback for bash < 5.
+          sf_now_ms() { if [[ "${EPOCHREALTIME:-}" =~ ^([0-9]+)[.,]([0-9]{6})$ ]]; then printf '%s\n' "$(( 10#${BASH_REMATCH[1]} * 1000 + 10#${BASH_REMATCH[2]} / 1000 ))"; else date +%s%3N; fi; }
+          sf_step_start_ms="$(sf_now_ms || true)"
+          case "${sf_step_start_ms}" in
+            ''|*[!0-9]*)
+              sf_step_start_ms=0
+              echo "::warning::CI_SUBTEST clock unavailable; heartbeat elapsed_ms values will read 0" ;;
+          esac
+          sf_pids=()
+          for sf_i in "${!sf_modules[@]}"; do
+            sf_module="${sf_modules[${sf_i}]}"
+            echo "CI_SUBTEST_START subtest=${sf_module}"
+            sf_now_ms > "/tmp/single_file_step_${sf_i}.start_ms" || true
+            (
+              set +e
+              PYTHONDONTWRITEBYTECODE=1 python3 "${sf_module}" > "/tmp/single_file_step_${sf_i}.log" 2>&1
+              sf_rc="$?"
+              sf_now_ms > "/tmp/single_file_step_${sf_i}.end_ms"
+              # Written last: the heartbeat treats a module with an rc file as finished.
+              echo "${sf_rc}" > "/tmp/single_file_step_${sf_i}.rc"
+            ) &
+            sf_pids+=("$!")
+          done
+          # Heartbeat while modules run. sleep gets its own /dev/null fds so an
+          # orphaned sleep cannot hold the step's output pipe open.
+          (
+            while sleep 30 </dev/null >/dev/null 2>&1; do
+              sf_running=()
+              for sf_i in "${!sf_modules[@]}"; do
+                [ -e "/tmp/single_file_step_${sf_i}.rc" ] || sf_running+=("${sf_modules[${sf_i}]}")
+              done
+              [ "${#sf_running[@]}" -gt 0 ] || break
+              sf_beat_ms="$(sf_now_ms || true)"
+              sf_beat_elapsed_ms=0
+              case "${sf_beat_ms}" in
+                ''|*[!0-9]*) ;;
+                *) [ "${sf_step_start_ms}" = "0" ] || sf_beat_elapsed_ms="$((10#${sf_beat_ms} - 10#${sf_step_start_ms}))" ;;
+              esac
+              sf_running_csv="$(IFS=,; echo "${sf_running[*]}")"
+              echo "CI_SUBTEST_HEARTBEAT running=${sf_running_csv} elapsed_ms=${sf_beat_elapsed_ms}"
+            done
+          ) &
+          sf_heartbeat_pid="$!"
+          # The trap never calls exit, so the step keeps its own exit status.
+          trap 'kill "${sf_heartbeat_pid}" 2>/dev/null || true; wait "${sf_heartbeat_pid}" 2>/dev/null || true' EXIT
+          # Reap every process before judging any, so none is left orphaned.
+          for sf_pid in "${sf_pids[@]}"; do
+            wait "${sf_pid}" || true
+          done
+          sf_failed=()
+          sf_failed_ids=()
+          for sf_i in "${!sf_modules[@]}"; do
+            sf_module="${sf_modules[${sf_i}]}"
+            sf_stem="/tmp/single_file_step_${sf_i}"
+            # A missing or non-numeric exit code counts as a failure.
+            sf_rc="$(cat "${sf_stem}.rc" 2>/dev/null || echo 1)"
+            case "${sf_rc}" in
+              ''|*[!0-9]*) sf_rc=1 ;;
+            esac
+            # Timing is telemetry only: a missing or non-numeric start time gives 0;
+            # a missing or non-numeric end time is replaced by the current clock.
+            sf_start_ms="$(cat "${sf_stem}.start_ms" 2>/dev/null || true)"
+            sf_end_ms="$(cat "${sf_stem}.end_ms" 2>/dev/null || true)"
+            case "${sf_end_ms}" in
+              ''|*[!0-9]*) sf_end_ms="$(sf_now_ms || true)" ;;
+            esac
+            sf_elapsed_ms=0
+            case "${sf_start_ms}:${sf_end_ms}" in
+              :*|*:|*[!0-9:]*) ;;
+              *) sf_elapsed_ms="$((10#${sf_end_ms} - 10#${sf_start_ms}))" ;;
+            esac
+            echo "CI_SUBTEST_END subtest=${sf_module} elapsed_ms=${sf_elapsed_ms} rc=${sf_rc}"
+            echo "::group::single-file module ${sf_module}"
+            # "| " prefix: PR-controlled test output cannot act as a workflow command.
+            { cat "${sf_stem}.log" 2>/dev/null || true; } | sed 's/^/| /'
+            echo "::endgroup::"
+            if [ "${sf_rc}" != "0" ]; then
+              sf_failed+=("${sf_module}")
+              sf_failed_ids+=("${sf_i}")
+            fi
+          done
+          # Repeat failing modules' tails outside the collapsed groups. Each line
+          # gets a "| " prefix so log text cannot act as a workflow command.
+          for sf_j in "${!sf_failed[@]}"; do
+            echo "--- single-file module ${sf_failed[${sf_j}]} failed; last 40 log lines:"
+            { tail -n 40 "/tmp/single_file_step_${sf_failed_ids[${sf_j}]}.log" 2>/dev/null || true; } | sed 's/^/| /'
+          done
+          if [ "${#sf_failed[@]}" -gt 0 ]; then
+            echo "::error::single-file module tests failed: ${sf_failed[*]}"
+            exit 1
+          fi
+
+      # Moved from orchestrate-poll group 3 in #10662 (27m50s of its 30
+      # minutes, run 47316818387) to leg 0. Name and body unchanged; only
+      # the guard changed.
+      # Moved from tests-promote-stall-and-review, which took 15m57s of its 20
+      # minutes on main (run 46098026068, budget-watch issue #10248), to group
+      # 3. The run's step timings could not be read (step statuses only), so
+      # the pick is an estimate from test and subprocess counts, not a
+      # measurement: together these three steps run about 207 tests and about
+      # 173 subprocess or bash call sites. Group 3 was the target because this
+      # job has the only 30-minute budget (budget-watch warns at 22m30s) and
+      # group 3 pinned only "Orchestrate poll single-file module tests" and
+      # #10182's "Orchestrate lib unit tests" when this was planned (its
+      # headroom is unmeasured); group 1 already took #9966's two steps.
+      # #10200 later also moved three steps to group 3 (below), so after the
+      # merge group 3 carries 8 guarded steps, more than any other group
+      # (3-6). #10320 then moved "Isolated agent container tests
+      # (codex_isolated_exec.sh)" from group 2 to group 3, so group 3 now
+      # carries 9 guarded steps (groups 0, 1, 2 and 4: 2, 6, 7 and 3).
+      # Its combined time is unmeasured: if budget-watch flags
+      # orchestrate-poll (3), rebalance from its step timings. The modules need no checkout history
+      # (both jobs check out at depth 1), Node or job-level env; the shared pip
+      # install provides pytest and PyYAML. Names and bodies unchanged; each
+      # step runs once per CI run.
+      - name: Review autofix step-script contract and workflow file size guard tests
+        if: strategy.job-index == 0
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_autofix_step_scripts_contract.py
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_workflow_file_size_limit.py
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_implement_step_scripts_contract.py
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_test_and_mark_stable_step_scripts_contract.py
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_runner_image_pin_contract.py
+
+      # Moved from orchestrate-poll group 3 in #10662 (27m50s of its 30
+      # minutes, run 47316818387) to leg 24. Name and body unchanged; only
+      # the guard changed.
+      - name: Review autofix retired Claude-fixer hand-off and validate target_ref contract tests
+        if: strategy.job-index == 24
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_review_autofix_claude_fixer_mode.py tests/test_validate_target_ref_input.py
+
+      # Moved from orchestrate-poll group 3 in #10662 (27m50s of its 30
+      # minutes, run 47316818387) to leg 1. Name and body unchanged; only
+      # the guard changed.
+      - name: Standalone clarify auto-decide tests (port P3)
+        if: strategy.job-index == 1
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider \
+            tests/test_auto_decisions.py \
+            tests/test_clarify_respond_standalone.py \
+            tests/test_clarify_github_facts.py \
+            tests/test_clarify_sandbox_base_image_preseed.py \
+            tests/test_clarify_alert_triage_recommended_only.py
+
+      # Moved from orchestrate-poll group 3 in #10662 (27m50s of its 30
+      # minutes, run 47316818387) to leg 25. Name and body unchanged; only
+      # the guard changed.
+      # Moved on from tests-heal-plan-and-validation, which took 18m44s of its
+      # 20 minutes on main (run 45931627782, budget-watch issue #10200), to
+      # group 3. The run's step timings were not readable, so the pick is an
+      # estimate from test and subprocess counts (the security-pass helper
+      # step about 154 tests and 73 subprocess sites, the sandbox-only step
+      # about 76 and 40), not timings. Group 3 pinned only the single-file
+      # module step when this was planned; the three steps of the #9363 move
+      # stay together. Names and bodies unchanged; only the group guard is
+      # new.
+      # In the older text below, "this job" means tests-heal-plan-and-validation.
+      # Moved from tests-promote-stall-and-review, which took 21m25s of its 20
+      # minutes on main (run 43138350536, budget-watch issue #9363). The run's
+      # step timings were not readable; the pick is an estimate from test and
+      # subprocess counts. These three ran on that job's depth-1 checkout, the
+      # same as this job's. Names and bodies unchanged.
+      - name: Review conflict-resolve sandbox-only tests
+        if: strategy.job-index == 25
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_review_conflict_resolve_sandbox_only.py
+
+      # Moved from orchestrate-poll group 3 in #10662 (27m50s of its 30
+      # minutes, run 47316818387) to leg 12. Name and body unchanged; only
+      # the guard changed.
+      - name: Review conflict-resolve retry-prelude rendering contract test
+        if: strategy.job-index == 12
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_review_conflict_resolve_retry_prelude_render.py
+
+      # Moved from orchestrate-poll group 3 in #10662 (27m50s of its 30
+      # minutes, run 47316818387) to leg 13. Name and body unchanged; only
+      # the guard changed.
+      - name: Review-blocked judge security-pass helper tests
+        if: strategy.job-index == 13
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_review_rb_judge_security_pass.py
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_review_rb_judge_head_binding.py
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_review_enable_auto_merge_cdpath.py
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_review_rb_judge_draft_skip.py
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_rb_judge_incomplete_comment_context.py
+
+      # Moved from orchestrate-poll group 3 in #10662 (27m50s of its 30
+      # minutes, run 47316818387) to leg 2. Name and body unchanged; only
+      # the guard changed.
+      # Moved again from tests-release-and-log-analysis, which took 18m23s of
+      # its 20 minutes on main (run 45766722607, budget-watch issue #10182,
+      # re-issued from #10162). The run's step timings could not be read, so
+      # the pick is an estimate from test and subprocess counts (10 modules
+      # run one after another, about 298 test functions and 25 subprocess
+      # call sites), not a measurement. It goes to group 3, the group with
+      # the fewest pinned steps, in the job with the only 30-minute budget.
+      # It needs no git history, Node or prepared .claude/ live copies. Name
+      # and body unchanged; the group guard keeps it to one run per CI run.
+      # If the release job is flagged again, read the step timings before
+      # moving anything else.
+      #
+      # Moved again from tests-heal-plan-and-validation, which took 16m08s of
+      # its 20 minutes on main (run 42373283876, budget-watch issue #8993). The
+      # run's step timings could not be read; the pick is the heal job's
+      # slowest unsplit step in the planning sandbox (about 56s, a relative
+      # weight only). This job has the fewest test functions of the 20-minute
+      # non-matrix jobs (about 1,374) and lost 557 test functions in #8777.
+      # Release checks out at depth 1 plus the base-history fetch step; the
+      # step needs no Node or prepared .claude/ live copies. Name and body
+      # unchanged.
+      # Moved again from tests-promote-stall-and-review, which took 16m02s of
+      # its 20 minutes on main (run 41704793081, budget-watch issue #8771).
+      # The run's step timings could not be read, so the pick is an estimate
+      # from test and subprocess counts (9 modules, about 240 test functions),
+      # not a measurement. It was also the slowest step that could be timed in
+      # the planning sandbox (about 49s across eight of its nine modules, a
+      # relative weight only); 825s was the whole run's elapsed time, not this
+      # step's duration, when run 37499559962 failed at this
+      # step. This job's last budget-watch issue was #8395 (15m10s, run
+      # 40954844196), which moved a step out of it; its headroom now is an
+      # estimate, not a measurement. It needs no git
+      # history, Node or prepared .claude/ live copies. Name and body unchanged.
+      # Moved here unchanged from tests-hooks-and-orchestrator (15m01s of its 20
+      # minutes, run 40264887710, budget-watch issue #8179). Step timings were not
+      # readable when this was planned; chosen by test and subprocess counts
+      # (estimated, not measured). None of these needs git history, Node or the
+      # prepared .claude/ live copies. Names and bodies unchanged.
+      - name: Orchestrate lib unit tests
+        if: strategy.job-index == 2
+        run: |
+          set -euo pipefail
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_orchestrate_lib.py
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_orchestrate_initial_state_v2.py
+          # Stable-only wiring (backport of #9695): main runs this file through its
+          # tests-system-python catch-all, which stable does not have.
+          PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -q -p no:cacheprovider tests/test_orchestrate_state_v2_compression.py
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_task_state.py
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_task_state_unblock.py
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_blocker_check.py
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_codex_stall_guard_poller.py
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_orchestrate_force_tick.py
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_orchestrate_poll_follow_up.py
+          PYTHONDONTWRITEBYTECODE=1 python3 tests/test_orchestrator_concurrency_caps.py
 
   tests-sandbox-python:
     # The tests that cover every in-container Python entry point, run inside

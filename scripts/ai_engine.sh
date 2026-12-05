@@ -45,20 +45,38 @@
 #       `capacity` (default) or `always`; an unknown value is `capacity`.
 #   ai_engine_fallback_class <reason>
 #       `capacity` for all_gated / all_usage_limit, else `non_capacity`.
-#   ai_engine_no_account_reason
+#   ai_engine_no_account_reason [tier]
 #       `all_gated` when the pool step gated every account
 #       (CLAUDE_POOL_REASON or CLAUDE_POOL_REASON_FILE), else `no_credential`.
+#       For tier `standard` or `utility` the tier's reason file
+#       (CLAUDE_POOL_REASON_FILE.<tier>) is read first when it exists.
+#   ai_engine_tier_fallback <role> <tier> <reason>
+#       ai_engine_fallback for a role whose tier list is empty, with the
+#       tier's reason (ai_engine_no_account_reason <tier>). While the core
+#       list still has accounts, only that tier is out of capacity, so the
+#       capacity wait is off for this call: the
+#       role takes the codex fallback (exit 75) and no wait record opens the
+#       pool-wide capacity tracker that would pause the core roles too.
+#   ai_engine_role_tier <role>
+#       The role's capacity tier (`core`, `standard` or `utility`) from
+#       claude_engine.py; anything unresolvable is `core`.
 #   ai_engine_pool_dir
 #       The account pool directory (CLAUDE_ENGINE_POOL_DIR below).
 #   ai_engine_claude_home
 #       The isolated CLI's session store ($RUNNER_TEMP/claude-isolated-home),
 #       where a resumable session's <id>.jsonl lives.
-#   ai_engine_accounts
+#   ai_engine_accounts [tier]
 #       The usable account names, best first: each line of `order` that is a
-#       valid name and has a regular, non-empty `tokens/<NAME>` file.
+#       valid name and has a regular, non-empty `tokens/<NAME>` file. For
+#       tier `standard` or `utility` it reads `order.<tier>` (the accounts
+#       under that tier's gate) and falls back to `order` when that file is
+#       missing (an older pool action). No tier, or `core`, reads `order`.
 #   claude_run <role> <prompt_file> <out_file> <workdir> [session_id]
 #       Runs `claude -p` for the role on <workdir> and writes the final
-#       result text to <out_file>, the file the codex path writes. The CLI
+#       result text to <out_file>, the file the codex path writes. It uses
+#       the accounts of the role's capacity tier and logs
+#       `AI_ENGINE_TIER role= tier= gate= accounts=` once per role per shell;
+#       an empty tier list falls back with the tier's reason. The CLI
 #       runs in the credential-free, network-isolated container of
 #       codex_isolated_exec.sh (`run --engine claude`): a `read` profile sees
 #       a read-only copy of <workdir>, a write profile edits a copy whose
@@ -120,7 +138,8 @@
 #                           reads (default
 #                           ${RUNNER_TEMP}/ai-engine-fallback-records.tsv)
 #   CLAUDE_POOL_REASON, CLAUDE_POOL_REASON_FILE  the pool step's outcome
-#                           (file default ${RUNNER_TEMP}/claude-pool-reason)
+#                           (file default ${RUNNER_TEMP}/claude-pool-reason;
+#                           tier outcomes in <file>.standard / <file>.utility)
 #   AI_ENGINE_INCLUDE_PATHS newline-separated trusted runtime paths the prompt
 #                           names, passed to the container as --include
 #                           (default empty; the security audit's oversized-
@@ -148,6 +167,9 @@ _AI_ENGINE_EXIT_WAIT=80
 # (capacity wait, fail without codex).
 AI_ENGINE_FALLBACK_EXIT="${_AI_ENGINE_EXIT_FALLBACK}"
 readonly -a _AI_ENGINE_SANDBOX_ONLY_ROLES=(REVIEW_EDITOR REVIEW_CONSOLIDATOR RB_JUDGE CONFLICT_RESOLVER)
+# Roles whose AI_ENGINE_TIER line claude_run already logged in this shell
+# (space-delimited); a call from a subshell may log again, which is harmless.
+_AI_ENGINE_TIER_LOGGED_ROLES=""
 
 _ai_engine_py()
 {
@@ -245,11 +267,20 @@ ai_engine_capacity_wait_enabled()
 
 ai_engine_no_account_reason()
 {
-	local reason_file="${CLAUDE_POOL_REASON_FILE:-${RUNNER_TEMP:-/tmp}/claude-pool-reason}" token=""
+	local tier="${1:-core}" reason_file="${CLAUDE_POOL_REASON_FILE:-${RUNNER_TEMP:-/tmp}/claude-pool-reason}" token=""
 	if [ "${CLAUDE_POOL_REASON:-}" = "all_gated" ]; then
 		printf 'all_gated\n'
 		return 0
 	fi
+	# A capacity tier's own outcome first (an empty tier list is `all_gated`);
+	# an older pool action wrote only the core file.
+	case "${tier}" in
+		standard|utility)
+			if [ -f "${reason_file}.${tier}" ] && [ ! -L "${reason_file}.${tier}" ]; then
+				reason_file="${reason_file}.${tier}"
+			fi
+			;;
+	esac
 	if [ -f "${reason_file}" ] && [ ! -L "${reason_file}" ]; then
 		token="$(head -c 64 -- "${reason_file}" 2>/dev/null | tr -d '[:space:]')" || token=""
 	fi
@@ -257,6 +288,21 @@ ai_engine_no_account_reason()
 		printf 'all_gated\n'
 	else
 		printf 'no_credential\n'
+	fi
+}
+
+ai_engine_tier_fallback()
+{
+	local role="${1:-unknown}" tier="${2:-core}" reason="${3:-no_credential}" core_count=0
+	case "${tier}" in
+		standard|utility)
+			core_count="$(ai_engine_accounts core 2>/dev/null | wc -l | tr -d '[:space:]')" || core_count=0
+			;;
+	esac
+	if [ "${core_count:-0}" -gt 0 ] 2>/dev/null; then
+		CLAUDE_POOL_CAPACITY_WAIT_ENABLED=false ai_engine_fallback "${role}" "${reason}"
+	else
+		ai_engine_fallback "${role}" "${reason}"
 	fi
 }
 
@@ -336,11 +382,38 @@ ai_engine_pool_dir()
 	printf '%s\n' "${CLAUDE_ENGINE_POOL_DIR:-${RUNNER_TEMP:-/tmp}/claude-pool}"
 }
 
+ai_engine_role_tier()
+{
+	local role="${1:-}" tier=""
+	if _ai_engine_valid_role "${role}"; then
+		tier="$(_ai_engine_py resolve --role "${role}" --field tier 2>/dev/null)" || tier=""
+	fi
+	case "${tier}" in
+		core|standard|utility) printf '%s\n' "${tier}" ;;
+		*) printf 'core\n' ;;
+	esac
+}
+
 ai_engine_accounts()
 {
-	local pool_dir name token_file
+	local tier="${1:-core}" pool_dir name token_file order_file
 	pool_dir="$(ai_engine_pool_dir)"
-	[ -f "${pool_dir}/order" ] || return 0
+	order_file="${pool_dir}/order"
+	case "${tier}" in
+		core) ;;
+		standard|utility)
+			# A symlinked tier list is ignored; `order` is never wider than core.
+			if [ -f "${pool_dir}/order.${tier}" ] && [ ! -L "${pool_dir}/order.${tier}" ]; then
+				order_file="${pool_dir}/order.${tier}"
+			elif [ -f "${order_file}" ]; then
+				# Seen only with an older pool action: a current one writes
+				# every tier list or fails the whole pool.
+				echo "CLAUDE_POOL tier_list_missing tier=${tier} fallback=order" >&2
+			fi
+			;;
+		*) echo "::warning::AI engine: unknown capacity tier; using the core account list." >&2 ;;
+	esac
+	[ -f "${order_file}" ] || return 0
 	while IFS= read -r name || [ -n "${name}" ]; do
 		[[ "${name}" =~ ^[A-Z0-9_]{1,64}$ ]] || continue
 		token_file="${pool_dir}/tokens/${name}"
@@ -349,7 +422,7 @@ ai_engine_accounts()
 		else
 			echo "CLAUDE_POOL account_skipped account=${name} reason=token_missing" >&2
 		fi
-	done < "${pool_dir}/order"
+	done < "${order_file}"
 }
 
 _ai_engine_path_within()
@@ -485,6 +558,19 @@ claude_run()
 	if [ "${AI_ENGINE_READ_ONLY:-false}" = "true" ]; then
 		profile="read"
 	fi
+	# The role's capacity tier picks its account list; anything unexpected is
+	# core, today's list.
+	local tier tier_gate="unknown" tier_gates_line=""
+	tier="$(_ai_engine_json_field "${resolved}" tier 2>/dev/null)" || tier="core"
+	case "${tier}" in core|standard|utility) ;; *) tier="core" ;; esac
+	# The gate only feeds the once-per-role AI_ENGINE_TIER line below.
+	case " ${_AI_ENGINE_TIER_LOGGED_ROLES} " in
+		*" ${role} "*) ;;
+		*) tier_gates_line="$(_ai_engine_py tier-gates 2>/dev/null)" || tier_gates_line="" ;;
+	esac
+	if [[ " ${tier_gates_line} " =~ \ ${tier}=([0-9.]+)\  ]]; then
+		tier_gate="${BASH_REMATCH[1]}"
+	fi
 	hide_claude_md="$(_ai_engine_py config --key hide_claude_md 2>/dev/null || echo false)"
 	# Provider-side web search (config `web_search`, default on). A failed read
 	# leaves it off: the relay then refuses the search tool as before.
@@ -513,9 +599,16 @@ claude_run()
 	local name
 	while IFS= read -r name; do
 		accounts+=("${name}")
-	done < <(ai_engine_accounts)
+	done < <(ai_engine_accounts "${tier}")
+	case " ${_AI_ENGINE_TIER_LOGGED_ROLES} " in
+		*" ${role} "*) ;;
+		*)
+			echo "AI_ENGINE_TIER role=${role} tier=${tier} gate=${tier_gate} accounts=${#accounts[@]}" >&2
+			_AI_ENGINE_TIER_LOGGED_ROLES="${_AI_ENGINE_TIER_LOGGED_ROLES} ${role}"
+			;;
+	esac
 	if [ "${#accounts[@]}" -eq 0 ]; then
-		ai_engine_fallback "${role}" "$(ai_engine_no_account_reason)"
+		ai_engine_tier_fallback "${role}" "${tier}" "$(ai_engine_no_account_reason "${tier}")"
 		return "${AI_ENGINE_FALLBACK_EXIT}"
 	fi
 	# The pool's token files must never reach the model's copy of <workdir>,
@@ -665,7 +758,23 @@ claude_run()
 			return "${AI_ENGINE_FALLBACK_EXIT}"
 			;;
 		75)
-			ai_engine_fallback "${role}" all_usage_limit
+			# A standard or utility list used up while the core list still has
+			# an account outside it: only that tier is out of capacity, so no
+			# wait record opens the pool-wide tracker (as ai_engine_tier_fallback).
+			local core_name core_outside=false
+			if [ "${tier}" != "core" ]; then
+				while IFS= read -r core_name; do
+					case " ${accounts[*]} " in
+						*" ${core_name} "*) ;;
+						*) core_outside=true ;;
+					esac
+				done < <(ai_engine_accounts core 2>/dev/null)
+			fi
+			if [ "${core_outside}" = "true" ]; then
+				CLAUDE_POOL_CAPACITY_WAIT_ENABLED=false ai_engine_fallback "${role}" all_usage_limit
+			else
+				ai_engine_fallback "${role}" all_usage_limit
+			fi
 			return "${AI_ENGINE_FALLBACK_EXIT}"
 			;;
 		78)
