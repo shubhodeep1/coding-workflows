@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- scripts/workflow_failure_heal.py:11647-11650,11778-11779,11847-11853 | severity=high | confidence=5\n  flagged_by: [anthropic_claude-sonnet-5_5, google_gemini-3_1-flash-lite, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The close comment (render_heal_stale_close_comment) and the heal_stale_decision docstring say every job that failed in the recorded run concluded `success`, but the proof tracks only jobs that failed at the first recorded step, plus failed jobs with no failed step.\n  WHY: Operators get a false account of the close evidence when a job that failed at another known step recurs, as in the claude-parity case pinned by the test. Severity disagreement: NIT (anthropic_claude-sonnet-5_5, openai_gpt-6-luna), MAJOR (google_gemini-3_1-flash-lite, z-ai_glm-5_3-flash). The highest is used and mapped to high.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n- scripts/workflow_failure_heal.py:render_heal_stale_close_comment (summary text for unrelated_red_runs > 0) and heal_stale_decision docstring | severity=NIT | confidence=4\n  PROBLEM: The wording claims every job that failed in the recorded run concluded `success`. The proof tracks only jobs that failed at the first recorded step, plus failed jobs with no failed step, so it overstates the evidence.\n  WHY: The close comment is false for a recorded run with a second failed job at another step (claude-parity at `Check parity`), yet the issue still closes with `no_recurrence_other_failure`. The narrowing itself is documented and intended, so only the wording is wrong.\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n- scripts/workflow_failure_heal.py:11847, 11850-11853 | severity=MAJOR | confidence=5\n  PROBLEM: The close comment claims every job that failed in the recorded run concluded success. The verification logic omits jobs that failed at steps other than the first recorded step.\n  WHY: The comment gives operators a false and overly broad account of the heal evidence, which erodes trust when untracked jobs fail again.\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n(No findings reported.)\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- scripts/workflow_failure_heal.py:11647-11650, 11778-11779 (reproduced by tests/test_workflow_failure_heal.py:12610-12612) | severity=NIT | confidence=5\n  PROBLEM: The close comment says every job that failed in the recorded run concluded success. The proof excludes jobs that failed at a different known step from the first recorded step.\n  WHY: In the tested case the recorded job succeeds while `claude-parity` fails again at `Check parity`. The issue still closes, and the comment wrongly says every job from the recorded run passed.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- scripts/workflow_failure_heal.py:11778-11779 (render_heal_stale_close_comment), interacting with lines 11647-11650 and test_heal_stale_unrelated_red_tracks_only_the_fingerprinted_step_of_the_recorded_run | severity=MAJOR | confidence=4\n  PROBLEM: The `no_recurrence_other_failure` close comment says every job that failed in the recorded run concluded `success`. The tracked set excludes failed jobs at a different known step and recorded `cancelled` jobs.\n  WHY: When an untracked recorded-run failure recurs, the issue closes and the comment, which is the operator-facing record, asserts something the proof did not establish. The fix is a wording change confined to render_heal_stale_close_comment.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "461e91aabac030d0c29fcc251b8882d7e94d8bcd5a57876991d409dc02727626",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10707,
+    "run_id": "47528529377",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47528529377",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261205145437_c64db7a215",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10707,
+    "run_id": "47528529377"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-05T14:54:37Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
