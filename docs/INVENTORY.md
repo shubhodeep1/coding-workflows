@@ -10,6 +10,7 @@ This file is the authoritative inventory for the Phase B drift-control surfaces.
 - `prompts/mode-check-failure-triage.txt` — Role: CI failure triager. Goal: analyze a failing pull-request check and write a GitHub issue body describing the likely root cause and suggested fix.
 - `prompts/mode-clarify-respond.txt` — You are an AI assistant resolving clarification questions on behalf of the project orchestrator.
 - `prompts/mode-clarify.txt` — Role: clarify-phase auditor. Goal: emit `STATUS: CLEAR` or a `Q1`/`Q2` batch of blocking clarification questions.
+- `prompts/mode-claude-live-sync-review.txt` — Role: CLAUDE LIVE-COPY SYNC SECURITY REVIEWER (issue #10627). Goal: decide whether a held `.claude/` live-copy sync may go live without a human, replying with one `approve`/`hold` JSON verdict that `sync_claude_live_copies.py sync-finish` parses.
 - `prompts/mode-extract-learnings.txt` — Extract stable repository learnings from prior merged AI-workflow runs as a machine-readable JSON array.
 - `prompts/mode-implement-diagnose-continuation.txt` — Role: implement-failure diagnoser continuing the same-run diagnosis session.
 - `prompts/mode-implement-diagnose.txt` — Role: implement-failure diagnoser. Goal: analyze post-Codex implement-step failures and emit one structured JSON object with fix-up issue proposals.
@@ -412,6 +413,7 @@ This file is the authoritative inventory for the Phase B drift-control surfaces.
 - `scripts/summarize_reviewer_consensus.sh` — ledger via codex-cli (model: openai/gpt-6-luna, reasoning: medium).
 - `scripts/summarize_unselected_runs.py` — Summarize unselected workflow runs via gpt-6-luna to widen analysis coverage.
 - `scripts/sync_claude_live_copies.py` — Keep coding-workflows' live `.claude/` copies in step with their templates.
+- `scripts/claude_live_sync_auto_approve.py` — Deterministic tripwires and the credential-free AI security review for held `.claude/` live-copy syncs (issue #10627); `review` subcommand run by `sync-claude-live-copies.yml` (log prefix `CLAUDE_LIVE_SYNC_AUTO_APPROVE`).
 - `scripts/sync_contract_list_union.py` — Merge a `db/contracts/*.yml` integration-sync conflict whose hunks only append to `read_entrypoints` / `write_entrypoints`, or report it ineligible so the LLM resolver runs (stuck-states P12; log prefix `SYNC_LIST_UNION_INELIGIBLE_V1`).
 - `scripts/sync_dependabot_exclusions.py` — Add the sync-managed wrappers to `exclude-paths` of a consumer's own root `github-actions` Dependabot entries (run by update_workflows.yml "Sync Dependabot exclusions for managed wrappers" and the verify job's `verify_reproduce`, only when the attested release manifest lists it; issue #9485).
 - `scripts/targeted_file_context.py` — Inline likely-to-be-edited files into the Codex prompt as a reference block so the editor doesn't waste budget reading them.

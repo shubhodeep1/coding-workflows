@@ -2282,8 +2282,9 @@ PY
 
 # unblock_linked_open_pr (issue #10149, re-implementation of #9546): for an
 # issue item, find its open pull request on this repository's own
-# ai/issue-<n> branch and write {number, head_ref, head_sha, base_ref} to
-# linked_pr.json ({} when there is none, the read fails, or the switch
+# ai/issue-<n> branch and write {number, head_ref, head_sha, base_ref,
+# updated_at, gate_state} (the last two: issue #10641; gate_state is the
+# head's required-check state) to linked_pr.json ({} when there is none, the read fails, or the switch
 # UNBLOCK_JUDGE_LINKED_PR_ENABLED is false). The judge then sees the work in
 # progress instead of re-implementing it from the default branch.
 # GitHub API audit (CLAUDE.md §14): the only other `pulls?head=` reads here
@@ -2314,9 +2315,89 @@ unblock_linked_open_pr()
 		| {number: .number,
 			head_ref: ((.head.ref // "") | tostring | gsub("[^A-Za-z0-9._/-]"; "") | .[0:100]),
 			head_sha: ((.head.sha // "") | tostring | gsub("[^0-9a-f]"; "") | .[0:40]),
-			base_ref: ((.base.ref // "") | tostring | gsub("[^A-Za-z0-9._/-]"; "") | .[0:100])}' <<< "${pulls_json}" 2>/dev/null || true)"
+			base_ref: ((.base.ref // "") | tostring | gsub("[^A-Za-z0-9._/-]"; "") | .[0:100]),
+			updated_at: ((.updated_at // "") | tostring | gsub("[^0-9A-Za-z:.+-]"; "") | .[0:40] | if . == "" then null else . end)}' <<< "${pulls_json}" 2>/dev/null || true)"
 	if [ -n "${found}" ]; then
 		number="$(jq -r '.number // "" | tostring' <<< "${found}" 2>/dev/null || true)"
+	fi
+	# Issue #10641: the head's required-check state, so the judge sees a red PR
+	# instead of ruling "no PR diff". Same classification as
+	# _stall_open_pr_progress_state in orchestrate_poll_process.sh: the names in
+	# ORCH_FINAL_MERGE_REQUIRED_CHECKS (default CI, lint, ..., "*" = every
+	# check, "" = none) plus the `review / gate` check-run always (see
+	# scripts/pr_checks_lib.sh; no `review/gate` commit status exists); per
+	# name the newest run (highest id, then started_at): failure -> failure,
+	# timed_out/action_required/startup_failure -> error, success/neutral/
+	# skipped -> success, not completed -> pending, else unknown; the worst
+	# wins, and no required check-run at all is absent. A failed `review / gate`
+	# that is the only red check is dropped when a newer `ai-review/head-gate`
+	# success by UNBLOCK_LOGIN supersedes it (#9212). §14 audit: the pulls list
+	# above carries no check data; one unfiltered check-runs read
+	# (filter=latest, one page of 100), only when a PR was found with a 40-hex
+	# head SHA, plus one statuses read only on the lone-failed-gate path. A
+	# failed read or a body without a check_runs array gives "unknown" (fail
+	# open) and is logged as op=linked_pr_gate outcome=read_failed.
+	if [[ "${number}" =~ ^[1-9][0-9]*$ ]]; then
+		local head_sha_gate="" checks_json="" gate_state="unknown" gate_read="skipped" gate_runs="null" gate_statuses="" gate_done=""
+		head_sha_gate="$(jq -r '.head_sha // ""' <<< "${found}" 2>/dev/null || true)"
+		if [[ "${head_sha_gate}" =~ ^[0-9a-f]{40}$ ]]; then
+			gate_read="read_failed"
+			if checks_json="$(gh api -X GET "repos/${REPOSITORY}/commits/${head_sha_gate}/check-runs" -f filter=latest -f per_page=100 2>/dev/null)" \
+				&& jq -e 'type == "object" and ((.check_runs // null) | type) == "array"' <<< "${checks_json}" >/dev/null 2>&1; then
+				gate_read="ok"
+				gate_runs="$(jq -c --arg req "${ORCH_FINAL_MERGE_REQUIRED_CHECKS-${ORCH_FINAL_MERGE_REQUIRED_CHECKS_DEFAULT:-CI,lint,Integration PR readiness check,Lint plan-archival completeness,Lint PR body for auto-close keywords against orchestrator-tracking issues,pr-body-lint,review / gate}}" '
+					def st: if ((.status // "") | tostring) != "completed" then "pending"
+						else ((.conclusion // "") | tostring) as $c
+						| if $c == "success" or $c == "neutral" or $c == "skipped" then "success"
+							elif $c == "failure" then "failure"
+							elif $c == "timed_out" or $c == "action_required" or $c == "startup_failure" then "error"
+							else "unknown" end
+						end;
+					($req | gsub("^\\s+|\\s+$"; "")) as $mode
+					| ($req | split(",") | map(gsub("^\\s+|\\s+$"; "")) | map(select(length > 0))) as $names
+					| [.check_runs[]
+						| select(type == "object" and ((.name // null) | type) == "string")
+						| select(.name as $n | $n == "review / gate" or $mode == "*" or any($names[]; . == $n))]
+					| group_by(.name)
+					| map(max_by([(.id // 0), (.started_at // "")]) | {name: .name, state: st, completed_at: ((.completed_at // "") | tostring)})' <<< "${checks_json}" 2>/dev/null || echo "null")"
+				[ -n "${gate_runs}" ] || gate_runs="null"
+				if jq -e 'type == "array"
+					and any(.[]; .name == "review / gate" and (.state == "failure" or .state == "error"))
+					and (any(.[]; .name != "review / gate" and (.state == "failure" or .state == "error")) | not)' <<< "${gate_runs}" >/dev/null 2>&1; then
+					gate_done="$(jq -r '[.[] | select(.name == "review / gate")][0].completed_at // ""' <<< "${gate_runs}" 2>/dev/null || true)"
+					if [ -n "${UNBLOCK_LOGIN:-}" ] && [ -n "${gate_done}" ] \
+						&& gate_statuses="$(gh api -X GET "repos/${REPOSITORY}/commits/${head_sha_gate}/statuses" -f per_page=100 2>/dev/null)" \
+						&& jq -e --arg sha "${head_sha_gate}" --arg login "${UNBLOCK_LOGIN}" --arg failed_at "${gate_done}" '
+							type == "array"
+							and ([.[] | select(type == "object" and .context == "ai-review/head-gate")] as $s
+								| ($s | length) > 0
+								and (($s | max_by([(.created_at // ""), (.id // 0)])) as $st
+									| $st.state == "success"
+									and ((($st.url // "") | tostring) | endswith("/statuses/" + $sha))
+									and ((($st.creator.login? // "") | tostring) == $login)
+									and ((try ([($st.created_at | fromdateiso8601), ($failed_at | fromdateiso8601)]) catch null) as $ts
+										| $ts != null and $ts[0] > $ts[1])))' <<< "${gate_statuses}" >/dev/null 2>&1; then
+						gate_runs="$(jq -c 'map(if .name == "review / gate" then .state = "success" else . end)' <<< "${gate_runs}" 2>/dev/null || printf '%s' "${gate_runs}")"
+					fi
+				fi
+				gate_state="$(jq -r '
+					if type != "array" then "unknown"
+					elif length == 0 then "absent"
+					else [.[].state] as $s
+						| if any($s[]; . == "failure") then "failure"
+							elif any($s[]; . == "error") then "error"
+							elif any($s[]; . == "pending") then "pending"
+							elif all($s[]; . == "success") then "success"
+							else "unknown" end
+					end' <<< "${gate_runs}" 2>/dev/null || echo "unknown")"
+			fi
+		fi
+		case "${gate_state}" in
+			failure|error|pending|success|absent|unknown) ;;
+			*) gate_state="unknown" ;;
+		esac
+		found="$(jq -c --arg gate "${gate_state}" '. + {gate_state: $gate}' <<< "${found}" 2>/dev/null || printf '%s' "${found}")"
+		unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} op=linked_pr_gate outcome=${gate_read} pr=${number} gate=${gate_state}"
 	fi
 	if [[ "${number}" =~ ^[1-9][0-9]*$ ]] && jq -e '(.number | type) == "number"' <<< "${found}" >/dev/null 2>&1; then
 		printf '%s\n' "${found}" > "${out}"
@@ -4144,7 +4225,7 @@ unblock_ask_model()
 	if [ "${ITEM_KIND}" = "issue" ] \
 		&& [ "$(printf '%s' "${UNBLOCK_JUDGE_LINKED_PR_ENABLED:-true}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" != "false" ]; then
 		if jq --slurpfile linked "${RUNTIME_DIR}/linked_pr.json" \
-			'. + {linked_open_pr: (($linked[0] // {}) | if (.number | type) == "number" then {number, head_ref, base_ref, head_sha} else null end)}' \
+			'. + {linked_open_pr: (($linked[0] // {}) | if (.number | type) == "number" then {number, head_ref, base_ref, head_sha, updated_at, gate_state} else null end)}' \
 			"${RUNTIME_DIR}/judge_context.json" > "${RUNTIME_DIR}/judge_context.json.tmp" 2>/dev/null; then
 			mv -f "${RUNTIME_DIR}/judge_context.json.tmp" "${RUNTIME_DIR}/judge_context.json"
 		else
