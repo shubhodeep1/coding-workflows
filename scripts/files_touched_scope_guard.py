@@ -72,6 +72,10 @@ Inputs:
                           pipeline_plan_grant; the record then has
                           pipeline_grant_body: true and the caller must write
                           the body at PATH to the issue first.
+                          When the checkout has docs/INVENTORY.md and the plan
+                          adds, renames or deletes an inventoried path, the
+                          body also lists docs/INVENTORY.md and the record
+                          has inventory_companion: true (#10064).
                           With --issue-meta-file, a plan whose Files section
                           lists an exact file outside the issue's
                           files_touched list holds with reason
@@ -1023,7 +1027,25 @@ def plan_gate_log_paths(paths: list[str]) -> str:
 # entries below. The caller writes it into the issue body (the pipeline
 # account owns the issue) and only then posts /approved; from then on the
 # block is the issue's ordinary exact grant and its implement-time scope.
+# One conditional entry (#10064): when the planning checkout has
+# docs/INVENTORY.md and the plan adds, renames or deletes a path in a class
+# that tests/inventory_parity.py checks, docs/INVENTORY.md is listed between
+# the plan's paths and the companions, because the parity test then needs the
+# inventory updated. The companions tuple itself is unchanged (the judge path
+# imports it through add_files_touched_companions).
 PIPELINE_PLAN_GRANT_COMPANIONS = ("tests/**", "changelog.d/*", "agents.d/*")
+PIPELINE_PLAN_GRANT_INVENTORY_PATH = "docs/INVENTORY.md"
+# These mirror SECTION_ORDER in tests/inventory_parity.py (the guard is staged
+# as a support script where tests/ may be absent, so it cannot import it);
+# test_plan_inventory_classes_match_inventory_parity keeps them in step.
+_PLAN_INVENTORY_GLOB_CLASSES = ("prompts/mode-*.txt", "prompts/review-*.txt", ".github/workflows/*.yml",
+	"prompts/references/*.txt", "prompts/contracts/*.yml")
+_PLAN_INVENTORY_EXACT_PATHS = frozenset({"tests/prompt_size_budget.py", "tests/inventory_parity.py",
+	"tests/inventory_exemptions.txt"})
+# Wording on a Files line that marks a delete or a rename source.
+_PLAN_INVENTORY_CHANGE_RE = re.compile(
+	r"\b(delete[sd]?|deleting|deletion|remove[sd]?|removing|removal|rename[sd]?|renaming|move[sd]?|moving)\b",
+	re.IGNORECASE)
 PIPELINE_PLAN_GRANT_MAX_PATHS = 50
 PIPELINE_PLAN_GRANT_MARKER = "<!-- ai:pipeline-plan-grant:v1 -->"
 PIPELINE_PLAN_GRANT_REASON = "pipeline_plan_grant"
@@ -1266,14 +1288,95 @@ def extract_plan_file_paths(plan_text: str, *, missing_out: list[str] | None = N
 	return paths
 
 
-def build_pipeline_plan_grant_body(body: str, plan_paths: list[str]) -> str:
-	"""Issue body with a canonical files_touched block appended after a rule."""
-	entries = list(plan_paths) + [c for c in PIPELINE_PLAN_GRANT_COMPANIONS if c not in plan_paths]
+def _plan_inventory_class(path: str) -> bool:
+	"""True when tests/inventory_parity.py classifies ``path`` as an inventoried surface (#10064)."""
+	candidate = PurePosixPath(path)
+	if any(candidate.match(pattern) for pattern in _PLAN_INVENTORY_GLOB_CLASSES):
+		return True
+	if candidate.parts and candidate.parts[0] == "scripts":
+		return True
+	return candidate.as_posix() in _PLAN_INVENTORY_EXACT_PATHS
+
+
+def plan_inventory_trigger_paths(plan_text: str, plan_paths: list[str]) -> list[str]:
+	"""Inventoried plan paths the plan adds, renames or deletes (#10064).
+
+	A path from ``plan_paths`` (extract_plan_file_paths) in an inventory class
+	triggers when it is missing from the planning checkout (an add or a rename
+	target) or when a Files-section line naming it says delete, remove, rename
+	or move outside its path tokens (a delete or a rename source). Order is the
+	plan's; no duplicates.
+	"""
+	candidates = [path for path in plan_paths if _plan_inventory_class(path)]
+	if not candidates:
+		return []
+	worded: set[str] = set()
+	section = _plan_files_section(plan_text or "") or ""
+	inventory_skip_indent: int | None = None
+	for line in section.splitlines():
+		# Planner metadata lines and their continuations are skipped, as in
+		# extract_plan_file_paths: their prose names files the plan chose not
+		# to change (#5101), so their wording is not a delete or rename.
+		line_indent = len(line) - len(line.lstrip())
+		if _PLAN_FILES_METADATA_RE.match(line):
+			inventory_skip_indent = line_indent
+			continue
+		if inventory_skip_indent is not None:
+			if not line.strip() or (_PLAN_GRANT_BULLET_RE.match(line) and line_indent <= inventory_skip_indent):
+				inventory_skip_indent = None
+			else:
+				continue
+		raws = _PLAN_GRANT_BACKTICK_RE.findall(line)
+		bullet = _PLAN_GRANT_BULLET_RE.match(line)
+		if bullet:
+			raws.append(bullet.group(1))
+		raws.extend(match.group(1) for match in _PLAN_PATH_TOKEN_RE.finditer(line))
+		named = {path for path in (_plan_grant_path(raw) for raw in raws) if path}
+		if not named.intersection(candidates):
+			continue
+		# Strip the path tokens so a file named `scripts/move-x.sh` does not
+		# trigger by itself; only the note's wording counts. The bullet's lead
+		# token is stripped only when it is a path: in a verb-first bullet
+		# (`- Delete `scripts/x.sh``) it is the change wording itself.
+		# Known trade-off: a change word anywhere in the note counts, so
+		# runtime prose ("removes expired records") over-grants the inventory,
+		# which is cheaper than a scope-blocked implementation.
+		prose = _PLAN_GRANT_BACKTICK_RE.sub(" ", line)
+		if bullet and _plan_grant_path(bullet.group(1)):
+			prose = prose.replace(bullet.group(1), " ", 1)
+		prose = _PLAN_PATH_TOKEN_RE.sub(" ", prose)
+		if _PLAN_INVENTORY_CHANGE_RE.search(prose):
+			worded.update(named)
+	triggers: list[str] = []
+	for path in candidates:
+		if path in triggers:
+			continue
+		if path in worded or _plan_grant_checkout_state(path) == "missing":
+			triggers.append(path)
+	return triggers
+
+
+def build_pipeline_plan_grant_body(body: str, plan_paths: list[str], *, inventory_companion: bool = False) -> str:
+	"""Issue body with a canonical files_touched block appended after a rule.
+
+	With ``inventory_companion``, docs/INVENTORY.md is listed after the plan's
+	paths (unless the plan lists it) and the sentence says why (#10064).
+	"""
+	add_inventory = inventory_companion and PIPELINE_PLAN_GRANT_INVENTORY_PATH not in plan_paths
+	entries = list(plan_paths) + ([PIPELINE_PLAN_GRANT_INVENTORY_PATH] if add_inventory else []) \
+		+ [c for c in PIPELINE_PLAN_GRANT_COMPANIONS if c not in plan_paths]
+	if add_inventory:
+		sentence = ("**Pipeline plan grant.** The pipeline wrote this `files_touched` list from the approved plan's"
+			" file list, plus tests, changelog and agents fragments, and docs/INVENTORY.md because the plan adds,"
+			" renames or deletes a path that the inventory parity test checks. Implementation is limited to these"
+			" paths.")
+	else:
+		sentence = ("**Pipeline plan grant.** The pipeline wrote this `files_touched` list from the approved plan's"
+			" file list, plus tests, changelog and agents fragments. Implementation is limited to these paths.")
 	block = [
 		"",
 		"---",
-		("**Pipeline plan grant.** The pipeline wrote this `files_touched` list from the approved plan's"
-			" file list, plus tests, changelog and agents fragments. Implementation is limited to these paths."),
+		sentence,
 		PIPELINE_PLAN_GRANT_MARKER,
 		"files_touched:",
 	] + ["  - " + entry for entry in entries]
@@ -1409,6 +1512,8 @@ def run_plan_auto_approval_gate(plan_file: str, flag_value: str, issue_meta_file
 	plan_path_count = 0
 	replannable = False
 	auto_heal_companions = False
+	inventory_added = False
+	inventory_triggers: list[str] = []
 	try:
 		with open(plan_file, encoding="utf-8") as handle:
 			plan_text = handle.read()
@@ -1462,7 +1567,13 @@ def run_plan_auto_approval_gate(plan_file: str, flag_value: str, issue_meta_file
 					decision, reason = PLAN_DECISION_HOLD, PIPELINE_PLAN_TOO_LARGE_REASON
 					plan_path_count = len(plan_paths)
 			elif plan_paths:
-				proposed_body = build_pipeline_plan_grant_body(metadata.get("body") or "", plan_paths)
+				# #10064: only a checkout with a regular-file inventory gets the
+				# docs/INVENTORY.md entry (consumer repos and temp dirs never do).
+				if _plan_grant_checkout_state(PIPELINE_PLAN_GRANT_INVENTORY_PATH) == "file":
+					inventory_triggers = plan_inventory_trigger_paths(plan_text, plan_paths)
+				inventory_added = bool(inventory_triggers) and PIPELINE_PLAN_GRANT_INVENTORY_PATH not in plan_paths
+				proposed_body = build_pipeline_plan_grant_body(metadata.get("body") or "", plan_paths,
+					inventory_companion=inventory_added)
 				proposed_grant = build_automation_grant(dict(metadata, body=proposed_body), pipeline_login,
 					fetch_origin if repo else None)
 				proposed = evaluate_plan_auto_approval(protected, proposed_grant, flag_enabled=flag_on,
@@ -1563,10 +1674,15 @@ def run_plan_auto_approval_gate(plan_file: str, flag_value: str, issue_meta_file
 		plan_path_count = 0
 		replannable = False
 		auto_heal_companions = False
+		inventory_added = False
+		inventory_triggers = []
 	record = {"decision": decision, "reason": reason, "protected_paths": protected, "denied_paths": denied,
 		"log_paths": plan_gate_log_paths(denied or protected)}
 	if grant_proposed:
 		record["pipeline_grant_body"] = True
+	if grant_proposed and inventory_added:
+		record["inventory_companion"] = True
+		record["inventory_trigger_paths"] = plan_gate_log_paths(inventory_triggers)
 	if plan_path_count:
 		record["plan_path_count"] = plan_path_count
 	if replannable:
@@ -2186,7 +2302,8 @@ def main(argv: list[str] | None = None) -> int:
 	parser.add_argument("--plan-file", default="")
 	parser.add_argument("--flag-enabled", default="true")
 	parser.add_argument("--pipeline-grant-body-out", default="",
-		help="plan gate: write the proposed pipeline plan grant body here (Q108)")
+		help=("plan gate: write the proposed pipeline plan grant body here (Q108); it lists docs/INVENTORY.md"
+			" when the plan adds, renames or deletes an inventoried path (#10064)"))
 	parser.add_argument("--heal-scope-file", default="",
 		help="plan gate: verified workflow-heal scope paths; approve only inside them, never write a grant (#7444)")
 	parser.add_argument("--heal-test-only-check", action="store_true",
