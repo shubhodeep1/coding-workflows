@@ -46012,4 +46012,336 @@ run_review_gate_rate_limit_requeue_pass() {
 }
 
 run_review_gate_rate_limit_requeue_pass || echo "REVIEW_GATE_RATE_LIMIT_REQUEUE outcome=skipped reason=error rc=$?"
+
+# --- issue_dedup_gate_pending_tick (issue-dedup-gate Phase 3, Refs #10644) ---
+# Retries check-failure triage candidates the duplicate-issue gate held: when
+# the gate was unavailable, check_failure_triage.sh wrote an
+# `<!-- issue-dedup-gate:pending:v1 creator=check_triage key=<fp> ... -->`
+# marker on the PR with the triage job's github.token. Runs once per tick from
+# the standalone PR sweep tail (full-poller and sweep-only modes alike).
+#
+# Batching contract (CLAUDE.md §14):
+#   Input: ISSUE_DEDUP_GATE_PENDING_SEARCH_FILE, the response of the one
+#     search/issues call per tick made by the orchestrate_poll.yml pre-step
+#     "Find pending duplicate-gate candidates"
+#     (repo:<r> is:pr is:open "issue-dedup-gate:pending:v1" in:comments). The
+#     tick never searches itself: without that file it logs
+#     outcome=skip reason=no_search_result and the next tick retries.
+#   Calls per tick: at most 5 PRs, picked from the hits with a rotating offset
+#     (GITHUB_RUN_NUMBER % hits). Per PR one paginated issues/<pr>/comments
+#     read, plus one pulls/<pr> read for the head SHA (the gate's failing_sha;
+#     the search hit does not carry it) only when that PR holds a marker that
+#     has not expired. At most one open ai:check-triage list read, only when a
+#     candidate reaches create (keeps the fingerprint dedup fresh). At most one
+#     gate `check` batch (<= 5 candidates). One write per settled candidate
+#     (issue create or occurrence comment) plus one DELETE per settled marker.
+#   Trust: only markers authored by github-actions[bot] (type Bot) that parse
+#     with parse_pending_marker, name creator check_triage and label
+#     ai:check-triage, carry a 64-hex key matching the body's first-line
+#     fingerprint marker and a `CI failure: ` title are acted on; any other
+#     marker is counted (foreign= / invalid=) and never acted on or deleted.
+#   Fail-open: every error logs and returns 0; a failed create keeps the
+#     marker for the next tick. The rest of the poll is unaffected.
+#   Audit: no existing poller cache (ACTIVE_WORKFLOW_ISSUES,
+#     STALL_MANAGED_LINKED_PR_CACHE, _candidate_details_json) carries PR
+#     comments, so the per-PR comments read is new and capped at 5 per tick.
+issue_dedup_gate_pending_tick() {
+  local idg_gate_script="${ISSUE_DEDUP_GATE_SCRIPT:-scripts/issue_dedup_gate.py}"
+  local idg_search_file="${ISSUE_DEDUP_GATE_PENDING_SEARCH_FILE:-}"
+  local idg_repo="${GITHUB_REPOSITORY:-}" idg_max_prs=5 idg_switch idg_dir idg_prs idg_hit_count idg_offset idg_pr
+  local idg_selected=() idg_hits=() idg_index idg_counts idg_kept=0 idg_foreign=0 idg_invalid=0 idg_expired=0
+  local idg_final=0 idg_held=0 idg_entry idg_idx idg_key idg_entry_pr idg_decision idg_target idg_note idg_outcome
+  local idg_listing="" idg_listing_state="unread" idg_issue_url idg_number idg_target_repo idg_gate_rc idg_timeout idg_sha
+  for idg_switch in "${ISSUE_DEDUP_GATE_ENABLED:-}" "${ISSUE_DEDUP_GATE_CHECK_TRIAGE_ENABLED:-}"; do
+    idg_switch="$(printf '%s' "${idg_switch}" | tr -d '[:space:]')"
+    if [ -n "${idg_switch}" ] && [ "${idg_switch,,}" != "true" ]; then
+      echo "ISSUE_DEDUP_GATE op=pending_tick outcome=disabled"
+      return 0
+    fi
+  done
+  if ! [[ "${idg_repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || [ ! -f "${idg_gate_script}" ]; then
+    echo "ISSUE_DEDUP_GATE op=pending_tick outcome=skip reason=gate_absent"
+    return 0
+  fi
+  if [ -z "${idg_search_file}" ] || [ ! -s "${idg_search_file}" ]; then
+    echo "ISSUE_DEDUP_GATE op=pending_tick outcome=skip reason=no_search_result"
+    return 0
+  fi
+  if ! idg_prs="$(jq -r '[.items[]? | select(.pull_request != null) | .number | select(type == "number" and . > 0)] | unique | .[]' "${idg_search_file}" 2>/dev/null)"; then
+    echo "ISSUE_DEDUP_GATE op=pending_tick outcome=search_failed reason=unreadable"
+    return 0
+  fi
+  if [ -z "${idg_prs}" ]; then
+    echo "ISSUE_DEDUP_GATE op=pending_tick outcome=none prs=0 kept=0 foreign=0 invalid=0 final=0 held=0 expired=0"
+    return 0
+  fi
+  mapfile -t idg_hits <<< "${idg_prs}"
+  idg_hit_count="${#idg_hits[@]}"
+  idg_offset=0
+  if [[ "${GITHUB_RUN_NUMBER:-}" =~ ^[0-9]{1,12}$ ]]; then
+    idg_offset=$(( 10#${GITHUB_RUN_NUMBER} % idg_hit_count ))
+  fi
+  for (( idg_index = 0; idg_index < idg_hit_count && idg_index < idg_max_prs; idg_index++ )); do
+    idg_selected+=("${idg_hits[$(( (idg_offset + idg_index) % idg_hit_count ))]}")
+  done
+  idg_dir="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/issue-dedup-gate-pending.XXXXXX" 2>/dev/null)" || {
+    echo "ISSUE_DEDUP_GATE op=pending_tick outcome=error reason=tmpdir"
+    return 0
+  }
+  chmod 700 "${idg_dir}" 2>/dev/null || true
+  for idg_pr in "${idg_selected[@]}"; do
+    # gh-loop-ok: one comments read per held PR, capped at 5 PRs per tick (batching contract above)
+    if ! gh_retry gh api --method GET --paginate "repos/${idg_repo}/issues/${idg_pr}/comments" -F per_page=100 \
+      --jq '.[] | {id, login: (.user.login // ""), type: (.user.type // ""), body: (.body // "")}' > "${idg_dir}/comments_${idg_pr}.ndjson" 2>/dev/null; then
+      rm -f "${idg_dir}/comments_${idg_pr}.ndjson"
+      echo "ISSUE_DEDUP_GATE op=pending pr=${idg_pr} outcome=read_failed"
+    fi
+  done
+  idg_counts="$(python3 -I -B - "${idg_gate_script}" "${idg_dir}" "${idg_selected[@]}" <<'IDG_PARSE_PY' 2>/dev/null || true
+import importlib.util, json, os, re, sys, time
+gate_path, work_dir, prs = sys.argv[1], sys.argv[2], sys.argv[3:]
+spec = importlib.util.spec_from_file_location("poll_issue_dedup_gate", gate_path)
+gate = importlib.util.module_from_spec(spec)
+sys.modules["poll_issue_dedup_gate"] = gate
+spec.loader.exec_module(gate)
+control = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+hours = gate.max_hold_hours()
+by_key = {}
+foreign = invalid = 0
+for pr in prs:
+	path = os.path.join(work_dir, f"comments_{pr}.ndjson")
+	if not os.path.isfile(path):
+		continue
+	with open(path, encoding="utf-8") as handle:
+		for line in handle:
+			try:
+				comment = json.loads(line)
+			except ValueError:
+				continue
+			body = comment.get("body") if isinstance(comment, dict) else None
+			if not isinstance(body, str) or "issue-dedup-gate:pending:v1" not in body:
+				continue
+			if comment.get("login") != "github-actions[bot]" or comment.get("type") != "Bot":
+				foreign += 1
+				continue
+			marker = gate.parse_pending_marker(body)
+			comment_id = comment.get("id")
+			ok = (
+				marker is not None and isinstance(comment_id, int) and not isinstance(comment_id, bool)
+				and marker["creator"] == "check_triage" and marker["label"] == "ai:check-triage"
+				and re.fullmatch(r"[0-9a-f]{64}", marker["key"]) is not None
+				and marker["body"].split("\n", 1)[0].rstrip("\r") == f"<!-- check-failure-triage:fp={marker['key']} -->"
+				and marker["title"].startswith("CI failure: ") and len(marker["title"]) <= 256
+				and not control.search(marker["title"])
+			)
+			if not ok:
+				invalid += 1
+				continue
+			entry = by_key.get(marker["key"])
+			if entry is None:
+				by_key[marker["key"]] = {"pr": int(pr), "ids": [comment_id], "key": marker["key"], "first_held_at": marker["first_held_at"], "title": marker["title"], "body": marker["body"]}
+			else:
+				entry["ids"].append(comment_id)
+				if marker["first_held_at"] < entry["first_held_at"]:
+					entry.update(pr=int(pr), first_held_at=marker["first_held_at"], title=marker["title"], body=marker["body"])
+kept = []
+expired = 0
+now = time.time()
+for idx, entry in enumerate(sorted(by_key.values(), key=lambda item: item["first_held_at"])[:5]):
+	is_expired = gate.held_age(entry["first_held_at"], now, hours) == "expired"
+	expired += int(is_expired)
+	with open(os.path.join(work_dir, f"body_{idx}.md"), "w", encoding="utf-8") as handle:
+		handle.write(entry["body"])
+	kept.append({"idx": idx, "pr": entry["pr"], "ids": entry["ids"], "key": entry["key"], "first_held_at": entry["first_held_at"], "title": entry["title"], "expired": is_expired})
+with open(os.path.join(work_dir, "kept.json"), "w", encoding="utf-8") as handle:
+	json.dump(kept, handle)
+hours_text = f"{hours:g}"
+print(f"{len(kept)} {foreign} {invalid} {expired} {hours_text}")
+IDG_PARSE_PY
+)"
+  local idg_hours="6"
+  read -r idg_kept idg_foreign idg_invalid idg_expired idg_hours <<< "${idg_counts}" || true
+  if ! [[ "${idg_kept:-}" =~ ^[0-9]+$ ]] || [ ! -s "${idg_dir}/kept.json" ]; then
+    echo "ISSUE_DEDUP_GATE op=pending_tick outcome=error reason=parse_failed prs=${#idg_selected[@]}"
+    rm -rf "${idg_dir}"
+    return 0
+  fi
+  [[ "${idg_hours:-}" =~ ^[0-9.]{1,8}$ ]] || idg_hours="6"
+  printf '[]' > "${idg_dir}/decisions_final.json"
+  # Expired holds are created now without a gate call.
+  jq -c --arg note "- **Duplicate gate:** unavailable for ${idg_hours}h; opened unchecked." \
+    '[.[] | select(.expired) | {idx, decision: "create_hold_expired", target_url: "", note: $note, outcome: "hold_expired"}]' \
+    "${idg_dir}/kept.json" > "${idg_dir}/decisions_final.json" 2>/dev/null || printf '[]' > "${idg_dir}/decisions_final.json"
+  # Active holds: the PR head SHA (one pulls read per PR), then one gate batch.
+  printf '{}' > "${idg_dir}/shas.json"
+  for idg_pr in $(jq -r '[.[] | select(.expired | not) | .pr] | unique | .[]' "${idg_dir}/kept.json" 2>/dev/null); do
+    # gh-loop-ok: one head-SHA read per PR with an active hold, capped at 5 PRs per tick
+    idg_sha="$(gh_retry gh api "repos/${idg_repo}/pulls/${idg_pr}" --jq '.head.sha // ""' 2>/dev/null || true)"
+    if [[ "${idg_sha}" =~ ^[0-9a-f]{40}$ ]]; then
+      jq -c --arg pr "${idg_pr}" --arg sha "${idg_sha}" '. + {($pr): $sha}' "${idg_dir}/shas.json" > "${idg_dir}/shas.tmp" 2>/dev/null \
+        && mv "${idg_dir}/shas.tmp" "${idg_dir}/shas.json"
+    fi
+  done
+  if python3 -I -B - "${idg_dir}" "${idg_repo}" <<'IDG_CANDIDATES_PY' 2>/dev/null; then
+import json, os, sys
+work_dir, repo = sys.argv[1:3]
+with open(os.path.join(work_dir, "kept.json"), encoding="utf-8") as handle:
+	kept = json.load(handle)
+with open(os.path.join(work_dir, "shas.json"), encoding="utf-8") as handle:
+	shas = json.load(handle)
+candidates = []
+for entry in kept:
+	sha = shas.get(str(entry["pr"]))
+	if entry["expired"] or not sha:
+		continue
+	with open(os.path.join(work_dir, f"body_{entry['idx']}.md"), encoding="utf-8") as handle:
+		body = handle.read().encode("utf-8")[:12000].decode("utf-8", "ignore")
+	candidates.append({"key": entry["key"], "title": entry["title"], "body": body, "repo": repo, "failing_sha": sha,
+		"failing_run_url": "", "first_held_at": entry["first_held_at"], "existing_issues": []})
+if not candidates:
+	sys.exit(3)
+with open(os.path.join(work_dir, "candidates.json"), "w", encoding="utf-8") as handle:
+	json.dump(candidates, handle, ensure_ascii=False)
+IDG_CANDIDATES_PY
+    idg_timeout="${ISSUE_DEDUP_GATE_TIMEOUT_SECONDS:-600}"
+    [[ "${idg_timeout}" =~ ^[0-9]{1,6}$ ]] || idg_timeout=600
+    idg_timeout=$((10#${idg_timeout}))
+    [ "${idg_timeout}" -ge 60 ] || idg_timeout=60
+    [ "${idg_timeout}" -le 600 ] || idg_timeout=600
+    idg_gate_rc=0
+    CLAUDE_ENGINE_SUPPORT_DIR="${CLAUDE_ENGINE_SUPPORT_DIR:-$(pwd -P)}" timeout "$((idg_timeout + 120))" \
+      python3 -I -B "${idg_gate_script}" check --creator check_triage --candidates "${idg_dir}/candidates.json" \
+      --context-dir "${idg_dir}/context" --out "${idg_dir}/decisions.json" --target-repository "${idg_repo}" \
+      2>"${idg_dir}/gate_stderr.txt" || idg_gate_rc=$?
+    if [ "${idg_gate_rc}" -ne 0 ]; then
+      echo "ISSUE_DEDUP_GATE op=pending_tick gate=failed rc=${idg_gate_rc}"
+    fi
+    # Unusable gate output keeps every active hold (a hold, not a create).
+    python3 -I -B - "${idg_dir}" <<'IDG_DECISIONS_PY' 2>/dev/null || true
+import json, os, re, sys
+work_dir = sys.argv[1]
+with open(os.path.join(work_dir, "kept.json"), encoding="utf-8") as handle:
+	kept = json.load(handle)
+with open(os.path.join(work_dir, "decisions_final.json"), encoding="utf-8") as handle:
+	final = json.load(handle)
+try:
+	with open(os.path.join(work_dir, "decisions.json"), encoding="utf-8") as handle:
+		data = json.load(handle)
+except (OSError, ValueError):
+	data = []
+by_key = {item.get("key"): item for item in data if isinstance(item, dict)} if isinstance(data, list) else {}
+url_re = re.compile(r"^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/(issues/[1-9][0-9]*|pull/[1-9][0-9]*|commit/[0-9a-f]{7,40})$")
+note_re = re.compile(r"^- \*\*(Previous fix did not hold|Duplicate gate):\*\* [^\x00-\x1f\x7f<>]{1,300}$")
+for entry in kept:
+	if entry["expired"]:
+		continue
+	item = by_key.get(entry["key"]) or {}
+	decision, url, note = item.get("decision"), item.get("target_url") or "", item.get("note") or ""
+	valid = decision in ("create", "comment_existing", "skip_pending_deploy", "create_with_previous_fix", "hold", "create_hold_expired") and isinstance(url, str) and isinstance(note, str)
+	if valid and (url or decision in ("comment_existing", "skip_pending_deploy", "create_with_previous_fix")) and not url_re.match(url):
+		valid = False
+	if valid and (note or decision in ("create_with_previous_fix", "create_hold_expired")) and not note_re.match(note):
+		valid = False
+	if not valid:
+		decision, url, note = "hold", "", ""
+	reason = item.get("reason") if isinstance(item.get("reason"), str) else ""
+	final.append({"idx": entry["idx"], "decision": decision, "target_url": url, "note": note, "outcome": "ok" if valid else "gate_unusable",
+		"verdict": item.get("verdict") if item.get("verdict") in ("new", "duplicate", "already_fixed") else "",
+		"confidence": item.get("confidence") if item.get("confidence") in ("high", "medium", "low") else "",
+		"reason": re.sub(r"[\x00-\x1f\x7f<>`]", " ", reason)[:400]})
+with open(os.path.join(work_dir, "decisions_final.json"), "w", encoding="utf-8") as handle:
+	json.dump(final, handle)
+IDG_DECISIONS_PY
+  fi
+  while IFS= read -r idg_entry; do
+    [ -n "${idg_entry}" ] || continue
+    idg_idx="$(jq -r '.idx' <<< "${idg_entry}")"
+    idg_decision="$(jq -r '.decision' <<< "${idg_entry}")"
+    idg_target="$(jq -r '.target_url' <<< "${idg_entry}")"
+    idg_note="$(jq -r '.note' <<< "${idg_entry}")"
+    idg_key="$(jq -r --argjson idx "${idg_idx}" '.[] | select(.idx == $idx) | .key' "${idg_dir}/kept.json")"
+    idg_entry_pr="$(jq -r --argjson idx "${idg_idx}" '.[] | select(.idx == $idx) | .pr' "${idg_dir}/kept.json")"
+    idg_outcome=""
+    idg_number=""
+    idg_target_repo=""
+    if [[ "${idg_target}" =~ ^https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/(issues|pull)/([1-9][0-9]*)$ ]]; then
+      idg_target_repo="${BASH_REMATCH[1]}"
+      idg_number="${BASH_REMATCH[3]}"
+    fi
+    case "${idg_decision}" in
+      hold)
+        idg_held=$((idg_held + 1))
+        echo "ISSUE_DEDUP_GATE op=pending key=${idg_key} pr=${idg_entry_pr} decision=hold outcome=held"
+        continue
+        ;;
+      comment_existing|skip_pending_deploy)
+        if [ -n "${idg_number}" ] && [ "${idg_target_repo,,}" != "${idg_repo,,}" ]; then
+          # Never write to another repository; open the issue instead.
+          idg_decision="create"
+        elif [ -n "${idg_number}" ]; then
+          {
+            printf 'Check-failure triage held on PR #%s failed again; the duplicate-issue gate matched it here: %s (%s).\n' \
+              "${idg_entry_pr}" "$(jq -r '.verdict // "duplicate"' <<< "${idg_entry}")" "$(jq -r '.confidence // "unknown"' <<< "${idg_entry}")"
+            echo
+            echo "- **Duplicate gate:** $(jq -r '.reason // ""' <<< "${idg_entry}")"
+            if [[ "${GITHUB_RUN_ID:-}" =~ ^[0-9]{1,20}$ ]]; then
+              echo
+              echo "<!-- issue-dedup-gate:occurrence:v1 creator=check_triage key=${idg_key} run=${GITHUB_RUN_ID} -->"
+            fi
+          } > "${idg_dir}/occurrence_${idg_idx}.md"
+          # gh-loop-ok: one occurrence write per settled candidate, at most 5 per tick
+          if gh_retry gh api "repos/${idg_repo}/issues/${idg_number}/comments" -F body=@"${idg_dir}/occurrence_${idg_idx}.md" >/dev/null 2>&1; then
+            idg_outcome="commented"
+          else
+            echo "ISSUE_DEDUP_GATE op=pending key=${idg_key} pr=${idg_entry_pr} decision=${idg_decision} outcome=comment_failed"
+            continue
+          fi
+        else
+          idg_outcome="skipped"
+        fi
+        ;;
+    esac
+    if [ -z "${idg_outcome}" ]; then
+      if [ "${idg_listing_state}" = "unread" ]; then
+        idg_listing_state="failed"
+        if idg_listing="$(gh_retry gh api --paginate --method GET "repos/${idg_repo}/issues" -f state=open -f labels=ai:check-triage -F per_page=100 \
+          --jq 'if type == "array" then [.[] | select(.pull_request | not) | {number, body: (.body // "")}] else error("not_an_array") end' 2>/dev/null | jq -cs 'add // []' 2>/dev/null)"; then
+          idg_listing_state="read"
+        fi
+      fi
+      if [ "${idg_listing_state}" = "read" ] && [ -n "$(jq -r --arg fp "fp=${idg_key}" '[.[] | select(.body | contains($fp)) | .number] | first // empty' <<< "${idg_listing}" 2>/dev/null)" ]; then
+        idg_outcome="already_tracked"
+      else
+        cp "${idg_dir}/body_${idg_idx}.md" "${idg_dir}/issue_${idg_idx}.md"
+        if [ -n "${idg_note}" ]; then
+          printf '\n%s\n' "${idg_note}" >> "${idg_dir}/issue_${idg_idx}.md"
+        fi
+        # gh-loop-ok: one create per settled candidate, at most 5 per tick
+        idg_issue_url="$(gh_retry gh issue create --repo "${idg_repo}" --title "$(jq -r --argjson idx "${idg_idx}" '.[] | select(.idx == $idx) | .title' "${idg_dir}/kept.json")" \
+          --body-file "${idg_dir}/issue_${idg_idx}.md" --label "ai:check-triage" 2>/dev/null || true)"
+        if [ -z "${idg_issue_url}" ]; then
+          echo "ISSUE_DEDUP_GATE op=pending key=${idg_key} pr=${idg_entry_pr} decision=${idg_decision} outcome=create_failed"
+          continue
+        fi
+        idg_outcome="created"
+        [ "${idg_decision}" = "create_hold_expired" ] && idg_outcome="hold_expired"
+        echo "ISSUE_DEDUP_GATE op=pending key=${idg_key} pr=${idg_entry_pr} issue=${idg_issue_url}"
+      fi
+    fi
+    idg_final=$((idg_final + 1))
+    for idg_number in $(jq -r --argjson idx "${idg_idx}" '.[] | select(.idx == $idx) | .ids[]' "${idg_dir}/kept.json"); do
+      [[ "${idg_number}" =~ ^[1-9][0-9]*$ ]] || continue
+      # gh-loop-ok: one marker DELETE per settled candidate's comment, at most 5 candidates per tick
+      if ! gh_retry gh api --method DELETE "repos/${idg_repo}/issues/comments/${idg_number}" >/dev/null 2>&1; then
+        idg_outcome="${idg_outcome} delete=delete_failed"
+      fi
+    done
+    echo "ISSUE_DEDUP_GATE op=pending key=${idg_key} pr=${idg_entry_pr} decision=${idg_decision} outcome=${idg_outcome}"
+  done < <(jq -c '.[]' "${idg_dir}/decisions_final.json" 2>/dev/null)
+  echo "ISSUE_DEDUP_GATE op=pending_tick outcome=ok prs=${#idg_selected[@]} kept=${idg_kept} foreign=${idg_foreign} invalid=${idg_invalid} final=${idg_final} held=${idg_held} expired=${idg_expired}"
+  rm -rf "${idg_dir}"
+  return 0
+}
+
+issue_dedup_gate_pending_tick || echo "ISSUE_DEDUP_GATE op=pending_tick outcome=error rc=$?"
 _standalone_sweep_alert_level_restore
