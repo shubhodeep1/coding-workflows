@@ -61,11 +61,17 @@ from codex_isolation_fakes import enable_fake_isolation  # noqa: E402
 # Issue #9534 added the one-line "Missing scope" `SCOPE_MISSING:` rule after
 # the sequencing-wait rule, matching prompts/mode-plan.txt (271 -> 272 lines,
 # 19_140 -> 19_726 bytes).
+# That pin was PRE_EXTRACTION_PROMPT_SHA256
+# "cbd4decb7d8d9b71c20b5893b14624b8ae99d14b19e90dde4b646aae34718ace" with
+# PRE_EXTRACTION_PROMPT_BYTES = 19_726.
+# Issue #10696 (Phase 5b) added the one-line "Run-time credentials" rule
+# after the "Missing scope" rule, matching prompts/mode-plan.txt (272 -> 273
+# lines, 19_726 -> 20_465 bytes).
 PRE_EXTRACTION_PROMPT_SHA256 = (
-	"cbd4decb7d8d9b71c20b5893b14624b8ae99d14b19e90dde4b646aae34718ace"
+	"42c05f8726f992b6e12d494921a127d2f0cbeddbbad92176eadc1c995b670d23"
 )
-PRE_EXTRACTION_PROMPT_BYTES = 19_726
-PRE_EXTRACTION_PROMPT_LINES = 272
+PRE_EXTRACTION_PROMPT_BYTES = 20_465
+PRE_EXTRACTION_PROMPT_LINES = 273
 
 
 # Issue #9266: the step runs the runner through a wrapper that prints one
