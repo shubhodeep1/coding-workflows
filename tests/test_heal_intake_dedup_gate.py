@@ -459,3 +459,60 @@ def test_held_list_ignores_markers_with_a_bad_signature() -> None:
 		result = subprocess.run(["bash", "scripts/workflow_failure_heal_queue.sh", "held-list", "--out", str(out)], cwd=tmp, env=env,
 			capture_output=True, text=True, check=False)
 		assert json.loads(out.read_text(encoding="utf-8")) == []
+
+
+# --- held-replay: temporary skips versus final decisions ----------------------------
+
+FAKE_INTAKE = "#!/usr/bin/env bash\nprintf '%s\\n' \"${FAKE_INTAKE_OUTPUT}\"\nexit \"${FAKE_INTAKE_RC:-0}\"\n"
+PROVENANCE_PREFIX = f"WORKFLOW_HEAL skip reason=provenance_rejected source={SELF_REPO} kind=autofix_failure issue=4174 detail="
+RUN_REJECTED_PREFIX = f"WORKFLOW_HEAL provenance_rejected source={SELF_REPO} kind=autofix_failure issue=4174 run_id=500 reason="
+
+
+@pytest.mark.parametrize("intake_lines,outcome", [
+	# GitHub read failures of the provenance verifier are temporary: keep the report.
+	([PROVENANCE_PREFIX + "identity_unavailable"], "kept_transient_skip"),
+	([PROVENANCE_PREFIX + "comments_unavailable"], "kept_transient_skip"),
+	([PROVENANCE_PREFIX + "current_run_rejected:run_lookup_failed"], "kept_transient_skip"),
+	([PROVENANCE_PREFIX + "verifier_error"], "kept_transient_skip"),
+	([RUN_REJECTED_PREFIX + "run_lookup_failed", PROVENANCE_PREFIX + "no_verified_runs"], "kept_transient_skip"),
+	(["WORKFLOW_HEAL skip reason=budget_exhausted detail=daily_cap fp=x source=y"], "kept_transient_skip"),
+	# Permanent rejections are final decisions: the held comment is deleted.
+	([RUN_REJECTED_PREFIX + "not_failed", PROVENANCE_PREFIX + "no_verified_runs"], "deleted"),
+	([PROVENANCE_PREFIX + "current_run_rejected:not_failed"], "deleted"),
+	([PROVENANCE_PREFIX + "current_run_no_failed_job"], "deleted"),
+])
+def test_held_replay_keeps_temporary_skips_and_deletes_final_rejections(intake_lines: list[str], outcome: str) -> None:
+	key = "e" * 64
+	held = _held_comment(21, {"source_kind": "autofix_failure"}, key, first_held_at=_iso(datetime.now(timezone.utc) - timedelta(hours=1)))
+	with tempfile.TemporaryDirectory(prefix="heal-held-replay-") as tmp_name:
+		tmp = Path(tmp_name)
+		(tmp / "scripts").mkdir()
+		for name in ("workflow_failure_heal_queue.sh", "issue_dedup_gate.py"):
+			shutil.copy(SCRIPTS_DIR / name, tmp / "scripts" / name)
+		# held-replay runs the intake beside the queue script; this one only prints the given log lines.
+		(tmp / "scripts" / "workflow_failure_heal_intake.sh").write_text(FAKE_INTAKE, encoding="utf-8")
+		(tmp / "bin").mkdir()
+		(tmp / "bin" / "gh").write_text(base.MOCK_GH, encoding="utf-8")
+		(tmp / "bin" / "gh").chmod(0o755)
+		state_file = tmp / "state.json"
+		state_file.write_text(json.dumps({"comments": {QUEUE_COMMENTS: [held]}}), encoding="utf-8")
+		env = {
+			"PATH": f"{tmp / 'bin'}:/usr/bin:/bin",
+			"HOME": str(tmp),
+			"RUNNER_TEMP": str(tmp),
+			"MOCK_GH_STATE": str(state_file),
+			"GITHUB_REPOSITORY": SELF_REPO,
+			"GITHUB_RUN_ID": "777",
+			"HEAL_INTAKE_QUEUE_ISSUE": QUEUE_ISSUE,
+			"HEAL_INTAKE_QUEUE_TICKET_EPOCH": str(int(time.time())),
+			"AI_COMMENT_SIGNING_SECRET": SECRET,
+			"FAKE_INTAKE_OUTPUT": "\n".join(intake_lines),
+			"PYTHONDONTWRITEBYTECODE": "1",
+		}
+		result = subprocess.run(["bash", "scripts/workflow_failure_heal_queue.sh", "held-replay"], cwd=tmp, env=env,
+			capture_output=True, text=True, check=False)
+		assert result.returncode == 0, result.stdout + result.stderr
+		assert f"WORKFLOW_HEAL_QUEUE held_replay key={key} rc=0 " in result.stdout
+		assert f"outcome={outcome} issue={QUEUE_ISSUE}" in result.stdout
+		deleted = json.loads(state_file.read_text(encoding="utf-8")).get("comments_deleted", [])
+		assert deleted == ([f"repos/{SELF_REPO}/issues/comments/21"] if outcome == "deleted" else [])
