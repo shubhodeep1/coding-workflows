@@ -3240,6 +3240,11 @@ if args[0] == 'api':
 			print('not found', file=sys.stderr)
 			sys.exit(1)
 		payload = {'object': {'type': 'commit', 'sha': commit}}
+		# Optional annotated-tag message (promote-cycle-frozen carries
+		# `frozen_at=<epoch> cycle_run=<id>`, issue #10711).
+		tag_message = (store.get('tag_messages') or {}).get(m_tag_obj.group(1))
+		if tag_message is not None:
+			payload['message'] = tag_message
 		if jq:
 			p = subprocess.run(['jq', '-r', jq], input=json.dumps(payload), capture_output=True, text=True)
 			sys.stdout.write(p.stdout)

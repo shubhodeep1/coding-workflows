@@ -3526,6 +3526,14 @@ fi
 # literal `false` (any case) turns it off; then a pinned cycle's promotion is
 # abandoned on its next tick and the freeze tag released.
 PROMOTE_CYCLE_PIN_ENABLED="${PROMOTE_CYCLE_PIN_ENABLED:-true}"
+# Crash-count escape for a pinned promote cycle (issue #10711,
+# promote_cycle_infra_crash_escape): after this many review / final-CI runs of
+# the cycle's own PRs died from runner infrastructure loss since the freeze,
+# and main is ahead of the candidate, the promote-cycle-frozen tag is released
+# early and the candidate is not promoted. 0 turns the escape off; anything
+# that is not a whole number uses 3.
+PROMOTE_CYCLE_INFRA_CRASH_LIMIT="${PROMOTE_CYCLE_INFRA_CRASH_LIMIT:-3}"
+PROMOTE_CYCLE_INFRA_CRASH_MARKER="<!-- promote-cycle-infra-crash-escape -->"
 # Bot logins whose non-code commits may land on main during a cycle without
 # deferring the promotion (comma-separated). Since #7662 this no longer affects
 # the decision: comprehensive_untested_commits_json exempts every single-parent
@@ -16896,7 +16904,14 @@ _final_pr_red_check_classify()
 		final_red_verdict="$(PYTHONDONTWRITEBYTECODE=1 timeout 120 python3 "${ORCH_SCRIPTS_ROOT}/ci_cancelled_rerun.py" classify-run \
 			--repo "${GITHUB_REPOSITORY}" --run-id "${final_red_rid}" 2>/dev/null | tail -n1)" || final_red_verdict=""
 		case "${final_red_verdict}" in
-			shutdown|action_resolution|checkout_fetch|abandoned) ;;
+			shutdown|action_resolution|checkout_fetch|abandoned)
+				# Issue #10711: this function runs in a subshell, so a runner
+				# shutdown is handed to promote_cycle_infra_crash_fold_final_ci
+				# through a per-process runtime file.
+				if [ "${final_red_verdict}" = "shutdown" ] && [ -n "${RUNTIME_DIR:-}" ] && [ -d "${RUNTIME_DIR}" ]; then
+					printf '%s\n' "${final_red_rid}" >> "${RUNTIME_DIR}/final_red_shutdown_runs.txt" 2>/dev/null || true
+				fi
+				;;
 			*) echo test; return 0 ;;
 		esac
 	done <<< "${final_red_entries}"
@@ -17082,6 +17097,7 @@ _final_pr_red_check_handle()
 		elif [ -z "${final_red_class}" ]; then
 			final_red_class="$(_final_pr_red_check_classify "${final_red_entries}")"
 			case "${final_red_class}" in infra|test) ;; *) final_red_class="test" ;; esac
+			promote_cycle_infra_crash_fold_final_ci "${final_red_pr}" || true
 			final_red_class_source="conclusion"
 			if printf '%s' "${final_red_entries}" | grep -q ':failure$'; then
 				final_red_class_source="verdict"
@@ -17849,6 +17865,41 @@ comprehensive_stable_tag_commit() {
   fi
 }
 
+# promote_cycle_frozen_tag_info (issue #10711)
+# Prints "<commit> <frozen_at|->" for the promote-cycle-frozen tag: the commit
+# it points at and the epoch from the `frozen_at=<epoch>` line of an annotated
+# tag's message (scripts/promote_main_cycle.sh writes it). Prints nothing and
+# returns 0 when the tag does not exist; returns 2 when the lookup failed.
+# Same two GETs as comprehensive_stable_tag_commit (ref, then the tag object
+# when annotated); raw gh stderr is never logged.
+promote_cycle_frozen_tag_info() {
+  local pcft_ref_json pcft_type pcft_sha pcft_tag_json pcft_commit pcft_frozen_at="" pcft_err
+  pcft_err="$(mktemp)"
+  if ! pcft_ref_json="$(gh_retry _safe_gh_jq "repos/${GITHUB_REPOSITORY}/git/ref/tags/promote-cycle-frozen" 2>"${pcft_err}")"; then
+    if grep -qiE '(^|[^0-9])404([^0-9]|$)|not found' "${pcft_err}"; then
+      rm -f "${pcft_err}"
+      return 0
+    fi
+    rm -f "${pcft_err}"
+    return 2
+  fi
+  rm -f "${pcft_err}"
+  pcft_type="$(printf '%s' "${pcft_ref_json}" | jq -r '.object.type // empty' 2>/dev/null || true)"
+  pcft_sha="$(printf '%s' "${pcft_ref_json}" | jq -r '.object.sha // empty' 2>/dev/null || true)"
+  if [ "${pcft_type}" = "tag" ] && [[ "${pcft_sha}" =~ ^[0-9a-f]{40}$ ]]; then
+    pcft_tag_json="$(gh_retry _safe_gh_jq "repos/${GITHUB_REPOSITORY}/git/tags/${pcft_sha}" 2>/dev/null)" || return 2
+    pcft_commit="$(printf '%s' "${pcft_tag_json}" | jq -r '.object.sha // empty' 2>/dev/null || true)"
+    pcft_frozen_at="$(printf '%s' "${pcft_tag_json}" | jq -r '.message // "" | select(type == "string")' 2>/dev/null \
+      | sed -nE 's/^frozen_at=([0-9]{1,12})([[:space:]].*)?$/\1/p' | head -n 1 || true)"
+  elif [ "${pcft_type}" = "commit" ]; then
+    pcft_commit="${pcft_sha}"
+  else
+    return 2
+  fi
+  [[ "${pcft_commit}" =~ ^[0-9a-f]{40}$ ]] || return 2
+  printf '%s %s\n' "${pcft_commit}" "${pcft_frozen_at:--}"
+}
+
 # poller_release_blocker_safe <text>
 # Prints the text reduced to [A-Za-z0-9_.:/@+=[]-], at most 200 bytes. Mirrors
 # release_blocker_safe in auto_release_stable.sh; brackets are kept so a
@@ -18320,6 +18371,287 @@ comprehensive_release_cycle_freeze() {
   return 0
 }
 
+# promote_cycle_infra_crash_marker_present <comments_json> (issue #10711)
+# True when a trusted comment (same author rule as the apply-analysis marker:
+# COMPREHENSIVE_CYCLE_MARKER_TRUSTED_ASSOCIATIONS or github-actions[bot])
+# carries the escape marker. An untrusted copy can neither force nor block.
+promote_cycle_infra_crash_marker_present() {
+  printf '%s' "${1:-[]}" | jq -e --arg trusted "${COMPREHENSIVE_CYCLE_MARKER_TRUSTED_ASSOCIATIONS}" --arg marker "${PROMOTE_CYCLE_INFRA_CRASH_MARKER}" '
+    def trusted: (((.author_association // "") as $a | ($trusted | split(",") | map(gsub("^\\s+|\\s+$"; "")) | index($a)) != null)
+                  or ((.user.login // "") == "github-actions[bot]"));
+    any(.[]?; type == "object" and ((.body // "") | type == "string" and contains($marker)) and trusted)' >/dev/null 2>&1
+}
+
+# promote_cycle_infra_crash_escape (issue #10711)
+#
+# Crash-count escape for a pinned promote cycle. Called once per tracking issue
+# per tick. While a pinned `ai:comprehensive-test-pending` cycle holds the
+# promote-cycle-frozen tag, reviews of its own proving PRs run the frozen code;
+# a pipeline-breaking bug fixed on main after the freeze (#10660/#10661) can then
+# kill those reviews until the follower's 48 h age limit. Once
+# PROMOTE_CYCLE_INFRA_CRASH_LIMIT (default 3; 0 = off) review runs of the
+# cycle's wave PRs (or final-CI runs of its final PR) since frozen_at died from
+# runner infrastructure loss AND main is ahead of the candidate, the pin ends
+# early: the tag is deleted through comprehensive_release_cycle_freeze, one
+# marker comment is posted, state records tripped=true, and a WARNING alert
+# goes out. The old candidate is never promoted: the verifying run's gate
+# defers it as pin_released (PROMOTE_CYCLE_PROMOTION_SKIPPED). No release and
+# no dispatch happen here.
+#
+# Gates against a second trip: state .promote_cycle_infra_crash.tripped, the
+# trusted marker comment, and the tag itself (absent = no-op). The tag must
+# point at this cycle's smoke_sha or promote_sha, so another cycle's tag is
+# never deleted. Fail-open: every error logs a reason and returns 0.
+# Logs: PROMOTE_CYCLE_INFRA_CRASH_SCAN, PROMOTE_CYCLE_INFRA_CRASH_COUNT,
+# PROMOTE_CYCLE_PIN_RELEASE_SKIPPED reason=<token>, PROMOTE_CYCLE_PIN_RELEASED.
+_PROMOTE_CYCLE_INFRA_CRASH_DISABLED_LOGGED="false"
+promote_cycle_infra_crash_escape() {
+  has_label "${TRACKING_LABELS:-[]}" "ai:comprehensive-test-pending" || return 0
+  local pcic_limit="${PROMOTE_CYCLE_INFRA_CRASH_LIMIT:-3}"
+  if ! [[ "${pcic_limit}" =~ ^[0-9]{1,4}$ ]]; then
+    echo "::warning::PROMOTE_CYCLE_INFRA_CRASH_LIMIT is not a whole number; the crash-count escape uses 3."
+    pcic_limit=3
+  fi
+  pcic_limit=$((10#${pcic_limit}))
+  if [ "${pcic_limit}" -eq 0 ]; then
+    if [ "${_PROMOTE_CYCLE_INFRA_CRASH_DISABLED_LOGGED}" != "true" ]; then
+      _PROMOTE_CYCLE_INFRA_CRASH_DISABLED_LOGGED="true"
+      echo "PROMOTE_CYCLE_PIN_RELEASE_SKIPPED reason=disabled"
+    fi
+    return 0
+  fi
+  [ "$(printf '%s' "${PROMOTE_CYCLE_PIN_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" != "false" ] || return 0
+  [ -n "${STATE_FILE:-}" ] && [ -f "${STATE_FILE}" ] || return 0
+  local pcic_meta pcic_smoke pcic_promote
+  pcic_meta="$(comprehensive_cycle_metadata_json "${COMMENTS:-[]}")"
+  [ "$(printf '%s' "${pcic_meta}" | jq -r 'if .pinned == true and .untrusted_marker != true then "yes" else "no" end' 2>/dev/null || echo no)" = "yes" ] || return 0
+  pcic_smoke="$(printf '%s' "${pcic_meta}" | jq -r '.smoke_sha // ""' 2>/dev/null || true)"
+  pcic_promote="$(printf '%s' "${pcic_meta}" | jq -r '.promote_sha // ""' 2>/dev/null || true)"
+  if [ "$(jq -r '.promote_cycle_infra_crash.tripped // false' "${STATE_FILE}" 2>/dev/null || echo false)" = "true" ] \
+    || promote_cycle_infra_crash_marker_present "${COMMENTS:-[]}"; then
+    echo "PROMOTE_CYCLE_PIN_RELEASE_SKIPPED reason=already_released tracking_issue=${TRACKING_NUM}"
+    return 0
+  fi
+
+  local pcic_tag_info="" pcic_tag_rc=0 pcic_candidate="" pcic_frozen_at="" pcic_since=""
+  pcic_tag_info="$(promote_cycle_frozen_tag_info)" || pcic_tag_rc=$?
+  if [ "${pcic_tag_rc}" -ne 0 ]; then
+    echo "PROMOTE_CYCLE_PIN_RELEASE_SKIPPED reason=tag_unavailable tracking_issue=${TRACKING_NUM}"
+    return 0
+  fi
+  if [ -z "${pcic_tag_info}" ]; then
+    echo "PROMOTE_CYCLE_PIN_RELEASE_SKIPPED reason=tag_absent tracking_issue=${TRACKING_NUM}"
+    return 0
+  fi
+  read -r pcic_candidate pcic_frozen_at <<< "${pcic_tag_info}"
+  # Never delete another cycle's tag: it must hold this cycle's candidate. A
+  # marker with neither SHA cannot prove that, so it counts as a mismatch.
+  if [ "${pcic_candidate}" != "${pcic_smoke}" ] && [ "${pcic_candidate}" != "${pcic_promote}" ]; then
+    echo "PROMOTE_CYCLE_PIN_RELEASE_SKIPPED reason=tag_not_this_cycle tracking_issue=${TRACKING_NUM} candidate=${pcic_candidate}"
+    return 0
+  fi
+  if [[ "${pcic_frozen_at}" =~ ^[0-9]{1,12}$ ]]; then
+    pcic_since="$(date -u -d "@${pcic_frozen_at}" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -r "${pcic_frozen_at}" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || true)"
+  fi
+  if ! [[ "${pcic_since}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]; then
+    echo "PROMOTE_CYCLE_PIN_RELEASE_SKIPPED reason=frozen_at_unknown tracking_issue=${TRACKING_NUM} candidate=${pcic_candidate}"
+    return 0
+  fi
+
+  # §14 audit: no existing read covers this. _load_actions_runs_cached keeps
+  # only 20 completed runs repo-wide, and the review-runner-lost pass runs
+  # after this loop and classifies only a PR's newest attempt-1 run, so
+  # neither sees a retried or superseded crash. The scan lists the review
+  # wrappers' runs since frozen_at (one GET per 100 runs per wrapper, at most
+  # 3 each) and hands that listing to the review-runner-lost pass later in the
+  # same tick (REVIEW_RUNNER_LOST_LISTING_FILE), so those ticks add no net
+  # listing call. Per new failed wave run (at most 5 per tick): one jobs GET,
+  # at most 10 annotation GETs and at most one PR GET (cached in pr_issue).
+  # Runs already in the ledger (crashes or checked) cost nothing.
+  local pcic_issues pcic_final_pr pcic_known pcic_scan="" pcic_scan_rc=0 pcic_outcome="helper_missing" pcic_default_branch=""
+  local -a pcic_listing_args=()
+  pcic_issues="$(jq -r '[.waves[]?.issues[]?.github_issue | tonumber? | select(. > 0) | floor | tostring] | unique | join(",")' "${STATE_FILE}" 2>/dev/null || true)"
+  [[ "${pcic_issues}" =~ ^([1-9][0-9]{0,9}(,[1-9][0-9]{0,9})*)?$ ]] || pcic_issues=""
+  pcic_final_pr="$(jq -r '.final_merge_pr // 0 | tostring' "${STATE_FILE}" 2>/dev/null || echo 0)"
+  [[ "${pcic_final_pr}" =~ ^[1-9][0-9]{0,9}$ ]] || pcic_final_pr=0
+  if [ "${_REVIEW_RUN_DEFAULT_BRANCH_STATE:-}" = "ok" ]; then
+    pcic_default_branch="${_REVIEW_RUN_DEFAULT_BRANCH:-}"
+  fi
+  if [ -n "${RUNTIME_DIR:-}" ] && [ -d "${RUNTIME_DIR}" ]; then
+    pcic_listing_args=(--listing-out "${RUNTIME_DIR}/review_runs_listing.json")
+  fi
+  if [ -f "${ORCH_SCRIPTS_ROOT}/ci_cancelled_rerun.py" ]; then
+    pcic_known="$(mktemp)"
+    jq -c '(.promote_cycle_infra_crash // {}) as $l
+      | {keys: ([($l.runs // [])[]? | select(type == "object") | "\(.run_id):\(.attempt)"] + [($l.checked // [])[]? | select(type == "string")]),
+         pr_issue: (($l.pr_issue // {}) | if type == "object" then . else {} end)}' "${STATE_FILE}" > "${pcic_known}" 2>/dev/null \
+      || printf '{}' > "${pcic_known}"
+    pcic_scan="$(REVIEW_RUNNER_LOST_DEFAULT_BRANCH="${pcic_default_branch}" PYTHONDONTWRITEBYTECODE=1 \
+      timeout 240 python3 "${ORCH_SCRIPTS_ROOT}/ci_cancelled_rerun.py" infra-crash-scan --repo "${GITHUB_REPOSITORY}" \
+      --since "${pcic_since}" --issues "${pcic_issues}" --final-pr "${pcic_final_pr}" --known-file "${pcic_known}" \
+      "${pcic_listing_args[@]}" 2>/dev/null | tail -n 1)" || pcic_scan_rc=$?
+    rm -f "${pcic_known}"
+    pcic_outcome="$(printf '%s' "${pcic_scan}" | jq -r 'if type == "object" and (.outcome | type) == "string" then .outcome else "error" end' 2>/dev/null || echo error)"
+    case "${pcic_outcome}" in ok|listing_unavailable|invalid_args|error) ;; *) pcic_outcome="error" ;; esac
+    [ "${pcic_scan_rc}" -eq 0 ] || pcic_outcome="error"
+  fi
+  local pcic_new=0 pcic_checked=0 pcic_before pcic_after
+  if [ "${pcic_outcome}" = "ok" ]; then
+    pcic_before="$(jq -c '.promote_cycle_infra_crash // {}' "${STATE_FILE}" 2>/dev/null || echo '{}')"
+    if jq --argjson scan "${pcic_scan}" '
+      def dedupe: . as $a | [range(0; length) as $i | select(($a[:$i] | index([$a[$i]])) == null) | $a[$i]];
+      (.promote_cycle_infra_crash // {} | if type == "object" then . else {} end) as $l
+      | ([($l.runs // [])[]? | select(type == "object")]) as $old
+      | ([$old[] | "\(.run_id):\(.attempt)"]) as $oldkeys
+      | ([($scan.crashes // [])[]?
+          | select(type == "object" and (.run_id | type) == "number" and (.attempt | type) == "number"
+              and (.kind == "runner_lost" or .kind == "memory_limit")
+              and ((.created_at // "") | type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")))
+          | select(("\(.run_id):\(.attempt)") as $k | ($oldkeys | index([$k])) == null)
+          | {run_id, attempt, kind, created_at,
+             pr: (if (.pr | type) == "number" then .pr else null end),
+             issue: (if (.issue | type) == "number" then .issue else null end),
+             wrapper: (if (.wrapper == "ai-review.yml" or .wrapper == "internal-review.yml") then .wrapper else "" end)}]
+          | unique_by("\(.run_id):\(.attempt)")) as $new
+      | .promote_cycle_infra_crash = ($l + {
+          runs: (($old + $new) | .[-200:]),
+          checked: ((([($l.checked // [])[]? | select(type == "string")]
+              + [($scan.checked // [])[]? | select(type == "string" and test("^[0-9]{1,20}:[0-9]{1,4}$"))]) | dedupe) | .[-200:]),
+          pr_issue: ((($l.pr_issue // {}) | if type == "object" then . else {} end)
+              + (($scan.pr_issue // {}) | if type == "object" then with_entries(select((.key | test("^[0-9]{1,10}$")) and (.value | type) == "number")) else {} end))
+        })' "${STATE_FILE}" > "${STATE_FILE}.tmp" 2>/dev/null && mv "${STATE_FILE}.tmp" "${STATE_FILE}"; then
+      pcic_after="$(jq -c '.promote_cycle_infra_crash // {}' "${STATE_FILE}" 2>/dev/null || echo '{}')"
+      pcic_new=$(( $(printf '%s' "${pcic_after}" | jq -r '(.runs // []) | length' 2>/dev/null || echo 0) - $(printf '%s' "${pcic_before}" | jq -r '(.runs // []) | length' 2>/dev/null || echo 0) ))
+      [ "${pcic_new}" -ge 0 ] || pcic_new=0
+      pcic_checked="$(printf '%s' "${pcic_scan}" | jq -r '(.checked // []) | length' 2>/dev/null || echo 0)"
+      if [ "${pcic_after}" != "${pcic_before}" ]; then
+        post_state_comment || true
+      fi
+    else
+      rm -f "${STATE_FILE}.tmp" 2>/dev/null || true
+      pcic_outcome="error"
+    fi
+  fi
+  echo "PROMOTE_CYCLE_INFRA_CRASH_SCAN tracking_issue=${TRACKING_NUM} outcome=${pcic_outcome} new_crashes=${pcic_new} checked=${pcic_checked}"
+
+  local pcic_count
+  pcic_count="$(jq -r --arg since "${pcic_since}" '[(.promote_cycle_infra_crash.runs // [])[]? | select(type == "object" and ((.created_at // "") | type == "string") and (.created_at // "") >= $since)] | length' "${STATE_FILE}" 2>/dev/null || echo 0)"
+  [[ "${pcic_count}" =~ ^[0-9]+$ ]] || pcic_count=0
+  echo "PROMOTE_CYCLE_INFRA_CRASH_COUNT tracking_issue=${TRACKING_NUM} crashes=${pcic_count} limit=${pcic_limit}"
+  [ "${pcic_count}" -ge "${pcic_limit}" ] || return 0
+
+  # main must be ahead of the candidate (owner decision Q1 A: the proxy for
+  # "main carries a fix"). One ref GET plus one compare GET, only at the limit.
+  local pcic_main_sha="" pcic_status="" pcic_main_branch="${DEFAULT_BRANCH_TRACKING:-}"
+  if [ -z "${pcic_main_branch}" ]; then
+    pcic_main_branch="$(_orch_poll_default_branch_or_live "main" 2>/dev/null || true)"
+  fi
+  [[ "${pcic_main_branch}" =~ ^[A-Za-z0-9._/-]+$ ]] || pcic_main_branch="main"
+  pcic_main_sha="$(gh_retry _safe_gh_jq "repos/${GITHUB_REPOSITORY}/git/ref/heads/${pcic_main_branch}" --jq '.object.sha // empty' 2>/dev/null)" || pcic_main_sha=""
+  if ! [[ "${pcic_main_sha}" =~ ^[0-9a-f]{40}$ ]]; then
+    echo "PROMOTE_CYCLE_PIN_RELEASE_SKIPPED reason=compare_unavailable tracking_issue=${TRACKING_NUM} crashes=${pcic_count} candidate=${pcic_candidate}"
+    return 0
+  fi
+  if [ "${pcic_main_sha}" = "${pcic_candidate}" ]; then
+    pcic_status="identical"
+  else
+    pcic_status="$(gh_retry _safe_gh_jq "repos/${GITHUB_REPOSITORY}/compare/${pcic_candidate}...${pcic_main_sha}" --jq '.status // empty' 2>/dev/null)" || pcic_status=""
+  fi
+  case "${pcic_status}" in
+    ahead) ;;
+    identical)
+      echo "PROMOTE_CYCLE_PIN_RELEASE_SKIPPED reason=no_newer_main tracking_issue=${TRACKING_NUM} crashes=${pcic_count} candidate=${pcic_candidate} main=${pcic_main_sha}"
+      return 0
+      ;;
+    behind|diverged)
+      echo "PROMOTE_CYCLE_PIN_RELEASE_SKIPPED reason=main_not_ahead tracking_issue=${TRACKING_NUM} crashes=${pcic_count} candidate=${pcic_candidate} main=${pcic_main_sha} status=${pcic_status}"
+      return 0
+      ;;
+    *)
+      echo "PROMOTE_CYCLE_PIN_RELEASE_SKIPPED reason=compare_unavailable tracking_issue=${TRACKING_NUM} crashes=${pcic_count} candidate=${pcic_candidate} main=${pcic_main_sha}"
+      return 0
+      ;;
+  esac
+
+  local pcic_freeze_out pcic_freeze_outcome
+  pcic_freeze_out="$(comprehensive_release_cycle_freeze true)" || true
+  [ -z "${pcic_freeze_out}" ] || printf '%s\n' "${pcic_freeze_out}"
+  pcic_freeze_outcome="$(printf '%s\n' "${pcic_freeze_out}" | sed -n 's/^COMPREHENSIVE_PROMOTION_PIN_RELEASED .* tag=\([a-z_]*\)$/\1/p' | tail -n 1)"
+  case "${pcic_freeze_outcome}" in
+    deleted|absent) ;;
+    *)
+      # No marker and no state: the next tick retries the DELETE.
+      echo "PROMOTE_CYCLE_PIN_RELEASE_SKIPPED reason=delete_failed tracking_issue=${TRACKING_NUM} crashes=${pcic_count} candidate=${pcic_candidate} main=${pcic_main_sha}"
+      return 0
+      ;;
+  esac
+  local pcic_now pcic_runs_md
+  pcic_now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  if jq --arg now "${pcic_now}" --arg cand "${pcic_candidate}" --arg main "${pcic_main_sha}" --arg since "${pcic_since}" \
+    '.promote_cycle_infra_crash = ((.promote_cycle_infra_crash // {}) + {tripped: true, tripped_at: $now, candidate: $cand, main: $main,
+      run_ids: [(.promote_cycle_infra_crash.runs // [])[]? | select(type == "object" and (.created_at // "") >= $since) | .run_id]})' \
+    "${STATE_FILE}" > "${STATE_FILE}.tmp" 2>/dev/null && mv "${STATE_FILE}.tmp" "${STATE_FILE}"; then
+    post_state_comment || true
+  else
+    rm -f "${STATE_FILE}.tmp" 2>/dev/null || true
+  fi
+  pcic_runs_md="$(jq -r --arg since "${pcic_since}" '[(.promote_cycle_infra_crash.runs // [])[]? | select(type == "object" and (.created_at // "") >= $since)]
+    | .[] | "- run \(.run_id) attempt \(.attempt): \(.kind)" + (if (.pr | type) == "number" then " (PR #\(.pr))" else "" end)' "${STATE_FILE}" 2>/dev/null || true)"
+  post_tracking_comment "${PROMOTE_CYCLE_INFRA_CRASH_MARKER}
+## ⚠️ Pin released early
+
+${pcic_count} review or final-CI run(s) of this cycle's own PRs died from runner infrastructure loss since the freeze (limit \`PROMOTE_CYCLE_INFRA_CRASH_LIMIT=${pcic_limit}\`), and \`${pcic_main_branch}\` (\`${pcic_main_sha}\`) is ahead of the pinned candidate \`${pcic_candidate}\`:
+
+${pcic_runs_md}
+
+The \`promote-cycle-frozen\` tag was released, so \`promote-candidate\` follows \`${pcic_main_branch}\` again on the follower's next run. The candidate \`${pcic_candidate:0:7}\` will not be promoted; the remaining wave work still finishes and the next promote cycle pins a fresh candidate." || true
+  echo "PROMOTE_CYCLE_PIN_RELEASED reason=infra_crash_limit crashes=${pcic_count} candidate=${pcic_candidate} main=${pcic_main_sha} tracking_issue=${TRACKING_NUM}"
+  tg_notify "Project #${TRACKING_NUM}: promote-cycle pin released early after ${pcic_count} infrastructure crashes; candidate ${pcic_candidate:0:7} will not be promoted, promote-candidate follows main (${pcic_main_sha:0:7})." "WARNING" || true
+  return 0
+}
+
+# promote_cycle_infra_crash_fold_final_ci <final_pr> (issue #10711)
+# Folds the final-CI runs _final_pr_red_check_classify found killed by a runner
+# shutdown (it runs in a subshell and appends their ids to
+# ${RUNTIME_DIR}/final_red_shutdown_runs.txt) into the escape's crash ledger as
+# kind final_ci_runner_lost, only for a pinned ai:comprehensive-test-pending
+# cycle. classify-run reads attempt 1, so the key is <run_id>:1; created_at is
+# the time of this poll (the run read carries no creation time, and the final
+# PR's CI runs after the freeze). No API call; one state write only when the
+# ledger changed. Fail-open.
+promote_cycle_infra_crash_fold_final_ci() {
+  local pcf_pr="${1:-}" pcf_file pcf_ids pcf_ids_json pcf_before pcf_after pcf_now
+  [ -n "${RUNTIME_DIR:-}" ] || return 0
+  pcf_file="${RUNTIME_DIR}/final_red_shutdown_runs.txt"
+  [ -f "${pcf_file}" ] || return 0
+  pcf_ids="$(grep -E '^[1-9][0-9]{0,19}$' "${pcf_file}" 2>/dev/null | sort -u || true)"
+  rm -f "${pcf_file}"
+  [ -n "${pcf_ids}" ] || return 0
+  [[ "${pcf_pr}" =~ ^[1-9][0-9]{0,9}$ ]] || return 0
+  has_label "${TRACKING_LABELS:-[]}" "ai:comprehensive-test-pending" || return 0
+  [ -n "${STATE_FILE:-}" ] && [ -f "${STATE_FILE}" ] || return 0
+  [ "$(comprehensive_cycle_metadata_json "${COMMENTS:-[]}" | jq -r 'if .pinned == true and .untrusted_marker != true then "yes" else "no" end' 2>/dev/null || echo no)" = "yes" ] || return 0
+  pcf_ids_json="$(printf '%s\n' "${pcf_ids}" | jq -R 'tonumber? // empty' 2>/dev/null | jq -sc '.' 2>/dev/null || echo '[]')"
+  pcf_now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  pcf_before="$(jq -c '.promote_cycle_infra_crash // {}' "${STATE_FILE}" 2>/dev/null || echo '{}')"
+  if jq --argjson ids "${pcf_ids_json}" --argjson pr "${pcf_pr}" --arg now "${pcf_now}" '
+    (.promote_cycle_infra_crash // {} | if type == "object" then . else {} end) as $l
+    | ([($l.runs // [])[]? | select(type == "object")]) as $old
+    | ([$old[] | "\(.run_id):\(.attempt)"]) as $k
+    | .promote_cycle_infra_crash = ($l + {runs: (($old + [$ids[] | select(("\(.):1") as $x | ($k | index([$x])) == null)
+        | {run_id: ., attempt: 1, pr: $pr, issue: null, kind: "final_ci_runner_lost", created_at: $now, wrapper: "ci.yml"}]) | .[-200:])})' \
+    "${STATE_FILE}" > "${STATE_FILE}.tmp" 2>/dev/null && mv "${STATE_FILE}.tmp" "${STATE_FILE}"; then
+    pcf_after="$(jq -c '.promote_cycle_infra_crash // {}' "${STATE_FILE}" 2>/dev/null || echo '{}')"
+    if [ "${pcf_after}" != "${pcf_before}" ]; then
+      echo "PROMOTE_CYCLE_INFRA_CRASH_SCAN tracking_issue=${TRACKING_NUM} outcome=final_ci_folded runs=$(printf '%s' "${pcf_ids_json}" | jq -r 'map(tostring) | join(",")' 2>/dev/null || echo none)"
+      post_state_comment || true
+    fi
+  else
+    rm -f "${STATE_FILE}.tmp" 2>/dev/null || true
+  fi
+  return 0
+}
+
 # comprehensive_promotion_gate_before_final_merge <final_pr>
 #
 # The VERIFYING run's ready-to-merge point is where the promote cycle
@@ -18388,6 +18720,13 @@ This verifying run's marker comment lacks \`apply-analysis-promote-sha\` / \`app
         if [ "$(printf '%s' "${PROMOTE_CYCLE_PIN_ENABLED}" | tr '[:upper:]' '[:lower:]')" = "false" ]; then
           pin_release_detail="pin_disabled"
           pin_branch_tip=""
+        elif [ "$(jq -r '.promote_cycle_infra_crash.tripped // false' "${STATE_FILE}" 2>/dev/null || echo false)" = "true" ] \
+          || promote_cycle_infra_crash_marker_present "${COMMENTS:-[]}"; then
+          # Issue #10711: the crash-count escape ended this cycle's pin early,
+          # so reviews no longer ran the candidate. Never promote it, even if
+          # the tag and branch hold promote_sha again (a hand-made tag).
+          pin_release_detail="infra_crash_escape"
+          pin_branch_tip=""
         else
           set +e
           pin_tag_commit="$(comprehensive_stable_tag_commit promote-cycle-frozen)"
@@ -18420,9 +18759,12 @@ This verifying run's marker comment lacks \`apply-analysis-promote-sha\` / \`app
             "${STATE_FILE}" > "${STATE_FILE}.tmp" && mv "${STATE_FILE}.tmp" "${STATE_FILE}"
           post_state_comment || true
           echo "COMPREHENSIVE_PROMOTION_PIN_RELEASED tracking_issue=${TRACKING_NUM} promote_sha=${promote_sha} branch_tip=${pin_branch_tip:-none}${pin_release_detail:+ detail=${pin_release_detail}}"
+          echo "PROMOTE_CYCLE_PROMOTION_SKIPPED reason=pin_released tracking_issue=${TRACKING_NUM} promote_sha=${promote_sha}${pin_release_detail:+ detail=${pin_release_detail}}"
           local pin_release_why="The \`promote-cycle-frozen\` tag or the \`promote-candidate\` branch no longer holds the pinned candidate \`${promote_sha:0:7}\` (branch tip \`${pin_branch_tip:0:7}\`)."
           if [ "${pin_release_detail}" = "pin_disabled" ]; then
             pin_release_why="\`PROMOTE_CYCLE_PIN_ENABLED\` is \`false\`, which abandons the promotion of a pinned cycle."
+          elif [ "${pin_release_detail}" = "infra_crash_escape" ]; then
+            pin_release_why="The crash-count escape (\`PROMOTE_CYCLE_INFRA_CRASH_LIMIT\`) released this cycle's pin early after repeated runner infrastructure crashes, so reviews no longer ran the candidate \`${promote_sha:0:7}\`."
           fi
           post_tracking_comment "## ⏸️ Promotion abandoned
 
@@ -32877,10 +33219,18 @@ run_review_runner_lost_rerun() {
   if [ "${_REVIEW_RUN_DEFAULT_BRANCH_STATE:-}" = "ok" ]; then
     _rrl_default_branch="${_REVIEW_RUN_DEFAULT_BRANCH:-}"
   fi
+  # Issue #10711: reuse the review-wrapper listing promote_cycle_infra_crash_escape
+  # read earlier in this tick (the helper checks its age, cutoff and shape and
+  # lists as before when it cannot use it).
+  local _rrl_listing_file=""
+  if [ -n "${RUNTIME_DIR:-}" ] && [ -f "${RUNTIME_DIR}/review_runs_listing.json" ]; then
+    _rrl_listing_file="${RUNTIME_DIR}/review_runs_listing.json"
+  fi
   local _rrl_rc=0
   REVIEW_RUNNER_LOST_RERUN_ENABLED="${_rrl_switch}" PYTHONDONTWRITEBYTECODE=1 \
     REVIEW_RUNNER_LOST_SKIP_PRS_FILE="${_CONFLICT_DISPATCH_TRACKER:-}" \
     REVIEW_RUNNER_LOST_DEFAULT_BRANCH="${_rrl_default_branch}" \
+    REVIEW_RUNNER_LOST_LISTING_FILE="${_rrl_listing_file}" \
     timeout 300 python3 scripts/ci_cancelled_rerun.py review-runner-lost --repo "${GITHUB_REPOSITORY}" || _rrl_rc=$?
   if [ "${_rrl_rc}" -ne 0 ]; then
     echo "REVIEW_RUNNER_LOST_RERUN pr=none head=none run=none outcome=skipped reason=error rc=${_rrl_rc}"
@@ -37444,6 +37794,10 @@ for ((tidx=0; tidx<COUNT; tidx++)); do
   # Empty (not '{}') keeps validation_history_run_info_json's lazy fetch.
   LAST_VAL_RUN_INFO=''
   INTEGRATION_BRANCH_TRACKING="$(jq -r '.integration_branch // ""' "${STATE_FILE}")"
+  # Issue #10711: crash-count escape for a pinned promote cycle (no-op unless
+  # this tracking issue is a pinned ai:comprehensive-test-pending cycle). Runs
+  # before any status branch, since several of them end the iteration early.
+  promote_cycle_infra_crash_escape || true
   if [ "${PROJECT_STATUS}" = "failed" ]; then
     integration_failure_recovery_rc=0
     recover_failed_integration_if_mergeable || integration_failure_recovery_rc=$?
