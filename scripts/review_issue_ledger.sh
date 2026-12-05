@@ -2280,7 +2280,11 @@ for issue_id in "${!CURRENT_PRESENT[@]}"; do
 	# hold carry the change, so no follow-up issue is opened. Consumer repos
 	# (no template twin, no parity test), earlier note branches, sticky
 	# unreachable entries, CI-exempt blocks and security findings are
-	# unaffected.
+	# unaffected. Known limitation (same as #10438/#10680): the notes TSV is
+	# not in the partial-resume snapshot and
+	# _review_unreachable_rebuild_from_ledger (scripts/review_apply_fixes.sh)
+	# rebuilds only STATUS: unreachable rows, so a same-head partial resume
+	# drops this note from the editor summary.
 	if [ "${REVIEW_UNREACHABLE_ACTIVE}" = "1" ] && [ "${REVIEW_UNREACHABLE_PAIRED_LIVE_COPY_ACTIVE}" = "1" ] \
 		&& [ "${IS_WORKFLOW_SOURCE_REPO:-false}" = "true" ] \
 		&& [ "${no_change_site_note}" = "0" ] && [ "${nonactionable_note}" = "0" ] && [ "${status}" != "unreachable" ] \
