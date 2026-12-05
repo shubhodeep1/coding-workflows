@@ -30,6 +30,9 @@ name: AI Orchestrate Poller (Reusable)
         required: false
 
 env:
+  # Gate operator steps (issue #10717): plan holds and the final-merge
+  # exhaustion record an approve-/merge-<n> entry on the operator-step tracker.
+  GATE_OPERATOR_STEP_ENABLED: ${{ vars.GATE_OPERATOR_STEP_ENABLED || 'true' }}
   # Claude capacity wait (issue #7370): a capacity fallback waits for the
   # hourly capacity-resume pass instead of running codex/OpenCode. Off for the
   # `core` install profile, which has no orchestrate-poll wrapper to resume

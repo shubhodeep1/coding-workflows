@@ -1943,3 +1943,119 @@ def test_operator_step_done_cli_prints_json(fake: FakeGitHub, capsys: pytest.Cap
 	captured = capsys.readouterr()
 	assert json.loads(captured.out)["outcome"] == "done"
 	assert f"OPERATOR_STEP_DONE key=claude-live-copy-pr-7 outcome=done head={PR_HEAD[:12]} reason=claude_live_copy_premerge_cleared" in captured.err
+
+
+# --- item_resolved rule for gate entries (issue #10717) -----------------------
+
+GATE_STEP = {"title": "Approve the plan on #31", "instructions": "Review the plan on #31 and reply `/approved`."}
+
+
+def _gate_item(fake: FakeGitHub, number: int, labels: list[str], state: str = "open") -> None:
+	item = {"number": number, "body": "an issue", "user": {"login": "someone"}, "labels": [{"name": name} for name in labels]}
+	if state == "closed":
+		fake.closed_issues[number] = item
+	else:
+		fake.issues.append(item)
+
+
+def _item_reads(fake: FakeGitHub, numbers: set[int]) -> list[list[str]]:
+	return [args for args in fake.calls if len(args) == 2 and args[0] == "api"
+		and args[1] in {f"repos/{REPO}/issues/{n}" for n in numbers}]
+
+
+def test_operator_step_daily_tick_item_resolved_ticks_closed_and_ungated_items(
+		daily: FakeGitHub, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+	repo, _, stable, _ = _git_repo(tmp_path)
+	number = _tracker(daily)
+	_entry_comment(daily, number, 10, writer.render_entry("approve-31", "Plan hold on #31", [GATE_STEP]))
+	_entry_comment(daily, number, 11, writer.render_entry("merge-32", "Manual merge of PR #32", [GATE_STEP]))
+	_gate_item(daily, 31, [], state="closed")
+	_gate_item(daily, 32, ["ai:done", "bug"])
+	result = writer.tick(REPO, stable, str(repo), BOT, observable=True)
+	assert result["ticked"] == ["approve-31", "merge-32"] and result["skipped"] == {}
+	assert result["observed"] == [
+		{"key": "approve-31", "reasons": ["item_resolved"]},
+		{"key": "merge-32", "reasons": ["item_resolved"]},
+	]
+	assert len(_item_reads(daily, {31, 32})) == 2
+	ticked = next(c["body"] for c in daily.comments[number] if c["id"] > 11 and "key=approve-31" in c["body"].split("\n", 1)[0])
+	assert ticked.split("\n")[-1] == ("Done: " + writer.OBSERVABLE_REASON_TEXT["item_resolved"]
+		+ "; ticked by the daily operator-step tick.")
+	err = capsys.readouterr().err
+	assert "OPERATOR_STEP_TICK key=approve-31 outcome=ticked reason=item_resolved" in err
+	assert "OPERATOR_STEP_TICK key=merge-32 outcome=ticked reason=item_resolved" in err
+	assert result["closed"] is True
+
+
+@pytest.mark.parametrize("label", ["ai:scope-blocked", "ai:destructive-blocked", "ai:awaiting-approval",
+	"ai:review-blocked", "ai:blocked", "ai:needs-human"])
+def test_operator_step_daily_tick_item_resolved_leaves_a_gated_item(
+		daily: FakeGitHub, tmp_path: Path, capsys: pytest.CaptureFixture[str], label: str) -> None:
+	repo, _, stable, _ = _git_repo(tmp_path)
+	number = _tracker(daily)
+	_entry_comment(daily, number, 10, writer.render_entry("merge-41", "Manual merge of PR #41", [GATE_STEP]))
+	_gate_item(daily, 41, ["bug", label])
+	result = writer.tick(REPO, stable, str(repo), BOT, observable=True)
+	assert result["ticked"] == [] and result["skipped"] == {"not_met": 1} and result["closed"] is False
+	assert _posts(daily, number) == []
+	assert "OPERATOR_STEP_TICK key=merge-41 outcome=not_met reason=item_resolved" in capsys.readouterr().err
+
+
+def test_operator_step_daily_tick_item_resolved_read_failure_is_check_failed(
+		daily: FakeGitHub, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+	repo, _, stable, _ = _git_repo(tmp_path)
+	number = _tracker(daily)
+	_entry_comment(daily, number, 10, writer.render_entry("approve-51", "Scope guard on #51", [GATE_STEP]))
+
+	def failing(args: list[str], *, allow_existing_label: bool = False) -> str:
+		if args == ["api", f"repos/{REPO}/issues/51"]:
+			daily.calls.append(args)
+			raise writer.ApiError("issue read failed: HTTP 502")
+		return daily(args, allow_existing_label=allow_existing_label)
+
+	monkeypatch.setattr(writer, "_gh", failing)
+	result = writer.tick(REPO, stable, str(repo), BOT, observable=True)
+	assert result["ticked"] == [] and result["skipped"] == {"check_failed": 1} and result["closed"] is False
+	assert "OPERATOR_STEP_TICK key=approve-51 outcome=check_failed reason=item_resolved" in capsys.readouterr().err
+
+
+def test_operator_step_daily_tick_item_resolved_caps_reads(daily: FakeGitHub, tmp_path: Path,
+		capsys: pytest.CaptureFixture[str]) -> None:
+	repo, _, stable, _ = _git_repo(tmp_path)
+	number = _tracker(daily)
+	items = list(range(101, 112))
+	for offset, item in enumerate(items):
+		_entry_comment(daily, number, 10 + offset, writer.render_entry(f"approve-{item}", f"Plan hold on #{item}", [GATE_STEP]))
+		_gate_item(daily, item, ["ai:awaiting-approval"])
+	result = writer.tick(REPO, stable, str(repo), BOT, observable=True)
+	assert len(_item_reads(daily, set(items))) == writer.MAX_ITEM_RESOLVED_READS == 10
+	assert result["skipped"] == {"not_met": 10, "deferred": 1} and result["ticked"] == []
+	assert "outcome=deferred reason=item_resolved" in capsys.readouterr().err
+
+
+def test_operator_step_daily_tick_item_resolved_only_for_gate_keys(daily: FakeGitHub, tmp_path: Path) -> None:
+	repo, base, stable, _ = _git_repo(tmp_path)
+	number = _tracker(daily)
+	# Not a gate key: the step classifier still decides (a human step stays open).
+	_entry_comment(daily, number, 10, writer.render_entry("unblock-61", "human", [HUMAN_STEP]))
+	# A sourced pr- entry keeps the promote cycle's ancestor path.
+	_entry_comment(daily, number, 11, writer.render_entry("pr-5", "sourced", STEPS, base))
+	result = writer.tick(REPO, stable, str(repo), BOT, observable=True)
+	assert result["ticked"] == ["pr-5"] and result["skipped"] == {"unrecognised": 1}
+	assert _item_reads(daily, {61, 5}) == []
+	# The promote cycle (no --observable) leaves a gate entry as no_source_sha, no reads.
+	_entry_comment(daily, number, 12, writer.render_entry("approve-62", "Plan hold on #62", [GATE_STEP]))
+	daily.calls.clear()
+	plain = writer.tick(REPO, stable, str(repo), BOT)
+	assert plain["skipped"].get("no_source_sha") == 2 and _item_reads(daily, {62}) == []
+
+
+def test_operator_step_upsert_reports_posted(fake: FakeGitHub) -> None:
+	number = _tracker(fake)
+	first = writer.upsert(REPO, "approve-71", "Plan hold on #71", [GATE_STEP])
+	assert first["posted"] is True and first["issue"] == number
+	assert len(_posts(fake, number)) == 1
+	# Same content again: a no-op (no second post), reported as posted=false.
+	second = writer.upsert(REPO, "approve-71", "Plan hold on #71", [GATE_STEP])
+	assert second["posted"] is False and len(_posts(fake, number)) == 1
+	assert {k: v for k, v in second.items() if k != "posted"} == {k: v for k, v in first.items() if k != "posted"}

@@ -3525,6 +3525,8 @@ jobs:
           AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
           AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           ALLOW_WORKFLOW_EDITS: ${{ vars.ALLOW_WORKFLOW_EDITS || 'true' }}
+          # #10717: a new automation-path hold records an approve-<issue> operator step.
+          GATE_OPERATOR_STEP_ENABLED: ${{ vars.GATE_OPERATOR_STEP_ENABLED || 'true' }}
           HEAL_PLAN_GRANT_BODY_EDIT_FIX_ENABLED: ${{ vars.HEAL_PLAN_GRANT_BODY_EDIT_FIX_ENABLED || '' }}
           ALERT_MSG_LEVEL: ${{ env.ALERT_MSG_LEVEL || vars.ALERT_MSG_LEVEL || 'WARNING' }}
           TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}
@@ -3667,6 +3669,15 @@ jobs:
             if ! gh_retry gh api "repos/${PLAN_STEP_REPO}/issues/${ISSUE_NUMBER}/comments" -f body="${hold_body}" >/dev/null 2>&1; then
               echo "::warning::Could not post the automation-path hold comment for issue #${ISSUE_NUMBER}."
             fi
+            # Issue #10717: after the duplicate check, so a re-evaluated hold
+            # makes no extra call; record the approval as an operator step.
+            # Subshell + || true: fail-open, and label_helpers.sh cannot
+            # replace this step's functions.
+            local gate_op_instructions=""
+            gate_op_instructions="$(printf 'Review the plan on #%s and reply `/approved`, or grant the paths in `files_touched`.' "${ISSUE_NUMBER}")" || gate_op_instructions=""
+            ( source "${SUPPORT_SCRIPTS_DIR:-scripts}/label_helpers.sh" >/dev/null 2>&1 \
+              && gate_operator_step_upsert "${PLAN_STEP_REPO}" "approve-${ISSUE_NUMBER}" \
+                "Plan hold on #${ISSUE_NUMBER}" "Approve the plan on #${ISSUE_NUMBER}" "${gate_op_instructions}" ) || true
             if [ -f "${SUPPORT_SCRIPTS_DIR:-scripts}/tg_helpers.sh" ]; then
               # shellcheck disable=SC1091
               source "${SUPPORT_SCRIPTS_DIR:-scripts}/tg_helpers.sh" >/dev/null 2>&1 || true

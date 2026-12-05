@@ -38,6 +38,16 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "review_autofix.yml"
 COMMENT_SCRIPT = REPO_ROOT / "scripts" / "review_autofix_step_post_review_blocked_comment.sh"
 TG_HELPERS = REPO_ROOT / "scripts" / "tg_helpers.sh"
+LABEL_HELPERS = REPO_ROOT / "scripts" / "label_helpers.sh"
+# Issue #10717: stub operator-step writer; records its argv, exits OPERATOR_WRITER_RC.
+OPERATOR_WRITER_STUB = r'''
+import json, os, sys
+with open(os.environ["OPERATOR_LOG"], "a", encoding="utf-8") as handle:
+	handle.write(json.dumps(sys.argv[1:]) + "\n")
+rc = int(os.environ.get("OPERATOR_WRITER_RC", "0"))
+print(json.dumps({"error": "boom"} if rc else {"issue": 3, "posted": True}))
+sys.exit(rc)
+'''
 
 HEAD_A = "a" * 40
 HEAD_B = "b" * 40
@@ -151,9 +161,13 @@ def _run_comment_script(
 	comments: list[dict] | None = None,
 	curl_fail: bool = False,
 	with_tg_helpers: bool = True,
+	operator_writer_rc: int | None = None,
 ) -> dict:
 	"""Source the comment step script with stubbed gh / curl_gh_api; return
-	the gh calls, the curl URLs, the step output and stdout/stderr."""
+	the gh calls, the curl URLs, the step output and stdout/stderr.
+
+	operator_writer_rc (issue #10717): when set, stage label_helpers.sh and a
+	stub operator_step_issue.py in the support bundle that exits with it."""
 	_require_jq()
 	comments = comments or []
 	with tempfile.TemporaryDirectory() as tmp:
@@ -166,6 +180,10 @@ def _run_comment_script(
 		(support / "gh_helpers.sh").write_text(GH_HELPERS_STUB, encoding="utf-8")
 		if with_tg_helpers:
 			shutil.copy(TG_HELPERS, support / "tg_helpers.sh")
+		operator_log = root / "operator.log"
+		if operator_writer_rc is not None:
+			shutil.copy(LABEL_HELPERS, support / "label_helpers.sh")
+			(support / "operator_step_issue.py").write_text(OPERATOR_WRITER_STUB, encoding="utf-8")
 		gh = bindir / "gh"
 		gh.write_text(GH_STUB, encoding="utf-8")
 		gh.chmod(0o755)
@@ -196,6 +214,8 @@ def _run_comment_script(
 			"AUTOFIX_FAILURE_HEAD_SHA": HEAD_A,
 			"JUDGE_SKIP_REASON": "",
 			"RB_JUDGE_STATUS": "failed",
+			"OPERATOR_LOG": str(operator_log),
+			"OPERATOR_WRITER_RC": str(operator_writer_rc or 0),
 		}
 		run_env.update(env)
 		# Call the gh stub through bash from a shell function, so the test
@@ -218,6 +238,7 @@ def _run_comment_script(
 			"output": output.read_text(encoding="utf-8"),
 			"stdout": result.stdout,
 			"stderr": result.stderr,
+			"operator_calls": operator_log.read_text(encoding="utf-8").splitlines() if operator_log.exists() else [],
 		}
 
 
@@ -784,6 +805,47 @@ def test_other_security_hold_reasons_unchanged():
 	for reason in ("audit_dispatched", "audit_pending", "audit_throttled", "awaiting_followups"):
 		sends, _ = _judge_alert(dict(SECURITY_HOLD_ENV, JUDGE_SKIP_REASON=f"security_hold_{reason}"))
 		assert sends == [], reason
+
+
+# --- manual-merge operator step (issue #10717) --------------------------------
+
+
+def test_auto_merge_disabled_records_merge_operator_step():
+	env = {"RB_JUDGE_STATUS": "ok", "JUDGE_SKIP_REASON": "auto_merge_disabled", "AUTOFIX_ITERATION": "2"}
+	out = _run_comment_script(env, operator_writer_rc=0)
+	assert len(out["operator_calls"]) == 1
+	argv = json.loads(out["operator_calls"][0])
+	assert argv[:5] == ["upsert", "--repo", "o/r", "--key", "merge-7"]
+	assert argv[argv.index("--source") + 1] == "Manual merge of PR #7"
+	assert "GATE_OPERATOR_STEP key=merge-7 outcome=written" in out["stderr"]
+	assert len(out["label_posts"]) == 1 and "ai:needs-human" in out["label_posts"][0]
+	assert "UNBLOCK_HANDOVER pr=7 stop=rb_judge reason=auto_merge_disabled outcome=labelled" in out["stdout"]
+
+
+def test_auto_merge_disabled_writer_failure_keeps_step_behaviour():
+	env = {"RB_JUDGE_STATUS": "ok", "JUDGE_SKIP_REASON": "auto_merge_disabled", "AUTOFIX_ITERATION": "2"}
+	# _run_comment_script asserts the sourced step still exits 0.
+	out = _run_comment_script(env, operator_writer_rc=2)
+	assert len(out["operator_calls"]) == 1
+	assert "GATE_OPERATOR_STEP key=merge-7 outcome=failed reason=upsert_rc_2" in out["stderr"]
+	assert len(out["comment_posts"]) == 1 and len(out["label_posts"]) == 1
+	assert "UNBLOCK_HANDOVER pr=7 stop=rb_judge reason=auto_merge_disabled outcome=labelled" in out["stdout"]
+
+
+def test_auto_merge_disabled_without_writer_logs_helper_missing():
+	env = {"RB_JUDGE_STATUS": "ok", "JUDGE_SKIP_REASON": "auto_merge_disabled", "AUTOFIX_ITERATION": "2"}
+	out = _run_comment_script(env)
+	assert out["operator_calls"] == []
+	assert "GATE_OPERATOR_STEP key=merge-7 outcome=failed reason=helper_missing" in out["stderr"]
+	assert len(out["label_posts"]) == 1
+
+
+def test_other_handover_reasons_record_no_operator_step():
+	for reason in ("llm_failed", "missing_followup_details", "merged_pr_unsafe_action"):
+		out = _run_comment_script({"RB_JUDGE_STATUS": "ok", "JUDGE_SKIP_REASON": reason, "AUTOFIX_ITERATION": "2"},
+			operator_writer_rc=0)
+		assert out["operator_calls"] == [], reason
+		assert "GATE_OPERATOR_STEP" not in out["stderr"], reason
 
 
 if __name__ == "__main__":

@@ -93,6 +93,14 @@ observe and every condition holds:
   (OBSERVABLE_CREDENTIAL_PROOF_WORKFLOWS: `security-audit.yml` proves
   OPENROUTER_API_KEY only) has a successful run updated within
   OBSERVABLE_CREDENTIAL_MAX_AGE_DAYS days.
+- `item_resolved` (#10717): an entry whose key matches ITEM_RESOLVED_KEY_RE
+  (`approve-<n>` or `merge-<n>`, written by the safety-gate and manual-merge
+  sites through `gate_operator_step_upsert` in scripts/label_helpers.sh) is
+  judged by this rule alone, never by the step rules: one
+  `repos/OWNER/REPO/issues/<n>` read (works for PRs too); met when the item
+  is closed or carries none of ITEM_RESOLVED_GATE_LABELS. At most
+  MAX_ITEM_RESOLVED_READS item reads per run (`deferred`); a failed or
+  unreadable read is `check_failed`.
 
 A step that also names any other UPPER_SNAKE identifier or rotate, revoke,
 scope, expire or permission wording (or a secret/token/variable/setting-like
@@ -116,7 +124,8 @@ open reason=`. Kill switch `OPERATOR_STEP_DAILY_TICK_ENABLED` (default
 Observable tick API budget (CLAUDE.md section 14): the tick budget above, plus
 at most one repository read, len(OBSERVABLE_CREDENTIAL_WORKFLOWS) workflow-run
 reads and MAX_OBSERVABLE_PR_READS PR reads per run, each made only when a step
-needs it and cached for the run, plus the `resolve` close budget. The tracker
+needs it and cached for the run, plus at most MAX_ITEM_RESOLVED_READS item
+reads for `item_resolved` keys (#10717), plus the `resolve` close budget. The tracker
 listing and comment read carry no repository settings, runs or merge commits.
 
 Resolving released entries (stuck-states P10, Refs #8291):
@@ -181,7 +190,9 @@ and a PATCH only to reopen, after it posts an entry. The poller's
 tracking-issue listing and the dependency-wait GraphQL return neither this
 tracker nor its comments.
 
-Output is one JSON line: `issue`, `url`, `created`, `entries`. Exit 0 on
+Output is one JSON line: `issue`, `url`, `created`, `entries`, `posted`
+(true when this call posted the entry comment, false when the newest entry
+for the key already had the same content; #10717). Exit 0 on
 success, 1 on bad arguments, 2 when a GitHub call failed, 3 when `upsert`
 posted its entry but the open-tracker re-check after the post (or the reopen
 it triggered) failed (output `{"error": ..., "posted": true}`).
@@ -709,8 +720,10 @@ def upsert(repo: str, key: str, source: str, steps: list[dict], source_sha: str 
 			for entry_match in [ENTRY_RE.match(str(comment.get("body") or "").split("\n", 1)[0].strip())]
 			if entry_match
 		}
+		posted = False
 		if (matches[-1]["body"] if matches else legacy.get(key, "")).replace("\r\n", "\n").rstrip() != entry:
 			_gh(["api", f"repos/{repo}/issues/{number}/comments", "-f", f"body={entry}"])
+			posted = True
 			_reopen_tracker_after_post(repo, number)
 		# Never patch the oldest comment with a proposal from a stale listing:
 		# a later writer's higher-id comment would otherwise be lost.
@@ -719,6 +732,7 @@ def upsert(repo: str, key: str, source: str, steps: list[dict], source_sha: str 
 			"url": existing.get("html_url", ""),
 			"created": created_number == number,
 			"entries": len(set(legacy) | comment_keys | {key}),
+			"posted": posted,
 		}
 	raise ApiError(f"operator-step tracker did not converge after {MAX_UPSERT_ATTEMPTS} attempts")
 
@@ -825,7 +839,17 @@ def tick(repo: str, stable_sha: str, repo_dir: str = ".", trusted_login: str | N
 			outcome = "already_done"
 		elif not source_match:
 			outcome = "no_source_sha"
-			if observable and _unticked_step_blocks(body):
+			item_key_match = ITEM_RESOLVED_KEY_RE.match(key)
+			if observable and item_key_match and _unticked_step_blocks(body):
+				# #10717: gate entries are judged by the item rule only (no
+				# fall-through to the step classifier).
+				item_status = _check_item_resolved(repo, int(item_key_match.group(2)), observe_cache)
+				if item_status == "met":
+					observed = ("ticked", ["item_resolved"], OBSERVABLE_REASON_TEXT["item_resolved"])
+				else:
+					observed = (item_status, ["item_resolved"], "")
+				outcome = observed[0]
+			elif observable and _unticked_step_blocks(body):
 				observed = _observe_entry(repo, body, repo_dir, stable_sha, observe_cache)
 				outcome = observed[0]
 		else:
@@ -928,6 +952,19 @@ OBSERVABLE_CREDENTIAL_PROOF_WORKFLOWS = {
 }
 OBSERVABLE_CREDENTIAL_MAX_AGE_DAYS = 7
 MAX_OBSERVABLE_PR_READS = 10
+# item_resolved (#10717): keys written by gate_operator_step_upsert
+# (scripts/label_helpers.sh). ai:needs-human is included because the
+# manual-merge PR (auto_merge_disabled) carries only that label.
+ITEM_RESOLVED_KEY_RE = re.compile(r"^(approve|merge)-([1-9][0-9]{0,9})$")
+ITEM_RESOLVED_GATE_LABELS = (
+	"ai:scope-blocked",
+	"ai:destructive-blocked",
+	"ai:awaiting-approval",
+	"ai:review-blocked",
+	"ai:blocked",
+	"ai:needs-human",
+)
+MAX_ITEM_RESOLVED_READS = 10
 CONDITIONAL_STEP_RE = re.compile(
 	r"\bonly\s+(?:when|if)\b[^\n]{0,200}?\b(?:invoke[sd]?|invoking|runs?|running|uses?|using|calls?|calling)\b"
 	r"[^\n]{0,120}?(?:`[^`\n]+`|(?<![\w/])/[a-z][a-z0-9-]*)",
@@ -989,6 +1026,7 @@ OBSERVABLE_REASON_TEXT = {
 	"allow_auto_merge": "the repository allows auto-merge",
 	"credentials": "a pipeline workflow that needs the credential succeeded in the last "
 		f"{OBSERVABLE_CREDENTIAL_MAX_AGE_DAYS} days",
+	"item_resolved": "the item is closed or no longer carries a gate label",
 }
 
 
@@ -1107,6 +1145,35 @@ def _check_credentials(repo: str, cache: dict, names: tuple[str, ...] | None = N
 	if any(cache.get(f"runs:{workflow}") == "error" for workflow in proof_workflows):
 		return "check_failed"
 	return "not_met"
+
+
+def _check_item_resolved(repo: str, number: int, cache: dict) -> str:
+	"""met | not_met | check_failed | deferred for an approve-/merge-<n> entry (#10717).
+
+	One issues read per number (it serves PRs too), cached for the run; at most
+	MAX_ITEM_RESOLVED_READS reads per run. Fails closed on any read error.
+	"""
+	items = cache.setdefault("items", {})
+	if number not in items:
+		if len(items) >= MAX_ITEM_RESOLVED_READS:
+			return "deferred"
+		try:
+			items[number] = json.loads(_gh(["api", f"repos/{repo}/issues/{number}"]) or "{}")
+		except (ApiError, ValueError):
+			items[number] = None
+	item = items[number]
+	if not isinstance(item, dict):
+		return "check_failed"
+	if item.get("state") == "closed":
+		return "met"
+	labels = item.get("labels")
+	if not isinstance(labels, list):
+		return "check_failed"
+	names = {
+		str(label.get("name") or "") if isinstance(label, dict) else str(label)
+		for label in labels
+	}
+	return "not_met" if names & set(ITEM_RESOLVED_GATE_LABELS) else "met"
 
 
 def _check_stable_release(repo: str, numbers: list[int], repo_dir: str, stable_sha: str, cache: dict) -> str:

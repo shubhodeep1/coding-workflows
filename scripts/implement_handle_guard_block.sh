@@ -89,6 +89,44 @@ guard_rejection_marker()
 		"$((rejection_count > 100 ? 100 : rejection_count))" "$([ "${rejection_count}" -ge 100 ] && echo true || echo false)" "${rejection_paths}"
 }
 
+# Issue #10717 (issue/PR audit plan, Phase 5c): record the human step this
+# guard waits on as an `approve-<issue>` entry on the ai:operator-step
+# tracker, through gate_operator_step_upsert in label_helpers.sh. The helper
+# is loaded only from a trusted support copy (the pre-editor staged run dir,
+# then an absolute SUPPORT_SCRIPTS_DIR), never from the issue checkout's
+# scripts/, which holds agent-written files when a guard fires. It runs in a
+# subshell so label_helpers.sh (and the gh_helpers.sh it sources) cannot
+# replace this handler's functions, and it can never change the exit code.
+# Kill switch: GATE_OPERATOR_STEP_ENABLED=false (default true, in the helper).
+guard_block_operator_step()
+{
+	local gate_key="$1" gate_dir="" gate_candidate=""
+	for gate_candidate in "${IMPLEMENT_STAGED_SUPPORT_RUN_DIR:-}" "${SUPPORT_SCRIPTS_DIR:-}"; do
+		case "${gate_candidate}" in
+			/*) ;;
+			*) continue ;;
+		esac
+		[ "${gate_candidate%/}" != "${GITHUB_WORKSPACE:-/nonexistent}/scripts" ] || continue
+		if [ -f "${gate_candidate}/label_helpers.sh" ] && [ ! -L "${gate_candidate}/label_helpers.sh" ]; then
+			gate_dir="${gate_candidate%/}"
+			break
+		fi
+	done
+	if [ -z "${gate_dir}" ]; then
+		[[ "${gate_key}" =~ ^approve-[1-9][0-9]{0,9}$ ]] || gate_key="invalid"
+		echo "::warning::GATE_OPERATOR_STEP no trusted label_helpers.sh copy is staged; operator step ${gate_key} was not recorded." >&2
+		echo "GATE_OPERATOR_STEP key=${gate_key} outcome=failed reason=helper_missing" >&2
+		return 0
+	fi
+	(
+		SUPPORT_SCRIPTS_DIR="${gate_dir}"
+		# shellcheck disable=SC1091
+		source "${gate_dir}/label_helpers.sh" >/dev/null 2>&1 \
+			&& gate_operator_step_upsert "${GITHUB_REPOSITORY:-}" "$@"
+	) || true
+	return 0
+}
+
 # Staged-support branch. The commit helper could not safely restore or re-base
 # one or more support-ref copies onto the branch version, so halt this issue
 # rather than send the same deterministic conflict through generic re-issue.
@@ -351,6 +389,12 @@ if [ -n "${SVB_REASON:-}" ]; then
   else
     echo "::warning::TG_BOT_SECRET or TG_ADMIN_CHAT_ID unset; scope rejection was not sent to Telegram."
   fi
+  # Issue #10717: the scope comment is posted and the latch is set; record
+  # the human step on the operator-step tracker (fail-open).
+  guard_block_operator_step "approve-${ISSUE_NUMBER}" \
+    "Scope guard on #${ISSUE_NUMBER}" \
+    "Grant or approve the out-of-scope paths of #${ISSUE_NUMBER}" \
+    "${SCOPE_REDISPATCH_HINT}" || true
   # Preserve the non-zero exit — keep the job red and skip the
   # downstream push/PR steps, exactly like the destructive branch.
   exit 1
@@ -523,6 +567,13 @@ if [ -n "${TG_BOT_SECRET:-}" ] && [ -n "${TG_ADMIN_CHAT_ID:-}" ]; then
 else
   echo "::warning::TG_BOT_SECRET or TG_ADMIN_CHAT_ID unset; destructive-commit rejection was not sent to Telegram."
 fi
+
+# Issue #10717: the destructive comment is posted and the latch is set;
+# record the human step on the operator-step tracker (fail-open).
+guard_block_operator_step "approve-${ISSUE_NUMBER}" \
+  "Destructive guard on #${ISSUE_NUMBER}" \
+  "Approve or reject the destructive change on #${ISSUE_NUMBER}" \
+  "${DCB_REDISPATCH_HINT}" || true
 
 # Preserve the non-zero exit from commit_changes — do NOT
 # swallow the failure here. The job should still fail so

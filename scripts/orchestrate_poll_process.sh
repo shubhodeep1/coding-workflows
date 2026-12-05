@@ -20782,6 +20782,14 @@ Runtime validation passed, but the final squash merge of \`${integration_branch}
 - Last recorded error: ${_final_err:-No specific error recorded; check final PR for branch protection or required-check failures.}
 
 Manual intervention required: resolve the blocking condition on the final PR (merge conflicts, required checks, branch protections) and re-trigger the poller, or merge manually."
+    # Issue #10717: record the manual final merge as an operator step
+    # (fail-open; _final_err is cleaned and capped by the helper).
+    local _gate_final_pr_ref="${_final_pr:-unknown}"
+    [[ ! "${_gate_final_pr_ref}" =~ ^[0-9]+$ ]] || _gate_final_pr_ref="#${_gate_final_pr_ref}"
+    _opp_gate_operator_step_record "merge-${TRACKING_NUM}" \
+      "Final merge of project #${TRACKING_NUM}" \
+      "Land the final merge of project #${TRACKING_NUM}" \
+      "Resolve the blocking condition on the final PR ${_gate_final_pr_ref} (merge conflicts, required checks, branch protections) and let the poller retry, or merge it manually. Last recorded error: ${_final_err:-none recorded}" || true
     set_failed_completion_status_comment \
       "Runtime validation passed, but the final squash merge of \`${integration_branch}\` into \`${default_branch}\` did not land after ${merge_attempt_count}/${MAX_FINAL_MERGE_ATTEMPTS} attempt(s). Manual intervention required. See the \"❌ Final integration merge could not complete\" comment for the diagnostic detail."
     tg_cleanup_msgs "${TRACKING_NUM}"
@@ -24470,6 +24478,25 @@ ${gate_replan_marker}"
 # gets a fresh note). Failures only warn; the hold stands either way.
 # Args: <issue_num> <comments_json> <reason (sanitized)> <paths (sanitized, comma-joined)> <login>
 #       [<display paths JSON array>]
+# _opp_gate_operator_step_record <key> <source> <title> <instructions> (#10717)
+#
+# Records the human step a plan hold or a final-merge exhaustion waits on as
+# an approve-/merge-<n> entry on the ai:operator-step tracker, through
+# gate_operator_step_upsert in label_helpers.sh (kill switch
+# GATE_OPERATOR_STEP_ENABLED, default true in the helper). Loads the helper
+# from the poller's own scripts directory, in a subshell so label_helpers.sh
+# cannot replace this file's ensure_label_exists or gh_retry. Fail-open:
+# always returns 0. API budget: see gate_operator_step_upsert (called only
+# after each site's own duplicate check, so not once per tick).
+_opp_gate_operator_step_record()
+{
+  local _gosr_helpers="${_OPP_LIB_DIR:-scripts}/label_helpers.sh"
+  [ -f "${_gosr_helpers}" ] || _gosr_helpers="scripts/label_helpers.sh"
+  ( source "${_gosr_helpers}" >/dev/null 2>&1 \
+    && gate_operator_step_upsert "${GITHUB_REPOSITORY:-}" "$@" ) || true
+  return 0
+}
+
 _plan_auto_approval_hold_notify()
 {
   local issue_num="$1"
@@ -24532,6 +24559,12 @@ _plan_auto_approval_hold_notify()
     # hold unseen (matches plan.yml's automation_path_plan_hold).
     echo "::warning::Could not post the automation-path hold comment for issue #${issue_num}."
   fi
+  # Issue #10717: after the duplicate check above, so a re-evaluated hold
+  # adds no call; same entry as plan.yml's automation_path_plan_hold.
+  _opp_gate_operator_step_record "approve-${issue_num}" \
+    "Plan hold on #${issue_num}" \
+    "Approve the plan on #${issue_num}" \
+    "$(printf 'Review the plan on #%s and reply `/approved`, or grant the paths in `files_touched`.' "${issue_num}")" || true
   tg_notify_issue "${issue_num}" "Stall recovery: plan auto-approval held (${reason}); a maintainer must reply /approved." "WARNING" || true
   return 0
 }
