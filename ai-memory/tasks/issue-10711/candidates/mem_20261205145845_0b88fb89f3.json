@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":10711,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/10711\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/10713\",\"pr_number\":10713,\"branch\":\"ai/issue-10711\",\"run_id\":\"47527541964\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/47527541964\",\"changed_files\":[\".github/workflows/ci.yml\",\".github/workflows/orchestrate_poll.yml\",\"README.md\",\"agents.d/10711-promote-cycle-infra-crash-escape.md\",\"changelog.d/10711-promote-cycle-infra-crash-escape.md\",\"scripts/ci_cancelled_rerun.py\",\"scripts/orchestrate_poll_process.sh\",\"tests/test_orchestrate_poll_process.py\",\"tests/test_promote_cycle_infra_crash_escape.py\"]}",
+  "fingerprint": "c8c1b19f3f5d785baa9afb7b501af8c993773aa85ebfb2f811242ec826e22e04",
+  "lineage": {
+    "issue_number": 10711,
+    "parent_ids": [],
+    "pr_number": 10713,
+    "run_id": "47527541964",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47527541964",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/10713"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261205145845_0b88fb89f3",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10711,
+    "level": "run",
+    "pr_number": 10713,
+    "run_id": "47527541964"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #10711: https://github.com/shubhodeep1/coding-workflows/pull/10713",
+  "timestamps": {
+    "created_at": "2026-12-05T14:58:45Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
