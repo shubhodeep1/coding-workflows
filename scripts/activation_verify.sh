@@ -119,6 +119,31 @@
 # `stable` contains their merge. Log: op=release_pending_gaps count= rerouted=
 # outcome=left_to_release. RELEASE_CONDITION_RE matches the one in
 # scripts/operator_step_issue.py (a test checks parity).
+# Gap dedup (issue #10640; ACTIVATION_GAP_DEDUP_ENABLED, default true): one
+# open activation-fix issue per unresolved gap, not one per merged PR. Before
+# the model call one `is:open` search lists the open, trusted activation-fix
+# issues and their gap titles (context key open_activation_fix_gaps). Each code
+# gap gets keys (title hash, `*_OPERATOR_STEP` placeholder hashes, else runbook
+# path hashes); a new fix issue records them on a hidden second line
+# <!-- ai:activation-gaps:v1 keys=... --> (the first line is unchanged), and an
+# older issue's keys are rebuilt from its own entries. A gap whose key an open
+# fix issue holds goes into no new issue: its holder gets one "Also found
+# after" comment ending in <!-- ai:activation-gap-seen:v1 source=<key> -->
+# (checked first, so a re-run posts it once), and its verdict line says
+# "already tracked in #N". Only new gaps open an issue; when all are held no
+# issue is created and the per-source search is skipped. A failed, unparsable
+# or truncated (over 100, or incomplete_results) listing keeps the per-source
+# path unchanged. A runbook-path key never holds a gap on its own. API budget
+# with the switch on: +1 search per run (the per-source search still runs
+# before a create, because only it sees this source's closed fix issue), and
+# per holder one paginated comment
+# listing and at most one comment. Logs: op=gap_dedup held= new= issue=,
+# outcome=fix_issue_reused reason=gap_already_open issue=,
+# op=gap_note issue= outcome=posted|already_posted|lookup_failed|post_failed,
+# op=gap_note outcome=skipped reason=fix_issue_failed held=,
+# op=gap_dedup outcome=same_source_reused new= issue=,
+# op=gap_dedup outcome=skip reason=annotate_failed|split_failed,
+# op=gap_note outcome=skipped reason=held_map_failed.
 # POSTs are single-attempt: retrying after a lost response can duplicate writes.
 # The one exception is the verdict comment, which is retried once, and only
 # after a successful listing shows no trusted comment ending in its marker
@@ -476,6 +501,188 @@ activation_find_posted_verdict_comment()
 	return 1
 }
 
+# Gap dedup (issue #10640): one open activation-fix issue per unresolved gap,
+# not one per merged PR. One Python helper owns the gap-key function, so its
+# three modes cannot drift apart:
+#   annotate <verdict_file>                 adds gap_keys (list) and gap_key
+#                                           (the title key) to every gap, in place.
+#   listing <search_response_file>          prints {"status": "ok"|"parse_failed"|"truncated",
+#                                           "issues": [{number, source, keys, titles}]}
+#                                           for the open, trusted activation-fix issues.
+#   split <verdict_file> <listing_file> <key>
+#                                           prints {"same_source_open": n|null,
+#                                           "held": [{index, issue, title}], "new": [index...],
+#                                           "holders": [{issue, titles}]} over the gaps a fix
+#                                           issue would carry (code, no open_pr, not release-pending).
+# A gap key is `t` + sha12 of the lower-cased, whitespace-collapsed title, plus
+# `p` + sha12 of each `*_OPERATOR_STEP` placeholder in the title, evidence or
+# fix (at most 3), plus, only when no placeholder is named, `r` + sha12 of each
+# lower-cased runbook path (at most 3). A gap is held when any title or
+# placeholder key matches an open issue's key (runbook keys are recorded but
+# never hold a gap on their own); its holder is the lowest-numbered such issue.
+activation_gap_dedup_helper()
+{
+	python3 -I -B - "$@" <<'PY'
+import hashlib, json, re, sys
+TRUSTED_ASSOCIATIONS = ("OWNER", "MEMBER", "COLLABORATOR")
+FIX_MARKER_RE = re.compile(r"^<!-- ai:activation-fix:v1 source=((?:pr|project)-[0-9]+) -->$")
+KEYS_MARKER_RE = re.compile(r"^<!-- ai:activation-gaps:v1 keys=([tpr][0-9a-f]{12}(?:,[tpr][0-9a-f]{12}){0,199}) -->$")
+PLACEHOLDER_RE = re.compile(r"\b[A-Z][A-Z0-9_]*_OPERATOR_STEP\b")
+RUNBOOK_RE = re.compile(r"[\w./-]*runbook[\w./-]*\.md", re.I)
+ENTRY_TITLE_RE = re.compile(r"^- \*\*(.+)\*\*$")
+MAX_ENTRIES = 20
+MAX_TITLE_CHARS = 200
+def sha12(text):
+	return hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
+def gap_keys(title, evidence, fix):
+	title = title if isinstance(title, str) else ""
+	keys = ["t" + sha12(" ".join(title.lower().split()))]
+	text = "\n".join(value for value in (title, evidence, fix) if isinstance(value, str))
+	placeholders = []
+	for found in PLACEHOLDER_RE.findall(text):
+		if found not in placeholders and len(placeholders) < 3:
+			placeholders.append(found)
+	keys += ["p" + sha12(found) for found in placeholders]
+	if not placeholders:
+		runbooks = []
+		for found in RUNBOOK_RE.findall(text):
+			found = found.lower()
+			if found not in runbooks and len(runbooks) < 3:
+				runbooks.append(found)
+		keys += ["r" + sha12(found) for found in runbooks]
+	return keys
+def trusted(item):
+	user = item.get("user") if isinstance(item.get("user"), dict) else {}
+	return user.get("login") == "github-actions[bot]" or item.get("author_association") in TRUSTED_ASSOCIATIONS
+def body_entries(lines):
+	# Rebuilds (title, evidence, fix) from the fix-issue body's own entries, so
+	# an issue written before the keys marker existed still holds its gaps.
+	entries = []
+	for line in lines:
+		title_match = ENTRY_TITLE_RE.match(line)
+		if title_match:
+			if len(entries) >= MAX_ENTRIES:
+				break
+			entries.append([title_match.group(1), "", ""])
+		elif entries and line.startswith("  Evidence: "):
+			entries[-1][1] = line[len("  Evidence: "):]
+		elif entries and line.startswith("  Fix: "):
+			entries[-1][2] = line[len("  Fix: "):]
+	return entries
+mode = sys.argv[1] if len(sys.argv) > 1 else ""
+if mode == "annotate":
+	verdict = json.load(open(sys.argv[2], encoding="utf-8"))
+	for gap in verdict["gaps"]:
+		gap["gap_keys"] = gap_keys(gap.get("title"), gap.get("evidence"), gap.get("fix"))
+		gap["gap_key"] = gap["gap_keys"][0]
+	with open(sys.argv[2], "w", encoding="utf-8") as handle:
+		json.dump(verdict, handle)
+elif mode == "listing":
+	try:
+		response = json.load(open(sys.argv[2], encoding="utf-8"))
+		if not isinstance(response, dict) or not isinstance(response.get("items"), list) \
+			or type(response.get("total_count")) is not int:
+			raise ValueError
+	except (OSError, ValueError):
+		print(json.dumps({"status": "parse_failed", "issues": []}))
+		sys.exit(0)
+	if response["total_count"] > 100 or response.get("incomplete_results") is True:
+		# A partial search page could leave out a holder, so a held gap would
+		# look new: treat it as truncated and keep the per-source path.
+		print(json.dumps({"status": "truncated", "issues": []}))
+		sys.exit(0)
+	issues = {}
+	for item in response["items"]:
+		if not isinstance(item, dict) or item.get("pull_request") is not None or item.get("state") != "open" or not trusted(item):
+			continue
+		number = item.get("number")
+		body = item.get("body")
+		if type(number) is not int or number <= 0 or not isinstance(body, str):
+			continue
+		lines = body.replace("\r", "").split("\n")
+		source_match = FIX_MARKER_RE.match(lines[0])
+		if not source_match:
+			continue
+		keys = []
+		if len(lines) > 1:
+			keys_match = KEYS_MARKER_RE.match(lines[1])
+			if keys_match:
+				keys = keys_match.group(1).split(",")
+		titles = []
+		for title, evidence, fix in body_entries(lines[1:]):
+			titles.append(title[:MAX_TITLE_CHARS])
+			for gap_key in gap_keys(title, evidence, fix):
+				if gap_key not in keys:
+					keys.append(gap_key)
+		issues[number] = {"number": number, "source": source_match.group(1), "keys": keys, "titles": titles}
+	# Split mode reads every listed issue (a dropped holder would make its gap
+	# look new); the 50-issue cap applies only to the model context
+	# (`.issues[:50]` in activation_main).
+	listed = [issues[number] for number in sorted(issues)]
+	print(json.dumps({"status": "ok", "issues": listed}))
+elif mode == "split":
+	verdict = json.load(open(sys.argv[2], encoding="utf-8"))
+	listing = json.load(open(sys.argv[3], encoding="utf-8"))
+	source_key = sys.argv[4]
+	if listing.get("status") != "ok":
+		sys.exit(1)
+	same_source = [issue["number"] for issue in listing["issues"] if issue.get("source") == source_key]
+	key_holder = {}
+	for issue in sorted(listing["issues"], key=lambda listed_issue: listed_issue["number"]):
+		for listed_key in issue.get("keys", []):
+			key_holder.setdefault(listed_key, issue["number"])
+	held, new, holders = [], [], {}
+	for index, gap in enumerate(verdict["gaps"]):
+		if gap.get("kind") != "code" or gap.get("open_pr") is not None or gap.get("release_pending"):
+			continue
+		# A bare runbook-path key (`r`) never holds a gap on its own: unrelated
+		# gaps often cite the same runbook, and a false hold would leave the
+		# second gap in no fix issue. Only title (`t`) and placeholder (`p`) keys hold.
+		matches = [key_holder[gap_key] for gap_key in gap.get("gap_keys", []) if gap_key in key_holder and not gap_key.startswith("r")]
+		if matches:
+			holder = min(matches)
+			held.append({"index": index, "issue": holder, "title": gap.get("title", "")})
+			holders.setdefault(holder, []).append(gap.get("title", ""))
+		else:
+			new.append(index)
+	print(json.dumps({
+		"same_source_open": min(same_source) if same_source else None,
+		"held": held,
+		"new": new,
+		"holders": [{"issue": holder, "titles": holders[holder]} for holder in sorted(holders)],
+	}))
+else:
+	sys.exit(2)
+PY
+}
+
+# Lists the open activation-fix issues and the gaps they hold (issue #10640).
+# One search call per run. CLAUDE.md §14 audit: no existing call (linked-issue
+# read, PR files, open pull requests, per-source fix-issue search) returns the
+# other open fix issues; the per-source search is keyed by this run's source.
+# The `is:open` filter keeps the `total_count <= 100` completeness guard
+# meaningful in a repository with many closed fix issues.
+# Prints the `listing` JSON; on any failure prints {"status": "<reason>",
+# "issues": []} and one ::warning:: line, and the caller keeps today's
+# per-source behaviour (fail open).
+activation_open_fix_issues_json()
+{
+	local activation_gap_search_response activation_gap_search_file activation_gap_listing_out
+	activation_gap_search_file="${RUNTIME_DIR}/activation_open_fix_search.json"
+	if ! activation_gap_search_response="$(gh_retry gh api "search/issues?q=repo%3A${REPOSITORY}%20is%3Aissue%20is%3Aopen%20in%3Abody%20%22ai%3Aactivation-fix%3Av1%22&per_page=100" 2>/dev/null)"; then
+		activation_gap_listing_out='{"status": "lookup_failed", "issues": []}'
+	else
+		printf '%s' "${activation_gap_search_response}" > "${activation_gap_search_file}"
+		activation_gap_listing_out="$(activation_gap_dedup_helper listing "${activation_gap_search_file}" 2>/dev/null)"
+		printf '%s' "${activation_gap_listing_out}" | jq -e '(.status | type) == "string" and (.issues | type) == "array"' >/dev/null 2>&1 \
+			|| activation_gap_listing_out='{"status": "parse_failed", "issues": []}'
+	fi
+	if ! printf '%s' "${activation_gap_listing_out}" | jq -e '.status == "ok"' >/dev/null 2>&1; then
+		echo "::warning::ACTIVATION_VERIFY open_activation_fix_gaps unavailable reason=$(printf '%s' "${activation_gap_listing_out}" | jq -r '.status')" >&2
+	fi
+	printf '%s\n' "${activation_gap_listing_out}"
+}
+
 activation_main()
 {
 	local mode="${1:-}" key item target_issue context_file prompt_file output_file verdict_file activation_model_rc=0
@@ -487,6 +694,12 @@ activation_main()
 	local activation_files_json activation_files_response activation_fix_lookup_ok
 	local activation_engine_labels="" activation_sync_label=""
 	local activation_exempt_json activation_split_json
+	local activation_gap_dedup_enabled="true" activation_gap_listing_file="" activation_gap_context_file activation_gap_split_json=""
+	local activation_gap_held_map="{}" activation_gap_same_source activation_gap_held_count activation_gap_new_count activation_gap_holder
+	local activation_gap_post_notes="false" activation_gap_new_json activation_gap_create_out activation_gap_created activation_gap_where
+	local activation_gap_note_marker activation_gap_note_body activation_gap_note_rc
+	# Gap dedup (issue #10640) is on unless the switch is exactly `false`.
+	[ "${ACTIVATION_GAP_DEDUP_ENABLED:-true}" = "false" ] && activation_gap_dedup_enabled="false"
 	if [ "${ACTIVATION_VERIFY_ENABLED:-true}" = "false" ]; then
 		activation_log "mode=${mode} outcome=skip reason=disabled"
 		return 0
@@ -634,6 +847,22 @@ activation_main()
 		rm -f "${activation_context_tmp}"
 		echo "::warning::ACTIVATION_VERIFY open_pull_requests unavailable reason=context_merge_failed" >&2
 	fi
+	# Gap dedup (issue #10640): the open activation-fix issues and the gaps they
+	# hold, read once before the model call. The titles go into the context so
+	# the model can reuse an already-tracked gap's exact title; the listing
+	# feeds the held/new split below. Fail open the same way as the open-PR list.
+	if [ "${activation_gap_dedup_enabled}" = "true" ]; then
+		activation_gap_listing_file="${RUNTIME_DIR}/activation_open_fix_issues.json"
+		activation_open_fix_issues_json > "${activation_gap_listing_file}"
+		activation_gap_context_file="${RUNTIME_DIR}/activation_open_fix_gaps.json"
+		if jq -c '{open_activation_fix_gaps: [.issues[:50][] | {issue: .number, titles}]}' "${activation_gap_listing_file}" > "${activation_gap_context_file}" 2>/dev/null \
+			&& jq --slurpfile extra "${activation_gap_context_file}" '. + $extra[0]' "${context_file}" > "${activation_context_tmp}" 2>/dev/null; then
+			mv -f "${activation_context_tmp}" "${context_file}"
+		else
+			rm -f "${activation_context_tmp}"
+			echo "::warning::ACTIVATION_VERIFY open_activation_fix_gaps unavailable reason=context_merge_failed" >&2
+		fi
+	fi
 
 	prompt_file="${RUNTIME_DIR}/activation_prompt.txt"
 	output_file="${RUNTIME_DIR}/activation_output.txt"
@@ -706,6 +935,16 @@ activation_main()
 		activation_log "mode=${mode} item=${item} outcome=skip reason=invalid_verdict"
 		return 0
 	fi
+	if [ "${activation_gap_dedup_enabled}" = "true" ] && ! activation_gap_dedup_helper annotate "${verdict_file}" 2>/dev/null; then
+		# The verdict file may be half-written: normalise it again and use the
+		# per-source path for this run.
+		activation_log "mode=${mode} item=${item} op=gap_dedup outcome=skip reason=annotate_failed"
+		activation_gap_dedup_enabled="false"
+		if ! activation_normalise_verdict "${output_file}" "${context_file}" "${activation_source_sha}" > "${verdict_file}" 2>/dev/null || [ ! -s "${verdict_file}" ]; then
+			activation_log "mode=${mode} item=${item} outcome=skip reason=invalid_verdict"
+			return 0
+		fi
+	fi
 	verdict="$(jq -r '.verdict' "${verdict_file}")"
 	code_gaps="$(jq '[.gaps[] | select(.kind == "code")] | length' "${verdict_file}")"
 	operator_gaps="$(jq '[.gaps[] | select(.kind == "operator")] | length' "${verdict_file}")"
@@ -726,7 +965,95 @@ activation_main()
 	fi
 
 	activation_fix_lookup_ok="true"
-	if [ "${activation_issue_gaps}" -gt 0 ]; then
+	# Gap dedup (issue #10640): split the gaps a fix issue would carry into
+	# gaps an open activation-fix issue already holds and new ones. A failed
+	# listing or split keeps today's per-source path below, byte for byte.
+	if [ "${activation_issue_gaps}" -gt 0 ] && [ "${activation_gap_dedup_enabled}" = "true" ] \
+		&& jq -e '.status == "ok"' "${activation_gap_listing_file}" >/dev/null 2>&1; then
+		if ! activation_gap_split_json="$(activation_gap_dedup_helper split "${verdict_file}" "${activation_gap_listing_file}" "${key}" 2>/dev/null)" \
+			|| ! printf '%s' "${activation_gap_split_json}" | jq -e '(.held | type) == "array" and (.new | type) == "array" and (.holders | type) == "array"' >/dev/null 2>&1; then
+			activation_log "mode=${mode} item=${item} op=gap_dedup outcome=skip reason=split_failed"
+			activation_gap_split_json=""
+		fi
+	fi
+	if [ -n "${activation_gap_split_json}" ]; then
+		activation_gap_same_source="$(printf '%s' "${activation_gap_split_json}" | jq -r '.same_source_open // empty')"
+		activation_gap_held_count="$(printf '%s' "${activation_gap_split_json}" | jq '.held | length')"
+		activation_gap_new_count="$(printf '%s' "${activation_gap_split_json}" | jq '.new | length')"
+		activation_gap_new_json="$(printf '%s' "${activation_gap_split_json}" | jq -c '.new')"
+		activation_gap_held_map="$(printf '%s' "${activation_gap_split_json}" | jq -c '[.held[] | {key: (.index | tostring), value: .issue}] | from_entries')"
+		if [ -n "${activation_gap_same_source}" ]; then
+			# This source's own fix issue is still open: reuse it, as before.
+			activation_log "mode=${mode} item=${item} outcome=fix_issue_reused"
+			if [ "${activation_gap_new_count}" -gt 0 ]; then
+				# As on the per-source path, gaps the open issue does not list are
+				# not added to it; log them so the drop is visible.
+				activation_log "mode=${mode} item=${item} op=gap_dedup outcome=same_source_reused new=${activation_gap_new_count} issue=${activation_gap_same_source}"
+			fi
+			# Gaps this source's own issue holds need no annotation or note; a gap
+			# another open fix issue holds keeps its "already tracked" line and
+			# note (a re-run after a failed note posts it then).
+			if ! activation_gap_held_map="$(printf '%s' "${activation_gap_split_json}" | jq -c --argjson same_source "${activation_gap_same_source}" '[.held[] | select(.issue != $same_source) | {key: (.index | tostring), value: .issue}] | from_entries' 2>/dev/null)" \
+				|| [ -z "${activation_gap_held_map}" ]; then
+				# Fail open (no "already tracked" lines or notes this run), but visibly.
+				activation_log "mode=${mode} item=${item} op=gap_note outcome=skipped reason=held_map_failed"
+				activation_gap_held_map="{}"
+			fi
+			[ "${activation_gap_held_map}" != "{}" ] && activation_gap_post_notes="true"
+		elif [ "${activation_gap_new_count}" -eq 0 ]; then
+			activation_gap_holder="$(printf '%s' "${activation_gap_split_json}" | jq '[.held[].issue] | min')"
+			activation_log "mode=${mode} item=${item} op=gap_dedup held=${activation_gap_held_count} new=0 issue=${activation_gap_holder}"
+			activation_log "mode=${mode} item=${item} outcome=fix_issue_reused reason=gap_already_open issue=${activation_gap_holder}"
+			activation_gap_post_notes="true"
+		else
+			activation_gap_post_notes="true"
+			# The per-source search still runs before a create: it also finds this
+			# source's fix issue when that issue is already closed (the `is:open`
+			# listing cannot see it), so a re-run after a failed verdict comment
+			# does not file the same source twice. This is the one extra search.
+			activation_fix_lookup_rc=0
+			activation_lookup_fix_issue "${key}" || activation_fix_lookup_rc=$?
+			if [ "${activation_fix_lookup_rc}" -eq 2 ]; then
+				activation_fix_lookup_ok="false"
+				echo "::warning::Activation fix-issue lookup failed for ${key}; no new issue will be created until it can be checked."
+			elif [ "${activation_fix_lookup_rc}" -eq 0 ]; then
+				activation_log "mode=${mode} item=${item} outcome=fix_issue_reused"
+			else
+				# Line 1 stays the per-source marker the merge-skip check parses;
+				# line 2 records the gap keys this issue holds.
+				fix_body="$(jq -r --arg key "${key}" --arg source_label "${item_label}" --argjson new_indexes "${activation_gap_new_json}" '
+					"<!-- ai:activation-fix:v1 source=" + $key + " -->\n"
+					+ "<!-- ai:activation-gaps:v1 keys=" + ([$new_indexes[] as $gap_index | .gaps[$gap_index].gap_keys[]] | unique | .[0:200] | join(",")) + " -->\n"
+					+ "## Activation gaps\n\nActivation verification of " + $source_label
+					+ " found these gaps that code in this repository can close. Close each one with the smallest change; do not change unrelated behaviour.\n\n"
+					+ ([$new_indexes[] as $gap_index | .gaps[$gap_index] | "- **" + .title + "**\n  Evidence: " + .evidence + "\n  Fix: " + .fix] | join("\n"))
+				' "${verdict_file}")"
+				activation_fix_recheck_rc=0
+				activation_gap_created="unknown"
+				if activation_gap_create_out="$(gh api "repos/${REPOSITORY}/issues" -f title="Activation gaps after ${item_label}" -f body="${fix_body}" 2>/dev/null)"; then
+					activation_gap_created="$(printf '%s' "${activation_gap_create_out}" | jq -r 'if (.number | type) == "number" then .number else "unknown" end' 2>/dev/null || echo unknown)"
+					[ -n "${activation_gap_created}" ] || activation_gap_created="unknown"
+				else
+					# Same reconciliation as the per-source path: recheck the marker
+					# once, never retry the create.
+					echo "::warning::Activation fix-issue create failed for ${key}; rechecking the marker before giving up."
+					activation_lookup_fix_issue "${key}" || activation_fix_recheck_rc=$?
+					if [ "${activation_fix_recheck_rc}" -eq 0 ]; then
+						activation_log "mode=${mode} item=${item} outcome=fix_issue_reused reason=create_failed_recheck"
+					fi
+				fi
+				if [ "${activation_fix_recheck_rc}" -ne 0 ]; then
+					echo "::warning::Could not open the activation-fix issue for ${key}."
+					activation_log "mode=${mode} item=${item} outcome=skip reason=fix_issue_failed"
+					# The verdict comment is not posted either, so a re-run posts the notes.
+					[ "${activation_gap_held_count}" -gt 0 ] && activation_log "mode=${mode} item=${item} op=gap_note outcome=skipped reason=fix_issue_failed held=${activation_gap_held_count}"
+					_activation_tg_send "Activation ${verdict}: ${REPOSITORY} ${item_label} has ${activation_gap_new_count} code gap(s), but the fix issue could not be opened; nothing will implement them until verification is re-run." "WARNING"
+					return 0
+				fi
+				activation_log "mode=${mode} item=${item} op=gap_dedup held=${activation_gap_held_count} new=${activation_gap_new_count} issue=${activation_gap_created}"
+			fi
+		fi
+	elif [ "${activation_issue_gaps}" -gt 0 ]; then
 		# Neither the linked-issue read nor the PR-files call can detect a fix issue
 		# from an earlier run whose verdict comment failed.
 		activation_fix_lookup_rc=0
@@ -769,6 +1096,47 @@ activation_main()
 			fi
 		fi
 	fi
+	# Gap dedup notes (issue #10640): one "also found after" comment per open
+	# fix issue that holds a re-found gap. The last-line marker makes a re-run
+	# of the same source post nothing twice; a failed listing skips the note
+	# (fail closed against duplicates). Notes are advisory: a failure only warns.
+	# Holders are bounded by the 20-gap verdict cap.
+	if [ "${activation_gap_post_notes}" = "true" ]; then
+		if [ "${mode}" = "pr" ]; then
+			activation_gap_where="merge commit unknown"
+			[[ "${activation_source_sha}" =~ ^[0-9a-f]{40}$ ]] && activation_gap_where="${activation_source_sha}"
+		else
+			activation_gap_where="default branch HEAD"
+		fi
+		activation_gap_note_marker="<!-- ai:activation-gap-seen:v1 source=${key} -->"
+		while IFS= read -r activation_gap_holder; do
+			[[ "${activation_gap_holder}" =~ ^[0-9]+$ ]] || continue
+			activation_gap_note_rc=0
+			activation_find_posted_verdict_comment "${activation_gap_holder}" "${activation_gap_note_marker}" || activation_gap_note_rc=$?  # gh-loop-ok: one listing per holder issue, bounded by the 20-gap verdict cap
+			if [ "${activation_gap_note_rc}" -eq 0 ]; then
+				activation_log "mode=${mode} item=${item} op=gap_note issue=${activation_gap_holder} outcome=already_posted"
+				continue
+			fi
+			if [ "${activation_gap_note_rc}" -ne 1 ]; then
+				echo "::warning::Activation gap note for #${activation_gap_holder} skipped: its comments could not be listed."
+				activation_log "mode=${mode} item=${item} op=gap_note issue=${activation_gap_holder} outcome=lookup_failed"
+				continue
+			fi
+			activation_gap_note_body="$(printf '%s' "${activation_gap_split_json}" | jq -r --argjson holder "${activation_gap_holder}" \
+				--arg source_label "${item_label}" --arg where "${activation_gap_where}" --arg marker "${activation_gap_note_marker}" '
+				"Also found after " + $source_label + " (" + $where + "):\n"
+				+ ([.holders[] | select(.issue == $holder) | .titles[] | "- " + .] | join("\n"))
+				+ "\n\n" + $marker
+			')"
+			# gh-loop-ok: at most one single-attempt note per holder issue, bounded by the 20-gap verdict cap
+			if gh api "repos/${REPOSITORY}/issues/${activation_gap_holder}/comments" -f body="${activation_gap_note_body}" >/dev/null 2>&1; then
+				activation_log "mode=${mode} item=${item} op=gap_note issue=${activation_gap_holder} outcome=posted"
+			else
+				echo "::warning::Could not post the activation gap note on #${activation_gap_holder}."
+				activation_log "mode=${mode} item=${item} op=gap_note issue=${activation_gap_holder} outcome=post_failed"
+			fi
+		done < <(printf '%s' "${activation_gap_split_json}" | jq -r --argjson same_source "${activation_gap_same_source:-0}" '.holders[] | select(.issue != $same_source) | .issue')
+	fi
 	local activation_operator_unconfirmed="false"
 	if [ "${operator_gaps}" -gt 0 ]; then
 		steps_file="${RUNTIME_DIR}/activation_operator_steps.json"
@@ -798,10 +1166,12 @@ activation_main()
 		fi
 	fi
 
-	comment_body="$(jq -r --arg key "${key}" --argjson lookup_ok "${activation_fix_lookup_ok}" '
+	# held_map ({"<gap index>": <issue>}) is empty unless gap dedup found a gap
+	# an open activation-fix issue already holds (issue #10640).
+	comment_body="$(jq -r --arg key "${key}" --argjson lookup_ok "${activation_fix_lookup_ok}" --argjson held_map "${activation_gap_held_map}" '
 		"## Activation: " + .verdict + "\n\nSummary: " + .summary + "\n\n"
 		+ (if .trigger != "" then "Trigger: " + .trigger + "\n\n" else "" end)
-		+ (if (.gaps | length) > 0 then "Gaps:\n" + ([.gaps[] | "- [" + .kind + "] " + .title + (if .release_pending then " (ships with the next `@stable` release; the promote cycle does this)" elif .open_pr != null then " (fix in progress in open PR #" + (.open_pr | tostring) + ")" else "" end)] | join("\n")) + "\n\n" else "" end)
+		+ (if (.gaps | length) > 0 then "Gaps:\n" + ([.gaps | to_entries[] | (.key | tostring) as $gap_index | .value | "- [" + .kind + "] " + .title + (if .release_pending then " (ships with the next `@stable` release; the promote cycle does this)" elif .open_pr != null then " (fix in progress in open PR #" + (.open_pr | tostring) + ")" elif $held_map[$gap_index] != null then " (already tracked in #" + ($held_map[$gap_index] | tostring) + ")" else "" end)] | join("\n")) + "\n\n" else "" end)
 		+ (if $lookup_ok then "<!-- ai:activation:v1 verdict=" + .verdict + " source=" + $key + " -->" else "Code-gap follow-up is pending: the GitHub fix-issue lookup failed. The activation verdict is not finalized; retry verification.\n\n<!-- ai:activation:v1 partial=true source=" + $key + " -->" end)
 	' "${verdict_file}")"
 	activation_verdict_posted="false"
