@@ -2092,9 +2092,15 @@ def review_runner_lost_cli(argv: list[str]) -> int:
 # Runs already in the known file cost nothing. Annotation and log text are
 # never printed: only run ids, attempts, PR/issue numbers and fixed tokens.
 INFRA_CRASH_MEMORY_LIMIT_PATTERN = re.compile(r"\bfailure_class=memory_limit\b")
+# Optional Actions timestamp at the start of a job-log line. The reviewer and
+# panel lines below must start the line (after this prefix), so a copy of them
+# inside echoed reviewer stderr or model output (untrusted text, printed with a
+# "  | " prefix) is never parsed as a real result.
+INFRA_CRASH_LOG_LINE_PREFIX = r"\A(?:[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z )?"
 # The reviewer's per-attempt result line (scripts/review_run_reviewers.sh
 # reviewer_attempt_result_line) as it appears in a job log.
-INFRA_CRASH_MEMORY_LIMIT_LOG_PATTERN = re.compile(r"REVIEWER_ATTEMPT_RESULT [^\n]*\bfailure_class=memory_limit\b")
+INFRA_CRASH_MEMORY_LIMIT_LOG_PATTERN = re.compile(
+	INFRA_CRASH_LOG_LINE_PREFIX + r"REVIEWER_ATTEMPT_RESULT pass=\S+ slot=\S+ [^\n]*\bfailure_class=memory_limit\b")
 # A step killed by a signal (137 = SIGKILL, 143 = SIGTERM).
 INFRA_CRASH_SIGNAL_EXIT_PATTERN = re.compile(r"Process completed with exit code (137|143)\.\Z")
 # The memory cap (#10660) kills one reviewer (watchdog exit 147) and the panel
@@ -2105,10 +2111,24 @@ INFRA_CRASH_SIGNAL_EXIT_PATTERN = re.compile(r"Process completed with exit code 
 # reviewer slot (pass + slot) is `failure_class=memory_limit`; any other final
 # class (timeout, empty output, ...) or a missing panel line keeps it genuine,
 # so a memory line in an ordinary failure never counts.
-INFRA_CRASH_PANEL_EXIT_MESSAGE = "Process completed with exit code 1."
-INFRA_CRASH_PANEL_FAILED_PATTERN = re.compile(r"(^|\s)All reviewers failed\.\s*\Z")
+# Only the panel's deciding pass counts: the exit-1 check reads the `review`
+# pass's status files only (pass 2 in two-pass mode, the single pass
+# otherwise), so a successful pass 1 (`pass=pass1 ... failure_class=ok`) does
+# not veto it. Claude-pool and ChatGPT slots log no attempt-result line, only
+# `REVIEWER_POOL: slot=<s> pass=<p> status=<x>` (pool_finish, chatgpt_finish);
+# such a slot of the deciding pass that ended with a status the panel counts
+# as a hard failure keeps the job genuine.
+INFRA_CRASH_PANEL_EXIT_MESSAGE = GENERIC_STEP_FAILURE
+INFRA_CRASH_PANEL_FAILED_PATTERN = re.compile(INFRA_CRASH_LOG_LINE_PREFIX + r"All reviewers failed\.\s*\Z")
 INFRA_CRASH_ATTEMPT_RESULT_PATTERN = re.compile(
-	r"REVIEWER_ATTEMPT_RESULT pass=(\S+) slot=(\S+) .*\bfailure_class=([a-z_]+)\b")
+	INFRA_CRASH_LOG_LINE_PREFIX + r"REVIEWER_ATTEMPT_RESULT pass=(\S+) slot=(\S+) .*\bfailure_class=([a-z_]+)\b")
+INFRA_CRASH_POOL_RESULT_PATTERN = re.compile(
+	INFRA_CRASH_LOG_LINE_PREFIX + r"REVIEWER_POOL: slot=(\S+) pass=(\S+) status=(\S+)")
+# The pass whose result decides the panel's exit (run_reviewer_pass "review").
+INFRA_CRASH_PANEL_PASS = "review"
+# Slot statuses the panel does not count as a hard failure
+# (scripts/review_run_reviewers.sh, final "All reviewers failed." check).
+INFRA_CRASH_POOL_NEUTRAL_STATUSES = frozenset({"success", "pr_closed", "skipped_unmapped", "skipped_open", "skipped_pool"})
 # ANSI colour codes stripped from each log line before matching.
 INFRA_CRASH_ANSI_PATTERN = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 # Job logs are streamed to a temporary file and scanned line by line, at most
@@ -2171,8 +2191,10 @@ def infra_crash_job_log_memory_limit(repo: str, job_id: int, timeout_seconds: in
 
 	Without ``require_panel_failure``: any reviewer `REVIEWER_ATTEMPT_RESULT
 	... failure_class=memory_limit` line. With it (a job that failed with the
-	panel's exit code 1): the log also carries "All reviewers failed." and the
-	final attempt of every reviewer slot (pass + slot) is memory_limit.
+	panel's exit code 1): the log also carries "All reviewers failed.", the
+	final attempt of every reviewer slot of the deciding `review` pass is
+	memory_limit, and no pool / ChatGPT slot of that pass logged a
+	hard-failure `REVIEWER_POOL` status.
 
 	One job-log GET (with --allow-escape-sequences: job logs carry ANSI colour
 	codes, which gh refuses without it), streamed to a temporary file and
@@ -2183,7 +2205,8 @@ def infra_crash_job_log_memory_limit(repo: str, job_id: int, timeout_seconds: in
 	"""
 	any_memory_line = False
 	panel_failed = False
-	final_class: dict[tuple[str, str], str] = {}
+	final_class: dict[str, str] = {}
+	pool_hard_failure = False
 	with tempfile.TemporaryFile() as handle:
 		result = subprocess.run(
 			["gh", "api", "--allow-escape-sequences", f"repos/{repo}/actions/jobs/{job_id}/logs"],
@@ -2202,11 +2225,16 @@ def infra_crash_job_log_memory_limit(repo: str, job_id: int, timeout_seconds: in
 			if INFRA_CRASH_PANEL_FAILED_PATTERN.search(line):
 				panel_failed = True
 			attempt = INFRA_CRASH_ATTEMPT_RESULT_PATTERN.search(line)
-			if attempt is not None:
-				final_class[(attempt[1], attempt[2])] = attempt[3]
+			if attempt is not None and attempt[1] == INFRA_CRASH_PANEL_PASS:
+				final_class[attempt[2]] = attempt[3]
+			pool = INFRA_CRASH_POOL_RESULT_PATTERN.search(line)
+			if pool is not None and pool[2] == INFRA_CRASH_PANEL_PASS \
+					and pool[3] not in INFRA_CRASH_POOL_NEUTRAL_STATUSES:
+				pool_hard_failure = True
 	if not require_panel_failure:
 		return any_memory_line
-	return panel_failed and bool(final_class) and all(value == "memory_limit" for value in final_class.values())
+	return panel_failed and not pool_hard_failure and bool(final_class) \
+		and all(value == "memory_limit" for value in final_class.values())
 
 
 def classify_infra_crash(repo: str, run_id: int, attempt: int = 1, read_logs: bool = False,

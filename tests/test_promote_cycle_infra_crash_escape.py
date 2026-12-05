@@ -431,6 +431,41 @@ def test_panel_exit_one_with_another_failure_class_is_genuine() -> None:
 		assert result["crashes"] == [] and result["checked"] == ["1:1"]
 
 
+def _panel_scan(log: str) -> dict:
+	fake = FakeGh(runs={"internal-review.yml": [review_run(1)]}, jobs={(1, 1): [job(11)]},
+		annotations={11: [failure("Process completed with exit code 1.")]}, logs={11: log})
+	return scan(fake)
+
+
+def test_panel_exit_one_ignores_a_successful_pass_one() -> None:
+	# Two-pass mode: pass 1 succeeded, then every pass-2 (`review`) reviewer hit
+	# the memory cap. Only the deciding pass counts.
+	log = (_attempt("opencode", 1, "ok").replace("pass=review", "pass=pass1")
+		+ _attempt("opencode", 1, "memory_limit") + _attempt("codex", 1, "memory_limit") + PANEL_FAILED)
+	result = _panel_scan(log)
+	assert [(crash["run_id"], crash["kind"]) for crash in result["crashes"]] == [(1, "memory_limit")]
+
+
+def test_panel_exit_one_with_a_failed_pool_slot_is_genuine() -> None:
+	# A Claude-pool / ChatGPT slot logs no attempt-result line; its failed
+	# REVIEWER_POOL status is an ordinary failure, so the job does not count.
+	pool_failed = ("2026-12-05T11:49:00Z REVIEWER_POOL: slot=anthropic/claude-sonnet-5.5 pass=review "
+		"status=failed model=m attempts=1 reason=empty_prompt\n")
+	result = _panel_scan(_attempt("opencode", 1, "memory_limit") + pool_failed + PANEL_FAILED)
+	assert result["crashes"] == [] and result["checked"] == ["1:1"]
+	# A skipped pool slot (pool unavailable) is not a failure.
+	pool_skipped = pool_failed.replace("status=failed", "status=skipped_pool")
+	result = _panel_scan(_attempt("opencode", 1, "memory_limit") + pool_skipped + PANEL_FAILED)
+	assert [crash["kind"] for crash in result["crashes"]] == ["memory_limit"]
+
+
+def test_echoed_result_lines_are_not_parsed() -> None:
+	# Reviewer stderr echoed with a "  | " prefix is untrusted text.
+	echoed = "2026-12-05T11:48:00Z   | " + _attempt("codex", 1, "memory_limit").split("Z ", 1)[1]
+	result = _panel_scan(_attempt("opencode", 1, "timeout") + echoed + "  | All reviewers failed.\n")
+	assert result["crashes"] == [] and result["checked"] == ["1:1"]
+
+
 def test_panel_exit_one_on_a_ci_run_is_genuine() -> None:
 	fake = FakeGh(runs={"ci.yml": [review_run(5, event="workflow_dispatch", title="CI [pr:10707]", dispatch_branch="ai/issue-10")]},
 		jobs={(5, 1): [job(51)]}, annotations={51: [failure("Process completed with exit code 1.")]},
