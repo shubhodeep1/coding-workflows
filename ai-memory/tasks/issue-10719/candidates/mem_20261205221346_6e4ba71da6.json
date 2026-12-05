@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.8,
+  "details": "{\"project_title\":\"Apply analysis recommendations from issue-pr-audit-2026-12-05.md\",\"issues\":[{\"id\":\"aud001-verify-env-red\",\"title\":\"Nothing-to-implement verify: report env_red when the only failing tests are already red in the gate container\",\"priority\":1},{\"id\":\"aud001-judge-failed-verify-hold\",\"title\":\"Unblock judge: stop the no-wait nothing-to-implement close from ignoring a failed plan verify\",\"priority\":2},{\"id\":\"aud002-ledger-paired-live-copy-residual\",\"title\":\"Review ledger: no follow-up issue for non-security findings on paired .claude live copies\",\"priority\":2},{\"id\":\"aud003-descope-followup\",\"title\":\"Unblock judge: a descope on an orchestrator project files a tracked follow-up for the dropped scope\",\"priority\":3},{\"id\":\"aud004-audit-noop-merged-skip\",\"title\":\"Issue/PR audit tier 1: skip noop on ai:merged sweep-closed children and validated tracking issues\",\"priority\":3},{\"id\":\"aud005-audit-e2e-fixture-clean\",\"title\":\"Issue/PR audit tier 1: treat release-gate E2E smoke fixtures as clean\",\"priority\":4},{\"id\":\"final-report-and-delete-source\",\"title\":\"Record verdicts for issue-pr-audit-2026-12-05.md and delete the source doc\",\"priority\":5}],\"dependency_edges\":[{\"from\":\"aud001-verify-env-red\",\"to\":\"aud001-judge-failed-verify-hold\"},{\"from\":\"aud001-judge-failed-verify-hold\",\"to\":\"aud003-descope-followup\"},{\"from\":\"aud002-ledger-paired-live-copy-residual\",\"to\":\"aud003-descope-followup\"},{\"from\":\"aud004-audit-noop-merged-skip\",\"to\":\"aud005-audit-e2e-fixture-clean\"},{\"from\":\"aud001-judge-failed-verify-hold\",\"to\":\"final-report-and-delete-source\"},{\"from\":\"aud002-ledger-paired-live-copy-residual\",\"to\":\"final-report-and-delete-source\"},{\"from\":\"aud003-descope-followup\",\"to\":\"final-report-and-delete-source\"},{\"from\":\"aud005-audit-e2e-fixture-clean\",\"to\":\"final-report-and-delete-source\"},{\"from\":\"aud001-verify-env-red\",\"to\":\"final-report-and-delete-source\"},{\"from\":\"aud004-audit-noop-merged-skip\",\"to\":\"final-report-and-delete-source\"}]}",
+  "fingerprint": "f1ab20330111d9a542fcd8c5c3c20f19552c40e74a542a841ad94b57db1d460b",
+  "lineage": {
+    "issue_number": 10719,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "47574886033",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47574886033",
+    "source_refs": [],
+    "workflow": "orchestrate"
+  },
+  "record_id": "mem_20261205221346_6e4ba71da6",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10719,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "47574886033"
+  },
+  "sensitive": true,
+  "status": "candidate",
+  "summary": "Decomposed project 'Apply analysis recommendations from issue-pr-audit-2026-12-05.md' into 7 issues (tracking #10719)",
+  "timestamps": {
+    "created_at": "2026-12-05T22:13:46Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
