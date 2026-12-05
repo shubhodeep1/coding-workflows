@@ -338,3 +338,10 @@ def test_heading_without_bullets_names_the_cause(tmp_path: Path) -> None:
 	result, calls = _run(tmp_path, "Plain plan.\nSTATUS: CLEAR\n")
 	assert _log(result) == ("42", "0", "none", None)
 	assert calls == []
+
+
+def test_heading_with_bullets_cleaned_to_empty_names_the_cause(tmp_path: Path) -> None:
+	# BULLET_RE accepts these bullets, but clean() reduces them to nothing.
+	result, calls = _run(tmp_path, "SETUP REQUIRED:\n- ** **\n- <!-- -->\n")
+	assert _log(result) == ("42", "0", "none", "block_without_bullets")
+	assert calls == []

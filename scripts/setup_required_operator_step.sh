@@ -217,8 +217,9 @@ PY
 		return 0
 	fi
 	if [ "${setup_op_count}" -eq 0 ]; then
-		# A heading whose items were all dropped (no bullet BULLET_RE accepts)
-		# stays outcome=none but names the cause in the log.
+		# A heading with no usable bullet (none BULLET_RE accepts, or every
+		# accepted bullet cleaned to empty, e.g. `- ** **`) stays outcome=none
+		# but names the cause in the log.
 		if [ "${setup_op_heading_found}" = "1" ]; then
 			setup_op_log "${setup_op_issue_token}" 0 none block_without_bullets
 			return 0
