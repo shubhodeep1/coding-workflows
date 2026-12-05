@@ -84,7 +84,11 @@
 #   retries per head. `used` = the repair runs created since <failed at>
 #   beyond the first, plus every re-run attempt (`run_attempt` - 1) of them,
 #   whoever made it (this sweep, the poller's review-runner-lost re-run or a
-#   person), so both tools share one bound.
+#   person), so both tools share one bound. <failed at> is the failed run's
+#   created_at (the hand-back dispatches before that run completes), so a
+#   review the sweep dispatched while that final CI was still running (an
+#   approved head not reported MERGEABLE) also counts: such a head gets
+#   fewer retries, never more (fail-closed).
 #   stdout: exactly one line, `retry <run> <used> <max>` or
 #           `skip <reason> <run|none> <used> <max>`. Reasons, checked in
 #           order: disabled (max 0), listing_unavailable (bad input, a
