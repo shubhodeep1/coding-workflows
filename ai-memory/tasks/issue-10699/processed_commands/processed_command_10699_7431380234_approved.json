@@ -5,13 +5,34 @@
   "entry_id": "processed_command_10699_7431380234_approved",
   "issue_number": 10699,
   "metadata": {
+    "branch": "ai/issue-10699",
+    "changed_files": [
+      ".github/ai/claude_engine.json",
+      ".github/workflows/ci.yml",
+      ".github/workflows/review_autofix.yml",
+      "README.md",
+      "agents.d/10699-interim-judge-claude-pool.md",
+      "changelog.d/10699-interim-judge-claude-pool.md",
+      "scripts/claude_engine.py",
+      "scripts/review_autofix_step_resolve_ai_engine.sh",
+      "scripts/review_run_judge_interim.sh",
+      "scripts/review_untrusted_sandbox.sh",
+      "tests/test_claude_engine.py",
+      "tests/test_review_judge_interim_claude_engine.py",
+      "tests/test_summarize_reviewer_consensus_sandbox_pin.py"
+    ],
+    "issue_number": 10699,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/10699",
+    "pr_number": 10701,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/10701",
+    "run_attempt": "1",
+    "run_id": "47475439929",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/47475439929"
   },
   "run_attempt": 1,
   "run_id": "47475439929",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-05T04:06:48Z",
+  "status": "completed",
+  "timestamp": "2026-12-05T04:38:17Z",
   "workflow": "implement"
 }
