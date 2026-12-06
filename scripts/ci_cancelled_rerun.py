@@ -98,6 +98,14 @@ rerun-failed-jobs POST, for at most MAX_FAILURE_CLASSIFICATIONS_PER_TICK
 candidates. It prints one REVIEW_RUNNER_LOST_RERUN line per decision;
 REVIEW_RUNNER_LOST_RERUN_ENABLED (default true; anything else is off) turns
 it off.
+`classify-review-runner-lost --repo <o/r> --run-id <id> [--attempt <n>]`
+prints `runner_lost`, `genuine` or `unverified` for one attempt of a review
+run (default 1) and exits 0 (issue #10712). The review sweep's final-CI
+repair retry (scripts/review_sweep_head_gate.sh
+review_sweep_final_ci_repair_retry) passes the newest attempt. Unlike the
+poller path, a run with no failed job has its cancelled jobs judged by the
+same runner-loss rule. One jobs GET plus at most MAX_FAILED_JOBS_CLASSIFIED
+annotation GETs.
 `infra-crash-scan --repo <o/r> --since <iso> ...` (issue #10711) counts the
 review runs of a pinned promote cycle's wave PRs that died from runner
 infrastructure loss (runner-loss annotations, or a reviewer's
@@ -662,8 +670,10 @@ def rerun_failed_jobs(repo: str, run_id: int) -> bool:
 # (issue #9812); keep the bounds and checks of both copies in sync.
 def list_run_jobs(repo: str, run_id: int, ignore_job_names: tuple[str, ...] = (), attempt: int = 1) -> list[dict]:
 	# Attempt-scoped: `already_retried` has ruled out any attempt >= 2 for the
-	# sweep and classify-run, which keep the default; only
-	# classify_cancelled_run passes its own run's attempt (issue #10131).
+	# sweep and classify-run, which keep the default; classify_cancelled_run
+	# passes its own run's attempt (issue #10131), and classify_review_runner_lost
+	# passes the newest attempt for the review sweep's final-CI repair retry
+	# (classify-review-runner-lost, issue #10712).
 	# Issue #10131 names `runs/<id>/jobs?filter=latest`; this attempt-scoped
 	# read gives the same current-attempt jobs while the default (attempt 1)
 	# keeps the sweep and classify-run unchanged.
@@ -1570,6 +1580,33 @@ def classify_cancelled_run_cli(argv: list[str]) -> int:
 	return 0
 
 
+def classify_review_runner_lost_cli(argv: list[str]) -> int:
+	"""`classify-review-runner-lost --repo <o/r> --run-id <id> [--attempt <n>]`.
+
+	Prints one word, the classify_review_runner_lost verdict for that attempt
+	of the review run (default 1): `runner_lost`, `genuine` or `unverified`,
+	and returns 0. Bad arguments print `unverified`. Called by the review
+	sweep's final-CI repair retry (scripts/review_sweep_head_gate.sh
+	review_sweep_final_ci_repair_retry, issue #10712). API reads: one jobs GET
+	plus at most MAX_FAILED_JOBS_CLASSIFIED annotation GETs.
+	"""
+	args, attempt = list(argv), "1"
+	if "--attempt" in args:
+		index = args.index("--attempt")
+		attempt = args[index + 1] if index + 1 < len(args) else ""
+		del args[index:index + 2]
+	if "--ignore-job" in args:
+		print("unverified")
+		return 0
+	parsed = _parse_classify_cli_args(args)
+	if parsed is None or not re.fullmatch(r"[1-9][0-9]{0,3}", attempt):
+		print("unverified")
+		return 0
+	repo, run_id, _ignore, _stale_head, _stale_base = parsed
+	print(classify_review_runner_lost(repo, run_id, attempt=int(attempt), include_cancelled_jobs=True))
+	return 0
+
+
 # --- Review runs that lost their runner (issue #10458) ---------------------
 # The poller (scripts/orchestrate_poll_process.sh run_review_runner_lost_rerun)
 # calls `review-runner-lost` once per tick, in consumer and source
@@ -1840,8 +1877,18 @@ def review_dispatched_sibling_retried(run: dict, head: str, committed_at: dateti
 	return False
 
 
-def classify_review_runner_lost(repo: str, run_id: int) -> str:
-	"""Return "runner_lost", "genuine" or "unverified" for attempt 1 of a review run.
+def classify_review_runner_lost(repo: str, run_id: int, attempt: int = 1, include_cancelled_jobs: bool = False) -> str:
+	"""Return "runner_lost", "genuine" or "unverified" for one attempt of a review run.
+
+	``attempt`` defaults to 1 (the poller's review-runner-lost path); the
+	review sweep's final-CI repair retry (issue #10712) passes the newest
+	attempt through the classify-review-runner-lost subcommand.
+
+	``include_cancelled_jobs`` (default False, the poller's behaviour; the
+	subcommand sets it): when no job failed, the cancelled jobs are judged by
+	the same rule instead, so a run that lost its runner and reports its jobs
+	as cancelled can be ``runner_lost``. A manual cancel carries no
+	runner-loss annotation and stays ``genuine`` (or ``unverified``).
 
 	Fail closed: every failed job needs at least one runner-loss annotation
 	(runner_loss_message) and no failure annotation other than runner-loss
@@ -1851,10 +1898,12 @@ def classify_review_runner_lost(repo: str, run_id: int) -> str:
 	annotation GETs. Annotation text is never logged.
 	"""
 	try:
-		jobs = list_run_jobs(repo, run_id)
+		jobs = list_run_jobs(repo, run_id, attempt=attempt)
 		if any(job["conclusion"] not in BENIGN_JOB_CONCLUSIONS for job in jobs):
 			return "genuine"
 		failed = [job for job in jobs if job["conclusion"] == "failure"]
+		if not failed and include_cancelled_jobs:
+			failed = [job for job in jobs if job["conclusion"] == "cancelled"]
 		if not failed or len(failed) > MAX_FAILED_JOBS_CLASSIFIED:
 			return "unverified"
 		for job in failed:
@@ -2527,6 +2576,8 @@ def main() -> None:
 		raise SystemExit(infra_crash_scan_cli(sys.argv[2:]))
 	if sys.argv[1:2] == ["classify-cancelled-run"]:
 		raise SystemExit(classify_cancelled_run_cli(sys.argv[2:]))
+	if sys.argv[1:2] == ["classify-review-runner-lost"]:
+		raise SystemExit(classify_review_runner_lost_cli(sys.argv[2:]))
 	if sys.argv[1:2] == ["classify-inherited"]:
 		raise SystemExit(classify_inherited_cli(sys.argv[2:]))
 	path = os.environ.get("CI_CANCELLED_PR_SNAPSHOT", "")
