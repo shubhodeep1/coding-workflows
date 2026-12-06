@@ -438,6 +438,8 @@ def test_follower_workflow_contract() -> None:
 	assert restore["with"]["key"] == save["with"]["key"]
 	assert restore["with"]["restore-keys"] == "promote-follow-crash-"
 	assert save["if"] == "always() && steps.follow.outputs.crash_progress == 'saved'"
+	# The cache is optional: a cache-service error never skips the follower or turns a run red.
+	assert restore["continue-on-error"] is True and save["continue-on-error"] is True
 	assert follow["id"] == "follow"
 	env = follow["env"]
 	assert env["GH_TOKEN"] == "${{ secrets.GH_PAT }}"

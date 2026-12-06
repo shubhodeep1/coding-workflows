@@ -2141,9 +2141,10 @@ def review_runner_lost_cli(argv: list[str]) -> int:
 #
 # Second caller (issue #10753): scripts/promote_candidate_follow.sh runs the
 # same scan from main while a cycle is frozen (the poller then runs the frozen
-# candidate's code). It keeps no state between runs, so it passes
-# --max-reads FOLLOW_CRASH_SCAN_MAX_READS (30) to classify more attempts per
-# run; without the flag the cap stays MAX_FAILURE_CLASSIFICATIONS_PER_TICK.
+# candidate's code). It runs hourly rather than every poller tick, so it
+# passes --max-reads FOLLOW_CRASH_SCAN_MAX_READS (30) to classify more attempts
+# per run (its scan progress carries over in PROMOTE_FOLLOW_CRASH_PROGRESS_FILE);
+# without the flag the cap stays MAX_FAILURE_CLASSIFICATIONS_PER_TICK.
 # Runs already in the known file cost nothing. Annotation and log text are
 # never printed: only run ids, attempts, PR/issue numbers and fixed tokens.
 INFRA_CRASH_MEMORY_LIMIT_PATTERN = re.compile(r"\bfailure_class=memory_limit\b")

@@ -49,6 +49,8 @@ jobs:
       # script ignores an entry from another freeze (tag object, candidate,
       # frozen_at, tracking issue).
       - name: Restore the crash-scan progress
+        # Optional: a missing or unreadable cache only means empty progress.
+        continue-on-error: true
         uses: actions/cache/restore@v6
         with:
           path: ${{ runner.temp }}/promote-follow-crash
@@ -75,6 +77,7 @@ jobs:
       # Saved only when this run wrote progress (a fresh freeze was scanned).
       - name: Save the crash-scan progress
         if: always() && steps.follow.outputs.crash_progress == 'saved'
+        continue-on-error: true
         uses: actions/cache/save@v6
         with:
           path: ${{ runner.temp }}/promote-follow-crash
