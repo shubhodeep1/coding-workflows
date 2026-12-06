@@ -45036,8 +45036,12 @@ declare -A _STANDALONE_CONFLICT_STATE_LOADED=()
 # the snapshot head's ai-review/head-gate status, and a comment item carries
 # dead ({head, n, at, verdict, capped, run}) only when its body holds an
 # own-line ai:dead-review-retry:v1 marker; run_review_dead_pr_retry_pass
-# reads them.
+# reads them. gate_status also carries the status creator's login, and an
+# entry carries skip_ai_title (owner hold).
 declare -A _STANDALONE_ISSUELESS_RETRY_STATE=()
+# Issue #10739: PRs whose branch the conflict sweep updated this tick; their
+# snapshot head is stale, so run_review_dead_pr_retry_pass skips them.
+declare -A _STANDALONE_DEAD_REVIEW_HEAD_MOVED=()
 _STANDALONE_ISSUELESS_RETRY_PREFETCH_FAILED="false"
 if [ "${_conflict_sweep_list_failed:-false}" = "true" ]; then
 	_STANDALONE_ISSUELESS_RETRY_PREFETCH_FAILED="true"
@@ -45057,7 +45061,7 @@ if [[ "${GITHUB_REPOSITORY}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
 			fi
 			_standalone_num="$(printf '%s' "${STANDALONE_PRS}" | jq -r ".[${_standalone_i}].number // empty")"
 			[[ "${_standalone_num}" =~ ^[1-9][0-9]*$ ]] || continue
-			_standalone_aliases+="p${_standalone_num}: pullRequest(number: ${_standalone_num}) { number state headRefName headRefOid isDraft mergeStateStatus updatedAt labels(first: 30) { nodes { name } } closingIssuesReferences(first: 10) { totalCount nodes { number labels(first: 30) { nodes { name } } } } comments(last: 100) { pageInfo { hasPreviousPage } nodes { body databaseId author { login } } } commits(last: 1) { nodes { commit { oid status { context(name: \"ai-review/head-gate\") { state createdAt targetUrl } } } } } } "
+			_standalone_aliases+="p${_standalone_num}: pullRequest(number: ${_standalone_num}) { number state title headRefName headRefOid isDraft mergeStateStatus updatedAt labels(first: 30) { nodes { name } } closingIssuesReferences(first: 10) { totalCount nodes { number labels(first: 30) { nodes { name } } } } comments(last: 100) { pageInfo { hasPreviousPage } nodes { body databaseId author { login } } } commits(last: 1) { nodes { commit { oid status { context(name: \"ai-review/head-gate\") { state createdAt targetUrl creator { login } } } } } } } "
 		done
 		[ -n "${_standalone_aliases}" ] || continue
 		_standalone_query="query { repository(owner: \"${_standalone_owner}\", name: \"${_standalone_name}\") { ${_standalone_aliases} } }"
@@ -45116,6 +45120,7 @@ if [[ "${GITHUB_REPOSITORY}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
 							$hc.status.context as $sc
 							| {state: (($sc.state // "") | if type == "string" then . else "" end),
 								created_at: (($sc.createdAt // "") | if type == "string" then . else "" end),
+								creator: (($sc.creator.login // "") | if type == "string" then . else "" end),
 								run: (($sc.targetUrl // "") | if type == "string" and startswith($gate_url_prefix) and (ltrimstr($gate_url_prefix) | test("^[1-9][0-9]{0,19}$")) then ltrimstr($gate_url_prefix) else "" end)}
 						else null end) as $gate_status
 						| {
@@ -45123,6 +45128,9 @@ if [[ "${GITHUB_REPOSITORY}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
 							ref: $ref,
 							updated_at: (($n.updatedAt // "") | if type == "string" then . else "" end),
 							draft: ($n.isDraft != false),
+							# Issue #10739: owner hold by a `[skip ai]` title (the same substring
+							# match as _stall_pr_ai_hold_reason); read by the dead-review pass.
+							skip_ai_title: ((($n.title // "") | if type == "string" then . else "" end) | contains("[skip ai]")),
 							cross: ($row.isCrossRepository | if type == "boolean" then tostring else "unknown" end),
 							owner: (($row.headRepositoryOwner.login // "") | if type == "string" then . else "" end),
 							labels: [($n.labels.nodes // [])[]? | .name? | strings],
@@ -45290,6 +45298,7 @@ for (( sidx=0; sidx<STANDALONE_COUNT; sidx++ )); do
 	if [ -n "${S_HEAD_SHA}" ] && GH_RETRY_MAX_ATTEMPTS=1 gh_retry gh api "repos/${GITHUB_REPOSITORY}/pulls/${S_PR}/update-branch" \
 		-X PUT -f expected_head_sha="${S_HEAD_SHA}" >/dev/null; then
 		echo "  PR #${S_PR} branch updated via API. Synchronize event will re-trigger review."
+		_STANDALONE_DEAD_REVIEW_HEAD_MOVED["${S_PR}"]=1
 		CONFLICT_SWEEP_FIXED=$(( CONFLICT_SWEEP_FIXED + 1 ))
 		CONFLICT_SWEEP_API_UPDATED=$(( ${CONFLICT_SWEEP_API_UPDATED:-0} + 1 ))
 		echo "STANDALONE_CONFLICT_DISPATCH_OUTCOME pr=${S_PR} head=${_conflict_sweep_outcome_head} update_branch=ok dispatch=not_attempted prior_attempts_same_head=${_conflict_sweep_prior} resolution=branch_updated"
@@ -46466,13 +46475,18 @@ run_review_gate_rate_limit_requeue_pass || echo "REVIEW_GATE_RATE_LIMIT_REQUEUE 
 # batch the two passes above read; the batch now also returns the head
 # commit's ai-review/head-gate status and the ai:dead-review-retry:v1
 # markers, no extra call). _review_dead_pr_retry_decide filters locally:
-# gate PENDING on the snapshot head, same-repository head, not a draft, no
+# gate PENDING on the snapshot head and created by the trusted login,
+# same-repository head, not a draft, no `[skip ai]` title (owner_hold), no
 # excluded label, no ladder-linked pipeline issue, no capped marker for the
 # head, and the gate at least REVIEW_DEAD_PR_RETRY_AFTER_MINUTES old. A head
 # whose comment list is truncated (more than the batch's last 100 comments)
-# is sent with attempts = REVIEW_DEAD_PR_MAX_RETRIES, so it can be escalated
-# (cap reason comments_truncated) but never re-dispatched on a count that
-# may miss hidden markers.
+# with no trusted marker for the head visible is sent with attempts =
+# REVIEW_DEAD_PR_MAX_RETRIES, so it can be escalated (cap reason
+# comments_truncated) but never re-dispatched on a count that may miss
+# hidden markers; a visible marker's cumulative n= is used otherwise. A PR
+# whose branch the conflict sweep updated this tick is skipped (head_moved).
+# With more open PRs than candidate slots the start offset rotates every
+# minute, so no head holds a slot on every tick.
 # When at least one candidate is left, scripts/ci_cancelled_rerun.py
 # review-dead-pr (read-only) proves from the review-wrapper listings and the
 # newest run's jobs and annotations whether that run died on runner
@@ -46489,20 +46503,21 @@ run_review_gate_rate_limit_requeue_pass || echo "REVIEW_GATE_RATE_LIMIT_REQUEUE 
 # candidate, at most 5 per tick. A head whose newest run finished normally,
 # has no visible run, or still has the run of its recorded verdict is skipped
 # before any classification read (those skips are not logged). The listing
-# is one per tick, not one per PR, and a head older than the window leaves
-# the candidate set once it is escalated (outside_window below).
+# is one per tick, not one per PR. A gate older than the window with no
+# visible run is skipped without a write (outside_window, not logged): a
+# finished review also leaves the gate pending, so it proves nothing.
 #
 # Writes (marker before dispatch, so a failed marker write never lets the
 # per-head cap be exceeded):
 # - dispatch: one marker comment `<!-- ai:dead-review-retry:v1 head=<sha>
 #   n=<k> at=<epoch> run=<id> -->`, then _dispatch_review_for_conflicts
 #   (default branch only, #4701; cycle tracker and in-flight guard), at most
-#   REVIEW_DEAD_PR_RETRY_MAX_PER_CYCLE per tick; when no review was dispatched
+#   REVIEW_DEAD_PR_RETRY_MAX_PER_CYCLE PRs per tick across dispatches and
+#   escalations together (cycle_cap beyond it); when no review was dispatched
 #   (rc 1 or 2) the same comment is edited to carry `void=1`, and a voided
 #   marker is not counted;
-# - capped (REVIEW_DEAD_PR_MAX_RETRIES used up on this head, or the gate is
-#   older than the helper's 168-hour window with no visible run:
-#   outside_window): one ai:operator-step entry (key dead-review-pr-<n>)
+# - capped (REVIEW_DEAD_PR_MAX_RETRIES used up on this head and the newest
+#   run proven an infrastructure death): one ai:operator-step entry (key dead-review-pr-<n>)
 #   first, then ai:needs-human, then a `capped=1` marker; a failed step
 #   (including a failed mktemp) or label write writes nothing after it, so
 #   the next tick retries; a missing operator_step_issue.py escalates with
@@ -46529,9 +46544,15 @@ run_review_gate_rate_limit_requeue_pass || echo "REVIEW_GATE_RATE_LIMIT_REQUEUE 
 # newest review run, and judges a newer one or a newer attempt.
 # Dispatch markers carrying void=1 (no review was dispatched) are not counted.
 # comments_partial is 1 when the comment list is truncated (more than the
-# batch's last 100): earlier markers may be hidden, so attempts is raised to
-# REVIEW_DEAD_PR_MAX_RETRIES (fail closed toward escalation: the helper can
-# then only escalate a proven infrastructure death, never re-dispatch).
+# batch's last 100) and no trusted marker for the head is visible: the count
+# is unknown, so attempts is raised to REVIEW_DEAD_PR_MAX_RETRIES (fail
+# closed toward escalation: the helper can then only escalate a proven
+# infrastructure death, never re-dispatch). When a marker for the head is
+# visible its cumulative n= is the count (hidden markers are older, with a
+# smaller n), so a long PR still gets its retries.
+# The gate counts only when the trusted login created it (as
+# review_head_gate.sh trusts this context); a `[skip ai]` title is an owner
+# hold (owner_hold), like a draft.
 # Malformed input prints "none||0|||||" (fail closed).
 _review_dead_pr_retry_decide() {
 	local entry="${1:-}" login="${2:-}" now="${3:-0}" result
@@ -46543,7 +46564,8 @@ _review_dead_pr_retry_decide() {
 		. as $e
 		| if ($e | type) != "object" or $login == "" or ($e.oid | sha | not) or (($e.comments // []) | type) != "array" then "none||0|||||" else
 		($e.gate_status // null) as $g
-		| if ($g | type) != "object" or $g.state != "PENDING" then "none||0|||||" else
+		| if ($g | type) != "object" or $g.state != "PENDING"
+			or ((($g.creator // "") | if type == "string" then ascii_downcase else "" end) != ($login | ascii_downcase)) then "none||0|||||" else
 		((($g.created_at // "") | if type == "string" then (try fromdateiso8601 catch null) else null end)) as $gc
 		| if $gc == null then "none||0|||||" else
 		(if (($g.run // "") | type == "string" and test("^[1-9][0-9]{0,19}$")) then $g.run else "" end) as $gr
@@ -46552,8 +46574,9 @@ _review_dead_pr_retry_decide() {
 		| [$dead_idx[] | $c[.].dead] as $dead
 		| [$dead[] | select((.void // "") == "")] as $live
 		| [$live[] | select((.verdict // "") == "" and (.capped // "") == "")] as $dispatches
-		| ($e.comments_partial != false) as $partial
-		| ([$live[] | .n | select(type == "string" and test("^[0-9]{1,4}$")) | tonumber] + [($dispatches | length), 0]
+		| [$live[] | .n | select(type == "string" and test("^[0-9]{1,4}$")) | tonumber] as $seen_n
+		| ($e.comments_partial != false and ($seen_n | length) == 0) as $partial
+		| ($seen_n + [($dispatches | length), 0]
 			+ (if $partial then [$max_retries] else [] end) | max) as $attempts
 		| ([$dead_idx[] | select(($c[.].dead.verdict // "") != "")] | last) as $vi
 		| (if $vi == null then ""
@@ -46567,6 +46590,7 @@ _review_dead_pr_retry_decide() {
 		| "|\($attempts)|\($g.created_at)|\($gr)|\($recorded_run)|\($recorded_at)|\(if $partial then "1" else "" end)" as $tail
 		| if ($e.cross != "false") or (($e.owner // "") == "") or (($e.owner | ascii_downcase) != ($repo_owner | ascii_downcase)) then "skipped|fork_or_unknown_head\($tail)"
 		elif $e.draft != false then "skipped|draft\($tail)"
+		elif $e.skip_ai_title != false then "skipped|owner_hold\($tail)"
 		elif any(($e.labels // [])[]; . as $l | $exclude | index($l) != null) then "skipped|excluded_label\($tail)"
 		elif $e.linked_pipeline != false or (($e.closing_total // 2147483647) > ($e.closing_seen // 0)) then "skipped|linked_pipeline_issue\($tail)"
 		elif any($live[]; (.capped // "") == "1") then "skipped|already_capped\($tail)"
@@ -46581,6 +46605,8 @@ _review_dead_pr_retry_decide() {
 run_review_dead_pr_retry_pass() {
 	local repo="${GITHUB_REPOSITORY:-}" login now pr entry decision reason attempts gate_created gate_run head head_ref
 	local candidates_json='[]' candidates_file out_file helper_rc=0 default_branch="" sent=0 dispatched=0 retried=0
+	local escalated=0 key_count key_offset
+	local -a pr_keys=()
 	local out_pr out_head out_run out_action out_reason next body dispatch_rc steps_file comment_state marker_run
 	local recorded_run marker_id void_state step_rc dead_switch recorded_at comments_partial
 	local cap_reason cap_title cap_detail cap_text step_written
@@ -46612,6 +46638,16 @@ run_review_dead_pr_retry_pass() {
 		return 0
 	fi
 	now="$(date -u +%s)"
+	mapfile -t pr_keys < <(printf '%s\n' "${!_STANDALONE_ISSUELESS_RETRY_STATE[@]}" | sort -n)
+	key_count="${#pr_keys[@]}"
+	# More open PRs than candidate slots: start at an offset that moves every
+	# minute, so heads the helper skips without a write (a finished review, a
+	# recorded verdict) cannot hold the same slots on every tick and starve a
+	# higher-numbered PR whose review died.
+	if [ "${key_count}" -gt "${REVIEW_DEAD_PR_RETRY_MAX_CANDIDATES}" ]; then
+		key_offset=$(( (now / 60) % key_count ))
+		pr_keys=("${pr_keys[@]:${key_offset}}" "${pr_keys[@]:0:${key_offset}}")
+	fi
 	while IFS= read -r pr; do
 		[[ "${pr}" =~ ^[1-9][0-9]*$ ]] || continue
 		entry="${_STANDALONE_ISSUELESS_RETRY_STATE["${pr}"]:-}"
@@ -46631,6 +46667,12 @@ run_review_dead_pr_retry_pass() {
 			candidate) ;;
 			*) continue ;;
 		esac
+		# The conflict sweep updated this branch earlier in the tick: the
+		# snapshot head is stale, and the synchronize event starts a review.
+		if [ -n "${_STANDALONE_DEAD_REVIEW_HEAD_MOVED["${pr}"]:-}" ]; then
+			echo "REVIEW_DEAD_PR_RETRY pr=${pr} head=${head} attempt=${attempts} outcome=skipped reason=head_moved"
+			continue
+		fi
 		if [ "${sent}" -ge "${REVIEW_DEAD_PR_RETRY_MAX_CANDIDATES}" ]; then
 			echo "REVIEW_DEAD_PR_RETRY pr=${pr} head=${head} attempt=${attempts} outcome=skipped reason=candidate_cap"
 			continue
@@ -46648,7 +46690,7 @@ run_review_dead_pr_retry_pass() {
 		sent_attempts["${pr}"]="${attempts}"
 		sent_partial["${pr}"]="${comments_partial}"
 		sent=$((sent + 1))
-	done < <(printf '%s\n' "${!_STANDALONE_ISSUELESS_RETRY_STATE[@]}" | sort -n)
+	done < <(printf '%s\n' "${pr_keys[@]}")
 	if [ "${sent}" -eq 0 ]; then
 		echo "Dead-review retry pass complete. Dispatched: 0."
 		return 0
@@ -46691,7 +46733,8 @@ run_review_dead_pr_retry_pass() {
 		case "${out_action}" in
 			dispatch)
 				[ -n "${out_run}" ] || { echo "REVIEW_DEAD_PR_RETRY pr=${pr} head=${head} attempt=${attempts} outcome=skipped reason=invalid_helper_output"; continue; }
-				if [ "${dispatched}" -ge "${REVIEW_DEAD_PR_RETRY_MAX_PER_CYCLE}" ]; then
+				# One per-tick budget for every PR that gets a dispatch or an escalation.
+				if [ "$((dispatched + escalated))" -ge "${REVIEW_DEAD_PR_RETRY_MAX_PER_CYCLE}" ]; then
 					echo "REVIEW_DEAD_PR_RETRY pr=${pr} head=${head} attempt=${attempts} outcome=skipped reason=cycle_cap"
 					continue
 				fi
@@ -46745,21 +46788,19 @@ run_review_dead_pr_retry_pass() {
 				# write nothing else and leave the next tick to retry it (the upsert
 				# key dead-review-pr-<n> makes the retry idempotent). Exit 3 means the
 				# entry was posted and only the tracker re-check failed.
-				# cap_reason: cap_reached (attempts used up), comments_truncated
+				# cap_reason: cap_reached (attempts used up) or comments_truncated
 				# (cap_reached on a head whose comment list was too long to count
-				# earlier attempts) or outside_window (the gate has been pending
-				# longer than the helper's 168-hour listing window, so no later tick
-				# could ever judge it).
+				# earlier attempts, with no marker for the head visible).
+				# The escalation shares the per-tick budget with dispatches.
+				if [ "$((dispatched + escalated))" -ge "${REVIEW_DEAD_PR_RETRY_MAX_PER_CYCLE}" ]; then
+					echo "REVIEW_DEAD_PR_RETRY pr=${pr} head=${head} attempt=${attempts} outcome=skipped reason=cycle_cap"
+					continue
+				fi
+				escalated=$((escalated + 1))
 				cap_reason="cap_reached"
-				[ "${out_reason}" != "outside_window" ] || cap_reason="outside_window"
-				[ "${cap_reason}" != "cap_reached" ] || [ "${sent_partial["${pr}"]:-}" != "1" ] || cap_reason="comments_truncated"
+				[ "${sent_partial["${pr}"]:-}" != "1" ] || cap_reason="comments_truncated"
 				cap_title="Review for PR #${pr} keeps dying on runner infrastructure"
 				case "${cap_reason}" in
-					outside_window)
-						cap_title="Review gate of PR #${pr} has been pending for more than 7 days"
-						cap_detail="The ai-review/head-gate status of PR #${pr} (head ${head}) has been pending for more than 168 hours and no review run for that head is visible any more, so the poller cannot tell whether the review died on runner infrastructure; it added ai:needs-human."
-						cap_text="the AI review gate of head \`${head}\` has been pending for more than 168 hours and no review run for it is visible any more."
-						;;
 					comments_truncated)
 						cap_detail="The AI review of PR #${pr} (head ${head}) died on runner infrastructure, and the PR has too many comments for the poller to count its earlier automatic re-dispatches, so it stopped and added ai:needs-human."
 						cap_text="the AI review of head \`${head}\` died on runner infrastructure, and this PR has too many comments to count earlier automatic re-dispatches."
@@ -46826,10 +46867,11 @@ run_review_dead_pr_retry_pass() {
 				echo "REVIEW_DEAD_PR_RETRY pr=${pr} head=${head} attempt=${attempts} outcome=skipped reason=${out_reason} marker=${comment_state}"
 				;;
 			skip)
-				# review_finished and not_infra_recorded are the steady state of a
-				# healthy or already-judged head; keep them quiet like too_recent.
+				# review_finished, not_infra_recorded and outside_window are the
+				# steady state of a healthy, already-judged or long-idle head; keep
+				# them quiet like too_recent.
 				case "${out_reason}" in
-					review_finished|not_infra_recorded) ;;
+					review_finished|not_infra_recorded|outside_window) ;;
 					*) echo "REVIEW_DEAD_PR_RETRY pr=${pr} head=${head} attempt=${attempts} outcome=skipped reason=${out_reason}" ;;
 				esac
 				;;

@@ -2249,7 +2249,7 @@ def infra_crash_ci_dispatch_target(run: dict, issues: set[int], final_pr: int,
 
 
 def infra_crash_job_log_memory_limit(repo: str, job_id: int, timeout_seconds: int = 60,
-		require_panel_failure: bool = False) -> bool:
+		require_panel_failure: bool = False, *, missing_log_unverified: bool = False) -> bool:
 	"""True when the job's log shows a reviewer memory-cap kill.
 
 	Without ``require_panel_failure``: any reviewer `REVIEWER_ATTEMPT_RESULT
@@ -2264,7 +2264,10 @@ def infra_crash_job_log_memory_limit(repo: str, job_id: int, timeout_seconds: in
 	scanned line by line, so memory stays bounded. A log that is gone (HTTP
 	404/410) has no match; any other read failure raises ValueError (the
 	caller reports "unverified" and retries next tick). The log text is never
-	printed.
+	printed. With ``missing_log_unverified`` (issue #10739, review-dead-pr) a
+	log that is gone raises ValueError too: a missing log proves neither a
+	memory-cap kill nor a genuine failure, so it must not become a durable
+	not_infra verdict.
 	"""
 	any_memory_line = False
 	panel_failed = False
@@ -2278,6 +2281,8 @@ def infra_crash_job_log_memory_limit(repo: str, job_id: int, timeout_seconds: in
 		if result.returncode != 0:
 			stderr = result.stderr.decode("utf-8", "replace") if isinstance(result.stderr, bytes) else (result.stderr or "")
 			if re.search(r"HTTP 4(04|10)\b", stderr):
+				if missing_log_unverified:
+					raise ValueError("log_missing")
 				return False
 			raise ValueError("log_unreadable")
 		handle.seek(0)
@@ -2304,7 +2309,7 @@ def infra_crash_job_log_memory_limit(repo: str, job_id: int, timeout_seconds: in
 
 def classify_infra_crash(repo: str, run_id: int, attempt: int = 1, read_logs: bool = False,
 		deadline: float | None = None, *, include_cancelled_jobs: bool = False,
-		job_infra_classes: bool = False) -> str:
+		job_infra_classes: bool = False, missing_log_unverified: bool = False) -> str:
 	"""Return "runner_lost", "memory_limit", "genuine", "clean" or "unverified" (issue #10711),
 	or, only with ``job_infra_classes=True``, "checkout_fetch" or "action_resolution".
 
@@ -2321,6 +2326,8 @@ def classify_infra_crash(repo: str, run_id: int, attempt: int = 1, read_logs: bo
 		"checkout_fetch") or ran no step and every failure annotation is the
 		ACTION_RESOLUTION_MESSAGE text (verdict "action_resolution"). Both use
 		the job and annotation data already read (no extra API read).
+	- ``missing_log_unverified``: a job log that is gone (HTTP 404/410) gives
+		"unverified" instead of "genuine" (see infra_crash_job_log_memory_limit).
 	Precedence: "memory_limit" > "checkout_fetch" / "action_resolution" (the
 	first one seen) > "runner_lost".
 
@@ -2402,7 +2409,8 @@ def classify_infra_crash(repo: str, run_id: int, attempt: int = 1, read_logs: bo
 			if out_of_time():
 				return "unverified"
 			remaining = int(deadline - time.monotonic()) if deadline is not None else 60
-			if not infra_crash_job_log_memory_limit(repo, int(job["id"]), remaining, require_panel_failure=panel_exit):
+			if not infra_crash_job_log_memory_limit(repo, int(job["id"]), remaining, require_panel_failure=panel_exit,
+					missing_log_unverified=missing_log_unverified):
 				return "genuine"
 			memory_limit = True
 		if memory_limit:
@@ -2701,10 +2709,7 @@ def review_dead_pr_process(repo: str, candidates: list, now: datetime | None = N
 	"""One decision per candidate: {pr, head, run, action, reason}.
 
 	``action`` is `dispatch` (reason = the infra verdict), `capped`
-	(reason cap_reached, or outside_window: the gate is older than the
-	REVIEW_DEAD_PR_MAX_WINDOW_HOURS listing window and no relevant run is
-	visible in a complete listing, so no later tick could judge it either;
-	the poller escalates instead of skipping forever), `record` (reason not_infra: classify_infra_crash
+	(reason cap_reached), `record` (reason not_infra: classify_infra_crash
 	judged the newest failed or cancelled run genuine or clean; the poller
 	writes a verdict marker bound to that run) or `skip` (nothing is written;
 	retried next tick).
@@ -2784,13 +2789,16 @@ def review_dead_pr_process(repo: str, candidates: list, now: datetime | None = N
 		relevant = [run for run in relevant
 			if not (run["status"] == "completed" and run.get("conclusion") in REVIEW_DEAD_PR_IGNORED_CONCLUSIONS)]
 		if not relevant:
-			# No visible run is no evidence either way: nothing is written, except
-			# for a gate older than the window, which the moving window would
-			# otherwise skip forever (issue #10739: escalate, never stay silent).
+			# No visible run is no evidence either way: nothing is written. A gate
+			# older than the window is skipped too (outside_window): a review that
+			# finished normally leaves the gate pending, so an old gate with no
+			# visible run proves no infrastructure death and must not escalate a
+			# healthy idle PR. A review that died while the pass runs is judged
+			# within the window, long before its run ages out.
 			if truncated:
 				results.append(_review_dead_pr_out(pr, head, None, "skip", "listing_truncated"))
 			elif candidate["gate_created"] < cutoff:
-				results.append(_review_dead_pr_out(pr, head, None, "capped", "outside_window"))
+				results.append(_review_dead_pr_out(pr, head, None, "skip", "outside_window"))
 			else:
 				results.append(_review_dead_pr_out(pr, head, None, "skip", "no_failed_review_run"))
 			continue
@@ -2827,7 +2835,7 @@ def review_dead_pr_process(repo: str, candidates: list, now: datetime | None = N
 		classified += 1
 		verdict = classify_infra_crash(repo, run_id, attempt=newest["run_attempt"], read_logs=True,
 			deadline=started + REVIEW_RUNNER_LOST_DEADLINE_SECONDS,
-			include_cancelled_jobs=True, job_infra_classes=True)
+			include_cancelled_jobs=True, job_infra_classes=True, missing_log_unverified=True)
 		if verdict in REVIEW_DEAD_PR_INFRA_VERDICTS:
 			if candidate["attempts"] < candidate["max_retries"]:
 				results.append(_review_dead_pr_out(pr, head, run_id, "dispatch", verdict))
