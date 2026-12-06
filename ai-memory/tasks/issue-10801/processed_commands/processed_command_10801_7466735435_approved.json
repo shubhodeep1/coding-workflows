@@ -5,13 +5,26 @@
   "entry_id": "processed_command_10801_7466735435_approved",
   "issue_number": 10801,
   "metadata": {
+    "branch": "ai/issue-10801",
+    "changed_files": [
+      "README.md",
+      "agents.d/10801-sandbox-solc-build-fallback.md",
+      "changelog.d/10801-sandbox-solc-build-fallback.md",
+      "scripts/codex_isolated_exec.sh",
+      "tests/test_codex_isolated_exec.py"
+    ],
+    "issue_number": 10801,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/10801",
+    "pr_number": 10804,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/10804",
+    "run_attempt": "1",
+    "run_id": "47714294748",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/47714294748"
   },
   "run_attempt": 1,
   "run_id": "47714294748",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-06T23:10:56Z",
+  "status": "completed",
+  "timestamp": "2026-12-06T23:34:52Z",
   "workflow": "implement"
 }
