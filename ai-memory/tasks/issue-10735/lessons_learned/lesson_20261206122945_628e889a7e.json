@@ -1,0 +1,30 @@
+{
+  "discovered_at": "2026-12-06T12:29:45Z",
+  "issue_number": 10735,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 004 as out-of-scope; anchor=.github/workflows/plan.yml:1143; cited_path=CI check-run \"review / codex-agent\" (run 47641119962, job 146059820802) runner infrastructure; files_touched=.github/workflows/orchestrate_clarify_respond.yml, .github/workflows/orchestrate_poll.yml, .github/workflows/plan.yml, README.md, agents.d/10735-decision-scope-grant.md, changelog.d/10735-decision-scope-grant.md, docs/plans/issue-pr-audit-act-and-operator-steps-plan.md, scripts/auto_decisions.py, scripts/files_touched_scope_guard.py, scripts/orchestrate_poll_process.sh, scripts/stage_support_for_phase.sh, tests/test_auto_decisions.py, tests/test_clarify_respond_standalone.py, tests/test_files_touched_scope_guard.py, tests/test_orchestrate_poll_process.py, tests/test_plan_auto_approve_safe_state_fetch.py, tests/test_plan_clarify_header_prompt_staging.py.",
+  "phase": "review_autofix",
+  "pr_number": 10745,
+  "record_id": "lesson_20261206122945_628e889a7e",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "CI check-run \"review / codex-agent\" (run 47641119962, job 146059820802) runner infrastructure",
+    ".github/workflows/plan.yml",
+    ".github/workflows/orchestrate_clarify_respond.yml",
+    ".github/workflows/orchestrate_poll.yml",
+    "README.md",
+    "agents.d/10735-decision-scope-grant.md",
+    "changelog.d/10735-decision-scope-grant.md",
+    "docs/plans/issue-pr-audit-act-and-operator-steps-plan.md",
+    "scripts/auto_decisions.py",
+    "scripts/files_touched_scope_guard.py",
+    "scripts/orchestrate_poll_process.sh",
+    "scripts/stage_support_for_phase.sh",
+    "tests/test_auto_decisions.py",
+    "tests/test_clarify_respond_standalone.py",
+    "tests/test_files_touched_scope_guard.py",
+    "tests/test_orchestrate_poll_process.py",
+    "tests/test_plan_auto_approve_safe_state_fetch.py",
+    "tests/test_plan_clarify_header_prompt_staging.py"
+  ]
+}
