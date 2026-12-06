@@ -2358,3 +2358,21 @@ Source commit: `8bc59810b5748c1593053ba536abf223407b91c1`
 | Per-item entries tracked by #10641 (stall skip on an open linked PR; private checks-failing PRs) | rejected | Tracked elsewhere (#10641). |
 | Per-item entry tracked by #10629 (#9938 orphan fix-up) | rejected | Tracked elsewhere (#10629). |
 | Per-item entries citing plans from the previous report | rejected | Tracked elsewhere, in the previous report's plans: "The blocked latch treats long-lived tracker issues as stalled pipeline work", "Tier-1 `noop` fires on issues the merged-PR sweep closed and on validated tracking issues", "Tier-1 rules flag the release gate's E2E smoke fixtures", "The heal scope leaves out scripts run by the failed run's own steps" and "The unblock judge's no-wait 'nothing to implement' close ignores a failed plan verify". |
+
+### `analysis/issue-pr-audit-2026-12-05.md`
+Source doc: `analysis/issue-pr-audit-2026-12-05.md`
+Processed: 2026-12-06
+Source commit: `c4f83a3a29d76605877f032a17e481b098b4d61c`
+
+| Recommendation | Verdict | Evidence / reason |
+|---|---|---|
+| AUD-001 (nothing-to-implement verify vs container-red tests; judge closes blind) | applied | `env_red` verdict in `scripts/plan_nothing_to_implement_verify.sh`; failed-verify hold (`UNBLOCK_NOTHING_TO_IMPLEMENT_FAILED_VERIFY_HOLD_ENABLED`, `reason=verify_failed`) in `scripts/unblock_judge.sh`. Changelogs `changelog.d/ipa-2026-12-05-nti-verify-env-red.md` and `changelog.d/ipa-2026-12-05-unblock-failed-verify-hold.md`, fragments `agents.d/ipa-2026-12-05-nti-verify-env-red.md` and `agents.d/ipa-2026-12-05-unblock-failed-verify-hold.md`. Merged as PR 10725 and PR 10732. |
+| AUD-002 (follow-ups for paired .claude live copies) | applied | `REVIEW_UNREACHABLE_PAIRED_LIVE_COPY_RESIDUAL_ENABLED` in `scripts/review_issue_ledger.sh`, plus the `accept_with_followup` rule in `prompts/mode-judge-unblock.txt` (template `prompts/_templates/mode-judge-unblock.txt`). Changelog `changelog.d/ipa-2026-12-05-review-paired-live-copy-residual.md`, fragment `agents.d/ipa-2026-12-05-review-paired-live-copy-residual.md`. Merged as PR 10724. |
+| AUD-003 (descope on a project leaves no follow-up) | applied | Adapted: `UNBLOCK_DESCOPE_FOLLOWUP_ENABLED` and `dropped_scope` in `scripts/unblock_actions.py`; a missing `dropped_scope` fails open instead of invalidating the verdict. The incident's lost phase was redone by #10699. Changelog `changelog.d/ipa-2026-12-05-unblock-descope-followup.md`, fragment `agents.d/ipa-2026-12-05-unblock-descope-followup.md`. Merged as PR 10778. |
+| AUD-004 (tier-1 `noop` on `ai:merged` / validated tracking issues) | applied | `noop_delivered_issue` guard (`ai:merged`, or `ai:orchestrator-tracking` + `ai:validated`) in `scripts/issue_pr_audit.py`. Changelog `changelog.d/ipa-2026-12-05-audit-noop-merged-skip.md`. Merged as PR 10723. |
+| AUD-005 (tier-1 flags on E2E smoke fixtures) | applied | `release_gate_fixture` in `scripts/issue_pr_audit.py`. Changelog `changelog.d/ipa-2026-12-05-audit-e2e-fixture-clean.md`. Merged as PR 10731. |
+| AUD-006 (blocked latch flags trackers) | rejected | Duplicate of Phase 1 of the open project planned in `docs/plans/issue-pr-audit-act-and-operator-steps-plan.md` (`ISSUE_PR_AUDIT_TRACKER_LABELS`, wider label set); implementing it here would conflict on `blocked_latch`. |
+| AUD-007 (cited plans drop out of the apply path) | rejected | The cited plans' source report `analysis/issue-pr-audit-2026-12-03.md` is still in the apply queue (delayed, not lost). Phases 2-3 of the same open project replace the hand-off and rewrite the same prompt and digest code. This project applied the dropped causes directly (AUD-001, AUD-004, AUD-005). |
+| Unnecessary / incorrectly resolved items (#10626, #10634, the #10252 and #10376 follow-ups, #10446, #10483, private:97b772f2#6038) | rejected | Covered by AUD-001/002/003, or redacted private metadata with no in-repo change. |
+| Blocked items | rejected | Tracker entries are covered by the rejected AUD-006 duplicate; red or conflicting private PRs are metadata only. #3576's latch is tracked by #10343. |
+| Observations (private stalled PRs, idle consumer items, release blocker #10694, #10691 label mismatch) | rejected | No in-repo change proposed, tracked elsewhere, or low confidence. |
