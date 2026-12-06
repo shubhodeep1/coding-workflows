@@ -589,9 +589,13 @@ def verify_env_overrides_rendered(
 		key for key in missing if re.fullmatch(r"(?:true|True|TRUE|false|False|FALSE|null|Null|NULL)", key)
 	]
 	if bool_null_word_keys:
+		# Also name any other key the templates dropped or altered (keys only, never
+		# values), so one failed render reports every problem.
+		other_missing = [key for key in missing if key not in bool_null_word_keys]
+		other_clause = f"; also missing or altered: {', '.join(other_missing)}" if other_missing else ""
 		raise EnvOverridesNotRenderedError(
 			f"Manifest env_overrides keys {', '.join(bool_null_word_keys)} are YAML boolean/null words that "
-			"docker compose does not read as variable names; rename them"
+			f"docker compose does not read as variable names; rename them{other_clause}"
 		)
 	if missing:
 		raise _refuse(missing)

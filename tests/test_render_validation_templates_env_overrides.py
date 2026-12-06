@@ -314,6 +314,38 @@ def test_yaml12_bool_null_word_keys_are_refused() -> None:
 				assert not output_root.exists(), f"{family}/{key}: output written"
 
 
+def test_bool_null_word_key_error_also_names_other_missing_keys() -> None:
+	_require_render_deps()
+	secret_value = "super-secret-co-missing-value"
+	with tempfile.TemporaryDirectory(prefix="render-env-overrides-") as td:
+		temp_root = Path(td)
+		templates_copy = temp_root / "templates"
+		shutil.copytree(TEMPLATES_ROOT, templates_copy)
+		compose_template = templates_copy / "python-repo-checks" / "docker-compose.test.yml.j2"
+		original = compose_template.read_text(encoding="utf-8")
+		loop_line = "{%- for key, value in env_overrides | dictsort %}"
+		assert loop_line in original, "python-repo-checks compose template no longer has the override loop"
+		# Drop one override so it is missing alongside the bool-word key.
+		compose_template.write_text(
+			original.replace(loop_line, "{%- for key, value in env_overrides | dictsort if key != 'DROP_ME' %}"),
+			encoding="utf-8",
+		)
+		manifest_path = temp_root / "validate.yml"
+		output_root = temp_root / "out"
+		payload = _manifest_payload("python-repo-checks")
+		payload["env_overrides"] = {"TRUE": secret_value, "DROP_ME": secret_value, "PLAIN_OK": "1"}
+		_write_yaml(manifest_path, payload)
+
+		result = _run_renderer(manifest_path, output_root, templates_root=templates_copy)
+		assert result.returncode == 1, result.stdout + result.stderr
+		assert "TRUE" in result.stderr, result.stderr
+		assert "DROP_ME" in result.stderr, result.stderr
+		assert "PLAIN_OK" not in result.stderr, result.stderr
+		assert secret_value not in result.stderr
+		assert secret_value not in result.stdout
+		assert not output_root.exists(), "refused render must not write output files"
+
+
 def test_renderer_rejects_control_characters_in_env_override_values() -> None:
 	_require_render_deps()
 	secret_prefix = "super-secret-ctrl-value"
