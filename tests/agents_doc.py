@@ -10,6 +10,7 @@ instead of opening the file directly.
 from __future__ import annotations
 
 import importlib.util
+import re
 import sys
 from pathlib import Path
 
@@ -32,3 +33,37 @@ def agents_text(repo_root: Path = REPO_ROOT) -> str:
 	text = agents_path.read_text(encoding="utf-8") if agents_path.exists() else ""
 	fragments = _assembler.iter_fragment_paths(repo_root / _assembler.FRAGMENTS_DIRNAME)
 	return _assembler.fold(text, fragments)[0]
+
+
+def agents_section(heading: str, repo_root: Path = REPO_ROOT) -> str:
+	"""The ``## <heading>`` section of ``agents_text()``, or "" when there is none.
+
+	The release fold drops a fragment's ``<!-- agents: section="..." -->`` marker
+	and appends its text to that section, so a test that checked the marker on
+	the fragment checks the text inside the section instead.
+	"""
+	lines = agents_text(repo_root).splitlines()
+	bounds = _assembler._section_bounds(lines, heading)
+	return "\n".join(lines[bounds[0]:bounds[1]]) + "\n" if bounds else ""
+
+
+def changelog_category(needle: str, repo_root: Path = REPO_ROOT) -> str:
+	"""Category of the changelog entry that contains ``needle``, or "" when none does.
+
+	A pending ``changelog.d/`` fragment gives its ``<!-- changelog: <kind> -->``
+	marker (``Added`` when it has none); once the release fold has moved it into
+	CHANGELOG.md, the ``### `` heading above the entry is the category.
+	"""
+	for path in sorted((repo_root / "changelog.d").glob("*.md")):
+		text = path.read_text(encoding="utf-8")
+		if path.name != "README.md" and needle in text:
+			marker = re.match(r"<!--\s*changelog:\s*([A-Za-z]+)\s*-->", text)
+			return (marker.group(1) if marker else "added").capitalize()
+	changelog = repo_root / "CHANGELOG.md"
+	heading = ""
+	for line in (changelog.read_text(encoding="utf-8") if changelog.exists() else "").splitlines():
+		if line.startswith("### "):
+			heading = line[4:].strip()
+		elif needle in line:
+			return heading
+	return ""

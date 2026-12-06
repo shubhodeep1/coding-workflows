@@ -571,11 +571,17 @@ def test_workflow_steps_contract() -> None:
 
 def test_ci_and_docs_wiring() -> None:
 	assert "tests/test_review_chatgpt_findings_record.py" in CI.read_text(encoding="utf-8")
-	fragment = AGENTS_FRAGMENT.read_text(encoding="utf-8")
-	assert '<!-- agents: section="Review pipeline consolidator + ledger contract" -->' in fragment
-	assert '<!-- agents: section="Stable log prefixes (contractual)" -->' in fragment
-	assert "LOG_PREFIX.name=REVIEW_FINDINGS_RECORD" in fragment
-	assert "Refs #8969" in CHANGELOG_FRAGMENT.read_text(encoding="utf-8")
+	# The release fold moves both fragments into agents.md / CHANGELOG.md and
+	# deletes them, so read the rendered sections and the changelog entry.
+	import sys
+
+	sys.path.insert(0, str(Path(__file__).resolve().parent))
+	from agents_doc import agents_section, changelog_category
+
+	assert "Review findings record (ChatGPT reviewer trial plan Phase 3, Refs #8969)" in agents_section(
+		"Review pipeline consolidator + ledger contract")
+	assert "LOG_PREFIX.name=REVIEW_FINDINGS_RECORD" in agents_section("Stable log prefixes (contractual)")
+	assert changelog_category("Review findings record for the ChatGPT reviewer trial") != ""
 
 
 def test_passthrough_only_issues_file_is_not_a_consolidator_run(tmp_path: Path) -> None:

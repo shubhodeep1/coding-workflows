@@ -522,8 +522,14 @@ def test_readme_lists_both_switches() -> None:
 
 
 def test_agents_fragment_registers_both_prefixes() -> None:
-	text = AGENTS_FRAGMENT.read_text(encoding="utf-8")
-	assert '<!-- agents: section="Stable log prefixes (contractual)" -->' in text
+	# The release fold moves the fragment into agents.md and deletes it, so
+	# read the registry section of the rendered agents text.
+	import sys
+
+	sys.path.insert(0, str(Path(__file__).resolve().parent))
+	from agents_doc import agents_section
+
+	text = agents_section("Stable log prefixes (contractual)")
 	for prefix in ("AUTOFIX_PUSH_PR_HEAD", "REVIEW_SWEEP_HEAD_DESYNC"):
 		assert f"- `{prefix}`" in text
 		assert f"LOG_PREFIX.name={prefix}" in text

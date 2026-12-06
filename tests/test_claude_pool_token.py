@@ -364,11 +364,15 @@ def _posts() -> list[dict]:
 
 
 def test_broker_retry_recovers_after_503(env: dict) -> None:
-	_Stub.broker_responses = [(503, {"error": "registry_unavailable"})]
+	# The issue's stub: one 503, then a 200 with one account (#10527).
+	one_account = dict(_Stub.broker_body, accounts=[{"name": "ALPHA", "token": "tok-alpha\n"}])
+	_Stub.broker_responses = [(503, {"error": "registry_unavailable"}), (200, one_account)]
 	result, outputs = _run(env, CLAUDE_POOL_OIDC_RETRY_SLEEPS="0 0")
-	assert (outputs["available"], outputs["reason"]) == ("true", "selected")
+	assert (outputs["available"], outputs["reason"], outputs["accounts"]) == ("true", "selected", "1")
 	assert len(_posts()) == 2
 	assert "CLAUDE_POOL broker_retry attempt=2 code=503 error=registry_unavailable" in result.stdout
+	assert (env["pool"] / "tokens" / "ALPHA").read_text(encoding="utf-8") == "tok-alpha"
+	assert not (env["pool"] / "tokens" / "BETA").exists()
 	rest = _without_masks(result.stdout + result.stderr)
 	for secret in (REQUEST_TOKEN, JWT, "tok-alpha", "tok-beta"):
 		assert secret not in rest

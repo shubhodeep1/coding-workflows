@@ -491,9 +491,15 @@ def test_issueless_retry_workflow_env_and_agents_fragment() -> None:
 	assert workflow.count("          ISSUELESS_REVIEW_RETRY_MAX_PER_CYCLE: ${{ vars.ISSUELESS_REVIEW_RETRY_MAX_PER_CYCLE || '5' }}\n") == 3
 	assert workflow.count("          ISSUELESS_REVIEW_RETRY_MAX_AGE_DAYS: ${{ vars.ISSUELESS_REVIEW_RETRY_MAX_AGE_DAYS || '7' }}\n") == 3
 	assert workflow.count("STANDALONE_CONFLICT_STUCK_ALERT_ATTEMPTS: ${{") == 3
-	fragment = AGENTS_FRAGMENT.read_text(encoding="utf-8")
-	assert '<!-- agents: section="Stable log prefixes (contractual)" -->' in fragment
-	assert "\nLOG_PREFIX.name=ISSUELESS_REVIEW_RETRY\n" in fragment
+	# The release fold moves the fragment into agents.md and deletes it, so
+	# read the registry section of the rendered agents text.
+	import sys
+
+	sys.path.insert(0, str(Path(__file__).resolve().parent))
+	from agents_doc import agents_section
+
+	registry = agents_section("Stable log prefixes (contractual)")
+	assert "\nLOG_PREFIX.name=ISSUELESS_REVIEW_RETRY\n" in registry
 	script = _poller_text()
 	assert 'ISSUELESS_REVIEW_RETRY_MAX_PER_CYCLE="${ISSUELESS_REVIEW_RETRY_MAX_PER_CYCLE:-5}"' in script
 	assert 'ISSUELESS_REVIEW_RETRY_MAX_AGE_DAYS="${ISSUELESS_REVIEW_RETRY_MAX_AGE_DAYS:-7}"' in script

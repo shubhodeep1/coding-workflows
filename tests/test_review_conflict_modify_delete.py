@@ -553,7 +553,14 @@ def test_switch_defaults_and_forwarding() -> None:
 	readme = README.read_text(encoding="utf-8")
 	table = readme[readme.index("<!-- anchor:required-variables-table -->"):]
 	assert "| `CONFLICT_MODIFY_DELETE_TAKE_BASE_ENABLED` | `true` |" in table
-	fragment = AGENTS_FRAGMENT.read_text(encoding="utf-8")
+	# The release fold moves the fragment into agents.md and deletes it, so
+	# read the registry section of the rendered agents text.
+	import sys
+
+	sys.path.insert(0, str(Path(__file__).resolve().parent))
+	from agents_doc import agents_section
+
+	fragment = agents_section("Stable log prefixes (contractual)")
 	assert "LOG_PREFIX.name=Modify/delete take-base:" in fragment
 	assert "LOG_PREFIX.name=Modify/delete context:" in fragment
 	# The keep/delete rule lives only in the stage-context block, so the switch

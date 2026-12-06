@@ -111,11 +111,17 @@ def test_documented_exclusions_stay_unchanged(rel: str) -> None:
 
 
 def test_log_prefix_is_registered_in_the_agents_fragment() -> None:
-	text = _text("agents.d/9473-ignore-wedged-queued-runs.md")
-	assert '<!-- agents: section="Stable log prefixes (contractual)" -->' in text
+	# The release fold moves the fragment into agents.md and deletes it, so
+	# read the rendered sections of the agents text.
+	import sys
+
+	sys.path.insert(0, str(Path(__file__).resolve().parent))
+	from agents_doc import agents_section
+
+	text = agents_section("Stable log prefixes (contractual)")
 	assert "- `ZOMBIE_RUN_IGNORED`" in text
 	assert "LOG_PREFIX.name=ZOMBIE_RUN_IGNORED" in text
-	assert '<!-- agents: section="Workflow architecture" -->' in text
+	assert "### Wedged queued runs (issue #9473)" in agents_section("Workflow architecture")
 
 
 def test_extracted_mirror_matches_the_poller() -> None:

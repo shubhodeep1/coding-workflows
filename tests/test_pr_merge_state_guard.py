@@ -536,8 +536,15 @@ def test_merge_train_resume_guard_order() -> None:
 
 
 def test_skip_log_key_is_documented() -> None:
-	fragment = (ROOT / "agents.d" / "10049-merge-open-pr-guard.md").read_text(encoding="utf-8")
-	assert "LOG_PREFIX.name=AUTOFIX_MERGE_SKIPPED" in fragment
+	# The release fold moves the fragment into agents.md and deletes it, so
+	# read the registry section of the rendered agents text.
+	import sys
+
+	sys.path.insert(0, str(Path(__file__).resolve().parent))
+	from agents_doc import agents_section
+
+	registry = agents_section("Stable log prefixes (contractual)")
+	assert "LOG_PREFIX.name=AUTOFIX_MERGE_SKIPPED" in registry
 
 
 # ---------------------------------------------------------------------------

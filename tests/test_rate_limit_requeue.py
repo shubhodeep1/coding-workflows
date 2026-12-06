@@ -806,11 +806,15 @@ def test_review_requeue_pass_wiring() -> None:
 # ---------------------------------------------------------------------------
 
 def test_fragments() -> None:
-	agents = AGENTS_FRAGMENT.read_text(encoding="utf-8")
-	assert '<!-- agents: section="Workflow architecture" -->' in agents
-	assert '<!-- agents: section="Stable log prefixes (contractual)" -->' in agents
+	# The release fold moves both fragments into agents.md / CHANGELOG.md and
+	# deletes them, so read the rendered sections and the entry's category.
+	import sys
+
+	sys.path.insert(0, str(Path(__file__).resolve().parent))
+	from agents_doc import agents_section, changelog_category
+
+	assert "Rate-limit requeue for clarify and the review gate (#10031)" in agents_section("Workflow architecture")
+	registry = agents_section("Stable log prefixes (contractual)")
 	for prefix in ("CLARIFY_RATE_LIMIT_MARKER", "CLARIFY_RATE_LIMIT_REQUEUE", "REVIEW_GATE_RATE_LIMIT_MARKER", "REVIEW_GATE_RATE_LIMIT_REQUEUE"):
-		assert f"\nLOG_PREFIX.name={prefix}\n" in agents + "\n", prefix
-	changelog = CHANGELOG_FRAGMENT.read_text(encoding="utf-8")
-	assert changelog.startswith("<!-- changelog: fixed -->")
-	assert "Refs #10031." in changelog
+		assert f"\nLOG_PREFIX.name={prefix}\n" in registry, prefix
+	assert changelog_category("Refs #10031.") == "Fixed"
