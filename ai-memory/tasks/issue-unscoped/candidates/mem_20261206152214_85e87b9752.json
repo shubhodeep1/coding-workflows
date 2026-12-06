@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- prompts/_templates/mode-judge-unblock.txt:9; prompts/mode-judge-unblock.txt:16 | severity=high | confidence=3\n  flagged_by: [minimax_minimax-m3, openai_gpt-6-luna, z-ai_glm-5_3-flash]\n  PROBLEM: The prompt says \"`block.tracking_issue` is set; a label alone does not make it set\", but `scripts/unblock_judge.sh:3070-3071` and `:3089-3090` set tracking from the `ai:orchestrator-tracking` label alone, and `:4183` passes it to the judge as `block.tracking_issue`.\n  WHY: A judge following the caveat may omit `dropped_scope` for project tracker items. Validation fails open on the omission, so the dropped scope goes untracked. Severity is MAJOR in all three sources, mapped to high. anthropic_claude-sonnet-5_5 checked the same claim and did not report it, because the judge reads the field value from the context and so sees it set.\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- prompts/_templates/mode-judge-unblock.txt:9; prompts/mode-judge-unblock.txt:16 | severity=MAJOR | confidence=3\n  PROBLEM: The parenthetical \"a label alone does not make it set\" is contradicted by `scripts/unblock_judge.sh:3070-3071` and `:3089-3090` for `ai:orchestrator-tracking` items.\n  WHY: A model reading it as a restriction could omit `dropped_scope` for project tracker items. The `validate()` path fails open, so no warning surfaces and the dropped scope goes unrecorded.\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM openai_gpt-6-luna ===\n- prompts/_templates/mode-judge-unblock.txt:9; prompts/mode-judge-unblock.txt:16 | severity=MAJOR | confidence=3\n  PROBLEM: The caveat contradicts `scripts/unblock_judge.sh:3070-3071` and `:3089-3090`, which set `tracking` from the tracker label. The judge receives it as `block.tracking_issue` at `:4183`.\n  WHY: A judge following the caveat can treat a tracker as outside the dropped-scope requirement and omit `dropped_scope`. Validation accepts the omission, so the follow-up is skipped.\n=== END FINDINGS FROM openai_gpt-6-luna ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n- prompts/_templates/mode-judge-unblock.txt:9; prompts/mode-judge-unblock.txt:16 (contradicting scripts/unblock_judge.sh:3070-3071, :3089-3090, :4183) | severity=MAJOR | confidence=3\n  PROBLEM: The parenthetical \"a label alone does not make it set\" is false for items labeled `ai:orchestrator-tracking`, which are classified `ITEM_KIND=project` and have `tracking=\"${ITEM}\"` set. It also disagrees with the PR's agents.d fragment, which lists the correct three cases.\n  WHY: The judge may conclude a tracking-labeled project item is not in an orchestrator project and omit `dropped_scope`. The validator fails open, so the planner logs `reason=dropped_scope_missing` and the dropped scope goes untracked. The impact is bounded because `block.tracking_issue` is set in the context for these items.\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "1187c8588e4e18a8efe0348a5b1a7bb23d03d8beb37f72c4655493503ccb45af",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10778,
+    "run_id": "47663248270",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47663248270",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261206152214_85e87b9752",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10778,
+    "run_id": "47663248270"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus flagged 1 multi-reviewer item(s) across 1 total consensus item(s)",
+  "timestamps": {
+    "created_at": "2026-12-06T15:22:14Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
