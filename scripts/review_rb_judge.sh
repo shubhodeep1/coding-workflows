@@ -1629,21 +1629,48 @@ rb_judge_fix_no_change_retries()
 # prose such as "low-level" does not count, so such a summary fails closed.
 # Blocking words count only on lines without such a label, so
 # "NIT: high-level wording" stays non-blocking. Each line is first split into
-# items on `;`, and a labelled item still blocks when it carries an explicit
+# items on `;` (only before a labelled or blocking segment, so prose after a
+# `;` stays in its item), and a labelled item still blocks when it carries an explicit
 # BLOCKER / CRITICAL / HIGH / MAJOR label (`BLOCKER:`, `- HIGH -`, `(major)`)
 # anywhere, so "NIT: rename variable; BLOCKER: tests fail" and
 # "- LOW: typo. BLOCKER: missing stub" are blocking (fail closed).
 RB_JUDGE_FIX_NO_CHANGE_LABEL_RE='^[[:space:]]*([-*]|[0-9]+[.)])?[[:space:]]*(severity[[:space:]]*[:=][[:space:]]*)?[[(]?(medium|low|nit|nits)[])]?[[:space:]]*(:|-[[:space:]]|[])]|$)'
-RB_JUDGE_FIX_NO_CHANGE_BLOCKING_LABEL_RE='(^|[^[:alnum:]_])(severity[[:space:]]*[:=][[:space:]]*)?[[(]?(blocker|critical|high|major)[])]?[[:space:]]*(:|-[[:space:]]|[])])'
+# The second and third alternatives also block a labelled item that ends in
+# `severity high` / `SEVERITY: HIGH`, or names a blocking word right after a
+# sentence boundary (`- LOW: typo. BLOCKER missing stub`). A bare word at the
+# end of prose ("NIT: ... level is high") stays non-blocking.
+RB_JUDGE_FIX_NO_CHANGE_BLOCKING_LABEL_RE='(^|[^[:alnum:]_])(severity[[:space:]]*[:=][[:space:]]*)?[[(]?(blocker|critical|high|major)[])]?[[:space:]]*(:|-[[:space:]]|[])])|(^|[^[:alnum:]_])severity[[:space:]]*[:=]?[[:space:]]*(blocker|critical|high|major)[[:space:]]*[.!]?[[:space:]]*$|[.;][[:space:]]+(blocker|critical|high|major)[[:space:]]'
+# A `;` segment starts a new item only when it begins with a MEDIUM / LOW /
+# NIT label or names BLOCKER / CRITICAL / HIGH / MAJOR as a word not followed
+# by a hyphen; any other segment ("also update the docstring", "high-level
+# docs are stale") is prose that stays part of the previous item.
+RB_JUDGE_FIX_NO_CHANGE_ITEM_START_RE='(^|[^[:alnum:]_])(blocker|critical|high|major)([^-[:alnum:]_]|$)'
 
-# Prints $1 split into one remaining-issue item per line (`;` separates items),
-# with leading whitespace removed.
+# Prints $1 split into one remaining-issue item per line, with leading
+# whitespace removed. Each line is one item at least; a `;` inside a line
+# separates items only before a segment matching RB_JUDGE_FIX_NO_CHANGE_LABEL_RE
+# or RB_JUDGE_FIX_NO_CHANGE_ITEM_START_RE.
 rb_judge_fix_no_change_items()
 {
-  local item=""
-  while IFS= read -r item || [ -n "${item}" ]; do
-    printf '%s\n' "${item#"${item%%[![:space:]]*}"}"
-  done <<< "${1//;/$'\n'}"
+  local line="" segment="" item="" first=""
+  while IFS= read -r line || [ -n "${line}" ]; do
+    item=""
+    first="true"
+    while IFS= read -r segment || [ -n "${segment}" ]; do
+      segment="${segment#"${segment%%[![:space:]]*}"}"
+      if [ "${first}" = "true" ]; then
+        item="${segment}"
+        first="false"
+      elif grep -qiE "${RB_JUDGE_FIX_NO_CHANGE_LABEL_RE}" <<< "${segment}" \
+        || grep -qiE "${RB_JUDGE_FIX_NO_CHANGE_ITEM_START_RE}" <<< "${segment}"; then
+        printf '%s\n' "${item}"
+        item="${segment}"
+      else
+        item="${item}; ${segment}"
+      fi
+    done <<< "${line//;/$'\n'}"
+    printf '%s\n' "${item}"
+  done <<< "${1-}"
 }
 
 # Succeeds when one item is blocking: an unlabelled item naming BLOCKER /
