@@ -578,7 +578,10 @@ def test_ci_and_docs_wiring() -> None:
 	assert documents_section(fragment, "Review pipeline consolidator + ledger contract")
 	assert documents_section(fragment, "Stable log prefixes (contractual)")
 	assert "LOG_PREFIX.name=REVIEW_FINDINGS_RECORD" in fragment
-	assert "Refs #8969" in changelog_fragment_or_text(CHANGELOG_FRAGMENT)
+	changelog = changelog_fragment_or_text(CHANGELOG_FRAGMENT)
+	assert "Refs #8969" in changelog
+	# Entry-specific: "Refs #8969" alone also matches other trial-plan entries in CHANGELOG.md.
+	assert "Review findings record for the ChatGPT reviewer trial." in changelog
 
 
 def test_passthrough_only_issues_file_is_not_a_consolidator_run(tmp_path: Path) -> None:

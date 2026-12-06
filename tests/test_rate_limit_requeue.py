@@ -818,4 +818,9 @@ def test_fragments() -> None:
 	changelog = changelog_fragment_or_text(CHANGELOG_FRAGMENT)
 	if CHANGELOG_FRAGMENT.is_file():
 		assert changelog.startswith("<!-- changelog: fixed -->")
+	else:
+		# Folded: the entry must still sit under a "### Fixed" heading.
+		entry = changelog.index("Refs #10031.")
+		fixed = changelog.rfind("\n### Fixed\n", 0, entry)
+		assert fixed != -1 and fixed == changelog.rfind("\n### ", 0, entry)
 	assert "Refs #10031." in changelog
