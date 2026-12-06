@@ -1019,10 +1019,11 @@ unblock_nothing_to_implement_verified()
 # the newest trusted "Planning blocked" comment (pipeline login, first
 # non-blank line, CR removed, sorted by created_at: the selection of
 # unblock_nothing_to_implement_blocked and unblock_nothing_to_implement_verified)
-# has a `Verify: ` line whose note is failed or timeout, with or without a
-# detail (`did not all pass on the planning ref (failed: <detail>)`,
-# `(failed)`, `(timeout)`, `(timeout: <detail>)`; see pnti_note_failed in
-# scripts/plan_nothing_to_implement_verify.sh). 1 otherwise: the env_red note,
+# has a `Verify: ` line whose note is failed or timeout (`did not all pass on
+# the planning ref (failed: <detail>)`, `(failed)` or `(timeout)`; see
+# pnti_note_failed in scripts/plan_nothing_to_implement_verify.sh, which writes
+# timeout notes without a detail; the match also accepts a `(timeout: ...)`
+# form in case a detail is added later). 1 otherwise: the env_red note,
 # the no_tests note, the pass note, no `Verify: ` line (blocks from before the
 # verify existed), or a missing/unreadable comments file all keep today's
 # close. The note must sit on its own `Verify: ` line, so the model-derived
