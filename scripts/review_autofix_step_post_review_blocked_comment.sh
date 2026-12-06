@@ -241,5 +241,33 @@ case "${JUDGE_SKIP_REASON:-}" in
       echo "::warning::Failed to add ai:needs-human to PR #${PR_NUMBER} for the unblock judge."
     fi
     echo "UNBLOCK_HANDOVER pr=${PR_NUMBER} stop=rb_judge reason=${JUDGE_SKIP_REASON} outcome=labelled"
+    if [ "${JUDGE_SKIP_REASON}" = "auto_merge_disabled" ]; then
+      # Issue #10717: the manual merge is a human step; record it as a
+      # merge-<pr> entry on the ai:operator-step tracker. The review bundle
+      # may not stage operator_step_issue.py, so fall back to the
+      # .codex-workflow-src checkout only when it is verified at SCRIPT_REF
+      # (same check the workflow step applies to this script's fallback).
+      # Subshell + || true: fail-open under this file's set -euo pipefail.
+      RB_GATE_OP_DIR=""
+      if [ -n "${SUPPORT_SCRIPTS_DIR:-}" ] && [ -f "${SUPPORT_SCRIPTS_DIR}/operator_step_issue.py" ] \
+        && [ ! -L "${SUPPORT_SCRIPTS_DIR}/operator_step_issue.py" ] && [ -f "${SUPPORT_SCRIPTS_DIR}/label_helpers.sh" ] \
+        && [ ! -L "${SUPPORT_SCRIPTS_DIR}/label_helpers.sh" ]; then
+        RB_GATE_OP_DIR="${SUPPORT_SCRIPTS_DIR}"
+      elif [ -n "${GITHUB_WORKSPACE:-}" ] && [ -f "${GITHUB_WORKSPACE}/.codex-workflow-src/scripts/label_helpers.sh" ] \
+        && [ ! -L "${GITHUB_WORKSPACE}/.codex-workflow-src/scripts/label_helpers.sh" ] \
+        && [[ "${SCRIPT_REF:-}" =~ ^[0-9a-f]{40}$ ]] && [ "${REVIEW_SUPPORT_SOURCE_VERIFIED_SHA:-}" = "${SCRIPT_REF}" ] \
+        && [ "$(env -u GIT_DIR -u GIT_WORK_TREE git -C "${GITHUB_WORKSPACE}/.codex-workflow-src" rev-parse HEAD 2>/dev/null || true)" = "${SCRIPT_REF}" ]; then
+        RB_GATE_OP_DIR="${GITHUB_WORKSPACE}/.codex-workflow-src/scripts"
+      fi
+      if [ -n "${RB_GATE_OP_DIR}" ]; then
+        ( source "${RB_GATE_OP_DIR}/label_helpers.sh" >/dev/null 2>&1 \
+          && gate_operator_step_upsert "${AUTOFIX_STEP_REPOSITORY}" "merge-${PR_NUMBER}" \
+            "Manual merge of PR #${PR_NUMBER}" "Merge PR #${PR_NUMBER}" \
+            "Merge PR #${PR_NUMBER}, or set \`ENABLE_AUTO_MERGE\`." ) || true
+      else
+        echo "::warning::GATE_OPERATOR_STEP operator_step_issue.py is not in the review support bundle and no verified .codex-workflow-src copy exists; operator step merge-${PR_NUMBER} was not recorded." >&2
+        echo "GATE_OPERATOR_STEP key=merge-${PR_NUMBER} outcome=failed reason=helper_missing" >&2
+      fi
+    fi
     ;;
 esac

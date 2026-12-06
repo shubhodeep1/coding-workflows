@@ -332,3 +332,125 @@ set_issue_phase_label_resilient() {
 	done < <(printf '%s' "${_stale}" | jq -r '.[]' 2>/dev/null || true)
 	return 0
 }
+
+# gate_operator_step_upsert <repo> <key> <source> <title> <instructions>
+#
+# Issue #10717 (issue/PR audit plan, Phase 5c): a safety gate (scope guard,
+# destructive guard, plan hold) or a manual-merge stop records the one human
+# step it waits on as an entry on the repository's `ai:operator-step` tracker,
+# through `operator_step_issue.py upsert`. The daily observable tick
+# (`operator_step_issue.py tick --observable`, rule `item_resolved`) ticks the
+# entry once the item is closed or has lost its gate labels.
+#
+# - Kill switch GATE_OPERATOR_STEP_ENABLED (default `true`, read here so an
+#   older workflow without the env line keeps working): only `false` (any
+#   case) disables, with no API call.
+# - <key> must match ^(approve|merge)-[1-9][0-9]{0,9}$; <repo> OWNER/REPO.
+# - The writer is taken only from the directory this file was loaded from,
+#   then SUPPORT_SCRIPTS_DIR (regular, non-symlink file). It never looks in
+#   the current directory's scripts/: callers load this file from a trusted
+#   support directory, never from an agent-written checkout.
+# - Title is cleaned and capped at 120 characters, instructions at 1000:
+#   HTML comment markers removed, control characters turned into spaces,
+#   leading `/` stripped, `@` mentions defused with a word joiner.
+# - The writer runs without the comment-signing env, so the entry is written
+#   by the GH_PAT login that upsert dedupes on.
+# - Fail-open: always returns 0 and never prints to stdout. One log line per
+#   call on stderr:
+#   GATE_OPERATOR_STEP key=<key|invalid> outcome=written|unchanged|disabled|failed [reason=...]
+#   (writer exit 3 with `posted: true` logs outcome=written reason=tracker_recheck_failed)
+#
+# GitHub API budget (§14): one `gh api user`, one tracker listing, one
+# paginated comment read and at most one comment post (none when the newest
+# entry for the key already has the same content), plus the label/tracker
+# creation the first time only. Callers invoke it after their own duplicate
+# checks, so a re-evaluated hold adds no calls.
+gate_operator_step_upsert() {
+	local gos_repo="${1:-}" gos_key="${2:-}" gos_source="${3:-}" gos_title="${4:-}" gos_instructions="${5:-}"
+	local gos_enabled="${GATE_OPERATOR_STEP_ENABLED:-true}"
+	local gos_key_token="invalid"
+	if [[ "${gos_key}" =~ ^(approve|merge)-[1-9][0-9]{0,9}$ ]]; then
+		gos_key_token="${gos_key}"
+	fi
+	if [ "${gos_enabled,,}" = "false" ]; then
+		echo "GATE_OPERATOR_STEP key=${gos_key_token} outcome=disabled" >&2
+		return 0
+	fi
+	if [ "${gos_key_token}" = "invalid" ] || ! [[ "${gos_repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+		echo "GATE_OPERATOR_STEP key=${gos_key_token} outcome=failed reason=invalid_args" >&2
+		return 0
+	fi
+
+	local gos_helper="" gos_dir=""
+	for gos_dir in "${LABEL_HELPERS_SCRIPT_DIR:-}" "${SUPPORT_SCRIPTS_DIR:-}"; do
+		[ -n "${gos_dir}" ] || continue
+		if [ -f "${gos_dir}/operator_step_issue.py" ] && [ ! -L "${gos_dir}/operator_step_issue.py" ]; then
+			gos_helper="${gos_dir}/operator_step_issue.py"
+			break
+		fi
+	done
+	if [ -z "${gos_helper}" ]; then
+		echo "::warning::GATE_OPERATOR_STEP operator_step_issue.py is not staged next to label_helpers.sh or in SUPPORT_SCRIPTS_DIR; operator step ${gos_key} was not recorded." >&2
+		echo "GATE_OPERATOR_STEP key=${gos_key} outcome=failed reason=helper_missing" >&2
+		return 0
+	fi
+
+	local gos_steps_file="" gos_result_file=""
+	if ! gos_steps_file="$(mktemp "${RUNNER_TEMP:-/tmp}/gate-operator-step-XXXXXX" 2>/dev/null)" \
+		|| ! gos_result_file="$(mktemp "${RUNNER_TEMP:-/tmp}/gate-operator-step-XXXXXX" 2>/dev/null)"; then
+		[ -z "${gos_steps_file}" ] || rm -f "${gos_steps_file}"
+		echo "GATE_OPERATOR_STEP key=${gos_key} outcome=failed reason=mktemp_failed" >&2
+		return 0
+	fi
+	# shellcheck disable=SC2016 # jq program, not a shell expansion.
+	if ! jq -n --arg title "${gos_title}" --arg instructions "${gos_instructions}" '
+		def gos_clean($limit):
+			until((test("<!--|-->") | not); gsub("<!--"; "") | gsub("-->"; ""))
+			| gsub("[\\x00-\\x1f\\x7f]"; " ")
+			| sub("^[/ ]+"; "")
+			| gsub("@"; "@\u2060")
+			| .[0:$limit]
+			| sub("\\s+$"; "");
+		[{title: ($title | gos_clean(120)), instructions: ($instructions | gos_clean(1000))}]
+		| if (.[0].title | length) == 0 then .[0].title = "Operator step" else . end
+	' > "${gos_steps_file}" 2>/dev/null; then
+		rm -f "${gos_steps_file}" "${gos_result_file}"
+		echo "GATE_OPERATOR_STEP key=${gos_key} outcome=failed reason=steps_build_failed" >&2
+		return 0
+	fi
+
+	local gos_rc=0
+	env -u AI_COMMENT_SIGNING_SECRET -u AI_COMMENT_JOB_TOKEN \
+		timeout 120 python3 -I -B "${gos_helper}" upsert \
+		--repo "${gos_repo}" \
+		--key "${gos_key}" \
+		--source "${gos_source}" \
+		--steps-file "${gos_steps_file}" > "${gos_result_file}" </dev/null || gos_rc=$?
+	if [ "${gos_rc}" -eq 0 ]; then
+		local gos_posted=""
+		gos_posted="$(jq -r 'if type == "object" and has("posted") then (.posted | tostring) else "" end' "${gos_result_file}" 2>/dev/null || true)"
+		rm -f "${gos_steps_file}" "${gos_result_file}"
+		if [ "${gos_posted}" = "false" ]; then
+			echo "GATE_OPERATOR_STEP key=${gos_key} outcome=unchanged" >&2
+		else
+			echo "GATE_OPERATOR_STEP key=${gos_key} outcome=written" >&2
+		fi
+		return 0
+	fi
+	local gos_error="" gos_rc_posted=""
+	gos_error="$(grep -m 1 '[^[:space:]]' "${gos_result_file}" 2>/dev/null | tr -d '\000-\037\177' | cut -c1-200 || true)"
+	if [ "${gos_rc}" -eq 3 ]; then
+		# Exit 3: the entry was posted, only the open-tracker re-check after
+		# the post (or its reopen) failed; the write itself landed.
+		gos_rc_posted="$(jq -r 'if type == "object" and .posted == true then "true" else "" end' "${gos_result_file}" 2>/dev/null || true)"
+	fi
+	rm -f "${gos_steps_file}" "${gos_result_file}"
+	if [ "${gos_rc_posted}" = "true" ]; then
+		echo "::warning::GATE_OPERATOR_STEP ${gos_key} was posted, but the tracker re-check after the post failed: ${gos_error:-no output}" >&2
+		echo "GATE_OPERATOR_STEP key=${gos_key} outcome=written reason=tracker_recheck_failed" >&2
+		return 0
+	fi
+	echo "::warning::GATE_OPERATOR_STEP upsert failed for ${gos_key} (rc=${gos_rc}): ${gos_error:-no output}" >&2
+	echo "GATE_OPERATOR_STEP key=${gos_key} outcome=failed reason=upsert_rc_${gos_rc}" >&2
+	return 0
+}
