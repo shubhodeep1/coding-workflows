@@ -177,7 +177,9 @@ def test_low_jitter_burst_can_still_exhaust_claim_budget() -> None:
 	# so 40 attempts end inside a 150 s burst. This pins the residual risk
 	# the workflow comment documents; a time floor in ai_memory_lib.py
 	# (outside heal #10744's scope) would turn this into a survival case.
-	budget = _shipped_claim_budget()
+	# Pinned to the documented minimum, not the shipped value, so raising
+	# AI_MEMORY_PUSH_RETRIES (about 53+ outlasts this burst) does not fail CI.
+	budget = MIN_CLAIM_PUSH_RETRIES
 	result, exc, pushes = _run_burst(budget, jitter_fraction=0.25)
 	assert result is None
 	assert isinstance(exc, ai_memory_lib.MemoryGitError)
