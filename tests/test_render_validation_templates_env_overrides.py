@@ -459,6 +459,12 @@ def test_flask_port_override_drives_ports_healthcheck_and_app_url() -> None:
 			assert environment["FLASK_RUN_PORT"] == "9000", f"case {index}"
 			assert environment["APP_PORT"] == "9000", f"case {index}"
 			assert environment["APP_URL"] == "http://127.0.0.1:9000/health", f"case {index}"
+			# The host-side probes default APP_PORT to the same resolved port, so the
+			# smoke and graceful-shutdown tests hit the published port.
+			for script in ("11_http_smoke.sh", "30_graceful_shutdown.sh"):
+				script_text = (output_root / "tests" / script).read_text(encoding="utf-8")
+				assert "_default_app_port=9000\n" in script_text, f"case {index}: {script}"
+				assert "_default_app_port=8000" not in script_text, f"case {index}: {script}"
 
 
 def test_flask_rejects_invalid_or_conflicting_port_overrides() -> None:
@@ -466,6 +472,7 @@ def test_flask_rejects_invalid_or_conflicting_port_overrides() -> None:
 	cases = [
 		({"FLASK_RUN_PORT": "8000; id"}, ["FLASK_RUN_PORT"], "8000; id"),
 		({"FLASK_RUN_PORT": "0"}, ["FLASK_RUN_PORT"], None),
+		({"FLASK_RUN_PORT": "08000"}, ["FLASK_RUN_PORT"], "08000"),
 		({"APP_PORT": "70000"}, ["APP_PORT"], "70000"),
 		({"APP_PORT": "9\"1"}, ["APP_PORT"], '9"1'),
 		({"FLASK_RUN_PORT": "9123", "APP_PORT": "9456"}, ["FLASK_RUN_PORT", "APP_PORT"], "9456"),
@@ -523,6 +530,53 @@ def test_renderer_refuses_env_overrides_missing_from_validate_env() -> None:
 		assert not output_root.exists() or not any(path.is_file() for path in output_root.rglob("*")), (
 			"refused render must not write output files"
 		)
+
+
+def _load_renderer_module():
+	spec = importlib.util.spec_from_file_location("render_validation_templates_env_overrides_unit_mod", SCRIPT_PATH)
+	assert spec is not None and spec.loader is not None
+	module = importlib.util.module_from_spec(spec)
+	# @dataclass resolves string annotations through sys.modules[cls.__module__].
+	sys.modules[spec.name] = module
+	spec.loader.exec_module(module)
+	return module
+
+
+def test_flask_render_context_port_follows_port_override() -> None:
+	module = _load_renderer_module()
+	family = module.FAMILY_REGISTRY["python-mongo-flask"]
+	base = {"type": "python-mongo-flask", "port": 8000, "slots": {}}
+	assert module.build_render_context(dict(base), family)["port"] == 8000
+	for overrides in ({"FLASK_RUN_PORT": "9000"}, {"APP_PORT": "9000"}):
+		manifest = dict(base, env_overrides=dict(overrides))
+		context = module.build_render_context(manifest, family)
+		assert context["port"] == 9000 and context["manifest"]["port"] == 9000, overrides
+		assert manifest["port"] == 8000, "caller manifest must keep its original port"
+	repo_checks = module.FAMILY_REGISTRY["python-mongo-repo-checks"]
+	other = dict(base, type="python-mongo-repo-checks", env_overrides={"APP_PORT": "9000"})
+	assert module.build_render_context(other, repo_checks)["port"] == 8000
+
+
+def test_validate_env_verifier_refuses_unparseable_line_and_missing_required_file() -> None:
+	module = _load_renderer_module()
+	family = module.FAMILY_REGISTRY["python-mongo-repo-checks"]
+	secret_value = "super-secret-unparseable-line"
+	env_file = module.RenderedFile(
+		output_rel_path=Path("validate.env"),
+		content=f'KEY="v"\n{secret_value}\n',
+	)
+	with pytest.raises(module.EnvOverridesNotRenderedError) as excinfo:
+		module._verify_env_overrides_in_validate_env({"KEY": "v"}, family, [env_file])
+	assert "line 2" in str(excinfo.value) and secret_value not in str(excinfo.value)
+	with pytest.raises(module.EnvOverridesNotRenderedError) as excinfo:
+		module._verify_env_overrides_in_validate_env(
+			{"KEY": "v"}, family, [], {"app": {"env_file": ["validate.env"]}}
+		)
+	assert "validate.env" in str(excinfo.value)
+	# A family whose compose names no validate.env (python-mongo-flask) is fine.
+	module._verify_env_overrides_in_validate_env(
+		{"KEY": "v"}, module.FAMILY_REGISTRY["python-mongo-flask"], [], {"app": {"environment": {"KEY": "v"}}}
+	)
 
 
 def main() -> int:

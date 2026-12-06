@@ -460,9 +460,14 @@ def enforce_flask_port_overrides(manifest: dict[str, Any]) -> None:
 			not isinstance(value, str)
 			or PORT_STRING_PATTERN.match(value) is None
 			or not 1 <= int(value) <= 65535
+			# The compose template interpolates the override verbatim into `ports:`
+			# and the healthcheck, so only the canonical spelling is accepted:
+			# "08000" is refused instead of being compared or published as-is.
+			or str(int(value)) != value
 		):
 			raise ManifestSafetyError(
-				f"Manifest safety check failed: /env_overrides/{key} must be a port number between 1 and 65535"
+				f"Manifest safety check failed: /env_overrides/{key} must be a port number between 1 and 65535 "
+				"without leading zeros"
 			)
 		present[key] = value
 	if len(set(present.values())) > 1:
@@ -605,6 +610,22 @@ def collect_templates(templates_root: Path, family: FamilySpec) -> list[Template
 
 def build_render_context(manifest: dict[str, Any], family: FamilySpec) -> dict[str, Any]:
 	stable_manifest = _stable_value(manifest)
+	# python-mongo-flask: one resolved listen port (issue #10774). The compose
+	# template resolves FLASK_RUN_PORT, else APP_PORT, else the manifest port; the
+	# host-side probes (tests/11_http_smoke.sh, tests/30_graceful_shutdown.sh)
+	# default APP_PORT to the manifest port. Resolve it here as well so every
+	# template that reads the manifest port follows the override.
+	# enforce_flask_port_overrides has already restricted both overrides to one
+	# canonical port number. stable_manifest is a copy, the caller's manifest
+	# (used by verify_env_overrides_rendered) keeps the original port.
+	if family.name == FLASK_ENTRY_FAMILY:
+		flask_env_overrides = stable_manifest.get("env_overrides")
+		if isinstance(flask_env_overrides, dict):
+			for flask_port_key in FLASK_PORT_OVERRIDE_KEYS:
+				flask_port_value = flask_env_overrides.get(flask_port_key)
+				if isinstance(flask_port_value, str) and PORT_STRING_PATTERN.match(flask_port_value):
+					stable_manifest["port"] = int(flask_port_value)
+					break
 	slots = stable_manifest.get("slots")
 	if not isinstance(slots, dict):
 		slots = {}
@@ -762,7 +783,7 @@ def verify_env_overrides_rendered(
 		)
 	if missing:
 		raise _refuse(missing)
-	_verify_env_overrides_in_validate_env(env_overrides, family, rendered_files)
+	_verify_env_overrides_in_validate_env(env_overrides, family, rendered_files, services)
 
 
 def _validate_env_escaped(value: str) -> str:
@@ -781,27 +802,48 @@ def _verify_env_overrides_in_validate_env(
 	env_overrides: dict[str, Any],
 	family: FamilySpec,
 	rendered_files: list[RenderedFile],
+	compose_services: Any = None,
 ) -> None:
 	"""Refuse a rendered validate.env that drops or alters an env_override.
 
 	Parses the file the way validate_driver.sh load_env_file does: blank lines
 	and `#` comments are skipped, leading whitespace is ignored, one matching
-	pair of surrounding quotes is stripped, and the last assignment wins.
+	pair of surrounding quotes is stripped, and the last assignment wins. A
+	line load_env_file would reject refuses the render (line number only).
+	A missing validate.env is accepted only when no rendered compose service
+	names it as an env_file (python-mongo-flask renders none on purpose).
 	"""
 	env_file = next(
 		(item for item in rendered_files if item.output_rel_path == ENV_OVERRIDES_VALIDATE_ENV_PATH),
 		None,
 	)
 	if env_file is None:
+		env_file_refs: list[Any] = []
+		services_map = compose_services if isinstance(compose_services, dict) else {}
+		for service in services_map.values():
+			declared = service.get("env_file") if isinstance(service, dict) else None
+			for entry in declared if isinstance(declared, list) else [declared]:
+				env_file_refs.append(entry.get("path") if isinstance(entry, dict) else entry)
+		if any(isinstance(ref, str) and Path(ref).name == ENV_OVERRIDES_VALIDATE_ENV_PATH.name for ref in env_file_refs):
+			raise EnvOverridesNotRenderedError(
+				f"Rendered {ENV_OVERRIDES_COMPOSE_PATH.as_posix()} for family '{family.name}' declares "
+				f"{ENV_OVERRIDES_VALIDATE_ENV_PATH.as_posix()} as an env_file but the templates do not render it; "
+				"refusing to drop env_overrides"
+			)
 		return
 	assignments: dict[str, str] = {}
-	for line in env_file.content.split("\n"):
+	for lineno, line in enumerate(env_file.content.split("\n"), start=1):
 		trimmed = line.rstrip("\r").lstrip()
 		if not trimmed or trimmed.startswith("#"):
 			continue
 		match = ENV_FILE_ASSIGNMENT_PATTERN.match(trimmed)
 		if match is None:
-			continue
+			# load_env_file fails fast on this line; refuse at render time instead.
+			# The line content is not echoed: it can hold override values.
+			raise EnvOverridesNotRenderedError(
+				f"Rendered {ENV_OVERRIDES_VALIDATE_ENV_PATH.as_posix()} for family '{family.name}' has an "
+				f"unparseable line {lineno}; refusing to write a file validate_driver.sh cannot load"
+			)
 		value = match.group(2)
 		if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
 			value = value[1:-1]
