@@ -189,8 +189,9 @@
 #
 # review_sweep_head_desync_escalate <owner/repo> <pr> <pr_head> <branch_tip> <labels json> <dry run>
 #   Always returns 0. Prints `resynced` (stdout) when the caller should skip the
-#   PR without parking it, and `parked` once the comment and the label were
-#   both written (issue #10734); nothing otherwise. Every log line goes to stderr. Already labelled
+#   PR without parking it, `parked` once the comment and the label were
+#   both written, and `comment_only` when the comment landed but the label
+#   write failed (issue #10734); nothing otherwise. Every log line goes to stderr. Already labelled
 #   `ai:needs-human`: writes nothing (`outcome=already_escalated`). <dry run> =
 #   true writes nothing (`outcome=dry_run`).
 #   Resync: unless PR_HEAD_DESYNC_RESYNC_ENABLED is false/0/no/off (default
@@ -230,8 +231,10 @@
 #   argument) or malformed one is empty plus a warning. Every checked PR is
 #   recorded (read failures too, so a deleted branch does not take a slot
 #   every tick), except `snapshot_stale` ones and a confirmed desync that was
-#   neither resynced nor parked (a failed write is retried next tick); entries
-#   for PRs not in <prs json> or older than 2 x IDLE_HOURS are dropped.
+#   neither resynced, parked nor `comment_only` (a dry run or a failed comment
+#   write is retried next tick; after a failed label write the label is retried
+#   after IDLE_HOURS, so the comment is not posted every tick); entries older
+#   than 2 x IDLE_HOURS are dropped (by age only: <prs json> is pre-filtered).
 #   Written atomically (temp file + mv), never through a symlink; nothing is
 #   written when <dry run> is true. A failed write only warns.
 #   Per PR: review_sweep_head_desync_check with READ_TOKEN (same cross-repo,
@@ -655,6 +658,9 @@ What to do: use \"Update branch\" on the pull request or push to its branch, che
 	fi
 	if ! "${hde_label_api[@]}" "repos/${hde_repo}/issues/${hde_pr}/labels" -f "labels[]=${REVIEW_SWEEP_ROUND_CAP_LABEL}" >/dev/null 2>&1; then
 		echo "::warning::REVIEW_SWEEP_HEAD_DESYNC outcome=escalate_failed reason=label_write ${hde_fields} resync=${hde_resync}${hde_tf}" >&2
+		# The comment already landed (issue #10734): tells the idle pass not to
+		# post it again next tick. The capped path compares only to `resynced`.
+		printf 'comment_only\n'
 		return 0
 	fi
 	if type tg_alert_configured >/dev/null 2>&1 && type tg_send_msg >/dev/null 2>&1; then
@@ -786,8 +792,8 @@ review_sweep_head_desync_idle_pass()
 		hip_desync=$((hip_desync + 1))
 		hip_resync="$(REVIEW_SWEEP_HEAD_DESYNC_TRIGGER=idle \
 			review_sweep_head_desync_escalate "${hip_repo}" "${hip_pr}" "${hip_sha}" "${hip_tip}" "${hip_labels}" "${hip_dry_run}" || true)"
-		# Record only a final outcome: a dry run or a failed comment/label write
-		# is not recorded, so the next tick checks (and skips) the PR again.
+		# Record only a final outcome: a dry run or a failed comment write is
+		# not recorded, so the next tick checks (and skips) the PR again.
 		case "$(printf '%s' "${hip_resync}" | tr -d '[:space:]')" in
 			resynced)
 				hip_resynced=$((hip_resynced + 1))
@@ -797,18 +803,22 @@ review_sweep_head_desync_idle_pass()
 				hip_escalated=$((hip_escalated + 1))
 				hip_records+="${hip_pr} ${hip_sha}"$'\n'
 				;;
+			comment_only)
+				# Comment posted, label write failed: recorded so the label is
+				# retried after IDLE_HOURS, not with a duplicate comment every tick.
+				hip_records+="${hip_pr} ${hip_sha}"$'\n'
+				;;
 		esac
 		# Either way the snapshot head is stale: the caller must not dispatch on it.
 		printf '%s\n' "${hip_pr}"
 	done
 	if [ "${hip_dry_run}" != "true" ] && [ -n "${hip_state_file}" ]; then
-		# Prune: entries for PRs no longer open, or older than 2 x IDLE_HOURS.
-		hip_open_prs="$(printf '%s' "${hip_prs}" | jq -c '[.[]? | select(type == "object") | (.number // null) | select(type == "number") | tostring]' 2>/dev/null || true)"
-		[ -n "${hip_open_prs}" ] || hip_open_prs='[]'
+		# Prune by age only: entries older than 2 x IDLE_HOURS. <prs json> is the
+		# caller's pre-filtered list, so a PR left out for one tick (active review
+		# run, hold label) keeps its entry; closed PRs expire within 2 x IDLE_HOURS.
 		hip_new_state="$(printf '%s' "${hip_records}" | jq -c -R -s --argjson state "${hip_state}" --argjson now "${hip_now}" \
-			--argjson hours "${hip_hours}" --argjson prs "${hip_open_prs}" '
-			($prs | map({key: ., value: true}) | from_entries) as $open
-			| ($state | with_entries(select($open[.key] == true and ($now - .value.at) < ($hours * 7200)))) as $kept
+			--argjson hours "${hip_hours}" '
+			($state | with_entries(select(($now - .value.at) < ($hours * 7200)))) as $kept
 			| [ split("\n")[] | select(test("^[1-9][0-9]* [0-9a-f]{40}$")) | split(" ") | {key: .[0], value: {at: $now, head: .[1]}} ] | from_entries as $fresh
 			| {v: 1, checked: ($kept + $fresh)}' 2>/dev/null || true)"
 		hip_dir="$(dirname -- "${hip_state_file}")"

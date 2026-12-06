@@ -738,19 +738,32 @@ def test_idle_pass_prunes_closed_and_old_entries(tmp_path: Path) -> None:
 		"7": {"at": now - 13 * 3600, "head": OLD},
 	}}), encoding="utf-8")
 	_idle(tmp_path, [_pr(8, updated_at=_now_iso()), _pr(7, updated_at=_now_iso())])
-	assert sorted(_state(tmp_path)["checked"]) == ["8"]
+	# Pruned by age only: #9 is missing from the (pre-filtered) input but kept,
+	# so a PR left out for one tick is not re-read within IDLE_HOURS.
+	assert sorted(_state(tmp_path)["checked"]) == ["8", "9"]
 
 
-@pytest.mark.parametrize("failing", ["comment_fails", "label_fails"])
-def test_idle_pass_failed_park_is_not_recorded(tmp_path: Path, failing: str) -> None:
-	# A park whose comment or label write failed leaves no label behind, so the
-	# PR must not count as checked: the next tick checks and skips it again.
-	result = _idle(tmp_path, [_pr(5)], flags=("update_branch_fails", failing))
+def test_idle_pass_failed_park_is_not_recorded(tmp_path: Path) -> None:
+	# A park whose comment write failed leaves nothing behind, so the PR must
+	# not count as checked: the next tick checks and skips it again.
+	result = _idle(tmp_path, [_pr(5)], flags=("update_branch_fails", "comment_fails"))
 	assert result.returncode == 0
 	assert result.stdout == "5\n"
-	assert "outcome=escalate_failed" in result.stderr
+	assert "outcome=escalate_failed reason=comment_write" in result.stderr
 	assert "desync=1 resynced=0 escalated=0" in _summary(result)
 	assert "5" not in _state(tmp_path)["checked"]
+
+
+def test_idle_pass_label_failure_after_comment_is_recorded(tmp_path: Path) -> None:
+	# The comment landed and the label write failed: recorded, so the next tick
+	# does not post a duplicate comment; the label is retried after IDLE_HOURS.
+	result = _idle(tmp_path, [_pr(5)], flags=("update_branch_fails", "label_fails"))
+	assert result.returncode == 0
+	assert result.stdout == "5\n"
+	assert "outcome=escalate_failed reason=label_write" in result.stderr
+	assert len(_lines(tmp_path, "comments.log")) == 1
+	assert "desync=1 resynced=0 escalated=0" in _summary(result)
+	assert _state(tmp_path)["checked"]["5"]["head"] == OLD
 
 
 def test_capped_check_lines_carry_no_trigger_field(tmp_path: Path) -> None:
