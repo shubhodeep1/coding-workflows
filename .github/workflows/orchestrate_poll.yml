@@ -1923,6 +1923,7 @@ jobs:
           WORKFLOW_INTEGRITY_STALE_BRANCH_RECOVER_ENABLED: ${{ vars.WORKFLOW_INTEGRITY_STALE_BRANCH_RECOVER_ENABLED || 'true' }}
           AUTOMERGE_STALL_ALERT_ENABLED: ${{ vars.AUTOMERGE_STALL_ALERT_ENABLED || 'true' }}
           AUTOMERGE_STALL_ALERT_HOURS: ${{ vars.AUTOMERGE_STALL_ALERT_HOURS || '24' }}
+          AUTOMERGE_STALL_MAX_RECOVER_PER_CYCLE: ${{ vars.AUTOMERGE_STALL_MAX_RECOVER_PER_CYCLE || '5' }}
           # Standalone conflict / no-op sweeps page for real standalone PRs even
           # when every tracking issue is a smoke fixture (find_tracking's SILENT
           # override, issue #7177), so read vars, not env.
@@ -2237,6 +2238,7 @@ jobs:
           WORKFLOW_INTEGRITY_STALE_BRANCH_RECOVER_ENABLED: ${{ vars.WORKFLOW_INTEGRITY_STALE_BRANCH_RECOVER_ENABLED || 'true' }}
           AUTOMERGE_STALL_ALERT_ENABLED: ${{ vars.AUTOMERGE_STALL_ALERT_ENABLED || 'true' }}
           AUTOMERGE_STALL_ALERT_HOURS: ${{ vars.AUTOMERGE_STALL_ALERT_HOURS || '24' }}
+          AUTOMERGE_STALL_MAX_RECOVER_PER_CYCLE: ${{ vars.AUTOMERGE_STALL_MAX_RECOVER_PER_CYCLE || '5' }}
           STANDALONE_SWEEP_ALERT_MSG_LEVEL: ${{ vars.ALERT_MSG_LEVEL || 'WARNING' }}
           MAX_STALL_RECOVERIES_DONE: ${{ vars.MAX_STALL_RECOVERIES_DONE || '99' }}
           STALL_JUDGE_TRIGGER_COUNT: ${{ vars.STALL_JUDGE_TRIGGER_COUNT || '2' }}
@@ -2438,6 +2440,10 @@ jobs:
           WORKFLOW_INTEGRITY_STALE_BRANCH_RECOVER_ENABLED: ${{ vars.WORKFLOW_INTEGRITY_STALE_BRANCH_RECOVER_ENABLED || 'true' }}
           AUTOMERGE_STALL_ALERT_ENABLED: ${{ vars.AUTOMERGE_STALL_ALERT_ENABLED || 'true' }}
           AUTOMERGE_STALL_ALERT_HOURS: ${{ vars.AUTOMERGE_STALL_ALERT_HOURS || '24' }}
+          AUTOMERGE_STALL_MAX_RECOVER_PER_CYCLE: ${{ vars.AUTOMERGE_STALL_MAX_RECOVER_PER_CYCLE || '5' }}
+          # The stuck auto-merge pass parks PRs in the needs-human digest; honour
+          # the digest kill switch on idle ticks too (#10791).
+          NEEDS_HUMAN_DIGEST_ENABLED: ${{ vars.NEEDS_HUMAN_DIGEST_ENABLED || 'true' }}
           STALL_THRESHOLD_MINUTES: ${{ vars.STALL_THRESHOLD_MINUTES || '120' }}
           REVIEW_RUN_MAX_RUNTIME_MINUTES: ${{ vars.REVIEW_RUN_MAX_RUNTIME_MINUTES || '250' }}
           MERGE_BASE_FRESHNESS_ENABLED: ${{ vars.MERGE_BASE_FRESHNESS_ENABLED || 'true' }}

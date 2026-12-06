@@ -383,8 +383,12 @@ jobs:
           fi
 
           # A push that creates a branch, or whose old tip is gone, is
-          # compared with the default branch instead.
-          if [ -z "${BASE_SHA}" ] || ! consumer_fetch "${BASE_SHA}"; then
+          # compared with the default branch instead. A merge base adopted
+          # above was already fetched; fetching it again could only swap it
+          # for the default-branch tip on a transient failure.
+          if [ "${COMPARE_SOURCE:-}" = merge_base ]; then
+            :
+          elif [ -z "${BASE_SHA}" ] || ! consumer_fetch "${BASE_SHA}"; then
             BASE_SHA=""
             if consumer_fetch "refs/heads/${DEFAULT_BRANCH}"; then
               BASE_SHA="$(git -C "${REPO_DIR}" rev-parse FETCH_HEAD)"

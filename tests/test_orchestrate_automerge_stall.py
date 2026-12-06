@@ -16,6 +16,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -23,10 +24,12 @@ from pathlib import Path
 import pytest
 import yaml
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from agents_doc import agents_text  # noqa: E402
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 POLLER_SCRIPT = REPO_ROOT / "scripts" / "orchestrate_poll_process.sh"
 POLL_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "orchestrate_poll.yml"
-AGENTS_FRAGMENT = REPO_ROOT / "agents.d" / "10791-integrity-merge-base-automerge-stall.md"
 
 LOGIN = "pipeline-bot"
 HEAD_A = "a" * 40
@@ -243,7 +246,8 @@ def test_automerge_stall_graphql_batch_requests_required_rollup_and_files() -> N
 	for fragment in (
 		"p909: pullRequest(number: 909)",
 		"autoMergeRequest { enabledAt }",
-		"files(first: 100) { totalCount nodes { path } }",
+		"files(first: 100) { totalCount nodes { path changeType } }",
+		"isDraft",
 		"isRequired(pullRequestNumber: 909)",
 		"comments(last: 100)",
 	):
@@ -333,14 +337,16 @@ def test_automerge_stall_alerts_once_per_head() -> None:
 	second = _run_pass([_row(909)], [_node(909, failing=("ci/build",), comments=((LOGIN, _marker(HEAD_A, alerted=1)),))])
 	assert second["alert"] == [] and second["tg"] == [] and second["writes"] == []
 
-	# A new head resets the marker and alerts again, PATCHing the old comment.
+	# A new head resets the marker and alerts again with a new marker comment;
+	# the old head's alerted marker stays as the needs-human latch that
+	# release_head_bound_needs_human_latches releases on the new head.
 	third = _run_pass(
 		[_row(909, head=HEAD_B)],
 		[_node(909, head=HEAD_B, failing=("ci/build",), comments=((LOGIN, _marker(HEAD_A, alerted=1)),))],
 	)
 	assert [line["outcome"] for line in third["alert"]] == ["alerted"]
-	assert third["writes"][0][1] == "repos/o/r/issues/comments/100"
-	assert third["writes"][0][2:4] == ["-X", "PATCH"]
+	assert third["writes"][0][1] == "repos/o/r/issues/909/comments"
+	assert "PATCH" not in third["writes"][0]
 	assert f"head={HEAD_B} recovered=0 alerted=1 -->" in _body(third["writes"][0])
 
 
@@ -438,8 +444,82 @@ def test_automerge_stall_switches_reach_both_poller_steps() -> None:
 
 
 def test_automerge_stall_agents_fragment_registers_prefixes() -> None:
-	text = AGENTS_FRAGMENT.read_text(encoding="utf-8")
-	assert '<!-- agents: section="Stable log prefixes (contractual)" -->' in text
+	# Read through agents_text so the check holds before and after release
+	# assembly folds (and deletes) the agents.d fragment.
+	text = agents_text()
 	for prefix in ("WORKFLOW_INTEGRITY_STALE_BRANCH_RECOVER", "AUTOMERGE_STALL_ALERT", "AUTOMERGE_STALL_SCAN"):
 		assert f"LOG_PREFIX.name={prefix}\n" in text
 		assert f"- `{prefix}`" in text
+
+
+# ── Review fixes: fresh state, delivery rollback, input completeness ─────
+
+
+def test_automerge_stall_skips_pr_no_longer_armed_in_fresh_read() -> None:
+	node = _node(909, failed_hours_ago=1)
+	node["autoMergeRequest"] = None
+	drafted = _node(910, failed_hours_ago=1)
+	drafted["isDraft"] = True
+	run = _run_pass([_row(909), _row(910)], [node, drafted])
+	assert run["recover"] == [] and run["alert"] == [] and run["writes"] == []
+
+
+def test_automerge_stall_undelivered_alert_rolls_marker_back() -> None:
+	run = _run_pass([_row(909)], [_node(909, failing=("ci/build",))], tg_ok=False, env={"NEEDS_HUMAN_DIGEST_ENABLED": "false"})
+	assert [(line["outcome"], line["reason"]) for line in run["alert"]] == [("send_failed", "telegram")]
+	assert "retry=true" in run["stdout"]
+	claim, rollback = run["writes"]
+	assert claim[1] == "repos/o/r/issues/909/comments"
+	assert rollback[1] == "repos/o/r/issues/comments/555" and rollback[2:4] == ["-X", "PATCH"]
+	assert f"head={HEAD_A} recovered=0 alerted=0 -->" in _body(rollback)
+	assert run["scan"] == ["AUTOMERGE_STALL_SCAN outcome=ok armed=1 recovered=0 alerted=0"]
+
+
+def test_automerge_stall_missing_marker_in_truncated_comments_skips() -> None:
+	node = _node(909)
+	node["comments"]["pageInfo"]["hasPreviousPage"] = True
+	run = _run_pass([_row(909)], [node])
+	assert run["recover"] == [{"pr": "909", "head": HEAD_A, "outcome": "skip", "reason": "comments_unverified"}]
+	assert [line["reason"] for line in run["alert"]] == ["comments_unverified"]
+	assert run["writes"] == []
+
+
+def test_automerge_stall_stale_required_check_blocks_integrity_only_recovery() -> None:
+	stale = {"__typename": "CheckRun", "name": "ci/build", "conclusion": "STALE", "completedAt": _iso(30), "isRequired": True}
+	run = _run_pass([_row(909)], [_node(909, extra_contexts=(stale,))])
+	assert run["recover"][0]["reason"] == "not_integrity_only"
+	assert [line["outcome"] for line in run["alert"]] == ["alerted"]
+
+
+def test_automerge_stall_check_run_does_not_hide_failed_status_of_same_name() -> None:
+	passing_run = {"__typename": "CheckRun", "name": INTEGRITY, "conclusion": "SUCCESS", "completedAt": _iso(1), "isRequired": True}
+	run = _run_pass([_row(909)], [_node(909, failed_hours_ago=1, extra_contexts=(passing_run,))])
+	assert run["recover"] == [{"pr": "909", "head": HEAD_A, "outcome": "requested", "reason": "none"}]
+
+
+def test_automerge_stall_rename_counts_as_workflow_change() -> None:
+	node = _node(909, failed_hours_ago=1)
+	node["files"]["nodes"] = [{"path": "docs/moved.yml", "changeType": "RENAMED"}]
+	run = _run_pass([_row(909)], [node])
+	assert run["recover"] == [{"pr": "909", "head": HEAD_A, "outcome": "skip", "reason": "workflow_files_changed"}]
+
+
+def test_automerge_stall_truncated_rollup_without_visible_failure_is_logged() -> None:
+	node = _node(909, failing=(), contexts_total=150)
+	run = _run_pass([_row(909)], [node])
+	assert [(line["outcome"], line["reason"]) for line in run["alert"]] == [("skip", "checks_unverified")]
+	assert run["writes"] == []
+
+
+def test_automerge_stall_recovery_marker_does_not_claim_success() -> None:
+	run = _run_pass([_row(909)], [_node(909, failed_hours_ago=1)])
+	assert "requested an update of the branch" in _body(run["writes"][0])
+	assert "updated the branch" not in _body(run["writes"][0])
+
+
+def test_head_latch_release_recognises_the_alerted_marker() -> None:
+	script = POLLER_SCRIPT.read_text(encoding="utf-8")
+	release = script[script.index("release_head_bound_needs_human_latches() {"):]
+	release = release[:release.index("\n}\n")]
+	assert 'reason: "automerge_stall_head_moved"' in release
+	assert release.count("claude_live_copy_premerge_cleared|automerge_stall_head_moved) pr=") == 4

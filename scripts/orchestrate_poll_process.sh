@@ -32577,6 +32577,11 @@ release_head_bound_needs_human_latches() {
           elif ($b | contains("<!-- ai:autofix-cap-head:v1 ")) then
             {idx: .key, created_at: ($c.created_at // ""), login: ($c.user.login // ""), reason: "autofix_cap_head_moved",
              head: (($b | capture("<!-- ai:autofix-cap-head:v1 head=(?<h>[0-9a-f]{40}) -->") // {h: ""}).h), run: ""}
+          elif ($b | test("(?:^|\n)<!-- ai:automerge-stall:v1 head=[0-9a-f]{40} recovered=[01] alerted=1 -->")) then
+            # Stuck auto-merge alert (#10791): the marker is edited in place
+            # right before the park adds the label, so updated_at is its time.
+            {idx: .key, created_at: ($c.updated_at // $c.created_at // ""), login: ($c.user.login // ""), reason: "automerge_stall_head_moved",
+             head: (($b | capture("(?:^|\n)<!-- ai:automerge-stall:v1 head=(?<h>[0-9a-f]{40}) recovered=[01] alerted=1 -->") // {h: ""}).h)}
           elif ($b | contains("**AI review/autofix blocked — needs human intervention**")) then
             {idx: .key, created_at: ($c.created_at // ""), login: ($c.user.login // ""), reason: "autofix_cap_head_moved", head: "",
              run: (($b | capture("Run: https?://[^/\\s]+/(?<r>[^/\\s]+/[^/\\s]+)/actions/runs/(?<id>[0-9]+)") // {r: "", id: ""})
@@ -32638,7 +32643,7 @@ release_head_bound_needs_human_latches() {
         any(to_entries[];
           .key > $i
           and ((((.value.user.login // "") | test("\\[bot\\]$")) or ((.value.author_association // "") | IN("OWNER", "MEMBER", "COLLABORATOR"))))
-          and ((.value.body // "") | (contains("ai:needs-human") or contains("**AI review/autofix — judge omitted follow-up issue details**") or contains("**AI review/autofix — judge approved merge but auto-merge is disabled**")) and (test("<!-- ai:needs-human-auto-release reason=(non_retryable_head_moved|review_round_cap_head_moved|autofix_cap_head_moved|claude_live_copy_premerge_cleared) pr=" + $pr + " head=[0-9a-f]{40} -->\\s*$") | not)))' >/dev/null 2>&1; then
+          and ((.value.body // "") | (contains("ai:needs-human") or contains("**AI review/autofix — judge omitted follow-up issue details**") or contains("**AI review/autofix — judge approved merge but auto-merge is disabled**")) and (test("<!-- ai:needs-human-auto-release reason=(non_retryable_head_moved|review_round_cap_head_moved|autofix_cap_head_moved|claude_live_copy_premerge_cleared|automerge_stall_head_moved) pr=" + $pr + " head=[0-9a-f]{40} -->\\s*$") | not)))' >/dev/null 2>&1; then
       echo "NEEDS_HUMAN_HEAD_LATCH pr=${hl_pr} outcome=skip reason=later_needs_human_comment latch=${hl_reason}"
       continue
     fi
@@ -32702,7 +32707,7 @@ release_head_bound_needs_human_latches() {
       # held head but adds the label only once, so a PR held on two heads has
       # its newest latch after the label event; it binds the same way.
       hl_bound_idx=""
-      if [ "${hl_reason}" = "autofix_cap_head_moved" ] || [ "${hl_reason}" = "claude_live_copy_premerge_cleared" ]; then
+      if [ "${hl_reason}" = "autofix_cap_head_moved" ] || [ "${hl_reason}" = "claude_live_copy_premerge_cleared" ] || [ "${hl_reason}" = "automerge_stall_head_moved" ]; then
         hl_bound_idx="$(printf '%s' "${hl_latch_candidates}" | jq -r --argjson e "${hl_event}" --argjson i "${hl_latch_idx}" --arg cur "${hl_head}" --argjson bind "${hl_bind_minutes}" '
           if ($e | type) == "object" and $e.event == "labeled" and ($e.login // "") != "" and ($e.created_at // "") != "" then
             ([.[] | select(.idx < $i
@@ -32738,7 +32743,7 @@ release_head_bound_needs_human_latches() {
             and (([$c[] | select(.idx == $k)] | first // null) as $between_latch
               | if $between_latch != null then (($between_latch.head // "") | (test("^[0-9a-f]{40}$") | not) or . == $cur) else true end)
             and ((.value.body // "") | (contains("ai:needs-human") or contains("<!-- ai:workflow-heal-non-retryable:v1 ") or contains("<!-- ai:review-round-cap:v1 -->") or contains("<!-- ai:autofix-cap-head:v1 ") or contains("<!-- ai:claude-live-copy-premerge-hold:v1 ") or contains("**AI review/autofix blocked — needs human intervention**") or contains("**AI review/autofix — judge omitted follow-up issue details**") or contains("**AI review/autofix — judge approved merge but auto-merge is disabled**"))
-              and (test("<!-- ai:needs-human-auto-release reason=(non_retryable_head_moved|review_round_cap_head_moved|autofix_cap_head_moved|claude_live_copy_premerge_cleared) pr=" + $pr + " head=[0-9a-f]{40} -->\\s*$") | not)))' >/dev/null 2>&1; then
+              and (test("<!-- ai:needs-human-auto-release reason=(non_retryable_head_moved|review_round_cap_head_moved|autofix_cap_head_moved|claude_live_copy_premerge_cleared|automerge_stall_head_moved) pr=" + $pr + " head=[0-9a-f]{40} -->\\s*$") | not)))' >/dev/null 2>&1; then
         echo "NEEDS_HUMAN_HEAD_LATCH pr=${hl_pr} outcome=skip reason=later_needs_human_comment latch=${hl_reason}"
         continue
       fi
@@ -32764,7 +32769,7 @@ release_head_bound_needs_human_latches() {
           (.created_at // "") > $at
           and ((((.user.login // "") | test("\\[bot\\]$")) or ((.author_association // "") | IN("OWNER", "MEMBER", "COLLABORATOR"))))
           and ((.body // "") | (contains("ai:needs-human") or contains("<!-- ai:workflow-heal-non-retryable:v1 ") or contains("<!-- ai:review-round-cap:v1 -->") or contains("<!-- ai:autofix-cap-head:v1 ") or contains("<!-- ai:claude-live-copy-premerge-hold:v1 ") or contains("**AI review/autofix blocked — needs human intervention**") or contains("**AI review/autofix — judge omitted follow-up issue details**") or contains("**AI review/autofix — judge approved merge but auto-merge is disabled**"))
-            and (test("<!-- ai:needs-human-auto-release reason=(non_retryable_head_moved|review_round_cap_head_moved|autofix_cap_head_moved|claude_live_copy_premerge_cleared) pr=" + $pr + " head=[0-9a-f]{40} -->\\s*$") | not)))' >/dev/null 2>&1; then
+            and (test("<!-- ai:needs-human-auto-release reason=(non_retryable_head_moved|review_round_cap_head_moved|autofix_cap_head_moved|claude_live_copy_premerge_cleared|automerge_stall_head_moved) pr=" + $pr + " head=[0-9a-f]{40} -->\\s*$") | not)))' >/dev/null 2>&1; then
       echo "NEEDS_HUMAN_HEAD_LATCH pr=${hl_pr} outcome=skip reason=latch_changed_during_release latch=${hl_reason}"
       continue
     fi
@@ -32801,7 +32806,7 @@ release_head_bound_needs_human_latches() {
           (.created_at // "") > $at
           and ((((.user.login // "") | test("\\[bot\\]$")) or ((.author_association // "") | IN("OWNER", "MEMBER", "COLLABORATOR"))))
           and ((.body // "") | (contains("ai:needs-human") or contains("<!-- ai:workflow-heal-non-retryable:v1 ") or contains("<!-- ai:review-round-cap:v1 -->") or contains("<!-- ai:autofix-cap-head:v1 ") or contains("<!-- ai:claude-live-copy-premerge-hold:v1 ") or contains("**AI review/autofix blocked — needs human intervention**") or contains("**AI review/autofix — judge omitted follow-up issue details**") or contains("**AI review/autofix — judge approved merge but auto-merge is disabled**"))
-            and (test("<!-- ai:needs-human-auto-release reason=(non_retryable_head_moved|review_round_cap_head_moved|autofix_cap_head_moved|claude_live_copy_premerge_cleared) pr=" + $pr + " head=[0-9a-f]{40} -->\\s*$") | not)))' >/dev/null 2>&1; then
+            and (test("<!-- ai:needs-human-auto-release reason=(non_retryable_head_moved|review_round_cap_head_moved|autofix_cap_head_moved|claude_live_copy_premerge_cleared|automerge_stall_head_moved) pr=" + $pr + " head=[0-9a-f]{40} -->\\s*$") | not)))' >/dev/null 2>&1; then
       if GH_RETRY_IDEMPOTENT=true gh_retry gh api -X POST "repos/${GITHUB_REPOSITORY}/issues/${hl_pr}/labels" -f "labels[]=ai:needs-human" >/dev/null 2>&1; then
         echo "NEEDS_HUMAN_HEAD_LATCH pr=${hl_pr} outcome=relatched_after_release latch=${hl_reason} head=${hl_head:0:12}"
       else
@@ -46449,16 +46454,26 @@ run_review_gate_rate_limit_requeue_pass || echo "REVIEW_GATE_RATE_LIMIT_REQUEUE 
 # Per armed PR whose newest entry for a required check failed:
 #  - Stale-branch recovery (WORKFLOW_INTEGRITY_STALE_BRANCH_RECOVER): when the
 #    only failing required check is coding-workflows/workflow-integrity and the
-#    PR changes no file under .github/workflows/, update the branch from base
+#    PR changes no file under .github/workflows/ (any rename counts as a
+#    change, because the old path is not returned), update the branch from base
 #    (expected_head_sha = head) so the check re-runs on current wrappers. At
 #    most once per head and AUTOMERGE_STALL_MAX_RECOVER_PER_CYCLE per cycle.
 #  - Stuck alert (AUTOMERGE_STALL_ALERT): when a required check has failed for
 #    more than AUTOMERGE_STALL_ALERT_HOURS with auto-merge armed, park the PR in
 #    the needs-human digest and send a Telegram WARNING, once per head.
 # Both claim a marker comment first
-# (<!-- ai:automerge-stall:v1 head=<sha> recovered=<0|1> alerted=<0|1> -->),
-# PATCHed in place; only the pipeline login's marker counts and a marker for
-# another head resets both flags. A failed marker write skips the action.
+# (<!-- ai:automerge-stall:v1 head=<sha> recovered=<0|1> alerted=<0|1> -->);
+# only the pipeline login's newest marker counts and a marker for another
+# head resets both flags. Recovery PATCHes the marker of the same head and
+# POSTs a new one otherwise; the alert always POSTs a new marker, so its
+# created_at binds the ai:needs-human label the park adds and
+# release_head_bound_needs_human_latches releases that label once the head
+# moves (reason automerge_stall_head_moved). A failed marker write skips the
+# action. An alert that reached neither Telegram nor the digest rolls its
+# marker back to alerted=<previous> so a later cycle retries it. When no
+# marker is in the last 100 comments and older comments exist, the PR is
+# skipped (comments_unverified) rather than acted on twice. The fresh
+# GraphQL node must still show auto-merge armed and not draft.
 # Known gap: consumers on the core install profile do not run the poller,
 # so only the workflow_integrity.yml merge-base comparison protects them.
 AUTOMERGE_STALL_MARKER_TAG="ai:automerge-stall:v1"
@@ -46467,18 +46482,21 @@ AUTOMERGE_STALL_INTEGRITY_CONTEXT="coding-workflows/workflow-integrity"
 # _automerge_stall_decide <alias_node_json> <trusted_login> <now_epoch>
 # Pure jq: prints one compact JSON object
 # {number, state, head, armed, armed_at, required_failing: [{name, at}],
+#  draft, comments_complete,
 #  integrity_only, checks_complete, files_complete, touches_workflows,
 #  cross_repo, marker: {comment_id, head, recovered, alerted} | null,
 #  stuck_since, stuck_hours}, or nothing on malformed input.
-# A required check counts as failing only when the newest entry for its name
-# on the head commit failed; an unfinished check run counts as newest.
+# A required check counts as failing only when the newest entry for its kind
+# (status or check run) and name on the head commit failed; an unfinished
+# check run counts as newest. STALE counts as failed, as in
+# scripts/collect_pr_check_runs_context.py.
 _automerge_stall_decide() {
 	local node="${1:-}" login="${2:-}" now="${3:-0}"
 	[[ "${now}" =~ ^[0-9]+$ ]] || now=0
 	printf '%s' "${node}" | jq -c --arg login "${login}" --argjson now "${now}" --arg integrity "${AUTOMERGE_STALL_INTEGRITY_CONTEXT}" '
 		def ts: if type == "string" and . != "" then (try fromdateiso8601 catch null) else null end;
 		def status_failed: . == "FAILURE" or . == "ERROR";
-		def run_failed: . == "FAILURE" or . == "TIMED_OUT" or . == "CANCELLED" or . == "ACTION_REQUIRED" or . == "STARTUP_FAILURE";
+		def run_failed: . == "FAILURE" or . == "TIMED_OUT" or . == "CANCELLED" or . == "ACTION_REQUIRED" or . == "STARTUP_FAILURE" or . == "STALE";
 		select(type == "object")
 		| . as $n
 		| ($n.headRefOid // "") as $head
@@ -46486,13 +46504,13 @@ _automerge_stall_decide() {
 		| ($commit.statusCheckRollup.contexts // {}) as $ctx
 		| (($ctx.nodes | type) == "array" and (($ctx.totalCount // 0) <= 100) and ($commit.oid == $head)) as $checks_complete
 		| (if $commit.oid == $head then [($ctx.nodes // [])[] | select(type == "object")
-			| if .__typename == "StatusContext" then {name: (.context // ""), req: (.isRequired == true), failed: ((.state // "") | status_failed), at: (.createdAt // "")}
-			  elif .__typename == "CheckRun" then {name: (.name // ""), req: (.isRequired == true), failed: ((.conclusion // "") | run_failed), at: (.completedAt // "9999-12-31T23:59:59Z")}
+			| if .__typename == "StatusContext" then {kind: "status", name: (.context // ""), req: (.isRequired == true), failed: ((.state // "") | status_failed), at: (.createdAt // "")}
+			  elif .__typename == "CheckRun" then {kind: "check", name: (.name // ""), req: (.isRequired == true), failed: ((.conclusion // "") | run_failed), at: (.completedAt // "9999-12-31T23:59:59Z")}
 			  else empty end
 			| select(.name != "")] else [] end) as $entries
-		| [$entries | group_by(.name)[] | sort_by(.at) | last | select(.req and .failed) | {name, at}] as $failing
+		| [$entries | group_by([.kind, .name])[] | sort_by(.at) | last | select(.req and .failed) | {name, at}] as $failing
 		| (($n.files.nodes | type) == "array" and (($n.files.totalCount // 0) <= 100)) as $files_complete
-		| any(($n.files.nodes // [])[]?; ((.path // "") | startswith(".github/workflows/"))) as $touches
+		| any(($n.files.nodes // [])[]?; ((.path // "") | startswith(".github/workflows/")) or ((.changeType // "") == "RENAMED")) as $touches
 		| ([($n.comments.nodes // [])[]? | select($login != "" and ((.author.login // "") == $login))
 			| .databaseId as $id
 			| (.body // "") | capture("(?:\\A|\n)<!-- ai:automerge-stall:v1 head=(?<head>[0-9a-f]{40}) recovered=(?<recovered>[01]) alerted=(?<alerted>[01]) -->(?=\r?\n|\\z)")?
@@ -46505,9 +46523,11 @@ _automerge_stall_decide() {
 			state: ($n.state // ""),
 			head: $head,
 			armed: (($n.autoMergeRequest | type) == "object"),
+			draft: ($n.isDraft == true),
+			comments_complete: (($n.comments.pageInfo.hasPreviousPage // false) != true),
 			armed_at: $armed_at,
 			required_failing: $failing,
-			integrity_only: (($failing | map(.name)) == [$integrity]),
+			integrity_only: (($failing | map(.name) | unique) == [$integrity]),
 			checks_complete: $checks_complete,
 			files_complete: $files_complete,
 			touches_workflows: $touches,
@@ -46519,18 +46539,23 @@ _automerge_stall_decide() {
 }
 
 # _automerge_stall_write_marker <pr> <comment_id|""> <head> <recovered> <alerted> <text>
-# PATCHes the trusted marker comment, or POSTs the first one. Returns non-zero
-# when the write fails, so the caller skips the action it was claiming.
+# PATCHes the given marker comment, or POSTs a new one when comment_id is
+# empty. Prints the written comment's id (empty when a POST response carried
+# none). Returns non-zero when the write fails, so the caller skips the action
+# it was claiming.
 _automerge_stall_write_marker() {
-	local pr="$1" comment_id="$2" head="$3" recovered="$4" alerted="$5" text="$6" body
+	local pr="$1" comment_id="$2" head="$3" recovered="$4" alerted="$5" text="$6" body response
 	body="${text}
 
 <!-- ${AUTOMERGE_STALL_MARKER_TAG} head=${head} recovered=${recovered} alerted=${alerted} -->"
 	if [[ "${comment_id}" =~ ^[1-9][0-9]*$ ]]; then
-		gh_retry gh api "repos/${GITHUB_REPOSITORY}/issues/comments/${comment_id}" -X PATCH -f body="${body}" >/dev/null 2>&1
+		gh_retry gh api "repos/${GITHUB_REPOSITORY}/issues/comments/${comment_id}" -X PATCH -f body="${body}" >/dev/null 2>&1 || return 1
+		printf '%s' "${comment_id}"
 	else
-		gh_retry gh api "repos/${GITHUB_REPOSITORY}/issues/${pr}/comments" -f body="${body}" >/dev/null 2>&1
+		response="$(gh_retry gh api "repos/${GITHUB_REPOSITORY}/issues/${pr}/comments" -f body="${body}" 2>/dev/null)" || return 1
+		printf '%s' "${response}" | jq -r 'if type == "object" and ((.id // null) | type) == "number" then (.id | tostring) else empty end' 2>/dev/null || true
 	fi
+	return 0
 }
 
 # run_automerge_stall_pass: one pass per cycle; always returns 0.
@@ -46542,6 +46567,7 @@ run_automerge_stall_pass() {
 	local head nfail names integrity_only checks_ok files_ok touches cross state
 	local m_id m_head m_rec m_alert stuck_hours keep_rec keep_alert reason
 	local recovery_ran park_state send_state msg_id outcome park_reason
+	local comments_ok same_head_cid alert_cid alert_rolled_back
 	echo ""
 	echo "========================================"
 	echo "Stuck auto-merge pass"
@@ -46583,7 +46609,7 @@ run_automerge_stall_pass() {
 		aliases=""
 		for (( i=offset; i<offset+30 && i<armed_count; i++ )); do
 			num="${armed_prs[${i}]}"
-			aliases+="p${num}: pullRequest(number: ${num}) { number state isCrossRepository headRefOid autoMergeRequest { enabledAt } labels(first: 30) { nodes { name } } files(first: 100) { totalCount nodes { path } } commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100) { totalCount nodes { __typename ... on StatusContext { context state createdAt isRequired(pullRequestNumber: ${num}) } ... on CheckRun { name conclusion completedAt isRequired(pullRequestNumber: ${num}) } } } } } } } comments(last: 100) { pageInfo { hasPreviousPage } nodes { body databaseId author { login } } } } "
+			aliases+="p${num}: pullRequest(number: ${num}) { number state isDraft isCrossRepository headRefOid autoMergeRequest { enabledAt } labels(first: 30) { nodes { name } } files(first: 100) { totalCount nodes { path changeType } } commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100) { totalCount nodes { __typename ... on StatusContext { context state createdAt isRequired(pullRequestNumber: ${num}) } ... on CheckRun { name conclusion completedAt isRequired(pullRequestNumber: ${num}) } } } } } } } comments(last: 100) { pageInfo { hasPreviousPage } nodes { body databaseId author { login } } } } "
 		done
 		query="query { repository(owner: \"${repo%%/*}\", name: \"${repo#*/}\") { ${aliases} } }"
 		# Audited before adding: the conflict sweep's 30-PR GraphQL batch is the
@@ -46603,24 +46629,45 @@ run_automerge_stall_pass() {
 			decision="$(_automerge_stall_decide "${node}" "${login}" "${now}")"
 			[ -n "${decision}" ] || continue
 			line="$(printf '%s' "${decision}" | jq -r --argjson num "${num}" '
-				if .number != $num then empty else
+				# The fresh node, not the older STANDALONE_PRS snapshot, decides:
+				# a PR whose auto-merge was disabled or that went back to draft
+				# since the snapshot is left alone.
+				if .number != $num or .armed != true or .draft == true then empty else
 				[.state, .head, (.required_failing | length | tostring),
 				 (.required_failing | map(.name | gsub("[^A-Za-z0-9 _./:()-]"; "_")) | join(",")),
 				 (.integrity_only | tostring), (.checks_complete | tostring), (.files_complete | tostring),
 				 (.touches_workflows | tostring), (.cross_repo | tostring),
 				 ((.marker.comment_id // "") | tostring), (.marker.head // ""), (.marker.recovered // "0"), (.marker.alerted // "0"),
-				 (.stuck_hours | tostring)] | join("|") end' 2>/dev/null || true)"
+				 (.stuck_hours | tostring), (.comments_complete | tostring)] | join("|") end' 2>/dev/null || true)"
 			[ -n "${line}" ] || continue
-			IFS='|' read -r state head nfail names integrity_only checks_ok files_ok touches cross m_id m_head m_rec m_alert stuck_hours <<< "${line}"
+			IFS='|' read -r state head nfail names integrity_only checks_ok files_ok touches cross m_id m_head m_rec m_alert stuck_hours comments_ok <<< "${line}"
 			[ "${state}" = "OPEN" ] || continue
 			[[ "${head}" =~ ^[0-9a-f]{40}$ ]] || continue
-			[[ "${nfail}" =~ ^[0-9]+$ ]] && [ "${nfail}" -gt 0 ] || continue
 			[[ "${stuck_hours}" =~ ^-?[0-9]+$ ]] || stuck_hours=0
-			# A marker for another head carries no state for this one.
-			keep_rec="0" keep_alert="0"
+			if ! { [[ "${nfail}" =~ ^[0-9]+$ ]] && [ "${nfail}" -gt 0 ]; }; then
+				# No visible failure, but the rollup was truncated (>100 contexts)
+				# or not on the head: say so instead of skipping silently.
+				if [ "${checks_ok}" != "true" ] && [ "${alert_enabled}" != "false" ] && [ "${hours}" -gt 0 ]; then
+					echo "AUTOMERGE_STALL_ALERT pr=${num} head=${head} hours=${stuck_hours} checks= outcome=skip reason=checks_unverified"
+				fi
+				continue
+			fi
+			# No marker in the last 100 comments while older comments exist:
+			# the marker may be older, so act on nothing rather than twice.
+			if [ -z "${m_id}" ] && [ "${comments_ok}" != "true" ]; then
+				echo "WORKFLOW_INTEGRITY_STALE_BRANCH_RECOVER pr=${num} head=${head} outcome=skip reason=comments_unverified"
+				echo "AUTOMERGE_STALL_ALERT pr=${num} head=${head} hours=${stuck_hours} checks=${names// /_} outcome=skip reason=comments_unverified"
+				continue
+			fi
+			# A marker for another head carries no state for this one, and is
+			# left as it is (an alerted=1 marker there is the needs-human latch
+			# release_head_bound_needs_human_latches releases on a new head):
+			# writes for this head PATCH only a marker of this head.
+			keep_rec="0" keep_alert="0" same_head_cid=""
 			if [ "${m_head}" = "${head}" ]; then
 				keep_rec="${m_rec}"
 				keep_alert="${m_alert}"
+				same_head_cid="${m_id}"
 			fi
 			recovery_ran="false"
 			reason=""
@@ -46640,8 +46687,8 @@ run_automerge_stall_pass() {
 				recover_attempts=$((recover_attempts + 1))
 				recovery_ran="true"
 				# gh-loop-ok: marker claim before update-branch, capped by AUTOMERGE_STALL_MAX_RECOVER_PER_CYCLE
-				if ! _automerge_stall_write_marker "${num}" "${m_id}" "${head}" "1" "${keep_alert}" \
-					"Auto-merge is armed but the required \`${AUTOMERGE_STALL_INTEGRITY_CONTEXT}\` status failed on \`${head:0:7}\`; the pipeline updated the branch from its base so the check re-runs on the current wrappers."; then
+				if ! _automerge_stall_write_marker "${num}" "${same_head_cid}" "${head}" "1" "${keep_alert}" \
+					"Auto-merge is armed but the required \`${AUTOMERGE_STALL_INTEGRITY_CONTEXT}\` status failed on \`${head:0:7}\`; the pipeline requested an update of the branch from its base so the check re-runs on the current wrappers." >/dev/null; then
 					echo "WORKFLOW_INTEGRITY_STALE_BRANCH_RECOVER pr=${num} head=${head} outcome=skip reason=marker_write_failed"
 				else
 					# gh-loop-ok: one update-branch per head, capped by AUTOMERGE_STALL_MAX_RECOVER_PER_CYCLE
@@ -46666,12 +46713,11 @@ run_automerge_stall_pass() {
 				continue
 			fi
 			# gh-loop-ok: marker claim before the alert, once per head
-			if ! _automerge_stall_write_marker "${num}" "${m_id}" "${head}" "${keep_rec}" "1" \
-				"Auto-merge is armed but required check(s) ${names} have failed on \`${head:0:7}\` for ${stuck_hours}h. The pipeline flagged this PR for a person."; then
+			if ! alert_cid="$(_automerge_stall_write_marker "${num}" "${same_head_cid}" "${head}" "${keep_rec}" "1" \
+				"Auto-merge is armed but required check(s) ${names} have failed on \`${head:0:7}\` for ${stuck_hours}h. The pipeline flagged this PR for a person.")"; then
 				echo "AUTOMERGE_STALL_ALERT pr=${num} head=${head} hours=${stuck_hours} checks=${names// /_} outcome=skip reason=marker_write_failed"
 				continue
 			fi
-			alerted=$((alerted + 1))
 			park_reason="${names} failed on ${head:0:7} for ${stuck_hours}h with auto-merge armed"
 			park_state="ok"
 			if [ "${NEEDS_HUMAN_DIGEST_ENABLED:-true}" = "false" ]; then
@@ -46684,19 +46730,43 @@ run_automerge_stall_pass() {
 				--trusted-login "${login}" >/dev/null 2>&1; then
 				park_state="failed"
 			fi
+			# tg_send_msg returns 0 with no message id both when ALERT_MSG_LEVEL
+			# filters the message and when the alert inbox takes it in route
+			# mode (scripts/tg_helpers.sh); neither is a failed send.
 			send_state="ok"
-			msg_id="$(tg_send_msg "Auto-merge stuck: PR #${num} has required check(s) ${names} failing on ${head:0:7} for ${stuck_hours}h with auto-merge armed. It will not merge until someone fixes or re-runs them."$'\n'"PR: $(_gh_url "pull/${num}")" "WARNING" 2>/dev/null)" || send_state="failed"
-			[ -n "${msg_id}" ] || send_state="failed"
+			msg_id=""
+			if declare -F _tg_should_send >/dev/null 2>&1 && ! _tg_should_send "WARNING"; then
+				send_state="filtered"
+			else
+				msg_id="$(tg_send_msg "Auto-merge stuck: PR #${num} has required check(s) ${names} failing on ${head:0:7} for ${stuck_hours}h with auto-merge armed. It will not merge until someone fixes or re-runs them."$'\n'"PR: $(_gh_url "pull/${num}")" "WARNING" 2>/dev/null)" || msg_id=""
+				if [ -z "${msg_id}" ]; then
+					send_state="failed"
+					if declare -F alert_inbox_mode >/dev/null 2>&1 && [ "$(alert_inbox_mode 2>/dev/null || true)" = "route" ]; then
+						send_state="routed"
+					fi
+				fi
+			fi
+			# Nothing reached a person (no Telegram message, no digest entry):
+			# roll the marker back so a later cycle retries this alert.
+			alert_rolled_back="false"
+			if [ "${send_state}" = "failed" ] && [ "${park_state}" != "ok" ] && [[ "${alert_cid}" =~ ^[1-9][0-9]*$ ]]; then
+				# gh-loop-ok: one marker rollback per undelivered alert
+				if _automerge_stall_write_marker "${num}" "${alert_cid}" "${head}" "${keep_rec}" "${keep_alert}" \
+					"Auto-merge is armed but required check(s) ${names} have failed on \`${head:0:7}\` for ${stuck_hours}h. The alert could not be delivered; the pipeline will retry." >/dev/null; then
+					alert_rolled_back="true"
+				fi
+			fi
+			[ "${alert_rolled_back}" = "true" ] || alerted=$((alerted + 1))
 			outcome="alerted"
 			reason="none"
-			if [ "${send_state}" != "ok" ]; then
+			if [ "${send_state}" = "failed" ]; then
 				outcome="send_failed"
 				reason="telegram"
 			elif [ "${park_state}" = "failed" ]; then
 				outcome="park_failed"
 				reason="park"
 			fi
-			echo "AUTOMERGE_STALL_ALERT pr=${num} head=${head} hours=${stuck_hours} checks=${names// /_} outcome=${outcome} reason=${reason} park=${park_state}"
+			echo "AUTOMERGE_STALL_ALERT pr=${num} head=${head} hours=${stuck_hours} checks=${names// /_} outcome=${outcome} reason=${reason} park=${park_state} send=${send_state} retry=${alert_rolled_back}"
 		done
 	done
 	echo "AUTOMERGE_STALL_SCAN outcome=ok armed=${armed_count} recovered=${recovered} alerted=${alerted}"
