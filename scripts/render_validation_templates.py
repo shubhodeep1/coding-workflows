@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import re
 import shlex
@@ -140,6 +141,66 @@ MAX_SCHEMA_BYTES = 2 * 1024 * 1024
 # --schema). Mirrors the project_name / canary_tools checks above.
 ENV_OVERRIDE_KEY_PATTERN = re.compile(r"\A[A-Za-z_][A-Za-z0-9_]*\Z")
 ENV_OVERRIDES_COMPOSE_PATH = Path("docker-compose.test.yml")
+# For type python-mongo-flask, `entry` becomes FLASK_APP and Dockerfile.app runs
+# `python -m flask --app "${FLASK_APP}" run`, so it must be a Flask app target,
+# not a shell command (issue #10742: `entry: "python app.py"` made the app
+# container exit 2 with `Could not import 'python app'` on every run). Accepted:
+# a dotted module path, or a relative `.py` path whose `/`-separated segments
+# start with a letter, digit or underscore, optionally followed by `:name` or a
+# factory call `:name(args)`. Both patterns are mirrored in the `allOf` if/then
+# of slot_manifest.schema.json; the renderer enforces them independently of the
+# --schema a caller passes.
+FLASK_ENTRY_MAX_LENGTH = 256
+# One factory-call argument: optional `name=` then a literal Flask's
+# `ast.literal_eval` accepts: `True`, `False`, `None`, an integer or decimal
+# (`1`, `-2`, `0.5`), or a single-quoted string (`'testing'`, `'dev,prod'`,
+# `'dev-config'`, `'cfg/dev'`). Bare names and attributes such as `cfg.Dev`
+# are rejected: Flask fails them with "Failed to parse arguments as literal
+# values" at container start. Container literals (dict, list, tuple, set such
+# as `create_app({'TESTING':True})`) are deliberately not accepted, although
+# Flask would parse them: the scalar subset keeps this pattern and its schema
+# mirror flat, and a rejected value fails safe at render time with the /entry
+# error (pass a config name string instead). This regex is the limiting gate;
+# the ast check below only confirms what it admits. Arguments are non-empty
+# and comma-separated, so
+# malformed calls such as `create_app(,)`, `create_app(=)` or `create_app(')`
+# fail here too; `()` is allowed. No whitespace or double quote inside the
+# quotes (FLASK_APP is double-quoted in Dockerfile.app; the schema's `not`
+# pattern rejects any whitespace). Integers have no leading zero (`08` is a
+# Python SyntaxError) and positional arguments come before keyword ones
+# (`create_app(debug=True,'dev')` is a SyntaxError too). Python keywords as the
+# attribute or keyword-argument name (`:class`, `create_app(class=True)`,
+# `create_app(True=1)`) are rejected by FLASK_ENTRY_RESERVED_NAME_PATTERN, and
+# the renderer then parses the target the way Flask's `find_app_by_string`
+# does, so every accepted call is one Flask's `ast.parse` can read.
+_FLASK_ENTRY_FACTORY_LITERAL = r"(?:True|False|None|-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?|'[A-Za-z0-9_.,/-]*')"
+_FLASK_ENTRY_FACTORY_KWARG = r"[A-Za-z_][A-Za-z0-9_]*=" + _FLASK_ENTRY_FACTORY_LITERAL
+_FLASK_ENTRY_FACTORY_ARGS = (
+	r"(?:" + _FLASK_ENTRY_FACTORY_LITERAL + r"(?:," + _FLASK_ENTRY_FACTORY_LITERAL + r")*"
+	r"(?:," + _FLASK_ENTRY_FACTORY_KWARG + r")*"
+	r"|" + _FLASK_ENTRY_FACTORY_KWARG + r"(?:," + _FLASK_ENTRY_FACTORY_KWARG + r")*)"
+)
+FLASK_ENTRY_TARGET_PATTERN = re.compile(
+	r"\A(?:[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*"
+	r"|(?:[A-Za-z0-9_][A-Za-z0-9_.-]*/)*[A-Za-z0-9_][A-Za-z0-9_.-]*\.py)"
+	r"(?::[A-Za-z_][A-Za-z0-9_]*(?:\(" + _FLASK_ENTRY_FACTORY_ARGS + r"?\))?)?\Z"
+)
+# A bare interpreter / server word is a command, not an app target. Matches the
+# whole value only, so `flaskr`, `flask_app.py` and `python_service.wsgi:app`
+# stay valid; anything with whitespace already fails FLASK_ENTRY_TARGET_PATTERN.
+FLASK_ENTRY_COMMAND_WORD_PATTERN = re.compile(r"\A(?:python[0-9.]*|flask|gunicorn)\Z")
+# Python keywords (keyword.kwlist) used as the attribute name after `:` or as a
+# factory keyword-argument name. `=` and `:` never occur inside the quoted
+# argument charset, so this cannot hit a string literal; a positional `True` /
+# `None` is followed by `,` or `)` and stays valid. Mirrored in the schema's
+# `not` pattern.
+FLASK_ENTRY_PYTHON_KEYWORDS = (
+	"False|None|True|and|as|assert|async|await|break|class|continue|def|del|elif|else|except|"
+	"finally|for|from|global|if|import|in|is|lambda|nonlocal|not|or|pass|raise|return|try|"
+	"while|with|yield"
+)
+FLASK_ENTRY_RESERVED_NAME_PATTERN = re.compile(r"[:(,](?:" + FLASK_ENTRY_PYTHON_KEYWORDS + r")(?:[(=]|\Z)")
+FLASK_ENTRY_FAMILY = "python-mongo-flask"
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -366,6 +427,57 @@ def enforce_shell_safe_manifest(manifest: dict[str, Any]) -> None:
 				raise ManifestSafetyError(
 					f"Manifest safety check failed: /env_overrides/{key} contains control characters"
 				)
+
+
+def _flask_entry_target_parses(entry: str) -> bool:
+	"""Parse the part after `:` as Flask's `find_app_by_string` does.
+
+	Flask accepts only a bare name or a call on a bare name whose arguments are
+	literals; anything else fails at container start with NoAppException.
+	"""
+	_module, sep, target = entry.partition(":")
+	if not sep:
+		return True
+	try:
+		expr = ast.parse(target, mode="eval").body
+		if isinstance(expr, ast.Name):
+			return True
+		if not isinstance(expr, ast.Call) or not isinstance(expr.func, ast.Name):
+			return False
+		for node in [*expr.args, *(kw.value for kw in expr.keywords)]:
+			ast.literal_eval(node)
+	except (SyntaxError, ValueError):
+		return False
+	return all(kw.arg is not None for kw in expr.keywords)
+
+
+def enforce_flask_entry_target(manifest: dict[str, Any]) -> None:
+	"""Reject a python-mongo-flask `entry` that is not a Flask app target.
+
+	Only acts when `type` is python-mongo-flask and `entry` is a string; a
+	missing entry keeps the template default (app.py) and a non-string entry is
+	left to the schema. The raw value is never echoed (untrusted content).
+	"""
+	manifest_type = manifest.get("type")
+	if not isinstance(manifest_type, str) or manifest_type.strip() != FLASK_ENTRY_FAMILY:
+		return
+	if "entry" not in manifest:
+		return
+	entry = manifest["entry"]
+	if not isinstance(entry, str):
+		return
+	if (
+		len(entry) > FLASK_ENTRY_MAX_LENGTH
+		or FLASK_ENTRY_TARGET_PATTERN.match(entry) is None
+		or FLASK_ENTRY_COMMAND_WORD_PATTERN.match(entry) is not None
+		or FLASK_ENTRY_RESERVED_NAME_PATTERN.search(entry) is not None
+		or not _flask_entry_target_parses(entry)
+	):
+		raise ManifestValidationError(
+			f"Manifest validation failed: /entry for type {FLASK_ENTRY_FAMILY} must be a Flask app target "
+			"(a module path or .py file, optionally with :app or a factory call such as :create_app()), "
+			"not a shell command; for example `entry: app.py`"
+		)
 
 
 def resolve_family(manifest: dict[str, Any]) -> FamilySpec:
@@ -655,6 +767,9 @@ def main(argv: list[str] | None = None) -> int:
 
 	try:
 		manifest = load_manifest(manifest_path)
+		# Before schema validation so the clear /entry message wins over the
+		# schema mirror's generic "does not match" text.
+		enforce_flask_entry_target(manifest)
 		schema = load_schema(schema_path)
 		validate_manifest(manifest, schema)
 		enforce_shell_safe_manifest(manifest)
