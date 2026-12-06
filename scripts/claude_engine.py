@@ -170,15 +170,15 @@ URL_RE = re.compile(
 AUDIENCE_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 
 
-# The Claude review-panel slot reviews on Sonnet 5.5; its slug
-# (anthropic/claude-sonnet-5.5) is also the model hint, so this is the
-# fallback when no hint is passed. The review consolidator merges and ranks
-# the panel's findings on Sonnet 5.5 too; its OpenCode model hint
+# The Claude review-panel slot (PANEL_REVIEWER) reviews on Opus 5.5, the
+# default model, so it is not listed here; its slug (anthropic/claude-opus-5.5)
+# is also the model hint. The review consolidator merges and ranks
+# the panel's findings on Sonnet 5.5; its OpenCode model hint
 # (REVIEW_CONSOLIDATOR_MODEL) is not a claude- slug, so this default applies.
 # The memory learnings extractor (MEMORY_LEARNINGS, utility tier) runs on Sonnet 5.5 as well.
 # So does the release-gate soft-error analyser (SOFT_ERROR_ANALYZER, utility tier, Refs #10483).
 # And the interim review judge (JUDGE_INTERIM, utility tier, Phase 4, #10699).
-SONNET_DEFAULT_ROLES: tuple[str, ...] = ("PANEL_REVIEWER", "REVIEW_CONSOLIDATOR", "MEMORY_LEARNINGS", "SOFT_ERROR_ANALYZER", "JUDGE_INTERIM")
+SONNET_DEFAULT_ROLES: tuple[str, ...] = ("REVIEW_CONSOLIDATOR", "MEMORY_LEARNINGS", "SOFT_ERROR_ANALYZER", "JUDGE_INTERIM")
 
 
 def _role_default(role: str) -> dict[str, str]:

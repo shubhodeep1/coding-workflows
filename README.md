@@ -3216,7 +3216,7 @@ to the inbox, and DEBUG alerts go to Telegram only) through
 | `REVIEW_TIER_STANDARD_REVIEWER_SLUGS` | empty | Comma-separated reviewer subset for the `standard` tier, and the pool an unpinned `lite` tier draws from. Empty (the default) draws four reviewers (capped at the panel size) at random from the whole `REVIEWER_MODELS` panel, seeded by the PR number the same way as `REVIEW_TIER_LITE_REVIEWER_SLUG`, so every panel model can run on any tier (`models_source=random_standard`). A set value pins those reviewers (`models_source=configured_standard`); unknown or unavailable slugs fail open to the full live reviewer roster. |
 | `REVIEWER_MAX_STEPS` | `120` | Hard turn cap per review-panel reviewer attempt. The reviewer watchdog kills an attempt that starts more OpenCode turns, and the slot fails without a retry or failback. Real reviewer passes peaked at 101 turns. |
 | `REVIEWER_MAX_RSS_MB` | `6000` | Memory cap, in MB, per OpenRouter (OpenCode) review-panel reviewer attempt (issue #10660); the Claude account-pool and ChatGPT slots do not run through this watchdog and are not capped. The reviewer watchdog sums the RSS of the attempt's whole process tree on every tick and kills an attempt that reaches the cap; the slot fails as a non-retryable `memory_limit` failure (`REVIEWER_ATTEMPT_RESULT ... failure_class=memory_limit`, no retry or failback) and the panel continues with the remaining slots. `0` turns the cap off; a value that is not an integer of at most 6 digits, or a value from 1 to 511 (below the 512 MB floor, e.g. a GB figure), warns and falls back to `6000`. A failed RSS reading never kills (fail open). |
-| `REVIEWER_POOL_FALLBACK_MODEL` | `claude-haiku-5-5` | Claude account-pool model the `anthropic/claude-sonnet-5.5` review-panel slot retries on, once, when its Sonnet run does not succeed (crash, timeout, refusal, malformed output, or a usage limit on every account). A pool-wide outage skips the slot (`skipped_pool`) instead; the slot never falls back to OpenRouter. Must match `^claude-[a-z0-9-]{1,60}$`. |
+| `REVIEWER_POOL_FALLBACK_MODEL` | `claude-sonnet-5-5` | Claude account-pool model the `anthropic/claude-opus-5.5` review-panel slot retries on, once, when its Opus run does not succeed (crash, timeout, refusal, malformed output, or a usage limit on every account). A pool-wide outage skips the slot (`skipped_pool`) instead; the slot never falls back to OpenRouter. Must match `^claude-[a-z0-9-]{1,60}$`. |
 | `REVIEWER_CHATGPT_SLOT_ENABLED` | empty | ChatGPT account reviewer slot switch (Refs #8969). Empty reads `reviewer_slot_enabled` from the trusted `.github/ai/chatgpt_pool.json` (shipped `false`); exactly `true` or `false` overrides it; any other value keeps the slot off. On, the panel slug in `replaces` becomes `chatgpt/<model>` and runs the Codex CLI on a ChatGPT account (`.github/actions/chatgpt-pool-token`) in a read-only review sandbox behind `scripts/chatgpt_codex_relay.py`; an unavailable account skips the slot (`skipped_pool`), never OpenRouter. |
 | `REVIEWER_CHATGPT_MODEL` | empty | Codex model of the ChatGPT reviewer slot; empty uses `model` from `.github/ai/chatgpt_pool.json` (`gpt-6.2-sol`). Must match `^[a-z0-9][a-z0-9.-]{0,63}$`, or the slot stays off. |
 | `REVIEWER_CHATGPT_REPLACES` | empty | `REVIEWER_MODELS` slug the ChatGPT reviewer slot takes the place of; empty uses `replaces` from `.github/ai/chatgpt_pool.json` (`openai/gpt-6-luna`). A slug that is not on the panel keeps the slot off. |
@@ -3653,11 +3653,11 @@ ignored with a warning. Role names: `CLARIFY`, `CLARIFY_RESPOND`, `PLAN`,
 `LOG_ANALYSIS`, `LOG_AUDIT`, `LOG_SUMMARY`, `RETRO`, `MATERIALITY`,
 `SUMMARISER`, `BEHAVIOURAL_SMOKE`, `PANEL_REVIEWER`. Two of the three reviewer
 slots run on OpenRouter through OpenCode and have no engine switch. The
-`anthropic/claude-sonnet-5.5` slot is `PANEL_REVIEWER`: it runs
-`claude-sonnet-5-5` on the Claude account pool in a read-only
-`prepare-ephemeral claude` review sandbox, retries once on
-`REVIEWER_POOL_FALLBACK_MODEL` (default `claude-haiku-5-5`) in the pool when
-the Sonnet run does not succeed, and is skipped (status `skipped_pool`, no
+`anthropic/claude-opus-5.5` slot is `PANEL_REVIEWER`: it runs
+`claude-opus-5-5` on the Claude account pool (utility capacity tier) in a
+read-only `prepare-ephemeral claude` review sandbox, retries once on
+`REVIEWER_POOL_FALLBACK_MODEL` (default `claude-sonnet-5-5`) in the pool when
+the Opus run does not succeed, and is skipped (status `skipped_pool`, no
 OpenRouter call) when the role resolves to codex or the pool is unavailable.
 Set `AI_ENGINE_PANEL_REVIEWER=codex` (or the PR's `ai:codex` label) to turn
 the slot off.
@@ -3680,7 +3680,7 @@ engine label before reporting that PR; a label-write failure stops the run.
 **Model and effort.** A role keeps its existing model variable when the value
 starts with `claude-`; otherwise it uses Opus 5.5 (`claude-opus-5-5`), or
 Sonnet 5.5 (`claude-sonnet-5-5`) for `LOG_SUMMARY`, `RETRO`, `MATERIALITY`,
-`SUMMARISER`, `BEHAVIOURAL_SMOKE`, `PANEL_REVIEWER` and `REVIEW_CONSOLIDATOR`. The role's existing reasoning value is
+`SUMMARISER`, `BEHAVIOURAL_SMOKE` and `REVIEW_CONSOLIDATOR` (`PANEL_REVIEWER` takes its model from the panel slug, `claude-opus-5-5` by default). The role's existing reasoning value is
 the effort, with `none` / `minimal` mapped to `low`. Codex model variables are
 never rewritten.
 
