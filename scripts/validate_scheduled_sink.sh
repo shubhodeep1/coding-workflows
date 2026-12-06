@@ -267,7 +267,7 @@ if [ "${sink_red}" = false ]; then
 	elif [ -z "${sink_fix_number}" ]; then
 		sink_fix_log "outcome=none sink=${sink_issue} fix=0 failures=0"
 	else
-		sink_fix_comment="Scheduled validation of the default branch passed again: ${SINK_RUN_URL:-this run}. Sink issue #${sink_issue} is closed by this run. This issue stays open because its pull request may still be open."
+		sink_fix_comment="Scheduled validation of the default branch passed again: ${SINK_RUN_URL:-this run}. Sink issue #${sink_issue} is being closed by this run. This issue stays open because its pull request may still be open."
 		if gh_retry gh api -X POST "repos/${sink_repo}/issues/${sink_fix_number}/comments" \
 			-f body="${sink_fix_comment}" >/dev/null 2>&1; then
 			sink_fix_log "outcome=commented sink=${sink_issue} fix=${sink_fix_number} failures=0"
@@ -620,7 +620,8 @@ def build(log):
 		# One line: this body is written by the trusted GH_PAT login and
 		# enters the pipeline, so multi-line failure text must not be able to
 		# form an unfenced files_touched: block (files_touched_scope_guard.py).
-		" ".join(clean(env.get("SINK_FAILURE_SUMMARY"), 2000).split()) or "(none)",
+		# The fixed "Summary: " prefix keeps it from opening a ~~~ fence.
+		"Summary: " + (" ".join(clean(env.get("SINK_FAILURE_SUMMARY"), 2000).split()) or "(none)"),
 		"",
 		log_heading,
 		"",

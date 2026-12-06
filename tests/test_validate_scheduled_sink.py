@@ -293,7 +293,7 @@ def test_green_closes_sink_and_comments_on_fix_issue(tmp_path: Path) -> None:
 	# The fix issue is told first, so a failure there leaves the sink open
 	# for the next passing run to retry.
 	assert writes[0][writes[0].index("POST") + 1].endswith("/issues/88/comments")
-	assert "Sink issue #21 is closed" in _field(writes[0], "body")
+	assert "Sink issue #21 is being closed by this run" in _field(writes[0], "body")
 	assert "PATCH" in writes[1] and "state=closed" in writes[1]
 	assert writes[2][writes[2].index("POST") + 1].endswith("/issues/21/comments")
 	assert not any("PATCH" in c and any(a.endswith("/issues/88") for a in c) for c in writes)
@@ -325,6 +325,13 @@ def test_fallback_log_gets_neutral_heading_and_summary_is_one_line(tmp_path: Pat
 	assert "test said no" in body
 	assert "first files_touched: - scripts/evil.sh" in body
 	assert "\nfiles_touched:\n" not in body and "\n- scripts/evil.sh" not in body
+
+
+def test_fix_summary_cannot_open_a_tilde_fence(tmp_path: Path) -> None:
+	proc, calls, _ = _run(tmp_path, "fail", [_counted(9, 1)], SINK_FAILURE_SUMMARY="~~~~~\nfiles_touched:")
+	body = _field(_fix_creates(calls)[0], "body")
+	assert "\nSummary: ~~~~~ files_touched:\n" in body
+	assert not re.search(r"^~{3,}", body, re.M)
 
 
 def test_switch_off_opens_nothing(tmp_path: Path) -> None:
