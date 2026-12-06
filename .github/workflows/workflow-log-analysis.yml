@@ -646,6 +646,22 @@ jobs:
           PYTHONDONTWRITEBYTECODE: "1"
         run: bash scripts/issue_pr_audit_run.sh analyze
 
+      # #10730 (D11): private pass over private consumer items; no token or secret here, files stay in RUNNER_TEMP (0600).
+      - name: Run private issue and PR audit pass
+        id: issue_pr_audit_analyze_private
+        if: ${{ !cancelled() && (github.event.schedule == '0 6 * * *' || github.event.inputs.issue_pr_audit == 'true') && (vars.ISSUE_PR_AUDIT_ENABLED || 'true') == 'true' && steps.issue_pr_audit_collect.outputs.digest_ready == 'true' }}
+        timeout-minutes: 20
+        continue-on-error: true
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          WORKFLOW_EDITOR_MODEL: ${{ vars.WORKFLOW_LOG_ANALYSIS_MODEL || 'openai/gpt-6-sol' }}
+          ISSUE_PR_AUDIT_ENABLED: ${{ vars.ISSUE_PR_AUDIT_ENABLED || 'true' }}
+          ISSUE_PR_AUDIT_PRIVATE_PASS_ENABLED: ${{ vars.ISSUE_PR_AUDIT_PRIVATE_PASS_ENABLED || 'true' }}
+          ISSUE_PR_AUDIT_PRIVATE_TIMEOUT_MINUTES: ${{ vars.ISSUE_PR_AUDIT_PRIVATE_TIMEOUT_MINUTES || '15' }}
+          ISSUE_PR_AUDIT_PRIVATE_MAX_ITEMS: ${{ vars.ISSUE_PR_AUDIT_PRIVATE_MAX_ITEMS || '20' }}
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: bash scripts/issue_pr_audit_run.sh analyze-private
+
       # #10602: one ai:audit-fix issue per untracked fix plan (at most
       # ISSUE_PR_AUDIT_ACT_MAX_ISSUES a run), before delivery so the state
       # update records the reports whose plans are all filed.
