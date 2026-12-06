@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: The planned edits are outside this heal issue's locked scope (`implement.yml`, `tests/**`, `changelog.d/*.md`). How should the fix get delivered?\nChoices:\nA) Close this heal issue and re-file the same diagnosis as a regular issue, so the pipeline can edit `scripts/codex_isolated_exec.sh` (and `scripts/sandbox_image.sh` if needed) (RECOMMENDED)\nB) Stay within the heal scope: change only tests and changelog, and leave the script defect unfixed here\nC) Treat it as a consumer configuration problem: unset `SANDBOX_SOLC_VERSIONS` on fun-token-multi-chain and make no code change in this repo\n**Note:** B and C make Q2 and Q3 irrelevant. If you choose them, answer Q2 and Q3 with A.\nQ2: Which installer failures should fall back to building the sandbox image without solc, with a `::warning::`, instead of failing the implement run?\nChoices:\nA) Only fetch and network failures (`fetch_failed`, including HTTP status and exception class), plus surfacing the `CODEX_ISOLATION solc_install` outcome line. `checksum_mismatch`/`checksum_missing` stay fatal, as the header contract at line 86 says (RECOMMENDED)\nB) Every solc install failure falls back after the retries, including checksum failures. This changes the documented \"a mismatch fails the build\" contract\nC) No fallback: only surface the installer outcome and the fetch reason, and keep every solc failure fatal\nQ3: Open PR #10800 (\"Send an explicit User-Agent from the sandbox solc installer\") touches the same files. How should this work relate to it?\nChoices:\nA) Leave the User-Agent change to #10800. This issue covers only the diagnostics and fallback, and rebases on #10800 if it merges first (RECOMMENDED)\nB) Include the User-Agent header here too, and accept a likely conflict with #10800\nC) Wait until #10800 merges before planning this issue",
+  "fingerprint": "f8e5738c1f8c033f37bf9df29a59419383ed404c392367d537a958274073d650",
+  "lineage": {
+    "issue_number": 10802,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "47713289955",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47713289955",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261206230250_573687af36",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10802,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "47713289955"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Issue #10802 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-06T23:02:50Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
