@@ -81,7 +81,7 @@ MAIN_CI_WORKFLOW_NAMES: tuple[str, ...] = ("CI",)
 # project validations fail on it.
 SCHEDULED_CHECK_WORKFLOW_NAMES: tuple[str, ...] = ("Nightly Validation Self-Test",)
 
-SOURCE_KINDS = ("issue", "pull_request", "workflow_run", "autofix_failure", "phase_failure", "engine_fallback", "synced_security_finding", "validation_failure", "synced_check_failure", "release_blocker", "alert_triage")
+SOURCE_KINDS = ("issue", "pull_request", "workflow_run", "autofix_failure", "phase_failure", "engine_fallback", "synced_security_finding", "validation_failure", "synced_check_failure", "release_blocker", "alert_triage", "unblock_harness")
 
 # A refused AI engine fallback (plan item 3e, D1): Claude was unavailable for a
 # non-capacity reason and the role failed instead of running codex. The report
@@ -425,11 +425,16 @@ DEFAULT_FAILURE_FINGERPRINT_MAX_IDENTICAL = 3
 # ``review_editor_sandbox_path_excluded`` when the editor changed nothing and
 # declined a finding only as "sandbox-excluded path" (#8321: PR #8250 was
 # re-reviewed 29 times on unchanged heads).
+# ``conflict_resolver_provenance_rejected`` is the resolver's provenance park
+# (issue #10387): resolved regions match neither side of the conflict and are
+# outside the combined-resolution rule (PR #10066 failed five identical runs,
+# project PR #9442 28), so the next run on the head must not call the model.
 # review_conflict_resolve.sh writes ``conflict_resolver_provenance_foreign_hunks``
 # from its terminal provenance abort: a repeat run on the same head re-feeds the
 # same conflict (#10289: #10066 collected 18 identical reports).
 NON_RETRYABLE_FAILURE_REASONS = frozenset(
 	{
+		"conflict_resolver_provenance_rejected",
 		"conflict_resolver_provenance_foreign_hunks",
 		"conflict_resolver_sandbox_path_host_only",
 		"conflict_resolver_sandbox_path_unsupported",
@@ -489,9 +494,25 @@ REPORT_IDENTITY_WORKFLOW_BY_KIND = {
 	# docs/plans/validation-failure-harness-routing-plan.md), issue-kind only.
 	"issue": ("workflow_failure_heal.yml", "unblock_judge.yml"),
 	"pull_request": ("workflow_failure_heal.yml",),
-	"autofix_failure": ("review_autofix.yml",),
+	# review_autofix_sweep.yml and workflow_failure_heal_non_retryable_backfill.yml
+	# run the non-retryable backfill (#7291): this repository's sweep and the
+	# consumers' reusable backfill job; their reports bind the token to the
+	# backfill's own run while run_refs keep the historical failed run (#10476).
+	"autofix_failure": ("review_autofix.yml", "review_autofix_sweep.yml", "workflow_failure_heal_non_retryable_backfill.yml"),
 	# The heal-report job of the clarify / plan / implement reusable workflows.
 	"phase_failure": ("clarify.yml", "plan.yml", "implement.yml"),
+	# The "Report refused AI engine fallbacks" step of the phase jobs
+	# (scripts/ai_engine_fallback_report.sh, #10476).
+	"engine_fallback": (
+		"clarify.yml",
+		"plan.yml",
+		"implement.yml",
+		"orchestrate.yml",
+		"orchestrate_clarify_respond.yml",
+		"orchestrate_poll.yml",
+		"security-audit.yml",
+		"validate.yml",
+	),
 	# The consumer's security audit run (reusable security-audit.yml).
 	"synced_security_finding": ("security-audit.yml",),
 	# The consumer's check-failure triage run (reusable check_failure_triage.yml, #8265).
@@ -503,7 +524,13 @@ REPORT_IDENTITY_WORKFLOW_BY_KIND = {
 	"release_blocker": ("auto-release-stable.yml", "promote-main-to-stable.yml", "orchestrate_poll.yml"),
 	# This repository's hourly alert triage run (#9394 phase 2).
 	"alert_triage": ("alert-triage.yml",),
+	# The unblock judge's harness report for an item with no accepted
+	# escalation label (#10642): bound to the item, keyed on its harness change.
+	"unblock_harness": ("unblock_judge.yml",),
 }
+# #10642: the `unblock_harness` report's harness change text (the judge's
+# "change needed in the harness"), single line, at most this many characters.
+UNBLOCK_HARNESS_CHANGE_LIMIT = 1000
 # Kinds whose run_refs the intake's provenance gate already binds to the
 # source repository (run repository, workflow path, failure, issue/PR link);
 # claim binding leaves their runs to that gate so its current-run ordering and
@@ -553,9 +580,15 @@ FAILED_JOB_CONCLUSIONS = ("failure", "timed_out", "cancelled")
 # workflows' jobs on single-use droplets; a droplet that dies mid-job fails the
 # job with one of these GitHub annotations. That is an infrastructure failure the
 # runner scaler re-runs once, not a code defect, so the intake files no heal issue.
+# Issue #10458 adds GitHub's hosted-runner wording ("The hosted runner lost
+# communication with the server", also seen as "The hosted runner: <name> lost
+# ...") so this matches scripts/ci_cancelled_rerun.py runner_loss_message. The
+# path is still gated on the do-runner label (_runner_lost_job_on_do_runner),
+# so this only keeps the wording consistent.
 RUNNER_LOST_LABEL = "do-runner"
 RUNNER_LOST_ANNOTATION_RE = re.compile(
 	r"The self-hosted runner: .* lost communication with the server|The runner has received a shutdown signal"
+	r"|The hosted runner(?:: .*)? lost communication with the server"
 )
 RUNNER_LOST_MAX_JOBS = 10
 # GitHub adds this failure annotation next to a runner-shutdown one; it is the
@@ -565,6 +598,32 @@ RUNNER_LOST_COMPANION_MESSAGE = "The operation was canceled."
 # An Actions job's check_run_url ends in /check-runs/<job id>; a job whose URL
 # names another id is not a candidate, so its run is reported as usual.
 RUNNER_LOST_CHECK_RUN_URL_RE = re.compile(r"/check-runs/([1-9][0-9]*)\Z")
+# Issue #10495: a lost runner (self-hosted or GitHub-hosted) named in the
+# downloaded job log, anchored to the start of a log line (after the runner
+# timestamp) and requiring the ##[error] marker the runner writes, so wording a
+# step or a model prints (mid-line or at the start of its own line) does not
+# match. Kept apart from RUNNER_LOST_ANNOTATION_RE, which drives the do-runner
+# skip path and is not changed here.
+HOSTED_RUNNER_LOST_LOG_RE = re.compile(
+	r"^(?:\S+ )?##\[error\](?:The self-hosted runner: .* lost communication with the server"
+	r"|The runner has received a shutdown signal|The hosted runner lost communication with the server)"
+)
+# The RUNNER_RESOURCE_SNAPSHOT line scripts/codex_heartbeat.sh and
+# scripts/codex_stall_guard.sh print. Job-log text is untrusted: only a line
+# that fully matches this key=value grammar (no backtick, #, <, newline)
+# reaches a heal issue body. The only `@` allowed is the optional slot tag on a
+# top_rss entry (issue #10660, <comm>@<label>:<mb>); it always follows a comm
+# token, so it can never open a GitHub @-mention, and the line renders inside
+# an inline code span.
+RUNNER_RESOURCE_SNAPSHOT_RE = re.compile(
+	r"RUNNER_RESOURCE_SNAPSHOT: phase=[A-Za-z0-9_.:-]{1,64} mem_total_mb=\d{1,9} mem_avail_mb=\d{1,9}"
+	r" swap_used_mb=\d{1,9} mem_psi_some10=(?:\d{1,4}\.\d{1,3}|na) load1=\d{1,5}(?:\.\d{1,3})? nproc=\d{1,5}"
+	r" disk_free_mb=\d{1,12} top_rss=(?:none|[A-Za-z0-9_.+-]{1,15}(?:@[A-Za-z0-9_.-]{1,24})?:\d{1,9}"
+	r"(?:,[A-Za-z0-9_.+-]{1,15}(?:@[A-Za-z0-9_.-]{1,24})?:\d{1,9}){0,4})"
+	r"(?: reason=signal signum=\d{1,2})?"
+)
+RUNNER_RESOURCE_SNAPSHOT_MAX_CHARS = 512
+RUNNER_RESOURCE_SNAPSHOT_TS_PREFIX_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\S+ ")
 SIGNATURE_LINE_LIMIT = 5
 # Ownership facts carried by an autofix_failure report (self-repo routing).
 CHANGED_FILES_MAX_ENTRIES = 200
@@ -1904,8 +1963,13 @@ def build_issue_payload(
 	reporter_run_url: str | None,
 	now: datetime | None = None,
 	pipeline_login: str | None = None,
+	harness_change: str | None = None,
 ) -> dict[str, Any]:
 	"""Build the dispatch payload for an escalation label on an issue / PR.
+
+	``kind="unblock_harness"`` (#10642) is the unblock judge's report for an
+	item with no accepted label: ``label`` is None and ``harness_change``
+	carries the judge's harness change text.
 
 	An ``ai:scope-blocked`` report also carries the issue author, its
 	association and ``pipeline_login`` (the reporter's identity), so the
@@ -1917,7 +1981,7 @@ def build_issue_payload(
 	comment_texts = [sanitize_text(comment.get("body")) for comment in comments if isinstance(comment, dict)]
 	# Tracking issues are never pull requests; a PR sharing the number must not
 	# pick up that project's `[tracking:<N>]` validation runs.
-	tracking_issue = _positive_int(issue.get("number")) if kind == "issue" else None
+	tracking_issue = _positive_int(issue.get("number")) if kind in ("issue", "unblock_harness") else None
 	matching_runs = select_failed_runs(runs, title=str(issue.get("title") or ""), tracking_issue=tracking_issue)
 	commented_run_ids = {ref["run_id"] for ref in extract_run_refs([body, *comment_texts], repo)}
 	# A URL in a contributor-authored comment is a hint, never proof of a failed run.
@@ -1936,6 +2000,12 @@ def build_issue_payload(
 		and bool(_SOURCE_KEY_RE.fullmatch(markers.get("source") or "") or markers.get("source") == f"{repo}#run")
 		and markers.get("classification") in CLASSIFICATIONS
 	)
+	if kind == "unblock_harness":
+		label = None
+	extra: dict[str, Any] = {}
+	if kind == "unblock_harness":
+		# Redacted before dispatch, as validate_payload redacts the intake copy.
+		extra["harness_change"] = redact_secrets(single_line(sanitize_text(harness_change), UNBLOCK_HARNESS_CHANGE_LIMIT))
 	return {
 		"schema_version": SCHEMA_VERSION,
 		"source_repo": repo,
@@ -1958,10 +2028,11 @@ def build_issue_payload(
 		"reporter_run_url": sanitize_text(reporter_run_url, 300) or None,
 		"reported_at": _iso(now),
 		**_scope_author_facts(label, issue, pipeline_login),
+		**extra,
 	}
 
 
-def _scope_author_facts(label: str, issue: dict[str, Any], pipeline_login: str | None) -> dict[str, Any]:
+def _scope_author_facts(label: str | None, issue: dict[str, Any], pipeline_login: str | None) -> dict[str, Any]:
 	if label != _SCOPE_AUTHOR_LABEL:
 		return {}
 	user = issue.get("user") if isinstance(issue.get("user"), dict) else {}
@@ -3138,6 +3209,12 @@ def heal_fix_branch_issue(branch: Any) -> int | None:
 	return _positive_int(match.group(1)) if match else None
 
 
+def unblock_harness_change_sha(text: Any) -> str:
+	"""The sha256 of an `unblock_harness` change text, case- and whitespace-folded (#10642)."""
+	folded = " ".join(str(text or "").casefold().split())
+	return hashlib.sha256(folded.encode("utf-8")).hexdigest()
+
+
 def validate_payload(payload: Any) -> dict[str, Any]:
 	"""Validate + normalise an incoming payload. Raises ValueError when unusable.
 
@@ -3163,8 +3240,20 @@ def validate_payload(payload: Any) -> dict[str, Any]:
 			raise ValueError("issue_number is required for issue / pull_request reports")
 		if label not in HUMAN_NEEDED_LABELS:
 			raise ValueError("label is not a human-needed escalation label")
+	elif kind == "unblock_harness":
+		if issue_number is None:
+			raise ValueError("issue_number is required for unblock_harness reports")
+		label = None
 	else:
 		label = None
+	harness_change = ""
+	if kind == "unblock_harness":
+		raw_change = payload.get("harness_change")
+		if not isinstance(raw_change, str):
+			raise ValueError("harness_change must be a string for unblock_harness reports")
+		harness_change = redact_secrets(single_line(sanitize_text(raw_change), UNBLOCK_HARNESS_CHANGE_LIMIT))
+		if not harness_change.strip():
+			raise ValueError("harness_change is required for unblock_harness reports")
 	failure_reason = payload.get("failure_reason")
 	failure_reason = failure_reason if isinstance(failure_reason, str) and _FAILURE_REASON_RE.match(failure_reason) else None
 	failure_streak = _positive_int(payload.get("failure_streak")) if payload.get("failure_streak") is not None else None
@@ -3409,6 +3498,13 @@ def validate_payload(payload: Any) -> dict[str, Any]:
 			"reporter_run": _engine_reporter_run(payload.get("reporter_run")),
 			# At most one valid pool reason line survives (issue #8406).
 			"failure_evidence": _filter_engine_pool_reason_lines(normalized["failure_evidence"])})
+	if kind == "unblock_harness":
+		# The fingerprint input (#10642): stable across case and whitespace.
+		normalized.update({
+			"harness_change": harness_change,
+			"harness_change_sha": unblock_harness_change_sha(harness_change),
+			"failure_evidence": f"Change needed in the harness: {harness_change}",
+		})
 	if kind == "release_blocker":
 		blocker_reason = payload["blocker_reason"]
 		normalized.update({
@@ -3844,13 +3940,14 @@ def bind_report_claims(
 	number = payload.get("issue_number")
 	jobs_by_run = jobs_by_run or {}
 	overrides: dict[str, str] = {}
-	if kind in ("issue", "pull_request"):
+	if kind in ("issue", "pull_request", "unblock_harness"):
 		if not isinstance(issue_json, dict) or issue_json.get("number") != number:
 			return {"ok": False, "reason": "issue_not_found", "run_refs": [], "dropped": []}
 		is_pr = bool(issue_json.get("pull_request"))
 		if is_pr != (kind == "pull_request"):
 			return {"ok": False, "reason": "kind_mismatch", "run_refs": [], "dropped": []}
-		if payload.get("label") not in _labels_of(issue_json) and not labeled_event_found:
+		# An `unblock_harness` report (#10642) names no label: the item has none the intake accepts.
+		if kind != "unblock_harness" and payload.get("label") not in _labels_of(issue_json) and not labeled_event_found:
 			return {"ok": False, "reason": "label_not_present", "run_refs": [], "dropped": []}
 		overrides = {
 			"issue_title": single_line(issue_json.get("title"), 300),
@@ -6304,7 +6401,9 @@ def non_retryable_backfill_candidates(
 ) -> dict[str, Any]:
 	"""Run the selector over GraphQL open-PR nodes (``number``, ``isCrossRepository``,
 	``headRefOid``, ``comments.nodes``). Each candidate carries its comments in
-	the REST shape the autofix reporter reads."""
+	the REST shape the autofix reporter reads. A skipped row built from a
+	selector decision also carries that decision's ``failure_reason`` (issue
+	#10294), so the driver can log which failure class was skipped."""
 	candidates: list[dict[str, Any]] = []
 	skipped: list[dict[str, Any]] = []
 	for node in pr_nodes:
@@ -6327,7 +6426,7 @@ def non_retryable_backfill_candidates(
 			comments, pr_number=pr, head_sha=head, author_login=author_login, now=now, min_age_minutes=min_age_minutes,
 		)
 		if not decision["eligible"]:
-			skipped.append({"pr": pr, "reason": decision["reason"]})
+			skipped.append({"pr": pr, "reason": decision["reason"], "failure_reason": decision.get("failure_reason", "")})
 			continue
 		candidates.append(
 			{
@@ -6347,6 +6446,7 @@ def non_retryable_backfill_candidates(
 # path; an unsupported path is a symlink or a name the sandbox cannot carry,
 # and missing support is a workflow-support defect, not a PR defect.
 _NON_RETRYABLE_EXPLANATIONS = {
+	"conflict_resolver_provenance_rejected": "Resolved regions match neither side of the conflict and are outside the combined-resolution rule, or a combined resolution did not clear the pre-push test gate or the final re-check; the regions and the reason are listed in the resolver's comment. Merge them by hand, push, then remove `ai:needs-human`.",
 	"conflict_resolver_provenance_foreign_hunks": "Another review/autofix run cannot resolve this: the conflict resolver's output kept region(s) that match neither side of the conflict, and another run on the same head re-feeds the same conflict. Merge the conflict by hand, push, then remove `ai:needs-human`.",
 	"conflict_resolver_sandbox_path_host_only": "Another review/autofix run cannot resolve this: the conflicted path(s) are executed on the host and the resolver sandbox refuses them by design. Merge the conflict by hand, push, then remove `ai:needs-human`.",
 	"conflict_resolver_sandbox_path_unsupported": "Another review/autofix run cannot resolve this: the conflicted path(s) are symlinks or have names the resolver sandbox cannot carry, so it refuses them. Merge the conflict by hand, push, then remove `ai:needs-human`.",
@@ -6970,6 +7070,8 @@ def _context_lines(payload: dict[str, Any], *, run_summaries: list[dict[str, Any
 			lines.append(f"- **Validation stage:** `{safe_token(payload.get('validation_stage'), 40)}`")
 			lines.append(f"- **Validation reason:** `{safe_token(payload.get('validation_reason'), 40)}`")
 			lines.append(f"- **Normalised error signature:** `{signature or 'no-error-lines'}`")
+		elif kind == "unblock_harness":
+			lines.append("- **Reporter:** the unblock judge found this item's block harness-owned; the item has no escalation label")
 		else:
 			lines.append(f"- **Escalation label:** `{payload.get('label')}`")
 	if kind == "engine_fallback":
@@ -7025,6 +7127,10 @@ def _context_lines(payload: dict[str, Any], *, run_summaries: list[dict[str, Any
 		url = neutralize_untrusted_routing(single_line(summary.get("url")))[0]
 		workflow = neutralize_untrusted_routing(single_line(summary.get("workflow_name") or "unknown"))[0]
 		lines.append(f"- **Failed run:** {url} — workflow `{workflow}`, step `{step}`")
+		if "last_snapshot" in summary:
+			# Issue #10495: re-checked against the grammar; anything else renders as none.
+			snapshot = valid_runner_resource_snapshot(summary.get("last_snapshot")) or "none"
+			lines.append(f"- **Last runner resource snapshot (untrusted job-log data):** `{snapshot}`")
 	return lines
 
 
@@ -7046,6 +7152,8 @@ def compose_issue_title(payload: dict[str, Any], *, workflow_name: str | None) -
 		target = f"{payload['source_repo']}#{payload.get('issue_number')}"
 		streak = payload.get("failure_streak") or 1
 		return f"Workflow heal: {name or 'pipeline phase'} failed {streak}x for {target} ({payload.get('failure_reason')})"
+	if payload.get("source_kind") == "unblock_harness":
+		return f"Workflow heal: unblock judge harness change for {payload['source_repo']}#{payload.get('issue_number')}"
 	label = payload.get("label") or "escalation"
 	target = f"{payload['source_repo']}#{payload.get('issue_number')}"
 	if name:
@@ -8706,6 +8814,12 @@ def compose_issue_body(
 				f"on `{payload.get('head_branch') or 'unknown'}` and has persisted; it is described below. This issue "
 				"was filed automatically for the clarify -> plan -> implement -> review pipeline to remove the cause."
 			)
+		elif payload.get("source_kind") == "unblock_harness":
+			intro = (
+				"The unblock judge found that a blocked consumer item needs a change in the shared workflow "
+				"source; the change it named is below. This issue was filed automatically for the clarify -> "
+				"plan -> implement -> review pipeline to make it here."
+			)
 		elif payload.get("source_kind") == "phase_failure":
 			intro = (
 				"A clarify / plan / implement run failed on an issue. The diagnosis below attributes it to "
@@ -8744,8 +8858,12 @@ def compose_issue_body(
 	parts.append(f"- **Classification:** `{classification}`")
 	parts.append(f"- **Heal intake run:** {intake_run_url}")
 	parts.append("")
-	if payload.get("source_kind") == "autofix_failure" and payload.get("failure_evidence"):
-		parts.append("<details><summary>Failure evidence from the reporting run (UNTRUSTED, routing-neutralized)</summary>")
+	# #10642: an unblock_harness report's evidence is the judge's harness change text.
+	if payload.get("source_kind") in ("autofix_failure", "unblock_harness") and payload.get("failure_evidence"):
+		if payload.get("source_kind") == "unblock_harness":
+			parts.append("<details open><summary>Change needed in the harness, from the unblock judge (UNTRUSTED, routing-neutralized)</summary>")
+		else:
+			parts.append("<details><summary>Failure evidence from the reporting run (UNTRUSTED, routing-neutralized)</summary>")
 		parts.append("")
 		parts.append("```")
 		parts.append(neutralize_untrusted_routing(sanitize_text(payload["failure_evidence"], FAILURE_EVIDENCE_LIMIT))[0].replace("```", "` ` `"))
@@ -10149,16 +10267,24 @@ def _cmd_build_issue_payload(args: argparse.Namespace) -> int:
 	runs = _load_json_file(args.runs_json) if args.runs_json else []
 	if isinstance(runs, dict):
 		runs = runs.get("workflow_runs") or []
+	harness_change = None
+	if args.kind == "unblock_harness":
+		if not args.harness_change_file:
+			raise SystemExit("build-issue-payload: --harness-change-file is required for --kind unblock_harness")
+		harness_change = Path(args.harness_change_file).read_text(encoding="utf-8", errors="replace")
+	elif not args.label:
+		raise SystemExit("build-issue-payload: --label is required for --kind issue / pull_request")
 	payload = build_issue_payload(
 		repo=args.repo,
 		kind=args.kind,
-		label=args.label,
+		label=args.label or None,
 		issue=issue if isinstance(issue, dict) else {},
 		comments=comments if isinstance(comments, list) else [],
 		runs=runs if isinstance(runs, list) else [],
 		wrapper_sha=args.wrapper_sha or None,
 		reporter_run_url=args.reporter_run_url or None,
 		pipeline_login=args.pipeline_login or None,
+		harness_change=harness_change,
 	)
 	validate_payload(payload)
 	encoded = json.dumps(payload)
@@ -10812,6 +10938,50 @@ def _cmd_runner_lost_candidates(args: argparse.Namespace) -> int:
 	return 0
 
 
+def valid_runner_resource_snapshot(value: Any) -> str | None:
+	"""The value when it is one well-formed RUNNER_RESOURCE_SNAPSHOT line, else None."""
+	if not isinstance(value, str) or len(value) > RUNNER_RESOURCE_SNAPSHOT_MAX_CHARS:
+		return None
+	return value if RUNNER_RESOURCE_SNAPSHOT_RE.fullmatch(value) else None
+
+
+def runner_resource_snapshot_from_log(path: str) -> str | None:
+	"""Last valid RUNNER_RESOURCE_SNAPSHOT line of a lost-runner job log (issue #10495).
+
+	None when the log names no lost runner (HOSTED_RUNNER_LOST_LOG_RE) or
+	cannot be read, so other jobs' issues stay byte-identical; "none" when it
+	names one but carries no valid snapshot line.
+	"""
+	runner_lost = False
+	last_snapshot: str | None = None
+	try:
+		with open(path, encoding="utf-8", errors="replace") as handle:
+			for raw in handle:
+				line = raw.rstrip("\n").rstrip("\r")
+				if not runner_lost and HOSTED_RUNNER_LOST_LOG_RE.match(line):
+					runner_lost = True
+				# Cheap skip before the prefix strip and grammar check: a valid
+				# line is at most RUNNER_RESOURCE_SNAPSHOT_MAX_CHARS after a
+				# short runner timestamp.
+				if len(line) > RUNNER_RESOURCE_SNAPSHOT_MAX_CHARS + 64 or "RUNNER_RESOURCE_SNAPSHOT: " not in line:
+					continue
+				candidate = valid_runner_resource_snapshot(RUNNER_RESOURCE_SNAPSHOT_TS_PREFIX_RE.sub("", line, count=1))
+				if candidate is not None:
+					last_snapshot = candidate
+	except OSError:
+		return None
+	if not runner_lost:
+		return None
+	return last_snapshot or "none"
+
+
+def _cmd_runner_resource_snapshot(args: argparse.Namespace) -> int:
+	result = runner_resource_snapshot_from_log(args.log_file)
+	if result is not None:
+		sys.stdout.write(f"{result}\n")
+	return 0
+
+
 def _cmd_runner_lost(args: argparse.Namespace) -> int:
 	try:
 		jobs_doc = _load_json_file(args.jobs_json)
@@ -11280,6 +11450,22 @@ _HEAL_STALE_RUN_REF_RE = re.compile(r"([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+):([1-9][0
 _HEAL_STALE_RUN_URL_RE = re.compile(r"^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/actions/runs/[1-9][0-9]{0,19}$")
 # A missing --linked-pr-json (no cache entry) differs from JSON null (no PR).
 HEAL_STALE_LINKED_PR_UNKNOWN = object()
+# Issue #10704 (AUD-002): a post-anchor run that is red for another reason
+# counts toward the close window only with positive evidence that the job(s)
+# this issue tracks from its recorded run concluded `success` in it: the failed
+# jobs whose failed step is the step the run's first `Failed run:` line names
+# (the fingerprinted step), plus failed jobs with no failed step; every failed
+# job of that run when no step is recorded or none matches. The
+# switch is read by the CLI (default `true`); `false` restores the all-green
+# rule exactly. Every unknown keeps the issue (reason `run_not_green`).
+HEAL_STALE_COUNT_UNRELATED_RED_ENV = "HEAL_STALE_COUNT_UNRELATED_RED"
+# `startup_failure` matches FAIL_CONCLUSIONS in scripts/persist_postmerge_verify.py.
+HEAL_STALE_JOB_FAIL_CONCLUSIONS = ("failure", "timed_out", "startup_failure")
+HEAL_STALE_RECORDED_RUNS_MAX = 3
+HEAL_STALE_FAILING_JOBS_MAX = 20
+_HEAL_STALE_RUN_ID_RE = re.compile(r"[1-9][0-9]{0,19}")
+# The step `_context_lines` writes at the end of each `- **Failed run:**` line.
+_HEAL_STALE_RECORDED_STEP_RE = re.compile(r", step `(?P<step>.+)`$")
 
 
 def _heal_stale_labels(issue: dict[str, Any]) -> set[str]:
@@ -11406,26 +11592,281 @@ def _heal_stale_run_summary(run: dict[str, Any]) -> dict[str, Any]:
 	}
 
 
+def heal_stale_recorded_runs(issue: Any) -> list[str]:
+	"""Run ids of the body's ``- **Failed run:**`` lines (source repository only, at most 3).
+
+	The heal issue body records the failed run and step, not the failing job
+	(issue #10704), so the job names come from the recorded run's job list.
+	Returns ``[]`` when the body, the source repository or any id is invalid,
+	or when the intake block records more than 3 runs (fail closed).
+	"""
+	if not isinstance(issue, dict) or not isinstance(issue.get("body"), str):
+		return []
+	source_repo = heal_stale_target(issue).get("source_repo")
+	if not is_valid_repo_slug(source_repo):
+		return []
+	# Only the intake's context block counts: it ends at the `- **Classification:**`
+	# line `compose_issue_body` writes after it, and never reaches the `---`
+	# separator before the untrusted evidence and diagnosis sections.
+	lines: list[str] = []
+	for line in issue["body"].splitlines():
+		if line.startswith("- **Classification:** ") or line.strip() == "---":
+			break
+		if line.startswith("- **Failed run:** "):
+			lines.append(line)
+	refs = extract_run_refs(lines, repo=source_repo, limit=HEAL_STALE_RECORDED_RUNS_MAX + 1)
+	if len(refs) > HEAL_STALE_RECORDED_RUNS_MAX:
+		return []  # More recorded runs than the cap: fail closed rather than drop one.
+	run_ids: list[str] = []
+	for ref in refs:
+		run_id = ref.get("run_id")
+		if not isinstance(run_id, str) or not _HEAL_STALE_RUN_ID_RE.fullmatch(run_id):
+			return []
+		run_ids.append(run_id)
+	return run_ids
+
+
+def heal_stale_recorded_steps(issue: Any) -> dict[str, list[str]]:
+	"""Failing step names the intake recorded per run id (issue #10704).
+
+	Reads the same intake block and source repository as
+	heal_stale_recorded_runs (each ``- **Failed run:** <url> — workflow
+	`<w>`, step `<s>``` line). The intake writes one such line per failed
+	job of a run, in job-list order, and fingerprints the issue by the first
+	recorded step; a later line can be the aggregate gate (``lint`` in ci.yml,
+	step ``Require every CI job to succeed``). So only the first line of each
+	run id counts. When that first line has no parseable step, or the
+	``unknown step`` placeholder, the run adds nothing (later lines do not
+	stand in); the proof then tracks every failed job of that run, which can
+	only keep the issue.
+	"""
+	if not isinstance(issue, dict) or not isinstance(issue.get("body"), str):
+		return {}
+	source_repo = heal_stale_target(issue).get("source_repo")
+	if not is_valid_repo_slug(source_repo):
+		return {}
+	steps: dict[str, list[str]] = {}
+	seen_run_ids: set[str] = set()
+	for line in issue["body"].splitlines():
+		# Same boundary as heal_stale_recorded_runs: never read past the intake block.
+		if line.startswith("- **Classification:** ") or line.strip() == "---":
+			break
+		if not line.startswith("- **Failed run:** "):
+			continue
+		refs = extract_run_refs([line], repo=source_repo, limit=1)
+		if not refs or refs[0]["run_id"] in seen_run_ids:
+			continue
+		seen_run_ids.add(refs[0]["run_id"])
+		match = _HEAL_STALE_RECORDED_STEP_RE.search(line.rstrip())
+		step = match.group("step").strip() if match else ""
+		if step and step != "unknown step":
+			steps[refs[0]["run_id"]] = [step]
+	return steps
+
+
+def _heal_stale_job_failed_step_in(job: Any, steps: Any) -> bool:
+	"""True when ``job`` has a step named in ``steps`` that concluded failure/timed_out/startup_failure."""
+	if not isinstance(job, dict) or not isinstance(job.get("steps"), list) or not steps:
+		return False
+	return any(isinstance(step, dict) and step.get("name") in steps
+		and step.get("conclusion") in HEAL_STALE_JOB_FAIL_CONCLUSIONS for step in job["steps"])
+
+
+def _heal_stale_job_has_failed_step(job: Any) -> bool:
+	"""True when ``job`` lists any step that concluded failure/timed_out/startup_failure."""
+	if not isinstance(job, dict) or not isinstance(job.get("steps"), list):
+		return False
+	return any(isinstance(step, dict) and step.get("conclusion") in HEAL_STALE_JOB_FAIL_CONCLUSIONS for step in job["steps"])
+
+
+def _heal_stale_job_list(doc: Any) -> list[dict[str, Any]] | None:
+	"""The ``jobs`` of a ``GET actions/runs/<id>/jobs`` response, or None when unreadable or cut off."""
+	if not isinstance(doc, dict) or not isinstance(doc.get("jobs"), list):
+		return None
+	jobs = doc["jobs"]
+	if not all(isinstance(job, dict) and isinstance(job.get("name"), str) for job in jobs):
+		return None
+	total_count = doc.get("total_count")
+	if isinstance(total_count, int) and not isinstance(total_count, bool) and total_count > len(jobs):
+		return None
+	return jobs
+
+
+def heal_stale_failing_jobs(docs: Any, recorded_steps: Any = None) -> list[str] | None:
+	"""Deduplicated names of the jobs that failed in the recorded run(s).
+
+	``recorded_steps`` (optional, aligned with ``docs``) holds the step name
+	the intake recorded first for each run (the issue's fingerprinted step).
+	When a failed job of that run has that step failed, those jobs are
+	tracked, plus every failed job whose job list names no failed step (its
+	failure is unexplained, so it stays tracked). A failed job that failed
+	at a different, known step is not tracked, so an aggregate gate that
+	failed because of them (``lint`` in ci.yml, which fails in every red CI
+	run) is not tracked. When no failed job matches, every failed job of that
+	run is tracked (the stricter rule, which can only keep).
+
+	None when a job list is unreadable, no job failed, or more than
+	HEAL_STALE_FAILING_JOBS_MAX names failed (fail closed: keep).
+	"""
+	if not isinstance(docs, list) or not docs:
+		return None
+	names: list[str] = []
+	for index, doc in enumerate(docs):
+		jobs = _heal_stale_job_list(doc)
+		if jobs is None:
+			return None
+		failed = [job for job in jobs if job.get("conclusion") in HEAL_STALE_JOB_FAIL_CONCLUSIONS and job["name"]]
+		steps = recorded_steps[index] if isinstance(recorded_steps, list) and index < len(recorded_steps) else None
+		narrowed = [job for job in failed if _heal_stale_job_failed_step_in(job, steps)]
+		if narrowed:
+			# A failed job with no failed step on record is unexplained: keep tracking it (fail closed).
+			narrowed += [job for job in failed if job not in narrowed and not _heal_stale_job_has_failed_step(job)]
+		for job in narrowed or failed:
+			if job["name"] not in names:
+				names.append(job["name"])
+	if not names or len(names) > HEAL_STALE_FAILING_JOBS_MAX:
+		return None
+	return names
+
+
+def _heal_stale_job_matches(jobs: Any, name: Any) -> list[dict[str, Any]]:
+	"""Jobs named ``name`` or its matrix legs (``name (``), as `job_verdict` in persist_postmerge_verify.py."""
+	if not isinstance(jobs, list) or not isinstance(name, str) or not name:
+		return []
+	return [job for job in jobs if isinstance(job, dict) and isinstance(job.get("name"), str)
+		and (job["name"] == name or job["name"].startswith(name + " ("))]
+
+
+def heal_stale_job_held(jobs: Any, name: Any) -> bool:
+	"""True only when ``name`` is present and every matching job concluded ``success``."""
+	matched = _heal_stale_job_matches(jobs, name)
+	return bool(matched) and all(job.get("conclusion") == "success" for job in matched)
+
+
+def _heal_stale_run_jobs_gh(repo: Any, run_id: Any) -> Any:
+	"""The job list of one run, for the heal-stale CLI's unrelated-red proof (issue #10704).
+
+	Batching contract (CLAUDE.md §14):
+	- Input: ``repo`` (``owner/name``, the heal issue's ``source=`` repository)
+		and ``run_id`` (positive integer, int or str).
+	- Output: the parsed ``GET repos/<repo>/actions/runs/<id>/jobs`` JSON
+		(``{"total_count", "jobs": [...]}``), or None.
+	- API calls: exactly one single-attempt (no retry) REST GET with
+		``per_page=100``, or zero when the input is invalid. The decision makes
+		at most ``green_runs + 10`` of them, only for a held issue whose
+		post-anchor window holds a non-green run, after every cheaper gate.
+		Counted in the job's ``GH_PAT_BUDGET`` start/end delta.
+	- Audited before adding it: the poller's batched issue-details map (body,
+		labels, author, createdAt, linked PR), ``STALL_MANAGED_LINKED_PR_CACHE``,
+		``HEAL_STALE_RUN_LOOKUP_CACHE_JSON`` (``actions/runs/<id>``) and
+		``HEAL_STALE_RUNS_CACHE_JSON`` (``actions/workflows/<file>/runs``,
+		projected without jobs). None of them reads or keeps job data.
+	- Fails closed: a non-zero exit, timeout, OS error or bad JSON returns None,
+		which keeps the issue; it never raises. The next poll tick retries.
+	"""
+	run_text = str(run_id) if isinstance(run_id, (int, str)) and not isinstance(run_id, bool) else ""
+	if not is_valid_repo_slug(repo) or not _HEAL_STALE_RUN_ID_RE.fullmatch(run_text):
+		return None
+	argv = ["gh", "api", "--method", "GET", f"repos/{repo}/actions/runs/{run_text}/jobs", "-F", "per_page=100"]
+	try:
+		completed = _last_green_run_gh(argv, 30)
+	except Exception:  # noqa: BLE001 - fail closed (keep), never block the poller
+		return None
+	if getattr(completed, "returncode", 1) != 0:
+		return None
+	try:
+		return json.loads(getattr(completed, "stdout", "") or "")
+	except (TypeError, ValueError):
+		return None
+
+
+def _heal_stale_prove_unrelated(issue: dict[str, Any], red_runs: list[dict[str, Any]], run_jobs: Any,
+		budget: int) -> str:
+	"""``proven`` when each run of ``red_runs`` shows every recorded failing job ``success``.
+
+	Otherwise ``job_unknown``, ``jobs_unavailable``, ``job_absent``,
+	``job_failed`` or ``read_cap``; each keeps the issue. ``run_jobs(repo,
+	run_id)`` is called at most ``budget`` times and the walk stops at the
+	first failure. ``red_runs`` is read in the given order (newest first).
+	"""
+	recorded = heal_stale_recorded_runs(issue)
+	if not recorded:
+		return "job_unknown"
+	if len(recorded) + len(red_runs) > budget:
+		return "read_cap"
+	source_repo = heal_stale_target(issue).get("source_repo")
+
+	def read(run_id: str) -> Any:
+		try:
+			return run_jobs(source_repo, run_id)
+		except Exception:  # noqa: BLE001 - fail closed (keep)
+			return None
+
+	recorded_docs: list[Any] = []
+	for run_id in recorded:
+		doc = read(run_id)
+		if _heal_stale_job_list(doc) is None:
+			return "jobs_unavailable"
+		recorded_docs.append(doc)
+	recorded_steps = heal_stale_recorded_steps(issue)
+	failing = heal_stale_failing_jobs(recorded_docs, [recorded_steps.get(run_id) for run_id in recorded])
+	if failing is None:
+		return "job_unknown"
+	for run in red_runs:
+		run_id = run.get("id")
+		if not isinstance(run_id, int) or isinstance(run_id, bool) or run_id <= 0:
+			return "jobs_unavailable"
+		jobs = _heal_stale_job_list(read(str(run_id)))
+		if jobs is None:
+			return "jobs_unavailable"
+		for name in failing:
+			if not _heal_stale_job_matches(jobs, name):
+				return "job_absent"
+			if not heal_stale_job_held(jobs, name):
+				return "job_failed"
+	return "proven"
+
+
 def render_heal_stale_close_comment(*, issue: int, workflow: str, branch: str, green_runs: int, anchor: str,
-		first_green: dict[str, Any], newest_green: dict[str, Any]) -> str:
-	"""The close comment. It carries no `#<n>` reference (CLAUDE.md §19)."""
+		first_green: dict[str, Any], newest_green: dict[str, Any], unrelated_red_runs: int = 0) -> str:
+	"""The close comment. It carries no `#<n>` reference (CLAUDE.md §19).
+
+	With ``unrelated_red_runs`` > 0 (issue #10704) the text says the failing
+	job has not failed again; job names are never rendered.
+	"""
 	def run_line(label: str, run: dict[str, Any]) -> str:
 		url = run.get("url") or "(link unavailable)"
 		sha = run.get("sha") or "unknown"
 		return f"- {label}: {url} at `{sha}`"
 
+	headline = "**Automatically closed: the failing workflow is green again.**"
+	summary = (f"`{workflow}` has concluded `success` on each of the {green_runs} newest completed push runs on `{branch}` "
+		f"created after `{anchor}` (the later of this issue's creation and its newest occurrence report).")
+	first_label, newest_label = "First green run", "Newest green run"
+	switch_note = ""
+	if isinstance(unrelated_red_runs, int) and not isinstance(unrelated_red_runs, bool) and unrelated_red_runs > 0:
+		headline = "**Automatically closed: the failing job has not failed again.**"
+		summary = (f"Of the {green_runs} newest completed runs of `{workflow}` on `{branch}` created after `{anchor}` "
+			"(the later of this issue's creation and its newest occurrence report), "
+			f"{unrelated_red_runs} failed elsewhere and the rest concluded `success`. In each failed run, the job "
+			"this issue is about (the one that failed at the step its recorded run names, or every failed job of that "
+			"run when no step matched) and any recorded failed job with no failed step concluded `success`. A job "
+			"that failed at a different step of the recorded run is not checked here; its failure has its own "
+			"fingerprint.")
+		first_label, newest_label = "First run after the anchor", "Newest run after the anchor"
+		switch_note = (" Set the `HEAL_STALE_COUNT_UNRELATED_RED` repository variable to `false` to close only after "
+			"all-green runs.")
 	return "\n".join([
-		"**Automatically closed: the failing workflow is green again.**",
+		headline,
 		"",
-		f"`{workflow}` has concluded `success` on each of the {green_runs} newest completed push runs on `{branch}` "
-		f"created after `{anchor}` (the later of this issue's creation and its newest occurrence report).",
+		summary,
 		"",
-		run_line("First green run", first_green),
-		run_line("Newest green run", newest_green),
+		run_line(first_label, first_green),
+		run_line(newest_label, newest_green),
 		"",
 		"The plan was held by the heal counterfactual gate, so no change was implemented. If the failure comes "
 		"back, the heal intake files the next generation of this lineage. Set the `HEAL_STALE_AUTO_CLOSE_ENABLED` "
-		"repository variable to `false` to turn this off.",
+		"repository variable to `false` to turn this off." + switch_note,
 		"",
 		f"<!-- {HEAL_STALE_CLOSE_MARKER_TAG} issue={issue} workflow={workflow} branch={branch} green_runs={green_runs} "
 		f"newest_run={newest_green.get('id') or 0} -->",
@@ -11436,7 +11877,7 @@ def heal_stale_decision(issue: Any, comments: Any, runs: Any, *, pipeline_login:
 		workflow: str, branch: str, linked_pr: Any = HEAL_STALE_LINKED_PR_UNKNOWN,
 		green_runs: int = HEAL_STALE_DEFAULT_GREEN_RUNS, min_age_hours: int = HEAL_STALE_DEFAULT_MIN_AGE_HOURS,
 		now: datetime | None = None, purpose: str = "counterfactual_hold",
-		source_closed: bool | None = None) -> dict[str, Any]:
+		source_closed: bool | None = None, run_jobs: Any = None) -> dict[str, Any]:
 	"""Decide ``close``, ``keep`` or ``skip`` for one held heal issue.
 
 	Every unknown or malformed input keeps the issue open.
@@ -11448,6 +11889,16 @@ def heal_stale_decision(issue: Any, comments: Any, runs: Any, *, pipeline_login:
 	source item: the workflow, branch and runs checks are skipped, an open
 	source keeps the issue and a closed one closes it once the anchor is old
 	enough. The default purpose ignores ``source_closed``.
+
+	``run_jobs`` (issue #10704) is a callable ``(repo, run_id) -> jobs doc |
+	None``; None turns the unrelated-red proof off (the all-green rule). With
+	it, the default purpose and a window of at least ``green_runs`` runs, a
+	non-green run counts only when every job tracked from the recorded run
+	(see heal_stale_failing_jobs: the jobs that failed at the recorded first
+	step plus failed jobs with no failed step, or every failed job when no
+	step matches) concluded ``success`` in it; the decision then reports
+	``unrelated_red``/``unrelated_red_runs`` and closes with
+	``no_recurrence_other_failure``. Any unknown keeps ``run_not_green``.
 	"""
 	unblock_purpose = purpose == "unblock_placeholder"
 	green_runs = green_runs if isinstance(green_runs, int) and green_runs >= 1 else HEAL_STALE_DEFAULT_GREEN_RUNS
@@ -11521,7 +11972,10 @@ def heal_stale_decision(issue: Any, comments: Any, runs: Any, *, pipeline_login:
 	# default branch are a delta suite). When the page holds any scheduled
 	# run, the window must hold a green one: green delta runs alone do not
 	# show the full suite passing. Pages without one (consumers with no
-	# scheduled CI) keep the push-only rule.
+	# scheduled CI) keep the push-only rule. Issue #10704: a red scheduled
+	# run proven not-a-recurrence (the recorded failing jobs concluded
+	# `success` in it) also satisfies this rule; the guard below only checks
+	# that the window holds a scheduled run.
 	counted_events = CI_DEFAULT_BRANCH_RUN_EVENTS if workflow in CI_WORKFLOW_FILES else ("push",)
 	page_has_schedule = False
 	for run in runs["workflow_runs"]:
@@ -11563,8 +12017,30 @@ def heal_stale_decision(issue: Any, comments: Any, runs: Any, *, pipeline_login:
 	if not reaches_anchor and not page_complete and len(window) < green_runs:
 		return done("keep", "runs_window_incomplete")
 	window.sort(key=lambda item: item[0])
-	if any(run.get("conclusion") != "success" for _, run in window):
-		return done("keep", "run_not_green")
+	unrelated_red_runs = 0
+	red_runs = [run for _, run in window if run.get("conclusion") != "success"]
+	if red_runs:
+		# Issue #10704 (AUD-002): a run red for another reason (e.g. a later
+		# stage, an unrelated job) is no recurrence when the recorded failing
+		# job(s) concluded `success` in it. Only for held issues with a full
+		# window; reads are capped at green_runs + 10 job lists, newest run
+		# first, and every unknown keeps the issue.
+		if not callable(run_jobs) or purpose != "counterfactual_hold" or len(window) < green_runs:
+			return done("keep", "run_not_green")
+		# The `no_full_run_in_window` guard below depends only on the window,
+		# so check it before any job-list read (§14); the reason stays
+		# today's `run_not_green` for a window that holds a red run.
+		if page_has_schedule and not any(run.get("event") == "schedule" for _, run in window):
+			return done("keep", "run_not_green")
+		proof = _heal_stale_prove_unrelated(issue, list(reversed(red_runs)), run_jobs, green_runs + 10)
+		result["unrelated_red"] = proof
+		result["unrelated_red_runs"] = len(red_runs) if proof == "proven" else 0
+		if proof != "proven":
+			return done("keep", "run_not_green")
+		unrelated_red_runs = len(red_runs)
+	# On a `no_recurrence_other_failure` close this counts every accepted
+	# window run, the proven red ones included (key kept for compatibility,
+	# CLAUDE.md §10); `unrelated_red_runs` says how many of them were red.
 	result["green_runs"] = len(window)
 	if len(window) < green_runs:
 		return done("keep", "too_few_green_runs")
@@ -11578,8 +12054,9 @@ def heal_stale_decision(issue: Any, comments: Any, runs: Any, *, pipeline_login:
 		# The counterfactual close text would be wrong here; the judge writes its own.
 		return done("close", "workflow_green")
 	result["comment_body"] = render_heal_stale_close_comment(issue=number, workflow=workflow, branch=branch,
-		green_runs=len(window), anchor=result["anchor"], first_green=result["first_green"], newest_green=result["newest_green"])
-	return done("close", "workflow_green")
+		green_runs=len(window), anchor=result["anchor"], first_green=result["first_green"], newest_green=result["newest_green"],
+		unrelated_red_runs=unrelated_red_runs)
+	return done("close", "no_recurrence_other_failure" if unrelated_red_runs else "workflow_green")
 
 
 def _cmd_heal_stale_decision(args: argparse.Namespace) -> int:
@@ -11611,11 +12088,17 @@ def _cmd_heal_stale_decision(args: argparse.Namespace) -> int:
 		except (OSError, ValueError):
 			linked_pr = HEAL_STALE_LINKED_PR_UNKNOWN
 	now = _heal_stale_parse_time(args.now) if args.now else None
+	# Issue #10704: HEAL_STALE_COUNT_UNRELATED_RED (default `true`, §8) turns on
+	# the bounded job-list reads; `false` keeps the all-green rule exactly.
+	count_unrelated_red = os.environ.get(HEAL_STALE_COUNT_UNRELATED_RED_ENV, "true").strip().lower()
+	if count_unrelated_red not in ("", "true", "false"):
+		sys.stderr.write(f"warning: {HEAL_STALE_COUNT_UNRELATED_RED_ENV} is not true/false; treating it as true\n")
+	run_jobs = None if count_unrelated_red == "false" else _heal_stale_run_jobs_gh
 	_write_json(heal_stale_decision(issue, comments, read_optional(args.runs_json),
 		pipeline_login=args.pipeline_login, plan_comment=args.plan_comment, workflow=args.workflow, branch=args.branch,
 		linked_pr=linked_pr, green_runs=_heal_stale_int(args.green_runs, HEAL_STALE_DEFAULT_GREEN_RUNS, 1),
 		min_age_hours=_heal_stale_int(args.min_age_hours, HEAL_STALE_DEFAULT_MIN_AGE_HOURS, 0), now=now,
-		purpose=args.purpose, source_closed={"true": True, "false": False}.get(args.source_closed)))
+		purpose=args.purpose, source_closed={"true": True, "false": False}.get(args.source_closed), run_jobs=run_jobs))
 	return 0
 
 
@@ -12610,8 +13093,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 	p = sub.add_parser("build-issue-payload", help="Build the dispatch payload for a labeled issue / PR")
 	p.add_argument("--repo", required=True)
-	p.add_argument("--kind", required=True, choices=("issue", "pull_request"))
-	p.add_argument("--label", required=True)
+	p.add_argument("--kind", required=True, choices=("issue", "pull_request", "unblock_harness"))
+	# Required for issue / pull_request; an `unblock_harness` report names none (#10642).
+	p.add_argument("--label", default="")
+	p.add_argument("--harness-change-file", default="", help="unblock_harness: file holding the harness change text")
 	p.add_argument("--issue-json", required=True)
 	p.add_argument("--comments-json")
 	p.add_argument("--runs-json")
@@ -12974,6 +13459,10 @@ def build_parser() -> argparse.ArgumentParser:
 	p.add_argument("--jobs-json", required=True)
 	p.add_argument("--annotations-dir", required=True)
 	p.set_defaults(func=_cmd_runner_lost)
+
+	p = sub.add_parser("runner-resource-snapshot", help="Print the last RUNNER_RESOURCE_SNAPSHOT line of a lost-runner job log (none when it has none; nothing for other logs)")
+	p.add_argument("--log-file", required=True)
+	p.set_defaults(func=_cmd_runner_resource_snapshot)
 
 	p = sub.add_parser("verify-run")
 	p.add_argument("--run-json", required=True)

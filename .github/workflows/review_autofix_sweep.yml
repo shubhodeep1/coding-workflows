@@ -133,6 +133,9 @@ jobs:
       # The CI recovery step's runner-shutdown classifier (issue #7109) reads
       # the failed jobs' check-run annotations with github.token.
       checks: read
+      # Used only by the non-retryable backfill step: its heal reports carry
+      # an OIDC report identity bound to this run (#10476).
+      id-token: write
     steps:
       - name: Check out budget helper
         uses: actions/checkout@v7
@@ -275,6 +278,11 @@ jobs:
           # Approved heads whose final CI failed get no sweep dispatch
           # (scripts/review_sweep_head_gate.sh); 'false' dispatches them again.
           SWEEP_SKIP_APPROVED_FINAL_CI_FAILED: ${{ vars.SWEEP_SKIP_APPROVED_FINAL_CI_FAILED || 'true' }}
+          # Final-CI repair retry (issue #10712, scripts/review_sweep_head_gate.sh
+          # review_sweep_final_ci_repair_retry): a head skipped above whose
+          # repair review round lost its runner is dispatched again, at most
+          # this many times per head (re-run attempts count too); '0' turns it off.
+          SWEEP_FINAL_CI_REPAIR_INFRA_RETRIES: ${{ vars.SWEEP_FINAL_CI_REPAIR_INFRA_RETRIES || '2' }}
           # Per-PR cap on dispatched review rounds
           # (scripts/review_sweep_round_cap.sh): a PR whose head is not approved
           # and that had SWEEP_REVIEW_MAX_ROUNDS or more dispatched review runs
@@ -712,6 +720,11 @@ jobs:
           # dispatch backoff below; written by the helper, no extra API call.
           round_cap_raw_counts_json='{}'
           round_cap_raw_counts_file="${RUNNER_TEMP:-/tmp}/review-round-raw-counts.json"
+          # Per-PR repair runs from the same listing (issue #10712); empty
+          # when the listing was not read, which keeps the final-CI skip.
+          final_ci_repair_runs_json=''
+          final_ci_repair_runs_file="${RUNNER_TEMP:-/tmp}/review-round-runs.json"
+          final_ci_repair_failed_at_file="${RUNNER_TEMP:-/tmp}/final-ci-failed-at.txt"
           round_cap_max="${SWEEP_REVIEW_MAX_ROUNDS:-10}"
           round_cap_window_hours="${SWEEP_REVIEW_ROUND_WINDOW_HOURS:-48}"
           if ! [[ "${round_cap_max}" =~ ^[1-9][0-9]{0,3}$ ]]; then
@@ -725,8 +738,12 @@ jobs:
           if [ "${SWEEP_REVIEW_ROUND_CAP_ENABLED:-true}" != "false" ] \
             && [ "${active_snapshot_incomplete}" != "true" ] \
             && type review_sweep_round_counts >/dev/null 2>&1; then
-            rm -f -- "${round_cap_raw_counts_file}"
-            round_cap_counts_json="$(GH_TOKEN="${READ_TOKEN}" REVIEW_SWEEP_ROUND_RAW_COUNTS_FILE="${round_cap_raw_counts_file}" review_sweep_round_counts "${REPOSITORY}" "${sweep_default_branch}" "${round_cap_window_hours}")"
+            rm -f -- "${round_cap_raw_counts_file}" "${final_ci_repair_runs_file}"
+            round_cap_counts_json="$(GH_TOKEN="${READ_TOKEN}" REVIEW_SWEEP_ROUND_RUNS_FILE="${final_ci_repair_runs_file}" REVIEW_SWEEP_ROUND_RAW_COUNTS_FILE="${round_cap_raw_counts_file}" review_sweep_round_counts "${REPOSITORY}" "${sweep_default_branch}" "${round_cap_window_hours}")"
+            if [ -n "${round_cap_counts_json}" ] && [ -f "${final_ci_repair_runs_file}" ] && [ ! -L "${final_ci_repair_runs_file}" ] \
+              && jq -e 'type == "object"' "${final_ci_repair_runs_file}" >/dev/null 2>&1; then
+              final_ci_repair_runs_json="$(jq -c . "${final_ci_repair_runs_file}")"
+            fi
             if [ -n "${round_cap_counts_json}" ] && [ -f "${round_cap_raw_counts_file}" ] && [ ! -L "${round_cap_raw_counts_file}" ] \
               && jq -e 'type == "object"' "${round_cap_raw_counts_file}" >/dev/null 2>&1; then
               round_cap_raw_counts_json="$(jq -c . "${round_cap_raw_counts_file}")"
@@ -1005,16 +1022,52 @@ jobs:
               fi
             fi
             approved_final_ci=""
+            # Issue #10712: the infra_failure retry line, printed only once
+            # the dispatch below succeeded (reset for every PR).
+            final_ci_repair_retry_line=""
             if [ "${verdict_wait_reason}" != "final_ci_merge_pending" ] \
               && { [ "${SWEEP_SKIP_APPROVED_FINAL_CI_FAILED:-true}" != "false" ] || [ "${verdict_wait_on}" = "true" ]; } \
               && type review_sweep_final_ci_state >/dev/null 2>&1 \
               && printf '%s' "${row}" | jq -e '.head_gate_state == "success"' >/dev/null 2>&1; then
               approved_head_sha="$(printf '%s' "${row}" | jq -r '.head_sha // ""')"
-              approved_final_ci="$(GH_TOKEN="${READ_TOKEN}" review_sweep_final_ci_state "${REPOSITORY}" "${approved_head_sha}" ci.yml)"
+              rm -f -- "${final_ci_repair_failed_at_file}"
+              approved_final_ci="$(GH_TOKEN="${READ_TOKEN}" REVIEW_SWEEP_FINAL_CI_FAILED_AT_FILE="${final_ci_repair_failed_at_file}" review_sweep_final_ci_state "${REPOSITORY}" "${approved_head_sha}" ci.yml)"
               if [ "${approved_final_ci}" = "failure" ] && [ "${SWEEP_SKIP_APPROVED_FINAL_CI_FAILED:-true}" != "false" ]; then
-                echo "AUTOFIX_SWEEP_SKIP pr=#${pr_number} reason=approved_head_final_ci_failed head_ref=${head_ref} head_sha=${approved_head_sha}"
-                skipped_approved_final_ci_failed=$((skipped_approved_final_ci_failed + 1))
-                continue
+                # Final-CI repair retry (issue #10712): the failed run's hand-back
+                # dispatches one repair round; when that round lost its runner,
+                # dispatch the review again (bounded per head). Every other
+                # answer, or a missing helper, keeps the skip below unchanged.
+                final_ci_repair_decision=""
+                if type review_sweep_final_ci_repair_retry >/dev/null 2>&1; then
+                  final_ci_repair_failed_at=""
+                  if [ -f "${final_ci_repair_failed_at_file}" ] && [ ! -L "${final_ci_repair_failed_at_file}" ]; then
+                    final_ci_repair_failed_at="$(head -n1 "${final_ci_repair_failed_at_file}" 2>/dev/null || true)"
+                  fi
+                  final_ci_repair_pr_runs='[]'
+                  final_ci_repair_truncated=true
+                  final_ci_repair_window_start=""
+                  if [ -n "${final_ci_repair_runs_json}" ]; then
+                    final_ci_repair_pr_runs="$(printf '%s' "${final_ci_repair_runs_json}" | jq -c --arg n "${pr_number}" '(.prs // {})[$n] // []' 2>/dev/null || echo '[]')"
+                    final_ci_repair_truncated="$(printf '%s' "${final_ci_repair_runs_json}" | jq -r 'if .truncated == false then "false" else "true" end' 2>/dev/null || echo true)"
+                    final_ci_repair_window_start="$(printf '%s' "${final_ci_repair_runs_json}" | jq -r '.window_start // "" | if type == "string" then . else "" end' 2>/dev/null || true)"
+                  fi
+                  final_ci_repair_decision="$(GH_TOKEN="${READ_TOKEN}" review_sweep_final_ci_repair_retry "${REPOSITORY}" "${pr_number}" "${approved_head_sha}" \
+                    "${final_ci_repair_failed_at}" "${final_ci_repair_pr_runs}" "${final_ci_repair_truncated}" "${final_ci_repair_window_start}" || true)"
+                fi
+                final_ci_repair_kind="" final_ci_repair_a="" final_ci_repair_b="" final_ci_repair_c="" final_ci_repair_d=""
+                read -r final_ci_repair_kind final_ci_repair_a final_ci_repair_b final_ci_repair_c final_ci_repair_d <<< "${final_ci_repair_decision}" || true
+                if [ "${final_ci_repair_kind}" = "retry" ]; then
+                  # Printed after a successful dispatch below, so a held,
+                  # dry-run or failed-dispatch tick claims no retry.
+                  final_ci_repair_retry_line="AUTOFIX_SWEEP_FINAL_CI_REPAIR_RETRY pr=#${pr_number} head_sha=${approved_head_sha} run=${final_ci_repair_a} reason=infra_failure used=${final_ci_repair_b} max=${final_ci_repair_c}"
+                else
+                  if [ "${final_ci_repair_kind}" = "skip" ] && [ -n "${final_ci_repair_a}" ] && [ "${final_ci_repair_a}" != "disabled" ]; then
+                    echo "AUTOFIX_SWEEP_FINAL_CI_REPAIR_RETRY pr=#${pr_number} head_sha=${approved_head_sha} run=${final_ci_repair_b} reason=${final_ci_repair_a} used=${final_ci_repair_c} max=${final_ci_repair_d}"
+                  fi
+                  echo "AUTOFIX_SWEEP_SKIP pr=#${pr_number} reason=approved_head_final_ci_failed head_ref=${head_ref} head_sha=${approved_head_sha}"
+                  skipped_approved_final_ci_failed=$((skipped_approved_final_ci_failed + 1))
+                  continue
+                fi
               fi
             fi
             if [ "${verdict_wait_on}" = "true" ] && [ "${approved_final_ci}" != "failure" ]; then
@@ -1078,6 +1131,7 @@ jobs:
               -f "allow_workflow_edits=${ALLOW_WORKFLOW_EDITS}")
             if gh workflow run internal-review.yml "${dispatch_args[@]}" >/dev/null 2>&1; then
               echo "AUTOFIX_SWEEP_DISPATCH pr=#${pr_number} head_ref=${head_ref}"
+              [ -n "${final_ci_repair_retry_line}" ] && echo "${final_ci_repair_retry_line}"
               dispatched=$((dispatched + 1))
             else
               echo "::warning::AUTOFIX_SWEEP_DISPATCH_FAILED pr=#${pr_number} head_ref=${head_ref}"
@@ -1091,8 +1145,9 @@ jobs:
       # failure whose trusted current-head marker names a non-retryable reason
       # (NON_RETRYABLE_FAILURE_REASONS) that the heal intake never diagnosed,
       # so the intake posts its diagnosis and ai:needs-human. The helper runs
-      # from the trusted default-branch checkout, never from a PR head; the job
-      # has no id-token, so no report identity is attached. Fail-open.
+      # from the trusted default-branch checkout, never from a PR head. The
+      # job's id-token: write lets the reporter attach an OIDC report identity
+      # bound to this run (#10476); run_refs keep the failed run. Fail-open.
       - name: Backfill non-retryable autofix failure reports
         continue-on-error: true
         # !cancelled(): this pass is independent of the enumerate step, so a
@@ -1122,6 +1177,7 @@ jobs:
           CI_ACTION_RESOLUTION_RERUN_ENABLED: ${{ vars.CI_ACTION_RESOLUTION_RERUN_ENABLED || 'true' }}
           CI_CHECKOUT_FETCH_RERUN_ENABLED: ${{ vars.CI_CHECKOUT_FETCH_RERUN_ENABLED || 'true' }}
           CI_ABANDONED_JOB_RERUN_ENABLED: ${{ vars.CI_ABANDONED_JOB_RERUN_ENABLED || 'true' }}
+          CI_BUDGET_TIMEOUT_RERUN_ENABLED: ${{ vars.CI_BUDGET_TIMEOUT_RERUN_ENABLED || 'true' }}
           HEAD_REF_FILTER: ${{ inputs.head_ref_filter }}
           DRY_RUN: ${{ inputs.dry_run }}
           CI_CANCELLED_PR_SNAPSHOT: ${{ runner.temp }}/ci-cancelled-pr-snapshot.json
@@ -1143,6 +1199,8 @@ jobs:
           AI_COMMENT_JOB_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
           REVIEW_FINAL_CI_WORKFLOW: ci.yml
+          # Delta final CI (Q12 A); empty = on in coding-workflows only, false = full suite.
+          FINAL_CI_DELTA_ENABLED: ${{ vars.FINAL_CI_DELTA_ENABLED || '' }}
           FINAL_CI_SWEEP_PR_SNAPSHOT: ${{ runner.temp }}/ci-cancelled-pr-snapshot.json
           FINAL_CI_SWEEP_MAX_PER_TICK: ${{ vars.FINAL_CI_SWEEP_MAX_PER_TICK || '10' }}
           # Base sync after a failed final CI run (script header): a reviewed
@@ -1181,6 +1239,10 @@ jobs:
           PRIORITY_LANE_WAIT_MINUTES: ${{ vars.PRIORITY_LANE_WAIT_MINUTES || '15' }}
           PRIORITY_LANE_MAX_DEFER_MINUTES: ${{ vars.PRIORITY_LANE_MAX_DEFER_MINUTES || '120' }}
           FINAL_CI_SWEEP_PRIORITY_LANE_FILE: ${{ runner.temp }}/priority-lane-hold.txt
+          # Loop vital signs line (scripts/pipeline_loop_vitals.py); the cap is shown next to the count in flight.
+          PIPELINE_LOOP_VITALS_ENABLED: ${{ vars.PIPELINE_LOOP_VITALS_ENABLED || 'true' }}
+          PIPELINE_LOOP_VITALS_WINDOW_HOURS: ${{ vars.PIPELINE_LOOP_VITALS_WINDOW_HOURS || '6' }}
+          PIPELINE_WIP_CAP: ${{ vars.PIPELINE_WIP_CAP || '' }}
         run: bash .ci-rerun-support/scripts/review_final_ci_sweep.sh
 
       - name: Re-dispatch stale security holds

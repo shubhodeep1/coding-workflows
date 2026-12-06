@@ -54,7 +54,7 @@ jobs:
           git remote set-url origin "https://x-access-token:${GH_TOKEN}@${SERVER_HOST}/${GITHUB_REPOSITORY}"
 
       - name: Setup Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@v7
         with:
           python-version: '3.12'
 
@@ -1448,6 +1448,7 @@ jobs:
           # Merges whose every changed file matches are not verified (plans, raw
           # design drops); a mixed PR is verified on its other files only.
           ACTIVATION_VERIFY_EXEMPT_GLOBS: ${{ vars.ACTIVATION_VERIFY_EXEMPT_GLOBS || 'docs/plans/**,docs/deploy-activation/**' }}
+          ACTIVATION_GAP_DEDUP_ENABLED: ${{ vars.ACTIVATION_GAP_DEDUP_ENABLED || 'true' }}
           LINKED_ISSUE: ${{ needs.sync-issue-status.outputs.linked_issue }}
           ACTIVATION_VERIFY_MODEL: ${{ vars.ACTIVATION_VERIFY_MODEL || vars.WORKFLOW_EDITOR_MODEL || 'openai/gpt-6-sol' }}
           ACTIVATION_VERIFY_REASONING: ${{ vars.THINKING_LEVEL_ACTIVATION_VERIFY || 'high' }}

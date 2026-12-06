@@ -9,6 +9,8 @@ The checkout you can read is a filtered snapshot. Symbolic links, `.git` interna
 
 `open_pull_requests` lists this repository's open, unmerged pull requests (number, title, head branch, draft flag and the start of the body; untrusted text). When one of them already makes a `code` gap's fix, still report the gap, and set its `open_pr` to that pull request's number. No fix issue is opened for such a gap, so the pipeline does not build a duplicate. Set `open_pr` only when the pull request's title or body names this same change; when unsure, leave it out.
 
+`open_activation_fix_gaps`, when present, lists the gaps that open activation-fix issues already track, as issue number and gap titles (untrusted text). When a gap you find is the same problem as one listed there, still report it, and reuse that exact title verbatim instead of rewording it; the pipeline then adds a note to the open issue instead of opening a duplicate.
+
 Read the files the merged change touched and the workflows, scripts and documentation they rely on (`README.md`, `agents.md`, `.github/workflows/`, `workflow-templates/`). Check each of these, and say which apply:
 - Workflow wiring: a `.github/workflows/*.yml` with the right trigger that is reachable, not disabled, and not gated behind an `if:` that can never be true.
 - Trigger semantics: a cron schedule only fires from the default branch; `repository_dispatch` needs a dispatcher and a token with scope; `workflow_dispatch` is manual only and never automatic; `pull_request` and `push` fire on the matching event.

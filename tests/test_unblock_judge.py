@@ -1640,6 +1640,17 @@ if owner_pr is not None and endpoint == "repos/o/r/pulls/" + str(owner_pr.get("n
 	done(json.dumps(owner_pr))
 if endpoint.startswith("repos/o/r/commits/") and "/check-runs" in endpoint and "--slurp" in args:
 	done(os.environ.get("FAKE_GH_OWNER_CHECKS", ""))
+# Issue #10641: the linked open PR's head check-runs read (filter=latest)
+# and the #9212 supersede statuses read.
+if endpoint.startswith("repos/o/r/commits/") and endpoint.endswith("/statuses") and "per_page=100" in args:
+	state.setdefault("gate_status_lookups", []).append(endpoint)
+	done(os.environ.get("FAKE_GH_GATE_STATUSES", "[]"))
+if endpoint.startswith("repos/o/r/commits/") and endpoint.endswith("/check-runs") and "filter=latest" in args:
+	state.setdefault("gate_check_run_lookups", []).append(endpoint)
+	if os.environ.get("FAKE_GH_FAIL_GATE_CHECK_RUNS"):
+		json.dump(state, open(state_path, "w"))
+		sys.exit(1)
+	done(os.environ.get("FAKE_GH_GATE_CHECK_RUNS", json.dumps({"total_count": 0, "check_runs": []})))
 if endpoint.startswith("repos/o/r/actions/runs?head_sha="):
 	done(os.environ.get("FAKE_GH_OWNER_RUNS", ""))
 if endpoint.startswith("repos/o/r/git/ref/heads/"):
@@ -5289,7 +5300,7 @@ def _target_repo_raw(name: str, **extra) -> dict:
 
 @pytest.fixture
 def harness_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
-	for name in ("SUPPORT_DIR", "TARGET_DIR", "UNBLOCK_JUDGE_TARGET_REPO_GUARD_ENABLED"):
+	for name in ("SUPPORT_DIR", "TARGET_DIR", "UNBLOCK_JUDGE_TARGET_REPO_GUARD_ENABLED", "UNBLOCK_HARNESS_REPORT_UNLABELLED_ENABLED"):
 		monkeypatch.delenv(name, raising=False)
 	support = tmp_path / "support"
 	target = tmp_path / "target"
@@ -5500,6 +5511,8 @@ def test_backstop_token_cap_never_routes_harness_only(harness_env) -> None:
 
 
 def test_harness_ops_without_accepted_label_warn_instead_of_claiming_a_report(harness_env) -> None:
+	# #10642: today's skip, kept by UNBLOCK_HARNESS_REPORT_UNLABELLED_ENABLED=false.
+	harness_env.setenv("UNBLOCK_HARNESS_REPORT_UNLABELLED_ENABLED", "false")
 	ops = actions.plan(_verdict("retry_budget", instructions="x", target_repo="harness"), _ctx(labels=["ai:blocked"]))
 	assert [op["op"] for op in ops] == ["comment", "heal_report", "telegram"]
 	assert ops[1]["label"] == ""
@@ -5514,6 +5527,7 @@ def test_backstop_exactly_at_the_token_cap_routes_harness_only(harness_env) -> N
 
 
 def test_mixed_verdict_without_accepted_label_warns(harness_env) -> None:
+	harness_env.setenv("UNBLOCK_HARNESS_REPORT_UNLABELLED_ENABLED", "false")
 	verdict = _verdict("descope", stop="blocked", target_repo="consumer", instructions="Edit src/app.py and validation/x.sh")
 	ops = actions.plan(verdict, _ctx(labels=["ai:blocked"]))
 	assert ops[-2]["op"] == "heal_report" and ops[-2]["label"] == ""
@@ -5523,10 +5537,60 @@ def test_mixed_verdict_without_accepted_label_warns(harness_env) -> None:
 
 
 def test_harness_project_without_accepted_label_posts_no_hold(harness_env) -> None:
+	harness_env.setenv("UNBLOCK_HARNESS_REPORT_UNLABELLED_ENABLED", "false")
 	ctx = _ctx("project", stop="validation-failed", labels=["ai:validation-failed"])
 	ops = actions.plan(_verdict("descope", stop="validation-failed", instructions="fix it", target_repo="harness"), ctx)
 	assert [op["op"] for op in ops] == ["comment", "heal_report", "telegram"]
 	assert ops[2]["level"] == "WARNING"
+
+
+UNBLOCK_HARNESS_TEXT = "Make .claude/commands/deploy-activate.md stop when an activation log says ON HOLD"
+
+
+def test_unlabelled_harness_verdict_plans_unblock_harness_report(harness_env, capsys) -> None:
+	# #10642: no accepted label; the planner sends the `unblock_harness` kind
+	# instead of asking a person to file the harness change.
+	verdict = _verdict("retry_budget", instructions=UNBLOCK_HARNESS_TEXT, target_repo="harness")
+	ops = actions.plan(verdict, _ctx(labels=["ai:blocked"]))
+	assert [op["op"] for op in ops] == ["comment", "heal_report", "telegram"]
+	heal = ops[1]
+	assert heal["kind"] == "unblock_harness" == actions.UNBLOCK_HARNESS_REPORT_KIND
+	assert heal["label"] == "" and heal["sendable"] is True and heal["harness_change"] == UNBLOCK_HARNESS_TEXT
+	assert "is being requested" in ops[0]["body"] and "a person must file" not in ops[0]["body"]
+	assert ops[2]["level"] == "DEBUG" and "routed #7" in ops[2]["text"]
+	# A project gets the existing harness hold.
+	project = actions.plan(dict(verdict, stop="validation-failed"), _ctx("project", stop="validation-failed", labels=["ai:validation-failed"]))
+	assert [op["op"] for op in project] == ["comment", "heal_report", "hold_request", "telegram"]
+	assert project[1]["kind"] == "unblock_harness" and project[3]["level"] == "DEBUG"
+	# A mixed verdict's harness part: the report, no WARNING.
+	mixed = actions.plan(_verdict("descope", target_repo="consumer", instructions="Edit src/app.py and validation/x.sh"), _ctx(labels=["ai:blocked"]))
+	assert mixed[-1]["op"] == "heal_report" and mixed[-1]["kind"] == "unblock_harness" and mixed[-1]["sendable"] is True
+	assert not any(op["op"] == "telegram" and op["level"] == "WARNING" for op in mixed)
+	# The reason stands in for missing instructions; the text is capped.
+	no_text = actions._heal_report_op(_ctx(labels=["ai:blocked"]), _verdict("retry_budget", reason="harness  hook\nbroken"), {"reason": "target_repo", "harness_paths": [], "project_paths": []})
+	assert no_text["harness_change"] == "harness hook broken"
+	long_text = actions._heal_report_op(_ctx(labels=["ai:blocked"]), _verdict("retry_budget", instructions="x" * 3000), {"reason": "target_repo", "harness_paths": [], "project_paths": []})
+	assert len(long_text["harness_change"]) == actions.UNBLOCK_HARNESS_CHANGE_MAX
+	# A labelled item keeps today's issue-kind op, with no harness_change.
+	labelled = actions.plan(verdict, _ctx(labels=["ai:blocked", "ai:needs-human"]))[1]
+	assert labelled["kind"] == "issue" and labelled["label"] == "ai:needs-human" and "harness_change" not in labelled
+	# A pull request keeps today's skip (the intake binds this kind only to an issue).
+	pr = [op for op in actions.plan(verdict, _ctx("pr", stop="review-autofix-failed")) if op["op"] == "heal_report"][0]
+	assert pr["kind"] == "issue" and pr["sendable"] is False
+	assert capsys.readouterr().err == ""
+
+
+def test_unlabelled_harness_report_switch_values(harness_env, capsys) -> None:
+	verdict = _verdict("retry_budget", instructions=UNBLOCK_HARNESS_TEXT, target_repo="harness")
+	harness_env.setenv("UNBLOCK_HARNESS_REPORT_UNLABELLED_ENABLED", "false")
+	off = actions.plan(verdict, _ctx(labels=["ai:blocked"]))
+	assert "harness_change" not in off[1] and off[1]["kind"] == "issue" and off[1]["label"] == "" and off[1]["sendable"] is False
+	assert "No workflow-failure heal report could be sent" in off[0]["body"] and off[2]["level"] == "WARNING"
+	harness_env.setenv("UNBLOCK_HARNESS_REPORT_UNLABELLED_ENABLED", "maybe")
+	assert actions.plan(verdict, _ctx(labels=["ai:blocked"])) == off
+	assert "UNBLOCK_HARNESS_REPORT_UNLABELLED_ENABLED" in capsys.readouterr().err
+	harness_env.setenv("UNBLOCK_HARNESS_REPORT_UNLABELLED_ENABLED", "TRUE")
+	assert actions.plan(verdict, _ctx(labels=["ai:blocked"]))[1]["kind"] == "unblock_harness"
 
 
 def test_backstop_extensionless_project_path_keeps_consumer_fixup(harness_env) -> None:
@@ -5731,7 +5795,9 @@ def test_unblock_judge_may_attest_issue_reports_only() -> None:
 	by_kind = heal_p3b.REPORT_IDENTITY_WORKFLOW_BY_KIND
 	assert "unblock_judge.yml" in by_kind["issue"] and "workflow_failure_heal.yml" in by_kind["issue"]
 	assert by_kind["pull_request"] == ("workflow_failure_heal.yml",)
-	assert all("unblock_judge.yml" not in files for kind, files in by_kind.items() if kind != "issue")
+	# #10642: and the label-less `unblock_harness` kind, which only it may send.
+	assert by_kind["unblock_harness"] == ("unblock_judge.yml",)
+	assert all("unblock_judge.yml" not in files for kind, files in by_kind.items() if kind not in ("issue", "unblock_harness"))
 
 
 def test_unblock_judge_workflow_wires_the_harness_switches() -> None:
@@ -5740,6 +5806,7 @@ def test_unblock_judge_workflow_wires_the_harness_switches() -> None:
 	assert "permissions:" not in text
 	step = text.split("      - name: Judge the blocked item\n", 1)[1]
 	assert "          UNBLOCK_JUDGE_TARGET_REPO_GUARD_ENABLED: ${{ vars.UNBLOCK_JUDGE_TARGET_REPO_GUARD_ENABLED || 'true' }}\n" in step
+	assert "          UNBLOCK_HARNESS_REPORT_UNLABELLED_ENABLED: ${{ vars.UNBLOCK_HARNESS_REPORT_UNLABELLED_ENABLED || 'true' }}\n" in step
 	assert "          WORKFLOW_HEAL_ENABLED: ${{ vars.WORKFLOW_HEAL_ENABLED || 'true' }}\n" in step
 	for path in ("workflow-templates/unblock_judge_dispatch.yml", ".github/workflows/unblock_judge_dispatch.yml"):
 		assert "id-token: write" in (ROOT / path).read_text(encoding="utf-8"), path
@@ -5834,6 +5901,17 @@ def test_mixed_route_with_failed_dispatch_warns(tmp_path: Path) -> None:
 	result, _state, tg, _runtime = _run_heal_ops(tmp_path, _mixed_ops(), FAKE_GH_FAIL_HEAL_DISPATCH="1")
 	assert "rc=1" in result.stdout, result.stdout + result.stderr
 	assert len(tg) == 1 and tg[0].startswith("WARNING|Unblock judge could not send the harness heal report for #7")
+
+
+def test_mixed_route_unblock_harness_identity_unavailable_page_names_the_cause(tmp_path: Path) -> None:
+	# #10642: a mixed route has no telegram op, so the after-loop page must name the missing identity too.
+	ops = _mixed_ops()
+	ops["ops"][1].update(kind="unblock_harness", label="", harness_change="Make validation/x.sh stop on ON HOLD")
+	result, state, tg, _runtime = _run_heal_ops(tmp_path, ops, item=UNBLOCK_HARNESS_ISSUE)
+	assert "reason=identity_unavailable kind=unblock_harness" in result.stdout, result.stdout + result.stderr
+	assert not state.get("heal_dispatches")
+	assert len(tg) == 1 and tg[0].startswith("WARNING|Unblock judge could not send the harness heal report for #7")
+	assert "(identity_unavailable)" in tg[0] and "a person must file" not in tg[0]
 
 
 def test_mixed_route_with_a_sent_report_does_not_warn(tmp_path: Path) -> None:
@@ -5955,6 +6033,92 @@ def test_earlier_failure_skip_logs_label_none_for_a_missing_label(tmp_path: Path
 	ops["ops"][0] = dict(FAILING_FIRST_COMMENT)
 	result, _state, _tg, _runtime = _run_heal_ops(tmp_path, ops, FAKE_GH_FAIL_EXPLANATION="1")
 	assert "op=heal_report issue=7 label=none outcome=skip reason=no_accepted_label" in result.stdout, result.stdout + result.stderr
+
+
+UNBLOCK_HARNESS_ISSUE = dict(HEAL_ISSUE, labels=[{"name": "ai:blocked"}])
+
+
+def _unblock_harness_ops(*, kind: str = "unblock_harness", change: str = UNBLOCK_HARNESS_TEXT) -> dict:
+	ops = _heal_ops(label="", hold=False)
+	ops["ops"][1].update(kind=kind, harness_change=change)
+	return ops
+
+
+def test_unblock_harness_heal_report_dispatches_with_default_kind(tmp_path: Path) -> None:
+	# #10642: an item with no accepted label sends one `unblock_harness` report.
+	with _oidc_stub() as oidc_env:
+		result, state, tg, runtime = _run_heal_ops(tmp_path, _unblock_harness_ops(), item=UNBLOCK_HARNESS_ISSUE, **oidc_env)
+	assert "rc=0" in result.stdout, result.stdout + result.stderr
+	dispatches = state.get("heal_dispatches", [])
+	assert len(dispatches) == 1
+	report = dispatches[0]["body"]["client_payload"]["report"]
+	assert report["source_kind"] == "unblock_harness" and report["label"] is None
+	assert report["harness_change"] == UNBLOCK_HARNESS_TEXT
+	assert [ref["run_id"] for ref in report["run_refs"]] == ["900"]
+	normalized = heal_p3b.validate_payload(report)
+	assert normalized["harness_change_sha"] == heal_p3b.unblock_harness_change_sha(UNBLOCK_HARNESS_TEXT)
+	assert "op=heal_report issue=7 label=none outcome=sent kind=unblock_harness" in result.stdout
+	assert "no_accepted_label" not in result.stdout
+	assert tg == ["DEBUG|Unblock judge routed #7 (validation-failed) to a harness heal report; no fix-up filed. (o/r)"]
+	assert not (runtime / "heal_identity.jwt").exists() and not (runtime / "heal_dispatch.json").exists()
+
+
+def test_unlabelled_harness_report_switch_off_keeps_no_accepted_label_skip(harness_env, tmp_path: Path) -> None:
+	harness_env.setenv("UNBLOCK_HARNESS_REPORT_UNLABELLED_ENABLED", "false")
+	planned = {"ops": actions.plan(_verdict("retry_budget", instructions=UNBLOCK_HARNESS_TEXT, target_repo="harness"), _ctx(labels=["ai:blocked"]))}
+	heal = planned["ops"][1]
+	assert heal["kind"] == "issue" and heal["sendable"] is False and "harness_change" not in heal
+	result, state, tg, _runtime = _run_heal_ops(tmp_path, planned, item=UNBLOCK_HARNESS_ISSUE)
+	assert "rc=0" in result.stdout, result.stdout + result.stderr
+	assert not state.get("heal_dispatches")
+	assert "op=heal_report issue=7 label=none outcome=skip reason=no_accepted_label" in result.stdout
+	assert len(tg) == 1 and tg[0].startswith("WARNING|") and "a person must file the harness change" in tg[0]
+
+
+def test_unblock_harness_report_keeps_the_heal_disabled_and_self_repo_skips(tmp_path: Path) -> None:
+	for sub in ("off", "self"):
+		(tmp_path / sub).mkdir()
+	result, state, tg, _runtime = _run_heal_ops(tmp_path / "off", _unblock_harness_ops(), item=UNBLOCK_HARNESS_ISSUE, WORKFLOW_HEAL_ENABLED="false")
+	assert not state.get("heal_dispatches")
+	assert "op=heal_report issue=7 label=none outcome=skip reason=workflow_heal_disabled" in result.stdout, result.stdout + result.stderr
+	assert len(tg) == 1 and tg[0].startswith("WARNING|")
+	result, state, _tg, _runtime = _run_heal_ops(tmp_path / "self", _unblock_harness_ops(), item=UNBLOCK_HARNESS_ISSUE, REPOSITORY="shubhodeep1/coding-workflows")
+	assert not state.get("heal_dispatches")
+	assert "outcome=skip reason=self_repo" in result.stdout, result.stdout + result.stderr
+
+
+def test_heal_report_with_an_unknown_kind_is_skipped_and_warns(tmp_path: Path) -> None:
+	for sub in ("kind", "empty"):
+		(tmp_path / sub).mkdir()
+	result, state, tg, _runtime = _run_heal_ops(tmp_path / "kind", _unblock_harness_ops(kind="workflow_run"), item=UNBLOCK_HARNESS_ISSUE)
+	assert not state.get("heal_dispatches")
+	assert "op=heal_report issue=7 label=none outcome=skip reason=invalid_kind" in result.stdout, result.stdout + result.stderr
+	assert len(tg) == 1 and tg[0].startswith("WARNING|") and "(invalid_kind)" in tg[0]
+	result, state, _tg, _runtime = _run_heal_ops(tmp_path / "empty", _unblock_harness_ops(change=""), item=UNBLOCK_HARNESS_ISSUE)
+	assert not state.get("heal_dispatches")
+	assert "outcome=skip reason=invalid_kind" in result.stdout, result.stdout + result.stderr
+
+
+def test_unblock_harness_report_without_identity_fails_and_warns(tmp_path: Path) -> None:
+	# #10642: the intake files this kind only with a verified identity, so with
+	# no OIDC endpoint the judge fails the op, posts no hold and pages instead.
+	ops = _heal_ops(label="", hold=True)
+	ops["ops"][1].update(kind="unblock_harness", harness_change=UNBLOCK_HARNESS_TEXT)
+	result, state, tg, runtime = _run_heal_ops(tmp_path, ops, item=UNBLOCK_HARNESS_ISSUE)
+	assert "rc=1" in result.stdout, result.stdout + result.stderr
+	assert not state.get("heal_dispatches") and not _hold_comments(state)
+	assert "op=heal_report issue=7 label=none outcome=failed reason=identity_unavailable kind=unblock_harness" in result.stdout
+	assert "op=hold_request issue=40 outcome=skip" in result.stdout
+	assert len(tg) == 1 and tg[0].startswith("WARNING|Unblock judge could not send the harness heal report for #7")
+	for name in ("heal_identity.jwt", "heal_dispatch.json", "heal_harness_change.txt"):
+		assert not (runtime / name).exists(), name
+
+
+def test_unblock_harness_identity_unavailable_page_names_the_cause(tmp_path: Path) -> None:
+	# #10642: nothing was written, so the page names the missing OIDC identity, not "a write failed".
+	result, _state, tg, _runtime = _run_heal_ops(tmp_path, _unblock_harness_ops(), item=UNBLOCK_HARNESS_ISSUE)
+	assert "reason=identity_unavailable kind=unblock_harness" in result.stdout, result.stdout + result.stderr
+	assert len(tg) == 1 and "(identity_unavailable)" in tg[0] and "a write failed" not in tg[0]
 
 
 def test_dispatch_error_file_is_removed(tmp_path: Path) -> None:
@@ -7067,13 +7231,106 @@ def test_unblock_issue_linked_open_pr_adds_diff_context_and_fingerprint(tmp_path
 	assert state["diff_lookups"] == ["repos/o/r/pulls/12"]
 	assert "pull_lookups" not in state or state.get("pull_lookups") == plain_state.get("pull_lookups")
 	context = json.loads((linked_dir / "rt" / "judge_context.json").read_text(encoding="utf-8"))
-	assert context["linked_open_pr"] == {"number": 12, "head_ref": "ai/issue-7", "base_ref": "main", "head_sha": "b" * 40}
+	# Issue #10641: updated_at and gate_state ride along (absent gate here).
+	assert context["linked_open_pr"] == {"number": 12, "head_ref": "ai/issue-7", "base_ref": "main", "head_sha": "b" * 40,
+		"updated_at": None, "gate_state": "absent"}
+	assert state["gate_check_run_lookups"] == ["repos/o/r/commits/" + "b" * 40 + "/check-runs"]
+	assert "gate_check_run_lookups" not in plain_state
 	assert context["evidence"]["linked_pr"] == 12
 	plain_context = json.loads((plain_dir / "rt" / "judge_context.json").read_text(encoding="utf-8"))
 	assert plain_context["linked_open_pr"] is None
 	assert "linked_pr" not in plain_context["evidence"]
 	assert context["fingerprint"] != plain_context["fingerprint"]
 	assert "+cached = True" in (linked_dir / "rt" / "prompt.txt").read_text(encoding="utf-8")
+
+
+def test_unblock_linked_open_pr_context_carries_red_gate_and_activity(tmp_path: Path) -> None:
+	# Issue #10641 (binance-blessings#822): a red review gate and the last
+	# activity reach the judge, so it cannot rule "no PR diff".
+	if not shutil.which("jq"):
+		pytest.skip("jq is required for the unblock judge fixture")
+	pulls = json.loads(LINKED_OPEN_PULLS)
+	pulls[0]["updated_at"] = "2026-12-01T11:22:00Z"
+	# The gate is the `review / gate` check-run; the newest run (higher id) wins.
+	gate_runs = {"total_count": 2, "check_runs": [
+		{"id": 1, "name": "review / gate", "status": "completed", "conclusion": "success",
+			"started_at": "2026-12-01T10:00:00Z"},
+		{"id": 2, "name": "review / gate", "status": "completed", "conclusion": "failure",
+			"started_at": "2026-12-01T11:10:00Z"},
+	]}
+	verdict = {"verdict": "descope", "reason": "r", "instructions": "drop the failing part"}
+	result, state = _judge(tmp_path, ISSUE, verdict=verdict, FAKE_GH_OPEN_PULLS=json.dumps(pulls),
+		FAKE_GH_PR_DIFF="", FAKE_GH_GATE_CHECK_RUNS=json.dumps(gate_runs))
+	assert result.returncode == 0, result.stderr
+	context = json.loads((tmp_path / "rt" / "judge_context.json").read_text(encoding="utf-8"))
+	assert context["linked_open_pr"]["gate_state"] == "failure"
+	assert context["linked_open_pr"]["updated_at"] == "2026-12-01T11:22:00Z"
+	# The fingerprint evidence stays number-only.
+	assert context["evidence"]["linked_pr"] == 12
+
+
+def test_unblock_linked_open_pr_context_red_required_ci_and_gate_supersede(tmp_path: Path) -> None:
+	# Issue #10641 review: a red required check (CI) with a green gate is
+	# `failure`; a lone failed gate superseded by a newer pipeline
+	# ai-review/head-gate success is `success`.
+	if not shutil.which("jq"):
+		pytest.skip("jq is required for the unblock judge fixture")
+	verdict = {"verdict": "descope", "reason": "r", "instructions": "drop the failing part"}
+	ci_red = {"total_count": 2, "check_runs": [
+		{"id": 1, "name": "review / gate", "status": "completed", "conclusion": "success", "started_at": "2026-12-01T10:00:00Z"},
+		{"id": 2, "name": "CI", "status": "completed", "conclusion": "failure", "started_at": "2026-12-01T10:05:00Z"},
+		{"id": 3, "name": "Copilot advisory", "status": "completed", "conclusion": "failure", "started_at": "2026-12-01T10:05:00Z"},
+	]}
+	ci_dir = tmp_path / "ci"
+	ci_dir.mkdir()
+	result, state = _judge(ci_dir, ISSUE, verdict=verdict, FAKE_GH_OPEN_PULLS=LINKED_OPEN_PULLS,
+		FAKE_GH_PR_DIFF="", FAKE_GH_GATE_CHECK_RUNS=json.dumps(ci_red))
+	assert result.returncode == 0, result.stderr
+	context = json.loads((ci_dir / "rt" / "judge_context.json").read_text(encoding="utf-8"))
+	assert context["linked_open_pr"]["gate_state"] == "failure"
+	assert "gate_status_lookups" not in state
+	gate_red = {"total_count": 1, "check_runs": [
+		{"id": 1, "name": "review / gate", "status": "completed", "conclusion": "failure",
+			"started_at": "2026-12-01T11:10:00Z", "completed_at": "2026-12-01T11:19:00Z"},
+	]}
+	statuses = [{"context": "ai-review/head-gate", "state": "success", "created_at": "2026-12-01T12:00:00Z", "id": 9,
+		"url": "https://api.github.com/repos/o/r/statuses/" + "b" * 40, "creator": {"login": BOT}}]
+	sup_dir = tmp_path / "sup"
+	sup_dir.mkdir()
+	result, state = _judge(sup_dir, ISSUE, verdict=verdict, FAKE_GH_OPEN_PULLS=LINKED_OPEN_PULLS,
+		FAKE_GH_PR_DIFF="", FAKE_GH_GATE_CHECK_RUNS=json.dumps(gate_red), FAKE_GH_GATE_STATUSES=json.dumps(statuses))
+	assert result.returncode == 0, result.stderr
+	context = json.loads((sup_dir / "rt" / "judge_context.json").read_text(encoding="utf-8"))
+	assert context["linked_open_pr"]["gate_state"] == "success"
+	assert state["gate_status_lookups"] == ["repos/o/r/commits/" + "b" * 40 + "/statuses"]
+
+
+def test_unblock_linked_open_pr_required_checks_fallback_matches_library_default() -> None:
+	# Issue #10641 review: unblock_judge.sh does not source pr_checks_lib.sh on
+	# this path, so its fallback literal is the required set the unblock judge
+	# uses. Pin it to the library default so the stall judge and the unblock
+	# judge cannot classify the same head differently after a default change.
+	lib_text = (ROOT / "scripts" / "pr_checks_lib.sh").read_text(encoding="utf-8")
+	judge_text = (ROOT / "scripts" / "unblock_judge.sh").read_text(encoding="utf-8")
+	# Anchor on the real terminators (`}"` and `}}"`), not the first brace.
+	lib_m = re.search(r'ORCH_FINAL_MERGE_REQUIRED_CHECKS_DEFAULT:=([^"\n]*)\}"', lib_text)
+	judge_m = re.search(r'ORCH_FINAL_MERGE_REQUIRED_CHECKS_DEFAULT:-([^"\n]*)\}\}"', judge_text)
+	assert lib_m and judge_m
+	assert judge_m.group(1) == lib_m.group(1)
+
+
+def test_unblock_linked_open_pr_status_read_failure_gives_unknown_gate(tmp_path: Path) -> None:
+	if not shutil.which("jq"):
+		pytest.skip("jq is required for the unblock judge fixture")
+	verdict = {"verdict": "descope", "reason": "r", "instructions": "drop the failing part"}
+	result, state = _judge(tmp_path, ISSUE, verdict=verdict, FAKE_GH_OPEN_PULLS=LINKED_OPEN_PULLS,
+		FAKE_GH_PR_DIFF="", FAKE_GH_FAIL_GATE_CHECK_RUNS="1")
+	assert result.returncode == 0, result.stderr
+	assert "op=linked_pr_lookup outcome=found pr=12" in result.stdout
+	context = json.loads((tmp_path / "rt" / "judge_context.json").read_text(encoding="utf-8"))
+	assert context["linked_open_pr"]["gate_state"] == "unknown"
+	assert "op=linked_pr_gate outcome=read_failed pr=12 gate=unknown" in result.stdout
+	assert context["linked_open_pr"]["number"] == 12
 
 
 def test_unblock_validate_refuses_reimplement_with_linked_open_pr(tmp_path: Path) -> None:

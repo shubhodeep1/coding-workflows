@@ -1,0 +1,2 @@
+<!-- changelog: fixed -->
+- **The pre-push test gate now reads a stamp only from the file it checked.** Before, the hook checked a stamp with `lstat` and then read it by path again, so a file replaced with a symlink between the two steps could pass a stamp that was never checked. The hook now opens the stamp without following a symlink and checks the type, owner and inode on the open handle before reading it. A FIFO swapped in can no longer make the hook hang. Stamps, their paths and the hook's output are unchanged; consumer repos get the fix on the next `@stable` sync.

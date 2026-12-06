@@ -458,6 +458,8 @@ There are four phases, one PR each (answer Q34 A). Each phase:
      so a partial revert of the workflow alone also restores today's
      behaviour.
 4. **Phase 4: `JUDGE_INTERIM` on the pool.**
+   - **Status:** dropped from project #10483 (Refs #10483) because its final CI
+     check went red after this phase merged; it must be redone in a new project.
    - **Scope:** the role entry, the sandbox's claude-engine allowance for
      `JUDGE_INTERIM` (read only), `review_run_judge_interim.sh` engine
      handling, and the "Resolve AI engine" addition in `review_autofix.yml`.

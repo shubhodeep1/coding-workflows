@@ -18,11 +18,13 @@ stdout, diagnostics to stderr):
     [--chatgpt-stale-hours H]`` — the hourly near-cap alert and the daily
     usage report from probe records on stdin; the ChatGPT flags add the
     ChatGPT account block (trial plan Phase 4).
-  * ``resolve --role R [--model-hint M] [--effort-hint E]`` — the engine,
-    model, effort and tool profile of one role, and where the engine came
+  * ``resolve --role R [--model-hint M] [--effort-hint E] [--tier]`` — the
+    engine, model, effort, tool profile and capacity tier of one role, and where the engine came
     from (``label:<name>``, ``var:AI_ENGINE_<R>``, ``var:AI_ENGINE`` or
     ``default``). Labels come from ``AI_ENGINE_LABELS`` (D2), the variables
     from the environment.
+  * ``tier-gates [--config F]`` — ``core=<g> standard=<g> utility=<g>``, the
+    capacity tier gates the pool step applies.
   * ``settings --checkout DIR --out FILE [--profile P] [--allow-workflow-edits]
     [--web-search]`` — render ``scripts/claude_settings.json.tmpl`` (the P5
     permission policy) for one run; ``--web-search`` allows WebSearch in the
@@ -59,6 +61,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import decimal
 import json
 import math
 import os
@@ -112,12 +115,47 @@ ROLES: tuple[str, ...] = (
 	# Unattended /audit-plans run by the plan autopilot (#10091); write profile.
 	"PLAN_AUDIT",
 	"ISSUE_PR_AUDIT",
+	# Duplicate-issue gate before automated issue creation (docs/plans/issue-dedup-gate-plan.md); read profile, no codex fallback.
+	"ISSUE_DEDUP_GATE",
+	# Monthly repository-learnings extractor (Phase 2, claude-pool-capacity-tiers plan); read profile, OpenRouter fallback.
+	"MEMORY_LEARNINGS",
+	# Release-gate soft-error analyser (Phase 3, Refs #10483); read profile, OpenRouter fallback.
+	"SOFT_ERROR_ANALYZER",
+	# Interim review judge (Phase 4, Refs #10483, #10699); read profile, OpenCode fallback.
+	"JUDGE_INTERIM",
 )
 UTILITY_ROLES: tuple[str, ...] = ("LOG_SUMMARY", "RETRO", "MATERIALITY", "SUMMARISER", "BEHAVIOURAL_SMOKE")
 # Roles whose codex call runs `--sandbox read-only` today keep a read-only
 # tool set on Claude; every other role edits its checkout.
 READ_ROLES: tuple[str, ...] = ("CLARIFY", "CLARIFY_RESPOND", "SECURITY_JUDGE", "SECURITY_AUDIT", "WORKFLOW_HEAL", "UNBLOCK_JUDGE", "PANEL_REVIEWER", "CS_INVESTIGATE", "ALERT_TRIAGE", "ALERT_BREAK_GLASS_REVIEWER")
 READ_ROLES += ("ISSUE_PR_AUDIT",)
+READ_ROLES += ("ISSUE_DEDUP_GATE",)
+READ_ROLES += ("MEMORY_LEARNINGS",)
+READ_ROLES += ("SOFT_ERROR_ANALYZER",)
+READ_ROLES += ("JUDGE_INTERIM",)
+
+# Capacity tiers (docs/plans/claude-pool-capacity-tiers-remaining-callers-plan.md,
+# Phase 1). Each role uses the pool accounts below its tier's gate; core keeps
+# gate_utilization. Not the same as UTILITY_ROLES, which picks the Sonnet model.
+TIERS: tuple[str, ...] = ("core", "standard", "utility")
+DEFAULT_TIER_GATES: dict[str, float] = {"core": 0.95, "standard": 0.85, "utility": 0.75}
+# The table may name roles not yet in ROLES (later phases); those names are
+# inert. A role in neither this table nor a role_defaults `tier` is core.
+ROLE_TIERS: dict[str, str] = {
+	**{role: "core" for role in (
+		"CLARIFY", "CLARIFY_RESPOND", "PLAN", "IMPLEMENT", "IMPLEMENT_REPAIR", "IMPLEMENT_DIAGNOSE",
+		"ORCHESTRATE", "REVIEW_EDITOR", "REVIEW_CONSOLIDATOR", "CONFLICT_RESOLVER", "RB_JUDGE",
+		"WAVE_JUDGE", "STALL_JUDGE", "INTEGRATION_JUDGE", "SECURITY_JUDGE", "SECURITY_AUDIT",
+	)},
+	**{role: "standard" for role in (
+		"VALIDATE", "VALIDATE_SELF_HEAL", "VALIDATION_REFRESH", "CHECK_TRIAGE", "WORKFLOW_HEAL",
+		"ACTIVATION_VERIFY", "UNBLOCK_JUDGE", "LOG_ANALYSIS", "LOG_AUDIT",
+	)},
+	**{role: "utility" for role in (
+		"LOG_SUMMARY", "RETRO", "MATERIALITY", "SUMMARISER", "BEHAVIOURAL_SMOKE", "PANEL_REVIEWER",
+		"MEMORY_LEARNINGS", "SOFT_ERROR_ANALYZER", "JUDGE_INTERIM",
+	)},
+}
 
 LABEL_CODEX = "ai:codex"
 LABEL_ENGINE_CLAUDE = "ai:engine-claude"
@@ -135,12 +173,15 @@ URL_RE = re.compile(
 AUDIENCE_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 
 
-# The Claude review-panel slot reviews on Sonnet 5.5; its slug
-# (anthropic/claude-sonnet-5.5) is also the model hint, so this is the
-# fallback when no hint is passed. The review consolidator merges and ranks
-# the panel's findings on Sonnet 5.5 too; its OpenCode model hint
+# The Claude review-panel slot (PANEL_REVIEWER) reviews on Opus 5.5, the
+# default model, so it is not listed here; its slug (anthropic/claude-opus-5.5)
+# is also the model hint. The review consolidator merges and ranks
+# the panel's findings on Sonnet 5.5; its OpenCode model hint
 # (REVIEW_CONSOLIDATOR_MODEL) is not a claude- slug, so this default applies.
-SONNET_DEFAULT_ROLES: tuple[str, ...] = ("PANEL_REVIEWER", "REVIEW_CONSOLIDATOR")
+# The memory learnings extractor (MEMORY_LEARNINGS, utility tier) runs on Sonnet 5.5 as well.
+# So does the release-gate soft-error analyser (SOFT_ERROR_ANALYZER, utility tier, Refs #10483).
+# And the interim review judge (JUDGE_INTERIM, utility tier, Phase 4, #10699).
+SONNET_DEFAULT_ROLES: tuple[str, ...] = ("REVIEW_CONSOLIDATOR", "MEMORY_LEARNINGS", "SOFT_ERROR_ANALYZER", "JUDGE_INTERIM")
 
 
 def _role_default(role: str) -> dict[str, str]:
@@ -156,6 +197,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
 	"broker_url": "",
 	"oidc_audience": "coding-workflows-claude-pool",
 	"gate_utilization": 0.95,
+	"tier_gates": dict(DEFAULT_TIER_GATES),
 	"probe_model": "claude-haiku-4-5-20251001",
 	"default_model": "claude-opus-5-5",
 	"utility_model": "claude-sonnet-5-5",
@@ -218,7 +260,7 @@ class EngineError(ValueError):
 # The slot never runs Claude, so its role stays out of ROLES (which drives the
 # Claude role defaults and claude_engine.json normalisation).
 CHATGPT_ROLES: tuple[str, ...] = ("PANEL_REVIEWER_CHATGPT",)
-CHATGPT_SLOT_DEFAULTS: dict[str, str] = {"model": "gpt-6.2-astra", "replaces": "openai/gpt-6-luna", "reasoning": "xhigh"}
+CHATGPT_SLOT_DEFAULTS: dict[str, str] = {"model": "gpt-6.2-sol", "replaces": "openai/gpt-6-luna", "reasoning": "xhigh"}
 CHATGPT_MODEL_RE = re.compile(r"^[a-z0-9][a-z0-9.-]{0,63}$")
 CHATGPT_REPLACES_RE = re.compile(r"^[a-z0-9-]+/[a-z0-9._-]+$")
 CHATGPT_REASONING: tuple[str, ...] = ("none", "low", "medium", "high", "xhigh")
@@ -438,7 +480,75 @@ def normalize_config(raw: Any) -> tuple[dict[str, Any], list[str]]:
 						target["profile"] = fields["profile"]
 					else:
 						invalid.append(f"role_defaults.{role}.profile")
+				if "tier" in fields:
+					if fields["tier"] in TIERS:
+						target["tier"] = fields["tier"]
+					else:
+						invalid.append(f"role_defaults.{role}.tier")
+	_normalize_tier_gates(raw, config, invalid)
 	return config, invalid
+
+
+def _normalize_tier_gates(raw: dict[str, Any], config: dict[str, Any], invalid: list[str]) -> None:
+	"""Validate ``tier_gates`` in place; core always equals ``gate_utilization``.
+
+	Each gate is a number in (0, 1]; an invalid one keeps its default. A valid
+	``gate_utilization`` wins over a different ``tier_gates.core`` (reported);
+	without one, ``tier_gates.core`` sets ``gate_utilization``. A ``tier_gates``
+	that breaks core >= standard >= utility is reported and replaced by the
+	defaults (core stays ``gate_utilization``). Lower tiers are then capped at
+	the tier above, so a lowered ``gate_utilization`` lowers every tier.
+	"""
+	tiers = dict(DEFAULT_TIER_GATES)
+	base_core = config["gate_utilization"]
+	gate_given = "gate_utilization" in raw and "gate_utilization" not in invalid
+	tiers_given = False
+	core_value: Any = None
+	if "tier_gates" in raw:
+		value = raw["tier_gates"]
+		if not isinstance(value, dict):
+			invalid.append("tier_gates")
+		else:
+			tiers_given = True
+			for key, gate_value in value.items():
+				if key not in TIERS or not (_is_number(gate_value) and 0 < gate_value <= 1):
+					invalid.append(f"tier_gates.{key}")
+				elif key == "core":
+					core_value = gate_value
+				else:
+					tiers[key] = gate_value
+	if gate_given or core_value is None:
+		tiers["core"] = base_core
+		if core_value is not None and core_value != base_core:
+			invalid.append("tier_gates.core")
+	else:
+		tiers["core"] = core_value
+	if tiers_given and not (tiers["core"] >= tiers["standard"] >= tiers["utility"]):
+		invalid.append("tier_gates")
+		tiers = dict(DEFAULT_TIER_GATES)
+		tiers["core"] = base_core
+	tiers["standard"] = min(tiers["standard"], tiers["core"])
+	tiers["utility"] = min(tiers["utility"], tiers["standard"])
+	config["tier_gates"] = tiers
+	config["gate_utilization"] = tiers["core"]
+
+
+def role_tier(config: dict[str, Any], role: str) -> str:
+	"""The capacity tier of ``role``: its ``role_defaults`` ``tier``, the ROLE_TIERS entry, else ``core``."""
+	role_defaults = config.get("role_defaults") if isinstance(config, dict) else None
+	fields = role_defaults.get(role) if isinstance(role_defaults, dict) else None
+	tier = fields.get("tier") if isinstance(fields, dict) else None
+	if tier in TIERS:
+		return tier
+	return ROLE_TIERS.get(role, "core")
+
+
+def format_gate(value: Any) -> str:
+	"""A gate as plain decimal text (``0.95``, ``1``), never scientific notation."""
+	# Decimal of the shortest repr keeps every digit of a tiny gate (1e-07 ->
+	# 0.0000001), so the text is never empty and never matches as 0.
+	text = format(decimal.Decimal(repr(float(value))), "f")
+	return text.rstrip("0").rstrip(".") if "." in text else text
 
 
 def load_config(path: Path | None = None) -> tuple[dict[str, Any], list[str]]:
@@ -581,6 +691,7 @@ def resolve_role(
 		"effort": effort,
 		"profile": "read" if env.get("AI_ENGINE_READ_ONLY", "").strip() == "true" else defaults["profile"],
 		"source": source,
+		"tier": role_tier(config, role),
 		"warnings": warnings,
 	}
 
@@ -913,7 +1024,7 @@ def _usable_at(probe: dict[str, Any], gate: float) -> int | None:
 	return max(resets) if resets else None
 
 
-def choose_account(probes: list[dict[str, Any]], gate: float, now: float | None = None) -> dict[str, Any]:
+def choose_account(probes: list[dict[str, Any]], gate: float, now: float | None = None, known_only: bool = False) -> dict[str, Any]:
 	"""Order the accounts for one job: the one whose spare quota expires soonest first.
 
 	Every account strictly below ``gate`` is ranked in three groups, ties to
@@ -937,6 +1048,10 @@ def choose_account(probes: list[dict[str, Any]], gate: float, now: float | None 
 	nothing is usable: ``no_accounts``, ``all_gated`` (``resets_at`` is the
 	earliest time one is usable again), ``auth_failed`` (only token
 	failures), ``crashed``.
+
+	``known_only`` (the standard and utility capacity tiers) leaves group 3
+	out of ``order``: such an account was never shown to be under ``gate``.
+	When that leaves nothing usable the verdict is ``all_gated``.
 	"""
 	now = _now_seconds(now)
 	ordered = sorted(probes, key=lambda probe: str(probe.get("account", "")))
@@ -969,7 +1084,7 @@ def choose_account(probes: list[dict[str, Any]], gate: float, now: float | None 
 				eligible.append((peak, name))
 			else:
 				by_reset.append((-spare, name))
-	order = [name for _, name in sorted(by_reset)] + [name for _, name in sorted(eligible)] + unknown
+	order = [name for _, name in sorted(by_reset)] + [name for _, name in sorted(eligible)] + ([] if known_only else unknown)
 	verdict: dict[str, Any] = {
 		"outcome": "selected",
 		"account": order[0] if order else "",
@@ -984,7 +1099,7 @@ def choose_account(probes: list[dict[str, Any]], gate: float, now: float | None 
 		return verdict
 	if not ordered:
 		verdict["outcome"] = "no_accounts"
-	elif gated:
+	elif gated or (known_only and unknown):
 		times = [time for time in (_usable_at(probe, gate) for probe in gated) if time is not None]
 		verdict.update(outcome="all_gated", resets_at=min(times) if times else None)
 	elif auth_failed:
@@ -1424,6 +1539,11 @@ def cmd_config(args: argparse.Namespace) -> int:
 		if args.key not in config:
 			raise EngineError(f"unknown config key: {args.key}")
 		value = config[args.key]
+		# A caller-scoped opt-out (the ISSUE_DEDUP_GATE run sets it): it can only
+		# turn provider web search off, never on. ai_engine.sh reads this key for
+		# the tool list, the relay flag and the instructions note alike.
+		if args.key == "web_search" and os.environ.get("AI_ENGINE_WEB_SEARCH_DISABLED", "").strip().lower() == "true":
+			value = False
 		print(value if isinstance(value, str) else json.dumps(value))
 		return 0
 	_print_json(config)
@@ -1437,10 +1557,21 @@ def cmd_resolve(args: argparse.Namespace) -> int:
 	resolved = resolve_role(args.role, config, dict(os.environ), args.model_hint, args.effort_hint)
 	for warning in resolved["warnings"]:
 		print(f"::warning::AI engine: {warning}", file=sys.stderr)
-	if args.field:
+	if args.tier:
+		print(resolved["tier"])
+	elif args.field:
 		print(resolved[args.field])
 	else:
 		_print_json(resolved)
+	return 0
+
+
+def cmd_tier_gates(args: argparse.Namespace) -> int:
+	config, invalid = load_config(Path(args.config) if args.config else None)
+	for key in invalid:
+		print(f"claude_engine.py: invalid config value ignored: {key}", file=sys.stderr)
+	gates = config["tier_gates"]
+	print(" ".join(f"{tier}={format_gate(gates[tier])}" for tier in TIERS))
 	return 0
 
 
@@ -1561,7 +1692,7 @@ def cmd_choose(args: argparse.Namespace) -> int:
 		gate = config["gate_utilization"]
 	if not (0 < gate <= 1):
 		raise EngineError("gate must be in (0, 1]")
-	_print_json(choose_account(probes, gate))
+	_print_json(choose_account(probes, gate, known_only=args.known_only))
 	return 0
 
 
@@ -1638,9 +1769,14 @@ def build_parser() -> argparse.ArgumentParser:
 	p.add_argument("--role", required=True)
 	p.add_argument("--model-hint", default="")
 	p.add_argument("--effort-hint", default="")
-	p.add_argument("--field", choices=("engine", "model", "effort", "profile", "source"), default="")
+	p.add_argument("--field", choices=("engine", "model", "effort", "profile", "source", "tier"), default="")
+	p.add_argument("--tier", action="store_true")
 	p.add_argument("--config", default="")
 	p.set_defaults(func=cmd_resolve)
+
+	p = sub.add_parser("tier-gates")
+	p.add_argument("--config", default="")
+	p.set_defaults(func=cmd_tier_gates)
 
 	p = sub.add_parser("settings")
 	p.add_argument("--checkout", required=True)
@@ -1682,6 +1818,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 	p = sub.add_parser("choose")
 	p.add_argument("--gate", type=float, default=None)
+	p.add_argument("--known-only", action="store_true")
 	p.add_argument("--config", default="")
 	p.set_defaults(func=cmd_choose)
 

@@ -60,9 +60,16 @@
 #   ci_main_delta.sh run-tests
 #       Step id main_delta_run, only after `select` wrote full_required=false.
 #       Re-reads and re-checks the list, then runs, under one shared deadline
-#       (CI_MAIN_DELTA_TEST_TIMEOUT_SECS, default 600 = 10 minutes, so the
-#       timeout fallback stays under budget-watch's 15-minute warning for the
-#       20-minute job):
+#       anchored to the job's start (issue #10737): the test window is
+#       min(CI_MAIN_DELTA_TEST_TIMEOUT_SECS, default 600,
+#       CI_MAIN_DELTA_JOB_BUDGET_SECS, default 840, minus the seconds the job
+#       has already used), so a slow checkout shortens the window and the
+#       timeout fallback ends the job under budget-watch's 15-minute warning
+#       (0.75 x the 20-minute timeout). The job's age comes from
+#       CI_MAIN_DELTA_JOB_STARTED_EPOCH when set and valid, else from the
+#       `etimes` of the `Runner.Worker` ancestor process (no API call); when
+#       neither is known the window is the step cap alone, as before
+#       (note job_start_unknown). A window of 0 or less times out at once:
 #         - files ci.yml itself runs as `python3 <file>` the same way;
 #         - the other tests/test_*.py files in one pytest call (pytest exit 5,
 #           nothing collected, counts as a pass);
@@ -70,7 +77,8 @@
 #       A tests/ file that is neither a test_* file nor run by ci.yml is a
 #       helper and is skipped (the tests that import it are selected on
 #       their own). The selector's `functions` narrowing is ignored, so whole
-#       files run. Timeout (exit 124): writes full_required=true and exits 0
+#       files run. Timeout (exit 124, also a window of 0 or less): writes
+#       full_required=true and exits 0
 #       (reason tests_timed_out). A failure exits 1. A pass exits 0. Nothing
 #       from the selector JSON is ever executed as a command.
 #   ci_main_delta.sh run-shard
@@ -82,13 +90,25 @@
 #       robin, so every file lands in exactly one shard) to the list file and
 #       runs them as `run-tests` does. Invalid input exits 1 (reason
 #       shard_input_invalid). A shard cannot start the full suite: a timeout
-#       exits 1 (reason shard_timed_out) and writes no step output.
+#       exits 1 (reason shard_timed_out) and writes no step output. A shard
+#       keeps the per-step deadline (CI_MAIN_DELTA_TEST_TIMEOUT_SECS from the
+#       step start, no job anchor): anchoring would turn a slow checkout into
+#       a red leg instead of a full-suite fallback.
 #
 # Env (every one has a default):
 #   GH_TOKEN                        job token (actions: read), for `select`.
 #   CI_MAIN_DELTA_REPOSITORY        owner/repo (default GITHUB_REPOSITORY).
 #   CI_MAIN_DELTA_HEAD_SHA          the pushed commit (default GITHUB_SHA).
 #   CI_MAIN_DELTA_BRANCH            default main.
+#   CI_MAIN_DELTA_PR_MODE           "true" for a PR delta final CI (owner
+#                                   decision Q12 A): HEAD must be a two-parent
+#                                   merge whose second parent is
+#                                   CI_MAIN_DELTA_HEAD_SHA (else full_required,
+#                                   reason pr_head_mismatch); the base is its
+#                                   first parent and no runs are read, so
+#                                   read_failed, no_green_base, base_red and
+#                                   base_not_ancestor cannot occur. Default
+#                                   false (a push run on main, as before).
 #   MAIN_PUSH_DELTA_MAX_TEST_FILES  selected test files above which the
 #                                   selection is sharded, or the full suite
 #                                   runs (default 60, 1-10000).
@@ -106,6 +126,11 @@
 #   CI_MAIN_DELTA_TESTS_FILE        list file (default
 #                                   ${RUNNER_TEMP:-/tmp}/ci-main-delta-tests.txt).
 #   CI_MAIN_DELTA_TEST_TIMEOUT_SECS run-tests deadline (default 600, 60-1080).
+#   CI_MAIN_DELTA_JOB_BUDGET_SECS   job seconds the run-tests deadline may
+#                                   reach, counted from job start (default
+#                                   840, 300-1080; invalid falls back to 840).
+#   CI_MAIN_DELTA_JOB_STARTED_EPOCH optional job start epoch (default empty:
+#                                   read the Runner.Worker ancestor's age).
 #   GITHUB_OUTPUT                   step outputs (default /dev/null).
 #
 # Log (stable prefix CI_MAIN_DELTA; one terminal line per subcommand):
@@ -120,8 +145,12 @@
 #   `mode=select outcome=note reason=shard_cap_invalid_default shard_cap=240`,
 #   `mode=select outcome=note reason=shard_files_invalid_default shard_files=30`,
 #   `mode=select outcome=note reason=read_failed_category category=auth|not_found|other`,
+#   `mode=run_tests outcome=note reason=job_budget_invalid_default job_budget=840`,
+#   `mode=run_tests outcome=note reason=job_start_invalid`,
+#   `mode=run_tests outcome=note reason=job_start_unknown`,
 #   `mode=run_tests outcome=start reason=selected script=<n> pytest=<n> shell=<n>`
-#   (a shard leg appends ` shard=<i>/<n>`).
+#   (a shard leg appends ` shard=<i>/<n>`), then always
+#   ` job_elapsed=<n|unknown|none> window=<n>` (none: a shard leg).
 # Logs hold SHAs, counts and reason tokens only.
 
 set -uo pipefail
@@ -218,7 +247,7 @@ ci_main_delta_select()
 	local shard_cap="${MAIN_PUSH_DELTA_SHARD_MAX_TEST_FILES:-240}"
 	local shard_files="${MAIN_PUSH_DELTA_SHARD_TEST_FILES:-30}"
 	local shard_count=0 shard_indexes="[]" shard_tests="[]"
-	local runs="" verdict="" verdict_kind="" base_sha="" work_dir="" local_head=""
+	local runs="" verdict="" verdict_kind="" base_sha="" work_dir="" local_head="" merge_second="" merge_extra=""
 	local changed_file selection_file selected_file list_file selected_path
 	local -a selected=()
 	local -A seen=()
@@ -246,75 +275,92 @@ ci_main_delta_select()
 		return 0
 	fi
 	local_head="$(git rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null || true)"
-	if [ "${local_head}" != "${head_sha}" ]; then
+	# PR delta final CI (Q12 A): HEAD is the PR's merge ref. Its second parent
+	# must be the head this run certifies; its first parent (the base tip) is
+	# the base, so the diff is exactly what the PR changes. No runs read.
+	local pr_mode="${CI_MAIN_DELTA_PR_MODE:-false}" merge_parents=""
+	if [ "${pr_mode}" = "true" ]; then
+		merge_parents="$(git rev-list --parents -n 1 "${local_head:-HEAD}" 2>/dev/null || true)"
+		read -r _ base_sha merge_second merge_extra <<< "${merge_parents}"
+		if ! [[ "${local_head}" =~ ^[0-9a-f]{40}$ ]] || ! [[ "${base_sha:-}" =~ ^[0-9a-f]{40}$ ]] \
+			|| [ "${merge_second:-}" != "${head_sha}" ] || [ -n "${merge_extra:-}" ]; then
+			ci_main_delta_full select pr_head_mismatch
+			return 0
+		fi
+		CI_MAIN_DELTA_HEAD="${head_sha}"
+		CI_MAIN_DELTA_BASE="${base_sha}"
+		head_sha="${local_head}"
+	elif [ "${local_head}" != "${head_sha}" ]; then
 		ci_main_delta_full select head_mismatch
 		return 0
 	fi
 
-	# Up to 3 tries, 2s apart, for a transient error; then the full suite.
-	# gh's stderr goes to a private file only to name a category on the last
-	# failure (a missing `actions: read` must not look like a flaky API).
-	local read_attempt=1 read_err_file="" read_category="other"
-	read_err_file="$(mktemp "${TMPDIR:-/tmp}/ci_main_delta_read.XXXXXX" 2>/dev/null || true)"
-	until runs="$(gh api "repos/${repo}/actions/workflows/ci.yml/runs?branch=${branch}&status=completed&per_page=30" 2>"${read_err_file:-/dev/null}")"; do
-		if [ "${read_attempt}" -ge 3 ]; then
-			if [ -n "${read_err_file}" ] && grep -Eqi 'HTTP 40[13]|bad credentials|resource not accessible' "${read_err_file}" 2>/dev/null; then
-				read_category=auth
-			elif [ -n "${read_err_file}" ] && grep -Eqi 'HTTP 404|not found' "${read_err_file}" 2>/dev/null; then
-				read_category=not_found
+	if [ "${pr_mode}" != "true" ]; then
+		# Up to 3 tries, 2s apart, for a transient error; then the full suite.
+		# gh's stderr goes to a private file only to name a category on the last
+		# failure (a missing `actions: read` must not look like a flaky API).
+		local read_attempt=1 read_err_file="" read_category="other"
+		read_err_file="$(mktemp "${TMPDIR:-/tmp}/ci_main_delta_read.XXXXXX" 2>/dev/null || true)"
+		until runs="$(gh api "repos/${repo}/actions/workflows/ci.yml/runs?branch=${branch}&status=completed&per_page=30" 2>"${read_err_file:-/dev/null}")"; do
+			if [ "${read_attempt}" -ge 3 ]; then
+				if [ -n "${read_err_file}" ] && grep -Eqi 'HTTP 40[13]|bad credentials|resource not accessible' "${read_err_file}" 2>/dev/null; then
+					read_category=auth
+				elif [ -n "${read_err_file}" ] && grep -Eqi 'HTTP 404|not found' "${read_err_file}" 2>/dev/null; then
+					read_category=not_found
+				fi
+				[ -z "${read_err_file}" ] || rm -f "${read_err_file}"
+				echo "CI_MAIN_DELTA mode=select outcome=note reason=read_failed_category category=${read_category}"
+				ci_main_delta_full select read_failed
+				return 0
 			fi
-			[ -z "${read_err_file}" ] || rm -f "${read_err_file}"
-			echo "CI_MAIN_DELTA mode=select outcome=note reason=read_failed_category category=${read_category}"
-			ci_main_delta_full select read_failed
-			return 0
-		fi
-		read_attempt=$((read_attempt + 1))
-		sleep 2
-	done
-	[ -z "${read_err_file}" ] || rm -f "${read_err_file}"
-	verdict="$(printf '%s' "${runs}" | jq -r --arg branch "${branch}" --arg path "${CI_MAIN_DELTA_WORKFLOW_PATH}" '
-		if (type == "object" and (.workflow_runs | type) == "array") then
-			[.workflow_runs[] | select(type == "object")
-				| select((.event // "") | IN("push", "schedule"))
-				| select((.head_branch // "") == $branch)
-				| select(((.path // "") | tostring | split("@") | .[0]) == $path)
-				| select((.status // "") == "completed")
-				| select((.head_sha // "") | tostring | test("^[0-9a-f]{40}$"))
-				| select((.conclusion // "") | IN("cancelled", "skipped") | not)]
-			| sort_by([(.updated_at // .created_at // ""), (.created_at // "")]) as $done
-			| ([$done[] | select((.conclusion // "") | IN("success", "neutral", "") | not)] | last) as $red
-			| if ($done | length) == 0 then "none"
-			  elif $red != null and ([$done[] | select((.conclusion // "") == "success"
-			      and ((if ((.run_attempt // 1) | type == "number" and . <= 1) then (.run_started_at // .created_at // "") else (.created_at // "") end) >= ($red.updated_at // $red.created_at // "")))] | length) == 0
-			  then "red \($red.head_sha)"
-			  elif ($done | last | .conclusion // "") == "success" then "green \($done | last | .head_sha)"
-			  else "red \($done | last | .head_sha)" end
-		else "invalid" end' 2>/dev/null | tail -n1)"
-	verdict_kind="${verdict%% *}"
-	case "${verdict_kind}" in
-		green) ;;
-		red)
-			ci_main_delta_full select base_red
-			return 0
-			;;
-		none)
-			ci_main_delta_full select no_green_base
-			return 0
-			;;
-		*)
+			read_attempt=$((read_attempt + 1))
+			sleep 2
+		done
+		[ -z "${read_err_file}" ] || rm -f "${read_err_file}"
+		verdict="$(printf '%s' "${runs}" | jq -r --arg branch "${branch}" --arg path "${CI_MAIN_DELTA_WORKFLOW_PATH}" '
+			if (type == "object" and (.workflow_runs | type) == "array") then
+				[.workflow_runs[] | select(type == "object")
+					| select((.event // "") | IN("push", "schedule"))
+					| select((.head_branch // "") == $branch)
+					| select(((.path // "") | tostring | split("@") | .[0]) == $path)
+					| select((.status // "") == "completed")
+					| select((.head_sha // "") | tostring | test("^[0-9a-f]{40}$"))
+					| select((.conclusion // "") | IN("cancelled", "skipped") | not)]
+				| sort_by([(.updated_at // .created_at // ""), (.created_at // "")]) as $done
+				| ([$done[] | select((.conclusion // "") | IN("success", "neutral", "") | not)] | last) as $red
+				| if ($done | length) == 0 then "none"
+				  elif $red != null and ([$done[] | select((.conclusion // "") == "success"
+				      and ((if ((.run_attempt // 1) | type == "number" and . <= 1) then (.run_started_at // .created_at // "") else (.created_at // "") end) >= ($red.updated_at // $red.created_at // "")))] | length) == 0
+				  then "red \($red.head_sha)"
+				  elif ($done | last | .conclusion // "") == "success" then "green \($done | last | .head_sha)"
+				  else "red \($done | last | .head_sha)" end
+			else "invalid" end' 2>/dev/null | tail -n1)"
+		verdict_kind="${verdict%% *}"
+		case "${verdict_kind}" in
+			green) ;;
+			red)
+				ci_main_delta_full select base_red
+				return 0
+				;;
+			none)
+				ci_main_delta_full select no_green_base
+				return 0
+				;;
+			*)
+				ci_main_delta_full select invalid_response
+				return 0
+				;;
+		esac
+		base_sha="${verdict#* }"
+		if ! [[ "${base_sha}" =~ ^[0-9a-f]{40}$ ]]; then
 			ci_main_delta_full select invalid_response
 			return 0
-			;;
-	esac
-	base_sha="${verdict#* }"
-	if ! [[ "${base_sha}" =~ ^[0-9a-f]{40}$ ]]; then
-		ci_main_delta_full select invalid_response
-		return 0
-	fi
-	CI_MAIN_DELTA_BASE="${base_sha}"
-	if ! git merge-base --is-ancestor "${base_sha}" "${head_sha}" >/dev/null 2>&1; then
-		ci_main_delta_full select base_not_ancestor
-		return 0
+		fi
+		CI_MAIN_DELTA_BASE="${base_sha}"
+		if ! git merge-base --is-ancestor "${base_sha}" "${head_sha}" >/dev/null 2>&1; then
+			ci_main_delta_full select base_not_ancestor
+			return 0
+		fi
 	fi
 
 	work_dir="$(mktemp -d "${TMPDIR:-/tmp}/ci_main_delta.XXXXXX" 2>/dev/null || true)"
@@ -451,6 +497,61 @@ ci_main_delta_timed()
 	PYTHONDONTWRITEBYTECODE=1 timeout "${remaining}s" "$@"
 }
 
+# `ci_main_delta_job_budget_secs`: sets CI_MAIN_DELTA_JOB_BUDGET_EFFECTIVE
+# from CI_MAIN_DELTA_JOB_BUDGET_SECS (default 840 = 14 minutes, one under
+# budget-watch's 15-minute warning for the 20-minute job; 300-1080).
+ci_main_delta_job_budget_secs()
+{
+	local budget_raw="${CI_MAIN_DELTA_JOB_BUDGET_SECS:-}"
+	CI_MAIN_DELTA_JOB_BUDGET_EFFECTIVE=840
+	[ -n "${budget_raw}" ] || return 0
+	if [[ "${budget_raw}" =~ ^[0-9]{3,4}$ ]] && [ "$((10#${budget_raw}))" -ge 300 ] && [ "$((10#${budget_raw}))" -le 1080 ]; then
+		CI_MAIN_DELTA_JOB_BUDGET_EFFECTIVE=$((10#${budget_raw}))
+	else
+		echo "CI_MAIN_DELTA mode=run_tests outcome=note reason=job_budget_invalid_default job_budget=840"
+	fi
+	return 0
+}
+
+# `ci_main_delta_job_elapsed_secs`: sets CI_MAIN_DELTA_JOB_ELAPSED to the
+# seconds the job has run, or `unknown`; never fails. First source wins:
+# CI_MAIN_DELTA_JOB_STARTED_EPOCH (0..21600 s ago), then the `etimes` of the
+# `Runner.Worker` ancestor (the runner starts it once per job, before "Set up
+# job"). `ps` is looked up on PATH; its output is only compared or parsed as
+# digits, never executed or logged.
+ci_main_delta_job_elapsed_secs()
+{
+	local started_raw="${CI_MAIN_DELTA_JOB_STARTED_EPOCH:-}" now_epoch probe_pid probe_comm probe_etimes probe_depth=0
+	CI_MAIN_DELTA_JOB_ELAPSED="unknown"
+	now_epoch="$(date -u +%s)"
+	if [ -n "${started_raw}" ]; then
+		if [[ "${started_raw}" =~ ^[0-9]{1,12}$ ]] && [ $(( now_epoch - 10#${started_raw} )) -ge 0 ] \
+			&& [ $(( now_epoch - 10#${started_raw} )) -le 21600 ]; then
+			CI_MAIN_DELTA_JOB_ELAPSED=$(( now_epoch - 10#${started_raw} ))
+			return 0
+		fi
+		echo "CI_MAIN_DELTA mode=run_tests outcome=note reason=job_start_invalid"
+	fi
+	probe_pid="$$"
+	while [ "${probe_depth}" -lt 32 ]; do
+		probe_comm="$(ps -o comm= -p "${probe_pid}" 2>/dev/null)" || return 0
+		probe_comm="${probe_comm//[[:space:]]/}"
+		if [ "${probe_comm}" = "Runner.Worker" ]; then
+			probe_etimes="$(ps -o etimes= -p "${probe_pid}" 2>/dev/null)" || return 0
+			probe_etimes="${probe_etimes//[[:space:]]/}"
+			if [[ "${probe_etimes}" =~ ^[0-9]{1,6}$ ]] && [ "$((10#${probe_etimes}))" -le 21600 ]; then
+				CI_MAIN_DELTA_JOB_ELAPSED=$((10#${probe_etimes}))
+			fi
+			return 0
+		fi
+		probe_pid="$(ps -o ppid= -p "${probe_pid}" 2>/dev/null)" || return 0
+		probe_pid="${probe_pid//[[:space:]]/}"
+		{ [[ "${probe_pid}" =~ ^[0-9]{1,10}$ ]] && [ "$((10#${probe_pid}))" -gt 1 ]; } || return 0
+		probe_depth=$((probe_depth + 1))
+	done
+	return 0
+}
+
 # `ci_main_delta_run_tests [<index>/<count>]`: with the shard label (from
 # run-shard only) a timeout fails the leg and no step output is written,
 # because a shard job cannot start the full suite (issue #10316).
@@ -458,6 +559,7 @@ ci_main_delta_run_tests()
 {
 	local shard_label="${1:-}"
 	local list_file listed_path deadline limit rc=0 step_rc=0 timed_out=false
+	local test_window job_elapsed_label="none"
 	local -a script_tests=() pytest_tests=() shell_tests=()
 	local -A seen=()
 	CI_MAIN_DELTA_HEAD="${CI_MAIN_DELTA_HEAD_SHA:-${GITHUB_SHA:-none}}"
@@ -493,8 +595,25 @@ ci_main_delta_run_tests()
 	CI_MAIN_DELTA_TESTS=$(( ${#script_tests[@]} + ${#pytest_tests[@]} + ${#shell_tests[@]} ))
 	limit="${CI_MAIN_DELTA_TEST_TIMEOUT_SECS:-600}"
 	{ [[ "${limit}" =~ ^[0-9]{2,4}$ ]] && [ "$((10#${limit}))" -ge 60 ] && [ "$((10#${limit}))" -le 1080 ]; } || limit=600
-	deadline=$(( $(date -u +%s) + 10#${limit} ))
-	echo "CI_MAIN_DELTA mode=run_tests outcome=start reason=selected script=${#script_tests[@]} pytest=${#pytest_tests[@]} shell=${#shell_tests[@]}${shard_label:+ shard=${shard_label}}"
+	test_window=$((10#${limit}))
+	# Issue #10737: count the job's elapsed time (checkout can take 5+
+	# minutes) so the fallback ends the job under budget-watch's warning. A
+	# shard leg keeps the per-step deadline: its timeout fails the leg
+	# instead of falling back to the full suite.
+	if [ -z "${shard_label}" ]; then
+		ci_main_delta_job_budget_secs
+		ci_main_delta_job_elapsed_secs
+		job_elapsed_label="${CI_MAIN_DELTA_JOB_ELAPSED}"
+		if [ "${CI_MAIN_DELTA_JOB_ELAPSED}" = "unknown" ]; then
+			echo "CI_MAIN_DELTA mode=run_tests outcome=note reason=job_start_unknown"
+		elif [ $(( CI_MAIN_DELTA_JOB_BUDGET_EFFECTIVE - CI_MAIN_DELTA_JOB_ELAPSED )) -lt "${test_window}" ]; then
+			test_window=$(( CI_MAIN_DELTA_JOB_BUDGET_EFFECTIVE - CI_MAIN_DELTA_JOB_ELAPSED ))
+		fi
+	fi
+	# A window of 0 or less makes ci_main_delta_timed return 124 before any
+	# command starts: the existing tests_timed_out fallback.
+	deadline=$(( $(date -u +%s) + test_window ))
+	echo "CI_MAIN_DELTA mode=run_tests outcome=start reason=selected script=${#script_tests[@]} pytest=${#pytest_tests[@]} shell=${#shell_tests[@]}${shard_label:+ shard=${shard_label}} job_elapsed=${job_elapsed_label} window=$(( test_window > 0 ? test_window : 0 ))"
 
 	for listed_path in "${script_tests[@]}"; do
 		ci_main_delta_timed "${deadline}" python3 "${listed_path}"

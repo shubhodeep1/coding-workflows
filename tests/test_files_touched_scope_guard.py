@@ -1538,6 +1538,17 @@ def test_build_pipeline_plan_grant_body_appends_a_canonical_block() -> None:
 	assert body.endswith(guard.PIPELINE_PLAN_GRANT_MARKER + "\nfiles_touched:\n  - a/b.py\n  - tests/**\n"
 		"  - changelog.d/*\n  - agents.d/*\n")
 	assert guard.extract_files_touched(body) == ["a/b.py", "tests/**", "changelog.d/*", "agents.d/*"]
+	assert "docs/INVENTORY.md" not in body
+	# #10064: the inventory entry sits after the plan's paths, before tests/**.
+	body = guard.build_pipeline_plan_grant_body("Fix.\n", ["scripts/a.sh"], inventory_companion=True)
+	assert guard.extract_files_touched(body) == ["scripts/a.sh", "docs/INVENTORY.md", "tests/**", "changelog.d/*",
+		"agents.d/*"]
+	assert "and docs/INVENTORY.md because the plan adds, renames or deletes a path that the inventory parity" in body
+	# A plan that lists the inventory already gets no duplicate.
+	body = guard.build_pipeline_plan_grant_body("Fix.\n", ["docs/INVENTORY.md"], inventory_companion=True)
+	assert guard.extract_files_touched(body).count("docs/INVENTORY.md") == 1
+	assert "because the plan adds" not in body
+	assert guard.PIPELINE_PLAN_GRANT_COMPANIONS == ("tests/**", "changelog.d/*", "agents.d/*")
 
 
 def _run_grant_cli(plan: str, meta: dict, flag: str = "true", allow_edits: str = "true",
@@ -1606,6 +1617,87 @@ def test_plan_gate_pipeline_plan_grant_holds_when_the_plan_cannot_be_granted() -
 	assert record["reason"] == "pipeline_plan_grant" and "plan_path_count" not in record and body
 
 
+# --- Inventory companion in the pipeline plan grant (#10064) ---------------
+
+def _inventory_checkout(root: Path, *, inventory: bool = True) -> Path:
+	(root / "scripts").mkdir()
+	(root / "scripts" / "existing.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+	if inventory:
+		(root / "docs").mkdir()
+		(root / "docs" / "INVENTORY.md").write_text("# Inventory\n", encoding="utf-8")
+	return root
+
+
+def test_pipeline_plan_grant_adds_inventory_for_inventoried_path_change() -> None:
+	header = "## Files likely to change\n"
+	cases = [
+		# (plan lines, inventory in checkout, inventory expected, trigger paths)
+		("- `scripts/new_helper.sh` (new)\n- `README.md`\n", True, True, "scripts/new_helper.sh"),
+		("- `scripts/existing.sh` (delete)\n", True, True, "scripts/existing.sh"),
+		("- `scripts/existing.sh` - rename to `scripts/renamed.sh`\n", True, True,
+			"scripts/existing.sh,scripts/renamed.sh"),
+		("- `scripts/existing.sh` - tighten the parser\n", True, False, None),
+		# Verb-first bullets keep their change wording.
+		("- Delete `scripts/existing.sh`\n", True, True, "scripts/existing.sh"),
+		("1. **Remove** `scripts/existing.sh`\n", True, True, "scripts/existing.sh"),
+		# A planner metadata line's wording is not a delete or rename (#5101).
+		("- `scripts/existing.sh` - tighten the parser\n- Scope-mode justification: no need to rename"
+			" `scripts/existing.sh`\n", True, False, None),
+		("- `scripts/existing.sh` - call it\n- `src/new_module.py` (new)\n", True, False, None),
+		("- `scripts/new_helper.sh` (new)\n", False, False, None),
+		("- `scripts/new_helper.sh` (new)\n- `docs/INVENTORY.md`\n", True, False, None),
+	]
+	for lines, has_inventory, expected, triggers in cases:
+		with tempfile.TemporaryDirectory() as checkout:
+			_inventory_checkout(Path(checkout), inventory=has_inventory)
+			code, record, body = _run_grant_cli(header + lines, _pipeline_meta(), cwd=checkout)
+		assert code == 0 and record["reason"] == "pipeline_plan_grant", (lines, record)
+		assert body is not None
+		entries = guard.extract_files_touched(body)
+		assert entries[-3:] == list(guard.PIPELINE_PLAN_GRANT_COMPANIONS), entries
+		assert entries.count("docs/INVENTORY.md") == (1 if expected or "docs/INVENTORY.md" in lines else 0), entries
+		if expected:
+			assert entries[-4] == "docs/INVENTORY.md", entries
+			assert record["inventory_companion"] is True
+			assert record["inventory_trigger_paths"] == triggers
+			assert "and docs/INVENTORY.md because the plan adds, renames or deletes" in body
+		else:
+			assert "inventory_companion" not in record and "inventory_trigger_paths" not in record
+			assert "because the plan adds" not in body
+	assert guard.PIPELINE_PLAN_GRANT_COMPANIONS == ("tests/**", "changelog.d/*", "agents.d/*")
+	# A path token that merely contains the wording does not trigger by itself.
+	with tempfile.TemporaryDirectory() as checkout:
+		root = _inventory_checkout(Path(checkout))
+		(root / "scripts" / "move-x.sh").write_text("", encoding="utf-8")
+		old = os.getcwd()
+		os.chdir(checkout)
+		try:
+			plan = header + "- `scripts/move-x.sh` - tighten it\n"
+			assert guard.plan_inventory_trigger_paths(plan, guard.extract_plan_file_paths(plan)) == []
+		finally:
+			os.chdir(old)
+
+
+def _load_inventory_parity():
+	import importlib.util
+	spec = importlib.util.spec_from_file_location("_inventory_parity_for_guard", REPO_ROOT / "tests" / "inventory_parity.py")
+	module = importlib.util.module_from_spec(spec)
+	spec.loader.exec_module(module)
+	return module
+
+
+def test_plan_inventory_classes_match_inventory_parity() -> None:
+	parity = _load_inventory_parity()
+	samples = [path.as_posix() for path in parity.iter_surface_files()]
+	samples += ["scripts/new_helper.sh", "scripts/sub/dir/x.py", "prompts/mode-new.txt", "prompts/review-new.txt",
+		"prompts/references/new.txt", "prompts/contracts/new.yml", ".github/workflows/new.yml",
+		"tests/prompt_size_budget.py", "tests/inventory_parity.py", "tests/inventory_exemptions.txt",
+		"tests/other.py", "docs/INVENTORY.md", "README.md", "prompts/other.txt", ".github/ai/x.yml",
+		"workflow-templates/ai-x.yml", "src/scripts/x.sh", "a/prompts/mode-x.txt", "a/.github/workflows/x.yml"]
+	for path in samples:
+		assert guard._plan_inventory_class(path) == (parity.classify_surface_path(path) is not None), path
+
+
 # --- Flush-left files_touched lists (#7296, Q111) ---------------------------
 
 _FLUSH_7296 = (
@@ -1644,7 +1736,106 @@ def test_review_reject_verify_parser_matches_the_guard() -> None:
 	import inspect
 	source = inspect.getsource(guard.extract_files_touched)
 	body = source[source.index("\tlines = text.splitlines()"):]
-	assert body in (REPO_ROOT / "scripts" / "review_reject_verify.sh").read_text(encoding="utf-8")
+	shell_text = (REPO_ROOT / "scripts" / "review_reject_verify.sh").read_text(encoding="utf-8")
+	assert body in shell_text
+	# The fence helper is copied verbatim too (#10689).
+	assert inspect.getsource(guard._files_touched_fence_mask) in shell_text
+	# The parser's literal marker is the guard's grant marker.
+	assert guard.PIPELINE_PLAN_GRANT_MARKER in source
+
+
+# --- Fenced examples and the plan-grant marker (#10689, AUD-004) ------------
+
+_GRANT_MARKER_LINE = "<!-- ai:pipeline-plan-grant:v1 -->"
+_FENCED_EXAMPLE = (
+	"## Context\n\nIssue #9669 carried this grant:\n\n```\n"
+	f"{_GRANT_MARKER_LINE}\nfiles_touched:\n  - docs/other.md\n  - scripts/**\n```\n\n"
+)
+_REAL_GRANT = f"**Pipeline plan grant.**\n{_GRANT_MARKER_LINE}\nfiles_touched:\n  - a.py\n  - tests/**\n"
+
+
+def test_extract_files_touched_skips_fenced_example_block() -> None:
+	body = _FENCED_EXAMPLE + _REAL_GRANT
+	assert guard.extract_files_touched(body) == ["a.py", "tests/**"]
+	assert guard.files_touched_block_state(body) == ("ok", ["a.py", "tests/**"])
+	# Tilde fences, with an info string.
+	tilde = "~~~yaml\nfiles_touched:\n  - docs/other.md\n~~~\n\nfiles_touched:\n  - a.py\n"
+	assert guard.extract_files_touched(tilde) == ["a.py"]
+	# A 4-backtick fence is not closed by a shorter 3-backtick line inside it.
+	nested = (
+		"````markdown\n```\nnot a closer\n```\nfiles_touched:\n  - docs/other.md\n````\n\n"
+		"- files_touched:\n  - a.py\n"
+	)
+	assert guard.extract_files_touched(nested) == ["a.py"]
+	# A tilde line does not close a backtick fence.
+	mixed = "```\n~~~\nfiles_touched:\n  - docs/other.md\n```\nfiles_touched:\n  - a.py\n"
+	assert guard.extract_files_touched(mixed) == ["a.py"]
+	# An indented fence inside a list item still counts.
+	indented = "- Example:\n  ```\n  files_touched:\n    - docs/other.md\n  ```\n\nfiles_touched:\n  - a.py\n"
+	assert guard.extract_files_touched(indented) == ["a.py"]
+
+
+def test_extract_files_touched_fenced_only_example_is_missing() -> None:
+	assert guard.extract_files_touched(_FENCED_EXAMPLE) is None
+	assert guard.files_touched_block_state(_FENCED_EXAMPLE) == ("missing", [])
+	tilde_only = "~~~\n- files_touched:\n  - docs/other.md\n~~~\n"
+	assert guard.extract_files_touched(tilde_only) is None
+	assert guard.files_touched_block_state(tilde_only)[0] == "missing"
+
+
+def test_extract_files_touched_prefers_block_after_plan_grant_marker() -> None:
+	earlier = "files_touched:\n  - old.py\n\n"
+	# An earlier unfenced block loses to the block after the marker.
+	assert guard.extract_files_touched(earlier + _REAL_GRANT) == ["a.py", "tests/**"]
+	# A marker with no block after it falls back to the first unfenced block.
+	assert guard.extract_files_touched(earlier + f"{_GRANT_MARKER_LINE}\nno block here\n") == ["old.py"]
+	# A marker only inside a fence does not count: the first unfenced block wins.
+	fenced_marker = earlier + f"```\n{_GRANT_MARKER_LINE}\n```\nfiles_touched:\n  - later.py\n"
+	assert guard.extract_files_touched(fenced_marker) == ["old.py"]
+	# A malformed block after the marker fails closed instead of falling back.
+	malformed = earlier + f"{_GRANT_MARKER_LINE}\nfiles_touched:\nsee below\n"
+	assert guard.extract_files_touched(malformed) is None
+	assert guard.files_touched_block_state(malformed)[0] == "malformed"
+	# An unclosed fence masks nothing, so today's result stands.
+	unclosed = "```\nfiles_touched:\n  - a.py\n"
+	assert guard.extract_files_touched(unclosed) == ["a.py"]
+	assert guard.extract_files_touched("text\n```\n" + _REAL_GRANT) == ["a.py", "tests/**"]
+
+
+_PARSER_PARITY_BODIES = (
+	"",
+	"no block at all\n",
+	_FLUSH_7296,
+	"files_touched:\n  - a.py\n- b.py\n",
+	"files_touched:\n- a.py\n  - b.py\n",
+	"  files_touched:\n  - a.py\n  - b.py\n",
+	"- files_touched:\n- a.py\n",
+	"- files_touched:\n  - a.py\n",
+	"files_touched:\nsee below\n- a.py\n",
+	_FENCED_EXAMPLE,
+	_FENCED_EXAMPLE + _REAL_GRANT,
+	"files_touched:\n  - old.py\n\n" + _REAL_GRANT,
+	"files_touched:\n  - old.py\n\n" + f"{_GRANT_MARKER_LINE}\nno block here\n",
+	"files_touched:\n  - old.py\n\n" + f"```\n{_GRANT_MARKER_LINE}\n```\nfiles_touched:\n  - later.py\n",
+	"````markdown\n```\n```\nfiles_touched:\n  - x.md\n````\n- files_touched:\n  - a.py\n",
+	"~~~\nfiles_touched:\n  - x.md\n~~~\nfiles_touched:\n  - a.py\n",
+	"```\nfiles_touched:\n  - a.py\n",
+)
+
+
+def test_review_reject_verify_parser_behaves_like_the_guard() -> None:
+	import re
+	shell_text = (REPO_ROOT / "scripts" / "review_reject_verify.sh").read_text(encoding="utf-8")
+	start = shell_text.index("def _files_touched_fence_mask")
+	end = shell_text.index("def normalize_patch_path", start)
+	namespace: dict[str, object] = {"re": re}
+	exec("from __future__ import annotations\n" + shell_text[start:end], namespace)  # noqa: S102 — repo-owned source
+	shell_parser = namespace["extract_files_touched"]
+	shell_mask = namespace["_files_touched_fence_mask"]
+	for body in _PARSER_PARITY_BODIES:
+		assert shell_parser(body) == guard.extract_files_touched(body), body  # type: ignore[operator]
+		lines = body.splitlines()
+		assert shell_mask(lines) == guard._files_touched_fence_mask(lines), body  # type: ignore[operator]
 
 
 # Issue #8339: a path_not_granted hold caused only by directory or glob tokens

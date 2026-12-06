@@ -153,12 +153,18 @@ def test_every_skip_is_logged_before_the_outputs():
 	assert 'if [ "${SHOULD_RUN}" != "true" ] && [ "${GATE_SKIP_RECORDED}" != "true" ]; then\n  echo "AUTOFIX_GATE_SKIP reason=${SKIP_REASON:-unknown} pr=${PR_NUMBER:-none} head_sha=${pr_head_sha_gate:-${PR_HEAD_SHA:-unknown}}"' in block
 	script = _gate_script()
 	assert script.index("# Say why (issue #4985") > script.index('[ "${CLAUDE_BRANCH_REVIEW}" = "true" ] && [ "${DETERMINISTIC_SKIP}" = "true" ]')
+	# The ordinals below count the sites in the order they were added, not by
+	# their position in scripts/review_autofix_step_evaluate_gate.sh. In file
+	# order: self_triggered_autofix, terminal_same_head,
+	# security_pass_clean_same_head, clean_same_head, workflow_sync_managed.
 	# The Claude-fixer awaiting-session skip that set it a third time was retired.
 	# The third site is the consumer sync skip (workflow_sync_managed, #7128),
 	# which logs its own AUTOFIX_GATE_WORKFLOW_SYNC_SKIP line. The fourth is the
 	# clean same-head skip (clean_same_head, #8952), which logs its own
-	# AUTOFIX_GATE_SKIP reason=clean_same_head line.
-	assert script.count('GATE_SKIP_RECORDED="true"') == 4
+	# AUTOFIX_GATE_SKIP reason=clean_same_head line. The fifth is the clean
+	# security pass route (security_pass_clean_same_head, #10516), which logs its
+	# own AUTOFIX_GATE_SKIP reason=security_pass_clean_same_head line.
+	assert script.count('GATE_SKIP_RECORDED="true"') == 5
 
 
 def test_the_notice_marker_is_machine_readable():

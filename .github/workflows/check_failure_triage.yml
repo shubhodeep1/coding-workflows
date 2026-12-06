@@ -210,6 +210,11 @@ jobs:
       # OIDC: the Claude pool credential step and the "Route upstream-managed
       # check failure" step (its heal report identity, #8265); both callers grant it.
       id-token: write
+      # Issue-dedup-gate Phase 3: the job token is passed only to the post step,
+      # which writes the duplicate-gate pending marker on the PR with it
+      # (github-actions[bot] authorship is the poller's trust anchor). Both
+      # callers already grant issues: write.
+      issues: write
     # Cost gate: enabled by default; a consumer opts OUT via
     # CHECK_FAILURE_TRIAGE_ENABLED=false. Only genuine failure conclusions on a
     # real PR proceed. The job is skipped (no checkout / no codex install) when
@@ -223,7 +228,9 @@ jobs:
       needs.derive_check_name_key.result == 'success' &&
       needs.derive_check_name_key.outputs.same_repo == 'true'
     runs-on: ubuntu-26.04
-    timeout-minutes: 30
+    # 30 minutes of triage work plus 12 for the duplicate-issue gate step
+    # (ISSUE_DEDUP_GATE_TIMEOUT_SECONDS 600 s + the outer guard).
+    timeout-minutes: 42
     concurrency:
       # One in-flight triage per repo + PR + check. The hashed check-name
       # suffix preserves per-check serialization without exposing the raw
@@ -278,6 +285,12 @@ jobs:
       # Issue #8265: a failure whose fix is only in unmodified upstream-managed
       # files goes upstream as one heal report instead of a consumer issue.
       CHECK_FAILURE_TRIAGE_UPSTREAM_ROUTING_ENABLED: ${{ vars.CHECK_FAILURE_TRIAGE_UPSTREAM_ROUTING_ENABLED || 'true' }}
+      # Issue-dedup-gate Phase 3: before a triage issue is opened,
+      # scripts/issue_dedup_gate.py checks for an open issue or PR or a merged
+      # fix. ISSUE_DEDUP_GATE_CHECK_TRIAGE_ENABLED=false rolls it back.
+      ISSUE_DEDUP_GATE_ENABLED: ${{ vars.ISSUE_DEDUP_GATE_ENABLED || 'true' }}
+      ISSUE_DEDUP_GATE_CHECK_TRIAGE_ENABLED: ${{ vars.ISSUE_DEDUP_GATE_CHECK_TRIAGE_ENABLED || 'true' }}
+      ISSUE_DEDUP_GATE_MAX_HOLD_HOURS: ${{ vars.ISSUE_DEDUP_GATE_MAX_HOLD_HOURS || '6' }}
       TG_ADMIN_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID }}
       TG_CHAT_ID: ${{ vars.TG_ADMIN_CHAT_ID }}
       # Job-level override of the workflow-level default: a PR carrying the
@@ -472,16 +485,23 @@ jobs:
           fi
           [ "${engine}" = "claude" ] || engine="codex"
           echo "engine=${engine}" >> "$GITHUB_OUTPUT"
+          # The duplicate-issue gate runs on Claude whatever the triage engine is:
+          # unset, empty or "true" (any case) is on, as in scripts/issue_dedup_gate.py.
+          dedup_gate=true
+          for dedup_switch in "${ISSUE_DEDUP_GATE_ENABLED:-}" "${ISSUE_DEDUP_GATE_CHECK_TRIAGE_ENABLED:-}"; do
+            if [ -n "${dedup_switch}" ] && [ "${dedup_switch,,}" != "true" ]; then dedup_gate=false; fi
+          done
+          echo "dedup_gate=${dedup_gate}" >> "$GITHUB_OUTPUT"
 
       - name: Install Claude Code CLI
-        if: steps.ai_engine.outputs.engine == 'claude'
+        if: steps.ai_engine.outputs.engine == 'claude' || steps.ai_engine.outputs.dedup_gate == 'true'
         continue-on-error: true
         uses: ./.codex-workflow-src/.github/actions/install-claude
         with:
           config_path: .codex-workflow-src/.github/ai/claude_engine.json
 
       - name: Resolve Claude credential
-        if: steps.ai_engine.outputs.engine == 'claude'
+        if: steps.ai_engine.outputs.engine == 'claude' || steps.ai_engine.outputs.dedup_gate == 'true'
         continue-on-error: true
         uses: ./.codex-workflow-src/.github/actions/claude-pool-token
         with:
@@ -620,6 +640,25 @@ jobs:
           else
             echo "::warning::Claude engine support files are missing from the support ref; check-failure triage stays on codex."
           fi
+          # Issue-dedup-gate Phase 3: optional; without it the gate stage
+          # records gate_absent and the issue is created as before.
+          if [ -f .codex-workflow-src/scripts/issue_dedup_gate.py ] && [ ! -L .codex-workflow-src/scripts/issue_dedup_gate.py ]; then
+            install -m 0755 .codex-workflow-src/scripts/issue_dedup_gate.py "${trusted_dir}/scripts/issue_dedup_gate.py"
+            # claude_run needs the full engine support root (codex_isolated_exec.sh
+            # and its helpers), which the trusted dir above does not carry. The
+            # gate step points CLAUDE_ENGINE_SUPPORT_DIR here when staging worked;
+            # a failure only warns (the gate then holds, as when the pool is down).
+            dedup_gate_engine_support="${RUNNER_TEMP}/check-triage-dedup-gate-engine-support"
+            if [ -f .codex-workflow-src/scripts/ai_engine.sh ] && [ ! -L .codex-workflow-src/scripts/ai_engine.sh ] &&
+               ( source .codex-workflow-src/scripts/ai_engine.sh && ai_engine_stage_support "${PWD}/.codex-workflow-src" "${dedup_gate_engine_support}" ); then
+              echo "Staged Claude engine support for the duplicate-issue gate."
+            else
+              rm -rf "${dedup_gate_engine_support}"
+              echo "::warning::Claude engine support for the duplicate-issue gate could not be staged; the gate holds every candidate."
+            fi
+          else
+            echo "::notice::Optional issue_dedup_gate.py absent; check-failure triage opens issues without the duplicate-issue gate."
+          fi
           echo "CHECK_TRIAGE_TRUSTED_SUPPORT_DIR=${trusted_dir}" >> "$GITHUB_ENV"
 
           # Issue #8265: build the managed-digest map from the SHA-verified
@@ -701,6 +740,10 @@ jobs:
           # title (check_name stays the workflow name `CI`). Dispatch runs only,
           # so a pull_request run's PR-controlled title never matches.
           CHECK_TRIAGE_RUN_TITLE: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.event == 'workflow_dispatch' && github.event.workflow_run.display_title || '' }}
+          # Issue #10501: from attempt 2 on, the issue body compares the failed
+          # jobs of attempt 1 and this attempt (empty outside workflow_run).
+          CHECK_TRIAGE_RUN_ATTEMPT: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.run_attempt || '' }}
+          CHECK_TRIAGE_WORKFLOW_RUN_ID: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.id || '' }}
           CHECK_TRIAGE_HISTORICAL_RUN_ID: ${{ inputs.historical_run_id }}
           CHECK_TRIAGE_HISTORICAL_JOB_ID: ${{ inputs.historical_job_id }}
           CHECK_TRIAGE_HISTORICAL_REPRO_DIR: ${{ inputs.historical_repro_artifact_prefix != '' && format('{0}/historical_repro', env.RUNTIME_DIR) || '' }}
@@ -789,13 +832,44 @@ jobs:
           cd "${CHECK_TRIAGE_TRUSTED_SUPPORT_DIR:?trusted support is required}"
           bash scripts/check_failure_triage.sh
 
+      # Issue-dedup-gate Phase 3: ask the duplicate-issue gate whether this
+      # failure already has an open issue or PR, or a merged fix. Read-only
+      # (GH_PAT reads, Claude); it writes ${RUNTIME_DIR}/dedup_gate/decision.json
+      # and the post step acts on it. A failure or timeout leaves no decision
+      # file, so the post step creates the issue as before.
+      - name: Check triage candidate for a duplicate issue
+        id: dedup_gate
+        if: ${{ steps.diagnose_triage.outputs.ready == 'true' && steps.upstream_route.outputs.routed != 'true' && steps.ai_engine.outputs.dedup_gate == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 12
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          CHECK_TRIAGE_STAGE: dedup-gate
+          CHECK_TRIAGE_PR_NUMBER: ${{ inputs.pr_number }}
+          CHECK_TRIAGE_CHECK_RUN_ID: ${{ inputs.check_run_id }}
+          CHECK_TRIAGE_CHECK_NAME: ${{ inputs.check_name }}
+          CHECK_TRIAGE_HEAD_SHA: ${{ inputs.head_sha }}
+          CHECK_TRIAGE_DETAILS_URL: ${{ inputs.details_url }}
+        run: |
+          set -euo pipefail
+          # Full engine support staged by "Stage workflow support files".
+          dedup_gate_engine_support="${RUNNER_TEMP}/check-triage-dedup-gate-engine-support"
+          if [ -f "${dedup_gate_engine_support}/scripts/codex_isolated_exec.sh" ]; then
+            export CLAUDE_ENGINE_SUPPORT_DIR="${dedup_gate_engine_support}"
+          fi
+          cd "${CHECK_TRIAGE_TRUSTED_SUPPORT_DIR:?trusted support is required}"
+          bash scripts/check_failure_triage.sh
+
       # A fine-grained PAT with Issues: write (and Metadata: read) keeps
       # issues:opened dispatching clarify; github.token would suppress it.
+      # CHECK_TRIAGE_JOB_TOKEN (github.token) only writes the duplicate-gate
+      # pending marker on the PR (issue-dedup-gate Phase 3).
       - name: Post check-failure triage issue
         if: ${{ steps.diagnose_triage.outputs.ready == 'true' && steps.upstream_route.outputs.routed != 'true' }}
         env:
           GH_TOKEN: ${{ secrets.CHECK_TRIAGE_ISSUES_TOKEN }}
           TG_BOT_SECRET: ${{ secrets.TG_BOT_SECRET }}
+          CHECK_TRIAGE_JOB_TOKEN: ${{ github.token }}
           CHECK_NAME: ${{ inputs.check_name }}
           PR_NUMBER: ${{ inputs.pr_number }}
         run: |
@@ -816,7 +890,7 @@ jobs:
 
           issue_body_path = pathlib.Path(sys.argv[1])
           issue_body_text = issue_body_path.read_text(encoding="utf-8")
-          for posting_token_value in {os.environ.get("GH_TOKEN", ""), os.environ.get("GITHUB_TOKEN", ""), os.environ.get("TG_BOT_SECRET", "")}:
+          for posting_token_value in {os.environ.get("GH_TOKEN", ""), os.environ.get("GITHUB_TOKEN", ""), os.environ.get("TG_BOT_SECRET", ""), os.environ.get("CHECK_TRIAGE_JOB_TOKEN", "")}:
               if len(posting_token_value) >= 8:
                   issue_body_text = issue_body_text.replace(posting_token_value, "[redacted]")
           expected_fingerprint = json.loads((issue_body_path.parent / "triage_metadata.json").read_text(encoding="utf-8"))["fingerprint"]
@@ -932,6 +1006,23 @@ jobs:
               fi
             else
               printf 'CHECK_TRIAGE base_keyed recheck=read_failed outcome=file pr=%s\n' "${PR_NUMBER}"
+            fi
+          fi
+          # Issue-dedup-gate Phase 3: act on the gate step's decision right
+          # before the create. rc 10: an occurrence comment or a pending marker
+          # replaced the issue. No decision file (gate off, skipped or failed)
+          # leaves the create unchanged; an apply error fails open to create.
+          if [ -s "${RUNTIME_DIR}/dedup_gate/decision.json" ]; then
+            triage_post_dedup_rc=0
+            CHECK_TRIAGE_STAGE=dedup-gate-apply CHECK_TRIAGE_DEDUP_GATE_TITLE="${triage_post_title}" \
+              bash scripts/check_failure_triage.sh || triage_post_dedup_rc=$?
+            if [ "${triage_post_dedup_rc}" -eq 10 ]; then
+              printf 'CHECK_TRIAGE op=post stage=dedup_gate_skip pr=%s\n' "${PR_NUMBER}"
+              exit 0
+            elif [ "${triage_post_dedup_rc}" -ne 0 ]; then
+              # stderr: the post step keeps workflow commands off stdout.
+              echo "::warning::CHECK_TRIAGE duplicate-issue gate apply failed (rc=${triage_post_dedup_rc}); creating the issue for PR #${PR_NUMBER}" >&2
+              printf 'CHECK_TRIAGE dedup_gate creator=check_triage outcome=apply_failed_open rc=%s pr=%s\n' "${triage_post_dedup_rc}" "${PR_NUMBER}"
             fi
           fi
           triage_post_create_stderr_file="${RUNTIME_DIR}/triage_post_create_stderr.txt"

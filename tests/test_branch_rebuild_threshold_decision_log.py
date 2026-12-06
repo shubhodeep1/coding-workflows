@@ -34,6 +34,9 @@ def _function_body(text: str, name: str) -> str:
 
 def _step_run(path: Path, needle: str) -> str:
     yaml = pytest.importorskip("yaml")
+    # Raw workflow text on purpose: test_bait_injection_drops_blob_content
+    # looks up the Phase 3c wrapper by its script path, which the expanded
+    # text (expanded_test_and_mark_stable_text) replaces with the body.
     data = yaml.safe_load(path.read_text(encoding="utf-8"))
     runs = []
     for job in (data.get("jobs") or {}).values():

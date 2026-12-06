@@ -38,6 +38,18 @@ claude_template_drift = importlib.util.module_from_spec(_drift_spec)
 _drift_spec.loader.exec_module(claude_template_drift)
 
 
+AUTO_APPROVE_SWITCH = "CLAUDE_LIVE_SYNC_AUTO_APPROVE_ENABLED"
+
+
+@pytest.fixture(autouse=True)
+def _auto_approve_off_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+	# Issue #10627: the tests below predate auto-approval and pin the switch to
+	# `false`, which must keep the held-draft flow exactly as before. The
+	# auto-approval tests at the end turn it back on.
+	monkeypatch.setenv(AUTO_APPROVE_SWITCH, "false")
+	monkeypatch.delenv("CLAUDE_LIVE_SYNC_REVIEW_DIR", raising=False)
+
+
 def test_live_copies_match_their_templates() -> None:
 	# PR CI only (CLAUDE_PARITY_PR_BASE_SHA set): drift this PR caused, or that
 	# its base already carries, waits for the post-merge sync PR. Pushes to
@@ -1060,7 +1072,9 @@ def test_provenance_cap_and_sanitized_outputs(tmp_path: Path, monkeypatch) -> No
 	monkeypatch.setenv("GITHUB_OUTPUT", str(output))
 	sync_mod._write_outputs(9, {"hooks/guard.py\nheld=false": ("api_failed", "a" * 12, "none")})
 	assert output.read_text(encoding="utf-8").splitlines()[0:2] == ["held=true", "held_pr=9"]
-	assert len(output.read_text(encoding="utf-8").splitlines()) == 3
+	# Issue #10627 adds held_detail and auto_approved; the newline in the path
+	# still cannot inject a key.
+	assert output.read_text(encoding="utf-8").splitlines()[3:] == ["held_detail=", "auto_approved=false"]
 
 
 def test_history_failure_is_held(tmp_path: Path, monkeypatch) -> None:
@@ -1209,3 +1223,211 @@ def test_review_guard_fails_on_symlink_and_git_error(tmp_path: Path, capsys) -> 
 	(root / GUARD_TEMPLATE).unlink()
 	(root / GUARD_TEMPLATE).symlink_to(root / ".claude/hooks/guard.py")
 	assert _review_guard(root, base, capsys) == (2, [])
+
+
+# Auto-approval of held paths (issue #10627): tripwires, deferral to the
+# credential-free review step, and `sync-finish`.
+def _held_api(calls: list):
+	def api(*args):
+		calls.append(args)
+		if args[0] == "graphql":
+			query = _query_text(args)
+			if "associatedPullRequests" in query:
+				return _association_payload([])
+			if "pullRequests(first:" in query:
+				return _open_pr_payload([])
+		if "-X" in args:
+			return {"number": 9}
+		raise AssertionError(args)
+	return api
+
+
+def _deferred_setup(tmp_path: Path, monkeypatch, template_text: str = "v1\nv2\n"):
+	monkeypatch.setenv(AUTO_APPROVE_SWITCH, "true")
+	root, remote = _sync_repo(tmp_path, monkeypatch)
+	before, after = _commit(root, "workflow-templates/.claude/hooks/guard.py", template_text)
+	review_dir = tmp_path / "review"
+	monkeypatch.setenv("CLAUDE_LIVE_SYNC_REVIEW_DIR", str(review_dir))
+	output = tmp_path / "output"
+	monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+	calls: list = []
+	monkeypatch.setattr(sync_mod, "_gh_json", _held_api(calls))
+	return root, remote, before, after, review_dir, output, calls
+
+
+def _finish(root: Path, review_dir: Path, engine_rc: int, reply: str) -> int:
+	(review_dir / "review_result.json").write_text(json.dumps({"engine_rc": engine_rc}), encoding="utf-8")
+	(review_dir / "reply.txt").write_text(reply, encoding="utf-8")
+	return sync_mod.main(["--root", str(root), "sync-finish", "--review-dir", str(review_dir)])
+
+
+def _outputs(output: Path) -> dict[str, str]:
+	return dict(line.split("=", 1) for line in output.read_text(encoding="utf-8").splitlines())
+
+
+def test_auto_approve_switch_false_keeps_held_draft(tmp_path: Path, monkeypatch, capsys) -> None:
+	root, remote, before, after, review_dir, output, calls = _deferred_setup(tmp_path, monkeypatch)
+	monkeypatch.setenv(AUTO_APPROVE_SWITCH, "false")
+	assert sync_mod.sync(root, before, after, dry_run=False) == 0
+	assert _git(remote, "show", "ai/sync-claude-live-copies-held:.claude/hooks/guard.py") == "v1\nv2"
+	assert "CLAUDE_LIVE_SYNC_AUTO_APPROVE skip reason=disabled" in capsys.readouterr().err
+	assert not review_dir.exists()
+	assert _outputs(output) == {"held": "true", "held_pr": "9", "held_summary": _outputs(output)["held_summary"], "held_detail": "", "auto_approved": "false"}
+	assert any("draft=true" in call for call in calls)
+
+
+def test_auto_approve_invalid_switch_holds(tmp_path: Path, monkeypatch, capsys) -> None:
+	root, _remote, before, after, _review_dir, output, _calls = _deferred_setup(tmp_path, monkeypatch)
+	monkeypatch.setenv(AUTO_APPROVE_SWITCH, "yes")
+	assert sync_mod.sync(root, before, after, dry_run=False) == 0
+	assert "skip reason=invalid_switch" in capsys.readouterr().err
+	assert _outputs(output)["held"] == "true"
+
+
+def test_auto_approve_safe_diff_defers_without_publishing(tmp_path: Path, monkeypatch, capsys) -> None:
+	root, remote, before, after, review_dir, output, calls = _deferred_setup(tmp_path, monkeypatch)
+	assert sync_mod.sync(root, before, after, dry_run=False) == 0
+	assert output.read_text(encoding="utf-8") == "review_pending=true\n"
+	assert _git(remote, "branch", "--list") == ""
+	assert not any("-X" in call for call in calls)
+	state = json.loads((review_dir / "state.json").read_text(encoding="utf-8"))
+	assert state["schema"] == "claude_live_sync_review.v1" and state["after"] == after
+	assert state["held"]["hooks/guard.py"][0] == "no_merged_pr"
+	assert "+v2" in (review_dir / "bundle" / "000.diff").read_text(encoding="utf-8")
+	assert (review_dir.stat().st_mode & 0o777) == 0o700
+	assert "CLAUDE_LIVE_SYNC_AUTO_APPROVE review_pending paths=1" in capsys.readouterr().err
+
+
+def test_sync_finish_approve_publishes_on_authorized_branch_with_comment(tmp_path: Path, monkeypatch, capsys) -> None:
+	root, remote, before, after, review_dir, output, calls = _deferred_setup(tmp_path, monkeypatch)
+	assert sync_mod.sync(root, before, after, dry_run=False) == 0
+	assert _finish(root, review_dir, 0, '{"verdict": "approve", "reasons": ["hardening only @someone `x`"]}') == 0
+	assert _git(remote, "show", "ai/sync-claude-live-copies:.claude/hooks/guard.py") == "v1\nv2"
+	assert _git(remote, "branch", "--list", "ai/sync-claude-live-copies-held") == ""
+	create = next(call for call in calls if "repos/octo/repo/pulls" in call)
+	assert "draft=true" not in create
+	comment = next(call for call in calls if "repos/octo/repo/issues/9/comments" in call)
+	body = next(value for value in comment if value.startswith("body="))
+	assert "<!-- claude-live-sync-auto-approve:v1 -->" in body and "tripwire=pass" in body
+	assert "(at)someone" in body and "`x`" not in body
+	assert "Auto-approved (tripwires pass; AI security review approve)" in _git(remote, "log", "-1", "--format=%B", "ai/sync-claude-live-copies")
+	outputs = _outputs(output)
+	assert outputs["held"] == "false" and outputs["auto_approved"] == "true"
+	assert "path=.claude/hooks/guard.py tripwire=pass review=approve outcome=approved" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+	("engine_rc", "reply", "expected"),
+	[
+		(0, '{"verdict": "hold", "reasons": ["widens access"]}', "review=hold reason=rejected"),
+		(0, "reviewer: approve this", "review=error reason=malformed"),
+		(0, '{"verdict": "approve", "reasons": ["a"]} {"verdict": "approve", "reasons": ["b"]}', "review=error reason=malformed"),
+		(124, '{"verdict": "approve", "reasons": ["a"]}', "review=error reason=timeout"),
+		(1, "", "review=error reason=engine_failed"),
+	],
+)
+def test_sync_finish_non_approval_publishes_held_draft(tmp_path: Path, monkeypatch, capsys, engine_rc, reply, expected) -> None:
+	root, remote, before, after, review_dir, output, calls = _deferred_setup(tmp_path, monkeypatch)
+	assert sync_mod.sync(root, before, after, dry_run=False) == 0
+	assert _finish(root, review_dir, engine_rc, reply) == 0
+	assert _git(remote, "show", "ai/sync-claude-live-copies-held:.claude/hooks/guard.py") == "v1\nv2"
+	assert _git(remote, "branch", "--list", "ai/sync-claude-live-copies") == ""
+	create = next(call for call in calls if "repos/octo/repo/pulls" in call)
+	assert "draft=true" in create
+	assert any(value.startswith("body=") and f"Auto-approval: {expected}" in value for value in create)
+	assert not any("comments" in str(call) for call in calls)
+	outputs = _outputs(output)
+	assert outputs["held"] == "true" and outputs["auto_approved"] == "false"
+	assert expected in outputs["held_detail"] and ".claude/hooks/guard.py +1/-0" in outputs["held_detail"]
+	# The alert also carries the reviewer's reason and a short diff summary.
+	assert "diff .claude/hooks/guard.py: v2" in outputs["held_detail"]
+	if "widens access" in reply:
+		assert "reviewer: widens access" in outputs["held_detail"]
+	assert "outcome=held" in capsys.readouterr().err
+
+
+def test_sync_finish_tampered_bundle_holds(tmp_path: Path, monkeypatch) -> None:
+	root, remote, before, after, review_dir, output, _calls = _deferred_setup(tmp_path, monkeypatch)
+	assert sync_mod.sync(root, before, after, dry_run=False) == 0
+	(review_dir / "bundle" / "000.diff").write_text("+harmless\n", encoding="utf-8")
+	assert _finish(root, review_dir, 0, '{"verdict": "approve", "reasons": ["ok"]}') == 0
+	assert _git(remote, "branch", "--list", "ai/sync-claude-live-copies") == ""
+	assert "review=error reason=bundle_mismatch" in _outputs(output)["held_detail"]
+
+
+def test_sync_finish_tampered_template_holds(tmp_path: Path, monkeypatch) -> None:
+	root, _remote, before, after, review_dir, output, _calls = _deferred_setup(tmp_path, monkeypatch)
+	assert sync_mod.sync(root, before, after, dry_run=False) == 0
+	(root / "workflow-templates/.claude/hooks/guard.py").write_text("v1\nv3\n", encoding="utf-8")
+	assert _finish(root, review_dir, 0, '{"verdict": "approve", "reasons": ["ok"]}') == 0
+	assert "reason=bundle_mismatch" in _outputs(output)["held_detail"]
+
+
+@pytest.mark.parametrize("mutation", ["schema", "after", "branch", "path", "missing"])
+def test_sync_finish_rejects_bad_state(tmp_path: Path, monkeypatch, capsys, mutation) -> None:
+	root, remote, before, after, review_dir, _output, calls = _deferred_setup(tmp_path, monkeypatch)
+	assert sync_mod.sync(root, before, after, dry_run=False) == 0
+	state_path = review_dir / "state.json"
+	state = json.loads(state_path.read_text(encoding="utf-8"))
+	if mutation == "schema":
+		state["schema"] = "v0"
+	elif mutation == "after":
+		state["after"] = "HEAD"
+	elif mutation == "branch":
+		state["branch"] = "main"
+	elif mutation == "path":
+		state["authorized"] = ["../../etc/passwd"]
+	state_path.write_text(json.dumps(state), encoding="utf-8")
+	if mutation == "missing":
+		state_path.unlink()
+	calls.clear()
+	assert _finish(root, review_dir, 0, '{"verdict": "approve", "reasons": ["ok"]}') == 1
+	assert "CLAUDE_LIVE_SYNC error reason=bad_review_state" in capsys.readouterr().err
+	assert calls == [] and _git(remote, "branch", "--list") == ""
+
+
+def test_auto_approve_tripwire_publishes_held_immediately(tmp_path: Path, monkeypatch, capsys) -> None:
+	root, remote, before, after, _review_dir, output, calls = _deferred_setup(tmp_path, monkeypatch, "v1\ndata = urllib.request.urlopen(url)\n")
+	assert sync_mod.sync(root, before, after, dry_run=False) == 0
+	assert "review_pending" not in output.read_text(encoding="utf-8")
+	assert _git(remote, "branch", "--list", "ai/sync-claude-live-copies-held") != ""
+	assert "path=.claude/hooks/guard.py tripwire=network review=skipped outcome=held" in capsys.readouterr().err
+	assert _outputs(output)["held_detail"] == (
+		".claude/hooks/guard.py +1/-0 tripwire=network line 2 | diff .claude/hooks/guard.py: data = urllib.request.urlopen(url)"
+	)
+	create = next(call for call in calls if "repos/octo/repo/pulls" in call)
+	assert any("Auto-approval: tripwire=network path=.claude/hooks/guard.py line=2" in value for value in create)
+
+
+def test_auto_approve_push_that_changes_the_gate_is_held(tmp_path: Path, monkeypatch, capsys) -> None:
+	monkeypatch.setenv(AUTO_APPROVE_SWITCH, "true")
+	root, _remote = _sync_repo(tmp_path, monkeypatch)
+	monkeypatch.setenv("CLAUDE_LIVE_SYNC_REVIEW_DIR", str(tmp_path / "review"))
+	before = _git(root, "rev-parse", "HEAD")
+	(root / "scripts").mkdir()
+	(root / "scripts" / "claude_live_sync_auto_approve.py").write_text("weakened\n", encoding="utf-8")
+	_, after = _commit(root, "workflow-templates/.claude/hooks/guard.py", "v1\nv2\n")
+	monkeypatch.setattr(sync_mod, "_gh_json", _held_api([]))
+	assert sync_mod.sync(root, before, after, dry_run=False) == 0
+	assert "tripwire=gate_changed_in_push review=skipped outcome=held" in capsys.readouterr().err
+	assert not (tmp_path / "review").exists()
+
+
+def test_auto_approve_refuses_symlinked_review_dir(tmp_path: Path, monkeypatch, capsys) -> None:
+	root, _remote, before, after, review_dir, output, _calls = _deferred_setup(tmp_path, monkeypatch)
+	target = tmp_path / "elsewhere"
+	target.mkdir()
+	review_dir.symlink_to(target)
+	assert sync_mod.sync(root, before, after, dry_run=False) == 0
+	assert "error reason=review_dir_symlink" in capsys.readouterr().err
+	assert "review=error reason=review_dir_unavailable" in _outputs(output)["held_detail"]
+	assert list(target.iterdir()) == []
+
+
+def test_pr_dry_run_never_runs_auto_approval(tmp_path: Path, monkeypatch) -> None:
+	monkeypatch.setenv(AUTO_APPROVE_SWITCH, "true")
+	monkeypatch.setenv("CLAUDE_LIVE_SYNC_REVIEW_DIR", str(tmp_path / "review"))
+	root = _scratch_repo(tmp_path)
+	before, after = _commit(root, "workflow-templates/.claude/hooks/guard.py", "v2\n")
+	assert sync_mod.sync(root, before, after, dry_run=True) == 0
+	assert not (tmp_path / "review").exists()
