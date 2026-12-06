@@ -1597,6 +1597,7 @@ fi
 # Log keys: RB_JUDGE_FIX_NO_CHANGES, RB_JUDGE_FIX_NO_CHANGE_RETRY,
 # RB_JUDGE_FIX_NO_CHANGE_BUDGET.
 RB_JUDGE_FIX_NO_CHANGE_LOGIN=""
+RB_JUDGE_FIX_NO_CHANGE_LOGIN_LOOKUP_FAILED="false"
 RB_FIX_NO_CHANGE_MARKERS=0
 RB_FIX_NO_CHANGE_SCAN=""
 RB_FIX_NO_CHANGE_TERMINAL_HOLD="false"
@@ -1627,19 +1628,61 @@ rb_judge_fix_no_change_retries()
 # / NIT label (`NIT:`, `- LOW -`, `SEVERITY: MEDIUM:`, `(low)`); a bare word in
 # prose such as "low-level" does not count, so such a summary fails closed.
 # Blocking words count only on lines without such a label, so
-# "NIT: high-level wording" stays non-blocking.
+# "NIT: high-level wording" stays non-blocking. Each line is first split into
+# items on `;`, and a labelled item still blocks when it carries an explicit
+# BLOCKER / CRITICAL / HIGH / MAJOR label (`BLOCKER:`, `- HIGH -`, `(major)`)
+# anywhere, so "NIT: rename variable; BLOCKER: tests fail" and
+# "- LOW: typo. BLOCKER: missing stub" are blocking (fail closed).
 RB_JUDGE_FIX_NO_CHANGE_LABEL_RE='^[[:space:]]*([-*]|[0-9]+[.)])?[[:space:]]*(severity[[:space:]]*[:=][[:space:]]*)?[[(]?(medium|low|nit|nits)[])]?[[:space:]]*(:|-[[:space:]]|[])]|$)'
+RB_JUDGE_FIX_NO_CHANGE_BLOCKING_LABEL_RE='(^|[^[:alnum:]_])(severity[[:space:]]*[:=][[:space:]]*)?[[(]?(blocker|critical|high|major)[])]?[[:space:]]*(:|-[[:space:]]|[])])'
+
+# Prints $1 split into one remaining-issue item per line (`;` separates items),
+# with leading whitespace removed.
+rb_judge_fix_no_change_items()
+{
+  local item=""
+  while IFS= read -r item || [ -n "${item}" ]; do
+    printf '%s\n' "${item#"${item%%[![:space:]]*}"}"
+  done <<< "${1//;/$'\n'}"
+}
+
+# Succeeds when one item is blocking: an unlabelled item naming BLOCKER /
+# CRITICAL / HIGH / MAJOR as a word, or a MEDIUM / LOW / NIT labelled item that
+# also carries an explicit blocking severity label.
+rb_judge_fix_no_change_item_blocking()
+{
+  local item="${1-}"
+  if grep -qiE "${RB_JUDGE_FIX_NO_CHANGE_LABEL_RE}" <<< "${item}"; then
+    grep -qiE "${RB_JUDGE_FIX_NO_CHANGE_BLOCKING_LABEL_RE}" <<< "${item}"
+  else
+    grep -qiwE 'blocker|critical|high|major' <<< "${item}"
+  fi
+}
+
+# Prints the blocking items of $1, in order (one per line).
+rb_judge_fix_no_change_blocking_items()
+{
+  local item=""
+  while IFS= read -r item; do
+    [ -n "${item//[[:space:]]/}" ] || continue
+    if rb_judge_fix_no_change_item_blocking "${item}"; then
+      printf '%s\n' "${item}"
+    fi
+  done < <(rb_judge_fix_no_change_items "${1-}")
+  return 0
+}
 rb_judge_remaining_severity_class()
 {
   local text="${1-${RB_REMAINING:-}}"
-  local normalized="" blocking=0 unlabelled=""
+  local normalized="" blocking=0 unlabelled="" items=""
   local label_re="${RB_JUDGE_FIX_NO_CHANGE_LABEL_RE}"
   normalized="$(printf '%s' "${text}" | tr '[:upper:]' '[:lower:]' | tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//; s/[.!;:]*$//')"
   if [ -z "${normalized}" ]; then
     echo "nonblocking 0"
     return 0
   fi
-  blocking="$(printf '%s\n' "${text}" | { grep -viE "${label_re}" || true; } | { grep -ciwE 'blocker|critical|high|major' || true; } | tr -d '[:space:]')"
+  items="$(rb_judge_fix_no_change_items "${text}")"
+  blocking="$(rb_judge_fix_no_change_blocking_items "${text}" | { grep -c . || true; } | tr -d '[:space:]')"
   [[ "${blocking}" =~ ^[0-9]+$ ]] || blocking=0
   if [ "${blocking}" -gt 0 ]; then
     echo "blocking ${blocking}"
@@ -1651,7 +1694,7 @@ rb_judge_remaining_severity_class()
       return 0
       ;;
   esac
-  unlabelled="$(printf '%s\n' "${text}" | { grep -v '^[[:space:]]*$' || true; } | { grep -ciEv "${label_re}" || true; } | tr -d '[:space:]')"
+  unlabelled="$(printf '%s\n' "${items}" | { grep -v '^[[:space:]]*$' || true; } | { grep -ciEv "${label_re}" || true; } | tr -d '[:space:]')"
   if [ "${unlabelled}" = "0" ]; then
     echo "nonblocking 0"
     return 0
@@ -1659,13 +1702,13 @@ rb_judge_remaining_severity_class()
   echo "unclassified 0"
 }
 
-# Prints the remaining-issue lines a retry pass must fix: the BLOCKER /
-# CRITICAL / HIGH / MAJOR lines (not MEDIUM / LOW / NIT labelled ones), or the
-# whole summary when none names one.
+# Prints the remaining-issue items a retry pass must fix: the blocking items
+# (rb_judge_fix_no_change_item_blocking, so a BLOCKER sharing a line with an
+# earlier NIT item is kept), or the whole summary when none names one.
 rb_judge_fix_no_change_targets()
 {
   local text="${RB_REMAINING:-}" lines=""
-  lines="$(printf '%s\n' "${text}" | { grep -viE "${RB_JUDGE_FIX_NO_CHANGE_LABEL_RE}" || true; } | { grep -iwE 'blocker|critical|high|major' || true; })"
+  lines="$(rb_judge_fix_no_change_blocking_items "${text}")"
   if [ -n "${lines}" ]; then
     printf '%s\n' "${lines}"
   else
@@ -1737,7 +1780,10 @@ rb_judge_fix_no_change_trusted_scan()
   [ -n "${scan}" ] || return 1
   unverified="$(rb_judge_fix_no_change_field "${scan}" unverified)"
   if [ "${unverified:-0}" != "0" ] && [ -z "${RB_JUDGE_FIX_NO_CHANGE_LOGIN:-}" ]; then
+    # One GET /user per run: a failed lookup is latched, not retried.
+    [ "${RB_JUDGE_FIX_NO_CHANGE_LOGIN_LOOKUP_FAILED:-false}" != "true" ] || return 1
     RB_JUDGE_FIX_NO_CHANGE_LOGIN="$(gh api user --jq '.login // ""' 2>/dev/null || true)"
+    [ -n "${RB_JUDGE_FIX_NO_CHANGE_LOGIN}" ] || RB_JUDGE_FIX_NO_CHANGE_LOGIN_LOOKUP_FAILED="true"
     # A failed lookup leaves those markers unauthenticated: report the scan as
     # failed so callers take their fail-closed branches (commits_only budget,
     # terminal hold) instead of dropping the markers.
@@ -1816,13 +1862,19 @@ rb_judge_fix_no_change_backup_artifact()
   cp -a --parents -- "$1" "${RB_FIX_CLEANUP_BACKUP_DIR}/" 2>/dev/null || true
 }
 
+# Returns 1 when the restore failed; the caller then records the round as a
+# failed no-change fix instead of running a retry pass without those files.
 rb_judge_fix_no_change_restore_cleanup()
 {
+  local restore_rc=0
   [ -n "${RB_FIX_CLEANUP_BACKUP_DIR:-}" ] && [ -d "${RB_FIX_CLEANUP_BACKUP_DIR}" ] || return 0
-  cp -a -- "${RB_FIX_CLEANUP_BACKUP_DIR}/." ./ 2>/dev/null \
-    || echo "::warning::Could not restore the staged context files before the fix retry pass."
+  if ! cp -a -- "${RB_FIX_CLEANUP_BACKUP_DIR}/." ./ 2>/dev/null; then
+    echo "::warning::Could not restore the staged context files before the fix retry pass."
+    restore_rc=1
+  fi
   rm -rf -- "${RB_FIX_CLEANUP_BACKUP_DIR}"
   RB_FIX_CLEANUP_BACKUP_DIR=""
+  return "${restore_rc}"
 }
 
 # Logs the start of retry pass <attempt> (1-based).
@@ -4952,8 +5004,11 @@ ${RB_FIX_DESC}"
           rb_fix_no_change_decision="$(rb_judge_fix_no_change_decide "${rb_fix_pass_no}")"
           if [ "${rb_fix_no_change_decision}" = "retry_in_run" ]; then
             rb_fix_pass_no="$((rb_fix_pass_no + 1))"
+            if ! rb_judge_fix_no_change_restore_cleanup; then
+              rb_judge_fix_no_change_fail fix_pass
+              break
+            fi
             rb_judge_fix_no_change_retry_log "${rb_fix_pass_no}"
-            rb_judge_fix_no_change_restore_cleanup
             continue
           elif [ "${rb_fix_no_change_decision}" = "fail" ]; then
             rb_judge_fix_no_change_fail fix_pass

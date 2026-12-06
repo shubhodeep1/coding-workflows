@@ -142,6 +142,14 @@ def _stdout_value(run: dict, key: str) -> str:
 	("LOW: comment on the critical path", "nonblocking 0"),
 	("SEVERITY: NIT: major version string in the changelog", "nonblocking 0"),
 	("NIT: high-level wording\nHIGH: broken import", "blocking 1"),
+	# A blocking item sharing one line with an earlier MEDIUM / LOW / NIT item still blocks.
+	("NIT: rename variable; BLOCKER: tests fail with NameError", "blocking 1"),
+	("SEVERITY: NIT: docstring; SEVERITY: BLOCKER: missing stub", "blocking 1"),
+	("- LOW: typo. BLOCKER: missing stub", "blocking 1"),
+	("MEDIUM: log line (high) priority", "blocking 1"),
+	("NIT: wording; critical auth bypass; LOW: typo", "blocking 1"),
+	("NIT: wording; LOW: docstring; MEDIUM: log line", "nonblocking 0"),
+	("NIT: wording; the helper is not wired", "unclassified 0"),
 ])
 def test_severity_classifier(tmp_path: Path, summary: str, expected: str) -> None:
 	run = _run(tmp_path, 'echo "CLASS=$(rb_judge_remaining_severity_class)"', RB_REMAINING=summary)
@@ -324,6 +332,28 @@ def test_retry_targets_list_only_the_blocking_lines(tmp_path: Path) -> None:
 	assert run["result"].stdout.splitlines() == ["SEVERITY: BLOCKER: missing stub", "HIGH: broken import"]
 
 
+def test_retry_targets_keep_a_blocker_sharing_a_line_with_a_nit(tmp_path: Path) -> None:
+	summary = "NIT: rename variable; BLOCKER: tests fail with NameError\n- LOW: typo. HIGH: broken import"
+	run = _run(tmp_path, "rb_judge_fix_no_change_targets", RB_REMAINING=summary)
+	assert run["result"].stdout.splitlines() == ["BLOCKER: tests fail with NameError", "- LOW: typo. HIGH: broken import"]
+
+
+def test_failed_cleanup_restore_records_fix_failed(tmp_path: Path) -> None:
+	tail = (
+		'RB_FIX_CLEANUP_BACKUP_DIR="${RUNTIME_DIR}/rb_fix_cleanup_backup"; mkdir -p "${RB_FIX_CLEANUP_BACKUP_DIR}"\n'
+		'cp() { return 1; }\n'
+		'if rb_judge_fix_no_change_restore_cleanup; then echo RESTORE=ok; else echo RESTORE=failed; fi\n'
+		'echo "BACKUP=${RB_FIX_CLEANUP_BACKUP_DIR}"\n'
+	)
+	run = _run(tmp_path, tail)
+	assert run["result"].returncode == 0, run["result"].stderr
+	assert _stdout_value(run, "RESTORE") == "failed"
+	assert _stdout_value(run, "BACKUP") == ""
+	text = _text()
+	site = text.index("if ! rb_judge_fix_no_change_restore_cleanup; then\n              rb_judge_fix_no_change_fail fix_pass\n              break\n")
+	assert site < text.index('echo "Judge staged no effective changes. Treating as merge."')
+
+
 # ---------------------------------------------------------------------------
 # Marker scan and retry budget
 # ---------------------------------------------------------------------------
@@ -376,6 +406,10 @@ def test_failed_login_lookup_fails_closed(tmp_path: Path) -> None:
 	assert "source=commits_only" in run["result"].stdout
 	run = _run(tmp_path, TERMINAL, comments=comments, FAKE_LOGIN="", IS_FINAL="true", RETRY_COUNT="2")
 	assert _stdout_value(run, "HOLD") == "true"
+	# The failed lookup is latched: a second scan in the same run makes no new GET /user.
+	run = _run(tmp_path, BUDGET + TERMINAL, comments=comments, FAKE_LOGIN="", IS_FINAL="true", RETRY_COUNT="2")
+	assert _stdout_value(run, "HOLD") == "true"
+	assert [call[:2] for call in run["gh_calls"]] == [["api", "user"]]
 
 
 def test_bot_markers_need_no_user_lookup(tmp_path: Path) -> None:
