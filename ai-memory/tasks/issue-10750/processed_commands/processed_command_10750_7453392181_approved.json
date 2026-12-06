@@ -5,13 +5,27 @@
   "entry_id": "processed_command_10750_7453392181_approved",
   "issue_number": 10750,
   "metadata": {
+    "branch": "ai/issue-10750",
+    "changed_files": [
+      "changelog.d/10750-python-env-overrides.md",
+      "scripts/render_validation_templates.py",
+      "tests/test_render_validation_templates_env_overrides.py",
+      "workflow-templates/validation-harness/python-mongo-flask/docker-compose.test.yml.j2",
+      "workflow-templates/validation-harness/python-mongo-repo-checks/docker-compose.test.yml.j2",
+      "workflow-templates/validation-harness/python-repo-checks/docker-compose.test.yml.j2"
+    ],
+    "issue_number": 10750,
     "issue_url": "https://github.com/shubhodeep1/coding-workflows/issues/10750",
+    "pr_number": 10752,
+    "pr_url": "https://github.com/shubhodeep1/coding-workflows/pull/10752",
+    "run_attempt": "1",
+    "run_id": "47620864577",
     "run_url": "https://github.com/shubhodeep1/coding-workflows/actions/runs/47620864577"
   },
   "run_attempt": 1,
   "run_id": "47620864577",
   "schema_version": "processed_command_entry.v1",
-  "status": "claimed",
-  "timestamp": "2026-12-06T07:04:52Z",
+  "status": "completed",
+  "timestamp": "2026-12-06T07:17:29Z",
   "workflow": "implement"
 }
