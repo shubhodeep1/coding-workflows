@@ -1,0 +1,17 @@
+{
+  "discovered_at": "2026-12-06T17:55:25Z",
+  "issue_number": 10527,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 003 as out-of-scope; anchor=.github/workflows/review_autofix.yml:3353-3390; cited_path=.github/workflows/review_autofix.yml; files_touched=changelog.d/10527-claude-pool-broker-retry.md, scripts/claude_pool_token.sh, tests/test_claude_pool_token.py, tests/test_review_prepush_test_gate.py.",
+  "phase": "review_autofix",
+  "pr_number": 10639,
+  "record_id": "lesson_20261206175525_6f60e14d1b",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    ".github/workflows/review_autofix.yml",
+    "changelog.d/10527-claude-pool-broker-retry.md",
+    "scripts/claude_pool_token.sh",
+    "tests/test_claude_pool_token.py",
+    "tests/test_review_prepush_test_gate.py"
+  ]
+}
