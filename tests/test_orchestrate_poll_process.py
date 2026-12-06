@@ -18,6 +18,7 @@ import tempfile
 import threading
 import time
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 
@@ -1153,6 +1154,9 @@ def _run_poller(
 	# no open tracking issue (the idle-tick sweep steps, #7174, and the full
 	# poller run after the standalone probe, #7284).
 	tracking_issues_override: list | None = None,
+	# Extra sandbox files (repo-relative path -> text), written after the
+	# sandbox copy (#10064: docs/INVENTORY.md for the plan grant).
+	sandbox_extra_files: dict[str, str] | None = None,
 ) -> dict:
 	tracking_num = 192
 	tracking_labels = tracking_labels or []
@@ -1239,6 +1243,9 @@ def _run_poller(
 			_make_poller_sandbox(sandbox, sandbox_origin_url)
 		else:
 			_make_poller_sandbox(sandbox)
+		for extra_rel, extra_text in (sandbox_extra_files or {}).items():
+			(sandbox / extra_rel).parent.mkdir(parents=True, exist_ok=True)
+			(sandbox / extra_rel).write_text(extra_text, encoding="utf-8")
 		if mock_local_integration_content_conflict:
 			# The GitHub-side 409 alone does not make the local git merge conflict.
 			# Both branches must add different content at an admitted source path.
@@ -2471,6 +2478,17 @@ if args[0] == 'api':
 				}
 			print(json.dumps({'data': {'repository': pls_repo}}))
 			sys.exit(0)
+		# Issue #10337: standalone stall marker search
+		# (_fetch_standalone_marker_issues_graphql). Opt-in only via
+		# standalone_marker_search_issues (issue numbers returned by the
+		# `state:` alias); without it the query falls through as before.
+		if 'state: search(query:' in query and store.get('standalone_marker_search_issues') is not None:
+			sm_nodes = [{'number': int(n)} for n in store.get('standalone_marker_search_issues') or []]
+			print(json.dumps({'data': {
+				'state': {'pageInfo': {'hasNextPage': False}, 'nodes': sm_nodes},
+				'clarify': {'pageInfo': {'hasNextPage': False}, 'nodes': []},
+			}}))
+			sys.exit(0)
 		aliases = []
 		for alias, issue_num in re.findall(r'i(\d+)\s*:\s*issue\(number:\s*(\d+)\)', query):
 			aliases.append((int(alias), int(issue_num)))
@@ -2586,6 +2604,9 @@ if args[0] == 'api':
 										{'commit': {'pushedDate': pr.get('headPushedAt', '2026-01-01T00:00:00Z'), 'committedDate': pr.get('headPushedAt', '2026-01-01T00:00:00Z')}}
 									],
 								},
+								# Issue #10503: opt-in PR comments (the security-pass
+								# marker source); absent unless a test sets them.
+								**({'comments': {'nodes': pr['graphql_comments']}} if 'graphql_comments' in pr else {}),
 							},
 						})
 				issue_payload['timelineItems'] = {'nodes': timeline_nodes}
@@ -3044,6 +3065,8 @@ if args[0] == 'api':
 				'labels': [{'name': label} for label in pr.get('labels', [])],
 				'title': pr.get('title', ''),
 				'body': pr.get('body', ''),
+				# Issue #10641: only fixtures that set updated_at carry it.
+				**({'updated_at': pr['updated_at']} if 'updated_at' in pr else {}),
 				'base': {
 					'ref': pr.get('baseRefName', ''),
 					'repo': {
@@ -3217,6 +3240,11 @@ if args[0] == 'api':
 			print('not found', file=sys.stderr)
 			sys.exit(1)
 		payload = {'object': {'type': 'commit', 'sha': commit}}
+		# Optional annotated-tag message (promote-cycle-frozen carries
+		# `frozen_at=<epoch> cycle_run=<id>`, issue #10711).
+		tag_message = (store.get('tag_messages') or {}).get(m_tag_obj.group(1))
+		if tag_message is not None:
+			payload['message'] = tag_message
 		if jq:
 			p = subprocess.run(['jq', '-r', jq], input=json.dumps(payload), capture_output=True, text=True)
 			sys.stdout.write(p.stdout)
@@ -3309,7 +3337,24 @@ if args[0] == 'api':
 		print(json.dumps(payload))
 		sys.exit(0)
 
+	# Issue #10641: the head statuses read of the stall open-PR progress
+	# check's #9212 supersede, served only for SHAs a test lists in
+	# 'stall_head_gate_statuses' ({sha: [status, ...]}).
+	m_sgs = re.search(r'/commits/([^/]+)/statuses(\?.*)?$', path)
+	if m_sgs and not jq and m_sgs.group(1) in (store.get('stall_head_gate_statuses') or {}):
+		store.setdefault('stall_status_lookups', []).append(path)
+		save()
+		print(json.dumps(store['stall_head_gate_statuses'][m_sgs.group(1)]))
+		sys.exit(0)
 	m = re.search(r'/commits/([^/]+)/check-runs(\?.*)?$', path)
+	# Issue #10641: the head check-runs read (filter=latest) of the stall
+	# open-PR progress check, served only for SHAs a test lists in
+	# 'stall_check_runs' ({sha: payload}); other reads keep the legacy arm.
+	if m and not jq and 'filter=latest' in (m.group(2) or '') and m.group(1) in (store.get('stall_check_runs') or {}):
+		store.setdefault('stall_check_run_lookups', []).append(path)
+		save()
+		print(json.dumps(store['stall_check_runs'][m.group(1)]))
+		sys.exit(0)
 	if m:
 		sha = m.group(1)
 		incomplete = 1 if sha in store.get('blocked_check_shas', []) else 0
@@ -16898,6 +16943,143 @@ def test_standalone_state_parsers_trust_only_pipeline_login():
 	assert json.loads(_run("", "_extract_standalone_state_json_from_comments"))["stall_recovery_count"] == 0
 
 
+def _no_labels_state_body_10337() -> str:
+	return (
+		"<!-- AI_STANDALONE_STALL_STATE_V1\n"
+		+ json.dumps({
+			"schema_version": 1,
+			"last_seen_phase": "no_labels",
+			"status_since_ts": 1,
+			"stall_recovery_count": 0,
+		})
+		+ "\nAI_STANDALONE_STALL_STATE_V1 -->"
+	)
+
+
+def _run_standalone_marker_enrollment_tick_10337(marker_comment: str | dict) -> dict:
+	# Issue 830 carries no pipeline label; only the marker search returns it.
+	return _run_poller(
+		state=_base_state(status="complete"),
+		enable_validation="false",
+		max_validate_cycles="3",
+		issue_labels={10: ["ai:merged"], 830: []},
+		issue_comments={830: [marker_comment]},
+		mock_gh_issue_list_label_filter=True,
+		enable_stall_human_terminalization="false",
+		tracking_issues_override=[],
+		env_overrides={"STANDALONE_RECOVERY_SWEEP_ONLY": "true"},
+		mock_store_extra={"standalone_marker_search_issues": [830]},
+	)
+
+
+def _reclarify_bodies_10337(result: dict, issue: str) -> list[str]:
+	return [
+		str(c.get("body", "")) for c in result["issues"][issue]["comments"]
+		if str(c.get("body", "")).lstrip().startswith("/reclarify")
+	]
+
+
+def test_standalone_stall_marker_from_other_author_does_not_enroll_issue_10337():
+	# Security #10337: an outsider's state marker (with a forged old clock)
+	# must not enroll an unlabeled issue, so no GH_PAT /reclarify is posted
+	# and the pipeline writes no state comment on it.
+	forged = {
+		"body": _no_labels_state_body_10337(),
+		"user": {"login": "outsider"},
+		"author_association": "NONE",
+		"created_at": "2026-12-01T00:00:00Z",
+	}
+	result = _run_standalone_marker_enrollment_tick_10337(forged)
+	log = result["stdout"] + result["stderr"]
+	assert "STALL_SKIP issue=830 reason=untrusted_enrollment_marker action=none" in log, log
+	assert _reclarify_bodies_10337(result, "830") == [], log
+	comments = result["issues"]["830"]["comments"]
+	assert len(comments) == 1, log
+	assert comments[0]["body"] == _no_labels_state_body_10337()
+
+	# Control: the same marker written by the pipeline login still enrolls.
+	control = _run_standalone_marker_enrollment_tick_10337(_no_labels_state_body_10337())
+	control_log = control["stdout"] + control["stderr"]
+	assert "reason=untrusted_enrollment_marker" not in control_log, control_log
+	assert "Issue #830 stuck in 'no_labels'" in control_log, control_log
+
+
+def test_standalone_stall_untrusted_issue_author_blocks_auto_approve_10337():
+	# Security #10337: an outsider-authored issue in ai:awaiting-approval is
+	# never auto-approved by standalone stall recovery.
+	def _tick(author: dict) -> dict:
+		return _run_poller(
+			state=_base_state(status="complete"), enable_validation="false", max_validate_cycles="3",
+			issue_labels={10: ["ai:merged"], 501: ["ai:awaiting-approval"]},
+			issue_comments={501: [_trusted_plan_comment(_ORDINARY_PLAN_FILES), _standalone_awaiting_approval_state_comment()]},
+			issue_bodies={501: "Fix it."},
+			issue_authors={501: author},
+			mock_gh_issue_list_label_filter=True,
+			tracking_issues_override=[],
+			env_overrides={"STANDALONE_RECOVERY_SWEEP_ONLY": "true"},
+		)
+
+	untrusted = _tick({"login": "outsider", "association": "NONE"})
+	log = untrusted["stdout"] + untrusted["stderr"]
+	assert _approved_bodies(untrusted, "501") == [], log
+	assert (
+		"STALL_SKIP issue=501 reason=untrusted_issue_author phase=ai:awaiting-approval "
+		"action=none requested_action=auto_approve"
+	) in log, log
+
+	trusted = _tick({"login": "maintainer", "association": "OWNER"})
+	trusted_log = trusted["stdout"] + trusted["stderr"]
+	assert "reason=untrusted_issue_author" not in trusted_log, trusted_log
+	assert _approved_bodies(trusted, "501"), trusted_log
+
+	# The batched GraphQL path reports the Actions bot as "github-actions"
+	# (no "[bot]" suffix); it is the pipeline bot and stays trusted.
+	bot = _tick({"login": "github-actions", "association": "NONE"})
+	bot_log = bot["stdout"] + bot["stderr"]
+	assert "reason=untrusted_issue_author" not in bot_log, bot_log
+
+
+def test_standalone_stall_untrusted_author_gate_covers_executor_10337():
+	# Security #10337: judge-chosen actions reach execute_stall_recovery_action
+	# directly; the executor refuses the three GH_PAT actions for the issue the
+	# standalone loop flagged, and only for that issue.
+	source = POLLER_SCRIPT.read_text(encoding="utf-8")
+	fn_body = source.split("\nexecute_stall_recovery_action() {", 1)[1].split("\n}\n", 1)[0]
+	gate_idx = fn_body.index('"${STALL_STANDALONE_UNTRUSTED_AUTHOR_ISSUE}" = "${issue_num}"')
+	assert gate_idx < fn_body.index("_stall_reissue_green_pr_guard")
+	fn = f"execute_stall_recovery_action() {{{fn_body}\n}}\n"
+
+	def _run(flagged: str, action: str) -> subprocess.CompletedProcess:
+		script = (
+			"set -uo pipefail\n"
+			"phase_cap_state_for_action() { :; }\n"
+			"phase_cap_can_dispatch() { return 0; }\n"
+			"queue_backpressure_holds_uncapped_stall_action() { return 1; }\n"
+			"tg_notify() { :; }\n"
+			"_gh_url() { printf '%s' \"$1\"; }\n"
+			"_stall_reissue_green_pr_guard() { echo GREEN_GUARD_REACHED; return 1; }\n"
+			+ fn
+			+ f"STALL_STANDALONE_UNTRUSTED_AUTHOR_ISSUE={shlex.quote(flagged)}\n"
+			+ f"execute_stall_recovery_action 830 ai:planning {shlex.quote(action)} 0 830 120\n"
+			+ "echo \"rc=$? effective=${STALL_RECOVERY_EFFECTIVE_ACTION} increment=${STALL_RECOVERY_SHOULD_INCREMENT}\"\n"
+		)
+		return subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=False)
+
+	for action in ("retrigger_pipeline", "auto_approve", "retrigger_implement", "close_and_reissue"):
+		result = _run("830", action)
+		assert (
+			f"STALL_SKIP issue=830 reason=untrusted_issue_author phase=ai:planning action=none requested_action={action}"
+		) in result.stdout, result.stdout + result.stderr
+		assert f"rc=1 effective={action}_refused_untrusted_author increment=false" in result.stdout
+		assert "GREEN_GUARD_REACHED" not in result.stdout
+
+	# A different flagged issue does not refuse: the existing green-PR guard runs.
+	other = _run("831", "close_and_reissue")
+	assert "reason=untrusted_issue_author" not in other.stdout, other.stdout + other.stderr
+	assert "GREEN_GUARD_REACHED" in other.stdout
+	assert "effective=close_and_reissue_refused increment=false" in other.stdout
+
+
 def test_standalone_retrigger_review_skips_empty_commit_when_review_run_has_blank_head_branch_but_matching_sha():
 	state = _base_state(status="complete")
 	standalone_state_comment = (
@@ -17227,6 +17409,111 @@ def test_standalone_retrigger_review_dispatch_skip_spends_no_budget():
 	assert "Issue #503 PR #418 dispatch helper skipped (already active or already dispatched this cycle)" in result["stdout"]
 	standalone_state = _extract_latest_standalone_state(result["issues"]["503"]["comments"])
 	assert standalone_state is None or standalone_state["stall_recovery_count"] == 0
+
+
+def _settling_iso_10503(minutes_ago: float) -> str:
+	return (datetime.now(timezone.utc) - timedelta(minutes=minutes_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+_SETTLING_HEAD_10503 = "4077c727" + "e" * 32
+
+
+def _standalone_settling_run_10503(marker_minutes_ago: float | None, audit_status: str | None, marker_login: str = "github-actions[bot]") -> dict:
+	"""Standalone ai:done issue #503 with PR #418 on a 40-hex head (issue #10503)."""
+	standalone_state_comment = (
+		"<!-- AI_STANDALONE_STALL_STATE_V1\n"
+		+ json.dumps({
+			"schema_version": 1,
+			"last_seen_phase": "ai:done",
+			"status_since_ts": 1,
+			"stall_recovery_count": 0,
+		})
+		+ "\nAI_STANDALONE_STALL_STATE_V1 -->"
+	)
+	pr_comments = []
+	if marker_minutes_ago is not None:
+		pr_comments.append({
+			"body": "Single-issue security pass started.\n\n"
+			f"<!-- ai:single-issue-security-pass:v1 status=pending head={_SETTLING_HEAD_10503} cycle=1 -->",
+			"createdAt": _settling_iso_10503(marker_minutes_ago),
+			"url": "https://github.com/owner/repo/pull/418#issuecomment-1",
+			"author": {"login": marker_login},
+		})
+	workflow_runs = []
+	if audit_status is not None:
+		workflow_runs.append({
+			"id": 46744055778,
+			"name": "Security Audit",
+			"path": ".github/workflows/security-audit.yml",
+			"display_title": "Security Audit (PR #418)",
+			"event": "workflow_dispatch",
+			"status": audit_status,
+			"conclusion": None,
+			"head_branch": "main",
+			"head_sha": "c" * 40,
+			"created_at": _settling_iso_10503(5),
+			"updated_at": _settling_iso_10503(5),
+			"run_started_at": None,
+		})
+	return _run_poller(
+		state=_base_state(status="complete"),
+		enable_validation="false",
+		max_validate_cycles="3",
+		issue_labels={10: ["ai:merged"], 503: ["ai:done"]},
+		issue_comments={503: [standalone_state_comment]},
+		issue_linked_prs={503: 418},
+		mock_gh_issue_list_label_filter=True,
+		mock_store_extra={"actions_runs_workflow_runs": workflow_runs},
+		prs=[
+			{
+				"number": 418,
+				"body": "Automated implementation.",
+				"state": "open",
+				"baseRefName": "main",
+				"headRefName": "ai/issue-503",
+				"headRefFromApi": "ai/issue-503",
+				"headSha": _SETTLING_HEAD_10503,
+				"mergeable": True,
+				"mergeable_state": "clean",
+				"graphql_comments": pr_comments,
+			},
+		],
+		mock_git_push_success=True,
+	)
+
+
+def test_standalone_retrigger_review_skips_while_security_pass_pending_10503():
+	result = _standalone_settling_run_10503(marker_minutes_ago=10, audit_status="queued")
+	out = result["stdout"]
+	assert (
+		f"STALL_SKIP issue=503 reason=security_pass_pending pr=418 head={_SETTLING_HEAD_10503} "
+		"detail=audit_run phase=ai:done action=none requested_action=retrigger_review"
+	) in out, out[-4000:]
+	assert "STALL_REVIEW_RETRIGGER_SKIP issue=503 pr=418 path=standalone reason=security_pass_pending detail=audit_run phase=ai:done" in out
+	assert [d for d in result.get("review_dispatches", []) if d.get("pr_number") == 418] == []
+	assert result.get("git_push_calls", []) == []
+	assert "empty-commit retrigger did not reach a successful push" not in out
+	standalone_state = _extract_latest_standalone_state(result["issues"]["503"]["comments"])
+	assert standalone_state is None or standalone_state["stall_recovery_count"] == 0
+
+
+def test_standalone_retrigger_review_ignores_untrusted_pending_marker_10503():
+	result = _standalone_settling_run_10503(marker_minutes_ago=10, audit_status="queued", marker_login="mallory")
+	assert "reason=security_pass_pending" not in result["stdout"]
+	assert any(d.get("pr_number") == 418 for d in result.get("review_dispatches", [])), result["stdout"][-4000:]
+
+
+def test_standalone_retrigger_review_acts_after_marker_bound_without_audit_run_10503():
+	result = _standalone_settling_run_10503(marker_minutes_ago=400, audit_status=None)
+	assert "reason=security_pass_pending" not in result["stdout"]
+	assert any(d.get("pr_number") == 418 for d in result.get("review_dispatches", [])), result["stdout"][-4000:]
+	standalone_state = _extract_latest_standalone_state(result["issues"]["503"]["comments"])
+	assert standalone_state is not None
+	assert standalone_state["stall_recovery_count"] == 1
+	# No extra API request for a stalled issue: the same calls as a run without
+	# any marker on the PR.
+	baseline = _standalone_settling_run_10503(marker_minutes_ago=None, audit_status=None)
+	assert len(result["api_calls"]) == len(baseline["api_calls"])
 
 
 def _standalone_pr_ai_hold_run(pr_extra: dict, recovery_count: int = 0, **extra) -> dict:
@@ -24941,6 +25228,8 @@ def _run_candidate_details_cross_repo_filter(tmp_path: Path) -> None:
 		"number", "state", "merged", "labels", "merged_at", "merge_commit_sha",
 		"head_ref", "base_ref", "head_sha", "mergeable", "merge_state_status", "draft", "title",
 		"headPushedAt",
+		# Issue #10503: additive security-pass marker fields.
+		"security_pass_markers_available", "security_pass_markers",
 	}
 	assert out["11"]["linked_pr"] is None
 	assert out["12"]["linked_pr"] is None
@@ -31721,6 +32010,24 @@ def test_managed_auto_approve_writes_pipeline_plan_grant_then_approves() -> None
 	assert "<!-- ai:pipeline-plan-grant:v1 -->\nfiles_touched:\n" in body
 	# `$(cat ...)` drops the body's final newline.
 	assert body.endswith("\n".join(f"  - {p}" for p in (*_PROTECTED_PLAN_FILES, "tests/**", "changelog.d/*", "agents.d/*")))
+	assert "PIPELINE_PLAN_GRANT_INVENTORY" not in log
+
+
+def test_managed_pipeline_plan_grant_adds_inventory_and_logs() -> None:
+	# #10064: a plan that adds an inventoried path gets docs/INVENTORY.md in
+	# the grant when the checkout has an inventory, and one log line.
+	files = ("scripts/new_helper_10064.sh",)
+	result = _pipeline_plan_grant_run(issue_comments={10: [_trusted_plan_comment(files)]},
+		sandbox_extra_files={"docs/INVENTORY.md": "# Inventory\n"})
+	log = result["stdout"] + result["stderr"]
+	assert _approved_bodies(result, "10"), log
+	assert "PIPELINE_PLAN_GRANT issue=10 source=poller outcome=written" in log
+	assert ("PIPELINE_PLAN_GRANT_INVENTORY issue=10 source=poller outcome=added path=docs/INVENTORY.md "
+		"trigger_paths=scripts/new_helper_10064.sh") in log
+	patches = result.get("issue_body_patch_calls", [])
+	assert len(patches) == 1, log
+	assert patches[0]["body"].endswith("files_touched:\n  - scripts/new_helper_10064.sh\n  - docs/INVENTORY.md\n"
+		"  - tests/**\n  - changelog.d/*\n  - agents.d/*")
 
 
 def test_managed_pipeline_plan_grant_write_failure_holds() -> None:
@@ -32038,6 +32345,8 @@ def test_plan_gate_poller_wiring() -> None:
 	assert poller.count('if [ "${phase}" = "ai:awaiting-approval" ]; then') >= 2
 	workflow = (REPO_ROOT / ".github" / "workflows" / "orchestrate_poll.yml").read_text(encoding="utf-8")
 	assert "workflow_failure_heal.py files_touched_scope_guard.py; do" in workflow
+	# Issue #10458: the review runner-lost pass needs its helper staged next to orchestrate_lib.py.
+	assert " orchestrate_lib.py ci_cancelled_rerun.py orchestrate_poll_process.sh " in workflow
 	assert workflow.count(
 		"AUTOMATION_PATH_PLAN_AUTO_APPROVAL_ENABLED: ${{ vars.AUTOMATION_PATH_PLAN_AUTO_APPROVAL_ENABLED || 'true' }}") == 5
 	# The staged-support latch release is intentionally not gated (AD-3: B).
@@ -33548,8 +33857,13 @@ def test_stall_judge_journal_is_switch_gated_and_keeps_the_cache_key_when_off():
 	script = POLLER_SCRIPT.read_text(encoding="utf-8")
 	body = _extract_bash_function(script, "invoke_stall_judge() {")
 	assert 'if [ "${PERSIST_JOURNAL_ENABLED:-false}" = "true" ] && [ -f scripts/attempt_journal.py ]; then' in body
-	legacy = """_judge_cache_key="$(printf '%s|%s|%s|%s|%s' "${issue_num}" "${head_sha:-}" "${phase}" "${_judge_last_conclusion}" "${_judge_recent_comments_hash}" | sha256sum"""
+	# Issue #10594 appends "${_sj_final_ci_key_suffix}", which stays empty
+	# unless final_ci is present, so the hashed key is unchanged when it is absent.
+	legacy = """_judge_cache_key="$(printf '%s|%s|%s|%s|%s%s' "${issue_num}" "${head_sha:-}" "${phase}" "${_judge_last_conclusion}" "${_judge_recent_comments_hash}" "${_sj_final_ci_key_suffix}" | sha256sum"""
 	assert body.count(legacy) == 1
+	suffix_init = body.index('local _sj_final_ci_key_suffix=""')
+	assert suffix_init < body.index('if [ "${_sj_final_ci_present}" = "true" ]; then\n      _sj_final_ci_key_suffix=')
+	assert suffix_init < body.index(legacy)
 	guarded = body.index('if [ -n "${_persist_journal_key}" ]; then')
 	assert guarded < body.index(legacy)
 	assert '"${_judge_recent_comments_hash}" "${_persist_journal_key}"' in body
@@ -33639,8 +33953,15 @@ def test_persist_postmerge_runs_once_per_tick_on_idle_and_full_paths():
 	assert 'prime_phase_concurrency_snapshot ".github/ai/concurrency_caps.yml"' in script[unblock:unblock_end]
 	sweep = script.index('if _is_truthy "${STANDALONE_RECOVERY_SWEEP_ONLY:-false}"; then')
 	assert "run_persist_postmerge_verify" not in script[sweep:script.index("  exit 0\nfi\n", sweep)]
-	post_loop = script.index('if [ "${STANDALONE_PR_SWEEP_ONLY_ACTIVE}" != "true" ]; then\n  run_standalone_stall_recovery\n')
-	assert script.index(call, post_loop) == post_loop + len('if [ "${STANDALONE_PR_SWEEP_ONLY_ACTIVE}" != "true" ]; then\n  run_standalone_stall_recovery\n')
+	# Issue #10567: recovery is gated as optional work; the verify call is not.
+	post_loop_head = (
+		'if [ "${STANDALONE_PR_SWEEP_ONLY_ACTIVE}" != "true" ]; then\n'
+		"  if _poll_optional_step_allowed standalone_stall_recovery; then\n"
+		"    run_standalone_stall_recovery\n"
+		"  fi\n"
+	)
+	post_loop = script.index(post_loop_head)
+	assert script.index(call, post_loop) == post_loop + len(post_loop_head)
 	assert script.index("run_persist_postmerge_verify() {") < unblock
 	func = _extract_bash_function(script, "run_persist_postmerge_verify() {")
 	assert "_load_actions_runs_cached >" in func and 'phase_cap_can_dispatch "ai:planning" retrigger_plan' in func
@@ -35251,7 +35572,9 @@ def test_heal_stale_close_wiring() -> None:
 	workflow = (REPO_ROOT / ".github" / "workflows" / "orchestrate_poll.yml").read_text(encoding="utf-8")
 	for line in ("HEAL_STALE_AUTO_CLOSE_ENABLED: ${{ vars.HEAL_STALE_AUTO_CLOSE_ENABLED || 'true' }}",
 			"HEAL_STALE_GREEN_RUNS: ${{ vars.HEAL_STALE_GREEN_RUNS || '5' }}",
-			"HEAL_STALE_MIN_AGE_HOURS: ${{ vars.HEAL_STALE_MIN_AGE_HOURS || '24' }}"):
+			"HEAL_STALE_MIN_AGE_HOURS: ${{ vars.HEAL_STALE_MIN_AGE_HOURS || '24' }}",
+			# Issue #10704: the unrelated-red switch rides beside the other heal-stale vars.
+			"HEAL_STALE_COUNT_UNRELATED_RED: ${{ vars.HEAL_STALE_COUNT_UNRELATED_RED || 'true' }}"):
 		assert workflow.count(line) == workflow.count(
 			"HEAL_COUNTERFACTUAL_GATE_ENABLED: ${{ vars.HEAL_COUNTERFACTUAL_GATE_ENABLED || 'true' }}") == 5, line
 
@@ -36678,7 +37001,9 @@ def test_stall_judge_live_review_runs_holds_close_and_reissue_when_review_queued
 def test_stall_judge_live_review_runs_switch_off_keeps_cached_outcomes():
 	result = _run_stall_judge_live_review_poller(
 		active_autofix_runs=[_sj_live_review_run()],
-		env_overrides={"STALL_JUDGE_LIVE_REVIEW_RUNS_ENABLED": "false"},
+		# #10641's switch also adds linked_pr.head_sha; keep it off so this
+		# test checks only the #10149 switch.
+		env_overrides={"STALL_JUDGE_LIVE_REVIEW_RUNS_ENABLED": "false", "STALL_OPEN_PR_PROGRESS_CHECK_ENABLED": "false"},
 	)
 	out = result["stdout"]
 	assert result.get("stall_judge_run_listings", []) == []
@@ -36769,6 +37094,246 @@ def test_stall_judge_live_review_runs_holds_unparseable_judge_fallback_escalate(
 	assert "STALL_RECOVERY issue=10 reason=review_waiting_for_runner held=escalate_human pr=77 run=555 phase=ai:implementing" in out, out[-4000:]
 	assert "ai:needs-human" not in result["issues"]["10"]["labels"]
 	assert result["latest_state"]["waves"][0]["issues"][0]["stall_recovery_count"] == 2
+
+
+# Issue #10594: the stall judge sees the final-CI state of the linked PR's
+# current head (from the same branch listing) and the PR labels, holds
+# escalate_human / close_and_reissue while that run is in flight, and the
+# escalation comment names a red final CI run.
+_SJ_FINAL_CI_RUN_ID = 47044817367
+_SJ_FINAL_CI_ENV = {"REVIEW_FINAL_CI_WORKFLOW": "ci.yml"}
+
+
+def _sj_final_ci_run(**changes) -> dict:
+	run = {
+		"branch": "feature/stall-judge",
+		"name": "CI",
+		"workflowName": "CI",
+		"displayTitle": "CI [pr:77]",
+		"event": "workflow_dispatch",
+		"status": "completed",
+		"conclusion": "failure",
+		"headSha": "deadbeef",
+		"headBranch": "feature/stall-judge",
+		"databaseId": _SJ_FINAL_CI_RUN_ID,
+		"createdAt": "2999-01-01T00:00:00Z",
+	}
+	run.update(changes)
+	return run
+
+
+def _sj_last_diagnostics(result: dict) -> dict:
+	bodies = _sj_judge_comment_bodies(result)
+	assert bodies, result["stdout"][-4000:]
+	return json.loads(bodies[-1].split("```json", 1)[1].split("```", 1)[0])
+
+
+def _sj_escalate_comment_bodies(result: dict) -> list[str]:
+	return [
+		(comment.get("body", "") if isinstance(comment, dict) else str(comment))
+		for comment in result["issues"]["10"].get("comments", [])
+		if "## Stall recovery: human input needed" in (comment.get("body", "") if isinstance(comment, dict) else str(comment))
+	]
+
+
+def test_stall_judge_final_ci_failure_reaches_diagnostics():
+	result = _run_stall_judge_live_review_poller(
+		active_autofix_runs=[_sj_final_ci_run()],
+		prs=[dict(_SJ_LIVE_PR, labels=["enhancement", "team-infra"])],
+		env_overrides=dict(_SJ_FINAL_CI_ENV),
+	)
+	out = result["stdout"]
+	assert f"waiting=false final_ci=failure final_ci_run={_SJ_FINAL_CI_RUN_ID}" in out, out[-4000:]
+	diag = _sj_last_diagnostics(result)
+	assert diag["final_ci"] == {
+		"state": "failure",
+		"run_id": _SJ_FINAL_CI_RUN_ID,
+		"head_sha": "deadbeef",
+		"created_at": "2999-01-01T00:00:00Z",
+		"wedged": False,
+	}
+	assert diag["linked_pr"]["labels"] == ["enhancement", "team-infra"]
+	assert diag["linked_pr"]["number"] == 77
+	assert "reason=stall_final_ci_pending" not in out
+
+
+def test_stall_judge_final_ci_delta_and_timed_out_count_as_failure():
+	result = _run_stall_judge_live_review_poller(
+		active_autofix_runs=[
+			_sj_final_ci_run(databaseId=900, conclusion="success", createdAt="2998-01-01T00:00:00Z"),
+			_sj_final_ci_run(databaseId=901, displayTitle="CI [pr:77] [delta]", conclusion="timed_out"),
+			# A sync-quick run is not a final CI run, however new.
+			_sj_final_ci_run(databaseId=902, displayTitle="CI [pr:77] [sync-quick]", conclusion="success", createdAt="2999-06-01T00:00:00Z"),
+		],
+		env_overrides=dict(_SJ_FINAL_CI_ENV),
+	)
+	diag = _sj_last_diagnostics(result)
+	assert diag["final_ci"]["state"] == "failure"
+	assert diag["final_ci"]["run_id"] == 901
+
+
+def test_stall_judge_final_ci_older_head_is_ignored():
+	for run in (
+		_sj_final_ci_run(headSha="cafebabe"),
+		# A pushed commit titled `CI [pr:77]` is not a final CI run.
+		_sj_final_ci_run(event="push", status="queued", conclusion=""),
+		# Another PR's final CI run on the same branch does not count.
+		_sj_final_ci_run(displayTitle="CI [pr:770]"),
+	):
+		result = _run_stall_judge_live_review_poller(active_autofix_runs=[run], env_overrides=dict(_SJ_FINAL_CI_ENV))
+		out = result["stdout"]
+		assert "final_ci=none final_ci_run=none" in out, out[-4000:]
+		diag = _sj_last_diagnostics(result)
+		assert diag["final_ci"] == {"state": "none", "run_id": None, "head_sha": "deadbeef", "created_at": None, "wedged": False}
+		assert "reason=stall_final_ci_pending" not in out
+		assert "ai:needs-human" in result["issues"]["10"]["labels"]
+
+
+def test_stall_judge_final_ci_pending_holds_escalate_and_close():
+	for action in ("escalate_human", "close_and_reissue"):
+		for status in ("queued", "in_progress"):
+			result = _run_stall_judge_live_review_poller(
+				action=action,
+				active_autofix_runs=[_sj_final_ci_run(status=status, conclusion="")],
+				env_overrides=dict(_SJ_FINAL_CI_ENV),
+			)
+			out = result["stdout"]
+			assert f"final_ci=pending final_ci_run={_SJ_FINAL_CI_RUN_ID}" in out, out[-4000:]
+			assert (
+				f"STALL_RECOVERY issue=10 reason=stall_final_ci_pending held={action} pr=77 run={_SJ_FINAL_CI_RUN_ID} phase=ai:implementing"
+				in out
+			), out[-4000:]
+			assert "reason=review_waiting_for_runner" not in out
+			assert "ai:needs-human" not in result["issues"]["10"]["labels"]
+			assert result["latest_state"]["waves"][0]["issues"][0]["stall_recovery_count"] == 2
+			assert not any("pulls/77" in json.dumps(call) and "state=closed" in json.dumps(call) for call in result["api_calls"])
+			bodies = _sj_judge_comment_bodies(result)
+			assert bodies and f"**Decision (effective):** {action} (held: stall_final_ci_pending)" in bodies[-1]
+			assert _sj_last_diagnostics(result)["final_ci"]["state"] == "pending"
+
+
+def test_stall_judge_final_ci_pending_holds_unparseable_judge_fallback():
+	result = _run_stall_judge_live_review_poller(
+		active_autofix_runs=[_sj_final_ci_run(status="queued", conclusion="")],
+		env_overrides={**_SJ_FINAL_CI_ENV, "MOCK_STALL_JUDGE_JSON": "no verdict here"},
+	)
+	out = result["stdout"]
+	assert "Could not parse stall judge output for #10; falling back to escalate_human" in out, out[-4000:]
+	assert (
+		f"STALL_RECOVERY issue=10 reason=stall_final_ci_pending held=escalate_human pr=77 run={_SJ_FINAL_CI_RUN_ID} phase=ai:implementing"
+		in out
+	), out[-4000:]
+	assert "ai:needs-human" not in result["issues"]["10"]["labels"]
+
+
+def test_stall_judge_final_ci_wedged_run_does_not_hold():
+	for status in ("queued", "in_progress"):
+		result = _run_stall_judge_live_review_poller(
+			active_autofix_runs=[_sj_final_ci_run(status=status, conclusion="", createdAt="2000-01-01T00:00:00Z")],
+			env_overrides=dict(_SJ_FINAL_CI_ENV),
+		)
+		out = result["stdout"]
+		assert f"final_ci=pending final_ci_run={_SJ_FINAL_CI_RUN_ID}" in out, out[-4000:]
+		assert "reason=stall_final_ci_pending" not in out
+		diag = _sj_last_diagnostics(result)
+		assert diag["final_ci"]["wedged"] is True
+		assert "ai:needs-human" in result["issues"]["10"]["labels"]
+
+
+def test_stall_judge_final_ci_switch_off_and_listing_failure_unchanged():
+	scenarios = {
+		"switch_off": {"env": {"STALL_JUDGE_LIVE_REVIEW_RUNS_ENABLED": "false"}, "extra": None},
+		"listing_failure": {"env": {}, "extra": {"stall_judge_run_listing_fail": True}},
+	}
+	for name, scenario in scenarios.items():
+		keys = []
+		for final_ci_env in ({}, dict(_SJ_FINAL_CI_ENV)):
+			result = _run_stall_judge_live_review_poller(
+				active_autofix_runs=[_sj_final_ci_run(status="queued", conclusion="")],
+				env_overrides={**scenario["env"], **final_ci_env},
+				mock_store_extra=scenario["extra"],
+			)
+			out = result["stdout"]
+			assert "final_ci=absent final_ci_run=none" in out, (name, out[-4000:])
+			assert "reason=stall_final_ci_pending" not in out
+			diag = _sj_last_diagnostics(result)
+			assert "final_ci" not in diag, name
+			assert "labels" not in diag["linked_pr"], name
+			assert "ai:needs-human" in result["issues"]["10"]["labels"], name
+			keys.append(sorted((result["latest_state"].get("judge_decision_cache") or {}).keys()))
+		# The decision-cache key does not change when final_ci is absent.
+		assert keys[0] and keys[0] == keys[1], (name, keys)
+
+
+def test_stall_judge_final_ci_state_changes_cache_key():
+	keys = {}
+	for state, run in (
+		("pending", _sj_final_ci_run(status="queued", conclusion="")),
+		("failure", _sj_final_ci_run()),
+	):
+		result = _run_stall_judge_live_review_poller(active_autofix_runs=[run], env_overrides=dict(_SJ_FINAL_CI_ENV))
+		assert f"final_ci={state}" in result["stdout"], result["stdout"][-4000:]
+		cache = result["latest_state"].get("judge_decision_cache") or {}
+		assert len(cache) == 1, cache
+		keys[state] = next(iter(cache))
+	assert keys["pending"] != keys["failure"]
+
+
+def test_stall_judge_escalate_comment_names_failed_final_ci():
+	for conclusion, expect_line in (("failure", True), ("cancelled", True), ("success", False), (None, False)):
+		runs = [] if conclusion is None else [_sj_final_ci_run(conclusion=conclusion)]
+		result = _run_stall_judge_live_review_poller(
+			active_autofix_runs=runs,
+			env_overrides=dict(_SJ_FINAL_CI_ENV),
+			old_jq_has_label_compat=True,
+		)
+		assert "ai:needs-human" in result["issues"]["10"]["labels"], result["stdout"][-4000:]
+		bodies = _sj_escalate_comment_bodies(result)
+		assert bodies, result["stdout"][-4000:]
+		body = bodies[-1]
+		if expect_line:
+			assert (
+				f"Final CI on the current head did not pass: run {_SJ_FINAL_CI_RUN_ID} ({conclusion})" in body
+			), body
+			assert f"actions/runs/{_SJ_FINAL_CI_RUN_ID}" in body, body
+			assert body.index("Final CI on the current head") < body.index("stuck"), body
+		else:
+			assert "Final CI on the current head" not in body, body
+
+
+def test_stall_judge_escalate_final_ci_line_helper_rejects_unexpected_values():
+	src = (REPO_ROOT / "scripts" / "orchestrate_poll_process.sh").read_text(encoding="utf-8")
+	start = src.index("_stall_escalate_human_final_ci_line() {")
+	end = src.index("\n}\n", start) + 3
+	helper = src[start:end]
+	cases = {
+		"failure 123": "Final CI on the current head did not pass: run 123 (failure) — https://github.com/o/r/actions/runs/123",
+		"cancelled 9": "Final CI on the current head did not pass: run 9 (cancelled) — https://github.com/o/r/actions/runs/9",
+		"success 123": "",
+		"failure abc": "",
+		"pending 5": "",
+		"": "",
+	}
+	for value, expected in cases.items():
+		script = (
+			"_gh_url() { printf 'https://github.com/o/r/%s' \"$1\"; }\n"
+			+ helper
+			+ f"STALL_ESCALATE_HUMAN_FINAL_CI={shlex.quote(value)}\n"
+			+ "_stall_escalate_human_final_ci_line\n"
+		)
+		res = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=False)
+		assert res.returncode == 0, res.stderr
+		assert res.stdout == expected, (value, res.stdout)
+
+
+def test_stall_judge_prompt_names_final_ci_and_labels():
+	for rel in ("prompts/mode-judge-stall-recovery.txt", "prompts/_templates/mode-judge-stall-recovery.txt"):
+		text = (REPO_ROOT / rel).read_text(encoding="utf-8")
+		assert "`final_ci`" in text, rel
+		assert "`linked_pr.labels`" in text, rel
+		assert "`final_ci.run_id`" in text, rel
+		assert "`ai:final-ci-merge-pending`" in text, rel
+		assert "When `final_ci.state` is `pending`" in text, rel
 
 
 # ---------------------------------------------------------------------------
@@ -36940,6 +37505,279 @@ def test_completion_status_two_delivered_items_warn_once_each() -> None:
 	assert "COMPLETION_DELIVERED_CLOSED tracking_issue=192 items=10,11 alert=sent" in combined
 	# The judge is invoked as today when several delivered items warn.
 	_assert_wave_judge_ran(result)
+
+
+# ---------------------------------------------------------------------------
+# Issue #10641: an open linked PR blocks early-phase stall recovery only while
+# it is progressing (no failed review gate, activity within
+# STALL_OPEN_PR_IDLE_HOURS). binance-blessings#822 was skipped 172 times.
+# ---------------------------------------------------------------------------
+
+_OPR_PR_NUM = 826
+_OPR_SHA = format(_OPR_PR_NUM, "040x")
+
+
+def _opr_iso(hours_ago: float) -> str:
+	import datetime as _dt
+	return (_dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(hours=hours_ago)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _opr_gate(conclusion: str) -> dict:
+	# The review gate is the `review / gate` check-run (pr_checks_lib.sh); the
+	# fake serves it from the `filter=latest` check-runs read (the
+	# 'stall_check_runs' arm of parse_api). An older
+	# run with the opposite conclusion checks that the newest run wins.
+	older = "success" if conclusion != "success" else "failure"
+	return {"total_count": 2, "check_runs": [
+		{"id": 1, "name": "review / gate", "status": "completed", "conclusion": older,
+			"started_at": _opr_iso(40), "completed_at": _opr_iso(39)},
+		{"id": 2, "name": "review / gate", "status": "completed", "conclusion": conclusion,
+			"started_at": _opr_iso(31), "completed_at": _opr_iso(30)},
+	]}
+
+
+def _opr_state(count: int = 0) -> dict:
+	state = _base_state(status="in_progress")
+	issue = state["waves"][0]["issues"][0]
+	issue["status"] = "in_progress"
+	issue["last_seen_phase"] = "ai:awaiting-approval"
+	issue["status_since_ts"] = 1
+	issue["stall_recovery_count"] = count
+	return state
+
+
+def _opr_restall(result: dict) -> dict:
+	state = json.loads(json.dumps(result["latest_state"]))
+	state["waves"][0]["issues"][0]["status_since_ts"] = 1
+	return state
+
+
+def _opr_run(state: dict, *, gate: str | None, updated_hours_ago: float | None, pr_extra: dict | None = None,
+		env: dict | None = None, checks: dict | None = None, statuses: list | None = None, **kwargs) -> dict:
+	pr = {
+		"number": _OPR_PR_NUM,
+		"state": "open",
+		"baseRefName": "main",
+		"headRefName": "ai/issue-10",
+		"mergeable": True,
+		"mergeable_state": "clean",
+	}
+	if updated_hours_ago is not None:
+		pr["updated_at"] = _opr_iso(updated_hours_ago)
+	pr.update(pr_extra or {})
+	extra = {"stall_check_runs": {_OPR_SHA: checks} if checks is not None else ({_OPR_SHA: _opr_gate(gate)} if gate else {})}
+	if statuses is not None:
+		extra["stall_head_gate_statuses"] = {_OPR_SHA: statuses}
+	return _run_poller(
+		state=state,
+		enable_validation="false",
+		max_validate_cycles="3",
+		issue_labels={10: ["ai:awaiting-approval"]},
+		issue_comments={10: [_trusted_plan_comment()]},
+		issue_linked_prs={10: _OPR_PR_NUM},
+		prs=[pr],
+		mock_store_extra=extra,
+		env_overrides=env,
+		**kwargs,
+	)
+
+
+def _opr_issue_comments(result: dict) -> list[str]:
+	return [c.get("body", "") for c in result["issues"]["10"]["comments"]]
+
+
+def _opr_dispatches(result: dict) -> list[dict]:
+	return [d for d in result.get("review_dispatches", []) if str(d.get("pr_number")) == str(_OPR_PR_NUM)]
+
+
+def test_open_linked_pr_progressing_skips_without_count():
+	result = _opr_run(_opr_state(), gate="success", updated_hours_ago=1)
+	assert (
+		f"STALL_SKIP issue=10 reason=open_linked_pr pr={_OPR_PR_NUM} phase=ai:awaiting-approval action=auto_approve pr_state=progressing gate=success"
+		in result["stdout"]
+	), result["stdout"][-4000:]
+	assert "reason=open_pr_not_progressing" not in result["stdout"]
+	assert _opr_dispatches(result) == []
+	assert not any("/approved" in body for body in _opr_issue_comments(result))
+	assert result["latest_state"]["waves"][0]["issues"][0]["stall_recovery_count"] == 0
+
+
+def test_open_linked_pr_progress_check_switch_off_keeps_legacy_skip():
+	result = _opr_run(_opr_state(), gate="failure", updated_hours_ago=48,
+		env={"STALL_OPEN_PR_PROGRESS_CHECK_ENABLED": "false"})
+	lines = [line for line in result["stdout"].splitlines() if "reason=open_linked_pr" in line]
+	assert f"STALL_SKIP issue=10 reason=open_linked_pr pr={_OPR_PR_NUM} phase=ai:awaiting-approval action=auto_approve" in lines, result["stdout"][-4000:]
+	assert "pr_state=" not in "\n".join(lines)
+	assert "reason=open_pr_not_progressing" not in result["stdout"]
+	assert _opr_dispatches(result) == []
+	assert result["latest_state"]["waves"][0]["issues"][0]["stall_recovery_count"] == 0
+
+
+def test_open_linked_pr_failing_gate_dispatches_autofix_once_then_counts():
+	first = _opr_run(_opr_state(), gate="failure", updated_hours_ago=1)
+	assert len(_opr_dispatches(first)) == 1, first["stdout"][-4000:]
+	assert (
+		f"STALL_RECOVERY issue=10 reason=open_pr_not_progressing pr={_OPR_PR_NUM} pr_state=failing gate=failure phase=ai:awaiting-approval action=dispatch_autofix"
+		in first["stdout"]
+	)
+	assert _OPR_SHA in (first["latest_state"].get("open_pr_progress_autofix_heads") or {})
+	assert first["latest_state"]["waves"][0]["issues"][0]["stall_recovery_count"] == 1
+	assert not any("/approved" in body for body in _opr_issue_comments(first))
+
+	# Next stall tick, same red head: no second dispatch, the attempt counts.
+	second = _opr_run(_opr_restall(first), gate="failure", updated_hours_ago=1)
+	assert _opr_dispatches(second) == [], second["stdout"][-4000:]
+	assert "pr_state=failing gate=failure" in second["stdout"]
+	assert "action=count" in second["stdout"]
+	assert second["latest_state"]["waves"][0]["issues"][0]["stall_recovery_count"] == 2
+
+
+def test_open_linked_pr_failing_fork_head_counts_without_dispatch():
+	result = _opr_run(_opr_state(), gate="failure", updated_hours_ago=1,
+		pr_extra={"headRepoFullName": "mallory/repo"})
+	assert _opr_dispatches(result) == []
+	assert "reason=open_pr_not_progressing" in result["stdout"]
+	assert "pr_state=failing" in result["stdout"] and "action=count" in result["stdout"]
+	assert result["latest_state"]["waves"][0]["issues"][0]["stall_recovery_count"] == 1
+
+
+def test_open_linked_pr_idle_counts_toward_escalation():
+	result = _opr_run(_opr_state(), gate="success", updated_hours_ago=48)
+	assert f"reason=open_pr_not_progressing pr={_OPR_PR_NUM} pr_state=idle gate=success" in result["stdout"], result["stdout"][-4000:]
+	assert "action=count" in result["stdout"]
+	assert _opr_dispatches(result) == []
+	comments = _opr_issue_comments(result)
+	assert not any("/approved" in body for body in comments)
+	assert not any("/answer" in body for body in comments)
+	assert result["latest_state"]["waves"][0]["issues"][0]["stall_recovery_count"] == 1
+
+
+def test_open_linked_pr_missing_updated_at_keeps_legacy_skip():
+	# D4: no updated_at and no failing gate fails open to the legacy skip.
+	result = _opr_run(_opr_state(), gate=None, updated_hours_ago=None)
+	assert "reason=open_linked_pr" in result["stdout"]
+	assert "pr_state=progressing" in result["stdout"]
+	assert result["latest_state"]["waves"][0]["issues"][0]["stall_recovery_count"] == 0
+
+
+def test_open_linked_pr_check_runs_read_failure_fails_open_with_trace():
+	# A check-runs body without a `check_runs` array fails open to the legacy
+	# skip (gate unknown) but leaves the contractual STALL_OPEN_PR_PROGRESS trace.
+	result = _opr_run(_opr_state(), gate=None, checks={"total_count": 0}, updated_hours_ago=1)
+	assert "pr_state=progressing gate=unknown" in result["stdout"], result["stdout"][-4000:]
+	assert f"STALL_OPEN_PR_PROGRESS issue=10 sha={_OPR_SHA} op=check_runs_read outcome=read_failed gate=unknown" in result["stdout"] + result["stderr"]
+	assert _opr_dispatches(result) == []
+	assert result["latest_state"]["waves"][0]["issues"][0]["stall_recovery_count"] == 0
+
+
+def test_open_linked_pr_binance_822_shape_reaches_escalation():
+	# binance-blessings#822: ai:awaiting-approval, PR #826 on the project
+	# integration branch with a red review/gate and two days without activity.
+	kwargs = {
+		"enable_stall_judge": "false",
+		"enable_stall_human_terminalization": "true",
+		"pr_extra": {"baseRefName": "orchestrator/project-821"},
+	}
+	state = _opr_state()
+	outputs = []
+	result = None
+	for _ in range(3):
+		result = _opr_run(state, gate="failure", updated_hours_ago=48, **kwargs)
+		outputs.append(result["stdout"])
+		if "ai:needs-human" in result["issues"]["10"]["labels"]:
+			break
+		state = _opr_restall(result)
+	assert result is not None
+	assert "ai:needs-human" in result["issues"]["10"]["labels"], outputs[-1][-4000:]
+	assert not any("reason=open_linked_pr" in out for out in outputs)
+	assert "action=dispatch_autofix" in outputs[0]
+
+
+def _opr_judge_bodies(result: dict) -> list[str]:
+	bodies = []
+	for num in ("10", "192"):
+		for comment in result["issues"].get(num, {}).get("comments", []):
+			body = str(comment.get("body", ""))
+			if "Stall Judge" in body:
+				bodies.append(body)
+	return bodies
+
+
+def test_open_linked_pr_stall_judge_context_carries_gate_and_activity():
+	# Issue #10641: with the switch on, the stall judge's linked_pr carries the
+	# head SHA, gate state and last activity of the open PR (binance #822's
+	# unblock verdict wrongly said "no PR diff"); switch off: unchanged.
+	judge = {"action": "escalate_human", "justification": "dead PR", "target_pr": None, "head_ref": None}
+	on = _opr_run(_opr_state(count=2), gate="failure", updated_hours_ago=48, mock_stall_judge_json=judge)
+	on_bodies = _opr_judge_bodies(on)
+	assert on_bodies, on["stdout"][-4000:]
+	assert f'"head_sha":"{_OPR_SHA}"' in on_bodies[-1]
+	assert '"gate_state":"failure"' in on_bodies[-1]
+	assert '"last_activity_at":"' in on_bodies[-1]
+	off = _opr_run(_opr_state(count=2), gate="failure", updated_hours_ago=48, mock_stall_judge_json=judge,
+		env={"STALL_OPEN_PR_PROGRESS_CHECK_ENABLED": "false"})
+	off_bodies = _opr_judge_bodies(off)
+	assert off_bodies, off["stdout"][-4000:]
+	assert '"gate_state"' not in off_bodies[-1]
+	assert '"last_activity_at"' not in off_bodies[-1]
+
+
+def test_open_linked_pr_failing_required_ci_with_green_gate_dispatches_autofix():
+	# Issue #10641 review: a red required check (CI) fails the PR even when
+	# `review / gate` is green; a red check outside the required set does not.
+	checks = {"total_count": 3, "check_runs": [
+		{"id": 3, "name": "review / gate", "status": "completed", "conclusion": "success",
+			"started_at": _opr_iso(5), "completed_at": _opr_iso(4)},
+		{"id": 4, "name": "CI", "status": "completed", "conclusion": "failure",
+			"started_at": _opr_iso(3), "completed_at": _opr_iso(2)},
+		{"id": 5, "name": "Copilot advisory", "status": "completed", "conclusion": "failure",
+			"started_at": _opr_iso(3), "completed_at": _opr_iso(2)},
+	]}
+	result = _opr_run(_opr_state(), gate=None, checks=checks, updated_hours_ago=1)
+	assert len(_opr_dispatches(result)) == 1, result["stdout"][-4000:]
+	assert (
+		f"STALL_RECOVERY issue=10 reason=open_pr_not_progressing pr={_OPR_PR_NUM} pr_state=failing gate=failure phase=ai:awaiting-approval action=dispatch_autofix"
+		in result["stdout"]
+	)
+	assert result["latest_state"]["waves"][0]["issues"][0]["stall_recovery_count"] == 1
+
+
+def test_open_linked_pr_unrequired_red_check_keeps_skip():
+	checks = {"total_count": 2, "check_runs": [
+		{"id": 3, "name": "review / gate", "status": "completed", "conclusion": "success",
+			"started_at": _opr_iso(5), "completed_at": _opr_iso(4)},
+		{"id": 5, "name": "Copilot advisory", "status": "completed", "conclusion": "failure",
+			"started_at": _opr_iso(3), "completed_at": _opr_iso(2)},
+	]}
+	result = _opr_run(_opr_state(), gate=None, checks=checks, updated_hours_ago=1)
+	assert "pr_state=progressing" in result["stdout"], result["stdout"][-4000:]
+	assert _opr_dispatches(result) == []
+	assert result["latest_state"]["waves"][0]["issues"][0]["stall_recovery_count"] == 0
+
+
+def _opr_head_gate_status(login: str, hours_ago: float) -> dict:
+	return {"context": "ai-review/head-gate", "state": "success", "created_at": _opr_iso(hours_ago), "id": 7,
+		"url": f"https://api.github.com/repos/o/r/statuses/{_OPR_SHA}", "creator": {"login": login}}
+
+
+def test_open_linked_pr_failed_gate_superseded_by_trusted_head_gate_keeps_skip():
+	# #9212: a re-dispatched review's gate attaches to main, so a newer
+	# pipeline-posted ai-review/head-gate success on the head supersedes the
+	# head's failed `review / gate`; no dispatch and no counted attempt.
+	result = _opr_run(_opr_state(), gate="failure", updated_hours_ago=1,
+		statuses=[_opr_head_gate_status("github-actions[bot]", 10)])
+	assert "pr_state=progressing" in result["stdout"], result["stdout"][-4000:]
+	assert "reason=open_pr_not_progressing" not in result["stdout"]
+	assert _opr_dispatches(result) == []
+	assert result["latest_state"]["waves"][0]["issues"][0]["stall_recovery_count"] == 0
+
+
+def test_open_linked_pr_failed_gate_untrusted_head_gate_status_still_fails():
+	result = _opr_run(_opr_state(), gate="failure", updated_hours_ago=1,
+		statuses=[_opr_head_gate_status("mallory", 10)])
+	assert "pr_state=failing gate=failure" in result["stdout"], result["stdout"][-4000:]
+	assert len(_opr_dispatches(result)) == 1
+	assert result["latest_state"]["waves"][0]["issues"][0]["stall_recovery_count"] == 1
 
 
 if __name__ == "__main__":

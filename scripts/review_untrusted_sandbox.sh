@@ -584,8 +584,9 @@ esac
 if [ "${engine}" = chatgpt ] && { [ "${claude_role}" != PANEL_REVIEWER ] || [ "${claude_access}" != read ]; }; then
 	exit 2
 fi
-# The interim judge has no Claude engine role; it runs sandboxed OpenCode only.
-if [ "${claude_role}" = JUDGE_INTERIM ] && [ "${engine}" != codex ]; then
+# The interim judge runs on codex (OpenCode) or Claude, read-only (the arm
+# above refuses write access); never on the ChatGPT account slot (#10699).
+if [ "${claude_role}" = JUDGE_INTERIM ] && [ "${engine}" = chatgpt ]; then
 	exit 2
 fi
 
@@ -768,8 +769,10 @@ if [ "${engine}" = claude ]; then
 		review_relay_args+=(--allow-web-search)
 	fi
 	_ai_engine_py "${settings_args[@]}" || { ai_engine_fallback "${claude_role}" policy_unavailable; exit "${AI_ENGINE_FALLBACK_EXIT}"; }
-	mapfile -t claude_accounts < <(ai_engine_accounts)
-	[ "${#claude_accounts[@]}" -gt 0 ] || { ai_engine_fallback "${claude_role}" "$(ai_engine_no_account_reason)"; exit "${AI_ENGINE_FALLBACK_EXIT}"; }
+	# The role's capacity tier (claude_engine.py ROLE_TIERS) picks its accounts.
+	claude_tier="$(ai_engine_role_tier "${claude_role}")"
+	mapfile -t claude_accounts < <(ai_engine_accounts "${claude_tier}")
+	[ "${#claude_accounts[@]}" -gt 0 ] || { ai_engine_tier_fallback "${claude_role}" "${claude_tier}" "$(ai_engine_no_account_reason "${claude_tier}")"; exit "${AI_ENGINE_FALLBACK_EXIT}"; }
 	claude_home="${root}/home"
 	claude_tools='Read,Grep,Glob,Bash,Edit,Write'
 	claude_permissions=bypassPermissions
@@ -913,7 +916,21 @@ if [ "${engine}" = claude ]; then
 	done
 	if [ "${rc}" -eq "${_AI_ENGINE_EXIT_FALLBACK}" ]; then
 		# Every account at its usage limit is the capacity reason (D1).
-		if [ "${all_usage_limit}" = true ]; then
+		# A standard or utility list used up while the core list still has an
+		# account outside it: only that tier is out of capacity, so no wait
+		# record opens the pool-wide tracker (as claude_run in ai_engine.sh).
+		claude_core_outside=false
+		if [ "${all_usage_limit}" = true ] && [ "${claude_tier}" != core ]; then
+			while IFS= read -r claude_core_name; do
+				case " ${claude_accounts[*]} " in
+					*" ${claude_core_name} "*) ;;
+					*) claude_core_outside=true ;;
+				esac
+			done < <(ai_engine_accounts core 2>/dev/null)
+		fi
+		if [ "${all_usage_limit}" = true ] && [ "${claude_core_outside}" = true ]; then
+			CLAUDE_POOL_CAPACITY_WAIT_ENABLED=false ai_engine_fallback "${claude_role}" all_usage_limit
+		elif [ "${all_usage_limit}" = true ]; then
 			ai_engine_fallback "${claude_role}" all_usage_limit
 		else
 			ai_engine_fallback "${claude_role}" all_accounts_failed

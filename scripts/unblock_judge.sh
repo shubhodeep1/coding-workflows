@@ -59,6 +59,13 @@
 # UNBLOCK_INSTRUCTION_SANDBOX_CHECK_ENABLED (default true; any value other than
 # `false` keeps it on: verdict instructions that need network or remote access
 # are refused and the model is asked once more, op=instruction_sandbox_check),
+# UNBLOCK_PR_HEAD_CAP_CHECK_ENABLED (default true; only `false` turns it off,
+# issue #10754: for a PR item whose current head carries a trusted
+# non-retryable review failure-cap marker, `retry_budget` is refused with
+# head_capped_non_retryable:<reason> and the model is asked once more,
+# op=head_cap_check; with the sandbox check on, a PR retry_budget whose
+# instructions name a path the review editor never admits is refused with
+# review_editor_path_excluded:<path>; reads only the comments already fetched),
 # MOCK_UNBLOCK_JUDGE_JSON (tests only: used instead of the model),
 # MOCK_UNBLOCK_JUDGE_JSON_REASK (tests only, default empty: the model's answer
 # to the sandbox re-ask when set),
@@ -195,6 +202,9 @@
 #      UNBLOCK_JUDGE item= kind= stop= op=hold hold=placeholder_retired ref= outcome=skip reason=close_failed|outcome=warn reason=comment_failed
 #      UNBLOCK_JUDGE item= op=reissue outcome=superseded pr= head=
 #      UNBLOCK_JUDGE item= kind= stop= fingerprint= op=instruction_sandbox_check outcome=reasked|refused_after_reask reason=
+#      UNBLOCK_JUDGE item= kind=pr stop= op=head_cap_check outcome=capped|none|unavailable reason= non_retryable=
+#      UNBLOCK_JUDGE item= kind= stop= fingerprint= op=head_cap_check outcome=reasked|refused_after_reask|held_on_capped_head reason=head_capped_non_retryable cap=
+#      UNBLOCK_JUDGE item= kind= stop= fingerprint= op=instruction_sandbox_check outcome=reasked|refused_after_reask reason=review_editor_path_excluded path=
 #      UNBLOCK_JUDGE item= op=ci_owner outcome= reason=|pr=
 #      UNBLOCK_JUDGE item= op=heal_already_fixed outcome=closed|judge|skip sibling= pr= status=|reason=
 #      UNBLOCK_JUDGE item= kind= stop= fixup= op=nothing_to_implement outcome=closed|skip reason=comment_failed|label_failed|close_failed
@@ -221,6 +231,8 @@ NEEDS_HUMAN_DIGEST_ENABLED="${NEEDS_HUMAN_DIGEST_ENABLED:-true}"
 # #10383: see the header; unblock_actions.py reads the same variable.
 UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED="${UNBLOCK_FIXUP_HEAD_ROUTING_ENABLED:-true}"
 UNBLOCK_INSTRUCTION_SANDBOX_CHECK_ENABLED="${UNBLOCK_INSTRUCTION_SANDBOX_CHECK_ENABLED:-true}"
+# Issue #10754: refuse a no-op retry_budget on a capped PR head (see above).
+UNBLOCK_PR_HEAD_CAP_CHECK_ENABLED="${UNBLOCK_PR_HEAD_CAP_CHECK_ENABLED:-true}"
 # Spliced into the re-ask prompt, so it is never taken from the environment.
 UNBLOCK_JUDGE_REASK_NOTE=""
 # Set by unblock_ask_model when the model gave no answer; never from the environment.
@@ -1641,19 +1653,27 @@ unblock_project_terminal_recheck()
 # report auth drops it.
 UNBLOCK_HEAL_SKIP_REASON=""
 UNBLOCK_HEAL_UNAUTHENTICATED=""
+# Set only for a failure the caller's page must name (#10642: identity_unavailable).
+UNBLOCK_HEAL_FAIL_REASON=""
 unblock_send_heal_report()
 {
-	local ops_file="$1" idx="$2" issue label sendable heal_py issue_json runs_json payload identity dispatch identity_status wrapper_sha="" run_url="" detail
+	local ops_file="$1" idx="$2" issue label sendable heal_kind heal_label_shown heal_kind_suffix="" heal_change_file="" heal_py issue_json runs_json payload identity dispatch identity_status wrapper_sha="" run_url="" detail
 	local -a wrap_args=()
 	UNBLOCK_HEAL_SKIP_REASON=""
 	UNBLOCK_HEAL_UNAUTHENTICATED=""
+	UNBLOCK_HEAL_FAIL_REASON=""
 	issue="$(jq -r ".ops[${idx}].issue // empty" "${ops_file}" 2>/dev/null)"
 	label="$(jq -r ".ops[${idx}].label // empty" "${ops_file}" 2>/dev/null)"
 	sendable="$(jq -r ".ops[${idx}].sendable // false" "${ops_file}" 2>/dev/null)"
+	# #10642: `unblock_harness` is the label-less kind the planner sends for an
+	# item with no label the heal intake accepts; any other kind is refused.
+	heal_kind="$(jq -r ".ops[${idx}].kind // \"issue\"" "${ops_file}" 2>/dev/null)"
+	[ -n "${heal_kind}" ] || heal_kind="issue"
+	heal_label_shown="$(printf '%s' "${label}" | tr -cd 'A-Za-z0-9:._-' | cut -c1-80 | grep . || echo none)"
 	heal_py="${SUPPORT_DIR}/scripts/workflow_failure_heal.py"
 	# no_accepted_label first: the planner already pages for it, so a second
 	# skip reason must not add another WARNING after the ops.
-	if [ "${sendable}" != "true" ] || [ -z "${label}" ]; then
+	if [ "${sendable}" != "true" ] || { [ "${heal_kind}" = "issue" ] && [ -z "${label}" ]; }; then
 		UNBLOCK_HEAL_SKIP_REASON="no_accepted_label"
 	elif [ "$(printf '%s' "${WORKFLOW_HEAL_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" = "false" ]; then
 		UNBLOCK_HEAL_SKIP_REASON="workflow_heal_disabled"
@@ -1663,6 +1683,13 @@ unblock_send_heal_report()
 		UNBLOCK_HEAL_SKIP_REASON="helper_missing"
 	elif ! [[ "${issue}" =~ ^[1-9][0-9]*$ ]]; then
 		UNBLOCK_HEAL_SKIP_REASON="invalid_issue"
+	elif [ "${heal_kind}" = "unblock_harness" ]; then
+		# The intake keys this kind on the harness change text, so it must be there.
+		if [ -z "$(jq -r ".ops[${idx}].harness_change // empty" "${ops_file}" 2>/dev/null | tr -d '[:space:]')" ]; then
+			UNBLOCK_HEAL_SKIP_REASON="invalid_kind"
+		fi
+	elif [ "${heal_kind}" != "issue" ]; then
+		UNBLOCK_HEAL_SKIP_REASON="invalid_kind"
 	else
 		# The labels the heal intake accepts (workflow_failure_heal.HUMAN_NEEDED_LABELS).
 		case "${label}" in
@@ -1671,15 +1698,18 @@ unblock_send_heal_report()
 		esac
 	fi
 	if [ -n "${UNBLOCK_HEAL_SKIP_REASON}" ]; then
-		unblock_log "item=${ITEM} op=heal_report issue=$(printf '%s' "${issue}" | tr -cd '0-9' | cut -c1-20 | grep . || echo none) label=$(printf '%s' "${label}" | tr -cd 'A-Za-z0-9:._-' | cut -c1-80 | grep . || echo none) outcome=skip reason=${UNBLOCK_HEAL_SKIP_REASON}"
+		unblock_log "item=${ITEM} op=heal_report issue=$(printf '%s' "${issue}" | tr -cd '0-9' | cut -c1-20 | grep . || echo none) label=${heal_label_shown} outcome=skip reason=${UNBLOCK_HEAL_SKIP_REASON}"
 		return 2
+	fi
+	if [ "${heal_kind}" = "unblock_harness" ]; then
+		heal_kind_suffix=" kind=unblock_harness"
 	fi
 	issue_json="${RUNTIME_DIR}/item.json"
 	if [ "${issue}" != "${ITEM}" ]; then
 		issue_json="${RUNTIME_DIR}/heal_issue.json"
 		if ! gh api "repos/${REPOSITORY}/issues/${issue}" > "${issue_json}" 2>/dev/null \
 			|| ! jq -e '.number' "${issue_json}" >/dev/null 2>&1; then
-			unblock_log "item=${ITEM} op=heal_report issue=${issue} label=${label} outcome=failed reason=issue_read_failed"
+			unblock_log "item=${ITEM} op=heal_report issue=${issue} label=${heal_label_shown} outcome=failed reason=issue_read_failed"
 			return 1
 		fi
 	fi
@@ -1688,7 +1718,7 @@ unblock_send_heal_report()
 	# reporter of issue-kind reports, so the report would be dropped unfiled.
 	if jq -e '.pull_request' "${issue_json}" >/dev/null 2>&1; then
 		UNBLOCK_HEAL_SKIP_REASON="pull_request_item"
-		unblock_log "item=${ITEM} op=heal_report issue=${issue} label=${label} outcome=skip reason=${UNBLOCK_HEAL_SKIP_REASON}"
+		unblock_log "item=${ITEM} op=heal_report issue=${issue} label=${heal_label_shown} outcome=skip reason=${UNBLOCK_HEAL_SKIP_REASON}"
 		return 2
 	fi
 	# API hygiene (CLAUDE.md §15): the judge's other run reads
@@ -1699,7 +1729,7 @@ unblock_send_heal_report()
 	runs_json="${RUNTIME_DIR}/heal_runs.json"
 	if ! gh api --method GET "repos/${REPOSITORY}/actions/runs" -F per_page=100 > "${runs_json}" 2>/dev/null \
 		|| ! jq -e 'type == "object"' "${runs_json}" >/dev/null 2>&1; then
-		unblock_log "item=${ITEM} op=heal_report issue=${issue} label=${label} runs=unavailable"
+		unblock_log "item=${ITEM} op=heal_report issue=${issue} label=${heal_label_shown} runs=unavailable"
 		printf '{"workflow_runs":[]}' > "${runs_json}"
 	fi
 	# Release pin: consumer wrappers carry `uses: shubhodeep1/coding-workflows/...@<sha> # stable`.
@@ -1715,19 +1745,30 @@ unblock_send_heal_report()
 	payload="${RUNTIME_DIR}/heal_payload.json"
 	identity="${RUNTIME_DIR}/heal_identity.jwt"
 	dispatch="${RUNTIME_DIR}/heal_dispatch.json"
-	# An interrupted run must not leave the OIDC token or the dispatch body behind.
-	trap 'rm -f "${RUNTIME_DIR}/heal_identity.jwt" "${RUNTIME_DIR}/heal_dispatch.json"' EXIT
-	if ! unblock_py "${heal_py}" build-issue-payload --repo "${REPOSITORY}" --kind issue --label "${label}" \
+	# An interrupted run must not leave the OIDC token, the dispatch body or
+	# the verdict's harness change text (#10642) behind.
+	trap 'rm -f "${RUNTIME_DIR}/heal_identity.jwt" "${RUNTIME_DIR}/heal_dispatch.json" "${RUNTIME_DIR}/heal_harness_change.txt"' EXIT
+	local -a heal_kind_args=(--kind issue --label "${label}")
+	if [ "${heal_kind}" = "unblock_harness" ]; then
+		# Model text from the verdict: a file path is passed, never the text itself.
+		heal_change_file="${RUNTIME_DIR}/heal_harness_change.txt"
+		jq -r ".ops[${idx}].harness_change // empty" "${ops_file}" > "${heal_change_file}" 2>/dev/null || : > "${heal_change_file}"
+		heal_kind_args=(--kind unblock_harness --harness-change-file "${heal_change_file}")
+	fi
+	if ! unblock_py "${heal_py}" build-issue-payload --repo "${REPOSITORY}" "${heal_kind_args[@]}" \
 		--issue-json "${issue_json}" --comments-json "${RUNTIME_DIR}/item_comments.json" --runs-json "${runs_json}" \
 		--wrapper-sha "${wrapper_sha}" --reporter-run-url "${run_url}" --pipeline-login "${UNBLOCK_LOGIN:-}" \
 		> "${payload}" 2>/dev/null; then
-		unblock_log "item=${ITEM} op=heal_report issue=${issue} label=${label} outcome=failed reason=build_failed"
+		[ -z "${heal_change_file}" ] || rm -f "${heal_change_file}"
+		unblock_log "item=${ITEM} op=heal_report issue=${issue} label=${heal_label_shown} outcome=failed reason=build_failed"
 		return 1
 	fi
+	# The text is in the payload now; a later op must not read a stale copy.
+	[ -z "${heal_change_file}" ] || rm -f "${heal_change_file}"
 	# The intake skips a report that names no run without filing anything
 	# (#7424), so a run-less report counts as failed: no hold, and a WARNING.
 	if ! jq -e '((.run_refs // []) | length) > 0' "${payload}" >/dev/null 2>&1; then
-		unblock_log "item=${ITEM} op=heal_report issue=${issue} label=${label} outcome=failed reason=runs_unavailable"
+		unblock_log "item=${ITEM} op=heal_report issue=${issue} label=${heal_label_shown} outcome=failed reason=runs_unavailable"
 		return 1
 	fi
 	# The reporter's own pre-dispatch check (workflow_failure_heal_report.sh):
@@ -1735,23 +1776,30 @@ unblock_send_heal_report()
 	detail="$(unblock_py "${heal_py}" skip-reason --payload-json "${payload}" --self-repo "${REPOSITORY}" 2>/dev/null | head -1 | tr -cd 'a-z_' || true)"
 	if [ -n "${detail}" ]; then
 		UNBLOCK_HEAL_SKIP_REASON="${detail}"
-		unblock_log "item=${ITEM} op=heal_report issue=${issue} label=${label} outcome=skip reason=${UNBLOCK_HEAL_SKIP_REASON}"
+		unblock_log "item=${ITEM} op=heal_report issue=${issue} label=${heal_label_shown} outcome=skip reason=${UNBLOCK_HEAL_SKIP_REASON}"
 		return 2
 	fi
 	rm -f "${identity}" "${dispatch}"
 	identity_status="$(unblock_py "${heal_py}" request-report-identity --out "${identity}" 2>/dev/null || echo "identity=absent reason=helper_failed")"
 	identity_status="$(printf '%s' "${identity_status}" | head -1 | tr -cd 'A-Za-z0-9_=. -')"
-	unblock_log "item=${ITEM} op=heal_report issue=${issue} label=${label} ${identity_status:-identity=absent reason=unknown}"
+	unblock_log "item=${ITEM} op=heal_report issue=${issue} label=${heal_label_shown} ${identity_status:-identity=absent reason=unknown}"
 	wrap_args=(--payload-json "${payload}")
 	if [ -s "${identity}" ]; then
 		wrap_args+=(--report-identity-file "${identity}")
+	elif [ "${heal_kind}" = "unblock_harness" ]; then
+		# The intake files an unblock_harness report only with a verified
+		# identity (#10642): without one it would be dropped, so page instead.
+		rm -f "${identity}" "${dispatch}"
+		UNBLOCK_HEAL_FAIL_REASON="identity_unavailable"
+		unblock_log "item=${ITEM} op=heal_report issue=${issue} label=${heal_label_shown} outcome=failed reason=identity_unavailable kind=unblock_harness"
+		return 1
 	else
 		UNBLOCK_HEAL_UNAUTHENTICATED="true"
 	fi
 	# The dispatch body embeds the OIDC token: keep it owner-only until removed.
 	if ! ( umask 077; unblock_py "${heal_py}" wrap-dispatch "${wrap_args[@]}" > "${dispatch}" 2>/dev/null ); then
 		rm -f "${identity}" "${dispatch}"
-		unblock_log "item=${ITEM} op=heal_report issue=${issue} label=${label} outcome=failed reason=wrap_failed"
+		unblock_log "item=${ITEM} op=heal_report issue=${issue} label=${heal_label_shown} outcome=failed reason=wrap_failed"
 		return 1
 	fi
 	# One attempt: a repository_dispatch is a create, so it is never retried.
@@ -1759,11 +1807,11 @@ unblock_send_heal_report()
 		detail="$(head -c 200 "${RUNTIME_DIR}/heal_dispatch_error.txt" 2>/dev/null | tr '\n' ' ' | tr -cd '\040-\176' \
 			| sed -E 's/gh[pousr]_[A-Za-z0-9_]{10,}/[redacted]/g; s/github_pat_[A-Za-z0-9_]{10,}/[redacted]/g; s/eyJ[A-Za-z0-9_-]{10,}(\.[A-Za-z0-9_-]*){0,2}/[redacted]/g')"
 		rm -f "${identity}" "${dispatch}" "${RUNTIME_DIR}/heal_dispatch_error.txt"
-		unblock_log "item=${ITEM} op=heal_report issue=${issue} label=${label} outcome=failed reason=dispatch_failed detail=${detail}"
+		unblock_log "item=${ITEM} op=heal_report issue=${issue} label=${heal_label_shown} outcome=failed reason=dispatch_failed detail=${detail}"
 		return 1
 	fi
 	rm -f "${identity}" "${dispatch}" "${RUNTIME_DIR}/heal_dispatch_error.txt"
-	unblock_log "item=${ITEM} op=heal_report issue=${issue} label=${label} outcome=sent"
+	unblock_log "item=${ITEM} op=heal_report issue=${issue} label=${heal_label_shown} outcome=sent${heal_kind_suffix}"
 	return 0
 }
 
@@ -1799,7 +1847,7 @@ unblock_log_target_repo_guard()
 # must not close an item, and a failed close must not add the terminal label.
 unblock_run_ops()
 {
-	local ops_file="$1" project_failed_guard="${2:-false}" count idx op issue number created body label close_failed="false" close_succeeded="false" ops_failed="false" unblock_removed_guard="" heal_sent="false" heal_skip_reason="" heal_rc=0 heal_planned="false" heal_warned="false" heal_unauth="false" own_pr_comment_failed="false"
+	local ops_file="$1" project_failed_guard="${2:-false}" count idx op issue number created body label close_failed="false" close_succeeded="false" ops_failed="false" unblock_removed_guard="" heal_sent="false" heal_skip_reason="" heal_fail_reason="" heal_rc=0 heal_planned="false" heal_warned="false" heal_unauth="false" own_pr_comment_failed="false"
 	count="$(jq '.ops | length' "${ops_file}" 2>/dev/null || echo 0)"
 	for ((idx = 0; idx < count; idx++)); do
 		op="$(jq -r ".ops[${idx}].op" "${ops_file}")"
@@ -1928,14 +1976,31 @@ unblock_run_ops()
 			edit_files_touched)
 				jq -r '.body // ""' "${RUNTIME_DIR}/item.json" > "${RUNTIME_DIR}/item_body.txt"
 				jq -c ".ops[${idx}].paths" "${ops_file}" > "${RUNTIME_DIR}/override_paths.json"
-				if unblock_py - "${RUNTIME_DIR}/item_body.txt" "${RUNTIME_DIR}/override_paths.json" > "${RUNTIME_DIR}/item_body_new.txt" <<'PY'
+				if unblock_py - "${RUNTIME_DIR}/item_body.txt" "${RUNTIME_DIR}/override_paths.json" "${SUPPORT_DIR}/scripts" > "${RUNTIME_DIR}/item_body_new.txt" <<'PY'
 import json, sys
 body = open(sys.argv[1], encoding="utf-8").read().rstrip("\n")
 paths = json.load(open(sys.argv[2], encoding="utf-8"))
 lines = body.split("\n")
-for idx, raw in enumerate(lines):
-	if raw.strip() not in ("files_touched:", "- files_touched:"):
-		continue
+# Issue #10689: edit the block extract_files_touched reads (fenced keys are
+# skipped; the first block after the unfenced plan-grant marker wins). Without
+# the guard module, fall back to the unmasked scan.
+try:
+	sys.path.insert(0, sys.argv[3])
+	from files_touched_scope_guard import _files_touched_fence_mask
+	fenced = _files_touched_fence_mask(lines)
+except Exception as exc:
+	# Fail open, but say so: a fenced example key may then be the one edited.
+	sys.stderr.write(f"warning: edit_files_touched fence mask unavailable ({type(exc).__name__}); falling back to the unmasked scan (#10689)\n")
+	fenced = [False] * len(lines)
+starts = [0]
+for marker_idx, marker_line in enumerate(lines):
+	if not fenced[marker_idx] and marker_line.strip() == "<!-- ai:pipeline-plan-grant:v1 -->":
+		starts = [marker_idx + 1, 0]
+		break
+key_indexes = [idx for start in starts for idx in range(start, len(lines))
+	if not fenced[idx] and lines[idx].strip() in ("files_touched:", "- files_touched:")]
+for idx in key_indexes[:1]:
+	raw = lines[idx]
 	base = len(raw) - len(raw.lstrip(" "))
 	end = idx + 1
 	indent = base + 2
@@ -2066,6 +2131,7 @@ PY
 					heal_skip_reason="${UNBLOCK_HEAL_SKIP_REASON}"
 				else
 					ops_failed="true"
+					heal_fail_reason="${UNBLOCK_HEAL_FAIL_REASON}"
 				fi
 				;;
 			hold_request)
@@ -2118,6 +2184,9 @@ PY
 						heal_warned="true"
 						if [ "${heal_sent}" = "true" ]; then
 							unblock_tg "WARNING" "Unblock judge sent the harness heal report for #${ITEM}, but a later write (such as the project hold request) failed; the item stays blocked (${REPOSITORY})."
+						elif [ "${heal_fail_reason}" = "identity_unavailable" ]; then
+							# #10642: nothing was written; the OIDC report identity is missing.
+							unblock_tg "WARNING" "Unblock judge could not send the harness heal report for #${ITEM}; no OIDC report identity was available (identity_unavailable), so check the workflow's id-token permission; the item stays blocked (${REPOSITORY})."
 						else
 							unblock_tg "WARNING" "Unblock judge could not send the harness heal report for #${ITEM}; a write failed and the item stays blocked (${REPOSITORY})."
 						fi
@@ -2156,6 +2225,9 @@ PY
 			unblock_tg "WARNING" "Unblock judge found a harness-owned part in #${ITEM}, but WORKFLOW_HEAL_ENABLED=false, so no heal report was sent; a person must file the harness change (${REPOSITORY})."
 		elif [ -n "${heal_skip_reason}" ]; then
 			unblock_tg "WARNING" "Unblock judge found a harness-owned part in #${ITEM}, but no heal report was sent (${heal_skip_reason}); a person must file the harness change (${REPOSITORY})."
+		elif [ "${heal_fail_reason}" = "identity_unavailable" ]; then
+			# #10642: same page as the harness-only route; the OIDC report identity is missing.
+			unblock_tg "WARNING" "Unblock judge could not send the harness heal report for #${ITEM}; no OIDC report identity was available (identity_unavailable), so check the workflow's id-token permission (${REPOSITORY})."
 		else
 			unblock_tg "WARNING" "Unblock judge could not send the harness heal report for #${ITEM}; a person must file the harness change (${REPOSITORY})."
 		fi
@@ -2212,8 +2284,9 @@ PY
 
 # unblock_linked_open_pr (issue #10149, re-implementation of #9546): for an
 # issue item, find its open pull request on this repository's own
-# ai/issue-<n> branch and write {number, head_ref, head_sha, base_ref} to
-# linked_pr.json ({} when there is none, the read fails, or the switch
+# ai/issue-<n> branch and write {number, head_ref, head_sha, base_ref,
+# updated_at, gate_state} (the last two: issue #10641; gate_state is the
+# head's required-check state) to linked_pr.json ({} when there is none, the read fails, or the switch
 # UNBLOCK_JUDGE_LINKED_PR_ENABLED is false). The judge then sees the work in
 # progress instead of re-implementing it from the default branch.
 # GitHub API audit (CLAUDE.md §14): the only other `pulls?head=` reads here
@@ -2244,9 +2317,89 @@ unblock_linked_open_pr()
 		| {number: .number,
 			head_ref: ((.head.ref // "") | tostring | gsub("[^A-Za-z0-9._/-]"; "") | .[0:100]),
 			head_sha: ((.head.sha // "") | tostring | gsub("[^0-9a-f]"; "") | .[0:40]),
-			base_ref: ((.base.ref // "") | tostring | gsub("[^A-Za-z0-9._/-]"; "") | .[0:100])}' <<< "${pulls_json}" 2>/dev/null || true)"
+			base_ref: ((.base.ref // "") | tostring | gsub("[^A-Za-z0-9._/-]"; "") | .[0:100]),
+			updated_at: ((.updated_at // "") | tostring | gsub("[^0-9A-Za-z:.+-]"; "") | .[0:40] | if . == "" then null else . end)}' <<< "${pulls_json}" 2>/dev/null || true)"
 	if [ -n "${found}" ]; then
 		number="$(jq -r '.number // "" | tostring' <<< "${found}" 2>/dev/null || true)"
+	fi
+	# Issue #10641: the head's required-check state, so the judge sees a red PR
+	# instead of ruling "no PR diff". Same classification as
+	# _stall_open_pr_progress_state in orchestrate_poll_process.sh: the names in
+	# ORCH_FINAL_MERGE_REQUIRED_CHECKS (default CI, lint, ..., "*" = every
+	# check, "" = none) plus the `review / gate` check-run always (see
+	# scripts/pr_checks_lib.sh; no `review/gate` commit status exists); per
+	# name the newest run (highest id, then started_at): failure -> failure,
+	# timed_out/action_required/startup_failure -> error, success/neutral/
+	# skipped -> success, not completed -> pending, else unknown; the worst
+	# wins, and no required check-run at all is absent. A failed `review / gate`
+	# that is the only red check is dropped when a newer `ai-review/head-gate`
+	# success by UNBLOCK_LOGIN supersedes it (#9212). §14 audit: the pulls list
+	# above carries no check data; one unfiltered check-runs read
+	# (filter=latest, one page of 100), only when a PR was found with a 40-hex
+	# head SHA, plus one statuses read only on the lone-failed-gate path. A
+	# failed read or a body without a check_runs array gives "unknown" (fail
+	# open) and is logged as op=linked_pr_gate outcome=read_failed.
+	if [[ "${number}" =~ ^[1-9][0-9]*$ ]]; then
+		local head_sha_gate="" checks_json="" gate_state="unknown" gate_read="skipped" gate_runs="null" gate_statuses="" gate_done=""
+		head_sha_gate="$(jq -r '.head_sha // ""' <<< "${found}" 2>/dev/null || true)"
+		if [[ "${head_sha_gate}" =~ ^[0-9a-f]{40}$ ]]; then
+			gate_read="read_failed"
+			if checks_json="$(gh api -X GET "repos/${REPOSITORY}/commits/${head_sha_gate}/check-runs" -f filter=latest -f per_page=100 2>/dev/null)" \
+				&& jq -e 'type == "object" and ((.check_runs // null) | type) == "array"' <<< "${checks_json}" >/dev/null 2>&1; then
+				gate_read="ok"
+				gate_runs="$(jq -c --arg req "${ORCH_FINAL_MERGE_REQUIRED_CHECKS-${ORCH_FINAL_MERGE_REQUIRED_CHECKS_DEFAULT:-CI,lint,Integration PR readiness check,Lint plan-archival completeness,Lint PR body for auto-close keywords against orchestrator-tracking issues,pr-body-lint,review / gate}}" '
+					def st: if ((.status // "") | tostring) != "completed" then "pending"
+						else ((.conclusion // "") | tostring) as $c
+						| if $c == "success" or $c == "neutral" or $c == "skipped" then "success"
+							elif $c == "failure" then "failure"
+							elif $c == "timed_out" or $c == "action_required" or $c == "startup_failure" then "error"
+							else "unknown" end
+						end;
+					($req | gsub("^\\s+|\\s+$"; "")) as $mode
+					| ($req | split(",") | map(gsub("^\\s+|\\s+$"; "")) | map(select(length > 0))) as $names
+					| [.check_runs[]
+						| select(type == "object" and ((.name // null) | type) == "string")
+						| select(.name as $n | $n == "review / gate" or $mode == "*" or any($names[]; . == $n))]
+					| group_by(.name)
+					| map(max_by([(.id // 0), (.started_at // "")]) | {name: .name, state: st, completed_at: ((.completed_at // "") | tostring)})' <<< "${checks_json}" 2>/dev/null || echo "null")"
+				[ -n "${gate_runs}" ] || gate_runs="null"
+				if jq -e 'type == "array"
+					and any(.[]; .name == "review / gate" and (.state == "failure" or .state == "error"))
+					and (any(.[]; .name != "review / gate" and (.state == "failure" or .state == "error")) | not)' <<< "${gate_runs}" >/dev/null 2>&1; then
+					gate_done="$(jq -r '[.[] | select(.name == "review / gate")][0].completed_at // ""' <<< "${gate_runs}" 2>/dev/null || true)"
+					if [ -n "${UNBLOCK_LOGIN:-}" ] && [ -n "${gate_done}" ] \
+						&& gate_statuses="$(gh api -X GET "repos/${REPOSITORY}/commits/${head_sha_gate}/statuses" -f per_page=100 2>/dev/null)" \
+						&& jq -e --arg sha "${head_sha_gate}" --arg login "${UNBLOCK_LOGIN}" --arg failed_at "${gate_done}" '
+							type == "array"
+							and ([.[] | select(type == "object" and .context == "ai-review/head-gate")] as $s
+								| ($s | length) > 0
+								and (($s | max_by([(.created_at // ""), (.id // 0)])) as $st
+									| $st.state == "success"
+									and ((($st.url // "") | tostring) | endswith("/statuses/" + $sha))
+									and ((($st.creator.login? // "") | tostring) == $login)
+									and ((try ([($st.created_at | fromdateiso8601), ($failed_at | fromdateiso8601)]) catch null) as $ts
+										| $ts != null and $ts[0] > $ts[1])))' <<< "${gate_statuses}" >/dev/null 2>&1; then
+						gate_runs="$(jq -c 'map(if .name == "review / gate" then .state = "success" else . end)' <<< "${gate_runs}" 2>/dev/null || printf '%s' "${gate_runs}")"
+					fi
+				fi
+				gate_state="$(jq -r '
+					if type != "array" then "unknown"
+					elif length == 0 then "absent"
+					else [.[].state] as $s
+						| if any($s[]; . == "failure") then "failure"
+							elif any($s[]; . == "error") then "error"
+							elif any($s[]; . == "pending") then "pending"
+							elif all($s[]; . == "success") then "success"
+							else "unknown" end
+					end' <<< "${gate_runs}" 2>/dev/null || echo "unknown")"
+			fi
+		fi
+		case "${gate_state}" in
+			failure|error|pending|success|absent|unknown) ;;
+			*) gate_state="unknown" ;;
+		esac
+		found="$(jq -c --arg gate "${gate_state}" '. + {gate_state: $gate}' <<< "${found}" 2>/dev/null || printf '%s' "${found}")"
+		unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} op=linked_pr_gate outcome=${gate_read} pr=${number} gate=${gate_state}"
 	fi
 	if [[ "${number}" =~ ^[1-9][0-9]*$ ]] && jq -e '(.number | type) == "number"' <<< "${found}" >/dev/null 2>&1; then
 		printf '%s\n' "${found}" > "${out}"
@@ -3584,6 +3737,25 @@ ${unblock_marker_entry}" >/dev/null 2>&1; then
 	else
 		unblock_ask_model || return 0
 	fi
+	# Issue #10754: a PR head with a trusted non-retryable review failure cap
+	# makes the review gate skip every review on it, so retry_budget would be
+	# a silent no-op. head-cap reads only the comments fetched above (no API
+	# call); any failure writes {} and validation runs as before (fail open).
+	local head_cap_reason="" head_cap_non_retryable="false" head_cap_outcome=""
+	echo '{}' > "${RUNTIME_DIR}/pr_head.json"
+	if [ "${ITEM_KIND}" = "pr" ] && [ "${UNBLOCK_PR_HEAD_CAP_CHECK_ENABLED}" != "false" ] && [[ "${head_sha:-}" =~ ^[0-9a-f]{40}$ ]]; then
+		if unblock_py "${SUPPORT_DIR}/scripts/unblock_ledger.py" head-cap --item "${ITEM}" --head-sha "${head_sha}" \
+			--comments-file "${RUNTIME_DIR}/item_comments.json" --trusted-login "${UNBLOCK_LOGIN}" > "${RUNTIME_DIR}/pr_head.json" 2>/dev/null \
+			&& jq -e 'type == "object" and (.status == "capped" or .status == "none")' "${RUNTIME_DIR}/pr_head.json" >/dev/null 2>&1; then
+			head_cap_outcome="$(jq -r '.status' "${RUNTIME_DIR}/pr_head.json")"
+			head_cap_reason="$(jq -r '.reason // ""' "${RUNTIME_DIR}/pr_head.json" | tr -cd 'a-z0-9_' | cut -c1-80)"
+			[ "$(jq -r '.non_retryable == true' "${RUNTIME_DIR}/pr_head.json")" = "true" ] && head_cap_non_retryable="true"
+		else
+			echo '{}' > "${RUNTIME_DIR}/pr_head.json"
+			head_cap_outcome="unavailable"
+		fi
+		unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} op=head_cap_check outcome=${head_cap_outcome} reason=${head_cap_reason:-none} non_retryable=${head_cap_non_retryable}"
+	fi
 	local -a validate_args=()
 	local validate_ok="false" sandbox_reasked="false" validate_err sandbox_reason linked_reason=""
 	# At most two passes: a verdict whose instructions need network or remote
@@ -3604,6 +3776,10 @@ ${unblock_marker_entry}" >/dev/null 2>&1; then
 		if jq -e '(.number | type) == "number"' "${RUNTIME_DIR}/linked_pr.json" >/dev/null 2>&1; then
 			validate_args+=(--linked-pr-file "${RUNTIME_DIR}/linked_pr.json")
 		fi
+		# Issue #10754: head-cap output for a PR item.
+		if jq -e 'type == "object" and (.status | type) == "string"' "${RUNTIME_DIR}/pr_head.json" >/dev/null 2>&1; then
+			validate_args+=(--pr-head-file "${RUNTIME_DIR}/pr_head.json")
+		fi
 		if unblock_py "${SUPPORT_DIR}/scripts/unblock_ledger.py" "${validate_args[@]}" > "${RUNTIME_DIR}/verdict.json"; then
 			validate_ok="true"
 			break
@@ -3622,6 +3798,43 @@ ${unblock_marker_entry}" >/dev/null 2>&1; then
 			UNBLOCK_JUDGE_REASK_NOTE="Your previous verdict was refused: issue has open pull request #${linked_reason} carrying the work; retry_budget and reissue would re-implement it. Judge from the diff, or use wait on that pull request."
 			if ! unblock_ask_model; then
 				unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} op=linked_pr_check outcome=refused_after_reask reason=ask_failed"
+				return 0
+			fi
+			continue
+		fi
+		# Issue #10754: retry_budget on a capped PR head changes nothing.
+		if [[ "${validate_err}" == head_capped_non_retryable:* ]]; then
+			local capped_reason capped_head12
+			capped_reason="$(printf '%s' "${validate_err#head_capped_non_retryable:}" | tr -cd 'a-z0-9_' | cut -c1-80)"
+			capped_head12="$(printf '%s' "${head_sha:-}" | cut -c1-12)"
+			if [ "${sandbox_reasked}" = "true" ] || [ "${terminal}" = "true" ]; then
+				unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} op=head_cap_check outcome=refused_after_reask reason=head_capped_non_retryable cap=${capped_reason}"
+				unblock_tg WARNING "Unblock judge: PR #${ITEM} head ${capped_head12} is capped (${capped_reason}) and no automated route was chosen; it needs a push by hand."
+				break
+			fi
+			sandbox_reasked="true"
+			unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} op=head_cap_check outcome=reasked reason=head_capped_non_retryable cap=${capped_reason}"
+			UNBLOCK_JUDGE_REASK_NOTE="Your previous verdict was refused: the PR head ${capped_head12} carries a non-retryable review failure cap (${capped_reason}), so the review gate skips any review on that head and retry_budget would change nothing. Pick a verdict that changes the head: descope (an implement fix-up that pushes a new commit to the PR head, only for paths in the linked issue's files_touched), or operator_step when nothing automated can edit the path. Do not answer wait: a hold on this head never ends, because nothing pushes a new commit."
+			if ! unblock_ask_model; then
+				unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} op=head_cap_check outcome=refused_after_reask reason=ask_failed"
+				return 0
+			fi
+			continue
+		fi
+		# Issue #10754: a PR retry_budget whose instructions need the review
+		# editor to write a path its sandbox never admits.
+		if [[ "${validate_err}" == review_editor_path_excluded:* ]]; then
+			local excluded_path
+			excluded_path="$(printf '%s' "${validate_err#review_editor_path_excluded:}" | tr -cd 'A-Za-z0-9._/-' | cut -c1-120)"
+			if [ "${sandbox_reasked}" = "true" ] || [ "${terminal}" = "true" ]; then
+				unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} op=instruction_sandbox_check outcome=refused_after_reask reason=review_editor_path_excluded path=${excluded_path}"
+				break
+			fi
+			sandbox_reasked="true"
+			unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} op=instruction_sandbox_check outcome=reasked reason=review_editor_path_excluded path=${excluded_path}"
+			UNBLOCK_JUDGE_REASK_NOTE="Your previous verdict was refused: the review editor sandbox cannot write ${excluded_path}, so a review retry cannot make that change. Do not name that path in retry_budget instructions at all; use descope (an implement fix-up on the PR head) or operator_step instead."
+			if ! unblock_ask_model; then
+				unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} op=instruction_sandbox_check outcome=refused_after_reask reason=ask_failed"
 				return 0
 			fi
 			continue
@@ -3721,6 +3934,12 @@ ${invalid_marker}" >/dev/null 2>&1 || invalid_record_rc=$?
 			return 0
 		fi
 		unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} verdict=wait op=hold hold=${hold_kind} ref=${hold_ref} outcome=held"
+		# Issue #10754: a hold on a non-retryable capped PR head changes nothing
+		# the review gate sees, so the stall is never silent: warn once per hold.
+		if [ "${head_cap_non_retryable:-false}" = "true" ]; then
+			unblock_log "item=${ITEM} kind=${ITEM_KIND} stop=${ITEM_STOP} fingerprint=${fp} op=head_cap_check outcome=held_on_capped_head reason=head_capped_non_retryable cap=${head_cap_reason:-unknown}"
+			unblock_tg WARNING "Unblock judge: PR #${ITEM} head $(printf '%s' "${head_sha:-}" | cut -c1-12) is capped (${head_cap_reason:-unknown}) and the verdict was wait; nothing automated will change the head, so it needs a push by hand."
+		fi
 		return 0
 	fi
 	# #10241 (G2): before the round marker, so a refused reissue uses no round
@@ -4021,7 +4240,7 @@ unblock_ask_model()
 	if [ "${ITEM_KIND}" = "issue" ] \
 		&& [ "$(printf '%s' "${UNBLOCK_JUDGE_LINKED_PR_ENABLED:-true}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" != "false" ]; then
 		if jq --slurpfile linked "${RUNTIME_DIR}/linked_pr.json" \
-			'. + {linked_open_pr: (($linked[0] // {}) | if (.number | type) == "number" then {number, head_ref, base_ref, head_sha} else null end)}' \
+			'. + {linked_open_pr: (($linked[0] // {}) | if (.number | type) == "number" then {number, head_ref, base_ref, head_sha, updated_at, gate_state} else null end)}' \
 			"${RUNTIME_DIR}/judge_context.json" > "${RUNTIME_DIR}/judge_context.json.tmp" 2>/dev/null; then
 			mv -f "${RUNTIME_DIR}/judge_context.json.tmp" "${RUNTIME_DIR}/judge_context.json"
 		else

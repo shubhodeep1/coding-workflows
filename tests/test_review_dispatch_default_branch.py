@@ -597,7 +597,7 @@ class StallJudgeWorkflowOutcomesPrNamed(unittest.TestCase):
 	def _outcomes(self, runs: list[dict], pr: str, default_branch: str = "main") -> list[dict]:
 		result = subprocess.run(
 			["jq", "-c", "--arg", "head_ref", "ai/issue-7", "--arg", "head_sha", "a" * 40, "--arg", "pr", pr,
-			 "--arg", "db", default_branch, "--arg", "repo", "owner/repo", self.program],
+			"--arg", "db", default_branch, "--arg", "repo", "owner/repo", self.program],
 			input=json.dumps({"workflow_runs": runs}), capture_output=True, text=True,
 		)
 		self.assertEqual(result.returncode, 0, result.stderr)
@@ -623,8 +623,8 @@ class StallJudgeWorkflowOutcomesPrNamed(unittest.TestCase):
 	def test_no_linked_pr_keeps_head_branch_matching_only(self) -> None:
 		runs = [
 			{"id": 1, "name": "AI Review", "path": ".github/workflows/ai-review.yml", "event": "workflow_dispatch",
-			 "display_title": "AI Review [pr:77]", "head_branch": "main", "head_sha": "f" * 40,
-			 "status": "completed", "conclusion": "failure", "created_at": "2026-09-28T01:00:00Z"},
+			"display_title": "AI Review [pr:77]", "head_branch": "main", "head_sha": "f" * 40,
+			"status": "completed", "conclusion": "failure", "created_at": "2026-09-28T01:00:00Z"},
 		]
 		self.assertEqual(self._outcomes(runs, ""), [])
 
@@ -745,13 +745,16 @@ class PrNamedReviewProvenance(_ShellHarness):
 
 
 class PrNamedReviewTrustRuleSites(unittest.TestCase):
-	"""Issue #6629 (D5): the four poller matchers share one jq trust rule."""
+	"""Issue #6629 (D5): the poller matchers share one jq trust rule."""
 
 	def test_every_poller_matcher_uses_the_shared_rule(self) -> None:
 		text = POLLER_SCRIPT.read_text(encoding="utf-8")
-		self.assertEqual(text.count('"$(_pr_named_review_trust_jq_def)"'), 4)
-		# Four call sites plus the definition itself.
-		self.assertEqual(text.count("trusted_pr_named($pr; $db; $repo)"), 5)
+		# Four #6629 matchers plus the issue #10503 settling guard
+		# (_stall_review_settling_reason).
+		self.assertEqual(text.count('"$(_pr_named_review_trust_jq_def)"'), 5)
+		# Four #6629 call sites, the definition itself, and the settling
+		# guard's two uses (cached blob and stashed PR-named listing).
+		self.assertEqual(text.count("trusted_pr_named($pr; $db; $repo)"), 7)
 		# The loose path regexes the rule replaced are gone.
 		self.assertNotIn('test("(^|/)internal-review\\\\.yml(@.*)?$")', text)
 		self.assertNotIn('test("(^|/)ai-review\\\\.yml(@.*)?$")', text)
@@ -788,6 +791,144 @@ class StallJudgeWorkflowOutcomesProvenance(StallJudgeWorkflowOutcomesPrNamed):
 			"created_at": "2026-09-28T01:00:00Z"}
 		self.assertEqual(self._outcomes([run], "77", default_branch=""), [])
 
+
+class PrNamedReviewListingMemo(_ShellHarness):
+	"""Issue #10567: the stall in-flight check may reuse a complete PR-named
+	listing from the same poller process; no other caller reads or writes the
+	memo, and a review dispatch removes it."""
+
+	functions = (
+		(POLLER_SCRIPT, "_direct_inflight_review_run_on_branch"),
+		(POLLER_SCRIPT, "_pr_named_review_dispatch_runs"),
+		(POLLER_SCRIPT, "_pnr_memo_invalidate"),
+	) + _PROVENANCE_FNS
+	scoped = "_PNR_MEMO_SCOPE=stall_inflight"
+
+	def _two_calls(self, first_prefix: str = "", second_prefix: str = "", between: str = "", **env: str) -> subprocess.CompletedProcess:
+		env.setdefault("GH_WRAPPER_RUNS", _wrapper_runs([_named_run(12, run_id=5)]))
+		return self.run_bash(
+			f"""
+			rc1=0; rc2=0
+			a="$({first_prefix} _pr_named_review_dispatch_runs 12)" || rc1=$?
+			echo "listing_calls_after_first=$(grep -c '/actions/' "${{GH_LOG}}" || true)"
+			{between}
+			b="$({second_prefix} _pr_named_review_dispatch_runs 12)" || rc2=$?
+			echo "listing_calls_after_second=$(grep -c '/actions/' "${{GH_LOG}}" || true)"
+			printf 'a=%s rc1=%s\\nb=%s rc2=%s\\n' "${{a}}" "${{rc1}}" "${{b}}" "${{rc2}}"
+			""",
+			**env,
+		)
+
+	@staticmethod
+	def _counts(stdout: str) -> tuple[int, int]:
+		first = int(re.search(r"listing_calls_after_first=(\d+)", stdout).group(1))
+		second = int(re.search(r"listing_calls_after_second=(\d+)", stdout).group(1))
+		return first, second
+
+	def test_scoped_second_call_reuses_the_listing(self) -> None:
+		result = self._two_calls(first_prefix=self.scoped, second_prefix=self.scoped)
+		first, second = self._counts(result.stdout)
+		self.assertEqual(first, 2, result.stderr)
+		self.assertEqual(second, first, result.stderr)
+		self.assertIn("PR_NAMED_REVIEW_RUNS pr=12 outcome=memo_hit age=", result.stderr)
+		a_line = next(line for line in result.stdout.splitlines() if line.startswith("a="))
+		b_line = next(line for line in result.stdout.splitlines() if line.startswith("b="))
+		self.assertEqual(a_line.split(" rc1=")[0][2:], b_line.split(" rc2=")[0][2:])
+		self.assertEqual([r["databaseId"] for r in json.loads(b_line.split(" rc2=")[0][2:])], [5])
+		self.assertTrue(b_line.endswith("rc2=0"))
+
+	def test_unscoped_callers_never_read_the_memo(self) -> None:
+		result = self._two_calls()
+		first, second = self._counts(result.stdout)
+		self.assertEqual((first, second), (2, 4), result.stderr)
+		self.assertNotIn("memo_hit", result.stderr)
+
+	def test_unscoped_callers_never_write_the_memo(self) -> None:
+		"""A dedupe listing taken just before a dispatch is never reused."""
+		result = self._two_calls(second_prefix=self.scoped)
+		first, second = self._counts(result.stdout)
+		self.assertEqual((first, second), (2, 4), result.stderr)
+		self.assertNotIn("memo_hit", result.stderr)
+
+	def test_review_dispatch_invalidates_the_memo(self) -> None:
+		"""After a review dispatch the stall check re-reads the listing."""
+		result = self._two_calls(first_prefix=self.scoped, second_prefix=self.scoped, between="_pnr_memo_invalidate")
+		first, second = self._counts(result.stdout)
+		self.assertEqual((first, second), (2, 4), result.stderr)
+		self.assertNotIn("memo_hit", result.stderr)
+
+	def test_dispatch_sites_invalidate_the_memo(self) -> None:
+		text = POLLER_SCRIPT.read_text(encoding="utf-8")
+		for fn in ("_dispatch_review_for_conflicts", "_dispatch_integration_test_repair"):
+			body = _extract_fn(POLLER_SCRIPT, fn)
+			dispatch = body.index("gh_retry gh workflow run")
+			self.assertIn("_pnr_memo_invalidate", body[dispatch:], fn)
+		self.assertLess(text.index("\n_pnr_memo_invalidate()\n"), text.index("\n_dispatch_review_for_conflicts()\n"))
+
+	def test_incomplete_listing_is_not_memoized(self) -> None:
+		result = self._two_calls(
+			first_prefix=f"GH_API_FAIL=ai-review.yml:1 {self.scoped}", second_prefix=self.scoped,
+		)
+		first, second = self._counts(result.stdout)
+		self.assertEqual((first, second), (2, 4), result.stderr)
+		self.assertNotIn("memo_hit", result.stderr)
+		self.assertIn("rc1=1", result.stdout)
+		self.assertIn("rc2=0", result.stdout)
+
+	def test_ttl_zero_turns_the_memo_off(self) -> None:
+		result = self._two_calls(first_prefix=self.scoped, second_prefix=self.scoped, STALL_INFLIGHT_PR_NAMED_MEMO_SECS="0")
+		first, second = self._counts(result.stdout)
+		self.assertEqual((first, second), (2, 4), result.stderr)
+		self.assertEqual(list(self.tmp.glob("pnr_memo.*")), [])
+
+	def test_expired_or_garbled_memo_is_ignored(self) -> None:
+		for between in (
+			'for f in "${TMPDIR}"/pnr_memo.*.json; do jq -c \'.epoch -= 600\' "$f" > "$f.x" && mv "$f.x" "$f"; done',
+			'for f in "${TMPDIR}"/pnr_memo.*.json; do printf \'not json\' > "$f"; done',
+			'for f in "${TMPDIR}"/pnr_memo.*.json; do printf \'{"runs":"x","epoch":1}\' > "$f"; done',
+			'for f in "${TMPDIR}"/pnr_memo.*.json; do jq -c \'.default_branch = "other"\' "$f" > "$f.x" && mv "$f.x" "$f"; done',
+		):
+			with self.subTest(between=between[:60]):
+				self.gh_log.write_text("", encoding="utf-8")
+				for stale in self.tmp.glob("pnr_memo.*"):
+					stale.unlink()
+				result = self._two_calls(first_prefix=self.scoped, second_prefix=self.scoped, between=between)
+				first, second = self._counts(result.stdout)
+				self.assertEqual((first, second), (2, 4), result.stderr)
+				self.assertNotIn("memo_hit", result.stderr)
+
+	def test_direct_check_reuses_the_listing_across_prs(self) -> None:
+		result = self.run_bash(
+			"""
+			a="$(_direct_inflight_review_run_on_branch "ai/issue-7" "55")"
+			b="$(_direct_inflight_review_run_on_branch "ai/issue-8" "56")"
+			printf 'a=%s\\nb=%s\\n' "${a}" "${b}"
+			""",
+			GH_BRANCH_LIST="[]",
+			GH_WRAPPER_RUNS=_wrapper_runs([_named_run(55, run_id=9055), _named_run(56, run_id=9056)]),
+			REVIEW_RUN_MAX_RUNTIME_MINUTES="240",
+		)
+		self.assertIn("a=9055\nb=9056", result.stdout, result.stderr)
+		self.assertEqual(len(_api_calls(self.gh_calls())), 2, self.gh_calls())
+		self.assertEqual(result.stderr.count("outcome=memo_hit"), 1)
+		# The branch listing is still read for every branch.
+		self.assertEqual(sum(1 for c in self.gh_calls() if c[:2] == ["run", "list"]), 2)
+
+	def test_direct_check_listing_incomplete_is_unchanged(self) -> None:
+		result = self.run_bash(
+			"""
+			a="$(_direct_inflight_review_run_on_branch "ai/issue-7" "55")"
+			b="$(_direct_inflight_review_run_on_branch "ai/issue-8" "56")"
+			printf 'a=%s\\nb=%s\\n' "${a}" "${b}"
+			""",
+			GH_BRANCH_LIST="[]",
+			GH_WRAPPER_RUNS=_wrapper_runs([_named_run(55)]),
+			GH_API_FAIL="ai-review.yml:1",
+			REVIEW_RUN_MAX_RUNTIME_MINUTES="240",
+		)
+		self.assertIn("a=listing-incomplete\nb=listing-incomplete", result.stdout, result.stderr)
+		self.assertNotIn("memo_hit", result.stderr)
+		self.assertEqual(list(self.tmp.glob("pnr_memo.*")), [])
 
 class MergeTrainDispatchDefaultBranch(_ShellHarness):
 	functions = ((MERGE_TRAIN_SCRIPT, "_mt_dispatch_review"),)

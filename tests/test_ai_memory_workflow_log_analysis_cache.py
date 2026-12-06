@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import importlib.util
 import io
+import json
 import sys
 import tempfile
 from contextlib import redirect_stderr
@@ -88,6 +89,30 @@ def test_workflow_log_analysis_cache_schema_mismatch_fails_open_on_write() -> No
 
 		assert written is None
 		assert "rate_limit_audit_fallback" in stderr_buf.getvalue()
+
+
+def test_workflow_log_analysis_cache_accepts_terminal_step_version() -> None:
+	with tempfile.TemporaryDirectory(prefix="memory-cache-") as td:
+		memory_root = Path(td)
+		ai_memory_lib.ensure_memory_layout(memory_root)
+		ai_memory_lib._sync_memory_reference_files(REPO_ROOT / "ai-memory", memory_root)
+
+		payload = _valid_payload()
+		payload["repositories"]["owner/repo"]["terminal_step_failure_point_version"] = 1
+		written = ai_memory_lib.put_workflow_log_analysis_cache(memory_root, payload)
+		assert written == payload
+		assert ai_memory_lib.get_workflow_log_analysis_cache(memory_root) == payload
+
+	# The in-repo validator does not descend into additionalProperties
+	# sub-schemas, so pin the per-repository field definition directly.
+	schema = json.loads(
+		(REPO_ROOT / "ai-memory" / "schemas" / "workflow_log_analysis_cache.v1.json").read_text(encoding="utf-8")
+	)
+	repo_props = schema["properties"]["repositories"]["additionalProperties"]["properties"]
+	assert repo_props["terminal_step_failure_point_version"] == {"type": "integer", "minimum": 1}
+	assert "terminal_step_failure_point_version" not in (
+		schema["properties"]["repositories"]["additionalProperties"]["required"]
+	)
 
 
 def main() -> int:

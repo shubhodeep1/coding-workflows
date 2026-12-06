@@ -3,6 +3,11 @@
   "broker_url": "https://claude-pool-broker.shubhodeep.workers.dev/v1/pool",
   "oidc_audience": "coding-workflows-claude-pool",
   "gate_utilization": 0.95,
+  "tier_gates": {
+    "core": 0.95,
+    "standard": 0.85,
+    "utility": 0.75
+  },
   "probe_model": "claude-haiku-4-5-20251001",
   "default_model": "claude-opus-5-5",
   "utility_model": "claude-sonnet-5-5",
@@ -169,7 +174,7 @@
     },
     "PANEL_REVIEWER": {
       "engine": "claude",
-      "claude_model": "claude-sonnet-5-5",
+      "claude_model": "claude-opus-5-5",
       "profile": "read"
     },
     "CS_INVESTIGATE": {
@@ -195,6 +200,26 @@
     "ISSUE_PR_AUDIT": {
       "engine": "claude",
       "claude_model": "claude-opus-5-5",
+      "profile": "read"
+    },
+    "ISSUE_DEDUP_GATE": {
+      "engine": "claude",
+      "claude_model": "claude-opus-5-5",
+      "profile": "read"
+    },
+    "MEMORY_LEARNINGS": {
+      "engine": "claude",
+      "claude_model": "claude-sonnet-5-5",
+      "profile": "read"
+    },
+    "SOFT_ERROR_ANALYZER": {
+      "engine": "claude",
+      "claude_model": "claude-sonnet-5-5",
+      "profile": "read"
+    },
+    "JUDGE_INTERIM": {
+      "engine": "claude",
+      "claude_model": "claude-sonnet-5-5",
       "profile": "read"
     }
   }

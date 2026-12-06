@@ -99,13 +99,14 @@ def _run_auto_approve(issue, *, plan_text: str = ORDINARY_PLAN, fetch_fails: boo
 	graphql: dict | None = None, graphql_fails: bool = False, heal_fix_flag: str | None = None,
 	graphql_calls_out: list | None = None, split_stub_rc: int | None = None,
 	split_env_out: dict | None = None, extra_env: dict | None = None,
-	heal_cf_flag: str = "false") -> tuple[bool, str, str]:
+	heal_cf_flag: str = "false", inventory: bool = False) -> tuple[bool, str, str]:
 	"""Run the shipped step against a fake gh; returns (posted, stdout, output file).
 
 	Every other API write (the hold comment) is appended to ``posts_out``;
 	issue-body PATCH calls (the Q108 pipeline plan grant) to ``patches_out``.
 	With ``split_stub_rc``, a stub scripts/plan_split_dispatch.sh exits with
-	that code and its environment lands in ``split_env_out``.
+	that code and its environment lands in ``split_env_out``. With
+	``inventory``, the checkout holds docs/INVENTORY.md (#10064).
 	"""
 	with tempfile.TemporaryDirectory() as workdir:
 		tmp_path = Path(workdir)
@@ -113,6 +114,9 @@ def _run_auto_approve(issue, *, plan_text: str = ORDINARY_PLAN, fetch_fails: boo
 		shutil.copy(GUARD_SCRIPT, tmp_path / "scripts" / "files_touched_scope_guard.py")
 		shutil.copy(HEAL_SCRIPT, tmp_path / "scripts" / "workflow_failure_heal.py")
 		shutil.copy(PARTIAL_DELIVERY_SCRIPT, tmp_path / "scripts" / "partial_delivery.py")
+		if inventory:
+			(tmp_path / "docs").mkdir()
+			(tmp_path / "docs" / "INVENTORY.md").write_text("# Inventory\n", encoding="utf-8")
 		(tmp_path / "scripts" / "gh_helpers.sh").write_text(
 			'gh_retry() { "$@"; }\n'
 			'_safe_gh_jq() { gh api "$@"; }\n'
@@ -273,6 +277,29 @@ def test_pipeline_plan_grant_is_written_before_approval() -> None:
 		assert patches[0].startswith("api -X PATCH repos/owner/repo/issues/123 -f body=Security finding. No files_touched block.\n\n---\n")
 		assert patches[0].endswith("<!-- ai:pipeline-plan-grant:v1 -->\nfiles_touched:\n  - scripts/security_audit.sh\n"
 			"  - tests/**\n  - changelog.d/*\n  - agents.d/*")
+		assert "PIPELINE_PLAN_GRANT_INVENTORY" not in stdout
+
+
+def test_pipeline_plan_grant_adds_inventory_and_logs() -> None:
+	# #10064: a plan that adds an inventoried path gets docs/INVENTORY.md in
+	# the grant when the checkout has an inventory, and one log line.
+	plan = "Implementation Plan\n\n### 1. Files likely to change\n- `scripts/new_helper.sh` (new)\n"
+	patches: list[str] = []
+	posted, stdout, output = _run_auto_approve(_PIPELINE_ISSUE, plan_text=plan, gate_flag="true",
+		patches_out=patches, inventory=True)
+	assert posted, stdout
+	assert "auto_approved=true" in output
+	assert len(patches) == 1
+	assert patches[0].endswith("files_touched:\n  - scripts/new_helper.sh\n  - docs/INVENTORY.md\n"
+		"  - tests/**\n  - changelog.d/*\n  - agents.d/*")
+	assert "PIPELINE_PLAN_GRANT issue=123 source=plan outcome=written" in stdout
+	assert ("PIPELINE_PLAN_GRANT_INVENTORY issue=123 source=plan outcome=added path=docs/INVENTORY.md "
+		"trigger_paths=scripts/new_helper.sh") in stdout
+	# Without the inventory in the checkout nothing changes.
+	patches = []
+	posted, stdout, _ = _run_auto_approve(_PIPELINE_ISSUE, plan_text=plan, gate_flag="true", patches_out=patches)
+	assert posted and "docs/INVENTORY.md" not in patches[0]
+	assert "PIPELINE_PLAN_GRANT_INVENTORY" not in stdout
 
 
 def test_pipeline_plan_grant_write_failure_holds() -> None:

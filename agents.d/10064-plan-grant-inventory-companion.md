@@ -1,0 +1,9 @@
+<!-- agents: section="Workflow architecture" -->
+**The Q108 pipeline plan grant lists `docs/INVENTORY.md` for inventoried path changes (Refs #10064, Refs #9669).**
+- Where: `scripts/files_touched_scope_guard.py` `run_plan_auto_approval_gate`, the `elif plan_paths:` branch of the pipeline plan grant. Only when `docs/INVENTORY.md` is a regular file in the guard's working directory (`_plan_grant_checkout_state`), `plan_inventory_trigger_paths` keeps the plan paths that `_plan_inventory_class` puts in an inventory class and that the plan adds (missing from the checkout) or deletes/renames (a Files line naming the path whose wording, outside path tokens, matches `_PLAN_INVENTORY_CHANGE_RE`). With any trigger, `build_pipeline_plan_grant_body(..., inventory_companion=True)` lists `docs/INVENTORY.md` after the plan's paths and before the companions, and the record gains `inventory_companion: true` and `inventory_trigger_paths`.
+- `PIPELINE_PLAN_GRANT_COMPANIONS` stays `("tests/**", "changelog.d/*", "agents.d/*")`; the judge path (`add_files_touched_companions`) does not change.
+- The class constants (`_PLAN_INVENTORY_GLOB_CLASSES`, `_PLAN_INVENTORY_EXACT_PATHS`, the `scripts/` rule) mirror `SECTION_ORDER` in `tests/inventory_parity.py`; `tests/test_files_touched_scope_guard.py::test_plan_inventory_classes_match_inventory_parity` keeps them in step.
+
+<!-- agents: section="Stable log prefixes (contractual)" -->
+- `PIPELINE_PLAN_GRANT_INVENTORY` — `.github/workflows/plan.yml` "Auto-approve clear plan" and `scripts/orchestrate_poll_process.sh` `_plan_auto_approval_gate`, printed right after `PIPELINE_PLAN_GRANT ... outcome=written` when the guard record has `inventory_companion: true`: `PIPELINE_PLAN_GRANT_INVENTORY issue=<n> source=plan|poller outcome=added path=docs/INVENTORY.md trigger_paths=<log-safe list|none>`. Issue #10064.
+LOG_PREFIX.name=PIPELINE_PLAN_GRANT_INVENTORY

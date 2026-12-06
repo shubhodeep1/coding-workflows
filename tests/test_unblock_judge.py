@@ -1640,6 +1640,17 @@ if owner_pr is not None and endpoint == "repos/o/r/pulls/" + str(owner_pr.get("n
 	done(json.dumps(owner_pr))
 if endpoint.startswith("repos/o/r/commits/") and "/check-runs" in endpoint and "--slurp" in args:
 	done(os.environ.get("FAKE_GH_OWNER_CHECKS", ""))
+# Issue #10641: the linked open PR's head check-runs read (filter=latest)
+# and the #9212 supersede statuses read.
+if endpoint.startswith("repos/o/r/commits/") and endpoint.endswith("/statuses") and "per_page=100" in args:
+	state.setdefault("gate_status_lookups", []).append(endpoint)
+	done(os.environ.get("FAKE_GH_GATE_STATUSES", "[]"))
+if endpoint.startswith("repos/o/r/commits/") and endpoint.endswith("/check-runs") and "filter=latest" in args:
+	state.setdefault("gate_check_run_lookups", []).append(endpoint)
+	if os.environ.get("FAKE_GH_FAIL_GATE_CHECK_RUNS"):
+		json.dump(state, open(state_path, "w"))
+		sys.exit(1)
+	done(os.environ.get("FAKE_GH_GATE_CHECK_RUNS", json.dumps({"total_count": 0, "check_runs": []})))
 if endpoint.startswith("repos/o/r/actions/runs?head_sha="):
 	done(os.environ.get("FAKE_GH_OWNER_RUNS", ""))
 if endpoint.startswith("repos/o/r/git/ref/heads/"):
@@ -5289,7 +5300,7 @@ def _target_repo_raw(name: str, **extra) -> dict:
 
 @pytest.fixture
 def harness_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
-	for name in ("SUPPORT_DIR", "TARGET_DIR", "UNBLOCK_JUDGE_TARGET_REPO_GUARD_ENABLED"):
+	for name in ("SUPPORT_DIR", "TARGET_DIR", "UNBLOCK_JUDGE_TARGET_REPO_GUARD_ENABLED", "UNBLOCK_HARNESS_REPORT_UNLABELLED_ENABLED"):
 		monkeypatch.delenv(name, raising=False)
 	support = tmp_path / "support"
 	target = tmp_path / "target"
@@ -5500,6 +5511,8 @@ def test_backstop_token_cap_never_routes_harness_only(harness_env) -> None:
 
 
 def test_harness_ops_without_accepted_label_warn_instead_of_claiming_a_report(harness_env) -> None:
+	# #10642: today's skip, kept by UNBLOCK_HARNESS_REPORT_UNLABELLED_ENABLED=false.
+	harness_env.setenv("UNBLOCK_HARNESS_REPORT_UNLABELLED_ENABLED", "false")
 	ops = actions.plan(_verdict("retry_budget", instructions="x", target_repo="harness"), _ctx(labels=["ai:blocked"]))
 	assert [op["op"] for op in ops] == ["comment", "heal_report", "telegram"]
 	assert ops[1]["label"] == ""
@@ -5514,6 +5527,7 @@ def test_backstop_exactly_at_the_token_cap_routes_harness_only(harness_env) -> N
 
 
 def test_mixed_verdict_without_accepted_label_warns(harness_env) -> None:
+	harness_env.setenv("UNBLOCK_HARNESS_REPORT_UNLABELLED_ENABLED", "false")
 	verdict = _verdict("descope", stop="blocked", target_repo="consumer", instructions="Edit src/app.py and validation/x.sh")
 	ops = actions.plan(verdict, _ctx(labels=["ai:blocked"]))
 	assert ops[-2]["op"] == "heal_report" and ops[-2]["label"] == ""
@@ -5523,10 +5537,60 @@ def test_mixed_verdict_without_accepted_label_warns(harness_env) -> None:
 
 
 def test_harness_project_without_accepted_label_posts_no_hold(harness_env) -> None:
+	harness_env.setenv("UNBLOCK_HARNESS_REPORT_UNLABELLED_ENABLED", "false")
 	ctx = _ctx("project", stop="validation-failed", labels=["ai:validation-failed"])
 	ops = actions.plan(_verdict("descope", stop="validation-failed", instructions="fix it", target_repo="harness"), ctx)
 	assert [op["op"] for op in ops] == ["comment", "heal_report", "telegram"]
 	assert ops[2]["level"] == "WARNING"
+
+
+UNBLOCK_HARNESS_TEXT = "Make .claude/commands/deploy-activate.md stop when an activation log says ON HOLD"
+
+
+def test_unlabelled_harness_verdict_plans_unblock_harness_report(harness_env, capsys) -> None:
+	# #10642: no accepted label; the planner sends the `unblock_harness` kind
+	# instead of asking a person to file the harness change.
+	verdict = _verdict("retry_budget", instructions=UNBLOCK_HARNESS_TEXT, target_repo="harness")
+	ops = actions.plan(verdict, _ctx(labels=["ai:blocked"]))
+	assert [op["op"] for op in ops] == ["comment", "heal_report", "telegram"]
+	heal = ops[1]
+	assert heal["kind"] == "unblock_harness" == actions.UNBLOCK_HARNESS_REPORT_KIND
+	assert heal["label"] == "" and heal["sendable"] is True and heal["harness_change"] == UNBLOCK_HARNESS_TEXT
+	assert "is being requested" in ops[0]["body"] and "a person must file" not in ops[0]["body"]
+	assert ops[2]["level"] == "DEBUG" and "routed #7" in ops[2]["text"]
+	# A project gets the existing harness hold.
+	project = actions.plan(dict(verdict, stop="validation-failed"), _ctx("project", stop="validation-failed", labels=["ai:validation-failed"]))
+	assert [op["op"] for op in project] == ["comment", "heal_report", "hold_request", "telegram"]
+	assert project[1]["kind"] == "unblock_harness" and project[3]["level"] == "DEBUG"
+	# A mixed verdict's harness part: the report, no WARNING.
+	mixed = actions.plan(_verdict("descope", target_repo="consumer", instructions="Edit src/app.py and validation/x.sh"), _ctx(labels=["ai:blocked"]))
+	assert mixed[-1]["op"] == "heal_report" and mixed[-1]["kind"] == "unblock_harness" and mixed[-1]["sendable"] is True
+	assert not any(op["op"] == "telegram" and op["level"] == "WARNING" for op in mixed)
+	# The reason stands in for missing instructions; the text is capped.
+	no_text = actions._heal_report_op(_ctx(labels=["ai:blocked"]), _verdict("retry_budget", reason="harness  hook\nbroken"), {"reason": "target_repo", "harness_paths": [], "project_paths": []})
+	assert no_text["harness_change"] == "harness hook broken"
+	long_text = actions._heal_report_op(_ctx(labels=["ai:blocked"]), _verdict("retry_budget", instructions="x" * 3000), {"reason": "target_repo", "harness_paths": [], "project_paths": []})
+	assert len(long_text["harness_change"]) == actions.UNBLOCK_HARNESS_CHANGE_MAX
+	# A labelled item keeps today's issue-kind op, with no harness_change.
+	labelled = actions.plan(verdict, _ctx(labels=["ai:blocked", "ai:needs-human"]))[1]
+	assert labelled["kind"] == "issue" and labelled["label"] == "ai:needs-human" and "harness_change" not in labelled
+	# A pull request keeps today's skip (the intake binds this kind only to an issue).
+	pr = [op for op in actions.plan(verdict, _ctx("pr", stop="review-autofix-failed")) if op["op"] == "heal_report"][0]
+	assert pr["kind"] == "issue" and pr["sendable"] is False
+	assert capsys.readouterr().err == ""
+
+
+def test_unlabelled_harness_report_switch_values(harness_env, capsys) -> None:
+	verdict = _verdict("retry_budget", instructions=UNBLOCK_HARNESS_TEXT, target_repo="harness")
+	harness_env.setenv("UNBLOCK_HARNESS_REPORT_UNLABELLED_ENABLED", "false")
+	off = actions.plan(verdict, _ctx(labels=["ai:blocked"]))
+	assert "harness_change" not in off[1] and off[1]["kind"] == "issue" and off[1]["label"] == "" and off[1]["sendable"] is False
+	assert "No workflow-failure heal report could be sent" in off[0]["body"] and off[2]["level"] == "WARNING"
+	harness_env.setenv("UNBLOCK_HARNESS_REPORT_UNLABELLED_ENABLED", "maybe")
+	assert actions.plan(verdict, _ctx(labels=["ai:blocked"])) == off
+	assert "UNBLOCK_HARNESS_REPORT_UNLABELLED_ENABLED" in capsys.readouterr().err
+	harness_env.setenv("UNBLOCK_HARNESS_REPORT_UNLABELLED_ENABLED", "TRUE")
+	assert actions.plan(verdict, _ctx(labels=["ai:blocked"]))[1]["kind"] == "unblock_harness"
 
 
 def test_backstop_extensionless_project_path_keeps_consumer_fixup(harness_env) -> None:
@@ -5731,7 +5795,9 @@ def test_unblock_judge_may_attest_issue_reports_only() -> None:
 	by_kind = heal_p3b.REPORT_IDENTITY_WORKFLOW_BY_KIND
 	assert "unblock_judge.yml" in by_kind["issue"] and "workflow_failure_heal.yml" in by_kind["issue"]
 	assert by_kind["pull_request"] == ("workflow_failure_heal.yml",)
-	assert all("unblock_judge.yml" not in files for kind, files in by_kind.items() if kind != "issue")
+	# #10642: and the label-less `unblock_harness` kind, which only it may send.
+	assert by_kind["unblock_harness"] == ("unblock_judge.yml",)
+	assert all("unblock_judge.yml" not in files for kind, files in by_kind.items() if kind not in ("issue", "unblock_harness"))
 
 
 def test_unblock_judge_workflow_wires_the_harness_switches() -> None:
@@ -5740,6 +5806,7 @@ def test_unblock_judge_workflow_wires_the_harness_switches() -> None:
 	assert "permissions:" not in text
 	step = text.split("      - name: Judge the blocked item\n", 1)[1]
 	assert "          UNBLOCK_JUDGE_TARGET_REPO_GUARD_ENABLED: ${{ vars.UNBLOCK_JUDGE_TARGET_REPO_GUARD_ENABLED || 'true' }}\n" in step
+	assert "          UNBLOCK_HARNESS_REPORT_UNLABELLED_ENABLED: ${{ vars.UNBLOCK_HARNESS_REPORT_UNLABELLED_ENABLED || 'true' }}\n" in step
 	assert "          WORKFLOW_HEAL_ENABLED: ${{ vars.WORKFLOW_HEAL_ENABLED || 'true' }}\n" in step
 	for path in ("workflow-templates/unblock_judge_dispatch.yml", ".github/workflows/unblock_judge_dispatch.yml"):
 		assert "id-token: write" in (ROOT / path).read_text(encoding="utf-8"), path
@@ -5834,6 +5901,17 @@ def test_mixed_route_with_failed_dispatch_warns(tmp_path: Path) -> None:
 	result, _state, tg, _runtime = _run_heal_ops(tmp_path, _mixed_ops(), FAKE_GH_FAIL_HEAL_DISPATCH="1")
 	assert "rc=1" in result.stdout, result.stdout + result.stderr
 	assert len(tg) == 1 and tg[0].startswith("WARNING|Unblock judge could not send the harness heal report for #7")
+
+
+def test_mixed_route_unblock_harness_identity_unavailable_page_names_the_cause(tmp_path: Path) -> None:
+	# #10642: a mixed route has no telegram op, so the after-loop page must name the missing identity too.
+	ops = _mixed_ops()
+	ops["ops"][1].update(kind="unblock_harness", label="", harness_change="Make validation/x.sh stop on ON HOLD")
+	result, state, tg, _runtime = _run_heal_ops(tmp_path, ops, item=UNBLOCK_HARNESS_ISSUE)
+	assert "reason=identity_unavailable kind=unblock_harness" in result.stdout, result.stdout + result.stderr
+	assert not state.get("heal_dispatches")
+	assert len(tg) == 1 and tg[0].startswith("WARNING|Unblock judge could not send the harness heal report for #7")
+	assert "(identity_unavailable)" in tg[0] and "a person must file" not in tg[0]
 
 
 def test_mixed_route_with_a_sent_report_does_not_warn(tmp_path: Path) -> None:
@@ -5955,6 +6033,92 @@ def test_earlier_failure_skip_logs_label_none_for_a_missing_label(tmp_path: Path
 	ops["ops"][0] = dict(FAILING_FIRST_COMMENT)
 	result, _state, _tg, _runtime = _run_heal_ops(tmp_path, ops, FAKE_GH_FAIL_EXPLANATION="1")
 	assert "op=heal_report issue=7 label=none outcome=skip reason=no_accepted_label" in result.stdout, result.stdout + result.stderr
+
+
+UNBLOCK_HARNESS_ISSUE = dict(HEAL_ISSUE, labels=[{"name": "ai:blocked"}])
+
+
+def _unblock_harness_ops(*, kind: str = "unblock_harness", change: str = UNBLOCK_HARNESS_TEXT) -> dict:
+	ops = _heal_ops(label="", hold=False)
+	ops["ops"][1].update(kind=kind, harness_change=change)
+	return ops
+
+
+def test_unblock_harness_heal_report_dispatches_with_default_kind(tmp_path: Path) -> None:
+	# #10642: an item with no accepted label sends one `unblock_harness` report.
+	with _oidc_stub() as oidc_env:
+		result, state, tg, runtime = _run_heal_ops(tmp_path, _unblock_harness_ops(), item=UNBLOCK_HARNESS_ISSUE, **oidc_env)
+	assert "rc=0" in result.stdout, result.stdout + result.stderr
+	dispatches = state.get("heal_dispatches", [])
+	assert len(dispatches) == 1
+	report = dispatches[0]["body"]["client_payload"]["report"]
+	assert report["source_kind"] == "unblock_harness" and report["label"] is None
+	assert report["harness_change"] == UNBLOCK_HARNESS_TEXT
+	assert [ref["run_id"] for ref in report["run_refs"]] == ["900"]
+	normalized = heal_p3b.validate_payload(report)
+	assert normalized["harness_change_sha"] == heal_p3b.unblock_harness_change_sha(UNBLOCK_HARNESS_TEXT)
+	assert "op=heal_report issue=7 label=none outcome=sent kind=unblock_harness" in result.stdout
+	assert "no_accepted_label" not in result.stdout
+	assert tg == ["DEBUG|Unblock judge routed #7 (validation-failed) to a harness heal report; no fix-up filed. (o/r)"]
+	assert not (runtime / "heal_identity.jwt").exists() and not (runtime / "heal_dispatch.json").exists()
+
+
+def test_unlabelled_harness_report_switch_off_keeps_no_accepted_label_skip(harness_env, tmp_path: Path) -> None:
+	harness_env.setenv("UNBLOCK_HARNESS_REPORT_UNLABELLED_ENABLED", "false")
+	planned = {"ops": actions.plan(_verdict("retry_budget", instructions=UNBLOCK_HARNESS_TEXT, target_repo="harness"), _ctx(labels=["ai:blocked"]))}
+	heal = planned["ops"][1]
+	assert heal["kind"] == "issue" and heal["sendable"] is False and "harness_change" not in heal
+	result, state, tg, _runtime = _run_heal_ops(tmp_path, planned, item=UNBLOCK_HARNESS_ISSUE)
+	assert "rc=0" in result.stdout, result.stdout + result.stderr
+	assert not state.get("heal_dispatches")
+	assert "op=heal_report issue=7 label=none outcome=skip reason=no_accepted_label" in result.stdout
+	assert len(tg) == 1 and tg[0].startswith("WARNING|") and "a person must file the harness change" in tg[0]
+
+
+def test_unblock_harness_report_keeps_the_heal_disabled_and_self_repo_skips(tmp_path: Path) -> None:
+	for sub in ("off", "self"):
+		(tmp_path / sub).mkdir()
+	result, state, tg, _runtime = _run_heal_ops(tmp_path / "off", _unblock_harness_ops(), item=UNBLOCK_HARNESS_ISSUE, WORKFLOW_HEAL_ENABLED="false")
+	assert not state.get("heal_dispatches")
+	assert "op=heal_report issue=7 label=none outcome=skip reason=workflow_heal_disabled" in result.stdout, result.stdout + result.stderr
+	assert len(tg) == 1 and tg[0].startswith("WARNING|")
+	result, state, _tg, _runtime = _run_heal_ops(tmp_path / "self", _unblock_harness_ops(), item=UNBLOCK_HARNESS_ISSUE, REPOSITORY="shubhodeep1/coding-workflows")
+	assert not state.get("heal_dispatches")
+	assert "outcome=skip reason=self_repo" in result.stdout, result.stdout + result.stderr
+
+
+def test_heal_report_with_an_unknown_kind_is_skipped_and_warns(tmp_path: Path) -> None:
+	for sub in ("kind", "empty"):
+		(tmp_path / sub).mkdir()
+	result, state, tg, _runtime = _run_heal_ops(tmp_path / "kind", _unblock_harness_ops(kind="workflow_run"), item=UNBLOCK_HARNESS_ISSUE)
+	assert not state.get("heal_dispatches")
+	assert "op=heal_report issue=7 label=none outcome=skip reason=invalid_kind" in result.stdout, result.stdout + result.stderr
+	assert len(tg) == 1 and tg[0].startswith("WARNING|") and "(invalid_kind)" in tg[0]
+	result, state, _tg, _runtime = _run_heal_ops(tmp_path / "empty", _unblock_harness_ops(change=""), item=UNBLOCK_HARNESS_ISSUE)
+	assert not state.get("heal_dispatches")
+	assert "outcome=skip reason=invalid_kind" in result.stdout, result.stdout + result.stderr
+
+
+def test_unblock_harness_report_without_identity_fails_and_warns(tmp_path: Path) -> None:
+	# #10642: the intake files this kind only with a verified identity, so with
+	# no OIDC endpoint the judge fails the op, posts no hold and pages instead.
+	ops = _heal_ops(label="", hold=True)
+	ops["ops"][1].update(kind="unblock_harness", harness_change=UNBLOCK_HARNESS_TEXT)
+	result, state, tg, runtime = _run_heal_ops(tmp_path, ops, item=UNBLOCK_HARNESS_ISSUE)
+	assert "rc=1" in result.stdout, result.stdout + result.stderr
+	assert not state.get("heal_dispatches") and not _hold_comments(state)
+	assert "op=heal_report issue=7 label=none outcome=failed reason=identity_unavailable kind=unblock_harness" in result.stdout
+	assert "op=hold_request issue=40 outcome=skip" in result.stdout
+	assert len(tg) == 1 and tg[0].startswith("WARNING|Unblock judge could not send the harness heal report for #7")
+	for name in ("heal_identity.jwt", "heal_dispatch.json", "heal_harness_change.txt"):
+		assert not (runtime / name).exists(), name
+
+
+def test_unblock_harness_identity_unavailable_page_names_the_cause(tmp_path: Path) -> None:
+	# #10642: nothing was written, so the page names the missing OIDC identity, not "a write failed".
+	result, _state, tg, _runtime = _run_heal_ops(tmp_path, _unblock_harness_ops(), item=UNBLOCK_HARNESS_ISSUE)
+	assert "reason=identity_unavailable kind=unblock_harness" in result.stdout, result.stdout + result.stderr
+	assert len(tg) == 1 and "(identity_unavailable)" in tg[0] and "a write failed" not in tg[0]
 
 
 def test_dispatch_error_file_is_removed(tmp_path: Path) -> None:
@@ -7067,13 +7231,106 @@ def test_unblock_issue_linked_open_pr_adds_diff_context_and_fingerprint(tmp_path
 	assert state["diff_lookups"] == ["repos/o/r/pulls/12"]
 	assert "pull_lookups" not in state or state.get("pull_lookups") == plain_state.get("pull_lookups")
 	context = json.loads((linked_dir / "rt" / "judge_context.json").read_text(encoding="utf-8"))
-	assert context["linked_open_pr"] == {"number": 12, "head_ref": "ai/issue-7", "base_ref": "main", "head_sha": "b" * 40}
+	# Issue #10641: updated_at and gate_state ride along (absent gate here).
+	assert context["linked_open_pr"] == {"number": 12, "head_ref": "ai/issue-7", "base_ref": "main", "head_sha": "b" * 40,
+		"updated_at": None, "gate_state": "absent"}
+	assert state["gate_check_run_lookups"] == ["repos/o/r/commits/" + "b" * 40 + "/check-runs"]
+	assert "gate_check_run_lookups" not in plain_state
 	assert context["evidence"]["linked_pr"] == 12
 	plain_context = json.loads((plain_dir / "rt" / "judge_context.json").read_text(encoding="utf-8"))
 	assert plain_context["linked_open_pr"] is None
 	assert "linked_pr" not in plain_context["evidence"]
 	assert context["fingerprint"] != plain_context["fingerprint"]
 	assert "+cached = True" in (linked_dir / "rt" / "prompt.txt").read_text(encoding="utf-8")
+
+
+def test_unblock_linked_open_pr_context_carries_red_gate_and_activity(tmp_path: Path) -> None:
+	# Issue #10641 (binance-blessings#822): a red review gate and the last
+	# activity reach the judge, so it cannot rule "no PR diff".
+	if not shutil.which("jq"):
+		pytest.skip("jq is required for the unblock judge fixture")
+	pulls = json.loads(LINKED_OPEN_PULLS)
+	pulls[0]["updated_at"] = "2026-12-01T11:22:00Z"
+	# The gate is the `review / gate` check-run; the newest run (higher id) wins.
+	gate_runs = {"total_count": 2, "check_runs": [
+		{"id": 1, "name": "review / gate", "status": "completed", "conclusion": "success",
+			"started_at": "2026-12-01T10:00:00Z"},
+		{"id": 2, "name": "review / gate", "status": "completed", "conclusion": "failure",
+			"started_at": "2026-12-01T11:10:00Z"},
+	]}
+	verdict = {"verdict": "descope", "reason": "r", "instructions": "drop the failing part"}
+	result, state = _judge(tmp_path, ISSUE, verdict=verdict, FAKE_GH_OPEN_PULLS=json.dumps(pulls),
+		FAKE_GH_PR_DIFF="", FAKE_GH_GATE_CHECK_RUNS=json.dumps(gate_runs))
+	assert result.returncode == 0, result.stderr
+	context = json.loads((tmp_path / "rt" / "judge_context.json").read_text(encoding="utf-8"))
+	assert context["linked_open_pr"]["gate_state"] == "failure"
+	assert context["linked_open_pr"]["updated_at"] == "2026-12-01T11:22:00Z"
+	# The fingerprint evidence stays number-only.
+	assert context["evidence"]["linked_pr"] == 12
+
+
+def test_unblock_linked_open_pr_context_red_required_ci_and_gate_supersede(tmp_path: Path) -> None:
+	# Issue #10641 review: a red required check (CI) with a green gate is
+	# `failure`; a lone failed gate superseded by a newer pipeline
+	# ai-review/head-gate success is `success`.
+	if not shutil.which("jq"):
+		pytest.skip("jq is required for the unblock judge fixture")
+	verdict = {"verdict": "descope", "reason": "r", "instructions": "drop the failing part"}
+	ci_red = {"total_count": 2, "check_runs": [
+		{"id": 1, "name": "review / gate", "status": "completed", "conclusion": "success", "started_at": "2026-12-01T10:00:00Z"},
+		{"id": 2, "name": "CI", "status": "completed", "conclusion": "failure", "started_at": "2026-12-01T10:05:00Z"},
+		{"id": 3, "name": "Copilot advisory", "status": "completed", "conclusion": "failure", "started_at": "2026-12-01T10:05:00Z"},
+	]}
+	ci_dir = tmp_path / "ci"
+	ci_dir.mkdir()
+	result, state = _judge(ci_dir, ISSUE, verdict=verdict, FAKE_GH_OPEN_PULLS=LINKED_OPEN_PULLS,
+		FAKE_GH_PR_DIFF="", FAKE_GH_GATE_CHECK_RUNS=json.dumps(ci_red))
+	assert result.returncode == 0, result.stderr
+	context = json.loads((ci_dir / "rt" / "judge_context.json").read_text(encoding="utf-8"))
+	assert context["linked_open_pr"]["gate_state"] == "failure"
+	assert "gate_status_lookups" not in state
+	gate_red = {"total_count": 1, "check_runs": [
+		{"id": 1, "name": "review / gate", "status": "completed", "conclusion": "failure",
+			"started_at": "2026-12-01T11:10:00Z", "completed_at": "2026-12-01T11:19:00Z"},
+	]}
+	statuses = [{"context": "ai-review/head-gate", "state": "success", "created_at": "2026-12-01T12:00:00Z", "id": 9,
+		"url": "https://api.github.com/repos/o/r/statuses/" + "b" * 40, "creator": {"login": BOT}}]
+	sup_dir = tmp_path / "sup"
+	sup_dir.mkdir()
+	result, state = _judge(sup_dir, ISSUE, verdict=verdict, FAKE_GH_OPEN_PULLS=LINKED_OPEN_PULLS,
+		FAKE_GH_PR_DIFF="", FAKE_GH_GATE_CHECK_RUNS=json.dumps(gate_red), FAKE_GH_GATE_STATUSES=json.dumps(statuses))
+	assert result.returncode == 0, result.stderr
+	context = json.loads((sup_dir / "rt" / "judge_context.json").read_text(encoding="utf-8"))
+	assert context["linked_open_pr"]["gate_state"] == "success"
+	assert state["gate_status_lookups"] == ["repos/o/r/commits/" + "b" * 40 + "/statuses"]
+
+
+def test_unblock_linked_open_pr_required_checks_fallback_matches_library_default() -> None:
+	# Issue #10641 review: unblock_judge.sh does not source pr_checks_lib.sh on
+	# this path, so its fallback literal is the required set the unblock judge
+	# uses. Pin it to the library default so the stall judge and the unblock
+	# judge cannot classify the same head differently after a default change.
+	lib_text = (ROOT / "scripts" / "pr_checks_lib.sh").read_text(encoding="utf-8")
+	judge_text = (ROOT / "scripts" / "unblock_judge.sh").read_text(encoding="utf-8")
+	# Anchor on the real terminators (`}"` and `}}"`), not the first brace.
+	lib_m = re.search(r'ORCH_FINAL_MERGE_REQUIRED_CHECKS_DEFAULT:=([^"\n]*)\}"', lib_text)
+	judge_m = re.search(r'ORCH_FINAL_MERGE_REQUIRED_CHECKS_DEFAULT:-([^"\n]*)\}\}"', judge_text)
+	assert lib_m and judge_m
+	assert judge_m.group(1) == lib_m.group(1)
+
+
+def test_unblock_linked_open_pr_status_read_failure_gives_unknown_gate(tmp_path: Path) -> None:
+	if not shutil.which("jq"):
+		pytest.skip("jq is required for the unblock judge fixture")
+	verdict = {"verdict": "descope", "reason": "r", "instructions": "drop the failing part"}
+	result, state = _judge(tmp_path, ISSUE, verdict=verdict, FAKE_GH_OPEN_PULLS=LINKED_OPEN_PULLS,
+		FAKE_GH_PR_DIFF="", FAKE_GH_FAIL_GATE_CHECK_RUNS="1")
+	assert result.returncode == 0, result.stderr
+	assert "op=linked_pr_lookup outcome=found pr=12" in result.stdout
+	context = json.loads((tmp_path / "rt" / "judge_context.json").read_text(encoding="utf-8"))
+	assert context["linked_open_pr"]["gate_state"] == "unknown"
+	assert "op=linked_pr_gate outcome=read_failed pr=12 gate=unknown" in result.stdout
+	assert context["linked_open_pr"]["number"] == 12
 
 
 def test_unblock_validate_refuses_reimplement_with_linked_open_pr(tmp_path: Path) -> None:
@@ -8074,3 +8331,162 @@ def test_ledger_host_terminal_forces_a_valid_close() -> None:
 	with pytest.raises(ledger.UsageError):
 		ledger.decide(7, "blocked", FP, [], None, NOW, host_terminal="item_cap")
 	assert "fixup_escalated" in ledger.TERMINAL_REASONS and ledger.HOST_TERMINAL_REASONS == ("fixup_escalated",)
+
+
+# Issue #10754: retry_budget on a PR head with a non-retryable review failure
+# cap is a silent no-op (the gate skips every review on that head).
+CAPPED_HEAD = "a" * 40
+CAP_REASON = "review_editor_sandbox_path_excluded"
+
+
+def _cap_marker(head: str = CAPPED_HEAD, reason: str = CAP_REASON) -> str:
+	return f"<!-- review-autofix-failure-cap:v1 head={head} fp=885381e1e9e3 reason={reason} count=3 support={'1' * 40} -->"
+
+
+CAPPED_PR_DECISION = {
+	"item": 99, "kind": "pr", "stop": "needs-human", "fingerprint": "885381e1e9e3", "next_round": 1,
+	"allowed": ["retry_budget", "descope", "operator_step", "wait"], "terminal": False,
+}
+
+
+def test_unblock_ledger_head_cap_parses_trusted_marker_for_current_head(tmp_path: Path) -> None:
+	comments = [
+		_comment("Capped.\n\n" + _cap_marker(), BOT, "2026-12-06T05:52:00Z"),
+		# An untrusted author, another head and an inline quote never count.
+		_comment(_cap_marker(reason="other_reason"), "mallory", "2026-12-06T06:00:00Z"),
+		_comment(_cap_marker(head="b" * 40, reason="other_reason"), BOT, "2026-12-06T06:10:00Z"),
+		_comment("quoted `" + _cap_marker(reason="other_reason") + "` inline", BOT, "2026-12-06T06:20:00Z"),
+	]
+	result = ledger.head_failure_cap(comments, BOT, CAPPED_HEAD)
+	assert result == {"status": "capped", "head_sha": CAPPED_HEAD, "reason": CAP_REASON, "fp": "885381e1e9e3", "non_retryable": True}
+	assert ledger.head_failure_cap(comments, BOT, "c" * 40)["status"] == "none"
+	assert ledger.head_failure_cap([_comment(_cap_marker(reason="reviewers_failed"))], BOT, CAPPED_HEAD)["non_retryable"] is False
+	assert ledger.head_failure_cap([_comment(_cap_marker())], "mallory", CAPPED_HEAD)["status"] == "none"
+	comments_file = tmp_path / "comments.json"
+	comments_file.write_text(json.dumps(comments), encoding="utf-8")
+	base = ("head-cap", "--item", "99", "--comments-file", str(comments_file), "--trusted-login", BOT)
+	code, out = _cli(*base, "--head-sha", CAPPED_HEAD)
+	assert code == 0 and out["status"] == "capped" and out["non_retryable"] is True
+	assert _cli(*base, "--head-sha", "abc")[0] == 1
+
+
+def test_unblock_ledger_non_retryable_cap_reasons_match_heal() -> None:
+	spec = importlib.util.spec_from_file_location("_heal_parity_10754", ROOT / "scripts" / "workflow_failure_heal.py")
+	heal = importlib.util.module_from_spec(spec)
+	spec.loader.exec_module(heal)
+	assert ledger.REVIEW_NON_RETRYABLE_CAP_REASONS == heal.NON_RETRYABLE_FAILURE_REASONS
+
+
+def test_unblock_ledger_validate_refuses_retry_budget_on_capped_head(tmp_path: Path) -> None:
+	pr_head = ledger.head_failure_cap([_comment(_cap_marker())], BOT, CAPPED_HEAD)
+	retry = {"verdict": "retry_budget", "reason": "r", "instructions": "Fix the failing test in src/app.py"}
+	with pytest.raises(ledger.UsageError, match=f"^head_capped_non_retryable:{CAP_REASON}$"):
+		ledger.validate(retry, CAPPED_PR_DECISION, "o/r", pr_head=pr_head)
+	# Refused whatever the sandbox check says.
+	with pytest.raises(ledger.UsageError, match="^head_capped_non_retryable:"):
+		ledger.validate(retry, CAPPED_PR_DECISION, "o/r", sandbox_check=True, pr_head=pr_head)
+	# A verdict that changes the head stays open.
+	descope = {"verdict": "descope", "reason": "r", "instructions": "Edit only .ai/validate.yml"}
+	assert ledger.validate(descope, CAPPED_PR_DECISION, "o/r", sandbox_check=True, pr_head=pr_head)["verdict"] == "descope"
+	# A retryable cap, no cap, or no PR context changes nothing.
+	retryable = dict(pr_head, reason="reviewers_failed", non_retryable=False)
+	assert ledger.validate(retry, CAPPED_PR_DECISION, "o/r", pr_head=retryable)["verdict"] == "retry_budget"
+	assert ledger.validate(retry, CAPPED_PR_DECISION, "o/r", pr_head={})["verdict"] == "retry_budget"
+	assert ledger.validate(retry, CAPPED_PR_DECISION, "o/r")["verdict"] == "retry_budget"
+	verdict_file = tmp_path / "verdict.json"
+	decision_file = tmp_path / "decision.json"
+	pr_head_file = tmp_path / "pr_head.json"
+	verdict_file.write_text(json.dumps(retry), encoding="utf-8")
+	decision_file.write_text(json.dumps(CAPPED_PR_DECISION), encoding="utf-8")
+	pr_head_file.write_text(json.dumps(pr_head), encoding="utf-8")
+	base = ("validate", "--verdict-file", str(verdict_file), "--decision-file", str(decision_file), "--repo", "o/r")
+	assert _cli(*base, "--pr-head-file", str(pr_head_file)) == (1, {"error": f"head_capped_non_retryable:{CAP_REASON}"})
+	assert _cli(*base)[0] == 0
+
+
+def test_unblock_ledger_validate_refuses_review_editor_excluded_path() -> None:
+	pr_head = {"status": "none", "head_sha": CAPPED_HEAD, "reason": "", "fp": "", "non_retryable": False}
+	retry = {"verdict": "retry_budget", "reason": "r", "instructions": "Edit only .ai/validate.yml: drop the stale step."}
+	with pytest.raises(ledger.UsageError, match=r"^review_editor_path_excluded:\.ai/validate\.yml$"):
+		ledger.validate(retry, CAPPED_PR_DECISION, "o/r", sandbox_check=True, pr_head=pr_head)
+	# Without the sandbox check, or for an issue item (no PR context), nothing changes.
+	assert ledger.validate(retry, CAPPED_PR_DECISION, "o/r", pr_head=pr_head)["verdict"] == "retry_budget"
+	assert ledger.validate(retry, CAPPED_PR_DECISION, "o/r", sandbox_check=True)["verdict"] == "retry_budget"
+	# Inventory- or grant-dependent paths and admitted paths are not refused.
+	for text in ("Update .claude/commands/x.md", "Fix .github/ai/plan_grant.json", "Fix src/app.py and README.md"):
+		admitted = dict(retry, instructions=text)
+		assert ledger.validate(admitted, CAPPED_PR_DECISION, "o/r", sandbox_check=True, pr_head=pr_head)["verdict"] == "retry_budget"
+	# descope runs in the implement sandbox, not the review editor.
+	descope = dict(retry, verdict="descope")
+	assert ledger.validate(descope, CAPPED_PR_DECISION, "o/r", sandbox_check=True, pr_head=pr_head)["verdict"] == "descope"
+
+
+def test_unblock_judge_capped_pr_head_reasks_and_refuses_retry_budget(tmp_path: Path) -> None:
+	if not shutil.which("jq"):
+		pytest.skip("jq is required for the unblock judge fixture")
+	support = tmp_path / "support"
+	(support / "scripts").mkdir(parents=True)
+	(support / "prompts").mkdir()
+	for name in ("unblock_ledger.py", "unblock_actions.py"):
+		(support / "scripts" / name).symlink_to(ROOT / "scripts" / name)
+	(support / "prompts" / "mode-judge-unblock.txt").symlink_to(ROOT / "prompts" / "mode-judge-unblock.txt")
+	(support / "scripts" / "tg_helpers.sh").write_text(
+		'tg_send_msg() { printf "%s|%s\\n" "$2" "$1" >> "$FAKE_TG_ALERTS"; }\n', encoding="utf-8",
+	)
+	alerts = tmp_path / "alerts.txt"
+	pr = dict(ISSUE, pull_request={"url": "u"}, labels=[{"name": "ai:needs-human"}])
+	retry = {"verdict": "retry_budget", "reason": "r", "instructions": "Fix the failing test in src/app.py"}
+	result, state = _judge(tmp_path, pr, comments=[_comment("Capped.\n\n" + _cap_marker(), BOT, "2026-10-04T08:00:00Z")],
+		verdict=retry, MOCK_UNBLOCK_JUDGE_JSON_REASK=json.dumps(retry),
+		SUPPORT_DIR=str(support), FAKE_TG_ALERTS=str(alerts))
+	assert result.returncode == 0, result.stderr
+	assert f"op=head_cap_check outcome=capped reason={CAP_REASON} non_retryable=true" in result.stdout
+	assert result.stdout.count(f"op=head_cap_check outcome=reasked reason=head_capped_non_retryable cap={CAP_REASON}") == 1
+	assert f"op=head_cap_check outcome=refused_after_reask reason=head_capped_non_retryable cap={CAP_REASON}" in result.stdout
+	assert "reason=invalid_verdict" in result.stdout
+	assert "op=dispatch_review" not in result.stdout and state["dispatched"] == []
+	assert not any("verdict=retry_budget" in comment["body"] for comment in state["comments"])
+	assert f"WARNING|Unblock judge: PR #7 head {CAPPED_HEAD[:12]} is capped ({CAP_REASON})" in alerts.read_text(encoding="utf-8")
+	prompt = (tmp_path / "rt" / "prompt.txt").read_text(encoding="utf-8")
+	assert "carries a non-retryable review failure cap" in prompt
+
+
+def test_unblock_judge_capped_pr_head_check_kill_switch(tmp_path: Path) -> None:
+	if not shutil.which("jq"):
+		pytest.skip("jq is required for the unblock judge fixture")
+	pr = dict(ISSUE, pull_request={"url": "u"}, labels=[{"name": "ai:needs-human"}])
+	retry = {"verdict": "retry_budget", "reason": "r", "instructions": "Fix the failing test in src/app.py"}
+	result, state = _judge(tmp_path, pr, comments=[_comment(_cap_marker(), BOT, "2026-10-04T08:00:00Z")],
+		verdict=retry, UNBLOCK_PR_HEAD_CAP_CHECK_ENABLED="false")
+	assert result.returncode == 0, result.stderr
+	assert "op=head_cap_check" not in result.stdout
+	assert "verdict=retry_budget round=1 outcome=acted" in result.stdout
+
+
+def test_unblock_judge_wait_on_capped_pr_head_warns(tmp_path: Path) -> None:
+	# Issue #10754: a hold on a non-retryable capped head is never silent.
+	if not shutil.which("jq"):
+		pytest.skip("jq is required for the unblock judge fixture")
+	support = tmp_path / "support"
+	(support / "scripts").mkdir(parents=True)
+	(support / "prompts").mkdir()
+	for name in ("unblock_ledger.py", "unblock_actions.py"):
+		(support / "scripts" / name).symlink_to(ROOT / "scripts" / name)
+	(support / "prompts" / "mode-judge-unblock.txt").symlink_to(ROOT / "prompts" / "mode-judge-unblock.txt")
+	(support / "scripts" / "tg_helpers.sh").write_text(
+		'tg_send_msg() { printf "%s|%s\\n" "$2" "$1" >> "$FAKE_TG_ALERTS"; }\n', encoding="utf-8",
+	)
+	alerts = tmp_path / "alerts.txt"
+	pr = dict(ISSUE, pull_request={"url": "u"}, labels=[{"name": "ai:needs-human"}])
+	verdict = {"verdict": "wait", "reason": "r", "wait_for": {"kind": "item_closed", "item": 50}}
+	result, _ = _judge(tmp_path, pr, comments=[_comment("Capped.\n\n" + _cap_marker(), BOT, "2026-10-04T08:00:00Z")],
+		verdict=verdict, SUPPORT_DIR=str(support), FAKE_TG_ALERTS=str(alerts))
+	assert result.returncode == 0, result.stderr
+	assert "verdict=wait op=hold hold=item_closed ref=50 outcome=held" in result.stdout, result.stdout + result.stderr
+	assert f"op=head_cap_check outcome=held_on_capped_head reason=head_capped_non_retryable cap={CAP_REASON}" in result.stdout
+	assert f"WARNING|Unblock judge: PR #7 head {CAPPED_HEAD[:12]} is capped ({CAP_REASON}) and the verdict was wait" in alerts.read_text(encoding="utf-8")
+
+
+def test_unblock_judge_workflow_forwards_head_cap_switch() -> None:
+	workflow = (ROOT / ".github" / "workflows" / "unblock_judge.yml").read_text(encoding="utf-8")
+	assert "UNBLOCK_PR_HEAD_CAP_CHECK_ENABLED: ${{ vars.UNBLOCK_PR_HEAD_CAP_CHECK_ENABLED || 'true' }}" in workflow

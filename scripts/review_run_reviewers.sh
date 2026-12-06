@@ -146,6 +146,74 @@ reviewer_positive_int_or_default() {
 REVIEWER_MAX_STEPS_EFFECTIVE="$(reviewer_positive_int_or_default "${REVIEWER_MAX_STEPS:-}" 120 1 REVIEWER_MAX_STEPS)"
 REVIEWER_TOOL_REPEAT_LIMIT_EFFECTIVE="$(reviewer_positive_int_or_default "${REVIEWER_TOOL_REPEAT_LIMIT:-}" 10 2 REVIEWER_TOOL_REPEAT_LIMIT)"
 
+# Reviewer memory cap (issue #10660), enforced by the per-attempt watchdog.
+# One `opencode` reviewer grew to 12-14 GB RSS on the 16 GB hosted runner
+# (runs 47312782034, 47316201755, 47316319199) and the runner was shut down
+# (exit 143 / runner lost), taking the whole panel with it. REVIEWER_MAX_RSS_MB
+# caps the summed RSS of one attempt's process tree; an attempt over it is
+# killed as a non-retryable `memory_limit` failure and the panel continues.
+# 0 turns the cap off. The default lives here (not only in the workflow) so a
+# helper staged under another ref's workflow still caps (§8).
+REVIEWER_MAX_RSS_MB_DEFAULT=6000
+if [ -z "${REVIEWER_MAX_RSS_MB:-}" ]; then
+  REVIEWER_MAX_RSS_MB_EFFECTIVE="${REVIEWER_MAX_RSS_MB_DEFAULT}"
+elif [[ "${REVIEWER_MAX_RSS_MB}" =~ ^[0-9]{1,6}$ ]]; then
+  REVIEWER_MAX_RSS_MB_EFFECTIVE="$((10#${REVIEWER_MAX_RSS_MB}))"
+  # A cap under 512 MB (e.g. `6` meant as GB) would kill every reviewer on the
+  # first tick without a retry, so no verdict could post; use the default.
+  if [ "${REVIEWER_MAX_RSS_MB_EFFECTIVE}" -gt 0 ] && [ "${REVIEWER_MAX_RSS_MB_EFFECTIVE}" -lt 512 ]; then
+    echo "::warning::REVIEWER_MAX_RSS_MB='${REVIEWER_MAX_RSS_MB}' is below the 512 MB floor; using ${REVIEWER_MAX_RSS_MB_DEFAULT}." >&2
+    REVIEWER_MAX_RSS_MB_EFFECTIVE="${REVIEWER_MAX_RSS_MB_DEFAULT}"
+  fi
+else
+  echo "::warning::REVIEWER_MAX_RSS_MB='${REVIEWER_MAX_RSS_MB}' is not an integer from 0 to 999999; using ${REVIEWER_MAX_RSS_MB_DEFAULT}." >&2
+  REVIEWER_MAX_RSS_MB_EFFECTIVE="${REVIEWER_MAX_RSS_MB_DEFAULT}"
+fi
+
+# Print the summed RSS, in MB, of process $1 and all its descendants (#10660).
+# Uses one `ps` call; when `ps` is missing it reads /proc/<pid>/status (Pid,
+# PPid and VmRSS only). POSIX awk only (mawk-safe). Fail open: a non-numeric
+# PID, a gone root or an unreadable process table prints nothing, returns 0.
+reviewer_tree_rss_mb() {
+  local root_pid="${1:-}"
+  local process_table=""
+  [[ "${root_pid}" =~ ^[0-9]{1,10}$ ]] || return 0
+  if command -v ps >/dev/null 2>&1; then
+    process_table="$(ps -e -o pid=,ppid=,rss= 2>/dev/null || true)"
+  fi
+  if [ -z "${process_table}" ] && [ -r /proc/self/status ]; then
+    # shellcheck disable=SC2012
+    process_table="$(cat /proc/[0-9]*/status 2>/dev/null | awk '
+      /^Pid:/ { if (pid != "") print pid, ppid, rss; pid = $2; ppid = 0; rss = 0; next }
+      /^PPid:/ { ppid = $2; next }
+      /^VmRSS:/ { rss = $2; next }
+      END { if (pid != "") print pid, ppid, rss }
+    ' 2>/dev/null || true)"
+  fi
+  [ -n "${process_table}" ] || return 0
+  printf '%s\n' "${process_table}" | awk -v root="${root_pid}" '
+    $1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ {
+      rss[$1] = ($3 ~ /^[0-9]+$/) ? $3 : 0
+      kids[$2] = kids[$2] " " $1
+      seen[$1] = 1
+    }
+    END {
+      if (!(root in seen)) exit 0
+      n = 1; queue[1] = root; done[root] = 1; i = 1; total = 0
+      while (i <= n) {
+        current = queue[i]; i++
+        total += rss[current]
+        m = split(kids[current], parts, " ")
+        for (j = 1; j <= m; j++) {
+          if (parts[j] != "" && !(parts[j] in done)) { done[parts[j]] = 1; n++; queue[n] = parts[j] }
+        }
+      }
+      printf "%d\n", int(total / 1024)
+    }
+  ' 2>/dev/null || true
+  return 0
+}
+
 # Print how many turns (OpenCode `step_start` events) the JSON event stream $1
 # has started; 0 when the file is missing or empty. The match tolerates
 # whitespace around the colon so a serializer change cannot zero the count.
@@ -2031,7 +2099,7 @@ classify_review_tier() {
         case "${paths_state}" in
           available)
             # lite (one reviewer): any diff up to lite_loc that touches no
-            # protected path. standard (four reviewers): any diff up to
+            # protected path. standard (four reviewers, capped at the panel size): any diff up to
             # standard_loc, in any folder, including small protected diffs.
             if [ "${protected}" != "true" ] && [ "${REVIEW_TIER_LOC}" -le "${lite_loc}" ]; then
               REVIEW_TIER="lite"
@@ -4178,6 +4246,10 @@ reviewer_classify_retryable_failure() {
   if [ "${wd_reason}" = "max_steps" ]; then
     return 1
   fi
+  # So is the memory cap (#10660): a retry of the same session grows the same way.
+  if [ "${wd_reason}" = "memory_limit" ]; then
+    return 1
+  fi
 
   if [ "${stall_state}" = "killed" ]; then
     printf 'stall_guard\n'
@@ -4248,6 +4320,10 @@ reviewer_attempt_result_failure_class() {
   fi
   if [ "${wd_reason}" = "max_steps" ]; then
     printf 'max_steps\n'; return 0
+  fi
+  # #10660: checked before the rc-based timeout (the kill leaves rc 137/143).
+  if [ "${wd_reason}" = "memory_limit" ]; then
+    printf 'memory_limit\n'; return 0
   fi
   if [ "${stall_state}" = "killed" ]; then
     printf 'stall_guard\n'; return 0
@@ -4602,14 +4678,60 @@ execute_reviewer_attempt() {
   codex_pid_file="$(mktemp /tmp/codex_pid_reviewer.XXXXXX)"
   wd_reason_file="$(mktemp /tmp/reviewer_wd_reason.XXXXXX)"
 
+  # Issue #10660: signal the wrapper (stall guard / heartbeat) first, so it
+  # prints its `reason=signal` RUNNER_RESOURCE_SNAPSHOT while the reviewer tree
+  # is still alive (slot tag intact) and forwards TERM to the child's whole
+  # process group. The wrapper starts its child with start_new_session=True and
+  # the `bash -c` shim runs opencode without exec, so opencode is a grandchild
+  # in that group: once the shim is gone the wrapper stops forwarding, and
+  # `pkill -P` never reaches it. The child's group is therefore read before any
+  # signal and KILLed after the grace, but only when the child led its own
+  # group and that group is not ours (the no-wrapper fallback shares the job's
+  # group). The group lookup reads /proc/<pid>/stat; when it cannot, the group
+  # KILL is skipped and the legacy pkill/kill steps still run (fail open).
   _reviewer_kill_pid()
   {
     local target_pid="${1:-}"
+    local reviewer_kill_children="" reviewer_kill_child="" reviewer_kill_stat=""
+    local reviewer_kill_own_pgid="" reviewer_kill_fields="" reviewer_kill_pgids=""
     [ -n "${target_pid}" ] || return 0
-    pkill -TERM -P "${target_pid}" 2>/dev/null || true
+    if [[ "${target_pid}" =~ ^[0-9]{1,10}$ ]]; then
+      reviewer_kill_children="$(cat "/proc/${target_pid}/task/${target_pid}/children" 2>/dev/null || true)"
+      if [ -z "${reviewer_kill_children}" ] && command -v pgrep >/dev/null 2>&1; then
+        reviewer_kill_children="$(pgrep -P "${target_pid}" 2>/dev/null || true)"
+      fi
+      reviewer_kill_stat="$(cat "/proc/$$/stat" 2>/dev/null || true)"
+      reviewer_kill_fields="${reviewer_kill_stat##*) }"
+      reviewer_kill_own_pgid="$(printf '%s\n' "${reviewer_kill_fields}" | awk '{ print $3 }')"
+      for reviewer_kill_child in ${reviewer_kill_children}; do
+        [[ "${reviewer_kill_child}" =~ ^[0-9]{1,10}$ ]] || continue
+        reviewer_kill_stat="$(cat "/proc/${reviewer_kill_child}/stat" 2>/dev/null || true)"
+        [ -n "${reviewer_kill_stat}" ] || continue
+        reviewer_kill_fields="${reviewer_kill_stat##*) }"
+        if [ "$(printf '%s\n' "${reviewer_kill_fields}" | awk '{ print $3 }')" = "${reviewer_kill_child}" ] \
+          && [[ "${reviewer_kill_own_pgid}" =~ ^[0-9]+$ ]] && [ "${reviewer_kill_own_pgid}" != "${reviewer_kill_child}" ]; then
+          reviewer_kill_pgids="${reviewer_kill_pgids} ${reviewer_kill_child}"
+        fi
+      done
+    fi
     kill -TERM "${target_pid}" 2>/dev/null || true
-    sleep 5
+    sleep 1
+    pkill -TERM -P "${target_pid}" 2>/dev/null || true
+    # The children read before any signal are also signalled by PID: on the
+    # no-wrapper fallback the target is the `bash -c` shim, which dies on the
+    # first TERM and orphans opencode (shared job group, so no group KILL and
+    # `pkill -P` finds nothing), so only these captured PIDs still reach it.
+    for reviewer_kill_child in ${reviewer_kill_children}; do
+      [[ "${reviewer_kill_child}" =~ ^[0-9]{1,10}$ ]] && kill -TERM "${reviewer_kill_child}" 2>/dev/null || true
+    done
+    sleep 4
+    for reviewer_kill_child in ${reviewer_kill_pgids}; do
+      kill -KILL -- "-${reviewer_kill_child}" 2>/dev/null || true
+    done
     pkill -KILL -P "${target_pid}" 2>/dev/null || true
+    for reviewer_kill_child in ${reviewer_kill_children}; do
+      [[ "${reviewer_kill_child}" =~ ^[0-9]{1,10}$ ]] && kill -KILL "${reviewer_kill_child}" 2>/dev/null || true
+    done
     kill -KILL "${target_pid}" 2>/dev/null || true
   }
 
@@ -4625,6 +4747,20 @@ execute_reviewer_attempt() {
         _reviewer_kill_pid "${cpid}"
         rm -f "${hb_file}"
         exit 144
+      fi
+
+      # #10660: cap the attempt's process-tree RSS so one runaway reviewer
+      # cannot exhaust the runner. A failed measurement never kills (fail open).
+      if [ "${REVIEWER_MAX_RSS_MB_EFFECTIVE:-0}" -gt 0 ] 2>/dev/null; then
+        cpid="$(cat "${codex_pid_file}" 2>/dev/null || true)"
+        reviewer_wd_tree_rss_mb="$(reviewer_tree_rss_mb "${cpid}" 2>/dev/null || true)"
+        if [[ "${reviewer_wd_tree_rss_mb}" =~ ^[0-9]+$ ]] && [ "${reviewer_wd_tree_rss_mb}" -ge "${REVIEWER_MAX_RSS_MB_EFFECTIVE}" ]; then
+          echo "Reviewer ${effective_model} killed — process tree RSS ${reviewer_wd_tree_rss_mb}MB reached the memory limit of ${REVIEWER_MAX_RSS_MB_EFFECTIVE}MB." | tee -a "${log_file}" >&2
+          printf 'memory_limit' > "${wd_reason_file}"
+          _reviewer_kill_pid "${cpid}"
+          rm -f "${hb_file}"
+          exit 147
+        fi
       fi
 
       now="$(date +%s)"
@@ -4738,8 +4874,10 @@ execute_reviewer_attempt() {
     "${reviewer_opencode_workspace}"
     json
   )
+  # CODEX_HEARTBEAT_SLOT_LABEL (#10660) tags this slot's processes in the
+  # wrapper's RUNNER_RESOURCE_SNAPSHOT top_rss entries; per-command only.
   if [ -x "${CODEX_STALL_GUARD_HELPER}" ]; then
-    "${CODEX_STALL_GUARD_HELPER}" \
+    CODEX_HEARTBEAT_SLOT_LABEL="${safe_name:-}" "${CODEX_STALL_GUARD_HELPER}" \
       --phase review_run_reviewers \
       --stdout-file "${tmp_structured_output}" \
       --stderr-file "${tmp_stderr}" \
@@ -4747,7 +4885,7 @@ execute_reviewer_attempt() {
       --status-file "${stall_status_file}" \
       -- "${reviewer_codex_cmd[@]}" < "${reviewer_effective_prompt_file}" &
   elif [ -x "${CODEX_HEARTBEAT_HELPER}" ]; then
-    "${CODEX_HEARTBEAT_HELPER}" \
+    CODEX_HEARTBEAT_SLOT_LABEL="${safe_name:-}" "${CODEX_HEARTBEAT_HELPER}" \
       --phase review_run_reviewers \
       --stdout-file "${tmp_structured_output}" \
       --stderr-file "${tmp_stderr}" \
@@ -4777,7 +4915,7 @@ execute_reviewer_attempt() {
   # A loop-guard kill must never be read as a clean exit, even if OpenCode
   # handled SIGTERM and left partial text behind.
   case "${wd_reason}" in
-    max_steps|tool_repeat)
+    max_steps|tool_repeat|memory_limit)
       [ "${cmd_rc}" -ne 0 ] || cmd_rc=143
       ;;
   esac
@@ -4899,6 +5037,9 @@ execute_reviewer_attempt() {
         max_steps)
           echo "Reviewer slot ${slot_model} (${effective_model}) killed by watchdog on ${attempt_label} (turn limit ${REVIEWER_MAX_STEPS_EFFECTIVE}, exit=${cmd_rc}); not retried." | tee -a "${log_file}"
           ;;
+        memory_limit)
+          echo "Reviewer slot ${slot_model} (${effective_model}) killed by watchdog on ${attempt_label} (memory limit ${REVIEWER_MAX_RSS_MB_EFFECTIVE}MB, exit=${cmd_rc}); not retried." | tee -a "${log_file}"
+          ;;
         *)
           echo "Reviewer slot ${slot_model} (${effective_model}) execution failed on ${attempt_label} (exit=${cmd_rc})." | tee -a "${log_file}"
           ;;
@@ -4935,6 +5076,10 @@ execute_reviewer_attempt() {
   REVIEWER_ATTEMPT_WD_REASON="${wd_reason}"
   REVIEWER_ATTEMPT_CMD_RC="${cmd_rc}"
   case "${stall_state}:${wd_reason}:${cmd_rc}" in
+    *:memory_limit:*)
+      # #10660: a memory-cap kill is a plain slot failure, not a stall/timeout.
+      emit_reviewer_substate "Failed" "${attempt_number}" "${tmp_stderr}"
+      ;;
     killed:*:*|*:idle_timeout:*|*:tool_repeat:*|*:*:137)
       emit_reviewer_substate "Stalled" "${attempt_number}" "${tmp_stderr}"
       ;;
@@ -5549,10 +5694,10 @@ run_reviewer() {
 # pool, never by OpenRouter: the Claude Code CLI runs in a read-only
 # `prepare-ephemeral claude` review sandbox (the review-blocked judge's
 # pattern, scripts/review_rb_judge.sh), behind the host relay that holds the
-# OAuth token. The slot model comes from the slug (anthropic/claude-sonnet-5.5
-# -> claude-sonnet-5-5). A Sonnet run that does not succeed (crash, timeout,
+# OAuth token. The slot model comes from the slug (anthropic/claude-opus-5.5
+# -> claude-opus-5-5). An Opus run that does not succeed (crash, timeout,
 # refusal, malformed output, or a usage limit on every account) retries once
-# on REVIEWER_POOL_FALLBACK_MODEL (default claude-haiku-5-5) in the same pool.
+# on REVIEWER_POOL_FALLBACK_MODEL (default claude-sonnet-5-5) in the same pool.
 # Exit 75 and exit 76 (a fallback the capacity-only AI_ENGINE_FALLBACK_POLICY
 # refused) are read the same way: the AI_ENGINE_FALLBACK reason decides.
 # A pool-wide outage (role resolved to codex, sandbox preparation failed, no
@@ -5585,7 +5730,7 @@ run_pool_reviewer() {
   local status_file="${PREVIOUS_REVIEWS_DIR}/status_${output_prefix}_${safe_name}.txt"
   local log_file="${PREVIOUS_REVIEWS_DIR}/${output_prefix}_${safe_name}.log"
   local pool_sandbox_sh="${SUPPORT_SCRIPTS_DIR:-scripts}/review_untrusted_sandbox.sh"
-  local pool_fallback_model="${REVIEWER_POOL_FALLBACK_MODEL:-claude-haiku-5-5}"
+  local pool_fallback_model="${REVIEWER_POOL_FALLBACK_MODEL:-claude-sonnet-5-5}"
   local pool_primary_model=""
   local pool_reasoning=""
   local pool_runtime_dir=""
@@ -6165,26 +6310,28 @@ run_reviewer_pass() {
   # (no failback mapping, cached-open health, Claude pool unavailable) or
   # overflowed its context window needs a successful larger-window reviewer
   # before the PR can continue. Originally Mistral-only (PR #6438); any sole
-  # slot other than the rescue model itself qualifies.
+  # slot other than the rescue model itself qualifies. The rescue model is
+  # the panel's OpenAI seat, openai/gpt-6.2-astra (openai/gpt-6-luna until
+  # the 2026-12 panel trim).
   if [ "${#pass_models[@]}" -eq 1 ] \
-    && [ "${pass_models[0]}" != "openai/gpt-6-luna" ] && [ "${pass_successful}" -eq 0 ] \
+    && [ "${pass_models[0]}" != "openai/gpt-6.2-astra" ] && [ "${pass_successful}" -eq 0 ] \
     && [ -f "${pass_status_files[0]}" ] \
     && { [ "${sf_status}" = "skipped_unmapped" ] || [ "${sf_status}" = "skipped_open" ] || [ "${sf_status}" = "skipped_pool" ] || {
       [ "${sf_status}" = "failed" ] \
         && grep -Eiq 'context.{0,50}(exceed|overflow|too long|length is [0-9]+ tokens|window full)|exceed.{0,50}context|too many (input )?tokens|prompt (is )?too long' "${pass_log_files[0]}"
     }; } \
-    && normalize_reviewer_model_list "${REVIEWER_MODELS}" | grep -Fxq 'openai/gpt-6-luna' \
+    && normalize_reviewer_model_list "${REVIEWER_MODELS}" | grep -Fxq 'openai/gpt-6.2-astra' \
     && [ ! -f "/tmp/pr_closed_sentinel_${PR_NUMBER}" ]; then
     if ! reviewer_circuit_breaker_enabled || {
-      reviewer_health_dispatch_prepare "openai/gpt-6-luna"
+      reviewer_health_dispatch_prepare "openai/gpt-6.2-astra"
       [ "${REVIEWER_HEALTH_DISPATCH_DECISION}" != "skip_open" ]
     }; then
-      echo "::warning::Sole reviewer ${pass_models[0]} was skipped or exceeded its context window; retrying with live openai/gpt-6-luna." >&2
-      run_reviewer "openai/gpt-6-luna" "openai_gpt-6-luna" "${pass_prefix}" "${pass_prompt}" "${pass_reasoning}" >&2
-      sf_status="$(cat "${PREVIOUS_REVIEWS_DIR}/status_${pass_prefix}_openai_gpt-6-luna.txt" 2>/dev/null || true)"
+      echo "::warning::Sole reviewer ${pass_models[0]} was skipped or exceeded its context window; retrying with live openai/gpt-6.2-astra." >&2
+      run_reviewer "openai/gpt-6.2-astra" "openai_gpt-6_2-astra" "${pass_prefix}" "${pass_prompt}" "${pass_reasoning}" >&2
+      sf_status="$(cat "${PREVIOUS_REVIEWS_DIR}/status_${pass_prefix}_openai_gpt-6_2-astra.txt" 2>/dev/null || true)"
       if [ "${sf_status}" = "success" ]; then
         pass_successful=1
-        reviewer_write_model_list_file "${REVIEWER_ACTIVE_MODELS_FILE}" "openai/gpt-6-luna"
+        reviewer_write_model_list_file "${REVIEWER_ACTIVE_MODELS_FILE}" "openai/gpt-6.2-astra"
       elif [ "${sf_status}" = "skipped_budget" ]; then
         pass_budget_skipped=1
         # A sole-slot context overflow is deferrable when GPT cannot start.
@@ -6487,7 +6634,7 @@ if [ "${TWO_PASS_ENABLED}" = "true" ]; then
   # "primary review target" — most recent AI-generated changes).
   #
   # Both PASS2_REASONING_SMALL and PASS2_REASONING_LARGE fall back to
-  # xhigh here (reviewer slots, including openai/gpt-6-luna, sit outside the
+  # xhigh here (reviewer slots, including openai/gpt-6.2-astra, sit outside the
   # gpt-6-sol editor `high` default), so the size gate is a no-op at script-default settings. The gate structure is retained so
   # operators can override REVIEWER_PASS2_REASONING_SMALL and/or
   # REVIEWER_PASS2_REASONING_LARGE per-repo to differentiate small vs

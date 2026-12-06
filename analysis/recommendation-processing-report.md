@@ -2,7 +2,7 @@
 
 Grounding note: this report folds the prior recommendation triage into one final artifact. "Actioned" is based on current repository state on this ref, not on historical intent or external GitHub issue state.
 
-## Processed source docs (139)
+## Processed source docs (142)
 The filenames below are retained for provenance. The source docs listed below are no longer present under `analysis/` on this ref because their triage now lives here.
 
 - `analysis/workflow-optimization-2026-04-21.md`
@@ -144,6 +144,9 @@ The filenames below are retained for provenance. The source docs listed below ar
 - `analysis/workflow-optimization-2026-10-07-3.md`
 - `analysis/workflow-optimization-2026-10-07-4.md`
 - `analysis/workflow-optimization-2026-10-08.md`
+- `analysis/workflow-optimization-2026-11-28-2.md`
+- `analysis/workflow-optimization-2026-12-02-2.md`
+- `analysis/issue-pr-audit-2026-12-04.md`
 
 ## Downstream local issue ID recheck (repo-state only)
 | Local ID | Recommendation | Files checked | Result | Current repo evidence |
@@ -2283,3 +2286,75 @@ Sibling work for this doc was tracked under Refs #9099. Applied rows cite the si
 | Restoring the full-log archive | rejected | `.github/workflows/workflow-log-analysis.yml` already fails open with a warning when the `workflow-log-output` artifact is missing (comment at line 1031). Its absence is runtime artifact state, not a code defect. |
 | Executive Summary / Per-Repo Breakdown / Pipeline Flow Bottlenecks / Metrics Appendix | informational | No action beyond the rows above. |
 | Section 6 summary tables / Safety Tag Legend / Summary Counts / Implement-Stage Handoff; Dead Calls (DEAD-API-###) | informational | Summaries of the rows above; the doc reports no dead calls. |
+
+### `analysis/workflow-optimization-2026-11-28-2.md`
+Source doc: `analysis/workflow-optimization-2026-11-28-2.md`
+Processed: 2026-12-01
+Source commit: `f9b3ff877842fa8effe2e4c4eec3fc061b2efd5d`
+
+| Recommendation | Verdict | Evidence / reason |
+|---|---|---|
+| S1 (restore Semble pickle index from actions/cache) | rejected | It would restore a pickle index (`SEMBLE_INDEX_PATH` in `scripts/build_semble_wrapper.sh`) from a cross-run actions/cache into review/judge jobs that hold secrets and also run untrusted agent processes. That is unsafe deserialization (§6). |
+| S2, measurement part | applied | `CI_SUBTEST_SLOW` per-case timing (`CI_SUBTEST_SLOW_THRESHOLD_MS`, `CI_SUBTEST_SLOW_LIMIT`) in `main()` of `tests/test_security_audit_workflow_contract.py`. Changelog `changelog.d/wfopt-2026-11-28-2-ci-subtest-slow.md`, fragment `agents.d/wfopt-2026-11-28-2-ci-subtest-slow.md`. |
+| S2, lane split | rejected | The doc makes the split depend on the measurement, so it waits until there is data. |
+| C1 step 1 | applied | `claude_calls`, `claude_input_tokens`, `claude_output_tokens`, `claude_cache_write_tokens`, `claude_cache_read_tokens` and `claude_cost_usd` in `RUN_COST_TELEMETRY_FIELDS` (`scripts/cost_audit.py`). Changelog `changelog.d/wfopt-2026-11-28-2-claude-run-telemetry.md`. |
+| C1 step 2 | rejected | Synthetic `usage_available=false` resolver lines carry no counts and would make `compute_cache_hit_rate` return null. |
+| R1 steps 1-2 | applied | `fp_tier` / `integration_sync` tokens on `RESOLVER_TERMINAL` (`_resolver_terminal_emit_record`, `scripts/review_conflict_resolve.sh`), and the collector's `resolver_terminal` parser (`RESOLVER_TERMINAL_LINE`, `scripts/collect_workflow_logs.py`). Changelogs `changelog.d/wfopt-2026-11-28-2-resolver-terminal-fields.md` and `changelog.d/wfopt-2026-11-28-2-resolver-terminal-parser.md`; fragment `agents.d/wfopt-2026-11-28-2-resolver-terminal-fields.md`. |
+| R1 step 3 (same-head breaker) | rejected | Premature until `exit_class` data exists. |
+| R2 | applied | Empty-batch guard in `_cpr_fetch_pr_state_batches` (`.github/workflows/cancel_on_pr_close.yml`): no GraphQL call for an input with no numeric line. Changelog `changelog.d/wfopt-2026-11-28-2-cancel-empty-pr-batch.md`. |
+| R3, collector part | applied | `tier1-*` family in `normalize_workflow_family` (`scripts/collect_workflow_logs.py`). Changelog `changelog.d/wfopt-2026-11-28-2-tier1-family.md`. |
+| R3, consumer mongo-explorer part | rejected | Outside this repository. |
+| R4 | applied | `flagged_by_missing_counts` (`issues`/`empty`/`unmatched`) in `scripts/review_findings_record.py`; `REVIEWER_FINDINGS_LINE` extended in `scripts/collect_workflow_logs.py`. Changelog `changelog.d/wfopt-2026-11-28-2-reviewer-findings-counts.md`, fragment `agents.d/wfopt-2026-11-28-2-reviewer-findings-counts.md`. |
+| M1 | applied | `runs[].ai_memory` run-row summary (`_copy_ai_memory`, `scripts/collect_workflow_logs.py`). Changelog `changelog.d/wfopt-2026-11-28-2-memory-telemetry-summary.md`. |
+| G1 | applied | GraphQL validation-error patterns in `_is_gh_permanent_failure` (`scripts/gh_helpers.sh`). Changelog `changelog.d/wfopt-2026-11-28-2-graphql-permanent-errors.md`. |
+| P1 | applied | `cache_hit_rate_usage_available` and `cache_hit_rate_coverage` (`compute_cache_hit_rate_usage_available`, `scripts/cost_audit.py`). Changelog `changelog.d/wfopt-2026-11-28-2-cache-hit-coverage.md`. |
+| O1 | applied | `failure=` token on backfill skip rows in `scripts/workflow_failure_heal_non_retryable_backfill.sh`. Changelog `changelog.d/wfopt-2026-11-28-2-backfill-skip-failure.md`. |
+| F1 | applied | `runner_wait_seconds_max` / `runner_wait_seconds_sum` in `compute_run_metrics()` (via `_runner_wait_from_jobs`, `scripts/collect_workflow_logs.py`), taken from job timestamps the collector already fetches, with no new API calls. Changelog `changelog.d/wfopt-2026-11-28-2-runner-wait.md`. |
+| GH API "PR read cache" | rejected | The doc recommends no change. |
+| "Semble/Serena assessment" | rejected | The doc recommends no change. |
+| "Loop-lint warnings (PR #9902)" | rejected | Out of scope; they belong to that PR's review. |
+| Doc-dropped "close-cleanup unlinked-run listing" | already-implemented | The `unlinked_active_run_count` / `unlinked_run_listing_jq` block in `.github/workflows/cancel_on_pr_close.yml`. |
+| Doc-dropped "Resolve trusted review support commit cause lines" | already-implemented | Per the prior verdict the doc cites. |
+
+### `analysis/workflow-optimization-2026-12-02-2.md`
+Source doc: `analysis/workflow-optimization-2026-12-02-2.md`
+Processed: 2026-12-03
+Source commit: `f9d9ad4f3f3cf2caeb0991cbc6645b991c6db31c`
+
+| Recommendation | Verdict | Evidence / reason |
+|---|---|---|
+| Speed 1 (parallel Claude pool probes) | applied | `CLAUDE_POOL_PROBE_PARALLEL` (default 4, range 1-16) in `scripts/claude_pool_token.sh`. Changelog `changelog.d/wfopt-2026-12-02-2-claude-pool-parallel-probes.md`, fragment `agents.d/wfopt-2026-12-02-2-claude-pool-parallel-probes.md`. Merged as PR 10565. |
+| Speed 2 (actions/cache for the Semble index) | rejected | Same pickle-index restore rejected as S1 of 11-28-2: unsafe deserialization into secret-holding jobs that also run untrusted agents (§6). |
+| Cost 1 (`claude_*` in per-run cost telemetry) | already-implemented | `claude_*` fields in `RUN_COST_TELEMETRY_FIELDS` (`scripts/cost_audit.py`), 11-28-2 C1 step 1. |
+| Semble/Serena assessment | rejected | The doc proposes no change. |
+| Reliability 1 (empty PR-state batch guard) | already-implemented | `_cpr_fetch_pr_state_batches` in `.github/workflows/cancel_on_pr_close.yml` (11-28-2 R2). The doc's evidence predates that merge. |
+| Reliability 2 (accept `schedule` in `ci_cancelled_rerun.list_runs`) | applied | `"schedule"` in the accepted events in `list_runs` (`scripts/ci_cancelled_rerun.py`). Changelog `changelog.d/wfopt-2026-12-02-2-ci-rerun-schedule-event.md`. Merged as PR 10562. |
+| Reliability 3 (terminal-step attribution) | applied | `failure_point.terminal_step` via `_terminal_step_of_job` / `extract_failure_point` (`scripts/collect_workflow_logs.py`). Changelog `changelog.d/wfopt-2026-12-02-2-collector-terminal-step.md`. Merged as PR 10563. |
+| Reliability 4 (fun-token-multi-chain dependency audit) | rejected | Outside this repository. |
+| AI Memory 1 (parse `AI_MEMORY_TELEMETRY` into run rows) | already-implemented | `runs[].ai_memory` / `_copy_ai_memory` in `scripts/collect_workflow_logs.py` (11-28-2 M1). |
+| GH API 1 (GraphQL validation errors are permanent) | already-implemented | `_is_gh_permanent_failure` in `scripts/gh_helpers.sh` (11-28-2 G1). |
+| GH API "other volumes", Prompt Cache & Memory, Orchestrator Health, CI shard-16 note | rejected | The doc proposes no change. |
+| Doc-dropped items (Copilot pre_runner_failure, CI first-failing-test/re-shard, runner queue-time fields, prompt-cache logging) | rejected | Decided earlier; see the report lines the doc cites. |
+
+### `analysis/issue-pr-audit-2026-12-04.md`
+Source doc: `analysis/issue-pr-audit-2026-12-04.md`
+Processed: 2026-12-05
+Source commit: `8bc59810b5748c1593053ba536abf223407b91c1`
+
+| Recommendation | Verdict | Evidence / reason |
+|---|---|---|
+| AUD-001 (no follow-up issue for non-actionable review findings) | applied | `REVIEW_UNREACHABLE_SKIP_NONACTIONABLE` (default true) in `scripts/review_issue_ledger.sh`, Author-side notes in `scripts/review_apply_fixes.sh`. Changelog `changelog.d/ipa-2026-12-04-review-nonactionable-followup.md`, fragment `agents.d/ipa-2026-12-04-review-nonactionable-followup.md`. Merged as PR 10686. |
+| AUD-002 (heal stale close blocked by unrelated red runs) | applied | `HEAL_STALE_COUNT_UNRELATED_RED` / `no_recurrence_other_failure` in `heal-stale-decision` (`scripts/workflow_failure_heal.py`), forwarded by `.github/workflows/orchestrate_poll.yml`. Changelog `changelog.d/ipa-2026-12-04-heal-stale-unrelated-red.md`, fragment `agents.d/ipa-2026-12-04-heal-stale-unrelated-red.md`. Merged as PR 10707. |
+| AUD-003 (check after merge reopens on an inherited failure) | applied | Outcome `inherited` / `POSTMERGE_VERIFY_INHERITED_CHECK` (default true) in `scripts/persist_postmerge_verify.py`. Changelog `changelog.d/ipa-2026-12-04-postmerge-inherited.md`, fragment `agents.d/ipa-2026-12-04-postmerge-inherited.md`. Merged as PR 10684. |
+| AUD-004 (fenced `files_touched:` example taken as the grant) | applied | `_files_touched_fence_mask` / `extract_files_touched` in `scripts/files_touched_scope_guard.py`, plus the verbatim copy in `scripts/review_reject_verify.sh`. Changelog `changelog.d/ipa-2026-12-04-files-touched-fence.md`, fragment `agents.d/ipa-2026-12-04-files-touched-fence.md`. Merged as PR 10692. |
+| AUD-005 (`duplicate_title` on generated chore PRs) | applied | `GENERATED_CHORE_REF_RE` skip in `waste_signals` (`scripts/issue_pr_audit.py`). Changelog `changelog.d/ipa-2026-12-04-audit-chore-duplicate-title.md`. Merged as PR 10685. |
+| AUD-006 (`nonactionable_followup` tier-1 signal) | applied | `nonactionable_followup` in `waste_signals` (`scripts/issue_pr_audit.py`). Changelog `changelog.d/ipa-2026-12-04-audit-nonactionable-followup.md`. Merged as PR 10691. |
+| AUD-007 (creating automation for redacted private items) | rejected | This repo is public, and D7 of #10153 redacts consumer items. Rendering the creating automation, timestamps and labels into the public model input loosens that boundary (§6). Phase 6 (private pass) of the open issue/PR audit act project covers the same gap privately. |
+| Observation: revoked ChatGPT pool account | rejected | No in-repo change is proposed; re-enabling needs a fresh owner sign-in on the account in another repository. |
+| Observation: #10487 sandbox-path visibility | rejected | No in-repo change is proposed; confirming the path needs the review run log. |
+| Observation: 304-day conflicting private PR (private:d358a171#18) | rejected | Closing it is a repository-owner decision. |
+| Observation: private blocked items with no visible cause | rejected | Depends on the rejected AUD-007. |
+| Per-item entries tracked by #10612 (PR #10574, PR #10575, PR #10487, PR #10252, PR #10376, #10590) | rejected | Tracked elsewhere (#10612). |
+| Per-item entries tracked by #10641 (stall skip on an open linked PR; private checks-failing PRs) | rejected | Tracked elsewhere (#10641). |
+| Per-item entry tracked by #10629 (#9938 orphan fix-up) | rejected | Tracked elsewhere (#10629). |
+| Per-item entries citing plans from the previous report | rejected | Tracked elsewhere, in the previous report's plans: "The blocked latch treats long-lived tracker issues as stalled pipeline work", "Tier-1 `noop` fires on issues the merged-PR sweep closed and on validated tracking issues", "Tier-1 rules flag the release gate's E2E smoke fixtures", "The heal scope leaves out scripts run by the failed run's own steps" and "The unblock judge's no-wait 'nothing to implement' close ignores a failed plan verify". |
