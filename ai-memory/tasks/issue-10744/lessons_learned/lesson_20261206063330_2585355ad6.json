@@ -1,0 +1,16 @@
+{
+  "discovered_at": "2026-12-06T06:33:30Z",
+  "issue_number": 10744,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 003 as out-of-scope; anchor=.github/workflows/plan.yml:1652-1692; cited_path=.github/workflows/plan.yml; files_touched=.github/workflows/implement.yml, changelog.d/10744-claim-push-retry-budget.md, tests/test_implement_claim_push_retry_budget.py.",
+  "phase": "review_autofix",
+  "pr_number": 10748,
+  "record_id": "lesson_20261206063330_2585355ad6",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    ".github/workflows/plan.yml",
+    ".github/workflows/implement.yml",
+    "changelog.d/10744-claim-push-retry-budget.md",
+    "tests/test_implement_claim_push_retry_budget.py"
+  ]
+}
