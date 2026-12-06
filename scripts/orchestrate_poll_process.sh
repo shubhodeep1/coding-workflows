@@ -33406,6 +33406,10 @@ run_standalone_stall_recovery() {
   marker_state="$(printf '%s' "${_markers_resp}" | jq -c '.state // []' 2>/dev/null || echo '[]')"
   marker_clarify="$(printf '%s' "${_markers_resp}" | jq -c '.clarify // []' 2>/dev/null || echo '[]')"
   marker_issues="$(jq -s 'add | unique_by(.number)' <(printf '%s\n' "${marker_state}") <(printf '%s\n' "${marker_clarify}"))"
+  # Issue #10739: share the marker-enrolled issue numbers with
+  # run_review_dead_pr_retry_pass (same shell, later in the tick), so it yields
+  # to ladder-enrolled issues without another search.
+  _STANDALONE_LADDER_MARKER_ISSUES_JSON="$(printf '%s' "${marker_issues}" | jq -c '[.[]? | .number? | numbers] | unique' 2>/dev/null || echo '[]')"
 
   local candidates
   candidates="$(jq -s 'add | unique_by(.number)' <(printf '%s\n' "${labeled_issues}") <(printf '%s\n' "${marker_issues}"))"
@@ -45065,7 +45069,7 @@ if [[ "${GITHUB_REPOSITORY}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
 			fi
 			_standalone_num="$(printf '%s' "${STANDALONE_PRS}" | jq -r ".[${_standalone_i}].number // empty")"
 			[[ "${_standalone_num}" =~ ^[1-9][0-9]*$ ]] || continue
-			_standalone_aliases+="p${_standalone_num}: pullRequest(number: ${_standalone_num}) { number state title headRefName headRefOid isDraft mergeStateStatus updatedAt body labels(first: 30) { nodes { name } } closingIssuesReferences(first: 10) { totalCount nodes { number labels(first: 30) { nodes { name } } } } comments(last: 100) { pageInfo { hasPreviousPage } nodes { body databaseId author { login } } } commits(last: 1) { nodes { commit { oid status { context(name: \"ai-review/head-gate\") { state createdAt targetUrl creator { login } } } } } } } "
+			_standalone_aliases+="p${_standalone_num}: pullRequest(number: ${_standalone_num}) { number state title headRefName headRefOid isDraft mergeStateStatus updatedAt body labels(first: 30) { nodes { name } } closingIssuesReferences(first: 10) { totalCount nodes { number labels(first: 30) { nodes { name } } } } comments(last: 100) { pageInfo { hasPreviousPage } nodes { body databaseId url author { login } } } commits(last: 1) { nodes { commit { oid status { context(name: \"ai-review/head-gate\") { state createdAt targetUrl creator { login } } } } } } } "
 		done
 		[ -n "${_standalone_aliases}" ] || continue
 		_standalone_query="query { repository(owner: \"${_standalone_owner}\", name: \"${_standalone_name}\") { ${_standalone_aliases} } }"
@@ -45157,6 +45161,9 @@ if [[ "${GITHUB_REPOSITORY}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
 							closing_total: ($n.closingIssuesReferences.totalCount | if type == "number" then . else 2147483647 end),
 							closing_seen: ($closing | length),
 							linked_pipeline: any($closing[]; any((.labels.nodes // [])[]?; (.name? // "") as $l | $pipeline | index($l) != null)),
+							# Issue #10739: closing issue numbers, so the dead-review pass can
+							# also yield to issues the stall ladder enrolls by marker.
+							closing_numbers: [$closing[] | .number? | numbers],
 							comments: [($n.comments.nodes // [])[]? | (.body // "" | if type == "string" then . else "" end) as $b | ({
 								a: ((.author.login // "") | if type == "string" then . else "" end),
 								fail: ($b | own_marker($fail_tag) | if . == null then null else {head: (.head // ""), reason: (.reason // ""), support: (.support // ""), fp: (.fp // "")} end),
@@ -46359,7 +46366,7 @@ _review_gate_rate_limit_requeue_decide() {
 		| ([range(0; $c | length) | select(
 			((($c[.].a // "") == "github-actions") and ($c[.].gate | valid_gate) and ($c[.].gate.head | sha) and $c[.].gate.head != $e.oid)
 			or ((($c[.].a // "") == $login) and ($c[.].gate_retry | type) == "object" and ($c[.].gate_retry.head | sha) and $c[.].gate_retry.head != $e.oid)
-			or ((((($c[.].a // "") == $login) and ($c[.].gate_retry | type) != "object" and ($c[.].gate_escalated | type) != "object")
+			or ((((($c[.].a // "") == $login) and ($c[.].gate_retry | type) != "object" and ($c[.].gate_escalated | type) != "object" and ($c[.].dead | type) != "object")
 				or ((($c[.].a // "") == "github-actions") and ($c[.].gate | type) != "object"))
 				and (. as $k | [range($k + 1; $c | length) | select((($c[.].a // "") == "github-actions") and ($c[.].gate | valid_gate)) | $c[.].gate.head] | first
 					| . == null or ((. | sha) and . == $e.oid))))] | last // -1) as $head_start
@@ -46368,7 +46375,10 @@ _review_gate_rate_limit_requeue_decide() {
 		| "|\($g.run)|\($g.reset)|\($attempts)" as $tail
 		| if any($after[]; (.a // "") == $login and (.gate_retry | type) == "object" and .gate_retry.run == $g.run) then "already_requeued|\($tail)"
 		elif any($after[]; (.a // "") == $login and (.gate_escalated | type) == "object" and .gate_escalated.run == $g.run) then "already_escalated|\($tail)"
-		elif any($after[]; ((.a // "") == $login) or ((.a // "") == "github-actions")) then "skipped|later_review|\($g.run)|\($g.reset)|\($attempts)"
+		# Issue #10739: ai:dead-review-retry:v1 bookkeeping (dispatch, void,
+		# capped, verdict markers) is not a later review and never closes an
+		# episode, so it cannot suppress the rate-limit requeue.
+		elif any($after[]; (((.a // "") == $login) and ((.dead | type) != "object")) or ((.a // "") == "github-actions")) then "skipped|later_review|\($g.run)|\($g.reset)|\($attempts)"
 		elif ($e.cross != "false") or (($e.owner // "") == "") or (($e.owner | ascii_downcase) != ($repo_owner | ascii_downcase)) then "skipped|fork_or_unknown_head|\($g.run)|\($g.reset)|\($attempts)"
 		elif $e.draft != false then "skipped|draft|\($g.run)|\($g.reset)|\($attempts)"
 		elif any(($e.labels // [])[]; . as $l | $exclude | index($l) != null) then "skipped|excluded_label|\($g.run)|\($g.reset)|\($attempts)"
@@ -46500,16 +46510,19 @@ run_review_gate_rate_limit_requeue_pass || echo "REVIEW_GATE_RATE_LIMIT_REQUEUE 
 # markers, no extra call). _review_dead_pr_retry_decide filters locally:
 # gate PENDING on the snapshot head and created by the trusted login,
 # same-repository head, not a draft, no `[skip ai]` title (owner_hold), no
-# excluded label, no ladder-linked pipeline issue, no capped marker for the
-# head, and the gate at least REVIEW_DEAD_PR_RETRY_AFTER_MINUTES old. A head
-# whose comment list is truncated (more than the batch's last 100 comments)
-# with no trusted marker for the head visible is sent with attempts =
-# REVIEW_DEAD_PR_MAX_RETRIES, so it can be escalated (cap reason
-# comments_truncated) but never re-dispatched on a count that may miss
-# hidden markers; a visible marker's cumulative n= is used otherwise. A PR
-# whose branch the conflict sweep updated this tick is skipped (head_moved).
-# With more open PRs than candidate slots the start offset rotates every
-# minute, so no head holds a slot on every tick.
+# excluded label, no ladder-linked pipeline issue (by label, or enrolled by a
+# state or clarification marker), no capped marker for the head, and the gate
+# at least REVIEW_DEAD_PR_RETRY_AFTER_MINUTES old. A head whose comment list
+# is truncated (more than the batch's last 100 comments) with no trusted
+# marker for the head visible is sent with attempts =
+# REVIEW_DEAD_PR_MAX_RETRIES - 1 (at least 0): one final re-dispatch, whose
+# marker (n = the cap) is then the newest comment (cap reason
+# comments_truncated only occurs with REVIEW_DEAD_PR_MAX_RETRIES=0); a
+# visible marker's cumulative n= is used otherwise. This bounded guess can
+# allow one dispatch past the cap or escalate early; it adds no comment read.
+# A PR whose branch the conflict sweep updated this tick is skipped
+# (head_moved). With more open PRs than the helper classifies per tick the
+# start offset is random, so no head holds a slot on every tick.
 # When at least one candidate is left, scripts/ci_cancelled_rerun.py
 # review-dead-pr (read-only) proves from the review-wrapper listings and the
 # newest run's jobs and annotations whether that run died on runner
@@ -46583,11 +46596,15 @@ run_review_gate_rate_limit_requeue_pass || echo "REVIEW_GATE_RATE_LIMIT_REQUEUE 
 # like a draft.
 # Malformed input prints "none||0|||||" (fail closed).
 _review_dead_pr_retry_decide() {
-	local entry="${1:-}" login="${2:-}" now="${3:-0}" result
+	local entry="${1:-}" login="${2:-}" now="${3:-0}" result dead_ladder_json
 	[[ "${now}" =~ ^[0-9]+$ ]] || now=0
+	# Issue numbers the stall ladder enrolls by marker (see
+	# run_review_dead_pr_retry_pass); anything malformed counts as none.
+	dead_ladder_json="${_STANDALONE_LADDER_MARKER_ISSUES_JSON:-[]}"
+	printf '%s' "${dead_ladder_json}" | jq -e 'type == "array"' >/dev/null 2>&1 || dead_ladder_json='[]'
 	result="$(printf '%s' "${entry}" | jq -r --arg login "${login}" --argjson now "${now}" --arg repo_owner "${GITHUB_REPOSITORY%%/*}" \
 		--argjson after "${REVIEW_DEAD_PR_RETRY_AFTER_MINUTES}" --argjson max_retries "${REVIEW_DEAD_PR_MAX_RETRIES:-3}" \
-		--argjson exclude "${ISSUELESS_REVIEW_RETRY_EXCLUDE_LABELS_JSON}" '
+		--argjson exclude "${ISSUELESS_REVIEW_RETRY_EXCLUDE_LABELS_JSON}" --argjson ladder "${dead_ladder_json}" '
 		def sha: (type == "string") and test("^[0-9a-f]{40}$");
 		. as $e
 		| if ($e | type) != "object" or $login == "" or ($e.oid | sha | not) or (($e.comments // []) | type) != "array" then "none||0|||||" else
@@ -46620,7 +46637,8 @@ _review_dead_pr_retry_decide() {
 		elif $e.draft != false then "skipped|draft\($tail)"
 		elif $e.skip_ai_title != false or $e.skip_ai_body != false then "skipped|owner_hold\($tail)"
 		elif any(($e.labels // [])[]; . as $l | $exclude | index($l) != null) then "skipped|excluded_label\($tail)"
-		elif $e.linked_pipeline != false or (($e.closing_total // 2147483647) > ($e.closing_seen // 0)) then "skipped|linked_pipeline_issue\($tail)"
+		elif $e.linked_pipeline != false or (($e.closing_total // 2147483647) > ($e.closing_seen // 0))
+			or any(($e.closing_numbers // [])[]?; . as $num | ($ladder | index($num)) != null) then "skipped|linked_pipeline_issue\($tail)"
 		elif any($live[]; (.capped // "") == "1") then "skipped|already_capped\($tail)"
 		elif ($now - $gc) < ($after * 60) or ($last_at != null and ($now - $last_at) < ($after * 60)) then "skipped|too_recent\($tail)"
 		else "candidate|\($tail)" end
@@ -46666,15 +46684,33 @@ run_review_dead_pr_retry_pass() {
 		return 0
 	fi
 	now="$(date -u +%s)"
+	# Ladder ownership (issue #10739): a closing issue the stall ladder enrolls
+	# by a state or clarification marker (no pipeline label) is ladder-owned,
+	# so the PR is skipped as linked_pipeline_issue. run_standalone_stall_recovery
+	# leaves the marker-enrolled numbers in _STANDALONE_LADDER_MARKER_ISSUES_JSON
+	# when it ran in this shell (full poller). Otherwise, and only when some
+	# open PR has a closing issue, the same batched helper is called once here.
+	# §14 audit: the open-PR batch carries closing-issue labels, not comment
+	# markers, and no other cache holds marker enrollment on the PR-sweep path.
+	# Fail open: a failed search yields [] (the label check still applies).
+	if [ -z "${_STANDALONE_LADDER_MARKER_ISSUES_JSON+x}" ] \
+		&& printf '%s\n' "${_STANDALONE_ISSUELESS_RETRY_STATE[@]}" | jq -e -s 'any(.[]; ((.closing_numbers? // []) | length) > 0)' >/dev/null 2>&1; then
+		_STANDALONE_LADDER_MARKER_ISSUES_JSON='[]'
+		if declare -F _fetch_standalone_marker_issues_graphql >/dev/null 2>&1; then
+			_STANDALONE_LADDER_MARKER_ISSUES_JSON="$(_fetch_standalone_marker_issues_graphql 2>/dev/null | jq -c '[((.state // []) + (.clarify // []))[]? | .number? | numbers] | unique' 2>/dev/null || true)"
+			printf '%s' "${_STANDALONE_LADDER_MARKER_ISSUES_JSON}" | jq -e 'type == "array"' >/dev/null 2>&1 || _STANDALONE_LADDER_MARKER_ISSUES_JSON='[]'
+		fi
+	fi
 	mapfile -t pr_keys < <(printf '%s\n' "${!_STANDALONE_ISSUELESS_RETRY_STATE[@]}" | sort -n)
 	key_count="${#pr_keys[@]}"
-	# More open PRs than the helper classifies per tick: start at an offset
-	# that moves every minute, so heads the helper skips without a write (a
-	# finished review, a recorded verdict, an unverified run) cannot hold the
-	# same candidate or classification slots on every tick and starve a
-	# higher-numbered PR whose review died.
+	# More open PRs than the helper classifies per tick: start at a random
+	# offset, so heads the helper skips without a write (a finished review, a
+	# recorded verdict, an unverified run) cannot hold the same candidate or
+	# classification slots on every tick and starve a higher-numbered PR whose
+	# review died. A clock-based offset would not move on a */15 cron when the
+	# PR count divides 15 (or move only between a few positions otherwise).
 	if [ "${key_count}" -gt "${REVIEW_DEAD_PR_RETRY_MAX_CLASSIFIED:-5}" ]; then
-		key_offset=$(( (now / 60) % key_count ))
+		key_offset=$(( RANDOM % key_count ))
 		pr_keys=("${pr_keys[@]:${key_offset}}" "${pr_keys[@]:0:${key_offset}}")
 	fi
 	while IFS= read -r pr; do
@@ -46817,9 +46853,10 @@ run_review_dead_pr_retry_pass() {
 				# write nothing else and leave the next tick to retry it (the upsert
 				# key dead-review-pr-<n> makes the retry idempotent). Exit 3 means the
 				# entry was posted and only the tracker re-check failed.
-				# cap_reason: cap_reached (attempts used up) or comments_truncated
-				# (cap_reached on a head whose comment list was too long to count
-				# earlier attempts, with no marker for the head visible).
+				# cap_reason: cap_reached (attempts used up), log_expired, or
+				# comments_truncated (cap_reached on a head whose comment list was
+				# too long to count earlier attempts, with no marker for the head
+				# visible; reachable only with REVIEW_DEAD_PR_MAX_RETRIES=0).
 				# The escalation shares the per-tick budget with dispatches.
 				if [ "$((dispatched + escalated))" -ge "${REVIEW_DEAD_PR_RETRY_MAX_PER_CYCLE}" ]; then
 					echo "REVIEW_DEAD_PR_RETRY pr=${pr} head=${head} attempt=${attempts} outcome=skipped reason=cycle_cap"

@@ -809,5 +809,55 @@ def test_dead_review_comments_do_not_hide_the_issueless_failure_marker() -> None
 		assert result.stdout.strip() == f"{expected}||{HEAD_A}|{support}", result.stdout
 
 
+def test_dead_review_comments_do_not_suppress_the_rate_limit_requeue() -> None:
+	# A dead-review verdict (or void / capped) marker posted after a gate
+	# rate-limit marker is bookkeeping, not a later review: the requeue stays eligible.
+	_require_jq()
+	script = POLLER.read_text(encoding="utf-8")
+	constants = "\n".join(re.findall(r"^(?:ISSUELESS_REVIEW_RETRY_[A-Z_]+=(?:'[^'\n]*'|\"[^\"\n]*\")|RATE_LIMIT_REQUEUE_(?:GRACE_SECS|MAX_ATTEMPTS)=[0-9]+)$", script, re.MULTILINE))
+	function = _bash_function(script, "_review_gate_rate_limit_requeue_decide() {")
+	now = int(time.time())
+	gate = {"a": "github-actions", "fail": None, "retry": None, "gate": {"head": HEAD_A, "reset": str(now - 600), "run": "55"}}
+	dead = {"a": LOGIN, "fail": None, "retry": None,
+		"dead": {"head": HEAD_A, "n": "0", "at": str(now - 60), "verdict": "not_infra", "capped": "", "run": "55", "void": ""}}
+	plain = {"a": LOGIN, "fail": None, "retry": None}
+	base = {"oid": HEAD_A, "cross": "false", "owner": "o", "draft": False, "labels": []}
+	harness = "\n".join(["set -euo pipefail", "GITHUB_REPOSITORY=o/r", constants, function,
+		'_review_gate_rate_limit_requeue_decide "$1" ' + LOGIN + f" {now}"])
+	for comments, expected in (([gate, dead], "eligible|"), ([gate, plain], "skipped|later_review|")):
+		entry = json.dumps(dict(base, comments=comments))
+		result = subprocess.run(["bash", "-c", harness, "harness", entry], capture_output=True, text=True, timeout=60)
+		assert result.returncode == 0, result.stderr
+		assert result.stdout.startswith(expected), result.stdout
+
+
+def test_closing_issue_enrolled_by_ladder_marker_is_skipped() -> None:
+	# The closing issue has no pipeline label but the stall ladder enrolled it by marker.
+	run = _run_pass([_row(1)], [_node(1, closing=((9, ("bug",)),))], helper_out=[_out(1, "dispatch", "runner_lost")],
+		pre_pass="_STANDALONE_LADDER_MARKER_ISSUES_JSON='[9]'")
+	assert run["seen"] is None and run["events"] == []
+	assert run["lines"] == [f"REVIEW_DEAD_PR_RETRY pr=1 head={HEAD_A} attempt=0 outcome=skipped reason=linked_pipeline_issue"]
+	other = _run_pass([_row(1)], [_node(1, closing=((9, ("bug",)),))], helper_out=[],
+		pre_pass="_STANDALONE_LADDER_MARKER_ISSUES_JSON='[10]'")
+	assert other["seen"]["candidates"][0]["pr"] == 1
+
+
+def test_helper_expired_log_of_exit_one_only_job_is_not_escalated() -> None:
+	# Only the panel's generic exit 1: a missing log proves nothing about an
+	# infrastructure death, so the run keeps the old genuine verdict (recorded).
+	fake = FakeGh([review_run(12, 1)], annotations={120: [note("Process completed with exit code 1.")]}, log_missing=True)
+	assert _single(process(fake, [candidate(1)])) == ("record", "not_infra")
+
+
+def test_classify_keeps_proven_job_class_when_a_later_log_is_missing() -> None:
+	checkout_steps = [{"name": "Set up job", "conclusion": "success"}, {"name": "Checkout repository", "conclusion": "failure"},
+		{"name": "Run review", "conclusion": "skipped"}, {"name": "Complete job", "conclusion": "success"}]
+	fake = FakeGh(jobs={8: [job(80, steps=checkout_steps), job(81)]},
+		annotations={80: [note("RPC failed; HTTP 408 curl 22 The requested URL returned error: 408"), note("The process '/usr/bin/git' failed with exit code 128")],
+			81: [note("Process completed with exit code 137.")]}, log_missing=True)
+	with mock.patch.object(HELPER.subprocess, "run", side_effect=fake):
+		assert HELPER.classify_infra_crash(REPO, 8, read_logs=True, job_infra_classes=True, missing_log_unverified=True) == "checkout_fetch"
+
+
 if __name__ == "__main__":
 	raise SystemExit(pytest.main([__file__, "-q"]))

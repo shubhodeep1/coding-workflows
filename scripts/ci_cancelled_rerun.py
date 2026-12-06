@@ -2314,7 +2314,7 @@ def classify_infra_crash(repo: str, run_id: int, attempt: int = 1, read_logs: bo
 	or, only with ``job_infra_classes=True``, "checkout_fetch" or "action_resolution",
 	or, only with ``missing_log_unverified=True``, "log_missing".
 
-	Issue #10739 (review-dead-pr) adds two keyword flags, both off by default
+	Issue #10739 (review-dead-pr) adds three keyword flags, all off by default
 	so infra-crash-scan is unchanged:
 	- ``include_cancelled_jobs``: when no job failed, the cancelled jobs are
 		judged by the same rules (as classify_review_runner_lost does), so a run
@@ -2328,9 +2328,13 @@ def classify_infra_crash(repo: str, run_id: int, attempt: int = 1, read_logs: bo
 		ACTION_RESOLUTION_MESSAGE text (verdict "action_resolution"). Both use
 		the job and annotation data already read (no extra API read).
 	- ``missing_log_unverified``: a job log that is gone (HTTP 404/410) gives
-		"log_missing" instead of "genuine" (see infra_crash_job_log_memory_limit):
-		neither a runner death nor a real failure is proven, and the caller
-		can end the head with one escalation instead of re-classifying it.
+		"log_missing" instead of "genuine" (see infra_crash_job_log_memory_limit)
+		for a job with a signal exit (137/143) annotation: the kill is not
+		proven to be a runner death, and the caller can end the head with one
+		escalation instead of re-classifying it. A job whose only failure is the
+		panel's generic exit 1 still gives "genuine" when its log is gone, and a
+		job already proven "checkout_fetch" / "action_resolution" keeps that
+		verdict. Callers that set this flag must handle "log_missing".
 	Precedence: "memory_limit" > "checkout_fetch" / "action_resolution" (the
 	first one seen) > "runner_lost".
 
@@ -2364,6 +2368,7 @@ def classify_infra_crash(repo: str, run_id: int, attempt: int = 1, read_logs: bo
 	def out_of_time() -> bool:
 		return deadline is not None and time.monotonic() > deadline
 
+	job_class = ""
 	try:
 		if out_of_time():
 			return "unverified"
@@ -2412,8 +2417,14 @@ def classify_infra_crash(repo: str, run_id: int, attempt: int = 1, read_logs: bo
 			if out_of_time():
 				return "unverified"
 			remaining = int(deadline - time.monotonic()) if deadline is not None else 60
+			# A missing log is reported (log_missing) only for a job with a
+			# signal exit (137/143): that is evidence of a kill. A job whose only
+			# failure is the panel's generic exit 1 keeps the old meaning of a
+			# missing log ("genuine"), so an ordinary review failure is never
+			# escalated just because its log expired.
+			signal_exit = any(INFRA_CRASH_SIGNAL_EXIT_PATTERN.fullmatch(text) for text in messages)
 			if not infra_crash_job_log_memory_limit(repo, int(job["id"]), remaining, require_panel_failure=panel_exit,
-					missing_log_unverified=missing_log_unverified):
+					missing_log_unverified=missing_log_unverified and signal_exit):
 				return "genuine"
 			memory_limit = True
 		if memory_limit:
@@ -2421,7 +2432,9 @@ def classify_infra_crash(repo: str, run_id: int, attempt: int = 1, read_logs: bo
 		return job_class or "runner_lost"
 	except ValueError as exc:
 		if missing_log_unverified and str(exc) == "log_missing":
-			return "log_missing"
+			# A job already proven checkout_fetch / action_resolution keeps that
+			# verdict (documented precedence) rather than becoming log_missing.
+			return job_class or "log_missing"
 		return "unverified"
 	except (OSError, subprocess.TimeoutExpired):
 		return "unverified"
