@@ -1262,6 +1262,13 @@ def validate(
 		normalised["terminal_reason"] = str(decision["terminal_reason"])
 	if name in ("retry_budget", "descope", "reissue", "accept_with_followup"):
 		normalised["instructions"] = _clean_text(verdict.get("instructions"), "instructions", True)
+	# Issue #10772: a project descope names the scope it drops so the actions
+	# planner can file a follow-up. Optional and fail open: a missing, empty or
+	# non-string value is ignored and never refuses the verdict.
+	if name == "descope" and isinstance(verdict.get("dropped_scope"), str):
+		dropped_scope = _clean_text(verdict.get("dropped_scope"), "dropped_scope", False)
+		if dropped_scope:
+			normalised["dropped_scope"] = dropped_scope
 	if name == "auto_answer":
 		normalised["answer"] = _clean_text(verdict.get("answer"), "answer", True)
 	if name == "override_guard":

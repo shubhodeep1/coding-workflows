@@ -1090,6 +1090,102 @@ def test_descope_files_a_standalone_fixup_or_asks_the_poller_for_a_project() -> 
 	assert project_child[0]["body"].startswith("<!-- ai:unblock-fixup-request:v1 item=7 id=unblock-7-r1 -->")
 
 
+
+# --- #10772: a project descope files a follow-up for the scope it drops ------
+
+_DESCOPE_AUTO_CLOSE_CHECK_RE = re.compile(
+	r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b\s*:?\s*(?:(?:[\w.-]+/[\w.-]+)?#\d+|https?://github\.com/[\w.-]+/[\w.-]+/issues/\d+)",
+	re.I,
+)
+
+
+def _descope_followups(ops: list[dict]) -> list[dict]:
+	return [op for op in ops if op["op"] == "create_issue" and op["title"].startswith("Follow-up to #")]
+
+
+def test_project_descope_with_dropped_scope_files_one_followup(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture) -> None:
+	monkeypatch.delenv("UNBLOCK_DESCOPE_FOLLOWUP_ENABLED", raising=False)
+	scope = "Phase 4 (#12) JUDGE_INTERIM on the Claude pool"
+	ops = actions.plan(_verdict("descope", instructions="drop it", dropped_scope=scope), _ctx(tracking=40))
+	assert ops[0]["op"] == "comment" and ops[0]["issue"] == 40
+	assert ops[0]["body"].startswith("<!-- ai:unblock-fixup-request:v1 item=7 id=unblock-7-r1 -->")
+	created = [op for op in ops if op["op"] == "create_issue"]
+	assert len(created) == 1 and len(ops) == 2
+	followup = created[0]
+	assert followup["title"] == "Follow-up to #7: T"
+	assert followup["wait_on"] is None and followup["labels"] == []
+	assert "Refs #40" in followup["body"] and scope in followup["body"]
+	assert "Descope reason: because" in followup["body"]
+	assert not _DESCOPE_AUTO_CLOSE_CHECK_RE.search(followup["body"])
+	assert "UNBLOCK_DESCOPE_FOLLOWUP item=7 tracking=40 outcome=filed reason=none" in capsys.readouterr().err
+	project = actions.plan(_verdict("descope", instructions="drop it", dropped_scope=scope), _ctx("project", "project-failed"))
+	project_followups = _descope_followups(project)
+	assert len(project_followups) == 1 and project_followups[0]["body"].splitlines()[-1] == "Refs #7"
+	pr = actions.plan(_verdict("descope", instructions="drop it", dropped_scope=scope), _ctx("pr", tracking=40))
+	pr_followups = _descope_followups(pr)
+	assert len(pr_followups) == 1
+	assert "Refs #40" in pr_followups[0]["body"] and "<!-- ai:unblock-provenance:v1 source_pr=7 " in pr_followups[0]["body"]
+
+
+def test_project_descope_followup_neutralises_auto_close_keywords(monkeypatch: pytest.MonkeyPatch) -> None:
+	monkeypatch.delenv("UNBLOCK_DESCOPE_FOLLOWUP_ENABLED", raising=False)
+	verdict = _verdict("descope", instructions="drop it", dropped_scope="fixes #40 and closed #12, Resolves: acme/app#9", reason="fix #40 now")
+	body = _descope_followups(actions.plan(verdict, _ctx(tracking=40)))[0]["body"]
+	assert "#40 and #12, acme/app#9" in body and "Descope reason: #40 now" in body
+	assert not _DESCOPE_AUTO_CLOSE_CHECK_RE.search(body)
+	assert actions._strip_descope_auto_close("Fixes fix #1#2") == "#1#2"
+
+
+def test_standalone_descope_ops_unchanged_by_dropped_scope(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture) -> None:
+	monkeypatch.delenv("UNBLOCK_DESCOPE_FOLLOWUP_ENABLED", raising=False)
+	baseline = actions.plan(_verdict("descope", instructions="drop it"), _ctx())
+	with_scope = actions.plan(_verdict("descope", instructions="drop it", dropped_scope="#12 phase 4"), _ctx())
+	assert with_scope == baseline and len(baseline) == 1 and baseline[0]["wait_on"] == 7
+	assert "UNBLOCK_DESCOPE_FOLLOWUP" not in capsys.readouterr().err
+
+
+def test_project_descope_without_dropped_scope_keeps_ops_and_warns(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture) -> None:
+	monkeypatch.delenv("UNBLOCK_DESCOPE_FOLLOWUP_ENABLED", raising=False)
+	expected = actions._fixup_ops(_ctx(tracking=40), _verdict("descope", instructions="drop it"), "descope")
+	for extra in ({}, {"dropped_scope": ""}, {"dropped_scope": "   "}, {"dropped_scope": ["#12"]}, {"dropped_scope": 12}):
+		ops = actions.plan(_verdict("descope", instructions="drop it", **extra), _ctx(tracking=40))
+		assert ops == expected and [op["op"] for op in ops] == ["comment"]
+		assert "UNBLOCK_DESCOPE_FOLLOWUP item=7 tracking=40 outcome=skipped reason=dropped_scope_missing" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("value", ["false", "FALSE", " False "])
+def test_descope_followup_switch_off_keeps_ops(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture, value: str) -> None:
+	monkeypatch.delenv("UNBLOCK_DESCOPE_FOLLOWUP_ENABLED", raising=False)
+	baseline = actions.plan(_verdict("descope", instructions="drop it"), _ctx(tracking=40))
+	capsys.readouterr()
+	monkeypatch.setenv("UNBLOCK_DESCOPE_FOLLOWUP_ENABLED", value)
+	ops = actions.plan(_verdict("descope", instructions="drop it", dropped_scope="#12 phase 4"), _ctx(tracking=40))
+	assert ops == baseline
+	assert "outcome=disabled reason=switch_off" in capsys.readouterr().err
+	assert actions._descope_followup_enabled({}) and actions._descope_followup_enabled({"UNBLOCK_DESCOPE_FOLLOWUP_ENABLED": "yes"})
+
+
+def test_security_issue_project_descope_files_no_followup(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture) -> None:
+	monkeypatch.delenv("UNBLOCK_DESCOPE_FOLLOWUP_ENABLED", raising=False)
+	ctx = _ctx(tracking=40, labels=["ai:blocked", "ai:security"])
+	ops = actions.plan(_verdict("descope", instructions="drop it", dropped_scope="#12 phase 4"), ctx)
+	assert not _descope_followups(ops)
+	assert "reason=security_issue" in capsys.readouterr().err
+
+
+def test_validate_keeps_dropped_scope_for_descope_only() -> None:
+	decision = ledger.decide(7, "blocked", FP, [], None, NOW)
+	kept = ledger.validate({"verdict": "descope", "reason": "r", "instructions": "i", "dropped_scope": " <!-- x -->  Phase\n4 (#12) "}, decision, "o/r")
+	assert kept["dropped_scope"] == "x Phase 4 (#12)"
+	capped = ledger.validate({"verdict": "descope", "reason": "r", "instructions": "i", "dropped_scope": "a" * 5000}, decision, "o/r")
+	assert len(capped["dropped_scope"]) == ledger.MAX_TEXT
+	for bad in ("", "   ", None, 12, ["#12"], {"a": 1}):
+		result = ledger.validate({"verdict": "descope", "reason": "r", "instructions": "i", "dropped_scope": bad}, decision, "o/r")
+		assert "dropped_scope" not in result
+	for name in ("reissue", "accept_with_followup", "retry_budget"):
+		result = ledger.validate({"verdict": name, "reason": "r", "instructions": "i", "dropped_scope": "#12"}, decision, "o/r")
+		assert "dropped_scope" not in result
+
 @pytest.mark.parametrize("name", ["descope", "operator_step"])
 def test_trusted_pr_fixup_targets_an_ai_issue_head_branch(name: str) -> None:
 	"""#9938: a PR fix-up is planned on the PR head, where its changes live."""
