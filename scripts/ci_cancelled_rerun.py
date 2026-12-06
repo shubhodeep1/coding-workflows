@@ -2311,7 +2311,8 @@ def classify_infra_crash(repo: str, run_id: int, attempt: int = 1, read_logs: bo
 		deadline: float | None = None, *, include_cancelled_jobs: bool = False,
 		job_infra_classes: bool = False, missing_log_unverified: bool = False) -> str:
 	"""Return "runner_lost", "memory_limit", "genuine", "clean" or "unverified" (issue #10711),
-	or, only with ``job_infra_classes=True``, "checkout_fetch" or "action_resolution".
+	or, only with ``job_infra_classes=True``, "checkout_fetch" or "action_resolution",
+	or, only with ``missing_log_unverified=True``, "log_missing".
 
 	Issue #10739 (review-dead-pr) adds two keyword flags, both off by default
 	so infra-crash-scan is unchanged:
@@ -2327,7 +2328,9 @@ def classify_infra_crash(repo: str, run_id: int, attempt: int = 1, read_logs: bo
 		ACTION_RESOLUTION_MESSAGE text (verdict "action_resolution"). Both use
 		the job and annotation data already read (no extra API read).
 	- ``missing_log_unverified``: a job log that is gone (HTTP 404/410) gives
-		"unverified" instead of "genuine" (see infra_crash_job_log_memory_limit).
+		"log_missing" instead of "genuine" (see infra_crash_job_log_memory_limit):
+		neither a runner death nor a real failure is proven, and the caller
+		can end the head with one escalation instead of re-classifying it.
 	Precedence: "memory_limit" > "checkout_fetch" / "action_resolution" (the
 	first one seen) > "runner_lost".
 
@@ -2416,7 +2419,11 @@ def classify_infra_crash(repo: str, run_id: int, attempt: int = 1, read_logs: bo
 		if memory_limit:
 			return "memory_limit"
 		return job_class or "runner_lost"
-	except (ValueError, OSError, subprocess.TimeoutExpired):
+	except ValueError as exc:
+		if missing_log_unverified and str(exc) == "log_missing":
+			return "log_missing"
+		return "unverified"
+	except (OSError, subprocess.TimeoutExpired):
 		return "unverified"
 
 
@@ -2709,7 +2716,8 @@ def review_dead_pr_process(repo: str, candidates: list, now: datetime | None = N
 	"""One decision per candidate: {pr, head, run, action, reason}.
 
 	``action`` is `dispatch` (reason = the infra verdict), `capped`
-	(reason cap_reached), `record` (reason not_infra: classify_infra_crash
+	(reason cap_reached, or log_expired: the run's job log is needed and has
+	expired), `record` (reason not_infra: classify_infra_crash
 	judged the newest failed or cancelled run genuine or clean; the poller
 	writes a verdict marker bound to that run) or `skip` (nothing is written;
 	retried next tick).
@@ -2843,6 +2851,11 @@ def review_dead_pr_process(repo: str, candidates: list, now: datetime | None = N
 				results.append(_review_dead_pr_out(pr, head, run_id, "capped", "cap_reached"))
 		elif verdict in ("genuine", "clean"):
 			results.append(_review_dead_pr_out(pr, head, run_id, "record", "not_infra"))
+		elif verdict == "log_missing":
+			# The run needs its job log to be judged and the log has expired: no
+			# later tick can judge it either, and a missing log is no proof of a
+			# runner death, so the head is escalated once (never re-dispatched).
+			results.append(_review_dead_pr_out(pr, head, run_id, "capped", "log_expired"))
 		else:
 			results.append(_review_dead_pr_out(pr, head, run_id, "skip", "unverified"))
 	return results
