@@ -1879,3 +1879,24 @@ def test_wrapper_private_pass_validate_failure_restores_the_report(tmp_path: Pat
 	assert (work / "report.md").read_text(encoding="utf-8") == report_before
 	assert (work / "actions.json").read_text(encoding="utf-8") == actions_before
 	assert not (work / "actions-private.json").exists() and not (work / "report.md.private-bak").exists()
+
+
+def test_validate_private_leak_downgraded_follows_the_kept_action(tmp_path: Path, capsys) -> None:
+	"""A downgraded duplicate that validate_actions drops must not keep the
+	item's public action: the valid first private action supersedes it."""
+	work = _seed_private_work(tmp_path)
+	answer = work / "answer.md"
+	actions = [
+		_action(f"{PRV_REPO}#1", "operator_step", "operator_action", title="t", instructions="i"),
+		_action(f"{PRV_REPO}#1", "fix_issue", "pipeline_defect", "PRV-001"),
+		_action(f"{PRV_REPO}#2", "fix_issue", "pipeline_defect", "PRV-001", reason=""),
+		_action(f"{PRV_REPO}#2", "operator_step", "operator_action", title="t", instructions="i"),
+	]
+	answer.write_text(_private_answer(actions, [_prv_fix(title="Unblock acme/SecretApp deploys", items=[f"{PRV_REPO}#1"])]), encoding="utf-8")
+	argv = ["--workdir", str(work), "validate-private", "--model-output", str(answer), "--report", str(work / "report.md")]
+	assert ipa.main(argv) == 0
+	assert "leak_rejected=1 actions=2 superseded=1" in capsys.readouterr().out
+	result = json.loads((work / "actions-private.json").read_text(encoding="utf-8"))
+	assert result["leak_downgraded"] == []
+	assert [(action["item"], action["kind"]) for action in result["actions"]] == [(f"{PRV_HASH_DISPLAY}#1", "operator_step"), (f"{PRV_HASH_DISPLAY}#2", "operator_step")]
+	assert [action["item"] for action in json.loads((work / "actions.json").read_text(encoding="utf-8"))["actions"]] == [ACT_A]

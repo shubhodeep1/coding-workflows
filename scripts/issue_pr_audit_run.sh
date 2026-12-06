@@ -106,7 +106,9 @@ ipa_remove_private_files()
 {
 	rm -f -- "${IPA_WORKDIR}/model-input-private.md" "${IPA_WORKDIR}/actions-private.json" \
 		"${IPA_WORKDIR}/prompt-private.md" "${IPA_WORKDIR}/prompt-private.md.head" \
-		"${IPA_WORKDIR}/model-output-private.md" "${IPA_WORKDIR}/model-private.err"
+		"${IPA_WORKDIR}/model-output-private.md" "${IPA_WORKDIR}/model-private.err" \
+		"${IPA_WORKDIR}/model-input-private.md.tmp" "${IPA_WORKDIR}/actions-private.json.tmp" \
+		"${IPA_WORKDIR}/report.md.private-bak"
 }
 
 IPA_CLEANUP_WORKTREE=""
@@ -128,7 +130,8 @@ ipa_collect()
 	mkdir -p "${IPA_WORKDIR}"
 	rm -f "${IPA_WORKDIR}"/raw.json "${IPA_WORKDIR}"/digest.json "${IPA_WORKDIR}"/state-next.json "${IPA_WORKDIR}"/model-input.md \
 		"${IPA_WORKDIR}"/report.md "${IPA_WORKDIR}"/report.valid "${IPA_WORKDIR}"/delivered.flag \
-		"${IPA_WORKDIR}"/model-input-private.md "${IPA_WORKDIR}"/actions-private.json
+		"${IPA_WORKDIR}"/model-input-private.md "${IPA_WORKDIR}"/actions-private.json \
+		"${IPA_WORKDIR}"/model-input-private.md.tmp "${IPA_WORKDIR}"/actions-private.json.tmp
 	ipa_output day "$(date -u +%Y-%m-%d)"
 	echo "ISSUE_PR_AUDIT_START run=${GITHUB_RUN_ID:-0} event=${GITHUB_EVENT_NAME:-unknown}"
 	if [ -z "${GH_TOKEN:-}" ]; then

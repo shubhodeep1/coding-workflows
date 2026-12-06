@@ -2184,9 +2184,9 @@ def validate_private_output(model_text: str, digest: dict[str, Any], raw: dict[s
 	valid_ids = {fix["id"] for fix in fixes if fix["outcome"] == "valid"}
 	rejected_ids = {fix["id"] for fix in fixes if fix["outcome"] == "leak_rejected"}
 	mapped: list[dict[str, Any]] = []
-	# Items whose own action cited a leak-rejected fix and was turned
-	# report_only: only these keep their public action (cmd_validate_private).
-	leak_downgraded: list[str] = []
+	# Parallel to ``mapped``: True when that copy cited a leak-rejected fix
+	# and was turned report_only.
+	mapped_downgraded: list[bool] = []
 	actions_dropped = 0
 	for action in parsed.get("actions") if isinstance(parsed.get("actions"), list) else []:
 		entry = by_key.get(action["item"].strip().lower()) if isinstance(action, dict) and isinstance(action.get("item"), str) else None
@@ -2196,13 +2196,25 @@ def validate_private_output(model_text: str, digest: dict[str, Any], raw: dict[s
 		copy = dict(action)
 		copy["item"] = entry["display"]
 		cause = copy.get("cause").strip() if isinstance(copy.get("cause"), str) else ""
-		if cause in rejected_ids:
+		downgraded = cause in rejected_ids
+		if downgraded:
 			copy.update({"kind": "report_only", "cause": "", "step": {}})
-			if entry["display"] not in leak_downgraded:
-				leak_downgraded.append(entry["display"])
 		mapped.append(copy)
+		mapped_downgraded.append(downgraded)
 	scoped_digest = {"blocked": entries, "heal_issues": digest.get("heal_issues") or [], "audit_fix_issues": digest.get("audit_fix_issues") or []}
 	actions, dropped = validate_actions(mapped, scoped_digest, "", extra_causes=valid_ids)
+	# Items whose kept action (validate_actions keeps the first valid one per
+	# item; its only cross-element state is that per-item ``seen`` set) is a
+	# downgraded copy: only these keep their public action (cmd_validate_private).
+	# A downgraded copy that validate_actions dropped (duplicate, no reason, bad
+	# category) does not mark its item.
+	survivor_downgraded: dict[str, bool] = {}
+	for copy, downgraded in zip(mapped, mapped_downgraded):
+		if copy["item"] in survivor_downgraded:
+			continue
+		if validate_actions([copy], scoped_digest, "", extra_causes=valid_ids)[0]:
+			survivor_downgraded[copy["item"]] = downgraded
+	leak_downgraded = [item for item, downgraded in survivor_downgraded.items() if downgraded]
 	run_text = str(digest.get("run_id") or 0)
 	counts = {
 		"items": len(entries),
