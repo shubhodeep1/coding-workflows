@@ -46500,9 +46500,10 @@ issue_dedup_gate_pending_tick() {
   chmod 700 "${idg_dir}" 2>/dev/null || true
   # Every PR the pre-step search found holding a marker (not only the <= 5
   # picked this tick), for the candidates' exclude_numbers below.
-  printf '%s\n' "${idg_hits[@]}" > "${idg_dir}/hits.txt" 2>/dev/null || true
-  if [ ! -s "${idg_dir}/hits.txt" ]; then
-    # Unwritable: exclude_numbers falls back to the PRs read this tick only.
+  # A failed write (ENOSPC, EIO) exits non-zero even when it left part of the
+  # list on disk, so the exit status is checked as well as the size.
+  if ! printf '%s\n' "${idg_hits[@]}" > "${idg_dir}/hits.txt" 2>/dev/null || [ ! -s "${idg_dir}/hits.txt" ]; then
+    # Unwritable or partial: exclude_numbers may hold only the PRs read this tick.
     echo "ISSUE_DEDUP_GATE op=pending_tick outcome=warn reason=hits_unavailable prs=${idg_hit_count}"
   fi
   for idg_pr in "${idg_selected[@]}"; do
