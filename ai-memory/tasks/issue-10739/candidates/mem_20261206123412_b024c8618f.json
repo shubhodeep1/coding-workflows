@@ -1,0 +1,39 @@
+{
+  "category": "task_summaries",
+  "confidence": 0.7,
+  "details": "{\"issue_number\":10739,\"issue_url\":\"https://github.com/shubhodeep1/coding-workflows/issues/10739\",\"pr_url\":\"https://github.com/shubhodeep1/coding-workflows/pull/10773\",\"pr_number\":10773,\"branch\":\"ai/issue-10739\",\"run_id\":\"47640566391\",\"run_attempt\":\"1\",\"run_url\":\"https://github.com/shubhodeep1/coding-workflows/actions/runs/47640566391\",\"changed_files\":[\"agents.d/10739-review-dead-pr-retry.md\",\"changelog.d/10739-review-dead-pr-retry.md\",\"scripts/ci_cancelled_rerun.py\",\"scripts/orchestrate_poll_process.sh\",\"tests/test_review_dead_pr_retry.py\"]}",
+  "fingerprint": "3b2e4c599fa0efa1bad97716053de800c6b4eae207de2ec2acd96da0675d26a9",
+  "lineage": {
+    "issue_number": 10739,
+    "parent_ids": [],
+    "pr_number": 10773,
+    "run_id": "47640566391",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47640566391",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/pull/10773"
+    ],
+    "workflow": "implement"
+  },
+  "record_id": "mem_20261206123412_b024c8618f",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10739,
+    "level": "run",
+    "pr_number": 10773,
+    "run_id": "47640566391"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Implementation PR created for issue #10739: https://github.com/shubhodeep1/coding-workflows/pull/10773",
+  "timestamps": {
+    "created_at": "2026-12-06T12:34:12Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
