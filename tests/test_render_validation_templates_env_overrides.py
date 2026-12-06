@@ -19,13 +19,18 @@ from pathlib import Path
 
 import pytest
 
+
 # The renderer under test needs PyYAML, jinja2 and jsonschema. CI installs all
 # three (`pip install ... pyyaml jsonschema jinja2 pytest` in ci.yml); the
-# credential-free pre-push gate container has none of them, so gate on their
-# presence the same way the other yaml-dependent tests do (importorskip).
-yaml = pytest.importorskip("yaml")
-pytest.importorskip("jinja2")
-pytest.importorskip("jsonschema")
+# credential-free pre-push gate container has none of them. Skip per test (not
+# at import time) so pytest still collects the tests and reports them as
+# skipped instead of exiting 5, the same pattern as
+# test_render_validation_templates_shell_quoting.py.
+def _require_render_deps():
+	"""Skip (per test) when the renderer's runtime dependencies are not installed."""
+	pytest.importorskip("jsonschema", reason="jsonschema is required to run the renderer CLI")
+	pytest.importorskip("jinja2", reason="jinja2 is required to render templates")
+	return pytest.importorskip("yaml", reason="PyYAML is required to run the renderer CLI")
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -41,6 +46,7 @@ SAMPLE_OVERRIDES = {
 
 
 def _write_yaml(path: Path, payload: dict) -> None:
+	yaml = _require_render_deps()
 	path.parent.mkdir(parents=True, exist_ok=True)
 	path.write_text(yaml.safe_dump(payload, sort_keys=False), encoding="utf-8")
 
@@ -116,6 +122,7 @@ def _registry_families() -> list[str]:
 
 
 def _app_environment(output_root: Path) -> dict:
+	yaml = _require_render_deps()
 	compose = yaml.safe_load((output_root / "docker-compose.test.yml").read_text(encoding="utf-8"))
 	environment = compose["services"]["app"].get("environment")
 	assert isinstance(environment, dict), f"app environment is not a mapping: {environment!r}"
@@ -123,6 +130,7 @@ def _app_environment(output_root: Path) -> dict:
 
 
 def test_every_registry_family_renders_env_overrides_into_app_environment() -> None:
+	_require_render_deps()
 	families = _registry_families()
 	template_dirs = sorted(
 		path.name for path in TEMPLATES_ROOT.iterdir() if path.is_dir() and path.name != "_shared"
@@ -148,6 +156,7 @@ def test_every_registry_family_renders_env_overrides_into_app_environment() -> N
 
 
 def test_builtin_key_override_replaces_default_without_duplicate() -> None:
+	_require_render_deps()
 	cases = {
 		"python-mongo-repo-checks": {
 			"MONGO_URL": "mongodb://override-host:27017/agent_db_test",
@@ -177,6 +186,7 @@ def test_builtin_key_override_replaces_default_without_duplicate() -> None:
 
 
 def test_renderer_refuses_env_overrides_family_does_not_render() -> None:
+	_require_render_deps()
 	secret_value = "super-secret-override-value"
 	with tempfile.TemporaryDirectory(prefix="render-env-overrides-") as td:
 		temp_root = Path(td)
@@ -212,6 +222,7 @@ def test_renderer_refuses_env_overrides_family_does_not_render() -> None:
 
 
 def test_renderer_rejects_unsafe_env_override_keys_even_with_permissive_schema() -> None:
+	_require_render_deps()
 	with tempfile.TemporaryDirectory(prefix="render-env-overrides-") as td:
 		temp_root = Path(td)
 		schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
@@ -239,6 +250,7 @@ def test_renderer_rejects_unsafe_env_override_keys_even_with_permissive_schema()
 
 
 def test_empty_env_overrides_output_matches_no_overrides() -> None:
+	_require_render_deps()
 	for family in _registry_families():
 		with tempfile.TemporaryDirectory(prefix="render-env-overrides-") as td:
 			temp_root = Path(td)
@@ -259,6 +271,45 @@ def test_empty_env_overrides_output_matches_no_overrides() -> None:
 			assert _directory_file_map(plain_out) == _directory_file_map(empty_out), family
 
 
+def test_yaml_boolean_word_keys_are_not_falsely_refused() -> None:
+	_require_render_deps()
+	# Valid env var names that YAML 1.1 would read as bool/null when unquoted.
+	overrides = {"ON": "1", "no": "0", "Yes": "x", "NULL": "", "off": "y", "TRUE": "t"}
+	for family in ("python-mongo-repo-checks", "python-mongo-flask", "python-repo-checks"):
+		with tempfile.TemporaryDirectory(prefix="render-env-overrides-") as td:
+			temp_root = Path(td)
+			manifest_path = temp_root / "validate.yml"
+			output_root = temp_root / "out"
+			payload = _manifest_payload(family)
+			payload["env_overrides"] = dict(overrides)
+			_write_yaml(manifest_path, payload)
+
+			result = _run_renderer(manifest_path, output_root)
+			assert result.returncode == 0, f"{family}: renderer failed: {result.stderr}"
+			assert (output_root / "docker-compose.test.yml").is_file(), family
+
+
+def test_renderer_rejects_control_characters_in_env_override_values() -> None:
+	_require_render_deps()
+	secret_prefix = "super-secret-ctrl-value"
+	for index, bad_char in enumerate(("\x07", "\x00", "\x1b", "\x7f")):
+		with tempfile.TemporaryDirectory(prefix="render-env-overrides-") as td:
+			temp_root = Path(td)
+			manifest_path = temp_root / "validate.yml"
+			output_root = temp_root / "out"
+			payload = _manifest_payload("python-repo-checks")
+			payload["env_overrides"] = {"CTRL_VALUE": f"{secret_prefix}{bad_char}end", "TAB_OK": "a\tb"}
+			_write_yaml(manifest_path, payload)
+
+			result = _run_renderer(manifest_path, output_root)
+			assert result.returncode == 1, f"case {index}: {result.stdout}{result.stderr}"
+			assert "Manifest safety check failed" in result.stderr, result.stderr
+			assert "/env_overrides/CTRL_VALUE contains control characters" in result.stderr, result.stderr
+			assert secret_prefix not in result.stderr
+			assert secret_prefix not in result.stdout
+			assert not output_root.exists(), f"case {index}: output written"
+
+
 def main() -> int:
 	tests = [func for name, func in sorted(globals().items()) if name.startswith("test_")]
 	failures = 0
@@ -267,6 +318,8 @@ def main() -> int:
 		try:
 			func()
 			print(f"PASS {name}")
+		except pytest.skip.Exception as exc:
+			print(f"SKIP {name}: {exc}")
 		except AssertionError as exc:
 			failures += 1
 			print(f"FAIL {name}: {exc}")

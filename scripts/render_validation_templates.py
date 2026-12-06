@@ -352,6 +352,13 @@ def enforce_shell_safe_manifest(manifest: dict[str, Any]) -> None:
 				raise ManifestSafetyError(
 					f"Manifest safety check failed: /env_overrides/{key} must be a string"
 				)
+			# The family templates escape only backslash, `"`, `$`, CR and LF, so any
+			# other C0 control character or DEL would land raw in a double-quoted
+			# YAML scalar. Reject it here, naming the key only (values may be secret).
+			if any((ord(char) < 0x20 and char not in "\t\r\n") or ord(char) == 0x7F for char in value):
+				raise ManifestSafetyError(
+					f"Manifest safety check failed: /env_overrides/{key} contains control characters"
+				)
 
 
 def resolve_family(manifest: dict[str, Any]) -> FamilySpec:
@@ -517,10 +524,29 @@ def verify_env_overrides_rendered(
 	)
 	if compose_file is None:
 		raise _refuse(expected_keys)
+	# Override keys are emitted unquoted. Under YAML 1.1 (SafeLoader) names such
+	# as ON/OFF/YES/NO/TRUE/FALSE/NULL resolve to bool/None, while docker compose
+	# (YAML 1.2) reads them as strings. Parse with the bool and null implicit
+	# resolvers removed so those keys stay strings; merge keys still resolve.
+	class _EnvOverridesVerifyLoader(yaml.SafeLoader):
+		pass
+
+	_EnvOverridesVerifyLoader.yaml_implicit_resolvers = {
+		first: [
+			(tag, regexp)
+			for tag, regexp in resolvers
+			if tag not in ("tag:yaml.org,2002:bool", "tag:yaml.org,2002:null")
+		]
+		for first, resolvers in yaml.SafeLoader.yaml_implicit_resolvers.items()
+	}
 	try:
-		compose = yaml.safe_load(compose_file.content)
+		compose = yaml.load(compose_file.content, Loader=_EnvOverridesVerifyLoader)
 	except yaml.YAMLError:
-		raise _refuse(expected_keys) from None
+		# Parser text is not echoed: it can quote override values.
+		raise EnvOverridesNotRenderedError(
+			f"Rendered {ENV_OVERRIDES_COMPOSE_PATH.as_posix()} for family '{family.name}' is not valid YAML; "
+			"refusing to verify env_overrides (check the override values and the family templates)"
+		) from None
 	services = compose.get("services") if isinstance(compose, dict) else None
 	app = services.get("app") if isinstance(services, dict) else None
 	environment = app.get("environment") if isinstance(app, dict) else None
@@ -530,9 +556,16 @@ def verify_env_overrides_rendered(
 	for key, value in env_overrides.items():
 		expected = str(value).replace("$", "$$")
 		rendered = environment.get(key)
-		# node-hardhat-solidity trims HARDHAT_NETWORK before emitting it; a
-		# surrounding-whitespace-only difference is delivered, not dropped.
-		if rendered == expected or (isinstance(rendered, str) and rendered == expected.strip()):
+		if rendered == expected:
+			continue
+		# node-hardhat-solidity trims HARDHAT_NETWORK before emitting it; for that
+		# key only, a surrounding-whitespace-only difference is delivered, not dropped.
+		if (
+			family.name == "node-hardhat-solidity"
+			and key == "HARDHAT_NETWORK"
+			and isinstance(rendered, str)
+			and rendered == expected.strip()
+		):
 			continue
 		missing.append(str(key))
 	missing.sort()
