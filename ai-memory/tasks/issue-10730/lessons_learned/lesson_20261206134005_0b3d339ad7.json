@@ -1,0 +1,24 @@
+{
+  "discovered_at": "2026-12-06T13:40:05Z",
+  "issue_number": 10730,
+  "lesson_kind": "review_finding_outside_plan_scope",
+  "lesson_text": "Consolidator rejected issue 001 as out-of-scope; anchor=scripts/issue_pr_audit.py:2673-2687; cited_path=scripts/issue_pr_audit_act.py, scripts/issue_pr_audit_items.py; files_touched=.github/workflows/workflow-log-analysis.yml, README.md, agents.d/10730-issue-pr-audit-private-pass.md, changelog.d/10730-issue-pr-audit-private-pass.md, prompts/_templates/mode-issue-pr-audit-private.txt, prompts/mode-issue-pr-audit-private.txt, scripts/issue_pr_audit.py, scripts/issue_pr_audit_run.sh, tests/inventory_exemptions.txt, tests/test_issue_pr_audit.py, tests/test_workflow_issue_pr_audit_wiring.py.",
+  "phase": "review_autofix",
+  "pr_number": 10733,
+  "record_id": "lesson_20261206134005_0b3d339ad7",
+  "schema_version": "lessons_learned_record.v1",
+  "tags": [
+    "scripts/issue_pr_audit_act.py, scripts/issue_pr_audit_items.py",
+    "scripts/issue_pr_audit.py",
+    ".github/workflows/workflow-log-analysis.yml",
+    "README.md",
+    "agents.d/10730-issue-pr-audit-private-pass.md",
+    "changelog.d/10730-issue-pr-audit-private-pass.md",
+    "prompts/_templates/mode-issue-pr-audit-private.txt",
+    "prompts/mode-issue-pr-audit-private.txt",
+    "scripts/issue_pr_audit_run.sh",
+    "tests/inventory_exemptions.txt",
+    "tests/test_issue_pr_audit.py",
+    "tests/test_workflow_issue_pr_audit_wiring.py"
+  ]
+}
