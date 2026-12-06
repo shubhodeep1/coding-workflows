@@ -350,7 +350,9 @@ def consumer_ships_repo_checks_script(clone_dir: Path, stub_script_path: Path | 
 		# keep the discovered family rather than guess.
 		if size > REPO_CHECKS_SCRIPT_READ_CAP_BYTES:
 			return False
-		with open(resolved, "rb") as handle:
+		# O_NOFOLLOW closes the window between the symlink check above and
+		# the open: a path swapped for a symlink meanwhile raises OSError.
+		with os.fdopen(os.open(resolved, os.O_RDONLY | os.O_NOFOLLOW), "rb") as handle:
 			head = handle.read(REPO_CHECKS_SCRIPT_READ_CAP_BYTES)
 		if size == len(stub_bytes) and head == stub_bytes:
 			return False

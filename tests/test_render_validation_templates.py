@@ -606,6 +606,10 @@ FLASK_ENTRY_REJECTED = [
 	"app:create_app(=)",
 	"app:create_app(')",
 	"app:create_app(a,)",
+	"app:create_app(a)",
+	"app:create_app(cfg.Dev)",
+	"app:create_app(1.2.3)",
+	"app:create_app('dev prod')",
 ]
 FLASK_ENTRY_ACCEPTED = [
 	"app.py",
@@ -616,6 +620,9 @@ FLASK_ENTRY_ACCEPTED = [
 	"flask_app.py",
 	"app:create_app('testing')",
 	"app:create_app(config='dev',debug=True)",
+	"app:create_app('dev,prod')",
+	"app:create_app('dev-config')",
+	"app:create_app('cfg/dev',port=-1,ratio=0.5,extra=None)",
 ]
 
 
