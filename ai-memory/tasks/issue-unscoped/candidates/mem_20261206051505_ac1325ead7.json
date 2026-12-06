@@ -1,0 +1,39 @@
+{
+  "category": "patterns",
+  "confidence": 0.7,
+  "details": "=== CONSENSUS FINDINGS ===\n- agents.d/ipa-2026-12-05-unblock-failed-verify-hold.md:2 | severity=low | confidence=4\n  flagged_by: [minimax_minimax-m3]\n  PROBLEM: The fragment and the new test (tests/test_unblock_judge.py:6540, `NTI_VERIFY_NOTE_TIMEOUT_DETAIL`) document a `(timeout: <detail>)` note form that scripts/plan_nothing_to_implement_verify.sh never writes.\n  WHY: The contractual agents doc and the `timeout_detail` test case misinform later changes and give false coverage confidence; behaviour is correct because the regex accepts the superset (reviewer severity: NIT).\n- scripts/unblock_judge.sh:1160 | severity=low | confidence=4\n  flagged_by: [minimax_minimax-m3]\n  PROBLEM: The new switch UNBLOCK_NOTHING_TO_IMPLEMENT_FAILED_VERIFY_HOLD_ENABLED is not forwarded as a repository variable in .github/workflows/unblock_judge.yml (job env block 162-229), so it always resolves to the script default `true`.\n  WHY: An operator cannot turn the hold off without a code change, and no forwarding contract test exists, unlike sibling switches (reviewer severity: NIT).\n=== END CONSENSUS FINDINGS ===\n\n=== CONSENSUS TASK GAPS ===\n(No task gaps reported.)\n=== END CONSENSUS TASK GAPS ===\n\n=== FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n(No findings reported.)\n=== END FINDINGS FROM anthropic_claude-sonnet-5_5 ===\n\n=== FINDINGS FROM google_gemini-3_1-flash-lite ===\n(No findings reported.)\n=== END FINDINGS FROM google_gemini-3_1-flash-lite ===\n\n=== FINDINGS FROM minimax_minimax-m3 ===\n- agents.d/ipa-2026-12-05-unblock-failed-verify-hold.md:2 | severity=NIT | confidence=4\n  PROBLEM: The fragment and the new test (tests/test_unblock_judge.py:6540, `NTI_VERIFY_NOTE_TIMEOUT_DETAIL`) document a `(timeout: <detail>)` note form that scripts/plan_nothing_to_implement_verify.sh never writes.\n  WHY: The contractual agents doc and the `timeout_detail` test case misinform later changes and give false coverage confidence; behaviour is correct because the regex accepts the superset.\n- scripts/unblock_judge.sh:1160 | severity=NIT | confidence=4\n  PROBLEM: The new switch is not forwarded from a repository variable in .github/workflows/unblock_judge.yml:162-229, so it always resolves to the script default `true`.\n  WHY: The \"off\" state is unreachable by an operator without a code change, and no forwarding contract test exists, unlike sibling switches.\n- HARDENING_SUGGESTIONS 1: scripts/unblock_judge.sh:1038 | HARDENING_RISK_SCORE=2\n  PROBLEM: The bracket expression `[:)]` in the jq `test(...)` regex may be read as a POSIX-bracket introducer in Oniguruma, which would make jq fail to compile it.\n  WHY: The helper would then return non-zero and the guard would silently degrade to today's blind close. Suggested fix: use `(:|\\\\))`. The reviewer notes this should be confirmed with `jq -n '\"x\" | test(\"[:)]\")'`.\n- HARDENING_SUGGESTIONS 2: scripts/unblock_judge.sh:1031-1040 and 1159-1164 | HARDENING_RISK_SCORE=2\n  PROBLEM: The helper collapses \"no failed/timeout note\" and \"jq failed\" into one non-zero status, and the call site keeps today's close for both.\n  WHY: A broken predicate looks like a normal block and the guard can stop working without a trace in the run log. Suggested fix: capture the jq exit code and log one stderr diagnostic when it is not 0 or 1.\n=== END FINDINGS FROM minimax_minimax-m3 ===\n\n=== FINDINGS FROM z-ai_glm-5_3-flash ===\n(No findings reported.)\n=== END FINDINGS FROM z-ai_glm-5_3-flash ===",
+  "fingerprint": "a70f21b4cc12c2a651eaedeede900d574ac4ddd20010ea767e641f182aadc46c",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": 10732,
+    "run_id": "47604914648",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 2,
+    "run_id": "47604914648",
+    "source_refs": [
+      "reviewer_consensus.txt"
+    ],
+    "workflow": "review_autofix"
+  },
+  "record_id": "mem_20261206051505_ac1325ead7",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "run",
+    "pr_number": 10732,
+    "run_id": "47604914648"
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Reviewer consensus produced 2 consensus item(s); none flagged by multiple reviewers",
+  "timestamps": {
+    "created_at": "2026-12-06T05:15:05Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
