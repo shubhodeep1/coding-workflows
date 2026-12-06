@@ -224,7 +224,9 @@
 #   is a candidate when its head ref is `ai/issue-<n>` or `orchestrator/*`,
 #   head_repo is <owner/repo>, it contains HEAD_REF_FILTER (when set), it
 #   lacks `ai:needs-human`, head_sha is 40-hex and updated_at is older than
-#   PR_HEAD_DESYNC_IDLE_HOURS (default 6; 0 turns the pass off). Oldest first.
+#   PR_HEAD_DESYNC_IDLE_HOURS (default 6; 0 turns the pass off). Order: heads
+#   never checked first, then least recently checked, then oldest updated_at,
+#   so the per-tick cap rotates through every candidate.
 #   <state file>: `{"v":1,"checked":{"<pr>":{"at":<epoch>,"head":"<sha>"[,"desync":true]}}}`.
 #   A PR with the same head checked within IDLE_HOURS is skipped. A
 #   missing file is empty; a symlinked, >64 KiB (it is passed to jq as one
@@ -778,8 +780,11 @@ review_sweep_head_desync_idle_pass()
 			| select($u != null and $u <= ($now - $hours * 3600))
 			| . + {updated_epoch: $u} ] as $idle
 		| [ $idle[] | . as $r | ($state[($r.number | tostring)] // null) as $e
-			| $r + {recent: ($e != null and $e.head == $r.head_sha and ($now - $e.at) >= 0 and ($now - $e.at) < ($hours * 3600))} ] as $tagged
-		| ([ $tagged[] | select(.recent | not) ] | sort_by(.updated_epoch, .number)) as $due
+			| $r + {recent: ($e != null and $e.head == $r.head_sha and ($now - $e.at) >= 0 and ($now - $e.at) < ($hours * 3600)),
+				last_checked: (if $e != null and $e.head == $r.head_sha then $e.at else 0 end)} ] as $tagged
+		# Never-checked heads first, then the least recently checked, then the
+		# oldest updated_at: a re-due PR cannot starve a newer unchecked one.
+		| ([ $tagged[] | select(.recent | not) ] | sort_by(.last_checked, .updated_epoch, .number)) as $due
 		| [ $due[:$max][] | .number ] as $sel
 		| {candidates: $candidates, idle: ($idle | length), recent: ([ $tagged[] | select(.recent) ] | length),
 			capped: ([($due | length) - $max, 0] | max),

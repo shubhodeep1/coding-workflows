@@ -634,6 +634,23 @@ def test_idle_pass_failed_read_fails_open(tmp_path: Path) -> None:
 	assert _state(tmp_path)["checked"]["5"]["head"] == OLD
 
 
+def test_idle_pass_rotates_so_no_pr_starves(tmp_path: Path) -> None:
+	# cap=1, hours=1: a PR whose cooldown expired must not sort ahead of a newer
+	# PR never checked. Entries are aged past the cooldown between ticks, so
+	# every PR is due on every tick; all three must be checked in three ticks.
+	prs = [_pr(n, updated_at=f"2026-01-0{n}T00:00:00Z") for n in (1, 2, 3)]
+	env = {"PR_HEAD_DESYNC_IDLE_MAX_PER_TICK": "1", "PR_HEAD_DESYNC_IDLE_HOURS": "1"}
+	for _ in range(3):
+		_idle(tmp_path, prs, tip=OLD, **env)
+		state = _state(tmp_path)
+		for entry in state["checked"].values():
+			entry["at"] -= 3600
+		(tmp_path / "idle" / "state.json").write_text(json.dumps(state), encoding="utf-8")
+	refs = [line for line in _lines(tmp_path, "calls.log") if "/git/ref/heads/" in line]
+	assert len(refs) == 3
+	assert "ai/issue-101" in refs[0] and "ai/issue-102" in refs[1] and "ai/issue-103" in refs[2]
+
+
 def test_idle_pass_skips_recently_checked_pr(tmp_path: Path) -> None:
 	import time
 	state = tmp_path / "idle" / "state.json"
@@ -902,6 +919,7 @@ def test_readme_lists_the_idle_settings() -> None:
 
 
 def test_idle_agents_fragment_exists() -> None:
-	text = (REPO_ROOT / "agents.d" / "10734-pr-head-desync-idle.md").read_text(encoding="utf-8")
-	assert '<!-- agents: section="Workflow architecture" -->' in text
+	# Read through the fold-safe helper: a release fold deletes the fragment.
+	text = fragment_or_agents_text(REPO_ROOT / "agents.d" / "10734-pr-head-desync-idle.md")
+	assert documents_section(text, "Workflow architecture")
 	assert "review_sweep_head_desync_idle_pass" in text
