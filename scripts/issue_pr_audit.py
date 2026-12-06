@@ -748,6 +748,9 @@ def release_gate_fixture(item: dict[str, Any], detail: dict[str, Any] | None, se
 		return bool(match) and int(match.group(1)) in fixture_issues
 	if "ai:orchestrator-managed" not in (item.get("labels") or []):
 		return False
+	# Coverage limit: normalize_item keeps only the first BODY_MAX * 2 characters
+	# and the footer sits at the end of the body, so a longer child is not matched
+	# (a false flag only, as before AUD-005; fixture children are short smoke tasks).
 	return any(int(number) in fixture_issues for number in RELEASE_GATE_TRACKING_REF_RE.findall(item.get("body") or ""))
 
 
