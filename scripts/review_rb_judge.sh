@@ -1555,6 +1555,323 @@ if [ -z "${FIRST_ISSUE}" ]; then
   echo "No linked issues found — judge will use PR title/body as requirement context."
 fi
 
+# BEGIN rb-judge fix no-change (#10738)
+# A judge `fix` whose fix pass changes no file is not a merge (issue #10738;
+# tele-funtoken-msg-scoring PR #5923 got a green head gate with the BLOCKER
+# the judge itself named still in place):
+#   * rb_judge_remaining_severity_class reads the judge's
+#     remaining_issues_summary: BLOCKER / CRITICAL / HIGH (whole words, any
+#     case) is `blocking`; empty text, a fixed "nothing remains" phrase or only
+#     MEDIUM / LOW / NIT is `nonblocking`; anything else is `unclassified`,
+#     which blocks too (fail closed).
+#   * rb_judge_fix_no_change_decide picks `merge` (security branches, or
+#     nothing blocking remains: today's behaviour), `retry_in_run` (another
+#     fix pass in this run, RB_JUDGE_FIX_NO_CHANGE_RETRIES, default 1, 0..3)
+#     or `fail`.
+#   * rb_judge_fix_no_change_fail posts the
+#     `<!-- ai:rb-judge-fix-no-change:v1 pr=<n> head=<sha40> -->` marker
+#     comment, sets ai-review/head-gate=failure ("judge fix produced no
+#     changes") and writes judge_action=fix_failed with
+#     judge_skip_reason=fix_no_changes (retry) or fix_no_changes_exhausted
+#     (escalate). judge_handled stays false, so the workflow's review-blocked
+#     fallback steps run; fix_no_changes_exhausted adds ai:needs-human there
+#     (scripts/review_autofix_step_post_review_blocked_comment.sh), which hands
+#     the PR to the unblock judge's fix-up route.
+#   * rb_judge_fix_no_change_budget_apply adds the trusted markers to the
+#     `[judge-fix]` commit count, so a no-change round uses the same
+#     `Retry: n of MAX_REVIEW_BLOCKED_RETRIES` budget as a fix commit.
+#   * rb_judge_fix_no_change_terminal_check holds the final-attempt
+#     "fix means merge" path for a head that already has a trusted marker and
+#     still has blocking items.
+# Trust: markers count only from the Actions bot (REST `github-actions[bot]`,
+# GraphQL `github-actions`, `app/github-actions`) or the GH_PAT login, and only
+# for this PR's number; a forged marker can only escalate earlier.
+# API cost (§14): the markers are read from PR_COMMENTS, which this script
+# already fetched; one GET /user runs only when a marker by a non-bot author
+# must be authenticated (cached in RB_JUDGE_FIX_NO_CHANGE_LOGIN and reused by
+# the red-check block). A failed round adds one comment POST and one status
+# POST (the status POST replaces today's success POST).
+# Security-exhaustion mode and a security-forced fix keep today's behaviour.
+# Log keys: RB_JUDGE_FIX_NO_CHANGES, RB_JUDGE_FIX_NO_CHANGE_RETRY,
+# RB_JUDGE_FIX_NO_CHANGE_BUDGET.
+RB_JUDGE_FIX_NO_CHANGE_LOGIN=""
+RB_FIX_NO_CHANGE_MARKERS=0
+RB_FIX_NO_CHANGE_SCAN=""
+RB_FIX_NO_CHANGE_TERMINAL_HOLD="false"
+
+# Prints the number of extra fix passes allowed in this run (0..3).
+rb_judge_fix_no_change_retries()
+{
+  local value="${RB_JUDGE_FIX_NO_CHANGE_RETRIES:-1}"
+  if ! [[ "${value}" =~ ^[0-9]+$ ]]; then
+    echo "::warning::RB_JUDGE_FIX_NO_CHANGE_RETRIES is not a whole number; using 1." >&2
+    echo 1
+    return 0
+  fi
+  if [ "${#value}" -gt 2 ]; then
+    echo 3
+    return 0
+  fi
+  value="$((10#${value}))"
+  [ "${value}" -le 3 ] || value=3
+  echo "${value}"
+}
+
+# Prints `blocking <n>`, `nonblocking 0` or `unclassified 0` for $1 (default
+# RB_REMAINING). <n> is the number of BLOCKER / CRITICAL / HIGH words.
+rb_judge_remaining_severity_class()
+{
+  local text="${1-${RB_REMAINING:-}}"
+  local normalized="" blocking=0
+  normalized="$(printf '%s' "${text}" | tr '[:upper:]' '[:lower:]' | tr -s '[:space:]' ' ' | sed 's/^ //; s/ $//; s/[.!;:]*$//')"
+  if [ -z "${normalized}" ]; then
+    echo "nonblocking 0"
+    return 0
+  fi
+  blocking="$(printf '%s\n' "${text}" | { grep -oiwE 'blocker|critical|high' || true; } | wc -l | tr -d '[:space:]')"
+  [[ "${blocking}" =~ ^[0-9]+$ ]] || blocking=0
+  if [ "${blocking}" -gt 0 ]; then
+    echo "blocking ${blocking}"
+    return 0
+  fi
+  case "${normalized}" in
+    none|n/a|na|-|nothing|"no issues"|"no remaining issues")
+      echo "nonblocking 0"
+      return 0
+      ;;
+  esac
+  if printf '%s\n' "${text}" | grep -qiwE 'medium|low|nit|nits'; then
+    echo "nonblocking 0"
+    return 0
+  fi
+  echo "unclassified 0"
+}
+
+# Prints the remaining-issue lines a retry pass must fix: the BLOCKER /
+# CRITICAL / HIGH lines, or the whole summary when none names a severity.
+rb_judge_fix_no_change_targets()
+{
+  local text="${RB_REMAINING:-}" lines=""
+  lines="$(printf '%s\n' "${text}" | { grep -iwE 'blocker|critical|high' || true; })"
+  if [ -n "${lines}" ]; then
+    printf '%s\n' "${lines}"
+  else
+    printf '%s\n' "${text}"
+  fi
+}
+
+# Prints `trusted=<n> head_trusted=<n> unverified=<n>` for the
+# ai:rb-judge-fix-no-change:v1 markers of this PR in PR_COMMENTS
+# ([{author, body, created_at}]). A marker counts only as the last line of a
+# comment by the Actions bot or <login>; with <login> empty, markers by other
+# authors are reported as unverified so the caller can authenticate them.
+rb_judge_fix_no_change_scan()
+{
+  local login="${1:-}"
+  local comments_file="${RUNTIME_DIR:-/tmp}/rb_judge_fix_no_change_comments.json"
+  printf '%s' "${PR_COMMENTS:-[]}" > "${comments_file}" 2>/dev/null || return 1
+  RB_FNC_COMMENTS_FILE="${comments_file}" RB_FNC_PR="${PR_NUMBER:-}" RB_FNC_HEAD="${RB_JUDGED_HEAD_SHA:-}" \
+    RB_FNC_LOGIN="${login}" PYTHONDONTWRITEBYTECODE=1 python3 - <<'PY' 2>/dev/null
+import json
+import os
+import re
+
+pr = (os.environ.get("RB_FNC_PR") or "").strip()
+head = (os.environ.get("RB_FNC_HEAD") or "").strip().lower()
+login = (os.environ.get("RB_FNC_LOGIN") or "").strip().lower()
+if not re.fullmatch(r"[1-9][0-9]*", pr):
+    raise SystemExit(2)
+with open(os.environ["RB_FNC_COMMENTS_FILE"], encoding="utf-8") as handle:
+    comments = json.load(handle)
+if not isinstance(comments, list):
+    raise SystemExit(2)
+marker_re = re.compile(r"<!-- ai:rb-judge-fix-no-change:v1 pr=" + re.escape(pr) + r" head=([0-9a-f]{40}) -->\s*\Z")
+BOT_AUTHORS = ("github-actions[bot]", "github-actions", "app/github-actions")
+trusted = head_trusted = unverified = 0
+for comment in comments:
+    if not isinstance(comment, dict) or not isinstance(comment.get("body"), str):
+        continue
+    match = marker_re.search(comment["body"])
+    if not match:
+        continue
+    author = comment.get("author")
+    if isinstance(author, dict):
+        author = author.get("login")
+    author = str(author or comment.get("author_login") or "").strip().lower()
+    if author in BOT_AUTHORS or (login and author == login):
+        trusted += 1
+        if match.group(1) == head:
+            head_trusted += 1
+    elif not login and author:
+        unverified += 1
+print(f"trusted={trusted} head_trusted={head_trusted} unverified={unverified}")
+PY
+}
+
+rb_judge_fix_no_change_field()
+{
+  printf '%s\n' "$1" | tr ' ' '\n' | sed -n "s/^$2=\\([0-9]*\\)$/\\1/p" | tail -n 1
+}
+
+# Sets RB_FIX_NO_CHANGE_SCAN to a scan that trusts the GH_PAT login too; the
+# login is looked up once (GET /user) only when a non-bot author wrote a
+# marker. Returns 1 when the comments cannot be scanned.
+rb_judge_fix_no_change_trusted_scan()
+{
+  local scan="" unverified=""
+  RB_FIX_NO_CHANGE_SCAN=""
+  scan="$(rb_judge_fix_no_change_scan "${RB_JUDGE_FIX_NO_CHANGE_LOGIN:-}")" || return 1
+  [ -n "${scan}" ] || return 1
+  unverified="$(rb_judge_fix_no_change_field "${scan}" unverified)"
+  if [ "${unverified:-0}" != "0" ] && [ -z "${RB_JUDGE_FIX_NO_CHANGE_LOGIN:-}" ]; then
+    RB_JUDGE_FIX_NO_CHANGE_LOGIN="$(gh api user --jq '.login // ""' 2>/dev/null || true)"
+    if [ -n "${RB_JUDGE_FIX_NO_CHANGE_LOGIN}" ]; then
+      scan="$(rb_judge_fix_no_change_scan "${RB_JUDGE_FIX_NO_CHANGE_LOGIN}")" || return 1
+      [ -n "${scan}" ] || return 1
+    fi
+  fi
+  RB_FIX_NO_CHANGE_SCAN="${scan}"
+  return 0
+}
+
+# Adds the trusted no-change markers to RETRY_COUNT and recomputes IS_FINAL.
+# Security-exhaustion mode keeps the commit count; incomplete comments or a
+# failed scan fall back to the commit count (more retries, never a merge).
+rb_judge_fix_no_change_budget_apply()
+{
+  local commits="${RETRY_COUNT:-0}" markers=0 budget_source="comments"
+  [[ "${commits}" =~ ^[0-9]+$ ]] || commits=0
+  RB_FIX_NO_CHANGE_MARKERS=0
+  if [ "${RB_SECURITY_MODE:-false}" = "true" ]; then
+    budget_source="security_mode"
+  elif [ "${RB_JUDGE_COMMENTS_INCOMPLETE:-false}" = "true" ] || ! rb_judge_fix_no_change_trusted_scan; then
+    budget_source="commits_only"
+  else
+    markers="$(rb_judge_fix_no_change_field "${RB_FIX_NO_CHANGE_SCAN}" trusted)"
+    if ! [[ "${markers}" =~ ^[0-9]+$ ]]; then
+      markers=0
+      budget_source="commits_only"
+    fi
+  fi
+  RB_FIX_NO_CHANGE_MARKERS="${markers}"
+  if [ "${markers}" -gt 0 ]; then
+    RETRY_COUNT="$((commits + markers))"
+    if [ "${RETRY_COUNT}" -ge "${MAX_REVIEW_BLOCKED_RETRIES}" ]; then
+      IS_FINAL="true"
+      echo "Judge retries exhausted (${RETRY_COUNT}/${MAX_REVIEW_BLOCKED_RETRIES}) — final decision."
+    else
+      IS_FINAL="false"
+      echo "Judge retry ${RETRY_COUNT}/${MAX_REVIEW_BLOCKED_RETRIES}."
+    fi
+  fi
+  echo "RB_JUDGE_FIX_NO_CHANGE_BUDGET pr=${PR_NUMBER:-unknown} commits=${commits} markers=${markers} effective=${RETRY_COUNT:-0} max=${MAX_REVIEW_BLOCKED_RETRIES:-unknown} source=${budget_source}"
+}
+
+# Prints `merge`, `retry_in_run` or `fail` for a fix pass number <pass_no>
+# (0 = first pass) that changed no file.
+rb_judge_fix_no_change_decide()
+{
+  local pass_no="${1:-0}" class="" retries=""
+  if [ "${RB_SECURITY_MODE:-false}" = "true" ] || [ "${RB_SECURITY_FORCED_FIX:-false}" = "true" ]; then
+    echo merge
+    return 0
+  fi
+  class="$(rb_judge_remaining_severity_class)"
+  if [ "${class%% *}" = "nonblocking" ]; then
+    echo merge
+    return 0
+  fi
+  retries="$(rb_judge_fix_no_change_retries)"
+  [[ "${pass_no}" =~ ^[0-9]+$ ]] || pass_no="${retries}"
+  if [ "${pass_no}" -lt "${retries}" ]; then
+    echo retry_in_run
+  else
+    echo fail
+  fi
+}
+
+# Logs the start of retry pass <attempt> (1-based).
+rb_judge_fix_no_change_retry_log()
+{
+  local attempt="${1:-1}" class=""
+  class="$(rb_judge_remaining_severity_class)"
+  echo "Judge fix pass made no changes; retrying the fix pass with the remaining blocking issues as the target."
+  echo "RB_JUDGE_FIX_NO_CHANGE_RETRY pr=${PR_NUMBER:-unknown} head=${RB_JUDGED_HEAD_SHA:-unknown} attempt=${attempt} of=$(rb_judge_fix_no_change_retries) blockers=${class##* }"
+}
+
+# Records a fix that changed nothing: marker comment (stage fix_pass only),
+# head gate failure, judge_action=fix_failed. Never adds ai:ready-to-merge,
+# never removes ai:review-blocked, leaves judge_handled=false.
+# <stage>: fix_pass (the fix pass of this run) or terminal (final attempt on
+# a head that already has a trusted marker; always escalates).
+rb_judge_fix_no_change_fail()
+{
+  local stage="${1:-fix_pass}" class="" kind="" blockers=0 reason_field="" outcome="retry" skip_reason="fix_no_changes"
+  local attempt=1 max="${MAX_REVIEW_BLOCKED_RETRIES:-2}" marker="" body="" marker_status="posted" outcome_text=""
+  class="$(rb_judge_remaining_severity_class)"
+  kind="${class%% *}"
+  blockers="${class##* }"
+  [[ "${blockers}" =~ ^[0-9]+$ ]] || blockers=0
+  [ "${kind}" != "unclassified" ] || reason_field=" reason=unclassified"
+  [[ "${max}" =~ ^[0-9]+$ ]] || max=2
+  attempt="${RETRY_COUNT:-0}"
+  [[ "${attempt}" =~ ^[0-9]+$ ]] || attempt=0
+  attempt="$((attempt + 1))"
+  if [ "${stage}" = "terminal" ] || [ "${attempt}" -ge "${max}" ]; then
+    outcome="escalate"
+    skip_reason="fix_no_changes_exhausted"
+    outcome_text="The retry budget is used up, so the PR is handed to the unblock judge (\`ai:needs-human\`)."
+  else
+    outcome_text="Stall recovery re-runs the review-blocked judge for another round."
+  fi
+  if ! [[ "${RB_JUDGED_HEAD_SHA:-}" =~ ^[0-9a-f]{40}$ ]]; then
+    marker_status="skipped"
+    echo "::warning::Review-blocked judge fix produced no changes, but the judged head SHA is unresolved for PR #${PR_NUMBER:-unknown}; no marker or head-gate status posted."
+  elif [ "${stage}" = "terminal" ]; then
+    # The head already carries a trusted marker; a repeat would only add noise.
+    marker_status="existing"
+  else
+    marker="<!-- ai:rb-judge-fix-no-change:v1 pr=${PR_NUMBER} head=${RB_JUDGED_HEAD_SHA} -->"
+    body="**Review-blocked judge: fix produced no changes**
+
+The review-blocked judge decided \`fix\` for head \`${RB_JUDGED_HEAD_SHA}\`, but its fix pass changed no file, so the blocking issues it named are still present (${blockers} blocking item(s) named$([ "${kind}" != "unclassified" ] || printf '; the summary names no severity')). The head gate is set to failure. This counts as retry ${attempt} of ${max}.
+${outcome_text}
+
+${marker}"
+    if ! rb_judge_post_issue_comment -f body="${body}" >/dev/null; then
+      marker_status="failed"
+      echo "::warning::Failed to post the fix-no-change marker on PR #${PR_NUMBER}."
+    fi
+  fi
+  if [ "${marker_status}" != "skipped" ]; then
+    review_head_gate_post_status "${REPOSITORY}" "${RB_JUDGED_HEAD_SHA}" failure "judge fix produced no changes" || true
+  fi
+  echo "judge_action=fix_failed" >> "${GITHUB_OUTPUT:-/dev/null}"
+  echo "judge_skip_reason=${skip_reason}" >> "${GITHUB_OUTPUT:-/dev/null}"
+  echo "RB_JUDGE_FIX_NO_CHANGES pr=${PR_NUMBER:-unknown} head=${RB_JUDGED_HEAD_SHA:-unknown} blockers=${blockers} outcome=${outcome} stage=${stage} marker=${marker_status}${reason_field}"
+}
+
+# Sets RB_FIX_NO_CHANGE_TERMINAL_HOLD=true when a final-attempt `fix` (today
+# a merge without a fix commit) lands on a head that already has a trusted
+# no-change marker and still names blocking items.
+rb_judge_fix_no_change_terminal_check()
+{
+  local class="" head_trusted=""
+  RB_FIX_NO_CHANGE_TERMINAL_HOLD="false"
+  [ "${RB_ACTION:-}" = "fix" ] && [ "${IS_FINAL:-false}" = "true" ] || return 0
+  [ "${RB_SECURITY_MODE:-false}" != "true" ] && [ "${RB_SECURITY_FORCED_FIX:-false}" != "true" ] || return 0
+  class="$(rb_judge_remaining_severity_class)"
+  [ "${class%% *}" != "nonblocking" ] || return 0
+  [[ "${RB_JUDGED_HEAD_SHA:-}" =~ ^[0-9a-f]{40}$ ]] || return 0
+  rb_judge_fix_no_change_trusted_scan || return 0
+  head_trusted="$(rb_judge_fix_no_change_field "${RB_FIX_NO_CHANGE_SCAN}" head_trusted)"
+  [[ "${head_trusted}" =~ ^[0-9]+$ ]] && [ "${head_trusted}" -gt 0 ] || return 0
+  RB_FIX_NO_CHANGE_TERMINAL_HOLD="true"
+  echo "Judge returned 'fix' on the final attempt, but a fix pass already made no changes on head ${RB_JUDGED_HEAD_SHA} and blocking items remain; holding the terminal merge."
+  return 0
+}
+# END rb-judge fix no-change (#10738)
+
 # -----------------------------------------------------------
 # Check retry budget
 # -----------------------------------------------------------
@@ -1761,6 +2078,8 @@ fi
 # The checked-out commit is the code snapshot the judge can inspect. Live PR
 # metadata may advance after checkout, so it is not merge authorization.
 RB_JUDGED_HEAD_SHA="$(git rev-parse HEAD 2>/dev/null || echo "")"
+# Issue #10738: fix passes that changed nothing count against the retry budget.
+rb_judge_fix_no_change_budget_apply
 if [ "${RB_SECURITY_MODE:-false}" = "true" ] && [ "${PR_ALREADY_MERGED:-false}" != "true" ] && [ "${IS_FINAL}" = "true" ] \
   && { ! [[ "${RB_SECURITY_BLOCKING_COUNT:-0}" =~ ^[0-9]+$ ]] || [ "${RB_SECURITY_BLOCKING_COUNT}" -gt 0 ]; } \
   && rb_security_block_already_reported "${RB_JUDGED_HEAD_SHA}"; then
@@ -1822,7 +2141,8 @@ RB_JUDGE_CI_FAILURES_FILE="${RUNTIME_DIR}/rb_judge_ci_failures.txt"
 RB_JUDGE_CI_FAILURE_NAMES_FILE="${RUNTIME_DIR}/rb_judge_ci_failure_names.txt"
 RB_JUDGE_RED_CHECK_COMMENTS_FILE="${RUNTIME_DIR}/rb_judge_red_check_comments.json"
 RB_JUDGE_CI_FAILURE_SUMMARY=""
-RB_JUDGE_RED_CHECK_PIPELINE_LOGIN=""
+# Reuses the GET /user result of the fix no-change budget scan (#10738), if any.
+RB_JUDGE_RED_CHECK_PIPELINE_LOGIN="${RB_JUDGE_FIX_NO_CHANGE_LOGIN:-}"
 RB_JUDGE_RED_CHECK_INFLIGHT_MINUTES=180
 
 rb_judge_red_check_switch()
@@ -3343,6 +3663,12 @@ post_review_blocked_assessment \
   "${RB_JUDGED_HEAD_SHA}" \
   "${POST_REVIEW_HEAD_REF}" || true
 
+# Issue #10738: a final-attempt `fix` on a head whose fix pass already made no
+# changes (trusted marker) and that still names blocking items is not merged;
+# RB_MERGE_ACTION stays false below and the fix) branch records it as
+# fix_failed and escalates.
+rb_judge_fix_no_change_terminal_check
+
 # -----------------------------------------------------------
 # Execute judge action
 # -----------------------------------------------------------
@@ -3358,6 +3684,10 @@ case "${RB_ACTION}" in
   merge|merge_with_followup) RB_MERGE_ACTION="true" ;;
   fix) [ "${IS_FINAL}" = "true" ] && RB_MERGE_ACTION="true" ;;
 esac
+# Issue #10738: see rb_judge_fix_no_change_terminal_check above.
+if [ "${RB_FIX_NO_CHANGE_TERMINAL_HOLD:-false}" = "true" ]; then
+  RB_MERGE_ACTION="false"
+fi
 # Consumer-updater PRs (update_workflows.yml pull-request delivery, #7004):
 # only that workflow's verify job may merge them, after its PR-tree check.
 # Every judge action is held, not only merges: a `fix` commit would land an
@@ -4134,6 +4464,10 @@ case "${RB_ACTION}" in
     ;;
 
   fix)
+    if [ "${IS_FINAL}" = "true" ] && [ "${RB_FIX_NO_CHANGE_TERMINAL_HOLD:-false}" = "true" ]; then
+      rb_judge_fix_no_change_fail terminal
+      exit 0
+    fi
     if [ "${IS_FINAL}" = "true" ]; then
       echo "Judge returned 'fix' but retries exhausted — treating as merge."
 
@@ -4277,6 +4611,12 @@ case "${RB_ACTION}" in
     else
       echo "Judge is applying fixes to PR #${PR_NUMBER}..."
 
+      # Issue #10738: a fix pass that changes nothing (with blocking items
+      # left) runs again up to RB_JUDGE_FIX_NO_CHANGE_RETRIES times in this
+      # run; the loop body keeps its original indentation.
+      rb_fix_pass_no=0
+      RB_FIX_NO_CHANGE_TARGETS_FILE="${RUNTIME_DIR}/rb_fix_no_change_targets.txt"
+      while :; do
       # Re-run the judge in editing mode on the PR branch
       RB_FIX_PROMPT="${RUNTIME_DIR}/rb_fix_prompt.txt"
       RB_FIX_OUTPUT="${RUNTIME_DIR}/rb_fix_output.txt"
@@ -4294,6 +4634,14 @@ case "${RB_ACTION}" in
         echo "After applying fixes, output the same JSON with action='fix' and"
         echo "fix_description describing what you changed."
         echo
+        if [ "${rb_fix_pass_no}" -gt 0 ]; then
+          echo "=== PREVIOUS FIX PASS MADE NO CHANGES ==="
+          echo "The previous fix pass in this run changed no file, so the blocking issues below are still present."
+          echo "Fix each of them now with a concrete file edit; do not finish without a successful write."
+          rb_judge_fix_no_change_targets > "${RB_FIX_NO_CHANGE_TARGETS_FILE}" 2>/dev/null || : > "${RB_FIX_NO_CHANGE_TARGETS_FILE}"
+          emit_review_rb_untrusted_file "REMAINING BLOCKING ISSUES" "${RB_FIX_NO_CHANGE_TARGETS_FILE}" 8000
+          echo
+        fi
         # Edit-discipline guidance is scoped to THIS step (the fix
         # step is an OpenCode writer in review_untrusted_sandbox.sh and is
         # expected to write files). The read-only judge step intentionally
@@ -4540,6 +4888,15 @@ ${RB_FIX_DESC}"
             rb_security_block_hold "${RB_JUDGED_HEAD_SHA}" "${ISSUE_NUMBERS}" fix_no_changes || exit 1
             exit 0
           fi
+          rb_fix_no_change_decision="$(rb_judge_fix_no_change_decide "${rb_fix_pass_no}")"
+          if [ "${rb_fix_no_change_decision}" = "retry_in_run" ]; then
+            rb_fix_pass_no="$((rb_fix_pass_no + 1))"
+            rb_judge_fix_no_change_retry_log "${rb_fix_pass_no}"
+            continue
+          elif [ "${rb_fix_no_change_decision}" = "fail" ]; then
+            rb_judge_fix_no_change_fail fix_pass
+            break
+          fi
           echo "Judge staged no effective changes. Treating as merge."
           if [ "${RB_JUDGE_COMMENTS_INCOMPLETE:-false}" = "true" ] && [ "${PR_ALREADY_MERGED:-false}" != "true" ]; then
             rb_judge_comments_incomplete_defer_merge "fix_no_changes"
@@ -4567,6 +4924,15 @@ ${RB_FIX_DESC}"
           rb_security_block_hold "${RB_JUDGED_HEAD_SHA}" "${ISSUE_NUMBERS}" fix_no_changes || exit 1
           exit 0
         fi
+        rb_fix_no_change_decision="$(rb_judge_fix_no_change_decide "${rb_fix_pass_no}")"
+        if [ "${rb_fix_no_change_decision}" = "retry_in_run" ]; then
+          rb_fix_pass_no="$((rb_fix_pass_no + 1))"
+          rb_judge_fix_no_change_retry_log "${rb_fix_pass_no}"
+          continue
+        elif [ "${rb_fix_no_change_decision}" = "fail" ]; then
+          rb_judge_fix_no_change_fail fix_pass
+          break
+        fi
         echo "Judge produced no file changes. Treating as merge."
         if [ "${RB_JUDGE_COMMENTS_INCOMPLETE:-false}" = "true" ] && [ "${PR_ALREADY_MERGED:-false}" != "true" ]; then
           rb_judge_comments_incomplete_defer_merge "fix_no_changes"
@@ -4589,6 +4955,8 @@ ${RB_FIX_DESC}"
         echo "judge_action=merge" >> "$GITHUB_OUTPUT"
         echo "judge_merge_status=ready_to_merge" >> "$GITHUB_OUTPUT"
       fi
+      break
+      done
     fi
     ;;
 
