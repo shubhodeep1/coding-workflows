@@ -3240,6 +3240,11 @@ if args[0] == 'api':
 			print('not found', file=sys.stderr)
 			sys.exit(1)
 		payload = {'object': {'type': 'commit', 'sha': commit}}
+		# Optional annotated-tag message (promote-cycle-frozen carries
+		# `frozen_at=<epoch> cycle_run=<id>`, issue #10711).
+		tag_message = (store.get('tag_messages') or {}).get(m_tag_obj.group(1))
+		if tag_message is not None:
+			payload['message'] = tag_message
 		if jq:
 			p = subprocess.run(['jq', '-r', jq], input=json.dumps(payload), capture_output=True, text=True)
 			sys.stdout.write(p.stdout)
@@ -35567,7 +35572,9 @@ def test_heal_stale_close_wiring() -> None:
 	workflow = (REPO_ROOT / ".github" / "workflows" / "orchestrate_poll.yml").read_text(encoding="utf-8")
 	for line in ("HEAL_STALE_AUTO_CLOSE_ENABLED: ${{ vars.HEAL_STALE_AUTO_CLOSE_ENABLED || 'true' }}",
 			"HEAL_STALE_GREEN_RUNS: ${{ vars.HEAL_STALE_GREEN_RUNS || '5' }}",
-			"HEAL_STALE_MIN_AGE_HOURS: ${{ vars.HEAL_STALE_MIN_AGE_HOURS || '24' }}"):
+			"HEAL_STALE_MIN_AGE_HOURS: ${{ vars.HEAL_STALE_MIN_AGE_HOURS || '24' }}",
+			# Issue #10704: the unrelated-red switch rides beside the other heal-stale vars.
+			"HEAL_STALE_COUNT_UNRELATED_RED: ${{ vars.HEAL_STALE_COUNT_UNRELATED_RED || 'true' }}"):
 		assert workflow.count(line) == workflow.count(
 			"HEAL_COUNTERFACTUAL_GATE_ENABLED: ${{ vars.HEAL_COUNTERFACTUAL_GATE_ENABLED || 'true' }}") == 5, line
 

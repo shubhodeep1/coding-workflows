@@ -12027,7 +12027,7 @@ def _stale_run_payload() -> dict:
 
 
 def _stale_body(*, source: str = "owner/repo#run", workflow: str | None = ".github/workflows/ci.yml",
-		branch: str | None = "main", scope_runs: str | None = None) -> str:
+		branch: str | None = "main", scope_runs: str | None = None, failed_runs: list[str] | None = None) -> str:
 	lines = [f"<!-- workflow-failure-heal:fp={FP_HEX} -->", "<!-- workflow-failure-heal:gen=1 -->",
 		f"<!-- workflow-failure-heal:root={FP_HEX} -->", f"<!-- workflow-failure-heal:source={source} -->",
 		"<!-- workflow-failure-heal:classification=workflow-defect -->"]
@@ -12039,6 +12039,10 @@ def _stale_body(*, source: str = "owner/repo#run", workflow: str | None = ".gith
 	lines.append("## Automated workflow failure heal (generation 1 of max 3)")
 	if scope_runs:
 		lines += ["", f"<!-- ai:workflow-heal-scope:v1 paths=scripts/x.sh,tests/**,changelog.d/*.md runs={scope_runs} -->"]
+	# Issue #10704: the run summary lines `_context_lines` writes.
+	for run_ref in failed_runs or []:
+		run_url = run_ref if run_ref.startswith("https://") else f"https://github.com/owner/repo/actions/runs/{run_ref}"
+		lines += ["", f"- **Failed run:** {run_url} \u2014 workflow `CI`, step `Run tests`"]
 	return "\n".join(lines) + "\n"
 
 
@@ -12353,6 +12357,372 @@ def test_heal_stale_decision_cli_unblock_placeholder_flags(tmp_path) -> None:
 	assert json.loads(run(*base, "--purpose", "unblock_placeholder", "--source-closed", "true").stdout)["reason"] == \
 		"source_closed_no_recurrence"
 	assert run(*base, "--purpose", "other").returncode == 2
+
+
+# ---------------------------------------------------------------------------
+# Issue #10704 (AUD-002): unrelated red runs count as "not a recurrence" only
+# with positive job-level evidence; every unknown keeps the issue.
+# ---------------------------------------------------------------------------
+
+_STALE_JOB = "tests-sandbox-python (clarify)"
+
+
+def _stale_jobs(*pairs: tuple[str, object], total_count: int | None = None) -> dict:
+	jobs = [{"name": name, "conclusion": conclusion} for name, conclusion in pairs]
+	return {"total_count": len(jobs) if total_count is None else total_count, "jobs": jobs}
+
+
+class _StaleRunJobs:
+	def __init__(self, docs: dict) -> None:
+		self.docs = docs
+		self.calls: list[tuple[str, str]] = []
+
+	def __call__(self, repo: str, run_id: str) -> object:
+		self.calls.append((repo, run_id))
+		value = self.docs.get(run_id)
+		if isinstance(value, Exception):
+			raise value
+		return value
+
+
+def _stale_unrelated_case(red: tuple[int, ...] = (1, 3), *, count: int = 5, job_conclusion: object = "success",
+		recorded: object = "default") -> tuple[dict, dict, _StaleRunJobs]:
+	issue = _stale_issue(body=_stale_body(failed_runs=["3999"]))
+	runs = _stale_runs(count)
+	docs: dict = {"3999": _stale_jobs((_STALE_JOB, "failure"), ("lint", "success")) if recorded == "default" else recorded}
+	for index in red:
+		runs["workflow_runs"][index]["conclusion"] = "failure"
+		docs[str(4000 + index)] = _stale_jobs((_STALE_JOB, job_conclusion), ("claude-parity", "failure"))
+	return issue, runs, _StaleRunJobs(docs)
+
+
+def test_heal_stale_closes_when_unrelated_red_runs_show_the_recorded_job_green() -> None:
+	issue, runs, fake = _stale_unrelated_case()
+	result = _stale_decide(issue=issue, runs=runs, run_jobs=fake)
+	assert result["decision"] == "close" and result["reason"] == "no_recurrence_other_failure"
+	assert result["unrelated_red"] == "proven" and result["unrelated_red_runs"] == 2 and result["green_runs"] == 5
+	# The recorded run first, then the red runs newest first.
+	assert fake.calls == [("owner/repo", "3999"), ("owner/repo", "4003"), ("owner/repo", "4001")]
+	body = result["comment_body"]
+	assert body.startswith("**Automatically closed: the failing job has not failed again.**")
+	assert "2 failed elsewhere" in body and "HEAL_STALE_COUNT_UNRELATED_RED" in body
+	assert body.rstrip().endswith("<!-- ai:heal-stale-close:v1 issue=8352 workflow=ci.yml branch=main green_runs=5 newest_run=4004 -->")
+	assert not AUTO_CLOSE_RE.search(body) and "#" not in body.replace("<!--", "")
+	assert _STALE_JOB not in body and "claude-parity" not in body
+	# Without the proof (today's rule) the same window keeps the issue.
+	assert _stale_decide(issue=issue, runs=runs)["reason"] == "run_not_green"
+	# A proven scheduled CI run satisfies the full-run rule.
+	issue, runs, fake = _stale_unrelated_case(red=(4,))
+	runs["workflow_runs"][4]["event"] = "schedule"
+	assert _stale_decide(issue=issue, runs=runs, run_jobs=fake)["reason"] == "no_recurrence_other_failure"
+	# An all-green window reads nothing and keeps today's comment byte for byte.
+	fake = _StaleRunJobs({})
+	green = _stale_decide(issue=issue, run_jobs=fake)
+	assert green["reason"] == "workflow_green" and fake.calls == [] and "unrelated_red" not in green
+	assert green["comment_body"] == _stale_decide(issue=issue)["comment_body"]
+
+
+def test_heal_stale_keeps_when_the_recorded_job_failed_again() -> None:
+	for conclusion in ("failure", "timed_out", "cancelled", "skipped", None):
+		issue, runs, fake = _stale_unrelated_case(red=(1, 3))
+		fake.docs["4003"] = _stale_jobs((_STALE_JOB, conclusion), ("claude-parity", "failure"))
+		result = _stale_decide(issue=issue, runs=runs, run_jobs=fake)
+		assert result["decision"] == "keep" and result["reason"] == "run_not_green", conclusion
+		assert result["unrelated_red"] == "job_failed" and result["unrelated_red_runs"] == 0
+		assert "comment_body" not in result
+		# The walk stops at the first failure (run 4001 is never read).
+		assert fake.calls == [("owner/repo", "3999"), ("owner/repo", "4003")]
+	# A matrix job fails closed when any leg did not succeed.
+	issue, runs, fake = _stale_unrelated_case(red=(2,), recorded=_stale_jobs(("tests-sandbox-python", "failure")))
+	fake.docs["4002"] = _stale_jobs(("tests-sandbox-python (a)", "success"), ("tests-sandbox-python (b)", "failure"))
+	assert _stale_decide(issue=issue, runs=runs, run_jobs=fake)["unrelated_red"] == "job_failed"
+	# Every job that failed in the recorded run must have passed.
+	issue, runs, fake = _stale_unrelated_case(red=(2,), recorded=_stale_jobs((_STALE_JOB, "failure"), ("lint", "timed_out")))
+	fake.docs["4002"] = _stale_jobs((_STALE_JOB, "success"), ("lint", "failure"))
+	assert _stale_decide(issue=issue, runs=runs, run_jobs=fake)["reason"] == "run_not_green"
+
+
+def test_heal_stale_unrelated_red_fails_closed() -> None:
+	def decide(issue: dict, runs: dict, fake: _StaleRunJobs) -> dict:
+		result = _stale_decide(issue=issue, runs=runs, run_jobs=fake)
+		assert result["decision"] == "keep" and result["reason"] == "run_not_green"
+		return result
+
+	# No recorded failed run: the failing job is unknown and nothing is read.
+	_, runs, fake = _stale_unrelated_case()
+	assert decide(_stale_issue(), runs, fake)["unrelated_red"] == "job_unknown" and fake.calls == []
+	# A recorded run of another repository does not count.
+	other = _stale_issue(body=_stale_body(failed_runs=["https://github.com/evil/repo/actions/runs/3999"]))
+	assert decide(other, runs, fake)["unrelated_red"] == "job_unknown" and fake.calls == []
+	# The recorded run's job list is missing, cut off or holds no failed job.
+	for recorded, outcome in ((None, "jobs_unavailable"), ({"message": "Not Found"}, "jobs_unavailable"),
+			(_stale_jobs((_STALE_JOB, "failure"), total_count=200), "jobs_unavailable"),
+			({"jobs": [{"conclusion": "failure"}]}, "jobs_unavailable"),
+			(_stale_jobs((_STALE_JOB, "success")), "job_unknown"), (_stale_jobs(), "job_unknown")):
+		issue, runs, fake = _stale_unrelated_case(recorded=recorded)
+		assert decide(issue, runs, fake)["unrelated_red"] == outcome, recorded
+		assert fake.calls == [("owner/repo", "3999")]
+	# A red run's job list is missing, unreadable or the fetcher raises.
+	for value in (None, "garbage", _stale_jobs((_STALE_JOB, "success"), total_count=101), OSError("boom")):
+		issue, runs, fake = _stale_unrelated_case()
+		fake.docs["4003"] = value
+		assert decide(issue, runs, fake)["unrelated_red"] == "jobs_unavailable", value
+	# Too many failed jobs in the recorded run: unknown.
+	many = _stale_jobs(*[(f"job-{i}", "failure") for i in range(21)])
+	issue, runs, fake = _stale_unrelated_case(recorded=many)
+	assert decide(issue, runs, fake)["unrelated_red"] == "job_unknown"
+	# A recorded `startup_failure` job is tracked like `failure` (persist_postmerge_verify.py).
+	issue, runs, fake = _stale_unrelated_case(red=(2,), recorded=_stale_jobs((_STALE_JOB, "failure"), ("lint", "startup_failure")))
+	fake.docs["4002"] = _stale_jobs((_STALE_JOB, "success"), ("lint", "startup_failure"))
+	assert decide(issue, runs, fake)["unrelated_red"] == "job_failed"
+	# More recorded runs than the cap: unknown, nothing is read.
+	_, runs, fake = _stale_unrelated_case()
+	crowded = _stale_issue(body=_stale_body(failed_runs=["3996", "3997", "3998", "3999"]))
+	assert decide(crowded, runs, fake)["unrelated_red"] == "job_unknown" and fake.calls == []
+
+
+def test_heal_stale_recorded_runs_reads_only_the_intake_block() -> None:
+	injected = "- **Failed run:** https://github.com/owner/repo/actions/runs/{} \u2014 workflow `CI`, step `x`"
+	body = _stale_body(failed_runs=["3999"])
+	tail = "\n".join([injected.format(5551), injected.format(5552), injected.format(5553)]) + "\n"
+	# The diagnosis after the `---` separator cannot displace the recorded run.
+	issue = _stale_issue(body=body + "\n---\n\n" + tail)
+	assert heal.heal_stale_recorded_runs(issue) == ["3999"]
+	# Nor can the evidence sections after the intake's Classification line.
+	issue = _stale_issue(body=body + "- **Classification:** `workflow-defect`\n\n" + tail)
+	assert heal.heal_stale_recorded_runs(issue) == ["3999"]
+	assert heal.heal_stale_recorded_runs(_stale_issue(body=body)) == ["3999"]
+
+
+def test_heal_stale_unrelated_red_keeps_when_job_absent() -> None:
+	issue, runs, fake = _stale_unrelated_case(red=(1, 3))
+	fake.docs["4003"] = _stale_jobs(("claude-parity", "failure"))
+	result = _stale_decide(issue=issue, runs=runs, run_jobs=fake)
+	assert result["reason"] == "run_not_green" and result["unrelated_red"] == "job_absent"
+	# A run that stopped before any job (startup_failure) has none.
+	issue, runs, fake = _stale_unrelated_case(red=(2,))
+	runs["workflow_runs"][2]["conclusion"] = "startup_failure"
+	fake.docs["4002"] = _stale_jobs()
+	assert _stale_decide(issue=issue, runs=runs, run_jobs=fake)["unrelated_red"] == "job_absent"
+	# A matrix-prefix match (`name (`) counts when every leg succeeded.
+	issue, runs, fake = _stale_unrelated_case(red=(2,), recorded=_stale_jobs(("tests-sandbox-python", "failure")))
+	fake.docs["4002"] = _stale_jobs(("tests-sandbox-python (a)", "success"), ("tests-sandbox-python (b)", "success"),
+		("other", "failure"))
+	assert _stale_decide(issue=issue, runs=runs, run_jobs=fake)["reason"] == "no_recurrence_other_failure"
+	# A bare prefix without ` (` is a different job.
+	fake.docs["4002"] = _stale_jobs(("tests-sandbox-python-extra", "success"), ("other", "failure"))
+	assert _stale_decide(issue=issue, runs=runs, run_jobs=fake)["unrelated_red"] == "job_absent"
+
+
+def _stale_step_job(name: str, conclusion: object, step: str, step_conclusion: object) -> dict:
+	return {"name": name, "conclusion": conclusion, "steps": [{"name": "Set up job", "conclusion": "success"},
+		{"name": step, "conclusion": step_conclusion}]}
+
+
+def test_heal_stale_unrelated_red_ignores_the_aggregate_gate_via_the_recorded_step() -> None:
+	# ci.yml's aggregate `lint` job fails in every red CI run. The body records
+	# step `Run tests`, so only the job whose `Run tests` step failed is tracked.
+	gate = ("lint", "Require every CI job to succeed")
+	recorded = {"total_count": 2, "jobs": [_stale_step_job(_STALE_JOB, "failure", "Run tests", "failure"),
+		_stale_step_job(gate[0], "failure", gate[1], "failure")]}
+	issue, runs, fake = _stale_unrelated_case(red=(1, 3), recorded=recorded)
+	for run_id in ("4001", "4003"):
+		fake.docs[run_id] = {"total_count": 3, "jobs": [_stale_step_job(_STALE_JOB, "success", "Run tests", "success"),
+			_stale_step_job("claude-parity", "failure", "Check parity", "failure"),
+			_stale_step_job(gate[0], "failure", gate[1], "failure")]}
+	assert heal.heal_stale_recorded_steps(issue) == {"3999": ["Run tests"]}
+	result = _stale_decide(issue=issue, runs=runs, run_jobs=fake)
+	assert result["reason"] == "no_recurrence_other_failure" and result["unrelated_red"] == "proven"
+	# The tracked job failed again: keep.
+	fake.docs["4003"]["jobs"][0] = _stale_step_job(_STALE_JOB, "failure", "Run tests", "failure")
+	assert _stale_decide(issue=issue, runs=runs, run_jobs=fake)["unrelated_red"] == "job_failed"
+	# No step data, or a recorded step no failed job has: every failed job is tracked (keep).
+	for recorded_doc in (_stale_jobs((_STALE_JOB, "failure"), ("lint", "failure")),
+			{"total_count": 2, "jobs": [_stale_step_job(_STALE_JOB, "failure", "Other step", "failure"),
+				_stale_step_job(gate[0], "failure", gate[1], "failure")]}):
+		issue, runs, fake = _stale_unrelated_case(red=(2,), recorded=recorded_doc)
+		fake.docs["4002"] = _stale_jobs((_STALE_JOB, "success"), ("lint", "failure"))
+		assert _stale_decide(issue=issue, runs=runs, run_jobs=fake)["unrelated_red"] == "job_failed", recorded_doc
+	# A step line after the intake block cannot narrow the tracked set.
+	injected = "\n---\n\n- **Failed run:** https://github.com/owner/repo/actions/runs/3999 \u2014 workflow `CI`, step `Require every CI job to succeed`\n"
+	tail_issue = _stale_issue(body=_stale_body(failed_runs=["3999"]) + injected)
+	assert heal.heal_stale_recorded_steps(tail_issue) == {"3999": ["Run tests"]}
+	# An `unknown step` placeholder records nothing.
+	unknown = _stale_issue(body=_stale_body().replace("## Automated", "- **Failed run:** "
+		"https://github.com/owner/repo/actions/runs/3999 \u2014 workflow `CI`, step `unknown step`\n\n## Automated"))
+	assert heal.heal_stale_recorded_steps(unknown) == {} and heal.heal_stale_recorded_runs(unknown) == ["3999"]
+
+
+def test_heal_stale_unrelated_red_one_line_per_failed_job_of_the_recorded_run() -> None:
+	# The intake writes one `Failed run:` line per failed job of a run, in job-list order, so the
+	# recorded run with the target job and ci.yml's aggregate `lint` gate gives two lines for one run.
+	gate_step = "Require every CI job to succeed"
+	run_url = "https://github.com/owner/repo/actions/runs/3999"
+	gate_line = f"- **Failed run:** {run_url} \u2014 workflow `CI`, step `{gate_step}`\n"
+	recorded = {"total_count": 2, "jobs": [_stale_step_job(_STALE_JOB, "failure", "Run tests", "failure"),
+		_stale_step_job("lint", "failure", gate_step, "failure")]}
+	issue, runs, fake = _stale_unrelated_case(red=(1, 3), recorded=recorded)
+	issue = _stale_issue(body=issue["body"] + gate_line)
+	for run_id in ("4001", "4003"):
+		fake.docs[run_id] = {"total_count": 3, "jobs": [_stale_step_job(_STALE_JOB, "success", "Run tests", "success"),
+			_stale_step_job("claude-parity", "failure", "Check parity", "failure"),
+			_stale_step_job("lint", "failure", gate_step, "failure")]}
+	# Only the run's first line (the fingerprinted step) counts; the run is read once.
+	assert heal.heal_stale_recorded_steps(issue) == {"3999": ["Run tests"]}
+	assert heal.heal_stale_recorded_runs(issue) == ["3999"]
+	result = _stale_decide(issue=issue, runs=runs, run_jobs=fake)
+	assert result["reason"] == "no_recurrence_other_failure" and result["unrelated_red"] == "proven"
+	assert fake.calls == [("owner/repo", "3999"), ("owner/repo", "4003"), ("owner/repo", "4001")]
+	# An `unknown step` first line is not replaced by a later line: every failed job is tracked (keep).
+	unknown_first = _stale_issue(body=_stale_body().replace("## Automated", f"- **Failed run:** {run_url} "
+		"\u2014 workflow `CI`, step `unknown step`\n\n## Automated") + gate_line)
+	assert heal.heal_stale_recorded_steps(unknown_first) == {}
+	assert _stale_decide(issue=unknown_first, runs=runs, run_jobs=fake)["unrelated_red"] == "job_failed"
+	# A failed job of the recorded run with no failed step on record stays tracked, even when
+	# another failed job matches the recorded step; its failing again keeps the issue.
+	unexplained = {"name": "tests-cancelled", "conclusion": "timed_out", "steps": [{"name": "Run tests", "conclusion": "cancelled"}]}
+	issue, runs, fake = _stale_unrelated_case(red=(2,), recorded={"total_count": 3, "jobs": [
+		_stale_step_job(_STALE_JOB, "failure", "Run tests", "failure"), _stale_step_job("lint", "failure", gate_step, "failure"),
+		unexplained]})
+	fake.docs["4002"] = {"total_count": 3, "jobs": [_stale_step_job(_STALE_JOB, "success", "Run tests", "success"),
+		dict(unexplained), _stale_step_job("lint", "failure", gate_step, "failure")]}
+	assert heal.heal_stale_failing_jobs([fake.docs["3999"]], [["Run tests"]]) == [_STALE_JOB, "tests-cancelled"]
+	assert _stale_decide(issue=issue, runs=runs, run_jobs=fake)["unrelated_red"] == "job_failed"
+	fake.docs["4002"]["jobs"][1] = {"name": "tests-cancelled", "conclusion": "success", "steps": []}
+	assert _stale_decide(issue=issue, runs=runs, run_jobs=fake)["reason"] == "no_recurrence_other_failure"
+
+
+def test_heal_stale_unrelated_red_tracks_only_the_fingerprinted_step_of_the_recorded_run() -> None:
+	# Deliberate tradeoff (issue #10704): the intake fingerprints the issue by
+	# the run's first recorded step, so a second recorded job that failed at a
+	# different, known step is a different failure (its own fingerprint) and is
+	# not tracked. Widening to it would also track ci.yml's aggregate `lint` gate.
+	run_url = "https://github.com/owner/repo/actions/runs/3999"
+	second_line = f"- **Failed run:** {run_url} \u2014 workflow `CI`, step `Check parity`\n"
+	recorded = {"total_count": 3, "jobs": [_stale_step_job(_STALE_JOB, "failure", "Run tests", "failure"),
+		_stale_step_job("claude-parity", "failure", "Check parity", "failure"),
+		{"name": "tests-sandbox-python (plan)", "conclusion": "cancelled", "steps": [{"name": "Run tests", "conclusion": "cancelled"}]}]}
+	issue, runs, fake = _stale_unrelated_case(red=(2,), recorded=recorded)
+	issue = _stale_issue(body=issue["body"] + second_line)
+	assert heal.heal_stale_recorded_steps(issue) == {"3999": ["Run tests"]}
+	# A recorded `cancelled` job never failed, so it is not tracked either.
+	assert heal.heal_stale_failing_jobs([recorded], [["Run tests"]]) == [_STALE_JOB]
+	fake.docs["4002"] = {"total_count": 2, "jobs": [_stale_step_job(_STALE_JOB, "success", "Run tests", "success"),
+		_stale_step_job("claude-parity", "failure", "Check parity", "failure")]}
+	assert _stale_decide(issue=issue, runs=runs, run_jobs=fake)["reason"] == "no_recurrence_other_failure"
+	# The fingerprinted job failing again keeps the issue.
+	fake.docs["4002"]["jobs"][0] = _stale_step_job(_STALE_JOB, "failure", "Run tests", "failure")
+	assert _stale_decide(issue=issue, runs=runs, run_jobs=fake)["unrelated_red"] == "job_failed"
+
+
+def test_heal_stale_unrelated_red_reads_nothing_without_a_full_run_in_the_window() -> None:
+	# The page holds a scheduled run (before the anchor) but the window holds
+	# none: the issue is kept before any job-list read, with today's reason.
+	issue, runs, fake = _stale_unrelated_case(red=(3,), count=6)
+	runs["workflow_runs"][0]["event"] = "schedule"
+	runs["workflow_runs"][0]["created_at"] = "2025-12-31T00:00:00Z"
+	result = _stale_decide(issue=issue, runs=runs, run_jobs=fake)
+	assert result["decision"] == "keep" and result["reason"] == "run_not_green"
+	assert "unrelated_red" not in result and fake.calls == []
+
+
+def test_heal_stale_recorded_runs_fails_closed_without_a_terminator() -> None:
+	# Five recorded runs and no `---` / Classification line: over the cap, so none.
+	issue = _stale_issue(body=_stale_body(failed_runs=["3995", "3996", "3997", "3998", "3999"]))
+	assert heal.heal_stale_recorded_runs(issue) == []
+
+
+def test_heal_stale_unrelated_red_off_paths() -> None:
+	issue, runs, fake = _stale_unrelated_case()
+	off = _stale_decide(issue=issue, runs=runs, run_jobs=None)
+	assert off["reason"] == "run_not_green" and "unrelated_red" not in off
+	unheld = _stale_issue(labels=["ai:workflow-heal", "ai:blocked"], body=_stale_body(failed_runs=["3999"]))
+	result = _stale_decide(issue=unheld, comments=[], runs=runs, purpose="unblock_placeholder", run_jobs=fake)
+	assert result["reason"] == "run_not_green" and "unrelated_red" not in result and fake.calls == []
+	# A window shorter than green_runs is never read.
+	issue, runs, fake = _stale_unrelated_case(red=(1,), count=4)
+	short = _stale_decide(issue=issue, runs=runs, run_jobs=fake)
+	assert short["reason"] == "run_not_green" and "unrelated_red" not in short and fake.calls == []
+	# The known-source_closed unblock path is unaffected.
+	pr_issue = _stale_issue(labels=["ai:workflow-heal", "ai:blocked"], body=_stale_body(source="owner/consumer#123"))
+	closed = _stale_decide(issue=pr_issue, comments=[], runs=None, workflow="", branch="", purpose="unblock_placeholder",
+		source_closed=True, run_jobs=fake)
+	assert closed["reason"] == "source_closed_no_recurrence" and fake.calls == []
+
+
+def test_heal_stale_unrelated_red_read_cap() -> None:
+	# green_runs + 10 = 15 job-list reads per decision: 1 recorded + 15 red is over it.
+	issue, runs, fake = _stale_unrelated_case(red=tuple(range(15)), count=15)
+	result = _stale_decide(issue=issue, runs=runs, run_jobs=fake)
+	assert result["reason"] == "run_not_green" and result["unrelated_red"] == "read_cap"
+	assert len(fake.calls) <= 15
+	# 1 recorded + 14 red fits the budget exactly.
+	issue, runs, fake = _stale_unrelated_case(red=tuple(range(1, 15)), count=15)
+	result = _stale_decide(issue=issue, runs=runs, run_jobs=fake)
+	assert result["reason"] == "no_recurrence_other_failure" and result["unrelated_red_runs"] == 14
+	assert len(fake.calls) == 15
+
+
+def test_heal_stale_decision_cli_unrelated_red(tmp_path) -> None:
+	def write(name: str, value: object) -> str:
+		path = tmp_path / name
+		path.write_text(json.dumps(value), encoding="utf-8")
+		return str(path)
+
+	issue, runs, fake = _stale_unrelated_case()
+	jobs_dir = tmp_path / "jobs"
+	jobs_dir.mkdir()
+	for run_id, doc in fake.docs.items():
+		(jobs_dir / f"{run_id}.json").write_text(json.dumps(doc), encoding="utf-8")
+	bin_dir = tmp_path / "bin"
+	bin_dir.mkdir()
+	gh_log = tmp_path / "gh.log"
+	fake_gh = bin_dir / "gh"
+	fake_gh.write_text(textwrap.dedent(f"""\
+		#!{sys.executable}
+		import os, re, sys
+		with open({str(gh_log)!r}, "a", encoding="utf-8") as handle:
+			handle.write(" ".join(sys.argv[1:]) + "\\n")
+		if os.environ.get("FAKE_GH_EXIT", "0") != "0":
+			sys.exit(int(os.environ["FAKE_GH_EXIT"]))
+		match = re.search(r"actions/runs/([0-9]+)/jobs", " ".join(sys.argv[1:]))
+		path = os.path.join({str(jobs_dir)!r}, (match.group(1) if match else "x") + ".json")
+		if not os.path.exists(path):
+			sys.exit(1)
+		sys.stdout.write(open(path, encoding="utf-8").read())
+		"""), encoding="utf-8")
+	fake_gh.chmod(0o755)
+
+	def run(**env_overrides: str) -> subprocess.CompletedProcess:
+		env = {k: v for k, v in os.environ.items() if k not in ("HEAL_STALE_COUNT_UNRELATED_RED", "FAKE_GH_EXIT")}
+		env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
+		env.update(env_overrides)
+		return subprocess.run([sys.executable, "-I", "-B", str(LIB_PATH), "heal-stale-decision", "--stage", "decide",
+			"--issue-json", write("issue.json", issue), "--comments-json", write("comments.json", [_stale_hold()]),
+			"--pipeline-login", _STALE_LOGIN, "--plan-comment", _STALE_PLAN, "--workflow", "ci.yml", "--branch", "main",
+			"--now", "2026-03-01T00:00:00Z", "--runs-json", write("runs.json", runs), "--linked-pr-json", write("pr.json", None)],
+			capture_output=True, text=True, check=False, env=env)
+
+	closed = run()
+	assert closed.returncode == 0, closed.stderr
+	decision = json.loads(closed.stdout)
+	assert decision["decision"] == "close" and decision["reason"] == "no_recurrence_other_failure"
+	log = gh_log.read_text(encoding="utf-8").splitlines()
+	assert log == [f"api --method GET repos/owner/repo/actions/runs/{run_id}/jobs -F per_page=100" for run_id in ("3999", "4003", "4001")]
+	gh_log.unlink()
+	# The switch off: today's rule, no reads.
+	off = run(HEAL_STALE_COUNT_UNRELATED_RED="false")
+	assert json.loads(off.stdout)["reason"] == "run_not_green" and "unrelated_red" not in json.loads(off.stdout)
+	assert not gh_log.exists()
+	off = run(HEAL_STALE_COUNT_UNRELATED_RED=" FALSE ")
+	assert json.loads(off.stdout)["reason"] == "run_not_green" and not gh_log.exists()
+	# A failed read fails closed.
+	failed = json.loads(run(FAKE_GH_EXIT="1").stdout)
+	assert failed["decision"] == "keep" and failed["reason"] == "run_not_green" and failed["unrelated_red"] == "jobs_unavailable"
+	# An unknown value is treated as on, with a warning.
+	odd = run(HEAL_STALE_COUNT_UNRELATED_RED="maybe")
+	assert json.loads(odd.stdout)["reason"] == "no_recurrence_other_failure"
+	assert "HEAL_STALE_COUNT_UNRELATED_RED is not true/false" in odd.stderr
 
 
 def test_compose_issue_body_adds_workflow_marker_only_for_workflow_run() -> None:

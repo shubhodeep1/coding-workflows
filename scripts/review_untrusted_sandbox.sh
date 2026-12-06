@@ -584,8 +584,9 @@ esac
 if [ "${engine}" = chatgpt ] && { [ "${claude_role}" != PANEL_REVIEWER ] || [ "${claude_access}" != read ]; }; then
 	exit 2
 fi
-# The interim judge has no Claude engine role; it runs sandboxed OpenCode only.
-if [ "${claude_role}" = JUDGE_INTERIM ] && [ "${engine}" != codex ]; then
+# The interim judge runs on codex (OpenCode) or Claude, read-only (the arm
+# above refuses write access); never on the ChatGPT account slot (#10699).
+if [ "${claude_role}" = JUDGE_INTERIM ] && [ "${engine}" = chatgpt ]; then
 	exit 2
 fi
 

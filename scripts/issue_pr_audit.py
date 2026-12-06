@@ -104,6 +104,9 @@ DEFAULT_BLOCKED_LABELS = (
 )
 FIX_TITLE_RE = re.compile(r"\b(fix|fixes|fixed|revert|hotfix)\b", re.IGNORECASE)
 FAILED_LABEL_RE = re.compile(r"^ai:.+-failed$")
+# Marker prefix of a review-loop follow-up issue (scripts/review_apply_fixes.sh).
+UNREACHABLE_FOLLOWUP_MARKER = "<!-- AI_REVIEW_UNREACHABLE_FOLLOWUP pr="
+CLASSIFICATION_LINE_RE = re.compile(r"^[ \t]*CLASSIFICATION:[ \t]*(.*?)[ \t]*$", re.MULTILINE)
 GENERATED_CHORE_REF_RE = re.compile(r"^auto/(workflow-log-analysis-report|validation-selftest-status|issue-pr-audit-report)-[0-9]+-[0-9]+$")
 RUN_URL_RE = re.compile(r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/actions/runs/([0-9]{1,20})")
 SECRET_RE = re.compile(r"(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})")
@@ -704,6 +707,8 @@ def waste_signals(item: dict[str, Any], detail: dict[str, Any] | None, peers: li
 	closed_at = parse_time(item.get("closed_at"))
 	merged_at = parse_time(item.get("merged_at"))
 	automation = creating_automation(item, detail)
+	# Generated chore PRs reuse one fixed title by design (AUD-005, PR #10581).
+	generated_chore = bool(GENERATED_CHORE_REF_RE.match(detail.get("head_ref") or item.get("head_ref") or ""))
 	if item["is_pr"] and closed and merged_at is None:
 		signals.append("closed_unmerged_pr")
 	if not item["is_pr"] and item.get("state_reason") == "not_planned":
@@ -711,7 +716,7 @@ def waste_signals(item: dict[str, Any], detail: dict[str, Any] | None, peers: li
 	if item.get("state_reason") == "duplicate" or "duplicate" in labels:
 		signals.append("issue_duplicate")
 	title_key = normalize_title(item.get("title", ""))
-	if title_key and created is not None:
+	if title_key and created is not None and not generated_chore:
 		key_hash = title_hash(title_key)
 		for peer in peers:
 			if peer is item or peer.get("number") == item.get("number"):
@@ -748,6 +753,18 @@ def waste_signals(item: dict[str, Any], detail: dict[str, Any] | None, peers: li
 		signals.append("noop")
 	if not item["is_pr"] and closed and automation and created and closed_at and (closed_at - created) <= dt.timedelta(minutes=30) and not closed_by_pr:
 		signals.append("fast_close")
+	# AUD-006: a review follow-up whose findings are all non-actionable (#10543, PR #10574).
+	# Coverage limit: normalize_item keeps only the first BODY_MAX * 2 characters
+	# and the marker is the body's last line, so a longer follow-up is not flagged
+	# (a false negative only: a surviving marker means nothing before it was cut).
+	# Only trusted authors count, so an outside user cannot copy the public marker;
+	# real follow-ups are filed under the pipeline PAT, whose author is trusted.
+	body_text = item.get("body") or ""
+	trusted_body = is_trusted_author(item.get("author", ""), item.get("author_association", ""), settings.get("pipeline_login") or "")
+	if not item["is_pr"] and trusted_body and UNREACHABLE_FOLLOWUP_MARKER in body_text:
+		classes = [value.strip().lower() for value in CLASSIFICATION_LINE_RE.findall(body_text)]
+		if classes and all(value == "non-actionable" for value in classes):
+			signals.append("nonactionable_followup")
 	if closed and created and closed_at and any(label.startswith("ai:") for label in labels) and (closed_at - created) > dt.timedelta(hours=72):
 		signals.append("long_cycle")
 	if closed and any(FAILED_LABEL_RE.match(label) for label in labels_at_close(labels, events, closed_at)):
@@ -1124,6 +1141,9 @@ def classify(raw: dict[str, Any], state: dict[str, Any], settings: dict[str, Any
 	now = now or parse_time(raw.get("listing_start")) or utc_now()
 	run_id = int(raw.get("run_id") or 0)
 	details = raw.get("details") or {}
+	# waste_signals trusts the pipeline login too (nonactionable_followup);
+	# load_settings has no such key, so pass collect's login on a copy.
+	signal_settings = {**settings, "pipeline_login": raw.get("pipeline_login") or ""}
 	old_blocked = state.get("blocked") if isinstance(state.get("blocked"), dict) else {}
 	old_repos = state.get("repos") if isinstance(state.get("repos"), dict) else {}
 	next_state: dict[str, Any] = {
@@ -1172,7 +1192,11 @@ def classify(raw: dict[str, Any], state: dict[str, Any], settings: dict[str, Any
 			detail = details.get(key)
 			if not in_window(item, cursor) and not reopened_since(detail, cursor):
 				continue
-			signals = waste_signals(item, detail, peers, settings)
+			signals = waste_signals(item, detail, peers, signal_settings)
+			if redacted:
+				# nonactionable_followup is derived from the body; keep body-derived
+				# facts about a private item out of the public report (D7).
+				signals = [signal for signal in signals if signal != "nonactionable_followup"]
 			entry = _digest_item(item, detail, redacted, raw, settings)
 			entry["signals"] = signals
 			cov["items"] += 1
