@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.84,
+  "details": "Across the listed changes, workflow files are often updated alongside scripts and focused tests, rather than containing all behavior directly. When changing a workflow, check for an existing script-based implementation and tests that assert the workflow contract.",
+  "fingerprint": "eeb2a57a4eede6f1135f4ddeb546b2bd0ae91dcff0bb91d01049e1a482e4c444",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "47657860167",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47657860167",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10728",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10737",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10740",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10744",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10754",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10732",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10743",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10747",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10748",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10757"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261206141152_f6167ab921",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Workflow YAML commonly delegates behavior to scripts, with matching tests for the script logic and workflow contract.",
+  "timestamps": {
+    "created_at": "2026-12-06T14:11:52Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
