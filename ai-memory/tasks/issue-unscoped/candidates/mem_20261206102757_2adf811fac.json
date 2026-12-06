@@ -1,0 +1,48 @@
+{
+  "category": "repo_learnings",
+  "confidence": 0.86,
+  "details": "Across the merged runs, changes to workflow behavior and scripts repeatedly added a changelog fragment. When planning a user-visible or operational change, check whether the repository expects a `changelog.d/` entry and include it with the implementation and regression tests.",
+  "fingerprint": "22bb6e2ff1eabc3ea8f77e4c264615efe99b9e0f81f632f7039629fba6b507d5",
+  "lineage": {
+    "issue_number": null,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "47637875468",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47637875468",
+    "source_refs": [
+      "https://github.com/shubhodeep1/coding-workflows/issues/10712",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10720",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10729",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10737",
+      "https://github.com/shubhodeep1/coding-workflows/issues/10744",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10714",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10725",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10731",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10743",
+      "https://github.com/shubhodeep1/coding-workflows/pull/10748"
+    ],
+    "workflow": "memory_maintenance"
+  },
+  "record_id": "mem_20261206102757_2adf811fac",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": null,
+    "level": "global",
+    "pr_number": null,
+    "run_id": null
+  },
+  "sensitive": false,
+  "status": "candidate",
+  "summary": "Functional changes commonly include a `changelog.d/` fragment alongside implementation and tests.",
+  "timestamps": {
+    "created_at": "2026-12-06T10:27:57Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
