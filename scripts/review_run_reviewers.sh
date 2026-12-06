@@ -5694,10 +5694,10 @@ run_reviewer() {
 # pool, never by OpenRouter: the Claude Code CLI runs in a read-only
 # `prepare-ephemeral claude` review sandbox (the review-blocked judge's
 # pattern, scripts/review_rb_judge.sh), behind the host relay that holds the
-# OAuth token. The slot model comes from the slug (anthropic/claude-sonnet-5.5
-# -> claude-sonnet-5-5). A Sonnet run that does not succeed (crash, timeout,
+# OAuth token. The slot model comes from the slug (anthropic/claude-opus-5.5
+# -> claude-opus-5-5). An Opus run that does not succeed (crash, timeout,
 # refusal, malformed output, or a usage limit on every account) retries once
-# on REVIEWER_POOL_FALLBACK_MODEL (default claude-haiku-5-5) in the same pool.
+# on REVIEWER_POOL_FALLBACK_MODEL (default claude-sonnet-5-5) in the same pool.
 # Exit 75 and exit 76 (a fallback the capacity-only AI_ENGINE_FALLBACK_POLICY
 # refused) are read the same way: the AI_ENGINE_FALLBACK reason decides.
 # A pool-wide outage (role resolved to codex, sandbox preparation failed, no
@@ -5730,7 +5730,7 @@ run_pool_reviewer() {
   local status_file="${PREVIOUS_REVIEWS_DIR}/status_${output_prefix}_${safe_name}.txt"
   local log_file="${PREVIOUS_REVIEWS_DIR}/${output_prefix}_${safe_name}.log"
   local pool_sandbox_sh="${SUPPORT_SCRIPTS_DIR:-scripts}/review_untrusted_sandbox.sh"
-  local pool_fallback_model="${REVIEWER_POOL_FALLBACK_MODEL:-claude-haiku-5-5}"
+  local pool_fallback_model="${REVIEWER_POOL_FALLBACK_MODEL:-claude-sonnet-5-5}"
   local pool_primary_model=""
   local pool_reasoning=""
   local pool_runtime_dir=""

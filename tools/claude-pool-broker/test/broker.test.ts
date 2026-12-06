@@ -213,6 +213,16 @@ describe("granted", () => {
 		expect(ALLOWED_WORKFLOW_FILES).toContain("cs_investigate.yml");
 	});
 
+	it("returns the pool to a consumer job of the issue dedup gate workflow at main", async () => {
+		const s = stub();
+		const token = await sign(claims({ job_workflow_ref: "shubhodeep1/coding-workflows/.github/workflows/issue_dedup_gate.yml@refs/heads/main" }));
+		expect((await call(s, request(token))).status).toBe(200);
+	});
+
+	it("lists the issue dedup gate workflow in the allowlist", () => {
+		expect(ALLOWED_WORKFLOW_FILES).toContain("issue_dedup_gate.yml");
+	});
+
 	it("accepts an audience list that contains the audience", async () => {
 		const s = stub();
 		expect((await call(s, request(await sign(claims({ aud: ["other", AUDIENCE] }))))).status).toBe(200);
@@ -472,6 +482,22 @@ describe("workflow identity", () => {
 			expect(compareCalls(s)).toEqual([]);
 		});
 	}
+
+	it("grants the issue dedup gate workflow at a SHA verified behind main", async () => {
+		const s = stub();
+		s.compare[`main...${SHA}`] = { status: 200, body: { status: "behind" } };
+		const token = await sign(claims({ job_workflow_ref: `${WF}issue_dedup_gate.yml@${SHA}`, job_workflow_sha: SHA }));
+		expect((await call(s, request(token))).status).toBe(200);
+		expect(compareCalls(s)).toEqual([`${GITHUB_API}/compare/main...${SHA}?per_page=1`]);
+	});
+
+	it("refuses the issue dedup gate workflow at a feature branch", async () => {
+		const s = stub();
+		const token = await sign(claims({ job_workflow_ref: `${WF}issue_dedup_gate.yml@refs/heads/feature`, job_workflow_sha: SHA }));
+		const { status, body } = await call(s, request(token));
+		expect([status, body.error]).toEqual([403, "workflow_ref_not_allowed"]);
+		expect(compareCalls(s)).toEqual([]);
+	});
 
 	it("refuses a SHA ref without a matching signed job_workflow_sha", async () => {
 		const s = stub();
