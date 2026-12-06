@@ -1,0 +1,37 @@
+{
+  "category": "decisions",
+  "confidence": 0.9,
+  "details": "Q1: Which part of the repository should this issue change?\nChoices:\nA) One AI pipeline phase workflow (clarify, plan, implement or review/autofix). Name the phase in your answer. (RECOMMENDED)\nB) The orchestrator: the poller, dispatch, stall recovery or merge-lease logic.\nC) Documentation only: README.md, docs/ or agents.d/ fragments.\nD) The AI memory subsystem (`scripts/ai_memory.py`, `scripts/memory_helpers.sh`).\nE) Something else. Name the file, workflow or script.\nQ2: What is wrong today that \"better\" should fix?\nChoices:\nA) A specific bug or failure. Give a workflow run ID, log line or the behaviour you saw. (RECOMMENDED)\nB) It is too slow, or uses too many runners or GitHub API calls. Say which run or job.\nC) Reliability: a stage stalls, gets stuck or needs a human too often. Say which stage.\nD) Readability or maintainability of a specific file, with no change in behaviour.\nE) Something else. Describe it.\nQ3: How should we know the issue is done?\nChoices:\nA) A measurable result you state, such as a test that passes, a log prefix that appears, a failure that no longer happens, or a time or call count that drops. (RECOMMENDED)\nB) A specific failing run goes green when re-run.\nC) The docs describe the current behaviour accurately. No code changes.\nQ4: How large a change is acceptable?\nChoices:\nA) Surgical: the smallest fix for the problem named in Q2, with matching contract tests. (RECOMMENDED)\nB) A larger refactor of the area chosen in Q1, keeping it backward compatible.\n**Note:** B together with Q2:D should still not change behaviour. If you want behaviour changes as well, say so explicitly.",
+  "fingerprint": "581f77710c2dc074c5b2ddeef1d7174142316e130dc62208f9f0d51c40fe261c",
+  "lineage": {
+    "issue_number": 10783,
+    "parent_ids": [],
+    "pr_number": null,
+    "run_id": "47654024281",
+    "superseded_by": null,
+    "supersedes": null
+  },
+  "provenance": {
+    "actor": "shubhodeep1",
+    "run_attempt": 1,
+    "run_id": "47654024281",
+    "source_refs": [],
+    "workflow": "clarify"
+  },
+  "record_id": "mem_20261206132515_0c8bebbdaf",
+  "schema_version": "memory_record.v1",
+  "scope": {
+    "issue_number": 10783,
+    "level": "run",
+    "pr_number": null,
+    "run_id": "47654024281"
+  },
+  "sensitive": true,
+  "status": "candidate",
+  "summary": "Issue #10783 needs clarification",
+  "timestamps": {
+    "created_at": "2026-12-06T13:25:15Z",
+    "promoted_at": null,
+    "superseded_at": null
+  }
+}
