@@ -2568,6 +2568,19 @@ jobs:
           GH_TOKEN: ${{ secrets.GH_PAT }}
           AI_COMMENT_SIGNING_SECRET: ${{ secrets.AI_COMMENT_SIGNING_SECRET }}
           AI_COMMENT_JOB_TOKEN: ${{ github.token }}
+          # Heal issue #10744 (failed run 47612066469): this claim fails closed,
+          # so a lost ai-memory push race loses the whole implement run. At the
+          # default 16 attempts the full-jitter backoff (0.5 s base, 8 s cap in
+          # scripts/ai_memory_lib.py) sleeps about 48 s in total, less than the
+          # ~2-minute commit burst that file says the loop must outlast. 40
+          # attempts sleep about 144 s plus git round-trips on average (the
+          # sleep is random, between 0 and 287.5 s), so they cover the burst in
+          # expectation only: a run of short draws can still exhaust them. The
+          # loop is bounded by attempt count, not wall-clock time; a time floor
+          # in scripts/ai_memory_lib.py is outside this heal's scope. Auth
+          # failures still stop on attempt 1. Removing this line restores the
+          # default of 16.
+          AI_MEMORY_PUSH_RETRIES: '40'
         run: |
           set -euo pipefail
           source "${SUPPORT_SCRIPTS_DIR:-scripts}/memory_helpers.sh"

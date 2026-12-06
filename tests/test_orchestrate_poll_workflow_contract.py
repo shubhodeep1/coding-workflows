@@ -515,10 +515,13 @@ def test_engine_and_claude_steps_run_on_idle_ticks_when_needed() -> None:
 	steps = yaml.safe_load(_workflow(ORCHESTRATE_POLL_WF))["jobs"]["poll"]["steps"]
 	by_name = {step.get("name"): step for step in steps}
 	assert "if" not in by_name["Resolve AI engine"]
+	pool_if = "(steps.ai_engine.outputs.any_claude == 'true' && steps.find_tracking.outputs.capacity_wait != 'true') || (steps.find_tracking.outputs.capacity_wait == 'true' && steps.pool_window.outputs.in_window == 'true')"
 	for name in ("Install Claude Code CLI", "Resolve Claude credential", "Alert on Claude pool accounts at the usage gate"):
 		# Issue #7370: with a capacity tracker open the pool is probed only in
-		# the hourly window.
-		assert by_name[name]["if"] == "(steps.ai_engine.outputs.any_claude == 'true' && steps.find_tracking.outputs.capacity_wait != 'true') || (steps.find_tracking.outputs.capacity_wait == 'true' && steps.pool_window.outputs.in_window == 'true')", name
+		# the hourly window. Issue-dedup-gate Phase 3: a held check-failure
+		# triage candidate also installs Claude for the gate (not the alert).
+		expected_if = pool_if if name.startswith("Alert") else pool_if + " || steps.dedup_gate_pending.outputs.has_pending == 'true'"
+		assert by_name[name]["if"] == expected_if, name
 
 
 VALIDATION_HARNESS_ENV_LINES = (

@@ -46425,4 +46425,519 @@ run_review_gate_rate_limit_requeue_pass() {
 }
 
 run_review_gate_rate_limit_requeue_pass || echo "REVIEW_GATE_RATE_LIMIT_REQUEUE outcome=skipped reason=error rc=$?"
+
+# --- issue_dedup_gate_pending_tick (issue-dedup-gate Phase 3, Refs #10644) ---
+# Retries check-failure triage candidates the duplicate-issue gate held: when
+# the gate was unavailable, check_failure_triage.sh wrote an
+# `<!-- issue-dedup-gate:pending:v1 creator=check_triage key=<fp> ... -->`
+# marker on the PR with the triage job's github.token. Runs once per tick from
+# the standalone PR sweep tail (full-poller and sweep-only modes alike).
+#
+# Batching contract (CLAUDE.md §14):
+#   Input: ISSUE_DEDUP_GATE_PENDING_SEARCH_FILE, the response of the one
+#     search/issues call per tick made by the orchestrate_poll.yml pre-step
+#     "Find pending duplicate-gate candidates"
+#     (repo:<r> is:pr is:open "issue-dedup-gate:pending:v1" in:comments). The
+#     tick never searches itself: without that file it logs
+#     outcome=skip reason=no_search_result and the next tick retries.
+#   Calls per tick: at most 5 PRs, picked from the hits with a rotating offset
+#     (GITHUB_RUN_NUMBER % hits). Per PR one paginated issues/<pr>/comments
+#     read, plus one pulls/<pr> read for the head SHA (the gate's failing_sha;
+#     the search hit does not carry it) only when that PR holds a marker that
+#     has not expired. At most one open ai:check-triage list read, only when a
+#     candidate reaches create (keeps the fingerprint dedup fresh). At most one
+#     gate `check` batch (<= 5 candidates). Before each occurrence comment one
+#     paginated issues/<target>/comments read (the already_posted check, at
+#     most 5 per tick); a commit target is the held PR, whose comments file
+#     from this tick is reused instead. One write per settled candidate
+#     (issue create or occurrence comment) plus one DELETE per settled marker,
+#     each preceded by one issues/comments/<id> re-read (a marker PATCHed
+#     since the snapshot is kept for the next tick instead of deleted).
+#     A hold written with its failing SHA (issue-dedup-gate:failing-sha:v1
+#     next to the marker) needs no pulls/<pr> read; older markers fall back
+#     to the head SHA.
+#   Trust: only markers authored by github-actions[bot] (type Bot) that parse
+#     with parse_pending_marker, name creator check_triage and label
+#     ai:check-triage, carry a 64-hex key matching the body's first-line
+#     fingerprint marker and a `CI failure: ` title are acted on; any other
+#     marker is counted (foreign= / invalid=) and never acted on or deleted.
+#   Fail-open: every error logs and returns 0; a failed create keeps the
+#     marker for the next tick. The rest of the poll is unaffected.
+#   Audit: no existing poller cache (ACTIVE_WORKFLOW_ISSUES,
+#     STALL_MANAGED_LINKED_PR_CACHE, _candidate_details_json) carries PR
+#     comments, so the per-PR comments read is new and capped at 5 per tick;
+#     the occurrence already_posted read is per target issue/PR (not cached
+#     anywhere) and also capped at 5 per tick.
+issue_dedup_gate_pending_tick() {
+  local idg_gate_script="${ISSUE_DEDUP_GATE_SCRIPT:-scripts/issue_dedup_gate.py}"
+  local idg_search_file="${ISSUE_DEDUP_GATE_PENDING_SEARCH_FILE:-}"
+  local idg_repo="${GITHUB_REPOSITORY:-}" idg_max_prs=5 idg_switch idg_dir idg_prs idg_hit_count idg_offset idg_pr
+  local idg_selected=() idg_hits=() idg_index idg_counts idg_kept=0 idg_foreign=0 idg_invalid=0 idg_expired=0
+  local idg_final=0 idg_held=0 idg_entry idg_idx idg_key idg_entry_pr idg_decision idg_target idg_note idg_outcome
+  local idg_listing="" idg_listing_state="unread" idg_issue_url idg_number idg_target_repo idg_gate_rc idg_timeout idg_sha
+  local idg_gate_present=true idg_held_at idg_occ_bodies idg_occ_run idg_occ_read_ok idg_title _engine_label_args
+  local idg_stamp idg_stamp_now
+  for idg_switch in "${ISSUE_DEDUP_GATE_ENABLED:-}" "${ISSUE_DEDUP_GATE_CHECK_TRIAGE_ENABLED:-}"; do
+    idg_switch="$(printf '%s' "${idg_switch}" | tr -d '[:space:]')"
+    if [ -n "${idg_switch}" ] && [ "${idg_switch,,}" != "true" ]; then
+      echo "ISSUE_DEDUP_GATE op=pending_tick outcome=disabled"
+      return 0
+    fi
+  done
+  if ! [[ "${idg_repo}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+    echo "ISSUE_DEDUP_GATE op=pending_tick outcome=skip reason=invalid_repo"
+    return 0
+  fi
+  if [ ! -f "${idg_gate_script}" ]; then
+    # Without the gate, markers are still parsed (a built-in copy of its
+    # parser) so expired holds are opened unchecked; active holds wait.
+    idg_gate_present=false
+    echo "ISSUE_DEDUP_GATE op=pending_tick gate=absent"
+  fi
+  if [ -z "${idg_search_file}" ] || [ ! -s "${idg_search_file}" ]; then
+    echo "ISSUE_DEDUP_GATE op=pending_tick outcome=skip reason=no_search_result"
+    return 0
+  fi
+  if ! idg_prs="$(jq -r '[.items[]? | select(.pull_request != null) | .number | select(type == "number" and . > 0)] | unique | .[]' "${idg_search_file}" 2>/dev/null)"; then
+    echo "ISSUE_DEDUP_GATE op=pending_tick outcome=search_failed reason=unreadable"
+    return 0
+  fi
+  if [ -z "${idg_prs}" ]; then
+    echo "ISSUE_DEDUP_GATE op=pending_tick outcome=none prs=0 kept=0 foreign=0 invalid=0 final=0 held=0 expired=0"
+    return 0
+  fi
+  mapfile -t idg_hits <<< "${idg_prs}"
+  idg_hit_count="${#idg_hits[@]}"
+  idg_offset=0
+  if [[ "${GITHUB_RUN_NUMBER:-}" =~ ^[0-9]{1,12}$ ]]; then
+    idg_offset=$(( 10#${GITHUB_RUN_NUMBER} % idg_hit_count ))
+  fi
+  for (( idg_index = 0; idg_index < idg_hit_count && idg_index < idg_max_prs; idg_index++ )); do
+    idg_selected+=("${idg_hits[$(( (idg_offset + idg_index) % idg_hit_count ))]}")
+  done
+  idg_dir="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/issue-dedup-gate-pending.XXXXXX" 2>/dev/null)" || {
+    echo "ISSUE_DEDUP_GATE op=pending_tick outcome=error reason=tmpdir"
+    return 0
+  }
+  chmod 700 "${idg_dir}" 2>/dev/null || true
+  # Every PR the pre-step search found holding a marker (not only the <= 5
+  # picked this tick), for the candidates' exclude_numbers below.
+  # A failed write (ENOSPC, EIO) exits non-zero even when it left part of the
+  # list on disk, so the exit status is checked as well as the size.
+  if ! printf '%s\n' "${idg_hits[@]}" > "${idg_dir}/hits.txt" 2>/dev/null || [ ! -s "${idg_dir}/hits.txt" ]; then
+    # Unwritable or partial: exclude_numbers may hold only the PRs read this tick.
+    echo "ISSUE_DEDUP_GATE op=pending_tick outcome=warn reason=hits_unavailable prs=${idg_hit_count}"
+  fi
+  for idg_pr in "${idg_selected[@]}"; do
+    # gh-loop-ok: one comments read per held PR, capped at 5 PRs per tick (batching contract above)
+    if ! gh_retry gh api --method GET --paginate "repos/${idg_repo}/issues/${idg_pr}/comments" -F per_page=100 \
+      --jq '.[] | {id, login: (.user.login // ""), type: (.user.type // ""), body: (.body // ""), updated_at: (.updated_at // "")}' > "${idg_dir}/comments_${idg_pr}.ndjson" 2>/dev/null; then
+      rm -f "${idg_dir}/comments_${idg_pr}.ndjson"
+      echo "ISSUE_DEDUP_GATE op=pending pr=${idg_pr} outcome=read_failed"
+    fi
+  done
+  idg_counts="$(python3 -I -B - "${idg_gate_script}" "${idg_dir}" "${idg_selected[@]}" <<'IDG_PARSE_PY' 2>/dev/null || true
+import importlib.util, json, os, re, sys, time
+gate_path, work_dir, prs = sys.argv[1], sys.argv[2], sys.argv[3:]
+if os.path.isfile(gate_path):
+	spec = importlib.util.spec_from_file_location("poll_issue_dedup_gate", gate_path)
+	gate = importlib.util.module_from_spec(spec)
+	sys.modules["poll_issue_dedup_gate"] = gate
+	spec.loader.exec_module(gate)
+	parse_pending_marker, held_age, hours = gate.parse_pending_marker, gate.held_age, gate.max_hold_hours()
+else:
+	# Gate script absent: a minimal copy of its pending-marker parser and
+	# held_age (scripts/issue_dedup_gate.py), so the expiry fail-safe still runs.
+	import base64, datetime
+	pending_re = re.compile(r"<!-- issue-dedup-gate:pending:v1 creator=(\S+) key=(\S+) first_held_at=(\S+) title_b64=(\S*) body_b64=(\S*) label=(\S+) -->")
+	def parse_iso(value):
+		if not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z", value):
+			return None
+		try:
+			return datetime.datetime.fromisoformat(value[:-1] + "+00:00").timestamp()
+		except ValueError:
+			return None
+	def unb64(value):
+		if len(value) > 60000 or not re.fullmatch(r"[A-Za-z0-9+/]*={0,2}", value):
+			return None
+		try:
+			return base64.b64decode(value, validate=True).decode("utf-8")
+		except (ValueError, UnicodeDecodeError):
+			return None
+	def parse_pending_marker(text):
+		match = pending_re.search(text or "")
+		if not match:
+			return None
+		creator, key, first_held_at, title_b64, body_b64, label = match.groups()
+		title, body = unb64(title_b64), unb64(body_b64)
+		if parse_iso(first_held_at) is None or title is None or body is None:
+			return None
+		return {"creator": creator, "key": key, "first_held_at": first_held_at, "title": title, "body": body, "label": label}
+	def held_age(first_held_at, now, max_hours):
+		held = parse_iso(first_held_at)
+		if held is None or held - now > 300:
+			return "expired"
+		return "expired" if now - held >= max_hours * 3600 else "active"
+	try:
+		hours = float(os.environ.get("ISSUE_DEDUP_GATE_MAX_HOLD_HOURS", "").strip() or 6)
+	except ValueError:
+		hours = 6.0
+	if not 0 < hours <= 720:
+		hours = 6.0
+control = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+by_key = {}
+foreign = invalid = 0
+for pr in prs:
+	path = os.path.join(work_dir, f"comments_{pr}.ndjson")
+	if not os.path.isfile(path):
+		continue
+	with open(path, encoding="utf-8") as handle:
+		for line in handle:
+			try:
+				comment = json.loads(line)
+			except ValueError:
+				continue
+			body = comment.get("body") if isinstance(comment, dict) else None
+			if not isinstance(body, str) or "issue-dedup-gate:pending:v1" not in body:
+				continue
+			if comment.get("login") != "github-actions[bot]" or comment.get("type") != "Bot":
+				foreign += 1
+				continue
+			marker = parse_pending_marker(body)
+			comment_id = comment.get("id")
+			ok = (
+				marker is not None and isinstance(comment_id, int) and not isinstance(comment_id, bool)
+				and marker["creator"] == "check_triage" and marker["label"] == "ai:check-triage"
+				and re.fullmatch(r"[0-9a-f]{64}", marker["key"]) is not None
+				and marker["body"].split("\n", 1)[0].rstrip("\r") == f"<!-- check-failure-triage:fp={marker['key']} -->"
+				and marker["title"].startswith("CI failure: ") and len(marker["title"]) <= 256
+				and not control.search(marker["title"])
+			)
+			if not ok:
+				invalid += 1
+				continue
+			# The SHA the check failed on, written next to the marker by the
+			# triage hold (same bot comment); absent on older markers.
+			# Only a token after the pending marker belongs to it.
+			sha_match = re.search(r"<!-- issue-dedup-gate:failing-sha:v1 sha=([0-9a-f]{40}) -->", body[body.find("<!-- issue-dedup-gate:pending:v1 "):])
+			failing_sha = sha_match.group(1) if sha_match else ""
+			# When the SHA was recorded: triage's already_pending PATCH moves the
+			# token in the oldest hold comment but keeps first_held_at, so the
+			# comment's updated_at (only the bot edits its own comment) orders
+			# SHAs; first_held_at is the fallback for a missing or odd value.
+			sha_recorded_at = comment.get("updated_at")
+			if not (isinstance(sha_recorded_at, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", sha_recorded_at)):
+				sha_recorded_at = marker["first_held_at"]
+			# The comment's updated_at as read now, so the settle step deletes
+			# a marker only while it is unchanged (a triage PATCH in between
+			# moved its failing SHA to a newer failure: keep it for next tick).
+			# updated_at has one-second precision, so the stamp also carries the
+			# failing-SHA token (or "-"): a PATCH in the same second still differs.
+			raw_updated_at = comment.get("updated_at")
+			stamp = f"{raw_updated_at} {failing_sha or '-'}" if isinstance(raw_updated_at, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", raw_updated_at) else ""
+			entry = by_key.get(marker["key"])
+			if entry is None:
+				by_key[marker["key"]] = {"pr": int(pr), "prs": [int(pr)], "ids": [comment_id], "stamps": {str(comment_id): stamp}, "key": marker["key"], "first_held_at": marker["first_held_at"], "title": marker["title"], "body": marker["body"], "failing_sha": failing_sha, "sha_held_at": sha_recorded_at if failing_sha else ""}
+			else:
+				entry["ids"].append(comment_id)
+				entry["stamps"][str(comment_id)] = stamp
+				# The PRs read this tick that hold this key (listed first in exclude_numbers).
+				if int(pr) not in entry["prs"]:
+					entry["prs"].append(int(pr))
+				# A base-keyed fingerprint is shared by every PR into the base:
+				# keep the oldest hold (expiry, pr) but the newest failing SHA, so
+				# a fix merged between two held PRs is judged against the newer one.
+				if failing_sha and sha_recorded_at >= entry["sha_held_at"]:
+					entry.update(failing_sha=failing_sha, sha_held_at=sha_recorded_at)
+				if marker["first_held_at"] < entry["first_held_at"]:
+					entry.update(pr=int(pr), first_held_at=marker["first_held_at"], title=marker["title"], body=marker["body"])
+kept = []
+expired = 0
+now = time.time()
+for idx, entry in enumerate(sorted(by_key.values(), key=lambda item: item["first_held_at"])[:5]):
+	is_expired = held_age(entry["first_held_at"], now, hours) == "expired"
+	expired += int(is_expired)
+	with open(os.path.join(work_dir, f"body_{idx}.md"), "w", encoding="utf-8") as handle:
+		handle.write(entry["body"])
+	kept.append({"idx": idx, "pr": entry["pr"], "prs": sorted(entry["prs"]), "ids": entry["ids"], "stamps": entry["stamps"], "key": entry["key"], "first_held_at": entry["first_held_at"], "title": entry["title"], "expired": is_expired, "failing_sha": entry["failing_sha"]})
+with open(os.path.join(work_dir, "kept.json"), "w", encoding="utf-8") as handle:
+	json.dump(kept, handle)
+hours_text = f"{hours:g}"
+print(f"{len(kept)} {foreign} {invalid} {expired} {hours_text}")
+IDG_PARSE_PY
+)"
+  local idg_hours="6"
+  read -r idg_kept idg_foreign idg_invalid idg_expired idg_hours <<< "${idg_counts}" || true
+  if ! [[ "${idg_kept:-}" =~ ^[0-9]+$ ]] || [ ! -s "${idg_dir}/kept.json" ]; then
+    echo "ISSUE_DEDUP_GATE op=pending_tick outcome=error reason=parse_failed prs=${#idg_selected[@]}"
+    rm -rf "${idg_dir}"
+    return 0
+  fi
+  [[ "${idg_hours:-}" =~ ^[0-9.]{1,8}$ ]] || idg_hours="6"
+  printf '[]' > "${idg_dir}/decisions_final.json"
+  # Expired holds are created now without a gate call.
+  jq -c --arg note "- **Duplicate gate:** unavailable for ${idg_hours}h; opened unchecked." \
+    '[.[] | select(.expired) | {idx, decision: "create_hold_expired", target_url: "", note: $note, outcome: "hold_expired"}]' \
+    "${idg_dir}/kept.json" > "${idg_dir}/decisions_final.json" 2>/dev/null || printf '[]' > "${idg_dir}/decisions_final.json"
+  # Active holds: the failing SHA stored with the hold, else the PR head SHA
+  # (one pulls read per PR, only for older markers without it), then one gate batch.
+  printf '{}' > "${idg_dir}/shas.json"
+  for idg_pr in $(jq -r '[.[] | select((.expired | not) and ((.failing_sha // "") == "")) | .pr] | unique | .[]' "${idg_dir}/kept.json" 2>/dev/null); do
+    [ "${idg_gate_present}" = "true" ] || break
+    # gh-loop-ok: one head-SHA read per PR with an active hold, capped at 5 PRs per tick
+    idg_sha="$(gh_retry gh api "repos/${idg_repo}/pulls/${idg_pr}" --jq '.head.sha // ""' 2>/dev/null || true)"
+    if [[ "${idg_sha}" =~ ^[0-9a-f]{40}$ ]]; then
+      jq -c --arg pr "${idg_pr}" --arg sha "${idg_sha}" '. + {($pr): $sha}' "${idg_dir}/shas.json" > "${idg_dir}/shas.tmp" 2>/dev/null \
+        && mv "${idg_dir}/shas.tmp" "${idg_dir}/shas.json"
+    fi
+  done
+  if [ "${idg_gate_present}" = "true" ] && python3 -I -B - "${idg_dir}" "${idg_repo}" <<'IDG_CANDIDATES_PY' 2>/dev/null; then
+import json, os, sys
+work_dir, repo = sys.argv[1:3]
+with open(os.path.join(work_dir, "kept.json"), encoding="utf-8") as handle:
+	kept = json.load(handle)
+with open(os.path.join(work_dir, "shas.json"), encoding="utf-8") as handle:
+	shas = json.load(handle)
+# Every PR the pre-step search found with a pending marker, including the
+# ones not read this tick: a held sibling of the same key the tick did not
+# pick must never be re-verified as the open duplicate (that would comment on
+# it, delete this key's markers and file no issue). Excluding a held PR of
+# another key only makes the gate create, the fail-open direction.
+hit_numbers = []
+try:
+	with open(os.path.join(work_dir, "hits.txt"), encoding="utf-8") as handle:
+		hit_numbers = sorted({int(line) for line in handle if line.strip().isdigit() and int(line) > 0})
+except OSError:
+	pass
+candidates = []
+for entry in kept:
+	sha = entry.get("failing_sha") or shas.get(str(entry["pr"]))
+	if entry["expired"] or not sha:
+		continue
+	with open(os.path.join(work_dir, f"body_{entry['idx']}.md"), encoding="utf-8") as handle:
+		body = handle.read().encode("utf-8")[:12000].decode("utf-8", "ignore")
+	candidate = {"key": entry["key"], "title": entry["title"], "body": body, "repo": repo, "failing_sha": sha,
+		"failing_run_url": "", "first_held_at": entry["first_held_at"], "existing_issues": [], "exclude_numbers": []}
+	# This key's PRs first, then every other hit; the search page holds at most
+	# 100 hits, the gate's exclude_numbers limit.
+	for number in sorted({int(n) for n in (entry.get("prs") or [entry["pr"]])}) + hit_numbers:
+		if number not in candidate["exclude_numbers"]:
+			candidate["exclude_numbers"].append(number)
+	candidate["exclude_numbers"] = candidate["exclude_numbers"][:100]
+	# The gate rejects a candidate over MAX_CANDIDATE_BYTES (32768) after escaping.
+	while len(json.dumps(candidate, ensure_ascii=False).encode("utf-8")) > 30000 and candidate["body"]:
+		candidate["body"] = candidate["body"][: len(candidate["body"]) * 3 // 4]
+	candidates.append(candidate)
+# ... and a batch over MAX_BATCH_BYTES (98304); a dropped candidate stays held.
+while len(json.dumps(candidates, ensure_ascii=False).encode("utf-8")) > 90000 and len(candidates) > 1:
+	candidates.pop()
+if not candidates:
+	sys.exit(3)
+with open(os.path.join(work_dir, "candidates.json"), "w", encoding="utf-8") as handle:
+	json.dump(candidates, handle, ensure_ascii=False)
+IDG_CANDIDATES_PY
+    idg_timeout="${ISSUE_DEDUP_GATE_TIMEOUT_SECONDS:-600}"
+    [[ "${idg_timeout}" =~ ^[0-9]{1,6}$ ]] || idg_timeout=600
+    idg_timeout=$((10#${idg_timeout}))
+    [ "${idg_timeout}" -ge 60 ] || idg_timeout=60
+    # The poll job is serialized: one gate batch may hold it for at most
+    # 180 s (+120 s guard); a batch cut short keeps its holds for the next tick.
+    [ "${idg_timeout}" -le 180 ] || idg_timeout=180
+    idg_gate_rc=0
+    ISSUE_DEDUP_GATE_TIMEOUT_SECONDS="${idg_timeout}" CLAUDE_ENGINE_SUPPORT_DIR="${CLAUDE_ENGINE_SUPPORT_DIR:-$(pwd -P)}" timeout "$((idg_timeout + 120))" \
+      python3 -I -B "${idg_gate_script}" check --creator check_triage --candidates "${idg_dir}/candidates.json" \
+      --context-dir "${idg_dir}/context" --out "${idg_dir}/decisions.json" --target-repository "${idg_repo}" \
+      2>"${idg_dir}/gate_stderr.txt" || idg_gate_rc=$?
+    if [ "${idg_gate_rc}" -ne 0 ]; then
+      echo "ISSUE_DEDUP_GATE op=pending_tick gate=failed rc=${idg_gate_rc}"
+    fi
+  fi
+  # Unusable gate output, a missing head SHA or an absent gate keeps every
+  # active hold (a hold, not a create), and each is logged and counted.
+  python3 -I -B - "${idg_dir}" <<'IDG_DECISIONS_PY' 2>/dev/null || true
+import json, os, re, sys
+work_dir = sys.argv[1]
+with open(os.path.join(work_dir, "kept.json"), encoding="utf-8") as handle:
+	kept = json.load(handle)
+with open(os.path.join(work_dir, "decisions_final.json"), encoding="utf-8") as handle:
+	final = json.load(handle)
+try:
+	with open(os.path.join(work_dir, "decisions.json"), encoding="utf-8") as handle:
+		data = json.load(handle)
+except (OSError, ValueError):
+	data = []
+by_key = {item.get("key"): item for item in data if isinstance(item, dict)} if isinstance(data, list) else {}
+url_re = re.compile(r"^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/(issues/[1-9][0-9]*|pull/[1-9][0-9]*|commit/[0-9a-f]{7,40})$")
+note_re = re.compile(r"^- \*\*(Previous fix did not hold|Duplicate gate):\*\* [^\x00-\x1f\x7f<>]{1,300}$")
+for entry in kept:
+	if entry["expired"]:
+		continue
+	item = by_key.get(entry["key"]) or {}
+	decision, url, note = item.get("decision"), item.get("target_url") or "", item.get("note") or ""
+	valid = decision in ("create", "comment_existing", "skip_pending_deploy", "create_with_previous_fix", "hold", "create_hold_expired") and isinstance(url, str) and isinstance(note, str)
+	if valid and (url or decision in ("comment_existing", "skip_pending_deploy", "create_with_previous_fix")) and not url_re.match(url):
+		valid = False
+	if valid and (note or decision in ("create_with_previous_fix", "create_hold_expired")) and not note_re.match(note):
+		valid = False
+	if not valid:
+		decision, url, note = "hold", "", ""
+	reason = item.get("reason") if isinstance(item.get("reason"), str) else ""
+	final.append({"idx": entry["idx"], "decision": decision, "target_url": url, "note": note, "outcome": "ok" if valid else "gate_unusable",
+		"verdict": item.get("verdict") if item.get("verdict") in ("new", "duplicate", "already_fixed") else "",
+		"confidence": item.get("confidence") if item.get("confidence") in ("high", "medium", "low") else "",
+		"reason": re.sub(r"[\x00-\x1f\x7f<>`]", " ", reason)[:400]})
+with open(os.path.join(work_dir, "decisions_final.json"), "w", encoding="utf-8") as handle:
+	json.dump(final, handle)
+IDG_DECISIONS_PY
+  while IFS= read -r idg_entry; do
+    [ -n "${idg_entry}" ] || continue
+    idg_idx="$(jq -r '.idx' <<< "${idg_entry}")"
+    idg_decision="$(jq -r '.decision' <<< "${idg_entry}")"
+    idg_target="$(jq -r '.target_url' <<< "${idg_entry}")"
+    idg_note="$(jq -r '.note' <<< "${idg_entry}")"
+    idg_key="$(jq -r --argjson idx "${idg_idx}" '.[] | select(.idx == $idx) | .key' "${idg_dir}/kept.json")"
+    idg_entry_pr="$(jq -r --argjson idx "${idg_idx}" '.[] | select(.idx == $idx) | .pr' "${idg_dir}/kept.json")"
+    idg_outcome=""
+    idg_number=""
+    idg_target_repo=""
+    if [[ "${idg_target}" =~ ^https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/(issues|pull)/([1-9][0-9]*)$ ]]; then
+      idg_target_repo="${BASH_REMATCH[1]}"
+      idg_number="${BASH_REMATCH[3]}"
+    elif [[ "${idg_target}" =~ ^https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/commit/[0-9a-f]{7,40}$ ]]; then
+      # A commit has no issue thread: the occurrence goes on the held PR.
+      idg_target_repo="${BASH_REMATCH[1]}"
+      idg_number="${idg_entry_pr}"
+    fi
+    idg_held_at="$(jq -r --argjson idx "${idg_idx}" '.[] | select(.idx == $idx) | .first_held_at' "${idg_dir}/kept.json")"
+    case "${idg_decision}" in
+      hold)
+        idg_held=$((idg_held + 1))
+        echo "ISSUE_DEDUP_GATE op=pending key=${idg_key} pr=${idg_entry_pr} decision=hold outcome=held"
+        continue
+        ;;
+      comment_existing|skip_pending_deploy)
+        if [ -n "${idg_number}" ] && [ "${idg_target_repo,,}" != "${idg_repo,,}" ]; then
+          # Never write to another repository; open the issue instead.
+          idg_decision="create"
+        elif [ -n "${idg_number}" ]; then
+          {
+            printf 'Check-failure triage held on PR #%s failed again; the duplicate-issue gate matched it here: %s (%s).\n' \
+              "${idg_entry_pr}" "$(jq -r '.verdict // "duplicate"' <<< "${idg_entry}")" "$(jq -r '.confidence // "unknown"' <<< "${idg_entry}")"
+            echo
+            echo "- **Duplicate gate:** $(jq -r '.reason // ""' <<< "${idg_entry}")"
+            echo "- **Matched:** ${idg_target}"
+            echo "- **Held since:** ${idg_held_at}"
+            # Always carry the marker (run=0 without a run id): the
+            # already_posted check below keys on it.
+            idg_occ_run="${GITHUB_RUN_ID:-}"
+            [[ "${idg_occ_run}" =~ ^[0-9]{1,20}$ ]] || idg_occ_run=0
+            echo
+            echo "<!-- issue-dedup-gate:occurrence:v1 creator=check_triage key=${idg_key} run=${idg_occ_run} -->"
+          } > "${idg_dir}/occurrence_${idg_idx}.md"
+          # A marker whose DELETE failed is settled again next tick: skip the
+          # POST when this hold's occurrence (key + first_held_at) is already there.
+          # A commit target is the held PR, whose comments this tick already read.
+          idg_occ_read_ok=true
+          if [ "${idg_number}" = "${idg_entry_pr}" ] && [ -f "${idg_dir}/comments_${idg_entry_pr}.ndjson" ]; then
+            idg_occ_bodies="$(jq -r '(.body // "") | @json' "${idg_dir}/comments_${idg_entry_pr}.ndjson" 2>/dev/null)" || idg_occ_read_ok=false
+          # gh-loop-ok: one comments read per settled occurrence, at most 5 per tick
+          elif ! idg_occ_bodies="$(gh_retry gh api --method GET --paginate "repos/${idg_repo}/issues/${idg_number}/comments" -F per_page=100 --jq '.[] | (.body // "") | @json' 2>/dev/null)"; then
+            idg_occ_read_ok=false
+          fi
+          if [ "${idg_occ_read_ok}" != "true" ]; then
+            # Unknown whether the occurrence is already there: keep the marker
+            # for the next tick rather than risk a repost (expiry still bounds it).
+            echo "ISSUE_DEDUP_GATE op=pending key=${idg_key} pr=${idg_entry_pr} decision=${idg_decision} outcome=occurrence_read_failed"
+            continue
+          fi
+          if [ -n "${idg_occ_bodies}" ] && [ "$(jq -rs --arg k "issue-dedup-gate:occurrence:v1 creator=check_triage key=${idg_key} run=" --arg h "Held since:** ${idg_held_at}" \
+            '[.[] | strings | select(contains($k) and contains($h))] | length' <<< "${idg_occ_bodies}" 2>/dev/null || echo 0)" != "0" ]; then
+            idg_outcome="already_posted"
+          # gh-loop-ok: one occurrence write per settled candidate, at most 5 per tick
+          elif gh_retry gh api "repos/${idg_repo}/issues/${idg_number}/comments" -F body=@"${idg_dir}/occurrence_${idg_idx}.md" >/dev/null 2>&1; then
+            idg_outcome="commented"
+          else
+            echo "ISSUE_DEDUP_GATE op=pending key=${idg_key} pr=${idg_entry_pr} decision=${idg_decision} outcome=comment_failed"
+            continue
+          fi
+        else
+          # No commentable target: open the issue rather than lose the failure.
+          idg_decision="create"
+        fi
+        ;;
+    esac
+    if [ -z "${idg_outcome}" ]; then
+      if [ "${idg_listing_state}" = "unread" ]; then
+        idg_listing_state="failed"
+        if idg_listing="$(gh_retry gh api --paginate --method GET "repos/${idg_repo}/issues" -f state=open -f labels=ai:check-triage -F per_page=100 \
+          --jq 'if type == "array" then [.[] | select(.pull_request | not) | {number, body: (.body // "")}] else error("not_an_array") end' 2>/dev/null | jq -cs 'add // []' 2>/dev/null)"; then
+          idg_listing_state="read"
+        fi
+      fi
+      if [ "${idg_listing_state}" = "read" ] && [ -n "$(jq -r --arg fp "fp=${idg_key}" '[.[] | select(.body | contains($fp)) | .number] | first // empty' <<< "${idg_listing}" 2>/dev/null)" ]; then
+        idg_outcome="already_tracked"
+      else
+        cp "${idg_dir}/body_${idg_idx}.md" "${idg_dir}/issue_${idg_idx}.md"
+        if [ -n "${idg_note}" ]; then
+          printf '\n%s\n' "${idg_note}" >> "${idg_dir}/issue_${idg_idx}.md"
+        fi
+        idg_title="$(jq -r --argjson idx "${idg_idx}" '.[] | select(.idx == $idx) | .title' "${idg_dir}/kept.json")"
+        # Every poller create goes through engine_label_create_args. A triage
+        # issue belongs to no project and check_failure_triage.yml creates it
+        # with ai:check-triage only, so an empty label list keeps the retry
+        # identical to that create (never the current project's engine label).
+        mapfile -t _engine_label_args < <(engine_label_create_args '[]')
+        idg_issue_url="$(gh_retry gh issue create "${_engine_label_args[@]}" --repo "${idg_repo}" --title "${idg_title}" --body-file "${idg_dir}/issue_${idg_idx}.md" --label "ai:check-triage" 2>/dev/null || true)"  # gh-loop-ok: one create per settled candidate, at most 5 per tick
+        if [ -z "${idg_issue_url}" ]; then
+          echo "ISSUE_DEDUP_GATE op=pending key=${idg_key} pr=${idg_entry_pr} decision=${idg_decision} outcome=create_failed"
+          continue
+        fi
+        idg_outcome="created"
+        [ "${idg_decision}" = "create_hold_expired" ] && idg_outcome="hold_expired"
+        echo "ISSUE_DEDUP_GATE op=pending key=${idg_key} pr=${idg_entry_pr} issue=${idg_issue_url}"
+      fi
+    fi
+    idg_final=$((idg_final + 1))
+    for idg_number in $(jq -r --argjson idx "${idg_idx}" '.[] | select(.idx == $idx) | .ids[]' "${idg_dir}/kept.json"); do
+      [[ "${idg_number}" =~ ^[1-9][0-9]*$ ]] || continue
+      # A triage run may have PATCHed this marker's failing SHA to a newer
+      # failure since the snapshot: delete only an unchanged marker, else keep
+      # it so the next tick judges the newer SHA (a create settles there as
+      # already_tracked, an occurrence as already_posted). The stamp is
+      # "<updated_at> <failing-sha token or ->", so a PATCH within the same
+      # second still differs. A marker read without updated_at keeps the
+      # unchecked delete.
+      idg_stamp="$(jq -r --argjson idx "${idg_idx}" --arg id "${idg_number}" '.[] | select(.idx == $idx) | (.stamps // {})[$id] // ""' "${idg_dir}/kept.json" 2>/dev/null || true)"
+      # An expired hold whose fingerprint already has an open triage issue is
+      # settled whatever SHA a PATCH moved it to (that issue tracks the key),
+      # so it skips the re-read: a re-read that keeps failing would otherwise
+      # keep the marker forever.
+      if [ "${idg_decision}" = "create_hold_expired" ] && [[ "${idg_outcome}" == already_tracked* ]]; then
+        idg_stamp=""
+      fi
+      if [ -n "${idg_stamp}" ]; then
+        # gh-loop-ok: one marker re-read per settled candidate's comment, at most 5 candidates per tick
+        idg_stamp_now="$(gh_retry gh api "repos/${idg_repo}/issues/comments/${idg_number}" --jq '(.updated_at // "") + " " + ([(.body // "") | split("<!-- issue-dedup-gate:pending:v1 ") | .[1:] | join(" ") | scan("<!-- issue-dedup-gate:failing-sha:v1 sha=([0-9a-f]{40}) -->") | .[0]] | first // "-")' 2>/dev/null || true)"
+        if [ -z "${idg_stamp_now%% *}" ]; then
+          # The re-read failed: keep the marker, logged apart from a real edit.
+          idg_outcome="${idg_outcome} delete=kept_unverified"
+          continue
+        elif [ "${idg_stamp_now}" != "${idg_stamp}" ]; then
+          idg_outcome="${idg_outcome} delete=kept_changed"
+          continue
+        fi
+      fi
+      # gh-loop-ok: one marker DELETE per settled candidate's comment, at most 5 candidates per tick
+      if ! gh_retry gh api --method DELETE "repos/${idg_repo}/issues/comments/${idg_number}" >/dev/null 2>&1; then
+        idg_outcome="${idg_outcome} delete=delete_failed"
+      fi
+    done
+    echo "ISSUE_DEDUP_GATE op=pending key=${idg_key} pr=${idg_entry_pr} decision=${idg_decision} outcome=${idg_outcome}"
+  done < <(jq -c '.[]' "${idg_dir}/decisions_final.json" 2>/dev/null)
+  echo "ISSUE_DEDUP_GATE op=pending_tick outcome=ok prs=${#idg_selected[@]} kept=${idg_kept} foreign=${idg_foreign} invalid=${idg_invalid} final=${idg_final} held=${idg_held} expired=${idg_expired}"
+  rm -rf "${idg_dir}"
+  return 0
+}
+
+issue_dedup_gate_pending_tick || echo "ISSUE_DEDUP_GATE op=pending_tick outcome=error rc=$?"
 _standalone_sweep_alert_level_restore

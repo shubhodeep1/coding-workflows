@@ -160,14 +160,14 @@ env:
   EVENTS_JSONL_ENABLED: ${{ vars.EVENTS_JSONL_ENABLED || 'false' }}
   UNATTENDED_TRANSCRIPT_ARCHIVE_ENABLED: ${{ vars.UNATTENDED_TRANSCRIPT_ARCHIVE_ENABLED || 'false' }}
   REVIEWER_MODELS: |
-    anthropic/claude-sonnet-5.5
+    anthropic/claude-opus-5.5
     z-ai/glm-5.3-flash
     openai/gpt-6.2-astra
   # The anthropic/claude-* slot above runs on the Claude account pool, not
   # OpenRouter (scripts/review_run_reviewers.sh run_pool_reviewer). When its
-  # Sonnet run does not succeed it retries once on this pool model; a
+  # Opus run does not succeed it retries once on this pool model; a
   # pool-wide outage skips the slot (status skipped_pool).
-  REVIEWER_POOL_FALLBACK_MODEL: ${{ vars.REVIEWER_POOL_FALLBACK_MODEL || 'claude-haiku-5-5' }}
+  REVIEWER_POOL_FALLBACK_MODEL: ${{ vars.REVIEWER_POOL_FALLBACK_MODEL || 'claude-sonnet-5-5' }}
   # ChatGPT account reviewer slot (trial plan Phase 2, Refs #8969). Off unless
   # the trusted .github/ai/chatgpt_pool.json has reviewer_slot_enabled: true
   # (shipped false). REVIEWER_CHATGPT_SLOT_ENABLED=true|false overrides the
@@ -672,6 +672,7 @@ jobs:
             workflow-templates/
             scripts/review_autofix_step_evaluate_gate.sh
             scripts/ci_final_status.sh
+            scripts/review_autofix_step_fingerprint_cap_check_run.sh
           sparse-checkout-cone-mode: false
 
       - name: Verify head-gate helper identity
@@ -823,6 +824,29 @@ jobs:
             exit 1
           fi
           source "${REVIEW_AUTOFIX_STEP_SCRIPT}"
+
+      # #10754: a fingerprint_cap skip leaves codex-agent `success`; post a
+      # separate neutral check run with the job token (fail open).
+      - name: Report fingerprint-cap skip as neutral check
+        if: ${{ steps.evaluate.outputs.skip_reason == 'fingerprint_cap' }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ inputs.pr_number || github.event.inputs.pr_number || github.event.pull_request.number }}
+          PR_HEAD_SHA: ${{ steps.evaluate.outputs.head_sha }}
+          FINGERPRINT_CAP_REASON: ${{ steps.evaluate.outputs.fingerprint_cap_reason }}
+          FINGERPRINT_CAP_FP: ${{ steps.evaluate.outputs.fingerprint_cap_fp }}
+          FINGERPRINT_CAP_NON_RETRYABLE: ${{ steps.evaluate.outputs.fingerprint_cap_non_retryable }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          REVIEW_FINGERPRINT_CAP_CHECK_RUN_ENABLED: ${{ vars.REVIEW_FINGERPRINT_CAP_CHECK_RUN_ENABLED || 'true' }}
+        run: |
+          fpcap_script="${GITHUB_WORKSPACE}/.codex-head-gate-src/scripts/review_autofix_step_fingerprint_cap_check_run.sh"
+          if [ "${HEAD_GATE_HELPER_VERIFIED:-false}" != "true" ] || [ ! -f "${fpcap_script}" ] || [ -L "${fpcap_script}" ]; then
+            echo "::warning::REVIEW_FINGERPRINT_CAP_CHECK outcome=skip reason=helper_unavailable"
+            exit 0
+          fi
+          source "${fpcap_script}"
 
       - name: Withdraw stale auto-merge and publish head-gate status
         id: head_gate
